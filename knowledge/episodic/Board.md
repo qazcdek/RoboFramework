@@ -4,7 +4,11 @@
 
 ## 맡긴 일
 
-없음
+### I13 → models
+- 목표: 사용자가 매매 정책 구현은 `float` 비중을 내고, 공개 메서드 `decide`가 모든 정책에 같은 규칙으로 `Decimal`로 바꾸기로 정했다(검토 대기 R3, E71). `_decide`가 종목과 통화별 현금 비중을 한 매핑으로 돌려주는 모양은 그대로 두되(R4, E72) 값은 `float`(`Mapping[Instrument | Currency, float]`)로 바꾼다. `decide`가 다음 규칙으로 `TargetWeights`를 만든다: 값을 `require_real`로 검사한다. 합이 1에서 허용 오차(0.000001)보다 많이 벗어나거나, 허용 오차보다 큰 음수가 있으면 `ModelError`다. 허용 오차 안의 작은 음수는 0으로 맞춘다. 기준 통화의 현금을 뺀 칸을 넷째 자리에서 내리고(`ROUND_DOWN`), 기준 통화의 현금 비중은 1에서 그 합을 뺀 값으로 한다(돌려준 매핑에 기준 통화가 없으면 더한다). 기준 통화는 정책의 설명서에 새 필드(예: `base_currency: Currency`)로 적고, 설명서 JSON 쓰기·읽기와 검사도 맞춘다. `TargetWeights`의 엄격한 검사(`Decimal`, 0 이상 1 이하, 합이 정확히 1)는 그대로 둔다.
+- 범위: `src/roboframework/models/**`, `tests/unit/roboframework/models/**`, `knowledge/semantic/design/Models.md`.
+- 완료 조건: 설계 1.1(바꾸는 일은 정책이 아니라 `decide`가 한다), 5.4, 6절(기준 통화 필드와 어느 모델 종류에 필요한지), 7절(JSON 형식), 8절 표(경계 행은 R3에서 바뀐 것과 이유: 정책은 대부분 `float`를 내고 격리된 모델을 믿지 않으므로 반올림을 바깥의 믿을 수 있는 코드가 한다. 새 잠정 결정인 기준 통화·허용 오차·자릿수 행을 다른 선택지와 함께 더한다)이 새 규칙과 맞는다. 테스트는 softmax 같은 `float` 결과가 합이 정확히 1인 `TargetWeights`가 되는지, 기준 통화가 없을 때 더해지는지, 허용 오차 밖의 합과 음수가 `ModelError`인지 본다. `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.3 projinit check`가 통과한다.
+- 참고: 매수만(R1, E61), 통화별 현금 항목과 합이 정확히 1(E64), 설명서 JSON(R2, E70)은 그대로다. 남는 몫이 기준 통화에 모이는 양은 최대 내린 칸 수 × 0.0001이다.
 
 ## 공유 요약
 
