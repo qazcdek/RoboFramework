@@ -20,6 +20,7 @@
 ### 결정 사항
 - 없음
 - 백테스트 엔진은 직접 만들고 성과 지표는 WorldQuant BRAIN의 정의를 빌린다(사용자 결정, E118, S13).
+- 지표 묶음과 정의는 권장안대로 한다(사용자 결정, E120, S14).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
