@@ -44,7 +44,7 @@
 | --- | --- | --- |
 | `LLMClient` | LLM 호출 | Gemini |
 | `BrokerClient` | 계좌 조회와 주문 | 한국투자증권 |
-| `MarketDataSource` | 시세와 종목 정보 | KRX, 한국투자증권 |
+| `MarketDataSource` | 시세와 종목 정보 | 국내는 KRX와 한국투자증권, 미국은 FMP |
 | `PredictionModel` | 통계량을 받아 예측값과 확신도를 낸다 | 기본 제공 모델 |
 | `TradingPolicy` | 통계량과 예측값을 받아 목표 비중을 낸다 | 기본 제공 모델 |
 
