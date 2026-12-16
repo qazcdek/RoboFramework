@@ -14,11 +14,14 @@
 
 ### 진행 기록
 - 2026-12-16: 오픈소스 조사를 시작했다(E117).
+- 2026-12-16: 사용자가 백테스트를 직접 만들고 WorldQuant BRAIN의 지표를 빌려 쓰기로 정했다(E118, S13). 조사 범위를 BRAIN 지표의 정의, 이용 조건, 지표 라이브러리로 바꿨다.
 
 ### 결정 사항
 - 없음
+- 백테스트 엔진은 직접 만들고 성과 지표는 WorldQuant BRAIN의 정의를 빌린다(사용자 결정, E118, S13).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
 - `knowledge/episodic/Ongoing.md`
 - `knowledge/episodic/Events-M2.md`
+- `knowledge/semantic/Facts.md`
