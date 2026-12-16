@@ -26,6 +26,7 @@ from .metrics import (
     excess_correlation,
     excess_returns,
 )
+from .model_strategy import ModelStrategy
 from .runner import (
     BacktestResult,
     Strategy,
@@ -40,12 +41,14 @@ from .splits import (
     walk_forward,
 )
 from .stored_data import MissingMarketDataError, StoredDailyMarketData
+from .validation import FoldResult, TrainModel, WalkForwardResult, run_walk_forward
 
 __all__ = [
     "BacktestResult",
     "DailyMarketData",
     "DailyQuote",
     "DailyRecord",
+    "FoldResult",
     "HoldoutAlreadyUsedError",
     "HoldoutAttempt",
     "HoldoutEvaluationError",
@@ -55,12 +58,15 @@ __all__ = [
     "HoldoutVerdict",
     "LockedDataError",
     "MissingMarketDataError",
+    "ModelStrategy",
     "PastMarketData",
     "PerformanceMetrics",
     "StoredDailyMarketData",
     "Strategy",
+    "TrainModel",
     "UniverseCheck",
     "WalkForwardFold",
+    "WalkForwardResult",
     "check_universe",
     "compute_metrics",
     "compute_yearly_metrics",
@@ -68,6 +74,7 @@ __all__ = [
     "excess_correlation",
     "excess_returns",
     "run_backtest",
+    "run_walk_forward",
     "split_holdout",
     "walk_forward",
 ]

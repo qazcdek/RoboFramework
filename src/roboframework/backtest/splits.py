@@ -32,7 +32,7 @@ class HoldoutSplit:
             require_day(getattr(self, name), name)
         if not self.open_start <= self.open_end < self.holdout_start <= self.holdout_end:
             raise ValueError("split days must be in order open < holdout")
-        _require_length(self.gap_days, "gap_days")
+        require_length(self.gap_days, "gap_days")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -57,8 +57,8 @@ def split_holdout(
     """
     require_trading_days(trading_days)
     require_day(as_of, "as_of")
-    _require_length(feature_window, "feature_window")
-    _require_length(prediction_horizon, "prediction_horizon")
+    require_length(feature_window, "feature_window")
+    require_length(prediction_horizon, "prediction_horizon")
     quarter_start = date(as_of.year, (as_of.month - 1) // 3 * 3 + 1, 1)
     days = trading_days[: bisect_left(trading_days, quarter_start)]
     gap_days = feature_window + prediction_horizon
@@ -87,9 +87,9 @@ def walk_forward(
     @doc: knowledge/semantic/design/Backtest.md#62-워크포워드
     """
     require_trading_days(trading_days)
-    _require_length(training_days, "training_days")
-    _require_length(validation_days, "validation_days")
-    _require_length(gap_days, "gap_days")
+    require_length(training_days, "training_days")
+    require_length(validation_days, "validation_days")
+    require_length(gap_days, "gap_days")
     spare = len(trading_days) - (training_days + gap_days + validation_days)
     if spare < 0:
         raise ValueError(f"{len(trading_days)} trading days are too short for one fold")
@@ -107,7 +107,11 @@ def walk_forward(
     return tuple(folds)
 
 
-def _require_length(value: object, name: str) -> None:
+def require_length(value: object, name: str) -> None:
+    """거래일 수가 1 이상인 정수인지 검사한다.
+
+    @doc: knowledge/semantic/design/Backtest.md#6-검증-구간
+    """
     # bool은 int의 하위 클래스라서 따로 막아야 참·거짓이 길이로 섞이지 않는다.
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{name} must be int, got {type(value).__name__}")

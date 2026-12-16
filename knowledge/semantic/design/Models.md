@@ -44,7 +44,8 @@ src/roboframework/models/
 ├── _ranks.py          # 종목군 안의 순위와 순위 상관
 ├── rank_linear.py     # 기본 제공 예측 모델 RankLinearModel
 ├── training.py        # RankLinearModel의 학습과 순위 상관 측정
-└── model_folder.py    # RankLinearModel을 폴더에 저장하고 읽기
+├── model_folder.py    # RankLinearModel을 폴더에 저장하고 읽기
+└── top_equal.py       # 기본 제공 매매 정책 TopEqualWeightPolicy
 ```
 
 - 패키지 루트 [roboframework.models](../../../src/roboframework/models/__init__.py)가 `_checks`와 `_ranks`를 뺀 모듈의 공개 심볼을 다시 내보내므로 `from roboframework.models import PredictionModel`처럼 가져온다. 학습 함수 안에서만 쓰는 `fit_coefficients`도 내보내지 않는다.
@@ -244,6 +245,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 
 아직 정하지 않은 것이다.
 
+- 종목군 평균과의 차이인 예측값으로 무위험 자산보다 기대수익이 높은 종목을 가리는 방법([10.6](#106-topequalweightpolicy)).
 - 기본 제공 모델이 아닌 모델의 학습 방법과 저장 형식. 추상 클래스는 학습된 모델의 추론만 정하고, 학습과 저장은 모델마다 정한다([10. 기본 제공 모델](#10-기본-제공-모델)).
 - 성과 지표의 이름과 계산 방법은 백테스트 작업에서 정한다.
 - 격리 실행 방식이 정해지면, 격리 경계를 넘는 값(통계량, 예측, 목표 비중)의 직렬화 형식을 정한다.
@@ -263,11 +265,12 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 | [models/test_ranks](../../../tests/unit/roboframework/models/test_ranks.py) | [10.1 모델의 식](#101-모델의-식)과 [10.4 순위 상관](#104-순위-상관): 순위, 동점, 순위 상관 |
 | [models/test_rank_linear](../../../tests/unit/roboframework/models/test_rank_linear.py) | [10.2 RankLinearModel](#102-ranklinearmodel): 손으로 계산한 예측, 고정한 확신도, 계수와 설명서의 검사 |
 | [models/test_training](../../../tests/unit/roboframework/models/test_training.py) | [10.3 학습](#103-학습)과 [10.4 순위 상관](#104-순위-상관): 정답 계수 되찾기, 학습 기간 뒤의 값을 바꿔도 같은 계수, 같은 입력에 같은 계수, 설명서, 구할 수 없는 계수, 검증 기간의 순위 상관 |
+| [models/test_top_equal](../../../tests/unit/roboframework/models/test_top_equal.py) | [10.6 TopEqualWeightPolicy](#106-topequalweightpolicy): 종목 수 1·3·7·20의 정확한 비중, 종목이 모자란 날, 0 이하인 예측을 뺌, 동점, 확신도를 보지 않음, 다른 예측 거부, 설명서 |
 | [models/test_model_folder](../../../tests/unit/roboframework/models/test_model_folder.py) | [10.5 저장](#105-저장): 읽은 모델의 같은 예측, 쓰다가 멈춤, 덮어쓰기 거부, 깨졌거나 설명서와 맞지 않는 파일, 두 파일의 값과 바이트를 하나씩 바꿔 보기 |
 
 ## 10. 기본 제공 모델
 
-첫 예측 모델은 중기 모멘텀 전략에 쓰는 선형 회귀 하나다. 통계량, 종목군, 예측 대상은 [통계량 설계](Features.md)가 정한다. 목적은 돈을 버는 것보다 학습부터 추론까지 제대로 도는지 확인하는 것이라, 사람이 계수를 읽을 수 있는 가장 단순한 모델로 둔다.
+중기 모멘텀 전략에 쓰는 예측 모델 하나(선형 회귀)와 매매 정책 하나(상위 종목을 같은 비중으로 사기)다. 통계량, 종목군, 예측 대상은 [통계량 설계](Features.md)가 정한다. 목적은 돈을 버는 것보다 학습부터 추론까지 제대로 도는지 확인하는 것이라, 사람이 읽고 이해할 수 있는 가장 단순한 것으로 둔다.
 
 ### 10.1 모델의 식
 
@@ -306,6 +309,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 
 - 학습 기간과 검증 기간에 똑같이 쓴다. `start`와 `end`의 뜻은 학습과 같아 `end` 뒤의 자료를 쓰지 않는다. 학습 기간의 값은 실제보다 좋게 나오므로 판단은 검증 기간의 값으로 한다.
 - [RankCorrelation](../../../src/roboframework/models/training.py#RankCorrelation): `daily`(날짜별 상관, 읽기 전용), `undefined_days`(예측이나 정답이 모두 같거나 종목이 하나뿐이라 잴 수 없던 날), `mean`(`daily`의 단순 평균, 없으면 `None`).
+- 모델에 넣는 `Observation`의 `as_of`는 그날 20시 30분(시장 시간대)이다. [백테스트의 as_of](Backtest.md#43-pastmarketdata)와 같다.
 - 종목군이 빈 날(자료의 처음 약 6개월)은 어느 쪽에도 없다. 기간 안에 종목군이 있는 날이 하나도 없으면 `ValueError`다.
 - 모델의 `prediction_name`이 `PREDICTION_NAME`과 다르거나 모델이 종목군의 일부만 예측하면 `ValueError`다. 자신 있는 종목만 골라 값이 좋아 보이는 일을 막는다. 기간의 오류는 학습과 같다.
 
@@ -343,12 +347,30 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
   - 권하는 위치는 `<데이터 폴더>/models/<이름>/<버전>/`이다. 위치는 부르는 쪽이 정한다.
 - [load_model](../../../src/roboframework/models/model_folder.py#load_model)`(folder) -> RankLinearModel`: 내용이 형식에 맞지 않거나, 모르는 키가 있거나, 이름·버전·통계량이 설명서와 다르거나, 체크섬이 맞지 않으면 [ModelFileError](../../../src/roboframework/models/model_folder.py#ModelFileError)(`ValueError`의 하위 예외)다. 설명서의 형식 오류도 이것으로 감싼다. 폴더나 파일이 없으면 `FileNotFoundError` 등 `OSError`를 그대로 낸다.
 
-### 10.6 정한 것과 다른 선택지
+### 10.6 TopEqualWeightPolicy
+
+[TopEqualWeightPolicy](../../../src/roboframework/models/top_equal.py#TopEqualWeightPolicy)`(*, count: int = 20)`는 예측값이 0보다 큰 종목 가운데 높은 `count`개를 같은 비중으로 사는 `TradingPolicy`다.
+
+- **예측값이 0보다 큰 종목만 산다.** 0과 음수는 뺀다. 남은 종목에서 예측값이 큰 순서로 `count`개를 골라 `1 ÷ count`씩 준다. 예측값이 같으면 종목 코드가 앞선 종목이 먼저다.
+- 0보다 큰 예측이 `count`개보다 적으면 그 종목들에 `1 ÷ count`씩만 주고 나머지는 원화 현금이다. 남은 종목에 몰아 주지 않는다. 종목이 적은 날 한 종목의 비중이 커지지 않게 하기 위해서다. 예측이 없거나 모두 0 이하이면 모두 원화 현금이다.
+- 이 조건의 뜻은 무위험 자산보다 기대수익이 높은 것만 사는 것이지만, **지금 예측값으로는 그 뜻이 되지 않는다.** 예측값은 종목군 평균 수익률과의 차이([예측 대상](Features.md#5-예측-대상))라서, 0보다 크다는 것은 "종목군 평균보다 나은 종목"이라는 뜻이지 "무위험 자산보다 나은 종목"이라는 뜻이 아니다.
+  - 시장 전체가 내릴 것 같은 때에도 평균보다 덜 내릴 종목은 0보다 커서 산다.
+  - [RankLinearModel](#102-ranklinearmodel)의 예측값은 종목군 평균이 늘 0이다. 그래서 종목의 예측값이 모두 같지 않으면 0보다 큰 종목이 늘 있고, 종목군이 200개면 보통 `count`개가 다 찬다. 이 조건만으로 현금이 늘어나는 일은 드물다.
+  - 그 차이를 메우는 방법은 아직 정하지 않았다([8](#8-잠정-결정과-아직-정하지-않은-것)).
+- **확신도는 보지 않는다.** 종목을 거르지도 비중에 곱하지도 않는다. 지금 모델의 확신도는 [재지 않았다는 표시](#102-ranklinearmodel)다.
+- 1/3처럼 나누어떨어지지 않는 비중은 공개 메서드 `decide`가 [1.1](#11-부동소수점과-decimal의-경계)대로 내리고 잘린 몫을 원화 현금에 둔다. `count`가 3이면 종목마다 0.333333, 현금 0.000001이다.
+- 지금 보유한 종목과 전날의 결정은 보지 않는다. 언제 다시 고르는지(주기)는 정책이 아니라 정책을 부르는 쪽이 정한다.
+- `count`가 정수가 아니면 `TypeError`(`bool`도), 1보다 작으면 `ValueError`다. `count` 속성으로 읽는다.
+- 설명서: `name`은 `top-<count>-equal-weight-kr`(기본 `top-20-equal-weight-kr`), `version`은 `1.0.0`, `features`와 필요한 데이터는 비어 있고, `prediction_name`은 `PREDICTION_NAME`, 시장은 국내, 자산 종류는 주식, 보유 주기는 [학습](#103-학습)과 같은 28일이다. 다른 대상의 예측은 [decide](#54-tradingpolicy)가 `ValueError`로 거부한다. 종목 수가 다르면 다른 정책이므로 이름에 넣는다.
+- 학습하는 것이 없어 저장하지 않는다. `count`만 있으면 똑같이 다시 만들 수 있다.
+
+### 10.7 정한 것과 다른 선택지
 
 | 결정 | 다른 선택지 | 고른 이유 |
 | --- | --- | --- |
 | 통계량은 그날 종목군 안의 순위로 바꾼다. | 평균을 빼고 표준편차로 나눔(거래대금은 로그) | 튄 값에 흔들리지 않고 통계량마다 다른 처리가 필요 없으며 계수를 바로 읽을 수 있다. 1등이 2등보다 얼마나 앞서는지는 잃는다. |
 | 확신도는 0.5로 고정한다. | 1로 고정, 예측값의 크기나 순위 상관으로 계산 | 1은 완전히 믿는다는 뜻이고, 계산한 값은 종목별 정확도를 재지 않고 그럴듯한 숫자를 만드는 것이다. |
+| 매매 정책은 예측값이 0보다 큰 종목만 산다. | 음수여도 순위에 들면 삼 | 사용자가 골랐다(E261). 지금 예측값으로는 "평균보다 나은 종목"이라는 뜻에 그친다([10.6](#106-topequalweightpolicy)). |
 | 폴더에 JSON 파일 둘로 저장한다. | 한 파일, Parquet, pickle | 설명서를 다른 모델과 같은 파일로 읽을 수 있다. 숫자 넷이라 Parquet은 과하고, pickle은 읽을 때 코드를 실행한다. |
 | 체크섬은 `coefficients.json` 안에 두고 두 파일의 바이트를 함께 덮는다. | 체크섬 파일을 따로 둠, 파일마다 체크섬, 값만 골라 덮음 | 파일이 둘로 남고, 설명서와 계수가 한 쌍인지도 함께 확인한다. 바이트를 그대로 덮으면 무엇이 빠졌는지 따질 것이 없다. |
 | 저장한 모델은 덮어쓰지 않는다. | 덮어쓰기 | 한 버전이 늘 같은 모델이어야 홀드아웃 평가의 기록이 뜻을 갖는다. |

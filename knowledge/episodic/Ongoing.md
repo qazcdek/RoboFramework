@@ -147,6 +147,7 @@
 - 2026-12-16: 리드가 실제 시세로 일봉 수집기를 임시 폴더에 돌렸다. 원주가(2020년 1월), KOSPI 종가, 증권그룹은 받았고, 수정주가에서 ETF의 분할 비율 `-0.17` 때문에 멈췄다. 실제 값은 기준가가 바뀐 백분율이라 I37로 고친다(E214).
 - 2026-12-16: connectors의 조회와 I35, I37을 수락했다(E208, E223, E231). 고친 뒤 실제 시세로 2020년 1월의 열 종목을 처음부터 끝까지 받고, 다시 실행과 닷새 뒤의 실행, 백테스트 시세 입력으로 읽기까지 확인했다. ETF는 하루 약 1,200개 중 약 280개의 상장주식수가 바뀐다(2026년 12월). data의 고친 보고를 받았다(E224).
 - 2026-12-16: 고친 수집기를 실제 시세로 다시 돌려 확인하고(E236, E237) 수락했다(E243). ETF의 분할을 공식 자료로 찾는 방법을 조사했다(E239, E242).
+- 2026-12-17: 전체 종목의 일봉을 `private/data`에 받기 시작했다(E260).
 
 ### 결정 사항
 - 없음
@@ -156,6 +157,7 @@
 - 증권그룹, KOSPI 종가, 상태 기록의 저장 형식을 확정한다(사용자 결정, E226).
 - ETF는 상장주식수 변화로 전체 기간을 다시 받지 않는다(사용자 결정, E227).
 - 실패 기록 JSON 파일을 상태 파일에 더한다(사용자 결정, E238).
+- 받은 시세는 프로젝트의 `private/data`에 둔다(사용자 결정, E260).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -263,11 +265,35 @@
 
 ### 진행 기록
 - 2026-12-16: 두 역할에 맡겼다(E256, E257).
+- 2026-12-17: 단순 매매 정책과 워크포워드를 수락했다(E266, E270, E271).
+- 2026-12-17: 무위험 수익률을 넘는 종목만 사는 모델과, 고르는 날에만 매매하는 것을 네 역할에 맡겼다(E272~E275).
 
 ### 결정 사항
 - 종목 수와 바꾸는 주기는 잠정 결정이다(R15).
+- 예상 수익률이 무위험 수익률보다 높은 종목만 산다. 종목군의 평균 수익률도 함께 예측한다(사용자 결정, E261, E267).
+- 종목을 다시 고르는 날에만 매매한다(사용자 결정, E268).
+- 전략 연결과 워크포워드의 공개 인터페이스를 확정한다(사용자 결정, E269).
+- 학습·검증 구간의 길이(R16)와 무위험 수익률로 쓸 금리(R17)는 잠정 결정이다.
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
 - `knowledge/prospective/ReviewQueue.md`
 - `knowledge/episodic/Ongoing.md`
+- `knowledge/semantic/design/Models.md`
+- `knowledge/semantic/design/Backtest.md`
+- `src/roboframework/models/__init__.py`
+- `src/roboframework/models/top_equal.py`
+- `src/roboframework/models/training.py`
+- `tests/unit/roboframework/models/test_top_equal.py`
+- `tests/unit/roboframework/models/test_training.py`
+- `reference/api/kis/실제응답확인.md`
+- `src/roboframework/backtest/__init__.py`
+- `src/roboframework/backtest/market_data.py`
+- `src/roboframework/backtest/splits.py`
+- `src/roboframework/backtest/history.py`
+- `src/roboframework/backtest/model_strategy.py`
+- `src/roboframework/backtest/validation.py`
+- `tests/unit/roboframework/backtest/conftest.py`
+- `tests/unit/roboframework/backtest/test_market_data.py`
+- `tests/unit/roboframework/backtest/test_model_strategy.py`
+- `tests/unit/roboframework/backtest/test_validation.py`

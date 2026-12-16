@@ -19,9 +19,12 @@ src/roboframework/backtest/
 ├── __init__.py        # 공개 심볼을 다시 내보냄
 ├── metrics.py         # 지표의 입력, 결과, 계산 함수
 ├── market_data.py     # 시세 입력, 볼 수 있는 날을 막는 시세, 주식 수 배율
+├── history.py         # 한 번 읽은 날의 종가·거래량·배율 보관
 ├── stored_data.py     # 일봉 저장소로 채우는 시세 입력
 ├── runner.py          # 전략, 일 단위 실행기, 작은 종목군 검사
+├── model_strategy.py  # 예측 모델과 매매 정책을 묶은 전략
 ├── splits.py          # 홀드아웃 경계, 워크포워드 구간
+├── validation.py      # 워크포워드 실행: 학습, 예측, 매매, 지표
 └── holdout.py         # 시도 장부, 잠금 평가
 ```
 
@@ -176,6 +179,10 @@ src/roboframework/backtest/
 - `last_day`까지의 날인데 거래일이 아니면 `ValueError`다.
 - 원본의 값도 검사한다. 거래일이 늘어나지 않거나, 시세의 종목이나 날짜가 요청과 다르거나, 지수가 0 이하이면 `ValueError`, 타입이 틀리면 `TypeError`다. 시세 매핑은 읽기 전용으로 준다.
 - `as_of`는 `last_day` 20시 30분(한국 시각)인 `datetime`이다. 그날 시세가 정해진 때로 보는 시각이며 [시세 수집과 같다](Data.md#51-장이-끝난-날).
+- `daily_series(count: int | None = None) -> Mapping[Instrument, DailySeries]`: `last_day`까지의 마지막 `count`거래일(주지 않으면 모든 날)의 [통계량 입력](Features.md#31-dailyseries). 그 기간에 거래도 배율 변화도 없던 종목은 없다. 거래가 없던 날은 배율이 1이 아닐 때만 행이 있다. `count`가 1보다 작으면 `ValueError`, `int`가 아니면 `TypeError`다.
+  - 날마다 통계량 창을 새로 읽으면 같은 날을 백 번 넘게 읽는다. 그래서 원본을 직접 감싼 `PastMarketData`가 [QuoteHistory](../../../src/roboframework/backtest/history.py#QuoteHistory)([roboframework.backtest.history](../../../src/roboframework/backtest/history.py))에 읽은 날의 종가, 거래량, 배율을 배열로 보관하고, 그것을 다시 감싼 `PastMarketData`가 함께 쓴다. 보관한 날이 더 있어도 자기 `last_day`까지만 준다.
+  - 원본은 같은 날에 늘 같은 값을 줘야 한다. 시세를 전략이 아니라 여기에 보관하므로, 전략을 다른 시세에 다시 써도 앞 시세의 값이 섞이지 않는다.
+- `origin`: 같은 원본에서 나온 `PastMarketData`끼리만 같은(`is`) 빈 객체. 전략이 계산한 값을 다시 써도 되는지 가리는 데 쓴다. 시세에는 이어지지 않는다.
 - Python은 비공개 속성(`_source`)을 읽는 코드까지 막지 못한다. 믿을 수 없는 코드는 격리 실행에서 잠긴 구간의 파일 자체를 주지 않아야 한다([9. 아직 정하지 않은 것](#9-아직-정하지-않은-것)).
 
 ### 4.4 StoredDailyMarketData
@@ -226,7 +233,7 @@ src/roboframework/backtest/
 
 ### 5.1 Strategy
 
-[Strategy](../../../src/roboframework/backtest/runner.py#Strategy)는 날마다 목표 비중을 내는 추상 클래스다. 예측 모델과 매매 정책을 묶는 구현은 통계량(M2-T5)이 생긴 뒤 더한다.
+[Strategy](../../../src/roboframework/backtest/runner.py#Strategy)는 날마다 목표 비중을 내는 추상 클래스다. 예측 모델과 매매 정책을 묶는 구현은 [ModelStrategy](#55-modelstrategy)다.
 
 - `decide(market: PastMarketData) -> TargetWeights`: `market.last_day` 장 마감까지의 시세로 다음 거래일의 목표 비중을 정한다. 결과의 `as_of`는 `market.as_of`와 같아야 한다.
 - 결정은 받은 시세에만 기대야 한다. 같은 전략 객체를 여러 번 실행에 쓰기 때문이다.
@@ -289,9 +296,24 @@ src/roboframework/backtest/
 - `universe`가 비면 `ValueError`, 원소가 `Instrument`가 아니면 `TypeError`다. `run_backtest`의 `universe`도 같다.
 - 종목군은 기간 내내 같다. 지금의 지수 구성을 과거에 쓰면 살아남은 종목만 보는 치우침이 생긴다.
 
+### 5.5 ModelStrategy
+
+[ModelStrategy](../../../src/roboframework/backtest/model_strategy.py#ModelStrategy)`(*, model: PredictionModel, policy: TradingPolicy, rebalance_days: int = 20)`는 예측 모델과 매매 정책을 묶은 `Strategy`다. [roboframework.backtest.model_strategy](../../../src/roboframework/backtest/model_strategy.py)에 있다.
+
+- **고르는 날**: 시세의 첫 거래일을 0번으로 세어 번호가 `rebalance_days`의 배수인 날이다. 시세에만 달려 있어 백테스트를 언제 시작하든, 같은 객체를 몇 번 쓰든 같은 날에 고른다. 시세의 첫날(`StoredDailyMarketData`의 `start`)을 바꾸면 고르는 날도 바뀐다.
+- 고르는 날 r에는 r까지의 시세로 다음을 한다.
+  1. 마지막 `FEATURE_WINDOW`거래일로 [compute_features](Features.md#41-compute_features)를 부른다.
+  2. 그 결과의 종목군 **전체**를 `Observation` 하나에 넣는다. 예측 모델의 점수가 함께 넣은 종목에 따라 달라지기 때문이다([투자 모델 설계](Models.md#101-모델의-식)).
+  3. `model.predict`의 결과와 같은 `Observation`을 `policy.decide`에 넘긴다.
+- 다른 날에는 바로 앞의 고르는 날에 낸 목표 비중을 시각만 바꿔 낸다. 백테스트를 고르는 날 사이에서 시작하면, 시작하기 전의 고르는 날을 그날까지의 시세로 계산한다.
+- 실행기는 날마다 목표 비중에 맞춘다. 그래서 고르는 날이 아니어도 가격이 움직여 비중이 건너뛰기 기준(0.5%p) 이상 벌어진 종목은 조금씩 사고판다.
+- 고르는 날의 종목군이 비면 모두 원화 현금이다. 통계량의 가장 긴 창이 126거래일이라 시세의 처음 126거래일은 늘 비고, 종목마다 이력이 모자라면 더 늦어진다.
+- 마지막으로 고른 날의 목표 비중 하나만 기억하고, 시세의 `origin`과 고른 날이 모두 같을 때만 다시 쓴다. 모델과 정책은 같은 입력에 같은 값을 내야 한다.
+- `model`이나 `policy`의 타입이 틀리면 `TypeError`. `rebalance_days`가 1보다 작거나 모델과 정책의 `prediction_name`이 다르면 `ValueError`다. 모델과 정책이 낸 예외는 그대로 올린다.
+
 ## 6. 검증 구간
 
-[roboframework.backtest.splits](../../../src/roboframework/backtest/splits.py)에 있다. 길이는 모두 거래일 수다.
+[roboframework.backtest.splits](../../../src/roboframework/backtest/splits.py)에 있다. 길이는 모두 거래일 수이고 [require_length](../../../src/roboframework/backtest/splits.py#require_length)가 검사한다.
 
 ### 6.1 홀드아웃 경계
 
@@ -311,6 +333,34 @@ src/roboframework/backtest/
 - 구간 하나는 학습 `training_days`일, 간격 `gap_days`일, 검증 `validation_days`일이 이어진다. 다음 구간은 `validation_days`일 뒤로 옮겨, 검증 구간이 겹치지 않고 빈틈없이 이어진다. 이른 구간부터 돌려준다.
 - 마지막 검증이 마지막 거래일에 끝나게 맞추고, 남는 날은 맨 앞에서 버린다. 최근 시세를 검증에 쓰기 위해서다.
 - 길이가 1보다 작거나 거래일이 구간 하나보다 짧으면 `ValueError`다.
+
+### 6.3 run_walk_forward
+
+[run_walk_forward](../../../src/roboframework/backtest/validation.py#run_walk_forward)는 학습, 예측, 매매, 지표를 한 번에 돌려 `WalkForwardResult`를 돌려준다. [roboframework.backtest.validation](../../../src/roboframework/backtest/validation.py)에 있다. 인자는 모두 키워드 전용이다.
+
+| 인자 | 타입 | 뜻 |
+| --- | --- | --- |
+| `data` | `DailyMarketData` | 전체 시세 |
+| `as_of` | `date` | 홀드아웃 경계를 정하는 날([6.1](#61-홀드아웃-경계)) |
+| `train` | `TrainModel` | 학습 함수. 첫 모델은 `train_rank_linear_model`을 그대로 넣는다. |
+| `policy` | `TradingPolicy` | 매매 정책 |
+| `training_days`, `validation_days` | `int` | 구간의 길이([6.2](#62-워크포워드)) |
+| `rebalance_days` | `int` | [ModelStrategy](#55-modelstrategy)의 주기. 기본값 20 |
+| `initial_cash`, `cost_model`, `skip_threshold`, `annualization` | | `run_backtest`와 같다. 구간마다 `initial_cash`로 새로 시작한다. |
+
+1. `split_holdout`으로 경계를 정하고(통계량 창 `FEATURE_WINDOW`, 예측 기간 `PREDICTION_DAYS`) 시세를 `open_end`까지만 보이게 감싼다. 그 뒤의 일은 모두 이 시세로만 하므로 간격과 홀드아웃의 시세는 요청하지 않는다. 경계를 정하려고 거래일 목록만 전체를 본다.
+2. 열린 구간의 거래일을 `walk_forward`로 나눈다. 간격은 1의 `gap_days`와 같다.
+3. 구간마다 `train(trading_days, series, start=training_start, end=training_end, version=…)`을 부른다. 넘기는 거래일과 시세는 `training_end`에서 끝나므로, 학습 함수가 무엇이든 검증 구간의 시세가 들어갈 수 없다. `training_start` 앞은 통계량을 계산할 `FEATURE_WINDOW − 1`거래일까지만 넣는다.
+4. 학습 구간과 검증 구간에서 각각 [measure_rank_correlation](Models.md#104-순위-상관)을 부른다. 검증 구간은 `validation_end`까지의 시세만 넣는다.
+5. `ModelStrategy`로 검증 구간을 `run_backtest`로 실행한다.
+
+- 버전은 이른 구간부터 `0.0.1`, `0.0.2`, …다. 검증에만 쓰는 모델이라는 표시다. 실제로 쓰거나 홀드아웃을 평가할 모델은 부르는 쪽이 새 버전으로 따로 학습한다.
+- [TrainModel](../../../src/roboframework/backtest/validation.py#TrainModel)은 위 모양으로 부를 수 있는 것(`Protocol`)이고 `PredictionModel`을 돌려준다. 아니면 `TypeError`다. 순위 상관을 재므로 예측 대상은 `PREDICTION_NAME`이어야 하고 종목군 전체를 예측해야 한다.
+- 시작하기 전에 설정을 검사한다. `validation_days`가 `PREDICTION_DAYS`보다 크지 않으면 정답이 있는 날이 없어 `ValueError`다. `rebalance_days`가 간격보다 길어도 `ValueError`다. 검증 첫날이 물려받는 목표 비중을 학습 구간 안의 날에 고르게 되어, 그날에는 없던 모델로 고른 것이 되기 때문이다.
+- 학습 구간에 정답이 있는 종목군이 하루도 없으면 학습 함수의 `ValueError`가 그대로 올라온다.
+- 1,700거래일 × 2,800종목의 가짜 자료로 학습 504일, 검증 126일(구간 넷)을 돌린 시간은 약 67초다. 시세를 읽어 들이는 [4.4](#44-storeddailymarketdata)까지 넣으면 약 165초, 최대 메모리는 약 1.9GB다(10코어 Mac).
+- [WalkForwardResult](../../../src/roboframework/backtest/validation.py#WalkForwardResult): `split`(`HoldoutSplit`), `folds`(`FoldResult`의 튜플, 이른 구간부터), `rebalance_days`(다시 고르는 주기, 거래일 수), `policy_name`과 `policy_version`(정책 설명서의 값). 정책의 설명서와 이름에는 주기가 없어, 결과에 적지 않으면 주기만 바꾼 결과를 나중에 구분할 수 없다.
+- [FoldResult](../../../src/roboframework/backtest/validation.py#FoldResult): `fold`(`WalkForwardFold`), `model`(이름과 버전은 속성 `model_name`, `model_version`), `training_correlation`과 `validation_correlation`(`RankCorrelation`), `backtest`(`BacktestResult`, 지표는 `backtest.metrics`). KOSPI와 견준 값은 속성 `total_return`(검증 구간의 총수익률), `index_return`(같은 기간 KOSPI 수익률), `excess_return`(둘의 차)이고, 날마다 견준 값은 지표의 정보비율이다.
 
 ## 7. 홀드아웃 잠금
 
@@ -359,7 +409,6 @@ src/roboframework/backtest/
 
 ## 9. 아직 정하지 않은 것
 
-- 예측 모델·매매 정책을 `Strategy`로 묶는 구현(M2-T5, M2-T7, M2-T8).
 - 믿을 수 없는 코드의 격리: 잠긴 구간의 파일을 주지 않는 일은 격리 실행 구성 요소가 맡는다.
 - 지표와 작은 종목군 검사의 합격선: M6에서 정한다.
 - 분봉 단위 실행, 호가 차이와 체결 한도, 배당, 상장폐지 손실.
@@ -371,8 +420,10 @@ src/roboframework/backtest/
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
 | [backtest/test_metrics](../../../tests/unit/roboframework/backtest/test_metrics.py) | [3. 성과 지표](#3-성과-지표): 손으로 계산한 지표 값, CAGR·Sharpe·최대 하락률의 empyrical-reloaded 검산, 거래 없음·변동 없음·하루뿐인 경우, 연도별 표의 시작 값, 초과수익과 상관, 잘못된 입력 |
-| [backtest/test_market_data](../../../tests/unit/roboframework/backtest/test_market_data.py) | [4. 시세 입력](#4-시세-입력): 거래가 없는 봉 거부, 배율 추정, 늦은 날 막기, 원본 값 검사 |
+| [backtest/test_market_data](../../../tests/unit/roboframework/backtest/test_market_data.py) | [4. 시세 입력](#4-시세-입력): 거래가 없는 봉 거부, 배율 추정, 늦은 날 막기, 원본 값 검사, 한 번만 읽기와 보관한 값이 미래를 보여 주지 않음 |
 | [backtest/test_stored_data](../../../tests/unit/roboframework/backtest/test_stored_data.py) | [4.4 StoredDailyMarketData](#44-storeddailymarketdata): 저장소에서 채운 값, 거래정지를 건넌 분할, 종목 고르기, 빠진 지수·원주가·수정주가, 실행기와 잇기 |
 | [backtest/test_runner](../../../tests/unit/roboframework/backtest/test_runner.py) | [5. 일 단위 실행기](#5-일-단위-실행기): 다음 날 시가 체결과 비용, 미래 시세가 앞 결과를 바꾸지 않음, 분할·병합, 거래정지, 작은 종목군, 잘못된 입력 |
+| [backtest/test_model_strategy](../../../tests/unit/roboframework/backtest/test_model_strategy.py) | [5.5 ModelStrategy](#55-modelstrategy): 종목군 전체를 넘김, 고르는 날, 다음 날 뒤의 시세를 바꿔도 같은 결정, 다른 기간과 다른 시세에 다시 쓰기, 종목이 없는 날, 잘못된 입력 |
+| [backtest/test_validation](../../../tests/unit/roboframework/backtest/test_validation.py) | [6.3 run_walk_forward](#63-run_walk_forward): 구간마다의 결과, 홀드아웃을 읽지 않음, 검증 시세를 바꿔도 같은 계수, 다른 학습 함수, 잘못된 설정 |
 | [backtest/test_splits](../../../tests/unit/roboframework/backtest/test_splits.py) | [6. 검증 구간](#6-검증-구간): 20%와 간격, 분기마다 바뀌는 경계, 워크포워드, 짧은 기간 |
 | [backtest/test_holdout](../../../tests/unit/roboframework/backtest/test_holdout.py) | [7. 홀드아웃 잠금](#7-홀드아웃-잠금): 잠긴 시세 요청, 결과에 담기는 것, 두 번째 평가 거부, 다시 켠 뒤의 횟수, 실패한 시도, 깨진 장부 |

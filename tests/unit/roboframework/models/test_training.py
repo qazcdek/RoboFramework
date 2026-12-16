@@ -207,6 +207,22 @@ class _FirstOnly(PredictionModel):
         return {next(iter(observation.features)): Prediction(value=1, confidence=1)}
 
 
+class _Recorder(PredictionModel):
+    """받은 시각을 적어 두고 모든 종목에 같은 값을 주는 가짜 모델."""
+
+    def __init__(self, manifest: ModelManifest) -> None:
+        self._manifest = manifest
+        self.seen: list[datetime] = []
+
+    @property
+    def manifest(self) -> ModelManifest:
+        return self._manifest
+
+    def _predict(self, observation: Observation) -> Mapping[Instrument, Prediction]:
+        self.seen.append(observation.as_of)
+        return dict.fromkeys(observation.features, Prediction(value=1, confidence=1))
+
+
 class TestMeasureRankCorrelation:
     """measure_rank_correlation: 학습 기간과 검증 기간에 똑같이 쓴다.
 
@@ -242,6 +258,15 @@ class TestMeasureRankCorrelation:
         )
         assert result.undefined_days == (DAYS[200],)
         assert result.mean is None
+
+    def test_observation_is_at_settled_time(
+        self, make_manifest: Callable[..., ModelManifest]
+    ) -> None:
+        model = _Recorder(make_manifest(features=(), prediction_name="forward_excess_return_20d"))
+        measure_rank_correlation(
+            model, DAYS, _series(_random_prices()), start=DAYS[130], end=DAYS[150]
+        )
+        assert model.seen == [datetime(2024, 5, 10, 20, 30, tzinfo=ZoneInfo("Asia/Seoul"))]
 
     def test_rejects_wrong_models(self, make_manifest: Callable[..., ModelManifest]) -> None:
         series = _series(_random_prices())

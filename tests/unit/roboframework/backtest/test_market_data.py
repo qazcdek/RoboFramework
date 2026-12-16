@@ -238,3 +238,52 @@ class TestPastMarketData:
         source.days = (second, first)
         with pytest.raises(ValueError):
             PastMarketData(source, second)
+
+
+class TestDailySeries:
+    """PastMarketData.daily_series: 한 번만 읽고, 보관한 미래를 보여 주지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#43-pastmarketdata
+    """
+
+    def test_kept_later_days_are_not_shown(self, market_data: Callable) -> None:
+        source = market_data(
+            {A: [(10, 10), (20, 20), None, (40, 40), (50, 50)]},
+            factors={(A, 2): Fraction(2), (A, 3): Fraction(3)},
+        )
+        whole = PastMarketData(source, source.days[-1])
+        assert whole.daily_series()[A].closes == (10, 20, None, 40, 50)
+
+        past = PastMarketData(whole, source.days[2])
+        series = past.daily_series()[A]
+        assert series.days == source.days[:3]
+        assert series.closes == (10, 20, None)
+        assert series.volumes == (1000, 1000, None)
+        assert series.share_factors == (1, 1, 2)
+        assert past.daily_series(2)[A].days == source.days[1:3]
+        assert past.origin is whole.origin
+        assert past.origin is not PastMarketData(source, source.days[2]).origin
+
+    def test_only_needed_days_are_read_once(self, market_data: Callable) -> None:
+        source = market_data({A: [(10, 10)] * 6})
+        whole = PastMarketData(source, source.days[-1])
+
+        PastMarketData(whole, source.days[3]).daily_series(2)
+        assert source.requested == list(source.days[2:4])
+        PastMarketData(whole, source.days[4]).daily_series(3)
+        assert source.requested == list(source.days[2:5])
+
+    def test_instrument_without_trading_is_absent(self, market_data: Callable) -> None:
+        source = market_data({A: [(10, 10)] * 3, B: [(10, 10), None, None]})
+        past = PastMarketData(source, source.days[-1])
+
+        assert past.daily_series(2).keys() == {A}
+        assert past.daily_series(99).keys() == {A, B}
+
+    @pytest.mark.parametrize(("count", "error"), [(0, ValueError), (1.0, TypeError)])
+    def test_invalid_count_is_rejected(
+        self, market_data: Callable, count: object, error: type
+    ) -> None:
+        source = market_data({A: [(10, 10)]})
+        with pytest.raises(error):
+            PastMarketData(source, source.days[0]).daily_series(count)

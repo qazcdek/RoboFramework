@@ -22,6 +22,7 @@ from .manifest_json import (
 )
 from .model_folder import ModelFileError, load_model, save_model
 from .rank_linear import UNMEASURED_CONFIDENCE, RankLinearModel
+from .top_equal import TopEqualWeightPolicy
 from .training import RankCorrelation, measure_rank_correlation, train_rank_linear_model
 from .values import Forecast, Observation, Prediction, TargetWeights
 
@@ -44,6 +45,7 @@ __all__ = [
     "RankCorrelation",
     "RankLinearModel",
     "TargetWeights",
+    "TopEqualWeightPolicy",
     "TradingPolicy",
     "load_model",
     "manifest_from_json",

@@ -13,7 +13,10 @@ from fractions import Fraction
 from itertools import pairwise
 from types import MappingProxyType
 
+from roboframework.features import DailySeries
 from roboframework.market import Bar, BarInterval, Instrument, Market, require_decimal
+
+from .history import QuoteHistory
 
 _SETTLED_TIME = time(20, 30)
 _MAX_SIMPLE_DENOMINATOR = 10
@@ -94,6 +97,12 @@ class PastMarketData(DailyMarketData):
         if not self._is_checked:
             require_trading_days(days)
         self._days = days[: bisect_right(days, last_day)]
+        if isinstance(source, PastMarketData):
+            self._history: QuoteHistory = source._history
+            self._origin: object = source._origin
+        else:
+            self._history = QuoteHistory(self._days, self.quotes)
+            self._origin = object()
 
     @property
     def last_day(self) -> date:
@@ -105,9 +114,22 @@ class PastMarketData(DailyMarketData):
         """마지막 날의 시세가 정해진 시각."""
         return datetime.combine(self._last_day, _SETTLED_TIME, tzinfo=Market.KR.timezone)
 
+    @property
+    def origin(self) -> object:
+        """같은 원본에서 나온 시세끼리만 같은 빈 객체."""
+        return self._origin
+
     def trading_days(self) -> tuple[date, ...]:
         """마지막 날까지의 거래일."""
         return self._days
+
+    def daily_series(self, count: int | None = None) -> Mapping[Instrument, DailySeries]:
+        """마지막 count거래일(None이면 모든 날)의 종목별 종가, 거래량, 배율."""
+        if count is not None:
+            _require_count(count, "count")
+        stop = len(self._days)
+        first = 0 if count is None else max(stop - count, 0)
+        return MappingProxyType(self._history.series(first, stop))
 
     def quotes(self, day: date) -> Mapping[Instrument, DailyQuote]:
         """그날의 종목별 시세. 마지막 날보다 늦으면 LockedDataError."""

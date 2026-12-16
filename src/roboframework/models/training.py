@@ -39,8 +39,8 @@ from .values import Observation
 type _DailyFeatures = Mapping[date, Mapping[Instrument, Mapping[str, float]]]
 type _DailyTargets = Mapping[date, Mapping[Instrument, float]]
 
-_SETTLED_TIME = time(18)
-_HOLDING_PERIOD = timedelta(days=PREDICTION_DAYS * 7 // 5)
+_SETTLED_TIME = time(20, 30)
+HOLDING_PERIOD = timedelta(days=PREDICTION_DAYS * 7 // 5)
 # 앞 통계량들로 설명되지 않고 남은 몫이 이보다 작으면 계수를 하나로 정할 수 없다고 본다.
 _MIN_INDEPENDENT_SHARE = 1e-9
 
@@ -87,7 +87,7 @@ def train_rank_linear_model(
         prediction_name=PREDICTION_NAME,
         markets=frozenset({market}),
         asset_classes=frozenset({AssetClass.STOCK}),
-        holding_period=HoldingPeriod(minimum=_HOLDING_PERIOD, maximum=_HOLDING_PERIOD),
+        holding_period=HoldingPeriod(minimum=HOLDING_PERIOD, maximum=HOLDING_PERIOD),
         data=(DataRequirement(market=market, interval=BarInterval.DAY, lookback=FEATURE_WINDOW),),
         training_period=period,
         description="종목군 안의 순위를 쓰는 중기 모멘텀 선형 회귀",
