@@ -1,6 +1,6 @@
 """성과 지표: 손 계산, empyrical 검산, 계산할 수 없는 경우, 연도별 표, 상관, 입력 검사.
 
-@doc: knowledge/semantic/design/Backtest.md#5-테스트
+@doc: knowledge/semantic/design/Backtest.md#10-테스트
 """
 
 import math

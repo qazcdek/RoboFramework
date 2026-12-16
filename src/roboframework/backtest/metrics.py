@@ -88,7 +88,7 @@ def compute_metrics(
     @doc: knowledge/semantic/design/Backtest.md#34-compute_metrics
     """
     _require_inputs(records, initial_equity, initial_index)
-    _require_annualization(annualization)
+    require_annualization(annualization)
     equities = [initial_equity, *(record.equity for record in records)]
     returns = _simple_returns(equities)
     excess = list(
@@ -243,7 +243,11 @@ def _require_inputs(records: object, initial_equity: object, initial_index: obje
     _require_positive(initial_index, "initial_index")
 
 
-def _require_annualization(value: object) -> None:
+def require_annualization(value: object) -> None:
+    """연환산 계수가 0보다 큰 정수인지 검사한다.
+
+    @doc: knowledge/semantic/design/Backtest.md#34-compute_metrics
+    """
     # bool은 int의 하위 클래스라서 따로 막아야 참·거짓이 계수로 섞이지 않는다.
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"annualization must be int, got {type(value).__name__}")

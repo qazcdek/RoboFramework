@@ -22,6 +22,7 @@
 - 2026-12-16: 남은 일을 backtest에 맡겼다(E163).
 - 2026-12-16: 실행기와 홀드아웃 잠금의 보고를 받아(E168) 평가에 맡겼다. 리드가 실제 시세로 확인하니 배율 추정이 카카오 5:1 분할을 4.98로 냈다(E172).
 - 2026-12-16: 평가에서 잠긴 시세가 예외로 새는 것이 나와 배율 오류와 함께 반려했다(E175, E176).
+- 2026-12-16: 고친 보고가 수락 권고를 받고(E178, E181) 사용자 결정(E184)을 받아 수락했다(E185). 남은 일은 일봉 저장소를 `DailyMarketData`로 잇는 구현이고, 일봉 저장소가 수락된 뒤 맡긴다. 평가자의 권장 사항은 I30으로 등록했다.
 
 ### 결정 사항
 - 없음
@@ -29,6 +30,7 @@
 - 지표 묶음과 정의는 권장안대로 한다(사용자 결정, E120, S14).
 - Turnover는 거래를 얼마나 많이 하는지이고 높을수록 나쁘다(비용). Fitness에서 분모에 들어가 높을수록 Fitness를 낮춘다. 백테스트 설계 문서와 결과 설명에 이 방향을 적는다(사용자 결정, E121).
 - Turnover의 거래 금액은 매수와 매도의 평균이고, 채택 전략과의 상관은 베타 없이 지수 수익률을 그대로 뺀다. 지표 모듈의 공개 인터페이스를 확정한다(사용자 결정, E159).
+- 실행기의 체결 방식, 상장폐지 평가, 잠금 범위와 시도 세기, 배율 규칙과 2020-01-02 시작, 공개 인터페이스와 장부 형식을 확정한다(사용자 결정, E184).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -40,6 +42,16 @@
 - `src/roboframework/backtest/__init__.py`
 - `src/roboframework/backtest/metrics.py`
 - `tests/unit/roboframework/backtest/test_metrics.py`
+- `src/roboframework/backtest/market_data.py`
+- `src/roboframework/backtest/runner.py`
+- `src/roboframework/backtest/splits.py`
+- `src/roboframework/backtest/holdout.py`
+- `tests/unit/roboframework/backtest/conftest.py`
+- `tests/unit/roboframework/backtest/test_market_data.py`
+- `tests/unit/roboframework/backtest/test_runner.py`
+- `tests/unit/roboframework/backtest/test_splits.py`
+- `tests/unit/roboframework/backtest/test_holdout.py`
+- `knowledge/prospective/Issue.md`
 
 ## M2-T2 국내 분봉을 매일 쌓는 수집기
 
