@@ -38,7 +38,7 @@ slot = "worker-1"
 [team.roles.connectors]
 description = "LLM, 증권사, 시장 데이터의 추상 클래스와 공통 시장 타입, 그 단위 테스트와 설계 문서"
 paths = ["src/roboframework/market.py", "src/roboframework/llm/**", "src/roboframework/broker/**", "src/roboframework/marketdata/**", "tests/unit/roboframework/test_market.py", "tests/unit/roboframework/llm/**", "tests/unit/roboframework/broker/**", "tests/unit/roboframework/marketdata/**", "knowledge/semantic/design/Connectors.md"]
-read = ["src/roboframework/__init__.py", "pyproject.toml", "knowledge/semantic/design/Engine.md"]
+read = ["src/roboframework/__init__.py", "pyproject.toml", "knowledge/semantic/design/Engine.md", "reference/api/**"]
 model = ""
 slot = "worker-3"
 
@@ -59,7 +59,7 @@ slot = "worker-2"
 [team.roles.data]
 description = "시세 저장(Parquet)과 시세 수집기, 그 단위 테스트와 설계 문서"
 paths = ["src/roboframework/storage/**", "src/roboframework/collector/**", "tests/unit/roboframework/storage/**", "tests/unit/roboframework/collector/**", "knowledge/semantic/design/Data*.md"]
-read = ["src/roboframework/__init__.py", "src/roboframework/market.py", "src/roboframework/marketdata/**", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md"]
+read = ["src/roboframework/__init__.py", "src/roboframework/market.py", "src/roboframework/marketdata/**", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md", "reference/api/**"]
 model = ""
 slot = "worker-5"
 

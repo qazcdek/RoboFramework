@@ -28,3 +28,29 @@
 - `knowledge/episodic/Ongoing.md`
 - `knowledge/episodic/Events-M2.md`
 - `knowledge/semantic/Facts.md`
+
+## M2-T2 국내 분봉을 매일 쌓는 수집기
+
+- 시작일: 2026-12-16
+- 근거 문서: [시스템 구조의 시세 출처](../semantic/Architecture.md#41-시세-출처), [외부 연결 설계의 시장 데이터 연결](../semantic/design/Connectors.md#6-시장-데이터-연결), [검토 대기 목록의 R10·R12](../prospective/ReviewQueue.md)
+- 참고 자료: `reference/api/kis/전체문서_국내주식시세발췌.md`, `reference/api/kis/API목록.csv`, `reference/api/kis/국내주식시세.md`
+
+### 계획
+- 네 역할로 나눈다. engine이 실행 의존성(pyarrow)과 검산용 개발 의존성(empyrical-reloaded)을 먼저 더한다. 그동안 connectors가 한국투자증권 시장 데이터 구현(1분봉, 종목 목록, 토큰 보관, 호출 간격)을 만든다.
+- engine이 끝나면 data가 Parquet 저장소(분봉, 수집 기록)와 분봉 수집기(하루 받기, 빠진 날 찾기, 처음 1년 받기)를 만들고, infra가 Docker 빌드에서 실행 의존성을 받게 고친다(I22의 인증서 문제).
+- 매일 정해진 때 도는 서비스는 수집기와 한국투자증권 구현이 생긴 뒤 infra에 맡긴다.
+
+### 진행 기록
+- 2026-12-16: 사용자가 R12를 정했다(E122, S15). connectors와 data가 `reference/api/**`를 읽게 했다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `knowledge/prospective/Roadmap.md`
+- `knowledge/prospective/ReviewQueue.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Events-M2.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/semantic/Facts.md`
+- `projinit.toml`
