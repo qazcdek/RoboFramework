@@ -116,6 +116,13 @@ _KOSPI_CODE = "0001"
 # 달력 50일 안의 거래일은 50일을 넘지 않으므로, 한 번에 50건인 응답이 잘리지 않는다.
 _INDEX_WINDOW_DAYS = 50
 
+_RATE_TR_ID = "FHKST03030100"
+_RATE_PATH = "/uapi/overseas-price/v1/quotations/inquire-daily-chartprice"
+_CD91_CODE = "Y0112"
+_CD91_NAME = "CD(91일)"  # 응답의 이름에서 공백을 뺀 것
+# 한 번에 오는 건수의 한도를 모른다. 확인한 62건을 넘지 않게 나눈다.
+_RATE_WINDOW_DAYS = 60
+
 _MASTER_BASE_URL = "https://new.real.download.dws.co.kr/common/master/"
 _GROUP_ASSET_CLASSES = {"ST": AssetClass.STOCK, "EF": AssetClass.ETF}
 _TRADABLE_ASSET_CLASSES = frozenset({AssetClass.STOCK, AssetClass.ETF})
@@ -272,7 +279,7 @@ class KisDailyRecord:
 
 
 class KisMarketDataSource(MarketDataSource):
-    """한국투자증권 시장 데이터 공급원. 국내 주식·ETF의 종목 목록, 시세, KOSPI 종가를 준다.
+    """한국투자증권 시장 데이터 공급원. 국내 주식·ETF의 종목 목록과 시세, KOSPI 종가, 금리를 준다.
 
     @doc: knowledge/semantic/design/Connectors.md#611-만들기
     """
@@ -403,37 +410,73 @@ class KisMarketDataSource(MarketDataSource):
 
         @doc: knowledge/semantic/design/Connectors.md#6111-kospi-일별-종가
         """
-        for value, name in ((start, "start"), (end, "end")):
-            if not isinstance(value, date) or isinstance(value, datetime):
-                raise TypeError(f"{name} must be date, got {type(value).__name__}")
-        if start > end:
-            raise ValueError(f"start {start} must not be after end {end}")
+        _require_day_range(start, end)
         self._require_live("index closes")
         closes: dict[date, Decimal] = {}
-        for window_start, window_end in _date_windows(start, end, _INDEX_WINDOW_DAYS):
-            payload = self._query(
-                _INDEX_TR_ID,
-                _INDEX_PATH,
-                {
-                    "FID_COND_MRKT_DIV_CODE": "U",
-                    "FID_INPUT_ISCD": _KOSPI_CODE,
-                    "FID_INPUT_DATE_1": window_start.strftime("%Y%m%d"),
-                    "FID_INPUT_DATE_2": window_end.strftime("%Y%m%d"),
-                    "FID_PERIOD_DIV_CODE": "D",
-                },
-            )
-            if payload.get("output2") is None:
-                raise malformed_error(f"{_INDEX_TR_ID} has no output2")
-            for row in _output_rows(payload):
-                day = _row_date(row)
-                if day is None or not start <= day <= end:
-                    continue
+        params = {"FID_COND_MRKT_DIV_CODE": "U", "FID_INPUT_ISCD": _KOSPI_CODE}
+        for _, rows in self._dated_rows(
+            _INDEX_TR_ID, _INDEX_PATH, params, start, end, _INDEX_WINDOW_DAYS
+        ):
+            for day, row in rows:
                 close = _decimal_field(row, "bstp_nmix_prpr")
                 if close <= 0:
                     raise malformed_error(f"KOSPI close on {day} must be positive, got {close}")
                 if closes.setdefault(day, close) != close:
                     raise malformed_error(f"two different KOSPI closes on {day}")
         return {day: closes[day] for day in sorted(closes)}
+
+    def get_cd91_rates(self, start: date, end: date) -> dict[date, Decimal]:
+        """start부터 end까지(양 끝 포함) CD 91일 금리(연이율, %)를 날짜 순서로 돌려준다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6112-cd-91일-금리
+        """
+        _require_day_range(start, end)
+        self._require_live("interest rates")
+        rates: dict[date, Decimal] = {}
+        params = {"FID_COND_MRKT_DIV_CODE": "I", "FID_INPUT_ISCD": _CD91_CODE}
+        for payload, rows in self._dated_rows(
+            _RATE_TR_ID, _RATE_PATH, params, start, end, _RATE_WINDOW_DAYS
+        ):
+            output = payload.get("output1")
+            name = output.get("hts_kor_isnm") if isinstance(output, dict) else None
+            compact = "".join(name.split()) if isinstance(name, str) else ""
+            if compact != _CD91_NAME and (compact or rows):
+                raise malformed_error(f"{_CD91_CODE} is not the 91-day CD rate: {name!r}")
+            for day, row in rows:
+                rate = _decimal_field(row, "ovrs_nmix_prpr")
+                if rates.setdefault(day, rate) != rate:
+                    raise malformed_error(f"two different 91-day CD rates on {day}")
+        return {day: rates[day] for day in sorted(rates)}
+
+    def _dated_rows(
+        self,
+        tr_id: str,
+        path: str,
+        params: Mapping[str, str],
+        start: date,
+        end: date,
+        window_days: int,
+    ) -> Iterator[tuple[dict[str, object], list[tuple[date, dict[str, object]]]]]:
+        """기간을 나눠 부르고, 응답마다 기간 안의 날짜가 있는 행을 함께 낸다."""
+        for window_start, window_end in _date_windows(start, end, window_days):
+            payload = self._query(
+                tr_id,
+                path,
+                {
+                    **params,
+                    "FID_INPUT_DATE_1": window_start.strftime("%Y%m%d"),
+                    "FID_INPUT_DATE_2": window_end.strftime("%Y%m%d"),
+                    "FID_PERIOD_DIV_CODE": "D",
+                },
+            )
+            if payload.get("output2") is None:
+                raise malformed_error(f"{tr_id} has no output2")
+            rows = []
+            for row in _output_rows(payload):
+                day = _row_date(row)
+                if day is not None and start <= day <= end:
+                    rows.append((day, row))
+            yield payload, rows
 
     def _require_live(self, what: str) -> None:
         if self._environment is not KisEnvironment.LIVE:
@@ -755,6 +798,14 @@ def _parse_master_line(line: str, layout: _MasterLayout) -> _MasterEntry | None:
     return _MasterEntry(info=info, in_index=layout.member_flags(flag))
 
 
+def _require_day_range(start: date, end: date) -> None:
+    for value, name in ((start, "start"), (end, "end")):
+        if not isinstance(value, date) or isinstance(value, datetime):
+            raise TypeError(f"{name} must be date, got {type(value).__name__}")
+    if start > end:
+        raise ValueError(f"start {start} must not be after end {end}")
+
+
 def _date_windows(first: date, last: date, days: int) -> Iterator[tuple[date, date]]:
     """first부터 last까지(양 끝 포함)를 days일씩 나눈 구간을 오랜 것부터 낸다."""
     start = first
@@ -827,9 +878,10 @@ def _make_bar(
 
 
 def _daily_bar(instrument: Instrument, start: datetime, row: dict[str, object]) -> Bar | None:
-    """거래가 멈춘 날은 가격이 모두 앞 종가이고 거래량만 0이다. 그런 날은 None."""
-    bar = _make_bar(instrument, BarInterval.DAY, start, row, "stck_clpr", "acml_vol")
-    return None if bar is None or bar.volume == 0 else bar
+    """거래량이 0인 날은 None. 그런 날은 종가가 고가보다 높을 수도 있어 가격을 검사하지 않는다."""
+    if _decimal_field(row, "acml_vol") == 0:
+        return None
+    return _make_bar(instrument, BarInterval.DAY, start, row, "stck_clpr", "acml_vol")
 
 
 def _daily_record(

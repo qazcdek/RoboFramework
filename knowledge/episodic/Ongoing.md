@@ -128,7 +128,7 @@
 - 시작일: 2026-12-16
 - 근거 문서: [시스템 구조의 시세 출처](../semantic/Architecture.md#41-시세-출처), [외부 연결 설계의 시장 데이터 연결](../semantic/design/Connectors.md#6-시장-데이터-연결), [검토 대기 목록의 R10·R12](../prospective/ReviewQueue.md)
 - 참고 자료: `reference/api/data-go-kr/금융위원회_시세정보.md`, `reference/api/krx/주식명세.md`, `reference/api/krx/호출주소와샘플응답.md`, `reference/api/krx/이용약관.md`, `reference/api/kis/전체문서_국내주식시세발췌.md`
-- 관련 이슈: I35, I37
+- 관련 이슈: I35, I37, I40
 
 ### 계획
 - connectors가 KRX 원주가 일봉과, 한국투자증권 일봉의 락 구분·분할 비율을 주는 구현을 먼저 만든다. 저장 형식과 관계없는 일이라 M2-T2의 답(E150)을 기다리지 않는다.
@@ -148,6 +148,8 @@
 - 2026-12-16: connectors의 조회와 I35, I37을 수락했다(E208, E223, E231). 고친 뒤 실제 시세로 2020년 1월의 열 종목을 처음부터 끝까지 받고, 다시 실행과 닷새 뒤의 실행, 백테스트 시세 입력으로 읽기까지 확인했다. ETF는 하루 약 1,200개 중 약 280개의 상장주식수가 바뀐다(2026년 12월). data의 고친 보고를 받았다(E224).
 - 2026-12-16: 고친 수집기를 실제 시세로 다시 돌려 확인하고(E236, E237) 수락했다(E243). ETF의 분할을 공식 자료로 찾는 방법을 조사했다(E239, E242).
 - 2026-12-17: 전체 종목의 일봉을 `private/data`에 받기 시작했다(E260).
+- 2026-12-17: 원주가(1,707거래일), KOSPI 종가, 증권그룹은 모두 받았다. 수정주가는 일부 종목을 받은 뒤 거래 없던 ETF 0113P0의 2026-12-16 응답에서 멈췄다. I40으로 고친 뒤 이어서 받는다(E277).
+- 2026-12-17: I40을 수락했다(E285, E286). 고친 코드로 수정주가를 멈춘 곳부터 이어 받고 있다.
 
 ### 결정 사항
 - 없음
@@ -267,6 +269,7 @@
 - 2026-12-16: 두 역할에 맡겼다(E256, E257).
 - 2026-12-17: 단순 매매 정책과 워크포워드를 수락했다(E266, E270, E271).
 - 2026-12-17: 무위험 수익률을 넘는 종목만 사는 모델과, 고르는 날에만 매매하는 것을 네 역할에 맡겼다(E272~E275).
+- 2026-12-17: connectors의 CD 91일 금리 조회를 수락했다(E276, E282).
 
 ### 결정 사항
 - 종목 수와 바꾸는 주기는 잠정 결정이다(R15).
@@ -297,3 +300,6 @@
 - `tests/unit/roboframework/backtest/test_market_data.py`
 - `tests/unit/roboframework/backtest/test_model_strategy.py`
 - `tests/unit/roboframework/backtest/test_validation.py`
+- `knowledge/semantic/design/Connectors.md`
+- `src/roboframework/marketdata/kis.py`
+- `tests/unit/roboframework/marketdata/test_kis.py`

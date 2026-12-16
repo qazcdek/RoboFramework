@@ -176,7 +176,7 @@ src/roboframework/
 
 ### 6.1 한국투자증권 시장 데이터
 
-[roboframework.marketdata.kis](../../../src/roboframework/marketdata/kis.py)에 있다. 한국투자증권 Open API와 종목 마스터 파일로 국내 주식·ETF의 종목 목록, 1분봉, 수정주가 일봉, 증권그룹과 KOSPI 일별 종가를 준다. 수집기(M2-T2)가 이 구현으로 매일 분봉을 받는다. 근거 자료는 [국내 주식 시세 API](../../../reference/api/kis/국내주식시세.md)(마스터 파일 주소), [호출 유량 안내](../../../reference/api/kis/호출유량안내.md)(호출 한도), [전체문서 발췌](../../../reference/api/kis/전체문서_국내주식시세발췌.md)(토큰, 기간별 시세, 일별·당일 분봉의 필드), [API 목록](../../../reference/api/kis/API목록.csv)(모의 지원 여부), [실제 응답 확인](../../../reference/api/kis/실제응답확인.md)(실전 키로 부른 결과)이다.
+[roboframework.marketdata.kis](../../../src/roboframework/marketdata/kis.py)에 있다. 한국투자증권 Open API와 종목 마스터 파일로 국내 주식·ETF의 종목 목록, 1분봉, 수정주가 일봉, 증권그룹, KOSPI 일별 종가, CD 91일 금리를 준다. 수집기(M2-T2)가 이 구현으로 매일 분봉을 받는다. 근거 자료는 [국내 주식 시세 API](../../../reference/api/kis/국내주식시세.md)(마스터 파일 주소), [호출 유량 안내](../../../reference/api/kis/호출유량안내.md)(호출 한도), [전체문서 발췌](../../../reference/api/kis/전체문서_국내주식시세발췌.md)(토큰, 기간별 시세, 일별·당일 분봉의 필드), [API 목록](../../../reference/api/kis/API목록.csv)(모의 지원 여부), [실제 응답 확인](../../../reference/api/kis/실제응답확인.md)(실전 키로 부른 결과)이다.
 
 #### 6.1.1 만들기
 
@@ -256,6 +256,8 @@ src/roboframework/
 
 - 영업일자가 빈 행은 건너뛴다. 응답에 빈 객체가 올 수 있기 때문이다.
 - 일봉에서 거래량이 0인 행은 체결이 없던 날로 보고 봉을 만들지 않는다. 거래가 멈춘 날은 시가·고가·저가·종가가 모두 앞 종가이고 거래량만 0으로 오므로([실제 응답 확인](../../../reference/api/kis/실제응답확인.md)), 가격만 보면 사고팔 수 없던 날이 거래된 날로 보인다. `get_bars`는 그날 봉을 주지 않고 `get_daily_records`는 `bar=None`을 준다.
+  - 거래량을 가격보다 먼저 본다. 거래량이 0이면 가격은 읽지도 검사하지도 않는다. 거래가 없던 날은 종가가 고가보다 높게 오기도 하기 때문이다(ETF 0113P0의 2026-12-16은 시가·고가·저가 103465, 종가 103480). 거래량이 빈 값이거나 숫자가 아니면 `MALFORMED`다.
+  - 분봉은 거래량을 따로 보지 않는다. 거래량이 0인 분봉도 가격이 맞으면 봉으로 주고, 맞지 않으면 `MALFORMED`다. 거래량이 0이면서 가격이 맞지 않는 분봉은 아직 보지 못했다.
 - 시가·고가·저가·종가 가운데 0이 있는 행은 체결이 없던 구간으로 보고 봉을 만들지 않는다. 기간별 시세의 `mod_yn`이 "체결이 발생하지 않아 시가가 없을 경우"를 따로 알리기 때문이다. 거래가 없던 구간의 봉은 빠질 수 있다는 [MarketDataSource](#6-시장-데이터-연결)의 약속 안이다.
 - 가격과 거래량은 응답 문자열을 그대로 `Decimal`로 바꾼다. `float`를 거치지 않는다. 숫자가 아니거나 봉 규칙(`low ≤ open, close ≤ high` 등)을 어기면 `MarketDataError`다.
 - 같은 시각의 봉이 두 번 오면 값이 같을 때 하나만 두고, 다르면 `MarketDataError`다. 범위 밖 봉은 버리고 시각 순서로 돌려준다.
@@ -344,6 +346,16 @@ src/roboframework/
 - 영업일자가 빈 행과 기간 밖의 행은 버린다. 거래일이 없는 기간은 빈 딕셔너리다. `output2`가 없거나 배열이 아님, 숫자가 아니거나 0 이하인 종가, 같은 날의 다른 종가는 `MALFORMED`다.
 - 장이 열려 있는 날을 넣으면 그때의 지수가 종가 자리에 올 수 있다. 부르는 쪽은 장이 끝난 날까지만 요청한다.
 - 실전만 된다. 모의 환경은 HTTP를 부르기 전에 `UnsupportedRequestError`다. `start`와 `end`가 `date`가 아니거나 `datetime`이면 `TypeError`, `start`가 `end`보다 늦으면 `ValueError`다.
+
+#### 6.1.12 CD 91일 금리
+
+[KisMarketDataSource.get_cd91_rates](../../../src/roboframework/marketdata/kis.py#KisMarketDataSource.get_cd91_rates)`(start: date, end: date) -> dict[date, Decimal]`은 `start`부터 `end`까지(양 끝 포함) CD 91일 금리를 날짜 순서로 준다. 값은 연이율(%)이다(예: `3.4200`). 무위험 수익률로 쓴다. 값이 있는 날만 있으므로 주식의 거래일과 다를 수 있다.
+
+- 해외주식 종목/지수/환율기간별시세(FHKST03030100, `GET /uapi/overseas-price/v1/quotations/inquire-daily-chartprice`)를 인자 `FID_COND_MRKT_DIV_CODE=I`, `FID_INPUT_ISCD=Y0112`, `FID_INPUT_DATE_1`, `FID_INPUT_DATE_2`, `FID_PERIOD_DIV_CODE=D`로 부르고 `output2`의 `stck_bsop_date`와 `ovrs_nmix_prpr`을 쓴다. 해외주식 API이지만 국내 금리도 준다. 코드 `Y0112`는 공식 문서에 없고 응답의 이름으로 찾은 것이다([실제 응답 확인](../../../reference/api/kis/실제응답확인.md)).
+- 이름 확인: 공식 문서에 없는 코드라 뜻이 바뀌어도 알 수 없다. 그래서 응답마다 `output1.hts_kor_isnm`이 `C D (91일)`인지 본다(공백 차이는 무시). 다른 이름이면 `MALFORMED`다. 이름이 없거나 비었으면 자료가 있는 행이 하나도 없을 때만 빈 결과로 보고, 행이 있으면 `MALFORMED`다.
+- 나눠 부르기: 한 번에 오는 건수의 한도를 모르고, 62건이 한 번에 온 것만 확인했다. 그래서 기간을 달력 60일씩 나눠 오랜 창부터 부른다. 60일 안의 값은 60건을 넘을 수 없으므로 확인한 건수 안이다. 1년은 7번이다.
+- 금리는 응답 문자열을 그대로 `Decimal`로 바꾼다. 0과 음수도 올바른 값으로 준다. 빈 값이나 숫자가 아닌 값은 `MALFORMED`다.
+- 그 밖(빈 행과 기간 밖의 행, `output2`가 없음, 같은 날의 다른 값, 입력 검사)은 [6.1.11](#6111-kospi-일별-종가)과 같다. 실전에서만 확인했으므로 모의 환경은 `UnsupportedRequestError`다. 오늘 값은 아직 정해지지 않았을 수 있으므로 부르는 쪽은 끝난 날까지만 요청한다.
 
 ### 6.2 공공데이터포털 일봉(원주가)
 
@@ -548,7 +560,7 @@ src/roboframework/
 | [llm/test_client](../../../tests/unit/roboframework/llm/test_client.py) | [4. LLM 연결](#4-llm-연결): 메시지와 사용량 검사, 사용량 더하기, `complete`의 입력 검사와 결과 검사, 실패 사용량, 증권사 패키지를 가져오지 않음 |
 | [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호 |
 | [marketdata/test_source](../../../tests/unit/roboframework/marketdata/test_source.py) | [6. 시장 데이터 연결](#6-시장-데이터-연결): 종목 조회, 봉 조회의 입력 검사와 결과 검사, 예외의 종류와 코드([6.3](#63-에러-종류)) |
-| [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 종목 목록과 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI 종가의 나눠 부르기, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다. |
+| [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 종목 목록과 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI 종가와 CD 91일 금리의 나눠 부르기, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다. |
 | [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, `send_request`의 종류와 키 숨기기, 키 검사 |
 | [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |
 | [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분과 종류. 가짜 HTTP만 쓴다. |

@@ -1066,6 +1066,45 @@ def test_daily_rows_without_volume_have_no_bar(
     assert [(r.day, r.bar is None) for r in records] == [(halted, True), (TRADING_DAY, False)]
 
 
+def _inconsistent_day_row(volume: str) -> dict[str, str]:
+    """종가가 고가보다 높은 행. 거래량 0으로 실제로 온 적이 있다(0113P0, 2026-12-16)."""
+    prices = dict.fromkeys(("stck_oprc", "stck_hgpr", "stck_lwpr"), "103465")
+    return _day_row(TRADING_DAY, 0, **prices, stck_clpr="103480", acml_vol=volume)
+
+
+def test_prices_of_days_without_volume_are_not_checked(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """거래량이 0이면 가격이 서로 맞지 않아도 거래가 없던 날이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#616-봉-응답의-공통-규칙
+    """
+    fake.day_rows = [_inconsistent_day_row("0")]
+    source = make_source()
+    assert source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY)) == ()
+    (record,) = source.get_daily_records(SAMSUNG, *_day_range(TRADING_DAY))
+    assert record == KisDailyRecord(day=TRADING_DAY, bar=None, ex_code=None, split_rate=None)
+
+
+@pytest.mark.parametrize("volume", ["1", "-1", "", "없음"])
+def test_inconsistent_prices_with_other_volumes_raise(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, volume: str
+) -> None:
+    """거래량이 0이 아니거나 숫자가 아니면 가격이 맞지 않는 행은 MALFORMED다.
+
+    @doc: knowledge/semantic/design/Connectors.md#616-봉-응답의-공통-규칙
+    """
+    fake.day_rows = [_inconsistent_day_row(volume)]
+    source = make_source()
+    for fetch in (
+        lambda: source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY)),
+        lambda: source.get_daily_records(SAMSUNG, *_day_range(TRADING_DAY)),
+    ):
+        with pytest.raises(MarketDataError) as raised:
+            fetch()
+        assert raised.value.kind is FailureKind.MALFORMED
+
+
 @pytest.mark.parametrize(
     ("value", "ratio"),
     [
@@ -1553,4 +1592,156 @@ def test_kospi_closes_reject_bad_requests_without_http(
         source.get_kospi_closes(TRADING_DAY, TRADING_DAY - timedelta(days=1))
     with pytest.raises(UnsupportedRequestError):
         make_source(environment=KisEnvironment.PAPER).get_kospi_closes(TRADING_DAY, TRADING_DAY)
+    assert fake.requests == []
+
+
+# CD 91일 금리
+
+
+def _rate_response(rows: object, name: object = "C D (91일)") -> HttpResponse:
+    output = {"hts_kor_isnm": name}
+    return _json({"rt_cd": "0", "msg_cd": "MCA00000", "output1": output, "output2": rows})
+
+
+def _rate_row(day: date, rate: object) -> dict[str, object]:
+    return {"stck_bsop_date": day.strftime("%Y%m%d"), "ovrs_nmix_prpr": rate}
+
+
+def test_cd91_rates_over_a_long_range_miss_no_day(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """한 번에 최근 62건만 오는 서버에서 2년치를 60일씩 나눠 불러 모든 날을 날짜 순서로 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6112-cd-91일-금리
+    """
+    start, end = date(2025, 1, 2), date(2026, 12, 15)
+    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    expected = {day: Decimal(f"3.{1000 + i}") for i, day in enumerate(days)}
+    server = expected | dict.fromkeys(
+        (start - timedelta(days=1), end + timedelta(days=1)), Decimal("9.0000")
+    )
+
+    def http(request: HttpRequest) -> HttpResponse:
+        if request.headers.get("tr_id") != "FHKST03030100":
+            return fake(request)
+        fake.requests.append(request)
+        params = dict(parse_qsl(urlsplit(request.url).query))
+        rows = [
+            _rate_row(day, str(rate))
+            for day, rate in sorted(server.items(), reverse=True)
+            if params["FID_INPUT_DATE_1"] <= day.strftime("%Y%m%d") <= params["FID_INPUT_DATE_2"]
+        ]
+        return _rate_response(rows[:62])
+
+    rates = make_source(http=http).get_cd91_rates(start, end)
+    assert rates == expected
+    assert list(rates) == days
+    assert all(type(rate) is Decimal for rate in rates.values())
+    calls = fake.api_requests("FHKST03030100")
+    assert calls[0] == {
+        "FID_COND_MRKT_DIV_CODE": "I",
+        "FID_INPUT_ISCD": "Y0112",
+        "FID_INPUT_DATE_1": "20250102",
+        "FID_INPUT_DATE_2": "20250302",
+        "FID_PERIOD_DIV_CODE": "D",
+    }
+    assert calls[-1]["FID_INPUT_DATE_2"] == "20261215"
+    assert urlsplit(fake.requests[-1].url).path == (
+        "/uapi/overseas-price/v1/quotations/inquire-daily-chartprice"
+    )
+
+
+def test_cd91_rates_may_be_zero_or_negative(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """0과 음수 금리도 그대로 주고, 빈 행과 기간 밖의 행은 버린다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6112-cd-91일-금리
+    """
+    before = TRADING_DAY - timedelta(days=1)
+    fake.queued = [
+        _rate_response(
+            [
+                _rate_row(TRADING_DAY, "-0.1000"),
+                _rate_row(before, "0.0000"),
+                _rate_row(before - timedelta(days=1), "3.4200"),
+                {"stck_bsop_date": ""},
+            ]
+        )
+    ]
+    rates = make_source().get_cd91_rates(before, TRADING_DAY)
+    assert rates == {before: Decimal("0"), TRADING_DAY: Decimal("-0.1")}
+
+
+@pytest.mark.parametrize("name", ["C D (91일)", "", None])
+def test_cd91_rates_of_a_range_without_values_are_empty(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, name: object
+) -> None:
+    """값이 없는 기간은 이름이 비어 있어도 빈 결과다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6112-cd-91일-금리
+    """
+    fake.queued = [_rate_response([], name)]
+    assert make_source().get_cd91_rates(TRADING_DAY, TRADING_DAY) == {}
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        _rate_response(None),
+        _rate_response([_rate_row(TRADING_DAY, "")]),
+        _rate_response([_rate_row(TRADING_DAY, "-")]),
+        _rate_response([_rate_row(TRADING_DAY, "NaN")]),
+        _rate_response([_rate_row(TRADING_DAY, 3.42)]),
+        _rate_response([{"stck_bsop_date": "20261215"}]),
+        _rate_response([_rate_row(TRADING_DAY, "3.42"), _rate_row(TRADING_DAY, "3.43")]),
+        _rate_response([_rate_row(TRADING_DAY, "3.42")], "C P (91일)"),
+        _rate_response([_rate_row(TRADING_DAY, "3.42")], ""),
+        _rate_response([_rate_row(TRADING_DAY, "3.42")], None),
+        _rate_response([], "콜(1일)"),
+    ],
+)
+def test_malformed_cd91_rates_raise(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, response: HttpResponse
+) -> None:
+    """빈 값, 숫자가 아닌 값, 같은 날의 다른 값, 다른 금리의 이름은 MALFORMED다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6112-cd-91일-금리
+    """
+    fake.queued = [response]
+    with pytest.raises(MarketDataError) as raised:
+        make_source().get_cd91_rates(TRADING_DAY, TRADING_DAY)
+    assert raised.value.kind is FailureKind.MALFORMED
+
+
+def test_cd91_rates_fail_like_other_queries(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """에러 종류와 다시 부르기는 다른 조회와 같다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6112-cd-91일-금리
+    """
+    fake.queued = [_json(RATE_LIMITED, 500)]
+    with pytest.raises(KisApiError) as raised:
+        make_source().get_cd91_rates(TRADING_DAY, TRADING_DAY)
+    assert raised.value.kind is FailureKind.RATE_LIMIT
+    fake.queued = [_json(RATE_LIMITED, 500), _rate_response([_rate_row(TRADING_DAY, "3.4200")])]
+    rates = make_source(max_rate_limit_retries=1).get_cd91_rates(TRADING_DAY, TRADING_DAY)
+    assert rates == {TRADING_DAY: Decimal("3.42")}
+
+
+def test_cd91_rates_reject_bad_requests_without_http(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """날짜가 아니거나 순서가 거꾸로이거나 모의 환경이면 HTTP를 부르지 않고 거부한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6112-cd-91일-금리
+    """
+    source = make_source()
+    with pytest.raises(TypeError):
+        source.get_cd91_rates(NOW, TRADING_DAY)
+    with pytest.raises(ValueError):
+        source.get_cd91_rates(TRADING_DAY, TRADING_DAY - timedelta(days=1))
+    with pytest.raises(UnsupportedRequestError):
+        make_source(environment=KisEnvironment.PAPER).get_cd91_rates(TRADING_DAY, TRADING_DAY)
     assert fake.requests == []
