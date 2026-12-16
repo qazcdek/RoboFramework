@@ -120,3 +120,15 @@
   - 날짜: 2026-12-16
   - 작업: M2-T2
   - 주체: 리드 → connectors
+- E126 보고: M2-T2 engine 의존성. pyarrow(실행, ≥26.0)와 empyrical-reloaded(dev, ≥0.7.3)를 더하고 잠금 파일과 엔진 설계 1절을 고쳤다. pytest 467 통과·3 건너뜀. 결과는 막힘이다. 작업자의 `projinit check` 명령이 auto mode 분류기에 막혀 돌지 않았다. 리드가 평소 검사로 전체 검사를 돌려 통과를 확인했고 평가에 넘긴다.
+  - 날짜: 2026-12-16
+  - 작업: M2-T2
+  - 주체: engine → 리드
+- E127 보고: M2-T2 engine 평가. 수락 권고, 반려 기준·올릴 결정 없음. 완료 조건 1~3을 확인했고 pytest를 다시 돌려 통과했다. 평가자도 `projinit check`는 분류기에 막혀 리드의 전체 검사 결과에 기댔다.
+  - 날짜: 2026-12-16
+  - 작업: M2-T2
+  - 주체: evaluator → 리드
+- E128 수락: M2-T2 engine 의존성(pyarrow, empyrical-reloaded)과 엔진 설계 1절 의존성 표.
+  - 날짜: 2026-12-16
+  - 작업: M2-T2
+  - 주체: 리드 → engine

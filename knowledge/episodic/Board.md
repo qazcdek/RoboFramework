@@ -4,17 +4,6 @@
 
 ## 맡긴 일
 
-### M2-T2 → engine
-- 목표: 엔진 패키지에 첫 실행 의존성 `pyarrow`(Parquet 저장)와 개발 의존성 `empyrical-reloaded`(백테스트 지표 검산)를 더한다.
-- 범위: engine의 쓰는 곳 안에서 한다. `pyproject.toml`의 `dependencies`와 `dev` 그룹, `uv.lock`, 엔진 설계 문서의 의존성 설명. 고칠 파일 예: `pyproject.toml`, `uv.lock`, `knowledge/semantic/design/Engine.md`. Dockerfile은 infra가 따로 고치므로 건드리지 않는다.
-- 완료 조건: 아래를 모두 만족한다.
-  1. `pyarrow`가 실행 의존성, `empyrical-reloaded`가 `dev` 그룹에 있고 하한 버전을 적었다. `uv lock`으로 잠금 파일을 다시 만들었다.
-  2. 엔진 설계 문서에 두 의존성과 그 이유(Parquet 저장, 지표 검산은 테스트에서만)를 적었다. 연결 모듈은 표준 라이브러리만 쓴다는 원칙(외부 연결 설계 1절)은 그대로이고, `pyarrow`는 저장소(`roboframework.storage`)에서만 쓴다고 적었다.
-  3. `uv sync`와 `uv run python -c "import pyarrow, empyrical"`가 된다.
-  4. `uv run pytest`와 `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.4 projinit check`가 통과한다.
-- 평가: 간단
-- 참고: 공유 요약 "시세 저장 결정(R12)", "백테스트 지표 결정(S14)".
-
 ### M2-T2 → connectors
 - 목표: 한국투자증권 Open API로 국내 주식 1분봉과 종목 목록을 주는 `MarketDataSource` 구현을 만든다. 수집기(data)가 이 구현으로 매일 분봉을 받는다.
 - 범위: connectors의 쓰는 곳 안에서 한다. 외부 연결 설계 문서에 구현 절을 먼저 쓰고, 목업, 구현, 단위 테스트 순으로 만든다. 고칠 파일 예: `knowledge/semantic/design/Connectors.md`, `src/roboframework/marketdata/kis.py`, `tests/unit/roboframework/marketdata/test_kis.py`.

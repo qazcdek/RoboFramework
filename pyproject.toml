@@ -3,10 +3,13 @@ name = "roboframework"
 version = "0.1.0"
 description = "RoboFramework engine"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pyarrow>=26.0",
+]
 
 [dependency-groups]
 dev = [
+    "empyrical-reloaded>=0.7.3",
     "pytest>=8.3",
 ]
 

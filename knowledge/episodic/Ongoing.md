@@ -42,6 +42,7 @@
 
 ### 진행 기록
 - 2026-12-16: 사용자가 R12를 정했다(E122, S15). connectors와 data가 `reference/api/**`를 읽게 했다.
+- 2026-12-16: engine과 connectors에 맡겼다(E124, E125). engine 의존성을 수락했다(E126~E128). 작업자와 평가자의 `projinit check` 명령은 auto mode 분류기에 막혀, 리드가 전체 검사를 돌려 통과를 확인했다.
 
 ### 결정 사항
 - 없음
@@ -54,3 +55,6 @@
 - `knowledge/episodic/Board.md`
 - `knowledge/semantic/Facts.md`
 - `projinit.toml`
+- `pyproject.toml`
+- `uv.lock`
+- `knowledge/semantic/design/Engine.md`

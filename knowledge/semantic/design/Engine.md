@@ -8,13 +8,24 @@
 
 | 파일 | 내용 |
 | --- | --- |
-| `pyproject.toml` | 배포판 이름 `roboframework`, 버전, `requires-python = ">=3.12"`, 빌드 백엔드 `uv_build`, 개발 의존성 그룹 `dev`(pytest), pytest 설정 |
+| `pyproject.toml` | 배포판 이름 `roboframework`, 버전, `requires-python = ">=3.12"`, 실행 의존성(`dependencies`), 빌드 백엔드 `uv_build`, 개발 의존성 그룹 `dev`, pytest 설정 |
 | `uv.lock` | uv가 만든 잠금 파일. 손으로 고치지 않는다. |
 | `.python-version` | 개발에 쓰는 Python 버전 `3.12`. 지원하는 가장 낮은 버전으로 개발해 그 위 버전 전용 문법이 섞이지 않게 한다. |
 
 - 패키지는 src 배치다. `uv_build`가 `src/roboframework/`를 패키지로 묶고, `uv sync`(또는 `uv run`)가 가상 환경 `.venv/`에 편집 가능 모드로 설치한다. 그래서 테스트는 저장소의 소스를 그대로 임포트한다.
-- 실행 의존성은 아직 없다. PyTorch는 모델 작업(M2)에서 더한다.
-- pytest는 `[dependency-groups]`의 `dev` 그룹에 둔다. uv는 `dev` 그룹을 기본으로 설치하므로 `uv run pytest`가 따로 설정 없이 돈다.
+- 의존성은 `pyproject.toml`에 하한 버전(`>=`)으로 적고, 실제로 쓰는 버전은 `uv.lock`이 고정한다. 의존성을 더하거나 빼면 `uv add`·`uv remove`(또는 `pyproject.toml`을 고친 뒤 `uv lock`)로 잠금 파일을 다시 만들고, 아래 표도 고친다.
+- 실행 의존성은 엔진을 설치하면 함께 설치되고, `dev` 그룹은 개발과 테스트에서만 쓴다. uv는 `dev` 그룹을 기본으로 설치하므로 `uv sync`와 `uv run pytest`가 따로 설정 없이 돈다.
+
+| 의존성 | 구분 | 하한 | 쓰는 곳 | 이유 |
+| --- | --- | --- | --- | --- |
+| `pyarrow` | 실행(`dependencies`) | 26.0 | `roboframework.storage`만 | 시세를 사용자 데이터 폴더의 Parquet 파일로 쓰고 읽는다(시세 저장 결정 R12). 가격을 Parquet decimal로, 시각을 UTC로 저장하는 데 쓴다. |
+| `empyrical-reloaded` | 개발(`dev` 그룹) | 0.7.3 | 테스트만 | 백테스트 지표 가운데 표준 지표(Sharpe, 최대 하락률 등)를 테스트에서 검산한다(백테스트 지표 결정 S14). 지표는 `roboframework.backtest`가 직접 구현하고 엔진 코드는 이 라이브러리를 가져오지 않는다. |
+| `pytest` | 개발(`dev` 그룹) | 8.3 | 테스트만 | 테스트 실행([4. 테스트](#4-테스트)) |
+
+- `pyarrow`는 저장소 모듈 `roboframework.storage` 안에서만 가져온다. 다른 모듈은 저장소의 공개 인터페이스로 시세를 읽고 쓰며 `pyarrow`를 직접 가져오지 않는다. 그래서 저장 형식을 바꿔도 저장소 밖은 고치지 않는다.
+- 외부 연결 모듈(`roboframework.market`, `roboframework.llm`, `roboframework.broker`, `roboframework.marketdata`)이 표준 라이브러리만 쓴다는 원칙([외부 연결 설계 1절](Connectors.md#1-원칙))은 그대로다. 실행 의존성이 생겨도 이 모듈들은 `pyarrow`를 가져오지 않는다.
+- `empyrical-reloaded`는 `pandas`, `numpy`, `scipy` 등을 함께 설치하지만 모두 `dev` 그룹을 거친 것이라 엔진 실행 환경에는 들어가지 않는다. 엔진 코드(`src/roboframework/`)는 `dev` 그룹의 패키지를 가져오지 않는다.
+- PyTorch 등 모델 학습 의존성은 그것을 쓰는 작업에서 더한다.
 
 ## 2. 패키지 구조
 
