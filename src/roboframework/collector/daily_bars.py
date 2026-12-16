@@ -1,0 +1,620 @@
+"""국내 일봉(원주가, 수정주가)과 증권그룹, KOSPI 종가를 받아 쌓는 수집기.
+
+@doc: knowledge/semantic/design/Data.md#9-일봉-수집기
+"""
+
+import logging
+import os
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from itertools import batched
+from typing import Protocol
+
+from roboframework.collector.failures import (
+    CollectionStopped,
+    FailureGuard,
+    storage_failure,
+)
+from roboframework.collector.minute_bars import is_session_settled
+from roboframework.market import AssetClass, Instrument, Market, require_aware
+from roboframework.marketdata import FailureKind, MarketDataError
+from roboframework.marketdata.datagokr import DataGoKrDailyPrices
+from roboframework.marketdata.kis import KisDailyRecord
+from roboframework.storage import (
+    AdjustedDailyBarStore,
+    AdjustedDay,
+    AdjustedProgress,
+    AdjustedProgressLog,
+    CallCountLog,
+    DailyBarError,
+    FailureLog,
+    IndexCloseStore,
+    RawDailyBarStore,
+    SecurityGroupStore,
+    StopLog,
+    StopRecord,
+    StorageError,
+    check_adjusted_days,
+)
+
+_LOG = logging.getLogger(__name__)
+_MARKET = Market.KR
+_INDEX = "KOSPI"
+# 원주가 공급원이 주는 첫날.
+_FIRST_DAY = date(2020, 1, 2)
+_RAW_PUBLISHED_AT = time(13)
+_RAW_SOURCE = "data_go_kr"
+# 하루치는 주식 한 쪽과 ETF 한 쪽이다.
+_CALLS_PER_RAW_DAY = 2
+# 같은 공급원의 다른 조회도 막히는 종류.
+_SOURCE_WIDE = frozenset(
+    {
+        FailureKind.AUTH,
+        FailureKind.RATE_LIMIT,
+        FailureKind.DAILY_LIMIT,
+        FailureKind.TRANSIENT,
+    }
+)
+
+
+class RawPriceSource(Protocol):
+    """날짜 하나의 전종목 원주가를 주는 공급원.
+
+    @doc: knowledge/semantic/design/Data.md#91-만들기
+    """
+
+    def get_daily_prices(self, day: date) -> DataGoKrDailyPrices:
+        """하루치 전종목을 돌려준다."""
+
+
+class KisPriceSource(Protocol):
+    """수정주가, 증권그룹, KOSPI 종가를 주는 공급원.
+
+    @doc: knowledge/semantic/design/Data.md#91-만들기
+    """
+
+    def get_daily_records(
+        self, instrument: Instrument, start: datetime, end: datetime
+    ) -> tuple[KisDailyRecord, ...]:
+        """start 이상 end 미만인 날의 수정주가를 날짜 순서로 돌려준다."""
+
+    def get_security_group(self, instrument: Instrument) -> str:
+        """증권그룹 두 글자를 돌려준다."""
+
+    def get_kospi_closes(self, start: date, end: date) -> dict[date, Decimal]:
+        """양 끝을 포함한 기간의 KOSPI 종가를 돌려준다."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RawResult:
+    """원주가 받기의 결과.
+
+    @doc: knowledge/semantic/design/Data.md#92-원주가
+    """
+
+    collected: tuple[date, ...] = ()
+    empty: tuple[date, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GroupResult:
+    """증권그룹 받기의 결과.
+
+    @doc: knowledge/semantic/design/Data.md#93-지수-종가와-증권그룹
+    """
+
+    collected: tuple[Instrument, ...] = ()
+    failed: tuple[Instrument, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdjustedResult:
+    """수정주가 받기의 결과. 새 날이 없던 종목은 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Data.md#94-수정주가
+    """
+
+    replaced: tuple[Instrument, ...] = ()
+    updated: tuple[Instrument, ...] = ()
+    empty: tuple[Instrument, ...] = ()
+    failed: tuple[Instrument, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DailyCollection:
+    """네 단계를 모두 한 결과.
+
+    @doc: knowledge/semantic/design/Data.md#91-만들기
+    """
+
+    raw: RawResult
+    index_days: tuple[date, ...]
+    groups: GroupResult
+    adjusted: AdjustedResult
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Plan:
+    """종목 하나에서 받을 수정주가."""
+
+    instrument: Instrument
+    since: date
+    target: date
+    raw_last: date
+    is_listed: bool
+    # 겹쳐 받기 시작할 날. 전체 기간을 받아야 하면 None.
+    overlap_from: date | None
+    # 빈 결과를 시세가 없는 종목으로 적어도 되면 참.
+    may_be_empty: bool
+
+
+class _Batch:
+    """아직 저장하지 않은 수정주가와 진행."""
+
+    def __init__(self) -> None:
+        self.replaced: dict[Instrument, tuple[AdjustedDay, ...]] = {}
+        self.updated: dict[Instrument, tuple[AdjustedDay, ...]] = {}
+        self.progress: dict[str, AdjustedProgress] = {}
+
+
+def is_raw_day_published(day: date, now: datetime) -> bool:
+    """now에 그날의 원주가가 올라와 있을 때가 되었으면 참. 다음 평일 13시가 기준이다.
+
+    @doc: knowledge/semantic/design/Data.md#92-원주가
+    """
+    require_aware(now, "now")
+    following = day + timedelta(days=1)
+    while not _is_weekday(following):
+        following += timedelta(days=1)
+    return now >= datetime.combine(following, _RAW_PUBLISHED_AT, _MARKET.timezone)
+
+
+class DailyBarCollector:
+    """일봉과 백테스트에 필요한 참고 자료를 빠진 것만 받아 쌓는다.
+
+    @doc: knowledge/semantic/design/Data.md#91-만들기
+    """
+
+    def __init__(
+        self,
+        *,
+        raw_source: RawPriceSource,
+        kis_source: KisPriceSource,
+        data_dir: str | os.PathLike[str],
+        clock: Callable[[], datetime] | None = None,
+        sleep: Callable[[float], None] | None = None,
+        on_stop: Callable[[StopRecord], None] | None = None,
+        flush_every: int = 100,
+        raw_call_limit: int = 10_000,
+    ) -> None:
+        if flush_every < 1:
+            raise ValueError(f"flush_every must be at least 1, got {flush_every}")
+        if raw_call_limit < _CALLS_PER_RAW_DAY:
+            raise ValueError(
+                f"raw_call_limit must be at least {_CALLS_PER_RAW_DAY}, got {raw_call_limit}"
+            )
+        self._raw_source = raw_source
+        self._kis_source = kis_source
+        self._raw_bars = RawDailyBarStore(data_dir)
+        self._adjusted_bars = AdjustedDailyBarStore(data_dir)
+        self._groups = SecurityGroupStore(data_dir)
+        self._index_closes = IndexCloseStore(data_dir)
+        self._progress = AdjustedProgressLog(data_dir)
+        self._calls = CallCountLog(data_dir)
+        self._clock = clock if clock is not None else lambda: datetime.now(UTC)
+        self._flush_every = flush_every
+        self._raw_call_limit = raw_call_limit
+        stops = StopLog(data_dir)
+        failures = FailureLog(data_dir)
+
+        def guard(name: str) -> FailureGuard:
+            return FailureGuard(
+                collector=name,
+                stops=stops,
+                clock=self._clock,
+                sleep=sleep,
+                on_stop=on_stop,
+                failures=failures,
+            )
+
+        self._raw_guard = guard("daily_raw")
+        self._index_guard = guard("index_close")
+        self._group_guard = guard("security_group")
+        self._adjusted_guard = guard("daily_adjusted")
+
+    def collect(self) -> DailyCollection:
+        """네 단계를 차례로 한다. 멈춘 단계가 있으면 할 수 있는 단계를 마친 뒤 알린다."""
+        first_stop: CollectionStopped | None = None
+        results: list[object] = []
+        steps = (
+            self.collect_raw,
+            self.collect_index_closes,
+            self.collect_security_groups,
+            self.collect_adjusted,
+        )
+        for step in steps:
+            try:
+                results.append(step())
+            except CollectionStopped as stop:
+                first_stop = first_stop or stop
+                is_kis_blocked = step != self.collect_raw and stop.record.kind in _SOURCE_WIDE
+                if is_kis_blocked or stop.record.kind == FailureKind.STORAGE:
+                    break
+        if first_stop is not None:
+            raise first_stop
+        raw, index_days, groups, adjusted = results
+        return DailyCollection(raw=raw, index_days=index_days, groups=groups, adjusted=adjusted)
+
+    def collect_raw(self) -> RawResult:
+        """올라와 있을 날 가운데 저장하지 않은 평일을 오랜 날부터 받는다."""
+        guard = self._raw_guard
+        guard.start()
+        now = self._clock()
+        today = _local_date(now)
+        if today < _FIRST_DAY:
+            return RawResult()
+        stored = guard.storage(lambda: self._raw_bars.stored_days(_MARKET, _FIRST_DAY, today))
+        collected: list[date] = []
+        empty: list[date] = []
+        missing = [
+            day
+            for day in _weekdays(_FIRST_DAY, today)
+            if day not in stored and is_raw_day_published(day, now)
+        ]
+        for day in guard.in_turn(missing, date.isoformat):
+            key = day.isoformat()
+            try:
+                prices = guard.call(lambda asked=day: self._fetch_raw(asked), day=day, key=key)
+            except MarketDataError:
+                # 일부만 올라온 날이다. 빈 날과 같이 다음 실행에서 다시 받는다.
+                empty.append(day)
+                continue
+            if prices.is_empty:
+                empty.append(day)
+                continue
+            guard.storage(
+                lambda asked=day, found=prices: self._raw_bars.replace_day(
+                    _MARKET,
+                    asked,
+                    found.bars,
+                    found.untraded,
+                    listed_shares=found.listed_shares,
+                ),
+                day=day,
+                key=key,
+            )
+            collected.append(day)
+        guard.finish()
+        _LOG.info("daily_raw collected=%d empty=%d", len(collected), len(empty))
+        return RawResult(collected=tuple(sorted(collected)), empty=tuple(sorted(empty)))
+
+    def collect_index_closes(self) -> tuple[date, ...]:
+        """빠진 날의 KOSPI 종가를 받아 새로 저장한 날을 돌려준다."""
+        guard = self._index_guard
+        guard.start()
+        settled = self._last_settled_day()
+        if settled < _FIRST_DAY:
+            return ()
+        stored = guard.storage(lambda: self._read_closes(settled))
+        raw_days = guard.storage(lambda: self._raw_bars.stored_days(_MARKET, _FIRST_DAY, settled))
+        last = max(stored, default=date.min)
+        missing = [
+            day
+            for day in _weekdays(_FIRST_DAY, settled)
+            if day not in stored and (day in raw_days or day > last)
+        ]
+        added: list[date] = []
+        for start, end in guard.in_turn(_runs(missing, stored), lambda run: run[0].isoformat()):
+            try:
+                closes = guard.call(
+                    lambda first=start, until=end: self._kis_source.get_kospi_closes(first, until),
+                    day=start,
+                    key=start.isoformat(),
+                )
+            except MarketDataError:
+                continue
+            guard.storage(
+                lambda found=closes: self._index_closes.update(_MARKET, _INDEX, found),
+                day=start,
+                key=start.isoformat(),
+            )
+            added += closes
+        absent = sorted(raw_days - stored.keys() - set(added))
+        if absent:
+            _LOG.warning("index_close has no close on trading days %s", absent)
+        guard.finish()
+        _LOG.info("index_close collected=%d", len(added))
+        return tuple(sorted(added))
+
+    def collect_security_groups(self) -> GroupResult:
+        """증권그룹을 모르는 종목만 받는다."""
+        guard = self._group_guard
+        guard.start()
+        known = guard.storage(lambda: self._groups.read(_MARKET))
+        ranges = guard.storage(lambda: self._raw_bars.listed_ranges(_MARKET))
+        unknown = [item for item in ranges if item.symbol not in known]
+        unknown.sort(key=lambda item: item.symbol)
+        unknown = guard.in_turn(unknown, lambda item: item.symbol)
+        collected: list[Instrument] = []
+        failed: list[Instrument] = []
+        for batch in batched(unknown, self._flush_every):
+            groups: dict[str, str] = {}
+            try:
+                for instrument in batch:
+                    try:
+                        groups[instrument.symbol] = guard.call(
+                            lambda item=instrument: self._kis_source.get_security_group(item),
+                            symbol=instrument.symbol,
+                            key=instrument.symbol,
+                            skippable=True,
+                        )
+                    except MarketDataError as error:
+                        if error.kind is not FailureKind.NOT_READY:
+                            failed.append(instrument)
+                    else:
+                        collected.append(instrument)
+            finally:
+                guard.storage(lambda found=groups: self._groups.update(_MARKET, found))
+        guard.finish()
+        _LOG.info("security_group collected=%d failed=%d", len(collected), len(failed))
+        return GroupResult(collected=tuple(collected), failed=tuple(failed))
+
+    def collect_adjusted(self) -> AdjustedResult:
+        """원주가에 나온 모든 종목의 수정주가를 빠진 것만 받는다."""
+        guard = self._adjusted_guard
+        guard.start()
+        plans = guard.in_turn(
+            guard.storage(self._plan_adjusted), lambda plan: plan.instrument.symbol
+        )
+        replaced: list[Instrument] = []
+        updated: list[Instrument] = []
+        empty: list[Instrument] = []
+        failed: list[Instrument] = []
+        for plan_batch in batched(plans, self._flush_every):
+            stored = guard.storage(lambda chosen=plan_batch: self._read_overlaps(chosen))
+            batch = _Batch()
+            try:
+                for plan in plan_batch:
+                    try:
+                        days, is_full = guard.call(
+                            lambda item=plan, old=stored.get(plan.instrument, {}): (
+                                self._fetch_adjusted(item, old)
+                            ),
+                            day=plan.target,
+                            symbol=plan.instrument.symbol,
+                            key=plan.instrument.symbol,
+                            skippable=True,
+                        )
+                    except MarketDataError as error:
+                        if error.kind is not FailureKind.NOT_READY:
+                            failed.append(plan.instrument)
+                        continue
+                    if is_full and not days:
+                        empty.append(plan.instrument)
+                        if not plan.may_be_empty:
+                            continue
+                    old_days = stored.get(plan.instrument, {})
+                    new_days = days if is_full else _only_new(days, old_days)
+                    if new_days:
+                        (replaced if is_full else updated).append(plan.instrument)
+                        (batch.replaced if is_full else batch.updated)[plan.instrument] = new_days
+                    last = max((item.day for item in days), default=plan.target)
+                    batch.progress[plan.instrument.symbol] = AdjustedProgress(
+                        since=plan.since,
+                        through=last if plan.is_listed else plan.target,
+                        shares_through=plan.raw_last,
+                        is_empty=not days,
+                    )
+            finally:
+                self._flush_adjusted(batch)
+        guard.finish()
+        result = AdjustedResult(
+            replaced=tuple(replaced),
+            updated=tuple(updated),
+            empty=tuple(empty),
+            failed=tuple(failed),
+        )
+        _LOG.info(
+            "daily_adjusted replaced=%d updated=%d empty=%d failed=%d",
+            len(replaced),
+            len(updated),
+            len(empty),
+            len(failed),
+        )
+        return result
+
+    def _fetch_raw(self, day: date) -> DataGoKrDailyPrices:
+        today = _local_date(self._clock())
+        try:
+            used = self._calls.read(_MARKET, _RAW_SOURCE, today)
+            if used + _CALLS_PER_RAW_DAY > self._raw_call_limit:
+                raise MarketDataError(
+                    f"{used} calls were already made on {today}",
+                    kind=FailureKind.DAILY_LIMIT,
+                    code="CALL_BUDGET",
+                )
+            # 부르다가 꺼져도 덜 세지 않도록 먼저 적는다.
+            self._calls.add(_MARKET, _RAW_SOURCE, today, _CALLS_PER_RAW_DAY)
+        except (StorageError, OSError) as error:
+            raise storage_failure(error) from error
+        return self._raw_source.get_daily_prices(day)
+
+    def _last_settled_day(self) -> date:
+        now = self._clock()
+        day = _local_date(now)
+        return day if is_session_settled(day, now) else day - timedelta(days=1)
+
+    def _read_closes(self, until: date) -> dict[date, Decimal]:
+        return self._index_closes.read(_MARKET, _INDEX, _FIRST_DAY, until)
+
+    def _plan_adjusted(self) -> list[_Plan]:
+        """더 받을 것이 있는 종목을 찾는다."""
+        ranges = self._raw_bars.listed_ranges(_MARKET)
+        settled = self._last_settled_day()
+        if not ranges or settled < _FIRST_DAY:
+            return []
+        raw_latest = max(last for _, last in ranges.values())
+        latest = max([raw_latest, *self._read_closes(settled)])
+        progress = self._progress.read(_MARKET)
+        incomplete = self._adjusted_bars.incomplete_symbols(_MARKET)
+        stored = self._adjusted_bars.last_days(_MARKET)
+        changed = self._changed_shares(ranges, progress, raw_latest)
+        plans: list[_Plan] = []
+        checked: dict[str, AdjustedProgress] = {}
+        for instrument, (first, raw_last) in ranges.items():
+            symbol = instrument.symbol
+            record = progress.get(symbol)
+            is_listed = raw_last == raw_latest
+            target = latest if is_listed else raw_last
+            is_broken = symbol in incomplete
+            is_stored = instrument in stored
+            needs_full = (
+                record is None
+                or is_broken
+                or first < record.since
+                or instrument in changed
+                or not (is_stored or record.is_empty)
+            )
+            if not needs_full and record.through >= target:
+                if record.shares_through < raw_last:
+                    checked[symbol] = replace(record, shares_through=raw_last)
+                continue
+            overlap_from = None if needs_full or not is_stored else stored[instrument][1]
+            plans.append(
+                _Plan(
+                    instrument=instrument,
+                    since=first,
+                    target=target,
+                    raw_last=raw_last,
+                    is_listed=is_listed,
+                    overlap_from=overlap_from,
+                    may_be_empty=not (is_listed or is_stored or is_broken),
+                )
+            )
+        self._progress.update(_MARKET, checked)
+        plans.sort(key=lambda plan: plan.instrument.symbol)
+        return plans
+
+    def _changed_shares(
+        self,
+        ranges: Mapping[Instrument, tuple[date, date]],
+        progress: Mapping[str, AdjustedProgress],
+        raw_latest: date,
+    ) -> set[Instrument]:
+        """마지막으로 확인한 날 뒤로 상장주식수가 바뀐 주식을 찾는다."""
+        waiting: dict[date, list[str]] = {}
+        for instrument, (_, raw_last) in ranges.items():
+            record = progress.get(instrument.symbol)
+            # ETF는 설정과 환매로 거의 날마다 바뀌어 신호가 되지 못한다.
+            if record is None or instrument.asset_class is AssetClass.ETF:
+                continue
+            if record.shares_through < raw_last:
+                waiting.setdefault(record.shares_through, []).append(instrument.symbol)
+        changed: set[Instrument] = set()
+        for checked_day, symbols in waiting.items():
+            shares = self._raw_bars.read_listed_shares(_MARKET, checked_day, raw_latest, symbols)
+            changed |= {item for item, counts in shares.items() if len(set(counts.values())) > 1}
+        return changed
+
+    def _read_overlaps(self, plans: Sequence[_Plan]) -> dict[Instrument, dict[date, AdjustedDay]]:
+        """겹쳐 받을 종목마다 저장된 날을 돌려준다."""
+        starts = {p.instrument: p.overlap_from for p in plans if p.overlap_from is not None}
+        if not starts:
+            return {}
+        days = self._adjusted_bars.read_days(
+            _MARKET,
+            min(starts.values()),
+            max(plan.target for plan in plans),
+            [instrument.symbol for instrument in starts],
+        )
+        return {
+            instrument: {item.day: item for item in items if item.day >= starts[instrument]}
+            for instrument, items in days.items()
+        }
+
+    def _fetch_adjusted(
+        self, plan: _Plan, stored: Mapping[date, AdjustedDay]
+    ) -> tuple[tuple[AdjustedDay, ...], bool]:
+        """받은 날과, 그것이 전체 기간인지를 돌려준다."""
+        if plan.overlap_from is not None:
+            days = self._adjusted_days(plan.instrument, plan.overlap_from, plan.target)
+            found = {item.day: item for item in days}
+            is_same = all(day in found and found[day].bar == old.bar for day, old in stored.items())
+            has_event = any(
+                item.ex_code is not None or item.split_rate is not None
+                for item in _only_new(days, stored)
+            )
+            if is_same and not has_event:
+                return days, False
+        return self._adjusted_days(plan.instrument, plan.since, plan.target), True
+
+    def _adjusted_days(
+        self, instrument: Instrument, start: date, end: date
+    ) -> tuple[AdjustedDay, ...]:
+        records = self._kis_source.get_daily_records(
+            instrument, _midnight(start), _midnight(end + timedelta(days=1))
+        )
+        days = tuple(
+            AdjustedDay(
+                day=record.day,
+                bar=record.bar,
+                ex_code=record.ex_code,
+                split_rate=record.split_rate,
+            )
+            for record in records
+        )
+        try:
+            check_adjusted_days(instrument, days)
+        except DailyBarError as error:
+            raise MarketDataError(
+                str(error), kind=FailureKind.INSTRUMENT, code=type(error).__name__
+            ) from error
+        return days
+
+    def _flush_adjusted(self, batch: _Batch) -> None:
+        # 진행을 나중에 써야, 사이에 멈춰도 받지 않은 것을 받았다고 남기지 않는다.
+        def write() -> None:
+            self._adjusted_bars.replace(_MARKET, batch.replaced)
+            self._adjusted_bars.update(_MARKET, batch.updated)
+            self._progress.update(_MARKET, batch.progress)
+
+        self._adjusted_guard.storage(write)
+
+
+def _only_new(
+    days: Iterable[AdjustedDay], stored: Mapping[date, AdjustedDay]
+) -> tuple[AdjustedDay, ...]:
+    return tuple(item for item in days if item.day not in stored)
+
+
+def _runs(missing: Sequence[date], stored: Iterable[date]) -> list[tuple[date, date]]:
+    """사이에 저장된 날이 없는 빠진 날끼리 묶어 첫날과 마지막 날을 돌려준다."""
+    runs: list[tuple[date, date]] = []
+    marks = sorted([(day, True) for day in missing] + [(day, False) for day in stored])
+    is_open = False
+    for day, is_missing in marks:
+        if is_missing and is_open:
+            runs[-1] = (runs[-1][0], day)
+        elif is_missing:
+            runs.append((day, day))
+        is_open = is_missing
+    return runs
+
+
+def _weekdays(start: date, end: date) -> list[date]:
+    days = (start + timedelta(days=offset) for offset in range((end - start).days + 1))
+    return [day for day in days if _is_weekday(day)]
+
+
+def _is_weekday(day: date) -> bool:
+    return day.weekday() < 5
+
+
+def _local_date(moment: datetime) -> date:
+    return moment.astimezone(_MARKET.timezone).date()
+
+
+def _midnight(day: date) -> datetime:
+    return datetime.combine(day, time(), _MARKET.timezone)

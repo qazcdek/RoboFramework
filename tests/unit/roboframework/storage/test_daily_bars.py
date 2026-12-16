@@ -20,6 +20,7 @@ from roboframework.storage import (
     DailyBarError,
     RawDailyBarStore,
     StorageError,
+    check_adjusted_days,
     daily_bars,
 )
 
@@ -34,7 +35,7 @@ FIRST, LAST = date(2000, 1, 1), date(2030, 12, 31)
 
 
 def bar(instrument: Instrument, day: date, close: str = "100") -> Bar:
-    """@doc: knowledge/semantic/design/Data.md#7-테스트"""
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
     price = Decimal(close)
     return Bar(
         instrument=instrument,
@@ -49,7 +50,7 @@ def bar(instrument: Instrument, day: date, close: str = "100") -> Bar:
 
 
 def adjusted(instrument: Instrument, *days: date, close: str = "100") -> list[AdjustedDay]:
-    """@doc: knowledge/semantic/design/Data.md#7-테스트"""
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
     return [AdjustedDay(day=day, bar=bar(instrument, day, close)) for day in days]
 
 
@@ -61,7 +62,7 @@ def put(
 ) -> None:
     """상장주식수를 모두 1000으로 두고 하루를 쓴다.
 
-    @doc: knowledge/semantic/design/Data.md#7-테스트
+    @doc: knowledge/semantic/design/Data.md#10-테스트
     """
     instruments = [*(item.instrument for item in bars), *untraded]
     store.replace_day(KR, day, bars, untraded, listed_shares=dict.fromkeys(instruments, 1000))
@@ -75,7 +76,7 @@ def year_file(root: Path, kind: str, year: int) -> Path:
 def fail_on_write(monkeypatch: pytest.MonkeyPatch, year: int) -> None:
     """그 연도 파일을 쓸 때 프로세스가 멈춘 것처럼 만든다.
 
-    @doc: knowledge/semantic/design/Data.md#7-테스트
+    @doc: knowledge/semantic/design/Data.md#10-테스트
     """
     original = daily_bars.write_table
 
@@ -387,3 +388,44 @@ def test_partly_empty_row_is_an_error(tmp_path: Path) -> None:
         pq.write_table(table.set_column(index, field, pa.array([None], field.type)), path)
         with pytest.raises(StorageError, match="invalid row"):
             store.read_bars(KR, FIRST, LAST)
+
+
+def test_listed_ranges_cover_untraded_days_over_years(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#63-원주가"""
+    store = RawDailyBarStore(tmp_path)
+    assert store.listed_ranges(KR) == {}
+    put(store, D24, [bar(SAMSUNG, D24)], [KODEX])
+    put(store, D25, [bar(SAMSUNG, D25)])
+    put(store, D26, [bar(HYNIX, D26)], [SAMSUNG])
+    assert store.listed_ranges(KR) == {
+        SAMSUNG: (D24, D26),
+        KODEX: (D24, D24),
+        HYNIX: (D26, D26),
+    }
+
+
+def test_last_days_tell_the_last_traded_day(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#64-수정주가"""
+    store = AdjustedDailyBarStore(tmp_path)
+    store.replace(
+        KR,
+        {
+            SAMSUNG: [*adjusted(SAMSUNG, D24, D25), AdjustedDay(day=D26)],
+            HYNIX: [AdjustedDay(day=D25)],
+        },
+    )
+    assert store.last_days(KR) == {SAMSUNG: (D26, D25), HYNIX: (D25, None)}
+
+
+def test_check_adjusted_days_finds_values_that_do_not_fit() -> None:
+    """@doc: knowledge/semantic/design/Data.md#64-수정주가"""
+    check_adjusted_days(SAMSUNG, adjusted(SAMSUNG, D24, D25))
+    wrong = (
+        adjusted(SAMSUNG, D25, D24),
+        adjusted(HYNIX, D24),
+        adjusted(SAMSUNG, D24, close="100.00001"),
+        [AdjustedDay(day=D24, split_rate=Decimal("1E-11"))],
+    )
+    for days in wrong:
+        with pytest.raises(DailyBarError):
+            check_adjusted_days(SAMSUNG, days)

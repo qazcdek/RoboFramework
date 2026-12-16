@@ -15,11 +15,13 @@ from types import MappingProxyType
 
 from roboframework.market import Bar, BarInterval, Instrument, Market, require_decimal
 
-_SETTLED_TIME = time(18)
+_SETTLED_TIME = time(20, 30)
 _MAX_SIMPLE_DENOMINATOR = 10
 _MAX_SIMPLE_TERM = 20
 # 1,000원 이상에서 호가 단위가 가격에서 차지하는 가장 큰 몫이다.
 _TICK_ERROR = Fraction(5, 1000)
+# 주식 수는 정확한 정수라 단주만큼만 어긋난다.
+_SHARE_ERROR = Fraction(1, 10000)
 
 
 class LockedDataError(Exception):
@@ -168,7 +170,7 @@ def estimate_share_factor(
     if _difference(price_ratio, Fraction(1)) <= price_error:
         return Fraction(1)
     if _difference(price_ratio, share_ratio) <= price_error:
-        return _simplify(share_ratio, _TICK_ERROR)
+        return _simplify(share_ratio, _SHARE_ERROR)
     return _simplify(price_ratio, price_error)
 
 

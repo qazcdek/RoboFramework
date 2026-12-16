@@ -3,8 +3,9 @@
 @doc: knowledge/semantic/design/Data.md#3-파일
 """
 
+import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date, datetime
 from pathlib import Path
 
@@ -66,3 +67,30 @@ def write_atomically(path: Path, write: Callable[[Path], None]) -> None:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+def read_json[T](
+    path: Path, version: int, parse: Callable[[dict[str, object]], T], default: T
+) -> T:
+    """버전이 맞는 JSON 파일을 읽어 parse로 바꾼다. 파일이 없으면 default다.
+
+    @doc: knowledge/semantic/design/Data.md#3-파일
+    """
+    try:
+        content = json.loads(path.read_text(encoding="utf-8"))
+        if content["version"] != version:
+            raise ValueError(f"unknown version {content['version']}")
+        return parse(content)
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise StorageError(f"cannot read {path}: {error!r}") from error
+
+
+def write_json(path: Path, version: int, content: Mapping[str, object]) -> None:
+    """버전을 더한 JSON 파일을 바꿔치기로 쓴다.
+
+    @doc: knowledge/semantic/design/Data.md#3-파일
+    """
+    text = json.dumps({"version": version, **content}, ensure_ascii=False, indent=1)
+    write_atomically(path, lambda temporary: temporary.write_text(text, encoding="utf-8"))

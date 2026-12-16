@@ -7,15 +7,24 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from itertools import groupby
 
+from roboframework.collector.failures import (
+    CollectionStopped,
+    FailureGuard,
+    failure_reason,
+    in_turn,
+)
 from roboframework.market import Bar, BarInterval, Instrument, Market, require_aware
-from roboframework.marketdata import MarketDataError, MarketDataSource
+from roboframework.marketdata import FailureKind, MarketDataError, MarketDataSource
 from roboframework.storage import (
     CollectionLog,
     CollectionRecord,
     CollectionStatus,
     MinuteBarError,
     MinuteBarStore,
+    StopLog,
+    StopRecord,
     check_minute_bars,
 )
 
@@ -78,8 +87,11 @@ class MinuteBarCollector:
         source: MarketDataSource,
         bars: MinuteBarStore,
         log: CollectionLog,
+        stops: StopLog,
         calendar_instruments: Sequence[Instrument],
         clock: Callable[[], datetime] | None = None,
+        sleep: Callable[[float], None] | None = None,
+        on_stop: Callable[[StopRecord], None] | None = None,
         flush_every: int = 100,
     ) -> None:
         if _MARKET not in source.markets:
@@ -98,6 +110,9 @@ class MinuteBarCollector:
         self._calendar_instruments = tuple(calendar_instruments)
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
         self._flush_every = flush_every
+        self._guard = FailureGuard(
+            collector="minute_bars", stops=stops, clock=self._clock, sleep=sleep, on_stop=on_stop
+        )
 
     def find_missing(
         self, instruments: Sequence[Instrument], start: date, end: date
@@ -106,6 +121,7 @@ class MinuteBarCollector:
         _check_instruments(instruments)
         if start > end:
             raise ValueError(f"start {start} must not be after end {end}")
+        self._guard.start()
         missing = []
         for day in self._trading_days(start, end):
             pending = self._pending(instruments, day)
@@ -118,6 +134,7 @@ class MinuteBarCollector:
         _check_instruments(instruments)
         if not is_session_settled(day, self._clock()):
             raise SessionNotSettledError(f"the session of {day} is not settled yet")
+        self._guard.start()
         pending = self._pending(instruments, day)
         # 전에 저장한 봉은 공급원이 지금도 그날을 준다는 근거가 아니므로 늘 거짓에서 시작한다.
         source_has_day = False
@@ -129,22 +146,33 @@ class MinuteBarCollector:
             error_text = None
             bars: Sequence[Bar] = ()
             try:
-                bars = self._minute_bars(instrument, day)
-                check_minute_bars(instrument, day, bars)
-                # 휴장일과 보관 기간이 지난 날도 빈 결과라, 거래 없음으로 적기 전에 가린다.
-                if not bars and not source_has_day:
-                    source_has_day = self._source_has_day(day)
-                    if not source_has_day:
-                        unavailable = True
-                        break
-                status = CollectionStatus.RECEIVED if bars else CollectionStatus.EMPTY
-            except (MarketDataError, MinuteBarError) as error:
+                bars, source_has_day = self._guard.call(
+                    lambda item=instrument, known=source_has_day: self._fetch(item, day, known),
+                    day=day,
+                    symbol=instrument.symbol,
+                    skippable=True,
+                )
+            except MarketDataError as error:
+                if error.kind is FailureKind.NOT_READY:
+                    continue
                 status = CollectionStatus.FAILED
-                bars = ()
-                error_text = f"{type(error).__name__}: {error}"
-                _LOG.warning("%s %s failed: %s", day, instrument.symbol, error_text)
+                error_text = failure_reason(error)
+            except CollectionStopped as stop:
+                if stop.may_be_item:
+                    # 적어 두어야 다음 실행에서 이 종목 앞에서 다시 멈추지 않고 뒤로 미룬다.
+                    records[instrument.symbol] = CollectionRecord(
+                        status=CollectionStatus.FAILED,
+                        collected_at=self._clock(),
+                        error=stop.reason,
+                    )
+                self._flush(day, received, records)
+                raise
+            else:
+                if not source_has_day:
+                    unavailable = True
+                    break
+                status = CollectionStatus.RECEIVED if bars else CollectionStatus.EMPTY
             if bars:
-                source_has_day = True
                 received[instrument] = bars
             outcome[status].append(instrument)
             records[instrument.symbol] = CollectionRecord(
@@ -157,6 +185,7 @@ class MinuteBarCollector:
                 self._flush(day, received, records)
                 received, records = {}, {}
         self._flush(day, received, records)
+        self._guard.finish()
         result = DayResult(
             day=day,
             received=tuple(outcome[CollectionStatus.RECEIVED]),
@@ -178,10 +207,15 @@ class MinuteBarCollector:
         self, instruments: Sequence[Instrument], start: date, end: date
     ) -> tuple[DayResult, ...]:
         """빠진 날을 오랜 날부터 받는다. 멈췄으면 다시 불러 이어 받는다."""
-        return tuple(
-            self.collect_day(missing.instruments, missing.day)
-            for missing in self.find_missing(instruments, start, end)
-        )
+        failed_at: dict[tuple[date, Instrument], datetime | None] = {}
+        for missing in self.find_missing(instruments, start, end):
+            records = self._read_records(missing.day)
+            for item in missing.instruments:
+                record = records.get(item.symbol)
+                is_failed = record is not None and record.status is CollectionStatus.FAILED
+                failed_at[missing.day, item] = record.collected_at if is_failed else None
+        turns = groupby(in_turn(failed_at, failed_at.get), key=lambda turn: turn[0])
+        return tuple(self.collect_day([item for _, item in group], day) for day, group in turns)
 
     def _trading_days(self, start: date, end: date) -> list[date]:
         now = self._clock()
@@ -189,19 +223,22 @@ class MinuteBarCollector:
             end -= timedelta(days=1)
         if end < start:
             return []
-        days = {
-            bar.start.astimezone(_MARKET.timezone).date()
-            for instrument in self._calendar_instruments
-            for bar in self._source.get_bars(
-                instrument, BarInterval.DAY, _midnight(start), _midnight(end + timedelta(days=1))
+        after = end + timedelta(days=1)
+        days: set[date] = set()
+        for instrument in self._calendar_instruments:
+            bars = self._guard.call(
+                lambda item=instrument: self._source.get_bars(
+                    item, BarInterval.DAY, _midnight(start), _midnight(after)
+                ),
+                symbol=instrument.symbol,
             )
-        }
+            days.update(bar.start.astimezone(_MARKET.timezone).date() for bar in bars)
         return sorted(days)
 
     def _pending(self, instruments: Sequence[Instrument], day: date) -> tuple[Instrument, ...]:
         """그날 아직 끝나지 않은 종목을 돌려준다."""
-        records = self._log.read(_MARKET, day)
-        stored = self._bars.stored_symbols(_MARKET, day)
+        records = self._read_records(day)
+        stored = self._guard.storage(lambda: self._bars.stored_symbols(_MARKET, day), day=day)
 
         def is_done(symbol: str) -> bool:
             record = records.get(symbol)
@@ -210,6 +247,23 @@ class MinuteBarCollector:
             return record.status is CollectionStatus.EMPTY or symbol in stored
 
         return tuple(item for item in instruments if not is_done(item.symbol))
+
+    def _read_records(self, day: date) -> dict[str, CollectionRecord]:
+        return self._guard.storage(lambda: self._log.read(_MARKET, day), day=day)
+
+    def _fetch(
+        self, instrument: Instrument, day: date, source_has_day: bool
+    ) -> tuple[tuple[Bar, ...], bool]:
+        """저장할 수 있는 봉과, 공급원이 그날을 주는지를 돌려준다."""
+        bars = self._minute_bars(instrument, day)
+        try:
+            check_minute_bars(instrument, day, bars)
+        except MinuteBarError as error:
+            raise MarketDataError(
+                str(error), kind=FailureKind.INSTRUMENT, code=type(error).__name__
+            ) from error
+        # 휴장일과 보관 기간이 지난 날도 빈 결과라, 거래 없음으로 적기 전에 가린다.
+        return bars, bool(bars) or source_has_day or self._source_has_day(day)
 
     def _minute_bars(self, instrument: Instrument, day: date) -> tuple[Bar, ...]:
         return self._source.get_bars(
@@ -227,9 +281,9 @@ class MinuteBarCollector:
     ) -> None:
         # 봉을 먼저 써야, 사이에 멈춰도 봉 없이 받았다는 기록이 남지 않는다.
         if received:
-            self._bars.replace(_MARKET, day, received)
+            self._guard.storage(lambda: self._bars.replace(_MARKET, day, received), day=day)
         if records:
-            self._log.update(_MARKET, day, records)
+            self._guard.storage(lambda: self._log.update(_MARKET, day, records), day=day)
 
 
 def _midnight(day: date) -> datetime:

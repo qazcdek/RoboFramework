@@ -39,6 +39,7 @@ from .splits import (
     split_holdout,
     walk_forward,
 )
+from .stored_data import MissingMarketDataError, StoredDailyMarketData
 
 __all__ = [
     "BacktestResult",
@@ -53,8 +54,10 @@ __all__ = [
     "HoldoutSplit",
     "HoldoutVerdict",
     "LockedDataError",
+    "MissingMarketDataError",
     "PastMarketData",
     "PerformanceMetrics",
+    "StoredDailyMarketData",
     "Strategy",
     "UniverseCheck",
     "WalkForwardFold",

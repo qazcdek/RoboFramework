@@ -24,15 +24,25 @@ _PRICE_LIMIT = Decimal(10) ** 14
 _VOLUME_LIMIT = Decimal(2) ** 63
 
 
+def price_problem(price: Decimal) -> str | None:
+    """가격을 값의 변화 없이 저장할 수 없으면 그 까닭을 돌려준다.
+
+    @doc: knowledge/semantic/design/Data.md#31-함께-쓰는-parquet-처리
+    """
+    if price >= _PRICE_LIMIT or price % _PRICE_STEP != 0:
+        return f"{price} does not fit decimal(18, 4)"
+    return None
+
+
 def value_problem(bar: Bar) -> str | None:
     """봉의 가격과 거래량을 값의 변화 없이 저장할 수 없으면 그 까닭을 돌려준다.
 
     @doc: knowledge/semantic/design/Data.md#31-함께-쓰는-parquet-처리
     """
     for name in PRICE_FIELDS:
-        price = getattr(bar, name)
-        if price >= _PRICE_LIMIT or price % _PRICE_STEP != 0:
-            return f"{name} {price} does not fit decimal(18, 4)"
+        problem = price_problem(getattr(bar, name))
+        if problem is not None:
+            return f"{name} {problem}"
     if bar.volume >= _VOLUME_LIMIT or bar.volume % 1 != 0:
         return f"volume {bar.volume} does not fit int64"
     return None

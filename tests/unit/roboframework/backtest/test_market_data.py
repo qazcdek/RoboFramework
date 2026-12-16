@@ -83,8 +83,10 @@ class TestEstimateShareFactor:
             ((1000, 7340, 7340000), (7400, 7400, 1000000), Fraction(1000, 7340)),
             # 10대 1 병합에서 단주가 없어져 주식 수가 조금 모자란다.
             ((1000, 10000, 10000009), (9900, 9900, 1000000), Fraction(1, 10)),
-            # 분할과 같은 날 전환사채 주식이 상장됐다.
-            ((50000, 10000, 1000000), (10100, 10100, 5010000), Fraction(5)),
+            # 분할과 같은 날 전환사채 주식이 상장됐다. 실제 주식 수 비율을 그대로 쓴다.
+            ((50000, 10000, 1000000), (10100, 10100, 5010000), Fraction(501, 100)),
+            # 3/5에서 0.3% 떨어진 인적분할
+            ((6018, 10000, 1000000), (10000, 10000, 601800), Fraction(6018, 10000)),
             # ETF 분할일에 환매가 겹쳐 좌수가 2% 줄었다.
             ((50000, 5000, 1000000), (5010, 5010, 9800000), Fraction(10)),
         ],
@@ -93,6 +95,18 @@ class TestEstimateShareFactor:
         self, previous: tuple, current: tuple, expected: Fraction
     ) -> None:
         assert _factor(previous, current) == expected
+
+    def test_real_share_ratio_moves_by_at_most_one_basis_point(self) -> None:
+        # 0.5~0.9의 인적분할 비율을 고르게 훑는다. 0.5%를 허용하면 절반 가까이 바뀐다.
+        changed = 0
+        ratios = [Fraction(shares, 1000003) for shares in range(500000, 900000, 997)]
+        for ratio in ratios:
+            factor = _factor(
+                (ratio.numerator, 1000003, 1000003), (1000003, 1000003, ratio.numerator)
+            )
+            assert abs(factor / ratio - 1) <= Fraction(1, 9999)
+            changed += factor != ratio
+        assert changed / len(ratios) < 0.03
 
     @pytest.mark.parametrize(
         ("previous", "current"),
@@ -189,10 +203,10 @@ class TestPastMarketData:
         with pytest.raises(ValueError):
             again.quotes(source.days[3])
 
-    def test_as_of_is_evening_in_korea(self, market_data: Callable) -> None:
+    def test_as_of_is_when_the_collector_settles(self, market_data: Callable) -> None:
         source = market_data({A: [(100, 110)]})
 
-        expected = datetime(2026, 1, 5, 18, tzinfo=Market.KR.timezone)
+        expected = datetime(2026, 1, 5, 20, 30, tzinfo=Market.KR.timezone)
         assert PastMarketData(source, source.days[0]).as_of == expected
 
     def test_quotes_are_read_only_and_holiday_is_rejected(self, market_data: Callable) -> None:

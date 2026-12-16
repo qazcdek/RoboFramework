@@ -3,14 +3,16 @@
 @doc: knowledge/semantic/design/Data.md#5-1분봉-수집기
 """
 
+import contextlib
 from collections.abc import Iterable
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from roboframework.collector import (
+    CollectionStopped,
     MinuteBarCollector,
     MissingDay,
     SessionNotSettledError,
@@ -24,8 +26,14 @@ from roboframework.market import (
     InstrumentInfo,
     Market,
 )
-from roboframework.marketdata import MarketDataError, MarketDataSource
-from roboframework.storage import CollectionLog, CollectionStatus, MinuteBarStore
+from roboframework.marketdata import FailureKind, MarketDataError, MarketDataSource
+from roboframework.storage import (
+    CollectionLog,
+    CollectionStatus,
+    MinuteBarStore,
+    StopLog,
+    StopRecord,
+)
 
 KST = Market.KR.timezone
 FRIDAY = date(2026, 12, 11)
@@ -36,15 +44,24 @@ TUESDAY_EVENING = datetime(2026, 12, 15, 20, 30, tzinfo=KST)
 
 
 def stock(symbol: str) -> Instrument:
-    """@doc: knowledge/semantic/design/Data.md#7-테스트"""
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
     return Instrument(market=Market.KR, symbol=symbol, asset_class=AssetClass.STOCK)
 
 
 REF, A, B, C = stock("005930"), stock("000001"), stock("000002"), stock("000003")
+D = stock("000004")
+
+
+def failure(kind: FailureKind, code: str | None = None) -> MarketDataError:
+    """글에 키가 든 공급원 예외.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    return MarketDataError("appkey=SECRET", kind=kind, code=code)
 
 
 def make_bar(instrument: Instrument, interval: BarInterval, start: datetime, price: str) -> Bar:
-    """@doc: knowledge/semantic/design/Data.md#7-테스트"""
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
     value = Decimal(price)
     return Bar(
         instrument=instrument,
@@ -61,7 +78,7 @@ def make_bar(instrument: Instrument, interval: BarInterval, start: datetime, pri
 class FakeSource(MarketDataSource):
     """거래일마다 종목당 1분봉 하나를 주는 공급원.
 
-    @doc: knowledge/semantic/design/Data.md#7-테스트
+    @doc: knowledge/semantic/design/Data.md#10-테스트
     """
 
     markets = frozenset({Market.KR})
@@ -101,7 +118,7 @@ class FakeSource(MarketDataSource):
 class Setup:
     """수집기와 그 주변.
 
-    @doc: knowledge/semantic/design/Data.md#7-테스트
+    @doc: knowledge/semantic/design/Data.md#10-테스트
     """
 
     def __init__(self, root: Path) -> None:
@@ -109,6 +126,9 @@ class Setup:
         self.bars = MinuteBarStore(root)
         self.log = CollectionLog(root)
         self.now = TUESDAY_EVENING
+        self.stops = StopLog(root)
+        self.waits: list[float] = []
+        self.notified: list[StopRecord] = []
         self.collector = self.build()
 
     def build(self, **options: object) -> MinuteBarCollector:
@@ -116,6 +136,9 @@ class Setup:
             "source": self.source,
             "bars": self.bars,
             "log": self.log,
+            "stops": self.stops,
+            "sleep": self.waits.append,
+            "on_stop": self.notified.append,
             "calendar_instruments": [REF],
             "clock": lambda: self.now,
             **options,
@@ -130,7 +153,7 @@ class Setup:
 def setup(tmp_path: Path) -> Setup:
     """임시 데이터 폴더에 쓰는 수집기.
 
-    @doc: knowledge/semantic/design/Data.md#7-테스트
+    @doc: knowledge/semantic/design/Data.md#10-테스트
     """
     return Setup(tmp_path)
 
@@ -164,10 +187,10 @@ def test_collect_day_skips_finished_instruments(setup: Setup) -> None:
 
 def test_failure_does_not_stop_others_and_is_retried(setup: Setup) -> None:
     """@doc: knowledge/semantic/design/Data.md#54-하루-받기"""
-    setup.source.errors[("000001", TUESDAY)] = MarketDataError("끊김")
+    setup.source.errors[("000001", TUESDAY)] = failure(FailureKind.INSTRUMENT, "E1")
     result = setup.collector.collect_day([A, B], TUESDAY)
     assert (result.received, result.failed) == ((B,), (A,))
-    assert setup.log.read(Market.KR, TUESDAY)["000001"].error == "MarketDataError: 끊김"
+    assert setup.log.read(Market.KR, TUESDAY)["000001"].error == "INSTRUMENT E1"
     missing = setup.collector.find_missing([A, B], TUESDAY, TUESDAY)
     assert missing == (MissingDay(day=TUESDAY, instruments=(A,)),)
 
@@ -205,7 +228,7 @@ def test_day_the_source_cannot_give_is_not_recorded_as_empty(setup: Setup, day: 
 
 def test_failed_instrument_stays_failed_after_the_day_expires(setup: Setup) -> None:
     """@doc: knowledge/semantic/design/Data.md#54-하루-받기"""
-    setup.source.errors[("000001", TUESDAY)] = MarketDataError("끊김")
+    setup.source.errors[("000001", TUESDAY)] = failure(FailureKind.INSTRUMENT, "E1")
     setup.collector.collect_day([A, B], TUESDAY)
     before = setup.log.read(Market.KR, TUESDAY)
 
@@ -245,7 +268,7 @@ def test_no_trades_is_confirmed_once_when_resuming_a_day(setup: Setup) -> None:
 def test_failed_check_of_an_empty_result_is_a_failure(setup: Setup) -> None:
     """@doc: knowledge/semantic/design/Data.md#54-하루-받기"""
     setup.source.no_trades.add(("000001", TUESDAY))
-    setup.source.errors[("005930", TUESDAY)] = MarketDataError("끊김")
+    setup.source.errors[("005930", TUESDAY)] = failure(FailureKind.INSTRUMENT, "E1")
     result = setup.collector.collect_day([A, B], TUESDAY)
     assert (result.received, result.empty, result.failed) == ((B,), (), (A,))
 
@@ -311,22 +334,125 @@ def test_interruption_between_bars_and_log_leaves_no_duplicates(
     """@doc: knowledge/semantic/design/Data.md#54-하루-받기"""
     with monkeypatch.context() as patch:
         patch.setattr(setup.log, "update", lambda *_: (_ for _ in ()).throw(OSError("full")))
-        with pytest.raises(OSError, match="full"):
+        with pytest.raises(CollectionStopped) as caught:
             setup.collector.collect_day([A], TUESDAY)
+    assert caught.value.record.kind == "STORAGE"
     assert setup.log.read(Market.KR, TUESDAY) == {}
     assert setup.collector.collect_day([A], TUESDAY).received == (A,)
     assert len(setup.bars.read_day(Market.KR, TUESDAY)[A]) == 1
 
 
-def test_calendar_failure_is_raised(setup: Setup, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_calendar_failure_is_retried_and_stops(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """@doc: knowledge/semantic/design/Data.md#53-빠진-날-찾기"""
 
     def fail(*_: object) -> Iterable[Bar]:
-        raise MarketDataError("끊김")
+        raise failure(FailureKind.TRANSIENT)
 
-    monkeypatch.setattr(setup.source, "_get_bars", fail)
-    with pytest.raises(MarketDataError):
-        setup.collector.collect_days([A], MONDAY, TUESDAY)
+    with monkeypatch.context() as patch:
+        patch.setattr(setup.source, "_get_bars", fail)
+        with pytest.raises(CollectionStopped) as caught:
+            setup.collector.collect_days([A], MONDAY, TUESDAY)
+    assert (caught.value.record.kind, caught.value.record.symbol) == ("TRANSIENT", "005930")
+    assert setup.waits == [5, 30]
+    setup.collector.collect_days([A], MONDAY, TUESDAY)
+    assert not setup.stops.read(Market.KR, "minute_bars").is_open
+
+
+def test_stop_keeps_what_was_received_and_resumes_there(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#54-하루-받기"""
+    setup.source.errors[("000002", TUESDAY)] = failure(FailureKind.AUTH, "EGW00103")
+    with pytest.raises(CollectionStopped):
+        setup.collector.collect_day([A, B, C], TUESDAY)
+    assert set(setup.bars.read_day(Market.KR, TUESDAY)) == {A}
+    assert setup.statuses(TUESDAY) == {"000001": CollectionStatus.RECEIVED}
+    (stop,) = setup.notified
+    assert (stop.collector, stop.code, stop.day, stop.symbol) == (
+        "minute_bars",
+        "EGW00103",
+        TUESDAY,
+        "000002",
+    )
+
+    setup.source.errors.clear()
+    setup.source.minute_calls.clear()
+    assert setup.collector.collect_day([A, B, C], TUESDAY).received == (B, C)
+    assert setup.source.minute_calls == [("000002", TUESDAY), ("000003", TUESDAY)]
+    assert not setup.stops.read(Market.KR, "minute_bars").is_open
+
+
+def test_three_instruments_failing_alike_stop_the_day(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#54-하루-받기"""
+    for symbol in ("000001", "000002", "000003"):
+        setup.source.errors[(symbol, TUESDAY)] = failure(FailureKind.INSTRUMENT, "E1")
+    with pytest.raises(CollectionStopped):
+        setup.collector.collect_day([A, B, C, D], TUESDAY)
+    # 사이에 성공한 종목이 있으면 이어진 실패가 아니다.
+    result = setup.collector.collect_day([D], TUESDAY)
+    assert result.received == (D,)
+    assert setup.collector.collect_day([A, B], TUESDAY).failed == (A, B)
+    assert setup.waits == []
+
+
+def test_failed_instruments_wait_until_other_days_are_collected(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#55-여러-날-받기"""
+    for instrument in (A, B, C):
+        setup.source.errors[(instrument.symbol, MONDAY)] = failure(FailureKind.INSTRUMENT, "E1")
+    with pytest.raises(CollectionStopped):
+        setup.collector.collect_days([A, B, C], MONDAY, TUESDAY)
+    assert set(setup.statuses(MONDAY).values()) == {CollectionStatus.FAILED}
+    assert setup.statuses(TUESDAY) == {}
+    with pytest.raises(CollectionStopped):
+        setup.collector.collect_days([A, B, C], MONDAY, TUESDAY)
+    assert set(setup.statuses(TUESDAY)) == {"000001", "000002", "000003"}
+
+
+@pytest.mark.parametrize(
+    "kind", [FailureKind.INSTRUMENT, FailureKind.UNKNOWN, FailureKind.MALFORMED]
+)
+def test_always_failing_instruments_do_not_block_other_failures(
+    setup: Setup, kind: FailureKind
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#86-실패한-것의-차례"""
+    for instrument in (A, B, C):
+        setup.source.errors[(instrument.symbol, MONDAY)] = failure(kind, "E1")
+    setup.source.errors[(D.symbol, TUESDAY)] = failure(FailureKind.INSTRUMENT, "E2")
+
+    def run(times: int) -> None:
+        for _ in range(times):
+            setup.now += timedelta(minutes=10)
+            with contextlib.suppress(CollectionStopped):
+                setup.build().collect_days([A, B, C, D], MONDAY, TUESDAY)
+
+    run(5)
+    assert setup.statuses(TUESDAY) == {
+        "000001": CollectionStatus.RECEIVED,
+        "000002": CollectionStatus.RECEIVED,
+        "000003": CollectionStatus.RECEIVED,
+        "000004": CollectionStatus.FAILED,
+    }
+    del setup.source.errors[(D.symbol, TUESDAY)]
+    run(4)
+    assert setup.statuses(TUESDAY)["000004"] is CollectionStatus.RECEIVED
+    setup.source.minute_calls.clear()
+    run(3)
+    assert set(setup.source.minute_calls) == {(item.symbol, MONDAY) for item in (A, B, C)}
+
+
+def test_source_message_is_not_written_anywhere(
+    setup: Setup, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#83-멈춤-기록"""
+    caplog.set_level("DEBUG")
+    setup.source.errors[("000001", TUESDAY)] = failure(FailureKind.INSTRUMENT, "E1")
+    setup.source.errors[("000002", TUESDAY)] = failure(FailureKind.MALFORMED)
+    with pytest.raises(CollectionStopped):
+        setup.collector.collect_day([A, B], TUESDAY)
+    written = [path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()]
+    assert len(written) == 2
+    assert not any(b"SECRET" in content for content in written)
+    assert "SECRET" not in caplog.text
 
 
 def test_wrong_arguments_are_rejected(setup: Setup) -> None:

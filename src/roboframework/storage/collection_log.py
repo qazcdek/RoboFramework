@@ -4,7 +4,6 @@
 """
 
 import enum
-import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -12,7 +11,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from roboframework.market import Market, require_aware
-from roboframework.storage.files import StorageError, day_path, write_atomically
+from roboframework.storage.files import day_path, read_json, write_json
 
 _KIND = "minute_log"
 _VERSION = 1
@@ -72,29 +71,20 @@ class CollectionLog:
 
     def read(self, market: Market, day: date) -> dict[str, CollectionRecord]:
         """그날의 기록을 종목 코드별로 돌려준다."""
-        path = self._path(market, day)
-        try:
-            content = json.loads(path.read_text(encoding="utf-8"))
-            if content["version"] != _VERSION:
-                raise ValueError(f"unknown version {content['version']}")
-            return {symbol: _from_json(item) for symbol, item in content["records"].items()}
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-            raise StorageError(f"cannot read {path}: {error!r}") from error
+        return read_json(
+            self._path(market, day),
+            _VERSION,
+            lambda content: {
+                symbol: _from_json(item) for symbol, item in content["records"].items()
+            },
+            {},
+        )
 
     def update(self, market: Market, day: date, records: Mapping[str, CollectionRecord]) -> None:
         """준 종목의 기록만 바꾼다."""
         merged = {**self.read(market, day), **records}
-        content = {
-            "version": _VERSION,
-            "records": {symbol: _to_json(merged[symbol]) for symbol in sorted(merged)},
-        }
-        text = json.dumps(content, ensure_ascii=False, indent=1)
-        write_atomically(
-            self._path(market, day),
-            lambda temporary: temporary.write_text(text, encoding="utf-8"),
-        )
+        records_json = {symbol: _to_json(merged[symbol]) for symbol in sorted(merged)}
+        write_json(self._path(market, day), _VERSION, {"records": records_json})
 
     def _path(self, market: Market, day: date) -> Path:
         return day_path(self._data_dir, _KIND, market, day, ".json")

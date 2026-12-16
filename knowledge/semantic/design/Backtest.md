@@ -19,6 +19,7 @@ src/roboframework/backtest/
 ├── __init__.py        # 공개 심볼을 다시 내보냄
 ├── metrics.py         # 지표의 입력, 결과, 계산 함수
 ├── market_data.py     # 시세 입력, 볼 수 있는 날을 막는 시세, 주식 수 배율
+├── stored_data.py     # 일봉 저장소로 채우는 시세 입력
 ├── runner.py          # 전략, 일 단위 실행기, 작은 종목군 검사
 ├── splits.py          # 홀드아웃 경계, 워크포워드 구간
 └── holdout.py         # 시도 장부, 잠금 평가
@@ -107,7 +108,7 @@ src/roboframework/backtest/
 
 ### 4.1 DailyMarketData
 
-[DailyMarketData](../../../src/roboframework/backtest/market_data.py#DailyMarketData)는 일 단위 시세를 주는 추상 클래스다. 저장소의 일봉으로 이것을 채우는 구현은 일봉 저장소(M2-T3)가 생긴 뒤 더한다. 값 검사는 구현마다 하지 않고 [PastMarketData](#43-pastmarketdata)가 한곳에서 한다.
+[DailyMarketData](../../../src/roboframework/backtest/market_data.py#DailyMarketData)는 일 단위 시세를 주는 추상 클래스다. 저장소의 일봉으로 이것을 채우는 구현은 [StoredDailyMarketData](#44-storeddailymarketdata)다. 값 검사는 구현마다 하지 않고 [PastMarketData](#43-pastmarketdata)가 한곳에서 한다.
 
 - `trading_days() -> Sequence[date]`: 시세가 있는 모든 거래일. 이른 날부터 늘어난다.
 - `quotes(day: date) -> Mapping[Instrument, DailyQuote]`: 그날의 종목별 시세. 그날 시세가 없는 종목은 넣지 않거나 `bar=None`으로 넣는다.
@@ -145,8 +146,14 @@ src/roboframework/backtest/
 다음을 차례로 본다.
 
 1. `p`와 1의 차이가 가격 오차 이하면 배율은 1이다. 상장주식수만 바뀐 날(전환사채, 소각, 유상증자와 무상증자의 신주 상장일)은 보유 수량이 그대로이므로 주식 수를 보지 않는다.
-2. `p`와 `s`의 차이가 가격 오차 이하면 주식 수 비율을 쓴다(분할, 병합, 감자). `s`에서 0.5% 안에 쉬운 비율이 있으면 그 비율이고, 없으면 `s`다. 분할과 같은 날 전환사채 주식이 상장되거나 병합에서 단주가 없어져 `s`가 조금 어긋난 경우를 바로잡는다.
+2. `p`와 `s`의 차이가 가격 오차 이하면 주식 수 비율을 쓴다(분할, 병합, 감자). `s`에서 **주식 수 오차** 0.01% 안에 쉬운 비율이 있으면 그 비율이고, 없으면 `s`다. 병합에서 단주가 없어져 `s`가 조금 어긋난 경우를 바로잡는다.
 3. 둘이 맞지 않으면 가격만 바뀐 날이다(무상증자와 유상증자의 권리락). `p`에서 가격 오차 안에 쉬운 비율이 있으면 그 비율이고, 없으면 `p`다.
+
+주식 수 오차가 가격 오차보다 훨씬 작은 이유는 다음과 같다.
+
+- 호가 단위는 가격의 오차이고 주식 수와는 관계가 없다. 주식 수는 정확한 정수라, 분할이나 병합 자체 때문에 `s`가 어긋나는 것은 1주 미만의 단주만큼이다. 0.01%는 100만 주에서 100주까지의 단주를 받아들인다.
+- 넓게 잡으면 쉬운 비율이 아닌 실제 비율을 바꾼다. 0.5%면 0.1~1 사이의 감자 비율 가운데 39%, 0.5~0.9 사이의 인적분할 비율 가운데 49%가 다른 값으로 바뀌고 보유 수량이 많게는 0.5% 어긋난다(고르게 나눈 20,011개로 셈). 0.01%면 각각 0.9%, 1.0%만 바뀌고 많아야 0.01% 어긋난다.
+- 대신 분할과 같은 날 전환사채 주식이 상장되면 `s`를 그대로 쓴다. 5대 1 분할에 주식이 0.2% 더 상장되면 5가 아니라 5.01이다. 드문 일이고, 2에 온 `s`는 `p`와 가격 오차 안에 있으므로 어긋남도 그 안이다.
 
 락 구분과 `prtt_rate`는 쓰지 않는다. 위 카카오 분할에서 락 구분은 `00`, 분할 비율은 `0.00`이었다.
 
@@ -156,7 +163,8 @@ src/roboframework/backtest/
 
 - 유상증자 권리락은 권리 가치만큼 주식이 늘어난 것으로 어림한다. 실제로는 돈을 내야 주식을 받는다. `p`가 우연히 쉬운 비율에 가까우면 그 비율이 되어 평가액이 많아야 가격 오차만큼 어긋난다.
 - 무상증자는 권리락일에 새 주식을 받은 것으로 본다. 실제로는 신주 상장일까지 팔 수 없다.
-- 쉬운 비율이 아닌 감자가 쉬운 비율에서 0.5% 안에 있으면 쉬운 비율로 본다.
+- 쉬운 비율이 아닌 감자나 인적분할이 쉬운 비율에서 0.01% 안에 있으면 쉬운 비율로 본다.
+- 인적분할은 감자와 구분하지 못한다. 남는 회사의 주식 수가 준 비율만큼 보유 수량을 줄일 뿐, 함께 받는 새 회사의 주식은 넣지 않는다. 그래서 새 회사 몫의 가치만큼 손실로 잡힌다. 주식 수와 가격이 다른 비율로 바뀌면 3의 가격 비율을 쓴다.
 - 가격이 0.5% 안쪽으로 조정된 작은 권리락은 1로 보아 그만큼 손실로 잡힌다. 수정주가가 아주 싸면(나중에 크게 분할한 종목의 옛 가격) 가격 오차가 커서 더 큰 권리락도 1로 보고, 몇 원이면 분할도 놓칠 수 있다.
 - 분할과 유상증자 권리락이 거래정지 동안 함께 있으면 3의 가격 비율만 쓴다.
 
@@ -167,8 +175,50 @@ src/roboframework/backtest/
 - `last_day`보다 늦은 날의 `quotes`와 `index_close`는 [LockedDataError](../../../src/roboframework/backtest/market_data.py#LockedDataError)를 낸다. 원본을 부르지 않는다. `trading_days`는 `last_day`까지만 준다.
 - `last_day`까지의 날인데 거래일이 아니면 `ValueError`다.
 - 원본의 값도 검사한다. 거래일이 늘어나지 않거나, 시세의 종목이나 날짜가 요청과 다르거나, 지수가 0 이하이면 `ValueError`, 타입이 틀리면 `TypeError`다. 시세 매핑은 읽기 전용으로 준다.
-- `as_of`는 `last_day` 18시(한국 시각)인 `datetime`이다. 그날 시세가 정해진 때로 보는 시각이며 [시세 수집과 같다](Data.md#51-장이-끝난-날).
+- `as_of`는 `last_day` 20시 30분(한국 시각)인 `datetime`이다. 그날 시세가 정해진 때로 보는 시각이며 [시세 수집과 같다](Data.md#51-장이-끝난-날).
 - Python은 비공개 속성(`_source`)을 읽는 코드까지 막지 못한다. 믿을 수 없는 코드는 격리 실행에서 잠긴 구간의 파일 자체를 주지 않아야 한다([9. 아직 정하지 않은 것](#9-아직-정하지-않은-것)).
+
+### 4.4 StoredDailyMarketData
+
+[StoredDailyMarketData](../../../src/roboframework/backtest/stored_data.py#StoredDailyMarketData)`(data_dir, *, end: date, start: date = 2020-01-02, include_etf: bool = False)`는 [시세 저장소](Data.md)의 국내 일봉으로 채운 `DailyMarketData`다. [roboframework.backtest.stored_data](../../../src/roboframework/backtest/stored_data.py)에 있다. 만들 때 `start`부터 `end`까지(양 끝 포함)를 모두 읽고, 그 뒤에는 파일을 읽지 않는다.
+
+| 값 | 출처 |
+| --- | --- |
+| 거래일 | 원주가가 저장된 날 |
+| `bar` | 원주가 일봉. 거래가 없던 종목은 `None`이다. 저장소에 [DailyQuote](#42-dailyquote와-주식-수-배율)가 받지 않는 봉(거래량이나 가격이 0)이 있어도 거래가 없던 것으로 본다. |
+| `share_factor` | 원주가·수정주가 종가와 상장주식수를 [estimate_share_factor](#421-배율-추정)에 넣은 값. 바로 앞에 거래된 날과 견준다. 거래가 없던 날과 종목의 첫 거래일은 1이다. |
+| `index_close` | 지수 종가 저장소의 `KOSPI` |
+
+**넣는 종목**
+
+- 주식은 증권그룹이 `ST`(주권)인 것만 넣는다. 리츠(`RT`), 인프라펀드(`IF`), 투자회사(`MF`) 등 다른 그룹은 뺀다. 그룹은 지금 저장된 값 하나이며 날짜별로 다르지 않다.
+- ETF는 `include_etf`가 참일 때만 넣는다. 자산 종류로 가리고 증권그룹은 보지 않는다.
+- 그룹이 저장되지 않은 주식은 넣지 않고 `unknown_groups: frozenset[Instrument]`로 드러낸다.
+- 남은 종목이 하나도 없으면 `ValueError`다. 증권그룹을 아직 받지 않았을 때 현금만 든 백테스트가 조용히 도는 것을 막는다.
+
+**빠진 자료**
+
+| 빠진 것 | 처리 |
+| --- | --- |
+| 기간에 원주가가 하루도 없음 | `MissingMarketDataError` |
+| 원주가는 있는데 지수 종가가 없는 날 | `MissingMarketDataError`. 초과수익을 잴 수 없고, 그날을 빼면 매매일이 사라지기 때문이다. |
+| 저장된 원주가의 첫날과 마지막 날 사이에 지수 종가만 있는 날 | `MissingMarketDataError`. 원주가를 받지 못한 거래일이다. 마지막 날 뒤는 원주가가 다음 영업일에 올라오므로 빠진 것으로 보지 않고, 거래일에 넣지도 않는다. |
+| 거래된 종목이 있는데 어느 종목에도 수정주가가 없는 날 | `MissingMarketDataError`. 그날 수정주가를 통째로 받지 않은 것이다. |
+| 일부 종목만 수정주가가 없는 날 | 그 종목의 그날을 `bar=None`으로 주고 `missing_adjusted: Mapping[Instrument, tuple[date, ...]]`로 드러낸다. |
+| 바꿔 쓰다가 멈춘 수정주가 | 저장소의 `StorageError`를 그대로 낸다. |
+
+- 수정주가가 없으면 그날 분할이 있었는지 알 수 없다. 배율을 1로 두면 분할이 큰 손실로 보이므로 그날은 사고팔지 못하게 한다. 다음에 두 가격이 다 있는 날을 마지막으로 둘 다 있던 날과 견주므로 그 사이의 분할도 놓치지 않는다. 수정주가 종가가 0이어도 없는 것으로 본다.
+- `missing_adjusted`가 크면 결과를 믿지 않는다. 특히 상장폐지된 종목의 수정주가가 통째로 없으면 살아남은 종목만 사는 치우침이 생긴다. 부르는 쪽이 확인한다.
+- 원주가에 그날 행이 없는 종목은 상장되지 않은 것으로 보고 넣지 않는다. 수정주가만 있는 날은 쓰지 않는다.
+- [MissingMarketDataError](../../../src/roboframework/backtest/stored_data.py#MissingMarketDataError)는 빠진 날 `days: tuple[date, ...]`를 담는다.
+- `start`가 2020-01-02보다 이르거나 `end`보다 늦으면 `ValueError`다. 그 전에는 상장주식수가 없다. `start`를 늦추면 첫날 앞의 분할은 보지 않는다. 그때는 보유가 없으므로 주식 수가 틀리지 않는다.
+
+**읽는 방법**
+
+- 저장소의 공개 메서드만 쓴다. 저장소가 주는 봉 객체를 모두 들고 있으면 수 GB가 되므로, 나눠 읽어 종목마다 정수 배열(가격은 만 배)로 옮긴다. `quotes`를 부를 때 그날의 `Bar`를 만든다.
+- 먼저 상장주식수를 달마다 읽어 종목을 알아내고, 봉은 종목 100개씩 전체 기간을 읽는다. 한 종목의 수정주가를 한 번에 읽어야, 읽는 사이에 저장소가 바뀌어도 한 종목 안에서 옛 기준과 새 기준이 섞이지 않는다.
+- 1,700거래일 × 2,800종목(종목 절반은 나중에 5대 1 분할)의 가짜 자료로 잰 값은 만들기 약 115초, 최대 메모리 약 1.6GB, 모든 날의 `quotes` 한 번씩 약 17초, 날마다 그날 시세만 보는 전략의 `run_backtest` 약 28초다(10코어 Mac). 만들기 시간의 대부분은 저장소가 행마다 봉 객체를 만드는 시간이다. 그래서 한 번 만든 객체를 여러 백테스트에 다시 쓴다.
+- `quotes`는 최근에 준 5일만 기억한다. 날마다 지난 여러 달을 다시 요청하는 전략은 느리다. 전략이 필요한 값만 배열로 이어 가는 편이 낫다.
 
 ## 5. 일 단위 실행기
 
@@ -309,7 +359,7 @@ src/roboframework/backtest/
 
 ## 9. 아직 정하지 않은 것
 
-- 일봉 저장소를 `DailyMarketData`로 잇는 구현(M2-T3 뒤)과, 예측 모델·매매 정책을 `Strategy`로 묶는 구현(M2-T5, M2-T7, M2-T8).
+- 예측 모델·매매 정책을 `Strategy`로 묶는 구현(M2-T5, M2-T7, M2-T8).
 - 믿을 수 없는 코드의 격리: 잠긴 구간의 파일을 주지 않는 일은 격리 실행 구성 요소가 맡는다.
 - 지표와 작은 종목군 검사의 합격선: M6에서 정한다.
 - 분봉 단위 실행, 호가 차이와 체결 한도, 배당, 상장폐지 손실.
@@ -322,6 +372,7 @@ src/roboframework/backtest/
 | --- | --- |
 | [backtest/test_metrics](../../../tests/unit/roboframework/backtest/test_metrics.py) | [3. 성과 지표](#3-성과-지표): 손으로 계산한 지표 값, CAGR·Sharpe·최대 하락률의 empyrical-reloaded 검산, 거래 없음·변동 없음·하루뿐인 경우, 연도별 표의 시작 값, 초과수익과 상관, 잘못된 입력 |
 | [backtest/test_market_data](../../../tests/unit/roboframework/backtest/test_market_data.py) | [4. 시세 입력](#4-시세-입력): 거래가 없는 봉 거부, 배율 추정, 늦은 날 막기, 원본 값 검사 |
+| [backtest/test_stored_data](../../../tests/unit/roboframework/backtest/test_stored_data.py) | [4.4 StoredDailyMarketData](#44-storeddailymarketdata): 저장소에서 채운 값, 거래정지를 건넌 분할, 종목 고르기, 빠진 지수·원주가·수정주가, 실행기와 잇기 |
 | [backtest/test_runner](../../../tests/unit/roboframework/backtest/test_runner.py) | [5. 일 단위 실행기](#5-일-단위-실행기): 다음 날 시가 체결과 비용, 미래 시세가 앞 결과를 바꾸지 않음, 분할·병합, 거래정지, 작은 종목군, 잘못된 입력 |
 | [backtest/test_splits](../../../tests/unit/roboframework/backtest/test_splits.py) | [6. 검증 구간](#6-검증-구간): 20%와 간격, 분기마다 바뀌는 경계, 워크포워드, 짧은 기간 |
 | [backtest/test_holdout](../../../tests/unit/roboframework/backtest/test_holdout.py) | [7. 홀드아웃 잠금](#7-홀드아웃-잠금): 잠긴 시세 요청, 결과에 담기는 것, 두 번째 평가 거부, 다시 켠 뒤의 횟수, 실패한 시도, 깨진 장부 |

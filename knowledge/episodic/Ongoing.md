@@ -27,6 +27,7 @@
 - 2026-12-16: 실제 조회로 리츠를 가릴 증권그룹과 KOSPI 일별 종가를 한국투자증권에서 받을 수 있음을 확인했다. 종목군은 증권그룹 `ST`(주권)만 남겨 리츠, 인프라펀드 등을 뺀다. 일봉 저장소 연결과 I30, I34를 backtest에, I31을 engine에 맡겼다(E196, E197).
 - 2026-12-16: I31의 엔진 설계 설명을 수락했다(E201~E203). 통계량 모듈과 일봉 수집기는 만들어진 뒤 모듈 표에 더한다.
 - 2026-12-16: 저장소 연결과 I30, I34의 보고가 수락 권고를 받아(E211, E217) 사용자 결정(E229)을 받고 수락했다(E233). 커밋은 data의 저장소와 함께 한다.
+- 2026-12-16: 일봉 저장소 연결을 data의 저장소와 함께 커밋했다.
 
 ### 결정 사항
 - 없음
@@ -58,6 +59,8 @@
 - `tests/unit/roboframework/backtest/test_holdout.py`
 - `knowledge/prospective/Issue.md`
 - `knowledge/semantic/design/Engine.md`
+- `src/roboframework/backtest/stored_data.py`
+- `tests/unit/roboframework/backtest/test_stored_data.py`
 
 ## M2-T2 국내 분봉을 매일 쌓는 수집기
 
@@ -143,6 +146,7 @@
 - 2026-12-16: 상장폐지 종목(003410, 140910)의 일봉을 불러 보니 거래가 멈춘 날의 시가·고가·저가가 앞 종가이고 거래량만 0이었다. 지금 구현이 가짜 봉을 만들므로 I35로 등록해 connectors에 함께 맡겼다.
 - 2026-12-16: 리드가 실제 시세로 일봉 수집기를 임시 폴더에 돌렸다. 원주가(2020년 1월), KOSPI 종가, 증권그룹은 받았고, 수정주가에서 ETF의 분할 비율 `-0.17` 때문에 멈췄다. 실제 값은 기준가가 바뀐 백분율이라 I37로 고친다(E214).
 - 2026-12-16: connectors의 조회와 I35, I37을 수락했다(E208, E223, E231). 고친 뒤 실제 시세로 2020년 1월의 열 종목을 처음부터 끝까지 받고, 다시 실행과 닷새 뒤의 실행, 백테스트 시세 입력으로 읽기까지 확인했다. ETF는 하루 약 1,200개 중 약 280개의 상장주식수가 바뀐다(2026년 12월). data의 고친 보고를 받았다(E224).
+- 2026-12-16: 고친 수집기를 실제 시세로 다시 돌려 확인하고(E236, E237) 수락했다(E243). ETF의 분할을 공식 자료로 찾는 방법을 조사했다(E239, E242).
 
 ### 결정 사항
 - 없음
@@ -151,6 +155,7 @@
 - 일봉 저장 형식(상장주식수, 거래 없는 종목의 빈 행)과 두 시세 구현의 공개 인터페이스를 확정하고, 2020-01-02부터의 시세만 쓴다(사용자 결정, E189, S24).
 - 증권그룹, KOSPI 종가, 상태 기록의 저장 형식을 확정한다(사용자 결정, E226).
 - ETF는 상장주식수 변화로 전체 기간을 다시 받지 않는다(사용자 결정, E227).
+- 실패 기록 JSON 파일을 상태 파일에 더한다(사용자 결정, E238).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -186,10 +191,19 @@
 - `tests/unit/roboframework/marketdata/test_kis.py`
 - `tests/unit/roboframework/storage/test_daily_bars.py`
 - `tests/unit/roboframework/storage/test_minute_bars.py`
+- `src/roboframework/storage/reference_data.py`
+- `src/roboframework/storage/collection_state.py`
+- `src/roboframework/storage/collection_log.py`
+- `src/roboframework/collector/__init__.py`
+- `src/roboframework/collector/daily_bars.py`
+- `tests/unit/roboframework/storage/test_reference_data.py`
+- `tests/unit/roboframework/storage/test_collection_state.py`
+- `tests/unit/roboframework/collector/test_daily_collector.py`
 
 ## I27 수집기가 연속으로 실패하면 멈추게 하기
 
 - 시작일: 2026-12-16
+- 관련 이슈: I38
 - 근거 문서: [외부 연결 설계](../semantic/design/Connectors.md), [시세 저장과 수집 설계](../semantic/design/Data.md)
 - 참고 자료: `reference/api/kis/실제응답확인.md`, `reference/api/kis/호출유량안내.md`, `reference/api/data-go-kr/금융위원회_시세정보.md`
 
@@ -200,6 +214,7 @@
 ### 진행 기록
 - 2026-12-16: 사용자가 기준을 정했다(E190). connectors와 data에 맡겼다(E194, E195).
 - 2026-12-16: connectors의 에러 종류와 코드표를 수락했다(E210, E216, E230). data의 고친 보고를 받았다(E225).
+- 2026-12-16: data의 실패 처리를 수락했다(E244). 같은 종목들이 날마다 실패할 때 남은 한계는 I38로 고친다(E245).
 
 ### 결정 사항
 - 같은 이유로 연속 3번 실패하면 멈추고, 에러 종류마다 정한 처리를 그대로 구현한다(사용자 결정, E190).
@@ -223,6 +238,16 @@
 - `tests/unit/roboframework/marketdata/test_http.py`
 - `tests/unit/roboframework/marketdata/test_kis.py`
 - `tests/unit/roboframework/marketdata/test_datagokr.py`
+- `knowledge/semantic/design/Data.md`
+- `src/roboframework/collector/__init__.py`
+- `src/roboframework/collector/failures.py`
+- `src/roboframework/collector/minute_bars.py`
+- `src/roboframework/collector/daily_bars.py`
+- `src/roboframework/storage/__init__.py`
+- `src/roboframework/storage/collection_state.py`
+- `tests/unit/roboframework/collector/test_failures.py`
+- `tests/unit/roboframework/collector/test_minute_collector.py`
+- `tests/unit/roboframework/storage/test_collection_state.py`
 
 ## M2-T5 사람이 쓴 전략 하나를 통계량으로 바꾸고 예측 모델 학습과 저장
 
@@ -237,6 +262,7 @@
 ### 진행 기록
 - 2026-12-16: 사용자가 첫 전략을 중기 모멘텀으로 정했다(E191). 통계량 설계와 계산을 models에 맡겼다(E198).
 - 2026-12-16: 통계량 계산을 수락했다(E206, E215, E232). 모델의 학습과 저장을 맡겼다(E235).
+- 2026-12-16: 모델 학습과 저장의 보고와 평가를 받았다(E240, E241). 저장 형식과 공개 인터페이스를 사용자에게 묻는다.
 
 ### 결정 사항
 - 첫 전략은 일봉 종가만 쓰는 중기 모멘텀이다(사용자 결정, E191).

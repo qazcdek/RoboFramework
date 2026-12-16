@@ -93,6 +93,24 @@ class AdjustedDay:
             raise ValueError(f"split_rate must be positive, got {self.split_rate}")
 
 
+def check_adjusted_days(instrument: Instrument, days: Iterable[AdjustedDay]) -> None:
+    """한 종목의 수정주가를 값의 변화 없이 저장할 수 있는지 검사한다.
+
+    @doc: knowledge/semantic/design/Data.md#64-수정주가
+    """
+    previous: date | None = None
+    for item in days:
+        if previous is not None and item.day <= previous:
+            raise DailyBarError(f"{instrument.symbol}: {item.day} is not after {previous}")
+        previous = item.day
+        _check_bar(instrument, item.day, item.bar)
+        rate = item.split_rate
+        if rate is not None and (rate >= _SPLIT_RATE_LIMIT or rate % _SPLIT_RATE_STEP != 0):
+            raise DailyBarError(
+                f"{instrument.symbol} on {item.day}: split_rate {rate} does not fit decimal(20, 10)"
+            )
+
+
 class RawDailyBarStore:
     """날짜 하나의 전종목을 단위로 원주가 일봉을 쓰고 읽는다.
 
@@ -176,6 +194,10 @@ class RawDailyBarStore:
         )
         return {instrument: dict(items) for instrument, items in shares.items()}
 
+    def listed_ranges(self, market: Market) -> dict[Instrument, tuple[date, date]]:
+        """종목별로 저장된 첫날과 마지막 날을 돌려준다. 거래가 없던 날도 센다."""
+        return _day_ranges(self._folder(market), _RAW_SCHEMA, market)
+
     def _rows(
         self, market: Market, start: date, end: date, symbols: Iterable[str] | None
     ) -> Iterator["_Row"]:
@@ -219,6 +241,15 @@ class AdjustedDailyBarStore:
                 kept = stored.join(keys, ["symbol", "start"], join_type="left anti")
                 table = pa.concat_tables([kept.cast(_ADJUSTED_SCHEMA), table])
             write_table(path, table)
+
+    def last_days(self, market: Market) -> dict[Instrument, tuple[date, date | None]]:
+        """종목별로 저장된 마지막 날과 거래가 있던 마지막 날을 돌려준다."""
+        folder = self._folder(market)
+        traded = _day_ranges(folder, _ADJUSTED_SCHEMA, market, pc.field("volume").is_valid())
+        return {
+            instrument: (last, traded[instrument][1] if instrument in traded else None)
+            for instrument, (_, last) in _day_ranges(folder, _ADJUSTED_SCHEMA, market).items()
+        }
 
     def incomplete_symbols(self, market: Market) -> frozenset[str]:
         """바꿔 쓰다가 멈춰 전체 기간을 다시 받아야 하는 종목 코드를 돌려준다."""
@@ -381,21 +412,11 @@ def _adjusted_tables(
     for instrument, instrument_days in days.items():
         if not instrument_days:
             raise DailyBarError(f"{instrument.symbol} has no days")
-        previous: date | None = None
+        check_adjusted_days(instrument, instrument_days)
         for item in instrument_days:
-            if previous is not None and item.day <= previous:
-                raise DailyBarError(f"{instrument.symbol}: {item.day} is not after {previous}")
-            previous = item.day
-            _check_bar(instrument, item.day, item.bar)
-            rate = item.split_rate
-            if rate is not None and (rate >= _SPLIT_RATE_LIMIT or rate % _SPLIT_RATE_STEP != 0):
-                raise DailyBarError(
-                    f"{instrument.symbol} on {item.day}: "
-                    f"split_rate {rate} does not fit decimal(20, 10)"
-                )
             row = _bar_row(instrument, item.day, item.bar)
             rows.setdefault(item.day.year, []).append(
-                {**row, "ex_code": item.ex_code, "split_rate": rate}
+                {**row, "ex_code": item.ex_code, "split_rate": item.split_rate}
             )
     return {
         year: pa.Table.from_pylist(year_rows, schema=_ADJUSTED_SCHEMA)
@@ -426,6 +447,34 @@ def _read_years(
         if start.year <= year <= end.year:
             path = _year_path(folder, year)
             yield path, read_table(path, schema, columns=columns, filters=filters)
+
+
+def _day_ranges(
+    folder: Path, schema: pa.Schema, market: Market, filters: pc.Expression | None = None
+) -> dict[Instrument, tuple[date, date]]:
+    """종목별 첫날과 마지막 날. 전체 기간이 수백만 줄이라 행을 파이썬 값으로 바꾸지 않는다."""
+    ranges: dict[Instrument, tuple[date, date]] = {}
+    for year in sorted(_stored_years(folder)):
+        path = _year_path(folder, year)
+        table = read_table(
+            path, schema, columns=["symbol", "asset_class", "start"], filters=filters
+        )
+        days = table.group_by(["symbol", "asset_class"]).aggregate(
+            [("start", "min"), ("start", "max")]
+        )
+        for row in days.to_pylist():
+            try:
+                instrument = Instrument(
+                    market=market,
+                    symbol=row["symbol"],
+                    asset_class=AssetClass(row["asset_class"]),
+                )
+            except (TypeError, ValueError) as error:
+                raise StorageError(f"{path} has an invalid row: {error}") from error
+            first = row["start_min"].astimezone(market.timezone).date()
+            last = row["start_max"].astimezone(market.timezone).date()
+            ranges[instrument] = (ranges.get(instrument, (first, last))[0], last)
+    return ranges
 
 
 def _read_rows(
