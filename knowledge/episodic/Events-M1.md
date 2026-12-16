@@ -36,3 +36,7 @@
   - 날짜: 2026-12-16
   - 작업: M1-T1
   - 주체: 리드 → engine
+- E24 보고: 화면 뼈대를 완료했다. Electron 주 프로세스(`createMainWindow`, `startApp`)와 Vue 화면을 만들었고, 루트에서 `npm install --no-audit --no-fund && npm test`로 테스트 9개가 통과하며 `npm run build`도 통과한다. Node.js 22.12 이상이 필요하다.
+  - 날짜: 2026-12-16
+  - 작업: M1-T1
+  - 주체: desktop → 리드
