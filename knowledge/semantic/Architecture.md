@@ -83,7 +83,7 @@
 | `pyproject.toml`, `uv.lock`, `.python-version` | 엔진의 Python 프로젝트 설정. uv가 읽는다. |
 | `package.json`, `package-lock.json` | 데스크톱 앱의 npm 프로젝트 설정. 앱의 빌드·테스트 설정 파일은 `src/desktop/`에 두고, 이 파일의 스크립트가 그것을 부른다. |
 
-아직 만들지 않았으며, [로드맵](../prospective/Roadmap.md)의 첫 태스크에서 만든다.
+엔진과 데스크톱 앱의 뼈대, 단위 테스트 폴더는 M1-T1에서 만들었다. 각 구조는 [엔진 설계](design/Engine.md)와 [데스크톱 앱 설계](design/Desktop.md)에 있다. `tests/integration/`, `tests/e2e/`, `deploy/`, `supabase/`는 그 일을 시작하는 태스크에서 만든다.
 
 npm 프로젝트 설정을 `src/desktop/`이 아니라 루트에 두는 것은 `node_modules/`를 코드 루트(`src/`, `tests/`) 밖에 만들기 위해서다. [검증 도구](../procedural/VerificationTools.md#2-공통-모듈)는 `.gitignore`와 상관없이 코드 루트 아래의 모든 코드 파일을 검사한다.
 
@@ -104,7 +104,9 @@ npm 프로젝트 설정을 `src/desktop/`이 아니라 루트에 두는 것은 `
 
 - 테스트는 실전 계좌에 주문을 내지 않는다.
 - 백테스트 테스트는 미래 데이터를 미리 보는 실수가 없는지 확인한다.
-- 실행 명령은 엔진 `uv run pytest`, 화면 `npm test`(Vitest)로 한다. 뼈대를 만들 때 [설정](../procedural/VerificationTools.md#11-설정)의 `check.commands`에 적는다.
+- 실행 명령은 엔진 `uv run pytest`, 화면 `npm test`(Vitest)이고, 화면의 타입 검사는 `npm run typecheck`다. 루트에서 실행한다.
+- [설정](../procedural/VerificationTools.md#11-설정)의 `check.commands`에는 엔진 `uv run pytest`와 화면 `npm install --no-audit --no-fund && npm test && npm run typecheck`를 적는다. CI는 일괄 검사만 실행하고 의존성을 따로 설치하지 않으므로 화면 명령이 설치부터 한다. 이미 설치되어 있으면 설치는 곧 끝난다. `uv run`은 스스로 의존성을 맞춘다.
+- 화면 명령은 Node.js 22.12 이상이 필요하다. Electron 실행 파일은 설치 때 받지 않고 앱을 처음 띄울 때 받으므로 테스트에는 필요 없다.
 
 ## 9. 미결정 사항
 
