@@ -97,7 +97,7 @@
 
 - 오픈소스 라이선스
 - 지원할 운영체제(Windows, macOS, Linux)와 최소 사양
-- 미국 시장의 유료 데이터 서비스. Massive와 Sharadar를 후보로 조사했다.
+- 미국 시장의 유료 데이터 서비스. Massive, Sharadar, Alpaca, EODHD, Databento, Tiingo를 조사했고, Sharadar(일봉·상장폐지 종목·재무)와 Massive(분봉)를 함께 쓰는 조합을 권했다. 조사 내역은 [완료](../episodic/Done.md)의 I4 기록에 있다.
 - 국내 장기 분봉을 구하는 방법. 지금은 매일 쌓는 방법만 있다.
 - KRX와 한국투자증권 Open API의 이용 조건 확인
 - 공용 Supabase의 비용과 개인정보 처리방침
