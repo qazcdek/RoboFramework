@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from decimal import Decimal
 from typing import Any
 
-from roboframework.market import Instrument
+from roboframework.market import Currency, Instrument
 
 from .manifest import ModelKind, ModelManifest
 from .values import Forecast, Observation, Prediction, TargetWeights
@@ -56,12 +56,16 @@ def _check_observation(manifest: ModelManifest, observation: object) -> Observat
     return observation
 
 
-def _checked_result(result: object, observation: Observation) -> Mapping[Instrument, Any]:
+def _checked_result(
+    result: object, observation: Observation, *, allow_cash: bool = False
+) -> Mapping[Any, Any]:
     if not isinstance(result, Mapping):
         raise ModelError(f"result must be a mapping, got {type(result).__name__}")
-    for instrument in result:
-        if not isinstance(instrument, Instrument) or instrument not in observation.features:
-            raise ModelError(f"result has an instrument not in the observation: {instrument!r}")
+    for key in result:
+        if allow_cash and isinstance(key, Currency):
+            continue
+        if not isinstance(key, Instrument) or key not in observation.features:
+            raise ModelError(f"result has an instrument not in the observation: {key!r}")
     return result
 
 
@@ -111,10 +115,14 @@ class TradingPolicy(abc.ABC):
         _check_observation(manifest, observation)
         self._check_forecast(manifest, observation, forecast)
         result = _checked_result(
-            _call_implementation(self._decide, observation, forecast), observation
+            _call_implementation(self._decide, observation, forecast),
+            observation,
+            allow_cash=True,
         )
+        weights = {key: value for key, value in result.items() if isinstance(key, Instrument)}
+        cash = {key: value for key, value in result.items() if isinstance(key, Currency)}
         try:
-            return TargetWeights(as_of=observation.as_of, weights=result)
+            return TargetWeights(as_of=observation.as_of, weights=weights, cash=cash)
         except (TypeError, ValueError) as error:
             raise ModelError(f"invalid target weights: {error}") from error
 
@@ -136,5 +144,7 @@ class TradingPolicy(abc.ABC):
                 raise ValueError(f"forecast has an instrument not in the observation: {instrument!r}")
 
     @abc.abstractmethod
-    def _decide(self, observation: Observation, forecast: Forecast) -> Mapping[Instrument, Decimal]:
-        """구현이 채운다. 종목별 목표 비중을 돌려준다."""
+    def _decide(
+        self, observation: Observation, forecast: Forecast
+    ) -> Mapping[Instrument | Currency, Decimal]:
+        """구현이 채운다. 종목별 비중과 통화별 현금 비중을 한 매핑으로 돌려준다(합이 정확히 1)."""

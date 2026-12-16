@@ -4,11 +4,11 @@
 """
 
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 import pytest
 
-from roboframework.market import Instrument
+from roboframework.market import Currency, Instrument
 from roboframework.models import Forecast, Observation, Prediction, TargetWeights
 
 
@@ -138,43 +138,120 @@ class TestForecast:
 
 
 class TestTargetWeights:
-    """TargetWeights: Decimal 비중, 범위와 절댓값 합 검사.
+    """TargetWeights: 종목·통화별 현금 Decimal 비중, 매수만(0 이상 1 이하)과 합이 정확히 1.
 
     @doc: knowledge/semantic/design/Models.md#4-입출력-값
     """
 
-    def test_accepts_long_short_and_full_exposure(
+    def test_stores_read_only_copy(
         self, as_of: datetime, kr_stock: Instrument, us_stock: Instrument
     ) -> None:
-        source = {kr_stock: Decimal("0.6"), us_stock: Decimal("-0.4")}
-        target = TargetWeights(as_of=as_of, weights=source)
-        source.clear()
-        assert target.weights == {kr_stock: Decimal("0.6"), us_stock: Decimal("-0.4")}
+        weights = {kr_stock: Decimal("0.5"), us_stock: Decimal(0)}
+        cash = {Currency.KRW: Decimal("0.3"), Currency.USD: Decimal("0.2")}
+        target = TargetWeights(as_of=as_of, weights=weights, cash=cash)
+        weights.clear()
+        cash.clear()
+        assert target.weights == {kr_stock: Decimal("0.5"), us_stock: Decimal(0)}
+        assert target.cash == {Currency.KRW: Decimal("0.3"), Currency.USD: Decimal("0.2")}
         with pytest.raises(TypeError):
             target.weights[kr_stock] = Decimal(0)  # type: ignore[index]
+        with pytest.raises(TypeError):
+            target.cash[Currency.KRW] = Decimal(0)  # type: ignore[index]
 
-    def test_may_be_empty(self, as_of: datetime) -> None:
-        assert len(TargetWeights(as_of=as_of, weights={}).weights) == 0
+    def test_accepts_full_exposure_without_cash(
+        self, as_of: datetime, kr_stock: Instrument
+    ) -> None:
+        target = TargetWeights(as_of=as_of, weights={kr_stock: Decimal(1)}, cash={})
+        assert target.weights == {kr_stock: Decimal(1)}
+        assert len(target.cash) == 0
+
+    def test_accepts_all_cash(self, as_of: datetime) -> None:
+        target = TargetWeights(as_of=as_of, weights={}, cash={Currency.USD: Decimal("1.00")})
+        assert len(target.weights) == 0
+        assert target.cash == {Currency.USD: Decimal(1)}
 
     def test_rejects_float(self, as_of: datetime, kr_stock: Instrument) -> None:
+        half = Decimal("0.5")
         with pytest.raises(TypeError, match="Decimal"):
-            TargetWeights(as_of=as_of, weights={kr_stock: 0.5})  # type: ignore[dict-item]
+            TargetWeights(
+                as_of=as_of,
+                weights={kr_stock: 0.5},  # type: ignore[dict-item]
+                cash={Currency.KRW: half},
+            )
+        with pytest.raises(TypeError, match="Decimal"):
+            TargetWeights(
+                as_of=as_of,
+                weights={kr_stock: half},
+                cash={Currency.KRW: 0.5},  # type: ignore[dict-item]
+            )
 
-    @pytest.mark.parametrize("weight", [Decimal("1.01"), Decimal("-1.5"), Decimal("NaN")])
+    @pytest.mark.parametrize(
+        "weight", [Decimal("-0.0001"), Decimal("-0.4"), Decimal("1.01"), Decimal("NaN")]
+    )
     def test_rejects_weight_out_of_range(
         self, as_of: datetime, kr_stock: Instrument, weight: Decimal
     ) -> None:
         with pytest.raises(ValueError):
-            TargetWeights(as_of=as_of, weights={kr_stock: weight})
+            TargetWeights(as_of=as_of, weights={kr_stock: weight}, cash={})
 
-    def test_rejects_gross_over_one(
+    def test_rejects_negative_even_when_sum_is_one(
         self, as_of: datetime, kr_stock: Instrument, us_stock: Instrument
     ) -> None:
-        with pytest.raises(ValueError, match="absolute"):
+        with pytest.raises(ValueError, match=r"\[0, 1\]"):
             TargetWeights(
-                as_of=as_of, weights={kr_stock: Decimal("0.6"), us_stock: Decimal("-0.5")}
+                as_of=as_of,
+                weights={kr_stock: Decimal("1.4"), us_stock: Decimal("-0.4")},
+                cash={},
             )
+        with pytest.raises(ValueError, match=r"cash weight of KRW must be in \[0, 1\]"):
+            TargetWeights(
+                as_of=as_of,
+                weights={kr_stock: Decimal(1)},
+                cash={Currency.KRW: Decimal("-0.5"), Currency.USD: Decimal("0.5")},
+            )
+
+    @pytest.mark.parametrize(
+        ("weight", "cash"),
+        [
+            (Decimal("0.6"), Decimal("0.4001")),
+            (Decimal("0.6"), Decimal("0.3999")),
+            (Decimal("0.6"), None),
+        ],
+    )
+    def test_rejects_sum_other_than_one(
+        self, as_of: datetime, kr_stock: Instrument, weight: Decimal, cash: Decimal | None
+    ) -> None:
+        cash_weights = {} if cash is None else {Currency.KRW: cash}
+        with pytest.raises(ValueError, match="exactly 1"):
+            TargetWeights(as_of=as_of, weights={kr_stock: weight}, cash=cash_weights)
+
+    def test_rejects_empty(self, as_of: datetime) -> None:
+        with pytest.raises(ValueError, match="exactly 1"):
+            TargetWeights(as_of=as_of, weights={}, cash={})
 
     def test_rejects_non_instrument_key(self, as_of: datetime) -> None:
         with pytest.raises(TypeError, match="Instrument"):
-            TargetWeights(as_of=as_of, weights={"AAPL": Decimal("0.1")})  # type: ignore[dict-item]
+            TargetWeights(as_of=as_of, weights={"AAPL": Decimal(1)}, cash={})  # type: ignore[dict-item]
+
+    def test_rejects_non_currency_cash_key(self, as_of: datetime) -> None:
+        with pytest.raises(TypeError, match="Currency"):
+            TargetWeights(as_of=as_of, weights={}, cash={"KRW": Decimal(1)})  # type: ignore[dict-item]
+
+    def test_truncated_softmax_weights_sum_to_exactly_one(
+        self, as_of: datetime, kr_stock: Instrument, us_stock: Instrument
+    ) -> None:
+        # 설계 1.1의 변환: 남는 몫을 받을 통화(KRW)를 뺀 칸을 넷째 자리에서 내리고, 나머지를 KRW 현금으로 한다.
+        floats = {kr_stock: 2 / 3, us_stock: 1 / 6, Currency.USD: 1 / 9}
+        step = Decimal("0.0001")
+        truncated = {
+            key: Decimal(max(w, 0.0)).quantize(step, rounding=ROUND_DOWN)
+            for key, w in floats.items()
+        }
+        rest = Decimal(1) - sum(truncated.values(), Decimal(0))
+        target = TargetWeights(
+            as_of=as_of,
+            weights={kr_stock: truncated[kr_stock], us_stock: truncated[us_stock]},
+            cash={Currency.USD: truncated[Currency.USD], Currency.KRW: rest},
+        )
+        assert target.cash[Currency.KRW] == Decimal("0.0557")
+        assert sum((*target.weights.values(), *target.cash.values()), Decimal(0)) == 1

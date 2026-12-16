@@ -22,6 +22,10 @@
 
 - 통계량은 봉(`Decimal`)에서 만든다. `Decimal`을 `float`로 바꾸는 일은 통계량을 만드는 쪽(데이터 수집·추론 구성 요소)이 하고, 통계량 타입은 `float`만 담는다.
 - 목표 비중을 `float`에서 `Decimal`로 바꾸는 일은 매매 정책 구현이 한다. `float`를 받으면 `TargetWeights`가 `TypeError`를 내므로, 반올림 오차가 있는 값이 자금 배분으로 조용히 넘어가지 않는다.
+- softmax처럼 현금 칸까지 포함해 합이 1인 `float` 비중을 바꿀 때는 가장 가까운 값으로 반올림하지 않는다. 반올림하면 올라간 비중과 내려간 비중이 섞여 합이 정확히 1이 되지 않아 `TargetWeights`가 `ValueError`를 낸다. 다음처럼 바꾼다.
+  1. 남는 몫을 받을 현금 통화 하나(예: 정책이 주로 다루는 시장의 통화)를 정해 둔다.
+  2. 그 통화를 뺀 모든 칸(종목과 다른 통화의 현금)을 `max(w, 0.0)`으로 수치 오차로 생긴 작은 음수를 0으로 맞춘 뒤, `Decimal(w)`(값을 그대로 옮긴다)를 `quantize(Decimal("0.0001"), rounding=ROUND_DOWN)`으로 넷째 자리에서 내린다.
+  3. 남는 몫을 받는 통화의 현금 비중은 `Decimal(1)`에서 2의 합을 뺀 값으로 한다. 내리면 칸마다 원래 값 이하이므로, `float` 합의 오차가 자릿수 단위(0.0001)보다 작은 한 2의 합은 1을 넘지 않는다. 그래서 이 값은 0 이상 1 이하이고, 내려서 빠진 몫이 모두 이 현금 항목에 더해져 합이 정확히 1이 된다([4. 입출력 값](#4-입출력-값)).
 - 모델은 금액과 수량을 다루지 않는다. 계좌 금액, 현재 보유 수량, 주문 단위는 자금 배분과 위험 관리의 일이다.
 
 ## 2. 패키지 구조
@@ -63,12 +67,13 @@ src/roboframework/models/
 - [Forecast](../../../src/roboframework/models/values.py#Forecast)는 예측 모델이 한 시각에 낸 예측 묶음이다.
   - 필드: `as_of: datetime`(시간대 있음), `prediction_name: str`(`require_name`), `predictions: Mapping[Instrument, Prediction]`.
   - 키가 `Instrument`가 아니거나 값이 `Prediction`이 아니면 `TypeError`. 비어도 된다. 모델이 어느 종목도 예측하지 않을 수 있기 때문이다.
-- [TargetWeights](../../../src/roboframework/models/values.py#TargetWeights)는 매매 정책이 낸 종목별 목표 비중이다. [1.1](#11-부동소수점과-decimal의-경계)의 경계다.
-  - 필드: `as_of: datetime`(시간대 있음), `weights: Mapping[Instrument, Decimal]`.
-  - 비중은 이 모델에 배분된 평가 금액에서 그 종목이 차지할 몫이다. 양수는 매수 보유, 음수는 매도 포지션이다. 없는 종목의 비중은 0이고, 비중의 합이 1보다 작으면 나머지는 현금이다.
-  - 키가 `Instrument`가 아니면 `TypeError`, 비중은 `require_decimal`로 검사한다(`float`는 `TypeError`).
-  - 비중마다 -1 이상 1 이하, 비중 절댓값의 합이 1 이하여야 하고 어기면 `ValueError`다. 레버리지와 종목·시장별 한도는 정책이 아니라 자금 배분과 위험 관리가 정한다. 정책의 목표가 레버리지를 가정하지 않게 해, 위험 관리가 막지 못한 레버리지가 정책에서 생기지 않게 하기 위해서다.
-  - 비어도 된다(모두 현금).
+- [TargetWeights](../../../src/roboframework/models/values.py#TargetWeights)는 매매 정책이 낸 종목별·통화별 현금 목표 비중이다. [1.1](#11-부동소수점과-decimal의-경계)의 경계다.
+  - 필드: `as_of: datetime`(시간대 있음), `weights: Mapping[Instrument, Decimal]`(종목 비중), `cash: Mapping[Currency, Decimal]`(통화별 현금 비중, `Currency`는 [공통 시장 타입](Connectors.md#32-시장과-통화)의 것). 둘 다 기본값이 없다.
+  - 비중은 이 모델에 배분된 평가 금액에서 그 종목이나 그 통화의 현금이 차지할 몫이다. 현금은 무위험 자산 하나로 보고, 원화와 달러 현금을 따로 적는다. 종목 비중은 매수 보유만 표현하고 매도 포지션(음수 비중)은 없다. 하락에 거는 일은 인버스 ETF 같은 종목을 매수하는 것으로 한다. 없는 종목이나 통화의 비중은 0이다.
+  - 어느 통화 현금을 얼마나 둘지는 정책이 정한다. 환전과 실제 금액 계산은 자금 배분의 일이다.
+  - `weights`의 키가 `Instrument`가 아니거나 `cash`의 키가 `Currency`가 아니면 `TypeError`, 비중은 모두 `require_decimal`로 검사한다(`float`는 `TypeError`).
+  - 종목 비중과 현금 비중은 모두 0 이상 1 이하이고, 종목 비중과 현금 비중을 모두 더하면 정확히 1이어야 한다. 어기면 `ValueError`다. 음수 비중은 `ValueError`이고, 0과 한 항목에 1(모두 그 종목이나 그 통화 현금)은 받는다. 합을 정확히 1로 해 현금이 암묵적인 나머지가 아니라 정책이 고른 항목이 되게 하고, 합이 1을 넘는 레버리지가 생기지 않게 한다. 레버리지와 종목·시장별 한도는 정책이 아니라 자금 배분과 위험 관리가 정한다. 정책의 목표가 레버리지를 가정하지 않게 해, 위험 관리가 막지 못한 레버리지가 정책에서 생기지 않게 하기 위해서다.
+  - `weights`는 비어도 된다(모두 현금). 둘 다 비면 합이 0이라 `ValueError`다.
 
 ## 5. 추상 클래스
 
@@ -102,8 +107,8 @@ src/roboframework/models/
 - `manifest`(추상 속성) `-> ModelManifest`: 이 정책의 설명서. `kind`는 `ModelKind.POLICY`다. `prediction_name`은 이 정책이 받는 예측의 대상 이름이다.
 - `decide(observation: Observation, forecast: Forecast) -> TargetWeights`: [5.2](#52-입력-검사)대로 검사한 뒤 예측을 검사하고 `_decide(observation, forecast)`를 부른다.
   - `forecast`가 `Forecast`가 아니면 `TypeError`. `forecast.as_of`가 `observation.as_of`와 다르거나, `forecast.prediction_name`이 설명서의 `prediction_name`과 다르거나, 예측의 종목이 `observation`에 없으면 `ValueError`. 다른 대상을 예측하는 모델의 출력을 정책이 잘못 받지 않게 하기 위해서다.
-  - `_decide`는 `Mapping[Instrument, Decimal]`을 돌려준다. `decide`는 이것을 `TargetWeights(as_of=observation.as_of, weights=…)`로 묶어 돌려준다.
-  - 돌려받은 값이 매핑이 아니거나, `TargetWeights`의 검사를 어기거나(비중이 `Decimal`이 아님, 범위 밖, 절댓값 합이 1 초과), 키가 `observation`에 없는 종목이면 `ModelError`.
+  - `_decide`는 종목 비중과 현금 비중을 한 매핑 `Mapping[Instrument | Currency, Decimal]`으로 돌려준다. softmax처럼 현금 칸까지 한꺼번에 비중을 내는 정책이 그대로 돌려줄 수 있게 하기 위해서다. `decide`는 키가 `Currency`인 항목을 `cash`로, 나머지를 `weights`로 나눠 `TargetWeights(as_of=observation.as_of, weights=…, cash=…)`로 묶어 돌려준다.
+  - 돌려받은 값이 매핑이 아니거나, `TargetWeights`의 검사를 어기거나(비중이 `Decimal`이 아님, 음수이거나 1 초과, 합이 정확히 1이 아님), 키가 `Currency`도 아니고 `observation`에 있는 종목도 아니면 `ModelError`.
 - 구현은 `manifest`와 `_decide`만 채운다.
 
 ## 6. 설명서
@@ -155,7 +160,7 @@ src/roboframework/models/
 | `description` | `str` | 사람이 읽는 설명. 비어도 된다. 기본값 `""` |
 
 - 순서열과 집합 필드는 [to_tuple](#3-값-검사)로 받아 튜플이나 `frozenset`으로 바꿔 담으므로 리스트를 줘도 된다. 항목의 타입이 틀리면 `TypeError`다.
-- 출력 형식은 종류가 정한다. 예측 모델은 `Forecast`(종목별 `float` 예측값과 0~1 확신도)를, 매매 정책은 `TargetWeights`(종목별 `Decimal` 비중)를 낸다. 그래서 입출력 형식은 `kind`, `features`, `prediction_name`으로 모두 적힌다.
+- 출력 형식은 종류가 정한다. 예측 모델은 `Forecast`(종목별 `float` 예측값과 0~1 확신도)를, 매매 정책은 `TargetWeights`(종목별·통화별 현금 `Decimal` 비중)를 낸다. 그래서 입출력 형식은 `kind`, `features`, `prediction_name`으로 모두 적힌다.
 - 성과 기록의 구간 규칙: 학습 구간과 검증 구간이 섞이지 않게 만들 때 검사하고 어기면 `ValueError`를 낸다.
   - `TRAINING` 기록은 `training_period`가 있어야 하고 그 안에 들어야 한다.
   - `VALIDATION`, `HOLDOUT`, `PAPER` 기록은 `training_period`와 겹치면 안 된다.
@@ -219,7 +224,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 | --- | --- | --- |
 | 설명서 파일 형식은 JSON이다([7. 설명서 파일](#7-설명서-파일)). | TOML, YAML, pickle | 표준 라이브러리로 쓰고 읽을 수 있고, 코드를 실행하지 않으며, Supabase의 JSON 열과 데스크톱 앱(JavaScript)에서도 그대로 읽힌다. TOML은 표준 라이브러리로 쓰지 못하고, YAML은 의존성이 필요하며, pickle은 읽을 때 코드를 실행한다. |
 | 목표 비중만 `Decimal`이고, 통계량·예측값·확신도·성과 지표는 `float`다. `float`에서 `Decimal`로 바꾸는 일은 정책 구현이 한다([1.1](#11-부동소수점과-decimal의-경계)). | 정책은 `float`를 내고 공개 메서드가 정해진 자릿수로 반올림해 바꿈, 예측값까지 `Decimal` | 반올림 규칙을 공개 메서드 안에 숨기지 않고, 금액 계산으로 넘어가는 값 하나에서만 경계를 분명히 한다. 모델 안의 학습·추론은 부동소수점을 그대로 쓸 수 있다. |
-| 비중마다 -1 이상 1 이하, 절댓값의 합이 1 이하(레버리지 없음)이고, 음수 비중은 매도 포지션이다([4. 입출력 값](#4-입출력-값)). | 매수만 허용(0 이상), 레버리지 허용(합이 1 초과) | 레버리지와 한도는 자금 배분과 위험 관리가 정하게 해, 위험 관리가 막지 못한 레버리지가 정책에서 생기지 않게 한다. 증권사 연결의 보유 종목이 이미 매도 포지션(음수 수량)을 담으므로 비중도 같은 범위를 표현한다. |
+| 매수만 허용하고 현금은 통화별 항목으로 적는다. 종목 비중과 통화별 현금 비중은 모두 0 이상 1 이하이고, 모두 더하면 정확히 1이다(레버리지 없음). 하락에 거는 일은 인버스 ETF 같은 종목을 매수하는 것으로 한다([4. 입출력 값](#4-입출력-값)). | 음수 비중으로 매도 포지션 허용(비중마다 -1 이상 1 이하, 절댓값의 합이 1 이하), 종목 비중의 합을 1 이하로 두고 나머지를 통화 구분 없는 현금으로 봄, 레버리지 허용(합이 1 초과) | 사용자가 검토 대기 R1에서 매수만 허용하기로, E64에서 현금을 무위험 자산 하나로 보고 원화와 달러 현금을 따로 적기로 골랐다. 국내 개인 투자자의 공매도는 주식 차입과 담보 등 제약이 커서 매도 포지션을 정책의 목표로 두기 어렵고, 매수만으로도 인버스 ETF로 하락에 걸 수 있다. 현금을 통화별 항목으로 적으면 정책이 어느 통화로 현금을 들고 있을지를 직접 정하고, 합을 정확히 1로 맞춰 빠진 몫이 어디로 갔는지 드러난다. 레버리지와 한도는 자금 배분과 위험 관리가 정하게 해, 위험 관리가 막지 못한 레버리지가 정책에서 생기지 않게 한다. |
 | 예측 모델과 매매 정책을 나누고, 둘 사이를 `prediction_name`으로 맞춰 본다([5.4](#54-tradingpolicy)). | 모델 하나가 통계량에서 목표 비중까지 냄, 예측 대상을 자유 문장으로 설명 | 같은 예측 모델에 다른 정책을, 같은 정책에 다른 예측 모델을 붙일 수 있다. 이름이 같은지로 맞지 않는 짝을 코드가 자동으로 막는다. |
 | 구현 안에서 난 예외는 모두 `ModelError`로 감싼다(원래 예외는 `__cause__`)([5.1](#51-modelerror)). | 외부 연결처럼 예외를 그대로 내고 구현이 기본 예외로 감싸게 함 | 모델 코드는 사용자나 에이전트가 만든 것일 수 있어 구현이 감싸기를 지킨다고 믿을 수 없다. 부르는 쪽은 모델이 무엇이든 예외 하나로 실패를 다룬다. |
 | 성과 기록의 구간 규칙: `TRAINING`은 학습 기간 안, `VALIDATION`·`HOLDOUT`·`PAPER`는 학습 기간과 겹치지 않음, `HOLDOUT`은 `VALIDATION`과도 겹치지 않음. 실전에 올릴지 판단하는 일은 설명서 밖에 둔다([6.2](#62-modelmanifest)). | 구간 종류만 적고 겹침은 검사하지 않음, 통과 여부를 설명서에 적음 | 진화가 본 구간이나 학습 구간이 진화가 볼 수 없는 검증 구간에 섞이면 검증이 뜻을 잃으므로, 설명서를 만들 때 막는다. 통과 기준은 실전에 올리는 구성 요소가 정할 일이라 설명서는 기록만 나눠 담는다. |

@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from roboframework.market import AssetClass, Instrument, Market
+from roboframework.market import AssetClass, Currency, Instrument, Market
 from roboframework.models import (
     Forecast,
     ModelError,
@@ -57,7 +57,9 @@ class _FakePolicy(TradingPolicy):
     def manifest(self) -> ModelManifest:
         return self._manifest  # type: ignore[return-value]
 
-    def _decide(self, observation: Observation, forecast: Forecast) -> Mapping[Instrument, Decimal]:
+    def _decide(
+        self, observation: Observation, forecast: Forecast
+    ) -> Mapping[Instrument | Currency, Decimal]:
         self.calls += 1
         return self._behavior(observation, forecast)
 
@@ -255,11 +257,27 @@ class TestDecide:
         forecast: Forecast,
         kr_stock: Instrument,
     ) -> None:
-        policy = _FakePolicy(policy_manifest, lambda o, f: {kr_stock: Decimal("0.5")})
+        policy = _FakePolicy(
+            policy_manifest,
+            lambda o, f: {
+                kr_stock: Decimal("0.5"),
+                Currency.KRW: Decimal("0.3"),
+                Currency.USD: Decimal("0.2"),
+            },
+        )
         target = policy.decide(observation, forecast)
         assert isinstance(target, TargetWeights)
         assert target.as_of == observation.as_of
         assert target.weights == {kr_stock: Decimal("0.5")}
+        assert target.cash == {Currency.KRW: Decimal("0.3"), Currency.USD: Decimal("0.2")}
+
+    def test_accepts_all_cash(
+        self, policy_manifest: ModelManifest, observation: Observation, forecast: Forecast
+    ) -> None:
+        policy = _FakePolicy(policy_manifest, lambda o, f: {Currency.KRW: Decimal(1)})
+        target = policy.decide(observation, forecast)
+        assert len(target.weights) == 0
+        assert target.cash == {Currency.KRW: Decimal(1)}
 
     def test_rejects_prediction_manifest(
         self,
@@ -319,9 +337,17 @@ class TestDecide:
         "make_result",
         [
             lambda stock, other: [Decimal("0.1")],
-            lambda stock, other: {stock: 0.5},
-            lambda stock, other: {stock: Decimal("0.7"), other: Decimal("-0.7")},
-            lambda stock, other: {stock: Decimal("1.2")},
+            lambda stock, other: {stock: 0.5, Currency.KRW: Decimal("0.5")},
+            lambda stock, other: {stock: Decimal("1.7"), other: Decimal("-0.7")},
+            lambda stock, other: {stock: Decimal("0.7"), other: Decimal("0.7")},
+            lambda stock, other: {stock: Decimal("0.5")},
+            lambda stock, other: {
+                stock: Decimal("0.5"),
+                Currency.KRW: Decimal("-0.5"),
+                Currency.USD: Decimal(1),
+            },
+            lambda stock, other: {},
+            lambda stock, other: {stock: Decimal("0.5"), "KRW": Decimal("0.5")},
         ],
     )
     def test_rejects_invalid_weights(
@@ -344,7 +370,7 @@ class TestDecide:
         forecast: Forecast,
         us_stock: Instrument,
     ) -> None:
-        policy = _FakePolicy(policy_manifest, lambda o, f: {us_stock: Decimal("0.1")})
+        policy = _FakePolicy(policy_manifest, lambda o, f: {us_stock: Decimal(1)})
         with pytest.raises(ModelError, match="not in the observation"):
             policy.decide(observation, forecast)
 

@@ -4,11 +4,7 @@
 
 ## 맡긴 일
 
-### I9 → models
-- 목표: 사용자가 목표 비중의 음수(매도 포지션)를 허용하지 않고 매수만 허용하기로 정했다(검토 대기 R1, E61). 또 현금을 무위험 자산으로 보고 원화와 달러 현금을 따로 목표 비중의 항목으로 적기로 정했다(E64). `TargetWeights`에 통화별 현금 비중 필드(예: `cash: Mapping[Currency, Decimal]`, `Currency`는 `roboframework.market`의 것)를 더하고, 종목 비중과 현금 비중은 모두 0 이상 1 이하, 종목 비중과 현금 비중을 모두 더하면 정확히 1이어야 한다. 정책 구현이 softmax처럼 현금 칸을 포함해 합이 1인 `float` 비중을 `Decimal`로 바꿀 때 합을 정확히 1로 맞추는 방법(예: 종목 비중을 정해진 자릿수로 내림하고 남는 몫을 현금 항목에 더함)을 설계 1.1에 적는다.
-- 범위: `src/roboframework/models/values.py`, `tests/unit/roboframework/models/**`, `knowledge/semantic/design/Models.md`.
-- 완료 조건: 음수 비중은 `ValueError`, 합이 1이 아니면 `ValueError`, 현금 키가 `Currency`가 아니면 `TypeError`다. 종목이 하나도 없고 현금만 있어도 된다(모두 현금). 4절 `TargetWeights` 설명, 8절 표의 비중 범위 행(결정, 다른 선택지, 고른 이유: 사용자가 R1에서 매수만을, E64에서 통화별 현금 항목을 골랐다는 것과 국내 개인 공매도 제약), 그 밖에 음수·매도 포지션·절댓값·"나머지는 현금"을 말하는 곳이 모두 새 규칙과 맞는다. `TargetWeights`를 만드는 테스트의 가짜 정책도 맞춘다. `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.3 projinit check`가 통과한다.
-- 참고: 레버리지 없음은 그대로다. 하락에 거는 일은 인버스 ETF 같은 종목을 매수하는 것으로 한다. 어느 통화 현금을 얼마나 둘지는 정책이 정하고, 환전과 실제 금액 계산은 자금 배분의 일이다. 다른 결정은 바꾸지 않는다.
+없음
 
 ## 공유 요약
 

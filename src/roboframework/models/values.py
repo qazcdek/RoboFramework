@@ -9,7 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 from types import MappingProxyType
 
-from roboframework.market import Instrument, require_aware, require_decimal
+from roboframework.market import Currency, Instrument, require_aware, require_decimal
 
 from ._checks import require_name, require_real
 
@@ -96,7 +96,9 @@ class Forecast:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TargetWeights:
-    """매매 정책이 낸 종목별 목표 비중. 자금 배분으로 넘어가는 Decimal 경계다.
+    """매매 정책이 낸 종목별·통화별 현금 목표 비중(매수만, 합이 정확히 1).
+
+    자금 배분으로 넘어가는 Decimal 경계다.
 
     @doc: knowledge/semantic/design/Models.md#4-입출력-값
     @doc: knowledge/semantic/design/Models.md#11-부동소수점과-decimal의-경계
@@ -104,17 +106,28 @@ class TargetWeights:
 
     as_of: datetime
     weights: Mapping[Instrument, Decimal]
+    cash: Mapping[Currency, Decimal]
 
     def __post_init__(self) -> None:
         require_aware(self.as_of, "as_of")
-        copied: dict[Instrument, Decimal] = {}
+        weights: dict[Instrument, Decimal] = {}
         for instrument, weight in _require_mapping(self.weights, "weights").items():
             _require_instrument(instrument, "weights")
-            require_decimal(weight, f"weight of {instrument.symbol}")
-            if not -1 <= weight <= 1:
-                raise ValueError(f"weight of {instrument.symbol} must be in [-1, 1], got {weight}")
-            copied[instrument] = weight
-        gross = sum((abs(weight) for weight in copied.values()), Decimal(0))
-        if gross > 1:
-            raise ValueError(f"sum of absolute weights must not exceed 1, got {gross}")
-        object.__setattr__(self, "weights", MappingProxyType(copied))
+            weights[instrument] = _require_unit_share(weight, f"weight of {instrument.symbol}")
+        cash: dict[Currency, Decimal] = {}
+        for currency, weight in _require_mapping(self.cash, "cash").items():
+            if not isinstance(currency, Currency):
+                raise TypeError(f"cash keys must be Currency, got {type(currency).__name__}")
+            cash[currency] = _require_unit_share(weight, f"cash weight of {currency}")
+        total = sum((*weights.values(), *cash.values()), Decimal(0))
+        if total != 1:
+            raise ValueError(f"sum of weights and cash must be exactly 1, got {total}")
+        object.__setattr__(self, "weights", MappingProxyType(weights))
+        object.__setattr__(self, "cash", MappingProxyType(cash))
+
+
+def _require_unit_share(value: object, name: str) -> Decimal:
+    share = require_decimal(value, name)
+    if not 0 <= share <= 1:
+        raise ValueError(f"{name} must be in [0, 1], got {share}")
+    return share
