@@ -4,14 +4,21 @@
 """
 
 import abc
+import math
 from collections.abc import Callable, Mapping
-from decimal import Decimal
+from datetime import datetime
+from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
 from roboframework.market import Currency, Instrument
 
+from ._checks import require_real
 from .manifest import ModelKind, ModelManifest
 from .values import Forecast, Observation, Prediction, TargetWeights
+
+# 정책이 낸 float 비중을 Decimal로 바꾸는 규칙(설계 1.1). 모든 정책에 같게 적용한다.
+_WEIGHT_TOLERANCE = 1e-6
+_WEIGHT_STEP = Decimal("0.0001")
 
 
 class ModelError(Exception):
@@ -119,12 +126,9 @@ class TradingPolicy(abc.ABC):
             observation,
             allow_cash=True,
         )
-        weights = {key: value for key, value in result.items() if isinstance(key, Instrument)}
-        cash = {key: value for key, value in result.items() if isinstance(key, Currency)}
-        try:
-            return TargetWeights(as_of=observation.as_of, weights=weights, cash=cash)
-        except (TypeError, ValueError) as error:
-            raise ModelError(f"invalid target weights: {error}") from error
+        if manifest.base_currency is None:  # ModelManifest가 정책에는 기준 통화를 요구한다.
+            raise ModelError("policy manifest must have base_currency")
+        return _to_target_weights(result, manifest.base_currency, observation.as_of)
 
     @staticmethod
     def _check_forecast(
@@ -146,5 +150,39 @@ class TradingPolicy(abc.ABC):
     @abc.abstractmethod
     def _decide(
         self, observation: Observation, forecast: Forecast
-    ) -> Mapping[Instrument | Currency, Decimal]:
-        """구현이 채운다. 종목별 비중과 통화별 현금 비중을 한 매핑으로 돌려준다(합이 정확히 1)."""
+    ) -> Mapping[Instrument | Currency, float]:
+        """구현이 채운다. 종목별 비중과 통화별 현금 비중을 한 매핑으로 돌려준다(합이 1인 float)."""
+
+
+def _label(key: Instrument | Currency) -> str:
+    return key.symbol if isinstance(key, Instrument) else str(key)
+
+
+def _to_target_weights(
+    result: Mapping[Any, Any], base_currency: Currency, as_of: datetime
+) -> TargetWeights:
+    # 정책은 격리된 믿을 수 없는 코드라, float을 Decimal로 바꾸는 반올림은 여기서 한 규칙으로 한다.
+    values: dict[Instrument | Currency, float] = {}
+    for key, value in result.items():
+        try:
+            values[key] = require_real(value, f"weight of {_label(key)}")
+        except (TypeError, ValueError) as error:
+            raise ModelError(f"invalid target weights: {error}") from error
+    negative = [_label(key) for key, value in values.items() if value < -_WEIGHT_TOLERANCE]
+    if negative:
+        raise ModelError(f"weights must not be negative, got negative weights for {negative}")
+    total = math.fsum(values.values())
+    if abs(total - 1) > _WEIGHT_TOLERANCE:
+        raise ModelError(f"weights must sum to 1 within {_WEIGHT_TOLERANCE}, got {total}")
+    shares = {
+        key: Decimal(max(value, 0.0)).quantize(_WEIGHT_STEP, rounding=ROUND_DOWN)
+        for key, value in values.items()
+        if key != base_currency
+    }
+    shares[base_currency] = Decimal(1) - sum(shares.values(), Decimal(0))
+    weights = {key: share for key, share in shares.items() if isinstance(key, Instrument)}
+    cash = {key: share for key, share in shares.items() if isinstance(key, Currency)}
+    try:
+        return TargetWeights(as_of=as_of, weights=weights, cash=cash)
+    except (TypeError, ValueError) as error:
+        raise ModelError(f"invalid target weights: {error}") from error

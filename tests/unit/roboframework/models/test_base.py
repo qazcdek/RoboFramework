@@ -3,11 +3,12 @@
 @doc: knowledge/semantic/design/Models.md#5-추상-클래스
 """
 
+import math
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
 import pytest
@@ -59,7 +60,7 @@ class _FakePolicy(TradingPolicy):
 
     def _decide(
         self, observation: Observation, forecast: Forecast
-    ) -> Mapping[Instrument | Currency, Decimal]:
+    ) -> Mapping[Instrument | Currency, float]:
         self.calls += 1
         return self._behavior(observation, forecast)
 
@@ -87,7 +88,9 @@ def policy_manifest(make_manifest: Callable[..., ModelManifest]) -> ModelManifes
 
     @doc: knowledge/semantic/design/Models.md#54-tradingpolicy
     """
-    return make_manifest(name="top-k", kind=ModelKind.POLICY, features=(), data=())
+    return make_manifest(
+        name="top-k", kind=ModelKind.POLICY, features=(), data=(), base_currency=Currency.KRW
+    )
 
 
 class TestAbstract:
@@ -250,34 +253,123 @@ class TestDecide:
             predictions={kr_stock: Prediction(value=0.03, confidence=0.8)},
         )
 
-    def test_wraps_result_in_target_weights(
+    def test_converts_softmax_floats_to_exact_decimal_weights(
+        self,
+        policy_manifest: ModelManifest,
+        observation: Observation,
+        forecast: Forecast,
+        kr_stock: Instrument,
+        kr_etf: Instrument,
+    ) -> None:
+        logits = {kr_stock: 1.3, kr_etf: 0.2, Currency.USD: -0.7, Currency.KRW: 0.1}
+        scale = math.fsum(math.exp(value) for value in logits.values())
+        softmax = {key: math.exp(value) / scale for key, value in logits.items()}
+        target = _FakePolicy(policy_manifest, lambda o, f: softmax).decide(observation, forecast)
+        assert isinstance(target, TargetWeights)
+        assert target.as_of == observation.as_of
+        step = Decimal("0.0001")
+        for key in (kr_stock, kr_etf):
+            expected = Decimal(softmax[key]).quantize(step, rounding=ROUND_DOWN)
+            assert target.weights[key] == expected
+        assert target.cash[Currency.USD] == Decimal(softmax[Currency.USD]).quantize(
+            step, rounding=ROUND_DOWN
+        )
+        shares = (*target.weights.values(), *target.cash.values())
+        assert sum(shares, Decimal(0)) == 1
+        assert all(share.as_tuple().exponent == -4 for share in shares)
+        assert target.cash[Currency.KRW] == 1 - sum(
+            (target.weights[kr_stock], target.weights[kr_etf], target.cash[Currency.USD]),
+            Decimal(0),
+        )
+
+    def test_adds_missing_base_currency(
         self,
         policy_manifest: ModelManifest,
         observation: Observation,
         forecast: Forecast,
         kr_stock: Instrument,
     ) -> None:
-        policy = _FakePolicy(
-            policy_manifest,
-            lambda o, f: {
-                kr_stock: Decimal("0.5"),
-                Currency.KRW: Decimal("0.3"),
-                Currency.USD: Decimal("0.2"),
-            },
-        )
+        # 0.6은 float로 0.59999…, 0.4는 0.40000…이라 내리면 0.0001이 남는다.
+        policy = _FakePolicy(policy_manifest, lambda o, f: {kr_stock: 0.6, Currency.USD: 0.4})
         target = policy.decide(observation, forecast)
-        assert isinstance(target, TargetWeights)
-        assert target.as_of == observation.as_of
-        assert target.weights == {kr_stock: Decimal("0.5")}
-        assert target.cash == {Currency.KRW: Decimal("0.3"), Currency.USD: Decimal("0.2")}
+        assert target.weights == {kr_stock: Decimal("0.5999")}
+        assert target.cash == {Currency.USD: Decimal("0.4"), Currency.KRW: Decimal("0.0001")}
 
+    @pytest.mark.parametrize(
+        ("result", "cash"),
+        [
+            ({Currency.KRW: 1.0}, {Currency.KRW: Decimal(1)}),
+            ({Currency.KRW: 1}, {Currency.KRW: Decimal(1)}),
+            ({Currency.USD: 1.0}, {Currency.USD: Decimal(1), Currency.KRW: Decimal(0)}),
+        ],
+    )
     def test_accepts_all_cash(
-        self, policy_manifest: ModelManifest, observation: Observation, forecast: Forecast
+        self,
+        policy_manifest: ModelManifest,
+        observation: Observation,
+        forecast: Forecast,
+        result: dict[Currency, float],
+        cash: dict[Currency, Decimal],
     ) -> None:
-        policy = _FakePolicy(policy_manifest, lambda o, f: {Currency.KRW: Decimal(1)})
-        target = policy.decide(observation, forecast)
+        target = _FakePolicy(policy_manifest, lambda o, f: result).decide(observation, forecast)
         assert len(target.weights) == 0
-        assert target.cash == {Currency.KRW: Decimal(1)}
+        assert target.cash == cash
+
+    def test_zeroes_negative_within_tolerance(
+        self,
+        policy_manifest: ModelManifest,
+        observation: Observation,
+        forecast: Forecast,
+        kr_stock: Instrument,
+        kr_etf: Instrument,
+    ) -> None:
+        policy = _FakePolicy(policy_manifest, lambda o, f: {kr_stock: 1.0000005, kr_etf: -5e-7})
+        target = policy.decide(observation, forecast)
+        assert target.weights == {kr_stock: Decimal(1), kr_etf: Decimal(0)}
+        assert target.cash == {Currency.KRW: Decimal(0)}
+
+    @pytest.mark.parametrize(
+        "make_result",
+        [
+            lambda stock, other: {stock: 0.7, other: 0.7},
+            lambda stock, other: {stock: 0.5},
+            lambda stock, other: {stock: 0.999998},
+            lambda stock, other: {},
+        ],
+    )
+    def test_rejects_sum_outside_tolerance(
+        self,
+        policy_manifest: ModelManifest,
+        observation: Observation,
+        forecast: Forecast,
+        kr_stock: Instrument,
+        kr_etf: Instrument,
+        make_result: Callable[[Instrument, Instrument], object],
+    ) -> None:
+        result = make_result(kr_stock, kr_etf)
+        with pytest.raises(ModelError, match="sum to 1"):
+            _FakePolicy(policy_manifest, lambda o, f: result).decide(observation, forecast)
+
+    @pytest.mark.parametrize(
+        "make_result",
+        [
+            lambda stock, other: {stock: 1.5, other: -0.5},
+            lambda stock, other: {stock: 1.000002, other: -0.000002},
+            lambda stock, other: {stock: 1.5, Currency.KRW: -0.5},
+        ],
+    )
+    def test_rejects_negative_outside_tolerance(
+        self,
+        policy_manifest: ModelManifest,
+        observation: Observation,
+        forecast: Forecast,
+        kr_stock: Instrument,
+        kr_etf: Instrument,
+        make_result: Callable[[Instrument, Instrument], object],
+    ) -> None:
+        result = make_result(kr_stock, kr_etf)
+        with pytest.raises(ModelError, match="negative"):
+            _FakePolicy(policy_manifest, lambda o, f: result).decide(observation, forecast)
 
     def test_rejects_prediction_manifest(
         self,
@@ -336,18 +428,13 @@ class TestDecide:
     @pytest.mark.parametrize(
         "make_result",
         [
-            lambda stock, other: [Decimal("0.1")],
-            lambda stock, other: {stock: 0.5, Currency.KRW: Decimal("0.5")},
-            lambda stock, other: {stock: Decimal("1.7"), other: Decimal("-0.7")},
-            lambda stock, other: {stock: Decimal("0.7"), other: Decimal("0.7")},
-            lambda stock, other: {stock: Decimal("0.5")},
-            lambda stock, other: {
-                stock: Decimal("0.5"),
-                Currency.KRW: Decimal("-0.5"),
-                Currency.USD: Decimal(1),
-            },
-            lambda stock, other: {},
-            lambda stock, other: {stock: Decimal("0.5"), "KRW": Decimal("0.5")},
+            lambda stock, other: [0.1],
+            lambda stock, other: {stock: Decimal("0.5"), Currency.KRW: 0.5},
+            lambda stock, other: {stock: True},
+            lambda stock, other: {stock: "1"},
+            lambda stock, other: {stock: math.nan, Currency.KRW: 1.0},
+            lambda stock, other: {stock: math.inf},
+            lambda stock, other: {stock: 0.5, "KRW": 0.5},
         ],
     )
     def test_rejects_invalid_weights(
@@ -370,7 +457,7 @@ class TestDecide:
         forecast: Forecast,
         us_stock: Instrument,
     ) -> None:
-        policy = _FakePolicy(policy_manifest, lambda o, f: {us_stock: Decimal(1)})
+        policy = _FakePolicy(policy_manifest, lambda o, f: {us_stock: 1.0})
         with pytest.raises(ModelError, match="not in the observation"):
             policy.decide(observation, forecast)
 

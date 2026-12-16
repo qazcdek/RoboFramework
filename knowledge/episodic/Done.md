@@ -2,6 +2,52 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md).
 
+## I13 매매 정책의 `float` 비중을 공개 메서드가 `Decimal`로 바꾸도록 투자 모델 설계와 코드 고치기
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 근거 문서: [투자 모델 설계의 부동소수점과 Decimal의 경계](../semantic/design/Models.md#11-부동소수점과-decimal의-경계), [검토 대기 목록](../prospective/ReviewQueue.md)
+- 참고 자료: 없음
+
+### 계획
+- 사용자가 R3에서 정책 구현은 `float` 비중을 내고 공개 메서드가 `Decimal`로 바꾸기로 골랐고(E71), R4에서 종목과 현금 비중을 한 매핑으로 돌려주는 모양을 그대로 두기로 했다(E72). `models` 역할에 맡겨 `decide`가 모든 정책에 같은 규칙으로 바꾸게 하고 설계와 테스트를 맞춘다.
+- 남는 몫을 받을 통화는 설명서의 기준 통화, 허용 오차는 0.000001, 자릿수는 넷째 자리로 잠정 결정하고 검토 대기 목록에 남긴다.
+- M1 PR이 병합되지 않았으므로 같은 브랜치에서 한다.
+
+### 진행 기록
+- 2026-12-16: R4 검토 뒤 바로 시작해 `models`에 맡겼다(E73).
+
+- 2026-12-16: `models`가 보고했다(E74). `_decide`는 `float` 매핑을 돌려주고, `decide`가 허용 오차 검사, 작은 음수 0으로 맞추기, 기준 통화를 뺀 칸의 넷째 자리 내림, 기준 통화 현금에 나머지 넣기를 한 뒤 `TargetWeights`로 다시 검사한다. 설명서에 정책만 갖는 `base_currency`를 더하고, 설계 7.1의 규칙에 따라 설명서 JSON의 `format_version`을 2로 올려 판 1을 읽지 않게 했다. 저장소에 판 1 설명서 파일은 없다.
+- 2026-12-16: 평가자의 수락 권고(E75)를 받아 수락했다(E76). 기준 통화, 허용 오차, 자릿수를 검토 대기 R5~R7로 남겼다. 판 1을 읽지 않는 것은 내보낸 파일이 없어 검토에 올리지 않았다. 사실·결정 목록에 올릴 것이 없다. 정한 것은 투자 모델 설계에 있다.
+
+### 결정 사항
+- 매매 정책 구현은 종목과 통화별 현금 비중을 한 `float` 매핑으로 돌려주고, 공개 메서드 `decide`가 모든 정책에 같은 규칙으로 `Decimal`로 바꾼다(R3, E71, R4, E72).
+- 남는 몫은 정책 설명서의 기준 통화 현금에 넣는다(잠정, R5).
+- 비중 합의 허용 오차는 0.000001이다(잠정, R6).
+- 비중은 넷째 자리에서 내린다(잠정, R7).
+- 설명서 JSON은 `format_version` 2이고 판 1은 읽지 않는다.
+
+### 변경 파일
+- `knowledge/prospective/Issue.md`
+- `knowledge/prospective/ReviewQueue.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/episodic/Events-M1.md`
+- `knowledge/semantic/design/Models.md`
+- `src/roboframework/models/base.py`
+- `src/roboframework/models/manifest.py`
+- `src/roboframework/models/manifest_json.py`
+- `tests/unit/roboframework/models/test_base.py`
+- `tests/unit/roboframework/models/test_manifest.py`
+- `tests/unit/roboframework/models/test_manifest_json.py`
+- `knowledge/episodic/Done.md`
+
+### 결과
+- 정책 구현은 softmax 같은 `float` 결과를 그대로 돌려주면 되고, 반올림과 합 맞추기는 모든 정책에 같은 규칙으로 바깥의 공개 메서드가 한다. 규칙을 어긴 결과는 `ModelError`로 막힌다.
+
+### 검증
+- `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.3 projinit check` 통과(작업자, 평가자, 리드가 각각 실행). `uv run pytest`에서 367개 통과, 3개 건너뜀.
+
 ## I9 목표 비중을 매수만(0 이상) 허용하도록 투자 모델 설계와 코드 고치기
 
 - 시작일: 2026-12-16
