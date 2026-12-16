@@ -20,6 +20,7 @@
 - 2026-12-16: 지표 보고가 평가에서 수락 권고를 받았고(E141, E143) 올릴 결정을 사용자에게 물어 답을 기다린다(E144).
 - 2026-12-16: 사용자 결정(E159)을 받아 지표를 수락했다(E161). 남은 일은 백테스트 실행기와 홀드아웃 잠금, 작은 종목군 검사다.
 - 2026-12-16: 남은 일을 backtest에 맡겼다(E163).
+- 2026-12-16: 실행기와 홀드아웃 잠금의 보고를 받아(E168) 평가에 맡겼다. 리드가 실제 시세로 확인하니 배율 추정이 카카오 5:1 분할을 4.98로 냈다(E172).
 
 ### 결정 사항
 - 없음
@@ -115,6 +116,8 @@
 - 2026-12-16: connectors에 맡겼다(E156).
 - 2026-12-16: 일봉 저장소를 data에 맡겼다(E162).
 - 2026-12-16: 사용자가 원주가 일봉의 출처를 공공데이터포털로 바꿨다(E164). KRX 공지(2027-01-29 종료)와 공공데이터포털 명세를 확인해 참고 자료에 넣고 connectors에 다시 맡겼다(E166). 인증키로 부른 실제 응답은 확인하지 못했다.
+- 2026-12-16: data의 일봉 저장소가 평가에서 수락 권고를 받았고(E167, E170), connectors의 원주가 일봉 보고를 받았다(E169).
+- 2026-12-16: 사용자의 키로 실제 응답을 확인하고(E172) 고칠 일을 I28로 두 역할에 맡겼다(E173, E174). 저장 형식의 확정은 상장주식수를 더한 뒤 사용자에게 묻는다.
 
 ### 결정 사항
 - 없음
@@ -135,3 +138,31 @@
 - `reference/api/krx/공공데이터포털 오픈API 이용 안내.pdf`
 - `.env.example`
 - `projinit.toml`
+- `knowledge/prospective/Issue.md`
+- `reference/api/kis/실제응답확인.md`
+
+## I28 분봉을 애프터마켓이 끝나는 20시까지 받게 고치기
+
+- 시작일: 2026-12-16
+- 근거 문서: [외부 연결 설계](../semantic/design/Connectors.md), [시세 저장과 수집 설계](../semantic/design/Data.md)
+- 참고 자료: `reference/api/kis/실제응답확인.md`
+
+### 계획
+- connectors가 첫 커서를, data가 수집기의 장 종료 시각을 고친다.
+
+### 진행 기록
+- 2026-12-16: 2026-09-14부터 20시 전까지 봉이 오는 것을 실제 응답으로 확인하고 맡겼다(E173, E174).
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `knowledge/prospective/Issue.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Events-M2.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/semantic/Facts.md`
+- `knowledge/semantic/Reference.md`
+- `reference/api/kis/실제응답확인.md`
+- `reference/api/data-go-kr/금융위원회_시세정보.md`
+- `.env.example`
