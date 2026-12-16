@@ -15,6 +15,8 @@
 
 ### 진행 기록
 - 2026-12-16: PR #1을 병합한 뒤 M2를 시작했다(E97). M2의 역할을 한 번에 정했다(E98).
+- 2026-12-16: 자금 배분 규칙(R8)과 검증 구간 나누기(R9)를 미루지 않는 결정으로 올렸다(E99).
+- 2026-12-16: 백그라운드 조사 에이전트의 결과 중 한국투자증권 항목을 공식 저장소(커밋 f098dc7)에서 직접 맞춰 보고 시스템 구조 4.1에 적었다. 출처 결정은 R10으로 올렸다(E100).
 
 ### 결정 사항
 - 없음
@@ -27,3 +29,6 @@
 - `knowledge/index.md`
 - `knowledge/semantic/Facts.md`
 - `projinit.toml`
+- `knowledge/semantic/Architecture.md`
+- `knowledge/semantic/ProductVision.md`
+- `knowledge/prospective/ReviewQueue.md`
