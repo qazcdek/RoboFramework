@@ -39,6 +39,7 @@
 | 사건 기록 (`episodic/Events-M<n>.md`) | 마일스톤마다 그 진행 중에 생긴 사용자·에이전트 사이의 사건. 만들면 여기에 링크한다. |
 | [사건 기록 M0](episodic/Events-M0.md) | M0 진행 중에 생긴 사건 |
 | [사건 기록 M1](episodic/Events-M1.md) | M1 진행 중에 생긴 사건 |
+| [사건 기록 M2](episodic/Events-M2.md) | M2 진행 중에 생긴 사건 |
 | [팀 규칙](procedural/TeamRule.md) | 리드·작업자·평가자 팀을 켰을 때의 구성, 범위, 보고·평가 형식, 수락과 반려, 커밋 |
 | [커밋 규칙](procedural/CommitRule.md) | 작업 ID 기준 커밋 단위·시점·메시지 형식, `commit-msg` hook |
 | [PR 규칙](procedural/PullRequestRule.md) | 쌓는 작업 브랜치, 커밋 후 push, PR 제목·본문, 번호 순서 merge commit, CI |

@@ -58,6 +58,11 @@
 | `roboframework.marketdata` | `MarketDataSource`와 그 구현 |
 | `roboframework.models` | `PredictionModel`, `TradingPolicy`와 투자 모델 설명서 |
 | `roboframework.services` | 컨테이너마다 도는 서비스의 실행기 |
+| `roboframework.storage` | 시세를 Parquet로 쌓고 읽는 저장소 (M2에서 만든다) |
+| `roboframework.collector` | 정해진 때 시세를 받아 저장소에 쌓는 수집기 (M2에서 만든다) |
+| `roboframework.features` | 시세에서 통계량을 계산하는 툴 (M2에서 만든다) |
+| `roboframework.backtest` | 진화가 볼 수 없는 검증 구간을 둔 백테스트 (M2에서 만든다) |
+| `roboframework.allocation` | 목표 비중을 주식 수로 바꾸는 자금 배분 (M2에서 만든다) |
 
 투자 모델에는 입출력 형식, 대상 시장, 보유 주기, 학습 기간, 필요한 데이터, 버전, 백테스트 결과를 적은 설명서를 붙인다. 정확한 형식은 상세 설계에서 정한다.
 
