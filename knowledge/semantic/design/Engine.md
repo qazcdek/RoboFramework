@@ -38,7 +38,7 @@ src/roboframework/
 | `roboframework.llm` | LLM 공급자의 추상 클래스 `LLMClient`와 메시지·사용량 타입. 주문 경로와 이어지지 않도록 `roboframework.broker`를 가져오지 않는다. | [외부 연결 설계 4절](Connectors.md#4-llm-연결) |
 | `roboframework.broker` | 증권사 계좌의 추상 클래스 `BrokerClient`와 주문·잔고 타입, 실전 계좌 보호 | [외부 연결 설계 5절](Connectors.md#5-증권사-연결) |
 | `roboframework.marketdata` | 시장 데이터 공급원의 추상 클래스 `MarketDataSource`(종목 정보, 일봉, 분봉) | [외부 연결 설계 6절](Connectors.md#6-시장-데이터-연결) |
-| `roboframework.models` | 갈아 끼우는 투자 모델의 입출력 명세: 예측 모델 `PredictionModel`, 매매 정책 `TradingPolicy`, 모델 설명서 | 만드는 중(M1-T3) |
+| `roboframework.models` | 갈아 끼우는 투자 모델의 입출력 명세: 예측 모델 `PredictionModel`, 매매 정책 `TradingPolicy`, 모델 설명서와 그 JSON 파일 쓰기·읽기. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [투자 모델 설계](Models.md) |
 | `roboframework.services` | 학습·추론 컨테이너 안에서 서비스 하나를 돌리고 heartbeat로 살아 있음을 알리는 실행기와 명령줄(`python -m roboframework.services`) | [컨테이너 배치 설계 5·6절](Deploy.md#5-서비스-실행기) |
 
 - `llm`, `broker`, `marketdata`의 패키지 루트는 추상 모듈의 공개 심볼을 다시 내보낸다([외부 연결 설계 2절](Connectors.md#2-패키지-구조)).
