@@ -19,6 +19,7 @@
 - 2026-12-16: 저장소가 필요 없는 성과 지표를 먼저 backtest에 맡겼다(E136).
 - 2026-12-16: 지표 보고가 평가에서 수락 권고를 받았고(E141, E143) 올릴 결정을 사용자에게 물어 답을 기다린다(E144).
 - 2026-12-16: 사용자 결정(E159)을 받아 지표를 수락했다(E161). 남은 일은 백테스트 실행기와 홀드아웃 잠금, 작은 종목군 검사다.
+- 2026-12-16: 남은 일을 backtest에 맡겼다(E163).
 
 ### 결정 사항
 - 없음
@@ -103,7 +104,7 @@
 
 - 시작일: 2026-12-16
 - 근거 문서: [시스템 구조의 시세 출처](../semantic/Architecture.md#41-시세-출처), [외부 연결 설계의 시장 데이터 연결](../semantic/design/Connectors.md#6-시장-데이터-연결), [검토 대기 목록의 R10·R12](../prospective/ReviewQueue.md)
-- 참고 자료: `reference/api/krx/주식명세.md`, `reference/api/krx/호출주소와샘플응답.md`, `reference/api/krx/이용약관.md`, `reference/api/kis/전체문서_국내주식시세발췌.md`
+- 참고 자료: `reference/api/data-go-kr/금융위원회_시세정보.md`, `reference/api/krx/주식명세.md`, `reference/api/krx/호출주소와샘플응답.md`, `reference/api/krx/이용약관.md`, `reference/api/kis/전체문서_국내주식시세발췌.md`
 
 ### 계획
 - connectors가 KRX 원주가 일봉과, 한국투자증권 일봉의 락 구분·분할 비율을 주는 구현을 먼저 만든다. 저장 형식과 관계없는 일이라 M2-T2의 답(E150)을 기다리지 않는다.
@@ -112,9 +113,13 @@
 ### 진행 기록
 - 2026-12-16: KRX 포털의 공개 샘플로 호출 주소와 ETF 응답 필드를 확인해 참고 자료에 넣었다. 인증키로 부른 실제 응답은 확인하지 못했다.
 - 2026-12-16: connectors에 맡겼다(E156).
+- 2026-12-16: 일봉 저장소를 data에 맡겼다(E162).
+- 2026-12-16: 사용자가 원주가 일봉의 출처를 공공데이터포털로 바꿨다(E164). KRX 공지(2027-01-29 종료)와 공공데이터포털 명세를 확인해 참고 자료에 넣고 connectors에 다시 맡겼다(E166). 인증키로 부른 실제 응답은 확인하지 못했다.
 
 ### 결정 사항
 - 없음
+- 원주가 일봉은 KRX Open API 대신 공공데이터포털의 금융위원회 시세정보에서 받는다(사용자 결정, E164, S20).
+- KRX 약관 제11조 ③에 걸려, 종료 전에 KRX에서 2010~2019년 자료를 받아 두지 않는다.
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -123,3 +128,10 @@
 - `knowledge/episodic/Board.md`
 - `knowledge/semantic/Reference.md`
 - `reference/api/krx/호출주소와샘플응답.md`
+- `knowledge/semantic/Facts.md`
+- `knowledge/semantic/Architecture.md`
+- `knowledge/semantic/ProductVision.md`
+- `reference/api/data-go-kr/금융위원회_시세정보.md`
+- `reference/api/krx/공공데이터포털 오픈API 이용 안내.pdf`
+- `.env.example`
+- `projinit.toml`
