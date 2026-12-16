@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.1 projinit context",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit context",
             "timeout": 120
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.1 projinit check --hook stop",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check --hook stop",
             "timeout": 180,
             "statusMessage": "검증 검사 실행 중"
           }
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.1 projinit team-guard \"$CLAUDE_PROJECT_DIR\"",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit team-guard \"$CLAUDE_PROJECT_DIR\"",
             "timeout": 60
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.1 projinit team-board \"$CLAUDE_PROJECT_DIR\"",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit team-board \"$CLAUDE_PROJECT_DIR\"",
             "timeout": 60
           }
         ]
@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.1 projinit team-board \"$CLAUDE_PROJECT_DIR\"",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit team-board \"$CLAUDE_PROJECT_DIR\"",
             "timeout": 60
           }
         ]
@@ -61,7 +61,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.1 projinit team-report \"$CLAUDE_PROJECT_DIR\"",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit team-report \"$CLAUDE_PROJECT_DIR\"",
             "timeout": 60
           }
         ]
@@ -72,7 +72,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.1 projinit team-report \"$CLAUDE_PROJECT_DIR\"",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit team-report \"$CLAUDE_PROJECT_DIR\"",
             "timeout": 60
           }
         ]
