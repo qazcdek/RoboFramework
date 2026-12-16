@@ -270,6 +270,7 @@
 - 2026-12-17: 단순 매매 정책과 워크포워드를 수락했다(E266, E270, E271).
 - 2026-12-17: 무위험 수익률을 넘는 종목만 사는 모델과, 고르는 날에만 매매하는 것을 네 역할에 맡겼다(E272~E275).
 - 2026-12-17: connectors의 CD 91일 금리 조회를 수락했다(E276, E282).
+- 2026-12-17: data의 금리 수집을 수락했다(E287, E288). 금리 조회의 실패가 다른 수집을 막지 않게 맨 마지막에 받는다.
 
 ### 결정 사항
 - 종목 수와 바꾸는 주기는 잠정 결정이다(R15).
@@ -303,3 +304,6 @@
 - `knowledge/semantic/design/Connectors.md`
 - `src/roboframework/marketdata/kis.py`
 - `tests/unit/roboframework/marketdata/test_kis.py`
+- `knowledge/semantic/design/Data.md`
+- `src/roboframework/collector/daily_bars.py`
+- `tests/unit/roboframework/collector/test_daily_collector.py`

@@ -1,4 +1,4 @@
-"""국내 일봉(원주가, 수정주가)과 증권그룹, KOSPI 종가를 받아 쌓는 수집기.
+"""국내 일봉(원주가, 수정주가)과 증권그룹, KOSPI 종가, CD 91일 금리를 받아 쌓는 수집기.
 
 @doc: knowledge/semantic/design/Data.md#9-일봉-수집기
 """
@@ -42,6 +42,9 @@ from roboframework.storage import (
 _LOG = logging.getLogger(__name__)
 _MARKET = Market.KR
 _INDEX = "KOSPI"
+_RATE = "CD91"
+# 늦게 올라온 금리를 채우려고 저장된 마지막 날에서 거슬러 볼 기간.
+_RATE_LOOKBACK = timedelta(days=14)
 # 원주가 공급원이 주는 첫날.
 _FIRST_DAY = date(2020, 1, 2)
 _RAW_PUBLISHED_AT = time(13)
@@ -70,7 +73,7 @@ class RawPriceSource(Protocol):
 
 
 class KisPriceSource(Protocol):
-    """수정주가, 증권그룹, KOSPI 종가를 주는 공급원.
+    """수정주가, 증권그룹, KOSPI 종가, CD 91일 금리를 주는 공급원.
 
     @doc: knowledge/semantic/design/Data.md#91-만들기
     """
@@ -85,6 +88,9 @@ class KisPriceSource(Protocol):
 
     def get_kospi_closes(self, start: date, end: date) -> dict[date, Decimal]:
         """양 끝을 포함한 기간의 KOSPI 종가를 돌려준다."""
+
+    def get_cd91_rates(self, start: date, end: date) -> dict[date, Decimal]:
+        """양 끝을 포함한 기간의 CD 91일 금리(연 %)를 값이 있는 날만 돌려준다."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -124,7 +130,7 @@ class AdjustedResult:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DailyCollection:
-    """네 단계를 모두 한 결과.
+    """다섯 단계를 모두 한 결과.
 
     @doc: knowledge/semantic/design/Data.md#91-만들기
     """
@@ -133,6 +139,7 @@ class DailyCollection:
     index_days: tuple[date, ...]
     groups: GroupResult
     adjusted: AdjustedResult
+    rate_days: tuple[date, ...]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -221,11 +228,12 @@ class DailyBarCollector:
 
         self._raw_guard = guard("daily_raw")
         self._index_guard = guard("index_close")
+        self._rate_guard = guard("interest_rate")
         self._group_guard = guard("security_group")
         self._adjusted_guard = guard("daily_adjusted")
 
     def collect(self) -> DailyCollection:
-        """네 단계를 차례로 한다. 멈춘 단계가 있으면 할 수 있는 단계를 마친 뒤 알린다."""
+        """다섯 단계를 차례로 한다. 멈춘 단계가 있으면 할 수 있는 단계를 마친 뒤 알린다."""
         first_stop: CollectionStopped | None = None
         results: list[object] = []
         steps = (
@@ -233,6 +241,8 @@ class DailyBarCollector:
             self.collect_index_closes,
             self.collect_security_groups,
             self.collect_adjusted,
+            # 다른 API라 혼자 실패할 수 있다. 앞에 두면 나머지 단계를 막는다.
+            self.collect_interest_rates,
         )
         for step in steps:
             try:
@@ -244,8 +254,14 @@ class DailyBarCollector:
                     break
         if first_stop is not None:
             raise first_stop
-        raw, index_days, groups, adjusted = results
-        return DailyCollection(raw=raw, index_days=index_days, groups=groups, adjusted=adjusted)
+        raw, index_days, groups, adjusted, rate_days = results
+        return DailyCollection(
+            raw=raw,
+            index_days=index_days,
+            groups=groups,
+            adjusted=adjusted,
+            rate_days=rate_days,
+        )
 
     def collect_raw(self) -> RawResult:
         """올라와 있을 날 가운데 저장하지 않은 평일을 오랜 날부터 받는다."""
@@ -327,6 +343,38 @@ class DailyBarCollector:
         guard.finish()
         _LOG.info("index_close collected=%d", len(added))
         return tuple(sorted(added))
+
+    def collect_interest_rates(self) -> tuple[date, ...]:
+        """빠진 날의 CD 91일 금리를 받아 새로 저장한 날을 돌려준다."""
+        guard = self._rate_guard
+        guard.start()
+        settled = self._last_settled_day()
+        if settled < _FIRST_DAY:
+            return ()
+        stored = guard.storage(lambda: self._index_closes.read(_MARKET, _RATE, _FIRST_DAY, settled))
+        trading_days = guard.storage(lambda: self._read_closes(settled))
+        last = max(stored, default=_FIRST_DAY - timedelta(days=1))
+        missing = [
+            day
+            for day in _weekdays(max(_FIRST_DAY, last - _RATE_LOOKBACK), settled)
+            if day > last or (day in trading_days and day not in stored)
+        ]
+        added: tuple[date, ...] = ()
+        if missing:
+            place = {"day": missing[0], "key": missing[0].isoformat()}
+            try:
+                rates = guard.call(
+                    lambda: self._kis_source.get_cd91_rates(missing[0], missing[-1]), **place
+                )
+            except MarketDataError:
+                rates = {}
+            guard.storage(lambda: self._index_closes.update(_MARKET, _RATE, rates), **place)
+            added = tuple(sorted(rates.keys() - stored.keys()))
+        if not added and settled - last > _RATE_LOOKBACK:
+            _LOG.warning("interest_rate has no rate after %s", last)
+        guard.finish()
+        _LOG.info("interest_rate collected=%d", len(added))
+        return added
 
     def collect_security_groups(self) -> GroupResult:
         """증권그룹을 모르는 종목만 받는다."""

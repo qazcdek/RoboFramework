@@ -41,6 +41,12 @@ TUE, WED, NEXT_THU = date(2020, 1, 7), date(2020, 1, 8), date(2020, 1, 9)
 ALL = (THU, FRI, TUE, WED, NEXT_THU)
 
 
+def weekdays_until(end: date) -> list[date]:
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
+    days = (THU + timedelta(days=offset) for offset in range((end - THU).days + 1))
+    return [day for day in days if day.weekday() < 5]
+
+
 def stock(symbol: str, asset_class: AssetClass = AssetClass.STOCK) -> Instrument:
     """@doc: knowledge/semantic/design/Data.md#10-테스트"""
     return Instrument(market=KR, symbol=symbol, asset_class=asset_class)
@@ -91,6 +97,9 @@ class FakeMarket:
         self.record_calls: list[tuple[str, date, date]] = []
         self.group_calls: list[str] = []
         self.index_calls: list[tuple[date, date]] = []
+        self.rate_calls: list[tuple[date, date]] = []
+        self.no_rates: set[date] = set()
+        self.rate = Decimal("3.42")
 
     def check(self, key: object) -> None:
         if key in self.errors:
@@ -136,6 +145,12 @@ class FakeMarket:
         self.check("index")
         self.check(("index", start))
         return {day: Decimal("2175.17") for day in self.trading_days if start <= day <= end}
+
+    def get_cd91_rates(self, start: date, end: date) -> dict[date, Decimal]:
+        self.rate_calls.append((start, end))
+        self.check("rate")
+        days = [day for day in self.trading_days if start <= day <= end]
+        return {day: self.rate for day in days if day not in self.no_rates}
 
 
 class Setup:
@@ -310,6 +325,131 @@ def test_index_gap_on_a_trading_day_is_asked_again(
     assert setup.collector.collect_index_closes() == (FRI,)
     assert setup.market.index_calls[-1] == (FRI, FRI)
     assert len(IndexCloseStore(setup.root).read(KR, "KOSPI", THU, WED)) == 4
+
+
+def test_rates_ask_only_for_missing_days(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#95-cd-91일-금리"""
+    assert setup.collector.collect_interest_rates() == (THU, FRI, TUE, WED)
+    assert setup.market.rate_calls == [(THU, WED)]
+    store = IndexCloseStore(setup.root)
+    assert store.read(KR, "CD91", THU, NEXT_THU)[WED] == Decimal("3.42")
+    assert store.read(KR, "KOSPI", THU, NEXT_THU) == {}
+
+    setup.market.now = at(NEXT_THU, 20, 29)
+    assert setup.collector.collect_interest_rates() == ()
+    assert len(setup.market.rate_calls) == 1
+    setup.market.now = at(NEXT_THU, 20, 30)
+    assert setup.collector.collect_interest_rates() == (NEXT_THU,)
+    assert setup.market.rate_calls[1:] == [(NEXT_THU, NEXT_THU)]
+
+
+def test_trading_day_without_a_rate_is_not_a_failure(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#95-cd-91일-금리"""
+    setup.market.no_rates.add(FRI)
+    setup.collector.collect_index_closes()
+    assert setup.collector.collect_interest_rates() == (THU, TUE, WED)
+    assert setup.collector.collect_interest_rates() == ()
+    # 전체가 아니라 빠진 날만 다시 묻고, 실패로 적지 않는다.
+    assert setup.market.rate_calls == [(THU, WED), (FRI, FRI)]
+    assert FailureLog(setup.root).read(KR, "interest_rate") == {}
+    assert (setup.waits, setup.notified) == ([], [])
+
+    late = date(2020, 1, 23)
+    setup.market.trading_days += [day for day in weekdays_until(late) if day > NEXT_THU]
+    setup.market.now = at(late, 21)
+    setup.collector.collect_index_closes()
+    setup.collector.collect_interest_rates()
+    setup.market.rate_calls.clear()
+    assert setup.collector.collect_interest_rates() == ()
+    assert setup.market.rate_calls == []
+
+
+def test_late_rate_is_filled(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#95-cd-91일-금리"""
+    setup.market.no_rates.add(TUE)
+    setup.collector.collect_index_closes()
+    setup.collector.collect_interest_rates()
+    setup.market.no_rates.clear()
+    assert setup.collector.collect_interest_rates() == (TUE,)
+
+
+def test_rates_that_stopped_coming_are_logged(
+    setup: Setup, caplog: pytest.LogCaptureFixture
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#95-cd-91일-금리"""
+    setup.collector.collect_interest_rates()
+    assert "no rate after" not in caplog.text
+    setup.market.now = at(WED + timedelta(days=15), 21)
+    setup.market.trading_days = []
+    assert setup.collector.collect_interest_rates() == ()
+    assert "no rate after 2020-01-08" in caplog.text
+
+
+@pytest.mark.parametrize("rate", ["0", "-0.1"])
+def test_rate_that_cannot_be_stored_stops_only_that_step(setup: Setup, rate: str) -> None:
+    """@doc: knowledge/semantic/design/Data.md#95-cd-91일-금리"""
+    setup.collector.collect_interest_rates()
+    setup.market.now = at(NEXT_THU, 21)
+    setup.market.rate = Decimal(rate)
+    with pytest.raises(CollectionStopped) as caught:
+        setup.collector.collect()
+    record = caught.value.record
+    assert (record.collector, record.kind, record.day) == ("interest_rate", "MALFORMED", NEXT_THU)
+    assert list(IndexCloseStore(setup.root).read(KR, "CD91", THU, NEXT_THU)) == [
+        THU,
+        FRI,
+        TUE,
+        WED,
+    ]
+    assert NEXT_THU in setup.closes(A)
+
+
+def test_rate_failure_follows_the_common_table(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#95-cd-91일-금리"""
+    setup.market.errors["rate"] = failure(FailureKind.TRANSIENT)
+    with pytest.raises(CollectionStopped):
+        setup.collector.collect_interest_rates()
+    assert setup.waits == [5, 30]
+    assert StopLog(setup.root).read(KR, "interest_rate").is_open
+    setup.market.errors.clear()
+    assert setup.collector.collect_interest_rates() == (THU, FRI, TUE, WED)
+    assert not StopLog(setup.root).read(KR, "interest_rate").is_open
+
+
+@pytest.mark.parametrize("kind", [FailureKind.TRANSIENT, FailureKind.AUTH, FailureKind.UNKNOWN])
+def test_rate_that_always_fails_does_not_block_the_other_steps(
+    setup: Setup, kind: FailureKind
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#95-cd-91일-금리"""
+    setup.market.errors["rate"] = failure(kind)
+    for day in (WED, NEXT_THU):
+        setup.market.now = at(day, 21)
+        with pytest.raises(CollectionStopped) as caught:
+            setup.build().collect()
+        assert caught.value.record.collector == "interest_rate"
+        assert day in IndexCloseStore(setup.root).read(KR, "KOSPI", THU, NEXT_THU)
+        assert day in setup.closes(A)
+        assert day in setup.closes(B)
+    assert setup.raw.stored_days(KR, THU, NEXT_THU) == {THU, FRI, TUE, WED}
+    assert SecurityGroupStore(setup.root).read(KR) == {"000001": "ST", "000002": "ST"}
+
+
+def test_existing_folder_gets_only_the_rates(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#95-cd-91일-금리"""
+    setup.collector.collect()
+    (setup.root / "marketdata/index_daily/KR/CD91.parquet").unlink()
+    for calls in (
+        setup.market.record_calls,
+        setup.market.index_calls,
+        setup.market.group_calls,
+        setup.market.raw_calls,
+    ):
+        calls.clear()
+    result = setup.build().collect()
+    assert result.rate_days == (THU, FRI, TUE, WED)
+    assert setup.market.record_calls + setup.market.index_calls + setup.market.group_calls == []
+    # 평일 휴장일은 원주가가 늘 다시 묻는다.
+    assert setup.market.raw_calls == [HOLIDAY]
 
 
 def test_groups_are_asked_once_per_instrument(setup: Setup) -> None:
@@ -622,6 +762,7 @@ def test_collect_runs_every_step(setup: Setup) -> None:
     result = setup.collector.collect()
     assert result.raw.collected == (THU, FRI, TUE)
     assert result.index_days == (THU, FRI, TUE, WED)
+    assert result.rate_days == (THU, FRI, TUE, WED)
     assert result.groups.collected == (A, B)
     assert result.adjusted.replaced == (A, B)
 
