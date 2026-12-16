@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from types import MappingProxyType
 
-from roboframework.market import AssetClass, BarInterval, Currency, Market, require_aware
+from roboframework.market import AssetClass, BarInterval, Market, require_aware
 
 from ._checks import require_name, require_real, to_tuple
 
@@ -150,7 +150,6 @@ class ModelManifest:
     kind: ModelKind
     features: tuple[str, ...]
     prediction_name: str
-    base_currency: Currency | None = None
     markets: frozenset[Market]
     asset_classes: frozenset[AssetClass]
     holding_period: HoldingPeriod
@@ -166,7 +165,6 @@ class ModelManifest:
             raise ValueError("features must not repeat")
         object.__setattr__(self, "features", features)
         require_name(self.prediction_name, "prediction_name")
-        self._check_base_currency()
         object.__setattr__(self, "markets", _to_set(self.markets, Market, "markets"))
         object.__setattr__(
             self, "asset_classes", _to_set(self.asset_classes, AssetClass, "asset_classes")
@@ -191,15 +189,6 @@ class ModelManifest:
             raise ValueError(f"version must be MAJOR.MINOR.PATCH, got {self.version!r}")
         _require_type(self.kind, ModelKind, "kind")
         _require_type(self.description, str, "description")
-
-    def _check_base_currency(self) -> None:
-        # 기준 통화는 decide가 비중을 Decimal로 바꿀 때 남는 몫을 받는 현금 통화라 정책에만 있다.
-        if self.base_currency is not None:
-            _require_type(self.base_currency, Currency, "base_currency")
-        if self.kind is ModelKind.POLICY and self.base_currency is None:
-            raise ValueError("policy manifest must have base_currency")
-        if self.kind is ModelKind.PREDICTION and self.base_currency is not None:
-            raise ValueError("prediction manifest must not have base_currency")
 
     def _check_evaluation_periods(self) -> None:
         training = self.training_period

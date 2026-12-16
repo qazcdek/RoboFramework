@@ -7,7 +7,8 @@ import abc
 import math
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 from roboframework.market import Currency, Instrument
@@ -18,7 +19,8 @@ from .values import Forecast, Observation, Prediction, TargetWeights
 
 # 정책이 낸 float 비중을 Decimal로 바꾸는 규칙(설계 1.1). 모든 정책에 같게 적용한다.
 _WEIGHT_TOLERANCE = 1e-6
-_WEIGHT_STEP = Decimal("0.0001")
+_WEIGHT_PLACES = 6  # 소수 여섯째 자리(0.000001)에서 내린다.
+_WEIGHT_UNITS = 10**_WEIGHT_PLACES
 
 
 class ModelError(Exception):
@@ -126,9 +128,7 @@ class TradingPolicy(abc.ABC):
             observation,
             allow_cash=True,
         )
-        if manifest.base_currency is None:  # ModelManifest가 정책에는 기준 통화를 요구한다.
-            raise ModelError("policy manifest must have base_currency")
-        return _to_target_weights(result, manifest.base_currency, observation.as_of)
+        return _to_target_weights(result, observation.as_of)
 
     @staticmethod
     def _check_forecast(
@@ -158,9 +158,21 @@ def _label(key: Instrument | Currency) -> str:
     return key.symbol if isinstance(key, Instrument) else str(key)
 
 
-def _to_target_weights(
-    result: Mapping[Any, Any], base_currency: Currency, as_of: datetime
-) -> TargetWeights:
+def _currency_of(key: Instrument | Currency) -> Currency:
+    return key.currency if isinstance(key, Instrument) else key
+
+
+def _to_units(value: float) -> Fraction:
+    # float를 그 float를 나타내는 가장 짧은 십진수(repr)로 옮긴다. 0.6이 0.59999…로 옮겨져
+    # 한 단위 잘리는 일을 막는다. 단위로 센 정확한 유리수를 돌려준다.
+    return Fraction(repr(value)) * _WEIGHT_UNITS
+
+
+def _from_units(units: int) -> Decimal:
+    return Decimal(units).scaleb(-_WEIGHT_PLACES)
+
+
+def _to_target_weights(result: Mapping[Any, Any], as_of: datetime) -> TargetWeights:
     # 정책은 격리된 믿을 수 없는 코드라, float을 Decimal로 바꾸는 반올림은 여기서 한 규칙으로 한다.
     values: dict[Instrument | Currency, float] = {}
     for key, value in result.items():
@@ -174,14 +186,33 @@ def _to_target_weights(
     total = math.fsum(values.values())
     if abs(total - 1) > _WEIGHT_TOLERANCE:
         raise ModelError(f"weights must sum to 1 within {_WEIGHT_TOLERANCE}, got {total}")
-    shares = {
-        key: Decimal(max(value, 0.0)).quantize(_WEIGHT_STEP, rounding=ROUND_DOWN)
-        for key, value in values.items()
-        if key != base_currency
+    exact = {key: _to_units(max(value, 0.0)) for key, value in values.items()}
+    # 통화별 묶음(그 통화의 종목과 현금)마다 몫을 정해, 잘린 몫이 다른 통화로 옮겨 가지 않게 한다.
+    group_totals: dict[Currency, Fraction] = {}
+    for key, units in exact.items():
+        currency = _currency_of(key)
+        group_totals[currency] = group_totals.get(currency, Fraction(0)) + units
+    group_units = {currency: math.floor(units) for currency, units in group_totals.items()}
+    deficit = _WEIGHT_UNITS - sum(group_units.values())
+    if deficit < 0:
+        raise ModelError(f"weights round to more than 1, got {total}")
+    # 최대 나머지 방식: 가장 많이 잘린 묶음부터 한 단위씩 더한다. 같으면 통화 이름 순이다.
+    order = sorted(
+        group_totals, key=lambda c: (group_units[c] - group_totals[c], c.value)
+    )
+    for index, currency in enumerate(order):
+        group_units[currency] += deficit // len(order) + (index < deficit % len(order))
+    weights: dict[Instrument, Decimal] = {}
+    instrument_units = dict.fromkeys(group_units, 0)
+    for key, units in exact.items():
+        if isinstance(key, Instrument):
+            floored = math.floor(units)
+            weights[key] = _from_units(floored)
+            instrument_units[key.currency] += floored
+    cash = {
+        currency: _from_units(units - instrument_units[currency])
+        for currency, units in group_units.items()
     }
-    shares[base_currency] = Decimal(1) - sum(shares.values(), Decimal(0))
-    weights = {key: share for key, share in shares.items() if isinstance(key, Instrument)}
-    cash = {key: share for key, share in shares.items() if isinstance(key, Currency)}
     try:
         return TargetWeights(as_of=as_of, weights=weights, cash=cash)
     except (TypeError, ValueError) as error:

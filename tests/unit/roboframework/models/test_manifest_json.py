@@ -12,13 +12,12 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from roboframework.market import Currency, Market
+from roboframework.market import Market
 from roboframework.models import (
     Evaluation,
     EvaluationSplit,
     HoldingPeriod,
     ManifestFormatError,
-    ModelKind,
     ModelManifest,
     Period,
     manifest_from_json,
@@ -78,7 +77,6 @@ class TestManifestToJson:
             "description",
             "features",
             "prediction_name",
-            "base_currency",
             "markets",
             "asset_classes",
             "holding_period",
@@ -87,8 +85,7 @@ class TestManifestToJson:
             "evaluations",
         ]
         assert document["format"] == "roboframework.model-manifest"
-        assert document["format_version"] == 2
-        assert document["base_currency"] is None
+        assert document["format_version"] == 1
         assert document["markets"] == ["KR", "US"]
         assert document["asset_classes"] == ["etf", "stock"]
         assert document["holding_period"] == {"minimum_seconds": 1800, "maximum_seconds": 7776000}
@@ -101,12 +98,6 @@ class TestManifestToJson:
 
     def test_writes_null_training_period(self, make_manifest: Callable[..., ModelManifest]) -> None:
         assert _document(make_manifest())["training_period"] is None
-
-    def test_writes_policy_base_currency(
-        self, make_manifest: Callable[..., ModelManifest]
-    ) -> None:
-        policy = make_manifest(kind=ModelKind.POLICY, base_currency=Currency.USD)
-        assert _document(policy)["base_currency"] == "USD"
 
     def test_rejects_non_manifest(self) -> None:
         with pytest.raises(TypeError, match="ModelManifest"):
@@ -122,8 +113,7 @@ class TestManifestFromJson:
     def test_round_trip(
         self, full_manifest: ModelManifest, make_manifest: Callable[..., ModelManifest]
     ) -> None:
-        policy = make_manifest(kind=ModelKind.POLICY, base_currency=Currency.KRW)
-        for manifest in (full_manifest, make_manifest(), policy):
+        for manifest in (full_manifest, make_manifest()):
             assert manifest_from_json(manifest_to_json(manifest)) == manifest
 
     def test_rejects_non_str(self, full_manifest: ModelManifest) -> None:
@@ -139,17 +129,11 @@ class TestManifestFromJson:
         "change",
         [
             lambda d: d.update(format="other"),
-            lambda d: d.update(format_version=1),
-            lambda d: d.update(format_version=3),
+            lambda d: d.update(format_version=2),
             lambda d: d.update(format_version=True),
             lambda d: d.pop("name"),
             lambda d: d.update(nmae="typo"),
             lambda d: d.update(kind="strategy"),
-            lambda d: d.pop("base_currency"),
-            lambda d: d.update(base_currency="KRW"),
-            lambda d: d.update(kind="policy"),
-            lambda d: d.update(kind="policy", base_currency="JPY"),
-            lambda d: d.update(kind="policy", base_currency=["KRW"]),
             lambda d: d.update(markets=["JP"]),
             lambda d: d.update(markets="KR"),
             lambda d: d.update(features="return_20d"),

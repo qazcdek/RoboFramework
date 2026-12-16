@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from roboframework.market import AssetClass, BarInterval, Currency, Market
+from roboframework.market import AssetClass, BarInterval, Market
 from roboframework.models import (
     DataRequirement,
     Evaluation,
@@ -228,23 +228,9 @@ class TestModelManifest:
     def test_policy_may_have_no_features(
         self, make_manifest: Callable[..., ModelManifest]
     ) -> None:
-        manifest = make_manifest(
-            kind=ModelKind.POLICY, features=(), data=(), base_currency=Currency.USD
-        )
+        manifest = make_manifest(kind=ModelKind.POLICY, features=(), data=())
         assert manifest.kind is ModelKind.POLICY
         assert manifest.features == ()
-        assert manifest.base_currency is Currency.USD
-
-    def test_base_currency_only_for_policy(
-        self, make_manifest: Callable[..., ModelManifest]
-    ) -> None:
-        assert make_manifest().base_currency is None
-        with pytest.raises(ValueError, match="policy manifest must have base_currency"):
-            make_manifest(kind=ModelKind.POLICY)
-        with pytest.raises(ValueError, match="prediction manifest must not"):
-            make_manifest(base_currency=Currency.KRW)
-        with pytest.raises(TypeError, match="Currency"):
-            make_manifest(kind=ModelKind.POLICY, base_currency="KRW")
 
 
 class TestEvaluationPeriods:

@@ -4,11 +4,12 @@
 """
 
 import math
+import random
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -65,6 +66,10 @@ class _FakePolicy(TradingPolicy):
         return self._behavior(observation, forecast)
 
 
+def _currency(key: Instrument | Currency) -> Currency:
+    return key.currency if isinstance(key, Instrument) else key
+
+
 def _raise(error: Exception) -> Callable[..., Any]:
     def behavior(*_: object) -> Any:
         raise error
@@ -88,9 +93,7 @@ def policy_manifest(make_manifest: Callable[..., ModelManifest]) -> ModelManifes
 
     @doc: knowledge/semantic/design/Models.md#54-tradingpolicy
     """
-    return make_manifest(
-        name="top-k", kind=ModelKind.POLICY, features=(), data=(), base_currency=Currency.KRW
-    )
+    return make_manifest(name="top-k", kind=ModelKind.POLICY, features=(), data=())
 
 
 class TestAbstract:
@@ -253,7 +256,57 @@ class TestDecide:
             predictions={kr_stock: Prediction(value=0.03, confidence=0.8)},
         )
 
-    def test_converts_softmax_floats_to_exact_decimal_weights(
+    @pytest.fixture
+    def mixed_observation(
+        self, as_of: datetime, kr_stock: Instrument, us_stock: Instrument
+    ) -> Observation:
+        return Observation(as_of=as_of, features={kr_stock: {}, us_stock: {}})
+
+    @pytest.fixture
+    def mixed_policy_manifest(self, make_manifest: Callable[..., ModelManifest]) -> ModelManifest:
+        return make_manifest(
+            name="top-k",
+            kind=ModelKind.POLICY,
+            features=(),
+            data=(),
+            markets={Market.KR, Market.US},
+        )
+
+    def test_truncated_share_goes_to_same_currency_cash(
+        self,
+        mixed_policy_manifest: ModelManifest,
+        mixed_observation: Observation,
+        forecast: Forecast,
+        kr_stock: Instrument,
+        us_stock: Instrument,
+    ) -> None:
+        # 원화 묶음 0.6666667, 달러 묶음 0.3333333. 내린 합이 한 단위 모자라 더 많이 잘린 원화에 준다.
+        result = {kr_stock: 0.3333333, us_stock: 0.3333333, Currency.KRW: 0.3333334}
+        policy = _FakePolicy(mixed_policy_manifest, lambda o, f: result)
+        target = policy.decide(mixed_observation, forecast)
+        assert isinstance(target, TargetWeights)
+        assert target.as_of == mixed_observation.as_of
+        assert target.weights == {kr_stock: Decimal("0.333333"), us_stock: Decimal("0.333333")}
+        assert target.cash == {Currency.KRW: Decimal("0.333334"), Currency.USD: Decimal(0)}
+        assert sum((*target.weights.values(), *target.cash.values()), Decimal(0)) == 1
+
+    def test_adds_cash_for_each_currency(
+        self,
+        mixed_policy_manifest: ModelManifest,
+        mixed_observation: Observation,
+        forecast: Forecast,
+        kr_stock: Instrument,
+        us_stock: Instrument,
+    ) -> None:
+        # 정책이 현금을 돌려주지 않아도 묶음마다 그 통화의 현금이 생긴다.
+        policy = _FakePolicy(
+            mixed_policy_manifest, lambda o, f: {kr_stock: 0.3333333, us_stock: 0.6666667}
+        )
+        target = policy.decide(mixed_observation, forecast)
+        assert target.weights == {kr_stock: Decimal("0.333333"), us_stock: Decimal("0.666666")}
+        assert target.cash == {Currency.KRW: Decimal(0), Currency.USD: Decimal("0.000001")}
+
+    def test_uses_shortest_decimal_of_float(
         self,
         policy_manifest: ModelManifest,
         observation: Observation,
@@ -261,46 +314,66 @@ class TestDecide:
         kr_stock: Instrument,
         kr_etf: Instrument,
     ) -> None:
-        logits = {kr_stock: 1.3, kr_etf: 0.2, Currency.USD: -0.7, Currency.KRW: 0.1}
-        scale = math.fsum(math.exp(value) for value in logits.values())
-        softmax = {key: math.exp(value) / scale for key, value in logits.items()}
-        target = _FakePolicy(policy_manifest, lambda o, f: softmax).decide(observation, forecast)
-        assert isinstance(target, TargetWeights)
-        assert target.as_of == observation.as_of
-        step = Decimal("0.0001")
-        for key in (kr_stock, kr_etf):
-            expected = Decimal(softmax[key]).quantize(step, rounding=ROUND_DOWN)
-            assert target.weights[key] == expected
-        assert target.cash[Currency.USD] == Decimal(softmax[Currency.USD]).quantize(
-            step, rounding=ROUND_DOWN
-        )
-        shares = (*target.weights.values(), *target.cash.values())
-        assert sum(shares, Decimal(0)) == 1
-        assert all(share.as_tuple().exponent == -4 for share in shares)
-        assert target.cash[Currency.KRW] == 1 - sum(
-            (target.weights[kr_stock], target.weights[kr_etf], target.cash[Currency.USD]),
-            Decimal(0),
-        )
-
-    def test_adds_missing_base_currency(
-        self,
-        policy_manifest: ModelManifest,
-        observation: Observation,
-        forecast: Forecast,
-        kr_stock: Instrument,
-    ) -> None:
-        # 0.6은 float로 0.59999…, 0.4는 0.40000…이라 내리면 0.0001이 남는다.
-        policy = _FakePolicy(policy_manifest, lambda o, f: {kr_stock: 0.6, Currency.USD: 0.4})
+        # float 0.6은 0.59999…지만 가장 짧은 십진수 0.6으로 옮겨 한 단위 잘리지 않는다.
+        policy = _FakePolicy(policy_manifest, lambda o, f: {kr_stock: 0.6, kr_etf: 0.4})
         target = policy.decide(observation, forecast)
-        assert target.weights == {kr_stock: Decimal("0.5999")}
-        assert target.cash == {Currency.USD: Decimal("0.4"), Currency.KRW: Decimal("0.0001")}
+        assert target.weights == {kr_stock: Decimal("0.6"), kr_etf: Decimal("0.4")}
+        assert target.cash == {Currency.KRW: Decimal(0)}
+
+    def test_random_softmax_is_always_valid(
+        self, make_manifest: Callable[..., ModelManifest], as_of: datetime
+    ) -> None:
+        manifest = make_manifest(
+            name="top-k",
+            kind=ModelKind.POLICY,
+            features=(),
+            data=(),
+            markets={Market.KR, Market.US},
+        )
+        instruments = [
+            Instrument(market=Market.KR, symbol=f"{index:06d}", asset_class=AssetClass.STOCK)
+            for index in range(40)
+        ] + [
+            Instrument(market=Market.US, symbol=f"S{index}", asset_class=AssetClass.STOCK)
+            for index in range(40)
+        ]
+        observation = Observation(as_of=as_of, features={item: {} for item in instruments})
+        forecast = Forecast(as_of=as_of, prediction_name="forward_return_5d", predictions={})
+        unit = Decimal("0.000001")
+        rng = random.Random(20261216)
+        for _ in range(300):
+            keys: list[Instrument | Currency] = rng.sample(instruments, rng.randint(1, 80))
+            keys += [currency for currency in Currency if rng.random() < 0.5]
+            logits = [rng.gauss(0, 3) for _ in keys]
+            scale = math.fsum(math.exp(value) for value in logits)
+            softmax = {
+                key: math.exp(value) / scale for key, value in zip(keys, logits, strict=True)
+            }
+            policy = _FakePolicy(manifest, lambda o, f, result=softmax: result)
+            target = policy.decide(observation, forecast)
+            shares = (*target.weights.values(), *target.cash.values())
+            assert sum(shares, Decimal(0)) == 1
+            assert all(share >= 0 and share % unit == 0 for share in shares)
+            for key, share in target.weights.items():
+                assert 0 <= Decimal(repr(softmax[key])) - share < unit
+            for currency, cash in target.cash.items():
+                given = math.fsum(v for k, v in softmax.items() if _currency(k) is currency)
+                group = cash + sum(
+                    (w for k, w in target.weights.items() if k.currency is currency), Decimal(0)
+                )
+                assert abs(group - Decimal(repr(given))) < unit
+            assert set(target.cash) == {_currency(key) for key in softmax}
 
     @pytest.mark.parametrize(
         ("result", "cash"),
         [
             ({Currency.KRW: 1.0}, {Currency.KRW: Decimal(1)}),
             ({Currency.KRW: 1}, {Currency.KRW: Decimal(1)}),
-            ({Currency.USD: 1.0}, {Currency.USD: Decimal(1), Currency.KRW: Decimal(0)}),
+            ({Currency.USD: 1.0}, {Currency.USD: Decimal(1)}),
+            (
+                {Currency.USD: 0.25, Currency.KRW: 0.75},
+                {Currency.USD: Decimal("0.25"), Currency.KRW: Decimal("0.75")},
+            ),
         ],
     )
     def test_accepts_all_cash(
@@ -314,6 +387,19 @@ class TestDecide:
         target = _FakePolicy(policy_manifest, lambda o, f: result).decide(observation, forecast)
         assert len(target.weights) == 0
         assert target.cash == cash
+
+    def test_rejects_rounded_sum_over_one(
+        self,
+        policy_manifest: ModelManifest,
+        observation: Observation,
+        forecast: Forecast,
+        kr_stock: Instrument,
+        kr_etf: Instrument,
+    ) -> None:
+        # 허용 오차 안의 음수를 0으로 맞추면 원화 묶음이 1을 한 단위 넘는다.
+        result = {kr_stock: 1.0000009, kr_etf: 0.0000009, Currency.KRW: -0.0000009}
+        with pytest.raises(ModelError, match="more than 1"):
+            _FakePolicy(policy_manifest, lambda o, f: result).decide(observation, forecast)
 
     def test_zeroes_negative_within_tolerance(
         self,

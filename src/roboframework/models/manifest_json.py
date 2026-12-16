@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from roboframework.market import AssetClass, BarInterval, Currency, Market
+from roboframework.market import AssetClass, BarInterval, Market
 
 from .manifest import (
     DataRequirement,
@@ -22,7 +22,7 @@ from .manifest import (
 )
 
 FORMAT = "roboframework.model-manifest"
-FORMAT_VERSION = 2
+FORMAT_VERSION = 1
 
 _MANIFEST_KEYS = (
     "format",
@@ -33,7 +33,6 @@ _MANIFEST_KEYS = (
     "description",
     "features",
     "prediction_name",
-    "base_currency",
     "markets",
     "asset_classes",
     "holding_period",
@@ -66,9 +65,6 @@ def manifest_to_json(manifest: ModelManifest) -> str:
         "description": manifest.description,
         "features": list(manifest.features),
         "prediction_name": manifest.prediction_name,
-        "base_currency": (
-            None if manifest.base_currency is None else manifest.base_currency.value
-        ),
         "markets": sorted(market.value for market in manifest.markets),
         "asset_classes": sorted(asset.value for asset in manifest.asset_classes),
         "holding_period": {
@@ -223,7 +219,6 @@ def _evaluation_from_json(value: object) -> Evaluation:
 
 def _manifest_from_dict(document: dict[str, Any]) -> ModelManifest:
     training = document["training_period"]
-    base_currency = document["base_currency"]
     return ModelManifest(
         name=document["name"],
         version=document["version"],
@@ -231,7 +226,6 @@ def _manifest_from_dict(document: dict[str, Any]) -> ModelManifest:
         description=document["description"],
         features=_require_list(document["features"], "features"),
         prediction_name=document["prediction_name"],
-        base_currency=None if base_currency is None else Currency(base_currency),
         markets=[Market(m) for m in _require_list(document["markets"], "markets")],
         asset_classes=[
             AssetClass(a) for a in _require_list(document["asset_classes"], "asset_classes")

@@ -2,6 +2,49 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md).
 
+## I18 목표 비중을 내릴 때 잘린 몫을 종목의 통화 현금에 넣도록 투자 모델 설계와 코드 고치기
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 근거 문서: [투자 모델 설계의 부동소수점과 Decimal의 경계](../semantic/design/Models.md#11-부동소수점과-decimal의-경계), [검토 대기 목록](../prospective/ReviewQueue.md)
+- 참고 자료: 없음
+
+### 계획
+- 사용자가 R5에서 잘린 몫을 정책의 기준 통화가 아니라 각 종목의 통화 현금에 넣기로 골랐다(E78). `models` 역할에 맡겨 `decide`가 통화별 묶음으로 나눠 바꾸게 하고, 필요 없어진 설명서의 기준 통화를 뺀다.
+- 같은 코드를 고치는 I21과 함께 맡긴다.
+
+### 진행 기록
+- 2026-12-16: R6, R7을 검토한 뒤 I21과 함께 `models`에 맡겼다(E81).
+- 2026-12-16: `models`가 보고했다(E83). 첫 평가가 중간에 멈춰 0.6.4 규칙으로 다시 맡겼고, 평가자가 수락을 권고하면서 `float`를 가장 짧은 십진 표현으로 옮기는 방식을 올릴 결정으로 적었다(E87). 수락 전에 사용자에게 묻는다(E90).
+
+- 2026-12-16: 사용자가 권장안대로 가장 짧은 십진 표현을 골라(E92) 수락했다(E93). 사실·결정 목록에 올릴 것이 없다. 정한 것은 투자 모델 설계 1.1과 8절에 있다.
+
+### 결정 사항
+- 잘린 몫은 각 종목의 통화 현금에 넣는다. 반올림 때문에 통화 사이에 환전이 생기지 않는다(R5, E78).
+- 정책이 낸 `float` 비중은 가장 짧은 십진 표현(`repr`)으로 옮겨 셈한다(사용자 결정, E92).
+- 설명서의 기준 통화를 빼 설명서 JSON은 `format_version` 1로 되돌린다. 판 2는 병합 전이라 밖에 내보낸 적이 없다.
+
+### 변경 파일
+- `knowledge/prospective/Issue.md`
+- `knowledge/prospective/ReviewQueue.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/episodic/Events-M1.md`
+- `knowledge/semantic/design/Models.md`
+- `src/roboframework/models/base.py`
+- `src/roboframework/models/manifest.py`
+- `src/roboframework/models/manifest_json.py`
+- `tests/unit/roboframework/models/test_base.py`
+- `tests/unit/roboframework/models/test_manifest.py`
+- `tests/unit/roboframework/models/test_manifest_json.py`
+- `knowledge/episodic/Done.md`
+
+### 결과
+- 목표 비중을 내릴 때 잘린 몫은 같은 통화의 현금에만 가서, 반올림 때문에 원화와 달러 사이 환전이 생기지 않는다. 정책 설명서에 기준 통화가 필요 없다.
+
+### 검증
+- `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.4 projinit check` 통과(작업자, 평가자가 각각 실행). `uv run pytest`에서 363개 통과, 3개 건너뜀. 평가자가 입력 20,000개 퍼즈로 늘 유효함을 확인했다.
+
 ## I16 ProjInit 0.6.4로 올리고 체크리스트로 선호 여부 정하기
 
 - 시작일: 2026-12-16
