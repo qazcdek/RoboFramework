@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Connectors.md#6-시장-데이터-연결
 """
 
+import enum
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from datetime import datetime
@@ -18,11 +19,51 @@ from roboframework.market import (
 )
 
 
-class MarketDataError(Exception):
-    """시장 데이터 실패의 기본 예외.
+class FailureKind(enum.StrEnum):
+    """시장 데이터 실패의 종류. 부르는 쪽은 이 값만 보고 처리를 고른다.
 
-    @doc: knowledge/semantic/design/Connectors.md#6-시장-데이터-연결
+    @doc: knowledge/semantic/design/Connectors.md#63-에러-종류
     """
+
+    AUTH = "AUTH"
+    RATE_LIMIT = "RATE_LIMIT"
+    DAILY_LIMIT = "DAILY_LIMIT"
+    TRANSIENT = "TRANSIENT"
+    INSTRUMENT = "INSTRUMENT"
+    MALFORMED = "MALFORMED"
+    STORAGE = "STORAGE"
+    NOT_READY = "NOT_READY"
+    UNKNOWN = "UNKNOWN"
+
+
+class MarketDataError(Exception):
+    """시장 데이터 실패의 기본 예외. kind는 실패의 종류, code는 공급원의 응답 코드다.
+
+    @doc: knowledge/semantic/design/Connectors.md#63-에러-종류
+    """
+
+    _default_kind = FailureKind.UNKNOWN
+
+    def __init__(
+        self, *args: object, kind: FailureKind | None = None, code: str | None = None
+    ) -> None:
+        if kind is not None and not isinstance(kind, FailureKind):
+            raise TypeError(f"kind must be FailureKind, got {type(kind).__name__}")
+        if code is not None and not isinstance(code, str):
+            raise TypeError(f"code must be str or None, got {type(code).__name__}")
+        super().__init__(*args)
+        self._kind = self._default_kind if kind is None else kind
+        self._code = code
+
+    @property
+    def kind(self) -> FailureKind:
+        """실패의 종류."""
+        return self._kind
+
+    @property
+    def code(self) -> str | None:
+        """공급원의 응답 코드. 없으면 None."""
+        return self._code
 
 
 class UnsupportedRequestError(MarketDataError):
@@ -33,10 +74,20 @@ class UnsupportedRequestError(MarketDataError):
 
 
 class InstrumentNotFoundError(MarketDataError):
-    """없는 종목을 요청했다.
+    """없는 종목을 요청했다. 종류는 INSTRUMENT다.
 
     @doc: knowledge/semantic/design/Connectors.md#6-시장-데이터-연결
     """
+
+    _default_kind = FailureKind.INSTRUMENT
+
+
+def malformed_error(message: str) -> MarketDataError:
+    """약속한 형식과 다른 응답이나 결과의 예외를 만든다. 종류는 MALFORMED다.
+
+    @doc: knowledge/semantic/design/Connectors.md#63-에러-종류
+    """
+    return MarketDataError(message, kind=FailureKind.MALFORMED)
 
 
 class MarketDataSource(ABC):
@@ -62,11 +113,11 @@ class MarketDataSource(ABC):
         seen: set[Instrument] = set()
         for info in infos:
             if not isinstance(info, InstrumentInfo):
-                raise MarketDataError(f"implementation returned {type(info).__name__}")
+                raise malformed_error(f"implementation returned {type(info).__name__}")
             if info.instrument.market is not market:
-                raise MarketDataError(f"{info.instrument} is not in market {market}")
+                raise malformed_error(f"{info.instrument} is not in market {market}")
             if info.instrument in seen:
-                raise MarketDataError(f"{info.instrument} is listed twice")
+                raise malformed_error(f"{info.instrument} is listed twice")
             seen.add(info.instrument)
         return infos
 
@@ -76,9 +127,9 @@ class MarketDataSource(ABC):
         require_text(symbol, "symbol")
         info = self._get_instrument(market, symbol)
         if not isinstance(info, InstrumentInfo):
-            raise MarketDataError(f"implementation returned {type(info).__name__}")
+            raise malformed_error(f"implementation returned {type(info).__name__}")
         if info.instrument.market is not market or info.instrument.symbol != symbol:
-            raise MarketDataError(f"asked for {market}:{symbol}, got {info.instrument}")
+            raise malformed_error(f"asked for {market}:{symbol}, got {info.instrument}")
         return info
 
     def get_bars(
@@ -90,13 +141,13 @@ class MarketDataSource(ABC):
         previous: datetime | None = None
         for bar in bars:
             if not isinstance(bar, Bar):
-                raise MarketDataError(f"implementation returned {type(bar).__name__}")
+                raise malformed_error(f"implementation returned {type(bar).__name__}")
             if bar.instrument != instrument or bar.interval is not interval:
-                raise MarketDataError(f"bar of {bar.instrument} {bar.interval} was not requested")
+                raise malformed_error(f"bar of {bar.instrument} {bar.interval} was not requested")
             if not start <= bar.start < end:
-                raise MarketDataError(f"bar at {bar.start} is outside [{start}, {end})")
+                raise malformed_error(f"bar at {bar.start} is outside [{start}, {end})")
             if previous is not None and bar.start <= previous:
-                raise MarketDataError(f"bar at {bar.start} is not after {previous}")
+                raise malformed_error(f"bar at {bar.start} is not after {previous}")
             previous = bar.start
         return bars
 

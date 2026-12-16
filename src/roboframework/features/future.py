@@ -1,0 +1,48 @@
+"""그날 뒤의 자료로 예측 대상을 계산한다. 학습과 평가의 정답으로만 쓴다.
+
+@doc: knowledge/semantic/design/Features.md#5-예측-대상
+"""
+
+import statistics
+from collections.abc import Collection, Mapping, Sequence
+from datetime import date
+
+from roboframework.market import Instrument
+
+from .series import AlignedSeries, Calendar, DailySeries, align_all
+from .windows import PREDICTION_DAYS
+
+
+def compute_future_excess_returns(
+    trading_days: Sequence[date],
+    series: Mapping[Instrument, DailySeries],
+    universes: Mapping[date, Collection[Instrument]],
+) -> dict[date, dict[Instrument, float]]:
+    """앞으로의 수익률에서 그날 종목군의 평균을 뺀다. 거래가 끊긴 종목도 빼지 않는다.
+
+    @doc: knowledge/semantic/design/Features.md#5-예측-대상
+    """
+    calendar = Calendar(trading_days)
+    if not isinstance(universes, Mapping):
+        raise TypeError(f"universes must be a mapping, got {type(universes).__name__}")
+    aligned = align_all(calendar, series)
+    results: dict[date, dict[Instrument, float]] = {}
+    for day, universe in universes.items():
+        start = calendar.position(day)
+        end = start + PREDICTION_DAYS
+        if end >= len(calendar.days):
+            raise ValueError(f"{day} has fewer than {PREDICTION_DAYS} trading days after it")
+        returns: dict[Instrument, float] = {}
+        for instrument in universe:
+            if instrument not in aligned:
+                raise ValueError(f"{instrument} of the universe on {day} has no series")
+            returns[instrument] = _future_return(aligned[instrument], start, end, day)
+        mean = statistics.fmean(returns.values()) if returns else 0.0
+        results[day] = {instrument: value - mean for instrument, value in returns.items()}
+    return results
+
+
+def _future_return(aligned: AlignedSeries, start: int, end: int, day: date) -> float:
+    if aligned.closes[start] is None:
+        raise ValueError(f"an instrument of the universe did not trade on {day}")
+    return aligned.return_between(start, aligned.last_traded[end])

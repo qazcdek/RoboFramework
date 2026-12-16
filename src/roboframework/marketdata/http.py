@@ -3,15 +3,17 @@
 @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
 """
 
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from roboframework.marketdata.source import MarketDataError
+from roboframework.marketdata.source import FailureKind, MarketDataError, malformed_error
 
 _HTTP_TIMEOUT_SECONDS = 30
+_NETWORK_ERRORS = (OSError, http.client.HTTPException)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -47,14 +49,66 @@ def urllib_http(request: HttpRequest) -> HttpResponse:
         request.url, data=request.body, headers=dict(request.headers), method=request.method
     )
     try:
-        with urllib.request.urlopen(outgoing, timeout=_HTTP_TIMEOUT_SECONDS) as response:
-            return HttpResponse(status=response.status, body=response.read())
-    except urllib.error.HTTPError as error:
-        with error:
-            return HttpResponse(status=error.code, body=error.read())
-    except OSError as error:
+        try:
+            with urllib.request.urlopen(outgoing, timeout=_HTTP_TIMEOUT_SECONDS) as response:
+                return HttpResponse(status=response.status, body=response.read())
+        except urllib.error.HTTPError as error:
+            with error:
+                return HttpResponse(status=error.code, body=error.read())
+    except _NETWORK_ERRORS as error:
         path = urllib.parse.urlsplit(request.url).path
-        raise MarketDataError(f"{request.method} {path} failed: {error}") from error
+        raise MarketDataError(
+            f"{request.method} {path} failed: {error}", kind=FailureKind.TRANSIENT
+        ) from error
+
+
+def send_request(
+    http: Callable[[HttpRequest], HttpResponse],
+    request: HttpRequest,
+    *,
+    label: str,
+    hide: Callable[[str], str],
+) -> HttpResponse:
+    """HTTP 함수를 부르고 모든 실패를 종류가 있는 MarketDataError로 바꾼다. 글의 키는 hide로 가린다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    code = None
+    try:
+        response = http(request)
+    except MarketDataError as error:
+        kind = error.kind
+        code = None if error.code is None else hide(error.code)
+        problem = hide(str(error))
+    except _NETWORK_ERRORS as error:
+        kind = FailureKind.TRANSIENT
+        problem = hide(f"{type(error).__name__}: {error}")
+    except Exception as error:
+        # 키가 이스케이프된 모양으로 들어 있으면 가릴 수 없으므로 글을 넣지 않는다.
+        kind = FailureKind.UNKNOWN
+        problem = type(error).__name__
+    else:
+        if isinstance(response, HttpResponse):
+            return response
+        raise malformed_error(f"http returned {type(response).__name__}, not HttpResponse")
+    # 원인 예외의 글에 키가 있을 수 있다. except 안에서 내면 __context__로 남는다.
+    raise MarketDataError(f"{label} request failed: {problem}", kind=kind, code=code)
+
+
+def http_failure_kind(status: int) -> FailureKind:
+    """응답 코드가 없는 실패의 종류를 HTTP 상태로 정한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#63-에러-종류
+    """
+    if status >= 500:
+        return FailureKind.TRANSIENT
+    if status in (401, 403):
+        return FailureKind.AUTH
+    if status == 429:
+        return FailureKind.RATE_LIMIT
+    if status == 200:
+        return FailureKind.MALFORMED
+    return FailureKind.UNKNOWN
 
 
 def require_secret(value: object, name: str) -> str:

@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 import pytest
 
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
-from roboframework.marketdata import MarketDataError
+from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.datagokr import (
     DataGoKrApiError,
     DataGoKrAuthError,
@@ -272,13 +272,14 @@ def test_no_rows_at_all_is_an_empty_day(
 def test_partly_empty_day_raises(
     source: DataGoKrDailyPriceSource, fake: FakePortal, path: str
 ) -> None:
-    """한쪽만 0건이면 완성된 하루로 보지 않는다.
+    """한쪽만 0건이면 완성된 하루로 보지 않고, 나중에 다시 받도록 NOT_READY로 알린다.
 
     @doc: knowledge/semantic/design/Connectors.md#623-오류와-빈-응답
     """
     fake.pages[path] = [_page([])]
-    with pytest.raises(MarketDataError, match="incomplete"):
+    with pytest.raises(MarketDataError, match="incomplete") as caught:
         source.get_daily_prices(DAY)
+    assert caught.value.kind is FailureKind.NOT_READY
 
 
 XML_ERROR = (
@@ -320,6 +321,59 @@ def test_service_failures_are_told_apart(
         source.get_daily_prices(DAY)
     assert type(caught.value) is error
     assert caught.value.code == code and caught.value.status == response.status
+
+
+@pytest.mark.parametrize("status", [200, 403, 500])
+@pytest.mark.parametrize(
+    ("code", "kind"),
+    [
+        ("01", FailureKind.TRANSIENT),
+        ("04", FailureKind.TRANSIENT),
+        ("05", FailureKind.TRANSIENT),
+        ("10", FailureKind.UNKNOWN),
+        ("12", FailureKind.UNKNOWN),
+        ("20", FailureKind.AUTH),
+        ("22", FailureKind.DAILY_LIMIT),
+        ("23", FailureKind.RATE_LIMIT),
+        ("29", FailureKind.AUTH),
+        ("30", FailureKind.AUTH),
+        ("31", FailureKind.AUTH),
+        ("98", FailureKind.UNKNOWN),
+    ],
+)
+def test_response_codes_decide_the_kind(
+    source: DataGoKrDailyPriceSource, fake: FakePortal, code: str, kind: FailureKind, status: int
+) -> None:
+    """응답 코드가 있으면 HTTP 상태와 관계없이 코드표로 종류를 정하고, 없는 코드는 UNKNOWN이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#공공데이터포털-코드표
+    """
+    fake.pages[STOCK] = [_gateway(code, "ERROR", status)]
+    with pytest.raises(DataGoKrApiError) as caught:
+        source.get_daily_prices(DAY)
+    assert (caught.value.kind, caught.value.code) == (kind, code)
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [
+        (401, FailureKind.AUTH),
+        (429, FailureKind.RATE_LIMIT),
+        (404, FailureKind.UNKNOWN),
+        (503, FailureKind.TRANSIENT),
+    ],
+)
+def test_failures_without_code_use_the_status(
+    source: DataGoKrDailyPriceSource, fake: FakePortal, status: int, kind: FailureKind
+) -> None:
+    """응답 코드가 없으면 HTTP 상태로 종류를 정한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#63-에러-종류
+    """
+    fake.pages[STOCK] = [HttpResponse(status=status, body=b"<html>")]
+    with pytest.raises(DataGoKrApiError) as caught:
+        source.get_daily_prices(DAY)
+    assert (caught.value.kind, caught.value.code) == (kind, None)
 
 
 @pytest.mark.parametrize(
@@ -369,6 +423,7 @@ def test_malformed_responses_raise_plain_error(
     with pytest.raises(MarketDataError) as caught:
         source.get_daily_prices(DAY)
     assert not isinstance(caught.value, DataGoKrApiError)
+    assert caught.value.kind is FailureKind.MALFORMED
 
 
 def test_wrong_day_stops_at_the_first_page(
@@ -470,6 +525,7 @@ def test_key_is_hidden_when_http_fails(source: DataGoKrDailyPriceSource, fake: F
     with pytest.raises(MarketDataError) as caught:
         source.get_daily_prices(DAY)
     assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert caught.value.kind is FailureKind.TRANSIENT
     assert "cannot open" in str(caught.value) and "***" in str(caught.value)
     _assert_no_key("".join(traceback.format_exception(caught.value)))
 

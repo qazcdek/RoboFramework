@@ -17,12 +17,14 @@ from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Marke
 from roboframework.marketdata.http import (
     HttpRequest,
     HttpResponse,
+    http_failure_kind,
     require_callable,
     require_secret,
+    send_request,
     urllib_http,
 )
 from roboframework.marketdata.pacing import CallPacer
-from roboframework.marketdata.source import MarketDataError
+from roboframework.marketdata.source import FailureKind, MarketDataError, malformed_error
 
 _LOG = logging.getLogger(__name__)
 _KST = Market.KR.timezone
@@ -34,6 +36,18 @@ _DEFAULT_CALL_INTERVAL = timedelta(milliseconds=40)
 _OK_CODE = "00"
 _AUTH_CODES = frozenset({"20", "30", "31"})
 _LIMIT_CODES = frozenset({"22", "23"})
+# 설계의 코드표와 같다. 없는 코드는 UNKNOWN이다.
+_FAILURE_KINDS = {
+    "01": FailureKind.TRANSIENT,
+    "04": FailureKind.TRANSIENT,
+    "05": FailureKind.TRANSIENT,
+    "20": FailureKind.AUTH,
+    "22": FailureKind.DAILY_LIMIT,
+    "23": FailureKind.RATE_LIMIT,
+    "29": FailureKind.AUTH,
+    "30": FailureKind.AUTH,
+    "31": FailureKind.AUTH,
+}
 _USED_MARKETS = frozenset({"KOSPI", "KOSDAQ"})
 _SKIPPED_MARKET = "KONEX"
 
@@ -92,10 +106,16 @@ class DataGoKrApiError(MarketDataError):
     @doc: knowledge/semantic/design/Connectors.md#623-오류와-빈-응답
     """
 
-    def __init__(self, message: str, *, status: int, code: str | None = None) -> None:
-        super().__init__(message)
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int,
+        code: str | None = None,
+        kind: FailureKind | None = None,
+    ) -> None:
+        super().__init__(message, kind=kind, code=code)
         self.status = status
-        self.code = code
 
 
 class DataGoKrAuthError(DataGoKrApiError):
@@ -205,10 +225,12 @@ class DataGoKrDailyPriceSource:
                 empty.append(endpoint.name)
                 continue
             if all(entry.bar is None for entry in entries):
-                raise MarketDataError(f"{endpoint.name} has rows but no traded prices on {day}")
+                raise malformed_error(f"{endpoint.name} has rows but no traded prices on {day}")
             day_entries += entries
         if empty and len(empty) < len(_ENDPOINTS):
-            raise MarketDataError(f"prices of {day} are incomplete: no rows from {empty}")
+            raise MarketDataError(
+                f"prices of {day} are incomplete: no rows from {empty}", kind=FailureKind.NOT_READY
+            )
         day_entries.sort(key=lambda entry: entry.instrument.symbol)
         try:
             return DataGoKrDailyPrices(
@@ -218,7 +240,7 @@ class DataGoKrDailyPriceSource:
                 listed_shares={entry.instrument: entry.listed_shares for entry in day_entries},
             )
         except ValueError as error:
-            raise MarketDataError(f"prices of {day} are inconsistent: {error}") from None
+            raise malformed_error(f"prices of {day} are inconsistent: {error}") from None
 
     def _fetch_day(self, endpoint: _Endpoint, day: date) -> tuple[list[_Entry], int]:
         entries: list[_Entry] = []
@@ -244,7 +266,7 @@ class DataGoKrDailyPriceSource:
                 problem = self._hide_key(str(error))
             # except 안에서 내면 원인 예외가 __context__로 남는다.
             if problem is not None:
-                raise MarketDataError(f"{endpoint.name} on {day} page {page}: {problem}")
+                raise malformed_error(f"{endpoint.name} on {day} page {page}: {problem}")
             entries += [entry for entry in parsed if entry is not None]
             expected = total
             page += 1
@@ -263,7 +285,7 @@ class DataGoKrDailyPriceSource:
         request = _KeyedRequest(method="GET", url=f"{_BASE_URL}{endpoint.path}?{query}")
         _LOG.debug("%s day=%s page=%d", endpoint.name, day, page)
         self._pacer.wait()
-        response = self._send(request, endpoint)
+        response = send_request(self._http, request, label=endpoint.name, hide=self._hide_key)
         payload = _decode_json(response.body)
         gateway = _gateway_error(payload, response.body)
         if gateway is not None:
@@ -276,20 +298,8 @@ class DataGoKrDailyPriceSource:
             raise self._api_error(endpoint, response.status, code, _text(header.get("resultMsg")))
         body = envelope.get("body")
         if code is None or not isinstance(body, dict):
-            raise MarketDataError(f"{endpoint.name} returned no response header and body")
+            raise malformed_error(f"{endpoint.name} returned no response header and body")
         return body
-
-    def _send(self, request: HttpRequest, endpoint: _Endpoint) -> HttpResponse:
-        try:
-            response = self._http(request)
-        except Exception as error:
-            problem = self._hide_key(f"{type(error).__name__}: {error}")
-        else:
-            if isinstance(response, HttpResponse):
-                return response
-            problem = f"http returned {type(response).__name__}, not HttpResponse"
-        # 원인 예외의 글에 인증키가 든 주소가 있을 수 있어 except 밖에서 새로 낸다.
-        raise MarketDataError(f"{endpoint.name} request failed: {problem}")
 
     def _api_error(
         self, endpoint: _Endpoint, status: int, code: str | None, message: str | None
@@ -305,6 +315,11 @@ class DataGoKrDailyPriceSource:
             f"{endpoint.name} failed: HTTP {status} {details}".rstrip(),
             status=status,
             code=None if code is None else self._hide_key(code),
+            kind=(
+                http_failure_kind(status)
+                if code is None
+                else _FAILURE_KINDS.get(code, FailureKind.UNKNOWN)
+            ),
         )
 
     def _hide_key(self, text: str) -> str:

@@ -26,6 +26,7 @@
 - 2026-12-16: 고친 보고가 수락 권고를 받고(E178, E181) 사용자 결정(E184)을 받아 수락했다(E185). 남은 일은 일봉 저장소를 `DailyMarketData`로 잇는 구현이고, 일봉 저장소가 수락된 뒤 맡긴다. 평가자의 권장 사항은 I30으로 등록했다.
 - 2026-12-16: 실제 조회로 리츠를 가릴 증권그룹과 KOSPI 일별 종가를 한국투자증권에서 받을 수 있음을 확인했다. 종목군은 증권그룹 `ST`(주권)만 남겨 리츠, 인프라펀드 등을 뺀다. 일봉 저장소 연결과 I30, I34를 backtest에, I31을 engine에 맡겼다(E196, E197).
 - 2026-12-16: I31의 엔진 설계 설명을 수락했다(E201~E203). 통계량 모듈과 일봉 수집기는 만들어진 뒤 모듈 표에 더한다.
+- 2026-12-16: 저장소 연결과 I30, I34의 보고가 수락 권고를 받아(E211, E217) 사용자 결정(E229)을 받고 수락했다(E233). 커밋은 data의 저장소와 함께 한다.
 
 ### 결정 사항
 - 없음
@@ -34,6 +35,7 @@
 - Turnover는 거래를 얼마나 많이 하는지이고 높을수록 나쁘다(비용). Fitness에서 분모에 들어가 높을수록 Fitness를 낮춘다. 백테스트 설계 문서와 결과 설명에 이 방향을 적는다(사용자 결정, E121).
 - Turnover의 거래 금액은 매수와 매도의 평균이고, 채택 전략과의 상관은 베타 없이 지수 수익률을 그대로 뺀다. 지표 모듈의 공개 인터페이스를 확정한다(사용자 결정, E159).
 - 실행기의 체결 방식, 상장폐지 평가, 잠금 범위와 시도 세기, 배율 규칙과 2020-01-02 시작, 공개 인터페이스와 장부 형식을 확정한다(사용자 결정, E184).
+- 일봉 저장소를 잇는 시세 입력의 공개 인터페이스와 빠진 자료의 처리를 확정한다(사용자 결정, E229).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -123,7 +125,7 @@
 - 시작일: 2026-12-16
 - 근거 문서: [시스템 구조의 시세 출처](../semantic/Architecture.md#41-시세-출처), [외부 연결 설계의 시장 데이터 연결](../semantic/design/Connectors.md#6-시장-데이터-연결), [검토 대기 목록의 R10·R12](../prospective/ReviewQueue.md)
 - 참고 자료: `reference/api/data-go-kr/금융위원회_시세정보.md`, `reference/api/krx/주식명세.md`, `reference/api/krx/호출주소와샘플응답.md`, `reference/api/krx/이용약관.md`, `reference/api/kis/전체문서_국내주식시세발췌.md`
-- 관련 이슈: I35
+- 관련 이슈: I35, I37
 
 ### 계획
 - connectors가 KRX 원주가 일봉과, 한국투자증권 일봉의 락 구분·분할 비율을 주는 구현을 먼저 만든다. 저장 형식과 관계없는 일이라 M2-T2의 답(E150)을 기다리지 않는다.
@@ -139,12 +141,16 @@
 - 2026-12-16: 사용자 결정(E189)을 받아 원주가 일봉 구현, 락 구분과 분할 비율을 주는 메서드, 일봉 저장소를 수락했다(E192, E193). 남은 일은 일봉 수집기다.
 - 2026-12-16: 일봉 수집기와 백테스트에 필요한 증권그룹, KOSPI 종가 저장을 data에, 그 값을 주는 조회를 connectors에 맡겼다(E194, E195).
 - 2026-12-16: 상장폐지 종목(003410, 140910)의 일봉을 불러 보니 거래가 멈춘 날의 시가·고가·저가가 앞 종가이고 거래량만 0이었다. 지금 구현이 가짜 봉을 만들므로 I35로 등록해 connectors에 함께 맡겼다.
+- 2026-12-16: 리드가 실제 시세로 일봉 수집기를 임시 폴더에 돌렸다. 원주가(2020년 1월), KOSPI 종가, 증권그룹은 받았고, 수정주가에서 ETF의 분할 비율 `-0.17` 때문에 멈췄다. 실제 값은 기준가가 바뀐 백분율이라 I37로 고친다(E214).
+- 2026-12-16: connectors의 조회와 I35, I37을 수락했다(E208, E223, E231). 고친 뒤 실제 시세로 2020년 1월의 열 종목을 처음부터 끝까지 받고, 다시 실행과 닷새 뒤의 실행, 백테스트 시세 입력으로 읽기까지 확인했다. ETF는 하루 약 1,200개 중 약 280개의 상장주식수가 바뀐다(2026년 12월). data의 고친 보고를 받았다(E224).
 
 ### 결정 사항
 - 없음
 - 원주가 일봉은 KRX Open API 대신 공공데이터포털의 금융위원회 시세정보에서 받는다(사용자 결정, E164, S20).
 - KRX 약관 제11조 ③에 걸려, 종료 전에 KRX에서 2010~2019년 자료를 받아 두지 않는다.
 - 일봉 저장 형식(상장주식수, 거래 없는 종목의 빈 행)과 두 시세 구현의 공개 인터페이스를 확정하고, 2020-01-02부터의 시세만 쓴다(사용자 결정, E189, S24).
+- 증권그룹, KOSPI 종가, 상태 기록의 저장 형식을 확정한다(사용자 결정, E226).
+- ETF는 상장주식수 변화로 전체 기간을 다시 받지 않는다(사용자 결정, E227).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -193,10 +199,13 @@
 
 ### 진행 기록
 - 2026-12-16: 사용자가 기준을 정했다(E190). connectors와 data에 맡겼다(E194, E195).
+- 2026-12-16: connectors의 에러 종류와 코드표를 수락했다(E210, E216, E230). data의 고친 보고를 받았다(E225).
 
 ### 결정 사항
 - 같은 이유로 연속 3번 실패하면 멈추고, 에러 종류마다 정한 처리를 그대로 구현한다(사용자 결정, E190).
 - 횟수는 수집기 한 곳에서만 센다. 한국투자증권 구현이 안에서 스스로 다시 부르면(지금 기본 5번) 3번 기준이 지켜지지 않으므로 그 기본값을 0으로 바꾼다.
+- I27 connectors는 평가자의 수락 권고와 달리 반려했다(E209). 일부만 올라온 날을 세 번 실패로 세고 멈추면 E190과 어긋나고, data가 같은 종류를 지금 구현하는 중이라 나중에 고치면 두 번 일하게 되기 때문이다.
+- 한 종목의 값만 저장할 수 없으면 적고 넘어가고, 한 공급원이 멈춰도 다른 공급원은 계속한다(사용자 결정, E228).
 
 ### 변경 파일
 - `knowledge/prospective/Issue.md`
@@ -204,6 +213,16 @@
 - `reference/api/kis/실제응답확인.md`
 - `reference/api/data-go-kr/금융위원회_시세정보.md`
 - `knowledge/semantic/Reference.md`
+- `knowledge/semantic/design/Connectors.md`
+- `src/roboframework/marketdata/__init__.py`
+- `src/roboframework/marketdata/source.py`
+- `src/roboframework/marketdata/http.py`
+- `src/roboframework/marketdata/kis.py`
+- `src/roboframework/marketdata/datagokr.py`
+- `tests/unit/roboframework/marketdata/test_source.py`
+- `tests/unit/roboframework/marketdata/test_http.py`
+- `tests/unit/roboframework/marketdata/test_kis.py`
+- `tests/unit/roboframework/marketdata/test_datagokr.py`
 
 ## M2-T5 사람이 쓴 전략 하나를 통계량으로 바꾸고 예측 모델 학습과 저장
 
@@ -217,13 +236,28 @@
 
 ### 진행 기록
 - 2026-12-16: 사용자가 첫 전략을 중기 모멘텀으로 정했다(E191). 통계량 설계와 계산을 models에 맡겼다(E198).
+- 2026-12-16: 통계량 계산을 수락했다(E206, E215, E232). 모델의 학습과 저장을 맡겼다(E235).
 
 ### 결정 사항
 - 첫 전략은 일봉 종가만 쓰는 중기 모멘텀이다(사용자 결정, E191).
 - 기간 길이와 시장 평균의 뜻은 잠정 결정이다(R13).
+- 통계량 모듈의 공개 인터페이스를 확정한다(사용자 결정, E229).
+- 이력이 모자라거나 거래가 끊긴 종목의 처리는 잠정 결정이다(R14).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
 - `knowledge/prospective/ReviewQueue.md`
 - `knowledge/episodic/Ongoing.md`
 - `projinit.toml`
+- `knowledge/index.md`
+- `knowledge/semantic/design/Features.md`
+- `knowledge/semantic/design/Models.md`
+- `src/roboframework/features/__init__.py`
+- `src/roboframework/features/windows.py`
+- `src/roboframework/features/series.py`
+- `src/roboframework/features/past.py`
+- `src/roboframework/features/future.py`
+- `tests/unit/roboframework/features/conftest.py`
+- `tests/unit/roboframework/features/test_series.py`
+- `tests/unit/roboframework/features/test_past.py`
+- `tests/unit/roboframework/features/test_future.py`

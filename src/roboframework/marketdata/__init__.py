@@ -4,6 +4,7 @@
 """
 
 from roboframework.marketdata.source import (
+    FailureKind,
     InstrumentNotFoundError,
     MarketDataError,
     MarketDataSource,
@@ -11,6 +12,7 @@ from roboframework.marketdata.source import (
 )
 
 __all__ = [
+    "FailureKind",
     "InstrumentNotFoundError",
     "MarketDataError",
     "MarketDataSource",

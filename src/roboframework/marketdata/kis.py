@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import os
+import re
 import tempfile
 import time as _time
 import urllib.parse
@@ -34,22 +35,61 @@ from roboframework.market import (
 from roboframework.marketdata.http import (
     HttpRequest,
     HttpResponse,
+    http_failure_kind,
     require_callable,
     require_secret,
+    send_request,
     urllib_http,
 )
 from roboframework.marketdata.pacing import CallPacer, require_duration
 from roboframework.marketdata.source import (
+    FailureKind,
     InstrumentNotFoundError,
     MarketDataError,
     MarketDataSource,
     UnsupportedRequestError,
+    malformed_error,
 )
 
 _LOG = logging.getLogger(__name__)
 _KST = Market.KR.timezone
 
 _RATE_LIMIT_CODE = "EGW00201"
+# 설계의 코드표와 같다. 없는 코드는 UNKNOWN이다.
+_FAILURE_KINDS = {
+    "EGW00001": FailureKind.TRANSIENT,
+    "EGW00002": FailureKind.TRANSIENT,
+    "EGW00003": FailureKind.AUTH,
+    "EGW00004": FailureKind.AUTH,
+    "EGW00102": FailureKind.AUTH,
+    "EGW00103": FailureKind.AUTH,
+    "EGW00104": FailureKind.AUTH,
+    "EGW00105": FailureKind.AUTH,
+    "EGW00121": FailureKind.AUTH,
+    "EGW00122": FailureKind.AUTH,
+    "EGW00123": FailureKind.AUTH,
+    "EGW00133": FailureKind.RATE_LIMIT,
+    "EGW00201": FailureKind.RATE_LIMIT,
+    "EGW00202": FailureKind.TRANSIENT,
+    "EGW00203": FailureKind.TRANSIENT,
+    "EGW00205": FailureKind.AUTH,
+    "EGW00206": FailureKind.AUTH,
+    "EGW00207": FailureKind.AUTH,
+    "EGW00215": FailureKind.RATE_LIMIT,
+    "EGW00300": FailureKind.TRANSIENT,
+    "EGW00301": FailureKind.TRANSIENT,
+    "EGW00302": FailureKind.TRANSIENT,
+    "EGW00304": FailureKind.AUTH,
+    "EGW00316": FailureKind.TRANSIENT,
+    "OPSQ0001": FailureKind.TRANSIENT,
+    "OPSQ0010": FailureKind.TRANSIENT,
+    "OPSQ0011": FailureKind.TRANSIENT,
+    "OPSQ2003": FailureKind.TRANSIENT,
+    "OPSQ3001": FailureKind.TRANSIENT,
+    "OPSQ3002": FailureKind.TRANSIENT,
+    "OPSQ3004": FailureKind.TRANSIENT,
+    "KIER2620": FailureKind.INSTRUMENT,
+}
 _TOKEN_PATH = "/oauth2/tokenP"
 _TOKEN_REFRESH_MARGIN = timedelta(minutes=5)
 
@@ -63,6 +103,18 @@ _DAILY_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
 # 달력 100일 안의 거래일은 100일을 넘지 않으므로, 한 번에 100건인 응답이 잘리지 않는다.
 _DAILY_WINDOW_DAYS = 100
 _NO_EX_CODE = "00"
+_SPLIT_PERCENT_UNIT = Decimal("1E-8")
+_MAX_SPLIT_PERCENT = Decimal("1E+11")
+
+_STOCK_INFO_TR_ID = "CTPF1002R"
+_STOCK_INFO_PATH = "/uapi/domestic-stock/v1/quotations/search-stock-info"
+_SECURITY_GROUP = re.compile(r"[A-Z]{2}")
+
+_INDEX_TR_ID = "FHKUP03500100"
+_INDEX_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
+_KOSPI_CODE = "0001"
+# 달력 50일 안의 거래일은 50일을 넘지 않으므로, 한 번에 50건인 응답이 잘리지 않는다.
+_INDEX_WINDOW_DAYS = 50
 
 _MASTER_BASE_URL = "https://new.real.download.dws.co.kr/common/master/"
 _GROUP_ASSET_CLASSES = {"ST": AssetClass.STOCK, "EF": AssetClass.ETF}
@@ -109,10 +161,6 @@ class KisApiError(MarketDataError):
 
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
-
-    def __init__(self, message: str, *, code: str | None = None) -> None:
-        super().__init__(message)
-        self.code = code
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -224,7 +272,7 @@ class KisDailyRecord:
 
 
 class KisMarketDataSource(MarketDataSource):
-    """한국투자증권 시장 데이터 공급원. 국내 주식·ETF의 종목 목록, 1분봉, 수정주가 일봉을 준다.
+    """한국투자증권 시장 데이터 공급원. 국내 주식·ETF의 종목 목록, 시세, KOSPI 종가를 준다.
 
     @doc: knowledge/semantic/design/Connectors.md#611-만들기
     """
@@ -238,7 +286,7 @@ class KisMarketDataSource(MarketDataSource):
         environment: KisEnvironment = KisEnvironment.LIVE,
         call_interval: timedelta | None = None,
         rate_limit_wait: timedelta = timedelta(seconds=1),
-        max_rate_limit_retries: int = 5,
+        max_rate_limit_retries: int = 0,
         http: Callable[[HttpRequest], HttpResponse] | None = None,
         clock: Callable[[], datetime] | None = None,
         monotonic: Callable[[], float] | None = None,
@@ -317,10 +365,79 @@ class KisMarketDataSource(MarketDataSource):
                 continue
             record = _daily_record(instrument, moment, row)
             if records.setdefault(record.day, record) != record:
-                raise MarketDataError(
+                raise malformed_error(
                     f"two different daily records of {instrument.symbol} on {record.day}"
                 )
         return tuple(records[day] for day in sorted(records))
+
+    def get_security_group(self, instrument: Instrument) -> str:
+        """종목의 증권그룹 두 글자 코드를 돌려준다. 상장폐지된 종목도 된다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6110-증권그룹
+        """
+        if not isinstance(instrument, Instrument):
+            raise TypeError(f"instrument must be Instrument, got {type(instrument).__name__}")
+        self._require_live("security groups")
+        self._check_market(instrument.market)
+        _require_tradable(instrument)
+        payload = self._query(
+            _STOCK_INFO_TR_ID,
+            _STOCK_INFO_PATH,
+            {"PRDT_TYPE_CD": "300", "PDNO": instrument.symbol},
+        )
+        output = payload.get("output")
+        group = output.get("scty_grp_id_cd") if isinstance(output, dict) else None
+        if not isinstance(group, str):
+            raise malformed_error(f"{_STOCK_INFO_TR_ID} has no security group field")
+        group = group.strip()
+        if not group:
+            raise MarketDataError(
+                f"{instrument.symbol} has no security group", kind=FailureKind.INSTRUMENT
+            )
+        if _SECURITY_GROUP.fullmatch(group) is None:
+            raise malformed_error(f"invalid security group of {instrument.symbol}: {group!r}")
+        return group
+
+    def get_kospi_closes(self, start: date, end: date) -> dict[date, Decimal]:
+        """start부터 end까지(양 끝 포함) KOSPI 일별 종가를 날짜 순서로 돌려준다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6111-kospi-일별-종가
+        """
+        for value, name in ((start, "start"), (end, "end")):
+            if not isinstance(value, date) or isinstance(value, datetime):
+                raise TypeError(f"{name} must be date, got {type(value).__name__}")
+        if start > end:
+            raise ValueError(f"start {start} must not be after end {end}")
+        self._require_live("index closes")
+        closes: dict[date, Decimal] = {}
+        for window_start, window_end in _date_windows(start, end, _INDEX_WINDOW_DAYS):
+            payload = self._query(
+                _INDEX_TR_ID,
+                _INDEX_PATH,
+                {
+                    "FID_COND_MRKT_DIV_CODE": "U",
+                    "FID_INPUT_ISCD": _KOSPI_CODE,
+                    "FID_INPUT_DATE_1": window_start.strftime("%Y%m%d"),
+                    "FID_INPUT_DATE_2": window_end.strftime("%Y%m%d"),
+                    "FID_PERIOD_DIV_CODE": "D",
+                },
+            )
+            if payload.get("output2") is None:
+                raise malformed_error(f"{_INDEX_TR_ID} has no output2")
+            for row in _output_rows(payload):
+                day = _row_date(row)
+                if day is None or not start <= day <= end:
+                    continue
+                close = _decimal_field(row, "bstp_nmix_prpr")
+                if close <= 0:
+                    raise malformed_error(f"KOSPI close on {day} must be positive, got {close}")
+                if closes.setdefault(day, close) != close:
+                    raise malformed_error(f"two different KOSPI closes on {day}")
+        return {day: closes[day] for day in sorted(closes)}
+
+    def _require_live(self, what: str) -> None:
+        if self._environment is not KisEnvironment.LIVE:
+            raise UnsupportedRequestError(f"{what} are not supported in {self._environment}")
 
     def _list_instruments(self, market: Market) -> Iterable[InstrumentInfo]:
         return [entry.info for layout in _MASTERS for entry in self._load_master(layout)]
@@ -403,7 +520,7 @@ class KisMarketDataSource(MarketDataSource):
                 return
             next_cursor = earliest - timedelta(minutes=1)
             if next_cursor >= cursor:
-                raise MarketDataError(
+                raise malformed_error(
                     f"{_MINUTE_TR_ID} for {instrument.symbol} on {day} "
                     f"did not move before {cursor:%H%M%S}"
                 )
@@ -416,9 +533,7 @@ class KisMarketDataSource(MarketDataSource):
     ) -> Iterator[tuple[datetime, dict[str, object]]]:
         first = start.astimezone(_KST).date()
         last = (end.astimezone(_KST) - timedelta(microseconds=1)).date()
-        window_start = first
-        while window_start <= last:
-            window_end = min(window_start + timedelta(days=_DAILY_WINDOW_DAYS - 1), last)
+        for window_start, window_end in _date_windows(first, last, _DAILY_WINDOW_DAYS):
             payload = self._query(
                 _DAILY_TR_ID,
                 _DAILY_PATH,
@@ -436,7 +551,6 @@ class KisMarketDataSource(MarketDataSource):
                 if row_day is None:
                     continue
                 yield datetime.combine(row_day, clock_time(0), _KST), row
-            window_start = window_end + timedelta(days=1)
 
     def _query(self, tr_id: str, path: str, params: Mapping[str, str]) -> dict[str, object]:
         url = f"{self._environment.domain}{path}?{urllib.parse.urlencode(params)}"
@@ -451,9 +565,14 @@ class KisMarketDataSource(MarketDataSource):
                 "custtype": "P",
             }
             _LOG.debug("%s %s", tr_id, " ".join(f"{k}={v}" for k, v in params.items()))
-            status, payload = self._exchange(HttpRequest(method="GET", url=url, headers=headers))
+            status, payload = self._exchange(
+                HttpRequest(method="GET", url=url, headers=headers), tr_id
+            )
             if not isinstance(payload, dict):
-                raise KisApiError(f"{tr_id} returned HTTP {status} without a JSON object")
+                raise KisApiError(
+                    f"{tr_id} returned HTTP {status} without a JSON object",
+                    kind=http_failure_kind(status),
+                )
             if payload.get("rt_cd") == "0":
                 return payload
             code = _text_or_none(payload.get("msg_cd"))
@@ -464,14 +583,30 @@ class KisMarketDataSource(MarketDataSource):
                 )
                 self._sleep(self._rate_limit_wait.total_seconds())
                 continue
-            message = _text_or_none(payload.get("msg1")) or ""
-            raise KisApiError(f"{tr_id} failed: {code} {message}".rstrip(), code=code)
+            raise self._api_error(tr_id, status, code, _text_or_none(payload.get("msg1")))
 
-    def _exchange(self, request: HttpRequest) -> tuple[int, object]:
+    def _api_error(
+        self, label: str, status: int, code: str | None, message: str | None
+    ) -> KisApiError:
+        if code is None:
+            kind = http_failure_kind(status)
+        else:
+            kind = _FAILURE_KINDS.get(code, FailureKind.UNKNOWN)
+            code = self._hide_secrets(code)
+        details = self._hide_secrets(message or "")
+        return KisApiError(f"{label} failed: {code} {details}".rstrip(), kind=kind, code=code)
+
+    def _hide_secrets(self, text: str) -> str:
+        secrets = [self._app_key, self._app_secret]
+        if self._token is not None:
+            secrets.append(self._token.access_token)
+        for secret in sorted(secrets, key=len, reverse=True):
+            text = text.replace(secret, "***")
+        return text
+
+    def _exchange(self, request: HttpRequest, label: str) -> tuple[int, object]:
         self._pacer.wait()
-        response = self._http(request)
-        if not isinstance(response, HttpResponse):
-            raise MarketDataError(f"http returned {type(response).__name__}, not HttpResponse")
+        response = send_request(self._http, request, label=label, hide=self._hide_secrets)
         try:
             payload: object = json.loads(response.body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
@@ -524,7 +659,8 @@ class KisMarketDataSource(MarketDataSource):
                 raise
         except OSError as error:
             raise MarketDataError(
-                f"cannot save the KIS token file: {type(error).__name__}"
+                f"cannot save the KIS token file: {type(error).__name__}",
+                kind=FailureKind.STORAGE,
             ) from None
 
     def _issue_token(self, now: datetime) -> _Token:
@@ -541,14 +677,17 @@ class KisMarketDataSource(MarketDataSource):
             headers={"content-type": "application/json; charset=utf-8"},
             body=body,
         )
-        status, payload = self._exchange(request)
+        status, payload = self._exchange(request, "token")
         if not isinstance(payload, dict):
-            raise KisApiError(f"token request returned HTTP {status} without a JSON object")
+            raise KisApiError(
+                f"token request returned HTTP {status} without a JSON object",
+                kind=http_failure_kind(status),
+            )
         access_token = payload.get("access_token")
         if not isinstance(access_token, str) or not access_token:
             code = _text_or_none(payload.get("error_code"))
-            description = _text_or_none(payload.get("error_description")) or ""
-            raise KisApiError(f"token request failed: {code} {description}".rstrip(), code=code)
+            description = _text_or_none(payload.get("error_description"))
+            raise self._api_error("token request", status, code, description)
         token = _Token(
             access_token=access_token,
             expires_at=_token_expiry(payload, now),
@@ -558,16 +697,22 @@ class KisMarketDataSource(MarketDataSource):
         return token
 
     def _load_master(self, layout: _MasterLayout) -> list[_MasterEntry]:
-        response = self._http(HttpRequest(method="GET", url=layout.url))
-        if not isinstance(response, HttpResponse):
-            raise MarketDataError(f"http returned {type(response).__name__}, not HttpResponse")
+        request = HttpRequest(method="GET", url=layout.url)
+        response = send_request(
+            self._http, request, label=layout.file_name, hide=self._hide_secrets
+        )
         if response.status != 200:
-            raise MarketDataError(f"downloading {layout.file_name} failed: HTTP {response.status}")
+            # 키를 쓰지 않는 파일이므로 4xx를 인증 실패로 보지 않는다.
+            raise MarketDataError(
+                f"downloading {layout.file_name} failed: HTTP {response.status}",
+                kind=FailureKind.TRANSIENT if response.status >= 500 else FailureKind.UNKNOWN,
+            )
         try:
             with zipfile.ZipFile(io.BytesIO(response.body)) as archive:
                 text = archive.read(layout.file_name).decode("cp949")
-        except (zipfile.BadZipFile, KeyError, UnicodeDecodeError) as error:
-            raise MarketDataError(f"{layout.file_name} is malformed: {error}") from None
+        except Exception as error:
+            # 깨진 압축, 암호, 모르는 압축 방식마다 zipfile이 내는 예외가 다르다.
+            raise malformed_error(f"{layout.file_name} is malformed: {error}") from None
         entries = []
         for line in text.split("\n"):
             line = line.rstrip("\r")
@@ -585,7 +730,7 @@ def _require_tradable(instrument: Instrument) -> None:
 
 def _parse_master_line(line: str, layout: _MasterLayout) -> _MasterEntry | None:
     if len(line) <= layout.tail_length + _MASTER_NAME_START:
-        raise MarketDataError(f"{layout.file_name} has a line shorter than its layout")
+        raise malformed_error(f"{layout.file_name} has a line shorter than its layout")
     head, tail = line[: -layout.tail_length], line[-layout.tail_length :]
     asset_class = _GROUP_ASSET_CLASSES.get(tail[0:2])
     if asset_class is None:
@@ -593,7 +738,7 @@ def _parse_master_line(line: str, layout: _MasterLayout) -> _MasterEntry | None:
     symbol = head[0:9].rstrip()
     lot_text = tail[layout.lot_columns[0] : layout.lot_columns[1]].strip()
     if lot_text and not (lot_text.isascii() and lot_text.isdigit()):
-        raise MarketDataError(f"{layout.file_name} has a non-numeric lot size for {symbol!r}")
+        raise malformed_error(f"{layout.file_name} has a non-numeric lot size for {symbol!r}")
     lot_size = int(lot_text) if lot_text else 0
     try:
         info = InstrumentInfo(
@@ -603,11 +748,20 @@ def _parse_master_line(line: str, layout: _MasterLayout) -> _MasterEntry | None:
             exchange=layout.exchange,
         )
     except (TypeError, ValueError) as error:
-        raise MarketDataError(
+        raise malformed_error(
             f"{layout.file_name} has an invalid row for {symbol!r}: {error}"
         ) from None
     flag = tail[layout.index_column].strip()
     return _MasterEntry(info=info, in_index=layout.member_flags(flag))
+
+
+def _date_windows(first: date, last: date, days: int) -> Iterator[tuple[date, date]]:
+    """first부터 last까지(양 끝 포함)를 days일씩 나눈 구간을 오랜 것부터 낸다."""
+    start = first
+    while start <= last:
+        end = min(start + timedelta(days=days - 1), last)
+        yield start, end
+        start = end + timedelta(days=1)
 
 
 def _output_rows(payload: Mapping[str, object]) -> list[object]:
@@ -615,20 +769,20 @@ def _output_rows(payload: Mapping[str, object]) -> list[object]:
     if rows is None:
         return []
     if not isinstance(rows, list):
-        raise MarketDataError(f"output2 must be a list, got {type(rows).__name__}")
+        raise malformed_error(f"output2 must be a list, got {type(rows).__name__}")
     return rows
 
 
 def _row_date(row: object) -> date | None:
     if not isinstance(row, dict):
-        raise MarketDataError(f"response row must be an object, got {type(row).__name__}")
+        raise malformed_error(f"response row must be an object, got {type(row).__name__}")
     value = row.get("stck_bsop_date")
     if value is None or value == "":
         return None
     try:
         return datetime.strptime(str(value), "%Y%m%d").date()
     except ValueError:
-        raise MarketDataError(f"invalid business date {value!r}") from None
+        raise malformed_error(f"invalid business date {value!r}") from None
 
 
 def _minute_start(row: dict[str, object], day: date) -> datetime:
@@ -636,9 +790,9 @@ def _minute_start(row: dict[str, object], day: date) -> datetime:
     try:
         moment = datetime.strptime(str(value), "%H%M%S").time()
     except ValueError:
-        raise MarketDataError(f"invalid minute bar time {value!r}") from None
+        raise malformed_error(f"invalid minute bar time {value!r}") from None
     if moment.second != 0:
-        raise MarketDataError(f"minute bar time {value!r} is not on a minute")
+        raise malformed_error(f"minute bar time {value!r} is not on a minute")
     return datetime.combine(day, moment, _KST)
 
 
@@ -667,13 +821,15 @@ def _make_bar(
             **prices,
         )
     except (TypeError, ValueError) as error:
-        raise MarketDataError(
+        raise malformed_error(
             f"invalid {interval} bar of {instrument.symbol} at {start.isoformat()}: {error}"
         ) from None
 
 
 def _daily_bar(instrument: Instrument, start: datetime, row: dict[str, object]) -> Bar | None:
-    return _make_bar(instrument, BarInterval.DAY, start, row, "stck_clpr", "acml_vol")
+    """거래가 멈춘 날은 가격이 모두 앞 종가이고 거래량만 0이다. 그런 날은 None."""
+    bar = _make_bar(instrument, BarInterval.DAY, start, row, "stck_clpr", "acml_vol")
+    return None if bar is None or bar.volume == 0 else bar
 
 
 def _daily_record(
@@ -681,11 +837,11 @@ def _daily_record(
 ) -> KisDailyRecord:
     ex_code = row.get("flng_cls_code")
     if not isinstance(ex_code, str):
-        raise MarketDataError(f"flng_cls_code must be a string, got {type(ex_code).__name__}")
+        raise malformed_error(f"flng_cls_code must be a string, got {type(ex_code).__name__}")
     ex_code = ex_code.strip()
     split_rate = None
     if row.get("prtt_rate") != "":
-        split_rate = _decimal_field(row, "prtt_rate") or None
+        split_rate = _split_rate(_decimal_field(row, "prtt_rate"))
     bar = _daily_bar(instrument, start, row)
     try:
         return KisDailyRecord(
@@ -695,21 +851,34 @@ def _daily_record(
             split_rate=split_rate,
         )
     except ValueError as error:
-        raise MarketDataError(
+        raise malformed_error(
             f"invalid daily record of {instrument.symbol} on {start.date()}: {error}"
         ) from None
+
+
+def _split_rate(percent: Decimal) -> Decimal | None:
+    """기준가가 바뀐 백분율을 기준가 ÷ 전일 종가인 비율로 바꾼다. 바뀌지 않았으면 None."""
+    if percent == 0:
+        return None
+    # 비율은 소수 10자리로 저장하므로 백분율은 8자리까지만 정확히 담긴다.
+    if abs(percent) >= _MAX_SPLIT_PERCENT or percent != percent.quantize(_SPLIT_PERCENT_UNIT):
+        raise malformed_error(f"prtt_rate cannot be stored exactly: {percent}")
+    ratio = 1 + percent / 100
+    if ratio <= 0:
+        raise malformed_error(f"prtt_rate leaves no positive price: {percent}")
+    return ratio
 
 
 def _decimal_field(row: dict[str, object], name: str) -> Decimal:
     value = row.get(name)
     if not isinstance(value, str):
-        raise MarketDataError(f"{name} must be a numeric string, got {type(value).__name__}")
+        raise malformed_error(f"{name} must be a numeric string, got {type(value).__name__}")
     try:
         number = Decimal(value.strip())
     except InvalidOperation:
-        raise MarketDataError(f"{name} is not a number: {value!r}") from None
+        raise malformed_error(f"{name} is not a number: {value!r}") from None
     if not number.is_finite():
-        raise MarketDataError(f"{name} is not finite: {value!r}")
+        raise malformed_error(f"{name} is not finite: {value!r}")
     return number
 
 
@@ -720,7 +889,7 @@ def _add_bar(bars: dict[datetime, Bar], bar: Bar | None) -> None:
     if existing is None:
         bars[bar.start] = bar
     elif existing != bar:
-        raise MarketDataError(f"two different bars at {bar.start.isoformat()}")
+        raise malformed_error(f"two different bars at {bar.start.isoformat()}")
 
 
 def _token_expiry(payload: Mapping[str, object], now: datetime) -> datetime:
@@ -731,11 +900,14 @@ def _token_expiry(payload: Mapping[str, object], now: datetime) -> datetime:
         except ValueError:
             pass
     seconds = payload.get("expires_in")
-    if isinstance(seconds, str) and seconds.isascii() and seconds.isdigit():
-        seconds = int(seconds)
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
-        raise KisApiError("token response has no expiry")
-    return now + timedelta(seconds=seconds)
+    try:
+        if isinstance(seconds, str) and seconds.isascii() and seconds.isdigit():
+            seconds = int(seconds)
+        if isinstance(seconds, int) and not isinstance(seconds, bool) and seconds > 0:
+            return now + timedelta(seconds=seconds)
+    except (OverflowError, ValueError):
+        pass  # 날짜로 나타낼 수 없이 큰 값
+    raise KisApiError("token response has no usable expiry", kind=FailureKind.MALFORMED)
 
 
 def _text_or_none(value: object) -> str | None:

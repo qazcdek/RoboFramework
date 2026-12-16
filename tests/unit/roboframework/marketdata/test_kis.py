@@ -7,6 +7,8 @@ import io
 import json
 import logging
 import stat
+import struct
+import traceback
 import zipfile
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
@@ -18,6 +20,7 @@ import pytest
 
 from roboframework.market import AssetClass, BarInterval, Instrument, Market
 from roboframework.marketdata import (
+    FailureKind,
     InstrumentNotFoundError,
     MarketDataError,
     UnsupportedRequestError,
@@ -420,7 +423,11 @@ def test_rate_limit_waits_and_retries(
     """
     fake.day_rows = [_day_row(TRADING_DAY, 50000)]
     fake.queued = [_json(RATE_LIMITED, status=500)]
-    source = make_source(rate_limit_wait=timedelta(seconds=3), call_interval=timedelta(0))
+    source = make_source(
+        rate_limit_wait=timedelta(seconds=3),
+        max_rate_limit_retries=1,
+        call_interval=timedelta(0),
+    )
     bars = source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
     assert len(bars) == 1
     assert timer.sleeps == [3.0]
@@ -480,8 +487,166 @@ def test_logs_hide_keys_and_token(
     fake.day_rows = [_day_row(TRADING_DAY, 50000)]
     fake.queued = [_json(RATE_LIMITED)]
     with caplog.at_level(logging.DEBUG, logger="roboframework.marketdata.kis"):
-        make_source().get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+        make_source(max_rate_limit_retries=1).get_bars(
+            SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY)
+        )
     assert "FHKST03010100" in caplog.text
+    for secret in (APP_KEY, APP_SECRET, "TOKEN-1"):
+        assert secret not in caplog.text
+
+
+def test_rate_limit_is_not_retried_by_default(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, timer: Timer
+) -> None:
+    """기본으로는 다시 부르지 않고 RATE_LIMIT으로 바로 알린다.
+
+    @doc: knowledge/semantic/design/Connectors.md#611-만들기
+    """
+    fake.queued = [_json(RATE_LIMITED, status=500)]
+    with pytest.raises(KisApiError) as raised:
+        make_source(call_interval=timedelta(0)).get_bars(
+            SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY)
+        )
+    assert (raised.value.kind, raised.value.code) == (FailureKind.RATE_LIMIT, "EGW00201")
+    assert len(fake.api_requests("FHKST03010100")) == 1
+    assert timer.sleeps == []
+
+
+# 에러 종류
+
+CODE_KINDS = {
+    FailureKind.AUTH: [
+        *("EGW00003", "EGW00004", "EGW00102", "EGW00103", "EGW00104", "EGW00105"),
+        *("EGW00121", "EGW00122", "EGW00123", "EGW00205", "EGW00206", "EGW00207", "EGW00304"),
+    ],
+    FailureKind.RATE_LIMIT: ["EGW00133", "EGW00201", "EGW00215"],
+    FailureKind.TRANSIENT: [
+        *("EGW00001", "EGW00002", "EGW00202", "EGW00203", "EGW00300", "EGW00301", "EGW00302"),
+        *("EGW00316", "OPSQ0001", "OPSQ0010", "OPSQ0011", "OPSQ2003"),
+        *("OPSQ3001", "OPSQ3002", "OPSQ3004"),
+    ],
+    FailureKind.INSTRUMENT: ["KIER2620"],
+    FailureKind.UNKNOWN: ["OPSQ0002", "OPSQ1002", "EGW99999"],
+}
+
+
+@pytest.mark.parametrize("status", [200, 403, 500])
+@pytest.mark.parametrize(
+    ("code", "kind"), [(code, kind) for kind, codes in CODE_KINDS.items() for code in codes]
+)
+def test_response_codes_decide_the_kind(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    code: str,
+    kind: FailureKind,
+    status: int,
+) -> None:
+    """응답 코드가 있으면 HTTP 상태와 관계없이 코드표로 종류를 정하고, 없는 코드는 UNKNOWN이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#한국투자증권-코드표
+    """
+    source = make_source()
+    fake.queued = [_json({"rt_cd": "1", "msg_cd": code, "msg1": "실패"}, status)]
+    with pytest.raises(KisApiError) as raised:
+        source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert (raised.value.kind, raised.value.code) == (kind, code)
+
+
+@pytest.mark.parametrize(
+    ("response", "kind"),
+    [
+        (HttpResponse(status=502, body=b"<html>"), FailureKind.TRANSIENT),
+        (HttpResponse(status=403, body=b"<html>"), FailureKind.AUTH),
+        (HttpResponse(status=429, body=b""), FailureKind.RATE_LIMIT),
+        (HttpResponse(status=404, body=b""), FailureKind.UNKNOWN),
+        (HttpResponse(status=200, body=b"<html>"), FailureKind.MALFORMED),
+        (_json({"rt_cd": "1"}), FailureKind.MALFORMED),
+        (_json({"rt_cd": "1"}, 500), FailureKind.TRANSIENT),
+    ],
+)
+def test_failures_without_code_use_the_status(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    response: HttpResponse,
+    kind: FailureKind,
+) -> None:
+    """응답 코드가 없으면 HTTP 상태로 종류를 정한다. 시세 조회와 토큰 발급이 같다.
+
+    @doc: knowledge/semantic/design/Connectors.md#63-에러-종류
+    """
+    source = make_source()
+    fake.token_responses = [response]
+    with pytest.raises(KisApiError) as raised:
+        source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert (raised.value.kind, raised.value.code) == (kind, None)
+    fake.token_responses = [_json(_token_payload())]
+    fake.queued = [response]
+    with pytest.raises(KisApiError) as raised:
+        source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert (raised.value.kind, raised.value.code) == (kind, None)
+
+
+def test_token_failures_have_kinds(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """토큰 발급의 error_code도 코드표를 따르고, 만료가 없거나 지나치게 큰 토큰 응답은 MALFORMED다.
+
+    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
+    """
+    for payload, kind in (
+        ({"error_code": "EGW00103", "error_description": "x"}, FailureKind.AUTH),
+        ({"error_code": "EGW00133", "error_description": "x"}, FailureKind.RATE_LIMIT),
+        ({"access_token": "TOKEN-1"}, FailureKind.MALFORMED),
+        ({"access_token": "TOKEN-1", "expires_in": 10**12}, FailureKind.MALFORMED),
+        ({"access_token": "TOKEN-1", "expires_in": 10**30}, FailureKind.MALFORMED),
+        ({"access_token": "TOKEN-1", "expires_in": "9" * 5000}, FailureKind.MALFORMED),
+    ):
+        fake.token_responses = [_json(payload)]
+        with pytest.raises(KisApiError) as raised:
+            make_source().get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+        assert raised.value.kind is kind
+
+
+def test_secrets_are_hidden_on_every_failure_path(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """서버의 글과 코드, HTTP 함수의 예외에 키와 토큰이 있어도 예외와 로그에 나오지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    caplog.set_level(logging.DEBUG)
+    leak = f"{APP_KEY} {APP_SECRET} TOKEN-1"
+    fake.day_rows = [_day_row(TRADING_DAY, 50000)]
+    source = make_source()
+    source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    caught: list[MarketDataError] = []
+
+    def collect(failing: KisMarketDataSource) -> None:
+        with pytest.raises(MarketDataError) as raised:
+            failing.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+        caught.append(raised.value)
+
+    fake.queued = [_json({"rt_cd": "1", "msg_cd": leak, "msg1": leak})]
+    collect(source)
+    assert "***" in str(caught[0])
+    for error in (OSError(leak), RuntimeError(leak), MarketDataError(leak, code=leak)):
+
+        def fail(request: HttpRequest, error: Exception = error) -> HttpResponse:
+            raise error
+
+        collect(make_source(http=fail))
+    for error in caught:
+        text = "".join(traceback.format_exception(error)) + str(error.code)
+        for secret in (APP_KEY, APP_SECRET, "TOKEN-1"):
+            assert secret not in text
+    assert [error.kind for error in caught] == [
+        FailureKind.UNKNOWN,
+        FailureKind.TRANSIENT,
+        FailureKind.UNKNOWN,
+        FailureKind.UNKNOWN,
+    ]
     for secret in (APP_KEY, APP_SECRET, "TOKEN-1"):
         assert secret not in caplog.text
 
@@ -602,14 +767,15 @@ def test_token_failure_raises_kis_api_error(
 def test_unwritable_token_file_raises(
     make_source: Callable[..., KisMarketDataSource], fake: FakeKis, tmp_path: Path
 ) -> None:
-    """토큰 파일을 쓰지 못하면 MarketDataError다.
+    """토큰 파일을 쓰지 못하면 종류가 STORAGE인 MarketDataError다.
 
     @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
     """
     blocked = tmp_path / "blocked"
     blocked.mkdir()
-    with pytest.raises(MarketDataError):
+    with pytest.raises(MarketDataError) as raised:
         make_source(token_path=blocked).get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert raised.value.kind is FailureKind.STORAGE
 
 
 # 1분봉
@@ -756,8 +922,9 @@ def test_malformed_minute_rows_raise(
     """
     fake.add_minute_day(TRADING_DAY, ["100000"])
     fake.minute_rows[TRADING_DAY][0][field] = value
-    with pytest.raises(MarketDataError):
+    with pytest.raises(MarketDataError) as raised:
         make_source().get_bars(SAMSUNG, BarInterval.MINUTE_1, *_day_range(TRADING_DAY))
+    assert raised.value.kind is FailureKind.MALFORMED
 
 
 def test_minute_paging_that_does_not_move_raises(
@@ -769,8 +936,9 @@ def test_minute_paging_that_does_not_move_raises(
     """
     fake.add_minute_day(TRADING_DAY, _session_times())
     fake.ignore_cursor = True
-    with pytest.raises(MarketDataError):
+    with pytest.raises(MarketDataError) as raised:
         make_source().get_bars(SAMSUNG, BarInterval.MINUTE_1, *_day_range(TRADING_DAY))
+    assert raised.value.kind is FailureKind.MALFORMED
 
 
 def test_conflicting_duplicate_bars_raise(
@@ -781,8 +949,9 @@ def test_conflicting_duplicate_bars_raise(
     @doc: knowledge/semantic/design/Connectors.md#616-봉-응답의-공통-규칙
     """
     fake.day_rows = [_day_row(TRADING_DAY, 50000), _day_row(TRADING_DAY, 60000)]
-    with pytest.raises(MarketDataError):
+    with pytest.raises(MarketDataError) as raised:
         make_source().get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert raised.value.kind is FailureKind.MALFORMED
 
 
 # 일봉
@@ -850,7 +1019,7 @@ def test_daily_records_carry_bars_and_adjustments_in_one_query(
     halted, split, ex_dividend = date(2026, 12, 10), date(2026, 12, 11), date(2026, 12, 14)
     fake.day_rows = [
         _day_row(halted, 0, stck_oprc="0", stck_hgpr="0", stck_lwpr="0", flng_cls_code="01"),
-        _day_row(split, 10000, prtt_rate="0.20"),
+        _day_row(split, 10000, prtt_rate="-74.93"),
         _day_row(ex_dividend, 10100, flng_cls_code="02"),
         _day_row(TRADING_DAY, 10200, flng_cls_code="", prtt_rate=""),
         _day_row(TRADING_DAY, 10200, flng_cls_code="", prtt_rate=""),
@@ -862,7 +1031,7 @@ def test_daily_records_carry_bars_and_adjustments_in_one_query(
     records = source.get_daily_records(SAMSUNG, start, end)
     assert [(r.day, r.ex_code, r.split_rate) for r in records] == [
         (halted, "01", None),
-        (split, None, Decimal("0.20")),
+        (split, None, Decimal("0.2507")),
         (ex_dividend, "02", None),
         (TRADING_DAY, None, None),
     ]
@@ -873,6 +1042,55 @@ def test_daily_records_carry_bars_and_adjustments_in_one_query(
     )
     first, second = fake.api_requests("FHKST03010100")
     assert first == second
+
+
+def test_daily_rows_without_volume_have_no_bar(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """거래가 멈춰 가격이 모두 앞 종가이고 거래량만 0인 날은 봉이 없고 기록은 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#616-봉-응답의-공통-규칙
+    """
+    halted = date(2026, 12, 14)
+    flat = dict.fromkeys(("stck_oprc", "stck_hgpr", "stck_lwpr", "stck_clpr"), "7000")
+    fake.day_rows = [
+        _day_row(halted, 0, **flat, acml_vol="0"),
+        _day_row(TRADING_DAY, 7000),
+    ]
+    start = datetime.combine(halted, time(0), KST)
+    end = start + timedelta(days=2)
+    source = make_source()
+    bars = source.get_bars(SAMSUNG, BarInterval.DAY, start, end)
+    assert [bar.start.date() for bar in bars] == [TRADING_DAY]
+    records = source.get_daily_records(SAMSUNG, start, end)
+    assert [(r.day, r.bar is None) for r in records] == [(halted, True), (TRADING_DAY, False)]
+
+
+@pytest.mark.parametrize(
+    ("value", "ratio"),
+    [
+        ("-0.17", Decimal("0.9983")),
+        ("-74.93", Decimal("0.2507")),
+        ("-99.99", Decimal("0.0001")),
+        ("25.00", Decimal("1.25")),
+        ("-0.12345678", Decimal("0.9987654322")),
+        ("0.00", None),
+        ("", None),
+    ],
+)
+def test_split_rate_is_the_ratio_of_the_base_price(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    value: str,
+    ratio: Decimal | None,
+) -> None:
+    """응답의 백분율 변화를 기준가 ÷ 전일 종가인 비율로 정확히 바꾼다. 0과 빈 값은 None이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    fake.day_rows = [_day_row(TRADING_DAY, 10000, prtt_rate=value)]
+    (record,) = make_source().get_daily_records(SAMSUNG, *_day_range(TRADING_DAY))
+    assert record.split_rate == ratio
 
 
 def test_daily_records_keep_the_half_open_range(
@@ -894,7 +1112,10 @@ def test_daily_records_keep_the_half_open_range(
         [_day_row(TRADING_DAY, 10000, flng_cls_code="X1")],
         [_day_row(TRADING_DAY, 10000, flng_cls_code="1")],
         [_day_row(TRADING_DAY, 10000, prtt_rate="half")],
-        [_day_row(TRADING_DAY, 10000, prtt_rate="-0.5")],
+        [_day_row(TRADING_DAY, 10000, prtt_rate="-100.00")],
+        [_day_row(TRADING_DAY, 10000, prtt_rate="-150.00")],
+        [_day_row(TRADING_DAY, 10000, prtt_rate="-0.123456789")],
+        [_day_row(TRADING_DAY, 10000, prtt_rate="1E+30")],
         [{k: v for k, v in _day_row(TRADING_DAY, 10000).items() if k != "flng_cls_code"}],
         [{k: v for k, v in _day_row(TRADING_DAY, 10000).items() if k != "prtt_rate"}],
         [_day_row(TRADING_DAY, 10000), _day_row(TRADING_DAY, 10000, flng_cls_code="02")],
@@ -908,8 +1129,9 @@ def test_malformed_daily_records_raise(
     @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
     """
     fake.day_rows = rows
-    with pytest.raises(MarketDataError):
+    with pytest.raises(MarketDataError) as raised:
         make_source().get_daily_records(SAMSUNG, *_day_range(TRADING_DAY))
+    assert raised.value.kind is FailureKind.MALFORMED
 
 
 def test_daily_records_reject_bad_requests_without_http(
@@ -1007,6 +1229,15 @@ def _master_zip(member: str, lines: list[str]) -> HttpResponse:
     return HttpResponse(status=200, body=buffer.getvalue())
 
 
+def _patched_zip(*, flags: int = 0, method: int = 0) -> HttpResponse:
+    """암호 표시나 압축 방식 번호를 바꾼 마스터 파일. 파일 머리와 목차에 같은 값을 쓴다."""
+    body = bytearray(_master_zip("kospi_code.mst", ["x"]).body)
+    for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        start = body.index(signature) + offset
+        body[start : start + 4] = struct.pack("<HH", flags, method)
+    return HttpResponse(status=200, body=bytes(body))
+
+
 @pytest.fixture
 def masters(fake: FakeKis) -> FakeKis:
     """코스피·코스닥 마스터 파일을 둔 가짜 HTTP.
@@ -1091,21 +1322,235 @@ def test_list_index_members(
 
 
 @pytest.mark.parametrize(
-    "response",
+    ("response", "kind"),
     [
-        HttpResponse(status=404, body=b""),
-        HttpResponse(status=200, body=b"not a zip"),
-        _master_zip("other.mst", ["x"]),
-        _master_zip("kospi_code.mst", ["005930   short"]),
+        (HttpResponse(status=404, body=b""), FailureKind.UNKNOWN),
+        (HttpResponse(status=403, body=b""), FailureKind.UNKNOWN),
+        (HttpResponse(status=503, body=b""), FailureKind.TRANSIENT),
+        (HttpResponse(status=200, body=b"not a zip"), FailureKind.MALFORMED),
+        (_master_zip("other.mst", ["x"]), FailureKind.MALFORMED),
+        (_patched_zip(flags=1), FailureKind.MALFORMED),
+        (_patched_zip(method=99), FailureKind.MALFORMED),
+        (_master_zip("kospi_code.mst", ["005930   short"]), FailureKind.MALFORMED),
     ],
 )
 def test_broken_master_file_raises(
-    make_source: Callable[..., KisMarketDataSource], masters: FakeKis, response: HttpResponse
+    make_source: Callable[..., KisMarketDataSource],
+    masters: FakeKis,
+    response: HttpResponse,
+    kind: FailureKind,
 ) -> None:
     """마스터 파일을 받지 못하거나 압축이나 줄 형식이 틀리면 MarketDataError다.
 
     @doc: knowledge/semantic/design/Connectors.md#617-종목-목록
     """
     masters.masters["kospi_code.mst.zip"] = response
-    with pytest.raises(MarketDataError):
+    with pytest.raises(MarketDataError) as raised:
         make_source().list_instruments(Market.KR)
+    assert raised.value.kind is kind
+
+
+# 증권그룹
+
+
+def _stock_info(output: object) -> HttpResponse:
+    return _json({"rt_cd": "0", "msg_cd": "KIOK0530", "msg1": "정상", "output": output})
+
+
+def test_security_group_is_read_from_stock_info(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """주식기본조회 한 번으로 증권그룹을 준다. 상장폐지된 종목도 된다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6110-증권그룹
+    """
+    delisted = Instrument(market=Market.KR, symbol="140910", asset_class=AssetClass.STOCK)
+    fake.queued = [
+        _stock_info({"scty_grp_id_cd": "ST", "lstg_abol_dt": ""}),
+        _stock_info({"scty_grp_id_cd": "RT", "lstg_abol_dt": "20260610"}),
+    ]
+    source = make_source()
+    assert source.get_security_group(SAMSUNG) == "ST"
+    assert source.get_security_group(delisted) == "RT"
+    assert fake.api_requests("CTPF1002R") == [
+        {"PRDT_TYPE_CD": "300", "PDNO": "005930"},
+        {"PRDT_TYPE_CD": "300", "PDNO": "140910"},
+    ]
+    assert urlsplit(fake.requests[-1].url).path == (
+        "/uapi/domestic-stock/v1/quotations/search-stock-info"
+    )
+
+
+@pytest.mark.parametrize(
+    ("response", "kind"),
+    [
+        (_stock_info({"scty_grp_id_cd": ""}), FailureKind.INSTRUMENT),
+        (_json({"rt_cd": "7", "msg_cd": "KIER2620", "msg1": "틀림"}), FailureKind.INSTRUMENT),
+        (_stock_info({}), FailureKind.MALFORMED),
+        (_stock_info(None), FailureKind.MALFORMED),
+        (_stock_info([]), FailureKind.MALFORMED),
+        (_stock_info({"scty_grp_id_cd": 12}), FailureKind.MALFORMED),
+        (_stock_info({"scty_grp_id_cd": "S"}), FailureKind.MALFORMED),
+        (_stock_info({"scty_grp_id_cd": "STK"}), FailureKind.MALFORMED),
+        (_stock_info({"scty_grp_id_cd": "주권"}), FailureKind.MALFORMED),
+    ],
+)
+def test_missing_security_group_raises(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    response: HttpResponse,
+    kind: FailureKind,
+) -> None:
+    """그룹이 없거나 두 글자가 아니면 조용히 넘기지 않고 종류가 있는 예외를 낸다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6110-증권그룹
+    """
+    fake.queued = [response]
+    with pytest.raises(MarketDataError) as raised:
+        make_source().get_security_group(SAMSUNG)
+    assert raised.value.kind is kind
+
+
+def test_security_group_rejects_bad_requests_without_http(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """모의 환경과 다루지 않는 종목은 HTTP를 부르지 않고 거부한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6110-증권그룹
+    """
+    apple = Instrument(market=Market.US, symbol="AAPL", asset_class=AssetClass.STOCK)
+    future = Instrument(
+        market=Market.KR,
+        symbol="101W09",
+        asset_class=AssetClass.FUTURE,
+        underlying="KOSPI200",
+        expiry=date(2026, 12, 10),
+    )
+    with pytest.raises(TypeError):
+        make_source().get_security_group("005930")  # type: ignore[arg-type]
+    for instrument in (apple, future):
+        with pytest.raises(UnsupportedRequestError):
+            make_source().get_security_group(instrument)
+    with pytest.raises(UnsupportedRequestError):
+        make_source(environment=KisEnvironment.PAPER).get_security_group(SAMSUNG)
+    assert fake.requests == []
+
+
+# KOSPI 일별 종가
+
+
+def _index_row(day: date, close: str) -> dict[str, str]:
+    return {"stck_bsop_date": day.strftime("%Y%m%d"), "bstp_nmix_prpr": close}
+
+
+def _index_response(rows: object) -> HttpResponse:
+    return _json({"rt_cd": "0", "msg_cd": "MCA00000", "output1": {}, "output2": rows})
+
+
+def test_kospi_closes_over_a_long_range_miss_no_day(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """한 번에 최근 50건만 오는 서버에서 2년치를 나눠 불러 모든 거래일을 날짜 순서로 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6111-kospi-일별-종가
+    """
+    start, end = date(2025, 1, 2), date(2026, 12, 15)
+    every_day = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    expected = {
+        day: Decimal(f"{2000 + i}.17") for i, day in enumerate(every_day) if day.weekday() < 5
+    }
+    outside = (start - timedelta(days=1), end + timedelta(days=1))
+    server = expected | dict.fromkeys(outside, Decimal("1.00"))
+
+    def http(request: HttpRequest) -> HttpResponse:
+        if request.headers.get("tr_id") != "FHKUP03500100":
+            return fake(request)
+        fake.requests.append(request)
+        params = dict(parse_qsl(urlsplit(request.url).query))
+        rows = [
+            _index_row(day, str(close))
+            for day, close in sorted(server.items(), reverse=True)
+            if params["FID_INPUT_DATE_1"] <= day.strftime("%Y%m%d") <= params["FID_INPUT_DATE_2"]
+        ]
+        return _index_response(rows[:50])
+
+    closes = make_source(http=http).get_kospi_closes(start, end)
+    assert len(expected) > 500
+    assert closes == expected
+    assert list(closes) == sorted(closes)
+    assert all(type(close) is Decimal for close in closes.values())
+    calls = fake.api_requests("FHKUP03500100")
+    assert calls[0] == {
+        "FID_COND_MRKT_DIV_CODE": "U",
+        "FID_INPUT_ISCD": "0001",
+        "FID_INPUT_DATE_1": "20250102",
+        "FID_INPUT_DATE_2": "20250220",
+        "FID_PERIOD_DIV_CODE": "D",
+    }
+    assert calls[-1]["FID_INPUT_DATE_2"] == "20261215"
+
+
+def test_kospi_closes_skip_blank_and_outside_rows(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """양 끝 날을 포함하고, 빈 행과 기간 밖의 행은 버린다. 거래일이 없으면 비어 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6111-kospi-일별-종가
+    """
+    day = date(2020, 1, 2)
+    rows = [
+        _index_row(day + timedelta(days=1), "2176.46"),
+        _index_row(day, "2175.17"),
+        _index_row(day - timedelta(days=3), "2197.67"),
+        {"stck_bsop_date": ""},
+    ]
+    fake.queued = [_index_response(rows), _index_response([])]
+    source = make_source()
+    assert source.get_kospi_closes(day, day) == {day: Decimal("2175.17")}
+    assert source.get_kospi_closes(date(2020, 1, 4), date(2020, 1, 5)) == {}
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        None,
+        {},
+        ["row"],
+        [_index_row(TRADING_DAY, "")],
+        [_index_row(TRADING_DAY, "0.00")],
+        [_index_row(TRADING_DAY, "NaN")],
+        [{"stck_bsop_date": "20261215"}],
+        [{"stck_bsop_date": "20261215", "bstp_nmix_prpr": 5039.69}],
+        [_index_row(TRADING_DAY, "5039.69"), _index_row(TRADING_DAY, "5039.70")],
+    ],
+)
+def test_malformed_kospi_closes_raise(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, rows: object
+) -> None:
+    """자료가 없거나 종가가 숫자 문자열이 아니거나 같은 날의 값이 다르면 MALFORMED다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6111-kospi-일별-종가
+    """
+    fake.queued = [_index_response(rows)]
+    with pytest.raises(MarketDataError) as raised:
+        make_source().get_kospi_closes(TRADING_DAY, TRADING_DAY)
+    assert raised.value.kind is FailureKind.MALFORMED
+
+
+def test_kospi_closes_reject_bad_requests_without_http(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """날짜가 아니거나 순서가 거꾸로이거나 모의 환경이면 HTTP를 부르지 않고 거부한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6111-kospi-일별-종가
+    """
+    source = make_source()
+    with pytest.raises(TypeError):
+        source.get_kospi_closes(NOW, TRADING_DAY)
+    with pytest.raises(TypeError):
+        source.get_kospi_closes(TRADING_DAY, "20261215")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        source.get_kospi_closes(TRADING_DAY, TRADING_DAY - timedelta(days=1))
+    with pytest.raises(UnsupportedRequestError):
+        make_source(environment=KisEnvironment.PAPER).get_kospi_closes(TRADING_DAY, TRADING_DAY)
+    assert fake.requests == []

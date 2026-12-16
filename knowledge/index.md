@@ -54,6 +54,7 @@
 | [데스크톱 앱 설계](semantic/design/Desktop.md) | 데스크톱 앱의 폴더 구조, 주 프로세스와 화면의 나눔, 빌드와 테스트 | M1-T1 |
 | [외부 연결 설계](semantic/design/Connectors.md) | 공통 시장 타입과 `LLMClient`, `BrokerClient`, `MarketDataSource` 추상 클래스 | M1-T2 |
 | [투자 모델 설계](semantic/design/Models.md) | `PredictionModel`, `TradingPolicy` 추상 클래스와 투자 모델 설명서, 설명서 파일 | M1-T3 |
+| [통계량 설계](semantic/design/Features.md) | 첫 전략(중기 모멘텀)의 종목군, 통계량, 예측 대상의 계산 | M2-T5 |
 | [배포 설계](semantic/design/Deploy.md) | 학습·추론 컨테이너 구성과 자동 되살리기, 서비스 실행기 | M1-T4 |
 | [자금 배분 설계](semantic/design/Allocation.md) | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델 | M2-T6 |
 | [백테스트 설계](semantic/design/Backtest.md) | 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금 | M2-T4 |
