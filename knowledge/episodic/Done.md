@@ -2,6 +2,36 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md).
 
+## I25 한국투자증권 호출 간격 기본값을 공식 한도에 맞추기
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 근거 문서: [외부 연결 설계의 시장 데이터 연결](../semantic/design/Connectors.md#6-시장-데이터-연결), [시스템 구조의 시세 출처](../semantic/Architecture.md#41-시세-출처)
+- 참고 자료: `reference/api/kis/호출유량안내.md`
+
+### 계획
+- connectors가 설계 6.1절을 고친 뒤 코드의 기본값과 테스트를 고친다.
+
+### 진행 기록
+- 2026-12-16: 포털 공지로 공식 한도를 확인하고 connectors에 맡겼다(E134).
+- 2026-12-16: connectors가 보고했고(E138) 평가를 거쳐 수락했다(E139, E140). 공식 한도는 S17에 올렸고 더 올릴 것은 없다.
+
+### 결정 사항
+- 기본 간격은 한도보다 조금 느린 실전 0.06초, 모의 1.1초로 한다. 다른 프로그램이 같은 계좌로 부르거나 시간이 조금 어긋나도 한도를 넘지 않게 하기 위해서다.
+
+### 변경 파일
+- `knowledge/semantic/Facts.md`
+- `knowledge/semantic/Reference.md`
+- `knowledge/semantic/design/Connectors.md`
+- `src/roboframework/marketdata/kis.py`
+- `tests/unit/roboframework/marketdata/test_kis.py`
+
+### 결과
+- 한국투자증권 시세 호출이 기본값으로도 공식 한도를 넘지 않는다. 새 실전 앱키는 처음 3영업일 동안 부르는 쪽이 간격을 0.4초로 주어야 한다.
+
+### 검증
+- `uv run pytest` 521 통과·3 건너뜀, `projinit check` 통과. 실제 API로는 확인하지 않았다.
+
 ## M2-T6 목표 비중을 정수 주식 수로 바꾸는 국내 자금 배분
 
 - 시작일: 2026-12-16

@@ -372,21 +372,39 @@ def test_requests_carry_auth_headers(
     }
 
 
-def test_calls_are_spaced_by_interval(
-    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, timer: Timer
+@pytest.mark.parametrize(
+    ("environment", "seconds"),
+    [(KisEnvironment.LIVE, 0.06), (KisEnvironment.PAPER, 1.1)],
+)
+def test_default_call_interval_by_environment(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    timer: Timer,
+    environment: KisEnvironment,
+    seconds: float,
 ) -> None:
-    """API 호출 사이를 기본 실전 0.05초, 또는 설정한 간격만큼 띄운다.
+    """간격을 주지 않으면 API 호출 사이를 실전 0.06초, 모의 1.1초 띄운다.
 
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
     fake.day_rows = [_day_row(TRADING_DAY, 50000)]
-    make_source().get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
-    assert timer.sleeps == [pytest.approx(0.05)]
-    timer.sleeps.clear()
-    spaced = make_source(call_interval=timedelta(seconds=2))
-    spaced.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
-    spaced.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
-    assert timer.sleeps == [pytest.approx(2.0)]
+    source = make_source(environment=environment)
+    source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert timer.sleeps == [pytest.approx(seconds)]
+
+
+def test_calls_are_spaced_by_interval(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, timer: Timer
+) -> None:
+    """API 호출 사이를 설정한 간격만큼 띄운다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    fake.day_rows = [_day_row(TRADING_DAY, 50000)]
+    source = make_source(call_interval=timedelta(seconds=2))
+    source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert timer.sleeps == [pytest.approx(2.0), pytest.approx(2.0)]
 
 
 def test_rate_limit_waits_and_retries(

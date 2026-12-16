@@ -4,12 +4,6 @@
 
 ## 맡긴 일
 
-### I25 → connectors
-- 목표: 한국투자증권 호출 간격의 기본값을 공식 한도에 맞춘다. 지금 기본값(실전 0.05초, 모의 0.5초)은 공식 한도(실전 초당 18건, 모의 초당 1건)를 넘는다.
-- 범위: connectors의 쓰는 곳 안에서 한국투자증권 시세 구현의 호출 간격. 고칠 파일 예: `knowledge/semantic/design/Connectors.md`, `src/roboframework/marketdata/kis.py`, `tests/unit/roboframework/marketdata/test_kis.py`
-- 완료 조건: (1) 설계 6.1절을 먼저 고쳐 기본값을 실전 0.06초, 모의 1.1초로 적고 근거를 `reference/api/kis/호출유량안내.md`로 바꾼다. (2) 새 실전 앱키는 처음 3영업일 동안 3건(공지에 단위가 없어 초당으로 본다)이라 부르는 쪽이 `call_interval`을 0.4초로 주어야 한다고 설계에 적는다. (3) 코드의 기본값이 설계와 같다. (4) 실전과 모의의 기본값을 각각 확인하는 테스트가 있다. (5) `uv run pytest` 통과. 공개 인터페이스는 바꾸지 않는다.
-- 참고: S17, S16, `reference/api/kis/호출유량안내.md`
-
 ### M2-T2 → data
 - 목표: 국내 1분봉을 Parquet로 저장하고 읽는 저장소와, 하루치를 받아 쌓는 수집기를 만든다.
 - 범위: data의 쓰는 곳 안에서 저장소와 수집기, 설계 문서, 단위 테스트. 파일 예: `knowledge/semantic/design/Data.md`, `src/roboframework/storage/`, `src/roboframework/collector/`. 일봉(M2-T3), 매일 정해진 때 도는 서비스(infra), 명령줄 도구는 넣지 않는다.
@@ -27,7 +21,7 @@
 ### 한국투자증권 시세 구현(M2-T2)
 - 근거: 사실·결정 S16, 사건 E129~E132. 설계는 외부 연결 설계 6.1절.
 - `roboframework.marketdata.kis.KisMarketDataSource`가 국내 1분봉(실전만), 수정주가 일봉, 종목 목록(주식·ETF), 코스피200·코스닥150 구성(`list_index_members`)을 준다.
-- 키는 생성자 값으로 받고, 토큰은 부르는 쪽이 준 파일에 보관한다. 호출 간격 기본은 I25에서 실전 0.06초, 모의 1.1초로 바꾼다(S17).
+- 키는 생성자 값으로 받고, 토큰은 부르는 쪽이 준 파일에 보관한다. 호출 간격 기본은 실전 0.06초, 모의 1.1초다(S17).
 - 분봉은 주말·휴장일에도 하루 한 번씩 부르므로, 수집기는 거래일만 요청하는 편이 호출을 줄인다.
 - 분봉 시각을 봉의 시작으로 본 판단 등 셋은 실제 응답으로 확인하지 못했다(I24).
 

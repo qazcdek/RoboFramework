@@ -82,8 +82,8 @@ _DOMAINS = {
     KisEnvironment.PAPER: "https://openapivts.koreainvestment.com:29443",
 }
 _DEFAULT_CALL_INTERVALS = {
-    KisEnvironment.LIVE: timedelta(milliseconds=50),
-    KisEnvironment.PAPER: timedelta(milliseconds=500),
+    KisEnvironment.LIVE: timedelta(milliseconds=60),
+    KisEnvironment.PAPER: timedelta(milliseconds=1100),
 }
 
 

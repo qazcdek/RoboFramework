@@ -173,7 +173,7 @@ src/roboframework/
 
 ### 6.1 한국투자증권 시장 데이터
 
-[roboframework.marketdata.kis](../../../src/roboframework/marketdata/kis.py)에 있다. 한국투자증권 Open API와 종목 마스터 파일로 국내 주식·ETF의 종목 목록, 1분봉, 수정주가 일봉을 준다. 수집기(M2-T3)가 이 구현으로 매일 분봉을 받는다. 근거 자료는 [국내 주식 시세 API](../../../reference/api/kis/국내주식시세.md)(마스터 파일 주소, 호출 간격), [전체문서 발췌](../../../reference/api/kis/전체문서_국내주식시세발췌.md)(토큰, 기간별 시세, 일별·당일 분봉의 필드), [API 목록](../../../reference/api/kis/API목록.csv)(모의 지원 여부)다.
+[roboframework.marketdata.kis](../../../src/roboframework/marketdata/kis.py)에 있다. 한국투자증권 Open API와 종목 마스터 파일로 국내 주식·ETF의 종목 목록, 1분봉, 수정주가 일봉을 준다. 수집기(M2-T3)가 이 구현으로 매일 분봉을 받는다. 근거 자료는 [국내 주식 시세 API](../../../reference/api/kis/국내주식시세.md)(마스터 파일 주소), [호출 유량 안내](../../../reference/api/kis/호출유량안내.md)(호출 한도), [전체문서 발췌](../../../reference/api/kis/전체문서_국내주식시세발췌.md)(토큰, 기간별 시세, 일별·당일 분봉의 필드), [API 목록](../../../reference/api/kis/API목록.csv)(모의 지원 여부)다.
 
 #### 6.1.1 만들기
 
@@ -184,7 +184,7 @@ src/roboframework/
 | `app_key`, `app_secret` | `str` | 없음 | 앱키와 앱시크릿. 값으로 받는다. 어디서 읽을지는 부르는 쪽의 일이다(M3-T2). |
 | `token_path` | `str \| os.PathLike` | 없음 | 접근 토큰을 보관할 파일([6.1.3](#613-접근-토큰)) |
 | `environment` | [KisEnvironment](../../../src/roboframework/marketdata/kis.py#KisEnvironment) | `LIVE` | 실전(`LIVE`, `https://openapi.koreainvestment.com:9443`)이나 모의(`PAPER`, `https://openapivts.koreainvestment.com:29443`). `domain` 속성이 그 주소다. |
-| `call_interval` | `timedelta \| None` | `None` | API 호출 사이의 최소 간격. `None`이면 실전 0.05초, 모의 0.5초다. |
+| `call_interval` | `timedelta \| None` | `None` | API 호출 사이의 최소 간격. `None`이면 실전 0.06초, 모의 1.1초다. 새 실전 앱키는 처음 3영업일 동안 0.4초를 준다([6.1.2](#612-http와-호출-간격)). |
 | `rate_limit_wait` | `timedelta` | 1초 | 초당 거래건수 초과(`EGW00201`) 뒤 다시 부르기 전에 기다리는 시간 |
 | `max_rate_limit_retries` | `int` | 5 | 초당 거래건수 초과로 같은 요청을 다시 부르는 최대 횟수 |
 | `http` | `Callable[[HttpRequest], HttpResponse] \| None` | `None` | HTTP를 보내는 함수. `None`이면 [urllib_http](../../../src/roboframework/marketdata/kis.py#urllib_http)다. 테스트는 가짜를 넣는다. |
@@ -200,7 +200,9 @@ src/roboframework/
 
 - [HttpRequest](../../../src/roboframework/marketdata/kis.py#HttpRequest)는 보낼 요청이다. `method`, `url`, `headers`, `body: bytes | None`. 헤더와 본문에는 키와 토큰이 있으므로 `repr`에 넣지 않는다. [HttpResponse](../../../src/roboframework/marketdata/kis.py#HttpResponse)는 받은 응답이다. `status: int`, `body: bytes`.
 - [urllib_http](../../../src/roboframework/marketdata/kis.py#urllib_http)`(request: HttpRequest) -> HttpResponse`는 표준 라이브러리 `urllib.request`로 보내는 기본 구현이다. 제한 시간은 30초다. HTTP 오류 상태(4xx, 5xx)도 예외 없이 응답으로 돌려준다. 한국투자증권은 오류 내용을 본문 JSON에 담기 때문이다. 연결 실패와 제한 시간 초과(`OSError`)는 `MarketDataError`로 감싼다.
-- 호출 간격: 토큰 발급과 시세 조회 사이를 `call_interval` 이상 띄운다. 앞 호출을 보낸 뒤 그만큼 지나지 않았으면 남은 시간만큼 기다린다. 실전 0.05초와 모의 0.5초는 공식 예제 인증 모듈(`_smartSleep`)의 값이다([국내 주식 시세 API의 호출 한도와 토큰](../../../reference/api/kis/국내주식시세.md#호출-한도와-토큰)). 마스터 파일은 다른 서버에서 받으므로 간격을 두지 않는다.
+- 호출 간격: 토큰 발급과 시세 조회 사이를 `call_interval` 이상 띄운다. 앞 호출을 보낸 뒤 그만큼 지나지 않았으면 남은 시간만큼 기다린다. 마스터 파일은 다른 서버에서 받으므로 간격을 두지 않는다.
+  - 기본값은 공식 한도([호출 유량 안내](../../../reference/api/kis/호출유량안내.md#rest-api))인 실전 초당 18건, 모의 초당 1건을 넘지 않게 정한다. 실전 0.06초는 초당 약 16.7건, 모의 1.1초는 초당 약 0.9건이다.
+  - 새로 받은 실전 앱키는 처음 3영업일 동안 한도가 3건이다. 공지에 단위가 없어 초당 3건으로 본다. 이 구현은 앱키를 언제 받았는지 모르므로, 그동안은 부르는 쪽이 `call_interval`을 0.4초(초당 2.5건)로 주어야 한다.
 - 시세 조회는 `GET` 주소에 인자를 붙여 보내고, 헤더는 `content-type: application/json; charset=utf-8`, `authorization: Bearer <접근 토큰>`, `appkey`, `appsecret`, `tr_id`, `custtype: P`(개인)다. 연속 조회(`tr_cont`)는 쓰지 않는다.
 - 응답 본문은 JSON 객체여야 하고 `rt_cd`가 `"0"`이면 성공이다.
   - `msg_cd`가 `EGW00201`(초당 거래건수 초과)이면 `rate_limit_wait`만큼 기다렸다 같은 요청을 다시 보낸다. `max_rate_limit_retries`번 다시 보내도 같으면 `KisApiError`를 낸다.
