@@ -2,6 +2,58 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md).
 
+## M2-T6 목표 비중을 정수 주식 수로 바꾸는 국내 자금 배분
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 근거 문서: [투자 모델 설계의 입출력 값](../semantic/design/Models.md#4-입출력-값), [시스템 구조](../semantic/Architecture.md)
+- 참고 자료: 없음
+
+### 계획
+- backtest 역할(worker-6)에 맡긴다. 작업자가 자금 배분 설계 문서를 먼저 쓰고 목업, 구현, 단위 테스트 순으로 만든다.
+- R8 결정을 따른다: 주식 수 내림, 비용 모델로 수수료·세금을 미리 뗌, 0.5%p 미만 차이는 매매하지 않음, M2에서 달러 비중 거부.
+- 수락하면 문서 인덱스에 자금 배분 설계 문서를 더한다(리드 범위).
+
+### 진행 기록
+- 2026-12-16: 사용자가 R8을 정했다(E101). backtest에 맡겼다(E102).
+- 2026-12-16: 작업자가 보고했고(E104) 평가는 수락 권고와 올릴 결정 셋을 냈다(E106). 줄이는 방식의 남는 현금은 R11로 올렸다. 사용자가 올린 결정을 정했고(E110, E111) 지금 구현과 달라 반려했다(E112). 사실·결정 목록에 S10, S11을 더하고 S11을 S12로 대체했다.
+- 2026-12-16: 작업자가 다시 보고했고(E114) 평가는 수락 권고였다(E115). 수락했다(E116). 문서 인덱스에 자금 배분 설계를 더했다. 엔진 설계의 모듈 표는 engine 범위라 I23으로 등록했다. 사실·결정 목록에 더할 것은 S10, S12 밖에 없다.
+
+### 결정 사항
+- 없음
+- M7 전까지 원화 자산만 다루고 미국 자산과 옵션·선물 보유는 건드리지 않는다(사용자 결정, E110, S10).
+- 미수금이 있으면 매수와 매도를 모두 멈추고 결과에 미수 금액을 담는다. 경고는 텔레그램 봇으로 보낸다(사용자 결정, E111, S12).
+- 평가는 수락 권고였지만 사용자가 정한 내용이 구현과 달라 반려했다(E112).
+
+### 변경 파일
+- `knowledge/prospective/Roadmap.md`
+- `knowledge/prospective/ReviewQueue.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Events-M2.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/semantic/Facts.md`
+- `knowledge/semantic/ProductVision.md`
+- `knowledge/semantic/Architecture.md`
+- `knowledge/index.md`
+- `knowledge/prospective/Issue.md`
+- `knowledge/episodic/Done.md`
+- `knowledge/semantic/design/Allocation.md`
+- `src/roboframework/allocation/__init__.py`
+- `src/roboframework/allocation/costs.py`
+- `src/roboframework/allocation/allocator.py`
+- `tests/unit/roboframework/allocation/test_costs.py`
+- `tests/unit/roboframework/allocation/test_allocator.py`
+
+### 결과
+- `roboframework.allocation`이 `TargetWeights`와 지금 보유·현금·가격·비용 모델을 받아 원화 주식의 목표 주식 수, 매매 수량, 예상 비용, 매매 뒤 현금, 미수 금액을 낸다([자금 배분 설계](../semantic/design/Allocation.md)).
+- 주식 수는 내리고, 비용을 뗀 뒤 현금이 음수가 되지 않으며, 0.5%p 미만 차이는 건너뛰고, 목표 0인 원화 주식은 모두 판다. 원화가 아닌 자산과 옵션·선물 보유는 건드리지 않고, 미수금이 있으면 매매를 멈춘다.
+- 남은 것: 매수를 줄일 때 남는 현금(R11, 설계 5절의 설명도 함께 고친다), 한국투자증권의 정확한 비용 기준(M3-T7), 엔진 설계 모듈 표(I23).
+
+### 검증
+- `uv run pytest`: 467 통과, 3 건너뜀(allocation 104건).
+- `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.4 projinit check`: 통과.
+- 평가자 퍼징 3,000건: 미수가 아니면 매매 뒤 원화 현금이 0 이상이고 현금 흐름 등식이 맞았다. 미수 94건은 결정대로 매매가 없었다.
+
 ## M2-T1 KRX·한국투자증권 Open API와 FMP Starter의 이용 조건과 제공 범위 확인
 
 - 시작일: 2026-12-16
