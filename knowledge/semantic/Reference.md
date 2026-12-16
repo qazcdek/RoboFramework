@@ -6,4 +6,5 @@
 - [KRX OPEN API 서비스 목록](../../reference/api/krx/서비스목록.md): API별 데이터 시작일. 쓰는 곳: 시세 출처, M2-T3. 출처: https://openapi.krx.co.kr/contents/OPP/INFO/service/OPPINFO004.cmd. 넣은 날짜: 2026-12-16.
 - [KRX OPEN API 서비스 이용방법](../../reference/api/krx/이용방법.md): 인증키와 API별 활용 신청 절차. 쓰는 곳: 시세 출처, 사용자 안내. 출처: https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO003.jsp. 넣은 날짜: 2026-12-16.
 - [KRX OPEN API 주식 명세](../../reference/api/krx/주식명세.md): 유가증권·코스닥 일별매매정보와 유가증권 종목기본정보의 요청·응답 필드. 쓰는 곳: M2-T3 일봉 수집기. 출처: 각 API 화면의 개발 명세서. 넣은 날짜: 2026-12-16.
+- [한국투자증권 오픈API 전체문서 발췌](../../reference/api/kis/전체문서_국내주식시세발췌.md): 접근 토큰, 기간별 시세, 일별·당일 분봉, 현재가 일자별, 기본 조회의 요청·응답 필드와 개요. 원본 [전체문서](../../reference/api/kis/한국투자증권_오픈API_전체문서_20261216.xlsx)와 [API 목록](../../reference/api/kis/API목록.csv)(실전·모의 TR_ID, 모의 지원 여부)이 같은 폴더에 있다. 발췌와 CSV를 먼저 읽는다. 쓰는 곳: 시세 출처, M2-T2·M2-T3, M3 주문. 출처: 한국투자증권 KIS Developers 포털에서 사용자가 받아 준 파일. 넣은 날짜: 2026-12-16.
 - [한국투자증권 국내 주식 시세 API](../../reference/api/kis/국내주식시세.md): 분봉·일봉 API의 건수, 보관 기간, 호출 간격, 토큰 규칙. 쓰는 곳: 시세 출처, M2-T2·M2-T3. 출처: https://github.com/koreainvestment/open-trading-api (커밋 f098dc7). 넣은 날짜: 2026-12-16.
