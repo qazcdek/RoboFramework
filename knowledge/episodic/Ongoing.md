@@ -17,18 +17,26 @@
 - 2026-12-16: 사용자가 백테스트를 직접 만들고 WorldQuant BRAIN의 지표를 빌려 쓰기로 정했다(E118, S13). 조사 범위를 BRAIN 지표의 정의, 이용 조건, 지표 라이브러리로 바꿨다.
 - 2026-12-16: 조사 결과를 받았다. BRAIN 공식 문서·약관과 관련 논문은 로그인과 네트워크 제한으로 읽지 못해, 정의는 서로 일치하는 공개 2차 자료(GitHub 정리글, API 클라이언트 코드)에 기댄다. Fitness = Sharpe × √(|Returns| ÷ max(Turnover, 0.125)), Returns = 연환산 PnL ÷ (장부/2), Margin = PnL ÷ 거래 금액, 합격 기준(delay-1) Sharpe 1.25·Fitness 1.0·Turnover 1~70%·한 종목 10% 미만이 공통으로 나온다. Turnover 분모, Margin 단위, 연환산 계수는 확인하지 못했다. 매수만 하는 정책은 Returns·Turnover·Drawdown 분모를 NAV로 바꾸고 지수 대비 지표와 잔차 상관을 더해야 하므로 지표 정의를 사용자에게 바로 물었다(E119). 지표 라이브러리는 empyrical-reloaded(Apache-2.0)가 가볍고 활발해 검산용으로 알맞고, Fitness·Margin·상관·부분 유니버스 검사는 어느 라이브러리에도 없다. 백테스트 라이브러리 가운데 backtrader·backtesting.py·pysystemtrade는 GPL·AGPL, vectorbt·PyBroker는 Commons Clause, nautilus_trader v2는 Python 3.12를 지원하지 않는다.
 - 2026-12-16: 저장소가 필요 없는 성과 지표를 먼저 backtest에 맡겼다(E136).
+- 2026-12-16: 지표 보고가 평가에서 수락 권고를 받았고(E141, E143) 올릴 결정을 사용자에게 물어 답을 기다린다(E144).
+- 2026-12-16: 사용자 결정(E159)을 받아 지표를 수락했다(E161). 남은 일은 백테스트 실행기와 홀드아웃 잠금, 작은 종목군 검사다.
 
 ### 결정 사항
 - 없음
 - 백테스트 엔진은 직접 만들고 성과 지표는 WorldQuant BRAIN의 정의를 빌린다(사용자 결정, E118, S13).
 - 지표 묶음과 정의는 권장안대로 한다(사용자 결정, E120, S14).
 - Turnover는 거래를 얼마나 많이 하는지이고 높을수록 나쁘다(비용). Fitness에서 분모에 들어가 높을수록 Fitness를 낮춘다. 백테스트 설계 문서와 결과 설명에 이 방향을 적는다(사용자 결정, E121).
+- Turnover의 거래 금액은 매수와 매도의 평균이고, 채택 전략과의 상관은 베타 없이 지수 수익률을 그대로 뺀다. 지표 모듈의 공개 인터페이스를 확정한다(사용자 결정, E159).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
 - `knowledge/episodic/Ongoing.md`
 - `knowledge/episodic/Events-M2.md`
 - `knowledge/semantic/Facts.md`
+- `knowledge/semantic/design/Backtest.md`
+- `knowledge/index.md`
+- `src/roboframework/backtest/__init__.py`
+- `src/roboframework/backtest/metrics.py`
+- `tests/unit/roboframework/backtest/test_metrics.py`
 
 ## M2-T2 국내 분봉을 매일 쌓는 수집기
 
@@ -49,10 +57,13 @@
 - 2026-12-16: 종목 마스터 파일 서버는 이 컴퓨터에서도 받지 못했다. TCP 연결은 되지만 HTTPS와 HTTP 모두 응답이 없다. 두 주소, 다른 TLS 설정, Python으로도 같았다. 이 네트워크의 방화벽 때문인지 서버 문제인지는 모른다. 그래서 I24의 마스터 파일 칸 위치는 아직 확인하지 못했고, 나머지 둘은 실전 앱키가 있어야 확인한다.
 - 2026-12-16: FMP 가격 페이지는 자동으로 읽는 것을 거부해(403) 확인하지 못했다.
 - 2026-12-16: data에 분봉 저장소와 수집기를 맡겼다(E135).
+- 2026-12-16: data의 보고를 완료 조건 미달로 반려했고(E142, E145, E146) 고친 보고를 받아 다시 평가에 맡겼다(E147). 연속 실패 때 멈추는 장치는 I27로 등록했다.
+- 2026-12-16: 다시 한 평가에서 수락 권고를 받고(E149) 사용자 결정(E158)을 받아 수락했다(E160). 남은 일은 Docker 빌드 수정(이 컴퓨터에 Docker가 없어 확인하지 못함), I27, 매일 도는 서비스다.
 
 ### 결정 사항
 - 없음
 - 한국투자증권 시세 구현의 공개 인터페이스를 그대로 받고, 종목 목록은 주식과 ETF만, 락 구분과 분할 비율은 M2-T3에서 별도 메서드로 낸다(사용자 결정, E131, S16).
+- 분봉 저장 형식과 공개 인터페이스를 확정하고, 거래일은 기준 종목의 일봉으로 판단한다(사용자 결정, E158).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -75,3 +86,40 @@
 - `knowledge/semantic/Architecture.md`
 - `knowledge/semantic/ProductVision.md`
 - `knowledge/prospective/Issue.md`
+- `knowledge/semantic/design/Data.md`
+- `knowledge/index.md`
+- `src/roboframework/collector/__init__.py`
+- `src/roboframework/collector/minute_bars.py`
+- `src/roboframework/storage/__init__.py`
+- `src/roboframework/storage/collection_log.py`
+- `src/roboframework/storage/files.py`
+- `src/roboframework/storage/minute_bars.py`
+- `tests/unit/roboframework/collector/test_minute_collector.py`
+- `tests/unit/roboframework/storage/test_collection_log.py`
+- `tests/unit/roboframework/storage/test_files.py`
+- `tests/unit/roboframework/storage/test_minute_bars.py`
+
+## M2-T3 국내 일별 시세 수집과 Parquet 저장
+
+- 시작일: 2026-12-16
+- 근거 문서: [시스템 구조의 시세 출처](../semantic/Architecture.md#41-시세-출처), [외부 연결 설계의 시장 데이터 연결](../semantic/design/Connectors.md#6-시장-데이터-연결), [검토 대기 목록의 R10·R12](../prospective/ReviewQueue.md)
+- 참고 자료: `reference/api/krx/주식명세.md`, `reference/api/krx/호출주소와샘플응답.md`, `reference/api/krx/이용약관.md`, `reference/api/kis/전체문서_국내주식시세발췌.md`
+
+### 계획
+- connectors가 KRX 원주가 일봉과, 한국투자증권 일봉의 락 구분·분할 비율을 주는 구현을 먼저 만든다. 저장 형식과 관계없는 일이라 M2-T2의 답(E150)을 기다리지 않는다.
+- M2-T2의 저장 형식이 정해지면 data가 일봉 저장소와 수집기를 만든다.
+
+### 진행 기록
+- 2026-12-16: KRX 포털의 공개 샘플로 호출 주소와 ETF 응답 필드를 확인해 참고 자료에 넣었다. 인증키로 부른 실제 응답은 확인하지 못했다.
+- 2026-12-16: connectors에 맡겼다(E156).
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `knowledge/prospective/Roadmap.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Events-M2.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/semantic/Reference.md`
+- `reference/api/krx/호출주소와샘플응답.md`

@@ -56,6 +56,8 @@
 | [투자 모델 설계](semantic/design/Models.md) | `PredictionModel`, `TradingPolicy` 추상 클래스와 투자 모델 설명서, 설명서 파일 | M1-T3 |
 | [배포 설계](semantic/design/Deploy.md) | 학습·추론 컨테이너 구성과 자동 되살리기, 서비스 실행기 | M1-T4 |
 | [자금 배분 설계](semantic/design/Allocation.md) | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델 | M2-T6 |
+| [백테스트 설계](semantic/design/Backtest.md) | 성과 지표의 정의와 입력 | M2-T4 |
+| [시세 저장과 수집 설계](semantic/design/Data.md) | 분봉 Parquet 저장소, 수집 기록, 분봉 수집기 | M2-T2 |
 
 ### 문서 작업
 

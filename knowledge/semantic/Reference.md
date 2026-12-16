@@ -6,6 +6,7 @@
 - [KRX OPEN API 서비스 목록](../../reference/api/krx/서비스목록.md): API별 데이터 시작일. 쓰는 곳: 시세 출처, M2-T3. 출처: https://openapi.krx.co.kr/contents/OPP/INFO/service/OPPINFO004.cmd. 넣은 날짜: 2026-12-16.
 - [KRX OPEN API 서비스 이용방법](../../reference/api/krx/이용방법.md): 인증키와 API별 활용 신청 절차. 쓰는 곳: 시세 출처, 사용자 안내. 출처: https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO003.jsp. 넣은 날짜: 2026-12-16.
 - [KRX OPEN API 주식 명세](../../reference/api/krx/주식명세.md): 유가증권·코스닥 일별매매정보와 유가증권 종목기본정보의 요청·응답 필드. 쓰는 곳: M2-T3 일봉 수집기. 출처: 각 API 화면의 개발 명세서. 넣은 날짜: 2026-12-16.
+- [KRX OPEN API 호출 주소와 샘플 응답](../../reference/api/krx/호출주소와샘플응답.md): 유가증권·코스닥·ETF 일별매매정보의 주소, 응답 예, ETF 필드. 쓰는 곳: 시세 출처, M2-T3 일봉 수집기. 출처: 각 API 화면의 샘플 URL을 불러 본 결과. 넣은 날짜: 2026-12-16.
 - [한국투자증권 오픈API 전체문서 발췌](../../reference/api/kis/전체문서_국내주식시세발췌.md): 접근 토큰, 기간별 시세, 일별·당일 분봉, 현재가 일자별, 기본 조회의 요청·응답 필드와 개요. 원본 [전체문서](../../reference/api/kis/한국투자증권_오픈API_전체문서_20261216.xlsx)와 [API 목록](../../reference/api/kis/API목록.csv)(실전·모의 TR_ID, 모의 지원 여부)이 같은 폴더에 있다. 발췌와 CSV를 먼저 읽는다. 쓰는 곳: 시세 출처, M2-T2·M2-T3, M3 주문. 출처: 한국투자증권 KIS Developers 포털에서 사용자가 받아 준 파일. 넣은 날짜: 2026-12-16.
 - [한국투자증권 API 호출 유량 안내](../../reference/api/kis/호출유량안내.md): 실전·모의·새 앱키의 초당 호출 한도, 토큰 발급과 웹소켓 한도. 쓰는 곳: 시세 출처, 호출 간격 기본값, M3 주문. 출처: KIS Developers 포털 공지(2026-04-20 기준). 넣은 날짜: 2026-12-16.
 - [한국투자증권 오픈 API 고객 이용약관](../../reference/api/kis/이용약관_고객.md): 시세의 이용 범위, 앱키 관리, 이용 중지와 해지 조건. 쓰는 곳: 시세 출처, 배포(M7) 검토. 출처: KIS Developers 포털. 넣은 날짜: 2026-12-16.

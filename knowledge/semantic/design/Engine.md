@@ -37,6 +37,10 @@ src/roboframework/
 ├── broker/            # 증권사 연결
 ├── marketdata/        # 시장 데이터 연결
 ├── models/            # 투자 모델 명세
+├── allocation/        # 자금 배분
+├── backtest/          # 백테스트 성과 지표
+├── storage/           # 시세 저장소
+├── collector/         # 시세 수집기
 └── services/          # 컨테이너 서비스 실행기
 ```
 
@@ -50,6 +54,10 @@ src/roboframework/
 | `roboframework.broker` | 증권사 계좌의 추상 클래스 `BrokerClient`와 주문·잔고 타입, 실전 계좌 보호 | [외부 연결 설계 5절](Connectors.md#5-증권사-연결) |
 | `roboframework.marketdata` | 시장 데이터 공급원의 추상 클래스 `MarketDataSource`(종목 정보, 일봉, 분봉) | [외부 연결 설계 6절](Connectors.md#6-시장-데이터-연결) |
 | `roboframework.models` | 갈아 끼우는 투자 모델의 입출력 명세: 예측 모델 `PredictionModel`, 매매 정책 `TradingPolicy`, 모델 설명서와 그 JSON 파일 쓰기·읽기. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [투자 모델 설계](Models.md) |
+| `roboframework.allocation` | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [자금 배분 설계](Allocation.md) |
+| `roboframework.backtest` | 백테스트의 성과 지표 계산. 저장소와 정책을 모르고 날짜별 값만 받는다. | [백테스트 설계](Backtest.md) |
+| `roboframework.storage` | 국내 1분봉의 Parquet 저장소와 수집 기록. `pyarrow`는 이 모듈만 가져온다. | [시세 저장과 수집 설계](Data.md) |
+| `roboframework.collector` | `MarketDataSource`에서 국내 1분봉을 하루치씩 받아 저장소에 쌓는 수집기 | [시세 저장과 수집 설계](Data.md) |
 | `roboframework.services` | 학습·추론 컨테이너 안에서 서비스 하나를 돌리고 heartbeat로 살아 있음을 알리는 실행기와 명령줄(`python -m roboframework.services`) | [컨테이너 배치 설계 5·6절](Deploy.md#5-서비스-실행기) |
 
 - `llm`, `broker`, `marketdata`의 패키지 루트는 추상 모듈의 공개 심볼을 다시 내보낸다([외부 연결 설계 2절](Connectors.md#2-패키지-구조)).
