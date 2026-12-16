@@ -4,7 +4,7 @@
 """
 
 from datetime import datetime
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
 
 import pytest
 
@@ -237,21 +237,18 @@ class TestTargetWeights:
         with pytest.raises(TypeError, match="Currency"):
             TargetWeights(as_of=as_of, weights={}, cash={"KRW": Decimal(1)})  # type: ignore[dict-item]
 
-    def test_truncated_softmax_weights_sum_to_exactly_one(
+    def test_accepts_six_place_weights_only_when_sum_is_exactly_one(
         self, as_of: datetime, kr_stock: Instrument, us_stock: Instrument
     ) -> None:
-        # 설계 1.1의 변환: 남는 몫을 받을 통화(KRW)를 뺀 칸을 넷째 자리에서 내리고, 나머지를 KRW 현금으로 한다.
-        floats = {kr_stock: 2 / 3, us_stock: 1 / 6, Currency.USD: 1 / 9}
-        step = Decimal("0.0001")
-        truncated = {
-            key: Decimal(max(w, 0.0)).quantize(step, rounding=ROUND_DOWN)
-            for key, w in floats.items()
-        }
-        rest = Decimal(1) - sum(truncated.values(), Decimal(0))
-        target = TargetWeights(
-            as_of=as_of,
-            weights={kr_stock: truncated[kr_stock], us_stock: truncated[us_stock]},
-            cash={Currency.USD: truncated[Currency.USD], Currency.KRW: rest},
-        )
-        assert target.cash[Currency.KRW] == Decimal("0.0557")
-        assert sum((*target.weights.values(), *target.cash.values()), Decimal(0)) == 1
+        # decide가 설계 1.1대로 바꾼 것 같은 여섯째 자리 값들. 변환 자체는 test_base가 본다.
+        weights = {kr_stock: Decimal("0.333333"), us_stock: Decimal("0.333333")}
+        cash = {Currency.KRW: Decimal("0.333334"), Currency.USD: Decimal("0.000000")}
+        target = TargetWeights(as_of=as_of, weights=weights, cash=cash)
+        assert target.weights == weights
+        assert target.cash == cash
+        short = {**cash, Currency.KRW: Decimal("0.333333")}
+        with pytest.raises(ValueError, match="exactly 1"):
+            TargetWeights(as_of=as_of, weights=weights, cash=short)
+        over = {**cash, Currency.USD: Decimal("0.000001")}
+        with pytest.raises(ValueError, match="exactly 1"):
+            TargetWeights(as_of=as_of, weights=weights, cash=over)

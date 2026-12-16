@@ -2,6 +2,43 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md).
 
+## I21 목표 비중을 여섯째 자리에서 내리도록 투자 모델 설계와 코드 고치기
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 근거 문서: [투자 모델 설계의 부동소수점과 Decimal의 경계](../semantic/design/Models.md#11-부동소수점과-decimal의-경계), [검토 대기 목록](../prospective/ReviewQueue.md)
+- 참고 자료: 없음
+
+### 계획
+- 사용자가 R7에서 목표 비중을 넷째 자리가 아니라 여섯째 자리에서 내리기로 골랐다(E80). I18과 함께 `models`에 맡긴다.
+
+### 진행 기록
+- 2026-12-16: I18과 함께 `models`에 맡겼다(E82).
+- 2026-12-16: `models`가 보고했다(E84). 평가자가 `test_values.py`에 넷째 자리 기대값이 남아 반려를 권고해(E88) 완료 조건 미달로 반려했다(E89).
+
+- 2026-12-16: `models`가 다시 보고했다(E91). 맡긴 일의 검사 명령을 0.6.3으로 적은 리드의 실수를 0.6.4로 고치고 `평가: 간단`으로 맡겼다. 평가자의 수락 권고(E94)를 받아 수락했다(E95). 사실·결정 목록에 올릴 것이 없다.
+
+### 결정 사항
+- 목표 비중은 여섯째 자리(0.000001)에서 내린다(R7, E80).
+
+### 변경 파일
+- `knowledge/prospective/Issue.md`
+- `knowledge/prospective/ReviewQueue.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/episodic/Events-M1.md`
+- `knowledge/semantic/design/Models.md`
+- `src/roboframework/models/base.py`
+- `tests/unit/roboframework/models/test_base.py`
+- `tests/unit/roboframework/models/test_values.py`
+- `knowledge/episodic/Done.md`
+
+### 결과
+- 목표 비중은 여섯째 자리에서 내려, 종목이 1,000개여도 한 통화 현금에 쏠리는 양이 0.001 안이다.
+
+### 검증
+- `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.4 projinit check` 통과(작업자, 평가자가 각각 실행). `uv run pytest`에서 363개 통과, 3개 건너뜀.
+
 ## I18 목표 비중을 내릴 때 잘린 몫을 종목의 통화 현금에 넣도록 투자 모델 설계와 코드 고치기
 
 - 시작일: 2026-12-16
