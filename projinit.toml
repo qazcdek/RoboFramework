@@ -52,7 +52,7 @@ slot = "worker-5"
 [team.roles.models]
 description = "투자 모델의 추상 클래스와 설명서 형식, 통계량 계산과 기본 제공 모델, 그 단위 테스트와 설계 문서"
 paths = ["src/roboframework/models/**", "src/roboframework/features/**", "tests/unit/roboframework/models/**", "tests/unit/roboframework/features/**", "knowledge/semantic/design/Models.md", "knowledge/semantic/design/Features*.md"]
-read = ["src/roboframework/__init__.py", "src/roboframework/market.py", "src/roboframework/storage/**", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md", "knowledge/semantic/design/Data*.md"]
+read = ["src/roboframework/__init__.py", "src/roboframework/market.py", "src/roboframework/storage/**", "src/roboframework/backtest/**", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md", "knowledge/semantic/design/Data*.md", "knowledge/semantic/design/Backtest*.md"]
 model = ""
 slot = "worker-6"
 
@@ -66,7 +66,7 @@ slot = "worker-4"
 [team.roles.backtest]
 description = "검증 구간을 둔 백테스트와 목표 비중을 주식 수로 바꾸는 자금 배분, 그 단위 테스트와 설계 문서"
 paths = ["src/roboframework/backtest/**", "src/roboframework/allocation/**", "tests/unit/roboframework/backtest/**", "tests/unit/roboframework/allocation/**", "knowledge/semantic/design/Backtest*.md", "knowledge/semantic/design/Allocation*.md"]
-read = ["src/roboframework/__init__.py", "src/roboframework/market.py", "src/roboframework/models/**", "src/roboframework/storage/**", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md", "knowledge/semantic/design/Models.md", "knowledge/semantic/design/Data*.md"]
+read = ["src/roboframework/__init__.py", "src/roboframework/market.py", "src/roboframework/models/**", "src/roboframework/features/**", "src/roboframework/storage/**", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md", "knowledge/semantic/design/Models.md", "knowledge/semantic/design/Features*.md", "knowledge/semantic/design/Data*.md"]
 model = ""
 slot = "worker-2"
 
