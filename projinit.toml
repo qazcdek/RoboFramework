@@ -31,7 +31,7 @@ slots = 6
 [team.roles.engine]
 description = "엔진 패키지 루트와 Python 프로젝트 설정, 엔진 설계 문서"
 paths = ["src/roboframework/__init__.py", "tests/unit/roboframework/test_package.py", "tests/conftest.py", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine*.md"]
-read = ["knowledge/semantic/design/Connectors.md", "knowledge/semantic/design/Deploy.md", "src/roboframework/**"]
+read = ["knowledge/semantic/design/Connectors.md", "knowledge/semantic/design/Deploy.md", "knowledge/semantic/design/Models.md", "src/roboframework/**"]
 model = ""
 slot = "worker-1"
 

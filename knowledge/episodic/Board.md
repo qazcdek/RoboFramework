@@ -5,10 +5,16 @@
 ## 맡긴 일
 
 ### M1-T3 → models
-- 목표: 갈아 끼우는 투자 모델의 입출력 명세를 정한다. `roboframework.models`에 예측 모델 `PredictionModel`(통계량을 받아 예측값과 확신도를 낸다)과 매매 정책 `TradingPolicy`(통계량과 예측값을 받아 종목별 목표 비중을 낸다)의 추상 클래스, 그리고 모델마다 붙는 설명서 타입과 그것을 파일로 쓰고 읽는 함수를 만든다. 문서 우선 절차대로 설계 문서 `knowledge/semantic/design/Models.md`를 먼저 쓴다.
-- 범위: `src/roboframework/models/**`, `tests/unit/roboframework/models/**`, `knowledge/semantic/design/Models.md`.
-- 완료 조건: 루트에서 `uv run pytest`가 통과한다. 공개 동작마다 정상 경우와 실패 경우를 하나 이상 테스트한다(추상 클래스는 테스트 폴더 안의 가짜 구현으로 약속을 확인한다). `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check`가 통과한다. 단, `Models.md`의 고아 문서 오류는 리드가 수락할 때 인덱스에 링크하므로 남아도 된다. `@stub:`이 남지 않는다. 표준 라이브러리와 `roboframework.market`만 쓴다. 새 의존성(numpy, PyTorch 등)이 꼭 필요하면 `막힘`으로 올린다. 보고에 아래 "잠정 결정"을 따로 적는다.
-- 참고: 공유 요약 전부, 특히 "투자 모델 명세가 담아야 할 것". 시장·종목·봉 타입은 `roboframework.market`(`src/roboframework/market.py`, 설계 `knowledge/semantic/design/Connectors.md` 3절)을 가져다 쓰고 다시 만들지 않는다. 외부 연결 설계 1절의 관례(바꿀 수 없는 dataclass를 만들 때 검사, 공개 메서드가 검사하고 구현은 `_` 보호 메서드만 채움)를 따르면 엔진 안에서 일관된다. 실제 모델(기본 제공 모델)은 M2의 일이니 만들지 않는다. 잠정 결정: 설명서의 파일 형식처럼 아직 정하지 않은 것은 네가 권하는 안으로 정해 설계 문서에 적고, 보고에 정한 것과 다른 선택지, 고른 이유를 적는다.
+- 목표: 수락한 투자 모델 설계(`knowledge/semantic/design/Models.md`)의 8절 "잠정 결정" 목록을 보완한다. 지금 8절에 없는 결정(성과 기록 구간 규칙, 이름 형식 규칙, 목표 비중의 범위 -1~1과 음수는 매도 포지션)을 더하고, 8절의 모든 결정마다 다른 선택지와 고른 이유를 한두 줄로 적는다. 결정 내용은 바꾸지 않는다.
+- 범위: `knowledge/semantic/design/Models.md`.
+- 완료 조건: 8절에 잠정 결정 7가지(설명서 JSON, 목표 비중만 `Decimal`, 비중 범위와 음수, 예측 모델과 정책 분리, 예외를 `ModelError`로 감싸기, 성과 기록 구간 규칙, 이름 형식)가 모두 있고 각각 다른 선택지와 이유가 있다. 코드는 바꾸지 않는다. `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check`가 통과한다(`Models.md` 고아 문서 오류와 engine 범위 오류는 빼고 보고한다).
+- 참고: 리드가 이 목록으로 검토 대기 항목을 만들어 사용자에게 묻는다. 범위 밖(로드맵 등)은 읽지 않는다.
+
+### M1-T3 → engine
+- 목표: 엔진 설계(`knowledge/semantic/design/Engine.md`) 2절 모듈 표의 `models` 행 설계 문서 칸 "만드는 중(M1-T3)"을 투자 모델 설계 `Models.md`의 해당 절 링크로 바꾼다.
+- 범위: `knowledge/semantic/design/Engine.md`.
+- 완료 조건: `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check`가 통과한다(`Models.md` 고아 문서 오류는 리드가 인덱스에 링크하므로 빼고 보고한다). 코드는 바꾸지 않는다.
+- 참고: `Models.md`는 지금 읽을 수 없으면 `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit team`으로 범위를 보고 막힘으로 올린다. 링크는 문서 전체(`Models.md`)나 첫 절로 걸면 된다.
 
 ## 공유 요약
 
