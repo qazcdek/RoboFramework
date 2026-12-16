@@ -43,9 +43,11 @@
 ### 진행 기록
 - 2026-12-16: 사용자가 R12를 정했다(E122, S15). connectors와 data가 `reference/api/**`를 읽게 했다.
 - 2026-12-16: engine과 connectors에 맡겼다(E124, E125). engine 의존성을 수락했다(E126~E128). 작업자와 평가자의 `projinit check` 명령은 auto mode 분류기에 막혀, 리드가 전체 검사를 돌려 통과를 확인했다.
+- 2026-12-16: connectors의 한국투자증권 시세 구현을 사용자 결정(E131)을 받아 수락했다(E129~E132). 사용자가 작업 환경을 로컬 Claude Code로 옮기기로 해, data·infra·backtest는 로컬에서 맡긴다. 마스터 파일 형식 출처를 참고 자료 `reference/api/kis/종목마스터파일.md`로 넣었다.
 
 ### 결정 사항
 - 없음
+- 한국투자증권 시세 구현의 공개 인터페이스를 그대로 받고, 종목 목록은 주식과 ETF만, 락 구분과 분할 비율은 M2-T3에서 별도 메서드로 낸다(사용자 결정, E131, S16).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -58,3 +60,9 @@
 - `pyproject.toml`
 - `uv.lock`
 - `knowledge/semantic/design/Engine.md`
+- `knowledge/semantic/design/Connectors.md`
+- `src/roboframework/marketdata/kis.py`
+- `tests/unit/roboframework/marketdata/test_kis.py`
+- `knowledge/semantic/Reference.md`
+- `reference/api/kis/종목마스터파일.md`
+- `knowledge/prospective/Issue.md`
