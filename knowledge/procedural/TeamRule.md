@@ -11,13 +11,13 @@
 | 평가자 | 고정 역할 `evaluator`로 띄운 서브에이전트 | 작업자의 보고와 바꾼 파일을 검토하고 [5. 평가](#5-평가)로 끝냄 | 파일 쓰기, git 쓰기, 사용자에게 묻기 |
 
 - 리드는 Agent 도구로 역할의 칸(`subagent_type`은 그 역할의 `slot`)을 띄운다. 역할에 `model`이 있으면 그 모델을 넘긴다. 쓰기 범위가 겹치지 않는 작업자는 백그라운드로 함께 띄운다. 같은 역할을 둘 띄우지 않는다.
-- 함께 맡기기: 리드는 일을 맡길 때마다 로드맵과 이슈에서 지금 시작할 수 있는 다른 작업을 함께 본다. 앞선 작업에 기대지 않고, 일하는 중이거나 함께 맡길 역할과 쓰기 범위가 겹치지 않는 작업은 함께 시작해 각각 맡기고 작업자를 한 응답에서 함께 띄운다. 작업 하나씩 차례로 맡기면 작업자가 늘 하나만 일하기 때문이다. 함께 시작한 작업은 한 작업 브랜치에서 진행한다([PR 규칙의 브랜치](PullRequestRule.md#1-브랜치)).
+- 함께 맡기기: 리드는 일을 맡길 때마다 로드맵과 이슈에서 지금 시작할 수 있는 다른 작업을 함께 본다. 앞선 작업에 기대지 않고, 일하는 중이거나 함께 맡길 역할과 쓰기 범위가 겹치지 않는 작업은 함께 시작해 각각 맡기고 작업자를 한 응답에서 함께 띄운다. 작업 하나씩 차례로 맡기면 작업자가 늘 하나만 일하기 때문이다. 팀은 [PR 단위](PullRequestRule.md#6-pr-단위)를 마일스톤으로 하므로, 함께 시작한 작업은 마일스톤 브랜치 하나에 함께 들어간다.
 - 끝난 작업자나 평가자에게 다음 일이나 고칠 점을 줄 때는 `SendMessage`로 같은 에이전트를 잇는다.
 - 평가자는 팀에 늘 하나다. 평가자를 띄우지 않고 리드가 직접 검토하지 않는다.
 
 ## 2. 설정과 범위
 
-팀 스펙의 정본은 `projinit.toml`의 `[team]` 표다([검증 도구의 설정](VerificationTools.md#11-설정)). 리드는 이 표를 직접 고치거나 `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit team` 명령으로 바꾼다. `.claude/` 안의 역할 정의와 팀 hook은 스펙에서 만들어지고, 리드가 스펙을 고치면 hook이 자동으로 다시 만드므로 손대지 않는다. 역할을 정하고 팀을 켜고 끄는 절차는 `team-setup` skill이다.
+팀 스펙의 정본은 `projinit.toml`의 `[team]` 표다([검증 도구의 설정](VerificationTools.md#11-설정)). 리드는 이 표를 직접 고치거나 `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.3 projinit team` 명령으로 바꾼다. `.claude/` 안의 역할 정의와 팀 hook은 스펙에서 만들어지고, 리드가 스펙을 고치면 hook이 자동으로 다시 만드므로 손대지 않는다. 역할을 정하고 팀을 켜고 끄는 절차는 `team-setup` skill이다.
 
 - 작업자 칸: 팀을 켜면 범용 작업자 칸 `worker-1` ~ `worker-<slots>`(기본 4칸)가 생긴다. 역할마다 칸 하나가 배정되고(`slot`, 비우면 빈 칸을 차례로 받는다), hook이 부를 때마다 스펙을 읽어 칸을 역할로 바꾼다. 그래서 세션 중에 역할을 더하거나 바꿔도 곧바로 띄울 수 있다. 칸 수를 늘린 것과 팀을 처음 켠 것만 세션을 다시 열어야 적용된다.
 
@@ -30,13 +30,13 @@
 - 사용자가 팀 구성을 바꾸라고 하면 그대로 바꾼다. 사건 기록에 `사용자 요청`으로 적는다. 그 뒤 사용자의 지시와 어긋나게 바꿔야 하면 바꾸지 않고 사용자에게 올린다.
 - 바꾼 구성은 곧바로 적용된다. hook이 부를 때마다 스펙을 다시 읽기 때문이다. 칸이 모자라면 칸 수를 늘리고(다음 세션부터), 그때까지는 쓰지 않는 역할을 지우거나 다른 역할의 칸을 넘겨 쓴다.
 
-- 켜기와 끄기: `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit team on`, `team off`. 처음 초기화할 때 켜려면 `init --team`이다. 켜면 평가자와 작업자 칸의 역할 정의(`.claude/agents/`), 팀 hook(`.claude/settings.json`), 리드의 팀 skill이 생기고, 끄면 사라진다.
+- 켜기와 끄기: `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.3 projinit team on`, `team off`. 처음 초기화할 때 켜려면 `init --team`이다. 켜면 평가자와 작업자 칸의 역할 정의(`.claude/agents/`), 팀 hook(`.claude/settings.json`), 리드의 팀 skill이 생기고, 끄면 사라진다. 켤 때 PR 단위가 `task`면 `milestone`으로 바꾼다. 작업마다 브랜치를 만들면 여러 작업을 함께 맡길 수 없기 때문이다.
 
 - 리드가 쓰는 곳은 `team.lead_paths`이고, 비우면 작업 관리 문서와 기록(`knowledge/prospective/`, `knowledge/episodic/`, 사실·결정 목록, 인덱스)과 팀 스펙(`projinit.toml`)이다.
 - 작업자는 자기 역할의 `paths`만 쓰고, 공통 읽기(`team.shared_read`, 비우면 진입 문서, 인덱스, `knowledge/procedural/`, blackboard, 설정)와 자기 `paths`, `read`만 읽는다.
 - 역할이 맡은 코드의 설계 문서(`knowledge/semantic/design/` 아래)는 그 역할의 `paths`에 넣는다. 코드를 쓰기 전에 근거 문서를 먼저 쓰는 것([문서 우선 원칙](DocumentationRule.md#1-문서-우선-원칙))도 작업자의 일이기 때문이다. 여러 역할에 걸친 문서(시스템 구조 등)는 리드 범위(`team set --lead-paths`)에 넣거나 역할 하나에 맡긴다.
 - 범위가 겹치는 역할은 동시에 띄우지 않는다.
-- 어느 역할에도 속하지 않는 파일은 리드가 `lead_paths`에 넣거나 역할 하나에 맡긴다(2.1). `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit team`이 그런 파일 수를 알려 준다.
+- 어느 역할에도 속하지 않는 파일은 리드가 `lead_paths`에 넣거나 역할 하나에 맡긴다(2.1). `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.3 projinit team`이 그런 파일 수를 알려 준다.
 - hook이 Read·Grep·Glob·Edit·Write와 git 쓰기 명령을 막는다. Bash로 하는 파일 읽기·쓰기는 막지 못하므로, 작업자와 평가자는 범위 밖을 Bash로 읽거나 쓰지 않는다.
 
 ## 3. blackboard
