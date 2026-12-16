@@ -18,9 +18,14 @@
 ### 진행 기록
 - 2026-12-16: 작업을 시작했다. `core.hooksPath`가 `.githooks`임을 확인했다. 사실·결정 목록은 없고, 기억 검색에서 시스템 구조 8절의 테스트 명령(`uv run pytest`, `npm test`) 말고 관련 결정은 찾지 못했다.
 - 2026-12-16: 팀에 역할이 없어 `engine`(worker-1)과 `desktop`(worker-2)을 만들고, 리드 범위에 `.gitignore`를 더했다(E16).
+- 2026-12-16: 검사기가 `.gitignore`와 상관없이 코드 루트 아래의 모든 코드 파일을 검사함을 확인했다(`src/desktop/node_modules/` 안의 `.ts` 파일에 포인터 오류가 났다). 그래서 npm 설정을 루트에 두기로 하고 시스템 구조의 디렉터리 표에 적었으며, `desktop` 범위에 루트 npm 설정 파일을 더했다(E17). `.gitignore`에 `node_modules/`, `.venv/` 등을 더했다.
+- 2026-12-16: blackboard를 만들고 `engine`(E18)과 `desktop`(E19)에 뼈대를 맡겼다.
 
 ### 결정 사항
 - 리드는 작업 브랜치 규칙의 `m1-t1-…` 대신 이 클라우드 세션에 정해진 브랜치 `claude/sharp-galileo-un26de`에서 작업한다. 세션이 그 밖의 브랜치로 push하는 것을 허락받지 않았기 때문이다. PR을 열기 전에 사용자에게 브랜치 이름을 확인한다.
+- npm 설정(`package.json`, `package-lock.json`)은 루트에 두고 앱의 빌드·테스트 설정은 `src/desktop/`에 둔다. `node_modules/`가 코드 루트 밖에 생겨야 검사기가 통과하기 때문이다. [시스템 구조](../semantic/Architecture.md#6-디렉터리-구조)에 적었다.
+- 엔진의 Python 최소 버전은 3.12로 한다. 시스템 구조가 정하지 않은 세부이고, 나중에 올리기 쉽다. [시스템 구조](../semantic/Architecture.md#5-기술-스택)에 적었다.
+- PyTorch는 뼈대에 넣지 않고 모델 작업(M2)에서 의존성에 더한다. 뼈대의 설치와 테스트를 가볍게 하기 위해서다.
 
 ### 변경 파일
 - `projinit.toml`
@@ -28,3 +33,6 @@
 - `knowledge/episodic/Ongoing.md`
 - `knowledge/episodic/Events-M1.md`
 - `knowledge/index.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/semantic/Architecture.md`
+- `.gitignore`

@@ -36,8 +36,8 @@ model = ""
 slot = "worker-1"
 
 [team.roles.desktop]
-description = "데스크톱 앱(Vue, Electron)과 그 단위 테스트, 화면 설계 문서"
-paths = ["src/desktop/**", "tests/unit/desktop/**", "knowledge/semantic/design/Desktop*.md"]
+description = "데스크톱 앱(Vue, Electron)과 그 단위 테스트, 화면 설계 문서, npm 프로젝트 설정"
+paths = ["src/desktop/**", "tests/unit/desktop/**", "knowledge/semantic/design/Desktop*.md", "package.json", "package-lock.json", ".npmrc"]
 read = []
 model = ""
 slot = "worker-2"

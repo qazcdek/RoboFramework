@@ -63,7 +63,7 @@
 
 | 부분 | 기술 |
 | --- | --- |
-| 엔진 | Python, PyTorch. 의존성과 실행은 uv로 관리한다. |
+| 엔진 | Python 3.12 이상, PyTorch. 의존성과 실행은 uv로 관리한다. |
 | 화면 | Vue, TypeScript, Vite, Electron |
 | 저장소 | Supabase 클라우드(PostgreSQL, 로그인), Parquet |
 | 컨테이너 | Docker Compose. 컴퓨터 여러 대로 넓힐 때 k8s로 옮긴다. |
@@ -80,8 +80,12 @@
 | `tests/e2e/` | 종단 테스트 |
 | `deploy/` | Dockerfile과 Docker Compose 설정 |
 | `supabase/` | 데이터베이스 마이그레이션과 행 수준 보안 정책 |
+| `pyproject.toml`, `uv.lock`, `.python-version` | 엔진의 Python 프로젝트 설정. uv가 읽는다. |
+| `package.json`, `package-lock.json` | 데스크톱 앱의 npm 프로젝트 설정. 앱의 빌드·테스트 설정 파일은 `src/desktop/`에 두고, 이 파일의 스크립트가 그것을 부른다. |
 
 아직 만들지 않았으며, [로드맵](../prospective/Roadmap.md)의 첫 태스크에서 만든다.
+
+npm 프로젝트 설정을 `src/desktop/`이 아니라 루트에 두는 것은 `node_modules/`를 코드 루트(`src/`, `tests/`) 밖에 만들기 위해서다. [검증 도구](../procedural/VerificationTools.md#2-공통-모듈)는 `.gitignore`와 상관없이 코드 루트 아래의 모든 코드 파일을 검사한다.
 
 ## 7. 언어와 스타일
 

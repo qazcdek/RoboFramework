@@ -6,3 +6,17 @@
   - 날짜: 2026-12-16
   - 작업: M1-T1
   - 주체: 리드 → 사용자
+- E17 사용자에게 알림: `desktop` 역할의 범위에 루트의 `package.json`, `package-lock.json`, `.npmrc`를 더했다. 검사기가 `src/` 아래의 `node_modules/`까지 검사하므로 npm 설정을 루트에 두기로 했다.
+  - 날짜: 2026-12-16
+  - 작업: M1-T1
+  - 주체: 리드 → 사용자
+- E18 맡김: 엔진 Python 패키지의 뼈대와 엔진 설계 문서, `uv run pytest`로 도는 단위 테스트를 맡겼다.
+  - 날짜: 2026-12-16
+  - 작업: M1-T1
+  - 주체: 리드 → engine
+  - 근거: [blackboard](Board.md)
+- E19 맡김: 데스크톱 앱(Vue, Electron)의 뼈대와 화면 설계 문서, 루트에서 도는 Vitest 단위 테스트와 한 줄 테스트 명령을 맡겼다.
+  - 날짜: 2026-12-16
+  - 작업: M1-T1
+  - 주체: 리드 → desktop
+  - 근거: [blackboard](Board.md)
