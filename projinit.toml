@@ -23,10 +23,24 @@ questions = "now"
 
 [team]
 enabled = true
-lead_paths = ["knowledge/prospective/**", "knowledge/episodic/**", "knowledge/semantic/Facts.md", "knowledge/index.md", "projinit.toml", "knowledge/semantic/ProductVision.md", "knowledge/semantic/Architecture.md", "README.md"]
+lead_paths = ["knowledge/prospective/**", "knowledge/episodic/**", "knowledge/semantic/Facts.md", "knowledge/index.md", "projinit.toml", "knowledge/semantic/ProductVision.md", "knowledge/semantic/Architecture.md", "README.md", ".gitignore"]
 shared_read = []
 evaluator_model = ""
 slots = 4
+
+[team.roles.engine]
+description = "엔진 Python 패키지와 그 단위 테스트, 엔진 설계 문서, Python 프로젝트 설정"
+paths = ["src/roboframework/**", "tests/unit/roboframework/**", "tests/conftest.py", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine*.md"]
+read = []
+model = ""
+slot = "worker-1"
+
+[team.roles.desktop]
+description = "데스크톱 앱(Vue, Electron)과 그 단위 테스트, 화면 설계 문서"
+paths = ["src/desktop/**", "tests/unit/desktop/**", "knowledge/semantic/design/Desktop*.md"]
+read = []
+model = ""
+slot = "worker-2"
 
 [template]
 repository = "git@github.com:qazcdek/RoboFramework.git"
