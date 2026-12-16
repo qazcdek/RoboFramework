@@ -4,16 +4,10 @@
 
 ## 맡긴 일
 
-### M1-T1 → engine
-- 목표: 엔진 Python 패키지 `roboframework`의 뼈대를 uv 프로젝트로 만들고, 루트에서 `uv run pytest`로 단위 테스트가 돌게 한다. 문서 우선 절차대로 엔진 설계 문서 `knowledge/semantic/design/Engine.md`를 먼저 쓴다(패키지 구조, 이번에 만드는 심볼과 동작, 테스트 위치와 명령).
-- 범위: `pyproject.toml`, `uv.lock`, `.python-version`, `src/roboframework/**`, `tests/unit/roboframework/**`, `tests/conftest.py`(필요하면), `knowledge/semantic/design/Engine.md`.
-- 완료 조건: 루트에서 `uv run pytest`가 통과한다(테스트가 하나 이상 실제로 돈다). `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.1 projinit check`가 통과한다. 단, `Engine.md`가 인덱스에서 도달할 수 없다는 고아 문서 오류는 리드가 수락할 때 인덱스에 링크하므로 남아도 된다. `@stub:` 표시가 남지 않는다. 문서 ↔ 코드 포인터가 양방향으로 걸린다. 보고에 `.gitignore`에 더 넣어야 할 것이 있으면 적는다.
-- 참고: 공유 요약의 "시스템 구조 요약". 구성 요소 하위 패키지(API, 데이터 수집 등)의 실제 동작은 뒤 태스크의 일이니, 이번에는 패키지가 설치·임포트되고 테스트가 도는 데 필요한 최소한만 만든다. PyTorch는 모델 작업(M2)에서 더하므로 이번에 의존성에 넣지 않는다. pytest는 개발 의존성(`[dependency-groups]`)으로 둔다.
-
 ### M1-T1 → desktop
 - 목표: 데스크톱 앱의 뼈대를 Vue 3·TypeScript·Vite·Electron으로 만들고, 루트에서 Vitest로 단위 테스트가 돌게 한다. 문서 우선 절차대로 화면 설계 문서 `knowledge/semantic/design/Desktop.md`를 먼저 쓴다(폴더 구조, Electron 주 프로세스와 화면의 나눔, 이번에 만드는 심볼과 동작, 테스트 위치와 명령).
 - 범위: `package.json`, `package-lock.json`, `.npmrc`(필요하면), `src/desktop/**`, `tests/unit/desktop/**`, `knowledge/semantic/design/Desktop.md`.
-- 완료 조건: 루트에서 `npm test`가 Vitest로 `tests/unit/desktop/`의 테스트를 돌려 통과한다(테스트가 하나 이상 실제로 돈다). `npm run build`(또는 그에 해당하는 타입 검사·빌드)가 통과한다. `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.1 projinit check`가 통과한다. 단, `Desktop.md`의 고아 문서 오류는 리드가 수락할 때 인덱스에 링크하므로 남아도 된다. `@stub:` 표시가 남지 않는다. 문서 ↔ 코드 포인터가 양방향으로 걸린다. 보고에 리드가 `check.commands`에 넣을 **루트에서 한 줄로 실행하는 명령**을 적는다. CI는 `projinit check`만 돌리고 `npm install`을 따로 하지 않으므로, 그 명령이 의존성 설치(이미 설치됐으면 빨리 끝나야 한다)와 테스트를 함께 해야 한다. 테스트에는 Electron 실행 파일이 필요 없으니 설치 때 내려받지 않는 방법이 있으면 쓴다.
+- 완료 조건: 루트에서 `npm test`가 Vitest로 `tests/unit/desktop/`의 테스트를 돌려 통과한다(테스트가 하나 이상 실제로 돈다). `npm run build`(또는 그에 해당하는 타입 검사·빌드)가 통과한다. `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check`가 통과한다. 단, `Desktop.md`의 고아 문서 오류는 리드가 수락할 때 인덱스에 링크하므로 남아도 된다. `@stub:` 표시가 남지 않는다. 문서 ↔ 코드 포인터가 양방향으로 걸린다. 보고에 리드가 `check.commands`에 넣을 **루트에서 한 줄로 실행하는 명령**을 적는다. CI는 `projinit check`만 돌리고 `npm install`을 따로 하지 않으므로, 그 명령이 의존성 설치(이미 설치됐으면 빨리 끝나야 한다)와 테스트를 함께 해야 한다. 테스트에는 Electron 실행 파일이 필요 없으니 설치 때 내려받지 않는 방법이 있으면 쓴다.
 - 참고: 공유 요약의 "시스템 구조 요약". npm 설정(`package.json`)은 루트에 두고, 앱의 빌드·테스트 설정 파일(`vite.config.ts`, `vitest.config.ts`, `tsconfig.json` 등)은 `src/desktop/` 안에 두어 루트 스크립트가 부르게 한다. `node_modules/`가 `src/` 아래에 생기면 검사기가 그 안의 파일까지 검사해 실패하기 때문이다. `.vue` 파일은 포인터 검사 대상이 아니므로 화면 로직은 `.ts`에 두고 `.vue`는 표시만 맡긴다. 설정 파일(`*.config.ts`)도 코드 루트 안의 `.ts`라 `@doc:` 포인터가 필요하다. 이번에 엔진과 실제로 통신하지는 않는다. 엔진 API는 아직 정하지 않았다.
 
 ## 공유 요약

@@ -20,6 +20,8 @@
 - 2026-12-16: 팀에 역할이 없어 `engine`(worker-1)과 `desktop`(worker-2)을 만들고, 리드 범위에 `.gitignore`를 더했다(E16).
 - 2026-12-16: 검사기가 `.gitignore`와 상관없이 코드 루트 아래의 모든 코드 파일을 검사함을 확인했다(`src/desktop/node_modules/` 안의 `.ts` 파일에 포인터 오류가 났다). 그래서 npm 설정을 루트에 두기로 하고 시스템 구조의 디렉터리 표에 적었으며, `desktop` 범위에 루트 npm 설정 파일을 더했다(E17). `.gitignore`에 `node_modules/`, `.venv/` 등을 더했다.
 - 2026-12-16: blackboard를 만들고 `engine`(E18)과 `desktop`(E19)에 뼈대를 맡겼다.
+- 2026-12-16: 작업 도중 사용자 요청으로 ProjInit을 0.6.2로 올렸다(I2, E20). 별도 작업 폴더에서 올려 커밋했고, blackboard의 검사 명령도 0.6.2로 맞췄다.
+- 2026-12-16: `engine`이 엔진 뼈대를 보고했다(E21). 공개 심볼은 `roboframework.get_version()`과 `DISTRIBUTION_NAME`이고 `uv run pytest`로 2개가 통과한다. 평가자의 수락 권고(E22)를 받아 수락하고(E23) 인덱스의 상세 설계 표에 엔진 설계를 링크했다.
 
 ### 결정 사항
 - 리드는 작업 브랜치 규칙의 `m1-t1-…` 대신 이 클라우드 세션에 정해진 브랜치 `claude/sharp-galileo-un26de`에서 작업한다. 세션이 그 밖의 브랜치로 push하는 것을 허락받지 않았기 때문이다. PR을 열기 전에 사용자에게 브랜치 이름을 확인한다.
@@ -36,3 +38,9 @@
 - `knowledge/episodic/Board.md`
 - `knowledge/semantic/Architecture.md`
 - `.gitignore`
+- `knowledge/semantic/design/Engine.md`
+- `pyproject.toml`
+- `uv.lock`
+- `.python-version`
+- `src/roboframework/__init__.py`
+- `tests/unit/roboframework/test_package.py`
