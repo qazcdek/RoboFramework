@@ -15,6 +15,7 @@
 - 범위: I18과 같다.
 - 완료 조건: 자릿수 상수가 여섯째 자리이고, 설계 1.1과 8절(R7 행은 바뀐 것과 이유: 1억 원 배분이면 한 단위가 100원이라 주식 한 주 가격보다 훨씬 작다), 테스트의 기대값이 이 자릿수와 맞는다. `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.3 projinit check`가 통과한다.
 - 참고: I18과 한 번에 해도 된다. 보고는 작업마다 따로 낸다.
+- 고칠 점: `tests/unit/roboframework/models/test_values.py`의 `test_truncated_softmax_weights_sum_to_exactly_one`이 넷째 자리와 옛 기준 통화 규칙으로 기대값을 계산한다(완료 조건 미달, E89). 설계 1.1의 변환을 다시 계산하지 않는 `TargetWeights` 자체의 검사(예: 여섯째 자리 값들의 합이 정확히 1이면 받음)로 바꾸고 주석도 맞춘다. 변환은 `test_base.py`가 본다. I18의 변환 코드는 사용자 결정을 기다리므로 건드리지 않는다.
 
 ## 공유 요약
 
