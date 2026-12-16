@@ -4,7 +4,17 @@
 
 ## 맡긴 일
 
-없음
+### M1-T3 → models
+- 목표: 갈아 끼우는 투자 모델의 입출력 명세를 정한다. `roboframework.models`에 예측 모델 `PredictionModel`(통계량을 받아 예측값과 확신도를 낸다)과 매매 정책 `TradingPolicy`(통계량과 예측값을 받아 종목별 목표 비중을 낸다)의 추상 클래스, 그리고 모델마다 붙는 설명서 타입과 그것을 파일로 쓰고 읽는 함수를 만든다. 문서 우선 절차대로 설계 문서 `knowledge/semantic/design/Models.md`를 먼저 쓴다.
+- 범위: `src/roboframework/models/**`, `tests/unit/roboframework/models/**`, `knowledge/semantic/design/Models.md`.
+- 완료 조건: 루트에서 `uv run pytest`가 통과한다. 공개 동작마다 정상 경우와 실패 경우를 하나 이상 테스트한다(추상 클래스는 테스트 폴더 안의 가짜 구현으로 약속을 확인한다). `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check`가 통과한다. 단, `Models.md`의 고아 문서 오류는 리드가 수락할 때 인덱스에 링크하므로 남아도 된다. `@stub:`이 남지 않는다. 표준 라이브러리와 `roboframework.market`만 쓴다. 새 의존성(numpy, PyTorch 등)이 꼭 필요하면 `막힘`으로 올린다. 보고에 아래 "잠정 결정"을 따로 적는다.
+- 참고: 공유 요약 전부, 특히 "투자 모델 명세가 담아야 할 것". 시장·종목·봉 타입은 `roboframework.market`(`src/roboframework/market.py`, 설계 `knowledge/semantic/design/Connectors.md` 3절)을 가져다 쓰고 다시 만들지 않는다. 외부 연결 설계 1절의 관례(바꿀 수 없는 dataclass를 만들 때 검사, 공개 메서드가 검사하고 구현은 `_` 보호 메서드만 채움)를 따르면 엔진 안에서 일관된다. 실제 모델(기본 제공 모델)은 M2의 일이니 만들지 않는다. 잠정 결정: 설명서의 파일 형식처럼 아직 정하지 않은 것은 네가 권하는 안으로 정해 설계 문서에 적고, 보고에 정한 것과 다른 선택지, 고른 이유를 적는다.
+
+### I7 → engine
+- 목표: 엔진 설계(`knowledge/semantic/design/Engine.md`) 2절의 패키지 구조 그림과 설명에 지금 있는 하위 모듈 `market`, `llm`, `broker`, `marketdata`, `services`를 더하고, 각 모듈의 설계 문서(`Connectors.md`, `Deploy.md`)로 링크한다. `models`는 M1-T3이 동시에 만드는 중이니 이름과 한 줄 설명만 적고 링크는 걸지 않는다(설계 문서 `Models.md`가 아직 없다).
+- 범위: `knowledge/semantic/design/Engine.md`.
+- 완료 조건: `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check`가 통과한다(models 범위 파일에서 난 오류는 빼고 보고한다). 코드는 바꾸지 않는다.
+- 참고: 공유 요약의 "시스템 구조 요약"의 엔진 패키지 모듈 목록. 각 모듈이 무엇을 담는지는 `src/roboframework/` 코드와 `Connectors.md`, `Deploy.md`에서 읽는다.
 
 ## 공유 요약
 
@@ -34,3 +44,12 @@
 - `BrokerClient`: 계좌 잔고, 보유 종목, 미체결 주문 조회, 주문 내기와 취소. 연결된 계좌가 모의인지 실전인지 알 수 있어야 하고, 실전은 명시적으로 켜야만 쓰게 한다. 엔진이 다시 켜질 때 잔고와 미체결 주문을 맞춰 볼 수 있어야 한다.
 - `MarketDataSource`: 종목 정보, 일봉, 분봉. 국내와 미국 시장을 함께 다룬다. 시각은 시간대가 있는 값으로 다룬다.
 - 시장 타입(`roboframework.market`): 시장, 종목, 시세 등 위 세 클래스와 M1-T3의 투자 모델 설명서(대상 시장)가 함께 쓰는 타입. 옵션과 선물로 넓힐 때 깨지지 않게 둔다.
+
+### 투자 모델 명세가 담아야 할 것
+- 근거: `knowledge/semantic/Architecture.md` 3절, `knowledge/semantic/ProductVision.md` 4.4·5절, E8.
+- 다른 코드는 추상 클래스만 안다. 모델은 모듈처럼 갈아 끼우고, 나중에 모델을 사고파는 플랫폼으로 넓혀도 설계가 막지 않아야 한다(지금은 범위 밖).
+- `PredictionModel`: 통계량을 받아 예측값과 확신도를 낸다. `TradingPolicy`: 통계량과 예측값을 받아 목표 비중을 낸다. 목표 비중은 자금 배분과 위험 관리를 거쳐서만 주문이 된다(`추론 → 자금 배분 → 위험 관리 → 주문`). 모델은 증권사, LLM, 키에 닿지 않는다(`roboframework.broker`, `roboframework.llm`을 가져오지 않는다).
+- 모델 안의 학습·추론은 부동소수점을 써도 된다. 금액·수량 계산으로 넘어가는 값의 경계는 설계에서 분명히 한다.
+- 설명서 항목: 입출력 형식(어떤 통계량을 받고 무엇을 내는지), 대상 시장, 보유 주기, 학습 기간, 필요한 데이터(시장, 봉 주기), 버전, 백테스트 결과.
+- 진화가 볼 수 없는 검증 구간을 둔다. 이 구간과 모의투자를 통과한 모델만 실전 투자에 쓴다. 그래서 설명서의 성과 기록은 학습에 쓴 구간과 검증 구간을 구분할 수 있어야 한다.
+- 에이전트와 모델의 코드는 나중에 격리해 실행한다(격리 방식은 미결정). 설명서는 코드를 실행하지 않고도 읽을 수 있어야 한다.
