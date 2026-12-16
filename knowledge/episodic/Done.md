@@ -2,6 +2,65 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md).
 
+## I27 수집기가 연속으로 실패하면 멈추게 하기
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 관련 이슈: I38
+- 근거 문서: [외부 연결 설계](../semantic/design/Connectors.md), [시세 저장과 수집 설계](../semantic/design/Data.md)
+- 참고 자료: `reference/api/kis/실제응답확인.md`, `reference/api/kis/호출유량안내.md`, `reference/api/data-go-kr/금융위원회_시세정보.md`
+
+### 계획
+- 지금 시세 구현은 연결 끊김과 형식이 다른 응답을 같은 예외로 내므로, connectors가 예외에 에러 종류를 붙이고 실제 에러 코드를 종류에 잇는다.
+- data가 종류마다의 처리를 설계의 표로 적고 분봉 수집기와 일봉 수집기에 함께 쓴다.
+
+### 진행 기록
+- 2026-12-16: 사용자가 기준을 정했다(E190). connectors와 data에 맡겼다(E194, E195).
+- 2026-12-16: connectors의 에러 종류와 코드표를 수락했다(E210, E216, E230). data의 고친 보고를 받았다(E225).
+- 2026-12-16: data의 실패 처리를 수락했다(E244). 같은 종목들이 날마다 실패할 때 남은 한계는 I38로 고친다(E245).
+- 2026-12-16: I38을 수락했다(E252, E254). 매일 도는 서비스를 만들 때 분봉 수집은 1년 전부터 부른다. 사실·결정 목록에 올릴 것은 없었다. 기준은 설계 8절이 정본이다.
+
+### 결정 사항
+- 같은 이유로 연속 3번 실패하면 멈추고, 에러 종류마다 정한 처리를 그대로 구현한다(사용자 결정, E190).
+- 횟수는 수집기 한 곳에서만 센다. 한국투자증권 구현이 안에서 스스로 다시 부르면(지금 기본 5번) 3번 기준이 지켜지지 않으므로 그 기본값을 0으로 바꾼다.
+- I27 connectors는 평가자의 수락 권고와 달리 반려했다(E209). 일부만 올라온 날을 세 번 실패로 세고 멈추면 E190과 어긋나고, data가 같은 종류를 지금 구현하는 중이라 나중에 고치면 두 번 일하게 되기 때문이다.
+- 한 종목의 값만 저장할 수 없으면 적고 넘어가고, 한 공급원이 멈춰도 다른 공급원은 계속한다(사용자 결정, E228).
+
+### 변경 파일
+- `knowledge/prospective/Issue.md`
+- `knowledge/episodic/Ongoing.md`
+- `reference/api/kis/실제응답확인.md`
+- `reference/api/data-go-kr/금융위원회_시세정보.md`
+- `knowledge/semantic/Reference.md`
+- `knowledge/semantic/design/Connectors.md`
+- `src/roboframework/marketdata/__init__.py`
+- `src/roboframework/marketdata/source.py`
+- `src/roboframework/marketdata/http.py`
+- `src/roboframework/marketdata/kis.py`
+- `src/roboframework/marketdata/datagokr.py`
+- `tests/unit/roboframework/marketdata/test_source.py`
+- `tests/unit/roboframework/marketdata/test_http.py`
+- `tests/unit/roboframework/marketdata/test_kis.py`
+- `tests/unit/roboframework/marketdata/test_datagokr.py`
+- `knowledge/semantic/design/Data.md`
+- `src/roboframework/collector/__init__.py`
+- `src/roboframework/collector/failures.py`
+- `src/roboframework/collector/minute_bars.py`
+- `src/roboframework/collector/daily_bars.py`
+- `src/roboframework/storage/__init__.py`
+- `src/roboframework/storage/collection_state.py`
+- `tests/unit/roboframework/collector/test_failures.py`
+- `tests/unit/roboframework/collector/test_minute_collector.py`
+- `tests/unit/roboframework/storage/test_collection_state.py`
+
+### 결과
+- 수집기가 에러를 아홉 종류로 나눠 표대로 다시 시도하거나 멈추고, 멈춘 이유와 사용자가 할 일을 파일에 남긴다. 분봉과 일봉 수집기가 함께 쓴다.
+- 늘 실패하는 종목이 있어도 나머지를 먼저 받고, 실패한 것은 오래된 것부터 다시 받는다.
+- 한국투자증권 에러 코드 가운데 일부와 하루 한도가 0시에 풀린다는 것은 추정이다. 설계의 코드표에 추정이라고 적었다.
+
+### 검증
+- 평가자가 에러 종류마다 사용자 기준(E190)과 견주고, 늘 실패하는 종목이 있는 수집을 여러 날 흉내 내 확인했다(E219, E237, E252). 작업 끝의 `uv run pytest`는 1517개 통과, 3개 건너뜀이다.
+
 ## I28 분봉을 애프터마켓이 끝나는 20시까지 받게 고치기
 
 - 시작일: 2026-12-16

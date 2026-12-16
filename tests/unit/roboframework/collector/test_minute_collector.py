@@ -49,7 +49,7 @@ def stock(symbol: str) -> Instrument:
 
 
 REF, A, B, C = stock("005930"), stock("000001"), stock("000002"), stock("000003")
-D = stock("000004")
+D, E = stock("000004"), stock("000005")
 
 
 def failure(kind: FailureKind, code: str | None = None) -> MarketDataError:
@@ -425,7 +425,8 @@ def test_always_failing_instruments_do_not_block_other_failures(
             with contextlib.suppress(CollectionStopped):
                 setup.build().collect_days([A, B, C, D], MONDAY, TUESDAY)
 
-    run(5)
+    # 한 번에 멈추는 종류는 실행마다 하나씩만 앞으로 간다.
+    run(6)
     assert setup.statuses(TUESDAY) == {
         "000001": CollectionStatus.RECEIVED,
         "000002": CollectionStatus.RECEIVED,
@@ -438,6 +439,75 @@ def test_always_failing_instruments_do_not_block_other_failures(
     setup.source.minute_calls.clear()
     run(3)
     assert set(setup.source.minute_calls) == {(item.symbol, MONDAY) for item in (A, B, C)}
+
+
+def run_daily(setup: Setup, days: list[date], lookback: int, learned: int) -> None:
+    """거래일마다 저녁에 한 번씩, 최근 lookback일을 받는다. 멈춰도 다음 날 다시 한다.
+
+    늘 실패하는 종목이 모두 적히는 learned번 뒤부터는 건강한 종목을 그날 받아야 한다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    for day in days:
+        setup.now = datetime.combine(day, time(21), KST)
+        if day == days[4]:
+            setup.source.errors.pop((D.symbol, days[1]), None)
+        with contextlib.suppress(CollectionStopped):
+            setup.build().collect_days([A, B, C, D, E], day - timedelta(days=lookback), day)
+        if day >= days[learned]:
+            assert setup.statuses(day)[E.symbol] is CollectionStatus.RECEIVED
+
+
+@pytest.mark.parametrize(
+    "kind", [FailureKind.INSTRUMENT, FailureKind.UNKNOWN, FailureKind.MALFORMED]
+)
+def test_daily_runs_reach_old_failures_past_always_failing_ones(
+    setup: Setup, kind: FailureKind
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#86-실패한-것의-차례"""
+    days = [MONDAY + timedelta(days=offset) for offset in range(21)]
+    days = [day for day in days if day.weekday() < 5]
+    assert len(days) == 15
+    setup.source.trading_days = days
+    for day in days:
+        for instrument in (A, B, C):
+            setup.source.errors[(instrument.symbol, day)] = failure(kind, "E1")
+    setup.source.errors[(D.symbol, days[1])] = failure(FailureKind.INSTRUMENT, "E2")
+    learned = 1 if kind is FailureKind.INSTRUMENT else 3
+    run_daily(setup, days, lookback=30, learned=learned)
+    assert setup.statuses(days[1])[D.symbol] is CollectionStatus.RECEIVED
+    assert all(setup.statuses(day)[E.symbol] is CollectionStatus.RECEIVED for day in days)
+    # 늘 실패하는 종목도 새 날까지 계속 차례가 온다.
+    for instrument in (A, B, C):
+        asked = {day for symbol, day in setup.source.minute_calls if symbol == instrument.symbol}
+        assert len(asked) > 1
+
+
+def test_healthy_instruments_come_first_even_when_only_today_is_asked(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#86-실패한-것의-차례"""
+    days = [MONDAY + timedelta(days=offset) for offset in range(5)]
+    setup.source.trading_days = days
+    for day in days:
+        for instrument in (A, B, C):
+            setup.source.errors[(instrument.symbol, day)] = failure(FailureKind.INSTRUMENT, "E1")
+    run_daily(setup, days, lookback=0, learned=1)
+
+
+def test_recovered_instrument_is_healthy_again(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#86-실패한-것의-차례"""
+    setup.source.errors[(A.symbol, FRIDAY)] = failure(FailureKind.INSTRUMENT, "E1")
+    setup.now = datetime.combine(FRIDAY, time(21), KST)
+    setup.collector.collect_days([A, B], FRIDAY, FRIDAY)
+    setup.now = datetime.combine(MONDAY, time(21), KST)
+    setup.collector.collect_day([A, B], MONDAY)
+    setup.now = datetime.combine(TUESDAY, time(21), KST)
+    setup.source.minute_calls.clear()
+    setup.collector.collect_days([A, B], FRIDAY, TUESDAY)
+    assert setup.source.minute_calls == [
+        (A.symbol, TUESDAY),
+        (B.symbol, TUESDAY),
+        (A.symbol, FRIDAY),
+    ]
 
 
 def test_source_message_is_not_written_anywhere(

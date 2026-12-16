@@ -200,55 +200,6 @@
 - `tests/unit/roboframework/storage/test_collection_state.py`
 - `tests/unit/roboframework/collector/test_daily_collector.py`
 
-## I27 수집기가 연속으로 실패하면 멈추게 하기
-
-- 시작일: 2026-12-16
-- 관련 이슈: I38
-- 근거 문서: [외부 연결 설계](../semantic/design/Connectors.md), [시세 저장과 수집 설계](../semantic/design/Data.md)
-- 참고 자료: `reference/api/kis/실제응답확인.md`, `reference/api/kis/호출유량안내.md`, `reference/api/data-go-kr/금융위원회_시세정보.md`
-
-### 계획
-- 지금 시세 구현은 연결 끊김과 형식이 다른 응답을 같은 예외로 내므로, connectors가 예외에 에러 종류를 붙이고 실제 에러 코드를 종류에 잇는다.
-- data가 종류마다의 처리를 설계의 표로 적고 분봉 수집기와 일봉 수집기에 함께 쓴다.
-
-### 진행 기록
-- 2026-12-16: 사용자가 기준을 정했다(E190). connectors와 data에 맡겼다(E194, E195).
-- 2026-12-16: connectors의 에러 종류와 코드표를 수락했다(E210, E216, E230). data의 고친 보고를 받았다(E225).
-- 2026-12-16: data의 실패 처리를 수락했다(E244). 같은 종목들이 날마다 실패할 때 남은 한계는 I38로 고친다(E245).
-
-### 결정 사항
-- 같은 이유로 연속 3번 실패하면 멈추고, 에러 종류마다 정한 처리를 그대로 구현한다(사용자 결정, E190).
-- 횟수는 수집기 한 곳에서만 센다. 한국투자증권 구현이 안에서 스스로 다시 부르면(지금 기본 5번) 3번 기준이 지켜지지 않으므로 그 기본값을 0으로 바꾼다.
-- I27 connectors는 평가자의 수락 권고와 달리 반려했다(E209). 일부만 올라온 날을 세 번 실패로 세고 멈추면 E190과 어긋나고, data가 같은 종류를 지금 구현하는 중이라 나중에 고치면 두 번 일하게 되기 때문이다.
-- 한 종목의 값만 저장할 수 없으면 적고 넘어가고, 한 공급원이 멈춰도 다른 공급원은 계속한다(사용자 결정, E228).
-
-### 변경 파일
-- `knowledge/prospective/Issue.md`
-- `knowledge/episodic/Ongoing.md`
-- `reference/api/kis/실제응답확인.md`
-- `reference/api/data-go-kr/금융위원회_시세정보.md`
-- `knowledge/semantic/Reference.md`
-- `knowledge/semantic/design/Connectors.md`
-- `src/roboframework/marketdata/__init__.py`
-- `src/roboframework/marketdata/source.py`
-- `src/roboframework/marketdata/http.py`
-- `src/roboframework/marketdata/kis.py`
-- `src/roboframework/marketdata/datagokr.py`
-- `tests/unit/roboframework/marketdata/test_source.py`
-- `tests/unit/roboframework/marketdata/test_http.py`
-- `tests/unit/roboframework/marketdata/test_kis.py`
-- `tests/unit/roboframework/marketdata/test_datagokr.py`
-- `knowledge/semantic/design/Data.md`
-- `src/roboframework/collector/__init__.py`
-- `src/roboframework/collector/failures.py`
-- `src/roboframework/collector/minute_bars.py`
-- `src/roboframework/collector/daily_bars.py`
-- `src/roboframework/storage/__init__.py`
-- `src/roboframework/storage/collection_state.py`
-- `tests/unit/roboframework/collector/test_failures.py`
-- `tests/unit/roboframework/collector/test_minute_collector.py`
-- `tests/unit/roboframework/storage/test_collection_state.py`
-
 ## M2-T5 사람이 쓴 전략 하나를 통계량으로 바꾸고 예측 모델 학습과 저장
 
 - 시작일: 2026-12-16
@@ -263,12 +214,15 @@
 - 2026-12-16: 사용자가 첫 전략을 중기 모멘텀으로 정했다(E191). 통계량 설계와 계산을 models에 맡겼다(E198).
 - 2026-12-16: 통계량 계산을 수락했다(E206, E215, E232). 모델의 학습과 저장을 맡겼다(E235).
 - 2026-12-16: 모델 학습과 저장의 보고와 평가를 받았다(E240, E241). 저장 형식과 공개 인터페이스를 사용자에게 묻는다.
+- 2026-12-16: 고친 보고를 수락했다(E253, E255). 실제 시세로 학습하는 일은 전체 일봉을 받은 뒤에 한다(E248).
 
 ### 결정 사항
 - 첫 전략은 일봉 종가만 쓰는 중기 모멘텀이다(사용자 결정, E191).
 - 기간 길이와 시장 평균의 뜻은 잠정 결정이다(R13).
 - 통계량 모듈의 공개 인터페이스를 확정한다(사용자 결정, E229).
 - 이력이 모자라거나 거래가 끊긴 종목의 처리는 잠정 결정이다(R14).
+- 모델은 폴더 하나에 JSON 파일 둘로 저장하고 덮어쓰지 못하며, 바뀐 파일은 체크섬으로 알아낸다(사용자 결정, E246).
+- 첫 모델은 순위 점수의 선형 회귀이고 확신도는 0.5다. 공개 인터페이스를 확정한다(사용자 결정, E247).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -287,3 +241,33 @@
 - `tests/unit/roboframework/features/test_series.py`
 - `tests/unit/roboframework/features/test_past.py`
 - `tests/unit/roboframework/features/test_future.py`
+- `src/roboframework/models/__init__.py`
+- `src/roboframework/models/_ranks.py`
+- `src/roboframework/models/rank_linear.py`
+- `src/roboframework/models/training.py`
+- `src/roboframework/models/model_folder.py`
+- `tests/unit/roboframework/models/test_ranks.py`
+- `tests/unit/roboframework/models/test_rank_linear.py`
+- `tests/unit/roboframework/models/test_training.py`
+- `tests/unit/roboframework/models/test_model_folder.py`
+
+## M2-T7 예측값으로 목표 비중을 내는 단순 정책으로 처음부터 끝까지 백테스트
+
+- 시작일: 2026-12-16
+- 근거 문서: [투자 모델 설계](../semantic/design/Models.md), [백테스트 설계](../semantic/design/Backtest.md), [검토 대기 목록의 R15](../prospective/ReviewQueue.md)
+- 참고 자료: 없음
+
+### 계획
+- models가 단순 매매 정책을, backtest가 모델과 정책을 묶는 전략과 워크포워드 실행을 만든다.
+- 전체 일봉을 받은 뒤 실제 시세로 학습과 백테스트를 돌린다. 잠근 마지막 20% 구간은 이 작업에서 평가하지 않는다.
+
+### 진행 기록
+- 2026-12-16: 두 역할에 맡겼다(E256, E257).
+
+### 결정 사항
+- 종목 수와 바꾸는 주기는 잠정 결정이다(R15).
+
+### 변경 파일
+- `knowledge/prospective/Roadmap.md`
+- `knowledge/prospective/ReviewQueue.md`
+- `knowledge/episodic/Ongoing.md`

@@ -20,9 +20,13 @@ from .manifest_json import (
     read_manifest,
     write_manifest,
 )
+from .model_folder import ModelFileError, load_model, save_model
+from .rank_linear import UNMEASURED_CONFIDENCE, RankLinearModel
+from .training import RankCorrelation, measure_rank_correlation, train_rank_linear_model
 from .values import Forecast, Observation, Prediction, TargetWeights
 
 __all__ = [
+    "UNMEASURED_CONFIDENCE",
     "DataRequirement",
     "Evaluation",
     "EvaluationSplit",
@@ -30,16 +34,23 @@ __all__ = [
     "HoldingPeriod",
     "ManifestFormatError",
     "ModelError",
+    "ModelFileError",
     "ModelKind",
     "ModelManifest",
     "Observation",
     "Period",
     "Prediction",
     "PredictionModel",
+    "RankCorrelation",
+    "RankLinearModel",
     "TargetWeights",
     "TradingPolicy",
+    "load_model",
     "manifest_from_json",
     "manifest_to_json",
+    "measure_rank_correlation",
     "read_manifest",
+    "save_model",
+    "train_rank_linear_model",
     "write_manifest",
 ]

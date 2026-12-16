@@ -32,6 +32,8 @@ _LOG = logging.getLogger(__name__)
 _MARKET = Market.KR
 # 애프터마켓의 마지막 봉이 끝나는 20시에, 공급원에 다 반영될 여유 30분을 더한 시각.
 _SETTLED_AT = time(20, 30)
+# 하루만 받으라고 해도 최근에 실패한 종목을 알 수 있도록 더 거슬러 볼 기간.
+_FAILURE_LOOKBACK = timedelta(days=14)
 
 
 class SessionNotSettledError(ValueError):
@@ -207,15 +209,38 @@ class MinuteBarCollector:
         self, instruments: Sequence[Instrument], start: date, end: date
     ) -> tuple[DayResult, ...]:
         """빠진 날을 오랜 날부터 받는다. 멈췄으면 다시 불러 이어 받는다."""
-        failed_at: dict[tuple[date, Instrument], datetime | None] = {}
-        for missing in self.find_missing(instruments, start, end):
+        missing_days = self.find_missing(instruments, start, end)
+        unresolved = self._unresolved_failures(start, end) if missing_days else {}
+        untried: dict[tuple[date, Instrument], datetime | None] = {}
+        failed: dict[tuple[date, Instrument], datetime | None] = {}
+        for missing in missing_days:
             records = self._read_records(missing.day)
             for item in missing.instruments:
                 record = records.get(item.symbol)
-                is_failed = record is not None and record.status is CollectionStatus.FAILED
-                failed_at[missing.day, item] = record.collected_at if is_failed else None
+                if record is not None and record.status is CollectionStatus.FAILED:
+                    failed[missing.day, item] = record.collected_at
+                else:
+                    # 새 날이라도 풀리지 않은 종목이면, 앞에서 멈추지 않게 실패한 것과 함께 세운다.
+                    untried[missing.day, item] = unresolved.get(item.symbol)
+        # 차례가 같으면 새 날이 먼저다. 한 날만 늘 실패하는 종목의 다른 날이 밀리지 않는다.
+        failed_at = untried | failed
         turns = groupby(in_turn(failed_at, failed_at.get), key=lambda turn: turn[0])
         return tuple(self.collect_day([item for _, item in group], day) for day, group in turns)
+
+    def _unresolved_failures(self, start: date, end: date) -> dict[str, datetime]:
+        """마지막 시도가 실패한 종목의 그 시각을 돌려준다. 받을 기간보다 앞의 기록도 본다."""
+        latest: dict[str, CollectionRecord] = {}
+        day = start - _FAILURE_LOOKBACK
+        while day <= end:
+            for symbol, record in self._read_records(day).items():
+                if symbol not in latest or record.collected_at > latest[symbol].collected_at:
+                    latest[symbol] = record
+            day += timedelta(days=1)
+        return {
+            symbol: record.collected_at
+            for symbol, record in latest.items()
+            if record.status is CollectionStatus.FAILED
+        }
 
     def _trading_days(self, start: date, end: date) -> list[date]:
         now = self._clock()

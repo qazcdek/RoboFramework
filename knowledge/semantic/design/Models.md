@@ -6,7 +6,7 @@
 
 - 투자 모델은 둘로 나눈다. 예측 모델 `PredictionModel`은 통계량을 받아 종목별 예측값과 확신도를 내고, 매매 정책 `TradingPolicy`는 통계량과 예측을 받아 종목별 목표 비중을 낸다. 둘을 나눠 같은 예측 모델에 다른 정책을, 같은 정책에 다른 예측 모델을 붙일 수 있게 한다.
 - 다른 코드는 추상 클래스와 이 문서의 값 타입만 안다. 실제 모델(기본 제공 모델)은 M2에서 이 클래스를 상속해 만든다. 나중에 모델을 사고파는 플랫폼으로 넓혀도 모델은 설명서와 이 두 클래스로만 드러나므로 설계를 바꾸지 않아도 된다.
-- 목표 비중은 주문이 아니다. 목표 비중은 `추론 → 자금 배분 → 위험 관리 → 주문` 순서로 자금 배분과 위험 관리를 거쳐서만 주문이 된다. 그래서 모델은 증권사와 LLM과 키에 닿지 않는다. `roboframework.models`는 `roboframework.market`과 표준 라이브러리만 가져오고, `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다.
+- 목표 비중은 주문이 아니다. 목표 비중은 `추론 → 자금 배분 → 위험 관리 → 주문` 순서로 자금 배분과 위험 관리를 거쳐서만 주문이 된다. 그래서 모델은 증권사와 LLM과 키에 닿지 않는다. `roboframework.models`는 `roboframework.market`, `roboframework.features`, 표준 라이브러리만 가져오고, `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. `roboframework.features`는 [기본 제공 모델](#10-기본-제공-모델)만 쓴다.
 - 외부 연결과 같은 관례를 따른다([외부 연결 설계의 원칙](Connectors.md#1-원칙)). 값 타입은 바꿀 수 없는 dataclass(`frozen=True`, 키워드 전용)이고 만들 때 값을 검사한다. 타입이 틀리면 `TypeError`, 값이 틀리면 `ValueError`다. 추상 클래스의 공개 메서드는 입력을 검사하고, 구현이 채우는 보호 메서드(`_` 접두사)를 부른 뒤, 결과가 약속을 지키는지 검사한다. 구현은 보호 메서드와 설명서 속성만 채운다. 모든 호출은 동기다.
 - 시각은 모두 시간대가 있는 `datetime`이고 `require_aware`로 검사한다.
 - 설명서는 코드를 실행하지 않고 읽을 수 있는 JSON 파일로도 둔다([7. 설명서 파일](#7-설명서-파일)). 모델 코드는 나중에 격리해 실행하므로, 모델을 고르거나 검토하는 쪽이 모델 코드를 불러오지 않고도 무엇을 받고 내는지, 어떤 성과를 냈는지 알아야 하기 때문이다.
@@ -40,11 +40,15 @@ src/roboframework/models/
 ├── values.py          # 통계량, 예측, 목표 비중
 ├── base.py            # PredictionModel, TradingPolicy, ModelError
 ├── manifest.py        # 설명서 타입
-└── manifest_json.py   # 설명서를 JSON 파일로 쓰고 읽기
+├── manifest_json.py   # 설명서를 JSON 파일로 쓰고 읽기
+├── _ranks.py          # 종목군 안의 순위와 순위 상관
+├── rank_linear.py     # 기본 제공 예측 모델 RankLinearModel
+├── training.py        # RankLinearModel의 학습과 순위 상관 측정
+└── model_folder.py    # RankLinearModel을 폴더에 저장하고 읽기
 ```
 
-- 패키지 루트 [roboframework.models](../../../src/roboframework/models/__init__.py)가 `values`, `base`, `manifest`, `manifest_json`의 공개 심볼을 다시 내보내므로 `from roboframework.models import PredictionModel`처럼 가져온다. `_checks`는 내보내지 않는다.
-- 기본 제공 모델(M2)은 이 패키지 아래에 하위 모듈이나 하위 패키지로 더한다.
+- 패키지 루트 [roboframework.models](../../../src/roboframework/models/__init__.py)가 `_checks`와 `_ranks`를 뺀 모듈의 공개 심볼을 다시 내보내므로 `from roboframework.models import PredictionModel`처럼 가져온다. 학습 함수 안에서만 쓰는 `fit_coefficients`도 내보내지 않는다.
+- 기본 제공 모델은 [10. 기본 제공 모델](#10-기본-제공-모델)에 있다.
 
 ## 3. 값 검사
 
@@ -240,7 +244,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 
 아직 정하지 않은 것이다.
 
-- 모델의 학습 방법, 학습한 가중치를 저장하고 불러오는 방법은 학습 구성 요소와 기본 제공 모델을 만드는 작업(M2)에서 정한다. 이 문서의 추상 클래스는 학습된 모델의 추론만 정한다.
+- 기본 제공 모델이 아닌 모델의 학습 방법과 저장 형식. 추상 클래스는 학습된 모델의 추론만 정하고, 학습과 저장은 모델마다 정한다([10. 기본 제공 모델](#10-기본-제공-모델)).
 - 성과 지표의 이름과 계산 방법은 백테스트 작업에서 정한다.
 - 격리 실행 방식이 정해지면, 격리 경계를 넘는 값(통계량, 예측, 목표 비중)의 직렬화 형식을 정한다.
 
@@ -256,3 +260,95 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 | [models/test_base](../../../tests/unit/roboframework/models/test_base.py) | [5. 추상 클래스](#5-추상-클래스): 설명서와 통계량 검사, 예측과 결정의 결과 검사, 정책의 `float` 비중을 합이 정확히 1인 `Decimal` 비중으로 바꾸기(잘린 몫이 그 통화 현금에만 감, 통화마다 현금을 더함, 무작위 softmax에서 늘 유효함, 허용 오차 밖의 합과 음수는 `ModelError`), 예외 감싸기, 증권사·LLM 패키지를 가져오지 않음 |
 | [models/test_manifest](../../../tests/unit/roboframework/models/test_manifest.py) | [6. 설명서](#6-설명서): 기간, 보유 주기, 필요 데이터, 성과 기록, 설명서 필드 검사와 성과 기록의 구간 규칙 |
 | [models/test_manifest_json](../../../tests/unit/roboframework/models/test_manifest_json.py) | [7. 설명서 파일](#7-설명서-파일): 쓰고 읽어 같은 설명서가 됨, 정해진 바이트, 형식 오류 |
+| [models/test_ranks](../../../tests/unit/roboframework/models/test_ranks.py) | [10.1 모델의 식](#101-모델의-식)과 [10.4 순위 상관](#104-순위-상관): 순위, 동점, 순위 상관 |
+| [models/test_rank_linear](../../../tests/unit/roboframework/models/test_rank_linear.py) | [10.2 RankLinearModel](#102-ranklinearmodel): 손으로 계산한 예측, 고정한 확신도, 계수와 설명서의 검사 |
+| [models/test_training](../../../tests/unit/roboframework/models/test_training.py) | [10.3 학습](#103-학습)과 [10.4 순위 상관](#104-순위-상관): 정답 계수 되찾기, 학습 기간 뒤의 값을 바꿔도 같은 계수, 같은 입력에 같은 계수, 설명서, 구할 수 없는 계수, 검증 기간의 순위 상관 |
+| [models/test_model_folder](../../../tests/unit/roboframework/models/test_model_folder.py) | [10.5 저장](#105-저장): 읽은 모델의 같은 예측, 쓰다가 멈춤, 덮어쓰기 거부, 깨졌거나 설명서와 맞지 않는 파일, 두 파일의 값과 바이트를 하나씩 바꿔 보기 |
+
+## 10. 기본 제공 모델
+
+첫 예측 모델은 중기 모멘텀 전략에 쓰는 선형 회귀 하나다. 통계량, 종목군, 예측 대상은 [통계량 설계](Features.md)가 정한다. 목적은 돈을 버는 것보다 학습부터 추론까지 제대로 도는지 확인하는 것이라, 사람이 계수를 읽을 수 있는 가장 단순한 모델로 둔다.
+
+### 10.1 모델의 식
+
+`예측값 = Σ 계수(통계량) × 점수(통계량)`
+
+- **점수**는 그날 종목군 안의 순위를 −0.5(가장 작음)부터 0.5(가장 큼)까지 고르게 편 값이다. 종목이 n개이고 작은 쪽부터 센 순위가 r(0부터)이면 `r ÷ (n − 1) − 0.5`다. 값이 같은 종목은 순위의 평균을 함께 받는다. 종목이 하나이거나 모든 값이 같으면 0이다. 학습과 예측이 같은 [rank_scores](../../../src/roboframework/models/_ranks.py#rank_scores)로 계산한다.
+- 거래대금은 수백억이고 수익률은 0.1이라 그대로는 계수를 견줄 수 없다. 순위로 바꾸면 통계량 넷이 같은 크기가 되고, 값이 몇 배 튄 종목 하나가 계수를 끌고 가지 않는다.
+- 그래서 계수는 "다른 통계량이 같을 때, 그 통계량이 종목군에서 가장 큰 종목과 가장 작은 종목의 20거래일 예측 수익률 차이"로 읽는다. 0.02면 2%p다.
+- 절편은 없다. 예측 대상이 그날 종목군 평균을 뺀 값이고 점수의 평균도 0이라 절편은 늘 0이다.
+- 점수는 함께 넣은 종목에 따라 달라진다. 예측할 때도 그날의 종목군 전체를 `Observation` 하나에 넣어야 한다. 일부만 넣으면 오류 없이 다른 값이 나온다.
+
+### 10.2 RankLinearModel
+
+[RankLinearModel](../../../src/roboframework/models/rank_linear.py#RankLinearModel)`(*, manifest: ModelManifest, coefficients: Mapping[str, float])`은 위 식으로 예측하는 `PredictionModel`이다. 만든 뒤 바꿀 수 없다.
+
+- `manifest`, `coefficients`(읽기 전용, 설명서의 `features` 순서) 속성이 있다.
+- 타입이 틀리면 `TypeError`. 설명서가 예측 모델이 아니거나, `features`가 비었거나, 계수의 이름이 `features`와 다르거나, 계수가 유한하지 않으면 `ValueError`다.
+- 종목 모두에 예측을 준다.
+- **확신도는 모든 종목에 `UNMEASURED_CONFIDENCE`(0.5)다.** 이 모델은 종목마다 예측이 얼마나 믿을 만한지 재지 않는다. 0.5는 확률이 아니라 "재지 않았다"는 표시이고, 매매 정책은 이 모델의 확신도로 종목을 가리지 않는다. 얼마나 맞는지는 [순위 상관](#104-순위-상관)으로 본다.
+
+### 10.3 학습
+
+[train_rank_linear_model](../../../src/roboframework/models/training.py#train_rank_linear_model)`(trading_days: Sequence[date], series: Mapping[Instrument, DailySeries], *, start: date, end: date, version: str) -> RankLinearModel`
+
+- `start`와 `end`는 학습 기간의 첫날과 마지막 날(양 끝 포함)이다. [walk_forward](Backtest.md#62-워크포워드)의 `training_start`, `training_end`를 그대로 넣는다.
+- **`end` 뒤의 자료는 학습에 들어가지 않는다.** 통계량을 재는 날은 `start`부터, 20거래일 뒤가 `end`를 넘지 않는 날까지다. 그래서 마지막 20거래일은 정답으로만 쓴다. `start` 앞의 시세는 통계량을 계산하는 데만 쓴다.
+- 계수는 [fit_coefficients](../../../src/roboframework/models/training.py#fit_coefficients)`(features, targets) -> dict[str, float]`가 최소제곱으로 구한다. `compute_features`와 `compute_future_excess_returns`의 결과를 받아, 모든 날 모든 종목을 같은 무게로 놓고 예측과 정답의 차이를 제곱한 합이 가장 작은 계수를 정규방정식으로 푼다. 식으로 바로 풀고 무작위가 없으므로 같은 입력이면 같은 계수가 나온다. 정규화 같은 조절값도 없다.
+- 이웃한 날의 정답은 19거래일이 겹친다. 그래서 자료의 수만큼 독립된 증거가 있는 것이 아니며, 계수의 유의성은 계산하지 않는다.
+- 설명서는 이렇게 채운다: `name`은 `momentum-<시장 소문자>`(`momentum-kr`), `version`은 인자, `features`는 `FEATURE_NAMES`, `prediction_name`은 `PREDICTION_NAME`, 자산 종류는 주식, 필요한 데이터는 일봉 `FEATURE_WINDOW`개, 보유 주기는 최소와 최대가 모두 28일(20거래일을 한 주 5거래일로 바꾼 달력 날짜), `training_period`는 `start` 0시부터 `end` 다음 날 0시까지(시장 시간대)다. 성과 기록에 학습 구간의 `mean_rank_correlation`과 `day_count`를 넣고, 순위 상관을 잴 수 있는 날이 없으면 비운다.
+- 다시 학습하면 부르는 쪽이 새 `version`을 준다. [홀드아웃 평가](Backtest.md#7-홀드아웃-잠금)가 버전마다 한 번이기 때문이다.
+- `start`나 `end`가 거래일이 아니거나, `start`가 `end`보다 늦거나, 정답이 있는 종목군이 하루도 없거나, 계수를 하나로 정할 수 없으면(모든 종목의 통계량이 같거나 두 통계량의 순위가 늘 같음) `ValueError`다. 타입이 틀리면 `TypeError`다.
+
+### 10.4 순위 상관
+
+[measure_rank_correlation](../../../src/roboframework/models/training.py#measure_rank_correlation)`(model: PredictionModel, trading_days, series, *, start: date, end: date) -> RankCorrelation`은 날마다 종목군의 예측 순위와 실제 예측 대상의 순위가 얼마나 같은지(스피어만 상관, [rank_correlation](../../../src/roboframework/models/_ranks.py#rank_correlation)) 잰다. 1이면 순서가 똑같고, 0이면 관계가 없고, −1이면 거꾸로다.
+
+- 학습 기간과 검증 기간에 똑같이 쓴다. `start`와 `end`의 뜻은 학습과 같아 `end` 뒤의 자료를 쓰지 않는다. 학습 기간의 값은 실제보다 좋게 나오므로 판단은 검증 기간의 값으로 한다.
+- [RankCorrelation](../../../src/roboframework/models/training.py#RankCorrelation): `daily`(날짜별 상관, 읽기 전용), `undefined_days`(예측이나 정답이 모두 같거나 종목이 하나뿐이라 잴 수 없던 날), `mean`(`daily`의 단순 평균, 없으면 `None`).
+- 종목군이 빈 날(자료의 처음 약 6개월)은 어느 쪽에도 없다. 기간 안에 종목군이 있는 날이 하나도 없으면 `ValueError`다.
+- 모델의 `prediction_name`이 `PREDICTION_NAME`과 다르거나 모델이 종목군의 일부만 예측하면 `ValueError`다. 자신 있는 종목만 골라 값이 좋아 보이는 일을 막는다. 기간의 오류는 학습과 같다.
+
+### 10.5 저장
+
+모델 하나는 폴더 하나다. [roboframework.models.model_folder](../../../src/roboframework/models/model_folder.py)에 있다.
+
+| 파일 | 내용 |
+| --- | --- |
+| `manifest.json` | [설명서 파일](#7-설명서-파일) |
+| `coefficients.json` | 계수와, 두 파일을 함께 덮는 체크섬. 아래 형식 |
+
+```json
+{
+  "format": "roboframework.rank-linear-model",
+  "format_version": 1,
+  "name": "momentum-kr",
+  "version": "1.0.0",
+  "coefficients": {
+    "return_126d_skip_21d": 0.0123,
+    "return_21d": -0.0045,
+    "volatility_60d": -0.0081,
+    "trading_value_60d": 0.0007
+  },
+  "sha256": "<16진수 소문자 64자>"
+}
+```
+
+- 둘 다 UTF-8 JSON이라 코드를 실행하지 않고 사람이 읽을 수 있다. 계수는 `float`를 그대로 되살리는 가장 짧은 십진수로 적으므로 읽은 모델의 예측은 저장 전과 똑같다.
+- **체크섬**: `sha256`은 `manifest.json`의 바이트 전체에, 자기 값 자리를 `0` 64개로 둔 `coefficients.json`의 바이트 전체를 이어 붙인 것의 SHA-256이다. 자기 자신은 덮을 수 없어 그 자리만 0으로 두고 계산한다. 그래서 설명서의 학습 기간이나 버전이든 계수의 숫자든 공백이든, 두 파일에서 한 바이트만 달라져도 읽을 때 드러난다. 다른 모델의 설명서와 섞인 폴더도 드러난다.
+  - 실수로 고쳤거나 디스크에서 손상된 것을 알아내기 위한 것이다. 파일을 고치고 체크섬까지 다시 계산해 넣는 사람은 막지 못한다. 그것을 막으려면 비밀 키로 하는 서명이 필요하다.
+  - 줄바꿈이나 들여쓰기를 바꾸는 도구(편집기의 자동 정리 등)를 거친 파일도 읽지 못한다.
+- [save_model](../../../src/roboframework/models/model_folder.py#save_model)`(model: RankLinearModel, folder: str | os.PathLike[str]) -> None`: 같은 상위 폴더에 이름이 `.`으로 시작하는 임시 폴더를 만들어 두 파일을 다 쓴 뒤 이름을 바꾼다. 쓰다가 멈추면 `folder`는 생기지 않는다. 상위 폴더가 없으면 만든다.
+  - `folder`가 이미 있으면 `FileExistsError`다. 저장한 모델은 고치지 않고 새 버전으로 둔다. 평가한 모델과 실제로 쓰는 모델이 달라지지 않게 하기 위해서다.
+  - 권하는 위치는 `<데이터 폴더>/models/<이름>/<버전>/`이다. 위치는 부르는 쪽이 정한다.
+- [load_model](../../../src/roboframework/models/model_folder.py#load_model)`(folder) -> RankLinearModel`: 내용이 형식에 맞지 않거나, 모르는 키가 있거나, 이름·버전·통계량이 설명서와 다르거나, 체크섬이 맞지 않으면 [ModelFileError](../../../src/roboframework/models/model_folder.py#ModelFileError)(`ValueError`의 하위 예외)다. 설명서의 형식 오류도 이것으로 감싼다. 폴더나 파일이 없으면 `FileNotFoundError` 등 `OSError`를 그대로 낸다.
+
+### 10.6 정한 것과 다른 선택지
+
+| 결정 | 다른 선택지 | 고른 이유 |
+| --- | --- | --- |
+| 통계량은 그날 종목군 안의 순위로 바꾼다. | 평균을 빼고 표준편차로 나눔(거래대금은 로그) | 튄 값에 흔들리지 않고 통계량마다 다른 처리가 필요 없으며 계수를 바로 읽을 수 있다. 1등이 2등보다 얼마나 앞서는지는 잃는다. |
+| 확신도는 0.5로 고정한다. | 1로 고정, 예측값의 크기나 순위 상관으로 계산 | 1은 완전히 믿는다는 뜻이고, 계산한 값은 종목별 정확도를 재지 않고 그럴듯한 숫자를 만드는 것이다. |
+| 폴더에 JSON 파일 둘로 저장한다. | 한 파일, Parquet, pickle | 설명서를 다른 모델과 같은 파일로 읽을 수 있다. 숫자 넷이라 Parquet은 과하고, pickle은 읽을 때 코드를 실행한다. |
+| 체크섬은 `coefficients.json` 안에 두고 두 파일의 바이트를 함께 덮는다. | 체크섬 파일을 따로 둠, 파일마다 체크섬, 값만 골라 덮음 | 파일이 둘로 남고, 설명서와 계수가 한 쌍인지도 함께 확인한다. 바이트를 그대로 덮으면 무엇이 빠졌는지 따질 것이 없다. |
+| 저장한 모델은 덮어쓰지 않는다. | 덮어쓰기 | 한 버전이 늘 같은 모델이어야 홀드아웃 평가의 기록이 뜻을 갖는다. |
