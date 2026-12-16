@@ -4,7 +4,11 @@
 
 ## 맡긴 일
 
-없음
+### I9 → models
+- 목표: 사용자가 목표 비중의 음수(매도 포지션)를 허용하지 않고 매수만 허용하기로 정했다(검토 대기 R1, E61). `TargetWeights`의 검사를 종목마다 0 이상 1 이하, 비중의 합이 1 이하로 좁히고, 투자 모델 설계와 단위 테스트를 맞춘다. 또 정책 구현이 softmax처럼 합이 1인 `float` 비중을 `Decimal`로 바꿀 때 반올림 때문에 합이 1을 넘지 않게 하는 방법(예: 정해진 자릿수로 내림)을 설계 1.1에 적는다.
+- 범위: `src/roboframework/models/values.py`, `tests/unit/roboframework/models/**`, `knowledge/semantic/design/Models.md`.
+- 완료 조건: 음수 비중은 `ValueError`이고 0과 합 1은 받는다. 4절 `TargetWeights` 설명, 8절 표의 비중 범위 행(결정, 다른 선택지, 고른 이유: 사용자가 R1에서 골랐다는 것과 국내 개인 공매도 제약), 그 밖에 음수·매도 포지션·절댓값을 말하는 곳이 모두 새 범위와 맞는다. `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.3 projinit check`가 통과한다.
+- 참고: 레버리지 없음(합 1 이하)과 비중이 비면 모두 현금이라는 것은 그대로다. 하락에 거는 일은 인버스 ETF 같은 종목을 매수하는 것으로 한다. 다른 결정은 바꾸지 않는다.
 
 ## 공유 요약
 
