@@ -32,6 +32,7 @@
 | [완료](episodic/Done.md) | 끝난 작업의 상세 기록 |
 | [이슈](prospective/Issue.md) | 작업 중 발생한 문제, 계획과 별도의 사용자 요구사항 |
 | [검토 대기 목록](prospective/ReviewQueue.md "선택") | 사용자 검토를 미룬 결정. 미룬 결정이 생기면 만든다. |
+| [ProjInit 0.6.4 기대 개선점](prospective/ProjInitChecklist.md) | M1 분업 분석에서 ProjInit 0.6.4에 기대하는 개선점 체크리스트. 0.6.4로 올릴 때 반영 여부를 적고 선호로 올릴지 정한다. |
 | [자율 실행 기록](episodic/AutonomousRunLog.md "선택") | 작업 하나보다 긴 범위를 맡았을 때 그 범위와 상태. 필요할 때 만든다. |
 | [blackboard](episodic/Board.md "선택") | 리드·작업자 팀의 작업 기억. 리드만 쓰고 고치고 지운다. 팀을 켜면 만든다. |
 | [사실·결정 목록](semantic/Facts.md "선택") | 작업 뒤에도 다시 쓸, 지금 참인 사실·결정·선호. 작업을 시작할 때 유효한 항목을 읽는다. |

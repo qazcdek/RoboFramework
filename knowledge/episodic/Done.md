@@ -2,6 +2,37 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md).
 
+## I15 ProjInit 0.6.4 기대 개선점 체크리스트 만들기
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 근거 문서: [팀 규칙](../procedural/TeamRule.md), [사건 기록 M1](Events-M1.md)
+- 참고 자료: 없음
+
+### 계획
+- 사용자가 M1 분업 분석을 바탕으로 ProjInit을 고치고 있어, 0.6.4가 나오면 그 버전을 보고 개선안을 선호로 올릴지 정하기로 했다(E77). 분석에서 나온 문제를 0.6.4에 기대하는 개선점으로 정리해 둔다.
+
+### 진행 기록
+- 2026-12-16: M1 사건 기록(E16~E76)에서 분업 문제를 찾아 팀 구성, 맡기기, 결정 미루기, 평가와 반려, 커밋과 기록의 14개 항목으로 정리했다. 항목마다 근거 사건, 확인할 공통 파일의 절, 리드가 선호로 대신 지킬 수 있는지를 적었다. 0.6.3에서 이미 고쳐진 것은 따로 적었다.
+- 2026-12-16: 0.6.4가 나오면 할 일을 I16으로 등록하고, 판단 방법을 사실·결정 목록에 올렸다(S5).
+
+### 결정 사항
+- 개선안을 선호로 올릴지는 ProjInit 0.6.4를 본 뒤 체크리스트로 정한다(사용자 결정, E77).
+
+### 변경 파일
+- `knowledge/prospective/ProjInitChecklist.md`
+- `knowledge/prospective/Issue.md`
+- `knowledge/index.md`
+- `knowledge/semantic/Facts.md`
+- `knowledge/episodic/Events-M1.md`
+- `knowledge/episodic/Done.md`
+
+### 결과
+- 0.6.4로 올릴 때 항목마다 반영 여부를 적어 선호 후보를 고를 수 있다.
+
+### 검증
+- `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.3 projinit check` 통과.
+
 ## I13 매매 정책의 `float` 비중을 공개 메서드가 `Decimal`로 바꾸도록 투자 모델 설계와 코드 고치기
 
 - 시작일: 2026-12-16
