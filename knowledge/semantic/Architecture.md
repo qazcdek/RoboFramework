@@ -44,9 +44,20 @@
 | --- | --- | --- |
 | `LLMClient` | LLM 호출 | Gemini |
 | `BrokerClient` | 계좌 조회와 주문 | 한국투자증권 |
-| `MarketDataSource` | 시세와 종목 정보 | KRX, 한국투자증권 |
+| `MarketDataSource` | 시세와 종목 정보 | 국내는 KRX와 한국투자증권, 미국은 FMP |
 | `PredictionModel` | 통계량을 받아 예측값과 확신도를 낸다 | 기본 제공 모델 |
 | `TradingPolicy` | 통계량과 예측값을 받아 목표 비중을 낸다 | 기본 제공 모델 |
+
+엔진 패키지 안의 자리는 다음과 같다. 구성 요소의 하위 패키지는 그 구성 요소를 만드는 태스크에서 더한다.
+
+| 모듈 | 담는 것 |
+| --- | --- |
+| `roboframework.market` | 시장, 종목, 시세처럼 여러 구성 요소가 함께 쓰는 시장 타입 |
+| `roboframework.llm` | `LLMClient`와 그 구현 |
+| `roboframework.broker` | `BrokerClient`와 그 구현 |
+| `roboframework.marketdata` | `MarketDataSource`와 그 구현 |
+| `roboframework.models` | `PredictionModel`, `TradingPolicy`와 투자 모델 설명서 |
+| `roboframework.services` | 컨테이너마다 도는 서비스의 실행기 |
 
 투자 모델에는 입출력 형식, 대상 시장, 보유 주기, 학습 기간, 필요한 데이터, 버전, 백테스트 결과를 적은 설명서를 붙인다. 정확한 형식은 상세 설계에서 정한다.
 
@@ -63,7 +74,7 @@
 
 | 부분 | 기술 |
 | --- | --- |
-| 엔진 | Python, PyTorch. 의존성과 실행은 uv로 관리한다. |
+| 엔진 | Python 3.12 이상, PyTorch. 의존성과 실행은 uv로 관리한다. |
 | 화면 | Vue, TypeScript, Vite, Electron |
 | 저장소 | Supabase 클라우드(PostgreSQL, 로그인), Parquet |
 | 컨테이너 | Docker Compose. 컴퓨터 여러 대로 넓힐 때 k8s로 옮긴다. |
@@ -80,8 +91,12 @@
 | `tests/e2e/` | 종단 테스트 |
 | `deploy/` | Dockerfile과 Docker Compose 설정 |
 | `supabase/` | 데이터베이스 마이그레이션과 행 수준 보안 정책 |
+| `pyproject.toml`, `uv.lock`, `.python-version` | 엔진의 Python 프로젝트 설정. uv가 읽는다. |
+| `package.json`, `package-lock.json` | 데스크톱 앱의 npm 프로젝트 설정. 앱의 빌드·테스트 설정 파일은 `src/desktop/`에 두고, 이 파일의 스크립트가 그것을 부른다. |
 
-아직 만들지 않았으며, [로드맵](../prospective/Roadmap.md)의 첫 태스크에서 만든다.
+엔진과 데스크톱 앱의 뼈대, 단위 테스트 폴더는 M1-T1에서 만들었다. 각 구조는 [엔진 설계](design/Engine.md)와 [데스크톱 앱 설계](design/Desktop.md)에 있다. `tests/integration/`, `tests/e2e/`, `deploy/`, `supabase/`는 그 일을 시작하는 태스크에서 만든다.
+
+npm 프로젝트 설정을 `src/desktop/`이 아니라 루트에 두는 것은 `node_modules/`를 코드 루트(`src/`, `tests/`) 밖에 만들기 위해서다. [검증 도구](../procedural/VerificationTools.md#2-공통-모듈)는 `.gitignore`와 상관없이 코드 루트 아래의 모든 코드 파일을 검사한다.
 
 ## 7. 언어와 스타일
 
@@ -100,7 +115,10 @@
 
 - 테스트는 실전 계좌에 주문을 내지 않는다.
 - 백테스트 테스트는 미래 데이터를 미리 보는 실수가 없는지 확인한다.
-- 실행 명령은 엔진 `uv run pytest`, 화면 `npm test`(Vitest)로 한다. 뼈대를 만들 때 [설정](../procedural/VerificationTools.md#11-설정)의 `check.commands`에 적는다.
+- 실행 명령은 엔진 `uv run pytest`, 화면 `npm test`(Vitest)이고, 화면의 타입 검사는 `npm run typecheck`다. 루트에서 실행한다.
+- [설정](../procedural/VerificationTools.md#11-설정)의 `check.commands`에는 엔진 `uv run pytest`와 화면 `npm install --no-audit --no-fund && npm test && npm run typecheck`를 적는다. CI는 일괄 검사만 실행하고 의존성을 따로 설치하지 않으므로 화면 명령이 설치부터 한다. 이미 설치되어 있으면 설치는 곧 끝난다. `uv run`은 스스로 의존성을 맞춘다.
+- 컨테이너를 실제로 띄우는 통합 테스트는 이미지를 만들어 느리므로 일괄 검사에서 돌리지 않는다. 기본 `uv run pytest`에서는 건너뛰고, `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration`처럼 환경 변수를 켤 때만 돈다. Docker 설정을 바꾸는 작업은 끝내기 전에 이 명령을 돌린다.
+- 화면 명령은 Node.js 22.12 이상이 필요하다. Electron 실행 파일은 설치 때 받지 않고 앱을 처음 띄울 때 받으므로 테스트에는 필요 없다.
 
 ## 9. 미결정 사항
 

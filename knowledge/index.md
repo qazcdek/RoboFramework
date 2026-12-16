@@ -32,11 +32,13 @@
 | [완료](episodic/Done.md) | 끝난 작업의 상세 기록 |
 | [이슈](prospective/Issue.md) | 작업 중 발생한 문제, 계획과 별도의 사용자 요구사항 |
 | [검토 대기 목록](prospective/ReviewQueue.md "선택") | 사용자 검토를 미룬 결정. 미룬 결정이 생기면 만든다. |
+| [ProjInit 0.6.4 기대 개선점](prospective/ProjInitChecklist.md) | M1 분업 분석에서 ProjInit 0.6.4에 기대하는 개선점 체크리스트. 0.6.4로 올릴 때 반영 여부를 적고 선호로 올릴지 정한다. |
 | [자율 실행 기록](episodic/AutonomousRunLog.md "선택") | 작업 하나보다 긴 범위를 맡았을 때 그 범위와 상태. 필요할 때 만든다. |
 | [blackboard](episodic/Board.md "선택") | 리드·작업자 팀의 작업 기억. 리드만 쓰고 고치고 지운다. 팀을 켜면 만든다. |
 | [사실·결정 목록](semantic/Facts.md "선택") | 작업 뒤에도 다시 쓸, 지금 참인 사실·결정·선호. 작업을 시작할 때 유효한 항목을 읽는다. |
 | 사건 기록 (`episodic/Events-M<n>.md`) | 마일스톤마다 그 진행 중에 생긴 사용자·에이전트 사이의 사건. 만들면 여기에 링크한다. |
 | [사건 기록 M0](episodic/Events-M0.md) | M0 진행 중에 생긴 사건 |
+| [사건 기록 M1](episodic/Events-M1.md) | M1 진행 중에 생긴 사건 |
 | [팀 규칙](procedural/TeamRule.md) | 리드·작업자·평가자 팀을 켰을 때의 구성, 범위, 보고·평가 형식, 수락과 반려, 커밋 |
 | [커밋 규칙](procedural/CommitRule.md) | 작업 ID 기준 커밋 단위·시점·메시지 형식, `commit-msg` hook |
 | [PR 규칙](procedural/PullRequestRule.md) | 쌓는 작업 브랜치, 커밋 후 push, PR 제목·본문, 번호 순서 merge commit, CI |
@@ -47,7 +49,11 @@
 
 | 문서 | 설명 | 관련 태스크 |
 | --- | --- | --- |
-| _(아직 없음)_ | 상세 설계 문서를 만들면 여기에 링크한다. | |
+| [엔진 설계](semantic/design/Engine.md) | 엔진 Python 패키지의 구조와 공개 심볼, 테스트 위치 | M1-T1 |
+| [데스크톱 앱 설계](semantic/design/Desktop.md) | 데스크톱 앱의 폴더 구조, 주 프로세스와 화면의 나눔, 빌드와 테스트 | M1-T1 |
+| [외부 연결 설계](semantic/design/Connectors.md) | 공통 시장 타입과 `LLMClient`, `BrokerClient`, `MarketDataSource` 추상 클래스 | M1-T2 |
+| [투자 모델 설계](semantic/design/Models.md) | `PredictionModel`, `TradingPolicy` 추상 클래스와 투자 모델 설명서, 설명서 파일 | M1-T3 |
+| [배포 설계](semantic/design/Deploy.md) | 학습·추론 컨테이너 구성과 자동 되살리기, 서비스 실행기 | M1-T4 |
 
 ### 문서 작업
 

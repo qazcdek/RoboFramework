@@ -8,6 +8,7 @@
 
 ```sh
 <projinit> check                         # 모든 검사와 설정의 프로젝트 명령(테스트 등)을 한 번에 실행
+<projinit> check --staged                # 스테이징한 내용의 스냅숏을 검사(프로젝트 명령 제외)
 <projinit> check --hook stop             # Claude Code Stop hook이 실행
 <projinit> check --hook stop --agent codex   # Codex Stop hook이 실행
 <projinit> context                       # Claude Code와 Codex의 SessionStart hook이 실행
@@ -125,7 +126,8 @@
 - Codex는 프로젝트의 `.codex/` hook을 사용자가 신뢰해야 실행한다. 처음 열 때 프로젝트를 신뢰하고 `/hooks`에서 hook을 신뢰한다. 갱신으로 hook 명령(버전)이 바뀌면 다시 신뢰해야 한다. 신뢰하지 않으면 Codex의 Stop hook은 돌지 않지만, git hook과 CI는 그대로 검사한다.
 - Stop hook은 검사가 모두 통과하면 [자율 실행 기록](TaskRule.md#69-자율-실행-기록)을 본다. 지금 실행이 `진행`인데 범위 안에 끝나지 않은 태스크가 남았으면 남은 태스크를, 모두 끝났는데 기록을 옮기지 않았으면 마무리할 일을 알려 주며 한 번 막는다([자율 실행](TaskRule.md#411-자율-실행)). 두 번째 종료는 허용한다. 자율 실행 기록이 없거나 형식이 틀리면(작업 관리 검사기가 보고한다) 막지 않는다.
 - 실패 요약에는 실패한 검사마다 이름과 출력의 마지막 40줄을 담는다.
-- pre-commit은 스테이징한 내용이 아니라 작업 트리를 검사한다.
+- pre-commit은 스테이징한 내용이 아니라 작업 트리를 검사한다. 다만 팀의 작업자나 평가자가 일하는 중이면(`.git/projinit/team/running/`) 스테이징한 내용의 스냅숏을 검사한다(`check --staged`와 같다). 다른 작업자가 고치는 중인 파일 때문에 리드의 커밋이 막히지 않게 하기 위해서다([팀 규칙의 커밋과 검사](TeamRule.md#7-커밋과-검사)).
+- 스냅숏 검사는 HEAD를 임시 git 작업 폴더(worktree)로 꺼내고 그 위에 스테이징한 내용을 올려 검사기를 돌린 뒤 작업 폴더를 지운다. 프로젝트 명령(`check.commands`)은 돌리지 않는다. 임시 작업 폴더에는 무시된 파일(가상 환경, 의존성)이 없기 때문이다.
 
 ## 10. 커밋 메시지 검사기
 
@@ -145,9 +147,10 @@
 - `Merge `, `Revert `, `fixup! `, `squash! `로 시작하는 제목은 통과한다.
 - 제목 형식(`<작업 ID>[, <작업 ID>…][(진행 중)]: <요약>`), 72자를 넘는 제목, 마침표로 끝나는 요약, 제목 다음 줄이 비어 있지 않음, 제목 안의 중복 ID, 로드맵·이슈에 없는 ID를 보고한다.
 - PR 제목에 `(진행 중)`이 있으면 문제다.
-- 브랜치 이름은 `<작업 ID 소문자>-<설명>`(설명은 영문 소문자·숫자를 `-`로 이음)이어야 하고, 그 작업 ID가 로드맵·이슈에 있어야 한다.
+- 브랜치 이름은 `<작업 ID 소문자>-<설명>`(설명은 영문 소문자·숫자를 `-`로 이음)이어야 하고, 그 작업 ID가 로드맵·이슈에 있어야 한다. 설정의 `workflow.host_branches` 패턴에 맞는 브랜치(실행 환경이 정한 브랜치)는 이름을 검사하지 않는다.
 - [PR 단위](PullRequestRule.md#6-pr-단위)(설정의 `workflow.pr_unit`)가 `milestone`이면 태스크 브랜치 대신 마일스톤 브랜치 `<마일스톤 ID 소문자>-<설명>`을 쓰고, 그 마일스톤이 로드맵에 있어야 한다. 이슈 브랜치는 두 단위 모두에서 쓴다. `task`에서는 마일스톤 브랜치가 문제다. `milestone`에서 태스크 브랜치는 같은 마일스톤에 그 태스크보다 앞선 완료 태스크가 있을 때(마일스톤 중간에 단위를 바꿔 이어 쓰는 브랜치)만 허용하고, 그 밖에는 문제다.
 - 마일스톤 브랜치와, `milestone`에서 이어 쓰는 태스크 브랜치의 PR 제목은 `<마일스톤 ID>: <요약>`이어야 하고, 그 ID가 브랜치의 마일스톤과 같아야 한다. 길이와 마침표 검사는 다른 제목과 같다.
+- `workflow.host_branches`에 맞는 브랜치의 PR 제목은, PR 단위가 `milestone`이면 `<마일스톤 ID>: <요약>`(로드맵에 있는 마일스톤)이나 작업 ID 제목이고, `task`면 작업 ID 제목이다.
 
 ## 11. 설정
 
@@ -175,6 +178,7 @@ commit_baseline = ""     # 커밋 이력 검사의 기준 커밋. 비우면 모�
 [workflow]
 pr_unit = "task"         # PR 단위: task(작업마다) 또는 milestone(마일스톤마다). PR 규칙 6절
 questions = "now"        # 질문 시점: now(바로 물음) 또는 batch(PR 단위가 끝날 때 모아서 물음). 작업 관리 규칙 4.10
+host_branches = ["claude/*"]   # 실행 환경이 정해 주는 작업 브랜치의 패턴. 이름 검사를 건너뛴다. PR 규칙 1절
 
 [team]
 enabled = false          # 리드·작업자 팀을 켠다. 팀 규칙
@@ -194,7 +198,7 @@ slot = "worker-1"        # 이 역할을 맡는 작업자 칸. 비우면 빈 칸
 repository = "git@github.com:me/my-project.git"   # 공통 문서의 빈 자리 repository에 들어갈 값
 ```
 
-- `workflow.pr_unit`은 `task`나 `milestone`, `workflow.questions`는 `now`나 `batch`여야 한다. 다른 값은 설정 오류다.
+- `workflow.pr_unit`은 `task`나 `milestone`, `workflow.questions`는 `now`나 `batch`여야 한다. 다른 값은 설정 오류다. `workflow.host_branches`는 fnmatch 패턴 목록이고, 없으면 `["claude/*"]`이다.
 - `[workflow]` 표는 손으로 고치지 않고 `<projinit> workflow`로 바꾼다([작업 방식 바꾸기](TaskRule.md#412-작업-방식-바꾸기)). 값 없이 실행하면 지금 값을 보여 주고, `--pr-unit <값>`, `--questions <값>`을 주면 그 줄만 바꾼다. 다른 줄과 주석은 그대로 둔다. PR 단위를 바꿀 때 지금 브랜치가 새 단위의 [브랜치 규칙](PullRequestRule.md#6-pr-단위)과 맞지 않는 작업 브랜치면 거부한다. 마일스톤 중간의 태스크 브랜치는 `milestone`의 브랜치 규칙에 맞으므로 바꿀 수 있다.
 - `[team]` 표는 팀 스펙의 정본이다. 리드가 직접 고치거나 `<projinit> team`으로 바꾸며, 편집 도구로 고치면 hook이 역할 정의를 다시 만든다([팀 규칙](TeamRule.md#2-설정과-범위)). 값 없이 실행하면 설정과 칸마다 배정된 역할, 어느 역할에도 속하지 않는 추적 파일 수를 보여 준다. `team role add <이름> --paths <glob>… [--description <설명>] [--read <glob>…] [--model <모델>] [--slot worker-<k>]`은 역할을 더하거나 바꾸고(칸을 주지 않은 새 역할은 빈 칸을 받는다), `team role remove <이름>`은 지운다. `team set [--lead-paths <glob>…] [--shared-read <glob>…] [--evaluator-model <모델>] [--slots <수>]`은 리드 쓰기 범위, 공통 읽기, 평가자 모델, 칸 수를 바꾸며, 목록을 비워 주면 기본값으로 돌아간다. `team on`, `team off`는 팀을 켜고 끈 뒤 공통 파일을 다시 만든다. 처음 초기화할 때는 `init --team`으로 켠다. 바꿀 때는 `[team]` 표와 그 아래 역할 표를 다시 쓰고 다른 표는 그대로 둔다.
 - 팀 설정 오류: `team.enabled`가 참·거짓이 아님, 팀을 켰는데 `agents`에 `claude`가 없음, 역할 이름 형식이 틀림, 역할 이름이 평가자나 칸의 이름(`evaluator`, `worker-<숫자>`)임, 역할의 `paths`가 비었음, 역할 표에 모르는 키가 있음, `slots`가 1 이상의 정수가 아님, 역할의 `slot`이 칸 이름이 아니거나 칸 수를 넘거나 다른 역할과 겹침, 역할이 칸보다 많음.
@@ -248,7 +252,7 @@ gh pr list --state open --json number,headRefName,headRefOid > open-prs.json
 
 ## 16. 세션 시작 안내
 
-`<projinit> context`는 검사가 아니라, Claude Code SessionStart hook이 에이전트의 맥락에 넣을 안내를 출력한다([자료 폴더 규칙의 세션 시작 안내](MaterialRule.md#6-세션-시작-안내)).
+`<projinit> context`는 검사가 아니라, Claude Code SessionStart hook이 에이전트의 맥락에 넣을 안내를 출력한다([자료 폴더 규칙의 세션 시작 안내](MaterialRule.md#6-세션-시작-안내)). 또 git 설정 `core.hooksPath`가 비어 있고 `.githooks/`가 있으면 `.githooks`로 설정하고 그렇게 했다고 출력한다. 클라우드 세션처럼 저장소를 새로 클론해 시작하면 이 설정이 없어 git hook이 돌지 않기 때문이다. 다른 값이 이미 있으면 바꾸지 않는다.
 
 - `reference/`와 `private/`에 파일이 없으면 아무것도 출력하지 않는다.
 - `private/`에 파일이 있으면 로컬 자료의 수와 경로, 그리고 커밋하지 않고 링크하지 않으며 공개해도 되는 결정만 문서에 옮긴다는 주의를 출력한다.
@@ -276,6 +280,6 @@ gh pr list --state open --json number,headRefName,headRefOid > open-prs.json
 
 - `<projinit> team-board`: SubagentStart와 PostToolUse에서 부른다. blackboard 내용이 그 에이전트가 마지막으로 받은 것과 다르면(시작할 때는 늘) blackboard 전문을 그 에이전트의 맥락에 넣는다. 받은 내용의 해시는 git 폴더 안(`.git/projinit/team/seen/<agent_id>`)에 두어 커밋되지 않는다. blackboard가 없으면 넣지 않는다. 작업자 칸에는 시작할 때 그 칸에 배정된 역할과 범위를 함께 넣는다. 리드가 편집 도구로 `projinit.toml`을 고치면 공통 파일과 역할 정의를 스펙에 맞게 다시 만든다.
 - `<projinit> team-guard`: PreToolUse에서 부른다. [팀 규칙의 범위](TeamRule.md#2-설정과-범위)를 강제한다. 리드는 Edit·Write·NotebookEdit을 리드 쓰기 범위 안에서만 한다. 작업자(칸 `worker-<k>`, 스펙에서 칸에 배정된 역할로 본다)는 Read·Grep·Glob을 공통 읽기와 자기 범위 안에서만, Edit·Write·NotebookEdit을 자기 `paths` 안에서만 하고, 평가자는 `private/`을 빼고 무엇이든 읽되 쓰지 못한다. 작업자와 평가자의 git 쓰기 명령(`commit`, `push`, `checkout`, `switch`, `reset`, `rebase`, `merge`, `stash`, `add`)을 막는다. 역할이 배정되지 않은 칸과 칸·평가자가 아닌 서브에이전트는 쓰지 못한다. 막으면 종료 코드 2와 이유를 낸다. 경로가 없는 Grep·Glob은 프로젝트 루트 전체로 본다.
-- `<projinit> team-report`: SubagentStart와 SubagentStop에서 부른다. 시작할 때는 그 작업자나 평가자를 일하는 중으로 적는다(git 폴더 안 `.git/projinit/team/running/<agent_id>`). 끝날 때는 마지막 응답을 검사해 틀리면 종료 코드 2로 막고 이유를 돌려준다. 작업자는 [보고](TeamRule.md#4-보고)의 여섯 필드, `결과` 값, blackboard에 그 역할로 맡긴 작업 ID, 바꾼 파일이 자기 `paths` 안이고 실제로 바뀌었는지, `완료`인데 검사가 비었는지를 본다. 평가자는 [평가](TeamRule.md#5-평가)의 여섯 필드, `판정` 값, 작업자가 역할인지, 반려 권고면 반려 기준과 고칠 점을 본다. 통과하거나 `stop_hook_active`면 일하는 중 표시를 지운다.
+- `<projinit> team-report`: SubagentStart와 SubagentStop에서 부른다. 시작할 때는 그 작업자나 평가자를 일하는 중으로 적는다(git 폴더 안 `.git/projinit/team/running/<agent_id>`). 끝날 때는 마지막 응답을 검사해 틀리면 종료 코드 2로 막고 이유를 돌려준다. 작업자는 [보고](TeamRule.md#4-보고)의 여섯 필드, `결과` 값, blackboard에 그 역할로 맡긴 작업 ID, 바꾼 파일이 자기 `paths` 안이고 실제로 바뀌었는지, `완료`인데 검사가 비었는지를 본다. 평가자는 [평가](TeamRule.md#5-평가)의 여섯 필드(`올릴 결정`은 넣지 않아도 된다), `판정` 값, 작업자가 역할인지, 반려 권고면 반려 기준과 고칠 점을 본다. 통과하거나 `stop_hook_active`면 일하는 중 표시를 지운다.
 - 일하는 작업자나 평가자가 있으면(한 시간 넘게 바뀌지 않은 표시는 빼고) 리드의 Stop 검사는 검사를 건너뛰고 통과한다.
 
