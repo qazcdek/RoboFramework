@@ -21,7 +21,8 @@ from roboframework.storage import (
 
 _LOG = logging.getLogger(__name__)
 _MARKET = Market.KR
-_SETTLED_AT = time(18, 0)
+# 애프터마켓의 마지막 봉이 끝나는 20시에, 공급원에 다 반영될 여유 30분을 더한 시각.
+_SETTLED_AT = time(20, 30)
 
 
 class SessionNotSettledError(ValueError):

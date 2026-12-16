@@ -2,6 +2,56 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md).
 
+## I28 분봉을 애프터마켓이 끝나는 20시까지 받게 고치기
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 근거 문서: [외부 연결 설계](../semantic/design/Connectors.md), [시세 저장과 수집 설계](../semantic/design/Data.md)
+- 참고 자료: `reference/api/kis/실제응답확인.md`
+
+### 계획
+- connectors가 첫 커서를, data가 수집기의 장 종료 시각을 고친다.
+
+### 진행 기록
+- 2026-12-16: 2026-09-14부터 20시 전까지 봉이 오는 것을 실제 응답으로 확인하고 맡겼다(E173, E174).
+- 2026-12-16: 두 역할의 보고가 모두 수락 권고를 받았다(E179, E180, E186, E187). 사용자 답(E188)을 기다린다. 커밋하지 않은 파일은 connectors와 data의 결과뿐이다.
+- 2026-12-16: 사용자가 세션을 다시 연다(작업자 칸의 웹 도구 적용). 다음 할 일의 순서는 이렇다.
+  1. E188의 답을 받아 I28과 M2-T3의 connectors·data 몫을 수락하고 커밋한다.
+  2. data에 일봉 수집기(M2-T3)를 맡긴다. 조건: 빈 결과(`is_empty`)를 휴장일로 굳히지 않음, 다음 영업일 13시 전에는 미완료, 락·분할 비율·상장주식수 변화·값 차이 가운데 하나라도 있으면 수정주가 전체 기간을 `replace`, 거래가 있던 마지막 날까지 겹쳐 받기, 멈춘 `update`는 같은 값으로 다시 부르기, 공공데이터포털 하루 10,000회 한도 세기.
+  3. backtest에 일봉 저장소를 `DailyMarketData`로 잇는 구현(M2-T4)과 I30, I34를 맡긴다. 주식시세에 리츠 등이 `STOCK`으로 섞이는 것을 종목군에서 거르는 방법을 정한다.
+  4. engine에 I31을 맡긴다.
+  5. 사용자에게 묻는다: I27(연속 실패 때 멈추는 기준), M2-T5의 첫 전략과 정규장 분봉만 쓸지.
+  6. I24의 마스터 파일은 사용자가 파일을 받아 주면 확인한다. Docker 빌드 수정은 Docker가 있는 환경이 필요하다.
+- 2026-12-16: 새 세션에서 사용자 결정(E189)을 받아 connectors와 data의 결과를 수락했다(E192, E193). 사실·결정 목록의 S20을 S24로 대체했다.
+
+### 결정 사항
+- 없음
+- 애프터마켓 분봉도 정규장 분봉과 함께 저장한다(사용자 결정, E189).
+
+### 변경 파일
+- `knowledge/prospective/Issue.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Events-M2.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/semantic/Facts.md`
+- `knowledge/semantic/Reference.md`
+- `reference/api/kis/실제응답확인.md`
+- `reference/api/data-go-kr/금융위원회_시세정보.md`
+- `.env.example`
+- `knowledge/semantic/design/Connectors.md`
+- `knowledge/semantic/design/Data.md`
+- `src/roboframework/collector/minute_bars.py`
+- `src/roboframework/marketdata/kis.py`
+- `tests/unit/roboframework/collector/test_minute_collector.py`
+- `tests/unit/roboframework/marketdata/test_kis.py`
+
+### 결과
+- 1분봉을 애프터마켓이 끝나는 20시까지 받고, 수집기는 20시 30분 뒤에만 그날을 받아 완료로 적는다.
+- 공공데이터포털 구현은 인코딩된 인증키와 디코딩된 인증키를 모두 받고 종목별 상장주식수를 준다. 일봉 저장소가 그 값을 저장한다.
+
+### 검증
+- 평가자가 두 역할의 검사를 다시 돌려 수락을 권고했다(E186, E187). 리드가 새 세션에서 `uv run pytest`를 돌려 1089개 통과, 3개 건너뜀을 확인했다.
+
 ## I23 엔진 설계의 모듈 표에 M2에서 더한 모듈 적기
 
 - 시작일: 2026-12-16

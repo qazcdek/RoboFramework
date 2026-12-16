@@ -85,17 +85,7 @@ class MarketDataSource(ABC):
         self, instrument: Instrument, interval: BarInterval, start: datetime, end: datetime
     ) -> tuple[Bar, ...]:
         """start 이상 end 미만에 시작하는 봉을 시각 순서로 돌려준다."""
-        if not isinstance(instrument, Instrument):
-            raise TypeError(f"instrument must be Instrument, got {type(instrument).__name__}")
-        if not isinstance(interval, BarInterval):
-            raise TypeError(f"interval must be BarInterval, got {type(interval).__name__}")
-        require_aware(start, "start")
-        require_aware(end, "end")
-        if start >= end:
-            raise ValueError(f"start {start} must be before end {end}")
-        self._check_market(instrument.market)
-        if interval not in self.intervals:
-            raise UnsupportedRequestError(f"interval {interval} is not supported")
+        self._check_bar_request(instrument, interval, start, end)
         bars = tuple(self._get_bars(instrument, interval, start, end))
         previous: datetime | None = None
         for bar in bars:
@@ -109,6 +99,21 @@ class MarketDataSource(ABC):
                 raise MarketDataError(f"bar at {bar.start} is not after {previous}")
             previous = bar.start
         return bars
+
+    def _check_bar_request(
+        self, instrument: Instrument, interval: BarInterval, start: datetime, end: datetime
+    ) -> None:
+        if not isinstance(instrument, Instrument):
+            raise TypeError(f"instrument must be Instrument, got {type(instrument).__name__}")
+        if not isinstance(interval, BarInterval):
+            raise TypeError(f"interval must be BarInterval, got {type(interval).__name__}")
+        require_aware(start, "start")
+        require_aware(end, "end")
+        if start >= end:
+            raise ValueError(f"start {start} must be before end {end}")
+        self._check_market(instrument.market)
+        if interval not in self.intervals:
+            raise UnsupportedRequestError(f"interval {interval} is not supported")
 
     def _check_market(self, market: Market) -> None:
         if not isinstance(market, Market):

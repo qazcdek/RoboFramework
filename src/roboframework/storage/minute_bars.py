@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.compute as pc
-import pyarrow.parquet as pq
 
 from roboframework.market import (
     AssetClass,
@@ -21,21 +20,25 @@ from roboframework.market import (
     Market,
     require_aware,
 )
-from roboframework.storage.files import StorageError, day_path, write_atomically
+from roboframework.storage.files import StorageError, day_path
+from roboframework.storage.tables import (
+    PRICE_FIELDS,
+    PRICE_TYPE,
+    START_TYPE,
+    drop_symbols,
+    read_table,
+    value_problem,
+    write_table,
+)
 
 _KIND = "minute"
-_ROW_GROUP_SIZE = 50_000
-_PRICE_STEP = Decimal("0.0001")
-_PRICE_LIMIT = Decimal(10) ** 14
-_VOLUME_LIMIT = Decimal(2) ** 63
-_PRICE_FIELDS = ("open", "high", "low", "close")
 
 _SCHEMA = pa.schema(
     [
         pa.field("symbol", pa.string(), nullable=False),
         pa.field("asset_class", pa.string(), nullable=False),
-        pa.field("start", pa.timestamp("us", tz="UTC"), nullable=False),
-        *(pa.field(name, pa.decimal128(18, 4), nullable=False) for name in _PRICE_FIELDS),
+        pa.field("start", START_TYPE, nullable=False),
+        *(pa.field(name, PRICE_TYPE, nullable=False) for name in PRICE_FIELDS),
         pa.field("volume", pa.int64(), nullable=False),
     ]
 )
@@ -66,12 +69,9 @@ def check_minute_bars(instrument: Instrument, day: date, bars: Sequence[Bar]) ->
         if previous is not None and bar.start <= previous:
             raise MinuteBarError(f"{where} is not after {previous}")
         previous = bar.start
-        for name in _PRICE_FIELDS:
-            price = getattr(bar, name)
-            if price >= _PRICE_LIMIT or price % _PRICE_STEP != 0:
-                raise MinuteBarError(f"{where}: {name} {price} does not fit decimal(18, 4)")
-        if bar.volume >= _VOLUME_LIMIT or bar.volume % 1 != 0:
-            raise MinuteBarError(f"{where}: volume {bar.volume} does not fit int64")
+        problem = value_problem(bar)
+        if problem is not None:
+            raise MinuteBarError(f"{where}: {problem}")
 
 
 class MinuteBarStore:
@@ -95,25 +95,18 @@ class MinuteBarStore:
             raise MinuteBarError("two instruments share a symbol")
         table = _to_table(bar for instrument_bars in bars.values() for bar in instrument_bars)
         if path.exists():
-            stored = _read_table(path)
-            replaced = pc.is_in(stored["symbol"], value_set=pa.array(sorted(symbols), pa.string()))
-            table = pa.concat_tables([stored.filter(pc.invert(replaced)), table])
+            table = pa.concat_tables([drop_symbols(read_table(path, _SCHEMA), symbols), table])
         elif table.num_rows == 0:
             return
-        table = table.sort_by([("symbol", "ascending"), ("start", "ascending")])
-        write_atomically(
-            path,
-            lambda temporary: pq.write_table(
-                table, temporary, compression="zstd", row_group_size=_ROW_GROUP_SIZE
-            ),
-        )
+        write_table(path, table)
 
     def stored_symbols(self, market: Market, day: date) -> frozenset[str]:
         """그날 파일에 봉이 있는 종목 코드를 돌려준다."""
         path = self._path(market, day)
         if not path.exists():
             return frozenset()
-        return frozenset(pc.unique(_read_table(path, columns=["symbol"])["symbol"]).to_pylist())
+        table = read_table(path, _SCHEMA, columns=["symbol"])
+        return frozenset(pc.unique(table["symbol"]).to_pylist())
 
     def read_day(
         self, market: Market, day: date, symbols: Iterable[str] | None = None
@@ -125,9 +118,9 @@ class MinuteBarStore:
         wanted = None if symbols is None else sorted(set(symbols))
         if wanted == []:
             return {}
-        filters = None if wanted is None else [("symbol", "in", wanted)]
+        filters = None if wanted is None else pc.field("symbol").isin(wanted)
         result: dict[Instrument, list[Bar]] = {}
-        for bar in _to_bars(market, _read_table(path, filters=filters), path):
+        for bar in _to_bars(market, read_table(path, _SCHEMA, filters=filters), path):
             result.setdefault(bar.instrument, []).append(bar)
         return {instrument: tuple(bars) for instrument, bars in result.items()}
 
@@ -156,27 +149,12 @@ def _to_table(bars: Iterable[Bar]) -> pa.Table:
             "symbol": bar.instrument.symbol,
             "asset_class": bar.instrument.asset_class.value,
             "start": bar.start,
-            **{name: getattr(bar, name) for name in _PRICE_FIELDS},
+            **{name: getattr(bar, name) for name in PRICE_FIELDS},
             "volume": int(bar.volume),
         }
         for bar in bars
     ]
     return pa.Table.from_pylist(rows, schema=_SCHEMA)
-
-
-def _read_table(
-    path: Path,
-    *,
-    columns: list[str] | None = None,
-    filters: list[tuple[str, str, list[str]]] | None = None,
-) -> pa.Table:
-    try:
-        if not pq.read_schema(path).equals(_SCHEMA):
-            raise StorageError(f"{path} has unexpected columns")
-        # 데이터 폴더 경로에 `이름=값` 꼴이 있어도 열로 읽지 않게 partitioning을 끈다.
-        return pq.read_table(path, columns=columns, filters=filters, partitioning=None)
-    except (pa.ArrowException, OSError) as error:
-        raise StorageError(f"cannot read {path}: {error}") from error
 
 
 def _to_bars(market: Market, table: pa.Table, path: Path) -> Iterable[Bar]:
@@ -194,7 +172,7 @@ def _to_bars(market: Market, table: pa.Table, path: Path) -> Iterable[Bar]:
                 interval=BarInterval.MINUTE_1,
                 start=row["start"].astimezone(timezone),
                 volume=Decimal(row["volume"]),
-                **{name: row[name] for name in _PRICE_FIELDS},
+                **{name: row[name] for name in PRICE_FIELDS},
             )
     except (TypeError, ValueError) as error:
         raise StorageError(f"{path} has an invalid row: {error}") from error

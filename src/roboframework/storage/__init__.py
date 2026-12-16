@@ -8,15 +8,25 @@ from roboframework.storage.collection_log import (
     CollectionRecord,
     CollectionStatus,
 )
+from roboframework.storage.daily_bars import (
+    AdjustedDailyBarStore,
+    AdjustedDay,
+    DailyBarError,
+    RawDailyBarStore,
+)
 from roboframework.storage.files import StorageError
 from roboframework.storage.minute_bars import MinuteBarError, MinuteBarStore, check_minute_bars
 
 __all__ = [
+    "AdjustedDailyBarStore",
+    "AdjustedDay",
     "CollectionLog",
     "CollectionRecord",
     "CollectionStatus",
+    "DailyBarError",
     "MinuteBarError",
     "MinuteBarStore",
+    "RawDailyBarStore",
     "StorageError",
     "check_minute_bars",
 ]

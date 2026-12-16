@@ -7,8 +7,6 @@ import io
 import json
 import logging
 import stat
-import urllib.error
-import urllib.request
 import zipfile
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
@@ -28,10 +26,10 @@ from roboframework.marketdata.kis import (
     HttpRequest,
     HttpResponse,
     KisApiError,
+    KisDailyRecord,
     KisEnvironment,
     KisIndex,
     KisMarketDataSource,
-    urllib_http,
 )
 
 KST = Market.KR.timezone
@@ -61,6 +59,12 @@ def _session_times() -> list[str]:
     start = datetime.combine(TRADING_DAY, time(9, 0))
     times = [(start + timedelta(minutes=i)).strftime("%H%M%S") for i in range(380)]
     return [*times, "153000"]
+
+
+def _after_market_times() -> list[str]:
+    """16:00~19:59 애프터마켓 240봉."""
+    start = datetime.combine(TRADING_DAY, time(16, 0))
+    return [(start + timedelta(minutes=i)).strftime("%H%M%S") for i in range(240)]
 
 
 def _minute_row(day: date, hhmmss: str, base: int) -> dict[str, str]:
@@ -482,36 +486,6 @@ def test_logs_hide_keys_and_token(
         assert secret not in caplog.text
 
 
-def test_urllib_http_returns_error_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    """기본 HTTP 구현은 HTTP 오류 상태를 응답으로 돌려준다.
-
-    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
-    """
-
-    def urlopen(request: urllib.request.Request, timeout: float) -> object:
-        raise urllib.error.HTTPError(
-            request.full_url, 500, "error", None, io.BytesIO(b'{"rt_cd":"1"}')
-        )  # type: ignore[arg-type]
-
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    response = urllib_http(HttpRequest(method="GET", url="https://example.invalid/a"))
-    assert response == HttpResponse(status=500, body=b'{"rt_cd":"1"}')
-
-
-def test_urllib_http_wraps_network_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """연결 실패는 MarketDataError로 감싼다.
-
-    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
-    """
-
-    def urlopen(request: urllib.request.Request, timeout: float) -> object:
-        raise urllib.error.URLError("unreachable")
-
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    with pytest.raises(MarketDataError):
-        urllib_http(HttpRequest(method="GET", url="https://example.invalid/a"))
-
-
 # 접근 토큰
 
 
@@ -641,10 +615,10 @@ def test_unwritable_token_file_raises(
 # 1분봉
 
 
-def test_minute_bars_of_a_full_day(
+def test_minute_bars_of_a_regular_session_day(
     make_source: Callable[..., KisMarketDataSource], fake: FakeKis
 ) -> None:
-    """하루를 120건씩 시각을 바꿔 4번 불러 모든 봉을 시각 순서로 돌려준다.
+    """정규장만 있는 날을 120건씩 시각을 바꿔 4번 불러 모든 봉을 시각 순서로 돌려준다.
 
     @doc: knowledge/semantic/design/Connectors.md#614-1분봉
     """
@@ -656,7 +630,7 @@ def test_minute_bars_of_a_full_day(
     assert bars[-2].start == datetime.combine(TRADING_DAY, time(15, 19), KST)
     assert bars[-1].start == datetime.combine(TRADING_DAY, time(15, 30), KST)
     calls = fake.api_requests("FHKST03010230")
-    assert [c["FID_INPUT_HOUR_1"] for c in calls] == ["180000", "132000", "112000", "092000"]
+    assert [c["FID_INPUT_HOUR_1"] for c in calls] == ["235900", "132000", "112000", "092000"]
     assert {c["FID_INPUT_DATE_1"] for c in calls} == {"20261215"}
     assert calls[0] | {"FID_INPUT_HOUR_1": "x"} == {
         "FID_COND_MRKT_DIV_CODE": "J",
@@ -666,6 +640,30 @@ def test_minute_bars_of_a_full_day(
         "FID_PW_DATA_INCU_YN": "Y",
         "FID_FAKE_TICK_INCU_YN": "",
     }
+
+
+def test_minute_bars_include_the_after_market(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """애프터마켓이 있는 날은 19:59 봉까지 빠짐없이 돌려준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#614-1분봉
+    """
+    times = [*_session_times(), *_after_market_times()]
+    fake.add_minute_day(TRADING_DAY - timedelta(days=1), times)
+    fake.add_minute_day(TRADING_DAY, times)
+    bars = make_source().get_bars(SAMSUNG, BarInterval.MINUTE_1, *_day_range(TRADING_DAY))
+    assert [bar.start.strftime("%H%M%S") for bar in bars] == times
+    assert len(bars) == 621
+    calls = fake.api_requests("FHKST03010230")
+    assert [c["FID_INPUT_HOUR_1"] for c in calls] == [
+        "235900",
+        "175900",
+        "155900",
+        "132000",
+        "112000",
+        "092000",
+    ]
 
 
 def test_minute_bar_starts_at_execution_minute(
@@ -709,9 +707,9 @@ def test_minute_bars_across_days_keep_range(
     calls = fake.api_requests("FHKST03010230")
     assert [(c["FID_INPUT_DATE_1"], c["FID_INPUT_HOUR_1"]) for c in calls] == [
         ("20261214", "090200"),
-        ("20261213", "180000"),
-        ("20261212", "180000"),
-        ("20261211", "180000"),
+        ("20261213", "235900"),
+        ("20261212", "235900"),
+        ("20261211", "235900"),
     ]
 
 
@@ -837,6 +835,149 @@ def test_daily_bars_work_in_paper(
     assert all(
         r.url.startswith("https://openapivts.koreainvestment.com:29443/") for r in fake.requests
     )
+
+
+# 일봉과 락 구분·분할 비율
+
+
+def test_daily_records_carry_bars_and_adjustments_in_one_query(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """한 번의 조회로 봉과 락 구분, 분할 비율을 날짜 순서로 준다. 체결 없는 날도 기록이 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    halted, split, ex_dividend = date(2026, 12, 10), date(2026, 12, 11), date(2026, 12, 14)
+    fake.day_rows = [
+        _day_row(halted, 0, stck_oprc="0", stck_hgpr="0", stck_lwpr="0", flng_cls_code="01"),
+        _day_row(split, 10000, prtt_rate="0.20"),
+        _day_row(ex_dividend, 10100, flng_cls_code="02"),
+        _day_row(TRADING_DAY, 10200, flng_cls_code="", prtt_rate=""),
+        _day_row(TRADING_DAY, 10200, flng_cls_code="", prtt_rate=""),
+        {"stck_bsop_date": ""},
+    ]
+    start = datetime.combine(halted, time(0), KST)
+    end = datetime.combine(TRADING_DAY, time(0), KST) + timedelta(days=1)
+    source = make_source()
+    records = source.get_daily_records(SAMSUNG, start, end)
+    assert [(r.day, r.ex_code, r.split_rate) for r in records] == [
+        (halted, "01", None),
+        (split, None, Decimal("0.20")),
+        (ex_dividend, "02", None),
+        (TRADING_DAY, None, None),
+    ]
+    assert records[0].bar is None
+    assert len(fake.api_requests("FHKST03010100")) == 1
+    assert tuple(r.bar for r in records if r.bar) == source.get_bars(
+        SAMSUNG, BarInterval.DAY, start, end
+    )
+    first, second = fake.api_requests("FHKST03010100")
+    assert first == second
+
+
+def test_daily_records_keep_the_half_open_range(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """0시가 start 이상 end 미만인 날만 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    fake.day_rows = [_day_row(date(2026, 12, 14), 10000), _day_row(TRADING_DAY, 10100)]
+    start = datetime.combine(date(2026, 12, 14), time(9), KST)
+    records = make_source().get_daily_records(SAMSUNG, start, start + timedelta(days=1))
+    assert [r.day for r in records] == [TRADING_DAY]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [_day_row(TRADING_DAY, 10000, flng_cls_code="X1")],
+        [_day_row(TRADING_DAY, 10000, flng_cls_code="1")],
+        [_day_row(TRADING_DAY, 10000, prtt_rate="half")],
+        [_day_row(TRADING_DAY, 10000, prtt_rate="-0.5")],
+        [{k: v for k, v in _day_row(TRADING_DAY, 10000).items() if k != "flng_cls_code"}],
+        [{k: v for k, v in _day_row(TRADING_DAY, 10000).items() if k != "prtt_rate"}],
+        [_day_row(TRADING_DAY, 10000), _day_row(TRADING_DAY, 10000, flng_cls_code="02")],
+    ],
+)
+def test_malformed_daily_records_raise(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, rows: list[dict[str, str]]
+) -> None:
+    """락 구분이나 분할 비율의 형식이 틀리거나 같은 날 기록이 다르면 오류다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    fake.day_rows = rows
+    with pytest.raises(MarketDataError):
+        make_source().get_daily_records(SAMSUNG, *_day_range(TRADING_DAY))
+
+
+def test_daily_records_reject_bad_requests_without_http(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """입력 검사는 get_bars와 같고 HTTP를 부르기 전에 한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    source = make_source()
+    start, end = _day_range(TRADING_DAY)
+    apple = Instrument(market=Market.US, symbol="AAPL", asset_class=AssetClass.STOCK)
+    future = Instrument(
+        market=Market.KR,
+        symbol="101W09",
+        asset_class=AssetClass.FUTURE,
+        underlying="KOSPI200",
+        expiry=date(2026, 12, 10),
+    )
+    with pytest.raises(TypeError):
+        source.get_daily_records("005930", start, end)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        source.get_daily_records(SAMSUNG, end, start)
+    for instrument in (apple, future):
+        with pytest.raises(UnsupportedRequestError):
+            source.get_daily_records(instrument, start, end)
+    assert fake.requests == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"day": NOW}, TypeError),
+        ({"bar": "bar"}, TypeError),
+        ({"ex_code": 1}, TypeError),
+        ({"ex_code": "001"}, ValueError),
+        ({"split_rate": 0.5}, TypeError),
+        ({"split_rate": Decimal(0)}, ValueError),
+    ],
+)
+def test_daily_record_rejects_bad_values(
+    overrides: dict[str, object], error: type[Exception]
+) -> None:
+    """하루 기록은 만들 때 값을 검사한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    values: dict[str, object] = {
+        "day": TRADING_DAY,
+        "bar": None,
+        "ex_code": None,
+        "split_rate": None,
+    }
+    with pytest.raises(error):
+        KisDailyRecord(**(values | overrides))  # type: ignore[arg-type]
+
+
+def test_daily_record_rejects_bar_of_another_day(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """봉의 날짜가 기록의 날짜와 다르면 오류다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    fake.day_rows = [_day_row(TRADING_DAY, 10000)]
+    (bar,) = make_source().get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    with pytest.raises(ValueError):
+        KisDailyRecord(day=date(2026, 12, 14), bar=bar, ex_code=None, split_rate=None)
 
 
 # 종목 목록과 지수 구성

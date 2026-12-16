@@ -18,6 +18,27 @@ class StorageError(Exception):
     """
 
 
+def require_day(day: object, name: str) -> date:
+    """값이 시각 없는 날짜인지 검사하고 그대로 돌려준다.
+
+    @doc: knowledge/semantic/design/Data.md#3-파일
+    """
+    # datetime은 date의 하위 클래스라 따로 막지 않으면 시간대가 모호한 날짜가 섞인다.
+    if not isinstance(day, date) or isinstance(day, datetime):
+        raise TypeError(f"{name} must be date, got {type(day).__name__}")
+    return day
+
+
+def market_folder(data_dir: str | os.PathLike[str], kind: str, market: Market) -> Path:
+    """시장 하나의 폴더 경로를 만든다.
+
+    @doc: knowledge/semantic/design/Data.md#3-파일
+    """
+    if not isinstance(market, Market):
+        raise TypeError(f"market must be Market, got {type(market).__name__}")
+    return Path(data_dir) / "marketdata" / kind / market.value
+
+
 def day_path(
     data_dir: str | os.PathLike[str], kind: str, market: Market, day: date, suffix: str
 ) -> Path:
@@ -25,12 +46,8 @@ def day_path(
 
     @doc: knowledge/semantic/design/Data.md#3-파일
     """
-    if not isinstance(market, Market):
-        raise TypeError(f"market must be Market, got {type(market).__name__}")
-    # datetime은 date의 하위 클래스라 따로 막지 않으면 시간대가 모호한 날짜가 섞인다.
-    if not isinstance(day, date) or isinstance(day, datetime):
-        raise TypeError(f"day must be date, got {type(day).__name__}")
-    folder = Path(data_dir) / "marketdata" / kind / market.value / f"{day.year:04d}"
+    require_day(day, "day")
+    folder = market_folder(data_dir, kind, market) / f"{day.year:04d}"
     return folder / f"{day.isoformat()}{suffix}"
 
 

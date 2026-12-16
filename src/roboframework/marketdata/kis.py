@@ -12,11 +12,9 @@ import logging
 import os
 import tempfile
 import time as _time
-import urllib.error
 import urllib.parse
-import urllib.request
 import zipfile
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock_time
@@ -31,7 +29,16 @@ from roboframework.market import (
     InstrumentInfo,
     Market,
     require_aware,
+    require_decimal,
 )
+from roboframework.marketdata.http import (
+    HttpRequest,
+    HttpResponse,
+    require_callable,
+    require_secret,
+    urllib_http,
+)
+from roboframework.marketdata.pacing import CallPacer, require_duration
 from roboframework.marketdata.source import (
     InstrumentNotFoundError,
     MarketDataError,
@@ -42,20 +49,20 @@ from roboframework.marketdata.source import (
 _LOG = logging.getLogger(__name__)
 _KST = Market.KR.timezone
 
-_HTTP_TIMEOUT_SECONDS = 30
 _RATE_LIMIT_CODE = "EGW00201"
 _TOKEN_PATH = "/oauth2/tokenP"
 _TOKEN_REFRESH_MARGIN = timedelta(minutes=5)
 
 _MINUTE_TR_ID = "FHKST03010230"
 _MINUTE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice"
-# 정규장이 늦게 끝나는 날(16시 30분 마감)도 덮도록 넉넉히 잡은 그날의 첫 커서.
-_MINUTE_FIRST_CURSOR = clock_time(18, 0)
+# 장이 끝나는 시각을 쓰면 거래 시간이 늘었을 때 뒤쪽 봉이 조용히 빠진다.
+_MINUTE_FIRST_CURSOR = clock_time(23, 59)
 
 _DAILY_TR_ID = "FHKST03010100"
 _DAILY_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
 # 달력 100일 안의 거래일은 100일을 넘지 않으므로, 한 번에 100건인 응답이 잘리지 않는다.
 _DAILY_WINDOW_DAYS = 100
+_NO_EX_CODE = "00"
 
 _MASTER_BASE_URL = "https://new.real.download.dws.co.kr/common/master/"
 _GROUP_ASSET_CLASSES = {"ST": AssetClass.STOCK, "EF": AssetClass.ETF}
@@ -95,49 +102,6 @@ class KisIndex(enum.StrEnum):
 
     KOSPI200 = "KOSPI200"
     KOSDAQ150 = "KOSDAQ150"
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class HttpRequest:
-    """보낼 HTTP 요청. 헤더와 본문에 키와 토큰이 있으므로 repr에 넣지 않는다.
-
-    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
-    """
-
-    method: str
-    url: str
-    headers: Mapping[str, str] = field(default_factory=dict, repr=False)
-    body: bytes | None = field(default=None, repr=False)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class HttpResponse:
-    """받은 HTTP 응답. 본문에 토큰이 있을 수 있으므로 repr에 넣지 않는다.
-
-    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
-    """
-
-    status: int
-    body: bytes = field(repr=False)
-
-
-def urllib_http(request: HttpRequest) -> HttpResponse:
-    """urllib로 요청을 보낸다. HTTP 오류 상태도 응답으로 돌려준다.
-
-    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
-    """
-    outgoing = urllib.request.Request(
-        request.url, data=request.body, headers=dict(request.headers), method=request.method
-    )
-    try:
-        with urllib.request.urlopen(outgoing, timeout=_HTTP_TIMEOUT_SECONDS) as response:
-            return HttpResponse(status=response.status, body=response.read())
-    except urllib.error.HTTPError as error:
-        with error:
-            return HttpResponse(status=error.code, body=error.read())
-    except OSError as error:
-        path = urllib.parse.urlsplit(request.url).path
-        raise MarketDataError(f"{request.method} {path} failed: {error}") from error
 
 
 class KisApiError(MarketDataError):
@@ -227,6 +191,38 @@ class _MasterEntry:
     in_index: bool
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class KisDailyRecord:
+    """하루의 수정주가 일봉과 락 구분, 분할 비율. 체결이 없던 날은 bar가 None이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+
+    day: date
+    bar: Bar | None
+    ex_code: str | None
+    split_rate: Decimal | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.day, date) or isinstance(self.day, datetime):
+            raise TypeError(f"day must be date, got {type(self.day).__name__}")
+        if self.bar is not None:
+            if not isinstance(self.bar, Bar):
+                raise TypeError(f"bar must be Bar or None, got {type(self.bar).__name__}")
+            if self.bar.interval is not BarInterval.DAY:
+                raise ValueError(f"bar must be a daily bar, got {self.bar.interval}")
+            bar_day = self.bar.start.astimezone(self.bar.instrument.market.timezone).date()
+            if bar_day != self.day:
+                raise ValueError(f"bar is of {bar_day}, not {self.day}")
+        if self.ex_code is not None:
+            if not isinstance(self.ex_code, str):
+                raise TypeError(f"ex_code must be str or None, got {type(self.ex_code).__name__}")
+            if not (len(self.ex_code) == 2 and self.ex_code.isascii() and self.ex_code.isdigit()):
+                raise ValueError(f"ex_code must be two digits, got {self.ex_code!r}")
+        if self.split_rate is not None and require_decimal(self.split_rate, "split_rate") <= 0:
+            raise ValueError(f"split_rate must be positive, got {self.split_rate}")
+
+
 class KisMarketDataSource(MarketDataSource):
     """한국투자증권 시장 데이터 공급원. 국내 주식·ETF의 종목 목록, 1분봉, 수정주가 일봉을 준다.
 
@@ -248,8 +244,8 @@ class KisMarketDataSource(MarketDataSource):
         monotonic: Callable[[], float] | None = None,
         sleep: Callable[[float], None] | None = None,
     ) -> None:
-        self._app_key = _require_secret(app_key, "app_key")
-        self._app_secret = _require_secret(app_secret, "app_secret")
+        self._app_key = require_secret(app_key, "app_key")
+        self._app_secret = require_secret(app_secret, "app_secret")
         if not isinstance(token_path, str | os.PathLike):
             raise TypeError(f"token_path must be a path, got {type(token_path).__name__}")
         self._token_path = Path(token_path)
@@ -258,8 +254,7 @@ class KisMarketDataSource(MarketDataSource):
         self._environment = environment
         if call_interval is None:
             call_interval = _DEFAULT_CALL_INTERVALS[environment]
-        self._call_interval = _require_duration(call_interval, "call_interval")
-        self._rate_limit_wait = _require_duration(rate_limit_wait, "rate_limit_wait")
+        self._rate_limit_wait = require_duration(rate_limit_wait, "rate_limit_wait")
         if isinstance(max_rate_limit_retries, bool) or not isinstance(max_rate_limit_retries, int):
             raise TypeError(
                 f"max_rate_limit_retries must be int, got {type(max_rate_limit_retries).__name__}"
@@ -269,13 +264,12 @@ class KisMarketDataSource(MarketDataSource):
                 f"max_rate_limit_retries must not be negative, got {max_rate_limit_retries}"
             )
         self._max_rate_limit_retries = max_rate_limit_retries
-        self._http = _require_callable(http, "http") or urllib_http
-        self._clock = _require_callable(clock, "clock") or _utc_now
-        self._monotonic = _require_callable(monotonic, "monotonic") or _time.monotonic
-        self._sleep = _require_callable(sleep, "sleep") or _time.sleep
+        self._http = require_callable(http, "http") or urllib_http
+        self._clock = require_callable(clock, "clock") or _utc_now
+        self._sleep = require_callable(sleep, "sleep") or _time.sleep
         self._fingerprint = hashlib.sha256(f"{environment}:{self._app_key}".encode()).hexdigest()
         self._token: _Token | None = None
-        self._last_call: float | None = None
+        self._pacer = CallPacer(call_interval, monotonic=monotonic, sleep=sleep)
 
     def __repr__(self) -> str:
         return f"KisMarketDataSource(environment={self._environment})"
@@ -308,6 +302,26 @@ class KisMarketDataSource(MarketDataSource):
         members = [entry.info for entry in self._load_master(layout) if entry.in_index]
         return tuple(sorted(members, key=lambda info: info.instrument.symbol))
 
+    def get_daily_records(
+        self, instrument: Instrument, start: datetime, end: datetime
+    ) -> tuple[KisDailyRecord, ...]:
+        """수정주가 일봉과 락 구분, 분할 비율을 한 번의 조회로 날짜 순서로 돌려준다.
+
+        @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+        """
+        self._check_bar_request(instrument, BarInterval.DAY, start, end)
+        _require_tradable(instrument)
+        records: dict[date, KisDailyRecord] = {}
+        for moment, row in self._daily_rows(instrument, start, end):
+            if not start <= moment < end:
+                continue
+            record = _daily_record(instrument, moment, row)
+            if records.setdefault(record.day, record) != record:
+                raise MarketDataError(
+                    f"two different daily records of {instrument.symbol} on {record.day}"
+                )
+        return tuple(records[day] for day in sorted(records))
+
     def _list_instruments(self, market: Market) -> Iterable[InstrumentInfo]:
         return [entry.info for layout in _MASTERS for entry in self._load_master(layout)]
 
@@ -321,13 +335,13 @@ class KisMarketDataSource(MarketDataSource):
     def _get_bars(
         self, instrument: Instrument, interval: BarInterval, start: datetime, end: datetime
     ) -> Iterable[Bar]:
-        if instrument.asset_class not in _TRADABLE_ASSET_CLASSES:
-            raise UnsupportedRequestError(f"{instrument.asset_class} bars are not supported")
+        _require_tradable(instrument)
         bars: dict[datetime, Bar] = {}
         if interval is BarInterval.MINUTE_1:
             self._collect_minute_bars(instrument, start, end, bars)
         elif interval is BarInterval.DAY:
-            self._collect_daily_bars(instrument, start, end, bars)
+            for moment, row in self._daily_rows(instrument, start, end):
+                _add_bar(bars, _daily_bar(instrument, moment, row))
         else:
             raise UnsupportedRequestError(f"interval {interval} is not supported")
         return [bars[moment] for moment in sorted(bars) if start <= moment < end]
@@ -397,9 +411,9 @@ class KisMarketDataSource(MarketDataSource):
                 return
             cursor = next_cursor
 
-    def _collect_daily_bars(
-        self, instrument: Instrument, start: datetime, end: datetime, bars: dict[datetime, Bar]
-    ) -> None:
+    def _daily_rows(
+        self, instrument: Instrument, start: datetime, end: datetime
+    ) -> Iterator[tuple[datetime, dict[str, object]]]:
         first = start.astimezone(_KST).date()
         last = (end.astimezone(_KST) - timedelta(microseconds=1)).date()
         window_start = first
@@ -421,11 +435,7 @@ class KisMarketDataSource(MarketDataSource):
                 row_day = _row_date(row)
                 if row_day is None:
                     continue
-                moment = datetime.combine(row_day, clock_time(0), _KST)
-                _add_bar(
-                    bars,
-                    _make_bar(instrument, BarInterval.DAY, moment, row, "stck_clpr", "acml_vol"),
-                )
+                yield datetime.combine(row_day, clock_time(0), _KST), row
             window_start = window_end + timedelta(days=1)
 
     def _query(self, tr_id: str, path: str, params: Mapping[str, str]) -> dict[str, object]:
@@ -458,7 +468,7 @@ class KisMarketDataSource(MarketDataSource):
             raise KisApiError(f"{tr_id} failed: {code} {message}".rstrip(), code=code)
 
     def _exchange(self, request: HttpRequest) -> tuple[int, object]:
-        self._wait_for_call_slot()
+        self._pacer.wait()
         response = self._http(request)
         if not isinstance(response, HttpResponse):
             raise MarketDataError(f"http returned {type(response).__name__}, not HttpResponse")
@@ -467,13 +477,6 @@ class KisMarketDataSource(MarketDataSource):
         except (UnicodeDecodeError, ValueError):
             payload = None
         return response.status, payload
-
-    def _wait_for_call_slot(self) -> None:
-        if self._last_call is not None:
-            remaining = self._last_call + self._call_interval.total_seconds() - self._monotonic()
-            if remaining > 0:
-                self._sleep(remaining)
-        self._last_call = self._monotonic()
 
     def _access_token(self) -> str:
         now = require_aware(self._clock(), "clock()")
@@ -575,6 +578,11 @@ class KisMarketDataSource(MarketDataSource):
         return entries
 
 
+def _require_tradable(instrument: Instrument) -> None:
+    if instrument.asset_class not in _TRADABLE_ASSET_CLASSES:
+        raise UnsupportedRequestError(f"{instrument.asset_class} bars are not supported")
+
+
 def _parse_master_line(line: str, layout: _MasterLayout) -> _MasterEntry | None:
     if len(line) <= layout.tail_length + _MASTER_NAME_START:
         raise MarketDataError(f"{layout.file_name} has a line shorter than its layout")
@@ -664,6 +672,34 @@ def _make_bar(
         ) from None
 
 
+def _daily_bar(instrument: Instrument, start: datetime, row: dict[str, object]) -> Bar | None:
+    return _make_bar(instrument, BarInterval.DAY, start, row, "stck_clpr", "acml_vol")
+
+
+def _daily_record(
+    instrument: Instrument, start: datetime, row: dict[str, object]
+) -> KisDailyRecord:
+    ex_code = row.get("flng_cls_code")
+    if not isinstance(ex_code, str):
+        raise MarketDataError(f"flng_cls_code must be a string, got {type(ex_code).__name__}")
+    ex_code = ex_code.strip()
+    split_rate = None
+    if row.get("prtt_rate") != "":
+        split_rate = _decimal_field(row, "prtt_rate") or None
+    bar = _daily_bar(instrument, start, row)
+    try:
+        return KisDailyRecord(
+            day=start.date(),
+            bar=bar,
+            ex_code=None if ex_code in ("", _NO_EX_CODE) else ex_code,
+            split_rate=split_rate,
+        )
+    except ValueError as error:
+        raise MarketDataError(
+            f"invalid daily record of {instrument.symbol} on {start.date()}: {error}"
+        ) from None
+
+
 def _decimal_field(row: dict[str, object], name: str) -> Decimal:
     value = row.get(name)
     if not isinstance(value, str):
@@ -706,29 +742,6 @@ def _text_or_none(value: object) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
-
-
-def _require_secret(value: object, name: str) -> str:
-    # require_text는 잘못된 값을 메시지에 넣으므로 키에는 쓰지 않는다.
-    if not isinstance(value, str):
-        raise TypeError(f"{name} must be str, got {type(value).__name__}")
-    if not value or value != value.strip():
-        raise ValueError(f"{name} must be non-empty without surrounding spaces")
-    return value
-
-
-def _require_duration(value: object, name: str) -> timedelta:
-    if not isinstance(value, timedelta):
-        raise TypeError(f"{name} must be timedelta, got {type(value).__name__}")
-    if value < timedelta(0):
-        raise ValueError(f"{name} must not be negative, got {value}")
-    return value
-
-
-def _require_callable[T](value: T | None, name: str) -> T | None:
-    if value is not None and not callable(value):
-        raise TypeError(f"{name} must be callable, got {type(value).__name__}")
-    return value
 
 
 def _utc_now() -> datetime:

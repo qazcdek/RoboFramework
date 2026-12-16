@@ -4,7 +4,7 @@
 """
 
 from collections.abc import Iterable
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 
@@ -32,11 +32,11 @@ FRIDAY = date(2026, 12, 11)
 SATURDAY = date(2026, 12, 12)
 MONDAY = date(2026, 12, 14)
 TUESDAY = date(2026, 12, 15)
-TUESDAY_EVENING = datetime(2026, 12, 15, 18, 0, tzinfo=KST)
+TUESDAY_EVENING = datetime(2026, 12, 15, 20, 30, tzinfo=KST)
 
 
 def stock(symbol: str) -> Instrument:
-    """@doc: knowledge/semantic/design/Data.md#6-테스트"""
+    """@doc: knowledge/semantic/design/Data.md#7-테스트"""
     return Instrument(market=Market.KR, symbol=symbol, asset_class=AssetClass.STOCK)
 
 
@@ -44,7 +44,7 @@ REF, A, B, C = stock("005930"), stock("000001"), stock("000002"), stock("000003"
 
 
 def make_bar(instrument: Instrument, interval: BarInterval, start: datetime, price: str) -> Bar:
-    """@doc: knowledge/semantic/design/Data.md#6-테스트"""
+    """@doc: knowledge/semantic/design/Data.md#7-테스트"""
     value = Decimal(price)
     return Bar(
         instrument=instrument,
@@ -61,7 +61,7 @@ def make_bar(instrument: Instrument, interval: BarInterval, start: datetime, pri
 class FakeSource(MarketDataSource):
     """거래일마다 종목당 1분봉 하나를 주는 공급원.
 
-    @doc: knowledge/semantic/design/Data.md#6-테스트
+    @doc: knowledge/semantic/design/Data.md#7-테스트
     """
 
     markets = frozenset({Market.KR})
@@ -101,7 +101,7 @@ class FakeSource(MarketDataSource):
 class Setup:
     """수집기와 그 주변.
 
-    @doc: knowledge/semantic/design/Data.md#6-테스트
+    @doc: knowledge/semantic/design/Data.md#7-테스트
     """
 
     def __init__(self, root: Path) -> None:
@@ -130,18 +130,18 @@ class Setup:
 def setup(tmp_path: Path) -> Setup:
     """임시 데이터 폴더에 쓰는 수집기.
 
-    @doc: knowledge/semantic/design/Data.md#6-테스트
+    @doc: knowledge/semantic/design/Data.md#7-테스트
     """
     return Setup(tmp_path)
 
 
-def test_session_settles_at_18_in_market_time() -> None:
+def test_session_settles_after_the_after_market() -> None:
     """@doc: knowledge/semantic/design/Data.md#51-장이-끝난-날"""
-    assert is_session_settled(TUESDAY, datetime(2026, 12, 15, 9, 0, tzinfo=UTC))
-    assert not is_session_settled(TUESDAY, datetime(2026, 12, 15, 8, 59, tzinfo=UTC))
+    assert is_session_settled(TUESDAY, datetime(2026, 12, 15, 11, 30, tzinfo=UTC))
+    assert not is_session_settled(TUESDAY, datetime(2026, 12, 15, 11, 29, tzinfo=UTC))
     assert not is_session_settled(TUESDAY, datetime(2026, 12, 14, 23, 0, tzinfo=KST))
     with pytest.raises(ValueError):
-        is_session_settled(TUESDAY, datetime(2026, 12, 15, 18, 0))
+        is_session_settled(TUESDAY, datetime(2026, 12, 15, 21, 0))
 
 
 def test_collect_day_stores_bars_and_records(setup: Setup) -> None:
@@ -250,9 +250,10 @@ def test_failed_check_of_an_empty_result_is_a_failure(setup: Setup) -> None:
     assert (result.received, result.empty, result.failed) == ((B,), (), (A,))
 
 
-def test_unsettled_day_is_neither_collected_nor_recorded(setup: Setup) -> None:
+@pytest.mark.parametrize("clock_time", [time(18), time(19, 59), time(20), time(20, 29)])
+def test_unsettled_day_is_neither_collected_nor_recorded(setup: Setup, clock_time: time) -> None:
     """@doc: knowledge/semantic/design/Data.md#54-하루-받기"""
-    setup.now = TUESDAY_EVENING - timedelta(minutes=1)
+    setup.now = datetime.combine(TUESDAY, clock_time, KST)
     with pytest.raises(SessionNotSettledError):
         setup.collector.collect_day([A], TUESDAY)
     results = setup.collector.collect_days([A], MONDAY, TUESDAY)

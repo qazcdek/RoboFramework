@@ -29,7 +29,7 @@ FUTURE = Instrument(
 
 
 def bar(instrument: Instrument, minute: int, close: str = "100", day: date = DAY) -> Bar:
-    """@doc: knowledge/semantic/design/Data.md#6-테스트"""
+    """@doc: knowledge/semantic/design/Data.md#7-테스트"""
     price = Decimal(close)
     return Bar(
         instrument=instrument,

@@ -131,11 +131,13 @@
 - 2026-12-16: 사용자가 원주가 일봉의 출처를 공공데이터포털로 바꿨다(E164). KRX 공지(2027-01-29 종료)와 공공데이터포털 명세를 확인해 참고 자료에 넣고 connectors에 다시 맡겼다(E166). 인증키로 부른 실제 응답은 확인하지 못했다.
 - 2026-12-16: data의 일봉 저장소가 평가에서 수락 권고를 받았고(E167, E170), connectors의 원주가 일봉 보고를 받았다(E169).
 - 2026-12-16: 사용자의 키로 실제 응답을 확인하고(E172) 고칠 일을 I28로 두 역할에 맡겼다(E173, E174). 저장 형식의 확정은 상장주식수를 더한 뒤 사용자에게 묻는다.
+- 2026-12-16: 사용자 결정(E189)을 받아 원주가 일봉 구현, 락 구분과 분할 비율을 주는 메서드, 일봉 저장소를 수락했다(E192, E193). 남은 일은 일봉 수집기다.
 
 ### 결정 사항
 - 없음
 - 원주가 일봉은 KRX Open API 대신 공공데이터포털의 금융위원회 시세정보에서 받는다(사용자 결정, E164, S20).
 - KRX 약관 제11조 ③에 걸려, 종료 전에 KRX에서 2010~2019년 자료를 받아 두지 않는다.
+- 일봉 저장 형식(상장주식수, 거래 없는 종목의 빈 행)과 두 시세 구현의 공개 인터페이스를 확정하고, 2020-01-02부터의 시세만 쓴다(사용자 결정, E189, S24).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -153,37 +155,21 @@
 - `projinit.toml`
 - `knowledge/prospective/Issue.md`
 - `reference/api/kis/실제응답확인.md`
-
-## I28 분봉을 애프터마켓이 끝나는 20시까지 받게 고치기
-
-- 시작일: 2026-12-16
-- 근거 문서: [외부 연결 설계](../semantic/design/Connectors.md), [시세 저장과 수집 설계](../semantic/design/Data.md)
-- 참고 자료: `reference/api/kis/실제응답확인.md`
-
-### 계획
-- connectors가 첫 커서를, data가 수집기의 장 종료 시각을 고친다.
-
-### 진행 기록
-- 2026-12-16: 2026-09-14부터 20시 전까지 봉이 오는 것을 실제 응답으로 확인하고 맡겼다(E173, E174).
-- 2026-12-16: 두 역할의 보고가 모두 수락 권고를 받았다(E179, E180, E186, E187). 사용자 답(E188)을 기다린다. 커밋하지 않은 파일은 connectors와 data의 결과뿐이다.
-- 2026-12-16: 사용자가 세션을 다시 연다(작업자 칸의 웹 도구 적용). 다음 할 일의 순서는 이렇다.
-  1. E188의 답을 받아 I28과 M2-T3의 connectors·data 몫을 수락하고 커밋한다.
-  2. data에 일봉 수집기(M2-T3)를 맡긴다. 조건: 빈 결과(`is_empty`)를 휴장일로 굳히지 않음, 다음 영업일 13시 전에는 미완료, 락·분할 비율·상장주식수 변화·값 차이 가운데 하나라도 있으면 수정주가 전체 기간을 `replace`, 거래가 있던 마지막 날까지 겹쳐 받기, 멈춘 `update`는 같은 값으로 다시 부르기, 공공데이터포털 하루 10,000회 한도 세기.
-  3. backtest에 일봉 저장소를 `DailyMarketData`로 잇는 구현(M2-T4)과 I30, I34를 맡긴다. 주식시세에 리츠 등이 `STOCK`으로 섞이는 것을 종목군에서 거르는 방법을 정한다.
-  4. engine에 I31을 맡긴다.
-  5. 사용자에게 묻는다: I27(연속 실패 때 멈추는 기준), M2-T5의 첫 전략과 정규장 분봉만 쓸지.
-  6. I24의 마스터 파일은 사용자가 파일을 받아 주면 확인한다. Docker 빌드 수정은 Docker가 있는 환경이 필요하다.
-
-### 결정 사항
-- 없음
-
-### 변경 파일
-- `knowledge/prospective/Issue.md`
-- `knowledge/episodic/Ongoing.md`
-- `knowledge/episodic/Events-M2.md`
-- `knowledge/episodic/Board.md`
-- `knowledge/semantic/Facts.md`
-- `knowledge/semantic/Reference.md`
-- `reference/api/kis/실제응답확인.md`
-- `reference/api/data-go-kr/금융위원회_시세정보.md`
-- `.env.example`
+- `knowledge/semantic/design/Connectors.md`
+- `knowledge/semantic/design/Data.md`
+- `src/roboframework/marketdata/datagokr.py`
+- `src/roboframework/marketdata/http.py`
+- `src/roboframework/marketdata/pacing.py`
+- `src/roboframework/marketdata/kis.py`
+- `src/roboframework/marketdata/source.py`
+- `src/roboframework/storage/__init__.py`
+- `src/roboframework/storage/daily_bars.py`
+- `src/roboframework/storage/files.py`
+- `src/roboframework/storage/minute_bars.py`
+- `src/roboframework/storage/tables.py`
+- `tests/unit/roboframework/marketdata/test_datagokr.py`
+- `tests/unit/roboframework/marketdata/test_http.py`
+- `tests/unit/roboframework/marketdata/test_pacing.py`
+- `tests/unit/roboframework/marketdata/test_kis.py`
+- `tests/unit/roboframework/storage/test_daily_bars.py`
+- `tests/unit/roboframework/storage/test_minute_bars.py`

@@ -4,7 +4,7 @@
 
 ## 1. 원칙
 
-- 세 연결은 추상 클래스로 정한다. 실제 구현(LLM은 Gemini, 증권사는 한국투자증권, 시장 데이터는 국내 KRX·한국투자증권과 미국 FMP)은 이 클래스를 상속해 같은 패키지 안의 모듈로 더한다. 첫 구현은 한국투자증권 시장 데이터다([6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터)).
+- 세 연결은 추상 클래스로 정한다. 실제 구현(LLM은 Gemini, 증권사는 한국투자증권, 시장 데이터는 국내 공공데이터포털·한국투자증권과 미국 FMP)은 이 클래스를 상속해 같은 패키지 안의 모듈로 더한다. 첫 구현은 한국투자증권 시장 데이터다([6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터)). 호출 단위가 추상 클래스와 맞지 않는 공급원은 상속하지 않고 이유를 적는다([6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가)).
 - 표준 라이브러리만 쓴다. 시간대는 `zoneinfo`로 다루므로 운영 체제의 시간대 데이터(tzdata)가 있어야 한다.
 - 모든 호출은 동기다. 구현은 결과를 돌려줄 때까지 막는다. 비동기는 필요해질 때 이 문서를 먼저 고쳐 더한다.
 - 금액, 가격, 수량은 모두 `decimal.Decimal`이다. `float`를 받으면 `TypeError`를 낸다. 반올림 오차가 잔고와 주문에 들어가지 않게 하기 위해서다. 토큰 수처럼 개수인 값만 `int`다.
@@ -27,7 +27,10 @@ src/roboframework/
 └── marketdata/
     ├── __init__.py
     ├── source.py          # MarketDataSource
-    └── kis.py             # 한국투자증권 구현(KisMarketDataSource)
+    ├── http.py            # 구현들이 함께 쓰는 HTTP 요청·응답과 키 검사
+    ├── pacing.py          # 구현들이 함께 쓰는 호출 간격
+    ├── kis.py             # 한국투자증권 구현(KisMarketDataSource)
+    └── datagokr.py        # 공공데이터포털 원주가 일봉(DataGoKrDailyPriceSource)
 ```
 
 - [roboframework.market](../../../src/roboframework/market.py)은 세 연결과 투자 모델 명세(M1-T3)가 함께 쓰는 타입을 둔다. 세 연결 패키지를 가져오지 않는다.
@@ -173,7 +176,7 @@ src/roboframework/
 
 ### 6.1 한국투자증권 시장 데이터
 
-[roboframework.marketdata.kis](../../../src/roboframework/marketdata/kis.py)에 있다. 한국투자증권 Open API와 종목 마스터 파일로 국내 주식·ETF의 종목 목록, 1분봉, 수정주가 일봉을 준다. 수집기(M2-T3)가 이 구현으로 매일 분봉을 받는다. 근거 자료는 [국내 주식 시세 API](../../../reference/api/kis/국내주식시세.md)(마스터 파일 주소), [호출 유량 안내](../../../reference/api/kis/호출유량안내.md)(호출 한도), [전체문서 발췌](../../../reference/api/kis/전체문서_국내주식시세발췌.md)(토큰, 기간별 시세, 일별·당일 분봉의 필드), [API 목록](../../../reference/api/kis/API목록.csv)(모의 지원 여부)다.
+[roboframework.marketdata.kis](../../../src/roboframework/marketdata/kis.py)에 있다. 한국투자증권 Open API와 종목 마스터 파일로 국내 주식·ETF의 종목 목록, 1분봉, 수정주가 일봉을 준다. 수집기(M2-T2)가 이 구현으로 매일 분봉을 받는다. 근거 자료는 [국내 주식 시세 API](../../../reference/api/kis/국내주식시세.md)(마스터 파일 주소), [호출 유량 안내](../../../reference/api/kis/호출유량안내.md)(호출 한도), [전체문서 발췌](../../../reference/api/kis/전체문서_국내주식시세발췌.md)(토큰, 기간별 시세, 일별·당일 분봉의 필드), [API 목록](../../../reference/api/kis/API목록.csv)(모의 지원 여부), [실제 응답 확인](../../../reference/api/kis/실제응답확인.md)(실전 키로 부른 결과)이다.
 
 #### 6.1.1 만들기
 
@@ -187,7 +190,7 @@ src/roboframework/
 | `call_interval` | `timedelta \| None` | `None` | API 호출 사이의 최소 간격. `None`이면 실전 0.06초, 모의 1.1초다. 새 실전 앱키는 처음 3영업일 동안 0.4초를 준다([6.1.2](#612-http와-호출-간격)). |
 | `rate_limit_wait` | `timedelta` | 1초 | 초당 거래건수 초과(`EGW00201`) 뒤 다시 부르기 전에 기다리는 시간 |
 | `max_rate_limit_retries` | `int` | 5 | 초당 거래건수 초과로 같은 요청을 다시 부르는 최대 횟수 |
-| `http` | `Callable[[HttpRequest], HttpResponse] \| None` | `None` | HTTP를 보내는 함수. `None`이면 [urllib_http](../../../src/roboframework/marketdata/kis.py#urllib_http)다. 테스트는 가짜를 넣는다. |
+| `http` | `Callable[[HttpRequest], HttpResponse] \| None` | `None` | HTTP를 보내는 함수. `None`이면 [urllib_http](../../../src/roboframework/marketdata/http.py#urllib_http)다. 테스트는 가짜를 넣는다. |
 | `clock` | `Callable[[], datetime] \| None` | `None` | 지금 시각(시간대 있음). `None`이면 UTC 지금이다. 토큰 만료 판단에 쓴다. |
 | `monotonic`, `sleep` | `Callable[[], float]`, `Callable[[float], None]` | `time.monotonic`, `time.sleep` | 호출 간격과 기다리기에 쓴다. 테스트는 가짜를 넣는다. |
 
@@ -198,11 +201,15 @@ src/roboframework/
 
 #### 6.1.2 HTTP와 호출 간격
 
-- [HttpRequest](../../../src/roboframework/marketdata/kis.py#HttpRequest)는 보낼 요청이다. `method`, `url`, `headers`, `body: bytes | None`. 헤더와 본문에는 키와 토큰이 있으므로 `repr`에 넣지 않는다. [HttpResponse](../../../src/roboframework/marketdata/kis.py#HttpResponse)는 받은 응답이다. `status: int`, `body: bytes`.
-- [urllib_http](../../../src/roboframework/marketdata/kis.py#urllib_http)`(request: HttpRequest) -> HttpResponse`는 표준 라이브러리 `urllib.request`로 보내는 기본 구현이다. 제한 시간은 30초다. HTTP 오류 상태(4xx, 5xx)도 예외 없이 응답으로 돌려준다. 한국투자증권은 오류 내용을 본문 JSON에 담기 때문이다. 연결 실패와 제한 시간 초과(`OSError`)는 `MarketDataError`로 감싼다.
+- HTTP 타입과 기본 구현, 생성자 인자 검사는 공공데이터포털 구현([6.2](#62-공공데이터포털-일봉원주가))도 쓰므로 [roboframework.marketdata.http](../../../src/roboframework/marketdata/http.py)에 둔다. `roboframework.marketdata.kis`에서도 같은 이름으로 가져올 수 있다.
+  - [require_secret](../../../src/roboframework/marketdata/http.py#require_secret)`(value: object, name: str) -> str`: 문자열이 아니면 `TypeError`, 비었거나 앞뒤에 공백이 있으면 `ValueError`. `require_text`와 달리 메시지에 값을 넣지 않는다.
+  - [require_callable](../../../src/roboframework/marketdata/http.py#require_callable)`(value, name: str)`: `None`도 아니고 부를 수도 없으면 `TypeError`.
+- [HttpRequest](../../../src/roboframework/marketdata/http.py#HttpRequest)는 보낼 요청이다. `method`, `url`, `headers`, `body: bytes | None`. 헤더와 본문에는 키와 토큰이 있으므로 `repr`에 넣지 않는다. [HttpResponse](../../../src/roboframework/marketdata/http.py#HttpResponse)는 받은 응답이다. `status: int`, `body: bytes`.
+- [urllib_http](../../../src/roboframework/marketdata/http.py#urllib_http)`(request: HttpRequest) -> HttpResponse`는 표준 라이브러리 `urllib.request`로 보내는 기본 구현이다. 제한 시간은 30초다. HTTP 오류 상태(4xx, 5xx)도 예외 없이 응답으로 돌려준다. 한국투자증권은 오류 내용을 본문 JSON에 담기 때문이다. 연결 실패와 제한 시간 초과(`OSError`)는 `MarketDataError`로 감싼다.
 - 호출 간격: 토큰 발급과 시세 조회 사이를 `call_interval` 이상 띄운다. 앞 호출을 보낸 뒤 그만큼 지나지 않았으면 남은 시간만큼 기다린다. 마스터 파일은 다른 서버에서 받으므로 간격을 두지 않는다.
   - 기본값은 공식 한도([호출 유량 안내](../../../reference/api/kis/호출유량안내.md#rest-api))인 실전 초당 18건, 모의 초당 1건을 넘지 않게 정한다. 실전 0.06초는 초당 약 16.7건, 모의 1.1초는 초당 약 0.9건이다.
   - 새로 받은 실전 앱키는 처음 3영업일 동안 한도가 3건이다. 공지에 단위가 없어 초당 3건으로 본다. 이 구현은 앱키를 언제 받았는지 모르므로, 그동안은 부르는 쪽이 `call_interval`을 0.4초(초당 2.5건)로 주어야 한다.
+- 간격을 지키는 일은 [CallPacer](../../../src/roboframework/marketdata/pacing.py#CallPacer)가 한다. `CallPacer(interval, *, monotonic=None, sleep=None)`의 `wait()`를 호출 직전마다 부르면, 앞 호출 뒤 `interval`이 지나지 않았을 때 남은 시간만큼 기다린다. 기간 검사 [require_duration](../../../src/roboframework/marketdata/pacing.py#require_duration)`(value: object, name: str) -> timedelta`는 `timedelta`가 아니면 `TypeError`, 음수면 `ValueError`를 낸다. 둘 다 [roboframework.marketdata.pacing](../../../src/roboframework/marketdata/pacing.py)에 있다.
 - 시세 조회는 `GET` 주소에 인자를 붙여 보내고, 헤더는 `content-type: application/json; charset=utf-8`, `authorization: Bearer <접근 토큰>`, `appkey`, `appsecret`, `tr_id`, `custtype: P`(개인)다. 연속 조회(`tr_cont`)는 쓰지 않는다.
 - 응답 본문은 JSON 객체여야 하고 `rt_cd`가 `"0"`이면 성공이다.
   - `msg_cd`가 `EGW00201`(초당 거래건수 초과)이면 `rate_limit_wait`만큼 기다렸다 같은 요청을 다시 보낸다. `max_rate_limit_retries`번 다시 보내도 같으면 `KisApiError`를 낸다.
@@ -221,26 +228,23 @@ src/roboframework/
 
 주식일별분봉조회(FHKST03010230, `GET /uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice`)로 받는다. 인자는 `FID_COND_MRKT_DIV_CODE=J`(KRX), `FID_INPUT_ISCD`(종목 코드), `FID_INPUT_DATE_1`(`YYYYMMDD`), `FID_INPUT_HOUR_1`(`HHMMSS`), `FID_PW_DATA_INCU_YN=Y`(문서의 요청 예), `FID_FAKE_TICK_INCU_YN`은 빈 문자열(문서의 "공백 필수 입력")이다.
 
-- 봉 시각: 응답 행의 체결 시각(`stck_cntg_hour`)은 **봉이 시작하는 분**으로 본다. 그래서 `Bar.start`는 영업일자(`stck_bsop_date`)와 체결 시각을 한국 시각(`Asia/Seoul`)으로 이은 값이다. 근거는 같은 분봉 자료를 주는 주식당일분봉조회의 문서다([전체문서 발췌의 주식당일분봉조회](../../../reference/api/kis/전체문서_국내주식시세발췌.md#주식당일분봉조회)).
-  - "오전 10시에 113000 입력 시에 오전 10시~11시30분 사이의 데이터가 오전 10시 값으로 조회됨": 10시 0분대에 만들어지는 봉의 시각이 `100000`이다. 끝 시각이라면 `100100`이어야 한다.
-  - "output2의 첫번째 배열의 체결량은 첫체결이 발생되기 전까지는 이전 분봉의 체결량이 표시되고, 해당 분봉의 첫 체결이 발생되면 이전분 체결량이 두번째 배열로 이동": 첫 행은 지금 체결이 일어나는 분의 봉이다.
-  - 일별분봉 응답 예는 `140000`을 넣었을 때 `140000`부터 `120100`까지 1분 간격으로 온다. 시각은 늘 초가 `00`인 분 단위이고 넣은 시각의 봉을 포함한다. 그래서 시각의 초가 `00`이 아니면 `MarketDataError`다.
-  - 실제 응답으로 확인하기 전의 판단이다. 실제 응답이 어긋나면 이 절을 먼저 고친다.
+- 봉 시각: 응답 행의 체결 시각(`stck_cntg_hour`)은 **봉이 시작하는 분**이다. 그래서 `Bar.start`는 영업일자(`stck_bsop_date`)와 체결 시각을 한국 시각(`Asia/Seoul`)으로 이은 값이다. 실제 응답으로 확인했다. 하루의 첫 봉이 `090000`이고, 거래가 이어진 마지막 봉이 `151900`, 종가 단일가가 `153000`이다([실제 응답 확인](../../../reference/api/kis/실제응답확인.md)). 시각은 늘 분 단위이므로 초가 `00`이 아니면 `MarketDataError`다.
+- 하루의 범위: 2026-09-11까지는 `090000`~`153000`(정규장, 최대 381개)이다. 2026-09-14부터는 `160000`~`195900`(애프터마켓, 최대 240개)이 더 온다. 09시 전의 봉은 시장 구분 `J`에 없다. 두 시간대를 가르지 않고 모두 준다. 정규장만 쓰려면 부르는 쪽이 시각으로 거른다.
 - 가격과 거래량: 시가 `stck_oprc`, 고가 `stck_hgpr`, 저가 `stck_lwpr`, 종가 `stck_prpr`(그 분의 마지막 현재가), 거래량 `cntg_vol`(그 분의 체결 거래량).
 - 나눠 부르기: 한 번에 넣은 시각 이하의 봉을 최근 것부터 최대 120건 준다. 연속 조회 대신 날짜와 시각을 바꿔 다시 부른다.
   1. 요청 범위 `[start, end)`를 한국 시각으로 바꿔, `end`가 든 날부터 `start`가 든 날까지 하루씩 거슬러 간다(주말과 휴장일도 한 번 부른다).
-  2. 그날 첫 커서는 그날 18시와 `end` 직전 분 가운데 이른 쪽이다. 18시는 정규장이 늦게 끝나는 날(16시 30분 마감)도 덮도록 넉넉히 잡은 시각이다.
+  2. 그날 첫 커서는 그날 23시 59분과 `end` 직전 분 가운데 이른 쪽이다. 장이 끝나는 시각을 커서로 쓰면 거래 시간이 늘었을 때 뒤쪽 봉이 조용히 빠진다(18시를 쓰면 `180100`~`195900`이 빠진다). 하루의 끝을 넣어도 20시를 넣은 것과 결과와 호출 횟수가 같다.
   3. 응답에서 영업일자가 그날인 행만 봉으로 만든다. 그날 행이 없거나, 다른 날 행이 섞였거나(그날 첫 봉까지 왔다는 뜻), 그날 가장 이른 봉이 범위의 시작(그날 0시와 `start` 가운데 늦은 쪽) 이하이면 그날을 마친다. 아니면 가장 이른 봉의 1분 전을 커서로 다시 부른다. 다음 커서가 앞 커서보다 이르지 않으면 같은 요청을 끝없이 되풀이하지 않게 `MarketDataError`를 낸다.
-  4. 정규장 하루(약 380봉)는 4번 부른다. 공유 요약의 추산(종목당 4회)과 같다.
-- 서버는 최근 1년치만 보관한다. 그보다 오랜 날은 빈 응답이 오므로 봉이 없다.
+  4. 정규장만 있는 날(381봉)은 4번, 애프터마켓이 있는 날(621봉)은 6번 부른다.
+- 서버는 최근 1년 남짓만 보관한다. 그보다 오랜 날은 빈 응답이 오므로 봉이 없다.
 
 #### 6.1.5 일봉(수정주가)
 
-국내주식기간별시세(FHKST03010100, `GET /uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice`)의 **수정주가**로 받는다. 인자는 `FID_COND_MRKT_DIV_CODE=J`, `FID_INPUT_ISCD`, `FID_INPUT_DATE_1`(시작일), `FID_INPUT_DATE_2`(종료일), `FID_PERIOD_DIV_CODE=D`(일봉), `FID_ORG_ADJ_PRC=0`(수정주가)이다. 원주가는 KRX에서 받는다(공유 요약 R10).
+국내주식기간별시세(FHKST03010100, `GET /uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice`)의 **수정주가**로 받는다. 인자는 `FID_COND_MRKT_DIV_CODE=J`, `FID_INPUT_ISCD`, `FID_INPUT_DATE_1`(시작일), `FID_INPUT_DATE_2`(종료일), `FID_PERIOD_DIV_CODE=D`(일봉), `FID_ORG_ADJ_PRC=0`(수정주가)이다. 원주가는 공공데이터포털에서 받는다([6.2](#62-공공데이터포털-일봉원주가)).
 
 - 봉: `start`는 영업일자(`stck_bsop_date`) 0시(한국 시각)다. 시가 `stck_oprc`, 고가 `stck_hgpr`, 저가 `stck_lwpr`, 종가 `stck_clpr`, 거래량 `acml_vol`.
 - 나눠 부르기: 한 번에 최대 100건을 준다. 요청 범위가 든 날짜를 달력 100일씩 나눠 오랜 창부터 부른다. 100일 안의 거래일은 100일을 넘을 수 없으므로 응답이 잘리지 않는다. 1년은 4번이다.
-- 락 구분(`flng_cls_code`)과 분할 비율(`prtt_rate`)은 `Bar`에 담지 않는다. 저장에 필요하면(M2-T3) 이 절을 먼저 고친다.
+- 락 구분(`flng_cls_code`)과 분할 비율(`prtt_rate`)은 `Bar`에 담지 않는다. [6.1.9](#619-일봉과-락-구분분할-비율)의 메서드가 봉과 함께 준다.
 
 #### 6.1.6 봉 응답의 공통 규칙
 
@@ -278,6 +282,118 @@ src/roboframework/
   - `KOSDAQ150`: 코스닥 마스터의 KOSDAQ150 지수 여부 칸이 `Y`인 종목.
   - 마스터 파일은 받은 날의 구성만 담는다. 과거의 편입·편출 이력은 알 수 없다. 처음 1년을 받을 종목(공유 요약 R10)은 받는 날의 구성으로 정한다.
 
+#### 6.1.9 일봉과 락 구분·분할 비율
+
+[KisMarketDataSource.get_daily_records](../../../src/roboframework/marketdata/kis.py#KisMarketDataSource.get_daily_records)`(instrument: Instrument, start: datetime, end: datetime) -> tuple[KisDailyRecord, ...]`는 수정주가 일봉과 그날의 락 구분, 분할 비율을 날짜 순서로 함께 준다. 수집기가 수정주가를 저장할 때는 `get_bars`를 부르지 않고 이 메서드만 부른다. 같은 API를 두 번 부르지 않게 하기 위해서다. 요청 인자와 나눠 부르기는 [6.1.5](#615-일봉수정주가)와 같고, 호출 횟수도 같은 범위의 `get_bars`와 같다.
+
+- 범위와 입력 검사는 `get_bars`에 `DAY`를 준 것과 같다. 그날 0시가 `start` 이상 `end` 미만인 날만 준다.
+- [KisDailyRecord](../../../src/roboframework/marketdata/kis.py#KisDailyRecord)는 하루의 기록이다. 만들 때 값을 검사한다.
+
+| 필드 | 타입 | 뜻 |
+| --- | --- | --- |
+| `day` | `date` | 영업일자(`stck_bsop_date`) |
+| `bar` | `Bar \| None` | 그날의 수정주가 일봉. `get_bars`가 주는 봉과 같다. 체결이 없던 날([6.1.6](#616-봉-응답의-공통-규칙))은 `None`이다. 있으면 일봉이고 날짜가 `day`여야 한다. |
+| `ex_code` | `str \| None` | 락 구분 코드(두 자리 숫자). 응답이 `00`이거나 비었으면 `None` |
+| `split_rate` | `Decimal \| None` | 분할 비율. 0보다 크다. 응답이 0이거나 비었으면 `None` |
+
+- 체결이 없던 날도 기록을 준다. 거래가 멈춘 날에 권리 변동이 있으면 봉만으로는 알 수 없기 때문이다.
+- 락 구분 코드: `01` 권리락, `02` 배당락, `03` 분배락, `04` 권배락, `05` 중간(분기)배당락, `06` 권리중간배당락, `07` 권리분기배당락([전체문서 발췌의 필드 표](../../../reference/api/kis/전체문서_국내주식시세발췌.md)). 문서에 없는 두 자리 코드도 그대로 준다. 새 코드 하나 때문에 시세를 받지 못하는 일이 없게 하기 위해서다. 두 자리 숫자가 아니면 `MarketDataError`다.
+- 분할 비율은 문서에 "기준가/전일 종가"로 적혀 있다. 숫자가 아니거나 음수면 `MarketDataError`다. 0을 `None`으로 주는 것은 비율 0을 가격에 곱하는 실수를 막기 위해서다.
+- 두 필드가 응답 행에 아예 없으면 `MarketDataError`다. `get_bars`는 두 필드를 읽지 않으므로 영향이 없다.
+- 같은 날이 두 번 오면 기록이 같을 때 하나만 두고, 다르면 `MarketDataError`다.
+- 실제 응답으로 확인한 것([실제 응답 확인](../../../reference/api/kis/실제응답확인.md)):
+  - `00`은 락이 없다는 뜻이고, `02`(배당락)는 배당락 날에 온다.
+  - **액면분할은 이 두 필드에 나오지 않을 수 있다.** 카카오의 5:1 액면분할(2021-04-15) 앞뒤로 락 구분은 모두 `00`, 분할 비율은 모두 `0.00`이었다. 그래서 분할을 알아내거나 수정주가를 다시 받을 종목을 찾는 데 이 두 필드만 쓰면 안 된다. 상장주식수의 변화([6.2.2](#622-요청과-응답)의 `listed_shares`)와, 다시 받은 수정주가가 저장한 값과 다른지를 함께 본다.
+  - 원주가와 수정주가의 비율도 주식 수 비율과 정확히 같지 않다(카카오는 4.982배, 상장주식수는 5배). 보유 수량은 이 비율이 아니라 상장주식수로 맞춘다.
+- 분할 비율이 0이 아닌 응답은 아직 보지 못했다. 이 값으로 가격을 보정하지 않는다.
+
+### 6.2 공공데이터포털 일봉(원주가)
+
+[roboframework.marketdata.datagokr](../../../src/roboframework/marketdata/datagokr.py)에 있다. 공공데이터포털의 금융위원회 시세정보로 하루치 KOSPI·KOSDAQ 주식과 ETF 전종목의 원주가 일봉을 준다. 근거 자료는 [금융위원회 시세정보](../../../reference/api/data-go-kr/금융위원회_시세정보.md)다.
+
+#### 6.2.1 만들기와 호출 단위
+
+[DataGoKrDailyPriceSource](../../../src/roboframework/marketdata/datagokr.py#DataGoKrDailyPriceSource)의 인자는 모두 키워드 전용이다.
+
+| 인자 | 타입 | 기본값 | 뜻 |
+| --- | --- | --- | --- |
+| `service_key` | `str` | 없음 | 포털의 인증키. 인코딩된 것과 디코딩된 것을 모두 받는다. 값으로 받는다. |
+| `call_interval` | `timedelta` | 0.04초 | 호출 사이의 최소 간격([CallPacer](#612-http와-호출-간격)). 초당 25건이라 한도(30건) 안이다. |
+| `http` | `Callable[[HttpRequest], HttpResponse] \| None` | `None` | HTTP를 보내는 함수. `None`이면 `urllib_http`다. |
+| `monotonic`, `sleep` | `Callable[[], float] \| None`, `Callable[[float], None] \| None` | `None` | 호출 간격에 쓴다. 테스트는 가짜를 넣는다. |
+
+- 인증키의 형식: 포털은 같은 키를 인코딩된 것(`%2B`, `%3D` 등이 있음)과 디코딩된 것으로 준다. 디코딩된 키에는 `%`가 없으므로, `%`가 있으면 인코딩된 키로 보고 만들 때 한 번 디코딩한다. 주소에 넣을 때는 늘 디코딩된 키를 한 번만 인코딩하므로 어느 쪽을 받아도 같은 주소가 나가고 이중 인코딩되지 않는다.
+  - `require_secret`으로 검사한다. 디코딩한 뒤에도 `%`가 남거나(두 번 인코딩된 키, 깨진 키) 공백이나 ASCII가 아닌 문자가 있으면 `ValueError`다.
+- 인증키 숨기기: 키가 헤더가 아니라 주소의 인자로 나간다. 그래서 다음을 지킨다.
+  - 보내는 요청의 `repr`에 주소를 넣지 않는다. `DataGoKrDailyPriceSource`의 `repr`에도 키가 없다. 로그에는 기능 이름, 날짜, 페이지만 남긴다.
+  - HTTP 함수가 낸 예외는 `MarketDataError`로 바꿔 내고 원인 예외를 잇지 않는다(`__cause__`, `__context__` 모두 없음). 원인 예외의 글에 주소가 들어 있을 수 있기 때문이다.
+  - 예외 메시지에 넣는 글(원인 예외의 글, 서버의 오류 글, 응답 값)에 디코딩된 키, 인코딩된 키, 받은 그대로의 키가 있으면 `***`로 가린다.
+- `MarketDataSource`를 상속하지 않는다. 그 클래스의 `get_bars`는 종목 하나의 기간을 주지만, 이 API에서 우리가 쓰는 단위는 날짜 하나의 전종목이다. 상속하면 종목마다 부르게 되고, 종목 목록(`list_instruments`)도 다른 API라 이 구현이 채울 수 없다. 예외는 같은 `MarketDataError` 계열을 쓴다.
+- [DataGoKrDailyPriceSource.get_daily_prices](../../../src/roboframework/marketdata/datagokr.py#DataGoKrDailyPriceSource.get_daily_prices)`(day: date) -> DataGoKrDailyPrices`는 날짜 하나를 받는다. `date`가 아니거나 `datetime`이면 `TypeError`다.
+- 호출 한도: 개발계정은 하루 10,000회, 초당 30건이다. 날짜 하나에 보통 2회(주식 1쪽, ETF 1쪽)를 부르므로 1년은 거래일 약 250일에 약 500회다. 하루 횟수는 세지 않고 실패해도 스스로 다시 부르지 않는다. 다시 켜도 이어지는 횟수 기록은 부르는 쪽의 일이다.
+- 갱신: 기준일의 **다음 영업일 오후 1시 이후**에 올라온다. 부르는 쪽은 그 뒤에 부른다.
+
+#### 6.2.2 요청과 응답
+
+`GET https://apis.data.go.kr/1160100<경로>`를 아래 순서로 부른다. 인자는 `serviceKey`, `numOfRows=10000`(최대), `pageNo`, `resultType=json`, `basDt=YYYYMMDD`다.
+
+| 기능 | 경로 | 자산 종류 |
+| --- | --- | --- |
+| 주식시세 | `/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2` | `STOCK` |
+| ETF시세 | `/GetSecuritiesProductInfoService_V2/getETFPriceInfo_V2` | `ETF` |
+
+- 페이지: 1쪽부터 받은 행이 `totalCount`에 이를 때까지 부른다. 응답의 `pageNo`가 요청과 다르거나, 쪽마다 `totalCount`가 다르거나, 아직 남았는데 빈 쪽이 오거나, 받은 건수가 `totalCount`보다 많으면 `MarketDataError`다. 행은 쪽마다 바로 검사한다. 서버가 날짜 조건을 무시해도 전체 기간을 끝까지 받지 않고 첫 쪽에서 멈추기 위해서다.
+- 행은 `response.body.items.item`이다. 실제 응답은 한 건이어도 배열이고 없으면 빈 배열이다. 배열이 아니라 객체 하나가 와도 한 건으로 본다. `items`나 `item`이 없거나 `null`, 빈 문자열이면 0건이다.
+- 실제 응답의 값은 모두 문자열이다. 명세의 타입에는 숫자도 있으므로 JSON 문자열이든 JSON 숫자든 받은 글자 그대로 `Decimal`로 읽는다. `float`를 거치지 않는다.
+
+| 응답 필드 | 쓰는 곳 |
+| --- | --- |
+| `basDt` | 요청한 날짜와 같은지 확인한다. `Bar.start`는 그날 0시(한국 시각)다. |
+| `srtnCd` | `Instrument.symbol`. 영문 대문자와 숫자 6자리여야 한다. 앞의 0이 빠진 코드를 짐작해 채우지 않는다. |
+| `mrktCtg` | 주식시세만. `KOSPI`와 `KOSDAQ`만 쓰고 `KONEX` 행은 뺀다. 그 밖의 값은 `MarketDataError`다. 건수는 빼기 전의 행으로 센다. |
+| `mkp`, `hipr`, `lopr`, `clpr` | `open`, `high`, `low`, `close` |
+| `trqu` | `volume`. 정수여야 하고, `Bar`의 타입에 맞춰 정수값인 `Decimal`로 담는다. |
+| `lstgStCnt`(주식), `stLstgCnt`(ETF) | `listed_shares`. 0보다 큰 정수여야 한다. |
+
+- [DataGoKrDailyPrices](../../../src/roboframework/marketdata/datagokr.py#DataGoKrDailyPrices)는 하루치 결과다.
+  - `day: date`, `bars: tuple[Bar, ...]`(거래가 있던 종목의 일봉), `untraded: tuple[Instrument, ...]`(봉을 만들지 않은 종목). 둘 다 종목 코드 순서다.
+  - `listed_shares: Mapping[Instrument, int]`: 종목별 상장주식수. 거래가 없던 종목도 들어 있다. 바꿀 수 없는 사본으로 둔다. 액면분할은 주식 수가 바뀌는 날 드러난다(카카오는 2021-04-14에 88,761,861, 2021-04-15에 443,809,305).
+  - 만들 때 타입과, 봉이 모두 `day`의 일봉인지, 한 종목 코드가 두 번 나오지 않는지, `listed_shares`의 종목이 `bars`와 `untraded`의 종목과 정확히 같고 값이 0보다 큰 `int`인지 검사한다.
+  - `is_empty` 속성은 두 튜플이 모두 비었을 때 참이다.
+- 거래가 없던 종목: 실제 응답은 시가·고가·저가·거래량이 `0`이고 종가는 앞 종가다. 시가, 고가, 저가 가운데 하나라도 없거나(`null`, 빈 문자열, 필드 없음) 0이면 봉을 만들지 않고 `untraded`에 넣는다. 종가를 시가·고가·저가로 베껴 채우지 않는다. 그날 실제로 사고팔 수 있던 가격이 아니기 때문이다. 종목을 조용히 버리지 않으므로, 거래가 없던 것과 상장되어 있지 않은 것을 구분할 수 있다. 거래량이 0보다 커도 같다.
+- 행이 있는데 봉이 하나도 없는 기능이 있으면 `MarketDataError`다. 필드 이름이 바뀌어 모든 종목이 거래 없음으로 보이는 일을 막기 위해서다.
+
+#### 6.2.3 오류와 빈 응답
+
+응답 코드는 게이트웨이 오류의 `OpenAPI_ServiceResponse.cmmMsgHeader.returnReasonCode`나, 정상 형식의 `response.header.resultCode`다. 게이트웨이 오류는 HTTP 상태와 관계없이 먼저 본다. JSON을 달라고 해도 게이트웨이가 XML로 답할 수 있으므로, JSON이 아니면 본문에서 같은 이름의 XML 요소를 찾는다.
+
+| 경우 | 결과 |
+| --- | --- |
+| 코드 `20`(키 없음·활용신청 안 됨), `30`(등록되지 않은 키), `31`(기한 만료), 또는 코드 없이 HTTP 401 | [DataGoKrAuthError](../../../src/roboframework/marketdata/datagokr.py#DataGoKrAuthError). 키나 활용신청을 고치기 전에는 다시 불러도 소용없다. |
+| 코드 `22`(하루 한도), `23`(초당 한도), 또는 코드 없이 HTTP 429 | [DataGoKrLimitError](../../../src/roboframework/marketdata/datagokr.py#DataGoKrLimitError). `code`로 둘을 가른다. `22`면 그날은 멈추고, `23`이면 잠시 뒤 다시 부를 수 있다. |
+| 그 밖의 코드(`00` 제외), 또는 코드 없이 HTTP 200이 아님 | [DataGoKrApiError](../../../src/roboframework/marketdata/datagokr.py#DataGoKrApiError)(`MarketDataError`의 하위 예외이고 위 두 예외의 부모). `status`는 HTTP 상태, `code`는 응답 코드(없으면 `None`)다. |
+| HTTP 200인데 형식이 틀림(JSON이 아님, 필드가 없거나 틀림, 날짜가 다름, 봉 규칙을 어김, 종목 코드가 두 번 나옴, 건수가 다름) | `MarketDataError`(`DataGoKrApiError`가 아님) |
+| 주식과 ETF 가운데 하나만 0건 | `MarketDataError`. 아직 다 올라오지 않은 날을 완성된 하루로 저장하지 않게 하기 위해서다. |
+| 둘 다 0건 | 오류가 아니라 `is_empty`가 참인 결과 |
+| 연결 실패와 제한 시간 초과 | `MarketDataError` |
+
+- 하나라도 실패하면 그날 전체가 실패다. 일부만 담은 결과를 주지 않는다.
+- 빈 결과는 휴장일, 아직 올라오지 않은 날, 제공 기간(2020-01-02부터)보다 이른 날 가운데 하나다. 이 구현은 이들을 구분하지 못한다. 부르는 쪽은 다음 영업일 오후 1시가 지나지 않은 날의 빈 결과를 휴장일로 굳히지 않고 다시 받는다.
+
+#### 6.2.4 확인한 것과 남은 추정
+
+인증키로 부른 결과([실제 응답](../../../reference/api/data-go-kr/금융위원회_시세정보.md#실제-응답))로 확인한 것이다.
+
+- 응답 모양(`response.header`, `response.body`, `items.item` 배열, 문자열 값)과 거래가 없던 종목의 표기는 [6.2.2](#622-요청과-응답)와 같다.
+- 주식과 ETF 모두 2020-01-02부터 있다. 하루 건수는 주식 약 2,500~2,900건, ETF 약 450~1,200건이라 각각 한 쪽에 들어온다.
+- 상장폐지된 종목도 그때의 날짜에는 들어 있다. 그래서 지난 날짜의 종목군을 지금 살아남은 종목만으로 만들지 않을 수 있다.
+
+아래는 아직 추정이다. 어긋나면 이 절을 먼저 고친다.
+
+- 게이트웨이 오류가 XML로 올 수 있다는 것. 확인한 것은 키 없이 부른 JSON 응답뿐이다.
+- 상장주식수가 빠지거나 0인 행이 없다는 것. 있으면 그날이 `MarketDataError`로 드러난다.
+- 주식시세에 리츠 등 [6.1.7](#617-종목-목록)의 종목 목록이 빼는 종목이 들어 있는지. 들어 있어도 가를 필드가 없어 `STOCK`으로 준다. 주식만 필요한 쪽은 그 목록으로 거른다.
+
 ## 7. 테스트
 
 단위 테스트는 [엔진 설계의 테스트](Engine.md#4-테스트) 배치를 따른다. 추상 클래스는 테스트 파일 안의 가짜 구현으로 약속(입력 검사, 결과 검사, 실전 계좌 보호)을 확인한다. 구현은 HTTP를 가짜로 바꿔 확인한다. 테스트는 외부 API와 실전 계좌를 부르지 않는다.
@@ -288,4 +404,7 @@ src/roboframework/
 | [llm/test_client](../../../tests/unit/roboframework/llm/test_client.py) | [4. LLM 연결](#4-llm-연결): 메시지와 사용량 검사, 사용량 더하기, `complete`의 입력 검사와 결과 검사, 실패 사용량, 증권사 패키지를 가져오지 않음 |
 | [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호 |
 | [marketdata/test_source](../../../tests/unit/roboframework/marketdata/test_source.py) | [6. 시장 데이터 연결](#6-시장-데이터-연결): 종목 조회, 봉 조회의 입력 검사와 결과 검사 |
-| [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 종목 목록과 지수 구성. 가짜 HTTP만 쓴다. |
+| [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 종목 목록과 지수 구성, 일봉과 락 구분·분할 비율. 가짜 HTTP만 쓴다. |
+| [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, 키 검사 |
+| [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |
+| [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분. 가짜 HTTP만 쓴다. |
