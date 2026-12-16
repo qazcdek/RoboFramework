@@ -17,6 +17,7 @@
 - 2026-12-16: PR #1을 병합한 뒤 M2를 시작했다(E97). M2의 역할을 한 번에 정했다(E98).
 - 2026-12-16: 자금 배분 규칙(R8)과 검증 구간 나누기(R9)를 미루지 않는 결정으로 올렸다(E99).
 - 2026-12-16: 백그라운드 조사 에이전트의 결과 중 한국투자증권 항목을 공식 저장소(커밋 f098dc7)에서 직접 맞춰 보고 시스템 구조 4.1에 적었다. 출처 결정은 R10으로 올렸다(E100).
+- 2026-12-16: 사용자가 호출 횟수 분석을 요청했다(E105). 이 환경의 허용 목록에 두 포털을 더했다. KRX는 약관·서비스 목록·이용 방법·주식 명세 원문을, 한국투자증권은 포털이 해외 IP를 막아 공식 저장소의 API 설명을 `reference/api/`에 모으고, 호출 횟수 추산을 시스템 구조 4.1.1에 적었다. 리드 쓰기 범위에 `reference/**`와 참고 자료 목록을 더했다(E107).
 
 ### 결정 사항
 - 없음
@@ -32,6 +33,12 @@
 - `knowledge/semantic/Architecture.md`
 - `knowledge/semantic/ProductVision.md`
 - `knowledge/prospective/ReviewQueue.md`
+- `knowledge/semantic/Reference.md`
+- `reference/api/krx/이용약관.md`
+- `reference/api/krx/서비스목록.md`
+- `reference/api/krx/이용방법.md`
+- `reference/api/krx/주식명세.md`
+- `reference/api/kis/국내주식시세.md`
 
 ## M2-T6 목표 비중을 정수 주식 수로 바꾸는 국내 자금 배분
 

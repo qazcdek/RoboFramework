@@ -23,7 +23,7 @@ questions = "batch"
 
 [team]
 enabled = true
-lead_paths = ["knowledge/prospective/**", "knowledge/episodic/**", "knowledge/semantic/Facts.md", "knowledge/index.md", "projinit.toml", "knowledge/semantic/ProductVision.md", "knowledge/semantic/Architecture.md", "README.md", ".gitignore"]
+lead_paths = ["knowledge/prospective/**", "knowledge/episodic/**", "knowledge/semantic/Facts.md", "knowledge/index.md", "projinit.toml", "knowledge/semantic/ProductVision.md", "knowledge/semantic/Architecture.md", "README.md", ".gitignore", "reference/**", "knowledge/semantic/Reference.md"]
 shared_read = []
 evaluator_model = ""
 slots = 6
