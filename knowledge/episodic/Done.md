@@ -2,6 +2,45 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md).
 
+## I16 ProjInit 0.6.4로 올리고 체크리스트로 선호 여부 정하기
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 근거 문서: [ProjInit 0.6.4 기대 개선점](../prospective/ProjInitChecklist.md), [작업 관리 규칙의 ProjInit 버전 올리기](../procedural/TaskRule.md#49-projinit-버전-올리기)
+- 참고 자료: 없음
+
+### 계획
+- 사용자가 0.6.4가 나왔다며 올리고 체크리스트로 선호 여부를 정하자고 했다(E85). `projinit upgrade`로 올리고, 다시 쓰인 공통 파일로 체크리스트의 14개 항목을 확인한 뒤, 반영되지 않은 항목 가운데 리드가 지킬 수 있는 것을 사용자에게 하나씩 묻는다(S5).
+
+### 진행 기록
+- 2026-12-16: 작업자의 I18, I21 파일이 커밋되지 않아 별도 작업 폴더에서 0.6.3에서 0.6.4로 올렸다. 팀 규칙, 작업 관리 규칙 4.10, 검증 도구, 팀 skill과 작업자·평가자 칸 정의가 바뀌었다.
+- 2026-12-16: 체크리스트를 확인했다. 반영 9개, 일부 4개, 없음 1개(C14)다. 선호 후보는 C5 하나다.
+
+- 2026-12-16: 사용자가 C5를 선호로 올리기로 해(E86) 사실·결정 목록에 S6으로 올렸다. 나머지 일부 반영 항목(C4, C8, C11)과 C14는 다음 ProjInit 버전에 기대한다.
+
+### 결정 사항
+- 없음
+- 맡긴 뒤 목표나 범위가 바뀌면 작업자에게 바로 알리고 옛 일로 낸 보고는 평가에 넘기지 않는다(사용자 결정, E86, S6).
+
+### 변경 파일
+- `projinit.toml`
+- `.claude/`, `.githooks/`, `.github/`의 공통 파일
+- `knowledge/procedural/TaskRule.md`
+- `knowledge/procedural/TeamRule.md`
+- `knowledge/procedural/VerificationTools.md`
+- `knowledge/prospective/ProjInitChecklist.md`
+- `knowledge/prospective/Issue.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Events-M1.md`
+- `knowledge/semantic/Facts.md`
+- `knowledge/episodic/Done.md`
+
+### 결과
+- 공통 규칙이 0.6.4가 되어 M1 분업 분석의 문제 대부분을 규칙이 막는다. 규칙에 없는 C5는 선호 S6으로 지킨다.
+
+### 검증
+- `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.4 projinit check` 통과.
+
 ## I15 ProjInit 0.6.4 기대 개선점 체크리스트 만들기
 
 - 시작일: 2026-12-16
