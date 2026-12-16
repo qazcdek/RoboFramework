@@ -4,17 +4,7 @@
 
 ## 맡긴 일
 
-### M1-T2 → connectors
-- 목표: 갈아 끼우는 외부 연결 세 가지의 추상 클래스 `LLMClient`(`roboframework.llm`), `BrokerClient`(`roboframework.broker`), `MarketDataSource`(`roboframework.marketdata`)와 이들이 함께 쓰는 시장 타입 모듈 `roboframework.market`을 설계하고 구현한다. 문서 우선 절차대로 설계 문서 `knowledge/semantic/design/Connectors.md`를 먼저 쓴다. 실제 구현(Gemini, 한국투자증권, KRX)은 이용 조건을 확인하는 M2-T1 뒤의 일이니 만들지 않는다.
-- 범위: `src/roboframework/market.py`, `src/roboframework/llm/**`, `src/roboframework/broker/**`, `src/roboframework/marketdata/**`, `tests/unit/roboframework/test_market.py`, `tests/unit/roboframework/{llm,broker,marketdata}/**`, `knowledge/semantic/design/Connectors.md`.
-- 완료 조건: 루트에서 `uv run pytest`가 통과한다. 공개 동작마다 정상 경우와 실패 경우를 하나 이상 테스트한다(추상 클래스는 테스트 폴더 안의 가짜 구현으로 약속을 확인한다). `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check`가 통과한다. 단, `Connectors.md`의 고아 문서 오류는 리드가 수락할 때 인덱스에 링크하므로 남아도 된다. `@stub:`이 남지 않는다. 표준 라이브러리만 쓴다. 새 의존성이 꼭 필요하면 `막힘`으로 올린다(`pyproject.toml`은 범위 밖이다).
-- 참고: 공유 요약 전부. 특히 "설계 원칙"과 "인터페이스가 담아야 할 것". 메서드의 정확한 이름과 시그니처는 네가 정해 설계 문서에 적는다. M1-T3(투자 모델 명세)이 이 작업 뒤에 `roboframework.market`의 시장 타입을 가져다 쓴다.
-
-### M1-T4 → infra
-- 목표: 학습과 추론을 다른 컨테이너로 띄우는 Docker Compose 구성을 만들고, 컨테이너가 죽으면 Docker가 자동으로 되살리게 한다. 각 컨테이너가 돌릴 서비스 실행기를 `roboframework.services`에 만든다(학습 서비스, 추론 서비스). 지금은 두 서비스 모두 실제 학습·추론 없이 살아 있음을 알리며 기다리기만 한다. 문서 우선 절차대로 설계 문서 `knowledge/semantic/design/Deploy.md`를 먼저 쓴다.
-- 범위: `deploy/**`(Dockerfile, Compose 파일), `.dockerignore`, `src/roboframework/services/**`, `tests/unit/roboframework/services/**`, `tests/integration/**`, `knowledge/semantic/design/Deploy.md`.
-- 완료 조건: 루트에서 `uv run pytest`가 통과하고, 그때 컨테이너 통합 테스트는 건너뛴다. `docker compose -f deploy/<compose 파일> config`가 통과한다. `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration`이 실제로 이미지를 만들고 두 서비스를 띄운 뒤, 한 서비스의 프로세스가 죽으면 다시 살아나는 것을 확인하고 통과한다(끝나면 컨테이너와 네트워크를 지운다). 이 환경에는 Docker 데몬이 떠 있다. `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check`가 통과한다. 단, `Deploy.md`의 고아 문서 오류는 남아도 된다. `@stub:`이 남지 않는다. 보고에 이미지 빌드와 통합 테스트에 걸린 시간을 적는다.
-- 참고: 공유 요약 전부. 이미지는 `uv.lock`대로 uv로 설치한다(`pyproject.toml`, `uv.lock`은 읽기만 한다). 컨테이너는 root가 아닌 사용자로 돌린다. 학습·추론 컨테이너에는 증권사·LLM 키를 넣지 않는다. 컨테이너 사이의 통신과 작업 대기열은 아직 정하지 않았으므로 만들지 않는다. GPU는 쓰지 않는다. 통합 테스트를 건너뛰는 조건은 `tests/integration/` 안(예: `conftest.py`)에서 처리한다.
+없음
 
 ## 공유 요약
 

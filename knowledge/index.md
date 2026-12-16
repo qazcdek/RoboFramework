@@ -50,6 +50,8 @@
 | --- | --- | --- |
 | [엔진 설계](semantic/design/Engine.md) | 엔진 Python 패키지의 구조와 공개 심볼, 테스트 위치 | M1-T1 |
 | [데스크톱 앱 설계](semantic/design/Desktop.md) | 데스크톱 앱의 폴더 구조, 주 프로세스와 화면의 나눔, 빌드와 테스트 | M1-T1 |
+| [외부 연결 설계](semantic/design/Connectors.md) | 공통 시장 타입과 `LLMClient`, `BrokerClient`, `MarketDataSource` 추상 클래스 | M1-T2 |
+| [배포 설계](semantic/design/Deploy.md) | 학습·추론 컨테이너 구성과 자동 되살리기, 서비스 실행기 | M1-T4 |
 
 ### 문서 작업
 

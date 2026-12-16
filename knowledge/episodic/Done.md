@@ -2,6 +2,106 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md).
 
+## M1-T4 학습과 추론을 나눈 컨테이너 구성과 자동 되살리기
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 근거 문서: [제품 비전의 실행 환경](../semantic/ProductVision.md#43-실행-환경), [시스템 구조](../semantic/Architecture.md#5-기술-스택)
+- 참고 자료: 없음
+
+### 계획
+- `infra` 역할에 맡긴다. 설계 문서 `Deploy.md`를 먼저 쓰고, `deploy/`에 학습과 추론을 다른 컨테이너로 띄우는 Docker Compose 설정과 이미지를, `roboframework.services`에 두 서비스의 실행기를 만든다.
+- 컨테이너가 죽으면 Docker가 되살리게 하고, 실제로 되살아나는지 통합 테스트로 확인한다. 이 테스트는 이미지를 만들어 느리므로 일괄 검사에 넣지 않고 명령을 따로 둔다.
+- 컨테이너 사이의 통신과 작업 대기열은 아직 정하지 않았으므로 만들지 않는다.
+
+### 진행 기록
+- 2026-12-16: M1-T2와 함께 시작했다(E29). 이 환경에 Docker가 있어 데몬을 띄우고 이미지를 받을 수 있음을 확인했다. `infra`(worker-4) 역할을 만들어 맡겼다(E30, E32).
+- 2026-12-16: `infra`가 보고했다(E37). 같은 이미지로 `training`, `inference` 두 서비스를 `restart: unless-stopped`로 띄우고, 서비스 실행기가 하트비트 파일을 쓰며 healthcheck가 그것을 본다. 통합 테스트가 training 프로세스를 죽여 그 컨테이너만 되살아나는 것을 확인한다. 이미지가 있으면 약 6초, 처음부터는 약 8초 걸린다.
+- 2026-12-16: uv는 ghcr.io가 이 환경의 프록시에서 막혀 Docker Hub의 `astral/uv` 이미지에서 복사한다. 이 환경에서는 Docker 빌드 안에서 PyPI로 나가는 연결이 프록시 인증서 검증에 실패한다. 지금은 받을 실행 의존성이 없어 문제가 없고, 실행 의존성을 더하는 작업에서 다룬다.
+- 2026-12-16: 평가자의 수락 권고(E39)를 받아 수락하고(E41) 인덱스에 배포 설계를 링크했다. 사실·결정 목록에 올릴 것이 없다. 정한 것은 배포 설계와 시스템 구조에 있다.
+
+### 결정 사항
+- 컨테이너 통합 테스트는 이미지를 만들어 느리므로 기본 `uv run pytest`에서는 건너뛰고, 환경 변수를 켤 때만 돈다. [코드 작업 규칙의 실행](../procedural/CodeRule.md#53-실행)대로 시스템 구조에 그 결정을 적는다.
+
+### 변경 파일
+- `knowledge/prospective/Roadmap.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/episodic/Events-M1.md`
+- `knowledge/semantic/Architecture.md`
+- `knowledge/index.md`
+- `knowledge/semantic/design/Deploy.md`
+- `deploy/Dockerfile`
+- `deploy/compose.yaml`
+- `.dockerignore`
+- `src/roboframework/services/__init__.py`
+- `src/roboframework/services/__main__.py`
+- `src/roboframework/services/runner.py`
+- `src/roboframework/services/cli.py`
+- `tests/unit/roboframework/services/test_runner.py`
+- `tests/unit/roboframework/services/test_cli.py`
+- `tests/integration/conftest.py`
+- `tests/integration/test_compose.py`
+- `knowledge/episodic/Done.md`
+
+### 결과
+- `docker compose -f deploy/compose.yaml up`으로 학습과 추론 서비스가 다른 컨테이너에서 돌고, 죽은 컨테이너는 Docker가 되살린다. 두 서비스는 아직 실제 학습·추론 없이 살아 있음만 알린다.
+
+### 검증
+- `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check` 통과. `docker compose -f deploy/compose.yaml config -q` 통과. `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration` 3개 통과(작업자와 평가자가 각각 실행).
+
+## M1-T2 LLM, 증권사, 시장 데이터의 추상 클래스 설계와 구현
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 근거 문서: [시스템 구조](../semantic/Architecture.md#3-모듈-인터페이스)
+- 참고 자료: 없음
+
+### 계획
+- `connectors` 역할에 맡긴다. 설계 문서 `Connectors.md`를 먼저 쓰고 `LLMClient`, `BrokerClient`, `MarketDataSource` 추상 클래스와 공통 시장 타입 `roboframework.market`을 만든다.
+- 첫 구현(Gemini, 한국투자증권, KRX)은 이용 조건을 확인하는 M2-T1 뒤에 만든다. 이번에는 추상 클래스와 타입, 테스트용 가짜 구현만 만든다.
+- 보고를 평가자에게 맡겨 수락하고, 인덱스에 설계 문서를 링크한다.
+
+### 진행 기록
+- 2026-12-16: 사용자가 M1을 이어서 진행하라고 했다(E29). PR 단위가 마일스톤이므로 마일스톤 끝(M1)까지 자율 실행한다. M1-T4와 함께 시작했다. M1-T3은 이 작업의 시장 타입을 쓰므로 이 작업을 받아들인 뒤 시작한다.
+- 2026-12-16: 엔진 패키지를 역할별로 나눴다. `engine`은 패키지 루트와 프로젝트 설정만 맡고, 이 작업은 `connectors`(worker-3)가 맡는다(E30, E31).
+- 2026-12-16: `connectors`가 보고했다(E36). 금액·가격·수량은 `Decimal`만, 시각은 시간대가 있는 값만 받고, 실전 계좌는 `allow_live=True` 없이는 증권사를 부르기 전에 막는다. `LLMClient`는 호출마다 토큰 사용량을 돌려준다. 목업 단계는 거치지 않았으나 설계 문서를 먼저 썼다.
+- 2026-12-16: 평가자의 수락 권고(E38)를 받아 수락하고(E40) 인덱스의 상세 설계 표에 외부 연결 설계를 링크했다. 엔진 설계 2절의 패키지 그림에 새 하위 패키지가 빠져 있어 이슈로 따로 맡긴다.
+- 2026-12-16: 사실·결정 목록에 올릴 것이 없다. 정한 것은 모두 외부 연결 설계에 있다.
+
+### 결정 사항
+- 엔진 패키지의 하위 모듈 이름(`market`, `llm`, `broker`, `marketdata`, `models`, `services`)을 정해 [시스템 구조](../semantic/Architecture.md#3-모듈-인터페이스)에 적었다. 시스템 구조가 정한 구성 요소와 추상 클래스를 따른 세부다.
+- 첫 구현(Gemini, 한국투자증권, KRX, FMP)은 만들지 않고 추상 클래스와 타입만 만든다. 이용 조건을 M2-T1에서 확인한 뒤 만든다.
+
+### 변경 파일
+- `knowledge/semantic/Architecture.md`
+- `knowledge/prospective/Roadmap.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/AutonomousRunLog.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/episodic/Events-M1.md`
+- `projinit.toml`
+- `knowledge/index.md`
+- `knowledge/semantic/design/Connectors.md`
+- `src/roboframework/market.py`
+- `src/roboframework/llm/__init__.py`
+- `src/roboframework/llm/client.py`
+- `src/roboframework/broker/__init__.py`
+- `src/roboframework/broker/client.py`
+- `src/roboframework/marketdata/__init__.py`
+- `src/roboframework/marketdata/source.py`
+- `tests/unit/roboframework/test_market.py`
+- `tests/unit/roboframework/llm/test_client.py`
+- `tests/unit/roboframework/broker/test_client.py`
+- `tests/unit/roboframework/marketdata/test_source.py`
+- `knowledge/episodic/Done.md`
+
+### 결과
+- 엔진의 다른 코드가 LLM, 증권사, 시장 데이터를 추상 클래스만 알고 쓸 수 있다. 시장(KR, US), 종목(주식, ETF, 옵션, 선물), 봉(1~60분, 일) 타입이 있고, 구현은 보호 메서드만 채우면 입력·결과 검사와 실전 계좌 차단을 추상 클래스가 맡는다.
+
+### 검증
+- `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check` 통과. `uv run pytest` 160개 통과, 3개 건너뜀(컨테이너 통합 테스트).
+
 ## I4 미국 시장 데이터 서비스 다시 조사
 
 - 시작일: 2026-12-16

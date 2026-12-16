@@ -1,0 +1,7 @@
+# 빌드 컨텍스트에는 이미지에 필요한 파일만 넣는다. 설계: knowledge/semantic/design/Deploy.md 3절
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!src/roboframework/
+**/__pycache__

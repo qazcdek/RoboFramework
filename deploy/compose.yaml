@@ -1,0 +1,44 @@
+# 학습·추론 서비스의 Compose 구성. 설계: knowledge/semantic/design/Deploy.md 4절
+# 실행: docker compose -f deploy/compose.yaml up --build --detach --wait
+name: roboframework
+
+x-engine-service: &engine-service
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  image: roboframework-engine:local
+  restart: unless-stopped
+  init: true
+  user: "10001:10001"
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  # 학습·추론에는 증권사·LLM 키를 넣지 않는다. 여기에는 heartbeat 간격만 둔다.
+  environment:
+    ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}
+  healthcheck:
+    test: ["CMD", "python", "-m", "roboframework.services", "healthcheck"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 30s
+    start_interval: 1s
+  stop_grace_period: 10s
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  training:
+    <<: *engine-service
+    command: ["run", "training"]
+
+  inference:
+    <<: *engine-service
+    command: ["run", "inference"]
