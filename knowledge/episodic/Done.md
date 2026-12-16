@@ -2,6 +2,38 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md).
 
+## I7 엔진 설계의 패키지 구조에 새 하위 패키지 더하기
+
+- 시작일: 2026-12-16
+- 완료일: 2026-12-16
+- 근거 문서: [엔진 설계](../semantic/design/Engine.md#2-패키지-구조)
+- 참고 자료: 없음
+
+### 계획
+- M1-T2와 M1-T4의 평가에서 엔진 설계 2절의 패키지 그림에 새 하위 패키지가 없다는 지적이 있었다. `engine` 역할에 맡겨 그림에 하위 패키지를 더하고 각 설계 문서로 잇는다.
+
+### 진행 기록
+- 2026-12-16: M1-T3과 함께 시작해 `engine`에 맡겼다(E44).
+- 2026-12-16: `engine`이 보고했다(E45). 패키지 구조 그림에 하위 모듈을 더하고, 모듈·담는 것·설계 문서 표를 넣어 외부 연결 설계와 배포 설계의 절로 링크했다. 하위 모듈 코드로 가는 코드 포인터는 그 파일에 `@doc:`을 달아야 해서 걸지 않았다.
+- 2026-12-16: 평가자의 수락 권고(E47)를 받아 수락했다(E48). `models` 행은 설계 문서가 생기는 M1-T3을 받아들일 때 링크한다. 사실·결정 목록에 올릴 것이 없다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `knowledge/prospective/Issue.md`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/episodic/Events-M1.md`
+- `knowledge/semantic/design/Engine.md`
+- `knowledge/episodic/Done.md`
+
+### 결과
+- 엔진 설계에서 하위 모듈 목록과 각 설계 문서로 찾아갈 수 있다.
+
+### 검증
+- `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check` 통과(작업자와 평가자가 각각 실행).
+
 ## M1-T4 학습과 추론을 나눈 컨테이너 구성과 자동 되살리기
 
 - 시작일: 2026-12-16

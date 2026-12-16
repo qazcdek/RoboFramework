@@ -20,11 +20,28 @@
 
 ```text
 src/roboframework/
-└── __init__.py        # 패키지 루트. 버전 조회
+├── __init__.py        # 패키지 루트. 버전 조회
+├── market.py          # 공통 시장 타입
+├── llm/               # LLM 연결
+├── broker/            # 증권사 연결
+├── marketdata/        # 시장 데이터 연결
+├── models/            # 투자 모델 명세
+└── services/          # 컨테이너 서비스 실행기
 ```
 
-- 패키지 루트 모듈은 [roboframework](../../../src/roboframework/__init__.py)이다.
-- 구성 요소(API, 데이터 수집, 모델 등)는 `src/roboframework/` 아래에 하위 패키지로 하나씩 둔다. 하위 패키지와 그 설계 절은 그 구성 요소를 만드는 작업에서 이 문서에 더한다.
+- 패키지 루트 모듈은 [roboframework](../../../src/roboframework/__init__.py)이다. 버전 조회만 하고 하위 모듈을 가져오지 않는다([3. 버전 조회](#3-버전-조회)).
+- 구성 요소는 `src/roboframework/` 아래에 모듈이나 하위 패키지로 하나씩 둔다. 각 모듈의 구조, 공개 심볼과 동작은 그 모듈의 설계 문서가 정하고, 이 문서는 모듈 목록과 설계 문서로 가는 링크만 둔다. 모듈을 더하는 작업은 이 표에도 한 줄을 더한다.
+
+| 모듈 | 담는 것 | 설계 문서 |
+| --- | --- | --- |
+| `roboframework.market` | LLM·증권사·시장 데이터 연결과 투자 모델 명세가 함께 쓰는 시장, 종목, 봉 타입. 세 연결 패키지를 가져오지 않는다. | [외부 연결 설계 3절](Connectors.md#3-공통-시장-타입) |
+| `roboframework.llm` | LLM 공급자의 추상 클래스 `LLMClient`와 메시지·사용량 타입. 주문 경로와 이어지지 않도록 `roboframework.broker`를 가져오지 않는다. | [외부 연결 설계 4절](Connectors.md#4-llm-연결) |
+| `roboframework.broker` | 증권사 계좌의 추상 클래스 `BrokerClient`와 주문·잔고 타입, 실전 계좌 보호 | [외부 연결 설계 5절](Connectors.md#5-증권사-연결) |
+| `roboframework.marketdata` | 시장 데이터 공급원의 추상 클래스 `MarketDataSource`(종목 정보, 일봉, 분봉) | [외부 연결 설계 6절](Connectors.md#6-시장-데이터-연결) |
+| `roboframework.models` | 갈아 끼우는 투자 모델의 입출력 명세: 예측 모델 `PredictionModel`, 매매 정책 `TradingPolicy`, 모델 설명서 | 만드는 중(M1-T3) |
+| `roboframework.services` | 학습·추론 컨테이너 안에서 서비스 하나를 돌리고 heartbeat로 살아 있음을 알리는 실행기와 명령줄(`python -m roboframework.services`) | [컨테이너 배치 설계 5·6절](Deploy.md#5-서비스-실행기) |
+
+- `llm`, `broker`, `marketdata`의 패키지 루트는 추상 모듈의 공개 심볼을 다시 내보낸다([외부 연결 설계 2절](Connectors.md#2-패키지-구조)).
 
 ## 3. 버전 조회
 

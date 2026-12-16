@@ -10,12 +10,6 @@
 - 완료 조건: 루트에서 `uv run pytest`가 통과한다. 공개 동작마다 정상 경우와 실패 경우를 하나 이상 테스트한다(추상 클래스는 테스트 폴더 안의 가짜 구현으로 약속을 확인한다). `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check`가 통과한다. 단, `Models.md`의 고아 문서 오류는 리드가 수락할 때 인덱스에 링크하므로 남아도 된다. `@stub:`이 남지 않는다. 표준 라이브러리와 `roboframework.market`만 쓴다. 새 의존성(numpy, PyTorch 등)이 꼭 필요하면 `막힘`으로 올린다. 보고에 아래 "잠정 결정"을 따로 적는다.
 - 참고: 공유 요약 전부, 특히 "투자 모델 명세가 담아야 할 것". 시장·종목·봉 타입은 `roboframework.market`(`src/roboframework/market.py`, 설계 `knowledge/semantic/design/Connectors.md` 3절)을 가져다 쓰고 다시 만들지 않는다. 외부 연결 설계 1절의 관례(바꿀 수 없는 dataclass를 만들 때 검사, 공개 메서드가 검사하고 구현은 `_` 보호 메서드만 채움)를 따르면 엔진 안에서 일관된다. 실제 모델(기본 제공 모델)은 M2의 일이니 만들지 않는다. 잠정 결정: 설명서의 파일 형식처럼 아직 정하지 않은 것은 네가 권하는 안으로 정해 설계 문서에 적고, 보고에 정한 것과 다른 선택지, 고른 이유를 적는다.
 
-### I7 → engine
-- 목표: 엔진 설계(`knowledge/semantic/design/Engine.md`) 2절의 패키지 구조 그림과 설명에 지금 있는 하위 모듈 `market`, `llm`, `broker`, `marketdata`, `services`를 더하고, 각 모듈의 설계 문서(`Connectors.md`, `Deploy.md`)로 링크한다. `models`는 M1-T3이 동시에 만드는 중이니 이름과 한 줄 설명만 적고 링크는 걸지 않는다(설계 문서 `Models.md`가 아직 없다).
-- 범위: `knowledge/semantic/design/Engine.md`.
-- 완료 조건: `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.2 projinit check`가 통과한다(models 범위 파일에서 난 오류는 빼고 보고한다). 코드는 바꾸지 않는다.
-- 참고: 공유 요약의 "시스템 구조 요약"의 엔진 패키지 모듈 목록. 각 모듈이 무엇을 담는지는 `src/roboframework/` 코드와 `Connectors.md`, `Deploy.md`에서 읽는다.
-
 ## 공유 요약
 
 ### 시스템 구조 요약
