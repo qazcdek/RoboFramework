@@ -25,6 +25,7 @@
 - 2026-12-16: 평가에서 잠긴 시세가 예외로 새는 것이 나와 배율 오류와 함께 반려했다(E175, E176).
 - 2026-12-16: 고친 보고가 수락 권고를 받고(E178, E181) 사용자 결정(E184)을 받아 수락했다(E185). 남은 일은 일봉 저장소를 `DailyMarketData`로 잇는 구현이고, 일봉 저장소가 수락된 뒤 맡긴다. 평가자의 권장 사항은 I30으로 등록했다.
 - 2026-12-16: 실제 조회로 리츠를 가릴 증권그룹과 KOSPI 일별 종가를 한국투자증권에서 받을 수 있음을 확인했다. 종목군은 증권그룹 `ST`(주권)만 남겨 리츠, 인프라펀드 등을 뺀다. 일봉 저장소 연결과 I30, I34를 backtest에, I31을 engine에 맡겼다(E196, E197).
+- 2026-12-16: I31의 엔진 설계 설명을 수락했다(E201~E203). 통계량 모듈과 일봉 수집기는 만들어진 뒤 모듈 표에 더한다.
 
 ### 결정 사항
 - 없음
@@ -54,6 +55,7 @@
 - `tests/unit/roboframework/backtest/test_splits.py`
 - `tests/unit/roboframework/backtest/test_holdout.py`
 - `knowledge/prospective/Issue.md`
+- `knowledge/semantic/design/Engine.md`
 
 ## M2-T2 국내 분봉을 매일 쌓는 수집기
 
