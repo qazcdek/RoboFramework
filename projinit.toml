@@ -52,7 +52,7 @@ slot = "worker-5"
 [team.roles.models]
 description = "투자 모델의 추상 클래스와 설명서 형식, 통계량 계산과 기본 제공 모델, 그 단위 테스트와 설계 문서"
 paths = ["src/roboframework/models/**", "src/roboframework/features/**", "tests/unit/roboframework/models/**", "tests/unit/roboframework/features/**", "knowledge/semantic/design/Models.md", "knowledge/semantic/design/Features*.md"]
-read = ["src/roboframework/__init__.py", "src/roboframework/market.py", "src/roboframework/storage/**", "src/roboframework/backtest/**", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md", "knowledge/semantic/design/Data*.md", "knowledge/semantic/design/Backtest*.md"]
+read = ["src/roboframework/__init__.py", "src/roboframework/market.py", "src/roboframework/storage/**", "src/roboframework/backtest/**", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md", "knowledge/semantic/design/Data*.md", "knowledge/semantic/design/Backtest*.md", "knowledge/semantic/design/Experiments*.md", "src/roboframework/experiments/**", "reference/research/**"]
 model = ""
 slot = "worker-6"
 
