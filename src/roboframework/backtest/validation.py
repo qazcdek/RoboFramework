@@ -15,8 +15,11 @@ from roboframework.market import Instrument
 from roboframework.models import (
     PredictionModel,
     RankCorrelation,
+    RiskPremiumModel,
     TradingPolicy,
+    UniverseReturnError,
     measure_rank_correlation,
+    measure_universe_return_error,
 )
 
 from .market_data import DailyMarketData, PastMarketData
@@ -36,6 +39,7 @@ class TrainModel(Protocol):
         trading_days: Sequence[date],
         series: Mapping[Instrument, DailySeries],
         *,
+        rates: Mapping[date, Decimal],
         start: date,
         end: date,
         version: str,
@@ -54,6 +58,8 @@ class FoldResult:
     model: PredictionModel
     training_correlation: RankCorrelation
     validation_correlation: RankCorrelation
+    training_universe_error: UniverseReturnError | None
+    validation_universe_error: UniverseReturnError | None
     backtest: BacktestResult
 
     @property
@@ -146,21 +152,25 @@ def run_walk_forward(
     )
     results = []
     for number, fold in enumerate(folds, start=1):
-        days, series = _history(open_data, fold.training_end, training_days)
+        days, series, rates = _history(open_data, fold.training_end, training_days)
         period = {"start": fold.training_start, "end": fold.training_end}
-        model = train(days, series, **period, version=f"0.0.{number}")
+        model = train(days, series, rates=rates, **period, version=f"0.0.{number}")
         if not isinstance(model, PredictionModel):
             raise TypeError(f"train must return PredictionModel, got {type(model).__name__}")
-        training_correlation = measure_rank_correlation(model, days, series, **period)
-        days, series = _history(open_data, fold.validation_end, validation_days)
-        validation_correlation = measure_rank_correlation(
-            model, days, series, start=fold.validation_start, end=fold.validation_end
+        training_correlation = measure_rank_correlation(
+            model, days, series, rates=rates, **period
         )
+        training_error = _universe_error(model, days, series, **period)
+        days, series, rates = _history(open_data, fold.validation_end, validation_days)
+        period = {"start": fold.validation_start, "end": fold.validation_end}
+        validation_correlation = measure_rank_correlation(
+            model, days, series, rates=rates, **period
+        )
+        validation_error = _universe_error(model, days, series, **period)
         backtest = run_backtest(
             data=open_data,
             strategy=ModelStrategy(model=model, policy=policy, rebalance_days=rebalance_days),
-            start=fold.validation_start,
-            end=fold.validation_end,
+            **period,
             initial_cash=initial_cash,
             cost_model=cost_model,
             skip_threshold=skip_threshold,
@@ -172,6 +182,8 @@ def run_walk_forward(
                 model=model,
                 training_correlation=training_correlation,
                 validation_correlation=validation_correlation,
+                training_universe_error=training_error,
+                validation_universe_error=validation_error,
                 backtest=backtest,
             )
         )
@@ -184,10 +196,24 @@ def run_walk_forward(
     )
 
 
+def _universe_error(
+    model: PredictionModel,
+    trading_days: Sequence[date],
+    series: Mapping[Instrument, DailySeries],
+    *,
+    start: date,
+    end: date,
+) -> UniverseReturnError | None:
+    """종목군 평균을 따로 예측하는 모델이면 그 오차, 아니면 None."""
+    if not isinstance(model, RiskPremiumModel):
+        return None
+    return measure_universe_return_error(model, trading_days, series, start=start, end=end)
+
+
 def _history(
     data: PastMarketData, end: date, count: int
-) -> tuple[Sequence[date], Mapping[Instrument, DailySeries]]:
-    """end에서 끝나는 count거래일과, 그 첫날의 통계량에 필요한 앞 기간의 자료."""
+) -> tuple[Sequence[date], Mapping[Instrument, DailySeries], Mapping[date, Decimal]]:
+    """end에서 끝나는 count거래일과, 그 첫날의 통계량에 필요한 앞 기간의 시세와 금리."""
     past = PastMarketData(data, end)
     length = count + FEATURE_WINDOW - 1
-    return past.trading_days()[-length:], past.daily_series(length)
+    return past.trading_days()[-length:], past.daily_series(length), past.risk_free_rates(length)

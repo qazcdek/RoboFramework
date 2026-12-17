@@ -274,6 +274,81 @@ class TestRunBacktest:
         subprocess.run([sys.executable, "-c", code], check=True)
 
 
+class TestTradingDays:
+    """Strategy.trades_after: 정한 날에만 매매하고, 못 사고판 종목은 다음 매매일까지 둔다.
+
+    @doc: knowledge/semantic/design/Backtest.md#52-run_backtest
+    """
+
+    @staticmethod
+    def _weekly(strategy: Callable, choose: Callable, positions: set[int]) -> object:
+        """번호가 positions에 든 날의 결정으로만 매매하는 전략. 결정한 날을 decided에 적는다."""
+
+        class Weekly(strategy):
+            def __init__(self) -> None:
+                super().__init__(choose)
+                self.decided: list[int] = []
+
+            def decide(self, market: object) -> TargetWeights:
+                self.decided.append(len(market.trading_days()) - 1)
+                return super().decide(market)
+
+            def trades_after(self, market: object) -> bool:
+                return len(market.trading_days()) - 1 in positions
+
+        return Weekly()
+
+    def test_no_trade_between_trading_days(self, market_data: Callable, strategy: Callable) -> None:
+        # 값이 크게 움직여 날마다 매매하는 전략이면 매일 비중을 되돌린다.
+        prices = [(100, 100), (100, 200), (200, 100), (100, 300), (300, 100), (100, 100)]
+        data = market_data({A: prices, B: [(100, 100)] * 6})
+
+        def half(market: object) -> dict:
+            return {A: "0.5", B: "0.5"}
+
+        weekly = self._weekly(strategy, half, {3})
+        result = _run(data, weekly)
+        assert list(result.trades) == [data.days[1], data.days[4]]
+        assert weekly.decided == [0, 3]
+        assert len(result.records) == 5
+        assert len(_run(data, strategy(half)).trades) > 2
+
+    def test_halted_instruments_wait_for_the_next_trading_day(
+        self, market_data: Callable, strategy: Callable
+    ) -> None:
+        # 2일의 시가로 A를 팔고 B를 사려 했지만 둘 다 멈췄고, 3일에 다시 거래된다.
+        data = market_data(
+            {
+                A: [(100, 100), (100, 100), None, (100, 100), (100, 100), (100, 100)],
+                B: [(100, 100), (100, 100), None, (100, 100), (100, 100), (100, 100)],
+            }
+        )
+        swap = self._weekly(
+            strategy, lambda m: {A: "0.5"} if len(m.trading_days()) == 1 else {B: "0.5"}, {1, 4}
+        )
+        result = _run(data, swap)
+        assert dict(result.trades) == {data.days[1]: {A: 50}, data.days[5]: {A: -50, B: 50}}
+        assert [record.cash / record.equity for record in result.records] == [Decimal("0.5")] * 5
+
+    def test_split_between_trading_days_keeps_the_value(
+        self, market_data: Callable, strategy: Callable
+    ) -> None:
+        data = market_data(
+            {A: [(100, 100), (100, 100), (20, 20)]}, factors={(A, 2): Fraction(5)}
+        )
+        result = _run(data, self._weekly(strategy, lambda m: {A: "1"}, set()))
+        assert result.holdings == {A: 500}
+        assert result.records[-1].equity == 10000
+        assert list(result.trades) == [data.days[1]]
+
+    def test_answer_must_be_bool(self, market_data: Callable, strategy: Callable) -> None:
+        data = market_data({A: [(100, 100)] * 3})
+        broken = strategy(lambda m: {})
+        broken.trades_after = lambda market: None
+        with pytest.raises(TypeError, match="trades_after"):
+            _run(data, broken)
+
+
 class TestCheckUniverse:
     """check_universe: 작은 종목군만 보이고 살 수 있다.
 

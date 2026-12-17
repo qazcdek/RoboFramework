@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import pytest
 
-from roboframework.features import PREDICTION_NAME
+from roboframework.features import RISK_PREMIUM_NAME
 from roboframework.market import AssetClass, Currency, Instrument, Market
 from roboframework.models import (
     Forecast,
@@ -30,7 +30,7 @@ def _decide(
     as_of: datetime,
     values: Mapping[int, float],
     confidences: Mapping[int, float] | None = None,
-    name: str = PREDICTION_NAME,
+    name: str = RISK_PREMIUM_NAME,
 ) -> TargetWeights:
     """종목 번호별 예측값으로 결정한다. 통계량에는 예측이 없는 종목 999도 있다."""
     predictions = {
@@ -105,15 +105,15 @@ class TestTopEqualWeightPolicy:
         assert result.cash == {Currency.KRW: Decimal(1)}
 
     def test_rejects_other_predictions(self, as_of: datetime) -> None:
-        with pytest.raises(ValueError, match="policy expects forward_excess_return_20d"):
-            _decide(TopEqualWeightPolicy(), as_of, {1: 0.1}, name="forward_return_5d")
+        with pytest.raises(ValueError, match="policy expects forward_risk_premium_20d"):
+            _decide(TopEqualWeightPolicy(), as_of, {1: 0.1}, name="forward_excess_return_20d")
 
     def test_manifest(self) -> None:
         policy = TopEqualWeightPolicy()
         manifest = policy.manifest
         assert policy.count == 20
         assert manifest.kind is ModelKind.POLICY
-        assert manifest.prediction_name == PREDICTION_NAME
+        assert manifest.prediction_name == RISK_PREMIUM_NAME
         assert manifest.name == "top-20-equal-weight-kr"
         assert TopEqualWeightPolicy(count=7).manifest.name == "top-7-equal-weight-kr"
         assert manifest.features == ()

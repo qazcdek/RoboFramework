@@ -11,7 +11,7 @@ import pytest
 
 import roboframework.features
 from roboframework.features import PREDICTION_NAME, DailySeries, compute_features
-from roboframework.features.future import compute_future_excess_returns
+from roboframework.features.future import compute_future_excess_returns, compute_future_returns
 from roboframework.market import Instrument
 
 MakeStock = Callable[[int], Instrument]
@@ -37,6 +37,8 @@ class TestFutureExcessReturns:
         result = compute_future_excess_returns(trading_days, series, {day: list(series)})
         assert PREDICTION_NAME == "forward_excess_return_20d"
         assert [result[day][make_stock(n)] for n in (1, 2, 3)] == pytest.approx([0.4, 0.1, -0.5])
+        returns = compute_future_returns(trading_days, series, {day: list(series)})
+        assert [returns[day][make_stock(n)] for n in (1, 2, 3)] == pytest.approx([0.3, 0, -0.6])
 
     def test_split_does_not_break_returns(
         self, trading_days: list[date], make_stock: MakeStock, make_series: MakeSeries

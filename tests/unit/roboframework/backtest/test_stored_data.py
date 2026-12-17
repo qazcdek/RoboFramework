@@ -70,6 +70,7 @@ def _store(
     days: tuple[date, ...] = DAYS,
     index_days: tuple[date, ...] | None = None,
     groups: Mapping[str, str] | None = None,
+    rates: Mapping[date, str] | None = None,
 ) -> None:
     raw = RawDailyBarStore(folder)
     for offset, day in enumerate(days):
@@ -98,6 +99,11 @@ def _store(
             day: Decimal(3000) + offset
             for offset, day in enumerate(days if index_days is None else index_days)
         },
+    )
+    if rates is None:
+        rates = {days[0]: "3.42"}
+    IndexCloseStore(folder).update(
+        KR, "CD91", {day: Decimal(rate) for day, rate in rates.items()}
     )
     if groups is None:
         groups = {i.symbol: "ST" for i in rows}
@@ -173,7 +179,7 @@ class TestValues:
 
     def test_days_before_2020_are_not_given(self, tmp_path: Path) -> None:
         days = (date(2019, 12, 30), date(2020, 1, 2))
-        _store(tmp_path, {OTHER: FLAT[:2]}, days=days)
+        _store(tmp_path, {OTHER: FLAT[:2]}, days=days, rates={days[1]: "1.5"})
 
         assert StoredDailyMarketData(tmp_path, end=END).trading_days() == days[1:]
         with pytest.raises(ValueError):
@@ -187,6 +193,41 @@ class TestValues:
             StoredDailyMarketData(tmp_path, end=datetime(2021, 4, 15))
         with pytest.raises(TypeError):
             StoredDailyMarketData(tmp_path, end=END, include_etf=1)  # type: ignore[arg-type]
+
+
+class TestRates:
+    """금리는 그날까지 나온 가장 최근 값이고, 없거나 오래되면 멈춘다.
+
+    @doc: knowledge/semantic/design/Backtest.md#44-storeddailymarketdata
+    """
+
+    def test_missing_day_uses_the_latest_earlier_rate(self, tmp_path: Path) -> None:
+        # 첫 거래일 앞에 나온 값도 쓰고, 나중에 나온 값은 앞날에 쓰지 않는다.
+        rates = {date(2021, 4, 2): "0.75", DAYS[2]: "0.76", date(2021, 4, 16): "9"}
+        _store(tmp_path, {OTHER: FLAT}, rates=rates)
+
+        data = StoredDailyMarketData(tmp_path, end=date(2021, 4, 16))
+        found = [data.risk_free_rate(day) for day in DAYS]
+        assert found == [Decimal(rate) for rate in ("0.75", "0.75", "0.76", "0.76")]
+        with pytest.raises(ValueError):
+            data.risk_free_rate(date(2021, 4, 16))
+
+    def test_no_stored_rate_tells_what_to_run(self, tmp_path: Path) -> None:
+        _store(tmp_path, {OTHER: FLAT}, rates={})
+        with pytest.raises(MissingMarketDataError, match="collect_interest_rates"):
+            StoredDailyMarketData(tmp_path, end=END)
+
+    @pytest.mark.parametrize(
+        ("published", "missing"),
+        [(DAYS[2], DAYS[:2]), (date(2021, 3, 13), DAYS[2:]), (date(2021, 1, 4), DAYS)],
+    )
+    def test_day_without_a_recent_rate(
+        self, tmp_path: Path, published: date, missing: tuple[date, ...]
+    ) -> None:
+        _store(tmp_path, {OTHER: FLAT}, rates={published: "0.75"})
+        with pytest.raises(MissingMarketDataError) as caught:
+            StoredDailyMarketData(tmp_path, end=END)
+        assert caught.value.days == missing
 
 
 class TestInstruments:

@@ -78,6 +78,10 @@ class DailyMarketData(abc.ABC):
     def index_close(self, day: date) -> Decimal:
         """그날 비교 지수의 종가."""
 
+    @abc.abstractmethod
+    def risk_free_rate(self, day: date) -> Decimal:
+        """그날까지 나온 가장 최근의 무위험 수익률(연이율, %)."""
+
 
 class PastMarketData(DailyMarketData):
     """정한 날까지만 보여 주고 원본이 준 값을 검사하는 시세.
@@ -125,11 +129,8 @@ class PastMarketData(DailyMarketData):
 
     def daily_series(self, count: int | None = None) -> Mapping[Instrument, DailySeries]:
         """마지막 count거래일(None이면 모든 날)의 종목별 종가, 거래량, 배율."""
-        if count is not None:
-            _require_count(count, "count")
-        stop = len(self._days)
-        first = 0 if count is None else max(stop - count, 0)
-        return MappingProxyType(self._history.series(first, stop))
+        first = self._first_position(count)
+        return MappingProxyType(self._history.series(first, len(self._days)))
 
     def quotes(self, day: date) -> Mapping[Instrument, DailyQuote]:
         """그날의 종목별 시세. 마지막 날보다 늦으면 LockedDataError."""
@@ -144,6 +145,16 @@ class PastMarketData(DailyMarketData):
             _require_quote(instrument, quote, day)
         return MappingProxyType(copied)
 
+    def risk_free_rate(self, day: date) -> Decimal:
+        """그날까지 나온 가장 최근의 연이율(%). 마지막 날보다 늦으면 LockedDataError."""
+        self._require_visible(day)
+        return require_decimal(self._source.risk_free_rate(day), "risk-free rate")
+
+    def risk_free_rates(self, count: int | None = None) -> Mapping[date, Decimal]:
+        """마지막 count거래일(None이면 모든 날)의 거래일별 연이율(%)."""
+        days = self._days[self._first_position(count) :]
+        return MappingProxyType({day: self.risk_free_rate(day) for day in days})
+
     def index_close(self, day: date) -> Decimal:
         """그날 비교 지수의 종가. 마지막 날보다 늦으면 LockedDataError."""
         self._require_visible(day)
@@ -151,6 +162,13 @@ class PastMarketData(DailyMarketData):
         if close <= 0:
             raise ValueError(f"index close must be positive, got {close} on {day}")
         return close
+
+    def _first_position(self, count: int | None) -> int:
+        """마지막 count거래일이 시작하는 번호."""
+        if count is None:
+            return 0
+        _require_count(count, "count")
+        return max(len(self._days) - count, 0)
 
     def _require_visible(self, day: date) -> None:
         require_day(day, "day")

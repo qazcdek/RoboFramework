@@ -1,4 +1,4 @@
-"""RankLinearModel의 학습과, 예측이 얼마나 맞는지 재기.
+"""기본 제공 예측 모델의 학습과, 예측이 얼마나 맞는지 재기.
 
 @doc: knowledge/semantic/design/Models.md#103-학습
 """
@@ -9,17 +9,22 @@ from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from types import MappingProxyType
 
 from roboframework.features import (
     FEATURE_NAMES,
     FEATURE_WINDOW,
+    PREDICTION_CALENDAR_DAYS,
     PREDICTION_DAYS,
     PREDICTION_NAME,
+    RISK_FREE_FEATURE,
+    RISK_PREMIUM_NAME,
+    UNIVERSE_RETURN_FEATURE,
     DailySeries,
     compute_features,
 )
-from roboframework.features.future import compute_future_excess_returns
+from roboframework.features.future import compute_future_returns, to_excess_returns
 from roboframework.market import AssetClass, BarInterval, Instrument, Market
 
 from ._ranks import rank_correlation, rank_scores
@@ -34,13 +39,20 @@ from .manifest import (
     Period,
 )
 from .rank_linear import RankLinearModel
+from .risk_premium import RiskPremiumModel
+from .universe_return import (
+    UniverseReturnError,
+    UniverseReturnFit,
+    fit_universe_return,
+    measure_error,
+)
 from .values import Observation
 
 type _DailyFeatures = Mapping[date, Mapping[Instrument, Mapping[str, float]]]
 type _DailyTargets = Mapping[date, Mapping[Instrument, float]]
 
 _SETTLED_TIME = time(20, 30)
-HOLDING_PERIOD = timedelta(days=PREDICTION_DAYS * 7 // 5)
+HOLDING_PERIOD = timedelta(days=PREDICTION_CALENDAR_DAYS)
 # 앞 통계량들로 설명되지 않고 남은 몫이 이보다 작으면 계수를 하나로 정할 수 없다고 본다.
 _MIN_INDEPENDENT_SHARE = 1e-9
 
@@ -68,42 +80,79 @@ def train_rank_linear_model(
     start: date,
     end: date,
     version: str,
+    rates: Mapping[date, Decimal] | None = None,
 ) -> RankLinearModel:
     """학습 기간 안의 자료로 계수를 구하고 설명서를 채운다.
 
     @doc: knowledge/semantic/design/Models.md#103-학습
     """
-    features, targets = _examples(trading_days, series, start, end)
+    features, returns = _examples(trading_days, series, start, end, rates)
+    targets = to_excess_returns(returns)
     market = next(iter(series)).market
-    period = Period(
-        start=datetime.combine(start, time(0), tzinfo=market.timezone),
-        end=datetime.combine(end + timedelta(days=1), time(0), tzinfo=market.timezone),
-    )
-    manifest = ModelManifest(
+    manifest = _manifest(
         name=f"momentum-{market.value.lower()}",
         version=version,
-        kind=ModelKind.PREDICTION,
         features=FEATURE_NAMES,
         prediction_name=PREDICTION_NAME,
-        markets=frozenset({market}),
-        asset_classes=frozenset({AssetClass.STOCK}),
-        holding_period=HoldingPeriod(minimum=HOLDING_PERIOD, maximum=HOLDING_PERIOD),
-        data=(DataRequirement(market=market, interval=BarInterval.DAY, lookback=FEATURE_WINDOW),),
-        training_period=period,
+        market=market,
+        start=start,
+        end=end,
         description="종목군 안의 순위를 쓰는 중기 모멘텀 선형 회귀",
     )
     coefficients = fit_coefficients(features, targets)
     model = RankLinearModel(manifest=manifest, coefficients=coefficients)
-    fit = _correlate(model, features, targets, market)
-    if fit.mean is None:
-        return model
-    evaluation = Evaluation(
-        split=EvaluationSplit.TRAINING,
-        period=period,
-        metrics={"mean_rank_correlation": fit.mean, "day_count": len(fit.daily)},
-    )
+    metrics = _correlation_metrics(_correlate(model, features, targets, market))
     return RankLinearModel(
-        manifest=replace(manifest, evaluations=(evaluation,)), coefficients=coefficients
+        manifest=_with_training_metrics(manifest, metrics), coefficients=coefficients
+    )
+
+
+def train_risk_premium_model(
+    trading_days: Sequence[date],
+    series: Mapping[Instrument, DailySeries],
+    *,
+    rates: Mapping[date, Decimal],
+    start: date,
+    end: date,
+    version: str,
+    uses_market_trend: bool = False,
+) -> RiskPremiumModel:
+    """종목의 몫과 종목군 평균의 예측식을 학습하고 설명서를 채운다.
+
+    @doc: knowledge/semantic/design/Models.md#1072-학습과-오차
+    """
+    if not isinstance(uses_market_trend, bool):
+        raise TypeError(f"uses_market_trend must be bool, got {type(uses_market_trend).__name__}")
+    features, returns = _examples(trading_days, series, start, end, rates)
+    targets = to_excess_returns(returns)
+    market = next(iter(series)).market
+    # 시장 흐름을 써도 기울기가 0이 될 수 있어, 어느 설정이었는지는 이름으로 남긴다.
+    family = "risk-premium-trend" if uses_market_trend else "risk-premium"
+    manifest = _manifest(
+        name=f"{family}-{market.value.lower()}",
+        version=version,
+        features=(*FEATURE_NAMES, UNIVERSE_RETURN_FEATURE, RISK_FREE_FEATURE),
+        prediction_name=RISK_PREMIUM_NAME,
+        market=market,
+        start=start,
+        end=end,
+        description="종목군 평균과 종목의 몫을 예측해 무위험 수익률을 뺀 중기 모멘텀",
+    )
+    coefficients = fit_coefficients(features, targets)
+    universe_return = fit_universe_return(
+        *_universe_pairs(features, returns), uses_trend=uses_market_trend
+    )
+    model = RiskPremiumModel(
+        manifest=manifest, coefficients=coefficients, universe_return=universe_return
+    )
+    metrics = _correlation_metrics(_correlate(model, features, targets, market))
+    ratio = _universe_error(universe_return, features, returns).ratio
+    if ratio is not None:
+        metrics["universe_return_error_ratio"] = ratio
+    return RiskPremiumModel(
+        manifest=_with_training_metrics(manifest, metrics),
+        coefficients=coefficients,
+        universe_return=universe_return,
     )
 
 
@@ -114,6 +163,7 @@ def measure_rank_correlation(
     *,
     start: date,
     end: date,
+    rates: Mapping[date, Decimal] | None = None,
 ) -> RankCorrelation:
     """기간 안에서 날마다 예측 순위와 실제 순위가 얼마나 같은지 잰다.
 
@@ -121,12 +171,32 @@ def measure_rank_correlation(
     """
     if not isinstance(model, PredictionModel):
         raise TypeError(f"model must be PredictionModel, got {type(model).__name__}")
-    if model.manifest.prediction_name != PREDICTION_NAME:
+    # 무위험 수익률은 하루 안에서 모든 종목에 같아, 두 예측 대상의 순위가 같다.
+    if model.manifest.prediction_name not in (PREDICTION_NAME, RISK_PREMIUM_NAME):
         raise ValueError(
-            f"model must predict {PREDICTION_NAME}, got {model.manifest.prediction_name}"
+            f"model must predict {PREDICTION_NAME} or {RISK_PREMIUM_NAME}, "
+            f"got {model.manifest.prediction_name}"
         )
-    features, targets = _examples(trading_days, series, start, end)
-    return _correlate(model, features, targets, next(iter(series)).market)
+    features, returns = _examples(trading_days, series, start, end, rates)
+    return _correlate(model, features, to_excess_returns(returns), next(iter(series)).market)
+
+
+def measure_universe_return_error(
+    model: RiskPremiumModel,
+    trading_days: Sequence[date],
+    series: Mapping[Instrument, DailySeries],
+    *,
+    start: date,
+    end: date,
+) -> UniverseReturnError:
+    """종목군 평균의 예측이 학습 기간의 평균만 쓰는 것보다 나은지 잰다.
+
+    @doc: knowledge/semantic/design/Models.md#1072-학습과-오차
+    """
+    if not isinstance(model, RiskPremiumModel):
+        raise TypeError(f"model must be RiskPremiumModel, got {type(model).__name__}")
+    features, returns = _examples(trading_days, series, start, end, None)
+    return _universe_error(model.universe_return, features, returns)
 
 
 def fit_coefficients(features: _DailyFeatures, targets: _DailyTargets) -> dict[str, float]:
@@ -154,18 +224,80 @@ def _examples(
     series: Mapping[Instrument, DailySeries],
     start: date,
     end: date,
+    rates: Mapping[date, Decimal] | None,
 ) -> tuple[_DailyFeatures, _DailyTargets]:
-    """정답까지 기간 안에 드는 날의 통계량과 예측 대상. 종목군이 빈 날은 뺀다."""
+    """정답까지 기간 안에 드는 날의 통계량과 앞으로의 수익률. 종목군이 빈 날은 뺀다."""
     first, last = _position(trading_days, start, "start"), _position(trading_days, end, "end")
     if first > last:
         raise ValueError(f"start {start} must not be after end {end}")
     days = trading_days[first : max(last + 1 - PREDICTION_DAYS, first)]
-    features = {
-        day: rows for day, rows in compute_features(trading_days, series, days).items() if rows
-    }
+    computed = compute_features(trading_days, series, days, rates=rates)
+    features = {day: rows for day, rows in computed.items() if rows}
     if not features:
         raise ValueError(f"no day from {start} to {end} has both a universe and an answer")
-    return features, compute_future_excess_returns(trading_days, series, features)
+    return features, compute_future_returns(trading_days, series, features)
+
+
+def _universe_pairs(
+    features: _DailyFeatures, returns: _DailyTargets
+) -> tuple[list[float], list[float]]:
+    """날마다의 종목군 전체 통계량과 종목군 평균 수익률."""
+    # 이 통계량은 종목마다 같으므로 첫 종목의 값을 쓴다.
+    values = [next(iter(rows.values()))[UNIVERSE_RETURN_FEATURE] for rows in features.values()]
+    return values, [statistics.fmean(returns[day].values()) for day in features]
+
+
+def _universe_error(
+    fit: UniverseReturnFit, features: _DailyFeatures, returns: _DailyTargets
+) -> UniverseReturnError:
+    return measure_error(fit, *_universe_pairs(features, returns))
+
+
+def _manifest(
+    *,
+    name: str,
+    version: str,
+    features: tuple[str, ...],
+    prediction_name: str,
+    market: Market,
+    start: date,
+    end: date,
+    description: str,
+) -> ModelManifest:
+    return ModelManifest(
+        name=name,
+        version=version,
+        kind=ModelKind.PREDICTION,
+        features=features,
+        prediction_name=prediction_name,
+        markets=frozenset({market}),
+        asset_classes=frozenset({AssetClass.STOCK}),
+        holding_period=HoldingPeriod(minimum=HOLDING_PERIOD, maximum=HOLDING_PERIOD),
+        data=(DataRequirement(market=market, interval=BarInterval.DAY, lookback=FEATURE_WINDOW),),
+        training_period=Period(
+            start=datetime.combine(start, time(0), tzinfo=market.timezone),
+            end=datetime.combine(end + timedelta(days=1), time(0), tzinfo=market.timezone),
+        ),
+        description=description,
+    )
+
+
+def _correlation_metrics(correlation: RankCorrelation) -> dict[str, float]:
+    if correlation.mean is None:
+        return {}
+    return {
+        "mean_rank_correlation": correlation.mean,
+        "day_count": float(len(correlation.daily)),
+    }
+
+
+def _with_training_metrics(manifest: ModelManifest, metrics: dict[str, float]) -> ModelManifest:
+    if not metrics or manifest.training_period is None:
+        return manifest
+    evaluation = Evaluation(
+        split=EvaluationSplit.TRAINING, period=manifest.training_period, metrics=metrics
+    )
+    return replace(manifest, evaluations=(evaluation,))
 
 
 def _position(trading_days: Sequence[date], day: object, name: str) -> int:

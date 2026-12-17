@@ -10,7 +10,7 @@ import pytest
 
 from roboframework.allocation import ZeroCostModel
 from roboframework.backtest import ModelStrategy, PastMarketData, run_backtest
-from roboframework.features import DailySeries, compute_features
+from roboframework.features import RISK_FREE_FEATURE, DailySeries, compute_features
 from roboframework.market import Currency
 from roboframework.models import TargetWeights
 
@@ -45,7 +45,8 @@ def _plain_features(source: object, position: int) -> dict:
         )
         for instrument, prices in source.prices.items()
     }
-    return compute_features(source.days, series, [day])[day]
+    rates = {day: source.risk_free_rate(day)}
+    return compute_features(source.days, series, [day], rates=rates)[day]
 
 
 def test_whole_universe_goes_into_one_observation(
@@ -62,6 +63,7 @@ def test_whole_universe_goes_into_one_observation(
 
     (observation,) = model.observations
     expected = _plain_features(source, 160)
+    assert next(iter(expected.values()))[RISK_FREE_FEATURE] == pytest.approx(0.035 * 28 / 365)
     assert len(expected) == 200
     assert observation.features == expected
     assert list(observation.features) == list(expected)
@@ -112,6 +114,44 @@ def test_later_prices_do_not_change_the_decision(
     past = PastMarketData(whole, second.days[160])
     past_only = PastMarketData(first, first.days[160])
     assert past.daily_series() == past_only.daily_series()
+
+
+def test_later_rates_do_not_change_the_decision(
+    market_data: Callable, random_walk: Callable, decide: Callable
+) -> None:
+    """고르는 날의 금리만 쓰고 그 뒤의 금리는 결정을 바꾸지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#55-modelstrategy
+    """
+    prices = random_walk(8, DAYS)
+    first = market_data(prices)
+    later = market_data(prices, rates=["3.5"] * 161 + ["9"] * (DAYS - 161))
+    same_day = market_data(prices, rates=["3.5"] * 160 + ["9"] * (DAYS - 160))
+
+    assert decide(first, 160) == decide(later, 160)
+    assert decide(first, 160).weights != decide(same_day, 160).weights
+
+
+def test_backtest_trades_only_after_choosing(
+    market_data: Callable, random_walk: Callable, fake_model: Callable, fake_policy: Callable
+) -> None:
+    """매매는 첫 거래일과 고르는 날의 다음 거래일에만 있다.
+
+    @doc: knowledge/semantic/design/Backtest.md#55-modelstrategy
+    """
+    source = market_data(random_walk(8, DAYS))
+    result = run_backtest(
+        data=source,
+        strategy=ModelStrategy(model=fake_model(), policy=fake_policy(), rebalance_days=15),
+        start=source.days[145],
+        end=source.days[-1],
+        initial_cash=Decimal(10_000_000),
+        cost_model=ZeroCostModel(),
+    )
+    # 고른 종목이 그대로면 고르는 날에도 매매가 없을 수 있다.
+    allowed = {source.days[position] for position in (145, 151, 166, 181)}
+    assert set(result.trades) <= allowed
+    assert len(result.trades) >= 3
 
 
 def test_same_object_gives_the_same_result_again(

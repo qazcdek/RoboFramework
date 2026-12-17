@@ -47,13 +47,19 @@ class ModelStrategy(Strategy):
     def decide(self, market: PastMarketData) -> TargetWeights:
         """바로 앞(그날 포함)의 고르는 날에 정한 목표 비중을 낸다."""
         days = market.trading_days()
-        last = len(days) - 1
-        chosen_day = days[last - last % self._rebalance_days]
+        chosen_day = days[len(days) - 1 - self._days_since_choice(market)]
         target = self._recall(market, chosen_day)
         if target is None:
             target = self._choose(PastMarketData(market, chosen_day))
             self._last_choice = (market.origin, chosen_day, target)
         return replace(target, as_of=market.as_of)
+
+    def trades_after(self, market: PastMarketData) -> bool:
+        """고르는 날이면 참."""
+        return self._days_since_choice(market) == 0
+
+    def _days_since_choice(self, market: PastMarketData) -> int:
+        return (len(market.trading_days()) - 1) % self._rebalance_days
 
     def _recall(self, market: PastMarketData, chosen_day: date) -> TargetWeights | None:
         # 날짜만 보면 같은 객체를 다른 시세에 다시 쓸 때 앞 시세의 비중이 나온다.
@@ -65,7 +71,10 @@ class ModelStrategy(Strategy):
     def _choose(self, market: PastMarketData) -> TargetWeights:
         day = market.last_day
         universe = compute_features(
-            market.trading_days()[-FEATURE_WINDOW:], market.daily_series(FEATURE_WINDOW), [day]
+            market.trading_days()[-FEATURE_WINDOW:],
+            market.daily_series(FEATURE_WINDOW),
+            [day],
+            rates=market.risk_free_rates(1),
         )[day]
         if not universe:
             return TargetWeights(as_of=market.as_of, weights={}, cash={Currency.KRW: Decimal(1)})

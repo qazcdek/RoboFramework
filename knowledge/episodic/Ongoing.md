@@ -219,6 +219,8 @@
 - 2026-12-16: 통계량 계산을 수락했다(E206, E215, E232). 모델의 학습과 저장을 맡겼다(E235).
 - 2026-12-16: 모델 학습과 저장의 보고와 평가를 받았다(E240, E241). 저장 형식과 공개 인터페이스를 사용자에게 묻는다.
 - 2026-12-16: 고친 보고를 수락했다(E253, E255). 실제 시세로 학습하는 일은 전체 일봉을 받은 뒤에 한다(E248).
+- 2026-12-17: 사용자가 모델 에이전트의 자기 개선 순환을 요청해(E297) 실험 틀을 설계했고, 두 번 고친 뒤 수락했다(E298~E306, E314).
+- 2026-12-17: 실험 틀의 구현을 models와 backtest에 맡겼다(E317, E318).
 
 ### 결정 사항
 - 첫 전략은 일봉 종가만 쓰는 중기 모멘텀이다(사용자 결정, E191).
@@ -227,6 +229,13 @@
 - 이력이 모자라거나 거래가 끊긴 종목의 처리는 잠정 결정이다(R14).
 - 모델은 폴더 하나에 JSON 파일 둘로 저장하고 덮어쓰지 못하며, 바뀐 파일은 체크섬으로 알아낸다(사용자 결정, E246).
 - 첫 모델은 순위 점수의 선형 회귀이고 확신도는 0.5다. 공개 인터페이스를 확정한다(사용자 결정, E247).
+- 에이전트는 설정 파일과 정해진 모양의 코드 부품으로 모델을 바꾼다(사용자 결정, E307).
+- 통계량 창과 예측 기간을 더한 상한은 210거래일이다(사용자 결정, E308).
+- 실험의 순위는 모두 같은 마지막 252거래일에서 시장의 영향을 뺀 성과로 매긴다(사용자 결정, E309).
+- 홀드아웃 평가는 사용자가 고른 모델만 분기마다 3번까지 한다(사용자 결정, E310).
+- 모델은 설명서, 실험, 모델 파일, 체크섬으로 나눠 저장한다(사용자 결정, E311).
+- 워크포워드, 모델 전략, 홀드아웃 평가의 공개 인터페이스를 새 틀로 바꾼다(사용자 결정, E312).
+- 에이전트가 쓴 코드는 격리 실행(M5-T2) 뒤에만 실행하고, 매매 정책은 고정하며, 다음 구조는 트리로 한다(리드가 정함).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -271,6 +280,8 @@
 - 2026-12-17: 무위험 수익률을 넘는 종목만 사는 모델과, 고르는 날에만 매매하는 것을 네 역할에 맡겼다(E272~E275).
 - 2026-12-17: connectors의 CD 91일 금리 조회를 수락했다(E276, E282).
 - 2026-12-17: data의 금리 수집을 수락했다(E287, E288). 금리 조회의 실패가 다른 수집을 막지 않게 맨 마지막에 받는다.
+- 2026-12-17: 무위험 수익률을 넘는 몫의 예측과 고르는 날에만 하는 매매를 수락했다(E315, E316).
+- 2026-12-17: 실제 시세로 첫 워크포워드를 돌렸다. 검증 구간 셋의 수익률은 -0.8%, +15.9%, +3.1%(KOSPI +4.3%, +3.9%, -3.7%)다. 시장 흐름을 써도 기울기가 모두 0이라 결과가 같았다. 평가자가 검산하고 있다.
 
 ### 결정 사항
 - 종목 수와 바꾸는 주기는 잠정 결정이다(R15).
@@ -278,6 +289,9 @@
 - 종목을 다시 고르는 날에만 매매한다(사용자 결정, E268).
 - 전략 연결과 워크포워드의 공개 인터페이스를 확정한다(사용자 결정, E269).
 - 학습·검증 구간의 길이(R16)와 무위험 수익률로 쓸 금리(R17)는 잠정 결정이다.
+- 종목군 평균의 예측은 설정으로 고르고, 기본값은 과거 평균만 쓰는 쪽이다(사용자 결정, E292).
+- 백테스트에서 현금의 이자는 0이다(사용자 결정, E293).
+- 새 틀을 만드는 동안 지금의 선형 모델로 실제 시세를 먼저 돌린다(사용자 결정, E313).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -307,3 +321,21 @@
 - `knowledge/semantic/design/Data.md`
 - `src/roboframework/collector/daily_bars.py`
 - `tests/unit/roboframework/collector/test_daily_collector.py`
+- `knowledge/semantic/design/Features.md`
+- `src/roboframework/backtest/runner.py`
+- `src/roboframework/backtest/stored_data.py`
+- `src/roboframework/features/__init__.py`
+- `src/roboframework/features/future.py`
+- `src/roboframework/features/past.py`
+- `src/roboframework/features/windows.py`
+- `src/roboframework/models/model_folder.py`
+- `src/roboframework/models/rank_linear.py`
+- `tests/unit/roboframework/backtest/test_runner.py`
+- `tests/unit/roboframework/backtest/test_stored_data.py`
+- `tests/unit/roboframework/features/test_future.py`
+- `tests/unit/roboframework/features/test_past.py`
+- `tests/unit/roboframework/models/test_model_folder.py`
+- `src/roboframework/models/risk_premium.py`
+- `src/roboframework/models/universe_return.py`
+- `tests/unit/roboframework/models/test_risk_premium.py`
+- `tests/unit/roboframework/models/test_universe_return.py`

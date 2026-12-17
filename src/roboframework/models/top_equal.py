@@ -5,7 +5,7 @@
 
 from collections.abc import Mapping
 
-from roboframework.features import PREDICTION_NAME
+from roboframework.features import RISK_PREMIUM_NAME
 from roboframework.market import AssetClass, Currency, Instrument, Market
 
 from .base import TradingPolicy
@@ -29,10 +29,10 @@ class TopEqualWeightPolicy(TradingPolicy):
         self._count = count
         self._manifest = ModelManifest(
             name=f"top-{count}-equal-weight-kr",
-            version="1.0.0",
+            version="2.0.0",
             kind=ModelKind.POLICY,
             features=(),
-            prediction_name=PREDICTION_NAME,
+            prediction_name=RISK_PREMIUM_NAME,
             markets=frozenset({Market.KR}),
             asset_classes=frozenset({AssetClass.STOCK}),
             holding_period=HoldingPeriod(minimum=HOLDING_PERIOD, maximum=HOLDING_PERIOD),

@@ -7,8 +7,9 @@ import math
 import statistics
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
+from decimal import Decimal
 
-from roboframework.market import AssetClass, Instrument
+from roboframework.market import AssetClass, Instrument, require_decimal
 
 from .series import AlignedSeries, Calendar, DailySeries, align_all
 from .windows import (
@@ -16,10 +17,13 @@ from .windows import (
     MIN_DAILY_RETURNS,
     MOMENTUM_DAYS,
     MOMENTUM_FEATURE,
+    PREDICTION_CALENDAR_DAYS,
     RECENT_DAYS,
     RECENT_RETURN_FEATURE,
+    RISK_FREE_FEATURE,
     TRADING_VALUE_DAYS,
     TRADING_VALUE_FEATURE,
+    UNIVERSE_RETURN_FEATURE,
     UNIVERSE_SIZE,
     VOLATILITY_DAYS,
     VOLATILITY_FEATURE,
@@ -30,6 +34,8 @@ def compute_features(
     trading_days: Sequence[date],
     series: Mapping[Instrument, DailySeries],
     days: Iterable[date],
+    *,
+    rates: Mapping[date, Decimal] | None = None,
 ) -> dict[date, dict[Instrument, dict[str, float]]]:
     """날마다 종목군을 고르고 종목군의 통계량을 계산한다. 하루의 키가 그날의 종목군이다.
 
@@ -37,6 +43,7 @@ def compute_features(
     """
     calendar = Calendar(trading_days)
     positions = {day: calendar.position(day) for day in days}
+    risk_free = {} if rates is None else {day: _risk_free(rates, day) for day in positions}
     histories = [
         (instrument, _History(aligned))
         for instrument, aligned in align_all(calendar, series).items()
@@ -44,7 +51,10 @@ def compute_features(
     ]
     # 종목 코드로 먼저 줄을 세워 두면, 안정 정렬이라 거래대금이 같을 때 코드 순서가 남는다.
     histories.sort(key=lambda item: item[0].symbol)
-    return {day: _compute_day(histories, position) for day, position in positions.items()}
+    return {
+        day: _compute_day(histories, position, risk_free.get(day, {}))
+        for day, position in positions.items()
+    }
 
 
 class _History:
@@ -92,6 +102,13 @@ class _History:
             TRADING_VALUE_FEATURE: trading_value,
         }
 
+    def momentum_to_date(self, position: int) -> float:
+        """최근 한 달을 빼지 않은, 6개월 전부터 그날까지의 수익률."""
+        oldest = self._reference(position - MOMENTUM_DAYS)
+        if oldest is None:
+            raise ValueError("features need an eligible day")
+        return self._aligned.return_between(oldest, position)
+
     def _reference(self, position: int) -> int | None:
         """기준일의 번호. 너무 오래됐거나 없으면 None."""
         if position < 0:
@@ -101,7 +118,9 @@ class _History:
 
 
 def _compute_day(
-    histories: Sequence[tuple[Instrument, _History]], position: int
+    histories: Sequence[tuple[Instrument, _History]],
+    position: int,
+    risk_free: Mapping[str, float],
 ) -> dict[Instrument, dict[str, float]]:
     candidates = [
         (history.trading_value(position), instrument, history)
@@ -109,10 +128,25 @@ def _compute_day(
         if history.is_eligible(position)
     ]
     candidates.sort(key=lambda item: item[0], reverse=True)
+    universe = candidates[:UNIVERSE_SIZE]
+    if not universe:
+        return {}
+    average = statistics.fmean(history.momentum_to_date(position) for _, _, history in universe)
+    shared = {UNIVERSE_RETURN_FEATURE: average, **risk_free}
     return {
-        instrument: history.features(position, trading_value)
-        for trading_value, instrument, history in candidates[:UNIVERSE_SIZE]
+        instrument: history.features(position, trading_value) | shared
+        for trading_value, instrument, history in universe
     }
+
+
+def _risk_free(rates: Mapping[date, Decimal], day: date) -> dict[str, float]:
+    """그날 알려진 연이율(%)로 예측 기간 동안 얻는 수익률."""
+    if not isinstance(rates, Mapping):
+        raise TypeError(f"rates must be a mapping, got {type(rates).__name__}")
+    if day not in rates:
+        raise ValueError(f"no risk-free rate on {day}")
+    rate = require_decimal(rates[day], "risk-free rate")
+    return {RISK_FREE_FEATURE: float(rate * PREDICTION_CALENDAR_DAYS / (100 * 365))}
 
 
 def _sample_deviation(values: Sequence[float]) -> float:

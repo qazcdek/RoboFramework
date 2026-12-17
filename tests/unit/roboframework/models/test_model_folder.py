@@ -12,6 +12,11 @@ from typing import Any
 
 import pytest
 
+from roboframework.features import (
+    RISK_FREE_FEATURE,
+    RISK_PREMIUM_NAME,
+    UNIVERSE_RETURN_FEATURE,
+)
 from roboframework.market import AssetClass, Instrument, Market
 from roboframework.models import (
     Evaluation,
@@ -21,15 +26,22 @@ from roboframework.models import (
     Observation,
     Period,
     RankLinearModel,
+    RiskPremiumModel,
+    UniverseReturnFit,
     load_model,
     model_folder,
     save_model,
 )
 
 
-@pytest.fixture
-def model(make_manifest: Callable[..., ModelManifest]) -> RankLinearModel:
-    """짧은 십진수로 떨어지지 않는 계수를 가진 모델.
+type StoredModel = RankLinearModel | RiskPremiumModel
+
+
+@pytest.fixture(params=["rank linear", "risk premium"])
+def model(
+    request: pytest.FixtureRequest, make_manifest: Callable[..., ModelManifest]
+) -> StoredModel:
+    """짧은 십진수로 떨어지지 않는 계수를 가진, 저장할 수 있는 두 종류의 모델.
 
     @doc: knowledge/semantic/design/Models.md#105-저장
     """
@@ -37,11 +49,21 @@ def model(make_manifest: Callable[..., ModelManifest]) -> RankLinearModel:
     evaluation = Evaluation(
         split=EvaluationSplit.TRAINING, period=period, metrics={"mean_rank_correlation": 0.031}
     )
-    manifest = make_manifest(
-        training_period=period, evaluations=(evaluation,), description="모멘텀"
-    )
-    return RankLinearModel(
-        manifest=manifest, coefficients={"return_20d": 0.1 / 3, "volume_ratio_5d": -1e-17}
+    common = {
+        "training_period": period,
+        "evaluations": (evaluation,),
+        "description": "모멘텀",
+    }
+    coefficients = {"return_20d": 0.1 / 3, "volume_ratio_5d": -1e-17}
+    if request.param == "rank linear":
+        return RankLinearModel(manifest=make_manifest(**common), coefficients=coefficients)
+    features = (*coefficients, UNIVERSE_RETURN_FEATURE, RISK_FREE_FEATURE)
+    return RiskPremiumModel(
+        manifest=make_manifest(features=features, prediction_name=RISK_PREMIUM_NAME, **common),
+        coefficients=coefficients,
+        universe_return=UniverseReturnFit(
+            average_return=0.1 / 7, average_feature=0.2 / 3, slope=-1 / 9
+        ),
     )
 
 
@@ -77,17 +99,20 @@ class TestModelFolder:
     """
 
     def test_loaded_model_predicts_the_same(
-        self, tmp_path: Path, model: RankLinearModel, as_of: datetime
+        self, tmp_path: Path, model: StoredModel, as_of: datetime
     ) -> None:
         folder = tmp_path / "models" / "momentum-kr" / "1.0.0"
         save_model(model, folder)
         loaded = load_model(folder)
+        assert type(loaded) is type(model)
         assert loaded.manifest == model.manifest
         assert loaded.coefficients == model.coefficients
         rows = {
             Instrument(market=Market.KR, symbol=str(n), asset_class=AssetClass.STOCK): {
                 "return_20d": n * 7 % 5,
                 "volume_ratio_5d": n * 3 % 7,
+                UNIVERSE_RETURN_FEATURE: 0.1,
+                RISK_FREE_FEATURE: 0.0027,
             }
             for n in range(20)
         }
@@ -100,7 +125,7 @@ class TestModelFolder:
         assert [path.name for path in folder.parent.iterdir()] == ["1.0.0"]
 
     def test_interrupted_save_leaves_nothing(
-        self, tmp_path: Path, model: RankLinearModel, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, model: StoredModel, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         write = model_folder._write_durably
 
@@ -116,7 +141,7 @@ class TestModelFolder:
         with pytest.raises(FileNotFoundError):
             load_model(tmp_path / "1.0.0")
 
-    def test_does_not_overwrite(self, tmp_path: Path, model: RankLinearModel) -> None:
+    def test_does_not_overwrite(self, tmp_path: Path, model: StoredModel) -> None:
         (tmp_path / "1.0.0").mkdir()
         with pytest.raises(FileExistsError):
             save_model(model, tmp_path / "1.0.0")
@@ -126,6 +151,9 @@ class TestModelFolder:
         "change",
         [
             {"format": "other"},
+            {"format": ["roboframework.rank-linear-model"]},
+            {"universe_return": None},
+            {"universe_return": {"average_return": 0.1, "slope": 0.1}},
             {"format_version": 2},
             {"format_version": True},
             {"name": "other"},
@@ -139,7 +167,7 @@ class TestModelFolder:
         ],
     )
     def test_rejects_wrong_content(
-        self, tmp_path: Path, model: RankLinearModel, change: dict[str, Any]
+        self, tmp_path: Path, model: StoredModel, change: dict[str, Any]
     ) -> None:
         save_model(model, tmp_path / "m")
         document = json.loads((tmp_path / "m" / "coefficients.json").read_text("utf-8"))
@@ -152,7 +180,7 @@ class TestModelFolder:
 
     @pytest.mark.parametrize("name", ["coefficients.json", "manifest.json"])
     def test_rejects_broken_files(
-        self, tmp_path: Path, model: RankLinearModel, name: str
+        self, tmp_path: Path, model: StoredModel, name: str
     ) -> None:
         save_model(model, tmp_path / "m")
         path = tmp_path / "m" / name
@@ -167,7 +195,7 @@ class TestModelFolder:
 
     @pytest.mark.parametrize("name", ["coefficients.json", "manifest.json"])
     def test_detects_every_changed_value(
-        self, tmp_path: Path, model: RankLinearModel, name: str
+        self, tmp_path: Path, model: StoredModel, name: str
     ) -> None:
         save_model(model, tmp_path / "m")
         path = tmp_path / "m" / name
@@ -194,7 +222,7 @@ class TestModelFolder:
         ],
     )
     def test_valid_looking_change_fails_by_checksum(
-        self, tmp_path: Path, model: RankLinearModel, name: str, old: bytes, new: bytes
+        self, tmp_path: Path, model: StoredModel, name: str, old: bytes, new: bytes
     ) -> None:
         save_model(model, tmp_path / "m")
         path = tmp_path / "m" / name
@@ -206,7 +234,7 @@ class TestModelFolder:
 
     @pytest.mark.parametrize("name", ["coefficients.json", "manifest.json"])
     def test_detects_every_changed_byte(
-        self, tmp_path: Path, model: RankLinearModel, name: str
+        self, tmp_path: Path, model: StoredModel, name: str
     ) -> None:
         save_model(model, tmp_path / "m")
         path = tmp_path / "m" / name

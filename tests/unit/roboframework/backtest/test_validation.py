@@ -12,7 +12,11 @@ import pytest
 from roboframework.allocation import ZeroCostModel
 from roboframework.backtest import WalkForwardResult, run_walk_forward
 from roboframework.features import FEATURE_WINDOW, PREDICTION_DAYS
-from roboframework.models import train_rank_linear_model
+from roboframework.models import (
+    TopEqualWeightPolicy,
+    train_rank_linear_model,
+    train_risk_premium_model,
+)
 
 # 홀드아웃 140일과 간격 167일을 떼면 393일이 열리고, 구간 둘이 나온다.
 DAYS = 700
@@ -74,6 +78,8 @@ def test_each_fold_is_trained_and_backtested(
         records = item.backtest.records
         assert (records[0].day, records[-1].day) == (fold.validation_start, fold.validation_end)
         assert item.backtest.trades
+        assert item.training_universe_error is None
+        assert item.validation_universe_error is None
         start = source.days.index(fold.validation_start) - 1
         assert item.index_return == pytest.approx((1025 + start) / (1000 + start) - 1)
         assert item.total_return == pytest.approx(float(records[-1].equity) / 10_000_000 - 1)
@@ -110,8 +116,15 @@ def test_any_training_function_sees_only_the_training_period(
     calls = []
 
     def train(
-        trading_days: list[date], series: dict, *, start: date, end: date, version: str
+        trading_days: list[date],
+        series: dict,
+        *,
+        rates: dict,
+        start: date,
+        end: date,
+        version: str,
     ) -> object:
+        assert list(rates) == list(trading_days)
         calls.append((trading_days, series, start, end))
         return fake_model(version)
 
@@ -126,6 +139,81 @@ def test_any_training_function_sees_only_the_training_period(
         assert all(one.days[-1] == end for one in series.values())
         first = source.days.index(start)
         assert days[0] == source.days[max(first - FEATURE_WINDOW + 1, 0)]
+
+
+def test_rates_after_the_validation_do_not_change_the_result(
+    market_data: Callable, random_walk: Callable, run: Callable, fake_model: Callable
+) -> None:
+    """검증 마지막 날 뒤의 금리를 바꿔도 같고, 검증 구간의 금리를 바꾸면 달라진다.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+    prices = random_walk(8, DAYS)
+
+    def outcome(rates: list[str] | None) -> tuple:
+        seen = []
+
+        def train(days: object, series: object, *, rates: dict, version: str, **_: object) -> object:
+            seen.append(dict(rates))
+            return fake_model(version)
+
+        item = run(market_data(prices, rates=rates), train=train).folds[0]
+        return (
+            seen[0],
+            item.fold,
+            item.training_correlation,
+            item.validation_correlation,
+            item.backtest,
+        )
+
+    before = outcome(None)
+    days = market_data(prices).days
+    stop = days.index(before[1].validation_end) + 1
+    start = days.index(before[1].validation_start) - 1
+    assert outcome(["3.5"] * stop + ["9"] * (DAYS - stop)) == before
+    changed = outcome(["3.5"] * start + ["9"] * (DAYS - start))
+    assert changed[0] == before[0]
+    assert changed[4] != before[4]
+
+
+def test_risk_premium_model_runs_from_training_to_trading(
+    market_data: Callable, random_walk: Callable, run: Callable
+) -> None:
+    """첫 전략의 모델과 정책이 그대로 이어지고, 오차의 비와 매매가 나온다.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+    prices = random_walk(30, DAYS)
+    source = market_data(prices)
+    arguments = {"train": train_risk_premium_model, "policy": TopEqualWeightPolicy(count=5)}
+    result = run(source, **arguments)
+
+    assert (result.policy_name, result.policy_version) == ("top-5-equal-weight-kr", "2.0.0")
+    assert len(result.folds) == 2
+    for number, item in enumerate(result.folds, start=1):
+        assert (item.model_name, item.model_version) == ("risk-premium-kr", f"0.0.{number}")
+        recorded = item.model.manifest.evaluations[0].metrics
+        assert recorded["universe_return_error_ratio"] == item.training_universe_error.ratio
+        assert item.training_universe_error.ratio <= 1
+        assert item.validation_universe_error.ratio > 0
+        assert item.validation_universe_error.day_count == 25 - PREDICTION_DAYS
+        assert len(item.validation_correlation.daily) == 25 - PREDICTION_DAYS
+        first = source.days.index(item.fold.validation_start)
+        allowed = {first} | {day for day in range(first, first + 25) if (day - 1) % 10 == 0}
+        assert item.backtest.trades
+        assert {source.days.index(day) for day in item.backtest.trades} <= allowed
+        assert all(len(record.weights) <= 5 for record in item.backtest.records)
+        assert all(record.cash >= 0 for record in item.backtest.records)
+
+    # 같은 시세라도 금리가 어떤 주식의 예상보다도 높아지면 모두 팔고 현금만 든다.
+    first = result.folds[0]
+    start = source.days.index(first.fold.validation_start)
+    rates = ["3.5"] * start + ["9999"] * (DAYS - start)
+    high = run(market_data(prices, rates=rates), **arguments).folds[0]
+    assert high.model.coefficients == first.model.coefficients
+    assert high.backtest.holdings == {}
+    last = high.backtest.records[-1]
+    assert last.cash == last.equity
 
 
 def test_wrong_settings_fail_before_training(

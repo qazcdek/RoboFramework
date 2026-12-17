@@ -14,7 +14,14 @@ from fractions import Fraction
 
 import pytest
 
-from roboframework.features import FEATURE_NAMES, FEATURE_WINDOW, DailySeries, compute_features
+from roboframework.features import (
+    FEATURE_NAMES,
+    FEATURE_WINDOW,
+    RISK_FREE_FEATURE,
+    UNIVERSE_RETURN_FEATURE,
+    DailySeries,
+    compute_features,
+)
 from roboframework.market import AssetClass, Instrument, Market
 from roboframework.models import Observation
 
@@ -57,7 +64,7 @@ class TestFeatureValues:
             trading_days, {make_stock(1): make_series(closes)}, [trading_days[150]]
         )
         row = result[trading_days[150]][make_stock(1)]
-        assert tuple(row) == FEATURE_NAMES
+        assert tuple(row) == (*FEATURE_NAMES, UNIVERSE_RETURN_FEATURE)
         assert row["return_126d_skip_21d"] == pytest.approx(0.5)
         assert row["return_21d"] == pytest.approx(0.2)
         # 제곱합 0.25 + 0.04 = 0.29, 합 0.7이므로 분산은 (0.29 - 0.49 / 60) / 59다.
@@ -116,6 +123,53 @@ class TestFeatureValues:
         )[trading_days[150]][make_stock(1)]
         assert row["volatility_60d"] == pytest.approx(math.sqrt((0.01 - 0.01 / 55) / 54))
         assert row["trading_value_60d"] == pytest.approx((50 * 100 + 5 * 110) * 1000 / 60)
+
+
+class TestSharedFeatures:
+    """compute_features: 종목군의 모든 종목에 같은 값으로 들어가는 통계량.
+
+    @doc: knowledge/semantic/design/Features.md#42-통계량
+    """
+
+    def test_universe_return_is_mean_over_universe(
+        self, trading_days: list[date], make_stock: MakeStock, make_series: MakeSeries
+    ) -> None:
+        day = trading_days[150]
+        series = {
+            # 24일의 100에서 150일까지 +80%와 -40%. 사흘 뒤 상장한 종목은 종목군에 없다.
+            make_stock(1): make_series([100] * 100 + [150] * 40 + [180] * 60),
+            make_stock(2): make_series([100] * 145 + [60] * 55),
+            make_stock(3): make_series([100] * 100 + [900] * 73, first=27),
+        }
+        rows = compute_features(trading_days, series, [day])[day]
+        assert set(rows) == {make_stock(1), make_stock(2)}
+        assert [row["universe_return_126d"] for row in rows.values()] == pytest.approx([0.2, 0.2])
+        assert all(RISK_FREE_FEATURE not in row for row in rows.values())
+
+    def test_risk_free_return(
+        self, trading_days: list[date], make_stock: MakeStock, make_series: MakeSeries
+    ) -> None:
+        series = {make_stock(n): make_series([100] * 200) for n in (1, 2)}
+        days = trading_days[150:153]
+        # 나머지 날의 금리는 없어도 된다.
+        rates = dict(zip(days, (Decimal("3.65"), Decimal(0), Decimal("-0.365")), strict=True))
+        result = compute_features(trading_days, series, days, rates=rates)
+        values = [{row["risk_free_return_20d"] for row in result[day].values()} for day in days]
+        assert values == [{0.0028}, {0.0}, {-0.00028}]
+
+    def test_rejects_wrong_rates(
+        self, trading_days: list[date], make_stock: MakeStock, make_series: MakeSeries
+    ) -> None:
+        series = {make_stock(1): make_series([100] * 200)}
+        day = trading_days[150]
+        with pytest.raises(ValueError, match="no risk-free rate"):
+            compute_features(trading_days, series, [day], rates={trading_days[149]: Decimal(3)})
+        with pytest.raises(TypeError):
+            compute_features(trading_days, series, [day], rates={day: 3.5})  # type: ignore[dict-item]
+        with pytest.raises(ValueError, match="finite"):
+            compute_features(trading_days, series, [day], rates={day: Decimal("NaN")})
+        with pytest.raises(TypeError, match="mapping"):
+            compute_features(trading_days, series, [day], rates=Decimal(3))  # type: ignore[arg-type]
 
 
 class TestNoLookAhead:

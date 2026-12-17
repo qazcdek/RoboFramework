@@ -34,11 +34,12 @@ src/roboframework/features/
 | `VOLATILITY_DAYS` | 60 | 변동성의 일수익률 창 |
 | `TRADING_VALUE_DAYS` | 60 | 평균 거래대금의 창 |
 | `PREDICTION_DAYS` | 20 | 예측 기간 |
+| `PREDICTION_CALENDAR_DAYS` | 28 | 예측 기간의 달력 날짜 수(한 주를 5거래일로 본다). 무위험 수익률과 설명서의 보유 주기에 쓴다. |
 | `MAX_STALE_DAYS` | 20 | [기준 가격](#32-기준-가격과-수익률)으로 거슬러 올라갈 수 있는 거래일 수 |
 | `MIN_DAILY_RETURNS` | 40 | 변동성을 계산하는 데 필요한 일수익률의 최소 개수 |
 | `FEATURE_WINDOW` | 147 | 하루의 통계량이 쓰는 거래일 수(그날 포함). 가장 긴 창 + `MAX_STALE_DAYS` + 1로 계산한다. |
 
-- 통계량 이름은 `MOMENTUM_FEATURE`(`return_126d_skip_21d`), `RECENT_RETURN_FEATURE`(`return_21d`), `VOLATILITY_FEATURE`(`volatility_60d`), `TRADING_VALUE_FEATURE`(`trading_value_60d`)이고, `FEATURE_NAMES`는 이 순서의 튜플이다. 예측 대상 이름은 `PREDICTION_NAME`(`forward_excess_return_20d`)이다.
+- 통계량 이름은 `MOMENTUM_FEATURE`(`return_126d_skip_21d`), `RECENT_RETURN_FEATURE`(`return_21d`), `VOLATILITY_FEATURE`(`volatility_60d`), `TRADING_VALUE_FEATURE`(`trading_value_60d`)이고, `FEATURE_NAMES`는 이 순서의 튜플이다. 종목마다 값이 같은 통계량은 `UNIVERSE_RETURN_FEATURE`(`universe_return_126d`)와 `RISK_FREE_FEATURE`(`risk_free_return_20d`)이고 `FEATURE_NAMES`에 넣지 않는다. 예측 대상 이름은 종목군 평균과의 차이가 `PREDICTION_NAME`(`forward_excess_return_20d`), 무위험 수익률과의 차이가 `RISK_PREMIUM_NAME`(`forward_risk_premium_20d`)이다.
 - 이름의 숫자는 상수에서 만든다. 길이를 바꾸면 이름도 바뀌므로, 옛 길이로 학습한 모델에 새 통계량을 넣으면 [설명서 검사](Models.md#52-입력-검사)가 막는다.
 - `FEATURE_WINDOW`와 `PREDICTION_DAYS`를 [split_holdout](Backtest.md#61-홀드아웃-경계)의 `feature_window`와 `prediction_horizon`으로 쓴다.
 
@@ -76,12 +77,13 @@ src/roboframework/features/
 
 ### 4.1 compute_features
 
-[compute_features](../../../src/roboframework/features/past.py#compute_features)`(trading_days: Sequence[date], series: Mapping[Instrument, DailySeries], days: Iterable[date]) -> dict[date, dict[Instrument, dict[str, float]]]`
+[compute_features](../../../src/roboframework/features/past.py#compute_features)`(trading_days: Sequence[date], series: Mapping[Instrument, DailySeries], days: Iterable[date], *, rates: Mapping[date, Decimal] | None = None) -> dict[date, dict[Instrument, dict[str, float]]]`
 
 `days`의 날마다 종목군을 고르고 종목군의 통계량을 계산한다. 결과의 키는 `days`의 날짜이고, 하루의 값은 평균 거래대금이 큰 순서의 종목별 통계량이다. **하루의 값의 키가 그날의 종목군이다.** 하루의 값은 `Observation(as_of=…, features=…)`의 `features`에 그대로 넣는다.
 
 - 종목군에 들 수 있는 종목이 없는 날(자료의 처음 몇 달)은 빈 `dict`다. `Observation`은 빈 값을 받지 않으므로 부르는 쪽이 그날을 건너뛴다. 종목이 200개보다 적으면 있는 만큼 준다.
 - t일의 값은 t일까지의 마지막 `FEATURE_WINDOW`거래일에만 달려 있다. 백테스트는 그만큼만 넣어도 전체 기간을 넣은 학습과 똑같은 값을 얻는다. t일 뒤의 자료가 들어 있어도 읽지 않는다.
+- `rates`는 거래일별 무위험 금리(연이율 %, 예: `Decimal("3.42")`)다. 주면 통계량에 `risk_free_return_20d`가 들어간다. 주지 않으면 그 통계량이 **없고**, 그것이 필요한 모델은 [입력 검사](Models.md#52-입력-검사)에서 `ValueError`를 낸다. 0으로 채우지 않는다. `days`의 날의 값만 읽으므로 그 뒤의 금리는 결과에 영향을 주지 않는다. `days`의 날에 값이 없으면 `ValueError`, `Decimal`이 아니면 `TypeError`다. 금리는 0이나 음수일 수 있다.
 - `days`의 날이 `trading_days`에 없으면 `ValueError`, 인자의 타입이 틀리면 `TypeError`다.
 
 ### 4.2 통계량
@@ -97,6 +99,15 @@ t는 계산하는 날이다.
 
 - 거래가 없던 날의 일수익률은 0으로 넣지 않고 뺀다. 0을 넣으면 거래정지가 길수록 덜 위험한 종목으로 보이기 때문이다. 거래가 다시 시작된 날의 수익률은 정지 앞 가격에서 잰 값 하나다.
 - 거래가 없던 날의 거래대금은 0으로 센다. 빠진 값을 채운 것이 아니라 그날 실제로 거래된 금액이다. 거래된 날만으로 평균을 내면 자주 멈추는 종목의 거래대금이 커 보인다.
+
+다음 둘은 그날 종목군의 모든 종목에 같은 값으로 들어간다. 종목이 아니라 시장 전체의 상태라서다. 모델의 입력 타입을 바꾸지 않고 넣기 위해 종목마다 되풀이한다.
+
+| 이름 | 식 |
+| --- | --- |
+| `universe_return_126d` | t일 종목군 종목들의 `R(t−126, t)`의 단순 평균. 최근 1개월을 빼지 않는다. |
+| `risk_free_return_20d` | t일에 알려진 연이율(%) ÷ 100 × 28 ÷ 365. 예측 기간 20거래일 동안 무위험 자산으로 얻는 수익률이다. `rates`를 줄 때만 있다. |
+
+- `universe_return_126d`는 **지금** 종목군에 든 종목의 과거 수익률이라, 최근에 올라 거래대금이 커진 종목이 많아 시장 지수보다 높게 나온다. 학습과 예측에서 똑같이 치우치므로 모델의 입력으로는 쓸 수 있지만, 시장의 실제 수익률로 읽지 않는다.
 
 ### 4.3 종목군
 
@@ -118,6 +129,8 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 [compute_future_excess_returns](../../../src/roboframework/features/future.py#compute_future_excess_returns)`(trading_days: Sequence[date], series: Mapping[Instrument, DailySeries], universes: Mapping[date, Collection[Instrument]]) -> dict[date, dict[Instrument, float]]`
 
 `universes`는 날짜별 종목군이다. `compute_features`의 결과를 그대로 넣을 수 있다. 날마다 종목군의 **모든** 종목에 값을 준다. 종목군이 빈 날은 빈 `dict`다.
+
+[compute_future_returns](../../../src/roboframework/features/future.py#compute_future_returns)는 같은 인자를 받아 평균을 빼지 않은 `G(t)`를 준다. 종목군 평균의 예측을 배우고 재는 데 쓴다. [to_excess_returns](../../../src/roboframework/features/future.py#to_excess_returns)`(returns)`는 그 결과에서 날마다 평균을 뺀다.
 
 - t일 종가에서 t+20일까지의 수익률: `G(t) = C(e) × F(t, e) ÷ C(t) − 1`. `e`는 t일부터 t+20일까지 가운데 거래가 있던 마지막 날이다. 여기에는 `MAX_STALE_DAYS`를 쓰지 않는다.
 - 예측 대상: `G(t)`에서 그날 종목군 전체의 `G(t)` 단순 평균을 뺀 값. 그래서 하루의 값을 모두 더하면 0이다(`float` 오차 제외).
@@ -149,5 +162,69 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | --- | --- |
 | [features/conftest](../../../tests/unit/roboframework/features/conftest.py) | 함께 쓰는 준비물: 거래일, 종목, 일별 자료를 만드는 함수 |
 | [features/test_series](../../../tests/unit/roboframework/features/test_series.py) | [3. 입력과 가격](#3-입력과-가격): 값 검사, `float`로 바꾸기, 읽기 전용 |
-| [features/test_past](../../../tests/unit/roboframework/features/test_past.py) | [4. 종목군과 통계량](#4-종목군과-통계량): 손으로 계산한 값, 분할, 미래 값을 바꿔도 같음, 마지막 147거래일만 넣어도 같음, 거래정지와 모자란 이력, 상장폐지된 종목, 종목 수와 순서, `Observation`에 넣기, 저장소와 백테스트를 가져오지 않음, 입력 오류 |
+| [features/test_past](../../../tests/unit/roboframework/features/test_past.py) | [4. 종목군과 통계량](#4-종목군과-통계량): 손으로 계산한 값, 분할, 미래 값을 바꿔도 같음, 마지막 147거래일만 넣어도 같음, 거래정지와 모자란 이력, 상장폐지된 종목, 종목 수와 순서, 종목군 전체의 수익률과 무위험 수익률, 금리의 검사, `Observation`에 넣기, 저장소와 백테스트를 가져오지 않음, 입력 오류 |
 | [features/test_future](../../../tests/unit/roboframework/features/test_future.py) | [5. 예측 대상](#5-예측-대상): 손으로 계산한 값, 분할, 상장폐지와 거래정지, 정답이 없는 날, 입력 오류, 패키지 루트가 내보내지 않음 |
+
+## 8. 통계량과 예측 대상을 바꾸고 더하기
+
+모델 에이전트가 종목군, 통계량, 예측 대상을 실험마다 바꾸게 하는 안이다. [투자 모델 설계 11절](Models.md#11-실험과-자기-개선)의 일부이고 **아직 만들지 않았다.** 여기의 이름은 코드에 없다. 사용자가 정하기 전까지 1~7절이 기준이다.
+
+### 8.1 통계량
+
+실험 파일은 통계량을 이름과 설정값으로 고른다. 열 이름은 설정값에서 만든다. 그래서 지금의 이름이 그대로 나온다.
+
+| 부품 | 설정값 | 열 이름의 예 |
+| --- | --- | --- |
+| `momentum` | `days`, `skip_days` | `return_126d_skip_21d`, `return_21d` |
+| `volatility` | `days` | `volatility_60d` |
+| `trading_value` | `days` | `trading_value_60d` |
+| `universe_return`(종목군 전체) | `days` | `universe_return_126d` |
+
+새 통계량은 다음을 채운 부품 하나로 더한다.
+
+- `name`, 설정값마다의 종류와 범위, 쓰는 자료의 종류(실험 파일에는 적지 않고 여기서 저절로 나온다), `scope`(종목마다 또는 종목군 전체), `column(params)`(열 이름), `window(params)`(그날을 포함해 필요한 거래일 수).
+- 계산 함수. 종류는 둘이다.
+  - 종목마다: `compute(history, params) -> float | None`. `history`는 종목 하나의 마지막 `window`거래일이고, 날마다의 종가(분할을 반영하고 마지막 기준 가격을 1로 맞춘 값, 거래가 없던 날은 `None`)와 거래대금이다. 종목 코드와 날짜는 없다. 계산할 수 없으면 `None`이고 0으로 채우지 않는다.
+  - 종목군 전체: `compute(histories, params) -> float`. 그날 종목군의 모든 종목의 것을 받아 값 하나를 낸다.
+- 함수는 잘라 낸 자료만 받으므로, 검토한 부품은 실수로 미래를 볼 수 없다. 앞서 본 값을 기억하거나 파일을 읽는 코드까지 막는 것은 아니다([투자 모델 설계 11.5절](Models.md#115-미래-자료를-막는-방법)). 거래정지 때 앞 가격을 쓰는 [기준 가격](#32-기준-가격과-수익률)과 분할을 반영한 수익률은 공통 도구로 준다.
+- 무위험 수익률은 통계량 목록에 적지 않는다. 예측을 매매용으로 바꿀 때 늘 필요하므로 실행기가 넣는다.
+
+### 8.2 종목군
+
+지금의 규칙([4.3](#43-종목군))이 부품 `top_trading_value`(`size`, `days`)다. "통계량을 모두 계산할 수 있는 종목 가운데 상위"라는 규칙은 그대로다. 그래서 통계량을 바꾸면 종목군도 조금 바뀐다.
+
+지금은 모든 종목의 통계량 조건을 먼저 보지만, 부품이 늘면 2,800종목을 날마다 다 계산하게 된다. 거래대금이 큰 순서로 내려가며 계산하고 `size`개가 차면 멈추면 결과가 같고 계산은 약 200종목으로 준다.
+
+### 8.3 예측 대상
+
+| 부품 | 정답 | 매매 |
+| --- | --- | --- |
+| `forward_return`(`horizon_days`) | 앞으로의 수익률 | 된다. 예측에서 무위험 수익률을 뺀다. |
+| `forward_excess_return`(`horizon_days`) | 종목군 평균과의 차이 | 안 된다. 순위 상관만 잰다. 무위험 자산보다 나은지 알 수 없기 때문이다. |
+
+새 예측 대상은 다음을 채운 부품으로 더한다. 예를 들어 변동성으로 나눈 수익률은 이렇게 들어간다.
+
+- `label(returns, rows) -> 종목별 정답`: 실행기가 계산한 앞으로의 수익률과 그날의 통계량으로 정답을 만든다. 미래 자료를 쓰는 곳은 실행기가 계산한 수익률 하나뿐이다. 거래가 끊긴 종목을 빼지 않는 규칙([5](#5-예측-대상))도 실행기가 지킨다. 변동성 예: 수익률 ÷ 변동성. 정답은 학습과 채점 때만 계산하고 예측 단계에는 넘기지 않는다.
+- `to_return(prediction, row) -> float`: 예측을 예상 수익률로 되돌린다. 그날까지의 통계량만 받는다. 변동성 예: 예측 × 변동성. 되돌릴 수 없으면 없다고 밝히고, 그런 실험은 매매와 홀드아웃 평가를 하지 않는다.
+- 이 함수가 틀리면 무위험 자산보다 나은 것만 사는 원칙이 깨지므로, `to_return`은 에이전트가 만든 것이라도 사람이 검토한 뒤에만 매매에 쓴다.
+
+5일 안의 최고가처럼 앞으로의 수익률 하나로 만들 수 없는 정답은 이 틀에 들어가지 않는다. 필요해지면 실행기가 주는 미래 값을 사람이 늘린다.
+
+### 8.4 자동 검사
+
+부품을 등록하기 전에 실행기가 가짜 자료로 검사한다. 모델 구조도 함께 검사한다. 검사는 실수를 잡는 장치이고, 검사받는 줄 알고 다르게 행동하는 코드는 찾지 못한다.
+
+- 그날 뒤의 자료를 바꾸거나 없애도 통계량이 같다.
+- `window`거래일만 준 값과 전체를 준 값이 같다. 창을 짧게 속이면 여기서 드러난다.
+- 같은 입력에 같은 값이고, 값은 유한한 수이거나 `None`이다.
+- **부르는 순서를 바꾸거나 새로 시작해도 같은 값이다.** 날짜 순서로, 거꾸로, 섞어서, 하루만 새 프로세스에서 부른 값이 모두 같다. 본 값을 기억하는 부품은 여기서 드러난다.
+- 종목의 순서를 바꿔도 종목마다의 값이 같다.
+- 분할이 있어도 값이 뛰지 않는다.
+- 모델 구조: 같은 자료와 씨앗이면 같은 모델이고, 저장하고 새로 읽은 모델의 예측이 같고, 시간 한도를 지킨다.
+
+### 8.5 필요한 변경
+
+- `windows.py`의 길이와 종목 수 상수가 부품의 설정값이 된다. `MAX_STALE_DAYS`(20)와 `MIN_DAILY_RETURNS`의 비율(3분의 2)은 자료를 다루는 규칙이라 고정으로 남긴다.
+- `FEATURE_WINDOW`는 쓴 통계량과 종목군의 `window` 가운데 가장 긴 것으로 계산하고, `PREDICTION_DAYS`는 예측 대상의 `horizon_days`가 된다. 무위험 수익률의 달력 날짜도 여기서 계산한다.
+- `compute_features`는 종목군과 통계량 목록을 인자로 받는다. `compute_future_returns`는 `horizon_days`를 받는다.
+- 지금의 설정으로 만든 부품이 1~5절의 값과 같은지 테스트한 뒤 옛 함수를 바꾼다. 값은 상대 오차 10⁻⁹(0 가까이에서는 절대 오차 10⁻¹²) 안에서, 종목군은 완전히 같아야 한다.

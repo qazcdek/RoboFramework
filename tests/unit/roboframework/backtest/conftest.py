@@ -12,7 +12,12 @@ from fractions import Fraction
 import pytest
 
 from roboframework.backtest import DailyMarketData, DailyQuote, PastMarketData, Strategy
-from roboframework.features import FEATURE_NAMES, MOMENTUM_FEATURE, PREDICTION_NAME
+from roboframework.features import (
+    FEATURE_NAMES,
+    MOMENTUM_FEATURE,
+    PREDICTION_NAME,
+    RISK_FREE_FEATURE,
+)
 from roboframework.market import AssetClass, Bar, BarInterval, Currency, Instrument, Market
 from roboframework.models import (
     DataRequirement,
@@ -69,11 +74,13 @@ class FakeMarketData(DailyMarketData):
         prices: Mapping[Instrument, list[tuple[int, int] | None]],
         factors: Mapping[tuple[Instrument, int], Fraction] | None = None,
         index: list[int] | None = None,
+        rates: list[str] | None = None,
     ) -> None:
         self.prices = prices
         self.factors = factors or {}
         count = len(next(iter(prices.values())))
         self.index = index or [100] * count
+        self.rates = rates or ["3.5"] * count
         self.days = tuple(DAY0 + timedelta(days=offset) for offset in range(count))
         self.requested: list[date] = []
 
@@ -93,6 +100,10 @@ class FakeMarketData(DailyMarketData):
     def index_close(self, day: date) -> Decimal:
         self.requested.append(day)
         return Decimal(self.index[self.days.index(day)])
+
+    def risk_free_rate(self, day: date) -> Decimal:
+        self.requested.append(day)
+        return Decimal(self.rates[self.days.index(day)])
 
 
 class FakeStrategy(Strategy):
@@ -131,7 +142,7 @@ def make_manifest(
 
 
 class FakeModel(PredictionModel):
-    """모멘텀의 순위를 예측값으로 내고 받은 통계량을 기록하는 모델.
+    """모멘텀의 순위를 예측값으로 내고 받은 통계량을 기록하는 모델. 금리가 연 5%를 넘으면 거꾸로다.
 
     @doc: knowledge/semantic/design/Backtest.md#10-테스트
     """
@@ -148,6 +159,8 @@ class FakeModel(PredictionModel):
         self.observations.append(observation)
         rows = observation.features
         ranked = sorted(rows, key=lambda i: rows[i][MOMENTUM_FEATURE])
+        if rows[ranked[0]].get(RISK_FREE_FEATURE, 0) > 0.05 * 28 / 365:
+            ranked.reverse()
         return {i: Prediction(value=rank, confidence=0.5) for rank, i in enumerate(ranked)}
 
 

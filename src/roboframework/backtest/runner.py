@@ -36,6 +36,10 @@ class Strategy(abc.ABC):
     def decide(self, market: PastMarketData) -> TargetWeights:
         """목표 비중을 정한다. 결과의 as_of는 market.as_of와 같아야 한다."""
 
+    def trades_after(self, market: PastMarketData) -> bool:
+        """이날의 결정으로 다음 거래일에 매매하면 참. 바꾸지 않으면 날마다 매매한다."""
+        return True
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class BacktestResult:
@@ -95,14 +99,17 @@ def run_backtest(
     trades: dict[date, Mapping[Instrument, int]] = {}
     halted: dict[date, frozenset[Instrument]] = {}
     for previous, day in pairwise(days):
-        target = _decide(strategy, PastMarketData(visible, previous), allowed)
+        past = PastMarketData(visible, previous)
+        # 첫날에는 늘 매매한다. 아니면 다음에 매매하는 날까지 현금만 들고 있게 된다.
+        is_trading = not records or _trades_after(strategy, past)
+        target = _decide(strategy, past, allowed) if is_trading else None
         quotes = visible.quotes(day)
         with localcontext() as context:
             context.prec = _PRECISION
             portfolio.apply_share_factors(quotes)
             bars = {i: quote.bar for i, quote in quotes.items() if quote.bar is not None}
             opens = {instrument: bar.open for instrument, bar in bars.items()}
-            traded = portfolio.rebalance(target, opens)
+            traded = {} if target is None else portfolio.rebalance(target, opens)
             if traded:
                 trades[day] = MappingProxyType(traded)
             portfolio.mark({instrument: bar.close for instrument, bar in bars.items()})
@@ -195,6 +202,9 @@ class _UniverseMarketData(DailyMarketData):
     def index_close(self, day: date) -> Decimal:
         return self._source.index_close(day)
 
+    def risk_free_rate(self, day: date) -> Decimal:
+        return self._source.risk_free_rate(day)
+
 
 class _Portfolio:
     """현금과 보유, 종목별 마지막 평가 가격을 이어 간다."""
@@ -282,6 +292,13 @@ def _fit_target(
         }
     cash = 1 - sum(weights.values(), Decimal(0))
     return TargetWeights(as_of=target.as_of, weights=weights, cash={Currency.KRW: cash})
+
+
+def _trades_after(strategy: Strategy, market: PastMarketData) -> bool:
+    answer = strategy.trades_after(market)
+    if not isinstance(answer, bool):
+        raise TypeError(f"trades_after must return bool, got {type(answer).__name__}")
+    return answer
 
 
 def _decide(

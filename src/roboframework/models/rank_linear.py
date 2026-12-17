@@ -4,7 +4,7 @@
 """
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
 from roboframework.market import Instrument
@@ -30,21 +30,8 @@ class RankLinearModel(PredictionModel):
             raise TypeError(f"manifest must be ModelManifest, got {type(manifest).__name__}")
         if manifest.kind is not ModelKind.PREDICTION:
             raise ValueError(f"manifest kind must be prediction, got {manifest.kind}")
-        if not manifest.features:
-            raise ValueError("manifest must have at least one feature")
-        if not isinstance(coefficients, Mapping):
-            raise TypeError(f"coefficients must be a mapping, got {type(coefficients).__name__}")
-        if set(coefficients) != set(manifest.features):
-            raise ValueError(
-                f"coefficients must be for {list(manifest.features)}, got {list(coefficients)}"
-            )
         self._manifest = manifest
-        self._coefficients = MappingProxyType(
-            {
-                feature: require_real(coefficients[feature], f"coefficient of {feature}")
-                for feature in manifest.features
-            }
-        )
+        self._coefficients = check_coefficients(coefficients, manifest.features)
 
     @property
     def manifest(self) -> ModelManifest:
@@ -57,14 +44,41 @@ class RankLinearModel(PredictionModel):
         return self._coefficients
 
     def _predict(self, observation: Observation) -> Mapping[Instrument, Prediction]:
-        rows = observation.features
-        columns = [
-            rank_scores([row[feature] for row in rows.values()]) for feature in self._coefficients
-        ]
-        weights = tuple(self._coefficients.values())
         return {
-            instrument: Prediction(
-                value=math.sumprod(weights, scores), confidence=UNMEASURED_CONFIDENCE
-            )
-            for instrument, scores in zip(rows, zip(*columns, strict=True), strict=True)
+            instrument: Prediction(value=value, confidence=UNMEASURED_CONFIDENCE)
+            for instrument, value in predict_by_rank(observation, self._coefficients).items()
         }
+
+
+def check_coefficients(
+    coefficients: Mapping[str, float], features: Sequence[str]
+) -> Mapping[str, float]:
+    """계수가 통계량마다 하나씩 있는지 검사하고 통계량 순서의 읽기 전용 매핑으로 바꾼다.
+
+    @doc: knowledge/semantic/design/Models.md#102-ranklinearmodel
+    """
+    if not features:
+        raise ValueError("manifest must have at least one feature to rank")
+    if not isinstance(coefficients, Mapping):
+        raise TypeError(f"coefficients must be a mapping, got {type(coefficients).__name__}")
+    if set(coefficients) != set(features):
+        raise ValueError(f"coefficients must be for {list(features)}, got {list(coefficients)}")
+    return MappingProxyType(
+        {name: require_real(coefficients[name], f"coefficient of {name}") for name in features}
+    )
+
+
+def predict_by_rank(
+    observation: Observation, coefficients: Mapping[str, float]
+) -> dict[Instrument, float]:
+    """종목군 안의 순위 점수에 계수를 곱해 더한 값.
+
+    @doc: knowledge/semantic/design/Models.md#101-모델의-식
+    """
+    rows = observation.features
+    columns = [rank_scores([row[name] for row in rows.values()]) for name in coefficients]
+    weights = tuple(coefficients.values())
+    return {
+        instrument: math.sumprod(weights, scores)
+        for instrument, scores in zip(rows, zip(*columns, strict=True), strict=True)
+    }

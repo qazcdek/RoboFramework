@@ -5,6 +5,7 @@
 
 import os
 from array import array
+from bisect import bisect_right
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import date, datetime, time, timedelta
@@ -25,6 +26,9 @@ from .market_data import DailyMarketData, DailyQuote, estimate_share_factor, req
 
 _MARKET = Market.KR
 _INDEX = "KOSPI"
+_RATE = "CD91"
+# 금리 수집이 멈춘 것을 모르고 옛 금리로 계속 돌지 않게 한다.
+_MAX_RATE_AGE = timedelta(days=30)
 _COMMON_STOCK = "ST"
 # 상장주식수의 출처가 이날부터 있다.
 _FIRST_DAY = date(2020, 1, 2)
@@ -71,6 +75,7 @@ class StoredDailyMarketData(DailyMarketData):
         raw = RawDailyBarStore(data_dir)
         self._days = tuple(sorted(raw.stored_days(_MARKET, start, end)))
         self._index = _read_index(data_dir, self._days, start, end)
+        self._rates = _read_rates(data_dir, self._days)
         self._positions = {day: position for position, day in enumerate(self._days)}
         groups = SecurityGroupStore(data_dir).read(_MARKET)
         self._series, self._unknown_groups = self._read_listed(raw, groups, include_etf)
@@ -114,6 +119,11 @@ class StoredDailyMarketData(DailyMarketData):
         """그날 KOSPI의 종가."""
         self._position(day)
         return self._index[day]
+
+    def risk_free_rate(self, day: date) -> Decimal:
+        """그날까지 나온 가장 최근의 CD 91일 금리(연이율, %)."""
+        self._position(day)
+        return self._rates[day]
 
     def _position(self, day: date) -> int:
         if day not in self._positions:
@@ -272,6 +282,31 @@ def _read_index(
     if without_raw:
         raise MissingMarketDataError("no raw price is stored on", without_raw)
     return closes
+
+
+def _read_rates(
+    data_dir: str | os.PathLike[str], days: Sequence[date]
+) -> dict[date, Decimal]:
+    """거래일마다 그날까지 나온 가장 최근 금리를 찾는다."""
+    # 첫 거래일보다 먼저 나온 값도 쓸 수 있으므로 저장된 첫날부터 읽는다.
+    stored = IndexCloseStore(data_dir).read(_MARKET, _RATE, _FIRST_DAY, days[-1])
+    if not stored:
+        raise MissingMarketDataError(
+            f"no {_RATE} interest rate is stored; "
+            "run DailyBarCollector.collect_interest_rates() or collect() first"
+        )
+    published = sorted(stored)
+    rates: dict[date, Decimal] = {}
+    missing: list[date] = []
+    for day in days:
+        position = bisect_right(published, day) - 1
+        if position < 0 or day - published[position] > _MAX_RATE_AGE:
+            missing.append(day)
+        else:
+            rates[day] = stored[published[position]]
+    if missing:
+        raise MissingMarketDataError(f"no recent {_RATE} interest rate is stored for", missing)
+    return rates
 
 
 def _months(days: Sequence[date]) -> Iterator[tuple[date, date]]:

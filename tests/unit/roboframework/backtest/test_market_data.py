@@ -287,3 +287,34 @@ class TestDailySeries:
         source = market_data({A: [(10, 10)]})
         with pytest.raises(error):
             PastMarketData(source, source.days[0]).daily_series(count)
+
+
+class TestRiskFreeRate:
+    """PastMarketData의 금리: 그날까지만 주고 값을 검사한다.
+
+    @doc: knowledge/semantic/design/Backtest.md#43-pastmarketdata
+    """
+
+    def test_later_rates_are_locked(self, market_data: Callable) -> None:
+        source = market_data({A: [(10, 10)] * 4}, rates=["3.42", "0", "-0.1", "9"])
+        past = PastMarketData(PastMarketData(source, source.days[3]), source.days[2])
+
+        expected = [Decimal("3.42"), Decimal(0), Decimal("-0.1")]
+        assert dict(past.risk_free_rates()) == dict(zip(source.days[:3], expected, strict=True))
+        assert list(past.risk_free_rates(2)) == list(source.days[1:3])
+        assert past.risk_free_rate(source.days[0]) == expected[0]
+        source.requested.clear()
+        with pytest.raises(LockedDataError):
+            past.risk_free_rate(source.days[3])
+        assert source.requested == []
+        with pytest.raises(TypeError):
+            past.risk_free_rates()[source.days[3]] = Decimal(1)  # type: ignore[index]
+
+    def test_invalid_rate_is_rejected(self, market_data: Callable) -> None:
+        source = market_data({A: [(10, 10)]})
+        past = PastMarketData(source, source.days[0])
+        with pytest.raises(ValueError):
+            past.risk_free_rates(0)
+        source.risk_free_rate = lambda day: 3.5
+        with pytest.raises(TypeError):
+            past.risk_free_rate(source.days[0])

@@ -22,6 +22,32 @@ def compute_future_excess_returns(
 
     @doc: knowledge/semantic/design/Features.md#5-예측-대상
     """
+    return to_excess_returns(compute_future_returns(trading_days, series, universes))
+
+
+def to_excess_returns(
+    returns: Mapping[date, Mapping[Instrument, float]],
+) -> dict[date, dict[Instrument, float]]:
+    """날마다 종목군의 평균을 뺀다.
+
+    @doc: knowledge/semantic/design/Features.md#5-예측-대상
+    """
+    results: dict[date, dict[Instrument, float]] = {}
+    for day, row in returns.items():
+        mean = statistics.fmean(row.values()) if row else 0.0
+        results[day] = {instrument: value - mean for instrument, value in row.items()}
+    return results
+
+
+def compute_future_returns(
+    trading_days: Sequence[date],
+    series: Mapping[Instrument, DailySeries],
+    universes: Mapping[date, Collection[Instrument]],
+) -> dict[date, dict[Instrument, float]]:
+    """종목군의 앞으로의 수익률. 거래가 끊긴 종목도 빼지 않는다.
+
+    @doc: knowledge/semantic/design/Features.md#5-예측-대상
+    """
     calendar = Calendar(trading_days)
     if not isinstance(universes, Mapping):
         raise TypeError(f"universes must be a mapping, got {type(universes).__name__}")
@@ -37,8 +63,7 @@ def compute_future_excess_returns(
             if instrument not in aligned:
                 raise ValueError(f"{instrument} of the universe on {day} has no series")
             returns[instrument] = _future_return(aligned[instrument], start, end, day)
-        mean = statistics.fmean(returns.values()) if returns else 0.0
-        results[day] = {instrument: value - mean for instrument, value in returns.items()}
+        results[day] = returns
     return results
 
 
