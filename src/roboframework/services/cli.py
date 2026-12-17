@@ -1,4 +1,4 @@
-"""서비스 실행기의 명령줄: `run <서비스>`와 `healthcheck`.
+"""서비스 실행기의 명령줄: `run <서비스>`, `healthcheck`, `status`.
 
 @doc: knowledge/semantic/design/Deploy.md#6-명령줄
 """
@@ -9,7 +9,7 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from types import FrameType
 
@@ -23,6 +23,7 @@ from roboframework.services.runner import (
 
 EXIT_UNHEALTHY = 1
 EXIT_BAD_SETTINGS = 2
+EXIT_DATA_FOLDER_IN_USE = 3
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 
 _logger = logging.getLogger(LOGGER_NAME)
@@ -42,6 +43,8 @@ def main(
     env = os.environ if environ is None else environ
     if args.command == "run":
         return _run(ServiceRole(args.role), env, stop)
+    if args.command == "status":
+        return _status(env)
     return _healthcheck(env)
 
 
@@ -64,6 +67,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", help="run one service until SIGTERM or SIGINT")
     run.add_argument("role", choices=[role.value for role in ServiceRole])
     commands.add_parser("healthcheck", help="exit 0 if the heartbeat is fresh")
+    commands.add_parser("status", help="show what the collection service has collected")
     return parser
 
 
@@ -77,7 +81,52 @@ def _run(role: ServiceRole, environ: Mapping[str, str], stop: threading.Event | 
     if stop is None:
         stop = threading.Event()
         install_stop_handlers(stop)
+    if role is ServiceRole.COLLECTION:
+        return _run_collection(settings, environ, stop)
     return run_service(role, settings, stop)
+
+
+def _run_collection(
+    settings: ServiceSettings, environ: Mapping[str, str], stop: threading.Event
+) -> int:
+    # 다른 서비스와 healthcheck가 Parquet 라이브러리를 올리지 않도록 여기서 가져온다.
+    from roboframework.services.collection import BreakPoint, CollectionLoop
+    from roboframework.services.collection_jobs import build_jobs
+    from roboframework.services.collection_settings import CollectionSettings
+    from roboframework.services.collection_state import (
+        CollectionState,
+        DataFolderInUseError,
+        DataFolderLock,
+    )
+
+    try:
+        collection = CollectionSettings.from_env(environ)
+        with DataFolderLock(collection.data_dir):
+            break_point = BreakPoint(stop)
+            state = CollectionState(collection.data_dir)
+            jobs = build_jobs(collection, break_point, state)
+            work: Callable[[], None] = CollectionLoop(jobs, state, break_point).run
+            _logger.info("data folder %s, collecting %s", collection.data_dir, ", ".join(jobs))
+            return run_service(ServiceRole.COLLECTION, settings, stop, work=work)
+    except ValueError as error:
+        _logger.error("invalid settings: %s", error)
+        return EXIT_BAD_SETTINGS
+    except DataFolderInUseError as error:
+        _logger.error("%s", error)
+        return EXIT_DATA_FOLDER_IN_USE
+
+
+def _status(environ: Mapping[str, str]) -> int:
+    from roboframework.services.collection_settings import data_dir_from_env, jobs_from_env
+    from roboframework.services.collection_status import describe_status
+
+    try:
+        data_dir, jobs = data_dir_from_env(environ), jobs_from_env(environ)
+    except ValueError as error:
+        print(f"invalid settings: {error}", file=sys.stderr)
+        return EXIT_BAD_SETTINGS
+    print(describe_status(data_dir, jobs, datetime.now(UTC)))
+    return 0
 
 
 def _healthcheck(environ: Mapping[str, str]) -> int:

@@ -47,7 +47,7 @@ def test_service_role_values_match_compose_commands() -> None:
 
     @doc: knowledge/semantic/design/Deploy.md#51-서비스-종류와-설정
     """
-    assert [role.value for role in ServiceRole] == ["training", "inference"]
+    assert [role.value for role in ServiceRole] == ["training", "inference", "collection"]
     assert ServiceRole("inference") is ServiceRole.INFERENCE
 
 
@@ -239,3 +239,81 @@ def test_is_heartbeat_fresh_rejects_naive_now(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         is_heartbeat_fresh(tmp_path / "heartbeat", 30.0, NOW.replace(tzinfo=None))
+
+
+def test_run_service_waits_for_work_to_finish(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """할 일은 다른 스레드에서 돌고, 멈추라고 하면 끝날 때까지 기다린 뒤 0이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#52-서비스-실행
+    """
+    stop = threading.Event()
+    finished: list[bool] = []
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+
+    def work() -> None:
+        stop.set()
+        threading.Event().wait(0.05)
+        finished.append(True)
+
+    settings = ServiceSettings(0.01, tmp_path / "heartbeat")
+
+    assert run_service(ServiceRole.COLLECTION, settings, stop, work=work) == 0
+    assert finished == [True]
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages[0].startswith("collection service started: working")
+    assert "collection service alive" not in messages
+
+
+def test_run_service_fails_when_work_dies(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """할 일이 예외로 죽으면 바로 1이고, 예외의 글은 로그에 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#52-서비스-실행
+    """
+
+    def work() -> None:
+        raise RuntimeError("secret-text")
+
+    settings = ServiceSettings(60.0, tmp_path / "heartbeat")
+
+    assert run_service(ServiceRole.COLLECTION, settings, threading.Event(), work=work) == 1
+    assert "RuntimeError (test_runner.py:" in caplog.text
+    assert "secret-text" not in caplog.text
+
+
+def test_run_service_fails_when_work_ends_early(tmp_path: Path) -> None:
+    """할 일이 멈추라는 신호 없이 끝나면 1이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#52-서비스-실행
+    """
+    settings = ServiceSettings(60.0, tmp_path / "heartbeat")
+
+    assert run_service(ServiceRole.COLLECTION, settings, threading.Event(), work=int) == 1
+
+
+def test_run_service_keeps_working_when_heartbeat_fails(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """할 일이 있으면 heartbeat를 쓰지 못해도 계속하고, 실패와 회복을 한 번씩만 남긴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#52-서비스-실행
+    """
+    blocker = tmp_path / "state"
+    blocker.write_text("")
+    settings = ServiceSettings(0.01, blocker / "heartbeat")
+    stop = threading.Event()
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+
+    def work() -> None:
+        assert not stop.wait(0.1)
+        blocker.unlink()
+        assert not stop.wait(0.1)
+        stop.set()
+
+    assert run_service(ServiceRole.COLLECTION, settings, stop, work=work) == 0
+    assert settings.heartbeat_file.exists()
+    assert caplog.text.count("heartbeat failed") == 1
+    assert caplog.text.count("heartbeat recovered") == 1

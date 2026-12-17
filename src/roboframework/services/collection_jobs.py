@@ -1,0 +1,216 @@
+"""수집 서비스가 부를 수집 셋을 실제 공급원과 수집기로 만든다.
+
+@doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+"""
+
+import logging
+from collections.abc import Callable, Iterable
+from datetime import UTC, date, datetime, timedelta
+
+from roboframework.collector import (
+    CollectionStopped,
+    DailyBarCollector,
+    MasterFileCollector,
+    MinuteBarCollector,
+)
+from roboframework.collector.failures import FailureGuard
+from roboframework.market import AssetClass, Instrument, Market
+from roboframework.marketdata import FailureKind
+from roboframework.marketdata.datagokr import DataGoKrDailyPriceSource
+from roboframework.marketdata.http import HttpRequest, HttpResponse, urllib_http
+from roboframework.marketdata.kis import KisIndex, KisMarketDataSource, KisMasterFile
+from roboframework.services.collection import BreakPoint, CollectionInterrupted
+from roboframework.services.collection_settings import CollectionJob, CollectionSettings
+from roboframework.services.collection_state import CollectionState, service_folder
+from roboframework.services.runner import LOGGER_NAME
+from roboframework.storage import (
+    CollectionLog,
+    IndexCloseStore,
+    MinuteBarStore,
+    StopLog,
+    StopRecord,
+)
+
+_LOG = logging.getLogger(LOGGER_NAME)
+_MARKET = Market.KR
+MINUTE_HISTORY = timedelta(days=365)
+# 늦게 올라오는 것으로 보고 다시 부를 기간.
+_LATE_PERIOD = timedelta(days=7)
+# 거래가 거의 멈추지 않는 삼성전자와 KODEX 200으로 거래일을 알아낸다.
+_CALENDAR = (
+    Instrument(market=_MARKET, symbol="005930", asset_class=AssetClass.STOCK),
+    Instrument(market=_MARKET, symbol="069500", asset_class=AssetClass.ETF),
+)
+MEMBERS_STAGE = "index_members"
+# 수집마다 멈춤 기록에 쓰이는 단계와 사용자에게 보일 이름.
+STAGE_LABELS = {
+    CollectionJob.MASTER_FILES: {
+        "master_theme": "테마 파일",
+        "master_sector": "업종 이름 파일",
+        "master_kospi": "코스피 종목 파일",
+        "master_kosdaq": "코스닥 종목 파일",
+    },
+    CollectionJob.DAILY_BARS: {
+        "daily_raw": "일봉 원주가",
+        "index_close": "KOSPI 종가",
+        "security_group": "증권그룹",
+        "daily_adjusted": "일봉 수정주가",
+        "interest_rate": "CD 91일 금리",
+    },
+    CollectionJob.MINUTE_BARS: {
+        MEMBERS_STAGE: "코스피200·코스닥150 종목 목록",
+        "minute_bars": "1분봉",
+    },
+}
+_LABELS = {name: label for stages in STAGE_LABELS.values() for name, label in stages.items()}
+_FILE_SERVER_STAGES = frozenset({*STAGE_LABELS[CollectionJob.MASTER_FILES], MEMBERS_STAGE})
+_OTHER_NETWORK = (
+    " 이 네트워크가 파일 서버를 막고 있을 수 있다."
+    " 다른 네트워크(예: 휴대전화 핫스팟)에 연결하고 서비스를 다시 켠다."
+)
+
+
+def describe_stop(record: StopRecord) -> str:
+    """멈춤 하나를 사용자가 읽을 한 줄로 쓴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    reason = record.kind if record.code is None else f"{record.kind} {record.code}"
+    place = [f"날짜 {record.day}"] if record.day is not None else []
+    place += [f"종목 {record.symbol}"] if record.symbol is not None else []
+    where = f" ({', '.join(place)})" if place else ""
+    label = _LABELS.get(record.collector, record.collector)
+    is_blocked = record.collector in _FILE_SERVER_STAGES and record.kind == FailureKind.TRANSIENT
+    hint = _OTHER_NETWORK if is_blocked else ""
+    return f"{label} 멈춤: {reason}{where}. 사용자가 할 일: {record.action}{hint}"
+
+
+def build_jobs(
+    settings: CollectionSettings,
+    break_point: BreakPoint,
+    state: CollectionState,
+    *,
+    http: Callable[[HttpRequest], HttpResponse] | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> dict[CollectionJob, Callable[[], str | None]]:
+    """켠 수집마다 부를 함수를 만든다. 한국투자증권 시세 객체 하나를 함께 쓴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    send = http if http is not None else urllib_http
+    now = clock if clock is not None else lambda: datetime.now(UTC)
+    data_dir = settings.data_dir
+
+    def guarded_http(request: HttpRequest) -> HttpResponse:
+        break_point.check()
+        return send(request)
+
+    kis = KisMarketDataSource(
+        app_key=settings.kis_app_key,
+        app_secret=settings.kis_app_secret,
+        token_path=service_folder(data_dir) / "kis_token.json",
+        call_interval=settings.kis_call_interval,
+        http=guarded_http,
+        clock=now,
+    )
+    common = {"clock": now, "sleep": break_point.sleep, "on_stop": _log_stop}
+
+    def today() -> date:
+        return now().astimezone(_MARKET.timezone).date()
+
+    def collect_master_files() -> str | None:
+        result = MasterFileCollector(
+            source=_SameDayFiles(kis, today), data_dir=data_dir, **common
+        ).collect()
+        return _late_text(result.not_ready)
+
+    def collect_minute_bars() -> str | None:
+        stops = StopLog(data_dir)
+        guard = FailureGuard(collector=MEMBERS_STAGE, stops=stops, **common)
+        instruments = _index_members(kis, guard, state)
+        collector = MinuteBarCollector(
+            source=kis,
+            bars=MinuteBarStore(data_dir),
+            log=CollectionLog(data_dir),
+            stops=stops,
+            calendar_instruments=_CALENDAR,
+            **common,
+        )
+        end = today()
+        results = collector.collect_days(instruments, end - MINUTE_HISTORY, end)
+        return _late_text(
+            {
+                item.day.isoformat()
+                for item in results
+                if item.unavailable and item.day >= end - _LATE_PERIOD
+            }
+        )
+
+    jobs = {
+        CollectionJob.MASTER_FILES: collect_master_files,
+        CollectionJob.MINUTE_BARS: collect_minute_bars,
+    }
+    if settings.data_go_kr_key is not None:
+        portal = DataGoKrDailyPriceSource(service_key=settings.data_go_kr_key, http=guarded_http)
+
+        def collect_daily_bars() -> str | None:
+            collector = DailyBarCollector(
+                raw_source=portal, kis_source=kis, data_dir=data_dir, **common
+            )
+            result = collector.collect()
+            end = today()
+            # 빈 날이 휴장일인지 늦은 것인지는 지수 종가가 있는지로 가린다.
+            closes = IndexCloseStore(data_dir).read(_MARKET, "KOSPI", end - _LATE_PERIOD, end)
+            return _late_text(day.isoformat() for day in result.raw.empty if day in closes)
+
+        jobs[CollectionJob.DAILY_BARS] = collect_daily_bars
+    return {job: jobs[job] for job in settings.jobs}
+
+
+class _SameDayFiles:
+    """요청한 날에 응답까지 온 파일만 준다. 자정을 넘긴 파일은 새 날의 것으로 너무 일찍 남는다."""
+
+    def __init__(self, kis: KisMarketDataSource, today: Callable[[], date]) -> None:
+        self._kis = kis
+        self._today = today
+
+    def download_master(self, file: KisMasterFile) -> bytes:
+        asked_on = self._today()
+        content = self._kis.download_master(file)
+        if self._today() != asked_on:
+            _LOG.warning("%s 응답이 자정을 넘겨 와서 버린다.", file)
+            raise CollectionInterrupted
+        return content
+
+
+def _index_members(
+    kis: KisMarketDataSource, guard: FailureGuard, state: CollectionState
+) -> list[Instrument]:
+    """지금 구성 종목을 받는다. 못 받으면 마지막으로 받은 목록을 쓴다."""
+    try:
+        guard.start()
+        infos = [
+            info
+            for index in KisIndex
+            for info in guard.call(lambda asked=index: kis.list_index_members(asked))
+        ]
+        guard.finish()
+    except CollectionStopped:
+        if not state.members:
+            raise
+        _LOG.warning("종목 목록을 받지 못해 마지막으로 받은 %d종목을 쓴다.", len(state.members))
+    else:
+        state.put_members(info.instrument.symbol for info in infos)
+    return [
+        Instrument(market=_MARKET, symbol=symbol, asset_class=AssetClass.STOCK)
+        for symbol in state.members
+    ]
+
+
+def _late_text(late: Iterable[str]) -> str | None:
+    names = ", ".join(sorted(late))
+    return f"아직 올라오지 않음: {names}" if names else None
+
+
+def _log_stop(record: StopRecord) -> None:
+    _LOG.error("%s", describe_stop(record))

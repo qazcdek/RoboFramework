@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from roboframework.services.cli import install_stop_handlers, main
+from roboframework.services.collection_state import DataFolderLock
 from roboframework.services.runner import (
     HEARTBEAT_FILE_ENV,
     HEARTBEAT_INTERVAL_ENV,
@@ -123,3 +124,60 @@ def test_stop_handlers_require_main_thread() -> None:
     thread.join()
 
     assert len(errors) == 1
+
+
+def _collection_environ(tmp_path: Path) -> dict[str, str]:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    return {
+        **_environ(tmp_path),
+        "ROBOFRAMEWORK_DATA_DIR": str(data_dir),
+        "KIS_APP_KEY": "app-key-value",
+        "KIS_APP_SECRET": "app-secret-value",
+        "DATA_GO_KR_API_KEY": "portal-key-value",
+    }
+
+
+def test_run_collection_stops_cleanly(tmp_path: Path) -> None:
+    """수집은 멈추라는 신호가 있으면 아무것도 부르지 않고 0으로 끝난다.
+
+    @doc: knowledge/semantic/design/Deploy.md#6-명령줄
+    """
+    environ = _collection_environ(tmp_path)
+
+    assert main(["run", "collection"], environ=environ, stop=_stopped()) == 0
+
+
+@pytest.mark.parametrize(
+    "missing", ["ROBOFRAMEWORK_DATA_DIR", "KIS_APP_KEY", "DATA_GO_KR_API_KEY"]
+)
+def test_run_collection_without_setting_returns_two(tmp_path: Path, missing: str) -> None:
+    """꼭 필요한 설정이 없으면 2다.
+
+    @doc: knowledge/semantic/design/Deploy.md#6-명령줄
+    """
+    environ = _collection_environ(tmp_path)
+    del environ[missing]
+
+    assert main(["run", "collection"], environ=environ, stop=_stopped()) == 2
+
+
+def test_second_collection_on_same_folder_returns_three(tmp_path: Path) -> None:
+    """같은 데이터 폴더를 쓰는 수집이 돌고 있으면 3이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#6-명령줄
+    """
+    environ = _collection_environ(tmp_path)
+
+    with DataFolderLock(tmp_path / "data"):
+        assert main(["run", "collection"], environ=environ, stop=_stopped()) == 3
+
+
+def test_status_needs_no_keys(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """status는 키 없이 상태를 적고 0이다. 데이터 폴더가 없으면 2다.
+
+    @doc: knowledge/semantic/design/Deploy.md#6-명령줄
+    """
+    assert main(["status"], environ={"ROBOFRAMEWORK_DATA_DIR": str(tmp_path)}) == 0
+    assert "[테마·업종 파일] 켬" in capsys.readouterr().out
+    assert main(["status"], environ={}) == 2

@@ -84,6 +84,7 @@
 - 2026-12-16: data의 보고를 완료 조건 미달로 반려했고(E142, E145, E146) 고친 보고를 받아 다시 평가에 맡겼다(E147). 연속 실패 때 멈추는 장치는 I27로 등록했다.
 - 2026-12-16: 다시 한 평가에서 수락 권고를 받고(E149) 사용자 결정(E158)을 받아 수락했다(E160). 남은 일은 Docker 빌드 수정(이 컴퓨터에 Docker가 없어 확인하지 못함), I27, 매일 도는 서비스다.
 - 2026-12-17: 거부된 토큰을 버리고 다시 받기(I36)와 거래량이 0인 분봉(I41)을 고쳐 수락했다(E449). 토큰 거부로 보는 코드 셋(`EGW00121`, `EGW00122`, `EGW00123`)은 추정이다. 매일 도는 수집 서비스를 infra에 맡겼다(E447). 이 컴퓨터에 Docker가 없어 Docker 없이도 돌게 한다.
+- 2026-12-17: 날마다 시세를 받는 수집 서비스를 수락했다(E489, E492). 테마·업종 파일은 날마다 12시, 일봉은 평일 13시, 1분봉(기본은 꺼짐)은 평일 20시 30분에 받는다. 무작위로 켜고 끄는 모의에서 놓친 날이 없었다. 실제 서버와 컨테이너로는 아직 돌려 보지 않았다.
 
 ### 결정 사항
 - 없음
@@ -123,6 +124,25 @@
 - `tests/unit/roboframework/storage/test_collection_log.py`
 - `tests/unit/roboframework/storage/test_files.py`
 - `tests/unit/roboframework/storage/test_minute_bars.py`
+- `.env.example`
+- `README.md`
+- `knowledge/semantic/design/Deploy.md`
+- `src/roboframework/services/cli.py`
+- `src/roboframework/services/runner.py`
+- `tests/integration/test_compose.py`
+- `tests/unit/roboframework/services/test_cli.py`
+- `tests/unit/roboframework/services/test_runner.py`
+- `deploy/compose.collection.yaml`
+- `src/roboframework/services/collection.py`
+- `src/roboframework/services/collection_jobs.py`
+- `src/roboframework/services/collection_settings.py`
+- `src/roboframework/services/collection_state.py`
+- `src/roboframework/services/collection_status.py`
+- `tests/unit/roboframework/services/test_collection_jobs.py`
+- `tests/unit/roboframework/services/test_collection_loop.py`
+- `tests/unit/roboframework/services/test_collection_settings.py`
+- `tests/unit/roboframework/services/test_collection_state.py`
+- `tests/unit/roboframework/services/test_collection_status.py`
 
 ## M2-T3 국내 일별 시세 수집과 Parquet 저장
 

@@ -2,7 +2,7 @@
 
 머신러닝·딥러닝으로 자동 투자하고, 투자 전략이 스스로 진화하는 오픈소스 로보어드바이저 프레임워크다. 내려받아 자기 컴퓨터에서 실행하고, 자기 키로 자기 계좌만 운용한다.
 
-> **지금은 설계 단계이며 아직 실행할 수 있는 코드가 없다.**
+> **지금은 개발 중이다. 시세 수집 서비스는 켤 수 있고, 자동 투자는 아직 할 수 없다.**
 
 ## 무엇을 하나
 
@@ -19,7 +19,7 @@
 
 ## 설치와 실행
 
-아직 사용할 수 있는 기능은 없고, 엔진과 데스크톱 앱의 뼈대만 있다. 개발에는 [uv](https://docs.astral.sh/uv/)와 Node.js 22.12 이상이 필요하다. 저장소 루트에서 실행한다.
+지금 쓸 수 있는 기능은 시세 수집이고, 데스크톱 앱은 뼈대만 있다. 개발에는 [uv](https://docs.astral.sh/uv/)와 Node.js 22.12 이상이 필요하다. 저장소 루트에서 실행한다.
 
 ```sh
 uv run pytest            # 엔진 단위 테스트
@@ -28,6 +28,17 @@ npm test                 # 데스크톱 앱 단위 테스트
 npm run build            # 데스크톱 앱 타입 검사와 빌드
 npm start                # 빌드한 데스크톱 앱 실행 (처음에 Electron 실행 파일을 받는다)
 ```
+
+### 시세 수집 서비스
+
+한국 주식의 일봉과 테마·업종 파일을 날마다 받아 자기 컴퓨터에 저장한다. 한국투자증권과 공공데이터포털의 키가 필요하다. `.env.example`을 `.env`로 복사해 키와 데이터 폴더를 채우고 켠다.
+
+```sh
+uv run --env-file .env python -m roboframework.services run collection   # 켠다. Ctrl+C로 끈다
+uv run --env-file .env python -m roboframework.services status           # 상태를 본다
+```
+
+켜 둔 동안만 받는다. 설정과 받는 시각은 [배포 설계](knowledge/semantic/design/Deploy.md)에 있다.
 
 ## 더 읽기
 

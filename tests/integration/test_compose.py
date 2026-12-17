@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 COMPOSE_FILE = Path(__file__).resolve().parents[2] / "deploy" / "compose.yaml"
+COLLECTION_FILE = COMPOSE_FILE.with_name("compose.collection.yaml")
 SERVICES = ("training", "inference")
 NON_ROOT_USER = "10001:10001"
 HEARTBEAT_INTERVAL = "1"
@@ -105,6 +106,35 @@ def test_compose_config_has_no_keys_gpu_or_ports() -> None:
         assert set(service.get("environment", {})) == {"ROBOFRAMEWORK_HEARTBEAT_INTERVAL"}
         for absent in ("env_file", "secrets", "ports", "volumes", "deploy", "devices"):
             assert absent not in service, f"{name} must not have {absent}"
+
+
+def test_collection_config_mounts_data_and_takes_keys(tmp_path: Path) -> None:
+    """4.1절: 수집 서비스만 데이터 폴더와 키를 받고 나머지 제한은 같다. 띄우지는 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#41-수집-서비스
+    """
+    env = {
+        **os.environ,
+        "ROBOFRAMEWORK_DATA_DIR": str(tmp_path),
+        "KIS_APP_KEY": "test-key",
+        "KIS_APP_SECRET": "test-secret",
+    }
+    output = run_docker(
+        "compose", "-f", str(COLLECTION_FILE), "config", "--format", "json", env=env
+    )
+    services = json.loads(output)["services"]
+
+    assert set(services) == {"collection"}
+    service = services["collection"]
+    assert service["command"] == ["run", "collection"]
+    assert service["user"] == NON_ROOT_USER
+    assert service["read_only"] is True
+    assert service["restart"] == "unless-stopped"
+    assert service["environment"]["ROBOFRAMEWORK_DATA_DIR"] == "/data"
+    assert service["environment"]["KIS_APP_KEY"] == "test-key"
+    assert [(item["source"], item["target"]) for item in service["volumes"]] == [
+        (str(tmp_path), "/data")
+    ]
 
 
 def test_services_run_healthy_as_non_root(compose_project: ComposeProject) -> None:
