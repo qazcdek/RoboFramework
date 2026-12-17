@@ -1,13 +1,13 @@
 # 시세 저장과 수집 설계
 
-이 문서는 국내 1분봉과 일봉을 사용자 컴퓨터의 Parquet 파일로 저장하고 읽는 저장소 `roboframework.storage`와, 시장 데이터 공급원에서 1분봉과 일봉을 받아 쌓는 수집기 `roboframework.collector`의 상세 설계다. 한국투자증권의 테마·업종 파일을 날마다 원본 그대로 쌓는 일도 다룬다([11절](#11-테마업종-원본)). 매일 정해진 때 돌리는 서비스, 명령줄 도구는 다루지 않는다. 봉과 종목 타입, 시장 데이터 공급원은 [외부 연결 설계](Connectors.md#6-시장-데이터-연결)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
+이 문서는 국내 1분봉과 일봉을 사용자 컴퓨터의 Parquet 파일로 저장하고 읽는 저장소 `roboframework.storage`와, 시장 데이터 공급원에서 1분봉과 일봉을 받아 쌓는 수집기 `roboframework.collector`의 상세 설계다. 한국투자증권의 테마·업종 파일을 날마다 원본 그대로 쌓는 일도 다룬다([11절](#11-테마업종-원본)). 국내 상장 ETF가 담은 종목을 날마다 쌓고, 테마 분류표와 함께 테마별 종목을 계산하는 일도 다룬다([12절](#12-etf-구성과-테마-분류표)). 매일 정해진 때 돌리는 서비스, 명령줄 도구는 다루지 않는다. 봉과 종목 타입, 시장 데이터 공급원은 [외부 연결 설계](Connectors.md#6-시장-데이터-연결)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
 ## 1. 원칙
 
 - 시세는 사용자 데이터 폴더 아래 `marketdata/`에만 둔다. 데이터 폴더의 위치는 부르는 쪽이 준다(S15).
 - `pyarrow`는 `roboframework.storage` 안에서만 가져온다([엔진 설계 1절](Engine.md#1-프로젝트-구성)). 공개 인터페이스에 `pyarrow` 타입을 내지 않는다.
 - 저장소는 공급원을 모르고, 수집기는 시세 공급원과 저장소의 공개 인터페이스만 안다. 실패는 공급원마다 다른 코드가 아니라 종류(`FailureKind`)로 처리한다([8절](#8-실패-처리)).
-- 서버는 분봉을 최근 1년치만 보관한다. 빠뜨린 날은 1년 뒤에 되살릴 수 없으므로, 확실하지 않은 것을 "받았다"나 "거래 없음"으로 적지 않는다. 테마·업종 파일은 지나간 날의 것을 아예 받을 수 없다([11절](#11-테마업종-원본)).
+- 서버는 분봉을 최근 1년치만 보관한다. 빠뜨린 날은 1년 뒤에 되살릴 수 없으므로, 확실하지 않은 것을 "받았다"나 "거래 없음"으로 적지 않는다. 테마·업종 파일과 ETF 구성은 지나간 날의 것을 아예 받을 수 없다([11절](#11-테마업종-원본), [12절](#12-etf-구성과-테마-분류표)).
 - 한 데이터 폴더에는 수집기 하나만 쓴다(분봉과 일봉을 동시에 돌리지 않는다). 여러 프로세스가 함께 쓰는 경우는 다루지 않는다. 읽기는 언제든 된다. 다만 수정주가를 바꿔 쓰는 동안의 읽기는 오류가 날 수 있다([6.5](#65-바꿔-쓰다가-멈췄을-때)).
 
 ## 2. 패키지 구조
@@ -22,6 +22,10 @@ src/roboframework/
 │   ├── daily_bars.py      # 일봉 저장소(원주가, 수정주가)
 │   ├── reference_data.py  # 증권그룹과 지수 종가 저장소
 │   ├── master_files.py    # 테마·업종 원본 저장소
+│   ├── etf_components.py  # ETF 구성 저장소
+│   ├── theme_taxonomy.py  # 테마 분류표 읽기와 검사
+│   ├── theme_membership.py # 테마별 종목과 겹치는 정도 계산
+│   ├── theme_data/        # 테마 분류표(CSV)
 │   ├── collection_log.py  # 분봉의 날짜·종목별 수집 기록
 │   └── collection_state.py # 멈춤과 실패 기록, API 호출 수, 수정주가의 진행
 └── collector/
@@ -29,7 +33,8 @@ src/roboframework/
     ├── failures.py        # 실패 처리(다시 시도, 멈춤, 알림)
     ├── minute_bars.py     # 1분봉 수집기
     ├── daily_bars.py      # 일봉, 증권그룹, 지수 종가 수집기
-    └── master_files.py    # 테마·업종 원본 수집기
+    ├── master_files.py    # 테마·업종 원본 수집기
+    └── etf_components.py  # ETF 구성 수집기
 ```
 
 [roboframework.storage](../../../src/roboframework/storage/__init__.py)와 [roboframework.collector](../../../src/roboframework/collector/__init__.py)는 부르는 쪽이 쓰는 심볼만 다시 내보낸다.
@@ -49,6 +54,8 @@ src/roboframework/
 | 지수 종가 | `marketdata/index_daily/<시장>/<지수>.parquet` |
 | 테마·업종 원본 | `marketdata/master_file/<시장>/<연도>/<YYYY-MM-DD>/<파일 이름>.zip` |
 | 테마·업종 원본의 받은 기록 | `marketdata/master_file/<시장>/<연도>/<YYYY-MM-DD>/<파일 이름>.json` |
+| ETF 구성 | `marketdata/etf_component/<시장>/<연도>/<YYYY-MM-DD>.parquet` |
+| ETF 구성의 받은 기록 | `marketdata/etf_component_log/<시장>/<연도>/<YYYY-MM-DD>.json` |
 | 멈춤 기록 | `marketdata/collection_stop/<시장>/<수집 단계>.json` |
 | 실패 기록 | `marketdata/collection_failure/<시장>/<수집 단계>.json` |
 | API 호출 수 | `marketdata/api_calls/<시장>/<공급원>.json` |
@@ -345,7 +352,7 @@ src/roboframework/
 
 - [StopRecord](../../../src/roboframework/storage/collection_state.py#StopRecord): 멈춤 하나. `collector`(수집 단계), `kind`(에러 종류의 글자), `code`, `day`, `symbol`(멈춘 날과 종목. 해당이 없으면 `None`), `action`(사용자가 할 일), `stopped_at`, `resume_at`(다시 시작할 수 있는 시각. 사용자가 먼저 고쳐야 하면 `None`), `resolved_at`(풀린 시각. 아직이면 `None`). `is_open`은 풀리지 않았으면 참이다.
 - [StopLog](../../../src/roboframework/storage/collection_state.py#StopLog)`(data_dir)`: 수집 단계마다 마지막 멈춤 하나를 JSON 파일에 둔다. `read(market, collector) -> StopRecord | None`, `read_all(market) -> tuple[StopRecord, ...]`, `write(market, record) -> None`. 시각은 UTC로 저장한다.
-- 수집 단계의 이름: `minute_bars`, `daily_raw`, `index_close`, `interest_rate`, `security_group`, `daily_adjusted`, `master_theme`, `master_sector`, `master_kospi`, `master_kosdaq`.
+- 수집 단계의 이름: `minute_bars`, `daily_raw`, `index_close`, `interest_rate`, `security_group`, `daily_adjusted`, `master_theme`, `master_sector`, `master_kospi`, `master_kosdaq`, `etf_component`.
 - 다음 실행이 멈춘 곳(같은 날과 종목)을 성공하거나 끝까지 마치면 `resolved_at`을 적는다. 기록은 지우지 않는다. `STORAGE`는 끝까지 마쳤을 때만 푼다. 읽기가 된다고 쓰기도 되는 것은 아니기 때문이다.
 - 멈춤 기록이 깨졌으면 `STORAGE`로 한 번 멈추면서 새 기록으로 바꿔 쓴다. 시세가 아니라 상태라서 잃어도 되고, 깨진 채로 두면 수집이 계속 막힌다.
 - 멈춤 기록을 쓰지 못해도(디스크가 가득 찼을 때) 로그와 알림과 예외는 그대로 나간다.
@@ -361,9 +368,11 @@ src/roboframework/
 - [CollectionStopped](../../../src/roboframework/collector/failures.py#CollectionStopped): 수집이 멈췄다는 예외. `record`가 `StopRecord`이고 `reason`이 종류와 코드만 담은 글이며, `may_be_item`은 그 날이나 종목 탓일 수 있는 종류면 참이다. 수집기의 공개 메서드는 멈출 때 이것을 낸다.
 - [FailureGuard](../../../src/roboframework/collector/failures.py#FailureGuard)`(*, collector, stops, clock, sleep=None, on_stop=None, failures=None)`: 수집 단계 하나의 실패를 처리한다. `failures`는 [8.6](#86-실패한-것의-차례)의 `FailureLog`다.
   - `start()`: 실행을 시작할 때 부른다. 풀리지 않은 `DAILY_LIMIT`이 있고 `resume_at` 전이면 기록을 바꾸거나 알리지 않고 `CollectionStopped`를 낸다.
+  - `start_anyway()`: `start()`와 같되, 멈춤 기록이 깨졌으면 그 멈춤을 돌려주고 계속하게 한다. 없으면 `None`이다. 지나간 날을 되살릴 수 없는 수집기(테마·업종 원본, ETF 구성)가 쓴다.
   - `call(fetch, *, day=None, symbol=None, key=None, skippable=False)`: `fetch()`를 부르고 `MarketDataError`를 표대로 처리한다. `skippable`이면 `INSTRUMENT`를 세고 그 예외를 그대로 내므로, 부르는 쪽이 실패로 적고 다음 종목으로 간다. 아니면 `INSTRUMENT`도 바로 멈춘다. `NOT_READY`는 늘 세지 않고 그대로 낸다. `key`를 주면 실패를 그 이름으로 적고 성공하면 지운다.
   - `storage(action, *, day=None, symbol=None, key=None)`: 저장소를 읽거나 쓰는 `action()`을 부르고 실패하면 멈춘다. 저장할 수 없는 값(`MALFORMED`)이면 `key`로 적는다.
   - `in_turn(items, key)`: 받을 것을 8.6의 차례로 늘어놓는다. `key(item)`이 적을 때의 이름이다.
+  - `in_turn_anyway(items, key)`: `in_turn`과 같되, 실패 기록이 깨졌으면 빈 기록으로 바꾸고 원래 순서와 그 멈춤을 돌려준다. 바꾸지도 못하면 그 수집기는 실패를 적지 않고 계속한다. ETF 구성만 쓴다. 일봉은 나중에 다시 받을 수 있으므로 `in_turn`을 쓰고, 깨진 기록에서 멈춘다.
   - `finish()`: 할 일을 끝까지 마쳤을 때 부른다. 이번 실행에서 성공한 호출이 있으면 멈춤을 푼다. `STORAGE`는 호출이 없어도 푼다.
 - [failure_reason](../../../src/roboframework/collector/failures.py#failure_reason)`(error: MarketDataError) -> str`: `INSTRUMENT EGW00123`처럼 종류와 코드만 담은 글. 수집 기록의 `error`에 쓴다.
 - [storage_failure](../../../src/roboframework/collector/failures.py#storage_failure)`(error) -> MarketDataError`: 저장소의 예외를 8.1의 종류와 코드로 바꾼다.
@@ -383,7 +392,7 @@ src/roboframework/
   - 처음 실패하는 종목 셋이 붙어 있거나, 한 종목이 한 번에 멈추게 하는 종류(`MALFORMED`)나 다시 시도해도 같은 `UNKNOWN`, `TRANSIENT`로 처음 실패하면 그날은 거기서 멈추고, 뒤의 건강한 종목은 다음 실행에서 받는다. 그 종목들이 실패로 적힌 다음부터는 건강한 종목의 새 날을 그날 받는다.
   - `AUTH`처럼 무엇을 물어도 나는 실패로 멈춰 있는 동안.
 - 일봉의 증권그룹과 수정주가는 종목마다 실행에 한 번만 묻고 성공할 때까지 실패로 남으므로, 늘 실패하는 종목이 새 것으로 앞에 서는 일이 없다.
-- 분봉은 수집 기록의 `FAILED`와 `collected_at`을 쓴다. 일봉의 단계들은 [FailureLog](../../../src/roboframework/storage/collection_state.py#FailureLog)`(data_dir)`에 [FailureRecord](../../../src/roboframework/storage/collection_state.py#FailureRecord)(`failed_at`, `reason`: 종류와 코드)를 이름별로 둔다. 이름은 원주가, 지수 종가, 금리가 날짜(지수와 금리는 묻는 기간의 첫날), 증권그룹과 수정주가가 종목 코드다. `read(market, collector) -> dict[str, FailureRecord]`, `put(market, collector, key, record: FailureRecord | None) -> None`(`None`이면 지움)이다.
+- 분봉은 수집 기록의 `FAILED`와 `collected_at`을 쓴다. 일봉의 단계들과 ETF 구성은 [FailureLog](../../../src/roboframework/storage/collection_state.py#FailureLog)`(data_dir)`에 [FailureRecord](../../../src/roboframework/storage/collection_state.py#FailureRecord)(`failed_at`, `reason`: 종류와 코드)를 이름별로 둔다. 이름은 원주가, 지수 종가, 금리가 날짜(지수와 금리는 묻는 기간의 첫날), 증권그룹과 수정주가와 ETF 구성이 종목 코드다. `read(market, collector) -> dict[str, FailureRecord]`, `put(market, collector, key, record: FailureRecord | None) -> None`(`None`이면 지움), `clear(market, collector) -> None`(깨진 파일도 빈 기록으로 바꿈)이다.
 
 ## 9. 일봉 수집기
 
@@ -499,6 +508,10 @@ src/roboframework/
 | [test_daily_collector](../../../tests/unit/roboframework/collector/test_daily_collector.py) | 9절: 원주가의 빠진 날과 호출 한도, 지수와 증권그룹, 금리, 수정주가를 다시 받는 신호, 멈춘 뒤 이어 받기 |
 | [storage/test_master_files](../../../tests/unit/roboframework/storage/test_master_files.py) | 11.1, 11.2절: 바이트 그대로 쓰고 읽기, 한국 날짜, 덮어쓰지 않기, 깨진 파일과 받은 기록 |
 | [test_master_collector](../../../tests/unit/roboframework/collector/test_master_collector.py) | 11.3, 11.4절: 하루 한 번 받기, 파일마다의 성공과 실패, 자정 넘기기, 빠진 날, 빠진 날 찾기와 멈춤 기록이 깨져도 받기, 다른 단계와의 독립 |
+| [test_etf_components](../../../tests/unit/roboframework/storage/test_etf_components.py) | 12.2절: 세 상태의 구별, 받은 것을 바꾸지 않기, 남은 ETF, 쓰다가 멈춘 줄, 깨진 파일, 저장할 수 없는 값 |
+| [test_theme_taxonomy](../../../tests/unit/roboframework/storage/test_theme_taxonomy.py) | 12.4, 12.5절: 그날 유효한 줄, 앞뒤가 맞지 않는 표의 거부, 새 ETF 찾기, 저장소에 든 분류표가 맞는지 |
+| [test_theme_membership](../../../tests/unit/roboframework/storage/test_theme_membership.py) | 12.6~12.8절: 비율과 평균 비중, 비중을 쓸 수 있는지, 그 시각까지 받은 것만 쓰기, 실패와 안 온 목록, 지금의 분류를 과거에 쓰기, 겹치는 정도 |
+| [test_etf_collector](../../../tests/unit/roboframework/collector/test_etf_collector.py) | 12.3절: 하루 한 번 모두 받기, 이어 받기, 이상한 응답과 서버 오류 하나, 형식 변경, 자정, 깨진 기록, 줄어든 목록 |
 
 ## 11. 테마·업종 원본
 
@@ -563,3 +576,300 @@ marketdata/master_file/KR/2026/2026-12-17/
 - 멈춤 기록이 깨져 있으면 [8.3](#83-멈춤-기록)대로 `STORAGE`로 알리고 새 기록으로 바꿔 쓰되, 그 실행에서 오늘 것을 마저 받는다. 예외는 끝에 낸다. 멈춤 기록은 잃어도 되는 상태지만 오늘의 파일은 되살릴 수 없기 때문이다. 끝까지 마치면 그 멈춤은 풀린 것으로 적는다.
 - 공급원이 압축이 깨졌다고 알리면(`MALFORMED`) 저장하지 않는다.
 - 다른 단계와 서로 막지 않는다. `DailyBarCollector.collect`에 넣지 않고 클래스를 따로 두며, 다른 단계의 자료나 멈춤 기록을 보지 않는다. 서비스는 이 수집기와 다른 수집기를 부를 때 `CollectionStopped`를 따로 잡아, 하나가 멈춰도 다음 것을 부른다. 되살릴 수 없는 자료이고 금방 끝나므로 이것을 먼저 부르는 편이 좋다.
+
+## 12. ETF 구성과 테마 분류표
+
+테마는 "그 테마의 ETF가 담은 종목"이다(사용자 결정 E469). 자료는 둘로 나눈다.
+
+- **ETF 구성**: 날마다 받은 사실이다. 테마를 모른다. 사용자 데이터 폴더에 쌓는다.
+- **테마 분류표**: 어떤 ETF가 어떤 테마인지 우리가 정한 판단이다. 날짜를 달아 저장소(repository)에 둔다.
+
+둘을 나누면 분류를 바꿔도 쌓은 구성을 다시 받을 필요가 없다. 주가가 함께 움직이는 종목을 묶은 종목군과는 독립된 자료다(S30). 서로의 결과를 입력으로 쓰지 않는다.
+
+정한 것은 다음과 같다.
+
+- 국내 상장 ETF를 모두 날마다 받는다(E483).
+- 날짜마다 구성 표 하나와 받은 기록 하나로 저장한다(E484).
+- 은행, 증권, 건설 같은 업종은 테마로 넣고 그룹주는 뺀다(E483, E484). 많이 겹치는 테마도 합치지 않고 나눠 두며, 겹치는 정도를 계산해 함께 준다.
+- 분류표는 저장소에 둔다. 우리가 쓴 이름과 정의, ETF 코드와 이름만 넣고 받은 구성은 넣지 않는다. 국내 ETF가 하나뿐이거나 목록이 안 오는 작은 테마도 둔다.
+- 테마에 드는 정도는 "담은 ETF의 비율"과 "평균 비중"을 둘 다 준다.
+
+### 12.1 공급원이 주는 것
+
+2026-12-17에 국내 상장 ETF 1,201개를 모두 물어 확인했다. 조회는 [ETF 구성 종목](Connectors.md#6114-etf-구성-종목)이다.
+
+| 사실 | 뜻 |
+| --- | --- |
+| 오류가 하나도 없었다. 레버리지, 채권, 선물 ETF도 응답이 온다 | 이름으로 거르지 않고 모두 묻는다 |
+| 637개는 목록이 왔고 564개는 구성 종목 수만 오고 목록이 비었다 | 빈 목록은 "담은 종목이 없음"이 아니다 |
+| 비중이 큰 30종목까지만 온다 | 목록에 없는 종목은 "담지 않음"일 수도, "31번째 아래"일 수도 있다 |
+| 해외와 국내를 함께 담은 ETF는 국내 종목만 오고, 비중은 국내 종목끼리 100%로 맞춘 값이다 | 비중을 그대로 쓰면 안 된다([12.6](#126-비중을-쓸-수-있는-etf)) |
+| 목록이 구성 종목 수와 같은 ETF는 없고, 가장 많이 온 것도 하나가 적다 | 하나는 현금으로 본다(추정) |
+| 지금 값만 준다 | 지나간 날의 구성은 되살릴 수 없다 |
+
+- 채권이나 레버리지처럼 테마가 될 리 없어 보이는 것도 받는다. 이름으로 거르는 규칙이 틀리면 그 ETF의 과거가 조용히 사라진다.
+- 하루 1,201번 부른다. 호출 간격 0.06초만 더하면 약 72초이고, 응답을 기다리는 시간이 더 든다.
+
+### 12.2 저장
+
+[roboframework.storage.etf_components](../../../src/roboframework/storage/etf_components.py)에 있다.
+
+| 파일 | 경로(데이터 폴더 기준) |
+| --- | --- |
+| 구성 종목 | `marketdata/etf_component/<시장>/<연도>/<YYYY-MM-DD>.parquet` |
+| 받은 기록 | `marketdata/etf_component_log/<시장>/<연도>/<YYYY-MM-DD>.json` |
+
+구성 종목은 담은 종목 하나가 한 줄이고, `etf` 순서, 그 안에서는 받은 순서다. 압축은 zstd다.
+
+| 열 | Parquet 타입 | 뜻 |
+| --- | --- | --- |
+| `etf` | string | ETF 종목 코드 |
+| `symbol` | string | 담은 종목의 코드. 공급원이 준 그대로다 |
+| `name` | string | 그때의 종목 이름. 코드가 바뀌거나 없어져도 알아보기 위해서다 |
+| `weight` | decimal(9, 6) | 공급원이 준 비중(0~1). 자릿수를 넘으면 반올림하지 않고 거부한다 |
+
+받은 기록은 그날 받을 ETF의 코드와 이름(`etfs`)과, 물어본 ETF마다의 결과(`records`)다.
+
+```json
+{
+  "version": 1,
+  "etfs": {"069500": "KODEX 200", "091160": "KODEX 반도체", "381180": "TIGER 미국필라델피아반도체나스닥"},
+  "records": {
+    "069500": {"status": "failed", "received_at": "2026-12-17T11:50:04+00:00", "component_count": null, "listed_count": null, "error": "TRANSIENT"},
+    "091160": {"status": "received", "received_at": "2026-12-17T11:50:02+00:00", "component_count": 22, "listed_count": 21, "error": null},
+    "381180": {"status": "withheld", "received_at": "2026-12-17T11:50:03+00:00", "component_count": 31, "listed_count": 0, "error": null}
+  }
+}
+```
+
+[EtfStatus](../../../src/roboframework/storage/etf_components.py#EtfStatus)는 다음과 같다.
+
+| 상태 | 뜻 | 테마 계산에서 |
+| --- | --- | --- |
+| `received` | 목록이 왔다 | 쓴다 |
+| `withheld` | 목록이 비었다 | 구성을 모르는 ETF로 보고 세지 않는다 |
+| `failed` | 그날 받지 못했다 | 앞서 받은 값 가운데 가장 최근 것을 쓴다 |
+| 기록 없음 | 아직 묻지 않았다 | `failed`와 같다 |
+
+- **날짜와 시각**: 날짜는 그 ETF를 다 받은 순간의 한국 날짜이고 `received_at`은 그 순간이다. 어떤 시각의 판단에는 `received_at`이 그 시각보다 늦지 않은 것만 쓴다. 지금 구성으로 과거를 채우지 않는다.
+- `etfs`가 있어야 중간에 멈춘 날과 다 받은 날을 파일만 보고 가린다. 다른 ETF를 담은 ETF를 알아보는 데도 쓴다.
+- 구성 종목을 먼저 쓰고 기록을 나중에 쓴다. 사이에 멈춰 기록 없이 남은 줄은 읽지 않고 다음 쓰기가 버린다.
+- 크기: 2026-12-17의 구성으로 구성 표가 약 61KB, 기록이 약 243KB다. 1년(250일)에 약 76MB다.
+- 받은 JSON 원본은 두지 않는다. 쓰는 항목이 위의 것뿐이고 형식이 정해진 API 응답이기 때문이다.
+
+타입과 저장소는 다음과 같다.
+
+- [EtfHolding](../../../src/roboframework/storage/etf_components.py#EtfHolding): `symbol`, `name`, `weight`. 비중이 0~1을 벗어나거나 소수 여섯째 자리를 넘으면 `ValueError`다.
+- [EtfSnapshot](../../../src/roboframework/storage/etf_components.py#EtfSnapshot): `received_at`, `component_count`, `holdings`, `error`. `status`는 `error`가 있으면 `failed`, 목록이 비었으면 `withheld`, 아니면 `received`다. 실패에는 구성이 없고, 한 종목이 두 번 있으면 `ValueError`다.
+- [EtfComponentStore](../../../src/roboframework/storage/etf_components.py#EtfComponentStore)`(data_dir)`
+  - `start_day(market, day, etfs)`: 그날 받을 ETF를 적는다. 비었거나 이미 적은 날이면 `ValueError`다.
+  - `read_etfs(market, day)`: 그날 받을 ETF의 코드와 이름. 시작하지 않은 날이면 `None`이다.
+  - `add(market, day, snapshots)`: 받은 결과를 더한다. 그날 `received`나 `withheld`인 ETF, 목록에 없는 ETF, 다른 날 받은 것이면 `ValueError`다. 바꿀 수 있는 것은 `failed`뿐이다.
+  - `pending(market, day)`: 아직 못 받은 ETF. 다 받았으면 비었고 시작하지 않았으면 `None`이다.
+  - `read_day(market, day)`: 물어본 ETF의 구성. 기록의 `listed_count`와 줄 수가 다르면 `StorageError`다.
+  - `stored_days(market, start, end)`: 받기 시작한 날. 경로의 모양이 다른 파일은 건너뛴다.
+
+### 12.3 수집
+
+[roboframework.collector.etf_components](../../../src/roboframework/collector/etf_components.py)에 있다. 되살릴 수 없으므로 테마·업종 파일 다음, 일봉과 분봉보다 먼저 부르는 편이 좋다.
+
+- [EtfComponentSource](../../../src/roboframework/collector/etf_components.py#EtfComponentSource): `list_instruments(market)`와 `get_etf_components(instrument)`가 있는 공급원. `KisMarketDataSource`가 맞는다.
+- [EtfComponentCollector](../../../src/roboframework/collector/etf_components.py#EtfComponentCollector)`(*, source, data_dir, clock=None, sleep=None, on_stop=None, flush_every=100)`의 `collect()`가 오늘 것을 받는다.
+- [EtfCollection](../../../src/roboframework/collector/etf_components.py#EtfCollection): `day`, 이번에 물은 ETF의 `received`, `withheld`, `failed`, 그리고 그날 아직 못 받은 `remaining`.
+
+차례는 다음과 같다.
+
+1. 오늘 처음이면 종목 목록을 새로 받아 ETF를 모두 적는다. 새로 상장된 ETF는 그날부터 들어온다. 목록에 ETF가 하나도 없으면 다 받은 날로 보지 않고 `MALFORMED`로 멈춘다.
+2. 못 받은 ETF만 묻는다. 다 받은 날은 공급원을 부르지 않는다. 전에 실패한 ETF는 [8.6](#86-실패한-것의-차례)대로 뒤에 묻는다.
+3. `flush_every`개마다 저장한다. 멈추면 그때까지 받은 것은 남고, 같은 날 다시 부르면 나머지만 받는다.
+4. 자정을 넘겨 받은 것은 버리고 끝낸다. 앞 날의 `remaining`은 빠진 채로 남고, 새 날의 실행이 목록부터 다시 받는다.
+5. 14일 안의 가장 최근 날보다 목록이 비거나 절반 아래로 준 ETF를 경고 로그로 알린다. 공급원이 주는 범위가 바뀐 것을 알아채기 위해서다. 받은 뒤에 하고, 실패해도 받은 결과를 바꾸지 않는다.
+
+실패는 [8절](#8-실패-처리)을 따르고 수집 단계의 이름은 `etf_component`다. 지나간 날을 되살릴 수 없으므로 ETF 하나가 나머지를 막지 않게 다음을 더한다.
+
+- 구성의 형식이 틀리거나(`MALFORMED`) 저장할 수 없는 값이면 그 ETF만의 실패(`INSTRUMENT`, 코드는 `MALFORMED`나 예외 이름)로 바꿔 `failed`로 적고 넘어간다. 공급원의 형식이 정말 바뀌었으면 잇따라 세 번 나서 멈춘다.
+- ETF 하나가 다시 시도해도 안 되는 `TRANSIENT`나 `UNKNOWN`으로 멈추면 `failed`로 적고 나머지를 받은 뒤 `CollectionStopped`를 낸다. 그런 ETF가 둘째로 나오면 공급원 전체의 문제로 보고 바로 멈춘다.
+- 멈춤 기록이나 실패 기록이 깨졌어도 오늘 것을 모두 받은 뒤 `CollectionStopped`를 낸다. 실패 기록은 차례를 정하는 데만 쓰므로, 비우고 원래 차례로 묻는다. 비웠으므로 다음 실행은 막히지 않는다.
+
+### 12.4 분류표
+
+[roboframework.storage.theme_taxonomy](../../../src/roboframework/storage/theme_taxonomy.py)가 같은 패키지의 `theme_data/`에 있는 CSV 세 개를 읽는다. 사람이 읽고 고칠 수 있는 UTF-8 파일이고, 패키지를 설치하면 함께 들어간다.
+
+**테마 표** `themes.csv`([Theme](../../../src/roboframework/storage/theme_taxonomy.py#Theme))
+
+| 열 | 뜻 | 예 |
+| --- | --- | --- |
+| `theme_id` | 바뀌지 않는 영문 이름. 다른 테마에 다시 쓰지 않는다 | `nuclear` |
+| `parent_id` | 큰 테마의 `theme_id`. 큰 테마면 비운다 | `energy` |
+| `name_ko`, `name_en` | 한국어와 영어 이름 | 원자력·SMR, Nuclear & SMR |
+| `definition` | 무엇이 드는지, 헷갈리면 무엇이 안 드는지 | 원자력 발전소와 소형 원자로의 설계, 기자재, 건설, 운영과 연료. |
+| `valid_from`, `valid_to` | 쓰기 시작한 날과 끝난 날. 끝난 날부터는 쓰지 않는다. 쓰는 중이면 비운다 | `2026-12-18`, 빈 값 |
+
+**잇는 표** `theme_links.csv`([ThemeLink](../../../src/roboframework/storage/theme_taxonomy.py#ThemeLink))
+
+| 열 | 뜻 | 예 |
+| --- | --- | --- |
+| `source` | [ThemeSource](../../../src/roboframework/storage/theme_taxonomy.py#ThemeSource): `krx_etf`(국내 ETF), `us_fund`(SEC 공시의 펀드), `kis_theme`(한국투자증권 테마 파일) | `krx_etf` |
+| `source_id` | 그 공급원의 코드. 미국은 다시 쓰일 수 있는 티커가 아니라 SEC의 펀드 시리즈 번호 | `434730` |
+| `source_name` | 이을 때의 이름. 사람이 알아보는 데만 쓴다 | HANARO 원자력iSelect |
+| `region` | [ThemeRegion](../../../src/roboframework/storage/theme_taxonomy.py#ThemeRegion): `domestic`(국내 종목만), `overseas`(해외 종목이 있음), `unknown`(알 수 없음). [12.6](#126-비중을-쓸-수-있는-etf)에 쓴다 | `domestic` |
+| `theme_id` | 작은 테마 | `nuclear` |
+| `valid_from`, `valid_to` | 위와 같다 | `2026-12-18`, 빈 값 |
+
+**빼는 표** `theme_exclusions.csv`([ThemeExclusion](../../../src/roboframework/storage/theme_taxonomy.py#ThemeExclusion)): `source`, `source_id`, `source_name`, `reason`(빼는 까닭), `valid_from`, `valid_to`. 보고 나서 뺀 것과 새로 상장되어 아직 보지 않은 것을 가리려고 둔다.
+
+- [load_theme_taxonomy](../../../src/roboframework/storage/theme_taxonomy.py#load_theme_taxonomy)`(folder=None) -> ThemeTaxonomy`: 폴더를 주지 않으면 패키지의 분류표다. 읽을 수 없거나 앞뒤가 맞지 않으면 `StorageError`다.
+- [ThemeTaxonomy](../../../src/roboframework/storage/theme_taxonomy.py#ThemeTaxonomy)`(*, themes, links, exclusions=())`
+  - `themes_on(day)`와 `links_on(day, source)`: 그날 유효한 줄.
+  - `undecided(source_ids, day, source)`: 그날 잇지도 빼지도 않은 것. 새 ETF를 분류할 때 쓴다.
+- 작은 테마는 큰 테마 하나에만 든다. ETF 하나는 같은 때에 작은 테마 하나에만 잇고, 큰 테마에 바로 잇지 않는다. 큰 테마의 종목은 그 작은 테마들의 ETF를 모두 모아 계산한다.
+- 같은 것의 기간이 겹치거나, 가리키는 테마가 그 기간에 없거나, `valid_to`가 `valid_from`보다 늦지 않으면 오류다.
+- **지난 줄은 고치지 않는다.** 이름, 정의, 잇는 곳을 바꾸려면 옛 줄에 `valid_to`를 적고 새 줄을 더한다. 지난 줄이 바뀌었는지는 파일만 보고는 알 수 없으므로 git 이력으로 본다.
+- `valid_from`은 사실이 시작된 날이 아니라 **우리가 그렇게 정한 다음 날**이다. 정한 날 이른 시각의 판단이 그것을 미리 아는 일을 막는다.
+
+### 12.5 첫 분류표
+
+2026-12-18부터 유효하다. 국내 ETF 1,201개를 이름으로 나눈 뒤 2026-12-17의 실제 구성과 견줘 고쳤다. 335개를 잇고 866개를 뺐다. 큰 테마 10개, 작은 테마 50개다. 정의 문장은 `themes.csv`에 있다.
+
+괄호는 그날 목록이 온 ETF 수 / 이은 ETF 수다.
+
+| 큰 테마 | 온 수/이은 수 | 작은 테마 |
+| --- | --- | --- |
+| 반도체 | 38/63 | 반도체 전반(21/43), 반도체 소재·부품·장비(7/8), 메모리·HBM(6/8), 기판·MLCC(4/4) |
+| AI·디지털 | 28/62 | AI 전반(9/26), 소프트웨어·플랫폼(8/15), 데이터센터·AI 인프라(3/6), 통신장비·광통신(2/5), 메타버스(4/4), 사이버보안(1/1), 양자컴퓨팅(1/5) |
+| 전력·에너지 | 23/40 | 전력설비(7/11), 원자력·SMR(6/11), 신재생에너지·ESS(7/11), 수소(3/3), 원유·천연가스 기업(0/4) |
+| 2차전지·미래차 | 24/34 | 2차전지 전반(5/7), 2차전지 소재·재활용(5/5), 전고체 배터리(2/2), 전기차·자율주행(8/16), 자동차·부품(4/4) |
+| 로봇 | 12/19 | 로봇 전반(4/5), 휴머노이드·피지컬 AI(8/14) |
+| 방산·우주·조선 | 16/29 | 방산(6/10), 우주항공(4/13), 조선(6/6) |
+| 바이오·헬스케어 | 21/35 | 바이오·헬스케어 전반(13/21), 신약·기술이전(4/6), 비만치료제(1/4), 바이오시밀러·위탁생산(1/1), 의료기기·의료 AI(2/3) |
+| 소비·문화 | 20/23 | 화장품(3/3), 식품(1/1), 엔터·콘텐츠(8/8), 게임(5/6), 여행·레저(1/1), 온라인 쇼핑(1/1), 중국 소비 수혜(1/1), 명품(0/2) |
+| 금융 | 14/17 | 은행·금융지주(9/10), 증권(4/5), 보험(1/1), 핀테크(0/1) |
+| 산업·소재 | 9/13 | 건설(2/2), 철강(2/2), 에너지화학(2/2), 운송(1/1), 기계장비(2/2), 농업(0/1), 희토류·자원·금광(0/3) |
+
+- 작은 테마 5개(원유·천연가스 기업, 명품, 핀테크, 농업, 희토류·자원·금광)는 목록이 온 ETF가 없어, 미국 공시를 잇기 전에는 종목이 없다.
+- 목록이 온 205개 가운데 비중을 쓸 수 있는 것은 158개다. 위의 5개와 사이버보안, 양자컴퓨팅, 비만치료제는 비중을 쓸 수 있는 ETF가 없다.
+- 해외 종목을 함께 담은 ETF의 목록에는 테마와 먼 국내 종목만 남을 수 있다. 예를 들어 양자컴퓨팅에는 SK하이닉스와 삼성전자가 나온다. ETF 수가 적고 비중을 쓸 수 없는 테마의 종목은 그대로 믿지 않는다.
+
+업종 지수를 따르는 ETF는 한 가지 사업이면 그 테마에 넣었다(E483). 괄호는 같은 테마의 다른 ETF와 견준 평균 비중의 코사인 유사도다.
+
+| ETF | 넣은 곳 | 까닭 |
+| --- | --- | --- |
+| TIGER 200 건설 | 건설 | KODEX 건설과 같은 회사를 담았다(0.80) |
+| TIGER 200 중공업 | 기계장비 | KODEX 기계장비처럼 발전, 전력, 조선 설비를 함께 담았다(0.83) |
+| TIGER 200 헬스케어 | 바이오·헬스케어 전반 | 제약과 바이오의 큰 회사를 담았다(0.77) |
+| TIGER 200 철강소재 | 철강 | 고려아연, POSCO홀딩스, 현대제철이 절반이다(0.67). 가장 큰 포스코퓨처엠은 배터리 소재라 조금 다르다 |
+| TIGER 200 에너지화학 | 에너지화학 | SK, LG화학, SK이노베이션, HD현대, S-Oil이 크다(0.60). 한국전력도 10% 있다 |
+| TIGER 200 금융, RISE 200금융 | 은행·금융지주 | 은행과 금융지주가 가장 크고 보험과 증권이 작게 섞였다(0.88). 정의가 여러 금융업을 함께 담은 것도 넣는다 |
+
+이름과 실제 구성을 함께 보고 다시 이은 것이다. 구성이 다른 테마와 닮았다는 것만으로는 옮기지 않았다.
+
+| ETF | 옮긴 곳 | 까닭 |
+| --- | --- | --- |
+| KoAct 수소전력ESS인프라액티브 | 신재생에너지·ESS | 배터리와 ESS 부품 회사가 위에 있고, 이름에도 ESS가 있다 |
+| KoAct 광통신&위성네트워크액티브, HANARO Fn5G산업 | 통신장비·광통신(새 테마) | 통신사, 통신장비, 광부품 회사를 담았다. 데이터센터와 다르다. 이름에 광통신이 있는 해외 ETF 3개도 옮겼다 |
+| KIWOOM 의료AI | 바이오·헬스케어 전반 | 셀트리온, 삼성바이오로직스가 가장 크고 의료 AI 회사는 작다 |
+| KODEX 현대차로보틱스밸류체인TOP3플러스 | 자동차·부품 | 현대모비스, 기아, 현대차가 80%를 넘는다 |
+| MIDAS 바이오헬스케어액티브, UNICORN K바이오액티브 | 신약·기술이전 | 신약 개발 회사를 주로 담았다 |
+| TIGER AI반도체핵심공정 | 기판·MLCC | 삼성전기, LG이노텍, 이수페타시스, 대덕전자가 60%를 넘는다 |
+| ACE 2차전지&친환경차액티브 | 전기차·자율주행 | 배터리 회사와 완성차, 자동차 부품 회사를 고르게 담았다 |
+
+의심했지만 그대로 둔 것이다.
+
+| ETF | 둔 곳 | 까닭 |
+| --- | --- | --- |
+| TIGER 코리아휴머노이드로봇산업 | 휴머노이드·피지컬 AI | 이름이 뚜렷하고 담은 것도 로봇 회사다. 로봇 전반과 닮은 것은 두 테마가 겹치기 때문이다 |
+| KODEX K콘텐츠 | 엔터·콘텐츠 | 하이브, 제일기획, JYP Ent.가 들어 있다. 메타버스 ETF가 같은 콘텐츠 회사를 담아 닮았다 |
+| RISE 네트워크인프라 | 데이터센터·AI 인프라 | 기판, 메모리, 통신장비를 함께 담아 한쪽으로 옮길 근거가 없다 |
+| TIGER 여행레저 | 여행·레저 | 대한항공이 있어 운송과 닮았지만 강원랜드, 호텔신라, 파라다이스가 함께 있다 |
+| TIGER 인터넷TOP10 | 소프트웨어·플랫폼 | 카카오, NAVER, 안랩이 52%로 절반을 넘고 이름도 맞는다. 통신장비·광통신 회사(서진시스템, 대한광통신, 케이엠더블유, 쏠리드, 인텔리안테크, 삼지전자)가 46%라 이 테마의 평균에 통신장비가 조금 섞인다. 그쪽이 절반을 넘으면 새 줄로 옮긴다 |
+
+뺀 까닭은 다음과 같다. 뺀 ETF도 구성은 받아 두므로 나중에 넣을 수 있다.
+
+| 까닭 | ETF 수 | 빼는 이유 |
+| --- | --- | --- |
+| 해외 시장 지수와 해외 전략 | 174 | 테마가 아니다 |
+| 채권, 금리, 현금성 | 172 | 주식이 아니다 |
+| 레버리지, 인버스 | 104 | 같은 테마를 겹쳐 세거나 선물을 담는다 |
+| 시장 지수, 시가총액, 폭넓은 액티브 | 92 | 테마가 아니라 시장 전체다 |
+| 채권 혼합, 자산배분 | 87 | 주식 비중이 낮고 테마가 흐려진다 |
+| 배당, 주주환원, 가치, ESG, 밸류업 등 전략 | 80 | 사업이 아니라 고르는 방법이다 |
+| 커버드콜, 버퍼 등 옵션 전략 | 62 | 원래 테마 ETF와 겹친다 |
+| 원자재, 통화, 배출권 | 26 | 주식이 아니다 |
+| 여러 테마를 섞은 것 | 22 | 어느 테마인지 가릴 수 없다. RISE K엔터&여행레저도 이름과 구성이 모두 두 테마라 여기에 넣었다 |
+| 여러 사업이 섞인 업종 | 11 | IT(4개), 경기소비재(2개), 필수소비재와 생활소비재, 산업재, 커뮤니케이션서비스, 경기방어다. 예를 들어 산업재는 배터리, 방산, 항공, 해운을, 커뮤니케이션서비스는 통신사, 인터넷, 게임, 엔터를 함께 담는다. IT는 반도체 전반과 닮았지만(0.6~0.9) 삼성에스디에스 같은 IT 서비스와 전자부품이 함께 있다 |
+| 그룹주 | 17 | 사업이 아니라 소유 관계다 |
+| 리츠, 부동산 | 14 | 우리는 주식만 고른다 |
+| AI로 종목을 고르는 상품 | 2 | TIGER AI코리아그로스액티브와 FOCUS AI코리아액티브. 인공지능 회사가 아니라 시장 전체를 담았다 |
+| 구성이 이름과 다름 | 3 | 에셋플러스 코리아플랫폼액티브, HANARO Fn골프테마, HANARO 농업융복합산업. 기준은 아래에 있다 |
+
+- **구성이 이름과 다르다고 보는 기준**: 가장 큰 두 종목의 주된 사업이 모두 테마의 정의 밖이고, 정의에 맞는 회사의 비중 합이 절반에 못 미치고, 옮길 다른 테마도 없을 때다. 목록이 온 국내 ETF 가운데 같은 테마의 다른 ETF와 덜 닮았거나(0.6 미만) 견줄 ETF가 없는 것을 사람이 보고 정했다.
+  - 에셋플러스 코리아플랫폼액티브: 코스맥스와 셀트리온이 가장 크다. 플랫폼 회사는 NAVER 등 일부다.
+  - HANARO Fn골프테마: DB하이텍과 두산에너빌리티가 가장 크다. 강원랜드, 하나투어 같은 여행·레저 회사는 절반에 못 미친다.
+  - HANARO 농업융복합산업: LG화학과 KT&G가 41%다. 정의에 맞는 하림지주, 이지홀딩스, CJ제일제당, 오뚜기는 20%쯤이고, 동원산업과 CJ까지 넓게 세도 48%다. 골프테마와 같은 기준으로 뺐다.
+- 한 ETF가 여럿에 해당하면 레버리지·인버스, 채권, 혼합, 옵션, 원자재, 리츠의 차례로 먼저 맞는 까닭에 넣었다.
+- 배당이 이름에 있어도 한 업종만 담으면 그 업종에 넣었다(예: 은행고배당플러스).
+
+### 12.6 비중을 쓸 수 있는 ETF
+
+[has_usable_weights](../../../src/roboframework/storage/theme_membership.py#has_usable_weights)`(snapshot, region) -> bool`이 받은 비중이 ETF 전체에서의 비중인지 가린다. 아니면 비중은 쓰지 않고 담았는지만 쓴다. 위에서부터 먼저 맞는 줄을 따른다.
+
+| 받은 모양 | 비중 | 예 |
+| --- | --- | --- |
+| 받은 개수가 구성 종목 수와 같거나 하나 적다 | 쓴다. 하나는 현금이다 | KODEX 반도체: 22개 중 21개 |
+| 둘 이상 빠졌는데 합이 1이다 | 쓰지 않는다. 국내 종목끼리 다시 맞춘 값이다 | ACE 구글밸류체인액티브: 31개 중 1개, 합 100% |
+| 둘 이상 빠졌고 합이 1보다 작으며 `region`이 `domestic`이다 | 쓴다. 30개에서 잘렸을 뿐이다 | KODEX 200: 201개 중 30개, 합 82% |
+| 둘 이상 빠졌고 합이 1보다 작으며 `region`이 `overseas`나 `unknown`이다 | 쓰지 않는다 | KoAct 수소전력ESS인프라액티브: 60개 중 30개, 합 96% |
+
+- 마지막 두 줄은 값만으로 가를 수 없다. 해외와 국내를 섞은 ETF인데 국내 종목이 30개를 넘으면, 다시 맞춘 값도 30개에서 잘려 합이 1보다 작다. 그래서 분류표의 `region`으로 가른다.
+- `region`은 이름과 구성을 보고 사람이 정한다. 알 수 없는 6개는 `unknown`이다.
+  - 이름에 나라가 없고 30개에서 잘린 것: KoAct AI인프라액티브, KoAct 광통신&위성네트워크액티브, KoAct 수소전력ESS인프라액티브, TIGER 퓨처모빌리티액티브.
+  - 30개보다 적게 왔는데 셋이 빠진 것: KODEX 현대차로보틱스밸류체인TOP3플러스(11개 중 8개), TIGER 현대차LG전자고정피지컬AI밸류체인(16개 중 13개). 해외 종목이 섞였을 수 있다.
+- 공급원의 비중은 %로 소수 둘째 자리까지라 한 종목의 반올림 오차가 0.00005까지다. 합이 1에서 `0.00005 × 받은 개수`를 뺀 값 이상이면 1로 본다.
+
+### 12.7 종목이 테마에 드는 정도
+
+[roboframework.storage.theme_membership](../../../src/roboframework/storage/theme_membership.py)에 있다. 저장하지 않고 쓸 때 계산한다. 그래야 방법을 바꿔 견줄 수 있다.
+
+[theme_snapshot](../../../src/roboframework/storage/theme_membership.py#theme_snapshot)`(store, taxonomy, moment, *, market=KR, taxonomy_day=None, max_age_days=14) -> ThemeSnapshot`
+
+- **분류**: `moment`의 한국 날짜에 유효한 줄만 쓴다. 그날 유효한 줄이 없으면 테마가 없다.
+- **구성**: 이은 ETF마다 `received_at`이 `moment`보다 늦지 않은 것 가운데 가장 최근의 `received`나 `withheld`를 쓴다. `max_age_days`일 전까지만 거슬러 본다. 가장 최근이 `withheld`면 앞의 목록을 되살려 쓰지 않는다.
+- **과거에 지금의 분류를 쓰기**: `taxonomy_day`를 따로 줄 때만 된다. 그날이 `moment`의 날짜보다 늦으면 결과의 `is_hindsight`가 참이다. 지금 살아남아 유행하는 테마를 미리 아는 것이므로 성과를 재는 데 쓰면 안 된다.
+
+결과는 [ThemeSnapshot](../../../src/roboframework/storage/theme_membership.py#ThemeSnapshot)(`moment`, `taxonomy_day`, `is_hindsight`, `themes`)이고, 작은 테마와 큰 테마마다 [ThemeMembership](../../../src/roboframework/storage/theme_membership.py#ThemeMembership)이 있다.
+
+| 값 | 뜻 |
+| --- | --- |
+| `etf_count` | 목록을 아는 ETF 수. 담은 ETF의 비율의 분모다 |
+| `weighted_etf_count` | 그 가운데 비중을 쓸 수 있는 ETF 수. 평균 비중의 분모다 |
+| `oldest_received_at` | 쓴 구성 가운데 가장 오래된 것을 받은 시각. ETF가 없으면 `None`이다 |
+| `members` | 종목 코드별 [ThemeMember](../../../src/roboframework/storage/theme_membership.py#ThemeMember). 비율, 비중이 큰 순서다 |
+
+| `ThemeMember`의 값 | 뜻 | 좋은 점 | 나쁜 점 |
+| --- | --- | --- | --- |
+| `holder_ratio` | 그 테마의 ETF 가운데 이 종목을 담은 비율 | 여러 운용사가 함께 그 테마로 본다는 뜻이다. 큰 회사에 쏠리지 않는다 | ETF가 하나뿐인 테마는 모두 1이 된다 |
+| `average_weight` | 비중을 쓸 수 있는 ETF의 평균 비중. 담지 않은 ETF는 0이다. 그런 ETF가 없으면 `None`이다 | ETF가 하나여도 차이가 난다 | 시가총액이 큰 종목이 늘 높다 |
+
+- 둘을 곱하거나 더해 점수 하나로 만들지 않는다. 섞는 비율을 정할 근거가 없다. 어느 쪽이 맞는지는 모델과 실험이 가린다.
+- 담은 것이 다른 국내 ETF이면 종목으로 세지 않는다.
+- 30종목을 넘는 ETF가 있는 테마는 작은 종목의 값이 실제보다 낮다.
+
+### 12.8 테마끼리 겹치는 정도
+
+`ThemeSnapshot.overlap(first, second)`는 두 테마의 평균 비중을 벡터로 본 코사인 유사도다. 0이면 함께 담은 종목이 없고 1이면 비중의 모양이 같다. 한쪽이라도 비중을 쓸 수 있는 ETF가 없으면 모르는 것이므로 `None`이다. `overlaps(theme_ids)`는 준 테마의 모든 쌍을 큰 것부터 돌려주고 모르는 쌍은 뺀다.
+
+첫 분류표와 2026-12-17의 구성으로 0.7 이상인 쌍이다.
+
+| 두 테마 | 겹치는 정도 |
+| --- | --- |
+| 반도체 전반, 메모리·HBM | 0.87 |
+| 반도체 전반, 데이터센터·AI 인프라 | 0.84 |
+| AI 전반, 데이터센터·AI 인프라 | 0.78 |
+| 2차전지 전반, 전고체 배터리 | 0.78 |
+| 로봇 전반, 휴머노이드·피지컬 AI | 0.78 |
+| 바이오·헬스케어 전반, 바이오시밀러·위탁생산 | 0.78 |
+| 전기차·자율주행, 자동차·부품 | 0.77 |
+| 반도체 전반, AI 전반 | 0.74 |
+
+- 초안에서는 반도체 전반과 AI 전반이 0.89였다. 인공지능으로 종목을 고르는 시장 전체 상품 둘을 AI 전반에서 뺀 뒤 낮아졌다.
+- 구성은 날마다 바뀌므로 이 표는 예다. 쓸 때는 그날의 값을 계산한다. 겹치는 테마의 통계량을 서로 다른 근거 둘로 세지 않도록 쓰는 쪽이 이 값을 함께 본다.

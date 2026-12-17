@@ -11,6 +11,11 @@ from roboframework.collector.daily_bars import (
     RawResult,
     is_raw_day_published,
 )
+from roboframework.collector.etf_components import (
+    EtfCollection,
+    EtfComponentCollector,
+    EtfComponentSource,
+)
 from roboframework.collector.failures import CollectionStopped
 from roboframework.collector.master_files import (
     MasterCollection,
@@ -31,6 +36,9 @@ __all__ = [
     "DailyBarCollector",
     "DailyCollection",
     "DayResult",
+    "EtfCollection",
+    "EtfComponentCollector",
+    "EtfComponentSource",
     "GroupResult",
     "MasterCollection",
     "MasterFileCollector",

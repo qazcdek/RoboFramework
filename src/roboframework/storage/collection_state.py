@@ -129,6 +129,11 @@ class FailureLog:
         path = _named_path(self._data_dir, _FAILURE_KIND, market, collector)
         write_json(path, _VERSION, {"failures": content})
 
+    def clear(self, market: Market, collector: str) -> None:
+        """모든 실패를 지운다. 깨진 파일도 읽지 않고 빈 기록으로 바꾼다."""
+        path = _named_path(self._data_dir, _FAILURE_KIND, market, collector)
+        write_json(path, _VERSION, {"failures": {}})
+
 
 class CallCountLog:
     """공급원마다 날짜별 API 호출 수를 JSON 파일에 둔다.

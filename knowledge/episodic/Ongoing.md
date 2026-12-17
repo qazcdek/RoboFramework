@@ -679,6 +679,7 @@
 - 2026-12-17: **테마 파일은 거의 갱신되지 않는다.** 압축 안의 날짜가 2025-11-06이다. 테마 302개, 종목 2,333개이고 그 가운데 2,067개가 지금 상장된 주권이다. 2025-11-06 뒤에 상장일이 있는 주권 129개 가운데 15개만 들어 있고, "신규 상장주" 69개 가운데 지금도 상장된 것의 상장일은 2018~2020년이다. 업종 이름 파일은 2026-05-21에 만든 것이다. 그래서 빠진 날의 손실은 작고, 테마의 장세를 재는 자료로는 약하다. 날마다 바뀌는 것은 종목 파일의 업종 코드와 지수 구성이다.
 - 2026-12-17: 테마 공급원을 조사해 참고 자료에 넣었다(E468). 한국투자증권의 ETF 구성 조회가 국내 테마 ETF의 종목과 비중을 30개까지 주는 것을 확인했다.
 - 2026-12-17: 국내 ETF의 구성을 한국투자증권에서 받는 것을 수락했다(E498). 국내 상장 ETF 1,201개를 실제로 모두 불러 오류가 없었다. 테마 분류표의 초안(큰 테마 10개, 작은 테마 49개)을 실제 구성과 견줬다.
+- 2026-12-17: 국내 상장 ETF 모두의 구성을 날짜별로 저장하는 것과 테마 분류표를 수락했다(E516). 큰 테마 10개, 작은 테마 50개에 ETF 335개를 이었고 2026-12-18부터 유효하다. 원유·가스 기업, 명품, 핀테크, 농업, 희토류·금광은 구성이 오는 ETF가 없어 종목이 없다. 분류가 그날부터 유효하므로 과거의 검증은 자료가 쌓인 뒤에 한다.
 
 ### 결정 사항
 - 없음
@@ -706,6 +707,19 @@
 - `tests/unit/roboframework/collector/test_master_collector.py`
 - `reference/api/kis/종목마스터파일.md`
 - `reference/research/테마공급원.md`
+- `src/roboframework/collector/failures.py`
+- `src/roboframework/storage/collection_state.py`
+- `src/roboframework/collector/etf_components.py`
+- `src/roboframework/storage/etf_components.py`
+- `src/roboframework/storage/theme_data/theme_exclusions.csv`
+- `src/roboframework/storage/theme_data/theme_links.csv`
+- `src/roboframework/storage/theme_data/themes.csv`
+- `src/roboframework/storage/theme_membership.py`
+- `src/roboframework/storage/theme_taxonomy.py`
+- `tests/unit/roboframework/collector/test_etf_collector.py`
+- `tests/unit/roboframework/storage/test_etf_components.py`
+- `tests/unit/roboframework/storage/test_theme_membership.py`
+- `tests/unit/roboframework/storage/test_theme_taxonomy.py`
 
 ## M2-T8 통계량과 예측값으로 강화학습 매매 정책을 학습하고 백테스트
 

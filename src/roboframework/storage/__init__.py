@@ -24,10 +24,32 @@ from roboframework.storage.daily_bars import (
     RawDailyBarStore,
     check_adjusted_days,
 )
+from roboframework.storage.etf_components import (
+    EtfComponentStore,
+    EtfHolding,
+    EtfSnapshot,
+    EtfStatus,
+)
 from roboframework.storage.files import StorageError
 from roboframework.storage.master_files import MasterFile, MasterFileStore
 from roboframework.storage.minute_bars import MinuteBarError, MinuteBarStore, check_minute_bars
 from roboframework.storage.reference_data import IndexCloseStore, SecurityGroupStore
+from roboframework.storage.theme_membership import (
+    ThemeMember,
+    ThemeMembership,
+    ThemeSnapshot,
+    has_usable_weights,
+    theme_snapshot,
+)
+from roboframework.storage.theme_taxonomy import (
+    Theme,
+    ThemeExclusion,
+    ThemeLink,
+    ThemeRegion,
+    ThemeSource,
+    ThemeTaxonomy,
+    load_theme_taxonomy,
+)
 
 __all__ = [
     "AdjustedDailyBarStore",
@@ -39,6 +61,10 @@ __all__ = [
     "CollectionRecord",
     "CollectionStatus",
     "DailyBarError",
+    "EtfComponentStore",
+    "EtfHolding",
+    "EtfSnapshot",
+    "EtfStatus",
     "FailureLog",
     "FailureRecord",
     "IndexCloseStore",
@@ -51,6 +77,18 @@ __all__ = [
     "StopLog",
     "StopRecord",
     "StorageError",
+    "Theme",
+    "ThemeExclusion",
+    "ThemeLink",
+    "ThemeMember",
+    "ThemeMembership",
+    "ThemeRegion",
+    "ThemeSnapshot",
+    "ThemeSource",
+    "ThemeTaxonomy",
     "check_adjusted_days",
     "check_minute_bars",
+    "has_usable_weights",
+    "load_theme_taxonomy",
+    "theme_snapshot",
 ]

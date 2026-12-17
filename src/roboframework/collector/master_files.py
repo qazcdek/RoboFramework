@@ -12,7 +12,7 @@ from typing import Protocol
 
 from roboframework.collector.failures import CollectionStopped, FailureGuard
 from roboframework.market import Market
-from roboframework.marketdata import FailureKind, MarketDataError
+from roboframework.marketdata import MarketDataError
 from roboframework.marketdata.kis import KisMasterFile
 from roboframework.storage import MasterFileStore, StopLog, StopRecord
 
@@ -85,7 +85,7 @@ class MasterFileCollector:
         for file, guard in self._guards.items():
             try:
                 # or의 오른쪽에 두면 앞 파일이 멈춘 뒤로 불리지 않는다.
-                start_stop = _start(guard)
+                start_stop = guard.start_anyway()
                 first_stop = first_stop or start_stop
                 today = self._today()
                 stored = guard.storage(
@@ -162,18 +162,6 @@ class MasterFileCollector:
 
     def _today(self) -> date:
         return self._clock().astimezone(_MARKET.timezone).date()
-
-
-def _start(guard: FailureGuard) -> CollectionStopped | None:
-    """실행을 시작한다. 멈춤 기록이 깨졌으면 그 멈춤을 돌려주고 계속하게 한다."""
-    try:
-        guard.start()
-    except CollectionStopped as stop:
-        if stop.record.kind != FailureKind.STORAGE:
-            raise
-        # 멈춤 기록은 잃어도 되지만 오늘의 파일은 되살릴 수 없다.
-        return stop
-    return None
 
 
 def _absent_weekdays(stored: Iterable[date], start: date, end: date) -> tuple[date, ...]:

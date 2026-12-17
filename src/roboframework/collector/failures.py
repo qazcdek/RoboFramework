@@ -176,6 +176,17 @@ class FailureGuard:
         ):
             raise CollectionStopped(self._open_stop)
 
+    def start_anyway(self) -> CollectionStopped | None:
+        """start()와 같되, 멈춤 기록이 깨졌으면 그 멈춤을 돌려주고 계속하게 한다."""
+        try:
+            self.start()
+        except CollectionStopped as stop:
+            if stop.record.kind != FailureKind.STORAGE:
+                raise
+            # 멈춤 기록은 잃어도 되지만, 지나가면 되살릴 수 없는 자료가 있다.
+            return stop
+        return None
+
     def call[T](
         self,
         fetch: Callable[[], T],
@@ -253,6 +264,24 @@ class FailureGuard:
             return None if record is None else record.failed_at
 
         return in_turn(items, failed_at)
+
+    def in_turn_anyway[T](
+        self, items: Iterable[T], key: Callable[[T], str]
+    ) -> tuple[list[T], CollectionStopped | None]:
+        """in_turn()과 같되, 실패 기록이 깨졌으면 비우고 원래 순서와 그 멈춤을 돌려준다."""
+        items = list(items)
+        try:
+            return self.in_turn(items, key), None
+        except CollectionStopped as stop:
+            self._failed = {}
+            log = self._failures
+            try:
+                log.clear(_MARKET, self._collector)
+            except OSError as error:
+                # 비우지도 못하면 이 수집기는 실패를 적지 않는다. 쓰려다 멈추면 나머지를 못 받는다.
+                _LOG.error("cannot clear the failures of %s: %s", self._collector, error)
+                self._failures = None
+            return items, stop
 
     def finish(self) -> None:
         """할 일을 끝까지 마쳤다. 남은 멈춤을 푼다."""
