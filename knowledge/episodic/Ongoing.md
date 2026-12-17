@@ -624,6 +624,7 @@
 - 2026-12-17: 사용자가 요청해(E412) 조사를 시작했다.
 - 2026-12-17: 장세 값 다섯(120일 평균 대비 KOSPI, 20일 변동성, 60일 평균 위 종목의 비율, 종목 수익률의 흩어짐, 거래대금의 20일 대 120일 비)으로 나눠 지표 다섯의 예측력을 쟀다(2020-09~2022-07의 462일, 기간의 중앙값으로 둘로 나눔, 임시 스크립트). 장세에 따른 차이 25개의 t는 모두 절댓값 1.7 이하다. 200종목 평균의 다음 20거래일 수익률은 흩어짐이 클 때 +0.6%, 작을 때 -3.6%(t 2.7)로 가장 크게 갈렸고 나머지는 t 1.7 이하다. 30개를 시험한 값이고, KOSPI의 추세는 이 기간에 한 번만 바뀌어 장세의 효과와 시기의 차이를 가를 수 없다.
 - 2026-12-17: 장세 지표의 조사를 마치고 참고 자료에 넣었다. 잠근 기간의 장세에 관한 문장은 뺐다. 바로 계산할 9개와, 종목 지표와 곱해 볼 네 쌍(변동성 × 단기 되돌림, 약세장·분산 × 모멘텀, 거래 과열 × 종목 변동성, 횡단면 분산 × 모멘텀)을 골랐다.
+- 2026-12-17: 테마·업종 원본을 받는 코드와 날짜별로 저장하는 코드를 수락했다(E449, E456). data는 두 번 반려했다(E450, E453). 파일 서버가 응답하지 않아 실제로 받은 것은 아직 없다. 날마다 받는 일은 수집 서비스(M2-T2)가 맡는다.
 
 ### 결정 사항
 - 없음
@@ -635,3 +636,14 @@
 - `reference/research/장세지표목록.md`
 - `knowledge/semantic/ProductVision.md`
 - `knowledge/semantic/Facts.md`
+- `knowledge/semantic/design/Data.md`
+- `knowledge/semantic/design/Connectors.md`
+- `knowledge/prospective/Issue.md`
+- `src/roboframework/marketdata/kis.py`
+- `src/roboframework/storage/__init__.py`
+- `src/roboframework/storage/master_files.py`
+- `src/roboframework/collector/__init__.py`
+- `src/roboframework/collector/master_files.py`
+- `tests/unit/roboframework/marketdata/test_kis.py`
+- `tests/unit/roboframework/storage/test_master_files.py`
+- `tests/unit/roboframework/collector/test_master_collector.py`

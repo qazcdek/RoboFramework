@@ -1,13 +1,13 @@
 # 시세 저장과 수집 설계
 
-이 문서는 국내 1분봉과 일봉을 사용자 컴퓨터의 Parquet 파일로 저장하고 읽는 저장소 `roboframework.storage`와, 시장 데이터 공급원에서 1분봉과 일봉을 받아 쌓는 수집기 `roboframework.collector`의 상세 설계다. 매일 정해진 때 돌리는 서비스, 명령줄 도구는 다루지 않는다. 봉과 종목 타입, 시장 데이터 공급원은 [외부 연결 설계](Connectors.md#6-시장-데이터-연결)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
+이 문서는 국내 1분봉과 일봉을 사용자 컴퓨터의 Parquet 파일로 저장하고 읽는 저장소 `roboframework.storage`와, 시장 데이터 공급원에서 1분봉과 일봉을 받아 쌓는 수집기 `roboframework.collector`의 상세 설계다. 한국투자증권의 테마·업종 파일을 날마다 원본 그대로 쌓는 일도 다룬다([11절](#11-테마업종-원본)). 매일 정해진 때 돌리는 서비스, 명령줄 도구는 다루지 않는다. 봉과 종목 타입, 시장 데이터 공급원은 [외부 연결 설계](Connectors.md#6-시장-데이터-연결)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
 ## 1. 원칙
 
 - 시세는 사용자 데이터 폴더 아래 `marketdata/`에만 둔다. 데이터 폴더의 위치는 부르는 쪽이 준다(S15).
 - `pyarrow`는 `roboframework.storage` 안에서만 가져온다([엔진 설계 1절](Engine.md#1-프로젝트-구성)). 공개 인터페이스에 `pyarrow` 타입을 내지 않는다.
 - 저장소는 공급원을 모르고, 수집기는 시세 공급원과 저장소의 공개 인터페이스만 안다. 실패는 공급원마다 다른 코드가 아니라 종류(`FailureKind`)로 처리한다([8절](#8-실패-처리)).
-- 서버는 분봉을 최근 1년치만 보관한다. 빠뜨린 날은 1년 뒤에 되살릴 수 없으므로, 확실하지 않은 것을 "받았다"나 "거래 없음"으로 적지 않는다.
+- 서버는 분봉을 최근 1년치만 보관한다. 빠뜨린 날은 1년 뒤에 되살릴 수 없으므로, 확실하지 않은 것을 "받았다"나 "거래 없음"으로 적지 않는다. 테마·업종 파일은 지나간 날의 것을 아예 받을 수 없다([11절](#11-테마업종-원본)).
 - 한 데이터 폴더에는 수집기 하나만 쓴다(분봉과 일봉을 동시에 돌리지 않는다). 여러 프로세스가 함께 쓰는 경우는 다루지 않는다. 읽기는 언제든 된다. 다만 수정주가를 바꿔 쓰는 동안의 읽기는 오류가 날 수 있다([6.5](#65-바꿔-쓰다가-멈췄을-때)).
 
 ## 2. 패키지 구조
@@ -21,13 +21,15 @@ src/roboframework/
 │   ├── minute_bars.py     # 1분봉 저장소
 │   ├── daily_bars.py      # 일봉 저장소(원주가, 수정주가)
 │   ├── reference_data.py  # 증권그룹과 지수 종가 저장소
+│   ├── master_files.py    # 테마·업종 원본 저장소
 │   ├── collection_log.py  # 분봉의 날짜·종목별 수집 기록
 │   └── collection_state.py # 멈춤과 실패 기록, API 호출 수, 수정주가의 진행
 └── collector/
     ├── __init__.py        # 공개 심볼을 다시 내보냄
     ├── failures.py        # 실패 처리(다시 시도, 멈춤, 알림)
     ├── minute_bars.py     # 1분봉 수집기
-    └── daily_bars.py      # 일봉, 증권그룹, 지수 종가 수집기
+    ├── daily_bars.py      # 일봉, 증권그룹, 지수 종가 수집기
+    └── master_files.py    # 테마·업종 원본 수집기
 ```
 
 [roboframework.storage](../../../src/roboframework/storage/__init__.py)와 [roboframework.collector](../../../src/roboframework/collector/__init__.py)는 부르는 쪽이 쓰는 심볼만 다시 내보낸다.
@@ -45,6 +47,8 @@ src/roboframework/
 | 수정주가 쓰기 상태 | `marketdata/daily_adjusted/<시장>/state.json` |
 | 증권그룹 | `marketdata/security_group/<시장>/groups.json` |
 | 지수 종가 | `marketdata/index_daily/<시장>/<지수>.parquet` |
+| 테마·업종 원본 | `marketdata/master_file/<시장>/<연도>/<YYYY-MM-DD>/<파일 이름>.zip` |
+| 테마·업종 원본의 받은 기록 | `marketdata/master_file/<시장>/<연도>/<YYYY-MM-DD>/<파일 이름>.json` |
 | 멈춤 기록 | `marketdata/collection_stop/<시장>/<수집 단계>.json` |
 | 실패 기록 | `marketdata/collection_failure/<시장>/<수집 단계>.json` |
 | API 호출 수 | `marketdata/api_calls/<시장>/<공급원>.json` |
@@ -307,7 +311,7 @@ src/roboframework/
 
 ## 8. 실패 처리
 
-분봉 수집기와 일봉 수집기가 함께 쓴다. [roboframework.collector.failures](../../../src/roboframework/collector/failures.py)에 있다. 공급원은 실패를 [에러 종류](Connectors.md#63-에러-종류)로 알려 주고, 수집기는 종류만 보고 아래 표대로 한다.
+모든 수집기가 함께 쓴다. [roboframework.collector.failures](../../../src/roboframework/collector/failures.py)에 있다. 공급원은 실패를 [에러 종류](Connectors.md#63-에러-종류)로 알려 주고, 수집기는 종류만 보고 아래 표대로 한다.
 
 ### 8.1 처리표
 
@@ -341,7 +345,7 @@ src/roboframework/
 
 - [StopRecord](../../../src/roboframework/storage/collection_state.py#StopRecord): 멈춤 하나. `collector`(수집 단계), `kind`(에러 종류의 글자), `code`, `day`, `symbol`(멈춘 날과 종목. 해당이 없으면 `None`), `action`(사용자가 할 일), `stopped_at`, `resume_at`(다시 시작할 수 있는 시각. 사용자가 먼저 고쳐야 하면 `None`), `resolved_at`(풀린 시각. 아직이면 `None`). `is_open`은 풀리지 않았으면 참이다.
 - [StopLog](../../../src/roboframework/storage/collection_state.py#StopLog)`(data_dir)`: 수집 단계마다 마지막 멈춤 하나를 JSON 파일에 둔다. `read(market, collector) -> StopRecord | None`, `read_all(market) -> tuple[StopRecord, ...]`, `write(market, record) -> None`. 시각은 UTC로 저장한다.
-- 수집 단계의 이름: `minute_bars`, `daily_raw`, `index_close`, `interest_rate`, `security_group`, `daily_adjusted`.
+- 수집 단계의 이름: `minute_bars`, `daily_raw`, `index_close`, `interest_rate`, `security_group`, `daily_adjusted`, `master_theme`, `master_sector`, `master_kospi`, `master_kosdaq`.
 - 다음 실행이 멈춘 곳(같은 날과 종목)을 성공하거나 끝까지 마치면 `resolved_at`을 적는다. 기록은 지우지 않는다. `STORAGE`는 끝까지 마쳤을 때만 푼다. 읽기가 된다고 쓰기도 되는 것은 아니기 때문이다.
 - 멈춤 기록이 깨졌으면 `STORAGE`로 한 번 멈추면서 새 기록으로 바꿔 쓴다. 시세가 아니라 상태라서 잃어도 되고, 깨진 채로 두면 수집이 계속 막힌다.
 - 멈춤 기록을 쓰지 못해도(디스크가 가득 찼을 때) 로그와 알림과 예외는 그대로 나간다.
@@ -366,7 +370,7 @@ src/roboframework/
 
 ### 8.6 실패한 것의 차례
 
-늘 실패하는 종목이나 날이 있으면 그 앞에서 멈춘다. 다음 실행이 같은 순서로 물으면 거기서 다시 멈춰 뒤의 것을 영영 받지 못한다. 그래서 두 수집기가 모두 다음 차례를 따른다.
+늘 실패하는 종목이나 날이 있으면 그 앞에서 멈춘다. 다음 실행이 같은 순서로 물으면 거기서 다시 멈춰 뒤의 것을 영영 받지 못한다. 그래서 분봉과 일봉 수집기가 모두 다음 차례를 따른다. 테마·업종 원본은 파일마다 따로 처리하므로 차례가 필요 없다([11.4](#114-실패)).
 
 - 전에 실패하지 않은 것을 먼저, 원래 순서대로 묻는다.
 - 그 뒤에 실패한 것을 마지막으로 실패한 지 오래된 것부터 묻는다. 다시 실패하면 맨 뒤로 간다.
@@ -493,3 +497,69 @@ src/roboframework/
 | [test_collection_state](../../../tests/unit/roboframework/storage/test_collection_state.py) | 8.3, 8.6, 9.2, 9.4절: 멈춤과 실패 기록, 호출 수, 수정주가 진행의 쓰고 읽기와 깨진 파일 |
 | [test_failures](../../../tests/unit/roboframework/collector/test_failures.py) | 8절: 종류마다의 다시 시도와 멈춤, 횟수 세기, 멈춤 기록과 풀림, 알림, 키 숨기기 |
 | [test_daily_collector](../../../tests/unit/roboframework/collector/test_daily_collector.py) | 9절: 원주가의 빠진 날과 호출 한도, 지수와 증권그룹, 금리, 수정주가를 다시 받는 신호, 멈춘 뒤 이어 받기 |
+| [storage/test_master_files](../../../tests/unit/roboframework/storage/test_master_files.py) | 11.1, 11.2절: 바이트 그대로 쓰고 읽기, 한국 날짜, 덮어쓰지 않기, 깨진 파일과 받은 기록 |
+| [test_master_collector](../../../tests/unit/roboframework/collector/test_master_collector.py) | 11.3, 11.4절: 하루 한 번 받기, 파일마다의 성공과 실패, 자정 넘기기, 빠진 날, 빠진 날 찾기와 멈춤 기록이 깨져도 받기, 다른 단계와의 독립 |
+
+## 11. 테마·업종 원본
+
+한국투자증권의 파일 넷(`theme_code.mst` 테마, `idxcode.mst` 업종 이름, `kospi_code.mst` 코스피 종목, `kosdaq_code.mst` 코스닥 종목)을 날마다 받은 압축 파일 그대로 쌓는다(사용자 결정 E436). 서버는 지금의 파일만 주므로, 받지 않은 날의 분류는 되살릴 수 없다. 내용은 여기서 해석하지 않는다. 해석을 잘못해도 원본이 남아 있으면 다시 읽을 수 있기 때문이다.
+
+### 11.1 폴더와 파일
+
+```text
+marketdata/master_file/KR/2026/2026-12-17/
+├── theme_code.mst.zip     # 서버가 준 바이트 그대로
+├── theme_code.mst.json    # 받은 기록
+├── idxcode.mst.zip
+├── idxcode.mst.json
+├── kospi_code.mst.zip
+├── kospi_code.mst.json
+├── kosdaq_code.mst.zip
+└── kosdaq_code.mst.json
+```
+
+```json
+{"version": 1, "received_at": "2026-12-17T11:40:03+00:00", "byte_count": 48213, "sha256": "<64자리 16진수>"}
+```
+
+- **폴더의 날짜**는 다 받은 순간의 한국 날짜다. 거래일이 아니라 받은 날이다. 주말과 휴장일에 받아도 그날 폴더에 둔다.
+- **`received_at`**은 다 받은 순간이고 UTC로 적는다. 뜻은 "이 시각에 서버가 주고 있던 분류"뿐이다. 서버가 파일을 언제 바꾸는지 확인하지 못했으므로, 장 시작 전이나 자정 직후에 받은 파일이 그날의 분류인지 앞 거래일의 분류인지는 알 수 없다.
+- 그래서 쓰는 쪽은 폴더의 날짜를 "그날의 분류"로 읽지 않는다. 어떤 시각의 판단에는 `received_at`이 그 시각보다 늦지 않은 파일만 쓴다. 예를 들어 12월 17일 20시 40분에 받은 파일은 17일 장중의 판단에 쓰지 않고 18일 장부터 쓴다. 이렇게 하면 서버가 언제 바꾸든 미래의 분류가 섞이지 않는다.
+- **체크섬**은 압축 파일 바이트의 SHA-256이다.
+- 파일 두 개의 순서: 받은 기록을 먼저, 압축 파일을 나중에 쓴다. 압축 파일이 있으면 받은 것이다. 사이에 멈추면 받은 기록만 남는데, 받지 않은 것으로 보고 다음에 둘 다 새로 쓴다.
+
+### 11.2 저장소
+
+[roboframework.storage.master_files](../../../src/roboframework/storage/master_files.py)에 있다. [MasterFileStore](../../../src/roboframework/storage/master_files.py#MasterFileStore)`(data_dir)`는 공급원을 모르고 파일 이름을 글자로 받는다. `name`은 영문 소문자, 숫자, `_`로 된 이름에 `.mst`를 붙인 것이고, 아니면 `ValueError`다.
+
+- `write(market, name, content: bytes, received_at: datetime) -> date`: 받은 시각의 시장 날짜에 저장하고 그 날짜를 돌려준다. 그날 파일이 이미 있으면 바꾸지 않고 `FileExistsError`다. `content`가 비었으면 `ValueError`, `bytes`가 아니면 `TypeError`이고, `received_at`은 `require_aware`로 검사한다.
+- `read(market, name, day) -> MasterFile | None`: 저장하지 않았으면 `None`이다. 받은 기록이 없거나 형식이 틀리거나, 크기나 체크섬이 다르거나, 받은 시각의 날짜가 폴더와 다르면 `StorageError`다.
+- `stored_days(market, name, start, end) -> frozenset[date]`: 압축 파일이 있는 날(양 끝 포함). 파일이 있는지만 보고 깨졌는지는 보지 않는다. [11.1](#111-폴더와-파일)의 경로와 다른 이름의 폴더와 파일(`2026-12-17 copy`, `2026-12-17.bak` 등)은 건너뛴다. 사람이나 백업 프로그램이 만든 것 때문에 수집이 멈추지 않게 하기 위해서다. 읽을 권한이 없는 폴더의 날도 오류 없이 저장하지 않은 날로 보이므로, 받은 날이 빠진 날로 나오면 폴더 권한도 확인한다. `start`가 `end`보다 늦으면 `ValueError`다.
+- [MasterFile](../../../src/roboframework/storage/master_files.py#MasterFile): `name`, `received_at`(시장 시간대), `content`.
+
+### 11.3 수집기
+
+[roboframework.collector.master_files](../../../src/roboframework/collector/master_files.py)에 있다. [MasterFileCollector](../../../src/roboframework/collector/master_files.py#MasterFileCollector)의 인자는 모두 키워드 전용이다. `source`는 [MasterFileSource](../../../src/roboframework/collector/master_files.py#MasterFileSource)(`download_master(file: KisMasterFile) -> bytes`를 주는 `Protocol`, `KisMarketDataSource`)이고, `data_dir`, `clock`, `sleep`, `on_stop`은 [9.1](#91-만들기)과 같다.
+
+`collect() -> MasterCollection`은 파일 넷을 하나씩 본다. 매일 도는 서비스가 이것을 부른다. 오늘 것을 모두 본 뒤에 빠진 날을 찾는다.
+
+- 오늘(한국 날짜) 것이 이미 있으면 공급원을 부르지 않고, 읽어서 깨지지 않았는지만 본다. 깨졌으면 `STORAGE`로 알린다. 오늘 안에 알아야 사용자가 그 파일을 지우고 다시 받을 수 있기 때문이다. 깨진 파일도 스스로 덮어쓰지 않는다.
+- 없으면 받아서 저장한다. 하루에 처음 받은 것이 그날의 파일이고, 같은 날 다시 실행해도 바꾸지 않는다.
+- 받는 사이에 자정이 지나면 다 받은 날에 저장한다. 앞 날은 빠진 날이 된다. 전날의 분류였다고 확신할 수 없기 때문이다.
+- [MasterCollection](../../../src/roboframework/collector/master_files.py#MasterCollection): `collected`(이번에 저장함), `kept`(이미 있었음), `not_ready`(공급원이 `NOT_READY`로 알림), `missed`(아래의 빠진 날. 빠진 날이 있는 파일만).
+
+빠진 날은 오늘보다 앞의 평일 가운데 파일이 없는 날이다. 평일 휴장일에 실행하지 않았으면 그날도 들어간다. 휴장일을 가리려면 다른 단계의 자료(지수 종가)가 있어야 하는데, 그러면 그 단계의 실패가 이 단계에 번지기 때문이다.
+
+- `collect()`는 파일마다 처음 저장한 날 뒤의 최근 14일에서 빠진 날을 찾아 경고를 로그에 남기고 `missed`에 넣는다. 이미 받을 수 없는 날이라 실패로 세거나 멈추지 않는다. 찾다가 어떤 예외가 나도 로그에만 남기고 그 파일을 `missed`에서 뺀다. 알려 주는 기능이 받는 일을 막으면 안 되기 때문이다.
+- `find_missed(start, end) -> dict[KisMasterFile, tuple[date, ...]]`는 준 기간(양 끝 포함)의 빠진 날을 파일 넷 모두에 대해 돌려준다. 오늘과 그 뒤는 넣지 않는다. `start`가 `end`보다 늦으면 `ValueError`다. 공급원을 부르지 않는다.
+
+### 11.4 실패
+
+[8.1의 표](#81-처리표)를 파일마다 따로 따른다. 수집 단계의 이름, 횟수, 멈춤 기록, 알림이 파일마다 하나다(`master_theme`, `master_sector`, `master_kospi`, `master_kosdaq`).
+
+- 한 파일이 멈춰도 종류와 관계없이 나머지 파일을 모두 해 보고, 끝에 처음 난 `CollectionStopped`를 낸다. 그때까지 받은 파일은 저장되어 있다. 무엇이 멈췄는지는 `StopLog.read_all`로 모두 볼 수 있다.
+  - 일봉 수집기는 `TRANSIENT`나 `STORAGE`면 나머지 단계를 건너뛰지만([9.1](#91-만들기)) 여기서는 하지 않는다. 오늘 못 받으면 되살릴 수 없고, 파일이 넷뿐이라 더 해 보는 데 드는 것이 적기 때문이다. 서버가 응답하지 않으면 알림이 파일마다 하나씩 네 번 가고, 끝날 때까지 8분 20초쯤 걸린다(파일마다 시간 초과 30초 × 3번과 기다리기 5초, 30초).
+- 다시 시도할 수 있는 때는 그날 안뿐이다. 다음 실행이 다음 날이면 그날의 파일을 받을 뿐 멈춘 날은 빠진 날로 남는다. 그래서 서비스는 실패한 날에 몇 시간 간격으로 다시 부르는 편이 좋다. 이미 받은 파일은 다시 받지 않는다.
+- 멈춤 기록이 깨져 있으면 [8.3](#83-멈춤-기록)대로 `STORAGE`로 알리고 새 기록으로 바꿔 쓰되, 그 실행에서 오늘 것을 마저 받는다. 예외는 끝에 낸다. 멈춤 기록은 잃어도 되는 상태지만 오늘의 파일은 되살릴 수 없기 때문이다. 끝까지 마치면 그 멈춤은 풀린 것으로 적는다.
+- 공급원이 압축이 깨졌다고 알리면(`MALFORMED`) 저장하지 않는다.
+- 다른 단계와 서로 막지 않는다. `DailyBarCollector.collect`에 넣지 않고 클래스를 따로 두며, 다른 단계의 자료나 멈춤 기록을 보지 않는다. 서비스는 이 수집기와 다른 수집기를 부를 때 `CollectionStopped`를 따로 잡아, 하나가 멈춰도 다음 것을 부른다. 되살릴 수 없는 자료이고 금방 끝나므로 이것을 먼저 부르는 편이 좋다.

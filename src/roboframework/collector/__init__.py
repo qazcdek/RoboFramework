@@ -12,6 +12,11 @@ from roboframework.collector.daily_bars import (
     is_raw_day_published,
 )
 from roboframework.collector.failures import CollectionStopped
+from roboframework.collector.master_files import (
+    MasterCollection,
+    MasterFileCollector,
+    MasterFileSource,
+)
 from roboframework.collector.minute_bars import (
     DayResult,
     MinuteBarCollector,
@@ -27,6 +32,9 @@ __all__ = [
     "DailyCollection",
     "DayResult",
     "GroupResult",
+    "MasterCollection",
+    "MasterFileCollector",
+    "MasterFileSource",
     "MinuteBarCollector",
     "MissingDay",
     "RawResult",

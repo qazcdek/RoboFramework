@@ -25,6 +25,7 @@ from roboframework.storage.daily_bars import (
     check_adjusted_days,
 )
 from roboframework.storage.files import StorageError
+from roboframework.storage.master_files import MasterFile, MasterFileStore
 from roboframework.storage.minute_bars import MinuteBarError, MinuteBarStore, check_minute_bars
 from roboframework.storage.reference_data import IndexCloseStore, SecurityGroupStore
 
@@ -41,6 +42,8 @@ __all__ = [
     "FailureLog",
     "FailureRecord",
     "IndexCloseStore",
+    "MasterFile",
+    "MasterFileStore",
     "MinuteBarError",
     "MinuteBarStore",
     "RawDailyBarStore",
