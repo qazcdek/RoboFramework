@@ -12,7 +12,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from roboframework.backtest import PredictionTable, ResearchSettings, chance_threshold, quarter_of
+from roboframework.backtest import (
+    PredictionTable,
+    ResearchSettings,
+    chance_threshold,
+    fingerprint_returns,
+    quarter_of,
+)
 from roboframework.market import Market, require_aware
 from roboframework.models import Device, Experiment, experiment_to_json
 from roboframework.storage.files import StorageError, write_atomically
@@ -203,6 +209,10 @@ class ExperimentJournal:
         saved = read_predictions(path)
         if saved.table.fingerprint != attempt.result["prediction_fingerprint"]:
             raise StorageError(f"cannot read {path}: the predictions are not those of the result")
+        # 실제 수익률의 지문을 적기 전의 시도는 확인할 수 없다.
+        expected = attempt.result.get("return_fingerprint")
+        if expected is not None and fingerprint_returns(saved.returns) != expected:
+            raise StorageError(f"cannot read {path}: the returns are not those of the result")
         return saved
 
     def count(self) -> int:

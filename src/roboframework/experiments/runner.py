@@ -73,8 +73,7 @@ class _Outcome:
 
     summary: dict[str, object] | None = None
     error: str | None = None
-    prediction_name: str | None = None
-    predictions: DailyValues | None = None
+    predictions: PredictionTable | None = None
     returns: DailyValues | None = None
 
 
@@ -155,7 +154,7 @@ class ExperimentRunner:
             "agreement": {
                 **summarize_agreement(agreement, [item.number for item in members.attempts]),
                 "combined_rank_correlation": correlate_predictions(
-                    {day: table.on(day) for day in returns}, returns
+                    {day: table.order_on(day) for day in returns}, returns
                 ).mean,
             },
         }
@@ -164,8 +163,7 @@ class ExperimentRunner:
             self._load_data,
             _korean_day(started_at),
             self._settings.to_json(),
-            prediction_name=table.prediction_name,
-            predictions=_plain(table.days),
+            predictions=table,
             returns=returns,
             horizon_days=members.horizon_days,
             start=members.start,
@@ -202,8 +200,8 @@ class ExperimentRunner:
             try:
                 # 물려받을 종목을 고른 날과 정답이 없는 날의 예측은 견줄 것이 없다.
                 t_value = compare_errors(
-                    {day: theirs.predictions[day] for day in theirs.returns},
-                    {day: ours.predictions[day] for day in ours.returns},
+                    {day: theirs.predictions.on(day) for day in theirs.returns},
+                    {day: ours.predictions.on(day) for day in ours.returns},
                     ours.returns,
                     horizon_days=proposal.experiment.horizon_days,
                 )
@@ -253,13 +251,7 @@ class ExperimentRunner:
         outcome = self._run_process(work)
         seconds = round(time.monotonic() - began, 3)
         if outcome.error is None:
-            self._journal.save_predictions(
-                number,
-                PredictionTable(
-                    prediction_name=outcome.prediction_name, days=outcome.predictions
-                ),
-                outcome.returns,
-            )
+            self._journal.save_predictions(number, outcome.predictions, outcome.returns)
         self._journal.finish(
             number,
             finished_at=self._clock(),
@@ -351,8 +343,7 @@ def _run_experiment(
     )
     return _Outcome(
         summary=summarize(result),
-        prediction_name=result.predictions.prediction_name,
-        predictions=_plain(result.predictions.days),
+        predictions=result.predictions,
         returns=_plain(result.returns),
     )
 
@@ -362,25 +353,22 @@ def _run_combination(
     as_of: date,
     settings: str,
     *,
-    prediction_name: str,
-    predictions: DailyValues,
+    predictions: PredictionTable,
     returns: DailyValues,
     horizon_days: int,
     start: date,
     details: dict[str, object],
 ) -> _Outcome:
-    table = PredictionTable(prediction_name=prediction_name, days=predictions)
     run = run_predictions(
         data=load_data(),
         as_of=as_of,
-        predictions=table,
+        predictions=predictions,
         horizon_days=horizon_days,
         start=start,
         settings=ResearchSettings.from_json(settings),
     )
     return _Outcome(
-        summary=summarize_predictions(run, table) | details,
-        prediction_name=prediction_name,
+        summary=summarize_predictions(run, predictions, returns) | details,
         predictions=predictions,
         returns=returns,
     )

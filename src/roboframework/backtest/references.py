@@ -52,6 +52,8 @@ class ReferencePerformance:
     metrics: PerformanceMetrics
     adjusted_sharpe: float
     excess_correlation: float | None
+    blocked_buy_count: int
+    blocked_sell_count: int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -97,10 +99,19 @@ def run_references(
             skip_threshold=skip_threshold,
             annualization=settings.annualization,
         )
-        return measure(result.records, result.initial_equity, result.metrics)
+        return measure(
+            result.records,
+            result.initial_equity,
+            result.metrics,
+            blocked=(result.blocked_buy_count, result.blocked_sell_count),
+        )
 
     def measure(
-        records: Sequence[DailyRecord], initial_equity: Decimal, metrics: PerformanceMetrics
+        records: Sequence[DailyRecord],
+        initial_equity: Decimal,
+        metrics: PerformanceMetrics,
+        *,
+        blocked: tuple[int, int] = (0, 0),
     ) -> ReferencePerformance:
         index = backtest.initial_index
         return ReferencePerformance(
@@ -114,6 +125,8 @@ def run_references(
             excess_correlation=excess_correlation(
                 own, excess_returns(records, initial_equity=initial_equity, initial_index=index)
             ),
+            blocked_buy_count=blocked[0],
+            blocked_sell_count=blocked[1],
         )
 
     own = excess_returns(

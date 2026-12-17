@@ -8,7 +8,7 @@ import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from itertools import combinations, groupby
+from itertools import combinations
 
 from roboframework.market import Instrument
 from roboframework.models import RankCorrelation, correlate_predictions
@@ -19,6 +19,8 @@ from .predictions import PredictionTable
 
 # 같은 시세에서 나온 실제 수익률로 보는 차이.
 _SAME_RETURN = 1e-9
+# 순위 평균의 실제 차이는 종목이 수천 개여도 이 자리보다 훨씬 크다.
+_SCORE_DIGITS = 12
 
 type _DailyValues = Mapping[date, Mapping[Instrument, float]]
 
@@ -50,14 +52,15 @@ class PredictionAgreement:
 
 
 def combine_predictions(tables: Sequence[PredictionTable]) -> PredictionTable:
-    """순서는 순위의 평균으로, 크기는 순위마다의 예측의 평균으로 정한 예측 표.
+    """순서 점수는 순위의 평균이고, 값은 그 종목의 예측의 평균인 예측 표.
 
     @doc: knowledge/semantic/design/Backtest.md#611-예측-합치기
     """
     aligned = _align(tables)
     return PredictionTable(
         prediction_name=tables[0].prediction_name,
-        days={day: _combine_day([rows[day] for rows in aligned]) for day in aligned[0]},
+        days={day: _mean_value([rows[day] for rows in aligned]) for day in aligned[0]},
+        order={day: _mean_rank([rows[day] for rows in aligned]) for day in aligned[0]},
     )
 
 
@@ -108,6 +111,8 @@ def _align(tables: Sequence[PredictionTable]) -> list[dict[date, dict[Instrument
     for table in tables:
         if not isinstance(table, PredictionTable):
             raise TypeError(f"tables must hold PredictionTable, got {type(table).__name__}")
+        if table.order is not None:
+            raise ValueError("a combined table cannot be combined again")
     if len(tables) < 2:
         raise ValueError(f"need at least two tables, got {len(tables)}")
     names = {table.prediction_name for table in tables}
@@ -127,24 +132,15 @@ def _align(tables: Sequence[PredictionTable]) -> list[dict[date, dict[Instrument
     return aligned
 
 
-def _combine_day(rows: Sequence[Mapping[Instrument, float]]) -> dict[Instrument, float]:
-    if not rows[0]:
-        return {}
+def _mean_rank(rows: Sequence[Mapping[Instrument, float]]) -> dict[Instrument, float]:
     scores = [rank_scores(list(row.values())) for row in rows]
-    averages = dict(
-        zip(rows[0], (statistics.fmean(own) for own in zip(*scores, strict=True)), strict=True)
-    )
-    sizes = [
-        statistics.fmean(place)
-        for place in zip(*(sorted(row.values()) for row in rows), strict=True)
-    ]
-    combined: dict[Instrument, float] = {}
-    for _, group in groupby(sorted(averages, key=averages.__getitem__), key=averages.__getitem__):
-        tied = list(group)
-        size = statistics.fmean(sizes[len(combined) : len(combined) + len(tied)])
-        combined |= dict.fromkeys(tied, size)
-    # 표의 종목 순서를 지켜, 모델 하나의 표와 같은 모양이 되게 한다.
-    return {item: combined[item] for item in averages}
+    # 순위의 평균이 같은 종목이 실수 계산의 오차로 갈리면, 예측이 큰 것을 고르는 규칙이 빠진다.
+    means = (round(statistics.fmean(own), _SCORE_DIGITS) for own in zip(*scores, strict=True))
+    return dict(zip(rows[0], means, strict=True))
+
+
+def _mean_value(rows: Sequence[Mapping[Instrument, float]]) -> dict[Instrument, float]:
+    return {item: statistics.fmean(row[item] for row in rows) for item in rows[0]}
 
 
 def _shared_returns(

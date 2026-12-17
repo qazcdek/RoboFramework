@@ -14,7 +14,7 @@ from .series import AlignedSeries, Calendar, DailySeries, align_all
 from .windows import PREDICTION_DAYS
 
 # 하루의 가격 제한은 30%이고, 호가 단위로 내리면 이보다 조금 낮은 곳에서 멈춘다.
-_LOCKED_RISE = 0.29
+LOCKED_RISE = 0.29
 
 type _Answer = Callable[[AlignedSeries, int, int], float]
 
@@ -134,5 +134,5 @@ def _is_locked_up(aligned: AlignedSeries, position: int, price: float) -> bool:
     before = aligned.closes[position - 1]
     return (
         before is not None
-        and aligned.change_of_price(before, price, position - 1, position) >= _LOCKED_RISE
+        and aligned.change_of_price(before, price, position - 1, position) >= LOCKED_RISE
     )

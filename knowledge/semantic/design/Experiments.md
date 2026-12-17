@@ -42,7 +42,7 @@ src/roboframework/experiments/
 - `begin(proposal, settings, started_at) -> int`: 시도를 적고 번호를 준다.
 - `finish(number, *, finished_at, seconds, result=None, error=None) -> None`: 결과를 적는다. `result`와 `error` 가운데 하나만 준다. 시작하지 않았거나 이미 끝났으면 `ValueError`다.
 - `save_predictions(number, predictions: PredictionTable, returns) -> None`: 시작했고 끝나지 않은 시도에 예측을 적는다. 아니면 `ValueError`다.
-- `read_predictions(number) -> `[SavedPredictions](../../../src/roboframework/experiments/prediction_file.py#SavedPredictions): 성공한 시도의 예측. 성공하지 않았거나 파일이 없는 옛 시도면 `ValueError`다. 읽은 표의 지문이 `result.json`의 `prediction_fingerprint`와 다르면 깨진 것이라 `StorageError`다.
+- `read_predictions(number) -> `[SavedPredictions](../../../src/roboframework/experiments/prediction_file.py#SavedPredictions): 성공한 시도의 예측. 성공하지 않았거나 파일이 없는 옛 시도면 `ValueError`다. 읽은 표의 지문이 `result.json`의 `prediction_fingerprint`와 다르거나 실제 수익률의 지문이 `return_fingerprint`와 다르면 바뀐 것이라 `StorageError`다. `return_fingerprint`를 적기 전의 시도는 실제를 확인할 수 없어 예측만 본다.
 - `attempts() -> tuple[Attempt, ...]`: 번호 순서의 모든 시도. [Attempt](../../../src/roboframework/experiments/journal.py#Attempt)는 `number`, 위 두 파일의 값, `status`([AttemptStatus](../../../src/roboframework/experiments/journal.py#AttemptStatus). `unfinished`가 더 있다. 도는 중이거나 멈춘 것이다)를 가진다. `is_calibrated`는 [예측의 크기 맞추기](Models.md#14-예측의-크기-맞추기)를 켠 실험인지이고 합친 것이면 `None`이다. `members`는 합친 시도들의 번호이고 실험이면 비어 있다. `predictions.parquet`은 여기서 읽지 않으므로, 그 파일이 없는 옛 시도도 그대로 읽는다. 읽을 수 없는 파일이 있으면 그 파일의 경로를 담은 `StorageError`다.
 - `read(number) -> Attempt`: 번호의 시도.
 - `count() -> int`: 시도 횟수. 제안을 적다가 멈춘 빈 폴더와 읽을 수 없는 것도 센다.
@@ -65,11 +65,12 @@ src/roboframework/experiments/
 | `day` | date32 | 예측한 날 |
 | `market`, `asset_class`, `symbol` | string | 종목 |
 | `prediction` | float64 | 예측. 시도의 순위와 매매에 쓴 값 그대로다(무위험 수익률을 이미 뺐고, 크기를 맞추는 실험이면 맞춘 뒤의 값). |
-| `actual_return` | float64, 없을 수 있음 | 그 실험의 예측 대상이 재는 방법으로 잰 실제 수익률. 열린 구간 안에서 정답이 나오지 않는 마지막 날들과, 첫 검증일 앞에 미리 고른 날은 비어 있다. |
+| `actual_return` | float64, 없을 수 있음 | 그 실험의 예측 대상이 재는 방법으로 잰 실제 수익률. 열린 구간 안에서 정답이 나오지 않는 마지막 날들과, 첫 검증일 앞에 미리 고른 날은 그날의 모든 종목이 비어 있다. |
+| `order_score` | float64 | [합친 예측](#52-예측-합치기)의 파일에만 있는 열. 고르는 [순서 점수](Backtest.md#64-predictiontable) |
 
 - 검증 구간의 모든 날과, 검증 첫날에 [물려받을 고르는 날](Backtest.md#56-몫으로-나눈-매매)이 든다. 홀드아웃과 그 앞의 간격의 날은 없다.
 - 스키마의 메타데이터 `roboframework`에 JSON으로 `format_version`(1), `prediction_name`, `empty_days`(종목군이 없던 날. 행이 없어 따로 적는다)를 둔다.
-- 다 쓴 뒤 바꿔 넣는다. 읽을 수 없으면 경로를 담은 `StorageError`다.
+- 다 쓴 뒤 바꿔 넣는다. 읽을 수 없으면 경로를 담은 `StorageError`다. 한 날의 일부 종목만 실제가 비었거나 유한하지 않은 실제가 있어도 그렇다. 하루가 통째로 빈 것은 정답이 없는 날과 파일만으로는 구별되지 않아 [read_predictions](#3-시도-기록)가 지문으로 알아낸다.
 - 크기는 200종목 × 900일(18만 행)에 약 3MB로 어림한다(재지 않았다).
 
 ## 4. 결과의 요약
@@ -80,17 +81,18 @@ src/roboframework/experiments/
 | --- | --- |
 | `split` | 홀드아웃 경계의 날짜와 간격 |
 | `prediction_fingerprint` | 예측 표의 지문. 예측이 같은 두 실험을 알아보는 데 쓴다. |
-| `comparison`, `whole` | 비교 기간과 검증 구간 전체: `start`, `end`, `adjusted_sharpe`, `choice_count`, `total_return`(비용을 뺀 수익), `gross_return`(빼기 전 수익), `annual_cost`([한 해 비용](Backtest.md#37-비용의-크기)), `index_return`, `metrics`([성과 지표](Backtest.md#33-지표-정의) 전부. Sharpe, 정보비율, 최대 하락률, 회전율, 현금 비중 평균이 든다), `references`([견줄 기준](Backtest.md#68-견줄-기준) 셋의 같은 지표와 초과수익 상관). 매매할 수 없으면 `null` |
+| `return_fingerprint` | 예측 파일에 든 실제 수익률의 지문([fingerprint_returns](../../../src/roboframework/backtest/predictions.py#fingerprint_returns)). 날, 종목, 값의 SHA-256이고 종목이 없는 날은 넣지 않는다. |
+| `comparison`, `whole` | 비교 기간과 검증 구간 전체: `start`, `end`, `adjusted_sharpe`, `choice_count`, `total_return`(비용을 뺀 수익), `gross_return`(빼기 전 수익), `annual_cost`([한 해 비용](Backtest.md#37-비용의-크기)), `blocked_buy_count`와 `blocked_sell_count`([상한가·하한가로 잠겨](Backtest.md#52-run_backtest) 못 사고 못 판 횟수. 몫마다 센다), `index_return`, `metrics`([성과 지표](Backtest.md#33-지표-정의) 전부. Sharpe, 정보비율, 최대 하락률, 회전율, 현금 비중 평균이 든다), `references`([견줄 기준](Backtest.md#68-견줄-기준) 셋의 같은 지표, 초과수익 상관, 막힌 횟수). 매매할 수 없으면 `null` |
 | `folds` | 구간마다 네 날짜, `training_day_count`, `training`과 `validation`(순위 상관 평균 `rank_correlation`, 오차의 비 `error_ratio`, 치우침 `bias`, 고른 종목의 예상과 실제 평균과 그 차이 `selection`), `total_return`, `index_return`, `training_device`와 `inference_device`(학습하고 예측한 [장치](Models.md#128-장치-선택): 쓴 장치 `device`, 고른 값 `requested`, 까닭 `note`), `calibration`(예측의 크기를 맞춘 [값](Models.md#147-만드는-순서와-테스트) `market`과 `stock`, 검증 구간에서 잰 기울기 `slope`. 두 배율이 모두 0이면 `slope`만 `null`이고, 맞추지 않는 실험이면 전체가 `null`), `base_universe_share`와 `is_universe_changed`([기본 종목군과 겹치는 비율](Backtest.md#69-기본-종목군과-겹치는-비율)과, 2%를 넘게 바뀌었는지), `kelly`(고르는 날마다의 실제 주식 비중과 [켈리 참고 범위](Backtest.md#610-켈리-참고-범위)의 목록. 크기를 맞추지 않는 실험이면 `null`) |
 
 날마다의 예측은 [따로 파일](#31-예측-파일)로 둔다. 날마다의 매매는 적지 않는다. 예측과 시세로 다시 만들 수 있다.
 
-[예측을 합친 것](#52-예측-합치기)의 결과는 같은 키를 쓰되 `folds`가 비고 두 키가 더 있다.
+[예측을 합친 것](#52-예측-합치기)의 결과는 [summarize_predictions](../../../src/roboframework/experiments/summary.py#summarize_predictions)`(run, predictions, returns)`가 같은 키로 줄이되 `folds`를 비우고, [실행기](#52-예측-합치기)가 아래 두 키를 더한다. `agreement`의 견준 값은 [summarize_agreement](../../../src/roboframework/experiments/summary.py#summarize_agreement)가 시도 번호를 붙여 옮기고, 합친 예측의 순위 상관은 실행기가 잰다.
 
 | 키 | 내용 |
 | --- | --- |
 | `members` | 합친 시도마다 `number`, `experiment_id`, `training_devices`, `inference_devices` |
-| `agreement` | 합치기 전에 [견준 값](Backtest.md#611-예측-합치기): `day_count`, `shared_universe`, `members`(시도마다 `number`와 맞춘 날의 `rank_correlation`), `pairs`(두 시도의 번호 `numbers`, `prediction_correlation`, `co_movement`), 그리고 합친 예측의 순위 상관 `combined_rank_correlation` |
+| `agreement` | 합치기 전에 [견준 값](Backtest.md#611-예측-합치기): `day_count`, `shared_universe`, `members`(시도마다 `number`와 맞춘 날의 `rank_correlation`), `pairs`(두 시도의 번호 `numbers`, `prediction_correlation`, `co_movement`), 그리고 합친 예측의 순서 점수로 잰 순위 상관 `combined_rank_correlation` |
 
 ## 5. 실행기
 
@@ -178,7 +180,7 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 | 경계를 정하는 날은 늘 오늘이다. | 명령에서 날짜를 받음 | 날짜를 옮겨 잠긴 구간의 일부를 여는 길을 만들지 않는다. |
 | 요약과 예측만 남긴다. | 날마다의 매매도 남김, 요약만 남김 | 매매는 예측으로 곧 다시 만든다. 예측은 다시 만들려면 학습해야 하고 합치기에 쓴다. 시도마다 약 3MB로 어림한다. |
 | 실제 수익률도 예측 파일에 둔다. | 합칠 때 시세에서 다시 계산 | 시세를 열지 않고 견줄 수 있고, 시도 사이에 시세가 바뀐 것을 알아낸다. |
-| 합친 값의 순서는 순위의 평균, 크기는 순위마다의 예측의 평균이다. | 순위 점수를 그대로 예측으로 씀 | 무위험보다 높은 것만 사는 정책이 그대로 돈다([백테스트 설계](Backtest.md#611-예측-합치기)). |
+| 합친 예측의 순서는 순위의 평균, 값은 그 종목의 예측의 평균이다(E261, E267). | 순위 점수를 그대로 예측으로 씀, 순위마다의 예측의 평균을 값으로 씀 | 종목마다 기대수익이 무위험보다 높은 것만 산다([백테스트 설계](Backtest.md#611-예측-합치기)). |
 
 - 하루 시도 한도와 자동 되풀이는 M6-T2에서, 파일과 네트워크를 막는 격리와 시간·메모리 한도는 M5-T2에서 만든다.
 
@@ -188,7 +190,7 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
-| [experiments/test_journal](../../../tests/unit/roboframework/experiments/test_journal.py) | [3. 시도 기록](#3-시도-기록): 다시 열어도 남는 값, 끝나지 않은 시도, 두 번 끝내기 거부, 같은 조건만 견주고 모든 시도를 세는 순위, 장치가 섞인 순위와 장치가 없는 옛 결과, 예측 파일이 없는 옛 시도, 깨진 파일, 잘못된 제안 |
-| [experiments/test_prediction_file](../../../tests/unit/roboframework/experiments/test_prediction_file.py) | [3.1 예측 파일](#31-예측-파일): 쓴 것과 읽은 것이 같음, 빈 날과 정답이 없는 날, 깨진 파일 |
+| [experiments/test_journal](../../../tests/unit/roboframework/experiments/test_journal.py) | [3. 시도 기록](#3-시도-기록): 다시 열어도 남는 값, 끝나지 않은 시도, 두 번 끝내기 거부, 같은 조건만 견주고 모든 시도를 세는 순위, 장치가 섞인 순위와 장치가 없는 옛 결과, 예측 파일이 없는 옛 시도, 바뀌거나 빠진 실제 수익률, 깨진 파일, 잘못된 제안 |
+| [experiments/test_prediction_file](../../../tests/unit/roboframework/experiments/test_prediction_file.py) | [3.1 예측 파일](#31-예측-파일): 쓴 것과 읽은 것이 같음, 빈 날과 정답이 없는 날, 순서 점수, 일부만 빠진 실제, 깨진 파일 |
 | [experiments/test_combination](../../../tests/unit/roboframework/experiments/test_combination.py) | [5.2 예측 합치기](#52-예측-합치기): 새 프로세스에서 합쳐 평가하기, 다시 세지 않기, 합칠 수 없는 시도, 견주기, 학습 라이브러리를 올리지 않음, 명령 |
 | [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 구조마다 정한 크기 맞추기와 다른 실험 거부, 다음 날 시가에서 재는 1일과 5일 예측, 크기를 맞춘 것과 견주기와 이미 있는 시도를 다시 세지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

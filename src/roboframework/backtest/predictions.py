@@ -29,6 +29,7 @@ class PredictionTable:
 
     prediction_name: str
     days: Mapping[date, Mapping[Instrument, float]]
+    order: Mapping[date, Mapping[Instrument, float]] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.prediction_name, str):
@@ -39,25 +40,37 @@ class PredictionTable:
             raise ValueError("prediction_name must not be empty")
         if not isinstance(self.days, Mapping):
             raise TypeError(f"days must be a mapping, got {type(self.days).__name__}")
-        copied = {
-            require_day(day, "prediction day"): _copy_day(day, values)
-            for day, values in self.days.items()
-        }
+        copied = _copy_days(self.days)
         if any(later <= earlier for earlier, later in pairwise(copied)):
             raise ValueError("prediction days must be strictly increasing")
         object.__setattr__(self, "days", MappingProxyType(copied))
+        if self.order is None:
+            return
+        if not isinstance(self.order, Mapping):
+            raise TypeError(f"order must be a mapping, got {type(self.order).__name__}")
+        order = _copy_days(self.order)
+        if list(order) != list(copied) or any(
+            order[day].keys() != values.keys() for day, values in copied.items()
+        ):
+            raise ValueError("order must have the same days and instruments as the predictions")
+        object.__setattr__(self, "order", MappingProxyType(order))
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """읽기 전용 매핑은 프로세스 사이로 넘길 수 없어 dict로 옮긴다."""
+        days, order = (
+            None if values is None else {day: dict(row) for day, row in values.items()}
+            for values in (self.days, self.order)
+        )
+        return _rebuild, (self.prediction_name, days, order)
 
     @property
     def fingerprint(self) -> str:
         """이름과 모든 값의 SHA-256. 종목의 순서에는 달려 있지 않다."""
         digest = hashlib.sha256(self.prediction_name.encode("utf-8"))
-        for day, values in self.days.items():
-            # repr은 실수를 하나로 되돌릴 수 있게 적으므로 값이 다르면 글도 다르다.
-            rows = sorted(
-                (item.market.value, item.asset_class.value, item.symbol, repr(value))
-                for item, value in values.items()
-            )
-            digest.update(json.dumps([day.isoformat(), rows]).encode("utf-8"))
+        _add_days(digest, self.days)
+        if self.order is not None:
+            digest.update(b"order")
+            _add_days(digest, self.order)
         return digest.hexdigest()
 
     def on(self, day: date) -> Mapping[Instrument, float]:
@@ -66,6 +79,33 @@ class PredictionTable:
             return self.days[day]
         except KeyError:
             raise ValueError(f"no prediction was made on {day}") from None
+
+    def order_on(self, day: date) -> Mapping[Instrument, float]:
+        """그날 고르는 순서를 정하는 값. 순서 점수가 없으면 예측이다."""
+        predictions = self.on(day)
+        return predictions if self.order is None else self.order[day]
+
+    def shortlist(self, count: int) -> "PredictionTable":
+        """순서 점수가 있으면 날마다 예측이 0보다 큰 종목을 그 순서로 count개만 남긴 표."""
+        if self.order is None:
+            return self
+        days = {}
+        for day, values in self.days.items():
+            scores = self.order[day]
+            positive = [item for item, value in values.items() if value > 0]
+            positive.sort(key=lambda item: (-scores[item], -values[item], item.symbol))
+            days[day] = {item: values[item] for item in positive[:count]}
+        return PredictionTable(prediction_name=self.prediction_name, days=days)
+
+
+def fingerprint_returns(returns: Mapping[date, Mapping[Instrument, float]]) -> str:
+    """실제 수익률의 날, 종목, 값의 SHA-256. 종목이 없는 날은 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#4-결과의-요약
+    """
+    digest = hashlib.sha256()
+    _add_days(digest, {day: returns[day] for day in sorted(returns) if returns[day]})
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -116,6 +156,30 @@ def predict_days(
             risk_free = next(iter(rows.values())).get(name)
         predicted[day] = PredictedDay(predictions=values, risk_free=risk_free)
     return predicted
+
+
+def _rebuild(
+    prediction_name: str,
+    days: Mapping[date, Mapping[Instrument, float]],
+    order: Mapping[date, Mapping[Instrument, float]] | None,
+) -> PredictionTable:
+    return PredictionTable(prediction_name=prediction_name, days=days, order=order)
+
+
+def _add_days(digest: "hashlib._Hash", days: Mapping[date, Mapping[Instrument, float]]) -> None:
+    for day, values in days.items():
+        # repr은 실수를 하나로 되돌릴 수 있게 적으므로 값이 다르면 글도 다르다.
+        rows = sorted(
+            (item.market.value, item.asset_class.value, item.symbol, repr(value))
+            for item, value in values.items()
+        )
+        digest.update(json.dumps([day.isoformat(), rows]).encode("utf-8"))
+
+
+def _copy_days(days: Mapping[date, object]) -> dict[date, Mapping[Instrument, float]]:
+    return {
+        require_day(day, "prediction day"): _copy_day(day, values) for day, values in days.items()
+    }
 
 
 def _copy_day(day: date, values: object) -> Mapping[Instrument, float]:

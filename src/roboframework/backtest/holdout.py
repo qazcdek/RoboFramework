@@ -266,6 +266,7 @@ class HoldoutEvaluator:
         if not model.experiment.is_tradable:
             raise ValueError("the experiment predicts something that cannot be traded")
         require_fitting_gap(model.experiment, self._settings)
+        self._settings.require_calibration_choice(model.experiment)
         period = model.manifest.training_period
         if period is None:
             raise ValueError("the model does not say when it was trained")

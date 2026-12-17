@@ -88,7 +88,10 @@ def test_experiment_runs_in_a_new_process(
         "metrics",
         "adjusted_sharpe",
         "excess_correlation",
+        "blocked_buy_count",
+        "blocked_sell_count",
     }
+    assert comparison["blocked_buy_count"] == comparison["blocked_sell_count"] == 0
     assert comparison["metrics"].keys() == comparison["references"]["kospi"]["metrics"].keys()
     fold = attempt.result["folds"][0]
     for name in ("training", "validation"):

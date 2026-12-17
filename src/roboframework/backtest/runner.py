@@ -14,12 +14,13 @@ from fractions import Fraction
 from itertools import pairwise
 from types import MappingProxyType
 
-from roboframework.allocation import Allocation, CostModel, allocate
+from roboframework.allocation import Allocation, CostModel, TradeSide, allocate
 from roboframework.market import Currency, Instrument, require_decimal
 from roboframework.models import TargetWeights
 
 from .market_data import DailyMarketData, DailyQuote, PastMarketData, require_day
 from .metrics import DailyRecord, PerformanceMetrics, compute_metrics, require_annualization
+from .price_limits import LockedInstruments, find_locked
 
 _PRECISION = 60
 _WEIGHT_UNIT = Decimal("1e-20")
@@ -57,7 +58,19 @@ class BacktestResult:
     total_cost: Decimal
     costs: Mapping[date, Decimal]
     halted: Mapping[date, frozenset[Instrument]]
+    blocked_buys: Mapping[date, Mapping[Instrument, int]]
+    blocked_sells: Mapping[date, Mapping[Instrument, int]]
     holdings: Mapping[Instrument, int]
+
+    @property
+    def blocked_buy_count(self) -> int:
+        """상한가로 잠겨 사지 못한 횟수."""
+        return sum(sum(orders.values()) for orders in self.blocked_buys.values())
+
+    @property
+    def blocked_sell_count(self) -> int:
+        """하한가로 잠겨 팔지 못한 횟수."""
+        return sum(sum(orders.values()) for orders in self.blocked_sells.values())
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -201,6 +214,8 @@ class _Run:
         self._trades: dict[date, Mapping[Instrument, int]] = {}
         self._costs: dict[date, Decimal] = {}
         self._halted: dict[date, frozenset[Instrument]] = {}
+        self._blocked_buys: dict[date, Mapping[Instrument, int]] = {}
+        self._blocked_sells: dict[date, Mapping[Instrument, int]] = {}
 
     def decide(self, past: PastMarketData) -> TargetWeights | None:
         """다음 거래일에 매매할 목표 비중. 매매하지 않으면 None."""
@@ -218,9 +233,18 @@ class _Run:
             context.prec = _PRECISION
             portfolio.apply_share_factors(market.quotes)
             paid = portfolio.total_cost
-            traded = {} if target is None else portfolio.rebalance(target, market.opens)
+            orders = (
+                portfolio.sell_leftovers(market.opens, market.locked)
+                if target is None
+                else portfolio.rebalance(target, market.opens, market.locked)
+            )
+            traded = orders.trades
             if traded:
                 self._trades[day] = MappingProxyType(traded)
+            if orders.blocked_buys:
+                self._blocked_buys[day] = _count_once(orders.blocked_buys)
+            if orders.blocked_sells:
+                self._blocked_sells[day] = _count_once(orders.blocked_sells)
             if portfolio.total_cost != paid:
                 self._costs[day] = portfolio.total_cost - paid
             portfolio.mark(market.closes)
@@ -245,20 +269,33 @@ class _Run:
             total_cost=self._portfolio.total_cost,
             costs=MappingProxyType(self._costs),
             halted=MappingProxyType(self._halted),
+            blocked_buys=MappingProxyType(self._blocked_buys),
+            blocked_sells=MappingProxyType(self._blocked_sells),
             holdings=MappingProxyType(dict(self._portfolio.holdings)),
         )
 
 
 @dataclass(frozen=True, slots=True)
 class _OpenMarket:
-    """하루의 시세와, 거래가 있던 종목의 시가와 종가."""
+    """하루의 시세와, 거래가 있던 종목의 시가와 종가, 잠긴 종목."""
 
     quotes: Mapping[Instrument, DailyQuote]
     opens: Mapping[Instrument, Decimal]
     closes: Mapping[Instrument, Decimal]
+    locked: LockedInstruments
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Orders:
+    """하루의 체결과, 잠겨서 체결되지 않은 주문."""
+
+    trades: dict[Instrument, int]
+    blocked_buys: frozenset[Instrument]
+    blocked_sells: frozenset[Instrument]
 
 
 def _step_through(visible: PastMarketData, days: Sequence[date], runs: Sequence[_Run]) -> None:
+    before = visible.quotes(days[0])
     for previous, day in pairwise(days):
         past = PastMarketData(visible, previous)
         targets = [run.decide(past) for run in runs]
@@ -268,7 +305,9 @@ def _step_through(visible: PastMarketData, days: Sequence[date], runs: Sequence[
             quotes,
             {instrument: bar.open for instrument, bar in bars.items()},
             {instrument: bar.close for instrument, bar in bars.items()},
+            find_locked(quotes, before),
         )
+        before = quotes
         index_value = visible.index_close(day)
         for run, target in zip(runs, targets, strict=True):
             run.trade(day, target, market, index_value)
@@ -298,12 +337,6 @@ def _merge(results: Sequence[BacktestResult], annualization: int) -> BacktestRes
             )
             for record in records
         }
-    trades = {
-        record.day: _add_shares(
-            result.trades[record.day] for result in results if record.day in result.trades
-        )
-        for record in records
-    }
     halted = {
         record.day: frozenset().union(*(result.halted.get(record.day, ()) for result in results))
         for record in records
@@ -318,10 +351,12 @@ def _merge(results: Sequence[BacktestResult], annualization: int) -> BacktestRes
             initial_index=results[0].initial_index,
             annualization=annualization,
         ),
-        trades=MappingProxyType({day: changes for day, changes in trades.items() if changes}),
+        trades=_add_by_day([result.trades for result in results]),
         total_cost=total_cost,
         costs=MappingProxyType({day: cost for day, cost in costs.items() if cost}),
         halted=MappingProxyType({day: items for day, items in halted.items() if items}),
+        blocked_buys=_add_by_day([result.blocked_buys for result in results]),
+        blocked_sells=_add_by_day([result.blocked_sells for result in results]),
         holdings=_add_shares(result.holdings for result in results),
     )
 
@@ -344,6 +379,19 @@ def _merge_records(records: Sequence[DailyRecord]) -> DailyRecord:
         weights={instrument: value / equity for instrument, value in values.items()},
         index_value=records[0].index_value,
     )
+
+
+def _count_once(instruments: Iterable[Instrument]) -> Mapping[Instrument, int]:
+    return MappingProxyType(dict.fromkeys(instruments, 1))
+
+
+def _add_by_day(
+    groups: Sequence[Mapping[date, Mapping[Instrument, int]]],
+) -> Mapping[date, Mapping[Instrument, int]]:
+    """날마다 종목별 수를 더한다. 더해서 0인 종목과 남는 종목이 없는 날은 뺀다."""
+    days = sorted(set().union(*groups))
+    added = {day: _add_shares(group[day] for group in groups if day in group) for day in days}
+    return MappingProxyType({day: counts for day, counts in added.items() if counts})
 
 
 def _add_shares(groups: Iterable[Mapping[Instrument, int]]) -> Mapping[Instrument, int]:
@@ -382,6 +430,8 @@ class _Portfolio:
         self.holdings: dict[Instrument, int] = {}
         self.total_cost = Decimal(0)
         self._marks: dict[Instrument, Decimal] = {}
+        # 하한가로 팔지 못한 종목과, 다 팔고 난 뒤에 남길 수량.
+        self._unsold: dict[Instrument, int] = {}
         self._cost_model = cost_model
         self._skip_threshold = skip_threshold
 
@@ -396,33 +446,104 @@ class _Portfolio:
             mark = self._marks[instrument] * factor.denominator / factor.numerator
             self.cash += _multiply(exact - whole, mark)
             self._marks[instrument] = mark
+            if instrument in self._unsold:
+                self._unsold[instrument] = int(self._unsold[instrument] * factor)
             self._set_holding(instrument, whole)
 
     def rebalance(
-        self, target: TargetWeights, opens: Mapping[Instrument, Decimal]
-    ) -> dict[Instrument, int]:
-        tradable = {i: quantity for i, quantity in self.holdings.items() if i in opens}
-        frozen_value = self.value_of(self.holdings.keys() - tradable.keys())
-        budget = self.cash + sum((q * opens[i] for i, q in tradable.items()), Decimal(0))
+        self,
+        target: TargetWeights,
+        opens: Mapping[Instrument, Decimal],
+        locked: LockedInstruments,
+    ) -> _Orders:
+        """목표 비중에 맞춘다. 잠겨서 안 되는 주문이 있으면 그 종목을 묶고 다시 나눈다."""
+        blocked_buys: frozenset[Instrument] = frozenset()
+        unsold: dict[Instrument, int] = {}
+        stuck: frozenset[Instrument] = frozenset()
+        while True:
+            allocation = self._allocate(target, opens, stuck)
+            trades = {} if allocation is None else allocation.trades
+            buys = frozenset(i for i, change in trades.items() if change > 0 and i in locked.up)
+            sells = {i for i, change in trades.items() if change < 0 and i in locked.down}
+            if not buys and not sells:
+                break
+            # 결정이 원한 매도는 처음 나눌 때의 것뿐이다. 뒤의 것은 묶인 종목 때문에 나머지를
+            # 줄이느라 생긴 것이라, 막기만 하고 나중에 팔지 않는다.
+            if not stuck:
+                unsold = {i: self.holdings[i] + trades[i] for i in sells}
+            blocked_buys |= buys
+            stuck |= buys | sells
+        # 새 결정이 앞의 주문을 대신하지만, 거래가 없어 주문하지 못한 종목은 계속 팔 것으로 둔다.
+        waiting = {i: 0 for i in self._unsold if i not in opens and not target.weights.get(i)}
+        self._unsold = waiting | unsold
+        if allocation is not None:
+            self.cash = allocation.cash[Currency.KRW]
+            self.total_cost += allocation.total_cost
+            self._apply(trades, opens)
+        return _Orders(
+            trades=dict(trades), blocked_buys=blocked_buys, blocked_sells=frozenset(unsold)
+        )
+
+    def sell_leftovers(
+        self, opens: Mapping[Instrument, Decimal], locked: LockedInstruments
+    ) -> _Orders:
+        """하한가로 못 판 주문만 낸다. 오늘도 팔 수 없으면 남겨 둔다."""
+        blocked = frozenset(self._unsold.keys() & locked.down)
+        trades: dict[Instrument, int] = {}
+        for instrument in [i for i in self._unsold if i in opens and i not in blocked]:
+            quantity = self.holdings.get(instrument, 0) - self._unsold.pop(instrument)
+            if quantity <= 0:
+                continue
+            price = opens[instrument]
+            cost = self._cost_model.estimate(
+                side=TradeSide.SELL, instrument=instrument, quantity=quantity, price=price
+            )
+            self.cash += quantity * price - cost
+            self.total_cost += cost
+            trades[instrument] = -quantity
+        self._apply(trades, opens)
+        return _Orders(trades=trades, blocked_buys=frozenset(), blocked_sells=blocked)
+
+    def _allocate(
+        self,
+        target: TargetWeights,
+        opens: Mapping[Instrument, Decimal],
+        stuck: Collection[Instrument],
+    ) -> Allocation | None:
+        """거래가 없거나 stuck에 든 종목을 지금 수량에 묶고 나눈다. 쓸 돈이 없으면 None."""
+        prices = {i: price for i, price in opens.items() if i not in stuck} if stuck else opens
+        tradable = {i: quantity for i, quantity in self.holdings.items() if i in prices}
+        frozen_value = sum(
+            (
+                quantity * opens.get(i, self._marks[i])
+                for i, quantity in self.holdings.items()
+                if i not in tradable
+            ),
+            Decimal(0),
+        )
+        budget = self.cash + sum((q * prices[i] for i, q in tradable.items()), Decimal(0))
         if budget <= 0:
-            return {}
+            return None
         scale = (budget + frozen_value) / budget
-        allocation: Allocation = allocate(
-            target=_fit_target(target, opens, scale),
+        return allocate(
+            target=_fit_target(target, prices, scale),
             holdings=tradable,
             cash={Currency.KRW: self.cash},
-            prices={i: opens[i] for i in tradable.keys() | (target.weights.keys() & opens.keys())},
+            prices={
+                i: prices[i] for i in tradable.keys() | (target.weights.keys() & prices.keys())
+            },
             cost_model=self._cost_model,
             skip_threshold=min(self._skip_threshold * scale, Decimal(1))
             if frozen_value
             else self._skip_threshold,
         )
-        self.cash = allocation.cash[Currency.KRW]
-        self.total_cost += allocation.total_cost
-        for instrument, change in allocation.trades.items():
+
+    def _apply(
+        self, trades: Mapping[Instrument, int], opens: Mapping[Instrument, Decimal]
+    ) -> None:
+        for instrument, change in trades.items():
             self._marks[instrument] = opens[instrument]
             self._set_holding(instrument, self.holdings.get(instrument, 0) + change)
-        return dict(allocation.trades)
 
     def mark(self, closes: Mapping[Instrument, Decimal]) -> None:
         for instrument in self.holdings.keys() & closes.keys():
@@ -444,6 +565,7 @@ class _Portfolio:
         else:
             del self.holdings[instrument]
             del self._marks[instrument]
+            self._unsold.pop(instrument, None)
 
 
 def _fit_target(

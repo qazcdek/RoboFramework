@@ -23,7 +23,7 @@ _FORMAT = "roboframework.combination"
 _FORMAT_VERSION = 1
 _METHOD = "mean_rank"
 # 결과가 달라지게 합치는 계산을 고치면 올린다.
-_REVISION = 1
+_REVISION = 2
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

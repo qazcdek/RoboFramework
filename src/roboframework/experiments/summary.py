@@ -15,7 +15,10 @@ from roboframework.backtest import (
     PredictionScore,
     PredictionTable,
     WalkForwardResult,
+    fingerprint_returns,
 )
+
+from .prediction_file import DailyValues
 
 
 def summarize(result: WalkForwardResult) -> dict[str, object]:
@@ -26,13 +29,16 @@ def summarize(result: WalkForwardResult) -> dict[str, object]:
     return {
         "split": _days(asdict(result.split)),
         "prediction_fingerprint": result.predictions.fingerprint,
+        "return_fingerprint": fingerprint_returns(result.returns),
         "comparison": _period(result.comparison),
         "whole": _period(result.whole),
         "folds": [_fold(fold) for fold in result.folds],
     }
 
 
-def summarize_predictions(run: PredictionRun, predictions: PredictionTable) -> dict[str, object]:
+def summarize_predictions(
+    run: PredictionRun, predictions: PredictionTable, returns: DailyValues
+) -> dict[str, object]:
     """학습 없이 예측 표만으로 실행한 결과. 구간마다의 값은 없다.
 
     @doc: knowledge/semantic/design/Experiments.md#4-결과의-요약
@@ -40,6 +46,7 @@ def summarize_predictions(run: PredictionRun, predictions: PredictionTable) -> d
     return {
         "split": _days(asdict(run.split)),
         "prediction_fingerprint": predictions.fingerprint,
+        "return_fingerprint": fingerprint_returns(returns),
         "comparison": _period(run.comparison),
         "whole": _period(run.whole),
         "folds": [],
@@ -82,6 +89,8 @@ def _period(period: PeriodResult | None) -> dict[str, object] | None:
         "adjusted_sharpe": period.adjusted_sharpe,
         "choice_count": period.choice_count,
         **asdict(period.costs),
+        "blocked_buy_count": backtest.blocked_buy_count,
+        "blocked_sell_count": backtest.blocked_sell_count,
         "index_return": float(records[-1].index_value / backtest.initial_index - 1),
         "metrics": asdict(backtest.metrics),
         "references": {

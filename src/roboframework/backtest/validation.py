@@ -234,10 +234,12 @@ def make_strategies(
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
     schedule = make_schedule(horizon_days, settings)
+    # 합친 예측은 고르는 순서가 값과 달라, 살 종목을 미리 그 순서로 추린다.
+    shortlist = predictions.shortlist(settings.holding_count)
     policy = TopEqualWeightPolicy(count=settings.holding_count, horizon_days=horizon_days)
     return [
         ModelStrategy(
-            predictions=predictions,
+            predictions=shortlist,
             policy=policy,
             rebalance_days=horizon_days,
             offset=offset,

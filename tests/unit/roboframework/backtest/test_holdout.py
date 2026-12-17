@@ -37,6 +37,7 @@ from roboframework.storage import StorageError
 
 DAYS = 280
 OPEN = 189
+HOOKED = "holdout_test_hooked"
 
 # 예측할 때 부르는 것. 잠긴 시세를 예외에 담아 내는 모델을 흉내 낸다.
 _on_predict: list[Callable[[FeatureDay], None]] = []
@@ -57,7 +58,7 @@ class _HookedModel(FittedModel):
 class _HookedArchitecture(Architecture):
     """학습하지 않는 구조."""
 
-    name = "holdout_test_hooked"
+    name = HOOKED
 
     def check_columns(self, columns: Sequence[Column], params: Parameters) -> None:
         pass
@@ -137,7 +138,7 @@ def save(
         *,
         version: str = "1.0.0",
         as_of: datetime = now,
-        architecture: str = "holdout_test_hooked",
+        architecture: str = HOOKED,
         **changes: object,
     ) -> Path:
         folder = tmp_path / f"model-{len(list(tmp_path.glob('model-*')))}"
@@ -259,6 +260,12 @@ class TestHoldoutEvaluator:
             (make(), tmp_path / "missing", FileNotFoundError, "missing"),
             (make(), untradable, ValueError, "cannot be traded"),
             (make(settings=settings(gap_days=34)), save(), ValueError, "gap"),
+            (
+                make(settings=settings(calibrated_architectures=(HOOKED,))),
+                save(),
+                ValueError,
+                "turn calibration on",
+            ),
             (make(settings=settings(gap_days=50)), save(), ValueError, "after the open period"),
         ):
             with pytest.raises(error, match=message):

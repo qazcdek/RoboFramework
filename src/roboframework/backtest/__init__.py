@@ -39,7 +39,7 @@ from .metrics import (
     measure_costs,
 )
 from .model_strategy import ModelStrategy
-from .predictions import PredictedDay, PredictionTable, predict_days
+from .predictions import PredictedDay, PredictionTable, fingerprint_returns, predict_days
 from .references import ReferencePerformance, References
 from .research import ResearchSettings
 from .runner import (
@@ -120,6 +120,7 @@ __all__ = [
     "estimate_share_factor",
     "excess_correlation",
     "excess_returns",
+    "fingerprint_returns",
     "measure_costs",
     "predict_days",
     "quarter_of",

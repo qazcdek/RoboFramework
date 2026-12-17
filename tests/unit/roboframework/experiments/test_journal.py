@@ -10,8 +10,15 @@ from pathlib import Path
 
 import pytest
 
-from roboframework.backtest import PredictionTable, ResearchSettings, chance_threshold
+from roboframework.backtest import (
+    PredictionTable,
+    ResearchSettings,
+    chance_threshold,
+    fingerprint_returns,
+)
 from roboframework.experiments import AttemptStatus, ExperimentJournal, Proposal
+from roboframework.experiments.prediction_file import write_predictions
+from roboframework.market import AssetClass, Instrument, Market
 from roboframework.storage import StorageError
 
 NOW = datetime(2026, 11, 2, 3, tzinfo=UTC)
@@ -227,3 +234,38 @@ def test_attempts_without_predictions_are_still_read(
     for number in (1, 2):
         with pytest.raises(ValueError, match="attempt"):
             journal.save_predictions(number, table, {})
+
+
+def test_changed_returns_are_found(
+    propose: Callable, settings: ResearchSettings, tmp_path: Path
+) -> None:
+    """예측은 그대로여도 실제 수익률이 바뀌거나 하루가 통째로 빠지면 오류다.
+
+    @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
+    """
+    stock = Instrument(market=Market.KR, symbol="000010", asset_class=AssetClass.STOCK)
+    days = [date(2026, 1, day) for day in (5, 6, 7)]
+    table = PredictionTable(prediction_name="x", days={day: {stock: 1.0} for day in days})
+    # 마지막 날은 정답이 아직 없다.
+    returns = {days[0]: {stock: 0.1}, days[1]: {stock: 0.2}}
+    journal = ExperimentJournal(tmp_path)
+    for recorded in (True, False):
+        number = journal.begin(propose(), settings, NOW)
+        journal.save_predictions(number, table, returns)
+        result = {**_result(0.5), "prediction_fingerprint": table.fingerprint}
+        if recorded:
+            result["return_fingerprint"] = fingerprint_returns({**returns, days[2]: {}})
+        journal.finish(number, finished_at=NOW, seconds=1.0, result=result)
+    assert journal.read_predictions(1).returns == returns
+
+    for changed in (
+        {**returns, days[1]: {stock: 0.2000001}},
+        {days[0]: {stock: 0.1}},
+        {**returns, days[2]: {stock: 0.0}},
+    ):
+        for number in (1, 2):
+            write_predictions(tmp_path / f"{number:06d}" / "predictions.parquet", table, changed)
+        with pytest.raises(StorageError, match=r"000001/predictions\.parquet.*returns"):
+            journal.read_predictions(1)
+        # 지문을 적기 전의 시도는 확인할 수 없어 그대로 읽는다.
+        assert journal.read_predictions(2).returns == changed

@@ -92,6 +92,7 @@
 - 한국투자증권 시세 구현의 공개 인터페이스를 그대로 받고, 종목 목록은 주식과 ETF만, 락 구분과 분할 비율은 M2-T3에서 별도 메서드로 낸다(사용자 결정, E131, S16).
 - 분봉 저장 형식과 공개 인터페이스를 확정하고, 거래일은 기준 종목의 일봉으로 판단한다(사용자 결정, E158).
 - 개발은 Mac, 실행은 NVIDIA GPU가 있는 Ubuntu에서 Docker로 한다(사용자 결정, E495).
+- 설치, 실행, 개발을 모두 두 환경에서 지원한다. 쓰임을 나누지 않는다. E495를 바꾼다(사용자 결정, E502).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -278,6 +279,10 @@
 - 2026-12-17: 지금의 예측 대상은 t일 종가에서 재지만 매매는 다음 날 시가에 한다. 1거래일 예측에서는 살 수 없는 밤사이 수익률이 정답에 들어가므로 예측 대상을 더 만들어야 한다. 날마다 모두 바꾸면 비용은 하루 약 0.23%(수수료 0.015%씩, 매도세 0.2%)다.
 - 2026-12-17: 다음 날 시가에서 재는 예측 대상, 1·5거래일 예측, 모델별 보정 설정, 예측 표의 저장과 합치기를 수락했다(E476). 평가자가 HEAD와 견줘 20일 실험의 값이 같고, 학습 끝과 검증 첫날의 정답이 1일과 5일 모두 겹치지 않는 것을 확인했다. 연구 설정의 판이 3이 되어 순위를 새로 시작한다. 실험 파일 넷(`h1_linear`, `h1_boost`, `h5_linear`, `h5_boost`)을 만들어 두었다.
 - 2026-12-17: 백테스트가 상한가로 잠긴 종목을 산 것으로 쳐서, 새 순위를 시작하기 전에 고친다(E477).
+- 2026-12-17: 상한가로 잠긴 종목을 사지 못하고 하한가로 잠긴 종목을 팔지 못하게 한 것을 수락하고(E486) 1일과 5일 실험 넷을 시작했다. 평가자가 계좌를 따로 계산해 1,223번 견줬고 어긋난 것이 없었다. 합친 예측의 크기, 실제 수익률의 지문, 홀드아웃의 보정 검사도 수락했다(E504, E508).
+- 포인터 확인: knowledge/semantic/design/Backtest.md → src/roboframework/backtest/validation.py#make_schedule: 5.6절의 예측 기간과 연구 설정으로 일정을 만드는 일은 make_schedule이 한다
+- 포인터 확인: knowledge/semantic/design/Experiments.md → src/roboframework/experiments/summary.py#summarize_predictions: 4절의 합친 예측의 결과를 같은 키로 줄이는 일은 summarize_predictions가 한다
+- 포인터 확인: knowledge/semantic/design/Experiments.md → src/roboframework/experiments/summary.py#summarize_agreement: 4절의 견준 값에 시도 번호를 붙이는 일은 summarize_agreement가 한다
 
 ### 결정 사항
 - 합친 예측은 순서를 순위의 평균으로, 살지와 크기를 모델들의 예측 평균으로 정한다. 어느 모델도 좋게 보지 않은 종목을 사지 않기 위해서다(리드가 정함, E261과 E267을 따름).
@@ -395,6 +400,8 @@
 - `tests/unit/roboframework/experiments/test_combination.py`
 - `tests/unit/roboframework/experiments/test_prediction_file.py`
 - `tests/unit/roboframework/models/test_short_horizons.py`
+- `src/roboframework/backtest/price_limits.py`
+- `tests/unit/roboframework/backtest/test_price_limits.py`
 
 ## M2-T7 예측값으로 목표 비중을 내는 단순 정책으로 처음부터 끝까지 백테스트
 
@@ -712,9 +719,11 @@
 
 ### 진행 기록
 - 2026-12-17: 사용자가 세 층(E434), 일부 매수와 일부 매도(E440), 비용을 막는 두 방법(E464)을 정했다. models에 설계를 맡겼다(E465).
+- 2026-12-17: 포트폴리오 설계를 한 번 반려한 뒤 수락했다(E480, E505). 평가자가 규칙을 따로 만들어 28,800일을 흉내 냈고 비중의 합이 늘 1이었다. 사용자가 정할 네 가지는 1일 실험의 숫자와 함께 묻는다.
 
 ### 결정 사항
 - 비용을 못 버는 매매는 새로 사는 기준을 먼저 만들고, 목표 비중으로 조금씩 옮기는 매매를 더해 각각의 효과를 잰다(사용자 결정, E464).
+- 합친 예측을 비용 기준에 쓸 때는 순위 평균이 아니라 예측값의 순서로 종목을 세운다. 갈아타기가 값의 차이를 비용과 견주기 때문이다(리드가 정함).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -724,3 +733,5 @@
 - `knowledge/episodic/Events-M2.md`
 - `knowledge/semantic/design/Portfolio.md`
 - `knowledge/index.md`
+- `knowledge/semantic/design/Features.md`
+- `knowledge/semantic/design/Models.md`
