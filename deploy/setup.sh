@@ -1,0 +1,705 @@
+#!/usr/bin/env bash
+# 새 컴퓨터(Ubuntu나 Mac)가 준비되었는지 확인하고, 빠진 것을 설치할 명령을 보여 준다.
+# 설계: knowledge/semantic/design/Deploy.md 9절. Mac의 bash 3.2에서도 돌아야 한다.
+
+usage() {
+  cat <<'TEXT'
+사용법: bash setup.sh [check] [선택]
+  check              확인만 한다. 아무것도 바꾸거나 설치하지 않는다
+  --env-file <경로>  확인할 환경 변수 파일. 기본은 저장소의 .env
+  --json             화면이 읽는 JSON을 쓴다
+  --with-docker      Mac에서 Docker Desktop도 필요한 것으로 본다
+  --offline          시세 서버와 테마 파일 서버를 확인하지 않는다
+TEXT
+}
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+[ -f "$REPO/pyproject.toml" ] && [ -f "$REPO/uv.lock" ] || REPO=
+# 테스트가 시스템 파일을 가짜로 바꿀 때만 쓴다.
+ROOT=${ROBOFRAMEWORK_SETUP_ROOT:-}
+# 방금 설치한 uv와 Homebrew는 이 셸의 PATH에 아직 없을 수 있다.
+PATH=$PATH:$HOME/.local/bin:$ROOT/opt/homebrew/bin
+export PATH
+# 명령의 출력을 읽으므로 번역된 글이 나오지 않게 한다.
+export LC_MESSAGES=C
+
+MIN_DRIVER=580
+FULL_DRIVER=595
+MIN_DOCKER=25
+TEST_IMAGE=ubuntu:24.04
+DRIVER_PACKAGES=('nvidia-driver-*' 'nvidia-headless-*' 'nvidia-utils-*' 'nvidia-dkms-*'
+  'nvidia-kernel-*' 'linux-modules-nvidia-*')
+# Docker의 공식 패키지와 함께 깔 수 없는 것. https://docs.docker.com/engine/install/ubuntu/
+DOCKER_CONFLICTS=(docker.io docker-compose docker-compose-v2 docker-doc docker-buildx
+  podman-docker containerd runc)
+
+ENV_FILE=${REPO:+$REPO/.env} JSON=0 WITH_DOCKER=0 OFFLINE=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    check) ;;
+    --env-file)
+      [ $# -ge 2 ] || { usage >&2; exit 2; }
+      ENV_FILE=$2
+      shift
+      ;;
+    --json) JSON=1 ;;
+    --with-docker) WITH_DOCKER=1 ;;
+    --offline) OFFLINE=1 ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+has() { command -v "$1" >/dev/null 2>&1; }
+
+# 대답 없는 명령 하나가 확인 전체를 붙잡지 않게 한다. Mac에는 timeout이 없다.
+limited() {
+  if has timeout; then timeout "$@"; else shift; "$@"; fi
+}
+
+# ---- 확인 결과 ----
+
+# 결과는 배열 네 개의 같은 자리에 둔다. bash 3.2에는 연관 배열이 없다.
+C_ID=() C_STATUS=() C_DETAIL=() C_ACTION=()
+
+# put <이름> <상태> <설명> [할 일]
+put() {
+  C_ID+=("$1") C_STATUS+=("$2") C_DETAIL+=("$3") C_ACTION+=("${4:-}")
+}
+
+status_of() {
+  local index
+  for ((index = 0; index < ${#C_ID[@]}; index++)); do
+    if [ "${C_ID[index]}" = "$1" ]; then
+      echo "${C_STATUS[index]}"
+      return
+    fi
+  done
+}
+
+is_ok() { [ "$(status_of "$1")" = ok ]; }
+
+title_of() {
+  case $1 in
+    os) echo "운영체제" ;;
+    curl) echo "curl" ;;
+    gpu) echo "GPU" ;;
+    driver) echo "NVIDIA 드라이버" ;;
+    docker) echo "Docker와 Compose" ;;
+    docker_access) echo "Docker 쓰기" ;;
+    docker_boot) echo "컴퓨터를 켤 때 Docker 켜기" ;;
+    toolkit) echo "NVIDIA Container Toolkit" ;;
+    gpu_container) echo "컨테이너 안의 GPU" ;;
+    uv) echo "uv" ;;
+    libomp) echo "libomp" ;;
+    engine) echo "엔진의 라이브러리" ;;
+    disk) echo "디스크" ;;
+    env_file) echo "환경 변수 파일" ;;
+    data_dir) echo "데이터 폴더" ;;
+    server_kis) echo "한국투자증권 서버" ;;
+    server_portal) echo "공공데이터포털 서버" ;;
+    server_master) echo "테마 파일 서버" ;;
+  esac
+}
+
+# ---- 확인 ----
+
+check_all() {
+  check_os
+  check_curl
+  check_gpu
+  check_docker
+  check_toolkit
+  check_tools
+  check_disk
+  check_env
+  check_servers
+}
+
+check_os() {
+  local machine version id
+  machine=$(uname -m)
+  if [ "$(uname -s)" = Darwin ]; then
+    PLATFORM=mac
+    version=$(sw_vers -productVersion)
+    if [ "$machine" = arm64 ] && [ "${version%%.*}" -ge 14 ]; then
+      put os ok "macOS $version ($machine)"
+    else
+      put os action "macOS $version ($machine)" "Apple Silicon의 macOS 14 이상이 필요하다."
+    fi
+    return
+  fi
+  id=$(os_release ID)
+  if [ "$id" != ubuntu ]; then
+    put os action "${id:-$(uname -s)} ($machine)" "Ubuntu나 Mac에서 쓴다."
+    return
+  fi
+  PLATFORM=ubuntu
+  version=$(os_release VERSION_ID)
+  case "$version $machine" in
+    "22.04 x86_64" | "24.04 x86_64" | "26.04 x86_64") put os ok "Ubuntu $version ($machine)" ;;
+    *)
+      put os action "Ubuntu $version ($machine)" \
+        "Docker와 NVIDIA가 함께 지원하는 Ubuntu 22.04, 24.04, 26.04(x86_64)를 쓴다."
+      ;;
+  esac
+}
+
+os_release() {
+  [ -r "$ROOT/etc/os-release" ] && (. "$ROOT/etc/os-release" && eval "echo \"\${$1:-}\"")
+}
+
+check_curl() {
+  if has curl; then put curl ok "있음"; else put curl missing "설치되지 않음"; fi
+}
+
+has_nvidia_hardware() {
+  local device
+  for device in "$ROOT"/sys/bus/pci/devices/*; do
+    if [ "$(cat "$device/vendor" 2>/dev/null)" = 0x10de ]; then
+      # 같은 카드의 소리 장치는 GPU가 아니다.
+      case $(cat "$device/class" 2>/dev/null) in 0x03*) return 0 ;; esac
+    fi
+  done
+  return 1
+}
+
+check_gpu() {
+  local rows capability version names
+  if [ "$PLATFORM" = mac ]; then
+    put gpu ok "애플 GPU. 컨테이너 없이 돌릴 때 PyTorch가 쓴다."
+    put driver skipped "Mac에는 필요 없음"
+    return
+  fi
+  rows=$(limited 30 nvidia-smi --query-gpu=name,driver_version,compute_cap \
+    --format=csv,noheader 2>/dev/null) || rows=
+  if [ -z "$rows" ]; then
+    if has_nvidia_hardware; then
+      GPU_USABLE=1
+      put gpu ok "NVIDIA GPU가 있음. 이름과 세대는 드라이버가 있어야 안다."
+      check_missing_driver
+    else
+      put gpu warning "NVIDIA GPU가 없음" "수집과 개발은 된다. 학습은 CPU로만 된다."
+      put driver skipped "NVIDIA GPU가 없음"
+    fi
+    return
+  fi
+  names=$(echo "$rows" | awk -F', *' '{ printf "%s%s", (NR > 1 ? ", " : ""), $1 }')
+  version=$(echo "$rows" | awk -F', *' 'NR == 1 { print $2 }')
+  # 여러 장이면 가장 좋은 것이 쓸 만한지 본다.
+  capability=$(echo "$rows" | awk -F', *' '$3 + 0 > best { best = $3 + 0 } END { print best + 0 }')
+  if awk "BEGIN { exit !($capability >= 7.5) }"; then
+    GPU_USABLE=1
+    put gpu ok "$names (compute capability $capability)"
+  else
+    put gpu warning "$names (compute capability $capability)" \
+      "CUDA 13이 이 GPU를 지원하지 않는다(7.5 이상 필요). 수집과 CPU로 하는 개발은 된다."
+  fi
+  if [ "${version%%.*}" -ge "$FULL_DRIVER" ]; then
+    put driver ok "$version"
+  elif [ "${version%%.*}" -ge "$MIN_DRIVER" ]; then
+    put driver ok "$version. CUDA 13.2의 일부 기능에는 $FULL_DRIVER 이상이 필요할 수 있다."
+  elif [ "$GPU_USABLE" = 1 ]; then
+    put driver action "$version. CUDA 13에는 $MIN_DRIVER 이상이 필요함" \
+      "지금 화면이 나오는 드라이버이므로 급히 바꾸지 않는다. 'sudo ubuntu-drivers list'에서 $MIN_DRIVER 이상을 골라 'sudo ubuntu-drivers install nvidia:<번호>'로 올리고 다시 켠다."
+  else
+    put driver ok "$version"
+  fi
+}
+
+# nvidia-smi가 되지 않을 때다.
+check_missing_driver() {
+  local number
+  # 깔린 것을 놓치면 되는 드라이버 위에 또 깔게 하므로 흔적이 하나라도 있으면 깔린 것으로 본다.
+  if [ -e "$ROOT/proc/driver/nvidia/version" ] || has nvidia-smi ||
+    [ -n "$(installed_packages "${DRIVER_PACKAGES[@]}")" ]; then
+    put driver action "깔려 있지만 nvidia-smi가 되지 않음" \
+      "설치한 뒤 다시 켜지 않았으면 다시 켠다. 켰는데도 같으면 Secure Boot($(secure_boot)) 때문일 수 있다. 다시 켤 때 나오는 파란 화면에서 키를 등록했는지 본다. 그래도 같으면 'nvidia-smi'가 내는 글을 본다."
+  elif ! has ubuntu-drivers; then
+    put driver missing "설치되지 않음. 권하는 판을 알려면 ubuntu-drivers가 필요함"
+  else
+    RECOMMENDED=$(recommended_driver)
+    number=$(echo "$RECOMMENDED" | sed -n 's/^nvidia-driver-\([0-9][0-9]*\).*/\1/p')
+    if [ -n "$number" ] && [ "$number" -ge "$MIN_DRIVER" ]; then
+      put driver missing "설치되지 않음. Ubuntu가 권하는 판: $RECOMMENDED"
+    else
+      put driver action "설치되지 않음. Ubuntu가 권하는 판: ${RECOMMENDED:-알 수 없음}" \
+        "$MIN_DRIVER 이상이어야 한다. 'sudo apt-get update' 뒤 'sudo ubuntu-drivers list'에 $MIN_DRIVER 이상이 있는지 본다."
+    fi
+  fi
+}
+
+# 깔린 패키지의 이름. 판을 묶어 둔 것(hold)도 깔린 것이다.
+installed_packages() {
+  dpkg-query -W -f '${Status} ${Package}\n' "$@" 2>/dev/null |
+    awk '$2 == "ok" && $3 == "installed" { printf "%s%s", (found++ ? ", " : ""), $4 }'
+}
+
+recommended_driver() {
+  limited 60 ubuntu-drivers devices 2>/dev/null |
+    awk '/^driver/ && /recommended/ { print $3; exit }'
+}
+
+secure_boot() {
+  if [ ! -d "$ROOT/sys/firmware/efi" ]; then
+    echo "꺼짐"
+    return
+  fi
+  case $(mokutil --sb-state 2>/dev/null) in
+    *enabled*) echo "켜짐" ;;
+    *disabled*) echo "꺼짐" ;;
+    *) echo "모름" ;;
+  esac
+}
+
+check_docker() {
+  local number compose
+  if [ "$PLATFORM" = mac ]; then
+    check_docker_on_mac
+    return
+  fi
+  if ! has docker; then
+    put docker missing "설치되지 않음"
+    put docker_access missing "Docker를 설치한 뒤에 한다"
+    put docker_boot missing "Docker를 설치한 뒤에 한다"
+    return
+  fi
+  number=$(docker --version 2>/dev/null | sed -n 's/^Docker version \([0-9][0-9]*\).*/\1/p')
+  compose=$(docker compose version --short 2>/dev/null)
+  case $(readlink -f "$(command -v docker)" 2>/dev/null) in
+    /snap/* | */snap)
+      put docker action "snap으로 설치됨" \
+        "NVIDIA Container Toolkit과 함께 쓸 수 없다. 돌던 컨테이너를 확인하고 'sudo snap remove docker'를 한 뒤 다시 확인한다."
+      ;;
+    *)
+      if [ -n "$number" ] && [ "$number" -ge "$MIN_DOCKER" ] && [ -n "$compose" ]; then
+        put docker ok "Docker $number, Compose $compose"
+      else
+        put docker action "Docker ${number:-모름}, Compose ${compose:-없음}" \
+          "Docker $MIN_DOCKER 이상과 Compose가 필요하다. https://docs.docker.com/engine/install/ubuntu/ 의 차례로 예전 것을 지우고 다시 확인한다."
+      fi
+      ;;
+  esac
+  if limited 30 docker info >/dev/null 2>&1; then
+    put docker_access ok "sudo 없이 쓸 수 있음"
+  elif ! systemctl is-active --quiet docker; then
+    put docker_access action "Docker가 꺼져 있음" "'sudo systemctl start docker'로 켠다."
+  elif id -nG "$(id -un)" | tr ' ' '\n' | grep -qx docker; then
+    RESTART=login
+    put docker_access waiting "docker 그룹에 넣었고 아직 다시 로그인하지 않음" \
+      "로그아웃했다가 로그인한다(SSH면 다시 접속)."
+  else
+    put docker_access missing "sudo가 있어야 쓸 수 있음"
+  fi
+  if systemctl is-enabled --quiet docker; then
+    put docker_boot ok "켜짐"
+  else
+    put docker_boot missing "꺼짐"
+  fi
+}
+
+check_docker_on_mac() {
+  if [ ! -d "$ROOT/Applications/Docker.app" ] && ! has docker; then
+    if [ "$WITH_DOCKER" = 1 ]; then
+      put docker missing "설치되지 않음"
+    else
+      put docker skipped "없음. 수집을 컨테이너로 돌릴 때만 필요함(--with-docker로 확인)"
+    fi
+    put docker_access skipped "Docker가 없음"
+  elif docker info >/dev/null 2>&1; then
+    put docker ok "$(docker --version)"
+    put docker_access ok "켜져 있음"
+  else
+    put docker ok "설치됨"
+    if [ "$WITH_DOCKER" = 1 ]; then
+      put docker_access action "Docker Desktop이 꺼져 있음" "Docker Desktop을 열어 약관에 동의한다."
+    else
+      put docker_access warning "Docker Desktop이 꺼져 있음" \
+        "수집을 컨테이너로 돌리려면 Docker Desktop을 연다."
+    fi
+  fi
+  put docker_boot skipped "Docker Desktop의 설정에서 정한다"
+}
+
+check_toolkit() {
+  if [ "$PLATFORM" = mac ] || [ "$GPU_USABLE" = 0 ]; then
+    put toolkit skipped "쓸 수 있는 NVIDIA GPU가 없음"
+    put gpu_container skipped "쓸 수 있는 NVIDIA GPU가 없음"
+    return
+  fi
+  if ! has nvidia-ctk; then
+    put toolkit missing "설치되지 않음"
+  elif grep -q nvidia-container-runtime "$ROOT/etc/docker/daemon.json" 2>/dev/null; then
+    put toolkit ok "$(nvidia-ctk --version 2>/dev/null | head -1)"
+  else
+    put toolkit missing "설치되었지만 Docker에 연결되지 않음"
+  fi
+  if ! is_ok driver || ! is_ok docker_access || ! is_ok toolkit; then
+    put gpu_container skipped "드라이버, Docker, Toolkit이 먼저 되어야 함"
+  elif ! docker image inspect "$TEST_IMAGE" >/dev/null 2>&1; then
+    put gpu_container missing "아직 시험하지 않음"
+  elif limited 120 docker run --rm --gpus all "$TEST_IMAGE" nvidia-smi >/dev/null 2>&1; then
+    put gpu_container ok "컨테이너 안에서 nvidia-smi가 됨"
+  else
+    put gpu_container action "컨테이너 안에서 nvidia-smi가 되지 않음" \
+      "'docker run --rm --gpus all $TEST_IMAGE nvidia-smi'의 오류를 본다."
+  fi
+}
+
+engine_extras() {
+  if [ "$PLATFORM" = mac ] || [ "$GPU_USABLE" = 1 ]; then
+    echo "--extra cnn --extra trees"
+  else
+    echo "--extra cnn-cpu --extra trees"
+  fi
+}
+
+check_tools() {
+  if has uv; then put uv ok "$(uv --version)"; else put uv missing "설치되지 않음"; fi
+  if [ "$PLATFORM" != mac ]; then
+    put libomp skipped "Mac에만 필요함"
+  elif ! has brew; then
+    put libomp action "Homebrew가 없음" "https://brew.sh 의 차례로 Homebrew를 설치하고 다시 확인한다."
+  elif [ -n "$(brew list --versions libomp 2>/dev/null)" ]; then
+    put libomp ok "$(brew list --versions libomp)"
+  else
+    put libomp missing "설치되지 않음. XGBoost에 필요함"
+  fi
+  if [ -z "$REPO" ]; then
+    put engine skipped "저장소를 받은 뒤에 확인한다"
+  elif has uv && (cd "$REPO" && UV_PYTHON_DOWNLOADS=never uv sync --check --locked $(engine_extras)) >/dev/null 2>&1; then
+    put engine ok "$(engine_extras)"
+  else
+    put engine missing "깔리지 않았거나 잠금 파일과 다름 ($(engine_extras))"
+  fi
+}
+
+check_disk() {
+  local needed=10 free
+  [ "$PLATFORM" = ubuntu ] && [ "$GPU_USABLE" = 1 ] && needed=40
+  free=$(df -Pk "${REPO:-$HOME}" | awk 'NR == 2 { print int($4 / 1048576) }')
+  if [ "$free" -ge "$needed" ]; then
+    put disk ok "${free}GB 남음"
+  else
+    put disk warning "${free}GB 남음" "이미지와 라이브러리를 받으려면 ${needed}GB쯤 비운다."
+  fi
+}
+
+# 파일에 적힌 값. 파일을 실행하지 않고 읽기만 한다.
+env_value() {
+  awk -v name="$1" '
+    { sub(/\r$/, ""); sub(/^[ \t]*/, ""); sub(/^export[ \t]+/, "") }
+    index($0, name "=") == 1 {
+      value = substr($0, length(name) + 2)
+      mark = substr(value, 1, 1)
+      if (mark == "\"" || mark == "\047") {
+        value = substr(value, 2)
+        last = index(value, mark)
+        if (last) value = substr(value, 1, last - 1)
+      } else {
+        sub(/^#.*/, "", value)
+        sub(/[ \t]+#.*/, "", value)
+        sub(/[ \t]+$/, "", value)
+      }
+    }
+    END { print value }
+  ' "$ENV_FILE"
+}
+
+# 앞은 Linux, 뒤는 Mac의 stat이다.
+mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+owner_of() { stat -c %u:%g "$1" 2>/dev/null || stat -f %u:%g "$1"; }
+
+check_env() {
+  local name empty= mode
+  if [ -z "$ENV_FILE" ]; then
+    put env_file skipped "저장소를 받은 뒤에 확인한다"
+    put data_dir skipped "환경 변수 파일에서 읽는다"
+    return
+  fi
+  if [ ! -r "$ENV_FILE" ]; then
+    put env_file action "$ENV_FILE 을 읽을 수 없음" "쓰던 컴퓨터에서 옮기거나 .env.example을 복사해 채운다."
+    put data_dir action "환경 변수 파일이 없어 알 수 없음" "ROBOFRAMEWORK_DATA_DIR을 적는다."
+    return
+  fi
+  for name in ROBOFRAMEWORK_DATA_DIR KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY; do
+    [ -n "$(env_value "$name")" ] || empty="$empty $name"
+  done
+  mode=$(mode_of "$ENV_FILE")
+  if [ -n "$empty" ]; then
+    put env_file action "비었거나 없음:$empty" "$ENV_FILE 에 적는다."
+  elif [ "${mode#"${mode%??}"}" != 00 ]; then
+    put env_file warning "필요한 이름이 모두 채워짐. 다른 사용자가 읽을 수 있음($mode)" \
+      "'chmod 600 $ENV_FILE'로 막는다."
+  else
+    put env_file ok "필요한 이름이 모두 채워짐"
+  fi
+  check_data_dir
+}
+
+check_data_dir() {
+  local folder user owner
+  folder=$(env_value ROBOFRAMEWORK_DATA_DIR)
+  user=$(env_value ROBOFRAMEWORK_COLLECTION_USER)
+  case $folder in
+    "")
+      put data_dir action "정하지 않음" "ROBOFRAMEWORK_DATA_DIR을 적는다."
+      return
+      ;;
+    "~" | "~/"*) folder=$HOME${folder#"~"} ;;
+    /*) ;;
+    *)
+      put data_dir action "$folder" "절대 경로로 적는다."
+      return
+      ;;
+  esac
+  if [ ! -d "$folder" ]; then
+    put data_dir action "$folder 폴더가 없음" \
+      "이 컴퓨터의 경로로 고친다. 새로 시작하면 폴더를 만들고, 받아 둔 시세가 있으면 먼저 옮긴다."
+    return
+  fi
+  owner=$(owner_of "$folder")
+  if [ ! -w "$folder" ]; then
+    put data_dir action "$folder 에 쓸 수 없음 (주인 $owner)" "주인이나 권한을 고친다."
+  elif [ "$PLATFORM" = ubuntu ] && [ "$user" != "$owner" ]; then
+    put data_dir warning "$folder (주인 $owner, 수집 컨테이너의 사용자 ${user:-정하지 않음})" \
+      "수집을 컨테이너로 돌리려면 ROBOFRAMEWORK_COLLECTION_USER=$owner 를 적는다."
+  else
+    put data_dir ok "$folder"
+  fi
+}
+
+check_servers() {
+  local id
+  if [ "$OFFLINE" = 1 ] || ! has curl; then
+    for id in server_kis server_portal server_master; do
+      put "$id" skipped "확인하지 않음"
+    done
+    return
+  fi
+  check_server server_kis https://openapi.koreainvestment.com:9443/ \
+    "방화벽이 9443 포트를 막는지 본다."
+  check_server server_portal https://apis.data.go.kr/ "네트워크를 확인한다."
+  check_server server_master \
+    https://new.real.download.dws.co.kr/common/master/theme_code.mst.zip \
+    "이 네트워크가 파일 서버를 막고 있을 수 있다. 다른 네트워크(예: 휴대전화 핫스팟)에서 다시 해 본다."
+}
+
+# 어떤 대답이든 오면 닿은 것이다. 키는 보내지 않는다.
+check_server() {
+  local code
+  code=$(curl -sS -I -o /dev/null --connect-timeout 10 --max-time 15 -w '%{http_code}' "$2" \
+    2>/dev/null)
+  if [ -n "$code" ] && [ "$code" != 000 ]; then
+    put "$1" ok "닿음 (HTTP $code)"
+  else
+    put "$1" warning "닿지 않음" "$3"
+  fi
+}
+
+# ---- 설치할 것 ----
+
+# 남은 단계를 하는 차례로 PLAN에 둔다. 드라이버는 늘 마지막이다.
+make_plan() {
+  local id
+  is_ok os || return
+  for id in curl docker docker_access docker_boot toolkit uv libomp engine gpu_container; do
+    [ "$(status_of "$id")" = missing ] && PLAN+=("$id")
+  done
+  if [ "$(status_of driver)" = missing ]; then
+    if has ubuntu-drivers; then PLAN+=(driver); else PLAN+=(driver_tool); fi
+  fi
+}
+
+step_title() {
+  case $1 in
+    curl) echo "curl 설치" ;;
+    docker)
+      if [ "$PLATFORM" = mac ]; then echo "Docker Desktop 설치"; else echo "Docker Engine과 Compose 설치"; fi
+      ;;
+    docker_access) echo "sudo 없이 Docker 쓰기" ;;
+    docker_boot) echo "컴퓨터를 켤 때 Docker 켜기" ;;
+    toolkit) echo "NVIDIA Container Toolkit 설치와 연결" ;;
+    uv) echo "uv 설치" ;;
+    libomp) echo "libomp 설치" ;;
+    engine) echo "엔진의 라이브러리 설치 (저장소 루트에서)" ;;
+    gpu_container) echo "컨테이너에서 GPU 시험" ;;
+    driver_tool) echo "권하는 드라이버를 알려 주는 도구 설치" ;;
+    driver) echo "NVIDIA 드라이버 설치 ($RECOMMENDED)" ;;
+  esac
+}
+
+step_warning() {
+  local conflicts
+  case $1 in
+    docker)
+      if [ "$PLATFORM" = mac ]; then
+        echo "개인과 작은 회사에는 무료다. 설치한 뒤 열어서 약관에 동의해야 한다."
+        return
+      fi
+      conflicts=$(installed_packages "${DOCKER_CONFLICTS[@]}")
+      [ -z "$conflicts" ] ||
+        echo "공식 Docker와 부딪치는 패키지가 있다($conflicts). 쓰는 프로그램이 없는지 보고 'sudo apt-get remove'로 먼저 지운다."
+      ;;
+    docker_access) echo "docker 그룹은 관리자와 같은 권한을 준다. 다시 로그인해야 적용된다." ;;
+    toolkit) echo "Docker를 다시 시작하므로 돌던 컨테이너가 잠깐 멈춘다." ;;
+    uv) echo "설치한 뒤 터미널을 새로 연다." ;;
+    engine) [ "$PLATFORM" = ubuntu ] && [ "$GPU_USABLE" = 1 ] && echo "3GB 넘게 내려받는다." ;;
+    driver_tool) echo "설치한 뒤 이 확인을 다시 돌리면 권하는 드라이버를 보여 준다." ;;
+    driver)
+      echo "드물게 설치 뒤 화면이 나오지 않을 수 있다. 다른 컴퓨터에서 SSH로 들어갈 수 있게 해 두면 안전하다. 설치 뒤 컴퓨터를 다시 켜야 한다."
+      [ "$(secure_boot)" = "꺼짐" ] ||
+        echo "Secure Boot: $(secure_boot). 설치 중에 비밀번호를 정하라고 하면, 다시 켤 때 나오는 파란 화면에서 Enroll MOK를 고르고 그 비밀번호를 넣어야 한다. 컴퓨터 앞에 있어야 한다."
+      ;;
+  esac
+}
+
+# 한 줄이 명령 하나다.
+step_commands() {
+  case $1 in
+    curl)
+      echo "sudo apt-get update"
+      echo "sudo apt-get install -y ca-certificates curl"
+      ;;
+    docker) if [ "$PLATFORM" = mac ]; then mac_docker_commands; else ubuntu_docker_commands; fi ;;
+    docker_access) echo "sudo usermod -aG docker $(id -un)" ;;
+    docker_boot) echo "sudo systemctl enable --now docker.service containerd.service" ;;
+    toolkit) toolkit_commands ;;
+    uv) echo "curl -LsSf https://astral.sh/uv/install.sh | sh" ;;
+    libomp) echo "brew install libomp" ;;
+    engine) echo "uv sync --locked $(engine_extras)" ;;
+    gpu_container) echo "docker run --rm --gpus all $TEST_IMAGE nvidia-smi" ;;
+    driver_tool)
+      echo "sudo apt-get update"
+      echo "sudo apt-get install -y ubuntu-drivers-common"
+      ;;
+    driver) echo "sudo ubuntu-drivers install" ;;
+  esac
+}
+
+ubuntu_docker_commands() {
+  cat <<TEXT
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: $(os_release VERSION_CODENAME)\nComponents: stable\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/docker.asc\n' | sudo tee /etc/apt/sources.list.d/docker.sources
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+TEXT
+}
+
+mac_docker_commands() {
+  cat <<'TEXT'
+curl -fL https://desktop.docker.com/mac/main/arm64/Docker.dmg -o ~/Downloads/Docker.dmg
+sudo hdiutil attach ~/Downloads/Docker.dmg
+sudo /Volumes/Docker/Docker.app/Contents/MacOS/install
+sudo hdiutil detach /Volumes/Docker
+TEXT
+}
+
+toolkit_commands() {
+  if ! has nvidia-ctk; then
+    cat <<'TEXT'
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends ca-certificates curl gnupg2
+curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor --yes -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+sudo apt-get update
+sudo apt-get install -y nvidia-container-toolkit
+TEXT
+  fi
+  echo "sudo nvidia-ctk runtime configure --runtime=docker"
+  echo "sudo systemctl restart docker"
+}
+
+# ---- 출력 ----
+
+is_ready() {
+  local status
+  for status in "${C_STATUS[@]}"; do
+    case $status in missing | action | waiting) return 1 ;; esac
+  done
+}
+
+mark_of() {
+  case $1 in
+    ok) echo "[됨]    " ;;
+    missing) echo "[없음]  " ;;
+    action) echo "[할 일] " ;;
+    waiting) echo "[기다림]" ;;
+    warning) echo "[주의]  " ;;
+    skipped) echo "[-]     " ;;
+  esac
+}
+
+print_text() {
+  local index id
+  for ((index = 0; index < ${#C_ID[@]}; index++)); do
+    echo "$(mark_of "${C_STATUS[index]}") $(title_of "${C_ID[index]}"): ${C_DETAIL[index]}"
+    [ -z "${C_ACTION[index]}" ] || echo "          -> ${C_ACTION[index]}"
+  done
+  echo
+  if is_ready; then
+    echo "모두 준비되었다."
+    return
+  fi
+  if [ ${#PLAN[@]} -gt 0 ]; then
+    echo "[없음]을 설치하는 명령이다. 위에서부터 차례로 하고, 끝나면 이 확인을 다시 돌린다."
+    for id in "${PLAN[@]}"; do
+      echo
+      echo "# $(step_title "$id")"
+      step_warning "$id" | sed 's/^/# 주의: /'
+      step_commands "$id"
+    done
+    echo
+  fi
+  echo "[할 일]과 [기다림]은 그 줄에 적힌 대로 한다."
+}
+
+# 글 하나를 JSON 문자열로 바꾼다.
+quote() {
+  local tab
+  tab=$(printf '\t')
+  printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013-\037' |
+    sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e "s/$tab/\\\\t/g" |
+    awk 'BEGIN { printf "\"" } { printf "%s%s", (NR > 1 ? "\\n" : ""), $0 } END { printf "\"" }'
+}
+
+print_json() {
+  local index id line comma= inner ready=false needs_admin
+  is_ready && ready=true
+  printf '{"version": 1, "platform": "%s", "ready": %s, "restart": "%s",\n "checks": [' \
+    "$PLATFORM" "$ready" "$RESTART"
+  for ((index = 0; index < ${#C_ID[@]}; index++)); do
+    printf '%s\n  {"id": "%s", "status": "%s", "title": %s, "detail": %s, "action": %s}' \
+      "$comma" "${C_ID[index]}" "${C_STATUS[index]}" "$(quote "$(title_of "${C_ID[index]}")")" \
+      "$(quote "${C_DETAIL[index]}")" "$(quote "${C_ACTION[index]}")"
+    comma=,
+  done
+  printf '],\n "steps": ['
+  comma=
+  for id in ${PLAN[@]+"${PLAN[@]}"}; do
+    needs_admin=false inner=
+    printf '%s\n  {"id": "%s", "title": %s, "warning": %s, "commands": [' "$comma" "$id" \
+      "$(quote "$(step_title "$id")")" "$(quote "$(step_warning "$id")")"
+    while IFS= read -r line; do
+      case $line in *"sudo "*) needs_admin=true ;; esac
+      printf '%s%s' "$inner" "$(quote "$line")"
+      inner=", "
+    done <<<"$(step_commands "$id")"
+    printf '], "needs_admin": %s}' "$needs_admin"
+    comma=,
+  done
+  printf ']}\n'
+}
+
+# ---- 시작 ----
+
+PLATFORM=other RESTART=none GPU_USABLE=0 RECOMMENDED= PLAN=()
+check_all
+make_plan
+if [ "$JSON" = 1 ]; then print_json; else print_text; fi
+if is_ready; then exit 0; elif [ "$RESTART" = login ]; then exit 3; else exit 1; fi

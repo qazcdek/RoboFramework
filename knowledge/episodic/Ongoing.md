@@ -87,6 +87,7 @@
 - 2026-12-17: 날마다 시세를 받는 수집 서비스를 수락했다(E489, E492). 테마·업종 파일은 날마다 12시, 일봉은 평일 13시, 1분봉(기본은 꺼짐)은 평일 20시 30분에 받는다. 무작위로 켜고 끄는 모의에서 놓친 날이 없었다. 실제 서버와 컨테이너로는 아직 돌려 보지 않았다.
 - 2026-12-17: 수집, 학습, 추론, 실험을 Ubuntu와 NVIDIA GPU의 컨테이너로 돌리는 구성을 맡겼다(E496).
 - 2026-12-17: 수집 서비스가 국내 상장 ETF의 구성을 날마다 12시에 받게 한 것을 수락했다(E519). 실제 서버와 컨테이너로는 아직 돌려 보지 않았다.
+- 2026-12-17: 환경을 확인하는 `deploy/setup.sh`와 다른 컴퓨터로 옮기는 절차(`Deploy.md` 9절, 10절)를 수락했다(E524). Mac에서는 실제로 돌려 봤고 Ubuntu에서는 가짜 명령으로만 시험했다.
 
 ### 결정 사항
 - 없음
@@ -147,6 +148,8 @@
 - `tests/unit/roboframework/services/test_collection_settings.py`
 - `tests/unit/roboframework/services/test_collection_state.py`
 - `tests/unit/roboframework/services/test_collection_status.py`
+- `deploy/setup.sh`
+- `tests/unit/roboframework/services/test_setup_script.py`
 
 ## M2-T3 국내 일별 시세 수집과 Parquet 저장
 
