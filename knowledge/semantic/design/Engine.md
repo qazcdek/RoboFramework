@@ -59,7 +59,7 @@
 - 두 묶음은 함께 고를 수 없다(`[tool.uv]`의 `conflicts`). 함께 고르면 설치하기 전에 오류가 난다. macOS에서는 두 묶음이 같은 파일을 설치한다.
 - CPU 전용판은 PyPI에 없어 PyTorch의 저장소 `https://download.pytorch.org/whl/cpu`에서 받는다. `explicit = true`라 다른 패키지는 이곳에서 찾지 않는다.
 - 두 판의 버전은 같게 잠근다. 두 저장소에 새 버전이 올라오는 때가 달라, 그냥 잠그면 어긋난다. 올릴 때는 `uv lock -P torch==<버전>`으로 함께 올린다.
-- **Linux의 `uv sync`는 PyTorch를 설치하지 않는다.** 어느 판이 맞는지 모르는 채 3GB를 받지 않게 하기 위해서다. CI처럼 GPU가 없는 Linux에서 CNN을 테스트하려면 `--extra cnn-cpu`를 준다.
+- **Linux의 `uv sync`는 PyTorch를 설치하지 않는다.** 어느 판이 맞는지 모르는 채 3GB를 받지 않게 하기 위해서다. CI처럼 GPU가 없는 Linux에서 CNN을 테스트하려면 `--extra cnn-cpu`를 준다. NVIDIA GPU가 있는 Linux에서는 테스트를 `uv run --extra cnn pytest`로 돌린다.
 - CUDA판에는 CUDA 13을 지원하는 NVIDIA 드라이버가 필요하다. Linux의 세 설치는 잠금 파일로 모의 실행만 했고 NVIDIA 기계에서 돌려 보지 않았다(I45).
 - Mac GPU는 배정밀도(`float64`)를 지원하지 않는다. 만들면 `TypeError`가 난다.
 
@@ -72,7 +72,7 @@ macOS에서 둘을 한 프로세스에서 쓰면 **프로그램이 죽는다.** 
 | 둘을 가져오기만 함. 버전과 `mps`를 쓸 수 있는지 물음 | 된다 |
 | PyTorch를 가져온 뒤 XGBoost로 자료를 만들거나(`DMatrix`) 학습 | 죽는다(`OMP: Error #15`, 종료 코드 134) |
 | XGBoost로 학습한 뒤 PyTorch를 가져옴 | 죽는다(같음) |
-| 둘을 가져온 뒤 PyTorch를 CPU 스레드 여러 개로 계산 | 죽는다(종료 코드 139) |
+| XGBoost, PyTorch 순서로 가져온 뒤 PyTorch를 CPU 스레드 여러 개로 계산 | 죽는다(종료 코드 139). PyTorch를 먼저 가져오면 된다. |
 | 둘을 가져온 뒤 PyTorch만 스레드 하나로 계산 | 된다 |
 
 - 학습하는 순서, 스레드 수(1, 4), PyTorch의 장치(`cpu`, `mps`)를 바꾼 16가지 조합이 모두 죽었다. 스레드를 하나로 하는 것으로는 피할 수 없다.
