@@ -42,7 +42,7 @@ _SAME_FOR_ONE_DAY = frozenset({"decay_linear", "mean", "sum", "ts_max", "ts_min"
 _SYMMETRIC = frozenset({"correlation", "covariance"})
 _CHOOSERS = frozenset({"max", "min"})
 _SINGLE = frozenset({"abs", "log", "rank", "sign"})
-# 안에 든 값의 크기가 결과에 남지 않는 연산자.
+# 안에 든 값의 크기가 결과에 남지 않는 연산자. 값은 모두 -1과 1 사이다.
 _SCALE_FREE = frozenset({"correlation", "rank", "sign", "ts_rank"})
 _TOKEN = re.compile(r"\s*(?:(?P<number>\d+(?:\.\d{1,6})?)|(?P<name>[a-z_]+)|(?P<mark>[-+*/(),]))")
 
@@ -86,6 +86,11 @@ class Formula:
     root: Node
     window: int
     uses_full_bars: bool
+
+    @property
+    def is_bounded(self) -> bool:
+        """값이 늘 -1과 1 사이면 참."""
+        return self.root.operator in _SCALE_FREE
 
     @property
     def column(self) -> str:

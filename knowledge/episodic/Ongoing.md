@@ -541,6 +541,7 @@
 - 2026-12-17: 시가·고가·저가 연결과 `rank`를 수락했다(E393, E394).
 - 2026-12-17: 알파 셋(밤사이 수익률, #44, 변동성 수축)을 더한 실험 둘을 비교 기간에서 돌렸다(시도 3, 4번. 기록은 `private/experiments/journal`). 검증 순위 상관은 선형 0.113, 0.212, 0.164(전 0.117, 0.212, 0.162), 부스팅 0.087, 0.209, 0.155(전 0.087, 0.206, 0.155)로 나아지지 않았다. 비교 기간의 수익률은 선형 +20.7%에서 +10.5%, 부스팅 +0.6%에서 +7.6%, 시장 영향을 뺀 성과는 1.68에서 1.06, 0.34에서 1.02로 엇갈렸다. 알파를 채택할 근거가 되지 않는다.
 - 2026-12-17: 겹치는 날을 모두 쓰고 자기상관만큼 깎은 t값(Newey-West)으로 알파를 다시 검사했다(E400). 기준값은 지속성이 다른 가짜 알파 4,500개로 구했고 1개 2.20, 10개 3.20, 41개 3.80이다. 기본 지표를 뺀 예측력에서 41개의 기준을 넘은 것은 #26 하나(원래 방향 +0.040, t 4.3)다. 변동성 수축 +0.039(t 3.5)와 밤사이 수익률 +0.044(t 3.2), #44 +0.032(t 3.6)는 넘지 못했다. WorldQuant 알파는 5일마다의 값으로 쟀다. 쌍 후보까지 314개로 세면 기준이 4.25~4.74라 #26도 분명하지 않다.
+- 2026-12-17: 알파 흐름 `formula_path`를 수락했다(E432). 실제 시세의 실험은 아직 하지 않았다.
 
 ### 결정 사항
 - 지표를 고를 때 값의 상관, 날마다의 예측력의 상관, 기존 지표를 뺀 예측력에 더해, 타깃과의 선형 관계가 틀어진 데이터만의 상관을 잰다(사용자 결정, E328). 같은 관계를 넣은 가짜 자료와 견준다.
@@ -580,6 +581,13 @@
 - `tests/unit/roboframework/backtest/test_market_data.py`
 - `tests/unit/roboframework/backtest/test_stored_data.py`
 - `tests/unit/roboframework/backtest/test_validation.py`
+- `src/roboframework/features/sequence.py`
+- `src/roboframework/features/table.py`
+- `src/roboframework/models/_torch.py`
+- `src/roboframework/models/small_cnn.py`
+- `tests/unit/roboframework/features/test_sequence.py`
+- `tests/unit/roboframework/models/small_cnn_cases.py`
+- `tests/unit/roboframework/models/test_small_cnn.py`
 
 ## M2-T11 시장과 테마의 장세 지표를 조사하고 실험 틀에서 시험
 

@@ -151,8 +151,13 @@ class Experiment:
         columns = []
         for choice in self.features:
             feature = cast(Feature, find_part(PartKind.FEATURE, choice.name))
-            length = feature.length(choice.params) if isinstance(feature, SequenceFeature) else 1
-            columns.append(Column(feature.column(choice.params), feature.scope, length))
+            name = feature.column(choice.params)
+            if isinstance(feature, SequenceFeature):
+                length = feature.length(choice.params)
+                needs_scaling = feature.needs_scaling(choice.params)
+                columns.append(Column(name, feature.scope, length, needs_scaling))
+            else:
+                columns.append(Column(name, feature.scope))
         return tuple(sorted(columns, key=lambda column: _SCOPES.index(column.scope)))
 
     @property

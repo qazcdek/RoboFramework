@@ -462,8 +462,12 @@ def _make_examples(
     for choice in required:
         normalized = choice.normalized(PartKind.FEATURE)
         feature = cast(Feature, find_part(PartKind.FEATURE, normalized.name))
-        length = feature.length(normalized.params) if isinstance(feature, SequenceFeature) else 1
-        column = Column(feature.column(normalized.params), feature.scope, length)
+        name = feature.column(normalized.params)
+        column = Column(name, feature.scope)
+        if isinstance(feature, SequenceFeature):
+            length = feature.length(normalized.params)
+            needs_scaling = feature.needs_scaling(normalized.params)
+            column = Column(name, feature.scope, length, needs_scaling)
         pools[column] = _sample_values(feature, normalized.params)
     stock = [column for column in pools if column.scope is ColumnScope.STOCK]
     shared = [column for column in pools if column.scope is ColumnScope.UNIVERSE]

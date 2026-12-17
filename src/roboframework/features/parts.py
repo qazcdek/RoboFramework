@@ -195,6 +195,10 @@ class SequenceFeature(Feature):
     def compute(self, history: StockHistory, params: Parameters) -> Sequence[float] | None:
         """이른 날부터의 값. 계산할 수 없으면 None."""
 
+    def needs_scaling(self, params: Parameters) -> bool:
+        """값의 크기가 -1과 1 사이로 정해져 있지 않아, 구조가 학습 자료로 맞춰야 하면 참."""
+        return False
+
 
 class UniverseFeature(Feature):
     """종목군 전체에 하나인 통계량.

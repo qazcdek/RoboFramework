@@ -290,8 +290,13 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | `price_path`([PricePath](../../../src/roboframework/features/builtin_parts.py#PricePath))(`days`) | 분할을 반영한 종가를 기간의 최저 0, 최고 1로 맞춘 것. 모두 같으면 0.5. 거래가 없던 날은 앞 가격 | `days + 20` |
 | `trading_value_path`([TradingValuePath](../../../src/roboframework/features/builtin_parts.py#TradingValuePath))(`days`) | 거래대금을 기간의 최고 1로 맞춘 것. 거래가 없던 날은 0 | `days` |
 
-- 기간의 3분의 2 이상 거래가 있어야 하고, 모자라면 `None`이라 그 종목은 종목군에서 빠진다. `price_path`는 기간 첫날의 가격을 20거래일 앞까지 찾아도 없으면 `None`이다.
-- 테스트: [features/test_sequence](../../../tests/unit/roboframework/features/test_sequence.py)(묶음의 성질, 손으로 계산한 흐름, 거래정지와 분할, 종목군에서 빠짐).
+| `formula_path`([FormulaPath](../../../src/roboframework/features/builtin_parts.py#FormulaPath))(`days`, `text`) | [식](#9-식으로-적는-통계량)을 날마다 **그날 알던 자료로** 계산한 값 | `식의 창 + days − 1` |
+
+- `price_path`와 `trading_value_path`는 기간의 3분의 2 이상 거래가 있어야 하고, 모자라면 `None`이라 그 종목은 종목군에서 빠진다. `price_path`는 기간 첫날의 가격을 20거래일 앞까지 찾아도 없으면 `None`이다.
+- **`formula_path`의 빈 날**: 앞의 값으로 채우고, 기간의 처음부터 비었으면 그 뒤의 첫 값으로 채운다. 기간 앞의 값은 창 밖이라 보지 않는다. 오늘 값이 없거나 값이 있는 날이 3분의 2보다 적으면 `None`이다. 0으로 채우지 않는다.
+- `formula_path`의 글은 `formula`와 똑같이 [하나로 맞춘다](#94-하나로-맞추기와-한도). 열 이름은 `formula_<식의 해시>_<days>d`다. 계산은 `StockHistory.evaluate_path(formula, days)`가 하고, 종목과 식마다 날짜별 값을 한 번만 담아 여러 날의 흐름이 함께 쓴다.
+- `needs_scaling(params)`은 값의 크기가 정해져 있지 않아 구조가 학습 자료로 맞춰야 하는지다. `formula_path`에서 맨 바깥이 순위나 상관인 식과 나머지 두 부품은 거짓이다([투자 모델 설계 12.9절](Models.md#129-알파-여러-개의-흐름을-채널로)).
+- 테스트: [features/test_sequence](../../../tests/unit/roboframework/features/test_sequence.py)(묶음의 성질, 손으로 계산한 흐름, 거래정지와 분할, 종목군에서 빠짐, 식의 흐름이 그날까지의 자료만으로 계산한 값과 같음, 빈 날).
 
 ## 9. 식으로 적는 통계량
 
@@ -461,7 +466,7 @@ DailySeries(
 **부품과 자동 검사를 넓히는 방법**
 
 - 부품의 모양은 바꾸지 않았다. `formula`도 `compute(history, params)`를 채우는 종목별 통계량이고, `history.evaluate(식)`을 부른다. `StockHistory`는 종목 코드도, 다른 종목의 값도 주지 않고 계산한 값 하나만 준다.
-- 안에서는 종목마다의 `StockTrack`이 **시장 전체를 담은 [MarketTrack](../../../src/roboframework/features/market_track.py#MarketTrack)** 하나를 함께 가리킨다. 여기에 날마다의 순위 종목과, 식의 마디·날마다 줄 세운 값을 한 번만 계산해 둔다. 가격 크기의 순위는 순위 종목에 분할이 있을 때마다 다시 계산한다. `MarketTrack` 없이 `rank`가 든 식을 계산하면 `ValueError`다.
+- 안에서는 종목마다의 `StockTrack`이 **시장 전체를 담은 [MarketTrack](../../../src/roboframework/features/market_track.py#MarketTrack)** 하나를 함께 가리킨다. 여기에 날마다의 순위 종목과, 식의 마디·날마다 줄 세운 값을 한 번만 계산해 둔다. 가격 크기의 순위는 순위 종목에 분할이 있을 때마다 다시 계산하고, 최근 분할 32번까지의 값을 남겨 지난 날을 되짚을 때 다시 쓴다. `MarketTrack` 없이 `rank`가 든 식을 계산하면 `ValueError`다.
 - `compute_selected_features`에 시장의 모든 종목을 넣어야 한다. 지금도 종목군을 고르려면 그렇다. 순위 종목에는 주식만 든다.
 - [자동 검사](#84-자동-검사)의 가짜 시장을 `MarketTrack`으로 묶었고, 종목마다의 통계량과 종목군 규칙에 셋을 본다: 종목의 순서를 바꿔도 같다, **다른 종목의** 그날 뒤 자료를 바꿔도 같다, 그날 뒤에 처음 거래된 종목을 빼도 같다. 지금의 "분할이 있어도 같다"는 모든 종목을 같은 날 나누므로 가격 크기의 순위에도 그대로 맞는다.
 - 가짜 시장은 12종목이라 모두 순위 종목이 된다. 200개를 고르는 규칙은 순위 종목의 수를 줄인 단위 테스트로 따로 본다.

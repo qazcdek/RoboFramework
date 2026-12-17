@@ -7,6 +7,7 @@ import json
 import math
 import statistics
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from types import MappingProxyType
 
 from roboframework.features import (
@@ -34,6 +35,7 @@ from .devices import Device, Library
 
 _TRAINING_FILE = "training.json"
 _WEIGHTS_FILE = "weights.safetensors"
+_SCALES = "channel_scales"
 _KEYS = {"features", "days", "filters", "width", "average_return", "scale", "epochs", "torch_version"}
 
 
@@ -84,6 +86,8 @@ class SmallCnnFit(FittedModel):
             "epochs": list(self.epochs),
             "torch_version": self.library,
         }
+        if shape.scales:
+            document[_SCALES] = shape.scales
         text = json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
         return {_TRAINING_FILE: text.encode("utf-8"), _WEIGHTS_FILE: save_networks(self.networks)}
 
@@ -135,17 +139,20 @@ class SmallCnn(AcceleratedArchitecture):
         if scale == 0:
             raise ValueError(f"{self.name}: the answers are all the same, so nothing can be learned")
 
-        def select(numbers: Sequence[int]) -> tuple[bytes, list[float]]:
+        def select(numbers: Sequence[int]) -> tuple[bytearray, list[float]]:
             return (
                 _join_rows(examples.days[number].features for number in numbers),
                 [value / scale for number in numbers for value in targets[number]],
             )
 
+        shape = replace(
+            _to_shape(examples.columns, params), scales=_measure_scales(examples)
+        )
         trained = [
             train_network(
                 select(block.learning),
                 select(block.stopping),
-                shape=_to_shape(examples.columns, params),
+                shape=shape,
                 dropout=params["dropout"],
                 learning_rate=params["learning_rate"],
                 weight_decay=params["weight_decay"],
@@ -172,7 +179,7 @@ class SmallCnn(AcceleratedArchitecture):
                 f"files must be {[_TRAINING_FILE, _WEIGHTS_FILE]}, got {sorted(files)}"
             )
         document = json.loads(files[_TRAINING_FILE].decode("utf-8"))
-        if not isinstance(document, dict) or set(document) != _KEYS:
+        if not isinstance(document, dict) or set(document) - {_SCALES} != _KEYS:
             raise ValueError(f"{_TRAINING_FILE} must have keys {sorted(_KEYS)}")
         names, epochs = document["features"], document["epochs"]
         if not isinstance(names, list) or not names or not isinstance(document["torch_version"], str):
@@ -180,6 +187,7 @@ class SmallCnn(AcceleratedArchitecture):
         shape = NetworkShape(
             channels=len(names),
             **{key: _require_count(document[key], key) for key in ("days", "filters", "width")},
+            scales=_read_scales(document[_SCALES], len(names)) if _SCALES in document else (),
         )
         if not isinstance(epochs, list) or len(epochs) != BLOCK_COUNT:
             raise ValueError(f"epochs must have {BLOCK_COUNT} values")
@@ -202,9 +210,43 @@ def _to_shape(columns: Sequence[Column], params: Parameters) -> NetworkShape:
     )
 
 
-def _join_rows(days: Iterable[FeatureDay]) -> bytes:
+def _measure_scales(examples: TrainingExamples) -> tuple[tuple[float, float] | None, ...]:
+    """크기가 정해지지 않은 채널의 가운데와 퍼진 정도. 학습 자료의 입력만 보고 정답은 보지 않는다."""
+    if not any(column.needs_scaling for column in examples.columns):
+        return ()
+    scales: list[tuple[float, float] | None] = []
+    for channel, column in enumerate(examples.columns):
+        if not column.needs_scaling:
+            scales.append(None)
+            continue
+        # 흐름은 날마다 하루씩 밀린 것이라 마지막 날의 값만 모아도 모든 날을 본다.
+        values = [row[channel][-1] for day in examples.days for row in day.features.sequences]
+        low, middle, high = (statistics.quantiles(values, n=20)[place] for place in (2, 9, 16))
+        # 가운데 70%의 절반이면 정규분포에서 표준편차쯤이고, 극단값에 흔들리지 않는다.
+        scales.append((middle, (high - low) / 2 or 1.0))
+    return tuple(scales)
+
+
+def _read_scales(value: object, channels: int) -> tuple[tuple[float, float] | None, ...]:
+    if not isinstance(value, list) or len(value) != channels:
+        raise ValueError(f"{_SCALES} must have {channels} items")
+    scales: list[tuple[float, float] | None] = []
+    for item in value:
+        if item is None:
+            scales.append(None)
+            continue
+        if not isinstance(item, list) or len(item) != 2:
+            raise ValueError(f"{_SCALES} must have pairs of numbers or null")
+        middle, spread = (require_real(number, _SCALES) for number in item)
+        if spread <= 0:
+            raise ValueError(f"the spread in {_SCALES} must be positive")
+        scales.append((middle, spread))
+    return tuple(scales)
+
+
+def _join_rows(days: Iterable[FeatureDay]) -> bytearray:
     """줄, 채널, 날의 순서로 이은 단정밀도 실수."""
-    return b"".join(
+    return bytearray().join(
         path.to_bytes() for day in days for sequences in day.sequences for path in sequences
     )
 

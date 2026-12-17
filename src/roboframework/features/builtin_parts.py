@@ -161,6 +161,42 @@ class FormulaFeature(StockFeature):
         return history.evaluate(parse_formula(params["text"]))
 
 
+class FormulaPath(SequenceFeature):
+    """글로 적은 식의 여러 날의 흐름.
+
+    @doc: knowledge/semantic/design/Features.md#87-여러-날의-흐름
+    """
+
+    name = "formula_path"
+    parameters = MappingProxyType(
+        {"days": _days(2), "text": ParameterSpec(type=str, to_canonical=canonical_formula)}
+    )
+
+    def column(self, params: Parameters) -> str:
+        """식과 기간마다 다른 이름."""
+        return f"{parse_formula(params['text']).column}_{params['days']}d"
+
+    def window(self, params: Parameters) -> int:
+        """첫날의 값을 계산하는 데 필요한 날까지 더한 길이."""
+        return parse_formula(params["text"]).window + params["days"] - 1
+
+    def length(self, params: Parameters) -> int:
+        """기간의 날 수."""
+        return params["days"]
+
+    def uses_full_bars(self, params: Parameters) -> bool:
+        """시가·고가·저가가 식에 있으면 참."""
+        return parse_formula(params["text"]).uses_full_bars
+
+    def needs_scaling(self, params: Parameters) -> bool:
+        """순위나 상관이 아니면 값의 크기가 식마다 다르다."""
+        return not parse_formula(params["text"]).is_bounded
+
+    def compute(self, history: StockHistory, params: Parameters) -> Sequence[float] | None:
+        """날마다 그날 알던 자료로 계산한 값."""
+        return history.evaluate_path(parse_formula(params["text"]), params["days"])
+
+
 def _has_enough_trading(closes: Sequence[float | None]) -> bool:
     return 3 * sum(close is not None for close in closes) >= 2 * len(closes)
 
@@ -324,6 +360,7 @@ for _part in (
     Volatility(),
     TradingValue(),
     FormulaFeature(),
+    FormulaPath(),
     PricePath(),
     TradingValuePath(),
     UniverseReturn(),

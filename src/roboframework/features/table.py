@@ -22,7 +22,7 @@ class ColumnScope(enum.StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Column:
-    """열 이름과 종류. 흐름이면 length가 날의 수다.
+    """열 이름과 종류. 흐름이면 length가 날의 수이고, 값의 크기가 정해지지 않았으면 needs_scaling이다.
 
     @doc: knowledge/semantic/design/Models.md#113-모델-구조를-더하기
     """
@@ -30,6 +30,7 @@ class Column:
     name: str
     scope: ColumnScope
     length: int = 1
+    needs_scaling: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

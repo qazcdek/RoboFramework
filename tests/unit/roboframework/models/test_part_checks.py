@@ -188,6 +188,8 @@ class TestCheckPart:
             (PartKind.FEATURE, "universe_return", {"days": 126}),
             (PartKind.FEATURE, "price_path", {"days": 60}),
             (PartKind.FEATURE, "trading_value_path", {"days": 60}),
+            (PartKind.FEATURE, "formula_path", {"days": 20, "text": "open/mean(close,20)"}),
+            (PartKind.FEATURE, "formula_path", {"days": 20, "text": "ts_rank(rank(low),9)"}),
             (PartKind.TARGET, "forward_return", {"horizon_days": 20}),
             (PartKind.TARGET, "forward_excess_return", {"horizon_days": 20}),
             (PartKind.ARCHITECTURE, "rank_linear", {}),

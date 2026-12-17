@@ -7,7 +7,9 @@ import heapq
 import math
 from array import array
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from itertools import accumulate
 
 from .formula_text import Formula, Node
@@ -17,6 +19,16 @@ from .windows import RANK_DAYS, RANK_SIZE
 
 # 누적합의 끝자리 오차로 빠지는 종목이 없게, 어림으로 고를 때는 이만큼 넉넉히 남긴다.
 _ROUGH_SHARE = 1 - 1e-6
+# 여러 날의 흐름은 종목마다 지난 날들을 되짚는다. 그때마다 다시 계산하지 않게 분할 몇 번의 값을 남긴다.
+_KEPT_EVENTS = 32
+
+
+@dataclass(slots=True)
+class _LevelMemory:
+    """마지막 분할이 같은 날들이 함께 쓰는, 가격 크기의 순위가 든 값."""
+
+    ordered: dict[tuple[Node, int], array[float]] = field(default_factory=dict)
+    known: dict[tuple[Node, int, int], dict[int, float | None]] = field(default_factory=dict)
 
 
 class MarketTrack:
@@ -39,20 +51,19 @@ class MarketTrack:
         self._own_events: dict[int, list[int]] = {}
         self._sorted: dict[tuple[Node, int], array[float]] = {}
         self._known: dict[tuple[Node, int], dict[int, float | None]] = {}
-        # 가격 크기의 순위가 든 값. 계산하는 날까지의 마지막 분할이 달라지면 버린다.
-        self._level_event = -1
-        self._level_sorted: dict[tuple[Node, int], array[float]] = {}
-        self._level_known: dict[tuple[Node, int, int], dict[int, float | None]] = {}
+        # 계산하는 날까지의 마지막 분할마다 따로 둔다.
+        self._levels: OrderedDict[int, _LevelMemory] = OrderedDict()
+        self._level = _LevelMemory()
 
     def value(self, formula: Formula, index: int, position: int) -> float | None:
         """index번째 종목의 그날 값. 계산할 수 없으면 None."""
         if formula.root.ranks_levels:
             self._read_members(position)
             event = self._last_events[position]
-            if event != self._level_event:
-                self._level_event = event
-                self._level_sorted.clear()
-                self._level_known.clear()
+            self._level = self._levels.setdefault(event, _LevelMemory())
+            self._levels.move_to_end(event)
+            if len(self._levels) > _KEPT_EVENTS:
+                self._levels.popitem(last=False)
         return _DayView(self, index, position).value(formula, position)
 
     def release(self) -> None:
@@ -131,7 +142,7 @@ class _DayView(FormulaValues):
         # 순위 종목이 아니었던 종목의 분할은 시장의 마지막 분할에 들지 않아 따로 본다.
         events = self._aligned.share_event_days
         own = bisect_right(events, self._today)
-        return self._market._level_known.setdefault((node, self._index, own), {})
+        return self._market._level.known.setdefault((node, self._index, own), {})
 
     def _compute(self, node: Node, position: int) -> float | None:
         if node.operator != "rank":
@@ -156,7 +167,7 @@ class _DayView(FormulaValues):
     def _ordered(self, node: Node, position: int) -> array[float]:
         """그날 순위 종목들의 값을 작은 것부터. 값이 모자라면 비어 있다."""
         market = self._market
-        stored = market._level_sorted if node.ranks_levels else market._sorted
+        stored = market._level.ordered if node.ranks_levels else market._sorted
         key = (node, position)
         if key not in stored:
             members = market.members(position)

@@ -129,7 +129,7 @@ class _Selection:
                     raise ValueError(
                         f"{column} must have {feature.length(params)} values, got {len(value)}"
                     )
-                row[column] = FloatSequence(value)
+                row[column] = value if isinstance(value, FloatSequence) else FloatSequence(value)
             else:
                 row[column] = _finite(value, column)
         for feature, params, _, window in self._shared:

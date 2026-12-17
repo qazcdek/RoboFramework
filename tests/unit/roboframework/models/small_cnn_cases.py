@@ -6,6 +6,7 @@
 import json
 import math
 import random
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -190,6 +191,58 @@ def test_round_trip_and_wrong_files() -> None:
         SmallCnn().load({"training.json": files["training.json"]})
     with pytest.raises(ValueError, match="needs columns"):
         loaded.predict(_examples(1, channels=1).days[0].features)
+
+
+def test_scales_channels_whose_size_is_not_fixed() -> None:
+    """크기가 정해지지 않은 채널은 학습 자료로 맞추고, 같은 값으로 예측하고 저장한다.
+
+    @doc: knowledge/semantic/design/Models.md#129-알파-여러-개의-흐름을-채널로
+    """
+    plain = _examples()
+    columns = (replace(plain.columns[0], needs_scaling=True), plain.columns[1])
+
+    def grown(day: ExampleDay, outlier: bool = False) -> ExampleDay:
+        # 첫 채널을 1,000배 하고 500을 더해도, 크기를 맞추면 원래 자료를 맞춘 것과 같다.
+        sequences = [
+            (FloatSequence(1_000 * v + 500 for v in one), other)
+            for one, other in day.features.sequences
+        ]
+        if outlier:
+            sequences[0] = (FloatSequence([1e30] * LENGTH), sequences[0][1])
+        features = replace(day.features, columns=columns, sequences=tuple(sequences))
+        return replace(day, features=features)
+
+    same = replace(
+        plain,
+        columns=columns,
+        days=tuple(replace(d, features=replace(d.features, columns=columns)) for d in plain.days),
+    )
+    large = replace(plain, columns=columns, days=tuple(map(grown, plain.days)))
+    one, other = _fit(same, max_epochs=3), _fit(large, max_epochs=3)
+    middle, spread = one.networks[0].shape.scales[0]
+    assert other.networks[0].shape.scales[0] == pytest.approx(
+        (1_000 * middle + 500, 1_000 * spread), rel=1e-5
+    )
+    assert one.networks[0].shape.scales[1] is None
+    expected = one.predict(same.days[0].features)
+    assert other.predict(large.days[0].features) == pytest.approx(expected, abs=1e-4)
+    # 되풀이해 예측해도 받은 값이 바뀌지 않는다.
+    assert one.predict(same.days[0].features) == expected
+    files = other.to_files()
+    loaded = SmallCnn().load(files)
+    assert loaded.to_files() == files
+    assert loaded.predict(large.days[0].features) == other.predict(large.days[0].features)
+    # 극단값은 잘려 예측이 유한하다.
+    assert all(map(math.isfinite, other.predict(grown(plain.days[0], outlier=True).features)))
+    document = json.loads(files["training.json"])
+    for wrong in (None, [None], [[1.0, 0.0], None], [[1.0], None], [["a", 1.0], None]):
+        content = json.dumps(document | {"channel_scales": wrong}).encode()
+        with pytest.raises((TypeError, ValueError)):
+            SmallCnn().load({**files, "training.json": content})
+    # 맞출 채널이 없으면 파일에 적지 않는다.
+    assert "channel_scales" not in json.loads(
+        _fit(plain, max_epochs=1).to_files()["training.json"]
+    )
 
 
 def test_rejects_examples_it_cannot_learn() -> None:

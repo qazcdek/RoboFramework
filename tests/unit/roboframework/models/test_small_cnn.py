@@ -112,6 +112,20 @@ class TestChecks:
             experiment_from_json(json.dumps(experiment_document))
 
 
+    def test_alpha_channels(self, experiment_document: dict[str, Any]) -> None:
+        experiment_document["features"] = [
+            {"name": "price_path", "params": {"days": 60}},
+            {"name": "formula_path", "params": {"days": 60, "text": "rank(returns)"}},
+            {"name": "formula_path", "params": {"days": 60, "text": "close/ts_max(high,120)"}},
+        ]
+        experiment_document["architecture"] = {"name": "small_cnn", "params": PARAMS}
+        experiment = experiment_from_json(json.dumps(experiment_document))
+        assert (experiment.window, experiment.uses_full_bars) == (179, True)
+        # 순위와 기간에 맞춘 흐름은 이미 크기가 정해져 있다.
+        assert [column.needs_scaling for column in experiment.columns].count(True) == 1
+        assert not experiment.columns[-1].needs_scaling
+
+
 class TestDevices:
     """PyTorch가 없을 때. 이 프로세스에는 PyTorch를 가져오지도 않는다.
 

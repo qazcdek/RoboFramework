@@ -12,6 +12,7 @@ from typing import Any
 _PATIENCE = 2
 _BATCH_ROWS = 1_024
 _PREDICT_ROWS = 8_192
+_LARGEST_INPUT = 5.0
 # 합성곱 둘과 마지막 층의 이름. 파일에서도 이 이름을 쓴다.
 _WEIGHTS = ("first.weight", "first.bias", "second.weight", "second.bias", "last.weight", "last.bias")
 
@@ -27,6 +28,8 @@ class NetworkShape:
     days: int
     filters: int
     width: int
+    # 채널마다의 (가운데, 퍼진 정도). 크기를 맞추지 않는 채널은 None이고, 모두 그러면 비어 있다.
+    scales: tuple[tuple[float, float] | None, ...] = ()
 
     def __post_init__(self) -> None:
         # 첫 합성곱과 절반 줄이기 뒤에도 둘째 합성곱이 한 번은 들어가야 한다.
@@ -70,7 +73,8 @@ class Network:
     def predict(self, rows: bytes) -> list[float]:
         """줄마다의 값. rows는 줄, 채널, 날의 순서로 이은 단정밀도 실수다."""
         torch = _load_library()
-        inputs = _to_tensor(torch, rows, self.shape).to(
+        # 크기를 맞추면 받은 값이 바뀌므로 그물마다 따로 복사한다.
+        inputs = _to_tensor(torch, bytearray(rows), self.shape).to(
             device=self.device, dtype=self._ready[_WEIGHTS[0]].dtype
         )
         with torch.no_grad():
@@ -81,8 +85,8 @@ class Network:
 
 
 def train_network(
-    learning: tuple[bytes, Sequence[float]],
-    stopping: tuple[bytes, Sequence[float]],
+    learning: tuple[bytearray, Sequence[float]],
+    stopping: tuple[bytearray, Sequence[float]],
     *,
     shape: NetworkShape,
     dropout: float,
@@ -93,6 +97,8 @@ def train_network(
     device: str,
 ) -> tuple[Network, int]:
     """learning으로 배우고, stopping의 오차가 줄지 않으면 가장 좋았던 때의 그물과 그 횟수를 준다.
+
+    메모리를 아끼려고 받은 줄을 복사하지 않고 그 자리에서 크기를 맞춘다.
 
     @doc: knowledge/semantic/design/Models.md#124-작은-cnn
     """
@@ -248,14 +254,20 @@ def _start(torch: ModuleType, size: tuple[int, ...], random: Any) -> Any:
     return (torch.rand(size, generator=random) * 2 - 1) * limit
 
 
-def _to_tensor(torch: ModuleType, rows: bytes, shape: NetworkShape) -> Any:
-    # 바꿀 수 없는 바이트를 그대로 넘기면 PyTorch가 경고한다.
-    values = torch.frombuffer(bytearray(rows), dtype=torch.float32)
-    return values.view(-1, shape.channels, shape.days)
+def _to_tensor(torch: ModuleType, rows: bytearray, shape: NetworkShape) -> Any:
+    """rows와 메모리를 함께 쓰는 값. 크기를 맞추면 rows도 바뀐다."""
+    values = torch.frombuffer(rows, dtype=torch.float32)
+    inputs = values.view(-1, shape.channels, shape.days)
+    for channel, scale in enumerate(shape.scales):
+        if scale is not None:
+            middle, spread = scale
+            # 드문 극단값 하나가 오차를 끌고 가지 않게 자른다.
+            inputs[:, channel].sub_(middle).div_(spread).clamp_(-_LARGEST_INPUT, _LARGEST_INPUT)
+    return inputs
 
 
 def _to_pair(
-    torch: ModuleType, data: tuple[bytes, Sequence[float]], shape: NetworkShape, device: str
+    torch: ModuleType, data: tuple[bytearray, Sequence[float]], shape: NetworkShape, device: str
 ) -> tuple[Any, Any]:
     rows, answers = data
     return (

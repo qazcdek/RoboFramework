@@ -3,16 +3,21 @@
 @doc: knowledge/semantic/design/Features.md#81-통계량
 """
 
+import math
+from array import array
 from itertools import islice
 from typing import TYPE_CHECKING
 
 from .formula_text import Formula
 from .formula_values import FormulaValues
+from .sequence import FloatSequence
 from .series import AlignedSeries
 from .windows import MAX_STALE_DAYS
 
 if TYPE_CHECKING:
     from .market_track import MarketTrack
+
+_NOT_COMPUTED = math.inf
 
 
 class StockTrack:
@@ -24,6 +29,8 @@ class StockTrack:
     def __init__(self, aligned: AlignedSeries) -> None:
         self.aligned = aligned
         self.formula_values = FormulaValues(aligned)
+        # 식마다, 날마다 그날 알던 자료로 계산한 값. 여러 날의 흐름이 이것의 일부를 함께 가리킨다.
+        self._daily_values: dict[str, array[float]] = {}
         # 종목 사이의 순위를 매길 시장과 그 안의 자리. MarketTrack이 채운다.
         self.market: MarketTrack | None = None
         self.market_index = 0
@@ -35,6 +42,32 @@ class StockTrack:
                 if close is None or previous is None
                 else aligned.return_between(previous, position)
             )
+
+    def formula_value(self, formula: Formula, position: int) -> float | None:
+        """그날까지의 자료로 계산한 식의 값. 계산할 수 없으면 None."""
+        if not formula.root.uses_market:
+            return self.formula_values.value(formula, position)
+        if self.market is None:
+            raise ValueError("a formula with rank needs all stocks of the market")
+        return self.market.value(formula, self.market_index, position)
+
+    def daily_values(self, formula: Formula, first: int, stop: int) -> array[float]:
+        """모든 날의 단정밀도 값. first부터 stop 앞까지는 채워져 있고, 값이 없는 날은 NaN이다."""
+        if formula.text not in self._daily_values:
+            count = len(self.aligned.closes)
+            self._daily_values[formula.text] = array("f", [_NOT_COMPUTED]) * count
+        values = self._daily_values[formula.text]
+        # 날마다 거의 모든 값이 이미 있으므로 하나씩 보기 전에 한꺼번에 본다.
+        if all(map(math.isfinite, values[first:stop])):
+            return values
+        for position in range(first, stop):
+            if values[position] == _NOT_COMPUTED:
+                value = self.formula_value(formula, position)
+                values[position] = math.nan if value is None else value
+                if math.isinf(values[position]):
+                    # 단정밀도에 담지 못할 만큼 큰 값이다.
+                    values[position] = math.nan
+        return values
 
     def reference(self, position: int) -> int | None:
         """기준 가격이 있는 날의 번호. 너무 오래됐거나 없으면 None."""
@@ -99,11 +132,36 @@ class StockHistory:
             raise ValueError(
                 f"a window of {self.window} days is too short for a formula of {formula.window}"
             )
-        if not formula.root.uses_market:
-            return self._track.formula_values.value(formula, self._position)
-        if self._track.market is None:
-            raise ValueError("a formula with rank needs all stocks of the market")
-        return self._track.market.value(formula, self._track.market_index, self._position)
+        return self._track.formula_value(formula, self._position)
+
+    def evaluate_path(self, formula: Formula, days: int) -> FloatSequence | None:
+        """마지막 days일에 저마다 그날 알던 자료로 계산한 식의 값.
+
+        빈 날은 앞의 값으로, 처음부터 빈 날은 그 뒤의 첫 값으로 채운다. 오늘 값이 없거나 값이 있는 날이
+        3분의 2보다 적으면 None이다.
+        """
+        if days < 1 or formula.window + days - 1 > self.window:
+            raise ValueError(
+                f"a window of {self.window} days is too short for {days} days of a formula "
+                f"of {formula.window}"
+            )
+        stop = self._position + 1
+        first = stop - days
+        if first < 0:
+            return None
+        values = self._track.daily_values(formula, first, stop)
+        path = values[first:stop]
+        known = [value for value in path if not math.isnan(value)]
+        if len(known) == days:
+            return FloatSequence.part_of(values, first, days)
+        if math.isnan(path[-1]) or 3 * len(known) < 2 * days:
+            return None
+        last = known[0]
+        filled = []
+        for value in path:
+            last = last if math.isnan(value) else value
+            filled.append(last)
+        return FloatSequence(filled)
 
     def _reference(self, days_ago: int) -> int | None:
         self._require_window(days_ago)
