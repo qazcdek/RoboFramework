@@ -34,3 +34,27 @@ UNIVERSE_RETURN_FEATURE = f"universe_return_{MOMENTUM_DAYS}d"
 RISK_FREE_FEATURE = f"risk_free_return_{PREDICTION_DAYS}d"
 PREDICTION_NAME = f"forward_excess_return_{PREDICTION_DAYS}d"
 RISK_PREMIUM_NAME = f"forward_risk_premium_{PREDICTION_DAYS}d"
+
+
+def calendar_days(horizon_days: int) -> int:
+    """거래일 수를 한 주 5거래일로 보고 바꾼 달력 날짜.
+
+    @doc: knowledge/semantic/design/Features.md#85-필요한-변경
+    """
+    return horizon_days * 7 // 5
+
+
+def risk_free_name(horizon_days: int) -> str:
+    """예측 기간의 무위험 수익률 열의 이름.
+
+    @doc: knowledge/semantic/design/Features.md#85-필요한-변경
+    """
+    return f"risk_free_return_{horizon_days}d"
+
+
+def risk_premium_name(horizon_days: int) -> str:
+    """무위험 수익률을 뺀 예측의 이름.
+
+    @doc: knowledge/semantic/design/Features.md#85-필요한-변경
+    """
+    return f"forward_risk_premium_{horizon_days}d"

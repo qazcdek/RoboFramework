@@ -1,0 +1,277 @@
+"""실험이 이름으로 고르는 부품의 추상 클래스와 목록.
+
+@doc: knowledge/semantic/design/Features.md#8-통계량과-예측-대상을-바꾸고-더하기
+"""
+
+import abc
+import enum
+import json
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from .history import StockHistory
+from .table import ColumnScope, FeatureDay
+
+type ParameterValue = bool | int | float | str
+type Parameters = Mapping[str, ParameterValue]
+
+
+class PartKind(enum.StrEnum):
+    """부품의 종류.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    UNIVERSE = "universe"
+    FEATURE = "feature"
+    TARGET = "target"
+    ARCHITECTURE = "architecture"
+
+
+class DataKind(enum.StrEnum):
+    """부품이 쓰는 자료의 종류.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    DAILY_BARS = "daily_bars"
+    RISK_FREE_RATE = "cd91_rate"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ParameterSpec:
+    """설정값 하나의 종류와 범위.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    type: type[bool] | type[int] | type[float] | type[str]
+    minimum: float | None = None
+    maximum: float | None = None
+    choices: tuple[str, ...] = ()
+
+    def normalize(self, value: object, name: str) -> ParameterValue:
+        """뜻이 같은 값을 하나로 맞춘다. 종류나 범위가 틀리면 ValueError."""
+        if self.type in (bool, str):
+            if not isinstance(value, self.type):
+                raise ValueError(f"{name} must be {self.type.__name__}, got {value!r}")
+            if self.type is str and value not in self.choices:
+                raise ValueError(f"{name} must be one of {list(self.choices)}, got {value!r}")
+            return value
+        number = self._number(value, name)
+        if self.minimum is not None and number < self.minimum:
+            raise ValueError(f"{name} must be at least {self.minimum}, got {number}")
+        if self.maximum is not None and number > self.maximum:
+            raise ValueError(f"{name} must be at most {self.maximum}, got {number}")
+        return number
+
+    def _number(self, value: object, name: str) -> int | float:
+        # bool은 int의 하위 클래스라서 따로 막아야 참·거짓이 숫자로 섞이지 않는다.
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError(f"{name} must be a number, got {value!r}")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"{name} must be finite, got {value}")
+        if self.type is int:
+            if value != int(value):
+                raise ValueError(f"{name} must be a whole number, got {value}")
+            return int(value)
+        try:
+            # 0을 더하면 -0.0이 0.0이 된다.
+            return float(value) + 0.0
+        except OverflowError:
+            raise ValueError(f"{name} is too large") from None
+
+
+class Part(abc.ABC):
+    """모든 부품의 공통 모양.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    kind: PartKind
+    name: str
+    # 결과가 달라지게 고치면 올린다.
+    revision: int = 1
+    parameters: Mapping[str, ParameterSpec] = MappingProxyType({})
+    data: frozenset[DataKind] = frozenset({DataKind.DAILY_BARS})
+
+    def normalize(self, params: object) -> Parameters:
+        """설정값을 하나로 맞춘다. 빠지거나 모르는 설정값이 있으면 ValueError."""
+        if not isinstance(params, Mapping):
+            raise ValueError(f"{self.name}: params must be a mapping, got {type(params).__name__}")
+        if set(params) != set(self.parameters):
+            raise ValueError(
+                f"{self.name}: params must be {sorted(self.parameters)}, "
+                f"got {sorted(map(str, params))}"
+            )
+        normalized = MappingProxyType(
+            {
+                key: self.parameters[key].normalize(params[key], f"{self.name}.{key}")
+                for key in sorted(self.parameters)
+            }
+        )
+        self.check_params(normalized)
+        return normalized
+
+    def check_params(self, params: Parameters) -> None:
+        """여러 설정값 사이의 조건을 검사한다. 어기면 ValueError."""
+
+
+class UniverseRule(Part):
+    """그날의 종목군을 고르는 규칙.
+
+    @doc: knowledge/semantic/design/Features.md#82-종목군
+    """
+
+    kind = PartKind.UNIVERSE
+
+    @abc.abstractmethod
+    def window(self, params: Parameters) -> int:
+        """그날을 포함해 필요한 거래일 수."""
+
+    @abc.abstractmethod
+    def size(self, params: Parameters) -> int:
+        """고를 종목 수."""
+
+    @abc.abstractmethod
+    def score(self, history: StockHistory, params: Parameters) -> float | None:
+        """클수록 먼저 고르는 점수. None이면 뺀다."""
+
+
+class Feature(Part):
+    """통계량의 공통 모양. StockFeature나 UniverseFeature를 채워 쓴다.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    kind = PartKind.FEATURE
+    scope: ColumnScope
+
+    @abc.abstractmethod
+    def column(self, params: Parameters) -> str:
+        """열 이름. 설정값이 다르면 이름도 달라야 한다."""
+
+    @abc.abstractmethod
+    def window(self, params: Parameters) -> int:
+        """그날을 포함해 필요한 거래일 수."""
+
+
+class StockFeature(Feature):
+    """종목마다의 통계량.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    scope = ColumnScope.STOCK
+
+    @abc.abstractmethod
+    def compute(self, history: StockHistory, params: Parameters) -> float | None:
+        """종목 하나의 값. 계산할 수 없으면 None."""
+
+
+class UniverseFeature(Feature):
+    """종목군 전체에 하나인 통계량.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    scope = ColumnScope.UNIVERSE
+
+    @abc.abstractmethod
+    def is_ready(self, history: StockHistory, params: Parameters) -> bool:
+        """이 종목을 계산에 넣을 수 있으면 참."""
+
+    @abc.abstractmethod
+    def compute(self, histories: Sequence[StockHistory], params: Parameters) -> float:
+        """종목군의 모든 종목으로 계산한 값 하나."""
+
+
+class TablePart(Part):
+    """통계량 표를 받는 부품(예측 대상, 모델 구조)의 공통 모양.
+
+    @doc: knowledge/semantic/design/Features.md#83-예측-대상
+    """
+
+    def required_features(self, params: Parameters) -> tuple["PartChoice", ...]:
+        """실험이 꼭 골라야 하는 통계량."""
+        return ()
+
+
+class Target(TablePart):
+    """모델이 배울 정답.
+
+    @doc: knowledge/semantic/design/Features.md#83-예측-대상
+    """
+
+    kind = PartKind.TARGET
+    is_tradable: bool
+
+    @abc.abstractmethod
+    def horizon_days(self, params: Parameters) -> int:
+        """예측 기간(거래일)."""
+
+    @abc.abstractmethod
+    def prediction_name(self, params: Parameters) -> str:
+        """정답의 이름."""
+
+    @abc.abstractmethod
+    def label(
+        self, returns: Sequence[float], day: FeatureDay, params: Parameters
+    ) -> Sequence[float]:
+        """앞으로의 수익률과 그날의 통계량으로 만든 줄마다의 정답."""
+
+    def to_returns(
+        self, predictions: Sequence[float], day: FeatureDay, params: Parameters
+    ) -> Sequence[float]:
+        """예측을 예상 수익률로 되돌린다. is_tradable이 참이면 채워야 한다."""
+        raise NotImplementedError(f"{self.name} cannot be turned into returns")
+
+
+@dataclass(frozen=True, slots=True)
+class PartChoice:
+    """실험이 고른 부품의 이름과 설정값.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    name: str
+    params: Parameters
+
+    def normalized(self, kind: PartKind) -> "PartChoice":
+        """목록에서 부품을 찾아 설정값을 하나로 맞춘 것."""
+        return PartChoice(self.name, find_part(kind, self.name).normalize(self.params))
+
+    @property
+    def sort_key(self) -> tuple[str, str]:
+        """이름, 그다음 설정값을 적은 JSON."""
+        return self.name, json.dumps(dict(self.params), sort_keys=True, separators=(",", ":"))
+
+
+_PARTS: dict[tuple[PartKind, str], Part] = {}
+
+
+def register_part(part: Part) -> None:
+    """부품을 목록에 넣는다. 검사는 하지 않는다.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+    if not isinstance(part, Part):
+        raise TypeError(f"part must be Part, got {type(part).__name__}")
+    key = (part.kind, part.name)
+    if key in _PARTS:
+        raise ValueError(f"{part.kind} {part.name} is already registered")
+    _PARTS[key] = part
+
+
+def find_part(kind: PartKind, name: str) -> Part:
+    """목록에서 부품을 찾는다. 없으면 ValueError.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+    part = _PARTS.get((kind, name)) if isinstance(name, str) else None
+    if part is None:
+        known = sorted(item for item_kind, item in _PARTS if item_kind is kind)
+        raise ValueError(f"unknown {kind} {name!r}, known: {known}")
+    return part

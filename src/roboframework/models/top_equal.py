@@ -4,13 +4,13 @@
 """
 
 from collections.abc import Mapping
+from datetime import timedelta
 
-from roboframework.features import RISK_PREMIUM_NAME
+from roboframework.features import PREDICTION_DAYS, calendar_days, risk_premium_name
 from roboframework.market import AssetClass, Currency, Instrument, Market
 
 from .base import TradingPolicy
 from .manifest import HoldingPeriod, ModelKind, ModelManifest
-from .training import HOLDING_PERIOD
 from .values import Forecast, Observation
 
 
@@ -20,22 +20,22 @@ class TopEqualWeightPolicy(TradingPolicy):
     @doc: knowledge/semantic/design/Models.md#106-topequalweightpolicy
     """
 
-    def __init__(self, *, count: int = 20) -> None:
-        # bool은 int의 하위 클래스라서 따로 막아야 참·거짓이 종목 수로 섞이지 않는다.
-        if isinstance(count, bool) or not isinstance(count, int):
-            raise TypeError(f"count must be int, got {type(count).__name__}")
-        if count < 1:
-            raise ValueError(f"count must be at least 1, got {count}")
+    def __init__(self, *, count: int = 20, horizon_days: int = PREDICTION_DAYS) -> None:
+        _require_count(count, "count")
+        _require_count(horizon_days, "horizon_days")
         self._count = count
+        holding = timedelta(days=calendar_days(horizon_days))
+        # 기본 기간의 이름은 앞서 기록한 결과와 이어지게 그대로 둔다.
+        horizon = "" if horizon_days == PREDICTION_DAYS else f"-{horizon_days}d"
         self._manifest = ModelManifest(
-            name=f"top-{count}-equal-weight-kr",
+            name=f"top-{count}-equal-weight{horizon}-kr",
             version="2.0.0",
             kind=ModelKind.POLICY,
             features=(),
-            prediction_name=RISK_PREMIUM_NAME,
+            prediction_name=risk_premium_name(horizon_days),
             markets=frozenset({Market.KR}),
             asset_classes=frozenset({AssetClass.STOCK}),
-            holding_period=HoldingPeriod(minimum=HOLDING_PERIOD, maximum=HOLDING_PERIOD),
+            holding_period=HoldingPeriod(minimum=holding, maximum=holding),
             data=(),
             description=f"예측값이 0보다 큰 종목 가운데 높은 {count}개를 같은 비중으로 산다",
         )
@@ -60,3 +60,11 @@ class TopEqualWeightPolicy(TradingPolicy):
         weights: dict[Instrument | Currency, float] = dict.fromkeys(chosen, 1 / self._count)
         weights[Currency.KRW] = (self._count - len(chosen)) / self._count
         return weights
+
+
+def _require_count(value: object, name: str) -> None:
+    # bool은 int의 하위 클래스라서 따로 막아야 참·거짓이 수로 섞이지 않는다.
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be int, got {type(value).__name__}")
+    if value < 1:
+        raise ValueError(f"{name} must be at least 1, got {value}")

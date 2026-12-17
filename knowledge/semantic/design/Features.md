@@ -167,46 +167,68 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 
 ## 8. 통계량과 예측 대상을 바꾸고 더하기
 
-모델 에이전트가 종목군, 통계량, 예측 대상을 실험마다 바꾸게 하는 안이다. [투자 모델 설계 11절](Models.md#11-실험과-자기-개선)의 일부이고 **아직 만들지 않았다.** 여기의 이름은 코드에 없다. 사용자가 정하기 전까지 1~7절이 기준이다.
+모델 에이전트가 종목군, 통계량, 예측 대상을 실험마다 바꾸게 하는 틀이다. [투자 모델 설계 11절](Models.md#11-실험과-자기-개선)의 일부다. 1~5절의 함수는 상수로 고정된 옛 길이고, backtest가 새 틀로 바꾼 뒤에 없앤다. 값의 뜻과 식은 두 길이 같다.
 
 ### 8.1 통계량
 
-실험 파일은 통계량을 이름과 설정값으로 고른다. 열 이름은 설정값에서 만든다. 그래서 지금의 이름이 그대로 나온다.
+실험 파일은 통계량을 이름과 설정값으로 고른다. 기본 제공 부품은 [roboframework.features.builtin_parts](../../../src/roboframework/features/builtin_parts.py)에 있다. 열 이름은 설정값에서 만든다. 그래서 지금의 이름이 그대로 나온다.
 
 | 부품 | 설정값 | 열 이름의 예 |
 | --- | --- | --- |
-| `momentum` | `days`, `skip_days` | `return_126d_skip_21d`, `return_21d` |
-| `volatility` | `days` | `volatility_60d` |
-| `trading_value` | `days` | `trading_value_60d` |
-| `universe_return`(종목군 전체) | `days` | `universe_return_126d` |
+| `momentum`([Momentum](../../../src/roboframework/features/builtin_parts.py#Momentum)) | `days`, `skip_days` | `return_126d_skip_21d`, `return_21d` |
+| `volatility`([Volatility](../../../src/roboframework/features/builtin_parts.py#Volatility)) | `days` | `volatility_60d` |
+| `trading_value`([TradingValue](../../../src/roboframework/features/builtin_parts.py#TradingValue)) | `days` | `trading_value_60d` |
+| `universe_return`([UniverseReturn](../../../src/roboframework/features/builtin_parts.py#UniverseReturn))(종목군 전체) | `days` | `universe_return_126d` |
 
-새 통계량은 다음을 채운 부품 하나로 더한다.
+**부품의 공통 모양** [Part](../../../src/roboframework/features/parts.py#Part): `kind`([PartKind](../../../src/roboframework/features/parts.py#PartKind): 종목군, 통계량, 예측 대상, 모델 구조), `name`, `revision`(판), `parameters`(설정값마다의 [ParameterSpec](../../../src/roboframework/features/parts.py#ParameterSpec)), `data`(쓰는 자료의 종류 [DataKind](../../../src/roboframework/features/parts.py#DataKind). 실험 파일에는 적지 않고 여기서 저절로 나온다). `normalize(params)`는 설정값을 [하나로 맞추고](Models.md#112-실험-파일) 틀리면 `ValueError`다. 여러 설정값 사이의 조건은 `check_params(params)`가 본다.
 
-- `name`, 설정값마다의 종류와 범위, 쓰는 자료의 종류(실험 파일에는 적지 않고 여기서 저절로 나온다), `scope`(종목마다 또는 종목군 전체), `column(params)`(열 이름), `window(params)`(그날을 포함해 필요한 거래일 수).
-- 계산 함수. 종류는 둘이다.
-  - 종목마다: `compute(history, params) -> float | None`. `history`는 종목 하나의 마지막 `window`거래일이고, 날마다의 종가(분할을 반영하고 마지막 기준 가격을 1로 맞춘 값, 거래가 없던 날은 `None`)와 거래대금이다. 종목 코드와 날짜는 없다. 계산할 수 없으면 `None`이고 0으로 채우지 않는다.
-  - 종목군 전체: `compute(histories, params) -> float`. 그날 종목군의 모든 종목의 것을 받아 값 하나를 낸다.
-- 함수는 잘라 낸 자료만 받으므로, 검토한 부품은 실수로 미래를 볼 수 없다. 앞서 본 값을 기억하거나 파일을 읽는 코드까지 막는 것은 아니다([투자 모델 설계 11.5절](Models.md#115-미래-자료를-막는-방법)). 거래정지 때 앞 가격을 쓰는 [기준 가격](#32-기준-가격과-수익률)과 분할을 반영한 수익률은 공통 도구로 준다.
-- 무위험 수익률은 통계량 목록에 적지 않는다. 예측을 매매용으로 바꿀 때 늘 필요하므로 실행기가 넣는다.
+통계량([Feature](../../../src/roboframework/features/parts.py#Feature))은 둘 가운데 하나를 채워 더한다. 둘 다 `column(params)`(열 이름)와 `window(params)`(그날을 포함해 필요한 거래일 수)가 있다.
+
+- [StockFeature](../../../src/roboframework/features/parts.py#StockFeature)(종목마다): `compute(history, params) -> float | None`. 계산할 수 없으면 `None`이고 0으로 채우지 않는다.
+- [UniverseFeature](../../../src/roboframework/features/parts.py#UniverseFeature)(종목군 전체): `compute(histories, params) -> float`. 그날 종목군의 모든 종목의 것을 받아 값 하나를 낸다. `is_ready(history, params) -> bool`은 그 종목을 계산에 넣을 수 있는지다. 넣을 수 없는 종목은 종목군에 들지 않는다.
+
+부품이 받는 [StockHistory](../../../src/roboframework/features/history.py#StockHistory)는 종목 하나의 마지막 `window`거래일이다. 종목 코드와 날짜는 없다. 날은 "며칠 전"으로만 가리키고, 그날 뒤나 `window`보다 앞을 물으면 `ValueError`다.
+
+| 이름 | 뜻 |
+| --- | --- |
+| `window` | 볼 수 있는 거래일 수 |
+| `closes` | 이른 날부터의 종가. 분할을 반영하고 그날 종가를 1로 맞춘 값이며, 거래가 없던 날은 `None` |
+| `trading_values` | 이른 날부터의 거래대금. 거래가 없던 날은 0 |
+| `return_between(start, end)` | `start`일 전부터 `end`일 전까지의 수익률. 두 날 모두 [기준 가격](#32-기준-가격과-수익률)을 쓰고, 없으면 `None` |
+| `daily_returns(days)` | 마지막 `days`일 가운데 계산할 수 있는 일수익률. 이른 날부터 |
+
+- 종목마다의 전체 자료와 미리 구한 일수익률은 [StockTrack](../../../src/roboframework/features/history.py#StockTrack)이 들고, `StockHistory`는 그 위의 창이다.
+- 기준 가격은 20거래일(`MAX_STALE_DAYS`) 앞까지 찾으므로, `n`일 전의 기준 가격을 쓰려면 `window`가 `n + 21` 이상이어야 한다. 모자라면 `ValueError`다. 그래서 `momentum`의 창은 `days + 21`, `volatility`는 `days + 21`, `trading_value`는 `days`다.
+- `closes`와 `trading_values`는 자료가 시작하기 전의 날을 각각 `None`과 0으로 채워 늘 `window`개다. 부르는 쪽이 `window`거래일을 다 주면 생기지 않는다.
+- `volatility`는 `days`의 3분의 2(올림) 이상 일수익률이 있어야 한다. 60일이면 지금의 40개와 같다.
+- 검토한 부품은 실수로 미래를 볼 수 없다. 앞서 본 값을 기억하거나 안쪽 값을 억지로 꺼내는 코드까지 막는 것은 아니다([투자 모델 설계 11.5절](Models.md#115-미래-자료를-막는-방법)). 격리 실행(M5-T2)에서는 이 값만 잘라 보낸다.
+- 무위험 수익률은 통계량 목록에 적지 않는다. 예측을 매매용으로 바꿀 때 늘 필요하므로 실행기가 `risk_free_return_<H>d` 열로 넣는다.
+
+**부품 목록.** [find_part](../../../src/roboframework/features/parts.py#find_part)`(kind, name)`은 등록된 부품을 주고 없으면 `ValueError`다. [register_part](../../../src/roboframework/features/parts.py#register_part)`(part)`는 목록에 넣고, 같은 종류에 같은 이름이 있으면 `ValueError`다. 새 부품은 [자동 검사](#84-자동-검사)를 거치는 [add_part](../../../src/roboframework/models/part_checks.py#add_part)로 더한다.
 
 ### 8.2 종목군
 
-지금의 규칙([4.3](#43-종목군))이 부품 `top_trading_value`(`size`, `days`)다. "통계량을 모두 계산할 수 있는 종목 가운데 상위"라는 규칙은 그대로다. 그래서 통계량을 바꾸면 종목군도 조금 바뀐다.
+지금의 규칙([4.3](#43-종목군))이 부품 `top_trading_value`([TopTradingValue](../../../src/roboframework/features/builtin_parts.py#TopTradingValue))다. 설정값은 `size`와 `days`다. "통계량을 모두 계산할 수 있는 종목 가운데 상위"라는 규칙은 그대로다. 그래서 통계량을 바꾸면 종목군도 조금 바뀐다.
 
-지금은 모든 종목의 통계량 조건을 먼저 보지만, 부품이 늘면 2,800종목을 날마다 다 계산하게 된다. 거래대금이 큰 순서로 내려가며 계산하고 `size`개가 차면 멈추면 결과가 같고 계산은 약 200종목으로 준다.
+지금은 모든 종목의 통계량 조건을 먼저 보지만, 부품이 늘면 2,800종목을 날마다 다 계산하게 된다. 새 길은 거래대금이 큰 순서로 내려가며 계산하고 `size`개가 차면 멈춘다. 결과가 같고 계산은 약 200종목으로 준다.
+
+새 종목군 규칙은 [UniverseRule](../../../src/roboframework/features/parts.py#UniverseRule)을 채운다: `window(params)`, `size(params)`(고를 종목 수), `score(history, params) -> float | None`(클수록 먼저. `None`이면 뺀다). 점수가 같으면 종목 코드 순이고, 그날 거래가 없던 종목은 묻기 전에 뺀다.
+
+[compute_selected_features](../../../src/roboframework/features/selected.py#compute_selected_features)`(trading_days, series, days, *, universe, features, horizon_days, rates=None)`이 고른 부품([PartChoice](../../../src/roboframework/features/parts.py#PartChoice))으로 날마다의 종목군과 통계량을 계산한다. 결과의 모양은 [compute_features](#41-compute_features)와 같다. `rates`를 주면 무위험 수익률의 열이 든다.
 
 ### 8.3 예측 대상
 
 | 부품 | 정답 | 매매 |
 | --- | --- | --- |
-| `forward_return`(`horizon_days`) | 앞으로의 수익률 | 된다. 예측에서 무위험 수익률을 뺀다. |
-| `forward_excess_return`(`horizon_days`) | 종목군 평균과의 차이 | 안 된다. 순위 상관만 잰다. 무위험 자산보다 나은지 알 수 없기 때문이다. |
+| `forward_return`([ForwardReturn](../../../src/roboframework/features/builtin_parts.py#ForwardReturn))(`horizon_days`) | 앞으로의 수익률 | 된다. 예측에서 무위험 수익률을 뺀다. |
+| `forward_excess_return`([ForwardExcessReturn](../../../src/roboframework/features/builtin_parts.py#ForwardExcessReturn))(`horizon_days`) | 종목군 평균과의 차이 | 안 된다. 순위 상관만 잰다. 무위험 자산보다 나은지 알 수 없기 때문이다. |
 
-새 예측 대상은 다음을 채운 부품으로 더한다. 예를 들어 변동성으로 나눈 수익률은 이렇게 들어간다.
+새 예측 대상은 [Target](../../../src/roboframework/features/parts.py#Target)을 채운 부품으로 더한다. `horizon_days(params)`(예측 기간), `prediction_name(params)`(정답의 이름), `is_tradable`(매매할 수 있으면 참)과 다음 둘이다. 예를 들어 변동성으로 나눈 수익률은 이렇게 들어간다.
 
-- `label(returns, rows) -> 종목별 정답`: 실행기가 계산한 앞으로의 수익률과 그날의 통계량으로 정답을 만든다. 미래 자료를 쓰는 곳은 실행기가 계산한 수익률 하나뿐이다. 거래가 끊긴 종목을 빼지 않는 규칙([5](#5-예측-대상))도 실행기가 지킨다. 변동성 예: 수익률 ÷ 변동성. 정답은 학습과 채점 때만 계산하고 예측 단계에는 넘기지 않는다.
-- `to_return(prediction, row) -> float`: 예측을 예상 수익률로 되돌린다. 그날까지의 통계량만 받는다. 변동성 예: 예측 × 변동성. 되돌릴 수 없으면 없다고 밝히고, 그런 실험은 매매와 홀드아웃 평가를 하지 않는다.
-- 이 함수가 틀리면 무위험 자산보다 나은 것만 사는 원칙이 깨지므로, `to_return`은 에이전트가 만든 것이라도 사람이 검토한 뒤에만 매매에 쓴다.
+- `label(returns, day, params) -> 줄마다의 정답`(`day`는 [FeatureDay](Models.md#113-모델-구조를-더하기)): 실행기가 계산한 앞으로의 수익률과 그날의 통계량으로 정답을 만든다. 미래 자료를 쓰는 곳은 실행기가 계산한 수익률 하나뿐이다. 거래가 끊긴 종목을 빼지 않는 규칙([5](#5-예측-대상))도 실행기가 지킨다. 변동성 예: 수익률 ÷ 변동성. 종목별 열의 값은 `day.stock_column(이름)`으로 꺼낸다. 정답은 학습과 채점 때만 계산하고 예측 단계에는 넘기지 않는다.
+- `to_returns(predictions, day, params) -> 줄마다의 예상 수익률`: 예측을 예상 수익률로 되돌린다. 그날까지의 통계량만 받는다. 변동성 예: 예측 × 변동성. 되돌릴 수 없으면 `is_tradable`이 거짓이고, 그런 실험은 매매와 홀드아웃 평가를 하지 않는다.
+- `required_features(params) -> tuple[PartChoice, ...]`: 꼭 있어야 하는 통계량. 변동성 예라면 설정값 `volatility_days`로 고른 `volatility`다. 실험이 이 통계량을 고르지 않았으면 `Experiment`를 만들 때 `ValueError`다. 시세를 읽기 전에 알기 위해서다. 기본값은 없음이고, 모델 구조도 같은 방법으로 밝힌다. 둘의 공통 추상 클래스가 [TablePart](../../../src/roboframework/features/parts.py#TablePart)다.
+- `to_returns`가 틀리면 무위험 자산보다 나은 것만 사는 원칙이 깨지므로, 에이전트가 만든 것이라도 사람이 검토한 뒤에만 매매에 쓴다.
 
 5일 안의 최고가처럼 앞으로의 수익률 하나로 만들 수 없는 정답은 이 틀에 들어가지 않는다. 필요해지면 실행기가 주는 미래 값을 사람이 늘린다.
 
@@ -220,11 +242,39 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 - **부르는 순서를 바꾸거나 새로 시작해도 같은 값이다.** 날짜 순서로, 거꾸로, 섞어서, 하루만 새 프로세스에서 부른 값이 모두 같다. 본 값을 기억하는 부품은 여기서 드러난다.
 - 종목의 순서를 바꿔도 종목마다의 값이 같다.
 - 분할이 있어도 값이 뛰지 않는다.
-- 모델 구조: 같은 자료와 씨앗이면 같은 모델이고, 저장하고 새로 읽은 모델의 예측이 같고, 시간 한도를 지킨다.
+- 예측 대상: 매매할 수 있으면 `label`로 만든 정답을 `to_returns`로 되돌린 값이 처음의 수익률과 같다.
+- 모델 구조: 같은 자료와 씨앗이면 같은 모델이고, 저장하고 새로 읽은 모델의 예측이 같고, 시간 한도를 지킨다. 한도는 끝난 뒤에 잰다. 멈추지 않는 코드를 끊는 일은 격리 실행이 한다.
+- 예측 대상과 모델 구조의 가짜 자료에는 부품이 `required_features`로 밝힌 열이 든다. 값은 가짜 시세로 그 통계량을 실제로 계산한 것에서 뽑는다.
+- 부품의 소스 파일이 다음을 지킨다.
+  - 가져오는 모듈이 [허락한 것](Models.md#114-부품의-판과-코드)뿐이다.
+  - 이 프로젝트의 것은 `from roboframework.features import …`과 `from roboframework.models import …`로만, 부품을 만드는 데 쓰는 이름만 가져온다. 안쪽 모듈이나 저장 함수를 가져오면 그것을 거쳐 파일에 닿는다. 이 저장소의 기본 제공 부품은 패키지 안에 있어 맨 위에서 가져올 수 없으므로, 정해 둔 계산 모듈만 상대 경로로 가져온다.
+  - 밑줄로 시작하는 속성은 `self`와 `cls`의 것만 쓴다(`super().__init__`은 된다). `history`의 안쪽 값을 꺼내 그날 뒤를 보는 길을 막는다.
+  - `open`, `eval`, `exec`, `compile`, `__import__`, `getattr`, `setattr`, `vars`, `globals`, `locals`를 쓰지 않는다.
+
+`add_part(part, examples, time_limit=60.0)`가 검사하고 통과하면 등록한다. `examples`는 검사에 쓸 설정값 하나 이상이다. 어기면 [PartCheckError](../../../src/roboframework/models/part_checks.py#PartCheckError)이고 등록하지 않는다. 검사만 하려면 [check_part](../../../src/roboframework/models/part_checks.py#check_part)를 부른다. 새 프로세스에서도 불러야 하므로 부품은 가져올 수 있는 모듈의 최상위 클래스여야 한다.
+
+**이 저장소에 부품을 넣을 때**는 모듈의 끝에서 `register_part`를 부르고, 패키지의 `__init__.py`에 그 모듈을 가져오는 한 줄을 더한다. 이 줄이 없으면 등록되지 않아 실험 파일이 부품을 찾지 못한다. `add_part`는 검사가 느려 가져올 때마다 부르지 않고, 대신 `check_part`를 단위 테스트에 더한다.
 
 ### 8.5 필요한 변경
 
+- 예측 기간에서 나오는 이름과 길이는 [risk_premium_name](../../../src/roboframework/features/windows.py#risk_premium_name), [risk_free_name](../../../src/roboframework/features/windows.py#risk_free_name), [calendar_days](../../../src/roboframework/features/windows.py#calendar_days)가 계산한다.
 - `windows.py`의 길이와 종목 수 상수가 부품의 설정값이 된다. `MAX_STALE_DAYS`(20)와 `MIN_DAILY_RETURNS`의 비율(3분의 2)은 자료를 다루는 규칙이라 고정으로 남긴다.
 - `FEATURE_WINDOW`는 쓴 통계량과 종목군의 `window` 가운데 가장 긴 것으로 계산하고, `PREDICTION_DAYS`는 예측 대상의 `horizon_days`가 된다. 무위험 수익률의 달력 날짜도 여기서 계산한다.
-- `compute_features`는 종목군과 통계량 목록을 인자로 받는다. `compute_future_returns`는 `horizon_days`를 받는다.
-- 지금의 설정으로 만든 부품이 1~5절의 값과 같은지 테스트한 뒤 옛 함수를 바꾼다. 값은 상대 오차 10⁻⁹(0 가까이에서는 절대 오차 10⁻¹²) 안에서, 종목군은 완전히 같아야 한다.
+- 종목군과 통계량 목록을 받는 `compute_selected_features`를 새로 둔다. `compute_future_returns`는 `horizon_days`를 받는다(기본값은 지금의 20).
+- 지금의 설정으로 만든 부품이 1~5절의 값과 같은지 테스트한다. 값은 상대 오차 10⁻⁹(0 가까이에서는 절대 오차 10⁻¹²) 안에서, 종목군은 완전히 같아야 한다.
+
+### 8.6 테스트
+
+| 테스트 | 확인하는 것 |
+| --- | --- |
+| [features/test_parts](../../../tests/unit/roboframework/features/test_parts.py) | [8.1](#81-통계량), [8.3](#83-예측-대상): 설정값 맞추기, 부품 목록, 창 밖을 볼 수 없음, 예측 대상의 값 |
+| [features/test_selected](../../../tests/unit/roboframework/features/test_selected.py) | [8.2](#82-종목군), [8.5](#85-필요한-변경): 옛 계산과 같은 종목군과 값, 마지막 창만 넣어도 같음, 예측 기간 |
+| [models/test_part_checks](../../../tests/unit/roboframework/models/test_part_checks.py) | [8.4](#84-자동-검사): 기본 제공 부품의 통과, 기억하거나 미래를 보거나 금지한 모듈을 쓰는 부품을 찾아냄, 통과한 것만 등록 |
+
+### 8.7 여러 날의 흐름
+
+[작은 CNN](Models.md#124-작은-cnn)이 받을 새 통계량의 모양이다. **아직 만들지 않은 안이다.** `SequenceFeature`는 종목마다 숫자 하나가 아니라 길이가 정해진 묶음을 낸다.
+
+- `length(params)`(묶음의 길이)와 `compute(history, params) -> Sequence[float] | None`을 채운다. `column(params)`와 `window(params)`는 다른 통계량과 같다. 길이가 다르거나 유한하지 않은 값이 있으면 오류다.
+- 첫 부품은 `price_path`와 `trading_value_path`다. 기간의 3분의 2 이상 거래가 있어야 하고, 모자라면 `None`이라 그 종목은 종목군에서 빠진다.
+- 값은 단정밀도의 읽기 전용 묶음으로 담는다.

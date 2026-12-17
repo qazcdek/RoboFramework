@@ -1,46 +1,111 @@
-"""홀드아웃 잠금: 잠긴 시세, 한 번뿐인 평가, 남는 횟수, 실패한 시도, 깨진 장부.
+"""홀드아웃 잠금: 실험마다 한 번, 분기마다의 상한, 잠긴 시세, 실패한 시도, 깨진 장부.
 
 @doc: knowledge/semantic/design/Backtest.md#10-테스트
 """
 
 import dataclasses
-from collections.abc import Callable
-from datetime import UTC, date, datetime
-from decimal import Decimal
+import json
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from roboframework.allocation import ZeroCostModel
 from roboframework.backtest import (
     HoldoutAlreadyUsedError,
     HoldoutAttempt,
     HoldoutEvaluationError,
     HoldoutEvaluator,
     HoldoutLedger,
+    HoldoutLimitError,
     HoldoutVerdict,
     LockedDataError,
     split_holdout,
+    train_final_model,
 )
-from roboframework.market import AssetClass, Instrument, Market
+from roboframework.features import (
+    Column,
+    FeatureDay,
+    Parameters,
+    PartChoice,
+    TrainingExamples,
+    register_part,
+)
+from roboframework.models import Architecture, FittedModel, ModelFileError
 from roboframework.storage import StorageError
 
-A = Instrument(market=Market.KR, symbol="000001", asset_class=AssetClass.STOCK)
-NOW = datetime(2026, 4, 10, 9, tzinfo=UTC)
+DAYS = 280
+OPEN = 189
+
+# 예측할 때 부르는 것. 잠긴 시세를 예외에 담아 내는 모델을 흉내 낸다.
+_on_predict: list[Callable[[FeatureDay], None]] = []
 
 
-@pytest.fixture
-def data(market_data: Callable) -> object:
-    """날마다 오르는 100일 시세.
+class _HookedModel(FittedModel):
+    """첫 통계량을 예측으로 내되, 테스트가 끼워 넣은 것을 먼저 부르는 모델."""
+
+    def predict(self, day: FeatureDay) -> Sequence[float]:
+        for hook in _on_predict:
+            hook(day)
+        return [row[0] for row in day.stock_rows]
+
+    def to_files(self) -> Mapping[str, bytes]:
+        return {"model.txt": b"hooked"}
+
+
+class _HookedArchitecture(Architecture):
+    """학습하지 않는 구조."""
+
+    name = "holdout_test_hooked"
+
+    def check_columns(self, columns: Sequence[Column], params: Parameters) -> None:
+        pass
+
+    def fit(self, examples: TrainingExamples, params: Parameters, seed: int) -> FittedModel:
+        return _HookedModel()
+
+    def load(self, files: Mapping[str, bytes]) -> FittedModel:
+        return _HookedModel()
+
+
+register_part(_HookedArchitecture())
+
+
+@pytest.fixture(autouse=True)
+def clear_hooks() -> Iterator[None]:
+    """테스트마다 끼워 넣은 것을 뺀다.
 
     @doc: knowledge/semantic/design/Backtest.md#10-테스트
     """
-    return market_data({A: [(100 + day, 101 + day) for day in range(100)]})
+    yield
+    _on_predict.clear()
 
 
 @pytest.fixture
-def make(data: object, tmp_path: Path) -> Callable[..., HoldoutEvaluator]:
-    """매번 새 장부 객체로 만들어 프로그램을 다시 켠 것과 같게 한다.
+def data(market_data: Callable, random_walk: Callable) -> object:
+    """열두 종목의 280일 시세.
+
+    @doc: knowledge/semantic/design/Backtest.md#10-테스트
+    """
+    return market_data(random_walk(12, DAYS))
+
+
+@pytest.fixture
+def now(data: object) -> datetime:
+    """모든 시세가 지난 분기의 것이 되는 시각.
+
+    @doc: knowledge/semantic/design/Backtest.md#10-테스트
+    """
+    day = data.days[-1] + timedelta(days=100)
+    return datetime(day.year, day.month, day.day, 3, tzinfo=UTC)
+
+
+@pytest.fixture
+def make(
+    data: object, now: datetime, settings: Callable, tmp_path: Path
+) -> Callable[..., HoldoutEvaluator]:
+    """매번 새 평가기로 만들어 프로그램을 다시 켠 것과 같게 한다.
 
     @doc: knowledge/semantic/design/Backtest.md#10-테스트
     """
@@ -48,19 +113,49 @@ def make(data: object, tmp_path: Path) -> Callable[..., HoldoutEvaluator]:
     def build(**overrides: object) -> HoldoutEvaluator:
         arguments = {
             "data": data,
-            "split": split_holdout(
-                data.days, as_of=date(2026, 4, 10), feature_window=3, prediction_horizon=2
-            ),
-            "ledger": HoldoutLedger(tmp_path),
-            "initial_cash": Decimal(100000),
-            "cost_model": ZeroCostModel(),
-            "judge": lambda metrics: metrics.annual_return > 0,
+            "settings": settings(),
+            "directory": tmp_path / "ledger",
+            "judge": lambda metrics: True,
             "report": lambda attempt, result: None,
-            "clock": lambda: NOW,
+            "clock": lambda: now,
         }
         return HoldoutEvaluator(**(arguments | overrides))
 
     return build
+
+
+@pytest.fixture
+def save(
+    data: object, now: datetime, experiment: Callable, settings: Callable, tmp_path: Path
+) -> Callable[..., Path]:
+    """실험을 열린 구간의 끝으로 학습해 새 폴더에 저장하는 함수.
+
+    @doc: knowledge/semantic/design/Backtest.md#10-테스트
+    """
+
+    def call(
+        *,
+        version: str = "1.0.0",
+        as_of: datetime = now,
+        architecture: str = "holdout_test_hooked",
+        **changes: object,
+    ) -> Path:
+        folder = tmp_path / f"model-{len(list(tmp_path.glob('model-*')))}"
+        train_final_model(
+            data=data,
+            as_of=as_of.date(),
+            experiment=experiment(architecture=PartChoice(architecture, {}), **changes),
+            settings=settings(),
+            folder=folder,
+            version=version,
+        )
+        return folder
+
+    return call
+
+
+def _ledger(tmp_path: Path) -> HoldoutLedger:
+    return HoldoutLedger(tmp_path / "ledger", limit=3)
 
 
 class TestHoldoutEvaluator:
@@ -70,221 +165,233 @@ class TestHoldoutEvaluator:
     """
 
     def test_open_data_stops_before_the_gap(self, make: Callable, data: object) -> None:
-        evaluator = make()
-        split = evaluator.open_data.last_day
+        open_data = make().open_data
 
-        assert evaluator.open_data.trading_days()[-1] == split
-        for day in data.days:
-            if day > split:
-                with pytest.raises(LockedDataError):
-                    evaluator.open_data.quotes(day)
-                with pytest.raises(LockedDataError):
-                    evaluator.open_data.index_close(day)
+        assert open_data.last_day == data.days[OPEN - 1]
+        for day in data.days[OPEN:]:
+            with pytest.raises(LockedDataError):
+                open_data.quotes(day)
 
     def test_verdict_has_only_summary_and_user_gets_details(
-        self, make: Callable, strategy: Callable, tmp_path: Path
+        self, make: Callable, save: Callable, data: object, tmp_path: Path
     ) -> None:
         reports = []
+        seen = []
+        _on_predict.append(lambda day: seen.append(day))
+        folder = save()
         evaluator = make(report=lambda attempt, result: reports.append((attempt, result)))
+        verdict = evaluator.evaluate(folder)
 
-        verdict = evaluator.evaluate("momentum", "1.0.0", strategy(lambda m: {A: "0.9"}))
-
-        (attempt, result) = reports[0]
+        ((attempt, result),) = reports
         assert verdict == HoldoutVerdict(passed=True, metrics=result.metrics, attempt_count=1)
         assert {field.name for field in dataclasses.fields(verdict)} == {
             "passed",
             "metrics",
             "attempt_count",
         }
-        assert result.records[0].day == attempt.split.holdout_start
-        assert result.records[-1].day == attempt.split.holdout_end
+        assert [record.day for record in result.records] == list(data.days[-56:])
+        assert result.trades
+        # 홀드아웃의 날마다 한 번씩과, 첫날에 물려받을 고르는 날 하루만 예측한다.
+        assert len(seen) == 57
         # 장부를 다시 읽어도 쓴 경계와 결과가 그대로 있다.
-        assert HoldoutLedger(tmp_path).attempts() == (attempt,)
-        assert attempt.started_at == NOW
+        assert _ledger(tmp_path).attempts() == (attempt,)
+        assert attempt.model_version == "1.0.0"
+        assert len(attempt.experiment_id) == 64
 
-    def test_judge_decides_failure(self, make: Callable, strategy: Callable) -> None:
-        verdict = make(judge=lambda metrics: False).evaluate(
-            "momentum", "1.0.0", strategy(lambda m: {})
+    def test_judge_decides_failure(self, make: Callable, save: Callable) -> None:
+        assert make(judge=lambda metrics: False).evaluate(save()).passed is False
+
+    def test_same_experiment_is_evaluated_once_in_a_quarter(
+        self, make: Callable, save: Callable, now: datetime, tmp_path: Path
+    ) -> None:
+        make().evaluate(save())
+        # 이름에 쓰는 버전, 씨앗, 통계량의 순서를 바꿔도 같은 실험이다(I33).
+        renamed = save(
+            version="2.0.0",
+            seed=7,
+            features=(
+                PartChoice("trading_value", {"days": 5.0}),
+                PartChoice("momentum", {"days": 9, "skip_days": 1}),
+            ),
         )
-
-        assert verdict.passed is False
-
-    def test_second_evaluation_is_rejected_after_restart(
-        self, make: Callable, strategy: Callable, tmp_path: Path
-    ) -> None:
-        idle = strategy(lambda m: {})
-        make().evaluate("momentum", "1.0.0", idle)
-
         with pytest.raises(HoldoutAlreadyUsedError):
-            make().evaluate("momentum", "1.0.0", idle)
-
-        assert HoldoutLedger(tmp_path).count() == 1
-        assert make().evaluate("momentum", "1.0.1", idle).attempt_count == 2
-        assert make().evaluate("other", "1.0.0", idle).attempt_count == 3
-
-    def test_failed_evaluation_counts_and_hides_the_error(
-        self, make: Callable, strategy: Callable, tmp_path: Path
-    ) -> None:
-        def leak(market: object) -> dict:
-            raise RuntimeError(f"close={market.quotes(market.last_day)[A].bar.close}")
-
-        with pytest.raises(HoldoutEvaluationError) as caught:
-            make().evaluate("leaky", "1.0.0", strategy(leak))
-
-        assert "close=" not in str(caught.value) and "RuntimeError" not in str(caught.value)
-        assert caught.value.__cause__ is None and caught.value.__context__ is None
-        (attempt,) = HoldoutLedger(tmp_path).attempts()
-        assert attempt.passed is None and "close=" in attempt.error
+            make().evaluate(renamed)
+        # 같은 분기의 다른 날에도 마찬가지다.
         with pytest.raises(HoldoutAlreadyUsedError):
-            make().evaluate("leaky", "1.0.0", strategy(lambda m: {}))
+            make(clock=lambda: now + timedelta(days=1)).evaluate(renamed)
+        assert _ledger(tmp_path).count() == 1
 
-    @pytest.mark.parametrize("source", ["strategy", "judge"])
+        later = now + timedelta(days=95)
+        assert make(clock=lambda: later).evaluate(renamed).attempt_count == 2
+
+    def test_quarter_allows_three_evaluations(
+        self, make: Callable, save: Callable, now: datetime, tmp_path: Path
+    ) -> None:
+        folders = [save(training_days=days) for days in (30, 31, 32, 33)]
+        for folder in folders[:3]:
+            make().evaluate(folder)
+        with pytest.raises(HoldoutLimitError):
+            make().evaluate(folders[3])
+        assert _ledger(tmp_path).count() == 3
+        later = now + timedelta(days=95)
+        assert make(clock=lambda: later).evaluate(folders[3]).attempt_count == 4
+
+    def test_quarter_change_needs_a_new_evaluator(
+        self, make: Callable, save: Callable, now: datetime, tmp_path: Path
+    ) -> None:
+        moments = iter([now, now + timedelta(days=95)])
+        evaluator = make(clock=lambda: next(moments))
+        with pytest.raises(ValueError, match="new evaluator"):
+            evaluator.evaluate(save())
+        assert _ledger(tmp_path).count() == 0
+
+    def test_unusable_models_do_not_use_up_an_attempt(
+        self, make: Callable, save: Callable, settings: Callable, now: datetime, tmp_path: Path
+    ) -> None:
+        broken = save()
+        (broken / "model" / "model.txt").write_bytes(b"changed")
+        untradable = save(
+            target=PartChoice("forward_excess_return", {"horizon_days": 5}),
+        )
+        # 다음 분기의 경계로 학습한 모델은 지금의 간격과 홀드아웃을 본 것이다.
+        for evaluator, folder, error, message in (
+            (make(), broken, ModelFileError, "checksum"),
+            (make(), tmp_path / "missing", FileNotFoundError, "missing"),
+            (make(), untradable, ValueError, "cannot be traded"),
+            (make(settings=settings(gap_days=34)), save(), ValueError, "gap"),
+            (make(settings=settings(gap_days=50)), save(), ValueError, "after the open period"),
+        ):
+            with pytest.raises(error, match=message):
+                evaluator.evaluate(folder)
+        assert _ledger(tmp_path).count() == 0
+
+    @pytest.mark.parametrize("source", ["model", "judge"])
     @pytest.mark.parametrize(
         ("raised", "expected"),
-        [(SystemExit, HoldoutEvaluationError), (KeyboardInterrupt, KeyboardInterrupt)],
+        [
+            (RuntimeError, HoldoutEvaluationError),
+            (SystemExit, HoldoutEvaluationError),
+            (KeyboardInterrupt, KeyboardInterrupt),
+        ],
     )
-    def test_base_exception_does_not_carry_locked_prices(
+    def test_errors_do_not_carry_locked_prices(
         self,
         make: Callable,
-        strategy: Callable,
+        save: Callable,
         tmp_path: Path,
         source: str,
         raised: type,
         expected: type,
     ) -> None:
-        def leak(subject: object) -> dict:
-            if source == "strategy":
-                raise raised(f"close={subject.quotes(subject.last_day)[A].bar.close}")
-            raise raised(f"close={subject.annual_return}")
+        def leak(subject: object) -> bool:
+            # \ud800은 UTF-8로 쓸 수 없는 글자다.
+            raise raised("close=123 \ud800")
 
-        if source == "strategy":
-            evaluator, tested = make(), strategy(leak)
+        folder = save()
+        if source == "model":
+            evaluator = make()
+            _on_predict.append(leak)
         else:
-            evaluator, tested = make(judge=leak), strategy(lambda m: {})
+            evaluator = make(judge=leak)
         with pytest.raises(BaseException) as caught:
-            evaluator.evaluate("leaky", "1.0.0", tested)
+            evaluator.evaluate(folder)
 
         assert type(caught.value) is expected
         assert "close=" not in repr(caught.value)
         assert caught.value.__cause__ is None and caught.value.__context__ is None
-        (attempt,) = HoldoutLedger(tmp_path).attempts()
-        if raised is SystemExit:
-            assert attempt.error.startswith("SystemExit: close=")
-        else:
+        (attempt,) = _ledger(tmp_path).attempts()
+        if raised is KeyboardInterrupt:
             assert caught.value.args == ()
             assert not attempt.is_finished
+        else:
+            assert raised.__name__ in attempt.error and "close=123" in attempt.error
+        _on_predict.clear()
         with pytest.raises(HoldoutAlreadyUsedError):
-            make().evaluate("leaky", "1.0.0", strategy(lambda m: {}))
+            make().evaluate(folder)
 
-    def test_error_text_that_cannot_be_written_stays_hidden(
-        self, make: Callable, strategy: Callable, tmp_path: Path
-    ) -> None:
-        def leak(market: object) -> dict:
-            raise RuntimeError("close=\ud800")
-
+    def test_judge_must_return_bool(self, make: Callable, save: Callable) -> None:
         with pytest.raises(HoldoutEvaluationError):
-            make().evaluate("leaky", "1.0.0", strategy(leak))
+            make(judge=lambda metrics: 1).evaluate(save())
 
-        assert HoldoutLedger(tmp_path).attempts()[0].is_finished
+    def test_invalid_arguments_are_rejected(self, make: Callable) -> None:
+        for name in ("judge", "report"):
+            with pytest.raises(TypeError, match=name):
+                make(**{name: None})
+        with pytest.raises(TypeError, match="settings"):
+            make(settings=None)
 
-    def test_report_is_required(self, data: object, tmp_path: Path) -> None:
-        with pytest.raises(TypeError, match="report"):
-            HoldoutEvaluator(
-                data=data,
-                split=split_holdout(
-                    data.days, as_of=date(2026, 4, 10), feature_window=3, prediction_horizon=2
-                ),
-                ledger=HoldoutLedger(tmp_path),
-                initial_cash=Decimal(100000),
-                cost_model=ZeroCostModel(),
-                judge=lambda metrics: True,
-            )
 
-    def test_interrupted_evaluation_still_counts(
-        self, make: Callable, strategy: Callable, tmp_path: Path
-    ) -> None:
-        def stop(market: object) -> dict:
-            raise KeyboardInterrupt
-
-        with pytest.raises(KeyboardInterrupt):
-            make().evaluate("stopped", "1.0.0", strategy(stop))
-
-        (attempt,) = HoldoutLedger(tmp_path).attempts()
-        assert not attempt.is_finished
-        with pytest.raises(HoldoutAlreadyUsedError):
-            make().evaluate("stopped", "1.0.0", strategy(lambda m: {}))
-
-    def test_judge_must_return_bool(self, make: Callable, strategy: Callable) -> None:
-        with pytest.raises(HoldoutEvaluationError):
-            make(judge=lambda metrics: 1).evaluate("momentum", "1.0.0", strategy(lambda m: {}))
-
-    @pytest.mark.parametrize(
-        ("overrides", "error"),
-        [
-            ({"initial_cash": Decimal(0)}, ValueError),
-            ({"annualization": 0}, ValueError),
-            ({"judge": None}, TypeError),
-            ({"report": None}, TypeError),
-            ({"ledger": None}, TypeError),
-            ({"split": None}, TypeError),
-        ],
-    )
-    def test_invalid_settings_are_rejected_before_any_attempt(
-        self, make: Callable, overrides: dict, error: type
-    ) -> None:
-        with pytest.raises(error):
-            make(**overrides)
-
-    def test_split_must_match_the_data(self, make: Callable, market_data: Callable) -> None:
-        with pytest.raises(ValueError, match="trading days"):
-            make(data=market_data({A: [(100, 100)] * 10}))
+def _begin(directory: Path, attempt: HoldoutAttempt) -> bool:
+    try:
+        HoldoutLedger(directory, limit=3).begin(attempt)
+    except HoldoutLimitError:
+        return False
+    return True
 
 
 class TestHoldoutLedger:
-    """HoldoutLedger: 형식과 깨진 파일.
+    """HoldoutLedger: 형식, 함께 시작하기, 깨진 파일.
 
     @doc: knowledge/semantic/design/Backtest.md#71-시도-장부
     """
 
-    @pytest.mark.parametrize(
-        ("name", "version"), [("../x", "1.0.0"), ("Momentum", "1.0.0"), ("m", "1.0"), ("m", "../1")]
-    )
-    def test_invalid_model_is_rejected(
-        self, make: Callable, strategy: Callable, tmp_path: Path, name: str, version: str
+    @pytest.fixture
+    def attempt(self, data: object, now: datetime) -> HoldoutAttempt:
+        """끝나지 않은 시도."""
+        return HoldoutAttempt(
+            experiment_id="a" * 64,
+            model_name="m",
+            model_version="1.0.0",
+            split=split_holdout(data.days, as_of=now.date(), gap_days=35),
+            started_at=now,
+        )
+
+    def test_quarter_is_the_korean_one(self, attempt: HoldoutAttempt) -> None:
+        # 한국은 이미 2027년 1월 1일이다.
+        moment = datetime(2026, 12, 31, 16, tzinfo=UTC)
+        assert dataclasses.replace(attempt, started_at=moment).quarter == "2027Q1"
+        with pytest.raises(ValueError, match="experiment_id"):
+            dataclasses.replace(attempt, experiment_id="../x")
+
+    def test_starting_together_stays_within_the_limit(
+        self, attempt: HoldoutAttempt, tmp_path: Path
     ) -> None:
-        with pytest.raises(ValueError):
-            make().evaluate(name, version, strategy(lambda m: {}))
-        assert HoldoutLedger(tmp_path).count() == 0
+        attempts = [dataclasses.replace(attempt, experiment_id=f"{i:064x}") for i in range(8)]
+        # 파일 잠금은 파일을 연 것마다 따로라서 스레드끼리도 프로세스끼리와 같다.
+        with ThreadPoolExecutor(8) as pool:
+            begun = list(pool.map(lambda item: _begin(tmp_path, item), attempts))
+        assert sum(begun) == HoldoutLedger(tmp_path, limit=3).count() == 3
 
     def test_broken_file_still_counts_and_blocks(
-        self, make: Callable, strategy: Callable, tmp_path: Path
+        self, attempt: HoldoutAttempt, tmp_path: Path
     ) -> None:
-        (tmp_path / "broken").mkdir()
-        (tmp_path / "broken" / "1.0.0.json").write_text("")
-        ledger = HoldoutLedger(tmp_path)
+        folder = tmp_path / attempt.quarter
+        folder.mkdir()
+        (folder / f"{attempt.experiment_id}.json").write_text(json.dumps({"version": 1}))
+        ledger = HoldoutLedger(tmp_path, limit=1)
 
         assert ledger.count() == 1
         with pytest.raises(StorageError):
             ledger.attempts()
         with pytest.raises(HoldoutAlreadyUsedError):
-            make().evaluate("broken", "1.0.0", strategy(lambda m: {}))
+            ledger.begin(attempt)
+        with pytest.raises(HoldoutLimitError):
+            ledger.begin(dataclasses.replace(attempt, experiment_id="b" * 64))
 
     def test_finish_needs_one_started_attempt(
-        self, make: Callable, data: object, tmp_path: Path
+        self, attempt: HoldoutAttempt, tmp_path: Path
     ) -> None:
-        ledger = HoldoutLedger(tmp_path)
-        split = split_holdout(
-            data.days, as_of=date(2026, 4, 10), feature_window=3, prediction_horizon=2
-        )
-        failed = HoldoutAttempt(
-            model_name="m", model_version="1.0.0", split=split, started_at=NOW, error="stopped"
-        )
+        ledger = HoldoutLedger(tmp_path, limit=3)
+        failed = dataclasses.replace(attempt, error="stopped")
 
         with pytest.raises(ValueError, match="not started"):
             ledger.finish(failed)
-        ledger.begin("m", "1.0.0", split, NOW)
+        with pytest.raises(ValueError, match="not have a result"):
+            ledger.begin(failed)
+        ledger.begin(attempt)
         with pytest.raises(ValueError, match="result or an error"):
-            ledger.finish(dataclasses.replace(failed, error=None))
+            ledger.finish(attempt)
         ledger.finish(failed)
         with pytest.raises(ValueError, match="already finished"):
             ledger.finish(failed)
+        assert ledger.attempts() == (failed,)

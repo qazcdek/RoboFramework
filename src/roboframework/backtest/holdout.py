@@ -4,33 +4,44 @@
 """
 
 import dataclasses
+import fcntl
 import json
 import os
 import re
-from collections.abc import Callable, Mapping
+from bisect import bisect_left
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
-from decimal import Decimal
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from roboframework.allocation import CostModel
-from roboframework.market import require_aware
+from roboframework.market import Market, require_aware
+from roboframework.models import ExperimentModel, load_experiment_model
 from roboframework.storage.files import StorageError, write_atomically
 
 from .market_data import DailyMarketData, PastMarketData
 from .metrics import PerformanceMetrics
-from .runner import BacktestResult, Strategy, require_run_settings, run_backtest
-from .splits import HoldoutSplit
+from .model_strategy import find_choice_day
+from .predictions import PredictionTable, predict_days
+from .research import ResearchSettings
+from .runner import BacktestResult, run_backtest
+from .splits import HoldoutSplit, quarter_of, require_length, split_holdout
+from .validation import make_strategy, require_fitting_gap
 
-_VERSION = 1
-# 투자 모델 설명서의 이름·버전과 같은 형식이다. 파일 경로로 쓰므로 여기서도 검사한다.
-_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
-_NUMBER = r"(0|[1-9][0-9]*)"
-_VERSION_PATTERN = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}")
+_VERSION = 2
+# 파일 경로로 쓰므로 형식을 검사한다.
+_EXPERIMENT_ID = re.compile(r"[0-9a-f]{64}")
 
 
 class HoldoutAlreadyUsedError(Exception):
-    """이미 잠금 평가를 시도한 모델 버전이다.
+    """이 분기에 이미 잠금 평가를 시도한 실험이다.
+
+    @doc: knowledge/semantic/design/Backtest.md#71-시도-장부
+    """
+
+
+class HoldoutLimitError(Exception):
+    """이 분기의 잠금 평가 횟수를 모두 썼다.
 
     @doc: knowledge/semantic/design/Backtest.md#71-시도-장부
     """
@@ -50,6 +61,7 @@ class HoldoutAttempt:
     @doc: knowledge/semantic/design/Backtest.md#71-시도-장부
     """
 
+    experiment_id: str
     model_name: str
     model_version: str
     split: HoldoutSplit
@@ -59,7 +71,11 @@ class HoldoutAttempt:
     error: str | None = None
 
     def __post_init__(self) -> None:
-        _require_model(self.model_name, self.model_version)
+        for name in ("experiment_id", "model_name", "model_version"):
+            if not isinstance(getattr(self, name), str):
+                raise TypeError(f"{name} must be str, got {type(getattr(self, name)).__name__}")
+        if not _EXPERIMENT_ID.fullmatch(self.experiment_id):
+            raise ValueError(f"experiment_id must be 64 hex digits, got {self.experiment_id!r}")
         if not isinstance(self.split, HoldoutSplit):
             raise TypeError(f"split must be HoldoutSplit, got {type(self.split).__name__}")
         require_aware(self.started_at, "started_at")
@@ -71,51 +87,57 @@ class HoldoutAttempt:
             raise ValueError("error must not be given with a result")
 
     @property
+    def quarter(self) -> str:
+        """시도를 시작한 한국 날짜의 분기. 이 분기의 상한에 든다."""
+        return quarter_of(_korean_day(self.started_at))
+
+    @property
     def is_finished(self) -> bool:
         """평가했거나 실패했으면 참."""
         return self.passed is not None or self.error is not None
 
 
 class HoldoutLedger:
-    """모델 버전마다 파일 하나로 잠금 평가의 시도를 남긴다.
+    """분기와 실험마다 파일 하나로 잠금 평가의 시도를 남긴다.
 
     @doc: knowledge/semantic/design/Backtest.md#71-시도-장부
     """
 
-    def __init__(self, directory: str | os.PathLike[str]) -> None:
+    def __init__(self, directory: str | os.PathLike[str], *, limit: int) -> None:
+        require_length(limit, "limit")
         self._directory = Path(directory)
+        self._limit = limit
 
-    def begin(
-        self, model_name: str, model_version: str, split: HoldoutSplit, started_at: datetime
-    ) -> None:
-        """시도를 적는다. 같은 모델 버전이 이미 있으면 HoldoutAlreadyUsedError."""
-        attempt = HoldoutAttempt(
-            model_name=model_name, model_version=model_version, split=split, started_at=started_at
-        )
-        path = self._path(model_name, model_version)
+    def begin(self, attempt: HoldoutAttempt) -> None:
+        """시도를 적는다. 이 분기에 같은 실험이 있거나 상한을 다 썼으면 거부한다."""
+        if attempt.is_finished:
+            raise ValueError("attempt must not have a result yet")
+        path = self._path(attempt)
         path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            # 확인과 만들기를 한 번에 해야 두 프로세스가 같은 버전을 함께 시작하지 못한다.
-            with path.open("x", encoding="utf-8") as handle:
-                handle.write(_to_json(attempt))
-                handle.flush()
-                os.fsync(handle.fileno())
-        except FileExistsError:
-            raise HoldoutAlreadyUsedError(
-                f"{model_name} {model_version} was already evaluated on the holdout"
-            ) from None
+        with self._lock():
+            if path.exists():
+                raise HoldoutAlreadyUsedError(
+                    f"experiment {attempt.experiment_id} was already evaluated "
+                    f"on the holdout in {attempt.quarter}"
+                )
+            used = len(list(path.parent.glob("*.json")))
+            if used >= self._limit:
+                raise HoldoutLimitError(
+                    f"{used} holdout evaluations were already made in {attempt.quarter}, "
+                    f"the limit is {self._limit}"
+                )
+            self._write(path, attempt)
 
     def finish(self, attempt: HoldoutAttempt) -> None:
         """시작한 시도에 결과를 적는다."""
         if not attempt.is_finished:
             raise ValueError("attempt must have a result or an error")
-        path = self._path(attempt.model_name, attempt.model_version)
+        path = self._path(attempt)
         if not path.exists():
-            raise ValueError(f"{attempt.model_name} {attempt.model_version} was not started")
+            raise ValueError(f"experiment {attempt.experiment_id} was not started")
         if _read(path).is_finished:
-            raise ValueError(f"{attempt.model_name} {attempt.model_version} is already finished")
-        text = _to_json(attempt)
-        write_atomically(path, lambda temporary: temporary.write_text(text, encoding="utf-8"))
+            raise ValueError(f"experiment {attempt.experiment_id} is already finished")
+        self._write(path, attempt)
 
     def count(self) -> int:
         """실패하거나 멈춘 시도까지 넣은 전체 시도 횟수."""
@@ -127,11 +149,24 @@ class HoldoutLedger:
             sorted((_read(path) for path in self._files()), key=lambda item: item.started_at)
         )
 
+    @contextmanager
+    def _lock(self) -> Iterator[None]:
+        # 세기와 적기 사이에 다른 프로세스가 적으면 상한을 넘을 수 있다. 프로세스가 죽으면
+        # 잠금은 저절로 풀린다.
+        with (self._directory / ".lock").open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
     def _files(self) -> list[Path]:
         return sorted(self._directory.glob("*/*.json"))
 
-    def _path(self, model_name: str, model_version: str) -> Path:
-        return self._directory / model_name / f"{model_version}.json"
+    def _path(self, attempt: HoldoutAttempt) -> Path:
+        return self._directory / attempt.quarter / f"{attempt.experiment_id}.json"
+
+    @staticmethod
+    def _write(path: Path, attempt: HoldoutAttempt) -> None:
+        text = _to_json(attempt)
+        write_atomically(path, lambda temporary: temporary.write_text(text, encoding="utf-8"))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -147,7 +182,7 @@ class HoldoutVerdict:
 
 
 class HoldoutEvaluator:
-    """열린 구간의 시세와, 모델 버전마다 한 번뿐인 잠금 평가를 준다.
+    """열린 구간의 시세와, 실험마다 분기에 한 번뿐인 잠금 평가를 준다.
 
     @doc: knowledge/semantic/design/Backtest.md#72-잠금-평가
     """
@@ -156,70 +191,61 @@ class HoldoutEvaluator:
         self,
         *,
         data: DailyMarketData,
-        split: HoldoutSplit,
-        ledger: HoldoutLedger,
-        initial_cash: Decimal,
-        cost_model: CostModel,
+        settings: ResearchSettings,
+        directory: str | os.PathLike[str],
         judge: Callable[[PerformanceMetrics], bool],
         report: Callable[[HoldoutAttempt, BacktestResult], None],
-        skip_threshold: Decimal = Decimal("0.005"),
-        annualization: int = 252,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
-        if not isinstance(split, HoldoutSplit):
-            raise TypeError(f"split must be HoldoutSplit, got {type(split).__name__}")
-        if not isinstance(ledger, HoldoutLedger):
-            raise TypeError(f"ledger must be HoldoutLedger, got {type(ledger).__name__}")
+        if not isinstance(settings, ResearchSettings):
+            raise TypeError(f"settings must be ResearchSettings, got {type(settings).__name__}")
         if not callable(judge):
             raise TypeError("judge must be callable")
         if not callable(report):
             raise TypeError("report must be callable")
-        # 설정이 틀려 실패하면 모델이 한 번뿐인 기회를 잃으므로 시도를 적기 전에 검사한다.
-        require_run_settings(initial_cash, cost_model, skip_threshold, annualization)
-        days = PastMarketData(data, split.holdout_end).trading_days()
-        if not {split.open_start, split.open_end, split.holdout_start, split.holdout_end} <= {
-            *days
-        }:
-            raise ValueError("split days must be trading days of data")
-        self._open_data = PastMarketData(data, split.open_end)
-        self._data = data
-        self._split = split
-        self._ledger = ledger
-        self._judge = judge
-        self._settings = {
-            "initial_cash": initial_cash,
-            "cost_model": cost_model,
-            "skip_threshold": skip_threshold,
-            "annualization": annualization,
-        }
-        self._report = report
         self._clock = clock or (lambda: datetime.now(UTC))
+        # 부르는 쪽이 지난 분기의 경계를 주어 그 분기의 상한을 피하지 못하게 직접 정한다.
+        today = _korean_day(require_aware(self._clock(), "clock"))
+        self._quarter = quarter_of(today)
+        self._split = split_holdout(
+            data.trading_days(), as_of=today, gap_days=settings.gap_days
+        )
+        self._data = data
+        self._settings = settings
+        self._ledger = HoldoutLedger(directory, limit=settings.holdout_limit)
+        self._open_data = PastMarketData(data, self._split.open_end)
+        self._judge = judge
+        self._report = report
 
     @property
     def open_data(self) -> PastMarketData:
         """진화가 볼 수 있는 구간의 시세."""
         return self._open_data
 
-    def evaluate(self, model_name: str, model_version: str, strategy: Strategy) -> HoldoutVerdict:
-        """홀드아웃 구간을 한 번 실행해 합격 여부와 요약 지표만 돌려준다."""
-        if not isinstance(strategy, Strategy):
-            raise TypeError(f"strategy must be Strategy, got {type(strategy).__name__}")
+    def evaluate(self, folder: str | os.PathLike[str]) -> HoldoutVerdict:
+        """저장한 실험 모델을 홀드아웃에서 한 번 실행해 합격 여부와 요약 지표만 돌려준다."""
+        # 폴더나 모델이 틀려 실패하면 한 번뿐인 기회를 잃으므로 시도를 적기 전에 검사한다.
+        model = load_experiment_model(folder)
+        self._require_usable(model)
         started = HoldoutAttempt(
-            model_name=model_name,
-            model_version=model_version,
+            experiment_id=model.experiment.id,
+            model_name=model.manifest.name,
+            model_version=model.manifest.version,
             split=self._split,
             started_at=self._clock(),
         )
+        if started.quarter != self._quarter:
+            raise ValueError(f"the holdout of {self._quarter} is over; make a new evaluator")
         # 실행하다 멈춰도 다시 평가하지 못하게 시도를 먼저 적는다.
-        self._ledger.begin(model_name, model_version, self._split, started.started_at)
+        self._ledger.begin(started)
         outcome: tuple[BacktestResult, bool] | None = None
         interrupted = False
         try:
-            outcome = self._run(strategy)
+            outcome = self._run(model)
         except KeyboardInterrupt:
             interrupted = True
         except BaseException as error:
-            # 전략은 SystemExit 같은 예외에도 잠긴 시세를 담아 낼 수 있다.
+            # 모델은 SystemExit 같은 예외에도 잠긴 시세를 담아 낼 수 있다.
             failure = _describe(error)
         # except 밖에서 내야 원래 예외가 __context__로 따라가지 않는다.
         if interrupted:
@@ -227,7 +253,7 @@ class HoldoutEvaluator:
         if outcome is None:
             self._ledger.finish(dataclasses.replace(started, error=failure))
             raise HoldoutEvaluationError(
-                f"holdout evaluation of {model_name} {model_version} failed; see the ledger"
+                f"holdout evaluation of {started.experiment_id} failed; see the ledger"
             )
         result, passed = outcome
         finished = dataclasses.replace(started, passed=passed, metrics=result.metrics)
@@ -237,13 +263,46 @@ class HoldoutEvaluator:
             passed=passed, metrics=result.metrics, attempt_count=self._ledger.count()
         )
 
-    def _run(self, strategy: Strategy) -> tuple[BacktestResult, bool]:
+    def _require_usable(self, model: ExperimentModel) -> None:
+        if not model.experiment.is_tradable:
+            raise ValueError("the experiment predicts something that cannot be traded")
+        require_fitting_gap(model.experiment, self._settings)
+        period = model.manifest.training_period
+        if period is None:
+            raise ValueError("the model does not say when it was trained")
+        # 설명서의 기간은 끝을 포함하지 않으므로 마지막 학습일은 하루 앞이다.
+        last_day = _korean_day(period.end) - timedelta(days=1)
+        if last_day > self._split.open_end:
+            raise ValueError(
+                f"the model was trained until {last_day}, after the open period "
+                f"ends on {self._split.open_end}"
+            )
+
+    def _run(self, model: ExperimentModel) -> tuple[BacktestResult, bool]:
+        split, experiment = self._split, model.experiment
+        visible = PastMarketData(self._data, split.holdout_end)
+        trading_days = visible.trading_days()
+        start = bisect_left(trading_days, split.holdout_start)
+        days = [
+            find_choice_day(trading_days[:start], experiment.horizon_days),
+            *trading_days[start:],
+        ]
+        table = PredictionTable(
+            prediction_name=experiment.prediction_name,
+            days={
+                day: item.predictions
+                for day, item in predict_days(model, visible, days).items()
+            },
+        )
         result = run_backtest(
-            data=self._data,
-            strategy=strategy,
-            start=self._split.holdout_start,
-            end=self._split.holdout_end,
-            **self._settings,
+            data=visible,
+            strategy=make_strategy(table, experiment, self._settings),
+            start=split.holdout_start,
+            end=split.holdout_end,
+            initial_cash=self._settings.initial_cash,
+            cost_model=self._settings.cost_model,
+            skip_threshold=self._settings.skip_threshold,
+            annualization=self._settings.annualization,
         )
         passed = self._judge(result.metrics)
         if not isinstance(passed, bool):
@@ -251,31 +310,25 @@ class HoldoutEvaluator:
         return result, passed
 
 
+def _korean_day(moment: datetime) -> date:
+    return moment.astimezone(Market.KR.timezone).date()
+
+
 def _describe(error: BaseException) -> str:
     try:
         text = f"{type(error).__name__}: {error}"
     except BaseException:
-        # 전략이 만든 예외는 글로 바꾸다가 또 실패할 수 있다.
+        # 모델이 만든 예외는 글로 바꾸다가 또 실패할 수 있다.
         text = type(error).__name__
     # UTF-8로 쓸 수 없는 글자가 있으면 장부를 쓰다가 메시지가 밖으로 나간다.
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
-
-
-def _require_model(model_name: object, model_version: object) -> None:
-    for value, name, pattern in (
-        (model_name, "model_name", _NAME_PATTERN),
-        (model_version, "model_version", _VERSION_PATTERN),
-    ):
-        if not isinstance(value, str):
-            raise TypeError(f"{name} must be str, got {type(value).__name__}")
-        if not pattern.fullmatch(value):
-            raise ValueError(f"{name} must match {pattern.pattern}, got {value!r}")
 
 
 def _to_json(attempt: HoldoutAttempt) -> str:
     split = dataclasses.asdict(attempt.split)
     content = {
         "version": _VERSION,
+        "experiment_id": attempt.experiment_id,
         "model_name": attempt.model_name,
         "model_version": attempt.model_version,
         "split": {
@@ -297,6 +350,7 @@ def _read(path: Path) -> HoldoutAttempt:
             raise ValueError(f"unknown version {content['version']}")
         metrics = content["metrics"]
         return HoldoutAttempt(
+            experiment_id=content["experiment_id"],
             model_name=content["model_name"],
             model_version=content["model_version"],
             split=_split_from_json(content["split"]),

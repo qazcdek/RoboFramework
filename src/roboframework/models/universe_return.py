@@ -51,7 +51,11 @@ class UniverseReturnError:
 
 
 def fit_universe_return(
-    features: Sequence[float], returns: Sequence[float], *, uses_trend: bool
+    features: Sequence[float],
+    returns: Sequence[float],
+    *,
+    uses_trend: bool,
+    horizon_days: int = PREDICTION_DAYS,
 ) -> UniverseReturnFit:
     """과거 평균을 구하고, 시장 흐름을 쓰면 우연으로 볼 수 있는 만큼 당긴 기울기를 더한다.
 
@@ -65,7 +69,7 @@ def fit_universe_return(
     xx, yy, xy = math.sumprod(x, x), math.sumprod(y, y), math.sumprod(x, y)
     slope = 0.0
     # 정답이 겹치므로 날 수가 아니라 겹치지 않는 표본 수로 증거의 크기를 잰다.
-    freedom = len(features) / PREDICTION_DAYS - 2
+    freedom = len(features) / horizon_days - 2
     if uses_trend and xx > 0 and yy > 0 and freedom > 0:
         explained = min(xy * xy / (xx * yy), 1.0)
         if explained > 0:

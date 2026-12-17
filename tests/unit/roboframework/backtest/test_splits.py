@@ -20,7 +20,7 @@ class TestSplitHoldout:
 
     def test_last_fifth_is_locked_after_a_gap(self) -> None:
         # 4월 1일 앞은 90일: 홀드아웃 18일, 간격 7일, 열린 구간 65일
-        split = split_holdout(DAYS, as_of=date(2026, 5, 20), feature_window=5, prediction_horizon=2)
+        split = split_holdout(DAYS, as_of=date(2026, 5, 20), gap_days=7)
 
         assert split == HoldoutSplit(
             open_start=DAYS[0],
@@ -32,15 +32,13 @@ class TestSplitHoldout:
 
     def test_boundary_moves_only_with_the_quarter(self) -> None:
         def split_on(as_of: date) -> HoldoutSplit:
-            return split_holdout(DAYS, as_of=as_of, feature_window=5, prediction_horizon=2)
+            return split_holdout(DAYS, as_of=as_of, gap_days=7)
 
         assert split_on(date(2026, 4, 1)) == split_on(date(2026, 6, 30))
         assert split_on(date(2026, 7, 1)).holdout_end == date(2026, 6, 30)
 
     def test_holdout_is_never_shorter_than_a_fifth(self) -> None:
-        split = split_holdout(
-            DAYS[:11], as_of=date(2026, 4, 1), feature_window=1, prediction_horizon=1
-        )
+        split = split_holdout(DAYS[:11], as_of=date(2026, 4, 1), gap_days=2)
 
         assert (split.holdout_end - split.holdout_start).days + 1 == 3
 
@@ -49,14 +47,14 @@ class TestSplitHoldout:
         [
             ([], {}, ValueError),
             (DAYS, {"as_of": date(2026, 1, 1)}, ValueError),
-            (DAYS, {"feature_window": 71}, ValueError),
-            (DAYS, {"feature_window": 0}, ValueError),
-            (DAYS, {"prediction_horizon": True}, TypeError),
+            (DAYS, {"gap_days": 72}, ValueError),
+            (DAYS, {"gap_days": 0}, ValueError),
+            (DAYS, {"gap_days": True}, TypeError),
             (DAYS[::-1], {}, ValueError),
         ],
     )
     def test_invalid_input_is_rejected(self, days: list, changes: dict, error: type) -> None:
-        arguments = {"as_of": date(2026, 4, 1), "feature_window": 5, "prediction_horizon": 1}
+        arguments = {"as_of": date(2026, 4, 1), "gap_days": 6}
         with pytest.raises(error):
             split_holdout(days, **(arguments | changes))
 

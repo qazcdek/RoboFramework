@@ -49,7 +49,7 @@ class WalkForwardFold:
 
 
 def split_holdout(
-    trading_days: Sequence[date], *, as_of: date, feature_window: int, prediction_horizon: int
+    trading_days: Sequence[date], *, as_of: date, gap_days: int
 ) -> HoldoutSplit:
     """지난 분기까지의 거래일에서 마지막 20%를 잠그고 간격을 뗀다.
 
@@ -57,11 +57,9 @@ def split_holdout(
     """
     require_trading_days(trading_days)
     require_day(as_of, "as_of")
-    require_length(feature_window, "feature_window")
-    require_length(prediction_horizon, "prediction_horizon")
+    require_length(gap_days, "gap_days")
     quarter_start = date(as_of.year, (as_of.month - 1) // 3 * 3 + 1, 1)
     days = trading_days[: bisect_left(trading_days, quarter_start)]
-    gap_days = feature_window + prediction_horizon
     # 나머지가 있으면 올려, 잠그는 구간이 20%보다 짧아지지 않게 한다.
     holdout_count = -(-len(days) // _HOLDOUT_DIVISOR)
     open_count = len(days) - holdout_count - gap_days
@@ -77,6 +75,14 @@ def split_holdout(
         holdout_end=days[-1],
         gap_days=gap_days,
     )
+
+
+def quarter_of(day: date) -> str:
+    """홀드아웃 경계가 바뀌지 않는 분기의 이름. 예: 2026Q4.
+
+    @doc: knowledge/semantic/design/Backtest.md#61-홀드아웃-경계
+    """
+    return f"{day.year}Q{(day.month - 1) // 3 + 1}"
 
 
 def walk_forward(

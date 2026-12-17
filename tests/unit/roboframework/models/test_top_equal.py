@@ -127,3 +127,13 @@ class TestTopEqualWeightPolicy:
         for wrong in (True, 2.0, "3"):
             with pytest.raises(TypeError):
                 TopEqualWeightPolicy(count=wrong)  # type: ignore[arg-type]
+
+    def test_horizon_changes_prediction_name_and_holding(self) -> None:
+        manifest = TopEqualWeightPolicy(horizon_days=5).manifest
+        assert manifest.prediction_name == "forward_risk_premium_5d"
+        assert manifest.holding_period.maximum == timedelta(days=7)
+        assert manifest.name == "top-20-equal-weight-5d-kr"
+        assert TopEqualWeightPolicy(horizon_days=20).manifest == TopEqualWeightPolicy().manifest
+        for wrong in (0, True, 5.0):
+            with pytest.raises((TypeError, ValueError), match="horizon_days"):
+                TopEqualWeightPolicy(horizon_days=wrong)  # type: ignore[arg-type]

@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import uuid
+from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -48,9 +49,17 @@ def save_model(model: _StoredModel, folder: str | os.PathLike[str]) -> None:
     """
     if not isinstance(model, RankLinearModel | RiskPremiumModel):
         raise TypeError(f"model must be a built-in prediction model, got {type(model).__name__}")
-    target = Path(folder)
     manifest = manifest_to_json(model.manifest).encode("utf-8")
     files = {MANIFEST_FILE: manifest, COEFFICIENTS_FILE: _coefficients_file(model, manifest)}
+    write_folder(files, folder)
+
+
+def write_folder(files: Mapping[str, bytes], folder: str | os.PathLike[str]) -> None:
+    """파일들을 임시 폴더에 다 쓴 뒤 이름을 바꾼다. 있는 폴더면 FileExistsError.
+
+    @doc: knowledge/semantic/design/Models.md#116-저장-형식
+    """
+    target = Path(folder)
     # 이름 바꾸기는 빈 폴더를 조용히 덮으므로 따로 막는다.
     if os.path.lexists(target):
         raise FileExistsError(f"{target} already exists")
@@ -59,7 +68,9 @@ def save_model(model: _StoredModel, folder: str | os.PathLike[str]) -> None:
     temporary.mkdir()
     try:
         for name, content in files.items():
-            _write_durably(temporary / name, content)
+            path = temporary / name
+            path.parent.mkdir(exist_ok=True)
+            _write_durably(path, content)
         temporary.rename(target)
     except BaseException:
         shutil.rmtree(temporary, ignore_errors=True)

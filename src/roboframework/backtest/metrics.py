@@ -141,6 +141,21 @@ def compute_yearly_metrics(
     return MappingProxyType(table)
 
 
+def daily_returns(
+    records: Sequence[DailyRecord], *, initial_equity: Decimal
+) -> Mapping[date, float]:
+    """날짜별 일수익률.
+
+    @doc: knowledge/semantic/design/Backtest.md#36-채택-전략과의-상관
+    """
+    _require_records(records)
+    _require_positive(initial_equity, "initial_equity")
+    returns = _simple_returns([initial_equity, *(record.equity for record in records)])
+    return MappingProxyType(
+        {record.day: value for record, value in zip(records, returns, strict=True)}
+    )
+
+
 def excess_returns(
     records: Sequence[DailyRecord], *, initial_equity: Decimal, initial_index: Decimal
 ) -> Mapping[date, float]:
@@ -149,12 +164,12 @@ def excess_returns(
     @doc: knowledge/semantic/design/Backtest.md#36-채택-전략과의-상관
     """
     _require_inputs(records, initial_equity, initial_index)
-    returns = _simple_returns([initial_equity, *(record.equity for record in records)])
+    returns = daily_returns(records, initial_equity=initial_equity)
     index_returns = _simple_returns([initial_index, *(record.index_value for record in records)])
     return MappingProxyType(
         {
-            record.day: own - index
-            for record, own, index in zip(records, returns, index_returns, strict=True)
+            day: own - index
+            for (day, own), index in zip(returns.items(), index_returns, strict=True)
         }
     )
 
@@ -230,6 +245,12 @@ def _margin_bps(records: Sequence[DailyRecord], initial_equity: Decimal) -> floa
 
 
 def _require_inputs(records: object, initial_equity: object, initial_index: object) -> None:
+    _require_records(records)
+    _require_positive(initial_equity, "initial_equity")
+    _require_positive(initial_index, "initial_index")
+
+
+def _require_records(records: object) -> None:
     if not isinstance(records, Sequence):
         raise TypeError(f"records must be a sequence, got {type(records).__name__}")
     for record in records:
@@ -239,8 +260,6 @@ def _require_inputs(records: object, initial_equity: object, initial_index: obje
         raise ValueError("records must not be empty")
     if any(later.day <= earlier.day for earlier, later in pairwise(records)):
         raise ValueError("records must be in strictly increasing day order")
-    _require_positive(initial_equity, "initial_equity")
-    _require_positive(initial_index, "initial_index")
 
 
 def require_annualization(value: object) -> None:

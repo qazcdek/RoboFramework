@@ -222,6 +222,7 @@
 - 2026-12-17: 사용자가 모델 에이전트의 자기 개선 순환을 요청해(E297) 실험 틀을 설계했고, 두 번 고친 뒤 수락했다(E298~E306, E314).
 - 2026-12-17: 실험 틀의 구현을 models와 backtest에 맡겼다(E317, E318).
 - 2026-12-17: 실험 틀의 models 몫을 수락했다(E335). backtest 몫은 견줄 기준 하나와 홀드아웃 상한 때문에 반려해 고치고 있다(E336).
+- 2026-12-17: 실험 틀의 backtest 몫을 수락했다(E343, E344). 설정 파일 하나로 학습, 예측, 백테스트, 채점, 기록까지 돈다.
 
 ### 결정 사항
 - 첫 전략은 일봉 종가만 쓰는 중기 모멘텀이다(사용자 결정, E191).
@@ -264,6 +265,57 @@
 - `tests/unit/roboframework/models/test_rank_linear.py`
 - `tests/unit/roboframework/models/test_training.py`
 - `tests/unit/roboframework/models/test_model_folder.py`
+- `knowledge/semantic/design/Backtest.md`
+- `src/roboframework/backtest/__init__.py`
+- `src/roboframework/backtest/holdout.py`
+- `src/roboframework/backtest/metrics.py`
+- `src/roboframework/backtest/model_strategy.py`
+- `src/roboframework/backtest/splits.py`
+- `src/roboframework/backtest/validation.py`
+- `src/roboframework/models/top_equal.py`
+- `src/roboframework/models/universe_return.py`
+- `tests/unit/roboframework/backtest/conftest.py`
+- `tests/unit/roboframework/backtest/test_holdout.py`
+- `tests/unit/roboframework/backtest/test_model_strategy.py`
+- `tests/unit/roboframework/backtest/test_splits.py`
+- `tests/unit/roboframework/backtest/test_validation.py`
+- `tests/unit/roboframework/models/conftest.py`
+- `tests/unit/roboframework/models/test_top_equal.py`
+- `knowledge/semantic/design/Experiments.md`
+- `src/roboframework/backtest/comparison.py`
+- `src/roboframework/backtest/predictions.py`
+- `src/roboframework/backtest/references.py`
+- `src/roboframework/backtest/research.py`
+- `src/roboframework/backtest/scoring.py`
+- `src/roboframework/experiments/__init__.py`
+- `src/roboframework/experiments/__main__.py`
+- `src/roboframework/experiments/cli.py`
+- `src/roboframework/experiments/journal.py`
+- `src/roboframework/experiments/runner.py`
+- `src/roboframework/experiments/summary.py`
+- `src/roboframework/features/builtin_parts.py`
+- `src/roboframework/features/history.py`
+- `src/roboframework/features/parts.py`
+- `src/roboframework/features/selected.py`
+- `src/roboframework/features/table.py`
+- `src/roboframework/models/_least_squares.py`
+- `src/roboframework/models/architecture.py`
+- `src/roboframework/models/experiment.py`
+- `src/roboframework/models/experiment_folder.py`
+- `src/roboframework/models/experiment_model.py`
+- `src/roboframework/models/part_checks.py`
+- `src/roboframework/models/rank_architectures.py`
+- `tests/unit/roboframework/backtest/test_comparison.py`
+- `tests/unit/roboframework/backtest/test_references.py`
+- `tests/unit/roboframework/backtest/test_research.py`
+- `tests/unit/roboframework/experiments/conftest.py`
+- `tests/unit/roboframework/experiments/test_journal.py`
+- `tests/unit/roboframework/experiments/test_runner.py`
+- `tests/unit/roboframework/features/test_parts.py`
+- `tests/unit/roboframework/features/test_selected.py`
+- `tests/unit/roboframework/models/test_experiment.py`
+- `tests/unit/roboframework/models/test_experiment_model.py`
+- `tests/unit/roboframework/models/test_part_checks.py`
 
 ## M2-T7 예측값으로 목표 비중을 내는 단순 정책으로 처음부터 끝까지 백테스트
 
@@ -355,6 +407,7 @@
 ### 진행 기록
 - 2026-12-17: 사용자가 요청해(E322) 설계와 라이브러리 비교를 models에 맡겼다(E323).
 - 2026-12-17: 설계를 수락했다(E337). 라이브러리와 입력 타입은 사용자에게 묻는다.
+- 2026-12-17: 우리 학습 규모(350일 × 200종목, 약 7만 행)에서 LightGBM과 XGBoost를 쟀다(E339). 2020-08~2023-05 안의 학습·시험 네 쌍이며 비교 기간은 쓰지 않았다. 같은 방식으로 키우면 두 라이브러리의 순위 상관은 같고(잎 8개에서 깊이 우선 0.160과 0.161, 잎 우선 0.149와 0.150), 깊이 우선이 늘 낫다. 잎이 적을수록 낫고(4개 0.172, 32개 0.145) 같은 네 통계량의 선형 회귀는 0.186이다. 학습은 어느 쪽이든 0.3초 안팎이다.
 
 ### 결정 사항
 - 없음

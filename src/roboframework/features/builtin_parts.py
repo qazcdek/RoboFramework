@@ -1,0 +1,232 @@
+"""기본 제공 종목군, 통계량, 예측 대상.
+
+@doc: knowledge/semantic/design/Features.md#8-통계량과-예측-대상을-바꾸고-더하기
+"""
+
+import math
+import statistics
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
+
+from .history import StockHistory
+from .parts import (
+    Parameters,
+    ParameterSpec,
+    StockFeature,
+    Target,
+    UniverseFeature,
+    UniverseRule,
+    register_part,
+)
+from .table import FeatureDay
+from .windows import MAX_STALE_DAYS
+
+_MAX_DAYS = 1000
+
+
+def _days(minimum: int) -> ParameterSpec:
+    return ParameterSpec(type=int, minimum=minimum, maximum=_MAX_DAYS)
+
+
+def _average_trading_value(history: StockHistory, days: int) -> float:
+    return math.fsum(history.trading_values[-days:]) / days
+
+
+class TopTradingValue(UniverseRule):
+    """평균 거래대금이 큰 종목.
+
+    @doc: knowledge/semantic/design/Features.md#82-종목군
+    """
+
+    name = "top_trading_value"
+    parameters = MappingProxyType(
+        {"days": _days(1), "size": ParameterSpec(type=int, minimum=2, maximum=5000)}
+    )
+
+    def window(self, params: Parameters) -> int:
+        """평균을 내는 거래일 수."""
+        return params["days"]
+
+    def size(self, params: Parameters) -> int:
+        """고를 종목 수."""
+        return params["size"]
+
+    def score(self, history: StockHistory, params: Parameters) -> float | None:
+        """거래가 없던 날을 0원으로 센 평균 거래대금."""
+        return _average_trading_value(history, params["days"])
+
+
+class Momentum(StockFeature):
+    """days일 전부터 skip_days일 전까지의 수익률.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    name = "momentum"
+    parameters = MappingProxyType({"days": _days(1), "skip_days": _days(0)})
+
+    def check_params(self, params: Parameters) -> None:
+        """건너뛰는 날이 전체보다 짧아야 한다."""
+        if params["skip_days"] >= params["days"]:
+            raise ValueError("momentum: skip_days must be less than days")
+
+    def column(self, params: Parameters) -> str:
+        """건너뛰는 날이 있을 때만 이름에 적는다."""
+        skip = params["skip_days"]
+        return f"return_{params['days']}d" + (f"_skip_{skip}d" if skip else "")
+
+    def window(self, params: Parameters) -> int:
+        """기준 가격을 찾는 날까지 더한 길이."""
+        return params["days"] + MAX_STALE_DAYS + 1
+
+    def compute(self, history: StockHistory, params: Parameters) -> float | None:
+        """두 날의 기준 가격 사이의 수익률."""
+        return history.return_between(params["days"], params["skip_days"])
+
+
+class Volatility(StockFeature):
+    """일수익률의 표본 표준편차.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    name = "volatility"
+    parameters = MappingProxyType({"days": _days(3)})
+
+    def column(self, params: Parameters) -> str:
+        """기간이 든 이름."""
+        return f"volatility_{params['days']}d"
+
+    def window(self, params: Parameters) -> int:
+        """첫 일수익률의 기준 가격을 찾는 날까지 더한 길이."""
+        return params["days"] + MAX_STALE_DAYS + 1
+
+    def compute(self, history: StockHistory, params: Parameters) -> float | None:
+        """일수익률이 기간의 3분의 2보다 적으면 None."""
+        days = params["days"]
+        values = history.daily_returns(days)
+        if 3 * len(values) < 2 * days:
+            return None
+        mean = statistics.fmean(values)
+        return math.sqrt(math.fsum((value - mean) ** 2 for value in values) / (len(values) - 1))
+
+
+class TradingValue(StockFeature):
+    """평균 거래대금.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    name = "trading_value"
+    parameters = MappingProxyType({"days": _days(1)})
+
+    def column(self, params: Parameters) -> str:
+        """기간이 든 이름."""
+        return f"trading_value_{params['days']}d"
+
+    def window(self, params: Parameters) -> int:
+        """평균을 내는 거래일 수."""
+        return params["days"]
+
+    def compute(self, history: StockHistory, params: Parameters) -> float | None:
+        """거래가 없던 날을 0원으로 센 평균."""
+        return _average_trading_value(history, params["days"])
+
+
+class UniverseReturn(UniverseFeature):
+    """종목군의 지난 수익률의 단순 평균.
+
+    @doc: knowledge/semantic/design/Features.md#81-통계량
+    """
+
+    name = "universe_return"
+    parameters = MappingProxyType({"days": _days(1)})
+
+    def column(self, params: Parameters) -> str:
+        """기간이 든 이름."""
+        return f"universe_return_{params['days']}d"
+
+    def window(self, params: Parameters) -> int:
+        """기준 가격을 찾는 날까지 더한 길이."""
+        return params["days"] + MAX_STALE_DAYS + 1
+
+    def is_ready(self, history: StockHistory, params: Parameters) -> bool:
+        """기간의 수익률을 계산할 수 있으면 참."""
+        return history.return_between(params["days"], 0) is not None
+
+    def compute(self, histories: Sequence[StockHistory], params: Parameters) -> float:
+        """종목마다의 수익률의 평균."""
+        returns = [history.return_between(params["days"], 0) for history in histories]
+        return statistics.fmean(value for value in returns if value is not None)
+
+
+_HORIZON: Mapping[str, ParameterSpec] = MappingProxyType({"horizon_days": _days(1)})
+
+
+class ForwardReturn(Target):
+    """앞으로의 수익률.
+
+    @doc: knowledge/semantic/design/Features.md#83-예측-대상
+    """
+
+    name = "forward_return"
+    parameters = _HORIZON
+    is_tradable = True
+
+    def horizon_days(self, params: Parameters) -> int:
+        """예측 기간."""
+        return params["horizon_days"]
+
+    def prediction_name(self, params: Parameters) -> str:
+        """기간이 든 이름."""
+        return f"forward_return_{params['horizon_days']}d"
+
+    def label(
+        self, returns: Sequence[float], day: FeatureDay, params: Parameters
+    ) -> Sequence[float]:
+        """수익률 그대로."""
+        return returns
+
+    def to_returns(
+        self, predictions: Sequence[float], day: FeatureDay, params: Parameters
+    ) -> Sequence[float]:
+        """예측이 곧 예상 수익률이다."""
+        return predictions
+
+
+class ForwardExcessReturn(Target):
+    """앞으로의 수익률에서 종목군 평균을 뺀 값.
+
+    @doc: knowledge/semantic/design/Features.md#83-예측-대상
+    """
+
+    name = "forward_excess_return"
+    parameters = _HORIZON
+    is_tradable = False
+
+    def horizon_days(self, params: Parameters) -> int:
+        """예측 기간."""
+        return params["horizon_days"]
+
+    def prediction_name(self, params: Parameters) -> str:
+        """기간이 든 이름."""
+        return f"forward_excess_return_{params['horizon_days']}d"
+
+    def label(
+        self, returns: Sequence[float], day: FeatureDay, params: Parameters
+    ) -> Sequence[float]:
+        """그날 종목군의 평균을 뺀다."""
+        mean = statistics.fmean(returns)
+        return [value - mean for value in returns]
+
+
+for _part in (
+    TopTradingValue(),
+    Momentum(),
+    Volatility(),
+    TradingValue(),
+    UniverseReturn(),
+    ForwardReturn(),
+    ForwardExcessReturn(),
+):
+    register_part(_part)

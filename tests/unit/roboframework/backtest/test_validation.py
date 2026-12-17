@@ -1,240 +1,334 @@
-"""워크포워드 실행: 구간마다의 결과, 홀드아웃과 검증 시세의 차단, 설정 검사.
+"""워크포워드 실행: 순서, 이어서 잰 비교 기간, 미래 자료의 차단, 채점, 설정 검사.
 
 @doc: knowledge/semantic/design/Backtest.md#10-테스트
 """
 
-from collections.abc import Callable
-from datetime import date, timedelta
-from decimal import Decimal
+from collections.abc import Callable, Mapping, Sequence
+from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
-from roboframework.allocation import ZeroCostModel
-from roboframework.backtest import WalkForwardResult, run_walk_forward
-from roboframework.features import FEATURE_WINDOW, PREDICTION_DAYS
+from roboframework.backtest import (
+    PastMarketData,
+    WalkForwardResult,
+    daily_returns,
+    run_walk_forward,
+    train_final_model,
+)
+from roboframework.features import (
+    Column,
+    FeatureDay,
+    Parameters,
+    PartChoice,
+    TrainingExamples,
+    register_part,
+)
 from roboframework.models import (
-    TopEqualWeightPolicy,
-    train_rank_linear_model,
-    train_risk_premium_model,
+    Architecture,
+    FittedModel,
+    compute_experiment_features,
+    load_experiment_model,
 )
 
-# 홀드아웃 140일과 간격 167일을 떼면 393일이 열리고, 구간 둘이 나온다.
-DAYS = 700
+# 홀드아웃 56일과 간격 35일을 떼면 189일이 열리고, 30일짜리 검증 구간 넷이 나온다.
+DAYS = 280
+OPEN = 189
+HORIZON = 5
+
+# 학습 정답과 예측한 날을 프로세스가 끝날 때까지 기억한다.
+_memory: dict[tuple[float, ...], float] = {}
+_events: list[str] = []
+
+
+class _Remembering(FittedModel):
+    """본 적이 있는 줄이면 기억한 정답을, 아니면 통계량을 그대로 내는 모델."""
+
+    def __init__(self, *, cheats: bool) -> None:
+        self._cheats = cheats
+
+    def predict(self, day: FeatureDay) -> Sequence[float]:
+        _events.append("predict")
+        if not self._cheats:
+            return [row[0] for row in day.stock_rows]
+        return [_memory.get(_key(row), row[0]) for row in day.stock_rows]
+
+    def to_files(self) -> Mapping[str, bytes]:
+        return {"model.txt": b"1" if self._cheats else b"0"}
+
+
+class _RememberingArchitecture(Architecture):
+    """학습 자료의 정답을 모두 기억하는 구조."""
+
+    def __init__(self, name: str, *, cheats: bool) -> None:
+        self.name = name
+        self._cheats = cheats
+
+    def check_columns(self, columns: Sequence[Column], params: Parameters) -> None:
+        pass
+
+    def fit(self, examples: TrainingExamples, params: Parameters, seed: int) -> FittedModel:
+        _events.append("fit")
+        for day in examples.days:
+            _memory.update(zip(map(_key, day.features.stock_rows), day.targets, strict=True))
+        return _Remembering(cheats=self._cheats)
+
+    def load(self, files: Mapping[str, bytes]) -> FittedModel:
+        _events.append("load")
+        return _Remembering(cheats=files["model.txt"] == b"1")
+
+
+def _key(row: Sequence[float]) -> tuple[float, ...]:
+    return tuple(round(value, 9) for value in row)
+
+
+register_part(_RememberingArchitecture("backtest_test_remembering", cheats=True))
+register_part(_RememberingArchitecture("backtest_test_forgetting", cheats=False))
 
 
 @pytest.fixture
-def run(fake_policy: Callable) -> Callable[..., WalkForwardResult]:
-    """작은 설정으로 워크포워드를 실행하는 함수.
+def run(experiment: Callable, settings: Callable) -> Callable[..., WalkForwardResult]:
+    """작은 실험과 설정으로 워크포워드를 실행하는 함수.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
 
-    def call(source: object, **overrides: object) -> WalkForwardResult:
-        # 마지막 날이 든 분기의 다음 분기라 모든 날이 쓸 수 있는 기간이다.
-        arguments = {
-            "data": source,
-            "as_of": source.days[-1] + timedelta(days=100),
-            "train": train_rank_linear_model,
-            "policy": fake_policy(),
-            "training_days": 160,
-            "validation_days": 25,
-            "rebalance_days": 10,
-            "initial_cash": Decimal(10_000_000),
-            "cost_model": ZeroCostModel(),
-        }
-        return run_walk_forward(**(arguments | overrides))
+    def call(source: object, **changes: object) -> WalkForwardResult:
+        return run_walk_forward(
+            data=source,
+            # 마지막 날이 든 분기의 다음 분기라 모든 날이 쓸 수 있는 기간이다.
+            as_of=source.days[-1] + timedelta(days=100),
+            experiment=experiment(**changes),
+            settings=settings(),
+        )
 
     return call
 
 
-def test_each_fold_is_trained_and_backtested(
+def test_result_is_stitched_over_the_folds(
     market_data: Callable, random_walk: Callable, run: Callable
 ) -> None:
-    """구간마다 모델, 순위 상관, 지표, 지수와 견준 값이 있고 홀드아웃은 요청하지 않는다.
+    """한 번 이어서 실행한 결과를 구간으로 나누고, 홀드아웃은 요청하지 않는다.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
-    source = market_data(random_walk(8, DAYS), index=[1000 + day for day in range(DAYS)])
+    source = market_data(random_walk(12, DAYS), index=[1000 + day for day in range(DAYS)])
     result = run(source)
 
-    assert result.rebalance_days == 10
-    assert (result.policy_name, result.policy_version) == ("fake-policy", "2.0.0")
-    assert result.split.gap_days == FEATURE_WINDOW + PREDICTION_DAYS
+    assert len(result.folds) == 4
+    assert result.split.gap_days == 35
     assert max(source.requested) == result.split.open_end < result.split.holdout_start
-    assert len(result.folds) == 2
+    position = source.days.index
+    first = position(result.folds[0].fold.validation_start)
+    last = position(result.split.open_end)
+    # 첫 검증일에 물려받을 고르는 날 하루를 앞에 더 예측한다.
+    choice = first - 1 - (first - 1) % HORIZON
+    assert [position(day) for day in result.predictions.days] == [
+        choice,
+        *range(first, last + 1),
+    ]
+
+    for period, start, count in (
+        (result.whole, first, 120),
+        (result.comparison, last - 39, 40),
+    ):
+        records = period.backtest.records
+        assert [position(record.day) for record in records] == list(range(start, start + count))
+        traded = {position(day) for day in period.backtest.trades}
+        allowed = {start} | {day for day in range(start, last + 1) if (day - 1) % HORIZON == 0}
+        assert traded
+        assert traded <= allowed
+        assert period.choice_count == len({(day - 1) // HORIZON for day in allowed})
+
+    growth = index_growth = 1.0
     for number, item in enumerate(result.folds, start=1):
-        fold = item.fold
-        assert (item.model_name, item.model_version) == ("momentum-kr", f"0.0.{number}")
-        training = item.training_correlation.daily
-        assert fold.training_start <= min(training)
-        assert max(training) == fold.training_end - timedelta(days=PREDICTION_DAYS)
-        assert item.model.manifest.evaluations[0].metrics[
-            "mean_rank_correlation"
-        ] == pytest.approx(item.training_correlation.mean)
-        validation = [
-            fold.validation_start + timedelta(days=offset) for offset in range(25 - PREDICTION_DAYS)
-        ]
-        assert list(item.validation_correlation.daily) == validation
-        records = item.backtest.records
-        assert (records[0].day, records[-1].day) == (fold.validation_start, fold.validation_end)
-        assert item.backtest.trades
-        assert item.training_universe_error is None
-        assert item.validation_universe_error is None
-        start = source.days.index(fold.validation_start) - 1
-        assert item.index_return == pytest.approx((1025 + start) / (1000 + start) - 1)
-        assert item.total_return == pytest.approx(float(records[-1].equity) / 10_000_000 - 1)
-        assert item.excess_return == item.total_return - item.index_return
+        assert item.model_version == f"0.0.{number}"
+        assert item.training_day_count == len(item.training.correlation.daily) <= 30 - HORIZON
+        growth *= 1 + item.total_return
+        index_growth *= 1 + item.index_return
+        # 정답이 다음 구간에 걸친 날도 채점하고, 열린 구간을 넘는 날만 뺀다.
+        scored = 30 - HORIZON if number == 4 else 30
+        assert len(item.validation.correlation.daily) == scored
+        assert item.validation.universe.day_count == scored
+        assert item.training.universe.ratio == pytest.approx(1)
+        assert item.training.universe.bias == pytest.approx(0, abs=1e-12)
+        # 고르는 날은 5일마다이고, 예상이 0보다 큰 종목을 셋까지 고른다.
+        for score, choices in ((item.training, 5), (item.validation, 6)):
+            assert 0 < score.selection.pair_count <= 3 * choices
+            assert score.selection.gap == pytest.approx(
+                score.selection.predicted_return - score.selection.actual_return
+            )
+            assert score.selection.predicted_return > 0
+    whole = result.whole.backtest
+    assert growth == pytest.approx(float(whole.records[-1].equity / whole.initial_equity))
+    assert index_growth == pytest.approx((1000 + last) / (1000 + first - 1))
 
 
-def test_validation_prices_do_not_change_the_model(
+def test_memory_of_the_future_is_useless(
     market_data: Callable, random_walk: Callable, run: Callable
 ) -> None:
-    """학습 구간 뒤의 시세를 모두 바꿔도 계수가 같고 검증 결과만 바뀐다.
+    """본 정답을 모두 기억하는 모델이 기억하지 않는 모델과 같은 결과를 낸다.
 
-    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    @doc: knowledge/semantic/design/Models.md#115-미래-자료를-막는-방법
     """
-    prices, other = random_walk(8, DAYS), random_walk(8, DAYS, seed=2)
-    source = market_data(prices)
-    before = run(source).folds[0]
-    stop = source.days.index(before.fold.training_end) + 1
-    changed = {i: series[:stop] + other[i][stop:] for i, series in prices.items()}
-    after = run(market_data(changed)).folds[0]
+    source = market_data(random_walk(12, DAYS))
+    _memory.clear()
+    _events.clear()
+    cheating = run(source, architecture=PartChoice("backtest_test_remembering", {}))
+    order = list(_events)
+    remembered = dict(_memory)
+    honest = run(source, architecture=PartChoice("backtest_test_forgetting", {}))
 
-    assert after.model.coefficients == before.model.coefficients
-    assert after.training_correlation == before.training_correlation
-    assert after.validation_correlation != before.validation_correlation
-    assert after.backtest != before.backtest
-
-
-def test_any_training_function_sees_only_the_training_period(
-    market_data: Callable, random_walk: Callable, run: Callable, fake_model: Callable
-) -> None:
-    """다른 학습 함수로 바꿀 수 있고, 넘긴 시세는 학습 구간에서 끝난다.
-
-    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
-    """
-    calls = []
-
-    def train(
-        trading_days: list[date],
-        series: dict,
-        *,
-        rates: dict,
-        start: date,
-        end: date,
-        version: str,
-    ) -> object:
-        assert list(rates) == list(trading_days)
-        calls.append((trading_days, series, start, end))
-        return fake_model(version)
-
-    source = market_data(random_walk(4, DAYS))
-    result = run(source, train=train)
-
-    assert [item.model_version for item in result.folds] == ["0.0.1", "0.0.2"]
-    assert len(calls) == 2
-    for (days, series, start, end), item in zip(calls, result.folds, strict=True):
-        assert (start, end) == (item.fold.training_start, item.fold.training_end)
-        assert days[-1] == end
-        assert all(one.days[-1] == end for one in series.values())
-        first = source.days.index(start)
-        assert days[0] == source.days[max(first - FEATURE_WINDOW + 1, 0)]
+    assert len(cheating.folds) == 4
+    assert cheating.predictions == honest.predictions
+    assert cheating.comparison == honest.comparison
+    # 학습, 새로 읽기, 하루에 한 번씩의 예측을 마친 뒤에 다음 구간을 학습한다.
+    assert order[:129] == [
+        *["fit", "load", *["predict"] * 31],
+        *["fit", "load", *["predict"] * 30] * 3,
+    ]
+    assert "fit" not in order[129:]
+    # 모두 학습한 뒤에 예측했다면 앞 구간의 정답을 알았을 것이다. 그래서 이 검사에 뜻이 있다.
+    fold = cheating.folds[0].fold
+    rows = compute_experiment_features(
+        cheating.experiment,
+        source.days,
+        PastMarketData(source, source.days[-1]).daily_series(),
+        [fold.validation_start],
+        rates=dict.fromkeys(source.days, source.risk_free_rate(source.days[0])),
+    )[fold.validation_start]
+    names = [column.name for column in cheating.experiment.columns]
+    assert all(_key([row[name] for name in names]) in remembered for row in rows.values())
 
 
-def test_rates_after_the_validation_do_not_change_the_result(
-    market_data: Callable, random_walk: Callable, run: Callable, fake_model: Callable
-) -> None:
-    """검증 마지막 날 뒤의 금리를 바꿔도 같고, 검증 구간의 금리를 바꾸면 달라진다.
-
-    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
-    """
-    prices = random_walk(8, DAYS)
-
-    def outcome(rates: list[str] | None) -> tuple:
-        seen = []
-
-        def train(days: object, series: object, *, rates: dict, version: str, **_: object) -> object:
-            seen.append(dict(rates))
-            return fake_model(version)
-
-        item = run(market_data(prices, rates=rates), train=train).folds[0]
-        return (
-            seen[0],
-            item.fold,
-            item.training_correlation,
-            item.validation_correlation,
-            item.backtest,
-        )
-
-    before = outcome(None)
-    days = market_data(prices).days
-    stop = days.index(before[1].validation_end) + 1
-    start = days.index(before[1].validation_start) - 1
-    assert outcome(["3.5"] * stop + ["9"] * (DAYS - stop)) == before
-    changed = outcome(["3.5"] * start + ["9"] * (DAYS - start))
-    assert changed[0] == before[0]
-    assert changed[4] != before[4]
-
-
-def test_risk_premium_model_runs_from_training_to_trading(
+def test_later_prices_do_not_change_earlier_predictions(
     market_data: Callable, random_walk: Callable, run: Callable
 ) -> None:
-    """첫 전략의 모델과 정책이 그대로 이어지고, 오차의 비와 매매가 나온다.
+    """정한 날 뒤의 시세와 금리를 모두 바꿔도 그날까지의 예측이 같다.
+
+    @doc: knowledge/semantic/design/Models.md#115-미래-자료를-막는-방법
+    """
+    prices, other = random_walk(12, DAYS), random_walk(12, DAYS, seed=2)
+    before = run(market_data(prices))
+    days = list(before.predictions.days)
+    for stop_day in (before.folds[0].fold.validation_end, days[70]):
+        stop = market_data(prices).days.index(stop_day) + 1
+        changed = {i: series[:stop] + other[i][stop:] for i, series in prices.items()}
+        rates = ["3.5"] * stop + ["9"] * (DAYS - stop)
+        after = run(market_data(changed, rates=rates))
+        same = [day for day in days if before.predictions.on(day) == after.predictions.on(day)]
+        assert same == [day for day in days if day <= stop_day]
+
+
+def test_validation_length_does_not_change_the_comparison(
+    market_data: Callable, random_walk: Callable, run: Callable
+) -> None:
+    """검증 길이만 다르고 예측이 같으면 비교 기간의 성과가 같다.
+
+    @doc: knowledge/semantic/design/Models.md#1111-필요한-변경과-만드는-순서
+    """
+    source = market_data(random_walk(12, DAYS))
+    architecture = PartChoice("backtest_test_forgetting", {})
+    long = run(source, architecture=architecture)
+    short = run(source, architecture=architecture, validation_days=20)
+
+    assert len(short.folds) > len(long.folds)
+    assert short.comparison == long.comparison
+    returns = daily_returns(
+        long.comparison.backtest.records, initial_equity=long.comparison.backtest.initial_equity
+    )
+    assert len(returns) == 40
+
+
+def test_rate_above_every_forecast_means_cash(
+    market_data: Callable, random_walk: Callable, run: Callable
+) -> None:
+    """금리가 어떤 주식의 예상보다도 높으면 사지 않고, 성과는 0이며, 예측 오차는 그대로다.
+
+    @doc: knowledge/semantic/design/Backtest.md#66-예측의-채점
+    """
+    prices = random_walk(12, DAYS)
+    normal = run(market_data(prices))
+    high = run(market_data(prices, rates=["99999"] * DAYS))
+
+    assert high.comparison.backtest.trades == {}
+    assert high.comparison.adjusted_sharpe == 0
+    for one, other in zip(normal.folds, high.folds, strict=True):
+        assert other.validation.universe.bias == pytest.approx(one.validation.universe.bias)
+        assert other.validation.universe.ratio == pytest.approx(one.validation.universe.ratio)
+
+
+def test_untradable_target_is_only_scored_by_rank(
+    market_data: Callable, random_walk: Callable, run: Callable
+) -> None:
+    """종목군 평균과의 차이를 예측하는 실험은 백테스트하지 않는다.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
-    prices = random_walk(30, DAYS)
-    source = market_data(prices)
-    arguments = {"train": train_risk_premium_model, "policy": TopEqualWeightPolicy(count=5)}
-    result = run(source, **arguments)
-
-    assert (result.policy_name, result.policy_version) == ("top-5-equal-weight-kr", "2.0.0")
-    assert len(result.folds) == 2
-    for number, item in enumerate(result.folds, start=1):
-        assert (item.model_name, item.model_version) == ("risk-premium-kr", f"0.0.{number}")
-        recorded = item.model.manifest.evaluations[0].metrics
-        assert recorded["universe_return_error_ratio"] == item.training_universe_error.ratio
-        assert item.training_universe_error.ratio <= 1
-        assert item.validation_universe_error.ratio > 0
-        assert item.validation_universe_error.day_count == 25 - PREDICTION_DAYS
-        assert len(item.validation_correlation.daily) == 25 - PREDICTION_DAYS
-        first = source.days.index(item.fold.validation_start)
-        allowed = {first} | {day for day in range(first, first + 25) if (day - 1) % 10 == 0}
-        assert item.backtest.trades
-        assert {source.days.index(day) for day in item.backtest.trades} <= allowed
-        assert all(len(record.weights) <= 5 for record in item.backtest.records)
-        assert all(record.cash >= 0 for record in item.backtest.records)
-
-    # 같은 시세라도 금리가 어떤 주식의 예상보다도 높아지면 모두 팔고 현금만 든다.
-    first = result.folds[0]
-    start = source.days.index(first.fold.validation_start)
-    rates = ["3.5"] * start + ["9999"] * (DAYS - start)
-    high = run(market_data(prices, rates=rates), **arguments).folds[0]
-    assert high.model.coefficients == first.model.coefficients
-    assert high.backtest.holdings == {}
-    last = high.backtest.records[-1]
-    assert last.cash == last.equity
+    result = run(
+        market_data(random_walk(12, DAYS)),
+        target=PartChoice("forward_excess_return", {"horizon_days": HORIZON}),
+        architecture=PartChoice("rank_linear", {}),
+    )
+    assert (result.comparison, result.whole) == (None, None)
+    for item in result.folds:
+        assert item.validation.correlation.mean is not None
+        assert (item.validation.universe, item.total_return, item.index_return) == (None,) * 3
 
 
-def test_wrong_settings_fail_before_training(
-    market_data: Callable, random_walk: Callable, run: Callable, fake_model: Callable
+def test_final_model_uses_the_end_of_the_open_period(
+    market_data: Callable,
+    random_walk: Callable,
+    experiment: Callable,
+    settings: Callable,
+    tmp_path: Path,
 ) -> None:
-    """설정이 틀리면 시세를 읽거나 학습하기 전에 멈춘다.
+    """마지막 학습 길이로 학습한 모델을 저장하고, 있는 폴더는 덮지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+    source = market_data(random_walk(12, DAYS))
+    arguments = {
+        "data": source,
+        "as_of": source.days[-1] + timedelta(days=100),
+        "experiment": experiment(),
+        "settings": settings(),
+        "folder": tmp_path / "model",
+        "version": "1.2.0",
+    }
+    train_final_model(**arguments)
+    model = load_experiment_model(tmp_path / "model")
+    assert model.experiment == experiment()
+    assert model.manifest.version == "1.2.0"
+    period = model.manifest.training_period
+    assert period.start.date() == source.days[OPEN - 30]
+    assert period.end.date() - timedelta(days=1) == source.days[OPEN - 1] == max(source.requested)
+    with pytest.raises(FileExistsError):
+        train_final_model(**arguments)
+
+
+def test_wrong_settings_fail_before_reading_prices(
+    market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable
+) -> None:
+    """간격보다 긴 창, 비교 기간을 못 덮는 구간, 짧은 시세는 시세를 읽기 전에 거부한다.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
     source = market_data(random_walk(1, DAYS))
-    for change, error in (
-        ({"train": None}, TypeError),
-        ({"policy": fake_model()}, TypeError),
-        ({"initial_cash": Decimal(0)}, ValueError),
-        ({"validation_days": PREDICTION_DAYS}, ValueError),
-        ({"rebalance_days": 0}, ValueError),
-        ({"rebalance_days": FEATURE_WINDOW + PREDICTION_DAYS + 1}, ValueError),
-        ({"training_days": DAYS}, ValueError),
+    arguments = {
+        "data": source,
+        "as_of": source.days[-1] + timedelta(days=100),
+        "experiment": experiment(),
+        "settings": settings(),
+    }
+    for change, message in (
+        ({"settings": settings(gap_days=34)}, "gap"),
+        ({"settings": settings(comparison_days=121)}, "comparison"),
+        ({"experiment": experiment(training_days=DAYS)}, "too short"),
     ):
-        with pytest.raises(error):
-            run(source, **change)
+        with pytest.raises(ValueError, match=message):
+            run_walk_forward(**(arguments | change))
+    for name in ("experiment", "settings"):
+        with pytest.raises(TypeError):
+            run_walk_forward(**(arguments | {name: None}))
     assert source.requested == []
-    with pytest.raises(TypeError, match="train must return"):
-        run(source, train=lambda *args, **options: None)

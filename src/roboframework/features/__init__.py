@@ -5,8 +5,28 @@
 @doc: knowledge/semantic/design/Features.md#2-패키지-구조
 """
 
+from . import builtin_parts as _builtin_parts  # 가져오는 것만으로 부품이 등록된다.
+from .history import StockHistory
+from .parts import (
+    DataKind,
+    Feature,
+    Parameters,
+    ParameterSpec,
+    Part,
+    PartChoice,
+    PartKind,
+    StockFeature,
+    TablePart,
+    Target,
+    UniverseFeature,
+    UniverseRule,
+    find_part,
+    register_part,
+)
 from .past import compute_features
+from .selected import compute_selected_features
 from .series import DailySeries
+from .table import Column, ColumnScope, ExampleDay, FeatureDay, TrainingExamples
 from .windows import (
     FEATURE_NAMES,
     FEATURE_WINDOW,
@@ -27,6 +47,9 @@ from .windows import (
     UNIVERSE_SIZE,
     VOLATILITY_DAYS,
     VOLATILITY_FEATURE,
+    calendar_days,
+    risk_free_name,
+    risk_premium_name,
 )
 
 __all__ = [
@@ -49,6 +72,30 @@ __all__ = [
     "UNIVERSE_SIZE",
     "VOLATILITY_DAYS",
     "VOLATILITY_FEATURE",
+    "Column",
+    "ColumnScope",
     "DailySeries",
+    "DataKind",
+    "ExampleDay",
+    "Feature",
+    "FeatureDay",
+    "ParameterSpec",
+    "Parameters",
+    "Part",
+    "PartChoice",
+    "PartKind",
+    "StockFeature",
+    "StockHistory",
+    "TablePart",
+    "Target",
+    "TrainingExamples",
+    "UniverseFeature",
+    "UniverseRule",
+    "calendar_days",
     "compute_features",
+    "compute_selected_features",
+    "find_part",
+    "register_part",
+    "risk_free_name",
+    "risk_premium_name",
 ]

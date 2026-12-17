@@ -77,3 +77,29 @@ def make_manifest() -> Callable[..., ModelManifest]:
         return ModelManifest(**fields)
 
     return make
+
+
+@pytest.fixture
+def experiment_document() -> dict[str, Any]:
+    """지금의 기본 설정(과거 평균만 쓰는 위험 프리미엄 모델)을 적은 실험 파일의 내용.
+
+    @doc: knowledge/semantic/design/Models.md#112-실험-파일
+    """
+    return {
+        "format": "roboframework.experiment",
+        "format_version": 1,
+        "periods": {"training_days": 504, "validation_days": 126},
+        "universe": {"name": "top_trading_value", "params": {"days": 60, "size": 200}},
+        "features": [
+            {"name": "momentum", "params": {"days": 126, "skip_days": 21}},
+            {"name": "momentum", "params": {"days": 21, "skip_days": 0}},
+            {"name": "trading_value", "params": {"days": 60}},
+            {"name": "volatility", "params": {"days": 60}},
+        ],
+        "target": {"name": "forward_return", "params": {"horizon_days": 20}},
+        "architecture": {
+            "name": "rank_linear_with_average",
+            "params": {"uses_market_trend": False},
+        },
+        "seed": 0,
+    }

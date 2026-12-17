@@ -3,12 +3,14 @@
 @doc: knowledge/semantic/design/Backtest.md#2-패키지-구조
 """
 
+from .comparison import adjusted_sharpe, chance_threshold, run_benchmark
 from .holdout import (
     HoldoutAlreadyUsedError,
     HoldoutAttempt,
     HoldoutEvaluationError,
     HoldoutEvaluator,
     HoldoutLedger,
+    HoldoutLimitError,
     HoldoutVerdict,
 )
 from .market_data import (
@@ -23,10 +25,14 @@ from .metrics import (
     PerformanceMetrics,
     compute_metrics,
     compute_yearly_metrics,
+    daily_returns,
     excess_correlation,
     excess_returns,
 )
 from .model_strategy import ModelStrategy
+from .predictions import PredictedDay, PredictionTable, predict_days
+from .references import ReferencePerformance, References
+from .research import ResearchSettings
 from .runner import (
     BacktestResult,
     Strategy,
@@ -34,14 +40,22 @@ from .runner import (
     check_universe,
     run_backtest,
 )
+from .scoring import PredictionScore, SelectionScore, UniverseScore
 from .splits import (
     HoldoutSplit,
     WalkForwardFold,
+    quarter_of,
     split_holdout,
     walk_forward,
 )
 from .stored_data import MissingMarketDataError, StoredDailyMarketData
-from .validation import FoldResult, TrainModel, WalkForwardResult, run_walk_forward
+from .validation import (
+    FoldResult,
+    PeriodResult,
+    WalkForwardResult,
+    run_walk_forward,
+    train_final_model,
+)
 
 __all__ = [
     "BacktestResult",
@@ -54,6 +68,7 @@ __all__ = [
     "HoldoutEvaluationError",
     "HoldoutEvaluator",
     "HoldoutLedger",
+    "HoldoutLimitError",
     "HoldoutSplit",
     "HoldoutVerdict",
     "LockedDataError",
@@ -61,20 +76,35 @@ __all__ = [
     "ModelStrategy",
     "PastMarketData",
     "PerformanceMetrics",
+    "PeriodResult",
+    "PredictedDay",
+    "PredictionScore",
+    "PredictionTable",
+    "ReferencePerformance",
+    "References",
+    "ResearchSettings",
+    "SelectionScore",
     "StoredDailyMarketData",
     "Strategy",
-    "TrainModel",
     "UniverseCheck",
+    "UniverseScore",
     "WalkForwardFold",
     "WalkForwardResult",
+    "adjusted_sharpe",
+    "chance_threshold",
     "check_universe",
     "compute_metrics",
     "compute_yearly_metrics",
+    "daily_returns",
     "estimate_share_factor",
     "excess_correlation",
     "excess_returns",
+    "predict_days",
+    "quarter_of",
     "run_backtest",
+    "run_benchmark",
     "run_walk_forward",
     "split_holdout",
+    "train_final_model",
     "walk_forward",
 ]

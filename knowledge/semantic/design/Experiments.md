@@ -1,0 +1,128 @@
+# 실험 실행기 설계
+
+이 문서는 모델 실험을 돌리고 기록하는 `roboframework.experiments`의 상세 설계다. 실험 파일의 모양과 실험 틀 전체의 이유는 [투자 모델 설계 11절](Models.md#11-실험과-자기-개선)에, 학습·백테스트·채점과 연구 설정은 [백테스트 설계](Backtest.md#63-run_walk_forward)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
+
+## 1. 원칙
+
+- 이 패키지는 실행과 기록만 한다. 학습과 채점은 `roboframework.backtest`가, 실험과 모델은 `roboframework.models`가 맡는다. 다른 패키지는 이 패키지를 가져오지 않는다.
+- 시도는 모두 남긴다. 학습하기 **전에** 적고, 지우는 기능을 두지 않는다. 실패했거나 중간에 멈춘 시도도 횟수에 든다.
+- 실험마다 새 프로세스에서 돈다. 앞 실험의 부품이 메모리에 남긴 값이 다음 실험에 쓰이지 않게 하기 위해서다. 파일과 네트워크를 막는 격리는 M5-T2가 맡는다.
+- 홀드아웃은 다루지 않는다. 열린 구간의 결과만 적고, 홀드아웃 평가를 시작하는 길도 없다([백테스트 설계](Backtest.md#7-홀드아웃-잠금)).
+
+## 2. 패키지 구조
+
+패키지 루트는 [roboframework.experiments](../../../src/roboframework/experiments/__init__.py)다.
+
+```text
+src/roboframework/experiments/
+├── __init__.py   # 공개 심볼을 다시 내보냄
+├── __main__.py   # python -m roboframework.experiments 진입점
+├── summary.py    # 워크포워드 결과를 JSON으로 적을 값으로 줄이기
+├── journal.py    # 시도 기록
+├── runner.py     # 새 프로세스에서 실험 하나 돌리기
+└── cli.py        # 명령줄
+```
+
+## 3. 시도 기록
+
+[roboframework.experiments.journal](../../../src/roboframework/experiments/journal.py)에 있다.
+
+- [Proposal](../../../src/roboframework/experiments/journal.py#Proposal)`(*, experiment: Experiment, reason: str, proposed_by: str, parent: str | None = None)`: 제안 하나. `reason`은 해 보는 이유, `parent`는 바탕이 된 실험 ID다. 이유와 제안한 쪽이 비었거나 `parent`가 64자 16진수가 아니면 `ValueError`다.
+- [ExperimentJournal](../../../src/roboframework/experiments/journal.py#ExperimentJournal)`(directory)`는 시도마다 `<폴더>/<여섯 자리 번호>/`를 만든다. 번호는 1부터이고, 폴더를 "없을 때만 만들기"로 만들어 두 프로세스가 같은 번호를 쓰지 않는다.
+
+| 파일 | 내용 |
+| --- | --- |
+| `proposal.json` | `format_version`, 실험과 실험 ID, `reason`, `parent`, `proposed_by`, `started_at`, 연구 설정과 그 `id`, `quarter`(홀드아웃 경계를 정하는 [분기](../../../src/roboframework/experiments/journal.py#quarter_at). 예: `2026Q4`). 학습 전에 쓴다. |
+| `result.json` | `format_version`, `status`(`succeeded`, `failed`), `finished_at`, `seconds`(걸린 시간), `result`([4](#4-결과의-요약), 실패하면 `null`), `error`(오류 종류와 메시지, 성공하면 `null`) |
+
+- `begin(proposal, settings, started_at) -> int`: 시도를 적고 번호를 준다.
+- `finish(number, *, finished_at, seconds, result=None, error=None) -> None`: 결과를 적는다. `result`와 `error` 가운데 하나만 준다. 시작하지 않았거나 이미 끝났으면 `ValueError`다.
+- `attempts() -> tuple[Attempt, ...]`: 번호 순서의 모든 시도. [Attempt](../../../src/roboframework/experiments/journal.py#Attempt)는 `number`, 위 두 파일의 값, `status`([AttemptStatus](../../../src/roboframework/experiments/journal.py#AttemptStatus). `unfinished`가 더 있다. 도는 중이거나 멈춘 것이다)를 가진다. 읽을 수 없는 파일이 있으면 그 파일의 경로를 담은 `StorageError`다.
+- `read(number) -> Attempt`: 번호의 시도.
+- `count() -> int`: 시도 횟수. 제안을 적다가 멈춘 빈 폴더와 읽을 수 없는 것도 센다.
+- `find_result(experiment_id, settings_id, quarter) -> Attempt | None`: 같은 실험을 같은 조건으로 이미 성공한 시도.
+
+**서로 견줄 수 있는 결과.** 연구 설정의 `id`와 분기가 같은 것끼리만 견준다. 분기가 바뀌면 비교 기간의 날짜가 달라지기 때문이다.
+
+- `ranking(settings_id, quarter) -> Ranking`: 견줄 수 있고 매매할 수 있는 성공한 시도를 `adjusted_sharpe`가 큰 순서로 세운다. [Ranking](../../../src/roboframework/experiments/journal.py#Ranking)은 `attempts`, `trial_count`, `chance_threshold`다.
+- 우연의 기준에 넣는 횟수 `trial_count`는 조건이 다른 것까지 **모든** 시도다. 앞 분기의 결과를 보고 고른 실험도 여러 번 해 본 것의 하나이고, 많이 셀수록 기준이 엄격해진다. 표준편차에는 견줄 수 있는 시도의 값만 쓴다.
+- 기준은 시도가 늘면 올라가므로 파일에 적지 않고 볼 때마다 다시 계산한다.
+
+## 4. 결과의 요약
+
+[summarize](../../../src/roboframework/experiments/summary.py#summarize)`(result: WalkForwardResult) -> dict`는 [워크포워드 결과](Backtest.md#63-run_walk_forward)를 JSON에 적을 값으로 줄인다. 모듈은 [roboframework.experiments.summary](../../../src/roboframework/experiments/summary.py)다.
+
+| 키 | 내용 |
+| --- | --- |
+| `split` | 홀드아웃 경계의 날짜와 간격 |
+| `prediction_fingerprint` | 예측 표의 지문. 예측이 같은 두 실험을 알아보는 데 쓴다. |
+| `comparison`, `whole` | 비교 기간과 검증 구간 전체: `start`, `end`, `adjusted_sharpe`, `choice_count`, `total_return`, `index_return`, `metrics`([성과 지표](Backtest.md#33-지표-정의) 전부. Sharpe, 정보비율, 최대 하락률, 회전율, 현금 비중 평균이 든다), `references`([견줄 기준](Backtest.md#68-견줄-기준) 셋의 같은 지표와 초과수익 상관). 매매할 수 없으면 `null` |
+| `folds` | 구간마다 네 날짜, `training_day_count`, `training`과 `validation`(순위 상관 평균 `rank_correlation`, 오차의 비 `error_ratio`, 치우침 `bias`, 고른 종목의 예상과 실제 평균과 그 차이 `selection`), `total_return`, `index_return` |
+
+날마다의 예측과 매매는 적지 않는다. 같은 실험과 시세로 다시 만들 수 있다.
+
+## 5. 실행기
+
+[ExperimentRunner](../../../src/roboframework/experiments/runner.py#ExperimentRunner)`(*, journal, settings, load_data, clock=None)`은 실험을 하나씩 돌린다. 모듈은 [roboframework.experiments.runner](../../../src/roboframework/experiments/runner.py)다.
+
+- `load_data: Callable[[], DailyMarketData]`는 새 프로세스 안에서 시세를 연다. 프로세스로 넘길 수 있어야 하므로 모듈의 함수나 `functools.partial`을 쓴다.
+- `run(proposal) -> Attempt`:
+  1. 같은 실험을 같은 연구 설정과 분기에서 이미 성공했으면 돌리지 않고 그 시도를 준다. 실패했거나 끝나지 않은 것은 다시 돌린다.
+  2. 시도를 적는다.
+  3. 새 프로세스(`spawn`)에서 시세를 열고 [run_walk_forward](Backtest.md#63-run_walk_forward)를 부른다. 경계를 정하는 날은 시도를 시작한 한국 날짜다.
+  4. 결과나 오류를 적는다. 오류를 낸 실험은 `failed`이고, 예외를 내지 않고 시도를 돌려준다. 프로세스가 말없이 죽어도(메모리 부족 등) 종료 코드를 적고 `failed`다.
+- 결과 파일은 부른 쪽 프로세스만 쓴다. 실험을 돌리는 프로세스는 요약한 값만 돌려준다.
+- 사용자가 멈추면(`KeyboardInterrupt`) 실험의 프로세스를 끝내고 다시 올린다. 시도는 `unfinished`로 남는다.
+- 부른 쪽 프로세스가 다른 까닭으로 끝나면(SIGTERM, SIGKILL) 실험의 프로세스가 그것을 알고 스스로 끝난다. 시도는 `unfinished`로 남는다. 다만 이 확인은 실험 프로세스 안의 스레드가 하므로, 부품이 Python의 잠금(GIL)을 놓지 않는 계산을 하는 동안에는 계속 돌 수 있다. 특히 SIGKILL은 부른 쪽이 정리할 틈이 없으니, 그 뒤에는 남은 프로세스가 없는지 본다. 모델을 두던 임시 폴더(`roboframework-models-…`)도 남을 수 있다.
+
+## 6. 명령줄
+
+[roboframework.experiments.cli](../../../src/roboframework/experiments/cli.py)의 [main](../../../src/roboframework/experiments/cli.py#main)이 명령을 실행한다. 진입점은 [\_\_main\_\_](../../../src/roboframework/experiments/__main__.py)이다.
+
+```text
+python -m roboframework.experiments run <실험 파일> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> --reason <이유> [--parent <실험 ID>] [--proposed-by <제안한 쪽>]
+python -m roboframework.experiments ranking --journal-dir <기록 폴더> --settings <연구 설정 파일>
+```
+
+- `run`은 실험 하나를 돌리고 시도를 JSON으로 출력한다. 시세는 [StoredDailyMarketData](Backtest.md#44-storeddailymarketdata)로 오늘까지 연다. `--proposed-by`의 기본값은 `user`다.
+- `ranking`은 지금 분기의 순위, 시도 횟수, 우연의 기준과 넘었는지를 JSON으로 출력한다.
+- 종료 코드: 성공 0, 실험이 실패하면 1, 인자나 파일이 틀리면 2. 파일이 틀린 것은 시도로 세지 않는다.
+- 시도 기록의 파일이 하나라도 깨졌으면 두 명령 모두 그 파일의 경로를 담은 한 줄 오류를 내고 2로 끝난다. 조용히 빼면 순위와 우연의 기준이 달라지기 때문이다. 사람이 그 파일을 고친 뒤 다시 돌린다.
+
+연구 설정 파일은 [ResearchSettings](Backtest.md#65-researchsettings)의 JSON이다. 비율은 예이고, 실제 값은 사람이 정한다.
+
+```json
+{
+  "format": "roboframework.research-settings",
+  "format_version": 1,
+  "buy_fee_rate": "0.00015",
+  "sell_fee_rate": "0.00015",
+  "sell_tax_rate": "0.002",
+  "initial_cash": "100000000",
+  "gap_days": 210,
+  "comparison_days": 252,
+  "holding_count": 20,
+  "holdout_limit": 3,
+  "skip_threshold": "0.005",
+  "annualization": 252
+}
+```
+
+## 7. 정한 것과 남은 것
+
+| 결정 | 다른 선택지 | 고른 이유 |
+| --- | --- | --- |
+| 시도의 폴더 이름은 번호다. | 실험 ID | 실패한 실험을 다시 돌린 것도 따로 남고 순서가 보인다. |
+| 경계를 정하는 날은 늘 오늘이다. | 명령에서 날짜를 받음 | 날짜를 옮겨 잠긴 구간의 일부를 여는 길을 만들지 않는다. |
+| 요약만 남긴다. | 날마다의 예측과 매매도 남김 | 다시 만들 수 있고 시도마다 크기가 크다. |
+
+- 하루 시도 한도와 자동 되풀이는 M6-T2에서, 파일과 네트워크를 막는 격리와 시간·메모리 한도는 M5-T2에서 만든다.
+
+## 8. 테스트
+
+단위 테스트는 [엔진 설계의 테스트](Engine.md#4-테스트) 배치를 따른다. 시세 폴더와 작은 실험은 [conftest](../../../tests/unit/roboframework/experiments/conftest.py)에 있다.
+
+| 테스트 모듈 | 검증하는 동작 |
+| --- | --- |
+| [experiments/test_journal](../../../tests/unit/roboframework/experiments/test_journal.py) | [3. 시도 기록](#3-시도-기록): 다시 열어도 남는 값, 끝나지 않은 시도, 두 번 끝내기 거부, 같은 조건만 견주고 모든 시도를 세는 순위, 깨진 파일, 잘못된 제안 |
+| [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 함께 끝나기, 같은 실험을 다시 돌리지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

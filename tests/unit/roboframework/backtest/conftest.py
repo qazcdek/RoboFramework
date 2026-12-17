@@ -11,23 +11,23 @@ from fractions import Fraction
 
 import pytest
 
-from roboframework.backtest import DailyMarketData, DailyQuote, PastMarketData, Strategy
-from roboframework.features import (
-    FEATURE_NAMES,
-    MOMENTUM_FEATURE,
-    PREDICTION_NAME,
-    RISK_FREE_FEATURE,
+from roboframework.allocation import RateCostModel
+from roboframework.backtest import (
+    DailyMarketData,
+    DailyQuote,
+    PastMarketData,
+    ResearchSettings,
+    Strategy,
 )
+from roboframework.features import PartChoice
 from roboframework.market import AssetClass, Bar, BarInterval, Currency, Instrument, Market
 from roboframework.models import (
-    DataRequirement,
+    Experiment,
     Forecast,
     HoldingPeriod,
     ModelKind,
     ModelManifest,
     Observation,
-    Prediction,
-    PredictionModel,
     TargetWeights,
     TradingPolicy,
 )
@@ -121,58 +121,27 @@ class FakeStrategy(Strategy):
         return TargetWeights(as_of=market.as_of, weights=weights, cash={Currency.KRW: rest})
 
 
-def make_manifest(
-    kind: ModelKind, version: str = "1.0.0", prediction_name: str = PREDICTION_NAME
-) -> ModelManifest:
-    """가짜 모델이나 정책의 설명서.
-
-    @doc: knowledge/semantic/design/Backtest.md#10-테스트
-    """
-    return ModelManifest(
-        name=f"fake-{kind.value}",
-        version=version,
-        kind=kind,
-        features=FEATURE_NAMES,
-        prediction_name=prediction_name,
-        markets=frozenset({Market.KR}),
-        asset_classes=frozenset({AssetClass.STOCK}),
-        holding_period=HoldingPeriod(minimum=timedelta(days=1), maximum=timedelta(days=28)),
-        data=(DataRequirement(market=Market.KR, interval=BarInterval.DAY, lookback=147),),
-    )
-
-
-class FakeModel(PredictionModel):
-    """모멘텀의 순위를 예측값으로 내고 받은 통계량을 기록하는 모델. 금리가 연 5%를 넘으면 거꾸로다.
-
-    @doc: knowledge/semantic/design/Backtest.md#10-테스트
-    """
-
-    def __init__(self, version: str = "1.0.0") -> None:
-        self.observations: list[Observation] = []
-        self._manifest = make_manifest(ModelKind.PREDICTION, version)
-
-    @property
-    def manifest(self) -> ModelManifest:
-        return self._manifest
-
-    def _predict(self, observation: Observation) -> dict[Instrument, Prediction]:
-        self.observations.append(observation)
-        rows = observation.features
-        ranked = sorted(rows, key=lambda i: rows[i][MOMENTUM_FEATURE])
-        if rows[ranked[0]].get(RISK_FREE_FEATURE, 0) > 0.05 * 28 / 365:
-            ranked.reverse()
-        return {i: Prediction(value=rank, confidence=0.5) for rank, i in enumerate(ranked)}
-
-
 class FakePolicy(TradingPolicy):
     """예측값이 가장 높은 두 종목에 반씩 주고 받은 값을 기록하는 정책.
 
     @doc: knowledge/semantic/design/Backtest.md#10-테스트
     """
 
-    def __init__(self, prediction_name: str = PREDICTION_NAME) -> None:
+    def __init__(
+        self, prediction_name: str = "fake_prediction", features: tuple[str, ...] = ()
+    ) -> None:
         self.calls: list[tuple[Observation, Forecast]] = []
-        self._manifest = make_manifest(ModelKind.POLICY, "2.0.0", prediction_name)
+        self._manifest = ModelManifest(
+            name="fake-policy",
+            version="2.0.0",
+            kind=ModelKind.POLICY,
+            features=features,
+            prediction_name=prediction_name,
+            markets=frozenset({Market.KR}),
+            asset_classes=frozenset({AssetClass.STOCK}),
+            holding_period=HoldingPeriod(minimum=timedelta(days=1), maximum=timedelta(days=28)),
+            data=(),
+        )
 
     @property
     def manifest(self) -> ModelManifest:
@@ -182,6 +151,42 @@ class FakePolicy(TradingPolicy):
         self.calls.append((observation, forecast))
         values = forecast.predictions
         return dict.fromkeys(sorted(values, key=lambda i: -values[i].value)[:2], 0.5)
+
+
+def make_experiment(**overrides: object) -> Experiment:
+    """짧은 통계량과 5일 예측의 실험. 통계량 창과 예측 기간을 더해 35거래일이다.
+
+    @doc: knowledge/semantic/design/Backtest.md#10-테스트
+    """
+    arguments = {
+        "training_days": 30,
+        "validation_days": 30,
+        "universe": PartChoice("top_trading_value", {"days": 5, "size": 20}),
+        "features": (
+            PartChoice("momentum", {"days": 9, "skip_days": 1}),
+            PartChoice("trading_value", {"days": 5}),
+        ),
+        "target": PartChoice("forward_return", {"horizon_days": 5}),
+        "architecture": PartChoice("rank_linear_with_average", {"uses_market_trend": False}),
+    }
+    return Experiment(**(arguments | overrides))
+
+
+def make_settings(**overrides: object) -> ResearchSettings:
+    """비용이 없고 세 종목을 사는 작은 연구 설정.
+
+    @doc: knowledge/semantic/design/Backtest.md#10-테스트
+    """
+    arguments = {
+        "cost_model": RateCostModel(
+            buy_fee_rate=Decimal(0), sell_fee_rate=Decimal(0), sell_tax_rate=Decimal(0)
+        ),
+        "initial_cash": Decimal(100_000_000),
+        "gap_days": 35,
+        "comparison_days": 40,
+        "holding_count": 3,
+    }
+    return ResearchSettings(**(arguments | overrides))
 
 
 def make_walk(stocks: int, days: int, seed: int = 1) -> dict[Instrument, list[tuple[int, int]]]:
@@ -214,12 +219,21 @@ def random_walk() -> Callable[..., dict[Instrument, list[tuple[int, int]]]]:
 
 
 @pytest.fixture
-def fake_model() -> type[FakeModel]:
-    """가짜 모델 클래스.
+def experiment() -> Callable[..., Experiment]:
+    """작은 실험을 만드는 함수.
 
     @doc: knowledge/semantic/design/Backtest.md#10-테스트
     """
-    return FakeModel
+    return make_experiment
+
+
+@pytest.fixture
+def settings() -> Callable[..., ResearchSettings]:
+    """작은 연구 설정을 만드는 함수.
+
+    @doc: knowledge/semantic/design/Backtest.md#10-테스트
+    """
+    return make_settings
 
 
 @pytest.fixture

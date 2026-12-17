@@ -58,6 +58,7 @@
 | [배포 설계](semantic/design/Deploy.md) | 학습·추론 컨테이너 구성과 자동 되살리기, 서비스 실행기 | M1-T4 |
 | [자금 배분 설계](semantic/design/Allocation.md) | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델 | M2-T6 |
 | [백테스트 설계](semantic/design/Backtest.md) | 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금 | M2-T4 |
+| [실험 실행기 설계](semantic/design/Experiments.md) | 모델 실험의 실행, 시도 기록, 명령 | M2-T5 |
 | [시세 저장과 수집 설계](semantic/design/Data.md) | 분봉과 일봉의 Parquet 저장소, 수집 기록, 수집기 | M2-T2, M2-T3 |
 
 ### 문서 작업

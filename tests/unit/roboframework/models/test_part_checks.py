@@ -1,0 +1,364 @@
+"""부품의 자동 검사 테스트.
+
+@doc: knowledge/semantic/design/Features.md#84-자동-검사
+"""
+
+import importlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from roboframework.features import Part, PartKind, find_part
+from roboframework.models import (
+    ExperimentError,
+    PartCheckError,
+    add_part,
+    check_part,
+    experiment_from_json,
+)
+
+_FEATURE = '''
+import math
+from roboframework.features import ParameterSpec, StockFeature
+
+SEEN = []
+
+class Gap(StockFeature):
+    name = "{name}"
+    parameters = {{"days": ParameterSpec(type=int, minimum=1)}}
+
+    def column(self, params):
+        return f"{name}_{{params['days']}}d"
+
+    def window(self, params):
+        return params["days"] + 21
+
+    def compute(self, history, params):
+        value = history.return_between(params["days"], 0)
+        {body}
+'''
+_TARGET = '''
+from roboframework.features import ParameterSpec, Target
+
+class Scaled(Target):
+    name = "{name}"
+    parameters = {{"horizon_days": ParameterSpec(type=int, minimum=1)}}
+    is_tradable = True
+
+    def horizon_days(self, params):
+        return params["horizon_days"]
+
+    def prediction_name(self, params):
+        return "scaled"
+
+    def label(self, returns, day, params):
+        return [value / (1 + row[0] ** 2) for value, row in zip(returns, day.stock_rows)]
+
+    def to_returns(self, predictions, day, params):
+        return [value * {body} for value, row in zip(predictions, day.stock_rows)]
+'''
+_ARCHITECTURE = '''
+import json
+from roboframework.models import Architecture, FittedModel
+
+class Fit(FittedModel):
+    def __init__(self, scale):
+        self.scale = scale
+        self.seen = []
+
+    def predict(self, day):
+        {body}
+
+    def to_files(self):
+        return {{"{file}": json.dumps(self.scale).encode()}}
+
+class Simple(Architecture):
+    name = "{name}"
+
+    def check_columns(self, columns, params):
+        pass
+
+    def fit(self, examples, params, seed):
+        return Fit(len(examples.days))
+
+    def load(self, files):
+        return Fit(json.loads(files["{file}"]) + {drift})
+'''
+
+
+# 통계량 설계 8.3절의 예: 변동성으로 나눈 수익률.
+_PER_RISK = '''
+from roboframework.features import ParameterSpec, PartChoice, Target
+
+class PerRisk(Target):
+    name = "{name}"
+    parameters = {{
+        "horizon_days": ParameterSpec(type=int, minimum=1),
+        "volatility_days": ParameterSpec(type=int, minimum=3),
+    }}
+    is_tradable = True
+
+    def required_features(self, params):
+        return (PartChoice("volatility", {{"days": params["volatility_days"]}}),)
+
+    def horizon_days(self, params):
+        return params["horizon_days"]
+
+    def prediction_name(self, params):
+        return f"forward_return_per_risk_{{params['horizon_days']}}d"
+
+    def label(self, returns, day, params):
+        risks = day.stock_column(f"volatility_{{params['volatility_days']}}d")
+        return [value / risk for value, risk in zip(returns, risks)]
+
+    def to_returns(self, predictions, day, params):
+        risks = day.stock_column(f"volatility_{{params['volatility_days']}}d")
+        return [value * risk for value, risk in zip(predictions, risks)]
+'''
+_NAMED_COLUMN = '''
+import json
+from roboframework.features import PartChoice
+from roboframework.models import Architecture, FittedModel
+
+class Fit(FittedModel):
+    def predict(self, day):
+        return [-value for value in day.stock_column("volatility_60d")]
+
+    def to_files(self):
+        return {{"fit.json": b"1"}}
+
+class LowRisk(Architecture):
+    name = "{name}"
+
+    def required_features(self, params):
+        return (PartChoice("volatility", {{"days": 60}}),)
+
+    def check_columns(self, columns, params):
+        if [column.name for column in columns] != ["volatility_60d"]:
+            raise ValueError("needs volatility_60d only")
+
+    def fit(self, examples, params, seed):
+        return Fit()
+
+    def load(self, files):
+        return Fit()
+'''
+
+
+class _Maker:
+    """새 프로세스에서도 가져올 수 있는 모듈 파일로 부품을 만든다."""
+
+    def __init__(self, folder: Path) -> None:
+        self._folder = folder
+        self._count = 0
+
+    def make(self, source: str, class_name: str, **values: object) -> Part:
+        self._count += 1
+        name = f"made_{self._folder.name.replace('-', '_').lower()}_{self._count}"
+        text = source.format(name=name, **values)
+        (self._folder / f"{name}.py").write_text(text, encoding="utf-8")
+        return getattr(importlib.import_module(name), class_name)()
+
+
+@pytest.fixture
+def maker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Maker:
+    """임시 폴더의 부품 만들기.
+
+    @doc: knowledge/semantic/design/Features.md#84-자동-검사
+    """
+    monkeypatch.syspath_prepend(str(tmp_path))
+    return _Maker(tmp_path)
+
+
+class TestCheckPart:
+    """check_part: 규칙을 어기는 부품을 찾는다.
+
+    @doc: knowledge/semantic/design/Features.md#84-자동-검사
+    """
+
+    @pytest.mark.parametrize(
+        ("kind", "name", "params"),
+        [
+            (PartKind.UNIVERSE, "top_trading_value", {"days": 60, "size": 200}),
+            (PartKind.FEATURE, "momentum", {"days": 126, "skip_days": 21}),
+            (PartKind.FEATURE, "volatility", {"days": 60}),
+            (PartKind.FEATURE, "trading_value", {"days": 60}),
+            (PartKind.FEATURE, "universe_return", {"days": 126}),
+            (PartKind.TARGET, "forward_return", {"horizon_days": 20}),
+            (PartKind.TARGET, "forward_excess_return", {"horizon_days": 20}),
+            (PartKind.ARCHITECTURE, "rank_linear", {}),
+            (PartKind.ARCHITECTURE, "rank_linear_with_average", {"uses_market_trend": False}),
+            (PartKind.ARCHITECTURE, "rank_linear_with_average", {"uses_market_trend": True}),
+        ],
+    )
+    def test_builtin_parts_pass(
+        self, kind: PartKind, name: str, params: dict[str, object]
+    ) -> None:
+        check_part(find_part(kind, name), [params])
+
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [
+            # 앞서 본 값을 기억해 더한다.
+            ("SEEN.append(value); return value and value + len(SEEN)", "order of calls"),
+            # 안쪽 값을 꺼내면 그날 뒤를 볼 수 있다.
+            (
+                "closes = history._track.aligned.closes; "
+                "return closes[min(history._position + 1, len(closes) - 1)]",
+                "private attribute _track",
+            ),
+            ("return getattr(history, '_position')", "must not use getattr"),
+            # 창보다 앞을 본다.
+            ("return history.return_between(params['days'] + 1, 0)", "too short"),
+            ("return math.nan", "finite"),
+            ("return 'high'", "finite"),
+            ("return None", "never gave"),
+            ("open('x'); return value", "must not use open"),
+        ],
+    )
+    def test_finds_broken_features(self, maker: _Maker, body: str, message: str) -> None:
+        part = maker.make(_FEATURE, "Gap", body=body)
+        with pytest.raises(PartCheckError, match=message):
+            check_part(part, [{"days": 10}])
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "import os",
+            "import urllib.request",
+            "from pathlib import Path",
+            "from roboframework.storage import StorageError",
+            "from roboframework.features.future import compute_future_returns",
+            "from roboframework.features.history import StockTrack",
+            "from roboframework.models.experiment_folder import Path",
+            "from roboframework.models import experiment_folder",
+            "from roboframework.models import load_experiment_model",
+            "from roboframework.models import *",
+            "import operator",
+            "from roboframework.features import future",
+            "import roboframework.features.future",
+        ],
+    )
+    def test_finds_forbidden_imports(self, maker: _Maker, line: str) -> None:
+        part = maker.make(f"{line}\n{_FEATURE}", "Gap", body="return value")
+        with pytest.raises(PartCheckError, match="must not import"):
+            check_part(part, [{"days": 10}])
+
+    def test_finds_target_that_does_not_undo(self, maker: _Maker) -> None:
+        check_part(maker.make(_TARGET, "Scaled", body="(1 + row[0] ** 2)"), [{"horizon_days": 5}])
+        with pytest.raises(PartCheckError, match="undo"):
+            check_part(
+                maker.make(_TARGET, "Scaled", body="(2 + row[0] ** 2)"), [{"horizon_days": 5}]
+            )
+
+    @pytest.mark.parametrize(
+        ("body", "file", "drift", "message"),
+        [
+            ("return [row[0] * self.scale for row in day.stock_rows]", "a.json", 0, None),
+            ("return [row[0] * self.scale for row in day.stock_rows]", "a.json", 1, "loaded"),
+            ("return [row[0] * self.scale for row in day.stock_rows]", "a.pkl", 0, "not allowed"),
+            (
+                "self.seen.append(day); return [len(self.seen) for row in day.stock_rows]",
+                "a.json",
+                0,
+                "order of calls",
+            ),
+            ("return list(range(len(day.stock_rows)))", "a.json", 0, "order of rows"),
+            ("return [0.0]", "a.json", 0, "per row"),
+        ],
+    )
+    def test_architectures(
+        self, maker: _Maker, body: str, file: str, drift: int, message: str | None
+    ) -> None:
+        part = maker.make(_ARCHITECTURE, "Simple", body=body, file=file, drift=drift)
+        if message is None:
+            check_part(part, [{}])
+        else:
+            with pytest.raises(PartCheckError, match=message):
+                check_part(part, [{}])
+
+    @pytest.mark.parametrize("leak", ["split", "window"])
+    def test_finds_leaks_that_the_source_hides(
+        self, monkeypatch: pytest.MonkeyPatch, maker: _Maker, leak: str
+    ) -> None:
+        # 소스 검사를 지나친 부품도 값으로 찾아내는지 본다.
+        checks = importlib.import_module("roboframework.models.part_checks")
+        monkeypatch.setattr(checks, "_check_source", lambda part: None)
+        body, message = {
+            "split": ("return history._track.aligned.closes[history._position]", "split"),
+            "window": (
+                "closes = history._track.aligned.closes; "
+                "return closes[min(history._position + 1, len(closes) - 1)]",
+                "only the days of the window",
+            ),
+        }[leak]
+        with pytest.raises(PartCheckError, match=message):
+            check_part(maker.make(_FEATURE, "Gap", body=body), [{"days": 10}])
+
+    def test_time_limit(self) -> None:
+        part = find_part(PartKind.ARCHITECTURE, "rank_linear")
+        with pytest.raises(PartCheckError, match="limit"):
+            check_part(part, [{}], time_limit=0.0)
+
+
+class TestAddPart:
+    """add_part: 통과한 부품만 등록한다.
+
+    @doc: knowledge/semantic/design/Features.md#84-자동-검사
+    """
+
+    def test_registers_only_passed_parts(
+        self, maker: _Maker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 이 테스트가 넣은 부품이 다른 테스트에 남지 않게 한다.
+        parts = importlib.import_module("roboframework.features.parts")
+        monkeypatch.setattr(parts, "_PARTS", dict(parts._PARTS))
+        good = maker.make(_FEATURE, "Gap", body="return value")
+        add_part(good, [{"days": 10}])
+        assert find_part(PartKind.FEATURE, good.name) is good
+        bad = maker.make(_FEATURE, "Gap", body="return math.nan")
+        with pytest.raises(PartCheckError):
+            add_part(bad, [{"days": 10}])
+        with pytest.raises(ValueError, match="unknown"):
+            find_part(PartKind.FEATURE, bad.name)
+
+    def test_parts_that_need_named_columns(
+        self,
+        maker: _Maker,
+        monkeypatch: pytest.MonkeyPatch,
+        experiment_document: dict[str, Any],
+    ) -> None:
+        parts = importlib.import_module("roboframework.features.parts")
+        monkeypatch.setattr(parts, "_PARTS", dict(parts._PARTS))
+        target = maker.make(_PER_RISK, "PerRisk")
+        add_part(target, [{"horizon_days": 20, "volatility_days": 60}])
+        experiment_document["target"] = {
+            "name": target.name,
+            "params": {"horizon_days": 20, "volatility_days": 60},
+        }
+        assert experiment_from_json(json.dumps(experiment_document)).is_tradable
+        # 고르지 않은 통계량이 필요하면 시세를 읽기 전에 거부한다.
+        experiment_document["target"]["params"]["volatility_days"] = 30
+        with pytest.raises(ExperimentError, match="needs the feature volatility"):
+            experiment_from_json(json.dumps(experiment_document))
+
+        architecture = maker.make(_NAMED_COLUMN, "LowRisk")
+        add_part(architecture, [{}])
+        experiment_document["target"] = {
+            "name": "forward_return",
+            "params": {"horizon_days": 20},
+        }
+        experiment_document["architecture"] = {"name": architecture.name, "params": {}}
+        experiment_document["features"] = [{"name": "volatility", "params": {"days": 60}}]
+        assert experiment_from_json(json.dumps(experiment_document))
+        experiment_document["features"] = [{"name": "volatility", "params": {"days": 30}}]
+        with pytest.raises(ExperimentError, match="needs the feature volatility"):
+            experiment_from_json(json.dumps(experiment_document))
+
+    def test_needs_examples(self) -> None:
+        with pytest.raises(ValueError, match="examples"):
+            check_part(find_part(PartKind.FEATURE, "momentum"), [])
+        with pytest.raises(TypeError):
+            check_part("momentum", [{}])  # type: ignore[arg-type]

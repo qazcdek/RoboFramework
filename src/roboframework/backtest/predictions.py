@@ -1,0 +1,133 @@
+"""날짜와 종목마다의 예측을 다 적어 두는 표.
+
+@doc: knowledge/semantic/design/Backtest.md#64-predictiontable
+"""
+
+import hashlib
+import json
+import math
+from bisect import bisect_left
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from itertools import pairwise
+from types import MappingProxyType
+
+from roboframework.features import risk_free_name
+from roboframework.market import Instrument
+from roboframework.models import ExperimentModel, Observation, compute_experiment_features
+
+from .market_data import PastMarketData, require_day
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PredictionTable:
+    """백테스트와 채점이 모델 대신 읽는 예측. 종목군이 없던 날은 빈 매핑이다.
+
+    @doc: knowledge/semantic/design/Backtest.md#64-predictiontable
+    """
+
+    prediction_name: str
+    days: Mapping[date, Mapping[Instrument, float]]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.prediction_name, str):
+            raise TypeError(
+                f"prediction_name must be str, got {type(self.prediction_name).__name__}"
+            )
+        if not self.prediction_name:
+            raise ValueError("prediction_name must not be empty")
+        if not isinstance(self.days, Mapping):
+            raise TypeError(f"days must be a mapping, got {type(self.days).__name__}")
+        copied = {
+            require_day(day, "prediction day"): _copy_day(day, values)
+            for day, values in self.days.items()
+        }
+        if any(later <= earlier for earlier, later in pairwise(copied)):
+            raise ValueError("prediction days must be strictly increasing")
+        object.__setattr__(self, "days", MappingProxyType(copied))
+
+    @property
+    def fingerprint(self) -> str:
+        """이름과 모든 값의 SHA-256. 종목의 순서에는 달려 있지 않다."""
+        digest = hashlib.sha256(self.prediction_name.encode("utf-8"))
+        for day, values in self.days.items():
+            # repr은 실수를 하나로 되돌릴 수 있게 적으므로 값이 다르면 글도 다르다.
+            rows = sorted(
+                (item.market.value, item.asset_class.value, item.symbol, repr(value))
+                for item, value in values.items()
+            )
+            digest.update(json.dumps([day.isoformat(), rows]).encode("utf-8"))
+        return digest.hexdigest()
+
+    def on(self, day: date) -> Mapping[Instrument, float]:
+        """그날의 예측. 표에 없는 날이면 ValueError."""
+        try:
+            return self.days[day]
+        except KeyError:
+            raise ValueError(f"no prediction was made on {day}") from None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PredictedDay:
+    """하루의 예측과, 그 예측에서 뺀 무위험 수익률. 빼지 않았으면 None이다.
+
+    @doc: knowledge/semantic/design/Backtest.md#64-predictiontable
+    """
+
+    predictions: Mapping[Instrument, float]
+    risk_free: float | None
+
+
+def predict_days(
+    model: ExperimentModel, data: PastMarketData, days: Sequence[date]
+) -> dict[date, PredictedDay]:
+    """정한 날을 이른 날부터 한 번씩 예측한다. 마지막 날 뒤의 시세는 읽지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#64-predictiontable
+    """
+    if any(later <= earlier for earlier, later in pairwise(days)):
+        raise ValueError("days must be strictly increasing")
+    experiment = model.experiment
+    past = PastMarketData(data, days[-1])
+    trading_days = past.trading_days()
+    length = len(trading_days) - bisect_left(trading_days, days[0]) + experiment.window - 1
+    features = compute_experiment_features(
+        experiment,
+        trading_days[-length:],
+        past.daily_series(length),
+        days,
+        rates=past.risk_free_rates(length),
+    )
+    name = risk_free_name(experiment.horizon_days)
+    predicted = {}
+    for day in days:
+        rows = features[day]
+        values: dict[Instrument, float] = {}
+        risk_free = None
+        if rows:
+            forecast = model.predict(
+                Observation(as_of=PastMarketData(past, day).as_of, features=rows)
+            )
+            values = {item: one.value for item, one in forecast.predictions.items()}
+            # 일부만 예측하면 남은 종목끼리 순위를 매겨, 오류 없이 다른 전략이 된다.
+            if len(values) != len(rows):
+                raise ValueError(f"model must predict the whole universe on {day}")
+            risk_free = next(iter(rows.values())).get(name)
+        predicted[day] = PredictedDay(predictions=values, risk_free=risk_free)
+    return predicted
+
+
+def _copy_day(day: date, values: object) -> Mapping[Instrument, float]:
+    if not isinstance(values, Mapping):
+        raise TypeError(f"predictions on {day} must be a mapping, got {type(values).__name__}")
+    for instrument, value in values.items():
+        if not isinstance(instrument, Instrument):
+            raise TypeError(
+                f"prediction keys must be Instrument, got {type(instrument).__name__}"
+            )
+        if not isinstance(value, float):
+            raise TypeError(f"predictions must be float, got {type(value).__name__}")
+        if not math.isfinite(value):
+            raise ValueError(f"predictions must be finite, got {value} on {day}")
+    return MappingProxyType(dict(values))

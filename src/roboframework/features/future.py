@@ -43,11 +43,17 @@ def compute_future_returns(
     trading_days: Sequence[date],
     series: Mapping[Instrument, DailySeries],
     universes: Mapping[date, Collection[Instrument]],
+    *,
+    horizon_days: int = PREDICTION_DAYS,
 ) -> dict[date, dict[Instrument, float]]:
     """종목군의 앞으로의 수익률. 거래가 끊긴 종목도 빼지 않는다.
 
     @doc: knowledge/semantic/design/Features.md#5-예측-대상
     """
+    if isinstance(horizon_days, bool) or not isinstance(horizon_days, int):
+        raise TypeError(f"horizon_days must be int, got {type(horizon_days).__name__}")
+    if horizon_days < 1:
+        raise ValueError(f"horizon_days must be at least 1, got {horizon_days}")
     calendar = Calendar(trading_days)
     if not isinstance(universes, Mapping):
         raise TypeError(f"universes must be a mapping, got {type(universes).__name__}")
@@ -55,9 +61,9 @@ def compute_future_returns(
     results: dict[date, dict[Instrument, float]] = {}
     for day, universe in universes.items():
         start = calendar.position(day)
-        end = start + PREDICTION_DAYS
+        end = start + horizon_days
         if end >= len(calendar.days):
-            raise ValueError(f"{day} has fewer than {PREDICTION_DAYS} trading days after it")
+            raise ValueError(f"{day} has fewer than {horizon_days} trading days after it")
         returns: dict[Instrument, float] = {}
         for instrument in universe:
             if instrument not in aligned:
