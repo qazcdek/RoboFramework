@@ -487,6 +487,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 | `target` | 배울 정답. `horizon_days`가 예측 기간이다. |
 | `architecture` | 모델 구조와 그 설정값([11.3](#113-모델-구조를-더하기)) |
 | `seed` | 난수 씨앗. 난수를 쓰지 않는 구조면 결과가 달라지지 않는다. |
+| `calibration` | 선택. [예측의 크기를 맞추는](#145-어디에-두고-어떻게-켜나) 방법. 없으면 맞추지 않는다. |
 
 - **자료의 종류는 적지 않는다.** 고른 부품이 무엇을 쓰는지 밝히므로 거기서 저절로 나온다(`Experiment.data`). 지금 쓸 수 있는 종류는 일봉과 금리 둘이다. 새 종류(분봉, 재무제표 등)는 수집기와 "언제 알려지는 값인지"의 규칙이 필요해 사람이 더한다.
 - 모르는 키, 없는 부품, 부품이 모르는 설정값이나 범위를 벗어난 값은 `ValueError`다. 열린 구간에 들어가지 않는 길이도 시세를 읽기 전에 거부한다. 빠진 설정값을 기본값으로 채우지 않는다. 나중에 기본값이 바뀌면 같은 파일이 다른 실험이 되기 때문이다.
@@ -579,6 +580,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 | `experiment.json` | [실험 파일](#112-실험-파일)과 부품마다의 판, 실험 ID, 엔진 버전, [학습한 장치](#128-장치-선택) |
 | `model/` | 구조가 낸 파일. 선형 모델은 `coefficients.json`, 트리는 트리 파일 |
 | `components/` | 에이전트가 만든 부품의 코드 사본. 읽을 때 실행하지 않고 판을 견주는 데만 쓴다. 격리 실행(M5-T2)과 함께 만들고, 그때까지 이 폴더가 있으면 모르는 파일로 보고 거부한다. |
+| `calibration.json` | [예측의 크기를 맞춘 값](#146-계산의-순서와-저장). 켠 실험만 |
 | `checksums.json` | 위 모든 파일의 이름과 SHA-256 |
 
 - E246의 규칙을 지킨다. 임시 폴더에 다 쓰고 이름을 바꾸며, 덮어쓰지 않고, 모델의 내용이 바뀌거나 파일이 빠지거나 늘면 `ModelFileError`다. 체크섬까지 고치는 사람을 막지 못하는 것도 같다.
@@ -765,8 +767,8 @@ backtest와 실행기는 아래만 쓴다. 모두 `roboframework.models`에서 �
 | `Experiment.is_tradable` | 매매할 수 있는 예측 대상이면 참. 거짓이면 순위 상관만 잰다. |
 | `Experiment.prediction_name` | 모델이 내는 예측의 이름. 매매할 수 있으면 `forward_risk_premium_<H>d` |
 | [experiment_from_json](../../../src/roboframework/models/experiment.py#experiment_from_json)`(text)`, [experiment_to_json](../../../src/roboframework/models/experiment.py#experiment_to_json)`(experiment)`, [read_experiment](../../../src/roboframework/models/experiment.py#read_experiment)`(path)`, [write_experiment](../../../src/roboframework/models/experiment.py#write_experiment)`(experiment, path)` | JSON으로 바꾸기와 파일. 읽기가 틀리면 [ExperimentError](../../../src/roboframework/models/experiment.py#ExperimentError)(`ValueError`의 하위 클래스). `write_experiment`는 있는 파일을 덮지 않는다(`FileExistsError`). 프로세스 사이에는 JSON 글로 넘긴다. |
-| [train_experiment](../../../src/roboframework/models/experiment_model.py#train_experiment)`(experiment, trading_days, series, *, start, end, version) -> ExperimentModel` | `start`부터 `end`까지의 자료로 학습한다. 이름으로만 주는 `device`(기본값 `None`)로 [장치](#128-장치-선택)를 고를 수 있다. `trading_days`와 `series`에는 `start` 앞의 `window − 1`거래일이 더 있어야 한다. 정답이 `end` 안에 드는 날만 쓴다. 쓸 날이 없으면 `ValueError`. 금리는 학습에 쓰지 않아 받지 않는다. |
-| `ExperimentModel` | [PredictionModel](#53-predictionmodel). `manifest`, `experiment`, `training_device`, `inference_device`를 읽을 수 있다. `predict(observation)`은 하루의 종목군 전체를 받는다. |
+| [train_experiment](../../../src/roboframework/models/experiment_model.py#train_experiment)`(experiment, trading_days, series, *, start, end, version) -> ExperimentModel` | `start`부터 `end`까지의 자료로 학습한다. 이름으로만 주는 `device`(기본값 `None`)로 [장치](#128-장치-선택)를 고를 수 있다. `rates`는 [크기를 맞추는](#146-계산의-순서와-저장) 실험에만 필요하다. `trading_days`와 `series`에는 `start` 앞의 `window − 1`거래일이 더 있어야 한다. 정답이 `end` 안에 드는 날만 쓴다. 쓸 날이 없으면 `ValueError`. 그 밖의 실험은 금리를 학습에 쓰지 않는다. |
+| `ExperimentModel` | [PredictionModel](#53-predictionmodel). `manifest`, `experiment`, `training_device`, `inference_device`, `calibration`을 읽을 수 있다. `predict(observation)`은 하루의 종목군 전체를 받는다. |
 | [save_experiment_model](../../../src/roboframework/models/experiment_folder.py#save_experiment_model)`(model, folder)`, [load_experiment_model](../../../src/roboframework/models/experiment_folder.py#load_experiment_model)`(folder, *, device=None) -> ExperimentModel` | [11.6](#116-저장-형식)의 폴더. 있으면 `FileExistsError`, 깨졌거나 부품의 판이 다르면 `ModelFileError` |
 | [compute_experiment_features](../../../src/roboframework/models/experiment_model.py#compute_experiment_features)`(experiment, trading_days, series, days, *, rates=None) -> dict[date, dict[Instrument, dict[str, float]]]` | 날짜별 통계량. 지금의 [compute_features](Features.md#41-compute_features)와 같은 모양이라 그대로 `Observation.features`에 넣는다. 하루의 키가 그날의 종목군이고, 고를 종목이 없으면 빈 매핑이다. 매매할 수 있는 실험이면 `rates`가 있어야 한다(없으면 `ValueError`). |
 | [correlate_predictions](../../../src/roboframework/models/training.py#correlate_predictions)`(predictions, returns) -> RankCorrelation` | 날짜·종목마다의 예측과 실제 수익률의 [순위 상관](#104-순위-상관). 두 매핑의 날과 종목이 같아야 한다. 예측 표를 채점할 때 쓴다. |
@@ -805,6 +807,7 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 | [roboframework.models.experiment_model](../../../src/roboframework/models/experiment_model.py) | `ExperimentModel`, `train_experiment`, `compute_experiment_features` |
 | [roboframework.models.experiment_folder](../../../src/roboframework/models/experiment_folder.py) | 저장과 읽기 |
 | `roboframework.models.part_checks` | 자동 검사와 등록 `add_part` |
+| `roboframework.models.calibration` | [예측의 크기 맞추기](#14-예측의-크기-맞추기) |
 | [roboframework.models.boosted_trees](../../../src/roboframework/models/boosted_trees.py) | [부스팅 트리 구조](#123-부스팅-트리) |
 | `roboframework.models.devices` | [장치 선택기](#128-장치-선택) |
 | `roboframework.models._xgboost` | XGBoost를 부르는 곳. 트리 모델의 학습, 예측, 바이트 바꾸기 |
@@ -1206,7 +1209,7 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 ## 14. 예측의 크기 맞추기
 
-예측의 **크기와 그 오차를 바르게 내는** 공통 단계다(I43, E360, E361, E373). "무위험 자산보다 기대수익이 높은 것만 산다"(E261, E267)는 원칙도, 켈리의 원칙으로 현금 비중의 참고 범위를 내는 일(E375, I46)도 순서가 아니라 크기가 맞아야 한다. 현금을 얼마나 드는지는 목표가 아니며 방법을 고르는 데 쓰지 않았다. **아직 만들지 않은 안이다.** 여기의 새 이름은 코드에 없고 숫자는 모두 가짜 자료로 잰 것이다. 검증 구간의 값을 보고 방법을 고르지 않았다.
+예측의 **크기와 그 오차를 바르게 내는** 공통 단계다(I43, E360, E361, E373). "무위험 자산보다 기대수익이 높은 것만 산다"(E261, E267)는 원칙도, 켈리의 원칙으로 현금 비중의 참고 범위를 내는 일(E375, I46)도 순서가 아니라 크기가 맞아야 한다. 현금을 얼마나 드는지는 목표가 아니며 방법을 고르는 데 쓰지 않았다. [roboframework.models.calibration](../../../src/roboframework/models/calibration.py)에 있다. 실험마다 [켜고 끄며](#145-어디에-두고-어떻게-켜나) 기본은 끈 것이다. 숫자는 모두 가짜 자료로 잰 것이고, 검증 구간의 값을 보고 방법을 고르지 않았다.
 
 `예측(무위험을 넘는 몫) = 시장의 몫 + 종목의 몫`
 
@@ -1218,7 +1221,7 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 ### 14.1 시장의 몫
 
-기본은 시장의 기대수익이 무위험 수익률과 같다고 본다(0). 학습 기간의 날마다 `종목군 평균 수익률 − 그날 알려진 무위험 수익률`을 구하고, 그 평균 `a`에 남길 비율을 곱한다.
+기본은 시장의 기대수익이 무위험 수익률과 같다고 본다(0). 학습 기간의 날마다 `종목군 평균 수익률 − 그날 알려진 무위험 수익률`을 구하고, 그 평균 `a`에 남길 비율을 곱한다. [fit_market_share](../../../src/roboframework/models/calibration.py#fit_market_share)`(excess_returns, horizon_days) -> `[MarketShare](../../../src/roboframework/models/calibration.py#MarketShare)가 계산한다.
 
 - `남길 비율 = max(0, 1 − 1 ÷ t²)`, `t² = a² × (m − 1) ÷ s²`. `s²`은 날마다의 값의 분산(날 수로 나눈 것), `m`은 겹치지 않는 표본 수(날 수 ÷ 예측 기간)다. [시장 흐름의 기울기](#1071-종목군-평균의-예측)를 당길 때와 같은 생각이고 사람이 고르는 값이 없다.
 - 평균이 무위험보다 낮아도 같은 식이다. 우연으로 나올 만한 크기(`t²`이 1 이하)면 0이다. `m`이 1 이하이거나 값에 변동이 없어도 0이다.
@@ -1244,12 +1247,16 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 2. 그 예측과 실제(둘 다 그날 종목군 평균을 뺀 것)를 견줘 배율을 정한다.
 3. 실제로 쓸 모델은 학습 구간 전체로 한 번 더 학습하고, 2의 배율을 곱한다.
 
+2의 계산은 [fit_stock_share](../../../src/roboframework/models/calibration.py#fit_stock_share)`(predictions, returns, horizon_days) -> `[StockShare](../../../src/roboframework/models/calibration.py#StockShare), 예측을 고치는 일은 [Calibration](../../../src/roboframework/models/calibration.py#Calibration)`.apply(returns)`가 한다.
+
 **배율은 둘이다.** 평균보다 나쁘게 본 쪽(0 아래)과 좋게 본 쪽(0 위)에 따로 곱한다. 나쁜 종목은 크게 가려지는데 좋은 쪽은 평평할 수 있기 때문이다.
 
 - 먼저 배율 하나 `c`를 최소제곱으로 구한다. 다음에 두 쪽의 배율을 함께 구하고, 둘의 차이도 증거만큼만 받아들인다. 끝으로 `c`의 증거만큼을 둘 다에 곱한다. 증거는 14.1과 같은 `max(0, 1 − 1 ÷ t²)`다.
+- **`c`의 `t`값이 0 이하면 두 배율을 모두 0으로 둔다.** 위 식은 `t`의 제곱만 보아 부호를 잃는다. 그대로 두면 예측이 실제와 뚜렷이 반대인데도 한쪽의 배율이 남는다.
 - `t`의 분모는 예측 기간 길이의 묶음마다 오차를 더해 구한다. 날과 종목을 하나하나 세면 정답이 겹치고 종목이 함께 움직여 증거가 부풀려진다.
 - 배율은 0보다 작아지지 않는다. 1보다 커질 수는 있다. 트리는 조심스럽게 배워 크기가 작게 나올 수 있기 때문이다.
 - 배우지 않은 날의 예측에 변동이 없으면 배율은 둘 다 0이다.
+- **계산을 의심하는 확인.** 배율을 곱한 예측으로 같은 날의 실제를 다시 설명해 기울기를 잰다. 맞게 계산했으면 1쯤이거나 그보다 크다(증거만큼 줄였으므로). 배율 하나의 `t`값이 2 이상인데 기울기가 0.8보다 작으면 [CalibrationError](../../../src/roboframework/models/calibration.py#CalibrationError)를 내고 학습을 멈춘다([check_slope](../../../src/roboframework/models/calibration.py#check_slope)). 가짜 자료 300번에서 제대로 계산한 기울기는 0.96 이상, 배율을 두 배로 틀리면 0.68 이하였다. `t`값이 2보다 작으면 두 배로 틀려도 0.8을 넘을 수 있어 보지 않는다. 한쪽의 배율이 음수라 0으로 잘렸을 때도 보지 않는다. 계산이 맞아도 기울기가 1에서 벗어나기 때문이다.
 - 두 쪽의 배율이 다르면 하루의 합이 0이 아니게 되므로 그날 평균을 다시 뺀다. 종목의 몫이 시장의 몫을 바꾸지 않게 하기 위해서다.
 
 **순서.** 배율이 0 이상이라 종목의 순서는 뒤집히지 않는다. 배율이 0이면 여러 종목이 같은 값이 되는데, 이때는 **원래 예측의 순서**를 따른다. 정책은 값이 같으면 종목 코드 순으로 사므로, 값에서 `(1 − 원래 순위) × 10⁻⁹`을 빼 둔다(순위는 0~1, 가장 높은 종목이 1). 더하지 않고 빼는 이유는, 0인 값이 0보다 커져 사게 되는 일을 막기 위해서다. 그래서 같은 학습 모델이면 크기를 맞춰도 지금의 정책이 **사는 순서는 그대로이고, 0보다 큰 종목의 수만 달라진다.**
@@ -1274,14 +1281,14 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 | 125일 | 0.34 / 0.11 | 0.45 / 0보다 작음 |
 | 250일 | 0.51~0.52 / 0.26~0.27 | 0.63~0.66 / 0.13~0.23 |
 
-토막 사이를 210일로 띄우면 배우는 날이 남지 않아 고칠 수 없다. 그래서 **켠 뒤에도 구간마다 정한 배율과, 그 검증 구간에서 실제로 필요했던 배율을 함께 보인다.** 뒤의 것은 검증 구간의 예측으로 실제를 설명하는 최소제곱 기울기이고, 모델을 고치는 데 쓰지 않고 보기만 한다. 정한 배율이 거듭 더 크면 이 한계가 실제로 생긴 것이다.
+토막 사이를 210일로 띄우면 배우는 날이 남지 않아 고칠 수 없다. 그래서 **켠 뒤에도 구간마다 정한 배율과, 그 배율이 검증 구간에서 맞았는지를 함께 보인다.** 뒤의 것은 [measure_slope](../../../src/roboframework/models/calibration.py#measure_slope)`(predictions, returns)`다. 켠 실험의 검증 구간 예측으로 실제를 설명하는 최소제곱 기울기(둘 다 그날 평균을 뺀 것)이고, 1이면 맞고 0.5면 정한 배율의 절반만 필요했다는 뜻이다. 모델을 고치는 데 쓰지 않고 보기만 한다. 거듭 1보다 작으면 이 한계가 실제로 생긴 것이다.
 
 ### 14.3 예측의 표준오차
 
 예측이 얼마나 틀릴 수 있는지를 함께 낸다. 종목마다 `√(시장의 몫의 오차² + 종목의 몫의 오차²)`다.
 
 - **시장의 몫의 오차**: `√(s² ÷ (m − 1))`. 당기기 **전의** 값을 쓴다. 남길 비율이 0이면 당긴 뒤의 오차는 0으로 계산되는데, 시장의 몫을 정확히 안다는 뜻이 아니기 때문이다. 모든 종목에 똑같이 걸리는 오차다.
-- **종목의 몫의 오차**: 배우지 않은 날의 남은 오차(실제 − 맞춘 예측)를 예측 순위의 열 묶음으로 나누고, 묶음마다 예측 기간 길이의 평균이 흩어진 정도를 묶음 수의 제곱근으로 나눈다. 예측할 종목에는 그 순위의 값을 쓴다.
+- **종목의 몫의 오차**: 배우지 않은 날의 남은 오차(실제 − 맞춘 예측)를 예측 순위의 열 묶음으로 나누고, 묶음마다 예측 기간 길이의 평균이 흩어진 정도를 묶음 수의 제곱근으로 나눈다. 예측할 종목에는 그 순위의 값을 쓴다. 하루의 종목이 10개보다 적으면 묶음도 그만큼만 둔다.
 
 낸 표준오차와 진짜 오차(상위 20종목, %p)다.
 
@@ -1295,7 +1302,7 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 - 종목의 몫만 보면 예측할 것이 있을 때 25~50% 작게 낸다. 종목마다의 순위가 잘못된 오차를 담지 못해서다. 네 번 학습한 모델이 서로 어긋나는 정도를 더하면 맞지만, 모델 넷을 더 저장해야 하고 합은 거의 달라지지 않아 넣지 않는다. 종목끼리의 비중을 세밀하게 가를 때 다시 본다.
 - 시장이 크게 한쪽으로 가는 때(±2% 이상)에는 합도 작게 낸다.
 
-**어디에 담나.** 모델 폴더의 `calibration.json`과 `ExperimentModel.calibration`에만 둔다. 시장의 몫의 오차(모든 종목에 함께 걸리는 것)와 순위 열 묶음의 오차를 나눠 담는다. `Prediction`과 `Forecast`에는 더하지 않는다. 정책이 이 값을 쓰게 될 때, 확정한 입출력 값을 넓힐지 사용자에게 묻는다. 확신도 0.5도 그대로다.
+**어디에 담나.** 모델 폴더의 `calibration.json`과 `ExperimentModel.calibration`에만 둔다. 종목마다의 값은 `Calibration.standard_errors(returns)`가 준다. 시장의 몫의 오차(모든 종목에 함께 걸리는 것)와 순위 열 묶음의 오차를 나눠 담는다. `Prediction`과 `Forecast`에는 더하지 않는다. 정책이 이 값을 쓰게 될 때, 확정한 입출력 값을 넓힐지 사용자에게 묻는다. 확신도 0.5도 그대로다.
 
 **켈리의 참고 범위(E375, I46).** 켈리는 비중을 정하는 정책이 아니라 현금 비중의 위아래를 가늠하는 참고로만 쓴다. 범위를 내는 일은 여기서 정하지 않고, 필요한 것만 적는다. 바탕은 [켈리 원칙 메모](../../../reference/research/켈리원칙.md)다.
 
@@ -1345,6 +1352,8 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 "calibration": {"name": "evidence"}
 ```
 
+코드에서는 `Experiment.calibration`이 `"evidence"`(켬)이거나 `None`(끔)이다.
+
 | 물음 | 정한 것 |
 | --- | --- |
 | 이미 적힌 시도 | 바뀌지 않는다. 이 항목이 **없으면 끈 것**이고, 앞으로도 그 뜻을 바꾸지 않는다. 끈 실험은 항목을 적지 않은 모양으로만 쓰므로 지금까지의 실험 ID가 그대로다. `format_version`도 1이다. |
@@ -1360,7 +1369,14 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 1. 검증 구간의 날마다, 예측과 실제에서 그날 종목군 평균을 뺀 뒤 제곱 오차의 평균을 구한다. 시장의 움직임은 여기서 빠진다.
 2. 켠 것의 오차에서 끈 것의 오차를 날마다 짝지어 뺀다.
-3. 예측 기간 길이의 묶음으로 나눠 t값을 낸다. **1 이하이면 켠다.** 양수는 켠 쪽이 더 틀렸다는 뜻이다. 선형과 트리를 따로 본다.
+3. 예측 기간 길이의 묶음으로 나눠 t값을 낸다. **1 이하이면 통과다.** 양수는 켠 쪽이 더 틀렸다는 뜻이다. [compare_errors](../../../src/roboframework/models/calibration.py#compare_errors)`(calibrated, plain, returns, horizon_days=…)`가 계산한다.
+4. 선형과 트리를 따로 보고 이렇게 정한다. "모든 모델에 공통"(E361)이라 한쪽만 켜지 않는다.
+
+| 선형 | 트리 | 정하는 것 |
+| --- | --- | --- |
+| 통과 | 통과 | 모든 모델에 켠다. |
+| 한쪽만 통과 | | 켜지 않고 사용자에게 묻는다. |
+| 떨어짐 | 떨어짐 | 켜지 않는다. |
 
 고른 종목의 `예측 − 실제`(`selection.gap`)는 기준으로 쓰지 않고 보이기만 한다. 시장의 움직임이 그대로 들어가, 크기가 두 배로 틀린 구현도 32~97% 통과했다(평가자). 종목군 평균의 오차의 비(`universe.ratio`), 현금 비중, 수익률도 보이기만 한다.
 
@@ -1383,7 +1399,7 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 학습(`train_experiment`)
 
-1. 통계량은 지금처럼 한 번 계산한다. 정답이 있는 날이 예측 기간의 여덟 배(20일이면 160일, `training_days`로 180일)보다 적으면 `ValueError`다. 토막을 뺀 나머지를 트리가 다시 네 토막으로 나누기 때문이다.
+1. 통계량은 지금처럼 한 번 계산한다. 정답이 있는 날이 예측 기간의 여덟 배(20일이면 160일, `training_days`로 180일)보다 적으면 `ValueError`다. `training_days`가 모자란 것은 실험을 만들 때 거부한다. 토막을 뺀 나머지를 트리가 다시 네 토막으로 나누기 때문이다.
 2. 앞으로의 수익률에서 그날 종목군 평균을 뺀 값을 예측 대상의 `label`에 넣는다. 그래서 구조는 종목의 몫만 배운다. 종목군 평균까지 배우는 지금의 구조들도 평균이 0이 되어 **구조의 코드는 바꾸지 않는다.**
 3. 14.2의 네 번과 마지막 한 번을 학습한다. 씨앗과 [장치](#128-장치-선택)는 같다. 시간은 구조의 학습만 다섯 배이고, 통계량 계산은 그대로다.
 4. 학습한 날의 금리로 14.1을 계산한다. 그래서 켠 실험은 `train_experiment`에 `rates`(학습한 날의 금리)를 주어야 하고, 없으면 `ValueError`다.
@@ -1394,10 +1410,36 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 ### 14.7 만드는 순서와 테스트
 
-| 맡는 곳 | 할 일 |
-| --- | --- |
-| models | 시장의 몫, 배율, 표준오차를 구하는 `roboframework.models.calibration`, 실험 항목, 학습·예측·저장, `ExperimentModel.calibration` |
-| backtest | 학습에 `rates`를 넘기기, `FoldResult`에 맞춘 값과 검증 구간에서 실제로 필요했던 배율 적기, 켜는 기준의 t값([14.5](#145-어디에-두고-어떻게-켜나)), `ResearchSettings.requires_calibration`(켜기로 정한 뒤) |
-| experiments | 구간마다 시장의 몫, 정한 배율과 필요했던 배율, 오차를 결과에 적기 |
+models의 몫은 만들었다. 다음은 다른 패키지가 쓰는 모양이다. 모두 `roboframework.models`에서 가져온다.
 
-테스트: 손으로 계산한 시장의 몫·배율·오차(배율을 두 배로 틀리면 실패하는지), 증거가 없으면 0, 배우지 않은 날만 쓰는지(토막의 정답을 바꿔도 그 토막의 예측이 같음), 학습 기간 뒤의 시세와 금리를 바꿔도 같은 모델, 순서가 뒤집히지 않고 같은 값은 원래 순서, 0인 값이 0보다 커지지 않음, 끈 실험의 ID와 파일이 그대로, 저장하고 읽은 모델의 같은 예측, 거부할 실험.
+**backtest**
+
+```python
+# 켠 실험만. 학습에 넣은 거래일(앞의 창까지)의 금리를 넘긴다. 끈 실험에는 넘겨도 쓰지 않는다.
+train_experiment(..., rates=past.risk_free_rates(length))
+
+# FoldResult에 더할 것. 끈 실험이면 둘 다 None이다.
+calibration: Calibration | None = model.calibration
+calibration_slope: float | None = measure_slope(predictions, returns)  # 검증 구간의 표와 실제
+
+# 켜는 기준. 같은 연구 설정의 켠 실험과 끈 실험의, 검증 구간 전체의 예측 표와 실제
+t = compare_errors(calibrated, plain, returns, horizon_days=experiment.horizon_days)
+```
+
+- `predictions`, `calibrated`, `plain`, `returns`는 모두 `날짜 → 종목 → 값`이고 채점에 쓰는 것과 같다. 종목군이 빈 날은 빠지고, 날이나 종목이 다르면 `ValueError`다.
+- 시도 기록에는 예측 표가 남지 않으므로([실험 실행기 설계](Experiments.md#4-결과의-요약)), 켜는 기준은 두 실험을 한 번에 돌리며 재는 함수나 명령이 필요하다.
+- `ResearchSettings.requires_calibration`은 켜기로 정한 뒤에 더한다.
+
+**experiments**: 요약의 `folds`마다 `calibration`을 적는다. 끈 실험이면 `null`이다.
+
+| 키 | 값 |
+| --- | --- |
+| `market` | `average`(원래 값), `kept_share`(남긴 비율), `error` |
+| `stock` | `low_scale`, `high_scale`, `scale_t`, `bend_t` |
+| `slope` | 위의 `calibration_slope`. 1이면 크기가 맞았다. |
+
+`Calibration.to_document()`가 `market`과 `stock`을 이 이름으로 준다(오차와 표본 수도 들어 있다).
+
+| 테스트 | 확인하는 것 |
+| --- | --- |
+| [models/test_calibration](../../../tests/unit/roboframework/models/test_calibration.py) | 손으로 계산한 시장의 몫·배율·오차와 켜는 기준, 증거가 없으면 0, 두 배로 틀린 배율을 의심함, 순서와 0인 값, 끈 실험의 ID가 그대로, 거부할 실험, 배우지 않은 날만 쓰는지, 학습 기간 뒤의 시세와 금리를 바꿔도 같은 모델, 저장과 깨진 파일 |

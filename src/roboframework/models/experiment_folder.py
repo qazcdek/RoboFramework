@@ -16,6 +16,7 @@ from typing import Any, cast
 from roboframework.features import PartKind, find_part
 
 from .architecture import Architecture, choose_architecture_device, load_architecture
+from .calibration import Calibration
 from .devices import Device, DeviceUse
 from .experiment import Experiment, experiment_from_json, experiment_to_json
 from .experiment_model import ExperimentModel
@@ -24,6 +25,7 @@ from .model_folder import ModelFileError, write_folder
 
 _MANIFEST = "manifest.json"
 _EXPERIMENT = "experiment.json"
+_CALIBRATION = "calibration.json"
 _CHECKSUMS = "checksums.json"
 _MODEL_PREFIX = "model/"
 _DEVICE = "training_device"
@@ -46,6 +48,8 @@ def save_experiment_model(model: ExperimentModel, folder: str | os.PathLike[str]
             _experiment_record(model.experiment) | {_DEVICE: asdict(model.training_device)}
         ),
     }
+    if model.calibration is not None:
+        files[_CALIBRATION] = _to_bytes(model.calibration.to_document())
     model_files = model.fitted.to_files()
     check_model_files(model_files)
     files.update({_MODEL_PREFIX + name: content for name, content in model_files.items()})
@@ -81,6 +85,9 @@ def load_experiment_model(
         _check_checksums(files.pop(_CHECKSUMS), files)
         experiment, training_device = _read_experiment_record(_from_bytes(files.pop(_EXPERIMENT)))
         manifest = manifest_from_json(files.pop(_MANIFEST).decode("utf-8"))
+        calibration = None
+        if _CALIBRATION in files:
+            calibration = Calibration.from_document(_from_bytes(files.pop(_CALIBRATION)))
         architecture = cast(
             Architecture, find_part(PartKind.ARCHITECTURE, experiment.architecture.name)
         )
@@ -96,6 +103,7 @@ def load_experiment_model(
             manifest=manifest,
             training_device=training_device,
             inference_device=use,
+            calibration=calibration,
         )
     except (LookupError, TypeError, ValueError, OverflowError, RecursionError) as error:
         raise ModelFileError(f"cannot load model from {source}: {error}") from error

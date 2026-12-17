@@ -11,6 +11,14 @@ from .architecture import (
 )
 from .base import ModelError, PredictionModel, TradingPolicy
 from .boosted_trees import BoostedTrees, BoostedTreesFit
+from .calibration import (
+    Calibration,
+    CalibrationError,
+    MarketShare,
+    StockShare,
+    compare_errors,
+    measure_slope,
+)
 from .devices import Device, DeviceError, DeviceUse, Library, choose_device
 from .experiment import (
     Experiment,
@@ -61,6 +69,8 @@ __all__ = [
     "Architecture",
     "BoostedTrees",
     "BoostedTreesFit",
+    "Calibration",
+    "CalibrationError",
     "DataRequirement",
     "Device",
     "DeviceError",
@@ -75,6 +85,7 @@ __all__ = [
     "HoldingPeriod",
     "Library",
     "ManifestFormatError",
+    "MarketShare",
     "ModelError",
     "ModelFileError",
     "ModelKind",
@@ -90,6 +101,7 @@ __all__ = [
     "RankLinearModel",
     "RankLinearWithAverage",
     "RiskPremiumModel",
+    "StockShare",
     "TargetWeights",
     "TopEqualWeightPolicy",
     "TradingPolicy",
@@ -99,6 +111,7 @@ __all__ = [
     "check_part",
     "choose_architecture_device",
     "choose_device",
+    "compare_errors",
     "compute_experiment_features",
     "correlate_predictions",
     "experiment_from_json",
@@ -108,6 +121,7 @@ __all__ = [
     "manifest_from_json",
     "manifest_to_json",
     "measure_rank_correlation",
+    "measure_slope",
     "measure_universe_return_error",
     "read_experiment",
     "read_manifest",

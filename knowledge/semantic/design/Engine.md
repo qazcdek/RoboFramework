@@ -8,7 +8,7 @@
 
 | 파일 | 내용 |
 | --- | --- |
-| `pyproject.toml` | 배포판 이름 `roboframework`, 버전, `requires-python = ">=3.12"`, 실행 의존성(`dependencies`), 선택 설치 묶음(`optional-dependencies`), 빌드 백엔드 `uv_build`, 개발 의존성 그룹 `dev`, pytest 설정 |
+| `pyproject.toml` | 배포판 이름 `roboframework`, 버전, `requires-python = ">=3.12"`, 실행 의존성(`dependencies`), 선택 설치 묶음(`optional-dependencies`), 빌드 백엔드 `uv_build`, 개발 의존성 그룹 `dev`, pytest 설정, uv 설정(함께 고를 수 없는 묶음, PyTorch CPU 전용판을 받는 곳) |
 | `uv.lock` | uv가 만든 잠금 파일. 손으로 고치지 않는다. |
 | `.python-version` | 개발에 쓰는 Python 버전 `3.12`. 지원하는 가장 낮은 버전으로 개발해 그 위 버전 전용 문법이 섞이지 않게 한다. |
 
@@ -20,13 +20,15 @@
 | --- | --- | --- | --- | --- |
 | `pyarrow` | 실행(`dependencies`) | 26.0 | `roboframework.storage`만 | 시세를 사용자 데이터 폴더의 Parquet 파일로 쓰고 읽는다(시세 저장 결정 R12). 가격을 Parquet decimal로, 시각을 UTC로 저장하는 데 쓴다. |
 | `xgboost` | 선택(`trees` 묶음), 개발(`dev` 그룹) | 3.4.1 | `roboframework.models`의 부스팅 트리 구조만 | 부스팅 트리를 학습하고 예측한다(E346, [투자 모델 설계 12.6절](Models.md#126-라이브러리)). |
+| `torch` | 선택(`cnn`, `cnn-cpu` 묶음), 개발(`dev` 그룹, macOS만) | 2.15.0 | `roboframework.models`의 CNN 구조만 | CNN을 학습하고 예측한다(E340, [투자 모델 설계 12.6절](Models.md#126-라이브러리)). |
+| `safetensors` | 선택(`cnn`, `cnn-cpu` 묶음), 개발(`dev` 그룹) | 0.8.0 | `roboframework.models`의 CNN 구조만 | CNN의 가중치를 코드를 실행하지 않는 형식으로 저장한다. `torch`에 딸려 오지 않는다. |
 | `empyrical-reloaded` | 개발(`dev` 그룹) | 0.7.3 | 테스트만 | 백테스트 지표 가운데 표준 지표(Sharpe, 최대 하락률 등)를 테스트에서 검산한다(백테스트 지표 결정 S14). 지표는 `roboframework.backtest`가 직접 구현하고 엔진 코드는 이 라이브러리를 가져오지 않는다. |
 | `pytest` | 개발(`dev` 그룹) | 8.3 | 테스트만 | 테스트 실행([4. 테스트](#4-테스트)) |
 
 - `pyarrow`는 저장소 모듈 `roboframework.storage` 안에서만 가져온다. 다른 모듈은 저장소의 공개 인터페이스로 시세를 읽고 쓰며 `pyarrow`를 직접 가져오지 않는다. 그래서 저장 형식을 바꿔도 저장소 밖은 고치지 않는다.
-- 외부 연결 모듈(`roboframework.market`, `roboframework.llm`, `roboframework.broker`, `roboframework.marketdata`)이 표준 라이브러리만 쓴다는 원칙([외부 연결 설계 1절](Connectors.md#1-원칙))은 그대로다. 실행 의존성이 생겨도 이 모듈들은 `pyarrow`와 `xgboost`를 가져오지 않는다.
+- 외부 연결 모듈(`roboframework.market`, `roboframework.llm`, `roboframework.broker`, `roboframework.marketdata`)이 표준 라이브러리만 쓴다는 원칙([외부 연결 설계 1절](Connectors.md#1-원칙))은 그대로다. 실행 의존성이 생겨도 이 모듈들은 `pyarrow`, `xgboost`, `torch`를 가져오지 않는다.
 - `empyrical-reloaded`는 `pandas`, `numpy`, `scipy` 등을 함께 설치하지만 `dev` 그룹을 거친 것이라 기본 실행 환경에는 들어가지 않는다. `numpy`와 `scipy`는 `trees` 묶음을 고르면 `xgboost`와 함께 설치된다. 엔진 코드(`src/roboframework/`)는 `dev` 그룹에만 있는 패키지를 가져오지 않는다.
-- PyTorch 등 다른 모델 학습 의존성은 그것을 쓰는 작업에서 더한다.
+- 다른 모델 학습 의존성은 그것을 쓰는 작업에서 더한다.
 
 ### 1.1 XGBoost
 
@@ -40,6 +42,44 @@
 | --- | --- | --- | --- |
 | `xgboost` 3.4.1 | 2.4MB | 57.6MB | 57.2MB |
 | `nvidia-nccl-cu13` 2.32.7 | 없음 | 206.6MB | 206.4MB |
+
+`nvidia-nccl-cu13`은 PyTorch의 CUDA판도 쓰며 그쪽이 2.30.7을 요구한다. 그래서 잠금 파일의 버전은 2.30.7(216.0MB)이고, 표의 2.32.7은 `xgboost`만 있을 때의 값이다.
+
+### 1.2 PyTorch
+
+기본 의존성이 아니라 선택 설치 묶음에 둔다. 이유와 쓰는 방법은 [XGBoost](#11-xgboost)와 같다. 묶음은 둘이고 파이썬 코드는 같다. 어느 묶음인지는 설치할 때 사람이 고르고, 돌 때 쓸 장치는 [장치 선택기](Models.md#128-장치-선택)가 고른다(S26).
+
+| 환경 | 설치 명령 | 설치되는 `torch` | 내려받는 크기(`torch`와 딸린 것) |
+| --- | --- | --- | --- |
+| macOS arm64(14 이상) | `uv sync` | 기본판. Mac GPU(`mps`)를 쓴다. | 약 0.15GB(`torch` 138.6MB), 설치하면 `torch`만 약 600MB |
+| NVIDIA GPU가 있는 Linux | `uv sync --extra cnn` | CUDA 13이 든 기본판 | x86_64 약 3.0GB, arm64 약 3.2GB |
+| GPU가 없는 Linux | `uv sync --extra cnn-cpu` | CPU 전용판(`2.15.0+cpu`) | x86_64 약 0.22GB, arm64 약 0.18GB |
+
+- 컨테이너는 위 명령에 `--no-dev`를 더한다. 부스팅도 쓰면 `--extra trees`를 더한다.
+- 두 묶음은 함께 고를 수 없다(`[tool.uv]`의 `conflicts`). 함께 고르면 설치하기 전에 오류가 난다. macOS에서는 두 묶음이 같은 파일을 설치한다.
+- CPU 전용판은 PyPI에 없어 PyTorch의 저장소 `https://download.pytorch.org/whl/cpu`에서 받는다. `explicit = true`라 다른 패키지는 이곳에서 찾지 않는다.
+- 두 판의 버전은 같게 잠근다. 두 저장소에 새 버전이 올라오는 때가 달라, 그냥 잠그면 어긋난다. 올릴 때는 `uv lock -P torch==<버전>`으로 함께 올린다.
+- **Linux의 `uv sync`는 PyTorch를 설치하지 않는다.** 어느 판이 맞는지 모르는 채 3GB를 받지 않게 하기 위해서다. CI처럼 GPU가 없는 Linux에서 CNN을 테스트하려면 `--extra cnn-cpu`를 준다.
+- CUDA판에는 CUDA 13을 지원하는 NVIDIA 드라이버가 필요하다. Linux의 세 설치는 잠금 파일로 모의 실행만 했고 NVIDIA 기계에서 돌려 보지 않았다(I45).
+- Mac GPU는 배정밀도(`float64`)를 지원하지 않는다. 만들면 `TypeError`가 난다.
+
+### 1.3 XGBoost와 PyTorch를 한 프로세스에서 쓰지 않는다
+
+macOS에서 둘을 한 프로세스에서 쓰면 **프로그램이 죽는다.** PyTorch는 제 폴더의 `libomp.dylib`를, XGBoost는 Homebrew의 것을 올려 OpenMP가 둘이 되기 때문이다. 2026-12-17에 이 Mac(macOS 26, Python 3.12, `xgboost` 3.4.1, `torch` 2.15.0)에서 확인했다. 파이썬 예외가 아니라서 `try`로 잡을 수 없다.
+
+| 한 프로세스에서 한 일 | 결과 |
+| --- | --- |
+| 둘을 가져오기만 함. 버전과 `mps`를 쓸 수 있는지 물음 | 된다 |
+| PyTorch를 가져온 뒤 XGBoost로 자료를 만들거나(`DMatrix`) 학습 | 죽는다(`OMP: Error #15`, 종료 코드 134) |
+| XGBoost로 학습한 뒤 PyTorch를 가져옴 | 죽는다(같음) |
+| 둘을 가져온 뒤 PyTorch를 CPU 스레드 여러 개로 계산 | 죽는다(종료 코드 139) |
+| 둘을 가져온 뒤 PyTorch만 스레드 하나로 계산 | 된다 |
+
+- 학습하는 순서, 스레드 수(1, 4), PyTorch의 장치(`cpu`, `mps`)를 바꾼 16가지 조합이 모두 죽었다. 스레드를 하나로 하는 것으로는 피할 수 없다.
+- 그래서 프로세스를 나눈다. **pytest는 테스트를 한 프로세스에서 돌리므로**, PyTorch를 가져오는 테스트와 XGBoost로 학습하는 테스트 가운데 한쪽은 새 프로세스에서 돌린다.
+- 오류 메시지가 알려 주는 `KMP_DUPLICATE_LIB_OK=TRUE`는 쓰지 않는다. 메시지 스스로 죽거나 조용히 틀린 결과가 나올 수 있다고 적는다.
+- 프로세스를 시작하기 전에 `DYLD_LIBRARY_PATH=/opt/homebrew/opt/libomp/lib`를 주면 OpenMP가 하나만 올라와 둘 다 학습됐다. 설정을 빠뜨리면 다시 죽고 PyTorch가 시험한 것과 다른 OpenMP를 쓰게 되므로 기본으로 삼지 않는다.
+- Linux에서는 확인하지 않았다. 같은 규칙을 지킨다.
 
 ## 2. 패키지 구조
 

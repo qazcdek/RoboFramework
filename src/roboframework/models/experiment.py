@@ -28,6 +28,7 @@ from roboframework.features import (
 
 from ._checks import require_name
 from .architecture import Architecture
+from .calibration import CALIBRATION_REVISION, EVIDENCE, MIN_HORIZONS
 
 FORMAT = "roboframework.experiment"
 FORMAT_VERSION = 1
@@ -44,6 +45,7 @@ _KEYS = {
     "architecture",
     "seed",
 }
+_CALIBRATION = "calibration"
 
 
 class ExperimentError(ValueError):
@@ -67,6 +69,8 @@ class Experiment:
     target: PartChoice
     architecture: PartChoice
     seed: int = 0
+    # 예측의 크기를 맞추는 방법. None이면 맞추지 않으며, 이 뜻은 앞으로도 바뀌지 않는다.
+    calibration: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("training_days", "validation_days"):
@@ -95,6 +99,23 @@ class Experiment:
                     f"got {getattr(self, name)}"
                 )
 
+        if self.calibration is not None:
+            self._check_calibration()
+
+    def _check_calibration(self) -> None:
+        if self.calibration != EVIDENCE:
+            raise ValueError(f"calibration must be {EVIDENCE!r}, got {self.calibration!r}")
+        if not self.is_tradable:
+            raise ValueError("calibration needs a target that can be traded")
+        if any(column.scope is ColumnScope.UNIVERSE for column in self.columns):
+            raise ValueError("calibration cannot be used with features of the whole universe")
+        # 정답이 없는 마지막 예측 기간만큼의 날은 배우지 못한다.
+        needed = (MIN_HORIZONS + 1) * self.horizon_days
+        if self.training_days < needed:
+            raise ValueError(
+                f"calibration needs training_days of at least {needed}, got {self.training_days}"
+            )
+
     def _require_features(self, part: TablePart, choice: PartChoice) -> None:
         for needed in part.required_features(choice.params):
             needed = needed.normalized(PartKind.FEATURE)
@@ -115,6 +136,8 @@ class Experiment:
     def part_revisions(self) -> list[dict[str, str | int]]:
         """쓴 부품마다의 종류, 이름, 판. 종류와 이름 순이고 겹치지 않는다."""
         parts = {(part.kind.value, part.name): part.revision for part in self._parts}
+        if self.calibration is not None:
+            parts[_CALIBRATION, self.calibration] = CALIBRATION_REVISION
         return [
             {"kind": kind, "name": name, "revision": revision}
             for (kind, name), revision in sorted(parts.items())
@@ -235,7 +258,7 @@ def read_experiment(path: str | os.PathLike[str]) -> Experiment:
 
 
 def _to_document(experiment: Experiment) -> dict[str, object]:
-    return {
+    document: dict[str, object] = {
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
         "periods": {
@@ -248,10 +271,16 @@ def _to_document(experiment: Experiment) -> dict[str, object]:
         "architecture": _choice_to_document(experiment.architecture),
         "seed": experiment.seed,
     }
+    # 끈 실험에는 적지 않아, 이 항목이 생기기 전의 실험과 ID가 같다.
+    if experiment.calibration is not None:
+        document[_CALIBRATION] = {"name": experiment.calibration}
+    return document
 
 
 def _from_document(document: object) -> Experiment:
-    fields = _require_object(document, _KEYS, "experiment")
+    is_calibrated = isinstance(document, dict) and _CALIBRATION in document
+    keys = _KEYS | {_CALIBRATION} if is_calibrated else _KEYS
+    fields = _require_object(document, keys, "experiment")
     if fields["format"] != FORMAT:
         raise ValueError(f"format must be {FORMAT!r}, got {fields['format']!r}")
     # 1.0이나 true가 정수 1과 같다고 비교되므로 타입도 본다.
@@ -271,6 +300,9 @@ def _from_document(document: object) -> Experiment:
         target=_choice_from_document(fields["target"], "target"),
         architecture=_choice_from_document(fields["architecture"], "architecture"),
         seed=fields["seed"],
+        calibration=_require_object(fields[_CALIBRATION], {"name"}, _CALIBRATION)["name"]
+        if is_calibrated
+        else None,
     )
 
 

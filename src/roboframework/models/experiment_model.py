@@ -5,7 +5,7 @@
 
 import math
 import statistics
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import cast
@@ -33,7 +33,9 @@ from .architecture import (
     choose_architecture_device,
     fit_architecture,
 )
+from ._time_blocks import split_time_blocks
 from .base import PredictionModel
+from .calibration import MIN_HORIZONS, Calibration, fit_market_share, fit_stock_share
 from .devices import Device, DeviceUse
 from .experiment import Experiment
 from .manifest import (
@@ -68,6 +70,7 @@ class ExperimentModel(PredictionModel):
         manifest: ModelManifest,
         training_device: DeviceUse = _CPU,
         inference_device: DeviceUse = _CPU,
+        calibration: Calibration | None = None,
     ) -> None:
         for value, expected, name in (
             (experiment, Experiment, "experiment"),
@@ -84,6 +87,11 @@ class ExperimentModel(PredictionModel):
                     f"manifest {name} must be {wanted!r} for this experiment, "
                     f"got {getattr(manifest, name)!r}"
                 )
+        if calibration is not None and not isinstance(calibration, Calibration):
+            raise TypeError(f"calibration must be Calibration, got {type(calibration).__name__}")
+        if (calibration is None) != (experiment.calibration is None):
+            raise ValueError("calibration must be given exactly when the experiment asks for it")
+        self._calibration = calibration
         self._experiment = experiment
         self._fitted = fitted
         self._manifest = manifest
@@ -117,13 +125,22 @@ class ExperimentModel(PredictionModel):
         """이 객체가 예측하는 장치."""
         return self._inference_device
 
+    @property
+    def calibration(self) -> Calibration | None:
+        """예측의 크기를 맞춘 값. 맞추지 않는 실험이면 None."""
+        return self._calibration
+
     def _predict(self, observation: Observation) -> Mapping[Instrument, Prediction]:
         instruments, day = _to_feature_day(self._columns, observation.features)
         values: Sequence[float] = self._fitted.predict(day)
         if self._experiment.is_tradable:
             returns = self._target.to_returns(values, day, self._experiment.target.params)
-            rate = _shared(observation.features, risk_free_name(self._experiment.horizon_days))
-            values = [value - rate for value in returns]
+            if self._calibration is None:
+                rate = _shared(observation.features, risk_free_name(self._experiment.horizon_days))
+                values = [value - rate for value in returns]
+            else:
+                # 시장의 몫을 구할 때 무위험 수익률을 이미 뺐다.
+                values = self._calibration.apply(returns)
         if len(values) != len(instruments):
             raise ValueError(f"model gave {len(values)} predictions for {len(instruments)} rows")
         return {
@@ -160,6 +177,7 @@ def train_experiment(
     end: date,
     version: str,
     device: str | None = None,
+    rates: Mapping[date, Decimal] | None = None,
 ) -> ExperimentModel:
     """학습 기간 안의 자료로 실험의 구조를 학습하고 설명서를 채운다.
 
@@ -167,6 +185,9 @@ def train_experiment(
     """
     if not isinstance(experiment, Experiment):
         raise TypeError(f"experiment must be Experiment, got {type(experiment).__name__}")
+    is_calibrated = experiment.calibration is not None
+    if is_calibrated and rates is None:
+        raise ValueError("an experiment with calibration needs rates of the training days")
     architecture = cast(
         Architecture, find_part(PartKind.ARCHITECTURE, experiment.architecture.name)
     )
@@ -174,7 +195,7 @@ def train_experiment(
     use = choose_architecture_device(architecture, device)
     horizon = experiment.horizon_days
     days = training_day_range(trading_days, start, end, horizon)
-    computed = _compute(experiment, trading_days, series, days, None)
+    computed = _compute(experiment, trading_days, series, days, rates if is_calibrated else None)
     features = {day: rows for day, rows in computed.items() if rows}
     if not features:
         raise ValueError(f"no day from {start} to {end} has both a universe and an answer")
@@ -182,20 +203,43 @@ def train_experiment(
     columns = experiment.columns
     target = cast(Target, find_part(PartKind.TARGET, experiment.target.name))
     examples = []
+    actual = []
     for day, rows in features.items():
         instruments, feature_day = _to_feature_day(columns, rows)
         row_returns = tuple(returns[day][instrument] for instrument in instruments)
+        actual.append(row_returns)
+        if is_calibrated:
+            # 시장의 몫은 따로 정하므로 구조는 종목의 몫만 배운다.
+            average = statistics.fmean(row_returns)
+            row_returns = tuple(value - average for value in row_returns)
         targets = tuple(target.label(row_returns, feature_day, experiment.target.params))
         if len(targets) != len(instruments) or not all(map(math.isfinite, targets)):
             raise ValueError(f"target {target.name} must give one finite value per row")
         examples.append(ExampleDay(features=feature_day, targets=targets))
-    fitted = fit_architecture(
-        architecture,
-        TrainingExamples(columns=columns, horizon_days=horizon, days=tuple(examples)),
-        experiment.architecture.params,
-        experiment.seed,
-        use.device,
-    )
+
+    def fit(chosen: Sequence[ExampleDay]) -> FittedModel:
+        return fit_architecture(
+            architecture,
+            TrainingExamples(columns=columns, horizon_days=horizon, days=tuple(chosen)),
+            experiment.architecture.params,
+            experiment.seed,
+            use.device,
+        )
+
+    calibration = None
+    if is_calibrated:
+        name = risk_free_name(horizon)
+        excess = [
+            statistics.fmean(values) - _shared(rows, name)
+            for values, rows in zip(actual, features.values(), strict=True)
+        ]
+        calibration = Calibration(
+            market=fit_market_share(excess, horizon),
+            stock=fit_stock_share(
+                _predict_unlearned_days(fit, examples, target, experiment), actual, horizon
+            ),
+        )
+    fitted = fit(examples)
     market = next(iter(series)).market
     period = _training_period(market, start, end)
     manifest = ModelManifest(
@@ -222,7 +266,33 @@ def train_experiment(
         manifest=manifest,
         training_device=use,
         inference_device=use,
+        calibration=calibration,
     )
+
+
+def _predict_unlearned_days(
+    fit: Callable[[Sequence[ExampleDay]], FittedModel],
+    examples: Sequence[ExampleDay],
+    target: Target,
+    experiment: Experiment,
+) -> list[Sequence[float]]:
+    """네 토막을 하나씩 빼고 배워, 날마다 그날을 배우지 않은 모델의 예상 수익률을 구한다."""
+    needed = MIN_HORIZONS * experiment.horizon_days
+    if len(examples) < needed:
+        raise ValueError(
+            f"calibration needs at least {needed} training days with answers, "
+            f"got {len(examples)}; use longer training_days"
+        )
+    predictions: list[Sequence[float]] = []
+    for block in split_time_blocks(len(examples), experiment.horizon_days):
+        fitted = fit([examples[number] for number in block.learning])
+        for number in block.stopping:
+            day = examples[number].features
+            values = target.to_returns(fitted.predict(day), day, experiment.target.params)
+            if len(values) != len(day.stock_rows) or not all(map(math.isfinite, values)):
+                raise ValueError("the architecture must give one finite value per row")
+            predictions.append(values)
+    return predictions
 
 
 def _compute(
