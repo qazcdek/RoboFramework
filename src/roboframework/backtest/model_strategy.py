@@ -79,7 +79,8 @@ class ModelStrategy(Strategy):
 
     def trades_after(self, market: PastMarketData) -> bool:
         """고르는 날이면 참."""
-        return self._choice_day(market) == market.last_day
+        position = len(market.trading_days()) - 1
+        return position % self._rebalance_days == self._offset
 
     def _choice_day(self, market: PastMarketData) -> date:
         return find_choice_day(market.trading_days(), self._rebalance_days, self._offset)

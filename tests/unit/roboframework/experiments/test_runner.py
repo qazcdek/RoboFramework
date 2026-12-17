@@ -29,6 +29,7 @@ from roboframework.features import PartChoice
 from roboframework.models import Experiment, compare_errors, write_experiment
 
 NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
+MOMENTUM = PartChoice("momentum", {"days": 4, "skip_days": 1})
 
 
 @pytest.fixture
@@ -191,6 +192,47 @@ def test_calibration_is_not_run_when_the_plain_one_fails(
     assert found.plain.status is AttemptStatus.FAILED
     assert (found.calibrated, found.t_value, found.passes) == (None, None, None)
     assert journal.count() == 1
+
+
+def test_calibration_choice_is_checked_before_counting(
+    make: Callable, experiment: Callable, settings: ResearchSettings, tmp_path: Path
+) -> None:
+    """구조마다 정한 것과 다르게 크기를 맞추는 실험은 시도로 세지 않는다. 견주기는 예외다.
+
+    @doc: knowledge/semantic/design/Experiments.md#51-실험-하나-돌리기
+    """
+    journal = ExperimentJournal(tmp_path / "journal")
+    calibrated = experiment(training_days=90, calibration="evidence")
+    with pytest.raises(ValueError, match="turn calibration off"):
+        make().run(_propose(calibrated))
+    assert journal.count() == 0
+    found = make().compare_calibration(_propose(calibrated))
+    assert (found.plain.is_calibrated, found.calibrated.is_calibrated) == (False, True)
+    assert journal.count() == 2
+    # 견주느라 이미 성공한 시도가 있어도 정한 것과 다르면 주지 않는다.
+    with pytest.raises(ValueError, match="turn calibration off"):
+        make().run(_propose(calibrated))
+
+
+@pytest.mark.parametrize("horizon", [1, 5])
+def test_short_horizons_run_to_the_end(
+    make: Callable, experiment: Callable, tmp_path: Path, horizon: int
+) -> None:
+    """다음 날 시가에서 재는 1일과 5일 예측이 새 프로세스에서 끝까지 돌고 예측이 남는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#51-실험-하나-돌리기
+    """
+    target = PartChoice("forward_open_return", {"horizon_days": horizon})
+    attempt = make().run(_propose(experiment(target=target, features=(MOMENTUM,))))
+    assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
+    comparison = attempt.result["comparison"]
+    assert comparison["choice_count"] == 40 + horizon - 1
+    # 이 시세에는 비용이 없어 두 수익이 같다.
+    assert comparison["gross_return"] == pytest.approx(comparison["total_return"])
+    assert comparison["annual_cost"] == 0
+    saved = ExperimentJournal(tmp_path / "journal").read_predictions(1)
+    assert saved.table.fingerprint == attempt.result["prediction_fingerprint"]
+    assert len([day for day in saved.table.days if day > max(saved.returns)]) == horizon + 1
 
 
 def _boosted_trees(experiment: Callable) -> Experiment:

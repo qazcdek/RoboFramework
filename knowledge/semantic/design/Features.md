@@ -111,7 +111,7 @@ t는 계산하는 날이다.
 | 이름 | 식 |
 | --- | --- |
 | `universe_return_126d` | t일 종목군 종목들의 `R(t−126, t)`의 단순 평균. 최근 1개월을 빼지 않는다. |
-| `risk_free_return_20d` | t일에 알려진 연이율(%) ÷ 100 × 28 ÷ 365. 예측 기간 20거래일 동안 무위험 자산으로 얻는 수익률이다. `rates`를 줄 때만 있다. |
+| `risk_free_return_20d` | t일에 알려진 연이율(%) ÷ 100 × 28 ÷ 365. 예측 기간 20거래일 동안 무위험 자산으로 얻는 수익률이다. `rates`를 줄 때만 있다. 다른 기간은 [8.5](#85-필요한-변경)의 식을 쓴다. |
 
 - `universe_return_126d`는 **지금** 종목군에 든 종목의 과거 수익률이라, 최근에 올라 거래대금이 커진 종목이 많아 시장 지수보다 높게 나온다. 학습과 예측에서 똑같이 치우치므로 모델의 입력으로는 쓸 수 있지만, 시장의 실제 수익률로 읽지 않는다.
 
@@ -149,7 +149,34 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 
 - 정리매매 없이 거래정지 상태로 상장폐지되면 실제 손실보다 좋게 나온다. 입력만으로는 합병처럼 값을 받는 폐지와 값이 없어지는 폐지를 구분할 수 없어 −100%로 두지 않았다.
 - 거래정지가 t+20일 뒤에 풀리며 크게 내린 것은 들어가지 않는다. 더 뒤를 보면 학습과 검증 사이의 간격(`PREDICTION_DAYS`)을 넘는다.
-- t일 종가에서 재지만 백테스트는 다음 날 시가에 산다. 그 사이의 움직임은 예측 대상에만 들어간다.
+- t일 종가에서 재지만 백테스트는 다음 날 시가에 산다. 그 사이의 움직임은 예측 대상에만 들어간다. 예측 기간이 짧으면 이 하룻밤이 정답의 큰 몫이라 [5.1](#51-다음-날-시가에서-재는-예측-대상)을 쓴다.
+
+### 5.1 다음 날 시가에서 재는 예측 대상
+
+[compute_future_open_returns](../../../src/roboframework/features/future.py#compute_future_open_returns)`(trading_days, series, universes, *, horizon_days)`는 실제로 사고팔 수 있는 가격으로 잰 앞으로의 수익률을 준다(E439). t일 장이 끝난 뒤 예측하고, t+1일 시가에 사서 t+1+H일 시가에 판다. `O(i)`는 i일의 원주가 시가, `b = t+1`, `s = t+1+H`다.
+
+`G(t) = O(s) × F(b, s) ÷ O(b) − 1`
+
+들고 있는 날은 H일이지만 정답을 알려면 t일 뒤로 **H+1거래일**이 필요하다. 둘을 나눠 쓰는 곳은 [투자 모델 설계 15.1절](Models.md#151-들고-있는-날과-정답까지의-날)에 있다. 종목군의 모든 종목에 값을 주는 규칙은 위와 같다.
+
+| 경우 | 값 | 이유 |
+| --- | --- | --- |
+| b일에 거래가 없음 | 0 | 살 수 없어 그 몫이 현금으로 남는다. [백테스트 실행기](Backtest.md#52-run_backtest)도 현금으로 두고 나중에 따로 사지 않는다. |
+| b일에 상한가로 잠김 | 0 | 사려 해도 체결되지 않는다. 그 뒤의 상승을 정답으로 주면, 살 수 없는 종목을 고르도록 배운다. |
+| s일에 거래가 없거나 그 전에 끊김 | b일부터 s일까지 가운데 마지막으로 거래된 날의 **종가**까지의 수익률 | 그 가격에 묶인 채 평가된다. 정리매매의 하락이 들어간다. |
+| b일에 분할 | 값에 영향 없음 | 배율은 장이 열리기 전에 적용되어 `O(b)`가 이미 새 주식 수의 가격이다. |
+| b일 뒤 s일까지(s일 포함) 분할 | `F(b, s)`로 이음 | 산 1주가 몇 주가 되었는지를 곱한다. |
+
+- **살 수 없던 종목을 빼지 않고 0으로 둔다.** t일에는 다음 날 살 수 없을지 모르므로, 빼면 모델이 고를 때와 다른 종목으로 배우고 채점한다. 0은 "사려 했지만 돈이 그대로 남았다"는 뜻이다.
+- **상한가로 잠긴 날**은 시가, 고가, 저가가 모두 같고 전날 종가보다 29% 이상 오른 날이다(분할은 배율로 맞춘다). 가격 제한은 30%([KRX](https://global.krx.co.kr/contents/GLB/06/0602/0602010201/GLB0602010201T5.jsp))지만 호가 단위로 내려 30%보다 조금 낮다. 호가 단위 표는 해마다 바뀔 수 있어 넣지 않고 29%로 잡는다. 장중에 한 번이라도 다른 가격에 거래되었으면 시가에 산 것으로 본다.
+- 시가·고가·저가가 없는 자료면 `ValueError`다. 이 예측 대상을 고른 실험은 `Experiment.uses_full_bars`가 참이라 시세에 그 값이 든다.
+- t+1+H일이 `trading_days`에 없으면 `ValueError`다. 부르는 쪽이 마지막 H+1거래일을 넣지 않는다.
+
+가리지 못하는 것은 다음과 같다.
+
+- 파는 날 하한가로 잠겨 팔 수 없던 종목도 그 시가에 판 것으로 잰다. 실제보다 좋게 나온다. 언제 팔렸는지 보려면 정답에 필요한 날이 늘어난다.
+- 시가에 상한가였다가 장중에 풀린 날은 시가에 산 것으로 보지만 일부만 체결될 수 있다. 호가와 잔량이 없어 알 수 없다.
+- **백테스트 실행기는 상한가로 잠긴 종목도 시가에 산다**([다루지 않는 것](Backtest.md#52-run_backtest)). 그래서 이런 종목에서는 백테스트가 정답보다 좋게 나온다.
 
 ## 6. 정한 것과 다른 선택지
 
@@ -158,6 +185,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | 통계량을 모두 계산할 수 있는 종목 가운데 상위 200개를 고른다([4.3](#43-종목군)). | 상위 200개를 먼저 고르고 계산할 수 없는 종목을 뺌 | 종목군, 모델의 입력, 평균을 내는 종목이 늘 같다. |
 | 기준 가격은 20거래일까지만 거슬러 올라간다([3.2](#32-기준-가격과-수익률)). | 그날 거래가 꼭 있어야 함, 끝없이 거슬러 올라감 | 앞의 것은 분할로 사흘 멈춘 종목이 126거래일 뒤에 이유 없이 빠진다. 뒤의 것은 하루를 계산하는 데 전체 과거가 필요하고 학습과 백테스트의 값이 달라질 수 있다. |
 | 일수익률이 60개 가운데 40개 이상이어야 한다([2.1](#21-기간-길이와-이름)). | 60개 모두, 2개 이상 | 며칠의 정지는 받고, 몇 개로 잰 변동성은 쓰지 않는다. 40은 3분의 2로 정한 값이며 데이터로 고른 것이 아니다. |
+| 다음 날 살 수 없던 종목의 정답은 0이다([5.1](#51-다음-날-시가에서-재는-예측-대상)). | 빼기, 처음 살 수 있는 날의 시가에서 재기 | 빼면 그날 알 수 없던 일로 종목을 고르게 된다. 늦게 사는 것으로 재면 들고 있는 날이 종목마다 달라지고 백테스트와 어긋난다. |
 | 거래가 끊긴 종목의 예측 대상은 마지막 거래 가격으로 계산한다([5](#5-예측-대상)). | 빼기, −100%로 두기 | 빼면 살아남은 종목만 배우고, −100%는 합병과 일시 정지에서 틀리며 백테스트의 평가와 어긋난다. |
 
 ## 7. 테스트
@@ -169,7 +197,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | [features/conftest](../../../tests/unit/roboframework/features/conftest.py) | 함께 쓰는 준비물: 거래일, 종목, 일별 자료를 만드는 함수 |
 | [features/test_series](../../../tests/unit/roboframework/features/test_series.py) | [3. 입력과 가격](#3-입력과-가격): 값 검사, `float`로 바꾸기, 읽기 전용 |
 | [features/test_past](../../../tests/unit/roboframework/features/test_past.py) | [4. 종목군과 통계량](#4-종목군과-통계량): 손으로 계산한 값, 분할, 미래 값을 바꿔도 같음, 마지막 147거래일만 넣어도 같음, 거래정지와 모자란 이력, 상장폐지된 종목, 종목 수와 순서, 종목군 전체의 수익률과 무위험 수익률, 금리의 검사, `Observation`에 넣기, 저장소와 백테스트를 가져오지 않음, 입력 오류 |
-| [features/test_future](../../../tests/unit/roboframework/features/test_future.py) | [5. 예측 대상](#5-예측-대상): 손으로 계산한 값, 분할, 상장폐지와 거래정지, 정답이 없는 날, 입력 오류, 패키지 루트가 내보내지 않음 |
+| [features/test_future](../../../tests/unit/roboframework/features/test_future.py) | [5. 예측 대상](#5-예측-대상): 손으로 계산한 값, 분할, 상장폐지와 거래정지, 정답이 없는 날, 입력 오류, 패키지 루트가 내보내지 않음. [5.1](#51-다음-날-시가에서-재는-예측-대상): 시가에서 시가까지의 값, 사는 날과 파는 날의 분할과 정지, 상한가로 잠긴 날 |
 
 ## 8. 통계량과 예측 대상을 바꾸고 더하기
 
@@ -227,9 +255,10 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | 부품 | 정답 | 매매 |
 | --- | --- | --- |
 | `forward_return`([ForwardReturn](../../../src/roboframework/features/builtin_parts.py#ForwardReturn))(`horizon_days`) | 앞으로의 수익률 | 된다. 예측에서 무위험 수익률을 뺀다. |
+| `forward_open_return`([ForwardOpenReturn](../../../src/roboframework/features/builtin_parts.py#ForwardOpenReturn))(`horizon_days`) | [다음 날 시가에 사서](#51-다음-날-시가에서-재는-예측-대상) `horizon_days` 뒤의 시가에 판 수익률 | 된다. 예측에서 무위험 수익률을 뺀다. |
 | `forward_excess_return`([ForwardExcessReturn](../../../src/roboframework/features/builtin_parts.py#ForwardExcessReturn))(`horizon_days`) | 종목군 평균과의 차이 | 안 된다. 순위 상관만 잰다. 무위험 자산보다 나은지 알 수 없기 때문이다. |
 
-새 예측 대상은 [Target](../../../src/roboframework/features/parts.py#Target)을 채운 부품으로 더한다. `horizon_days(params)`(예측 기간), `prediction_name(params)`(정답의 이름), `is_tradable`(매매할 수 있으면 참)과 다음 둘이다. 예를 들어 변동성으로 나눈 수익률은 이렇게 들어간다.
+새 예측 대상은 [Target](../../../src/roboframework/features/parts.py#Target)을 채운 부품으로 더한다. `horizon_days(params)`(들고 있는 기간), `prediction_name(params)`(정답의 이름), `is_tradable`(매매할 수 있으면 참), `buys_at_next_open`(참이면 실행기가 [다음 날 시가에서 잰 수익률](#51-다음-날-시가에서-재는-예측-대상)을 준다. 기본은 거짓)과 다음 둘이다. 정답을 알기까지 필요한 거래일 수 `answer_days(params)`는 여기서 저절로 나오며 부품이 바꿀 수 없다([자동 검사](#84-자동-검사)). 예를 들어 변동성으로 나눈 수익률은 이렇게 들어간다.
 
 - `label(returns, day, params) -> 줄마다의 정답`(`day`는 [FeatureDay](Models.md#113-모델-구조를-더하기)): 실행기가 계산한 앞으로의 수익률과 그날의 통계량으로 정답을 만든다. 미래 자료를 쓰는 곳은 실행기가 계산한 수익률 하나뿐이다. 거래가 끊긴 종목을 빼지 않는 규칙([5](#5-예측-대상))도 실행기가 지킨다. 변동성 예: 수익률 ÷ 변동성. 종목별 열의 값은 `day.stock_column(이름)`으로 꺼낸다. 정답은 학습과 채점 때만 계산하고 예측 단계에는 넘기지 않는다.
 - `to_returns(predictions, day, params) -> 줄마다의 예상 수익률`: 예측을 예상 수익률로 되돌린다. 그날까지의 통계량만 받는다. 변동성 예: 예측 × 변동성. 되돌릴 수 없으면 `is_tradable`이 거짓이고, 그런 실험은 매매와 홀드아웃 평가를 하지 않는다.
@@ -249,6 +278,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 - 종목의 순서를 바꿔도 종목마다의 값이 같다.
 - 그날 뒤에 처음 거래된 종목이 시장에 있어도 없어도 값이 같다. [종목 사이의 순위](#96-종목-사이의-순위)를 쓰는 부품 때문이다.
 - 분할이 있어도 값이 뛰지 않는다.
+- 예측 대상: `answer_days`가 `horizon_days`와 `buys_at_next_open`에서 나온 값과 같다. 짧게 속이면 학습이 검증 구간의 정답을 본다.
 - 예측 대상: 매매할 수 있으면 `label`로 만든 정답을 `to_returns`로 되돌린 값이 처음의 수익률과 같다.
 - 모델 구조: 같은 자료와 씨앗이면 같은 모델이고, 저장하고 새로 읽은 모델의 예측이 같고, 시간 한도를 지킨다. 한도는 끝난 뒤에 잰다. 멈추지 않는 코드를 끊는 일은 격리 실행이 한다.
 - 예측 대상과 모델 구조의 가짜 자료에는 부품이 `required_features`로 밝힌 열이 든다. 값은 가짜 시세로 그 통계량을 실제로 계산한 것에서 뽑는다.
@@ -265,6 +295,8 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 ### 8.5 필요한 변경
 
 - 예측 기간에서 나오는 이름과 길이는 [risk_premium_name](../../../src/roboframework/features/windows.py#risk_premium_name), [risk_free_name](../../../src/roboframework/features/windows.py#risk_free_name), [calendar_days](../../../src/roboframework/features/windows.py#calendar_days)가 계산한다.
+- H거래일의 무위험 수익률은 `연이율(%) ÷ 100 × (H × 7 ÷ 5) ÷ 365`다. 달력 날짜를 정수로 내리지 않는다. 내리면 1거래일이 1.4일이 아니라 1일이 되어 금리를 29% 작게 본다. H가 5의 배수면(5일은 7일, 20일은 28일) 내린 것과 값이 완전히 같으므로 지금까지의 5일·20일 실험은 바뀌지 않는다. 사는 날과 파는 날 사이의 실제 달력 날짜는 쓰지 않는다. 주말과 연휴를 낀 날마다 값이 달라져, 종목군 전체의 예측이 요일에 따라 흔들리기 때문이다.
+- `calendar_days`는 하루가 안 되는 몫을 버린 정수이고 설명서의 보유 주기에만 쓴다.
 - `windows.py`의 길이와 종목 수 상수가 부품의 설정값이 된다. `MAX_STALE_DAYS`(20)와 `MIN_DAILY_RETURNS`의 비율(3분의 2)은 자료를 다루는 규칙이라 고정으로 남긴다.
 - `FEATURE_WINDOW`는 쓴 통계량과 종목군의 `window` 가운데 가장 긴 것으로 계산하고, `PREDICTION_DAYS`는 예측 대상의 `horizon_days`가 된다. 무위험 수익률의 달력 날짜도 여기서 계산한다.
 - 종목군과 통계량 목록을 받는 `compute_selected_features`를 새로 둔다. `compute_future_returns`는 `horizon_days`를 받는다(기본값은 지금의 20).
@@ -297,6 +329,65 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 - `formula_path`의 글은 `formula`와 똑같이 [하나로 맞춘다](#94-하나로-맞추기와-한도). 열 이름은 `formula_<식의 해시>_<days>d`다. 계산은 `StockHistory.evaluate_path(formula, days)`가 하고, 종목과 식마다 날짜별 값을 한 번만 담아 여러 날의 흐름이 함께 쓴다.
 - `needs_scaling(params)`은 값의 크기가 정해져 있지 않아 구조가 학습 자료로 맞춰야 하는지다. `formula_path`에서 맨 바깥이 순위나 상관인 식과 나머지 두 부품은 거짓이다([투자 모델 설계 12.9절](Models.md#129-알파-여러-개의-흐름을-채널로)).
 - 테스트: [features/test_sequence](../../../tests/unit/roboframework/features/test_sequence.py)(묶음의 성질, 손으로 계산한 흐름, 거래정지와 분할, 종목군에서 빠짐, 식의 흐름이 그날까지의 자료만으로 계산한 값과 같음, 빈 날).
+
+### 8.8 1일과 5일 예측의 실험 예
+
+20일 예측의 통계량(6개월 모멘텀 등)은 하루나 한 주 안에서는 거의 움직이지 않아 날마다 같은 종목을 고르게 된다. 짧은 기간에는 며칠 안에 사라지는 되돌림과 거래량을 본다. 아래는 [공개 알파 목록](../../../reference/research/공개알파목록.md)에서 고른 **첫 실험의 예**이고, 우리 자료로 시험한 결과를 보고 고른 것이 아니다. 한국 개별 종목에서 확인된 것은 되돌림뿐이며 그것도 1개월 기간이다. 방향은 학습이 정한다.
+
+1일 예측. 어제와 지난 5일의 되돌림, 장중과 밤사이의 움직임, 종가의 하루 안 위치, 거래량 충격, 크기를 가늠할 변동성과 거래대금이다.
+
+```json
+{
+  "format": "roboframework.experiment",
+  "format_version": 1,
+  "periods": {"training_days": 504, "validation_days": 126},
+  "universe": {"name": "top_trading_value", "params": {"days": 60, "size": 200}},
+  "features": [
+    {"name": "momentum", "params": {"days": 1, "skip_days": 0}},
+    {"name": "momentum", "params": {"days": 5, "skip_days": 1}},
+    {"name": "formula", "params": {"text": "close/open-1"}},
+    {"name": "formula", "params": {"text": "mean(open/delay(close,1)-1, 5)"}},
+    {"name": "formula", "params": {"text": "mean((close-low)/(high-low), 5)"}},
+    {"name": "formula", "params": {"text": "log(volume/mean(volume,20))"}},
+    {"name": "volatility", "params": {"days": 20}},
+    {"name": "trading_value", "params": {"days": 20}}
+  ],
+  "target": {"name": "forward_open_return", "params": {"horizon_days": 1}},
+  "architecture": {"name": "rank_linear_with_average", "params": {"uses_market_trend": false}},
+  "calibration": {"name": "evidence"},
+  "seed": 0
+}
+```
+
+5일 예측. 지난주와 지난달의 되돌림, 거래량이 실린 되돌림, 거래량 충격, 고가 근접도, 복권 성향이다.
+
+```json
+{
+  "format": "roboframework.experiment",
+  "format_version": 1,
+  "periods": {"training_days": 504, "validation_days": 126},
+  "universe": {"name": "top_trading_value", "params": {"days": 60, "size": 200}},
+  "features": [
+    {"name": "momentum", "params": {"days": 5, "skip_days": 0}},
+    {"name": "momentum", "params": {"days": 21, "skip_days": 5}},
+    {"name": "formula", "params": {"text": "ts_rank(volume/mean(volume,20),20) * ts_rank(-(close/delay(close,7)-1),8)"}},
+    {"name": "formula", "params": {"text": "mean((close-low)/(high-low), 5)"}},
+    {"name": "formula", "params": {"text": "log(mean(volume,5)/mean(volume,60))"}},
+    {"name": "formula", "params": {"text": "close/ts_max(high,120)"}},
+    {"name": "formula", "params": {"text": "ts_max(returns,20)"}},
+    {"name": "volatility", "params": {"days": 20}},
+    {"name": "trading_value", "params": {"days": 60}}
+  ],
+  "target": {"name": "forward_open_return", "params": {"horizon_days": 5}},
+  "architecture": {"name": "rank_linear_with_average", "params": {"uses_market_trend": false}},
+  "calibration": {"name": "evidence"},
+  "seed": 0
+}
+```
+
+- 부스팅은 같은 통계량에 `architecture`만 바꾼다. 작은 CNN은 흐름만 받으므로 `price_path`, `trading_value_path`나 위의 식을 `formula_path`로 적는다.
+- 종목군, 학습·검증 길이는 20일 실험과 같게 둔다. 함께 바꾸면 무엇이 결과를 바꿨는지 알 수 없다.
+- 두 파일이 읽히고 가짜 자료로 학습되는지는 [models/test_short_horizons](../../../tests/unit/roboframework/models/test_short_horizons.py)가 이 문서에서 읽어 확인한다.
 
 ## 9. 식으로 적는 통계량
 
@@ -371,7 +462,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 - 입력은 하루다. 기간 연산자는 안쪽 창에 `d − 1`을, `delay`는 `d + 20`을 더한다. 여러 개가 모이면 가장 긴 것이다.
 - `rank`는 순위를 매길 종목을 고르는 데 60일이 필요하므로, 안쪽 창과 60일 가운데 긴 것이다.
 - `delay`에 20을 더하는 이유는 그날 거래가 없었으면 [기준 가격](#32-기준-가격과-수익률)처럼 20거래일까지 거슬러 올라가기 때문이다. 그래서 목록에 적힌 기간보다 20일쯤 길다.
-- 상한은 따로 만들지 않는다. 식의 창도 `Experiment.window`에 들어가므로, **창 + 예측 기간이 210거래일을 넘는 실험**은 지금의 검사([연구 설정](Backtest.md#65-researchsettings)의 `gap_days`)가 시세를 읽기 전에 거부한다. 예측이 20일이면 식의 창은 190일까지다. 250일 고가는 쓸 수 없다.
+- 상한은 따로 만들지 않는다. 식의 창도 `Experiment.window`에 들어가므로, **창 + 정답을 알기까지의 날이 210거래일을 넘는 실험**은 지금의 검사([연구 설정](Backtest.md#65-researchsettings)의 `gap_days`)가 시세를 읽기 전에 거부한다. 예측이 20일이면 식의 창은 190일까지다. 250일 고가는 쓸 수 없다.
 
 ### 9.4 하나로 맞추기와 한도
 

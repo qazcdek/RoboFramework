@@ -236,10 +236,16 @@ class Target(TablePart):
 
     kind = PartKind.TARGET
     is_tradable: bool
+    # 참이면 실행기가 그날 종가가 아니라 다음 거래일 시가에서 잰 수익률을 준다.
+    buys_at_next_open: bool = False
 
     @abc.abstractmethod
     def horizon_days(self, params: Parameters) -> int:
-        """예측 기간(거래일)."""
+        """들고 있는 기간(거래일)."""
+
+    def answer_days(self, params: Parameters) -> int:
+        """정답을 알기까지 그날 뒤로 필요한 거래일 수."""
+        return self.horizon_days(params) + int(self.buys_at_next_open)
 
     @abc.abstractmethod
     def prediction_name(self, params: Parameters) -> str:

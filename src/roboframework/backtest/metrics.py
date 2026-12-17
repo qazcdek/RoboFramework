@@ -76,6 +76,18 @@ class PerformanceMetrics:
     max_weight: float
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CostEffect:
+    """비용을 뺀 수익과 빼기 전 수익, 한 해 비용.
+
+    @doc: knowledge/semantic/design/Backtest.md#37-비용의-크기
+    """
+
+    total_return: float
+    gross_return: float
+    annual_cost: float
+
+
 def compute_metrics(
     records: Sequence[DailyRecord],
     *,
@@ -139,6 +151,38 @@ def compute_yearly_metrics(
         )
         equity, index = in_year[-1].equity, in_year[-1].index_value
     return MappingProxyType(table)
+
+
+def measure_costs(
+    records: Sequence[DailyRecord],
+    costs: Mapping[date, Decimal],
+    *,
+    initial_equity: Decimal,
+    annualization: int = _DEFAULT_ANNUALIZATION,
+) -> CostEffect:
+    """날짜별 비용이 수익을 얼마나 깎았는지 잰다.
+
+    @doc: knowledge/semantic/design/Backtest.md#37-비용의-크기
+    """
+    _require_records(records)
+    _require_positive(initial_equity, "initial_equity")
+    require_annualization(annualization)
+    if not costs.keys() <= {record.day for record in records}:
+        raise ValueError("costs must be on the days of the records")
+    if any(require_decimal(cost, "cost") < 0 for cost in costs.values()):
+        raise ValueError("costs must not be negative")
+    growth, shares = 1.0, []
+    previous = initial_equity
+    for record in records:
+        cost = costs.get(record.day, Decimal(0))
+        growth *= float((record.equity + cost) / previous)
+        shares.append(float(cost / previous))
+        previous = record.equity
+    return CostEffect(
+        total_return=float(records[-1].equity / initial_equity - 1),
+        gross_return=growth - 1,
+        annual_cost=statistics.fmean(shares) * annualization,
+    )
 
 
 def daily_returns(

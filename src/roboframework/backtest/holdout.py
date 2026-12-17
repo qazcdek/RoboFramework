@@ -266,7 +266,6 @@ class HoldoutEvaluator:
         if not model.experiment.is_tradable:
             raise ValueError("the experiment predicts something that cannot be traded")
         require_fitting_gap(model.experiment, self._settings)
-        make_schedule(model.experiment, self._settings)
         period = model.manifest.training_period
         if period is None:
             raise ValueError("the model does not say when it was trained")
@@ -284,7 +283,9 @@ class HoldoutEvaluator:
         trading_days = visible.trading_days()
         start = bisect_left(trading_days, split.holdout_start)
         days = [
-            *make_schedule(experiment, self._settings).choice_days(trading_days[:start]),
+            *make_schedule(experiment.horizon_days, self._settings).choice_days(
+                trading_days[:start]
+            ),
             *trading_days[start:],
         ]
         table = PredictionTable(
@@ -296,7 +297,7 @@ class HoldoutEvaluator:
         )
         result = run_tranches(
             data=visible,
-            strategies=make_strategies(table, experiment, self._settings),
+            strategies=make_strategies(table, experiment.horizon_days, self._settings),
             start=split.holdout_start,
             end=split.holdout_end,
             initial_cash=self._settings.initial_cash,

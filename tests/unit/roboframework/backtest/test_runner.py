@@ -68,6 +68,8 @@ class TestRunBacktest:
         assert second.cash == second.equity == 4950 + 8000 - 240
         assert (second.buy_amount, second.sell_amount) == (0, 8000)
         assert result.total_cost == 50 + 240
+        assert list(result.costs.values()) == [50, 240]
+        assert result.costs.keys() == result.trades.keys()
         assert result.holdings == {}
         assert result.initial_index == 100
         assert result.metrics == compute_metrics(

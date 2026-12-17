@@ -313,8 +313,21 @@ def test_passes_the_part_checks(monkeypatch: pytest.MonkeyPatch, device: str) ->
     check_part(find_part(PartKind.ARCHITECTURE, "small_cnn"), [PARAMS | {"max_epochs": 2}])
 
 
+@pytest.mark.parametrize(
+    ("target", "horizon", "is_calibrated"),
+    [
+        ("forward_return", 20, False),
+        ("forward_open_return", 1, False),
+        ("forward_open_return", 1, True),
+        ("forward_open_return", 5, True),
+    ],
+)
 def test_experiment_from_training_to_prediction(
-    experiment_document: dict[str, Any], tmp_path: Path
+    experiment_document: dict[str, Any],
+    tmp_path: Path,
+    target: str,
+    horizon: int,
+    is_calibrated: bool,
 ) -> None:
     """실험 파일로 고른 CNN의 학습, 저장, 예측.
 
@@ -325,6 +338,9 @@ def test_experiment_from_training_to_prediction(
         {"name": "price_path", "params": {"days": LENGTH}},
     ]
     experiment_document["architecture"] = {"name": "small_cnn", "params": PARAMS}
+    experiment_document["target"] = {"name": target, "params": {"horizon_days": horizon}}
+    if is_calibrated:
+        experiment_document["calibration"] = {"name": "evidence"}
     experiment = experiment_from_json(json.dumps(experiment_document))
     days = [date(2024, 1, 1) + timedelta(days=offset) for offset in range(220)]
     rng = random.Random(3)
@@ -340,13 +356,17 @@ def test_experiment_from_training_to_prediction(
             closes=closes,
             volumes=[Decimal(rng.randrange(100, 9_000)) for _ in days],
             share_factors=[Fraction(1)] * len(days),
+            opens=[close - 10 for close in closes],
+            highs=[close + 10 for close in closes],
+            lows=[close - 20 for close in closes],
         )
-    model = train_experiment(
-        experiment, days, series, start=days[70], end=days[199], version="1.0.0", device="cpu"
-    )
+    rates = {day: Decimal("3.5") for day in days}
+    period: dict[str, Any] = {"start": days[70], "end": days[199], "rates": rates}
+    model = train_experiment(experiment, days, series, version="1.0.0", device="cpu", **period)
+    day_count = 130 - experiment.answer_days
+    assert model.manifest.evaluations[0].metrics["day_count"] == day_count
     save_experiment_model(model, tmp_path / "model")
     loaded = load_experiment_model(tmp_path / "model", device="cpu")
-    rates = {day: Decimal("3.5") for day in days}
     rows = compute_experiment_features(experiment, days, series, [days[210]], rates=rates)
     observation = Observation(
         as_of=datetime.combine(days[210], time(20, 30), tzinfo=Market.KR.timezone),

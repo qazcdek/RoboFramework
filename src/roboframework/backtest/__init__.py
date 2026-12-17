@@ -3,6 +3,12 @@
 @doc: knowledge/semantic/design/Backtest.md#2-패키지-구조
 """
 
+from .combination import (
+    PairAgreement,
+    PredictionAgreement,
+    combine_predictions,
+    compare_predictions,
+)
 from .comparison import adjusted_sharpe, chance_threshold, run_benchmark
 from .holdout import (
     HoldoutAlreadyUsedError,
@@ -22,6 +28,7 @@ from .market_data import (
     estimate_share_factor,
 )
 from .metrics import (
+    CostEffect,
     DailyRecord,
     PerformanceMetrics,
     compute_metrics,
@@ -29,6 +36,7 @@ from .metrics import (
     daily_returns,
     excess_correlation,
     excess_returns,
+    measure_costs,
 )
 from .model_strategy import ModelStrategy
 from .predictions import PredictedDay, PredictionTable, predict_days
@@ -55,13 +63,16 @@ from .tranches import TrancheSchedule
 from .validation import (
     FoldResult,
     PeriodResult,
+    PredictionRun,
     WalkForwardResult,
+    run_predictions,
     run_walk_forward,
     train_final_model,
 )
 
 __all__ = [
     "BacktestResult",
+    "CostEffect",
     "DailyMarketData",
     "DailyQuote",
     "DailyRecord",
@@ -78,10 +89,13 @@ __all__ = [
     "LockedDataError",
     "MissingMarketDataError",
     "ModelStrategy",
+    "PairAgreement",
     "PastMarketData",
     "PerformanceMetrics",
     "PeriodResult",
     "PredictedDay",
+    "PredictionAgreement",
+    "PredictionRun",
     "PredictionScore",
     "PredictionTable",
     "ReferencePerformance",
@@ -98,16 +112,20 @@ __all__ = [
     "adjusted_sharpe",
     "chance_threshold",
     "check_universe",
+    "combine_predictions",
+    "compare_predictions",
     "compute_metrics",
     "compute_yearly_metrics",
     "daily_returns",
     "estimate_share_factor",
     "excess_correlation",
     "excess_returns",
+    "measure_costs",
     "predict_days",
     "quarter_of",
     "run_backtest",
     "run_benchmark",
+    "run_predictions",
     "run_tranches",
     "run_walk_forward",
     "split_holdout",

@@ -103,7 +103,7 @@ class BoostedTrees(AcceleratedArchitecture):
         self, examples: TrainingExamples, params: Parameters, seed: int, device: Device
     ) -> FittedModel:
         """네 토막을 하나씩 빼고 배운 모델 넷을 만든다."""
-        blocks = split_time_blocks(len(examples.days), examples.horizon_days)
+        blocks = split_time_blocks(len(examples.days), examples.answer_days)
         averages = [statistics.fmean(day.targets) for day in examples.days]
         rows = [_score_rows(day.features) for day in examples.days]
         targets = [

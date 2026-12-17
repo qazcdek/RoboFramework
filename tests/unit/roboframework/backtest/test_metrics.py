@@ -18,6 +18,7 @@ from roboframework.backtest import (
     compute_yearly_metrics,
     excess_correlation,
     excess_returns,
+    measure_costs,
 )
 from roboframework.market import AssetClass, Instrument, Market
 
@@ -324,3 +325,23 @@ class TestExcessCorrelation:
     def test_invalid_series_is_rejected(self, adopted: object, error: type[Exception]) -> None:
         with pytest.raises(error):
             excess_correlation({FIRST_DAY: 0.1}, adopted)  # type: ignore[arg-type]
+
+
+def test_costs_are_added_back_day_by_day() -> None:
+    """손으로 계산한 비용 전 수익과 한 해 비용. 비용이 없으면 두 수익이 같다.
+
+    @doc: knowledge/semantic/design/Backtest.md#37-비용의-크기
+    """
+    records = _series([1100, 990, 1089])
+    costs = {FIRST_DAY: Decimal(10), FIRST_DAY + timedelta(days=1): Decimal(22)}
+    found = measure_costs(records, costs, initial_equity=Decimal(1000), annualization=100)
+    assert found.total_return == pytest.approx(0.089)
+    assert found.gross_return == pytest.approx(1.11 * 0.92 * 1.1 - 1)
+    assert found.annual_cost == pytest.approx((0.01 + 0.02) / 3 * 100)
+
+    free = measure_costs(records, {}, initial_equity=Decimal(1000))
+    assert free.gross_return == pytest.approx(free.total_return)
+    assert free.annual_cost == 0
+    for wrong in ({FIRST_DAY - timedelta(days=1): Decimal(1)}, {FIRST_DAY: Decimal(-1)}):
+        with pytest.raises(ValueError, match="costs must"):
+            measure_costs(records, wrong, initial_equity=Decimal(1000))

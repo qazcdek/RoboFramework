@@ -81,7 +81,7 @@ class TestSplitTimeBlocks:
     @doc: knowledge/semantic/design/Models.md#122-표본이-적은-문제
     """
 
-    @pytest.mark.parametrize(("day_count", "horizon"), [(80, 20), (484, 20), (83, 5)])
+    @pytest.mark.parametrize(("day_count", "horizon"), [(80, 20), (484, 20), (83, 5), (8, 2)])
     def test_every_day_stops_once_and_gaps_are_kept(self, day_count: int, horizon: int) -> None:
         blocks = split_time_blocks(day_count, horizon)
         assert len(blocks) == 4
@@ -95,7 +95,7 @@ class TestSplitTimeBlocks:
             assert len(block.stopping) >= horizon
 
     def test_too_few_days(self) -> None:
-        with pytest.raises(ValueError, match="at least 80 training days.*20-day.*got 79"):
+        with pytest.raises(ValueError, match="at least 80 training days.*takes 20 days.*got 79"):
             split_time_blocks(79, 20)
 
 

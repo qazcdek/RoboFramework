@@ -87,7 +87,7 @@ def run_references(
         result = run_tranches(
             data=data,
             strategies=[
-                EqualWeightStrategy(choose, rebalance_days=schedule.holding_days, offset=offset)
+                EqualWeightStrategy(choose, rebalance_days=schedule.horizon_days, offset=offset)
                 for offset in schedule.offsets
             ],
             start=backtest.records[0].day,

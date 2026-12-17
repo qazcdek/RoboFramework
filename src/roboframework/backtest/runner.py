@@ -55,6 +55,7 @@ class BacktestResult:
     metrics: PerformanceMetrics
     trades: Mapping[date, Mapping[Instrument, int]]
     total_cost: Decimal
+    costs: Mapping[date, Decimal]
     halted: Mapping[date, frozenset[Instrument]]
     holdings: Mapping[Instrument, int]
 
@@ -198,6 +199,7 @@ class _Run:
         self._initial_equity = portfolio.cash
         self._records: list[DailyRecord] = []
         self._trades: dict[date, Mapping[Instrument, int]] = {}
+        self._costs: dict[date, Decimal] = {}
         self._halted: dict[date, frozenset[Instrument]] = {}
 
     def decide(self, past: PastMarketData) -> TargetWeights | None:
@@ -215,9 +217,12 @@ class _Run:
         with localcontext() as context:
             context.prec = _PRECISION
             portfolio.apply_share_factors(market.quotes)
+            paid = portfolio.total_cost
             traded = {} if target is None else portfolio.rebalance(target, market.opens)
             if traded:
                 self._trades[day] = MappingProxyType(traded)
+            if portfolio.total_cost != paid:
+                self._costs[day] = portfolio.total_cost - paid
             portfolio.mark(market.closes)
             without_price = frozenset(portfolio.holdings.keys() - market.closes.keys())
             if without_price:
@@ -238,6 +243,7 @@ class _Run:
             ),
             trades=MappingProxyType(self._trades),
             total_cost=self._portfolio.total_cost,
+            costs=MappingProxyType(self._costs),
             halted=MappingProxyType(self._halted),
             holdings=MappingProxyType(dict(self._portfolio.holdings)),
         )
@@ -286,6 +292,12 @@ def _merge(results: Sequence[BacktestResult], annualization: int) -> BacktestRes
         ]
         initial_equity = sum((result.initial_equity for result in results), Decimal(0))
         total_cost = sum((result.total_cost for result in results), Decimal(0))
+        costs = {
+            record.day: sum(
+                (result.costs.get(record.day, Decimal(0)) for result in results), Decimal(0)
+            )
+            for record in records
+        }
     trades = {
         record.day: _add_shares(
             result.trades[record.day] for result in results if record.day in result.trades
@@ -308,6 +320,7 @@ def _merge(results: Sequence[BacktestResult], annualization: int) -> BacktestRes
         ),
         trades=MappingProxyType({day: changes for day, changes in trades.items() if changes}),
         total_cost=total_cost,
+        costs=MappingProxyType({day: cost for day, cost in costs.items() if cost}),
         halted=MappingProxyType({day: items for day, items in halted.items() if items}),
         holdings=_add_shares(result.holdings for result in results),
     )

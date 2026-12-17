@@ -12,14 +12,18 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from roboframework.backtest import ResearchSettings, chance_threshold, quarter_of
+from roboframework.backtest import PredictionTable, ResearchSettings, chance_threshold, quarter_of
 from roboframework.market import Market, require_aware
 from roboframework.models import Device, Experiment, experiment_to_json
 from roboframework.storage.files import StorageError, write_atomically
 
+from .combination import Combination
+from .prediction_file import DailyValues, SavedPredictions, read_predictions, write_predictions
+
 _FORMAT_VERSION = 1
 _PROPOSAL = "proposal.json"
 _RESULT = "result.json"
+_PREDICTIONS = "predictions.parquet"
 _EXPERIMENT_ID = re.compile(r"[0-9a-f]{64}")
 
 
@@ -36,19 +40,22 @@ class AttemptStatus(enum.StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Proposal:
-    """해 볼 실험과, 해 보는 이유.
+    """해 볼 실험이나 예측 합치기와, 해 보는 이유.
 
     @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
     """
 
-    experiment: Experiment
+    experiment: Experiment | Combination
     reason: str
     proposed_by: str
     parent: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.experiment, Experiment):
-            raise TypeError(f"experiment must be Experiment, got {type(self.experiment).__name__}")
+        if not isinstance(self.experiment, Experiment | Combination):
+            raise TypeError(
+                "experiment must be Experiment or Combination, "
+                f"got {type(self.experiment).__name__}"
+            )
         for name in ("reason", "proposed_by"):
             value = getattr(self, name)
             if not isinstance(value, str):
@@ -88,6 +95,16 @@ class Attempt:
         """비교 기간의 시장 영향을 뺀 성과. 성공하지 않았거나 매매할 수 없으면 None."""
         comparison = None if self.result is None else self.result["comparison"]
         return None if comparison is None else comparison["adjusted_sharpe"]
+
+    @property
+    def is_calibrated(self) -> bool | None:
+        """예측의 크기를 맞춘 실험이면 참. 예측을 합친 시도면 None."""
+        return None if self.members else self.experiment.get("calibration") is not None
+
+    @property
+    def members(self) -> tuple[int, ...]:
+        """예측을 합친 시도들의 번호. 실험이면 비어 있다."""
+        return tuple(member["number"] for member in self.experiment.get("members", ()))
 
     @property
     def training_devices(self) -> tuple[Device, ...]:
@@ -134,7 +151,7 @@ class ExperimentJournal:
         content = {
             "format_version": _FORMAT_VERSION,
             "experiment_id": proposal.experiment.id,
-            "experiment": json.loads(experiment_to_json(proposal.experiment)),
+            "experiment": _to_document(proposal.experiment),
             "reason": proposal.reason,
             "parent": proposal.parent,
             "proposed_by": proposal.proposed_by,
@@ -159,11 +176,7 @@ class ExperimentJournal:
         """시작한 시도에 결과나 오류를 적는다."""
         if (result is None) is (error is None):
             raise ValueError("give either a result or an error")
-        folder = self._folder(number)
-        if not (folder / _PROPOSAL).exists():
-            raise ValueError(f"attempt {number} was not started")
-        if (folder / _RESULT).exists():
-            raise ValueError(f"attempt {number} is already finished")
+        folder = self._unfinished_folder(number)
         status = AttemptStatus.FAILED if result is None else AttemptStatus.SUCCEEDED
         content = {
             "format_version": _FORMAT_VERSION,
@@ -174,6 +187,23 @@ class ExperimentJournal:
             "error": error,
         }
         _write(folder / _RESULT, content)
+
+    def save_predictions(
+        self, number: int, predictions: PredictionTable, returns: DailyValues
+    ) -> None:
+        """시작한 시도에 예측과 실제를 적는다. 결과보다 먼저 적는다."""
+        write_predictions(self._unfinished_folder(number) / _PREDICTIONS, predictions, returns)
+
+    def read_predictions(self, number: int) -> SavedPredictions:
+        """성공한 시도의 예측과 실제. 예측을 남기기 전의 시도면 ValueError."""
+        attempt = self.read(number)
+        path = self._folder(number) / _PREDICTIONS
+        if attempt.result is None or not path.exists():
+            raise ValueError(f"attempt {number} has no saved predictions")
+        saved = read_predictions(path)
+        if saved.table.fingerprint != attempt.result["prediction_fingerprint"]:
+            raise StorageError(f"cannot read {path}: the predictions are not those of the result")
+        return saved
 
     def count(self) -> int:
         """실패하거나 멈추거나 읽을 수 없는 것까지 넣은 시도 횟수."""
@@ -239,6 +269,14 @@ class ExperimentJournal:
     def _folder(self, number: int) -> Path:
         return self._directory / f"{number:06d}"
 
+    def _unfinished_folder(self, number: int) -> Path:
+        folder = self._folder(number)
+        if not (folder / _PROPOSAL).exists():
+            raise ValueError(f"attempt {number} was not started")
+        if (folder / _RESULT).exists():
+            raise ValueError(f"attempt {number} is already finished")
+        return folder
+
     def _make_folder(self) -> int:
         self._directory.mkdir(parents=True, exist_ok=True)
         number = max(self._numbers(), default=0) + 1
@@ -257,6 +295,12 @@ def quarter_at(moment: datetime) -> str:
     @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
     """
     return quarter_of(moment.astimezone(Market.KR.timezone).date())
+
+
+def _to_document(experiment: Experiment | Combination) -> dict[str, object]:
+    if isinstance(experiment, Combination):
+        return experiment.to_document()
+    return json.loads(experiment_to_json(experiment))
 
 
 def _parse_proposal(content: Mapping[str, object]) -> dict[str, object]:
@@ -294,12 +338,16 @@ def _parse_result(content: Mapping[str, object]) -> dict[str, object]:
 
 
 def _find_devices(result: Mapping[str, object] | None, name: str) -> tuple[Device, ...]:
-    """구간들이 쓴 장치를 이름 순으로 겹치지 않게 모은다."""
-    folds = [] if result is None else result["folds"]
+    """구간들이나 합친 시도들이 쓴 장치를 이름 순으로 겹치지 않게 모은다."""
+    if result is None:
+        return ()
     # 장치를 적기 전의 결과에는 값이 없다. 그때의 구조는 모두 CPU로만 돌았다.
-    return tuple(
-        sorted({Device(fold[name]["device"]) if name in fold else Device.CPU for fold in folds})
-    )
+    used = {
+        Device(fold[name]["device"]) if name in fold else Device.CPU for fold in result["folds"]
+    }
+    for member in result.get("members", ()):
+        used.update(map(Device, member[f"{name}s"]))
+    return tuple(sorted(used))
 
 
 def _write(path: Path, content: Mapping[str, object]) -> None:

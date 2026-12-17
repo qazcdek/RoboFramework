@@ -12,14 +12,16 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from roboframework.backtest import ResearchSettings, StoredDailyMarketData
+from roboframework.backtest import ResearchSettings, StoredDailyMarketData, compare_predictions
 from roboframework.market import Market
 from roboframework.models import DeviceError, read_experiment
 from roboframework.models.calibration import EVIDENCE
 from roboframework.storage import StorageError
 
+from .combination import load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .runner import ExperimentRunner
+from .summary import summarize_agreement
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
@@ -34,12 +36,17 @@ def main(arguments: Sequence[str] | None = None) -> int:
         if options.command == "ranking":
             _print(_ranking(journal, settings))
             return 0
-        proposal = Proposal(
-            experiment=read_experiment(options.experiment),
-            reason=options.reason,
-            proposed_by=options.proposed_by,
-            parent=options.parent,
-        )
+        if options.command == "compare-predictions":
+            _print(_compare_predictions(journal, options.numbers, settings))
+            return 0
+        proposal = None
+        if options.command != "combine":
+            proposal = Proposal(
+                experiment=read_experiment(options.experiment),
+                reason=options.reason,
+                proposed_by=options.proposed_by,
+                parent=options.parent,
+            )
     except (OSError, StorageError, ValueError) as error:
         return _fail(error)
     today = datetime.now(Market.KR.timezone).date()
@@ -51,11 +58,26 @@ def main(arguments: Sequence[str] | None = None) -> int:
     try:
         if options.command == "compare-calibration":
             return _compare_calibration(runner, proposal)
-        attempt = runner.run(proposal)
-    except (DeviceError, StorageError) as error:
+        if options.command == "combine":
+            attempt = runner.combine(
+                options.numbers, reason=options.reason, proposed_by=options.proposed_by
+            )
+        else:
+            attempt = runner.run(proposal)
+    except (DeviceError, StorageError, ValueError) as error:
         return _fail(error)
     _print(_to_json(attempt))
     return 0 if attempt.status is AttemptStatus.SUCCEEDED else 1
+
+
+def _compare_predictions(
+    journal: ExperimentJournal, numbers: Sequence[int], settings: ResearchSettings
+) -> dict[str, object]:
+    members = load_members(journal, numbers, settings, quarter_at(datetime.now(UTC)))
+    return summarize_agreement(
+        compare_predictions(members.tables, members.returns),
+        [attempt.number for attempt in members.attempts],
+    )
 
 
 def _compare_calibration(runner: ExperimentRunner, proposal: Proposal) -> int:
@@ -95,17 +117,30 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--journal-dir", type=Path, required=True)
     common.add_argument("--settings", type=Path, required=True)
-    proposal = argparse.ArgumentParser(add_help=False)
+    attempt = argparse.ArgumentParser(add_help=False)
+    attempt.add_argument("--data-dir", type=Path, required=True)
+    attempt.add_argument("--reason", required=True)
+    attempt.add_argument("--proposed-by", default="user")
+    proposal = argparse.ArgumentParser(add_help=False, parents=[attempt])
     proposal.add_argument("experiment", type=Path)
-    proposal.add_argument("--data-dir", type=Path, required=True)
-    proposal.add_argument("--reason", required=True)
     proposal.add_argument("--parent")
-    proposal.add_argument("--proposed-by", default="user")
+    numbers = argparse.ArgumentParser(add_help=False)
+    numbers.add_argument("numbers", type=int, nargs="+", metavar="number")
     commands.add_parser("run", parents=[common, proposal], help="run one experiment file")
     commands.add_parser(
         "compare-calibration",
         parents=[common, proposal],
         help="run one experiment file with and without calibration",
+    )
+    commands.add_parser(
+        "compare-predictions",
+        parents=[common, numbers],
+        help="show how alike the saved predictions of some attempts are",
+    )
+    commands.add_parser(
+        "combine",
+        parents=[common, attempt, numbers],
+        help="evaluate the mean rank of some attempts' saved predictions as one attempt",
     )
     commands.add_parser("ranking", parents=[common], help="rank this quarter's experiments")
     return parser.parse_args(arguments)
@@ -124,6 +159,8 @@ def _ranking(journal: ExperimentJournal, settings: ResearchSettings) -> dict[str
                 "number": attempt.number,
                 "experiment_id": attempt.experiment_id,
                 "adjusted_sharpe": attempt.adjusted_sharpe,
+                "is_calibrated": attempt.is_calibrated,
+                "members": attempt.members,
                 "beats_chance": attempt.adjusted_sharpe > ranking.chance_threshold,
                 "training_devices": attempt.training_devices,
                 "inference_devices": attempt.inference_devices,

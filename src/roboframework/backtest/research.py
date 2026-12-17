@@ -9,13 +9,15 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 from roboframework.allocation import RateCostModel
+from roboframework.features import PartKind, find_part
+from roboframework.models import Experiment
 
 from .runner import require_run_settings
 from .splits import require_length
 
 _FORMAT = "roboframework.research-settings"
 # 기준 바구니나 성과의 계산을 바꾸면 올린다. 그래야 앞의 결과와 견주지 않는다.
-_FORMAT_VERSION = 2
+_FORMAT_VERSION = 3
 _RATES = ("buy_fee_rate", "sell_fee_rate", "sell_tax_rate")
 _LENGTHS = (
     "gap_days",
@@ -25,6 +27,7 @@ _LENGTHS = (
     "holdout_limit",
     "annualization",
 )
+_CALIBRATED = "calibrated_architectures"
 _AMOUNTS = ("initial_cash", "skip_threshold")
 # 시장 영향을 빼는 회귀는 값이 셋은 있어야 나머지의 크기를 잴 수 있다.
 _MIN_COMPARISON_DAYS = 3
@@ -41,6 +44,7 @@ class ResearchSettings:
 
     cost_model: RateCostModel
     initial_cash: Decimal
+    calibrated_architectures: tuple[str, ...]
     gap_days: int = 210
     comparison_days: int = 252
     holding_count: int = 20
@@ -58,6 +62,7 @@ class ResearchSettings:
         require_run_settings(
             self.initial_cash, self.cost_model, self.skip_threshold, self.annualization
         )
+        object.__setattr__(self, _CALIBRATED, _sorted_names(self.calibrated_architectures))
         for name in _LENGTHS:
             require_length(getattr(self, name), name)
         if self.comparison_days < _MIN_COMPARISON_DAYS:
@@ -75,6 +80,18 @@ class ResearchSettings:
         """값 전체의 SHA-256. 이 값이 다른 결과는 서로 견주지 않는다."""
         return hashlib.sha256(self.to_json().encode("utf-8")).hexdigest()
 
+    def require_calibration_choice(self, experiment: Experiment) -> None:
+        """예측의 크기를 맞추는지가 구조마다 정한 것과 다르면 ValueError."""
+        if not experiment.is_tradable:
+            return
+        architecture = experiment.architecture.name
+        wanted = architecture in self.calibrated_architectures
+        if wanted is not (experiment.calibration is not None):
+            raise ValueError(
+                f"the research settings turn calibration {'on' if wanted else 'off'} for "
+                f"{architecture}; change the experiment's calibration to match"
+            )
+
     def to_json(self) -> str:
         """같은 설정이면 늘 같은 JSON 글."""
         return json.dumps(
@@ -84,6 +101,7 @@ class ResearchSettings:
                 **{name: _plain(getattr(self.cost_model, name)) for name in _RATES},
                 **{name: _plain(getattr(self, name)) for name in _AMOUNTS},
                 **{name: getattr(self, name) for name in _LENGTHS},
+                _CALIBRATED: list(self.calibrated_architectures),
             },
             sort_keys=True,
         )
@@ -100,7 +118,7 @@ class ResearchSettings:
             raise ValueError(
                 f"research settings must have format {(_FORMAT, _FORMAT_VERSION)}, got {found}"
             )
-        names = {"format", "format_version", *_RATES, *_AMOUNTS, *_LENGTHS}
+        names = {"format", "format_version", *_RATES, *_AMOUNTS, *_LENGTHS, _CALIBRATED}
         if content.keys() != names:
             raise ValueError(f"research settings must have exactly the keys {sorted(names)}")
         try:
@@ -108,9 +126,21 @@ class ResearchSettings:
                 cost_model=RateCostModel(**{name: _amount(content[name]) for name in _RATES}),
                 **{name: _amount(content[name]) for name in _AMOUNTS},
                 **{name: content[name] for name in _LENGTHS},
+                calibrated_architectures=content[_CALIBRATED],
             )
         except TypeError as error:
             raise ValueError(f"invalid research settings: {error}") from error
+
+
+def _sorted_names(names: object) -> tuple[str, ...]:
+    if not isinstance(names, tuple | list) or not all(isinstance(name, str) for name in names):
+        raise TypeError(f"{_CALIBRATED} must be a list of names, got {names!r}")
+    if len(set(names)) != len(names):
+        raise ValueError(f"{_CALIBRATED} must not repeat, got {list(names)}")
+    for name in names:
+        # 이름을 잘못 적으면 그 구조가 조용히 꺼진 채로 돈다.
+        find_part(PartKind.ARCHITECTURE, name)
+    return tuple(sorted(names))
 
 
 def _plain(value: Decimal) -> str:

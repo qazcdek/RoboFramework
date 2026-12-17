@@ -139,6 +139,10 @@ class AlignedSeries:
         before, after = self.closes[start], self.closes[end]
         if before is None or after is None:
             raise ValueError("returns need days with trading")
+        return self.change_of_price(before, after, start, end)
+
+    def change_of_price(self, before: float, after: float, start: int, end: int) -> float:
+        """start일의 가격 before에서 end일의 가격 after까지의, 분할에 끊기지 않는 수익률."""
         if not self._share_events:
             return after / before - 1
         # 배율을 처음부터 누적하지 않아야 앞쪽 자료를 얼마나 넣었는지에 따라 값이 달라지지 않는다.

@@ -3,13 +3,17 @@
 @doc: knowledge/semantic/design/Experiments.md#4-결과의-요약
 """
 
+from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import date
 
 from roboframework.backtest import (
     FoldResult,
     PeriodResult,
+    PredictionAgreement,
+    PredictionRun,
     PredictionScore,
+    PredictionTable,
     WalkForwardResult,
 )
 
@@ -28,6 +32,45 @@ def summarize(result: WalkForwardResult) -> dict[str, object]:
     }
 
 
+def summarize_predictions(run: PredictionRun, predictions: PredictionTable) -> dict[str, object]:
+    """학습 없이 예측 표만으로 실행한 결과. 구간마다의 값은 없다.
+
+    @doc: knowledge/semantic/design/Experiments.md#4-결과의-요약
+    """
+    return {
+        "split": _days(asdict(run.split)),
+        "prediction_fingerprint": predictions.fingerprint,
+        "comparison": _period(run.comparison),
+        "whole": _period(run.whole),
+        "folds": [],
+    }
+
+
+def summarize_agreement(
+    agreement: PredictionAgreement, numbers: Sequence[int]
+) -> dict[str, object]:
+    """견준 값에 시도 번호를 붙인다.
+
+    @doc: knowledge/semantic/design/Experiments.md#4-결과의-요약
+    """
+    return {
+        "day_count": agreement.day_count,
+        "shared_universe": agreement.shared_universe,
+        "members": [
+            {"number": number, "rank_correlation": value}
+            for number, value in zip(numbers, agreement.rank_correlations, strict=True)
+        ],
+        "pairs": [
+            {
+                "numbers": [numbers[pair.first], numbers[pair.second]],
+                "prediction_correlation": pair.prediction_correlation,
+                "co_movement": pair.co_movement,
+            }
+            for pair in agreement.pairs
+        ],
+    }
+
+
 def _period(period: PeriodResult | None) -> dict[str, object] | None:
     if period is None:
         return None
@@ -38,7 +81,7 @@ def _period(period: PeriodResult | None) -> dict[str, object] | None:
         "end": records[-1].day.isoformat(),
         "adjusted_sharpe": period.adjusted_sharpe,
         "choice_count": period.choice_count,
-        "total_return": float(records[-1].equity / backtest.initial_equity - 1),
+        **asdict(period.costs),
         "index_return": float(records[-1].index_value / backtest.initial_index - 1),
         "metrics": asdict(backtest.metrics),
         "references": {

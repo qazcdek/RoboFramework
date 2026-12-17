@@ -539,6 +539,8 @@ def _check_target(part: Target, params: Parameters) -> None:
     require_name(part.prediction_name(params), "prediction name")
     if part.horizon_days(params) < 1:
         raise PartCheckError("horizon_days must be at least 1")
+    if part.answer_days(params) != part.horizon_days(params) + int(part.buys_at_next_open):
+        raise PartCheckError("answer_days must follow from horizon_days and buys_at_next_open")
     days = _target_examples(part, params).days
     answers = _check_order(range(len(days)), lambda number: _label(part, params, days[number]))
     for number, example in enumerate(days):

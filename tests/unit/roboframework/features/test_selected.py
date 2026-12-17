@@ -147,6 +147,11 @@ class TestComputeSelectedFeatures:
             trading_days, series, [day], rates={day: Decimal(365)}, **options
         )
         assert rows[day][make_stock(1)]["risk_free_return_5d"] == pytest.approx(0.07)
+        # 하루는 달력으로 1.4일이다. 정수로 내리면 0.01이 된다.
+        rows = compute_selected_features(
+            trading_days, series, [day], rates={day: Decimal(365)}, **options | {"horizon_days": 1}
+        )
+        assert rows[day][make_stock(1)]["risk_free_return_1d"] == pytest.approx(0.014)
         with pytest.raises(ValueError, match="risk-free"):
             compute_selected_features(trading_days, series, [day], rates={}, **options)
 

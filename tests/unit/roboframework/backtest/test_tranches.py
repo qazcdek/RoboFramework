@@ -18,6 +18,7 @@ from roboframework.backtest import (
     run_tranches,
     run_walk_forward,
 )
+from roboframework.features import PartChoice
 
 NAME = "fake_prediction"
 COSTS = RateCostModel(
@@ -31,7 +32,7 @@ def test_schedule_chooses_one_tranche_at_a_time() -> None:
     @doc: knowledge/semantic/design/Backtest.md#56-몫으로-나눈-매매
     """
     schedule = TrancheSchedule(horizon_days=20, count=4)
-    assert (schedule.step_days, schedule.holding_days) == (5, 20)
+    assert schedule.step_days == 5
     assert schedule.offsets == (0, 5, 10, 15)
     days = range(200)
     assert schedule.choice_days(days[:101]) == [85, 90, 95, 100]
@@ -39,13 +40,26 @@ def test_schedule_chooses_one_tranche_at_a_time() -> None:
     assert schedule.choice_days(days[:106]) == [90, 95, 100, 105]
     for stop in range(21, 60):
         assert min(schedule.choice_days(days[:stop])) >= stop - 20
-    uneven = TrancheSchedule(horizon_days=63, count=4)
-    assert (uneven.step_days, uneven.holding_days, uneven.offsets) == (15, 60, (0, 15, 30, 45))
     assert TrancheSchedule(horizon_days=20, count=1).choice_days(days[:105]) == [100]
-    with pytest.raises(ValueError, match="cannot be split"):
-        TrancheSchedule(horizon_days=3, count=4)
+    for horizon, count in ((3, 4), (63, 4)):
+        with pytest.raises(ValueError, match="cannot be split"):
+            TrancheSchedule(horizon_days=horizon, count=count)
     with pytest.raises(ValueError, match="no choice"):
         schedule.choice_days(days[:15])
+
+
+@pytest.mark.parametrize(
+    ("horizon", "count"), [(1, 1), (2, 2), (3, 3), (5, 5), (10, 5), (20, 4), (63, 7)]
+)
+def test_tranche_count_fits_the_horizon(horizon: int, count: int) -> None:
+    """적어도 네 몫으로 나누되, 몫마다 정확히 예측 기간만큼 들게 수를 맞춘다.
+
+    @doc: knowledge/semantic/design/Backtest.md#56-몫으로-나눈-매매
+    """
+    schedule = TrancheSchedule.at_least(horizon, 4)
+    assert schedule == TrancheSchedule(horizon_days=horizon, count=count)
+    assert schedule.step_days * schedule.count == horizon
+    assert TrancheSchedule.at_least(horizon, 1).count == 1
 
 
 @pytest.fixture
@@ -79,7 +93,7 @@ def strategies(source: object, fake_policy: Callable) -> Callable[..., list[Mode
             ModelStrategy(
                 predictions=table,
                 policy=fake_policy(),
-                rebalance_days=schedule.holding_days,
+                rebalance_days=schedule.horizon_days,
                 offset=offset,
             )
             for offset in schedule.offsets
@@ -114,6 +128,8 @@ def test_merged_result_is_the_sum_of_separate_accounts(
 
     assert merged.initial_equity == 100_000_000
     assert merged.total_cost == sum(one.total_cost for one in alone) > 0
+    assert sum(merged.costs.values()) == merged.total_cost
+    assert merged.costs.keys() <= merged.trades.keys()
     for number, record in enumerate(merged.records):
         same = [one.records[number] for one in alone]
         for name in ("equity", "cash", "buy_amount", "sell_amount"):
@@ -191,8 +207,8 @@ def test_walk_forward_and_references_use_tranches(
     one, four = call(1), call(4)
     for day in one.returns:
         assert one.predictions.on(day) == four.predictions.on(day)
-    # 5일을 네 몫으로 나누면 날마다 한 몫씩 고른다.
-    assert four.comparison.choice_count == 40 + 3
+    # 5일은 다섯 몫이 되어 날마다 한 몫씩 고른다.
+    assert four.comparison.choice_count == 40 + 4
     assert len(four.comparison.backtest.trades) == 40
     assert len(one.comparison.backtest.trades) <= 9
     low = four.comparison.references.low_volatility.metrics
@@ -202,5 +218,54 @@ def test_walk_forward_and_references_use_tranches(
     assert four.folds[0].validation.selection.pair_count > (
         one.folds[0].validation.selection.pair_count
     )
-    with pytest.raises(ValueError, match="cannot be split"):
-        call(6)
+    # 예측 기간보다 많은 몫을 정해도 날마다 한 몫씩이다.
+    assert call(6).comparison == four.comparison
+
+
+def test_twenty_day_result_is_unchanged(
+    market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable
+) -> None:
+    """20일을 예측하는 실험의 결과가, 짧은 예측 기간을 다루기 전에 잰 값과 같다.
+
+    @doc: knowledge/semantic/design/Backtest.md#56-몫으로-나눈-매매
+    """
+    source = market_data(random_walk(12, 490), index=[1000 + day for day in range(490)])
+    result = run_walk_forward(
+        data=source,
+        as_of=source.days[-1] + timedelta(days=100),
+        experiment=experiment(
+            training_days=60,
+            validation_days=40,
+            target=PartChoice("forward_return", {"horizon_days": 20}),
+        ),
+        settings=settings(
+            gap_days=50,
+            comparison_days=100,
+            tranche_count=4,
+            cost_model=RateCostModel(
+                buy_fee_rate=Decimal("0.00015"),
+                sell_fee_rate=Decimal("0.00015"),
+                sell_tax_rate=Decimal("0.002"),
+            ),
+        ),
+    )
+    # 아래 값은 모두 커밋 0cc364f의 코드로 잰 것이다.
+    assert result.experiment.id.startswith("cfefce2cc205")
+    for period, sharpe, choices, equity, cost, low_volatility in (
+        (result.comparison, 2.5989669992455946, 24, "104782925.17370", "581770.82630", -0.127303),
+        (result.whole, 1.353677053443639, 52, "102667625.86800", "1244070.13200", -0.056594),
+    ):
+        backtest = period.backtest
+        assert period.adjusted_sharpe == pytest.approx(sharpe)
+        assert period.choice_count == choices
+        assert backtest.records[-1].equity == Decimal(equity)
+        assert backtest.total_cost == Decimal(cost)
+        low = period.references.low_volatility.total_return
+        assert low == pytest.approx(low_volatility, abs=1e-6)
+    assert [item.validation.correlation.mean for item in result.folds] == pytest.approx(
+        [0.1433566, 0.1895105, -0.2255245, 0.0819930, 0.2737762, 0.1132867], abs=1e-6
+    )
+    first = list(result.predictions.days.values())[0]
+    assert list(first.values())[:3] == pytest.approx(
+        [-0.015335544382, -0.012071347206, -0.000728165629], abs=1e-11
+    )

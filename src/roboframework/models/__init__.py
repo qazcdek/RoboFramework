@@ -29,7 +29,12 @@ from .experiment import (
     write_experiment,
 )
 from .experiment_folder import load_experiment_model, save_experiment_model
-from .experiment_model import ExperimentModel, compute_experiment_features, train_experiment
+from .experiment_model import (
+    ExperimentModel,
+    compute_experiment_features,
+    compute_experiment_future_returns,
+    train_experiment,
+)
 from .manifest import (
     DataRequirement,
     Evaluation,
@@ -116,6 +121,7 @@ __all__ = [
     "choose_device",
     "compare_errors",
     "compute_experiment_features",
+    "compute_experiment_future_returns",
     "correlate_predictions",
     "experiment_from_json",
     "experiment_to_json",

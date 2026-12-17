@@ -254,8 +254,11 @@
 - 2026-12-17: 이어서 시작했다. 종목·테마 파일 서버(`new.real.download.dws.co.kr`)는 이 네트워크에서 TCP 연결만 되고 HTTP와 HTTPS 모두 응답이 없다. 같은 네트워크에서 `https://1.1.1.1`도 응답이 없고 한국투자증권 API와 공공데이터포털의 포트는 열린다. 네트워크가 거르는지 서버가 막는지는 다른 네트워크에서 받아 봐야 안다.
 - 2026-12-17: 작은 CNN에 약한 알파 셋(26번, 밤사이 수익률, 변동성 수축)의 60일 흐름을 순위로 더한 실험을 시작했다(E399).
 - 2026-12-17: 지금의 예측 대상은 t일 종가에서 재지만 매매는 다음 날 시가에 한다. 1거래일 예측에서는 살 수 없는 밤사이 수익률이 정답에 들어가므로 예측 대상을 더 만들어야 한다. 날마다 모두 바꾸면 비용은 하루 약 0.23%(수수료 0.015%씩, 매도세 0.2%)다.
+- 2026-12-17: 다음 날 시가에서 재는 예측 대상, 1·5거래일 예측, 모델별 보정 설정, 예측 표의 저장과 합치기를 수락했다(E476). 평가자가 HEAD와 견줘 20일 실험의 값이 같고, 학습 끝과 검증 첫날의 정답이 1일과 5일 모두 겹치지 않는 것을 확인했다. 연구 설정의 판이 3이 되어 순위를 새로 시작한다. 실험 파일 넷(`h1_linear`, `h1_boost`, `h5_linear`, `h5_boost`)을 만들어 두었다.
+- 2026-12-17: 백테스트가 상한가로 잠긴 종목을 산 것으로 쳐서, 새 순위를 시작하기 전에 고친다(E477).
 
 ### 결정 사항
+- 합친 예측은 순서를 순위의 평균으로, 살지와 크기를 모델들의 예측 평균으로 정한다. 어느 모델도 좋게 보지 않은 종목을 사지 않기 위해서다(리드가 정함, E261과 E267을 따름).
 - 예측 크기의 보정은 기준을 통과한 모델(선형, 부스팅)만 켠다. 자기 개선 순환이 만들어지면 거기서 조절한다(사용자 결정, E438).
 - 1거래일과 5거래일 예측을 실험하고 단타에 특화한다(사용자 결정, E439, S29).
 - 예측 기간이 몫의 수로 나누어지지 않을 만큼 짧으면 몫의 수를 예측 기간에 맞춘다(리드가 정함).
@@ -352,6 +355,24 @@
 - `tests/unit/roboframework/models/test_experiment.py`
 - `tests/unit/roboframework/models/test_experiment_model.py`
 - `tests/unit/roboframework/models/test_part_checks.py`
+- `src/roboframework/backtest/runner.py`
+- `src/roboframework/backtest/tranches.py`
+- `src/roboframework/models/_time_blocks.py`
+- `src/roboframework/models/boosted_trees.py`
+- `src/roboframework/models/small_cnn.py`
+- `tests/unit/roboframework/backtest/test_kelly.py`
+- `tests/unit/roboframework/backtest/test_metrics.py`
+- `tests/unit/roboframework/backtest/test_runner.py`
+- `tests/unit/roboframework/backtest/test_tranches.py`
+- `tests/unit/roboframework/models/small_cnn_cases.py`
+- `tests/unit/roboframework/models/test_boosted_trees.py`
+- `src/roboframework/backtest/combination.py`
+- `src/roboframework/experiments/combination.py`
+- `src/roboframework/experiments/prediction_file.py`
+- `tests/unit/roboframework/backtest/test_combination.py`
+- `tests/unit/roboframework/experiments/test_combination.py`
+- `tests/unit/roboframework/experiments/test_prediction_file.py`
+- `tests/unit/roboframework/models/test_short_horizons.py`
 
 ## M2-T7 예측값으로 목표 비중을 내는 단순 정책으로 처음부터 끝까지 백테스트
 
@@ -611,7 +632,7 @@
 ## M2-T11 시장과 테마의 장세 지표를 조사하고 실험 틀에서 시험
 
 - 시작일: 2026-12-17
-- 관련 이슈: I48
+- 관련 이슈: I48, I51
 - 근거 문서: [통계량 설계](../semantic/design/Features.md), [투자 모델 설계](../semantic/design/Models.md)
 - 참고 자료: [공개 alpha·기술 지표·매매 규칙 목록](../../reference/research/공개알파목록.md), [장세 지표 목록](../../reference/research/장세지표목록.md)
 
@@ -627,10 +648,13 @@
 - 2026-12-17: 테마·업종 원본을 받는 코드와 날짜별로 저장하는 코드를 수락했다(E449, E456). data는 두 번 반려했다(E450, E453). 파일 서버가 응답하지 않아 실제로 받은 것은 아직 없다. 날마다 받는 일은 수집 서비스(M2-T2)가 맡는다.
 - 2026-12-17: 다른 네트워크에서 파일 넷을 받아 저장했다(E457, E458). 평소 네트워크는 이 파일 서버를 막는다. 종목 파일 둘은 그날 07:35에 만든 것이고, 코스피200과 코스닥150의 구성이 200개와 150개로 읽혀 칸 위치가 맞다.
 - 2026-12-17: **테마 파일은 거의 갱신되지 않는다.** 압축 안의 날짜가 2025-11-06이다. 테마 302개, 종목 2,333개이고 그 가운데 2,067개가 지금 상장된 주권이다. 2025-11-06 뒤에 상장일이 있는 주권 129개 가운데 15개만 들어 있고, "신규 상장주" 69개 가운데 지금도 상장된 것의 상장일은 2018~2020년이다. 업종 이름 파일은 2026-05-21에 만든 것이다. 그래서 빠진 날의 손실은 작고, 테마의 장세를 재는 자료로는 약하다. 날마다 바뀌는 것은 종목 파일의 업종 코드와 지수 구성이다.
+- 2026-12-17: 테마 공급원을 조사해 참고 자료에 넣었다(E468). 한국투자증권의 ETF 구성 조회가 국내 테마 ETF의 종목과 비중을 30개까지 주는 것을 확인했다.
 
 ### 결정 사항
 - 없음
 - 테마·업종 파일은 받은 원본 그대로 날짜마다 저장하고, 날마다 받는 일은 수집 서비스에 넣는다(사용자 결정, E436, E437).
+- 테마 정보와 주가로 묶은 종목군은 독립된 자료로 쓰고, 테마 정보는 수집기가 정기적으로 받는다(사용자 결정, E459, S30). 종목·날짜마다 어떤 테마 파일을 알고 있었는지는 받은 시각으로 가리고, 받기 전의 날에는 쓰지 않는다(리드가 정함).
+- 테마는 테마 ETF가 담은 종목으로 한국부터 모으고, 두 나라에 함께 쓸 분류표를 우리가 둔다. 미국은 M7에서 잇는다(사용자 결정, E469).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -650,3 +674,29 @@
 - `tests/unit/roboframework/storage/test_master_files.py`
 - `tests/unit/roboframework/collector/test_master_collector.py`
 - `reference/api/kis/종목마스터파일.md`
+- `reference/research/테마공급원.md`
+
+## M2-T8 통계량과 예측값으로 강화학습 매매 정책을 학습하고 백테스트
+
+- 시작일: 2026-12-17
+- 근거 문서: [투자 모델 설계](../semantic/design/Models.md), [백테스트 설계](../semantic/design/Backtest.md)
+- 참고 자료: [켈리 원칙 조사 메모](../../reference/research/켈리원칙.md)
+
+### 계획
+- 먼저 가운데 층인 포트폴리오 전략의 공통 모양과 명세를 설계하고 만든다. 그 위에서 강화학습이 포트폴리오와 현금의 비중을 정한다(S28).
+- 포트폴리오 전략은 비용을 못 버는 매매를 막고, 비중에 따라 일부를 사고 일부를 판다.
+
+### 진행 기록
+- 2026-12-17: 사용자가 세 층(E434), 일부 매수와 일부 매도(E440), 비용을 막는 두 방법(E464)을 정했다. models에 설계를 맡겼다(E465).
+
+### 결정 사항
+- 비용을 못 버는 매매는 새로 사는 기준을 먼저 만들고, 목표 비중으로 조금씩 옮기는 매매를 더해 각각의 효과를 잰다(사용자 결정, E464).
+
+### 변경 파일
+- `knowledge/prospective/Roadmap.md`
+- `projinit.toml`
+- `knowledge/episodic/Ongoing.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/episodic/Events-M2.md`
+- `knowledge/semantic/design/Portfolio.md`
+- `knowledge/index.md`

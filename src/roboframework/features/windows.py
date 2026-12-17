@@ -40,7 +40,7 @@ RISK_PREMIUM_NAME = f"forward_risk_premium_{PREDICTION_DAYS}d"
 
 
 def calendar_days(horizon_days: int) -> int:
-    """거래일 수를 한 주 5거래일로 보고 바꾼 달력 날짜.
+    """거래일 수를 한 주 5거래일로 보고 바꾼 달력 날짜. 하루가 안 되는 몫은 버린다.
 
     @doc: knowledge/semantic/design/Features.md#85-필요한-변경
     """

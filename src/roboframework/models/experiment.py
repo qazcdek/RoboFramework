@@ -95,9 +95,9 @@ class Experiment:
         self._require_features(self._architecture, self.architecture)
         self._architecture.check_columns(self.columns, self.architecture.params)
         for name in ("training_days", "validation_days"):
-            if getattr(self, name) <= self.horizon_days:
+            if getattr(self, name) <= self.answer_days:
                 raise ValueError(
-                    f"{name} must be more than horizon_days {self.horizon_days}, "
+                    f"{name} must be more than the {self.answer_days} days until the answer, "
                     f"got {getattr(self, name)}"
                 )
 
@@ -111,8 +111,8 @@ class Experiment:
             raise ValueError("calibration needs a target that can be traded")
         if any(column.scope is ColumnScope.UNIVERSE for column in self.columns):
             raise ValueError("calibration cannot be used with features of the whole universe")
-        # 정답이 없는 마지막 예측 기간만큼의 날은 배우지 못한다.
-        needed = (MIN_HORIZONS + 1) * self.horizon_days
+        # 정답이 아직 없는 마지막 날들은 배우지 못한다.
+        needed = (MIN_HORIZONS + 1) * self.answer_days
         if self.training_days < needed:
             raise ValueError(
                 f"calibration needs training_days of at least {needed}, got {self.training_days}"
@@ -172,16 +172,21 @@ class Experiment:
 
     @property
     def uses_full_bars(self) -> bool:
-        """시가·고가·저가가 필요한 통계량을 골랐으면 참."""
-        return any(
+        """시가·고가·저가가 필요한 통계량이나 예측 대상을 골랐으면 참."""
+        return self._target.buys_at_next_open or any(
             cast(Feature, find_part(PartKind.FEATURE, choice.name)).uses_full_bars(choice.params)
             for choice in self.features
         )
 
     @property
     def horizon_days(self) -> int:
-        """예측 기간(거래일). 다시 고르는 주기이기도 하다."""
+        """들고 있는 기간(거래일). 다시 고르는 주기와 무위험 수익률에 쓴다."""
         return self._target.horizon_days(self.target.params)
+
+    @property
+    def answer_days(self) -> int:
+        """정답을 알기까지 그날 뒤로 필요한 거래일 수. 학습과 검증의 간격에 쓴다."""
+        return self._target.answer_days(self.target.params)
 
     @property
     def is_tradable(self) -> bool:

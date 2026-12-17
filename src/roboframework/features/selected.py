@@ -24,7 +24,7 @@ from .parts import (
 )
 from .sequence import FeatureValue, FloatSequence
 from .series import Calendar, DailySeries, align_all
-from .windows import calendar_days, risk_free_name
+from .windows import risk_free_name
 
 
 def compute_selected_features(
@@ -151,4 +151,5 @@ def _risk_free(rates: Mapping[date, Decimal], day: date, horizon_days: int) -> f
     if day not in rates:
         raise ValueError(f"no risk-free rate on {day}")
     rate = require_decimal(rates[day], "risk-free rate")
-    return float(rate * calendar_days(horizon_days) / (100 * 365))
+    # 달력 날짜를 정수로 내리면 1거래일의 금리가 실제보다 약 30% 작아진다.
+    return float(rate * (horizon_days * 7) / (5 * 100 * 365))

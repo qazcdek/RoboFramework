@@ -76,3 +76,14 @@ class TrainingExamples:
     columns: tuple[Column, ...]
     horizon_days: int
     days: tuple[ExampleDay, ...]
+    # 정답을 알기까지 필요한 거래일 수. 주지 않으면 예측 기간과 같다.
+    answer_days: int = 0
+
+    def __post_init__(self) -> None:
+        if self.answer_days == 0:
+            object.__setattr__(self, "answer_days", self.horizon_days)
+        if self.answer_days < self.horizon_days:
+            raise ValueError(
+                f"answer_days must be at least horizon_days {self.horizon_days}, "
+                f"got {self.answer_days}"
+            )

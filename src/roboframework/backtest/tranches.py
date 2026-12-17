@@ -24,11 +24,22 @@ class TrancheSchedule:
     def __post_init__(self) -> None:
         require_length(self.horizon_days, "horizon_days")
         require_length(self.count, "count")
-        if self.count > self.horizon_days:
+        if self.horizon_days % self.count:
             raise ValueError(
-                f"a horizon of {self.horizon_days} days cannot be split into "
+                f"a horizon of {self.horizon_days} days cannot be split evenly into "
                 f"{self.count} tranches"
             )
+
+    @classmethod
+    def at_least(cls, horizon_days: int, count: int) -> "TrancheSchedule":
+        """예측 기간을 나누어떨어지게 하는, count 이상의 가장 적은 몫. 기간이 더 짧으면 날마다 하나다."""
+        require_length(horizon_days, "horizon_days")
+        require_length(count, "count")
+        exact = next(
+            (number for number in range(count, horizon_days) if horizon_days % number == 0),
+            horizon_days,
+        )
+        return cls(horizon_days=horizon_days, count=exact)
 
     @property
     def step_days(self) -> int:
@@ -36,17 +47,12 @@ class TrancheSchedule:
         return self.horizon_days // self.count
 
     @property
-    def holding_days(self) -> int:
-        """몫 하나가 다시 고르는 주기."""
-        return self.step_days * self.count
-
-    @property
     def offsets(self) -> tuple[int, ...]:
-        """몫마다 고르는 날의 번호를 주기로 나눈 나머지."""
-        return tuple(range(0, self.holding_days, self.step_days))
+        """몫마다 고르는 날의 번호를 예측 기간으로 나눈 나머지."""
+        return tuple(range(0, self.horizon_days, self.step_days))
 
     def choice_days(self, trading_days: Sequence[date]) -> list[date]:
         """마지막 거래일까지 몫마다 마지막으로 고른 날. 이른 날부터다."""
         return sorted(
-            find_choice_day(trading_days, self.holding_days, offset) for offset in self.offsets
+            find_choice_day(trading_days, self.horizon_days, offset) for offset in self.offsets
         )

@@ -162,8 +162,8 @@ def test_experiment_shows_the_range_next_to_the_real_share(
     for item in result.folds:
         days = [position(one.day) for one in item.kelly]
         first, last = position(item.fold.validation_start), position(item.fold.validation_end)
-        # 5일을 두 몫으로 나누면 이틀마다 고른다.
-        assert days == [day for day in range(first, last + 1) if day % 2 == 0]
+        # 5일을 나누면 다섯 몫이라 날마다 고른다.
+        assert days == list(range(first, last + 1))
         for one in item.kelly:
             row = result.predictions.on(one.day)
             chosen = sorted((value for value in row.values() if value > 0), reverse=True)[:3]

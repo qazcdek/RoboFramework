@@ -119,4 +119,5 @@ def settings() -> ResearchSettings:
         comparison_days=40,
         holding_count=3,
         tranche_count=2,
+        calibrated_architectures=(),
     )

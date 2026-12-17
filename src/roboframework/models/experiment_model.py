@@ -5,7 +5,7 @@
 
 import math
 import statistics
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import cast
@@ -26,7 +26,7 @@ from roboframework.features import (
     find_part,
     risk_free_name,
 )
-from roboframework.features.future import compute_future_returns
+from roboframework.features.future import compute_future_open_returns, compute_future_returns
 from roboframework.market import AssetClass, BarInterval, Instrument, Market
 
 from .architecture import (
@@ -170,6 +170,21 @@ def compute_experiment_features(
     )
 
 
+def compute_experiment_future_returns(
+    experiment: Experiment,
+    trading_days: Sequence[date],
+    series: Mapping[Instrument, DailySeries],
+    universes: Mapping[date, Collection[Instrument]],
+) -> dict[date, dict[Instrument, float]]:
+    """실험의 예측 대상이 재는 방법으로 구한 앞으로의 수익률. 학습과 채점의 정답으로만 쓴다.
+
+    @doc: knowledge/semantic/design/Models.md#1113-다른-패키지가-쓰는-것
+    """
+    target = cast(Target, find_part(PartKind.TARGET, experiment.target.name))
+    compute = compute_future_open_returns if target.buys_at_next_open else compute_future_returns
+    return compute(trading_days, series, universes, horizon_days=experiment.horizon_days)
+
+
 def train_experiment(
     experiment: Experiment,
     trading_days: Sequence[date],
@@ -196,12 +211,12 @@ def train_experiment(
     # 장치를 쓸 수 없으면 오래 걸리는 통계량 계산 전에 알린다.
     use = choose_architecture_device(architecture, device)
     horizon = experiment.horizon_days
-    days = training_day_range(trading_days, start, end, horizon)
+    days = training_day_range(trading_days, start, end, experiment.answer_days)
     computed = _compute(experiment, trading_days, series, days, rates if is_calibrated else None)
     features = {day: rows for day, rows in computed.items() if rows}
     if not features:
         raise ValueError(f"no day from {start} to {end} has both a universe and an answer")
-    returns = compute_future_returns(trading_days, series, features, horizon_days=horizon)
+    returns = compute_experiment_future_returns(experiment, trading_days, series, features)
     columns = experiment.columns
     target = cast(Target, find_part(PartKind.TARGET, experiment.target.name))
     examples = []
@@ -222,7 +237,12 @@ def train_experiment(
     def fit(chosen: Sequence[ExampleDay]) -> FittedModel:
         return fit_architecture(
             architecture,
-            TrainingExamples(columns=columns, horizon_days=horizon, days=tuple(chosen)),
+            TrainingExamples(
+                columns=columns,
+                horizon_days=horizon,
+                answer_days=experiment.answer_days,
+                days=tuple(chosen),
+            ),
             experiment.architecture.params,
             experiment.seed,
             use.device,
@@ -279,14 +299,14 @@ def _predict_unlearned_days(
     experiment: Experiment,
 ) -> list[Sequence[float]]:
     """네 토막을 하나씩 빼고 배워, 날마다 그날을 배우지 않은 모델의 예상 수익률을 구한다."""
-    needed = MIN_HORIZONS * experiment.horizon_days
+    needed = MIN_HORIZONS * experiment.answer_days
     if len(examples) < needed:
         raise ValueError(
             f"calibration needs at least {needed} training days with answers, "
             f"got {len(examples)}; use longer training_days"
         )
     predictions: list[Sequence[float]] = []
-    for block in split_time_blocks(len(examples), experiment.horizon_days):
+    for block in split_time_blocks(len(examples), experiment.answer_days):
         fitted = fit([examples[number] for number in block.learning])
         for number in block.stopping:
             day = examples[number].features

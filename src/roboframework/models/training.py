@@ -215,7 +215,7 @@ def fit_coefficients(features: _DailyFeatures, targets: _DailyTargets) -> dict[s
 
 
 def training_day_range(
-    trading_days: Sequence[date], start: date, end: date, horizon_days: int
+    trading_days: Sequence[date], start: date, end: date, answer_days: int
 ) -> Sequence[date]:
     """start부터, 정답이 end 안에서 끝나는 마지막 날까지의 거래일.
 
@@ -224,7 +224,7 @@ def training_day_range(
     first, last = _position(trading_days, start, "start"), _position(trading_days, end, "end")
     if first > last:
         raise ValueError(f"start {start} must not be after end {end}")
-    return trading_days[first : max(last + 1 - horizon_days, first)]
+    return trading_days[first : max(last + 1 - answer_days, first)]
 
 
 def correlate_predictions(

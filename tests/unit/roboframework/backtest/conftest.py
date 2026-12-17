@@ -186,6 +186,7 @@ def make_settings(**overrides: object) -> ResearchSettings:
         "comparison_days": 40,
         "holding_count": 3,
         "tranche_count": 1,
+        "calibrated_architectures": (),
     }
     return ResearchSettings(**(arguments | overrides))
 

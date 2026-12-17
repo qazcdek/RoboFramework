@@ -15,8 +15,10 @@ from roboframework.backtest import (
     DailyMarketData,
     DailyQuote,
     PastMarketData,
+    PredictionTable,
     WalkForwardResult,
     daily_returns,
+    run_predictions,
     run_walk_forward,
     train_final_model,
 )
@@ -238,7 +240,8 @@ def test_answers_end_before_the_first_prediction(
     first = result.folds[0].fold
     learned = position(first.training_end)
     early = [day for day in result.predictions.days if day < first.validation_start]
-    assert len(early) == tranche_count
+    # 5일은 적어도 네 몫으로 나누면 다섯 몫이다.
+    assert len(early) == {1: 1, 4: 5}[tranche_count]
     assert learned < position(early[0])
     # 학습 끝 뒤의 시세를 모두 바꿔도 첫 모델이 같다. 학습 끝의 시세는 정답에 쓰인다.
     for stop, is_same in ((learned + 1, True), (learned, False)):
@@ -323,6 +326,127 @@ def test_untradable_target_is_only_scored_by_rank(
     for item in result.folds:
         assert item.validation.correlation.mean is not None
         assert (item.validation.universe, item.total_return, item.index_return) == (None,) * 3
+
+
+@pytest.mark.parametrize(("horizon", "tranches"), [(1, 1), (5, 5)])
+def test_returns_from_the_next_open(
+    market_data: Callable,
+    random_walk: Callable,
+    experiment: Callable,
+    settings: Callable,
+    horizon: int,
+    tranches: int,
+) -> None:
+    """다음 날 시가에서 재면 정답에 하루가 더 들고, 들고 있는 날은 그대로다.
+
+    @doc: knowledge/semantic/design/Backtest.md#62-워크포워드
+    """
+    prices = random_walk(12, DAYS)
+    other = random_walk(12, DAYS, seed=2)
+    source = market_data(prices)
+    target = PartChoice("forward_open_return", {"horizon_days": horizon})
+    short = experiment(target=target)
+    assert (short.horizon_days, short.answer_days) == (horizon, horizon + 1)
+
+    def call(data: object, **changes: object) -> WalkForwardResult:
+        return run_walk_forward(
+            data=_WideBars(data),
+            as_of=source.days[-1] + timedelta(days=100),
+            experiment=short,
+            settings=settings(**({"tranche_count": 4, "gap_days": 40} | changes)),
+        )
+
+    result = call(source)
+    position = source.days.index
+    open_end = position(result.split.open_end)
+    first = result.folds[0].fold
+    learned = position(first.training_end)
+    for item in result.folds:
+        between = position(item.fold.validation_start) - position(item.fold.training_end)
+        assert between == short.answer_days + 1
+    early = [day for day in result.predictions.days if day < first.validation_start]
+    assert len(early) == tranches
+    assert learned < position(early[0])
+    # 날마다 고르고, 정답이 열린 구간 안에서 나오는 날까지만 채점한다.
+    assert result.comparison.choice_count == 40 + tranches - 1
+    assert position(max(result.returns)) == open_end - short.answer_days
+    day = max(result.returns)
+    for item, value in result.returns[day].items():
+        opens = [
+            _WideBars(source).quotes(source.days[position(day) + after])[item].bar.open
+            for after in (1, 1 + horizon)
+        ]
+        assert value == pytest.approx(float(opens[1] / opens[0] - 1))
+    # 학습 끝 뒤의 시세를 모두 바꿔도 첫 모델이 같다. 학습 끝의 시가는 정답에 쓰인다.
+    for stop, is_same in ((learned + 1, True), (learned, False)):
+        changed = {i: series[:stop] + other[i][stop:] for i, series in prices.items()}
+        after = call(market_data(changed)).folds[0]
+        assert (after.training == result.folds[0].training) is is_same
+    # 통계량 창과 정답 H + 1일이 간격에 들어가야 한다.
+    needed = short.window + horizon + 1
+    with pytest.raises(ValueError, match=f"need {needed} days"):
+        call(source, gap_days=needed - 1)
+
+
+def test_saved_predictions_give_the_same_result(
+    market_data: Callable, random_walk: Callable, run: Callable, settings: Callable
+) -> None:
+    """예측 표만으로 실행해도 워크포워드와 같고, 열린 구간을 벗어나거나 모자란 표는 거부한다.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+    source = market_data(random_walk(12, DAYS))
+    result = run(source)
+    source.requested.clear()
+
+    def call(days: Mapping, start: date, **changes: object) -> object:
+        return run_predictions(
+            data=source,
+            as_of=source.days[-1] + timedelta(days=100),
+            predictions=PredictionTable(
+                prediction_name=result.predictions.prediction_name, days=days
+            ),
+            horizon_days=HORIZON,
+            start=start,
+            settings=settings(**changes),
+        )
+
+    days = result.predictions.days
+    start = result.folds[0].fold.validation_start
+    again = call(days, start)
+    assert (again.split, again.comparison, again.whole) == (
+        result.split,
+        result.comparison,
+        result.whole,
+    )
+    assert max(source.requested) == result.split.open_end
+    beyond = source.days[source.days.index(result.split.open_end) + 1]
+    last = days[result.split.open_end]
+    with pytest.raises(ValueError, match="must end on"):
+        call({**days, beyond: last}, start)
+    with pytest.raises(ValueError, match="must end on"):
+        call({}, start)
+    with pytest.raises(ValueError, match="no prediction was made"):
+        call({day: row for day, row in days.items() if day >= start}, start)
+    with pytest.raises(ValueError, match="comparison period"):
+        call(days, start, comparison_days=151)
+
+
+def test_first_training_day_may_come_before_the_first_choice(
+    market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable
+) -> None:
+    """첫 구간이 시세의 첫 며칠에서 시작해, 아직 고른 적이 없는 몫이 있어도 돈다.
+
+    @doc: knowledge/semantic/design/Backtest.md#55-modelstrategy
+    """
+    source = market_data(random_walk(12, DAYS))
+    result = run_walk_forward(
+        data=source,
+        as_of=source.days[-1] + timedelta(days=100),
+        experiment=experiment(training_days=34),
+        settings=settings(tranche_count=5),
+    )
+    assert source.days.index(result.folds[0].fold.training_start) == 0
 
 
 class _WideBars(DailyMarketData):

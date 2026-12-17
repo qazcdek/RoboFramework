@@ -192,6 +192,7 @@ class TestCheckPart:
             (PartKind.FEATURE, "formula_path", {"days": 20, "text": "ts_rank(rank(low),9)"}),
             (PartKind.TARGET, "forward_return", {"horizon_days": 20}),
             (PartKind.TARGET, "forward_excess_return", {"horizon_days": 20}),
+            (PartKind.TARGET, "forward_open_return", {"horizon_days": 1}),
             (PartKind.ARCHITECTURE, "rank_linear", {}),
             (PartKind.ARCHITECTURE, "rank_linear_with_average", {"uses_market_trend": False}),
             (PartKind.ARCHITECTURE, "rank_linear_with_average", {"uses_market_trend": True}),

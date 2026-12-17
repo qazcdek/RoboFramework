@@ -515,9 +515,9 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 | --- | --- |
 | [Column](../../../src/roboframework/features/table.py#Column) | `name`(열 이름), `scope`. `scope`는 `"stock"`(종목마다 다른 값) 또는 `"universe"`(종목군 전체에 값 하나)다. |
 | [FeatureDay](../../../src/roboframework/features/table.py#FeatureDay) | 하루의 종목군 전체. `columns`(`Column`의 튜플), `stock_rows`(종목마다 한 줄, `"stock"` 열의 순서대로)와 `universe_values`(`"universe"` 열의 순서대로 하루에 하나) |
-| [TrainingExamples](../../../src/roboframework/features/table.py#TrainingExamples) | `columns`, `horizon_days`(정답의 예측 기간), `days`(이른 날부터. 하루는 [ExampleDay](../../../src/roboframework/features/table.py#ExampleDay)`(features: FeatureDay, targets)`이고 정답은 줄과 같은 순서) |
+| [TrainingExamples](../../../src/roboframework/features/table.py#TrainingExamples) | `columns`, `horizon_days`(정답의 예측 기간), `answer_days`([정답을 알기까지의 날](#151-들고-있는-날과-정답까지의-날). 주지 않으면 `horizon_days`), `days`(이른 날부터. 하루는 [ExampleDay](../../../src/roboframework/features/table.py#ExampleDay)`(features: FeatureDay, targets)`이고 정답은 줄과 같은 순서) |
 
-- `scope`를 나누는 이유는, 종목군 전체의 값을 종목마다의 열로 알고 순위를 매기거나 표본 200개로 세는 잘못을 막기 위해서다. `horizon_days`는 서로 겹치지 않는 정답이 몇 개인지 셀 때와, 학습 구간 안에서 다시 나눌 때 띄울 간격에 쓴다.
+- `scope`를 나누는 이유는, 종목군 전체의 값을 종목마다의 열로 알고 순위를 매기거나 표본 200개로 세는 잘못을 막기 위해서다. `horizon_days`는 서로 겹치지 않는 정답이 몇 개인지 셀 때, `answer_days`는 학습 구간 안에서 다시 나눌 때 띄울 간격에 쓴다.
 - `TrainingExamples`에는 학습 구간의 것만 있고 정답의 마지막 날도 학습 구간 안이다. 시세와 검증 구간은 주지 않는다.
 - **종목 코드, 종목 이름, 날짜는 어느 부품에도 주지 않는다.** "2023년의 그 종목"을 외워 쓰는 일을 어렵게 한다. 줄은 열 값의 순서로 정렬해, 줄의 자리로 종목을 알 수도 없게 한다. 종목과 짝짓는 일은 실행기가 한다. 값 자체로 어느 날인지 짐작하는 것까지 막지는 못한다([11.9](#119-남는-한계)).
 
@@ -538,7 +538,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 | 새 의존성 | 트리 라이브러리 하나(사람이 승인) | 학습 라이브러리 하나. 크고, GPU를 쓸지 정해야 한다. |
 | 모델 파일 | 라이브러리의 글 형식 | `safetensors`처럼 코드를 실행하지 않는 가중치 형식 |
 | 같은 입력에 같은 모델 | 씨앗과 스레드 수를 고정 | 씨앗을 고정해도 기계마다 다를 수 있다. 저장한 모델의 예측만 같다고 약속한다. |
-| 일찍 멈추기 | 학습 구간 안에서 다시 나눈다. 그 사이에 `horizon_days`만큼 띄운다. | 같음 |
+| 일찍 멈추기 | 학습 구간 안에서 다시 나눈다. 그 사이에 `answer_days`만큼 띄운다. | 같음 |
 | 바뀌지 않는 것 | 실험 파일의 모양, 저장 폴더, 워크포워드, 정책, 시도 기록, 홀드아웃 | 같음 |
 
 여러 날의 흐름을 통째로 받는 구조(시계열 신경망)는 지금의 `FeatureDay`로 부족하다. 필요해지면 `FeatureDay`에 지난 날들을 더하는 새 판을 만든다. 지금은 만들지 않는다.
@@ -755,15 +755,16 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 
 ### 11.13 다른 패키지가 쓰는 것
 
-backtest와 실행기는 아래만 쓴다. 모두 `roboframework.models`에서 가져온다. `PartChoice`는 `roboframework.features`에, 마지막 줄은 `roboframework.features.future`에 있다.
+backtest와 실행기는 아래만 쓴다. 모두 `roboframework.models`에서 가져온다. `PartChoice`는 `roboframework.features`에, 마지막 줄은 `roboframework.features.future`에 있다. 채점에는 마지막 줄이 아니라 `compute_experiment_future_returns`를 쓴다. 다음 날 시가에서 재는 실험을 종가에서 잰 값으로 채점하지 않기 위해서다.
 
 | 이름 | 모양과 뜻 |
 | --- | --- |
 | `Experiment` | 바꿀 수 없는 값. 필드는 `training_days: int`, `validation_days: int`, `universe`, `features`(튜플), `target`, `architecture`(모두 `PartChoice(name, params)`), `seed: int`. 만들 때 [하나로 맞추고](#112-실험-파일) 검사한다. |
 | `Experiment.id` | 64자 16진수 실험 ID |
 | `Experiment.window` | 통계량과 종목군에 필요한 거래일 수(그날을 포함). 지금 설정이면 147 |
-| `Experiment.uses_full_bars` | 시가·고가·저가를 쓰는 통계량을 골랐으면 참. 이때 시세를 [그 값까지 넣어](Features.md#95-시세와-빈값) 넘긴다. |
-| `Experiment.horizon_days` | 예측 기간(거래일). 다시 고르는 주기이기도 하다. |
+| `Experiment.uses_full_bars` | 시가·고가·저가를 쓰는 통계량이나 [다음 날 시가에서 재는 예측 대상](Features.md#51-다음-날-시가에서-재는-예측-대상)을 골랐으면 참. 이때 시세를 [그 값까지 넣어](Features.md#95-시세와-빈값) 넘긴다. |
+| `Experiment.horizon_days` | 들고 있는 기간(거래일). 다시 고르는 주기와 무위험 수익률에 쓴다. |
+| `Experiment.answer_days` | [정답을 알기까지](#151-들고-있는-날과-정답까지의-날) 그날 뒤로 필요한 거래일 수. 학습과 검증의 간격, 정답이 있는 마지막 날에 쓴다. |
 | `Experiment.is_tradable` | 매매할 수 있는 예측 대상이면 참. 거짓이면 순위 상관만 잰다. |
 | `Experiment.prediction_name` | 모델이 내는 예측의 이름. 매매할 수 있으면 `forward_risk_premium_<H>d` |
 | [experiment_from_json](../../../src/roboframework/models/experiment.py#experiment_from_json)`(text)`, [experiment_to_json](../../../src/roboframework/models/experiment.py#experiment_to_json)`(experiment)`, [read_experiment](../../../src/roboframework/models/experiment.py#read_experiment)`(path)`, [write_experiment](../../../src/roboframework/models/experiment.py#write_experiment)`(experiment, path)` | JSON으로 바꾸기와 파일. 읽기가 틀리면 [ExperimentError](../../../src/roboframework/models/experiment.py#ExperimentError)(`ValueError`의 하위 클래스). `write_experiment`는 있는 파일을 덮지 않는다(`FileExistsError`). 프로세스 사이에는 JSON 글로 넘긴다. |
@@ -773,7 +774,8 @@ backtest와 실행기는 아래만 쓴다. 모두 `roboframework.models`에서 �
 | [compute_experiment_features](../../../src/roboframework/models/experiment_model.py#compute_experiment_features)`(experiment, trading_days, series, days, *, rates=None) -> dict[date, dict[Instrument, dict[str, float]]]` | 날짜별 통계량. 지금의 [compute_features](Features.md#41-compute_features)와 같은 모양이라 그대로 `Observation.features`에 넣는다. 하루의 키가 그날의 종목군이고, 고를 종목이 없으면 빈 매핑이다. 매매할 수 있는 실험이면 `rates`가 있어야 한다(없으면 `ValueError`). |
 | [correlate_predictions](../../../src/roboframework/models/training.py#correlate_predictions)`(predictions, returns) -> RankCorrelation` | 날짜·종목마다의 예측과 실제 수익률의 [순위 상관](#104-순위-상관). 두 매핑의 날과 종목이 같아야 한다. 예측 표를 채점할 때 쓴다. |
 | `TopEqualWeightPolicy(count=20, horizon_days=20)` | `forward_risk_premium_<horizon_days>d`를 받는 정책 |
-| `compute_future_returns(trading_days, series, universes, *, horizon_days=20)` | 채점에 쓰는 앞으로의 수익률. `universes`는 날마다의 종목 모음이다. |
+| [compute_experiment_future_returns](../../../src/roboframework/models/experiment_model.py#compute_experiment_future_returns)`(experiment, trading_days, series, universes) -> dict[date, dict[Instrument, float]]` | **채점에 쓰는 앞으로의 수익률.** 실험의 예측 대상이 재는 방법(종가나 다음 날 시가)을 따르고, 학습의 정답도 이 함수로 구한다. `universes`는 날마다의 종목 모음이다. `uses_full_bars`가 참이면 `series`에 시가·고가·저가가 있어야 한다. 미래 자료이므로 모델의 입력으로 쓰지 않는다. |
+| `compute_future_returns(trading_days, series, universes, *, horizon_days=20)` | 늘 그날 종가에서 재는 앞으로의 수익률 |
 
 - 설명서의 학습 성과에 `day_count`(실제로 학습한 날 수)와 `average_universe_return`(그날들의 종목군 평균 수익률의 평균)이 있다. "과거 평균만 쓸 때"의 오차는 뒤의 값으로 잰다.
 - 학습 구간의 순위 상관은 학습 함수가 재지 않는다. 실행기가 맨 끝에 잰다([11.5](#115-미래-자료를-막는-방법)).
@@ -819,6 +821,7 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 | --- | --- |
 | [models/test_experiment](../../../tests/unit/roboframework/models/test_experiment.py) | [11.2](#112-실험-파일): 파일 왕복, 하나로 맞추기, 같은 뜻이면 같은 ID, 틀린 파일 |
 | [models/test_experiment_model](../../../tests/unit/roboframework/models/test_experiment_model.py) | [11.3](#113-모델-구조를-더하기), [11.6](#116-저장-형식), [11.13](#1113-다른-패키지가-쓰는-것): 옛 모델 셋과 같은 예측과 선택, 학습 기간 뒤의 값을 바꿔도 같음, 무위험 수익률 빼기, 저장과 변경 알아내기, 예측 표의 채점 |
+| [models/test_short_horizons](../../../tests/unit/roboframework/models/test_short_horizons.py) | [15](#15-짧은-예측-기간): 옛 실험의 ID와 예측값이 그대로, 1일과 5일 실험의 학습부터 예측까지(선형, 부스팅, 보정), 학습 기간 뒤의 시가를 바꿔도 같은 모델, 예측 대상에 맞는 정답, [통계량 설계](Features.md#88-1일과-5일-예측의-실험-예)의 예 |
 | [models/test_boosted_trees](../../../tests/unit/roboframework/models/test_boosted_trees.py) | [12.2](#122-표본이-적은-문제), [12.3](#123-부스팅-트리): 토막과 간격, 모자란 날, 꺾인 관계를 배움, 일찍 멈추기, 같은 씨앗에 같은 파일, 저장과 깨진 파일, 라이브러리가 없을 때의 오류, 실험으로 끝까지 |
 | [models/test_devices](../../../tests/unit/roboframework/models/test_devices.py) | [12.8](#128-장치-선택): 가짜 환경에서의 선택, 사람이 고른 것과 쓸 수 없을 때, 조용히 바뀐 장치, 남기는 기록, 실험 ID가 같음 |
 | [models/test_small_cnn](../../../tests/unit/roboframework/models/test_small_cnn.py) | [12.4](#124-작은-cnn): 받는 열과 설정값, 선형과 트리가 흐름을 거부함, 실험의 창과 열, PyTorch가 없을 때. 아래 파일을 새 프로세스에서 돌린다. |
@@ -848,8 +851,8 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 한 번의 학습은 약 484일 × 200종목으로 10만 줄쯤이다. 그러나 정답이 20일씩 겹치고 같은 날의 종목은 함께 움직여, 서로 다른 시기는 약 25개뿐이다. 줄 수를 믿고 큰 모델을 쓰면 우연을 외운다. 그래서 두 구조가 같은 방법으로 막는다.
 
 - 학습 구간을 시간 순서로 **네 토막**으로 나눈다. 모델 넷을 만들되, 저마다 토막 하나를 빼고 배우고 그 토막에서 오차가 더 줄지 않으면 멈춘다. 예측은 넷의 평균이다.
-- 뺀 토막의 앞뒤로 예측 기간(`horizon_days`)만큼의 날도 배우는 쪽에서 뺀다. 정답이 겹쳐 멈출 때를 속이지 않게 하기 위해서다. 나누는 일은 [split_time_blocks](../../../src/roboframework/models/_time_blocks.py#split_time_blocks)가 하고 두 구조가 함께 쓴다.
-- 정답이 있는 날이 예측 기간의 네 배보다 적으면 필요한 날 수와 지금의 날 수를 적은 `ValueError`다. 그보다 적으면 토막 하나나, 가운데 토막을 빼고 배우는 날이 예측 기간 하나보다 짧아진다. 예측 20일이면 80일이고, `training_days`로는 100일이다.
+- 뺀 토막의 앞뒤로 [정답을 알기까지의 날](#151-들고-있는-날과-정답까지의-날)(`answer_days`)만큼의 날도 배우는 쪽에서 뺀다. 정답이 겹쳐 멈출 때를 속이지 않게 하기 위해서다. 나누는 일은 [split_time_blocks](../../../src/roboframework/models/_time_blocks.py#split_time_blocks)가 하고 두 구조가 함께 쓴다.
+- 정답이 있는 날이 `answer_days`의 네 배보다 적으면 필요한 날 수와 지금의 날 수를 적은 `ValueError`다. 그보다 적으면 토막 하나나, 가운데 토막을 빼고 배우는 날이 `answer_days`보다 짧아진다. 예측 20일이면 80일이고, `training_days`로는 100일이다.
 - 줄을 무작위로 나누지 않는다. 겹친 정답이 양쪽에 들어가기 때문이다.
 - 마지막 한 토막으로만 멈추지 않는 이유는, 토막 하나에 서로 다른 시기가 6개쯤뿐이라 그 시기의 운에 좌우되기 때문이다. 넷으로 나누면 모든 시기가 배우는 데도 멈추는 데도 쓰인다.
 - 이 일은 모두 `fit` 안에서 학습 구간의 자료로만 한다. 검증 구간은 쓰지 않는다.
@@ -1300,7 +1303,7 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 **배우지 않은 날의 예측으로만 맞춘다.**
 
-1. 학습 구간을 [네 토막](#122-표본이-적은-문제)으로 나눈다. 토막 하나와 그 앞뒤 예측 기간만큼을 빼고 구조를 새로 학습해, 뺀 토막을 예측한다. 네 번 하면 모든 날에 배우지 않은 예측이 생긴다.
+1. 학습 구간을 [네 토막](#122-표본이-적은-문제)으로 나눈다. 토막 하나와 그 앞뒤의 `answer_days`만큼을 빼고 구조를 새로 학습해, 뺀 토막을 예측한다. 네 번 하면 모든 날에 배우지 않은 예측이 생긴다.
 2. 그 예측과 실제(둘 다 그날 종목군 평균을 뺀 것)를 견줘 배율을 정한다.
 3. 실제로 쓸 모델은 학습 구간 전체로 한 번 더 학습하고, 2의 배율을 곱한다.
 
@@ -1456,7 +1459,7 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 학습(`train_experiment`)
 
-1. 통계량은 지금처럼 한 번 계산한다. 정답이 있는 날이 예측 기간의 여덟 배(20일이면 160일, `training_days`로 180일)보다 적으면 `ValueError`다. `training_days`가 모자란 것은 실험을 만들 때 거부한다. 토막을 뺀 나머지를 트리가 다시 네 토막으로 나누기 때문이다.
+1. 통계량은 지금처럼 한 번 계산한다. 정답이 있는 날이 `answer_days`의 여덟 배(종가에서 재는 20일이면 160일, `training_days`로 180일)보다 적으면 `ValueError`다. `training_days`가 모자란 것은 실험을 만들 때 거부한다. 토막을 뺀 나머지를 트리가 다시 네 토막으로 나누기 때문이다.
 2. 앞으로의 수익률에서 그날 종목군 평균을 뺀 값을 예측 대상의 `label`에 넣는다. 그래서 구조는 종목의 몫만 배운다. 종목군 평균까지 배우는 지금의 구조들도 평균이 0이 되어 **구조의 코드는 바꾸지 않는다.**
 3. 14.2의 네 번과 마지막 한 번을 학습한다. 씨앗과 [장치](#128-장치-선택)는 같다. 시간은 구조의 학습만 다섯 배이고, 통계량 계산은 그대로다.
 4. 학습한 날의 금리로 14.1을 계산한다. 그래서 켠 실험은 `train_experiment`에 `rates`(학습한 날의 금리)를 주어야 하고, 없으면 `ValueError`다.
@@ -1500,3 +1503,70 @@ t = compare_errors(calibrated, plain, returns, horizon_days=experiment.horizon_d
 | 테스트 | 확인하는 것 |
 | --- | --- |
 | [models/test_calibration](../../../tests/unit/roboframework/models/test_calibration.py) | 손으로 계산한 시장의 몫·배율·오차와 켜는 기준, 증거가 없으면 0, 두 배로 틀린 배율을 의심함, 순서와 0인 값, 끈 실험의 ID가 그대로, 거부할 실험, 배우지 않은 날만 쓰는지, 학습 기간 뒤의 시세와 금리를 바꿔도 같은 모델, 저장과 깨진 파일 |
+
+## 15. 짧은 예측 기간
+
+1거래일과 5거래일 뒤를 예측하는 실험(E439)을 위해 정한 것이다. 예측 대상은 [다음 날 시가에서 재는 것](Features.md#51-다음-날-시가에서-재는-예측-대상)이고, 실험 파일의 예는 [통계량 설계 8.8절](Features.md#88-1일과-5일-예측의-실험-예)에 있다.
+
+### 15.1 들고 있는 날과 정답까지의 날
+
+종가에서 재는 예측 대상은 둘이 같아 하나로 썼다. 다음 날 시가에 사서 H일 들고 있다가 팔면 정답은 H+1일 뒤에야 나온다.
+
+| 이름 | 종가에서 재는 것 | 다음 날 시가에서 재는 것 | 쓰는 곳 |
+| --- | --- | --- | --- |
+| `horizon_days` | H | H | 다시 고르는 주기, 무위험 수익률, 보유 주기, 예측의 이름, 서로 겹치지 않는 정답의 수([시장의 몫](#141-시장의-몫)의 `m`, [시장 흐름의 기울기](#1071-종목군-평균의-예측)), 오차를 묶는 길이([종목의 몫](#142-종목의-몫)) |
+| `answer_days` | H | H+1 | 정답이 학습 구간 안에 드는 마지막 날, [토막](#122-표본이-적은-문제) 앞뒤의 간격, 학습과 검증의 간격, 학습에 필요한 가장 적은 날 수 |
+
+- 겹치지 않는 정답의 수에 H를 쓰는 이유: t일의 정답은 t+1일 시가부터 t+1+H일 시가까지라, H일 떨어진 두 정답은 겹치지 않는다.
+- 앞으로 값을 하나만 쓰는 코드를 더할 때, 답을 **아는 때**가 걸리면 `answer_days`, 돈을 **들고 있는 길이**가 걸리면 `horizon_days`다.
+- `training_days`와 `validation_days`는 `answer_days`보다 길어야 한다. 크기를 맞추는 실험은 `training_days`가 `answer_days`의 아홉 배 이상이어야 한다.
+- 종가에서 재는 실험은 둘이 같아 실험 ID도 예측값도 바뀌지 않는다. 바뀌기 전의 코드로 구한 값을 테스트에 적어 두었다.
+
+### 15.2 기간이 짧을 때 달라지는 것
+
+20일을 가정한 곳을 찾아 본 결과다.
+
+| 곳 | 1일과 5일에서 |
+| --- | --- |
+| 무위험 수익률 | 달력 날짜를 정수로 내려 1일이 29% 작게 나왔다. [내리지 않게 고쳤다](Features.md#85-필요한-변경). 종가에서 재는 예측 대상도 H가 5의 배수가 아니면 이만큼 바뀐다(연 3.5%, 1일이면 예측이 0.004%p 낮아진다). 5일과 20일은 같다. |
+| 선형 | 순위 점수의 최소제곱이라 기간과 상관없다. |
+| 부스팅 | 잎마다의 줄 수와 `l2`는 정답의 크기와 상관없다. 토막의 간격만 `answer_days`로 고쳤다. |
+| 작은 CNN | 정답을 표준편차로 나눠 배우므로 크기가 작아도 같다. 토막의 간격만 고쳤다. |
+| 예측의 크기 맞추기 | 겹치지 않는 표본이 는다. 484일이면 20일은 24개, 5일은 97개, 1일은 484개다. 종목의 몫은 증거를 더 많이 얻는다. 시장의 몫은 그렇지 않다. 평균 수익률의 증거는 자르는 길이가 아니라 전체 기간의 길이에 달려 있어 `t`값이 거의 같다. |
+| 정책 | `TopEqualWeightPolicy(horizon_days=H)`가 이미 기간을 받는다. 이름과 보유 주기가 기간을 따른다. |
+| 옛 선형 모델 셋([10](#10-기본-제공-모델)) | 20일로 고정돼 있다. 실험 틀로 바뀐 옛 길이라 고치지 않는다. |
+
+### 15.3 비용보다 작은 매매를 막는 방법
+
+**사용자가 정할 것이다. 아직 만들지 않았다.** 지금 정책은 예측이 무위험 수익률보다 높기만 하면 산다(E268). 비용은 백테스트의 결과에서 빠질 뿐, 고를 때는 보지 않는다.
+
+**왜 문제인가.** 한 번 사고팔 때 매도 세금 0.20%([공개 알파 목록](../../../reference/research/공개알파목록.md)의 2차 자료)와 수수료를 낸다. 수수료를 한쪽 0.015%로 치면 왕복 0.23%다. 호가 차이로 잃는 돈은 넣지 않았다. 다시 고를 때마다 모두 바꾸는 가장 나쁜 경우, 한 해(252거래일)의 비용은 이렇다.
+
+| 들고 있는 날 | 한 해에 바꾸는 횟수 | 한 해 비용 |
+| --- | --- | --- |
+| 20일 | 12.6 | 약 2.9% |
+| 5일 | 50.4 | 약 11.6% |
+| 1일 | 252 | 약 58% |
+
+실제로는 겹치는 종목이 있어 이보다 작다. 그래도 1일 예측은 종목마다 하루 0.23%를 넘게 벌 것으로 보여야 새로 살 까닭이 있다.
+
+**선택지**
+
+| | 가. 새로 살 때만 비용을 넘게 | 나. 목표 비중으로 조금씩 | 다. 가와 나를 함께 | 라. 지금대로 |
+| --- | --- | --- | --- | --- |
+| 하는 일 | 새로 사는 종목은 예상 수익(무위험을 넘는 몫)이 왕복 비용보다 커야 산다. 이미 든 종목은 예상 수익이 0보다 크면 그대로 든다. 갈아탈 때는 새 종목이 든 종목보다 왕복 비용만큼 더 나아야 한다. | 날마다 목표 비중을 정하고 지금 비중과의 차이 가운데 일부만 사고판다. 차이가 작으면 쉰다. | 목표 비중을 정할 때 가의 규칙을 쓰고, 그 목표로 나처럼 옮긴다. | 무위험보다 높으면 산다. 비용은 결과로만 본다. |
+| 좋은 점 | 비용도 못 버는 매매를 바로 막는다. 규칙이 하나라 왜 샀고 왜 안 샀는지 설명할 수 있다. | 매매가 여러 날로 나뉘어 한 번에 바뀌는 양이 준다. 예측이 하루 흔들려도 덜 따라간다. 부분 매수·매도가 기본이라는 방향(E440)과 맞다. | 벌지 못할 매매를 막고 남은 매매도 나눈다. | 만들 것이 없다. |
+| 나쁜 점 | 예상 수익의 **크기**가 맞아야 한다. 부풀려진 예측이면 막지 못하고, 너무 줄인 예측이면 아무것도 사지 않는다. | 비용을 못 버는 매매도 조금씩은 한다. 하루짜리 예측은 옮기는 동안 사라진다. 옮기는 속도라는 정할 값이 는다. | 정할 값과 시험할 것이 가장 많다. | 1일 예측은 비용에 묻힐 가능성이 크다. |
+| 바꿀 것 | 정책이 지금 보유 비중과 비용을 받아야 한다. | 정책 뒤에 비중을 옮기는 단계, 몫으로 나눈 매매의 대체 | 둘 다 | 없음 |
+
+**추천: 다를 목표로 하고 가부터 만든다.** 가는 "무위험 자산보다 나은 것만 산다"는 원칙을 비용까지 넣어 지키는 것이고, 나만으로는 그 원칙이 지켜지지 않는다. 가를 먼저 두면 다음에 나를 더했을 때 무엇이 좋아졌는지 따로 잴 수 있다. 매매 비용이 있을 때 목표로 단번에 가지 않고 일부만 옮기며, 빨리 사라지는 예측에는 덜 기대는 것이 낫다는 결과는 [Gârleanu·Pedersen](https://www.nber.org/papers/w15205)에 있다. 원자재 선물로 잰 것이라 우리 시장에서도 그런지는 시험해야 한다.
+
+**정하면 이렇게 잇는다.**
+
+1. 든 종목의 기준이 새로 사는 종목보다 낮은 것이 핵심이다. 비용을 모두에게서 똑같이 빼면, 어제 산 종목이 오늘 기준에 조금 못 미친다고 팔았다가 다시 사며 비용을 더 낸다.
+2. 정책은 지금 보유를 보지 않는다([10.6](#106-topequalweightpolicy)). 가와 나 모두 [TradingPolicy](#54-tradingpolicy)의 입력에 지금의 비중을 더해야 하고, 확정한 입출력 값이 바뀌므로 정책의 판을 올린다. 포트폴리오 층을 만들 때 함께 한다.
+3. 목표 비중은 예상 수익이 크고 덜 흔들리는 종목에 더 준다. 거기서 새 비중 = 지금 비중 + 속도 × (목표 − 지금)이고, 차이가 [건너뛰기 기준](Backtest.md#52-run_backtest)보다 작으면 쉰다. 속도가 1이면 가만 쓴 것과 같다.
+4. 날마다 조금씩 옮기면 [몫으로 나눈 매매](Backtest.md#56-몫으로-나눈-매매)가 하던 일을 대신한다. 둘을 겹쳐 쓰지 않는다.
+5. 비용은 연구 설정의 수수료율과 세율을 그대로 쓴다. 정책이 따로 적으면 채점하는 비용과 어긋난다.
+6. [크기를 맞춘](#14-예측의-크기-맞추기) 실험에만 쓴다. 맞추지 않은 예측은 크기를 믿을 수 없어 비용과 견줄 수 없다.
+7. 같은 예측으로 지금 정책과 새 정책을 나란히 돌려, 비용을 뺀 수익과 한 해 비용으로 견준다. 기준의 배수나 속도를 검증 구간의 결과를 보고 고르면 그것도 시도로 센다.

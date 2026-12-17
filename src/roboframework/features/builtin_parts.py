@@ -328,6 +328,20 @@ class ForwardReturn(Target):
         return predictions
 
 
+class ForwardOpenReturn(ForwardReturn):
+    """다음 거래일 시가에 사서 예측 기간 뒤의 시가에 판 수익률.
+
+    @doc: knowledge/semantic/design/Features.md#83-예측-대상
+    """
+
+    name = "forward_open_return"
+    buys_at_next_open = True
+
+    def prediction_name(self, params: Parameters) -> str:
+        """기간이 든 이름."""
+        return f"forward_open_return_{params['horizon_days']}d"
+
+
 class ForwardExcessReturn(Target):
     """앞으로의 수익률에서 종목군 평균을 뺀 값.
 
@@ -365,6 +379,7 @@ for _part in (
     TradingValuePath(),
     UniverseReturn(),
     ForwardReturn(),
+    ForwardOpenReturn(),
     ForwardExcessReturn(),
 ):
     register_part(_part)

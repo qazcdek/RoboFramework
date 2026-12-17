@@ -11,6 +11,7 @@ import pytest
 
 from roboframework.allocation import ZeroCostModel
 from roboframework.backtest import ResearchSettings
+from roboframework.features import PartChoice
 
 
 def test_settings_survive_json(settings: Callable) -> None:
@@ -32,7 +33,9 @@ def test_defaults_are_the_decided_values(settings: Callable) -> None:
 
     @doc: knowledge/semantic/design/Backtest.md#65-researchsettings
     """
-    one = ResearchSettings(cost_model=settings().cost_model, initial_cash=Decimal(1))
+    one = ResearchSettings(
+        cost_model=settings().cost_model, initial_cash=Decimal(1), calibrated_architectures=()
+    )
     assert one.tranche_count == 4
     assert (one.gap_days, one.comparison_days, one.holding_count, one.holdout_limit) == (
         210,
@@ -50,7 +53,7 @@ def test_wrong_settings_are_rejected(settings: Callable) -> None:
     good = json.loads(settings().to_json())
     for change in (
         {"extra": 1},
-        {"format_version": 1},
+        {"format_version": 2},
         {"format_version": True},
         {"initial_cash": 100.5},
         {"initial_cash": "many"},
@@ -59,6 +62,10 @@ def test_wrong_settings_are_rejected(settings: Callable) -> None:
         {"comparison_days": 2},
         {"holdout_limit": 4},
         {"tranche_count": 0},
+        {"calibrated_architectures": "rank_linear"},
+        {"calibrated_architectures": [1]},
+        {"calibrated_architectures": ["no_such_model"]},
+        {"calibrated_architectures": ["rank_linear", "rank_linear"]},
     ):
         with pytest.raises(ValueError):
             ResearchSettings.from_json(json.dumps(good | change))
@@ -68,3 +75,30 @@ def test_wrong_settings_are_rejected(settings: Callable) -> None:
             ResearchSettings.from_json(text)
     with pytest.raises(TypeError):
         settings(cost_model=ZeroCostModel())
+
+
+def test_calibration_follows_the_list(settings: Callable, experiment: Callable) -> None:
+    """목록에 있는 구조를 끄거나 없는 구조를 켜면 거부하고, 목록의 순서는 ID를 바꾸지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#65-researchsettings
+    """
+    names = ("small_cnn", "rank_linear_with_average")
+    listed, empty = settings(calibrated_architectures=names), settings()
+    assert listed.calibrated_architectures == ("rank_linear_with_average", "small_cnn")
+    assert listed.id == settings(calibrated_architectures=names[::-1]).id != empty.id
+    assert ResearchSettings.from_json(listed.to_json()) == listed
+
+    plain = experiment(training_days=90)
+    calibrated = experiment(training_days=90, calibration="evidence")
+    listed.require_calibration_choice(calibrated)
+    empty.require_calibration_choice(plain)
+    with pytest.raises(ValueError, match="turn calibration on for rank_linear_with_average"):
+        listed.require_calibration_choice(plain)
+    with pytest.raises(ValueError, match="turn calibration off"):
+        empty.require_calibration_choice(calibrated)
+    # 켤 수 없는, 매매할 수 없는 예측 대상은 목록과 관계없다.
+    untradable = experiment(
+        target=PartChoice("forward_excess_return", {"horizon_days": 5}),
+        architecture=PartChoice("rank_linear", {}),
+    )
+    settings(calibrated_architectures=("rank_linear",)).require_calibration_choice(untradable)

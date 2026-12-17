@@ -12,7 +12,6 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from roboframework.features.future import compute_future_returns
 from roboframework.market import Instrument
 from roboframework.models import (
     Calibration,
@@ -20,6 +19,7 @@ from roboframework.models import (
     Experiment,
     ExperimentModel,
     TopEqualWeightPolicy,
+    compute_experiment_future_returns,
     load_experiment_model,
     measure_slope,
     save_experiment_model,
@@ -34,7 +34,7 @@ from .base_universe import (
 from .comparison import adjusted_sharpe, run_benchmark
 from .kelly import KellyReference, measure_kelly
 from .market_data import DailyMarketData, PastMarketData
-from .metrics import daily_returns
+from .metrics import CostEffect, daily_returns, measure_costs
 from .model_strategy import ModelStrategy
 from .predictions import PredictedDay, PredictionTable, predict_days
 from .references import References, run_references
@@ -54,6 +54,7 @@ class PeriodResult:
 
     backtest: BacktestResult
     adjusted_sharpe: float
+    costs: CostEffect
     references: References
     choice_count: int
 
@@ -103,6 +104,18 @@ class WalkForwardResult:
     whole: PeriodResult | None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PredictionRun:
+    """이미 적은 예측 표를 비교 기간과 검증 구간 전체에서 실행한 결과.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+
+    split: HoldoutSplit
+    comparison: PeriodResult
+    whole: PeriodResult
+
+
 def run_walk_forward(
     *, data: DailyMarketData, as_of: date, experiment: Experiment, settings: ResearchSettings
 ) -> WalkForwardResult:
@@ -124,15 +137,15 @@ def run_walk_forward(
         table = _to_table(experiment, predicted)
         comparison = whole = None
         if experiment.is_tradable:
-            start = open_data.trading_days()[-settings.comparison_days]
-            comparison = _run_period(open_data, table, experiment, settings, start)
-            whole = _run_period(open_data, table, experiment, settings, folds[0].validation_start)
+            comparison, whole = _run_periods(
+                open_data, table, experiment.horizon_days, settings, folds[0].validation_start
+            )
         # 정답이 열린 구간 안에서 나오는 날만 채점한다.
-        answered = open_data.trading_days()[: -experiment.horizon_days]
+        answered = open_data.trading_days()[: -experiment.answer_days]
         returns = _future_returns(
             open_data,
             {day: table.on(day).keys() for day in answered if day >= folds[0].validation_start},
-            experiment.horizon_days,
+            experiment,
         )
         base = find_base_universes(
             open_data, [day for day in table.days if day >= folds[0].validation_start]
@@ -155,6 +168,36 @@ def run_walk_forward(
     )
 
 
+def run_predictions(
+    *,
+    data: DailyMarketData,
+    as_of: date,
+    predictions: PredictionTable,
+    horizon_days: int,
+    start: date,
+    settings: ResearchSettings,
+) -> PredictionRun:
+    """학습 없이, 열린 구간 끝까지 적은 예측 표를 워크포워드와 똑같이 백테스트한다.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+    split = split_holdout(data.trading_days(), as_of=as_of, gap_days=settings.gap_days)
+    open_data = PastMarketData(data, split.open_end)
+    last_day = max(predictions.days, default=None)
+    if last_day != split.open_end:
+        raise ValueError(
+            f"predictions must end on {split.open_end}, the end of the open period, got {last_day}"
+        )
+    trading_days = open_data.trading_days()
+    if len(trading_days) - bisect_left(trading_days, start) < settings.comparison_days:
+        raise ValueError(
+            f"predictions from {start} do not cover the comparison period of "
+            f"{settings.comparison_days} days"
+        )
+    comparison, whole = _run_periods(open_data, predictions, horizon_days, settings, start)
+    return PredictionRun(split=split, comparison=comparison, whole=whole)
+
+
 def train_final_model(
     *,
     data: DailyMarketData,
@@ -175,30 +218,28 @@ def train_final_model(
     save_experiment_model(model, folder)
 
 
-def make_schedule(experiment: Experiment, settings: ResearchSettings) -> TrancheSchedule:
-    """실험의 예측 기간과 연구 설정의 몫의 수로 정한 일정.
+def make_schedule(horizon_days: int, settings: ResearchSettings) -> TrancheSchedule:
+    """예측 기간과 연구 설정의 몫의 수로 정한 일정.
 
     @doc: knowledge/semantic/design/Backtest.md#56-몫으로-나눈-매매
     """
-    return TrancheSchedule(horizon_days=experiment.horizon_days, count=settings.tranche_count)
+    return TrancheSchedule.at_least(horizon_days, settings.tranche_count)
 
 
 def make_strategies(
-    predictions: PredictionTable, experiment: Experiment, settings: ResearchSettings
+    predictions: PredictionTable, horizon_days: int, settings: ResearchSettings
 ) -> list[ModelStrategy]:
     """연구 설정의 고정된 정책으로, 몫마다 다른 날에 다시 고르는 전략.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
-    schedule = make_schedule(experiment, settings)
-    policy = TopEqualWeightPolicy(
-        count=settings.holding_count, horizon_days=experiment.horizon_days
-    )
+    schedule = make_schedule(horizon_days, settings)
+    policy = TopEqualWeightPolicy(count=settings.holding_count, horizon_days=horizon_days)
     return [
         ModelStrategy(
             predictions=predictions,
             policy=policy,
-            rebalance_days=schedule.holding_days,
+            rebalance_days=horizon_days,
             offset=offset,
         )
         for offset in schedule.offsets
@@ -206,14 +247,14 @@ def make_strategies(
 
 
 def require_fitting_gap(experiment: Experiment, settings: ResearchSettings) -> None:
-    """통계량 창과 예측 기간이 고정된 간격에 들어가는지 검사한다.
+    """통계량 창과 정답에 필요한 날이 고정된 간격에 들어가는지 검사한다.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
-    needed = experiment.window + experiment.horizon_days
+    needed = experiment.window + experiment.answer_days
     if needed > settings.gap_days:
         raise ValueError(
-            f"feature window and horizon need {needed} days, "
+            f"feature window and days until the answer need {needed} days, "
             f"more than the gap of {settings.gap_days} days"
         )
 
@@ -227,7 +268,6 @@ def _plan(
     if not isinstance(settings, ResearchSettings):
         raise TypeError(f"settings must be ResearchSettings, got {type(settings).__name__}")
     require_fitting_gap(experiment, settings)
-    make_schedule(experiment, settings)
     split = split_holdout(data.trading_days(), as_of=as_of, gap_days=settings.gap_days)
     validation_days = experiment.validation_days
     folds = walk_forward(
@@ -235,7 +275,7 @@ def _plan(
         training_days=experiment.training_days,
         validation_days=validation_days,
         # 학습의 정답과 겹치지 않고, 검증 첫날에 물려받을 종목도 학습 뒤에 고르게 하는 길이다.
-        gap_days=experiment.horizon_days,
+        gap_days=experiment.answer_days,
     )
     if len(folds) * validation_days < settings.comparison_days:
         raise ValueError(
@@ -287,22 +327,38 @@ def _validation_days(
     stop = start + experiment.validation_days
     days = list(trading_days[start:stop])
     if is_first:
-        days = make_schedule(experiment, settings).choice_days(trading_days[:start]) + days
+        schedule = make_schedule(experiment.horizon_days, settings)
+        days = schedule.choice_days(trading_days[:start]) + days
     return days
+
+
+def _run_periods(
+    data: PastMarketData,
+    table: PredictionTable,
+    horizon_days: int,
+    settings: ResearchSettings,
+    validation_start: date,
+) -> tuple[PeriodResult, PeriodResult]:
+    """비교 기간과 검증 구간 전체를 저마다 새 현금으로 실행한다."""
+    comparison_start = data.trading_days()[-settings.comparison_days]
+    return (
+        _run_period(data, table, horizon_days, settings, comparison_start),
+        _run_period(data, table, horizon_days, settings, validation_start),
+    )
 
 
 def _run_period(
     data: PastMarketData,
     table: PredictionTable,
-    experiment: Experiment,
+    horizon_days: int,
     settings: ResearchSettings,
     start: date,
 ) -> PeriodResult:
     end = data.last_day
-    schedule = make_schedule(experiment, settings)
+    schedule = make_schedule(horizon_days, settings)
     backtest = run_tranches(
         data=data,
-        strategies=make_strategies(table, experiment, settings),
+        strategies=make_strategies(table, horizon_days, settings),
         start=start,
         end=end,
         initial_cash=settings.initial_cash,
@@ -324,6 +380,12 @@ def _run_period(
             benchmark,
             annualization=settings.annualization,
         ),
+        costs=measure_costs(
+            backtest.records,
+            backtest.costs,
+            initial_equity=backtest.initial_equity,
+            annualization=settings.annualization,
+        ),
         references=run_references(
             data,
             settings,
@@ -336,13 +398,16 @@ def _run_period(
 
 
 def _future_returns(
-    data: PastMarketData, universes: Mapping[date, Collection[Instrument]], horizon_days: int
+    data: PastMarketData, universes: Mapping[date, Collection[Instrument]], experiment: Experiment
 ) -> Mapping[date, Mapping[Instrument, float]]:
     """날마다의 종목군의 앞으로의 수익률. 정답은 모두 data 안에서 나와야 한다."""
     days = data.trading_days()
     length = len(days) - bisect_left(days, min(universes))
-    return compute_future_returns(
-        days[-length:], data.daily_series(length), universes, horizon_days=horizon_days
+    return compute_experiment_future_returns(
+        experiment,
+        days[-length:],
+        data.daily_series(length, full_bars=experiment.uses_full_bars),
+        universes,
     )
 
 
@@ -361,7 +426,7 @@ def _score_fold(
     metrics = model.manifest.evaluations[0].metrics
     average = metrics["average_universe_return"]
     past = PastMarketData(data, fold.training_end)
-    training_days = past.trading_days()[-experiment.training_days : -experiment.horizon_days]
+    training_days = past.trading_days()[-experiment.training_days : -experiment.answer_days]
     training = predict_days(model, past, training_days)
     validation = {
         day: predicted[day]
@@ -384,7 +449,7 @@ def _score_fold(
             _future_returns(
                 past,
                 {day: item.predictions.keys() for day, item in training.items()},
-                experiment.horizon_days,
+                experiment,
             ),
             average,
             _find_picks(data, training, experiment, settings),
@@ -458,7 +523,7 @@ def _find_picks(
     """고르는 날마다 정책이 비중을 준 종목과 그 비중."""
     if not experiment.is_tradable:
         return {}
-    strategies = make_strategies(_to_table(experiment, days), experiment, settings)
+    strategies = make_strategies(_to_table(experiment, days), experiment.horizon_days, settings)
     picks = {}
     for day in days:
         market = PastMarketData(data, day)

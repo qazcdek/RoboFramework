@@ -5,12 +5,12 @@
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from roboframework.backtest import ResearchSettings, chance_threshold
+from roboframework.backtest import PredictionTable, ResearchSettings, chance_threshold
 from roboframework.experiments import AttemptStatus, ExperimentJournal, Proposal
 from roboframework.storage import StorageError
 
@@ -204,3 +204,26 @@ def test_proposal_needs_a_reason(propose: Callable) -> None:
     ):
         with pytest.raises(error):
             propose(**change)
+
+
+def test_attempts_without_predictions_are_still_read(
+    propose: Callable, settings: ResearchSettings, tmp_path: Path
+) -> None:
+    """예측을 남기기 전의 시도는 그대로 읽고 순위에 들며, 예측을 달라고 할 때만 거부한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
+    """
+    journal = ExperimentJournal(tmp_path)
+    journal.begin(propose(), settings, NOW)
+    table = PredictionTable(prediction_name="x", days={date(2026, 1, 5): {}})
+    with pytest.raises(ValueError, match="no saved predictions"):
+        journal.read_predictions(1)
+    journal.finish(1, finished_at=NOW, seconds=1.0, result=_result(0.5))
+    assert [item.number for item in journal.ranking(settings.id, "2026Q4").attempts] == [1]
+    assert (journal.read(1).is_calibrated, journal.read(1).members) == (False, ())
+    with pytest.raises(ValueError, match="no saved predictions"):
+        journal.read_predictions(1)
+    # 끝났거나 시작하지 않은 시도에는 예측을 더하지 못한다.
+    for number in (1, 2):
+        with pytest.raises(ValueError, match="attempt"):
+            journal.save_predictions(number, table, {})
