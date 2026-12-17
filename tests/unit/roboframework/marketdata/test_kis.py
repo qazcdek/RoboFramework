@@ -33,6 +33,7 @@ from roboframework.marketdata.kis import (
     KisEnvironment,
     KisIndex,
     KisMarketDataSource,
+    KisMasterFile,
 )
 
 KST = Market.KR.timezone
@@ -764,6 +765,157 @@ def test_token_failure_raises_kis_api_error(
     assert APP_KEY not in str(raised.value) and APP_SECRET not in str(raised.value)
 
 
+def _token_rejected(code: str = "EGW00123") -> HttpResponse:
+    return _json({"rt_cd": "1", "msg_cd": code, "msg1": "기간이 만료된 token 입니다."}, 500)
+
+
+def _sent_tokens(fake: FakeKis) -> list[str]:
+    """시세 조회마다 보낸 토큰."""
+    return [
+        r.headers["authorization"].removeprefix("Bearer ")
+        for r in fake.requests
+        if "authorization" in r.headers
+    ]
+
+
+@pytest.mark.parametrize("from_file", [False, True])
+@pytest.mark.parametrize("code", ["EGW00121", "EGW00122", "EGW00123"])
+def test_rejected_token_is_replaced_once(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    tmp_path: Path,
+    code: str,
+    from_file: bool,
+) -> None:
+    """보관한 토큰이 거부되면 한 번 새로 받아 같은 요청을 다시 보내고 새 토큰을 보관한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
+    """
+    fake.day_rows = [_day_row(TRADING_DAY, 50000)]
+    fake.token_responses = [_json(_token_payload("TOKEN-1")), _json(_token_payload("TOKEN-2"))]
+    source = make_source()
+    source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    if from_file:
+        source = make_source()
+    fake.queued = [_token_rejected(code)]
+    assert len(source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))) == 1
+    assert _sent_tokens(fake) == ["TOKEN-1", "TOKEN-1", "TOKEN-2"]
+    assert len(fake.token_requests()) == 2
+    rejected, retried = fake.api_requests("FHKST03010100")[1:]
+    assert rejected == retried
+    saved = json.loads((tmp_path / "kis" / "token.json").read_text())
+    assert saved["access_token"] == "TOKEN-2"
+
+
+@pytest.mark.parametrize("second", ["TOKEN-2", "TOKEN-1"])
+def test_rejected_new_token_ends_with_auth(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, tmp_path: Path, second: str
+) -> None:
+    """새로 받은 토큰(같은 토큰이 다시 온 때 포함)도 거부되면 AUTH로 끝나고 버린다.
+
+    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
+    """
+    fake.day_rows = [_day_row(TRADING_DAY, 50000)]
+    fake.token_responses = [_json(_token_payload("TOKEN-1")), _json(_token_payload(second))]
+    source = make_source(max_rate_limit_retries=1)
+    source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    # 초당 한도로 다시 보내는 사이에도 새로 받은 것을 기억한다.
+    fake.queued = [_token_rejected(), _json(RATE_LIMITED), *[_token_rejected() for _ in range(5)]]
+    with pytest.raises(KisApiError) as raised:
+        source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert (raised.value.kind, raised.value.code) == (FailureKind.AUTH, "EGW00123")
+    assert _sent_tokens(fake) == ["TOKEN-1", "TOKEN-1", second, second]
+    assert len(fake.token_requests()) == 2
+    assert not (tmp_path / "kis" / "token.json").exists()
+
+
+def test_first_token_rejected_is_not_replaced(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """이번 조회에서 처음 받은 토큰이 거부되면 다시 받지 않는다. 다음 조회는 새로 받는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
+    """
+    fake.day_rows = [_day_row(TRADING_DAY, 50000)]
+    fake.queued = [_token_rejected()]
+    source = make_source()
+    with pytest.raises(KisApiError) as raised:
+        source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert raised.value.kind is FailureKind.AUTH
+    assert len(fake.token_requests()) == 1
+    assert len(source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))) == 1
+    assert len(fake.token_requests()) == 2
+
+
+def test_failed_replacement_keeps_the_rejected_token_discarded(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """새로 받기가 발급 횟수 초과로 실패하면 RATE_LIMIT이고, 다시 부르면 새로 받는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
+    """
+    fake.day_rows = [_day_row(TRADING_DAY, 50000)]
+    fake.token_responses = [
+        _json(_token_payload("TOKEN-1")),
+        _json({"error_code": "EGW00133", "error_description": "1분당 1회"}, 403),
+        _json(_token_payload("TOKEN-2")),
+    ]
+    source = make_source()
+    source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    fake.queued = [_token_rejected()]
+    with pytest.raises(KisApiError) as raised:
+        source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert (raised.value.kind, raised.value.code) == (FailureKind.RATE_LIMIT, "EGW00133")
+    source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert _sent_tokens(fake) == ["TOKEN-1", "TOKEN-1", "TOKEN-2"]
+
+
+def test_undeletable_token_file_does_not_stop_the_replacement(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """거부된 토큰의 파일을 지우지 못해도 새 토큰으로 덮어쓰고 계속한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
+    """
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("no")
+
+    fake.day_rows = [_day_row(TRADING_DAY, 50000)]
+    fake.token_responses = [_json(_token_payload("TOKEN-1")), _json(_token_payload("TOKEN-2"))]
+    source = make_source()
+    source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    fake.queued = [_token_rejected()]
+    monkeypatch.setattr(Path, "unlink", refuse)
+    assert len(source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))) == 1
+    assert _sent_tokens(fake) == ["TOKEN-1", "TOKEN-1", "TOKEN-2"]
+
+
+def test_other_auth_failures_keep_the_token(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """키, 권한, IP 문제와 코드 없는 403은 토큰을 버리거나 새로 받지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
+    """
+    fake.day_rows = [_day_row(TRADING_DAY, 50000)]
+    source = make_source()
+    source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    for response in (
+        _json({"rt_cd": "1", "msg_cd": "EGW00103"}, 403),
+        _json({"rt_cd": "1", "msg_cd": "EGW00207"}, 403),
+        HttpResponse(status=403, body=b""),
+    ):
+        fake.queued = [response]
+        with pytest.raises(KisApiError) as raised:
+            source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+        assert raised.value.kind is FailureKind.AUTH
+    source.get_bars(SAMSUNG, BarInterval.DAY, *_day_range(TRADING_DAY))
+    assert len(fake.token_requests()) == 1
+
+
 def test_unwritable_token_file_raises(
     make_source: Callable[..., KisMarketDataSource], fake: FakeKis, tmp_path: Path
 ) -> None:
@@ -891,6 +1043,51 @@ def test_minute_rows_without_trades_are_skipped(
     fake.minute_rows[TRADING_DAY].append({"stck_bsop_date": "", "stck_cntg_hour": "000000"})
     bars = make_source().get_bars(SAMSUNG, BarInterval.MINUTE_1, *_day_range(TRADING_DAY))
     assert [bar.start.time() for bar in bars] == [time(9, 0)]
+
+
+def _inconsistent_minute_rows(fake: FakeKis, volume: str) -> None:
+    """세 봉 가운데 둘째 봉의 종가를 고가보다 높게 하고 거래량을 바꾼다."""
+    fake.add_minute_day(TRADING_DAY, ["090000", "090100", "090200"])
+    fake.minute_rows[TRADING_DAY][1].update(stck_prpr="5000", cntg_vol=volume)
+
+
+def test_inconsistent_minute_rows_without_volume_are_skipped(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """거래량이 0이고 가격이 서로 맞지 않는 분봉은 빼고 나머지 봉을 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#616-봉-응답의-공통-규칙
+    """
+    _inconsistent_minute_rows(fake, "0")
+    bars = make_source().get_bars(SAMSUNG, BarInterval.MINUTE_1, *_day_range(TRADING_DAY))
+    assert [bar.start.time() for bar in bars] == [time(9, 0), time(9, 2)]
+
+
+@pytest.mark.parametrize("volume", ["1", "-1", "", "없음"])
+def test_inconsistent_minute_rows_with_other_volumes_raise(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, volume: str
+) -> None:
+    """거래량이 0이 아니거나 숫자가 아니면 가격이 맞지 않는 분봉은 MALFORMED다.
+
+    @doc: knowledge/semantic/design/Connectors.md#616-봉-응답의-공통-규칙
+    """
+    _inconsistent_minute_rows(fake, volume)
+    with pytest.raises(MarketDataError) as raised:
+        make_source().get_bars(SAMSUNG, BarInterval.MINUTE_1, *_day_range(TRADING_DAY))
+    assert raised.value.kind is FailureKind.MALFORMED
+
+
+def test_consistent_minute_rows_without_volume_stay_bars(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """거래량이 0이어도 가격이 맞는 분봉은 봉으로 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#616-봉-응답의-공통-규칙
+    """
+    fake.add_minute_day(TRADING_DAY, ["090000"])
+    fake.minute_rows[TRADING_DAY][0]["cntg_vol"] = "0"
+    (bar,) = make_source().get_bars(SAMSUNG, BarInterval.MINUTE_1, *_day_range(TRADING_DAY))
+    assert bar.volume == 0
 
 
 def test_old_day_without_data_gives_no_bars(
@@ -1371,6 +1568,7 @@ def test_list_index_members(
         (_patched_zip(flags=1), FailureKind.MALFORMED),
         (_patched_zip(method=99), FailureKind.MALFORMED),
         (_master_zip("kospi_code.mst", ["005930   short"]), FailureKind.MALFORMED),
+        (_master_zip("kospi_code.mst", []), FailureKind.MALFORMED),
     ],
 )
 def test_broken_master_file_raises(
@@ -1387,6 +1585,89 @@ def test_broken_master_file_raises(
     with pytest.raises(MarketDataError) as raised:
         make_source().list_instruments(Market.KR)
     assert raised.value.kind is kind
+
+
+def test_master_file_names() -> None:
+    """값은 압축 안의 파일 이름이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6113-마스터-파일-원본
+    """
+    assert {file.name: file.value for file in KisMasterFile} == {
+        "THEME": "theme_code.mst",
+        "SECTOR": "idxcode.mst",
+        "KOSPI": "kospi_code.mst",
+        "KOSDAQ": "kosdaq_code.mst",
+    }
+
+
+@pytest.mark.parametrize("environment", list(KisEnvironment))
+@pytest.mark.parametrize("file", list(KisMasterFile))
+def test_download_master_returns_the_server_bytes(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    file: KisMasterFile,
+    environment: KisEnvironment,
+) -> None:
+    """서버가 준 압축 파일을 바이트 그대로 주고, 줄 형식을 보지 않으며, 키와 토큰을 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6113-마스터-파일-원본
+    """
+    response = _master_zip(file.value, ["001반도체   005930"])
+    fake.masters[f"{file.value}.zip"] = response
+    assert make_source(environment=environment).download_master(file) == response.body
+    (request,) = fake.requests
+    assert request.url == f"https://new.real.download.dws.co.kr/common/master/{file.value}.zip"
+    assert (request.method, dict(request.headers), request.body) == ("GET", {}, None)
+
+
+def _corrupted_zip(member: str) -> HttpResponse:
+    """목차는 멀쩡하고 내용만 바뀌어 체크섬이 맞지 않는 압축 파일."""
+    body = _master_zip(member, ["CONTENT"]).body
+    return HttpResponse(status=200, body=body.replace(b"CONTENT", b"CHANGED"))
+
+
+@pytest.mark.parametrize(
+    ("response", "kind"),
+    [
+        (HttpResponse(status=404, body=b""), FailureKind.UNKNOWN),
+        (HttpResponse(status=503, body=b""), FailureKind.TRANSIENT),
+        (HttpResponse(status=200, body=b""), FailureKind.MALFORMED),
+        (HttpResponse(status=200, body=b"<html>"), FailureKind.MALFORMED),
+        (
+            HttpResponse(status=200, body=_master_zip("theme_code.mst", ["x" * 99]).body[:-30]),
+            FailureKind.MALFORMED,
+        ),
+        (_corrupted_zip("theme_code.mst"), FailureKind.MALFORMED),
+        (_master_zip("idxcode.mst", ["x"]), FailureKind.MALFORMED),
+        (_master_zip("theme_code.mst", []), FailureKind.MALFORMED),
+    ],
+)
+def test_download_master_failures_have_kinds(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    response: HttpResponse,
+    kind: FailureKind,
+) -> None:
+    """받지 못했거나, 압축이 깨졌거나, 안의 파일이 없거나 비었으면 종류가 있는 MarketDataError다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6113-마스터-파일-원본
+    """
+    fake.masters["theme_code.mst.zip"] = response
+    with pytest.raises(MarketDataError) as raised:
+        make_source().download_master(KisMasterFile.THEME)
+    assert raised.value.kind is kind
+
+
+def test_download_master_rejects_other_types(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """KisMasterFile이 아니면 HTTP를 부르지 않고 TypeError다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6113-마스터-파일-원본
+    """
+    with pytest.raises(TypeError):
+        make_source().download_master("theme_code.mst")  # type: ignore[arg-type]
+    assert fake.requests == []
 
 
 # 증권그룹

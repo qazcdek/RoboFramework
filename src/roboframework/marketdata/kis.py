@@ -55,6 +55,8 @@ _LOG = logging.getLogger(__name__)
 _KST = Market.KR.timezone
 
 _RATE_LIMIT_CODE = "EGW00201"
+# 키나 권한 문제인 다른 AUTH 코드는 토큰을 새로 받아도 풀리지 않는다.
+_TOKEN_REJECTED_CODES = frozenset({"EGW00121", "EGW00122", "EGW00123"})
 # 설계의 코드표와 같다. 없는 코드는 UNKNOWN이다.
 _FAILURE_KINDS = {
     "EGW00001": FailureKind.TRANSIENT,
@@ -163,6 +165,18 @@ class KisIndex(enum.StrEnum):
     KOSDAQ150 = "KOSDAQ150"
 
 
+class KisMasterFile(enum.StrEnum):
+    """받을 수 있는 마스터 파일. 값은 압축 안의 파일 이름이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6113-마스터-파일-원본
+    """
+
+    THEME = "theme_code.mst"
+    SECTOR = "idxcode.mst"
+    KOSPI = "kospi_code.mst"
+    KOSDAQ = "kosdaq_code.mst"
+
+
 class KisApiError(MarketDataError):
     """한국투자증권 API가 실패를 알렸다. code는 응답 코드다.
 
@@ -204,7 +218,7 @@ class _Token:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _MasterLayout:
-    file_name: str
+    file: KisMasterFile
     exchange: str
     index: KisIndex
     tail_length: int
@@ -212,13 +226,9 @@ class _MasterLayout:
     lot_columns: tuple[int, int]
     member_flags: Callable[[str], bool]
 
-    @property
-    def url(self) -> str:
-        return f"{_MASTER_BASE_URL}{self.file_name}.zip"
-
 
 _KOSPI_MASTER = _MasterLayout(
-    file_name="kospi_code.mst",
+    file=KisMasterFile.KOSPI,
     exchange="KOSPI",
     index=KisIndex.KOSPI200,
     tail_length=227,
@@ -227,7 +237,7 @@ _KOSPI_MASTER = _MasterLayout(
     member_flags=lambda flag: flag not in ("", "0"),
 )
 _KOSDAQ_MASTER = _MasterLayout(
-    file_name="kosdaq_code.mst",
+    file=KisMasterFile.KOSDAQ,
     exchange="KOSDAQ",
     index=KisIndex.KOSDAQ150,
     tail_length=221,
@@ -356,6 +366,16 @@ class KisMarketDataSource(MarketDataSource):
         layout = next(layout for layout in _MASTERS if layout.index is index)
         members = [entry.info for entry in self._load_master(layout) if entry.in_index]
         return tuple(sorted(members, key=lambda info: info.instrument.symbol))
+
+    def download_master(self, file: KisMasterFile) -> bytes:
+        """마스터 파일의 압축 파일을 서버가 준 바이트 그대로 돌려준다. 키와 토큰을 쓰지 않는다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6113-마스터-파일-원본
+        """
+        if not isinstance(file, KisMasterFile):
+            raise TypeError(f"file must be KisMasterFile, got {type(file).__name__}")
+        body, _ = self._fetch_master(file)
+        return body
 
     def get_daily_records(
         self, instrument: Instrument, start: datetime, end: datetime
@@ -598,10 +618,13 @@ class KisMarketDataSource(MarketDataSource):
     def _query(self, tr_id: str, path: str, params: Mapping[str, str]) -> dict[str, object]:
         url = f"{self._environment.domain}{path}?{urllib.parse.urlencode(params)}"
         retries = 0
+        token_is_new = False
         while True:
+            token, issued = self._access_token()
+            token_is_new = token_is_new or issued
             headers = {
                 "content-type": "application/json; charset=utf-8",
-                "authorization": f"Bearer {self._access_token()}",
+                "authorization": f"Bearer {token}",
                 "appkey": self._app_key,
                 "appsecret": self._app_secret,
                 "tr_id": tr_id,
@@ -626,7 +649,16 @@ class KisMarketDataSource(MarketDataSource):
                 )
                 self._sleep(self._rate_limit_wait.total_seconds())
                 continue
-            raise self._api_error(tr_id, status, code, _text_or_none(payload.get("msg1")))
+            # 토큰을 버리면 메시지에서 가릴 수 없으므로 예외를 먼저 만든다.
+            error = self._api_error(tr_id, status, code, _text_or_none(payload.get("msg1")))
+            if code in _TOKEN_REJECTED_CODES:
+                self._discard_token()
+                if not token_is_new:
+                    _LOG.warning("%s token rejected (%s), issuing a new one", tr_id, code)
+                    self._renew_token()
+                    token_is_new = True
+                    continue
+            raise error
 
     def _api_error(
         self, label: str, status: int, code: str | None, message: str | None
@@ -656,16 +688,29 @@ class KisMarketDataSource(MarketDataSource):
             payload = None
         return response.status, payload
 
-    def _access_token(self) -> str:
+    def _access_token(self) -> tuple[str, bool]:
+        """쓸 토큰과, 그것을 지금 새로 받았는지."""
         now = require_aware(self._clock(), "clock()")
         if self._token is None or not self._is_usable(self._token, now):
             stored = self._read_token_file()
             if stored is not None and self._is_usable(stored, now):
                 self._token = stored
             else:
-                self._token = self._issue_token(now)
-                self._write_token_file(self._token)
-        return self._token.access_token
+                return self._renew_token(), True
+        return self._token.access_token, False
+
+    def _renew_token(self) -> str:
+        token = self._issue_token(require_aware(self._clock(), "clock()"))
+        self._token = token
+        self._write_token_file(token)
+        return token.access_token
+
+    def _discard_token(self) -> None:
+        self._token = None
+        try:
+            self._token_path.unlink(missing_ok=True)
+        except OSError as error:
+            _LOG.warning("cannot delete the KIS token file: %s", type(error).__name__)
 
     def _is_usable(self, token: _Token, now: datetime) -> bool:
         return (
@@ -739,23 +784,32 @@ class KisMarketDataSource(MarketDataSource):
         _LOG.info("issued a KIS access token valid until %s", token.expires_at.isoformat())
         return token
 
-    def _load_master(self, layout: _MasterLayout) -> list[_MasterEntry]:
-        request = HttpRequest(method="GET", url=layout.url)
-        response = send_request(
-            self._http, request, label=layout.file_name, hide=self._hide_secrets
-        )
+    def _fetch_master(self, file: KisMasterFile) -> tuple[bytes, bytes]:
+        """받은 압축 파일의 바이트와, 그 안에 든 파일의 내용."""
+        request = HttpRequest(method="GET", url=f"{_MASTER_BASE_URL}{file}.zip")
+        response = send_request(self._http, request, label=file, hide=self._hide_secrets)
         if response.status != 200:
             # 키를 쓰지 않는 파일이므로 4xx를 인증 실패로 보지 않는다.
             raise MarketDataError(
-                f"downloading {layout.file_name} failed: HTTP {response.status}",
+                f"downloading {file} failed: HTTP {response.status}",
                 kind=FailureKind.TRANSIENT if response.status >= 500 else FailureKind.UNKNOWN,
             )
         try:
             with zipfile.ZipFile(io.BytesIO(response.body)) as archive:
-                text = archive.read(layout.file_name).decode("cp949")
+                content = archive.read(file)
         except Exception as error:
             # 깨진 압축, 암호, 모르는 압축 방식마다 zipfile이 내는 예외가 다르다.
-            raise malformed_error(f"{layout.file_name} is malformed: {error}") from None
+            raise malformed_error(f"{file} is malformed: {error}") from None
+        if not content.strip():
+            raise malformed_error(f"{file} is empty")
+        return response.body, content
+
+    def _load_master(self, layout: _MasterLayout) -> list[_MasterEntry]:
+        _, content = self._fetch_master(layout.file)
+        try:
+            text = content.decode("cp949")
+        except UnicodeDecodeError as error:
+            raise malformed_error(f"{layout.file} is malformed: {error}") from None
         entries = []
         for line in text.split("\n"):
             line = line.rstrip("\r")
@@ -773,7 +827,7 @@ def _require_tradable(instrument: Instrument) -> None:
 
 def _parse_master_line(line: str, layout: _MasterLayout) -> _MasterEntry | None:
     if len(line) <= layout.tail_length + _MASTER_NAME_START:
-        raise malformed_error(f"{layout.file_name} has a line shorter than its layout")
+        raise malformed_error(f"{layout.file} has a line shorter than its layout")
     head, tail = line[: -layout.tail_length], line[-layout.tail_length :]
     asset_class = _GROUP_ASSET_CLASSES.get(tail[0:2])
     if asset_class is None:
@@ -781,7 +835,7 @@ def _parse_master_line(line: str, layout: _MasterLayout) -> _MasterEntry | None:
     symbol = head[0:9].rstrip()
     lot_text = tail[layout.lot_columns[0] : layout.lot_columns[1]].strip()
     if lot_text and not (lot_text.isascii() and lot_text.isdigit()):
-        raise malformed_error(f"{layout.file_name} has a non-numeric lot size for {symbol!r}")
+        raise malformed_error(f"{layout.file} has a non-numeric lot size for {symbol!r}")
     lot_size = int(lot_text) if lot_text else 0
     try:
         info = InstrumentInfo(
@@ -791,9 +845,7 @@ def _parse_master_line(line: str, layout: _MasterLayout) -> _MasterEntry | None:
             exchange=layout.exchange,
         )
     except (TypeError, ValueError) as error:
-        raise malformed_error(
-            f"{layout.file_name} has an invalid row for {symbol!r}: {error}"
-        ) from None
+        raise malformed_error(f"{layout.file} has an invalid row for {symbol!r}: {error}") from None
     flag = tail[layout.index_column].strip()
     return _MasterEntry(info=info, in_index=layout.member_flags(flag))
 
@@ -863,15 +915,12 @@ def _make_bar(
     }
     if any(price == 0 for price in prices.values()):
         return None
+    volume = _decimal_field(row, volume_field)
     try:
-        return Bar(
-            instrument=instrument,
-            interval=interval,
-            start=start,
-            volume=_decimal_field(row, volume_field),
-            **prices,
-        )
+        return Bar(instrument=instrument, interval=interval, start=start, volume=volume, **prices)
     except (TypeError, ValueError) as error:
+        if volume == 0:
+            return None  # 체결이 없던 구간은 가격이 서로 맞지 않게 오기도 한다.
         raise malformed_error(
             f"invalid {interval} bar of {instrument.symbol} at {start.isoformat()}: {error}"
         ) from None

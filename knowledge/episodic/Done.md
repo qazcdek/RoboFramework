@@ -2,6 +2,39 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md).
 
+## I36 한국투자증권 서버가 거부한 접근 토큰을 버리고 새로 받기
+
+- 시작일: 2026-12-17
+- 완료일: 2026-12-17
+- 관련 이슈: I41
+- 근거 문서: [외부 연결 설계의 접근 토큰](../semantic/design/Connectors.md#613-접근-토큰)
+- 참고 자료: `reference/api/kis/실제응답확인.md`, `reference/api/kis/호출유량안내.md`
+
+### 계획
+- 매일 도는 수집 서비스를 만들기 전에, 거부된 토큰이 만료될 때까지 남는 문제(I36)와 거래량이 0인 분봉에서 수집이 멈추는 문제(I41)를 connectors가 함께 고친다.
+
+### 진행 기록
+- 2026-12-17: connectors에 맡겼고(E441) 평가자의 수락 권고(E448)를 받아 수락했다(E449). 토큰 거부로 보는 코드 셋은 확인하지 못한 추정이라 실제 응답이 오면 다시 본다. 사실·결정 목록에 올릴 것은 없었다. 기준은 외부 연결 설계가 정본이다.
+
+### 결정 사항
+- 토큰은 조회 한 번에 한 번만 새로 받고, 또 거부되면 `AUTH`로 멈춘다(리드가 정함).
+- 거래량이 0이어도 가격이 서로 맞는 분봉은 전처럼 봉으로 둔다. 이미 저장한 분봉과 뜻이 달라지지 않게 하기 위해서다(리드가 정함).
+
+### 변경 파일
+- `knowledge/prospective/Issue.md`
+- `knowledge/episodic/Board.md`
+- `knowledge/episodic/Events-M2.md`
+- `knowledge/episodic/Done.md`
+- `knowledge/semantic/design/Connectors.md`
+- `src/roboframework/marketdata/kis.py`
+- `tests/unit/roboframework/marketdata/test_kis.py`
+
+### 결과
+- 서버가 토큰을 거부하면 사용자가 파일을 지우지 않아도 새로 받아 이어서 하고, 거래량이 0이고 가격이 맞지 않는 분봉 때문에 수집이 멈추지 않는다.
+
+### 검증
+- `uv run pytest tests/unit/roboframework/marketdata` 452개 통과. 실제 서버의 토큰 거부는 확인하지 못했다.
+
 ## I27 수집기가 연속으로 실패하면 멈추게 하기
 
 - 시작일: 2026-12-16
