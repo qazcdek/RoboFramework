@@ -44,8 +44,9 @@ src/roboframework/experiments/
 
 **서로 견줄 수 있는 결과.** 연구 설정의 `id`와 분기가 같은 것끼리만 견준다. 분기가 바뀌면 비교 기간의 날짜가 달라지기 때문이다.
 
-- `ranking(settings_id, quarter) -> Ranking`: 견줄 수 있고 매매할 수 있는 성공한 시도를 `adjusted_sharpe`가 큰 순서로 세운다. [Ranking](../../../src/roboframework/experiments/journal.py#Ranking)은 `attempts`, `trial_count`, `chance_threshold`다.
+- `ranking(settings_id, quarter) -> Ranking`: 견줄 수 있고 매매할 수 있는 성공한 시도를 `adjusted_sharpe`가 큰 순서로 세운다. [Ranking](../../../src/roboframework/experiments/journal.py#Ranking)은 `attempts`, `trial_count`, `chance_threshold`와 속성 `devices_differ`다.
 - 우연의 기준에 넣는 횟수 `trial_count`는 조건이 다른 것까지 **모든** 시도다. 앞 분기의 결과를 보고 고른 실험도 여러 번 해 본 것의 하나이고, 많이 셀수록 기준이 엄격해진다. 표준편차에는 견줄 수 있는 시도의 값만 쓴다.
+- **장치.** 같은 실험도 학습한 장치가 다르면 모델이 조금 다를 수 있다([투자 모델 설계](Models.md#128-장치-선택)). 그래서 순위에서 빼지는 않고 보이게 한다. `Attempt.training_devices`와 `inference_devices`는 구간들이 쓴 장치의 이름을 겹치지 않게 모은 것이고, 순위에 든 시도들의 학습 장치나 예측 장치가 둘 이상이면 `devices_differ`가 참이다. 장치를 적기 전의 결과에는 이 값이 없고, 그때의 구조는 모두 CPU로만 돌았으므로 `cpu`로 읽는다.
 - 기준은 시도가 늘면 올라가므로 파일에 적지 않고 볼 때마다 다시 계산한다.
 
 ## 4. 결과의 요약
@@ -57,7 +58,7 @@ src/roboframework/experiments/
 | `split` | 홀드아웃 경계의 날짜와 간격 |
 | `prediction_fingerprint` | 예측 표의 지문. 예측이 같은 두 실험을 알아보는 데 쓴다. |
 | `comparison`, `whole` | 비교 기간과 검증 구간 전체: `start`, `end`, `adjusted_sharpe`, `choice_count`, `total_return`, `index_return`, `metrics`([성과 지표](Backtest.md#33-지표-정의) 전부. Sharpe, 정보비율, 최대 하락률, 회전율, 현금 비중 평균이 든다), `references`([견줄 기준](Backtest.md#68-견줄-기준) 셋의 같은 지표와 초과수익 상관). 매매할 수 없으면 `null` |
-| `folds` | 구간마다 네 날짜, `training_day_count`, `training`과 `validation`(순위 상관 평균 `rank_correlation`, 오차의 비 `error_ratio`, 치우침 `bias`, 고른 종목의 예상과 실제 평균과 그 차이 `selection`), `total_return`, `index_return` |
+| `folds` | 구간마다 네 날짜, `training_day_count`, `training`과 `validation`(순위 상관 평균 `rank_correlation`, 오차의 비 `error_ratio`, 치우침 `bias`, 고른 종목의 예상과 실제 평균과 그 차이 `selection`), `total_return`, `index_return`, `training_device`와 `inference_device`(학습하고 예측한 [장치](Models.md#128-장치-선택): 쓴 장치 `device`, 고른 값 `requested`, 까닭 `note`) |
 
 날마다의 예측과 매매는 적지 않는다. 같은 실험과 시세로 다시 만들 수 있다.
 
@@ -68,12 +69,13 @@ src/roboframework/experiments/
 - `load_data: Callable[[], DailyMarketData]`는 새 프로세스 안에서 시세를 연다. 프로세스로 넘길 수 있어야 하므로 모듈의 함수나 `functools.partial`을 쓴다.
 - `run(proposal) -> Attempt`:
   1. 같은 실험을 같은 연구 설정과 분기에서 이미 성공했으면 돌리지 않고 그 시도를 준다. 실패했거나 끝나지 않은 것은 다시 돌린다.
-  2. 시도를 적는다.
-  3. 새 프로세스(`spawn`)에서 시세를 열고 [run_walk_forward](Backtest.md#63-run_walk_forward)를 부른다. 경계를 정하는 날은 시도를 시작한 한국 날짜다.
-  4. 결과나 오류를 적는다. 오류를 낸 실험은 `failed`이고, 예외를 내지 않고 시도를 돌려준다. 프로세스가 말없이 죽어도(메모리 부족 등) 종료 코드를 적고 `failed`다.
+  2. 실험의 구조가 쓸 [장치](Models.md#128-장치-선택)를 고를 수 있는지 본다. 사람이 고른 장치가 없거나, 환경 변수의 값이 틀렸거나, 장치를 물을 라이브러리를 열 수 없으면 `DeviceError`다. 실험이 아니라 설정이 틀린 것이라 시도로 세지 않는다. 세면 우연의 기준만 올라간다.
+  3. 시도를 적는다.
+  4. 새 프로세스(`spawn`)에서 시세를 열고 [run_walk_forward](Backtest.md#63-run_walk_forward)를 부른다. 경계를 정하는 날은 시도를 시작한 한국 날짜다.
+  5. 결과나 오류를 적는다. 오류를 낸 실험은 `failed`이고, 예외를 내지 않고 시도를 돌려준다. 프로세스가 말없이 죽어도(메모리 부족 등) 종료 코드를 적고 `failed`다.
 - 결과 파일은 부른 쪽 프로세스만 쓴다. 실험을 돌리는 프로세스는 요약한 값만 돌려준다.
 - 사용자가 멈추면(`KeyboardInterrupt`) 실험의 프로세스를 끝내고 다시 올린다. 시도는 `unfinished`로 남는다.
-- 부른 쪽 프로세스가 다른 까닭으로 끝나면(SIGTERM, SIGKILL) 실험의 프로세스가 그것을 알고 스스로 끝난다. 시도는 `unfinished`로 남는다. 다만 이 확인은 실험 프로세스 안의 스레드가 하므로, 부품이 Python의 잠금(GIL)을 놓지 않는 계산을 하는 동안에는 계속 돌 수 있다. 특히 SIGKILL은 부른 쪽이 정리할 틈이 없으니, 그 뒤에는 남은 프로세스가 없는지 본다. 모델을 두던 임시 폴더(`roboframework-models-…`)도 남을 수 있다.
+- 부른 쪽 프로세스가 다른 까닭으로 끝나면(SIGTERM, SIGKILL) 실험의 프로세스가 그것을 알고 스스로 끝난다. 시도는 `unfinished`로 남는다. 다만 이 확인은 실험 프로세스 안의 스레드가 하므로, 부품이 Python의 잠금(GIL)을 놓지 않는 계산을 하는 동안에는 계속 돌 수 있다. XGBoost(CPU)는 계산하는 동안 잠금을 놓아 해당하지 않는다. 6초쯤 걸리는 학습 호출 하나의 도중에 부른 쪽을 SIGKILL로 끝내자 0.1초 안에 끝났다. GPU에서는 확인하지 못했다. 특히 SIGKILL은 부른 쪽이 정리할 틈이 없으니, 그 뒤에는 남은 프로세스가 없는지 본다. 모델을 두던 임시 폴더(`roboframework-models-…`)도 남을 수 있다.
 
 ## 6. 명령줄
 
@@ -85,8 +87,8 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 ```
 
 - `run`은 실험 하나를 돌리고 시도를 JSON으로 출력한다. 시세는 [StoredDailyMarketData](Backtest.md#44-storeddailymarketdata)로 오늘까지 연다. `--proposed-by`의 기본값은 `user`다.
-- `ranking`은 지금 분기의 순위, 시도 횟수, 우연의 기준과 넘었는지를 JSON으로 출력한다.
-- 종료 코드: 성공 0, 실험이 실패하면 1, 인자나 파일이 틀리면 2. 파일이 틀린 것은 시도로 세지 않는다.
+- `ranking`은 지금 분기의 순위, 시도 횟수, 우연의 기준과 넘었는지, 시도마다 쓴 장치와 장치가 섞였는지(`devices_differ`)를 JSON으로 출력한다.
+- 종료 코드: 성공 0, 실험이 실패하면 1, 인자, 파일, 고른 장치가 틀리면 2. 2로 끝난 것은 시도로 세지 않는다.
 - 시도 기록의 파일이 하나라도 깨졌으면 두 명령 모두 그 파일의 경로를 담은 한 줄 오류를 내고 2로 끝난다. 조용히 빼면 순위와 우연의 기준이 달라지기 때문이다. 사람이 그 파일을 고친 뒤 다시 돌린다.
 
 연구 설정 파일은 [ResearchSettings](Backtest.md#65-researchsettings)의 JSON이다. 비율은 예이고, 실제 값은 사람이 정한다.
@@ -124,5 +126,5 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
-| [experiments/test_journal](../../../tests/unit/roboframework/experiments/test_journal.py) | [3. 시도 기록](#3-시도-기록): 다시 열어도 남는 값, 끝나지 않은 시도, 두 번 끝내기 거부, 같은 조건만 견주고 모든 시도를 세는 순위, 깨진 파일, 잘못된 제안 |
-| [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 함께 끝나기, 같은 실험을 다시 돌리지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |
+| [experiments/test_journal](../../../tests/unit/roboframework/experiments/test_journal.py) | [3. 시도 기록](#3-시도-기록): 다시 열어도 남는 값, 끝나지 않은 시도, 두 번 끝내기 거부, 같은 조건만 견주고 모든 시도를 세는 순위, 장치가 섞인 순위와 장치가 없는 옛 결과, 깨진 파일, 잘못된 제안 |
+| [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

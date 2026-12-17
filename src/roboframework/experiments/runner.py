@@ -10,10 +10,19 @@ import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from multiprocessing.connection import Connection
+from typing import cast
 
 from roboframework.backtest import DailyMarketData, ResearchSettings, run_walk_forward
+from roboframework.features import PartKind, find_part
 from roboframework.market import Market, require_aware
-from roboframework.models import experiment_from_json, experiment_to_json
+from roboframework.models import (
+    Architecture,
+    DeviceError,
+    Experiment,
+    experiment_from_json,
+    experiment_to_json,
+)
+from roboframework.models.architecture import choose_architecture_device
 
 from .journal import Attempt, ExperimentJournal, Proposal, quarter_at
 from .summary import summarize
@@ -47,13 +56,17 @@ class ExperimentRunner:
         self._clock = clock or (lambda: datetime.now(UTC))
 
     def run(self, proposal: Proposal) -> Attempt:
-        """실험을 돌려 시도를 돌려준다. 같은 조건으로 이미 성공했으면 돌리지 않고 그것을 준다."""
+        """실험을 돌려 시도를 돌려준다. 같은 조건으로 이미 성공했으면 돌리지 않고 그것을 준다.
+
+        고른 장치를 쓸 수 없으면 시도를 적지 않고 DeviceError를 낸다.
+        """
         started_at = require_aware(self._clock(), "clock")
         done = self._journal.find_result(
             proposal.experiment.id, self._settings.id, quarter_at(started_at)
         )
         if done is not None:
             return done
+        _require_device(proposal.experiment)
         number = self._journal.begin(proposal, self._settings, started_at)
         began = time.monotonic()
         result, error = self._run_process(proposal, started_at)
@@ -101,6 +114,15 @@ class ExperimentRunner:
             return None, _describe(problem)
         finally:
             receiver.close()
+
+
+def _require_device(experiment: Experiment) -> None:
+    """설정 실수가 실패한 시도로 세어져 우연의 기준을 올리지 않게, 적기 전에 장치를 확인한다."""
+    architecture = find_part(PartKind.ARCHITECTURE, experiment.architecture.name)
+    try:
+        choose_architecture_device(cast(Architecture, architecture))
+    except (ImportError, ValueError) as error:
+        raise DeviceError(f"cannot choose a device: {error}") from error
 
 
 def _work(

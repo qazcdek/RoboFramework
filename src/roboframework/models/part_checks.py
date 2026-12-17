@@ -42,7 +42,13 @@ from roboframework.features.history import StockTrack
 from roboframework.features.series import AlignedSeries, Calendar
 
 from ._checks import require_name
-from .architecture import Architecture
+from .architecture import (
+    Architecture,
+    choose_architecture_device,
+    fit_architecture,
+    load_architecture,
+)
+from .devices import Device
 from .experiment_folder import check_model_files
 
 _ALLOWED_MODULES = {
@@ -86,7 +92,10 @@ _INNER_MODULES = {
         "_checks",
         "_least_squares",
         "_ranks",
+        "_time_blocks",
+        "_xgboost",
         "architecture",
+        "devices",
         "universe_return",
     },
 }
@@ -487,21 +496,26 @@ def _accepted_examples(part: Architecture, params: Parameters) -> TrainingExampl
 
 
 def _predict_from_files(
-    part: Architecture, params: Parameters, files: Mapping[str, bytes], number: int
+    part: Architecture,
+    params: Parameters,
+    files: Mapping[str, bytes],
+    number: int,
+    device: Device,
 ) -> _Answer:
     day = _accepted_examples(part, params).days[number].features
-    return _to_rows(part.load(files).predict(day), day)
+    return _to_rows(load_architecture(part, files, device).predict(day), day)
 
 
 def _check_architecture(part: Architecture, params: Parameters) -> None:
     examples = _accepted_examples(part, params)
-    fitted = part.fit(examples, params, 1)
+    device = choose_architecture_device(part).device
+    fitted = fit_architecture(part, examples, params, 1, device)
     files = dict(fitted.to_files())
     check_model_files(files)
-    if dict(part.fit(examples, params, 1).to_files()) != files:
+    if dict(fit_architecture(part, examples, params, 1, device).to_files()) != files:
         raise PartCheckError("the same examples and seed must give the same model")
     days = [example.features for example in examples.days]
-    loaded = part.load(files)
+    loaded = load_architecture(part, files, device)
     answers = _check_order(
         range(len(days)), lambda number: _to_rows(loaded.predict(days[number]), days[number])
     )
@@ -517,7 +531,7 @@ def _check_architecture(part: Architecture, params: Parameters) -> None:
             "the order of rows must not change the value",
         )
     middle = len(days) // 2
-    fresh = _in_new_process(_predict_from_files, part, dict(params), files, middle)
+    fresh = _in_new_process(_predict_from_files, part, dict(params), files, middle, device)
     _require_same(answers[middle], fresh, "a new process must give the same value")
 
 

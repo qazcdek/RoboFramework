@@ -25,7 +25,8 @@ from roboframework.experiments import (
     summarize,
 )
 from roboframework.experiments.cli import main
-from roboframework.models import write_experiment
+from roboframework.features import PartChoice
+from roboframework.models import Experiment, write_experiment
 
 NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
 
@@ -95,9 +96,44 @@ def test_experiment_runs_in_a_new_process(
             selection["predicted_return"] - selection["actual_return"]
         )
 
+    assert fold["training_device"] == fold["inference_device"] == {
+        "device": "cpu",
+        "requested": "auto",
+        "note": "this architecture has no GPU version",
+    }
+
     again = make(load_data=os.abort).run(_propose(experiment(seed=5)))
     assert again == attempt
     assert ExperimentJournal(tmp_path / "journal").count() == 1
+
+
+def _boosted_trees(experiment: Callable) -> Experiment:
+    trees = {
+        "depth": 2,
+        "feature_share": 1.0,
+        "l2": 1.0,
+        "learning_rate": 0.1,
+        "max_trees": 10,
+        "min_rows_per_leaf": 20,
+        "row_share": 1.0,
+    }
+    return experiment(training_days=60, architecture=PartChoice("boosted_trees", trees))
+
+
+def test_chosen_device_is_recorded(
+    make: Callable, experiment: Callable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """환경 변수로 고른 장치가 새 프로세스의 트리에 전해지고 구간마다 남는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#4-결과의-요약
+    """
+    monkeypatch.setenv("ROBOFRAMEWORK_DEVICE", "cpu")
+    attempt = make().run(_propose(_boosted_trees(experiment)))
+    assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
+    used = {"device": "cpu", "requested": "cpu", "note": "chosen by the user"}
+    assert attempt.result["folds"]
+    for fold in attempt.result["folds"]:
+        assert fold["training_device"] == fold["inference_device"] == used
 
 
 def test_failures_are_recorded_and_can_be_retried(
@@ -151,16 +187,36 @@ from roboframework.backtest import ResearchSettings
 from roboframework.experiments import ExperimentJournal, ExperimentRunner, Proposal
 from roboframework.models import read_experiment
 
-def load():
+def announce():
     Path("child.tmp").write_text(str(os.getpid()))
     os.replace("child.tmp", "child")
+
+def wait():
+    announce()
     time.sleep(600)
+
+def train_trees():
+    import numpy, xgboost
+
+    class Announce(xgboost.callback.TrainingCallback):
+        def after_iteration(self, model, epoch, evals_log):
+            if epoch == 0:
+                announce()
+            return False
+
+    rows = numpy.random.default_rng(0).random((100_000, 20), dtype=numpy.float32)
+    xgboost.train(
+        {"max_depth": 10, "nthread": 1},
+        xgboost.DMatrix(rows, rows[:, 0], nthread=1),
+        1_000_000,
+        callbacks=[Announce()],
+    )
 
 if __name__ == "__main__":
     ExperimentRunner(
         journal=ExperimentJournal("journal"),
         settings=ResearchSettings.from_json(Path("settings.json").read_text()),
-        load_data=load,
+        load_data={"wait": wait, "train_trees": train_trees}[sys.argv[1]],
     ).run(Proposal(experiment=read_experiment("experiment.json"), reason="x", proposed_by="user"))
 """
 
@@ -180,18 +236,23 @@ def _is_gone(pid: int) -> bool:
     return False
 
 
+@pytest.mark.parametrize("work", ["wait", "train_trees"])
 @pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGKILL])
 def test_child_ends_with_its_parent(
-    experiment: Callable, settings: ResearchSettings, tmp_path: Path, sent: signal.Signals
+    experiment: Callable,
+    settings: ResearchSettings,
+    tmp_path: Path,
+    sent: signal.Signals,
+    work: str,
 ) -> None:
-    """부른 쪽이 죽으면 실험의 프로세스도 끝나고, 시도는 끝나지 않은 것으로 남는다.
+    """부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 실험의 프로세스가 끝나고, 시도는 남는다.
 
     @doc: knowledge/semantic/design/Experiments.md#5-실행기
     """
     (tmp_path / "parent.py").write_text(_PARENT, encoding="utf-8")
     (tmp_path / "settings.json").write_text(settings.to_json(), encoding="utf-8")
     write_experiment(experiment(), tmp_path / "experiment.json")
-    parent = subprocess.Popen([sys.executable, "parent.py"], cwd=tmp_path)
+    parent = subprocess.Popen([sys.executable, "parent.py", work], cwd=tmp_path)
     child = None
     try:
         _wait_until((tmp_path / "child").exists)
@@ -248,6 +309,8 @@ class TestCommand:
         assert ranking["chance_threshold"] == pytest.approx(1.645, abs=1e-3)
         (row,) = ranking["attempts"]
         assert row["experiment_id"] == experiment().id
+        assert row["training_devices"] == row["inference_devices"] == ["cpu"]
+        assert ranking["devices_differ"] is False
         assert row["beats_chance"] is (row["adjusted_sharpe"] > ranking["chance_threshold"])
 
     def test_failed_experiment_returns_one(
@@ -290,3 +353,25 @@ class TestCommand:
             assert captured.err.startswith(f"error: cannot read {broken}: ")
             assert captured.err.count("\n") == 1
         assert ExperimentJournal(tmp_path / "journal").count() == 1
+
+    @pytest.mark.parametrize("device", ["mps", "abacus"])
+    def test_unusable_device_is_not_an_attempt(
+        self,
+        arguments: list[str],
+        experiment: Callable,
+        data_dir: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+        device: str,
+    ) -> None:
+        # XGBoost는 어느 기계에서도 Mac의 GPU를 쓰지 못한다.
+        monkeypatch.setenv("ROBOFRAMEWORK_DEVICE", device)
+        path = tmp_path / "experiment.json"
+        write_experiment(_boosted_trees(experiment), path)
+        run = ["run", str(path), *arguments, "--data-dir", str(data_dir), "--reason", "x"]
+        assert main(run) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err.startswith("error: ") and device in captured.err
+        assert ExperimentJournal(tmp_path / "journal").count() == 0

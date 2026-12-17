@@ -412,6 +412,8 @@
 - 2026-12-17: 부스팅 구현을 engine(의존성)과 models(구조)에 맡겼다(E347, E348).
 - 2026-12-17: XGBoost 의존성을 수락했다(E352). 부스팅 구현의 보고를 받아 평가에 맡겼다(E356).
 - 2026-12-17: 부스팅(깊이 2)을 실제 시세로 돌렸다. 비교 기간의 수익률은 +0.6%(선형 +20.7%, KOSPI +10.7%)이고 평균 현금이 44%였다. 검증 순위 상관은 0.087, 0.206, 0.155로 선형(0.117, 0.212, 0.162)과 비슷하거나 조금 낮다. 예측의 크기가 작아 마지막 구간에서 무위험보다 낫다고 본 종목이 다섯 번 고르는 동안 셋뿐이었다. 점검이라 시도 기록은 임시 폴더에 있다.
+- 2026-12-17: 예측의 크기(I43)를 나눠 쟀다. 산 종목의 예측과 실제의 차이에서 시장 평균의 몫은 검증 구간마다 -3.07, +0.11, -3.09%p이고(두 모델이 거의 같음), 종목의 몫은 선형 +5.21, +1.36, +0.30%p, 부스팅 +2.09, -0.12, +6.70%p(마지막은 세 건뿐)다. 200종목 평균의 20거래일 수익률은 표준편차가 6.2%라 최근 2년의 평균이 1.2%p쯤 틀릴 수 있다.
+- 2026-12-17: 부스팅 트리, 장치 선택, 결과의 장치 기록을 수락했다(E367, E372). CNN은 예측 크기의 보정과 알파 식 다음에 만든다.
 
 ### 결정 사항
 - 없음
@@ -419,6 +421,7 @@
 - 모델의 입력 타입 `Observation`이 종목마다 숫자 묶음도 받게 넓힌다(사용자 결정, E341).
 - 부스팅의 라이브러리는 XGBoost로 한다(사용자 결정, E346).
 - 학습과 추론은 Mac과 NVIDIA GPU에서 모두 되게 하고 하드웨어에 따라 자동으로 고른다(사용자 결정, E350).
+- 시장 평균은 CD 금리와 같다고 보고 증거만큼만 최근 평균을 반영한다. 종목의 몫의 크기는 모든 모델에 공통인 단계로 바로잡는다(사용자 결정, E360, E361).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`
@@ -427,6 +430,30 @@
 - `knowledge/semantic/design/Engine.md`
 - `knowledge/semantic/Facts.md`
 - `knowledge/prospective/Issue.md`
+- `knowledge/semantic/design/Backtest.md`
+- `knowledge/semantic/design/Experiments.md`
+- `knowledge/semantic/design/Features.md`
+- `knowledge/semantic/design/Models.md`
+- `src/roboframework/backtest/validation.py`
+- `src/roboframework/experiments/cli.py`
+- `src/roboframework/experiments/journal.py`
+- `src/roboframework/experiments/runner.py`
+- `src/roboframework/experiments/summary.py`
+- `src/roboframework/models/__init__.py`
+- `src/roboframework/models/architecture.py`
+- `src/roboframework/models/experiment_folder.py`
+- `src/roboframework/models/experiment_model.py`
+- `src/roboframework/models/part_checks.py`
+- `tests/unit/roboframework/experiments/test_journal.py`
+- `tests/unit/roboframework/experiments/test_runner.py`
+- `tests/unit/roboframework/models/test_experiment_model.py`
+- `tests/unit/roboframework/models/test_part_checks.py`
+- `src/roboframework/models/_time_blocks.py`
+- `src/roboframework/models/_xgboost.py`
+- `src/roboframework/models/boosted_trees.py`
+- `src/roboframework/models/devices.py`
+- `tests/unit/roboframework/models/test_boosted_trees.py`
+- `tests/unit/roboframework/models/test_devices.py`
 
 ## M2-T10 공개된 알파(기술 지표와 매개변수)를 모아 실험 틀의 통계량으로 시험
 
@@ -447,6 +474,7 @@
 - 2026-12-17: 두 지표가 타깃과 맺은 선에서 지표끼리의 선을 이끌어 내고 벗어난 정도를 쟀다(E331). 2020-08~2022-05로 선을 맞추고 2022-07~2024-06의 48일로 확인했다. 1개월 수익률·변동성 쌍에서 가장 많이 벗어난 20%는 순위 상관이 0.04, 나머지는 0.22였다(차이의 t -4.7). 변동성의 영향을 빼면 0.10과 0.21(t -2.8), 두 지표의 극단적인 정도까지 빼면 차이가 없었다. 나머지 쌍은 변동성의 영향을 빼면 남는 것이 없었다.
 - 2026-12-17: 알파 식, 알파 쌍의 후보, 지표 선별 검사의 설계를 models에 맡겼다(E332, E338).
 - 2026-12-17: 알파 식과 검사, 쌍 후보의 설계를 받아 평가에 맡겼다(E345).
+- 2026-12-17: 설계를 한 번 고친 뒤 수락하고(E354, E364, E369) 구현을 맡겼다(E370).
 
 ### 결정 사항
 - 지표를 고를 때 값의 상관, 날마다의 예측력의 상관, 기존 지표를 뺀 예측력에 더해, 타깃과의 선형 관계가 틀어진 데이터만의 상관을 잰다(사용자 결정, E328). 같은 관계를 넣은 가짜 자료와 견준다.

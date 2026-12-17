@@ -35,8 +35,18 @@ def propose(experiment: Callable) -> Callable[..., Proposal]:
     return make
 
 
-def _result(score: float | None) -> dict[str, object]:
-    return {"comparison": None if score is None else {"adjusted_sharpe": score}}
+def _result(score: float | None, *folds: dict[str, object]) -> dict[str, object]:
+    return {
+        "comparison": None if score is None else {"adjusted_sharpe": score},
+        "folds": list(folds),
+    }
+
+
+def _fold(training: str, inference: str) -> dict[str, object]:
+    return {
+        name: {"device": device, "requested": "auto", "note": ""}
+        for name, device in (("training_device", training), ("inference_device", inference))
+    }
 
 
 def test_attempts_survive_reopening(
@@ -125,6 +135,39 @@ def test_ranking_compares_only_the_same_conditions(
     assert journal.find_result(propose(33).experiment.id, settings.id, "2026Q4").number == 3
 
 
+def test_ranking_shows_mixed_devices(
+    propose: Callable, settings: ResearchSettings, tmp_path: Path
+) -> None:
+    """장치가 없는 옛 결과는 CPU로 읽어 순위에 들고, 다른 장치가 섞이면 알 수 있다.
+
+    @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
+    """
+    journal = ExperimentJournal(tmp_path)
+
+    def add(score: float | None, *folds: dict[str, object]) -> None:
+        number = journal.begin(propose(31 + journal.count()), settings, NOW)
+        journal.finish(number, finished_at=NOW, seconds=1.0, result=_result(score, *folds))
+
+    add(0.5, {"training_day_count": 10}, {"training_day_count": 11})
+    add(1.5, _fold("cpu", "cpu"), _fold("cpu", "cpu"))
+    # 매매할 수 없어 순위에 들지 않는 시도의 장치는 보지 않는다.
+    add(None, _fold("cuda", "cuda"))
+    same = journal.ranking(settings.id, "2026Q4")
+    assert [item.number for item in same.attempts] == [2, 1]
+    assert [item.training_devices for item in same.attempts] == [("cpu",), ("cpu",)]
+    assert same.devices_differ is False
+
+    add(2.5, _fold("cpu", "cuda"), _fold("cpu", "cpu"))
+    mixed = journal.ranking(settings.id, "2026Q4")
+    assert mixed.attempts[0].training_devices == ("cpu",)
+    assert mixed.attempts[0].inference_devices == ("cpu", "cuda")
+    assert mixed.devices_differ is True
+
+    add(0.1, {"training_device": {"device": "abacus"}})
+    with pytest.raises(StorageError, match=r"000005/result\.json"):
+        journal.ranking(settings.id, "2026Q4")
+
+
 def test_broken_files_are_reported(
     propose: Callable, settings: ResearchSettings, tmp_path: Path
 ) -> None:
@@ -142,7 +185,7 @@ def test_broken_files_are_reported(
 
     journal.begin(propose(), settings, NOW)
     (tmp_path / "000001").rename(tmp_path / "broken")
-    journal.finish(2, finished_at=NOW, seconds=1.0, result={"comparison": {}})
+    journal.finish(2, finished_at=NOW, seconds=1.0, result={"comparison": {}, "folds": []})
     with pytest.raises(StorageError, match=r"000002/result\.json"):
         journal.ranking(settings.id, "2026Q4")
 

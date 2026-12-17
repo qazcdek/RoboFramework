@@ -14,6 +14,7 @@ from pathlib import Path
 from roboframework.features.future import compute_future_returns
 from roboframework.market import Instrument
 from roboframework.models import (
+    DeviceUse,
     Experiment,
     ExperimentModel,
     TopEqualWeightPolicy,
@@ -61,6 +62,8 @@ class FoldResult:
     validation: PredictionScore
     total_return: float | None
     index_return: float | None
+    training_device: DeviceUse
+    inference_device: DeviceUse
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -335,6 +338,8 @@ def _score_fold(
         ),
         total_return=total_return,
         index_return=index_return,
+        training_device=model.training_device,
+        inference_device=model.inference_device,
     )
 
 

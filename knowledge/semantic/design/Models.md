@@ -249,7 +249,6 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 
 - 기본 제공 모델이 아닌 모델의 학습 방법과 저장 형식. 추상 클래스는 학습된 모델의 추론만 정하고, 학습과 저장은 모델마다 정한다([10. 기본 제공 모델](#10-기본-제공-모델)).
 - 성과 지표의 이름과 계산 방법은 백테스트 작업에서 정한다.
-- 부스팅 트리와 CNN의 라이브러리와 입력. 안은 [12. 부스팅 트리와 작은 CNN](#12-부스팅-트리와-작은-cnn)에 있다.
 - 격리 실행 방식이 정해지면, 격리 경계를 넘는 값(통계량, 예측, 목표 비중)의 직렬화 형식을 정한다.
 
 ## 9. 테스트
@@ -506,7 +505,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 
 모델 구조는 추상 클래스 둘을 채워 더한다.
 
-- [Architecture](../../../src/roboframework/models/architecture.py#Architecture): `name`, 쓸 수 있는 설정값과 범위, 받을 수 있는 열의 검사 `check_columns(columns, params)`, 꼭 필요한 통계량 `required_features(params)`(기본값은 없음. [예측 대상](Features.md#83-예측-대상)과 같다), `fit(examples, params, seed) -> FittedModel`, `load(files: Mapping[str, bytes]) -> FittedModel`.
+- [Architecture](../../../src/roboframework/models/architecture.py#Architecture): `name`, 쓸 수 있는 설정값과 범위, 받을 수 있는 열의 검사 `check_columns(columns, params)`, 꼭 필요한 통계량 `required_features(params)`(기본값은 없음. [예측 대상](Features.md#83-예측-대상)과 같다), `fit(examples, params, seed) -> FittedModel`, `load(files: Mapping[str, bytes]) -> FittedModel`. GPU를 쓸 수 있는 구조는 그 아래의 [AcceleratedArchitecture](#128-장치-선택)를 채운다.
 - [FittedModel](../../../src/roboframework/models/architecture.py#FittedModel): `predict(day: FeatureDay) -> tuple[float, ...]`(받은 줄의 순서대로), `to_files() -> Mapping[str, bytes]`. 파일은 이름과 바이트로만 주고받고, 실제로 쓰고 읽는 일은 실행기가 한다.
 
 구조가 받는 값은 셋이다.
@@ -530,7 +529,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 | `RankLinearModel` | 구조 `rank_linear` + 예측 대상 `forward_excess_return`(종목군 평균과의 차이). 연구용이고 매매에는 쓰지 못한다([통계량 설계](Features.md#83-예측-대상)). |
 | `RiskPremiumModel` | 구조 `rank_linear_with_average` + 예측 대상 `forward_return`. 순위의 몫과 종목군 평균을 나눠 배우는 일은 구조 안에서 한다. |
 
-다음에 넣을 구조는 **그래디언트 부스팅 트리**다. 통계량 몇 개와 10만 줄 안팎의 표에 맞고, 통계량끼리의 관계를 배운다. 라이브러리는 그때 사용자에게 묻는다. 실제로 넣을 때 바뀌는 것을 따져 보면 이렇다.
+그다음 구조는 **그래디언트 부스팅 트리**([12.3](#123-부스팅-트리))다. 통계량 몇 개와 10만 줄 안팎의 표에 맞고, 통계량끼리의 관계를 배운다. 새 구조를 넣을 때 바뀌는 것은 이렇다.
 
 | | 트리 | 신경망 |
 | --- | --- | --- |
@@ -577,7 +576,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 | 파일 | 내용 |
 | --- | --- |
 | `manifest.json` | [설명서](#7-설명서-파일). 형식은 그대로다. `name`은 `exp-<실험 ID 앞 12자>`이고 실행기가 채운다. |
-| `experiment.json` | [실험 파일](#112-실험-파일)과 부품마다의 판, 실험 ID, 엔진 버전 |
+| `experiment.json` | [실험 파일](#112-실험-파일)과 부품마다의 판, 실험 ID, 엔진 버전, [학습한 장치](#128-장치-선택) |
 | `model/` | 구조가 낸 파일. 선형 모델은 `coefficients.json`, 트리는 트리 파일 |
 | `components/` | 에이전트가 만든 부품의 코드 사본. 읽을 때 실행하지 않고 판을 견주는 데만 쓴다. 격리 실행(M5-T2)과 함께 만들고, 그때까지 이 폴더가 있으면 모르는 파일로 보고 거부한다. |
 | `checksums.json` | 위 모든 파일의 이름과 SHA-256 |
@@ -765,9 +764,9 @@ backtest와 실행기는 아래만 쓴다. 모두 `roboframework.models`에서 �
 | `Experiment.is_tradable` | 매매할 수 있는 예측 대상이면 참. 거짓이면 순위 상관만 잰다. |
 | `Experiment.prediction_name` | 모델이 내는 예측의 이름. 매매할 수 있으면 `forward_risk_premium_<H>d` |
 | [experiment_from_json](../../../src/roboframework/models/experiment.py#experiment_from_json)`(text)`, [experiment_to_json](../../../src/roboframework/models/experiment.py#experiment_to_json)`(experiment)`, [read_experiment](../../../src/roboframework/models/experiment.py#read_experiment)`(path)`, [write_experiment](../../../src/roboframework/models/experiment.py#write_experiment)`(experiment, path)` | JSON으로 바꾸기와 파일. 읽기가 틀리면 [ExperimentError](../../../src/roboframework/models/experiment.py#ExperimentError)(`ValueError`의 하위 클래스). `write_experiment`는 있는 파일을 덮지 않는다(`FileExistsError`). 프로세스 사이에는 JSON 글로 넘긴다. |
-| [train_experiment](../../../src/roboframework/models/experiment_model.py#train_experiment)`(experiment, trading_days, series, *, start, end, version) -> ExperimentModel` | `start`부터 `end`까지의 자료로 학습한다. `trading_days`와 `series`에는 `start` 앞의 `window − 1`거래일이 더 있어야 한다. 정답이 `end` 안에 드는 날만 쓴다. 쓸 날이 없으면 `ValueError`. 금리는 학습에 쓰지 않아 받지 않는다. |
-| `ExperimentModel` | [PredictionModel](#53-predictionmodel). `manifest`, `experiment`를 읽을 수 있다. `predict(observation)`은 하루의 종목군 전체를 받는다. |
-| [save_experiment_model](../../../src/roboframework/models/experiment_folder.py#save_experiment_model)`(model, folder)`, [load_experiment_model](../../../src/roboframework/models/experiment_folder.py#load_experiment_model)`(folder) -> ExperimentModel` | [11.6](#116-저장-형식)의 폴더. 있으면 `FileExistsError`, 깨졌거나 부품의 판이 다르면 `ModelFileError` |
+| [train_experiment](../../../src/roboframework/models/experiment_model.py#train_experiment)`(experiment, trading_days, series, *, start, end, version) -> ExperimentModel` | `start`부터 `end`까지의 자료로 학습한다. 이름으로만 주는 `device`(기본값 `None`)로 [장치](#128-장치-선택)를 고를 수 있다. `trading_days`와 `series`에는 `start` 앞의 `window − 1`거래일이 더 있어야 한다. 정답이 `end` 안에 드는 날만 쓴다. 쓸 날이 없으면 `ValueError`. 금리는 학습에 쓰지 않아 받지 않는다. |
+| `ExperimentModel` | [PredictionModel](#53-predictionmodel). `manifest`, `experiment`, `training_device`, `inference_device`를 읽을 수 있다. `predict(observation)`은 하루의 종목군 전체를 받는다. |
+| [save_experiment_model](../../../src/roboframework/models/experiment_folder.py#save_experiment_model)`(model, folder)`, [load_experiment_model](../../../src/roboframework/models/experiment_folder.py#load_experiment_model)`(folder, *, device=None) -> ExperimentModel` | [11.6](#116-저장-형식)의 폴더. 있으면 `FileExistsError`, 깨졌거나 부품의 판이 다르면 `ModelFileError` |
 | [compute_experiment_features](../../../src/roboframework/models/experiment_model.py#compute_experiment_features)`(experiment, trading_days, series, days, *, rates=None) -> dict[date, dict[Instrument, dict[str, float]]]` | 날짜별 통계량. 지금의 [compute_features](Features.md#41-compute_features)와 같은 모양이라 그대로 `Observation.features`에 넣는다. 하루의 키가 그날의 종목군이고, 고를 종목이 없으면 빈 매핑이다. 매매할 수 있는 실험이면 `rates`가 있어야 한다(없으면 `ValueError`). |
 | [correlate_predictions](../../../src/roboframework/models/training.py#correlate_predictions)`(predictions, returns) -> RankCorrelation` | 날짜·종목마다의 예측과 실제 수익률의 [순위 상관](#104-순위-상관). 두 매핑의 날과 종목이 같아야 한다. 예측 표를 채점할 때 쓴다. |
 | `TopEqualWeightPolicy(count=20, horizon_days=20)` | `forward_risk_premium_<horizon_days>d`를 받는 정책 |
@@ -805,15 +804,21 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 | [roboframework.models.experiment_model](../../../src/roboframework/models/experiment_model.py) | `ExperimentModel`, `train_experiment`, `compute_experiment_features` |
 | [roboframework.models.experiment_folder](../../../src/roboframework/models/experiment_folder.py) | 저장과 읽기 |
 | `roboframework.models.part_checks` | 자동 검사와 등록 `add_part` |
+| [roboframework.models.boosted_trees](../../../src/roboframework/models/boosted_trees.py) | [부스팅 트리 구조](#123-부스팅-트리) |
+| `roboframework.models.devices` | [장치 선택기](#128-장치-선택) |
+| `roboframework.models._xgboost` | XGBoost를 부르는 곳. 트리 모델의 학습, 예측, 바이트 바꾸기 |
+| [roboframework.models._time_blocks](../../../src/roboframework/models/_time_blocks.py) | [학습 구간을 네 토막으로 나누기](#122-표본이-적은-문제) |
 
 | 테스트 | 확인하는 것 |
 | --- | --- |
 | [models/test_experiment](../../../tests/unit/roboframework/models/test_experiment.py) | [11.2](#112-실험-파일): 파일 왕복, 하나로 맞추기, 같은 뜻이면 같은 ID, 틀린 파일 |
 | [models/test_experiment_model](../../../tests/unit/roboframework/models/test_experiment_model.py) | [11.3](#113-모델-구조를-더하기), [11.6](#116-저장-형식), [11.13](#1113-다른-패키지가-쓰는-것): 옛 모델 셋과 같은 예측과 선택, 학습 기간 뒤의 값을 바꿔도 같음, 무위험 수익률 빼기, 저장과 변경 알아내기, 예측 표의 채점 |
+| [models/test_boosted_trees](../../../tests/unit/roboframework/models/test_boosted_trees.py) | [12.2](#122-표본이-적은-문제), [12.3](#123-부스팅-트리): 토막과 간격, 모자란 날, 꺾인 관계를 배움, 일찍 멈추기, 같은 씨앗에 같은 파일, 저장과 깨진 파일, 라이브러리가 없을 때의 오류, 실험으로 끝까지 |
+| [models/test_devices](../../../tests/unit/roboframework/models/test_devices.py) | [12.8](#128-장치-선택): 가짜 환경에서의 선택, 사람이 고른 것과 쓸 수 없을 때, 조용히 바뀐 장치, 남기는 기록, 실험 ID가 같음 |
 
 ## 12. 부스팅 트리와 작은 CNN
 
-[실험 틀](#11-실험과-자기-개선)에 더할 구조 둘의 설계다(M2-T9, E322). **이 절은 아직 만들지 않은 안이다.** [12.7](#127-사용자가-정할-것)을 사용자가 정한 뒤 만든다. 여기의 새 이름은 코드에 없다. 시간과 메모리는 재지 않은 어림이며, 만들 때 잰다.
+[실험 틀](#11-실험과-자기-개선)에 더하는 구조 둘의 설계다(M2-T9, E322). 부스팅 트리는 만들었다. **CNN([12.4](#124-작은-cnn), [12.5](#125-여러-날의-흐름을-받는-방법))은 아직 만들지 않은 안이다.** CNN의 새 이름은 코드에 없고 시간과 메모리는 재지 않은 어림이다.
 
 ### 12.1 무엇을 배우나
 
@@ -835,7 +840,8 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 한 번의 학습은 약 484일 × 200종목으로 10만 줄쯤이다. 그러나 정답이 20일씩 겹치고 같은 날의 종목은 함께 움직여, 서로 다른 시기는 약 25개뿐이다. 줄 수를 믿고 큰 모델을 쓰면 우연을 외운다. 그래서 두 구조가 같은 방법으로 막는다.
 
 - 학습 구간을 시간 순서로 **네 토막**으로 나눈다. 모델 넷을 만들되, 저마다 토막 하나를 빼고 배우고 그 토막에서 오차가 더 줄지 않으면 멈춘다. 예측은 넷의 평균이다.
-- 뺀 토막의 앞뒤로 예측 기간(`horizon_days`)만큼의 날도 배우는 쪽에서 뺀다. 정답이 겹쳐 멈출 때를 속이지 않게 하기 위해서다.
+- 뺀 토막의 앞뒤로 예측 기간(`horizon_days`)만큼의 날도 배우는 쪽에서 뺀다. 정답이 겹쳐 멈출 때를 속이지 않게 하기 위해서다. 나누는 일은 [split_time_blocks](../../../src/roboframework/models/_time_blocks.py#split_time_blocks)가 하고 두 구조가 함께 쓴다.
+- 정답이 있는 날이 예측 기간의 네 배보다 적으면 필요한 날 수와 지금의 날 수를 적은 `ValueError`다. 그보다 적으면 토막 하나나, 가운데 토막을 빼고 배우는 날이 예측 기간 하나보다 짧아진다. 예측 20일이면 80일이고, `training_days`로는 100일이다.
 - 줄을 무작위로 나누지 않는다. 겹친 정답이 양쪽에 들어가기 때문이다.
 - 마지막 한 토막으로만 멈추지 않는 이유는, 토막 하나에 서로 다른 시기가 6개쯤뿐이라 그 시기의 운에 좌우되기 때문이다. 넷으로 나누면 모든 시기가 배우는 데도 멈추는 데도 쓰인다.
 - 이 일은 모두 `fit` 안에서 학습 구간의 자료로만 한다. 검증 구간은 쓰지 않는다.
@@ -844,20 +850,52 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 
 ### 12.3 부스팅 트리
 
-작은 트리를 하나씩 더하며 앞의 오차를 줄이는 구조다. 통계량은 종목군 안의 순위 점수(−0.5~0.5)로 바꿔 넣는다. 거래대금처럼 해마다 크기가 변하는 값을 다른 날과 견줄 수 있게 하기 위해서다. 종목군 전체의 통계량은 받지 않는다.
+작은 트리를 하나씩 더하며 앞의 오차를 줄이는 구조 [BoostedTrees](../../../src/roboframework/models/boosted_trees.py#BoostedTrees)다. XGBoost로 배운다(E346). 통계량은 종목군 안의 순위 점수(−0.5~0.5)로 바꿔 넣는다. 거래대금처럼 해마다 크기가 변하는 값을 다른 날과 견줄 수 있게 하기 위해서다. 종목별 통계량이 하나 이상이어야 하고, 종목군 전체의 통계량은 받지 않는다.
 
-| 설정값 | 시작값 | 범위 | 뜻 |
+학습한 결과는 [BoostedTreesFit](../../../src/roboframework/models/boosted_trees.py#BoostedTreesFit)이다. 예측은 모델 넷의 평균에 학습 구간의 종목군 평균(날마다의 평균의 평균)을 더한 값이다. 무위험 수익률은 다른 구조처럼 [공통 코드](#113-모델-구조를-더하기)가 뺀다.
+
+```json
+"architecture": {
+  "name": "boosted_trees",
+  "params": {
+    "depth": 2, "feature_share": 0.8, "l2": 1.0, "learning_rate": 0.03,
+    "max_trees": 200, "min_rows_per_leaf": 1000, "row_share": 0.7
+  }
+}
+```
+
+| 설정값 | 예 | 범위 | 뜻 |
 | --- | --- | --- | --- |
-| `max_trees` | 300 | 10~2,000 | 트리 수의 상한. 실제 수는 일찍 멈추기가 정한다. |
+| `depth` | 2 | 1~6 | 트리 하나가 이어서 나누는 횟수. 2면 묶음이 많아야 4개다. |
 | `learning_rate` | 0.03 | 0.005~0.3 | 트리 하나를 얼마나 믿나 |
-| `leaves` | 8 | 2~32 | 트리 하나가 나누는 묶음 수 |
-| `min_rows_per_leaf` | 2,000 | 20~20,000 | 묶음 하나의 최소 줄 수. 2,000줄은 열흘 치 종목군이다. |
-| `l2` | 10.0 | 0~1,000 | 묶음의 값을 0으로 당기는 세기 |
+| `max_trees` | 200 | 10~2,000 | 트리 수의 상한. 실제 수는 일찍 멈추기가 정한다. |
+| `min_rows_per_leaf` | 1,000 | 20~20,000 | 묶음 하나의 최소 줄 수. 1,000줄은 닷새 치 종목군이다. 아래의 `row_share`로 뽑은 뒤의 줄을 센다. |
+| `l2` | 1.0 | 0~1,000 | 묶음의 값을 0으로 당기는 세기 |
+| `row_share` | 0.7 | 0.3~1 | 트리마다 무작위로 뽑는 줄의 몫 |
+| `feature_share` | 0.8 | 0.3~1 | 트리마다 무작위로 뽑는 통계량의 몫 |
 
-- **일찍 멈추기**: 뺀 토막의 오차가 30개 동안 줄지 않으면 가장 좋았던 수에서 멈춘다. 적어도 1개는 남긴다.
-- **재현성**: 스레드는 하나로 고정하고 설정값에 두지 않는다. 씨앗은 실험의 `seed`다. LightGBM이면 `deterministic`과 `force_col_wise`를 켠다. [공식 문서](https://lightgbm.readthedocs.io/en/stable/Parameters.html)는 같은 자료와 설정이면 결과가 안정된다고 하지만, 버전이나 컴파일러가 다르면 달라질 수 있다고 한다.
-- **저장**: 모델마다의 글 파일 `trees-0.txt`~`trees-3.txt`와, 과거 평균·열 이름·라이브러리 버전을 담은 `training.json`.
-- **어림한 시간**: 구간 하나에 몇 초에서 20초.
+- **예의 값**은 리드가 학습 구간 안에서만 잰 결과로 골랐다(M2-T9의 측정, 비교 기간은 쓰지 않음). 깊이 우선으로 키운 것이 잎 우선보다 나았고, 얕을수록 나았다(순위 상관이 깊이 2에서 0.172, 5에서 0.145). 같은 자료에서 **선형 회귀는 0.186으로 더 나았다.** 그 측정에는 일찍 멈추기와 네 토막이 없었다.
+- 깊이 우선(`depthwise`)과 `hist`는 고정하고 설정값에 두지 않는다.
+- **일찍 멈추기**: 뺀 토막의 오차가 트리 30개를 더하는 동안 줄지 않으면 가장 좋았던 수에서 멈춘다. 적어도 1개는 남긴다.
+- 어느 트리도 줄을 나누지 못하면 `ValueError`다. 모든 종목의 예측이 같아 종목 코드 순으로 사게 되기 때문이다. `min_rows_per_leaf`가 자료보다 크거나, 정답이 모두 같아 배울 것이 없으면 이렇게 된다.
+- **장치**: NVIDIA GPU가 있으면 거기서, 아니면 CPU에서 배우고 예측한다([12.8](#128-장치-선택)).
+- **재현성**: CPU 스레드는 하나로 고정한다. 모델마다의 씨앗은 `실험의 seed × 4 + 번호`다. 시작값(`base_score`)은 0으로 못박는다. 같은 기계, 장치, 라이브러리 버전에서 같은 입력과 씨앗이면 파일의 바이트까지 같다(CPU에서 확인).
+- **저장**: 모델마다의 JSON `trees-0.json`~`trees-3.json`과, 열 이름·종목군 평균·라이브러리 버전을 담은 `training.json`. 읽을 때 열의 수, 모델의 수, 목적 함수를 확인한다. 빈 파일을 XGBoost에 그대로 넘기면 오류가 아니라 프로그램이 죽으므로, 파이썬이 먼저 JSON으로 읽어 본다. **JSON은 맞지만 가지 번호가 깨진 트리 파일은 예측할 때 프로세스를 죽일 수 있다.** 실수로 바뀐 것은 폴더의 [체크섬](#116-저장-형식)이 먼저 찾는다. 체크섬까지 고친 파일은 막지 못하므로, 믿을 수 없는 곳에서 받은 모델은 읽지 않는다.
+- XGBoost는 [roboframework.models._xgboost](../../../src/roboframework/models/_xgboost.py)만 부르고, `fit`과 `load`를 부를 때 가져온다. 구조의 코드는 이 모듈로만 라이브러리를 쓰므로, [자동 검사](Features.md#84-자동-검사)의 허락한 모듈에 `numpy`와 `xgboost`를 더하지 않아도 된다. 둘에는 파일을 여는 기능이 있다.
+
+**잰 값**(가짜 자료, 484일 × 200종목 × 통계량 4개, 위의 예)
+
+- 시간: 모델 넷의 학습이 0.3~0.7초, 하루 예측이 1밀리초 안쪽이다. 2,800종목의 시세에서 통계량 계산까지 한 구간의 학습은 4.2초이고, 같은 자료의 선형은 3.7초다. 파일은 모두 합쳐 0.1~0.3MB다.
+- **예측이 같은 종목**: 트리는 같은 묶음에 든 종목에 같은 값을 준다. 20등과 21등의 예측이 같으면 정책이 [종목 코드 순](#106-topequalweightpolicy)으로 골라, 뜻 없는 선택이 된다. 100일 안팎을 예측해 그런 날의 비율을 쟀다.
+
+| 가짜 자료 | 200종목 가운데 서로 다른 값 | 20등과 21등이 같은 날 |
+| --- | --- | --- |
+| 배울 것이 뚜렷함, 깊이 2 | 200개 | 0% |
+| 배울 것이 약함, 깊이 2 | 197~198개 | 0~3% |
+| 배울 것이 없음, 깊이 2 | 74~190개 | 1~40% |
+| 깊이 1(평가자가 다른 자료로 잰 것 포함) | 127~193개 | 2~66%. 자료에 따라 크게 다르다. |
+
+- **처리**: 정책과 예측을 바꾸지 않고 그대로 둔다. 깊이 2에서 배운 것이 있으면 드물고, 많이 나오는 때는 트리가 한두 개에서 멈춰 예측 자체에 내용이 없는 때다. 이때 다른 기준으로 순서를 매기면 없는 실력이 있는 것처럼 보인다. 남은 트리의 수는 `BoostedTreesFit.models`의 `tree_count`로 볼 수 있다. 깊이 1은 쓰지 않는 편이 낫다.
 
 ### 12.4 작은 CNN
 
@@ -888,8 +926,9 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 | `max_epochs` | 20 | 1~100 | 자료를 되풀이해 보는 횟수의 상한 |
 
 - **일찍 멈추기**: 뺀 토막의 오차가 2번 연속 줄지 않으면 가장 좋았던 때로 돌린다.
-- **재현성**: CPU, 스레드 하나로 배운다. 씨앗은 `seed`와 모델의 번호로 만든다. [PyTorch 문서](https://docs.pytorch.org/docs/2.15/notes/randomness.html)는 버전, 기계, CPU와 GPU 사이의 같은 결과를 보장하지 않는다. 그래서 같은 기계와 버전에서만 같은 모델이라고 약속한다.
-- **예측**은 배정밀도로 계산한다. 단정밀도는 종목의 순서만 바뀌어도 마지막 자리가 달라져 [자동 검사](Features.md#84-자동-검사)의 허용 오차를 넘을 수 있다.
+- **장치**: NVIDIA GPU, Mac GPU(`mps`), CPU 가운데 [장치 선택기](#128-장치-선택)가 준 것에서 배우고 예측한다.
+- **재현성**: CPU 스레드는 하나로 둔다. 씨앗은 `seed`와 모델의 번호로 만든다. [PyTorch 문서](https://docs.pytorch.org/docs/2.15/notes/randomness.html)는 버전, 기계, CPU와 GPU 사이의 같은 결과를 보장하지 않는다. 그래서 같은 기계, 장치, 버전에서만 같은 모델이라고 약속한다.
+- **예측**은 배정밀도로 계산한다. 단정밀도는 종목의 순서만 바뀌어도 마지막 자리가 달라져 [자동 검사](Features.md#84-자동-검사)의 허용 오차를 넘을 수 있다. 다만 [Mac GPU는 배정밀도를 지원하지 않는다](https://docs.pytorch.org/docs/2.15/notes/mps.html). 그곳에서의 예측을 단정밀도로 하고 검사의 허용 오차를 넓힐지, 예측만 CPU에서 할지 만들 때 정한다.
 - **저장**: `weights.safetensors`(모델 넷의 숫자)와 `training.json`. PyTorch의 기본 저장은 pickle이라 쓰지 않는다.
 - **어림한 시간**: 구간 하나에 1~5분. 입력 만들기가 그 가운데 10초쯤이다.
 
@@ -900,7 +939,7 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 - `ColumnScope`에 `sequence`를, `Column`에 `length`(기본값 1)를 더한다.
 - `FeatureDay`에 `sequences`(종목마다 한 줄, 열마다 묶음 하나. 기본값은 빈 튜플)를 더한다. 지금의 구조 둘이 읽는 값은 그대로다.
 - 통계량 부품에 [SequenceFeature](Features.md#87-여러-날의-흐름)를 더한다.
-- `Observation`의 값이 실수 하나 또는 읽기 전용 실수 묶음이 된다. 사용자가 확정한 값 타입을 넓히는 것이라 [12.7](#127-사용자가-정할-것)에서 묻는다.
+- `Observation`의 값이 실수 하나 또는 읽기 전용 실수 묶음이 된다. 사용자가 확정한 값 타입을 넓히는 것이라 물어서 정했다([12.7](#127-정한-것)).
 
 60일 × 2채널을 이름이 다른 통계량 120개로 풀면 타입을 바꾸지 않아도 된다. 그러나 학습 자료가 숫자 1,200만 개라 파이썬 사전에 담으면 1GB를 넘고, 설명서의 통계량도 120개가 된다. 단정밀도 묶음이면 약 50MB에 묶음마다의 부담을 더한 정도다.
 
@@ -910,31 +949,31 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 | 실험 파일과 ID | 모양이 그대로다. 새 부품을 고르고 설정값을 적는다. 지금 있는 실험의 ID는 바뀌지 않는다. |
 | 종목군 | "통계량을 모두 계산할 수 있는 종목"이라는 규칙 때문에, 흐름만 쓰는 실험은 상장한 지 넉 달쯤 된 종목도 든다. 다른 실험과 종목군이 조금 다르지만 기준 바구니와 비교 기간은 같다. |
 | 지금의 구조 둘 | 받는 열을 검사할 때 `sequence` 열을 거부하게 고친다. 지금 검사는 종목별과 종목군 전체의 열만 세므로, 그대로 두면 쓰지 않는 열을 조용히 지나친다. |
-| 자동 검사 | 흐름 열이 있는 가짜 자료를 더하고, 묶음은 단정밀도에 맞춰 상대 오차 10⁻⁶으로 견준다. 트리의 검사에는 가짜 자료(2,000줄)에 맞는 작은 `min_rows_per_leaf`를 쓴다. |
-| 허락한 모듈 | `numpy`와 고른 라이브러리를 더한다. 파일과 네트워크 기능도 들어 있으므로, 격리 실행 전에는 사람이 검토한 이 저장소의 구조만 쓴다. |
+| 자동 검사 | 흐름 열이 있는 가짜 자료를 더하고, 묶음은 단정밀도에 맞춰 상대 오차 10⁻⁶으로 견준다. 트리의 검사에는 가짜 자료(2,000줄)에 맞는 작은 `min_rows_per_leaf`(20)를 쓴다. |
+| 허락한 모듈 | 트리처럼 PyTorch를 부르는 안쪽 모듈을 하나 두고 구조는 그것만 쓴다. 허락한 모듈에는 더하지 않는다. |
 | 저장 형식 | 그대로다. `.txt`, `.json`, `.safetensors`는 이미 허락했다. |
 | backtest | 실험 모델을 부르는 방법이 같아 바꿀 것이 없을 것으로 본다. 만들 때 확인한다. |
 
 ### 12.6 라이브러리
 
-2026-12-17에 PyPI와 공식 문서에서 확인했고 설치하지 않았다. 크기는 설치 파일(압축된 wheel)이며 설치하면 더 크다. 표의 라이브러리는 모두 Python 3.12의 macOS arm64와 Linux x86_64·arm64용 wheel이 있다.
+**트리는 XGBoost, CNN은 PyTorch로 정했다**([12.7](#127-정한-것)). 아래는 고르기 전에 견준 것이다. 2026-12-17에 PyPI와 공식 문서에서 확인했고 그때는 설치하지 않았다. 크기는 설치 파일(압축된 wheel)이며 설치하면 더 크다. 표의 라이브러리는 모두 Python 3.12의 macOS arm64와 Linux x86_64·arm64용 wheel이 있다.
 
 **트리**
 
-| | LightGBM 4.7.0(추천) | XGBoost 3.4.1 | scikit-learn 1.10.0 |
+| | LightGBM 4.7.0 | XGBoost 3.4.1(정함) | scikit-learn 1.10.0 |
 | --- | --- | --- | --- |
 | 라이선스 | MIT | Apache-2.0 | BSD-3-Clause |
 | 크기 macOS / Linux x86_64 | 1.5MB / 3.5MB | 2.4MB / 57.6MB(CPU 전용 `xgboost-cpu`는 5.8MB, macOS용은 없음) | 8.9MB / 9.6MB |
 | 함께 깔리는 것 | numpy, scipy, narwhals | numpy, scipy(Linux 기본판은 NVIDIA 통신 라이브러리도) | numpy, scipy, joblib, narwhals, threadpoolctl |
 | 안전한 저장 | 글 파일 | JSON. [옛 버전의 모델을 새 버전이 읽는다고 보장](https://xgboost.readthedocs.io/en/stable/tutorials/saving_model.html) | 없음. [pickle 계열이거나 skops이고, 다른 버전에서 읽는 것을 지원하지 않음](https://scikit-learn.org/stable/model_persistence.html) |
-| 재현성 | 결과를 고정하는 설정이 문서에 있음 | 이번에 확인하지 않음 | 씨앗(`random_state`)이 있음 |
-| macOS에서 더 할 일 | [`brew install libomp`](https://github.com/microsoft/LightGBM/blob/master/python-package/README.rst) | 여러 코어를 쓰려면 [`libomp`](https://xgboost.readthedocs.io/en/stable/install.html) | 확인하지 않음 |
+| 재현성 | 결과를 고정하는 설정이 문서에 있음 | 고른 뒤 확인함: 스레드 하나와 같은 씨앗이면 파일의 바이트까지 같음 | 씨앗(`random_state`)이 있음 |
+| macOS에서 더 할 일 | [`brew install libomp`](https://github.com/microsoft/LightGBM/blob/master/python-package/README.rst) | `libomp`. 없으면 가져오지 못한다([엔진 설계 1.1절](Engine.md#11-xgboost)). | 확인하지 않음 |
 
-CatBoost 1.2.10(Apache-2.0)은 macOS 28.9MB, Linux 97.1MB에 pandas, matplotlib, plotly까지 함께 깔려 뺐다. LightGBM을 추천하는 이유는 두 환경에서 같은 패키지이고, 가장 작고, 결과를 고정하는 설정이 문서에 있기 때문이다.
+CatBoost 1.2.10(Apache-2.0)은 macOS 28.9MB, Linux 97.1MB에 pandas, matplotlib, plotly까지 함께 깔려 뺐다. 처음에는 크기가 작은 LightGBM을 추천했다. 사용자가 우리 자료의 규모에서 어느 쪽이 나은지 보라고 했고, 리드가 학습 구간 안에서 재니 같은 방식으로 키우면 둘이 같고 깊이 우선이 나았다. XGBoost는 깊이 우선이 기본이다.
 
 **CNN**
 
-| | PyTorch 2.15.0(추천) | MLX 0.32.5 | NumPy로 직접 |
+| | PyTorch 2.15.0(정함) | MLX 0.32.5 | NumPy로 직접 |
 | --- | --- | --- | --- |
 | 라이선스 | BSD-3-Clause, Apache-2.0 등 여러 개 | MIT | BSD-3-Clause 등 |
 | 크기 macOS / Linux x86_64 | 138.6MB / 기본판 539.2MB에 CUDA 묶음이 더 깔림. [CPU 전용](https://download.pytorch.org/whl/cpu/torch/)은 209.5MB | 0.7MB + 45.8~80.3MB / 0.8MB + CPU 묶음 | 5.5~10.7MB / 15.7MB |
@@ -943,22 +982,223 @@ CatBoost 1.2.10(Apache-2.0)은 macOS 28.9MB, Linux 97.1MB에 pandas, matplotlib,
 | 재현성 | 같은 기계와 버전에서. 막는 설정이 있음 | 확인하지 않음 | 단순해서 고정하기 쉬움 |
 | 걱정 | 크다 | Linux 컨테이너에서 쓰는 예가 적을 것으로 본다(짐작) | 미분 계산을 손으로 쓰고 지켜야 하고, 구조를 바꿀 때마다 다시 써야 함 |
 
-JAX 0.12.1(Apache-2.0, jaxlib macOS 58.5MB)은 신경망의 층과 학습 도구를 따로 더 들여야 해 뺐다. PyTorch를 추천하는 이유는 에이전트가 구조를 바꿔 가며 쓰기에 자료와 예가 가장 많고, 다음 구조에서도 쓸 수 있기 때문이다. Linux에서는 CPU 전용판을 쓴다.
+JAX 0.12.1(Apache-2.0, jaxlib macOS 58.5MB)은 신경망의 층과 학습 도구를 따로 더 들여야 해 뺐다. PyTorch를 고른 이유는 에이전트가 구조를 바꿔 가며 쓰기에 자료와 예가 가장 많고, 다음 구조에서도 쓸 수 있기 때문이다. 장치는 [12.8](#128-장치-선택)을 따른다. NVIDIA GPU가 있는 Linux에는 CUDA가 든 기본판을, GPU가 없는 Linux에만 작은 CPU 전용판을 설치한다.
 
-**둘을 함께 쓸 때의 위험.** macOS에서 LightGBM과 PyTorch를 한 프로세스에 올리면 서로 다른 OpenMP가 겹쳐 프로그램이 죽는 [문제](https://github.com/microsoft/LightGBM/issues/6595)가 아직 열려 있다. 그래서 다음을 지킨다.
+**둘을 함께 쓸 때의 위험.** macOS에서 LightGBM과 PyTorch를 한 프로세스에 올리면 서로 다른 OpenMP가 겹쳐 프로그램이 죽는 [문제](https://github.com/microsoft/LightGBM/issues/6595)가 열려 있다. XGBoost도 OpenMP를 쓰므로 같은 일이 생길 수 있다고 보고(확인하지 않음) 다음을 지킨다.
 
 - 라이브러리는 `fit`과 `load` 안에서만 가져온다. 패키지를 가져오는 것만으로는 올라오지 않는다.
 - 실험마다 새 프로세스이므로([11.5](#115-미래-자료를-막는-방법)) 한 프로세스에는 하나만 올라온다. 두 구조를 한 프로세스에서 견주는 일은 하지 않고, 테스트도 프로세스를 나눈다.
 - 둘 다 스레드 하나로 쓴다.
 
-라이브러리는 기본 설치가 아니라 선택 설치 묶음(`trees`, `cnn`)으로 둔다. 주문처럼 학습과 관계없는 컨테이너에 들이지 않기 위해서다. 묶음이 없으면 `fit`이 무엇을 설치할지 알려 주는 오류를 낸다. 라이브러리의 버전은 잠그고, 버전을 올려 결과가 달라지면 구조의 [판](#114-부품의-판과-코드)을 올린다.
+라이브러리는 기본 설치가 아니라 선택 설치 묶음(`trees`, 나중에 `cnn`)으로 둔다. 주문처럼 학습과 관계없는 컨테이너에 들이지 않기 위해서다. `fit`과 `load`는 묶음이 없으면 `uv sync --extra trees`를, macOS에 `libomp`가 없으면 `brew install libomp`를 알려 주는 `ImportError`를 낸다. 부스팅을 쓰지 않는 코드는 묶음이 없어도 돈다. 라이브러리의 버전은 잠그고, 버전을 올려 결과가 달라지면 구조의 [판](#114-부품의-판과-코드)을 올린다.
 
-### 12.7 사용자가 정할 것
+### 12.7 정한 것
 
-| 정할 것 | 선택지 | 추천과 이유 |
+| 정할 것 | 정한 값 | 고르지 않은 것 |
 | --- | --- | --- |
-| 1. 만드는 순서 | (가) 트리를 먼저 만들어 돌려 보고 CNN (나) 둘을 함께 (다) 트리만 | **(가)**. 트리는 지금의 틀에 그대로 들어가고 몇 초면 돈다. CNN은 입력을 넓히고 큰 라이브러리를 들여야 한다. |
-| 2. 트리 라이브러리 | (가) LightGBM (나) XGBoost (다) scikit-learn | **(가)**. 가장 작고 두 환경에서 같다. 이 Mac에 `brew install libomp`를 한 번 해야 한다. (다)는 모델을 안전하게 저장할 방법이 마땅치 않다. |
-| 3. CNN 라이브러리 | (가) PyTorch (나) MLX (다) NumPy로 직접 | **(가)**. 설치 파일이 약 139MB로 크지만, 앞으로 다른 신경망을 만들 때도 쓴다. 이번 CNN 하나로 끝낼 생각이면 (다)도 된다. |
-| 4. CNN이 보는 것 | (가) 종가와 거래대금의 최근 60일, 창의 최저·최고에 맞춤 (나) 일수익률과 거래량 (다) 시가·고가·저가까지 | **(가)**. 바탕 논문에서 (나)와 비슷한 입력은 뚜렷이 나빴다. (다)는 시세를 읽는 부분도 바꿔야 해 다음에 본다. |
-| 5. 모델이 받는 값의 모양 | (가) 숫자 하나 또는 숫자 묶음으로 넓힘 (나) 60일을 통계량 120개로 풀어 지금 모양을 지킴 | **(가)**. 전에 확정하신 `Observation`이 넓어지지만 지금 모델은 그대로 돈다. (나)는 메모리를 1GB 넘게 쓴다. |
+| 만드는 순서 | 트리를 먼저 만들어 돌려 보고 CNN | 둘을 함께, 트리만 |
+| 트리 라이브러리 | XGBoost(E346) | LightGBM, scikit-learn |
+| CNN 라이브러리 | PyTorch | MLX, NumPy로 직접 |
+| 모델이 받는 값의 모양 | 숫자 하나 또는 숫자 묶음으로 넓힘. CNN을 만들 때 바꾼다. | 60일을 통계량 120개로 풀기 |
+
+CNN이 보는 것은 [12.4](#124-작은-cnn)의 안(종가와 거래대금의 최근 60일, 창의 최저·최고에 맞춤)이고 만들기 전에 다시 확인한다. 일수익률과 거래량은 바탕 논문에서 비슷한 입력이 뚜렷이 나빴고, 시가·고가·저가는 시세를 읽는 부분도 바꿔야 한다.
+
+### 12.8 장치 선택
+
+학습과 추론은 기계에 맞는 장치에서 한다(E350, S26). [roboframework.models.devices](../../../src/roboframework/models/devices.py)의 [choose_device](../../../src/roboframework/models/devices.py#choose_device)`(library, requested=None) -> DeviceUse` 하나를 모든 구조가 함께 쓴다. 구조를 알 때는 [choose_architecture_device](../../../src/roboframework/models/architecture.py#choose_architecture_device)`(architecture, requested=None)`를 부른다. 학습 전에 불러 쓸 장치를 미리 알 수 있고, 실험 실행기가 시도를 적기 전에 이것으로 확인한다.
+
+**고르는 순서**
+
+1. 사람이 고른 것: 함수의 `device` 인자, 없으면 환경 변수 `ROBOFRAMEWORK_DEVICE`. 값은 `auto`(기본), `cuda`, `mps`, `cpu`다. 실험은 새 프로세스에서 돌므로, 환경 변수면 실행기를 바꾸지 않아도 전해진다.
+2. `auto`면 NVIDIA GPU(`cuda`), Mac GPU(`mps`), CPU 가운데 쓸 수 있는 첫 번째다.
+
+| [Library](../../../src/roboframework/models/devices.py#Library) | `cuda` | `mps` |
+| --- | --- | --- |
+| `python`(선형 구조 둘) | 없음 | 없음 |
+| `xgboost` | XGBoost가 CUDA용으로 만들어졌고, 작은 학습을 시켜 보니 실제로 GPU를 썼을 때 | 없음. [공식 설치 문서의 표](https://xgboost.readthedocs.io/en/stable/install.html)에서 macOS는 Apple 칩도 GPU를 지원하지 않는다. |
+| PyTorch(CNN과 함께 더함) | `torch.cuda.is_available()` | `torch.backends.mps.is_available()` |
+
+- **GPU를 쓸 수 있는지는 라이브러리마다 스스로 답한다.** 드라이버에 GPU가 보여도 라이브러리는 못 쓸 수 있다. 예를 들어 [기본 `xgboost`는 CUDA 13용](https://xgboost.readthedocs.io/en/stable/install.html)이라, 드라이버가 CUDA 12까지만 지원하면 `xgboost-cu12`를 대신 설치해야 한다. 그래서 XGBoost에는 몇 줄짜리 자료를 `device=cuda`로 학습시키고 실제로 쓴 장치를 읽는다.
+- 라이브러리를 부르는 안쪽 모듈(`_xgboost`, 나중에 `_torch`)이 함수 둘을 갖춘다: 라이브러리를 열 수 있는지 보는 `check_library()`와, 쓸 수 없는 GPU와 까닭을 주는 `find_gpu_problems()`. 선택기는 이 둘만 부른다.
+- **사람이 `cpu`를 골라도 라이브러리를 열 수 있는지 본다.** 설치되지 않았으면 `ImportError`다. 학습을 시작한 뒤에야 알면 설치 문제가 실패한 시도로 남는다.
+- 확인은 라이브러리를 **부른 프로세스에** 올린다. 실험 실행기는 부모 프로세스에서 확인하므로, PyTorch를 더하면 한 프로세스에 XGBoost와 PyTorch가 함께 올라올 수 있다([12.6](#126-라이브러리)의 위험). CNN을 넣을 때 둘을 함께 올려 보고, 문제가 있으면 확인도 새 프로세스에서 한다.
+- **조용히 바뀌지 않는다.** `auto`에서 CPU를 쓰면 까닭을 [DeviceUse](../../../src/roboframework/models/devices.py#DeviceUse)의 `note`에 남긴다. 사람이 고른 장치를 쓸 수 없으면 [DeviceError](../../../src/roboframework/models/devices.py#DeviceError)이고, `cuda`면 `xgboost-cu12`가 필요할 수 있다고 알린다. XGBoost는 GPU를 못 찾으면 경고만 하고 CPU로 바꾸므로, 학습과 읽기 뒤에 실제로 쓴 장치를 물어 고른 것과 다르면 `DeviceError`를 낸다.
+- 선형 구조는 GPU용 계산이 아예 없다. 그래서 `cuda`나 `mps`를 골라도 오류가 아니라 CPU로 돌고 `note`에 적는다. 환경 변수 하나로 여러 실험을 돌릴 때 선형 실험만 모두 실패하지 않게 하기 위해서다.
+
+**부품은 장치를 찾지 않고 받는다.** GPU를 쓸 수 있는 구조는 [AcceleratedArchitecture](../../../src/roboframework/models/architecture.py#AcceleratedArchitecture)를 채운다. `library`를 밝히고 `fit_on(examples, params, seed, device)`와 `load_on(files, device)`를 쓴다. 지금까지의 `Architecture`는 그대로이고 늘 CPU다.
+
+**남기는 것.** 장치는 실험의 내용이 아니므로 실험 파일과 [실험 ID](#112-실험-파일)에 넣지 않는다.
+
+| 어디 | 내용 |
+| --- | --- |
+| `experiment.json`의 `training_device` | 학습에 쓴 `device`, 고른 값 `requested`, 까닭 `note`. 이 키가 없는 옛 모델은 CPU로 읽는다. |
+| 설명서의 `description` | 사람이 읽는 글 끝에 학습한 장치 |
+| `ExperimentModel.training_device`, `inference_device` | 학습한 장치와, 이 객체가 예측하는 장치. 실험 결과에는 backtest가 옮겨 적는다. |
+
+**장치가 달라도 되는 것과 안 되는 것**
+
+- 어느 장치에서 저장한 모델이든 다른 장치에서 읽고 예측한다. 파일에 장치가 들어 있지 않고, [XGBoost 문서](https://xgboost.readthedocs.io/en/stable/gpu/index.html)도 GPU와 CPU 사이에 모델을 옮길 수 있다고 한다.
+- 같은 실험을 다른 장치에서 학습하면 **모델이 조금 다를 수 있다.** 무작위로 줄을 뽑는 방법과 더하는 순서가 다를 수 있기 때문이다. 씨앗을 바꾼 것과 같은 종류의 차이로 본다.
+- 그래서 같은 실험을 다른 장치에서 다시 제안해도 **앞의 결과를 준다.** 다시 돌리면 장치를 바꿔 가며 좋은 결과를 고르는 길이 된다. 씨앗을 실험 ID에서 뺀 것과 같은 까닭이다.
+- 실제로 쓸 모델은 저장한 파일 그대로 쓰고, 다른 장치에서 다시 학습해 바꾸지 않는다.
+
+**자동 선택은 하드웨어만 본다(정함).** 작은 모델은 자료를 옮기는 시간 때문에 GPU가 더 느릴 수 있다. CPU에서 트리의 학습은 한 구간에 1초가 안 걸린다([12.3](#123-부스팅-트리)).
+
+| 선택지 | 좋은 점 | 나쁜 점 |
+| --- | --- | --- |
+| (가) 하드웨어만 본다(정함) | 사용자의 원칙 그대로이고, 어느 장치를 쓸지 미리 안다. | 작은 모델이 조금 느릴 수 있다. |
+| (나) 줄 수가 기준보다 크면 GPU | 작은 모델도 빠르다. | 기준을 정하려면 NVIDIA 기계에서 재야 한다. 자료가 늘다가 장치가 바뀌어 결과가 달라질 수 있다. |
+
+NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `ROBOFRAMEWORK_DEVICE=cpu`로 고른다.
+
+**확인하지 못한 것(I45).** 이 프로젝트의 컴퓨터는 Apple 칩이라 NVIDIA에서는 한 번도 돌려 보지 않았다. 선택 규칙은 가짜 환경으로 테스트했다. CUDA용으로 만들어졌다고 꾸민 XGBoost가 실제로는 GPU를 못 쓰는 경우는, 이 컴퓨터의 XGBoost에 진짜로 `cuda`를 시켜 확인했다. NVIDIA 기계에서 확인할 것은 GPU를 찾는지, CUDA 12 드라이버에서의 동작, 같은 씨앗에 같은 모델인지, CPU와 얼마나 다른지, 걸리는 시간, 부품의 자동 검사다.
+
+## 13. 알파의 검사와 알파 쌍
+
+알파를 실험에 넣기 전에 재는 검사와, 알파 둘로 새 후보를 만드는 방법이다(M2-T10, E328, E331, E338). **아직 만들지 않은 안이다.** 알파를 글로 적는 방법은 [통계량 설계 9절](Features.md#9-식으로-적는-통계량)에 있다. 여기의 새 이름은 코드에 없고, 숫자는 모두 가짜 자료로 잰 것이다.
+
+```text
+알파의 식 → 쌍으로 후보 더하기 → 검사(비교 기간보다 앞의 자료) → 고른 것을 실험 파일에 → 워크포워드
+```
+
+### 13.1 검사하는 기간
+
+- 자료의 첫날부터 **비교 기간 첫날에서 210거래일을 뺀 날**까지다. 정답도 이 안에서 끝나야 한다. 실험의 순위를 매기는 252일([11.7](#117-시도-기록과-결과))은 보지 않는다.
+- 구간마다의 학습 자료로 따로 재어 한 번에 고르는 방법은 쓰지 않는다. 뒤 구간의 학습 자료에는 앞 구간의 검증 기간이 들어 있다.
+- 예측 20일이면 지금 쓸 수 있는 날은 약 440~480일이고, 서로 겹치지 않는 20일 묶음은 **22~24개**다. 검사의 힘은 여기에 묶인다.
+- 5거래일마다 하루를 쓴다. 종목군은 거래대금 상위 200종목이고, 함께 검사하는 알파를 모두 계산할 수 있는 종목이다. 그래야 알파끼리 같은 종목으로 견준다.
+
+### 13.2 검사 항목
+
+알파와 정답(앞으로의 수익률)을 날마다 순위 점수로 바꾸고 평균 0, 표준편차 1로 맞춘다. 기본 지표는 이미 있는 넷(6개월 모멘텀, 1개월 수익률, 변동성, 거래대금)이다.
+
+| 검사 | 재는 방법 | 알려 주는 것 |
+| --- | --- | --- |
+| 1. 예측력 | 날마다 알파와 정답의 상관을 구해 평균 | 클수록 좋은지 나쁜지, 얼마나 |
+| 2. 값의 순위 상관 | 날마다 두 알파의 상관을 구해 평균 | 0.7 이상이면 "겹침", 0.99 이상이면 "사실상 같은 알파" |
+| 3. 날마다 예측력의 상관 | 1의 날마다 값끼리의 상관 | 함께 맞고 함께 틀리는지. 값은 달라도 이것이 높으면 나눠 담는 효과가 작다. |
+| 4. 기본 지표를 뺀 예측력 | 날마다 알파에서 기본 지표 넷과 그 제곱으로 설명되는 몫을 빼고 1을 다시 잼 | 이미 아는 것 말고 더하는 것이 있는지. 제곱을 넣어 "변동성이 아주 크거나 작은 종목"의 영향도 뺀다. |
+| 5. 틀어진 자료만의 상관 | 아래 | 예측이 빗나간 자료에서 둘의 닮음이 예상과 다른지 |
+
+- **믿을 만한지**는 20일 묶음마다의 평균으로 t값을 구해 본다. 날마다의 값을 그대로 쓰면 정답이 겹쳐 표본이 많아 보인다.
+- 기준은 시험한 후보의 수 M에 따라 올라간다. 양쪽 5%를 M으로 나눈 t분포의 값이다.
+
+| 시험한 후보 M | 1 | 10 | 55 | 100 | 300 |
+| --- | --- | --- | --- | --- | --- |
+| 넘어야 하는 t값(묶음 24개) | 2.07 | 3.10 | 3.81 | 4.05 | 4.49 |
+
+- 묶음이 적어 **진짜 알파도 대부분 넘지 못한다.** 그래서 떨어뜨리는 문턱이 아니라 "우연으로도 설명된다"는 표시로 쓴다. [우연의 기준](#117-시도-기록과-결과)과 같은 쓰임이다.
+
+**틀어진 자료만의 상관(E328)**
+
+1. 알파마다 정답과의 직선 `정답 = b × 알파`를 맞추고, 종목·날마다 벗어난 크기를 잰다. 날마다 크기가 절반보다 큰 쪽을 "틀어졌다"고 한다.
+2. 두 알파가 모두 잘 맞은 줄을 빼고, 하나라도 틀어진 줄에서 두 알파의 상관을 잰다.
+3. **같은 관계를 넣은 가짜 자료와 견준다.** 정답을 보고 줄을 골랐으므로 아무 일이 없어도 상관이 달라진다. 두 알파로 정답을 예측하고, 남은 오차를 같은 날 변동성이 비슷한 종목끼리(다섯 묶음) 섞어 가짜 정답을 40번 만든다. 관계와 변동성에 따른 오차의 크기는 남고 나머지는 사라진다.
+4. `실제 − 가짜 평균`을 20일 묶음으로 나눠 t값을 낸다. 양수면 틀어진 자료에서 둘이 예상보다 더 닮는다.
+
+200번씩 모의시험한 결과다.
+
+| 가짜 세계 | 전체 상관 | 틀어진 자료의 상관 | 견준 가짜의 상관 | 다르다고 한 비율 |
+| --- | --- | --- | --- | --- |
+| 특별한 일이 없음, 관계가 일정 | 0.385 | 0.364 | 0.366 | 6% |
+| 특별한 일이 없음, 관계가 때에 따라 변함 | 0.385 | 0.370 | 0.367 | 4% |
+| 함께 틀리는 종목에서만 둘이 닮음 | 0.490 | 0.507 | 0.476 | 98% |
+
+**오차의 크기가 알파에 달려도 똑같이 표시된다.** 위의 4~6%는 오차의 크기가 변동성에만 달렸을 때다. 두 알파의 관계에 특별한 일이 없고 오차의 크기만 다른 것에 달리게 바꾸면 이렇다. 범위는 평가자와 설계자가 따로 잰 값이다.
+
+| 오차의 크기가 달린 것 | t값의 평균 | 다르다고 한 비율 |
+| --- | --- | --- |
+| 변동성 | 0.2~0.4 | 3~6% |
+| 첫 알파 | −1.4 | 27~30% |
+| 두 알파의 합 | −5.3~−6.7 | 100% |
+| 두 알파의 차이 | 4.4~6.2 | 98~100% |
+| (견줌) 함께 틀리는 종목에서만 닮음 | 4.5 | 98% |
+
+마지막 둘은 부호까지 같아 구별되지 않는다. 그래서 표시를 "둘이 함께 틀린다"로 읽지 않고 **"오차의 크기가 알파에 달렸거나, 함께 틀린다"**로 읽는다. 결과의 글에도 이렇게 적는다. 이 표시만으로 쌍을 버리거나 고르지 않는다.
+
+첫 표의 첫 줄처럼 아무 일이 없어도 전체 상관보다 낮게 나오므로, 전체와 바로 견주지 않는다. 묶음 대신 가짜 40개의 흩어짐으로 판단하면 아무 일이 없을 때도 9~10%를 다르다고 해 쓰지 않는다.
+
+### 13.3 알파 쌍으로 만드는 후보
+
+두 알파가 저마다 정답과 맺은 선을 이으면 두 알파 사이의 선이 나온다. 그 선에서 벗어난 값이 새 후보다. 쓰임새는 미리 정하지 않고 다른 알파와 같은 검사로 고른다(E338).
+
+두 알파의 점수를 `x₁`, `x₂`(표준편차 1), 정답과의 기울기를 `b₁`, `b₂`, 두 알파의 상관을 `ρ`라 한다. 선을 잇는 방법이 둘이고, 사용자가 둘 다 쓰기로 했다.
+
+- **예측이 같아지는 선**: `정답 = b₁x₁`과 `정답 = b₂x₂`에서 정답을 지운 `b₁x₁ = b₂x₂`. 두 알파가 같은 예측을 내는 곳이다.
+- **정답에서 이끌어 낸 선**: `x₁ = b₁ × 정답`과 `x₂ = b₂ × 정답`에서 정답을 지운 `x₂ = (b₂/b₁)x₁`. 정답 하나가 정해졌을 때 두 알파가 놓일 곳이다.
+
+쌍마다 후보는 셋이다. 모두 `√(b₁² + b₂²)`로 나눈다.
+
+| 후보(`form`) | 식 | 뜻 | 정답과의 상관 |
+| --- | --- | --- | --- |
+| `prediction_gap` | `b₁x₁ − b₂x₂` | 첫 알파가 둘째보다 얼마나 더 좋게 보는지. 방향이 있다. | `(b₁² − b₂²) ÷ √(b₁² + b₂² − 2ρb₁b₂)`. **두 알파의 힘이 같으면 0이다.** |
+| `prediction_distance` | `b₁x₁ − b₂x₂`의 절댓값 | 두 예측이 얼마나 엇갈리는지 | 자료가 정한다. |
+| `target_distance` | `b₁x₂ − b₂x₁`의 절댓값 | 정답 하나로 설명되는 자리에서 얼마나 벗어났는지 | 자료가 정한다. |
+
+- 둘째 선의 방향이 있는 값은 정답과의 상관이 계산상 늘 0(`b₁b₂ − b₂b₁`)이라 후보에서 뺀다.
+- 두 거리는 다른 정보일 수 있다. 기울기가 0.08과 0.04이고 `ρ`가 0.39면 둘의 상관은 0.32다. 기울기의 크기가 같으면 둘은 똑같고, 검사 2가 "사실상 같은 알파"로 표시한다.
+
+**구조마다 새로 더하는 것**
+
+| 구조 | `prediction_gap` | 두 거리 |
+| --- | --- | --- |
+| 선형 | **없다.** 두 알파를 더하고 뺀 값이라, 부모 둘을 빼면 남는 것이 없다. 순위로 다시 바꾸며 생기는 작은 차이뿐이고(모의시험에서 95~97%가 부모로 설명됨) 함께 넣으면 계수만 불안해진다. | 있다. 절댓값은 더하기로 만들 수 없다. |
+| 부스팅 트리 | 조금. 트리는 알파를 하나씩 나누므로 비스듬한 경계를 만들려면 여러 번 나눠야 하는데, 한 번에 나누게 된다. | 조금. 여러 번 나눠 흉내 낼 수 있는 것을 쉽게 해 준다. 엇갈릴 때 어느 알파를 따를지도 배울 수 있다. |
+| 작은 CNN | 쓰지 않는다. 흐름만 받는다. | 같음 |
+
+- 거리는 한쪽 알파가 아주 크거나 작을 때도 커진다. 그래서 쌍 후보의 검사 4에서는 기본 지표와 함께 **부모 알파 둘과 그 제곱**도 뺀다. `prediction_gap`은 이 검사에서 남는 것이 없는 것이 당연하므로, 값 대신 "부모에 들어 있음"으로 적는다.
+- 검사는 거리 **자체**가 수익률을 가리키는지만 본다. "엇갈릴 때 다른 알파를 덜 믿는다"처럼 조건으로 쓰는 값은 검사에 나타나지 않으며, 트리 실험에 넣었을 때와 뺐을 때를 견줘야 보인다.
+
+### 13.4 선을 맞추고 실험에 넣는 방법
+
+기울기는 정답이 있어야 나오므로 종목의 지난 시세만 받는 [통계량 부품](Features.md#81-통계량)으로는 만들 수 없다. 그렇다고 모델 구조마다 넣으면 구조가 늘 때마다 다시 써야 한다. 그래서 **통계량과 구조 사이에 한 단계**를 둔다.
+
+```json
+{"name": "pair_deviation", "params": {"first": "return_21d", "form": "prediction_distance", "second": "volatility_60d"}}
+```
+
+- 새 부품 모양 `FittedFeature`: `fit(examples, params) -> 값`과 `apply(day, 값, params) -> 줄마다의 값`. `features`에 다른 통계량처럼 적는다. `pair_deviation`이 첫 부품이다.
+- `first`와 `second`는 같은 실험이 고른 다른 통계량의 열 이름이다. 없으면 `Experiment`를 만들 때 거부한다. 다른 쌍의 결과는 부모로 쓸 수 없다. `form`은 위의 셋 가운데 하나다. 부모의 순서는 이름순으로 맞춰, 뒤집어 적어도 같은 실험이다. 뒤집으면 `prediction_gap`의 부호만 바뀐다.
+- `train_experiment`가 **그 구간의 학습 자료로만** `fit`을 불러 기울기를 구하고, 열을 붙여 구조에 넘긴다. 기울기는 `model/` 아래 `fitted_features.json`에 저장한다. 예측할 때는 저장한 기울기를 그대로 쓴다. **검증 구간에서 다시 맞추지 않는다.** 구간마다 선이 조금씩 다르다.
+- 두 기울기가 모두 0이면 학습을 멈추고 `ValueError`다.
+- 트리가 학습 구간을 네 토막으로 나눠 멈출 때를 정할 때([12.2](#122-표본이-적은-문제)), 선은 네 토막 전체로 맞춘 것이다. 멈출 때를 정하는 토막의 정답이 숫자 둘만큼 섞이지만 검증 구간과는 관계없다.
+- 설명서의 필요한 통계량과 `Observation`에는 부모까지만 든다. 쌍의 값은 모델 안에서 계산하므로 **backtest는 바꿀 것이 없다.** 창의 길이도 부모의 것이다.
+
+**검사할 때**는 검사 기간을 시간 순서로 네 토막 내어, 한 토막의 값을 나머지 셋에서 맞춘 선으로 계산한다. 토막 앞뒤로 예측 기간만큼 띄운다. 선을 맞춘 자료로 다시 재면 좋게 나오기 때문이다. 두 기울기와 그 t값을 함께 보이고, 어느 쪽이든 t값이 1보다 작으면 "선이 흔들림"으로 표시한다.
+
+관계가 때에 따라 변하고 거리에는 아무 뜻이 없는 가짜 자료에서, 두 거리의 t값은 모두 약 10%가 5% 기준을 넘었다. 쌍 후보의 t값은 조금 후하게 나온다고 읽는다.
+
+### 13.5 시험한 수를 남기는 방법
+
+쌍은 빠르게 는다. 쌍마다 후보가 셋이라, 알파 10개면 45쌍에 135개이고 기본 지표 넷까지 묶으면 91쌍에 273개다. 많이 만들수록 우연히 좋은 것이 나오므로 모두 센다.
+
+- 검사 하나가 폴더 하나(`screenings/<번호>/`)다. [시도 기록](#117-시도-기록과-결과)처럼 **재기 전에** `proposal.json`(알파의 식, 만든 쌍, 예측 기간, 이유, 제안한 쪽, 시각, 검사 기간)을 쓰고 끝나면 `result.json`을 쓴다. 멈추거나 실패한 것도 남고, 지우는 기능은 없다.
+- 쌍은 만든 순간 센다. 좋은 쌍만 골라 적는 길을 두지 않는다. 검사 도구가 쌍을 만들고 모두 적는다.
+- **M은 지금까지 검사한 서로 다른 후보의 수다.** 맞춘 식(쌍이면 부모 둘과 `form`)과 예측 기간이 같으면 하나다. 분기가 바뀌어도 0으로 돌리지 않는다. 기준은 파일에 적지 않고 볼 때마다 지금의 M으로 다시 계산한다.
+- 같은 후보를 같은 기간에 다시 검사하면 앞의 결과를 준다.
+- 실험의 시도 수에는 더하지 않는다. 검사는 비교 기간을 보지 않으므로 비교 기간의 우연과 따로 센다. 실험의 결과를 볼 때 M도 함께 보인다.
+- 검사를 거치지 않은 알파도 실험에 넣을 수 있다. 그런 알파는 실험 결과에 "검사하지 않음"으로 표시한다.
+
+### 13.6 정한 것
+
+| 결정 | 다른 선택지 | 정한 쪽과 까닭 |
+| --- | --- | --- |
+| 쌍의 후보는 두 선 모두에서 낸 셋이다. | 한 선만 | 사용자. 두 거리가 다른 정보일 수 있다. |
+| `rank`를 처음부터 넣는다([통계량 설계 9.6절](Features.md#96-종목-사이의-순위)). | 10개를 돌려 본 뒤 | 리드. 사용자가 원하는 것이 WorldQuant식 알파이고 그 다수가 `rank`를 쓴다. |
+| 그날 값이 빈 종목은 그날 종목군에서 뺀다. | 가운데 순위로 채움 | 리드. 지금의 규칙이고, 모르는 값을 지어내지 않는다. |
+| 검사를 넘지 못한 알파는 표시만 한다. | 실험을 막음 | 리드. 20일 묶음이 24개뿐이라 진짜 알파도 대부분 넘지 못하고, 막으면 조건으로만 쓸모 있는 값도 잃는다. |
+
+### 13.7 만드는 순서와 맡는 곳
+
+| 순서 | 맡는 곳 | 할 일 |
+| --- | --- | --- |
+| 1 | models | `DailySeries`의 시가·고가·저가, 설정값의 종류 "글", 식 읽기와 맞추기, 계산기와 `MarketTrack`, 부품 `formula`와 넓힌 자동 검사([통계량 설계 9절](Features.md#9-식으로-적는-통계량)), `Experiment.uses_full_bars` |
+| 2 | backtest | `QuoteHistory`와 `daily_series(full_bars=…)`에 시가·고가·저가. 실험이 쓸 때만 넣기. **여기까지 되면 식을 실험에 쓸 수 있다.** |
+| 3 | models | `FittedFeature`와 `pair_deviation`, `fitted_features.json` |
+| 4 | models | `roboframework.models.screening`: 쌍 만들기와 다섯 검사. 날마다의 통계량과 앞으로의 수익률을 받아 결과 값만 낸다. |
+| 5 | backtest | 검사 기간을 자르고([13.1](#131-검사하는-기간)), 그 안의 통계량과 수익률을 만들어 4에 넘기는 함수 |
+| 6 | experiments | 검사 기록 `screenings/`, 서로 다른 후보의 수 M, 검사와 결과를 보는 명령, 실험 결과에 M과 "검사하지 않음" 표시 |
+
+- 2는 1의 `DailySeries`가, 5는 4가, 6은 5가 있어야 한다. 3과 4는 2와 함께 할 수 있다.
+- 가짜 자료와 견주는 검사 5는 쌍 후보를 뺀 알파끼리만 한다. 새 의존성은 필요 없다.
+- 첫 실행은 [통계량 설계 9.2절](Features.md#92-문법과-연산자)의 10개로 한다.

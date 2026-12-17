@@ -8,13 +8,15 @@ import json
 import os
 import re
 from collections.abc import Mapping
+from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any, cast
 
 from roboframework.features import PartKind, find_part
 
-from .architecture import Architecture
+from .architecture import Architecture, choose_architecture_device, load_architecture
+from .devices import Device, DeviceUse
 from .experiment import Experiment, experiment_from_json, experiment_to_json
 from .experiment_model import ExperimentModel
 from .manifest_json import manifest_from_json, manifest_to_json
@@ -24,6 +26,7 @@ _MANIFEST = "manifest.json"
 _EXPERIMENT = "experiment.json"
 _CHECKSUMS = "checksums.json"
 _MODEL_PREFIX = "model/"
+_DEVICE = "training_device"
 _FORMAT = "roboframework.experiment-model"
 _FORMAT_VERSION = 1
 # 읽을 때 코드를 실행하는 형식(pickle 등)을 막는다.
@@ -39,7 +42,9 @@ def save_experiment_model(model: ExperimentModel, folder: str | os.PathLike[str]
         raise TypeError(f"model must be ExperimentModel, got {type(model).__name__}")
     files = {
         _MANIFEST: manifest_to_json(model.manifest).encode("utf-8"),
-        _EXPERIMENT: _to_bytes(_experiment_record(model.experiment)),
+        _EXPERIMENT: _to_bytes(
+            _experiment_record(model.experiment) | {_DEVICE: asdict(model.training_device)}
+        ),
     }
     model_files = model.fitted.to_files()
     check_model_files(model_files)
@@ -62,7 +67,9 @@ def check_model_files(files: Mapping[str, bytes]) -> None:
             raise TypeError(f"{name} must be bytes, got {type(content).__name__}")
 
 
-def load_experiment_model(folder: str | os.PathLike[str]) -> ExperimentModel:
+def load_experiment_model(
+    folder: str | os.PathLike[str], *, device: str | None = None
+) -> ExperimentModel:
     """폴더에서 모델을 읽는다. 바뀌었거나 부품의 판이 다르면 ModelFileError.
 
     @doc: knowledge/semantic/design/Models.md#116-저장-형식
@@ -72,15 +79,24 @@ def load_experiment_model(folder: str | os.PathLike[str]) -> ExperimentModel:
     files = _read_files(source)
     try:
         _check_checksums(files.pop(_CHECKSUMS), files)
-        experiment = _read_experiment_record(_from_bytes(files.pop(_EXPERIMENT)))
+        experiment, training_device = _read_experiment_record(_from_bytes(files.pop(_EXPERIMENT)))
         manifest = manifest_from_json(files.pop(_MANIFEST).decode("utf-8"))
         architecture = cast(
             Architecture, find_part(PartKind.ARCHITECTURE, experiment.architecture.name)
         )
-        fitted = architecture.load(
-            {name.removeprefix(_MODEL_PREFIX): content for name, content in files.items()}
+        use = choose_architecture_device(architecture, device)
+        fitted = load_architecture(
+            architecture,
+            {name.removeprefix(_MODEL_PREFIX): content for name, content in files.items()},
+            use.device,
         )
-        return ExperimentModel(experiment=experiment, fitted=fitted, manifest=manifest)
+        return ExperimentModel(
+            experiment=experiment,
+            fitted=fitted,
+            manifest=manifest,
+            training_device=training_device,
+            inference_device=use,
+        )
     except (LookupError, TypeError, ValueError, OverflowError, RecursionError) as error:
         raise ModelFileError(f"cannot load model from {source}: {error}") from error
 
@@ -96,9 +112,13 @@ def _experiment_record(experiment: Experiment) -> dict[str, object]:
     }
 
 
-def _read_experiment_record(document: object) -> Experiment:
+def _read_experiment_record(document: object) -> tuple[Experiment, DeviceUse]:
     if not isinstance(document, dict) or "experiment" not in document:
         raise ValueError(f"{_EXPERIMENT} must have an experiment")
+    # 장치를 적기 전에 저장한 모델은 모두 CPU에서 학습했다.
+    device = document.pop(_DEVICE, {"device": Device.CPU})
+    if not isinstance(device, dict):
+        raise ValueError(f"{_DEVICE} must be a JSON object")
     experiment = experiment_from_json(json.dumps(document["experiment"]))
     expected = _experiment_record(experiment)
     # 엔진 버전은 남겨 두기만 하고, 계산이 같은지는 부품의 판으로 본다.
@@ -109,7 +129,7 @@ def _read_experiment_record(document: object) -> Experiment:
         )
     if document != expected:
         raise ValueError(f"{_EXPERIMENT} does not match its experiment")
-    return experiment
+    return experiment, DeviceUse(**device)
 
 
 def _checksum_document(files: Mapping[str, bytes]) -> dict[str, Any]:

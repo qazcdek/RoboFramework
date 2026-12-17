@@ -191,6 +191,19 @@ class TestCheckPart:
             (PartKind.ARCHITECTURE, "rank_linear", {}),
             (PartKind.ARCHITECTURE, "rank_linear_with_average", {"uses_market_trend": False}),
             (PartKind.ARCHITECTURE, "rank_linear_with_average", {"uses_market_trend": True}),
+            (
+                PartKind.ARCHITECTURE,
+                "boosted_trees",
+                {
+                    "depth": 2,
+                    "feature_share": 0.8,
+                    "l2": 1.0,
+                    "learning_rate": 0.1,
+                    "max_trees": 50,
+                    "min_rows_per_leaf": 20,
+                    "row_share": 0.7,
+                },
+            ),
         ],
     )
     def test_builtin_parts_pass(

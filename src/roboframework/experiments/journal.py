@@ -14,7 +14,7 @@ from pathlib import Path
 
 from roboframework.backtest import ResearchSettings, chance_threshold, quarter_of
 from roboframework.market import Market, require_aware
-from roboframework.models import Experiment, experiment_to_json
+from roboframework.models import Device, Experiment, experiment_to_json
 from roboframework.storage.files import StorageError, write_atomically
 
 _FORMAT_VERSION = 1
@@ -89,6 +89,16 @@ class Attempt:
         comparison = None if self.result is None else self.result["comparison"]
         return None if comparison is None else comparison["adjusted_sharpe"]
 
+    @property
+    def training_devices(self) -> tuple[Device, ...]:
+        """구간들의 모델을 학습한 장치. 성공하지 않았으면 비어 있다."""
+        return _find_devices(self.result, "training_device")
+
+    @property
+    def inference_devices(self) -> tuple[Device, ...]:
+        """구간들을 예측한 장치. 성공하지 않았으면 비어 있다."""
+        return _find_devices(self.result, "inference_device")
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Ranking:
@@ -100,6 +110,13 @@ class Ranking:
     attempts: tuple[Attempt, ...]
     trial_count: int
     chance_threshold: float | None
+
+    @property
+    def devices_differ(self) -> bool:
+        """순위에 든 시도들의 학습 장치나 예측 장치가 둘 이상이면 참."""
+        training = {device for attempt in self.attempts for device in attempt.training_devices}
+        inference = {device for attempt in self.attempts for device in attempt.inference_devices}
+        return max(len(training), len(inference)) > 1
 
 
 class ExperimentJournal:
@@ -265,6 +282,8 @@ def _parse_result(content: Mapping[str, object]) -> dict[str, object]:
     if result is not None and result["comparison"] is not None:
         # 순위를 매기다가 실패하면 어느 파일이 틀렸는지 알 수 없어 읽을 때 본다.
         float(result["comparison"]["adjusted_sharpe"])
+    for name in ("training_device", "inference_device"):
+        _find_devices(result, name)
     return {
         "status": AttemptStatus(content["status"]),
         "finished_at": datetime.fromisoformat(content["finished_at"]),
@@ -272,6 +291,15 @@ def _parse_result(content: Mapping[str, object]) -> dict[str, object]:
         "result": result,
         "error": content["error"],
     }
+
+
+def _find_devices(result: Mapping[str, object] | None, name: str) -> tuple[Device, ...]:
+    """구간들이 쓴 장치를 이름 순으로 겹치지 않게 모은다."""
+    folds = [] if result is None else result["folds"]
+    # 장치를 적기 전의 결과에는 값이 없다. 그때의 구조는 모두 CPU로만 돌았다.
+    return tuple(
+        sorted({Device(fold[name]["device"]) if name in fold else Device.CPU for fold in folds})
+    )
 
 
 def _write(path: Path, content: Mapping[str, object]) -> None:

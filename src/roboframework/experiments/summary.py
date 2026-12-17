@@ -57,6 +57,8 @@ def _fold(result: FoldResult) -> dict[str, object]:
         "validation": _score(result.validation),
         "total_return": result.total_return,
         "index_return": result.index_return,
+        "training_device": asdict(result.training_device),
+        "inference_device": asdict(result.inference_device),
     }
 
 

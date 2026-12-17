@@ -3,8 +3,15 @@
 @doc: knowledge/semantic/design/Models.md#2-패키지-구조
 """
 
-from .architecture import Architecture, FittedModel
+from .architecture import (
+    AcceleratedArchitecture,
+    Architecture,
+    FittedModel,
+    choose_architecture_device,
+)
 from .base import ModelError, PredictionModel, TradingPolicy
+from .boosted_trees import BoostedTrees, BoostedTreesFit
+from .devices import Device, DeviceError, DeviceUse, Library, choose_device
 from .experiment import (
     Experiment,
     ExperimentError,
@@ -50,8 +57,14 @@ from .values import Forecast, Observation, Prediction, TargetWeights
 
 __all__ = [
     "UNMEASURED_CONFIDENCE",
+    "AcceleratedArchitecture",
     "Architecture",
+    "BoostedTrees",
+    "BoostedTreesFit",
     "DataRequirement",
+    "Device",
+    "DeviceError",
+    "DeviceUse",
     "Evaluation",
     "EvaluationSplit",
     "Experiment",
@@ -60,6 +73,7 @@ __all__ = [
     "FittedModel",
     "Forecast",
     "HoldingPeriod",
+    "Library",
     "ManifestFormatError",
     "ModelError",
     "ModelFileError",
@@ -83,6 +97,8 @@ __all__ = [
     "UniverseReturnFit",
     "add_part",
     "check_part",
+    "choose_architecture_device",
+    "choose_device",
     "compute_experiment_features",
     "correlate_predictions",
     "experiment_from_json",

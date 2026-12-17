@@ -27,8 +27,14 @@ from roboframework.features import (
 from roboframework.features.future import compute_future_returns
 from roboframework.market import AssetClass, BarInterval, Instrument, Market
 
-from .architecture import Architecture, FittedModel
+from .architecture import (
+    Architecture,
+    FittedModel,
+    choose_architecture_device,
+    fit_architecture,
+)
 from .base import PredictionModel
+from .devices import Device, DeviceUse
 from .experiment import Experiment
 from .manifest import (
     DataRequirement,
@@ -43,6 +49,8 @@ from .rank_linear import UNMEASURED_CONFIDENCE
 from .training import training_day_range
 from .values import Observation, Prediction
 
+_CPU = DeviceUse(device=Device.CPU)
+
 type _Rows = Mapping[Instrument, Mapping[str, float]]
 
 
@@ -53,12 +61,20 @@ class ExperimentModel(PredictionModel):
     """
 
     def __init__(
-        self, *, experiment: Experiment, fitted: FittedModel, manifest: ModelManifest
+        self,
+        *,
+        experiment: Experiment,
+        fitted: FittedModel,
+        manifest: ModelManifest,
+        training_device: DeviceUse = _CPU,
+        inference_device: DeviceUse = _CPU,
     ) -> None:
         for value, expected, name in (
             (experiment, Experiment, "experiment"),
             (fitted, FittedModel, "fitted"),
             (manifest, ModelManifest, "manifest"),
+            (training_device, DeviceUse, "training_device"),
+            (inference_device, DeviceUse, "inference_device"),
         ):
             if not isinstance(value, expected):
                 raise TypeError(f"{name} must be {expected.__name__}, got {type(value).__name__}")
@@ -71,6 +87,8 @@ class ExperimentModel(PredictionModel):
         self._experiment = experiment
         self._fitted = fitted
         self._manifest = manifest
+        self._training_device = training_device
+        self._inference_device = inference_device
         self._columns = experiment.columns
         self._target = cast(Target, find_part(PartKind.TARGET, experiment.target.name))
 
@@ -88,6 +106,16 @@ class ExperimentModel(PredictionModel):
     def fitted(self) -> FittedModel:
         """학습된 구조."""
         return self._fitted
+
+    @property
+    def training_device(self) -> DeviceUse:
+        """학습한 장치."""
+        return self._training_device
+
+    @property
+    def inference_device(self) -> DeviceUse:
+        """이 객체가 예측하는 장치."""
+        return self._inference_device
 
     def _predict(self, observation: Observation) -> Mapping[Instrument, Prediction]:
         instruments, day = _to_feature_day(self._columns, observation.features)
@@ -131,6 +159,7 @@ def train_experiment(
     start: date,
     end: date,
     version: str,
+    device: str | None = None,
 ) -> ExperimentModel:
     """학습 기간 안의 자료로 실험의 구조를 학습하고 설명서를 채운다.
 
@@ -138,6 +167,11 @@ def train_experiment(
     """
     if not isinstance(experiment, Experiment):
         raise TypeError(f"experiment must be Experiment, got {type(experiment).__name__}")
+    architecture = cast(
+        Architecture, find_part(PartKind.ARCHITECTURE, experiment.architecture.name)
+    )
+    # 장치를 쓸 수 없으면 오래 걸리는 통계량 계산 전에 알린다.
+    use = choose_architecture_device(architecture, device)
     horizon = experiment.horizon_days
     days = training_day_range(trading_days, start, end, horizon)
     computed = _compute(experiment, trading_days, series, days, None)
@@ -155,13 +189,12 @@ def train_experiment(
         if len(targets) != len(instruments) or not all(map(math.isfinite, targets)):
             raise ValueError(f"target {target.name} must give one finite value per row")
         examples.append(ExampleDay(features=feature_day, targets=targets))
-    architecture = cast(
-        Architecture, find_part(PartKind.ARCHITECTURE, experiment.architecture.name)
-    )
-    fitted = architecture.fit(
+    fitted = fit_architecture(
+        architecture,
         TrainingExamples(columns=columns, horizon_days=horizon, days=tuple(examples)),
         experiment.architecture.params,
         experiment.seed,
+        use.device,
     )
     market = next(iter(series)).market
     period = _training_period(market, start, end)
@@ -180,10 +213,16 @@ def train_experiment(
                 },
             ),
         ),
-        description=f"실험 {experiment.id}의 {architecture.name}",
+        description=f"실험 {experiment.id}의 {architecture.name}. 학습한 장치: {use.device}",
         **_manifest_fields(experiment, frozenset({market})),
     )
-    return ExperimentModel(experiment=experiment, fitted=fitted, manifest=manifest)
+    return ExperimentModel(
+        experiment=experiment,
+        fitted=fitted,
+        manifest=manifest,
+        training_device=use,
+        inference_device=use,
+    )
 
 
 def _compute(

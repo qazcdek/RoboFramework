@@ -14,7 +14,7 @@ from pathlib import Path
 
 from roboframework.backtest import ResearchSettings, StoredDailyMarketData
 from roboframework.market import Market
-from roboframework.models import read_experiment
+from roboframework.models import DeviceError, read_experiment
 from roboframework.storage import StorageError
 
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
@@ -49,7 +49,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     )
     try:
         attempt = runner.run(proposal)
-    except StorageError as error:
+    except (DeviceError, StorageError) as error:
         return _fail(error)
     _print(_to_json(attempt))
     return 0 if attempt.status is AttemptStatus.SUCCEEDED else 1
@@ -83,12 +83,15 @@ def _ranking(journal: ExperimentJournal, settings: ResearchSettings) -> dict[str
         "quarter": quarter,
         "trial_count": ranking.trial_count,
         "chance_threshold": ranking.chance_threshold,
+        "devices_differ": ranking.devices_differ,
         "attempts": [
             {
                 "number": attempt.number,
                 "experiment_id": attempt.experiment_id,
                 "adjusted_sharpe": attempt.adjusted_sharpe,
                 "beats_chance": attempt.adjusted_sharpe > ranking.chance_threshold,
+                "training_devices": attempt.training_devices,
+                "inference_devices": attempt.inference_devices,
                 "reason": attempt.reason,
             }
             for attempt in ranking.attempts

@@ -15,6 +15,8 @@ from roboframework.features import (
     TrainingExamples,
 )
 
+from .devices import Device, DeviceUse, Library, choose_device
+
 
 class FittedModel(abc.ABC):
     """학습된 구조 하나.
@@ -52,3 +54,69 @@ class Architecture(TablePart):
     @abc.abstractmethod
     def load(self, files: Mapping[str, bytes]) -> FittedModel:
         """to_files가 준 파일에서 다시 만든다. 틀리면 ValueError."""
+
+
+class AcceleratedArchitecture(Architecture):
+    """GPU에서도 돌 수 있는 구조. 장치를 찾지 않고 받는다.
+
+    @doc: knowledge/semantic/design/Models.md#128-장치-선택
+    """
+
+    library: Library
+
+    @abc.abstractmethod
+    def fit_on(
+        self, examples: TrainingExamples, params: Parameters, seed: int, device: Device
+    ) -> FittedModel:
+        """받은 장치에서 학습하고, 그 장치에서 예측하는 모델을 준다."""
+
+    @abc.abstractmethod
+    def load_on(self, files: Mapping[str, bytes], device: Device) -> FittedModel:
+        """받은 장치에서 예측하는 모델을 다시 만든다. 틀리면 ValueError."""
+
+    def fit(self, examples: TrainingExamples, params: Parameters, seed: int) -> FittedModel:
+        """CPU에서 학습한다."""
+        return self.fit_on(examples, params, seed, Device.CPU)
+
+    def load(self, files: Mapping[str, bytes]) -> FittedModel:
+        """CPU에서 예측하는 모델을 다시 만든다."""
+        return self.load_on(files, Device.CPU)
+
+
+def choose_architecture_device(
+    architecture: Architecture, requested: str | None = None
+) -> DeviceUse:
+    """구조가 쓰는 라이브러리에 맞는 장치를 고른다.
+
+    @doc: knowledge/semantic/design/Models.md#128-장치-선택
+    """
+    accelerated = isinstance(architecture, AcceleratedArchitecture)
+    return choose_device(architecture.library if accelerated else Library.PYTHON, requested)
+
+
+def fit_architecture(
+    architecture: Architecture,
+    examples: TrainingExamples,
+    params: Parameters,
+    seed: int,
+    device: Device,
+) -> FittedModel:
+    """고른 장치에서 학습한다. GPU를 쓰지 않는 구조면 CPU다.
+
+    @doc: knowledge/semantic/design/Models.md#128-장치-선택
+    """
+    if isinstance(architecture, AcceleratedArchitecture):
+        return architecture.fit_on(examples, params, seed, device)
+    return architecture.fit(examples, params, seed)
+
+
+def load_architecture(
+    architecture: Architecture, files: Mapping[str, bytes], device: Device
+) -> FittedModel:
+    """고른 장치에서 예측하는 모델을 다시 만든다.
+
+    @doc: knowledge/semantic/design/Models.md#128-장치-선택
+    """
+    if isinstance(architecture, AcceleratedArchitecture):
+        return architecture.load_on(files, device)
+    return architecture.load(files)

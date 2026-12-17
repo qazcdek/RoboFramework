@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Models.md#1113-다른-패키지가-쓰는-것
 """
 
+import hashlib
 import json
 import math
 import random
@@ -366,6 +367,16 @@ class TestFolder:
         (folder / name).unlink()
         with pytest.raises(ModelFileError):
             load_experiment_model(folder)
+
+    def test_model_saved_before_devices_were_recorded(self, folder: Path) -> None:
+        record = json.loads((folder / "experiment.json").read_bytes())
+        assert record.pop("training_device")["device"] == "cpu"
+        content = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode()
+        (folder / "experiment.json").write_bytes(content)
+        checksums = json.loads((folder / "checksums.json").read_bytes())
+        checksums["sha256"]["experiment.json"] = hashlib.sha256(content).hexdigest()
+        (folder / "checksums.json").write_text(json.dumps(checksums, indent=2) + "\n")
+        assert load_experiment_model(folder).training_device.device == "cpu"
 
     def test_rejects_other_part_revision(
         self, folder: Path, monkeypatch: pytest.MonkeyPatch
