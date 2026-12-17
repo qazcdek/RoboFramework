@@ -8,24 +8,38 @@
 
 | 파일 | 내용 |
 | --- | --- |
-| `pyproject.toml` | 배포판 이름 `roboframework`, 버전, `requires-python = ">=3.12"`, 실행 의존성(`dependencies`), 빌드 백엔드 `uv_build`, 개발 의존성 그룹 `dev`, pytest 설정 |
+| `pyproject.toml` | 배포판 이름 `roboframework`, 버전, `requires-python = ">=3.12"`, 실행 의존성(`dependencies`), 선택 설치 묶음(`optional-dependencies`), 빌드 백엔드 `uv_build`, 개발 의존성 그룹 `dev`, pytest 설정 |
 | `uv.lock` | uv가 만든 잠금 파일. 손으로 고치지 않는다. |
 | `.python-version` | 개발에 쓰는 Python 버전 `3.12`. 지원하는 가장 낮은 버전으로 개발해 그 위 버전 전용 문법이 섞이지 않게 한다. |
 
 - 패키지는 src 배치다. `uv_build`가 `src/roboframework/`를 패키지로 묶고, `uv sync`(또는 `uv run`)가 가상 환경 `.venv/`에 편집 가능 모드로 설치한다. 그래서 테스트는 저장소의 소스를 그대로 임포트한다.
 - 의존성은 `pyproject.toml`에 하한 버전(`>=`)으로 적고, 실제로 쓰는 버전은 `uv.lock`이 고정한다. 의존성을 더하거나 빼면 `uv add`·`uv remove`(또는 `pyproject.toml`을 고친 뒤 `uv lock`)로 잠금 파일을 다시 만들고, 아래 표도 고친다.
-- 실행 의존성은 엔진을 설치하면 함께 설치되고, `dev` 그룹은 개발과 테스트에서만 쓴다. uv는 `dev` 그룹을 기본으로 설치하므로 `uv sync`와 `uv run pytest`가 따로 설정 없이 돈다.
+- 실행 의존성은 엔진을 설치하면 함께 설치되고, 선택 설치 묶음은 고른 환경에만 설치된다(`uv sync --extra <묶음>`). `dev` 그룹은 개발과 테스트에서만 쓴다. uv는 `dev` 그룹을 기본으로 설치하므로 `uv sync`와 `uv run pytest`가 따로 설정 없이 돈다.
 
 | 의존성 | 구분 | 하한 | 쓰는 곳 | 이유 |
 | --- | --- | --- | --- | --- |
 | `pyarrow` | 실행(`dependencies`) | 26.0 | `roboframework.storage`만 | 시세를 사용자 데이터 폴더의 Parquet 파일로 쓰고 읽는다(시세 저장 결정 R12). 가격을 Parquet decimal로, 시각을 UTC로 저장하는 데 쓴다. |
+| `xgboost` | 선택(`trees` 묶음), 개발(`dev` 그룹) | 3.4.1 | `roboframework.models`의 부스팅 트리 구조만 | 부스팅 트리를 학습하고 예측한다(E346, [투자 모델 설계 12.6절](Models.md#126-라이브러리)). |
 | `empyrical-reloaded` | 개발(`dev` 그룹) | 0.7.3 | 테스트만 | 백테스트 지표 가운데 표준 지표(Sharpe, 최대 하락률 등)를 테스트에서 검산한다(백테스트 지표 결정 S14). 지표는 `roboframework.backtest`가 직접 구현하고 엔진 코드는 이 라이브러리를 가져오지 않는다. |
 | `pytest` | 개발(`dev` 그룹) | 8.3 | 테스트만 | 테스트 실행([4. 테스트](#4-테스트)) |
 
 - `pyarrow`는 저장소 모듈 `roboframework.storage` 안에서만 가져온다. 다른 모듈은 저장소의 공개 인터페이스로 시세를 읽고 쓰며 `pyarrow`를 직접 가져오지 않는다. 그래서 저장 형식을 바꿔도 저장소 밖은 고치지 않는다.
-- 외부 연결 모듈(`roboframework.market`, `roboframework.llm`, `roboframework.broker`, `roboframework.marketdata`)이 표준 라이브러리만 쓴다는 원칙([외부 연결 설계 1절](Connectors.md#1-원칙))은 그대로다. 실행 의존성이 생겨도 이 모듈들은 `pyarrow`를 가져오지 않는다.
-- `empyrical-reloaded`는 `pandas`, `numpy`, `scipy` 등을 함께 설치하지만 모두 `dev` 그룹을 거친 것이라 엔진 실행 환경에는 들어가지 않는다. 엔진 코드(`src/roboframework/`)는 `dev` 그룹의 패키지를 가져오지 않는다.
-- PyTorch 등 모델 학습 의존성은 그것을 쓰는 작업에서 더한다.
+- 외부 연결 모듈(`roboframework.market`, `roboframework.llm`, `roboframework.broker`, `roboframework.marketdata`)이 표준 라이브러리만 쓴다는 원칙([외부 연결 설계 1절](Connectors.md#1-원칙))은 그대로다. 실행 의존성이 생겨도 이 모듈들은 `pyarrow`와 `xgboost`를 가져오지 않는다.
+- `empyrical-reloaded`는 `pandas`, `numpy`, `scipy` 등을 함께 설치하지만 `dev` 그룹을 거친 것이라 기본 실행 환경에는 들어가지 않는다. `numpy`와 `scipy`는 `trees` 묶음을 고르면 `xgboost`와 함께 설치된다. 엔진 코드(`src/roboframework/`)는 `dev` 그룹에만 있는 패키지를 가져오지 않는다.
+- PyTorch 등 다른 모델 학습 의존성은 그것을 쓰는 작업에서 더한다.
+
+### 1.1 XGBoost
+
+- 기본 의존성이 아니라 `trees` 묶음에 둔다. 주문처럼 학습과 관계없는 컨테이너에 큰 파일을 들이지 않기 위해서다. 부스팅 트리를 학습하거나 저장한 모델을 읽는 환경은 `uv sync --extra trees`로 설치한다. `dev` 그룹에도 같은 하한으로 적어, 개발 환경은 `uv sync`만으로 테스트가 돈다. 하한을 바꾸면 두 곳을 함께 고친다.
+- 그래서 `xgboost`는 없을 수 있다. 쓰는 코드는 모듈 맨 위가 아니라 학습하거나 읽는 함수 안에서 가져온다.
+- **macOS에는 OpenMP 라이브러리 `libomp`가 있어야 한다.** 설치 파일에 들어 있지 않으며 `brew install libomp`로 설치한다. 없으면 느려지는 것이 아니라 `import xgboost`가 `XGBoostError`로 실패한다. 메시지는 `XGBoost Library (libxgboost.dylib) could not be loaded.`로 시작하고 `Library not loaded: @rpath/libomp.dylib`와 위 설치 명령을 담는다. `ImportError`가 아니므로 "설치하지 않음"과 따로 다룬다. 3.4.1의 arm64용 파일에서 확인했고, [공식 설치 문서](https://xgboost.readthedocs.io/en/stable/install.html)의 "없으면 코어 하나만 쓴다"는 설명과 다르다.
+- **Linux**는 x86_64와 arm64용 설치 파일이 잠금 파일에 있고, 둘 다 glibc 2.28 이상이어야 한다(`manylinux_2_28`). musl을 쓰는 Alpine용은 없다.
+- Linux에서는 GPU 여러 대의 통신에 쓰는 `nvidia-nccl-cu13`이 함께 설치된다. 학습과 추론을 Mac과 NVIDIA GPU에서 모두 되게 하므로(E350, S26) NVIDIA GPU를 쓰는 Linux에는 지금의 `xgboost`가 필요하다. CPU만 쓰는 컨테이너에서만 GPU 기능이 없는 작은 `xgboost-cpu`를 검토한다(I44).
+
+| 설치 파일(압축된 크기) | macOS arm64 | Linux x86_64 | Linux arm64 |
+| --- | --- | --- | --- |
+| `xgboost` 3.4.1 | 2.4MB | 57.6MB | 57.2MB |
+| `nvidia-nccl-cu13` 2.32.7 | 없음 | 206.6MB | 206.4MB |
 
 ## 2. 패키지 구조
 
@@ -36,11 +50,13 @@ src/roboframework/
 ├── llm/               # LLM 연결
 ├── broker/            # 증권사 연결
 ├── marketdata/        # 시장 데이터 연결
-├── models/            # 투자 모델 명세
+├── features/          # 종목군, 통계량, 예측 대상
+├── models/            # 투자 모델 명세, 기본 제공 모델, 실험 파일
 ├── allocation/        # 자금 배분
 ├── backtest/          # 백테스트 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금
-├── storage/           # 1분봉·일봉 저장소와 수집 기록
+├── storage/           # 1분봉·일봉·증권그룹·지수 종가 저장소와 수집 기록
 ├── collector/         # 시세 수집기
+├── experiments/       # 모델 실험의 실행과 시도 기록
 └── services/          # 컨테이너 서비스 실행기
 ```
 
@@ -52,12 +68,14 @@ src/roboframework/
 | `roboframework.market` | LLM·증권사·시장 데이터 연결과 투자 모델 명세가 함께 쓰는 시장, 종목, 봉 타입. 세 연결 패키지를 가져오지 않는다. | [외부 연결 설계 3절](Connectors.md#3-공통-시장-타입) |
 | `roboframework.llm` | LLM 공급자의 추상 클래스 `LLMClient`와 메시지·사용량 타입. 주문 경로와 이어지지 않도록 `roboframework.broker`를 가져오지 않는다. | [외부 연결 설계 4절](Connectors.md#4-llm-연결) |
 | `roboframework.broker` | 증권사 계좌의 추상 클래스 `BrokerClient`와 주문·잔고 타입, 실전 계좌 보호 | [외부 연결 설계 5절](Connectors.md#5-증권사-연결) |
-| `roboframework.marketdata` | 시장 데이터 공급원의 추상 클래스 `MarketDataSource`(종목 정보, 일봉, 분봉) | [외부 연결 설계 6절](Connectors.md#6-시장-데이터-연결) |
-| `roboframework.models` | 갈아 끼우는 투자 모델의 입출력 명세: 예측 모델 `PredictionModel`, 매매 정책 `TradingPolicy`, 모델 설명서와 그 JSON 파일 쓰기·읽기. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [투자 모델 설계](Models.md) |
+| `roboframework.marketdata` | 시장 데이터 공급원의 추상 클래스 `MarketDataSource`(종목 정보, 일봉, 분봉)와 한국투자증권 구현, 공공데이터포털의 원주가 일봉 | [외부 연결 설계 6절](Connectors.md#6-시장-데이터-연결) |
+| `roboframework.features` | 일봉에서 계산하는 종목군, 통계량, 예측 대상. 미래 자료를 쓰는 예측 대상은 `roboframework.features.future`에만 둔다. 저장소와 백테스트를 가져오지 않는다. | [통계량 설계](Features.md) |
+| `roboframework.models` | 갈아 끼우는 투자 모델의 입출력 명세: 예측 모델 `PredictionModel`, 매매 정책 `TradingPolicy`, 모델 설명서와 그 JSON 파일 쓰기·읽기. 기본 제공 모델과 그 학습, 실험 파일과 모델 구조의 등록도 둔다. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [투자 모델 설계](Models.md) |
 | `roboframework.allocation` | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [자금 배분 설계](Allocation.md) |
 | `roboframework.backtest` | 백테스트의 성과 지표, 일 단위 실행기, 검증 구간 나누기와 홀드아웃 잠금. 지표 계산은 날짜별 값만 받고, 실행기는 시세를 추상 클래스 `DailyMarketData`로만 받는다. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [백테스트 설계](Backtest.md) |
-| `roboframework.storage` | 국내 1분봉과 일봉(원주가, 수정주가)의 Parquet 저장소와 수집 기록. `pyarrow`는 이 모듈만 가져온다. | [시세 저장과 수집 설계](Data.md) |
-| `roboframework.collector` | `MarketDataSource`에서 국내 1분봉을 하루치씩 받아 저장소에 쌓는 수집기 | [시세 저장과 수집 설계](Data.md) |
+| `roboframework.storage` | 국내 1분봉과 일봉(원주가, 수정주가)의 Parquet 저장소, 증권그룹, 지수 종가와 CD 금리의 저장소, 수집 기록. `pyarrow`는 이 모듈만 가져온다. | [시세 저장과 수집 설계](Data.md) |
+| `roboframework.collector` | 시장 데이터 공급원에서 국내 1분봉과 일봉, 증권그룹, 지수 종가, CD 금리를 받아 저장소에 쌓는 수집기와 실패 처리 | [시세 저장과 수집 설계](Data.md) |
+| `roboframework.experiments` | 모델 실험 하나를 새 프로세스에서 돌리고 시도를 모두 남기는 실행기와 명령줄(`python -m roboframework.experiments`). 다른 모듈은 이 모듈을 가져오지 않는다. | [실험 실행기 설계](Experiments.md) |
 | `roboframework.services` | 학습·추론 컨테이너 안에서 서비스 하나를 돌리고 heartbeat로 살아 있음을 알리는 실행기와 명령줄(`python -m roboframework.services`) | [컨테이너 배치 설계 5·6절](Deploy.md#5-서비스-실행기) |
 
 - `llm`, `broker`, `marketdata`의 패키지 루트는 추상 모듈의 공개 심볼을 다시 내보낸다([외부 연결 설계 2절](Connectors.md#2-패키지-구조)).

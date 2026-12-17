@@ -7,10 +7,16 @@ dependencies = [
     "pyarrow>=26.0",
 ]
 
+[project.optional-dependencies]
+trees = [
+    "xgboost>=3.4.1",
+]
+
 [dependency-groups]
 dev = [
     "empyrical-reloaded>=0.7.3",
     "pytest>=8.3",
+    "xgboost>=3.4.1",
 ]
 
 [build-system]
