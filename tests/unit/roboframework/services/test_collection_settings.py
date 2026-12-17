@@ -22,13 +22,17 @@ def _environ(tmp_path: Path, **changes: str) -> dict[str, str]:
 
 
 def test_defaults_leave_minute_bars_off(tmp_path: Path) -> None:
-    """기본은 테마·업종 파일과 일봉만 켜고, repr에 키가 없다.
+    """기본은 1분봉만 끄고, repr에 키가 없다.
 
     @doc: knowledge/semantic/design/Deploy.md#81-설정
     """
     settings = CollectionSettings.from_env(_environ(tmp_path))
 
-    assert settings.jobs == (CollectionJob.MASTER_FILES, CollectionJob.DAILY_BARS)
+    assert settings.jobs == (
+        CollectionJob.MASTER_FILES,
+        CollectionJob.ETF_COMPONENTS,
+        CollectionJob.DAILY_BARS,
+    )
     assert settings.kis_call_interval == timedelta(milliseconds=60)
     assert settings.kis_app_key == "app-key-value"
     assert "value" not in repr(settings)

@@ -1,4 +1,4 @@
-"""수집 서비스가 부를 수집 셋을 실제 공급원과 수집기로 만든다.
+"""수집 서비스가 부를 수집 넷을 실제 공급원과 수집기로 만든다.
 
 @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
 """
@@ -10,25 +10,33 @@ from datetime import UTC, date, datetime, timedelta
 from roboframework.collector import (
     CollectionStopped,
     DailyBarCollector,
+    EtfComponentCollector,
     MasterFileCollector,
     MinuteBarCollector,
 )
 from roboframework.collector.failures import FailureGuard
-from roboframework.market import AssetClass, Instrument, Market
+from roboframework.market import AssetClass, Instrument, InstrumentInfo, Market
 from roboframework.marketdata import FailureKind
 from roboframework.marketdata.datagokr import DataGoKrDailyPriceSource
 from roboframework.marketdata.http import HttpRequest, HttpResponse, urllib_http
-from roboframework.marketdata.kis import KisIndex, KisMarketDataSource, KisMasterFile
+from roboframework.marketdata.kis import (
+    EtfComponents,
+    KisIndex,
+    KisMarketDataSource,
+    KisMasterFile,
+)
 from roboframework.services.collection import BreakPoint, CollectionInterrupted
 from roboframework.services.collection_settings import CollectionJob, CollectionSettings
 from roboframework.services.collection_state import CollectionState, service_folder
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.storage import (
     CollectionLog,
+    EtfComponentStore,
     IndexCloseStore,
     MinuteBarStore,
     StopLog,
     StopRecord,
+    StorageError,
 )
 
 _LOG = logging.getLogger(LOGGER_NAME)
@@ -42,6 +50,7 @@ _CALENDAR = (
     Instrument(market=_MARKET, symbol="069500", asset_class=AssetClass.ETF),
 )
 MEMBERS_STAGE = "index_members"
+ETF_LIST_STAGE = "etf_list"
 # 수집마다 멈춤 기록에 쓰이는 단계와 사용자에게 보일 이름.
 STAGE_LABELS = {
     CollectionJob.MASTER_FILES: {
@@ -49,6 +58,10 @@ STAGE_LABELS = {
         "master_sector": "업종 이름 파일",
         "master_kospi": "코스피 종목 파일",
         "master_kosdaq": "코스닥 종목 파일",
+    },
+    CollectionJob.ETF_COMPONENTS: {
+        ETF_LIST_STAGE: "ETF 목록",
+        "etf_component": "ETF 구성",
     },
     CollectionJob.DAILY_BARS: {
         "daily_raw": "일봉 원주가",
@@ -63,7 +76,9 @@ STAGE_LABELS = {
     },
 }
 _LABELS = {name: label for stages in STAGE_LABELS.values() for name, label in stages.items()}
-_FILE_SERVER_STAGES = frozenset({*STAGE_LABELS[CollectionJob.MASTER_FILES], MEMBERS_STAGE})
+_FILE_SERVER_STAGES = frozenset(
+    {*STAGE_LABELS[CollectionJob.MASTER_FILES], MEMBERS_STAGE, ETF_LIST_STAGE}
+)
 _OTHER_NETWORK = (
     " 이 네트워크가 파일 서버를 막고 있을 수 있다."
     " 다른 네트워크(예: 휴대전화 핫스팟)에 연결하고 서비스를 다시 켠다."
@@ -124,6 +139,13 @@ def build_jobs(
         ).collect()
         return _late_text(result.not_ready)
 
+    def collect_etf_components() -> str | None:
+        guard = FailureGuard(collector=ETF_LIST_STAGE, stops=StopLog(data_dir), **common)
+        source = _EtfSource(kis, guard, EtfComponentStore(data_dir), today)
+        result = EtfComponentCollector(source=source, data_dir=data_dir, **common).collect()
+        count = len(result.remaining)
+        return f"{result.day}에 받지 못한 ETF: {count}개" if count else None
+
     def collect_minute_bars() -> str | None:
         stops = StopLog(data_dir)
         guard = FailureGuard(collector=MEMBERS_STAGE, stops=stops, **common)
@@ -148,6 +170,7 @@ def build_jobs(
 
     jobs = {
         CollectionJob.MASTER_FILES: collect_master_files,
+        CollectionJob.ETF_COMPONENTS: collect_etf_components,
         CollectionJob.MINUTE_BARS: collect_minute_bars,
     }
     if settings.data_go_kr_key is not None:
@@ -181,6 +204,59 @@ class _SameDayFiles:
             _LOG.warning("%s 응답이 자정을 넘겨 와서 버린다.", file)
             raise CollectionInterrupted
         return content
+
+
+class _EtfSource:
+    """ETF 목록을 받지 못하면 가장 최근에 받은 날의 목록을 준다. 구성은 파일 서버가 막혀도 온다."""
+
+    def __init__(
+        self,
+        kis: KisMarketDataSource,
+        guard: FailureGuard,
+        store: EtfComponentStore,
+        today: Callable[[], date],
+    ) -> None:
+        self._kis = kis
+        self._guard = guard
+        self._store = store
+        self._today = today
+
+    def get_etf_components(self, instrument: Instrument) -> EtfComponents:
+        return self._kis.get_etf_components(instrument)
+
+    def list_instruments(self, market: Market) -> tuple[InstrumentInfo, ...]:
+        asked_on = self._today()
+        try:
+            self._guard.start()
+            infos = self._guard.call(lambda: self._kis.list_instruments(market))
+            self._guard.finish()
+        except CollectionStopped:
+            infos = self._last_list(market, asked_on)
+            if not infos:
+                raise
+        if self._today() != asked_on:
+            _LOG.warning("ETF 목록이 자정을 넘겨 와서 버린다.")
+            raise CollectionInterrupted
+        return infos
+
+    def _last_list(self, market: Market, today: date) -> tuple[InstrumentInfo, ...]:
+        for day in sorted(self._store.stored_days(market, date.min, today), reverse=True):
+            try:
+                etfs = self._store.read_etfs(market, day) or {}
+            except (StorageError, OSError) as error:
+                _LOG.warning("%s의 ETF 목록을 읽을 수 없다: %s", day, error)
+                continue
+            _LOG.warning("ETF 목록을 받지 못해 %s에 받은 %d개를 쓴다.", day, len(etfs))
+            return tuple(
+                InstrumentInfo(
+                    instrument=Instrument(
+                        market=market, symbol=symbol, asset_class=AssetClass.ETF
+                    ),
+                    name=name,
+                )
+                for symbol, name in etfs.items()
+            )
+        return ()
 
 
 def _index_members(

@@ -17,15 +17,21 @@ from roboframework.services.runner import LOGGER_NAME, error_place
 
 _LOG = logging.getLogger(LOGGER_NAME)
 _KST = Market.KR.timezone
-_FIRST = CollectionJob.MASTER_FILES
 RETRY_INTERVAL = timedelta(hours=2)
 # 잠든 컴퓨터가 깨어났을 때 오래 기다리지 않도록 시계를 다시 보는 간격.
 MAX_WAIT = timedelta(seconds=60)
 
 # 2026-12-17에 서버의 파일이 10:55에 바뀐 것을 보고 정했다. 더 일찍 받으면 전날 것이 남는다.
 MASTER_FILES_TIME = time(12)
+# 그날의 마스터 파일이 바뀐 뒤여야 그날 상장된 ETF가 목록에 있다.
+ETF_COMPONENTS_TIME = time(12)
 # 막힌 네트워크에서 8분쯤 걸려도 자정 전에 끝나는 시각.
-MASTER_FILES_LAST_TRY = time(23, 30)
+SAME_DAY_LAST_TRY = time(23, 30)
+# 지나간 날을 되살릴 수 없어 그날만 받는 수집.
+_SAME_DAY_TIMES = {
+    CollectionJob.MASTER_FILES: MASTER_FILES_TIME,
+    CollectionJob.ETF_COMPONENTS: ETF_COMPONENTS_TIME,
+}
 _WEEKDAY_TIMES = {
     CollectionJob.DAILY_BARS: time(13),
     CollectionJob.MINUTE_BARS: time(20, 30),
@@ -33,6 +39,7 @@ _WEEKDAY_TIMES = {
 
 JOB_LABELS = {
     CollectionJob.MASTER_FILES: "테마·업종 파일",
+    CollectionJob.ETF_COMPONENTS: "ETF 구성",
     CollectionJob.DAILY_BARS: "일봉",
     CollectionJob.MINUTE_BARS: "1분봉",
 }
@@ -68,14 +75,14 @@ class BreakPoint:
 
 
 def latest_slot(job: CollectionJob, now: datetime) -> datetime | None:
-    """now까지 온 가장 늦은 예정 시각을 돌려준다. 테마·업종 파일은 오늘 것만 본다.
+    """now까지 온 가장 늦은 예정 시각을 돌려준다. 그날만 받는 수집은 오늘 것만 본다.
 
     @doc: knowledge/semantic/design/Deploy.md#82-때
     """
     local = require_aware(now, "now").astimezone(_KST)
     day = local.date()
-    if job is _FIRST:
-        slot = datetime.combine(day, MASTER_FILES_TIME, _KST)
+    if job in _SAME_DAY_TIMES:
+        slot = datetime.combine(day, _SAME_DAY_TIMES[job], _KST)
         return slot if slot <= local else None
     at = _WEEKDAY_TIMES[job]
     if local.time() < at:
@@ -132,10 +139,14 @@ class CollectionLoop:
         return None if is_waiting else slot
 
     def _yield_rule(self, job: CollectionJob, slot: datetime) -> Callable[[], bool]:
-        if job is _FIRST:
+        if job is CollectionJob.ETF_COMPONENTS:
+            # 자정에는 수집기가 받은 것을 저장하고 끝낸다. 여기서 끊으면 그것을 잃는다.
+            return lambda: False
+        if job is CollectionJob.MASTER_FILES:
             # 자정을 넘겨 받으면 새 날의 파일로 너무 일찍 남는다.
             return lambda: latest_slot(job, self._clock()) != slot
-        return lambda: _FIRST in self._jobs and self._due_slot(_FIRST) is not None
+        urgent = [item for item in _SAME_DAY_TIMES if item in self._jobs]
+        return lambda: any(self._due_slot(item) is not None for item in urgent)
 
     def _run_job(self, job: CollectionJob, slot: datetime) -> None:
         label = JOB_LABELS[job]
@@ -182,8 +193,8 @@ class CollectionLoop:
 
 def _retry_at(job: CollectionJob, now: datetime) -> datetime:
     retry_at = now + RETRY_INTERVAL
-    if job is not _FIRST:
+    if job not in _SAME_DAY_TIMES:
         return retry_at
     # 그날이 지나면 되살릴 수 없으므로 자정 전에 한 번 더 해 본다.
-    last_try = datetime.combine(now.astimezone(_KST).date(), MASTER_FILES_LAST_TRY, _KST)
+    last_try = datetime.combine(now.astimezone(_KST).date(), SAME_DAY_LAST_TRY, _KST)
     return min(retry_at, last_try) if now < last_try else retry_at

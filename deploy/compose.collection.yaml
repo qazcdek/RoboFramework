@@ -18,7 +18,7 @@ services:
           create_host_path: false
     environment:
       ROBOFRAMEWORK_DATA_DIR: /data
-      ROBOFRAMEWORK_COLLECT: ${ROBOFRAMEWORK_COLLECT:-master_files,daily_bars}
+      ROBOFRAMEWORK_COLLECT: ${ROBOFRAMEWORK_COLLECT:-master_files,etf_components,daily_bars}
       ROBOFRAMEWORK_KIS_CALL_INTERVAL: ${ROBOFRAMEWORK_KIS_CALL_INTERVAL:-0.06}
       KIS_APP_KEY: ${KIS_APP_KEY:?set the KIS live app key}
       KIS_APP_SECRET: ${KIS_APP_SECRET:?set the KIS live app secret}

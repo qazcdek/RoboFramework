@@ -29,11 +29,16 @@ class CollectionJob(StrEnum):
     """
 
     MASTER_FILES = "master_files"
+    ETF_COMPONENTS = "etf_components"
     DAILY_BARS = "daily_bars"
     MINUTE_BARS = "minute_bars"
 
 
-DEFAULT_JOBS = (CollectionJob.MASTER_FILES, CollectionJob.DAILY_BARS)
+DEFAULT_JOBS = (
+    CollectionJob.MASTER_FILES,
+    CollectionJob.ETF_COMPONENTS,
+    CollectionJob.DAILY_BARS,
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

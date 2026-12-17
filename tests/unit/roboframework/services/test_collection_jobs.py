@@ -1,4 +1,4 @@
-"""수집 셋을 실제 공급원·수집기와 가짜 HTTP 서버로 돌리는 테스트. 외부를 부르지 않는다.
+"""수집 넷을 실제 공급원·수집기와 가짜 HTTP 서버로 돌리는 테스트. 외부를 부르지 않는다.
 
 @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
 """
@@ -25,6 +25,8 @@ from roboframework.services.collection_state import CollectionState
 from roboframework.storage import (
     CollectionLog,
     CollectionStatus,
+    EtfComponentStore,
+    EtfStatus,
     IndexCloseStore,
     MasterFileStore,
     RawDailyBarStore,
@@ -33,6 +35,7 @@ from roboframework.storage import (
 KR = Market.KR
 SECRETS = {"app": "app-key-value", "secret": "app-secret-value", "portal": "portal-key-value"}
 MASTER = CollectionJob.MASTER_FILES
+ETF = CollectionJob.ETF_COMPONENTS
 DAILY = CollectionJob.DAILY_BARS
 MINUTE = CollectionJob.MINUTE_BARS
 
@@ -48,6 +51,9 @@ class FakeServer:
         self.raw_days = {date(2020, 1, 2), date(2020, 1, 6)}
         self.paths: list[str] = []
         self.blocks_files = False
+        self.broken_etf = False
+        self.etfs = ["069500"]
+        self.down_etfs: set[str] = set()
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         url = urllib.parse.urlsplit(request.url)
@@ -57,7 +63,7 @@ class FakeServer:
         if name.endswith(".zip"):
             if self.blocks_files:
                 raise MarketDataError("timed out", kind=FailureKind.TRANSIENT)
-            return HttpResponse(status=200, body=_archive(name.removesuffix(".zip")))
+            return HttpResponse(status=200, body=_archive(name.removesuffix(".zip"), self.etfs))
         return HttpResponse(status=200, body=json.dumps(self._answer(name, query)).encode())
 
     def count(self, name: str) -> int:
@@ -69,6 +75,16 @@ class FakeServer:
             return {"access_token": "access-token-value", "expires_in": 86400}
         if name.startswith("get"):
             return self._raw(name, query)
+        if name == "inquire-component-stock-price":
+            if query["FID_INPUT_ISCD"] in self.down_etfs:
+                raise MarketDataError("timed out", kind=FailureKind.TRANSIENT)
+            row = {
+                "stck_shrn_iscd": "005930",
+                "hts_kor_isnm": "삼성전자",
+                "etf_cnfg_issu_rlim": "30.00",
+            }
+            count = "" if self.broken_etf else "201"
+            return {"rt_cd": "0", "output1": {"etf_cnfg_issu_cnt": count}, "output2": [row]}
         if name == "search-stock-info":
             return {"rt_cd": "0", "output": {"scty_grp_id_cd": "ST"}}
         if name == "inquire-time-dailychartprice":
@@ -103,8 +119,8 @@ def _prices(day: str) -> dict[str, str]:
     return {"stck_bsop_date": day, **values, **prices, **extra}
 
 
-def _archive(name: str) -> bytes:
-    """구성 종목이 하나씩 든 종목 파일. 나머지 파일의 내용은 아무 글이다."""
+def _archive(name: str, etfs: list[str]) -> bytes:
+    """구성 종목이 하나씩 든 종목 파일. 코스피에는 ETF도 있다. 나머지 파일의 내용은 아무 글이다."""
     layouts = {
         "kospi_code.mst": ("005930", 227, 18, "1"),
         "kosdaq_code.mst": ("247540", 221, 35, "Y"),
@@ -115,6 +131,10 @@ def _archive(name: str) -> bytes:
         tail = list("ST".ljust(length))
         tail[column] = flag
         content = f"{symbol:<9}{'KR7':<12}{'이름':<40}{''.join(tail)}\n".encode("cp949")
+        if name == "kospi_code.mst":
+            for etf in etfs:
+                row = f"{etf:<9}{'KR7':<12}{'KODEX 200':<40}{'EF'.ljust(length)}\n"
+                content += row.encode("cp949")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr(name, content)
@@ -122,7 +142,7 @@ def _archive(name: str) -> bytes:
 
 
 class Service:
-    """켠 수집 셋과 가짜 서버, 바꿀 수 있는 시계.
+    """켠 수집 넷과 가짜 서버, 바꿀 수 있는 시계.
 
     @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
     """
@@ -166,11 +186,11 @@ def service(tmp_path: Path) -> Service:
 
 
 def test_all_jobs_share_one_token_and_do_not_repeat(service: Service) -> None:
-    """셋을 모두 받고, 다시 켜서 불러도 토큰과 이미 받은 시세를 다시 부르지 않는다.
+    """넷을 모두 받고, 다시 켜서 불러도 토큰과 이미 받은 시세를 다시 부르지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
     """
-    assert [job() for job in service.jobs.values()] == [None, None, None]
+    assert [job() for job in service.jobs.values()] == [None] * 4
 
     assert service.server.count("tokenP") == 1
     days = RawDailyBarStore(service.data_dir).stored_days(KR, date(2020, 1, 1), date(2020, 1, 7))
@@ -183,8 +203,13 @@ def test_all_jobs_share_one_token_and_do_not_repeat(service: Service) -> None:
 
     service.server.paths.clear()
     service.start()
-    assert [job() for job in service.jobs.values()] == [None, None, None]
-    for path in ("tokenP", "theme_code.mst.zip", "inquire-time-dailychartprice"):
+    assert [job() for job in service.jobs.values()] == [None] * 4
+    for path in (
+        "tokenP",
+        "theme_code.mst.zip",
+        "inquire-component-stock-price",
+        "inquire-time-dailychartprice",
+    ):
         assert service.server.count(path) == 0
 
 
@@ -234,6 +259,87 @@ def test_blocked_file_server_stops_only_what_needs_it(
     service.state.put_members(["005930"])
     assert service.jobs[MINUTE]() is None
     assert set(CollectionLog(service.data_dir).read(KR, date(2020, 1, 6))) == {"005930"}
+
+
+def test_etf_components_use_the_last_list_when_the_file_server_is_blocked(
+    service: Service, caplog: pytest.LogCaptureFixture
+) -> None:
+    """목록을 받은 적이 없으면 멈추고, 있으면 파일 서버가 막혀도 오늘의 구성을 받는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    store = EtfComponentStore(service.data_dir)
+    service.server.blocks_files = True
+    with pytest.raises(CollectionStopped) as stopped:
+        service.jobs[ETF]()
+    assert stopped.value.record.collector == "etf_list"
+    assert "ETF 목록 멈춤: TRANSIENT" in caplog.text and "핫스팟" in caplog.text
+
+    service.server.blocks_files = False
+    assert service.jobs[ETF]() is None
+    service.server.blocks_files = True
+    service.now += timedelta(days=1)
+    assert service.jobs[ETF]() is None
+
+    assert "2020-01-07에 받은 1개를 쓴다" in caplog.text
+    assert store.read_etfs(KR, date(2020, 1, 8)) == {"069500": "KODEX 200"}
+    assert store.read_day(KR, date(2020, 1, 8))["069500"].status is EtfStatus.RECEIVED
+
+
+def test_etf_without_components_is_asked_again(service: Service) -> None:
+    """못 받은 ETF가 남으면 그 수를 알리고, 다시 부르면 그것만 받는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    service.server.broken_etf = True
+    assert service.jobs[ETF]() == "2020-01-07에 받지 못한 ETF: 1개"
+
+    service.server.broken_etf = False
+    assert service.jobs[ETF]() is None
+
+
+def test_etfs_left_by_a_stop_are_received_by_the_next_run(service: Service) -> None:
+    """둘이 실패해 멈추면 나머지가 남고, 같은 날 다시 부르면 실패한 것보다 먼저 받는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    service.server.etfs = ["E1", "E2", "E3", "E4"]
+    service.server.down_etfs = {"E1", "E2"}
+    store, today = EtfComponentStore(service.data_dir), date(2020, 1, 7)
+
+    with pytest.raises(CollectionStopped):
+        service.jobs[ETF]()
+    assert store.pending(KR, today) == ("E1", "E2", "E3", "E4")
+
+    with pytest.raises(CollectionStopped):
+        service.jobs[ETF]()
+    assert store.pending(KR, today) == ("E1", "E2")
+
+    service.server.down_etfs = set()
+    assert service.jobs[ETF]() is None
+
+
+def test_etf_list_answered_after_midnight_is_dropped(
+    service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """자정 전에 물은 ETF 목록이 자정 뒤에 오면 새 날의 목록으로 남기지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#82-때
+    """
+    service.now = datetime(2020, 1, 7, 23, 59, 50, tzinfo=KR.timezone)
+    answer = FakeServer.__call__
+
+    def slow(server: FakeServer, request: HttpRequest) -> HttpResponse:
+        service.now += timedelta(seconds=15)
+        return answer(server, request)
+
+    monkeypatch.setattr(FakeServer, "__call__", slow)
+
+    with pytest.raises(CollectionInterrupted):
+        service.jobs[ETF]()
+
+    store = EtfComponentStore(service.data_dir)
+    assert store.stored_days(KR, date(2020, 1, 1), date(2020, 1, 31)) == frozenset()
 
 
 def test_stop_sends_no_more_requests(service: Service) -> None:

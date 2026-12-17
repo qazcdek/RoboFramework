@@ -31,7 +31,7 @@ npm start                # 빌드한 데스크톱 앱 실행 (처음에 Electron
 
 ### 시세 수집 서비스
 
-한국 주식의 일봉과 테마·업종 파일을 날마다 받아 자기 컴퓨터에 저장한다. 한국투자증권과 공공데이터포털의 키가 필요하다. `.env.example`을 `.env`로 복사해 키와 데이터 폴더를 채우고 켠다.
+한국 주식의 일봉, 테마·업종 파일, ETF가 담은 종목을 날마다 받아 자기 컴퓨터에 저장한다. 한국투자증권과 공공데이터포털의 키가 필요하다. `.env.example`을 `.env`로 복사해 키와 데이터 폴더를 채우고 켠다.
 
 ```sh
 uv run --env-file .env python -m roboframework.services run collection   # 켠다. Ctrl+C로 끈다

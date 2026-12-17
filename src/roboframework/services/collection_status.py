@@ -12,12 +12,18 @@ from pathlib import Path
 from roboframework.collector import is_raw_day_published, is_session_settled
 from roboframework.market import Market
 from roboframework.marketdata.kis import KisMasterFile
-from roboframework.services.collection import JOB_LABELS, MASTER_FILES_TIME
+from roboframework.services.collection import (
+    ETF_COMPONENTS_TIME,
+    JOB_LABELS,
+    MASTER_FILES_TIME,
+)
 from roboframework.services.collection_jobs import MINUTE_HISTORY, STAGE_LABELS, describe_stop
 from roboframework.services.collection_settings import CollectionJob
 from roboframework.services.collection_state import CollectionState, is_service_running
 from roboframework.storage import (
     CollectionLog,
+    EtfComponentStore,
+    EtfStatus,
     IndexCloseStore,
     MasterFileStore,
     RawDailyBarStore,
@@ -28,6 +34,7 @@ from roboframework.storage import (
 _MARKET = Market.KR
 _FIRST_DAILY_DAY = date(2020, 1, 2)
 _SHOWN_DAYS = 10
+_PARTIAL_LOOKBACK = timedelta(days=14)
 
 
 def describe_status(data_dir: Path, enabled: Collection[CollectionJob], now: datetime) -> str:
@@ -38,6 +45,7 @@ def describe_status(data_dir: Path, enabled: Collection[CollectionJob], now: dat
     state = CollectionState(data_dir)
     reporters: dict[CollectionJob, Callable[[], list[str]]] = {
         CollectionJob.MASTER_FILES: lambda: _master_lines(data_dir, state, now),
+        CollectionJob.ETF_COMPONENTS: lambda: _etf_lines(data_dir, state, now),
         CollectionJob.DAILY_BARS: lambda: _daily_lines(data_dir, now),
         CollectionJob.MINUTE_BARS: lambda: _minute_lines(data_dir, state.members, now),
     }
@@ -88,14 +96,51 @@ def _master_lines(data_dir: Path, state: CollectionState, now: datetime) -> list
         when = f"{MASTER_FILES_TIME:%H:%M} 뒤에 받는다"
         lines.append(f"  오늘 아직 받지 않음: {', '.join(absent)} ({when})")
     starts = [day for days in stored.values() for day in days]
-    first_attempt = state.job(CollectionJob.MASTER_FILES).first_attempt_at
+    missing = _lost_text(data_dir, state, CollectionJob.MASTER_FILES, starts, complete, today)
+    return [*lines, missing]
+
+
+def _lost_text(
+    data_dir: Path,
+    state: CollectionState,
+    job: CollectionJob,
+    starts: list[date],
+    complete: Collection[date],
+    today: date,
+) -> str:
+    """그날만 받는 수집의 빠진 날. 받은 적이 없으면 처음 시도한 날부터 센다."""
+    first_attempt = state.job(job).first_attempt_at
     if first_attempt is not None:
-        starts.append(_local_date(first_attempt))
+        starts = [*starts, _local_date(first_attempt)]
     if not starts:
-        return [*lines, "  빠진 날: 아직 받은 적이 없음"]
+        return "  빠진 날: 아직 받은 적이 없음"
     days = _open_weekdays(data_dir, min(starts), today - timedelta(days=1))
-    missing = [day for day in days if any(day not in found for found in stored.values())]
-    return [*lines, f"  빠진 날(되살릴 수 없음): {_days_text(missing)}"]
+    missing = [day for day in days if day not in complete]
+    return f"  빠진 날(되살릴 수 없음): {_days_text(missing)}"
+
+
+def _etf_lines(data_dir: Path, state: CollectionState, now: datetime) -> list[str]:
+    today = _local_date(now)
+    store = EtfComponentStore(data_dir)
+    stored = store.stored_days(_MARKET, date.min, today)
+    last = max(stored).isoformat() if stored else "없음"
+    lines = [f"  받은 마지막 날: {last}"]
+    if today in stored:
+        found = [item.status for item in store.read_day(_MARKET, today).values()]
+        left = len(store.pending(_MARKET, today) or ())
+        lines.append(
+            f"  오늘: 받음 {found.count(EtfStatus.RECEIVED)}개,"
+            f" 목록이 안 옴 {found.count(EtfStatus.WITHHELD)}개, 남음 {left}개"
+        )
+    else:
+        lines.append(f"  오늘 아직 받지 않음 ({ETF_COMPONENTS_TIME:%H:%M} 뒤에 받는다)")
+    recent = sorted(day for day in stored if today - _PARTIAL_LOOKBACK <= day < today)
+    left_on = {day: len(store.pending(_MARKET, day) or ()) for day in recent}
+    partial = ", ".join(f"{day} {count}개" for day, count in left_on.items() if count)
+    if partial:
+        lines.append(f"  최근 14일에 일부 ETF를 못 받은 날: {partial}")
+    job = CollectionJob.ETF_COMPONENTS
+    return [*lines, _lost_text(data_dir, state, job, list(stored), stored, today)]
 
 
 def _theme_lines(store: MasterFileStore, days: Collection[date]) -> list[str]:

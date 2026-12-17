@@ -18,6 +18,8 @@ from roboframework.storage import (
     CollectionLog,
     CollectionRecord,
     CollectionStatus,
+    EtfComponentStore,
+    EtfSnapshot,
     IndexCloseStore,
     MasterFileStore,
     StopLog,
@@ -104,6 +106,25 @@ def test_days_since_first_attempt_count_as_missing(tmp_path: Path) -> None:
 
     assert "2일. 최근: 2026-12-14, 2026-12-15" in text
     assert "마지막 시도: 2026-12-15 12:00 (한국 시각), master_theme TRANSIENT" in text
+
+
+def test_etf_components_show_lost_and_partial_days(tmp_path: Path) -> None:
+    """시작하지 못한 날은 빠진 날로, 일부만 받은 날은 못 받은 수와 함께 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#86-상태-보기
+    """
+    store = EtfComponentStore(tmp_path)
+    for day, answered in ((14, ("E1", "E2")), (16, ("E1",)), (17, ("E1", "E2"))):
+        store.start_day(KR, date(2026, 12, day), {"E1": "하나", "E2": "둘"})
+        snapshot = EtfSnapshot(received_at=_kst(day, 12), component_count=3)
+        store.add(KR, date(2026, 12, day), dict.fromkeys(answered, snapshot))
+
+    section = _section(describe_status(tmp_path, list(CollectionJob), _kst(17, 13)), "ETF 구성")
+
+    assert "받은 마지막 날: 2026-12-17" in section
+    assert "오늘: 받음 0개, 목록이 안 옴 2개, 남음 0개" in section
+    assert "일부 ETF를 못 받은 날: 2026-12-16 1개" in section
+    assert "빠진 날(되살릴 수 없음): 1일. 최근: 2026-12-15" in section
 
 
 def test_open_stop_tells_what_to_do(tmp_path: Path) -> None:

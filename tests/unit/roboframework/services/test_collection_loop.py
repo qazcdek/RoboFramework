@@ -23,6 +23,7 @@ from roboframework.services.collection_state import CollectionState, JobState
 from roboframework.storage import StopRecord
 
 MASTER = CollectionJob.MASTER_FILES
+ETF = CollectionJob.ETF_COMPONENTS
 DAILY = CollectionJob.DAILY_BARS
 MINUTE = CollectionJob.MINUTE_BARS
 
@@ -93,6 +94,8 @@ def _stopped() -> str | None:
         (MASTER, kst(14, 11, 59), None),
         (MASTER, kst(14, 12), kst(14, 12)),
         (MASTER, kst(19, 13), kst(19, 12)),
+        (ETF, kst(14, 11, 59), None),
+        (ETF, kst(19, 13), kst(19, 12)),
         (DAILY, kst(14, 12, 59), kst(11, 13)),
         (DAILY, kst(14, 13), kst(14, 13)),
         (DAILY, kst(20, 23), kst(18, 13)),
@@ -122,7 +125,7 @@ def test_slots_match_collector_readiness() -> None:
 
 
 def test_each_job_runs_once_per_slot(tmp_path: Path) -> None:
-    """금요일부터 월요일까지 켜 두면 예정 시각마다 한 번씩 한다. 주말은 테마·업종 파일만이다.
+    """금요일부터 월요일까지 켜 두면 예정 시각마다 한 번씩 한다. 주말은 그날만 받는 것만이다.
 
     @doc: knowledge/semantic/design/Deploy.md#82-때
     """
@@ -134,6 +137,7 @@ def test_each_job_runs_once_per_slot(tmp_path: Path) -> None:
     world.run(kst(21, 23))
 
     assert world.times(MASTER) == [kst(day, 12) for day in (18, 19, 20, 21)]
+    assert world.times(ETF) == world.times(MASTER)
     assert world.times(DAILY) == [kst(18, 13), kst(21, 13)]
     assert world.times(MINUTE) == [kst(18, 20, 30), kst(21, 20, 30)]
 
@@ -147,7 +151,7 @@ def test_missed_slots_run_at_start_in_priority_order(tmp_path: Path) -> None:
 
     world.run(kst(19, 16))
 
-    assert world.calls == [(job, kst(19, 15)) for job in (MASTER, DAILY, MINUTE)]
+    assert world.calls == [(job, kst(19, 15)) for job in (MASTER, ETF, DAILY, MINUTE)]
 
 
 def test_restart_does_not_repeat_finished_slots(tmp_path: Path) -> None:
@@ -177,22 +181,25 @@ def test_slot_from_a_wrong_clock_is_ignored(tmp_path: Path) -> None:
     assert world.times(DAILY) == [kst(14, 14)]
 
 
-def test_failed_master_files_are_retried_until_the_day_ends(tmp_path: Path) -> None:
+@pytest.mark.parametrize("job", [MASTER, ETF])
+def test_failed_same_day_jobs_are_retried_until_the_day_ends(
+    tmp_path: Path, job: CollectionJob
+) -> None:
     """멈추면 2시간마다, 마지막은 23시 30분에 다시 하고 새 날은 12시부터 한다.
 
     @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
     """
     world = World(tmp_path, kst(14, 9))
-    world.actions[MASTER] = _stopped
+    world.actions[job] = _stopped
 
-    world.run(kst(15, 13), (MASTER,))
+    world.run(kst(15, 13), (job,))
 
-    assert world.times(MASTER) == [
+    assert world.times(job) == [
         *(kst(14, hour) for hour in (12, 14, 16, 18, 20, 22)),
         kst(14, 23, 30),
         kst(15, 12),
     ]
-    state = CollectionState(tmp_path).job(MASTER)
+    state = CollectionState(tmp_path).job(job)
     assert state.problem == "master_theme TRANSIENT"
     assert state.last_success_at is None
     assert state.retry_at == kst(15, 14)
@@ -215,7 +222,7 @@ def test_failure_does_not_stop_other_jobs(
 
     world.run(kst(14, 22))
 
-    assert [job for job, _ in world.calls] == [MASTER, DAILY, MINUTE]
+    assert [job for job, _ in world.calls] == [MASTER, ETF, DAILY, MINUTE]
     assert type(error).__name__ in (CollectionState(tmp_path).job(MASTER).problem or "")
     files = [path.read_text() for path in tmp_path.rglob("*.json")]
     assert files and not any("secret-text" in text for text in [*files, caplog.text])
@@ -248,8 +255,9 @@ def test_new_slot_does_not_wait_for_the_retry(tmp_path: Path) -> None:
     assert world.times(DAILY) == [kst(14, 12, 30), kst(14, 13)]
 
 
-def test_long_job_yields_to_master_files(tmp_path: Path) -> None:
-    """긴 수집 중에 테마·업종 파일을 받을 때가 되면 끊고, 그것을 먼저 한 뒤 이어서 한다.
+@pytest.mark.parametrize("urgent", [MASTER, ETF])
+def test_long_job_yields_to_same_day_jobs(tmp_path: Path, urgent: CollectionJob) -> None:
+    """긴 수집 중에 그날만 받는 수집을 할 때가 되면 끊고, 그것을 먼저 한 뒤 이어서 한다.
 
     @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
     """
@@ -263,9 +271,9 @@ def test_long_job_yields_to_master_files(tmp_path: Path) -> None:
 
     world.actions[MINUTE] = long_job
 
-    world.run(kst(14, 14), (MASTER, MINUTE))
+    world.run(kst(14, 14), (urgent, MINUTE))
 
-    assert world.calls == [(MINUTE, kst(14, 11, 30)), (MASTER, kst(14, 12)), (MINUTE, kst(14, 12))]
+    assert world.calls == [(MINUTE, kst(14, 11, 30)), (urgent, kst(14, 12)), (MINUTE, kst(14, 12))]
 
 
 def test_master_files_do_not_cross_midnight(tmp_path: Path) -> None:
@@ -289,6 +297,25 @@ def test_master_files_do_not_cross_midnight(tmp_path: Path) -> None:
 
     assert requests == [kst(14, 23, 58), kst(14, 23, 59)]
     assert CollectionState(tmp_path).job(MASTER).completed_slot is None
+
+
+def test_etf_components_are_not_cut_at_midnight(tmp_path: Path) -> None:
+    """자정에 끊으면 저장하지 않은 것을 잃으므로, 수집기가 스스로 끝내게 둔다.
+
+    @doc: knowledge/semantic/design/Deploy.md#82-때
+    """
+    world = World(tmp_path, kst(14, 23, 59))
+
+    def slow() -> str | None:
+        world.now += timedelta(minutes=2)
+        world.break_point.check()
+        return "2026-12-14에 받지 못한 ETF: 1개"
+
+    world.actions[ETF] = slow
+
+    world.run(kst(15, 12, 30), (MASTER, ETF))
+
+    assert world.times(ETF) == [kst(14, 23, 59), kst(15, 12)]
 
 
 def test_stop_interrupts_at_the_break_point(tmp_path: Path) -> None:
