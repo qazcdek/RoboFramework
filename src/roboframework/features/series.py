@@ -149,6 +149,11 @@ class AlignedSeries:
         return after * float(factor) / before - 1
 
 
+    @property
+    def share_event_days(self) -> list[int]:
+        """배율이 1이 아닌 날의 번호. 이른 날부터다."""
+        return [position for position, _ in self._share_events]
+
     def share_scales(self) -> list[float]:
         """첫날 앞의 1주가 그날 몇 주가 되었는지."""
         events = dict(self._share_events)

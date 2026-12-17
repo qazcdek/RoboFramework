@@ -225,6 +225,12 @@ class TestCheckPart:
             "-mean((close-low)/(high-low), 5)",
             f"-(mean({spread},5)/mean({spread},60))",
             "(close-delay(close,60)) / sum(abs(delta(close,1)),60)",
+            # 종목 사이의 순위가 안과 밖에 든 식(WorldQuant 3, 15, 88번).
+            "-correlation(rank(open), rank(volume), 10)",
+            "-sum(rank(correlation(rank(high), rank(volume), 3)), 3)",
+            "min(rank(decay_linear(rank(open)+rank(low)-(rank(high)+rank(close)), 8)),"
+            " ts_rank(decay_linear(correlation(ts_rank(close,8), ts_rank(mean(value,60),20), 8),"
+            " 6), 2))",
         ]
         check_part(find_part(PartKind.FEATURE, "formula"), [{"text": text} for text in texts])
 
@@ -309,7 +315,7 @@ class TestCheckPart:
             with pytest.raises(PartCheckError, match=message):
                 check_part(part, [{}])
 
-    @pytest.mark.parametrize("leak", ["split", "window"])
+    @pytest.mark.parametrize("leak", ["order", "split", "window"])
     def test_finds_leaks_that_the_source_hides(
         self, monkeypatch: pytest.MonkeyPatch, maker: _Maker, leak: str
     ) -> None:
@@ -317,6 +323,7 @@ class TestCheckPart:
         checks = importlib.import_module("roboframework.models.part_checks")
         monkeypatch.setattr(checks, "_check_source", lambda part: None)
         body, message = {
+            "order": ("return history._track.market_index + 1.0", "order of stocks"),
             "split": ("return history._track.aligned.closes[history._position]", "split"),
             "window": (
                 "closes = history._track.aligned.closes; "

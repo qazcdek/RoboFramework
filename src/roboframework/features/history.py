@@ -4,11 +4,15 @@
 """
 
 from itertools import islice
+from typing import TYPE_CHECKING
 
 from .formula_text import Formula
 from .formula_values import FormulaValues
 from .series import AlignedSeries
 from .windows import MAX_STALE_DAYS
+
+if TYPE_CHECKING:
+    from .market_track import MarketTrack
 
 
 class StockTrack:
@@ -20,6 +24,9 @@ class StockTrack:
     def __init__(self, aligned: AlignedSeries) -> None:
         self.aligned = aligned
         self.formula_values = FormulaValues(aligned)
+        # 종목 사이의 순위를 매길 시장과 그 안의 자리. MarketTrack이 채운다.
+        self.market: MarketTrack | None = None
+        self.market_index = 0
         self.returns: list[float | None] = []
         for position, close in enumerate(aligned.closes):
             previous = self.reference(position - 1)
@@ -92,7 +99,11 @@ class StockHistory:
             raise ValueError(
                 f"a window of {self.window} days is too short for a formula of {formula.window}"
             )
-        return self._track.formula_values.value(formula, self._position)
+        if not formula.root.uses_market:
+            return self._track.formula_values.value(formula, self._position)
+        if self._track.market is None:
+            raise ValueError("a formula with rank needs all stocks of the market")
+        return self._track.market.value(formula, self._track.market_index, self._position)
 
     def _reference(self, days_ago: int) -> int | None:
         self._require_window(days_ago)

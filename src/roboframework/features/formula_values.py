@@ -12,7 +12,7 @@ from .series import AlignedSeries
 from .windows import MAX_STALE_DAYS
 
 # 이보다 작은 차이는 소수의 끝자리로 보아 같은 값으로 친다.
-_TOLERANCE = 1e-12
+TOLERANCE = 1e-12
 _NOT_COMPUTED = math.inf
 
 
@@ -105,6 +105,12 @@ class FormulaValues:
             self._inputs[name] = self._adjust(name)
         return self._inputs[name]
 
+    def share_scales(self) -> list[float]:
+        """첫날 앞의 1주가 그날 몇 주가 되었는지."""
+        if self._scales is None:
+            self._scales = self._aligned.share_scales()
+        return self._scales
+
     def _adjust(self, name: str) -> list[float | None]:
         """분할에 끊기지 않게 이은 값. 첫날의 주식 수에 맞추며 뒤의 분할은 앞의 값에 들지 않는다."""
         raw = {
@@ -116,16 +122,15 @@ class FormulaValues:
         }[name]
         if raw is None:
             raise ValueError(f"the formula needs {name} prices, but the daily series has none")
-        if self._scales is None:
-            self._scales = self._aligned.share_scales()
+        scales = self.share_scales()
         if name == "volume":
             return [
                 None if value is None else value / scale
-                for value, scale in zip(raw, self._scales, strict=True)
+                for value, scale in zip(raw, scales, strict=True)
             ]
         return [
             None if value is None else value * scale
-            for value, scale in zip(raw, self._scales, strict=True)
+            for value, scale in zip(raw, scales, strict=True)
         ]
 
 
@@ -139,7 +144,7 @@ def _finite(value: float | None) -> float | None:
 
 def _add(values: Sequence[float]) -> float:
     total = math.fsum(values)
-    return 0.0 if abs(total) <= _TOLERANCE * max(map(abs, values)) else total
+    return 0.0 if abs(total) <= TOLERANCE * max(map(abs, values)) else total
 
 
 def _divide(values: Sequence[float]) -> float | None:
@@ -164,7 +169,7 @@ def _deviations(values: Sequence[float]) -> list[float] | None:
     mean = _mean(values)
     deviations = [value - mean for value in values]
     largest = max(map(abs, deviations))
-    return None if largest <= _TOLERANCE * max(map(abs, values)) else deviations
+    return None if largest <= TOLERANCE * max(map(abs, values)) else deviations
 
 
 def _stddev(values: Sequence[float]) -> float | None:
@@ -179,7 +184,7 @@ def _stddev(values: Sequence[float]) -> float | None:
 def _rank(values: Sequence[float], today: float) -> float | None:
     if len(values) < 2:
         return None
-    margin = _TOLERANCE * abs(today)
+    margin = TOLERANCE * abs(today)
     lower = sum(value < today - margin for value in values)
     # 오늘 값 자신도 값들에 들어 있어 하나를 뺀다.
     same = sum(abs(value - today) <= margin for value in values) - 1

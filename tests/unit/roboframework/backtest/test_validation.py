@@ -4,12 +4,16 @@
 """
 
 from collections.abc import Callable, Mapping, Sequence
-from datetime import timedelta
+from dataclasses import replace
+from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from roboframework.backtest import (
+    DailyMarketData,
+    DailyQuote,
     PastMarketData,
     WalkForwardResult,
     daily_returns,
@@ -24,6 +28,7 @@ from roboframework.features import (
     TrainingExamples,
     register_part,
 )
+from roboframework.market import Instrument
 from roboframework.models import (
     Architecture,
     FittedModel,
@@ -274,6 +279,125 @@ def test_untradable_target_is_only_scored_by_rank(
     for item in result.folds:
         assert item.validation.correlation.mean is not None
         assert (item.validation.universe, item.total_return, item.index_return) == (None,) * 3
+
+
+class _WideBars(DailyMarketData):
+    """밤사이에도 움직이고 거래량이 날마다 다른 시세. stop번째 날부터 고가와 저가가 달라진다."""
+
+    def __init__(self, source: DailyMarketData, *, stop: int = 10**6) -> None:
+        self._source = source
+        self._stop = stop
+
+    def trading_days(self) -> Sequence[date]:
+        return self._source.trading_days()
+
+    def index_close(self, day: date) -> Decimal:
+        return self._source.index_close(day)
+
+    def risk_free_rate(self, day: date) -> Decimal:
+        return self._source.risk_free_rate(day)
+
+    def quotes(self, day: date) -> Mapping[Instrument, DailyQuote]:
+        position = self._source.days.index(day)
+        seed = position + (1000 if position >= self._stop else 0)
+        result = {}
+        for item, quote in self._source.quotes(day).items():
+            number = int(item.symbol)
+            up = Decimal((number * 7 + seed * 13) % 29 + 1) / 1000
+            down = Decimal((number * 11 + seed * 5) % 23 + 1) / 1000
+            if quote.bar is None:
+                result[item] = quote
+                continue
+            opening = quote.bar.open * (1 + Decimal((number * 5 + position * 3) % 19 - 9) / 1000)
+            bar = replace(
+                quote.bar,
+                open=opening,
+                high=max(opening, quote.bar.high) * (1 + up),
+                low=min(opening, quote.bar.low) * (1 - down),
+                volume=Decimal(1000 + (number * 17 + position * 31) % 97),
+            )
+            result[item] = replace(quote, bar=bar)
+        return result
+
+
+_TRUE_RANGE = "(max(high,delay(close,1)) - min(low,delay(close,1)))"
+# 통계량 설계 9.2절의 열 개.
+_FORMULAS = (
+    "-ts_max(returns, 20)",
+    "-mean(open/delay(close,1)-1, 20)",
+    "-(delay(close,20)/delay(close,40)-1)",
+    "close/ts_max(high,120)",
+    "log(mean(volume,5)/mean(volume,60))",
+    "ts_rank(volume/mean(volume,20),20) * ts_rank(-(close/delay(close,7)-1),8)",
+    "-correlation(close, volume, 10)",
+    "-mean((close-low)/(high-low), 5)",
+    f"-(mean({_TRUE_RANGE},5)/mean({_TRUE_RANGE},60))",
+    "(close-delay(close,60)) / sum(abs(delta(close,1)),60)",
+)
+
+
+def test_formulas_with_full_bars_run_to_the_end(
+    market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable
+) -> None:
+    """시가·고가·저가를 쓰는 식 열 개로 끝까지 돌고, 그날 뒤의 고가·저가는 예측을 바꾸지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#43-pastmarketdata
+    """
+    # 홀드아웃 136일과 간격 125일을 떼면 419일이 열린다. 식의 창 120일 뒤에도 배울 날이 남는다.
+    prices = random_walk(12, 680)
+    for number, series in enumerate(prices.values()):
+        series[200 + number] = None
+    formulas = experiment(
+        training_days=220,
+        features=tuple(PartChoice("formula", {"text": text}) for text in _FORMULAS),
+    )
+    assert formulas.uses_full_bars
+
+    def call(stop: int = 10**6) -> tuple[WalkForwardResult, object]:
+        source = market_data(prices)
+        result = run_walk_forward(
+            data=_WideBars(source, stop=stop),
+            as_of=source.days[-1] + timedelta(days=100),
+            experiment=formulas,
+            settings=settings(gap_days=125),
+        )
+        return result, source
+
+    result, source = call()
+    assert len(result.folds) == 2
+    assert len(formulas.columns) == 10
+    assert all(item.training_day_count > 0 for item in result.folds)
+    assert all(result.predictions.days.values())
+    assert result.comparison.backtest.trades
+    days = list(result.predictions.days)
+    changed, _ = call(stop=source.days.index(days[40]) + 1)
+    same = [day for day in days if result.predictions.on(day) == changed.predictions.on(day)]
+    assert same == days[:41]
+
+
+def test_experiment_without_full_bars_ignores_them(
+    market_data: Callable, random_walk: Callable, run: Callable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """고가와 저가가 달라도 결과가 같고, 세 값을 달라고 하지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#43-pastmarketdata
+    """
+    asked = []
+    original = PastMarketData.daily_series
+
+    def spy(self: PastMarketData, *arguments: object, **options: object) -> object:
+        asked.append(options.get("full_bars", False))
+        return original(self, *arguments, **options)
+
+    monkeypatch.setattr(PastMarketData, "daily_series", spy)
+    source = market_data(random_walk(12, DAYS))
+    results = []
+    for stop in (0, DAYS):
+        wide = _WideBars(source, stop=stop)
+        wide.days = source.days
+        results.append(run(wide))
+    assert results[0] == results[1]
+    assert set(asked) == {False}
 
 
 def test_final_model_uses_the_end_of_the_open_period(

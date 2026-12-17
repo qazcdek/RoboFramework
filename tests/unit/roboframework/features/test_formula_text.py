@@ -42,8 +42,8 @@ def _random_formula(rng: random.Random, depth: int) -> str:
     if choice < 0.68:
         return f"-{inner()}"
     days = rng.choice((1, 2, 3, 5, 20))
-    name = rng.choice(("abs", "sign", "max", "min", "delay", "mean", "ts_rank", "correlation"))
-    if name in ("abs", "sign"):
+    name = rng.choice(("abs", "rank", "sign", "max", "min", "delay", "mean", "ts_rank", "correlation"))
+    if name in ("abs", "rank", "sign"):
         return f"{name}({inner()})"
     if name in ("max", "min"):
         return f"{name}({', '.join(inner() for _ in range(rng.choice((2, 3))))})"
@@ -64,6 +64,18 @@ class TestParseFormula:
         assert formula.window == window
         assert parse_formula(formula.text).text == formula.text
 
+    @pytest.mark.parametrize(
+        ("text", "window"),
+        [
+            ("rank(returns)", 60),
+            ("ts_rank(rank(low),9)", 68),
+            ("rank(ts_max(high,120)/close)", 120),
+            ("delay(rank(volume),5)", 85),
+        ],
+    )
+    def test_rank_needs_sixty_days(self, text: str, window: int) -> None:
+        assert parse_formula(text).window == window
+
     def test_full_bars_and_column(self) -> None:
         assert parse_formula("close/open").uses_full_bars
         assert not parse_formula("returns*mean(volume,5)/volume").uses_full_bars
@@ -81,7 +93,9 @@ class TestParseFormula:
             ("Close/open", "cannot read 'Close/open' at character 1"),
             ("eval(close)", "unknown operator 'eval' at character 1"),
             ("close/price", "unknown input 'price' at character 7"),
-            ("rank(close)", "unknown operator 'rank'"),
+            ("scale(returns)", "unknown operator 'scale'"),
+            ("rank(3)*returns", "not a number"),
+            ("rank(close, 2)", "takes 1 arguments, got 2"),
             ("returns; returns", "cannot read"),
             ("1e5*returns", "unexpected 'e' at character 2"),
             ("close**2/close", "unexpected"),

@@ -9,6 +9,8 @@ from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 import pytest
 
 from roboframework.allocation import ZeroCostModel
@@ -25,6 +27,7 @@ from roboframework.storage import (
     IndexCloseStore,
     RawDailyBarStore,
     SecurityGroupStore,
+    StorageError,
 )
 
 KR = Market.KR
@@ -330,3 +333,16 @@ def test_backtest_keeps_value_through_a_stored_split(tmp_path: Path, strategy: t
     assert result.holdings == {KAKAO: 50}
     assert [record.equity for record in result.records] == [5580000] * 3 + [50 * 120500]
     assert list(result.halted) == list(DAYS[1:3])
+
+    def test_changed_high_below_the_close_stops_loading(self, tmp_path: Path) -> None:
+        _store(tmp_path, {OTHER: FLAT})
+        (path,) = (tmp_path / "marketdata" / "daily_raw" / "KR").glob("2021.parquet")
+        table = pq.read_table(path)
+        column = table.schema.get_field_index("high")
+        low = table["low"].combine_chunks()
+        halved = pc.cast(pc.divide(low, 2), low.type)
+        pq.write_table(table.set_column(column, table.schema.field(column), halved), path)
+
+        # 고가를 쓰지 않는 실험도 여기서 멈추고, 거래가 없던 날로 바꾸지 않는다.
+        with pytest.raises(StorageError, match="low <= open, close <= high"):
+            StoredDailyMarketData(tmp_path, end=END)

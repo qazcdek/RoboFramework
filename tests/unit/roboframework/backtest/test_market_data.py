@@ -5,7 +5,7 @@
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 
@@ -20,6 +20,7 @@ from roboframework.backtest import (
 from roboframework.market import AssetClass, BarInterval, Instrument, Market
 
 A = Instrument(market=Market.KR, symbol="000001", asset_class=AssetClass.STOCK)
+DAY0 = date(2026, 1, 5)
 B = Instrument(market=Market.KR, symbol="000002", asset_class=AssetClass.ETF)
 
 
@@ -272,6 +273,41 @@ class TestDailySeries:
         assert source.requested == list(source.days[2:4])
         PastMarketData(whole, source.days[4]).daily_series(3)
         assert source.requested == list(source.days[2:5])
+
+    def test_full_bars_are_given_only_when_asked(self, market_data: Callable) -> None:
+        source = market_data(
+            {A: [(10, 12), (25, 20), None, (40, 44)], B: [(10, 10), None, None, None]},
+            factors={(A, 2): Fraction(2), (B, 2): Fraction(3)},
+        )
+        whole = PastMarketData(source, source.days[-1])
+        plain = whole.daily_series()[A]
+        assert (plain.opens, plain.highs, plain.lows) == (None, None, None)
+
+        # 종가만 읽어 둔 날도 세 값이 맞게 나오고, 그 뒤에는 다시 읽지 않는다.
+        source.requested.clear()
+        past = PastMarketData(whole, source.days[2])
+        full = past.daily_series(full_bars=True)[A]
+        assert (full.opens, full.highs, full.lows) == (
+            (10, 25, None),
+            (12, 25, None),
+            (10, 20, None),
+        )
+        assert (full.closes, full.volumes) == ((12, 20, None), (1000, 1000, None))
+        assert full.share_factors == (1, 1, 2)
+        assert source.requested == list(source.days[:3])
+        assert past.daily_series(full_bars=True)[A] == full
+        assert whole.daily_series()[A] == plain
+        assert source.requested == list(source.days[:3])
+        # 거래 없이 배율만 있는 기간.
+        assert past.daily_series(1, full_bars=True)[B].highs == (None,)
+        with pytest.raises(TypeError, match="full_bars"):
+            past.daily_series(full_bars=1)
+
+    def test_bar_outside_its_range_cannot_reach_a_series(self, market_data: Callable) -> None:
+        bar = market_data({A: [(10, 12)]}).quotes(DAY0)[A].bar
+        for change in ({"high": Decimal(11)}, {"low": Decimal(11)}):
+            with pytest.raises(ValueError, match="low <= open, close <= high"):
+                replace(bar, **change)
 
     def test_instrument_without_trading_is_absent(self, market_data: Callable) -> None:
         source = market_data({A: [(10, 10)] * 3, B: [(10, 10), None, None]})

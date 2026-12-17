@@ -223,7 +223,7 @@ def _fit(
     return train_experiment(
         experiment,
         past.trading_days()[-length:],
-        past.daily_series(length),
+        past.daily_series(length, full_bars=experiment.uses_full_bars),
         start=start,
         end=end,
         version=version,

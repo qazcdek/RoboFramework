@@ -95,7 +95,7 @@ def predict_days(
     features = compute_experiment_features(
         experiment,
         trading_days[-length:],
-        past.daily_series(length),
+        past.daily_series(length, full_bars=experiment.uses_full_bars),
         days,
         rates=past.risk_free_rates(length),
     )

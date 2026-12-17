@@ -483,6 +483,7 @@
 - 2026-12-17: 첫째 부분(시가·고가·저가와 `rank` 없는 알파 식)을 한 번 고친 뒤 수락했다(E380, E383, E385, E388). backtest가 시가·고가·저가를 잇고 있다(E381).
 - 2026-12-17: 알파 10개의 첫 검사를 실제 시세로 했다(2020-09-07~2022-07-20, 5일마다 93일, 20일 묶음 23개, 임시 스크립트). 혼자의 순위 상관이 큰 것은 복권 성향 0.200, 밤사이 수익률 0.123, 추세의 곧음 -0.112, 가격·거래량 상관 0.102다. 기본 지표 넷과 그 제곱을 빼면 밤사이 수익률 +0.040(t 2.6), 거래량 충격 -0.042(t -2.6), 변동성 수축 +0.037(t 2.7), 종가의 하루 안 위치 -0.019(t -2.1), 가격·거래량 상관 +0.018(t 1.9), 복권 성향 +0.014(t 1.1)이고 나머지는 0에 가깝다. 10개를 시험했을 때의 기준 t 3.10을 넘은 것은 없다. 거래량 충격과 변동성 수축은 상관이 -0.83이라 거의 같은 정보다. 시험한 후보는 10개로 센다.
 - 2026-12-17: 같은 기간과 방법으로 WorldQuant 알파 30개와 조합 하나(복권 성향 × 거래량), 알파 쌍 후보 273개를 검사했다(임시 스크립트, 쌍의 선은 앞뒤 절반을 서로 바꿔 맞춤). 기본 지표를 뺀 예측력의 |t|가 2.07을 넘은 것은 앞의 31개 가운데 12개(우연이면 1.6개쯤), 쌍 후보는 17개(우연이면 14개쯤)다. 원래 식의 방향으로 큰 것은 #44 +0.033(t 3.4), #26 +0.039(t 3.4), #15 +0.034(t 3.2), #16 +0.035(t 2.9)이고, 모두 고가와 거래량이 함께 움직인 종목을 피하는 생각이다. 조합은 -0.040(t -3.3)이다. 쌍 후보에서 가장 큰 거리는 종가의 하루 안 위치와 변동성의 -0.035(t -3.5)다. 시험한 수는 모두 314개이고 이때의 기준은 t 4.5쯤이라 넘은 것이 없다.
+- 2026-12-17: 시가·고가·저가 연결과 `rank`를 수락했다(E393, E394).
 
 ### 결정 사항
 - 지표를 고를 때 값의 상관, 날마다의 예측력의 상관, 기존 지표를 뺀 예측력에 더해, 타깃과의 선형 관계가 틀어진 데이터만의 상관을 잰다(사용자 결정, E328). 같은 관계를 넣은 가짜 자료와 견준다.
@@ -510,3 +511,15 @@
 - `tests/unit/roboframework/features/test_formula_values.py`
 - `tests/unit/roboframework/models/test_experiment.py`
 - `tests/unit/roboframework/models/test_part_checks.py`
+- `src/roboframework/features/market_track.py`
+- `src/roboframework/features/selected.py`
+- `src/roboframework/features/windows.py`
+- `tests/unit/roboframework/features/test_market_track.py`
+- `knowledge/semantic/design/Backtest.md`
+- `src/roboframework/backtest/history.py`
+- `src/roboframework/backtest/market_data.py`
+- `src/roboframework/backtest/predictions.py`
+- `src/roboframework/backtest/validation.py`
+- `tests/unit/roboframework/backtest/test_market_data.py`
+- `tests/unit/roboframework/backtest/test_stored_data.py`
+- `tests/unit/roboframework/backtest/test_validation.py`

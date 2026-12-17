@@ -39,6 +39,7 @@ from roboframework.features import (
     register_part,
 )
 from roboframework.features.history import StockTrack
+from roboframework.features.market_track import MarketTrack
 from roboframework.features.series import AlignedSeries, Calendar
 
 from ._checks import require_name
@@ -237,10 +238,10 @@ class _Market:
     factors: list[list[Fraction]]
 
     def tracks(self, first: int = 0) -> list[StockTrack]:
-        """first번째 날부터의 자료만 있는 종목들."""
+        """first번째 날부터의 자료만 있는, 한 시장의 종목들."""
         days = [_FIRST_DAY + timedelta(days=offset) for offset in range(len(self.prices[0]))]
         calendar = Calendar(days[first:])
-        return [
+        tracks = [
             StockTrack(
                 AlignedSeries(
                     calendar,
@@ -262,6 +263,12 @@ class _Market:
                 self.prices, self.volumes, self.factors, strict=True
             )
         ]
+        MarketTrack(tracks)
+        return tracks
+
+    def backwards(self) -> "_Market":
+        """종목의 순서만 거꾸로인 시장."""
+        return _Market(self.prices[::-1], self.volumes[::-1], self.factors[::-1])
 
 
 def _make_market(days: int) -> _Market:
@@ -295,6 +302,16 @@ def _change_after(market: _Market, position: int) -> _Market:
         ],
         [row[:cut] + [value * 7 for value in row[cut:]] for row in market.volumes],
         market.factors,
+    )
+
+
+def _list_later(market: _Market, position: int) -> _Market:
+    """그날 뒤에야 처음 거래되는 종목 셋을 맨 앞에 더한 시장."""
+    cut = position + 1
+    return _Market(
+        [[None] * cut + row[cut:] for row in market.prices[:3]] + market.prices,
+        market.volumes[:3] + market.volumes,
+        market.factors[:3] + market.factors,
     )
 
 
@@ -386,6 +403,20 @@ def _check_history_part(part: Feature | UniverseRule, params: Parameters) -> Non
             _ask_history_part(part, params, tracks[::-1], middle, 0),
             "the order of stocks must not change the value",
         )
+    else:
+        backwards = market.backwards().tracks()
+        listed_later = _list_later(market, middle).tracks()
+        for stock in stocks:
+            _require_close(
+                answers[middle, stock],
+                _ask_history_part(part, params, backwards, middle, _STOCKS - 1 - stock),
+                "the order of stocks must not change the value",
+            )
+            _require_close(
+                answers[middle, stock],
+                _ask_history_part(part, params, listed_later, middle, stock + 3),
+                "a stock that is listed later must not change the value",
+            )
     key = (middle, stocks[-1])
     fresh = _in_new_process(_ask_fresh_history_part, part, dict(params), *key)
     _require_same(answers[key], fresh, "a new process must give the same value")

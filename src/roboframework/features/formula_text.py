@@ -11,7 +11,7 @@ from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
 
-from .windows import MAX_STALE_DAYS
+from .windows import MAX_STALE_DAYS, RANK_DAYS
 
 MAX_LENGTH = 1_000
 MAX_NODES = 64
@@ -41,9 +41,9 @@ _PERIOD_OPERATORS = {
 _SAME_FOR_ONE_DAY = frozenset({"decay_linear", "mean", "sum", "ts_max", "ts_min"})
 _SYMMETRIC = frozenset({"correlation", "covariance"})
 _CHOOSERS = frozenset({"max", "min"})
-_SINGLE = frozenset({"abs", "log", "sign"})
+_SINGLE = frozenset({"abs", "log", "rank", "sign"})
 # 안에 든 값의 크기가 결과에 남지 않는 연산자.
-_SCALE_FREE = frozenset({"correlation", "sign", "ts_rank"})
+_SCALE_FREE = frozenset({"correlation", "rank", "sign", "ts_rank"})
 _TOKEN = re.compile(r"\s*(?:(?P<number>\d+(?:\.\d{1,6})?)|(?P<name>[a-z_]+)|(?P<mark>[-+*/(),]))")
 
 
@@ -67,6 +67,12 @@ class Node:
     number: float = 0.0
     # 기간 연산자 안에 있어 여러 날에 다시 쓰이면 참.
     is_revisited: bool = False
+    # 값이 분할하면 배율의 몇 제곱으로 바뀌는지.
+    scale_power: int = 0
+    # 가지에 rank가 있으면 참.
+    uses_market: bool = False
+    # 가격이나 거래량의 크기를 매기는 rank가 있으면 참. 값이 계산하는 날의 주식 수에 달려 있다.
+    ranks_levels: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -466,6 +472,9 @@ def _days_back(term: _Term) -> int:
     if term.operator == "delay":
         # 그날 거래가 없었으면 더 거슬러 올라간다.
         return inner + term.days + MAX_STALE_DAYS
+    if term.operator == "rank":
+        # 순위를 매길 종목을 고르는 데 필요한 날이다.
+        return max(inner, RANK_DAYS - 1)
     return inner + max(term.days - 1, 0)
 
 
@@ -496,9 +505,15 @@ def _build(term: _Term, built: dict[tuple[_Term, bool], Node], *, is_revisited: 
     key = (term, is_revisited)
     if key not in built:
         inside = is_revisited or term.days > 0
+        children = tuple(_build(child, built, is_revisited=inside) for child in term.children)
+        is_rank = term.operator == "rank"
         built[key] = Node(
             operator=term.operator,
-            children=tuple(_build(child, built, is_revisited=inside) for child in term.children),
+            children=children,
+            scale_power=_scale_power(term) or 0,
+            uses_market=is_rank or any(child.uses_market for child in children),
+            ranks_levels=(is_rank and children[0].scale_power != 0)
+            or any(child.ranks_levels for child in children),
             days=term.days,
             number=float(term.number),
             is_revisited=is_revisited,

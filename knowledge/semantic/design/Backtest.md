@@ -186,8 +186,10 @@ src/roboframework/backtest/
 - `last_day`까지의 날인데 거래일이 아니면 `ValueError`다.
 - 원본의 값도 검사한다. 거래일이 늘어나지 않거나, 시세의 종목이나 날짜가 요청과 다르거나, 지수가 0 이하이면 `ValueError`, 타입이 틀리면 `TypeError`다. 시세 매핑은 읽기 전용으로 준다.
 - `as_of`는 `last_day` 20시 30분(한국 시각)인 `datetime`이다. 그날 시세가 정해진 때로 보는 시각이며 [시세 수집과 같다](Data.md#51-장이-끝난-날).
-- `daily_series(count: int | None = None) -> Mapping[Instrument, DailySeries]`: `last_day`까지의 마지막 `count`거래일(주지 않으면 모든 날)의 [통계량 입력](Features.md#31-dailyseries). 그 기간에 거래도 배율 변화도 없던 종목은 없다. 거래가 없던 날은 배율이 1이 아닐 때만 행이 있다. `count`가 1보다 작으면 `ValueError`, `int`가 아니면 `TypeError`다.
-  - 날마다 통계량 창을 새로 읽으면 같은 날을 백 번 넘게 읽는다. 그래서 원본을 직접 감싼 `PastMarketData`가 [QuoteHistory](../../../src/roboframework/backtest/history.py#QuoteHistory)([roboframework.backtest.history](../../../src/roboframework/backtest/history.py))에 읽은 날의 종가, 거래량, 배율을 배열로 보관하고, 그것을 다시 감싼 `PastMarketData`가 함께 쓴다. 보관한 날이 더 있어도 자기 `last_day`까지만 준다.
+- `daily_series(count: int | None = None, *, full_bars: bool = False) -> Mapping[Instrument, DailySeries]`: `last_day`까지의 마지막 `count`거래일(주지 않으면 모든 날)의 [통계량 입력](Features.md#31-dailyseries). 그 기간에 거래도 배율 변화도 없던 종목은 없다. 거래가 없던 날은 배율이 1이 아닐 때만 행이 있다. `count`가 1보다 작으면 `ValueError`, `int`가 아니면 `TypeError`다.
+  - `full_bars`가 참이면 원주가의 시가·고가·저가(`opens`, `highs`, `lows`)도 넣는다([통계량 설계](Features.md#95-시세와-빈값)). 거짓이면 셋은 `None`이고 배열도 만들지 않는다. `bool`이 아니면 `TypeError`다. 실험의 학습과 예측은 실험이 쓸 때만(`experiment.uses_full_bars`) 참으로 부르고, 정답, 기준 바구니, 견줄 기준은 늘 거짓이다. 종가와 거래량만으로 먼저 읽은 날을 나중에 참으로 부르면 그날을 원본에서 한 번 더 읽는다.
+  - **고가·저가가 시가나 종가와 맞지 않는 날**(`저가 ≤ 시가, 종가 ≤ 고가`를 어김)은 여기까지 올 수 없다. [Bar](Connectors.md#34-봉)가 만들어지지 않으므로, 수집할 때 오류가 나고 저장소에도 들어가지 않는다. 저장된 파일이 그렇게 바뀌었으면 [StoredDailyMarketData](#44-storeddailymarketdata)를 만들 때 `StorageError`로 멈춘다. 시가·고가·저가를 쓰지 않는 실험도 같다. 고가와 저가를 넓혀 맞추거나, 그날의 세 값만 비우거나, 거래가 없던 날로 바꾸지 않는다. 네 값 가운데 무엇이 틀렸는지 알 수 없고, 시가는 체결 가격이고 종가는 평가 가격이라 성과까지 틀릴 수 있기 때문이다. 그런 날이 생기면 시세를 다시 받아 고친다.
+  - 날마다 통계량 창을 새로 읽으면 같은 날을 백 번 넘게 읽는다. 그래서 원본을 직접 감싼 `PastMarketData`가 [QuoteHistory](../../../src/roboframework/backtest/history.py#QuoteHistory)([roboframework.backtest.history](../../../src/roboframework/backtest/history.py))에 읽은 날의 종가, 거래량, 배율(필요하면 시가·고가·저가)을 배열로 보관하고, 그것을 다시 감싼 `PastMarketData`가 함께 쓴다. 보관한 날이 더 있어도 자기 `last_day`까지만 준다.
   - 원본은 같은 날에 늘 같은 값을 줘야 한다. 시세를 전략이 아니라 여기에 보관하므로, 전략을 다른 시세에 다시 써도 앞 시세의 값이 섞이지 않는다.
 - `risk_free_rates(count: int | None = None) -> Mapping[date, Decimal]`: `last_day`까지의 마지막 `count`거래일(주지 않으면 모든 날)의 거래일별 금리. 모든 거래일에 값이 있고 날짜 순서다. `count`의 검사는 `daily_series`와 같다.
 - `origin`: 같은 원본에서 나온 `PastMarketData`끼리만 같은(`is`) 빈 객체. 전략이 계산한 값을 다시 써도 되는지 가리는 데 쓴다. 시세에는 이어지지 않는다.
@@ -375,7 +377,7 @@ src/roboframework/backtest/
 - [FoldResult](../../../src/roboframework/backtest/validation.py#FoldResult): `fold`, `model_version`, `training_day_count`(정답과 종목군이 있어 실제로 학습한 날 수), `training`과 `validation`([PredictionScore](#66-예측의-채점)), `total_return`과 `index_return`(검증 구간 전체의 백테스트에서 이 구간만 잘라 낸 총수익률과 KOSPI 수익률. 매매할 수 없으면 `None`), `training_device`와 `inference_device`(이 구간의 모델을 학습한 장치와 예측한 장치. [DeviceUse](Models.md#128-장치-선택)).
 - 구간의 모델 버전은 이른 구간부터 `0.0.1`, `0.0.2`, …다. 검증에만 쓰는 모델이라 임시 폴더와 함께 지운다.
 
-1,654거래일 × 2,800종목의 가짜 시세(메모리에서 만듦)로 학습 504일, 검증 126일(구간 셋)을 돌린 시간은 약 148초, 최대 메모리는 약 1.0GB다(10코어 Mac). 저장소에서 읽는 시간([4.4](#44-storeddailymarketdata))은 따로 든다.
+1,654거래일 × 2,800종목의 가짜 시세(메모리에서 만듦)로 학습 504일, 검증 126일(구간 셋)을 돌린 시간은 약 148초, 최대 메모리는 약 1.0GB다(10코어 Mac). 저장소에서 읽는 시간([4.4](#44-storeddailymarketdata))은 따로 든다. 뒤에 같은 크기로 다시 잰 값에서, 시가·고가·저가를 함께 넘기는 것만으로는 시간이 잴 수 있을 만큼 늘지 않고(약 110초) 메모리가 약 0.6GB 는다(1.1GB에서 1.6GB). [통계량 설계 9.2절](Features.md#92-문법과-연산자)의 식 열 개까지 더하면 약 119초와 1.2GB가 약 217초와 2.3GB가 된다.
 
 **실제로 쓸 모델.** [train_final_model](../../../src/roboframework/backtest/validation.py#train_final_model)`(*, data, as_of, experiment, settings, folder, version) -> None`은 열린 구간의 마지막 `training_days`거래일로 학습해 `folder`에 저장한다. 홀드아웃 평가([7.2](#72-잠금-평가))에는 이 폴더를 넘긴다. 검사는 위와 같다.
 
@@ -499,11 +501,11 @@ src/roboframework/backtest/
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
 | [backtest/test_metrics](../../../tests/unit/roboframework/backtest/test_metrics.py) | [3. 성과 지표](#3-성과-지표): 손으로 계산한 지표 값, CAGR·Sharpe·최대 하락률의 empyrical-reloaded 검산, 거래 없음·변동 없음·하루뿐인 경우, 연도별 표의 시작 값, 초과수익과 상관, 잘못된 입력 |
-| [backtest/test_market_data](../../../tests/unit/roboframework/backtest/test_market_data.py) | [4. 시세 입력](#4-시세-입력): 거래가 없는 봉 거부, 배율 추정, 늦은 날 막기, 원본 값 검사, 한 번만 읽기와 보관한 값이 미래를 보여 주지 않음, 금리의 잠금 |
-| [backtest/test_stored_data](../../../tests/unit/roboframework/backtest/test_stored_data.py) | [4.4 StoredDailyMarketData](#44-storeddailymarketdata): 저장소에서 채운 값, 거래정지를 건넌 분할, 종목 고르기, 빠진 지수·원주가·수정주가, 빠지거나 오래된 금리, 실행기와 잇기 |
+| [backtest/test_market_data](../../../tests/unit/roboframework/backtest/test_market_data.py) | [4. 시세 입력](#4-시세-입력): 거래가 없는 봉 거부, 배율 추정, 늦은 날 막기, 원본 값 검사, 한 번만 읽기와 보관한 값이 미래를 보여 주지 않음, 시가·고가·저가를 달라고 할 때만 넣기, 금리의 잠금 |
+| [backtest/test_stored_data](../../../tests/unit/roboframework/backtest/test_stored_data.py) | [4.4 StoredDailyMarketData](#44-storeddailymarketdata): 저장소에서 채운 값, 거래정지를 건넌 분할, 종목 고르기, 빠진 지수·원주가·수정주가, 빠지거나 오래된 금리, 고가가 종가보다 낮게 바뀐 파일, 실행기와 잇기 |
 | [backtest/test_runner](../../../tests/unit/roboframework/backtest/test_runner.py) | [5. 일 단위 실행기](#5-일-단위-실행기): 다음 날 시가 체결과 비용, 미래 시세가 앞 결과를 바꾸지 않음, 분할·병합, 거래정지, 정한 날에만 매매하기, 작은 종목군, 잘못된 입력 |
 | [backtest/test_model_strategy](../../../tests/unit/roboframework/backtest/test_model_strategy.py) | [5.5 ModelStrategy](#55-modelstrategy), [6.4 PredictionTable](#64-predictiontable): 고르는 날의 예측 전체를 넘김, 고르는 날과 매매하는 날, 빈 날과 빠진 날, 지문, 잘못된 입력 |
-| [backtest/test_validation](../../../tests/unit/roboframework/backtest/test_validation.py) | [6.3 run_walk_forward](#63-run_walk_forward): 이어서 실행한 결과와 구간, 홀드아웃을 읽지 않음, 본 값을 기억하는 모델이 이득을 보지 못함, 뒤의 시세와 금리를 바꿔도 같은 예측, 검증 길이만 다른 실험의 같은 비교 기간, 매매할 수 없는 예측 대상, 마지막 모델, 잘못된 설정 |
+| [backtest/test_validation](../../../tests/unit/roboframework/backtest/test_validation.py) | [6.3 run_walk_forward](#63-run_walk_forward): 이어서 실행한 결과와 구간, 홀드아웃을 읽지 않음, 본 값을 기억하는 모델이 이득을 보지 못함, 뒤의 시세와 금리를 바꿔도 같은 예측, 검증 길이만 다른 실험의 같은 비교 기간, 매매할 수 없는 예측 대상, 시가·고가·저가를 쓰는 식 열 개로 끝까지 돌기, 마지막 모델, 잘못된 설정 |
 | [backtest/test_research](../../../tests/unit/roboframework/backtest/test_research.py) | [6.5 ResearchSettings](#65-researchsettings): 글로 바꾸고 되돌리기, ID, 틀린 값 |
 | [backtest/test_comparison](../../../tests/unit/roboframework/backtest/test_comparison.py) | [6.7 시장 영향을 뺀 성과](#67-시장-영향을-뺀-성과): 손으로 계산한 바구니와 회귀, 거래대금 상위 200개, 우연의 기준 값, 시장이 오를 때·그대로일 때·내릴 때 난수로 고른 실험이 기준을 넘는 비율 |
 | [backtest/test_references](../../../tests/unit/roboframework/backtest/test_references.py) | [6.8 견줄 기준](#68-견줄-기준): 같은 종목을 같은 비용으로 직접 산 것과 같음, KOSPI의 성과 |

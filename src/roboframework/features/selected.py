@@ -12,6 +12,7 @@ from typing import cast
 from roboframework.market import AssetClass, Instrument, require_decimal
 
 from .history import StockHistory, StockTrack
+from .market_track import MarketTrack
 from .parts import Feature, PartChoice, PartKind, StockFeature, UniverseRule, find_part
 from .series import Calendar, DailySeries, align_all
 from .windows import calendar_days, risk_free_name
@@ -45,11 +46,15 @@ def compute_selected_features(
     ]
     # 종목 코드로 먼저 줄을 세워 두면, 안정 정렬이라 점수가 같을 때 코드 순서가 남는다.
     tracks.sort(key=lambda item: item[0].symbol)
+    market = MarketTrack([track for _, track in tracks])
     selection = _Selection(universe, features)
-    return {
-        day: selection.compute_day(tracks, position, risk_free[day])
-        for day, position in positions.items()
-    }
+    try:
+        return {
+            day: selection.compute_day(tracks, position, risk_free[day])
+            for day, position in positions.items()
+        }
+    finally:
+        market.release()
 
 
 class _Selection:

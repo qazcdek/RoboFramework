@@ -127,10 +127,19 @@ class PastMarketData(DailyMarketData):
         """마지막 날까지의 거래일."""
         return self._days
 
-    def daily_series(self, count: int | None = None) -> Mapping[Instrument, DailySeries]:
-        """마지막 count거래일(None이면 모든 날)의 종목별 종가, 거래량, 배율."""
+    def daily_series(
+        self, count: int | None = None, *, full_bars: bool = False
+    ) -> Mapping[Instrument, DailySeries]:
+        """마지막 count거래일(None이면 모든 날)의 종목별 종가, 거래량, 배율.
+
+        full_bars가 참이면 시가·고가·저가도 넣는다.
+        """
+        if not isinstance(full_bars, bool):
+            raise TypeError(f"full_bars must be bool, got {type(full_bars).__name__}")
         first = self._first_position(count)
-        return MappingProxyType(self._history.series(first, len(self._days)))
+        return MappingProxyType(
+            self._history.series(first, len(self._days), full_bars=full_bars)
+        )
 
     def quotes(self, day: date) -> Mapping[Instrument, DailyQuote]:
         """그날의 종목별 시세. 마지막 날보다 늦으면 LockedDataError."""
