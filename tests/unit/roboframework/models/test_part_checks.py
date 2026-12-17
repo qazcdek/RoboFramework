@@ -186,6 +186,8 @@ class TestCheckPart:
             (PartKind.FEATURE, "volatility", {"days": 60}),
             (PartKind.FEATURE, "trading_value", {"days": 60}),
             (PartKind.FEATURE, "universe_return", {"days": 126}),
+            (PartKind.FEATURE, "price_path", {"days": 60}),
+            (PartKind.FEATURE, "trading_value_path", {"days": 60}),
             (PartKind.TARGET, "forward_return", {"horizon_days": 20}),
             (PartKind.TARGET, "forward_excess_return", {"horizon_days": 20}),
             (PartKind.ARCHITECTURE, "rank_linear", {}),

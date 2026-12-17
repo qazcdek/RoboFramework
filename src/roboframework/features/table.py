@@ -6,26 +6,30 @@
 import enum
 from dataclasses import dataclass
 
+from .sequence import FloatSequence
+
 
 class ColumnScope(enum.StrEnum):
-    """열의 값이 종목마다 다른지, 종목군 전체에 하나인지.
+    """열의 값이 종목마다 숫자 하나인지, 종목마다 여러 날의 흐름인지, 종목군 전체에 하나인지.
 
     @doc: knowledge/semantic/design/Models.md#113-모델-구조를-더하기
     """
 
     STOCK = "stock"
+    SEQUENCE = "sequence"
     UNIVERSE = "universe"
 
 
 @dataclass(frozen=True, slots=True)
 class Column:
-    """열 이름과 종류.
+    """열 이름과 종류. 흐름이면 length가 날의 수다.
 
     @doc: knowledge/semantic/design/Models.md#113-모델-구조를-더하기
     """
 
     name: str
     scope: ColumnScope
+    length: int = 1
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -38,6 +42,8 @@ class FeatureDay:
     columns: tuple[Column, ...]
     stock_rows: tuple[tuple[float, ...], ...]
     universe_values: tuple[float, ...]
+    # 흐름 열의 값. 종목마다 한 줄이고, 흐름 열이 없으면 비어 있다.
+    sequences: tuple[tuple[FloatSequence, ...], ...] = ()
 
     def stock_column(self, name: str) -> list[float]:
         """종목별 열 하나의 값. 줄과 같은 순서다. 없으면 ValueError."""

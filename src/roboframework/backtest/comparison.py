@@ -41,14 +41,19 @@ class EqualWeightStrategy(Strategy):
     """
 
     def __init__(
-        self, choose: Callable[[PastMarketData], Sequence[Instrument]], *, rebalance_days: int
+        self,
+        choose: Callable[[PastMarketData], Sequence[Instrument]],
+        *,
+        rebalance_days: int,
+        offset: int = 0,
     ) -> None:
         self._choose = choose
+        self._offset = offset
         self._rebalance_days = rebalance_days
 
     def decide(self, market: PastMarketData) -> TargetWeights:
         """바로 앞(그날 포함)의 고르는 날에 고른 종목의 같은 비중."""
-        day = find_choice_day(market.trading_days(), self._rebalance_days)
+        day = self._choice_day(market)
         members = self._choose(PastMarketData(market, day))
         weights: dict[Instrument, Decimal] = {}
         if members:
@@ -59,7 +64,10 @@ class EqualWeightStrategy(Strategy):
 
     def trades_after(self, market: PastMarketData) -> bool:
         """고르는 날이면 참."""
-        return find_choice_day(market.trading_days(), self._rebalance_days) == market.last_day
+        return self._choice_day(market) == market.last_day
+
+    def _choice_day(self, market: PastMarketData) -> date:
+        return find_choice_day(market.trading_days(), self._rebalance_days, self._offset)
 
 
 def run_benchmark(data: DailyMarketData, start: date, end: date) -> Mapping[date, float]:

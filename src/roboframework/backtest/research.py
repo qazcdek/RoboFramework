@@ -15,9 +15,16 @@ from .splits import require_length
 
 _FORMAT = "roboframework.research-settings"
 # 기준 바구니나 성과의 계산을 바꾸면 올린다. 그래야 앞의 결과와 견주지 않는다.
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 2
 _RATES = ("buy_fee_rate", "sell_fee_rate", "sell_tax_rate")
-_LENGTHS = ("gap_days", "comparison_days", "holding_count", "holdout_limit", "annualization")
+_LENGTHS = (
+    "gap_days",
+    "comparison_days",
+    "holding_count",
+    "tranche_count",
+    "holdout_limit",
+    "annualization",
+)
 _AMOUNTS = ("initial_cash", "skip_threshold")
 # 시장 영향을 빼는 회귀는 값이 셋은 있어야 나머지의 크기를 잴 수 있다.
 _MIN_COMPARISON_DAYS = 3
@@ -37,6 +44,7 @@ class ResearchSettings:
     gap_days: int = 210
     comparison_days: int = 252
     holding_count: int = 20
+    tranche_count: int = 4
     holdout_limit: int = _MAX_HOLDOUT_LIMIT
     skip_threshold: Decimal = Decimal("0.005")
     annualization: int = 252
@@ -84,12 +92,17 @@ class ResearchSettings:
     def from_json(cls, text: str) -> "ResearchSettings":
         """JSON 글에서 읽는다. 모르는 키, 빠진 키, 틀린 값이면 ValueError."""
         content = json.loads(text)
-        names = {"format", "format_version", *_RATES, *_AMOUNTS, *_LENGTHS}
-        if not isinstance(content, dict) or content.keys() != names:
-            raise ValueError(f"research settings must have exactly the keys {sorted(names)}")
-        found = (content["format"], content["format_version"])
+        if not isinstance(content, dict):
+            raise ValueError("research settings must be a JSON object")
+        # 옛 파일이면 빠진 키보다 판이 다르다고 먼저 알린다.
+        found = (content.get("format"), content.get("format_version"))
         if found != (_FORMAT, _FORMAT_VERSION) or isinstance(found[1], bool):
-            raise ValueError(f"unknown research settings format {found}")
+            raise ValueError(
+                f"research settings must have format {(_FORMAT, _FORMAT_VERSION)}, got {found}"
+            )
+        names = {"format", "format_version", *_RATES, *_AMOUNTS, *_LENGTHS}
+        if content.keys() != names:
+            raise ValueError(f"research settings must have exactly the keys {sorted(names)}")
         try:
             return cls(
                 cost_model=RateCostModel(**{name: _amount(content[name]) for name in _RATES}),

@@ -59,6 +59,12 @@ def _fold(result: FoldResult) -> dict[str, object]:
         "index_return": result.index_return,
         "training_device": asdict(result.training_device),
         "inference_device": asdict(result.inference_device),
+        "calibration": None
+        if result.calibration is None
+        else {**result.calibration.to_document(), "slope": result.calibration_slope},
+        "base_universe_share": result.base_universe_share,
+        "is_universe_changed": result.is_universe_changed,
+        "kelly": None if result.kelly is None else [_days(asdict(item)) for item in result.kelly],
     }
 
 

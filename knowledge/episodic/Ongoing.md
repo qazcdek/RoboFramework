@@ -422,6 +422,7 @@
 - 2026-12-17: 켈리 범위를 지금 정책과 견줬다(E375, 임시 스크립트, 시도 기록에는 없음). 주식 비중의 위쪽은 μ ÷ σ², 아래쪽은 오차만큼 줄인 값의 절반이다. 우위는 학습 구간을 네 토막으로 나눠 빼 둔 날로 쟀고 선형은 구간마다 20거래일에 1.57, 1.40, 0.41%, 부스팅은 0.27, 0.48, 0.29%(표준오차 1.0~1.4%)다. 비교 기간에는 두 모델 모두 결과가 바뀌지 않았고, 검증 전체에서 부스팅만 12.67%에서 13.33%로 바뀌었다. 아래쪽 값을 비중으로 그대로 쓰면 비교 기간에 선형 +3.66%(현금 40%), 부스팅 +0.66%(현금 87%, 최대 하락 2.6%)다. 앞에서 선형의 우위가 0이라고 잰 것은 시험한 날과 재는 방법이 달라 값이 다르다.
 - 2026-12-17: 예측 크기 보정(I43)의 설계를 한 번 고친 뒤 수락하고 구현을 맡겼다(E379, E387, E389).
 - 2026-12-17: PyTorch 의존성과 예측 크기의 보정을 수락했다(E410, E411). 보정의 연결과 CNN은 하는 중이다(E396, E398).
+- 2026-12-17: 작은 CNN, 보정의 연결, 켈리 참고 범위를 수락했다(E426, E427).
 
 ### 결정 사항
 - 없음
@@ -467,6 +468,39 @@
 - `src/roboframework/models/calibration.py`
 - `src/roboframework/models/experiment.py`
 - `tests/unit/roboframework/models/test_calibration.py`
+- `src/roboframework/experiments/__init__.py`
+- `src/roboframework/features/builtin_parts.py`
+- `src/roboframework/features/sequence.py`
+- `src/roboframework/features/__init__.py`
+- `src/roboframework/features/parts.py`
+- `src/roboframework/features/table.py`
+- `src/roboframework/features/selected.py`
+- `src/roboframework/models/small_cnn.py`
+- `src/roboframework/models/values.py`
+- `src/roboframework/models/rank_architectures.py`
+- `src/roboframework/models/_torch.py`
+- `src/roboframework/backtest/runner.py`
+- `src/roboframework/backtest/research.py`
+- `src/roboframework/backtest/references.py`
+- `src/roboframework/backtest/__init__.py`
+- `src/roboframework/backtest/comparison.py`
+- `src/roboframework/backtest/holdout.py`
+- `src/roboframework/backtest/base_universe.py`
+- `src/roboframework/backtest/model_strategy.py`
+- `src/roboframework/backtest/tranches.py`
+- `src/roboframework/backtest/kelly.py`
+- `tests/unit/roboframework/experiments/conftest.py`
+- `tests/unit/roboframework/features/test_sequence.py`
+- `tests/unit/roboframework/models/small_cnn_cases.py`
+- `tests/unit/roboframework/models/test_small_cnn.py`
+- `tests/unit/roboframework/models/test_values.py`
+- `tests/unit/roboframework/backtest/conftest.py`
+- `tests/unit/roboframework/backtest/test_validation.py`
+- `tests/unit/roboframework/backtest/test_research.py`
+- `tests/unit/roboframework/backtest/test_kelly.py`
+- `tests/unit/roboframework/backtest/test_base_universe.py`
+- `tests/unit/roboframework/backtest/test_tranches.py`
+- `tests/unit/roboframework/backtest/test_references.py`
 
 ## M2-T10 공개된 알파(기술 지표와 매개변수)를 모아 실험 틀의 통계량으로 시험
 

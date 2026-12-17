@@ -13,10 +13,12 @@ from roboframework.allocation import RateCostModel
 from roboframework.backtest import (
     BacktestResult,
     PastMarketData,
+    TrancheSchedule,
     adjusted_sharpe,
     references,
     run_backtest,
     run_benchmark,
+    run_tranches,
 )
 from roboframework.backtest.comparison import choose_largest
 from roboframework.backtest.references import run_references
@@ -76,7 +78,8 @@ def test_low_volatility_is_the_same_strategy_by_hand(
 
     benchmark = run_benchmark(data, start, end)
     backtest = by_hand(7)
-    found = run_references(data, chosen, backtest, rebalance_days=7, benchmark=benchmark)
+    schedule = TrancheSchedule(horizon_days=7, count=1)
+    found = run_references(data, chosen, backtest, schedule=schedule, benchmark=benchmark)
 
     low = found.low_volatility
     assert low.metrics == backtest.metrics != by_hand(20).metrics
@@ -130,15 +133,15 @@ def test_equal_weight_holds_everything_it_chose(
     runs: list[BacktestResult] = []
 
     def record(**arguments: object) -> BacktestResult:
-        runs.append(run_backtest(**arguments))
+        runs.append(run_tranches(**arguments))
         return runs[-1]
 
-    monkeypatch.setattr(references, "run_backtest", record)
+    monkeypatch.setattr(references, "run_tranches", record)
     found = run_references(
         data,
         chosen,
         idle,
-        rebalance_days=5,
+        schedule=TrancheSchedule(horizon_days=5, count=1),
         benchmark=run_benchmark(data, start, end),
     )
     result = next(run for run in runs if run.metrics == found.equal_weight.metrics)

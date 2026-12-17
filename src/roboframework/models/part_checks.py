@@ -25,10 +25,12 @@ from roboframework.features import (
     ExampleDay,
     Feature,
     FeatureDay,
+    FloatSequence,
     Parameters,
     Part,
     PartChoice,
     PartKind,
+    SequenceFeature,
     StockFeature,
     StockHistory,
     Target,
@@ -76,6 +78,7 @@ _ALLOWED_NAMES = {
         "ParameterSpec",
         "Parameters",
         "PartChoice",
+        "SequenceFeature",
         "StockFeature",
         "StockHistory",
         "Target",
@@ -94,6 +97,7 @@ _INNER_MODULES = {
         "_least_squares",
         "_ranks",
         "_time_blocks",
+        "_torch",
         "_xgboost",
         "architecture",
         "devices",
@@ -116,6 +120,7 @@ _FORBIDDEN_NAMES = {
 
 _STOCKS = 12
 _EXTRA_DAYS = 15
+_PATH_DAYS = 40
 _FIRST_DAY = date(2020, 1, 1)
 _SEED = 20_261_217
 
@@ -352,9 +357,11 @@ def _ask_history_part(
             return None
         if isinstance(part, StockFeature):
             return _to_number(part.compute(history(track), params))
+        if isinstance(part, SequenceFeature):
+            return _to_path(part, params, part.compute(history(track), params))
         if isinstance(part, UniverseRule):
             return _to_number(part.score(history(track), params))
-        raise PartCheckError("a feature must be StockFeature or UniverseFeature")
+        raise PartCheckError("a feature must be StockFeature, SequenceFeature or UniverseFeature")
     histories = [
         history(track)
         for track in tracks
@@ -433,43 +440,69 @@ def _ask_fresh_history_part(
 
 
 def _make_examples(
-    stock_columns: int, universe_columns: int, required: Sequence[PartChoice] = ()
+    stock_columns: int,
+    universe_columns: int,
+    required: Sequence[PartChoice] = (),
+    *,
+    path_columns: int = 0,
 ) -> TrainingExamples:
     """이름에 뜻이 없는 열과, 부품이 밝힌 통계량의 열을 갖춘 가짜 자료."""
     rng = random.Random(_SEED)
-    pools: dict[Column, Sequence[float] | None] = {
+    pools: dict[Column, Sequence[_Answer] | None] = {
         Column(f"stock_{number}", ColumnScope.STOCK): None for number in range(stock_columns)
     }
     pools |= {
         Column(f"universe_{number}", ColumnScope.UNIVERSE): None
         for number in range(universe_columns)
     }
+    pools |= {
+        Column(f"path_{number}", ColumnScope.SEQUENCE, _PATH_DAYS): None
+        for number in range(path_columns)
+    }
     for choice in required:
         normalized = choice.normalized(PartKind.FEATURE)
         feature = cast(Feature, find_part(PartKind.FEATURE, normalized.name))
-        column = Column(feature.column(normalized.params), feature.scope)
+        length = feature.length(normalized.params) if isinstance(feature, SequenceFeature) else 1
+        column = Column(feature.column(normalized.params), feature.scope, length)
         pools[column] = _sample_values(feature, normalized.params)
     stock = [column for column in pools if column.scope is ColumnScope.STOCK]
     shared = [column for column in pools if column.scope is ColumnScope.UNIVERSE]
 
+    paths = [column for column in pools if column.scope is ColumnScope.SEQUENCE]
+
     def draw(column: Column) -> float:
         pool = pools[column]
-        return rng.gauss(0, 1) if pool is None else rng.choice(pool)
+        return rng.gauss(0, 1) if pool is None else cast(float, rng.choice(pool))
 
-    columns = (*stock, *shared)
+    def draw_path(column: Column) -> FloatSequence:
+        pool = pools[column]
+        if pool is not None:
+            return FloatSequence(cast(tuple[float, ...], rng.choice(pool)))
+        steps = [rng.gauss(0, 1) for _ in range(column.length)]
+        return FloatSequence(math.fsum(steps[: day + 1]) for day in range(column.length))
+
+    columns = (*stock, *paths, *shared)
     days = []
     for _ in range(80):
-        rows = tuple(sorted(tuple(draw(column) for column in stock) for _ in range(25)))
+        lines = [
+            (tuple(draw(column) for column in stock), tuple(draw_path(column) for column in paths))
+            for _ in range(25)
+        ]
+        # 첫 열이 크거나 흐름이 많이 오른 줄일수록 정답도 크게 해, 배울 것이 있게 한다.
+        lines.sort(key=lambda line: (line[0], [path[-1] - path[0] for path in line[1]]))
+        rows = tuple(values for values, _ in lines)
         day = FeatureDay(
-            columns=columns, stock_rows=rows, universe_values=tuple(draw(c) for c in shared)
+            columns=columns,
+            stock_rows=rows,
+            universe_values=tuple(draw(c) for c in shared),
+            sequences=tuple(sequences for _, sequences in lines) if paths else (),
         )
-        # 첫 열이 클수록 정답도 크게 해, 배울 것이 있게 한다.
         targets = tuple(0.02 * (n / len(rows) - 0.5) + rng.gauss(0, 0.05) for n in range(len(rows)))
         days.append(ExampleDay(features=day, targets=targets))
     return TrainingExamples(columns=columns, horizon_days=5, days=tuple(days))
 
 
-def _sample_values(feature: Feature, params: Parameters) -> list[float]:
+def _sample_values(feature: Feature, params: Parameters) -> list[_Answer]:
     """가짜 시세로 계산한 통계량의 값들."""
     window = feature.window(params)
     tracks = _make_market(window + _EXTRA_DAYS).tracks()
@@ -487,7 +520,7 @@ def _target_examples(part: Target, params: Parameters) -> TrainingExamples:
 
 
 def _reverse_rows(day: FeatureDay) -> FeatureDay:
-    return replace(day, stock_rows=day.stock_rows[::-1])
+    return replace(day, stock_rows=day.stock_rows[::-1], sequences=day.sequences[::-1])
 
 
 def _label_fresh(part: Target, params: Parameters, number: int) -> _Answer:
@@ -526,9 +559,9 @@ def _accepted_examples(part: Architecture, params: Parameters) -> TrainingExampl
     """구조가 받는 열을 갖춘 첫 가짜 자료."""
     required = part.required_features(params)
     # 밝힌 통계량만 받는 구조도 있으므로 그것만 있는 자료를 먼저 준다.
-    shapes = [(0, 0)] if required else []
-    for stock_columns, universe_columns in [*shapes, (3, 0), (3, 1), (3, 2)]:
-        examples = _make_examples(stock_columns, universe_columns, required)
+    shapes = [(0, 0, 0)] if required else []
+    for stock, shared, paths in [*shapes, (3, 0, 0), (3, 1, 0), (3, 2, 0), (0, 0, 2), (3, 0, 2)]:
+        examples = _make_examples(stock, shared, required, path_columns=paths)
         try:
             part.check_columns(examples.columns, params)
         except ValueError:
@@ -571,6 +604,8 @@ def _check_architecture(part: Architecture, params: Parameters) -> None:
             answers[number],
             _to_rows(loaded.predict(_reverse_rows(day)), day)[::-1],
             "the order of rows must not change the value",
+            # Mac GPU에는 배정밀도가 없어, 줄의 자리에 따라 끝자리가 달라진다.
+            relative=1e-5 if device is Device.MPS else 1e-9,
         )
     middle = len(days) // 2
     fresh = _in_new_process(_predict_from_files, part, dict(params), files, middle, device)
@@ -608,6 +643,17 @@ def _to_number(value: object) -> float | None:
     return float(value)
 
 
+def _to_path(
+    part: SequenceFeature, params: Parameters, values: Sequence[float] | None
+) -> tuple[float, ...] | None:
+    if values is None:
+        return None
+    numbers = tuple(_to_number(value) for value in values)
+    if len(numbers) != part.length(params) or None in numbers:
+        raise PartCheckError(f"must give {part.length(params)} finite numbers or None")
+    return numbers
+
+
 def _to_rows(values: Sequence[float], day: FeatureDay) -> tuple[float, ...]:
     numbers = tuple(_to_number(value) for value in values)
     if len(numbers) != len(day.stock_rows) or None in numbers:
@@ -620,11 +666,13 @@ def _require_same(one: _Answer, other: _Answer, rule: str) -> None:
         raise PartCheckError(f"{rule}: {one} and {other}")
 
 
-def _require_close(one: _Answer, other: _Answer, rule: str) -> None:
+def _require_close(
+    one: _Answer, other: _Answer, rule: str, *, relative: float = 1e-9
+) -> None:
     ones = one if isinstance(one, tuple) else (one,)
     others = other if isinstance(other, tuple) else (other,)
     for a, b in zip(ones, others, strict=True):
         if a is None or b is None:
             _require_same(a, b, rule)
-        elif not math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12):
+        elif not math.isclose(a, b, rel_tol=relative, abs_tol=relative * 1e-3):
             raise PartCheckError(f"{rule}: {a} and {b}")

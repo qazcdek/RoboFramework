@@ -13,6 +13,7 @@ from .holdout import (
     HoldoutLimitError,
     HoldoutVerdict,
 )
+from .kelly import KellyReference
 from .market_data import (
     DailyMarketData,
     DailyQuote,
@@ -39,6 +40,7 @@ from .runner import (
     UniverseCheck,
     check_universe,
     run_backtest,
+    run_tranches,
 )
 from .scoring import PredictionScore, SelectionScore, UniverseScore
 from .splits import (
@@ -49,6 +51,7 @@ from .splits import (
     walk_forward,
 )
 from .stored_data import MissingMarketDataError, StoredDailyMarketData
+from .tranches import TrancheSchedule
 from .validation import (
     FoldResult,
     PeriodResult,
@@ -71,6 +74,7 @@ __all__ = [
     "HoldoutLimitError",
     "HoldoutSplit",
     "HoldoutVerdict",
+    "KellyReference",
     "LockedDataError",
     "MissingMarketDataError",
     "ModelStrategy",
@@ -86,6 +90,7 @@ __all__ = [
     "SelectionScore",
     "StoredDailyMarketData",
     "Strategy",
+    "TrancheSchedule",
     "UniverseCheck",
     "UniverseScore",
     "WalkForwardFold",
@@ -103,6 +108,7 @@ __all__ = [
     "quarter_of",
     "run_backtest",
     "run_benchmark",
+    "run_tranches",
     "run_walk_forward",
     "split_holdout",
     "train_final_model",

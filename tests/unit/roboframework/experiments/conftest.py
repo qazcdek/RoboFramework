@@ -118,4 +118,5 @@ def settings() -> ResearchSettings:
         gap_days=35,
         comparison_days=40,
         holding_count=3,
+        tranche_count=2,
     )

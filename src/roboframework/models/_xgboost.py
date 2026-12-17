@@ -4,13 +4,17 @@
 """
 
 import json
+import subprocess
+import sys
 import warnings
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from types import ModuleType
 from typing import Any
 
 _OBJECTIVE = "reg:squarederror"
 _PATIENCE = 30
+_PROBE_SECONDS = 120
 
 type Rows = Sequence[Sequence[float]]
 
@@ -131,9 +135,34 @@ def find_gpu_problems() -> dict[str, str]:
 
 
 def _find_cuda_problem() -> str | None:
-    xgboost = _load_library()
-    if not xgboost.build_info().get("USE_CUDA"):
+    if not _load_library().build_info().get("USE_CUDA"):
         return "this XGBoost is built without CUDA"
+    return _try_cuda_in_new_process()
+
+
+@lru_cache(maxsize=1)
+def _try_cuda_in_new_process() -> str | None:
+    """PyTorch를 가져온 프로세스에서 XGBoost가 계산하면 프로그램이 죽으므로 새 프로세스에 시킨다."""
+    code = f"import json; from {__name__} import try_cuda; print(json.dumps(try_cuda()))"
+    try:
+        run = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=_PROBE_SECONDS,
+            check=True,
+        )
+        return json.loads(run.stdout.strip().splitlines()[-1])
+    except (subprocess.SubprocessError, IndexError, ValueError) as error:
+        return f"the trial run of XGBoost on the GPU failed: {type(error).__name__}"
+
+
+def try_cuda() -> str | None:
+    """이 프로세스에서 작은 학습을 GPU에 시켜 본다. 쓸 수 없으면 그 까닭을 준다.
+
+    @doc: knowledge/semantic/design/Models.md#128-장치-선택
+    """
+    xgboost = _load_library()
     # 드라이버에 GPU가 보여도 XGBoost의 CUDA 버전과 맞지 않으면 쓰지 못하므로 직접 시켜 본다.
     try:
         with warnings.catch_warnings():

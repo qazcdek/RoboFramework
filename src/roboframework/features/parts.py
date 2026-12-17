@@ -145,7 +145,7 @@ class UniverseRule(Part):
 
 
 class Feature(Part):
-    """통계량의 공통 모양. StockFeature나 UniverseFeature를 채워 쓴다.
+    """통계량의 공통 모양. StockFeature, SequenceFeature, UniverseFeature 가운데 하나를 채워 쓴다.
 
     @doc: knowledge/semantic/design/Features.md#81-통계량
     """
@@ -177,6 +177,23 @@ class StockFeature(Feature):
     @abc.abstractmethod
     def compute(self, history: StockHistory, params: Parameters) -> float | None:
         """종목 하나의 값. 계산할 수 없으면 None."""
+
+
+class SequenceFeature(Feature):
+    """종목마다의, 길이가 정해진 여러 날의 흐름.
+
+    @doc: knowledge/semantic/design/Features.md#87-여러-날의-흐름
+    """
+
+    scope = ColumnScope.SEQUENCE
+
+    @abc.abstractmethod
+    def length(self, params: Parameters) -> int:
+        """흐름의 길이."""
+
+    @abc.abstractmethod
+    def compute(self, history: StockHistory, params: Parameters) -> Sequence[float] | None:
+        """이른 날부터의 값. 계산할 수 없으면 None."""
 
 
 class UniverseFeature(Feature):

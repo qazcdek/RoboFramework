@@ -34,9 +34,11 @@ from roboframework.models import (
     FittedModel,
     compute_experiment_features,
     load_experiment_model,
+    measure_slope,
 )
 
-# 홀드아웃 56일과 간격 35일을 떼면 189일이 열리고, 30일짜리 검증 구간 넷이 나온다.
+# 홀드아웃 56일과 간격 35일을 떼면 189일이 열린다. 학습과 검증은 예측 기간만 띄우므로
+# 30일짜리 검증 구간 다섯이 나온다.
 DAYS = 280
 OPEN = 189
 HORIZON = 5
@@ -120,7 +122,7 @@ def test_result_is_stitched_over_the_folds(
     source = market_data(random_walk(12, DAYS), index=[1000 + day for day in range(DAYS)])
     result = run(source)
 
-    assert len(result.folds) == 4
+    assert len(result.folds) == 5
     assert result.split.gap_days == 35
     assert max(source.requested) == result.split.open_end < result.split.holdout_start
     position = source.days.index
@@ -134,7 +136,7 @@ def test_result_is_stitched_over_the_folds(
     ]
 
     for period, start, count in (
-        (result.whole, first, 120),
+        (result.whole, first, 150),
         (result.comparison, last - 39, 40),
     ):
         records = period.backtest.records
@@ -152,7 +154,7 @@ def test_result_is_stitched_over_the_folds(
         growth *= 1 + item.total_return
         index_growth *= 1 + item.index_return
         # 정답이 다음 구간에 걸친 날도 채점하고, 열린 구간을 넘는 날만 뺀다.
-        scored = 30 - HORIZON if number == 4 else 30
+        scored = 30 - HORIZON if number == 5 else 30
         assert len(item.validation.correlation.daily) == scored
         assert item.validation.universe.day_count == scored
         assert item.training.universe.ratio == pytest.approx(1)
@@ -184,15 +186,15 @@ def test_memory_of_the_future_is_useless(
     remembered = dict(_memory)
     honest = run(source, architecture=PartChoice("backtest_test_forgetting", {}))
 
-    assert len(cheating.folds) == 4
+    assert len(cheating.folds) == 5
     assert cheating.predictions == honest.predictions
     assert cheating.comparison == honest.comparison
     # 학습, 새로 읽기, 하루에 한 번씩의 예측을 마친 뒤에 다음 구간을 학습한다.
-    assert order[:129] == [
+    assert order[:161] == [
         *["fit", "load", *["predict"] * 31],
-        *["fit", "load", *["predict"] * 30] * 3,
+        *["fit", "load", *["predict"] * 30] * 4,
     ]
-    assert "fit" not in order[129:]
+    assert "fit" not in order[161:]
     # 모두 학습한 뒤에 예측했다면 앞 구간의 정답을 알았을 것이다. 그래서 이 검사에 뜻이 있다.
     fold = cheating.folds[0].fold
     rows = compute_experiment_features(
@@ -204,6 +206,48 @@ def test_memory_of_the_future_is_useless(
     )[fold.validation_start]
     names = [column.name for column in cheating.experiment.columns]
     assert all(_key([row[name] for name in names]) in remembered for row in rows.values())
+
+
+@pytest.mark.parametrize("tranche_count", [1, 4])
+def test_answers_end_before_the_first_prediction(
+    market_data: Callable,
+    random_walk: Callable,
+    experiment: Callable,
+    settings: Callable,
+    tranche_count: int,
+) -> None:
+    """학습의 마지막 정답이, 첫날에 물려받을 종목을 고른 날보다 앞에서 끝난다.
+
+    @doc: knowledge/semantic/design/Backtest.md#62-워크포워드
+    """
+    prices, other = random_walk(12, DAYS), random_walk(12, DAYS, seed=2)
+    source = market_data(prices)
+
+    def call(data: object) -> WalkForwardResult:
+        return run_walk_forward(
+            data=data,
+            as_of=source.days[-1] + timedelta(days=100),
+            experiment=experiment(),
+            settings=settings(tranche_count=tranche_count),
+        )
+
+    result = call(source)
+    position = source.days.index
+    for item in result.folds:
+        assert position(item.fold.validation_start) - position(item.fold.training_end) == 6
+    first = result.folds[0].fold
+    learned = position(first.training_end)
+    early = [day for day in result.predictions.days if day < first.validation_start]
+    assert len(early) == tranche_count
+    assert learned < position(early[0])
+    # 학습 끝 뒤의 시세를 모두 바꿔도 첫 모델이 같다. 학습 끝의 시세는 정답에 쓰인다.
+    for stop, is_same in ((learned + 1, True), (learned, False)):
+        changed = {i: series[:stop] + other[i][stop:] for i, series in prices.items()}
+        after = call(market_data(changed)).folds[0]
+        assert (after.training == result.folds[0].training) is is_same
+    # 홀드아웃 앞의 간격과 열린 구간의 끝은 그대로다.
+    assert position(result.split.holdout_start) - position(result.split.open_end) == 36
+    assert position(result.split.open_end) == OPEN - 1
 
 
 def test_later_prices_do_not_change_earlier_predictions(
@@ -364,7 +408,7 @@ def test_formulas_with_full_bars_run_to_the_end(
         return result, source
 
     result, source = call()
-    assert len(result.folds) == 2
+    assert len(result.folds) == 6
     assert len(formulas.columns) == 10
     assert all(item.training_day_count > 0 for item in result.folds)
     assert all(result.predictions.days.values())
@@ -398,6 +442,56 @@ def test_experiment_without_full_bars_ignores_them(
         results.append(run(wide))
     assert results[0] == results[1]
     assert set(asked) == {False}
+
+
+def test_calibrated_experiment_keeps_its_sizes(
+    market_data: Callable, random_walk: Callable, run: Callable
+) -> None:
+    """맞춘 값과 검증 구간의 기울기가 남고, 구간 뒤의 시세와 금리는 그 값을 바꾸지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+    prices, other = random_walk(12, DAYS), random_walk(12, DAYS, seed=2)
+    options = {"training_days": 90, "calibration": "evidence"}
+    source = market_data(prices)
+    result = run(source, **options)
+    assert len(result.folds) == 3
+    scaled = 0
+    for item in result.folds:
+        days = [
+            day
+            for day in result.returns
+            if item.fold.validation_start <= day <= item.fold.validation_end
+        ]
+        slope = measure_slope(
+            {day: result.predictions.on(day) for day in days},
+            {day: result.returns[day] for day in days},
+        )
+        stock = item.calibration.stock
+        if max(stock.low_scale, stock.high_scale) > 0:
+            assert item.calibration_slope == slope
+            scaled += 1
+        else:
+            # 순서를 지키려고 뺀 차이만 남아 그대로 재면 뜻 없이 큰 수가 나온다.
+            assert abs(slope) > 1000
+            assert item.calibration_slope is None
+    assert 0 < scaled < len(result.folds)
+
+    stop = source.days.index(result.folds[0].fold.training_end) + 1
+    changed = {i: series[:stop] + other[i][stop:] for i, series in prices.items()}
+    after = run(market_data(changed, rates=["3.5"] * stop + ["9"] * (DAYS - stop)), **options)
+    assert after.folds[0].calibration == result.folds[0].calibration
+    assert after.folds[1].calibration != result.folds[1].calibration
+    # 학습한 날의 금리는 시장의 몫에 들어간다.
+    high = run(market_data(prices, rates=["9"] * DAYS), **options)
+    average = result.folds[0].calibration.market.average
+    assert high.folds[0].calibration.market.average == pytest.approx(
+        average - 0.055 * 7 / 365, abs=1e-9
+    )
+    plain = run(source)
+    assert [(item.calibration, item.calibration_slope) for item in plain.folds] == [
+        (None, None)
+    ] * len(plain.folds)
 
 
 def test_final_model_uses_the_end_of_the_open_period(
@@ -447,7 +541,7 @@ def test_wrong_settings_fail_before_reading_prices(
     }
     for change, message in (
         ({"settings": settings(gap_days=34)}, "gap"),
-        ({"settings": settings(comparison_days=121)}, "comparison"),
+        ({"settings": settings(comparison_days=151)}, "comparison"),
         ({"experiment": experiment(training_days=DAYS)}, "too short"),
     ):
         with pytest.raises(ValueError, match=message):

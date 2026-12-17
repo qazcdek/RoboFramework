@@ -19,6 +19,7 @@ from roboframework.features import (
     Part,
     PartChoice,
     PartKind,
+    SequenceFeature,
     TablePart,
     Target,
     UniverseRule,
@@ -46,6 +47,7 @@ _KEYS = {
     "seed",
 }
 _CALIBRATION = "calibration"
+_SCOPES = (ColumnScope.STOCK, ColumnScope.SEQUENCE, ColumnScope.UNIVERSE)
 
 
 class ExperimentError(ValueError):
@@ -145,12 +147,13 @@ class Experiment:
 
     @property
     def columns(self) -> tuple[Column, ...]:
-        """모델 구조가 받는 열. 종목마다의 것이 먼저이고 그 안은 features의 순서다."""
+        """모델 구조가 받는 열. 종목마다의 숫자, 흐름, 종목군 전체의 순서이고 그 안은 features의 순서다."""
         columns = []
         for choice in self.features:
             feature = cast(Feature, find_part(PartKind.FEATURE, choice.name))
-            columns.append(Column(feature.column(choice.params), feature.scope))
-        return tuple(sorted(columns, key=lambda column: column.scope is not ColumnScope.STOCK))
+            length = feature.length(choice.params) if isinstance(feature, SequenceFeature) else 1
+            columns.append(Column(feature.column(choice.params), feature.scope, length))
+        return tuple(sorted(columns, key=lambda column: _SCOPES.index(column.scope)))
 
     @property
     def window(self) -> int:

@@ -8,13 +8,14 @@ import functools
 import json
 import sys
 from collections.abc import Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from roboframework.backtest import ResearchSettings, StoredDailyMarketData
 from roboframework.market import Market
 from roboframework.models import DeviceError, read_experiment
+from roboframework.models.calibration import EVIDENCE
 from roboframework.storage import StorageError
 
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
@@ -48,11 +49,39 @@ def main(arguments: Sequence[str] | None = None) -> int:
         load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
     )
     try:
+        if options.command == "compare-calibration":
+            return _compare_calibration(runner, proposal)
         attempt = runner.run(proposal)
     except (DeviceError, StorageError) as error:
         return _fail(error)
     _print(_to_json(attempt))
     return 0 if attempt.status is AttemptStatus.SUCCEEDED else 1
+
+
+def _compare_calibration(runner: ExperimentRunner, proposal: Proposal) -> int:
+    try:
+        # 크기를 맞출 수 없는 실험이면 아무것도 돌리기 전에 알린다.
+        replace(proposal.experiment, calibration=EVIDENCE)
+    except ValueError as error:
+        return _fail(error)
+    try:
+        found = runner.compare_calibration(proposal)
+    except DeviceError:
+        raise
+    except RuntimeError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    _print(
+        {
+            "t_value": found.t_value,
+            "passes": found.passes,
+            "plain_matches_record": found.plain_matches_record,
+            "calibrated_matches_record": found.calibrated_matches_record,
+            "plain": _to_json(found.plain),
+            "calibrated": None if found.calibrated is None else _to_json(found.calibrated),
+        }
+    )
+    return 1 if found.t_value is None else 0
 
 
 def _fail(error: Exception) -> int:
@@ -66,12 +95,18 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--journal-dir", type=Path, required=True)
     common.add_argument("--settings", type=Path, required=True)
-    run = commands.add_parser("run", parents=[common], help="run one experiment file")
-    run.add_argument("experiment", type=Path)
-    run.add_argument("--data-dir", type=Path, required=True)
-    run.add_argument("--reason", required=True)
-    run.add_argument("--parent")
-    run.add_argument("--proposed-by", default="user")
+    proposal = argparse.ArgumentParser(add_help=False)
+    proposal.add_argument("experiment", type=Path)
+    proposal.add_argument("--data-dir", type=Path, required=True)
+    proposal.add_argument("--reason", required=True)
+    proposal.add_argument("--parent")
+    proposal.add_argument("--proposed-by", default="user")
+    commands.add_parser("run", parents=[common, proposal], help="run one experiment file")
+    commands.add_parser(
+        "compare-calibration",
+        parents=[common, proposal],
+        help="run one experiment file with and without calibration",
+    )
     commands.add_parser("ranking", parents=[common], help="rank this quarter's experiments")
     return parser.parse_args(arguments)
 

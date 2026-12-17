@@ -31,7 +31,12 @@ class ModelStrategy(Strategy):
     """
 
     def __init__(
-        self, *, predictions: PredictionTable, policy: TradingPolicy, rebalance_days: int
+        self,
+        *,
+        predictions: PredictionTable,
+        policy: TradingPolicy,
+        rebalance_days: int,
+        offset: int = 0,
     ) -> None:
         if not isinstance(predictions, PredictionTable):
             raise TypeError(
@@ -40,6 +45,8 @@ class ModelStrategy(Strategy):
         if not isinstance(policy, TradingPolicy):
             raise TypeError(f"policy must be TradingPolicy, got {type(policy).__name__}")
         require_length(rebalance_days, "rebalance_days")
+        if offset not in range(rebalance_days):
+            raise ValueError(f"offset must be from 0 to {rebalance_days - 1}, got {offset}")
         predicted, expected = predictions.prediction_name, policy.manifest.prediction_name
         if predicted != expected:
             raise ValueError(f"table has {predicted}, policy expects {expected}")
@@ -48,10 +55,11 @@ class ModelStrategy(Strategy):
         self._predictions = predictions
         self._policy = policy
         self._rebalance_days = rebalance_days
+        self._offset = offset
 
     def decide(self, market: PastMarketData) -> TargetWeights:
         """바로 앞(그날 포함)의 고르는 날의 예측으로 목표 비중을 낸다."""
-        day = find_choice_day(market.trading_days(), self._rebalance_days)
+        day = self._choice_day(market)
         row = self._predictions.on(day)
         if not row:
             return TargetWeights(as_of=market.as_of, weights={}, cash={Currency.KRW: Decimal(1)})
@@ -71,13 +79,18 @@ class ModelStrategy(Strategy):
 
     def trades_after(self, market: PastMarketData) -> bool:
         """고르는 날이면 참."""
-        return find_choice_day(market.trading_days(), self._rebalance_days) == market.last_day
+        return self._choice_day(market) == market.last_day
+
+    def _choice_day(self, market: PastMarketData) -> date:
+        return find_choice_day(market.trading_days(), self._rebalance_days, self._offset)
 
 
-def find_choice_day(trading_days: Sequence[date], rebalance_days: int) -> date:
-    """마지막 거래일에 쓸 고르는 날. 첫 거래일부터 rebalance_days마다 고른다.
+def find_choice_day(trading_days: Sequence[date], rebalance_days: int, offset: int = 0) -> date:
+    """마지막 거래일에 쓸 고르는 날. 번호가 offset인 거래일부터 rebalance_days마다 고른다.
 
     @doc: knowledge/semantic/design/Backtest.md#55-modelstrategy
     """
     position = len(trading_days) - 1
-    return trading_days[position - position % rebalance_days]
+    if position < offset:
+        raise ValueError(f"no choice is made before trading day number {offset}")
+    return trading_days[position - (position - offset) % rebalance_days]

@@ -51,6 +51,7 @@ from .part_checks import PartCheckError, add_part, check_part
 from .rank_architectures import RankLinear, RankLinearFit, RankLinearWithAverage
 from .rank_linear import UNMEASURED_CONFIDENCE, RankLinearModel
 from .risk_premium import RiskPremiumModel
+from .small_cnn import SmallCnn, SmallCnnFit
 from .top_equal import TopEqualWeightPolicy
 from .training import (
     RankCorrelation,
@@ -101,6 +102,8 @@ __all__ = [
     "RankLinearModel",
     "RankLinearWithAverage",
     "RiskPremiumModel",
+    "SmallCnn",
+    "SmallCnnFit",
     "StockShare",
     "TargetWeights",
     "TopEqualWeightPolicy",

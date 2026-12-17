@@ -13,6 +13,7 @@ from .history import StockHistory
 from .parts import (
     Parameters,
     ParameterSpec,
+    SequenceFeature,
     StockFeature,
     Target,
     UniverseFeature,
@@ -160,6 +161,76 @@ class FormulaFeature(StockFeature):
         return history.evaluate(parse_formula(params["text"]))
 
 
+def _has_enough_trading(closes: Sequence[float | None]) -> bool:
+    return 3 * sum(close is not None for close in closes) >= 2 * len(closes)
+
+
+class PricePath(SequenceFeature):
+    """종가의 흐름. 그 기간의 최저가 0, 최고가 1이다.
+
+    @doc: knowledge/semantic/design/Features.md#87-여러-날의-흐름
+    """
+
+    name = "price_path"
+    parameters = MappingProxyType({"days": _days(2)})
+
+    def column(self, params: Parameters) -> str:
+        """기간이 든 이름."""
+        return f"price_path_{params['days']}d"
+
+    def window(self, params: Parameters) -> int:
+        """첫날의 기준 가격을 찾는 날까지 더한 길이."""
+        return params["days"] + MAX_STALE_DAYS
+
+    def length(self, params: Parameters) -> int:
+        """기간의 날 수."""
+        return params["days"]
+
+    def compute(self, history: StockHistory, params: Parameters) -> Sequence[float] | None:
+        """거래가 없던 날은 앞 가격이다. 거래한 날이 3분의 2보다 적으면 None."""
+        closes = history.closes
+        if not _has_enough_trading(closes[-params["days"] :]):
+            return None
+        filled: list[float | None] = []
+        for close in closes:
+            filled.append(filled[-1] if close is None and filled else close)
+        path = [price for price in filled[-params["days"] :] if price is not None]
+        if len(path) < params["days"]:
+            return None
+        low, high = min(path), max(path)
+        return [(price - low) / (high - low) if high > low else 0.5 for price in path]
+
+
+class TradingValuePath(SequenceFeature):
+    """거래대금의 흐름. 그 기간의 최고가 1이다.
+
+    @doc: knowledge/semantic/design/Features.md#87-여러-날의-흐름
+    """
+
+    name = "trading_value_path"
+    parameters = MappingProxyType({"days": _days(2)})
+
+    def column(self, params: Parameters) -> str:
+        """기간이 든 이름."""
+        return f"trading_value_path_{params['days']}d"
+
+    def window(self, params: Parameters) -> int:
+        """기간의 날 수."""
+        return params["days"]
+
+    def length(self, params: Parameters) -> int:
+        """기간의 날 수."""
+        return params["days"]
+
+    def compute(self, history: StockHistory, params: Parameters) -> Sequence[float] | None:
+        """거래가 없던 날은 0이다. 거래한 날이 3분의 2보다 적으면 None."""
+        values = history.trading_values
+        if 3 * sum(value > 0 for value in values) < 2 * len(values):
+            return None
+        highest = max(values)
+        return [value / highest for value in values]
+
+
 class UniverseReturn(UniverseFeature):
     """종목군의 지난 수익률의 단순 평균.
 
@@ -253,6 +324,8 @@ for _part in (
     Volatility(),
     TradingValue(),
     FormulaFeature(),
+    PricePath(),
+    TradingValuePath(),
     UniverseReturn(),
     ForwardReturn(),
     ForwardExcessReturn(),

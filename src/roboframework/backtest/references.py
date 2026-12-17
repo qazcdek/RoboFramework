@@ -29,7 +29,8 @@ from .metrics import (
     excess_returns,
 )
 from .research import ResearchSettings
-from .runner import BacktestResult, run_backtest
+from .runner import BacktestResult, run_tranches
+from .tranches import TrancheSchedule
 
 _VOLATILITY_DAYS = 60
 _VOLATILITY = PartChoice("volatility", {"days": _VOLATILITY_DAYS})
@@ -70,7 +71,7 @@ def run_references(
     settings: ResearchSettings,
     backtest: BacktestResult,
     *,
-    rebalance_days: int,
+    schedule: TrancheSchedule,
     benchmark: Mapping[date, float],
 ) -> References:
     """실험의 백테스트와 같은 기간, 같은 고르는 날, 같은 비용으로 실행한 견줄 기준 셋.
@@ -83,9 +84,12 @@ def run_references(
         cash: Decimal,
         skip_threshold: Decimal,
     ) -> ReferencePerformance:
-        result = run_backtest(
+        result = run_tranches(
             data=data,
-            strategy=EqualWeightStrategy(choose, rebalance_days=rebalance_days),
+            strategies=[
+                EqualWeightStrategy(choose, rebalance_days=schedule.holding_days, offset=offset)
+                for offset in schedule.offsets
+            ],
             start=backtest.records[0].day,
             end=backtest.records[-1].day,
             initial_cash=cash,

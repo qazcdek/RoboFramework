@@ -4,12 +4,13 @@
 """
 
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, Ranking
-from .runner import ExperimentRunner
+from .runner import CalibrationComparison, ExperimentRunner
 from .summary import summarize
 
 __all__ = [
     "Attempt",
     "AttemptStatus",
+    "CalibrationComparison",
     "ExperimentJournal",
     "ExperimentRunner",
     "Proposal",

@@ -9,30 +9,40 @@ from bisect import bisect_left
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 from roboframework.features.future import compute_future_returns
 from roboframework.market import Instrument
 from roboframework.models import (
+    Calibration,
     DeviceUse,
     Experiment,
     ExperimentModel,
     TopEqualWeightPolicy,
     load_experiment_model,
+    measure_slope,
     save_experiment_model,
     train_experiment,
 )
 
+from .base_universe import (
+    MIN_UNIVERSE_SHARE,
+    find_base_universes,
+    measure_universe_share,
+)
 from .comparison import adjusted_sharpe, run_benchmark
+from .kelly import KellyReference, measure_kelly
 from .market_data import DailyMarketData, PastMarketData
 from .metrics import daily_returns
-from .model_strategy import ModelStrategy, find_choice_day
+from .model_strategy import ModelStrategy
 from .predictions import PredictedDay, PredictionTable, predict_days
 from .references import References, run_references
 from .research import ResearchSettings
-from .runner import BacktestResult, run_backtest
+from .runner import BacktestResult, run_tranches
 from .scoring import PredictionScore, score_predictions
 from .splits import HoldoutSplit, WalkForwardFold, split_holdout, walk_forward
+from .tranches import TrancheSchedule
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -64,6 +74,16 @@ class FoldResult:
     index_return: float | None
     training_device: DeviceUse
     inference_device: DeviceUse
+    calibration: Calibration | None
+    calibration_slope: float | None
+    base_universe_share: float | None
+    kelly: tuple[KellyReference, ...] | None
+
+    @property
+    def is_universe_changed(self) -> bool:
+        """종목군이 기본 종목군과 2%를 넘게 다르면 참."""
+        share = self.base_universe_share
+        return share is not None and share < MIN_UNIVERSE_SHARE
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -78,6 +98,7 @@ class WalkForwardResult:
     split: HoldoutSplit
     folds: tuple[FoldResult, ...]
     predictions: PredictionTable
+    returns: Mapping[date, Mapping[Instrument, float]]
     comparison: PeriodResult | None
     whole: PeriodResult | None
 
@@ -98,7 +119,7 @@ def run_walk_forward(
         # 검증 기간을 모델이 기억했다가 쓰지 못한다.
         for number, (fold, folder) in enumerate(zip(folds, folders, strict=True), start=1):
             _train(open_data, experiment, fold, folder, f"0.0.{number}")
-            days = _validation_days(open_data, fold, experiment, is_first=number == 1)
+            days = _validation_days(open_data, fold, experiment, settings, is_first=number == 1)
             predicted |= predict_days(load_experiment_model(folder), open_data, days)
         table = _to_table(experiment, predicted)
         comparison = whole = None
@@ -113,9 +134,12 @@ def run_walk_forward(
             {day: table.on(day).keys() for day in answered if day >= folds[0].validation_start},
             experiment.horizon_days,
         )
+        base = find_base_universes(
+            open_data, [day for day in table.days if day >= folds[0].validation_start]
+        )
         results = tuple(
             _score_fold(
-                open_data, experiment, settings, fold, folder, predicted, returns, whole
+                open_data, experiment, settings, fold, folder, predicted, returns, whole, base
             )
             for fold, folder in zip(folds, folders, strict=True)
         )
@@ -125,6 +149,7 @@ def run_walk_forward(
         split=split,
         folds=results,
         predictions=table,
+        returns=returns,
         comparison=comparison,
         whole=whole,
     )
@@ -150,19 +175,34 @@ def train_final_model(
     save_experiment_model(model, folder)
 
 
-def make_strategy(
+def make_schedule(experiment: Experiment, settings: ResearchSettings) -> TrancheSchedule:
+    """실험의 예측 기간과 연구 설정의 몫의 수로 정한 일정.
+
+    @doc: knowledge/semantic/design/Backtest.md#56-몫으로-나눈-매매
+    """
+    return TrancheSchedule(horizon_days=experiment.horizon_days, count=settings.tranche_count)
+
+
+def make_strategies(
     predictions: PredictionTable, experiment: Experiment, settings: ResearchSettings
-) -> ModelStrategy:
-    """연구 설정의 고정된 정책으로, 예측 기간마다 다시 고르는 전략.
+) -> list[ModelStrategy]:
+    """연구 설정의 고정된 정책으로, 몫마다 다른 날에 다시 고르는 전략.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
-    horizon = experiment.horizon_days
-    return ModelStrategy(
-        predictions=predictions,
-        policy=TopEqualWeightPolicy(count=settings.holding_count, horizon_days=horizon),
-        rebalance_days=horizon,
+    schedule = make_schedule(experiment, settings)
+    policy = TopEqualWeightPolicy(
+        count=settings.holding_count, horizon_days=experiment.horizon_days
     )
+    return [
+        ModelStrategy(
+            predictions=predictions,
+            policy=policy,
+            rebalance_days=schedule.holding_days,
+            offset=offset,
+        )
+        for offset in schedule.offsets
+    ]
 
 
 def require_fitting_gap(experiment: Experiment, settings: ResearchSettings) -> None:
@@ -187,13 +227,15 @@ def _plan(
     if not isinstance(settings, ResearchSettings):
         raise TypeError(f"settings must be ResearchSettings, got {type(settings).__name__}")
     require_fitting_gap(experiment, settings)
+    make_schedule(experiment, settings)
     split = split_holdout(data.trading_days(), as_of=as_of, gap_days=settings.gap_days)
     validation_days = experiment.validation_days
     folds = walk_forward(
         PastMarketData(data, split.open_end).trading_days(),
         training_days=experiment.training_days,
         validation_days=validation_days,
-        gap_days=settings.gap_days,
+        # 학습의 정답과 겹치지 않고, 검증 첫날에 물려받을 종목도 학습 뒤에 고르게 하는 길이다.
+        gap_days=experiment.horizon_days,
     )
     if len(folds) * validation_days < settings.comparison_days:
         raise ValueError(
@@ -227,19 +269,25 @@ def _fit(
         start=start,
         end=end,
         version=version,
+        rates=past.risk_free_rates(length),
     )
 
 
 def _validation_days(
-    data: PastMarketData, fold: WalkForwardFold, experiment: Experiment, *, is_first: bool
+    data: PastMarketData,
+    fold: WalkForwardFold,
+    experiment: Experiment,
+    settings: ResearchSettings,
+    *,
+    is_first: bool,
 ) -> list[date]:
-    """검증 구간의 날. 첫 구간은 검증 첫날에 물려받을 고르는 날을 앞에 더한다."""
+    """검증 구간의 날. 첫 구간은 검증 첫날에 물려받을, 몫마다 고르는 날을 앞에 더한다."""
     trading_days = data.trading_days()
     start = bisect_left(trading_days, fold.validation_start)
     stop = start + experiment.validation_days
     days = list(trading_days[start:stop])
     if is_first:
-        days.insert(0, find_choice_day(trading_days[:start], experiment.horizon_days))
+        days = make_schedule(experiment, settings).choice_days(trading_days[:start]) + days
     return days
 
 
@@ -251,9 +299,10 @@ def _run_period(
     start: date,
 ) -> PeriodResult:
     end = data.last_day
-    backtest = run_backtest(
+    schedule = make_schedule(experiment, settings)
+    backtest = run_tranches(
         data=data,
-        strategy=make_strategy(table, experiment, settings),
+        strategies=make_strategies(table, experiment, settings),
         start=start,
         end=end,
         initial_cash=settings.initial_cash,
@@ -265,7 +314,7 @@ def _run_period(
     # 결정은 바로 전 거래일에 하므로, 쓴 고르는 날도 하루 앞에서 찾는다.
     first = bisect_left(days, start)
     choices = {
-        find_choice_day(days[:stop], experiment.horizon_days) for stop in range(first, len(days))
+        day for stop in range(first, len(days)) for day in schedule.choice_days(days[:stop])
     }
     benchmark = run_benchmark(data, start, end)
     return PeriodResult(
@@ -279,7 +328,7 @@ def _run_period(
             data,
             settings,
             backtest,
-            rebalance_days=experiment.horizon_days,
+            schedule=schedule,
             benchmark=benchmark,
         ),
         choice_count=len(choices),
@@ -306,6 +355,7 @@ def _score_fold(
     predicted: Mapping[date, PredictedDay],
     returns: Mapping[date, Mapping[Instrument, float]],
     whole: PeriodResult | None,
+    base: Mapping[date, Collection[Instrument]],
 ) -> FoldResult:
     model = load_experiment_model(folder)
     metrics = model.manifest.evaluations[0].metrics
@@ -318,6 +368,12 @@ def _score_fold(
         for day in returns
         if fold.validation_start <= day <= fold.validation_end
     }
+    inside = {
+        day: item
+        for day, item in predicted.items()
+        if fold.validation_start <= day <= fold.validation_end
+    }
+    picks = _find_picks(data, inside, experiment, settings)
     total_return, index_return = (None, None) if whole is None else _cut(whole.backtest, fold)
     return FoldResult(
         fold=fold,
@@ -334,12 +390,46 @@ def _score_fold(
             _find_picks(data, training, experiment, settings),
         ),
         validation=_score(
-            validation, returns, average, _find_picks(data, validation, experiment, settings)
+            validation,
+            returns,
+            average,
+            {day: weights for day, weights in picks.items() if day in validation},
         ),
         total_return=total_return,
         index_return=index_return,
         training_device=model.training_device,
         inference_device=model.inference_device,
+        calibration=model.calibration,
+        calibration_slope=measure_slope(
+            {day: item.predictions for day, item in validation.items()},
+            {day: returns[day] for day in validation},
+        )
+        if _has_stock_share(model.calibration)
+        else None,
+        base_universe_share=measure_universe_share(
+            {day: item.predictions.keys() for day, item in inside.items()}, base
+        ),
+        # 크기를 맞추는 실험은 모두 매매할 수 있어 백테스트가 있다.
+        kelly=None
+        if model.calibration is None or whole is None
+        else measure_kelly(
+            data,
+            picks,
+            {day: item.predictions for day, item in inside.items()},
+            model.calibration,
+            horizon_days=experiment.horizon_days,
+            stock_shares={
+                record.day: float(1 - record.cash / record.equity)
+                for record in whole.backtest.records
+            },
+        ),
+    )
+
+
+def _has_stock_share(calibration: Calibration | None) -> bool:
+    """종목의 몫이 남아 있으면 참. 두 배율이 0이면 순서를 지키려고 뺀 아주 작은 차이뿐이다."""
+    return calibration is not None and (
+        calibration.stock.low_scale > 0 or calibration.stock.high_scale > 0
     )
 
 
@@ -364,17 +454,19 @@ def _find_picks(
     days: Mapping[date, PredictedDay],
     experiment: Experiment,
     settings: ResearchSettings,
-) -> Mapping[date, Collection[Instrument]]:
-    """고르는 날마다 정책이 비중을 준 종목."""
+) -> Mapping[date, Mapping[Instrument, Decimal]]:
+    """고르는 날마다 정책이 비중을 준 종목과 그 비중."""
     if not experiment.is_tradable:
         return {}
-    strategy = make_strategy(_to_table(experiment, days), experiment, settings)
+    strategies = make_strategies(_to_table(experiment, days), experiment, settings)
     picks = {}
     for day in days:
         market = PastMarketData(data, day)
-        if strategy.trades_after(market):
-            weights = strategy.decide(market).weights
-            picks[day] = [instrument for instrument, weight in weights.items() if weight > 0]
+        # 하루에 고르는 몫은 많아야 하나다.
+        for strategy in strategies:
+            if strategy.trades_after(market):
+                weights = strategy.decide(market).weights
+                picks[day] = {item: weight for item, weight in weights.items() if weight > 0}
     return picks
 
 

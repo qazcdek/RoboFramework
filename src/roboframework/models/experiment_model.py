@@ -16,6 +16,8 @@ from roboframework.features import (
     DailySeries,
     ExampleDay,
     FeatureDay,
+    FeatureValue,
+    FloatSequence,
     PartKind,
     Target,
     TrainingExamples,
@@ -53,7 +55,7 @@ from .values import Observation, Prediction
 
 _CPU = DeviceUse(device=Device.CPU)
 
-type _Rows = Mapping[Instrument, Mapping[str, float]]
+type _Rows = Mapping[Instrument, Mapping[str, FeatureValue]]
 
 
 class ExperimentModel(PredictionModel):
@@ -156,7 +158,7 @@ def compute_experiment_features(
     days: Iterable[date],
     *,
     rates: Mapping[date, Decimal] | None = None,
-) -> dict[date, dict[Instrument, dict[str, float]]]:
+) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     """실험의 종목군과 통계량. 매매할 수 있는 실험이면 무위험 수익률도 넣는다.
 
     @doc: knowledge/semantic/design/Models.md#1113-다른-패키지가-쓰는-것
@@ -301,7 +303,7 @@ def _compute(
     series: Mapping[Instrument, DailySeries],
     days: Iterable[date],
     rates: Mapping[date, Decimal] | None,
-) -> dict[date, dict[Instrument, dict[str, float]]]:
+) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     return compute_selected_features(
         trading_days,
         series,
@@ -346,24 +348,39 @@ def _to_feature_day(
 ) -> tuple[list[Instrument], FeatureDay]:
     """종목 코드를 떼고 열 값의 순서로 정렬한 줄과, 그 순서의 종목."""
     names = [column.name for column in columns if column.scope is ColumnScope.STOCK]
+    paths = [column for column in columns if column.scope is ColumnScope.SEQUENCE]
     # 값으로 정렬해 줄의 자리로 종목을 알 수 없게 한다.
-    pairs = sorted(
-        ((tuple(row[name] for name in names), instrument) for instrument, row in rows.items()),
-        key=lambda pair: pair[0],
+    lines = sorted(
+        (
+            (
+                tuple(cast(float, row[name]) for name in names),
+                tuple(_require_path(row[column.name], column) for column in paths),
+                instrument,
+            )
+            for instrument, row in rows.items()
+        ),
+        key=lambda line: (line[0], [path.to_bytes() for path in line[1]]),
     )
     day = FeatureDay(
         columns=columns,
-        stock_rows=tuple(values for values, _ in pairs),
+        stock_rows=tuple(values for values, _, _ in lines),
         universe_values=tuple(
             _shared(rows, column.name) for column in columns if column.scope is ColumnScope.UNIVERSE
         ),
+        sequences=tuple(sequences for _, sequences, _ in lines) if paths else (),
     )
-    return [instrument for _, instrument in pairs], day
+    return [instrument for _, _, instrument in lines], day
+
+
+def _require_path(value: FeatureValue, column: Column) -> FloatSequence:
+    if not isinstance(value, FloatSequence) or len(value) != column.length:
+        raise ValueError(f"{column.name} must be a sequence of {column.length} values")
+    return value
 
 
 def _shared(rows: _Rows, name: str) -> float:
     """모든 종목에 같아야 하는 값."""
-    values = {row[name] for row in rows.values()}
+    values = {cast(float, row[name]) for row in rows.values()}
     if len(values) != 1:
         raise ValueError(f"{name} must be the same for every instrument")
     return values.pop()

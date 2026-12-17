@@ -7,7 +7,7 @@ import enum
 import os
 from dataclasses import dataclass
 
-from . import _xgboost
+from . import _torch, _xgboost
 
 AUTO = "auto"
 DEVICE_VARIABLE = "ROBOFRAMEWORK_DEVICE"
@@ -31,11 +31,12 @@ class Library(enum.StrEnum):
     """
 
     PYTHON = "python"
+    TORCH = "torch"
     XGBOOST = "xgboost"
 
 
 # 라이브러리마다 열 수 있는지와 GPU를 쓸 수 있는지 스스로 답하는 모듈.
-_BACKENDS = {Library.XGBOOST: _xgboost}
+_BACKENDS = {Library.TORCH: _torch, Library.XGBOOST: _xgboost}
 
 
 class DeviceError(RuntimeError):

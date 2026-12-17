@@ -19,6 +19,7 @@ src/roboframework/features/
 ├── formula_text.py   # 식을 읽고 하나로 맞추기
 ├── formula_values.py # 식의 값 계산
 ├── market_track.py   # 종목 사이의 순위가 든 식의 계산
+├── sequence.py       # 여러 날의 흐름을 담는 값
 ├── past.py       # 종목군과 통계량(그날까지의 자료)
 └── future.py     # 예측 대상(그날 뒤의 자료)
 ```
@@ -279,11 +280,18 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 
 ### 8.7 여러 날의 흐름
 
-[작은 CNN](Models.md#124-작은-cnn)이 받을 새 통계량의 모양이다. **아직 만들지 않은 안이다.** `SequenceFeature`는 종목마다 숫자 하나가 아니라 길이가 정해진 묶음을 낸다.
+[작은 CNN](Models.md#124-작은-cnn)이 받는 통계량이다. [SequenceFeature](../../../src/roboframework/features/parts.py#SequenceFeature)는 종목마다 숫자 하나가 아니라 길이가 정해진 묶음을 낸다.
 
-- `length(params)`(묶음의 길이)와 `compute(history, params) -> Sequence[float] | None`을 채운다. `column(params)`와 `window(params)`는 다른 통계량과 같다. 길이가 다르거나 유한하지 않은 값이 있으면 오류다.
-- 첫 부품은 `price_path`와 `trading_value_path`다. 기간의 3분의 2 이상 거래가 있어야 하고, 모자라면 `None`이라 그 종목은 종목군에서 빠진다.
-- 값은 단정밀도의 읽기 전용 묶음으로 담는다.
+- `length(params)`(묶음의 길이)와 `compute(history, params) -> Sequence[float] | None`(이른 날부터의 값)을 채운다. `column(params)`와 `window(params)`는 다른 통계량과 같다. 길이가 다르거나 유한하지 않은 값이 있으면 오류다.
+- 값은 단정밀도의 읽기 전용 묶음 [FloatSequence](../../../src/roboframework/features/sequence.py#FloatSequence)로 담는다. 묶음 하나가 실험의 열 하나이고, 몇 개든 고를 수 있다.
+
+| 부품 | 값 | 창 |
+| --- | --- | --- |
+| `price_path`([PricePath](../../../src/roboframework/features/builtin_parts.py#PricePath))(`days`) | 분할을 반영한 종가를 기간의 최저 0, 최고 1로 맞춘 것. 모두 같으면 0.5. 거래가 없던 날은 앞 가격 | `days + 20` |
+| `trading_value_path`([TradingValuePath](../../../src/roboframework/features/builtin_parts.py#TradingValuePath))(`days`) | 거래대금을 기간의 최고 1로 맞춘 것. 거래가 없던 날은 0 | `days` |
+
+- 기간의 3분의 2 이상 거래가 있어야 하고, 모자라면 `None`이라 그 종목은 종목군에서 빠진다. `price_path`는 기간 첫날의 가격을 20거래일 앞까지 찾아도 없으면 `None`이다.
+- 테스트: [features/test_sequence](../../../tests/unit/roboframework/features/test_sequence.py)(묶음의 성질, 손으로 계산한 흐름, 거래정지와 분할, 종목군에서 빠짐).
 
 ## 9. 식으로 적는 통계량
 

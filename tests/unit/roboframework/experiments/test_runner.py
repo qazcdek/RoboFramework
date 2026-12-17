@@ -26,7 +26,7 @@ from roboframework.experiments import (
 )
 from roboframework.experiments.cli import main
 from roboframework.features import PartChoice
-from roboframework.models import Experiment, write_experiment
+from roboframework.models import Experiment, compare_errors, write_experiment
 
 NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
 
@@ -107,6 +107,92 @@ def test_experiment_runs_in_a_new_process(
     assert ExperimentJournal(tmp_path / "journal").count() == 1
 
 
+def test_calibration_is_compared_without_counting_twice(
+    make: Callable,
+    experiment: Callable,
+    settings: ResearchSettings,
+    data_dir: Path,
+    tmp_path: Path,
+) -> None:
+    """두 시도를 적고 직접 계산한 t값과 같으며, 다시 견줘도 시도가 늘지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#5-실행기
+    """
+    plain = experiment(training_days=90)
+    calibrated = experiment(training_days=90, calibration="evidence")
+    # 한쪽은 이미 돌린 시도다.
+    first = make().run(_propose(plain))
+    found = make().compare_calibration(_propose(calibrated))
+
+    assert found.plain == first
+    assert (found.plain_matches_record, found.calibrated_matches_record) == (True, True)
+    assert found.calibrated.status is AttemptStatus.SUCCEEDED, found.calibrated.error
+    assert found.calibrated.experiment_id == calibrated.id
+    assert found.calibrated.parent == plain.id
+    off, on = (
+        run_walk_forward(
+            data=StoredDailyMarketData(data_dir, end=date(2025, 1, 10)),
+            as_of=date(2025, 1, 10),
+            experiment=one,
+            settings=settings,
+        )
+        for one in (plain, calibrated)
+    )
+    expected = compare_errors(
+        {day: on.predictions.on(day) for day in on.returns},
+        {day: off.predictions.on(day) for day in off.returns},
+        off.returns,
+        horizon_days=5,
+    )
+    assert found.t_value == pytest.approx(expected)
+    assert found.passes is (expected <= 1)
+
+    fold = found.calibrated.result["folds"][0]
+    assert fold["calibration"]["market"]["average"] == on.folds[0].calibration.market.average
+    assert fold["calibration"]["slope"] == on.folds[0].calibration_slope
+    assert {"kept_share", "error"} <= fold["calibration"]["market"].keys()
+    assert {"low_scale", "high_scale", "scale_t", "bend_t"} <= fold["calibration"]["stock"].keys()
+    assert first.result["folds"][0]["calibration"] is None
+    assert fold["is_universe_changed"] is False
+    assert first.result["folds"][0]["kelly"] is None
+    assert fold["kelly"][0]["day"] == on.folds[0].kelly[0].day.isoformat()
+    assert fold["kelly"][0]["upper"] == on.folds[0].kelly[0].upper
+
+    journal = ExperimentJournal(tmp_path / "journal")
+    assert journal.count() == 2
+    assert make().compare_calibration(_propose(plain)) == found
+    assert journal.count() == 2
+
+    # 기록된 것과 지금의 예측이 다르면 알린다.
+    path = tmp_path / "journal" / "000002" / "result.json"
+    content = json.loads(path.read_text())
+    content["result"]["prediction_fingerprint"] = "0" * 64
+    path.write_text(json.dumps(content))
+    changed = make().compare_calibration(_propose(plain))
+    assert (changed.plain_matches_record, changed.calibrated_matches_record) == (True, False)
+    with pytest.raises(RuntimeError, match="cannot repeat attempt 1"):
+        make(load_data=functools.partial(os._exit, 9)).compare_calibration(_propose(plain))
+    assert journal.count() == 2
+
+
+def test_calibration_is_not_run_when_the_plain_one_fails(
+    make: Callable, experiment: Callable, tmp_path: Path
+) -> None:
+    """앞의 것이 실패하면 뒤의 것은 돌리지 않고, 만들 수 없는 실험은 시도로 적지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#5-실행기
+    """
+    journal = ExperimentJournal(tmp_path / "journal")
+    with pytest.raises(ValueError, match="training_days"):
+        make().compare_calibration(_propose(experiment()))
+    assert journal.count() == 0
+    failing = make(load_data=functools.partial(os._exit, 9))
+    found = failing.compare_calibration(_propose(experiment(training_days=90)))
+    assert found.plain.status is AttemptStatus.FAILED
+    assert (found.calibrated, found.t_value, found.passes) == (None, None, None)
+    assert journal.count() == 1
+
+
 def _boosted_trees(experiment: Callable) -> Experiment:
     trees = {
         "depth": 2,
@@ -167,7 +253,7 @@ def test_attempt_is_written_before_the_experiment(
     """
     journal = ExperimentJournal(tmp_path / "journal")
 
-    def stop(*_: object) -> None:
+    def stop(*_: object, **__: object) -> None:
         assert journal.count() == 1
         raise KeyboardInterrupt
 
@@ -312,6 +398,30 @@ class TestCommand:
         assert row["training_devices"] == row["inference_devices"] == ["cpu"]
         assert ranking["devices_differ"] is False
         assert row["beats_chance"] is (row["adjusted_sharpe"] > ranking["chance_threshold"])
+
+    def test_calibration_is_compared_from_one_file(
+        self,
+        arguments: list[str],
+        experiment: Callable,
+        data_dir: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture,
+    ) -> None:
+        for name, training_days in (("good.json", 90), ("short.json", 30)):
+            write_experiment(experiment(training_days=training_days), tmp_path / name)
+        options = [*arguments, "--reason", "크기", "--data-dir"]
+
+        assert main(["compare-calibration", str(tmp_path / "short.json"), *options, "x"]) == 2
+        assert "training_days" in capsys.readouterr().err
+        good = ["compare-calibration", str(tmp_path / "good.json"), *options]
+        assert main([*good, str(data_dir)]) == 0
+        found = json.loads(capsys.readouterr().out)
+        assert found["passes"] is (found["t_value"] <= 1)
+        assert [found[name]["number"] for name in ("plain", "calibrated")] == [1, 2]
+        # 이미 있는 시도를 다시 얻지 못하면 한 줄 오류다.
+        assert main([*good, str(tmp_path / "empty")]) == 1
+        captured = capsys.readouterr()
+        assert captured.out == "" and captured.err.startswith("error: cannot repeat attempt 1")
 
     def test_failed_experiment_returns_one(
         self, arguments: list[str], experiment: Callable, tmp_path: Path

@@ -185,6 +185,7 @@ def make_settings(**overrides: object) -> ResearchSettings:
         "gap_days": 35,
         "comparison_days": 40,
         "holding_count": 3,
+        "tranche_count": 1,
     }
     return ResearchSettings(**(arguments | overrides))
 

@@ -16,6 +16,7 @@ from .parts import (
     Part,
     PartChoice,
     PartKind,
+    SequenceFeature,
     StockFeature,
     TablePart,
     Target,
@@ -26,6 +27,7 @@ from .parts import (
 )
 from .past import compute_features
 from .selected import compute_selected_features
+from .sequence import FeatureValue, FloatSequence
 from .series import DailySeries
 from .table import Column, ColumnScope, ExampleDay, FeatureDay, TrainingExamples
 from .windows import (
@@ -80,6 +82,8 @@ __all__ = [
     "ExampleDay",
     "Feature",
     "FeatureDay",
+    "FeatureValue",
+    "FloatSequence",
     "Formula",
     "FormulaError",
     "ParameterSpec",
@@ -87,6 +91,7 @@ __all__ = [
     "Part",
     "PartChoice",
     "PartKind",
+    "SequenceFeature",
     "StockFeature",
     "StockHistory",
     "TablePart",

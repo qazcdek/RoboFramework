@@ -150,20 +150,30 @@ class TestXgboostAnswers:
             choose_architecture_device(part, "cuda")
 
     def test_error_from_cuda(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        xgboost = _pretend_cuda_build(monkeypatch)
+        xgboost = importlib.import_module("xgboost")
 
         def fail(*args: object, **kwargs: object) -> None:
             raise xgboost.core.XGBoostError("CUDA driver is too old\nStack trace:")
 
         monkeypatch.setattr(xgboost, "train", fail)
-        use = choose_device(Library.XGBOOST)
-        assert use.device is Device.CPU
-        assert "CUDA driver is too old)" in use.note
+        assert "(CUDA driver is too old)" in str(backend.try_cuda())
 
     def test_gpu_that_works(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _pretend_cuda_build(monkeypatch)
         monkeypatch.setattr(backend, "_read_device", lambda booster: "cuda")
+        assert backend.try_cuda() is None
+        _pretend_cuda_build(monkeypatch)
+        monkeypatch.setattr(backend, "_try_cuda_in_new_process", lambda: None)
         assert choose_device(Library.XGBOOST) == DeviceUse(device=Device.CUDA)
+
+    def test_trial_run_that_dies(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 드라이버가 프로세스를 죽여도 묻는 쪽은 살아서 CPU를 고른다.
+        _pretend_cuda_build(monkeypatch)
+        backend._try_cuda_in_new_process.cache_clear()
+        monkeypatch.setattr(sys, "executable", "/usr/bin/false")
+        use = choose_device(Library.XGBOOST)
+        backend._try_cuda_in_new_process.cache_clear()
+        assert use.device is Device.CPU
+        assert "trial run of XGBoost on the GPU failed: CalledProcessError" in use.note
 
 
 class _Recorder(AcceleratedArchitecture):

@@ -23,11 +23,14 @@ src/roboframework/backtest/
 ├── stored_data.py     # 일봉 저장소로 채우는 시세 입력
 ├── runner.py          # 전략, 일 단위 실행기, 작은 종목군 검사
 ├── model_strategy.py  # 예측 표와 매매 정책을 묶은 전략
+├── tranches.py        # 돈을 몇 몫으로 나눠 다른 날에 고르기
 ├── predictions.py     # 날짜와 종목마다의 예측 표
 ├── research.py        # 연구 설정
 ├── comparison.py      # 기준 바구니, 시장 영향을 뺀 성과, 우연의 기준
 ├── scoring.py         # 예측과 정답을 견준 값
 ├── references.py      # 견줄 기준
+├── base_universe.py   # 기본 종목군과 겹치는 비율
+├── kelly.py           # 주식 비중의 켈리 참고 범위
 ├── splits.py          # 홀드아웃 경계, 워크포워드 구간
 ├── validation.py      # 워크포워드 실행: 학습과 예측, 백테스트, 채점
 └── holdout.py         # 시도 장부, 잠금 평가
@@ -314,13 +317,38 @@ src/roboframework/backtest/
 
 ### 5.5 ModelStrategy
 
-[ModelStrategy](../../../src/roboframework/backtest/model_strategy.py#ModelStrategy)`(*, predictions: PredictionTable, policy: TradingPolicy, rebalance_days: int)`는 다 적은 [예측 표](#64-predictiontable)와 매매 정책을 묶은 `Strategy`다. 모델은 받지 않는다. 백테스트하는 동안 모델을 부르지 않아야 모델이 본 값을 기억해 써먹을 수 없기 때문이다([투자 모델 설계](Models.md#115-미래-자료를-막는-방법)). 모듈은 [roboframework.backtest.model_strategy](../../../src/roboframework/backtest/model_strategy.py)다.
+[ModelStrategy](../../../src/roboframework/backtest/model_strategy.py#ModelStrategy)`(*, predictions: PredictionTable, policy: TradingPolicy, rebalance_days: int, offset: int = 0)`는 다 적은 [예측 표](#64-predictiontable)와 매매 정책을 묶은 `Strategy`다. 모델은 받지 않는다. 백테스트하는 동안 모델을 부르지 않아야 모델이 본 값을 기억해 써먹을 수 없기 때문이다([투자 모델 설계](Models.md#115-미래-자료를-막는-방법)). 모듈은 [roboframework.backtest.model_strategy](../../../src/roboframework/backtest/model_strategy.py)다.
 
-- **고르는 날**: 시세의 첫 거래일을 0번으로 세어 번호가 `rebalance_days`의 배수인 날이다. 시세에만 달려 있어 백테스트를 언제 시작하든 같은 날에 고른다. 시세의 첫날(`StoredDailyMarketData`의 `start`)을 바꾸면 고르는 날도 바뀐다. [find_choice_day](../../../src/roboframework/backtest/model_strategy.py#find_choice_day)`(trading_days, rebalance_days)`가 마지막 거래일에 쓸 고르는 날(그날 포함)을 준다.
+- **고르는 날**: 시세의 첫 거래일을 0번으로 세어 번호를 `rebalance_days`로 나눈 나머지가 `offset`인 날이다. 시세에만 달려 있어 백테스트를 언제 시작하든 같은 날에 고른다. 시세의 첫날(`StoredDailyMarketData`의 `start`)을 바꾸면 고르는 날도 바뀐다. [find_choice_day](../../../src/roboframework/backtest/model_strategy.py#find_choice_day)`(trading_days, rebalance_days, offset=0)`가 마지막 거래일에 쓸 고르는 날(그날 포함)을 준다. 아직 고른 날이 없으면 `ValueError`다.
 - 목표 비중은 고르는 날의 예측 전체를 `policy.decide`에 넘겨 정한다. 다른 날에는 바로 앞의 고르는 날의 것을 시각만 바꿔 낸다.
 - `trades_after`는 고르는 날에만 참이다. 그래서 매매는 고르는 날의 다음 거래일에만 있고, 그 사이에 비중이 벌어져도 사고팔지 않는다. 백테스트의 첫 거래일만 예외로, 앞서 고른 목표 비중을 산다([5.2](#52-run_backtest)).
 - 고르는 날의 예측이 비면(종목군이 없던 날) 모두 원화 현금이다. 표에 없는 날이면 `ValueError`다. 빠뜨린 예측을 현금으로 넘기지 않기 위해서다.
-- 통계량은 표에 없으므로, 통계량이 필요한 정책(설명서의 `features`가 비지 않음)은 `ValueError`다. `rebalance_days`가 1보다 작거나 표와 정책의 `prediction_name`이 달라도 `ValueError`, 타입이 틀리면 `TypeError`다. 정책이 낸 예외는 그대로 올린다.
+- 통계량은 표에 없으므로, 통계량이 필요한 정책(설명서의 `features`가 비지 않음)은 `ValueError`다. `rebalance_days`가 1보다 작거나, `offset`이 0 이상 `rebalance_days` 미만이 아니거나, 표와 정책의 `prediction_name`이 달라도 `ValueError`, 타입이 틀리면 `TypeError`다. 정책이 낸 예외는 그대로 올린다.
+
+### 5.6 몫으로 나눈 매매
+
+예측 기간이 20일이면 20일마다 한 번 고르게 되어, 성과가 어느 날에 골랐는지의 운에 크게 달려 있다. 그래서 돈을 몇 몫으로 나눠 서로 다른 날에 고른다(E401). [roboframework.backtest.tranches](../../../src/roboframework/backtest/tranches.py)에 있다.
+
+- [TrancheSchedule](../../../src/roboframework/backtest/tranches.py#TrancheSchedule)`(*, horizon_days: int, count: int)`: 예측 기간 H와 몫의 수로 고르는 날을 정한다. `step_days`는 `H ÷ count`(내림)이고, 이 간격마다 한 몫이 차례로 다시 고른다. 몫 하나는 `holding_days = step_days × count`일마다 고르므로, H가 나누어떨어지지 않으면 예측 기간보다 조금 짧게 든다. 20일에 네 몫이면 5일마다 한 몫을 고르고 저마다 20일을 든다. `count`가 H보다 크면 `ValueError`다.
+- `choice_days(trading_days)`는 마지막 거래일의 다음 날에 들고 있을 몫들이 고른 날이다. 모두 마지막 거래일에서 H일 안이다.
+- **몫은 서로 다른 계좌처럼 따로 굴린다.** 한 몫이 다시 고르는 날에는 그 몫의 종목과 현금만 사고판다. 나머지 몫은 주식 수를 그대로 둔다. [run_tranches](../../../src/roboframework/backtest/runner.py#run_tranches)가 몫마다의 `Strategy`를 같은 날짜로 함께 실행하고 합친 `BacktestResult` 하나를 준다.
+- **첫날.** 시작 현금을 몫의 수로 똑같이 나눈다(1원 미만은 첫 몫에). 몫마다 그 전에 마지막으로 고른 날의 예측으로 첫날 모두 산다. 전부터 이렇게 굴리던 것을 첫날에 새로 사는 셈이다. 첫날부터 주식을 다 들고 있어 비교 기간이 짧아지지 않지만, 가장 오래된 예측은 H일에 가깝다. 하루에 한 몫씩 채우면 처음 15일의 현금이 성과에 섞인다.
+- **흘러간 비중.** 몫끼리는 다시 맞추지 않는다. 오른 몫은 커진 채로 그 돈을 모두 굴린다. 4분의 1로 되돌리려면 고르는 날이 아닌 몫도 팔아야 해 "나머지는 그대로 든다"에 어긋나고 매매가 는다. 결과는 시작일만 다른 같은 전략 넷을 나눠 든 것과 같다. 몫 안에서는 다시 고를 때 그 몫의 돈을 정책의 비중대로 맞춘다.
+- 건너뛰기 기준도 몫마다 본다. 그래서 종목 하나의 목표가 전체의 1.25%여도 몫 안에서는 5%라, 기준 0.5%p가 매매를 막지 않는다.
+- 합치기: 총자산, 현금, 매매 금액, 비용, 주식 수, 날마다의 매매는 더하고, 비중은 합친 총자산으로 다시 센다. 지표는 합친 날짜별 값으로 계산한다. 여러 몫이 든 종목은 하나로 세므로 `average_holdings`는 20보다 커질 수 있다.
+- 몫의 수가 1이면 나누지 않은 것과 결과가 완전히 같다.
+- **잰 것.** 1,200종목 가짜 시세, 20일 예측, 20종목, 시작 현금 1억 원, 수수료 0.015%와 매도세 0.2%로 검증 구간 전체(504일)를 돌렸다. 마지막 줄만 100억 원으로, 고르는 날을 하루씩 옮겨 가며 483일을 돌린 것이다.
+
+| | 한 몫 | 네 몫 |
+| --- | --- | --- |
+| 한 해 회전율(한쪽) | 4.02배 | 3.94배 |
+| 한 해 비용(평균 자산 대비) | 0.94% | 0.93% |
+| 평균 현금 비중 | 34.8% | 36.1% |
+| 날마다 든 종목 수의 평균 | 13.2 | 20.9 |
+| 고르는 날을 옮겼을 때 총수익률의 표준편차(최대 − 최소) | 2.4%p(8.8%p) | 0.8%p(2.3%p) |
+
+  매매하는 날이 네 배여도 한 번에 4분의 1만 바꾸므로 회전율과 비용은 거의 같고, 고르는 날의 운은 3분의 1로 준다. 현금이 조금 느는 것은 몫이 작아 생기는 나머지 때문으로 보인다.
+- 실제 돈으로는 몫이 작아 주식 수를 정수로 자른 영향이 커진다. 1억 원을 네 몫, 20종목으로 나누면 한 번에 사는 돈이 125만 원이라, 한 주가 그보다 비싼 종목은 사지 못하고 현금으로 남는다.
 
 ## 6. 검증 구간
 
@@ -345,6 +373,7 @@ src/roboframework/backtest/
 - 구간 하나는 학습 `training_days`일, 간격 `gap_days`일, 검증 `validation_days`일이 이어진다. 다음 구간은 `validation_days`일 뒤로 옮겨, 검증 구간이 겹치지 않고 빈틈없이 이어진다. 이른 구간부터 돌려준다.
 - 마지막 검증이 마지막 거래일에 끝나게 맞추고, 남는 날은 맨 앞에서 버린다. 최근 시세를 검증에 쓰기 위해서다.
 - 길이가 1보다 작거나 거래일이 구간 하나보다 짧으면 `ValueError`다.
+- **이 간격은 홀드아웃 앞의 간격과 다르다.** 여기서는 예측 기간 H만 띄운다(E402). 학습의 정답은 `training_end`까지의 시세로 끝나므로, 검증 첫날의 정답이나 가격과 겹치지 않는다. 검증 날의 통계량이 학습 기간의 시세를 보는 것은 그날 이미 알던 값이라 새는 것이 아니다. H일이 필요한 까닭은 검증 첫날에 물려받을 종목을 고른 날이 그만큼 앞에 있기 때문이다([5.6](#56-몫으로-나눈-매매)). 그날들이 학습 구간과 겹치면 그때는 없던 모델로 고른 것이 된다. 홀드아웃 앞의 210일은 그대로다([6.1](#61-홀드아웃-경계)).
 
 ### 6.3 run_walk_forward
 
@@ -352,19 +381,20 @@ src/roboframework/backtest/
 
 **검사**(시세를 읽고 학습하기 전. 어기면 `ValueError`):
 
+- 예측 기간 H가 `settings.tranche_count` 이상이다.
 - 통계량 창 W(`experiment.window`) + 예측 기간 H(`experiment.horizon_days`)가 `settings.gap_days`보다 길지 않다([require_fitting_gap](../../../src/roboframework/backtest/validation.py#require_fitting_gap)).
 - `validation_days`가 H보다 크다. 아니면 마지막 구간에 정답이 있는 날이 없다.
 - 구간 수 × `validation_days`가 `settings.comparison_days` 이상이다. 아니면 비교 기간을 다 덮지 못한다.
 
 **순서**([투자 모델 설계의 미래 자료를 막는 방법](Models.md#115-미래-자료를-막는-방법)):
 
-1. 홀드아웃 경계를 정하고 시세를 `open_end`까지만 보이게 감싼다. 간격과 홀드아웃의 시세는 요청하지 않는다. 경계를 정하려고 거래일 목록만 전체를 본다. 열린 구간을 `walk_forward`로 나눈다.
+1. 홀드아웃 경계를 정하고 시세를 `open_end`까지만 보이게 감싼다. 간격과 홀드아웃의 시세는 요청하지 않는다. 경계를 정하려고 거래일 목록만 전체를 본다. 열린 구간을 `walk_forward`로 나눈다. 학습과 검증의 간격은 H다.
 2. 이른 구간부터, 구간 하나의 **학습과 예측을 마친 뒤** 다음 구간을 학습한다.
-   - 학습 함수에는 `training_end`에서 끝나는 시세만 넣는다. `training_start` 앞은 W − 1거래일까지다.
+   - 학습 함수에는 `training_end`에서 끝나는 시세만 넣는다. `training_start` 앞은 W − 1거래일까지다. 같은 거래일의 금리도 넘긴다. [예측의 크기를 맞추는](Models.md#14-예측의-크기-맞추기) 실험만 쓴다.
    - 모델을 임시 폴더에 저장하고 객체를 버린 뒤 새로 읽는다.
    - 새로 읽은 모델에 검증 구간의 날을 이른 날부터 하루에 한 번씩만 넘긴다. 통계량은 `validation_end`까지의 시세로 계산한다. 예측은 [PredictionTable](#64-predictiontable) 하나에 이어 적는다.
-   - 첫 구간은 검증 첫날에 물려받을 목표 비중이 있어야 하므로, 그 앞의 고르는 날 하루를 먼저 예측한다. 간격 안의 날이라 학습 구간과 겹치지 않는다.
-3. 모든 예측이 끝난 뒤 표만 읽어 백테스트한다. 주기는 H, 정책은 `TopEqualWeightPolicy(count=settings.holding_count, horizon_days=H)`다([make_strategy](../../../src/roboframework/backtest/validation.py#make_strategy)). 비교 기간(열린 구간의 마지막 `comparison_days`거래일)과 검증 구간 전체를 각각 새 현금으로 한 번씩, 구간을 이어서 실행한다.
+   - 첫 구간은 검증 첫날에 물려받을 목표 비중이 있어야 하므로, 그 앞에 [몫마다](#56-몫으로-나눈-매매) 마지막으로 고르는 날(네 몫이면 나흘)을 먼저 예측한다. 간격 H일 안의 날이라 학습 구간과 겹치지 않는다.
+3. 모든 예측이 끝난 뒤 표만 읽어 백테스트한다. 돈을 `settings.tranche_count`개의 몫으로 나눠 [차례로 다시 고르고](#56-몫으로-나눈-매매), 정책은 `TopEqualWeightPolicy(count=settings.holding_count, horizon_days=H)`다([make_strategies](../../../src/roboframework/backtest/validation.py#make_strategies)). 비교 기간(열린 구간의 마지막 `comparison_days`거래일)과 검증 구간 전체를 각각 새 현금으로 한 번씩, 구간을 이어서 실행한다.
 4. 정답을 계산해 예측과 견준다([6.6](#66-예측의-채점)). 정답이 `open_end`까지 나온 날만 쓴다. 정답이 다음 구간의 날에 걸쳐도 모든 예측이 끝난 뒤라 쓸 수 있다.
 5. 맨 끝에 구간의 모델을 새로 읽어 학습 구간의 순위 상관과 오차를 잰다.
 
@@ -372,9 +402,9 @@ src/roboframework/backtest/
 
 **결과**
 
-- [WalkForwardResult](../../../src/roboframework/backtest/validation.py#WalkForwardResult): `experiment`, `settings`, `split`, `folds`(이른 구간부터), `predictions`(예측 표), `comparison`과 `whole`(`PeriodResult | None`. 비교 기간과 검증 구간 전체. 매매할 수 없으면 `None`).
-- [PeriodResult](../../../src/roboframework/backtest/validation.py#PeriodResult): `backtest`(`BacktestResult`), `adjusted_sharpe`([6.7](#67-시장-영향을-뺀-성과)), `references`([견줄 기준](#68-견줄-기준)), `choice_count`(그 기간의 매매에 쓴 고르는 날의 수. 예측 기간이 길면 몇 번뿐이라 결과를 덜 믿어야 한다).
-- [FoldResult](../../../src/roboframework/backtest/validation.py#FoldResult): `fold`, `model_version`, `training_day_count`(정답과 종목군이 있어 실제로 학습한 날 수), `training`과 `validation`([PredictionScore](#66-예측의-채점)), `total_return`과 `index_return`(검증 구간 전체의 백테스트에서 이 구간만 잘라 낸 총수익률과 KOSPI 수익률. 매매할 수 없으면 `None`), `training_device`와 `inference_device`(이 구간의 모델을 학습한 장치와 예측한 장치. [DeviceUse](Models.md#128-장치-선택)).
+- [WalkForwardResult](../../../src/roboframework/backtest/validation.py#WalkForwardResult): `experiment`, `settings`, `split`, `folds`(이른 구간부터), `predictions`(예측 표), `returns`(검증 구간에서 정답이 나온 날의, 종목군마다의 실제 수익률), `comparison`과 `whole`(`PeriodResult | None`. 비교 기간과 검증 구간 전체. 매매할 수 없으면 `None`).
+- [PeriodResult](../../../src/roboframework/backtest/validation.py#PeriodResult): `backtest`(`BacktestResult`), `adjusted_sharpe`([6.7](#67-시장-영향을-뺀-성과)), `references`([견줄 기준](#68-견줄-기준)), `choice_count`(그 기간의 매매에 쓴 고르는 날의 수. 예측 기간이 길면 몇 번뿐이라 결과를 덜 믿어야 한다. 네 몫이면 한 몫일 때의 약 네 배가 되지만, 몫끼리 들고 있는 기간이 서로 겹치므로 믿을 만한 정도가 네 배가 되는 것은 아니다).
+- [FoldResult](../../../src/roboframework/backtest/validation.py#FoldResult): `fold`, `model_version`, `training_day_count`(정답과 종목군이 있어 실제로 학습한 날 수), `training`과 `validation`([PredictionScore](#66-예측의-채점)), `total_return`과 `index_return`(검증 구간 전체의 백테스트에서 이 구간만 잘라 낸 총수익률과 KOSPI 수익률. 매매할 수 없으면 `None`), `training_device`와 `inference_device`(이 구간의 모델을 학습한 장치와 예측한 장치. [DeviceUse](Models.md#128-장치-선택)), `calibration`과 `calibration_slope`(예측의 크기를 맞춘 값과, 그 크기가 검증 구간에서 맞았는지 잰 [기울기](Models.md#142-종목의-몫). 맞추지 않는 실험이면 둘 다 `None`. 두 배율이 모두 0인 구간은 기울기만 `None`이다. 이때 종목끼리의 차이는 순서를 지키려고 뺀 10⁻⁹ 크기뿐이라 기울기에 뜻이 없다), `base_universe_share`와 `is_universe_changed`([6.9](#69-기본-종목군과-겹치는-비율)), `kelly`([켈리 참고 범위](#610-켈리-참고-범위). 예측의 크기를 맞추지 않는 실험이면 `None`).
 - 구간의 모델 버전은 이른 구간부터 `0.0.1`, `0.0.2`, …다. 검증에만 쓰는 모델이라 임시 폴더와 함께 지운다.
 
 1,654거래일 × 2,800종목의 가짜 시세(메모리에서 만듦)로 학습 504일, 검증 126일(구간 셋)을 돌린 시간은 약 148초, 최대 메모리는 약 1.0GB다(10코어 Mac). 저장소에서 읽는 시간([4.4](#44-storeddailymarketdata))은 따로 든다. 뒤에 같은 크기로 다시 잰 값에서, 시가·고가·저가를 함께 넘기는 것만으로는 시간이 잴 수 있을 만큼 늘지 않고(약 110초) 메모리가 약 0.6GB 는다(1.1GB에서 1.6GB). [통계량 설계 9.2절](Features.md#92-문법과-연산자)의 식 열 개까지 더하면 약 119초와 1.2GB가 약 217초와 2.3GB가 된다.
@@ -398,14 +428,15 @@ src/roboframework/backtest/
 | --- | --- | --- |
 | `cost_model: RateCostModel` | 없음 | 수수료율과 세율. 파일로 남길 수 있는 [RateCostModel](Allocation.md#34-ratecostmodel)만 받는다. |
 | `initial_cash: Decimal` | 없음 | 시작 현금 |
-| `gap_days: int` | 210 | 홀드아웃과 검증 앞의 간격(E308). 통계량 창 + 예측 기간의 상한이다. |
+| `gap_days: int` | 210 | 홀드아웃 앞의 간격(E308). 학습과 검증의 간격은 이것이 아니라 예측 기간이다([6.2](#62-워크포워드)). 통계량 창 + 예측 기간의 상한이다. |
 | `comparison_days: int` | 252 | 실험을 줄 세우는 비교 기간(E309) |
-| `holding_count: int` | 20 | 정책이 사는 종목 수 |
+| `holding_count: int` | 20 | 정책이 사는 종목 수(몫마다) |
+| `tranche_count: int` | 4 | [돈을 나누는 몫의 수](#56-몫으로-나눈-매매)(E401). 1이면 나누지 않는다. |
 | `holdout_limit: int` | 3 | 분기마다 홀드아웃 평가 횟수의 상한. 사용자가 정한 값이라 줄일 수만 있고 3보다 크면 `ValueError`다(E310). |
 | `skip_threshold: Decimal`, `annualization: int` | 0.005, 252 | [run_backtest](#52-run_backtest)와 같다. |
 
 - `id`는 값 전체의 SHA-256이다. `0.0050`과 `0.005`는 같은 값으로 본다. 이 값이 다른 결과는 서로 견주지 않는다.
-- `to_json() -> str`과 `from_json(text)`로 JSON 글로 바꾸고 되돌린다. 모르는 키, 빠진 키, 틀린 값이면 `ValueError`다. 기준 바구니나 성과의 계산을 바꾸면 글에 든 `format_version`을 올린다. 그러면 `id`도 달라진다.
+- `to_json() -> str`과 `from_json(text)`로 JSON 글로 바꾸고 되돌린다. 모르는 키, 빠진 키, 틀린 값이면 `ValueError`다. 기준 바구니나 성과의 계산을 바꾸면 글에 든 `format_version`을 올린다. 그러면 `id`도 달라진다. 지금은 2다. 몫으로 나눈 매매와 짧아진 학습·검증 간격이 2에서 들어왔다. 1의 파일은 `tranche_count`가 없어 읽지 않고, 1로 낸 결과와는 견주지 않는다.
 
 ### 6.6 예측의 채점
 
@@ -415,7 +446,7 @@ src/roboframework/backtest/
 - `universe`: 종목군 평균의 채점 [UniverseScore](../../../src/roboframework/backtest/scoring.py#UniverseScore)` | None`. 매매할 수 없는 예측 대상이면 예측이 수익률이 아니라서 `None`이다.
   - `day_count`, `model_error`와 `average_error`(종목군 평균 수익률의 예측과, 학습 기간의 평균만 쓴 예측의 평균 제곱 오차), `ratio`(앞의 것 ÷ 뒤의 것. 1보다 작으면 과거 평균보다 낫다. 뒤의 것이 0이면 `None`), `bias`(예측 평균 − 실제 평균).
   - 예측은 무위험 수익률을 뺀 값이므로 그날의 무위험 수익률을 다시 더해 견준다.
-- `selection`: 정책이 실제로 고른 종목의 채점 [SelectionScore](../../../src/roboframework/backtest/scoring.py#SelectionScore)` | None`(E319). 예측이 높은 것만 고르면 예측이 부풀려진 종목이 뽑히기 쉬워, 종목군 전체의 치우침보다 크게 어긋날 수 있다. `picks`는 고르는 날마다 정책이 비중을 준 종목이다. 고른 날과 종목을 가리지 않고 모두 모아 평균을 낸다. 학습 구간도 같은 주기로 골라 잰다.
+- `selection`: 정책이 실제로 고른 종목의 채점 [SelectionScore](../../../src/roboframework/backtest/scoring.py#SelectionScore)` | None`(E319). 예측이 높은 것만 고르면 예측이 부풀려진 종목이 뽑히기 쉬워, 종목군 전체의 치우침보다 크게 어긋날 수 있다. `picks`는 고르는 날(몫들이 고르는 모든 날)마다 정책이 비중을 준 종목이다. 고른 날과 종목을 가리지 않고 모두 모아 평균을 낸다. 학습 구간도 같은 주기로 골라 잰다.
   - `pair_count`(날과 종목의 쌍의 수), `predicted_return`(예상 수익률의 평균. 무위험 수익률을 다시 더한 값), `actual_return`(실제 수익률의 평균), `gap`(앞의 것 − 뒤의 것. 0보다 크면 부풀려졌다).
   - 고른 종목이 없거나 매매할 수 없는 예측 대상이면 `None`이다.
 - 종목군이 빈 날은 뺀다.
@@ -431,7 +462,7 @@ src/roboframework/backtest/
 
 ### 6.8 견줄 기준
 
-실험이 이미 알려진 손쉬운 방법과 다른 일을 하는지 보려고, 셋의 성과를 같은 기간에 나란히 잰다(E319). [run_references](../../../src/roboframework/backtest/references.py#run_references)`(data, settings, backtest, *, rebalance_days, benchmark) -> `[References](../../../src/roboframework/backtest/references.py#References)가 낸다. [roboframework.backtest.references](../../../src/roboframework/backtest/references.py)에 있다. 순위에는 쓰지 않는다. 순위의 [기준 바구니](#67-시장-영향을-뺀-성과)는 실험과 관계없이 고정이지만, 견줄 기준은 실험과 같은 날에 고르고 같은 비용을 낸다.
+실험이 이미 알려진 손쉬운 방법과 다른 일을 하는지 보려고, 셋의 성과를 같은 기간에 나란히 잰다(E319). [run_references](../../../src/roboframework/backtest/references.py#run_references)`(data, settings, backtest, *, schedule, benchmark) -> `[References](../../../src/roboframework/backtest/references.py#References)가 낸다. [roboframework.backtest.references](../../../src/roboframework/backtest/references.py)에 있다. 순위에는 쓰지 않는다. 순위의 [기준 바구니](#67-시장-영향을-뺀-성과)는 실험과 관계없이 고정이지만, 견줄 기준은 실험과 똑같이 [몫으로 나눠](#56-몫으로-나눈-매매) 같은 날에 고르고 같은 비용을 낸다. KOSPI는 지수라 매매가 없다.
 
 | 이름 | 내용 |
 | --- | --- |
@@ -442,6 +473,33 @@ src/roboframework/backtest/
 - `equal_weight`의 목표 비중은 종목마다 0.5%라서, 설정의 `skip_threshold`(0.005)를 쓰면 새로 고른 종목을 사는 주문까지 대부분 건너뛴다. 고른 종목을 다 담지 못하고 현금이 쌓여 다른 전략이 된다. `low_volatility`는 목표 비중이 커서 실험과 같은 설정을 쓴다.
 - 변동성은 통계량 부품 `volatility`로 잰다. 변동성을 계산할 수 없는 종목은 200개를 고를 때 뺀다. 값이 같으면 종목 코드 순서다.
 - [ReferencePerformance](../../../src/roboframework/backtest/references.py#ReferencePerformance): `total_return`, `metrics`([성과 지표](#33-지표-정의)), `adjusted_sharpe`, `excess_correlation`([실험과의 초과수익 상관](#36-채택-전략과의-상관). 1에 가까우면 실험이 그 방법과 거의 같은 전략이다. 잴 수 없으면 `None`이고 `kospi`는 초과수익이 0이라 늘 `None`이다).
+
+### 6.9 기본 종목군과 겹치는 비율
+
+통계량을 계산할 수 없는 종목은 종목군에서 빠지고 다음 종목이 들어온다([통계량 설계](Features.md#82-종목군)). 그래서 통계량을 바꾼 실험은 다른 종목들을 놓고 고른 것이고, 성과의 차이가 통계량 때문인지 종목군 때문인지 섞인다. 얼마나 바뀌었는지 구간마다 적는다(I47). [roboframework.backtest.base_universe](../../../src/roboframework/backtest/base_universe.py)에 있다.
+
+- **기본 종목군**은 실험과 관계없이 고정이다. [실험 파일의 예](Models.md#112-실험-파일)와 같은, 거래대금 상위 200종목(60일)과 통계량 넷으로 고른 종목군이다.
+- [find_base_universes](../../../src/roboframework/backtest/base_universe.py#find_base_universes)`(data, days)`가 날마다의 기본 종목군을, [measure_universe_share](../../../src/roboframework/backtest/base_universe.py#measure_universe_share)`(universes, base) -> float | None`이 겹치는 비율을 준다. 하루의 비율은 `겹치는 종목 수 ÷ 두 종목군 가운데 큰 쪽의 종목 수`이고, 검증 구간의 날들로 평균을 낸다. 큰 쪽으로 나누므로 종목군의 크기를 바꾼 것도 드러난다. 기본 종목군이 빈 날은 빼고, 남는 날이 없으면 `None`이다.
+- 비율이 98%보다 낮으면(2%를 넘게 바뀌었으면) `FoldResult.is_universe_changed`가 참이다. 보이기만 하고 실험을 거부하거나 순위에서 빼지 않는다.
+
+### 6.10 켈리 참고 범위
+
+고르는 날마다 실제 주식 비중 옆에, 켈리의 원칙으로 본 비중의 위아래를 적는다(E375, I46). **참고로 보이기만 하고 매매, 순위, 통과 여부에 쓰지 않는다.** 예측의 크기가 맞아야 뜻이 있으므로 [예측의 크기를 맞추는](Models.md#14-예측의-크기-맞추기) 실험에서만 낸다. 원칙과 출처는 [켈리 원칙 메모](../../../reference/research/켈리원칙.md)에 있다. [roboframework.backtest.kelly](../../../src/roboframework/backtest/kelly.py)의 [measure_kelly](../../../src/roboframework/backtest/kelly.py#measure_kelly)가 계산한다.
+
+`위 = min(1, μ ÷ (σ² + e²))`, `아래 = 위 ÷ 2`. 셋 다 예측 기간 H 동안의 값이다.
+
+| 값 | 뜻 |
+| --- | --- |
+| μ | 그날 고른 종목들의 예측(무위험 수익률을 넘는 몫)의 평균. 이미 증거만큼 당긴 값이라 메모 3절의 배수를 또 곱하지 않는다. |
+| e | μ의 표준오차. 고른 종목의 [표준오차](Models.md#143-예측의-표준오차)(시장의 몫의 오차와 종목의 몫의 오차를 합친 것)의 평균이다. 종목의 몫의 오차는 예측 순위가 비슷한 종목에 함께 걸리므로, 여러 종목을 샀다고 줄이지 않는다. |
+| σ² | 고른 종목을 같은 비중으로 담은 묶음의, 그날까지 60거래일 일수익률의 표본 분산 × H. 거래가 없던 날은 값이 그대로이므로 0으로 세고, 상장 전이라 가격이 없는 종목은 그날의 평균에서 뺀다. |
+
+- 고른 종목이 없거나 μ가 0 이하면 위와 아래가 모두 0이다. 60일 가운데 수익률이 이틀도 없으면 범위를 내지 않는다(`None`).
+- [몫으로 나눈 매매](#56-몫으로-나눈-매매)에서는 고르는 날마다, 그날 고른 몫에 대해 낸다. [KellyReference](../../../src/roboframework/backtest/kelly.py#KellyReference)에 `day`, `lower`, `upper`, `premium`(μ), `error`(e), `variance`(σ²)와 실제 비중 둘이 있다.
+  - `chosen_stock_share`: 그날 정책이 그 몫에서 주식에 준 비중. **범위와 견줄 값은 이것이다.**
+  - `portfolio_stock_share`: 네 몫을 합친 전체의, 다음 거래일 장 마감의 주식 비중. 검증의 마지막 날에 고른 것은 다음 날이 없어 `None`이다.
+- 검증 구간의 고르는 날만 적는다. 첫 구간 앞에서 물려받은 날은 뺀다.
+- **읽을 때 조심할 것.** 범위는 예측의 오차에 민감하다. 일수익률의 분산에 H를 곱하는 것은 날마다의 수익률이 서로 관계없다고 보는 어림이다. 고른 종목을 같은 비중으로 담을 때만의 값이고, 종목마다의 비중을 켈리로 정한 것이 아니다.
 
 ## 7. 홀드아웃 잠금
 
@@ -475,7 +533,7 @@ src/roboframework/backtest/
 - `evaluate(folder) -> HoldoutVerdict`: 저장한 [실험 모델](Models.md#116-저장-형식)을 홀드아웃에서 한 번 실행한다.
   1. 폴더를 읽는다. 깨졌으면 `ModelFileError`다. 실험 ID는 그 안의 실험에서 다시 계산한다. 매매할 수 없거나, W + H가 간격보다 길거나, 모델이 열린 구간 뒤의 자료로 학습했으면 `ValueError`다. 여기까지는 시도로 세지 않는다.
   2. 장부에 시도를 먼저 적는다. 실행하다 멈춰도 다시 평가하지 못하게 하기 위해서다.
-  3. 홀드아웃의 날을 이른 날부터 한 번씩 예측해 [표](#64-predictiontable)에 다 적고, 그 표로 백테스트한 뒤 `judge`로 판정한다. 홀드아웃 첫날에 물려받을 고르는 날 하루도 먼저 예측한다.
+  3. 홀드아웃의 날을 이른 날부터 한 번씩 예측해 [표](#64-predictiontable)에 다 적고, 그 표로 백테스트한 뒤 `judge`로 판정한다. 홀드아웃 첫날에 물려받을, 몫마다 마지막으로 고르는 날도 먼저 예측한다. 매매는 워크포워드와 같이 몫으로 나눈다.
   4. 장부에 합격 여부와 지표를 적고 `report`를 부른다.
 - [HoldoutVerdict](../../../src/roboframework/backtest/holdout.py#HoldoutVerdict): `passed: bool`, `metrics: PerformanceMetrics`(전체 기간의 요약 지표), `attempt_count: int`(지금까지의 전체 시도 횟수). 날짜별 값과 매매는 넣지 않는다.
 - 모델이나 `judge`에서 `SystemExit`처럼 `Exception`이 아닌 예외(`BaseException`)가 나와도 실패로 본다. `KeyboardInterrupt`만 다르다.
@@ -505,9 +563,12 @@ src/roboframework/backtest/
 | [backtest/test_stored_data](../../../tests/unit/roboframework/backtest/test_stored_data.py) | [4.4 StoredDailyMarketData](#44-storeddailymarketdata): 저장소에서 채운 값, 거래정지를 건넌 분할, 종목 고르기, 빠진 지수·원주가·수정주가, 빠지거나 오래된 금리, 고가가 종가보다 낮게 바뀐 파일, 실행기와 잇기 |
 | [backtest/test_runner](../../../tests/unit/roboframework/backtest/test_runner.py) | [5. 일 단위 실행기](#5-일-단위-실행기): 다음 날 시가 체결과 비용, 미래 시세가 앞 결과를 바꾸지 않음, 분할·병합, 거래정지, 정한 날에만 매매하기, 작은 종목군, 잘못된 입력 |
 | [backtest/test_model_strategy](../../../tests/unit/roboframework/backtest/test_model_strategy.py) | [5.5 ModelStrategy](#55-modelstrategy), [6.4 PredictionTable](#64-predictiontable): 고르는 날의 예측 전체를 넘김, 고르는 날과 매매하는 날, 빈 날과 빠진 날, 지문, 잘못된 입력 |
-| [backtest/test_validation](../../../tests/unit/roboframework/backtest/test_validation.py) | [6.3 run_walk_forward](#63-run_walk_forward): 이어서 실행한 결과와 구간, 홀드아웃을 읽지 않음, 본 값을 기억하는 모델이 이득을 보지 못함, 뒤의 시세와 금리를 바꿔도 같은 예측, 검증 길이만 다른 실험의 같은 비교 기간, 매매할 수 없는 예측 대상, 시가·고가·저가를 쓰는 식 열 개로 끝까지 돌기, 마지막 모델, 잘못된 설정 |
+| [backtest/test_tranches](../../../tests/unit/roboframework/backtest/test_tranches.py) | [5.6 몫으로 나눈 매매](#56-몫으로-나눈-매매): 고르는 날, 한 몫만 바뀜, 몫마다 따로 돌린 것의 합과 같음, 한 몫이면 나누지 않은 것과 같음, 첫날, 나누어떨어지지 않는 돈과 기간 |
+| [backtest/test_validation](../../../tests/unit/roboframework/backtest/test_validation.py) | [6.3 run_walk_forward](#63-run_walk_forward): 이어서 실행한 결과와 구간, 홀드아웃을 읽지 않음, 학습의 정답이 처음 예측하는 날보다 앞에서 끝남, 본 값을 기억하는 모델이 이득을 보지 못함, 뒤의 시세와 금리를 바꿔도 같은 예측, 검증 길이만 다른 실험의 같은 비교 기간, 매매할 수 없는 예측 대상, 시가·고가·저가를 쓰는 식 열 개로 끝까지 돌기, 예측의 크기를 맞춘 실험의 값과 기울기, 배율이 0인 구간에는 기울기가 없음, 마지막 모델, 잘못된 설정 |
 | [backtest/test_research](../../../tests/unit/roboframework/backtest/test_research.py) | [6.5 ResearchSettings](#65-researchsettings): 글로 바꾸고 되돌리기, ID, 틀린 값 |
 | [backtest/test_comparison](../../../tests/unit/roboframework/backtest/test_comparison.py) | [6.7 시장 영향을 뺀 성과](#67-시장-영향을-뺀-성과): 손으로 계산한 바구니와 회귀, 거래대금 상위 200개, 우연의 기준 값, 시장이 오를 때·그대로일 때·내릴 때 난수로 고른 실험이 기준을 넘는 비율 |
 | [backtest/test_references](../../../tests/unit/roboframework/backtest/test_references.py) | [6.8 견줄 기준](#68-견줄-기준): 같은 종목을 같은 비용으로 직접 산 것과 같음, KOSPI의 성과 |
+| [backtest/test_base_universe](../../../tests/unit/roboframework/backtest/test_base_universe.py) | [6.9 기본 종목군과 겹치는 비율](#69-기본-종목군과-겹치는-비율): 손으로 센 비율, 2%의 경계, 기본 실험이면 1 |
+| [backtest/test_kelly](../../../tests/unit/roboframework/backtest/test_kelly.py) | [6.10 켈리 참고 범위](#610-켈리-참고-범위): 손으로 계산한 범위, 위쪽 한도와 0, 거래정지와 상장 전, 그날 뒤의 시세를 바꿔도 같음, 실제 비중과 나란히 적기, 크기를 맞추지 않는 실험이면 없음 |
 | [backtest/test_splits](../../../tests/unit/roboframework/backtest/test_splits.py) | [6. 검증 구간](#6-검증-구간): 20%와 간격, 분기마다 바뀌는 경계, 워크포워드, 짧은 기간 |
 | [backtest/test_holdout](../../../tests/unit/roboframework/backtest/test_holdout.py) | [7. 홀드아웃 잠금](#7-홀드아웃-잠금): 잠긴 시세 요청, 결과에 담기는 것, 같은 실험의 두 번째 평가 거부, 분기마다의 상한, 쓸 수 없는 모델, 실패한 시도, 함께 시작하기, 깨진 장부 |

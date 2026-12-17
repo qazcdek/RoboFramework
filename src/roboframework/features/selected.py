@@ -13,7 +13,16 @@ from roboframework.market import AssetClass, Instrument, require_decimal
 
 from .history import StockHistory, StockTrack
 from .market_track import MarketTrack
-from .parts import Feature, PartChoice, PartKind, StockFeature, UniverseRule, find_part
+from .parts import (
+    Feature,
+    PartChoice,
+    PartKind,
+    SequenceFeature,
+    StockFeature,
+    UniverseRule,
+    find_part,
+)
+from .sequence import FeatureValue, FloatSequence
 from .series import Calendar, DailySeries, align_all
 from .windows import calendar_days, risk_free_name
 
@@ -27,7 +36,7 @@ def compute_selected_features(
     features: Sequence[PartChoice],
     horizon_days: int,
     rates: Mapping[date, Decimal] | None = None,
-) -> dict[date, dict[Instrument, dict[str, float]]]:
+) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     """날마다 종목군을 고르고 고른 통계량을 계산한다. 하루의 키가 그날의 종목군이다.
 
     @doc: knowledge/semantic/design/Features.md#82-종목군
@@ -68,14 +77,15 @@ class _Selection:
         for choice in features:
             feature = cast(Feature, find_part(PartKind.FEATURE, choice.name))
             item = (feature, choice.params, feature.column(choice.params), feature.window(choice.params))
-            (self._stock if isinstance(feature, StockFeature) else self._shared).append(item)
+            is_stock = isinstance(feature, StockFeature | SequenceFeature)
+            (self._stock if is_stock else self._shared).append(item)
 
     def compute_day(
         self,
         tracks: Sequence[tuple[Instrument, StockTrack]],
         position: int,
         risk_free: Mapping[str, float],
-    ) -> dict[Instrument, dict[str, float]]:
+    ) -> dict[Instrument, dict[str, FeatureValue]]:
         window = self._rule.window(self._rule_params)
         candidates = []
         for instrument, track in tracks:
@@ -86,7 +96,7 @@ class _Selection:
                 candidates.append((_finite(score, self._rule.name), instrument, track))
         candidates.sort(key=lambda item: item[0], reverse=True)
         size = self._rule.size(self._rule_params)
-        rows: dict[Instrument, dict[str, float]] = {}
+        rows: dict[Instrument, dict[str, FeatureValue]] = {}
         chosen: list[StockTrack] = []
         # 점수가 높은 순서로 내려가며 채우면, 통계량을 모든 종목에 계산하지 않아도 된다.
         for _, instrument, track in candidates:
@@ -107,14 +117,21 @@ class _Selection:
         }
         return {instrument: row | shared | risk_free for instrument, row in rows.items()}
 
-    def _stock_row(self, track: StockTrack, position: int) -> dict[str, float] | None:
+    def _stock_row(self, track: StockTrack, position: int) -> dict[str, FeatureValue] | None:
         """종목마다의 통계량. 하나라도 계산할 수 없으면 None."""
-        row = {}
+        row: dict[str, FeatureValue] = {}
         for feature, params, column, window in self._stock:
             value = feature.compute(StockHistory(track, position, window), params)
             if value is None:
                 return None
-            row[column] = _finite(value, column)
+            if isinstance(feature, SequenceFeature):
+                if len(value) != feature.length(params):
+                    raise ValueError(
+                        f"{column} must have {feature.length(params)} values, got {len(value)}"
+                    )
+                row[column] = FloatSequence(value)
+            else:
+                row[column] = _finite(value, column)
         for feature, params, _, window in self._shared:
             if not feature.is_ready(StockHistory(track, position, window), params):
                 return None

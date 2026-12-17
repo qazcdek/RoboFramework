@@ -5,7 +5,8 @@
 
 import abc
 from bisect import bisect_left
-from collections.abc import Collection, Mapping, Sequence
+from collections import Counter
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_FLOOR, Decimal, localcontext
@@ -85,54 +86,51 @@ def run_backtest(
 
     @doc: knowledge/semantic/design/Backtest.md#52-run_backtest
     """
-    if not isinstance(strategy, Strategy):
-        raise TypeError(f"strategy must be Strategy, got {type(strategy).__name__}")
+    _require_strategy(strategy)
     require_run_settings(initial_cash, cost_model, skip_threshold, annualization)
     allowed = None if universe is None else _require_universe(universe)
     visible = PastMarketData(data, require_day(end, "end"))
     if allowed is not None:
         visible = PastMarketData(_UniverseMarketData(visible, allowed), end)
+    run = _Run(strategy, _Portfolio(initial_cash, cost_model, skip_threshold), allowed)
     days = _days_with_previous(visible.trading_days(), start, end)
+    _step_through(visible, days, [run])
+    return run.finish(visible.index_close(days[0]), annualization)
 
-    portfolio = _Portfolio(initial_cash, cost_model, skip_threshold)
-    records: list[DailyRecord] = []
-    trades: dict[date, Mapping[Instrument, int]] = {}
-    halted: dict[date, frozenset[Instrument]] = {}
-    for previous, day in pairwise(days):
-        past = PastMarketData(visible, previous)
-        # 첫날에는 늘 매매한다. 아니면 다음에 매매하는 날까지 현금만 들고 있게 된다.
-        is_trading = not records or _trades_after(strategy, past)
-        target = _decide(strategy, past, allowed) if is_trading else None
-        quotes = visible.quotes(day)
-        with localcontext() as context:
-            context.prec = _PRECISION
-            portfolio.apply_share_factors(quotes)
-            bars = {i: quote.bar for i, quote in quotes.items() if quote.bar is not None}
-            opens = {instrument: bar.open for instrument, bar in bars.items()}
-            traded = {} if target is None else portfolio.rebalance(target, opens)
-            if traded:
-                trades[day] = MappingProxyType(traded)
-            portfolio.mark({instrument: bar.close for instrument, bar in bars.items()})
-            without_price = frozenset(portfolio.holdings.keys() - bars.keys())
-            if without_price:
-                halted[day] = without_price
-            records.append(_record(day, portfolio, traded, opens, visible.index_close(day)))
+
+def run_tranches(
+    *,
+    data: DailyMarketData,
+    strategies: Sequence[Strategy],
+    start: date,
+    end: date,
+    initial_cash: Decimal,
+    cost_model: CostModel,
+    skip_threshold: Decimal = _DEFAULT_SKIP_THRESHOLD,
+    annualization: int = _DEFAULT_ANNUALIZATION,
+) -> BacktestResult:
+    """돈을 전략의 수로 나눠 서로 다른 계좌처럼 함께 실행하고 하나로 합친다.
+
+    @doc: knowledge/semantic/design/Backtest.md#56-몫으로-나눈-매매
+    """
+    if not strategies:
+        raise ValueError("strategies must not be empty")
+    for strategy in strategies:
+        _require_strategy(strategy)
+    require_run_settings(initial_cash, cost_model, skip_threshold, annualization)
+    visible = PastMarketData(data, require_day(end, "end"))
+    days = _days_with_previous(visible.trading_days(), start, end)
+    runs = [
+        _Run(strategy, _Portfolio(cash, cost_model, skip_threshold), None)
+        for strategy, cash in zip(
+            strategies, _split_cash(initial_cash, len(strategies)), strict=True
+        )
+    ]
+    # 함께 실행해야 하루의 시세를 몫마다 다시 만들지 않는다.
+    _step_through(visible, days, runs)
     initial_index = visible.index_close(days[0])
-    return BacktestResult(
-        records=tuple(records),
-        initial_equity=initial_cash,
-        initial_index=initial_index,
-        metrics=compute_metrics(
-            records,
-            initial_equity=initial_cash,
-            initial_index=initial_index,
-            annualization=annualization,
-        ),
-        trades=MappingProxyType(trades),
-        total_cost=portfolio.total_cost,
-        halted=MappingProxyType(halted),
-        holdings=MappingProxyType(dict(portfolio.holdings)),
-    )
+    results = [run.finish(initial_index, annualization) for run in runs]
+    return results[0] if len(results) == 1 else _merge(results, annualization)
 
 
 def check_universe(
@@ -183,6 +181,163 @@ def require_run_settings(
     if not 0 <= require_decimal(skip_threshold, "skip_threshold") <= 1:
         raise ValueError(f"skip_threshold must be in [0, 1], got {skip_threshold}")
     require_annualization(annualization)
+
+
+class _Run:
+    """계좌 하나의 전략과 보유를 하루씩 앞으로 보낸다."""
+
+    def __init__(
+        self,
+        strategy: Strategy,
+        portfolio: "_Portfolio",
+        allowed: frozenset[Instrument] | None,
+    ) -> None:
+        self._strategy = strategy
+        self._portfolio = portfolio
+        self._allowed = allowed
+        self._initial_equity = portfolio.cash
+        self._records: list[DailyRecord] = []
+        self._trades: dict[date, Mapping[Instrument, int]] = {}
+        self._halted: dict[date, frozenset[Instrument]] = {}
+
+    def decide(self, past: PastMarketData) -> TargetWeights | None:
+        """다음 거래일에 매매할 목표 비중. 매매하지 않으면 None."""
+        # 첫날에는 늘 매매한다. 아니면 다음에 매매하는 날까지 현금만 들고 있게 된다.
+        if self._records and not _trades_after(self._strategy, past):
+            return None
+        return _decide(self._strategy, past, self._allowed)
+
+    def trade(
+        self, day: date, target: TargetWeights | None, market: "_OpenMarket", index_value: Decimal
+    ) -> None:
+        """그날의 배율을 적용하고 시가로 체결해 종가로 평가한다."""
+        portfolio = self._portfolio
+        with localcontext() as context:
+            context.prec = _PRECISION
+            portfolio.apply_share_factors(market.quotes)
+            traded = {} if target is None else portfolio.rebalance(target, market.opens)
+            if traded:
+                self._trades[day] = MappingProxyType(traded)
+            portfolio.mark(market.closes)
+            without_price = frozenset(portfolio.holdings.keys() - market.closes.keys())
+            if without_price:
+                self._halted[day] = without_price
+            self._records.append(_record(day, portfolio, traded, market.opens, index_value))
+
+    def finish(self, initial_index: Decimal, annualization: int) -> BacktestResult:
+        """지금까지의 기록과 지표."""
+        return BacktestResult(
+            records=tuple(self._records),
+            initial_equity=self._initial_equity,
+            initial_index=initial_index,
+            metrics=compute_metrics(
+                self._records,
+                initial_equity=self._initial_equity,
+                initial_index=initial_index,
+                annualization=annualization,
+            ),
+            trades=MappingProxyType(self._trades),
+            total_cost=self._portfolio.total_cost,
+            halted=MappingProxyType(self._halted),
+            holdings=MappingProxyType(dict(self._portfolio.holdings)),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _OpenMarket:
+    """하루의 시세와, 거래가 있던 종목의 시가와 종가."""
+
+    quotes: Mapping[Instrument, DailyQuote]
+    opens: Mapping[Instrument, Decimal]
+    closes: Mapping[Instrument, Decimal]
+
+
+def _step_through(visible: PastMarketData, days: Sequence[date], runs: Sequence[_Run]) -> None:
+    for previous, day in pairwise(days):
+        past = PastMarketData(visible, previous)
+        targets = [run.decide(past) for run in runs]
+        quotes = visible.quotes(day)
+        bars = {i: quote.bar for i, quote in quotes.items() if quote.bar is not None}
+        market = _OpenMarket(
+            quotes,
+            {instrument: bar.open for instrument, bar in bars.items()},
+            {instrument: bar.close for instrument, bar in bars.items()},
+        )
+        index_value = visible.index_close(day)
+        for run, target in zip(runs, targets, strict=True):
+            run.trade(day, target, market, index_value)
+
+
+def _split_cash(cash: Decimal, count: int) -> list[Decimal]:
+    """1원 단위로 똑같이 나누고 남는 돈은 첫 몫에 더한다."""
+    share = cash if count == 1 else cash // count
+    if share <= 0:
+        raise ValueError(f"initial_cash {cash} is too small for {count} tranches")
+    return [cash - share * (count - 1), *[share] * (count - 1)]
+
+
+def _merge(results: Sequence[BacktestResult], annualization: int) -> BacktestResult:
+    """같은 날짜로 실행한 계좌들을 하나로 본 결과."""
+    with localcontext() as context:
+        context.prec = _PRECISION
+        records = [
+            _merge_records(same_day)
+            for same_day in zip(*(result.records for result in results), strict=True)
+        ]
+        initial_equity = sum((result.initial_equity for result in results), Decimal(0))
+        total_cost = sum((result.total_cost for result in results), Decimal(0))
+    trades = {
+        record.day: _add_shares(
+            result.trades[record.day] for result in results if record.day in result.trades
+        )
+        for record in records
+    }
+    halted = {
+        record.day: frozenset().union(*(result.halted.get(record.day, ()) for result in results))
+        for record in records
+    }
+    return BacktestResult(
+        records=tuple(records),
+        initial_equity=initial_equity,
+        initial_index=results[0].initial_index,
+        metrics=compute_metrics(
+            records,
+            initial_equity=initial_equity,
+            initial_index=results[0].initial_index,
+            annualization=annualization,
+        ),
+        trades=MappingProxyType({day: changes for day, changes in trades.items() if changes}),
+        total_cost=total_cost,
+        halted=MappingProxyType({day: items for day, items in halted.items() if items}),
+        holdings=_add_shares(result.holdings for result in results),
+    )
+
+
+def _merge_records(records: Sequence[DailyRecord]) -> DailyRecord:
+    def total(name: str) -> Decimal:
+        return sum((getattr(record, name) for record in records), Decimal(0))
+
+    equity = total("equity")
+    values: dict[Instrument, Decimal] = {}
+    for record in records:
+        for instrument, weight in record.weights.items():
+            values[instrument] = values.get(instrument, Decimal(0)) + weight * record.equity
+    return DailyRecord(
+        day=records[0].day,
+        equity=equity,
+        cash=total("cash"),
+        buy_amount=total("buy_amount"),
+        sell_amount=total("sell_amount"),
+        weights={instrument: value / equity for instrument, value in values.items()},
+        index_value=records[0].index_value,
+    )
+
+
+def _add_shares(groups: Iterable[Mapping[Instrument, int]]) -> Mapping[Instrument, int]:
+    total: Counter[Instrument] = Counter()
+    for group in groups:
+        total.update(group)
+    return MappingProxyType({item: count for item, count in total.items() if count})
 
 
 class _UniverseMarketData(DailyMarketData):
@@ -292,6 +447,11 @@ def _fit_target(
         }
     cash = 1 - sum(weights.values(), Decimal(0))
     return TargetWeights(as_of=target.as_of, weights=weights, cash={Currency.KRW: cash})
+
+
+def _require_strategy(strategy: object) -> None:
+    if not isinstance(strategy, Strategy):
+        raise TypeError(f"strategy must be Strategy, got {type(strategy).__name__}")
 
 
 def _trades_after(strategy: Strategy, market: PastMarketData) -> bool:

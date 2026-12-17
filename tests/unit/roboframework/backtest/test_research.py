@@ -23,6 +23,7 @@ def test_settings_survive_json(settings: Callable) -> None:
     assert settings(skip_threshold=Decimal("0.005")).id == one.id
     assert settings(initial_cash=Decimal("1E+8")).id == settings().id
     assert settings(holdout_limit=1).holdout_limit == 1
+    assert settings(tranche_count=4).id != settings(tranche_count=1).id
     assert settings(holding_count=4).id != settings().id
 
 
@@ -32,6 +33,7 @@ def test_defaults_are_the_decided_values(settings: Callable) -> None:
     @doc: knowledge/semantic/design/Backtest.md#65-researchsettings
     """
     one = ResearchSettings(cost_model=settings().cost_model, initial_cash=Decimal(1))
+    assert one.tranche_count == 4
     assert (one.gap_days, one.comparison_days, one.holding_count, one.holdout_limit) == (
         210,
         252,
@@ -48,7 +50,7 @@ def test_wrong_settings_are_rejected(settings: Callable) -> None:
     good = json.loads(settings().to_json())
     for change in (
         {"extra": 1},
-        {"format_version": 2},
+        {"format_version": 1},
         {"format_version": True},
         {"initial_cash": 100.5},
         {"initial_cash": "many"},
@@ -56,6 +58,7 @@ def test_wrong_settings_are_rejected(settings: Callable) -> None:
         {"gap_days": 0},
         {"comparison_days": 2},
         {"holdout_limit": 4},
+        {"tranche_count": 0},
     ):
         with pytest.raises(ValueError):
             ResearchSettings.from_json(json.dumps(good | change))

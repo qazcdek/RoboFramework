@@ -136,6 +136,8 @@ class RankLinearWithAverage(Architecture):
 
 def _require_columns(name: str, columns: Sequence[Column], *, universe_count: int) -> None:
     scopes = [column.scope for column in columns]
+    if ColumnScope.SEQUENCE in scopes:
+        raise ValueError(f"{name} cannot use features with many days in one value")
     if ColumnScope.STOCK not in scopes:
         raise ValueError(f"{name} needs at least one feature per stock")
     if scopes.count(ColumnScope.UNIVERSE) != universe_count:

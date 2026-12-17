@@ -21,12 +21,11 @@ from roboframework.storage.files import StorageError, write_atomically
 
 from .market_data import DailyMarketData, PastMarketData
 from .metrics import PerformanceMetrics
-from .model_strategy import find_choice_day
 from .predictions import PredictionTable, predict_days
 from .research import ResearchSettings
-from .runner import BacktestResult, run_backtest
+from .runner import BacktestResult, run_tranches
 from .splits import HoldoutSplit, quarter_of, require_length, split_holdout
-from .validation import make_strategy, require_fitting_gap
+from .validation import make_schedule, make_strategies, require_fitting_gap
 
 _VERSION = 2
 # 파일 경로로 쓰므로 형식을 검사한다.
@@ -267,6 +266,7 @@ class HoldoutEvaluator:
         if not model.experiment.is_tradable:
             raise ValueError("the experiment predicts something that cannot be traded")
         require_fitting_gap(model.experiment, self._settings)
+        make_schedule(model.experiment, self._settings)
         period = model.manifest.training_period
         if period is None:
             raise ValueError("the model does not say when it was trained")
@@ -284,7 +284,7 @@ class HoldoutEvaluator:
         trading_days = visible.trading_days()
         start = bisect_left(trading_days, split.holdout_start)
         days = [
-            find_choice_day(trading_days[:start], experiment.horizon_days),
+            *make_schedule(experiment, self._settings).choice_days(trading_days[:start]),
             *trading_days[start:],
         ]
         table = PredictionTable(
@@ -294,9 +294,9 @@ class HoldoutEvaluator:
                 for day, item in predict_days(model, visible, days).items()
             },
         )
-        result = run_backtest(
+        result = run_tranches(
             data=visible,
-            strategy=make_strategy(table, experiment, self._settings),
+            strategies=make_strategies(table, experiment, self._settings),
             start=split.holdout_start,
             end=split.holdout_end,
             initial_cash=self._settings.initial_cash,
