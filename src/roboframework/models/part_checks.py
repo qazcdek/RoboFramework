@@ -87,7 +87,7 @@ _ALLOWED_NAMES = {
 }
 # 패키지 안의 기본 제공 부품은 맨 위에서 가져오면 서로 물리므로, 계산만 하는 모듈을 직접 가져온다.
 _INNER_MODULES = {
-    "roboframework.features": {"history", "parts", "table", "windows"},
+    "roboframework.features": {"formula_text", "history", "parts", "table", "windows"},
     "roboframework.models": {
         "_checks",
         "_least_squares",
@@ -231,13 +231,14 @@ def _is_open_attribute(node: ast.Attribute) -> bool:
 class _Market:
     """가짜 종목들의 가격, 거래량, 주식 수 배율. 가격이 None이면 거래가 없던 날이다."""
 
-    closes: list[list[int | None]]
+    # 하루의 값은 (시가, 고가, 저가, 종가)다.
+    prices: list[list[tuple[int, int, int, int] | None]]
     volumes: list[list[int]]
     factors: list[list[Fraction]]
 
     def tracks(self, first: int = 0) -> list[StockTrack]:
         """first번째 날부터의 자료만 있는 종목들."""
-        days = [_FIRST_DAY + timedelta(days=offset) for offset in range(len(self.closes[0]))]
+        days = [_FIRST_DAY + timedelta(days=offset) for offset in range(len(self.prices[0]))]
         calendar = Calendar(days[first:])
         return [
             StockTrack(
@@ -245,36 +246,43 @@ class _Market:
                     calendar,
                     DailySeries(
                         days=days[first:],
-                        closes=[None if c is None else Decimal(c) for c in closes[first:]],
                         volumes=[
-                            None if c is None else Decimal(v)
-                            for c, v in zip(closes[first:], volumes[first:], strict=True)
+                            None if bar is None else Decimal(volume)
+                            for bar, volume in zip(bars[first:], volumes[first:], strict=True)
                         ],
                         share_factors=factors[first:],
+                        **{
+                            name: [None if bar is None else Decimal(bar[i]) for bar in bars[first:]]
+                            for i, name in enumerate(("opens", "highs", "lows", "closes"))
+                        },
                     ),
                 )
             )
-            for closes, volumes, factors in zip(
-                self.closes, self.volumes, self.factors, strict=True
+            for bars, volumes, factors in zip(
+                self.prices, self.volumes, self.factors, strict=True
             )
         ]
 
 
 def _make_market(days: int) -> _Market:
     rng = random.Random(_SEED)
-    closes: list[list[int | None]] = []
+    prices: list[list[tuple[int, int, int, int] | None]] = []
     volumes, factors = [], []
     for stock in range(_STOCKS):
         price = 10_000_000.0
-        row: list[int | None] = []
+        row: list[tuple[int, int, int, int] | None] = []
         for _ in range(days):
+            opened = price * (1 + rng.gauss(0, 0.01))
             price *= 1 + rng.gauss(0, 0.02)
+            high = max(opened, price) * (1 + abs(rng.gauss(0, 0.01)))
+            low = min(opened, price) * (1 - abs(rng.gauss(0, 0.01)))
             # 짝수로 두면 2:1 분할 뒤의 가격도 정수라 값이 정확히 같다.
-            row.append(None if stock % 3 == 0 and rng.random() < 0.05 else 2 * round(price / 2))
-        closes.append(row)
+            bar = tuple(2 * round(value / 2) for value in (opened, high, low, price))
+            row.append(None if stock % 3 == 0 and rng.random() < 0.05 else bar)
+        prices.append(row)
         volumes.append([rng.randrange(1_000, 100_000) for _ in range(days)])
         factors.append([Fraction(1)] * days)
-    return _Market(closes, volumes, factors)
+    return _Market(prices, volumes, factors)
 
 
 def _change_after(market: _Market, position: int) -> _Market:
@@ -282,8 +290,8 @@ def _change_after(market: _Market, position: int) -> _Market:
     cut = position + 1
     return _Market(
         [
-            row[:cut] + [None if value is None else value * 3 for value in row[cut:]]
-            for row in market.closes
+            row[:cut] + [None if bar is None else tuple(v * 3 for v in bar) for bar in row[cut:]]
+            for row in market.prices
         ],
         [row[:cut] + [value * 7 for value in row[cut:]] for row in market.volumes],
         market.factors,
@@ -294,8 +302,11 @@ def _split_at(market: _Market, position: int) -> _Market:
     """모든 종목이 그날 2:1로 분할한 시장."""
     return _Market(
         [
-            [None if v is None else v if i < position else v // 2 for i, v in enumerate(row)]
-            for row in market.closes
+            [
+                bar if bar is None or i < position else tuple(value // 2 for value in bar)
+                for i, bar in enumerate(row)
+            ]
+            for row in market.prices
         ],
         [
             [v if i < position else v * 2 for i, v in enumerate(row)]

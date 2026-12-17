@@ -105,6 +105,38 @@ def _drop_feature(document: Document) -> None:
     document["features"].pop()
 
 
+class TestFormulas:
+    """식으로 적은 통계량을 고른 실험.
+
+    @doc: knowledge/semantic/design/Features.md#91-실험-파일에-적는-모양
+    """
+
+    def _with(self, document: Document, text: str) -> Document:
+        changed = copy.deepcopy(document)
+        changed["features"].append({"name": "formula", "params": {"text": text}})
+        return changed
+
+    def test_window_bars_and_id(self, experiment_document: Document) -> None:
+        plain = _load(experiment_document)
+        assert not plain.uses_full_bars
+        experiment = _load(self._with(experiment_document, "-delay(close,150)/open"))
+        assert experiment.window == 171
+        assert experiment.uses_full_bars
+        same = _load(self._with(experiment_document, "2 * (delay(close, 150) / open) + 1"))
+        assert same.id == experiment.id != plain.id
+        assert _load(json.loads(experiment_to_json(experiment))) == experiment
+        assert not _load(self._with(experiment_document, "returns")).uses_full_bars
+
+    def test_rejects_wrong_and_repeated_formulas(self, experiment_document: Document) -> None:
+        with pytest.raises(ExperimentError, match="unknown input 'price'"):
+            _load(self._with(experiment_document, "price/close"))
+        with pytest.raises(ExperimentError, match="formula.text must be str"):
+            _load(self._with(experiment_document, 3))  # type: ignore[arg-type]
+        twice = self._with(self._with(experiment_document, "returns"), "-returns")
+        with pytest.raises(ExperimentError, match="must not repeat"):
+            _load(twice)
+
+
 class TestId:
     """Experiment.id: 뜻이 같으면 같고 다르면 다른 ID.
 

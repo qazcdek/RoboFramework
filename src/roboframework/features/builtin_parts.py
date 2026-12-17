@@ -8,6 +8,7 @@ import statistics
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
+from .formula_text import canonical_formula, parse_formula
 from .history import StockHistory
 from .parts import (
     Parameters,
@@ -133,6 +134,32 @@ class TradingValue(StockFeature):
         return _average_trading_value(history, params["days"])
 
 
+class FormulaFeature(StockFeature):
+    """글로 적은 식.
+
+    @doc: knowledge/semantic/design/Features.md#91-실험-파일에-적는-모양
+    """
+
+    name = "formula"
+    parameters = MappingProxyType({"text": ParameterSpec(type=str, to_canonical=canonical_formula)})
+
+    def column(self, params: Parameters) -> str:
+        """식마다 다른 이름."""
+        return parse_formula(params["text"]).column
+
+    def window(self, params: Parameters) -> int:
+        """식이 보는 거래일 수."""
+        return parse_formula(params["text"]).window
+
+    def uses_full_bars(self, params: Parameters) -> bool:
+        """시가·고가·저가가 식에 있으면 참."""
+        return parse_formula(params["text"]).uses_full_bars
+
+    def compute(self, history: StockHistory, params: Parameters) -> float | None:
+        """그날의 값."""
+        return history.evaluate(parse_formula(params["text"]))
+
+
 class UniverseReturn(UniverseFeature):
     """종목군의 지난 수익률의 단순 평균.
 
@@ -225,6 +252,7 @@ for _part in (
     Momentum(),
     Volatility(),
     TradingValue(),
+    FormulaFeature(),
     UniverseReturn(),
     ForwardReturn(),
     ForwardExcessReturn(),

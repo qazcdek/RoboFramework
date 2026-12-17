@@ -416,10 +416,12 @@
 - 2026-12-17: 부스팅 트리, 장치 선택, 결과의 장치 기록을 수락했다(E367, E372). CNN은 예측 크기의 보정과 알파 식 다음에 만든다.
 - 2026-12-17: 학습 기간의 자료(2020-08~2023-05)로 켈리 비중을 쟀다. 선형 모델이 학습에 쓰지 않은 327일에 고른 20종목은 20거래일에 무위험보다 -0.09%(표준편차 4.73%, t -0.08)라 비중이 0이다. 변동성이 가장 낮은 20종목은 +0.63%(t 0.88)로 그대로면 전액, 오차를 감안하면 전액에서 0까지 방법에 따라 갈린다. 부스팅이 현금 44%를 든 것을 문제로 보지 않는다(E373).
 - 2026-12-17: 켈리 범위를 지금 정책과 견줬다(E375, 임시 스크립트, 시도 기록에는 없음). 주식 비중의 위쪽은 μ ÷ σ², 아래쪽은 오차만큼 줄인 값의 절반이다. 우위는 학습 구간을 네 토막으로 나눠 빼 둔 날로 쟀고 선형은 구간마다 20거래일에 1.57, 1.40, 0.41%, 부스팅은 0.27, 0.48, 0.29%(표준오차 1.0~1.4%)다. 비교 기간에는 두 모델 모두 결과가 바뀌지 않았고, 검증 전체에서 부스팅만 12.67%에서 13.33%로 바뀌었다. 아래쪽 값을 비중으로 그대로 쓰면 비교 기간에 선형 +3.66%(현금 40%), 부스팅 +0.66%(현금 87%, 최대 하락 2.6%)다. 앞에서 선형의 우위가 0이라고 잰 것은 시험한 날과 재는 방법이 달라 값이 다르다.
+- 2026-12-17: 예측 크기 보정(I43)의 설계를 한 번 고친 뒤 수락하고 구현을 맡겼다(E379, E387, E389).
 
 ### 결정 사항
 - 없음
 - 켈리 비중은 현금 비중의 상한과 하한을 보는 참고 기준으로만 쓴다(사용자 결정, E375).
+- 예측 크기의 보정은 종목의 몫의 제곱 오차가 뚜렷이 커지지 않으면(짝지은 t가 1 이하) 켠다. 성과로 고르지 않는다. 표준오차는 공개 입출력 타입에 더하지 않고 모델 안에만 둔다(리드가 정함).
 - CNN의 라이브러리는 PyTorch로 한다(사용자 결정, E340).
 - 모델의 입력 타입 `Observation`이 종목마다 숫자 묶음도 받게 넓힌다(사용자 결정, E341).
 - 부스팅의 라이브러리는 XGBoost로 한다(사용자 결정, E346).
@@ -478,6 +480,7 @@
 - 2026-12-17: 알파 식, 알파 쌍의 후보, 지표 선별 검사의 설계를 models에 맡겼다(E332, E338).
 - 2026-12-17: 알파 식과 검사, 쌍 후보의 설계를 받아 평가에 맡겼다(E345).
 - 2026-12-17: 설계를 한 번 고친 뒤 수락하고(E354, E364, E369) 구현을 맡겼다(E370).
+- 2026-12-17: 첫째 부분(시가·고가·저가와 `rank` 없는 알파 식)을 한 번 고친 뒤 수락했다(E380, E383, E385, E388). backtest가 시가·고가·저가를 잇고 있다(E381).
 
 ### 결정 사항
 - 지표를 고를 때 값의 상관, 날마다의 예측력의 상관, 기존 지표를 뺀 예측력에 더해, 타깃과의 선형 관계가 틀어진 데이터만의 상관을 잰다(사용자 결정, E328). 같은 관계를 넣은 가짜 자료와 견준다.
@@ -489,3 +492,19 @@
 - `knowledge/prospective/Roadmap.md`
 - `knowledge/semantic/Reference.md`
 - `reference/research/공개알파목록.md`
+- `knowledge/semantic/design/Features.md`
+- `knowledge/semantic/design/Models.md`
+- `src/roboframework/features/__init__.py`
+- `src/roboframework/features/builtin_parts.py`
+- `src/roboframework/features/formula_text.py`
+- `src/roboframework/features/formula_values.py`
+- `src/roboframework/features/history.py`
+- `src/roboframework/features/parts.py`
+- `src/roboframework/features/series.py`
+- `src/roboframework/models/experiment.py`
+- `src/roboframework/models/part_checks.py`
+- `tests/unit/roboframework/features/test_series.py`
+- `tests/unit/roboframework/features/test_formula_text.py`
+- `tests/unit/roboframework/features/test_formula_values.py`
+- `tests/unit/roboframework/models/test_experiment.py`
+- `tests/unit/roboframework/models/test_part_checks.py`

@@ -140,6 +140,14 @@ class Experiment:
         return max(windows)
 
     @property
+    def uses_full_bars(self) -> bool:
+        """시가·고가·저가가 필요한 통계량을 골랐으면 참."""
+        return any(
+            cast(Feature, find_part(PartKind.FEATURE, choice.name)).uses_full_bars(choice.params)
+            for choice in self.features
+        )
+
+    @property
     def horizon_days(self) -> int:
         """예측 기간(거래일). 다시 고르는 주기이기도 하다."""
         return self._target.horizon_days(self.target.params)

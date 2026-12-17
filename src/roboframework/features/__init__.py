@@ -6,6 +6,7 @@
 """
 
 from . import builtin_parts as _builtin_parts  # 가져오는 것만으로 부품이 등록된다.
+from .formula_text import Formula, FormulaError, parse_formula
 from .history import StockHistory
 from .parts import (
     DataKind,
@@ -79,6 +80,8 @@ __all__ = [
     "ExampleDay",
     "Feature",
     "FeatureDay",
+    "Formula",
+    "FormulaError",
     "ParameterSpec",
     "Parameters",
     "Part",
@@ -95,6 +98,7 @@ __all__ = [
     "compute_features",
     "compute_selected_features",
     "find_part",
+    "parse_formula",
     "register_part",
     "risk_free_name",
     "risk_premium_name",

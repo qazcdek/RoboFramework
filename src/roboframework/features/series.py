@@ -16,7 +16,7 @@ from roboframework.market import Instrument, require_decimal
 
 @dataclass(frozen=True, slots=True, init=False)
 class DailySeries:
-    """종목 하나의 날짜별 원주가 종가, 거래량, 주식 수 배율.
+    """종목 하나의 날짜별 원주가, 거래량, 주식 수 배율. 시가·고가·저가는 없을 수 있다.
 
     @doc: knowledge/semantic/design/Features.md#31-dailyseries
     """
@@ -25,6 +25,9 @@ class DailySeries:
     closes: tuple[float | None, ...]
     volumes: tuple[float | None, ...]
     share_factors: tuple[Fraction, ...]
+    opens: tuple[float | None, ...] | None
+    highs: tuple[float | None, ...] | None
+    lows: tuple[float | None, ...] | None
 
     def __init__(
         self,
@@ -33,6 +36,9 @@ class DailySeries:
         closes: Sequence[Decimal | None],
         volumes: Sequence[Decimal | None],
         share_factors: Sequence[Fraction],
+        opens: Sequence[Decimal | None] | None = None,
+        highs: Sequence[Decimal | None] | None = None,
+        lows: Sequence[Decimal | None] | None = None,
     ) -> None:
         object.__setattr__(self, "days", tuple(days))
         object.__setattr__(self, "closes", _to_floats(closes, "close"))
@@ -51,6 +57,28 @@ class DailySeries:
                 raise TypeError(f"share factor must be Fraction, got {type(factor).__name__}")
             if factor.numerator <= 0:
                 raise ValueError(f"share factor must be positive, got {factor}")
+        given = {"opens": opens, "highs": highs, "lows": lows}
+        for name, values in given.items():
+            prices = None if values is None else _to_floats(values, name.removesuffix("s"))
+            object.__setattr__(self, name, prices)
+        if any(values is not None for values in given.values()):
+            self._check_full_bars()
+
+    def _check_full_bars(self) -> None:
+        if self.opens is None or self.highs is None or self.lows is None:
+            raise ValueError("opens, highs and lows must be all given or all None")
+        if not len(self.days) == len(self.opens) == len(self.highs) == len(self.lows):
+            raise ValueError("opens, highs and lows must have the same length as days")
+        for day, close, *prices in zip(
+            self.days, self.closes, self.opens, self.highs, self.lows, strict=True
+        ):
+            if close is None and prices == [None, None, None]:
+                continue
+            if close is None or None in prices:
+                raise ValueError(f"open, high, low and close must be all given or all None on {day}")
+            open_, high, low = prices
+            if not low <= min(open_, close) <= max(open_, close) <= high:
+                raise ValueError(f"open and close must be between low and high on {day}")
 
 
 class Calendar:
@@ -82,7 +110,11 @@ class AlignedSeries:
     def __init__(self, calendar: Calendar, series: DailySeries) -> None:
         size = len(calendar.days)
         self.closes: list[float | None] = [None] * size
+        self.volumes: list[float | None] = [None] * size
         self.trading_values = [0.0] * size
+        self.opens = _align(calendar, series.days, series.opens)
+        self.highs = _align(calendar, series.days, series.highs)
+        self.lows = _align(calendar, series.days, series.lows)
         self._share_events: list[tuple[int, Fraction]] = []
         for day, close, volume, factor in zip(
             series.days, series.closes, series.volumes, series.share_factors, strict=True
@@ -90,6 +122,7 @@ class AlignedSeries:
             position = calendar.position(day)
             if close is not None and volume is not None:
                 self.closes[position] = close
+                self.volumes[position] = volume
                 self.trading_values[position] = close * volume
             if factor != 1:
                 self._share_events.append((position, factor))
@@ -114,6 +147,28 @@ class AlignedSeries:
             start=Fraction(1),
         )
         return after * float(factor) / before - 1
+
+
+    def share_scales(self) -> list[float]:
+        """첫날 앞의 1주가 그날 몇 주가 되었는지."""
+        events = dict(self._share_events)
+        scale = Fraction(1)
+        scales = []
+        for position in range(len(self.closes)):
+            scale *= events.get(position, 1)
+            scales.append(float(scale))
+        return scales
+
+
+def _align(
+    calendar: Calendar, days: Sequence[date], values: Sequence[float | None] | None
+) -> list[float | None] | None:
+    if values is None:
+        return None
+    aligned: list[float | None] = [None] * len(calendar.days)
+    for day, value in zip(days, values, strict=True):
+        aligned[calendar.position(day)] = value
+    return aligned
 
 
 def align_all(

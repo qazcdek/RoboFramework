@@ -5,6 +5,8 @@
 
 from itertools import islice
 
+from .formula_text import Formula
+from .formula_values import FormulaValues
 from .series import AlignedSeries
 from .windows import MAX_STALE_DAYS
 
@@ -17,6 +19,7 @@ class StockTrack:
 
     def __init__(self, aligned: AlignedSeries) -> None:
         self.aligned = aligned
+        self.formula_values = FormulaValues(aligned)
         self.returns: list[float | None] = []
         for position, close in enumerate(aligned.closes):
             previous = self.reference(position - 1)
@@ -82,6 +85,14 @@ class StockHistory:
         end = self._position + 1
         window = islice(self._track.returns, max(end - days, 0), end)
         return [value for value in window if value is not None]
+
+    def evaluate(self, formula: Formula) -> float | None:
+        """식의 그날 값. 계산할 수 없으면 None."""
+        if formula.window > self.window:
+            raise ValueError(
+                f"a window of {self.window} days is too short for a formula of {formula.window}"
+            )
+        return self._track.formula_values.value(formula, self._position)
 
     def _reference(self, days_ago: int) -> int | None:
         self._require_window(days_ago)

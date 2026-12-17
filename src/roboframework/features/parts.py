@@ -7,7 +7,7 @@ import abc
 import enum
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -51,12 +51,16 @@ class ParameterSpec:
     minimum: float | None = None
     maximum: float | None = None
     choices: tuple[str, ...] = ()
+    # 정해 둔 것 가운데 고르지 않는 글이면, 뜻이 같은 글을 하나로 맞추고 틀리면 ValueError를 낸다.
+    to_canonical: Callable[[str], str] | None = None
 
     def normalize(self, value: object, name: str) -> ParameterValue:
         """뜻이 같은 값을 하나로 맞춘다. 종류나 범위가 틀리면 ValueError."""
         if self.type in (bool, str):
             if not isinstance(value, self.type):
                 raise ValueError(f"{name} must be {self.type.__name__}, got {value!r}")
+            if self.to_canonical is not None:
+                return self.to_canonical(value)
             if self.type is str and value not in self.choices:
                 raise ValueError(f"{name} must be one of {list(self.choices)}, got {value!r}")
             return value
@@ -152,6 +156,10 @@ class Feature(Part):
     @abc.abstractmethod
     def column(self, params: Parameters) -> str:
         """열 이름. 설정값이 다르면 이름도 달라야 한다."""
+
+    def uses_full_bars(self, params: Parameters) -> bool:
+        """시가·고가·저가가 필요하면 참."""
+        return False
 
     @abc.abstractmethod
     def window(self, params: Parameters) -> int:

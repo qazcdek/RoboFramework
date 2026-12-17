@@ -211,6 +211,23 @@ class TestCheckPart:
     ) -> None:
         check_part(find_part(kind, name), [params])
 
+    def test_formula_passes(self) -> None:
+        # 공개 알파 목록 5절의 10개.
+        spread = "(max(high,delay(close,1)) - min(low,delay(close,1)))"
+        texts = [
+            "-ts_max(returns, 20)",
+            "-mean(open/delay(close,1)-1, 20)",
+            "-(delay(close,20)/delay(close,40)-1)",
+            "close/ts_max(high,120)",
+            "log(mean(volume,5)/mean(volume,60))",
+            "ts_rank(volume/mean(volume,20),20) * ts_rank(-(close/delay(close,7)-1),8)",
+            "-correlation(close, volume, 10)",
+            "-mean((close-low)/(high-low), 5)",
+            f"-(mean({spread},5)/mean({spread},60))",
+            "(close-delay(close,60)) / sum(abs(delta(close,1)),60)",
+        ]
+        check_part(find_part(PartKind.FEATURE, "formula"), [{"text": text} for text in texts])
+
     @pytest.mark.parametrize(
         ("body", "message"),
         [

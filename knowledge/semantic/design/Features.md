@@ -16,6 +16,8 @@ src/roboframework/features/
 ├── __init__.py   # series, windows, past의 공개 심볼을 다시 내보냄
 ├── windows.py    # 기간 길이와 종목 수, 통계량 이름
 ├── series.py     # 입력 타입과 거래일에 맞춘 가격
+├── formula_text.py   # 식을 읽고 하나로 맞추기
+├── formula_values.py # 식의 값 계산
 ├── past.py       # 종목군과 통계량(그날까지의 자료)
 └── future.py     # 예측 대상(그날 뒤의 자료)
 ```
@@ -49,7 +51,7 @@ src/roboframework/features/
 
 ### 3.1 DailySeries
 
-[DailySeries](../../../src/roboframework/features/series.py#DailySeries)`(*, days, closes, volumes, share_factors)`는 종목 하나의 일별 자료다. 네 인자는 길이가 같은 순서열이고 같은 자리가 같은 날이다. 튜플로 복사해 담고 만든 뒤 바꿀 수 없다.
+[DailySeries](../../../src/roboframework/features/series.py#DailySeries)`(*, days, closes, volumes, share_factors, opens=None, highs=None, lows=None)`는 종목 하나의 일별 자료다. 인자는 길이가 같은 순서열이고 같은 자리가 같은 날이다. 튜플로 복사해 담고 만든 뒤 바꿀 수 없다.
 
 | 인자 | 항목의 타입 | 뜻 |
 | --- | --- | --- |
@@ -57,8 +59,10 @@ src/roboframework/features/
 | `closes` | `Decimal \| None` | 정규장 **원주가** 종가. 거래가 없던 날은 `None` |
 | `volumes` | `Decimal \| None` | 거래량. 거래가 없던 날은 `None` |
 | `share_factors` | `Fraction` | [주식 수 배율](Backtest.md#42-dailyquote와-주식-수-배율). 사건이 없으면 1. 거래가 없던 날에도 줄 수 있다. |
+| `opens`, `highs`, `lows` | `Decimal \| None` | 정규장 **원주가** 시가, 고가, 저가. 거래가 없던 날은 `None`. 셋을 모두 주거나 모두 주지 않는다. 이것을 쓰는 [식](#9-식으로-적는-통계량)이 있을 때만 필요하다. |
 
-- 종가와 거래량은 `float`로 바꿔 담는다.
+- `float`로 바꿔 담는다. 시가·고가·저가를 주지 않았으면 세 속성은 `None`이다.
+- 시가·고가·저가는 종가와 같은 날에만 있어야 하고 `저가 ≤ 시가, 종가 ≤ 고가`여야 한다. 셋 가운데 일부만 주거나 이를 어기면 `ValueError`다.
 - 타입이 틀리면 `TypeError`. 길이가 다르거나, 날짜가 늘어나지 않거나, 종가와 거래량 가운데 하나만 `None`이거나, 값이 0 이하이면 `ValueError`다. 거래가 없던 날을 앞 종가와 거래량 0으로 채운 자료가 섞이지 않게 하기 위해서다.
 - 거래가 없던 날은 행을 빼도 되고 `None`으로 넣어도 된다. 계산 결과는 같다. 다만 배율이 1이 아닌 날은 거래가 없었어도 행을 넣어야 한다.
 - **시세를 받지 못한 날과 거래가 없던 날을 구분하지 못한다.** 받지 못한 날이 남은 기간은 부르는 쪽이 넣지 않는다.
@@ -281,17 +285,17 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 
 ## 9. 식으로 적는 통계량
 
-에이전트가 코드를 쓰지 않고 알파(종목의 앞날을 짐작하는 지표)를 글로 적어 통계량으로 쓰는 방법이다(M2-T10, E324). **아직 만들지 않은 안이다.** 여기의 새 이름은 코드에 없다. 고른 알파를 검사하고 쌍으로 새 후보를 만드는 일은 [투자 모델 설계 13절](Models.md#13-알파의-검사와-알파-쌍)에 있다.
+에이전트가 코드를 쓰지 않고 알파(종목의 앞날을 짐작하는 지표)를 글로 적어 통계량으로 쓰는 방법이다(M2-T10, E324). 식 읽기와 계산은 만들었다. **종목 사이의 순위 `rank`([9.6](#96-종목-사이의-순위))는 아직 만들지 않은 안이고, 지금은 쓰면 거부한다.** 고른 알파를 검사하고 쌍으로 새 후보를 만드는 일은 [투자 모델 설계 13절](Models.md#13-알파의-검사와-알파-쌍)에 있다.
 
 ### 9.1 실험 파일에 적는 모양
 
-통계량 부품 `formula` 하나를 더한다. 실험 파일의 모양은 그대로다.
+통계량 부품 `formula`([FormulaFeature](../../../src/roboframework/features/builtin_parts.py#FormulaFeature)) 하나다. 실험 파일의 모양은 그대로다.
 
 ```json
 {"name": "formula", "params": {"text": "close / ts_max(high, 120)"}}
 ```
 
-- 설정값의 종류에 **글**을 더한다. 부품이 글을 읽어 [하나로 맞춘 모양](#94-하나로-맞추기와-한도)으로 바꾸고, 실험에는 그 모양이 남는다.
+- 설정값의 종류 가운데 **글**이다([ParameterSpec](../../../src/roboframework/features/parts.py#ParameterSpec)의 `to_canonical`에 [canonical_formula](../../../src/roboframework/features/formula_text.py#canonical_formula)를 준다). 부품이 글을 읽어 [하나로 맞춘 모양](#94-하나로-맞추기와-한도)으로 바꾸고, 실험에는 그 모양이 남는다.
 - 열 이름은 `formula_<맞춘 글의 SHA-256 앞 12자>`다. 화면과 기록에는 이름 옆에 식을 함께 보인다.
 - 지금 있는 실험의 ID는 바뀌지 않는다. 연산자의 계산을 고치면 부품 `formula`의 [판](Models.md#114-부품의-판과-코드)을 올린다.
 
@@ -314,28 +318,36 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | 지난 기간 | `mean`, `sum`, `stddev`, `ts_max`, `ts_min`, `ts_rank`, `decay_linear` `(x, d)`, `correlation`, `covariance` `(x, y, d)` | 그날을 포함한 `d`거래일로 계산한다. `decay_linear`는 오늘에 `d`, 첫날에 1의 무게를 주는 평균이다. `ts_rank`는 그날 값이 기간 안에서 몇 번째인지를 0~1로 낸다(같은 값은 가운데). `stddev`는 표본 표준편차다. |
 
 - `d`는 정수 숫자만 된다. `delay`, `mean`, `sum`, `ts_max`, `ts_min`, `decay_linear`는 1 이상, `ts_rank`와 `stddev`는 2 이상, `correlation`과 `covariance`는 3 이상, 모두 1,000 이하다. 음수와 0일 전은 쓸 수 없고 앞날을 가리키는 연산자가 없으므로, **식으로는 앞날을 볼 수 없다.**
-- **코드로 실행되지 않는다.** 위 문법만 아는 읽기 함수가 연산자의 나무로 바꾸고, 계산기가 그 나무를 따라간다. 파이썬의 `eval`이나 `ast`에 글을 넘기지 않는다. 표에 없는 이름과 글자(점, 대괄호, 따옴표, 대문자 등)는 몇 번째 글자가 틀렸는지 알리며 `ValueError`다.
-- **비교와 조건(`x < y`, `x ? y : z`)은 처음에 넣지 않는다.** 쓰는 알파가 13개 있지만, 가격 단위가 남는 것이 많아 이것만 더해서는 일부만 새로 된다.
+- **코드로 실행되지 않는다.** 위 문법만 아는 읽기 함수 [parse_formula](../../../src/roboframework/features/formula_text.py#parse_formula)`(text) -> `[Formula](../../../src/roboframework/features/formula_text.py#Formula)가 연산자의 나무([Node](../../../src/roboframework/features/formula_text.py#Node))로 바꾸고, 계산기 [FormulaValues](../../../src/roboframework/features/formula_values.py#FormulaValues)가 그 나무를 따라간다. 파이썬의 `eval`이나 `ast`에 글을 넘기지 않는다. 표에 없는 이름과 글자(점, 대괄호, 따옴표, 대문자 등)는 몇 번째 글자가 틀렸는지 알리며 [FormulaError](../../../src/roboframework/features/formula_text.py#FormulaError)(`ValueError`의 하위 클래스)다.
+- **비교와 조건은 따로 두지 않고 있는 연산자로 적는다.** 값이 1이나 0이라 다른 식에 곱할 수 있다. 조건의 값이 비면 전체도 빈다.
 
-**WorldQuant 101 가운데 되는 것.** 업종, 시가총액, 하루 평균 체결가 없이 쓰는 52개를 [논문](https://arxiv.org/abs/1601.00991)의 식으로 하나씩 봤다. 그 가운데 **25개**를 쓸 수 있다(2, 3, 4, 6, 8, 13~17, 20, 22, 26, 30, 33~35, 38, 40, 43, 44, 53~55, 88번). 19개가 `rank`를 쓰고, 9개는 `correlation`이나 `ts_rank` 같은 기간 연산자 **안에서** 쓴다. 25개 모두 시제품으로 계산했다.
+| 뜻 | 적는 글 |
+| --- | --- |
+| `x < y`면 1, 아니면 0 | `max(sign(y-x), 0)` |
+| `x ≤ y`면 1, 아니면 0 | `1 - max(sign(x-y), 0)` |
+| 조건 `c`가 1이면 `a`, 0이면 `b` | `c*a + (1-c)*b` |
 
-- 글자 그대로가 아니라 옮겨 적은 것이 있다. 2번의 `delta(log(volume),2)`는 `log(volume/delay(volume,2))`로, 소수인 기간(88번)은 내림한 정수로, `x^5`는 곱하기로 적는다.
-- 못 쓰는 것의 까닭: 비교와 조건, 210일을 넘는 창(19, 24, 37, 39, 52번), 단위가 다른 값을 더함(18, 28, 101번 등), 2일의 상관(45번), 아직 없는 연산자(`scale`, `product`, `ts_argmax` 등).
+**WorldQuant 101 가운데 되는 것.** 업종, 시가총액, 하루 평균 체결가 없이 쓰는 52개를 [논문](https://arxiv.org/abs/1601.00991)의 식으로 하나씩 봤다. 그 가운데 **31개**를 쓸 수 있다. 바로 되는 것이 25개(2, 3, 4, 6, 8, 13~17, 20, 22, 26, 30, 33~35, 38, 40, 43, 44, 53~55, 88번), 비교와 조건을 위처럼 적으면 되는 것이 6개(7, 10, 68, 92, 95, 99번)다. 앞의 25개는 시제품으로 계산했다. `rank` 없이 지금 되는 것은 7개(6, 7, 26, 35, 43, 53, 54번)다.
 
-[공개 알파 목록](../../../reference/research/공개알파목록.md) 5절의 10개는 모두 써진다. 시제품으로 읽고 가짜 시세로 계산해 확인했다. 창은 그날을 포함해 필요한 거래일 수다.
+- 글자 그대로가 아니라 옮겨 적은 것이 있다. 2번의 `delta(log(volume),2)`는 `log(volume/delay(volume,2))`로, 소수인 기간(68, 88, 92번 등)은 내림한 정수로, `x^5`는 곱하기로 적는다.
+- 못 쓰는 것의 까닭: 가격 단위가 결과에 남음(9, 12, 23번 등), 가격의 차이를 0.05 같은 숫자와 견줌(46, 49, 51번), 210일을 넘는 창(19, 24, 37, 39, 52번), 단위가 다른 값을 더함(18, 28, 101번 등), 2일의 상관(45번), 아직 없는 연산자(`scale`, `product`, `ts_argmax` 등).
 
-| 알파 | 적는 글 | 창 |
-| --- | --- | --- |
-| 복권 성향 | `-ts_max(returns, 20)` | 41 |
-| 밤사이 수익률 | `-mean(open/delay(close,1)-1, 20)` | 41 |
-| 두 번째 달 되돌림 | `-(delay(close,20)/delay(close,40)-1)` | 61 |
-| 고가 근접도 | `close/ts_max(high,120)` | 120 |
-| 거래량 충격 | `log(mean(volume,5)/mean(volume,60))` | 60 |
-| 거래량이 실린 되돌림 | `ts_rank(volume/mean(volume,20),20) * ts_rank(-(close/delay(close,7)-1),8)` | 39 |
-| 가격·거래량 상관 | `-correlation(close, volume, 10)` | 10 |
-| 종가의 하루 안 위치 | `-mean((close-low)/(high-low), 5)` | 5 |
-| 변동성 수축(`TR`은 아래) | `-(mean(TR,5)/mean(TR,60))` | 81 |
-| 추세의 곧음 | `(close-delay(close,60)) / sum(abs(delta(close,1)),60)` | 81 |
+[공개 알파 목록](../../../reference/research/공개알파목록.md) 5절의 10개는 모두 써진다. 창은 그날을 포함해 필요한 거래일 수다.
+
+| 번호 | 알파 | 적는 글 | 창 | 저장한 값의 방향 |
+| --- | --- | --- | --- | --- |
+| 1 | 복권 성향 | `-ts_max(returns, 20)` | 41 | 반대 |
+| 2 | 밤사이 수익률 | `-mean(open/delay(close,1)-1, 20)` | 41 | 반대 |
+| 3 | 두 번째 달 되돌림 | `-(delay(close,20)/delay(close,40)-1)` | 61 | 반대 |
+| 4 | 고가 근접도 | `close/ts_max(high,120)` | 120 | 같음 |
+| 5 | 거래량 충격 | `log(mean(volume,5)/mean(volume,60))` | 60 | 같음 |
+| 6 | 거래량이 실린 되돌림 | `ts_rank(volume/mean(volume,20),20) * ts_rank(-(close/delay(close,7)-1),8)` | 39 | 같음 |
+| 7 | 가격·거래량 상관 | `-correlation(close, volume, 10)` | 10 | 반대 |
+| 8 | 종가의 하루 안 위치 | `-mean((close-low)/(high-low), 5)` | 5 | 반대 |
+| 9 | 변동성 수축(`TR`은 아래) | `-(mean(TR,5)/mean(TR,60))` | 81 | 반대 |
+| 10 | 추세의 곧음 | `(close-delay(close,60)) / sum(abs(delta(close,1)),60)` | 81 | 같음 |
+
+방향이 "반대"인 여섯은 맨 바깥의 `-`가 [맞추며 떨어져](#94-하나로-맞추기와-한도) 저장한 값이 클수록 적은 글의 값은 작다.
 
 `TR`은 `(max(high,delay(close,1)) - min(low,delay(close,1)))`을 그대로 풀어 적는다. 변수는 두지 않는다. 예비로 둔 2일 RSI(단순 평균판)와 60일 궤양 지수의 제곱도 써진다. `rank(ts_max(returns,20)) * rank(volume/mean(volume,60))`처럼 순위끼리 곱하는 조합도 된다.
 
@@ -348,7 +360,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 
 ### 9.4 하나로 맞추기와 한도
 
-읽으면서 뜻이 같은 글을 하나로 맞춘다. 실험 ID는 맞춘 글로 계산한다. 맞춘 글을 다시 읽으면 늘 같은 글이 나온다. 저장한 실험 파일을 다시 읽을 수 있어야 하기 때문이다.
+읽으면서 뜻이 같은 글을 하나로 맞춘다. 실험 ID는 맞춘 글로 계산한다. 맞춘 글을 다시 읽으면 늘 같은 글이 나온다. 저장한 실험 파일을 다시 읽을 수 있어야 하기 때문이다. 그래서 더 바뀌지 않을 때까지 맞춘다.
 
 | 같은 실험이 된다 | 예 |
 | --- | --- |
@@ -356,10 +368,14 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | 더하기, 곱하기, `max`, `min`, `correlation`의 순서 | `volume*close`와 `close*volume` |
 | 줄임말 | `delta(close,5)`와 `close-delay(close,5)` |
 | 숫자끼리의 계산, 빼기와 음수 | `-(close/open)`과 `(-close)/open` |
+| 더하기에 곱하거나 나눈 숫자 | `2*(close/open-high/low)`와 `2*close/open - 2*high/low` |
+| 같은 항을 모은 것 | `returns+returns`와 `2*returns`, `max(close,close)`와 `close` |
 | **맨 바깥에 곱하거나 더한 숫자** | `-returns`, `2*returns`, `returns+1`, `returns` |
 | 맨 바깥이 더하기일 때의 전체 부호와 크기 | `open/close-high/close`와 `high/close-open/close` |
 
-마지막 두 줄은 부호와 크기만 바꿔 새 실험으로 세는 일을 막는다. 방향은 모델이 배운다. 더하기는 계수를 뗀 글이 가장 앞인 항의 계수를 1로 맞춘다. 그래서 위 표의 `-`는 저장할 때 사라지고, 검사 결과가 "클수록 좋은지 나쁜지"를 알려 준다.
+마지막 두 줄은 부호와 크기만 바꿔 새 실험으로 세는 일을 막는다. 방향은 모델이 배운다. 더하기는 계수를 뗀 글이 가장 앞인 항의 계수를 1로 맞춘다. 다른 식에 곱하거나 나누는 더하기도 안쪽을 이렇게 맞추고 숫자는 밖으로 꺼낸다. 그래서 [9.2](#92-문법과-연산자) 표의 여섯은 저장한 값의 방향이 적은 글과 반대다.
+
+**적은 글의 방향으로 보여 주기.** 실험 파일에는 맞춘 글만 남아 원래 방향을 알 수 없다. 그래서 [알파의 검사](Models.md#13-알파의-검사와-알파-쌍)를 만들 때 이렇게 한다. 검사의 제안에는 적은 글과 맞춘 글을 함께 남긴다. 적은 글을 읽을 때 맨 바깥에서 뗀 숫자의 부호를 `Formula`에 담고, 음수였으면 예측력과 다른 알파와의 상관의 부호를 뒤집어 보인다. 계산과 시험한 수는 맞춘 글로 한다.
 
 **막지 못하는 것**: `close/open-1`과 `(close-open)/open`처럼 수학으로 풀어야 같은 식, `x/x`의 약분, 20일을 21일로 바꾼 식. 모든 같은 식을 글만 보고 알아내는 방법은 쓰지 않는다. 대신 검사가 값의 순위 상관으로 찾고([투자 모델 설계 13.2](Models.md#132-검사-항목)), 실험은 [예측의 지문](Backtest.md#64-predictiontable)으로 찾는다.
 
@@ -370,20 +386,32 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | 나무의 깊이 | 16 | 11 |
 | 괄호를 겹친 수(읽는 동안) | 40 | 10 |
 
-한도는 우연에 맞춘 긴 식과, 읽다가 멈추는 글을 막는다. 숫자만 있는 식, 0으로 나누거나 0을 곱하는 식은 거부한다.
+`delta`는 안의 식을 두 번 적은 것과 같아, 겹치면 크기가 겹칠 때마다 두 배가 된다. 그래서 줄임말을 풀어 나무를 만드는 동안에도 마디를 세어 512개(한도의 여덟 배)를 넘으면 바로 거부한다. 맞추며 항이 모여 64개 아래로 줄 수 있는 식을 너무 일찍 버리지 않으려고 넉넉하게 둔다.
+
+한도는 우연에 맞춘 긴 식과, 읽다가 멈추는 글을 막는다. 숫자만 남는 식(`close-close`도), 0으로 나누거나 0을 곱하는 식은 거부한다. 숫자는 분수로 바꿔 분자와 분모가 10¹² 이하여야 한다.
 
 ### 9.5 시세와 빈값
 
 **필요한 변경.** 저장소에는 이미 시가·고가·저가가 있고 [StoredDailyMarketData](Backtest.md#44-storeddailymarketdata)도 읽는다. 수집은 바꾸지 않는다.
 
-| 어디 | 더하는 것 |
-| --- | --- |
-| [DailySeries](#31-dailyseries) | `opens`, `highs`, `lows`. 종가와 같은 원주가다. 기본값은 "주지 않음"이라 지금 쓰는 곳은 그대로 된다. 주면 종가와 같은 날에만 값이 있고 `low ≤ open, close ≤ high`여야 한다. |
-| 실험 | `Experiment.uses_full_bars`: 식이 시가·고가·저가를 쓰면 참 |
-| backtest의 `QuoteHistory` | 세 값의 배열. 2,800종목 × 1,654일에 약 111MB 는다(계산한 값). |
-| backtest의 `daily_series` | `full_bars=False`. 참일 때만 세 값을 넣는다. 안 쓰는 실험을 느리게 하지 않기 위해서다. |
+| 어디 | 더하는 것 | 맡는 곳 |
+| --- | --- | --- |
+| [DailySeries](#31-dailyseries) | `opens`, `highs`, `lows` | models(만듦) |
+| `Experiment.uses_full_bars -> bool` | 고른 통계량 가운데 시가·고가·저가를 쓰는 것이 있으면 참 | models(만듦) |
+| `PastMarketData.daily_series(count=None, *, full_bars=False)` | 참이면 `DailySeries`에 세 값도 넣는다. 거짓이면 지금과 똑같다. 안 쓰는 실험을 느리게 하지 않기 위해서다. | backtest |
+| `QuoteHistory` | 읽은 날의 시가·고가·저가 배열. `full_bars`를 처음 부를 때 만들어도 된다. 2,800종목 × 1,654일이면 약 111MB다(계산한 값). | backtest |
+| 학습과 예측에서 `daily_series`를 부르는 곳 | `full_bars=experiment.uses_full_bars`. 정답(`compute_future_returns`)과 기준 바구니에는 필요 없다. | backtest |
 
-세 값이 없는 자료로 그것을 쓰는 식을 계산하면 빈값이 아니라 `ValueError`다. 모든 종목이 조용히 빠지지 않게 한다.
+backtest가 넘기는 모양은 이렇다. 값은 종가와 같은 [DailyQuote](Backtest.md#42-dailyquote와-주식-수-배율)의 원주가 봉에서 오고, 분할을 미리 반영하지 않는다.
+
+```python
+DailySeries(
+    days=days, closes=closes, volumes=volumes, share_factors=share_factors,
+    opens=opens, highs=highs, lows=lows,  # full_bars일 때만. 거래가 없던 날은 종가처럼 None
+)
+```
+
+세 값이 없는 자료로 그것을 쓰는 식을 계산하면 빈값이 아니라 `ValueError`다. 모든 종목이 조용히 빠지지 않게 한다. 종가와 거래량만 쓰는 식은 backtest를 바꾸지 않아도 지금 된다.
 
 **분할.** 하루의 네 가격은 배율이 같다(배율은 장이 열리기 전에 적용된다). 가격에는 자료 첫날부터 그날까지의 배율을 곱하고 거래량은 나눠 이어 붙인다. 뒤에 일어난 분할은 앞의 값에 들어가지 않는다.
 
@@ -430,8 +458,16 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 
 ### 9.7 계산과 테스트
 
-- 종목마다의 `StockTrack`이 식의 마디와 날마다 값을 한 번만 계산해 둔다. 계산기는 그날이나 그 앞만 읽는다.
-- **시간**(시제품, 순수 파이썬): `rank`가 없는 식은 종목·날마다 2~14마이크로초다. `rank`가 있는 식은 504일 × 200종목에 하나당 0.7~4.9초이고, 순위 종목 고르기에 1초가 한 번 든다. 2,800종목이고 분할 같은 일이 종목마다 7년에 한 번쯤인 가짜 시세로, 12개를 골라 쟀다.
-- 시제품으로 확인한 것: 5절의 10개와 예비 2개는 가짜 시세 60개에서, WorldQuant 25개는 40종목의 가짜 시장에서 9,825개의 값으로, 그날 뒤를 바꿔도, 창만큼만 줘도, 가격과 거래량의 크기를 모든 종목에서 바꿔도 값이 같다.
-- 식은 만들 때마다 자동 검사를 하지 않는다. 부품 `formula`를 위의 10개와, `rank`가 안과 밖에 든 식 몇 개(3, 15, 88번)로 한 번 검사한다. 연산자가 모두 지난 자료만 보면 어떻게 묶어도 그렇기 때문이다.
-- 만들 테스트: 위 10개와 손으로 계산한 값, 거부할 글, 같은 뜻과 다른 뜻의 글, **맞춘 글을 다시 읽어도 같음**(`max`를 겹친 식 포함), 분할과 거래정지, 0으로 나누기, 빈값의 비율, 짧은 창과 긴 자료의 같은 값, 순위 종목의 바뀜과 상장폐지, 순위 종목이 아닌 종목의 순위, 가격 크기의 순위와 분할.
+- 종목마다의 [StockTrack](../../../src/roboframework/features/history.py#StockTrack)이 [FormulaValues](../../../src/roboframework/features/formula_values.py#FormulaValues)를 들고, 기간 연산자 안에서 여러 날에 다시 쓰이는 마디의 값을 한 번만 계산해 둔다. 부품은 `StockHistory.evaluate(formula)`로만 부르고, 식의 창이 부품의 창보다 길면 `ValueError`다. 계산기는 그날이나 그 앞만 읽는다.
+- **시간과 메모리**: 2,800종목의 가짜 시세로 484일을 학습할 때, 위의 10개를 모두 더하면 한 구간이 4.5초에서 10.9초로, 메모리가 약 180MB 는다.
+- `rank`의 시간(시제품): 504일 × 200종목에 식 하나당 0.7~4.9초이고, 순위 종목 고르기에 1초가 한 번 든다. 2,800종목이고 분할 같은 일이 종목마다 7년에 한 번쯤인 가짜 시세로, 12개를 골라 쟀다. WorldQuant 25개는 시제품으로 40종목의 가짜 시장에서 9,825개의 값을 계산해, 그날 뒤를 바꿔도, 창만큼만 줘도, 가격과 거래량의 크기를 모든 종목에서 바꿔도 같은 것을 확인했다.
+- 식은 만들 때마다 자동 검사를 하지 않는다. 부품 `formula`를 위의 10개로 한 번 검사하고, `rank`를 만들면 안과 밖에 든 식 몇 개(3, 15, 88번)를 더한다. 연산자가 모두 지난 자료만 보면 어떻게 묶어도 그렇기 때문이다.
+
+| 테스트 | 확인하는 것 |
+| --- | --- |
+| [features/test_formula_text](../../../tests/unit/roboframework/features/test_formula_text.py) | [9.2](#92-문법과-연산자)~[9.4](#94-하나로-맞추기와-한도): 위 10개와 창, 거부할 글과 틀린 자리, 줄임말을 겹친 글을 1초 안에 거부, 앞날을 가리키는 기간, 같은 뜻과 다른 뜻, 무작위 식 20,000개의 맞춘 글을 다시 읽어도 같음 |
+| [features/test_formula_values](../../../tests/unit/roboframework/features/test_formula_values.py) | [9.5](#95-시세와-빈값): 손으로 계산한 값, 비교와 조건, 거래정지, 0으로 나누기, 기간의 빈값, 그날 뒤를 바꾸거나 창만큼만 줘도 같음, 분할, 값이 빈 종목이 빠지고 다음 종목이 들어옴 |
+| [models/test_part_checks](../../../tests/unit/roboframework/models/test_part_checks.py) | 부품 `formula`가 위 10개로 [자동 검사](#84-자동-검사)를 통과 |
+| [models/test_experiment](../../../tests/unit/roboframework/models/test_experiment.py) | [9.1](#91-실험-파일에-적는-모양): 식을 고른 실험의 창과 ID, 시가·고가·저가가 필요한지, 틀리거나 겹친 식 |
+
+`rank`와 함께 만들 테스트: 순위 종목의 바뀜과 상장폐지, 순위 종목이 아닌 종목의 순위, 나중에 상장한 종목이 앞날의 순위를 바꾸지 않음, 가격 크기의 순위와 분할.

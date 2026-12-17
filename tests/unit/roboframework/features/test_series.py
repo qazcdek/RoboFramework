@@ -69,3 +69,62 @@ class TestDailySeries:
     def test_rejects_wrong_values(self, overrides: dict[str, Any], message: str) -> None:
         with pytest.raises(ValueError, match=message):
             DailySeries(**_fields(**overrides))
+
+
+class TestFullBars:
+    """DailySeries: 시가·고가·저가는 모두 주거나 모두 주지 않는다.
+
+    @doc: knowledge/semantic/design/Features.md#31-dailyseries
+    """
+
+    def test_optional_prices(self) -> None:
+        plain = DailySeries(**_fields())
+        assert plain.opens is plain.highs is plain.lows is None
+        full = DailySeries(
+            **_fields(
+                opens=[Decimal(99), None], highs=[Decimal(101), None], lows=[Decimal(98), None]
+            )
+        )
+        assert (full.opens, full.highs, full.lows) == ((99.0, None), (101.0, None), (98.0, None))
+
+    @pytest.mark.parametrize(
+        ("prices", "message"),
+        [
+            ({"opens": [Decimal(99), None]}, "all given or all None"),
+            (
+                {"opens": [Decimal(99)], "highs": [Decimal(101)], "lows": [Decimal(98)]},
+                "same length",
+            ),
+            (
+                {
+                    "opens": [Decimal(99), Decimal(99)],
+                    "highs": [Decimal(101), None],
+                    "lows": [Decimal(98), None],
+                },
+                "2024-01-03",
+            ),
+            (
+                {"opens": [Decimal(99), None], "highs": [None, None], "lows": [Decimal(98), None]},
+                "2024-01-02",
+            ),
+            (
+                {
+                    "opens": [Decimal(99), None],
+                    "highs": [Decimal("99.5"), None],
+                    "lows": [Decimal(98), None],
+                },
+                "between low and high",
+            ),
+            (
+                {
+                    "opens": [Decimal(99), None],
+                    "highs": [Decimal(101), None],
+                    "lows": [Decimal("99.5"), None],
+                },
+                "between low and high",
+            ),
+        ],
+    )
+    def test_rejects_wrong_prices(self, prices: dict[str, Any], message: str) -> None:
+        with pytest.raises(ValueError, match=message):
+            DailySeries(**_fields(**prices))
