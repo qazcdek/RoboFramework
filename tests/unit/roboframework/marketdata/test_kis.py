@@ -26,6 +26,8 @@ from roboframework.marketdata import (
     UnsupportedRequestError,
 )
 from roboframework.marketdata.kis import (
+    EtfComponent,
+    EtfComponents,
     HttpRequest,
     HttpResponse,
     KisApiError,
@@ -1754,6 +1756,200 @@ def test_security_group_rejects_bad_requests_without_http(
     with pytest.raises(UnsupportedRequestError):
         make_source(environment=KisEnvironment.PAPER).get_security_group(SAMSUNG)
     assert fake.requests == []
+
+
+# ETF 구성 종목
+
+KODEX_200 = Instrument(market=Market.KR, symbol="069500", asset_class=AssetClass.ETF)
+
+
+def _etf_row(symbol: object, weight: object, name: object = "어떤종목") -> dict[str, object]:
+    return {
+        "stck_shrn_iscd": symbol,
+        "hts_kor_isnm": name,
+        "etf_cnfg_issu_rlim": weight,
+        "etf_vltn_amt": "1000",
+    }
+
+
+def _etf_response(count: object, rows: object) -> HttpResponse:
+    return _json(
+        {
+            "rt_cd": "0",
+            "msg_cd": "MCA00000",
+            "output1": {"etf_cnfg_issu_cnt": count},
+            "output2": rows,
+        }
+    )
+
+
+def test_etf_components_are_ordered_by_weight(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """한 번 불러 비중을 0~1로 바꾸고 큰 순서로 준다. 빈 행은 빼고 같은 행은 하나로 둔다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6114-etf-구성-종목
+    """
+    fake.queued = [
+        _etf_response(
+            "4",
+            [
+                _etf_row("042700", "9.50", "한미반도체"),
+                _etf_row("000660", "25.17", "SK하이닉스"),
+                _etf_row("005930", "25.17", "삼성전자"),
+                _etf_row("005930", "25.17", "삼성전자"),
+                _etf_row("", "", ""),
+            ],
+        )
+    ]
+    result = make_source().get_etf_components(KODEX_200)
+    assert result == EtfComponents(
+        component_count=4,
+        components=(
+            EtfComponent(symbol="000660", name="SK하이닉스", weight=Decimal("0.2517")),
+            EtfComponent(symbol="005930", name="삼성전자", weight=Decimal("0.2517")),
+            EtfComponent(symbol="042700", name="한미반도체", weight=Decimal("0.095")),
+        ),
+    )
+    assert not result.components_withheld
+    assert (result.missing_count, result.weight_sum) == (1, Decimal("0.5984"))
+    assert fake.api_requests("FHKST121600C0") == [
+        {
+            "FID_COND_MRKT_DIV_CODE": "J",
+            "FID_INPUT_ISCD": "069500",
+            "FID_COND_SCR_DIV_CODE": "11216",
+        }
+    ]
+    assert (
+        urlsplit(fake.requests[-1].url).path
+        == "/uapi/etfetn/v1/quotations/inquire-component-stock-price"
+    )
+
+
+def test_etf_components_show_that_the_list_is_cut(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """201종목 가운데 30개만 와도 오류가 아니고, 빠진 수와 비중 합으로 알 수 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6114-etf-구성-종목
+    """
+    fake.queued = [_etf_response("201", [_etf_row(f"{i:06d}", "2.5") for i in range(30)])]
+    result = make_source().get_etf_components(KODEX_200)
+    assert (result.component_count, len(result.components)) == (201, 30)
+    assert (result.missing_count, result.weight_sum) == (171, Decimal("0.75"))
+
+
+def test_weight_sum_of_a_mixed_etf_does_not_mean_complete(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """해외 종목이 섞인 ETF는 국내 종목끼리 100%로 온다. 빠진 것은 missing_count로 안다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6114-etf-구성-종목
+    """
+    fake.queued = [_etf_response("21", [_etf_row("005930", "100.00", "삼성전자")])]
+    result = make_source().get_etf_components(KODEX_200)
+    assert len(result.components) == 1
+    assert not result.components_withheld
+    assert (result.missing_count, result.weight_sum) == (20, Decimal(1))
+
+
+@pytest.mark.parametrize("count", [31, 0])
+def test_etf_without_a_list_is_withheld_not_an_error(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, count: int
+) -> None:
+    """목록이 비면(해외 주식 ETF) 오류가 아니라 구성을 알 수 없는 값이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6114-etf-구성-종목
+    """
+    fake.queued = [_etf_response(str(count), [])]
+    result = make_source().get_etf_components(KODEX_200)
+    assert result == EtfComponents(component_count=count, components=())
+    assert result.components_withheld
+    assert (result.missing_count, result.weight_sum) == (count, Decimal(0))
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        _json({"rt_cd": "0", "output2": []}),
+        _etf_response("", []),
+        _etf_response("-1", []),
+        _etf_response(None, []),
+        _etf_response("1", None),
+        _etf_response("1", {}),
+        _etf_response("1", ["005930"]),
+        _etf_response("1", [{}]),
+        _etf_response("1", [_etf_row("005930", "")]),
+        _etf_response("1", [_etf_row("005930", "100.01")]),
+        _etf_response("1", [_etf_row("005930", "-0.01")]),
+        _etf_response("1", [_etf_row("005930", "1", name="")]),
+        _etf_response("2", [_etf_row("005930", "1"), _etf_row("005930", "2")]),
+    ],
+)
+def test_malformed_etf_components_raise(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, response: HttpResponse
+) -> None:
+    """종목 수나 목록이 없거나, 값이 틀리거나, 같은 종목이 다른 값으로 오면 MALFORMED다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6114-etf-구성-종목
+    """
+    fake.queued = [response]
+    with pytest.raises(MarketDataError) as raised:
+        make_source().get_etf_components(KODEX_200)
+    assert raised.value.kind is FailureKind.MALFORMED
+
+
+def test_etf_components_fail_like_other_queries(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """응답 코드가 있는 실패는 코드표의 종류다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6114-etf-구성-종목
+    """
+    fake.queued = [_json(RATE_LIMITED, 500)]
+    with pytest.raises(KisApiError) as raised:
+        make_source().get_etf_components(KODEX_200)
+    assert (raised.value.kind, raised.value.code) == (FailureKind.RATE_LIMIT, "EGW00201")
+
+
+def test_etf_components_reject_bad_requests_without_http(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """모의 환경, 해외 종목, ETF가 아닌 종목은 HTTP를 부르지 않고 거부한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6114-etf-구성-종목
+    """
+    spy = Instrument(market=Market.US, symbol="SPY", asset_class=AssetClass.ETF)
+    with pytest.raises(TypeError):
+        make_source().get_etf_components("069500")  # type: ignore[arg-type]
+    for instrument in (spy, SAMSUNG):
+        with pytest.raises(UnsupportedRequestError):
+            make_source().get_etf_components(instrument)
+    with pytest.raises(UnsupportedRequestError):
+        make_source(environment=KisEnvironment.PAPER).get_etf_components(KODEX_200)
+    assert fake.requests == []
+
+
+def test_etf_component_values_are_checked() -> None:
+    """비중 범위, 종목 수, 순서, 중복을 만들 때 검사한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6114-etf-구성-종목
+    """
+    small = EtfComponent(symbol="005930", name="삼성전자", weight=Decimal("0.1"))
+    large = EtfComponent(symbol="000660", name="SK하이닉스", weight=Decimal("0.2"))
+    with pytest.raises(TypeError):
+        EtfComponent(symbol="005930", name="삼성전자", weight=0.1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        EtfComponent(symbol="005930", name="삼성전자", weight=Decimal("1.1"))
+    for count, components, error in (
+        (True, (), TypeError),
+        (-1, (), ValueError),
+        (1, [small], TypeError),
+        (2, (small, large), ValueError),
+        (2, (small, small), ValueError),
+    ):
+        with pytest.raises(error):
+            EtfComponents(component_count=count, components=components)  # type: ignore[arg-type]
 
 
 # KOSPI 일별 종가

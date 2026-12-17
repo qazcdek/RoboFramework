@@ -31,6 +31,7 @@ from roboframework.market import (
     Market,
     require_aware,
     require_decimal,
+    require_text,
 )
 from roboframework.marketdata.http import (
     HttpRequest,
@@ -111,6 +112,10 @@ _MAX_SPLIT_PERCENT = Decimal("1E+11")
 _STOCK_INFO_TR_ID = "CTPF1002R"
 _STOCK_INFO_PATH = "/uapi/domestic-stock/v1/quotations/search-stock-info"
 _SECURITY_GROUP = re.compile(r"[A-Z]{2}")
+
+_ETF_TR_ID = "FHKST121600C0"
+_ETF_PATH = "/uapi/etfetn/v1/quotations/inquire-component-stock-price"
+_ETF_SCREEN_CODE = "11216"
 
 _INDEX_TR_ID = "FHKUP03500100"
 _INDEX_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
@@ -288,6 +293,72 @@ class KisDailyRecord:
             raise ValueError(f"split_rate must be positive, got {self.split_rate}")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EtfComponent:
+    """ETF가 담은 종목 하나와 공급원이 준 비중(0~1).
+
+    해외 종목이 섞인 ETF는 국내 종목만 오고, 비중은 국내 종목끼리 100%로 맞춘 값이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6114-etf-구성-종목
+    """
+
+    symbol: str
+    name: str
+    weight: Decimal
+
+    def __post_init__(self) -> None:
+        require_text(self.symbol, "symbol")
+        require_text(self.name, "name")
+        if not 0 <= require_decimal(self.weight, "weight") <= 1:
+            raise ValueError(f"weight must be between 0 and 1, got {self.weight}")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EtfComponents:
+    """공급원이 준 ETF 구성. 목록은 비중이 큰 종목만 있거나 비어 있을 수 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6114-etf-구성-종목
+    """
+
+    component_count: int
+    components: tuple[EtfComponent, ...]
+
+    def __post_init__(self) -> None:
+        if isinstance(self.component_count, bool) or not isinstance(self.component_count, int):
+            raise TypeError(
+                f"component_count must be int, got {type(self.component_count).__name__}"
+            )
+        if self.component_count < 0:
+            raise ValueError(f"component_count must not be negative, got {self.component_count}")
+        if not isinstance(self.components, tuple) or not all(
+            isinstance(component, EtfComponent) for component in self.components
+        ):
+            raise TypeError("components must be a tuple of EtfComponent")
+        if len({component.symbol for component in self.components}) != len(self.components):
+            raise ValueError("components must not repeat a symbol")
+        if list(self.components) != sorted(self.components, key=_component_order):
+            raise ValueError("components must be ordered by weight, largest first")
+
+    @property
+    def components_withheld(self) -> bool:
+        """구성을 알 수 없으면 참. 담은 것이 없다는 뜻이 아니다."""
+        return not self.components
+
+    @property
+    def missing_count(self) -> int:
+        """공급원이 말한 구성 종목 수 가운데 목록에 없는 수."""
+        return max(self.component_count - len(self.components), 0)
+
+    @property
+    def weight_sum(self) -> Decimal:
+        """받은 종목의 비중 합. 1이어도 다 받은 것이 아닐 수 있어 missing_count를 함께 본다."""
+        return sum((component.weight for component in self.components), Decimal(0))
+
+
+def _component_order(component: EtfComponent) -> tuple[Decimal, str]:
+    return -component.weight, component.symbol
+
+
 class KisMarketDataSource(MarketDataSource):
     """한국투자증권 시장 데이터 공급원. 국내 주식·ETF의 종목 목록과 시세, KOSPI 종가, 금리를 준다.
 
@@ -424,6 +495,28 @@ class KisMarketDataSource(MarketDataSource):
         if _SECURITY_GROUP.fullmatch(group) is None:
             raise malformed_error(f"invalid security group of {instrument.symbol}: {group!r}")
         return group
+
+    def get_etf_components(self, instrument: Instrument) -> EtfComponents:
+        """국내 상장 ETF가 지금 담은 종목과 비중을 돌려준다. 목록이 전부가 아닐 수 있다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6114-etf-구성-종목
+        """
+        if not isinstance(instrument, Instrument):
+            raise TypeError(f"instrument must be Instrument, got {type(instrument).__name__}")
+        self._require_live("ETF components")
+        self._check_market(instrument.market)
+        if instrument.asset_class is not AssetClass.ETF:
+            raise UnsupportedRequestError(f"{instrument.symbol} is not an ETF")
+        payload = self._query(
+            _ETF_TR_ID,
+            _ETF_PATH,
+            {
+                "FID_COND_MRKT_DIV_CODE": "J",
+                "FID_INPUT_ISCD": instrument.symbol,
+                "FID_COND_SCR_DIV_CODE": _ETF_SCREEN_CODE,
+            },
+        )
+        return _etf_components(instrument.symbol, payload)
 
     def get_kospi_closes(self, start: date, end: date) -> dict[date, Decimal]:
         """start부터 end까지(양 끝 포함) KOSPI 일별 종가를 날짜 순서로 돌려준다.
@@ -968,6 +1061,45 @@ def _split_rate(percent: Decimal) -> Decimal | None:
     if ratio <= 0:
         raise malformed_error(f"prtt_rate leaves no positive price: {percent}")
     return ratio
+
+
+def _etf_components(symbol: str, payload: Mapping[str, object]) -> EtfComponents:
+    output = payload.get("output1")
+    count = output.get("etf_cnfg_issu_cnt") if isinstance(output, dict) else None
+    count = count.strip() if isinstance(count, str) else ""
+    if not (count.isascii() and count.isdigit()):
+        raise malformed_error(f"{_ETF_TR_ID} has no component count for {symbol}")
+    if payload.get("output2") is None:
+        raise malformed_error(f"{_ETF_TR_ID} has no output2")
+    # 같은 종목의 같은 행은 하나로 합친다. 값이 다르면 아래의 검사가 거부한다.
+    components: set[EtfComponent] = set()
+    try:
+        for row in _output_rows(payload):
+            component = _etf_component(row)
+            if component is not None:
+                components.add(component)
+        return EtfComponents(
+            component_count=int(count),
+            components=tuple(sorted(components, key=_component_order)),
+        )
+    except (TypeError, ValueError) as error:
+        raise malformed_error(f"invalid components of {symbol}: {error}") from None
+
+
+def _etf_component(row: object) -> EtfComponent | None:
+    """종목 코드가 빈 행은 종목에 이을 수 없으므로 None."""
+    if not isinstance(row, dict):
+        raise malformed_error(f"response row must be an object, got {type(row).__name__}")
+    symbol, name = row.get("stck_shrn_iscd"), row.get("hts_kor_isnm")
+    if not isinstance(symbol, str) or not isinstance(name, str):
+        raise malformed_error("ETF component has no symbol or name field")
+    if not symbol.strip():
+        return None
+    return EtfComponent(
+        symbol=symbol.strip(),
+        name=name.strip(),
+        weight=_decimal_field(row, "etf_cnfg_issu_rlim") / 100,
+    )
 
 
 def _decimal_field(row: dict[str, object], name: str) -> Decimal:

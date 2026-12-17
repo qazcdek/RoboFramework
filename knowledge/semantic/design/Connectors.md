@@ -176,7 +176,7 @@ src/roboframework/
 
 ### 6.1 한국투자증권 시장 데이터
 
-[roboframework.marketdata.kis](../../../src/roboframework/marketdata/kis.py)에 있다. 한국투자증권 Open API와 종목 마스터 파일로 국내 주식·ETF의 종목 목록, 1분봉, 수정주가 일봉, 증권그룹, KOSPI 일별 종가, CD 91일 금리, 테마·업종을 비롯한 마스터 파일의 원본을 준다. 수집기(M2-T2)가 이 구현으로 매일 분봉을 받는다. 근거 자료는 [국내 주식 시세 API](../../../reference/api/kis/국내주식시세.md)(마스터 파일 주소), [호출 유량 안내](../../../reference/api/kis/호출유량안내.md)(호출 한도), [전체문서 발췌](../../../reference/api/kis/전체문서_국내주식시세발췌.md)(토큰, 기간별 시세, 일별·당일 분봉의 필드), [API 목록](../../../reference/api/kis/API목록.csv)(모의 지원 여부), [실제 응답 확인](../../../reference/api/kis/실제응답확인.md)(실전 키로 부른 결과)이다.
+[roboframework.marketdata.kis](../../../src/roboframework/marketdata/kis.py)에 있다. 한국투자증권 Open API와 종목 마스터 파일로 국내 주식·ETF의 종목 목록, 1분봉, 수정주가 일봉, 증권그룹, KOSPI 일별 종가, CD 91일 금리, 테마·업종을 비롯한 마스터 파일의 원본, ETF의 구성 종목을 준다. 수집기(M2-T2)가 이 구현으로 매일 분봉을 받는다. 근거 자료는 [국내 주식 시세 API](../../../reference/api/kis/국내주식시세.md)(마스터 파일 주소), [호출 유량 안내](../../../reference/api/kis/호출유량안내.md)(호출 한도), [전체문서 발췌](../../../reference/api/kis/전체문서_국내주식시세발췌.md)(토큰, 기간별 시세, 일별·당일 분봉의 필드), [API 목록](../../../reference/api/kis/API목록.csv)(모의 지원 여부), [실제 응답 확인](../../../reference/api/kis/실제응답확인.md)(실전 키로 부른 결과)이다.
 
 #### 6.1.1 만들기
 
@@ -381,6 +381,40 @@ src/roboframework/
 - 받지 못했을 때의 종류는 [6.3](#63-에러-종류)의 마스터 파일 규칙을 따른다.
 - 테마와 업종 파일의 주소와 이름은 공식 예제 [theme_code.py](https://github.com/koreainvestment/open-trading-api/blob/main/stocks_info/theme_code.py), [sector_code.py](https://github.com/koreainvestment/open-trading-api/blob/main/stocks_info/sector_code.py)에서 확인했다(2026-12-17). 실제로 받아 보지는 못했다.
 
+#### 6.1.14 ETF 구성 종목
+
+[KisMarketDataSource.get_etf_components](../../../src/roboframework/marketdata/kis.py#KisMarketDataSource.get_etf_components)`(instrument: Instrument) -> EtfComponents`는 국내 상장 ETF가 지금 담은 종목과 비중을 준다. 테마 ETF가 담은 종목으로 테마를 만드는 데 쓴다. 날짜를 고를 수 없고 지난 날의 구성은 다시 받을 수 없으므로, 부르는 쪽이 받은 시각과 함께 쌓는다.
+
+- ETF 구성종목시세(FHKST121600C0, `GET /uapi/etfetn/v1/quotations/inquire-component-stock-price`)를 인자 `FID_COND_MRKT_DIV_CODE=J`, `FID_INPUT_ISCD=<종목 코드>`, `FID_COND_SCR_DIV_CODE=11216`으로 한 번 부른다. 연속 조회가 없는 API다.
+- [EtfComponent](../../../src/roboframework/marketdata/kis.py#EtfComponent)는 담은 종목 하나다. 만들 때 값을 검사한다.
+
+| 필드 | 타입 | 응답 항목 | 뜻 |
+| --- | --- | --- | --- |
+| `symbol` | `str` | `output2`의 `stck_shrn_iscd` | 종목 코드 |
+| `name` | `str` | `output2`의 `hts_kor_isnm` | 한글 이름 |
+| `weight` | `Decimal` | `output2`의 `etf_cnfg_issu_rlim`(%) | 공급원이 준 비중, 0 이상 1 이하. 응답의 백분율을 100으로 나눈 값이다. **ETF 전체에서 차지하는 비중이 아닐 수 있다.** 해외 종목이 섞인 ETF는 국내 종목만 오고, 비중은 국내 종목끼리 100%로 맞춘 값이다. |
+
+- [EtfComponents](../../../src/roboframework/marketdata/kis.py#EtfComponents)는 받은 구성 전체다. 받은 목록이 전부가 아닐 수 있으므로 다음 값으로 빠진 정도를 알린다.
+
+| 이름 | 타입 | 뜻 |
+| --- | --- | --- |
+| `component_count` | `int` | 공급원이 말한 구성 종목 수(`output1`의 `etf_cnfg_issu_cnt`) |
+| `components` | `tuple[EtfComponent, ...]` | 받은 종목. 비중이 큰 순서이고 비중이 같으면 종목 코드 순서다. 같은 종목은 한 번만 있다. |
+| `components_withheld` | `bool` 속성 | 목록이 비었으면 참. 담은 것이 없다는 뜻이 아니라 **구성을 알 수 없다**는 뜻이다. |
+| `missing_count` | `int` 속성 | `component_count`에서 받은 개수를 뺀 수. 음수면 0이다. |
+| `weight_sum` | `Decimal` 속성 | 받은 종목의 비중 합. 1보다 작으면 목록에 없는 몫이 있다. **1이어도 다 받았다는 뜻이 아니다.** 해외 종목이 섞인 ETF도 1이 되므로 `missing_count`를 함께 본다. |
+
+- 실제 응답으로 확인한 것(2026-12-17, 리드, 일부는 [테마 공급원 조사](../../../reference/research/테마공급원.md)에 있다):
+  - **비중이 큰 30종목까지만 온다.** KODEX 200은 201개 가운데 30개이고 비중 합은 82.12%다. 30은 관찰한 값이므로 코드로 막지 않는다. 더 오면 온 대로 준다.
+  - **해외 주식을 담은 국내 ETF는 구성 종목 수만 오고 목록이 빈다.** TIGER 미국필라델피아반도체나스닥은 수가 31이고 목록이 0개다. 오류가 아니라 `components_withheld`가 참인 정상 값으로 준다.
+  - **해외와 국내 종목을 함께 담은 ETF는 국내 종목만 오고, 비중은 국내 종목끼리 100%로 맞춘 값이다.** TIGER 구글밸류체인은 수가 21인데 목록은 삼성전자 하나이고 비중이 100%다. `missing_count`는 20, `weight_sum`은 1이다.
+  - 국내 상장 ETF 1,201개(레버리지, 채권, 선물 포함)를 모두 불렀을 때 오류, 음수 비중, 100%를 넘는 비중이 없었고 목록은 많아야 30개였다.
+  - 30개보다 적게 담은 ETF도 수와 목록이 다를 수 있다. KODEX 반도체는 수가 22이고 목록이 21개(99.96%)다. 하나는 현금으로 보인다(추정). 그래서 수와 목록이 달라도 오류로 보지 않는다.
+- 확인하지 못한 것: 상장되지 않은 코드의 응답. 수가 0이고 목록이 빈 응답도 정상 값으로 주며 `components_withheld`가 참이다. 이것만으로 그 ETF가 없는지 구성을 주지 않는지 가를 수 없다.
+- 종목 코드가 빈 행은 종목에 이을 수 없으므로 건너뛴다. 빠진 것은 `missing_count`에 드러난다. 같은 종목이 같은 값으로 두 번 오면 하나만 둔다.
+- 형식이 다르면 `MALFORMED`다: `output1`이나 `output2`가 없음, 종목 수가 0 이상의 정수가 아님, 항목이 없음, 이름이 빔, 비중이 숫자가 아니거나 0~100% 밖, 같은 종목의 다른 값. 다른 실패의 종류는 다른 조회와 같다([6.3](#63-에러-종류)).
+- 실전만 된다(모의투자 미지원). 모의 환경, 국내가 아닌 종목, ETF가 아닌 종목은 HTTP를 부르기 전에 `UnsupportedRequestError`다. `Instrument`가 아니면 `TypeError`다.
+
 ### 6.2 공공데이터포털 일봉(원주가)
 
 [roboframework.marketdata.datagokr](../../../src/roboframework/marketdata/datagokr.py)에 있다. 공공데이터포털의 금융위원회 시세정보로 하루치 KOSPI·KOSDAQ 주식과 ETF 전종목의 원주가 일봉을 준다. 근거 자료는 [금융위원회 시세정보](../../../reference/api/data-go-kr/금융위원회_시세정보.md)다.
@@ -584,7 +618,7 @@ src/roboframework/
 | [llm/test_client](../../../tests/unit/roboframework/llm/test_client.py) | [4. LLM 연결](#4-llm-연결): 메시지와 사용량 검사, 사용량 더하기, `complete`의 입력 검사와 결과 검사, 실패 사용량, 증권사 패키지를 가져오지 않음 |
 | [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호 |
 | [marketdata/test_source](../../../tests/unit/roboframework/marketdata/test_source.py) | [6. 시장 데이터 연결](#6-시장-데이터-연결): 종목 조회, 봉 조회의 입력 검사와 결과 검사, 예외의 종류와 코드([6.3](#63-에러-종류)) |
-| [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 거부된 토큰을 한 번만 새로 받기, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 원본과 종목 목록, 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI 종가와 CD 91일 금리의 나눠 부르기, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다. |
+| [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 거부된 토큰을 한 번만 새로 받기, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 원본과 종목 목록, 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI 종가와 CD 91일 금리의 나눠 부르기, ETF 구성 종목과 목록이 비거나 덜 온 때, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다. |
 | [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, `send_request`의 종류와 키 숨기기, 키 검사 |
 | [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |
 | [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분과 종류. 가짜 HTTP만 쓴다. |
