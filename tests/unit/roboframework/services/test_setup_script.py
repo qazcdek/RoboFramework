@@ -16,7 +16,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[4]
 SCRIPT = REPO / "deploy" / "setup.sh"
 # 글을 다루기만 하는 명령은 진짜를 쓴다. 나머지는 가짜가 없으면 없는 명령이다.
-REAL_TOOLS = "awk bash cat chmod cp df dirname grep head mkdir mv readlink rm sed stat tr".split()
+REAL_TOOLS = "awk bash cat chmod cp date df dirname grep head mkdir mv readlink rm sed stat tail tr".split()
 SECRETS = {
     "KIS_APP_KEY": "app-key-value",
     "KIS_APP_SECRET": "app-secret-value",
@@ -35,6 +35,8 @@ class Computer:
         self.data_dir = folder / "data"
         self.repo = folder / "repo"
         self.calls = folder / "calls"
+        self.code: int | None = None
+        self.state_file = self.home / ".local/state/roboframework/setup-install.log"
         for path in (self.bin, self.root, self.home, self.data_dir, self.repo / "deploy"):
             path.mkdir(parents=True)
         for name in REAL_TOOLS:
@@ -111,7 +113,7 @@ class Computer:
                 break
             screen += chunk
         os.close(leader)
-        process.wait(timeout=60)
+        self.code = process.wait(timeout=60)
         return screen.decode()
 
     def check(self, *args: str) -> dict[str, object]:
@@ -619,3 +621,151 @@ def _mac(folder: Path) -> Computer:
     mac.command("brew", "exit 0")
     mac.command("uv", "echo uv")
     return mac
+
+
+def _without_uv(computer: Computer) -> None:
+    """uv와 라이브러리만 빠진 컴퓨터. 설치 스크립트(sh)를 돌리면 uv가 생긴다."""
+    _install_all(computer)
+    (computer.bin / "uv").unlink()
+    later = computer.bin.parent / "uv.later"
+    later.write_text(f'#!/bin/bash\necho "uv $*" >> "{computer.calls}"\n')
+    later.chmod(0o755)
+    computer.command("sh", f'cp "{later}" "{computer.bin}/uv"')
+
+
+def _called(computer: Computer) -> list[str]:
+    return computer.calls.read_text().splitlines() if computer.calls.exists() else []
+
+
+def test_install_runs_the_steps_in_order_after_consent(ubuntu: Computer) -> None:
+    """동의하면 보여 준 명령을 차례로 하고, 한 일을 적은 뒤 다시 확인한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#95-설치
+    """
+    _without_uv(ubuntu)
+
+    screen = ubuntu.run_on_terminal("y", "install")
+
+    assert ubuntu.code == 0, screen
+    assert "# uv 설치" in screen and "$ curl -LsSf https://astral.sh/uv/install.sh | sh" in screen
+    assert "이대로 할까? [y/N]" in screen
+    assert screen.index("설치를 마쳤다") < screen.index("모두 준비되었다")
+    called = _called(ubuntu)
+    installed = called.index("uv sync --locked --extra cnn --extra trees")
+    assert called.index("sh ") < installed
+    steps = [line.split()[1:3] for line in ubuntu.state_file.read_text().splitlines()]
+    assert steps == [["uv", "done"], ["engine", "done"]]
+
+
+def test_install_without_consent_runs_nothing(ubuntu: Computer) -> None:
+    """동의하지 않으면 아무 명령도 하지 않고 적지도 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#95-설치
+    """
+    _without_uv(ubuntu)
+
+    screen = ubuntu.run_on_terminal("", "install")
+
+    assert ubuntu.code == 1
+    assert "설치하지 않았다." in screen
+    assert not any(line.split()[0] in {"sh", "sudo"} for line in _called(ubuntu))
+    assert not ubuntu.state_file.exists()
+
+
+def test_failed_step_stops_the_install_and_is_shown_next_time(ubuntu: Computer) -> None:
+    """명령 하나가 실패하면 그 뒤를 하지 않고, 다음 설치가 지난 일을 보여 주며 남은 것부터 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#95-설치
+    """
+    _without_uv(ubuntu)
+    ubuntu.command("systemctl", 'case "$1" in is-enabled) exit 1 ;; *) exit 0 ;; esac')
+
+    screen = ubuntu.run_on_terminal("y", "install")
+
+    assert ubuntu.code == 1
+    assert "[관리자 권한" in screen
+    assert "실패: sudo systemctl enable --now docker.service containerd.service" in screen
+    assert "여기서 멈췄다" in screen
+    assert not any(line.startswith("sh") for line in _called(ubuntu))
+    assert ubuntu.state_file.read_text().split()[1:3] == ["docker_boot", "failed"]
+
+    again = ubuntu.run_on_terminal("", "install")
+    assert "지난 설치에서 한 일" in again and "docker_boot 실패" in again
+
+
+def test_docker_group_step_ends_waiting_for_login(ubuntu: Computer) -> None:
+    """docker 그룹에 넣으면 다시 로그인해야 하므로 3으로 끝나고 이어서 하라고 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#95-설치
+    """
+    _install_all(ubuntu)
+    grouped = ubuntu.home.parent / "grouped"
+    ubuntu.command(
+        "docker",
+        'case "$1 $2" in "--version "*) echo "Docker version 29.1.0, build x" ;; '
+        '"compose version") echo 5.0.1 ;; "info "*) exit 1 ;; esac',
+    )
+    ubuntu.command(
+        "id",
+        f'case "$1" in -u) echo 1000 ;; -un) echo me ;; '
+        f'*) if [ -e "{grouped}" ]; then echo me sudo docker; else echo me sudo; fi ;; esac',
+    )
+    ubuntu.command("sudo", f': > "{grouped}"')
+
+    screen = ubuntu.run_on_terminal("y", "install")
+
+    assert ubuntu.code == 3, screen
+    assert "sudo usermod -aG docker me" in _called(ubuntu)
+    assert "[기다림] Docker 쓰기" in screen
+    assert "다시 로그인하거나 다시 켠 뒤" in screen
+
+
+def test_driver_installed_in_this_boot_waits_for_a_restart(ubuntu: Computer) -> None:
+    """드라이버를 깔고 다시 켜지 않았으면 다시 켜기를 기다리고, 다시 켠 뒤에는 그 말을 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#95-설치
+    """
+    _install_all(ubuntu)
+    (ubuntu.bin / "nvidia-smi").unlink()
+    ubuntu.file("proc/sys/kernel/random/boot_id", "boot-1\n")
+    ubuntu.command("sudo", "exit 0")
+
+    screen = ubuntu.run_on_terminal("y", "install")
+
+    assert ubuntu.code == 3, screen
+    assert "sudo ubuntu-drivers install" in _called(ubuntu)
+    found = ubuntu.check()
+    assert (found["status"]["driver"], found["restart"], found["code"]) == (
+        "waiting", "reboot", 3
+    )
+
+    ubuntu.file("proc/sys/kernel/random/boot_id", "boot-2\n")
+    found = ubuntu.check()
+    assert found["status"]["driver"] != "waiting" and found["restart"] == "none"
+
+
+def test_install_needs_a_person_at_a_terminal(ubuntu: Computer) -> None:
+    """터미널이 아니거나 --json이면 설치하지 않고 2로 끝난다.
+
+    @doc: knowledge/semantic/design/Deploy.md#95-설치
+    """
+    _without_uv(ubuntu)
+
+    for args in (("install",), ("install", "--json")):
+        result = ubuntu.run(*args)
+        assert result.returncode == 2
+        assert "터미널" in result.stderr
+    assert not any(line.split()[0] in {"sh", "sudo"} for line in _called(ubuntu))
+
+
+def test_install_on_a_ready_computer_asks_nothing(ubuntu: Computer) -> None:
+    """설치할 것이 없으면 묻지 않고 확인 결과만 보인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#95-설치
+    """
+    _install_all(ubuntu)
+
+    screen = ubuntu.run_on_terminal("", "install")
+
+    assert ubuntu.code == 0
+    assert "모두 준비되었다" in screen and "이대로 할까" not in screen

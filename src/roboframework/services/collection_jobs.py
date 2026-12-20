@@ -25,7 +25,7 @@ from roboframework.marketdata.kis import (
     KisMarketDataSource,
     KisMasterFile,
 )
-from roboframework.services.collection import BreakPoint, CollectionInterrupted
+from roboframework.services.collection import BreakPoint, CollectionInterrupted, RetrySoon
 from roboframework.services.collection_settings import CollectionJob, CollectionSettings
 from roboframework.services.collection_state import CollectionState, service_folder
 from roboframework.services.runner import LOGGER_NAME
@@ -79,6 +79,8 @@ _LABELS = {name: label for stages in STAGE_LABELS.values() for name, label in st
 _FILE_SERVER_STAGES = frozenset(
     {*STAGE_LABELS[CollectionJob.MASTER_FILES], MEMBERS_STAGE, ETF_LIST_STAGE}
 )
+# 사용자가 고치거나 한도가 풀려야 하는 멈춤. 아직 묻지 않은 ETF가 남아도 곧 다시 하지 않는다.
+_WAIT_LONG_KINDS = frozenset({FailureKind.AUTH, FailureKind.DAILY_LIMIT, FailureKind.STORAGE})
 _OTHER_NETWORK = (
     " 이 네트워크가 파일 서버를 막고 있을 수 있다."
     " 다른 네트워크(예: 휴대전화 핫스팟)에 연결하고 서비스를 다시 켠다."
@@ -141,8 +143,14 @@ def build_jobs(
 
     def collect_etf_components() -> str | None:
         guard = FailureGuard(collector=ETF_LIST_STAGE, stops=StopLog(data_dir), **common)
-        source = _EtfSource(kis, guard, EtfComponentStore(data_dir), today)
-        result = EtfComponentCollector(source=source, data_dir=data_dir, **common).collect()
+        store = EtfComponentStore(data_dir)
+        source = _EtfSource(kis, guard, store, today)
+        try:
+            result = EtfComponentCollector(source=source, data_dir=data_dir, **common).collect()
+        except CollectionStopped as stopped:
+            if stopped.record.kind not in _WAIT_LONG_KINDS and _has_unasked_etfs(store, today()):
+                raise RetrySoon(f"{stopped.record.collector} {stopped.reason}") from stopped
+            raise
         count = len(result.remaining)
         return f"{result.day}에 받지 못한 ETF: {count}개" if count else None
 
@@ -281,6 +289,16 @@ def _index_members(
         Instrument(market=_MARKET, symbol=symbol, asset_class=AssetClass.STOCK)
         for symbol in state.members
     ]
+
+
+def _has_unasked_etfs(store: EtfComponentStore, day: date) -> bool:
+    """그날 받기로 한 ETF 가운데 아직 한 번도 묻지 않은 것이 있으면 참. 실패한 것은 물은 것이다."""
+    try:
+        etfs = store.read_etfs(_MARKET, day)
+        return bool(etfs) and not set(etfs) <= set(store.read_day(_MARKET, day))
+    except (OSError, StorageError, ValueError) as error:
+        _LOG.warning("%s의 ETF 기록을 읽을 수 없다: %s", day, type(error).__name__)
+        return False
 
 
 def _late_text(late: Iterable[str]) -> str | None:

@@ -16,7 +16,7 @@ from roboframework.features import (
 )
 from roboframework.market import AssetClass, Instrument, Market
 
-from ._portfolio_rules import Band, Selection, apply_rules, equal_share, to_share
+from ._portfolio_rules import Band, Selection, apply_rules, equal_share, hold_all, to_share
 from .hyperparameters import (
     BAND_LOWER,
     BAND_UPPER,
@@ -154,19 +154,20 @@ class CostAwareTopEqualStrategy(_BuiltinStrategy):
         return (*_BAND_PARAMETERS, UNCALIBRATED, EXIT_RANK_MULTIPLE)
 
     def _decide(self, inputs: PortfolioInputs) -> PortfolioDecision:
+        if not inputs.is_calibrated and self._skips():
+            return hold_all(inputs)
         share = equal_share(self._slots)
         return apply_rules(
             inputs, self._selection(inputs), lambda seated: dict.fromkeys(seated, share), self._band()
         )
 
+    def _skips(self) -> bool:
+        return UncalibratedUse(self.settings[UNCALIBRATED.name]) is UncalibratedUse.SKIP
+
     def _selection(self, inputs: PortfolioInputs) -> Selection:
         allowed = frozenset(inputs.observation.features)
         if inputs.is_calibrated:
             return _cost_selection(inputs, allowed, self._slots)
-        if UncalibratedUse(self.settings[UNCALIBRATED.name]) is UncalibratedUse.SKIP:
-            return Selection(
-                scores={}, buyable=frozenset(), holdable=frozenset(), switch_margin=None, slots=0
-            )
         predictions = inputs.forecast.predictions if inputs.forecast is not None else {}
         positive = frozenset(
             item for item in allowed if item in predictions and predictions[item].value > 0

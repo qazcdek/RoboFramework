@@ -91,6 +91,13 @@
 - 2026-12-20: Ubuntu에서 수집 구성(`deploy/compose.collection.yaml`)을 처음 실제로 띄웠다(E530). `.env`에 `ROBOFRAMEWORK_COLLECTION_USER=1000:1000`을 더했고, 이미지 빌드와 healthy까지 되었으며 `status`가 테마·업종 파일 4개를 받은 것을 보였다. 2026-12-18의 테마·업종 파일은 빠졌다.
 - 2026-12-20: 사용자가 M2를 Ubuntu에서 이어서 하라고 해(E534) 자율 실행을 다시 켜고, 남은 일을 infra에 다시 맡겼다(E535). 1분봉은 나중에 켠다(E536). 리드가 이 컴퓨터에서 `choose_device`로 PyTorch와 XGBoost 모두 CUDA를 쓰는 것과 RTX 5070 Ti에서 행렬 곱이 도는 것을 확인했다(I45의 일부. 모델 학습과 추론은 아직).
 - 2026-12-20: infra가 이미지 둘(수집 0.3GB, GPU 6.2GB), `gpu-check`, 실험 구성(`compose.experiments.yaml`), `setup.sh install`, ETF를 5분 뒤 다시 묻기를 보고하고(E541) 평가자가 수락 권고했다(E542). 사용자가 다시 묻기의 예외와 새 모양을 확정해(E545) 수락했다(E547). 남은 확인: 컴퓨터를 실제로 다시 켜 수집이 이어지는지, 진짜 데이터로 실험을 컨테이너에서 끝까지 돌리는 것(`Deploy.md` 11절). 실험과 컨테이너의 경로를 `setup.sh`가 채우는 일은 I55로 올렸다.
+- 2026-12-20: 리드가 전체 검사에서 포인터 14건 실패를 찾아 수락을 바로잡고 돌려보냈다(E549). infra가 9건을 고치고 남은 5건을 막힘으로 올려(E550), 리드가 아래 포인터 확인 줄을 적었다. 원래 `@doc`이 있던 통합 테스트 심볼에 `Deploy.md` 7.2절이 문서 쪽 포인터를 새로 단 것이고 동작은 같다.
+- 포인터 확인: knowledge/semantic/design/Deploy.md → tests/integration/test_compose.py#run_docker: 7.2절이 통합 테스트의 도움 함수를 가리키게 함(E549), 동작은 같음
+- 포인터 확인: knowledge/semantic/design/Deploy.md → tests/integration/test_compose.py#ComposeProject: 7.2절이 통합 테스트의 도움 함수를 가리키게 함(E549), 동작은 같음
+- 포인터 확인: knowledge/semantic/design/Deploy.md → tests/integration/test_compose.py#compose_project: 7.2절이 통합 테스트의 도움 함수를 가리키게 함(E549), 동작은 같음
+- 포인터 확인: knowledge/semantic/design/Deploy.md → tests/integration/test_compose.py#test_services_run_healthy_as_non_root: 7.2절 표가 테스트를 링크함, 검증 내용은 같음
+- 포인터 확인: knowledge/semantic/design/Deploy.md → tests/integration/test_compose.py#test_killed_service_process_is_restarted: 7.2절 표가 테스트를 링크함, 검증 내용은 같음
+- 2026-12-20: 평가자가 포인터 고침을 수락 권고해(E552) 수락하고(E553) 이미지 둘부터의 결과를 함께 커밋했다.
 ### 결정 사항
 - 없음
 - 한국투자증권 시세 구현의 공개 인터페이스를 그대로 받고, 종목 목록은 주식과 ETF만, 락 구분과 분할 비율은 M2-T3에서 별도 메서드로 낸다(사용자 결정, E131, S16).
@@ -759,6 +766,7 @@
 - 2026-12-17: 포트폴리오 설계를 한 번 반려한 뒤 수락했다(E480, E505). 평가자가 규칙을 따로 만들어 28,800일을 흉내 냈고 비중의 합이 늘 1이었다. 사용자가 정할 네 가지는 1일 실험의 숫자와 함께 묻는다.
 - 2026-12-20: 사용자가 9절의 남은 셋을 정했다. 예측을 쓰지 않는 포트폴리오는 늘 주식을 담고(E537, S35), 비중을 줄이는 기준과 크기를 믿을 수 없는 모델을 쓰는 법은 하이퍼파라미터로 두어 강화학습이 행동으로 고른다(E538, S34가 S28을 대체). models에 맡겼다(E539).
 - 2026-12-20: models가 포트폴리오 전략의 공통 모양, 비용 기준, 저변동성·시장 전체·예측 크기 비중 전략, 하이퍼파라미터를 밝히는 모양을 보고하고(E540) 평가자가 수락 권고했다(E542). 사용자가 공개 인터페이스를 확정하고 skip의 동작만 바꿔(E544) 수락하고(E546) 고침을 맡겼다(E548).
+- 2026-12-20: models가 skip이면 지금 종목을 그대로 두게 고치고(E551) 평가자가 수락 권고해(E552) 수락했다(E554). 다음은 `Portfolio.md` 8절의 3(자금 배분이 `kept`의 주식 수를 그대로 둠), 4(백테스트가 전략을 부르고 지금 정책과 견줌), 7(명세)이다.
 ### 결정 사항
 - 비용을 못 버는 매매는 새로 사는 기준을 먼저 만들고, 목표 비중으로 조금씩 옮기는 매매를 더해 각각의 효과를 잰다(사용자 결정, E464).
 - 합친 예측을 비용 기준에 쓸 때는 순위 평균이 아니라 예측값의 순서로 종목을 세운다. 갈아타기가 값의 차이를 비용과 견주기 때문이다(리드가 정함).

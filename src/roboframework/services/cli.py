@@ -1,4 +1,4 @@
-"""서비스 실행기의 명령줄: `run <서비스>`, `healthcheck`, `status`.
+"""서비스 실행기의 명령줄: `run <서비스>`, `healthcheck`, `status`, `gpu-check`.
 
 @doc: knowledge/semantic/design/Deploy.md#6-명령줄
 """
@@ -24,6 +24,7 @@ from roboframework.services.runner import (
 EXIT_UNHEALTHY = 1
 EXIT_BAD_SETTINGS = 2
 EXIT_DATA_FOLDER_IN_USE = 3
+EXIT_GPU_UNUSABLE = 1
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 
 _logger = logging.getLogger(LOGGER_NAME)
@@ -45,6 +46,8 @@ def main(
         return _run(ServiceRole(args.role), env, stop)
     if args.command == "status":
         return _status(env)
+    if args.command == "gpu-check":
+        return _gpu_check(as_json=args.json)
     return _healthcheck(env)
 
 
@@ -68,6 +71,10 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("role", choices=[role.value for role in ServiceRole])
     commands.add_parser("healthcheck", help="exit 0 if the heartbeat is fresh")
     commands.add_parser("status", help="show what the collection service has collected")
+    gpu = commands.add_parser(
+        "gpu-check", help="exit 0 if PyTorch and XGBoost both compute on an NVIDIA GPU"
+    )
+    gpu.add_argument("--json", action="store_true", help="write one JSON object")
     return parser
 
 
@@ -127,6 +134,15 @@ def _status(environ: Mapping[str, str]) -> int:
         return EXIT_BAD_SETTINGS
     print(describe_status(data_dir, jobs, datetime.now(UTC)))
     return 0
+
+
+def _gpu_check(*, as_json: bool) -> int:
+    # 학습 라이브러리는 이 명령에서만 가져온다.
+    from roboframework.services.gpu_check import describe, run_checks
+
+    results = run_checks()
+    print(describe(results, as_json=as_json))
+    return 0 if all(result.usable for result in results) else EXIT_GPU_UNUSABLE
 
 
 def _healthcheck(environ: Mapping[str, str]) -> int:

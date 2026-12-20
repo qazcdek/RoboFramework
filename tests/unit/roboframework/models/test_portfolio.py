@@ -435,11 +435,38 @@ class TestUncalibrated:
         decision = strategy.decide(_inputs(as_of, self.PREDICTIONS, {"C": 50}, calibrated=False))
         assert decision.reasons[_stock("C")] is DecisionReason.SELL
 
-    def test_skip_sells_everything(self, as_of: datetime) -> None:
+    def test_skip_keeps_holdings(self, as_of: datetime) -> None:
         strategy = _top().with_settings({"uncalibrated": "skip"})
-        decision = strategy.decide(_inputs(as_of, self.PREDICTIONS, {"A": 25}, calibrated=False))
+        # G는 예측이 0 이하이고 Z는 종목군에 없지만 팔지 않는다. 비어 있는 자리도 채우지 않는다.
+        decision = strategy.decide(
+            _inputs(as_of, self.PREDICTIONS, {"A": 25, "G": 30, "Z": 10}, calibrated=False)
+        )
+        assert _percent(decision) == {"A": 25, "G": 30, "Z": 10, "cash": 35}
+        assert _names(decision.kept) == {"A", "G", "Z"}
+        assert set(decision.reasons.values()) == {DecisionReason.KEEP}
+        assert decision.moving == {}
+
+    def test_skip_without_holdings_stays_cash(self, as_of: datetime) -> None:
+        strategy = _top().with_settings({"uncalibrated": "skip"})
+        decision = strategy.decide(_inputs(as_of, self.PREDICTIONS, {}, calibrated=False))
         assert _percent(decision) == {"cash": 100}
-        assert decision.reasons == {_stock("A"): DecisionReason.SELL}
+        assert decision.kept == frozenset()
+        assert decision.reasons == {}
+
+    def test_skip_keeps_moving_marks(self, as_of: datetime) -> None:
+        strategy = _top().with_settings({"uncalibrated": "skip"})
+        inputs = _inputs(
+            as_of,
+            self.PREDICTIONS,
+            {"A": 10, "B": 30},
+            calibrated=False,
+            moving={"A": Moving.BUYING, "B": Moving.SELLING, "C": Moving.BUYING},
+        )
+        decision = strategy.decide(inputs)
+        assert _percent(decision) == {"A": 10, "B": 30, "cash": 60}
+        assert {item.symbol: mark for item, mark in decision.moving.items()} == {
+            "A": Moving.BUYING, "B": Moving.SELLING
+        }
 
     def test_calibrated_ignores_setting(self, as_of: datetime) -> None:
         strategy = _top().with_settings({"uncalibrated": "skip"})

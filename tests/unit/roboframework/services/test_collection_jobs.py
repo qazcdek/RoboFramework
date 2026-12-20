@@ -18,7 +18,7 @@ from roboframework.collector import CollectionStopped
 from roboframework.market import Market
 from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.http import HttpRequest, HttpResponse
-from roboframework.services.collection import BreakPoint, CollectionInterrupted
+from roboframework.services.collection import BreakPoint, CollectionInterrupted, RetrySoon
 from roboframework.services.collection_jobs import build_jobs
 from roboframework.services.collection_settings import CollectionJob, CollectionSettings
 from roboframework.services.collection_state import CollectionState
@@ -54,6 +54,7 @@ class FakeServer:
         self.broken_etf = False
         self.etfs = ["069500"]
         self.down_etfs: set[str] = set()
+        self.down_kind = FailureKind.TRANSIENT
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         url = urllib.parse.urlsplit(request.url)
@@ -77,7 +78,7 @@ class FakeServer:
             return self._raw(name, query)
         if name == "inquire-component-stock-price":
             if query["FID_INPUT_ISCD"] in self.down_etfs:
-                raise MarketDataError("timed out", kind=FailureKind.TRANSIENT)
+                raise MarketDataError("down", kind=self.down_kind)
             row = {
                 "stck_shrn_iscd": "005930",
                 "hts_kor_isnm": "삼성전자",
@@ -299,7 +300,9 @@ def test_etf_without_components_is_asked_again(service: Service) -> None:
 
 
 def test_etfs_left_by_a_stop_are_received_by_the_next_run(service: Service) -> None:
-    """둘이 실패해 멈추면 나머지가 남고, 같은 날 다시 부르면 실패한 것보다 먼저 받는다.
+    """둘이 실패해 멈추면 나머지가 남아 곧 다시 하고, 다시 부르면 실패한 것보다 먼저 받는다.
+
+    실패한 것만 남으면 곧 다시 하지 않고 멈춤을 그대로 알린다.
 
     @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
     """
@@ -307,8 +310,10 @@ def test_etfs_left_by_a_stop_are_received_by_the_next_run(service: Service) -> N
     service.server.down_etfs = {"E1", "E2"}
     store, today = EtfComponentStore(service.data_dir), date(2020, 1, 7)
 
-    with pytest.raises(CollectionStopped):
+    with pytest.raises(RetrySoon) as soon:
         service.jobs[ETF]()
+    assert soon.value.problem == "etf_component TRANSIENT"
+    assert isinstance(soon.value.__cause__, CollectionStopped)
     assert store.pending(KR, today) == ("E1", "E2", "E3", "E4")
 
     with pytest.raises(CollectionStopped):
@@ -317,6 +322,22 @@ def test_etfs_left_by_a_stop_are_received_by_the_next_run(service: Service) -> N
 
     service.server.down_etfs = set()
     assert service.jobs[ETF]() is None
+
+
+def test_stop_that_the_user_must_fix_is_not_retried_soon(service: Service) -> None:
+    """묻지 않은 ETF가 남아도 키 오류처럼 사용자가 고칠 멈춤이면 곧 다시 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+    service.server.etfs = ["E1", "E2", "E3"]
+    service.server.down_etfs = {"E1"}
+    service.server.down_kind = FailureKind.AUTH
+
+    with pytest.raises(CollectionStopped) as stopped:
+        service.jobs[ETF]()
+
+    assert stopped.value.record.kind == FailureKind.AUTH
+    assert EtfComponentStore(service.data_dir).pending(KR, date(2020, 1, 7)) == ("E1", "E2", "E3")
 
 
 def test_etf_list_answered_after_midnight_is_dropped(

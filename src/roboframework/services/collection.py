@@ -18,6 +18,8 @@ from roboframework.services.runner import LOGGER_NAME, error_place
 _LOG = logging.getLogger(LOGGER_NAME)
 _KST = Market.KR.timezone
 RETRY_INTERVAL = timedelta(hours=2)
+# 아직 묻지 않은 것이 남은 채 멈춘 수집을 다시 할 때까지의 시간. 12시부터 잠깐만 켜 두는 날을 위해 짧다.
+SOON_RETRY_INTERVAL = timedelta(minutes=5)
 # 잠든 컴퓨터가 깨어났을 때 오래 기다리지 않도록 시계를 다시 보는 간격.
 MAX_WAIT = timedelta(seconds=60)
 
@@ -50,6 +52,17 @@ class CollectionInterrupted(BaseException):
 
     @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
     """
+
+
+class RetrySoon(Exception):
+    """수집이 멈췄지만 아직 묻지 않은 것이 남아 곧 다시 한다. problem은 끝내지 못한 까닭이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+
+    def __init__(self, problem: str) -> None:
+        super().__init__(problem)
+        self.problem = problem
 
 
 class BreakPoint:
@@ -158,11 +171,14 @@ class CollectionLoop:
         self._state.put(job, state)
         self._break_point.must_yield = self._yield_rule(job, slot)
         _LOG.info("%s 수집을 시작한다.", label)
+        interval = RETRY_INTERVAL
         try:
             problem = self._jobs[job]()
         except CollectionInterrupted:
             _LOG.info("%s 수집을 끊었다. 다음에 이어서 받는다.", label)
             return
+        except RetrySoon as soon:
+            problem, interval = soon.problem, SOON_RETRY_INTERVAL
         except CollectionStopped as stopped:
             problem = f"{stopped.record.collector} {stopped.reason}"
         except Exception as error:
@@ -180,7 +196,7 @@ class CollectionLoop:
             self._state.put(job, done)
             _LOG.info("%s 수집을 마쳤다.", label)
             return
-        retry_at = _retry_at(job, now)
+        retry_at = _retry_at(job, now, interval)
         self._waiting[job] = (slot, retry_at)
         self._state.put(job, replace(state, problem=problem, retry_at=retry_at))
         _LOG.warning(
@@ -191,8 +207,8 @@ class CollectionLoop:
         )
 
 
-def _retry_at(job: CollectionJob, now: datetime) -> datetime:
-    retry_at = now + RETRY_INTERVAL
+def _retry_at(job: CollectionJob, now: datetime, interval: timedelta) -> datetime:
+    retry_at = now + interval
     if job not in _SAME_DAY_TIMES:
         return retry_at
     # 그날이 지나면 되살릴 수 없으므로 자정 전에 한 번 더 해 본다.

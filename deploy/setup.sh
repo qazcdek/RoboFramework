@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # 새 컴퓨터(Ubuntu나 Mac)가 준비되었는지 확인하고, 빠진 것을 설치할 명령을 보여 준다.
-# 바꾸는 것은 .env의 데이터 폴더 채우기뿐이고, 터미널에서 사람이 동의할 때만 한다.
+# 확인(check)이 바꾸는 것은 .env의 데이터 폴더 채우기뿐이고, 터미널에서 사람이 동의할 때만 한다.
+# 설치(install)는 그 명령을 보여 주고 터미널에서 사람이 동의하면 차례로 한다.
 # 설계: knowledge/semantic/design/Deploy.md 9절. Mac의 bash 3.2에서도 돌아야 한다.
 
 usage() {
   cat <<'TEXT'
-사용법: bash setup.sh [check] [선택]
+사용법: bash setup.sh [check | install] [선택]
   check              확인한다(기본). 아무것도 설치하지 않는다. 터미널에서는
                      .env의 데이터 폴더를 채울지만 묻고, 동의할 때만 바꾼다
+  install            확인한 뒤 설치할 명령을 보여 주고, 동의하면 차례로 한다.
+                     터미널에서만 된다. 다시 켜거나 다시 로그인한 뒤 또 하면 이어서 한다
   --env-file <경로>  확인할 환경 변수 파일. 기본은 저장소의 .env
   --json             화면이 읽는 JSON을 쓴다
   --with-docker      Mac에서 Docker Desktop도 필요한 것으로 본다
@@ -35,10 +38,14 @@ DRIVER_PACKAGES=('nvidia-driver-*' 'nvidia-headless-*' 'nvidia-utils-*' 'nvidia-
 DOCKER_CONFLICTS=(docker.io docker-compose docker-compose-v2 docker-doc docker-buildx
   podman-docker containerd runc)
 
-ENV_FILE=${REPO:+$REPO/.env} JSON=0 WITH_DOCKER=0 OFFLINE=0
+# 설치에서 한 일을 적는 곳. 다시 켠 뒤에 이어서 하려고 둔다.
+STATE_FILE=${XDG_STATE_HOME:-$HOME/.local/state}/roboframework/setup-install.log
+
+ENV_FILE=${REPO:+$REPO/.env} JSON=0 WITH_DOCKER=0 OFFLINE=0 MODE=check
 while [ $# -gt 0 ]; do
   case $1 in
-    check) ;;
+    check) MODE=check ;;
+    install) MODE=install ;;
     --env-file)
       [ $# -ge 2 ] || { usage >&2; exit 2; }
       ENV_FILE=$2
@@ -221,7 +228,11 @@ check_gpu() {
 check_missing_driver() {
   local number
   # 깔린 것을 놓치면 되는 드라이버 위에 또 깔게 하므로 흔적이 하나라도 있으면 깔린 것으로 본다.
-  if [ -e "$ROOT/proc/driver/nvidia/version" ] || has nvidia-smi ||
+  if [ -n "$(done_this_boot driver)" ]; then
+    RESTART=reboot
+    put driver waiting "이 스크립트로 설치했고 아직 다시 켜지 않음" \
+      "컴퓨터를 다시 켠다. Secure Boot($(secure_boot))면 켤 때 나오는 파란 화면에서 Enroll MOK를 고른다. 켠 뒤 'bash deploy/setup.sh install'을 다시 하면 이어서 한다."
+  elif [ -e "$ROOT/proc/driver/nvidia/version" ] || has nvidia-smi ||
     [ -n "$(installed_packages "${DRIVER_PACKAGES[@]}")" ]; then
     put driver action "깔려 있지만 nvidia-smi가 되지 않음" \
       "설치한 뒤 다시 켜지 않았으면 다시 켠다. 켰는데도 같으면 Secure Boot($(secure_boot)) 때문일 수 있다. 다시 켤 때 나오는 파란 화면에서 키를 등록했는지 본다. 그래도 같으면 'nvidia-smi'가 내는 글을 본다."
@@ -745,6 +756,110 @@ TEXT
   echo "sudo systemctl restart docker"
 }
 
+# ---- 설치 (9.5절) ----
+
+# 이번 부팅의 번호. 모르면 빈 글이다. 드라이버를 깐 뒤 다시 켰는지 알려고 쓴다.
+boot_id() { cat "$ROOT/proc/sys/kernel/random/boot_id" 2>/dev/null; }
+
+# done_this_boot <단계>: 이번 부팅에서 그 단계를 마쳤으면 그 시각을 쓴다.
+done_this_boot() {
+  local boot
+  boot=$(boot_id)
+  [ -n "$boot" ] && [ -r "$STATE_FILE" ] || return 0
+  awk -v step="$1" -v boot="$boot" '$2 == step && $3 == "done" && $4 == boot { found = $1 }
+    END { if (found) print found }' "$STATE_FILE"
+}
+
+# record <단계> <done|failed>: 한 일을 적는다. 적지 못해도 설치는 계속한다.
+record() {
+  local stamp
+  stamp=$(date +%Y-%m-%dT%H:%M:%S 2>/dev/null)
+  mkdir -p "$(dirname "$STATE_FILE")" 2>/dev/null &&
+    echo "${stamp:-unknown} $1 $2 $(boot_id)" >>"$STATE_FILE" 2>/dev/null
+  return 0
+}
+
+# 지난 설치에서 한 일. 없으면 아무것도 쓰지 않는다.
+print_history() {
+  [ -r "$STATE_FILE" ] || return 0
+  echo "지난 설치에서 한 일 ($STATE_FILE):"
+  awk '{ printf "  %s %s %s\n", $1, $2, ($3 == "done" ? "마침" : "실패") }' "$STATE_FILE" | tail -n 10
+  echo
+}
+
+# run_step <단계>: 명령을 한 줄씩 한다. 하나라도 실패하면 멈추고 1이다.
+run_step() {
+  local line
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    echo "\$ $line"
+    if ! (cd "${REPO:-$HOME}" && bash -c "$line"); then
+      echo "실패: $line"
+      return 1
+    fi
+  done <<<"$(step_commands "$1")"
+}
+
+print_plan() {
+  local id admin
+  echo "설치할 것이다. 위에서부터 차례로 한다."
+  for id in "${PLAN[@]}"; do
+    admin=
+    step_commands "$id" | grep -q 'sudo ' && admin=" [관리자 권한: sudo가 비밀번호를 물을 수 있다]"
+    echo
+    echo "# $(step_title "$id")$admin"
+    step_warning "$id" | sed 's/^/# 주의: /'
+    step_commands "$id" | sed 's/^/  /'
+  done
+  echo
+}
+
+# 동의를 받고 PLAN을 차례로 한다. 끝나면 다시 확인한다.
+install_plan() {
+  local answer= id
+  print_history
+  if [ ${#PLAN[@]} -eq 0 ]; then
+    print_text
+    return
+  fi
+  print_text_checks
+  print_plan
+  printf '이대로 할까? [y/N] '
+  read -r answer || answer=
+  case $answer in
+    y | Y | yes | Yes | YES) ;;
+    *)
+      echo "설치하지 않았다."
+      INSTALL_FAILED=1
+      return
+      ;;
+  esac
+  # 컨테이너의 GPU 시험은 docker 그룹과 드라이버가 된 뒤에야 계획에 들어오므로 앞 단계와 겹치지 않는다.
+  for id in "${PLAN[@]}"; do
+    echo
+    echo "# $(step_title "$id")"
+    if ! run_step "$id"; then
+      record "$id" failed
+      echo
+      echo "여기서 멈췄다. 위의 오류를 고친 뒤 'bash deploy/setup.sh install'을 다시 하면 남은 것부터 한다."
+      INSTALL_FAILED=1
+      return
+    fi
+    record "$id" done
+  done
+  echo
+  echo "설치를 마쳤다. 다시 확인한다."
+  echo
+  C_ID=() C_STATUS=() C_DETAIL=() C_ACTION=() PLAN=() RESTART=none GPU_USABLE=0
+  check_all
+  make_plan
+  print_text
+  if [ "$RESTART" != none ]; then
+    echo
+    echo "다시 로그인하거나 다시 켠 뒤 'bash deploy/setup.sh install'을 다시 하면 남은 것부터 한다."
+  fi
+}
+
 # ---- 출력 ----
 
 is_ready() {
@@ -765,19 +880,25 @@ mark_of() {
   esac
 }
 
-print_text() {
-  local index id
+print_text_checks() {
+  local index
   for ((index = 0; index < ${#C_ID[@]}; index++)); do
     echo "$(mark_of "${C_STATUS[index]}") $(title_of "${C_ID[index]}"): ${C_DETAIL[index]}"
     [ -z "${C_ACTION[index]}" ] || echo "          -> ${C_ACTION[index]}"
   done
   echo
+}
+
+print_text() {
+  local id
+  print_text_checks
   if is_ready; then
     echo "모두 준비되었다."
     return
   fi
   if [ ${#PLAN[@]} -gt 0 ]; then
     echo "[없음]을 설치하는 명령이다. 위에서부터 차례로 하고, 끝나면 이 확인을 다시 돌린다."
+    echo "'bash deploy/setup.sh install'로 동의하면 이 스크립트가 차례로 한다."
     for id in "${PLAN[@]}"; do
       echo
       echo "# $(step_title "$id")"
@@ -829,9 +950,20 @@ print_json() {
 # ---- 시작 ----
 
 PLATFORM=other RESTART=none GPU_USABLE=0 RECOMMENDED= PLAN=() NEW_FOLDER=
-FILL_VALUE= FILL_COPY=0 FILL_MAKE=0 FILL_NOW=
+FILL_VALUE= FILL_COPY=0 FILL_MAKE=0 FILL_NOW= INSTALL_FAILED=0
+if [ "$MODE" = install ] && { [ "$JSON" = 1 ] || [ ! -t 0 ] || [ ! -t 1 ]; }; then
+  echo "설치는 사람이 터미널에서 동의해야 한다. 터미널에서 --json 없이 'bash deploy/setup.sh install'을 한다." >&2
+  exit 2
+fi
 check_all
 offer_fill
 make_plan
-if [ "$JSON" = 1 ]; then print_json; else print_text; fi
-if is_ready; then exit 0; elif [ "$RESTART" = login ]; then exit 3; else exit 1; fi
+if [ "$MODE" = install ]; then
+  install_plan
+elif [ "$JSON" = 1 ]; then
+  print_json
+else
+  print_text
+fi
+if [ "$INSTALL_FAILED" = 1 ]; then exit 1; fi
+if is_ready; then exit 0; elif [ "$RESTART" != none ]; then exit 3; else exit 1; fi

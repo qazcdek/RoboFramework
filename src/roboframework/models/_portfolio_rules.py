@@ -74,6 +74,24 @@ def apply_rules(
     return _Day(inputs, selection, intended, band).run()
 
 
+def hold_all(inputs: PortfolioInputs) -> PortfolioDecision:
+    """새로 사지도 팔지도 않고 지금 비중을 그대로 둔다. 옮기는 중인 표시는 그대로 돌려준다.
+
+    @doc: knowledge/semantic/design/Portfolio.md#55-크기를-맞추지-않은-예측
+    """
+    held = {item: weight for item, weight in inputs.holdings.weights.items() if weight > 0}
+    return PortfolioDecision(
+        target=TargetWeights(
+            as_of=inputs.observation.as_of,
+            weights=held,
+            cash={Currency.KRW: inputs.holdings.cash},
+        ),
+        kept=frozenset(held),
+        moving={item: mark for item, mark in inputs.moving.items() if item in held},
+        reasons=dict.fromkeys(held, DecisionReason.KEEP),
+    )
+
+
 class _Day:
     def __init__(
         self, inputs: PortfolioInputs, selection: Selection, intended: Intended, band: Band

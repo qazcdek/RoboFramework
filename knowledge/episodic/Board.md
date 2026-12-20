@@ -4,19 +4,7 @@
 
 ## 맡긴 일
 
-### M2-T8 → models
-- 목표: `uncalibrated=skip`인 날, 크기를 믿을 수 없는 예측만 받는 포트폴리오가 모두 팔지 않고 지금 종목을 그대로 두게 한다(사용자 결정 E544). 나머지 공개 인터페이스와 어휘는 확정되었으니 바꾸지 않는다(E544).
-- 범위: models의 쓰는 곳 안에서 `Portfolio.md`의 해당 절(2.5, 5.5, 7.1 등 skip을 적은 곳)을 먼저 고치고 전략 코드와 테스트를 고친다. 고칠 파일 예: `knowledge/semantic/design/Portfolio.md`, `src/roboframework/models/_portfolio_rules.py`, `tests/unit/roboframework/models/test_portfolio.py`.
-- 완료 조건: (1) 설계에 skip의 뜻을 "새로 사지도 팔지도 않고 지금 비중을 그대로 둔다(목표 = 지금 비중, 모두 `kept`)"로 적고, 이 날의 매매 비용이 0이라는 것과 예측 없이 종목을 들고 있게 된다는 것을 적는다. (2) 코드가 그렇게 동작하고, 지금 종목이 없으면 현금 그대로다. 목표의 합이 1이고 현금이 음수가 아니다. (3) 테스트가 skip의 새 동작(가진 종목 있음, 없음, 옮기는 중인 종목이 있을 때)을 확인하고, 예전의 "모두 판다" 테스트는 바뀐다. (4) `uv run pytest tests/unit/roboframework/models` 통과.
-- 참고: E544, E538, S34, `Portfolio.md` 2.5절, 7.1절.
-
-### M2-T2 → infra
-- 목표: 수락한 M2-T2 결과(E547)가 프로젝트 검사를 통과하게 한다.
-- 범위: infra의 쓰는 곳 안에서 `Deploy.md`의 테스트 절과 통합 테스트의 포인터만 고친다. 고칠 파일 예: `knowledge/semantic/design/Deploy.md`, `tests/integration/test_compose.py`. 동작은 바꾸지 않는다.
-- 완료 조건: (1) `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.6 projinit check`의 `check_pointers`가 통과한다. 지금은 `tests/integration/test_compose.py`의 공개 심볼 `compose_config`에 `@doc` 포인터가 없고, 이 파일과 `run_docker`, `ComposeProject`, `compose_project`, 테스트 함수 10개를 `Deploy.md`가 가리키지 않는다(14건). (2) 다른 검사도 그대로 통과한다. `uv run pytest`는 `.venv`의 torch를 지우지 않는다(리드가 확인함).
-- 고칠 점: E549. 수락 뒤 전체 검사에서 포인터 14건이 실패했다.
-- 평가: 간단
-- 참고: E547, E549, `Deploy.md` 7.2절, 코드 작업 규칙의 포인터.
+없음
 
 ## 공유 요약
 

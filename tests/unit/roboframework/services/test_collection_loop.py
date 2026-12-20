@@ -16,6 +16,7 @@ from roboframework.services.collection import (
     BreakPoint,
     CollectionInterrupted,
     CollectionLoop,
+    RetrySoon,
     latest_slot,
 )
 from roboframework.services.collection_settings import CollectionJob
@@ -203,6 +204,29 @@ def test_failed_same_day_jobs_are_retried_until_the_day_ends(
     assert state.problem == "master_theme TRANSIENT"
     assert state.last_success_at is None
     assert state.retry_at == kst(15, 14)
+
+
+def test_stop_with_unasked_items_is_retried_in_minutes(tmp_path: Path) -> None:
+    """아직 묻지 않은 것이 남은 멈춤은 5분 뒤에, 실패한 것만 남으면 2시간 뒤에 다시 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+    world = World(tmp_path, kst(14, 12))
+    results = iter(["soon", "soon", "stopped"])
+
+    def collect() -> str | None:
+        if next(results, None) == "soon":
+            raise RetrySoon("etf_component TRANSIENT")
+        return _stopped()
+
+    world.actions[ETF] = collect
+
+    world.run(kst(14, 15), (ETF,))
+
+    assert world.times(ETF) == [kst(14, 12), kst(14, 12, 5), kst(14, 12, 10), kst(14, 14, 10)]
+    state = CollectionState(tmp_path).job(ETF)
+    assert state.problem == "master_theme TRANSIENT"
+    assert state.retry_at == kst(14, 16, 10)
 
 
 @pytest.mark.parametrize("error", [RuntimeError("secret-text"), KeyError("secret-text")])
