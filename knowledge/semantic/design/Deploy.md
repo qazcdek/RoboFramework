@@ -164,7 +164,7 @@ docker compose --env-file .env -f deploy/compose.collection.yaml down
 | --- | --- |
 | [test_runner](../../../tests/unit/roboframework/services/test_runner.py) | 5.1 설정 읽기(기본값·환경 변수 값, 잘못된 간격·빈 경로는 `ValueError`), 5.2 서비스 실행(로그와 heartbeat를 남기고 `0`, heartbeat를 쓰지 못하면 `OSError`이지만 할 일이 있으면 계속함, 할 일이 끝나기를 기다림, 할 일이 죽으면 `1`), 5.3 heartbeat(쓰고 읽기, 없는 파일·깨진 내용·시간대 없음·오래됨·미래는 `False`, 두 함수 모두 시간대 없는 `now`는 `ValueError`) |
 | [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함, `run collection`의 설정 오류와 겹쳐 켜기, `status` |
-| [test_setup_script](../../../tests/unit/roboframework/services/test_setup_script.py) | 9절 환경 확인(빈 Ubuntu, 다 된 Ubuntu, 낮은 드라이버와 옛 GPU, Secure Boot, GPU 없음, 막힌 서버, 키가 출력에 없음, Mac). 명령과 시스템 파일을 가짜로 만든다. |
+| [test_setup_script](../../../tests/unit/roboframework/services/test_setup_script.py) | 9절 환경 확인(빈 Ubuntu, 다 된 Ubuntu, 낮은 드라이버와 옛 GPU, Secure Boot, GPU 없음, 막힌 서버, 키가 출력에 없음, Mac), 9.4 데이터 폴더 채우기(비었음, 옛 경로, `.env` 없음, 있는 폴더는 묻지 않음, 동의 안 함, 터미널 아님, `--json`, 다른 줄 보존, 권한 600). 명령과 시스템 파일을 가짜로 만들고, 터미널은 의사 터미널(pty)로 만든다. |
 | [test_collection_settings](../../../tests/unit/roboframework/services/test_collection_settings.py) | 8.1 설정(기본값, 켤 수집, 없는 키와 폴더, 글에 키가 없음) |
 | [test_collection_loop](../../../tests/unit/roboframework/services/test_collection_loop.py) | 8.2~8.4 때와 차례(날이 바뀌는 때, 주말, 밀린 실행, 다시 켜기, 실패와 다시 시도, 급한 수집에 자리 내주기, 종료) |
 | [test_collection_jobs](../../../tests/unit/roboframework/services/test_collection_jobs.py) | 8.3 수집 넷을 실제 수집기와 가짜 공급원으로 돌림(휴장일, 막힌 파일 서버와 ETF 목록, 자정을 넘긴 ETF 목록, 늦게 올라온 원주가, 자정을 넘겨 온 테마·업종 파일을 버림, 종목 목록을 받지 못함, 종료하면 요청을 보내지 않음, 키가 로그와 파일에 없음) |
@@ -315,7 +315,7 @@ uv run --env-file .env python -m roboframework.services status           # 상�
 
 ## 9. 환경 확인
 
-[deploy/setup.sh](../../../deploy/setup.sh)는 새 컴퓨터가 준비되었는지 확인하고, 빠진 것을 설치하는 명령을 차례대로 보여 준다(사용자 요청 E499). **아무것도 설치하거나 바꾸지 않는다.** 보여 준 명령은 사용자가 직접 한다. Ubuntu와 Mac에서 같은 명령이다. Python과 uv가 없는 컴퓨터에서 시작해야 하므로 bash로 쓰고, Mac에 들어 있는 bash 3.2에서도 돈다.
+[deploy/setup.sh](../../../deploy/setup.sh)는 새 컴퓨터가 준비되었는지 확인하고, 빠진 것을 설치하는 명령을 차례대로 보여 준다(사용자 요청 E499). **확인은 아무것도 설치하거나 바꾸지 않는다.** 보여 준 명령은 사용자가 직접 한다. 바꾸는 것은 하나, 환경 변수 파일의 데이터 폴더 채우기뿐이고, 사람이 터미널에서 동의할 때만 한다([9.4](#94-데이터-폴더-채우기), 사용자 결정 E528). Ubuntu와 Mac에서 같은 명령이다. Python과 uv가 없는 컴퓨터에서 시작해야 하므로 bash로 쓰고, Mac에 들어 있는 bash 3.2에서도 돈다.
 
 ```sh
 bash deploy/setup.sh          # 확인한다
@@ -348,8 +348,8 @@ bash deploy/setup.sh --json   # 데스크톱 앱의 첫 실행 화면(M4-T7)이 
 | `libomp` | 건너뜀. 필요한 것이 XGBoost에 들어 있다. | 있는지([엔진 설계 1.1절](Engine.md#11-xgboost)) | Homebrew |
 | `engine` | 아래의 묶음이 `.venv`에 깔려 있는지 | 같음 | `uv sync` |
 | `disk` | 남은 공간 40GB(GPU가 없으면 10GB). 어림이다. | 10GB | 없음 |
-| `env_file` | 필요한 변수의 이름이 채워졌는지. 다른 사용자가 읽을 수 있으면 경고 | 같음 | 없음 |
-| `data_dir` | 데이터 폴더가 절대 경로이고 있으며 쓸 수 있는지. 수집 컨테이너의 사용자가 주인과 다르면 경고 | 있고 쓸 수 있는지 | 없음 |
+| `env_file` | 필요한 변수의 이름이 채워졌는지. 다른 사용자가 읽을 수 있으면 경고 | 같음 | 없으면 `.env.example`을 복사하기([9.4](#94-데이터-폴더-채우기)) |
+| `data_dir` | 데이터 폴더가 절대 경로이고 있으며 쓸 수 있는지. 수집 컨테이너의 사용자가 주인과 다르면 경고 | 있고 쓸 수 있는지 | 저장소의 `private/data`로 채우기([9.4](#94-데이터-폴더-채우기)) |
 | `server_kis`, `server_portal`, `server_master` | 한국투자증권, 공공데이터포털, 테마 파일 서버에 닿는지 | 같음 | 없음 |
 
 - 엔진의 설치 묶음은 환경에 맞게 고른다. 쓸 수 있는 NVIDIA GPU가 있는 Ubuntu와 Mac은 `--extra cnn --extra trees`, 그런 GPU가 없는 Ubuntu는 `--extra cnn-cpu --extra trees`다([엔진 설계 1.2절](Engine.md#12-pytorch)).
@@ -387,6 +387,26 @@ bash deploy/setup.sh --json   # 데스크톱 앱의 첫 실행 화면(M4-T7)이 
 
 - `platform`은 `ubuntu`, `mac`, `other`이고 `restart`는 `none`, `login`이다. `steps`는 설치할 차례다.
 - 환경 변수의 값은 넣지 않는다. 데이터 폴더의 경로와 주인만 넣는다.
+
+### 9.4 데이터 폴더 채우기
+
+저장소를 어느 폴더에 받아도 `bash deploy/setup.sh` 하나로 `.env`의 `ROBOFRAMEWORK_DATA_DIR`을 채워 바로 돌릴 수 있게 한다(사용자 결정 E528). 코드와 Compose는 여전히 절대 경로만 받고, 수집은 데이터 폴더가 없으면 만들지 않고 실패한다([8.1](#81-설정)). 채우는 일은 이 스크립트가 사람에게 묻고 한다.
+
+`env_file`과 `data_dir`을 확인한 뒤, 저장소가 있으면(`<저장소>`는 `setup.sh`의 위 폴더) 아래처럼 제안할 것을 정한다.
+
+| 지금 상태 | 제안 |
+| --- | --- |
+| 환경 변수 파일이 없음 | `.env.example`을 복사해 만들고(없으면 빈 파일), 아래 "비었음"과 같이 채운다. |
+| `ROBOFRAMEWORK_DATA_DIR`이 비었거나 줄이 없음 | `<저장소>/private/data`의 절대 경로로 채운다. 그 폴더가 없으면 만들기도 함께 제안한다. |
+| 값이 있는데 가리키는 폴더가 없음(클론 위치를 옮김. 절대 경로가 아닌 값도 같다)이고 `<저장소>/private/data`가 있음 | `<저장소>/private/data`로 바꾼다. |
+| 값이 가리키는 폴더가 있음 | 건드리지 않는다. |
+| 그 밖(저장소 없음, 파일을 읽을 수 없음, 옛 경로인데 `<저장소>/private/data`도 없음) | 제안하지 않는다. `data_dir`의 할 일은 전과 같다. |
+
+- **묻는 때**: 제안할 것이 있고, 표준 입력과 표준 출력이 모두 터미널이며 `--json`이 아닐 때만 확인 목록을 쓰기 전에 한 번 묻는다. 바꿀 것(파일 만들기, 바꿀 줄의 지금 상태와 새 값, 폴더 만들기)을 보이고 `이대로 할까? [y/N]`으로 묻는다. `y`나 `yes`만 동의이고 기본은 하지 않는다. 묻지 않고 바꾸는 선택(`--yes` 같은 것)은 두지 않는다.
+- **묻지 않을 때**(터미널이 아니거나 `--json`): 아무것도 바꾸지 않고, `data_dir`의 할 일(`action`)에 적을 줄(`ROBOFRAMEWORK_DATA_DIR=<경로>`)과, 폴더가 없으면 만든다는 것과, 터미널에서 돌리면 묻고 대신 한다는 것을 적는다. 데스크톱 앱(M4-T7)은 이 값을 보여 주고 사람의 동의를 받아 같은 일을 한다.
+- **채우는 차례**: (1) 파일이 없으면 `.env.example`을 복사한다. (2) 폴더가 없으면 만든다(`mkdir -p`). (3) `ROBOFRAMEWORK_DATA_DIR` 줄 하나만 새 값으로 바꾸고, 줄이 없으면 끝에 더한다. 같은 이름의 줄이 여럿이면 읽을 때 쓰는 마지막 줄을 바꾼다. 다른 줄(키 값, 주석)은 그대로 둔다. 같은 폴더의 임시 파일(권한 600)에 쓰고 옮긴다. (4) 파일의 권한을 `600`으로 둔다. 경로에 영문자, 숫자, `/._~+-` 밖의 글자가 있으면 값을 작은따옴표로 감싼다. 저장소 경로에 작은따옴표가 있으면 제안하지 않는다.
+- **출력**: 동의하면 `바꾸었다.`, 새로 만든 빈 폴더면 `<경로> 는 새로 만든 빈 폴더다. 전에 받은 시세가 있으면 이 폴더로 옮긴다.`를 쓰고, 동의하지 않으면 `바꾸지 않았다.`를 쓴다. 바꾸다 실패하면 `바꾸지 못했다.`다. 그다음 `env_file`과 `data_dir`을 다시 확인해 같은 자리의 결과를 바꾼 뒤 확인 목록을 쓴다. 바꾸었으면 `data_dir`은 `ok`다(Ubuntu에서 `ROBOFRAMEWORK_COLLECTION_USER`가 주인과 다르면 지금처럼 `warning`). 새 폴더면 `data_dir`의 할 일에도 옮기라는 말을 남긴다.
+- 키의 값은 묻는 글에도 출력에도 넣지 않는다. 경로만 보인다.
 
 ## 10. 다른 컴퓨터로 옮기기
 
@@ -451,7 +471,7 @@ bash deploy/setup.sh --json   # 데스크톱 앱의 첫 실행 화면(M4-T7)이 
    ```sh
    rsync -anc --itemize-changes --exclude kis_token.json --exclude service.lock private/ "$TO":RoboFramework/private/
    ```
-4. 새 컴퓨터의 `.env`에서 경로를 고친다. `ROBOFRAMEWORK_DATA_DIR`은 새 컴퓨터의 절대 경로(예: `/home/<사용자>/RoboFramework/private/data`)다. 수집을 컨테이너로 돌리려면 `ROBOFRAMEWORK_COLLECTION_USER`에 `id -u`와 `id -g`를 `:`로 이어 적는다(예: `1000:1000`). `private/experiments/`의 개인 스크립트에 쓰던 컴퓨터의 경로가 적혀 있으면 그것도 고친다.
+4. 새 컴퓨터의 저장소 루트에서 터미널로 `bash deploy/setup.sh`를 돌린다. `.env`의 `ROBOFRAMEWORK_DATA_DIR`이 쓰던 컴퓨터의 경로라 폴더가 없고 옮겨 온 `private/data`가 있으면, 이 컴퓨터의 절대 경로(예: `/home/<사용자>/RoboFramework/private/data`)로 바꾸기를 제안한다([9.4](#94-데이터-폴더-채우기)). `y`로 동의한다. 데이터 폴더를 다른 곳에 두었으면 동의하지 않고 손으로 적는다. 수집을 컨테이너로 돌리려면 `ROBOFRAMEWORK_COLLECTION_USER`에 `id -u`와 `id -g`를 `:`로 이어 적는다(예: `1000:1000`). `private/experiments/`의 개인 스크립트에 쓰던 컴퓨터의 경로가 적혀 있으면 그것도 고친다.
 5. `bash deploy/setup.sh`를 다시 돌려 환경 변수 파일과 데이터 폴더가 되었는지 본다.
 
 ### 10.3 옮긴 뒤

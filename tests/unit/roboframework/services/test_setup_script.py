@@ -3,8 +3,10 @@
 @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
 """
 
+import errno
 import json
 import os
+import pty
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,7 +16,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[4]
 SCRIPT = REPO / "deploy" / "setup.sh"
 # 글을 다루기만 하는 명령은 진짜를 쓴다. 나머지는 가짜가 없으면 없는 명령이다.
-REAL_TOOLS = "awk bash cat df dirname grep head readlink sed stat tr".split()
+REAL_TOOLS = "awk bash cat chmod cp df dirname grep head mkdir mv readlink rm sed stat tr".split()
 SECRETS = {
     "KIS_APP_KEY": "app-key-value",
     "KIS_APP_SECRET": "app-secret-value",
@@ -73,13 +75,44 @@ class Computer:
             text=True,
             timeout=60,
             check=False,
-            env={
-                "PATH": str(self.bin),
-                "HOME": str(self.home),
-                "ROBOFRAMEWORK_SETUP_ROOT": str(self.root),
-                "LANG": os.environ.get("LANG", "C.UTF-8"),
-            },
+            env=self.environment(),
         )
+
+    def environment(self) -> dict[str, str]:
+        """스크립트에 주는 환경 변수."""
+        return {
+            "PATH": str(self.bin),
+            "HOME": str(self.home),
+            "ROBOFRAMEWORK_SETUP_ROOT": str(self.root),
+            "LANG": os.environ.get("LANG", "C.UTF-8"),
+        }
+
+    def run_on_terminal(self, answer: str, *args: str) -> str:
+        """표준 입력과 출력이 의사 터미널인 채로 돌리고 answer를 입력한다. 화면에 나온 글을 준다."""
+        leader, follower = pty.openpty()
+        process = subprocess.Popen(
+            ["/bin/bash", str(self.repo / "deploy" / "setup.sh"), *args],
+            stdin=follower,
+            stdout=follower,
+            stderr=follower,
+            env=self.environment(),
+        )
+        os.close(follower)
+        os.write(leader, answer.encode() + b"\n")
+        screen = b""
+        while True:
+            try:
+                chunk = os.read(leader, 4096)
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                break
+            if not chunk:
+                break
+            screen += chunk
+        os.close(leader)
+        process.wait(timeout=60)
+        return screen.decode()
 
     def check(self, *args: str) -> dict[str, object]:
         """JSON 결과. checks와 steps는 이름으로 찾게 바꾼다."""
@@ -405,3 +438,184 @@ def test_unknown_argument_and_system_are_refused(ubuntu: Computer) -> None:
     ubuntu.file("etc/os-release", "ID=fedora\nVERSION_ID=43\n")
     found = ubuntu.check()
     assert found["status"]["os"] == "action" and found["steps"] == {}
+
+
+# ---- 9.4 데이터 폴더 채우기 ----
+
+EXAMPLE = "# 데이터 폴더는 절대 경로다\nROBOFRAMEWORK_DATA_DIR=\nKIS_APP_KEY=\n"
+
+
+def _owner(computer: Computer) -> dict[str, str]:
+    """Ubuntu에서 data_dir이 ok로 나오게 하는 수집 컨테이너의 사용자."""
+    owner = computer.data_dir.stat()
+    return {"ROBOFRAMEWORK_COLLECTION_USER": f"{owner.st_uid}:{owner.st_gid}"}
+
+
+def test_empty_data_dir_is_filled_with_the_repository_folder(ubuntu: Computer) -> None:
+    """비었으면 저장소의 private/data를 제안하고, 동의하면 폴더를 만들어 채운 뒤 ok가 된다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    ubuntu.write_env({**_owner(ubuntu), "ROBOFRAMEWORK_DATA_DIR": "", **SECRETS})
+    target = ubuntu.repo / "private" / "data"
+
+    screen = ubuntu.run_on_terminal("y")
+
+    assert "[y/N]" in screen and "바꾸었다." in screen
+    assert "전에 받은 시세가 있으면 이 폴더로 옮긴다" in screen
+    assert target.is_dir() and not any(target.iterdir())
+    assert f"ROBOFRAMEWORK_DATA_DIR={target}\n" in ubuntu.env_file.read_text()
+    assert "[됨]     데이터 폴더: " + str(target) in screen
+    found = ubuntu.check()
+    assert found["status"]["data_dir"] == "ok"
+    assert ubuntu.run_on_terminal("y").count("[y/N]") == 0
+
+
+def test_moved_clone_replaces_the_old_path(ubuntu: Computer) -> None:
+    """옛 경로의 폴더가 없고 저장소의 private/data가 있으면 그것으로 바꾸고 폴더를 만들지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    target = ubuntu.repo / "private" / "data"
+    target.mkdir(parents=True)
+    (target / "kept").touch()
+    old = "/Users/old/RoboFramework/private/data"
+    ubuntu.write_env({**_owner(ubuntu), "ROBOFRAMEWORK_DATA_DIR": old, **SECRETS})
+
+    found = ubuntu.check()
+    assert f"ROBOFRAMEWORK_DATA_DIR={target} 로 적는다" in found["checks"]["data_dir"]["action"]
+
+    screen = ubuntu.run_on_terminal("yes")
+
+    assert f"{old} 폴더가 없음" in screen
+    assert "새로 만든 빈 폴더" not in screen and (target / "kept").exists()
+    assert ubuntu.check()["status"]["data_dir"] == "ok"
+
+
+def test_missing_old_path_without_repository_folder_is_not_offered(ubuntu: Computer) -> None:
+    """있는 폴더를 가리키거나, 옛 경로인데 저장소의 private/data도 없으면 묻지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    assert "[y/N]" not in ubuntu.run_on_terminal("y")
+
+    ubuntu.write_env({"ROBOFRAMEWORK_DATA_DIR": "/no/such/folder", **SECRETS})
+    before = ubuntu.env_file.read_bytes()
+    screen = ubuntu.run_on_terminal("y")
+    assert "[y/N]" not in screen and ubuntu.env_file.read_bytes() == before
+    assert not (ubuntu.repo / "private").exists()
+
+
+def test_missing_env_file_is_copied_from_the_example(tmp_path: Path) -> None:
+    """.env가 없으면 .env.example을 복사해 채우고 권한을 600으로 둔다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    mac = _mac(tmp_path)
+    mac.env_file.unlink()
+    (mac.repo / ".env.example").write_text(EXAMPLE)
+    target = mac.repo / "private" / "data"
+
+    screen = mac.run_on_terminal("y")
+
+    assert ".env.example 을 복사해" in screen and "바꾸었다." in screen
+    assert mac.env_file.read_text() == EXAMPLE.replace(
+        "ROBOFRAMEWORK_DATA_DIR=\n", f"ROBOFRAMEWORK_DATA_DIR={target}\n"
+    )
+    assert mac.env_file.stat().st_mode & 0o777 == 0o600
+    found = mac.check()
+    assert found["status"]["data_dir"] == "ok"
+    assert found["status"]["env_file"] == "action"
+
+
+def test_declining_changes_nothing(ubuntu: Computer) -> None:
+    """동의하지 않거나 그냥 Enter를 누르면 파일과 폴더를 바꾸지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    ubuntu.write_env({"ROBOFRAMEWORK_DATA_DIR": "", **SECRETS})
+    before = ubuntu.env_file.read_bytes()
+
+    for answer in ("n", "", "네"):
+        screen = ubuntu.run_on_terminal(answer)
+        assert "[y/N]" in screen and "바꾸지 않았다." in screen
+
+    assert ubuntu.env_file.read_bytes() == before
+    assert not (ubuntu.repo / "private").exists()
+
+
+def test_without_terminal_or_with_json_nothing_is_asked(ubuntu: Computer) -> None:
+    """터미널이 아니거나 --json이면 묻지 않고 바꾸지 않으며, 적을 값을 할 일에 보인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    ubuntu.write_env({"ROBOFRAMEWORK_DATA_DIR": "", **SECRETS})
+    before = ubuntu.env_file.read_bytes()
+    line = f"ROBOFRAMEWORK_DATA_DIR={ubuntu.repo / 'private' / 'data'}"
+
+    text = ubuntu.run()
+    found = ubuntu.check()
+    json_screen = ubuntu.run_on_terminal("y", "--json")
+
+    assert "[y/N]" not in text.stdout and line in text.stdout
+    assert found["status"]["data_dir"] == "action"
+    assert line in found["checks"]["data_dir"]["action"]
+    assert "폴더가 없으니 만든다" in found["checks"]["data_dir"]["action"]
+    assert "[y/N]" not in json_screen and '"version": 1' in json_screen
+    assert ubuntu.env_file.read_bytes() == before
+    assert not (ubuntu.repo / "private").exists()
+
+
+def test_other_lines_are_kept_and_values_are_not_shown(ubuntu: Computer) -> None:
+    """그 한 줄만 바꾸고 주석, 키, 빈 줄, CRLF는 그대로 두며, 키 값은 화면에 나오지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    target = ubuntu.repo / "private" / "data"
+    lines = [
+        "# 주석",
+        "KIS_APP_KEY=app-key-value",
+        "",
+        "export ROBOFRAMEWORK_DATA_DIR=/old/first",
+        "KIS_APP_SECRET='app-secret-value'\r",
+        "  ROBOFRAMEWORK_DATA_DIR=  # 나중에",
+        "DATA_GO_KR_API_KEY=portal-key-value",
+    ]
+    ubuntu.env_file.write_bytes("\n".join(lines).encode())
+    ubuntu.env_file.chmod(0o644)
+
+    screen = ubuntu.run_on_terminal("y")
+
+    expected = [*lines[:5], f"ROBOFRAMEWORK_DATA_DIR={target}", lines[6]]
+    assert ubuntu.env_file.read_bytes() == ("\n".join(expected) + "\n").encode()
+    assert ubuntu.env_file.stat().st_mode & 0o777 == 0o600
+    assert not any(secret in screen for secret in SECRETS.values())
+    assert not list(ubuntu.repo.glob(".env.setup.*"))
+
+
+def test_missing_line_is_added_and_odd_paths_are_quoted(tmp_path: Path) -> None:
+    """줄이 없으면 끝에 더하고, 빈칸이 든 저장소 경로는 작은따옴표로 감싸 읽은 값이 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    mac = _mac(tmp_path / "내 폴더")
+    mac.write_env(SECRETS)
+    target = mac.repo / "private" / "data"
+
+    mac.run_on_terminal("y")
+
+    assert mac.env_file.read_text().endswith(f"ROBOFRAMEWORK_DATA_DIR='{target}'\n")
+    found = mac.check()
+    assert found["status"]["data_dir"] == "ok"
+    assert found["checks"]["data_dir"]["detail"] == str(target)
+
+
+def _mac(folder: Path) -> Computer:
+    """다 갖춘 Mac. 데이터 폴더에 Ubuntu의 주인 확인이 없다."""
+    folder.mkdir(parents=True, exist_ok=True)
+    mac = Computer(folder)
+    mac.command("uname", 'if [ "$1" = -m ]; then echo arm64; else echo Darwin; fi')
+    mac.command("sw_vers", "echo 26.6")
+    mac.command("brew", "exit 0")
+    mac.command("uv", "echo uv")
+    return mac

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # 새 컴퓨터(Ubuntu나 Mac)가 준비되었는지 확인하고, 빠진 것을 설치할 명령을 보여 준다.
+# 바꾸는 것은 .env의 데이터 폴더 채우기뿐이고, 터미널에서 사람이 동의할 때만 한다.
 # 설계: knowledge/semantic/design/Deploy.md 9절. Mac의 bash 3.2에서도 돌아야 한다.
 
 usage() {
   cat <<'TEXT'
 사용법: bash setup.sh [check] [선택]
-  check              확인만 한다. 아무것도 바꾸거나 설치하지 않는다
+  check              확인한다(기본). 아무것도 설치하지 않는다. 터미널에서는
+                     .env의 데이터 폴더를 채울지만 묻고, 동의할 때만 바꾼다
   --env-file <경로>  확인할 환경 변수 파일. 기본은 저장소의 .env
   --json             화면이 읽는 JSON을 쓴다
   --with-docker      Mac에서 Docker Desktop도 필요한 것으로 본다
@@ -63,8 +65,15 @@ limited() {
 # 결과는 배열 네 개의 같은 자리에 둔다. bash 3.2에는 연관 배열이 없다.
 C_ID=() C_STATUS=() C_DETAIL=() C_ACTION=()
 
-# put <이름> <상태> <설명> [할 일]
+# put <이름> <상태> <설명> [할 일]. 이미 있는 이름이면 그 자리의 결과를 바꾼다.
 put() {
+  local index
+  for ((index = 0; index < ${#C_ID[@]}; index++)); do
+    if [ "${C_ID[index]}" = "$1" ]; then
+      C_STATUS[index]=$2 C_DETAIL[index]=$3 C_ACTION[index]=${4:-}
+      return
+    fi
+  done
   C_ID+=("$1") C_STATUS+=("$2") C_DETAIL+=("$3") C_ACTION+=("${4:-}")
 }
 
@@ -418,9 +427,10 @@ check_env() {
     put data_dir skipped "환경 변수 파일에서 읽는다"
     return
   fi
+  plan_fill
   if [ ! -r "$ENV_FILE" ]; then
     put env_file action "$ENV_FILE 을 읽을 수 없음" "쓰던 컴퓨터에서 옮기거나 .env.example을 복사해 채운다."
-    put data_dir action "환경 변수 파일이 없어 알 수 없음" "ROBOFRAMEWORK_DATA_DIR을 적는다."
+    put data_dir action "환경 변수 파일이 없어 알 수 없음" "$(fill_hint "ROBOFRAMEWORK_DATA_DIR을 적는다.")"
     return
   fi
   for name in ROBOFRAMEWORK_DATA_DIR KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY; do
@@ -444,19 +454,19 @@ check_data_dir() {
   user=$(env_value ROBOFRAMEWORK_COLLECTION_USER)
   case $folder in
     "")
-      put data_dir action "정하지 않음" "ROBOFRAMEWORK_DATA_DIR을 적는다."
+      put data_dir action "정하지 않음" "$(fill_hint "ROBOFRAMEWORK_DATA_DIR을 적는다.")"
       return
       ;;
     "~" | "~/"*) folder=$HOME${folder#"~"} ;;
     /*) ;;
     *)
-      put data_dir action "$folder" "절대 경로로 적는다."
+      put data_dir action "$folder" "$(fill_hint "절대 경로로 적는다.")"
       return
       ;;
   esac
   if [ ! -d "$folder" ]; then
-    put data_dir action "$folder 폴더가 없음" \
-      "이 컴퓨터의 경로로 고친다. 새로 시작하면 폴더를 만들고, 받아 둔 시세가 있으면 먼저 옮긴다."
+    put data_dir action "$folder 폴더가 없음" "$(fill_hint \
+      "이 컴퓨터의 경로로 고친다. 새로 시작하면 폴더를 만들고, 받아 둔 시세가 있으면 먼저 옮긴다.")"
     return
   fi
   owner=$(owner_of "$folder")
@@ -465,9 +475,129 @@ check_data_dir() {
   elif [ "$PLATFORM" = ubuntu ] && [ "$user" != "$owner" ]; then
     put data_dir warning "$folder (주인 $owner, 수집 컨테이너의 사용자 ${user:-정하지 않음})" \
       "수집을 컨테이너로 돌리려면 ROBOFRAMEWORK_COLLECTION_USER=$owner 를 적는다."
+  elif [ -n "$NEW_FOLDER" ] && [ "$folder" = "$NEW_FOLDER" ]; then
+    put data_dir ok "$folder" "새로 만든 빈 폴더다. 전에 받은 시세가 있으면 이 폴더로 옮긴다."
   else
     put data_dir ok "$folder"
   fi
+}
+
+# ---- 데이터 폴더 채우기 (9.4절) ----
+
+# 채울 것을 정한다. FILL_VALUE가 비면 제안할 것이 없다.
+plan_fill() {
+  local value= folder
+  FILL_VALUE= FILL_COPY=0 FILL_MAKE=0 FILL_NOW=
+  [ -n "$REPO" ] || return 0
+  case $REPO in *"'"*) return 0 ;; esac
+  if [ ! -e "$ENV_FILE" ]; then
+    FILL_COPY=1 FILL_NOW="파일이 없음"
+  elif [ -r "$ENV_FILE" ]; then
+    value=$(env_value ROBOFRAMEWORK_DATA_DIR)
+  else
+    return 0
+  fi
+  folder=$value
+  case $folder in "~" | "~/"*) folder=$HOME${folder#"~"} ;; esac
+  case $folder in /*) [ ! -d "$folder" ] || return 0 ;; esac
+  if [ -z "$value" ]; then
+    [ -n "$FILL_NOW" ] || FILL_NOW="비었음"
+    [ -d "$REPO/private/data" ] || FILL_MAKE=1
+  elif [ -d "$REPO/private/data" ]; then
+    FILL_NOW="$value 폴더가 없음"
+  else
+    return 0
+  fi
+  FILL_VALUE=$REPO/private/data
+}
+
+# 환경 변수 파일에 적을 한 줄.
+fill_line() {
+  case $FILL_VALUE in
+    *[!A-Za-z0-9/._~+-]*) printf "ROBOFRAMEWORK_DATA_DIR='%s'" "$FILL_VALUE" ;;
+    *) printf 'ROBOFRAMEWORK_DATA_DIR=%s' "$FILL_VALUE" ;;
+  esac
+}
+
+# fill_hint <제안이 없을 때의 할 일>
+fill_hint() {
+  if [ -z "$FILL_VALUE" ]; then
+    echo "$1"
+    return
+  fi
+  local made=
+  [ "$FILL_MAKE" = 0 ] || made=" 폴더가 없으니 만든다."
+  echo "$(fill_line) 로 적는다.$made 터미널에서 'bash deploy/setup.sh'를 돌리면 묻고 대신 한다."
+}
+
+# ROBOFRAMEWORK_DATA_DIR의 마지막 줄만 바꾸고, 없으면 끝에 더한 내용을 쓴다.
+replace_env_line() {
+  LINE=$(fill_line) awk '
+    function named(text) {
+      sub(/\r$/, "", text); sub(/^[ \t]*/, "", text); sub(/^export[ \t]+/, "", text)
+      return index(text, "ROBOFRAMEWORK_DATA_DIR=") == 1
+    }
+    NR == FNR { if (named($0)) last = FNR; next }
+    { print (FNR == last ? ENVIRON["LINE"] : $0) }
+    END { if (!last) print ENVIRON["LINE"] }
+  ' "$ENV_FILE" "$ENV_FILE"
+}
+
+apply_fill() {
+  local temporary=$ENV_FILE.setup.$$
+  if [ "$FILL_COPY" = 1 ]; then
+    if [ -f "$REPO/.env.example" ]; then
+      (umask 077 && cp "$REPO/.env.example" "$ENV_FILE") || return 1
+    else
+      (umask 077 && : >"$ENV_FILE") || return 1
+    fi
+  fi
+  if [ "$FILL_MAKE" = 1 ]; then
+    mkdir -p "$FILL_VALUE" || return 1
+    NEW_FOLDER=$FILL_VALUE
+  fi
+  if (umask 077 && replace_env_line >"$temporary") && mv "$temporary" "$ENV_FILE" &&
+    chmod 600 "$ENV_FILE"; then
+    return 0
+  fi
+  rm -f "$temporary"
+  return 1
+}
+
+# 터미널에서만 묻는다. 기본은 바꾸지 않는다.
+offer_fill() {
+  local answer=
+  [ -n "$FILL_VALUE" ] && [ "$JSON" = 0 ] && [ -t 0 ] && [ -t 1 ] || return 0
+  echo "환경 변수 파일의 데이터 폴더를 채울 수 있다."
+  if [ "$FILL_COPY" = 1 ]; then
+    if [ -f "$REPO/.env.example" ]; then
+      echo "  - $REPO/.env.example 을 복사해 $ENV_FILE 을 만든다."
+    else
+      echo "  - 빈 $ENV_FILE 을 만든다."
+    fi
+  fi
+  echo "  - ROBOFRAMEWORK_DATA_DIR (지금: $FILL_NOW) 을 $FILL_VALUE 로 적는다."
+  [ "$FILL_MAKE" = 0 ] || echo "  - $FILL_VALUE 폴더를 만든다."
+  echo "  다른 줄은 그대로 두고, 파일의 권한은 600으로 둔다."
+  printf '이대로 할까? [y/N] '
+  read -r answer || answer=
+  case $answer in
+    y | Y | yes | Yes | YES) ;;
+    *)
+      echo "바꾸지 않았다."
+      echo
+      return 0
+      ;;
+  esac
+  if apply_fill; then
+    echo "바꾸었다."
+    [ -z "$NEW_FOLDER" ] ||
+      echo "$NEW_FOLDER 는 새로 만든 빈 폴더다. 전에 받은 시세가 있으면 이 폴더로 옮긴다."
+  else
+    echo "바꾸지 못했다."
+  fi
+  echo
+  check_env
 }
 
 check_servers() {
@@ -698,8 +828,10 @@ print_json() {
 
 # ---- 시작 ----
 
-PLATFORM=other RESTART=none GPU_USABLE=0 RECOMMENDED= PLAN=()
+PLATFORM=other RESTART=none GPU_USABLE=0 RECOMMENDED= PLAN=() NEW_FOLDER=
+FILL_VALUE= FILL_COPY=0 FILL_MAKE=0 FILL_NOW=
 check_all
+offer_fill
 make_plan
 if [ "$JSON" = 1 ]; then print_json; else print_text; fi
 if is_ready; then exit 0; elif [ "$RESTART" = login ]; then exit 3; else exit 1; fi

@@ -2,6 +2,41 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md).
 
+## I52 `setup.sh`가 데이터 폴더 경로를 채우기
+
+- 시작일: 2026-12-20
+- 완료일: 2026-12-20
+- 근거 문서: [배포 설계의 환경 확인](../semantic/design/Deploy.md#9-환경-확인), [배포 설계의 다른 컴퓨터로 옮기기](../semantic/design/Deploy.md#10-다른-컴퓨터로-옮기기)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- infra에 맡긴다. `setup.sh`가 `ROBOFRAMEWORK_DATA_DIR`이 비었거나 없는 폴더를 가리키면 `<프로젝트 폴더>/private/data`를 제안하고, 동의를 받아 `.env`에 절대 경로로 적는다. `.env`가 없으면 `.env.example`에서 만들기를 제안한다.
+- 확인은 지금처럼 아무것도 바꾸지 않는 것이 기본이다. 바꾸기는 사람이 터미널에서 동의할 때만 하고, `--json`이나 터미널이 아닐 때는 적을 명령만 보여 준다.
+- 리드는 `.env.example`의 설명을 맞춘다.
+
+### 진행 기록
+- 2026-12-20: Ubuntu에서 `setup.sh`로 확인하고 엔진 라이브러리를 깔았다. `private/`가 저장소 밖에 놓여 있어 안으로 옮기고 `.env`에 데이터 폴더를 직접 적었다. 이 일을 다음부터 `setup.sh`가 하도록 사용자가 정했다(E528). 안내의 경로 표기 선호를 S33으로 올렸다(E527).
+- 2026-12-20: infra에 맡겼다(E529).
+- 2026-12-20: infra가 보고하고(E531) 평가자가 수락 권고해(E532) 수락했다(E533). 평가자가 짚은 동의 답의 대소문자를 I53으로, `--json`의 적을 줄 필드를 I54로 올렸다.
+- 2026-12-20: 사실·결정 목록에는 작업 중에 올린 S33 말고 더 올릴 것이 없다. 채우기의 동작은 `Deploy.md` 9.4절이 정본이다.
+
+### 결정 사항
+- 상대 경로를 받게 코드와 Compose를 바꾸지 않고, 설치할 때 절대 경로를 채운다(사용자 결정, E528).
+- 묻지 않고 바꾸는 선택(`--yes`)은 두지 않는다. `--json`과 터미널이 아닐 때는 적을 줄만 보인다(리드가 맡길 때 정함).
+
+### 변경 파일
+- `knowledge/prospective/Issue.md`, `knowledge/episodic/Events-M2.md`, `knowledge/semantic/Facts.md`, `knowledge/episodic/Ongoing.md`, `knowledge/episodic/Board.md`, `.env.example`
+- `deploy/setup.sh`, `knowledge/semantic/design/Deploy.md`, `tests/unit/roboframework/services/test_setup_script.py`(infra)
+
+### 결과
+- 터미널에서 `bash deploy/setup.sh`를 돌리면, `.env`의 데이터 폴더가 비었거나 옛 위치를 가리킬 때 `<저장소>/private/data`를 제안하고 `y`일 때만 적는다. `.env`가 없으면 `.env.example`에서 만들기를 제안한다. 다른 줄은 그대로 두고 권한은 600이다.
+- 확인 자체는 여전히 아무것도 바꾸지 않고, 코드와 Compose가 절대 경로만 받는 것과 수집의 안전장치는 그대로다.
+- Mac의 bash 3.2에서는 돌려 보지 못했다.
+
+### 검증
+- `uv run pytest tests/unit/roboframework/services` 137 통과, `bash -n deploy/setup.sh` 통과(작업자와 평가자가 각각 실행).
+
 ## I36 한국투자증권 서버가 거부한 접근 토큰을 버리고 새로 받기
 
 - 시작일: 2026-12-17
