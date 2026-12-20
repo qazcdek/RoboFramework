@@ -1,0 +1,661 @@
+"""포트폴리오 전략의 값, 추상 클래스, 비용 기준, 하이퍼파라미터, 기본 제공 전략 테스트.
+
+@doc: knowledge/semantic/design/Portfolio.md#2-전략이-받는-것과-내는-것
+@doc: knowledge/semantic/design/Portfolio.md#3-비용을-넘는-매매만-하는-규칙
+@doc: knowledge/semantic/design/Portfolio.md#25-하이퍼파라미터
+@doc: knowledge/semantic/design/Portfolio.md#5-전략-후보-넷
+"""
+
+import random
+from collections.abc import Mapping
+from datetime import datetime
+from decimal import ROUND_DOWN, Decimal
+
+import pytest
+
+from roboframework.features import VOLATILITY_FEATURE, risk_premium_name
+from roboframework.market import AssetClass, Currency, Instrument, Market
+from roboframework.models import (
+    ChoiceHyperparameter,
+    CostAwareTopEqualStrategy,
+    DecisionReason,
+    Forecast,
+    ForecastErrors,
+    ForecastSizeWeightStrategy,
+    HeldWeights,
+    LowVolatilityStrategy,
+    MarketWideStrategy,
+    ModelError,
+    Moving,
+    Observation,
+    PortfolioDecision,
+    PortfolioInputs,
+    PortfolioStrategy,
+    Prediction,
+    RangeHyperparameter,
+    TargetWeights,
+    TopEqualWeightPolicy,
+    TradeCosts,
+    TradingPolicyStrategy,
+    capped_shares,
+)
+
+H = 5
+COSTS = TradeCosts(buy=0.00015, sell=0.00215)
+ZERO_COSTS = TradeCosts(buy=0.0, sell=0.0)
+
+
+def _stock(name: str) -> Instrument:
+    return Instrument(market=Market.KR, symbol=name, asset_class=AssetClass.STOCK)
+
+
+def _d(value: str | int | float) -> Decimal:
+    return Decimal(str(value))
+
+
+def _holdings(percent: Mapping[str, float]) -> HeldWeights:
+    weights = {_stock(name): _d(value) / 100 for name, value in percent.items()}
+    return HeldWeights(weights=weights, cash=1 - sum(weights.values(), Decimal(0)))
+
+
+def _inputs(
+    as_of: datetime,
+    predictions: Mapping[str, float] | None,
+    held: Mapping[str, float],
+    *,
+    costs: TradeCosts = COSTS,
+    calibrated: bool = True,
+    moving: Mapping[str, Moving] | None = None,
+    volatility: Mapping[str, float] | None = None,
+    universe: tuple[str, ...] = (),
+    order_scores: Mapping[str, float] | None = None,
+    steps: Mapping[str, str] | None = None,
+) -> PortfolioInputs:
+    """예측(%)과 보유(%)로 입력을 만든다.
+
+    통계량에는 예측, universe, 변동성의 종목이 든다. universe를 주지 않으면 보유한 종목도 든다.
+    """
+    names = {*(predictions or {}), *universe, *(volatility or {}), *(() if universe else held)}
+    features = {
+        _stock(name): ({VOLATILITY_FEATURE: volatility[name]} if volatility else {})
+        for name in names
+    }
+    forecast = None
+    if predictions is not None:
+        forecast = Forecast(
+            as_of=as_of,
+            prediction_name=risk_premium_name(H),
+            predictions={
+                _stock(name): Prediction(value=value / 100, confidence=0.5)
+                for name, value in predictions.items()
+            },
+        )
+    return PortfolioInputs(
+        observation=Observation(as_of=as_of, features=features),
+        forecast=forecast,
+        is_calibrated=calibrated,
+        holdings=_holdings(held),
+        costs=costs,
+        horizon_days=H,
+        order_scores=(
+            {_stock(name): score for name, score in order_scores.items()} if order_scores else None
+        ),
+        moving={_stock(name): mark for name, mark in (moving or {}).items()},
+        smallest_steps={_stock(name): _d(step) for name, step in (steps or {}).items()},
+    )
+
+
+def _percent(decision: PortfolioDecision) -> dict[str, Decimal]:
+    result = {item.symbol: weight * 100 for item, weight in decision.target.weights.items()}
+    result["cash"] = decision.target.cash[Currency.KRW] * 100
+    return result
+
+
+def _names(items: object) -> set[str]:
+    return {item.symbol for item in items}  # type: ignore[attr-defined]
+
+
+def _top(slots: int = 4) -> CostAwareTopEqualStrategy:
+    return CostAwareTopEqualStrategy(slots=slots, horizon_days=H)
+
+
+class TestValues:
+    """입력 값의 검사.
+
+    @doc: knowledge/semantic/design/Portfolio.md#21-받는-것-portfolioinputs
+    """
+
+    def test_held_weights_sum_exactly_one(self) -> None:
+        with pytest.raises(ValueError, match="exactly 1"):
+            HeldWeights(weights={_stock("A"): Decimal("0.5")}, cash=Decimal("0.4"))
+        with pytest.raises(TypeError):
+            HeldWeights(weights={_stock("A"): 0.5}, cash=Decimal("0.5"))
+
+    def test_trade_costs(self) -> None:
+        assert COSTS.round_trip == pytest.approx(0.0023)
+        with pytest.raises(ValueError):
+            TradeCosts(buy=-0.1, sell=0.0)
+        with pytest.raises(TypeError):
+            TradeCosts(buy=Decimal("0.1"), sell=0.0)
+
+    def test_forecast_errors_not_negative(self) -> None:
+        errors = ForecastErrors(market=0.01, stocks={_stock("A"): 0.002})
+        assert errors.stocks[_stock("A")] == 0.002
+        with pytest.raises(ValueError):
+            ForecastErrors(market=-0.01, stocks={})
+
+    def test_order_scores_must_match_forecast(self, as_of: datetime) -> None:
+        with pytest.raises(ValueError, match="cover exactly"):
+            _inputs(as_of, {"A": 0.4, "B": 0.3}, {}, order_scores={"A": 1.0})
+        with pytest.raises(ValueError, match="needs a forecast"):
+            _inputs(as_of, None, {}, universe=("A",), order_scores={"A": 1.0})
+
+    def test_bad_inputs(self, as_of: datetime) -> None:
+        good = _inputs(as_of, {"A": 0.4}, {})
+        with pytest.raises(ValueError, match="horizon_days"):
+            PortfolioInputs(
+                observation=good.observation, forecast=good.forecast, is_calibrated=True,
+                holdings=good.holdings, costs=COSTS, horizon_days=0,
+            )
+        with pytest.raises(TypeError, match="moving values"):
+            PortfolioInputs(
+                observation=good.observation, forecast=good.forecast, is_calibrated=True,
+                holdings=good.holdings, costs=COSTS, horizon_days=H, moving={_stock("A"): "x"},
+            )
+
+    def test_decision_kept_must_be_in_target(self, as_of: datetime) -> None:
+        target = TargetWeights(as_of=as_of, weights={}, cash={Currency.KRW: Decimal(1)})
+        with pytest.raises(ValueError, match="kept"):
+            PortfolioDecision(target=target, kept=frozenset({_stock("A")}), moving={}, reasons={})
+
+
+class TestHyperparameters:
+    """하이퍼파라미터를 밝히고 받는 방법.
+
+    @doc: knowledge/semantic/design/Portfolio.md#25-하이퍼파라미터
+    """
+
+    def test_declared_shape(self) -> None:
+        names = [item.name for item in _top().hyperparameters]
+        assert names == ["rebalance", "band_upper", "band_lower", "uncalibrated", "exit_rank_multiple"]
+        rebalance = _top().hyperparameters[0]
+        assert isinstance(rebalance, ChoiceHyperparameter)
+        assert rebalance.options == ("never", "band", "always")
+        assert [item.name for item in LowVolatilityStrategy().hyperparameters] == [
+            "rebalance", "band_upper", "band_lower", "exit_rank_multiple"
+        ]
+        assert [item.name for item in MarketWideStrategy().hyperparameters] == [
+            "rebalance", "band_upper", "band_lower"
+        ]
+
+    def test_defaults_and_with_settings(self) -> None:
+        strategy = _top()
+        assert dict(strategy.settings) == {
+            "rebalance": "band", "band_upper": 2.0, "band_lower": 0.5,
+            "uncalibrated": "rank_only", "exit_rank_multiple": 2.0,
+        }
+        changed = strategy.with_settings({"rebalance": "always", "band_upper": 3})
+        assert changed.settings["rebalance"] == "always"
+        assert changed.settings["band_upper"] == 3.0
+        assert strategy.settings["rebalance"] == "band"
+
+    def test_rejects_bad_settings(self) -> None:
+        with pytest.raises(ValueError, match="unknown"):
+            _top().with_settings({"speed": 0.2})
+        with pytest.raises(ValueError, match="one of"):
+            _top().with_settings({"rebalance": "sometimes"})
+        with pytest.raises(ValueError, match=r"\[1.25, 4.0\]"):
+            _top().with_settings({"band_upper": 5.0})
+        with pytest.raises(TypeError):
+            _top().with_settings({"band_upper": "2"})
+
+    def test_hyperparameter_types(self) -> None:
+        with pytest.raises(ValueError):
+            ChoiceHyperparameter(name="x", options=("a",), default="a")
+        with pytest.raises(ValueError):
+            RangeHyperparameter(name="x", low=1.0, high=1.0, default=1.0)
+        with pytest.raises(ValueError):
+            RangeHyperparameter(name="x", low=0.0, high=1.0, default=2.0)
+
+
+class TestHandExamples:
+    """3.3의 손으로 따라가는 예를 그대로 확인한다.
+
+    @doc: knowledge/semantic/design/Portfolio.md#33-손으로-따라가는-예
+    """
+
+    PREDICTIONS = {"A": 0.40, "B": 0.05, "C": -0.02, "D": 0.35, "E": 0.20, "F": 0.10}
+
+    def test_first_example(self, as_of: datetime) -> None:
+        inputs = _inputs(as_of, self.PREDICTIONS, {"A": 25, "B": 25, "C": 25})
+        decision = _top().decide(inputs)
+        assert _percent(decision) == {"A": 25, "B": 25, "D": 25, "cash": 25}
+        assert _names(decision.kept) == {"A", "B"}
+        assert {item.symbol: reason for item, reason in decision.reasons.items()} == {
+            "A": DecisionReason.KEEP, "B": DecisionReason.KEEP,
+            "C": DecisionReason.SELL, "D": DecisionReason.NEW,
+        }
+        assert {item.symbol: mark for item, mark in decision.moving.items()} == {"C": Moving.SELLING}
+        assert _cost(inputs, decision) == pytest.approx(0.000575)
+
+    def test_current_policy_costs_more(self, as_of: datetime) -> None:
+        inputs = _inputs(as_of, self.PREDICTIONS, {"A": 25, "B": 25, "C": 25})
+        old = TradingPolicyStrategy(TopEqualWeightPolicy(count=4, horizon_days=H)).decide(inputs)
+        assert set(old.target.weights) == {_stock(name) for name in "ADEF"}
+        assert _cost(inputs, old) == pytest.approx(0.0011875)
+
+    def test_not_enough_money(self, as_of: datetime) -> None:
+        predictions = {"A": 0.40, "B": 0.05, "C": -0.02, "D": 0.35, "G": 0.10}
+        decision = _top().decide(_inputs(as_of, predictions, {"A": 35, "B": 35, "C": 15, "G": 15}))
+        assert _percent(decision) == {"A": 35, "B": 35, "D": 15, "G": 15, "cash": 0}
+        assert decision.moving[_stock("D")] is Moving.BUYING
+
+    def test_reduce_and_top_up(self, as_of: datetime) -> None:
+        predictions = {"A": 0.40, "B": 0.05, "C": -0.02, "D": 0.35, "G": 0.30}
+        decision = _top().decide(_inputs(as_of, predictions, {"A": 55, "B": 35, "C": 5, "G": 5}))
+        assert _percent(decision) == {"A": 25, "B": 35, "D": 25, "G": 15, "cash": 0}
+        assert decision.reasons[_stock("A")] is DecisionReason.REDUCE
+        assert decision.reasons[_stock("G")] is DecisionReason.ADD
+        assert decision.moving == {_stock("C"): Moving.SELLING, _stock("G"): Moving.BUYING}
+
+    @pytest.mark.parametrize(("new", "switches"), [(0.30, True), (0.27, False)])
+    def test_switch(self, as_of: datetime, new: float, switches: bool) -> None:
+        predictions = {"A": 0.40, "B": 0.05, "D": 0.35, "G": 0.10, "X": new}
+        decision = _top().decide(_inputs(as_of, predictions, {"A": 25, "B": 25, "D": 25, "G": 25}))
+        if switches:
+            assert _percent(decision) == {"A": 25, "D": 25, "G": 25, "X": 25, "cash": 0}
+            assert decision.reasons[_stock("X")] is DecisionReason.SWITCH
+            assert decision.reasons[_stock("B")] is DecisionReason.SELL
+        else:
+            assert _percent(decision) == {"A": 25, "B": 25, "D": 25, "G": 25, "cash": 0}
+            assert decision.reasons == dict.fromkeys(decision.kept, DecisionReason.KEEP)
+
+    @pytest.mark.parametrize(
+        ("held", "expected"),
+        [
+            ({"A": 25, "B": 35, "D": 20, "G": 20}, {"A": 25, "D": 20, "G": 20, "X": 25, "cash": 10}),
+            ({"A": 30, "B": 15, "D": 30, "G": 25}, {"A": 30, "D": 30, "G": 25, "X": 15, "cash": 0}),
+        ],
+    )
+    def test_switch_gets_seat_weight(
+        self, as_of: datetime, held: dict[str, float], expected: dict[str, float]
+    ) -> None:
+        predictions = {"A": 0.40, "B": 0.05, "D": 0.35, "G": 0.10, "X": 0.30}
+        assert _percent(_top().decide(_inputs(as_of, predictions, held))) == expected
+
+
+def _cost(inputs: PortfolioInputs, decision: PortfolioDecision) -> float:
+    held = inputs.holdings.weights
+    cost = 0.0
+    for item in set(held) | set(decision.target.weights):
+        change = float(decision.target.weights.get(item, Decimal(0)) - held.get(item, Decimal(0)))
+        cost += change * inputs.costs.buy if change > 0 else -change * inputs.costs.sell
+    return cost
+
+
+class TestCostRules:
+    """3절의 네 가지 기준과 옮기는 중인 종목.
+
+    @doc: knowledge/semantic/design/Portfolio.md#31-네-가지-기준
+    """
+
+    def test_zero_costs_first_day_matches_current_policy(self, as_of: datetime) -> None:
+        predictions = {f"S{number:02d}": (number - 5) * 0.01 for number in range(30)}
+        for slots in (1, 3, 7, 20):
+            inputs = _inputs(as_of, predictions, {}, costs=ZERO_COSTS)
+            new = _top(slots).decide(inputs).target
+            old = TopEqualWeightPolicy(count=slots, horizon_days=H).decide(
+                inputs.observation, inputs.forecast  # type: ignore[arg-type]
+            )
+            assert new == old
+
+    def test_hold_zone(self, as_of: datetime) -> None:
+        decision = _top().decide(_inputs(as_of, {"A": 0.10, "B": 0.10}, {"A": 25}))
+        assert _percent(decision) == {"A": 25, "cash": 75}
+        assert _names(decision.kept) == {"A"}
+
+    def test_held_without_forecast_is_sold(self, as_of: datetime) -> None:
+        decision = _top().decide(_inputs(as_of, {"A": 0.40}, {"Z": 25}))
+        assert decision.reasons[_stock("Z")] is DecisionReason.SELL
+        assert _percent(decision) == {"A": 25, "cash": 75}
+
+    def test_selling_continues_between_zero_and_cost(self, as_of: datetime) -> None:
+        inputs = _inputs(as_of, {"B": 0.10}, {"B": 20}, moving={"B": Moving.SELLING})
+        decision = _top().decide(inputs)
+        assert _percent(decision) == {"cash": 100}
+        assert decision.moving == {_stock("B"): Moving.SELLING}
+
+    def test_selling_picked_again_above_target_keeps(self, as_of: datetime) -> None:
+        inputs = _inputs(as_of, {"B": 0.30}, {"B": 35}, moving={"B": Moving.SELLING})
+        decision = _top().decide(inputs)
+        assert _percent(decision) == {"B": 35, "cash": 65}
+        assert decision.moving == {}
+
+    def test_buying_pauses_and_resumes(self, as_of: datetime) -> None:
+        paused = _top().decide(
+            _inputs(as_of, {"D": 0.10}, {"D": 9}, moving={"D": Moving.BUYING})
+        )
+        assert _percent(paused) == {"D": 9, "cash": 91}
+        assert paused.moving == {_stock("D"): Moving.BUYING}
+        assert _names(paused.kept) == {"D"}
+        resumed = _top().decide(
+            _inputs(as_of, {"D": 0.30}, {"D": 9}, moving={"D": Moving.BUYING})
+        )
+        assert _percent(resumed) == {"D": 25, "cash": 75}
+        assert resumed.moving == {}
+
+    def test_smallest_step(self, as_of: datetime) -> None:
+        tiny_money = _inputs(as_of, {"A": 0.40, "D": 0.35}, {"A": 99.8}, steps={"D": "0.005"})
+        decision = _top().with_settings({"rebalance": "never"}).decide(tiny_money)
+        assert _percent(decision) == {"A": Decimal("99.8"), "cash": Decimal("0.2")}
+        assert decision.moving == {}
+        near = _inputs(
+            as_of, {"D": 0.35}, {"D": 24.8}, moving={"D": Moving.BUYING}, steps={"D": "0.005"}
+        )
+        assert _top().decide(near).moving == {}
+
+    def test_strategy_holds_no_memory(self, as_of: datetime) -> None:
+        strategy = _top()
+        inputs = _inputs(as_of, TestHandExamples.PREDICTIONS, {"A": 25, "B": 25, "C": 25})
+        assert strategy.decide(inputs) == strategy.decide(inputs)
+
+
+class TestRebalance:
+    """하이퍼파라미터 rebalance의 선택지마다의 동작.
+
+    @doc: knowledge/semantic/design/Portfolio.md#25-하이퍼파라미터
+    """
+
+    PREDICTIONS = {"A": 0.40, "B": 0.30, "G": 0.30, "H": 0.30}
+
+    def _decide(self, as_of: datetime, settings: dict, held: dict[str, float]) -> dict:
+        return _percent(_top().with_settings(settings).decide(_inputs(as_of, self.PREDICTIONS, held)))
+
+    def test_never_does_not_reduce(self, as_of: datetime) -> None:
+        result = self._decide(as_of, {"rebalance": "never"}, {"A": 55, "B": 25, "G": 15, "H": 5})
+        assert result == {"A": 55, "B": 25, "G": 15, "H": 5, "cash": 0}
+
+    def test_never_still_tops_up(self, as_of: datetime) -> None:
+        # G는 절반(12.5%)보다 작아 더 산다. 같은 예측이면 종목 코드 순서라 H보다 먼저 산다.
+        result = self._decide(as_of, {"rebalance": "never"}, {"A": 55, "B": 25, "G": 10})
+        assert result == {"A": 55, "B": 25, "G": 20, "cash": 0}
+
+    def test_band_reduces_above_upper(self, as_of: datetime) -> None:
+        result = self._decide(as_of, {"rebalance": "band"}, {"A": 55, "B": 25, "G": 15, "H": 5})
+        assert result == {"A": 25, "B": 25, "G": 15, "H": 25, "cash": 10}
+
+    def test_band_multiples_are_settings(self, as_of: datetime) -> None:
+        held = {"A": 45, "B": 25, "G": 15, "H": 15}
+        assert self._decide(as_of, {}, held) == {**held, "cash": 0}
+        tight = self._decide(as_of, {"band_upper": 1.5, "band_lower": 0.7}, held)
+        assert tight == {"A": 25, "B": 25, "G": 25, "H": 25, "cash": 0}
+
+    def test_always_matches(self, as_of: datetime) -> None:
+        result = self._decide(as_of, {"rebalance": "always"}, {"A": 30, "B": 25, "G": 25, "H": 20})
+        assert result == {"A": 25, "B": 25, "G": 25, "H": 25, "cash": 0}
+
+    def test_always_does_not_top_up_below_cost(self, as_of: datetime) -> None:
+        strategy = _top().with_settings({"rebalance": "always"})
+        inputs = _inputs(as_of, {"A": 0.40, "B": 0.10}, {"A": 30, "B": 20})
+        assert _percent(strategy.decide(inputs)) == {"A": 25, "B": 20, "cash": 55}
+
+
+class TestUncalibrated:
+    """하이퍼파라미터 uncalibrated의 선택지마다의 동작(5.5).
+
+    @doc: knowledge/semantic/design/Portfolio.md#55-크기를-맞추지-않은-예측
+    """
+
+    PREDICTIONS = {"A": 0.9, "B": 0.8, "C": 0.7, "D": 0.6, "E": 0.5, "F": 0.01, "G": -0.1}
+
+    def test_rank_only_uses_rank_band(self, as_of: datetime) -> None:
+        strategy = _top(2)
+        held = {"D": 50}
+        decision = strategy.decide(_inputs(as_of, self.PREDICTIONS, held, calibrated=False))
+        # D는 4위로 2위 안이 아니지만 4위(2 × 2) 안이라 든다. A만 빈자리에 산다.
+        assert _percent(decision) == {"A": 50, "D": 50, "cash": 0}
+        decision = strategy.decide(
+            _inputs(as_of, self.PREDICTIONS, {"E": 50}, calibrated=False)
+        )
+        assert decision.reasons[_stock("E")] is DecisionReason.SELL
+
+    def test_rank_only_ignores_cost(self, as_of: datetime) -> None:
+        decision = _top(2).decide(_inputs(as_of, {"F": 0.01, "G": -0.1}, {}, calibrated=False))
+        assert _percent(decision) == {"F": 50, "cash": 50}
+
+    def test_rank_only_uses_order_scores(self, as_of: datetime) -> None:
+        scores = {"A": 1.0, "B": 2.0, "C": 3.0}
+        inputs = _inputs(
+            as_of, {"A": 0.9, "B": 0.8, "C": 0.7}, {}, calibrated=False, order_scores=scores
+        )
+        assert _names(_top(1).decide(inputs).target.weights) == {"C"}
+
+    def test_exit_rank_multiple(self, as_of: datetime) -> None:
+        strategy = _top(2).with_settings({"exit_rank_multiple": 1.0})
+        decision = strategy.decide(_inputs(as_of, self.PREDICTIONS, {"C": 50}, calibrated=False))
+        assert decision.reasons[_stock("C")] is DecisionReason.SELL
+
+    def test_skip_sells_everything(self, as_of: datetime) -> None:
+        strategy = _top().with_settings({"uncalibrated": "skip"})
+        decision = strategy.decide(_inputs(as_of, self.PREDICTIONS, {"A": 25}, calibrated=False))
+        assert _percent(decision) == {"cash": 100}
+        assert decision.reasons == {_stock("A"): DecisionReason.SELL}
+
+    def test_calibrated_ignores_setting(self, as_of: datetime) -> None:
+        strategy = _top().with_settings({"uncalibrated": "skip"})
+        decision = strategy.decide(_inputs(as_of, {"A": 0.4}, {}))
+        assert _percent(decision) == {"A": 25, "cash": 75}
+
+
+class TestRandomDays:
+    """무작위 여러 날에서 목표의 합이 늘 1이고 현금이 음수가 아니다.
+
+    @doc: knowledge/semantic/design/Portfolio.md#32-하루의-순서
+    """
+
+    @pytest.mark.parametrize("seed", range(6))
+    def test_many_days(self, as_of: datetime, seed: int) -> None:
+        rng = random.Random(seed)
+        names = [f"S{number:02d}" for number in range(25)]
+        strategies: list[PortfolioStrategy] = [
+            _top(5).with_settings({"rebalance": rng.choice(["never", "band", "always"])}),
+            LowVolatilityStrategy(slots=5, horizon_days=H),
+            MarketWideStrategy(horizon_days=H).with_settings({"rebalance": "always"}),
+            ForecastSizeWeightStrategy(slots=5, cap=Decimal("0.3"), horizon_days=H),
+        ]
+        for strategy in strategies:
+            held: dict[str, float] = {}
+            moving: dict[str, Moving] = {}
+            for _ in range(30):
+                universe = rng.sample(names, 15)
+                predictions = {name: rng.uniform(-0.3, 0.6) for name in universe}
+                volatility = {name: rng.uniform(0.005, 0.04) for name in universe}
+                inputs = _inputs(
+                    as_of,
+                    predictions if strategy.uses_forecast else None,
+                    held,
+                    calibrated=True,
+                    moving=moving,
+                    volatility=volatility,
+                    universe=tuple(universe),
+                    steps={name: "0.005" for name in names},
+                )
+                decision = strategy.decide(inputs)
+                target = decision.target
+                cash = target.cash[Currency.KRW]
+                assert cash >= 0
+                assert sum(target.weights.values(), cash) == 1
+                held = _drift(rng, target)
+                moving = {
+                    item.symbol: mark
+                    for item, mark in decision.moving.items()
+                    if item.symbol in held
+                }
+
+
+def _drift(rng: random.Random, target: TargetWeights) -> dict[str, float]:
+    """체결 뒤 값이 오르내린 보유(%)를 소수 넷째 자리로 내려 만든다."""
+    values = {item.symbol: float(weight) * rng.uniform(0.9, 1.1) for item, weight in target.weights.items()}
+    total = sum(values.values()) + float(target.cash[Currency.KRW])
+    place = Decimal("0.0001")
+    return {
+        name: float((_d(value / total * 100)).quantize(place, rounding=ROUND_DOWN))
+        for name, value in values.items()
+        if value > 0
+    }
+
+
+class TestLowVolatility:
+    """저변동성 전략.
+
+    @doc: knowledge/semantic/design/Portfolio.md#52-저변동성
+    """
+
+    VOLATILITY = {"A": 0.010, "B": 0.011, "C": 0.012, "D": 0.013, "E": 0.014, "F": 0.020}
+
+    def test_buys_lowest(self, as_of: datetime) -> None:
+        strategy = LowVolatilityStrategy(slots=2, horizon_days=H)
+        decision = strategy.decide(_inputs(as_of, None, {}, volatility=self.VOLATILITY))
+        assert _percent(decision) == {"A": 50, "B": 50, "cash": 0}
+
+    def test_rank_band(self, as_of: datetime) -> None:
+        strategy = LowVolatilityStrategy(slots=2, horizon_days=H)
+        decision = strategy.decide(
+            _inputs(as_of, None, {"D": 50, "E": 50}, volatility=self.VOLATILITY)
+        )
+        assert _names(decision.kept) == {"D"}
+        assert decision.reasons[_stock("E")] is DecisionReason.SELL
+        assert _percent(decision) == {"A": 50, "D": 50, "cash": 0}
+
+    def test_rejects_forecast_and_missing_feature(self, as_of: datetime) -> None:
+        strategy = LowVolatilityStrategy(slots=2, horizon_days=H)
+        with pytest.raises(ValueError, match="does not use"):
+            strategy.decide(_inputs(as_of, {"A": 0.1}, {}, volatility={"A": 0.01}))
+        with pytest.raises(ValueError, match="missing features"):
+            strategy.decide(_inputs(as_of, None, {}, universe=("A",)))
+
+
+class TestMarketWide:
+    """시장 전체 전략. 늘 주식을 담는다(S35).
+
+    @doc: knowledge/semantic/design/Portfolio.md#53-시장-전체
+    """
+
+    def test_holds_universe_equally(self, as_of: datetime) -> None:
+        decision = MarketWideStrategy(horizon_days=H).decide(
+            _inputs(as_of, None, {}, universe=("A", "B", "C"))
+        )
+        assert _percent(decision) == {
+            "A": Decimal("33.3333"), "B": Decimal("33.3333"), "C": Decimal("33.3333"),
+            "cash": Decimal("0.0001"),
+        }
+
+    def test_sells_leavers_and_buys_entrants(self, as_of: datetime) -> None:
+        decision = MarketWideStrategy(horizon_days=H).decide(
+            _inputs(as_of, None, {"A": 50, "Z": 50}, universe=("A", "B"))
+        )
+        assert _percent(decision) == {"A": 50, "B": 50, "cash": 0}
+        assert decision.reasons[_stock("Z")] is DecisionReason.SELL
+
+
+class TestForecastSizeWeight:
+    """예측 크기에 따른 비중.
+
+    @doc: knowledge/semantic/design/Portfolio.md#54-예측-크기에-따른-비중
+    """
+
+    # 5일 변동성 5%와 3%가 되는 하루 변동성
+    VOLATILITY = {"X": (0.0025 / H) ** 0.5, "Y": (0.0009 / H) ** 0.5}
+
+    def test_ratio_before_cap(self, as_of: datetime) -> None:
+        strategy = ForecastSizeWeightStrategy(slots=20, cap=Decimal(1), horizon_days=H)
+        decision = strategy.decide(
+            _inputs(as_of, {"X": 0.6, "Y": 0.3}, {}, volatility=self.VOLATILITY)
+        )
+        weights = _percent(decision)
+        assert float(weights["X"]) == pytest.approx(41.86, abs=0.01)
+        assert float(weights["Y"]) == pytest.approx(58.14, abs=0.01)
+
+    def test_cap_leaves_cash(self, as_of: datetime) -> None:
+        strategy = ForecastSizeWeightStrategy(horizon_days=H)
+        decision = strategy.decide(
+            _inputs(as_of, {"X": 0.6, "Y": 0.3}, {}, volatility=self.VOLATILITY)
+        )
+        assert _percent(decision) == {"X": 10, "Y": 10, "cash": 80}
+
+    def test_rejects_uncalibrated(self, as_of: datetime) -> None:
+        strategy = ForecastSizeWeightStrategy(horizon_days=H)
+        with pytest.raises(ValueError, match="calibrated"):
+            strategy.decide(
+                _inputs(as_of, {"X": 0.6}, {}, calibrated=False, volatility={"X": 0.01})
+            )
+
+    def test_capped_shares(self) -> None:
+        a, b, c = _stock("A"), _stock("B"), _stock("C")
+        shares = capped_shares({a: 8.0, b: 1.0, c: 1.0}, 0.5)
+        assert shares == pytest.approx({a: 0.5, b: 0.25, c: 0.25})
+        assert sum(capped_shares({a: 1.0, b: 1.0}, 0.1).values()) == pytest.approx(0.2)
+
+    def test_bad_cap(self) -> None:
+        with pytest.raises(ValueError):
+            ForecastSizeWeightStrategy(cap=Decimal(0))
+        with pytest.raises(TypeError):
+            ForecastSizeWeightStrategy(cap=0.1)  # type: ignore[arg-type]
+
+
+class TestPublicChecks:
+    """공개 메서드의 입력 검사와 결과 검사, 옛 정책을 감싼 전략.
+
+    @doc: knowledge/semantic/design/Portfolio.md#24-공개-메서드와-검사
+    """
+
+    def test_needs_forecast(self, as_of: datetime) -> None:
+        with pytest.raises(ValueError, match="needs a forecast"):
+            _top().decide(_inputs(as_of, None, {}, universe=("A",)))
+        with pytest.raises(TypeError):
+            _top().decide("inputs")  # type: ignore[arg-type]
+
+    def test_wrong_prediction_name(self, as_of: datetime) -> None:
+        strategy = CostAwareTopEqualStrategy(slots=4, horizon_days=1)
+        with pytest.raises(ValueError, match="expects"):
+            strategy.decide(_inputs(as_of, {"A": 0.4}, {}))
+
+    def test_bad_result_is_model_error(self, as_of: datetime) -> None:
+        class Broken(CostAwareTopEqualStrategy):
+            def _decide(self, inputs: PortfolioInputs) -> PortfolioDecision:
+                target = TargetWeights(
+                    as_of=inputs.observation.as_of,
+                    weights={_stock("A"): Decimal("0.3")},
+                    cash={Currency.KRW: Decimal("0.7")},
+                )
+                return PortfolioDecision(
+                    target=target, kept=frozenset({_stock("A")}), moving={}, reasons={}
+                )
+
+        with pytest.raises(ModelError, match="kept"):
+            Broken(slots=4, horizon_days=H).decide(_inputs(as_of, {"A": 0.4}, {"A": 25}))
+
+    def test_implementation_error_is_model_error(self, as_of: datetime) -> None:
+        class Failing(CostAwareTopEqualStrategy):
+            def _decide(self, inputs: PortfolioInputs) -> PortfolioDecision:
+                raise RuntimeError("boom")
+
+        with pytest.raises(ModelError, match="boom"):
+            Failing(slots=4, horizon_days=H).decide(_inputs(as_of, {"A": 0.4}, {}))
+
+    def test_wrapped_policy(self, as_of: datetime) -> None:
+        policy = TopEqualWeightPolicy(count=4, horizon_days=H)
+        strategy = TradingPolicyStrategy(policy)
+        inputs = _inputs(as_of, TestHandExamples.PREDICTIONS, {"A": 25, "B": 25, "C": 25})
+        decision = strategy.decide(inputs)
+        assert decision.target == policy.decide(inputs.observation, inputs.forecast)  # type: ignore[arg-type]
+        assert decision.kept == frozenset()
+        assert decision.moving == {}
+        assert {item.symbol: reason for item, reason in decision.reasons.items()} == {
+            "A": DecisionReason.KEEP, "B": DecisionReason.SELL, "C": DecisionReason.SELL,
+            "D": DecisionReason.NEW, "E": DecisionReason.NEW, "F": DecisionReason.NEW,
+        }
+        assert strategy.hyperparameters == ()
+        assert strategy.manifest is policy.manifest
+        with pytest.raises(TypeError):
+            TradingPolicyStrategy("policy")  # type: ignore[arg-type]

@@ -103,3 +103,4 @@
 - [x] I52 `deploy/setup.sh`가 `.env`의 `ROBOFRAMEWORK_DATA_DIR`을 프로젝트 폴더를 알아내 절대 경로로 채우게 하기. 지금은 사람이 절대 경로를 직접 적어야 해서, 클론한 위치마다 안내를 고쳐야 한다(E528)
 - [ ] I53 `Deploy.md` 9.4절의 동의 답("`y`나 `yes`만")을 `setup.sh`가 받는 대소문자(`Y`, `Yes`, `YES`도 받음)와 맞추기(E532)
 - [ ] I54 `setup.sh --json`의 `data_dir`에 적을 줄을 문장이 아닌 따로 된 필드로 줄지 정하기. 데스크톱 앱의 첫 실행 화면(M4-T7)이 같은 채우기를 하려면 지금은 할 일 문장을 파싱해야 한다(E532). M4-T7 화면을 설계할 때 정한다
+- [ ] I55 `setup.sh`가 실험 컨테이너의 `ROBOFRAMEWORK_EXPERIMENTS_DIR`, `ROBOFRAMEWORK_JOURNAL_DIR`, 수집 컨테이너의 `ROBOFRAMEWORK_COLLECTION_USER`도 데이터 폴더처럼 저장소 위치와 `id -u`·`id -g`로 제안해 채우게 하기(E528의 원칙)

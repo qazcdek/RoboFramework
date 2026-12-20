@@ -47,11 +47,16 @@ src/roboframework/models/
 ├── model_folder.py    # RankLinearModel을 폴더에 저장하고 읽기
 ├── top_equal.py       # 기본 제공 매매 정책 TopEqualWeightPolicy
 ├── universe_return.py # 종목군 평균 수익률의 예측식과 그 학습
-└── risk_premium.py    # 기본 제공 예측 모델 RiskPremiumModel
+├── risk_premium.py    # 기본 제공 예측 모델 RiskPremiumModel
+├── hyperparameters.py # 포트폴리오 전략의 하이퍼파라미터(포트폴리오 설계 2.5절)
+├── portfolio.py       # PortfolioStrategy와 그 입출력 값, 옛 정책을 감싸는 전략
+├── _portfolio_rules.py # 비용을 넘는 매매만 하는 하루의 순서
+└── portfolio_strategies.py # 기본 제공 포트폴리오 전략 넷
 ```
 
 - 패키지 루트 [roboframework.models](../../../src/roboframework/models/__init__.py)가 `_checks`와 `_ranks`를 뺀 모듈의 공개 심볼을 다시 내보내므로 `from roboframework.models import PredictionModel`처럼 가져온다. 학습 함수 안에서만 쓰는 `fit_coefficients`와 `fit_universe_return`도 내보내지 않는다.
 - 기본 제공 모델은 [10. 기본 제공 모델](#10-기본-제공-모델)에 있다.
+- 포트폴리오 전략(`hyperparameters`, `portfolio`, `_portfolio_rules`, `portfolio_strategies`)은 [포트폴리오 설계](Portfolio.md)가 정한다. `_portfolio_rules`는 내보내지 않는다.
 
 ## 3. 값 검사
 
