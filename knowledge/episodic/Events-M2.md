@@ -2230,3 +2230,15 @@
   - 날짜: 2026-12-21
   - 작업: M2-T12
   - 주체: 리드 → backtest
+- E640 보고: M2-T12 backtest가 `QuoteHistory`가 `put_factor`와 `QuoteColumns.align`, `_from_aligned`를 쓰게 했다. 워크포워드 하나에서 `AlignedSeries`를 다시 만드는 일이 없다는 테스트가 있고, 가짜 시세에서 자료 만들기와 맞추기를 묶어 4.26초가 1.24초가 되었다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: backtest → 리드
+- E641 보고: 평가자가 M2-T12 backtest의 `align`·`_from_aligned` 연결을 수락 권고했다. 같은 튜플을 넘겨 날짜 비교를 건너뛰는 것은 이루어지지 않고 값으로 견준다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: evaluator → 리드
+- E642 수락: M2-T12 backtest의 `QuoteHistory`가 `put_factor`와 `QuoteColumns.align`, `_from_aligned`를 씀.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → backtest

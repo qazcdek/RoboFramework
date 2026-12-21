@@ -1,19 +1,20 @@
-"""보관한 시세: QuoteColumns로 만든 자료가 날마다 Decimal로 다시 만든 자료와 같음(Rust와 대체 구현).
+"""보관한 시세: QuoteColumns로 만든 자료와 맞춘 결과가 예전과 같고 통계량 계산이 그것을 씀(Rust와 대체 구현).
 
 @doc: knowledge/semantic/design/Backtest.md#10-테스트
 """
 
 import random
 from collections.abc import Callable, Mapping, Sequence
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
 
 import pytest
 
 from roboframework import _native, _native_fallback
-from roboframework.backtest import DailyQuote, PastMarketData, history
+from roboframework.backtest import DailyQuote, PastMarketData, history, run_walk_forward
 from roboframework.features import DailySeries
+from roboframework.features.series import AlignedSeries, Calendar, align_all
 from roboframework.market import Instrument
 
 
@@ -124,3 +125,79 @@ def test_each_day_is_read_once(columns: str, market_data: Callable, random_walk:
     assert sorted(source.requested) == sorted(source.days[10:])
     past.daily_series(5, full_bars=True)
     assert len(source.requested) == 15
+
+
+def _plain(aligned: AlignedSeries) -> tuple:
+    fields = ("closes", "volumes", "trading_values", "last_traded", "opens", "highs", "lows")
+    return tuple(None if getattr(aligned, n) is None else list(getattr(aligned, n)) for n in fields) + (
+        aligned.share_event_days,
+        aligned.share_scales(),
+    )
+
+
+def test_aligned_result_is_used_and_the_same(
+    columns: str, market_data: Callable, random_walk: Callable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """통계량 계산에 넘기는 거래일이 그 구간이면 맞춘 결과를 다시 계산하지 않고 쓰며, 그 값이 같다.
+
+    @doc: knowledge/semantic/design/Backtest.md#43-pastmarketdata
+    """
+    prices = random_walk(5, 80)
+    items = list(prices)
+    prices[items[0]][30:33] = [None] * 3
+    prices[items[1]][50] = None
+    source = market_data(prices, factors={(items[1], 50): Fraction(5), (items[2], 61): Fraction(1, 2)})
+    past = PastMarketData(source, source.days[-1])
+    series = past.daily_series(40, full_bars=True)
+    trading_days = past.trading_days()[-40:]
+    for item in series.values():
+        assert item._prealigned is not None
+        assert item._prealigned.days == tuple(trading_days)
+    calendar = Calendar(trading_days)
+    computed = {item: AlignedSeries(calendar, one) for item, one in series.items()}
+    built = []
+    original = AlignedSeries.__init__
+
+    def counting(self: AlignedSeries, *arguments: object) -> None:
+        built.append(self)
+        original(self, *arguments)
+
+    monkeypatch.setattr(AlignedSeries, "__init__", counting)
+    reused = align_all(calendar, series)
+    assert built == []
+    for item, aligned in reused.items():
+        assert aligned.known_returns is not None
+        assert _plain(aligned) == _plain(computed[item])
+    # 다른 거래일 목록이면 맞춘 결과를 쓰지 않고 다시 계산한다.
+    align_all(Calendar(past.trading_days()[-41:]), series)
+    assert len(built) == len(series)
+
+
+def test_walk_forward_reuses_every_aligned_result(
+    columns: str,
+    market_data: Callable,
+    random_walk: Callable,
+    experiment: Callable,
+    settings: Callable,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """학습, 예측, 정답, 기본 종목군이 넘기는 거래일이 자료의 구간과 같아 다시 맞추는 일이 없다.
+
+    @doc: knowledge/semantic/design/Backtest.md#43-pastmarketdata
+    """
+    built = []
+    original = AlignedSeries.__init__
+
+    def counting(self: AlignedSeries, *arguments: object) -> None:
+        built.append(self)
+        original(self, *arguments)
+
+    monkeypatch.setattr(AlignedSeries, "__init__", counting)
+    source = market_data(random_walk(12, 280))
+    run_walk_forward(
+        data=source,
+        as_of=source.days[-1] + timedelta(days=100),
+        experiment=experiment(),
+        settings=settings(),
+    )
+    assert built == []

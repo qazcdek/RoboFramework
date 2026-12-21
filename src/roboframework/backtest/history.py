@@ -11,7 +11,7 @@ from fractions import Fraction
 from typing import TYPE_CHECKING
 
 from roboframework._native import QuoteColumns
-from roboframework.features import DailySeries
+from roboframework.features import MAX_STALE_DAYS, DailySeries
 from roboframework.market import Instrument
 
 if TYPE_CHECKING:
@@ -24,8 +24,8 @@ class QuoteHistory:
     """요청한 날만 원본에서 한 번씩 읽어 통계량 입력을 만든다.
 
     값은 모든 종목의 열을 하나의 QuoteColumns에 float로 한 번 담고, 구간을 요청받으면
-    그 구간을 한 번에 잘라 검사한 값으로 DailySeries를 만든다. 같은 날의 값을 날마다
-    Decimal로 다시 바꾸거나 다시 검사하지 않는다.
+    그 구간을 한 번에 잘라 검사하고 거래일에 맞춘 값으로 DailySeries를 만든다. 같은 날의
+    값을 날마다 Decimal로 다시 바꾸거나 다시 검사하지 않고, 통계량 계산은 맞춘 결과를 쓴다.
 
     @doc: knowledge/semantic/design/Backtest.md#43-pastmarketdata
     """
@@ -52,11 +52,19 @@ class QuoteHistory:
                 self._load(position, full_bars=full_bars)
                 self._progress[position] = needed
         result = {}
-        # window는 열 번호 순서이고 행은 늘어나는 날 번호이며 [first, stop) 안이다.
-        for window in self._table.window(first, stop, full_bars=full_bars):
-            number = window[0]
-            result[self._instruments[number]] = DailySeries._from_window(
-                window, trading_days=self._days, share_factors=self._factors[number] or None
+        # align은 열 번호 순서이고 행은 늘어나는 날 번호이며 [first, stop) 안이다.
+        aligned = self._table.align(
+            first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=full_bars
+        )
+        for item in aligned:
+            number = item[0]
+            result[self._instruments[number]] = DailySeries._from_aligned(
+                item,
+                trading_days=self._days,
+                first=first,
+                stop=stop,
+                max_stale_days=MAX_STALE_DAYS,
+                share_factors=self._factors[number] or None,
             )
         return result
 
@@ -76,6 +84,7 @@ class QuoteHistory:
                 table.put(number, position, float(bar.close), float(bar.volume))
                 if full_bars:
                     table.put_bars(number, position, float(bar.open), float(bar.high), float(bar.low))
-            if quote.share_factor != 1:
-                table.mark_factor(number, position)
-                self._factors[number][position] = quote.share_factor
+            factor = quote.share_factor
+            if factor != 1:
+                table.put_factor(number, position, factor.numerator, factor.denominator)
+                self._factors[number][position] = factor

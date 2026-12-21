@@ -840,6 +840,7 @@
 - 2026-12-21: 2단계(통계량 계산)를 engine에 맡겼다(E627).
 - 2026-12-21: engine이 2단계로 거래일에 맞추기를 Rust로 만들었다(E630, 300종목·250일에 37.8ms → 6.4ms). 평가자가 수락 권고하고(E631) 사용자가 모양과 잇는 방식을 정해(E632) 수락했다(E633). 연결을 models에, 1단계 테스트의 기준 고침을 engine에 맡겼다(E634).
 - 2026-12-21: engine이 `test_native.py`의 비교 기준을 Decimal로 만든 `DailySeries`로 고치고(E635), models가 `DailySeries._from_aligned`로 맞춘 결과를 들게 했다(E636). 평가자가 둘 다 수락 권고해(E637) 수락했다(E638). 마지막 연결을 backtest에 맡겼다(E639).
+- 2026-12-21: backtest가 `QuoteHistory`를 `put_factor`, `QuoteColumns.align`, `_from_aligned`로 이어(E640) 평가자가 수락 권고하고(E641) 수락했다(E642). 워크포워드 하나에서 맞추기를 다시 하지 않는다. 거래일 튜플을 값으로 견주는 비용은 남았다.
 
 ### 결정 사항
 - 느린 순수 계산만 Rust로 옮기고 Python 인터페이스를 지킨다(사용자 결정, E601).

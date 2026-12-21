@@ -4,11 +4,7 @@
 
 ## 맡긴 일
 
-### M2-T12 → backtest
-- 목표: 사용자가 정한 잇는 방식(E632)의 마지막 단계로, `QuoteHistory`가 배율 값을 `QuoteColumns.put_factor`로 넣고, `series`가 `QuoteColumns.align`의 결과를 `DailySeries._from_aligned`로 바꿔 돌려주게 한다. 그러면 통계량 계산의 `align_all`이 맞춘 결과를 다시 계산하지 않고 쓴다.
-- 범위: backtest의 쓰는 곳 안에서 `Backtest.md` 4.3절을 먼저 고치고 `backtest/history.py`(필요하면 통계량 계산에 `trading_days`를 넘기는 곳)와 그 테스트를 고친다. 공개 인터페이스는 바꾸지 않는다.
-- 완료 조건: (1) `QuoteHistory`가 배율이 1이 아닌 날마다 `put_factor(column, position, numerator, denominator)`를 부른다. (2) `series(first, stop, full_bars=…)`가 `QuoteColumns.align(first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=…)`의 항목마다 `DailySeries._from_aligned(item, *, trading_days, first, stop, max_stale_days, share_factors=None)`로 바꿔 돌려준다(`max_stale_days`는 features의 `MAX_STALE_DAYS`). (3) 통계량 계산에 넘기는 `trading_days`가 `trading_days[first:stop]`과 같아 맞춘 결과가 실제로 쓰인다는 테스트가 있다(같은 튜플 객체를 넘기면 날짜 비교도 건너뛴다). (4) 결과가 지금과 같다: 옛 값 테스트와 `test_history.py`가 Rust와 Python 대체 구현 모두에서 통과한다. (5) `projinit check`가 모두 통과한다. 진짜 `private/`의 시도 기록에 시도를 더하지 않는다.
-- 참고: E632, E636, R31, `Native.md` 5, 6절, `Features.md` 3.1, 3.2절, `Backtest.md` 4.3절.
+없음
 
 ## 공유 요약
 
