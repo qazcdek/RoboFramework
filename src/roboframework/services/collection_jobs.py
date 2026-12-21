@@ -66,6 +66,7 @@ STAGE_LABELS = {
     CollectionJob.DAILY_BARS: {
         "daily_raw": "일봉 원주가",
         "index_close": "KOSPI 종가",
+        "kospi200_close": "코스피200 종가",
         "security_group": "증권그룹",
         "daily_adjusted": "일봉 수정주가",
         "interest_rate": "CD 91일 금리",

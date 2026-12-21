@@ -159,6 +159,28 @@ def test_open_stop_tells_what_to_do(tmp_path: Path) -> None:
     assert "핫스팟" not in daily and "KOSPI 종가" not in daily
 
 
+def test_kospi200_close_stop_is_shown_under_daily_bars(tmp_path: Path) -> None:
+    """일봉의 코스피200 종가 단계가 멈추면 일봉 아래에 그 이름과 할 일로 보인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#86-상태-보기
+    """
+    StopLog(tmp_path).write(
+        KR,
+        StopRecord(
+            collector="kospi200_close",
+            kind="TRANSIENT",
+            action="확인한다.",
+            stopped_at=_kst(16, 13),
+        ),
+    )
+
+    text = describe_status(tmp_path, list(CollectionJob), _kst(17, 13))
+
+    daily = _section(text, "일봉")
+    assert "코스피200 종가 멈춤: TRANSIENT. 사용자가 할 일: 확인한다." in daily
+    assert "kospi200_close" not in daily
+
+
 def test_minute_days_need_every_member(tmp_path: Path) -> None:
     """구성 종목 하나라도 받지 못한 날은 빠진 날이고, 장이 끝나지 않은 오늘은 세지 않는다.
 

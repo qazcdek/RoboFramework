@@ -4,12 +4,7 @@
 
 ## 맡긴 일
 
-### M2-T11 → infra
-- 목표: 일봉 수집에 새로 생긴 KOSPI200 종가 단계(`kospi200_close`, E598)의 멈춤과 실패가 `status`에 보이게 한다.
-- 범위: infra의 쓰는 곳 안에서 고친다. 고칠 파일 예: `src/roboframework/services/collection_jobs.py`의 `STAGE_LABELS[CollectionJob.DAILY_BARS]`에 `"kospi200_close": "코스피200 종가"`를 더하고, 필요하면 `Deploy.md`의 단계 목록과 테스트를 맞춘다. 동작은 바꾸지 않는다.
-- 완료 조건: (1) `status`가 `kospi200_close`의 멈춤 기록을 읽어 "코스피200 종가"라는 이름으로 보인다는 테스트가 있다. (2) `projinit check`가 모두 통과한다.
-- 평가: 간단
-- 참고: E597, E598, `Data.md` 8.3절(단계 이름), `Deploy.md` 8.6절(상태 보기).
+없음
 
 ## 공유 요약
 

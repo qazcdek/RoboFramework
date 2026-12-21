@@ -725,6 +725,7 @@
 - 2026-12-21: models가 지표 셋과 쌍 둘을 지수 종가(기본 KOSPI200)로 바꾸고 쏠림을 더했다(E586). connectors는 지수를 고르는 조회를 만들었고(E584), 리드가 수집 컨테이너에서 KOSPI200(`2001`)의 실제 응답을 확인했다(E585). 평가자가 models는 수락 권고, connectors는 반려 권고했다(E587, E588). 사용자가 공개 인터페이스와 범위를 확정해(E589) models를 수락했다(E590). 장세 부품을 쓴 시도는 시도 기록에 없다(`uses_market_trend`만 이름이 비슷함).
 - 2026-12-21: connectors가 고친 보고를 평가자가 수락 권고해(E592) 수락했다(E593). KOSPI200 종가를 쌓는 일을 data에, 실험에 넘기는 일을 backtest에 맡겼다(E594).
 - 2026-12-21: data가 일봉 수집에 KOSPI200 종가 단계를 더하고(E595), backtest가 저장된 지수 종가를 그날까지만 실험에 넘겼다(E596). 평가자가 둘 다 수락 권고하고(E597) 사용자가 새 모양을 확정해(E598) 수락했다(E599). 지수 종가의 첫 채우기를 통째로 다시 부르는 것은 I58로 미뤘고, 상태 보기의 단계 이름은 infra에 맡겼다(E600).
+- 2026-12-21: infra가 `status`에 KOSPI200 종가 단계의 멈춤을 보이게 해(E602) 평가자가 수락 권고하고(E603) 수락했다(E604). 수집 컨테이너를 새로 빌드했다.
 
 ### 결정 사항
 - 없음
@@ -811,3 +812,26 @@
 - `knowledge/index.md`
 - `knowledge/semantic/design/Features.md`
 - `knowledge/semantic/design/Models.md`
+
+## M2-T12 실험에서 느린 순수 계산을 재서 찾고 Rust로 옮기기
+
+- 시작일: 2026-12-21
+- 근거 문서: [시스템 구조의 기술 스택](../semantic/Architecture.md#5-기술-스택), [백테스트 설계](../semantic/design/Backtest.md), [통계량 설계](../semantic/design/Features.md)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 리드가 실제 시세로 실험 한 번(학습, 예측, 백테스트)과 알파 검사를 시도 기록에 남기지 않고 돌려 어디서 시간이 드는지 잰다.
+- 학습 라이브러리(PyTorch, XGBoost)처럼 이미 네이티브인 것은 옮기지 않는다. 반복문이 많은 순수 계산만 고른다.
+- 고른 함수만 Rust 확장 모듈로 만들어 Python에서 부르고, 겉의 Python 인터페이스는 그대로 둔다. 옛 값 테스트로 결과가 같은지 확인한다.
+- 기술 스택(Rust 도구, 빌드 방법)과 옮길 대상은 사용자에게 확인받는다.
+
+### 진행 기록
+- 2026-12-21: 사용자가 정해(E601) 시작했다.
+
+### 결정 사항
+- 느린 순수 계산만 Rust로 옮기고 Python 인터페이스를 지킨다(사용자 결정, E601).
+
+### 변경 파일
+- `knowledge/prospective/Roadmap.md`, `knowledge/episodic/Ongoing.md`, `knowledge/episodic/Events-M2.md`
+
