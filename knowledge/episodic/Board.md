@@ -4,11 +4,18 @@
 
 ## 맡긴 일
 
+### M2-T12 → models
+- 목표: 사용자가 정한 잇는 방식(E632)대로, `DailySeries`가 Rust `QuoteColumns.align`이 낸 맞춘 결과를 비공개로 들고, `align_all`(과 `StockTrack`)이 그것이 있으면 다시 계산하지 않고 쓰게 한다. 공개 `compute_selected_features(trading_days, series, ...)`의 모양은 바꾸지 않는다.
+- 범위: models의 쓰는 곳 안에서 `Features.md`를 먼저 고치고 `features/series.py`, `features/history.py`(필요한 곳)와 그 테스트를 고친다. 맞춘 결과의 모양은 `Native.md` 6절과 `_native_fallback.py`의 `QuoteColumns.align`·`align_columns`(열마다 `(열, 행, 9개 값)`: 종가, 거래량, 거래대금, 마지막 거래일, 배율 바뀐 날, 일수익률, 시가, 고가, 저가)를 읽어 맞춘다.
+- 완료 조건: (1) `DailySeries`에 맞춘 결과를 함께 받는 비공개 생성 경로(지금의 `_from_window`를 넓히거나 새 경로)와, 그 결과가 어느 거래일 목록·구간·`max_stale_days`에 맞춘 것인지 확인해 맞을 때만 쓰는 규칙이 있다. 맞지 않으면 지금처럼 계산한다. (2) `align_all`과 `StockTrack`이 들고 있는 결과를 쓸 때와 계산할 때 결과가 비트까지 같다는 테스트가 있다(Rust와 Python 대체 구현 둘 다). (3) 들고 있지 않은 `DailySeries`(공개 생성자로 만든 것)는 지금과 똑같이 동작한다. (4) backtest가 다음에 부를 이름과 인자를 보고 본문에 적는다. (5) `projinit check`가 모두 통과한다.
+- 참고: E632, E616, `Native.md` 6절, `Features.md` 3.1·3.2절.
+
 ### M2-T12 → engine
-- 목표: Rust 2단계로, 실험의 통계량 계산 중 느린 순수 계산을 Rust 함수로 만든다(E605, S36). 1단계 뒤 다시 잰 결과는 공유 요약 "실험 시간 재기(2차)"에 있다. Python 쪽(`features/`, models 칸)이 이 함수를 부르게 바꾸는 일은 다음에 models에 맡긴다.
-- 범위: engine의 쓰는 곳 안에서 `Native.md`를 먼저 고치고 `rust/`, `src/roboframework/_native*`, `tests/unit/roboframework/native/`를 고친다. `features/`는 읽기만 한다.
-- 완료 조건: (1) 2차 측정에서 가장 큰 몫부터 고른다: `features/series.py`의 `align_all`과 `AlignedSeries` 생성(206초), `features/history.py`의 `StockHistory` 생성(62초), `features/formula_values.py`의 알파 식 계산(175초). 고른 것과 고르지 않은 것, 그 까닭을 `Native.md`에 적는다. (2) 고른 계산마다 Rust 함수와 같은 결과의 Python 대체 구현(`_native_fallback`)을 두고, 지금 Python 구현과 무작위 자료 여러 벌에서 결과가 같다는 테스트를 둔다(float의 계산 순서가 달라 생기는 차이를 어디까지 허용하는지도 적고, 할 수 있으면 같은 순서로 계산해 한 자리까지 같게 한다). (3) 1단계의 `QuoteColumns`와 이어서, 데이터를 Python 객체로 다시 바꾸지 않고 Rust 안에서 이어 계산할 수 있는 모양을 권한다. (4) 새 함수의 모양은 보고 본문에 따로 적는다. 질문 시점이 batch이지만 공개 인터페이스는 리드가 사용자에게 묻는다. (5) `projinit check`가 모두 통과한다.
-- 참고: E605, E611, S36, `Native.md`, `Features.md` 3절과 9절, 공유 요약 "실험 시간 재기"와 "실험 시간 재기(2차)".
+- 목표: 평가자가 짚은 대로(E631), 1단계 테스트 `test_native.py`가 이제 `QuoteColumns` 위에 지은 `QuoteHistory.series`와 견주므로 같은 것끼리 견준다. 비교 기준을 Decimal로 다시 만든 `DailySeries`(backtest의 `test_history.py`가 쓰는 기준)로 바꾼다.
+- 범위: engine의 쓰는 곳 안에서 `tests/unit/roboframework/native/`와 `Native.md` 7절만 고친다. 동작은 바꾸지 않는다.
+- 완료 조건: (1) Rust와 대체 구현의 `window`가 Decimal로 만든 `DailySeries`와 같다는 비교가 있다. (2) `projinit check`가 모두 통과한다.
+- 평가: 간단
+- 참고: E631, `tests/unit/roboframework/backtest/test_history.py`.
 
 ## 공유 요약
 

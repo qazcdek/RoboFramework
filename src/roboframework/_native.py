@@ -8,9 +8,9 @@
 import warnings
 
 try:
-    from roboframework_native import QuoteColumns
+    from roboframework_native import QuoteColumns, align_columns
 except ImportError:
-    from roboframework._native_fallback import QuoteColumns
+    from roboframework._native_fallback import QuoteColumns, align_columns
 
     NATIVE = False
     warnings.warn(
@@ -23,4 +23,4 @@ except ImportError:
 else:
     NATIVE = True
 
-__all__ = ["NATIVE", "QuoteColumns"]
+__all__ = ["NATIVE", "QuoteColumns", "align_columns"]

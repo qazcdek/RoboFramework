@@ -183,3 +183,9 @@
   - 잠정 결정: Docker 빌드 단계는 rustup을 `--no-modify-path --profile minimal`, `RUST_TOOLCHAIN=stable`로 깔고, 호스트의 `setup.sh`는 공식 기본 명령을 쓴다. Rust 판이 낮으면 rustup이 있을 때만 `rustup update stable`을 하고 apt로 깐 것이면 할 일만 적는다. Mac의 install은 Xcode 단계 뒤 멈춘다
   - 다른 선택지: Rust 판을 고정함, apt의 rustc도 받아들임
   - 미룬 이유: 설치의 세부라 나중에 바꾸기 쉽다
+- [ ] R30 알파 식 계산을 Rust로 옮길지
+  - 작업: M2-T12
+  - 등록일: 2026-12-21
+  - 잠정 결정: 이번에는 옮기지 않는다. 식 나무의 해석을 다시 만들어야 하고 `math.fsum`·`math.sumprod`와 한 자리까지 같게 하기 어렵다. 다시 잰 뒤 허용 차이를 먼저 정하고 정한다
+  - 다른 선택지: 허용 차이를 두고 지금 옮김
+  - 미룬 이유: 다시 잰 결과를 보고 정해도 되는 순서의 문제다

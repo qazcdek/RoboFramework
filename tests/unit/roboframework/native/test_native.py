@@ -1,6 +1,6 @@
 """Rust 확장 모듈과 대체 구현의 QuoteColumns가 지금의 Python 구현과 같은 결과를 내는지 본다.
 
-@doc: knowledge/semantic/design/Native.md#6-테스트
+@doc: knowledge/semantic/design/Native.md#7-테스트
 """
 
 import importlib

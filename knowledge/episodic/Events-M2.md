@@ -2190,3 +2190,23 @@
   - 날짜: 2026-12-21
   - 작업: I59
   - 주체: 사용자 → 리드
+- E630 보고: M2-T12 engine 2단계로 거래일에 맞추기(`align_columns`, `QuoteColumns.align`, `QuoteColumns.put_factor`)를 Rust와 Python 대체 구현으로 만들었다. 지금 Python과 비트까지 같고, 300종목·250일에 37.8ms가 6.4ms다. 알파 식 계산은 범위가 커 고르지 않았다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: engine → 리드
+- E631 보고: 평가자가 M2-T12 engine 2단계를 수락 권고했다. 새 함수의 모양과 잇는 방식을 미루지 않는 결정으로 냈고, `test_native.py`가 이제 같은 것끼리 견준다고 짚었다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: evaluator → 리드
+- E632 사용자 결정: `align_columns`, `QuoteColumns.put_factor`, `QuoteColumns.align`의 모양(배율 곱이 2¹²⁶ 이상이면 오류)을 확정한다. 잇는 방식은 공개 `compute_selected_features`를 그대로 두고 `DailySeries`가 `QuoteColumns.align`의 맞춘 결과를 비공개로 들어 `align_all`이 그것을 쓰게 한다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 사용자 → 리드
+- E633 수락: M2-T12 engine 2단계의 거래일에 맞추기 Rust 함수. 알파 식 계산을 옮기지 않은 것은 R30으로 둔다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → engine
+- E634 맡김: M2-T12의 `DailySeries`가 맞춘 결과를 들고 `align_all`이 쓰게 하는 일을 models에, `test_native.py`를 Decimal로 만든 기준과 견주게 고치는 일을 engine에 맡겼다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → models

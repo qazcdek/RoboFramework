@@ -838,6 +838,7 @@
 - 2026-12-21: infra가 두 Docker 이미지에 Rust 확장 빌드를, `setup.sh`에 Rust와 C 링커의 확인과 설치를 더했다(E620). 사용자가 `--json` 항목을 확정해(E624) 수락했다(E625). 디스크는 27GB가 남았고 사용자가 지금 정리하지 않기로 했다.
 - 2026-12-21: 리드가 같은 실험(`h5_linear`, 설정 v3)을 Rust를 쓰는 상태로 다시 쟀다. 워크포워드가 1,756초에서 1,027초로 42% 줄었다(시세 읽기 137초 → 130초). 시세 묶음(`backtest/history.py`의 `series`)은 958초에서 185초가 되었다. 이제 큰 몫은 통계량 계산(`features/selected.py:31` 588초: 정렬한 시세 `features/series.py`의 `align_all`·`AlignedSeries` 206초, `features/history.py`의 `StockHistory` 생성 62초, 알파 식 `formula_values.py` 175초)과 그날의 시세 읽기(`stored_data.py`의 `quotes` 154초), 시작할 때의 시세 읽기 130초다. 수집 컨테이너를 Rust가 든 새 이미지로 다시 빌드했다.
 - 2026-12-21: 2단계(통계량 계산)를 engine에 맡겼다(E627).
+- 2026-12-21: engine이 2단계로 거래일에 맞추기를 Rust로 만들었다(E630, 300종목·250일에 37.8ms → 6.4ms). 평가자가 수락 권고하고(E631) 사용자가 모양과 잇는 방식을 정해(E632) 수락했다(E633). 연결을 models에, 1단계 테스트의 기준 고침을 engine에 맡겼다(E634).
 
 ### 결정 사항
 - 느린 순수 계산만 Rust로 옮기고 Python 인터페이스를 지킨다(사용자 결정, E601).
@@ -846,6 +847,8 @@
 - 빌드 세부와 품질 도구는 잠정 결정이다(R25, R26).
 - `setup.sh --json`에 `linker`와 `rust` 항목을 더하고 설치 차례를 C 링커 → Rust → uv → 엔진으로 한다(사용자 결정, E624).
 - Rust 설치의 세부는 잠정 결정이다(R29).
+- 거래일에 맞추기는 `align_columns`, `QuoteColumns.put_factor`, `QuoteColumns.align`으로 하고, `DailySeries`가 맞춘 결과를 비공개로 들어 `align_all`이 쓴다(사용자 결정, E632).
+- 알파 식 계산은 이번에 옮기지 않는다(잠정 결정, R30).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`, `knowledge/episodic/Ongoing.md`, `knowledge/episodic/Events-M2.md`

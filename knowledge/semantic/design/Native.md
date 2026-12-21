@@ -19,9 +19,11 @@ rust/
 ├── native_build.py   # maturin 빌드 백엔드를 감싸 cargo를 찾는 빌드 백엔드
 ├── .gitignore        # 빌드 산출물 target/
 └── src/
-    └── lib.rs        # PyO3 모듈 roboframework_native와 QuoteColumns
+    ├── lib.rs        # PyO3 모듈 roboframework_native, QuoteColumns와 align_columns
+    └── align.rs      # 거래일에 맞추고 일수익률을 구하는 계산과 배율의 분수 계산(Python을 모름)
 ```
 
+- 거래일에 맞추는 계산은 [align](../../../rust/src/align.rs)에 두고 Python 값을 다루지 않는다. `lib.rs`는 Python 값을 검사해 바꾸고 이 계산을 부른다.
 - 크레이트는 하나다. Rust 2024 판이고 `rust-version`은 PyO3가 요구하는 1.85다. 이 컴퓨터의 rustc는 1.100.1이다.
 - 의존성은 PyO3 하나다. 기능 `abi3-py312`를 켜 Python 3.12 이상의 모든 버전에서 같은 확장 파일을 쓴다. Python을 3.13으로 올려도 다시 빌드하지 않아도 된다.
 - 기능 `extension-module`을 켠다. 확장 모듈이 libpython에 링크하지 않고 그것을 올린 Python의 것을 쓰게 한다.
@@ -72,11 +74,11 @@ rust/
 
 ## 4. 확장 모듈과 대체 구현
 
-[roboframework._native](../../../src/roboframework/_native.py)는 Rust 확장 모듈을 가져오는 단 하나의 곳이다. 확장 모듈은 [roboframework_native](../../../rust/src/lib.rs#roboframework_native)가 만들며 `QuoteColumns` 하나를 담는다.
+[roboframework._native](../../../src/roboframework/_native.py)는 Rust 확장 모듈을 가져오는 단 하나의 곳이다. 확장 모듈은 [roboframework_native](../../../rust/src/lib.rs#roboframework_native)가 만들며 `QuoteColumns`와 `align_columns`를 담는다.
 
-- `roboframework_native`를 가져올 수 있으면 그 `QuoteColumns`를 내보내고 `NATIVE`가 참이다.
+- `roboframework_native`를 가져올 수 있으면 그 `QuoteColumns`와 `align_columns`를 내보내고 `NATIVE`가 참이다.
 - 가져올 수 없으면(`ImportError`) [roboframework._native_fallback](../../../src/roboframework/_native_fallback.py)의 같은 이름 구현을 내보내고 `NATIVE`가 거짓이다. 이때 처음 가져올 때 한 번 `RuntimeWarning`으로 Rust 모듈이 없어 Python 구현을 쓴다는 것과 [3.4](#34-rust-도구가-없을-때)의 설치 방법을 알린다.
-- 대체 구현은 표준 라이브러리만 쓴다. 두 구현의 공개 동작은 [5절](#5-quotecolumns)이 정하는 그대로 같다. 오류 메시지의 글은 같지 않아도 되고 예외의 종류는 같다.
+- 대체 구현은 표준 라이브러리만 쓴다. 두 구현의 공개 동작은 [5절](#5-quotecolumns)과 [6절](#6-거래일에-맞추기)이 정하는 그대로 같다. 오류 메시지의 글은 같지 않아도 되고 예외의 종류는 같다.
 
 ## 5. QuoteColumns
 
@@ -94,6 +96,7 @@ rust/
 | `put(column, position, close, volume)` | 그날의 종가와 거래량. 종가가 0이 아니면 거래가 있던 날이다. |
 | `put_bars(column, position, open, high, low)` | 그날의 시가, 고가, 저가. 그 열에서 처음 부르면 세 배열을 0으로 만든다. 거의 모든 실험이 쓰지 않아 미리 만들지 않는다. |
 | `mark_factor(column, position)` | 그날 주식 수 배율이 1이 아님을 표시한다. 거래가 없던 날에도 행이 생기게 하는 표시다. |
+| `put_factor(column, position, numerator, denominator)` | 그날 배율의 값(분자, 분모)을 넣고 `mark_factor`처럼 표시한다. [align](#63-quotecolumnsalign)이 쓴다. 분자와 분모는 1 이상 2⁶³ 미만의 `int`이며, 어기면 `ValueError`다. |
 
 - 열 번호나 날 번호가 범위 밖이면(음수 포함) `IndexError`다. 번호가 `int`가 아니거나 값이 `int`·`float`가 아니면 `TypeError`다.
 - 값은 넣을 때 검사하지 않는다. 지금처럼 구간을 꺼낼 때 그 구간의 값만 검사해, 쓰지 않는 날의 값 때문에 멈추지 않게 한다.
@@ -123,9 +126,71 @@ rust/
 
 - 지금은 `float`를 `Decimal`로 옮겼다가 다시 `float`로 바꾸는데, 이 왕복은 값이 바뀌지 않으므로 `float`를 그대로 넘겨도 같다.
 - 지금의 구현이 오류를 내는 입력에서는 `window`도 `ValueError`를 낸다.
-- `QuoteHistory`와 `DailySeries`가 이것을 쓰게 바꾸는 일은 이 문서가 아니라 [백테스트 설계 4.3절](Backtest.md#43-pastmarketdata)과 [통계량 설계 3.1절](Features.md#31-dailyseries)이 정한다([7. 다음 단계](#7-다음-단계)).
+- `QuoteHistory`와 `DailySeries`가 이것을 쓰게 바꾸는 일은 이 문서가 아니라 [백테스트 설계 4.3절](Backtest.md#43-pastmarketdata)과 [통계량 설계 3.1절](Features.md#31-dailyseries)이 정한다([8. 다음 단계](#8-다음-단계)).
 
-## 6. 테스트
+## 6. 거래일에 맞추기
+
+2단계다. 1단계 뒤 다시 잰 결과(공유 요약 "실험 시간 재기(2차)", 워크포워드 1,027초)에서 통계량 계산의 큰 몫을 견주어 골랐다.
+
+### 6.1 고른 계산
+
+| 계산 | 2차 측정 | 고름 | 까닭 |
+| --- | --- | --- | --- |
+| `align_all`과 `AlignedSeries` 생성: 종목마다 날짜를 거래일 번호로 바꾸고 종가·거래량·거래대금·마지막 거래일·배율이 바뀐 날을 거래일 길이의 목록으로 만든다. | 누적 206초(198만 번), 그 안의 `Calendar.position` 34초와 `_require_day` 35초 | **고름** | 날마다 모든 종목에 같은 일을 처음부터 다시 한다. 순수한 배열 계산이고 결과가 한 자리까지 같게 옮길 수 있다. |
+| `StockTrack` 생성(`features/history.py`의 `StockTrack.__init__`): 모든 날의 일수익률 `returns`를 미리 구한다. | 자기 시간 62초(196만 번) | **고름** | `AlignedSeries`의 바로 뒤에 같은 배열로 하는 계산이다. 위와 한 번에 하면 마지막 거래일과 배율을 Python 객체로 다시 읽지 않는다. 나눗셈 한 번과 곱셈 한 번이라 순서를 그대로 지킬 수 있다. |
+| 알파 식 계산(`formula_values.py`): 식의 나무를 마디마다 날마다 계산하고 다시 쓰는 마디의 값을 남긴다. | 누적 175초(`_at` 54초, `_over_period` 34초) | 고르지 않음 | 식의 나무(`Formula`, `Node`)와 그 해석을 Rust에 다시 만들어야 해 범위가 크다. `math.fsum`(정확한 합)과 `math.sumprod`(Python 3.12의 확장 정밀도 곱의 합)를 쓰므로, 한 자리까지 같게 하려면 두 함수의 계산 방법까지 옮겨야 한다. 위 둘(약 268초)보다 몫도 작다. 다음 단계에서 허용 차이를 정하고 옮긴다([8](#8-다음-단계)). |
+
+### 6.2 align_columns
+
+`align_columns(size: int, positions: Sequence[int], closes: Sequence[float | None], volumes: Sequence[float | None], share_events: Sequence[tuple[int, int, int]], *, max_stale_days: int, opens=None, highs=None, lows=None) -> Aligned`
+
+[align_columns](../../../rust/src/lib.rs#align_columns)(대체 구현 [align_columns](../../../src/roboframework/_native_fallback.py#align_columns))는 종목 하나의 행을 길이 `size`인 거래일 번호에 맞추고 일수익률을 구한다. `DailySeries`와 `Calendar`로 `AlignedSeries`와 `StockTrack.returns`를 만드는 일과 같다.
+
+- `positions`는 행마다의 거래일 번호이고, `closes`, `volumes`와 (주면) `opens`, `highs`, `lows`는 행마다의 값이다. 값은 [DailySeries](Features.md#31-dailyseries)가 이미 검사한 것으로 보고 다시 검사하지 않는다.
+- `share_events`는 배율이 1이 아닌 날마다 `(거래일 번호, 분자, 분모)`다. 이른 날부터다.
+- `max_stale_days`는 기준일을 거슬러 찾는 가장 긴 거래일 수다(통계량의 `MAX_STALE_DAYS`). 상수를 두 곳에 두지 않게 부르는 쪽이 준다.
+- 결과 `Aligned`는 다음 9개의 튜플이다. 목록은 모두 길이가 `size`다.
+
+| 자리 | 값 | 같은 Python 값 |
+| --- | --- | --- |
+| 0 | 종가 `list[float \| None]` | `AlignedSeries.closes` |
+| 1 | 거래량 `list[float \| None]` | `AlignedSeries.volumes` |
+| 2 | 거래대금 `list[float]`(종가 × 거래량, 거래가 없으면 0.0) | `AlignedSeries.trading_values` |
+| 3 | 마지막 거래일 `list[int]`(없으면 -1) | `AlignedSeries.last_traded` |
+| 4 | 배율이 바뀐 날 `list[int]` | `AlignedSeries.share_event_days` |
+| 5 | 일수익률 `list[float \| None]` | `StockTrack.returns` |
+| 6–8 | 시가, 고가, 저가 `list[float \| None]`, 주지 않았으면 `None` | `AlignedSeries.opens`, `highs`, `lows` |
+
+- 일수익률은 [통계량 설계 3.2절](Features.md#32-기준-가격과-수익률)의 `R(r(i−1), i)`다. 그날 거래가 없거나, 전날의 기준일이 없거나 `max_stale_days`보다 오래됐으면 `None`이다. 계산은 `AlignedSeries.change_of_price`와 같은 순서다. 배율이 바뀐 날이 하나도 없으면 `after / before − 1`, 있으면 두 날 사이(앞날 제외, 뒷날 포함) 배율의 곱 `F`를 정확한 분수로 구해 `float`로 바꾸고 `after × F / before − 1`이다.
+- 분수를 `float`로 바꿀 때 가장 가까운 값으로 반올림한다(짝수 쪽). Python의 `float(Fraction)`과 같다. 곱의 분자나 분모가 2¹²⁶ 이상이 되면 `ValueError`다. Python 구현에는 이 한계가 없지만 실제 배율로는 닿을 수 없다.
+- `positions`가 늘어나지 않거나 `[0, size)` 밖이거나, 행 값들의 길이가 다르거나, 배율의 날이 늘어나지 않거나 범위 밖이거나, 분자·분모가 1 이상 2⁶³ 미만이 아니거나, `max_stale_days`가 음수이면 `ValueError`다. 번호와 분자·분모가 `int`가 아니거나 값이 `int`·`float`·`None`이 아니면 `TypeError`다.
+
+### 6.3 QuoteColumns.align
+
+`QuoteColumns.align(first: int, stop: int, *, max_stale_days: int, full_bars: bool = False) -> list[tuple[int, tuple[int, ...], *Aligned]]`
+
+[QuoteColumns.align](../../../rust/src/lib.rs#QuoteColumns.align)(대체 구현 [QuoteColumns.align](../../../src/roboframework/_native_fallback.py#QuoteColumns.align))은 [window](#52-window)와 같은 구간과 열에서, 열마다 `(열 번호, 행, Aligned의 9개 값)`을 준다. `Aligned`는 `[first, stop)`을 거래일 `0`부터 `stop − first − 1`로 보고 맞춘 것이다. 값의 검사와 오류는 `window`와 같다.
+
+- 배율의 값은 `put_factor`로 넣은 것을 쓴다. 행에 `mark_factor`만 하고 값을 넣지 않은 날이 있으면 `ValueError`다.
+- **권하는 모양**: 시세를 `QuoteColumns`에 한 번 넣고, 날마다 `align`을 한 번 불러 모든 종목의 맞춘 배열과 일수익률을 받는다. 1단계의 `window` → `DailySeries` → `Calendar.position` → `AlignedSeries` → `StockTrack`을 거치며 같은 값을 Python 객체로 네 번 다시 만드는 일이 Rust 안의 한 번으로 줄어든다. `DailySeries`가 필요한 곳은 같은 결과의 행과 값으로 만든다(`closes[row − first]`).
+- 공개 인터페이스 `compute_selected_features(trading_days, series, ...)`는 `DailySeries`를 받으므로, 이 모양을 쓰려면 `DailySeries`가 만들어진 `QuoteColumns`의 맞춘 결과를 비공개로 들고 `align_all`이 그것을 쓰게 해야 한다. 이 연결은 [통계량 설계](Features.md)가 정한다. 그 전에도 `align_all`은 [align_columns](#62-align_columns)로 같은 결과를 얻을 수 있다.
+
+### 6.4 지금의 Python 구현과의 관계
+
+- 같은 입력에서 `align_columns`와 `align`의 결과는 지금의 `AlignedSeries`와 `StockTrack.returns`와 한 자리까지 같다. 덧셈과 곱셈의 순서를 바꾸지 않았고, 분수를 `float`로 바꾸는 일도 같은 값을 낸다. 그래서 허용 차이를 두지 않는다.
+- 300종목, 400거래일 가운데 250일 구간 하나를 이 컴퓨터에서 잰 시간이다.
+
+| 방법 | 시간 |
+| --- | --- |
+| 지금: `window` → `DailySeries` → `align_all` → `StockTrack` | 37.8ms |
+| `window` 뒤 종목마다 `align_columns`(Rust) | 12.5ms |
+| `QuoteColumns.align`(Rust) | 6.4ms |
+| `QuoteColumns.align`(대체 구현) | 32.7ms |
+
+- `align_columns`는 Python 튜플을 Rust 값으로 다시 읽는 몫 때문에 `QuoteColumns.align`보다 느리다. 그래서 `QuoteColumns.align`을 권한다.
+- 결과가 Python 목록이라 Python 객체를 만드는 몫은 남는다. 다음 단계에서 식의 계산까지 Rust로 옮기면 이 목록을 Python에 꺼내지 않고 Rust 안에서 이어 쓸 수 있다.
+
+## 7. 테스트
 
 - 테스트는 `tests/unit/roboframework/native/`에 둔다. 실행 명령은 엔진과 같은 `uv run pytest`다. Rust 코드의 동작은 Python에서 부르는 테스트로 확인하고, `cargo test`는 두지 않는다.
 - Rust 모듈이 설치되지 않았으면 Rust 구현을 부르는 테스트만 건너뛴다. 개발 환경의 `uv sync`는 Rust 모듈 없이 끝나지 않으므로([3.4](#34-rust-도구가-없을-때)) 보통은 건너뛰지 않는다.
@@ -133,9 +198,9 @@ rust/
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
 | [test_native](../../../tests/unit/roboframework/native/test_native.py) | [4절](#4-확장-모듈과-대체-구현): Rust 모듈이 있으면 그것을 씀(정상), 없으면 대체 구현을 쓰고 `RuntimeWarning`(실패). [5절](#5-quotecolumns): Rust 구현과 대체 구현이 무작위 시세 여러 벌에서 `QuoteHistory.series`와 한 자리까지 같음(정상), 잘못된 값과 범위·타입에서 같은 종류의 예외(실패) |
+| [test_align](../../../tests/unit/roboframework/native/test_align.py) | [6절](#6-거래일에-맞추기): Rust 구현과 대체 구현의 `align_columns`와 `QuoteColumns.align`이 무작위 자료 여러 벌(큰 분자·분모의 배율이 겹치는 경우 포함)에서 `AlignedSeries`와 `StockTrack.returns`와 한 자리까지 같음(정상), 잘못된 번호·길이·배율·타입과 값을 넣지 않은 배율에서 정한 예외(실패) |
 
-## 7. 다음 단계
+## 8. 다음 단계
 
-- `QuoteHistory`가 `_Columns` 대신 `QuoteColumns`에 값을 넣고, `series`가 `window`를 한 번 불러 `DailySeries`를 만들게 한다(backtest).
-- `DailySeries`에 이미 검사한 `float` 값을 받는 비공개 생성 경로를 더해 `_to_floats`의 다시 검사하는 일을 없앤다(models).
-- 두 일 뒤에 다시 재어, 남는 큰 몫(`AlignedSeries`, 통계량 계산)을 옮길지 정한다.
+- `align_all`(또는 `DailySeries`가 맞춘 결과를 들고)과 `StockTrack`이 [6절](#6-거래일에-맞추기)의 결과를 쓰게 바꾼다(models). `QuoteHistory`가 `put_factor`로 배율 값을 넣게 한다(backtest).
+- 그 뒤에 다시 재어, 알파 식 계산을 옮길지 정한다. 옮기면 `math.fsum`과 `math.sumprod`의 차이를 어디까지 허용할지 먼저 정한다.
