@@ -511,7 +511,7 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 
 모델 구조는 추상 클래스 둘을 채워 더한다.
 
-- [Architecture](../../../src/roboframework/models/architecture.py#Architecture): `name`, 쓸 수 있는 설정값과 범위, 받을 수 있는 열의 검사 `check_columns(columns, params)`, 꼭 필요한 통계량 `required_features(params)`(기본값은 없음. [예측 대상](Features.md#83-예측-대상)과 같다), `fit(examples, params, seed) -> FittedModel`, `load(files: Mapping[str, bytes]) -> FittedModel`. GPU를 쓸 수 있는 구조는 그 아래의 [AcceleratedArchitecture](#128-장치-선택)를 채운다.
+- [Architecture](../../../src/roboframework/models/architecture.py#Architecture): `name`, 쓸 수 있는 설정값과 범위, 받을 수 있는 열의 검사 `check_columns(columns, params)`, 꼭 필요한 통계량 `required_features(params)`(기본값은 없음. [예측 대상](Features.md#83-예측-대상)과 같다), `fit(examples, params, seed) -> FittedModel`, `load(files: Mapping[str, bytes]) -> FittedModel`, 시장 전체의 통계량을 종목 사이의 차이에만 쓰면 참인 `market_features_for_stocks`(기본 거짓, [14.5](#145-어디에-두고-어떻게-켜나)). GPU를 쓸 수 있는 구조는 그 아래의 [AcceleratedArchitecture](#128-장치-선택)를 채운다.
 - [FittedModel](../../../src/roboframework/models/architecture.py#FittedModel): `predict(day: FeatureDay) -> tuple[float, ...]`(받은 줄의 순서대로), `to_files() -> Mapping[str, bytes]`. 파일은 이름과 바이트로만 주고받고, 실제로 쓰고 읽는 일은 실행기가 한다.
 
 구조가 받는 값은 셋이다.
@@ -534,6 +534,8 @@ M1-T3에서 권하는 안으로 정한 것이다. 결정마다 고르지 않은 
 | --- | --- |
 | `RankLinearModel` | 구조 `rank_linear` + 예측 대상 `forward_excess_return`(종목군 평균과의 차이). 연구용이고 매매에는 쓰지 못한다([통계량 설계](Features.md#83-예측-대상)). |
 | `RiskPremiumModel` | 구조 `rank_linear_with_average` + 예측 대상 `forward_return`. 순위의 몫과 종목군 평균을 나눠 배우는 일은 구조 안에서 한다. |
+
+**크기 맞추기와 함께 쓰기(I62).** 시장 지표를 종목 사이의 차이에만 쓰는 구조(지금은 부스팅 트리)는 [크기 맞추기](#145-어디에-두고-어떻게-켜나)와 함께 쓸 수 있다. 시장의 몫에 쓰는 `rank_linear_with_average`의 `uses_market_trend`는 그대로 함께 쓸 수 없다.
 
 **순위로 바꾸는 선형 구조와 시장 지표(M2-T11).** `rank_linear`는 시장 전체의 통계량을 받지 않고, `rank_linear_with_average`는 `uses_market_trend`가 참일 때 종목군 평균의 예측에 쓸 시장 흐름 하나만 받는다. 이대로 둔다. 순위의 몫은 날마다 종목 사이의 순서만 배우므로 하루에 하나인 값을 더해도 순서가 바뀌지 않아 쓸 데가 없다. 시장 지표를 종목 지표와 곱해 넣어도 같은 날 모든 종목에 같은 수를 곱하면 순위가 그대로다([통계량 설계 10.3](Features.md#103-종목-지표와-곱한-네-쌍)). 시장 지표로 종목 지표의 쓰임을 바꾸는 일은 [부스팅 트리](#123-부스팅-트리)로 시험한다.
 
@@ -1540,7 +1542,19 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 | 연구 설정에 두지 않는 이유 | 설정의 `id`가 달라지면 결과를 서로 견줄 수 없어, 넣은 것과 넣지 않은 것을 나란히 볼 수 없다. |
 | 켠 뒤 | 연구 설정에 `requires_calibration`을 더해, 참이면 실행기가 끈 실험을 거부한다. 에이전트가 켜고 끄며 시도를 두 배로 늘리는 길을 막는다. 이때 설정의 `id`가 바뀌어 순위가 새로 시작하고, 시도 횟수는 이어서 센다. |
 
-**쓸 수 없는 실험**은 만들 때 거부한다: 매매할 수 없는 예측 대상, 종목군 전체의 통계량을 쓰는 실험(`uses_market_trend`가 참인 것). 뒤의 것은 시장의 몫을 두 곳에서 정하게 되기 때문이다.
+**쓸 수 없는 실험**은 만들 때 거부한다: 매매할 수 없는 예측 대상, 그리고 시장 전체의 통계량을 **시장의 몫에** 쓰는 구조의 실험(I62).
+
+- **왜 막았나.** 크기를 맞추면 시장의 몫은 학습 기간의 종목군 평균을 증거만큼 남긴 값 하나로 정하고([14.1](#141-시장의-몫)), 구조는 날마다 평균을 뺀 정답으로 종목의 몫만 배운다. 구조가 낸 값의 그날 평균도 [종목의 몫](#142-종목의-몫)을 맞출 때 빼 버린다. 그런데 `rank_linear_with_average`의 `uses_market_trend`는 시장 전체의 통계량(시장 흐름)을 **종목군 평균의 예측**, 곧 시장의 몫에만 쓴다. 함께 켜면 시장의 몫을 두 곳에서 정하게 되고, 실제로는 시장 흐름이 모두 버려져 켠 것이 아무 일도 하지 않는다. 그래서 막았고, 그때는 시장 지표를 받는 구조가 이것뿐이어서 "시장 전체의 통계량이 있으면 거부"로 적었다.
+- **되는 구조.** [부스팅 트리](#123-부스팅-트리)는 시장 지표를 그날 모든 종목의 줄에 붙여 **종목 사이의 차이**에만 쓴다. 정답에서 그날 종목군 평균을 빼고 배우므로(E682) 시장의 수준을 맞히지 않는다. 시장의 몫을 정하는 곳이 보정 하나뿐이라 부딪치지 않는다. 그래서 크기 맞추기와 함께 쓸 수 있다.
+- **규칙.** 구조의 [Architecture](../../../src/roboframework/models/architecture.py#Architecture)에 `market_features_for_stocks`(기본 거짓)를 둔다. 참이면 그 구조가 시장 전체의 통계량을 종목 사이의 차이에만 쓴다는 뜻이다. 크기를 맞추는 실험에 시장 전체의 통계량이 있으면 이 값이 참인 구조만 받고, 아니면 지금처럼 `ValueError`(실험 파일에서는 `ExperimentError`)다.
+
+| 구조 | `market_features_for_stocks` | 크기 맞추기 + 시장 지표 |
+| --- | --- | --- |
+| `boosted_trees` | 참 | 된다 |
+| `rank_linear_with_average`(`uses_market_trend` 참) | 거짓 | 거부(시장의 몫에만 쓴다) |
+| `rank_linear`, `small_cnn` | 거짓 | 시장 지표를 받지 않으므로 해당 없음 |
+
+- 시장 지표가 없는 실험과 지금 되는 보정 실험은 실험 ID도 결과도 바뀌지 않는다. 바뀐 것은 거부하던 조합을 받는 것뿐이다.
 
 **견주는 방법.** 지금의 기본 설정으로 선형과 트리를 켜고 끈 네 실험을 같은 연구 설정에서 돌린다. 끈 둘이 이미 있으면 시도는 둘만 는다. 돌리기 전에 볼 것을 정해 둔다.
 

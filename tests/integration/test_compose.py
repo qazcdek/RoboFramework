@@ -22,6 +22,7 @@ DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 COMPOSE_FILE = DEPLOY / "compose.yaml"
 COLLECTION_FILE = DEPLOY / "compose.collection.yaml"
 EXPERIMENTS_FILE = DEPLOY / "compose.experiments.yaml"
+HOMEWORK_FILE = DEPLOY / "compose.homework.yaml"
 SERVICES = ("training", "inference")
 NON_ROOT_USER = "10001:10001"
 HEARTBEAT_INTERVAL = "1"
@@ -207,6 +208,41 @@ def test_experiments_config_mounts_data_read_only_and_journal_writable(tmp_path:
         "/experiments": (env["ROBOFRAMEWORK_EXPERIMENTS_DIR"], True),
         "/journal": (env["ROBOFRAMEWORK_JOURNAL_DIR"], False),
     }
+
+
+def test_homework_config_writes_only_the_records(tmp_path: Path) -> None:
+    """숙제는 GPU 이미지로 다시 켜도 이어지고, 데이터·연구 설정·실험 폴더는 읽기 전용, 기록만 쓰기다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {**_folders(tmp_path), "ROBOFRAMEWORK_COLLECTION_USER": _host_user()}
+    for name in ("screenings", "homework"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "research.json").write_text("{}")
+    env |= {
+        "ROBOFRAMEWORK_SCREENING_DIR": str(tmp_path / "screenings"),
+        "ROBOFRAMEWORK_HOMEWORK_DIR": str(tmp_path / "homework"),
+        "ROBOFRAMEWORK_RESEARCH_SETTINGS": str(tmp_path / "research.json"),
+    }
+    service = compose_config(HOMEWORK_FILE, env)["homework"]
+
+    assert service["build"]["target"] == "gpu"
+    assert service["command"] == ["run", "homework"]
+    assert service["restart"] == "unless-stopped"
+    assert service["user"] == _host_user()
+    assert service["read_only"] is True
+    assert service["deploy"]["resources"]["reservations"]["devices"] == GPU_REQUEST
+    experiments = env["ROBOFRAMEWORK_EXPERIMENTS_DIR"]
+    assert _volumes(service) == {
+        "/data": (env["ROBOFRAMEWORK_DATA_DIR"], True),
+        "/research_settings.json": (env["ROBOFRAMEWORK_RESEARCH_SETTINGS"], True),
+        experiments: (experiments, True),
+        "/journal": (env["ROBOFRAMEWORK_JOURNAL_DIR"], False),
+        "/screenings": (env["ROBOFRAMEWORK_SCREENING_DIR"], False),
+        "/homework": (env["ROBOFRAMEWORK_HOMEWORK_DIR"], False),
+    }
+    assert not any("KIS" in name for name in service["environment"])
+    assert service["environment"]["ROBOFRAMEWORK_HOMEWORK_DIR"] == "/homework"
 
 
 def test_collection_image_runs_without_gpu_or_training_libraries(tmp_path: Path) -> None:

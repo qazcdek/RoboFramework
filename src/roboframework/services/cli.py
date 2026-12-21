@@ -90,6 +90,8 @@ def _run(role: ServiceRole, environ: Mapping[str, str], stop: threading.Event | 
         install_stop_handlers(stop)
     if role is ServiceRole.COLLECTION:
         return _run_collection(settings, environ, stop)
+    if role is ServiceRole.HOMEWORK:
+        return _run_homework(settings, environ, stop)
     return run_service(role, settings, stop)
 
 
@@ -123,6 +125,41 @@ def _run_collection(
         return EXIT_DATA_FOLDER_IN_USE
 
 
+def _run_homework(
+    settings: ServiceSettings, environ: Mapping[str, str], stop: threading.Event
+) -> int:
+    # 실험 모듈은 숙제 서비스에서만 가져온다.
+    from roboframework.services.homework import (
+        ExperimentHomework,
+        HomeworkInUseError,
+        HomeworkLock,
+        HomeworkLoop,
+        HomeworkSettings,
+    )
+
+    try:
+        homework = HomeworkSettings.from_env(environ)
+        with HomeworkLock(homework.homework_dir):
+            work = ExperimentHomework(homework, clock=_utc_now)
+            loop = HomeworkLoop(work, stop, clock=_utc_now)
+            _logger.info(
+                "homework folder %s, data folder %s (read only)",
+                homework.homework_dir,
+                homework.data_dir,
+            )
+            return run_service(ServiceRole.HOMEWORK, settings, stop, work=loop.run)
+    except (OSError, ValueError) as error:
+        _logger.error("invalid settings: %s", error)
+        return EXIT_BAD_SETTINGS
+    except HomeworkInUseError as error:
+        _logger.error("%s", error)
+        return EXIT_DATA_FOLDER_IN_USE
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 def _status(environ: Mapping[str, str]) -> int:
     from roboframework.services.collection_settings import data_dir_from_env, jobs_from_env
     from roboframework.services.collection_status import describe_status
@@ -132,7 +169,21 @@ def _status(environ: Mapping[str, str]) -> int:
     except ValueError as error:
         print(f"invalid settings: {error}", file=sys.stderr)
         return EXIT_BAD_SETTINGS
-    print(describe_status(data_dir, jobs, datetime.now(UTC)))
+    now = datetime.now(UTC)
+    print(describe_status(data_dir, jobs, now))
+    from roboframework.services.homework import (
+        HomeworkSettings,
+        describe_homework,
+        is_homework_configured,
+    )
+
+    if is_homework_configured(environ):
+        try:
+            text = describe_homework(HomeworkSettings.from_env(environ), now)
+        except ValueError as error:
+            text = f"[숙제]\n  숙제 설정이 틀림: {error}"
+        print()
+        print(text)
     return 0
 
 

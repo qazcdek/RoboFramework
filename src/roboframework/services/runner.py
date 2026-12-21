@@ -34,6 +34,7 @@ class ServiceRole(StrEnum):
     TRAINING = "training"
     INFERENCE = "inference"
     COLLECTION = "collection"
+    HOMEWORK = "homework"
 
 
 @dataclass(frozen=True)

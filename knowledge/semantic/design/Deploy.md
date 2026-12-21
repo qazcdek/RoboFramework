@@ -20,10 +20,12 @@
 | [deploy/compose.yaml](../../../deploy/compose.yaml) | 학습·추론 서비스의 Compose 구성. 4절 |
 | [deploy/compose.collection.yaml](../../../deploy/compose.collection.yaml) | 수집 서비스의 Compose 구성. 4.1절 |
 | [deploy/compose.experiments.yaml](../../../deploy/compose.experiments.yaml) | 실험 명령의 Compose 구성. 4.2절 |
+| [deploy/compose.homework.yaml](../../../deploy/compose.homework.yaml) | 숙제 서비스의 Compose 구성. 12.5절 |
 | [deploy/setup.sh](../../../deploy/setup.sh) | 새 컴퓨터의 환경 확인과 설치. 9절 |
 | [.dockerignore](../../../.dockerignore) | 빌드 컨텍스트에 넣을 파일 목록. 3절 |
 | [roboframework.services](../../../src/roboframework/services/__init__.py) | 서비스 실행기 패키지. 5절 |
 | [roboframework.services.gpu_check](../../../src/roboframework/services/gpu_check.py) | GPU 확인. 6.1절 |
+| [roboframework.services.homework](../../../src/roboframework/services/homework.py) | 숙제 서비스. 12절 |
 
 빌드 컨텍스트는 저장소 루트다. 그래서 `.dockerignore`는 저장소 루트에 둔다.
 
@@ -151,7 +153,7 @@ $E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir
 
 ### 5.1 서비스 종류와 설정
 
-- [ServiceRole](../../../src/roboframework/services/runner.py#ServiceRole)은 서비스 종류다. 문자열 열거형(`StrEnum`)이고 값은 `TRAINING = "training"`, `INFERENCE = "inference"`, `COLLECTION = "collection"` 셋이다. 값이 Compose의 `command` 인자와 같다.
+- [ServiceRole](../../../src/roboframework/services/runner.py#ServiceRole)은 서비스 종류다. 문자열 열거형(`StrEnum`)이고 값은 `TRAINING = "training"`, `INFERENCE = "inference"`, `COLLECTION = "collection"`, `HOMEWORK = "homework"`([12절](#12-숙제-서비스)) 넷이다. 값이 Compose의 `command` 인자와 같다.
 - [ServiceSettings](../../../src/roboframework/services/runner.py#ServiceSettings)는 서비스 설정을 담는 변경할 수 없는 데이터 클래스다.
   - `heartbeat_interval: float`: heartbeat 간격(초). 0보다 큰 유한한 수여야 한다.
   - `heartbeat_file: Path`: heartbeat 파일 경로
@@ -176,7 +178,7 @@ $E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir
 4. `stop`이 설정되면 INFO로 `"<role> service stopping"`을 남기고 `0`을 돌려준다. `work`가 있으면 끝날 때까지 heartbeat를 계속 쓰며 기다린 뒤에 돌려준다.
 
 - `stop`이 처음부터 설정되어 있어도 1, 2는 한 번 한다. 그래서 시작한 서비스는 언제나 heartbeat를 한 번 남긴다.
-- `work`를 다른 스레드에서 돌리는 것은 몇 시간 걸리는 수집 중에도 heartbeat가 끊기지 않게 하기 위해서다.
+- `work`를 다른 스레드에서 돌리는 것은 몇 시간 걸리는 수집과 숙제 중에도 heartbeat가 끊기지 않게 하기 위해서다.
 - `work`가 예외를 내거나 `stop` 없이 끝나면 ERROR로 남기고 `1`을 돌려준다. 컨테이너면 Docker가 다시 띄운다. 예외의 글에는 키가 있을 수 있어 종류와 난 곳(파일과 줄)만 남긴다.
 - heartbeat를 쓰지 못하면(`OSError`) `work`가 있는지에 따라 다르다.
   - `work`가 없으면 예외를 그대로 낸다. 프로세스가 끝나 Docker가 컨테이너를 다시 띄우게 하기 위해서다.
@@ -194,9 +196,9 @@ $E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir
 
 | 명령 | 동작 | 종료 코드 |
 | --- | --- | --- |
-| `run <training\|inference\|collection>` | 로그를 표준 출력에 INFO로 내보내도록 설정하고(`<시각> <수준> <로거> <메시지>`), 환경 변수에서 설정을 읽어 [run_service](../../../src/roboframework/services/runner.py#run_service)를 돌린다. `stop`이 `None`이면 새 이벤트를 만들고 [install_stop_handlers](../../../src/roboframework/services/cli.py#install_stop_handlers)로 신호 처리기를 단다. | `run_service`의 결과(`0`, 할 일이 죽었으면 `1`). 설정이 잘못되면 오류를 로그에 남기고 `2`. 수집에서 같은 데이터 폴더를 다른 서비스가 쓰고 있으면 `3` |
+| `run <training\|inference\|collection\|homework>` | 로그를 표준 출력에 INFO로 내보내도록 설정하고(`<시각> <수준> <로거> <메시지>`), 환경 변수에서 설정을 읽어 [run_service](../../../src/roboframework/services/runner.py#run_service)를 돌린다. `stop`이 `None`이면 새 이벤트를 만들고 [install_stop_handlers](../../../src/roboframework/services/cli.py#install_stop_handlers)로 신호 처리기를 단다. | `run_service`의 결과(`0`, 할 일이 죽었으면 `1`). 설정이 잘못되면 오류를 로그에 남기고 `2`. 수집에서 같은 데이터 폴더를, 숙제에서 같은 숙제 폴더를 다른 서비스가 쓰고 있으면 `3` |
 | `healthcheck` | 환경 변수에서 설정을 읽어 [is_heartbeat_fresh](../../../src/roboframework/services/runner.py#is_heartbeat_fresh)로 heartbeat 파일을 `heartbeat_max_age`로 확인한다. | 살아 있으면 `0`, 아니면 `1`. 설정이 잘못되면 `2` |
-| `status` | 수집의 상태를 표준 출력에 적는다([8.6절](#86-상태-보기)). 키가 필요 없고 공급원을 부르지 않으며, 서비스가 도는 중에도 된다. | `0`. 설정이 잘못되면 `2` |
+| `status` | 수집의 상태를 표준 출력에 적고, 시도 기록 폴더가 정해져 있으면 숙제의 상태를 더한다([8.6절](#86-상태-보기), [12.4절](#124-상태-파일-잠금-상태-보기)). 키가 필요 없고 공급원을 부르지 않으며, 서비스가 도는 중에도 된다. | `0`. 설정이 잘못되면 `2` |
 | `gpu-check [--json]` | PyTorch와 XGBoost가 NVIDIA GPU에서 정말 계산하는지 확인해 표준 출력에 적는다([6.1절](#61-gpu-확인)). `--json`이면 JSON 하나를 쓴다. | 둘 다 GPU를 쓰면 `0`, 하나라도 못 쓰면 `1` |
 
 - 수집에 쓰는 모듈은 `run collection`과 `status`에서만, 학습 라이브러리는 `gpu-check`에서만 가져온다. 다른 서비스와 30초마다 도는 `healthcheck`가 Parquet 라이브러리나 PyTorch를 올리지 않게 하기 위해서다. 그래서 수집 이미지에서도 `gpu-check` 밖의 명령은 모두 된다.
@@ -237,6 +239,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_collection_loop](../../../tests/unit/roboframework/services/test_collection_loop.py) | 8.2~8.4 때와 차례(날이 바뀌는 때, 주말, 밀린 실행, 다시 켜기, 실패와 다시 시도, 묻지 않은 것이 남은 멈춤은 5분 뒤, 급한 수집에 자리 내주기, 종료) |
 | [test_collection_jobs](../../../tests/unit/roboframework/services/test_collection_jobs.py) | 8.3 수집 넷을 실제 수집기와 가짜 공급원으로 돌림(휴장일, 막힌 파일 서버와 ETF 목록, 자정을 넘긴 ETF 목록, 늦게 올라온 원주가, 자정을 넘겨 온 테마·업종 파일을 버림, 종목 목록을 받지 못함, 묻지 않은 ETF가 남은 멈춤은 곧 다시 하고 사용자가 고칠 멈춤은 아님, 종료하면 요청을 보내지 않음, 키가 로그와 파일에 없음) |
 | [test_collection_state](../../../tests/unit/roboframework/services/test_collection_state.py) | 8.5 상태 파일과 잠금 |
+| [test_homework](../../../tests/unit/roboframework/services/test_homework.py) | 12절 숙제 서비스를 가짜 시계와 가짜 `run_week`, 진짜 숙제 폴더로 돌림(창, 12시의 쉼, 돌던 할 일은 끊지 않음, 끝 시각 앞 6시간의 어림, 꺼진 뒤 이어 하기, 종료 신호, 지난 주 닫기, 계획 없음, 설정, 잠금이 데이터 폴더에 없음, 상태 보기) |
 | [test_collection_status](../../../tests/unit/roboframework/services/test_collection_status.py) | 8.6 상태 보기(마지막 성공, 멈춤, 일봉의 코스피200 종가 단계의 멈춤, 빠진 날, 깨진 파일) |
 
 ### 7.2 컨테이너 통합 테스트
@@ -258,6 +261,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | [test_engine_config_requests_the_gpu_without_keys_or_ports](../../../tests/integration/test_compose.py#test_engine_config_requests_the_gpu_without_keys_or_ports) | 필요 없음 | 4절 구성이 `docker compose config`를 통과하고, GPU 이미지와 GPU 요청, `ROBOFRAMEWORK_DEVICE=cuda`가 있으며 키·포트·볼륨이 없음 |
 | [test_collection_config_uses_the_small_image_without_gpu](../../../tests/integration/test_compose.py#test_collection_config_uses_the_small_image_without_gpu) | 필요 없음 | 4.1절 구성이 수집 이미지를 쓰고 GPU를 요청하지 않으며, 데이터 폴더와 키를 받고 다시 켜는 정책과 사용자를 바꿀 수 있음 |
 | [test_experiments_config_mounts_data_read_only_and_journal_writable](../../../tests/integration/test_compose.py#test_experiments_config_mounts_data_read_only_and_journal_writable) | 필요 없음 | 4.2절 구성이 GPU를 요청하고 데이터와 실험 파일은 읽기 전용, 시도 기록은 쓰기로 붙임 |
+| [test_homework_config_writes_only_the_records](../../../tests/integration/test_compose.py#test_homework_config_writes_only_the_records) | 필요 없음 | 12.5절 구성이 GPU 이미지로 다시 켜도 이어지고, 데이터·연구 설정·실험 폴더는 읽기 전용, 시도 기록·검사 기록·숙제 폴더만 쓰기이며 키가 없음 |
 | [test_collection_image_runs_without_gpu_or_training_libraries](../../../tests/integration/test_compose.py#test_collection_image_runs_without_gpu_or_training_libraries) | 필요 없음 | 수집 이미지가 GPU 없이 떠서 `status`를 보이고, PyTorch와 XGBoost가 없음. 서버는 부르지 않는다. |
 | [test_images_carry_the_built_rust_extension_without_rust](../../../tests/integration/test_compose.py#test_images_carry_the_built_rust_extension_without_rust) | 필요 없음 | 수집 이미지와 GPU 이미지 모두 `roboframework._native.NATIVE`가 참이고(경고 없이), 실행 단계에 `cargo`, `rustc`, `cc`, `gcc`가 없음 |
 | [test_services_run_healthy_as_non_root](../../../tests/integration/test_compose.py#test_services_run_healthy_as_non_root) | 필요 | 두 서비스가 root가 아닌 사용자로 `healthy`가 되고 시작 로그를 남김 |
@@ -640,3 +644,84 @@ Ubuntu에서 확인하는 순서다. 저장소 루트에서 차례로 하고, �
 6. GPU를 주지 않으면 알리는지: `docker run --rm roboframework-gpu:local gpu-check`가 `CPU로 바꾸지 않았다`를 쓰고 `1`로 끝난다.
 7. 실험: `.env`에 `ROBOFRAMEWORK_EXPERIMENTS_DIR`과 `ROBOFRAMEWORK_JOURNAL_DIR`을 적고 4.2절의 `run`으로 작은 실험 하나를 돌린다. 시도 기록에 새 시도가 생기고 그 파일의 주인이 사용자이며, 데이터 폴더의 파일이 바뀌지 않았는지 본다.
 8. 수집과 다시 켜기: 10.4절로 수집을 새 이미지로 바꾸고, `sudo reboot` 뒤 로그인하지 않고 몇 분 기다렸다가 `docker compose --env-file .env -f deploy/compose.collection.yaml ps`가 `healthy`이고 `exec collection python -m roboframework.services status`의 첫 줄이 `수집 서비스: 켜져 있음`인지 본다. 데이터 폴더에 새로 생긴 파일의 주인이 사용자인지 `ls -ln`으로 본다.
+
+## 12. 숙제 서비스
+
+숙제 서비스는 자기개선 순환(E692, E699)의 [숙제](ExperimentsHomework.md)를 주말마다 저절로 돌린다([숙제 설계 10절](ExperimentsHomework.md#10-실행)과 [11절](ExperimentsHomework.md#11-역할-나누기)의 infra 몫). 무엇을 하고 어떻게 적는지는 `roboframework.experiments.homework`([숙제 설계 11절](ExperimentsHomework.md#11-역할-나누기))가 정하고, 서비스는 언제 부르고 언제 멈추는지만 한다. 시세를 읽기만 하고 키가 필요 없다.
+
+```sh
+uv run --env-file .env python -m roboframework.services run homework   # 켠다. Ctrl+C로 끈다
+uv run --env-file .env python -m roboframework.services status         # 수집과 숙제의 상태를 본다
+```
+
+- 켜기 전에 계획 파일을 넣어 둔다: `python -m roboframework.experiments homework plan --plan-file <계획 파일> …`. 계획이 없으면 서비스는 경고를 남기고 기다린다.
+- 진짜 숙제 서비스를 켜는 일은 리드가 한다.
+
+### 12.1 설정
+
+[HomeworkSettings](../../../src/roboframework/services/homework.py#HomeworkSettings)는 바꿀 수 없는 데이터 클래스이고 [HomeworkSettings.from_env](../../../src/roboframework/services/homework.py#HomeworkSettings.from_env)`(environ)`가 환경 변수에서 읽는다.
+
+| 환경 변수 | 기본값 | 뜻 |
+| --- | --- | --- |
+| `ROBOFRAMEWORK_DATA_DIR` | 없음(꼭 필요) | 데이터 폴더. 읽기만 한다. [8.1절](#81-설정)과 같은 검사 |
+| `ROBOFRAMEWORK_JOURNAL_DIR` | 없음(꼭 필요) | 시도 기록 폴더 |
+| `ROBOFRAMEWORK_RESEARCH_SETTINGS` | 없음(꼭 필요) | 연구 설정 파일([실험 설계](Experiments.md)의 `--settings`) |
+| `ROBOFRAMEWORK_SCREENING_DIR` | 시도 기록 폴더 옆의 `screenings` | 검사 기록 폴더 |
+| `ROBOFRAMEWORK_HOMEWORK_DIR` | 시도 기록 폴더 옆의 `homework` | 숙제 폴더 |
+
+- 경로는 모두 절대 경로이고(`~`를 쓸 수 있다) 이미 있어야 한다. 없거나 틀리면 변수 이름을 담은 `ValueError`이고 `run homework`는 `2`로 끝난다. 기본값은 실험 명령의 `homework`와 같다.
+
+### 12.2 때
+
+시각은 모두 한국 시각이고, 창은 지금 쓰는 계획의 `schedule`(기본 토 01:00 ~ 일 22:00)이다. [homework_window](../../../src/roboframework/services/homework.py#homework_window)`(schedule, now) -> tuple[datetime, datetime]`가 `now`를 담은 창을, 창 밖이면 다음 창을 돌려준다.
+
+- **창 안에서만 새 할 일을 시작한다.** 끝 시각이 지나면 새 할 일을 시작하지 않고, 돌던 할 일은 끝까지 하게 둔다.
+- **끝 시각 앞 6시간**(`LATE_HOURS`)부터는 다음 할 일의 시간 어림이 남은 시간보다 길면 시작하지 않는다. 어림([estimate_seconds](../../../src/roboframework/services/homework.py#estimate_seconds))은 지난 주들과 이번 주에 같은 종류(`screening`, `variant` 등 할 일의 `kind`)의 할 일이 마친 시간(`seconds`) 가운데 가장 긴 것이다. 마친 것이 없으면 6시간으로 보아, 마지막 6시간에는 시작하지 않는다. 숙제 설계에 할 일마다의 어림이 없어 이렇게 정했다.
+- **12시의 수집과 겹치지 않게** 창 안의 날마다 11:30~12:30(`NOON_BREAK`)에는 새 할 일을 시작하지 않는다(기본 계획이면 토·일). 그날만 받는 수집([8.2절](#82-때))이 12시에 돌기 때문이다.
+- 이 셋은 `run_week`의 `should_stop`으로 넘긴다. `run_week`는 할 일마다 시작하기 전에 묻고, 참이면 거기서 멈춘다. 그래서 돌던 할 일은 끊지 않는다.
+- 할 일이 없으면 길어야 60초씩 기다리며 시계를 다시 본다([8.2절](#82-때)과 같은 까닭).
+
+### 12.3 차례와 이어 하기
+
+[HomeworkLoop](../../../src/roboframework/services/homework.py#HomeworkLoop)`(work, stop, *, clock=None)`의 `run()`이 `stop`이 설정될 때까지 돈다. `work`는 [HomeworkWork](../../../src/roboframework/services/homework.py#HomeworkWork)의 모양(`book`, `plan(week)`, `run(week, should_stop)`)이고, 진짜는 [ExperimentHomework](../../../src/roboframework/services/homework.py#ExperimentHomework)`(settings, *, clock)`가 실험 명령의 `homework run`과 같은 실행기로 `plan_week`, `begin_week`, `run_week`를 부른다. 테스트는 가짜를 넘긴다.
+
+1. 계획이 없으면 경고를 한 번 남기고 기다린다.
+2. 지난 주 가운데 끝나지 않은 할 일이 남은 주가 있으면 `run(그 주)`를 한 번 부른다. 주가 바뀌었으므로 `run_week`가 남은 할 일을 `skipped`로 두고 요약을 쓴다. 지난 주의 숙제를 다음 주에 이어서 하지 않는다.
+3. 지금이 창 밖이거나 새로 시작하지 않는 때(12.2)면 기다린다.
+4. 이번 주를 아직 정하지 않았으면 `plan(이번 주)`로 정해 적는다. 그다음 `run(이번 주, should_stop)`을 부른다.
+5. 할 일이 모두 `done`, `failed`, `skipped`이면 상태 파일에 그 주를 마친 주로 적고, 다음 창까지 기다린다.
+6. 할 일이 남았는데 멈출 까닭(12.2, 종료 신호)이 없으면 60초 기다린 뒤 다시 부른다. 같은 할 일을 쉬지 않고 되풀이하지 않기 위해서다.
+
+- **한 번에 하나.** 할 일을 한 스레드에서 차례로 부른다. 한 주의 시간 한도(`max_hours`)는 `run_week`가 지킨다.
+- **멈춤(Ctrl+C, `SIGTERM`).** 다음 할 일을 시작하지 않는다. 돌던 할 일은 끝날 때까지 기다린다. 컨테이너는 `stop_grace_period`가 지나면 Docker가 프로세스를 끝내고, 그 할 일은 `running`으로 남아 다시 켜면 숙제 설계 10절대로 이어 한다(성공했으면 `done`, 아니면 한 번만 다시).
+- 예외가 나면 종류와 난 곳만 로그에 남기고 60초 뒤에 다시 한다. 서비스는 끝나지 않는다.
+- 메모리 한도(`max_memory_gb`)로 실험을 거르는 일은 하지 않는다. 실험마다의 메모리 어림이 아직 없다.
+
+### 12.4 상태 파일, 잠금, 상태 보기
+
+- 상태 파일은 숙제 폴더의 `service/state.json`이다. `last_finished_week`(마지막으로 마친 주)와 `updated_at`을 적는다. [HomeworkState](../../../src/roboframework/services/homework.py#HomeworkState)가 읽고 쓴다. 깨졌으면 빈 상태로 시작한다.
+- 잠금은 숙제 폴더의 `service/service.lock`이다([HomeworkLock](../../../src/roboframework/services/homework.py#HomeworkLock), `flock`). 같은 숙제 폴더로 두 서비스를 켜면 뒤의 것이 `3`으로 끝난다.
+- **수집과 부딪치지 않는다.** 숙제는 데이터 폴더에 잠금을 잡지도, 쓰지도 않는다. 수집의 잠금(데이터 폴더의 `services/collection/service.lock`, [8.5절](#85-상태-파일과-잠금))은 수집끼리만 다툰다. 그래서 수집과 숙제는 같은 데이터 폴더로 함께 켠다. 숙제가 읽는 시세 파일은 주말에 12시의 두 수집 말고는 바뀌지 않고, 그때는 숙제가 새로 시작하지 않는다.
+- `status`는 `ROBOFRAMEWORK_JOURNAL_DIR`이 있으면 수집의 상태 뒤에 [describe_homework](../../../src/roboframework/services/homework.py#describe_homework)`(settings, now) -> str`의 글을 더한다: 서비스가 켜져 있는지(잠금), 계획의 판, 지금 주와 그 할 일마다의 상태(`pending`, `running`, `done`, `failed`, `skipped`)와 수, 마지막으로 마친 주, 다음 시작 시각. 숙제 폴더를 읽기만 한다. 숙제 설정이 틀리면 그 사실만 적고 수집의 상태는 그대로 보인다.
+
+### 12.5 컨테이너
+
+[deploy/compose.homework.yaml](../../../deploy/compose.homework.yaml), 프로젝트 이름 `roboframework-homework`, 서비스 `homework` 하나다. 4.2절의 실험 구성과 같은 GPU 이미지에 `command: ["run", "homework"]`이다.
+
+| 설정 | 값 | 이유 |
+| --- | --- | --- |
+| `restart` | `unless-stopped` | 컴퓨터를 다시 켜도 이어진다(4.1절과 같음). |
+| `user` | `${ROBOFRAMEWORK_COLLECTION_USER:-10001:10001}` | 쓴 기록이 사용자의 것이 되게 한다(4.2절과 같음). |
+| `read_only`, `tmpfs`, `init`, `cap_drop`, `security_opt`, `healthcheck`, `logging`, GPU 요청 | 4절과 같음 | |
+| `volumes` | 데이터 폴더 → `/data` **읽기 전용**, 연구 설정 파일 → `/research_settings.json` **읽기 전용**, `${ROBOFRAMEWORK_EXPERIMENTS_DIR}` → **같은 경로** 읽기 전용, 시도 기록 → `/journal`, 검사 기록 → `/screenings`, 숙제 폴더 → `/homework` | 시세와 실험 파일은 읽기만 한다. 실험 폴더를 같은 경로에 붙이는 것은 계획 파일의 `variants.fallback`에 적힌 호스트의 경로가 컨테이너에서도 그대로 열리게 하기 위해서다. **홀드아웃 장부의 폴더는 붙이지 않는다**(E310). 모두 `bind`이고 없으면 만들지 않고 실패한다. |
+| `environment` | heartbeat 간격, `ROBOFRAMEWORK_DATA_DIR=/data`, `ROBOFRAMEWORK_JOURNAL_DIR=/journal`, `ROBOFRAMEWORK_SCREENING_DIR=/screenings`, `ROBOFRAMEWORK_HOMEWORK_DIR=/homework`, `ROBOFRAMEWORK_RESEARCH_SETTINGS=/research_settings.json`, `ROBOFRAMEWORK_DEVICE: ${ROBOFRAMEWORK_DEVICE:-cuda}` | 키는 넣지 않는다. |
+| `stop_grace_period` | `30s` | 돌던 할 일은 그 안에 끝나지 않으면 끝내고, 다음에 이어 한다(12.3). |
+
+```sh
+docker compose --env-file .env -f deploy/compose.homework.yaml up --build --detach --wait
+docker compose --env-file .env -f deploy/compose.homework.yaml exec homework python -m roboframework.services status
+```
+
+- `.env`에는 4.2절의 변수에 더해 `ROBOFRAMEWORK_RESEARCH_SETTINGS`, `ROBOFRAMEWORK_SCREENING_DIR`, `ROBOFRAMEWORK_HOMEWORK_DIR`을 호스트의 절대 경로로 적는다. Compose는 폴더의 기본값을 셈하지 못하므로 컨테이너로 켤 때는 셋 모두 꼭 필요하다.
+- 같은 기록 폴더로 숙제를 컨테이너와 컨테이너 밖에서 함께 켜면 숙제 폴더의 잠금이 하나만 남긴다(같은 운영체제 안). 시도 기록은 한 벌만 쓴다([10.3절](#103-옮긴-뒤)).
+- 확인하지 못한 것: 진짜 계획과 시세로 숙제를 한 주 돌리는 것, 읽기 전용 데이터 폴더에서 실험의 `run`과 검사(`screen`)가 쓰려는 파일이 없는지. 통합 테스트는 구성만 검사한다([7.2절](#72-컨테이너-통합-테스트)의 숙제 구성).

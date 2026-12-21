@@ -326,6 +326,12 @@ def _series(changed_after: int | None = None) -> dict[Instrument, DailySeries]:
     return series
 
 
+TREES = {
+    "depth": 2, "feature_share": 1.0, "l2": 1.0, "learning_rate": 0.1,
+    "max_trees": 50, "min_rows_per_leaf": 50, "row_share": 0.7,
+}
+
+
 @pytest.fixture
 def document(experiment_document: Document) -> Document:
     """예측 기간 5일에 크기를 맞추는 실험.
@@ -398,6 +404,16 @@ class TestExperiment:
         with pytest.raises(ExperimentError, match="whole universe"):
             _load(document)
 
+    def test_trees_take_market_features(self, document: Document) -> None:
+        """시장 지표를 종목 사이의 차이에만 쓰는 구조는 크기 맞추기와 함께 쓸 수 있다(I62)."""
+        document["architecture"] = {"name": "boosted_trees", "params": TREES}
+        before = _load(document)
+        document["features"].append({"name": "universe_return", "params": {"days": 126}})
+        experiment = _load(document)
+        assert experiment.calibration == "evidence"
+        assert "universe_return_126d" in [column.name for column in experiment.columns]
+        assert experiment.id != before.id
+
 
 class TestTraining:
     """크기를 맞추는 실험의 학습, 예측, 저장.
@@ -423,6 +439,16 @@ class TestTraining:
         # 무위험 수익률은 시장의 몫에서 이미 뺐으므로 그날의 금리가 달라도 같다.
         assert model.predict(_rows(model, DAYS[255], rate="9.9")) == forecast
         assert TopEqualWeightPolicy(horizon_days=5).decide(observation, forecast)
+
+    def test_trees_with_market_features(self, document: Document) -> None:
+        """시장 지표는 종목의 몫에만 쓰이고 시장의 몫은 보정이 정한다(I62)."""
+        pytest.importorskip("xgboost")
+        document["architecture"] = {"name": "boosted_trees", "params": TREES}
+        document["features"].append({"name": "universe_return", "params": {"days": 126}})
+        model = self._train(document)
+        assert model.calibration is not None
+        values = [p.value for p in model.predict(_rows(model, DAYS[255])).predictions.values()]
+        assert sum(values) / len(values) == pytest.approx(model.calibration.market.premium, abs=1e-9)
 
     def test_market_share_uses_the_rates_of_the_training_days(self, document: Document) -> None:
         low, high = (

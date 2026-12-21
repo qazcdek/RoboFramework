@@ -4,17 +4,7 @@
 
 ## 맡긴 일
 
-### M2-T13 → infra
-- 목표: 자기개선 순환(E692, E699)의 숙제를 주말마다 저절로 돌리는 서비스 `run homework`를 만든다. 설계 `ExperimentsHomework.md` 10절과 11절의 infra 몫이다.
-- 범위: infra의 쓰는 곳 안에서 `Deploy.md`를 먼저 고치고 `services/`, `deploy/`와 그 테스트를 고친다. backtest가 만든 `roboframework.experiments.homework`의 `run_week`(그 `should_stop`과 `clock`이 서비스가 쓸 자리)와 `HomeworkBook`을 부른다. 이 칸은 `Experiments*.md`를 읽을 수 있다.
-- 완료 조건: (1) `HomeworkSettings`와 `HomeworkLoop`, 서비스 `python -m roboframework.services run homework`. 설계 10절의 때(토 01:00 ~ 일 22:00, 끝 시각 앞 6시간부터 긴 일을 새로 시작하지 않음, 토·일 11:30~12:30에는 새로 시작하지 않음), 한 번에 하나, 한 주 시간 한도, 멈추면(Ctrl+C, SIGTERM) 하던 일을 끝내거나 표시하고 다음에 이어 함. (2) 수집 서비스와 같은 상태 보기(`status`)에 숙제의 지금 주, 할 일의 진행, 다음 시작 시각이 나온다. (3) 컨테이너 구성: GPU 이미지로 돌고, 데이터 폴더는 읽기 전용, 시도 기록·검사 기록·`homework/` 폴더만 쓰기, 홀드아웃 장부는 붙이지 않음(E310). 재부팅 뒤 이어짐(`restart: unless-stopped`). (4) 숙제 서비스와 수집 서비스가 같은 데이터 폴더를 쓸 때 수집의 잠금과 부딪치지 않는다(수집은 쓰고 숙제는 읽기만 함). (5) 테스트는 가짜 시계와 가짜 `run_week`로 때와 멈춤, 이어 하기를 본다. 진짜 서비스를 켜거나 진짜 `private/`를 쓰지 않는다. (6) `projinit check`가 모두 통과한다. 진짜 숙제 서비스를 켜는 일은 리드가 한다.
-- 참고: E692, E699, E310, `ExperimentsHomework.md` 10, 11절, `Deploy.md` 4.2, 8절.
-
-### M2-T8 → backtest
-- 목표: `Portfolio.md` 6.2절 명세에서 아직 비어 있는 값(`rank_correlation`, `outlook.error_per_day`, `kept_periods`(L), `chosen_on`)을 채운다(E567 때 남김).
-- 범위: backtest의 쓰는 곳 안에서 `Backtest.md`(명세 절)를 먼저 고치고 `backtest/portfolio_report.py` 등과 그 테스트를 고친다. 각 값의 뜻은 `Portfolio.md` 3.4, 6.2절을 따른다. 뜻이 정해지지 않은 값은 권장 안으로 잠정 결정하고 보고 본문에 적는다.
-- 완료 조건: (1) 네 값을 계산해 명세에 넣는다. `chosen_on`은 포트폴리오를 고른 날(전략 시도를 처음 고른 날)을 어떻게 정하는지 적는다. 그날 뒤의 성적만 `after_choice`로 나뉜다. (2) 미래를 읽지 않는다(그날까지의 자료). (3) 지금 명세의 다른 값과 옛 결과는 그대로다. (4) `projinit check`가 모두 통과한다. 진짜 `private/`에 시도를 더하지 않는다.
-- 참고: E567, E563, `Portfolio.md` 3.4, 6.2, 7절, `Backtest.md`의 명세 절.
+없음
 
 ## 공유 요약
 

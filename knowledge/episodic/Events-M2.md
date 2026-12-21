@@ -2536,3 +2536,23 @@
   - 날짜: 2026-12-22
   - 작업: M2-T8
   - 주체: backtest → 리드
+- E716 보고: M2-T13 infra가 주말 숙제 서비스 `run homework`(`HomeworkSettings`, `HomeworkLoop`, `ServiceRole.HOMEWORK`), `status`의 `[숙제]`, `deploy/compose.homework.yaml`을 만들고 `Deploy.md`의 링크를 고쳤다(E711). 할 일의 시간 어림, 12시 쉼의 범위, 새 환경 변수 셋, 실험 폴더를 같은 경로로 붙이는 것을 스스로 정했다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T13
+  - 주체: infra → 리드
+- E717 보고: 평가자가 M2-T8 backtest의 명세 빈 값과 M2-T13 infra의 숙제 서비스를 모두 수락 권고했다. 둘 다 공개 인터페이스나 배포 구성을 미루지 않는 결정으로 냈다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: evaluator → 리드
+- E718 사용자에게 올림: 남은 큰 일이 모두 미루지 않는 결정 셋(R40, 명세 빈 값의 모양, 숙제 서비스의 모양)에 걸려 한꺼번에 물었다(S39).
+  - 날짜: 2026-12-22
+  - 작업: M2-T13
+  - 주체: 리드 → 사용자
+- E719 사용자 결정: R40(보정을 켠 부스팅이 `market_features_for_stocks`로 시장 지표를 받음), M2-T8 명세의 빈 값 모양(`compare_strategies`의 `returns`·`answer_days`·`chosen_on`, 기간마다의 순위 상관, L, 전망 오차, 고른 날), M2-T13 숙제 서비스의 모양(`run homework`, `status`의 숙제 절, `compose.homework.yaml`, 새 환경 변수 셋, `service/state.json`·`service.lock`)을 확정한다. 숙제 서비스는 리드가 손으로 한 번 돌려 확인한 뒤 켠다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T13
+  - 주체: 사용자 → 리드
+- E720 수락: I62 models의 보정과 시장 지표, M2-T8 backtest의 명세 빈 값, M2-T13 infra의 숙제 서비스.
+  - 날짜: 2026-12-22
+  - 작업: M2-T13
+  - 주체: 리드 → infra

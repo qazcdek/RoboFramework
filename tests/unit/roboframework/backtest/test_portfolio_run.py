@@ -426,6 +426,9 @@ class TestComparison:
             parameters={"top": {"slots": 3}, "always": {"slots": 3}},
             model_days={day: result.folds[0].fold.training_end for day in result.predictions.days},
             trial_count=4,
+            returns=result.returns,
+            answer_days=5,
+            chosen_on={"top": result.split.open_end},
         )
         assert list(compared.whole.runs) == [POLICY, "top", "always"]
         assert compared.whole.runs[POLICY].backtest == result.whole.backtest
@@ -457,7 +460,7 @@ class TestComparison:
         ]
         assert report["portfolio"] == compared.reports["always"]["portfolio"]
         assert report["portfolio"] != compared.reports[POLICY]["portfolio"]
-        assert report["trial_count"] == 4 and report["is_new"] and report["chosen_on"] is None
+        assert report["trial_count"] == 4 and report["is_new"]
         assert report["after_choice"] is None
         whole = report["before_choice"]["all"]
         assert whole["day_count"] == len(lines)
@@ -465,7 +468,11 @@ class TestComparison:
         assert whole["max_drawdown"] == pytest.approx(top.backtest.metrics.max_drawdown)
         assert whole["annual_turnover"] == pytest.approx(top.backtest.metrics.turnover * 252)
         assert report["before_choice"]["recent_60"]["day_count"] == 60
-        assert report["outlook"]["error_per_day"] is None
+        assert report["outlook"]["error_per_day"] > 0
+        assert report["outlook"]["kept_periods"] >= 1
+        assert report["chosen_on"] == result.split.open_end.isoformat()
+        assert report["before_choice"]["all"]["rank_correlation"]["day_count"] > 0
+        assert compared.reports["always"]["chosen_on"] is None
         assert len(report["correlations"]) == 2
 
     def test_bad_strategies_are_rejected_before_reading(self, walked: tuple) -> None:
@@ -653,3 +660,103 @@ def test_skip_strategy_keeps_everything(
     result = run_backtest(strategy=strategy, **_arguments(source, start=source.days[10]))
     assert result.trades == {}
     assert all(record.weights == {} for record in result.records)
+
+
+class TestForecastQuality:
+    """명세의 예측 쪽 값: 정답이 나온 날의 순위 상관, L, 전망의 오차.
+
+    @doc: knowledge/semantic/design/Backtest.md#613-포트폴리오의-날마다의-줄과-명세
+    """
+
+    DAYS = [date(2026, 1, 1) + timedelta(days=offset) for offset in range(12)]
+    ITEMS = [
+        Instrument(market=Market.KR, symbol=f"{number:06d}", asset_class=AssetClass.STOCK)
+        for number in range(5)
+    ]
+
+    def _table(self, scale: Callable[[int], float]) -> tuple[dict, dict]:
+        predictions = {
+            day: {item: float(number) for number, item in enumerate(self.ITEMS)} for day in self.DAYS
+        }
+        returns = {
+            day: {item: scale(position) * number for number, item in enumerate(self.ITEMS)}
+            for position, day in enumerate(self.DAYS)
+        }
+        return predictions, returns
+
+    def test_rank_correlation_is_dated_when_the_answer_is_known(self) -> None:
+        from roboframework.backtest import known_rank_correlations
+
+        predictions, returns = self._table(lambda position: 1.0 if position % 2 else -1.0)
+        found = known_rank_correlations(
+            predictions, returns, trading_days=self.DAYS, answer_days=2, last_day=self.DAYS[6]
+        )
+        # 0~4번째 날의 예측이 2~6번째 날에 채점된다.
+        assert found == {self.DAYS[n + 2]: (-1.0 if n % 2 == 0 else 1.0) for n in range(5)}
+        # 뒤의 정답을 바꿔도 그날까지의 값은 같다.
+        returns[self.DAYS[8]] = {item: 0.0 for item in self.ITEMS}
+        assert known_rank_correlations(
+            predictions, returns, trading_days=self.DAYS, answer_days=2, last_day=self.DAYS[6]
+        ) == found
+
+    def test_kept_periods_add_later_slopes_until_one_is_not_positive(self) -> None:
+        from roboframework.backtest import measure_kept_periods
+
+        # 기울기가 1, 0.5, 0.25, −0.1인 기간이 이어진다(H=2라 기간 k의 수익은 2(k−1)일 뒤 예측의 것).
+        slopes = {0: 1.0, 1: 1.0, 2: 0.5, 3: 0.5, 4: 0.25, 5: 0.25, 6: -0.1, 7: -0.1}
+        predictions, returns = self._table(lambda position: slopes.get(position, 1.0))
+        first_days = {self.DAYS[0]: predictions[self.DAYS[0]], self.DAYS[1]: predictions[self.DAYS[1]]}
+        measured = measure_kept_periods(
+            first_days, returns, trading_days=self.DAYS, horizon_days=2, answer_days=2,
+            last_day=self.DAYS[-1], limit_days=8,
+        )
+        assert measured == pytest.approx(1 + 0.5 + 0.25)
+        # 정답이 아직 없는 뒤 기간은 쓰지 않는다.
+        early = measure_kept_periods(
+            first_days, returns, trading_days=self.DAYS, horizon_days=2, answer_days=2,
+            last_day=self.DAYS[5], limit_days=8,
+        )
+        assert early == pytest.approx(1.5)
+        negative, _ = self._table(lambda position: 1.0)
+        flipped = {day: {item: -value for item, value in row.items()} for day, row in negative.items()}
+        assert measure_kept_periods(
+            flipped, returns, trading_days=self.DAYS, horizon_days=2, answer_days=2,
+            last_day=self.DAYS[-1],
+        ) == 1.0
+
+    def test_outlook_error(self) -> None:
+        from roboframework.backtest import measure_outlook_error
+
+        first, second = self.ITEMS[:2]
+        predictions = {day: {first: 0.02, second: 0.04} for day in self.DAYS}
+        returns = {day: {first: 0.03, second: 0.03} for day in self.DAYS}
+        weights = {day: {first: Decimal("0.3"), second: Decimal("0.1")} for day in self.DAYS[:3]}
+        rates = {day: Decimal(0) for day in self.DAYS}
+        error = measure_outlook_error(
+            predictions, returns, weights, rates, trading_days=self.DAYS, horizon_days=2,
+            answer_days=2, last_day=self.DAYS[3],
+        )
+        # 둘째 날까지만 정답이 나왔다. 예상 (0.3×0.02+0.1×0.04)/0.4 = 0.025, 실제 0.03.
+        assert error == pytest.approx(0.005 / 2)
+        assert measure_outlook_error(
+            predictions, returns, weights, rates, trading_days=self.DAYS, horizon_days=2,
+            answer_days=2, last_day=self.DAYS[1],
+        ) is None
+
+    def test_report_fills_the_values_and_splits_at_the_choice(self) -> None:
+        lines = TestReport._lines([0.01, -0.02, 0.03, 0.0, 0.01, 0.02])
+        known = {date(2026, 1, 3): 0.2, date(2026, 1, 5): 0.4, date(2026, 1, 9): 0.9}
+        report = make_report(
+            lines, recipe={"horizon_days": 5}, benchmark={}, annualization=252, trial_count=1,
+            chosen_on=date(2026, 1, 4), premium={"000001": 0.01}, rank_correlations=known,
+            error_per_day=0.002, kept_periods=1.5,
+        )
+        assert report["chosen_on"] == "2026-01-04"
+        assert report["outlook"]["error_per_day"] == 0.002 and report["outlook"]["kept_periods"] == 1.5
+        before = report["before_choice"]["all"]["rank_correlation"]
+        after = report["after_choice"]["all"]["rank_correlation"]
+        assert (before["mean"], before["day_count"]) == (0.2, 1)
+        assert (after["mean"], after["day_count"]) == (0.4, 1)
+        assert make_report(
+            lines, recipe={"horizon_days": 5}, benchmark={}, annualization=252, trial_count=1
+        )["before_choice"]["all"]["rank_correlation"] is None

@@ -92,6 +92,8 @@ class BoostedTrees(AcceleratedArchitecture):
 
     name = "boosted_trees"
     library = Library.XGBOOST
+    # 시장 지표는 그날 모든 줄에 같은 값으로 붙고 정답은 종목군 평균을 뺀 것이다.
+    market_features_for_stocks = True
     parameters = MappingProxyType(
         {
             "depth": ParameterSpec(type=int, minimum=1, maximum=6),

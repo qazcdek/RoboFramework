@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 from types import MappingProxyType
 
+from roboframework.market import Instrument
 from roboframework.models import PortfolioStrategy, TopEqualWeightPolicy
 
 from .comparison import adjusted_sharpe, run_benchmark
@@ -16,6 +17,9 @@ from .metrics import CostEffect, daily_returns, measure_costs
 from .model_strategy import PortfolioModelStrategy
 from .portfolio_report import (
     instrument_key,
+    known_rank_correlations,
+    measure_kept_periods,
+    measure_outlook_error,
     make_daily_lines,
     make_recipe,
     make_report,
@@ -110,6 +114,9 @@ def compare_strategies(
     parameters: Mapping[str, Mapping[str, object]] | None = None,
     model_days: Mapping[date, date] | None = None,
     trial_count: int = 0,
+    returns: Mapping[date, Mapping[Instrument, float]] | None = None,
+    answer_days: int | None = None,
+    chosen_on: Mapping[str, date] | None = None,
 ) -> StrategyComparison:
     """같은 예측으로 지금 정책과 전략들을 비교 기간과 검증 구간 전체에서 저마다 새 현금으로 돌린다.
 
@@ -154,6 +161,25 @@ def compare_strategies(
         )
         for name, run in whole.runs.items()
     }
+    trading_days = open_data.trading_days()
+    answer = horizon_days if answer_days is None else answer_days
+    rows = predictions.days
+    quality = None
+    if returns is not None:
+        quality = (
+            known_rank_correlations(
+                rows, returns, trading_days=trading_days, answer_days=answer, last_day=open_data.last_day
+            ),
+            measure_kept_periods(
+                rows,
+                returns,
+                trading_days=trading_days,
+                horizon_days=horizon_days,
+                answer_days=answer,
+                last_day=open_data.last_day,
+            ),
+        )
+    rates = open_data.risk_free_rates()
     last = predictions.on(open_data.last_day)
     premium = {instrument_key(item): value for item, value in last.items()}
     reports = {}
@@ -180,6 +206,25 @@ def compare_strategies(
             trial_count=trial_count,
             premium=premium if uses_forecast else None,
             correlations=correlations,
+            chosen_on=None if chosen_on is None else chosen_on.get(name),
+            **(
+                {}
+                if quality is None or not uses_forecast
+                else {
+                    "rank_correlations": quality[0],
+                    "kept_periods": quality[1],
+                    "error_per_day": measure_outlook_error(
+                        rows,
+                        returns,
+                        {record.day: record.weights for record in whole.runs[name].backtest.records},
+                        rates,
+                        trading_days=trading_days,
+                        horizon_days=horizon_days,
+                        answer_days=answer,
+                        last_day=open_data.last_day,
+                    ),
+                }
+            ),
         )
     return StrategyComparison(
         split=split,

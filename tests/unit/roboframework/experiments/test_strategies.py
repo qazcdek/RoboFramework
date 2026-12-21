@@ -7,7 +7,7 @@ import functools
 from dataclasses import replace
 import json
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -291,3 +291,36 @@ def test_strategies_with_features_run(
     assert attempts[0].result["report"]["recipe"]["strategy"] == "low-volatility-3-5d-kr"
     assert attempts[0].result["report"]["outlook"] is None
     assert attempts[1].result["report"]["recipe"]["is_calibrated"] is True
+
+
+def test_chosen_on_is_the_first_day_of_the_portfolio(
+    experiment: Callable, settings: ResearchSettings, data_dir: Path, tmp_path: Path
+) -> None:
+    """고른 날은 같은 포트폴리오의 전략 시도를 처음 성공한 날이고, 예측의 값들이 명세에 찬다.
+
+    @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
+    """
+
+    def runner(moment: datetime) -> ExperimentRunner:
+        return ExperimentRunner(
+            journal=ExperimentJournal(tmp_path / "journal"),
+            settings=settings,
+            load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)),
+            clock=lambda: moment,
+        )
+
+    base = runner(NOW).run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
+    (first,) = runner(NOW).compare_strategies(base.number, [TOP], reason="처음", proposed_by="user")
+    report = first.result["report"]
+    assert report["chosen_on"] == "2025-01-10"
+    assert report["before_choice"]["all"]["rank_correlation"]["day_count"] > 0
+    assert report["outlook"]["kept_periods"] >= 1
+    # 하이퍼파라미터의 값만 바꾼 것은 같은 포트폴리오라 처음 고른 날이 그대로다.
+    always = PortfolioChoice(
+        strategy="cost_aware_top_equal", parameters={"slots": 3}, settings={"rebalance": "always"}
+    )
+    (later,) = runner(NOW + timedelta(days=1)).compare_strategies(
+        base.number, [always], reason="다음 날", proposed_by="user"
+    )
+    assert later.result["report"]["chosen_on"] == "2025-01-10"
+    assert later.result["report"]["portfolio"] == report["portfolio"]

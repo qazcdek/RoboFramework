@@ -22,6 +22,8 @@ from roboframework.backtest import (
     combine_predictions,
     compare_predictions,
     compare_strategies,
+    make_recipe,
+    portfolio_id,
     run_predictions,
     required_indexes,
     run_screening,
@@ -97,9 +99,11 @@ class _Source:
     attempt: Attempt
     predictions: PredictionTable
     horizon_days: int
+    answer_days: int
     is_calibrated: bool
     start: date
     model_days: dict[date, date]
+    returns: DailyValues
 
 
 type _Work = Callable[[], _Outcome]
@@ -309,6 +313,13 @@ class ExperimentRunner:
             experiment_id=source.attempt.experiment_id,
             model_days=source.model_days,
             trial_count=self._journal.count(),
+            returns=source.returns,
+            answer_days=source.answer_days,
+            chosen_on={
+                names[trial.id]: _chosen_on(self._journal, source, trial, started_at)
+                for trial in trials
+                if trial.id in names
+            },
         )
         began = time.monotonic()
         outcome = self._run_process(work)
@@ -478,9 +489,11 @@ def _load_source(
         attempt=attempt,
         predictions=saved.table,
         horizon_days=experiments[0].horizon_days,
+        answer_days=experiments[0].answer_days,
         is_calibrated=all(item.calibration is not None for item in experiments),
         start=date.fromisoformat(attempt.result["whole"]["start"]),
         model_days=_model_days(saved.table.days, makers),
+        returns=_plain(saved.returns),
     )
 
 
@@ -503,6 +516,32 @@ def _model_days(days: Sequence[date], makers: Sequence[Attempt]) -> dict[date, d
             if end is not None:
                 found[day] = max(found.get(day, end), end)
     return found
+
+
+def _chosen_on(
+    journal: ExperimentJournal, source: _Source, trial: PortfolioTrial, started_at: datetime
+) -> date:
+    """포트폴리오를 고른 날: 같은 만드는 법(포트폴리오 ID)의 전략 시도를 처음 성공한 한국 날짜.
+
+    아직 없으면 이번 시도를 시작한 날이다.
+    """
+    recipe = make_recipe(
+        trial.choice.build(source.horizon_days),
+        experiment=source.attempt.experiment_id,
+        horizon_days=source.horizon_days,
+        is_calibrated=source.is_calibrated,
+        parameters=dict(trial.choice.parameters),
+    )
+    wanted = portfolio_id(recipe)
+    days = [
+        _korean_day(attempt.started_at)
+        for attempt in journal.attempts()
+        if attempt.is_portfolio_trial
+        and attempt.status is AttemptStatus.SUCCEEDED
+        and attempt.result is not None
+        and attempt.result.get("report", {}).get("portfolio") == wanted
+    ]
+    return min(days, default=_korean_day(started_at))
 
 
 def _make_trials(source: _Source, choices: Sequence[PortfolioChoice]) -> list[PortfolioTrial]:
@@ -621,6 +660,9 @@ def _run_strategy_comparison(
     experiment_id: str,
     model_days: dict[date, date],
     trial_count: int,
+    returns: DailyValues | None = None,
+    answer_days: int | None = None,
+    chosen_on: dict[str, date] | None = None,
 ) -> _Outcome:
     chosen = {name: PortfolioChoice.from_document(json.loads(text)) for name, text in choices.items()}
     comparison = compare_strategies(
@@ -636,6 +678,9 @@ def _run_strategy_comparison(
         parameters={name: dict(choice.parameters) for name, choice in chosen.items()},
         model_days=model_days,
         trial_count=trial_count,
+        returns=returns,
+        answer_days=answer_days,
+        chosen_on=chosen_on,
     )
     return _Outcome(
         summary={name: summarize_strategies(comparison, name) for name in chosen},

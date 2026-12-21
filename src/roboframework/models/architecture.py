@@ -42,6 +42,8 @@ class Architecture(TablePart):
     kind = PartKind.ARCHITECTURE
     # 자료는 실행기가 만들어 넘기므로 구조가 따로 쓰는 것은 없다.
     data = frozenset()
+    # 참이면 시장 전체의 통계량을 종목 사이의 차이에만 쓴다. 그래야 크기 맞추기와 함께 쓸 수 있다.
+    market_features_for_stocks: bool = False
 
     @abc.abstractmethod
     def check_columns(self, columns: Sequence[Column], params: Parameters) -> None:

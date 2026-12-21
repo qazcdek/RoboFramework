@@ -111,8 +111,15 @@ class Experiment:
             raise ValueError(f"calibration must be {EVIDENCE!r}, got {self.calibration!r}")
         if not self.is_tradable:
             raise ValueError("calibration needs a target that can be traded")
-        if any(column.scope is ColumnScope.UNIVERSE for column in self.columns):
-            raise ValueError("calibration cannot be used with features of the whole universe")
+        if (
+            any(column.scope is ColumnScope.UNIVERSE for column in self.columns)
+            and not self._architecture.market_features_for_stocks
+        ):
+            # 시장의 몫을 보정과 구조가 함께 정하게 된다(I62).
+            raise ValueError(
+                "calibration cannot be used with features of the whole universe in "
+                f"{self.architecture.name}, which uses them for the market share"
+            )
         # 정답이 아직 없는 마지막 날들은 배우지 못한다.
         needed = (MIN_HORIZONS + 1) * self.answer_days
         if self.training_days < needed:

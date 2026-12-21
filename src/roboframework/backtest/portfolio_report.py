@@ -11,8 +11,14 @@ from collections.abc import Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 
+from roboframework.features import calendar_days
 from roboframework.market import Instrument
-from roboframework.models import Hyperparameter, PortfolioStrategy, RangeHyperparameter
+from roboframework.models import (
+    Hyperparameter,
+    PortfolioStrategy,
+    RangeHyperparameter,
+    correlate_predictions,
+)
 
 from .market_data import PastMarketData
 from .runner import BacktestResult
@@ -26,6 +32,10 @@ CORRELATION_DAYS = 60
 _WINDOWS = (("all", None), ("recent_252", 252), ("recent_60", 60))
 # 오차를 묶음으로 잴 때 묶음의 가장 짧은 길이(거래일).
 _MIN_BLOCK_DAYS = 5
+# L을 잴 때 모두 합쳐 보는 거래일(Portfolio.md 3.4).
+KEPT_PERIOD_DAYS = 20
+# 전망의 오차를 재는 최근 날 수.
+OUTLOOK_ERROR_DAYS = 60
 _TINY = 1e-12
 
 type Line = Mapping[str, object]
@@ -163,11 +173,15 @@ def make_report(
     chosen_on: date | None = None,
     premium: Mapping[str, float] | None = None,
     correlations: Sequence[Mapping[str, object]] = (),
+    rank_correlations: Mapping[date, float] | None = None,
+    error_per_day: float | None = None,
+    kept_periods: float | None = None,
 ) -> dict[str, object]:
     """줄들에서 마지막 날의 명세를 계산한다. 같은 줄이면 늘 같은 명세다.
 
     `premium`은 마지막 날의 종목마다의 예측(무위험 수익률을 넘는 몫)이고, 예측을 쓰지 않으면
-    None이다.
+    None이다. `rank_correlations`는 정답이 나온 날마다의 예측의 순위 상관(known_rank_correlations),
+    `error_per_day`와 `kept_periods`는 전망의 오차와 L이다. 모르면 None이다.
 
     @doc: knowledge/semantic/design/Backtest.md#613-포트폴리오의-날마다의-줄과-명세
     """
@@ -193,9 +207,14 @@ def make_report(
             "count": len(held),
             "largest_weight": max(held.values(), default=0.0),
         },
-        "outlook": None if premium is None else _outlook(held, premium, horizon_days),
-        "after_choice": _periods(after, benchmark, horizon_days, annualization),
-        "before_choice": _periods(before, benchmark, horizon_days, annualization),
+        "outlook": None
+        if premium is None
+        else _outlook(held, premium, horizon_days) | {
+            "error_per_day": error_per_day,
+            "kept_periods": kept_periods,
+        },
+        "after_choice": _periods(after, benchmark, horizon_days, annualization, rank_correlations),
+        "before_choice": _periods(before, benchmark, horizon_days, annualization, rank_correlations),
         "correlations": [dict(item) for item in correlations],
     }
 
@@ -218,18 +237,32 @@ def recent_correlation(
 
 
 def _periods(
-    lines: Sequence[Line], benchmark: Mapping[date, float], horizon_days: int, annualization: int
+    lines: Sequence[Line],
+    benchmark: Mapping[date, float],
+    horizon_days: int,
+    annualization: int,
+    rank_correlations: Mapping[date, float] | None,
 ) -> dict[str, object] | None:
     if not lines:
         return None
     return {
-        name: _stats(lines if size is None else lines[-size:], benchmark, horizon_days, annualization)
+        name: _stats(
+            lines if size is None else lines[-size:],
+            benchmark,
+            horizon_days,
+            annualization,
+            rank_correlations,
+        )
         for name, size in _WINDOWS
     }
 
 
 def _stats(
-    lines: Sequence[Line], benchmark: Mapping[date, float], horizon_days: int, annualization: int
+    lines: Sequence[Line],
+    benchmark: Mapping[date, float],
+    horizon_days: int,
+    annualization: int,
+    rank_correlations: Mapping[date, float] | None = None,
 ) -> dict[str, object]:
     returns = [float(line["return"]) for line in lines]
     shared = [line for line in lines if _day(line) in benchmark]
@@ -247,8 +280,171 @@ def _stats(
         "annual_turnover": statistics.fmean(float(line["turnover"]) for line in lines)
         * annualization,
         "max_drawdown": _max_drawdown(lines),
-        "rank_correlation": None,
+        "rank_correlation": None
+        if rank_correlations is None
+        else _rank_stats(lines, rank_correlations, horizon_days),
     }
+
+
+def _rank_stats(
+    lines: Sequence[Line], rank_correlations: Mapping[date, float], horizon_days: int
+) -> dict[str, object]:
+    """기간의 날에 정답이 나온 예측의 순위 상관: 평균, 묶음으로 잰 오차, 날 수."""
+    days = {_day(line) for line in lines}
+    values = [value for day, value in sorted(rank_correlations.items()) if day in days]
+    if not values:
+        return {"mean": None, "error": None, "day_count": 0}
+    return {
+        "mean": statistics.fmean(values),
+        "error": _block_error(values, horizon_days),
+        "day_count": len(values),
+    }
+
+
+def known_rank_correlations(
+    predictions: Mapping[date, Mapping[Instrument, float]],
+    returns: Mapping[date, Mapping[Instrument, float]],
+    *,
+    trading_days: Sequence[date],
+    answer_days: int,
+    last_day: date,
+) -> dict[date, float]:
+    """예측한 날마다 예측과 실제의 순위 상관을, 정답이 나온 날(예측한 날 + A거래일)로 적는다.
+
+    정답이 last_day까지 나온 날만 쓴다. 두 쪽에 모두 있는 종목으로 잰다.
+
+    @doc: knowledge/semantic/design/Backtest.md#613-포트폴리오의-날마다의-줄과-명세
+    """
+    positions = {day: number for number, day in enumerate(trading_days)}
+    found: dict[date, float] = {}
+    for day, row in predictions.items():
+        known = _known_day(day, answer_days, trading_days, positions)
+        if known is None or known > last_day or day not in returns:
+            continue
+        shared = [item for item in row if item in returns[day]]
+        if len(shared) < 3:
+            continue
+        measured = correlate_predictions(
+            {day: {item: row[item] for item in shared}},
+            {day: {item: returns[day][item] for item in shared}},
+        )
+        if day in measured.daily:
+            found[known] = measured.daily[day]
+    return found
+
+
+def measure_kept_periods(
+    predictions: Mapping[date, Mapping[Instrument, float]],
+    returns: Mapping[date, Mapping[Instrument, float]],
+    *,
+    trading_days: Sequence[date],
+    horizon_days: int,
+    answer_days: int,
+    last_day: date,
+    limit_days: int = KEPT_PERIOD_DAYS,
+) -> float | None:
+    """L: k번째 뒤 기간의 수익을 설명하는 기울기 ÷ 첫 기간의 기울기를 0 이하가 처음 나오기 전까지 더한 값.
+
+    k번째 기간의 수익은 (k−1)×H거래일 뒤에 예측한 날의 실제 수익률이다. 날마다 종목 사이의
+    최소제곱 기울기를 평균하고, 정답이 last_day까지 나온 것만 쓴다. 모두 합쳐 limit_days까지
+    본다. 첫 기간의 기울기가 0 이하면 1이고, 잴 날이 없으면 None이다.
+
+    @doc: knowledge/semantic/design/Backtest.md#613-포트폴리오의-날마다의-줄과-명세
+    """
+    positions = {day: number for number, day in enumerate(trading_days)}
+    end = positions.get(last_day)
+    if end is None:
+        return None
+    periods = max(1, limit_days // horizon_days)
+    slopes: list[float | None] = []
+    for k in range(1, periods + 1):
+        offset = (k - 1) * horizon_days
+        daily = []
+        for day, row in predictions.items():
+            start = positions.get(day)
+            if start is None or start + offset + answer_days > end:
+                continue
+            later = trading_days[start + offset]
+            actual = returns.get(later)
+            if actual is None:
+                continue
+            slope = _slope([row[item] for item in row if item in actual], [actual[item] for item in row if item in actual])
+            if slope is not None:
+                daily.append(slope)
+        slopes.append(statistics.fmean(daily) if daily else None)
+    first = slopes[0]
+    if first is None:
+        return None
+    if first <= 0:
+        return 1.0
+    total = 1.0
+    for slope in slopes[1:]:
+        if slope is None or slope <= 0:
+            break
+        total += slope / first
+    return total
+
+
+def measure_outlook_error(
+    predictions: Mapping[date, Mapping[Instrument, float]],
+    returns: Mapping[date, Mapping[Instrument, float]],
+    weights: Mapping[date, Mapping[Instrument, Decimal]],
+    rates: Mapping[date, Decimal],
+    *,
+    trading_days: Sequence[date],
+    horizon_days: int,
+    answer_days: int,
+    last_day: date,
+    days: int = OUTLOOK_ERROR_DAYS,
+) -> float | None:
+    """전망의 오차: 정답이 나온 마지막 days일 동안, 그날 장 마감에 든 종목의 예측을 비중으로 평균한
+    값과 같은 비중의 실제 초과수익(실제 − 무위험)의 차이의 제곱평균제곱근을 H로 나눈 값.
+
+    무위험은 연이율 ÷ 100 × 달력일(H) ÷ 365다. 잴 날이 없으면 None이다.
+
+    @doc: knowledge/semantic/design/Backtest.md#613-포트폴리오의-날마다의-줄과-명세
+    """
+    positions = {day: number for number, day in enumerate(trading_days)}
+    errors = []
+    for day in sorted(weights):
+        known = _known_day(day, answer_days, trading_days, positions)
+        if known is None or known > last_day or day not in predictions or day not in returns:
+            continue
+        held = {
+            item: float(weight)
+            for item, weight in weights[day].items()
+            if item in predictions[day] and item in returns[day]
+        }
+        total = math.fsum(held.values())
+        if total <= 0 or day not in rates:
+            continue
+        risk_free = float(rates[day]) / 100 * calendar_days(horizon_days) / 365
+        expected = math.fsum(weight * predictions[day][item] for item, weight in held.items()) / total
+        actual = math.fsum(weight * returns[day][item] for item, weight in held.items()) / total
+        errors.append(actual - risk_free - expected)
+    errors = errors[-days:]
+    if not errors:
+        return None
+    return math.sqrt(math.fsum(error * error for error in errors) / len(errors)) / horizon_days
+
+
+def _known_day(
+    day: date, answer_days: int, trading_days: Sequence[date], positions: Mapping[date, int]
+) -> date | None:
+    position = positions.get(day)
+    if position is None or position + answer_days >= len(trading_days):
+        return None
+    return trading_days[position + answer_days]
+
+
+def _slope(xs: Sequence[float], ys: Sequence[float]) -> float | None:
+    if len(xs) < 3:
+        return None
+    x_mean, y_mean = statistics.fmean(xs), statistics.fmean(ys)
+    spread = math.fsum((x - x_mean) ** 2 for x in xs)
+    if spread <= _TINY**2:
+        return None
+    return math.fsum((x - x_mean) * (y - y_mean) for x, y in zip(xs, ys, strict=True)) / spread
 
 
 def _estimate(mean: float | None, error: float | None) -> dict[str, float | None]:
@@ -313,7 +509,7 @@ def _max_drawdown(lines: Sequence[Line]) -> float:
 def _outlook(
     held: Mapping[str, float], premium: Mapping[str, float], horizon_days: int
 ) -> dict[str, float | None]:
-    """지금 담은 종목의 예측을 비중으로 평균해 하루로 나눈 값. 오차와 L은 아직 재지 않는다."""
+    """지금 담은 종목의 예측을 비중으로 평균해 하루로 나눈 값. 오차와 L은 부른 쪽이 채운다."""
     weights = {key: weight for key, weight in held.items() if key in premium}
     total = math.fsum(weights.values())
     value = (
