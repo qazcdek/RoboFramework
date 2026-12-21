@@ -249,6 +249,8 @@ class _Market:
     prices: list[list[tuple[int, int, int, int] | None]]
     volumes: list[list[int]]
     factors: list[list[Fraction]]
+    # 지수의 종가. 부품이 어느 이름을 물어도 이 값을 준다.
+    index: list[float | None]
 
     def tracks(self, first: int = 0) -> list[StockTrack]:
         """first번째 날부터의 자료만 있는, 한 시장의 종목들."""
@@ -276,18 +278,43 @@ class _Market:
                 self.prices, self.volumes, self.factors, strict=True
             )
         ]
-        MarketTrack(tracks)
+        MarketTrack(tracks, indexes=_AnyIndex(tuple(self.index[first:])))
         return tracks
 
     def backwards(self) -> "_Market":
         """종목의 순서만 거꾸로인 시장."""
-        return _Market(self.prices[::-1], self.volumes[::-1], self.factors[::-1])
+        return _Market(self.prices[::-1], self.volumes[::-1], self.factors[::-1], self.index)
+
+
+class _AnyIndex(Mapping[str, Sequence[float | None]]):
+    """어느 지수 이름에도 같은 가짜 종가를 준다."""
+
+    def __init__(self, closes: tuple[float | None, ...]) -> None:
+        self._closes = closes
+
+    def __getitem__(self, name: str) -> Sequence[float | None]:
+        return self._closes
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str)
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        return iter(())
+
+    def __len__(self) -> int:
+        return 0
 
 
 def _make_market(days: int) -> _Market:
     rng = random.Random(_SEED)
     prices: list[list[tuple[int, int, int, int] | None]] = []
     volumes, factors = [], []
+    # 종목의 가짜 값이 바뀌지 않게 지수는 따로 뽑는다.
+    index_rng = random.Random(_SEED + 1)
+    level, index = 2_500.0, []
+    for _ in range(days):
+        level *= 1 + index_rng.gauss(0, 0.01)
+        index.append(None if index_rng.random() < 0.02 else round(level, 2))
     for stock in range(_STOCKS):
         price = 10_000_000.0
         row: list[tuple[int, int, int, int] | None] = []
@@ -302,7 +329,7 @@ def _make_market(days: int) -> _Market:
         prices.append(row)
         volumes.append([rng.randrange(1_000, 100_000) for _ in range(days)])
         factors.append([Fraction(1)] * days)
-    return _Market(prices, volumes, factors)
+    return _Market(prices, volumes, factors, index)
 
 
 def _change_after(market: _Market, position: int) -> _Market:
@@ -315,6 +342,7 @@ def _change_after(market: _Market, position: int) -> _Market:
         ],
         [row[:cut] + [value * 7 for value in row[cut:]] for row in market.volumes],
         market.factors,
+        market.index[:cut] + [None if v is None else v * 3 for v in market.index[cut:]],
     )
 
 
@@ -325,6 +353,7 @@ def _list_later(market: _Market, position: int) -> _Market:
         [[None] * cut + row[cut:] for row in market.prices[:3]] + market.prices,
         market.volumes[:3] + market.volumes,
         market.factors[:3] + market.factors,
+        market.index,
     )
 
 
@@ -343,6 +372,7 @@ def _split_at(market: _Market, position: int) -> _Market:
             for row in market.volumes
         ],
         [[Fraction(2) if i == position else f for i, f in enumerate(r)] for r in market.factors],
+        market.index,
     )
 
 

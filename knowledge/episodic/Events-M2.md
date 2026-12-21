@@ -2004,3 +2004,37 @@
   - 날짜: 2026-12-21
   - 작업: M2-T11
   - 주체: 리드 → connectors
+- E584 보고: M2-T11 connectors가 지수를 고르는 `KisIndexSeries`와 `get_index_closes`, 바로 가기 `get_kospi200_closes`를 만들었다. KOSPI200 업종 코드 `2001`의 실제 응답은 확인하지 못했다고 올렸다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: connectors → 리드
+- E585 사용자에게 알림: 리드가 수집 컨테이너 안에서 서비스와 같은 토큰으로 KOSPI200(`2001`) 종가를 한 번 조회해, 2020-01-02가 290.35로 오는 것을 확인하고 참고 자료에 적었다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: 리드 → 사용자
+- E586 보고: M2-T11 models가 추세·변동성·변동성의 추세와 그것을 쓰는 쌍 둘을 지수 종가(기본 KOSPI200)로 바꾸고 쏠림을 더했으며 `Models.md`의 두 곳을 고쳤다. 자료 종류 `INDEX_CLOSES`, `Feature.indexes`, `ParameterSpec.default`, `indexes` 인자, `MarketView.index_returns`의 이름 바꿈을 새 공개 인터페이스로 냈다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: models → 리드
+- E587 보고: 평가자가 M2-T11 connectors는 반려 권고(리드가 확인한 KOSPI200 응답이 설계·주석·테스트에 반영되지 않음), models는 수락 권고했다. 둘 다 공개 인터페이스를 미루지 않는 결정으로 냈고, models는 쌍 둘까지 지수로 옮긴 범위도 확인이 필요하다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: evaluator → 리드
+- E588 반려: M2-T11 connectors의 설계와 주석이 KOSPI200 응답을 확인하지 않았다고 적고, 테스트가 확인된 응답 값을 쓰지 않는다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: 리드 → connectors
+  - 반려 기준: 완료 조건 미달
+  - 고칠 점: `Connectors.md` 6.1.11과 `kis.py`의 "확인하지 않았다"를 실전 확인(`reference/api/kis/실제응답확인.md`)으로 바꾸고, KOSPI200 테스트가 확인된 세 날의 값(290.35, 290.74, 288.43)을 쓰게 한다.
+- E589 사용자 결정: M2-T11에서 부품이 지수 종가를 받는 모양(`INDEX_CLOSES`, `Feature.indexes`, `ParameterSpec.default`, `indexes` 인자, 열 이름의 지수, `equal_weight_returns`로 이름 바꿈)과 쌍 둘까지 지수로 옮긴 것, 증권사 연결의 `KisIndexSeries`·`get_index_closes`·`get_kospi200_closes`를 그대로 확정한다. 장세 부품을 쓴 시도는 시도 기록에 없어 기존 시도의 ID와 결과는 바뀌지 않는다(리드가 확인).
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: 사용자 → 리드
+- E590 수락: M2-T11 models의 지수 종가 연결과 쏠림, `Models.md`의 두 곳.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: 리드 → models
+- E591 보고: M2-T11 connectors가 확인된 KOSPI200 응답을 설계·주석·테스트에 반영하고 `projinit check`가 모두 통과한 것을 보고했다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: connectors → 리드

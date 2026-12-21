@@ -216,9 +216,9 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | `trading_value`([TradingValue](../../../src/roboframework/features/builtin_parts.py#TradingValue)) | `days` | `trading_value_60d` |
 | `universe_return`([UniverseReturn](../../../src/roboframework/features/builtin_parts.py#UniverseReturn))(종목군 전체) | `days` | `universe_return_126d` |
 
-**부품의 공통 모양** [Part](../../../src/roboframework/features/parts.py#Part): `kind`([PartKind](../../../src/roboframework/features/parts.py#PartKind): 종목군, 통계량, 예측 대상, 모델 구조), `name`, `revision`(판), `parameters`(설정값마다의 [ParameterSpec](../../../src/roboframework/features/parts.py#ParameterSpec)), `data`(쓰는 자료의 종류 [DataKind](../../../src/roboframework/features/parts.py#DataKind). 실험 파일에는 적지 않고 여기서 저절로 나온다). `normalize(params)`는 설정값을 [하나로 맞추고](Models.md#112-실험-파일) 틀리면 `ValueError`다. 여러 설정값 사이의 조건은 `check_params(params)`가 본다.
+**부품의 공통 모양** [Part](../../../src/roboframework/features/parts.py#Part): `kind`([PartKind](../../../src/roboframework/features/parts.py#PartKind): 종목군, 통계량, 예측 대상, 모델 구조), `name`, `revision`(판), `parameters`(설정값마다의 [ParameterSpec](../../../src/roboframework/features/parts.py#ParameterSpec)), `data`(쓰는 자료의 종류 [DataKind](../../../src/roboframework/features/parts.py#DataKind): 일봉 `daily_bars`, 금리 `cd91_rate`, 지수 종가 `index_closes`. 실험 파일에는 적지 않고 여기서 저절로 나온다). `normalize(params)`는 설정값을 [하나로 맞추고](Models.md#112-실험-파일) 틀리면 `ValueError`다. `ParameterSpec`에 `default`가 있으면 실험 파일에 적지 않은 그 설정값을 기본값으로 채운 뒤 맞춘다(맞춘 값에는 기본값도 적힌다). `default`가 없는 설정값은 꼭 적어야 한다. 여러 설정값 사이의 조건은 `check_params(params)`가 본다.
 
-통계량([Feature](../../../src/roboframework/features/parts.py#Feature))은 둘 가운데 하나를 채워 더한다. 학습 자료로 맞추는 통계량은 [8.9](#89-학습-자료로-맞추는-통계량)의 셋째 모양이다. 둘 다 `column(params)`(열 이름)와 `window(params)`(그날을 포함해 필요한 거래일 수)가 있다.
+통계량([Feature](../../../src/roboframework/features/parts.py#Feature))은 둘 가운데 하나를 채워 더한다. 학습 자료로 맞추는 통계량은 [8.9](#89-학습-자료로-맞추는-통계량)의 셋째 모양이다. 둘 다 `column(params)`(열 이름)와 `window(params)`(그날을 포함해 필요한 거래일 수)가 있다. 지수 종가를 쓰는 통계량은 `indexes(params) -> tuple[str, ...]`로 그 지수의 이름을 밝히고 `data`에 `index_closes`를 넣는다. 기본은 없음이다.
 
 - [StockFeature](../../../src/roboframework/features/parts.py#StockFeature)(종목마다): `compute(history, params) -> float | None`. 계산할 수 없으면 `None`이고 0으로 채우지 않는다.
 - [UniverseFeature](../../../src/roboframework/features/parts.py#UniverseFeature)(종목군 전체): `compute(histories, params) -> float`. 그날 종목군의 모든 종목의 것을 받아 값 하나를 낸다. `is_ready(history, params) -> bool`은 그 종목을 계산에 넣을 수 있는지다. 넣을 수 없는 종목은 종목군에 들지 않는다.
@@ -251,7 +251,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 
 새 종목군 규칙은 [UniverseRule](../../../src/roboframework/features/parts.py#UniverseRule)을 채운다: `window(params)`, `size(params)`(고를 종목 수), `score(history, params) -> float | None`(클수록 먼저. `None`이면 뺀다). 점수가 같으면 종목 코드 순이고, 그날 거래가 없던 종목은 묻기 전에 뺀다.
 
-[compute_selected_features](../../../src/roboframework/features/selected.py#compute_selected_features)`(trading_days, series, days, *, universe, features, horizon_days, rates=None)`이 고른 부품([PartChoice](../../../src/roboframework/features/parts.py#PartChoice))으로 날마다의 종목군과 통계량을 계산한다. 결과의 모양은 [compute_features](#41-compute_features)와 같다. `rates`를 주면 무위험 수익률의 열이 든다.
+[compute_selected_features](../../../src/roboframework/features/selected.py#compute_selected_features)`(trading_days, series, days, *, universe, features, horizon_days, rates=None, indexes=None)`이 고른 부품([PartChoice](../../../src/roboframework/features/parts.py#PartChoice))으로 날마다의 종목군과 통계량을 계산한다. 결과의 모양은 [compute_features](#41-compute_features)와 같다. `rates`를 주면 무위험 수익률의 열이 든다. `indexes`는 지수 이름마다 날짜별 종가(`Decimal`, 0보다 큼)이고, 고른 통계량이 밝힌 지수가 없으면 계산 전에 `ValueError`다([10.1](#101-시장의-요약-값)).
 
 ### 8.3 예측 대상
 
@@ -312,7 +312,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | --- | --- |
 | [features/test_parts](../../../tests/unit/roboframework/features/test_parts.py) | [8.1](#81-통계량), [8.3](#83-예측-대상): 설정값 맞추기, 부품 목록, 창 밖을 볼 수 없음, 예측 대상의 값 |
 | [features/test_selected](../../../tests/unit/roboframework/features/test_selected.py) | [8.2](#82-종목군), [8.5](#85-필요한-변경): 옛 계산과 같은 종목군과 값, 마지막 창만 넣어도 같음, 예측 기간 |
-| [features/test_regime_parts](../../../tests/unit/roboframework/features/test_regime_parts.py) | [10](#10-장세-지표): 장세 지표 여덟과 네 쌍을 손으로 계산한 값과 견줌, 시장 전체와 창이 모자라면 `ValueError`, 틀린 설정값 |
+| [features/test_regime_parts](../../../tests/unit/roboframework/features/test_regime_parts.py) | [10](#10-장세-지표): 장세 지표와 쏠림, 네 쌍을 손으로 계산한 값과 견줌, 지수 이름의 기본값, 지수 종가가 부품에 닿음과 없을 때의 거부, 시장 전체와 창이 모자라면 `ValueError`, 틀린 설정값 |
 | [features/test_pairs](../../../tests/unit/roboframework/features/test_pairs.py) | [8.9](#89-학습-자료로-맞추는-통계량): 순위 점수, 쌍의 세 모양, `pair_deviation`의 설정값과 부모 순서, 맞추기와 쓰기, 두 기울기가 0 |
 | [models/test_part_checks](../../../tests/unit/roboframework/models/test_part_checks.py) | [8.4](#84-자동-검사): 기본 제공 부품의 통과, 기억하거나 미래를 보거나 금지한 모듈을 쓰는 부품을 찾아냄, 통과한 것만 등록 |
 
@@ -611,42 +611,48 @@ DailySeries(
 
 ## 10. 장세 지표
 
-[장세 지표 조사](../../../reference/research/장세지표목록.md)의 (가)에서 고른 시장 전체 지표와, (라)의 종목 지표와 곱해 볼 네 쌍을 실험의 통계량 부품으로 둔다(M2-T11). 부품은 [roboframework.features.regime_parts](../../../src/roboframework/features/regime_parts.py)에 있다. 지금의 부품 모양을 그대로 쓴다. 시장 지표는 종목군 전체에 하나인 통계량([UniverseFeature](#81-통계량))이고, 네 쌍은 종목마다의 통계량([StockFeature](#81-통계량))이다. 성과를 확인한 적이 없는 재료다.
+[장세 지표 조사](../../../reference/research/장세지표목록.md)의 (가)에서 고른 시장 전체 지표와, (라)의 종목 지표와 곱해 볼 네 쌍을 실험의 통계량 부품으로 둔다(M2-T11, E580). 부품은 [roboframework.features.regime_parts](../../../src/roboframework/features/regime_parts.py)에 있다. 지금의 부품 모양을 그대로 쓴다. 시장 지표는 종목군 전체에 하나인 통계량([UniverseFeature](#81-통계량))이고, 네 쌍은 종목마다의 통계량([StockFeature](#81-통계량))이다. 성과를 확인한 적이 없는 재료다.
 
 ### 10.1 시장의 요약 값
 
-**시장은 그날의 순위 종목이다.** 지수(KOSPI)의 종가와 상장주식 수는 저장소에는 있지만 부품이 받는 자료([DataKind](#81-통계량))에는 없다. 부품의 모양을 바꾸지 않으려고, 시장 전체의 값은 [종목 사이의 순위](#96-종목-사이의-순위)가 이미 쓰는 **순위 종목**(그날까지 60일 평균 거래대금이 큰 주식 200개)으로 계산한다. 날마다 그날까지의 자료로 고르므로 나중에 커진 종목을 미리 알지 않고, 뒤에 상장폐지된 종목도 그날 들었으면 들어간다.
+**시장의 값은 둘이다(E580).** 지수의 움직임만 보면 되는 지표(추세, 변동성, 변동성의 방향, 그리고 이것을 쓰는 두 쌍)는 **지수 종가**로, 종목을 하나하나 봐야 하는 지표(평균 상관, 횡단면 분산, 추세의 폭, 거래 과열, 투기 열기)는 **그날의 순위 종목**으로 계산한다. 쏠림은 둘의 차이다.
+
+- **지수 종가.** 지수의 이름은 설정값 `index`이고 기본은 `KOSPI200`이다(대문자와 숫자만). 지수를 쓰는 부품은 `indexes(params)`로 그 이름을 밝히고 `data`에 `index_closes`를 넣는다. 실행기는 [compute_selected_features](#82-종목군)의 `indexes`로 날짜별 종가를 넘기고, 이것이 거래일 순서로 맞춰져 [MarketTrack](#96-종목-사이의-순위)에 붙는다. 거래일에 종가가 없는 날은 빈값이다. 실제 저장소에서 읽어 넘기는 일은 backtest가 한다. 지수를 쓰지 않는 실험은 아무것도 바뀌지 않는다.
+- **순위 종목.** [종목 사이의 순위](#96-종목-사이의-순위)가 이미 쓰는 순위 종목(그날까지 60일 평균 거래대금이 큰 주식 200개)이다. 날마다 그날까지의 자료로 고르므로 나중에 커진 종목을 미리 알지 않고, 뒤에 상장폐지된 종목도 그날 들었으면 들어간다.
 
 [MarketView](../../../src/roboframework/features/market_view.py#MarketView)가 그 값을 준다. 부품은 `history.market`으로 얻는다. 종목 코드도 다른 종목 하나하나의 값도 주지 않고 모은 값만 준다. [MarketTrack](#96-종목-사이의-순위) 없이 부르면 `ValueError`다. 계산한 값은 `MarketTrack`에 날마다 한 번만 남겨 두고 종목마다 다시 쓴다.
 
 | 메서드 | 값 | 필요한 창 |
 | --- | --- | --- |
-| `index_returns(days)` | 마지막 `days`일의 **같은 비중 지수** 일수익률: 그날 순위 종목의 일수익률 평균. 그날 수익률이 있는 순위 종목이 없으면 `None` | `days + 60` |
+| `index_returns(name, days)` | 마지막 `days`일의 지수 `name`의 일수익률 `종가 ÷ 앞 거래일 종가 − 1`. 두 날 가운데 하나라도 종가가 없으면 `None`. 그 지수의 종가를 받지 않았으면 `ValueError` | `days + 1` |
+| `equal_weight_returns(days)` | 마지막 `days`일의 같은 비중 일수익률: 그날 순위 종목의 일수익률 평균. 그날 수익률이 있는 순위 종목이 없으면 `None` | `days + 60` |
 | `dispersion(days)` | 날마다의 CSAD: 순위 종목의 일수익률과 그 평균의 차이의 절댓값 평균 | `days + 60` |
 | `limit_balance(days)` | 날마다 (일수익률 ≥ 29%인 종목 수 − ≤ −29%인 종목 수) ÷ 수익률이 있는 순위 종목 수 | `days + 60` |
 | `share_above_average(days)` | 그날 순위 종목 가운데 종가가 `days`일 평균 종가보다 높은 것의 비율. 종가가 기간의 3분의 2 이상 있는 종목만 센다. | `max(days, 60)` |
 | `average_correlation(days)` | 그날 순위 종목 가운데 기간 내내 일수익률이 있는 것으로 구한 종목 쌍 상관의 평균. `ρ̄ = (σp² − Σw²σi²) ÷ ((Σwσi)² − Σw²σi²)`, 같은 비중 `w`, 표본 표준편차 | `max(days + 21, 60)` |
 | `turnover_change(short_days, long_days)` | 그날 순위 종목마다 `ln(거래대금 ÷ 그날을 1로 맞춘 종가)`의 짧은 기간 평균 − 긴 기간 평균, 그 평균. 거래가 없던 날은 빼고, 두 기간 모두 3분의 2 이상 있어야 센다. 주식 수가 그대로인 동안 회전율(거래대금 ÷ 시가총액)의 로그 변화와 같다. | `max(long_days, 60)` |
 
-- 창이 모자라면 `ValueError`다. 60일은 가장 이른 날의 순위 종목을 고르는 데 필요한 날이다. 창 밖의 자료로 고르면 넣어 준 자료의 길이에 따라 값이 달라진다.
+- 창이 모자라면 `ValueError`다. 지수는 첫 수익률의 앞 거래일 하루가, 순위 종목은 가장 이른 날의 순위 종목을 고르는 60일이 더 필요하다. 창 밖의 자료로 고르면 넣어 준 자료의 길이에 따라 값이 달라진다.
 - 상한가·하한가는 제한폭 30%를 호가 단위로 내린 값이라 29%로 어림한다(`LIMIT_RETURN`). 기준가가 전일 종가와 다른 날(권리락, 상장일)은 틀릴 수 있다.
 
-### 10.2 장세 지표 여덟
+### 10.2 장세 지표
 
 모두 그날 종가까지의 자료만 쓰고, 종목군의 모든 종목에 같은 값이 든다. 값을 낼 수 없는 날은 그 부품의 `is_ready`가 거짓이라 **그날 종목군이 빈다**(실험의 날에서 빠진다). 열 이름에 기간이 든다.
 
 | 조사의 # | 부품 | 설정값(권장) | 값 | 창(권장) |
 | --- | --- | --- | --- | --- |
-| 1 장기 추세 | [market_trend](../../../src/roboframework/features/regime_parts.py#MarketTrend) | `days`(120), `volatility_days`(120) | `ln(I ÷ SMA_days(I)) ÷ (σ × √days)`. `I`는 같은 비중 지수의 수준(그날을 1로 두고 되짚음), `σ`는 `volatility_days`일 지수 일수익률의 표본 표준편차 | 180 |
-| 2 실현 변동성 | [market_volatility](../../../src/roboframework/features/regime_parts.py#MarketVolatility) | `days`(20) | `ln(√(252 ÷ days × Σ r²))` | 80 |
-| 3 변동성의 방향 | [volatility_trend](../../../src/roboframework/features/regime_parts.py#VolatilityTrend) | `short_days`(20), `long_days`(120) | `ln(RV_short ÷ RV_long)` | 180 |
+| 1 장기 추세 | [market_trend](../../../src/roboframework/features/regime_parts.py#MarketTrend) | `days`(120), `volatility_days`(120), `index` | `ln(I ÷ SMA_days(I)) ÷ (σ × √days)`. `I`는 지수 종가(그날을 1로 두고 일수익률로 되짚음), `σ`는 `volatility_days`일 지수 일수익률의 표본 표준편차 | 121 |
+| 2 실현 변동성 | [market_volatility](../../../src/roboframework/features/regime_parts.py#MarketVolatility) | `days`(20), `index` | 지수 일수익률로 `ln(√(252 ÷ days × Σ r²))` | 21 |
+| 3 변동성의 방향 | [volatility_trend](../../../src/roboframework/features/regime_parts.py#VolatilityTrend) | `short_days`(20), `long_days`(120), `index` | 지수 일수익률로 `ln(RV_short ÷ RV_long)` | 121 |
 | 4 평균 상관 | [average_correlation](../../../src/roboframework/features/regime_parts.py#AverageCorrelation) | `days`(60) | `average_correlation(days)` | 81 |
 | 5 횡단면 분산 | [cross_dispersion](../../../src/roboframework/features/regime_parts.py#CrossDispersion) | `days`(20) | `ln(CSAD의 days일 평균)` | 80 |
 | 6 추세의 폭 | [breadth_above_average](../../../src/roboframework/features/regime_parts.py#BreadthAboveAverage) | `days`(60) | `share_above_average(days)` | 60 |
 | 8 거래 과열 | [turnover_heat](../../../src/roboframework/features/regime_parts.py#TurnoverHeat) | `short_days`(20), `long_days`(120) | `turnover_change(short_days, long_days)` | 120 |
 | 9 투기 열기 | [limit_balance](../../../src/roboframework/features/regime_parts.py#LimitBalance) | `days`(20) | `limit_balance`의 `days`일 평균 | 80 |
+| 7 쏠림 | [concentration](../../../src/roboframework/features/regime_parts.py#Concentration) | `days`(20), `index` | `Σ_days (지수 일수익률 − 순위 종목 같은 비중 일수익률)`. 시가총액 가중 지수가 같은 비중보다 얼마나 앞섰는지 | 80 |
 
 - 기간이 모자라 짧은 기간이 긴 기간 이상이면 `ValueError`다. 날 수의 하한은 표준편차가 필요한 것이 3, 나머지가 1 또는 2이고 상한은 1,000이다.
+- 열 이름에는 지수 이름이 소문자로 든다(예: `market_volatility_kospi200_20d`).
 - 하루라도 지수 수익률이나 CSAD가 없으면 그날 값이 없다. 실현 변동성이나 평균이 0이면 로그를 낼 수 없어 값이 없다.
 
 ### 10.3 종목 지표와 곱한 네 쌍
@@ -655,8 +661,8 @@ DailySeries(
 
 | 부품 | 설정값(권장) | 값 | 창(권장) |
 | --- | --- | --- | --- |
-| [volatility_x_return](../../../src/roboframework/features/regime_parts.py#VolatilityReturn) | `market_days`(20), `days`(20) | 시장의 실현 변동성(연율) × 이 종목의 `days`일 수익률. 되돌림과 변동성 | 80 |
-| [bear_variance_x_momentum](../../../src/roboframework/features/regime_parts.py#BearVarianceMomentum) | `market_days`(126), `days`(126), `skip_days`(21) | (지수의 `market_days`일 로그 수익률의 합 < 0이면 1, 아니면 0) × 지수 일수익률의 표본 분산 × 이 종목의 모멘텀. 모멘텀 폭락 | 186 |
+| [volatility_x_return](../../../src/roboframework/features/regime_parts.py#VolatilityReturn) | `market_days`(20), `days`(20), `index` | 지수의 실현 변동성(연율) × 이 종목의 `days`일 수익률. 되돌림과 변동성 | 41 |
+| [bear_variance_x_momentum](../../../src/roboframework/features/regime_parts.py#BearVarianceMomentum) | `market_days`(126), `days`(126), `skip_days`(21), `index` | (지수의 `market_days`일 로그 수익률의 합 < 0이면 1, 아니면 0) × 지수 일수익률의 표본 분산 × 이 종목의 모멘텀. 모멘텀 폭락 | 147 |
 | [turnover_heat_x_volatility](../../../src/roboframework/features/regime_parts.py#TurnoverHeatVolatility) | `short_days`(20), `long_days`(120), `days`(60) | 거래 과열 × 이 종목의 `days`일 변동성(표본 표준편차, 일수익률이 3분의 2 이상). 과열과 투기적 종목 | 120 |
 | [dispersion_x_momentum](../../../src/roboframework/features/regime_parts.py#DispersionMomentum) | `market_days`(20), `days`(126), `skip_days`(21) | CSAD의 `market_days`일 평균 × 이 종목의 모멘텀 | 147 |
 
@@ -666,8 +672,8 @@ DailySeries(
 
 | 정한 것 | 다른 선택지 | 까닭 |
 | --- | --- | --- |
-| 시장은 순위 종목 200개의 같은 비중이다. 지수 종가를 쓰지 않는다. | KOSPI 종가를 부품에 넘기는 자료 종류를 더함 | 부품의 모양을 바꾸지 않는다는 조건. KOSPI는 시가총액 가중이라 대형주의 몫이 크고, 같은 비중 지수는 중소형주의 몫이 크다. 1~3의 값은 조사의 식과 뜻이 조금 다르다. |
-| 7 쏠림(시가총액 가중 − 같은 비중)은 만들지 않았다. | 거래대금 가중으로 흉내 냄 | 상장주식 수가 부품의 자료에 없다. 거래대금 가중은 시가총액 가중과 뜻이 다르다. |
+| 추세·변동성·변동성의 방향과 그것을 쓰는 두 쌍은 지수 종가(기본 KOSPI200)로, 종목을 봐야 하는 지표는 순위 종목 200개로 계산한다(사용자, E580). | 모두 순위 종목 200개의 같은 비중 | 지수는 시가총액 가중이라 시장 전체의 움직임에 맞고, 종목마다 보는 지표는 지수에 없는 정보다. |
+| 7 쏠림은 지수 수익률과 순위 종목 같은 비중 수익률의 차이의 합이다(E580). | 상장주식 수로 시가총액 가중을 직접 계산 | 상장주식 수가 부품의 자료에 없다. 지수가 시가총액 가중이므로 같은 뜻이다. 지수의 종목과 순위 종목이 같지 않다. |
 | 8은 시장 전체의 거래대금 ÷ 시가총액 대신 종목마다 회전율의 로그 변화를 평균한다. | 시가총액을 받아 합으로 나눔 | 주식 수가 같은 동안 종목마다 회전율의 로그 변화는 주식 수 없이 정확히 잰다. 합이 아니라 평균이라 대형주의 몫이 작다. |
 | 기간을 조사보다 줄였다: 추세 200일·변동성 126일 → 120일, 회전율의 긴 기간 250일 → 120일, 약세의 24개월 → 126일. | 조사의 길이 | 통계량 창 + 정답까지의 날이 210거래일을 넘는 실험은 거부된다([9.3](#93-창의-길이), E308). 예측 20일이면 창은 190일까지라 권장값을 그 안에 둔다. 설정값이므로 더 긴 길이도 적을 수 있지만 지금은 거부된다. |
 | 9의 상한가는 수익률 29%로 어림한다. | 기준가와 호가 단위로 계산 | 기준가가 자료에 없다. |

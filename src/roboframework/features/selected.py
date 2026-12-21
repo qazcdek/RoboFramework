@@ -37,8 +37,11 @@ def compute_selected_features(
     features: Sequence[PartChoice],
     horizon_days: int,
     rates: Mapping[date, Decimal] | None = None,
+    indexes: Mapping[str, Mapping[date, Decimal]] | None = None,
 ) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     """날마다 종목군을 고르고 고른 통계량을 계산한다. 하루의 키가 그날의 종목군이다.
+
+    indexes는 지수 이름마다 날짜별 종가다. 고른 통계량이 밝힌 지수가 없으면 ValueError.
 
     @doc: knowledge/semantic/design/Features.md#82-종목군
     """
@@ -56,7 +59,9 @@ def compute_selected_features(
     ]
     # 종목 코드로 먼저 줄을 세워 두면, 안정 정렬이라 점수가 같을 때 코드 순서가 남는다.
     tracks.sort(key=lambda item: item[0].symbol)
-    market = MarketTrack([track for _, track in tracks])
+    market = MarketTrack(
+        [track for _, track in tracks], indexes=_aligned_indexes(calendar, features, indexes)
+    )
     selection = _Selection(universe, features)
     try:
         return {
@@ -157,3 +162,35 @@ def _risk_free(rates: Mapping[date, Decimal], day: date, horizon_days: int) -> f
     rate = require_decimal(rates[day], "risk-free rate")
     # 달력 날짜를 정수로 내리면 1거래일의 금리가 실제보다 약 30% 작아진다.
     return float(rate * (horizon_days * 7) / (5 * 100 * 365))
+
+
+def _aligned_indexes(
+    calendar: Calendar,
+    features: Sequence[PartChoice],
+    indexes: Mapping[str, Mapping[date, Decimal]] | None,
+) -> dict[str, tuple[float | None, ...]]:
+    """통계량이 밝힌 지수의 종가를 거래일 순서로 맞춘다. 그날 종가가 없으면 None."""
+    needed = sorted(
+        {
+            name
+            for choice in features
+            for name in cast(Feature, find_part(PartKind.FEATURE, choice.name)).indexes(choice.params)
+        }
+    )
+    given = {} if indexes is None else indexes
+    missing = [name for name in needed if name not in given]
+    if missing:
+        raise ValueError(f"the features need closes of the indexes {missing}")
+    aligned = {}
+    for name in needed:
+        closes = given[name]
+        values = []
+        for day in calendar.days:
+            close = closes.get(day)
+            if close is not None:
+                close = float(require_decimal(close, f"{name} close on {day}"))
+                if close <= 0:
+                    raise ValueError(f"{name} close on {day} must be positive, got {close}")
+            values.append(close)
+        aligned[name] = tuple(values)
+    return aligned

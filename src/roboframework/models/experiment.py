@@ -214,6 +214,21 @@ class Experiment:
         )
 
     @property
+    def indexes(self) -> tuple[str, ...]:
+        """통계량이 종가를 쓰는 지수의 이름. 이름순이고 겹치지 않는다."""
+        return tuple(
+            sorted(
+                {
+                    name
+                    for choice in self.features
+                    for name in cast(Feature, find_part(PartKind.FEATURE, choice.name)).indexes(
+                        choice.params
+                    )
+                }
+            )
+        )
+
+    @property
     def horizon_days(self) -> int:
         """들고 있는 기간(거래일). 다시 고르는 주기와 무위험 수익률에 쓴다."""
         return self._target.horizon_days(self.target.params)

@@ -171,15 +171,23 @@ def compute_experiment_features(
     days: Iterable[date],
     *,
     rates: Mapping[date, Decimal] | None = None,
+    indexes: Mapping[str, Mapping[date, Decimal]] | None = None,
 ) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     """실험의 종목군과 통계량. 매매할 수 있는 실험이면 무위험 수익률도 넣는다.
+
+    지수 종가를 쓰는 통계량이 있으면 indexes에 그 지수의 날짜별 종가가 있어야 한다.
 
     @doc: knowledge/semantic/design/Models.md#1113-다른-패키지가-쓰는-것
     """
     if experiment.is_tradable and rates is None:
         raise ValueError("a tradable experiment needs rates")
     return _compute(
-        experiment, trading_days, series, days, rates if experiment.is_tradable else None
+        experiment,
+        trading_days,
+        series,
+        days,
+        rates if experiment.is_tradable else None,
+        indexes,
     )
 
 
@@ -208,6 +216,7 @@ def train_experiment(
     version: str,
     device: str | None = None,
     rates: Mapping[date, Decimal] | None = None,
+    indexes: Mapping[str, Mapping[date, Decimal]] | None = None,
 ) -> ExperimentModel:
     """학습 기간 안의 자료로 실험의 구조를 학습하고 설명서를 채운다.
 
@@ -225,7 +234,9 @@ def train_experiment(
     use = choose_architecture_device(architecture, device)
     horizon = experiment.horizon_days
     days = training_day_range(trading_days, start, end, experiment.answer_days)
-    computed = _compute(experiment, trading_days, series, days, rates if is_calibrated else None)
+    computed = _compute(
+        experiment, trading_days, series, days, rates if is_calibrated else None, indexes
+    )
     features = {day: rows for day, rows in computed.items() if rows}
     if not features:
         raise ValueError(f"no day from {start} to {end} has both a universe and an answer")
@@ -355,6 +366,7 @@ def _compute(
     series: Mapping[Instrument, DailySeries],
     days: Iterable[date],
     rates: Mapping[date, Decimal] | None,
+    indexes: Mapping[str, Mapping[date, Decimal]] | None = None,
 ) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
     return compute_selected_features(
         trading_days,
@@ -364,6 +376,7 @@ def _compute(
         features=experiment.computed_features,
         horizon_days=experiment.horizon_days,
         rates=rates,
+        indexes=indexes,
     )
 
 

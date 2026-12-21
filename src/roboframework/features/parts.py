@@ -38,6 +38,8 @@ class DataKind(enum.StrEnum):
 
     DAILY_BARS = "daily_bars"
     RISK_FREE_RATE = "cd91_rate"
+    # 지수의 일별 종가. 어느 지수인지는 부품의 indexes(params)가 밝힌다.
+    INDEX_CLOSES = "index_closes"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -53,6 +55,8 @@ class ParameterSpec:
     choices: tuple[str, ...] = ()
     # 정해 둔 것 가운데 고르지 않는 글이면, 뜻이 같은 글을 하나로 맞추고 틀리면 ValueError를 낸다.
     to_canonical: Callable[[str], str] | None = None
+    # 실험 파일에 적지 않으면 쓰는 값. None이면 꼭 적어야 한다.
+    default: "ParameterValue | None" = None
 
     def normalize(self, value: object, name: str) -> ParameterValue:
         """뜻이 같은 값을 하나로 맞춘다. 종류나 범위가 틀리면 ValueError."""
@@ -105,6 +109,12 @@ class Part(abc.ABC):
         """설정값을 하나로 맞춘다. 빠지거나 모르는 설정값이 있으면 ValueError."""
         if not isinstance(params, Mapping):
             raise ValueError(f"{self.name}: params must be a mapping, got {type(params).__name__}")
+        defaults = {
+            key: spec.default
+            for key, spec in self.parameters.items()
+            if spec.default is not None and key not in params
+        }
+        params = {**defaults, **params}
         if set(params) != set(self.parameters):
             raise ValueError(
                 f"{self.name}: params must be {sorted(self.parameters)}, "
@@ -160,6 +170,10 @@ class Feature(Part):
     def uses_full_bars(self, params: Parameters) -> bool:
         """시가·고가·저가가 필요하면 참."""
         return False
+
+    def indexes(self, params: Parameters) -> tuple[str, ...]:
+        """종가가 필요한 지수의 이름. 있으면 data에 지수 종가가 든다."""
+        return ()
 
     @abc.abstractmethod
     def window(self, params: Parameters) -> int:

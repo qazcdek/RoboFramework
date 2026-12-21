@@ -8,7 +8,7 @@ import math
 from array import array
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import accumulate
 
@@ -37,9 +37,19 @@ class MarketTrack:
     @doc: knowledge/semantic/design/Features.md#96-종목-사이의-순위
     """
 
-    def __init__(self, tracks: Sequence[StockTrack], *, size: int = RANK_SIZE) -> None:
-        """tracks는 종목 코드 순서의 모든 주식이다. 거래대금이 같으면 앞의 것이 먼저다."""
+    def __init__(
+        self,
+        tracks: Sequence[StockTrack],
+        *,
+        size: int = RANK_SIZE,
+        indexes: Mapping[str, Sequence[float | None]] | None = None,
+    ) -> None:
+        """tracks는 종목 코드 순서의 모든 주식이다. 거래대금이 같으면 앞의 것이 먼저다.
+
+        indexes는 지수 이름마다 종목과 같은 거래일 순서의 종가다. 그날 값이 없으면 None이다.
+        """
         self.tracks = tuple(tracks)
+        self.indexes: Mapping[str, Sequence[float | None]] = {} if indexes is None else indexes
         self._size = size
         for index, track in enumerate(self.tracks):
             track.market = self

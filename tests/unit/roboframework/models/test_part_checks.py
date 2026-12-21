@@ -201,6 +201,8 @@ class TestCheckPart:
             (PartKind.FEATURE, "breadth_above_average", {"days": 20}),
             (PartKind.FEATURE, "turnover_heat", {"short_days": 5, "long_days": 30}),
             (PartKind.FEATURE, "limit_balance", {"days": 10}),
+            (PartKind.FEATURE, "concentration", {"days": 10}),
+            (PartKind.FEATURE, "market_volatility", {"days": 15, "index": "KOSPI"}),
             (PartKind.FEATURE, "volatility_x_return", {"market_days": 10, "days": 5}),
             (
                 PartKind.FEATURE,

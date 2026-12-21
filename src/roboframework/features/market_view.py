@@ -33,14 +33,31 @@ class MarketView:
         self._position = position
         self.window = window
 
-    def index_returns(self, days: int) -> list[float | None]:
-        """마지막 days일의 같은 비중 지수 일수익률(그날 순위 종목의 평균). 이른 날부터.
+    def equal_weight_returns(self, days: int) -> list[float | None]:
+        """마지막 days일의 같은 비중 일수익률(그날 순위 종목의 평균). 이른 날부터.
 
         창은 days + 60일이 있어야 한다.
         """
         self._require(days + RANK_DAYS)
-        return [self._cached(("index", position), self._index_return, position)
+        return [self._cached(("equal", position), self._equal_return, position)
                 for position in self._last(days)]
+
+    def index_returns(self, name: str, days: int) -> list[float | None]:
+        """마지막 days일의 지수 name의 일수익률(종가 ÷ 앞 거래일 종가 − 1). 이른 날부터.
+
+        두 날 가운데 하나라도 종가가 없으면 그날은 None이다. 창은 days + 1일이 있어야 하고,
+        그 지수의 종가를 받지 않았으면 ValueError.
+        """
+        self._require(days + 1)
+        if name not in self._market.indexes:
+            raise ValueError(f"no closes of the index {name}")
+        closes = self._market.indexes[name]
+        result: list[float | None] = []
+        for position in self._last(days):
+            before = closes[position - 1] if position >= 1 else None
+            close = closes[position] if position >= 0 else None
+            result.append(None if before is None or close is None else close / before - 1)
+        return result
 
     def dispersion(self, days: int) -> list[float | None]:
         """마지막 days일의 횡단면 절대편차(CSAD): 순위 종목의 수익률과 그 평균의 차이의 절댓값 평균."""
@@ -96,7 +113,7 @@ class MarketView:
         values = (tracks[index].returns[position] for index in self._market.members(position))
         return [value for value in values if value is not None]
 
-    def _index_return(self, position: int) -> float | None:
+    def _equal_return(self, position: int) -> float | None:
         returns = self._member_returns(position)
         return math.fsum(returns) / len(returns) if returns else None
 
