@@ -19,6 +19,7 @@ from roboframework.backtest import (
     compare_predictions,
     require_stored_indexes,
 )
+from roboframework.features import PartKind, find_part
 from roboframework.market import Market
 from roboframework.models import DeviceError, experiment_from_json, read_experiment
 from roboframework.models.calibration import EVIDENCE
@@ -27,10 +28,21 @@ from roboframework.storage import StorageError
 from .combination import load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .portfolio_choice import read_choice
+from .homework import (
+    HomeworkBook,
+    HomeworkPlan,
+    ModelProposers,
+    plan_week,
+    review,
+    run_week,
+    summarize_week,
+    week_of,
+)
 from .screening import (
     ScreeningAttempt,
     ScreeningJournal,
     experiment_keys,
+    feature_key,
     judge,
     read_request,
 )
@@ -54,6 +66,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         screenings = ScreeningJournal(
             options.screening_dir or options.journal_dir.parent / "screenings"
         )
+        if options.command == "homework":
+            return _homework(options, settings, journal, screenings)
         if options.command == "ranking":
             _print(_ranking(journal, settings, screenings))
             return 0
@@ -205,6 +219,15 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     )
     shown.add_argument("number", type=int, nargs="?")
     shown.add_argument("--explore-rate", type=float, default=0.05)
+    homework = commands.add_parser(
+        "homework", parents=[common], help="plan, run, summarize and review the weekly homework"
+    )
+    homework.add_argument("task", choices=["plan", "run", "summary", "review", "accept"])
+    homework.add_argument("revision", type=int, nargs="?")
+    homework.add_argument("--homework-dir", type=Path)
+    homework.add_argument("--data-dir", type=Path)
+    homework.add_argument("--plan-file", type=Path)
+    homework.add_argument("--week")
     commands.add_parser("ranking", parents=[common], help="rank this quarter's experiments")
     return parser.parse_args(arguments)
 
@@ -240,6 +263,76 @@ def _ranking(
             for attempt in ranking.attempts
         ],
     }
+
+
+def _homework(
+    options: argparse.Namespace,
+    settings: ResearchSettings,
+    journal: ExperimentJournal,
+    screenings: ScreeningJournal,
+) -> int:
+    """숙제의 일 하나. 틀린 입력은 ValueError로 올려 2로 끝난다."""
+    book = HomeworkBook(options.homework_dir or options.journal_dir.parent / "homework")
+    now = datetime.now(UTC)
+    week = options.week or week_of(now)
+    if options.task == "accept":
+        if options.revision is None:
+            raise ValueError("homework accept needs the plan revision to accept")
+        _print(book.accept(options.revision).to_document())
+        return 0
+    if options.task == "review":
+        found = review(book, catalog_left=_catalog_left(book, screenings))
+        book.save_review(found["weeks"][-1], found)
+        _print(found)
+        return 0
+    if options.task == "summary":
+        summary = summarize_week(book, week, journal=journal, screenings=screenings)
+        book.save_summary(week, summary)
+        _print(summary)
+        return 0
+    if options.plan_file is not None and not book.revisions():
+        book.save_plan(HomeworkPlan.from_json(options.plan_file.read_text(encoding="utf-8")))
+    if week not in book.weeks():
+        tasks = plan_week(
+            book.plan(),
+            journal=journal,
+            screenings=screenings,
+            settings=settings,
+            week=week,
+            quarter=quarter_at(now),
+        )
+        book.begin_week(week, tasks)
+    if options.task == "plan":
+        _print(book.week(week).tasks)
+        return 0
+    if options.data_dir is None:
+        raise ValueError("homework run needs --data-dir")
+    today = datetime.now(Market.KR.timezone).date()
+    runner = ExperimentRunner(
+        journal=journal,
+        settings=settings,
+        load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
+        screenings=screenings,
+        require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
+    )
+    done = run_week(
+        runner, book, week, journal=journal, screenings=screenings, clock=lambda: datetime.now(UTC)
+    )
+    _print(done.summary)
+    return 0
+
+
+def _catalog_left(book: HomeworkBook, screenings: ScreeningJournal) -> int | None:
+    """공개 목록에서 아직 검사하지 않은 식의 수. 카탈로그를 읽지 못하면 None."""
+    try:
+        catalog = ModelProposers().alpha_catalog()
+        plan = book.plan()
+    except (ImportError, AttributeError, ValueError):
+        return None
+    target = plan.target.normalized(PartKind.TARGET)
+    horizon = find_part(PartKind.TARGET, target.name).horizon_days(target.params)  # type: ignore[union-attr]
+    screened = screenings.screened_keys()
+    return sum(1 for item in catalog if feature_key(item.choice, horizon) not in screened)
 
 
 def _marks(attempt: Attempt, screenings: ScreeningJournal) -> dict[str, object]:

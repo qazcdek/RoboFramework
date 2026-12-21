@@ -266,6 +266,7 @@ python -m roboframework.experiments combine <시도 번호> <시도 번호> … 
 python -m roboframework.experiments compare-strategies <시도 번호> <전략 파일> … --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> --reason <이유> [--proposed-by <제안한 쪽>]
 python -m roboframework.experiments screen <검사 파일> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> --reason <이유> [--proposed-by <제안한 쪽>]
 python -m roboframework.experiments screenings [<검사 번호>] --journal-dir <기록 폴더> --settings <연구 설정 파일>
+python -m roboframework.experiments homework plan|run|summary|review|accept [<판>] --journal-dir <기록 폴더> --settings <연구 설정 파일> [--data-dir <시세 폴더>] [--plan-file <계획 파일>] [--week <ISO 주>]
 python -m roboframework.experiments ranking --journal-dir <기록 폴더> --settings <연구 설정 파일>
 ```
 
@@ -280,6 +281,7 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 - `screen`과 `screenings`는 `--explore-rate <확률>`(기본 0.05)을 받는다. 0 이상 1 이하가 아니면 검사를 돌리기 전에 2로 끝난다. 그 확률로 아직 고르지 않았으면 고르고 기록한다.
 - `screenings`는 번호가 없으면 M과 검사마다 `number`, `status`, `quarter`, `candidate_count`, `reason`을, 번호가 있으면 그 검사를 `screen`과 같은 모양으로 출력한다.
 - `run`의 출력에는 `screening`(`tested_count`, `unscreened`, `explored`)이 더 있다.
+- `homework`는 [자기개선 숙제](ExperimentsHomework.md#11-역할-나누기)의 계획, 실행, 요약, 점검, 확인이다.
 - `ranking`은 지금 분기의 순위, M(`screening_tested_count`), 시도마다 검사하지 않은 통계량(`unscreened`)과 탐색으로 고른 통계량(`explored`), 시도마다 예측의 크기를 맞췄는지(`is_calibrated`)와 합친 시도의 번호(`members`), 시도 횟수, 우연의 기준과 넘었는지, 시도마다 쓴 장치와 장치가 섞였는지(`devices_differ`)를 JSON으로 출력한다.
 - 종료 코드: 성공 0(견주기는 통과하지 못해도 0), 실험이 실패하면 1(전략 견주기는 시도 하나라도 실패하면 1), 인자, 파일, 고른 장치, 구조마다 정한 크기 맞추기가 틀리거나, 실험이나 검사가 쓰는 지수의 종가가 저장소에 없거나 합칠 수 없는 시도, 견줄 수 없는 시도나 전략 파일이면 2. 2로 끝난 것은 시도로 세지 않는다.
 - 시도 기록의 파일이 하나라도 깨졌으면 모든 명령이 그 파일의 경로를 담은 한 줄 오류를 내고 2로 끝난다. 조용히 빼면 순위와 우연의 기준이 달라지기 때문이다. 사람이 그 파일을 고친 뒤 다시 돌린다.

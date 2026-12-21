@@ -835,6 +835,7 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 | [models/test_small_cnn](../../../tests/unit/roboframework/models/test_small_cnn.py) | [12.4](#124-작은-cnn): 받는 열과 설정값, 선형과 트리가 흐름을 거부함, 실험의 창과 열, PyTorch가 없을 때. 아래 파일을 새 프로세스에서 돌린다. |
 | [models/test_fitted_features](../../../tests/unit/roboframework/models/test_fitted_features.py) | [13.4](#134-선을-맞추고-실험에-넣는-방법): 맞추는 열과 관찰하는 열, 뒤집은 부모가 같은 실험, 없는 부모 거부, 학습 구간으로만 맞추고 예측할 때 다시 쓰기, `fitted_features.json`의 저장과 읽기와 틀린 파일 |
 | [models/test_screening](../../../tests/unit/roboframework/models/test_screening.py) | [13.2](#132-검사-항목), [13.8](#138-검사의-공개-인터페이스), [13.9](#139-탐색): 깎은 t값, 기준의 z, 쌍 후보, 예측력, 기본 지표를 뺀 예측력, 날마다 닮는 알파의 넓은 배율, 같은 알파와 다른 알파의 견줌, 선의 기울기, 같은 씨앗에 같은 결과, 빈값, 거부, 탐색: 같은 씨앗에 같은 고름, 확률 0과 1, 문턱을 넘은 것과 기본 지표는 고르지 않음, 고른 비율이 확률 근처 |
+| [models/test_homework](../../../tests/unit/roboframework/models/test_homework.py) | [13.10](#1310-숙제의-알파-후보), [13.11](#1311-숙제의-모델-변형): 카탈로그가 읽히고 상한 안임, 열쇠가 검사 기록과 같음, 같은 씨앗에 같은 후보, 우선순위, 열쇠가 겹치는 것과 상한을 넘는 것을 내지 않음, 단계 1~3, 겹치는 짝을 묶지 않음, 모자라면 채움, 변형의 폭과 종류, 구조 바꾸기, 아는 ID를 건너뜀, 거부 |
 | [models/small_cnn_cases](../../../tests/unit/roboframework/models/small_cnn_cases.py) | [12.4](#124-작은-cnn), [12.8](#128-장치-선택): PyTorch를 가져오는 테스트. 채널 수가 달라도 모양을 배움, 일찍 멈추기, 합성곱과 같은 값, 같은 씨앗에 같은 파일, 깨진 파일, [채널의 크기 맞추기](#129-알파-여러-개의-흐름을-채널로), 장치 고르기와 장치 사이의 같은 예측, 자동 검사, 실험으로 끝까지 |
 
 ## 12. 부스팅 트리와 작은 CNN
@@ -1334,6 +1335,56 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 2. **세는 수를 줄이지 않는다.** 탐색으로 고른 후보도 검사한 후보이므로 M에서 빼지 않고, 그것을 넣은 실험도 실험의 시도 수에서 빼지 않는다. 그래서 우연의 문턱이 느슨해지지 않는다.
 3. **기록한다.** 씨앗, 확률, 그때의 M, 고른 이름을 남겨 같은 고름을 다시 만들 수 있게 한다. 기록과 표시는 부르는 쪽(백테스트와 실험 실행기)이 한다.
 4. 씨앗을 바꿔 가며 마음에 드는 고름이 나올 때까지 다시 뽑지 않는다. 그러면 탐색이 고르기가 된다.
+
+### 13.10 숙제의 알파 후보
+
+[자기개선 숙제](ExperimentsHomework.md#5-알파-후보-만들기)가 검사에 넣을 알파를 만든다(E692, E699). [roboframework.models.homework](../../../src/roboframework/models/homework.py)에 있다.
+
+**카탈로그** [alpha_catalog](../../../src/roboframework/models/homework.py#alpha_catalog)`() -> tuple[CatalogAlpha, ...]`. [공개 알파 목록](../../../reference/research/공개알파목록.md)의 식을 사람이 [식](Features.md#9-식으로-적는-통계량)으로 옮겨 고정한 21개다. [CatalogAlpha](../../../src/roboframework/models/homework.py#CatalogAlpha)`(name, choice, source, priority, note)`의 `choice`는 하나로 맞춘 `formula`다. 우선순위 1~10은 목록 5절의 10개, 11~21은 1.3절의 대표 15개 가운데 일봉만으로 되는 것이다. 옮기며 바꾼 곳은 `note`에 적었다.
+
+- 가격의 차이를 종목끼리 견주는 곳(목록 1.2절의 함정 1)은 비율이나 수익률로 바꿨다: 20, 12, 34, 40번. 9번의 조건은 `sign`과 `max`로 적었다. 101번은 가격에 0.001을 더하는 것이 단위를 섞어 빼고, 고가=저가인 날은 빈값이다. 53번은 원래 delay-0이다.
+- 뺀 것: 43번(5절의 6번과 같은 생각을 고친 것이라 겹침), 24·52번(210일 상한 초과), 42번(VWAP).
+
+**열쇠** [alpha_key](../../../src/roboframework/models/homework.py#alpha_key)`(choice, horizon_days) -> str`: 검사 기록의 [후보 열쇠](Experiments.md#54-알파-검사)와 같은 글이다(테스트가 둘을 견준다). 투자 모델 패키지가 실험 실행기를 가져오지 않으므로 여기 따로 둔다.
+
+**후보** [propose_alphas](../../../src/roboframework/models/homework.py#propose_alphas)`(catalog, screened_keys, past_alphas, *, count, sources, level, horizon_days, seed, overlaps=None, answer_days=None, limit_days=210) -> tuple[ProposedAlpha, ...]`
+
+| 인자 | 뜻 |
+| --- | --- |
+| `catalog` | 카탈로그(또는 그 일부) |
+| `screened_keys` | 이미 검사한 후보의 열쇠. 이것과 겹치는 후보는 내지 않는다. |
+| `past_alphas` | 지난 검사에서 잰 알파 [PastAlpha](../../../src/roboframework/models/homework.py#PastAlpha)`(choice, t)`. `t`는 예측력의 깎은 t값이다. 변형과 묶음의 바탕이며 `formula`만 쓴다(쌍과 기본 지표는 부르는 쪽이 빼도 되고, 여기서도 쓰지 않는다). |
+| `count`, `sources`, `level` | 만들 수, `public_list`와 `variation`의 비율, 단계(1~3) |
+| `horizon_days`, `answer_days` | 열쇠의 예측 기간과, 210일 상한을 볼 정답까지의 날(주지 않으면 `horizon_days`) |
+| `seed` | 씨앗(정수나 글). 같은 입력과 씨앗이면 같은 결과다. |
+| `overlaps` | 단계 3에서 묶지 않을 짝: 두 알파의 열 이름의 `frozenset` → 값의 순위 상관. 절댓값이 0.7 이상이면 묶지 않는다. 없는 짝은 겹치지 않은 것으로 본다. |
+| `limit_days` | 식의 창 + 정답까지의 날의 상한(E308, 기본 210) |
+
+결과 [ProposedAlpha](../../../src/roboframework/models/homework.py#ProposedAlpha)`(choice, origin, parents, change, level)`: `origin`은 `public_list`, `variation`, `combination`, `parents`는 바탕 식(공개 목록이면 비어 있음), `change`는 바꾼 것의 글, `level`은 그 후보를 만든 방법의 단계다.
+
+순서: 단계가 2 이상이면 먼저 그 단계의 방법으로 `count`의 절반(내림)을 만든다. 남은 수를 `sources`의 비율로 나눠(반올림) 공개 목록을 우선순위대로, 그다음 단계 1의 변형을 만든다. 모자라면 공개 목록에서 채운다. 모든 후보는 [하나로 맞춘](Features.md#94-하나로-맞추기와-한도) 식이고, 읽을 수 없거나 상한을 넘거나 열쇠가 겹치면 버리고 다시 뽑는다(한 칸에 100번까지).
+
+| 단계 | 만드는 법 |
+| --- | --- |
+| 1 | 바탕 알파를 `|t|`에 비례해 뽑고(모두 0이면 고르게), 바꿀 수 있는 것 가운데 하나를 고르게 뽑는다: 기간 연산자(`delay` 포함) 하나의 기간을 0.5·0.75·1.5·2배(내림, 최소 2), `mean`↔`decay_linear`, `sum`→`mean`, `ts_max`↔`ts_min`(부호를 뒤집어 `-1 ×`), 가지 하나를 `rank`로 감싸거나 `rank`를 벗기기 |
+| 2 | 새 연산자 묶음 하나(식 전체를 `decay_linear(·, 3·5·10)`로 감싸기, `mean`을 `stddev`로) 뒤에 단계 1의 바꿈 하나 |
+| 3 | `|t|`에 비례해 뽑은 알파 둘(겹침 0.7 미만)을 `rank(a) × rank(b)`, `rank(a) − rank(b)`, `sign(b) × a` 가운데 하나로 묶는다. `sign(b) × a`는 설계의 `b > 0 ? a : −a`다. |
+
+- **만들지 않은 것.** `delta`↔수익률 바꾸기는 하나로 맞춘 식에서 `delta`가 `x − delay(x, d)`로 풀려 찾을 수 없어 뺐다. 단계 2의 `ts_argmax`, `ts_argmin`, `signedpower`, 비교와 `x ? y : z`는 [식의 문법](Features.md#92-문법과-연산자)에 없다. **단계 3의 장세 지표와의 곱**은 식이 장세 지표를 부를 길이 없어 만들지 않는다. 장세 지표는 따로인 부품(종목군 전체의 값)이고, 종목마다의 식에서 그날의 시장 값을 읽는 입력이 없다. 그 길을 만들면 [Features.md 10.3](Features.md#103-종목-지표와-곱한-네-쌍)의 네 쌍처럼 곱한 부품으로 더한다. 단계 4는 숙제가 만들지 않는다.
+- **계열마다의 단계(E698).** 지금 카탈로그는 한 계열(공개 목록)이라 계획 파일의 `screening.level` 하나로 충분하다. 사람이 새 계열을 카탈로그에 더하면, 계획 파일에 `screening.levels`(계열 → 단계)를 두고 `CatalogAlpha.source`를 계열의 이름으로 쓴다. 숙제는 계열마다 그 계열의 카탈로그와 단계로 `propose_alphas`를 따로 부르고 `count`를 나눈다. 함수의 모양은 바꾸지 않는다.
+
+### 13.11 숙제의 모델 변형
+
+[propose_variants](../../../src/roboframework/models/homework.py#propose_variants)`(base, *, count, width, kinds, architectures, extra_features, seed, known_ids) -> tuple[ProposedVariant, ...]`는 [숙제의 6절](ExperimentsHomework.md#6-모델-변형-만들기)대로 바탕 실험을 바꾼 실험을 `count`개까지 만든다. 같은 입력과 씨앗이면 같다.
+
+- 칸마다 종류를 `kinds`(`hyperparameter`, `features`, `training`, `architecture`)의 비율로 뽑고 바꿀 곳을 뽑는다. `width`가 `small`이면 한 곳을, `wide`면 같은 종류의 서로 다른 두세 곳을 바꾼다. `small`은 `architecture`를 고르지 않는다.
+  - `hyperparameter`: 구조의 설정값 하나를 범위 안에서 한 칸(정수 ±1, 실수 ×0.75나 ×1.25를 유효 숫자 여섯 자리로, 고르는 값은 옆의 값, 참·거짓은 뒤집기)
+  - `features`: 통계량 하나 빼기, `extra_features`(기본 지표와 검사를 넘은 알파) 가운데 실험에 없는 것 하나 더하기, 통계량 하나의 창 길이 바꾸기(식은 기간 하나를 13.10처럼, 다른 부품은 이름이 `days`로 끝나는 정수 설정값 하나를 0.5·0.75·1.5·2배)
+  - `training`: `training_days`나 `validation_days`를 0.75배나 1.5배
+  - `architecture`: `architectures` 가운데 다른 구조로, 처음 설정값은 이 절의 예의 값(`rank_linear`, `rank_linear_with_average`, `boosted_trees`, `small_cnn`). 받지 못하는 종류의 통계량은 빼 본다(종목과 시장 → 종목만 → 흐름만).
+- 만든 실험이 실험 파일의 검사에서 거부되거나, `known_ids`나 바탕의 ID와 같거나, 이미 낸 것과 같으면 버리고 같은 생성기로 다시 뽑는다. 100번 안에 못 만들면 그 칸은 내지 않는다.
+- 결과 [ProposedVariant](../../../src/roboframework/models/homework.py#ProposedVariant)`(experiment, kind, width, change, tries)`: `change`는 바꾼 곳마다 `"architecture.<설정값>": [전, 후]`, `"features.add"`, `"features.remove"`, `"features.window": [전, 후]`, `"training_days"`·`"validation_days": [전, 후]`, `"architecture": [전, 후]`이고, `tries`는 그 칸에서 뽑은 횟수다.
+- 예측 대상, 크기 맞추기, 씨앗은 바꾸지 않는다.
 
 ## 14. 예측의 크기 맞추기
 

@@ -1,6 +1,6 @@
 # 자기개선 숙제 설계
 
-이 문서는 사용자가 정한 자기개선 순환(E692, S38)을 정한다. 매주 알파 검사 한 번과 모델 변형 실험 셋을 **숙제**로 저절로 돌리고, 4주마다 숙제의 결과를 점검해 숙제 자체를 고친다. 지금은 설계만 있고 코드는 없다. 여기 나오는 함수와 파일의 이름은 [11절](#11-역할-나누기)의 권장 안이며, 만들 때 각 역할의 설계 문서로 옮긴다. 실험 하나를 돌리고 기록하는 일은 [실험 실행기 설계](Experiments.md)에, 알파 검사와 쌍은 [투자 모델 설계 13절](Models.md#13-알파의-검사와-알파-쌍)에, 주기 실행 서비스의 모양은 [배포 설계 8절](Deploy.md#8-수집-서비스)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
+이 문서는 사용자가 정한 자기개선 순환(E692, S38)을 정한다. 매주 알파 검사 한 번과 모델 변형 실험 셋을 **숙제**로 저절로 돌리고, 4주마다 숙제의 결과를 점검해 숙제 자체를 고친다. backtest의 몫(계획 파일, 기록, 숙제 정하기와 실행, 요약, 점검, `homework` 명령)은 [roboframework.experiments.homework](../../../src/roboframework/experiments/homework.py)에 만들었다([11절](#11-역할-나누기)). models의 후보 만들기는 [투자 모델 설계](Models.md)가, 주기 실행 서비스(infra)는 아직 없다. 링크가 없는 이름은 코드에 없다. 실험 하나를 돌리고 기록하는 일은 [실험 실행기 설계](Experiments.md)에, 알파 검사와 쌍은 [투자 모델 설계 13절](Models.md#13-알파의-검사와-알파-쌍)에, 주기 실행 서비스의 모양은 [배포 설계 8절](Deploy.md#8-수집-서비스)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
 ## 1. 원칙
 
@@ -285,15 +285,22 @@ M5의 에이전트가 생기면 9.3의 규칙 자리에 에이전트가 들어�
 
 **backtest(experiments): 숙제 실행, 기록, 요약, 점검 보고**
 
+만들었다. 모듈은 [roboframework.experiments.homework](../../../src/roboframework/experiments/homework.py)다.
+
 | 이름 | 모양 |
 | --- | --- |
-| `HomeworkPlan` | 계획 파일의 값. `from_json`, `to_json`, `revision` |
-| `HomeworkBook(directory)` | `homework/` 폴더. `plan()`, `save_plan(plan)`, `begin_week(week, tasks) -> None`, `update(week, task_id, **fields)`, `week(week) -> HomeworkWeek`, `weeks()` |
-| `plan_week(plan, *, journal, screenings, settings, week) -> list[HomeworkTask]` | 바탕을 고르고 models의 함수로 할 일을 만든다. 돌리기 전에 부른다. |
-| `run_week(runner, book, week, *, clock, should_stop) -> HomeworkWeek` | 할 일을 차례로 [ExperimentRunner](Experiments.md#51-실험-하나-돌리기)의 `screen`과 `run`으로 돌린다. 10절의 이어 하기를 따른다. `should_stop`이 참이면 지금 할 일을 마치고 멈춘다. |
-| `summarize_week(book, week, *, journal, screenings) -> dict` | 8절의 요약 |
-| `review(book, weeks, *, journal, screenings) -> dict` | 9.1의 보고와 9.2의 판정, 9.3의 고칠 안(계획 파일의 새 판의 안) |
-| 명령 | `python -m roboframework.experiments homework <일>`. 일은 `plan`, `run`, `summary`, `review`, `accept <판>`이고, `accept`가 사람이 확인한 안을 새 판으로 남긴다. |
+| [HomeworkPlan](../../../src/roboframework/experiments/homework.py#HomeworkPlan) | 계획 파일의 값(3절). `from_json`, `from_document`, `to_json`, `to_document`, `revision`, `target`, `changed(**묶음)`(다음 판으로, 준 묶음의 키만 바꾼 계획) |
+| [HomeworkBook](../../../src/roboframework/experiments/homework.py#HomeworkBook)`(directory)` | `homework/` 폴더. `revisions()`, `plan(revision=None)`, `save_plan(plan)`(판은 지금의 가장 큰 판 + 1, 처음은 1), `begin_week(week, tasks)`(이미 있으면 `ValueError`), `update(week, task_id, **fields)`, `week(week) -> `[HomeworkWeek](../../../src/roboframework/experiments/homework.py#HomeworkWeek), `weeks()`, `save_summary`, `save_review`, `reviews()`, `accept(revision)` |
+| [plan_week](../../../src/roboframework/experiments/homework.py#plan_week)`(plan, *, journal, screenings, settings, week, quarter, proposers=None) -> dict` | 바탕을 고르고([choose_base](../../../src/roboframework/experiments/homework.py#choose_base)) models의 함수로 할 일을 만든다. 돌리기 전에 부르고 결과를 `begin_week`에 넘긴다. 칸 1은 `kind: alpha`로 두고 검사 뒤에 고른다. |
+| [run_week](../../../src/roboframework/experiments/homework.py#run_week)`(runner, book, week, *, journal, screenings, clock, should_stop=…, proposers=None) -> HomeworkWeek` | 할 일을 차례로 [ExperimentRunner](Experiments.md#51-실험-하나-돌리기)의 `screen`과 `run`으로 돌린다(`proposed_by=homework`, 이유는 [reason_of](../../../src/roboframework/experiments/homework.py#reason_of)`(week, task_id, why)` = `homework <주> <할 일>: <까닭>`). 검사가 끝나면 계획의 확률로 [탐색](Experiments.md#54-알파-검사)을 기록하고, 칸 1은 [alpha_candidates](../../../src/roboframework/experiments/homework.py#alpha_candidates)대로 고른다. 10절의 이어 하기를 따르고, 끝나면 요약을 쓴다. 실행기가 시도로 적기 전에 거부한 것(장치, 없는 지수, 크기 맞추기의 설정)은 세지 않고 그 할 일만 실패로 둔다. |
+| [summarize_week](../../../src/roboframework/experiments/homework.py#summarize_week)`(book, week, *, journal, screenings) -> dict` | 8절의 요약 |
+| [review](../../../src/roboframework/experiments/homework.py#review)`(book, weeks=None, *, catalog_left=None) -> dict` | 9.1의 보고와 9.2의 판정(모델 쪽 `progressing`·`watch`·`stalled`, 알파 쪽 `progressing`·`alpha_watch`·`alpha_stalled`, `public_list_exhausted`), 9.3의 고칠 안(`proposed_plan`, 계획 파일의 새 판의 안, 고칠 것이 없으면 `null`)과 그 까닭(`changes`). 계획은 바꾸지 않는다. `catalog_left`는 공개 목록에서 아직 검사하지 않은 식의 수다. |
+| 씨앗 | [week_seed](../../../src/roboframework/experiments/homework.py#week_seed)`(revision, week)`, [slot_seed](../../../src/roboframework/experiments/homework.py#slot_seed)`(seed, slot)`(6.3), 주는 [week_of](../../../src/roboframework/experiments/homework.py#week_of)`(moment)` |
+| 후보 만들기 | [Proposers](../../../src/roboframework/experiments/homework.py#Proposers)의 모양으로 부르고, 기본은 models의 함수를 그대로 부르는 [ModelProposers](../../../src/roboframework/experiments/homework.py#ModelProposers)다. 테스트는 가짜를 넘긴다. |
+| 명령 | `python -m roboframework.experiments homework <일> --journal-dir … --settings … [--screening-dir …] [--homework-dir …] [--week 2027-W03]`. 일은 `plan`(이번 주 숙제를 정해 적고 보임. 계획이 없으면 `--plan-file`을 판 1로 넣음), `run`(정하지 않았으면 정하고 돌림. `--data-dir` 필요), `summary`, `review`(보고를 `reviews/<마지막 주>.json`에 남김), `accept <판>`(사람이 확인한 안을 새 판으로 남김)이다. `homework/`의 기본 위치는 기록 폴더 옆이다. 틀린 입력은 2로 끝난다. |
+
+- 숙제를 정할 때 지난 검사의 알파와 그 예측력의 깎은 t값(가장 큰 것), 알파 둘의 값의 순위 상관(`overlaps`)을 models에 넘긴다. 계획의 단계가 4이면 3으로 넘긴다(4는 숙제가 만들지 않는다).
+- 계열마다의 단계는 아직 계획 파일의 `screening.level` 하나다(models의 권장 안에 따라 나중에 넓힌다).
 
 **infra: 주기 실행 서비스**
 
@@ -326,7 +333,7 @@ M5의 에이전트가 생기면 9.3의 규칙 자리에 에이전트가 들어�
 
 ## 13. 테스트
 
-만들 때 역할마다 단위 테스트를 둔다. 확인할 것만 적는다.
+만들 때 역할마다 단위 테스트를 둔다. 확인할 것만 적는다. backtest의 몫은 [experiments/test_homework](../../../tests/unit/roboframework/experiments/test_homework.py)에 있다(계획 파일과 판, 돌리기 전에 적고 모두 세며 칸 1에 탐색한 알파가 들어감, 멈춘 뒤 이어 하기와 두 번 멈춘 할 일, 주가 지나면 건너뜀, 점검의 판정과 안과 확인, 명령).
 
 - 계획 파일: 읽고 쓰기, 판, 틀린 값.
 - 후보 만들기: 같은 씨앗이면 같은 후보, 열쇠가 겹치는 것과 210일 상한을 넘는 것을 내지 않음, 변형의 폭.

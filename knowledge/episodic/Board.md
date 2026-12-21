@@ -4,17 +4,18 @@
 
 ## 맡긴 일
 
-### M2-T13 → models
-- 목표: 자기개선 순환(E692, 설계 `ExperimentsHomework.md`, 사용자 확정 E699)의 후보 만들기를 만든다. 설계 5절(알파 후보와 단계 1~4)과 6절(모델 변형), 11절의 models 몫이다.
-- 범위: models의 쓰는 곳 안에서 `Models.md`(필요한 절)를 맞추고 `models/`(새 모듈 예: `models/homework.py`)와 그 테스트를 만든다. 공개 알파 목록을 사람이 옮겨 고정한 카탈로그(`alpha_catalog`)도 이 칸의 일이다(설계 5.1, `reference/research/공개알파목록.md`).
-- 완료 조건: (1) `alpha_catalog`, `propose_alphas(…, level, …)`(설계 11절의 모양, `ProposedAlpha`의 `origin`과 `parents`), `propose_variants`를 설계대로 만든다. 같은 씨앗이면 같은 결과다. (2) 단계 1~3의 후보 만들기(단계 3의 장세 곱은 식에서 장세 지표를 부르는 길이 없으면 설계대로 묶은 식만 하고 그 까닭을 적는다), 단계 4는 만들지 않음. 210일 상한(E308)을 넘거나 열쇠가 겹치는 후보는 버린다. (3) 계열마다의 단계를 어디에 둘지(평가자가 짚음, E698) 권장 안으로 정해 보고 본문에 적는다(backtest가 계획 파일에 담는다). (4) 모양이 설계와 달라지면 보고 본문에 적는다(backtest가 같은 시간에 이 모양으로 부른다). (5) `projinit check`가 모두 통과한다.
-- 참고: E692, E699, S38, `ExperimentsHomework.md` 5, 6, 11절, `Models.md` 13절, E690, R38.
+### M2-T13 → infra
+- 목표: 자기개선 순환(E692, E699)의 숙제를 주말마다 저절로 돌리는 서비스 `run homework`를 만든다. 설계 `ExperimentsHomework.md` 10절과 11절의 infra 몫이다.
+- 범위: infra의 쓰는 곳 안에서 `Deploy.md`를 먼저 고치고 `services/`, `deploy/`와 그 테스트를 고친다. backtest가 만든 `roboframework.experiments.homework`의 `run_week`(그 `should_stop`과 `clock`이 서비스가 쓸 자리)와 `HomeworkBook`을 부른다. 이 칸은 `Experiments*.md`를 읽을 수 있다.
+- 완료 조건: (1) `HomeworkSettings`와 `HomeworkLoop`, 서비스 `python -m roboframework.services run homework`. 설계 10절의 때(토 01:00 ~ 일 22:00, 끝 시각 앞 6시간부터 긴 일을 새로 시작하지 않음, 토·일 11:30~12:30에는 새로 시작하지 않음), 한 번에 하나, 한 주 시간 한도, 멈추면(Ctrl+C, SIGTERM) 하던 일을 끝내거나 표시하고 다음에 이어 함. (2) 수집 서비스와 같은 상태 보기(`status`)에 숙제의 지금 주, 할 일의 진행, 다음 시작 시각이 나온다. (3) 컨테이너 구성: GPU 이미지로 돌고, 데이터 폴더는 읽기 전용, 시도 기록·검사 기록·`homework/` 폴더만 쓰기, 홀드아웃 장부는 붙이지 않음(E310). 재부팅 뒤 이어짐(`restart: unless-stopped`). (4) 숙제 서비스와 수집 서비스가 같은 데이터 폴더를 쓸 때 수집의 잠금과 부딪치지 않는다(수집은 쓰고 숙제는 읽기만 함). (5) 테스트는 가짜 시계와 가짜 `run_week`로 때와 멈춤, 이어 하기를 본다. 진짜 서비스를 켜거나 진짜 `private/`를 쓰지 않는다. (6) `projinit check`가 모두 통과한다. 진짜 숙제 서비스를 켜는 일은 리드가 한다.
+- 참고: E692, E699, E310, `ExperimentsHomework.md` 10, 11절, `Deploy.md` 4.2, 8절.
 
 ### M2-T13 → backtest
-- 목표: 자기개선 순환(E692, 사용자 확정 E699)의 숙제 계획·실행·기록·요약·점검과 `homework` 명령을 설계 `ExperimentsHomework.md`대로 만든다. 설계 3, 4, 7~9, 11절의 backtest 몫이다.
-- 범위: backtest의 쓰는 곳 안에서 `experiments/`(새 모듈 예: `experiments/homework.py`)와 그 테스트를 만든다. models가 같은 시간에 `alpha_catalog`, `propose_alphas`, `propose_variants`를 만든다. 설계 11절의 모양으로 부르고, 모양이 바뀌면 models의 보고를 따라 맞춘다. 주기 실행 서비스(infra)는 하지 않는다.
-- 완료 조건: (1) `HomeworkPlan`, `HomeworkBook`, `plan_week`, `run_week`, `summarize_week`, `review`와 명령 `homework plan|run|summary|review|accept <판>`을 설계대로 만든다. 저장 구조는 사용자가 확정한 `homework/`(E699). (2) 숙제의 검사와 실험은 M과 시도 수에 들고(`proposed_by=homework`), 홀드아웃은 쓰지 않는다(E310). (3) 4주 점검은 계획을 바로 바꾸지 않고 안을 내며, `accept`로 사람이 확인해야 새 판이 된다(E699). (4) 이어 하기(설계 10절)가 된다. (5) 테스트는 임시 폴더와 가짜 시세만 쓴다. 진짜 `private/`의 시도 기록에 시도를 더하지 않는다. (6) `projinit check`가 모두 통과한다.
-- 참고: E692, E699, S38, E310, E400, E563, E690, R38, `ExperimentsHomework.md`.
+- 목표: 평가자가 짚은 빈틈(E704). `test_homework.py`가 가짜 후보 만들기(`FakeProposers`)만 써서, 실제 `models.homework`와 이어지는 길(`ModelProposers`)이 깨져도 잡지 못한다.
+- 범위: backtest의 쓰는 곳 안에서 `tests/unit/roboframework/experiments/`와 필요하면 `experiments/homework.py`를 고친다.
+- 완료 조건: (1) 실제 `ModelProposers`로 작은 가짜 시세와 시도 기록에서 `plan_week`를 한 번 돌려, 알파 후보와 모델 변형이 계획에 들어가는 테스트가 있다. (2) `roboframework.models`가 `homework`의 함수를 다시 내보내므로(평가자가 확인) 가져오는 곳을 맞출지 정한다. (3) `projinit check`가 모두 통과한다.
+- 평가: 간단
+- 참고: E704, `ExperimentsHomework.md` 11절, `Models.md` 13.10, 13.11절.
 
 ## 공유 요약
 

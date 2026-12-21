@@ -2480,3 +2480,27 @@
   - 날짜: 2026-12-21
   - 작업: M2-T13
   - 주체: 리드 → models
+- E702 보고: M2-T13 models가 `alpha_catalog`(21개), `propose_alphas`(단계 1~3), `propose_variants`, `alpha_key`를 `models/homework.py`에 만들었다. 단계 3의 장세 곱은 식 문법이 시장 값을 읽지 못해 뺐다. 계열마다의 단계는 새 계열이 생길 때 계획 파일에 `screening.levels`를 더하는 안을 냈다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T13
+  - 주체: models → 리드
+- E703 보고: M2-T13 backtest가 `experiments/homework.py`에 숙제의 계획·실행·기록·요약·점검(`HomeworkPlan`, `HomeworkBook`, `plan_week`, `run_week`, `summarize_week`, `review`)과 `homework` 명령을 만들었다. 점검은 안만 내고 `accept`로 사람이 확인해야 새 판이 된다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T13
+  - 주체: backtest → 리드
+- E704 보고: 평가자가 M2-T13 models의 후보 만들기와 backtest의 숙제 실행을 모두 수락 권고했다. 두 모양이 맞는 것을 따로 확인했고, 실제 후보 만들기와 이어지는 테스트가 없다고 짚었다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T13
+  - 주체: evaluator → 리드
+- E705 사용자 결정: 후보 만들기에 더해진 인자(`overlaps`, `PastAlpha`, `answer_days`, `limit_days`)와 `alpha_key`, 새 계열이 생기면 계획 파일에 `screening.levels`를 더하는 것을 확정한다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T13
+  - 주체: 사용자 → 리드
+- E706 수락: M2-T13 models의 후보 만들기와 backtest의 숙제 실행.
+  - 날짜: 2026-12-22
+  - 작업: M2-T13
+  - 주체: 리드 → models
+- E707 맡김: M2-T13의 주기 실행 서비스(`run homework`)를 infra에, 실제 후보 만들기와 이어지는 테스트를 backtest에 맡겼다. infra의 읽는 곳에 `Experiments*.md`를 더했다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T13
+  - 주체: 리드 → infra
