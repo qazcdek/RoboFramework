@@ -99,6 +99,7 @@ class FakeMarket:
         self.record_calls: list[tuple[str, date, date]] = []
         self.group_calls: list[str] = []
         self.index_calls: list[tuple[date, date]] = []
+        self.kospi200_calls: list[tuple[date, date]] = []
         self.rate_calls: list[tuple[date, date]] = []
         self.no_rates: set[date] = set()
         self.rate = Decimal("3.42")
@@ -150,6 +151,12 @@ class FakeMarket:
         self.check("index")
         self.check(("index", start))
         return {day: Decimal("2175.17") for day in self.trading_days if start <= day <= end}
+
+    def get_kospi200_closes(self, start: date, end: date) -> dict[date, Decimal]:
+        self.kospi200_calls.append((start, end))
+        self.check("kospi200")
+        self.check(("kospi200", start))
+        return {day: Decimal("290.35") for day in self.trading_days if start <= day <= end}
 
     def get_cd91_rates(self, start: date, end: date) -> dict[date, Decimal]:
         self.rate_calls.append((start, end))
@@ -318,6 +325,80 @@ def test_index_closes_ask_only_for_missing_days(setup: Setup) -> None:
     assert setup.market.index_calls[1:] == [(NEXT_THU, NEXT_THU)]
 
 
+def kospi200(setup: Setup) -> dict[date, Decimal]:
+    """저장된 코스피200 종가.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    return IndexCloseStore(setup.root).read(KR, "KOSPI200", THU, NEXT_THU)
+
+
+def test_kospi200_closes_fill_from_the_first_day_and_then_only_missing_days(
+    setup: Setup,
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#93-지수-종가와-증권그룹"""
+    # KOSPI 종가가 이미 쌓여 있어도 코스피200은 처음부터 채운다.
+    setup.collector.collect_index_closes()
+    kospi = IndexCloseStore(setup.root).read(KR, "KOSPI", THU, NEXT_THU)
+    assert setup.collector.collect_kospi200_closes() == (THU, FRI, TUE, WED)
+    assert setup.market.kospi200_calls == [(THU, WED)]
+    assert kospi200(setup) == dict.fromkeys((THU, FRI, TUE, WED), Decimal("290.35"))
+    assert IndexCloseStore(setup.root).read(KR, "KOSPI", THU, NEXT_THU) == kospi
+    assert setup.collector.collect_kospi200_closes() == ()
+    assert len(setup.market.kospi200_calls) == 1
+
+    # 장이 끝나기 전에는 그날을 묻지 않는다.
+    setup.market.now = at(NEXT_THU, 20, 29)
+    assert setup.collector.collect_kospi200_closes() == ()
+    setup.market.now = at(NEXT_THU, 20, 30)
+    assert setup.collector.collect_kospi200_closes() == (NEXT_THU,)
+    assert setup.market.kospi200_calls[1:] == [(NEXT_THU, NEXT_THU)]
+
+
+def test_kospi200_gap_on_a_trading_day_is_asked_again(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#93-지수-종가와-증권그룹"""
+    setup.collector.collect_raw()
+    setup.market.trading_days.remove(FRI)
+    setup.collector.collect_kospi200_closes()
+    setup.market.trading_days.append(FRI)
+    assert setup.collector.collect_kospi200_closes() == (FRI,)
+    assert setup.market.kospi200_calls[-1] == (FRI, FRI)
+
+
+def test_kospi200_failure_has_its_own_step(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#93-지수-종가와-증권그룹"""
+    setup.market.errors["kospi200"] = failure(FailureKind.RATE_LIMIT, "EGW00201")
+    with pytest.raises(CollectionStopped) as caught:
+        setup.collector.collect_kospi200_closes()
+    assert caught.value.record.collector == "kospi200_close"
+    assert setup.waits == [2, 10]
+    assert StopLog(setup.root).read(KR, "index_close") is None
+    assert kospi200(setup) == {}
+    # KOSPI 종가는 그대로 받는다.
+    assert setup.collector.collect_index_closes() == (THU, FRI, TUE, WED)
+
+    setup.market.errors = {("kospi200", THU): failure(FailureKind.UNKNOWN, "X1")}
+    with pytest.raises(CollectionStopped):
+        setup.build().collect_kospi200_closes()
+    failures = FailureLog(setup.root)
+    assert failures.read(KR, "kospi200_close")["2020-01-02"].reason == "UNKNOWN X1"
+    assert failures.read(KR, "index_close") == {}
+    setup.market.errors.clear()
+    assert setup.build().collect_kospi200_closes() == (THU, FRI, TUE, WED)
+    assert failures.read(KR, "kospi200_close") == {}
+
+
+def test_kospi200_stop_keeps_later_kis_steps_from_calling(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#91-만들기"""
+    setup.market.errors = {"kospi200": failure(FailureKind.AUTH)}
+    with pytest.raises(CollectionStopped) as caught:
+        setup.collector.collect()
+    assert caught.value.record.collector == "kospi200_close"
+    assert IndexCloseStore(setup.root).read(KR, "KOSPI", THU, NEXT_THU)
+    assert setup.market.record_calls + setup.market.group_calls == []
+    assert setup.market.rate_calls == []
+
+
 def test_index_gap_on_a_trading_day_is_asked_again(
     setup: Setup, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -446,6 +527,7 @@ def test_existing_folder_gets_only_the_rates(setup: Setup) -> None:
     for calls in (
         setup.market.record_calls,
         setup.market.index_calls,
+        setup.market.kospi200_calls,
         setup.market.group_calls,
         setup.market.raw_calls,
     ):
@@ -453,6 +535,7 @@ def test_existing_folder_gets_only_the_rates(setup: Setup) -> None:
     result = setup.build().collect()
     assert result.rate_days == (THU, FRI, TUE, WED)
     assert setup.market.record_calls + setup.market.index_calls + setup.market.group_calls == []
+    assert setup.market.kospi200_calls == []
     # 평일 휴장일은 원주가가 늘 다시 묻는다.
     assert setup.market.raw_calls == [HOLIDAY]
 
@@ -821,6 +904,7 @@ def test_collect_runs_every_step(setup: Setup) -> None:
     result = setup.collector.collect()
     assert result.raw.collected == (THU, FRI, TUE)
     assert result.index_days == (THU, FRI, TUE, WED)
+    assert result.kospi200_days == (THU, FRI, TUE, WED)
     assert result.rate_days == (THU, FRI, TUE, WED)
     assert result.groups.collected == (A, B)
     assert result.adjusted.replaced == (A, B)
@@ -838,10 +922,12 @@ def test_collect_goes_on_past_a_stop_of_another_source(setup: Setup) -> None:
     setup.market.errors = {"index": failure(FailureKind.AUTH)}
     setup.market.now = at(NEXT_THU, 21)
     setup.market.record_calls.clear()
+    setup.market.kospi200_calls.clear()
     with pytest.raises(CollectionStopped) as caught:
         setup.collector.collect()
     assert caught.value.record.collector == "index_close"
     assert setup.market.record_calls == []
+    assert setup.market.kospi200_calls == []
 
 
 def test_wrong_arguments_are_rejected(setup: Setup) -> None:

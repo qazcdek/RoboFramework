@@ -312,7 +312,7 @@ src/roboframework/
 - 두 열 모두 빈 값이 없고 행은 날짜 순서다. 열이 다르면 `StorageError`다.
 - `read(market, index, start, end) -> dict[date, Decimal]`: 양 끝을 포함한 기간의 종가를 날짜 순서로 돌려준다. 저장하지 않은 날은 넣지 않고, 파일이 없으면 비었다. `start`가 `end`보다 늦으면 `ValueError`다.
 - `update(market, index, closes: Mapping[date, Decimal]) -> None`: 준 날만 바꾸고 나머지는 둔다. 빈 값이면 아무것도 쓰지 않는다.
-- `index`는 파일 이름이 되므로 영문 대문자와 숫자만 된다. KOSPI는 `"KOSPI"`다. 종가는 0보다 크고 [4.2](#42-저장할-수-있는-봉)의 가격 규칙에 맞아야 한다. 값이 틀리면 쓰기 전에 `ValueError`, 타입이 틀리면 `TypeError`다.
+- `index`는 파일 이름이 되므로 영문 대문자와 숫자만 된다. KOSPI 종합은 `"KOSPI"`, 코스피200은 `"KOSPI200"`이다. 코스피200 종가는 장세 지표가 추세와 변동성을 계산하는 데 쓴다(E580). 종가는 0보다 크고 [4.2](#42-저장할-수-있는-봉)의 가격 규칙에 맞아야 한다. 값이 틀리면 쓰기 전에 `ValueError`, 타입이 틀리면 `TypeError`다.
 - 이름 `"CD91"`에는 지수 종가가 아니라 **CD 91일물 금리의 연이율(%)**을 둔다. 3.42는 연 3.42%다. 백테스트의 무위험 수익률에 쓴다. 날짜별 값 하나라는 모양이 같아 새 파일 형식을 만들지 않고, 열 이름은 `close` 그대로다.
   - 금리는 0 이하일 수도 있지만 저장소는 0 이하를 거부한다. 그런 값이 오면 어떻게 되는지는 [9.5](#95-cd-91일-금리)에 있다.
 
@@ -352,7 +352,7 @@ src/roboframework/
 
 - [StopRecord](../../../src/roboframework/storage/collection_state.py#StopRecord): 멈춤 하나. `collector`(수집 단계), `kind`(에러 종류의 글자), `code`, `day`, `symbol`(멈춘 날과 종목. 해당이 없으면 `None`), `action`(사용자가 할 일), `stopped_at`, `resume_at`(다시 시작할 수 있는 시각. 사용자가 먼저 고쳐야 하면 `None`), `resolved_at`(풀린 시각. 아직이면 `None`). `is_open`은 풀리지 않았으면 참이다.
 - [StopLog](../../../src/roboframework/storage/collection_state.py#StopLog)`(data_dir)`: 수집 단계마다 마지막 멈춤 하나를 JSON 파일에 둔다. `read(market, collector) -> StopRecord | None`, `read_all(market) -> tuple[StopRecord, ...]`, `write(market, record) -> None`. 시각은 UTC로 저장한다.
-- 수집 단계의 이름: `minute_bars`, `daily_raw`, `index_close`, `interest_rate`, `security_group`, `daily_adjusted`, `master_theme`, `master_sector`, `master_kospi`, `master_kosdaq`, `etf_component`.
+- 수집 단계의 이름: `minute_bars`, `daily_raw`, `index_close`(KOSPI 종가), `kospi200_close`, `interest_rate`, `security_group`, `daily_adjusted`, `master_theme`, `master_sector`, `master_kospi`, `master_kosdaq`, `etf_component`.
 - 다음 실행이 멈춘 곳(같은 날과 종목)을 성공하거나 끝까지 마치면 `resolved_at`을 적는다. 기록은 지우지 않는다. `STORAGE`는 끝까지 마쳤을 때만 푼다. 읽기가 된다고 쓰기도 되는 것은 아니기 때문이다.
 - 멈춤 기록이 깨졌으면 `STORAGE`로 한 번 멈추면서 새 기록으로 바꿔 쓴다. 시세가 아니라 상태라서 잃어도 되고, 깨진 채로 두면 수집이 계속 막힌다.
 - 멈춤 기록을 쓰지 못해도(디스크가 가득 찼을 때) 로그와 알림과 예외는 그대로 나간다.
@@ -405,7 +405,7 @@ src/roboframework/
 | 인자 | 타입 | 뜻 |
 | --- | --- | --- |
 | `raw_source` | [RawPriceSource](../../../src/roboframework/collector/daily_bars.py#RawPriceSource) | `get_daily_prices(day)`를 주는 공급원(`DataGoKrDailyPriceSource`) |
-| `kis_source` | [KisPriceSource](../../../src/roboframework/collector/daily_bars.py#KisPriceSource) | `get_daily_records`, `get_security_group`, `get_kospi_closes`, `get_cd91_rates`를 주는 공급원(`KisMarketDataSource`, 실전 환경) |
+| `kis_source` | [KisPriceSource](../../../src/roboframework/collector/daily_bars.py#KisPriceSource) | `get_daily_records`, `get_security_group`, `get_kospi_closes`, `get_kospi200_closes`, `get_cd91_rates`를 주는 공급원(`KisMarketDataSource`, 실전 환경) |
 | `data_dir` | `str \| os.PathLike` | 데이터 폴더. 이 문서의 저장소를 여기에 연다. 저장소가 일곱이라 하나씩 받지 않는다. |
 | `clock`, `sleep`, `on_stop` | | [5.2](#52-만들기)와 같다. |
 | `flush_every` | `int` | 수정주가와 증권그룹을 이만큼의 종목마다 저장한다. 기본 100. 1보다 작으면 `ValueError`다. |
@@ -413,11 +413,11 @@ src/roboframework/
 
 두 공급원의 타입은 필요한 메서드만 적은 `Protocol`이다.
 
-`collect() -> DailyCollection`은 아래 다섯 단계를 원주가, 지수 종가, 증권그룹, 수정주가, 금리 순서로 한 번씩 한다. 매일 이것을 부른다. 단계마다 따로 부를 수도 있다.
+`collect() -> DailyCollection`은 아래 여섯 단계를 원주가, KOSPI 종가, 코스피200 종가, 증권그룹, 수정주가, 금리 순서로 한 번씩 한다. 매일 이것을 부른다. 단계마다 따로 부를 수도 있다.
 
-- 앞 단계가 뒤 단계의 기준이 된다. 원주가가 종목과 상장주식수를, 지수 종가가 거래일을 알려 준다. 금리는 어느 단계의 기준도 아니라 맨 뒤에 둔다([9.5](#95-cd-91일-금리)).
+- 앞 단계가 뒤 단계의 기준이 된다. 원주가가 종목과 상장주식수를, KOSPI 종가가 거래일을 알려 준다. 코스피200 종가는 어느 단계의 기준도 아니지만 KOSPI 종가와 같은 조회라 그 바로 뒤에 둔다. 금리는 어느 단계의 기준도 아니라 맨 뒤에 둔다([9.5](#95-cd-91일-금리)).
 - 한 단계가 멈추면 같은 문제에 걸리지 않을 단계는 계속하고, 끝에 처음 난 `CollectionStopped`를 낸다. 원주가는 공급원이 달라 다른 단계를 막지 않는다. 한국투자증권 단계가 `AUTH`, `RATE_LIMIT`, `DAILY_LIMIT`, `TRANSIENT`로 멈추면 나머지 한국투자증권 단계를 하지 않는다. `STORAGE`면 바로 모두 멈춘다.
-- [DailyCollection](../../../src/roboframework/collector/daily_bars.py#DailyCollection): `raw: RawResult`, `index_days: tuple[date, ...]`, `groups: GroupResult`, `adjusted: AdjustedResult`, `rate_days: tuple[date, ...]`.
+- [DailyCollection](../../../src/roboframework/collector/daily_bars.py#DailyCollection): `raw: RawResult`, `index_days: tuple[date, ...]`(KOSPI), `kospi200_days: tuple[date, ...]`, `groups: GroupResult`, `adjusted: AdjustedResult`, `rate_days: tuple[date, ...]`.
 
 ### 9.2 원주가
 
@@ -441,6 +441,13 @@ src/roboframework/
 
 - 빠진 날: 원주가가 있는데 종가가 없는 날과, 저장된 마지막 종가 뒤의 평일 가운데 장이 끝난 날([5.1](#51-장이-끝난-날)). 처음에는 2020-01-02부터 모두다. 사이에 저장된 날이 없는 빠진 날끼리 묶어 한 번에 묻는다.
 - 원주가가 있는 날의 종가가 오지 않으면 경고를 로그에 남기고 다음 실행에서 다시 묻는다.
+
+`collect_kospi200_closes() -> tuple[date, ...]`는 코스피200 종가의 빠진 날을 받아 [7.2](#72-지수-종가)의 이름 `"KOSPI200"`에 쌓고, 새로 저장한 날을 돌려준다. 공급원의 `get_kospi200_closes(start, end)`([Connectors 6.1.11](Connectors.md#6111-지수-일별-종가))를 부른다.
+
+- 빠진 날을 찾고 묻는 방법은 KOSPI 종가와 같다. 저장된 코스피200 종가만 보고 정하므로, 처음에는 KOSPI 종가가 이미 있어도 2020-01-02부터 장이 끝난 날까지 모두 채운다.
+- 장이 끝난 날([5.1](#51-장이-끝난-날))까지만 묻는다. 공급원은 지금 시각을 보지 않아, 장 중에 물으면 그때의 지수가 종가 자리에 오기 때문이다.
+- 실패 처리도 KOSPI 종가와 같되 수집 단계를 `kospi200_close`로 따로 둔다. 멈춤 기록과 실패 기록(이름은 묻는 기간의 첫날)이 KOSPI 종가의 것과 섞이지 않게 하기 위해서다. 한국투자증권 단계이므로 `AUTH`, `RATE_LIMIT`, `DAILY_LIMIT`, `TRANSIENT`로 멈추면 뒤의 한국투자증권 단계를 하지 않는다.
+- KOSPI 종가의 저장과 동작은 바꾸지 않는다.
 
 `collect_security_groups() -> GroupResult`는 원주가에 있는 종목 가운데 증권그룹을 모르는 종목만 받아 [7.1](#71-증권그룹)에 쌓는다. ETF와 상장폐지된 종목도 받는다.
 
@@ -510,7 +517,7 @@ src/roboframework/
 | [test_reference_data](../../../tests/unit/roboframework/storage/test_reference_data.py) | 7절: 증권그룹과 지수 종가의 쓰고 읽기, 일부만 바꾸기, 저장할 수 없는 값, 깨진 파일 |
 | [test_collection_state](../../../tests/unit/roboframework/storage/test_collection_state.py) | 8.3, 8.6, 9.2, 9.4절: 멈춤과 실패 기록, 호출 수, 수정주가 진행의 쓰고 읽기와 깨진 파일 |
 | [test_failures](../../../tests/unit/roboframework/collector/test_failures.py) | 8절: 종류마다의 다시 시도와 멈춤, 횟수 세기, 멈춤 기록과 풀림, 알림, 키 숨기기 |
-| [test_daily_collector](../../../tests/unit/roboframework/collector/test_daily_collector.py) | 9절: 원주가의 빠진 날과 호출 한도, 지수와 증권그룹, 금리, 수정주가를 다시 받는 신호와 100일 창으로 나눠 부르기, 실패한 창만 다시 부르기, 멈춘 뒤 이어 받기 |
+| [test_daily_collector](../../../tests/unit/roboframework/collector/test_daily_collector.py) | 9절: 원주가의 빠진 날과 호출 한도, KOSPI·코스피200 종가와 증권그룹, 금리, 수정주가를 다시 받는 신호와 100일 창으로 나눠 부르기, 실패한 창만 다시 부르기, 멈춘 뒤 이어 받기 |
 | [storage/test_master_files](../../../tests/unit/roboframework/storage/test_master_files.py) | 11.1, 11.2절: 바이트 그대로 쓰고 읽기, 한국 날짜, 덮어쓰지 않기, 깨진 파일과 받은 기록 |
 | [test_master_collector](../../../tests/unit/roboframework/collector/test_master_collector.py) | 11.3, 11.4절: 하루 한 번 받기, 파일마다의 성공과 실패, 자정 넘기기, 빠진 날, 빠진 날 찾기와 멈춤 기록이 깨져도 받기, 다른 단계와의 독립 |
 | [test_etf_components](../../../tests/unit/roboframework/storage/test_etf_components.py) | 12.2절: 세 상태의 구별, 받은 것을 바꾸지 않기, 남은 ETF, 쓰다가 멈춘 줄, 깨진 파일, 저장할 수 없는 값 |

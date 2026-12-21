@@ -75,6 +75,7 @@ class FakeMarketData(DailyMarketData):
         factors: Mapping[tuple[Instrument, int], Fraction] | None = None,
         index: list[int] | None = None,
         rates: list[str] | None = None,
+        named: Mapping[str, list[int | None]] | None = None,
     ) -> None:
         self.prices = prices
         self.factors = factors or {}
@@ -83,6 +84,9 @@ class FakeMarketData(DailyMarketData):
         self.rates = rates or ["3.5"] * count
         self.days = tuple(DAY0 + timedelta(days=offset) for offset in range(count))
         self.requested: list[date] = []
+        # 지수 이름마다 날마다의 종가. None이면 그날 값이 없다.
+        self.named = named or {}
+        self.index_requests: list[tuple[str, date, date]] = []
 
     def trading_days(self) -> tuple[date, ...]:
         return self.days
@@ -104,6 +108,16 @@ class FakeMarketData(DailyMarketData):
     def risk_free_rate(self, day: date) -> Decimal:
         self.requested.append(day)
         return Decimal(self.rates[self.days.index(day)])
+
+    def named_index_closes(self, name: str, start: date, end: date) -> dict[date, Decimal]:
+        self.index_requests.append((name, start, end))
+        if name not in self.named:
+            return super().named_index_closes(name, start, end)
+        return {
+            day: Decimal(close)
+            for day, close in zip(self.days, self.named[name], strict=True)
+            if close is not None and start <= day <= end
+        }
 
 
 class FakeStrategy(Strategy):

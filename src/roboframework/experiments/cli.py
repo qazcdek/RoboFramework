@@ -12,7 +12,13 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from roboframework.backtest import ResearchSettings, StoredDailyMarketData, compare_predictions
+from roboframework.backtest import (
+    MissingIndexError,
+    ResearchSettings,
+    StoredDailyMarketData,
+    compare_predictions,
+    require_stored_indexes,
+)
 from roboframework.market import Market
 from roboframework.models import DeviceError, experiment_from_json, read_experiment
 from roboframework.models.calibration import EVIDENCE
@@ -75,6 +81,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         settings=settings,
         load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
         screenings=screenings,
+        require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
     )
     try:
         if options.command == "compare-calibration":
@@ -96,7 +103,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             )
         else:
             attempt = runner.run(proposal)
-    except (DeviceError, StorageError, ValueError) as error:
+    except (DeviceError, MissingIndexError, StorageError, ValueError) as error:
         return _fail(error)
     _print(_to_json(attempt) | {"screening": _marks(attempt, screenings)})
     return 0 if attempt.status is AttemptStatus.SUCCEEDED else 1

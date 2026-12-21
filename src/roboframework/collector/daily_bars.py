@@ -42,6 +42,7 @@ from roboframework.storage import (
 _LOG = logging.getLogger(__name__)
 _MARKET = Market.KR
 _INDEX = "KOSPI"
+_KOSPI200 = "KOSPI200"
 _RATE = "CD91"
 # 늦게 올라온 금리를 채우려고 저장된 마지막 날에서 거슬러 볼 기간.
 _RATE_LOOKBACK = timedelta(days=14)
@@ -75,7 +76,7 @@ class RawPriceSource(Protocol):
 
 
 class KisPriceSource(Protocol):
-    """수정주가, 증권그룹, KOSPI 종가, CD 91일 금리를 주는 공급원.
+    """수정주가, 증권그룹, KOSPI·코스피200 종가, CD 91일 금리를 주는 공급원.
 
     @doc: knowledge/semantic/design/Data.md#91-만들기
     """
@@ -90,6 +91,9 @@ class KisPriceSource(Protocol):
 
     def get_kospi_closes(self, start: date, end: date) -> dict[date, Decimal]:
         """양 끝을 포함한 기간의 KOSPI 종가를 돌려준다."""
+
+    def get_kospi200_closes(self, start: date, end: date) -> dict[date, Decimal]:
+        """양 끝을 포함한 기간의 코스피200 종가를 돌려준다."""
 
     def get_cd91_rates(self, start: date, end: date) -> dict[date, Decimal]:
         """양 끝을 포함한 기간의 CD 91일 금리(연 %)를 값이 있는 날만 돌려준다."""
@@ -132,13 +136,14 @@ class AdjustedResult:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DailyCollection:
-    """다섯 단계를 모두 한 결과.
+    """여섯 단계를 모두 한 결과.
 
     @doc: knowledge/semantic/design/Data.md#91-만들기
     """
 
     raw: RawResult
     index_days: tuple[date, ...]
+    kospi200_days: tuple[date, ...]
     groups: GroupResult
     adjusted: AdjustedResult
     rate_days: tuple[date, ...]
@@ -237,17 +242,19 @@ class DailyBarCollector:
 
         self._raw_guard = guard("daily_raw")
         self._index_guard = guard("index_close")
+        self._kospi200_guard = guard("kospi200_close")
         self._rate_guard = guard("interest_rate")
         self._group_guard = guard("security_group")
         self._adjusted_guard = guard("daily_adjusted")
 
     def collect(self) -> DailyCollection:
-        """다섯 단계를 차례로 한다. 멈춘 단계가 있으면 할 수 있는 단계를 마친 뒤 알린다."""
+        """여섯 단계를 차례로 한다. 멈춘 단계가 있으면 할 수 있는 단계를 마친 뒤 알린다."""
         first_stop: CollectionStopped | None = None
         results: list[object] = []
         steps = (
             self.collect_raw,
             self.collect_index_closes,
+            self.collect_kospi200_closes,
             self.collect_security_groups,
             self.collect_adjusted,
             # 다른 API라 혼자 실패할 수 있다. 앞에 두면 나머지 단계를 막는다.
@@ -263,10 +270,11 @@ class DailyBarCollector:
                     break
         if first_stop is not None:
             raise first_stop
-        raw, index_days, groups, adjusted, rate_days = results
+        raw, index_days, kospi200_days, groups, adjusted, rate_days = results
         return DailyCollection(
             raw=raw,
             index_days=index_days,
+            kospi200_days=kospi200_days,
             groups=groups,
             adjusted=adjusted,
             rate_days=rate_days,
@@ -317,12 +325,31 @@ class DailyBarCollector:
 
     def collect_index_closes(self) -> tuple[date, ...]:
         """빠진 날의 KOSPI 종가를 받아 새로 저장한 날을 돌려준다."""
-        guard = self._index_guard
+        return self._collect_closes(
+            self._index_guard, _INDEX, self._kis_source.get_kospi_closes, "index_close"
+        )
+
+    def collect_kospi200_closes(self) -> tuple[date, ...]:
+        """빠진 날의 코스피200 종가를 받아 새로 저장한 날을 돌려준다."""
+        return self._collect_closes(
+            self._kospi200_guard, _KOSPI200, self._kis_source.get_kospi200_closes, "kospi200_close"
+        )
+
+    def _collect_closes(
+        self,
+        guard: FailureGuard,
+        index: str,
+        fetch: Callable[[date, date], dict[date, Decimal]],
+        name: str,
+    ) -> tuple[date, ...]:
+        """지수 하나의 빠진 날을 장이 끝난 날까지 받아 index 이름으로 쌓는다."""
         guard.start()
         settled = self._last_settled_day()
         if settled < _FIRST_DAY:
             return ()
-        stored = guard.storage(lambda: self._read_closes(settled))
+        stored = guard.storage(
+            lambda: self._index_closes.read(_MARKET, index, _FIRST_DAY, settled)
+        )
         raw_days = guard.storage(lambda: self._raw_bars.stored_days(_MARKET, _FIRST_DAY, settled))
         last = max(stored, default=date.min)
         missing = [
@@ -334,23 +361,23 @@ class DailyBarCollector:
         for start, end in guard.in_turn(_runs(missing, stored), lambda run: run[0].isoformat()):
             try:
                 closes = guard.call(
-                    lambda first=start, until=end: self._kis_source.get_kospi_closes(first, until),
+                    lambda first=start, until=end: fetch(first, until),
                     day=start,
                     key=start.isoformat(),
                 )
             except MarketDataError:
                 continue
             guard.storage(
-                lambda found=closes: self._index_closes.update(_MARKET, _INDEX, found),
+                lambda found=closes: self._index_closes.update(_MARKET, index, found),
                 day=start,
                 key=start.isoformat(),
             )
             added += closes
         absent = sorted(raw_days - stored.keys() - set(added))
         if absent:
-            _LOG.warning("index_close has no close on trading days %s", absent)
+            _LOG.warning("%s has no close on trading days %s", name, absent)
         guard.finish()
-        _LOG.info("index_close collected=%d", len(added))
+        _LOG.info("%s collected=%d", name, len(added))
         return tuple(sorted(added))
 
     def collect_interest_rates(self) -> tuple[date, ...]:

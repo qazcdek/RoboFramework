@@ -23,6 +23,7 @@ from roboframework.backtest import (
     compare_predictions,
     compare_strategies,
     run_predictions,
+    required_indexes,
     run_screening,
     run_walk_forward,
 )
@@ -117,6 +118,7 @@ class ExperimentRunner:
         load_data: LoadData,
         clock: Callable[[], datetime] | None = None,
         screenings: ScreeningJournal | None = None,
+        require_indexes: Callable[[Sequence[str]], None] | None = None,
     ) -> None:
         if not isinstance(journal, ExperimentJournal):
             raise TypeError(f"journal must be ExperimentJournal, got {type(journal).__name__}")
@@ -129,6 +131,7 @@ class ExperimentRunner:
                 f"screenings must be ScreeningJournal, got {type(screenings).__name__}"
             )
         self._screenings = screenings
+        self._require_indexes = require_indexes
         self._journal = journal
         self._settings = settings
         self._load_data = load_data
@@ -147,6 +150,7 @@ class ExperimentRunner:
         if done is not None:
             return done
         _require_device(proposal.experiment)
+        self._check_indexes(proposal.experiment.indexes)
         return self._record(proposal, started_at, self._experiment_work(proposal, started_at))[0]
 
     def combine(self, numbers: Sequence[int], *, reason: str, proposed_by: str) -> Attempt:
@@ -217,6 +221,7 @@ class ExperimentRunner:
         )
         if done is not None:
             return done
+        self._check_indexes(required_indexes(request.alphas))
         number = self._screenings.begin(
             request, self._settings, started_at, reason=reason, proposed_by=proposed_by
         )
@@ -237,6 +242,11 @@ class ExperimentRunner:
             error=outcome.error,
         )
         return self._screenings.read(number)
+
+    def _check_indexes(self, names: Sequence[str]) -> None:
+        """실험이 쓰는 지수의 종가가 없으면 시도로 세기 전에 MissingIndexError를 낸다."""
+        if names and self._require_indexes is not None:
+            self._require_indexes(names)
 
     def compare_strategies(
         self, number: int, choices: Sequence[PortfolioChoice], *, reason: str, proposed_by: str
@@ -328,6 +338,7 @@ class ExperimentRunner:
             parent=plain.experiment.id,
         )
         _require_device(proposal.experiment)
+        self._check_indexes(proposal.experiment.indexes)
         attempt, ours = self._record_or_repeat(plain, started_at)
         if attempt.status is not AttemptStatus.SUCCEEDED:
             return CalibrationComparison(

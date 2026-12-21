@@ -138,6 +138,8 @@ def predict_days(
         past.daily_series(length, full_bars=experiment.uses_full_bars),
         days,
         rates=past.risk_free_rates(length),
+        # 지수를 쓰지 않는 실험은 예전과 똑같이 부른다.
+        indexes=past.index_closes(experiment.indexes, length) if experiment.indexes else None,
     )
     name = risk_free_name(experiment.horizon_days)
     predicted = {}

@@ -5,7 +5,7 @@
 
 import abc
 from bisect import bisect_left, bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -32,6 +32,17 @@ class LockedDataError(Exception):
 
     @doc: knowledge/semantic/design/Backtest.md#43-pastmarketdata
     """
+
+
+class MissingIndexError(Exception):
+    """실험이 쓰는 지수의 종가가 시세에 없다.
+
+    @doc: knowledge/semantic/design/Backtest.md#41-dailymarketdata
+    """
+
+    def __init__(self, name: str, message: str | None = None) -> None:
+        self.name = name
+        super().__init__(message or f"no close of the index {name} is available")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -81,6 +92,10 @@ class DailyMarketData(abc.ABC):
     @abc.abstractmethod
     def risk_free_rate(self, day: date) -> Decimal:
         """그날까지 나온 가장 최근의 무위험 수익률(연이율, %)."""
+
+    def named_index_closes(self, name: str, start: date, end: date) -> Mapping[date, Decimal]:
+        """지수 name의 날짜별 종가(양 끝 포함). 기본은 어느 지수도 없어 MissingIndexError."""
+        raise MissingIndexError(name)
 
 
 class PastMarketData(DailyMarketData):
@@ -163,6 +178,37 @@ class PastMarketData(DailyMarketData):
         """마지막 count거래일(None이면 모든 날)의 거래일별 연이율(%)."""
         days = self._days[self._first_position(count) :]
         return MappingProxyType({day: self.risk_free_rate(day) for day in days})
+
+    def named_index_closes(self, name: str, start: date, end: date) -> Mapping[date, Decimal]:
+        """지수 name의 종가. end가 마지막 날보다 늦으면 원본을 부르지 않고 LockedDataError."""
+        if not isinstance(name, str) or not name:
+            raise TypeError(f"name must be a non-empty str, got {name!r}")
+        require_day(start, "start")
+        if require_day(end, "end") > self._last_day:
+            raise LockedDataError(f"market data after {self._last_day} is locked, got {end}")
+        closes = self._source.named_index_closes(name, start, end)
+        if not isinstance(closes, Mapping):
+            raise TypeError(f"index closes must be a mapping, got {type(closes).__name__}")
+        checked = {}
+        for day, close in closes.items():
+            require_day(day, "index day")
+            if not start <= day <= end:
+                raise ValueError(f"index {name} close on {day} is outside {start} to {end}")
+            if require_decimal(close, f"close of {name}") <= 0:
+                raise ValueError(f"index close must be positive, got {close} on {day}")
+            checked[day] = close
+        return MappingProxyType(dict(sorted(checked.items())))
+
+    def index_closes(
+        self, names: Collection[str], count: int | None = None
+    ) -> Mapping[str, Mapping[date, Decimal]]:
+        """지수마다 마지막 count거래일(None이면 모든 날)의 종가. 마지막 날 뒤는 읽지 않는다."""
+        if isinstance(names, str):
+            raise TypeError("names must be a collection of index names, not one str")
+        start = self._days[self._first_position(count)]
+        return MappingProxyType(
+            {name: self.named_index_closes(name, start, self._last_day) for name in names}
+        )
 
     def index_close(self, day: date) -> Decimal:
         """그날 비교 지수의 종가. 마지막 날보다 늦으면 LockedDataError."""

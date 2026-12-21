@@ -327,6 +327,7 @@ def _fit(
         end=end,
         version=version,
         rates=past.risk_free_rates(length),
+        indexes=past.index_closes(experiment.indexes, length) if experiment.indexes else None,
     )
 
 

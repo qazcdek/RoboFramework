@@ -22,7 +22,13 @@ from roboframework.storage import (
     SecurityGroupStore,
 )
 
-from .market_data import DailyMarketData, DailyQuote, estimate_share_factor, require_day
+from .market_data import (
+    DailyMarketData,
+    DailyQuote,
+    MissingIndexError,
+    estimate_share_factor,
+    require_day,
+)
 
 _MARKET = Market.KR
 _INDEX = "KOSPI"
@@ -73,6 +79,8 @@ class StoredDailyMarketData(DailyMarketData):
         if not isinstance(include_etf, bool):
             raise TypeError(f"include_etf must be bool, got {type(include_etf).__name__}")
         raw = RawDailyBarStore(data_dir)
+        self._data_dir = data_dir
+        self._named: dict[str, Mapping[date, Decimal]] = {}
         self._days = tuple(sorted(raw.stored_days(_MARKET, start, end)))
         self._index = _read_index(data_dir, self._days, start, end)
         self._rates = _read_rates(data_dir, self._days)
@@ -124,6 +132,12 @@ class StoredDailyMarketData(DailyMarketData):
         """그날까지 나온 가장 최근의 CD 91일 금리(연이율, %)."""
         self._position(day)
         return self._rates[day]
+
+    def named_index_closes(self, name: str, start: date, end: date) -> Mapping[date, Decimal]:
+        """지수 종가 저장소의 name(예: KOSPI200). 처음 부를 때 거래일 전체를 읽어 둔다."""
+        if name not in self._named:
+            self._named[name] = _read_named_index(self._data_dir, name, self._days)
+        return {day: close for day, close in self._named[name].items() if start <= day <= end}
 
     def _position(self, day: date) -> int:
         if day not in self._positions:
@@ -282,6 +296,39 @@ def _read_index(
     if without_raw:
         raise MissingMarketDataError("no raw price is stored on", without_raw)
     return closes
+
+
+def _read_named_index(
+    data_dir: str | os.PathLike[str], name: str, days: Sequence[date]
+) -> Mapping[date, Decimal]:
+    closes = IndexCloseStore(data_dir).read(_MARKET, name, days[0], days[-1])
+    if not closes:
+        raise MissingIndexError(name, _missing_index_message(name, days[0], days[-1]))
+    return MappingProxyType(dict(closes))
+
+
+def require_stored_indexes(
+    data_dir: str | os.PathLike[str],
+    names: Iterable[str],
+    *,
+    end: date,
+    start: date = _FIRST_DAY,
+) -> None:
+    """지수마다 기간에 저장된 종가가 하루라도 있는지 본다. 없으면 MissingIndexError.
+
+    @doc: knowledge/semantic/design/Backtest.md#44-storeddailymarketdata
+    """
+    store = IndexCloseStore(data_dir)
+    for name in names:
+        if not store.read(_MARKET, name, start, end):
+            raise MissingIndexError(name, _missing_index_message(name, start, end))
+
+
+def _missing_index_message(name: str, start: date, end: date) -> str:
+    return (
+        f"no close of the index {name} is stored from {start} to {end}; "
+        "collect the index closes into the data folder first"
+    )
 
 
 def _read_rates(

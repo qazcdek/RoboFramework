@@ -115,10 +115,11 @@ src/roboframework/experiments/
 - `run(proposal) -> Attempt`:
   1. 예측의 크기를 맞추는지가 [연구 설정이 구조마다 정한 것](Backtest.md#65-researchsettings)과 다르면 `ValueError`다. 시도로 세지 않는다.
   2. 같은 실험을 같은 연구 설정과 분기에서 이미 성공했으면 돌리지 않고 그 시도를 준다. 실패했거나 끝나지 않은 것은 다시 돌린다.
-  3. 실험의 구조가 쓸 [장치](Models.md#128-장치-선택)를 고를 수 있는지 본다. 사람이 고른 장치가 없거나, 환경 변수의 값이 틀렸거나, 장치를 물을 라이브러리를 열 수 없으면 `DeviceError`다. 실험이 아니라 설정이 틀린 것이라 시도로 세지 않는다. 세면 우연의 기준만 올라간다.
-  4. 시도를 적는다.
-  5. 새 프로세스(`spawn`)에서 시세를 열고 [run_walk_forward](Backtest.md#63-run_walk_forward)를 부른다. 경계를 정하는 날은 시도를 시작한 한국 날짜다.
-  6. 성공하면 [예측](#31-예측-파일)을 먼저 적고 결과를 적는다. 실패하면 오류를 적는다. 오류를 낸 실험은 `failed`이고, 예외를 내지 않고 시도를 돌려준다. 프로세스가 말없이 죽어도(메모리 부족 등) 종료 코드를 적고 `failed`다.
+  3. 실험이 지수 종가를 쓰면(`experiment.indexes`) 실행기를 만들 때 받은 `require_indexes`(지수 이름들을 받아 없으면 [MissingIndexError](Backtest.md#41-dailymarketdata)를 냄)로 저장소에 그 종가가 있는지 본다. 없으면 시도로 세지 않는다. 명령은 [require_stored_indexes](Backtest.md#44-storeddailymarketdata)를 넘긴다. `require_indexes`가 없으면 보지 않고, 없는 지수는 실험 프로세스 안에서 오류가 되어 실패한 시도로 남는다. `compare_calibration`과 [알파 검사](#54-알파-검사)도 시도나 검사를 적기 전에 같은 것을 본다.
+  4. 실험의 구조가 쓸 [장치](Models.md#128-장치-선택)를 고를 수 있는지 본다. 사람이 고른 장치가 없거나, 환경 변수의 값이 틀렸거나, 장치를 물을 라이브러리를 열 수 없으면 `DeviceError`다. 실험이 아니라 설정이 틀린 것이라 시도로 세지 않는다. 세면 우연의 기준만 올라간다.
+  5. 시도를 적는다.
+  6. 새 프로세스(`spawn`)에서 시세를 열고 [run_walk_forward](Backtest.md#63-run_walk_forward)를 부른다. 경계를 정하는 날은 시도를 시작한 한국 날짜다.
+  7. 성공하면 [예측](#31-예측-파일)을 먼저 적고 결과를 적는다. 실패하면 오류를 적는다. 오류를 낸 실험은 `failed`이고, 예외를 내지 않고 시도를 돌려준다. 프로세스가 말없이 죽어도(메모리 부족 등) 종료 코드를 적고 `failed`다.
 - `compare_calibration(proposal) -> `[CalibrationComparison](../../../src/roboframework/experiments/runner.py#CalibrationComparison): 실험 하나를 예측의 크기를 [맞춘 것과 맞추지 않은 것](Models.md#145-어디에-두고-어떻게-켜나)으로 돌려 견준다. 제안의 실험은 어느 쪽이어도 되고 나머지 하나를 만든다. 만들 수 없는 실험(매매할 수 없거나 학습 길이가 모자람)은 시도를 적기 전에 `ValueError`다. 연구 설정이 구조마다 켜고 끈 것은 여기서만 보지 않는다. 켤지를 정하려고 견주는 일이기 때문이다.
   1. 맞추지 않은 것, 맞춘 것의 순서로 저마다 새 프로세스에서 돌리고 시도를 적는다. 맞춘 것의 `parent`는 맞추지 않은 것의 실험 ID다. 앞의 것이 실패하면 뒤의 것은 돌리지 않는다.
   2. 같은 조건으로 이미 성공한 시도가 있으면 새 시도로 세지 않는다. 다만 지금의 시세와 코드로도 같은 예측이 나오는지 함께 보려고 다시 돌려 표를 얻는다. 다시 얻은 예측의 지문이 기록과 같은지 `plain_matches_record`와 `calibrated_matches_record`에 담는다. 거짓이면 그 사이에 시세, 씨앗, 장치 같은 것이 달라진 것이라, t값은 기록된 결과가 아니라 지금 얻은 예측의 것이다. 다시 돌리다 실패하거나, 두 번 여는 사이에 시세가 바뀌어 종목군이 다르면 `RuntimeError`다. 다시 부르면 된다.
@@ -230,9 +231,10 @@ src/roboframework/experiments/
 **실행** [screen](../../../src/roboframework/experiments/runner.py#ExperimentRunner.screen)`(request, *, reason, proposed_by) -> ScreeningAttempt`(실행기의 메서드). 실행기를 만들 때 `screenings: ScreeningJournal | None`을 받고, 없으면 `ValueError`다.
 
 1. 같은 요청을 같은 조건에서 이미 성공했으면 그것을 준다.
-2. 검사를 적는다.
-3. 새 프로세스에서 시세를 열고 `run_screening`을 부른다. 경계를 정하는 날은 시작한 한국 날짜다.
-4. 결과나 오류를 적는다. 사용자가 멈추면 검사는 `unfinished`로 남고 M에 든다.
+2. 알파가 쓰는 지수의 종가가 저장소에 있는지 [5.1](#51-실험-하나-돌리기)의 `require_indexes`로 본다. 없으면 검사로 세지 않는다.
+3. 검사를 적는다.
+4. 새 프로세스에서 시세를 열고 `run_screening`을 부른다. 경계를 정하는 날은 시작한 한국 날짜다.
+5. 결과나 오류를 적는다. 사용자가 멈추면 검사는 `unfinished`로 남고 M에 든다.
 
 **기준과 표시.** 볼 때마다 지금의 M으로 다시 계산한다.
 
@@ -265,7 +267,7 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 - `screenings`는 번호가 없으면 M과 검사마다 `number`, `status`, `quarter`, `candidate_count`, `reason`을, 번호가 있으면 그 검사를 `screen`과 같은 모양으로 출력한다.
 - `run`의 출력에는 `screening`(`tested_count`, `unscreened`)이 더 있다.
 - `ranking`은 지금 분기의 순위, M(`screening_tested_count`), 시도마다 검사하지 않은 통계량(`unscreened`), 시도마다 예측의 크기를 맞췄는지(`is_calibrated`)와 합친 시도의 번호(`members`), 시도 횟수, 우연의 기준과 넘었는지, 시도마다 쓴 장치와 장치가 섞였는지(`devices_differ`)를 JSON으로 출력한다.
-- 종료 코드: 성공 0(견주기는 통과하지 못해도 0), 실험이 실패하면 1(전략 견주기는 시도 하나라도 실패하면 1), 인자, 파일, 고른 장치, 구조마다 정한 크기 맞추기가 틀리거나 합칠 수 없는 시도, 견줄 수 없는 시도나 전략 파일이면 2. 2로 끝난 것은 시도로 세지 않는다.
+- 종료 코드: 성공 0(견주기는 통과하지 못해도 0), 실험이 실패하면 1(전략 견주기는 시도 하나라도 실패하면 1), 인자, 파일, 고른 장치, 구조마다 정한 크기 맞추기가 틀리거나, 실험이나 검사가 쓰는 지수의 종가가 저장소에 없거나 합칠 수 없는 시도, 견줄 수 없는 시도나 전략 파일이면 2. 2로 끝난 것은 시도로 세지 않는다.
 - 시도 기록의 파일이 하나라도 깨졌으면 모든 명령이 그 파일의 경로를 담은 한 줄 오류를 내고 2로 끝난다. 조용히 빼면 순위와 우연의 기준이 달라지기 때문이다. 사람이 그 파일을 고친 뒤 다시 돌린다.
 
 연구 설정 파일은 [ResearchSettings](Backtest.md#65-researchsettings)의 JSON이다. 비율은 예이고, 실제 값은 사람이 정한다. `calibrated_architectures`는 기준을 통과한 선형과 부스팅만 켠 것이고(E438), 작은 CNN(`small_cnn`)은 통과하지 못해 없다.

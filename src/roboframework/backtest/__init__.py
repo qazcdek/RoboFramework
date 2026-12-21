@@ -8,6 +8,7 @@ from .alpha_screening import (
     ScreeningRun,
     alpha_columns,
     find_screening_period,
+    required_indexes,
     run_screening,
 )
 from .base_universe import BASE_FEATURES, BASE_UNIVERSE
@@ -32,6 +33,7 @@ from .market_data import (
     DailyMarketData,
     DailyQuote,
     LockedDataError,
+    MissingIndexError,
     PastMarketData,
     estimate_share_factor,
 )
@@ -86,7 +88,7 @@ from .strategy_comparison import (
     compare_strategies,
     make_portfolio_strategies,
 )
-from .stored_data import MissingMarketDataError, StoredDailyMarketData
+from .stored_data import MissingMarketDataError, StoredDailyMarketData, require_stored_indexes
 from .tranches import TrancheSchedule
 from .validation import (
     FoldResult,
@@ -121,6 +123,7 @@ __all__ = [
     "HoldoutVerdict",
     "KellyReference",
     "LockedDataError",
+    "MissingIndexError",
     "MissingMarketDataError",
     "ModelStrategy",
     "PairAgreement",
@@ -164,6 +167,8 @@ __all__ = [
     "excess_correlation",
     "excess_returns",
     "find_screening_period",
+    "required_indexes",
+    "require_stored_indexes",
     "fingerprint_returns",
     "instrument_key",
     "make_daily_lines",

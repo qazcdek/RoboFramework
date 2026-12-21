@@ -2050,3 +2050,27 @@
   - 날짜: 2026-12-21
   - 작업: M2-T11
   - 주체: 리드 → data
+- E595 보고: M2-T11 data가 일봉 수집에 KOSPI200 종가 단계(`kospi200_close`)를 더해 처음에 2020-01-02부터 채우게 했다. 지수 종가의 첫 채우기는 약 51번 호출을 한 번의 실패 처리로 묶어, 한 번 거부되면 모두 다시 부른다고 알렸다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: data → 리드
+- E596 보고: M2-T11 backtest가 저장된 지수 종가를 학습·예측·알파 검사에 그날까지만 넘기고, 없는 지수는 시도로 세기 전에 알리게 했다. `named_index_closes`, `index_closes`, `MissingIndexError`, `require_stored_indexes` 등을 새 공개 인터페이스로 냈다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: backtest → 리드
+- E597 보고: 평가자가 M2-T11 data와 backtest를 모두 수락 권고했다. 수집 상태가 새 단계 `kospi200_close`의 멈춤을 읽지 않는 빈틈(`services/collection_jobs.py`의 `STAGE_LABELS`)을 infra의 일로 짚었다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: evaluator → 리드
+- E598 사용자 결정: KOSPI200 수집 단계 `kospi200_close`와 저장 이름 `"KOSPI200"`, 백테스트의 `named_index_closes`·`index_closes`·`MissingIndexError`·`require_stored_indexes`, 지수가 없으면 종료 코드 2로 끝나고 시도로 세지 않는 것을 그대로 확정한다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: 사용자 → 리드
+- E599 수락: M2-T11 data의 KOSPI200 종가 수집과 backtest의 지수 종가 연결.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: 리드 → data
+- E600 맡김: 수집 상태가 KOSPI200 단계의 멈춤을 보이게 하는 일을 infra에 맡겼다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: 리드 → infra

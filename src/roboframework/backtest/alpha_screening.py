@@ -9,6 +9,7 @@ from datetime import date
 from typing import cast
 
 from roboframework.features import (
+    Feature,
     PartChoice,
     PartKind,
     StockFeature,
@@ -71,6 +72,24 @@ def alpha_columns(alphas: Sequence[PartChoice]) -> tuple[str, ...]:
     if len(set(names)) != len(names):
         raise ValueError(f"alphas must not repeat, got columns {names}")
     return tuple(names)
+
+
+def required_indexes(features: Sequence[PartChoice]) -> tuple[str, ...]:
+    """통계량들이 종가를 쓰는 지수의 이름. 이름순이고 겹치지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
+    """
+    return tuple(
+        sorted(
+            {
+                name
+                for choice in features
+                for name in cast(Feature, find_part(PartKind.FEATURE, choice.name)).indexes(
+                    choice.params
+                )
+            }
+        )
+    )
 
 
 def find_screening_period(
@@ -149,6 +168,7 @@ def run_screening(
         find_part(PartKind.FEATURE, choice.name).uses_full_bars(choice.params) for choice in choices
     ) or part.buys_at_next_open
     series = visible.daily_series(full_bars=full_bars)
+    names = required_indexes(choices)
     features = compute_selected_features(
         trading_days,
         series,
@@ -156,6 +176,7 @@ def run_screening(
         universe=BASE_UNIVERSE,
         features=choices,
         horizon_days=horizon_days,
+        indexes=visible.index_closes(names) if names else None,
     )
     compute = compute_future_open_returns if part.buys_at_next_open else compute_future_returns
     returns = compute(

@@ -12,11 +12,17 @@ from pathlib import Path
 
 import pytest
 
-from roboframework.backtest import ResearchSettings, StoredDailyMarketData
+from roboframework.backtest import (
+    MissingIndexError,
+    ResearchSettings,
+    StoredDailyMarketData,
+    require_stored_indexes,
+)
 from roboframework.experiments import (
     AttemptStatus,
     ExperimentJournal,
     ExperimentRunner,
+    Proposal,
     ScreeningJournal,
     ScreeningRequest,
     read_request,
@@ -227,3 +233,51 @@ def test_proposal_is_written_before_measuring(
         runner_without.screen(
             ScreeningRequest(alphas=(MOMENTUM,), target=FIVE), reason="r", proposed_by="u"
         )
+
+
+REGIME = PartChoice("volatility_x_return", {"market_days": 5, "days": 5, "index": "KOSPI200"})
+
+
+def test_missing_index_is_found_before_counting(
+    make: Callable,
+    experiment: Callable,
+    short: ResearchSettings,
+    data_dir: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """실험이나 검사가 쓰는 지수의 종가가 저장소에 없으면 시도와 검사로 세지 않고 2로 끝난다.
+
+    @doc: knowledge/semantic/design/Experiments.md#51-실험-하나-돌리기
+    """
+    runner = ExperimentRunner(
+        journal=ExperimentJournal(tmp_path / "journal"),
+        settings=short,
+        load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)),
+        clock=lambda: NOW,
+        screenings=ScreeningJournal(tmp_path / "screenings"),
+        require_indexes=functools.partial(require_stored_indexes, data_dir, end=date(2025, 1, 10)),
+    )
+    chosen = experiment(
+        features=(MOMENTUM, PartChoice("trading_value", {"days": 5}), REGIME)
+    )
+    with pytest.raises(MissingIndexError, match="KOSPI200"):
+        runner.run(Proposal(experiment=chosen, reason="r", proposed_by="u"))
+    with pytest.raises(MissingIndexError, match="KOSPI200"):
+        runner.screen(ScreeningRequest(alphas=(REGIME,), target=FIVE), reason="r", proposed_by="u")
+    assert ExperimentJournal(tmp_path / "journal").count() == 0
+    assert ScreeningJournal(tmp_path / "screenings").count() == 0
+
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(short.to_json(), encoding="utf-8")
+    write_experiment(chosen, tmp_path / "regime.json")
+    arguments = [
+        "run", str(tmp_path / "regime.json"),
+        "--journal-dir", str(tmp_path / "journal"),
+        "--settings", str(settings_path),
+        "--data-dir", str(data_dir),
+        "--reason", "r",
+    ]  # fmt: skip
+    assert main(arguments) == 2
+    assert "KOSPI200" in capsys.readouterr().err
+    assert ExperimentJournal(tmp_path / "journal").count() == 0

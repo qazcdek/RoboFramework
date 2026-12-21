@@ -4,17 +4,12 @@
 
 ## 맡긴 일
 
-### M2-T11 → data
-- 목표: 장세 지표가 쓸 KOSPI200 지수 종가를 KOSPI 종가처럼 날마다 쌓고, 과거(시세를 쌓기 시작한 2020-01-02부터)도 채운다(E580, E589).
-- 범위: data의 쓰는 곳 안에서 `Data*.md`를 먼저 고치고 `collector/`, `storage/`와 그 테스트를 고친다. 지금 일봉 수집의 지수 종가(`index_close`, `IndexCloseStore`의 `"KOSPI"`)와 같은 길로 `"KOSPI200"`을 더한다. connectors가 만든 `KisMarketDataSource.get_index_closes(KisIndexSeries.KOSPI200, start, end)`(또는 `get_kospi200_closes`)를 쓴다. 수집 서비스(`services/`)를 고쳐야 하면 막힘으로 올린다. 고칠 파일 예: `src/roboframework/collector/daily_bars.py`.
-- 완료 조건: (1) 설계에 KOSPI200 종가의 저장 이름(`IndexCloseStore`의 지수 이름 `"KOSPI200"`), 빠진 날을 찾아 채우는 방법, 장이 끝난 날까지만 부르는 것을 적는다. (2) 수집이 KOSPI와 KOSPI200을 함께 쌓고, 처음 돌 때 2020-01-02부터 빠진 날을 채운다. 실패 처리는 지금의 지수 종가와 같다. (3) 지금 쌓인 KOSPI 종가와 다른 수집의 동작은 그대로다. (4) 가짜 공급원으로 테스트한다. 진짜 서버는 부르지 않는다. (5) `projinit check`가 모두 통과한다.
-- 참고: E580, E589, `Data.md`, `Connectors.md` 6.1.11, 공유 요약 "무위험 수익률의 약속"과 "새 저장소의 약속"(`IndexCloseStore`).
-
-### M2-T11 → backtest
-- 목표: 실험이 장세 부품을 쓰면, 저장된 지수 종가(`IndexCloseStore`의 `"KOSPI200"` 등)를 읽어 models가 정한 모양으로 통계량 계산에 넘긴다(E589).
-- 범위: backtest의 쓰는 곳 안에서 `Backtest.md`를 먼저 고치고 `backtest/`, `experiments/`와 그 테스트를 고친다. models가 정한 모양: `Experiment.indexes`(필요한 지수 이름), `compute_experiment_features`와 `train_experiment`의 `indexes: Mapping[str, Mapping[date, Decimal]]` 인자. 고칠 파일 예: `src/roboframework/backtest/stored_data.py`, `src/roboframework/backtest/validation.py`, `src/roboframework/backtest/predictions.py`.
-- 완료 조건: (1) 설계에 지수 종가를 어디서 읽어 어떻게 넘기는지와 그날까지의 값만 넘긴다는 것을 적는다. (2) 학습, 예측, 알파 검사의 통계량 계산이 실험에 필요한 지수의 종가를 그날(또는 잠긴 날 앞)까지만 넘긴다. 잠긴 기간의 값을 읽지 않는다는 테스트가 있다. (3) 지수를 쓰지 않는 실험의 결과는 그대로다(옛 값 테스트가 통과). (4) 필요한 지수가 저장소에 없으면 시도로 세기 전에 알아보기 쉬운 오류를 낸다. (5) `projinit check`가 모두 통과한다. 진짜 `private/`의 시도 기록에 시도를 더하지 않는다.
-- 참고: E589, `Features.md` 8.1, 10절, `Models.md` 11.13절, `Backtest.md` 4.4절(`StoredDailyMarketData`).
+### M2-T11 → infra
+- 목표: 일봉 수집에 새로 생긴 KOSPI200 종가 단계(`kospi200_close`, E598)의 멈춤과 실패가 `status`에 보이게 한다.
+- 범위: infra의 쓰는 곳 안에서 고친다. 고칠 파일 예: `src/roboframework/services/collection_jobs.py`의 `STAGE_LABELS[CollectionJob.DAILY_BARS]`에 `"kospi200_close": "코스피200 종가"`를 더하고, 필요하면 `Deploy.md`의 단계 목록과 테스트를 맞춘다. 동작은 바꾸지 않는다.
+- 완료 조건: (1) `status`가 `kospi200_close`의 멈춤 기록을 읽어 "코스피200 종가"라는 이름으로 보인다는 테스트가 있다. (2) `projinit check`가 모두 통과한다.
+- 평가: 간단
+- 참고: E597, E598, `Data.md` 8.3절(단계 이름), `Deploy.md` 8.6절(상태 보기).
 
 ## 공유 요약
 
