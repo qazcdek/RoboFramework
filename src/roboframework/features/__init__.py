@@ -11,6 +11,7 @@ from .history import StockHistory
 from .parts import (
     DataKind,
     Feature,
+    FittedFeature,
     Parameters,
     ParameterSpec,
     Part,
@@ -25,6 +26,7 @@ from .parts import (
     find_part,
     register_part,
 )
+from .pairs import PairForm, daily_slope, pair_values, standard_ranks
 from .past import compute_features
 from .selected import compute_selected_features
 from .sequence import FeatureValue, FloatSequence
@@ -83,9 +85,11 @@ __all__ = [
     "Feature",
     "FeatureDay",
     "FeatureValue",
+    "FittedFeature",
     "FloatSequence",
     "Formula",
     "FormulaError",
+    "PairForm",
     "ParameterSpec",
     "Parameters",
     "Part",
@@ -102,9 +106,12 @@ __all__ = [
     "calendar_days",
     "compute_features",
     "compute_selected_features",
+    "daily_slope",
     "find_part",
+    "pair_values",
     "parse_formula",
     "register_part",
     "risk_free_name",
     "risk_premium_name",
+    "standard_ranks",
 ]

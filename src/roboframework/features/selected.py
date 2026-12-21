@@ -15,6 +15,7 @@ from .history import StockHistory, StockTrack
 from .market_track import MarketTrack
 from .parts import (
     Feature,
+    FittedFeature,
     PartChoice,
     PartKind,
     SequenceFeature,
@@ -76,6 +77,9 @@ class _Selection:
         self._shared = []
         for choice in features:
             feature = cast(Feature, find_part(PartKind.FEATURE, choice.name))
+            # 학습 자료로 맞추는 통계량은 시세에서 계산하지 않고 모델이 계산한다.
+            if isinstance(feature, FittedFeature):
+                continue
             item = (feature, choice.params, feature.column(choice.params), feature.window(choice.params))
             is_stock = isinstance(feature, StockFeature | SequenceFeature)
             (self._stock if is_stock else self._shared).append(item)

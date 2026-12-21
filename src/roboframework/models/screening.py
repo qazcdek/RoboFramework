@@ -1,0 +1,566 @@
+"""알파의 검사: 쌍으로 후보를 만들고 다섯 검사를 잰다. 날마다의 통계량과 앞으로의 수익률만 받는다.
+
+@doc: knowledge/semantic/design/Models.md#138-검사의-공개-인터페이스
+"""
+
+import math
+import random
+import statistics
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from itertools import combinations
+from statistics import NormalDist
+
+from roboframework.features import PairForm, daily_slope, pair_values, standard_ranks
+from roboframework.market import Instrument
+
+from ._time_blocks import split_time_blocks
+
+OVERLAP = 0.7
+SAME = 0.99
+_MIN_ROWS = 10
+_BINS = 5
+_LEVEL = 0.05
+_MAX_PERSISTENCE = 0.99
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DailyMean:
+    """날마다의 값의 평균과, 겹치는 날의 자기상관만큼 깎은 t값.
+
+    @doc: knowledge/semantic/design/Models.md#132-검사-항목
+    """
+
+    mean: float
+    t: float
+    day_count: int
+    effective_count: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PairLine:
+    """쌍 후보의 두 기울기. 어느 쪽이든 t값의 크기가 1보다 작으면 선이 흔들린다.
+
+    @doc: knowledge/semantic/design/Models.md#134-선을-맞추고-실험에-넣는-방법
+    """
+
+    first: str
+    second: str
+    form: PairForm
+    first_slope: DailyMean
+    second_slope: DailyMean
+
+    @property
+    def is_unstable(self) -> bool:
+        """선이 흔들림."""
+        return abs(self.first_slope.t) < 1 or abs(self.second_slope.t) < 1
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CandidateResult:
+    """후보 하나의 검사 1과 4, 가짜 알파로 구한 기준의 배율.
+
+    @doc: knowledge/semantic/design/Models.md#138-검사의-공개-인터페이스
+    """
+
+    name: str
+    is_base: bool
+    pair: PairLine | None
+    power: DailyMean
+    null_scale: float
+    persistence: float
+    adjusted_power: DailyMean | None
+
+    @property
+    def in_parents(self) -> bool:
+        """`prediction_gap`이라 기본 지표를 뺀 예측력 대신 "부모에 들어 있음"으로 적는다."""
+        return self.pair is not None and self.pair.form is PairForm.PREDICTION_GAP
+
+    def required_t(self, tested: int) -> float:
+        """서로 다른 후보 tested개를 시험했을 때 넘어야 하는 t값의 크기."""
+        return self.null_scale * required_z(tested)
+
+    def passes(self, tested: int) -> bool:
+        """예측력의 t값이 기준을 넘으면 참. 넘지 못해도 "우연으로도 설명된다"는 표시일 뿐이다."""
+        return abs(self.power.t) >= self.required_t(tested)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TwistedCorrelation:
+    """검사 5: 틀어진 자료만의 상관과 같은 관계를 넣은 가짜 자료의 상관, 그 차이.
+
+    @doc: knowledge/semantic/design/Models.md#132-검사-항목
+    """
+
+    actual: float
+    fake: float
+    difference: DailyMean
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Comparison:
+    """후보 둘의 검사 2, 3, 5.
+
+    @doc: knowledge/semantic/design/Models.md#138-검사의-공개-인터페이스
+    """
+
+    first: str
+    second: str
+    value_correlation: float
+    power_correlation: float | None
+    twisted: TwistedCorrelation | None
+
+    @property
+    def overlaps(self) -> bool:
+        """값의 순위 상관이 0.7 이상."""
+        return self.value_correlation >= OVERLAP
+
+    @property
+    def is_same(self) -> bool:
+        """값의 순위 상관이 0.99 이상이라 사실상 같은 알파."""
+        return self.value_correlation >= SAME
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Screening:
+    """검사 하나의 결과 값.
+
+    @doc: knowledge/semantic/design/Models.md#138-검사의-공개-인터페이스
+    """
+
+    first_day: date
+    last_day: date
+    day_count: int
+    answer_days: int
+    candidates: tuple[CandidateResult, ...]
+    comparisons: tuple[Comparison, ...]
+
+
+def required_z(tested: int) -> float:
+    """양쪽 5%를 시험한 후보의 수로 나눈 표준정규분포의 값.
+
+    @doc: knowledge/semantic/design/Models.md#132-검사-항목
+    """
+    if isinstance(tested, bool) or not isinstance(tested, int):
+        raise TypeError(f"tested must be int, got {type(tested).__name__}")
+    if tested < 1:
+        raise ValueError(f"tested must be at least 1, got {tested}")
+    return NormalDist().inv_cdf(1 - 0.025 / tested)
+
+
+def daily_mean(values: Sequence[float], lag: int) -> DailyMean:
+    """평균과, 뒤로 lag일까지의 자기공분산을 Bartlett 가중으로 더한 분산(Newey-West)의 t값.
+
+    @doc: knowledge/semantic/design/Models.md#132-검사-항목
+    """
+    count = len(values)
+    if count == 0:
+        return DailyMean(mean=0.0, t=0.0, day_count=0, effective_count=0.0)
+    mean = math.fsum(values) / count
+    centered = [value - mean for value in values]
+    base = math.fsum(value * value for value in centered) / count
+    total = base
+    for k in range(1, min(lag, count - 1) + 1):
+        weight = 1 - k / (lag + 1)
+        total += 2 * weight * math.sumprod(centered[k:], centered[:-k]) / count
+    # 음의 자기상관이 커서 0 이하가 되면 깎지 않는다.
+    if total <= 0:
+        total = base
+    if total == 0:
+        return DailyMean(mean=mean, t=0.0, day_count=count, effective_count=float(count))
+    return DailyMean(
+        mean=mean,
+        t=mean / math.sqrt(total / count),
+        day_count=count,
+        effective_count=count * base / total,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Day:
+    instruments: tuple[Instrument, ...]
+    scores: Mapping[str, list[float]]
+    answers: list[float]
+    volatility: list[float]
+
+
+def screen_alphas(
+    features: Mapping[date, Mapping[Instrument, Mapping[str, object]]],
+    returns: Mapping[date, Mapping[Instrument, float]],
+    *,
+    alphas: Sequence[str],
+    base: Sequence[str],
+    volatility: str,
+    answer_days: int,
+    make_pairs: bool = True,
+    fake_alphas: int = 50,
+    fake_answers: int = 40,
+    seed: int = 0,
+) -> Screening:
+    """알파와 기본 지표, 그 쌍을 다섯 검사로 잰다.
+
+    @doc: knowledge/semantic/design/Models.md#138-검사의-공개-인터페이스
+    """
+    for value, name in (
+        (answer_days, "answer_days"),
+        (fake_alphas, "fake_alphas"),
+        (fake_answers, "fake_answers"),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{name} must be int, got {type(value).__name__}")
+        if value < 1:
+            raise ValueError(f"{name} must be at least 1, got {value}")
+    names = list(dict.fromkeys([*alphas, *base]))
+    if not alphas or any(not isinstance(name, str) for name in names):
+        raise ValueError("alphas must name at least one column")
+    if not isinstance(volatility, str):
+        raise TypeError(f"volatility must be str, got {type(volatility).__name__}")
+    days, dates = _days(features, returns, list(dict.fromkeys([*names, volatility])), volatility)
+    blocks = split_time_blocks(len(days), answer_days)
+    lag = 2 * answer_days
+    base_set = set(base)
+    candidates: dict[str, list[list[float]]] = {name: [day.scores[name] for day in days] for name in names}
+    lines: dict[str, PairLine] = {}
+    parents: dict[str, tuple[str, str]] = {}
+    if make_pairs:
+        slopes = {
+            name: [daily_slope(day.scores[name], day.answers) for day in days] for name in names
+        }
+        for first, second in combinations(sorted(names), 2):
+            for form in PairForm:
+                key = f"pair_{form.value}_{first}_vs_{second}"
+                candidates[key] = _pair_scores(days, blocks, slopes, first, second, form)
+                parents[key] = (first, second)
+                lines[key] = PairLine(
+                    first=first,
+                    second=second,
+                    form=form,
+                    first_slope=daily_mean(slopes[first], lag),
+                    second_slope=daily_mean(slopes[second], lag),
+                )
+    powers = {
+        key: [daily_slope(scores, day.answers) for scores, day in zip(values, days, strict=True)]
+        for key, values in candidates.items()
+    }
+    persistence = {key: _persistence(days, values) for key, values in candidates.items()}
+    scales = _null_scales(days, sorted(set(map(_level, persistence.values()))), fake_alphas, lag, seed)
+    results = []
+    for key, values in candidates.items():
+        pair = lines.get(key)
+        adjusted = None
+        if key not in base_set and not (pair is not None and pair.form is PairForm.PREDICTION_GAP):
+            controls = [name for name in base if name != key]
+            if key in parents:
+                controls += [name for name in parents[key] if name not in controls]
+            adjusted = _adjusted_power(days, values, controls, lag)
+        results.append(
+            CandidateResult(
+                name=key,
+                is_base=key in base_set,
+                pair=pair,
+                power=daily_mean(powers[key], lag),
+                null_scale=scales[_level(persistence[key])],
+                persistence=persistence[key],
+                adjusted_power=adjusted,
+            )
+        )
+    comparisons = [
+        Comparison(
+            first=one,
+            second=other,
+            value_correlation=statistics.fmean(
+                daily_slope(x, y) for x, y in zip(candidates[one], candidates[other], strict=True)
+            ),
+            power_correlation=_pearson(powers[one], powers[other]),
+            twisted=(
+                _twisted(days, one, other, fake_answers, lag, seed)
+                if one not in parents and other not in parents
+                else None
+            ),
+        )
+        for one, other in _compared(names, parents)
+    ]
+    return Screening(
+        first_day=dates[0],
+        last_day=dates[-1],
+        day_count=len(days),
+        answer_days=answer_days,
+        candidates=tuple(results),
+        comparisons=tuple(comparisons),
+    )
+
+
+def _days(
+    features: Mapping[date, Mapping[Instrument, Mapping[str, object]]],
+    returns: Mapping[date, Mapping[Instrument, float]],
+    columns: Sequence[str],
+    volatility: str,
+) -> tuple[list[_Day], list[date]]:
+    """모든 열과 정답이 있는 종목만 남긴 날. 종목이 너무 적은 날은 뺀다."""
+    days, dates = [], []
+    for day in sorted(set(features) & set(returns)):
+        lines = []
+        for instrument in sorted(features[day], key=lambda item: item.symbol):
+            row = features[day][instrument]
+            answer = returns[day].get(instrument)
+            values = [row.get(column) for column in columns]
+            if _is_number(answer) and all(map(_is_number, values)):
+                lines.append((instrument, [float(v) for v in values], float(answer)))
+        if len(lines) < _MIN_ROWS:
+            continue
+        scores = {
+            column: standard_ranks([values[index] for _, values, _ in lines])
+            for index, column in enumerate(columns)
+        }
+        days.append(
+            _Day(
+                instruments=tuple(instrument for instrument, _, _ in lines),
+                scores=scores,
+                answers=standard_ranks([answer for _, _, answer in lines]),
+                volatility=[values[columns.index(volatility)] for _, values, _ in lines],
+            )
+        )
+        dates.append(day)
+    return days, dates
+
+
+def _is_number(value: object) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, int | float)
+        and math.isfinite(value)
+    )
+
+
+def _pair_scores(
+    days: Sequence[_Day],
+    blocks: Sequence,
+    slopes: Mapping[str, list[float]],
+    first: str,
+    second: str,
+    form: PairForm,
+) -> list[list[float]]:
+    """네 토막마다 나머지 셋(앞뒤로 정답까지의 날을 띄움)에서 맞춘 선으로 그 토막의 값을 낸다."""
+    result: list[list[float]] = [[] for _ in days]
+    for block in blocks:
+        first_slope = statistics.fmean(slopes[first][number] for number in block.learning)
+        second_slope = statistics.fmean(slopes[second][number] for number in block.learning)
+        for number in block.stopping:
+            day = days[number]
+            if first_slope == 0 and second_slope == 0:
+                result[number] = [0.0] * len(day.answers)
+                continue
+            values = pair_values(
+                form, first_slope, second_slope, day.scores[first], day.scores[second]
+            )
+            result[number] = standard_ranks(values)
+    return result
+
+
+def _persistence(days: Sequence[_Day], values: Sequence[list[float]]) -> float:
+    """이웃한 날 사이에 같은 종목들의 점수가 닮은 정도(상관의 평균)."""
+    correlations = []
+    for number in range(1, len(days)):
+        before = dict(zip(days[number - 1].instruments, values[number - 1], strict=True))
+        pairs = [
+            (before[item], value)
+            for item, value in zip(days[number].instruments, values[number], strict=True)
+            if item in before
+        ]
+        correlation = _pearson([a for a, _ in pairs], [b for _, b in pairs])
+        if correlation is not None:
+            correlations.append(correlation)
+    return statistics.fmean(correlations) if correlations else 0.0
+
+
+def _level(persistence: float) -> float:
+    clipped = min(max(persistence, 0.0), _MAX_PERSISTENCE)
+    return round(round(clipped / _LEVEL) * _LEVEL, 2)
+
+
+def _null_scales(
+    days: Sequence[_Day], levels: Sequence[float], count: int, lag: int, seed: int
+) -> dict[float, float]:
+    """이웃한 날의 닮음이 같고 정답과 관계없는 가짜 알파 count개의 t값이 흩어진 크기.
+
+    알파의 닮음이 정답의 겹침과 만나 t값이 부푸는 만큼을 잰다. 진짜 알파의 t값을 이것으로 견준다.
+    """
+    scales = {}
+    for level in levels:
+        rng = random.Random(f"{seed}-{level}")
+        squares = []
+        noise = math.sqrt(1 - level * level)
+        for _ in range(count):
+            state: dict[Instrument, float] = {}
+            powers = []
+            for day in days:
+                state = {
+                    item: level * state[item] + noise * rng.gauss(0, 1)
+                    if item in state
+                    else rng.gauss(0, 1)
+                    for item in day.instruments
+                }
+                scores = standard_ranks([state[item] for item in day.instruments])
+                powers.append(daily_slope(scores, day.answers))
+            squares.append(daily_mean(powers, lag).t ** 2)
+        scale = math.sqrt(statistics.fmean(squares))
+        scales[level] = scale if scale > 0 else 1.0
+    return scales
+
+
+def _adjusted_power(
+    days: Sequence[_Day], values: Sequence[list[float]], controls: Sequence[str], lag: int
+) -> DailyMean:
+    """날마다 기본 지표(쌍이면 부모도)와 그 제곱으로 설명되는 몫을 빼고 남은 것의 예측력."""
+    powers = []
+    for day, scores in zip(days, values, strict=True):
+        regressors = [[1.0] * len(scores)]
+        for name in controls:
+            regressors.append(day.scores[name])
+            regressors.append([value * value for value in day.scores[name]])
+        residual = _residual(scores, regressors)
+        if residual is None:
+            continue
+        correlation = _pearson(residual, day.answers)
+        if correlation is not None:
+            powers.append(correlation)
+    return daily_mean(powers, lag)
+
+
+def _residual(target: Sequence[float], regressors: Sequence[Sequence[float]]) -> list[float] | None:
+    """최소제곱으로 설명하고 남은 것. 설명하는 값이 서로 겹쳐 풀 수 없으면 None."""
+    size = len(regressors)
+    matrix = [[math.sumprod(a, b) for b in regressors] for a in regressors]
+    rows = [[*row, math.sumprod(a, target)] for row, a in zip(matrix, regressors, strict=True)]
+    for i in range(size):
+        pivot = max(range(i, size), key=lambda r: abs(rows[r][i]))
+        rows[i], rows[pivot] = rows[pivot], rows[i]
+        if abs(rows[i][i]) <= 1e-9 * max(1.0, matrix[i][i]):
+            return None
+        for lower in range(i + 1, size):
+            ratio = rows[lower][i] / rows[i][i]
+            rows[lower] = [a - ratio * b for a, b in zip(rows[lower], rows[i], strict=True)]
+    solution = [0.0] * size
+    for i in reversed(range(size)):
+        known = math.sumprod(rows[i][i + 1 : size], solution[i + 1 :])
+        solution[i] = (rows[i][size] - known) / rows[i][i]
+    return [
+        value - math.sumprod(solution, [column[n] for column in regressors])
+        for n, value in enumerate(target)
+    ]
+
+
+def _pearson(one: Sequence[float], other: Sequence[float]) -> float | None:
+    """피어슨 상관. 줄이 셋보다 적거나 한쪽이 모두 같으면 None."""
+    if len(one) < 3:
+        return None
+    first, second = statistics.fmean(one), statistics.fmean(other)
+    x = [value - first for value in one]
+    y = [value - second for value in other]
+    size = math.sumprod(x, x) * math.sumprod(y, y)
+    if size <= 0:
+        return None
+    return math.sumprod(x, y) / math.sqrt(size)
+
+
+def _compared(names: Sequence[str], parents: Mapping[str, tuple[str, str]]) -> list[tuple[str, str]]:
+    """알파와 기본 지표끼리 모두, 쌍 후보는 알파·기본 지표 모두와 같은 부모의 다른 쌍 후보와 견준다."""
+    pairs = list(combinations(names, 2))
+    seen = set(pairs)
+    for key, family in parents.items():
+        for name in names:
+            pairs.append((key, name))
+        for other, other_family in parents.items():
+            if other != key and other_family == family and (other, key) not in seen:
+                pairs.append((key, other))
+                seen.add((key, other))
+    return pairs
+
+
+def _twisted(
+    days: Sequence[_Day], one: str, other: str, count: int, lag: int, seed: int
+) -> TwistedCorrelation:
+    """검사 5. 같은 관계와 변동성에 따른 오차의 크기를 남긴 가짜 정답 count개와 견준다."""
+    actual = _twisted_daily(days, one, other, [day.answers for day in days])
+    rng = random.Random(f"{seed}-{one}-{other}")
+    first_weight, second_weight = _two_slopes(days, one, other)
+    fakes: list[list[float | None]] = []
+    for _ in range(count):
+        answers = []
+        for day in days:
+            fitted = [
+                first_weight * x + second_weight * y
+                for x, y in zip(day.scores[one], day.scores[other], strict=True)
+            ]
+            errors = [answer - value for answer, value in zip(day.answers, fitted, strict=True)]
+            shuffled = _shuffle_in_bins(errors, day.volatility, rng)
+            answers.append(
+                standard_ranks([value + error for value, error in zip(fitted, shuffled, strict=True)])
+            )
+        fakes.append(_twisted_daily(days, one, other, answers))
+    differences, real, fake = [], [], []
+    for number, value in enumerate(actual):
+        drawn = [series[number] for series in fakes if series[number] is not None]
+        if value is None or not drawn:
+            continue
+        average = statistics.fmean(drawn)
+        differences.append(value - average)
+        real.append(value)
+        fake.append(average)
+    return TwistedCorrelation(
+        actual=statistics.fmean(real) if real else 0.0,
+        fake=statistics.fmean(fake) if fake else 0.0,
+        difference=daily_mean(differences, lag),
+    )
+
+
+def _twisted_daily(
+    days: Sequence[_Day], one: str, other: str, answers: Sequence[Sequence[float]]
+) -> list[float | None]:
+    """날마다, 하나라도 틀어진 줄에서 두 알파의 상관."""
+    slopes = {name: _pooled_slope(days, name, answers) for name in (one, other)}
+    result: list[float | None] = []
+    for day, answer in zip(days, answers, strict=True):
+        twisted = [False] * len(answer)
+        for name in (one, other):
+            misses = [abs(y - slopes[name] * x) for x, y in zip(day.scores[name], answer, strict=True)]
+            middle = statistics.median(misses)
+            twisted = [flag or miss > middle for flag, miss in zip(twisted, misses, strict=True)]
+        chosen = [n for n, flag in enumerate(twisted) if flag]
+        result.append(
+            _pearson([day.scores[one][n] for n in chosen], [day.scores[other][n] for n in chosen])
+        )
+    return result
+
+
+def _pooled_slope(days: Sequence[_Day], name: str, answers: Sequence[Sequence[float]]) -> float:
+    top = math.fsum(math.sumprod(day.scores[name], answer) for day, answer in zip(days, answers, strict=True))
+    bottom = math.fsum(math.sumprod(day.scores[name], day.scores[name]) for day in days)
+    return top / bottom if bottom else 0.0
+
+
+def _two_slopes(days: Sequence[_Day], one: str, other: str) -> tuple[float, float]:
+    """두 알파로 정답을 함께 설명하는 계수(모든 날을 묶은 최소제곱)."""
+    xx = math.fsum(math.sumprod(d.scores[one], d.scores[one]) for d in days)
+    yy = math.fsum(math.sumprod(d.scores[other], d.scores[other]) for d in days)
+    xy = math.fsum(math.sumprod(d.scores[one], d.scores[other]) for d in days)
+    xa = math.fsum(math.sumprod(d.scores[one], d.answers) for d in days)
+    ya = math.fsum(math.sumprod(d.scores[other], d.answers) for d in days)
+    determinant = xx * yy - xy * xy
+    if determinant <= 1e-12 * max(xx * yy, 1.0):
+        return (xa / xx if xx else 0.0), 0.0
+    return (xa * yy - ya * xy) / determinant, (ya * xx - xa * xy) / determinant
+
+
+def _shuffle_in_bins(errors: Sequence[float], volatility: Sequence[float], rng: random.Random) -> list[float]:
+    """같은 날 변동성이 비슷한 종목끼리(다섯 묶음) 오차를 섞는다."""
+    order = sorted(range(len(errors)), key=lambda n: (volatility[n], n))
+    result = list(errors)
+    for bin_number in range(_BINS):
+        members = order[len(order) * bin_number // _BINS : len(order) * (bin_number + 1) // _BINS]
+        values = [errors[n] for n in members]
+        rng.shuffle(values)
+        for n, value in zip(members, values, strict=True):
+            result[n] = value
+    return result

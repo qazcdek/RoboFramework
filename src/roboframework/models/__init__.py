@@ -81,6 +81,17 @@ from .portfolio_strategies import (
 from .rank_architectures import RankLinear, RankLinearFit, RankLinearWithAverage
 from .rank_linear import UNMEASURED_CONFIDENCE, RankLinearModel
 from .risk_premium import RiskPremiumModel
+from .screening import (
+    CandidateResult,
+    Comparison,
+    DailyMean,
+    PairLine,
+    Screening,
+    TwistedCorrelation,
+    daily_mean,
+    required_z,
+    screen_alphas,
+)
 from .small_cnn import SmallCnn, SmallCnnFit
 from .top_equal import TopEqualWeightPolicy
 from .training import (
@@ -102,8 +113,11 @@ __all__ = [
     "BoostedTreesFit",
     "Calibration",
     "CalibrationError",
+    "CandidateResult",
     "ChoiceHyperparameter",
+    "Comparison",
     "CostAwareTopEqualStrategy",
+    "DailyMean",
     "DataRequirement",
     "DecisionReason",
     "Device",
@@ -132,6 +146,7 @@ __all__ = [
     "ModelManifest",
     "Moving",
     "Observation",
+    "PairLine",
     "PartCheckError",
     "Period",
     "PortfolioDecision",
@@ -147,6 +162,7 @@ __all__ = [
     "RankLinearWithAverage",
     "Rebalance",
     "RiskPremiumModel",
+    "Screening",
     "SmallCnn",
     "SmallCnnFit",
     "StockShare",
@@ -155,6 +171,7 @@ __all__ = [
     "TradeCosts",
     "TradingPolicy",
     "TradingPolicyStrategy",
+    "TwistedCorrelation",
     "UncalibratedUse",
     "UniverseReturnError",
     "UniverseReturnFit",
@@ -167,6 +184,7 @@ __all__ = [
     "compute_experiment_features",
     "compute_experiment_future_returns",
     "correlate_predictions",
+    "daily_mean",
     "experiment_from_json",
     "experiment_to_json",
     "load_experiment_model",
@@ -178,8 +196,10 @@ __all__ = [
     "measure_universe_return_error",
     "read_experiment",
     "read_manifest",
+    "required_z",
     "save_experiment_model",
     "save_model",
+    "screen_alphas",
     "train_experiment",
     "train_rank_linear_model",
     "train_risk_premium_model",

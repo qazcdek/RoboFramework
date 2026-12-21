@@ -15,6 +15,7 @@ from roboframework.features import (
     ColumnScope,
     DataKind,
     Feature,
+    FittedFeature,
     ParameterSpec,
     Part,
     PartChoice,
@@ -91,6 +92,7 @@ class Experiment:
         names = [require_name(column.name, "column name") for column in self.columns]
         if len(set(names)) != len(names):
             raise ValueError(f"features must not repeat, got columns {names}")
+        self._check_fitted_features()
         self._require_features(self._target, self.target)
         self._require_features(self._architecture, self.architecture)
         self._architecture.check_columns(self.columns, self.architecture.params)
@@ -117,6 +119,20 @@ class Experiment:
             raise ValueError(
                 f"calibration needs training_days of at least {needed}, got {self.training_days}"
             )
+
+    def _check_fitted_features(self) -> None:
+        observed = {
+            column.name for column in self.observed_columns if column.scope is ColumnScope.STOCK
+        }
+        for choice in self.fitted_features:
+            feature = cast(FittedFeature, find_part(PartKind.FEATURE, choice.name))
+            for parent in feature.parents(choice.params):
+                if parent not in observed:
+                    raise ValueError(
+                        f"{feature.column(choice.params)} needs the column {parent} of another "
+                        f"feature in this experiment that is computed from prices, "
+                        f"got {sorted(observed)}"
+                    )
 
     def _require_features(self, part: TablePart, choice: PartChoice) -> None:
         for needed in part.required_features(choice.params):
@@ -159,6 +175,25 @@ class Experiment:
             else:
                 columns.append(Column(name, feature.scope))
         return tuple(sorted(columns, key=lambda column: _SCOPES.index(column.scope)))
+
+    @property
+    def fitted_features(self) -> tuple[PartChoice, ...]:
+        """학습 자료로 맞추는 통계량. 모델 안에서 계산하고 시세에서 계산하지 않는다."""
+        return tuple(choice for choice in self.features if _is_fitted(choice))
+
+    @property
+    def computed_features(self) -> tuple[PartChoice, ...]:
+        """시세에서 계산하는 통계량. Observation에 드는 것이다."""
+        return tuple(choice for choice in self.features if not _is_fitted(choice))
+
+    @property
+    def observed_columns(self) -> tuple[Column, ...]:
+        """columns에서 학습 자료로 맞추는 통계량의 열을 뺀 것. 순서는 같다."""
+        fitted = {
+            cast(Feature, find_part(PartKind.FEATURE, choice.name)).column(choice.params)
+            for choice in self.fitted_features
+        }
+        return tuple(column for column in self.columns if column.name not in fitted)
 
     @property
     def window(self) -> int:
@@ -222,6 +257,10 @@ class Experiment:
     @property
     def _architecture(self) -> Architecture:
         return cast(Architecture, find_part(PartKind.ARCHITECTURE, self.architecture.name))
+
+
+def _is_fitted(choice: PartChoice) -> bool:
+    return isinstance(find_part(PartKind.FEATURE, choice.name), FittedFeature)
 
 
 def experiment_to_json(experiment: Experiment) -> str:

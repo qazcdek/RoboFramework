@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from .history import StockHistory
-from .table import ColumnScope, FeatureDay
+from .table import ColumnScope, FeatureDay, TrainingExamples
 
 type ParameterValue = bool | int | float | str
 type Parameters = Mapping[str, ParameterValue]
@@ -215,6 +215,36 @@ class UniverseFeature(Feature):
     @abc.abstractmethod
     def compute(self, histories: Sequence[StockHistory], params: Parameters) -> float:
         """종목군의 모든 종목으로 계산한 값 하나."""
+
+
+class FittedFeature(Feature):
+    """학습 자료로 맞춘 숫자로 같은 실험의 다른 통계량에서 계산하는 종목마다의 값.
+
+    지난 시세를 받지 않으므로 실행기가 시세에서 계산하지 않고, 모델이 학습할 때 맞추고 예측할 때 쓴다.
+
+    @doc: knowledge/semantic/design/Features.md#89-학습-자료로-맞추는-통계량
+    @doc: knowledge/semantic/design/Models.md#134-선을-맞추고-실험에-넣는-방법
+    """
+
+    scope = ColumnScope.STOCK
+
+    def window(self, params: Parameters) -> int:
+        """시세를 보지 않으므로 그날 하루다. 창은 부모의 것이 정한다."""
+        return 1
+
+    @abc.abstractmethod
+    def parents(self, params: Parameters) -> tuple[str, ...]:
+        """계산에 쓰는 같은 실험의 다른 통계량의 열 이름."""
+
+    @abc.abstractmethod
+    def fit(self, examples: TrainingExamples, params: Parameters) -> Mapping[str, float]:
+        """학습 구간의 날들(부모의 열과 정답)로 맞춘 숫자. 이름마다 유한한 수다."""
+
+    @abc.abstractmethod
+    def apply(
+        self, day: FeatureDay, fitted: Mapping[str, float], params: Parameters
+    ) -> Sequence[float]:
+        """맞춘 숫자로 하루의 줄마다 값을 낸다. 줄과 같은 순서다."""
 
 
 class TablePart(Part):

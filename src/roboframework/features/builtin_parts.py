@@ -10,7 +10,9 @@ from types import MappingProxyType
 
 from .formula_text import canonical_formula, parse_formula
 from .history import StockHistory
+from .pairs import PairForm, daily_slope, pair_values, standard_ranks
 from .parts import (
+    FittedFeature,
     Parameters,
     ParameterSpec,
     SequenceFeature,
@@ -20,7 +22,7 @@ from .parts import (
     UniverseRule,
     register_part,
 )
-from .table import FeatureDay
+from .table import FeatureDay, TrainingExamples
 from .windows import MAX_STALE_DAYS
 
 _MAX_DAYS = 1000
@@ -297,6 +299,82 @@ class UniverseReturn(UniverseFeature):
 _HORIZON: Mapping[str, ParameterSpec] = MappingProxyType({"horizon_days": _days(1)})
 
 
+def _column_name(value: str) -> str:
+    if not value or not "a" <= value[0] <= "z" or not all(
+        char.isdigit() or char == "_" or ("a" <= char <= "z") for char in value
+    ):
+        raise ValueError(f"must be a column name like return_21d, got {value!r}")
+    return value
+
+
+_COLUMN = ParameterSpec(type=str, to_canonical=_column_name)
+
+
+class PairDeviation(FittedFeature):
+    """두 알파가 저마다 정답과 맺은 선을 이은 선에서 벗어난 값.
+
+    @doc: knowledge/semantic/design/Models.md#134-선을-맞추고-실험에-넣는-방법
+    @doc: knowledge/semantic/design/Features.md#89-학습-자료로-맞추는-통계량
+    """
+
+    name = "pair_deviation"
+    parameters = MappingProxyType(
+        {
+            "first": _COLUMN,
+            "second": _COLUMN,
+            "form": ParameterSpec(type=str, choices=tuple(form.value for form in PairForm)),
+        }
+    )
+
+    def normalize(self, params: object) -> Parameters:
+        """부모를 이름순으로 맞춘다. 뒤집어 적어도 같은 실험이다."""
+        normalized = super().normalize(params)
+        if normalized["first"] > normalized["second"]:
+            normalized = MappingProxyType(
+                {**normalized, "first": normalized["second"], "second": normalized["first"]}
+            )
+        return normalized
+
+    def check_params(self, params: Parameters) -> None:
+        """두 부모가 같으면 ValueError."""
+        if params["first"] == params["second"]:
+            raise ValueError(f"{self.name}: first and second must differ")
+
+    def column(self, params: Parameters) -> str:
+        """pair_<form>_<first>_vs_<second>."""
+        return f"pair_{params['form']}_{params['first']}_vs_{params['second']}"
+
+    def parents(self, params: Parameters) -> tuple[str, ...]:
+        """이름순의 두 부모."""
+        return (str(params["first"]), str(params["second"]))
+
+    def fit(self, examples: TrainingExamples, params: Parameters) -> Mapping[str, float]:
+        """날마다 순위 점수의 기울기를 구해 평균한다. 둘 다 0이면 ValueError."""
+        slopes = {"first_slope": [], "second_slope": []}
+        for example in examples.days:
+            answers = standard_ranks(example.targets)
+            for key, parent in zip(slopes, self.parents(params), strict=True):
+                scores = standard_ranks(example.features.stock_column(parent))
+                slopes[key].append(daily_slope(scores, answers))
+        fitted = {key: math.fsum(values) / len(values) for key, values in slopes.items()}
+        if not any(fitted.values()):
+            raise ValueError(f"{self.column(params)}: both slopes are 0")
+        return fitted
+
+    def apply(
+        self, day: FeatureDay, fitted: Mapping[str, float], params: Parameters
+    ) -> Sequence[float]:
+        """그날 두 부모의 순위 점수에 맞춘 기울기를 써서 값을 낸다."""
+        first, second = (standard_ranks(day.stock_column(parent)) for parent in self.parents(params))
+        return pair_values(
+            PairForm(params["form"]),
+            fitted["first_slope"],
+            fitted["second_slope"],
+            first,
+            second,
+        )
+
+
 class ForwardReturn(Target):
     """앞으로의 수익률.
 
@@ -378,6 +456,7 @@ for _part in (
     PricePath(),
     TradingValuePath(),
     UniverseReturn(),
+    PairDeviation(),
     ForwardReturn(),
     ForwardOpenReturn(),
     ForwardExcessReturn(),

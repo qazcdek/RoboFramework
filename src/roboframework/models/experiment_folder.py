@@ -20,6 +20,8 @@ from .calibration import Calibration
 from .devices import Device, DeviceUse
 from .experiment import Experiment, experiment_from_json, experiment_to_json
 from .experiment_model import ExperimentModel
+from .fitted_features import FILE_NAME as _FITTED_FILE
+from .fitted_features import fitted_from_bytes, fitted_to_bytes
 from .manifest_json import manifest_from_json, manifest_to_json
 from .model_folder import ModelFileError, write_folder
 
@@ -52,7 +54,11 @@ def save_experiment_model(model: ExperimentModel, folder: str | os.PathLike[str]
         files[_CALIBRATION] = _to_bytes(model.calibration.to_document())
     model_files = model.fitted.to_files()
     check_model_files(model_files)
+    if _FITTED_FILE in model_files:
+        raise ValueError(f"the architecture must not write {_FITTED_FILE}")
     files.update({_MODEL_PREFIX + name: content for name, content in model_files.items()})
+    if model.fitted_features:
+        files[_MODEL_PREFIX + _FITTED_FILE] = fitted_to_bytes(model.fitted_features)
     files[_CHECKSUMS] = _to_bytes(_checksum_document(files))
     write_folder(files, folder)
 
@@ -92,6 +98,9 @@ def load_experiment_model(
             Architecture, find_part(PartKind.ARCHITECTURE, experiment.architecture.name)
         )
         use = choose_architecture_device(architecture, device)
+        fitted_features = None
+        if experiment.fitted_features:
+            fitted_features = fitted_from_bytes(files.pop(_MODEL_PREFIX + _FITTED_FILE), experiment)
         fitted = load_architecture(
             architecture,
             {name.removeprefix(_MODEL_PREFIX): content for name, content in files.items()},
@@ -104,6 +113,7 @@ def load_experiment_model(
             training_device=training_device,
             inference_device=use,
             calibration=calibration,
+            fitted_features=fitted_features,
         )
     except (LookupError, TypeError, ValueError, OverflowError, RecursionError) as error:
         raise ModelFileError(f"cannot load model from {source}: {error}") from error

@@ -20,6 +20,7 @@ src/roboframework/features/
 ├── formula_values.py # 식의 값 계산
 ├── market_track.py   # 종목 사이의 순위가 든 식의 계산
 ├── sequence.py       # 여러 날의 흐름을 담는 값
+├── pairs.py          # 순위 점수와 알파 쌍의 값(8.9)
 ├── past.py       # 종목군과 통계량(그날까지의 자료)
 └── future.py     # 예측 대상(그날 뒤의 자료)
 ```
@@ -215,7 +216,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 
 **부품의 공통 모양** [Part](../../../src/roboframework/features/parts.py#Part): `kind`([PartKind](../../../src/roboframework/features/parts.py#PartKind): 종목군, 통계량, 예측 대상, 모델 구조), `name`, `revision`(판), `parameters`(설정값마다의 [ParameterSpec](../../../src/roboframework/features/parts.py#ParameterSpec)), `data`(쓰는 자료의 종류 [DataKind](../../../src/roboframework/features/parts.py#DataKind). 실험 파일에는 적지 않고 여기서 저절로 나온다). `normalize(params)`는 설정값을 [하나로 맞추고](Models.md#112-실험-파일) 틀리면 `ValueError`다. 여러 설정값 사이의 조건은 `check_params(params)`가 본다.
 
-통계량([Feature](../../../src/roboframework/features/parts.py#Feature))은 둘 가운데 하나를 채워 더한다. 둘 다 `column(params)`(열 이름)와 `window(params)`(그날을 포함해 필요한 거래일 수)가 있다.
+통계량([Feature](../../../src/roboframework/features/parts.py#Feature))은 둘 가운데 하나를 채워 더한다. 학습 자료로 맞추는 통계량은 [8.9](#89-학습-자료로-맞추는-통계량)의 셋째 모양이다. 둘 다 `column(params)`(열 이름)와 `window(params)`(그날을 포함해 필요한 거래일 수)가 있다.
 
 - [StockFeature](../../../src/roboframework/features/parts.py#StockFeature)(종목마다): `compute(history, params) -> float | None`. 계산할 수 없으면 `None`이고 0으로 채우지 않는다.
 - [UniverseFeature](../../../src/roboframework/features/parts.py#UniverseFeature)(종목군 전체): `compute(histories, params) -> float`. 그날 종목군의 모든 종목의 것을 받아 값 하나를 낸다. `is_ready(history, params) -> bool`은 그 종목을 계산에 넣을 수 있는지다. 넣을 수 없는 종목은 종목군에 들지 않는다.
@@ -277,6 +278,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 - 종목의 순서를 바꿔도 종목마다의 값이 같다.
 - 그날 뒤에 처음 거래된 종목이 시장에 있어도 없어도 값이 같다. [종목 사이의 순위](#96-종목-사이의-순위)를 쓰는 부품 때문이다.
 - 분할이 있어도 값이 뛰지 않는다.
+- 학습 자료로 맞추는 통계량([8.9](#89-학습-자료로-맞추는-통계량)): 부모의 열과 이름에 뜻이 없는 열이 든 가짜 학습 자료로, 창이 1이고, 같은 자료에 같은 숫자를 맞추고, 맞춘 숫자가 유한하고, 줄마다 유한한 값 하나를 내고, 부르는 순서와 줄의 순서를 바꾸거나 새 프로세스에서 불러도 같은 값이다.
 - 예측 대상: `answer_days`가 `horizon_days`와 `buys_at_next_open`에서 나온 값과 같다. 짧게 속이면 학습이 검증 구간의 정답을 본다.
 - 예측 대상: 매매할 수 있으면 `label`로 만든 정답을 `to_returns`로 되돌린 값이 처음의 수익률과 같다.
 - 모델 구조: 같은 자료와 씨앗이면 같은 모델이고, 저장하고 새로 읽은 모델의 예측이 같고, 시간 한도를 지킨다. 한도는 끝난 뒤에 잰다. 멈추지 않는 코드를 끊는 일은 격리 실행이 한다.
@@ -307,6 +309,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | --- | --- |
 | [features/test_parts](../../../tests/unit/roboframework/features/test_parts.py) | [8.1](#81-통계량), [8.3](#83-예측-대상): 설정값 맞추기, 부품 목록, 창 밖을 볼 수 없음, 예측 대상의 값 |
 | [features/test_selected](../../../tests/unit/roboframework/features/test_selected.py) | [8.2](#82-종목군), [8.5](#85-필요한-변경): 옛 계산과 같은 종목군과 값, 마지막 창만 넣어도 같음, 예측 기간 |
+| [features/test_pairs](../../../tests/unit/roboframework/features/test_pairs.py) | [8.9](#89-학습-자료로-맞추는-통계량): 순위 점수, 쌍의 세 모양, `pair_deviation`의 설정값과 부모 순서, 맞추기와 쓰기, 두 기울기가 0 |
 | [models/test_part_checks](../../../tests/unit/roboframework/models/test_part_checks.py) | [8.4](#84-자동-검사): 기본 제공 부품의 통과, 기억하거나 미래를 보거나 금지한 모듈을 쓰는 부품을 찾아냄, 통과한 것만 등록 |
 
 ### 8.7 여러 날의 흐름
@@ -387,6 +390,30 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 - 부스팅은 같은 통계량에 `architecture`만 바꾼다. 작은 CNN은 흐름만 받으므로 `price_path`, `trading_value_path`나 위의 식을 `formula_path`로 적는다.
 - 종목군, 학습·검증 길이는 20일 실험과 같게 둔다. 함께 바꾸면 무엇이 결과를 바꿨는지 알 수 없다.
 - 두 파일이 읽히고 가짜 자료로 학습되는지는 [models/test_short_horizons](../../../tests/unit/roboframework/models/test_short_horizons.py)가 이 문서에서 읽어 확인한다.
+
+### 8.9 학습 자료로 맞추는 통계량
+
+정답이 있어야 정할 수 있는 숫자로 같은 실험의 다른 통계량에서 계산하는 값이다. 지난 시세만 받는 부품으로는 만들 수 없어 따로 둔다. 쓰임새와 첫 부품은 [투자 모델 설계 13.4](Models.md#134-선을-맞추고-실험에-넣는-방법)에 있다.
+
+[FittedFeature](../../../src/roboframework/features/parts.py#FittedFeature)는 종목마다의 열(`scope`는 종목마다) 하나를 내는 통계량이다.
+
+| 메서드 | 내용 |
+| --- | --- |
+| `column(params)` | 열 이름 |
+| `window(params)` | 1. 시세를 보지 않으므로 창은 부모의 것이 정한다. |
+| `parents(params) -> tuple[str, ...]` | 계산에 쓰는 같은 실험의 다른 통계량의 열 이름. 시세에서 계산하는 종목마다의 열이어야 한다. |
+| `fit(examples, params) -> Mapping[str, float]` | 학습 구간의 날([TrainingExamples](Models.md#113-모델-구조를-더하기). 열은 부모까지, 정답은 구조가 배우는 정답)로 맞춘 숫자. 이름마다 유한한 수다. |
+| `apply(day, fitted, params) -> 줄마다의 값` | 맞춘 숫자로 하루의 줄마다 값을 낸다. 줄과 같은 순서다. |
+
+- 실행기([compute_selected_features](#82-종목군))는 이 통계량을 건너뛴다. 모델이 학습할 때 맞추고 예측할 때 저장한 숫자로 계산한다.
+- [자동 검사](#84-자동-검사)를 받는다.
+
+**`pair_deviation`**([PairDeviation](../../../src/roboframework/features/builtin_parts.py#PairDeviation)): 설정값은 `first`, `second`(열 이름. 소문자로 시작하고 소문자·숫자·`_`만), `form`(`prediction_gap`, `prediction_distance`, `target_distance`)이다. 두 부모는 이름순으로 맞추고, 같으면 `ValueError`다. 계산은 [roboframework.features.pairs](../../../src/roboframework/features/pairs.py)에 있다.
+
+- [PairForm](../../../src/roboframework/features/pairs.py#PairForm): 세 모양.
+- [standard_ranks](../../../src/roboframework/features/pairs.py#standard_ranks)`(values)`: 순위(같은 값은 평균 순위)를 평균 0, 표준편차 1로 맞춘다. 줄이 둘보다 적거나 모두 같으면 모두 0이다.
+- [daily_slope](../../../src/roboframework/features/pairs.py#daily_slope)`(scores, answers)`: 표준편차 1인 두 점수의 하루 기울기(곱의 평균). 줄이 없으면 0이다.
+- [pair_values](../../../src/roboframework/features/pairs.py#pair_values)`(form, first_slope, second_slope, first, second)`: [13.3](Models.md#133-알파-쌍으로-만드는-후보)의 식. 두 기울기가 모두 0이거나 줄 수가 다르면 `ValueError`다.
 
 ## 9. 식으로 적는 통계량
 

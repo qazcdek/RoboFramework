@@ -25,6 +25,7 @@ from roboframework.features import (
     ExampleDay,
     Feature,
     FeatureDay,
+    FittedFeature,
     FloatSequence,
     Parameters,
     Part,
@@ -75,6 +76,8 @@ _ALLOWED_NAMES = {
         "DataKind",
         "ExampleDay",
         "FeatureDay",
+        "FittedFeature",
+        "PairForm",
         "ParameterSpec",
         "Parameters",
         "PartChoice",
@@ -85,13 +88,16 @@ _ALLOWED_NAMES = {
         "TrainingExamples",
         "UniverseFeature",
         "UniverseRule",
+        "daily_slope",
+        "pair_values",
         "register_part",
+        "standard_ranks",
     },
     "roboframework.models": {"Architecture", "FittedModel"},
 }
 # 패키지 안의 기본 제공 부품은 맨 위에서 가져오면 서로 물리므로, 계산만 하는 모듈을 직접 가져온다.
 _INNER_MODULES = {
-    "roboframework.features": {"formula_text", "history", "parts", "table", "windows"},
+    "roboframework.features": {"formula_text", "history", "pairs", "parts", "table", "windows"},
     "roboframework.models": {
         "_checks",
         "_least_squares",
@@ -167,6 +173,8 @@ def check_part(
                 _check_architecture(part, params)
             elif isinstance(part, Target):
                 _check_target(part, params)
+            elif isinstance(part, FittedFeature):
+                _check_fitted_feature(part, params)
             elif isinstance(part, Feature | UniverseRule):
                 _check_history_part(part, params)
             else:
@@ -558,6 +566,62 @@ def _check_target(part: Target, params: Parameters) -> None:
                 "to_returns must undo label",
             )
     fresh = _in_new_process(_label_fresh, part, dict(params), len(days) // 2)
+    _require_same(answers[len(days) // 2], fresh, "a new process must give the same value")
+
+
+def _fitted_examples(part: FittedFeature, params: Parameters) -> TrainingExamples:
+    """부모의 열과, 이름에 뜻이 없는 열 하나를 갖춘 가짜 자료. 첫 부모가 클수록 정답도 크다."""
+    parents = tuple(require_name(name, "parent column") for name in part.parents(params))
+    if not parents or len(set(parents)) != len(parents):
+        raise PartCheckError("parents must name at least one column without repeats")
+    columns = tuple(Column(name, ColumnScope.STOCK) for name in (*parents, "stock_extra"))
+    rng = random.Random(_SEED)
+    days = []
+    for _ in range(40):
+        rows = tuple(tuple(rng.gauss(0, 1) for _ in columns) for _ in range(25))
+        targets = tuple(0.02 * row[0] + rng.gauss(0, 0.05) for row in rows)
+        day = FeatureDay(columns=columns, stock_rows=rows, universe_values=())
+        days.append(ExampleDay(features=day, targets=targets))
+    return TrainingExamples(columns=columns, horizon_days=5, days=tuple(days))
+
+
+def _fit(part: FittedFeature, params: Parameters) -> tuple[tuple[str, float], ...]:
+    fitted = part.fit(_fitted_examples(part, params), params)
+    if not isinstance(fitted, Mapping) or not fitted:
+        raise PartCheckError("fit must give a mapping with at least one number")
+    return tuple(
+        (require_name(name, "fitted name"), cast(float, _to_number(value)))
+        for name, value in sorted(fitted.items())
+    )
+
+
+def _fit_and_apply(part: FittedFeature, params: Parameters, number: int) -> _Answer:
+    fitted = dict(_fit(part, params))
+    day = _fitted_examples(part, params).days[number].features
+    return _to_rows(part.apply(day, fitted, params), day)
+
+
+def _check_fitted_feature(part: FittedFeature, params: Parameters) -> None:
+    require_name(part.column(params), "column name")
+    if part.window(params) != 1:
+        raise PartCheckError("a fitted feature does not read prices, so its window must be 1")
+    fitted = _fit(part, params)
+    if fitted != _fit(part, params):
+        raise PartCheckError("fit must give the same numbers for the same examples")
+    days = _fitted_examples(part, params).days
+    numbers = dict(fitted)
+    answers = _check_order(
+        range(len(days)),
+        lambda number: _to_rows(part.apply(days[number].features, numbers, params), days[number].features),
+    )
+    for number, example in enumerate(days):
+        backwards = _reverse_rows(example.features)
+        _require_close(
+            answers[number],
+            _to_rows(part.apply(backwards, numbers, params), backwards)[::-1],
+            "the order of rows must not change the value",
+        )
+    fresh = _in_new_process(_fit_and_apply, part, dict(params), len(days) // 2)
     _require_same(answers[len(days) // 2], fresh, "a new process must give the same value")
 
 

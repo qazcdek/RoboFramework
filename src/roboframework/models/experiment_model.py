@@ -8,6 +8,7 @@ import statistics
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from types import MappingProxyType
 from typing import cast
 
 from roboframework.features import (
@@ -40,6 +41,7 @@ from .base import PredictionModel
 from .calibration import MIN_HORIZONS, Calibration, fit_market_share, fit_stock_share
 from .devices import Device, DeviceUse
 from .experiment import Experiment
+from .fitted_features import FittedValues, add_fitted_columns, check_fitted, fit_fitted_features
 from .manifest import (
     DataRequirement,
     Evaluation,
@@ -73,6 +75,7 @@ class ExperimentModel(PredictionModel):
         training_device: DeviceUse = _CPU,
         inference_device: DeviceUse = _CPU,
         calibration: Calibration | None = None,
+        fitted_features: FittedValues | None = None,
     ) -> None:
         for value, expected, name in (
             (experiment, Experiment, "experiment"),
@@ -93,13 +96,16 @@ class ExperimentModel(PredictionModel):
             raise TypeError(f"calibration must be Calibration, got {type(calibration).__name__}")
         if (calibration is None) != (experiment.calibration is None):
             raise ValueError("calibration must be given exactly when the experiment asks for it")
+        fitted_features = {} if fitted_features is None else fitted_features
+        check_fitted(experiment, fitted_features)
+        self._fitted_features = MappingProxyType(dict(fitted_features))
         self._calibration = calibration
         self._experiment = experiment
         self._fitted = fitted
         self._manifest = manifest
         self._training_device = training_device
         self._inference_device = inference_device
-        self._columns = experiment.columns
+        self._columns = experiment.observed_columns
         self._target = cast(Target, find_part(PartKind.TARGET, experiment.target.name))
 
     @property
@@ -132,8 +138,15 @@ class ExperimentModel(PredictionModel):
         """예측의 크기를 맞춘 값. 맞추지 않는 실험이면 None."""
         return self._calibration
 
+    @property
+    def fitted_features(self) -> FittedValues:
+        """학습 자료로 맞춘 통계량의 열마다 맞춘 숫자. 없으면 비어 있다."""
+        return self._fitted_features
+
     def _predict(self, observation: Observation) -> Mapping[Instrument, Prediction]:
         instruments, day = _to_feature_day(self._columns, observation.features)
+        # 저장한 숫자를 그대로 쓰고 예측할 때 다시 맞추지 않는다.
+        day = add_fitted_columns(self._experiment, day, self._fitted_features)
         values: Sequence[float] = self._fitted.predict(day)
         if self._experiment.is_tradable:
             returns = self._target.to_returns(values, day, self._experiment.target.params)
@@ -217,7 +230,7 @@ def train_experiment(
     if not features:
         raise ValueError(f"no day from {start} to {end} has both a universe and an answer")
     returns = compute_experiment_future_returns(experiment, trading_days, series, features)
-    columns = experiment.columns
+    columns = experiment.observed_columns
     target = cast(Target, find_part(PartKind.TARGET, experiment.target.name))
     examples = []
     actual = []
@@ -233,6 +246,24 @@ def train_experiment(
         if len(targets) != len(instruments) or not all(map(math.isfinite, targets)):
             raise ValueError(f"target {target.name} must give one finite value per row")
         examples.append(ExampleDay(features=feature_day, targets=targets))
+    # 맞추는 통계량은 이 구간의 학습 자료로만 맞추고, 그 열을 붙여 구조에 넘긴다.
+    fitted_features = fit_fitted_features(
+        experiment,
+        TrainingExamples(
+            columns=columns,
+            horizon_days=horizon,
+            answer_days=experiment.answer_days,
+            days=tuple(examples),
+        ),
+    )
+    examples = [
+        ExampleDay(
+            features=add_fitted_columns(experiment, example.features, fitted_features),
+            targets=example.targets,
+        )
+        for example in examples
+    ]
+    columns = experiment.columns
 
     def fit(chosen: Sequence[ExampleDay]) -> FittedModel:
         return fit_architecture(
@@ -289,6 +320,7 @@ def train_experiment(
         training_device=use,
         inference_device=use,
         calibration=calibration,
+        fitted_features=fitted_features,
     )
 
 
@@ -329,7 +361,7 @@ def _compute(
         series,
         days,
         universe=experiment.universe,
-        features=experiment.features,
+        features=experiment.computed_features,
         horizon_days=experiment.horizon_days,
         rates=rates,
     )
@@ -338,7 +370,8 @@ def _compute(
 def _manifest_fields(experiment: Experiment, markets: frozenset[Market]) -> dict:
     """실험이 정하는 설명서의 값."""
     holding = timedelta(days=calendar_days(experiment.horizon_days))
-    features = tuple(column.name for column in experiment.columns)
+    # 맞추는 통계량은 모델 안에서 계산하므로 설명서와 Observation에는 부모까지만 든다.
+    features = tuple(column.name for column in experiment.observed_columns)
     if experiment.is_tradable:
         features += (risk_free_name(experiment.horizon_days),)
     return {

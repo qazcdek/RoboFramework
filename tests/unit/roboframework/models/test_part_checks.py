@@ -193,6 +193,11 @@ class TestCheckPart:
             (PartKind.TARGET, "forward_return", {"horizon_days": 20}),
             (PartKind.TARGET, "forward_excess_return", {"horizon_days": 20}),
             (PartKind.TARGET, "forward_open_return", {"horizon_days": 1}),
+            (
+                PartKind.FEATURE,
+                "pair_deviation",
+                {"first": "return_21d", "second": "volatility_60d", "form": "target_distance"},
+            ),
             (PartKind.ARCHITECTURE, "rank_linear", {}),
             (PartKind.ARCHITECTURE, "rank_linear_with_average", {"uses_market_trend": False}),
             (PartKind.ARCHITECTURE, "rank_linear_with_average", {"uses_market_trend": True}),

@@ -9,12 +9,7 @@
 - 범위: backtest의 쓰는 곳 안에서 `Allocation.md`, `Backtest.md`, `Experiments.md`를 먼저 고치고 `allocation/`, `backtest/`, `experiments/`와 그 테스트를 고친다. 고칠 파일 예: `src/roboframework/allocation/`, `src/roboframework/backtest/`, `knowledge/semantic/design/Backtest.md`. models의 파일은 고치지 않는다. 3층(강화학습)은 하지 않는다.
 - 완료 조건: (1) 8절 3: 자금 배분이 결정의 `kept` 종목의 주식 수를 그대로 둔다. (2) 8절 4: 몫마다 지금 비중, 비용(`TradeCosts`), 가장 작은 걸음, 옮기는 중인 종목을 `PortfolioInputs`로 전략에 넘기고, 낸 `moving`을 다음 결정까지 보관한다. 실험 파일에서 전략과 하이퍼파라미터 값(`with_settings`)을 고를 수 있다. 같은 예측으로 지금 정책과 새 전략을 나란히 돌려 비용을 뺀 수익과 한 해 비용으로 견주는 방법(명령이나 함수)이 있다. (3) 8절 7: 포트폴리오의 명세와 날마다의 줄(`Portfolio.md` 6절)을 남기고, 날마다의 하이퍼파라미터 값(`settings`)을 함께 적는다. (4) 지금 정책으로 돌린 옛 실험의 결과가 바뀌지 않는다(옛 실험 파일의 값이 같음을 테스트로). (5) `uv run pytest tests/unit/roboframework/backtest tests/unit/roboframework/experiments tests/unit/roboframework/allocation` 통과. 진짜 `private/`의 시도 기록에 시도를 더하지 않는다.
 - 참고: `Portfolio.md` 2, 3, 6, 8절(특히 8절 표와 그 아래 "3과 4가 끝나야 첫 결과를 본다"), E544, E538, S34, S35, E509, E440. 이 칸은 `Portfolio*.md`를 읽을 수 있다.
-
-### M2-T10 → models
-- 목표: 알파 검사를 실험 틀에 넣기 위한 models 몫을 만든다. `Models.md` 13.7절의 순서 3과 4다(E400).
-- 범위: models의 쓰는 곳 안에서 설계(`Models.md` 13절, `Features.md`)를 먼저 맞추고 `models/`, `features/`와 그 테스트를 고친다. 고칠 파일 예: `src/roboframework/models/screening.py`, `src/roboframework/features/`. backtest의 파일(13.7의 5, 6)은 하지 않는다.
-- 완료 조건: (1) 13.7 순서 3: `FittedFeature`와 `pair_deviation`, `fitted_features.json`. (2) 13.7 순서 4: `roboframework.models.screening`에 쌍 만들기와 다섯 검사. 날마다의 통계량과 앞으로의 수익률을 받아 결과 값만 낸다. 기준값은 13절과 E400(겹치는 날을 모두 쓰고 자기상관만큼 깎은 t값, 가짜 알파로 구한 기준)을 따른다. (3) 210거래일 간격의 남은 설명을 고친다(`Models.md` 11절, 13.1절, 14.2절). (4) 공개 인터페이스의 모양은 보고 본문에 따로 적는다. (5) `uv run pytest tests/unit/roboframework/models tests/unit/roboframework/features` 통과.
-- 참고: `Models.md` 11, 13, 14.2절, `Features.md` 9절, E400, E308(통계량 창과 예측 기간을 더한 상한 210거래일).
+- 고칠 점: E562. `Experiments.md` 5.3절이 `src/roboframework/experiments/portfolio_choice.py#is_trial_document`를 링크하게 하고, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.6 projinit check`를 돌려 모두 통과한 것을 보고에 적는다. 이 검사는 `uv run pytest`를 부르지만 `.venv`의 torch를 지우지 않는다(리드가 확인함).
 
 ## 공유 요약
 
