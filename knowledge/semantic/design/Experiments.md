@@ -21,6 +21,7 @@ src/roboframework/experiments/
 ├── journal.py    # 시도 기록
 ├── prediction_file.py  # 예측 표 파일의 쓰기와 읽기
 ├── combination.py      # 예측을 합칠 시도를 고르고 검사하기
+├── portfolio_choice.py # 전략 파일과 전략 시도의 이름
 ├── runner.py     # 새 프로세스에서 실험 하나 돌리기
 └── cli.py        # 명령줄
 ```
@@ -29,7 +30,7 @@ src/roboframework/experiments/
 
 [roboframework.experiments.journal](../../../src/roboframework/experiments/journal.py)에 있다.
 
-- [Proposal](../../../src/roboframework/experiments/journal.py#Proposal)`(*, experiment: Experiment | Combination, reason: str, proposed_by: str, parent: str | None = None)`: 제안 하나. `experiment`는 실험이나 [예측을 합친 것](#52-예측-합치기)이다. `reason`은 해 보는 이유, `parent`는 바탕이 된 실험 ID다. 이유와 제안한 쪽이 비었거나 `parent`가 64자 16진수가 아니면 `ValueError`다.
+- [Proposal](../../../src/roboframework/experiments/journal.py#Proposal)`(*, experiment: Experiment | Combination | PortfolioTrial, reason: str, proposed_by: str, parent: str | None = None)`: 제안 하나. `experiment`는 실험이나 [예측을 합친 것](#52-예측-합치기), [전략 시도](#53-전략-견주기)다. `reason`은 해 보는 이유, `parent`는 바탕이 된 실험 ID다. 이유와 제안한 쪽이 비었거나 `parent`가 64자 16진수가 아니면 `ValueError`다.
 - [ExperimentJournal](../../../src/roboframework/experiments/journal.py#ExperimentJournal)`(directory)`는 시도마다 `<폴더>/<여섯 자리 번호>/`를 만든다. 번호는 1부터이고, 폴더를 "없을 때만 만들기"로 만들어 두 프로세스가 같은 번호를 쓰지 않는다.
 
 | 파일 | 내용 |
@@ -37,20 +38,22 @@ src/roboframework/experiments/
 | `proposal.json` | `format_version`, 실험과 실험 ID, `reason`, `parent`, `proposed_by`, `started_at`, 연구 설정과 그 `id`, `quarter`(홀드아웃 경계를 정하는 [분기](../../../src/roboframework/experiments/journal.py#quarter_at). 예: `2026Q4`). 학습 전에 쓴다. |
 | `result.json` | `format_version`, `status`(`succeeded`, `failed`), `finished_at`, `seconds`(걸린 시간), `result`([4](#4-결과의-요약), 실패하면 `null`), `error`(오류 종류와 메시지, 성공하면 `null`) |
 
-| `predictions.parquet` | 날마다의 예측과 실제([3.1](#31-예측-파일)). 성공한 시도에만 있다. `result.json`보다 먼저 쓴다. 이 파일이 생기기 전의 시도에는 없다. |
+| `predictions.parquet` | 날마다의 예측과 실제([3.1](#31-예측-파일)). 성공한 시도에만 있다. `result.json`보다 먼저 쓴다. 이 파일이 생기기 전의 시도에는 없다. 전략 시도에는 없다. |
+| `lines.jsonl` | 성공한 [전략 시도](#53-전략-견주기)의 [날마다의 줄](Backtest.md#613-포트폴리오의-날마다의-줄과-명세). 한 줄에 하루씩 JSON(키 순서를 맞춤)이다. `result.json`보다 먼저 쓴다. |
 
 - `begin(proposal, settings, started_at) -> int`: 시도를 적고 번호를 준다.
 - `finish(number, *, finished_at, seconds, result=None, error=None) -> None`: 결과를 적는다. `result`와 `error` 가운데 하나만 준다. 시작하지 않았거나 이미 끝났으면 `ValueError`다.
 - `save_predictions(number, predictions: PredictionTable, returns) -> None`: 시작했고 끝나지 않은 시도에 예측을 적는다. 아니면 `ValueError`다.
+- `save_lines(number, lines) -> None`, `read_lines(number) -> tuple[dict, ...]`: 전략 시도의 날마다의 줄을 적고 읽는다. 적기는 `save_predictions`와 같이 시작했고 끝나지 않은 시도에만 한다. 읽기는 성공하지 않았거나 파일이 없으면 `ValueError`, 읽을 수 없으면 경로를 담은 `StorageError`다.
 - `read_predictions(number) -> `[SavedPredictions](../../../src/roboframework/experiments/prediction_file.py#SavedPredictions): 성공한 시도의 예측. 성공하지 않았거나 파일이 없는 옛 시도면 `ValueError`다. 읽은 표의 지문이 `result.json`의 `prediction_fingerprint`와 다르거나 실제 수익률의 지문이 `return_fingerprint`와 다르면 바뀐 것이라 `StorageError`다. `return_fingerprint`를 적기 전의 시도는 실제를 확인할 수 없어 예측만 본다.
-- `attempts() -> tuple[Attempt, ...]`: 번호 순서의 모든 시도. [Attempt](../../../src/roboframework/experiments/journal.py#Attempt)는 `number`, 위 두 파일의 값, `status`([AttemptStatus](../../../src/roboframework/experiments/journal.py#AttemptStatus). `unfinished`가 더 있다. 도는 중이거나 멈춘 것이다)를 가진다. `is_calibrated`는 [예측의 크기 맞추기](Models.md#14-예측의-크기-맞추기)를 켠 실험인지이고 합친 것이면 `None`이다. `members`는 합친 시도들의 번호이고 실험이면 비어 있다. `predictions.parquet`은 여기서 읽지 않으므로, 그 파일이 없는 옛 시도도 그대로 읽는다. 읽을 수 없는 파일이 있으면 그 파일의 경로를 담은 `StorageError`다.
+- `attempts() -> tuple[Attempt, ...]`: 번호 순서의 모든 시도. [Attempt](../../../src/roboframework/experiments/journal.py#Attempt)는 `number`, 위 두 파일의 값, `status`([AttemptStatus](../../../src/roboframework/experiments/journal.py#AttemptStatus). `unfinished`가 더 있다. 도는 중이거나 멈춘 것이다)를 가진다. `is_calibrated`는 [예측의 크기 맞추기](Models.md#14-예측의-크기-맞추기)를 켠 실험인지이고 합친 것이나 전략 시도면 `None`이다. `is_portfolio_trial`은 전략 시도이면 참이다. `members`는 합친 시도들의 번호이고 실험이면 비어 있다. `predictions.parquet`은 여기서 읽지 않으므로, 그 파일이 없는 옛 시도도 그대로 읽는다. 읽을 수 없는 파일이 있으면 그 파일의 경로를 담은 `StorageError`다.
 - `read(number) -> Attempt`: 번호의 시도.
 - `count() -> int`: 시도 횟수. 제안을 적다가 멈춘 빈 폴더와 읽을 수 없는 것도 센다.
 - `find_result(experiment_id, settings_id, quarter) -> Attempt | None`: 같은 실험을 같은 조건으로 이미 성공한 시도.
 
 **서로 견줄 수 있는 결과.** 연구 설정의 `id`와 분기가 같은 것끼리만 견준다. 분기가 바뀌면 비교 기간의 날짜가 달라지기 때문이다.
 
-- `ranking(settings_id, quarter) -> Ranking`: 견줄 수 있고 매매할 수 있는 성공한 시도를 `adjusted_sharpe`가 큰 순서로 세운다. [Ranking](../../../src/roboframework/experiments/journal.py#Ranking)은 `attempts`, `trial_count`, `chance_threshold`와 속성 `devices_differ`다.
+- `ranking(settings_id, quarter) -> Ranking`: 견줄 수 있고 매매할 수 있는 성공한 시도(전략 시도는 `comparison`이 비어 서지 않는다)를 `adjusted_sharpe`가 큰 순서로 세운다. [Ranking](../../../src/roboframework/experiments/journal.py#Ranking)은 `attempts`, `trial_count`, `chance_threshold`와 속성 `devices_differ`다.
 - 연구 설정의 판이 오르면 `id`가 달라져 순위는 새로 시작하지만, 시도 횟수는 폴더의 수라서 이어서 센다.
 - 우연의 기준에 넣는 횟수 `trial_count`는 조건이 다른 것까지 **모든** 시도다. 앞 분기의 결과를 보고 고른 실험도 여러 번 해 본 것의 하나이고, 많이 셀수록 기준이 엄격해진다. 표준편차에는 견줄 수 있는 시도의 값만 쓴다.
 - **장치.** 같은 실험도 학습한 장치가 다르면 모델이 조금 다를 수 있다([투자 모델 설계](Models.md#128-장치-선택)). 그래서 순위에서 빼지는 않고 보이게 한다. `Attempt.training_devices`와 `inference_devices`는 구간들이 쓴 장치의 이름을 겹치지 않게 모은 것이고, 순위에 든 시도들의 학습 장치나 예측 장치가 둘 이상이면 `devices_differ`가 참이다. 합친 시도는 합친 것들의 장치를 모두 모은다. 장치를 적기 전의 결과에는 이 값이 없고, 그때의 구조는 모두 CPU로만 돌았으므로 `cpu`로 읽는다.
@@ -94,6 +97,13 @@ src/roboframework/experiments/
 | `members` | 합친 시도마다 `number`, `experiment_id`, `training_devices`, `inference_devices` |
 | `agreement` | 합치기 전에 [견준 값](Backtest.md#611-예측-합치기): `day_count`, `shared_universe`, `members`(시도마다 `number`와 맞춘 날의 `rank_correlation`), `pairs`(두 시도의 번호 `numbers`, `prediction_correlation`, `co_movement`), 그리고 합친 예측의 순서 점수로 잰 순위 상관 `combined_rank_correlation` |
 
+[전략 시도](#53-전략-견주기)의 결과는 [summarize_strategies](../../../src/roboframework/experiments/summary.py#summarize_strategies)`(comparison, name)`가 줄인다. 순위에 서지 않으므로 `comparison`과 `whole`은 `null`, `folds`는 비어 있고, `split`과 아래 키를 둔다.
+
+| 키 | 내용 |
+| --- | --- |
+| `strategies` | `comparison`과 `whole`(비교 기간과 검증 구간 전체)마다 `start`, `end`, 그리고 `policy`(지금 정책)와 `strategy`(그 전략)의 `adjusted_sharpe`, `total_return`(비용을 뺀 수익), `gross_return`, `annual_cost`([한 해 비용](Backtest.md#37-비용의-크기)), 막힌 횟수, `index_return`, `metrics`. 둘을 나란히 두어 비용을 뺀 수익과 한 해 비용으로 견준다. |
+| `report`, `policy_report` | 검증 구간 전체의 마지막 날로 낸 그 전략과 지금 정책의 [명세](Backtest.md#613-포트폴리오의-날마다의-줄과-명세) |
+
 ## 5. 실행기
 
 ### 5.1 실험 하나 돌리기
@@ -123,13 +133,59 @@ src/roboframework/experiments/
 - [Combination](../../../src/roboframework/experiments/combination.py#Combination)`(*, members: Mapping[int, str])`은 합칠 시도의 번호와 실험 ID다. `id`는 합치는 방법과 그 판, 멤버의 실험 ID로 계산한 64자 16진수이고, 번호와 순서에는 달려 있지 않다. 둘보다 적거나 같은 실험이 겹치면 `ValueError`다. `proposal.json`의 `experiment`에는 `{"format": "roboframework.combination", "format_version": 1, "method": "mean_rank", "members": [{"number", "experiment_id"}, …]}`로 적는다.
 - [load_members](../../../src/roboframework/experiments/combination.py#load_members)`(journal, numbers, settings, quarter) -> `[Members](../../../src/roboframework/experiments/combination.py#Members)가 시도를 읽고 검사한다. 다음 가운데 하나라도 어기면 `ValueError`이고 시도로 세지 않는다.
   - 성공한 시도이고, 연구 설정의 `id`와 분기가 지금과 같다.
-  - 합친 것이 아니라 실험이다. 합친 것을 다시 합치면 무게가 같지 않게 된다.
+  - 합친 것이나 전략 시도가 아니라 실험이다. 합친 것을 다시 합치면 무게가 같지 않게 된다.
   - 예측 대상(이름과 매개변수)이 모두 같고 매매할 수 있다. 들고 있는 기간이 다르면 하나의 매매로 평가할 수 없다.
   - 예측의 크기를 맞추는지가 연구 설정과 맞는다. `compare-calibration`이 남긴 다른 쪽은 합칠 수 없다.
 - 합치기 전에 모델끼리 견주는 일은 `load_members`가 준 표와 실제를 [compare_predictions](Backtest.md#611-예측-합치기)에 넘긴다. 기록만 읽고 시세를 열지 않으며 시도로 세지 않는다.
 - `combine(numbers, *, reason, proposed_by) -> Attempt`(실행기의 메서드): 합친 것을 시도 하나로 적고 새 프로세스에서 [run_predictions](Backtest.md#63-run_walk_forward)로 평가한다. 같은 실험들을 같은 조건으로 이미 합쳤으면 그 시도를 준다. 검증 구간의 첫날은 멤버들의 첫날 가운데 가장 늦은 날이다. 합친 예측도 파일로 남긴다.
 - **시도로 센다.** 어느 모델을 합칠지 고르는 것도 여러 번 해 보는 것이기 때문이다. 순위에도 함께 선다.
 - 홀드아웃에 닿지 않는다. 예측 파일에 홀드아웃의 날이 없고, 평가하는 쪽도 열린 구간의 시세만 본다. 합친 것을 홀드아웃에서 평가하는 길은 아직 없다.
+
+### 5.3 전략 견주기
+
+이미 성공한 시도 하나의 예측으로 지금 정책과 [포트폴리오 전략](Portfolio.md)들을 나란히 돌려 비용을 뺀 수익과 한 해 비용으로 견준다(`Portfolio.md` [8절](Portfolio.md#8-만드는-순서와-함께-고칠-곳)의 4). 학습하지 않고 모델을 읽지 않는다. 예측을 고정하므로 차이는 전략에서만 온다. 계산은 [compare_strategies](Backtest.md#612-전략-견주기)가 한다.
+
+**전략 파일.** 실험 파일([투자 모델 설계](Models.md#112-실험-파일))은 모델의 것이라 키를 더하지 않고, 견줄 전략은 따로 적는다. [PortfolioChoice](../../../src/roboframework/experiments/portfolio_choice.py#PortfolioChoice)`(*, strategy, parameters={}, settings={})`이고 [read_choice](../../../src/roboframework/experiments/portfolio_choice.py#read_choice)`(path)`가 읽는다.
+
+```json
+{
+  "format": "roboframework.portfolio-choice",
+  "format_version": 1,
+  "strategy": "cost_aware_top_equal",
+  "parameters": {"slots": 20},
+  "settings": {"rebalance": "band", "band_upper": 2.0}
+}
+```
+
+| 키 | 내용 |
+| --- | --- |
+| `strategy` | `cost_aware_top_equal`([예측 상위 같은 비중](Portfolio.md#51-예측-상위-같은-비중)), `low_volatility`, `market_wide`, `forecast_size` 가운데 하나 |
+| `parameters` | 만들 때 정하는 값. `slots`(정수, `market_wide`는 없음)와 `forecast_size`의 `cap`(소수의 문자열. 예: `"0.1"`). 주지 않으면 전략의 기본값이다. 예측 기간은 예측을 낸 실험에서 정한다. |
+| `settings` | [하이퍼파라미터](Portfolio.md#25-하이퍼파라미터)의 값(`with_settings`). 주지 않은 것은 기본값이다. |
+
+- 모르는 키, 빠진 키, 다른 판, 모르는 전략, 밝히지 않은 하이퍼파라미터, 틀린 값은 `ValueError`다. 만들 때 전략을 한 번 만들어 본다.
+- `id`는 파일 내용(키 순서를 맞춘 JSON)의 SHA-256이다.
+- `low_volatility`와 `forecast_size`는 통계량 `volatility_60d`가 필요해 아직 견줄 수 없다([PortfolioModelStrategy](Backtest.md#57-portfoliomodelstrategy)). `forecast_size`는 크기를 맞춘 예측도 필요하다.
+
+**전략 시도.** [PortfolioTrial](../../../src/roboframework/experiments/portfolio_choice.py#PortfolioTrial)`(*, number, experiment_id, choice)`는 예측을 빌려 온 시도의 번호와 실험 ID, 전략 파일이다. `id`는 실험 ID와 전략 파일의 `id`로 계산하고 번호는 보지 않는다. `proposal.json`의 `experiment`에는 `{"format": "roboframework.portfolio-trial", "format_version": 1, "predictions": {"number", "experiment_id"}, "choice": <전략 파일>}`로 적는다. 시도 기록의 실험 칸이 전략 시도인지는 [is_trial_document](../../../src/roboframework/experiments/portfolio_choice.py#is_trial_document)가 가린다(`Attempt.is_portfolio_trial`).
+
+**시도로 세는 규칙**
+
+- **전략 파일 하나가 시도 하나다.** 전략과 하이퍼파라미터의 값을 검증 구간의 결과를 보고 고르면 그것도 여러 번 해 본 것이기 때문이다(`Portfolio.md` 8절). 값만 바꾼 파일도 따로 센다.
+- 지금 정책은 세지 않는다. 고정된 기준으로 늘 함께 돌린다.
+- 같은 예측(실험 ID)과 같은 전략 파일을 같은 연구 설정과 분기에서 이미 성공했으면 다시 세지 않고 그 시도를 준다.
+- 모델의 실험과 같은 기록에 적어 순위의 `trial_count`(우연의 기준)에도 든다. 순위에는 서지 않는다.
+- 아래는 시도를 적기 전에 `ValueError`이고 세지 않는다: 없는 번호, 성공하지 않은 시도, 연구 설정이나 분기가 다른 시도, 전략 시도, 매매할 수 없는 예측, 예측 파일이 없는 옛 시도, 전략 파일이 없거나 겹침, 크기를 맞춘 예측이 필요한데 맞추지 않은 예측, 통계량이 필요한 전략.
+
+**실행** [compare_strategies](../../../src/roboframework/experiments/runner.py#ExperimentRunner.compare_strategies)`(number, choices, *, reason, proposed_by) -> tuple[Attempt, ...]`(실행기의 메서드)
+
+1. 시도를 읽고 위대로 검사한다. 예측은 `read_predictions`로 읽는다. 예측 기간은 실험(합친 것이면 멤버의 실험)에서, 크기를 맞췄는지는 실험이 맞췄는지(합친 것이면 [멤버가 모두 맞췄는지](Portfolio.md#55-크기를-맞추지-않은-예측))로, 검증 구간의 첫날은 결과의 `whole.start`로 정한다. 예측한 날마다의 학습 마지막 날은 결과의 구간들에서 찾는다. 첫 검증일 앞의 날은 첫 구간의 것이고, 합친 것이면 멤버들 가운데 가장 늦은 것이다.
+2. 새로 셀 전략마다 시도를 적는다. `parent`는 예측을 낸 실험 ID다.
+3. 새 전략들을 한 번에 새 프로세스에서 돌린다. 경계를 정하는 날은 시작한 한국 날짜다. 명세의 `trial_count`는 시도를 적은 뒤의 전체 시도 수다.
+4. 성공하면 시도마다 날마다의 줄을 적고 [결과](#4-결과의-요약)를 적는다. 실패하면 모두 같은 오류를 적는다.
+5. 전략 파일의 순서대로 시도를 돌려준다(이미 있던 것 포함).
+
+- 홀드아웃에 닿지 않는다. 예측 파일에 홀드아웃의 날이 없고 열린 구간의 시세만 본다.
 
 ## 6. 명령줄
 
@@ -140,6 +196,7 @@ python -m roboframework.experiments run <실험 파일> --data-dir <시세 폴�
 python -m roboframework.experiments compare-calibration <run과 같은 인자>
 python -m roboframework.experiments compare-predictions <시도 번호> <시도 번호> … --journal-dir <기록 폴더> --settings <연구 설정 파일>
 python -m roboframework.experiments combine <시도 번호> <시도 번호> … --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> --reason <이유> [--proposed-by <제안한 쪽>]
+python -m roboframework.experiments compare-strategies <시도 번호> <전략 파일> … --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> --reason <이유> [--proposed-by <제안한 쪽>]
 python -m roboframework.experiments ranking --journal-dir <기록 폴더> --settings <연구 설정 파일>
 ```
 
@@ -147,8 +204,9 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 - `compare-calibration`은 실험 파일 하나로 예측의 크기를 맞춘 것과 맞추지 않은 것을 견줘 t값, 통과했는지, 두 시도를 JSON으로 출력한다. 켤지는 선형과 트리의 실험 파일로 한 번씩 돌려 [정한 표](Models.md#145-어디에-두고-어떻게-켜나)대로 사람이 정한다. t값은 파일에 남기지 않으며, 다시 부르면 시도를 늘리지 않고 다시 잰다.
 - `compare-predictions`는 시도들의 예측이 서로 얼마나 닮았는지를 [5.2](#52-예측-합치기)의 `agreement`와 같은 모양으로 출력한다. 시도로 세지 않으므로 합치기 전에 먼저 본다.
 - `combine`은 시도들의 예측을 합쳐 평가하고 시도를 출력한다. 결과에도 `agreement`가 든다.
+- `compare-strategies`는 시도 하나의 예측으로 지금 정책과 전략 파일마다의 전략을 [견주고](#53-전략-견주기) 시도들을 `{"attempts": […]}`로 출력한다. 시도마다 결과의 `strategies`에 지금 정책과 그 전략의 비용을 뺀 수익과 한 해 비용이 나란히 있다.
 - `ranking`은 지금 분기의 순위, 시도마다 예측의 크기를 맞췄는지(`is_calibrated`)와 합친 시도의 번호(`members`), 시도 횟수, 우연의 기준과 넘었는지, 시도마다 쓴 장치와 장치가 섞였는지(`devices_differ`)를 JSON으로 출력한다.
-- 종료 코드: 성공 0(견주기는 통과하지 못해도 0), 실험이 실패하면 1, 인자, 파일, 고른 장치, 구조마다 정한 크기 맞추기가 틀리거나 합칠 수 없는 시도면 2. 2로 끝난 것은 시도로 세지 않는다.
+- 종료 코드: 성공 0(견주기는 통과하지 못해도 0), 실험이 실패하면 1(전략 견주기는 시도 하나라도 실패하면 1), 인자, 파일, 고른 장치, 구조마다 정한 크기 맞추기가 틀리거나 합칠 수 없는 시도, 견줄 수 없는 시도나 전략 파일이면 2. 2로 끝난 것은 시도로 세지 않는다.
 - 시도 기록의 파일이 하나라도 깨졌으면 모든 명령이 그 파일의 경로를 담은 한 줄 오류를 내고 2로 끝난다. 조용히 빼면 순위와 우연의 기준이 달라지기 때문이다. 사람이 그 파일을 고친 뒤 다시 돌린다.
 
 연구 설정 파일은 [ResearchSettings](Backtest.md#65-researchsettings)의 JSON이다. 비율은 예이고, 실제 값은 사람이 정한다. `calibrated_architectures`는 기준을 통과한 선형과 부스팅만 켠 것이고(E438), 작은 CNN(`small_cnn`)은 통과하지 못해 없다.
@@ -193,4 +251,5 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 | [experiments/test_journal](../../../tests/unit/roboframework/experiments/test_journal.py) | [3. 시도 기록](#3-시도-기록): 다시 열어도 남는 값, 끝나지 않은 시도, 두 번 끝내기 거부, 같은 조건만 견주고 모든 시도를 세는 순위, 장치가 섞인 순위와 장치가 없는 옛 결과, 예측 파일이 없는 옛 시도, 바뀌거나 빠진 실제 수익률, 깨진 파일, 잘못된 제안 |
 | [experiments/test_prediction_file](../../../tests/unit/roboframework/experiments/test_prediction_file.py) | [3.1 예측 파일](#31-예측-파일): 쓴 것과 읽은 것이 같음, 빈 날과 정답이 없는 날, 순서 점수, 일부만 빠진 실제, 깨진 파일 |
 | [experiments/test_combination](../../../tests/unit/roboframework/experiments/test_combination.py) | [5.2 예측 합치기](#52-예측-합치기): 새 프로세스에서 합쳐 평가하기, 다시 세지 않기, 합칠 수 없는 시도, 견주기, 학습 라이브러리를 올리지 않음, 명령 |
+| [experiments/test_strategies](../../../tests/unit/roboframework/experiments/test_strategies.py) | [5.3 전략 견주기](#53-전략-견주기): 전략 파일마다 시도 하나이고 순위에 서지 않지만 셈, 지금 정책의 결과가 예측만으로 실행한 것과 같음, 줄과 명세, 다시 세지 않기, 함수와 시도의 값이 같음, 세지 않는 잘못된 시도와 전략, 전략 파일, 명령 |
 | [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 구조마다 정한 크기 맞추기와 다른 실험 거부, 다음 날 시가에서 재는 1일과 5일 예측, 크기를 맞춘 것과 견주기와 이미 있는 시도를 다시 세지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

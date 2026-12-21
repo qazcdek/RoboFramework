@@ -1,26 +1,32 @@
-"""예측 표와 매매 정책을 묶어 정한 주기마다 다시 고르는 전략.
+"""예측 표와 매매 정책이나 포트폴리오 전략을 묶어 정한 주기마다 다시 고르는 전략.
 
 @doc: knowledge/semantic/design/Backtest.md#55-modelstrategy
+@doc: knowledge/semantic/design/Backtest.md#57-portfoliomodelstrategy
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
-from roboframework.market import Currency
+from roboframework.market import Currency, Instrument
 from roboframework.models import (
     UNMEASURED_CONFIDENCE,
+    DecisionReason,
     Forecast,
     Observation,
+    PortfolioDecision,
+    PortfolioInputs,
+    PortfolioStrategy,
     Prediction,
     TargetWeights,
+    TradeCosts,
     TradingPolicy,
 )
 
 from .market_data import PastMarketData
 from .predictions import PredictionTable
-from .runner import Strategy
+from .runner import Account, HoldingStrategy, Strategy
 from .splits import require_length
 
 
@@ -84,6 +90,126 @@ class ModelStrategy(Strategy):
 
     def _choice_day(self, market: PastMarketData) -> date:
         return find_choice_day(market.trading_days(), self._rebalance_days, self._offset)
+
+
+class PortfolioModelStrategy(HoldingStrategy):
+    """정한 거래일마다 다 적어 둔 예측과 지금 보유로 포트폴리오 전략이 결정하게 하는 전략.
+
+    @doc: knowledge/semantic/design/Backtest.md#57-portfoliomodelstrategy
+    """
+
+    def __init__(
+        self,
+        *,
+        predictions: PredictionTable,
+        strategy: PortfolioStrategy,
+        costs: TradeCosts,
+        is_calibrated: bool,
+        horizon_days: int,
+        rebalance_days: int,
+        offset: int = 0,
+    ) -> None:
+        if not isinstance(predictions, PredictionTable):
+            raise TypeError(
+                f"predictions must be PredictionTable, got {type(predictions).__name__}"
+            )
+        if not isinstance(strategy, PortfolioStrategy):
+            raise TypeError(f"strategy must be PortfolioStrategy, got {type(strategy).__name__}")
+        if not isinstance(costs, TradeCosts):
+            raise TypeError(f"costs must be TradeCosts, got {type(costs).__name__}")
+        if not isinstance(is_calibrated, bool):
+            raise TypeError(f"is_calibrated must be bool, got {type(is_calibrated).__name__}")
+        require_length(horizon_days, "horizon_days")
+        require_length(rebalance_days, "rebalance_days")
+        if offset not in range(rebalance_days):
+            raise ValueError(f"offset must be from 0 to {rebalance_days - 1}, got {offset}")
+        manifest = strategy.manifest
+        if manifest.features:
+            raise ValueError("strategy must not need features: a prediction table has none")
+        self._uses_forecast = strategy.uses_forecast
+        if self._uses_forecast:
+            predicted, expected = predictions.prediction_name, manifest.prediction_name
+            if predicted != expected:
+                raise ValueError(f"table has {predicted}, strategy expects {expected}")
+            if strategy.requires_calibrated and not is_calibrated:
+                raise ValueError("strategy needs a calibrated forecast")
+        self._predictions = predictions
+        self._strategy = strategy
+        self._costs = costs
+        self._is_calibrated = is_calibrated
+        self._horizon_days = horizon_days
+        self._rebalance_days = rebalance_days
+        self._offset = offset
+
+    @property
+    def strategy(self) -> PortfolioStrategy:
+        """감싼 포트폴리오 전략."""
+        return self._strategy
+
+    def decide(self, market: PastMarketData, account: Account) -> PortfolioDecision:
+        """바로 앞(그날 포함)의 고르는 날의 예측과 지금 보유로 결정한다."""
+        day = find_choice_day(market.trading_days(), self._rebalance_days, self._offset)
+        row = self._predictions.on(day)
+        if not row:
+            return _all_cash(market, account)
+        as_of = market.as_of
+        forecast = order = None
+        if self._uses_forecast:
+            forecast = Forecast(
+                as_of=as_of,
+                prediction_name=self._predictions.prediction_name,
+                predictions={
+                    instrument: Prediction(value=value, confidence=UNMEASURED_CONFIDENCE)
+                    for instrument, value in row.items()
+                },
+            )
+            if self._predictions.order is not None:
+                order = self._predictions.order[day]
+        return self._strategy.decide(
+            PortfolioInputs(
+                observation=Observation(as_of=as_of, features={item: {} for item in row}),
+                forecast=forecast,
+                order_scores=order,
+                is_calibrated=self._is_calibrated,
+                holdings=account.holdings,
+                costs=self._costs,
+                horizon_days=self._horizon_days,
+                moving=account.moving,
+                smallest_steps=_smallest_steps(market, account, row.keys()),
+            )
+        )
+
+    def trades_after(self, market: PastMarketData) -> bool:
+        """고르는 날이면 참."""
+        position = len(market.trading_days()) - 1
+        return position % self._rebalance_days == self._offset
+
+
+def _smallest_steps(
+    market: PastMarketData, account: Account, candidates: Iterable[Instrument]
+) -> dict[Instrument, Decimal]:
+    """보유와 후보마다 가장 작은 걸음. 그날 종가가 없는 후보는 건너뛰기 기준이다."""
+    prices = dict(account.prices)
+    quotes = market.quotes(market.last_day)
+    for instrument in candidates:
+        quote = quotes.get(instrument)
+        if instrument not in prices and quote is not None and quote.bar is not None:
+            prices[instrument] = quote.bar.close
+    steps = {item: account.smallest_step(price) for item, price in prices.items()}
+    for instrument in candidates:
+        steps.setdefault(instrument, account.skip_threshold)
+    return steps
+
+
+def _all_cash(market: PastMarketData, account: Account) -> PortfolioDecision:
+    """종목군이 없던 날: 예측이 없는 보유는 모두 판다."""
+    held = [item for item, weight in account.holdings.weights.items() if weight > 0]
+    return PortfolioDecision(
+        target=TargetWeights(as_of=market.as_of, weights={}, cash={Currency.KRW: Decimal(1)}),
+        kept=frozenset(),
+        moving={},
+        reasons=dict.fromkeys(held, DecisionReason.SELL),
+    )
 
 
 def find_choice_day(trading_days: Sequence[date], rebalance_days: int, offset: int = 0) -> date:

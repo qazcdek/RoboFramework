@@ -181,6 +181,22 @@ def run_predictions(
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
+    split, open_data = open_prediction_period(data, as_of, predictions, start, settings)
+    comparison, whole = _run_periods(open_data, predictions, horizon_days, settings, start)
+    return PredictionRun(split=split, comparison=comparison, whole=whole)
+
+
+def open_prediction_period(
+    data: DailyMarketData,
+    as_of: date,
+    predictions: PredictionTable,
+    start: date,
+    settings: ResearchSettings,
+) -> tuple[HoldoutSplit, PastMarketData]:
+    """홀드아웃 경계와 열린 구간의 시세. 표가 열린 구간 끝까지 비교 기간을 덮지 않으면 ValueError.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
     split = split_holdout(data.trading_days(), as_of=as_of, gap_days=settings.gap_days)
     open_data = PastMarketData(data, split.open_end)
     last_day = max(predictions.days, default=None)
@@ -194,8 +210,7 @@ def run_predictions(
             f"predictions from {start} do not cover the comparison period of "
             f"{settings.comparison_days} days"
         )
-    comparison, whole = _run_periods(open_data, predictions, horizon_days, settings, start)
-    return PredictionRun(split=split, comparison=comparison, whole=whole)
+    return split, open_data
 
 
 def train_final_model(

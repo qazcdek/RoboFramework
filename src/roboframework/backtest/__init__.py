@@ -38,12 +38,24 @@ from .metrics import (
     excess_returns,
     measure_costs,
 )
-from .model_strategy import ModelStrategy
+from .model_strategy import ModelStrategy, PortfolioModelStrategy
+from .portfolio_report import (
+    daily_risk_free,
+    describe_hyperparameter,
+    instrument_key,
+    make_daily_lines,
+    make_recipe,
+    make_report,
+    portfolio_id,
+    recent_correlation,
+)
 from .predictions import PredictedDay, PredictionTable, fingerprint_returns, predict_days
 from .references import ReferencePerformance, References
 from .research import ResearchSettings
 from .runner import (
+    Account,
     BacktestResult,
+    HoldingStrategy,
     Strategy,
     UniverseCheck,
     check_universe,
@@ -58,6 +70,14 @@ from .splits import (
     split_holdout,
     walk_forward,
 )
+from .strategy_comparison import (
+    POLICY,
+    ComparedPeriod,
+    StrategyComparison,
+    StrategyRun,
+    compare_strategies,
+    make_portfolio_strategies,
+)
 from .stored_data import MissingMarketDataError, StoredDailyMarketData
 from .tranches import TrancheSchedule
 from .validation import (
@@ -71,12 +91,16 @@ from .validation import (
 )
 
 __all__ = [
+    "POLICY",
+    "Account",
     "BacktestResult",
+    "ComparedPeriod",
     "CostEffect",
     "DailyMarketData",
     "DailyQuote",
     "DailyRecord",
     "FoldResult",
+    "HoldingStrategy",
     "HoldoutAlreadyUsedError",
     "HoldoutAttempt",
     "HoldoutEvaluationError",
@@ -93,6 +117,7 @@ __all__ = [
     "PastMarketData",
     "PerformanceMetrics",
     "PeriodResult",
+    "PortfolioModelStrategy",
     "PredictedDay",
     "PredictionAgreement",
     "PredictionRun",
@@ -104,6 +129,8 @@ __all__ = [
     "SelectionScore",
     "StoredDailyMarketData",
     "Strategy",
+    "StrategyComparison",
+    "StrategyRun",
     "TrancheSchedule",
     "UniverseCheck",
     "UniverseScore",
@@ -114,16 +141,26 @@ __all__ = [
     "check_universe",
     "combine_predictions",
     "compare_predictions",
+    "compare_strategies",
     "compute_metrics",
     "compute_yearly_metrics",
     "daily_returns",
+    "daily_risk_free",
+    "describe_hyperparameter",
     "estimate_share_factor",
     "excess_correlation",
     "excess_returns",
     "fingerprint_returns",
+    "instrument_key",
+    "make_daily_lines",
+    "make_portfolio_strategies",
+    "make_recipe",
+    "make_report",
     "measure_costs",
+    "portfolio_id",
     "predict_days",
     "quarter_of",
+    "recent_correlation",
     "run_backtest",
     "run_benchmark",
     "run_predictions",

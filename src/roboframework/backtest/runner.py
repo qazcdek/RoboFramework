@@ -16,7 +16,7 @@ from types import MappingProxyType
 
 from roboframework.allocation import Allocation, CostModel, TradeSide, allocate
 from roboframework.market import Currency, Instrument, require_decimal
-from roboframework.models import TargetWeights
+from roboframework.models import HeldWeights, Moving, PortfolioDecision, TargetWeights
 
 from .market_data import DailyMarketData, DailyQuote, PastMarketData, require_day
 from .metrics import DailyRecord, PerformanceMetrics, compute_metrics, require_annualization
@@ -44,6 +44,43 @@ class Strategy(abc.ABC):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Account:
+    """계좌(몫) 하나의 그날 장 마감 상태와, 앞 결정이 남긴 옮기는 중인 종목.
+
+    @doc: knowledge/semantic/design/Backtest.md#51-strategy
+    """
+
+    holdings: HeldWeights
+    shares: Mapping[Instrument, int]
+    prices: Mapping[Instrument, Decimal]
+    equity: Decimal
+    moving: Mapping[Instrument, Moving]
+    skip_threshold: Decimal
+
+    def smallest_step(self, price: Decimal) -> Decimal:
+        """한 번에 옮길 수 있는 가장 작은 비중: 건너뛰기 기준과 한 주의 비중 가운데 큰 쪽."""
+        return min(Decimal(1), max(self.skip_threshold, price / self.equity))
+
+
+class HoldingStrategy(abc.ABC):
+    """지금 보유와 옮기는 중인 종목을 보고 포트폴리오 결정을 내는 추상 클래스.
+
+    @doc: knowledge/semantic/design/Backtest.md#51-strategy
+    """
+
+    @abc.abstractmethod
+    def decide(self, market: PastMarketData, account: Account) -> PortfolioDecision:
+        """결정을 낸다. 목표의 as_of는 market.as_of와 같아야 한다."""
+
+    def trades_after(self, market: PastMarketData) -> bool:
+        """이날의 결정으로 다음 거래일에 매매하면 참. 바꾸지 않으면 날마다 매매한다."""
+        return True
+
+
+type AnyStrategy = Strategy | HoldingStrategy
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class BacktestResult:
     """백테스트 한 번의 자세한 결과.
 
@@ -61,6 +98,7 @@ class BacktestResult:
     blocked_buys: Mapping[date, Mapping[Instrument, int]]
     blocked_sells: Mapping[date, Mapping[Instrument, int]]
     holdings: Mapping[Instrument, int]
+    moving: tuple[Mapping[date, Mapping[Instrument, Moving]], ...] = ()
 
     @property
     def blocked_buy_count(self) -> int:
@@ -87,7 +125,7 @@ class UniverseCheck:
 def run_backtest(
     *,
     data: DailyMarketData,
-    strategy: Strategy,
+    strategy: AnyStrategy,
     start: date,
     end: date,
     initial_cash: Decimal,
@@ -115,7 +153,7 @@ def run_backtest(
 def run_tranches(
     *,
     data: DailyMarketData,
-    strategies: Sequence[Strategy],
+    strategies: Sequence[AnyStrategy],
     start: date,
     end: date,
     initial_cash: Decimal,
@@ -150,7 +188,7 @@ def run_tranches(
 def check_universe(
     *,
     data: DailyMarketData,
-    strategy: Strategy,
+    strategy: AnyStrategy,
     universe: Collection[Instrument],
     start: date,
     end: date,
@@ -202,11 +240,14 @@ class _Run:
 
     def __init__(
         self,
-        strategy: Strategy,
+        strategy: AnyStrategy,
         portfolio: "_Portfolio",
         allowed: frozenset[Instrument] | None,
     ) -> None:
         self._strategy = strategy
+        # 포트폴리오 전략이 낸 옮기는 중인 종목. 다음 결정에 그대로 넘긴다.
+        self._moving: Mapping[Instrument, Moving] = MappingProxyType({})
+        self._moving_by_day: dict[date, Mapping[Instrument, Moving]] = {}
         self._portfolio = portfolio
         self._allowed = allowed
         self._initial_equity = portfolio.cash
@@ -217,15 +258,30 @@ class _Run:
         self._blocked_buys: dict[date, Mapping[Instrument, int]] = {}
         self._blocked_sells: dict[date, Mapping[Instrument, int]] = {}
 
-    def decide(self, past: PastMarketData) -> TargetWeights | None:
-        """다음 거래일에 매매할 목표 비중. 매매하지 않으면 None."""
+    def decide(self, past: PastMarketData) -> "_Decided | None":
+        """다음 거래일에 매매할 목표 비중과 그대로 둘 종목. 매매하지 않으면 None."""
         # 첫날에는 늘 매매한다. 아니면 다음에 매매하는 날까지 현금만 들고 있게 된다.
         if self._records and not _trades_after(self._strategy, past):
             return None
-        return _decide(self._strategy, past, self._allowed)
+        strategy = self._strategy
+        if isinstance(strategy, Strategy):
+            return _Decided(target=_decide(strategy, past, self._allowed))
+        account = self._account()
+        decision = strategy.decide(past, account)
+        if not isinstance(decision, PortfolioDecision):
+            raise TypeError(
+                f"decide must return PortfolioDecision, got {type(decision).__name__}"
+            )
+        _check_target(decision.target, past, self._allowed)
+        self._moving = decision.moving
+        return _Decided(
+            target=decision.target,
+            kept=decision.kept,
+            held=account.holdings.weights,
+        )
 
     def trade(
-        self, day: date, target: TargetWeights | None, market: "_OpenMarket", index_value: Decimal
+        self, day: date, decided: "_Decided | None", market: "_OpenMarket", index_value: Decimal
     ) -> None:
         """그날의 배율을 적용하고 시가로 체결해 종가로 평가한다."""
         portfolio = self._portfolio
@@ -235,9 +291,11 @@ class _Run:
             paid = portfolio.total_cost
             orders = (
                 portfolio.sell_leftovers(market.opens, market.locked)
-                if target is None
-                else portfolio.rebalance(target, market.opens, market.locked)
+                if decided is None
+                else portfolio.rebalance(decided.target, market.opens, market.locked, decided.kept)
             )
+            if isinstance(self._strategy, HoldingStrategy):
+                self._keep_moving(day, decided, orders, market.opens)
             traded = orders.trades
             if traded:
                 self._trades[day] = MappingProxyType(traded)
@@ -272,7 +330,80 @@ class _Run:
             blocked_buys=MappingProxyType(self._blocked_buys),
             blocked_sells=MappingProxyType(self._blocked_sells),
             holdings=MappingProxyType(dict(self._portfolio.holdings)),
+            moving=(MappingProxyType(self._moving_by_day),),
         )
+
+    def _keep_moving(
+        self,
+        day: date,
+        decided: "_Decided | None",
+        orders: "_Orders",
+        opens: Mapping[Instrument, Decimal],
+    ) -> None:
+        """막힌 주문의 표시를 되돌리고, 보유에서 사라진 종목의 표시를 지워 다음 결정까지 둔다."""
+        holdings = self._portfolio.holdings
+        moving = self._moving
+        if decided is not None:
+            moving = _restore_moving(moving, decided, orders, holdings, opens)
+        # 상한가로 첫걸음을 못 산 종목처럼 보유에 없는 종목은 지우고 다음에 새로 고른다(4.1).
+        self._moving = MappingProxyType({i: m for i, m in moving.items() if i in holdings})
+        if self._moving:
+            self._moving_by_day[day] = self._moving
+
+    def _account(self) -> Account:
+        portfolio = self._portfolio
+        equity = portfolio.equity()
+        weights = {
+            instrument: (quantity * portfolio.mark_of(instrument) / equity).quantize(
+                _WEIGHT_UNIT, rounding=ROUND_FLOOR
+            )
+            for instrument, quantity in portfolio.holdings.items()
+        }
+        return Account(
+            holdings=HeldWeights(weights=weights, cash=1 - sum(weights.values(), Decimal(0))),
+            shares=MappingProxyType(dict(portfolio.holdings)),
+            prices=MappingProxyType({i: portfolio.mark_of(i) for i in portfolio.holdings}),
+            equity=equity,
+            moving=self._moving,
+            skip_threshold=portfolio.skip_threshold,
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Decided:
+    """다음 거래일에 매매할 목표와, 그대로 둘 종목, 결정할 때의 보유 비중."""
+
+    target: TargetWeights
+    kept: frozenset[Instrument] = frozenset()
+    held: Mapping[Instrument, Decimal] = MappingProxyType({})
+
+
+def _restore_moving(
+    moving: Mapping[Instrument, Moving],
+    decided: _Decided,
+    orders: "_Orders",
+    holdings: Mapping[Instrument, int],
+    opens: Mapping[Instrument, Decimal],
+) -> Mapping[Instrument, Moving]:
+    """막혀서 못 낸 주문의 종목을 옮기는 중으로 다시 적는다. 이미 적힌 것은 그대로 둔다."""
+    restored = dict(moving)
+    target = decided.target.weights
+    for instrument in orders.blocked_buys:
+        if instrument in holdings:
+            restored.setdefault(instrument, Moving.BUYING)
+    blocked = set(orders.blocked_sells)
+    # 거래가 없어 사고팔지 못한 보유도 같다. 그대로 두기로 한 종목은 뺀다.
+    blocked |= {i for i in holdings if i not in opens and i not in decided.kept}
+    for instrument in blocked:
+        wanted = target.get(instrument, Decimal(0))
+        held = decided.held.get(instrument, Decimal(0))
+        if wanted == 0:
+            restored.setdefault(instrument, Moving.SELLING)
+        elif wanted < held:
+            restored.setdefault(instrument, Moving.REDUCING)
+        elif wanted > held:
+            restored.setdefault(instrument, Moving.BUYING)
+    return MappingProxyType(restored)
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,6 +489,7 @@ def _merge(results: Sequence[BacktestResult], annualization: int) -> BacktestRes
         blocked_buys=_add_by_day([result.blocked_buys for result in results]),
         blocked_sells=_add_by_day([result.blocked_sells for result in results]),
         holdings=_add_shares(result.holdings for result in results),
+        moving=tuple(marks for result in results for marks in result.moving),
     )
 
 
@@ -435,6 +567,13 @@ class _Portfolio:
         self._cost_model = cost_model
         self._skip_threshold = skip_threshold
 
+    @property
+    def skip_threshold(self) -> Decimal:
+        return self._skip_threshold
+
+    def mark_of(self, instrument: Instrument) -> Decimal:
+        return self._marks[instrument]
+
     def apply_share_factors(self, quotes: Mapping[Instrument, DailyQuote]) -> None:
         for instrument, quantity in list(self.holdings.items()):
             quote = quotes.get(instrument)
@@ -455,13 +594,14 @@ class _Portfolio:
         target: TargetWeights,
         opens: Mapping[Instrument, Decimal],
         locked: LockedInstruments,
+        kept: frozenset[Instrument] = frozenset(),
     ) -> _Orders:
         """목표 비중에 맞춘다. 잠겨서 안 되는 주문이 있으면 그 종목을 묶고 다시 나눈다."""
         blocked_buys: frozenset[Instrument] = frozenset()
         unsold: dict[Instrument, int] = {}
         stuck: frozenset[Instrument] = frozenset()
         while True:
-            allocation = self._allocate(target, opens, stuck)
+            allocation = self._allocate(target, opens, stuck, kept)
             trades = {} if allocation is None else allocation.trades
             buys = frozenset(i for i, change in trades.items() if change > 0 and i in locked.up)
             sells = {i for i, change in trades.items() if change < 0 and i in locked.down}
@@ -509,6 +649,7 @@ class _Portfolio:
         target: TargetWeights,
         opens: Mapping[Instrument, Decimal],
         stuck: Collection[Instrument],
+        kept: frozenset[Instrument] = frozenset(),
     ) -> Allocation | None:
         """거래가 없거나 stuck에 든 종목을 지금 수량에 묶고 나눈다. 쓸 돈이 없으면 None."""
         prices = {i: price for i, price in opens.items() if i not in stuck} if stuck else opens
@@ -536,6 +677,7 @@ class _Portfolio:
             skip_threshold=min(self._skip_threshold * scale, Decimal(1))
             if frozen_value
             else self._skip_threshold,
+            kept=kept & tradable.keys(),
         )
 
     def _apply(
@@ -585,11 +727,13 @@ def _fit_target(
 
 
 def _require_strategy(strategy: object) -> None:
-    if not isinstance(strategy, Strategy):
-        raise TypeError(f"strategy must be Strategy, got {type(strategy).__name__}")
+    if not isinstance(strategy, Strategy | HoldingStrategy):
+        raise TypeError(
+            f"strategy must be Strategy or HoldingStrategy, got {type(strategy).__name__}"
+        )
 
 
-def _trades_after(strategy: Strategy, market: PastMarketData) -> bool:
+def _trades_after(strategy: AnyStrategy, market: PastMarketData) -> bool:
     answer = strategy.trades_after(market)
     if not isinstance(answer, bool):
         raise TypeError(f"trades_after must return bool, got {type(answer).__name__}")
@@ -602,6 +746,13 @@ def _decide(
     target = strategy.decide(market)
     if not isinstance(target, TargetWeights):
         raise TypeError(f"decide must return TargetWeights, got {type(target).__name__}")
+    _check_target(target, market, allowed)
+    return target
+
+
+def _check_target(
+    target: TargetWeights, market: PastMarketData, allowed: frozenset[Instrument] | None
+) -> None:
     if target.as_of != market.as_of:
         raise ValueError(f"target as_of must be {market.as_of}, got {target.as_of}")
     if any(weight > 0 for currency, weight in target.cash.items() if currency is not Currency.KRW):
@@ -613,7 +764,6 @@ def _decide(
             raise ValueError(f"{instrument.symbol} is not a KRW stock or ETF")
         if allowed is not None and instrument not in allowed:
             raise ValueError(f"{instrument.symbol} is outside the universe")
-    return target
 
 
 def _record(

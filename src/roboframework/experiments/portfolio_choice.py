@@ -1,0 +1,178 @@
+"""견줄 포트폴리오 전략과 그 값을 적은 전략 파일, 전략 시도의 이름.
+
+@doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
+"""
+
+import hashlib
+import json
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from types import MappingProxyType
+
+from roboframework.models import (
+    CostAwareTopEqualStrategy,
+    ForecastSizeWeightStrategy,
+    LowVolatilityStrategy,
+    MarketWideStrategy,
+    PortfolioStrategy,
+)
+
+CHOICE_FORMAT = "roboframework.portfolio-choice"
+TRIAL_FORMAT = "roboframework.portfolio-trial"
+_FORMAT_VERSION = 1
+_KEYS = {"format", "format_version", "strategy", "parameters", "settings"}
+_ID = re.compile(r"[0-9a-f]{64}")
+# 전략 파일의 이름과, 만들 때 정하는 값마다의 타입. horizon_days는 예측에서 정한다.
+_STRATEGIES: dict[str, tuple[type[PortfolioStrategy], dict[str, type]]] = {
+    "cost_aware_top_equal": (CostAwareTopEqualStrategy, {"slots": int}),
+    "low_volatility": (LowVolatilityStrategy, {"slots": int}),
+    "market_wide": (MarketWideStrategy, {}),
+    "forecast_size": (ForecastSizeWeightStrategy, {"slots": int, "cap": Decimal}),
+}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PortfolioChoice:
+    """견줄 전략 하나: 전략의 이름, 만들 때 정하는 값, 하이퍼파라미터의 값.
+
+    @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
+    """
+
+    strategy: str
+    parameters: Mapping[str, int | str] = MappingProxyType({})
+    settings: Mapping[str, str | float] = MappingProxyType({})
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.strategy, str):
+            raise TypeError(f"strategy must be str, got {type(self.strategy).__name__}")
+        if self.strategy not in _STRATEGIES:
+            raise ValueError(f"strategy must be one of {sorted(_STRATEGIES)}, got {self.strategy!r}")
+        for name in ("parameters", "settings"):
+            value = getattr(self, name)
+            if not isinstance(value, Mapping):
+                raise TypeError(f"{name} must be a mapping, got {type(value).__name__}")
+            object.__setattr__(self, name, MappingProxyType(dict(sorted(value.items()))))
+        # 틀린 값은 시도로 적기 전에 알린다. 하이퍼파라미터는 전략이 검사한다.
+        self.build(1)
+
+    @property
+    def id(self) -> str:
+        """전략 파일의 내용으로 계산한 64자 16진수."""
+        return _digest(self.to_document())
+
+    def build(self, horizon_days: int) -> PortfolioStrategy:
+        """예측 기간을 넣어 전략을 만들고 하이퍼파라미터의 값을 넣는다."""
+        kind, types = _STRATEGIES[self.strategy]
+        unknown = set(self.parameters) - set(types)
+        if unknown:
+            raise ValueError(f"{self.strategy} has no parameters {sorted(unknown)}")
+        arguments = {name: _convert(value, types[name], name) for name, value in self.parameters.items()}
+        return kind(horizon_days=horizon_days, **arguments).with_settings(self.settings)
+
+    def to_document(self) -> dict[str, object]:
+        """전략 파일의 JSON 값."""
+        return {
+            "format": CHOICE_FORMAT,
+            "format_version": _FORMAT_VERSION,
+            "strategy": self.strategy,
+            "parameters": dict(self.parameters),
+            "settings": dict(self.settings),
+        }
+
+    @classmethod
+    def from_document(cls, document: object) -> "PortfolioChoice":
+        """JSON 값에서 만든다. 모르는 키나 빠진 키, 틀린 판이면 ValueError."""
+        if not isinstance(document, Mapping):
+            raise ValueError(f"a portfolio choice must be an object, got {type(document).__name__}")
+        if set(document) != _KEYS:
+            raise ValueError(f"a portfolio choice must have keys {sorted(_KEYS)}, got {sorted(document)}")
+        if (document["format"], document["format_version"]) != (CHOICE_FORMAT, _FORMAT_VERSION):
+            raise ValueError(
+                f"unknown format {document['format']!r} version {document['format_version']!r}"
+            )
+        try:
+            return cls(
+                strategy=document["strategy"],
+                parameters=document["parameters"],
+                settings=document["settings"],
+            )
+        except TypeError as error:
+            raise ValueError(str(error)) from error
+
+
+def read_choice(path: str | os.PathLike[str]) -> PortfolioChoice:
+    """전략 파일을 읽는다. 내용이 틀리면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
+    """
+    text = Path(path).read_text(encoding="utf-8")
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path} is not JSON: {error}") from error
+    return PortfolioChoice.from_document(document)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PortfolioTrial:
+    """전략 시도 하나: 예측을 빌려 온 시도와 그 실험 ID, 견줄 전략.
+
+    @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
+    """
+
+    number: int
+    experiment_id: str
+    choice: PortfolioChoice
+
+    def __post_init__(self) -> None:
+        if isinstance(self.number, bool) or not isinstance(self.number, int):
+            raise TypeError(f"number must be int, got {type(self.number).__name__}")
+        if not (isinstance(self.experiment_id, str) and _ID.fullmatch(self.experiment_id)):
+            raise ValueError(f"experiment_id must be 64 hex digits, got {self.experiment_id!r}")
+        if not isinstance(self.choice, PortfolioChoice):
+            raise TypeError(f"choice must be PortfolioChoice, got {type(self.choice).__name__}")
+
+    @property
+    def id(self) -> str:
+        """예측의 실험 ID와 전략 파일로 계산한 64자 16진수. 시도 번호는 보지 않는다."""
+        return _digest(
+            {"format": TRIAL_FORMAT, "predictions": self.experiment_id, "choice": self.choice.id}
+        )
+
+    def to_document(self) -> dict[str, object]:
+        """시도 기록에 실험 대신 적을 값."""
+        return {
+            "format": TRIAL_FORMAT,
+            "format_version": _FORMAT_VERSION,
+            "predictions": {"number": self.number, "experiment_id": self.experiment_id},
+            "choice": self.choice.to_document(),
+        }
+
+
+def is_trial_document(document: Mapping[str, object]) -> bool:
+    """시도 기록의 실험 칸이 전략 시도이면 참.
+
+    @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
+    """
+    return document.get("format") == TRIAL_FORMAT
+
+
+def _convert(value: object, kind: type, name: str) -> object:
+    if kind is Decimal:
+        # 비율은 float로 받으면 끝수가 생겨 문자열로 받는다.
+        if not isinstance(value, str):
+            raise TypeError(f"{name} must be a decimal string, got {type(value).__name__}")
+        try:
+            return Decimal(value)
+        except InvalidOperation as error:
+            raise ValueError(f"{name} must be a decimal string, got {value!r}") from error
+    return value
+
+
+def _digest(content: Mapping[str, object]) -> str:
+    text = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

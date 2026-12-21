@@ -116,6 +116,8 @@ def load_members(
             )
         if attempt.members:
             raise ValueError(f"attempt {attempt.number} is already a combination")
+        if attempt.is_portfolio_trial:
+            raise ValueError(f"attempt {attempt.number} is a portfolio trial, not an experiment")
         experiment = experiment_from_json(json.dumps(attempt.experiment))
         if not experiment.is_tradable:
             raise ValueError(f"attempt {attempt.number} predicts something that cannot be traded")

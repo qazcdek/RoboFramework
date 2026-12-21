@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 
 from roboframework.allocation import RateCostModel
 from roboframework.features import PartKind, find_part
-from roboframework.models import Experiment
+from roboframework.models import Experiment, TradeCosts
 
 from .runner import require_run_settings
 from .splits import require_length
@@ -79,6 +79,14 @@ class ResearchSettings:
     def id(self) -> str:
         """값 전체의 SHA-256. 이 값이 다른 결과는 서로 견주지 않는다."""
         return hashlib.sha256(self.to_json().encode("utf-8")).hexdigest()
+
+    @property
+    def trade_costs(self) -> TradeCosts:
+        """포트폴리오 전략에 넘길 비용: 사는 수수료율과, 파는 수수료율에 세율을 더한 것."""
+        model = self.cost_model
+        return TradeCosts(
+            buy=float(model.buy_fee_rate), sell=float(model.sell_fee_rate + model.sell_tax_rate)
+        )
 
     def require_calibration_choice(self, experiment: Experiment) -> None:
         """예측의 크기를 맞추는지가 구조마다 정한 것과 다르면 ValueError."""

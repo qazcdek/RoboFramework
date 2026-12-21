@@ -3,7 +3,7 @@
 @doc: knowledge/semantic/design/Allocation.md#4-자금-배분
 """
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal, localcontext
 from types import MappingProxyType
@@ -60,6 +60,7 @@ def allocate(
     prices: Mapping[Instrument, Decimal],
     cost_model: CostModel,
     skip_threshold: Decimal = _DEFAULT_SKIP_THRESHOLD,
+    kept: Collection[Instrument] = frozenset(),
 ) -> Allocation:
     """목표 비중을 주식 수와 매매 수량으로 바꾼다.
 
@@ -77,6 +78,7 @@ def allocate(
         raise TypeError(f"cost_model must be CostModel, got {type(cost_model).__name__}")
     if not 0 <= require_decimal(skip_threshold, "skip_threshold") <= 1:
         raise ValueError(f"skip_threshold must be in [0, 1], got {skip_threshold}")
+    unchanged = _require_kept(kept)
     _require_allocatable_target(target)
     instruments = _instruments_to_allocate(target, held)
     missing = [instrument.symbol for instrument in instruments if instrument not in quotes]
@@ -86,7 +88,9 @@ def allocate(
         context.prec = _PRECISION
         if balances.get(Currency.KRW, Decimal(0)) < 0:
             return _hold_while_unpaid(held, balances, instruments)
-        return _rebalance(target, held, balances, quotes, instruments, cost_model, skip_threshold)
+        return _rebalance(
+            target, held, balances, quotes, instruments, cost_model, skip_threshold, unchanged
+        )
 
 
 def _copy_quantities(value: object, name: str) -> dict[Instrument, int]:
@@ -119,6 +123,15 @@ def _copy_prices(value: object) -> dict[Instrument, Decimal]:
             raise ValueError(f"price of {instrument.symbol} must be positive, got {price}")
         copied[instrument] = price
     return copied
+
+
+def _require_kept(value: object) -> frozenset[Instrument]:
+    if not isinstance(value, Collection) or isinstance(value, str):
+        raise TypeError(f"kept must be a collection, got {type(value).__name__}")
+    for instrument in value:
+        if not isinstance(instrument, Instrument):
+            raise TypeError(f"kept must hold Instrument, got {type(instrument).__name__}")
+    return frozenset(value)
 
 
 def _require_mapping(value: object, name: str) -> Mapping:
@@ -179,12 +192,17 @@ def _rebalance(
     instruments: list[Instrument],
     cost_model: CostModel,
     skip_threshold: Decimal,
+    kept: frozenset[Instrument],
 ) -> Allocation:
     krw = balances.get(Currency.KRW, Decimal(0))
     value = krw + sum((held.get(i, 0) * prices[i] for i in instruments), Decimal(0))
     deltas: dict[Instrument, int] = {}
     for instrument in instruments:
         holding = held.get(instrument, 0)
+        # 그대로 둘 종목은 시가에서 비중이 달라졌어도 되돌리지 않는다.
+        if instrument in kept and holding > 0:
+            deltas[instrument] = 0
+            continue
         weight = target.weights.get(instrument, Decimal(0))
         shares = _desired_shares(weight, holding, prices[instrument], value, skip_threshold)
         deltas[instrument] = shares - holding

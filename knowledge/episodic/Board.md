@@ -4,12 +4,7 @@
 
 ## 맡긴 일
 
-### M2-T8 → backtest
-- 목표: models가 만든 포트폴리오 전략(`roboframework.models`의 `PortfolioStrategy`와 전략 넷, 공개 인터페이스는 사용자가 확정함 E544)을 자금 배분과 백테스트에 이어, 같은 예측으로 지금 정책과 새 전략을 나란히 돌려 견줄 수 있게 한다. `Portfolio.md` 8절의 3, 4, 7이다.
-- 범위: backtest의 쓰는 곳 안에서 `Allocation.md`, `Backtest.md`, `Experiments.md`를 먼저 고치고 `allocation/`, `backtest/`, `experiments/`와 그 테스트를 고친다. 고칠 파일 예: `src/roboframework/allocation/`, `src/roboframework/backtest/`, `knowledge/semantic/design/Backtest.md`. models의 파일은 고치지 않는다. 3층(강화학습)은 하지 않는다.
-- 완료 조건: (1) 8절 3: 자금 배분이 결정의 `kept` 종목의 주식 수를 그대로 둔다. (2) 8절 4: 몫마다 지금 비중, 비용(`TradeCosts`), 가장 작은 걸음, 옮기는 중인 종목을 `PortfolioInputs`로 전략에 넘기고, 낸 `moving`을 다음 결정까지 보관한다. 실험 파일에서 전략과 하이퍼파라미터 값(`with_settings`)을 고를 수 있다. 같은 예측으로 지금 정책과 새 전략을 나란히 돌려 비용을 뺀 수익과 한 해 비용으로 견주는 방법(명령이나 함수)이 있다. (3) 8절 7: 포트폴리오의 명세와 날마다의 줄(`Portfolio.md` 6절)을 남기고, 날마다의 하이퍼파라미터 값(`settings`)을 함께 적는다. (4) 지금 정책으로 돌린 옛 실험의 결과가 바뀌지 않는다(옛 실험 파일의 값이 같음을 테스트로). (5) `uv run pytest tests/unit/roboframework/backtest tests/unit/roboframework/experiments tests/unit/roboframework/allocation` 통과. 진짜 `private/`의 시도 기록에 시도를 더하지 않는다.
-- 참고: `Portfolio.md` 2, 3, 6, 8절(특히 8절 표와 그 아래 "3과 4가 끝나야 첫 결과를 본다"), E544, E538, S34, S35, E509, E440. 이 칸은 `Portfolio*.md`를 읽을 수 있다.
-- 고칠 점: E562. `Experiments.md` 5.3절이 `src/roboframework/experiments/portfolio_choice.py#is_trial_document`를 링크하게 하고, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.6 projinit check`를 돌려 모두 통과한 것을 보고에 적는다. 이 검사는 `uv run pytest`를 부르지만 `.venv`의 torch를 지우지 않는다(리드가 확인함).
+없음
 
 ## 공유 요약
 

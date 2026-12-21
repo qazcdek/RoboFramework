@@ -20,6 +20,7 @@ from roboframework.storage import StorageError
 
 from .combination import load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
+from .portfolio_choice import read_choice
 from .runner import ExperimentRunner
 from .summary import summarize_agreement
 
@@ -40,7 +41,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
             _print(_compare_predictions(journal, options.numbers, settings))
             return 0
         proposal = None
-        if options.command != "combine":
+        choices = []
+        if options.command == "compare-strategies":
+            choices = [read_choice(path) for path in options.choices]
+        elif options.command != "combine":
             proposal = Proposal(
                 experiment=read_experiment(options.experiment),
                 reason=options.reason,
@@ -58,6 +62,13 @@ def main(arguments: Sequence[str] | None = None) -> int:
     try:
         if options.command == "compare-calibration":
             return _compare_calibration(runner, proposal)
+        if options.command == "compare-strategies":
+            attempts = runner.compare_strategies(
+                options.number, choices, reason=options.reason, proposed_by=options.proposed_by
+            )
+            _print({"attempts": [_to_json(attempt) for attempt in attempts]})
+            succeeded = all(attempt.status is AttemptStatus.SUCCEEDED for attempt in attempts)
+            return 0 if succeeded else 1
         if options.command == "combine":
             attempt = runner.combine(
                 options.numbers, reason=options.reason, proposed_by=options.proposed_by
@@ -142,6 +153,13 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         parents=[common, attempt, numbers],
         help="evaluate the mean rank of some attempts' saved predictions as one attempt",
     )
+    strategies = commands.add_parser(
+        "compare-strategies",
+        parents=[common, attempt],
+        help="run the fixed policy and portfolio strategies on one attempt's saved predictions",
+    )
+    strategies.add_argument("number", type=int)
+    strategies.add_argument("choices", type=Path, nargs="+", metavar="choice")
     commands.add_parser("ranking", parents=[common], help="rank this quarter's experiments")
     return parser.parse_args(arguments)
 

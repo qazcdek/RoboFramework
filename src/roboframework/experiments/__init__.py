@@ -5,6 +5,7 @@
 
 from .combination import Combination, Members, load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, Ranking
+from .portfolio_choice import PortfolioChoice, PortfolioTrial, read_choice
 from .prediction_file import SavedPredictions
 from .runner import CalibrationComparison, ExperimentRunner
 from .summary import summarize
@@ -17,9 +18,12 @@ __all__ = [
     "ExperimentJournal",
     "ExperimentRunner",
     "Members",
+    "PortfolioChoice",
+    "PortfolioTrial",
     "Proposal",
     "Ranking",
     "SavedPredictions",
     "load_members",
+    "read_choice",
     "summarize",
 ]

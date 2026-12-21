@@ -8,12 +8,16 @@ from dataclasses import asdict
 from datetime import date
 
 from roboframework.backtest import (
+    POLICY,
+    ComparedPeriod,
     FoldResult,
     PeriodResult,
     PredictionAgreement,
     PredictionRun,
     PredictionScore,
     PredictionTable,
+    StrategyComparison,
+    StrategyRun,
     WalkForwardResult,
     fingerprint_returns,
 )
@@ -75,6 +79,49 @@ def summarize_agreement(
             }
             for pair in agreement.pairs
         ],
+    }
+
+
+def summarize_strategies(comparison: StrategyComparison, name: str) -> dict[str, object]:
+    """전략 시도 하나의 결과: 같은 예측으로 돌린 지금 정책과 그 전략, 그 전략의 명세.
+
+    구간마다의 값이 없고 순위에 서지 않으므로 `comparison`과 `whole`은 비운다.
+
+    @doc: knowledge/semantic/design/Experiments.md#4-결과의-요약
+    """
+    return {
+        "split": _days(asdict(comparison.split)),
+        "comparison": None,
+        "whole": None,
+        "folds": [],
+        "strategies": {
+            "comparison": _compared(comparison.comparison, name),
+            "whole": _compared(comparison.whole, name),
+        },
+        "report": comparison.reports[name],
+        "policy_report": comparison.reports[POLICY],
+    }
+
+
+def _compared(period: ComparedPeriod, name: str) -> dict[str, object]:
+    return {
+        "start": period.start.isoformat(),
+        "end": period.end.isoformat(),
+        "policy": _run(period.runs[POLICY]),
+        "strategy": _run(period.runs[name]),
+    }
+
+
+def _run(run: StrategyRun) -> dict[str, object]:
+    backtest = run.backtest
+    records = backtest.records
+    return {
+        "adjusted_sharpe": run.adjusted_sharpe,
+        **asdict(run.costs),
+        "blocked_buy_count": backtest.blocked_buy_count,
+        "blocked_sell_count": backtest.blocked_sell_count,
+        "index_return": float(records[-1].index_value / backtest.initial_index - 1),
+        "metrics": asdict(backtest.metrics),
     }
 
 

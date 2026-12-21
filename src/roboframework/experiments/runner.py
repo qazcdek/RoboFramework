@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Experiments.md#5-실행기
 """
 
+import json
 import multiprocessing
 import os
 import threading
@@ -20,6 +21,7 @@ from roboframework.backtest import (
     ResearchSettings,
     combine_predictions,
     compare_predictions,
+    compare_strategies,
     run_predictions,
     run_walk_forward,
 )
@@ -39,8 +41,14 @@ from roboframework.models.calibration import EVIDENCE
 
 from .combination import load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
+from .portfolio_choice import PortfolioChoice, PortfolioTrial
 from .prediction_file import DailyValues
-from .summary import summarize, summarize_agreement, summarize_predictions
+from .summary import (
+    summarize,
+    summarize_agreement,
+    summarize_predictions,
+    summarize_strategies,
+)
 
 type LoadData = Callable[[], DailyMarketData]
 
@@ -75,6 +83,19 @@ class _Outcome:
     error: str | None = None
     predictions: PredictionTable | None = None
     returns: DailyValues | None = None
+    lines: dict[str, tuple[dict[str, object], ...]] | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Source:
+    """전략을 견줄 예측을 낸 시도와, 그 예측을 쓰는 데 필요한 값."""
+
+    attempt: Attempt
+    predictions: PredictionTable
+    horizon_days: int
+    is_calibrated: bool
+    start: date
+    model_days: dict[date, date]
 
 
 type _Work = Callable[[], _Outcome]
@@ -170,6 +191,82 @@ class ExperimentRunner:
             details=details,
         )
         return self._record(proposal, started_at, work)[0]
+
+    def compare_strategies(
+        self, number: int, choices: Sequence[PortfolioChoice], *, reason: str, proposed_by: str
+    ) -> tuple[Attempt, ...]:
+        """성공한 시도의 예측으로 지금 정책과 전략들을 나란히 돌려, 전략마다 시도 하나를 적는다.
+
+        같은 예측과 전략을 같은 조건으로 이미 견줬으면 그 시도를 준다. 쓸 수 없는 시도나
+        전략이면 시도를 적지 않고 ValueError를 낸다.
+        """
+        started_at = require_aware(self._clock(), "clock")
+        source = _load_source(self._journal, number, self._settings, quarter_at(started_at))
+        trials = _make_trials(source, choices)
+        found = {
+            trial.id: self._journal.find_result(trial.id, self._settings.id, quarter_at(started_at))
+            for trial in trials
+        }
+        numbers = {
+            trial.id: self._journal.begin(
+                Proposal(
+                    experiment=trial,
+                    reason=reason,
+                    proposed_by=proposed_by,
+                    parent=source.attempt.experiment_id,
+                ),
+                self._settings,
+                started_at,
+            )
+            for trial in trials
+            if found[trial.id] is None
+        }
+        if numbers:
+            self._run_strategies(source, trials, numbers, started_at)
+        return tuple(
+            found[trial.id] or self._journal.read(numbers[trial.id]) for trial in trials
+        )
+
+    def _run_strategies(
+        self,
+        source: _Source,
+        trials: Sequence[PortfolioTrial],
+        numbers: dict[str, int],
+        started_at: datetime,
+    ) -> None:
+        names = {trial.id: str(numbers[trial.id]) for trial in trials if trial.id in numbers}
+        work = partial(
+            _run_strategy_comparison,
+            self._load_data,
+            _korean_day(started_at),
+            self._settings.to_json(),
+            predictions=source.predictions,
+            horizon_days=source.horizon_days,
+            start=source.start,
+            choices={
+                names[trial.id]: json.dumps(trial.choice.to_document())
+                for trial in trials
+                if trial.id in names
+            },
+            is_calibrated=source.is_calibrated,
+            experiment_id=source.attempt.experiment_id,
+            model_days=source.model_days,
+            trial_count=self._journal.count(),
+        )
+        began = time.monotonic()
+        outcome = self._run_process(work)
+        seconds = round(time.monotonic() - began, 3)
+        for trial_id, name in names.items():
+            number = numbers[trial_id]
+            if outcome.error is None:
+                self._journal.save_lines(number, outcome.lines[name])
+            self._journal.finish(
+                number,
+                finished_at=self._clock(),
+                seconds=seconds,
+                result=None if outcome.summary is None else outcome.summary[name],
+                error=outcome.error,
+            )
 
     def compare_calibration(self, proposal: Proposal) -> CalibrationComparison:
         """예측의 크기를 맞추지 않은 것과 맞춘 것을 차례로 돌려 오차를 견준다.
@@ -296,6 +393,88 @@ def _require_experiment(proposal: Proposal) -> None:
         )
 
 
+def _load_source(
+    journal: ExperimentJournal, number: int, settings: ResearchSettings, quarter: str
+) -> _Source:
+    """전략을 견줄 예측을 낸 시도를 읽고 검사한다. 쓸 수 없으면 ValueError."""
+    if isinstance(number, bool) or not isinstance(number, int):
+        raise TypeError(f"number must be int, got {type(number).__name__}")
+    if number not in {attempt.number for attempt in journal.attempts()}:
+        raise ValueError(f"no attempt with the number {number}")
+    attempt = journal.read(number)
+    if attempt.result is None:
+        raise ValueError(f"attempt {number} did not succeed")
+    if (attempt.settings_id, attempt.quarter) != (settings.id, quarter):
+        raise ValueError(
+            f"attempt {number} was run with other research settings or in another quarter "
+            f"than {quarter}"
+        )
+    if attempt.is_portfolio_trial:
+        raise ValueError(f"attempt {number} is a portfolio trial, not an experiment")
+    makers = [journal.read(item) for item in attempt.members] or [attempt]
+    experiments = [experiment_from_json(json.dumps(item.experiment)) for item in makers]
+    if not experiments[0].is_tradable:
+        raise ValueError(f"attempt {number} predicts something that cannot be traded")
+    saved = journal.read_predictions(number)
+    return _Source(
+        attempt=attempt,
+        predictions=saved.table,
+        horizon_days=experiments[0].horizon_days,
+        is_calibrated=all(item.calibration is not None for item in experiments),
+        start=date.fromisoformat(attempt.result["whole"]["start"]),
+        model_days=_model_days(saved.table.days, makers),
+    )
+
+
+def _model_days(days: Sequence[date], makers: Sequence[Attempt]) -> dict[date, date]:
+    """예측한 날마다, 그 예측을 낸 모델들 가운데 가장 늦은 학습 마지막 날."""
+    found: dict[date, date] = {}
+    for attempt in makers:
+        folds = [
+            (
+                date.fromisoformat(fold["validation_start"]),
+                date.fromisoformat(fold["validation_end"]),
+                date.fromisoformat(fold["training_end"]),
+            )
+            for fold in attempt.result["folds"]
+        ]
+        for day in days:
+            # 첫 검증일 앞의 날은 첫 구간의 모델이 물려받을 종목을 고른 날이다.
+            inside = [end for start, last, end in folds if start <= day <= last]
+            end = inside[0] if inside else (folds[0][2] if day < folds[0][0] else None)
+            if end is not None:
+                found[day] = max(found.get(day, end), end)
+    return found
+
+
+def _make_trials(source: _Source, choices: Sequence[PortfolioChoice]) -> list[PortfolioTrial]:
+    """전략마다 시도의 이름. 지금 예측으로 쓸 수 없는 전략은 적기 전에 거부한다."""
+    if isinstance(choices, PortfolioChoice) or not choices:
+        raise ValueError("give at least one portfolio choice")
+    trials = []
+    for choice in choices:
+        if not isinstance(choice, PortfolioChoice):
+            raise TypeError(f"choices must hold PortfolioChoice, got {type(choice).__name__}")
+        strategy = choice.build(source.horizon_days)
+        if strategy.requires_calibrated and not source.is_calibrated:
+            raise ValueError(f"{choice.strategy} needs calibrated predictions")
+        if strategy.manifest.features:
+            raise ValueError(
+                f"{choice.strategy} needs features {list(strategy.manifest.features)}, "
+                "which saved predictions do not have"
+            )
+        trials.append(
+            PortfolioTrial(
+                number=source.attempt.number,
+                experiment_id=source.attempt.experiment_id,
+                choice=choice,
+            )
+        )
+    if len({trial.id for trial in trials}) != len(trials):
+        raise ValueError("portfolio choices must not repeat")
+    return trials
+
+
 def _korean_day(moment: datetime) -> date:
     return moment.astimezone(Market.KR.timezone).date()
 
@@ -371,6 +550,41 @@ def _run_combination(
         summary=summarize_predictions(run, predictions, returns) | details,
         predictions=predictions,
         returns=returns,
+    )
+
+
+def _run_strategy_comparison(
+    load_data: LoadData,
+    as_of: date,
+    settings: str,
+    *,
+    predictions: PredictionTable,
+    horizon_days: int,
+    start: date,
+    choices: dict[str, str],
+    is_calibrated: bool,
+    experiment_id: str,
+    model_days: dict[date, date],
+    trial_count: int,
+) -> _Outcome:
+    chosen = {name: PortfolioChoice.from_document(json.loads(text)) for name, text in choices.items()}
+    comparison = compare_strategies(
+        data=load_data(),
+        as_of=as_of,
+        predictions=predictions,
+        horizon_days=horizon_days,
+        start=start,
+        settings=ResearchSettings.from_json(settings),
+        strategies={name: choice.build(horizon_days) for name, choice in chosen.items()},
+        is_calibrated=is_calibrated,
+        experiment=experiment_id,
+        parameters={name: dict(choice.parameters) for name, choice in chosen.items()},
+        model_days=model_days,
+        trial_count=trial_count,
+    )
+    return _Outcome(
+        summary={name: summarize_strategies(comparison, name) for name in chosen},
+        lines={name: tuple(dict(line) for line in comparison.lines[name]) for name in chosen},
     )
 
 

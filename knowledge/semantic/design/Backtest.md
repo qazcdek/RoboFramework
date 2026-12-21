@@ -1,6 +1,6 @@
 # 백테스트 설계
 
-이 문서는 백테스트 `roboframework.backtest`의 상세 설계다. 성과 지표, 시세 입력, 일 단위 실행기, 검증 구간 나누기와 홀드아웃 잠금을 정한다. 목표 비중 타입은 [투자 모델 설계](Models.md#4-입출력-값)에, 주식 수 계산과 비용 모델은 [자금 배분 설계](Allocation.md)에, 종목과 봉 타입은 [외부 연결 설계의 공통 시장 타입](Connectors.md#3-공통-시장-타입)에, 엔진 패키지 전체의 구성과 테스트 실행 방법은 [엔진 설계](Engine.md)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
+이 문서는 백테스트 `roboframework.backtest`의 상세 설계다. 성과 지표, 시세 입력, 일 단위 실행기, 검증 구간 나누기와 홀드아웃 잠금, 같은 예측으로 포트폴리오 전략을 견주는 일을 정한다. 포트폴리오 전략의 모양은 [포트폴리오 전략 설계](Portfolio.md)에, 목표 비중 타입은 [투자 모델 설계](Models.md#4-입출력-값)에, 주식 수 계산과 비용 모델은 [자금 배분 설계](Allocation.md)에, 종목과 봉 타입은 [외부 연결 설계의 공통 시장 타입](Connectors.md#3-공통-시장-타입)에, 엔진 패키지 전체의 구성과 테스트 실행 방법은 [엔진 설계](Engine.md)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
 ## 1. 원칙
 
@@ -23,7 +23,7 @@ src/roboframework/backtest/
 ├── stored_data.py     # 일봉 저장소로 채우는 시세 입력
 ├── runner.py          # 전략, 일 단위 실행기, 작은 종목군 검사
 ├── price_limits.py    # 상한가·하한가로 잠긴 종목 찾기
-├── model_strategy.py  # 예측 표와 매매 정책을 묶은 전략
+├── model_strategy.py  # 예측 표와 매매 정책이나 포트폴리오 전략을 묶은 전략
 ├── tranches.py        # 돈을 몇 몫으로 나눠 다른 날에 고르기
 ├── predictions.py     # 날짜와 종목마다의 예측 표
 ├── combination.py     # 여러 예측 표를 견주고 하나로 합치기
@@ -35,7 +35,9 @@ src/roboframework/backtest/
 ├── kelly.py           # 주식 비중의 켈리 참고 범위
 ├── splits.py          # 홀드아웃 경계, 워크포워드 구간
 ├── validation.py      # 워크포워드 실행: 학습과 예측, 백테스트, 채점
-└── holdout.py         # 시도 장부, 잠금 평가
+├── holdout.py         # 시도 장부, 잠금 평가
+├── strategy_comparison.py  # 같은 예측으로 지금 정책과 포트폴리오 전략 견주기
+└── portfolio_report.py     # 포트폴리오의 날마다의 줄과 명세
 ```
 
 - 패키지 루트 [roboframework.backtest](../../../src/roboframework/backtest/__init__.py)가 위 모듈의 공개 심볼을 다시 내보낸다.
@@ -270,6 +272,25 @@ src/roboframework/backtest/
 - `trades_after(market: PastMarketData) -> bool`: `market.last_day`의 결정으로 다음 거래일에 매매하는지. 기본 구현은 늘 참이라 날마다 매매한다. 정한 날에만 매매하는 전략이 이것을 바꾼다.
 - 두 메서드 모두 받은 시세에만 기대야 한다. 같은 전략 객체를 여러 번 실행에 쓰기 때문이다.
 
+[HoldingStrategy](../../../src/roboframework/backtest/runner.py#HoldingStrategy)는 지금 보유를 보고 [포트폴리오 결정](Portfolio.md#22-내는-것-portfoliodecision)을 내는 추상 클래스다. `Strategy`와 나란히 두고 실행기가 둘 다 받는다. `Strategy`를 고치지 않으므로 지금 정책과 그 결과는 그대로다. 예측 표와 [포트폴리오 전략](Portfolio.md#2-전략이-받는-것과-내는-것)을 묶는 구현은 [PortfolioModelStrategy](#57-portfoliomodelstrategy)다.
+
+- `decide(market: PastMarketData, account: Account) -> PortfolioDecision`: `market.last_day` 장 마감까지의 시세와 그 계좌의 상태로 결정한다. 목표의 `as_of`는 `market.as_of`와 같아야 한다.
+- `trades_after(market) -> bool`: `Strategy`와 같다.
+- 전략 객체는 아무것도 기억하지 않는다. 옮기는 중인 종목은 실행기가 계좌마다 들고 있다가 다음 결정에 `account.moving`으로 넘긴다([포트폴리오 설계 4.1](Portfolio.md#41-옮기는-중인-종목)).
+
+[Account](../../../src/roboframework/backtest/runner.py#Account)는 계좌(몫) 하나의 그날 장 마감 상태다. 바꿀 수 없는 값이다.
+
+| 필드 | 뜻 |
+| --- | --- |
+| `holdings` | [HeldWeights](Portfolio.md#21-받는-것-portfolioinputs). 종목마다 `주식 수 × 마지막 평가 가격 ÷ 총자산`을 소수 20자리에서 내리고, 나머지를 현금으로 적어 합이 정확히 1이다. 거래가 없던 보유는 마지막 평가 가격이다. |
+| `shares` | 종목마다 주식 수 |
+| `prices` | 보유 종목마다 마지막 평가 가격 |
+| `equity` | 총자산 |
+| `moving` | 앞 결정이 낸 옮기는 중인 종목. 첫 결정에는 비어 있다. |
+| `skip_threshold` | 이 실행의 건너뛰기 기준 |
+
+- `smallest_step(price) -> Decimal`: 한 번에 옮길 수 있는 가장 작은 비중 `min(1, max(skip_threshold, price ÷ equity))`. 건너뛰기 기준과 한 주의 비중 가운데 큰 쪽이다([포트폴리오 설계 2.1](Portfolio.md#21-받는-것-portfolioinputs)의 `smallest_steps`).
+
 ### 5.2 run_backtest
 
 [run_backtest](../../../src/roboframework/backtest/runner.py#run_backtest)의 인자는 모두 키워드 전용이고 `BacktestResult`를 돌려준다.
@@ -277,7 +298,7 @@ src/roboframework/backtest/
 | 인자 | 타입 | 뜻 |
 | --- | --- | --- |
 | `data` | `DailyMarketData` | 시세 |
-| `strategy` | `Strategy` | 전략 |
+| `strategy` | `Strategy \| HoldingStrategy` | 전략 |
 | `start`, `end` | `date` | 평가할 기간(양 끝 포함) |
 | `initial_cash` | `Decimal` | 시작할 때의 원화 현금. 0보다 크다. |
 | `cost_model` | `CostModel` | 수수료와 세금. 기본값이 없다. |
@@ -286,7 +307,7 @@ src/roboframework/backtest/
 | `annualization` | `int` | 연환산 계수. 기본값 252 |
 
 - 기간 앞에 거래일이 하나 이상 있어야 한다. 첫 결정을 그날 종가로 하고, 그날 지수가 시작 값이 된다. 앞 거래일이 없거나 기간에 거래일이 없거나 `start`가 `end`보다 늦으면 `ValueError`다.
-- 전략이 낸 예외는 그대로 올린다. 결과가 `TargetWeights`가 아니면 `TypeError`다. `as_of`가 다르거나, 원화가 아닌 현금·종목이나 옵션·선물의 비중이 0보다 크거나, `universe` 밖 종목의 비중이 0보다 크면 `ValueError`다.
+- 전략이 낸 예외는 그대로 올린다. 결과가 `TargetWeights`가 아니면(`HoldingStrategy`는 `PortfolioDecision`이 아니면) `TypeError`다. `HoldingStrategy`의 결과는 그 `target`을 아래처럼 검사한다. `as_of`가 다르거나, 원화가 아닌 현금·종목이나 옵션·선물의 비중이 0보다 크거나, `universe` 밖 종목의 비중이 0보다 크면 `ValueError`다.
 
 기간의 거래일 t마다 다음을 차례로 한다.
 
@@ -296,6 +317,14 @@ src/roboframework/backtest/
 4. **평가**: t일 종가로 보유를 평가해 `DailyRecord`를 만든다. 거래 금액은 시가로 체결한 금액이다.
 
 마지막 날의 종가로는 결정하지 않는다. 체결할 날이 없기 때문이다.
+
+**포트폴리오 결정**(`HoldingStrategy`): 위의 1에서 t−1일 장 마감의 [Account](#51-strategy)를 함께 넘기고, 결정의 `moving`을 그 계좌의 표시로 바꿔 든다. 3에서 결정의 `kept`를 [allocate](Allocation.md#42-allocate)의 `kept`로 넘겨 그 종목의 주식 수를 둔다(거래가 있는 보유만. 거래가 없는 보유는 원래 묶인다). 체결 뒤에 표시를 다음처럼 고친다.
+
+- **막힌 주문의 표시를 되돌린다**([포트폴리오 설계 4.1](Portfolio.md#41-옮기는-중인-종목)). 결정이 표시를 지웠어도 주문이 막히면 덜 사거나 덜 판 채 남기 때문이다. 이미 적힌 표시는 그대로 둔다.
+  - 상한가로 못 산 보유 종목: 사는 중.
+  - 하한가로 못 판 종목과, 봉이 없어 사고팔지 못한 보유 종목(`kept`는 뺌): 목표 비중이 0이면 파는 중, 결정할 때의 비중보다 작으면 줄이는 중, 크면 사는 중.
+- **보유에 없는 종목의 표시는 지운다.** 상한가로 첫걸음을 못 산 종목은 보유에 없으므로 지우고 다음 결정에서 새로 고른다.
+- 매매하지 않는 날에는 표시를 바꾸지 않는다. 하한가로 못 판 주문은 지금처럼 판다.
 
 **가격이 없는 날**: 봉이 없는 종목은 그날 사고팔 수 없다.
 
@@ -331,6 +360,7 @@ src/roboframework/backtest/
 | `blocked_buys`, `blocked_sells` | [상한가·하한가로 잠겨](#52-run_backtest) 막힌 주문 수. 날짜별 종목별이고 없던 날은 넣지 않는다. 몫마다 다른 주문으로 세어 더한다. |
 | `blocked_buy_count`, `blocked_sell_count` | 위를 모두 더한 횟수 |
 | `holdings` | 마지막 날의 보유 주식 수 |
+| `moving` | 계좌(몫)마다, 날짜별로 그날 체결 뒤의 옮기는 중인 종목. 표시가 없던 날은 넣지 않는다. 몫의 순서이고, `Strategy`로 돌렸으면 계좌마다 빈 매핑이다. |
 
 ### 5.4 작은 종목군 검사
 
@@ -384,6 +414,27 @@ src/roboframework/backtest/
 
   매매하는 날이 네 배여도 한 번에 4분의 1만 바꾸므로 회전율과 비용은 거의 같고, 고르는 날의 운은 3분의 1로 준다. 현금이 조금 느는 것은 몫이 작아 생기는 나머지 때문으로 보인다.
 - 실제 돈으로는 몫이 작아 주식 수를 정수로 자른 영향이 커진다. 1억 원을 네 몫, 20종목으로 나누면 한 번에 사는 돈이 125만 원이라, 한 주가 그보다 비싼 종목은 사지 못하고 현금으로 남는다.
+
+### 5.7 PortfolioModelStrategy
+
+[PortfolioModelStrategy](../../../src/roboframework/backtest/model_strategy.py#PortfolioModelStrategy)`(*, predictions: PredictionTable, strategy: PortfolioStrategy, costs: TradeCosts, is_calibrated: bool, horizon_days: int, rebalance_days: int, offset: int = 0)`는 다 적은 예측 표와 [포트폴리오 전략](Portfolio.md#24-공개-메서드와-검사)을 묶은 [HoldingStrategy](#51-strategy)다. [ModelStrategy](#55-modelstrategy)와 같이 모델을 받지 않는다. `Portfolio.md` [8절](Portfolio.md#8-만드는-순서와-함께-고칠-곳)의 4다.
+
+- **고르는 날**과 `trades_after`는 `ModelStrategy`와 같다(`find_choice_day`).
+- 고르는 날의 예측 전체로 [PortfolioInputs](Portfolio.md#21-받는-것-portfolioinputs)를 만들어 `strategy.decide`에 넘기고 낸 결정을 그대로 돌려준다.
+
+| 입력 | 값 |
+| --- | --- |
+| `observation` | 그날 예측이 있는 종목마다 빈 통계량. 시각은 `market.as_of`다. |
+| `forecast` | 예측을 쓰는 전략이면 그날의 예측(확신도는 재지 않음), 아니면 `None` |
+| `order_scores` | 예측을 쓰는 전략이고 표에 [순서 점수](#64-predictiontable)가 있으면 그날의 것. 표를 추리지 않고 넘긴다. 전략이 순서 점수를 스스로 쓴다([포트폴리오 설계 5.5](Portfolio.md#55-크기를-맞추지-않은-예측)). |
+| `is_calibrated`, `costs`, `horizon_days` | 만들 때 받은 값 |
+| `holdings`, `moving` | 계좌의 것 |
+| `smallest_steps` | 보유와 그날 예측이 있는 종목마다 `account.smallest_step(가격)`. 가격은 보유면 마지막 평가 가격, 아니면 그날 종가다. 그날 거래가 없던 후보는 건너뛰기 기준이다. |
+
+- 고르는 날의 예측이 비면(종목군이 없던 날) 모두 원화 현금이고 표시를 모두 지운다. 예측이 없는 보유는 판다([포트폴리오 설계 2.3](Portfolio.md#23-tradingpolicy에서-바뀌는-것)).
+- 통계량이 필요한 전략(설명서의 `features`가 비지 않음)은 아직 받지 않고 `ValueError`다. 표에 통계량이 없기 때문이다. 전략이 고른 통계량을 함께 계산하는 일은 `Portfolio.md` 8절의 5에서 한다.
+- 예측을 쓰는 전략인데 표와 전략의 `prediction_name`이 다르거나, 크기를 맞춘 예측만 받는 전략(`requires_calibrated`)인데 `is_calibrated`가 거짓이면 `ValueError`다. `offset`의 검사는 `ModelStrategy`와 같고, 타입이 틀리면 `TypeError`다. 전략이 낸 예외는 그대로 올린다.
+- 옛 정책을 감싼 [TradingPolicyStrategy](Portfolio.md#23-tradingpolicy에서-바뀌는-것)로 돌리면 `ModelStrategy`로 돌린 것과 결과가 한 자리까지 같다(합친 예측이면 `ModelStrategy`처럼 먼저 [추린](#64-predictiontable) 표를 넘길 때). `kept`와 `moving`이 비어 있고 같은 목표를 내기 때문이다.
 
 ## 6. 검증 구간
 
@@ -452,6 +503,7 @@ src/roboframework/backtest/
 - 경계는 똑같이 `as_of`로 정하고 시세를 `open_end`까지만 보이게 감싼다. 표의 마지막 날이 `open_end`와 다르면 `ValueError`다. 홀드아웃이나 간격의 예측이 든 표는 실행하지 않는다.
 - `start`부터 `open_end`까지가 `settings.comparison_days`보다 짧아도 `ValueError`다.
 - 결과는 `split`, `comparison`, `whole`이다.
+- 경계와 위의 두 검사는 [open_prediction_period](../../../src/roboframework/backtest/validation.py#open_prediction_period)`(data, as_of, predictions, start, settings) -> (HoldoutSplit, PastMarketData)`가 한다. [전략 견주기](#612-전략-견주기)도 쓴다.
 
 ### 6.4 PredictionTable
 
@@ -480,6 +532,7 @@ src/roboframework/backtest/
 | `holdout_limit: int` | 3 | 분기마다 홀드아웃 평가 횟수의 상한. 사용자가 정한 값이라 줄일 수만 있고 3보다 크면 `ValueError`다(E310). |
 | `skip_threshold: Decimal`, `annualization: int` | 0.005, 252 | [run_backtest](#52-run_backtest)와 같다. |
 
+- `trade_costs`는 [포트폴리오 전략](Portfolio.md#21-받는-것-portfolioinputs)에 넘길 [TradeCosts](Portfolio.md#21-받는-것-portfolioinputs)다. `buy`는 매수 수수료율, `sell`은 매도 수수료율과 세율의 합이다(`float`).
 - `id`는 값 전체의 SHA-256이다. `0.0050`과 `0.005`는 같은 값으로 본다. 이 값이 다른 결과는 서로 견주지 않는다.
 - `to_json() -> str`과 `from_json(text)`로 JSON 글로 바꾸고 되돌린다. 모르는 키, 빠진 키, 틀린 값이면 `ValueError`다. 기준 바구니나 성과의 계산을 바꾸면 글에 든 `format_version`을 올린다. 그러면 `id`도 달라진다. 지금은 3이다. 몫으로 나눈 매매와 짧아진 학습·검증 간격이 2에서, 크기를 맞출 구조의 목록, 예측 기간에 맞춘 몫의 수, [상한가·하한가로 잠긴 날의 체결](#52-run_backtest)이 3에서 들어왔다. 앞의 판의 파일은 읽지 않고, 그 결과와는 견주지 않는다.
 - `require_calibration_choice(experiment) -> None`: 목록에 있는 구조인데 크기를 맞추지 않거나, 목록에 없는 구조인데 맞추는 실험이면 `ValueError`다. 켜고 끄며 시도를 두 배로 늘리는 길을 막는다. 매매할 수 없는 예측 대상은 보지 않는다. 켤 수 없는 실험이고 순위에도 들지 않기 때문이다. 종목군 전체의 통계량을 쓰는 실험은 켤 수 없지만 순위에 들므로, 목록에 있는 구조면 거부된다.
@@ -573,6 +626,68 @@ src/roboframework/backtest/
 
 잴 수 없는 값은 `None`이다. 예측 기간이 여러 날이면 이웃한 날의 정답이 겹치므로, `co_movement`는 날 수만큼 독립된 표본에서 나온 값이 아니다.
 
+### 6.12 전략 견주기
+
+같은 예측으로 지금 정책과 포트폴리오 전략들을 나란히 돌려 비용을 뺀 수익과 한 해 비용으로 견준다(`Portfolio.md` [8절](Portfolio.md#8-만드는-순서와-함께-고칠-곳)의 4). 전략 비교는 예측을 고정하고, 모델 비교는 정책을 고정한다. [roboframework.backtest.strategy_comparison](../../../src/roboframework/backtest/strategy_comparison.py)에 있다.
+
+- [make_portfolio_strategies](../../../src/roboframework/backtest/strategy_comparison.py#make_portfolio_strategies)`(predictions, horizon_days, settings, strategy, *, is_calibrated) -> list[PortfolioModelStrategy]`: 지금 정책의 [make_strategies](#63-run_walk_forward)와 같은 [몫과 고르는 날](#56-몫으로-나눈-매매)로, 몫마다 [PortfolioModelStrategy](#57-portfoliomodelstrategy) 하나다. 비용은 `settings.trade_costs`다. 몫은 서로의 보유를 모르고, 전략은 그날 다시 고르는 몫의 보유만 본다([포트폴리오 설계 4.2](Portfolio.md#42-몫으로-나눈-매매와의-관계)의 첫 단계).
+- [compare_strategies](../../../src/roboframework/backtest/strategy_comparison.py#compare_strategies)`(*, data, as_of, predictions, horizon_days, start, settings, strategies: Mapping[str, PortfolioStrategy], is_calibrated: bool, experiment: str, parameters=None, model_days=None, trial_count=0) -> StrategyComparison`
+  - 경계와 기간 검사는 [run_predictions](#63-run_walk_forward)와 같다(`open_prediction_period`). `start`는 검증 구간의 첫날이다.
+  - 이름 `policy`(`POLICY`)로 지금 정책(`make_strategies`)을, 준 이름마다 전략을 비교 기간과 검증 구간 전체에서 저마다 새 현금으로 `run_tranches`로 돌린다. 지금 정책의 결과는 `run_predictions`의 백테스트와 똑같다. 그래서 옛 실험의 결과가 바뀌지 않는다.
+  - 견줄 기준([6.8](#68-견줄-기준))은 돌리지 않는다. 순위에 쓰지 않고, 정책과 전략이 같은 예측을 쓰므로 둘의 차이만 보면 되기 때문이다. 시장 영향을 뺀 성과의 바구니는 기간마다 한 번 돌린다.
+  - `experiment`는 예측을 낸 실험(이나 [합친 것](Experiments.md#52-예측-합치기))의 ID, `parameters`는 이름마다 전략을 만들 때 정한 값이다. 둘 다 명세의 만드는 법에 든다. `model_days`는 예측한 날마다 그 예측을 낸 모델의 학습 마지막 날, `trial_count`는 명세에 적을 시도 수다.
+  - `strategies`가 매핑이 아니거나 이름이 문자열이 아니면 `TypeError`, 비었거나 이름이 비었거나 `policy`이면 `ValueError`다. 시세를 읽기 전에 본다. 전략을 묶을 수 없으면 [PortfolioModelStrategy](#57-portfoliomodelstrategy)의 오류가 난다.
+- [StrategyComparison](../../../src/roboframework/backtest/strategy_comparison.py#StrategyComparison): `split`, `comparison`과 `whole`([ComparedPeriod](../../../src/roboframework/backtest/strategy_comparison.py#ComparedPeriod): `start`, `end`, `runs`. `runs`는 정책이 맨 앞인 이름별 [StrategyRun](../../../src/roboframework/backtest/strategy_comparison.py#StrategyRun): `backtest`, `costs`([비용을 뺀 수익과 빼기 전 수익, 한 해 비용](#37-비용의-크기)), `adjusted_sharpe`), `lines`와 `reports`(이름별로, 검증 구간 전체의 [날마다의 줄과 마지막 날의 명세](#613-포트폴리오의-날마다의-줄과-명세)).
+
+### 6.13 포트폴리오의 날마다의 줄과 명세
+
+[포트폴리오 설계 6절](Portfolio.md#6-포트폴리오-명세)의 날마다의 줄과 명세다(8절의 7). 명세는 언제든 줄에서 똑같이 다시 만든다. [roboframework.backtest.portfolio_report](../../../src/roboframework/backtest/portfolio_report.py)에 있다.
+
+**날마다의 줄** [make_daily_lines](../../../src/roboframework/backtest/portfolio_report.py#make_daily_lines)`(backtest, *, data: PastMarketData, settings, model_days=None) -> tuple[dict, ...]`는 백테스트의 기록마다 JSON 값 하나를 낸다.
+
+| 키 | 값 |
+| --- | --- |
+| `day` | 거래일(ISO 날짜) |
+| `equity`, `cost`, `buy_amount`, `sell_amount` | 장 마감 총자산, 그날 비용, 매수·매도 금액. `Decimal`을 그대로 적은 문자열 |
+| `cash_share` | 현금 ÷ 총자산 |
+| `return` | 전날 총자산에 대한 수익률(비용을 뺀 것) |
+| `risk_free` | 그날의 무위험 수익률. [daily_risk_free](../../../src/roboframework/backtest/portfolio_report.py#daily_risk_free)가 연이율(%) ÷ 100 × 7 ÷ 5 ÷ 365로 바꾼다. 한 주 5거래일을 7일로 보는 [예측 기간의 환산](Features.md#85-필요한-변경)과 같은 비율이다. |
+| `net_return` | `return − risk_free` |
+| `cost_share`, `turnover` | 비용 ÷ 전날 총자산, `(매수 + 매도) ÷ 2 ÷ 전날 총자산` |
+| `holdings` | 종목마다 비중. 종목의 이름은 [instrument_key](../../../src/roboframework/backtest/portfolio_report.py#instrument_key)로 정하고, M2는 국내만 다뤄 종목 코드다. |
+| `moving` | 몫마다 그날 체결 뒤의 옮기는 중인 종목(종목 이름 → `buying`, `reducing`, `selling`)의 목록 |
+| `settings` | 그날 쓴 하이퍼파라미터의 값. 3층이 생기기 전에는 전략의 `settings`가 날마다 같다. 지금 정책은 빈 값이다. |
+| `training_end` | 바로 전 거래일의 예측을 낸 모델의 학습 마지막 날. 그날까지의 결정에 쓴 모델 가운데 가장 늦게 학습을 마친 것이라, 이 날짜와 정답까지의 날로 [배우지 않은 기간](Portfolio.md#61-지키는-것)인지 검사한다. 모르면 `null` |
+
+- 줄은 고치지 않는다. 같은 백테스트에서 늘 같은 줄이 나온다.
+- 지금은 백테스트의 줄만 만든다. 실제 운용의 줄(돈을 맡기지 않은 모의 계좌 포함)과 하루가 빠진 날의 표시, 정답이 막 나온 예측의 채점 줄은 나중에 한다.
+
+**명세** [make_report](../../../src/roboframework/backtest/portfolio_report.py#make_report)`(lines, *, recipe, benchmark, annualization, trial_count, chosen_on=None, premium=None, correlations=()) -> dict`는 [포트폴리오 설계 6.2](Portfolio.md#62-형식)의 모양이다. 줄이 비면 `ValueError`다.
+
+| 키 | 정하는 방법 |
+| --- | --- |
+| `portfolio` | [portfolio_id](../../../src/roboframework/backtest/portfolio_report.py#portfolio_id): 만드는 법의 SHA-256(키 순서를 맞춘 JSON) |
+| `recipe` | [make_recipe](../../../src/roboframework/backtest/portfolio_report.py#make_recipe)`(strategy, *, experiment, horizon_days, is_calibrated, parameters)`: 전략의 설명서 이름, 실험 ID, 예측 기간, 예측을 쓰는지, 크기를 맞췄는지, 만들 때 정한 값, 밝힌 하이퍼파라미터([describe_hyperparameter](../../../src/roboframework/backtest/portfolio_report.py#describe_hyperparameter)). 하이퍼파라미터의 **값**은 들지 않는다. 지금 정책의 만드는 법은 정책의 이름과 `holding_count`이고 하이퍼파라미터가 없다. |
+| `as_of`, `settings` | 마지막 줄의 날과 설정 |
+| `chosen_on`, `trial_count` | 받은 값. 고른 날이 없으면 `null`이고 모든 날이 고르기 전이다. |
+| `is_new` | 고른 뒤의 날이 60거래일보다 적으면 참 |
+| `holdings` | 마지막 줄의 주식 비중, 종목 수, 가장 큰 비중 |
+| `outlook` | `premium`(마지막 날의 종목마다의 예측)이 있으면, 지금 담은 종목의 예측을 비중으로 평균해 H로 나눈 `premium_per_day`. 예측의 오차(`error_per_day`)와 L(`kept_periods`)은 아직 재지 않아 `null`이다. 예측을 쓰지 않으면 `outlook`이 `null`이다. |
+| `before_choice`, `after_choice` | 고른 날까지와 그 뒤의 줄마다 `all`, `recent_252`, `recent_60`(마지막 252일, 60일)의 같은 모양. 줄이 없으면 `null` |
+| `correlations` | 받은 값. 전략 견주기는 함께 돌린 다른 포트폴리오마다 최근 60일 수익률의 상관([recent_correlation](../../../src/roboframework/backtest/portfolio_report.py#recent_correlation). 3일보다 적거나 변동이 없으면 `null`)을 `source: "returns"`로 넣는다. |
+
+기간마다의 값:
+
+| 키 | 정하는 방법 |
+| --- | --- |
+| `day_count` | 줄 수 |
+| `net_return` | `net_return`의 평균 `mean`, 그 표준오차 `error`, `kept_mean`. `error`는 H일과 5일 가운데 긴 쪽의 묶음으로 나눠(최근 날을 버리지 않게 앞에서 남는 날을 버림) 묶음 평균의 표본 표준편차 ÷ √묶음 수다. 묶음이 둘보다 적으면 표본 표준편차 ÷ √날 수이고, 하루뿐이면 `null`이다. `kept_mean`은 `mean × max(0, 1 − 1 ÷ t²)`(`t = mean ÷ error`)이고, `error`가 0이면 `mean`, 평균이 0이면 0이다. |
+| `market_adjusted` | `return = α + β × 바구니 + 나머지`의 최소제곱 α(`mean`)와 그 표준오차 `error`, `kept_mean`. 바구니는 [기준 바구니](#67-시장-영향을-뺀-성과)의 날짜별 수익률이고 둘 다 있는 날만 쓴다. 3일보다 적으면 모두 `null`이다. 바구니가 움직이지 않으면 β는 0이다. |
+| `volatility` | `return`의 표본 표준편차. 하루뿐이면 `null` |
+| `annual_cost`, `annual_turnover` | `cost_share`, `turnover`의 평균 × 연환산 계수 |
+| `max_drawdown` | 첫 줄의 전날 총자산부터 잰 최대 하락률 |
+| `rank_correlation` | 아직 재지 않아 `null` |
+
 ## 7. 홀드아웃 잠금
 
 [roboframework.backtest.holdout](../../../src/roboframework/backtest/holdout.py)에 있다. 평가는 사용자가 고른 것만 하고, 분기마다 모두 합쳐 3번까지다(E310).
@@ -644,5 +759,6 @@ src/roboframework/backtest/
 | [backtest/test_base_universe](../../../tests/unit/roboframework/backtest/test_base_universe.py) | [6.9 기본 종목군과 겹치는 비율](#69-기본-종목군과-겹치는-비율): 손으로 센 비율, 2%의 경계, 기본 실험이면 1 |
 | [backtest/test_kelly](../../../tests/unit/roboframework/backtest/test_kelly.py) | [6.10 켈리 참고 범위](#610-켈리-참고-범위): 손으로 계산한 범위, 위쪽 한도와 0, 거래정지와 상장 전, 그날 뒤의 시세를 바꿔도 같음, 실제 비중과 나란히 적기, 크기를 맞추지 않는 실험이면 없음 |
 | [backtest/test_combination](../../../tests/unit/roboframework/backtest/test_combination.py) | [6.11 예측 합치기](#611-예측-합치기): 손으로 계산한 순서와 값, 순위 평균이 같으면 점수도 정확히 같음, 순위가 높아도 값이 0 이하면 사지 않음, 순서대로 추리기, 다른 종목군과 날, 견준 값, 바뀐 실제, 잘못된 입력 |
+| [backtest/test_portfolio_run](../../../tests/unit/roboframework/backtest/test_portfolio_run.py) | [5.1](#51-strategy)의 `HoldingStrategy`와 계좌, [5.7 PortfolioModelStrategy](#57-portfoliomodelstrategy), [6.12 전략 견주기](#612-전략-견주기), [6.13 줄과 명세](#613-포트폴리오의-날마다의-줄과-명세): 종가의 비중과 그대로 둘 종목, 다음 결정까지 두는 표시, 막힌 걸음의 표시, 틀린 결정, 옛 정책을 감싸도 결과가 같음, 비용 기준과 몫마다의 표시, 순서 점수와 시장 전체, 빈 날, 쓰지 않음(`skip`), 지금 정책의 결과가 워크포워드와 같음, 옛 20일 실험의 값이 그대로, 손으로 계산한 명세 값과 묶음 오차, 잘못된 입력 |
 | [backtest/test_splits](../../../tests/unit/roboframework/backtest/test_splits.py) | [6. 검증 구간](#6-검증-구간): 20%와 간격, 분기마다 바뀌는 경계, 워크포워드, 짧은 기간 |
 | [backtest/test_holdout](../../../tests/unit/roboframework/backtest/test_holdout.py) | [7. 홀드아웃 잠금](#7-홀드아웃-잠금): 잠긴 시세 요청, 결과에 담기는 것, 같은 실험의 두 번째 평가 거부, 분기마다의 상한, 쓸 수 없는 모델, 실패한 시도, 함께 시작하기, 깨진 장부 |

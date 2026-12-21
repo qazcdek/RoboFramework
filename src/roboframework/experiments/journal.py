@@ -7,7 +7,7 @@ import enum
 import json
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,12 +24,14 @@ from roboframework.models import Device, Experiment, experiment_to_json
 from roboframework.storage.files import StorageError, write_atomically
 
 from .combination import Combination
+from .portfolio_choice import PortfolioTrial, is_trial_document
 from .prediction_file import DailyValues, SavedPredictions, read_predictions, write_predictions
 
 _FORMAT_VERSION = 1
 _PROPOSAL = "proposal.json"
 _RESULT = "result.json"
 _PREDICTIONS = "predictions.parquet"
+_LINES = "lines.jsonl"
 _EXPERIMENT_ID = re.compile(r"[0-9a-f]{64}")
 
 
@@ -46,20 +48,20 @@ class AttemptStatus(enum.StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Proposal:
-    """해 볼 실험이나 예측 합치기와, 해 보는 이유.
+    """해 볼 실험이나 예측 합치기, 전략 시도와, 해 보는 이유.
 
     @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
     """
 
-    experiment: Experiment | Combination
+    experiment: Experiment | Combination | PortfolioTrial
     reason: str
     proposed_by: str
     parent: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.experiment, Experiment | Combination):
+        if not isinstance(self.experiment, Experiment | Combination | PortfolioTrial):
             raise TypeError(
-                "experiment must be Experiment or Combination, "
+                "experiment must be Experiment, Combination or PortfolioTrial, "
                 f"got {type(self.experiment).__name__}"
             )
         for name in ("reason", "proposed_by"):
@@ -104,8 +106,15 @@ class Attempt:
 
     @property
     def is_calibrated(self) -> bool | None:
-        """예측의 크기를 맞춘 실험이면 참. 예측을 합친 시도면 None."""
-        return None if self.members else self.experiment.get("calibration") is not None
+        """예측의 크기를 맞춘 실험이면 참. 예측을 합친 시도나 전략 시도면 None."""
+        if self.members or self.is_portfolio_trial:
+            return None
+        return self.experiment.get("calibration") is not None
+
+    @property
+    def is_portfolio_trial(self) -> bool:
+        """같은 예측으로 포트폴리오 전략을 견준 시도이면 참."""
+        return is_trial_document(self.experiment)
 
     @property
     def members(self) -> tuple[int, ...]:
@@ -199,6 +208,27 @@ class ExperimentJournal:
     ) -> None:
         """시작한 시도에 예측과 실제를 적는다. 결과보다 먼저 적는다."""
         write_predictions(self._unfinished_folder(number) / _PREDICTIONS, predictions, returns)
+
+    def save_lines(self, number: int, lines: Sequence[Mapping[str, object]]) -> None:
+        """시작한 전략 시도에 날마다의 줄을 적는다. 결과보다 먼저 적는다."""
+        path = self._unfinished_folder(number) / _LINES
+        text = "".join(
+            json.dumps(line, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n"
+            for line in lines
+        )
+        write_atomically(path, lambda temporary: temporary.write_text(text, encoding="utf-8"))
+
+    def read_lines(self, number: int) -> tuple[dict[str, object], ...]:
+        """성공한 전략 시도의 날마다의 줄. 없으면 ValueError, 읽을 수 없으면 StorageError."""
+        attempt = self.read(number)
+        path = self._folder(number) / _LINES
+        if attempt.result is None or not path.exists():
+            raise ValueError(f"attempt {number} has no daily lines")
+        try:
+            text = path.read_text(encoding="utf-8")
+            return tuple(json.loads(line) for line in text.splitlines() if line)
+        except (OSError, ValueError) as error:
+            raise StorageError(f"cannot read {path}: {error!r}") from error
 
     def read_predictions(self, number: int) -> SavedPredictions:
         """성공한 시도의 예측과 실제. 예측을 남기기 전의 시도면 ValueError."""
@@ -307,8 +337,8 @@ def quarter_at(moment: datetime) -> str:
     return quarter_of(moment.astimezone(Market.KR.timezone).date())
 
 
-def _to_document(experiment: Experiment | Combination) -> dict[str, object]:
-    if isinstance(experiment, Combination):
+def _to_document(experiment: Experiment | Combination | PortfolioTrial) -> dict[str, object]:
+    if isinstance(experiment, Combination | PortfolioTrial):
         return experiment.to_document()
     return json.loads(experiment_to_json(experiment))
 

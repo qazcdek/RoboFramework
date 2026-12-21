@@ -222,6 +222,37 @@ class TestFullSell:
         assert result.target_shares == {}
 
 
+class TestKept:
+    """포트폴리오 전략이 그대로 두기로 한 종목의 주식 수를 둔다.
+
+    @doc: knowledge/semantic/design/Allocation.md#43-계산-순서
+    """
+
+    def test_kept_holding_is_not_rebalanced_after_the_open_jumps(self) -> None:
+        # 종가로 5%이던 종목이 시가에 12% 뛰면 비중이 5.6%쯤 되어 0.5%p를 넘는다.
+        target = _target_of({A: Decimal("0.05"), B: Decimal("0.5")})
+        arguments = {
+            "holdings": {A: 50},
+            "cash": {Currency.KRW: Decimal(944_000)},
+            "prices": {A: Decimal(1120), B: Decimal(1000)},
+        }
+        assert _run(target, **arguments).trades[A] < 0
+        result = _run(target, kept={A}, **arguments)
+        assert A not in result.trades
+        assert result.target_shares[A] == 50
+        assert result.trades[B] > 0
+
+    def test_kept_holding_is_not_sold_even_with_zero_weight(self) -> None:
+        result = _run(_target_of({}), holdings={A: 3}, kept=[A], cost_model=KIS_LIKE)
+        assert result.trades == {}
+        assert result.target_shares == {A: 3}
+        assert result.total_cost == 0
+
+    def test_kept_without_holding_changes_nothing(self) -> None:
+        target = _target_of({A: Decimal("0.5")})
+        assert _run(target, kept=frozenset({A, B})) == _run(target)
+
+
 class TestDomesticOnly:
     """원화 주식만 배분: 달러 종목·달러 현금·옵션 비중 거부, 그 밖의 보유는 그대로 둠.
 
@@ -290,6 +321,9 @@ class TestInvalidInput:
             {"prices": {A: 1000.0}},
             {"cost_model": None},
             {"skip_threshold": 0.005},
+            {"kept": A},
+            {"kept": "000001"},
+            {"kept": ["000001"]},
         ],
     )
     def test_wrong_input_types_are_rejected(self, overrides: dict) -> None:

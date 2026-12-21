@@ -73,7 +73,7 @@ src/roboframework/allocation/
 
 ### 4.2 allocate
 
-[allocate](../../../src/roboframework/allocation/allocator.py#allocate)`(*, target: TargetWeights, holdings: Mapping[Instrument, int], cash: Mapping[Currency, Decimal], prices: Mapping[Instrument, Decimal], cost_model: CostModel, skip_threshold: Decimal = Decimal("0.005")) -> Allocation`은 목표 비중을 주식 수와 매매 수량으로 바꾼다.
+[allocate](../../../src/roboframework/allocation/allocator.py#allocate)`(*, target: TargetWeights, holdings: Mapping[Instrument, int], cash: Mapping[Currency, Decimal], prices: Mapping[Instrument, Decimal], cost_model: CostModel, skip_threshold: Decimal = Decimal("0.005"), kept: Collection[Instrument] = frozenset()) -> Allocation`은 목표 비중을 주식 수와 매매 수량으로 바꾼다.
 
 | 인자 | 뜻 |
 | --- | --- |
@@ -83,10 +83,11 @@ src/roboframework/allocation/
 | `prices` | 종목별 원주가(`Decimal`, 0보다 큼) |
 | `cost_model` | 주문마다 예상 비용을 내는 [CostModel](#32-costmodel) |
 | `skip_threshold` | 건너뛰기 기준. 목표 비중과 지금 비중의 차이가 이보다 작으면 매매하지 않는다. 0 이상 1 이하, 기본값 0.005(0.5%p) |
+| `kept` | 주식 수를 그대로 둘 종목. [포트폴리오 전략](Portfolio.md#22-내는-것-portfoliodecision)이 낸 결정의 `kept`를 그대로 넘긴다. 기본값은 비어 있다. |
 
 배분 대상 종목은 원화 주식(시장 통화가 원화이고 옵션·선물이 아닌 종목) 중 목표 비중이 0보다 크거나 보유가 0보다 큰 종목이다. 그 밖의 보유는 배분하지 않는 보유로, 그대로 두고 가격도 요구하지 않는다. 오류는 다음과 같다.
 
-- `TypeError`: `target`이 `TargetWeights`가 아님. `holdings`·`cash`·`prices`가 매핑이 아님. 키가 `Instrument`(`holdings`, `prices`)나 `Currency`(`cash`)가 아님. 보유가 `int`가 아님(`bool` 포함). 현금·가격·`skip_threshold`가 `Decimal`이 아님(`require_decimal`). `cost_model`이 `CostModel`이 아님.
+- `TypeError`: `target`이 `TargetWeights`가 아님. `holdings`·`cash`·`prices`가 매핑이 아님. `kept`가 컬렉션이 아니거나(문자열 포함) 원소가 `Instrument`가 아님. 키가 `Instrument`(`holdings`, `prices`)나 `Currency`(`cash`)가 아님. 보유가 `int`가 아님(`bool` 포함). 현금·가격·`skip_threshold`가 `Decimal`이 아님(`require_decimal`). `cost_model`이 `CostModel`이 아님.
 - `ValueError`:
   - 보유가 음수, 가격이 0 이하, 현금이 유한하지 않음, `skip_threshold`가 0 이상 1 이하가 아님.
   - 원화가 아닌 종목의 목표 비중이 0보다 큼, 원화가 아닌 통화의 현금 비중이 0보다 큼.
@@ -104,6 +105,7 @@ src/roboframework/allocation/
 2. 원화 현금이 음수(미수금)이면 여기서 끝낸다. `trades`는 비고, `target_shares`는 배분 대상 종목의 지금 보유(0보다 큰 것), `total_cost`는 0, `cash`는 받은 현금(원화가 없었으면 원화 0을 더함), `unpaid`는 음수 원화 현금의 절댓값이다. 미수금을 갚기 전에 매수로 빚을 늘리거나, 정책과 상관없는 매도를 하지 않기 위해서다.
 3. 평가 금액 `V`는 원화 현금과 배분 대상 종목의 평가액(보유 × 가격)의 합이다. 원화가 아닌 현금과 배분하지 않는 보유는 넣지 않는다.
 4. 배분 대상 종목마다 매매 뒤 주식 수를 정한다.
+   - `kept`에 든 종목은 목표 비중과 건너뛰기 기준과 관계없이 지금 수량을 둔다. 목표 비중이 0이어도 팔지 않는다. 전략은 t일 종가의 비중을 보고 체결은 t+1일 시가에 하므로, 그대로 두기로 한 종목도 시가에서는 비중이 달라져 있다. 비중만 보면 이 차이를 되돌리는 매매가 생기기 때문이다([포트폴리오 설계 2.2](Portfolio.md#22-내는-것-portfoliodecision)). 보유가 없는 종목이나 배분 대상이 아닌 종목이 `kept`에 있으면 아무 일도 하지 않는다. 그대로 둔 종목도 평가 금액 `V`에는 든다.
    - 목표 비중이 0인 보유 원화 주식은 차이와 관계없이 0주로 모두 판다. 작은 잔량이 남아 정책이 뺀 종목을 계속 들고 있지 않게 하기 위해서다.
    - 그 밖에 `|목표 비중 × V − 보유 × 가격| < skip_threshold × V`이면(비중 차이가 기준보다 작으면) 지금 수량을 둔다. 차이가 기준과 같으면 매매한다. 나눗셈 없이 비교해 경계가 반올림으로 흔들리지 않게 한다.
    - 나머지는 목표 금액 `목표 비중 × V`를 가격으로 나눠 내린 정수가 주식 수다. 남는 돈은 원화 현금으로 남는다.
@@ -127,4 +129,4 @@ src/roboframework/allocation/
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
 | [allocation/test_costs](../../../tests/unit/roboframework/allocation/test_costs.py) | [3. 비용 모델](#3-비용-모델): 추상 클래스의 입력·결과 검사, 비용 0 구현, 비율 구현의 매수·매도 값과 비율 검사, 비율에 기본값이 없음 |
-| [allocation/test_allocator](../../../tests/unit/roboframework/allocation/test_allocator.py) | [4. 자금 배분](#4-자금-배분): 주식 수 내림과 남는 돈의 현금화, 비용을 뗀 뒤 매매 뒤 현금이 음수가 되지 않음(가격이 크고 예산이 빠듯한 경우, 여러 매수를 같은 비율로 줄임, 건너뛴 보유가 현금을 쓴 경우, 수량에 따라 비용이 단조롭지 않은 비용 모델 포함, 매도 비용이 매도 금액과 현금을 넘으면 거부), 0.5%p 미만 차이의 건너뜀과 기준값 경계, 목표 비중 0인 보유 종목의 전량 매도, 달러 종목·달러 현금·옵션 비중 거부, 원화가 아닌 종목과 옵션 보유를 그대로 둠(평가 금액·목표 주식 수·매매 수량에 넣지 않고 가격을 요구하지 않음, 원화가 아닌 음수 현금도 받음), 원화 현금이 음수면 매매하지 않고 미수 금액을 담음(입력 검사는 그대로 함), 가격 누락·0 이하 가격·음수 보유 같은 잘못된 입력, 비용 0 구현과 비율 구현으로 낸 값, 결과 값의 검사와 읽기 전용 복사, 증권사·LLM 패키지를 가져오지 않음 |
+| [allocation/test_allocator](../../../tests/unit/roboframework/allocation/test_allocator.py) | [4. 자금 배분](#4-자금-배분): 주식 수 내림과 남는 돈의 현금화, 비용을 뗀 뒤 매매 뒤 현금이 음수가 되지 않음(가격이 크고 예산이 빠듯한 경우, 여러 매수를 같은 비율로 줄임, 건너뛴 보유가 현금을 쓴 경우, 수량에 따라 비용이 단조롭지 않은 비용 모델 포함, 매도 비용이 매도 금액과 현금을 넘으면 거부), 0.5%p 미만 차이의 건너뜀과 기준값 경계, 목표 비중 0인 보유 종목의 전량 매도, `kept`의 종목은 시가가 뛰어도 목표 비중이 0이어도 수량을 둠, 달러 종목·달러 현금·옵션 비중 거부, 원화가 아닌 종목과 옵션 보유를 그대로 둠(평가 금액·목표 주식 수·매매 수량에 넣지 않고 가격을 요구하지 않음, 원화가 아닌 음수 현금도 받음), 원화 현금이 음수면 매매하지 않고 미수 금액을 담음(입력 검사는 그대로 함), 가격 누락·0 이하 가격·음수 보유 같은 잘못된 입력, 비용 0 구현과 비율 구현으로 낸 값, 결과 값의 검사와 읽기 전용 복사, 증권사·LLM 패키지를 가져오지 않음 |
