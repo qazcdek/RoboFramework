@@ -847,6 +847,7 @@
 - 2026-12-21: models가 `_from_window_aligned`를 만들어(E650) 평가자가 수락 권고하고(E651) 수락했다(E652). `QuoteHistory`의 전환을 backtest에 맡겼다(E653).
 - 2026-12-21: backtest가 `QuoteHistory.series`를 `window_aligned`로 바꿔(E654) 평가자가 수락 권고하고(E655) 수락했다(E656). 옛 경로 정리를 models와 engine에 나눠 맡겼다(E657).
 - 2026-12-21: engine이 `QuoteColumns.align`을(E658), models가 `_from_aligned`를 지웠다(E659). 평가자가 둘 다 수락 권고해(E660) 수락했다(E661).
+- 2026-12-21: 리드가 3단계 뒤 같은 실험을 다시 쟀다. 워크포워드 818초 → 755초, 시세 읽기 131초다(처음 1,756초와 137초, 합계 약 32분 → 약 15분). 남은 큰 몫은 시세 묶음(`backtest/history.py`의 `series` 226초, 그 안의 날짜·배율 튜플 생성 약 66초), 그날의 시세 읽기(`market_data.py`의 `quotes` 173초), 알파 식(167초), 시작할 때의 시세 읽기(131초)다. 3단계의 절약은 어림한 198초보다 작은 63초였다.
 
 ### 결정 사항
 - 느린 순수 계산만 Rust로 옮기고 Python 인터페이스를 지킨다(사용자 결정, E601).
