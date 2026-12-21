@@ -5,10 +5,10 @@
 ## 맡긴 일
 
 ### M2-T10 → models
-- 목표: I64. 알파 검사의 통과 판정을 기본 지표를 뺀 예측력(검사 4, `adjusted_power`)으로 한다. 지금 `CandidateResult.passes(tested)`는 `power.t`(검사 1)로 판정해, 2026-W52 숙제에서 기본 지표의 힘을 물려받은 후보 157개가 통과로 잡혔다(E728). 예: `ts_max(rank(일수익률), 20)`은 power t −11.33, adjusted t −1.26, 문턱 3.44.
-- 범위: models의 쓰는 곳 안에서 `Models.md` 13절을 먼저 맞추고 `models/screening.py`와 그 테스트를 고친다.
-- 완료 조건: (1) 13절에 통과 판정의 뜻을 적는다. 권장: 기본 지표가 아닌 후보는 `adjusted_power.t`로, 기본 지표 자신은 `power.t`로 판정(기본 지표는 탐색에서 빠지고 실험에 언제든 넣으므로 판정은 참고). 쌍 후보도 같은 규칙. `adjusted_power`가 없는 후보(예: 쌍의 `prediction_gap`이 부모에 들어 있음)의 처리를 정한다. (2) `passes`와 `required_t`가 그렇게 동작하고, `explore_candidates`도 같은 판정을 쓴다. (3) 테스트: power는 크지만 adjusted가 작은 후보는 통과하지 않음, 반대는 통과함. (4) 이 판정을 쓰는 곳(experiments의 `judge`, 숙제의 알파 칸)은 models의 판정을 그대로 쓰므로 함께 바뀐다. backtest 쪽 테스트가 깨지면 보고에 적는다. (5) `projinit check`가 모두 통과한다.
-- 참고: E400, E677, E728, `Models.md` 13.2, 13.5, 13.9절.
+- 목표: I64를 사용자 결정 E730(S40)대로 한다. 알파 검사의 판정을 두 단계로 나눈다. (가) 강한 알파: 기본 지표를 뺀 예측력(검사 4, `adjusted_power.t`)이 지금의 문턱(`null_scale × required_z(M)`, 본페로니)을 넘음. 보고용. (나) 약한 알파 풀: 기본 지표를 뺀 예측력으로 Benjamini–Hochberg FDR q ≤ 0.2를 통과하고, 이미 풀에 있는 알파(와 같은 검사의 더 강한 후보)와 값 순위 상관 |ρ| < 0.7이며, 검사 기간을 앞뒤 둘로 나눠 두 쪽의 방향(부호)이 같음. 모델에 넣을 재료다. 지금 `CandidateResult.passes`는 기본 지표를 빼기 전의 예측력(`power.t`)으로 판정해, 2026-W52 숙제에서 기본 지표의 힘을 물려받은 후보 157개가 통과로 잡혔다(E728).
+- 범위: models의 쓰는 곳 안에서 `Models.md` 13절을 먼저 맞추고 `models/screening.py`와 그 테스트를 고친다(필요하면 `models/homework.py`의 알파 고르기도).
+- 완료 조건: (1) 13절에 두 단계의 뜻과 기준, 그리고 "약한 알파는 하나만으로 근거가 아니며 쓸모는 모델 실험(시도로 셈)과 홀드아웃이 판정한다"를 적는다. (2) 강한 판정은 기본 지표가 아닌 후보는 `adjusted_power.t`로, 기본 지표 자신은 참고로 `power.t`로 한다. `adjusted_power`가 없는 후보(예: 부모에 든 쌍)의 처리를 정한다. (3) FDR은 판정하는 때의 후보 전체(M)의 p값(null_scale로 바꾼 t에서)으로 BH를 적용한다. 기간을 둘로 나눈 방향 검사에 필요한 값이 검사 결과에 없으면 `screen_alphas`가 함께 내게 한다(검사 결과의 모양이 바뀌면 보고 본문에 적는다). (4) 공개 함수: 강한 판정, 약한 풀 판정(풀과 겹침을 받음), 탐색(`explore_candidates`)이 고르는 대상의 정의(문턱을 못 넘은 것 → 풀에도 들지 못한 것)를 맞춘다. 모양은 보고 본문에 적는다. (5) 테스트: power는 크지만 adjusted가 작은 후보는 어느 단계도 통과 못함, BH의 예, 겹침으로 빠짐, 방향이 바뀌면 빠짐. (6) `projinit check`가 모두 통과한다. backtest 쪽(`judge`, 숙제의 알파 칸)은 다음에 맞추니, 깨지는 테스트가 있으면 보고에 적는다.
+- 참고: E730, S40, E400, E677, E728, `Models.md` 13.2, 13.5, 13.9절.
 
 ### M2-T8 → backtest
 - 목표: 3층 만드는 순서 2(`Portfolio.md` 11.9). 여러 포트폴리오를 함께 돌리는 백테스트와 명세 역사를 만든다. 모양은 사용자가 확정했다(E726): `AllocationInputs`, `AllocationDecision`, `AllocationRule.decide`(models가 순서 1로 만들 것, 설계 11.1~11.3의 모양을 따른다).
