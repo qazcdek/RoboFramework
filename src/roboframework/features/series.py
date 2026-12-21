@@ -5,13 +5,24 @@
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
 from itertools import pairwise
 
 from roboframework.market import Instrument, require_decimal
+
+from .windows import MAX_STALE_DAYS
+
+
+@dataclass(frozen=True, slots=True)
+class _Prealigned:
+    """QuoteColumns.align이 맞춘 9개 값과, 그것을 맞춘 거래일 목록과 max_stale_days."""
+
+    days: tuple[date, ...]
+    max_stale_days: int
+    values: tuple
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -28,6 +39,8 @@ class DailySeries:
     opens: tuple[float | None, ...] | None
     highs: tuple[float | None, ...] | None
     lows: tuple[float | None, ...] | None
+    # 맞춘 결과. 비공개 생성 경로만 채우고, 비교와 표시에는 들지 않는다.
+    _prealigned: _Prealigned | None = field(default=None, compare=False, repr=False)
 
     def __init__(
         self,
@@ -40,6 +53,7 @@ class DailySeries:
         highs: Sequence[Decimal | None] | None = None,
         lows: Sequence[Decimal | None] | None = None,
     ) -> None:
+        object.__setattr__(self, "_prealigned", None)
         object.__setattr__(self, "days", tuple(days))
         object.__setattr__(self, "closes", _to_floats(closes, "close"))
         object.__setattr__(self, "volumes", _to_floats(volumes, "volume"))
@@ -101,8 +115,42 @@ class DailySeries:
             ("opens", opens),
             ("highs", highs),
             ("lows", lows),
+            ("_prealigned", None),
         ):
             object.__setattr__(series, name, value)
+        return series
+
+    @classmethod
+    def _from_aligned(
+        cls,
+        item: tuple,
+        *,
+        trading_days: Sequence[date],
+        first: int,
+        stop: int,
+        max_stale_days: int,
+        share_factors: Mapping[int, Fraction] | None = None,
+    ) -> "DailySeries":
+        """QuoteColumns.align의 한 열로 만들고, 맞춘 결과를 그 거래일 목록과 함께 든다.
+
+        @doc: knowledge/semantic/design/Features.md#31-dailyseries
+        """
+        index, rows, closes, volumes, *_, opens, highs, lows = item
+
+        def pick(values: list | None) -> tuple | None:
+            return None if values is None else tuple(values[row - first] for row in rows)
+
+        series = cls._from_window(
+            (index, rows, pick(closes), pick(volumes), pick(opens), pick(highs), pick(lows)),
+            trading_days=trading_days,
+            share_factors=share_factors,
+        )
+        prealigned = _Prealigned(
+            days=tuple(trading_days[first:stop]),
+            max_stale_days=max_stale_days,
+            values=tuple(item[2:]),
+        )
+        object.__setattr__(series, "_prealigned", prealigned)
         return series
 
     def _check_full_bars(self) -> None:
@@ -147,6 +195,9 @@ class AlignedSeries:
 
     @doc: knowledge/semantic/design/Features.md#32-기준-가격과-수익률
     """
+
+    # 미리 구한 일수익률. 맞춘 결과를 쓸 때만 있고, StockTrack이 다시 계산하지 않고 쓴다.
+    known_returns: list[float | None] | None = None
 
     def __init__(self, calendar: Calendar, series: DailySeries) -> None:
         size = len(calendar.days)
@@ -194,6 +245,20 @@ class AlignedSeries:
         return after * float(factor) / before - 1
 
 
+    @classmethod
+    def _from_prealigned(cls, values: tuple, share_events: list[tuple[int, Fraction]]) -> "AlignedSeries":
+        """맞춘 9개 값으로 만든다. 다시 계산하지 않는다."""
+        closes, volumes, trading_values, last_traded, _, returns, opens, highs, lows = values
+        aligned = object.__new__(cls)
+        aligned.closes = closes
+        aligned.volumes = volumes
+        aligned.trading_values = trading_values
+        aligned.last_traded = last_traded
+        aligned.opens, aligned.highs, aligned.lows = opens, highs, lows
+        aligned._share_events = share_events
+        aligned.known_returns = returns
+        return aligned
+
     @property
     def share_event_days(self) -> list[int]:
         """배율이 1이 아닌 날의 번호. 이른 날부터다."""
@@ -237,7 +302,24 @@ def align_all(
             raise TypeError(f"series values must be DailySeries, got {type(item).__name__}")
     if len({instrument.market for instrument in series}) > 1:
         raise ValueError("series must be of one market")
-    return {instrument: AlignedSeries(calendar, item) for instrument, item in series.items()}
+    return {instrument: _aligned(calendar, item) for instrument, item in series.items()}
+
+
+def _aligned(calendar: Calendar, series: DailySeries) -> AlignedSeries:
+    """든 결과가 이 거래일 목록과 max_stale_days에 맞춘 것이면 쓰고, 아니면 계산한다."""
+    prealigned = series._prealigned
+    if prealigned is not None and prealigned.max_stale_days == MAX_STALE_DAYS and (
+        prealigned.days is calendar.days or prealigned.days == calendar.days
+    ):
+        # 맞춘 거래일이 같으므로 거래일 번호도 같다. 배율이 1이 아닌 날은 드물다.
+        events = [
+            (calendar.position(day), factor)
+            for day, factor in zip(series.days, series.share_factors, strict=True)
+            if factor != 1
+        ]
+        if [position for position, _ in events] == list(prealigned.values[4]):
+            return AlignedSeries._from_prealigned(prealigned.values, events)
+    return AlignedSeries(calendar, series)
 
 
 def _to_floats(values: Sequence[Decimal | None], name: str) -> tuple[float | None, ...]:

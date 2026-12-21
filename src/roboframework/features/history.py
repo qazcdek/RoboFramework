@@ -36,6 +36,10 @@ class StockTrack:
         self.market: MarketTrack | None = None
         self.market_index = 0
         self.returns: list[float | None] = []
+        if aligned.known_returns is not None:
+            # 거래일에 맞출 때 같은 순서로 이미 구한 값이다.
+            self.returns = aligned.known_returns
+            return
         for position, close in enumerate(aligned.closes):
             previous = self.reference(position - 1)
             self.returns.append(

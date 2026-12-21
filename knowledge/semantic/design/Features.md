@@ -76,6 +76,12 @@ src/roboframework/features/
   - `trading_days`는 날 번호로 가리키는 시장의 거래일(`trading_days[i]`가 i번째 날), `share_factors`는 배율이 1이 아닌 날 번호마다의 `Fraction`이다. 없는 날은 1이다.
   - `window`가 이미 [같은 검사](Native.md#52-window)를 했으므로 값을 다시 바꾸거나 검사하지 않고 그대로 담는다. 배율만 `Fraction`이고 0보다 큰지 본다(틀리면 `TypeError`, `ValueError`). 행이 늘어나지 않거나 거래일의 범위 밖이면 그대로 받아 쓰므로 부르는 쪽이 지킨다.
   - 같은 시세면 위 생성자로 만든 것과 같은 객체(`==`)다. 공개 생성자와 그 검사는 바뀌지 않는다.
+- **맞춘 결과를 함께 드는 비공개 길**(E632, [Rust 확장 모듈 설계 6.3절](Native.md#63-quotecolumnsalign)): `DailySeries._from_aligned(item, *, trading_days, first, stop, max_stale_days, share_factors=None)`.
+  - `item`은 `QuoteColumns.align(first, stop, max_stale_days=…, full_bars=…)`이 내는 한 열 `(열 번호, 행, 종가, 거래량, 거래대금, 마지막 거래일, 배율 바뀐 날, 일수익률, 시가, 고가, 저가)` 그대로다. `trading_days`, `share_factors`는 `_from_window`와 같고, `first`, `stop`, `max_stale_days`는 `align`에 준 값이다.
+  - 값(`days`, `closes`, `volumes`, `share_factors`, `opens`, `highs`, `lows`)은 행으로 골라 담는다(`closes[row − first]`). 그래서 `_from_window`나 공개 생성자로 만든 것과 같은 객체(`==`)다. 다시 검사하지 않는다.
+  - 맞춘 9개 값은 **그것을 맞춘 거래일 목록**(`trading_days[first:stop]`)과 `max_stale_days`와 함께 비공개로 든다. 비교(`==`)와 표시에는 들지 않는다.
+  - **쓰는 규칙.** [align_all](#31-dailyseries)은 든 결과의 거래일 목록이 받은 `Calendar`의 거래일과 같고(같은 객체이거나 값이 같음), `max_stale_days`가 `MAX_STALE_DAYS`이고, 배율 바뀐 날이 `share_factors`의 1이 아닌 행과 같을 때만 그 값으로 `AlignedSeries`를 만들고 다시 계산하지 않는다. 그때 `AlignedSeries`는 일수익률도 들고, [StockTrack](#81-통계량)이 그것을 그대로 쓴다. 하나라도 다르면 지금처럼 계산한다. 공개 생성자로 만든 `DailySeries`는 들고 있지 않으므로 지금과 똑같다.
+  - 쓸 때와 계산할 때 `AlignedSeries`의 값과 `StockTrack.returns`는 비트까지 같다([Rust 확장 모듈 설계 6.4절](Native.md#64-지금의-python-구현과의-관계)). Rust와 대체 구현 둘 다 테스트한다([features/test_prealigned](../../../tests/unit/roboframework/features/test_prealigned.py)의 [TestPrealigned](../../../tests/unit/roboframework/features/test_prealigned.py#TestPrealigned)).
 
 아래 함수는 시장의 거래일 `trading_days`를 함께 받는다. 종목마다 자기 거래일을 세면 거래정지가 있던 종목만 다른 기간을 재게 되기 때문이다. 종목의 날짜가 `trading_days`에 없으면 `ValueError`다. 종목은 모두 한 시장이어야 하고 어기면 `ValueError`다. 이 검사와 거래일에 맞추는 일은 `past`와 `future`가 함께 쓰는 [Calendar](../../../src/roboframework/features/series.py#Calendar), [AlignedSeries](../../../src/roboframework/features/series.py#AlignedSeries), [align_all](../../../src/roboframework/features/series.py#align_all)이 한다. 셋은 패키지 안에서만 쓰고 패키지 루트가 내보내지 않는다.
 

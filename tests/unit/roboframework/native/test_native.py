@@ -16,7 +16,6 @@ import pytest
 
 import roboframework
 from roboframework import _native, _native_fallback
-from roboframework.backtest.history import QuoteHistory
 from roboframework.backtest.market_data import DailyQuote
 from roboframework.features import DailySeries
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
@@ -96,22 +95,57 @@ def _fill(implementation, days, quotes):
     return table, {column: instrument for instrument, column in columns.items()}
 
 
+def _decimal_series(days, quotes, first, stop, *, full_bars):
+    """QuoteColumns를 쓰기 전의 방법: 종목마다 구간의 값을 Decimal로 옮겨 DailySeries를 새로 만든다."""
+    result = {}
+    for instrument in _INSTRUMENTS:
+        rows = [
+            position
+            for position in range(first, stop)
+            if instrument in quotes[position]
+            and (
+                quotes[position][instrument].bar is not None
+                or quotes[position][instrument].share_factor != 1
+            )
+        ]
+        if not rows:
+            continue
+        picked = [quotes[position][instrument] for position in rows]
+
+        def values(name, picked=picked):
+            return [
+                None if quote.bar is None else Decimal(float(getattr(quote.bar, name)))
+                for quote in picked
+            ]
+
+        prices = {}
+        if full_bars:
+            prices = {"opens": values("open"), "highs": values("high"), "lows": values("low")}
+        result[instrument] = DailySeries(
+            days=[days[position] for position in rows],
+            closes=values("close"),
+            volumes=values("volume"),
+            share_factors=[quote.share_factor for quote in picked],
+            **prices,
+        )
+    return result
+
+
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
 @pytest.mark.parametrize("seed", range(40))
-def test_window_matches_quote_history(implementation, seed):
-    """무작위 시세에서 window가 QuoteHistory.series와 한 자리까지 같다.
+def test_window_matches_decimal_daily_series(implementation, seed):
+    """무작위 시세에서 window가 구간의 값을 Decimal로 옮겨 새로 만든 DailySeries와 한 자리까지 같다.
 
     @doc: knowledge/semantic/design/Native.md#53-지금의-python-구현과의-관계
     """
     days, quotes = _random_quotes(seed)
-    history = QuoteHistory(days, lambda day: quotes[days.index(day)])
     table, instruments = _fill(implementation, days, quotes)
     rng = random.Random(seed + 1000)
     for _ in range(10):
         first = rng.randint(0, len(days))
         stop = rng.randint(first, len(days))
         full_bars = rng.random() < 0.5
-        expected = history.series(first, stop, full_bars=full_bars)
+        expected = _decimal_series(days, quotes, first, stop, full_bars=full_bars)
         actual = {}
         for column, rows, closes, volumes, opens, highs, lows in table.window(
             first, stop, full_bars=full_bars

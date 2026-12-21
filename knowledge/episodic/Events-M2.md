@@ -2210,3 +2210,23 @@
   - 날짜: 2026-12-21
   - 작업: M2-T12
   - 주체: 리드 → models
+- E635 보고: M2-T12 engine이 `test_native.py`가 Rust와 대체 구현의 `window`를 Decimal로 새로 만든 `DailySeries`와 견주게 고쳤다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: engine → 리드
+- E636 보고: M2-T12 models가 `DailySeries._from_aligned(item, *, trading_days, first, stop, max_stale_days, share_factors=None)`로 맞춘 결과를 비공개로 들고, `align_all`과 `StockTrack`이 조건이 맞을 때 다시 계산하지 않고 쓰게 했다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: models → 리드
+- E637 보고: 평가자가 M2-T12 engine의 테스트 기준 고침과 models의 `_from_aligned`를 모두 수락 권고했다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: evaluator → 리드
+- E638 수락: M2-T12 engine의 `test_native.py` 기준 고침과 models의 `DailySeries._from_aligned`. 맞춘 결과를 쓰는 조건은 R31로 둔다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → models
+- E639 맡김: M2-T12의 `QuoteHistory`가 `put_factor`와 `QuoteColumns.align`, `DailySeries._from_aligned`를 쓰게 하는 일을 backtest에 맡겼다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → backtest

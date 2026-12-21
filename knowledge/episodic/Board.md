@@ -4,18 +4,11 @@
 
 ## 맡긴 일
 
-### M2-T12 → models
-- 목표: 사용자가 정한 잇는 방식(E632)대로, `DailySeries`가 Rust `QuoteColumns.align`이 낸 맞춘 결과를 비공개로 들고, `align_all`(과 `StockTrack`)이 그것이 있으면 다시 계산하지 않고 쓰게 한다. 공개 `compute_selected_features(trading_days, series, ...)`의 모양은 바꾸지 않는다.
-- 범위: models의 쓰는 곳 안에서 `Features.md`를 먼저 고치고 `features/series.py`, `features/history.py`(필요한 곳)와 그 테스트를 고친다. 맞춘 결과의 모양은 `Native.md` 6절과 `_native_fallback.py`의 `QuoteColumns.align`·`align_columns`(열마다 `(열, 행, 9개 값)`: 종가, 거래량, 거래대금, 마지막 거래일, 배율 바뀐 날, 일수익률, 시가, 고가, 저가)를 읽어 맞춘다.
-- 완료 조건: (1) `DailySeries`에 맞춘 결과를 함께 받는 비공개 생성 경로(지금의 `_from_window`를 넓히거나 새 경로)와, 그 결과가 어느 거래일 목록·구간·`max_stale_days`에 맞춘 것인지 확인해 맞을 때만 쓰는 규칙이 있다. 맞지 않으면 지금처럼 계산한다. (2) `align_all`과 `StockTrack`이 들고 있는 결과를 쓸 때와 계산할 때 결과가 비트까지 같다는 테스트가 있다(Rust와 Python 대체 구현 둘 다). (3) 들고 있지 않은 `DailySeries`(공개 생성자로 만든 것)는 지금과 똑같이 동작한다. (4) backtest가 다음에 부를 이름과 인자를 보고 본문에 적는다. (5) `projinit check`가 모두 통과한다.
-- 참고: E632, E616, `Native.md` 6절, `Features.md` 3.1·3.2절.
-
-### M2-T12 → engine
-- 목표: 평가자가 짚은 대로(E631), 1단계 테스트 `test_native.py`가 이제 `QuoteColumns` 위에 지은 `QuoteHistory.series`와 견주므로 같은 것끼리 견준다. 비교 기준을 Decimal로 다시 만든 `DailySeries`(backtest의 `test_history.py`가 쓰는 기준)로 바꾼다.
-- 범위: engine의 쓰는 곳 안에서 `tests/unit/roboframework/native/`와 `Native.md` 7절만 고친다. 동작은 바꾸지 않는다.
-- 완료 조건: (1) Rust와 대체 구현의 `window`가 Decimal로 만든 `DailySeries`와 같다는 비교가 있다. (2) `projinit check`가 모두 통과한다.
-- 평가: 간단
-- 참고: E631, `tests/unit/roboframework/backtest/test_history.py`.
+### M2-T12 → backtest
+- 목표: 사용자가 정한 잇는 방식(E632)의 마지막 단계로, `QuoteHistory`가 배율 값을 `QuoteColumns.put_factor`로 넣고, `series`가 `QuoteColumns.align`의 결과를 `DailySeries._from_aligned`로 바꿔 돌려주게 한다. 그러면 통계량 계산의 `align_all`이 맞춘 결과를 다시 계산하지 않고 쓴다.
+- 범위: backtest의 쓰는 곳 안에서 `Backtest.md` 4.3절을 먼저 고치고 `backtest/history.py`(필요하면 통계량 계산에 `trading_days`를 넘기는 곳)와 그 테스트를 고친다. 공개 인터페이스는 바꾸지 않는다.
+- 완료 조건: (1) `QuoteHistory`가 배율이 1이 아닌 날마다 `put_factor(column, position, numerator, denominator)`를 부른다. (2) `series(first, stop, full_bars=…)`가 `QuoteColumns.align(first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=…)`의 항목마다 `DailySeries._from_aligned(item, *, trading_days, first, stop, max_stale_days, share_factors=None)`로 바꿔 돌려준다(`max_stale_days`는 features의 `MAX_STALE_DAYS`). (3) 통계량 계산에 넘기는 `trading_days`가 `trading_days[first:stop]`과 같아 맞춘 결과가 실제로 쓰인다는 테스트가 있다(같은 튜플 객체를 넘기면 날짜 비교도 건너뛴다). (4) 결과가 지금과 같다: 옛 값 테스트와 `test_history.py`가 Rust와 Python 대체 구현 모두에서 통과한다. (5) `projinit check`가 모두 통과한다. 진짜 `private/`의 시도 기록에 시도를 더하지 않는다.
+- 참고: E632, E636, R31, `Native.md` 5, 6절, `Features.md` 3.1, 3.2절, `Backtest.md` 4.3절.
 
 ## 공유 요약
 
