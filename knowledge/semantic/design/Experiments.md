@@ -22,6 +22,7 @@ src/roboframework/experiments/
 ├── prediction_file.py  # 예측 표 파일의 쓰기와 읽기
 ├── combination.py      # 예측을 합칠 시도를 고르고 검사하기
 ├── portfolio_choice.py # 전략 파일과 전략 시도의 이름
+├── screening.py        # 알파 검사의 요청 파일과 검사 기록
 ├── runner.py     # 새 프로세스에서 실험 하나 돌리기
 └── cli.py        # 명령줄
 ```
@@ -187,6 +188,57 @@ src/roboframework/experiments/
 
 - 홀드아웃에 닿지 않는다. 예측 파일에 홀드아웃의 날이 없고 열린 구간의 시세만 본다.
 
+### 5.4 알파 검사
+
+알파를 실험에 넣기 전에 [검사](Models.md#13-알파의-검사와-알파-쌍)하고 기록한다(`Models.md` 13.5절, 13.7절의 순서 6). 계산은 [run_screening](Backtest.md#614-알파-검사의-기간과-입력)이 하고, 이 패키지는 요청과 기록, 서로 다른 후보의 수 M을 맡는다. [roboframework.experiments.screening](../../../src/roboframework/experiments/screening.py)에 있다.
+
+**검사 파일** [ScreeningRequest](../../../src/roboframework/experiments/screening.py#ScreeningRequest)`(*, alphas: tuple[PartChoice, ...], target: PartChoice, make_pairs: bool = True)`, [read_request](../../../src/roboframework/experiments/screening.py#read_request)`(path)`.
+
+```json
+{
+  "format": "roboframework.screening",
+  "format_version": 1,
+  "alphas": [{"name": "formula", "params": {"text": "rank(close / delay(close, 5))"}}],
+  "target": {"name": "forward_return", "params": {"horizon_days": 20}},
+  "make_pairs": true
+}
+```
+
+- `alphas`는 실험 파일의 `features`와 같은 모양이고 [6.14의 조건](Backtest.md#614-알파-검사의-기간과-입력)을 지켜야 한다. 부품의 설정값은 실험과 같이 하나로 맞추고 정렬한다. `target`은 매매할 수 있는 예측 대상이다. 기본 지표 넷은 적지 않아도 늘 함께 검사한다. 가짜 알파 50개, 가짜 정답 40개, 씨앗 0은 정해 둔 값이다.
+- 모르는 키, 빠진 키, 다른 판, 틀린 부품이나 값은 `ValueError`다.
+- `id`는 요청과 검사의 판(`_REVISION`)의 SHA-256이다.
+- `candidates()`는 검사가 시험할 모든 [ScreeningCandidate](../../../src/roboframework/experiments/screening.py#ScreeningCandidate)(`name`: 열 이름, `key`: 열쇠, `is_base`)다. 알파와 기본 지표, `make_pairs`가 참이면 그 모든 두 열(열 이름 순)마다 세 쌍 후보를 검사 도구와 같은 이름으로 낸다.
+
+**후보의 열쇠.** 서로 다른 후보를 가른다. 알파는 맞춘 식(부품 이름과 설정값)과 예측 기간([feature_key](../../../src/roboframework/experiments/screening.py#feature_key)), 쌍은 부모 둘의 식(열 이름 순)과 모양, 예측 기간([pair_key](../../../src/roboframework/experiments/screening.py#pair_key))을 키 순서를 맞춘 JSON으로 적은 글이다.
+
+**검사 기록** [ScreeningJournal](../../../src/roboframework/experiments/screening.py#ScreeningJournal)`(directory)`. 검사 하나가 `<폴더>/<여섯 자리 번호>/`이고, 번호를 정하는 방법은 [시도 기록](#3-시도-기록)과 같다. 지우는 기능은 없다.
+
+| 파일 | 내용 |
+| --- | --- |
+| `proposal.json` | `format_version`, `request_id`, `request`(검사 파일), `candidates`(만든 쌍까지 모든 후보의 `name`, `key`, `is_base`), `reason`, `proposed_by`, `started_at`, `settings_id`, `quarter`. **재기 전에** 쓴다. |
+| `result.json` | `format_version`, `status`(`succeeded`, `failed`), `finished_at`, `seconds`, `result`(아래), `error` |
+
+- `result`([summarize_screening](../../../src/roboframework/experiments/screening.py#summarize_screening)): `period`(`first_day`, `last_day`, `data_end`, `comparison_start`, `split`), 실제로 잰 `first_day`, `last_day`, `day_count`, `answer_days`, `candidates`(후보마다 `name`, `is_base`, `pair`(`first`, `second`, `form`, 두 기울기, `is_unstable`), `power`, `null_scale`, `persistence`, `adjusted_power`, `in_parents`), `comparisons`(짝마다 `first`, `second`, `value_correlation`, `power_correlation`, `twisted`, `overlaps`, `is_same`). t값의 묶음은 `mean`, `t`, `day_count`, `effective_count`다. **M에 달린 기준은 적지 않는다.**
+- 검사 기간은 `result`에 적는다. 기간을 정하려면 시세의 거래일이 필요한데 시세는 검사 프로세스에서만 연다. 재기 전에는 `quarter`와 `settings_id`가 기간을 정한다.
+- `begin(request, settings, started_at, *, reason, proposed_by) -> int`, `finish(number, *, finished_at, seconds, result=None, error=None)`, `read(number) -> ScreeningAttempt`, `attempts()`, `count()`.
+- [ScreeningAttempt](../../../src/roboframework/experiments/screening.py#ScreeningAttempt): 위 두 파일의 값과 `number`, `status`(끝나지 않았으면 `unfinished`).
+- `tested_count()`가 **M**이다. 지금까지 적은 모든 검사(멈추거나 실패한 것 포함)의 후보 열쇠의 서로 다른 수다. 분기가 바뀌어도 0으로 돌리지 않는다.
+- `screened_keys()`: 성공한 검사가 잰 후보의 열쇠.
+- `find_result(request_id, settings_id, quarter)`: 같은 요청을 같은 연구 설정과 분기에서 이미 성공한 검사. 같은 후보를 같은 기간에 다시 검사하면 이것을 준다.
+- 실험의 시도 수에는 더하지 않는다.
+
+**실행** [screen](../../../src/roboframework/experiments/runner.py#ExperimentRunner.screen)`(request, *, reason, proposed_by) -> ScreeningAttempt`(실행기의 메서드). 실행기를 만들 때 `screenings: ScreeningJournal | None`을 받고, 없으면 `ValueError`다.
+
+1. 같은 요청을 같은 조건에서 이미 성공했으면 그것을 준다.
+2. 검사를 적는다.
+3. 새 프로세스에서 시세를 열고 `run_screening`을 부른다. 경계를 정하는 날은 시작한 한국 날짜다.
+4. 결과나 오류를 적는다. 사용자가 멈추면 검사는 `unfinished`로 남고 M에 든다.
+
+**기준과 표시.** 볼 때마다 지금의 M으로 다시 계산한다.
+
+- [judge](../../../src/roboframework/experiments/screening.py#judge)`(result, tested)`: 후보마다 `t`(예측력의 깎은 t값), `required_t`(`null_scale × z(M)`), `passes`(`|t| ≥ required_t`). 넘지 못해도 "우연으로도 설명된다"는 표시일 뿐이다.
+- **실험 결과의 "검사하지 않음".** [experiment_keys](../../../src/roboframework/experiments/screening.py#experiment_keys)`(experiment)`가 실험의 통계량마다 열쇠를 내고(맞추는 쌍은 부모의 식으로), `screened_keys()`에 없는 열 이름이 검사하지 않은 것이다. 기본 지표도 같다. 명령의 `run`과 `ranking`이 시도마다 `unscreened`와 M을 함께 보인다. 합친 시도와 전략 시도는 `unscreened`가 `null`이다.
+
 ## 6. 명령줄
 
 [roboframework.experiments.cli](../../../src/roboframework/experiments/cli.py)의 [main](../../../src/roboframework/experiments/cli.py#main)이 명령을 실행한다. 진입점은 [\_\_main\_\_](../../../src/roboframework/experiments/__main__.py)이다.
@@ -197,15 +249,22 @@ python -m roboframework.experiments compare-calibration <run과 같은 인자>
 python -m roboframework.experiments compare-predictions <시도 번호> <시도 번호> … --journal-dir <기록 폴더> --settings <연구 설정 파일>
 python -m roboframework.experiments combine <시도 번호> <시도 번호> … --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> --reason <이유> [--proposed-by <제안한 쪽>]
 python -m roboframework.experiments compare-strategies <시도 번호> <전략 파일> … --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> --reason <이유> [--proposed-by <제안한 쪽>]
+python -m roboframework.experiments screen <검사 파일> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> --reason <이유> [--proposed-by <제안한 쪽>]
+python -m roboframework.experiments screenings [<검사 번호>] --journal-dir <기록 폴더> --settings <연구 설정 파일>
 python -m roboframework.experiments ranking --journal-dir <기록 폴더> --settings <연구 설정 파일>
 ```
+
+모든 명령은 `--screening-dir <검사 기록 폴더>`를 받는다. 주지 않으면 기록 폴더 옆의 `screenings`(`<기록 폴더>/../screenings`)다.
 
 - `run`은 실험 하나를 돌리고 시도를 JSON으로 출력한다. 시세는 [StoredDailyMarketData](Backtest.md#44-storeddailymarketdata)로 오늘까지 연다. `--proposed-by`의 기본값은 `user`다.
 - `compare-calibration`은 실험 파일 하나로 예측의 크기를 맞춘 것과 맞추지 않은 것을 견줘 t값, 통과했는지, 두 시도를 JSON으로 출력한다. 켤지는 선형과 트리의 실험 파일로 한 번씩 돌려 [정한 표](Models.md#145-어디에-두고-어떻게-켜나)대로 사람이 정한다. t값은 파일에 남기지 않으며, 다시 부르면 시도를 늘리지 않고 다시 잰다.
 - `compare-predictions`는 시도들의 예측이 서로 얼마나 닮았는지를 [5.2](#52-예측-합치기)의 `agreement`와 같은 모양으로 출력한다. 시도로 세지 않으므로 합치기 전에 먼저 본다.
 - `combine`은 시도들의 예측을 합쳐 평가하고 시도를 출력한다. 결과에도 `agreement`가 든다.
 - `compare-strategies`는 시도 하나의 예측으로 지금 정책과 전략 파일마다의 전략을 [견주고](#53-전략-견주기) 시도들을 `{"attempts": […]}`로 출력한다. 시도마다 결과의 `strategies`에 지금 정책과 그 전략의 비용을 뺀 수익과 한 해 비용이 나란히 있다.
-- `ranking`은 지금 분기의 순위, 시도마다 예측의 크기를 맞췄는지(`is_calibrated`)와 합친 시도의 번호(`members`), 시도 횟수, 우연의 기준과 넘었는지, 시도마다 쓴 장치와 장치가 섞였는지(`devices_differ`)를 JSON으로 출력한다.
+- `screen`은 [알파를 검사](#54-알파-검사)하고 검사 기록의 값에 `tested_count`(M)와 `judged`(지금의 M으로 본 기준)를 더해 출력한다. 실패하면 1이다.
+- `screenings`는 번호가 없으면 M과 검사마다 `number`, `status`, `quarter`, `candidate_count`, `reason`을, 번호가 있으면 그 검사를 `screen`과 같은 모양으로 출력한다.
+- `run`의 출력에는 `screening`(`tested_count`, `unscreened`)이 더 있다.
+- `ranking`은 지금 분기의 순위, M(`screening_tested_count`), 시도마다 검사하지 않은 통계량(`unscreened`), 시도마다 예측의 크기를 맞췄는지(`is_calibrated`)와 합친 시도의 번호(`members`), 시도 횟수, 우연의 기준과 넘었는지, 시도마다 쓴 장치와 장치가 섞였는지(`devices_differ`)를 JSON으로 출력한다.
 - 종료 코드: 성공 0(견주기는 통과하지 못해도 0), 실험이 실패하면 1(전략 견주기는 시도 하나라도 실패하면 1), 인자, 파일, 고른 장치, 구조마다 정한 크기 맞추기가 틀리거나 합칠 수 없는 시도, 견줄 수 없는 시도나 전략 파일이면 2. 2로 끝난 것은 시도로 세지 않는다.
 - 시도 기록의 파일이 하나라도 깨졌으면 모든 명령이 그 파일의 경로를 담은 한 줄 오류를 내고 2로 끝난다. 조용히 빼면 순위와 우연의 기준이 달라지기 때문이다. 사람이 그 파일을 고친 뒤 다시 돌린다.
 
@@ -252,4 +311,5 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 | [experiments/test_prediction_file](../../../tests/unit/roboframework/experiments/test_prediction_file.py) | [3.1 예측 파일](#31-예측-파일): 쓴 것과 읽은 것이 같음, 빈 날과 정답이 없는 날, 순서 점수, 일부만 빠진 실제, 깨진 파일 |
 | [experiments/test_combination](../../../tests/unit/roboframework/experiments/test_combination.py) | [5.2 예측 합치기](#52-예측-합치기): 새 프로세스에서 합쳐 평가하기, 다시 세지 않기, 합칠 수 없는 시도, 견주기, 학습 라이브러리를 올리지 않음, 명령 |
 | [experiments/test_strategies](../../../tests/unit/roboframework/experiments/test_strategies.py) | [5.3 전략 견주기](#53-전략-견주기): 전략 파일마다 시도 하나이고 순위에 서지 않지만 셈, 지금 정책의 결과가 예측만으로 실행한 것과 같음, 줄과 명세, 다시 세지 않기, 함수와 시도의 값이 같음, 세지 않는 잘못된 시도와 전략, 전략 파일, 명령 |
+| [experiments/test_screening](../../../tests/unit/roboframework/experiments/test_screening.py) | [5.4 알파 검사](#54-알파-검사): 쌍까지 모든 후보를 적고 M을 서로 다른 후보로 셈, 다시 검사하면 세지 않음, 실패하거나 멈춘 검사도 셈, 검사하지 않은 통계량과 쌍의 열쇠, 검사 파일, 명령 |
 | [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 구조마다 정한 크기 맞추기와 다른 실험 거부, 다음 날 시가에서 재는 1일과 5일 예측, 크기를 맞춘 것과 견주기와 이미 있는 시도를 다시 세지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

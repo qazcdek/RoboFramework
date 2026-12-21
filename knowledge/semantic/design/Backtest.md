@@ -37,7 +37,8 @@ src/roboframework/backtest/
 ├── validation.py      # 워크포워드 실행: 학습과 예측, 백테스트, 채점
 ├── holdout.py         # 시도 장부, 잠금 평가
 ├── strategy_comparison.py  # 같은 예측으로 지금 정책과 포트폴리오 전략 견주기
-└── portfolio_report.py     # 포트폴리오의 날마다의 줄과 명세
+├── portfolio_report.py     # 포트폴리오의 날마다의 줄과 명세
+└── alpha_screening.py      # 알파 검사의 기간과 입력
 ```
 
 - 패키지 루트 [roboframework.backtest](../../../src/roboframework/backtest/__init__.py)가 위 모듈의 공개 심볼을 다시 내보낸다.
@@ -579,6 +580,7 @@ src/roboframework/backtest/
 통계량을 계산할 수 없는 종목은 종목군에서 빠지고 다음 종목이 들어온다([통계량 설계](Features.md#82-종목군)). 그래서 통계량을 바꾼 실험은 다른 종목들을 놓고 고른 것이고, 성과의 차이가 통계량 때문인지 종목군 때문인지 섞인다. 얼마나 바뀌었는지 구간마다 적는다(I47). [roboframework.backtest.base_universe](../../../src/roboframework/backtest/base_universe.py)에 있다.
 
 - **기본 종목군**은 실험과 관계없이 고정이다. [실험 파일의 예](Models.md#112-실험-파일)와 같은, 거래대금 상위 200종목(60일)과 통계량 넷으로 고른 종목군이다.
+- 기본 종목군의 규칙과 통계량은 상수 `BASE_UNIVERSE`, `BASE_FEATURES`이고 [알파 검사](#614-알파-검사의-기간과-입력)도 쓴다.
 - [find_base_universes](../../../src/roboframework/backtest/base_universe.py#find_base_universes)`(data, days)`가 날마다의 기본 종목군을, [measure_universe_share](../../../src/roboframework/backtest/base_universe.py#measure_universe_share)`(universes, base) -> float | None`이 겹치는 비율을 준다. 하루의 비율은 `겹치는 종목 수 ÷ 두 종목군 가운데 큰 쪽의 종목 수`이고, 검증 구간의 날들로 평균을 낸다. 큰 쪽으로 나누므로 종목군의 크기를 바꾼 것도 드러난다. 기본 종목군이 빈 날은 빼고, 남는 날이 없으면 `None`이다.
 - 비율이 98%보다 낮으면(2%를 넘게 바뀌었으면) `FoldResult.is_universe_changed`가 참이다. 보이기만 하고 실험을 거부하거나 순위에서 빼지 않는다.
 
@@ -688,6 +690,29 @@ src/roboframework/backtest/
 | `max_drawdown` | 첫 줄의 전날 총자산부터 잰 최대 하락률 |
 | `rank_correlation` | 아직 재지 않아 `null` |
 
+### 6.14 알파 검사의 기간과 입력
+
+[알파 검사](Models.md#13-알파의-검사와-알파-쌍)의 기간을 자르고, 그 안의 통계량과 앞으로의 수익률을 만들어 [screen_alphas](Models.md#138-검사의-공개-인터페이스)에 넘긴다(`Models.md` 13.7절의 순서 5). [roboframework.backtest.alpha_screening](../../../src/roboframework/backtest/alpha_screening.py)에 있다. 기록은 [실험 실행기](Experiments.md#54-알파-검사)가 남긴다.
+
+**기간** [find_screening_period](../../../src/roboframework/backtest/alpha_screening.py#find_screening_period)`(trading_days, *, as_of, answer_days, window, settings) -> ScreeningPeriod`
+
+- 경계는 [split_holdout](#61-홀드아웃-경계)으로 `as_of`에서 정하고, 비교 기간 첫날(`comparison_start`)은 열린 구간의 마지막 `comparison_days`거래일의 첫날이다.
+- 첫날(`first_day`)은 열린 구간의 `window`번째 거래일이다. 통계량 창이 차는 첫날이다.
+- 마지막 날(`last_day`)은 비교 기간 첫날 앞에 정답까지의 날 A만큼 띄운 날이다. 비교 기간 첫날의 번호를 c라 하면 c − A − 1번째 거래일이다. 그날의 정답은 c − 1번째 거래일(`data_end`)에 끝난다. 학습과 검증 사이를 A만 띄우는 [워크포워드](#62-워크포워드)와 같다. 그 사이의 모든 거래일을 쓴다.
+- 날이 4A일보다 적으면 `ValueError`다. 쌍의 네 토막 사이를 A일씩 띄우기 때문이다. 열린 구간이 비교 기간보다 짧아도 `ValueError`다.
+- [ScreeningPeriod](../../../src/roboframework/backtest/alpha_screening.py#ScreeningPeriod): `split`, `comparison_start`, `first_day`, `last_day`, `data_end`
+
+**검사** [run_screening](../../../src/roboframework/backtest/alpha_screening.py#run_screening)`(*, data, as_of, alphas: Sequence[PartChoice], target: PartChoice, settings, make_pairs=True, fake_alphas=50, fake_answers=40, seed=0) -> ScreeningRun`
+
+1. 알파의 열 이름을 [alpha_columns](../../../src/roboframework/backtest/alpha_screening.py#alpha_columns)로 정한다. 알파는 시세에서 계산하는 종목마다의 숫자(`StockFeature`)여야 한다. 흐름, 종목군 전체의 값, 학습 자료로 맞추는 통계량은 `ValueError`이고, 알파가 없거나 열 이름이 겹쳐도 `ValueError`다. 원소가 `PartChoice`가 아니면 `TypeError`다.
+2. 예측 대상은 매매할 수 있어야 한다(아니면 `ValueError`). A와 H는 그 부품에서 정한다.
+3. 통계량은 알파와 [기본 지표 넷](#69-기본-종목군과-겹치는-비율)(`BASE_FEATURES`)이고, 종목군은 기본 종목군(`BASE_UNIVERSE`, 거래대금 상위 200종목)이다. 창은 그 가운데 가장 긴 것이다. 알파가 기본 지표와 같으면 한 번만 계산하고 알파로 검사한다.
+4. 시세를 `data_end`까지만 보이게 감싸([PastMarketData](#43-pastmarketdata)) 검사 기간의 날마다 통계량을 계산한다(`compute_selected_features`). 그날 모든 통계량을 계산할 수 있는 종목이 종목군이다. 앞으로의 수익률은 예측 대상이 재는 방법으로 그 종목군에서 잰다. 시가·고가·저가는 쓰는 통계량이나 예측 대상이 있을 때만 읽는다.
+5. 변동성은 기본 지표의 `volatility_60d`로 넘긴다. 나머지 값은 받은 그대로 넘긴다.
+
+- **잠긴 기간과 비교 기간을 읽지 않는다.** 경계를 정할 때 거래일 목록만 보고, 시세는 `data_end`까지만 요청한다. 그 뒤의 시세를 바꿔도 결과가 같다.
+- [ScreeningRun](../../../src/roboframework/backtest/alpha_screening.py#ScreeningRun): `period`, `screening`(검사의 결과 값), `alphas`(알파의 열 이름), `base`(기본 지표의 열 이름), `volatility`
+
 ## 7. 홀드아웃 잠금
 
 [roboframework.backtest.holdout](../../../src/roboframework/backtest/holdout.py)에 있다. 평가는 사용자가 고른 것만 하고, 분기마다 모두 합쳐 3번까지다(E310).
@@ -760,5 +785,6 @@ src/roboframework/backtest/
 | [backtest/test_kelly](../../../tests/unit/roboframework/backtest/test_kelly.py) | [6.10 켈리 참고 범위](#610-켈리-참고-범위): 손으로 계산한 범위, 위쪽 한도와 0, 거래정지와 상장 전, 그날 뒤의 시세를 바꿔도 같음, 실제 비중과 나란히 적기, 크기를 맞추지 않는 실험이면 없음 |
 | [backtest/test_combination](../../../tests/unit/roboframework/backtest/test_combination.py) | [6.11 예측 합치기](#611-예측-합치기): 손으로 계산한 순서와 값, 순위 평균이 같으면 점수도 정확히 같음, 순위가 높아도 값이 0 이하면 사지 않음, 순서대로 추리기, 다른 종목군과 날, 견준 값, 바뀐 실제, 잘못된 입력 |
 | [backtest/test_portfolio_run](../../../tests/unit/roboframework/backtest/test_portfolio_run.py) | [5.1](#51-strategy)의 `HoldingStrategy`와 계좌, [5.7 PortfolioModelStrategy](#57-portfoliomodelstrategy), [6.12 전략 견주기](#612-전략-견주기), [6.13 줄과 명세](#613-포트폴리오의-날마다의-줄과-명세): 종가의 비중과 그대로 둘 종목, 다음 결정까지 두는 표시, 막힌 걸음의 표시, 틀린 결정, 옛 정책을 감싸도 결과가 같음, 비용 기준과 몫마다의 표시, 순서 점수와 시장 전체, 빈 날, 쓰지 않음(`skip`), 지금 정책의 결과가 워크포워드와 같음, 옛 20일 실험의 값이 그대로, 손으로 계산한 명세 값과 묶음 오차, 잘못된 입력 |
+| [backtest/test_alpha_screening](../../../tests/unit/roboframework/backtest/test_alpha_screening.py) | [6.14 알파 검사의 기간과 입력](#614-알파-검사의-기간과-입력): 비교 기간 앞에 A일을 띄운 기간, 비교 기간과 잠긴 기간을 읽지 않고 그 뒤를 바꿔도 같은 결과, 잘못된 알파 |
 | [backtest/test_splits](../../../tests/unit/roboframework/backtest/test_splits.py) | [6. 검증 구간](#6-검증-구간): 20%와 간격, 분기마다 바뀌는 경계, 워크포워드, 짧은 기간 |
 | [backtest/test_holdout](../../../tests/unit/roboframework/backtest/test_holdout.py) | [7. 홀드아웃 잠금](#7-홀드아웃-잠금): 잠긴 시세 요청, 결과에 담기는 것, 같은 실험의 두 번째 평가 거부, 분기마다의 상한, 쓸 수 없는 모델, 실패한 시도, 함께 시작하기, 깨진 장부 |

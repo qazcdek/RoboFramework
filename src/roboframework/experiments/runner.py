@@ -23,6 +23,7 @@ from roboframework.backtest import (
     compare_predictions,
     compare_strategies,
     run_predictions,
+    run_screening,
     run_walk_forward,
 )
 from roboframework.features import PartKind, find_part
@@ -43,6 +44,7 @@ from .combination import load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .portfolio_choice import PortfolioChoice, PortfolioTrial
 from .prediction_file import DailyValues
+from .screening import ScreeningAttempt, ScreeningJournal, ScreeningRequest, summarize_screening
 from .summary import (
     summarize,
     summarize_agreement,
@@ -114,6 +116,7 @@ class ExperimentRunner:
         settings: ResearchSettings,
         load_data: LoadData,
         clock: Callable[[], datetime] | None = None,
+        screenings: ScreeningJournal | None = None,
     ) -> None:
         if not isinstance(journal, ExperimentJournal):
             raise TypeError(f"journal must be ExperimentJournal, got {type(journal).__name__}")
@@ -121,6 +124,11 @@ class ExperimentRunner:
             raise TypeError(f"settings must be ResearchSettings, got {type(settings).__name__}")
         if not callable(load_data):
             raise TypeError("load_data must be callable")
+        if screenings is not None and not isinstance(screenings, ScreeningJournal):
+            raise TypeError(
+                f"screenings must be ScreeningJournal, got {type(screenings).__name__}"
+            )
+        self._screenings = screenings
         self._journal = journal
         self._settings = settings
         self._load_data = load_data
@@ -191,6 +199,44 @@ class ExperimentRunner:
             details=details,
         )
         return self._record(proposal, started_at, work)[0]
+
+    def screen(
+        self, request: ScreeningRequest, *, reason: str, proposed_by: str
+    ) -> ScreeningAttempt:
+        """알파를 검사 기간에서 새 프로세스로 검사하고 검사 기록에 남긴다.
+
+        같은 요청을 같은 연구 설정과 분기에서 이미 검사했으면 그 검사를 준다.
+        """
+        if self._screenings is None:
+            raise ValueError("the runner has no screening journal")
+        if not isinstance(request, ScreeningRequest):
+            raise TypeError(f"request must be ScreeningRequest, got {type(request).__name__}")
+        started_at = require_aware(self._clock(), "clock")
+        done = self._screenings.find_result(
+            request.id, self._settings.id, quarter_at(started_at)
+        )
+        if done is not None:
+            return done
+        number = self._screenings.begin(
+            request, self._settings, started_at, reason=reason, proposed_by=proposed_by
+        )
+        work = partial(
+            _run_alpha_screening,
+            self._load_data,
+            _korean_day(started_at),
+            self._settings.to_json(),
+            request=json.dumps(request.to_document()),
+        )
+        began = time.monotonic()
+        outcome = self._run_process(work)
+        self._screenings.finish(
+            number,
+            finished_at=self._clock(),
+            seconds=round(time.monotonic() - began, 3),
+            result=outcome.summary,
+            error=outcome.error,
+        )
+        return self._screenings.read(number)
 
     def compare_strategies(
         self, number: int, choices: Sequence[PortfolioChoice], *, reason: str, proposed_by: str
@@ -586,6 +632,21 @@ def _run_strategy_comparison(
         summary={name: summarize_strategies(comparison, name) for name in chosen},
         lines={name: tuple(dict(line) for line in comparison.lines[name]) for name in chosen},
     )
+
+
+def _run_alpha_screening(
+    load_data: LoadData, as_of: date, settings: str, *, request: str
+) -> _Outcome:
+    chosen = ScreeningRequest.from_document(json.loads(request))
+    run = run_screening(
+        data=load_data(),
+        as_of=as_of,
+        alphas=chosen.alphas,
+        target=chosen.target,
+        settings=ResearchSettings.from_json(settings),
+        make_pairs=chosen.make_pairs,
+    )
+    return _Outcome(summary=summarize_screening(run))
 
 
 def _exit_with_parent() -> None:

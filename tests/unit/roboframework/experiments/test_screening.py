@@ -1,0 +1,229 @@
+"""알파 검사: 재기 전에 적기, 서로 다른 후보의 수 M, 다시 세지 않기, 검사하지 않은 통계량 표시, 명령.
+
+@doc: knowledge/semantic/design/Experiments.md#8-테스트
+"""
+
+import functools
+import json
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import pytest
+
+from roboframework.backtest import ResearchSettings, StoredDailyMarketData
+from roboframework.experiments import (
+    AttemptStatus,
+    ExperimentJournal,
+    ExperimentRunner,
+    ScreeningJournal,
+    ScreeningRequest,
+    read_request,
+)
+from roboframework.experiments.cli import main
+from roboframework.experiments.screening import experiment_keys, feature_key, judge, pair_key
+from roboframework.features import PairForm, PartChoice
+from roboframework.models import write_experiment
+
+NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
+MOMENTUM = PartChoice("momentum", {"days": 9, "skip_days": 1})
+SHORT = PartChoice("momentum", {"days": 4, "skip_days": 1})
+FIVE = PartChoice("forward_return", {"horizon_days": 5})
+
+
+@pytest.fixture
+def short(settings: ResearchSettings) -> ResearchSettings:
+    """비교 기간이 짧아 검사 기간이 남는 연구 설정.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    return replace(settings, comparison_days=10)
+
+
+@pytest.fixture
+def make(data_dir: Path, short: ResearchSettings, tmp_path: Path) -> Callable:
+    """임시 폴더에 시도와 검사를 남기는 실행기를 만드는 함수.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+
+    def build(folder: Path = data_dir) -> ExperimentRunner:
+        return ExperimentRunner(
+            journal=ExperimentJournal(tmp_path / "journal"),
+            settings=short,
+            load_data=functools.partial(StoredDailyMarketData, folder, end=date(2025, 1, 10)),
+            clock=lambda: NOW,
+            screenings=ScreeningJournal(tmp_path / "screenings"),
+        )
+
+    return build
+
+
+def test_screening_counts_every_candidate_once(make: Callable, tmp_path: Path) -> None:
+    """재기 전에 쌍까지 모든 후보를 적고, M은 서로 다른 후보의 수이며, 다시 검사하면 세지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    journal = ScreeningJournal(tmp_path / "screenings")
+    request = ScreeningRequest(alphas=(MOMENTUM,), target=FIVE)
+    first = make().screen(request, reason="첫 검사", proposed_by="user")
+    assert first.status is AttemptStatus.SUCCEEDED, first.error
+    # 알파 하나와 기본 지표 넷, 그 다섯의 쌍 10개마다 후보 셋.
+    assert len(first.candidates) == 5 + 10 * 3
+    assert journal.tested_count() == 35
+    result = first.result
+    assert date.fromisoformat(result["period"]["last_day"]) < date.fromisoformat(
+        result["period"]["comparison_start"]
+    )
+    assert [item["name"] for item in result["candidates"]] == [
+        item["name"] for item in first.candidates
+    ]
+    judged = judge(result, 35)
+    assert all(item["required_t"] > 0 for item in judged)
+
+    again = make().screen(request, reason="다시", proposed_by="user")
+    assert again.number == first.number
+    assert journal.count() == 1
+
+    # 새 알파와 그 쌍만 더 센다. 실패한 검사도 센다.
+    other = ScreeningRequest(alphas=(SHORT,), target=FIVE)
+    failed = make(tmp_path / "empty").screen(other, reason="빈 시세", proposed_by="user")
+    assert failed.status is AttemptStatus.FAILED
+    assert journal.tested_count() == 35 + 1 + 4 * 3
+    assert feature_key(SHORT, 5) not in journal.screened_keys()
+
+
+def test_experiments_show_what_was_not_screened(
+    make: Callable, experiment: Callable, tmp_path: Path
+) -> None:
+    """실험의 통계량 가운데 성공한 검사를 거치지 않은 것을 열 이름으로 보인다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    journal = ScreeningJournal(tmp_path / "screenings")
+    chosen = experiment()
+    keys = experiment_keys(chosen)
+    assert set(keys) == {"return_9d_skip_1d", "trading_value_5d"}
+    make().screen(ScreeningRequest(alphas=(MOMENTUM,), target=FIVE), reason="r", proposed_by="u")
+    screened = journal.screened_keys()
+    assert keys["return_9d_skip_1d"] in screened
+    assert keys["trading_value_5d"] not in screened
+    # 쌍의 열쇠는 부모의 순서와 관계없고, 검사가 적은 쌍 후보의 열쇠와 같다.
+    volume = PartChoice("trading_value", {"days": 5})
+    forward = pair_key(MOMENTUM, volume, PairForm.TARGET_DISTANCE, 5)
+    assert forward == pair_key(volume, MOMENTUM, PairForm.TARGET_DISTANCE, 5)
+    request = ScreeningRequest(alphas=(MOMENTUM, volume), target=FIVE)
+    named = {item.name: item.key for item in request.candidates()}
+    assert named["pair_target_distance_return_9d_skip_1d_vs_trading_value_5d"] == forward
+
+
+def test_request_file(tmp_path: Path) -> None:
+    """검사 파일을 읽고, 틀린 파일은 거부한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    document = {
+        "format": "roboframework.screening",
+        "format_version": 1,
+        "alphas": [{"name": "momentum", "params": {"days": 9, "skip_days": 1}}],
+        "target": {"name": "forward_return", "params": {"horizon_days": 5}},
+        "make_pairs": False,
+    }
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    request = read_request(path)
+    assert request.horizon_days == 5
+    assert len(request.candidates()) == 5
+    assert request.id != ScreeningRequest(alphas=(MOMENTUM,), target=FIVE).id
+    for change in (
+        {"alphas": []},
+        {"alphas": [{"name": "momentum"}]},
+        {"alphas": [{"name": "unknown", "params": {}}]},
+        {"target": {"name": "forward_return", "params": {}}},
+        {"make_pairs": 1},
+        {"format_version": 2},
+        {"extra": 1},
+    ):
+        with pytest.raises(ValueError):
+            ScreeningRequest.from_document(document | change)
+
+
+def test_commands(
+    make: Callable,
+    experiment: Callable,
+    short: ResearchSettings,
+    data_dir: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """검사, 검사 목록과 결과, 순위의 M과 검사하지 않은 통계량.
+
+    @doc: knowledge/semantic/design/Experiments.md#6-명령줄
+    """
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(short.to_json(), encoding="utf-8")
+    request_path = tmp_path / "request.json"
+    request_path.write_text(
+        json.dumps(ScreeningRequest(alphas=(MOMENTUM,), target=FIVE).to_document()),
+        encoding="utf-8",
+    )
+    write_experiment(experiment(), tmp_path / "experiment.json")
+    common = [
+        "--journal-dir", str(tmp_path / "journal"),
+        "--settings", str(settings_path),
+    ]  # fmt: skip
+    running = [*common, "--data-dir", str(data_dir), "--reason", "명령"]
+    assert main(["screen", str(request_path), *running]) == 0
+    screened = json.loads(capsys.readouterr().out)
+    assert screened["number"] == 1 and screened["tested_count"] == 35
+    assert len(screened["judged"]) == 35
+    # 검사 기록은 기본으로 기록 폴더 옆의 screenings에 둔다.
+    assert (tmp_path / "screenings" / "000001" / "proposal.json").exists()
+
+    assert main(["screenings", *common]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["tested_count"] == 35 and listed["screenings"][0]["candidate_count"] == 35
+    assert main(["screenings", "1", *common]) == 0
+    assert json.loads(capsys.readouterr().out)["result"]["day_count"] > 0
+
+    assert main(["run", str(tmp_path / "experiment.json"), *running]) == 0
+    ran = json.loads(capsys.readouterr().out)
+    assert ran["screening"] == {"tested_count": 35, "unscreened": ["trading_value_5d"]}
+    assert main(["ranking", *common]) == 0
+    ranked = json.loads(capsys.readouterr().out)
+    assert ranked["screening_tested_count"] == 35
+    assert ranked["attempts"][0]["unscreened"] == ["trading_value_5d"]
+    request_path.write_text("{}", encoding="utf-8")
+    assert main(["screen", str(request_path), *running]) == 2
+
+
+def test_proposal_is_written_before_measuring(
+    make: Callable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """재다가 멈춰도 검사는 끝나지 않은 채 남아 M에 든다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    runner = make()
+
+    def stop(work: object) -> object:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "_run_process", stop)
+    with pytest.raises(KeyboardInterrupt):
+        runner.screen(ScreeningRequest(alphas=(MOMENTUM,), target=FIVE), reason="r", proposed_by="u")
+    journal = ScreeningJournal(tmp_path / "screenings")
+    (attempt,) = journal.attempts()
+    assert attempt.status is AttemptStatus.UNFINISHED
+    assert journal.tested_count() == 35
+    assert journal.screened_keys() == frozenset()
+    runner_without = ExperimentRunner(
+        journal=ExperimentJournal(tmp_path / "journal"),
+        settings=runner._settings,
+        load_data=runner._load_data,
+    )
+    with pytest.raises(ValueError, match="no screening journal"):
+        runner_without.screen(
+            ScreeningRequest(alphas=(MOMENTUM,), target=FIVE), reason="r", proposed_by="u"
+        )

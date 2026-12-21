@@ -4,17 +4,17 @@
 
 ## 맡긴 일
 
-### M2-T10 → backtest
-- 목표: 알파 검사를 실험 틀에서 돌릴 수 있게 한다. `Models.md` 13.7절의 순서 5와 6이다. models가 만든 `roboframework.models.screening`(`screen_alphas`, 사용자 확정 E563)을 쓴다.
-- 범위: backtest의 쓰는 곳 안에서 `Backtest.md`, `Experiments.md`를 먼저 고치고 `backtest/`, `experiments/`와 그 테스트를 고친다. models의 파일은 고치지 않는다.
-- 완료 조건: (1) 13.7 순서 5: 검사 기간을 자르고(`Models.md` 13.1절, 비교 시작 − A에서 끝나고 모든 거래일을 씀) 그 안의 통계량과 앞으로의 수익률을 만들어 `screen_alphas`에 넘기는 함수. 잠긴 기간(홀드아웃)과 비교 기간을 읽지 않는다는 테스트가 있다. (2) 13.7 순서 6: 검사 기록 `screenings/`, 서로 다른 후보의 수 M, 검사와 결과를 보는 명령, 실험 결과에 M과 "검사하지 않음" 표시. (3) 새 명령과 기록 파일의 모양(공개 인터페이스)은 보고 본문에 따로 적는다. 질문 시점이 batch이므로 사용자 확인은 M2가 끝날 때 리드가 모아서 받는다. (4) `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.6.6 projinit check`가 모두 통과한다(돌려서 보고에 적는다). 진짜 `private/`의 시도 기록에 시도를 더하지 않는다.
-- 참고: `Models.md` 13절(특히 13.1, 13.5, 13.7), E400, E563, `Experiments.md` 5.3절의 시도 세기.
+### M2-T11 → connectors
+- 목표: 장세 지표가 쓸 KOSPI200 지수의 일별 종가를 한국투자증권에서 받을 수 있게 한다(사용자 결정 E580).
+- 범위: connectors의 쓰는 곳 안에서 `Connectors.md`를 먼저 고치고 `marketdata/`와 그 테스트를 고친다. 지금의 `KisMarketDataSource.get_kospi_closes`(업종 코드 `0001`)와 같은 조회로 KOSPI200(업종 코드는 `reference/api/kis/`에서 확인)을 받는다. 고칠 파일 예: `src/roboframework/marketdata/kis.py`, `tests/unit/roboframework/marketdata/`.
+- 완료 조건: (1) 설계에 KOSPI200 종가 조회(업종 코드, 기간, 거래일만, 장이 끝난 날까지만 부름)를 적는다. (2) 메서드의 모양은 지금의 `get_kospi_closes(start, end) -> dict[date, Decimal]`와 같은 꼴로 하고, 지수 둘을 함께 다룰 수 있게 일반화할지(예: 지수를 고르는 인자)는 권장하는 안으로 정해 보고 본문에 적는다. 지금의 `get_kospi_closes`를 쓰는 곳은 깨지지 않는다. (3) 실제 응답 모양은 참고 자료의 확인된 응답으로 테스트한다. 진짜 서버는 부르지 않는다. (4) `projinit check`가 모두 통과한다.
+- 참고: E580, `Connectors.md` 6절, 공유 요약 "새 시세 조회의 약속"(`get_kospi_closes`), `reference/api/kis/`.
 
 ### M2-T11 → models
-- 목표: 조사에서 고른 장세 지표 9개와 종목 지표와 곱해 볼 네 쌍을 실험 틀의 통계량으로 만들어, 실험에 넣어 볼 수 있게 한다.
-- 범위: models의 쓰는 곳 안에서 `Features.md`(필요하면 새 `Features*.md`)를 먼저 쓰고 `features/`와 그 테스트에 부품으로 만든다. 지금 저장된 시세(국내 일봉, KOSPI 종가, 종목군)로 계산할 수 있는 것만 만든다. 2020년 앞의 지수를 더 받는 일은 하지 않는다(E424, 사용자에게 다시 물을 일).
-- 완료 조건: (1) 설계에 9개와 네 쌍의 정의(창 길이, 시장 전체 값인지 종목 값인지, 그날까지의 자료만 쓰는지)를 적는다. 고른 목록은 `reference/research/` 아래 장세 지표 조사 메모에 있다. models가 읽지 못하면 막힘으로 올린다. (2) 부품으로 만들어 지금의 부품 등록과 자동 검사(미래를 읽지 않음 등)를 통과한다. 새 공개 인터페이스는 만들지 않고 지금의 부품 모양을 따른다. (3) 정할 것이 생기면 권장하는 안으로 잠정 결정하고 보고 본문에 따로 적는다(batch). (4) `projinit check`가 모두 통과한다.
-- 참고: `Features.md` 8, 9절, E412, E424, M2-T11 진행 기록의 "바로 계산할 9개와 네 쌍".
+- 목표: 장세 지표를 사용자 결정(E580)에 맞춘다. 추세·변동성·변동성의 추세는 KOSPI200 지수 종가로, 종목을 봐야 하는 지표는 지금처럼 그날의 상위 200종목으로 계산하고, 쏠림(KOSPI200 수익률 − 상위 200종목 같은 비중 수익률의 20일 합)을 더한다. 함께 M2-T10이 남긴 `Models.md` 문서 두 곳을 고친다.
+- 범위: models의 쓰는 곳 안에서 `Features.md`, `Models.md`를 먼저 고치고 `features/`와 그 테스트를 고친다. 부품이 지수 종가를 받는 자료 종류(`DataKind`에 지수 종가)와 그것이 부품에 들어오는 모양(`MarketView`나 `DailySeries`/`FeatureDay`)을 features 쪽에 정한다. 실제 시세에서 지수 종가를 읽어 넘기는 일은 다음에 backtest가 하므로, 이번에는 가짜 자료로 테스트한다. 고칠 파일 예: `src/roboframework/features/parts.py`, `src/roboframework/features/regime_parts.py`, `src/roboframework/features/market_view.py`.
+- 완료 조건: (1) 설계에 지수 종가의 자료 종류, 부품이 받는 모양, 바뀐 지표 셋과 쏠림의 정의를 적는다. 지수의 이름은 매개변수로 두고 기본은 KOSPI200이다. (2) 바뀐 지표와 쏠림이 자동 검사(미래를 읽지 않음 등)를 통과하고 손 계산과 맞는다. 지수 종가를 쓰지 않는 실험은 그대로다. (3) `Models.md` 13.1의 검사 기간 마지막 날을 c−A−1(비교 첫날의 번호 c)로 고치고(R18), 13절 머리말의 "5와 6은 아직 없다"를 지금에 맞게 고친다. (4) 새 공개 인터페이스(자료 종류, 부품이 받는 모양)는 보고 본문에 따로 적는다. (5) `projinit check`가 모두 통과한다.
+- 참고: E580, E579, E582, E308, `Features.md` 8.1, 10절, `Models.md` 13.1절, `reference/research/장세지표목록.md`.
 
 ## 공유 요약
 

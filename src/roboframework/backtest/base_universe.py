@@ -24,8 +24,8 @@ from .market_data import PastMarketData
 
 # 이보다 덜 겹치면 다른 종목들을 놓고 고른 실험으로 본다.
 MIN_UNIVERSE_SHARE = 0.98
-_UNIVERSE = PartChoice("top_trading_value", {"days": TRADING_VALUE_DAYS, "size": UNIVERSE_SIZE})
-_FEATURES = (
+BASE_UNIVERSE = PartChoice("top_trading_value", {"days": TRADING_VALUE_DAYS, "size": UNIVERSE_SIZE})
+BASE_FEATURES = (
     PartChoice("momentum", {"days": MOMENTUM_DAYS, "skip_days": RECENT_DAYS}),
     PartChoice("momentum", {"days": RECENT_DAYS, "skip_days": 0}),
     PartChoice("trading_value", {"days": TRADING_VALUE_DAYS}),
@@ -47,8 +47,8 @@ def find_base_universes(
         trading_days[-length:],
         past.daily_series(length),
         days,
-        universe=_UNIVERSE,
-        features=_FEATURES,
+        universe=BASE_UNIVERSE,
+        features=BASE_FEATURES,
         horizon_days=1,
     )
     return {day: row.keys() for day, row in rows.items()}

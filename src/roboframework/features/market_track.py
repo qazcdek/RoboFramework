@@ -54,6 +54,8 @@ class MarketTrack:
         # 계산하는 날까지의 마지막 분할마다 따로 둔다.
         self._levels: OrderedDict[int, _LevelMemory] = OrderedDict()
         self._level = _LevelMemory()
+        # 장세 지표가 쓰는 날마다의 요약 값. 종목마다 다시 계산하지 않게 한 번만 계산해 둔다.
+        self.statistics: dict[tuple, object] = {}
 
     def value(self, formula: Formula, index: int, position: int) -> float | None:
         """index번째 종목의 그날 값. 계산할 수 없으면 None."""

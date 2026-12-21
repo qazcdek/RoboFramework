@@ -6,6 +6,7 @@
 """
 
 from . import builtin_parts as _builtin_parts  # 가져오는 것만으로 부품이 등록된다.
+from . import regime_parts as _regime_parts  # 가져오는 것만으로 부품이 등록된다.
 from .formula_text import Formula, FormulaError, parse_formula
 from .history import StockHistory
 from .parts import (

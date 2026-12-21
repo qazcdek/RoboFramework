@@ -1,0 +1,185 @@
+"""알파 검사의 기간을 자르고, 그 안의 통계량과 앞으로의 수익률을 만들어 검사에 넘긴다.
+
+@doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from typing import cast
+
+from roboframework.features import (
+    PartChoice,
+    PartKind,
+    StockFeature,
+    Target,
+    compute_selected_features,
+    find_part,
+)
+from roboframework.features.future import compute_future_open_returns, compute_future_returns
+from roboframework.models import Screening, screen_alphas
+
+from .base_universe import BASE_FEATURES, BASE_UNIVERSE
+from .market_data import DailyMarketData, PastMarketData
+from .research import ResearchSettings
+from .splits import HoldoutSplit, split_holdout
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ScreeningPeriod:
+    """검사 기간. 정답은 `data_end`까지의 시세로 끝나고, 그 뒤는 비교 기간과 잠긴 기간이다.
+
+    @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
+    """
+
+    split: HoldoutSplit
+    comparison_start: date
+    first_day: date
+    last_day: date
+    data_end: date
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ScreeningRun:
+    """검사 기간과 검사 결과, 알파와 기본 지표의 열 이름.
+
+    @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
+    """
+
+    period: ScreeningPeriod
+    screening: Screening
+    alphas: tuple[str, ...]
+    base: tuple[str, ...]
+    volatility: str
+
+
+def alpha_columns(alphas: Sequence[PartChoice]) -> tuple[str, ...]:
+    """알파마다의 열 이름. 시세에서 계산하는 종목마다의 숫자가 아니거나 겹치면 ValueError.
+
+    @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
+    """
+    if isinstance(alphas, PartChoice) or not alphas:
+        raise ValueError("alphas must have at least one feature")
+    names = []
+    for choice in alphas:
+        if not isinstance(choice, PartChoice):
+            raise TypeError(f"alphas must hold PartChoice, got {type(choice).__name__}")
+        part = find_part(PartKind.FEATURE, choice.name)
+        if not isinstance(part, StockFeature):
+            raise ValueError(f"{choice.name} is not one number per stock computed from prices")
+        names.append(part.column(choice.params))
+    if len(set(names)) != len(names):
+        raise ValueError(f"alphas must not repeat, got columns {names}")
+    return tuple(names)
+
+
+def find_screening_period(
+    trading_days: Sequence[date], *, as_of: date, answer_days: int, window: int, settings: ResearchSettings
+) -> ScreeningPeriod:
+    """자료의 첫날(통계량 창이 차는 날)부터, 비교 기간 첫날 앞에 A일을 띄운 날까지다.
+
+    @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
+    """
+    split = split_holdout(trading_days, as_of=as_of, gap_days=settings.gap_days)
+    open_days = [day for day in trading_days if day <= split.open_end]
+    if len(open_days) < settings.comparison_days:
+        raise ValueError("the open period is shorter than the comparison period")
+    first_comparison = len(open_days) - settings.comparison_days
+    last = first_comparison - answer_days - 1
+    first = window - 1
+    # 쌍의 네 토막 사이를 A일씩 띄우므로 4A일보다 짧으면 잴 수 없다.
+    if last - first + 1 < 4 * answer_days:
+        raise ValueError(
+            f"only {max(last - first + 1, 0)} days are left before the comparison period, "
+            f"fewer than {4 * answer_days}"
+        )
+    return ScreeningPeriod(
+        split=split,
+        comparison_start=open_days[first_comparison],
+        first_day=open_days[first],
+        last_day=open_days[last],
+        data_end=open_days[first_comparison - 1],
+    )
+
+
+def run_screening(
+    *,
+    data: DailyMarketData,
+    as_of: date,
+    alphas: Sequence[PartChoice],
+    target: PartChoice,
+    settings: ResearchSettings,
+    make_pairs: bool = True,
+    fake_alphas: int = 50,
+    fake_answers: int = 40,
+    seed: int = 0,
+) -> ScreeningRun:
+    """검사 기간의 거래일마다 알파와 기본 지표, 앞으로의 수익률을 만들어 검사한다.
+
+    시세는 `data_end`(비교 기간 첫날의 전 거래일)까지만 읽는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
+    """
+    columns = alpha_columns(alphas)
+    if not isinstance(target, PartChoice):
+        raise TypeError(f"target must be PartChoice, got {type(target).__name__}")
+    target = target.normalized(PartKind.TARGET)
+    part = cast(Target, find_part(PartKind.TARGET, target.name))
+    if not part.is_tradable:
+        raise ValueError(f"{target.name} is not a return that can be traded")
+    horizon_days = part.horizon_days(target.params)
+    answer_days = part.answer_days(target.params)
+    # 알파가 기본 지표와 같으면 한 번만 계산한다.
+    unique = {
+        choice.sort_key: choice
+        for choice in (item.normalized(PartKind.FEATURE) for item in [*alphas, *BASE_FEATURES])
+    }
+    choices = list(unique.values())
+    window = max(
+        [find_part(PartKind.UNIVERSE, BASE_UNIVERSE.name).window(BASE_UNIVERSE.params)]
+        + [find_part(PartKind.FEATURE, choice.name).window(choice.params) for choice in choices]
+    )
+    period = find_screening_period(
+        data.trading_days(), as_of=as_of, answer_days=answer_days, window=window, settings=settings
+    )
+    visible = PastMarketData(data, period.data_end)
+    trading_days = list(visible.trading_days())
+    days = [day for day in trading_days if period.first_day <= day <= period.last_day]
+    full_bars = any(
+        find_part(PartKind.FEATURE, choice.name).uses_full_bars(choice.params) for choice in choices
+    ) or part.buys_at_next_open
+    series = visible.daily_series(full_bars=full_bars)
+    features = compute_selected_features(
+        trading_days,
+        series,
+        days,
+        universe=BASE_UNIVERSE,
+        features=choices,
+        horizon_days=horizon_days,
+    )
+    compute = compute_future_open_returns if part.buys_at_next_open else compute_future_returns
+    returns = compute(
+        trading_days,
+        series,
+        {day: row.keys() for day, row in features.items()},
+        horizon_days=horizon_days,
+    )
+    base = tuple(
+        find_part(PartKind.FEATURE, choice.name).column(choice.params) for choice in BASE_FEATURES
+    )
+    volatility = base[-1]
+    screening = screen_alphas(
+        features,
+        returns,
+        alphas=list(columns),
+        base=[name for name in base if name not in columns],
+        volatility=volatility,
+        answer_days=answer_days,
+        make_pairs=make_pairs,
+        fake_alphas=fake_alphas,
+        fake_answers=fake_answers,
+        seed=seed,
+    )
+    return ScreeningRun(
+        period=period, screening=screening, alphas=columns, base=base, volatility=volatility
+    )

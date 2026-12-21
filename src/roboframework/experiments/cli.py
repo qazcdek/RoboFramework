@@ -14,13 +14,20 @@ from pathlib import Path
 
 from roboframework.backtest import ResearchSettings, StoredDailyMarketData, compare_predictions
 from roboframework.market import Market
-from roboframework.models import DeviceError, read_experiment
+from roboframework.models import DeviceError, experiment_from_json, read_experiment
 from roboframework.models.calibration import EVIDENCE
 from roboframework.storage import StorageError
 
 from .combination import load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .portfolio_choice import read_choice
+from .screening import (
+    ScreeningAttempt,
+    ScreeningJournal,
+    experiment_keys,
+    judge,
+    read_request,
+)
 from .runner import ExperimentRunner
 from .summary import summarize_agreement
 
@@ -34,16 +41,25 @@ def main(arguments: Sequence[str] | None = None) -> int:
     try:
         settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
         journal = ExperimentJournal(options.journal_dir)
+        screenings = ScreeningJournal(
+            options.screening_dir or options.journal_dir.parent / "screenings"
+        )
         if options.command == "ranking":
-            _print(_ranking(journal, settings))
+            _print(_ranking(journal, settings, screenings))
+            return 0
+        if options.command == "screenings":
+            _print(_screenings(screenings, options.number))
             return 0
         if options.command == "compare-predictions":
             _print(_compare_predictions(journal, options.numbers, settings))
             return 0
         proposal = None
         choices = []
+        request = None
         if options.command == "compare-strategies":
             choices = [read_choice(path) for path in options.choices]
+        elif options.command == "screen":
+            request = read_request(options.request)
         elif options.command != "combine":
             proposal = Proposal(
                 experiment=read_experiment(options.experiment),
@@ -58,10 +74,15 @@ def main(arguments: Sequence[str] | None = None) -> int:
         journal=journal,
         settings=settings,
         load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
+        screenings=screenings,
     )
     try:
         if options.command == "compare-calibration":
             return _compare_calibration(runner, proposal)
+        if options.command == "screen":
+            found = runner.screen(request, reason=options.reason, proposed_by=options.proposed_by)
+            _print(_screening_json(found, screenings.tested_count()))
+            return 0 if found.status is AttemptStatus.SUCCEEDED else 1
         if options.command == "compare-strategies":
             attempts = runner.compare_strategies(
                 options.number, choices, reason=options.reason, proposed_by=options.proposed_by
@@ -77,7 +98,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             attempt = runner.run(proposal)
     except (DeviceError, StorageError, ValueError) as error:
         return _fail(error)
-    _print(_to_json(attempt))
+    _print(_to_json(attempt) | {"screening": _marks(attempt, screenings)})
     return 0 if attempt.status is AttemptStatus.SUCCEEDED else 1
 
 
@@ -128,6 +149,7 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--journal-dir", type=Path, required=True)
     common.add_argument("--settings", type=Path, required=True)
+    common.add_argument("--screening-dir", type=Path)
     attempt = argparse.ArgumentParser(add_help=False)
     attempt.add_argument("--data-dir", type=Path, required=True)
     attempt.add_argument("--reason", required=True)
@@ -160,15 +182,28 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     )
     strategies.add_argument("number", type=int)
     strategies.add_argument("choices", type=Path, nargs="+", metavar="choice")
+    screen = commands.add_parser(
+        "screen",
+        parents=[common, attempt],
+        help="screen alphas before the comparison period and record it",
+    )
+    screen.add_argument("request", type=Path)
+    shown = commands.add_parser(
+        "screenings", parents=[common], help="show the screenings and the number of candidates"
+    )
+    shown.add_argument("number", type=int, nargs="?")
     commands.add_parser("ranking", parents=[common], help="rank this quarter's experiments")
     return parser.parse_args(arguments)
 
 
-def _ranking(journal: ExperimentJournal, settings: ResearchSettings) -> dict[str, object]:
+def _ranking(
+    journal: ExperimentJournal, settings: ResearchSettings, screenings: ScreeningJournal
+) -> dict[str, object]:
     quarter = quarter_at(datetime.now(UTC))
     ranking = journal.ranking(settings.id, quarter)
     return {
         "quarter": quarter,
+        "screening_tested_count": screenings.tested_count(),
         "trial_count": ranking.trial_count,
         "chance_threshold": ranking.chance_threshold,
         "devices_differ": ranking.devices_differ,
@@ -183,10 +218,53 @@ def _ranking(journal: ExperimentJournal, settings: ResearchSettings) -> dict[str
                 "training_devices": attempt.training_devices,
                 "inference_devices": attempt.inference_devices,
                 "reason": attempt.reason,
+                "unscreened": _marks(attempt, screenings)["unscreened"],
             }
             for attempt in ranking.attempts
         ],
     }
+
+
+def _marks(attempt: Attempt, screenings: ScreeningJournal) -> dict[str, object]:
+    """실험 결과 곁에 보일 M과, 성공한 검사를 거치지 않은 통계량의 열 이름."""
+    tested = screenings.tested_count()
+    if attempt.members or attempt.is_portfolio_trial:
+        return {"tested_count": tested, "unscreened": None}
+    screened = screenings.screened_keys()
+    keys = experiment_keys(_experiment_of(attempt.experiment))
+    return {
+        "tested_count": tested,
+        "unscreened": sorted(name for name, key in keys.items() if key not in screened),
+    }
+
+
+def _screenings(screenings: ScreeningJournal, number: int | None) -> dict[str, object]:
+    tested = screenings.tested_count()
+    if number is not None:
+        return _screening_json(screenings.read(number), tested)
+    return {
+        "tested_count": tested,
+        "screenings": [
+            {
+                "number": item.number,
+                "status": item.status.value,
+                "quarter": item.quarter,
+                "candidate_count": len(item.candidates),
+                "reason": item.reason,
+            }
+            for item in screenings.attempts()
+        ],
+    }
+
+
+def _screening_json(attempt: ScreeningAttempt, tested: int) -> dict[str, object]:
+    content = {
+        name: value.isoformat() if isinstance(value, datetime) else value
+        for name, value in asdict(attempt).items()
+    }
+    content["tested_count"] = tested
+    content["judged"] = None if attempt.result is None else judge(attempt.result, tested)
+    return content
 
 
 def _to_json(attempt: Attempt) -> dict[str, object]:
@@ -198,3 +276,8 @@ def _to_json(attempt: Attempt) -> dict[str, object]:
 
 def _print(content: object) -> None:
     print(json.dumps(content, ensure_ascii=False, indent=2))
+
+
+def _experiment_of(document: object) -> object:
+    """시도 기록에 적힌 실험의 값을 실험으로 되돌린다."""
+    return experiment_from_json(json.dumps(document))

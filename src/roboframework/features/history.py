@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from .formula_text import Formula
 from .formula_values import FormulaValues
+from .market_view import MarketView
 from .sequence import FloatSequence
 from .series import AlignedSeries
 from .windows import MAX_STALE_DAYS
@@ -125,6 +126,13 @@ class StockHistory:
         end = self._position + 1
         window = islice(self._track.returns, max(end - days, 0), end)
         return [value for value in window if value is not None]
+
+    @property
+    def market(self) -> MarketView:
+        """창 안에서 본 시장 전체의 요약 값. 시장의 모든 종목을 넣지 않았으면 ValueError."""
+        if self._track.market is None:
+            raise ValueError("market values need all stocks of the market")
+        return MarketView(self._track.market, self._position, self.window)
 
     def evaluate(self, formula: Formula) -> float | None:
         """식의 그날 값. 계산할 수 없으면 None."""
