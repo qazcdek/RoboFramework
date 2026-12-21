@@ -46,7 +46,7 @@ class _Column:
         # 거의 모든 실험이 쓰지 않으므로 처음 필요할 때 만든다.
         self.opens = self.highs = self.lows = None
         self.factors: set[int] = set()
-        # put_factor로 넣은 배율의 값. align이 쓴다.
+        # put_factor로 넣은 배율의 값. window_aligned가 쓴다.
         self.ratios: dict[int, Fraction] = {}
 
     def bars(self) -> tuple[array[float], array[float], array[float]]:
@@ -102,21 +102,10 @@ class QuoteColumns:
         item.factors.add(position)
         item.ratios[position] = ratio
 
-    def align(
-        self, first: int, stop: int, *, max_stale_days: int, full_bars: bool = False
-    ) -> list[tuple]:
-        """window와 같은 열마다 [first, stop)을 거래일 0부터로 보고 맞춘 값과 일수익률."""
-        return [
-            (item[0], item[1], *item[7:])
-            for item in self.window_aligned(
-                first, stop, max_stale_days=max_stale_days, full_bars=full_bars
-            )
-        ]
-
     def window_aligned(
         self, first: int, stop: int, *, max_stale_days: int, full_bars: bool = False
     ) -> list[tuple]:
-        """열마다 window의 항목 7개 뒤에 align의 맞춘 값 9개를 붙인 것."""
+        """열마다 window의 항목 7개 뒤에 [first, stop)을 거래일 0부터로 보고 맞춘 값 9개를 붙인 것."""
         max_stale_days = _stale_days(max_stale_days)
         result = []
         for index, rows, closes, volumes, opens, highs, lows in self.window(

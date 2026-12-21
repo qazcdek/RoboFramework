@@ -22,7 +22,7 @@ struct Column {
     // 거의 모든 실험이 시가·고가·저가와 배율 표시를 쓰지 않으므로 처음 필요할 때 만든다.
     bars: Option<Bars>,
     factors: Option<Vec<bool>>,
-    // put_factor로 넣은 배율의 값(분자, 분모). align이 쓴다.
+    // put_factor로 넣은 배율의 값(분자, 분모). window_aligned가 쓴다.
     ratios: BTreeMap<usize, (u128, u128)>,
 }
 
@@ -188,18 +188,6 @@ impl QuoteColumns {
     }
 
     #[pyo3(signature = (first, stop, *, max_stale_days, full_bars = false))]
-    fn align<'py>(
-        &self,
-        py: Python<'py>,
-        first: i64,
-        stop: i64,
-        max_stale_days: i64,
-        full_bars: bool,
-    ) -> PyResult<Bound<'py, PyList>> {
-        self.aligned_items(py, first, stop, max_stale_days, full_bars, false)
-    }
-
-    #[pyo3(signature = (first, stop, *, max_stale_days, full_bars = false))]
     fn window_aligned<'py>(
         &self,
         py: Python<'py>,
@@ -208,12 +196,12 @@ impl QuoteColumns {
         max_stale_days: i64,
         full_bars: bool,
     ) -> PyResult<Bound<'py, PyList>> {
-        self.aligned_items(py, first, stop, max_stale_days, full_bars, true)
+        self.aligned_items(py, first, stop, max_stale_days, full_bars)
     }
 }
 
 impl QuoteColumns {
-    /// align과 window_aligned의 항목. with_window면 열 번호와 행 뒤에 window의 행 값 5개를 넣는다.
+    /// window_aligned의 항목: 열 번호, 행, window의 행 값 5개, 맞춘 값 9개.
     fn aligned_items<'py>(
         &self,
         py: Python<'py>,
@@ -221,7 +209,6 @@ impl QuoteColumns {
         stop: i64,
         max_stale_days: i64,
         full_bars: bool,
-        with_window: bool,
     ) -> PyResult<Bound<'py, PyList>> {
         let (first, stop) = self.span(first, stop)?;
         let max_stale_days = stale_days(max_stale_days)?;
@@ -268,11 +255,9 @@ impl QuoteColumns {
                 index.into_pyobject(py)?.into_any(),
                 PyTuple::new(py, &picked.rows)?.into_any(),
             ];
-            if with_window {
-                // 행의 값을 맞춘 목록에서 골라, 같은 float 객체를 새로 만들지 않고 함께 쓴다.
-                for slot in [0, 1, 6, 7, 8] {
-                    values.push(pick_rows(py, &aligned[slot], &positions)?);
-                }
+            // 행의 값을 맞춘 목록에서 골라, 같은 float 객체를 새로 만들지 않고 함께 쓴다.
+            for slot in [0, 1, 6, 7, 8] {
+                values.push(pick_rows(py, &aligned[slot], &positions)?);
             }
             values.extend(aligned);
             result.append(PyTuple::new(py, values)?)?;

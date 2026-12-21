@@ -18,7 +18,7 @@ from .windows import MAX_STALE_DAYS
 
 @dataclass(frozen=True, slots=True)
 class _Prealigned:
-    """QuoteColumns.align이 맞춘 9개 값과, 그것을 맞춘 거래일 목록과 max_stale_days."""
+    """QuoteColumns.window_aligned 항목의 뒤 9개(맞춘 값)와, 그것을 맞춘 거래일 목록과 max_stale_days."""
 
     days: tuple[date, ...]
     max_stale_days: int
@@ -140,39 +140,6 @@ class DailySeries:
             days=tuple(trading_days[first:stop]),
             max_stale_days=max_stale_days,
             values=tuple(item[7:]),
-        )
-        object.__setattr__(series, "_prealigned", prealigned)
-        return series
-
-    @classmethod
-    def _from_aligned(
-        cls,
-        item: tuple,
-        *,
-        trading_days: Sequence[date],
-        first: int,
-        stop: int,
-        max_stale_days: int,
-        share_factors: Mapping[int, Fraction] | None = None,
-    ) -> "DailySeries":
-        """QuoteColumns.align의 한 열로 만들고, 맞춘 결과를 그 거래일 목록과 함께 든다.
-
-        @doc: knowledge/semantic/design/Features.md#31-dailyseries
-        """
-        index, rows, closes, volumes, *_, opens, highs, lows = item
-
-        def pick(values: list | None) -> tuple | None:
-            return None if values is None else tuple(values[row - first] for row in rows)
-
-        series = cls._from_window(
-            (index, rows, pick(closes), pick(volumes), pick(opens), pick(highs), pick(lows)),
-            trading_days=trading_days,
-            share_factors=share_factors,
-        )
-        prealigned = _Prealigned(
-            days=tuple(trading_days[first:stop]),
-            max_stale_days=max_stale_days,
-            values=tuple(item[2:]),
         )
         object.__setattr__(series, "_prealigned", prealigned)
         return series

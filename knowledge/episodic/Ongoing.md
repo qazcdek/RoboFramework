@@ -846,6 +846,7 @@
 - 2026-12-21: engine이 `QuoteColumns.window_aligned`를 만들어(E646, 300종목·250일에 9.58ms → 7.85ms) 평가자가 수락 권고하고(E647) 수락했다(E648). `DailySeries`가 그 항목을 받는 경로를 models에 맡겼다(E649).
 - 2026-12-21: models가 `_from_window_aligned`를 만들어(E650) 평가자가 수락 권고하고(E651) 수락했다(E652). `QuoteHistory`의 전환을 backtest에 맡겼다(E653).
 - 2026-12-21: backtest가 `QuoteHistory.series`를 `window_aligned`로 바꿔(E654) 평가자가 수락 권고하고(E655) 수락했다(E656). 옛 경로 정리를 models와 engine에 나눠 맡겼다(E657).
+- 2026-12-21: engine이 `QuoteColumns.align`을(E658), models가 `_from_aligned`를 지웠다(E659). 평가자가 둘 다 수락 권고해(E660) 수락했다(E661).
 
 ### 결정 사항
 - 느린 순수 계산만 Rust로 옮기고 Python 인터페이스를 지킨다(사용자 결정, E601).

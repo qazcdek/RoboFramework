@@ -143,10 +143,10 @@ def test_align_columns_matches_aligned_series(module, seed):
 
 @pytest.mark.parametrize("module", MODULES)
 @pytest.mark.parametrize("seed", range(30))
-def test_quote_columns_align_matches_window_then_aligned_series(module, seed):
-    """QuoteColumns.align가 window로 만든 DailySeries의 AlignedSeries, StockTrack과 같다.
+def test_window_aligned_matches_window_then_aligned_series(module, seed):
+    """window_aligned의 맞춘 값이 window로 만든 DailySeries의 AlignedSeries, StockTrack과 같다.
 
-    @doc: knowledge/semantic/design/Native.md#63-quotecolumnsalign
+    @doc: knowledge/semantic/design/Native.md#65-quotecolumnswindow_aligned
     """
     rng = random.Random(seed)
     size = rng.randint(1, 120)
@@ -169,13 +169,15 @@ def test_quote_columns_align_matches_window_then_aligned_series(module, seed):
         full_bars = rng.random() < 0.5
         calendar = Calendar(days[first:stop])
         windows = table.window(first, stop, full_bars=full_bars)
-        aligned = table.align(first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=full_bars)
+        aligned = table.window_aligned(
+            first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=full_bars
+        )
         assert [item[:2] for item in aligned] == [window[:2] for window in windows]
         for window, item in zip(windows, aligned, strict=True):
             series = DailySeries._from_window(
                 window, trading_days=days, share_factors=factors[window[0]]
             )
-            assert [_exact(values) for values in item[2:]] == _expected(calendar, series)
+            assert [_exact(values) for values in item[7:]] == _expected(calendar, series)
 
 
 def _call(module, **changes):
@@ -226,18 +228,18 @@ def test_align_columns_rejects_bad_arguments(module, changes, error):
 
 
 @pytest.mark.parametrize("module", MODULES)
-def test_align_needs_factor_values(module):
-    """mark_factor만 하고 값을 넣지 않은 배율이 구간에 있으면 align은 ValueError다.
+def test_window_aligned_needs_factor_values(module):
+    """mark_factor만 하고 값을 넣지 않은 배율이 구간에 있으면 window_aligned는 ValueError다.
 
-    @doc: knowledge/semantic/design/Native.md#63-quotecolumnsalign
+    @doc: knowledge/semantic/design/Native.md#65-quotecolumnswindow_aligned
     """
     table = module.QuoteColumns(3)
     table.add_column()
     table.put(0, 0, 1.0, 1.0)
     table.mark_factor(0, 1)
-    assert table.align(0, 1, max_stale_days=20)[0][1] == (0,)
+    assert table.window_aligned(0, 1, max_stale_days=20)[0][1] == (0,)
     with pytest.raises(ValueError):
-        table.align(0, 3, max_stale_days=20)
+        table.window_aligned(0, 3, max_stale_days=20)
     with pytest.raises(ValueError):
         table.put_factor(0, 1, 0, 1)
 
@@ -262,22 +264,25 @@ def test_large_share_factor_rounds_like_python(module):
 
 @pytest.mark.parametrize("module", MODULES)
 @pytest.mark.parametrize("seed", range(30))
-def test_window_aligned_joins_window_and_align(module, seed):
-    """window_aligned의 앞 7개는 window, 뒤 9개는 align의 맞춘 값과 비트까지 같다.
+def test_window_aligned_joins_window_and_align_columns(module, seed):
+    """window_aligned의 앞 7개는 window, 뒤 9개는 같은 행과 값의 align_columns와 비트까지 같다.
 
     @doc: knowledge/semantic/design/Native.md#65-quotecolumnswindow_aligned
     """
     rng = random.Random(seed)
     size = rng.randint(1, 120)
     table = module.QuoteColumns(size)
+    factors = []
     for _ in range(5):
         column = table.add_column()
+        factors.append({})
         for position, close, volume, bars, factor in _random_rows(rng, size, True):
             if close is not None:
                 table.put(column, position, close, volume)
                 table.put_bars(column, position, *bars)
             if factor != 1:
                 table.put_factor(column, position, factor.numerator, factor.denominator)
+                factors[column][position] = factor
     for _ in range(8):
         first = rng.randint(0, size)
         stop = rng.randint(first, size)
@@ -286,14 +291,27 @@ def test_window_aligned_joins_window_and_align(module, seed):
             first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=full_bars
         )
         windows = table.window(first, stop, full_bars=full_bars)
-        aligned = table.align(first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=full_bars)
         assert all(len(item) == 16 for item in joined)
         assert [_exact_item(item[:7]) for item in joined] == [
             _exact_item(window) for window in windows
         ]
-        assert [_exact_item((*item[:2], *item[7:])) for item in joined] == [
-            _exact_item(item) for item in aligned
-        ]
+        for column, rows, closes, volumes, opens, highs, lows, *aligned in joined:
+            expected = module.align_columns(
+                stop - first,
+                [row - first for row in rows],
+                closes,
+                volumes,
+                [
+                    (row - first, factors[column][row].numerator, factors[column][row].denominator)
+                    for row in rows
+                    if row in factors[column]
+                ],
+                max_stale_days=MAX_STALE_DAYS,
+                opens=opens,
+                highs=highs,
+                lows=lows,
+            )
+            assert _exact_item(aligned) == _exact_item(expected)
         # 행의 값은 window처럼 튜플이다.
         assert all(isinstance(value, tuple) for item in joined for value in item[1:4])
 
@@ -303,8 +321,8 @@ def _exact_item(item):
 
 
 @pytest.mark.parametrize("module", MODULES)
-def test_window_aligned_rejects_like_align(module):
-    """잘못된 구간과 값을 넣지 않은 배율에서 align과 같은 예외를 낸다.
+def test_window_aligned_rejects_bad_arguments(module):
+    """잘못된 구간, 음수 max_stale_days, 값을 넣지 않은 배율에서 ValueError를 낸다.
 
     @doc: knowledge/semantic/design/Native.md#65-quotecolumnswindow_aligned
     """

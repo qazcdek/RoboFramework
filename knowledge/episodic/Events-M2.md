@@ -2302,3 +2302,19 @@
   - 날짜: 2026-12-21
   - 작업: M2-T12
   - 주체: 리드 → models
+- E658 보고: M2-T12 engine이 Rust와 대체 구현에서 `QuoteColumns.align`을 지웠다. 맞춘 값은 `window_aligned`를 `align_columns`·`AlignedSeries`와 견주는 테스트로 지킨다. models 범위에 `align`을 언급하는 두 곳이 남았다고 알렸다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: engine → 리드
+- E659 보고: M2-T12 models가 `DailySeries._from_aligned`를 지우고 테스트가 `window_aligned`와 `_from_window_aligned`를 쓰게 했으며, `align`을 언급하던 docstring과 `Features.md`의 링크를 고쳤다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: models → 리드
+- E660 보고: 평가자가 M2-T12 engine의 `align` 지우기와 models의 `_from_aligned` 지우기를 모두 수락 권고했다. `src`와 `tests`에 둘을 부르는 곳이 없다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: evaluator → 리드
+- E661 수락: M2-T12 engine의 `QuoteColumns.align`과 models의 `DailySeries._from_aligned` 지우기.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → engine
