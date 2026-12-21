@@ -2106,3 +2106,23 @@
   - 날짜: 2026-12-21
   - 작업: M2-T12
   - 주체: 리드 → engine
+- E609 보고: M2-T12 engine이 Rust 확장 모듈 `roboframework_native`(배포판 `rust/`)와 시세 열을 float 배열로 들고 하루치를 자르는 `QuoteColumns`를 만들었다. 300종목·250일 한 번에 지금 67ms, Python 대체 11ms, Rust 3ms다. 엔진의 빌드 백엔드는 그대로 두고, Rust가 없으면 Python 구현으로 돌아간다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: engine → 리드
+- E610 보고: 평가자가 M2-T12 engine을 수락 권고했다. Rust가 없을 때 Python 구현으로 돌아가는 것과 빌드가 Rust를 몰래 내려받지 않는 것을 직접 확인했고, 모듈·빌드 구조와 개발 때 Rust를 필수로 두는 것을 미루지 않는 결정으로 냈다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: evaluator → 리드
+- E611 사용자 결정: Rust 확장은 따로 된 배포판 `roboframework-native`(모듈 `roboframework_native`, `rust/`)로 maturin·PyO3로 빌드하고 엔진은 `roboframework._native`에서만 가져오며, 첫 함수 `QuoteColumns`의 모양을 확정한다. 개발할 때 Rust를 필수로 두고 `setup.sh`가 설치한다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 사용자 → 리드
+- E612 수락: M2-T12 engine의 Rust 확장 모듈 틀과 `QuoteColumns`.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → engine
+- E613 맡김: M2-T12의 `setup.sh`와 Docker 이미지에 Rust를 넣는 일을 infra에, `DailySeries`가 검사한 float를 받는 비공개 생성 경로를 models에 맡겼다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → infra

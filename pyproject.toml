@@ -8,6 +8,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+native = [
+    "roboframework-native",
+]
 cnn = [
     "safetensors>=0.8.0",
     "torch>=2.15.0",
@@ -24,6 +27,7 @@ trees = [
 dev = [
     "empyrical-reloaded>=0.7.3",
     "pytest>=8.3",
+    "roboframework-native",
     "safetensors>=0.8.0",
     "torch>=2.15.0; sys_platform == 'darwin'",
     "xgboost>=3.4.1",
@@ -46,6 +50,7 @@ conflicts = [
 ]
 
 [tool.uv.sources]
+roboframework-native = { path = "rust" }
 torch = [
     { index = "pytorch-cpu", extra = "cnn-cpu", marker = "sys_platform == 'linux'" },
 ]

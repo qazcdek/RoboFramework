@@ -8,7 +8,8 @@
 
 | 파일 | 내용 |
 | --- | --- |
-| `pyproject.toml` | 배포판 이름 `roboframework`, 버전, `requires-python = ">=3.12"`, 실행 의존성(`dependencies`), 선택 설치 묶음(`optional-dependencies`), 빌드 백엔드 `uv_build`, 개발 의존성 그룹 `dev`, pytest 설정, uv 설정(함께 고를 수 없는 묶음, PyTorch CPU 전용판을 받는 곳) |
+| `pyproject.toml` | 배포판 이름 `roboframework`, 버전, `requires-python = ">=3.12"`, 실행 의존성(`dependencies`), 선택 설치 묶음(`optional-dependencies`), 빌드 백엔드 `uv_build`, 개발 의존성 그룹 `dev`, pytest 설정, uv 설정(함께 고를 수 없는 묶음, PyTorch CPU 전용판을 받는 곳, Rust 확장 모듈을 받는 경로 `rust`) |
+| `rust/` | Rust 확장 모듈의 따로 된 배포판 `roboframework-native`. 구조와 빌드는 [Rust 확장 모듈 설계](Native.md)에 있다. |
 | `uv.lock` | uv가 만든 잠금 파일. 손으로 고치지 않는다. |
 | `.python-version` | 개발에 쓰는 Python 버전 `3.12`. 지원하는 가장 낮은 버전으로 개발해 그 위 버전 전용 문법이 섞이지 않게 한다. |
 
@@ -24,11 +25,13 @@
 | `safetensors` | 선택(`cnn`, `cnn-cpu` 묶음), 개발(`dev` 그룹) | 0.8.0 | `roboframework.models`의 CNN 구조만 | CNN의 가중치를 코드를 실행하지 않는 형식으로 저장한다. `torch`에 딸려 오지 않는다. |
 | `empyrical-reloaded` | 개발(`dev` 그룹) | 0.7.3 | 테스트만 | 백테스트 지표 가운데 표준 지표(Sharpe, 최대 하락률 등)를 테스트에서 검산한다(백테스트 지표 결정 S14). 지표는 `roboframework.backtest`가 직접 구현하고 엔진 코드는 이 라이브러리를 가져오지 않는다. |
 | `pytest` | 개발(`dev` 그룹) | 8.3 | 테스트만 | 테스트 실행([4. 테스트](#4-테스트)) |
+| `roboframework-native` | 선택(`native` 묶음), 개발(`dev` 그룹) | 없음(경로 `rust`) | `roboframework._native`만 | 시간을 가장 많이 쓰는 계산을 Rust로 한다(E601, E605, S36). 없으면 같은 결과를 내는 Python 구현으로 돈다. 빌드에 Rust가 필요하다([Rust 확장 모듈 설계 3절](Native.md#3-빌드)). |
 
 - `pyarrow`는 저장소 모듈 `roboframework.storage` 안에서만 가져온다. 다른 모듈은 저장소의 공개 인터페이스로 시세를 읽고 쓰며 `pyarrow`를 직접 가져오지 않는다. 그래서 저장 형식을 바꿔도 저장소 밖은 고치지 않는다.
 - 외부 연결 모듈(`roboframework.market`, `roboframework.llm`, `roboframework.broker`, `roboframework.marketdata`)이 표준 라이브러리만 쓴다는 원칙([외부 연결 설계 1절](Connectors.md#1-원칙))은 그대로다. 실행 의존성이 생겨도 이 모듈들은 `pyarrow`, `xgboost`, `torch`를 가져오지 않는다.
 - `empyrical-reloaded`는 `pandas`, `numpy`, `scipy` 등을 함께 설치하지만 `dev` 그룹을 거친 것이라 기본 실행 환경에는 들어가지 않는다. `numpy`와 `scipy`는 `trees` 묶음을 고르면 `xgboost`와 함께 설치된다. 엔진 코드(`src/roboframework/`)는 `dev` 그룹에만 있는 패키지를 가져오지 않는다.
 - 다른 모델 학습 의존성은 그것을 쓰는 작업에서 더한다.
+- `roboframework-native`는 `dev` 그룹에 있어 개발 환경의 `uv sync`가 Rust로 빌드한다. `--no-dev`로 설치하는 컨테이너는 `--extra native`를 더한다. Rust가 없는 곳에서는 `uv sync --no-install-package roboframework-native`로 빼고 설치한다([Rust 확장 모듈 설계 3.4절](Native.md#34-rust-도구가-없을-때)).
 
 ### 1.1 XGBoost
 
@@ -86,6 +89,8 @@ macOS에서 둘을 한 프로세스에서 쓰면 **프로그램이 죽는다.** 
 ```text
 src/roboframework/
 ├── __init__.py        # 패키지 루트. 버전 조회
+├── _native.py         # Rust 확장 모듈을 가져오는 곳. 없으면 대체 구현
+├── _native_fallback.py  # Rust 확장 모듈과 같은 결과를 내는 Python 구현
 ├── market.py          # 공통 시장 타입
 ├── llm/               # LLM 연결
 ├── broker/            # 증권사 연결
@@ -105,6 +110,7 @@ src/roboframework/
 
 | 모듈 | 담는 것 | 설계 문서 |
 | --- | --- | --- |
+| `roboframework._native`, `roboframework._native_fallback` | Rust 확장 모듈 `roboframework_native`를 가져오는 비공개 모듈과 같은 결과를 내는 Python 구현. 엔진 안에서만 쓴다. | [Rust 확장 모듈 설계](Native.md) |
 | `roboframework.market` | LLM·증권사·시장 데이터 연결과 투자 모델 명세가 함께 쓰는 시장, 종목, 봉 타입. 세 연결 패키지를 가져오지 않는다. | [외부 연결 설계 3절](Connectors.md#3-공통-시장-타입) |
 | `roboframework.llm` | LLM 공급자의 추상 클래스 `LLMClient`와 메시지·사용량 타입. 주문 경로와 이어지지 않도록 `roboframework.broker`를 가져오지 않는다. | [외부 연결 설계 4절](Connectors.md#4-llm-연결) |
 | `roboframework.broker` | 증권사 계좌의 추상 클래스 `BrokerClient`와 주문·잔고 타입, 실전 계좌 보호 | [외부 연결 설계 5절](Connectors.md#5-증권사-연결) |

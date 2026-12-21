@@ -832,10 +832,13 @@
 - 2026-12-21: 리드가 5일 선형 실험(`h5_linear`, 설정 v3)을 실제 시세로 시도 기록 없이 돌려 cProfile로 쟀다(scratchpad 스크립트). 시세 읽기 137초, 워크포워드 1,756초다. 시간의 약 55%(약 960초)는 날마다 종목별 시세 묶음(`backtest/history.py`의 `series`, `features/series.py`의 `DailySeries`)을 처음부터 다시 만들며 `Decimal`을 `float`로 바꾸는 데 들었다(변환 6.5억 번, `require_decimal` 7억 번). 비교 기준 전략(`references.py`의 `_least_volatile`, `comparison.py`의 `choose_largest`)이 이 일을 날마다 되풀이해 1,129초를 썼다. 통계량 계산(`features/selected.py`, `formula_values.py`)은 약 250~550초, 모델 학습은 수십 초다. 가장 큰 원인은 언어보다 같은 시세를 날마다 다시 만드는 구조다.
 - 2026-12-21: 사용자가 rustup과 PyO3·maturin, 시세 저장·묶음부터 옮기는 순서를 정했다(E605). 시스템 구조의 기술 스택과 S36에 적었다.
 - 2026-12-21: 리드가 rustup으로 Rust를 사용자 폴더에 설치했다(rustc 1.100.1). engine 역할에 `rust/`와 확장 모듈을 더하고 사용자에게 알렸다(E607). 첫 단계를 engine에 맡겼다(E608).
+- 2026-12-21: engine이 Rust 확장 모듈과 `QuoteColumns`를 보고했다(E609). 300종목·250일 한 번에 67ms에서 3ms다. 평가자가 수락 권고하고(E610) 사용자가 구조와 개발 때 Rust 필수를 정해(E611) 수락했다(E612). `setup.sh`와 Docker를 infra에, `DailySeries`의 비공개 생성 경로를 models에 맡겼다(E613). 그다음 backtest가 `QuoteHistory`에서 쓴다.
 
 ### 결정 사항
 - 느린 순수 계산만 Rust로 옮기고 Python 인터페이스를 지킨다(사용자 결정, E601).
 - Rust는 rustup으로 설치하고 PyO3·maturin으로 Python 확장 모듈을 만든다. 시세 저장·묶음을 먼저, 통계량 계산을 다음에 옮긴다(사용자 결정, E605).
+- Rust 확장은 따로 된 배포판 `roboframework-native`로 두고 엔진은 `roboframework._native`에서만 가져온다. 개발할 때 Rust를 필수로 두고 `setup.sh`가 설치한다(사용자 결정, E611).
+- 빌드 세부와 품질 도구는 잠정 결정이다(R25, R26).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`, `knowledge/episodic/Ongoing.md`, `knowledge/episodic/Events-M2.md`

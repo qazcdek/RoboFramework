@@ -4,11 +4,17 @@
 
 ## 맡긴 일
 
-### M2-T12 → engine
-- 목표: Rust 확장 모듈을 들일 틀을 만들고, 실험 시간의 약 55%를 쓰는 시세 묶음 만들기의 핵심 계산을 Rust로 옮긴 첫 함수를 낸다(사용자 결정 E601, E605, S36). Python 쪽의 공개 인터페이스는 바꾸지 않는다.
-- 범위: engine의 쓰는 곳 안에서 한다. 새 설계 문서 `knowledge/semantic/design/Native.md`를 먼저 쓰고, Rust 크레이트 `rust/`, 확장 모듈 `src/roboframework/_native*`, 테스트 `tests/unit/roboframework/native/`, 빌드 설정(`pyproject.toml`, `uv.lock`)을 고친다. `backtest/history.py`(backtest 칸)와 `features/series.py`(models 칸)는 읽기만 하고 고치지 않는다. 그 파일들이 Rust 함수를 부르게 바꾸는 일은 다음에 그 칸에 맡긴다.
-- 완료 조건: (1) `Native.md`: 크레이트 구조, PyO3·maturin으로 만드는 확장 모듈과 uv가 그것을 빌드하는 방법(빌드 백엔드를 바꾸는지, 따로 된 패키지로 두는지와 그 까닭), Mac과 Ubuntu에서의 빌드, Rust 도구가 없을 때의 동작(권장: 같은 결과를 내는 Python 구현으로 돌아가고 그 사실을 알림), 옮길 함수의 입출력. (2) Rust 도구는 `~/.cargo/bin`에 있다(rustc 1.100.1, PATH에는 없음). `uv sync --locked --extra cnn --extra trees`와 `uv run pytest`가 이 컴퓨터에서 Rust 모듈을 빌드해 쓴다. (3) 첫 함수: `QuoteHistory.series`와 `DailySeries`가 날마다 하는 일(종목별 열에서 [first, stop) 구간을 잘라 가격·거래량·배율을 float 배열로 만들고 검사하는 일)을 Rust에서 한 번에 하는 함수. 리드가 잰 결과(공유 요약 "실험 시간 재기")를 보고 가장 큰 몫을 줄이는 모양을 고른다. 같은 시세를 날마다 다시 변환하지 않게 숫자 배열로 한 번 들고 있는 방식을 권한다. (4) 지금의 Python 구현과 무작위 자료 여러 벌에서 결과가 한 자리까지 같다는 테스트가 있다. (5) 새 공개 인터페이스(모듈 이름, 함수 모양)와 빌드 방식의 결정은 보고 본문에 따로 적는다. (6) `projinit check`가 모두 통과한다. Docker 이미지와 `setup.sh`에 Rust를 넣는 일은 infra에 따로 맡기니, 필요한 것을 보고에 적는다.
-- 참고: E601, E605, S36, `Backtest.md` 4.3절(`QuoteHistory`), `Features.md`의 `DailySeries`, 공유 요약 "실험 시간 재기".
+### M2-T12 → infra
+- 목표: 개발할 때 Rust를 필수로 두기로 했으니(E611), 새 컴퓨터의 확인·설치(`setup.sh`)와 Docker 이미지가 Rust 확장 모듈을 빌드하게 한다.
+- 범위: infra의 쓰는 곳 안에서 `Deploy.md`를 먼저 고치고 `deploy/setup.sh`, `deploy/Dockerfile`과 그 테스트를 고친다. engine이 정한 빌드(`Native.md`): 따로 된 배포판 `rust/`(maturin, PyO3 0.30.1, abi3-py312), 묶음 `native`, `dev` 그룹에도 들어 있음, rustc 1.85 이상, C 링커 필요, 실행 단계에는 Rust가 필요 없음.
+- 완료 조건: (1) `setup.sh`가 Rust 도구(`rustc`, `cargo`; `~/.cargo/bin`도 봄)와 C 링커를 확인하고, 없으면 공식 방법(rustup, `--no-modify-path`는 쓰지 않고 공식 기본)으로 설치하는 명령을 보여 주며 `install`에서 동의를 받아 설치한다. Mac은 Xcode Command Line Tools와 rustup이다. `engine` 확인과 그 설치 명령이 Rust가 없으면 먼저 Rust를 안내한다. (2) Docker의 GPU 이미지와 수집 이미지가 빌드 단계에서 rustup과 C 링커로 `--extra native`를 빌드하고, 실행 단계에는 확장 파일만 들어간다. 컨테이너 안에서 `roboframework._native.NATIVE`가 참이라는 통합 테스트가 있다. (3) Docker 통합 테스트(`ROBOFRAMEWORK_DOCKER_TESTS=1`)가 통과한다. 진짜 수집 컨테이너와 그 이미지 태그는 건드리지 않는다. (4) `projinit check`가 모두 통과한다.
+- 참고: E605, E611, S36, `Native.md`, `Deploy.md` 3, 9, 9.5절.
+
+### M2-T12 → models
+- 목표: backtest가 Rust의 `QuoteColumns.window`가 이미 검사해 낸 float를 다시 바꾸거나 검사하지 않고 `DailySeries`로 만들 수 있게 한다(E611, `Native.md` 7절).
+- 범위: models의 쓰는 곳 안에서 `Features.md`를 먼저 고치고 `features/series.py`와 그 테스트를 고친다. 공개 인터페이스는 바꾸지 않는다. 고칠 파일 예: `src/roboframework/features/series.py`.
+- 완료 조건: (1) `DailySeries`에 검사를 마친 float 튜플(종가, 거래량, 배율 표시, 있으면 시가·고가·저가)을 받는 비공개 생성 경로를 둔다. 이름과 인자는 `QuoteColumns.window`가 내는 행 `(열 번호, 행, 종가, 거래량, 시가, 고가, 저가)`에 맞춘다(`src/roboframework/_native_fallback.py`를 읽어 맞춘다). 지금 생성자와 같은 객체가 나온다는 테스트가 있다. (2) 지금의 생성자와 동작은 그대로다. (3) 그 경로의 이름과 인자를 보고 본문에 적는다(backtest가 다음에 쓴다). (4) `projinit check`가 모두 통과한다.
+- 참고: E611, `Native.md` 7절, `Features.md`의 `DailySeries`, 공유 요약 "실험 시간 재기".
 
 ## 공유 요약
 

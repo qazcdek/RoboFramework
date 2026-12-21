@@ -51,6 +51,7 @@
 | 문서 | 설명 | 관련 태스크 |
 | --- | --- | --- |
 | [엔진 설계](semantic/design/Engine.md) | 엔진 Python 패키지의 구조와 공개 심볼, 테스트 위치 | M1-T1 |
+| [Rust 확장 모듈 설계](semantic/design/Native.md) | 느린 순수 계산을 옮긴 Rust 확장 모듈, 빌드, Rust가 없을 때의 Python 구현 | M2-T12 |
 | [데스크톱 앱 설계](semantic/design/Desktop.md) | 데스크톱 앱의 폴더 구조, 주 프로세스와 화면의 나눔, 빌드와 테스트 | M1-T1 |
 | [외부 연결 설계](semantic/design/Connectors.md) | 공통 시장 타입과 `LLMClient`, `BrokerClient`, `MarketDataSource` 추상 클래스 | M1-T2 |
 | [투자 모델 설계](semantic/design/Models.md) | `PredictionModel`, `TradingPolicy` 추상 클래스와 투자 모델 설명서, 설명서 파일 | M1-T3 |

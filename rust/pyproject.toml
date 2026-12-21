@@ -1,0 +1,24 @@
+# 확장 모듈 배포판. 설계는 knowledge/semantic/design/Native.md 3절에 있다.
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "native_build"
+backend-path = ["."]
+
+[project]
+name = "roboframework-native"
+version = "0.1.0"
+description = "RoboFramework engine Rust extension"
+requires-python = ">=3.12"
+
+[tool.maturin]
+module-name = "roboframework_native"
+bindings = "pyo3"
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "native_build.py" },
+    { file = "src/**/*.rs" },
+]
