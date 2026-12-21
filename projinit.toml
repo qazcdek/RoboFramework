@@ -29,9 +29,9 @@ evaluator_model = ""
 slots = 6
 
 [team.roles.engine]
-description = "엔진 패키지 루트와 Python 프로젝트 설정, 엔진 설계 문서"
-paths = ["src/roboframework/__init__.py", "tests/unit/roboframework/test_package.py", "tests/conftest.py", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine*.md"]
-read = ["knowledge/semantic/design/*.md", "src/roboframework/**"]
+description = "엔진 패키지 루트와 Python 프로젝트 설정, 엔진 설계 문서, Rust 확장 모듈(rust/)과 그 빌드"
+paths = ["src/roboframework/__init__.py", "tests/unit/roboframework/test_package.py", "tests/conftest.py", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine*.md", "rust/**", "src/roboframework/_native*", "tests/unit/roboframework/native/**", "knowledge/semantic/design/Native*.md"]
+read = ["knowledge/semantic/design/*.md", "src/roboframework/**", "tests/unit/roboframework/**"]
 model = ""
 slot = "worker-1"
 

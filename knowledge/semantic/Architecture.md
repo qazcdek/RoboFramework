@@ -130,6 +130,7 @@ M2-T1에서 국내 시세 출처의 제공 범위, 이용 조건, 호출 횟수�
 | 부분 | 기술 |
 | --- | --- |
 | 엔진 | Python 3.12 이상, PyTorch. 의존성과 실행은 uv로 관리한다. |
+| 엔진의 빠른 계산 | Rust. 실험에서 재서 느린 순수 계산(시세 저장·묶음, 통계량 계산)만 옮기고, PyO3·maturin으로 만든 Python 확장 모듈로 부른다. Python 인터페이스는 그대로 둔다(E601, E605). |
 | 화면 | Vue, TypeScript, Vite, Electron |
 | 저장소 | Supabase 클라우드(PostgreSQL, 로그인), Parquet |
 | 컨테이너 | Docker Compose. 컴퓨터 여러 대로 넓힐 때 k8s로 옮긴다. |
