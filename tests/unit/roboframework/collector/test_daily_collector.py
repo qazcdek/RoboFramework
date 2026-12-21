@@ -93,6 +93,8 @@ class FakeMarket:
         self.kis_missing: set[str] = set()
         self.late: set[date] = set()
         self.errors: dict[object, Exception] = {}
+        # 한 번 낸 뒤 지운다.
+        self.errors_once: dict[object, Exception] = {}
         self.raw_calls: list[date] = []
         self.record_calls: list[tuple[str, date, date]] = []
         self.group_calls: list[str] = []
@@ -104,6 +106,8 @@ class FakeMarket:
     def check(self, key: object) -> None:
         if key in self.errors:
             raise self.errors[key]
+        if key in self.errors_once:
+            raise self.errors_once.pop(key)
 
     def get_daily_prices(self, day: date) -> DataGoKrDailyPrices:
         self.raw_calls.append(day)
@@ -123,6 +127,7 @@ class FakeMarket:
         last = (end - timedelta(days=1)).date()
         self.record_calls.append((symbol, start.date(), last))
         self.check(symbol)
+        self.check((symbol, start.date()))
         if symbol in self.kis_missing:
             return ()
         records = []
@@ -493,6 +498,60 @@ def test_adjusted_takes_the_whole_period_then_only_the_overlap(setup: Setup) -> 
     assert setup.collect_adjusted() == AdjustedResult(updated=(A, B))
     assert setup.market.record_calls == [("000001", WED, NEXT_THU), ("000002", WED, NEXT_THU)]
     assert list(setup.closes(A)) == [THU, FRI, TUE, WED, NEXT_THU]
+
+
+def long_listing(setup: Setup, last: date) -> list[date]:
+    """A만 last까지 거래한 시장으로 바꾸고 그 거래일을 돌려준다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    days = weekdays_until(last)
+    setup.market.trading_days = days
+    setup.market.listed = {A: days}
+    setup.market.now = at(last, 21)
+    return days
+
+
+def test_adjusted_is_asked_in_100_day_windows(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#94-수정주가"""
+    last = date(2020, 7, 31)
+    days = long_listing(setup, last)
+    assert setup.collect_adjusted() == AdjustedResult(replaced=(A,))
+    second, third = date(2020, 4, 11), date(2020, 7, 20)
+    assert setup.market.record_calls == [
+        ("000001", THU, second - timedelta(days=1)),
+        ("000001", second, third - timedelta(days=1)),
+        ("000001", third, last),
+    ]
+    stored = setup.adjusted.read_bars(KR, THU, last, ["000001"])[A]
+    assert [bar.start.date() for bar in stored] == days
+
+
+def test_rate_limit_asks_again_only_the_failed_window(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#94-수정주가"""
+    last = date(2020, 7, 31)
+    days = long_listing(setup, last)
+    second = date(2020, 4, 11)
+    setup.market.errors_once[("000001", second)] = failure(FailureKind.RATE_LIMIT, "EGW00201")
+    assert setup.collect_adjusted() == AdjustedResult(replaced=(A,))
+    starts = [start for _, start, _ in setup.market.record_calls]
+    # 받은 첫 창은 다시 부르지 않는다.
+    assert starts == [THU, second, second, date(2020, 7, 20)]
+    assert setup.waits == [2]
+    assert setup.notified == []
+    stored = setup.adjusted.read_bars(KR, THU, last, ["000001"])[A]
+    assert [bar.start.date() for bar in stored] == days
+
+
+def test_instrument_failure_in_a_later_window_stores_nothing(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#94-수정주가"""
+    long_listing(setup, date(2020, 7, 31))
+    setup.market.errors[("000001", date(2020, 7, 20))] = failure(FailureKind.INSTRUMENT, "E1")
+    assert setup.collect_adjusted() == AdjustedResult(failed=(A,))
+    assert setup.closes(A) == {}
+    assert "000001" not in setup.progress.read(KR)
+    failures = FailureLog(setup.root)
+    assert failures.read(KR, "daily_adjusted")["000001"].reason == "INSTRUMENT E1"
 
 
 def test_adjusted_does_not_call_on_a_holiday(setup: Setup) -> None:

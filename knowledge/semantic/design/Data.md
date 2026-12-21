@@ -475,6 +475,11 @@ src/roboframework/
 - 상장 중인 종목의 `through`는 실제로 받은 마지막 날이다. 공급원이 늦어 마지막 날이 빠졌으면 다음 실행에서 다시 받는다.
 - 전체 기간이 빈 결과이면 저장소를 바꾸지 않는다. 상장폐지되었고 저장된 값도 없는 종목만 `is_empty`로 적어 다시 부르지 않고, 나머지는 다음 실행에서 다시 받는다.
 - 저장할 수 없는 값(`DailyBarError`)이 온 종목은 [5.4](#54-하루-받기)와 같은 까닭으로 `INSTRUMENT`로 보고, 그 값을 저장하지 않는다.
+- 기간을 달력 100일씩 나눠 오랜 창부터 `get_daily_records`를 부르고, 창마다 따로 [FailureGuard](#85-failureguard)의 `call`로 실패를 처리한다. 100일은 공급원이 한 번에 부르는 창([Connectors 6.1.5](Connectors.md#615-일봉수정주가))과 같아 창 하나가 호출 하나다.
+  - 까닭: 2020년부터의 전체 기간은 창이 약 26개다. 종목을 통째로 다시 부르면 한 창의 초당 거래건수 초과(`EGW00201`) 하나에 받은 창을 모두 다시 부르고, 다시 부른 것이 또 실패할 확률도 창의 수만큼 커져 3번 연속 실패로 멈추기 쉽다. 한국투자증권은 한도 안에서도 서버의 분산 정책으로 일부 호출이 통과하지 못할 수 있다고 알린다([호출 유량 안내](../../../reference/api/kis/호출유량안내.md#rest-api)).
+  - 실패한 창만 다시 부른다. 받은 창은 그 종목을 마칠 때까지 기억하고 다시 부르지 않는다. 종목이 실패로 끝나면 받은 창도 저장하지 않는다.
+  - 저장할 수 있는지는 창마다 검사한다. 창이 겹치지 않고 오랜 것부터라 이어 붙인 전체를 검사한 것과 같다.
+  - 창 하나가 성공하면 그 종목의 실패 기록([8.6](#86-실패한-것의-차례))을 지우고, 뒤 창이 실패하면 다시 적는다. 그 종목을 마친 뒤의 기록은 통째로 부를 때와 같다.
 - 실패한 종목의 진행은 바꾸지 않는다. 실패한 종목은 [8.6](#86-실패한-것의-차례)대로 적어 두고 나머지를 다 받은 뒤에 받는다.
 - 저장소의 연도 파일을 손으로 지웠으면 진행 파일도 지운다. 종목의 일부 연도만 없는 것은 알아내지 못한다.
 - [AdjustedResult](../../../src/roboframework/collector/daily_bars.py#AdjustedResult): `replaced`, `updated`, `empty`, `failed`(모두 종목의 튜플). 새 날이 없던 종목은 넣지 않는다.
@@ -505,7 +510,7 @@ src/roboframework/
 | [test_reference_data](../../../tests/unit/roboframework/storage/test_reference_data.py) | 7절: 증권그룹과 지수 종가의 쓰고 읽기, 일부만 바꾸기, 저장할 수 없는 값, 깨진 파일 |
 | [test_collection_state](../../../tests/unit/roboframework/storage/test_collection_state.py) | 8.3, 8.6, 9.2, 9.4절: 멈춤과 실패 기록, 호출 수, 수정주가 진행의 쓰고 읽기와 깨진 파일 |
 | [test_failures](../../../tests/unit/roboframework/collector/test_failures.py) | 8절: 종류마다의 다시 시도와 멈춤, 횟수 세기, 멈춤 기록과 풀림, 알림, 키 숨기기 |
-| [test_daily_collector](../../../tests/unit/roboframework/collector/test_daily_collector.py) | 9절: 원주가의 빠진 날과 호출 한도, 지수와 증권그룹, 금리, 수정주가를 다시 받는 신호, 멈춘 뒤 이어 받기 |
+| [test_daily_collector](../../../tests/unit/roboframework/collector/test_daily_collector.py) | 9절: 원주가의 빠진 날과 호출 한도, 지수와 증권그룹, 금리, 수정주가를 다시 받는 신호와 100일 창으로 나눠 부르기, 실패한 창만 다시 부르기, 멈춘 뒤 이어 받기 |
 | [storage/test_master_files](../../../tests/unit/roboframework/storage/test_master_files.py) | 11.1, 11.2절: 바이트 그대로 쓰고 읽기, 한국 날짜, 덮어쓰지 않기, 깨진 파일과 받은 기록 |
 | [test_master_collector](../../../tests/unit/roboframework/collector/test_master_collector.py) | 11.3, 11.4절: 하루 한 번 받기, 파일마다의 성공과 실패, 자정 넘기기, 빠진 날, 빠진 날 찾기와 멈춤 기록이 깨져도 받기, 다른 단계와의 독립 |
 | [test_etf_components](../../../tests/unit/roboframework/storage/test_etf_components.py) | 12.2절: 세 상태의 구별, 받은 것을 바꾸지 않기, 남은 ETF, 쓰다가 멈춘 줄, 깨진 파일, 저장할 수 없는 값 |

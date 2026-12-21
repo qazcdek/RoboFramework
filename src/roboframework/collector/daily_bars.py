@@ -51,6 +51,8 @@ _RAW_PUBLISHED_AT = time(13)
 _RAW_SOURCE = "data_go_kr"
 # 하루치는 주식 한 쪽과 ETF 한 쪽이다.
 _CALLS_PER_RAW_DAY = 2
+# 수정주가를 나눠 부를 달력 날 수. 공급원이 한 번에 부르는 창과 같다.
+_ADJUSTED_WINDOW_DAYS = 100
 # 같은 공급원의 다른 조회도 막히는 종류.
 _SOURCE_WIDE = frozenset(
     {
@@ -155,6 +157,13 @@ class _Plan:
     overlap_from: date | None
     # 빈 결과를 시세가 없는 종목으로 적어도 되면 참.
     may_be_empty: bool
+
+
+class _Call(Protocol):
+    """종목 하나의 공급원 호출 하나를 실패 처리와 함께 부른다."""
+
+    def __call__[T](self, fetch: Callable[[], T]) -> T:
+        """fetch()의 결과를 돌려준다."""
 
 
 class _Batch:
@@ -425,15 +434,19 @@ class DailyBarCollector:
             batch = _Batch()
             try:
                 for plan in plan_batch:
-                    try:
-                        days, is_full = guard.call(
-                            lambda item=plan, old=stored.get(plan.instrument, {}): (
-                                self._fetch_adjusted(item, old)
-                            ),
-                            day=plan.target,
-                            symbol=plan.instrument.symbol,
-                            key=plan.instrument.symbol,
+
+                    def call[T](fetch: Callable[[], T], chosen: _Plan = plan) -> T:
+                        return guard.call(
+                            fetch,
+                            day=chosen.target,
+                            symbol=chosen.instrument.symbol,
+                            key=chosen.instrument.symbol,
                             skippable=True,
+                        )
+
+                    try:
+                        days, is_full = self._fetch_adjusted(
+                            plan, stored.get(plan.instrument, {}), call
                         )
                     except MarketDataError as error:
                         if error.kind is not FailureKind.NOT_READY:
@@ -583,11 +596,11 @@ class DailyBarCollector:
         }
 
     def _fetch_adjusted(
-        self, plan: _Plan, stored: Mapping[date, AdjustedDay]
+        self, plan: _Plan, stored: Mapping[date, AdjustedDay], call: _Call
     ) -> tuple[tuple[AdjustedDay, ...], bool]:
-        """받은 날과, 그것이 전체 기간인지를 돌려준다."""
+        """받은 날과, 그것이 전체 기간인지를 돌려준다. 공급원은 call로 창마다 부른다."""
         if plan.overlap_from is not None:
-            days = self._adjusted_days(plan.instrument, plan.overlap_from, plan.target)
+            days = self._adjusted_days(plan.instrument, plan.overlap_from, plan.target, call)
             found = {item.day: item for item in days}
             is_same = all(day in found and found[day].bar == old.bar for day, old in stored.items())
             has_event = any(
@@ -596,9 +609,20 @@ class DailyBarCollector:
             )
             if is_same and not has_event:
                 return days, False
-        return self._adjusted_days(plan.instrument, plan.since, plan.target), True
+        return self._adjusted_days(plan.instrument, plan.since, plan.target, call), True
 
     def _adjusted_days(
+        self, instrument: Instrument, start: date, end: date, call: _Call
+    ) -> tuple[AdjustedDay, ...]:
+        """양 끝을 포함한 기간을 창마다 따로 불러 이어 붙인다. 실패한 창만 다시 부른다."""
+        days: list[AdjustedDay] = []
+        for first, last in _windows(start, end, _ADJUSTED_WINDOW_DAYS):
+            days += call(
+                lambda since=first, until=last: self._adjusted_window(instrument, since, until)
+            )
+        return tuple(days)
+
+    def _adjusted_window(
         self, instrument: Instrument, start: date, end: date
     ) -> tuple[AdjustedDay, ...]:
         records = self._kis_source.get_daily_records(
@@ -629,6 +653,17 @@ class DailyBarCollector:
             self._progress.update(_MARKET, batch.progress)
 
         self._adjusted_guard.storage(write)
+
+
+def _windows(first: date, last: date, days: int) -> list[tuple[date, date]]:
+    """first부터 last까지(양 끝 포함)를 days일씩 나눈 구간을 오랜 것부터 돌려준다."""
+    windows: list[tuple[date, date]] = []
+    start = first
+    while start <= last:
+        end = min(start + timedelta(days=days - 1), last)
+        windows.append((start, end))
+        start = end + timedelta(days=1)
+    return windows
 
 
 def _only_new(
