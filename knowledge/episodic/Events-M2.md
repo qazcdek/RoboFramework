@@ -2524,3 +2524,15 @@
   - 날짜: 2026-12-22
   - 작업: I62
   - 주체: 리드 → models
+- E713 보고: I62 models가 보정을 켠 부스팅이 시장 지표를 받게 했다. 구조에 `market_features_for_stocks`(기본 거짓, 부스팅만 참)를 두고, 참인 구조만 보정과 시장 지표를 함께 받는다. `uses_market_trend`의 선형 구조는 그대로 막는다.
+  - 날짜: 2026-12-22
+  - 작업: I62
+  - 주체: models → 리드
+- E714 보고: 평가자가 I62를 수락 권고했다. `Architecture.market_features_for_stocks`와 보정·시장 지표를 함께 쓸 수 있는 범위(부스팅만)를 미루지 않는 결정으로 냈다.
+  - 날짜: 2026-12-22
+  - 작업: I62
+  - 주체: evaluator → 리드
+- E715 보고: M2-T8 backtest가 명세의 빈 값 넷(`rank_correlation`, `outlook.kept_periods`, `outlook.error_per_day`, `chosen_on`)을 채웠다. 정답이 나온 날 기준이고 명세의 날 뒤를 읽지 않는다. 재는 자료와 고른 날의 뜻 넷을 잠정으로 정했다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: backtest → 리드
