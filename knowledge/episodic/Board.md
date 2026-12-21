@@ -10,13 +10,6 @@
 - 완료 조건: (1) `HomeworkSettings`와 `HomeworkLoop`, 서비스 `python -m roboframework.services run homework`. 설계 10절의 때(토 01:00 ~ 일 22:00, 끝 시각 앞 6시간부터 긴 일을 새로 시작하지 않음, 토·일 11:30~12:30에는 새로 시작하지 않음), 한 번에 하나, 한 주 시간 한도, 멈추면(Ctrl+C, SIGTERM) 하던 일을 끝내거나 표시하고 다음에 이어 함. (2) 수집 서비스와 같은 상태 보기(`status`)에 숙제의 지금 주, 할 일의 진행, 다음 시작 시각이 나온다. (3) 컨테이너 구성: GPU 이미지로 돌고, 데이터 폴더는 읽기 전용, 시도 기록·검사 기록·`homework/` 폴더만 쓰기, 홀드아웃 장부는 붙이지 않음(E310). 재부팅 뒤 이어짐(`restart: unless-stopped`). (4) 숙제 서비스와 수집 서비스가 같은 데이터 폴더를 쓸 때 수집의 잠금과 부딪치지 않는다(수집은 쓰고 숙제는 읽기만 함). (5) 테스트는 가짜 시계와 가짜 `run_week`로 때와 멈춤, 이어 하기를 본다. 진짜 서비스를 켜거나 진짜 `private/`를 쓰지 않는다. (6) `projinit check`가 모두 통과한다. 진짜 숙제 서비스를 켜는 일은 리드가 한다.
 - 참고: E692, E699, E310, `ExperimentsHomework.md` 10, 11절, `Deploy.md` 4.2, 8절.
 
-### M2-T13 → backtest
-- 목표: 평가자가 짚은 빈틈(E704). `test_homework.py`가 가짜 후보 만들기(`FakeProposers`)만 써서, 실제 `models.homework`와 이어지는 길(`ModelProposers`)이 깨져도 잡지 못한다.
-- 범위: backtest의 쓰는 곳 안에서 `tests/unit/roboframework/experiments/`와 필요하면 `experiments/homework.py`를 고친다.
-- 완료 조건: (1) 실제 `ModelProposers`로 작은 가짜 시세와 시도 기록에서 `plan_week`를 한 번 돌려, 알파 후보와 모델 변형이 계획에 들어가는 테스트가 있다. (2) `roboframework.models`가 `homework`의 함수를 다시 내보내므로(평가자가 확인) 가져오는 곳을 맞출지 정한다. (3) `projinit check`가 모두 통과한다.
-- 평가: 간단
-- 참고: E704, `ExperimentsHomework.md` 11절, `Models.md` 13.10, 13.11절.
-
 ## 공유 요약
 
 ### 실험 시간 재기(3차)

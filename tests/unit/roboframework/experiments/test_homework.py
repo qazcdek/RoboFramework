@@ -5,6 +5,7 @@
 
 import dataclasses
 import functools
+import json
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -18,11 +19,13 @@ from roboframework.experiments import (
     ExperimentJournal,
     ExperimentRunner,
     ScreeningJournal,
+    ScreeningRequest,
 )
 from roboframework.experiments.cli import main
 from roboframework.experiments.homework import (
     HomeworkBook,
     HomeworkPlan,
+    ModelProposers,
     plan_week,
     review,
     run_week,
@@ -31,7 +34,7 @@ from roboframework.experiments.homework import (
     week_seed,
 )
 from roboframework.features import PartChoice
-from roboframework.models import write_experiment
+from roboframework.models import experiment_from_json, write_experiment
 
 NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
 WEEK = "2025-W02"
@@ -373,3 +376,42 @@ def test_a_task_that_stopped_twice_fails(world: SimpleNamespace) -> None:
     done = _run(world)
     assert done.status("variant-2") == "failed"
     assert world.journal.count() == 0
+
+
+def test_plan_week_with_the_real_proposers(world: SimpleNamespace) -> None:
+    """실제 후보 만들기(ModelProposers)로 정해도 알파 후보와 모델 변형이 계획에 들어간다.
+
+    @doc: knowledge/semantic/design/ExperimentsHomework.md#11-역할-나누기
+    """
+    plan = world.book.plan().changed(screening={"alphas": 4})
+    world.book.save_plan(plan)
+    tasks = plan_week(
+        plan,
+        journal=world.journal,
+        screenings=world.screenings,
+        settings=world.settings,
+        week=WEEK,
+        quarter=QUARTER,
+        proposers=ModelProposers(),
+    )
+    screening, alpha, *variants = tasks["tasks"]
+    request = ScreeningRequest.from_document(screening["request"])
+    assert len(request.alphas) == len(screening["alphas"]) == 4
+    assert {item["origin"] for item in screening["alphas"]} == {"public_list"}
+    assert alpha["kind"] == "alpha"
+    assert [task["kind"] for task in variants] == ["variant", "variant"]
+    base = tasks["base"]["experiment_id"]
+    made = [experiment_from_json(json.dumps(task["experiment"])) for task in variants]
+    assert all(task["variant_kind"] in plan.variants["kinds"] for task in variants)
+    assert len({item.id for item in made} | {base}) == 3
+    # 같은 계획과 기록이면 같은 숙제다.
+    again = plan_week(
+        plan,
+        journal=world.journal,
+        screenings=world.screenings,
+        settings=world.settings,
+        week=WEEK,
+        quarter=QUARTER,
+        proposers=ModelProposers(),
+    )
+    assert again == tasks

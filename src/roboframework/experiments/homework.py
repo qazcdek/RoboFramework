@@ -24,6 +24,10 @@ from roboframework.market import Market, require_aware
 from roboframework.models import (
     DeviceError,
     Experiment,
+    PastAlpha,
+    alpha_catalog,
+    propose_alphas,
+    propose_variants,
     experiment_from_json,
     experiment_to_json,
     read_experiment,
@@ -252,29 +256,21 @@ class ModelProposers:
 
     def alpha_catalog(self) -> Sequence[Any]:
         """공개 알파 목록을 옮긴 카탈로그."""
-        from roboframework.models import homework
-
-        return homework.alpha_catalog()
+        return alpha_catalog()
 
     def propose_alphas(
         self, catalog: Sequence[Any], screened_keys: frozenset[str], past_alphas: Sequence[Any], **options: Any
     ) -> Sequence[Any]:
         """설계 5절의 알파 후보."""
-        from roboframework.models import homework
-
-        return homework.propose_alphas(catalog, screened_keys, past_alphas, **options)
+        return propose_alphas(catalog, screened_keys, past_alphas, **options)
 
     def past_alpha(self, choice: PartChoice, t: float) -> Any:
         """지난 검사에서 잰 알파와 그 예측력의 깎은 t값."""
-        from roboframework.models import homework
-
-        return homework.PastAlpha(choice=choice, t=t)
+        return PastAlpha(choice=choice, t=t)
 
     def propose_variants(self, base: Experiment, **options: Any) -> Sequence[Any]:
         """설계 6절의 모델 변형."""
-        from roboframework.models import homework
-
-        return homework.propose_variants(base, **options)
+        return propose_variants(base, **options)
 
 
 # ── 기록 ────────────────────────────────────────────────────────────────
