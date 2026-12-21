@@ -106,6 +106,17 @@ class QuoteColumns:
         self, first: int, stop: int, *, max_stale_days: int, full_bars: bool = False
     ) -> list[tuple]:
         """window와 같은 열마다 [first, stop)을 거래일 0부터로 보고 맞춘 값과 일수익률."""
+        return [
+            (item[0], item[1], *item[7:])
+            for item in self.window_aligned(
+                first, stop, max_stale_days=max_stale_days, full_bars=full_bars
+            )
+        ]
+
+    def window_aligned(
+        self, first: int, stop: int, *, max_stale_days: int, full_bars: bool = False
+    ) -> list[tuple]:
+        """열마다 window의 항목 7개 뒤에 align의 맞춘 값 9개를 붙인 것."""
         max_stale_days = _stale_days(max_stale_days)
         result = []
         for index, rows, closes, volumes, opens, highs, lows in self.window(
@@ -127,7 +138,7 @@ class QuoteColumns:
                 None if values is None else _spread(stop - first, positions, values)
                 for values in (opens, highs, lows)
             )
-            result.append((index, rows, *aligned, *bars))
+            result.append((index, rows, closes, volumes, opens, highs, lows, *aligned, *bars))
         return result
 
     def window(self, first: int, stop: int, *, full_bars: bool = False) -> list[Window]:

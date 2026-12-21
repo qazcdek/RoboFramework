@@ -2254,3 +2254,19 @@
   - 날짜: 2026-12-21
   - 작업: M2-T12
   - 주체: 리드 → engine
+- E646 보고: M2-T12 engine 3단계로 `QuoteColumns.window_aligned(first, stop, *, max_stale_days, full_bars)`를 더해 열마다 `window`의 7개 값과 맞춘 9개 값을 한 번에 낸다. 300종목·250일에 `align` 뒤 Python 고르기 9.58ms가 7.85ms다. `align`은 부르는 곳이 없어지면 지운다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: engine → 리드
+- E647 보고: 평가자가 M2-T12 engine 3단계를 수락 권고했다. `align`을 넓히지 않고 새 메서드 `window_aligned`로 낸 것이 E644가 받아들인 범위인지 리드가 확인하라고 했다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: evaluator → 리드
+- E648 수락: M2-T12 engine 3단계의 `QuoteColumns.window_aligned`. 리드는 같은 값을 새 메서드로 낸 것이 E644(모양이 늘어나는 것을 받아들임) 안이라고 보았다. 옮기는 순서와 고르는 방식은 R32로 둔다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → engine
+- E649 맡김: M2-T12의 `DailySeries`가 `window_aligned`의 항목을 받는 경로를 models에 맡겼다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → models

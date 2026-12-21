@@ -196,6 +196,33 @@ impl QuoteColumns {
         max_stale_days: i64,
         full_bars: bool,
     ) -> PyResult<Bound<'py, PyList>> {
+        self.aligned_items(py, first, stop, max_stale_days, full_bars, false)
+    }
+
+    #[pyo3(signature = (first, stop, *, max_stale_days, full_bars = false))]
+    fn window_aligned<'py>(
+        &self,
+        py: Python<'py>,
+        first: i64,
+        stop: i64,
+        max_stale_days: i64,
+        full_bars: bool,
+    ) -> PyResult<Bound<'py, PyList>> {
+        self.aligned_items(py, first, stop, max_stale_days, full_bars, true)
+    }
+}
+
+impl QuoteColumns {
+    /// align과 window_aligned의 항목. with_window면 열 번호와 행 뒤에 window의 행 값 5개를 넣는다.
+    fn aligned_items<'py>(
+        &self,
+        py: Python<'py>,
+        first: i64,
+        stop: i64,
+        max_stale_days: i64,
+        full_bars: bool,
+        with_window: bool,
+    ) -> PyResult<Bound<'py, PyList>> {
         let (first, stop) = self.span(first, stop)?;
         let max_stale_days = stale_days(max_stale_days)?;
         let result = PyList::empty(py);
@@ -236,19 +263,23 @@ impl QuoteColumns {
                 .bars
                 .map(|(opens, highs, lows)| [opens, highs, lows])
                 .map(|values| values.map(|v| Some(spread(stop - first, &positions, &v))));
-            let item = aligned_tuple(py, aligned, bars)?;
+            let aligned = aligned_tuple(py, aligned, bars)?;
             let mut values = vec![
                 index.into_pyobject(py)?.into_any(),
                 PyTuple::new(py, &picked.rows)?.into_any(),
             ];
-            values.extend(item);
+            if with_window {
+                // 행의 값을 맞춘 목록에서 골라, 같은 float 객체를 새로 만들지 않고 함께 쓴다.
+                for slot in [0, 1, 6, 7, 8] {
+                    values.push(pick_rows(py, &aligned[slot], &positions)?);
+                }
+            }
+            values.extend(aligned);
             result.append(PyTuple::new(py, values)?)?;
         }
         Ok(result)
     }
-}
 
-impl QuoteColumns {
     fn span(&self, first: i64, stop: i64) -> PyResult<(usize, usize)> {
         if !(0 <= first && first <= stop && stop <= self.day_count as i64) {
             return Err(PyValueError::new_err(format!(
@@ -472,6 +503,23 @@ fn aligned_tuple<'py>(
         });
     }
     Ok(values)
+}
+
+/// 맞춘 목록에서 행의 값을 골라 튜플로. 목록이 None이면 None이다.
+fn pick_rows<'py>(
+    py: Python<'py>,
+    aligned: &Bound<'py, PyAny>,
+    positions: &[usize],
+) -> PyResult<Bound<'py, PyAny>> {
+    if aligned.is_none() {
+        return Ok(py.None().into_bound(py));
+    }
+    let list = aligned.cast::<PyList>()?;
+    let picked = positions
+        .iter()
+        .map(|&position| list.get_item(position))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(PyTuple::new(py, picked)?.into_any())
 }
 
 /// 행마다의 값을 길이 size인 거래일 목록에 놓는다. 행이 없는 날은 None이다.

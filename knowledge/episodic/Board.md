@@ -4,11 +4,11 @@
 
 ## 맡긴 일
 
-### M2-T12 → engine
-- 목표: Rust 3단계(E644). 같은 실험을 다시 재 보니 `features/series.py`의 `DailySeries._from_aligned`가 198초를 쓴다. `QuoteColumns.align`이 낸 맞춘 값(길이 `stop − first`)에서 그날 행의 값(`closes[row − first]` 등)을 Python 생성식으로 6.6억 번 골라 튜플을 만들기 때문이다. Rust가 이미 그 값을 들고 있으니 `align`이 행의 값(1단계 `window`가 내던 종가·거래량·시가·고가·저가 튜플)도 함께 내게 한다.
-- 범위: engine의 쓰는 곳 안에서 `Native.md`를 먼저 고치고 `rust/`, `_native*`, `tests/unit/roboframework/native/`를 고친다. `features/`는 읽기만 한다. models가 `_from_aligned`를 바꾸는 일은 다음에 맡긴다.
-- 완료 조건: (1) `align`의 항목이 행의 값도 담는다. 모양은 권장하는 안으로 정하고 보고 본문에 적는다(예: 앞쪽에 `window`의 `(열, 행, 종가, 거래량, 시가, 고가, 저가)`를 그대로 두고 뒤에 맞춘 9개 값을 붙여, `window` 항목과 맞춘 값을 한 번에 줌). 지금 `align`을 쓰는 곳(`_from_aligned`, backtest의 `QuoteHistory`)이 깨지지 않게 바꾸는 순서를 보고에 적는다(예: 새 메서드나 키워드로 내고 옛 모양은 다음 단계에서 없앰). (2) Rust와 대체 구현 모두 행의 값이 `window`와 비트까지 같다는 테스트가 있다. (3) 행의 값 튜플을 만드는 비용이 `_from_aligned`의 Python 반복보다 작다는 것을 잰 값으로 보인다. (4) `projinit check`가 모두 통과한다.
-- 참고: E644, E632, `Native.md` 5, 6절, 공유 요약 "실험 시간 재기(3차)".
+### M2-T12 → models
+- 목표: Rust 3단계(E644)의 다음 걸음. `DailySeries`가 `QuoteColumns.window_aligned`의 항목(16개 값: 앞 7개는 `window` 항목 그대로, 뒤 9개는 맞춘 값)을 받아, 행의 값을 Python으로 다시 고르지 않고 만들게 한다. 3차 측정에서 `_from_aligned`가 198초를 썼다(공유 요약 "실험 시간 재기(3차)").
+- 범위: models의 쓰는 곳 안에서 `Features.md`를 먼저 고치고 `features/series.py`와 그 테스트를 고친다. `Native.md` 6.5절과 `_native_fallback.py`의 `window_aligned`를 읽어 맞춘다.
+- 완료 조건: (1) `window_aligned` 항목을 받는 비공개 경로가 있다(`_from_aligned`를 넓히거나 새 이름). `item[:7]`을 `_from_window`처럼, `item[7:]`을 맞춘 결과로 든다. (2) 지금의 `_from_aligned`(`align` 항목)는 backtest가 옮길 때까지 그대로 둔다. (3) 새 경로가 `_from_aligned`와 같은 `DailySeries`(값과 든 맞춘 결과)를 만든다는 테스트가 Rust와 대체 구현 모두에서 있다. (4) backtest가 부를 이름과 인자를 보고 본문에 적는다. (5) `projinit check`가 모두 통과한다.
+- 참고: E644, E648, R32, `Native.md` 6.5절, `Features.md` 3.1절.
 
 ## 공유 요약
 

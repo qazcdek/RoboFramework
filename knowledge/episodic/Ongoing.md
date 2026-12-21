@@ -843,6 +843,7 @@
 - 2026-12-21: backtest가 `QuoteHistory`를 `put_factor`, `QuoteColumns.align`, `_from_aligned`로 이어(E640) 평가자가 수락 권고하고(E641) 수락했다(E642). 워크포워드 하나에서 맞추기를 다시 하지 않는다. 거래일 튜플을 값으로 견주는 비용은 남았다.
 - 2026-12-21: 리드가 2단계 뒤 같은 실험을 다시 쟀다. 워크포워드 1,027초 → 818초, 시세 읽기 130초다(처음 1,756초와 137초). 이제 큰 몫은 `features/series.py`의 `_from_aligned`(198초, 맞춘 결과에서 행의 값을 Python으로 6.6억 번 골라 튜플을 만듦), 알파 식 계산(165초), 그날의 시세 읽기 `stored_data.py`의 `quotes`(155초)와 시작할 때의 시세 읽기(130초)다.
 - 2026-12-21: 사용자가 3단계로 행의 값을 Rust가 넘기게 하기로 해(E644) engine에 맡겼다(E645).
+- 2026-12-21: engine이 `QuoteColumns.window_aligned`를 만들어(E646, 300종목·250일에 9.58ms → 7.85ms) 평가자가 수락 권고하고(E647) 수락했다(E648). `DailySeries`가 그 항목을 받는 경로를 models에 맡겼다(E649).
 
 ### 결정 사항
 - 느린 순수 계산만 Rust로 옮기고 Python 인터페이스를 지킨다(사용자 결정, E601).
@@ -855,6 +856,7 @@
 - 알파 식 계산은 이번에 옮기지 않는다(잠정 결정, R30).
 - 맞춘 결과를 다시 쓰는 조건은 잠정 결정이다(R31).
 - 3단계는 `QuoteColumns.align`이 행의 값도 넘기게 하는 것만 한다. 시세 읽기와 알파 식은 지금 하지 않는다(사용자 결정, E644).
+- `window_aligned`는 E644가 받아들인 모양 넓힘 안으로 본다(리드가 정함, E648). 옮기는 순서와 값 고르기는 잠정 결정이다(R32).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`, `knowledge/episodic/Ongoing.md`, `knowledge/episodic/Events-M2.md`

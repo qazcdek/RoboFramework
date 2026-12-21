@@ -182,13 +182,35 @@ rust/
 
 | 방법 | 시간 |
 | --- | --- |
-| 지금: `window` → `DailySeries` → `align_all` → `StockTrack` | 37.8ms |
+| 2단계 전: `window` → `DailySeries` → `align_all` → `StockTrack` | 37.8ms |
 | `window` 뒤 종목마다 `align_columns`(Rust) | 12.5ms |
 | `QuoteColumns.align`(Rust) | 6.4ms |
 | `QuoteColumns.align`(대체 구현) | 32.7ms |
 
 - `align_columns`는 Python 튜플을 Rust 값으로 다시 읽는 몫 때문에 `QuoteColumns.align`보다 느리다. 그래서 `QuoteColumns.align`을 권한다.
 - 결과가 Python 목록이라 Python 객체를 만드는 몫은 남는다. 다음 단계에서 식의 계산까지 Rust로 옮기면 이 목록을 Python에 꺼내지 않고 Rust 안에서 이어 쓸 수 있다.
+
+### 6.5 QuoteColumns.window_aligned
+
+3단계다. 2단계 뒤 다시 잰 결과(공유 요약 "실험 시간 재기(3차)", 워크포워드 818초)에서 `DailySeries._from_aligned`가 누적 198초를 썼다. `align`이 맞춘 값(길이 `stop − first`)만 주므로, Python이 그 안에서 행의 값(`closes[row − first]` 등)을 생성식으로 다시 골라 튜플을 만들기 때문이다(6.6억 번). Rust는 맞추기 전에 행의 값을 이미 들고 있으므로 그것도 함께 준다.
+
+[QuoteColumns.window_aligned](../../../rust/src/lib.rs#QuoteColumns.window_aligned)(대체 구현 [QuoteColumns.window_aligned](../../../src/roboframework/_native_fallback.py#QuoteColumns.window_aligned))`(first: int, stop: int, *, max_stale_days: int, full_bars: bool = False) -> list[tuple]`
+
+- 열마다 16개 값의 튜플을 준다. 앞의 7개는 같은 인자로 부른 [window](#52-window)의 항목 `(열 번호, 행, 종가, 거래량, 시가, 고가, 저가)`와 같고, 뒤의 9개는 [Aligned](#62-align_columns)의 9개 값이다. `align`의 항목은 이 가운데 `(열 번호, 행)`과 뒤의 9개다.
+- 행의 값은 `window`와 비트까지 같은 튜플이고, 맞춘 값은 `align`과 비트까지 같다. 열, 검사, 오류는 `align`과 같다.
+- 그래서 `item[:7]`은 `DailySeries._from_window`에 그대로 넘기고 `item[7:]`은 맞춘 결과로 들면 된다. 값을 Python에서 다시 고르지 않는다.
+- **바꾸는 순서**: `align`의 모양을 바꾸면 지금 부르는 `DailySeries._from_aligned`(models)와 `QuoteHistory.series`(backtest)가 깨진다. 그래서 새 메서드로 낸다.
+  1. 이번 단계: `window_aligned`를 더한다. `align`은 그대로 둔다.
+  2. 다음 단계: `_from_aligned`가 `window_aligned`의 항목을 받게 하고(models), `QuoteHistory.series`가 `window_aligned`를 부르게 한다(backtest). 두 칸이 한 번에 바꾸지 않아도 되게, models가 먼저 새 모양을 받는 경로를 더하고 backtest가 부르는 곳을 바꾼 뒤 옛 경로를 지운다.
+  3. 그 뒤: 부르는 곳이 없어진 `align`을 지운다(engine).
+- 행의 값은 맞춘 목록에 이미 만든 float 객체를 골라 담는다. 같은 값의 float를 새로 만들면 Python 생성식보다 느려졌기 때문이다(10.1ms).
+- 300종목, 400거래일 가운데 250일 구간 하나(`full_bars` 거짓, 배율 있음)를 이 컴퓨터에서 잰 시간이다. 행의 값을 만드는 몫이 약 1.9ms에서 약 0.2ms로 준다.
+
+| 방법 | 시간 |
+| --- | --- |
+| `align`만 | 7.65ms |
+| `align` 뒤에 Python이 행의 값을 고름(지금의 `_from_aligned`) | 9.58ms |
+| `window_aligned` | 7.85ms |
 
 ## 7. 테스트
 
@@ -198,9 +220,10 @@ rust/
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
 | [test_native](../../../tests/unit/roboframework/native/test_native.py) | [4절](#4-확장-모듈과-대체-구현): Rust 모듈이 있으면 그것을 씀(정상), 없으면 대체 구현을 쓰고 `RuntimeWarning`(실패). [5절](#5-quotecolumns): Rust 구현과 대체 구현의 `window`가 무작위 시세 여러 벌에서, 구간의 값을 `Decimal`로 옮겨 공개 생성자로 새로 만든 `DailySeries`(QuoteColumns를 쓰기 전의 방법)와 한 자리까지 같음(정상), 잘못된 값과 범위·타입에서 같은 종류의 예외(실패) |
-| [test_align](../../../tests/unit/roboframework/native/test_align.py) | [6절](#6-거래일에-맞추기): Rust 구현과 대체 구현의 `align_columns`와 `QuoteColumns.align`이 무작위 자료 여러 벌(큰 분자·분모의 배율이 겹치는 경우 포함)에서 `AlignedSeries`와 `StockTrack.returns`와 한 자리까지 같음(정상), 잘못된 번호·길이·배율·타입과 값을 넣지 않은 배율에서 정한 예외(실패) |
+| [test_align](../../../tests/unit/roboframework/native/test_align.py) | [6절](#6-거래일에-맞추기): Rust 구현과 대체 구현의 `align_columns`와 `QuoteColumns.align`이 무작위 자료 여러 벌(큰 분자·분모의 배율이 겹치는 경우 포함)에서 `AlignedSeries`와 `StockTrack.returns`와 한 자리까지 같음(정상), 잘못된 번호·길이·배율·타입과 값을 넣지 않은 배율에서 정한 예외(실패). [6.5](#65-quotecolumnswindow_aligned): 두 구현의 `window_aligned`가 무작위 자료에서 앞 7개는 `window`, 뒤 9개는 `align`과 비트까지 같음(정상), 잘못된 구간과 값을 넣지 않은 배율에서 `align`과 같은 예외(실패) |
 
 ## 8. 다음 단계
 
 - `align_all`(또는 `DailySeries`가 맞춘 결과를 들고)과 `StockTrack`이 [6절](#6-거래일에-맞추기)의 결과를 쓰게 바꾼다(models). `QuoteHistory`가 `put_factor`로 배율 값을 넣게 한다(backtest).
+- `DailySeries._from_aligned`와 `QuoteHistory.series`가 `window_aligned`를 쓰게 하고, 그 뒤 `align`을 지운다([6.5](#65-quotecolumnswindow_aligned)).
 - 그 뒤에 다시 재어, 알파 식 계산을 옮길지 정한다. 옮기면 `math.fsum`과 `math.sumprod`의 차이를 어디까지 허용할지 먼저 정한다.

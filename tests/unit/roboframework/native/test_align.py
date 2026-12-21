@@ -258,3 +258,63 @@ def test_large_share_factor_rounds_like_python(module):
         )[5]
         # 배율이 0.5와 2 사이라 1을 빼도 끝자리가 그대로 남는다.
         assert returns[1].hex() == (1.0 * float(factor) / 1.0 - 1).hex()
+
+
+@pytest.mark.parametrize("module", MODULES)
+@pytest.mark.parametrize("seed", range(30))
+def test_window_aligned_joins_window_and_align(module, seed):
+    """window_aligned의 앞 7개는 window, 뒤 9개는 align의 맞춘 값과 비트까지 같다.
+
+    @doc: knowledge/semantic/design/Native.md#65-quotecolumnswindow_aligned
+    """
+    rng = random.Random(seed)
+    size = rng.randint(1, 120)
+    table = module.QuoteColumns(size)
+    for _ in range(5):
+        column = table.add_column()
+        for position, close, volume, bars, factor in _random_rows(rng, size, True):
+            if close is not None:
+                table.put(column, position, close, volume)
+                table.put_bars(column, position, *bars)
+            if factor != 1:
+                table.put_factor(column, position, factor.numerator, factor.denominator)
+    for _ in range(8):
+        first = rng.randint(0, size)
+        stop = rng.randint(first, size)
+        full_bars = rng.random() < 0.5
+        joined = table.window_aligned(
+            first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=full_bars
+        )
+        windows = table.window(first, stop, full_bars=full_bars)
+        aligned = table.align(first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=full_bars)
+        assert all(len(item) == 16 for item in joined)
+        assert [_exact_item(item[:7]) for item in joined] == [
+            _exact_item(window) for window in windows
+        ]
+        assert [_exact_item((*item[:2], *item[7:])) for item in joined] == [
+            _exact_item(item) for item in aligned
+        ]
+        # 행의 값은 window처럼 튜플이다.
+        assert all(isinstance(value, tuple) for item in joined for value in item[1:4])
+
+
+def _exact_item(item):
+    return [values if isinstance(values, int) else _exact(values) for values in item]
+
+
+@pytest.mark.parametrize("module", MODULES)
+def test_window_aligned_rejects_like_align(module):
+    """잘못된 구간과 값을 넣지 않은 배율에서 align과 같은 예외를 낸다.
+
+    @doc: knowledge/semantic/design/Native.md#65-quotecolumnswindow_aligned
+    """
+    table = module.QuoteColumns(3)
+    table.add_column()
+    table.put(0, 0, 1.0, 1.0)
+    table.mark_factor(0, 1)
+    with pytest.raises(ValueError):
+        table.window_aligned(0, 3, max_stale_days=20)
+    with pytest.raises(ValueError):
+        table.window_aligned(2, 1, max_stale_days=20)
+    with pytest.raises(ValueError):
+        table.window_aligned(0, 1, max_stale_days=-1)
