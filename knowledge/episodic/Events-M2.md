@@ -2150,3 +2150,19 @@
   - 날짜: 2026-12-21
   - 작업: M2-T12
   - 주체: 리드 → backtest
+- E620 보고: M2-T12 infra가 두 Docker 이미지가 Rust 확장을 빌드해 넣고 `setup.sh`가 Rust와 C 링커를 확인·설치하게 했다. 디스크가 33GB 남아 40GB 기준 아래라고 알렸다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: infra → 리드
+- E621 보고: M2-T12 backtest가 `QuoteHistory`가 `QuoteColumns`와 `DailySeries._from_window`를 쓰게 했다. 가짜 시세 800종목·400일에서 130일 구간 60번 자르기가 6.05초에서 0.68초(Rust), Rust가 없으면 1.65초다. 옛 값 테스트는 두 경우 모두 통과한다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: backtest → 리드
+- E622 보고: 평가자가 M2-T12 infra와 backtest를 모두 수락 권고했다. infra의 `setup.sh --json`에 `linker`와 `rust` 항목이 더해진 것을 미루지 않는 결정으로 냈고, 시험용 이미지가 남아 디스크가 27GB로 줄었다고 알렸다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: evaluator → 리드
+- E623 수락: M2-T12 backtest의 `QuoteHistory`가 `QuoteColumns`를 씀. 틀린 값을 거부하는 곳이 `window`로 옮겨간 것은 R28로 둔다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → backtest
