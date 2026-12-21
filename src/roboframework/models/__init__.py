@@ -89,6 +89,7 @@ from .screening import (
     Screening,
     TwistedCorrelation,
     daily_mean,
+    explore_candidates,
     required_z,
     screen_alphas,
 )
@@ -187,6 +188,7 @@ __all__ = [
     "daily_mean",
     "experiment_from_json",
     "experiment_to_json",
+    "explore_candidates",
     "load_experiment_model",
     "load_model",
     "manifest_from_json",

@@ -47,6 +47,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
     try:
         settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
         journal = ExperimentJournal(options.journal_dir)
+        # 탐색 확률이 틀리면 검사를 돌리기 전에 알린다.
+        rate = getattr(options, "explore_rate", 0.05)
+        if not 0 <= rate <= 1:
+            raise ValueError(f"--explore-rate must be in [0, 1], got {rate}")
         screenings = ScreeningJournal(
             options.screening_dir or options.journal_dir.parent / "screenings"
         )
@@ -54,7 +58,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             _print(_ranking(journal, settings, screenings))
             return 0
         if options.command == "screenings":
-            _print(_screenings(screenings, options.number))
+            _print(_screenings(screenings, options.number, options.explore_rate))
             return 0
         if options.command == "compare-predictions":
             _print(_compare_predictions(journal, options.numbers, settings))
@@ -88,7 +92,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             return _compare_calibration(runner, proposal)
         if options.command == "screen":
             found = runner.screen(request, reason=options.reason, proposed_by=options.proposed_by)
-            _print(_screening_json(found, screenings.tested_count()))
+            _print(_screening_json(found, screenings, options.explore_rate))
             return 0 if found.status is AttemptStatus.SUCCEEDED else 1
         if options.command == "compare-strategies":
             attempts = runner.compare_strategies(
@@ -195,10 +199,12 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         help="screen alphas before the comparison period and record it",
     )
     screen.add_argument("request", type=Path)
+    screen.add_argument("--explore-rate", type=float, default=0.05)
     shown = commands.add_parser(
         "screenings", parents=[common], help="show the screenings and the number of candidates"
     )
     shown.add_argument("number", type=int, nargs="?")
+    shown.add_argument("--explore-rate", type=float, default=0.05)
     commands.add_parser("ranking", parents=[common], help="rank this quarter's experiments")
     return parser.parse_args(arguments)
 
@@ -225,7 +231,11 @@ def _ranking(
                 "training_devices": attempt.training_devices,
                 "inference_devices": attempt.inference_devices,
                 "reason": attempt.reason,
-                "unscreened": _marks(attempt, screenings)["unscreened"],
+                **{
+                    name: value
+                    for name, value in _marks(attempt, screenings).items()
+                    if name in ("unscreened", "explored")
+                },
             }
             for attempt in ranking.attempts
         ],
@@ -236,19 +246,23 @@ def _marks(attempt: Attempt, screenings: ScreeningJournal) -> dict[str, object]:
     """실험 결과 곁에 보일 M과, 성공한 검사를 거치지 않은 통계량의 열 이름."""
     tested = screenings.tested_count()
     if attempt.members or attempt.is_portfolio_trial:
-        return {"tested_count": tested, "unscreened": None}
+        return {"tested_count": tested, "unscreened": None, "explored": None}
     screened = screenings.screened_keys()
+    explored = screenings.explored_keys()
     keys = experiment_keys(_experiment_of(attempt.experiment))
     return {
         "tested_count": tested,
         "unscreened": sorted(name for name, key in keys.items() if key not in screened),
+        "explored": sorted(name for name, key in keys.items() if key in explored),
     }
 
 
-def _screenings(screenings: ScreeningJournal, number: int | None) -> dict[str, object]:
+def _screenings(
+    screenings: ScreeningJournal, number: int | None, rate: float
+) -> dict[str, object]:
     tested = screenings.tested_count()
     if number is not None:
-        return _screening_json(screenings.read(number), tested)
+        return _screening_json(screenings.read(number), screenings, rate)
     return {
         "tested_count": tested,
         "screenings": [
@@ -264,13 +278,22 @@ def _screenings(screenings: ScreeningJournal, number: int | None) -> dict[str, o
     }
 
 
-def _screening_json(attempt: ScreeningAttempt, tested: int) -> dict[str, object]:
+def _screening_json(
+    attempt: ScreeningAttempt, screenings: ScreeningJournal, rate: float
+) -> dict[str, object]:
+    """검사 기록과 지금의 M으로 본 기준, 그리고 rate로 탐색해 기록한 후보."""
     content = {
         name: value.isoformat() if isinstance(value, datetime) else value
         for name, value in asdict(attempt).items()
     }
+    exploration = None
+    if attempt.result is not None:
+        exploration = screenings.explore(attempt.number, rate, datetime.now(UTC))
+    tested = screenings.tested_count()
     content["tested_count"] = tested
     content["judged"] = None if attempt.result is None else judge(attempt.result, tested)
+    content["exploration"] = exploration
+    content["explored"] = None if exploration is None else exploration["explored"]
     return content
 
 

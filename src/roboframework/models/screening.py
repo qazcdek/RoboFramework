@@ -15,6 +15,7 @@ from statistics import NormalDist
 from roboframework.features import PairForm, daily_slope, pair_values, standard_ranks
 from roboframework.market import Instrument
 
+from ._checks import require_real as _require_real
 from ._time_blocks import split_time_blocks
 
 OVERLAP = 0.7
@@ -147,6 +148,35 @@ def required_z(tested: int) -> float:
     if tested < 1:
         raise ValueError(f"tested must be at least 1, got {tested}")
     return NormalDist().inv_cdf(1 - 0.025 / tested)
+
+
+def explore_candidates(
+    screening: Screening, tested: int, *, rate: float = 0.05, seed: int
+) -> tuple[str, ...]:
+    """문턱을 넘지 못한 알파 후보마다 따로 rate의 확률로 골라 실험해 볼 이름을 낸다.
+
+    문턱은 시험한 서로 다른 후보의 수 tested로 본다. 문턱을 넘은 후보와 기본 지표는 고르지 않는다.
+    같은 입력과 씨앗이면 늘 같은 이름을 같은 순서(검사 결과의 후보 순서)로 낸다.
+
+    @doc: knowledge/semantic/design/Models.md#139-탐색
+    """
+    if not isinstance(screening, Screening):
+        raise TypeError(f"screening must be Screening, got {type(screening).__name__}")
+    required_z(tested)
+    rate = _require_real(rate, "rate")
+    if not 0 <= rate <= 1:
+        raise ValueError(f"rate must be in [0, 1], got {rate}")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise TypeError(f"seed must be int, got {type(seed).__name__}")
+    rng = random.Random(seed)
+    chosen = []
+    for candidate in screening.candidates:
+        if candidate.is_base or candidate.passes(tested):
+            continue
+        # 고르든 말든 후보마다 한 번씩 뽑아, 확률을 바꿔도 같은 후보에 같은 수가 쓰인다.
+        if rng.random() < rate:
+            chosen.append(candidate.name)
+    return tuple(chosen)
 
 
 def daily_mean(values: Sequence[float], lag: int) -> DailyMean:

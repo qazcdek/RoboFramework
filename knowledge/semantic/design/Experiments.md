@@ -241,6 +241,19 @@ src/roboframework/experiments/
 - [judge](../../../src/roboframework/experiments/screening.py#judge)`(result, tested)`: 후보마다 `t`(예측력의 깎은 t값), `required_t`(`null_scale × z(M)`), `passes`(`|t| ≥ required_t`). 넘지 못해도 "우연으로도 설명된다"는 표시일 뿐이다.
 - **실험 결과의 "검사하지 않음".** [experiment_keys](../../../src/roboframework/experiments/screening.py#experiment_keys)`(experiment)`가 실험의 통계량마다 열쇠를 내고(맞추는 쌍은 부모의 식으로), `screened_keys()`에 없는 열 이름이 검사하지 않은 것이다. 기본 지표도 같다. 명령의 `run`과 `ranking`이 시도마다 `unscreened`와 M을 함께 보인다. 합친 시도와 전략 시도는 `unscreened`가 `null`이다.
 
+**탐색(E684).** 문턱을 넘은 후보만 실험하면 문턱 근처의 알파를 영영 시험하지 않는다. 그래서 넘지 못한 알파 후보도 작은 확률로 골라 실험해 볼 목록을 낸다. 고르는 일은 models의 [explore_candidates](Models.md#139-탐색)`(screening, M, *, rate, seed)`가 하고(문턱을 넘은 후보와 기본 지표는 고르지 않음), 이 패키지는 씨앗을 정하고 고른 것을 기록한다.
+
+- [exploration_seed](../../../src/roboframework/experiments/screening.py#exploration_seed)`(request_id, number)`: 씨앗은 요청 ID와 검사 번호의 SHA-256 앞 16자리(16진수)다. 같은 검사는 다시 보아도 같은 씨앗이다.
+- [explore](../../../src/roboframework/experiments/screening.py#explore)`(result, tested, *, rate, seed)`: 기록한 검사 결과(`result.json`의 `result`)에서 후보의 이름, 기본 지표인지, 예측력의 t값, 배율로 검사 결과를 다시 세워 `explore_candidates`를 부른다.
+- `ScreeningJournal.explore(number, rate, chosen_at) -> dict`: 성공한 검사에서 확률 `rate`(0 이상 1 이하, 아니면 `ValueError`)로 탐색해 `explorations.json`에 더한다. 기록 하나는 `rate`, `seed`, `tested_count`(고를 때의 M), `explored`(고른 후보의 열 이름, 검사 결과의 후보 순서), `chosen_at`이다. **같은 확률로 이미 골랐으면 새로 고르지 않고 그 기록을 준다.** M은 볼 때마다 늘어 문턱을 넘는 후보가 바뀔 수 있으므로, 처음 고른 때의 M과 목록을 그대로 쓴다. 다른 확률로 고르면 기록이 하나 더 는다. 성공하지 않은 검사면 `ValueError`다.
+- `explorations(number)`: 그 검사의 탐색 기록들(고른 순서). `explored_keys()`: 모든 검사, 모든 확률의 탐색 기록에서 고른 후보의 열쇠.
+- 탐색으로 고른 것도 M과 시도 수에서 빼지 않는다. 고른 알파로 실험하면 보통의 시도로 센다.
+- **실험 결과의 "탐색".** 실험의 통계량 가운데 열쇠가 `explored_keys()`에 있는 열 이름을 `run`과 `ranking`이 시도마다 `explored`로 보인다(합친 시도와 전략 시도는 `null`). 탐색으로 고른 알파를 쓴 시도를 알아보기 위해서다.
+
+| 파일 | 내용 |
+| --- | --- |
+| `explorations.json` | `format_version`, `explorations`(위의 기록들). 검사가 성공한 뒤 처음 탐색할 때 생긴다. 고칠 때는 목록 전체를 바꿔 쓴다. |
+
 ## 6. 명령줄
 
 [roboframework.experiments.cli](../../../src/roboframework/experiments/cli.py)의 [main](../../../src/roboframework/experiments/cli.py#main)이 명령을 실행한다. 진입점은 [\_\_main\_\_](../../../src/roboframework/experiments/__main__.py)이다.
@@ -263,10 +276,11 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 - `compare-predictions`는 시도들의 예측이 서로 얼마나 닮았는지를 [5.2](#52-예측-합치기)의 `agreement`와 같은 모양으로 출력한다. 시도로 세지 않으므로 합치기 전에 먼저 본다.
 - `combine`은 시도들의 예측을 합쳐 평가하고 시도를 출력한다. 결과에도 `agreement`가 든다.
 - `compare-strategies`는 시도 하나의 예측으로 지금 정책과 전략 파일마다의 전략을 [견주고](#53-전략-견주기) 시도들을 `{"attempts": […]}`로 출력한다. 시도마다 결과의 `strategies`에 지금 정책과 그 전략의 비용을 뺀 수익과 한 해 비용이 나란히 있다.
-- `screen`은 [알파를 검사](#54-알파-검사)하고 검사 기록의 값에 `tested_count`(M)와 `judged`(지금의 M으로 본 기준)를 더해 출력한다. 실패하면 1이다.
+- `screen`은 [알파를 검사](#54-알파-검사)하고 검사 기록의 값에 `tested_count`(M), `judged`(지금의 M으로 본 기준. 문턱을 넘은 후보는 `passes`가 참), `exploration`(아래 확률의 탐색 기록)과 `explored`(그 기록의 고른 후보)를 더해 출력한다. 실패하면 1이고 탐색은 `null`이다.
+- `screen`과 `screenings`는 `--explore-rate <확률>`(기본 0.05)을 받는다. 0 이상 1 이하가 아니면 검사를 돌리기 전에 2로 끝난다. 그 확률로 아직 고르지 않았으면 고르고 기록한다.
 - `screenings`는 번호가 없으면 M과 검사마다 `number`, `status`, `quarter`, `candidate_count`, `reason`을, 번호가 있으면 그 검사를 `screen`과 같은 모양으로 출력한다.
-- `run`의 출력에는 `screening`(`tested_count`, `unscreened`)이 더 있다.
-- `ranking`은 지금 분기의 순위, M(`screening_tested_count`), 시도마다 검사하지 않은 통계량(`unscreened`), 시도마다 예측의 크기를 맞췄는지(`is_calibrated`)와 합친 시도의 번호(`members`), 시도 횟수, 우연의 기준과 넘었는지, 시도마다 쓴 장치와 장치가 섞였는지(`devices_differ`)를 JSON으로 출력한다.
+- `run`의 출력에는 `screening`(`tested_count`, `unscreened`, `explored`)이 더 있다.
+- `ranking`은 지금 분기의 순위, M(`screening_tested_count`), 시도마다 검사하지 않은 통계량(`unscreened`)과 탐색으로 고른 통계량(`explored`), 시도마다 예측의 크기를 맞췄는지(`is_calibrated`)와 합친 시도의 번호(`members`), 시도 횟수, 우연의 기준과 넘었는지, 시도마다 쓴 장치와 장치가 섞였는지(`devices_differ`)를 JSON으로 출력한다.
 - 종료 코드: 성공 0(견주기는 통과하지 못해도 0), 실험이 실패하면 1(전략 견주기는 시도 하나라도 실패하면 1), 인자, 파일, 고른 장치, 구조마다 정한 크기 맞추기가 틀리거나, 실험이나 검사가 쓰는 지수의 종가가 저장소에 없거나 합칠 수 없는 시도, 견줄 수 없는 시도나 전략 파일이면 2. 2로 끝난 것은 시도로 세지 않는다.
 - 시도 기록의 파일이 하나라도 깨졌으면 모든 명령이 그 파일의 경로를 담은 한 줄 오류를 내고 2로 끝난다. 조용히 빼면 순위와 우연의 기준이 달라지기 때문이다. 사람이 그 파일을 고친 뒤 다시 돌린다.
 
@@ -313,6 +327,6 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 | [experiments/test_prediction_file](../../../tests/unit/roboframework/experiments/test_prediction_file.py) | [3.1 예측 파일](#31-예측-파일): 쓴 것과 읽은 것이 같음, 빈 날과 정답이 없는 날, 순서 점수, 일부만 빠진 실제, 깨진 파일 |
 | [experiments/test_combination](../../../tests/unit/roboframework/experiments/test_combination.py) | [5.2 예측 합치기](#52-예측-합치기): 새 프로세스에서 합쳐 평가하기, 다시 세지 않기, 합칠 수 없는 시도, 견주기, 학습 라이브러리를 올리지 않음, 명령 |
 | [experiments/test_strategies](../../../tests/unit/roboframework/experiments/test_strategies.py) | [5.3 전략 견주기](#53-전략-견주기): 전략 파일마다 시도 하나이고 순위에 서지 않지만 셈, 지금 정책의 결과가 예측만으로 실행한 것과 같음, 줄과 명세, 다시 세지 않기, 함수와 시도의 값이 같음, 세지 않는 잘못된 시도와 전략, 전략 파일, 명령 |
-| [experiments/test_screening](../../../tests/unit/roboframework/experiments/test_screening.py) | [5.4 알파 검사](#54-알파-검사): 쌍까지 모든 후보를 적고 M을 서로 다른 후보로 셈, 다시 검사하면 세지 않음, 실패하거나 멈춘 검사도 셈, 검사하지 않은 통계량과 쌍의 열쇠, 검사 파일, 명령 |
+| [experiments/test_screening](../../../tests/unit/roboframework/experiments/test_screening.py) | [5.4 알파 검사](#54-알파-검사): 쌍까지 모든 후보를 적고 M을 서로 다른 후보로 셈, 다시 검사하면 세지 않음, 실패하거나 멈춘 검사도 셈, 검사하지 않은 통계량과 쌍의 열쇠, 탐색의 기록과 씨앗과 다시 보아도 같음과 실험의 표시, 검사 파일, 명령 |
 | [experiments/test_holdout_process](../../../tests/unit/roboframework/experiments/test_holdout_process.py) | [백테스트 설계 7.3](Backtest.md#73-새-프로세스에서-평가하기): 새 프로세스에서 평가해도 같은 결과, 새 프로세스의 오류와 죽음을 장부에 적고 기회로 셈, 넘길 수 없는 시세 함수 |
 | [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 구조마다 정한 크기 맞추기와 다른 실험 거부, 다음 날 시가에서 재는 1일과 5일 예측, 크기를 맞춘 것과 견주기와 이미 있는 시도를 다시 세지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

@@ -11,7 +11,13 @@ import pytest
 
 from roboframework.features import PairForm
 from roboframework.market import AssetClass, Instrument, Market
-from roboframework.models import Screening, daily_mean, required_z, screen_alphas
+from roboframework.models import (
+    Screening,
+    daily_mean,
+    explore_candidates,
+    required_z,
+    screen_alphas,
+)
 
 STOCKS = [
     Instrument(market=Market.KR, symbol=f"{number:06d}", asset_class=AssetClass.STOCK)
@@ -195,3 +201,70 @@ class TestScreening:
         with pytest.raises(TypeError):
             screen_alphas(features, returns, alphas=["good"], base=[],
                           volatility="volatility_60d", answer_days=1.5)  # type: ignore[arg-type]
+
+
+def _fake_screening(ts: list[float], base: int = 0) -> Screening:
+    """t값만 정한 후보들. 앞의 base개는 기본 지표다."""
+    from roboframework.models import CandidateResult, DailyMean
+
+    candidates = tuple(
+        CandidateResult(
+            name=f"alpha_{number}",
+            is_base=number < base,
+            pair=None,
+            power=DailyMean(mean=0.0, t=t, day_count=100, effective_count=100.0),
+            null_scale=1.0,
+            persistence=0.0,
+            adjusted_power=None,
+        )
+        for number, t in enumerate(ts)
+    )
+    return Screening(
+        first_day=date(2021, 1, 1), last_day=date(2021, 6, 1), day_count=100, answer_days=5,
+        candidates=candidates, comparisons=(),
+    )
+
+
+class TestExploreCandidates:
+    """explore_candidates: 문턱을 넘지 못한 후보를 낮은 확률로 고른다.
+
+    @doc: knowledge/semantic/design/Models.md#139-탐색
+    """
+
+    def test_same_seed_same_result(self) -> None:
+        screening = _fake_screening([0.5] * 200)
+        first = explore_candidates(screening, 10, rate=0.3, seed=7)
+        assert first == explore_candidates(screening, 10, rate=0.3, seed=7)
+        assert first != explore_candidates(screening, 10, rate=0.3, seed=8)
+
+    def test_rate_zero_and_one(self) -> None:
+        screening = _fake_screening([0.5, 10.0, -0.3, 1.0], base=0)
+        assert explore_candidates(screening, 10, rate=0.0, seed=1) == ()
+        assert explore_candidates(screening, 10, rate=1.0, seed=1) == (
+            "alpha_0", "alpha_2", "alpha_3"
+        )
+
+    def test_passing_and_base_are_never_chosen(self) -> None:
+        screening = _fake_screening([0.1, 0.2, 9.0, -9.0, 0.3], base=2)
+        chosen = explore_candidates(screening, 1, rate=1.0, seed=3)
+        assert chosen == ("alpha_4",)
+        # 문턱은 M으로 본다. M이 크면 t값 3도 넘지 못한다.
+        borderline = _fake_screening([3.0])
+        assert explore_candidates(borderline, 1, rate=1.0, seed=0) == ()
+        assert explore_candidates(borderline, 300, rate=1.0, seed=0) == ("alpha_0",)
+
+    def test_share_is_near_the_rate(self) -> None:
+        screening = _fake_screening([0.5] * 4000)
+        chosen = explore_candidates(screening, 10, seed=11)
+        assert 0.04 < len(chosen) / 4000 < 0.06
+
+    def test_rejects(self) -> None:
+        screening = _fake_screening([0.5])
+        with pytest.raises(ValueError):
+            explore_candidates(screening, 10, rate=1.5, seed=0)
+        with pytest.raises(TypeError):
+            explore_candidates(screening, 10, rate=0.1, seed=True)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            explore_candidates(screening, 0, seed=0)
+        with pytest.raises(TypeError):
+            explore_candidates("screening", 10, seed=0)  # type: ignore[arg-type]

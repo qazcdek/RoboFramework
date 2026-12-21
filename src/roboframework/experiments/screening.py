@@ -30,7 +30,14 @@ from roboframework.features import (
     find_part,
 )
 from roboframework.market import require_aware
-from roboframework.models import Experiment, required_z
+from roboframework.models import (
+    CandidateResult,
+    DailyMean,
+    Experiment,
+    Screening,
+    explore_candidates,
+    required_z,
+)
 from roboframework.storage.files import StorageError, write_atomically
 
 from .journal import AttemptStatus, quarter_at
@@ -40,6 +47,7 @@ _FORMAT_VERSION = 1
 _KEYS = {"format", "format_version", "alphas", "target", "make_pairs"}
 _PROPOSAL = "proposal.json"
 _RESULT = "result.json"
+_EXPLORATIONS = "explorations.json"
 # 결과가 달라지게 검사를 고치면 올린다. 같은 요청을 다시 검사할지 가른다.
 _REVISION = 1
 _NUMBER = re.compile(r"\d{6}")
@@ -370,6 +378,55 @@ class ScreeningJournal:
             for item in attempt.candidates
         )
 
+    def explorations(self, number: int) -> tuple[dict[str, object], ...]:
+        """검사에서 탐색으로 고른 기록들. 고른 순서다."""
+        path = self._folder(number) / _EXPLORATIONS
+        if not path.exists():
+            return ()
+        return tuple(_read(path)["explorations"])
+
+    def explore(self, number: int, rate: float, chosen_at: datetime) -> dict[str, object]:
+        """성공한 검사에서 문턱을 넘지 못한 알파를 rate의 확률로 골라 기록한다.
+
+        같은 확률로 이미 골랐으면 그 기록을 준다. 씨앗은 요청 ID와 번호로 정해 다시 보아도 같다.
+        고를 때의 M을 함께 남긴다. 성공하지 않은 검사면 ValueError.
+        """
+        if isinstance(rate, bool) or not isinstance(rate, int | float) or not 0 <= rate <= 1:
+            raise ValueError(f"rate must be a number in [0, 1], got {rate!r}")
+        attempt = self.read(number)
+        if attempt.result is None:
+            raise ValueError(f"screening {number} did not succeed")
+        found = self.explorations(number)
+        for record in found:
+            if record["rate"] == rate:
+                return record
+        tested = self.tested_count()
+        seed = exploration_seed(attempt.request_id, number)
+        record = {
+            "rate": rate,
+            "seed": seed,
+            "tested_count": tested,
+            "explored": list(explore(attempt.result, tested, rate=rate, seed=seed)),
+            "chosen_at": require_aware(chosen_at, "chosen_at").astimezone(UTC).isoformat(),
+        }
+        _write(
+            self._folder(number) / _EXPLORATIONS,
+            {"format_version": _FORMAT_VERSION, "explorations": [*found, record]},
+        )
+        return record
+
+    def explored_keys(self) -> frozenset[str]:
+        """탐색으로 고른 후보의 열쇠. 모든 검사와 모든 확률의 기록을 모은다."""
+        keys = set()
+        for attempt in self.attempts():
+            names = {
+                name
+                for record in self.explorations(attempt.number)
+                for name in record["explored"]
+            }
+            keys |= {item["key"] for item in attempt.candidates if item["name"] in names}
+        return frozenset(keys)
+
     def find_result(self, request_id: str, settings_id: str, quarter: str) -> ScreeningAttempt | None:
         """같은 요청을 같은 연구 설정과 분기(같은 검사 기간)에서 이미 성공한 검사."""
         for attempt in self.attempts():
@@ -466,6 +523,45 @@ def summarize_screening(run: ScreeningRun) -> dict[str, object]:
             for item in screening.comparisons
         ],
     }
+
+
+def exploration_seed(request_id: str, number: int) -> int:
+    """탐색의 씨앗. 요청 ID와 검사 번호로 정해 다시 보아도 같다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    digest = hashlib.sha256(f"{request_id}:{number}".encode()).hexdigest()
+    return int(digest[:16], 16)
+
+
+def explore(
+    result: Mapping[str, object], tested: int, *, rate: float, seed: int
+) -> tuple[str, ...]:
+    """기록한 검사 결과로 explore_candidates를 부른다. 문턱은 tested(M)로 본다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    candidates = tuple(
+        CandidateResult(
+            name=item["name"],
+            is_base=item["is_base"],
+            pair=None,
+            power=DailyMean(**item["power"]),
+            null_scale=item["null_scale"],
+            persistence=item["persistence"],
+            adjusted_power=None,
+        )
+        for item in result["candidates"]
+    )
+    screening = Screening(
+        first_day=date.fromisoformat(result["first_day"]),
+        last_day=date.fromisoformat(result["last_day"]),
+        day_count=result["day_count"],
+        answer_days=result["answer_days"],
+        candidates=candidates,
+        comparisons=(),
+    )
+    return explore_candidates(screening, max(tested, 1), rate=rate, seed=seed)
 
 
 def judge(result: Mapping[str, object], tested: int) -> list[dict[str, object]]:

@@ -28,8 +28,15 @@ from roboframework.experiments import (
     read_request,
 )
 from roboframework.experiments.cli import main
-from roboframework.experiments.screening import experiment_keys, feature_key, judge, pair_key
-from roboframework.features import PairForm, PartChoice
+from roboframework.experiments.screening import (
+    experiment_keys,
+    exploration_seed,
+    explore,
+    feature_key,
+    judge,
+    pair_key,
+)
+from roboframework.features import PairForm, PartChoice, PartKind
 from roboframework.models import write_experiment
 
 NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
@@ -184,6 +191,8 @@ def test_commands(
     screened = json.loads(capsys.readouterr().out)
     assert screened["number"] == 1 and screened["tested_count"] == 35
     assert len(screened["judged"]) == 35
+    assert screened["exploration"]["rate"] == 0.05
+    assert screened["explored"] == screened["exploration"]["explored"]
     # 검사 기록은 기본으로 기록 폴더 옆의 screenings에 둔다.
     assert (tmp_path / "screenings" / "000001" / "proposal.json").exists()
 
@@ -195,7 +204,11 @@ def test_commands(
 
     assert main(["run", str(tmp_path / "experiment.json"), *running]) == 0
     ran = json.loads(capsys.readouterr().out)
-    assert ran["screening"] == {"tested_count": 35, "unscreened": ["trading_value_5d"]}
+    assert ran["screening"] == {
+        "tested_count": 35,
+        "unscreened": ["trading_value_5d"],
+        "explored": [],
+    }
     assert main(["ranking", *common]) == 0
     ranked = json.loads(capsys.readouterr().out)
     assert ranked["screening_tested_count"] == 35
@@ -281,3 +294,53 @@ def test_missing_index_is_found_before_counting(
     assert main(arguments) == 2
     assert "KOSPI200" in capsys.readouterr().err
     assert ExperimentJournal(tmp_path / "journal").count() == 0
+
+
+def test_exploration_is_recorded_and_marked(
+    make: Callable, experiment: Callable, short: ResearchSettings, data_dir: Path, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """탐색으로 고른 후보를 씨앗, 확률, 그때의 M과 함께 남기고, 다시 보아도 같으며, 실험에 표시한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    journal = ScreeningJournal(tmp_path / "screenings")
+    attempt = make().screen(
+        ScreeningRequest(alphas=(MOMENTUM,), target=FIVE), reason="r", proposed_by="u"
+    )
+    everything = journal.explore(attempt.number, 1.0, NOW)
+    # 확률 1이면 문턱을 넘지 못한 알파 후보가 모두 골린다. 기본 지표는 고르지 않는다.
+    passing = {item["name"] for item in judge(attempt.result, 35) if item["passes"]}
+    base = {item["name"] for item in attempt.candidates if item["is_base"]}
+    expected = [
+        item["name"] for item in attempt.candidates if item["name"] not in passing | base
+    ]
+    assert everything["explored"] == expected
+    assert everything["seed"] == exploration_seed(attempt.request_id, attempt.number)
+    assert everything["tested_count"] == 35
+    assert journal.explore(attempt.number, 1.0, NOW) == everything
+    none = journal.explore(attempt.number, 0.0, NOW)
+    assert none["explored"] == [] and none["seed"] == everything["seed"]
+    assert [record["rate"] for record in journal.explorations(attempt.number)] == [1.0, 0.0]
+    assert explore(attempt.result, 35, rate=1.0, seed=1) == tuple(expected)
+    with pytest.raises(ValueError, match="rate"):
+        journal.explore(attempt.number, 1.5, NOW)
+    # 탐색으로 고른 알파를 쓴 실험에 표시한다. 탐색해도 M은 그대로다.
+    assert feature_key(MOMENTUM.normalized(PartKind.FEATURE), 5) in journal.explored_keys()
+    assert journal.tested_count() == 35
+
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(short.to_json(), encoding="utf-8")
+    write_experiment(experiment(), tmp_path / "experiment.json")
+    common = [
+        "--journal-dir", str(tmp_path / "journal"),
+        "--settings", str(settings_path),
+    ]  # fmt: skip
+    assert main(["run", str(tmp_path / "experiment.json"), *common, "--data-dir", str(data_dir), "--reason", "r"]) == 0
+    ran = json.loads(capsys.readouterr().out)
+    assert ran["screening"]["explored"] == ["return_9d_skip_1d"]
+    assert main(["ranking", *common]) == 0
+    assert json.loads(capsys.readouterr().out)["attempts"][0]["explored"] == ["return_9d_skip_1d"]
+    assert main(["screenings", "1", *common, "--explore-rate", "1"]) == 0
+    assert json.loads(capsys.readouterr().out)["explored"] == expected
+    assert main(["screenings", "1", *common, "--explore-rate", "2"]) == 2
