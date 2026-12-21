@@ -2596,3 +2596,11 @@
   - 날짜: 2026-12-22
   - 작업: I64
   - 주체: 사용자 → 리드
+- E731 보고: I64 models가 두 단계 판정(`judged_t`, `p_value`, `is_strong`, `weak_pool`, `adjusted_halves`, `POOL_Q`)을 만들고 `passes`가 기본 지표를 뺀 예측력으로 판정하게 했다. `explore_candidates`는 강한 알파, 풀, 기본 지표, 부모에 든 쌍을 고르지 않는다. 실험 쪽 `judge`가 옛 판정이라 테스트 하나가 깨지고, backtest가 옮기면 풀린다.
+  - 날짜: 2026-12-22
+  - 작업: I64
+  - 주체: models → 리드
+- E732 맡김: M2-T8 3층 만드는 순서 1(값 모양, `AllocationRule`, 단순 규칙 둘)을 models에 맡겼다. I64의 변경은 backtest가 실험 쪽을 옮긴 뒤 함께 평가한다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: 리드 → models
