@@ -2286,3 +2286,19 @@
   - 날짜: 2026-12-21
   - 작업: M2-T12
   - 주체: 리드 → backtest
+- E654 보고: M2-T12 backtest가 `QuoteHistory.series`가 `window_aligned`와 `_from_window_aligned`를 쓰게 했다. backtest 안에 `align`과 `_from_aligned`를 부르는 곳이 없다. 가짜 시세에서 1.24초가 1.13초다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: backtest → 리드
+- E655 보고: 평가자가 M2-T12 backtest의 `window_aligned` 전환을 수락 권고했다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: evaluator → 리드
+- E656 수락: M2-T12 backtest의 `QuoteHistory.series`가 `window_aligned`와 `_from_window_aligned`를 씀.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → backtest
+- E657 맡김: M2-T12의 부르는 곳이 없어진 옛 경로를 지우는 일을 나눠 맡겼다. `DailySeries._from_aligned`는 models에, `QuoteColumns.align`은 engine에 맡겼다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → models

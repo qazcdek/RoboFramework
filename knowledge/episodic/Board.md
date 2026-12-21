@@ -4,11 +4,19 @@
 
 ## 맡긴 일
 
-### M2-T12 → backtest
-- 목표: Rust 3단계(E644)의 다음 걸음. `QuoteHistory.series`가 `QuoteColumns.align` 대신 `QuoteColumns.window_aligned(first, stop, *, max_stale_days, full_bars)`를 부르고, 항목마다 `DailySeries._from_window_aligned(item, *, trading_days, first, stop, max_stale_days, share_factors=None)`로 바꿔 돌려주게 한다. `item`은 16개 값 그대로다.
-- 범위: backtest의 쓰는 곳 안에서 `Backtest.md` 4.3절을 먼저 고치고 `backtest/history.py`와 그 테스트를 고친다. 공개 인터페이스는 바꾸지 않는다.
-- 완료 조건: (1) `series`가 `window_aligned`를 한 번 부르고 `_from_window_aligned`로 바꾼다. `align`과 `_from_aligned`는 더 부르지 않는다. (2) 맡긴 일 E639의 테스트(맞춘 결과가 실제로 쓰임, 워크포워드 동안 다시 맞추지 않음)와 옛 값 테스트, `test_history.py`가 Rust와 Python 대체 구현 모두에서 통과한다. (3) `projinit check`가 모두 통과한다. 진짜 `private/`의 시도 기록에 시도를 더하지 않는다.
-- 참고: E644, E648, E652, R32, `Native.md` 6.5절, `Features.md` 3.1절.
+### M2-T12 → models
+- 목표: backtest가 `window_aligned`로 옮겨(E656) 부르는 곳이 없어진 `DailySeries._from_aligned`를 지운다(R32의 순서).
+- 범위: models의 쓰는 곳 안에서 `Features.md` 3.1절과 `features/series.py`, 그 테스트를 고친다. 같은 시간에 engine이 `QuoteColumns.align`을 지우므로, models의 테스트도 `align`을 부르지 않게 `window_aligned`로 바꾼다.
+- 완료 조건: (1) `_from_aligned`와 그것만을 위한 코드가 없다. (2) `features/`와 그 테스트에서 `QuoteColumns.align`을 부르는 곳이 없다. 맞춘 결과를 쓰는 테스트들은 `_from_window_aligned`로 같은 것을 본다. (3) `projinit check`가 모두 통과한다(engine의 정리가 끝난 뒤 다시 돌린다).
+- 평가: 간단
+- 참고: E656, R32, `Native.md` 6.5절.
+
+### M2-T12 → engine
+- 목표: 부르는 곳이 없어진 `QuoteColumns.align`을 지운다(R32의 순서). `window_aligned`와 `align_columns`는 그대로 둔다.
+- 범위: engine의 쓰는 곳 안에서 `Native.md`, `rust/src/lib.rs`, `_native_fallback.py`, 그 테스트를 고친다. 같은 시간에 models가 `features/`에서 `align`을 부르는 곳을 없앤다.
+- 완료 조건: (1) Rust와 대체 구현에 `align`이 없고, `window_aligned`의 뒤 9개 값을 `align_columns`와 견주는 테스트로 맞춘 값을 지킨다. (2) 저장소 전체(`src/`, `tests/`)에서 `QuoteColumns.align`을 부르는 곳이 없다(models 정리 뒤). (3) `projinit check`가 모두 통과한다.
+- 평가: 간단
+- 참고: E656, R32, `Native.md` 6.5, 8절.
 
 ## 공유 요약
 

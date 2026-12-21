@@ -52,13 +52,14 @@ class QuoteHistory:
                 self._load(position, full_bars=full_bars)
                 self._progress[position] = needed
         result = {}
-        # align은 열 번호 순서이고 행은 늘어나는 날 번호이며 [first, stop) 안이다.
-        aligned = self._table.align(
+        # 열 번호 순서이고 행은 늘어나는 날 번호이며 [first, stop) 안이다. 항목마다 잘라 검사한
+        # 값 7개 뒤에 맞춘 값 9개가 붙어 있다.
+        aligned = self._table.window_aligned(
             first, stop, max_stale_days=MAX_STALE_DAYS, full_bars=full_bars
         )
         for item in aligned:
             number = item[0]
-            result[self._instruments[number]] = DailySeries._from_aligned(
+            result[self._instruments[number]] = DailySeries._from_window_aligned(
                 item,
                 trading_days=self._days,
                 first=first,
