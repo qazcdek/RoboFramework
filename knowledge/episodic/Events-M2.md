@@ -2038,3 +2038,15 @@
   - 날짜: 2026-12-21
   - 작업: M2-T11
   - 주체: connectors → 리드
+- E592 보고: 평가자가 M2-T11 connectors의 고친 보고를 수락 권고했다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: evaluator → 리드
+- E593 수락: M2-T11 connectors의 지수를 고르는 종가 조회(`KisIndexSeries`, `get_index_closes`, `get_kospi200_closes`).
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: 리드 → connectors
+- E594 맡김: M2-T11의 KOSPI200 종가를 날마다 쌓고 과거를 받는 일을 data에, 저장된 지수 종가를 실험의 장세 부품에 넘기는 일을 backtest에 맡겼다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T11
+  - 주체: 리드 → data

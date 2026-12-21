@@ -119,7 +119,6 @@ _ETF_SCREEN_CODE = "11216"
 
 _INDEX_TR_ID = "FHKUP03500100"
 _INDEX_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
-_KOSPI_CODE = "0001"
 # 달력 50일 안의 거래일은 50일을 넘지 않으므로, 한 번에 50건인 응답이 잘리지 않는다.
 _INDEX_WINDOW_DAYS = 50
 
@@ -168,6 +167,28 @@ class KisIndex(enum.StrEnum):
 
     KOSPI200 = "KOSPI200"
     KOSDAQ150 = "KOSDAQ150"
+
+
+class KisIndexSeries(enum.StrEnum):
+    """일별 종가를 받을 수 있는 지수. code 속성이 업종 코드다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6111-지수-일별-종가
+    """
+
+    KOSPI = "KOSPI"
+    KOSPI200 = "KOSPI200"
+
+    @property
+    def code(self) -> str:
+        """국내주식업종기간별시세에 넣는 업종 코드."""
+        return _INDEX_CODES[self]
+
+
+_INDEX_CODES = {
+    KisIndexSeries.KOSPI: "0001",
+    # 공식 예제의 업종 코드 설명(2001:코스피200)에서 왔고, 실전 키로 불러 확인했다(실제응답확인.md).
+    KisIndexSeries.KOSPI200: "2001",
+}
 
 
 class KisMasterFile(enum.StrEnum):
@@ -360,7 +381,7 @@ def _component_order(component: EtfComponent) -> tuple[Decimal, str]:
 
 
 class KisMarketDataSource(MarketDataSource):
-    """한국투자증권 시장 데이터 공급원. 국내 주식·ETF의 종목 목록과 시세, KOSPI 종가, 금리를 준다.
+    """한국투자증권 시장 데이터 공급원. 국내 주식·ETF의 종목 목록과 시세, 지수 종가, 금리를 준다.
 
     @doc: knowledge/semantic/design/Connectors.md#611-만들기
     """
@@ -518,25 +539,43 @@ class KisMarketDataSource(MarketDataSource):
         )
         return _etf_components(instrument.symbol, payload)
 
-    def get_kospi_closes(self, start: date, end: date) -> dict[date, Decimal]:
-        """start부터 end까지(양 끝 포함) KOSPI 일별 종가를 날짜 순서로 돌려준다.
+    def get_index_closes(
+        self, index: KisIndexSeries, start: date, end: date
+    ) -> dict[date, Decimal]:
+        """start부터 end까지(양 끝 포함) 지수 하나의 일별 종가를 날짜 순서로 돌려준다.
 
-        @doc: knowledge/semantic/design/Connectors.md#6111-kospi-일별-종가
+        @doc: knowledge/semantic/design/Connectors.md#6111-지수-일별-종가
         """
+        if not isinstance(index, KisIndexSeries):
+            raise TypeError(f"index must be KisIndexSeries, got {type(index).__name__}")
         _require_day_range(start, end)
         self._require_live("index closes")
         closes: dict[date, Decimal] = {}
-        params = {"FID_COND_MRKT_DIV_CODE": "U", "FID_INPUT_ISCD": _KOSPI_CODE}
+        params = {"FID_COND_MRKT_DIV_CODE": "U", "FID_INPUT_ISCD": index.code}
         for _, rows in self._dated_rows(
             _INDEX_TR_ID, _INDEX_PATH, params, start, end, _INDEX_WINDOW_DAYS
         ):
             for day, row in rows:
                 close = _decimal_field(row, "bstp_nmix_prpr")
                 if close <= 0:
-                    raise malformed_error(f"KOSPI close on {day} must be positive, got {close}")
+                    raise malformed_error(f"{index} close on {day} must be positive, got {close}")
                 if closes.setdefault(day, close) != close:
-                    raise malformed_error(f"two different KOSPI closes on {day}")
+                    raise malformed_error(f"two different {index} closes on {day}")
         return {day: closes[day] for day in sorted(closes)}
+
+    def get_kospi_closes(self, start: date, end: date) -> dict[date, Decimal]:
+        """start부터 end까지(양 끝 포함) KOSPI 종합 일별 종가를 날짜 순서로 돌려준다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6111-지수-일별-종가
+        """
+        return self.get_index_closes(KisIndexSeries.KOSPI, start, end)
+
+    def get_kospi200_closes(self, start: date, end: date) -> dict[date, Decimal]:
+        """start부터 end까지(양 끝 포함) KOSPI200 일별 종가를 날짜 순서로 돌려준다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6111-지수-일별-종가
+        """
+        return self.get_index_closes(KisIndexSeries.KOSPI200, start, end)
 
     def get_cd91_rates(self, start: date, end: date) -> dict[date, Decimal]:
         """start부터 end까지(양 끝 포함) CD 91일 금리(연이율, %)를 날짜 순서로 돌려준다.

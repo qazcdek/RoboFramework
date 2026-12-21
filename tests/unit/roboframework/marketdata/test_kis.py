@@ -34,6 +34,7 @@ from roboframework.marketdata.kis import (
     KisDailyRecord,
     KisEnvironment,
     KisIndex,
+    KisIndexSeries,
     KisMarketDataSource,
     KisMasterFile,
 )
@@ -1952,7 +1953,22 @@ def test_etf_component_values_are_checked() -> None:
             EtfComponents(component_count=count, components=components)  # type: ignore[arg-type]
 
 
-# KOSPI 일별 종가
+# 지수 일별 종가
+
+INDEX_CODES = [(KisIndexSeries.KOSPI, "0001"), (KisIndexSeries.KOSPI200, "2001")]
+# 실전 키로 부른 종가(reference/api/kis/실제응답확인.md).
+CONFIRMED_INDEX_CLOSES = {
+    KisIndexSeries.KOSPI: {
+        date(2020, 1, 2): "2175.17",
+        date(2020, 1, 3): "2176.46",
+        date(2020, 1, 6): "2155.07",
+    },
+    KisIndexSeries.KOSPI200: {
+        date(2020, 1, 2): "290.35",
+        date(2020, 1, 3): "290.74",
+        date(2020, 1, 6): "288.43",
+    },
+}
 
 
 def _index_row(day: date, close: str) -> dict[str, str]:
@@ -1963,12 +1979,27 @@ def _index_response(rows: object) -> HttpResponse:
     return _json({"rt_cd": "0", "msg_cd": "MCA00000", "output1": {}, "output2": rows})
 
 
-def test_kospi_closes_over_a_long_range_miss_no_day(
-    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+def _index_closes(
+    source: KisMarketDataSource, index: KisIndexSeries, start: date, end: date
+) -> dict[date, Decimal]:
+    """바로 가기 메서드로 부른다. 바로 가기와 get_index_closes가 같은 결과임은 따로 본다."""
+    if index is KisIndexSeries.KOSPI:
+        return source.get_kospi_closes(start, end)
+    return source.get_kospi200_closes(start, end)
+
+
+@pytest.mark.parametrize(("index", "code"), INDEX_CODES)
+def test_index_closes_over_a_long_range_miss_no_day(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    index: KisIndexSeries,
+    code: str,
 ) -> None:
     """한 번에 최근 50건만 오는 서버에서 2년치를 나눠 불러 모든 거래일을 날짜 순서로 준다.
 
-    @doc: knowledge/semantic/design/Connectors.md#6111-kospi-일별-종가
+    지수마다 자기 업종 코드로 부른다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6111-지수-일별-종가
     """
     start, end = date(2025, 1, 2), date(2026, 12, 15)
     every_day = [start + timedelta(days=i) for i in range((end - start).days + 1)]
@@ -1983,6 +2014,8 @@ def test_kospi_closes_over_a_long_range_miss_no_day(
             return fake(request)
         fake.requests.append(request)
         params = dict(parse_qsl(urlsplit(request.url).query))
+        if params["FID_INPUT_ISCD"] != code:
+            return _index_response([])
         rows = [
             _index_row(day, str(close))
             for day, close in sorted(server.items(), reverse=True)
@@ -1990,7 +2023,7 @@ def test_kospi_closes_over_a_long_range_miss_no_day(
         ]
         return _index_response(rows[:50])
 
-    closes = make_source(http=http).get_kospi_closes(start, end)
+    closes = _index_closes(make_source(http=http), index, start, end)
     assert len(expected) > 500
     assert closes == expected
     assert list(closes) == sorted(closes)
@@ -1998,34 +2031,61 @@ def test_kospi_closes_over_a_long_range_miss_no_day(
     calls = fake.api_requests("FHKUP03500100")
     assert calls[0] == {
         "FID_COND_MRKT_DIV_CODE": "U",
-        "FID_INPUT_ISCD": "0001",
+        "FID_INPUT_ISCD": code,
         "FID_INPUT_DATE_1": "20250102",
         "FID_INPUT_DATE_2": "20250220",
         "FID_PERIOD_DIV_CODE": "D",
     }
     assert calls[-1]["FID_INPUT_DATE_2"] == "20261215"
+    assert {call["FID_INPUT_ISCD"] for call in calls} == {code}
 
 
-def test_kospi_closes_skip_blank_and_outside_rows(
-    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+@pytest.mark.parametrize(("index", "code"), INDEX_CODES)
+def test_confirmed_index_closes_through_both_methods(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    index: KisIndexSeries,
+    code: str,
+) -> None:
+    """실전 키로 확인한 세 날의 종가를 바로 가기와 get_index_closes가 같은 요청으로 똑같이 준다.
+
+    응답은 최근 것부터 온다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6111-지수-일별-종가
+    """
+    confirmed = CONFIRMED_INDEX_CLOSES[index]
+    rows = [_index_row(day, close) for day, close in sorted(confirmed.items(), reverse=True)]
+    fake.queued = [_index_response(rows) for _ in range(2)]
+    source = make_source()
+    expected = {day: Decimal(close) for day, close in confirmed.items()}
+    first_day, last_day = min(confirmed), max(confirmed)
+    assert index.code == code
+    assert _index_closes(source, index, first_day, last_day) == expected
+    assert source.get_index_closes(index, first_day, last_day) == expected
+    first, second = fake.api_requests("FHKUP03500100")
+    assert first == second
+    assert first["FID_INPUT_ISCD"] == code
+
+
+@pytest.mark.parametrize("index", list(KisIndexSeries))
+def test_index_closes_skip_blank_and_outside_rows(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, index: KisIndexSeries
 ) -> None:
     """양 끝 날을 포함하고, 빈 행과 기간 밖의 행은 버린다. 거래일이 없으면 비어 있다.
 
-    @doc: knowledge/semantic/design/Connectors.md#6111-kospi-일별-종가
+    @doc: knowledge/semantic/design/Connectors.md#6111-지수-일별-종가
     """
-    day = date(2020, 1, 2)
-    rows = [
-        _index_row(day + timedelta(days=1), "2176.46"),
-        _index_row(day, "2175.17"),
-        _index_row(day - timedelta(days=3), "2197.67"),
-        {"stck_bsop_date": ""},
-    ]
+    confirmed = CONFIRMED_INDEX_CLOSES[index]
+    rows = [_index_row(day, close) for day, close in sorted(confirmed.items(), reverse=True)]
+    rows.append({"stck_bsop_date": ""})
     fake.queued = [_index_response(rows), _index_response([])]
     source = make_source()
-    assert source.get_kospi_closes(day, day) == {day: Decimal("2175.17")}
-    assert source.get_kospi_closes(date(2020, 1, 4), date(2020, 1, 5)) == {}
+    day = date(2020, 1, 3)
+    assert _index_closes(source, index, day, day) == {day: Decimal(confirmed[day])}
+    assert _index_closes(source, index, date(2020, 1, 4), date(2020, 1, 5)) == {}
 
 
+@pytest.mark.parametrize("index", list(KisIndexSeries))
 @pytest.mark.parametrize(
     "rows",
     [
@@ -2040,35 +2100,66 @@ def test_kospi_closes_skip_blank_and_outside_rows(
         [_index_row(TRADING_DAY, "5039.69"), _index_row(TRADING_DAY, "5039.70")],
     ],
 )
-def test_malformed_kospi_closes_raise(
-    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, rows: object
+def test_malformed_index_closes_raise(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    rows: object,
+    index: KisIndexSeries,
 ) -> None:
     """자료가 없거나 종가가 숫자 문자열이 아니거나 같은 날의 값이 다르면 MALFORMED다.
 
-    @doc: knowledge/semantic/design/Connectors.md#6111-kospi-일별-종가
+    @doc: knowledge/semantic/design/Connectors.md#6111-지수-일별-종가
     """
     fake.queued = [_index_response(rows)]
     with pytest.raises(MarketDataError) as raised:
-        make_source().get_kospi_closes(TRADING_DAY, TRADING_DAY)
+        _index_closes(make_source(), index, TRADING_DAY, TRADING_DAY)
     assert raised.value.kind is FailureKind.MALFORMED
 
 
-def test_kospi_closes_reject_bad_requests_without_http(
+def test_malformed_index_close_names_the_index(
     make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """같은 날의 다른 종가는 어느 지수의 것인지 예외 메시지에 적는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6111-지수-일별-종가
+    """
+    rows = [_index_row(TRADING_DAY, "700.10"), _index_row(TRADING_DAY, "700.20")]
+    fake.queued = [_index_response(rows)]
+    with pytest.raises(MarketDataError, match="KOSPI200"):
+        make_source().get_kospi200_closes(TRADING_DAY, TRADING_DAY)
+
+
+@pytest.mark.parametrize("index", list(KisIndexSeries))
+def test_index_closes_reject_bad_requests_without_http(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, index: KisIndexSeries
 ) -> None:
     """날짜가 아니거나 순서가 거꾸로이거나 모의 환경이면 HTTP를 부르지 않고 거부한다.
 
-    @doc: knowledge/semantic/design/Connectors.md#6111-kospi-일별-종가
+    @doc: knowledge/semantic/design/Connectors.md#6111-지수-일별-종가
     """
     source = make_source()
     with pytest.raises(TypeError):
-        source.get_kospi_closes(NOW, TRADING_DAY)
+        _index_closes(source, index, NOW, TRADING_DAY)
     with pytest.raises(TypeError):
-        source.get_kospi_closes(TRADING_DAY, "20261215")  # type: ignore[arg-type]
+        _index_closes(source, index, TRADING_DAY, "20261215")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        source.get_kospi_closes(TRADING_DAY, TRADING_DAY - timedelta(days=1))
+        _index_closes(source, index, TRADING_DAY, TRADING_DAY - timedelta(days=1))
     with pytest.raises(UnsupportedRequestError):
-        make_source(environment=KisEnvironment.PAPER).get_kospi_closes(TRADING_DAY, TRADING_DAY)
+        paper = make_source(environment=KisEnvironment.PAPER)
+        _index_closes(paper, index, TRADING_DAY, TRADING_DAY)
+    assert fake.requests == []
+
+
+@pytest.mark.parametrize("index", ["KOSPI200", "2001", KisIndex.KOSPI200, None])
+def test_index_closes_reject_an_unknown_index_without_http(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis, index: object
+) -> None:
+    """KisIndexSeries가 아닌 지수는 문자열이나 구성 종목용 KisIndex라도 HTTP를 부르지 않고 거부한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6111-지수-일별-종가
+    """
+    with pytest.raises(TypeError):
+        make_source().get_index_closes(index, TRADING_DAY, TRADING_DAY)  # type: ignore[arg-type]
     assert fake.requests == []
 
 

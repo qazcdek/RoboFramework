@@ -4,12 +4,17 @@
 
 ## 맡긴 일
 
-### M2-T11 → connectors
-- 목표: 장세 지표가 쓸 KOSPI200 지수의 일별 종가를 한국투자증권에서 받을 수 있게 한다(사용자 결정 E580).
-- 범위: connectors의 쓰는 곳 안에서 `Connectors.md`를 먼저 고치고 `marketdata/`와 그 테스트를 고친다. 지금의 `KisMarketDataSource.get_kospi_closes`(업종 코드 `0001`)와 같은 조회로 KOSPI200(업종 코드는 `reference/api/kis/`에서 확인)을 받는다. 고칠 파일 예: `src/roboframework/marketdata/kis.py`, `tests/unit/roboframework/marketdata/`.
-- 완료 조건: (1) 설계에 KOSPI200 종가 조회(업종 코드, 기간, 거래일만, 장이 끝난 날까지만 부름)를 적는다. (2) 메서드의 모양은 지금의 `get_kospi_closes(start, end) -> dict[date, Decimal]`와 같은 꼴로 하고, 지수 둘을 함께 다룰 수 있게 일반화할지(예: 지수를 고르는 인자)는 권장하는 안으로 정해 보고 본문에 적는다. 지금의 `get_kospi_closes`를 쓰는 곳은 깨지지 않는다. (3) 실제 응답 모양은 참고 자료의 확인된 응답으로 테스트한다. 진짜 서버는 부르지 않는다. (4) `projinit check`가 모두 통과한다.
-- 참고: E580, `Connectors.md` 6절, 공유 요약 "새 시세 조회의 약속"(`get_kospi_closes`), `reference/api/kis/`.
-- 고칠 점: E588. 리드가 실전 키로 KOSPI200(`2001`)을 불러 2020-01-02 290.35, 01-03 290.74, 01-06 288.43을 받았고 `reference/api/kis/실제응답확인.md`에 적었다. `Connectors.md` 6.1.11 표의 "실제 응답은 아직 확인하지 않았다"와 `kis.py`의 같은 주석을 이 확인으로 바꾸고, KOSPI200 테스트가 이 세 날의 값을 쓰게 한다. 고친 뒤 `projinit check`를 돌려 보고에 적는다.
+### M2-T11 → data
+- 목표: 장세 지표가 쓸 KOSPI200 지수 종가를 KOSPI 종가처럼 날마다 쌓고, 과거(시세를 쌓기 시작한 2020-01-02부터)도 채운다(E580, E589).
+- 범위: data의 쓰는 곳 안에서 `Data*.md`를 먼저 고치고 `collector/`, `storage/`와 그 테스트를 고친다. 지금 일봉 수집의 지수 종가(`index_close`, `IndexCloseStore`의 `"KOSPI"`)와 같은 길로 `"KOSPI200"`을 더한다. connectors가 만든 `KisMarketDataSource.get_index_closes(KisIndexSeries.KOSPI200, start, end)`(또는 `get_kospi200_closes`)를 쓴다. 수집 서비스(`services/`)를 고쳐야 하면 막힘으로 올린다. 고칠 파일 예: `src/roboframework/collector/daily_bars.py`.
+- 완료 조건: (1) 설계에 KOSPI200 종가의 저장 이름(`IndexCloseStore`의 지수 이름 `"KOSPI200"`), 빠진 날을 찾아 채우는 방법, 장이 끝난 날까지만 부르는 것을 적는다. (2) 수집이 KOSPI와 KOSPI200을 함께 쌓고, 처음 돌 때 2020-01-02부터 빠진 날을 채운다. 실패 처리는 지금의 지수 종가와 같다. (3) 지금 쌓인 KOSPI 종가와 다른 수집의 동작은 그대로다. (4) 가짜 공급원으로 테스트한다. 진짜 서버는 부르지 않는다. (5) `projinit check`가 모두 통과한다.
+- 참고: E580, E589, `Data.md`, `Connectors.md` 6.1.11, 공유 요약 "무위험 수익률의 약속"과 "새 저장소의 약속"(`IndexCloseStore`).
+
+### M2-T11 → backtest
+- 목표: 실험이 장세 부품을 쓰면, 저장된 지수 종가(`IndexCloseStore`의 `"KOSPI200"` 등)를 읽어 models가 정한 모양으로 통계량 계산에 넘긴다(E589).
+- 범위: backtest의 쓰는 곳 안에서 `Backtest.md`를 먼저 고치고 `backtest/`, `experiments/`와 그 테스트를 고친다. models가 정한 모양: `Experiment.indexes`(필요한 지수 이름), `compute_experiment_features`와 `train_experiment`의 `indexes: Mapping[str, Mapping[date, Decimal]]` 인자. 고칠 파일 예: `src/roboframework/backtest/stored_data.py`, `src/roboframework/backtest/validation.py`, `src/roboframework/backtest/predictions.py`.
+- 완료 조건: (1) 설계에 지수 종가를 어디서 읽어 어떻게 넘기는지와 그날까지의 값만 넘긴다는 것을 적는다. (2) 학습, 예측, 알파 검사의 통계량 계산이 실험에 필요한 지수의 종가를 그날(또는 잠긴 날 앞)까지만 넘긴다. 잠긴 기간의 값을 읽지 않는다는 테스트가 있다. (3) 지수를 쓰지 않는 실험의 결과는 그대로다(옛 값 테스트가 통과). (4) 필요한 지수가 저장소에 없으면 시도로 세기 전에 알아보기 쉬운 오류를 낸다. (5) `projinit check`가 모두 통과한다. 진짜 `private/`의 시도 기록에 시도를 더하지 않는다.
+- 참고: E589, `Features.md` 8.1, 10절, `Models.md` 11.13절, `Backtest.md` 4.4절(`StoredDailyMarketData`).
 
 ## 공유 요약
 
