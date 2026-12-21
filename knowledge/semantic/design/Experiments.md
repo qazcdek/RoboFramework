@@ -7,7 +7,7 @@
 - 이 패키지는 실행과 기록만 한다. 학습과 채점은 `roboframework.backtest`가, 실험과 모델은 `roboframework.models`가 맡는다. 다른 패키지는 이 패키지를 가져오지 않는다.
 - 시도는 모두 남긴다. 학습하기 **전에** 적고, 지우는 기능을 두지 않는다. 실패했거나 중간에 멈춘 시도도 횟수에 든다.
 - 실험마다 새 프로세스에서 돈다. 앞 실험의 부품이 메모리에 남긴 값이 다음 실험에 쓰이지 않게 하기 위해서다. 파일과 네트워크를 막는 격리는 M5-T2가 맡는다.
-- 홀드아웃은 다루지 않는다. 열린 구간의 결과만 적고, 홀드아웃 평가를 시작하는 길도 없다([백테스트 설계](Backtest.md#7-홀드아웃-잠금)).
+- 홀드아웃은 다루지 않는다. 열린 구간의 결과만 적고, 홀드아웃 평가를 시작하는 길도 없다([백테스트 설계](Backtest.md#7-홀드아웃-잠금)). 홀드아웃 평가도 실험처럼 모델마다 새 프로세스에서 할 수 있다([백테스트 설계 7.3](Backtest.md#73-새-프로세스에서-평가하기)).
 
 ## 2. 패키지 구조
 
@@ -314,4 +314,5 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 | [experiments/test_combination](../../../tests/unit/roboframework/experiments/test_combination.py) | [5.2 예측 합치기](#52-예측-합치기): 새 프로세스에서 합쳐 평가하기, 다시 세지 않기, 합칠 수 없는 시도, 견주기, 학습 라이브러리를 올리지 않음, 명령 |
 | [experiments/test_strategies](../../../tests/unit/roboframework/experiments/test_strategies.py) | [5.3 전략 견주기](#53-전략-견주기): 전략 파일마다 시도 하나이고 순위에 서지 않지만 셈, 지금 정책의 결과가 예측만으로 실행한 것과 같음, 줄과 명세, 다시 세지 않기, 함수와 시도의 값이 같음, 세지 않는 잘못된 시도와 전략, 전략 파일, 명령 |
 | [experiments/test_screening](../../../tests/unit/roboframework/experiments/test_screening.py) | [5.4 알파 검사](#54-알파-검사): 쌍까지 모든 후보를 적고 M을 서로 다른 후보로 셈, 다시 검사하면 세지 않음, 실패하거나 멈춘 검사도 셈, 검사하지 않은 통계량과 쌍의 열쇠, 검사 파일, 명령 |
+| [experiments/test_holdout_process](../../../tests/unit/roboframework/experiments/test_holdout_process.py) | [백테스트 설계 7.3](Backtest.md#73-새-프로세스에서-평가하기): 새 프로세스에서 평가해도 같은 결과, 새 프로세스의 오류와 죽음을 장부에 적고 기회로 셈, 넘길 수 없는 시세 함수 |
 | [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 구조마다 정한 크기 맞추기와 다른 실험 거부, 다음 날 시가에서 재는 1일과 5일 예측, 크기를 맞춘 것과 견주기와 이미 있는 시도를 다시 세지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

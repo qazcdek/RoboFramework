@@ -3,17 +3,23 @@
 @doc: knowledge/semantic/design/Backtest.md#7-홀드아웃-잠금
 """
 
+import copyreg
 import dataclasses
 import fcntl
 import json
+import multiprocessing
 import os
+import pickle
 import re
+import threading
 from bisect import bisect_left
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from multiprocessing.connection import Connection
 from pathlib import Path
+from types import MappingProxyType
 
 from roboframework.market import Market, require_aware
 from roboframework.models import ExperimentModel, load_experiment_model
@@ -28,6 +34,14 @@ from .splits import HoldoutSplit, quarter_of, require_length, split_holdout
 from .validation import make_schedule, make_strategies, require_fitting_gap
 
 _VERSION = 2
+# 결과의 읽기 전용 매핑을 프로세스 사이로 넘기려면 dict로 바꿔 보내고 되돌려야 한다.
+
+
+def _read_only(values: dict) -> MappingProxyType:
+    return MappingProxyType(values)
+
+
+copyreg.pickle(MappingProxyType, lambda mapping: (_read_only, (dict(mapping),)))
 # 파일 경로로 쓰므로 형식을 검사한다.
 _EXPERIMENT_ID = re.compile(r"[0-9a-f]{64}")
 
@@ -195,6 +209,7 @@ class HoldoutEvaluator:
         judge: Callable[[PerformanceMetrics], bool],
         report: Callable[[HoldoutAttempt, BacktestResult], None],
         clock: Callable[[], datetime] | None = None,
+        load_data: Callable[[], DailyMarketData] | None = None,
     ) -> None:
         if not isinstance(settings, ResearchSettings):
             raise TypeError(f"settings must be ResearchSettings, got {type(settings).__name__}")
@@ -202,6 +217,15 @@ class HoldoutEvaluator:
             raise TypeError("judge must be callable")
         if not callable(report):
             raise TypeError("report must be callable")
+        if load_data is not None:
+            if not callable(load_data):
+                raise TypeError("load_data must be callable")
+            # 새 프로세스로 넘기지 못하면 시도를 적은 뒤에야 알게 되어 기회 하나를 잃는다.
+            try:
+                pickle.dumps(load_data)
+            except Exception as error:
+                raise TypeError(f"load_data must be picklable: {error}") from error
+        self._load_data = load_data
         self._clock = clock or (lambda: datetime.now(UTC))
         # 부르는 쪽이 지난 분기의 경계를 주어 그 분기의 상한을 피하지 못하게 직접 정한다.
         today = _korean_day(require_aware(self._clock(), "clock"))
@@ -233,6 +257,9 @@ class HoldoutEvaluator:
             split=self._split,
             started_at=self._clock(),
         )
+        if self._load_data is not None:
+            # 새 프로세스에서 다시 읽으므로 이 프로세스에는 모델을 남기지 않는다.
+            del model
         if started.quarter != self._quarter:
             raise ValueError(f"the holdout of {self._quarter} is over; make a new evaluator")
         # 실행하다 멈춰도 다시 평가하지 못하게 시도를 먼저 적는다.
@@ -240,9 +267,16 @@ class HoldoutEvaluator:
         outcome: tuple[BacktestResult, bool] | None = None
         interrupted = False
         try:
-            outcome = self._run(model)
+            result = (
+                self._backtest_in_process(folder)
+                if self._load_data is not None
+                else _backtest(self._data, self._settings, self._split, model)
+            )
+            outcome = result, self._decide(result)
         except KeyboardInterrupt:
             interrupted = True
+        except _ProcessFailure as error:
+            failure = error.text
         except BaseException as error:
             # 모델은 SystemExit 같은 예외에도 잠긴 시세를 담아 낼 수 있다.
             failure = _describe(error)
@@ -278,38 +312,108 @@ class HoldoutEvaluator:
                 f"ends on {self._split.open_end}"
             )
 
-    def _run(self, model: ExperimentModel) -> tuple[BacktestResult, bool]:
-        split, experiment = self._split, model.experiment
-        visible = PastMarketData(self._data, split.holdout_end)
-        trading_days = visible.trading_days()
-        start = bisect_left(trading_days, split.holdout_start)
-        days = [
-            *make_schedule(experiment.horizon_days, self._settings).choice_days(
-                trading_days[:start]
-            ),
-            *trading_days[start:],
-        ]
-        table = PredictionTable(
-            prediction_name=experiment.prediction_name,
-            days={
-                day: item.predictions
-                for day, item in predict_days(model, visible, days).items()
-            },
-        )
-        result = run_tranches(
-            data=visible,
-            strategies=make_strategies(table, experiment.horizon_days, self._settings),
-            start=split.holdout_start,
-            end=split.holdout_end,
-            initial_cash=self._settings.initial_cash,
-            cost_model=self._settings.cost_model,
-            skip_threshold=self._settings.skip_threshold,
-            annualization=self._settings.annualization,
-        )
+    def _decide(self, result: BacktestResult) -> bool:
         passed = self._judge(result.metrics)
         if not isinstance(passed, bool):
             raise TypeError(f"judge must return bool, got {type(passed).__name__}")
-        return result, passed
+        return passed
+
+    def _backtest_in_process(self, folder: str | os.PathLike[str]) -> BacktestResult:
+        """새 프로세스에서 시세와 모델을 읽어 백테스트한다. 오류나 죽음은 _ProcessFailure다."""
+        context = multiprocessing.get_context("spawn")
+        receiver, sender = context.Pipe(duplex=False)
+        process = context.Process(
+            target=_evaluate_in_process,
+            args=(sender, self._load_data, self._settings.to_json(), self._split, os.fspath(folder)),
+        )
+        try:
+            process.start()
+            # 이쪽의 것을 닫아야, 프로세스가 말없이 죽었을 때 기다리지 않고 끝을 안다.
+            sender.close()
+            try:
+                kind, value = receiver.recv()
+            except EOFError:
+                process.join()
+                raise _ProcessFailure(
+                    f"the evaluation process ended without a result, exit code {process.exitcode}"
+                ) from None
+            process.join()
+        except KeyboardInterrupt:
+            process.terminate()
+            raise
+        finally:
+            receiver.close()
+        if kind != "result":
+            raise _ProcessFailure(value)
+        return value
+
+
+class _ProcessFailure(Exception):
+    """새 프로세스의 평가가 오류를 냈거나 죽었다. 글은 그 프로세스가 적은 것이다."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.text = text
+
+
+def _evaluate_in_process(
+    sender: Connection,
+    load_data: Callable[[], DailyMarketData],
+    settings: str,
+    split: HoldoutSplit,
+    folder: str,
+) -> None:
+    """새 프로세스에서 시세와 모델을 읽어 홀드아웃을 백테스트하고 결과나 오류의 글을 보낸다."""
+    threading.Thread(target=_exit_with_parent, daemon=True).start()
+    try:
+        model = load_experiment_model(folder)
+        result = _backtest(load_data(), ResearchSettings.from_json(settings), split, model)
+        message: tuple[str, object] = ("result", result)
+    except BaseException as error:
+        # 모델은 SystemExit 같은 예외에도 잠긴 시세를 담아 낼 수 있어 글로만 보낸다.
+        message = ("error", _describe(error))
+    sender.send(message)
+
+
+def _exit_with_parent() -> None:
+    """부른 쪽이 끝나면 이 프로세스도 끝낸다."""
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        parent.join()
+        os._exit(1)
+
+
+def _backtest(
+    data: DailyMarketData, settings: ResearchSettings, split: HoldoutSplit, model: ExperimentModel
+) -> BacktestResult:
+    """홀드아웃의 날을 다 예측해 표에 적은 뒤 그 표로 백테스트한다."""
+    experiment = model.experiment
+    visible = PastMarketData(data, split.holdout_end)
+    trading_days = visible.trading_days()
+    start = bisect_left(trading_days, split.holdout_start)
+    days = [
+        *make_schedule(experiment.horizon_days, settings).choice_days(
+            trading_days[:start]
+        ),
+        *trading_days[start:],
+    ]
+    table = PredictionTable(
+        prediction_name=experiment.prediction_name,
+        days={
+            day: item.predictions
+            for day, item in predict_days(model, visible, days).items()
+        },
+    )
+    return run_tranches(
+        data=visible,
+        strategies=make_strategies(table, experiment.horizon_days, settings),
+        start=split.holdout_start,
+        end=split.holdout_end,
+        initial_cash=settings.initial_cash,
+        cost_model=settings.cost_model,
+        skip_threshold=settings.skip_threshold,
+        annualization=settings.annualization,
+    )
 
 
 def _korean_day(moment: datetime) -> date:

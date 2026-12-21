@@ -754,6 +754,7 @@ src/roboframework/backtest/
 | `judge` | `Callable[[PerformanceMetrics], bool]`. 합격 판정 기준. 기본값이 없다(합격선은 M6). |
 | `report` | `Callable[[HoldoutAttempt, BacktestResult], None]`. 사용자에게 보여 줄 자세한 결과를 받아 보관한다. 기본값이 없다. 같은 실험은 다시 평가할 수 없어, 이때 남기지 않은 날짜별 결과는 되살릴 수 없기 때문이다. |
 | `clock` | 지금 시각. 기본값 `None`이면 UTC 지금이다. |
+| `load_data` | `Callable[[], DailyMarketData] \| None`. 주면 평가를 [새 프로세스](#73-새-프로세스에서-평가하기)에서 하고, 그 프로세스가 이것으로 시세를 연다. 기본값 `None`이면 지금처럼 이 프로세스에서 한다. |
 
 - 경계는 만들 때의 시각(한국 날짜)으로 직접 정한다. 부르는 쪽이 지난 분기의 경계를 넘겨 그 분기의 상한을 피하지 못하게 하기 위해서다. 만든 뒤 분기가 바뀌면 평가하지 않고 `ValueError`다.
 - `open_data`: 열린 구간의 마지막 날까지의 `PastMarketData`. 그 뒤 날을 요청하면 `LockedDataError`다.
@@ -768,6 +769,19 @@ src/roboframework/backtest/
 - `KeyboardInterrupt`는 사용자가 멈춘 것일 수 있으므로 멈추게 둔다. 다만 모델도 잠긴 시세를 담아 낼 수 있으므로, 메시지와 원래 예외가 없는 새 `KeyboardInterrupt`를 낸다. 장부에는 끝나지 않은 시도로 남고 같은 실험은 다시 평가할 수 없다.
 - 설정값을 조금 바꾼 실험은 다른 실험이라 ID로 막지 못하고, 분기마다의 상한과 전체 시도 횟수로 다룬다.
 - 평가하는 동안 모델은 잠긴 시세의 통계량을 본다. 그래서 모델이 기억하거나 출력한 것이 진화로 돌아가지 않게, 믿을 수 없는 모델은 진화와 따로 격리해 평가해야 한다.
+
+### 7.3 새 프로세스에서 평가하기
+
+트리와 CNN을 한 프로세스에서 이어 평가하면 프로그램이 죽을 수 있고(E425), 그러면 분기에 세 번뿐인 기회(E310) 하나를 잃는다. 그래서 평가를 모델마다 새 프로세스에서 한다(I49). 실험 실행기가 시도를 돌리는 방법([실험 실행기 설계 5.1](Experiments.md#51-실험-하나-돌리기))을 따른다.
+
+- `HoldoutEvaluator`를 `load_data`와 함께 만든다. `load_data`는 새 프로세스로 넘길 수 있어야 하므로 모듈의 함수나 `functools.partial`(예: `partial(StoredDailyMarketData, data_dir, end=today)`)이다. 넘길 수 없거나 부를 수 없으면 **만들 때** `TypeError`다. 시도를 적은 뒤에 알면 기회 하나를 잃기 때문이다.
+- `evaluate(folder)`의 순서는 [7.2](#72-잠금-평가)와 같다. 폴더와 모델의 검사는 부른 쪽에서 하고(시도로 세지 않음), 장부에 시도를 적은 뒤 3만 새 프로세스(`spawn`)에서 한다. 그 프로세스는 `load_data`로 시세를 열고 폴더에서 모델을 새로 읽어, 부른 쪽이 정한 경계(`split`)로 홀드아웃을 예측하고 백테스트한다. 시세는 지금처럼 `PastMarketData`로 `holdout_end`까지만 보인다. 합격 판정(`judge`)과 `report`는 부른 쪽에서 한다. 부른 쪽은 검사를 마친 모델을 버려, 학습 라이브러리를 두 프로세스에 함께 들지 않게 한다.
+- 결과(`BacktestResult`)는 프로세스 사이로 넘긴다. 읽기 전용 매핑은 dict로 바꿔 보내고 되돌린다(`copyreg`). 값은 이 프로세스에서 계산한 것과 같다.
+- **새 프로세스가 오류를 내면** 오류의 종류와 메시지를 글로만 보낸다. 부른 쪽은 그 글을 장부에 적고 원래 예외를 달지 않은 `HoldoutEvaluationError`를 낸다(7.2의 실패와 같다).
+- **새 프로세스가 결과 없이 죽으면**(메모리 부족, 강제 종료) 부른 쪽은 살아서 `the evaluation process ended without a result, exit code N`을 장부에 적고 `HoldoutEvaluationError`를 낸다.
+- **죽거나 오류를 낸 평가도 기회 하나로 센다.** 시도는 3 앞에서 이미 적었으므로 횟수에 들고, 같은 실험은 그 분기에 다시 평가할 수 없다. 죽기 전에 모델이 잠긴 시세를 얼마나 보았는지 알 수 없고, 다시 하게 두면 좋은 결과가 나올 때까지 되풀이하는 길이 생기기 때문이다. 그래서 새 프로세스는 기회를 지키는 것이 아니라 **부른 쪽이 죽어 다른 실험의 평가나 장부의 기록까지 잃는 것**을 막는다.
+- 사용자가 멈추면(`KeyboardInterrupt`) 새 프로세스를 끝내고, 7.2처럼 메시지 없는 `KeyboardInterrupt`를 낸다. 장부에는 끝나지 않은 시도로 남는다. 부른 쪽이 다른 까닭으로 끝나면 새 프로세스도 스스로 끝난다.
+- 실제 시세 폴더와 학습 라이브러리로 새 프로세스를 띄워야 하므로 테스트는 실험 실행기의 테스트 폴더에 둔다: [experiments/test_holdout_process](../../../tests/unit/roboframework/experiments/test_holdout_process.py)(같은 결과, 오류, 죽음, 넘길 수 없는 시세 함수).
 
 ## 8. 계산 정밀도
 
