@@ -677,6 +677,7 @@ DailySeries(
 | [turnover_heat_x_volatility](../../../src/roboframework/features/regime_parts.py#TurnoverHeatVolatility) | `short_days`(20), `long_days`(120), `days`(60) | 거래 과열 × 이 종목의 `days`일 변동성(표본 표준편차, 일수익률이 3분의 2 이상). 과열과 투기적 종목 | 120 |
 | [dispersion_x_momentum](../../../src/roboframework/features/regime_parts.py#DispersionMomentum) | `market_days`(20), `days`(126), `skip_days`(21) | CSAD의 `market_days`일 평균 × 이 종목의 모멘텀 | 147 |
 
+- **시장 지표를 받는 구조.** [부스팅 트리](Models.md#123-부스팅-트리)는 10.2의 시장 지표를 그날 모든 종목의 줄에 값 그대로 붙여 받는다. 순위로 바꾸는 선형 구조는 받지 않는다([투자 모델 설계 11.3](Models.md#113-모델-구조를-더하기)).
 - **순위로 바꾸는 구조에서는 곱한 값이 종목 지표와 같아진다.** 같은 날 모든 종목에 같은 양수를 곱하므로 종목 사이의 순서가 그대로이기 때문이다(조사의 (라)). 값을 그대로 쓰는 구조(부스팅 트리)에서 뜻이 있다. 약세가 아닌 날의 `bear_variance_x_momentum`은 모두 0이다.
 
 ### 10.4 잠정으로 정한 것

@@ -6,6 +6,7 @@
 import builtins
 import json
 import random
+import statistics
 import subprocess
 import sys
 from dataclasses import replace
@@ -171,9 +172,11 @@ class TestBoostedTrees:
             _fit(_examples(19))
         part = BoostedTrees()
         shared = Column("shared", ColumnScope.UNIVERSE)
-        for columns in ((), (shared,), (*COLUMNS, shared)):
+        path = Column("path", ColumnScope.SEQUENCE, 5)
+        for columns in ((), (shared,), (*COLUMNS, path)):
             with pytest.raises(ValueError, match="per stock"):
                 part.check_columns(columns, PARAMS)
+        part.check_columns((*COLUMNS, shared), PARAMS)
         with pytest.raises(ValueError, match="depth"):
             part.normalize(PARAMS | {"depth": 7})
         other = FeatureDay(columns=COLUMNS[::-1], stock_rows=((0.1, 0.2),), universe_values=())
@@ -285,8 +288,78 @@ class TestExperiment:
         with pytest.raises(ModelFileError, match="trees-2.json"):
             load_experiment_model(tmp_path / "model")
 
-    def test_rejects_market_column(self, experiment_document: dict[str, Any]) -> None:
+    def test_market_column_is_accepted(self, experiment_document: dict[str, Any]) -> None:
+        plain = dict(experiment_document)
+        plain["architecture"] = {"name": "boosted_trees", "params": PARAMS}
+        before = experiment_from_json(json.dumps(plain))
         experiment_document["architecture"] = {"name": "boosted_trees", "params": PARAMS}
-        experiment_document["features"].append({"name": "universe_return", "params": {"days": 126}})
+        experiment_document["features"] = [
+            *experiment_document["features"],
+            {"name": "universe_return", "params": {"days": 126}},
+        ]
+        experiment = experiment_from_json(json.dumps(experiment_document))
+        assert "universe_return_126d" in [column.name for column in experiment.columns]
+        assert experiment.id != before.id
+        # 흐름은 여전히 받지 않는다.
+        experiment_document["features"].append(
+            {"name": "price_path", "params": {"days": 20}}
+        )
         with pytest.raises(ExperimentError, match="per stock"):
             experiment_from_json(json.dumps(experiment_document))
+
+
+MARKET_COLUMNS = (*COLUMNS, Column("market", ColumnScope.UNIVERSE))
+
+
+def _market_examples(day_count: int = 80) -> TrainingExamples:
+    """시장 지표가 1인 날에만 첫 통계량의 위쪽 절반이 낮은 자료."""
+    rng = random.Random(11)
+    days = []
+    for number in range(day_count):
+        market = float(number % 2)
+        rows = tuple(sorted((rng.random(), rng.random()) for _ in range(40)))
+        targets = tuple(
+            0.02 + (-0.04 if market and place >= 20 else 0.0) + rng.gauss(0, 0.01)
+            for place in range(len(rows))
+        )
+        day = FeatureDay(columns=MARKET_COLUMNS, stock_rows=rows, universe_values=(market,))
+        days.append(ExampleDay(features=day, targets=targets))
+    return TrainingExamples(columns=MARKET_COLUMNS, horizon_days=5, days=tuple(days))
+
+
+class TestMarketFeatures:
+    """시장 전체의 통계량을 그날 모든 줄에 같은 값으로 붙여 배운다.
+
+    @doc: knowledge/semantic/design/Models.md#123-부스팅-트리
+    """
+
+    def test_learns_a_market_condition(self) -> None:
+        fitted = _fit(_market_examples())
+        assert fitted.market_names == ("market",)
+        rows = tuple((place / 40, 0.5) for place in range(40))
+        quiet, busy = (
+            fitted.predict(
+                FeatureDay(columns=MARKET_COLUMNS, stock_rows=rows, universe_values=(value,))
+            )
+            for value in (0.0, 1.0)
+        )
+        # 시장 지표가 1이면 위쪽 절반이 아래쪽보다 낮고, 0이면 거의 같다.
+        assert statistics.fmean(busy[20:]) < statistics.fmean(busy[:20]) - 0.02
+        assert abs(statistics.fmean(quiet[20:]) - statistics.fmean(quiet[:20])) < 0.01
+
+    def test_files_name_the_market_columns(self) -> None:
+        fitted = _fit(_market_examples())
+        files = fitted.to_files()
+        document = json.loads(files["training.json"])
+        assert document["market_features"] == ["market"]
+        loaded = BoostedTrees().load(files)
+        day = _market_examples(1).days[0].features
+        assert loaded.predict(day) == fitted.predict(day)
+        plain = json.loads(_fit(_examples()).to_files()["training.json"])
+        assert "market_features" not in plain
+
+    def test_rejects_other_market_columns(self) -> None:
+        fitted = _fit(_market_examples())
+        other = FeatureDay(columns=COLUMNS, stock_rows=((0.1, 0.2),), universe_values=())
+        with pytest.raises(ValueError, match="market columns"):
+            fitted.predict(other)

@@ -4,11 +4,7 @@
 
 ## 맡긴 일
 
-### M2-T11 → models
-- 목표: 장세 지표 가운데 시장 전체 지표(`UniverseFeature`: `market_trend`, `market_volatility`, `volatility_trend`, `average_correlation`, `cross_dispersion`, `breadth_above_average`, `turnover_heat`, `limit_balance`, `concentration`)를 예측 모델이 받을 수 있게 한다. 지금 `boosted_trees`는 `check_columns`에서 "needs one or more features per stock and no others"로 거부하고, `rank_linear_with_average`는 `uses_market_trend` 하나만 받는다. 그래서 M2-T11의 시장 지표를 실험에서 시험할 수 없다.
-- 범위: models의 쓰는 곳 안에서 `Models.md`(구조 절)와 `Features.md` 10절을 먼저 고치고 `models/`의 구조와 그 테스트를 고친다.
-- 완료 조건: (1) 부스팅 트리가 시장 전체 지표를 받는다. 권장: 그날 모든 종목 행에 같은 값으로 붙여 넣는다(트리가 시장 상황에 따라 종목 지표를 다르게 쓸 수 있게). 학습과 예측이 같은 방식이다. (2) 순위로 바꾸는 선형 구조에서는 시장 지표가 순위를 바꾸지 않으므로 받지 않는 것이 맞는지, 받는다면 어떻게 쓰는지 정해 설계에 적는다. (3) 지금 실험(시장 지표를 쓰지 않는 것)의 실험 ID와 결과는 그대로다. (4) 공개 인터페이스나 실험 파일의 모양이 바뀌면 보고 본문에 따로 적는다. (5) `projinit check`가 모두 통과한다.
-- 참고: E580, E589, `Features.md` 10절, `Models.md`의 부스팅 트리와 선형 구조 절.
+없음
 
 ## 공유 요약
 

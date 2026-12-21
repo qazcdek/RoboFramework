@@ -42,8 +42,10 @@ class BoostedTreesFit(FittedModel):
         average_return: float,
         models: Sequence[TreeModel],
         library: str,
+        market_names: Sequence[str] = (),
     ) -> None:
         self.names = tuple(names)
+        self.market_names = tuple(market_names)
         self.average_return = average_return
         self.models = tuple(models)
         self.library = library
@@ -53,6 +55,11 @@ class BoostedTreesFit(FittedModel):
         names = _stock_names(day.columns)
         if names != self.names:
             raise ValueError(f"model needs columns {list(self.names)}, got {list(names)}")
+        market = _market_names(day.columns)
+        if market != self.market_names:
+            raise ValueError(
+                f"model needs market columns {list(self.market_names)}, got {list(market)}"
+            )
         rows = _score_rows(day)
         return [
             self.average_return + statistics.fmean(values)
@@ -61,11 +68,14 @@ class BoostedTreesFit(FittedModel):
 
     def to_files(self) -> Mapping[str, bytes]:
         """모델마다의 JSON과 학습 정보."""
-        document = {
+        document: dict[str, object] = {
             "features": list(self.names),
             "average_return": self.average_return,
             "xgboost_version": self.library,
         }
+        # 시장 지표가 없으면 적지 않아, 그 전에 저장한 모델과 파일이 같다.
+        if self.market_names:
+            document["market_features"] = list(self.market_names)
         text = json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
         trees = zip(_TREE_FILES, self.models, strict=True)
         return {
@@ -95,9 +105,14 @@ class BoostedTrees(AcceleratedArchitecture):
     )
 
     def check_columns(self, columns: Sequence[Column], params: Parameters) -> None:
-        """종목마다의 통계량만 하나 이상 있어야 한다."""
-        if not columns or any(column.scope is not ColumnScope.STOCK for column in columns):
-            raise ValueError(f"{self.name} needs one or more features per stock and no others")
+        """종목마다의 통계량이 하나 이상 있어야 한다. 시장 전체의 통계량은 받고 흐름은 받지 않는다."""
+        if not any(column.scope is ColumnScope.STOCK for column in columns) or any(
+            column.scope is ColumnScope.SEQUENCE for column in columns
+        ):
+            raise ValueError(
+                f"{self.name} needs one or more features per stock, may take features of the "
+                "whole universe, and takes no sequences"
+            )
 
     def fit_on(
         self, examples: TrainingExamples, params: Parameters, seed: int, device: Device
@@ -148,6 +163,7 @@ class BoostedTrees(AcceleratedArchitecture):
             average_return=statistics.fmean(averages),
             models=models,
             library=library_version(),
+            market_names=_market_names(examples.columns),
         )
 
     def load_on(self, files: Mapping[str, bytes], device: Device) -> FittedModel:
@@ -157,18 +173,30 @@ class BoostedTrees(AcceleratedArchitecture):
             raise ValueError(f"files must be {sorted(expected)}, got {sorted(files)}")
         document = json.loads(files[_TRAINING_FILE].decode("utf-8"))
         keys = {"features", "average_return", "xgboost_version"}
-        if not isinstance(document, dict) or set(document) != keys:
+        has_market = isinstance(document, dict) and "market_features" in document
+        if not isinstance(document, dict) or set(document) != keys | (
+            {"market_features"} if has_market else set()
+        ):
             raise ValueError(f"{_TRAINING_FILE} must have keys {sorted(keys)}")
         names, library = document["features"], document["xgboost_version"]
-        if not isinstance(names, list) or not names or not isinstance(library, str):
+        market = document.get("market_features", [])
+        if (
+            not isinstance(names, list)
+            or not names
+            or not isinstance(library, str)
+            or not isinstance(market, list)
+            or (has_market and not market)
+        ):
             raise ValueError(f"{_TRAINING_FILE} has wrong values")
-        models = [load_trees(files[name], len(names), device) for name in _TREE_FILES]
+        count = len(names) + len(market)
+        models = [load_trees(files[name], count, device) for name in _TREE_FILES]
         _require_device(models, device)
         return BoostedTreesFit(
             names=[require_name(name, "feature") for name in names],
             average_return=require_real(document["average_return"], "average_return"),
             models=models,
             library=library,
+            market_names=[require_name(name, "market feature") for name in market],
         )
 
 
@@ -181,10 +209,18 @@ def _stock_names(columns: Sequence[Column]) -> tuple[str, ...]:
     return tuple(column.name for column in columns if column.scope is ColumnScope.STOCK)
 
 
+def _market_names(columns: Sequence[Column]) -> tuple[str, ...]:
+    return tuple(column.name for column in columns if column.scope is ColumnScope.UNIVERSE)
+
+
 def _score_rows(day: FeatureDay) -> list[tuple[float, ...]]:
-    """통계량마다 종목군 안의 순위 점수로 바꾼 줄."""
+    """종목 통계량마다 종목군 안의 순위 점수로 바꾸고, 그날의 시장 지표를 값 그대로 줄마다 붙인다."""
     columns = [rank_scores(column) for column in zip(*day.stock_rows, strict=True)]
-    return list(zip(*columns, strict=True))
+    rows = list(zip(*columns, strict=True))
+    if not day.universe_values:
+        return rows
+    market = tuple(day.universe_values)
+    return [row + market for row in rows]
 
 
 register_part(BoostedTrees())
