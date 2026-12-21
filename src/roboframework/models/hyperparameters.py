@@ -132,3 +132,10 @@ EXIT_RANK_MULTIPLE = RangeHyperparameter(
     default=2.0,
     description="순위의 여유: 자리 수의 몇 배 밖으로 나가야 파는지",
 )
+SPEED = RangeHyperparameter(
+    name="speed",
+    low=0.05,
+    high=1.0,
+    default=1.0,
+    description="목표 비중으로 옮기는 속도: 하루에 남은 차이의 몇 배를 옮기는지(1이면 한 번에)",
+)

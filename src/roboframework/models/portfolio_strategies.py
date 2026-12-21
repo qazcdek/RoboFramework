@@ -22,6 +22,7 @@ from .hyperparameters import (
     BAND_UPPER,
     EXIT_RANK_MULTIPLE,
     REBALANCE,
+    SPEED,
     UNCALIBRATED,
     Hyperparameter,
     Rebalance,
@@ -30,7 +31,7 @@ from .hyperparameters import (
 from .manifest import HoldingPeriod, ModelKind, ModelManifest
 from .portfolio import PortfolioDecision, PortfolioInputs, PortfolioStrategy
 
-_BAND_PARAMETERS = (REBALANCE, BAND_UPPER, BAND_LOWER)
+_BAND_PARAMETERS = (REBALANCE, BAND_UPPER, BAND_LOWER, SPEED)
 
 
 def _require_count(value: object, name: str) -> int:
@@ -84,6 +85,7 @@ class _BuiltinStrategy(PortfolioStrategy):
             rebalance=Rebalance(settings[REBALANCE.name]),
             upper=to_share(float(settings[BAND_UPPER.name])),
             lower=to_share(float(settings[BAND_LOWER.name])),
+            speed=to_share(float(settings[SPEED.name])),
         )
 
     def _exit_rank(self, slots: int) -> int:

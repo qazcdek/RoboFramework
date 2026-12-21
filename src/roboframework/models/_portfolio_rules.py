@@ -35,7 +35,7 @@ class Selection:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Band:
-    """비중을 맞추는 기준(하이퍼파라미터 rebalance, band_upper, band_lower).
+    """비중을 맞추는 기준과 옮기는 속도(하이퍼파라미터 rebalance, band_upper, band_lower, speed).
 
     @doc: knowledge/semantic/design/Portfolio.md#25-하이퍼파라미터
     """
@@ -43,6 +43,8 @@ class Band:
     rebalance: Rebalance
     upper: Decimal
     lower: Decimal
+    # 1이면 남은 차이 전부를 한 번에 옮긴다(3절만 쓴 것과 같다).
+    speed: Decimal = Decimal(1)
 
 
 type Intended = Callable[[Sequence[Instrument]], Mapping[Instrument, Decimal]]
@@ -220,28 +222,45 @@ class _Day:
         target: dict[Instrument, Decimal] = {}
         money = self._inputs.holdings.cash
         for item in self._selling:
-            money += self._held[item]
+            amount = self._step(item, self._held[item])
+            money += amount
+            if amount < self._held[item]:
+                target[item] = self._held[item] - amount
         for item, mark in list(moving.items()):
             if mark is Moving.REDUCING:
-                target[item] = goals[item]
-                money += self._held[item] - goals[item]
-                del moving[item]
+                gap = self._held[item] - goals[item]
+                amount = self._step(item, gap)
+                target[item] = self._held[item] - amount
+                money += amount
+                if amount == gap:
+                    del moving[item]
         buyers = sorted((item for item, mark in moving.items() if mark is Moving.BUYING), key=self._order)
         for item in buyers:
             weight = self._held.get(item, Decimal(0))
             if item not in self._selection.buyable:
                 continue
-            wanted = goals[item] - weight
-            amount = min(wanted, money)
+            gap = goals[item] - weight
+            amount = min(self._step(item, gap), money)
             if amount <= 0 or amount < self._inputs.smallest_step(item):
                 if weight == 0:
                     del moving[item]
                 continue
             target[item] = weight + amount
             money -= amount
-            if amount == wanted:
+            if amount == gap:
                 del moving[item]
         return target, money
+
+    def _step(self, item: Instrument, gap: Decimal) -> Decimal:
+        """4절의 걸음: 속도 × 남은 차이. 가장 작은 걸음보다 작으면 그만큼, 남을 차이가 그보다 작으면 전부."""
+        speed = self._band.speed
+        if speed >= 1:
+            return gap
+        smallest = self._inputs.smallest_step(item)
+        step = max((speed * gap).quantize(_PLACE, rounding=ROUND_DOWN), smallest)
+        if step <= 0 or gap - step < smallest:
+            return gap
+        return min(step, gap)
 
     def _reasons(
         self, target: Mapping[Instrument, Decimal], kept: frozenset[Instrument]
@@ -249,6 +268,8 @@ class _Day:
         reasons = dict.fromkeys(self._selling, DecisionReason.SELL)
         for item, weight in target.items():
             held = self._held.get(item, Decimal(0))
+            if item in self._selling:
+                continue
             if item in kept:
                 reasons[item] = DecisionReason.KEEP
             elif held == 0:

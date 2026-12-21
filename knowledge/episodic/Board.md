@@ -4,17 +4,7 @@
 
 ## 맡긴 일
 
-### M2-T8 → backtest
-- 목표: `Portfolio.md` 8절 순서 5의 backtest 몫. 전략이 고른 통계량(예: 저변동성과 크기 비례 전략의 `volatility_60d`)을 백테스트가 함께 계산해 `PortfolioInputs.observation`에 넣어, 지금 `ValueError`로 거부되는 두 전략을 `compare-strategies`로 돌릴 수 있게 한다.
-- 범위: backtest의 쓰는 곳 안에서 `Backtest.md`, `Experiments.md`를 먼저 고치고 `backtest/`, `experiments/`와 그 테스트를 고친다. models의 파일은 고치지 않는다. 전략이 필요한 통계량을 밝히는 방법이 models 쪽에 없거나 모자라면 막힘으로 올린다.
-- 완료 조건: (1) 전략이 필요로 하는 통계량을 예측 모델의 통계량과 함께(또는 따로) 그날까지의 자료로 계산해 넘긴다. 미래를 읽지 않는다는 테스트가 있다. (2) `LowVolatilityStrategy`와 `ForecastSizeWeightStrategy`가 전략 파일로 `compare-strategies`에서 돈다는 테스트가 있다. (3) 지금 정책과 이미 되던 전략의 결과는 그대로다. (4) `projinit check`가 모두 통과한다. 진짜 `private/`의 시도 기록에 시도를 더하지 않는다.
-- 참고: `Portfolio.md` 5, 8절, E544, E563, `Experiments.md` 5.3절.
-
-### M2-T8 → models
-- 목표: `Portfolio.md` 8절 순서 6의 models 몫. 4절의 속도(목표 비중으로 조금씩 옮기기)를 전략에 넣는다.
-- 범위: models의 쓰는 곳 안에서 `Portfolio.md`를 먼저 맞추고 `models/`와 그 테스트를 고친다. backtest의 파일은 고치지 않는다.
-- 완료 조건: (1) 4절의 속도를 만든다. 4.1의 예를 그대로 테스트로 두고, 무작위 여러 날에서 옮기는 일이 끝난다는 테스트를 둔다. (2) 속도를 정해 두지 않을 값이면 지금의 하이퍼파라미터 어휘처럼 강화학습이 고를 수 있게 밝힌다(E538). 새 공개 이름이 생기면 보고 본문에 적는다. (3) 지금 전략의 기본 동작은 그대로다. (4) `projinit check`가 모두 통과한다.
-- 참고: `Portfolio.md` 4, 8절, E538, E544, S34.
+없음
 
 ## 공유 요약
 

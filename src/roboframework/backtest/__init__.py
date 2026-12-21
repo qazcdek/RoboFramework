@@ -48,7 +48,7 @@ from .metrics import (
     excess_returns,
     measure_costs,
 )
-from .model_strategy import ModelStrategy, PortfolioModelStrategy
+from .model_strategy import ModelStrategy, PortfolioModelStrategy, strategy_feature_choices
 from .portfolio_report import (
     daily_risk_free,
     describe_hyperparameter,
@@ -187,6 +187,7 @@ __all__ = [
     "run_tranches",
     "run_walk_forward",
     "split_holdout",
+    "strategy_feature_choices",
     "train_final_model",
     "walk_forward",
 ]

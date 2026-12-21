@@ -5,6 +5,7 @@
 
 import random
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -25,6 +26,7 @@ from roboframework.backtest import (
     run_predictions,
     run_tranches,
     run_walk_forward,
+    strategy_feature_choices,
 )
 from roboframework.backtest.validation import make_strategies
 from roboframework.features import PartChoice, risk_premium_name
@@ -32,6 +34,7 @@ from roboframework.market import AssetClass, Currency, Instrument, Market
 from roboframework.models import (
     CostAwareTopEqualStrategy,
     ForecastSizeWeightStrategy,
+    LowVolatilityStrategy,
     MarketWideStrategy,
     Moving,
     PortfolioDecision,
@@ -295,10 +298,91 @@ class TestPortfolioModelStrategy:
             ({"is_calibrated": 1}, TypeError),
             ({"offset": H}, ValueError),
             ({"strategy": CostAwareTopEqualStrategy(slots=1, horizon_days=1)}, ValueError),
-            ({"strategy": ForecastSizeWeightStrategy(horizon_days=H)}, ValueError),
+            ({"strategy": _MadeUp(horizon_days=H)}, ValueError),
+            ({"strategy": ForecastSizeWeightStrategy(horizon_days=H), "is_calibrated": False}, ValueError),
         ):
             with pytest.raises(error):
                 PortfolioModelStrategy(**(arguments | change))
+
+
+class _MadeUp(LowVolatilityStrategy):
+    """백테스트가 계산할 수 없는 통계량을 밝힌 전략."""
+
+    @property
+    def manifest(self):  # type: ignore[no-untyped-def]
+        return replace(super().manifest, features=("made_up_feature",))
+
+
+class TestStrategyFeatures:
+    """전략이 밝힌 통계량을 고르는 날까지의 시세로 계산해 넘긴다.
+
+    @doc: knowledge/semantic/design/Backtest.md#57-portfoliomodelstrategy
+    """
+
+    def test_features_come_from_the_choice_day_only(
+        self, market_data: Callable, random_walk: Callable
+    ) -> None:
+        prices = random_walk(30, 200)
+        source = market_data(prices)
+        seen = []
+
+        class Watch(LowVolatilityStrategy):
+            def _decide(self, inputs):  # type: ignore[no-untyped-def]
+                seen.append(inputs)
+                return super()._decide(inputs)
+
+        def run(data: object) -> object:
+            seen.clear()
+            strategy = PortfolioModelStrategy(
+                predictions=_table(data),
+                strategy=Watch(slots=5, horizon_days=H),
+                costs=TradeCosts(buy=0.0, sell=0.0),
+                is_calibrated=False,
+                horizon_days=H,
+                rebalance_days=H,
+            )
+            return run_backtest(strategy=strategy, **_arguments(data, start=data.days[150], end=data.days[170], initial_cash=Decimal(10**10)))
+
+        result = run(source)
+        first = seen[0]
+        values = {item: row["volatility_60d"] for item, row in first.observation.features.items()}
+        assert len(values) == 30 and all(value > 0 for value in values.values())
+        assert first.forecast is None
+        held = result.records[0].weights
+        assert len(held) == 5
+        assert set(held) == set(sorted(values, key=lambda item: (values[item], item.symbol))[:5])
+        # 첫 결정(149번째 날)이 쓰는 고르는 날은 145번째 날이다. 그 뒤의 시세를 바꿔도 같다.
+        choice = 145
+        changed = {item: series[: choice + 1] + [(1000, 1000)] * (199 - choice) for item, series in prices.items()}
+        run(market_data(changed))
+        assert {item: row["volatility_60d"] for item, row in seen[0].observation.features.items()} == values
+
+    def test_forecast_size_runs_with_calibrated_predictions(
+        self, market_data: Callable, random_walk: Callable
+    ) -> None:
+        source = market_data(random_walk(30, 200))
+        strategy = PortfolioModelStrategy(
+            predictions=_table(source),
+            strategy=ForecastSizeWeightStrategy(slots=5, horizon_days=H),
+            costs=TradeCosts(buy=0.0, sell=0.0),
+            is_calibrated=True,
+            horizon_days=H,
+            rebalance_days=H,
+        )
+        result = run_backtest(
+            strategy=strategy,
+            **_arguments(
+                source, start=source.days[150], end=source.days[170], initial_cash=Decimal(10**10)
+            ),
+        )
+        assert result.trades
+
+    def test_unknown_feature_names_are_rejected(self) -> None:
+        assert strategy_feature_choices(("volatility_60d",)) == (
+            PartChoice("volatility", {"days": 60}),
+        )
+        with pytest.raises(ValueError, match="made_up"):
+            strategy_feature_choices(("made_up",))
 
 
 class TestComparison:
@@ -369,7 +453,7 @@ class TestComparison:
         assert report["recipe"]["parameters"] == {"slots": 3}
         assert report["recipe"]["experiment"] == result.experiment.id
         assert [item["name"] for item in report["recipe"]["hyperparameters"]] == [
-            "rebalance", "band_upper", "band_lower", "uncalibrated", "exit_rank_multiple"
+            item.name for item in CostAwareTopEqualStrategy(slots=3).hyperparameters
         ]
         assert report["portfolio"] == compared.reports["always"]["portfolio"]
         assert report["portfolio"] != compared.reports[POLICY]["portfolio"]

@@ -436,15 +436,18 @@ src/roboframework/backtest/
 
 | 입력 | 값 |
 | --- | --- |
-| `observation` | 그날 예측이 있는 종목마다 빈 통계량. 시각은 `market.as_of`다. |
+| `observation` | 그날 예측이 있는 종목마다, 전략이 밝힌 통계량(아래). 밝힌 것이 없으면 빈 통계량이다. 시각은 `market.as_of`다. |
 | `forecast` | 예측을 쓰는 전략이면 그날의 예측(확신도는 재지 않음), 아니면 `None` |
-| `order_scores` | 예측을 쓰는 전략이고 표에 [순서 점수](#64-predictiontable)가 있으면 그날의 것. 표를 추리지 않고 넘긴다. 전략이 순서 점수를 스스로 쓴다([포트폴리오 설계 5.5](Portfolio.md#55-크기를-맞추지-않은-예측)). |
+| `order_scores` | 예측을 쓰는 전략이고 표에 [순서 점수](#64-predictiontable)가 있으면 그날의 것(`observation`의 종목만). 표를 추리지 않고 넘긴다. 전략이 순서 점수를 스스로 쓴다([포트폴리오 설계 5.5](Portfolio.md#55-크기를-맞추지-않은-예측)). |
 | `is_calibrated`, `costs`, `horizon_days` | 만들 때 받은 값 |
 | `holdings`, `moving` | 계좌의 것 |
 | `smallest_steps` | 보유와 그날 예측이 있는 종목마다 `account.smallest_step(가격)`. 가격은 보유면 마지막 평가 가격, 아니면 그날 종가다. 그날 거래가 없던 후보는 건너뛰기 기준이다. |
 
 - 고르는 날의 예측이 비면(종목군이 없던 날) 모두 원화 현금이고 표시를 모두 지운다. 예측이 없는 보유는 판다([포트폴리오 설계 2.3](Portfolio.md#23-tradingpolicy에서-바뀌는-것)).
-- 통계량이 필요한 전략(설명서의 `features`가 비지 않음)은 아직 받지 않고 `ValueError`다. 표에 통계량이 없기 때문이다. 전략이 고른 통계량을 함께 계산하는 일은 `Portfolio.md` 8절의 5에서 한다.
+- **전략이 밝힌 통계량**(설명서의 `features`, 예: 저변동성과 예측 크기에 따른 비중의 `volatility_60d`)은 백테스트가 계산해 넣는다(`Portfolio.md` 8절의 5). 표에는 통계량이 없기 때문이다.
+  - 이름마다 계산할 부품은 [strategy_feature_choices](../../../src/roboframework/backtest/model_strategy.py#strategy_feature_choices)`(names) -> tuple[PartChoice, ...]`가 [기본 지표 넷](#69-기본-종목군과-겹치는-비율)(`BASE_FEATURES`)의 열 이름에서 찾는다. 전략은 열 이름만 밝히고 부품과 설정값을 밝히지 않으므로, 지금은 이 넷만 계산할 수 있다. 없는 이름이면 만들 때 `ValueError`다.
+  - **고르는 날까지의 시세로** 계산한다. 고르는 날의 `PastMarketData`에서 기본 종목군(`BASE_UNIVERSE`)과 그 통계량을 `compute_selected_features`로 그날 하루만 계산한다. 예측과 같은 날의 정보다.
+  - 그날 통계량을 계산할 수 없는 종목(기본 종목군에 들지 않음)은 그날 후보에서 뺀다. 남는 종목이 없으면 모두 원화 현금이다. 밝힌 통계량이 없는 전략은 예전과 같다.
 - 예측을 쓰는 전략인데 표와 전략의 `prediction_name`이 다르거나, 크기를 맞춘 예측만 받는 전략(`requires_calibrated`)인데 `is_calibrated`가 거짓이면 `ValueError`다. `offset`의 검사는 `ModelStrategy`와 같고, 타입이 틀리면 `TypeError`다. 전략이 낸 예외는 그대로 올린다.
 - 옛 정책을 감싼 [TradingPolicyStrategy](Portfolio.md#23-tradingpolicy에서-바뀌는-것)로 돌리면 `ModelStrategy`로 돌린 것과 결과가 한 자리까지 같다(합친 예측이면 `ModelStrategy`처럼 먼저 [추린](#64-predictiontable) 표를 넘길 때). `kept`와 `moving`이 비어 있고 같은 목표를 내기 때문이다.
 
@@ -796,7 +799,7 @@ src/roboframework/backtest/
 | [backtest/test_base_universe](../../../tests/unit/roboframework/backtest/test_base_universe.py) | [6.9 기본 종목군과 겹치는 비율](#69-기본-종목군과-겹치는-비율): 손으로 센 비율, 2%의 경계, 기본 실험이면 1 |
 | [backtest/test_kelly](../../../tests/unit/roboframework/backtest/test_kelly.py) | [6.10 켈리 참고 범위](#610-켈리-참고-범위): 손으로 계산한 범위, 위쪽 한도와 0, 거래정지와 상장 전, 그날 뒤의 시세를 바꿔도 같음, 실제 비중과 나란히 적기, 크기를 맞추지 않는 실험이면 없음 |
 | [backtest/test_combination](../../../tests/unit/roboframework/backtest/test_combination.py) | [6.11 예측 합치기](#611-예측-합치기): 손으로 계산한 순서와 값, 순위 평균이 같으면 점수도 정확히 같음, 순위가 높아도 값이 0 이하면 사지 않음, 순서대로 추리기, 다른 종목군과 날, 견준 값, 바뀐 실제, 잘못된 입력 |
-| [backtest/test_portfolio_run](../../../tests/unit/roboframework/backtest/test_portfolio_run.py) | [5.1](#51-strategy)의 `HoldingStrategy`와 계좌, [5.7 PortfolioModelStrategy](#57-portfoliomodelstrategy), [6.12 전략 견주기](#612-전략-견주기), [6.13 줄과 명세](#613-포트폴리오의-날마다의-줄과-명세): 종가의 비중과 그대로 둘 종목, 다음 결정까지 두는 표시, 막힌 걸음의 표시, 틀린 결정, 옛 정책을 감싸도 결과가 같음, 비용 기준과 몫마다의 표시, 순서 점수와 시장 전체, 빈 날, 쓰지 않음(`skip`), 지금 정책의 결과가 워크포워드와 같음, 옛 20일 실험의 값이 그대로, 손으로 계산한 명세 값과 묶음 오차, 잘못된 입력 |
+| [backtest/test_portfolio_run](../../../tests/unit/roboframework/backtest/test_portfolio_run.py) | [5.1](#51-strategy)의 `HoldingStrategy`와 계좌, [5.7 PortfolioModelStrategy](#57-portfoliomodelstrategy), [6.12 전략 견주기](#612-전략-견주기), [6.13 줄과 명세](#613-포트폴리오의-날마다의-줄과-명세): 전략이 밝힌 통계량을 고르는 날까지로 계산함과 크기 비례 전략, 종가의 비중과 그대로 둘 종목, 다음 결정까지 두는 표시, 막힌 걸음의 표시, 틀린 결정, 옛 정책을 감싸도 결과가 같음, 비용 기준과 몫마다의 표시, 순서 점수와 시장 전체, 빈 날, 쓰지 않음(`skip`), 지금 정책의 결과가 워크포워드와 같음, 옛 20일 실험의 값이 그대로, 손으로 계산한 명세 값과 묶음 오차, 잘못된 입력 |
 | [backtest/test_alpha_screening](../../../tests/unit/roboframework/backtest/test_alpha_screening.py) | [6.14 알파 검사의 기간과 입력](#614-알파-검사의-기간과-입력): 비교 기간 앞에 A일을 띄운 기간, 비교 기간과 잠긴 기간을 읽지 않고 그 뒤를 바꿔도 같은 결과, 잘못된 알파 |
 | [backtest/test_index_closes](../../../tests/unit/roboframework/backtest/test_index_closes.py) | 지수 종가: 마지막 날까지만 주고 그 뒤는 원본을 부르지 않음, 워크포워드의 학습과 예측이 잠긴 기간의 종가를 읽지 않고 그것을 바꿔도 결과가 같음, 지수를 쓰지 않는 실험은 지수를 묻지 않음, 알파 검사, 없는 지수, 저장소의 확인 |
 | [backtest/test_history](../../../tests/unit/roboframework/backtest/test_history.py) | [4.3](#43-pastmarketdata)의 `QuoteHistory`: Rust 확장 모듈과 대체 구현에서 거래정지·분할·상장 전과 폐지 뒤가 섞인 시세의 어느 구간이든 날마다 `Decimal`로 다시 만든 자료와 같음, 날마다 한 번만 읽음, 같은 구간의 거래일이면 맞춘 결과를 다시 계산하지 않고 그 값이 같음, 워크포워드에서 다시 맞추는 일이 없음 |

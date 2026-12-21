@@ -8,7 +8,15 @@ from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
+from typing import cast
 
+from roboframework.features import (
+    Feature,
+    PartChoice,
+    PartKind,
+    compute_selected_features,
+    find_part,
+)
 from roboframework.market import Currency, Instrument
 from roboframework.models import (
     UNMEASURED_CONFIDENCE,
@@ -24,6 +32,7 @@ from roboframework.models import (
     TradingPolicy,
 )
 
+from .base_universe import BASE_FEATURES, BASE_UNIVERSE
 from .market_data import PastMarketData
 from .predictions import PredictionTable
 from .runner import Account, HoldingStrategy, Strategy
@@ -124,8 +133,8 @@ class PortfolioModelStrategy(HoldingStrategy):
         if offset not in range(rebalance_days):
             raise ValueError(f"offset must be from 0 to {rebalance_days - 1}, got {offset}")
         manifest = strategy.manifest
-        if manifest.features:
-            raise ValueError("strategy must not need features: a prediction table has none")
+        self._features = strategy_feature_choices(manifest.features)
+        self._feature_names = manifest.features
         self._uses_forecast = strategy.uses_forecast
         if self._uses_forecast:
             predicted, expected = predictions.prediction_name, manifest.prediction_name
@@ -150,6 +159,11 @@ class PortfolioModelStrategy(HoldingStrategy):
         """바로 앞(그날 포함)의 고르는 날의 예측과 지금 보유로 결정한다."""
         day = find_choice_day(market.trading_days(), self._rebalance_days, self._offset)
         row = self._predictions.on(day)
+        features: dict[Instrument, dict[str, float]] = {item: {} for item in row}
+        if row and self._features:
+            features = self._compute_features(PastMarketData(market, day), row.keys())
+            # 통계량을 계산할 수 없는 종목은 그날 후보에서 뺀다.
+            row = {item: value for item, value in row.items() if item in features}
         if not row:
             return _all_cash(market, account)
         as_of = market.as_of
@@ -164,10 +178,10 @@ class PortfolioModelStrategy(HoldingStrategy):
                 },
             )
             if self._predictions.order is not None:
-                order = self._predictions.order[day]
+                order = {item: self._predictions.order[day][item] for item in row}
         return self._strategy.decide(
             PortfolioInputs(
-                observation=Observation(as_of=as_of, features={item: {} for item in row}),
+                observation=Observation(as_of=as_of, features={item: features[item] for item in row}),
                 forecast=forecast,
                 order_scores=order,
                 is_calibrated=self._is_calibrated,
@@ -183,6 +197,49 @@ class PortfolioModelStrategy(HoldingStrategy):
         """고르는 날이면 참."""
         position = len(market.trading_days()) - 1
         return position % self._rebalance_days == self._offset
+
+    def _compute_features(
+        self, past: PastMarketData, instruments: Iterable[Instrument]
+    ) -> dict[Instrument, dict[str, float]]:
+        """고르는 날까지의 시세로 전략이 밝힌 통계량을 계산한다. 계산할 수 없는 종목은 없다."""
+        window = max(
+            [find_part(PartKind.UNIVERSE, BASE_UNIVERSE.name).window(BASE_UNIVERSE.params)]
+            + [find_part(PartKind.FEATURE, choice.name).window(choice.params) for choice in self._features]
+        )
+        trading_days = past.trading_days()[-window:]
+        rows = compute_selected_features(
+            trading_days,
+            past.daily_series(window),
+            [past.last_day],
+            universe=BASE_UNIVERSE,
+            features=self._features,
+            horizon_days=self._horizon_days,
+        )[past.last_day]
+        return {
+            item: {name: float(rows[item][name]) for name in self._feature_names}
+            for item in instruments
+            if item in rows
+        }
+
+
+def strategy_feature_choices(names: Sequence[str]) -> tuple[PartChoice, ...]:
+    """전략이 밝힌 통계량의 이름마다 백테스트가 계산할 부품. 기본 지표 넷에서 찾는다.
+
+    찾을 수 없는 이름이면 ValueError다.
+
+    @doc: knowledge/semantic/design/Backtest.md#57-portfoliomodelstrategy
+    """
+    known = {
+        cast(Feature, find_part(PartKind.FEATURE, choice.name)).column(choice.params): choice
+        for choice in BASE_FEATURES
+    }
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        raise ValueError(
+            f"strategy needs features {unknown} that the backtest cannot compute; "
+            f"it can compute {sorted(known)}"
+        )
+    return tuple(known[name] for name in names)
 
 
 def _smallest_steps(

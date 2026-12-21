@@ -4,6 +4,7 @@
 """
 
 import functools
+from dataclasses import replace
 import json
 from collections.abc import Callable
 from datetime import UTC, date, datetime
@@ -165,7 +166,7 @@ def test_function_matches_the_attempt(
 def test_unusable_attempts_and_choices_are_not_counted(
     make: Callable, experiment: Callable, tmp_path: Path
 ) -> None:
-    """없는 시도, 전략 시도, 통계량이 필요한 전략, 겹친 전략은 시도로 세지 않는다.
+    """없는 시도, 전략 시도, 크기를 맞춘 예측이 필요한 전략, 겹친 전략은 시도로 세지 않는다.
 
     @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
     """
@@ -174,10 +175,6 @@ def test_unusable_attempts_and_choices_are_not_counted(
     journal = ExperimentJournal(tmp_path / "journal")
     with pytest.raises(ValueError, match="no attempt"):
         runner.compare_strategies(9, [TOP], reason="r", proposed_by="user")
-    with pytest.raises(ValueError, match="needs features"):
-        runner.compare_strategies(
-            number, [PortfolioChoice(strategy="low_volatility")], reason="r", proposed_by="user"
-        )
     with pytest.raises(ValueError, match="calibrated"):
         runner.compare_strategies(
             number, [PortfolioChoice(strategy="forecast_size")], reason="r", proposed_by="user"
@@ -257,3 +254,40 @@ def test_command(
     assert attempt["result"]["report"]["recipe"]["strategy"] == "top-3-cost-aware-5d-kr"
     choice_path.write_text("{}", encoding="utf-8")
     assert main(["compare-strategies", "1", str(choice_path), *common]) == 2
+
+
+def test_strategies_with_features_run(
+    experiment: Callable, settings: ResearchSettings, data_dir: Path, tmp_path: Path
+) -> None:
+    """변동성을 쓰는 저변동성과 크기 비례 전략이 전략 파일로 돈다. 크기 비례는 크기를 맞춘 예측으로.
+
+    @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
+    """
+    used = replace(settings, calibrated_architectures=("rank_linear_with_average",))
+    runner = ExperimentRunner(
+        journal=ExperimentJournal(tmp_path / "journal"),
+        settings=used,
+        load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)),
+        clock=lambda: NOW,
+    )
+    base = runner.run(
+        Proposal(
+            experiment=experiment(training_days=90, calibration="evidence"),
+            reason="크기를 맞춤",
+            proposed_by="user",
+        )
+    )
+    assert base.status is AttemptStatus.SUCCEEDED, base.error
+    low = PortfolioChoice(strategy="low_volatility", parameters={"slots": 3})
+    sized = PortfolioChoice(strategy="forecast_size", parameters={"slots": 3, "cap": "0.4"})
+    attempts = runner.compare_strategies(
+        base.number, [low, sized], reason="통계량을 쓰는 전략", proposed_by="user"
+    )
+    for attempt in attempts:
+        assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
+    # 크기를 맞춘 가짜 예측은 비용을 넘는 종목이 없을 수 있어, 담은 종목은 저변동성만 본다.
+    whole = attempts[0].result["strategies"]["whole"]["strategy"]
+    assert whole["metrics"]["average_holdings"] > 0
+    assert attempts[0].result["report"]["recipe"]["strategy"] == "low-volatility-3-5d-kr"
+    assert attempts[0].result["report"]["outlook"] is None
+    assert attempts[1].result["report"]["recipe"]["is_calibrated"] is True

@@ -167,7 +167,7 @@ src/roboframework/experiments/
 
 - 모르는 키, 빠진 키, 다른 판, 모르는 전략, 밝히지 않은 하이퍼파라미터, 틀린 값은 `ValueError`다. 만들 때 전략을 한 번 만들어 본다.
 - `id`는 파일 내용(키 순서를 맞춘 JSON)의 SHA-256이다.
-- `low_volatility`와 `forecast_size`는 통계량 `volatility_60d`가 필요해 아직 견줄 수 없다([PortfolioModelStrategy](Backtest.md#57-portfoliomodelstrategy)). `forecast_size`는 크기를 맞춘 예측도 필요하다.
+- `low_volatility`와 `forecast_size`가 쓰는 통계량 `volatility_60d`는 백테스트가 고르는 날까지의 시세로 계산해 넣는다([PortfolioModelStrategy](Backtest.md#57-portfoliomodelstrategy)). `forecast_size`는 크기를 맞춘 예측이 필요하다.
 
 **전략 시도.** [PortfolioTrial](../../../src/roboframework/experiments/portfolio_choice.py#PortfolioTrial)`(*, number, experiment_id, choice)`는 예측을 빌려 온 시도의 번호와 실험 ID, 전략 파일이다. `id`는 실험 ID와 전략 파일의 `id`로 계산하고 번호는 보지 않는다. `proposal.json`의 `experiment`에는 `{"format": "roboframework.portfolio-trial", "format_version": 1, "predictions": {"number", "experiment_id"}, "choice": <전략 파일>}`로 적는다. 시도 기록의 실험 칸이 전략 시도인지는 [is_trial_document](../../../src/roboframework/experiments/portfolio_choice.py#is_trial_document)가 가린다(`Attempt.is_portfolio_trial`).
 
@@ -177,7 +177,7 @@ src/roboframework/experiments/
 - 지금 정책은 세지 않는다. 고정된 기준으로 늘 함께 돌린다.
 - 같은 예측(실험 ID)과 같은 전략 파일을 같은 연구 설정과 분기에서 이미 성공했으면 다시 세지 않고 그 시도를 준다.
 - 모델의 실험과 같은 기록에 적어 순위의 `trial_count`(우연의 기준)에도 든다. 순위에는 서지 않는다.
-- 아래는 시도를 적기 전에 `ValueError`이고 세지 않는다: 없는 번호, 성공하지 않은 시도, 연구 설정이나 분기가 다른 시도, 전략 시도, 매매할 수 없는 예측, 예측 파일이 없는 옛 시도, 전략 파일이 없거나 겹침, 크기를 맞춘 예측이 필요한데 맞추지 않은 예측, 통계량이 필요한 전략.
+- 아래는 시도를 적기 전에 `ValueError`이고 세지 않는다: 없는 번호, 성공하지 않은 시도, 연구 설정이나 분기가 다른 시도, 전략 시도, 매매할 수 없는 예측, 예측 파일이 없는 옛 시도, 전략 파일이 없거나 겹침, 크기를 맞춘 예측이 필요한데 맞추지 않은 예측, 백테스트가 계산할 수 없는 통계량을 밝힌 전략.
 
 **실행** [compare_strategies](../../../src/roboframework/experiments/runner.py#ExperimentRunner.compare_strategies)`(number, choices, *, reason, proposed_by) -> tuple[Attempt, ...]`(실행기의 메서드)
 

@@ -25,6 +25,7 @@ from roboframework.backtest import (
     run_predictions,
     required_indexes,
     run_screening,
+    strategy_feature_choices,
     run_walk_forward,
 )
 from roboframework.features import PartKind, find_part
@@ -515,11 +516,8 @@ def _make_trials(source: _Source, choices: Sequence[PortfolioChoice]) -> list[Po
         strategy = choice.build(source.horizon_days)
         if strategy.requires_calibrated and not source.is_calibrated:
             raise ValueError(f"{choice.strategy} needs calibrated predictions")
-        if strategy.manifest.features:
-            raise ValueError(
-                f"{choice.strategy} needs features {list(strategy.manifest.features)}, "
-                "which saved predictions do not have"
-            )
+        # 백테스트가 계산할 수 없는 통계량을 밝힌 전략은 적기 전에 거부한다.
+        strategy_feature_choices(strategy.manifest.features)
         trials.append(
             PortfolioTrial(
                 number=source.attempt.number,

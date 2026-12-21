@@ -177,21 +177,23 @@ class TestHyperparameters:
 
     def test_declared_shape(self) -> None:
         names = [item.name for item in _top().hyperparameters]
-        assert names == ["rebalance", "band_upper", "band_lower", "uncalibrated", "exit_rank_multiple"]
+        assert names == [
+            "rebalance", "band_upper", "band_lower", "speed", "uncalibrated", "exit_rank_multiple"
+        ]
         rebalance = _top().hyperparameters[0]
         assert isinstance(rebalance, ChoiceHyperparameter)
         assert rebalance.options == ("never", "band", "always")
         assert [item.name for item in LowVolatilityStrategy().hyperparameters] == [
-            "rebalance", "band_upper", "band_lower", "exit_rank_multiple"
+            "rebalance", "band_upper", "band_lower", "speed", "exit_rank_multiple"
         ]
         assert [item.name for item in MarketWideStrategy().hyperparameters] == [
-            "rebalance", "band_upper", "band_lower"
+            "rebalance", "band_upper", "band_lower", "speed"
         ]
 
     def test_defaults_and_with_settings(self) -> None:
         strategy = _top()
         assert dict(strategy.settings) == {
-            "rebalance": "band", "band_upper": 2.0, "band_lower": 0.5,
+            "rebalance": "band", "band_upper": 2.0, "band_lower": 0.5, "speed": 1.0,
             "uncalibrated": "rank_only", "exit_rank_multiple": 2.0,
         }
         changed = strategy.with_settings({"rebalance": "always", "band_upper": 3})
@@ -201,7 +203,7 @@ class TestHyperparameters:
 
     def test_rejects_bad_settings(self) -> None:
         with pytest.raises(ValueError, match="unknown"):
-            _top().with_settings({"speed": 0.2})
+            _top().with_settings({"pace": 0.2})
         with pytest.raises(ValueError, match="one of"):
             _top().with_settings({"rebalance": "sometimes"})
         with pytest.raises(ValueError, match=r"\[1.25, 4.0\]"):
@@ -686,3 +688,82 @@ class TestPublicChecks:
         assert strategy.manifest is policy.manifest
         with pytest.raises(TypeError):
             TradingPolicyStrategy("policy")  # type: ignore[arg-type]
+
+
+class TestSpeed:
+    """4절의 속도: 목표 비중으로 조금씩 옮기기.
+
+    @doc: knowledge/semantic/design/Portfolio.md#4-목표로-조금씩-옮기기
+    """
+
+    STEPS = {name: "0.005" for name in "ABCDGX"}
+
+    def _strategy(self) -> CostAwareTopEqualStrategy:
+        return _top().with_settings({"speed": 0.2})
+
+    def test_four_days_example(self, as_of: datetime) -> None:
+        # 4.1의 나흘의 예: 자리 4개, 속도 1/5, 가장 작은 걸음 0.5%p.
+        held: dict[str, float] = {"A": 25, "B": 25, "C": 25, "G": 25}
+        moving: dict[str, Moving] = {}
+        days = [(0.05, 0.30), (0.10, 0.30), (0.05, 0.10), (0.05, 0.30)]
+        expected = [(20, 5, 0), (16, 9, 0), (Decimal("12.8"), 9, Decimal("3.2")),
+                    (Decimal("10.24"), Decimal("12.2"), Decimal("2.56"))]
+        for (b, d), (b_weight, d_weight, cash) in zip(days, expected, strict=True):
+            predictions = {"A": 0.40, "C": 0.35, "G": 0.30, "B": b, "D": d}
+            decision = self._strategy().decide(
+                _inputs(as_of, predictions, held, moving=moving, steps=self.STEPS)
+            )
+            result = _percent(decision)
+            assert result.get("B") == b_weight
+            assert result.get("D", 0) == d_weight
+            assert result["cash"] == cash
+            assert result["A"] == result["C"] == result["G"] == 25
+            assert decision.moving[_stock("B")] is Moving.SELLING
+            assert decision.reasons[_stock("B")] is DecisionReason.SELL
+            held = {name: float(value) for name, value in result.items() if name != "cash" and value}
+            moving = {item.symbol: mark for item, mark in decision.moving.items()}
+        assert moving == {"B": Moving.SELLING, "D": Moving.BUYING}
+
+    def test_smallest_step(self, as_of: datetime) -> None:
+        # 20일이면 목표 5%의 한 걸음이 0.25%p라 0.5%p로 올린다.
+        strategy = CostAwareTopEqualStrategy(slots=20, horizon_days=H).with_settings({"speed": 0.05})
+        decision = strategy.decide(_inputs(as_of, {"A": 0.4}, {}, steps={"A": "0.005"}))
+        assert _percent(decision)["A"] == Decimal("0.5")
+        near = strategy.decide(
+            _inputs(as_of, {"A": 0.4}, {"A": 4.2}, moving={"A": Moving.BUYING},
+                    steps={"A": "0.005"})
+        )
+        # 0.5%p를 옮기면 남을 차이(0.3%p)가 가장 작은 걸음보다 작아 0.8%p를 한 번에 간다.
+        assert _percent(near)["A"] == 5
+        assert near.moving == {}
+
+    def test_full_speed_is_the_default(self, as_of: datetime) -> None:
+        inputs = _inputs(as_of, TestHandExamples.PREDICTIONS, {"A": 25, "B": 25, "C": 25})
+        assert _top().decide(inputs) == _top().with_settings({"speed": 1.0}).decide(inputs)
+
+    @pytest.mark.parametrize("seed", range(4))
+    def test_moves_finish(self, as_of: datetime, seed: int) -> None:
+        """예측이 그대로면 옮기는 일이 끝나 옮기는 중인 종목이 없어진다."""
+        rng = random.Random(seed)
+        names = [f"S{number:02d}" for number in range(12)]
+        predictions = {name: rng.uniform(-0.2, 0.6) for name in names}
+        held = {name: 10.0 for name in rng.sample(names, 6)}
+        strategy = _top(5).with_settings({"speed": rng.choice([0.05, 0.2, 0.5])})
+        moving: dict[str, Moving] = {}
+        for _ in range(400):
+            decision = strategy.decide(
+                _inputs(as_of, predictions, held, moving=moving,
+                        steps={name: "0.005" for name in names})
+            )
+            cash = decision.target.cash[Currency.KRW]
+            assert cash >= 0
+            assert sum(decision.target.weights.values(), cash) == 1
+            result = _percent(decision)
+            held = {name: float(value) for name, value in result.items() if name != "cash" and value}
+            moving = {
+                item.symbol: mark for item, mark in decision.moving.items() if item.symbol in held
+            }
+            if not moving:
+                break
+        assert moving == {}
+

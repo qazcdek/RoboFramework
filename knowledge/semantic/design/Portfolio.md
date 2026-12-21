@@ -1,6 +1,6 @@
 # 포트폴리오 전략 설계
 
-이 문서는 예측을 종목과 비중으로 바꾸는 포트폴리오 전략의 공통 모양, 매매 비용을 넘는 매매만 하는 규칙, 강화학습이 읽을 포트폴리오 명세를 정한다. [8절](#8-만드는-순서와-함께-고칠-곳)의 순서 1, 2, 5 가운데 투자 모델 패키지의 몫은 만들었다([roboframework.models.portfolio](../../../src/roboframework/models/portfolio.py), [portfolio_strategies](../../../src/roboframework/models/portfolio_strategies.py), [hyperparameters](../../../src/roboframework/models/hyperparameters.py), 3.2의 순서는 [_portfolio_rules](../../../src/roboframework/models/_portfolio_rules.py)). 4절의 속도와 6절의 명세, 7절의 3층은 아직 없다. 여기 나오는 이름 가운데 링크가 없는 것은 코드에 없다. 예측은 [투자 모델 설계](Models.md), 매매의 모의실험은 [백테스트 설계](Backtest.md), 주식 수 계산은 [자금 배분 설계](Allocation.md)에 있다. 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
+이 문서는 예측을 종목과 비중으로 바꾸는 포트폴리오 전략의 공통 모양, 매매 비용을 넘는 매매만 하는 규칙, 강화학습이 읽을 포트폴리오 명세를 정한다. [8절](#8-만드는-순서와-함께-고칠-곳)의 순서 1, 2, 5, 6 가운데 투자 모델 패키지의 몫은 만들었다([roboframework.models.portfolio](../../../src/roboframework/models/portfolio.py), [portfolio_strategies](../../../src/roboframework/models/portfolio_strategies.py), [hyperparameters](../../../src/roboframework/models/hyperparameters.py), 3.2의 순서는 [_portfolio_rules](../../../src/roboframework/models/_portfolio_rules.py)). 6절의 명세와 7절의 3층은 아직 없다. 여기 나오는 이름 가운데 링크가 없는 것은 코드에 없다. 예측은 [투자 모델 설계](Models.md), 매매의 모의실험은 [백테스트 설계](Backtest.md), 주식 수 계산은 [자금 배분 설계](Allocation.md)에 있다. 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
 ## 1. 세 층의 그림
 
@@ -125,6 +125,7 @@
 | `band_lower` | 구간 | 0~0.8 | 0.5 | `band`와 `never`에서 비중이 주려던 비중의 몇 배보다 작고 새로 살 기준을 넘으면 주려던 비중까지 더 사는지 |
 | `uncalibrated` | 선택 | `rank_only`, `skip` | `rank_only` | 크기를 맞추지 않은 예측을 쓰는 법([UncalibratedUse](../../../src/roboframework/models/hyperparameters.py#UncalibratedUse), [5.5](#55-크기를-맞추지-않은-예측)). 크기를 맞춘 예측에는 쓰이지 않는다. |
 | `exit_rank_multiple` | 구간 | 1~4 | 2 | 순위의 여유. 자리 수의 이 배(내림) 밖으로 나가야 판다. 20자리에 2면 40위다. |
+| `speed` | 구간 | 0.05~1 | 1 | [4절](#4-목표로-조금씩-옮기기)의 속도. 하루에 남은 차이의 몇 배를 옮기는지. 1이면 남은 차이 전부라 3절만 쓴 것과 같다. 4절이 권하는 `1 ÷ H`(5일이면 0.2, 20일이면 0.05)도 이 구간 안이다. |
 
 `rebalance`의 선택지마다 3.2의 4가 하는 일이다. 옮기는 중이 아니고 자리에 있는 종목에만 한다. 주려던 비중과의 차이가 가장 작은 걸음보다 작으면 어느 것도 하지 않는다.
 
@@ -136,9 +137,9 @@
 
 | 전략 | 밝히는 하이퍼파라미터 |
 | --- | --- |
-| 예측 상위 같은 비중 | `rebalance`, `band_upper`, `band_lower`, `uncalibrated`, `exit_rank_multiple` |
-| 저변동성 | `rebalance`, `band_upper`, `band_lower`, `exit_rank_multiple` |
-| 시장 전체, 예측 크기에 따른 비중 | `rebalance`, `band_upper`, `band_lower` |
+| 예측 상위 같은 비중 | `rebalance`, `band_upper`, `band_lower`, `speed`, `uncalibrated`, `exit_rank_multiple` |
+| 저변동성 | `rebalance`, `band_upper`, `band_lower`, `speed`, `exit_rank_multiple` |
+| 시장 전체, 예측 크기에 따른 비중 | `rebalance`, `band_upper`, `band_lower`, `speed` |
 | 옛 정책을 감싼 것 | 없음 |
 
 ## 3. 비용을 넘는 매매만 하는 규칙
@@ -240,7 +241,8 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 
 `걸음 = 속도 × (주려던 비중과 지금 비중의 차이)`
 
-- **속도는 1 ÷ H로 시작한다.** 자료로 고르지 않는다. 1일 예측은 속도가 1이라 3절만 쓴 것과 같다. 하루면 사라질 예측을 며칠에 걸쳐 따라가는 것은 뜻이 없기 때문이다.
+- **속도는 하이퍼파라미터 `speed`다**([2.5](#25-하이퍼파라미터), E538). 기본값은 1(3절만 쓴 것과 같음)이라, 고르지 않으면 지금까지의 동작이 그대로다. 정해 두지 않고 3층이 고른다. 권하는 값은 `1 ÷ H`이고 자료로 고르지 않는다. 1일 예측은 속도가 1이라 3절만 쓴 것과 같다. 하루면 사라질 예측을 며칠에 걸쳐 따라가는 것은 뜻이 없기 때문이다.
+- **걸음을 줄이는 곳.** 3.2의 5와 6이다. 파는 중인 것은 지금 비중에서 0까지의 걸음, 줄이는 중인 것은 주려던 비중까지의 걸음만큼 줄이고, 사는 중인 것은 `min(주려던 비중까지의 걸음, 남은 쓸 돈)`만큼 산다. 걸음은 소수 여섯째 자리에서 내린다. 무엇을 할지 정하는 1~4는 그대로다. 걸음이 남은 차이 전부인 날 줄이는 중·사는 중 표시를 지우고, 그렇지 않으면 남긴다([4.1](#41-옮기는-중인-종목)). 파는 중인 종목은 보유에서 사라질 때까지 표시가 남는다. 계산은 [apply_rules](../../../src/roboframework/models/_portfolio_rules.py#apply_rules)가 한다.
 - **가장 작은 걸음이 있다.** 20일이면 목표 5%의 한 걸음이 0.25%p인데 자금 배분의 건너뛰기 기준 0.5%p에 걸려 **영원히 사지 못한다.** 그래서 걸음이 `smallest_steps`보다 작으면 그만큼 옮긴다. 옮긴 뒤 남을 차이가 그보다 작으면 목표까지 한 번에 간다.
 - 주려던 비중이 5%(20종목)면 값이 그대로일 때 0에서 목표까지 5일 예측은 8일, 20일 예측은 10일 걸린다. 갈수록 걸음이 작아지므로 5일 예측은 H보다 길다.
 - 비용이 있으면 목표로 단번에 가지 않고 일부만 옮기는 편이 낫고, 빨리 사라지는 예측에는 덜 기대야 한다는 결과가 있다([Gârleanu·Pedersen](https://www.nber.org/papers/w15205), 원자재 선물). 우리 시장에서도 그런지는 시험한다.
@@ -494,7 +496,7 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 | 3 | `kept`의 주식 수를 그대로 두기 | 자금 배분 |
 | 4 | 몫마다 지금 비중, 비용, 가장 작은 걸음, 옮기는 중인 종목을 전략에 넘기고, 낸 `moving`을 다음 결정까지 보관하기. 같은 예측으로 지금 정책과 새 전략을 나란히 돌려, 비용을 뺀 수익과 한 해 비용으로 견주기 | backtest, experiments |
 | 5 | 저변동성, 시장 전체, 예측 크기에 따른 비중(**models의 몫은 만듦**). 전략이 고른 통계량을 함께 계산하기 | models, backtest |
-| 6 | 4절의 속도. 4.1의 예를 그대로 테스트로, 무작위 여러 날에서 옮기는 일이 끝나는 것도 테스트로 남김. 몫으로 나눈 매매를 대신하는지 견주기 | models, backtest |
+| 6 | 4절의 속도. 4.1의 예를 그대로 테스트로, 무작위 여러 날에서 옮기는 일이 끝나는 것도 테스트로 남김(**models의 몫은 만듦**). 몫으로 나눈 매매를 대신하는지 견주기 | models, backtest |
 | 7 | 명세와 날마다의 줄 | backtest |
 | 8 | 3층의 단순한 규칙, 그다음 강화학습 | 새로 정함 |
 
@@ -532,4 +534,5 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 | [TestUncalibrated](../../../tests/unit/roboframework/models/test_portfolio.py#TestUncalibrated) | `uncalibrated`의 선택지마다(`rank_only`, `skip`)와 `exit_rank_multiple`, 합친 순서 |
 | [TestRandomDays](../../../tests/unit/roboframework/models/test_portfolio.py#TestRandomDays) | 네 전략을 무작위 30일 굴려 목표의 합이 늘 정확히 1이고 현금이 음수가 아님 |
 | [TestLowVolatility](../../../tests/unit/roboframework/models/test_portfolio.py#TestLowVolatility), [TestMarketWide](../../../tests/unit/roboframework/models/test_portfolio.py#TestMarketWide), [TestForecastSizeWeight](../../../tests/unit/roboframework/models/test_portfolio.py#TestForecastSizeWeight) | [5.2](#52-저변동성), [5.3](#53-시장-전체), [5.4](#54-예측-크기에-따른-비중)의 전략 |
+| [TestSpeed](../../../tests/unit/roboframework/models/test_portfolio.py#TestSpeed) | [4](#4-목표로-조금씩-옮기기), [4.1](#41-옮기는-중인-종목): 나흘의 예 그대로, 가장 작은 걸음과 남은 차이가 작을 때 한 번에 감, 기본 속도 1이 지금과 같음, 무작위 여러 날에서 옮기는 일이 끝남 |
 | [TestPublicChecks](../../../tests/unit/roboframework/models/test_portfolio.py#TestPublicChecks) | [2.4](#24-공개-메서드와-검사)의 입력·결과 검사, 예외 감싸기, 옛 정책을 감싼 전략 |
