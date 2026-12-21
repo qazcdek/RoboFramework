@@ -2270,3 +2270,19 @@
   - 날짜: 2026-12-21
   - 작업: M2-T12
   - 주체: 리드 → models
+- E650 보고: M2-T12 models가 `DailySeries._from_window_aligned(item, *, trading_days, first, stop, max_stale_days, share_factors=None)`를 더해 `window_aligned` 항목에서 행의 값을 다시 고르지 않고 만든다. `_from_aligned`는 그대로다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: models → 리드
+- E651 보고: 평가자가 M2-T12 models의 `_from_window_aligned`를 수락 권고했다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: evaluator → 리드
+- E652 수락: M2-T12 models의 `DailySeries._from_window_aligned`.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → models
+- E653 맡김: M2-T12의 `QuoteHistory.series`가 `window_aligned`와 `_from_window_aligned`를 쓰게 하는 일을 backtest에 맡겼다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → backtest

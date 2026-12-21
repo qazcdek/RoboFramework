@@ -181,3 +181,43 @@ def test_public_series_holds_nothing() -> None:
     assert series._prealigned is None
     aligned = align_all(Calendar(DAYS[:3]), {_instrument(0): series})[_instrument(0)]
     assert aligned.known_returns is None
+
+
+@pytest.mark.parametrize("columns_type", IMPLEMENTATIONS)
+@pytest.mark.parametrize("full_bars", [False, True])
+class TestWindowAligned:
+    """DailySeries._from_window_aligned: window_aligned 항목으로 _from_aligned와 같은 것을 만든다.
+
+    @doc: knowledge/semantic/design/Features.md#31-dailyseries
+    """
+
+    def test_same_as_from_aligned(self, columns_type: type, full_bars: bool) -> None:
+        columns = _fill(columns_type, full_bars)
+        expected = _made(columns, full_bars)
+        items = columns.window_aligned(
+            FIRST, STOP, max_stale_days=MAX_STALE_DAYS, full_bars=full_bars
+        )
+        assert len(items) == len(expected)
+        calendar = Calendar(DAYS[FIRST:STOP])
+        for item in items:
+            made = DailySeries._from_window_aligned(
+                item,
+                trading_days=DAYS,
+                first=FIRST,
+                stop=STOP,
+                max_stale_days=MAX_STALE_DAYS,
+                share_factors=FACTORS.get(item[0]),
+            )
+            other = expected[_instrument(item[0])]
+            assert made == other
+            assert made._prealigned is not None and other._prealigned is not None
+            assert made._prealigned.days == other._prealigned.days
+            assert made._prealigned.max_stale_days == other._prealigned.max_stale_days
+            assert [_bits(v) for v in made._prealigned.values] == [
+                _bits(v) for v in other._prealigned.values
+            ]
+            used = _results(calendar, {_instrument(item[0]): made})[_instrument(item[0])]
+            assert used[0].known_returns is not None
+            assert _snapshot(*used) == _snapshot(
+                *_results(calendar, {_instrument(item[0]): other})[_instrument(item[0])]
+            )

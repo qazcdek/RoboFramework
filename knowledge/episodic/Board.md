@@ -4,11 +4,11 @@
 
 ## 맡긴 일
 
-### M2-T12 → models
-- 목표: Rust 3단계(E644)의 다음 걸음. `DailySeries`가 `QuoteColumns.window_aligned`의 항목(16개 값: 앞 7개는 `window` 항목 그대로, 뒤 9개는 맞춘 값)을 받아, 행의 값을 Python으로 다시 고르지 않고 만들게 한다. 3차 측정에서 `_from_aligned`가 198초를 썼다(공유 요약 "실험 시간 재기(3차)").
-- 범위: models의 쓰는 곳 안에서 `Features.md`를 먼저 고치고 `features/series.py`와 그 테스트를 고친다. `Native.md` 6.5절과 `_native_fallback.py`의 `window_aligned`를 읽어 맞춘다.
-- 완료 조건: (1) `window_aligned` 항목을 받는 비공개 경로가 있다(`_from_aligned`를 넓히거나 새 이름). `item[:7]`을 `_from_window`처럼, `item[7:]`을 맞춘 결과로 든다. (2) 지금의 `_from_aligned`(`align` 항목)는 backtest가 옮길 때까지 그대로 둔다. (3) 새 경로가 `_from_aligned`와 같은 `DailySeries`(값과 든 맞춘 결과)를 만든다는 테스트가 Rust와 대체 구현 모두에서 있다. (4) backtest가 부를 이름과 인자를 보고 본문에 적는다. (5) `projinit check`가 모두 통과한다.
-- 참고: E644, E648, R32, `Native.md` 6.5절, `Features.md` 3.1절.
+### M2-T12 → backtest
+- 목표: Rust 3단계(E644)의 다음 걸음. `QuoteHistory.series`가 `QuoteColumns.align` 대신 `QuoteColumns.window_aligned(first, stop, *, max_stale_days, full_bars)`를 부르고, 항목마다 `DailySeries._from_window_aligned(item, *, trading_days, first, stop, max_stale_days, share_factors=None)`로 바꿔 돌려주게 한다. `item`은 16개 값 그대로다.
+- 범위: backtest의 쓰는 곳 안에서 `Backtest.md` 4.3절을 먼저 고치고 `backtest/history.py`와 그 테스트를 고친다. 공개 인터페이스는 바꾸지 않는다.
+- 완료 조건: (1) `series`가 `window_aligned`를 한 번 부르고 `_from_window_aligned`로 바꾼다. `align`과 `_from_aligned`는 더 부르지 않는다. (2) 맡긴 일 E639의 테스트(맞춘 결과가 실제로 쓰임, 워크포워드 동안 다시 맞추지 않음)와 옛 값 테스트, `test_history.py`가 Rust와 Python 대체 구현 모두에서 통과한다. (3) `projinit check`가 모두 통과한다. 진짜 `private/`의 시도 기록에 시도를 더하지 않는다.
+- 참고: E644, E648, E652, R32, `Native.md` 6.5절, `Features.md` 3.1절.
 
 ## 공유 요약
 

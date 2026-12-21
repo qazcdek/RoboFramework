@@ -76,6 +76,10 @@ src/roboframework/features/
   - `trading_days`는 날 번호로 가리키는 시장의 거래일(`trading_days[i]`가 i번째 날), `share_factors`는 배율이 1이 아닌 날 번호마다의 `Fraction`이다. 없는 날은 1이다.
   - `window`가 이미 [같은 검사](Native.md#52-window)를 했으므로 값을 다시 바꾸거나 검사하지 않고 그대로 담는다. 배율만 `Fraction`이고 0보다 큰지 본다(틀리면 `TypeError`, `ValueError`). 행이 늘어나지 않거나 거래일의 범위 밖이면 그대로 받아 쓰므로 부르는 쪽이 지킨다.
   - 같은 시세면 위 생성자로 만든 것과 같은 객체(`==`)다. 공개 생성자와 그 검사는 바뀌지 않는다.
+- **검사한 행의 값과 맞춘 결과를 함께 받는 비공개 길**(E644, [Rust 확장 모듈 설계 6.5절](Native.md#65-quotecolumnswindow_aligned)): `DailySeries._from_window_aligned(item, *, trading_days, first, stop, max_stale_days, share_factors=None)`.
+  - `item`은 `QuoteColumns.window_aligned(first, stop, max_stale_days=…, full_bars=…)`이 내는 한 열의 16개 값 그대로다. 앞의 7개(`window`의 항목)는 `_from_window`에 그대로 넘기고, 뒤의 9개는 맞춘 결과로 든다. 행의 값을 다시 고르지 않는다.
+  - 나머지 인자와 쓰는 규칙은 아래 `_from_aligned`와 같고, 같은 시세면 `_from_aligned`와 같은 객체(값과 든 맞춘 결과 모두)를 만든다. Rust와 대체 구현 둘 다 테스트한다([TestWindowAligned](../../../tests/unit/roboframework/features/test_prealigned.py#TestWindowAligned)).
+  - `_from_aligned`는 backtest가 이 길로 옮길 때까지 그대로 둔다.
 - **맞춘 결과를 함께 드는 비공개 길**(E632, [Rust 확장 모듈 설계 6.3절](Native.md#63-quotecolumnsalign)): `DailySeries._from_aligned(item, *, trading_days, first, stop, max_stale_days, share_factors=None)`.
   - `item`은 `QuoteColumns.align(first, stop, max_stale_days=…, full_bars=…)`이 내는 한 열 `(열 번호, 행, 종가, 거래량, 거래대금, 마지막 거래일, 배율 바뀐 날, 일수익률, 시가, 고가, 저가)` 그대로다. `trading_days`, `share_factors`는 `_from_window`와 같고, `first`, `stop`, `max_stale_days`는 `align`에 준 값이다.
   - 값(`days`, `closes`, `volumes`, `share_factors`, `opens`, `highs`, `lows`)은 행으로 골라 담는다(`closes[row − first]`). 그래서 `_from_window`나 공개 생성자로 만든 것과 같은 객체(`==`)다. 다시 검사하지 않는다.

@@ -121,6 +121,30 @@ class DailySeries:
         return series
 
     @classmethod
+    def _from_window_aligned(
+        cls,
+        item: tuple,
+        *,
+        trading_days: Sequence[date],
+        first: int,
+        stop: int,
+        max_stale_days: int,
+        share_factors: Mapping[int, Fraction] | None = None,
+    ) -> "DailySeries":
+        """QuoteColumns.window_aligned의 한 열(16개 값)로 만든다. 행의 값을 다시 고르지 않는다.
+
+        @doc: knowledge/semantic/design/Features.md#31-dailyseries
+        """
+        series = cls._from_window(item[:7], trading_days=trading_days, share_factors=share_factors)
+        prealigned = _Prealigned(
+            days=tuple(trading_days[first:stop]),
+            max_stale_days=max_stale_days,
+            values=tuple(item[7:]),
+        )
+        object.__setattr__(series, "_prealigned", prealigned)
+        return series
+
+    @classmethod
     def _from_aligned(
         cls,
         item: tuple,
