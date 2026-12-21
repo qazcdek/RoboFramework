@@ -4,9 +4,18 @@
 
 ## 맡긴 일
 
-없음
+### M2-T12 → engine
+- 목표: Rust 2단계로, 실험의 통계량 계산 중 느린 순수 계산을 Rust 함수로 만든다(E605, S36). 1단계 뒤 다시 잰 결과는 공유 요약 "실험 시간 재기(2차)"에 있다. Python 쪽(`features/`, models 칸)이 이 함수를 부르게 바꾸는 일은 다음에 models에 맡긴다.
+- 범위: engine의 쓰는 곳 안에서 `Native.md`를 먼저 고치고 `rust/`, `src/roboframework/_native*`, `tests/unit/roboframework/native/`를 고친다. `features/`는 읽기만 한다.
+- 완료 조건: (1) 2차 측정에서 가장 큰 몫부터 고른다: `features/series.py`의 `align_all`과 `AlignedSeries` 생성(206초), `features/history.py`의 `StockHistory` 생성(62초), `features/formula_values.py`의 알파 식 계산(175초). 고른 것과 고르지 않은 것, 그 까닭을 `Native.md`에 적는다. (2) 고른 계산마다 Rust 함수와 같은 결과의 Python 대체 구현(`_native_fallback`)을 두고, 지금 Python 구현과 무작위 자료 여러 벌에서 결과가 같다는 테스트를 둔다(float의 계산 순서가 달라 생기는 차이를 어디까지 허용하는지도 적고, 할 수 있으면 같은 순서로 계산해 한 자리까지 같게 한다). (3) 1단계의 `QuoteColumns`와 이어서, 데이터를 Python 객체로 다시 바꾸지 않고 Rust 안에서 이어 계산할 수 있는 모양을 권한다. (4) 새 함수의 모양은 보고 본문에 따로 적는다. 질문 시점이 batch이지만 공개 인터페이스는 리드가 사용자에게 묻는다. (5) `projinit check`가 모두 통과한다.
+- 참고: E605, E611, S36, `Native.md`, `Features.md` 3절과 9절, 공유 요약 "실험 시간 재기"와 "실험 시간 재기(2차)".
 
 ## 공유 요약
+
+### 실험 시간 재기(2차)
+- 근거: M2-T12, E626. Rust 1단계 뒤 같은 실험을 다시 쟀다. 시세 읽기 130초, 워크포워드 1,027초(전 1,756초).
+- 누적: `features/selected.py:31 compute_selected_features` 588초, `features/series.py:224 align_all` 208초, `features/series.py:151 __init__`(AlignedSeries) 206초, `backtest/history.py:45 series` 185초, `features/history.py:137 evaluate`/`formula_values.py:31 value` 175초, `backtest/stored_data.py:107 quotes` 154초.
+- 자기 시간: `features/series.py:151 __init__` 78초(198만 번), `features/history.py:30 __init__` 62초(196만 번), `formula_values.py:35 _at` 54초, `features/series.py:67 _from_window` 38초(400만 번), `isinstance` 38초(7.2억 번), `features/series.py:254 _require_day` 35초, `features/series.py:136 position` 34초, `formula_values.py:77 _over_period` 34초, `features/series.py:178 return_between` 28초, `market.py:238 __post_init__` 26초(1,015만 번).
 
 ### 실험 시간 재기
 - 근거: M2-T12. 리드가 `h5_linear`(설정 v3)를 실제 시세로 cProfile하며 돌렸다. 시세 읽기 137초, 워크포워드 1,756초.

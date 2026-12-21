@@ -836,6 +836,8 @@
 - 2026-12-21: models가 `DailySeries._from_window`를 만들고(E616) 평가자가 수락 권고해(E617) 수락했다(E618). backtest의 읽는 곳에 Rust 쪽 파일을 더하고 `QuoteHistory`에서 쓰는 일을 맡겼다(E619).
 - 2026-12-21: backtest가 `QuoteHistory`를 `QuoteColumns`로 바꾸고(E621) 평가자가 수락 권고해(E622) 수락했다(E623). 가짜 시세에서 6.05초가 0.68초(Rust), 1.65초(Python 대체)다. infra의 Rust 빌드와 `setup.sh`도 수락 권고되어 사용자 확인을 기다린다.
 - 2026-12-21: infra가 두 Docker 이미지에 Rust 확장 빌드를, `setup.sh`에 Rust와 C 링커의 확인과 설치를 더했다(E620). 사용자가 `--json` 항목을 확정해(E624) 수락했다(E625). 디스크는 27GB가 남았고 사용자가 지금 정리하지 않기로 했다.
+- 2026-12-21: 리드가 같은 실험(`h5_linear`, 설정 v3)을 Rust를 쓰는 상태로 다시 쟀다. 워크포워드가 1,756초에서 1,027초로 42% 줄었다(시세 읽기 137초 → 130초). 시세 묶음(`backtest/history.py`의 `series`)은 958초에서 185초가 되었다. 이제 큰 몫은 통계량 계산(`features/selected.py:31` 588초: 정렬한 시세 `features/series.py`의 `align_all`·`AlignedSeries` 206초, `features/history.py`의 `StockHistory` 생성 62초, 알파 식 `formula_values.py` 175초)과 그날의 시세 읽기(`stored_data.py`의 `quotes` 154초), 시작할 때의 시세 읽기 130초다. 수집 컨테이너를 Rust가 든 새 이미지로 다시 빌드했다.
+- 2026-12-21: 2단계(통계량 계산)를 engine에 맡겼다(E627).
 
 ### 결정 사항
 - 느린 순수 계산만 Rust로 옮기고 Python 인터페이스를 지킨다(사용자 결정, E601).
