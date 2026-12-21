@@ -2604,3 +2604,15 @@
   - 날짜: 2026-12-22
   - 작업: M2-T8
   - 주체: 리드 → models
+- E733 보고: M2-T8 models가 3층 순서 1(`allocation_layer.py`: `AllocationInputs`, `PortfolioInput`, `MarketState`, `AllocationDecision`, `AllocationRule`, `EqualWeightRule`, `InverseVolatilityRule`)을 만들었다. `PortfolioInput`의 `settings_locked_days`와 `surprise`, `AllocationDecision.from_shares`를 설계보다 더했고, 변동성 반비례는 명세의 변동성(고른 뒤 60일 전엔 고르기 전 값)으로 잰다. 명세를 숫자 묶음으로 바꾸는 함수는 강화학습과 함께 만든다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: models → 리드
+- E734 보고: M2-T8 backtest가 3층 순서 2(`allocation_run.py`의 `run_allocation`, `report_history`, `Snapshot.replay`, `group_timing.py`)를 만들었다. 가짜 시세 2,800종목에서 그룹 하나(포트폴리오 셋, G=18, 5일) 1.61초, 포트폴리오·일 약 6밀리초로, 설계 어림의 약 6배다. 실제 시세로 재는 일은 시세 폴더를 읽지 못해 막힘으로 리드에게 올렸다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: backtest → 리드
+- E735 맡김: I64의 실험·숙제 쪽(강한 알파와 풀을 따로 보임, 풀을 쌓음, 숙제의 알파 칸이 풀에서 여러 개를 한꺼번에 넣음)을 backtest에 맡겼다.
+  - 날짜: 2026-12-22
+  - 작업: I64
+  - 주체: 리드 → backtest
