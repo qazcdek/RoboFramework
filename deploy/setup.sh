@@ -22,8 +22,8 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 [ -f "$REPO/pyproject.toml" ] && [ -f "$REPO/uv.lock" ] || REPO=
 # 테스트가 시스템 파일을 가짜로 바꿀 때만 쓴다.
 ROOT=${ROBOFRAMEWORK_SETUP_ROOT:-}
-# 방금 설치한 uv와 Homebrew는 이 셸의 PATH에 아직 없을 수 있다.
-PATH=$PATH:$HOME/.local/bin:$ROOT/opt/homebrew/bin
+# 방금 설치한 uv, Rust, Homebrew는 이 셸의 PATH에 아직 없을 수 있다.
+PATH=$PATH:$HOME/.local/bin:$HOME/.cargo/bin:$ROOT/opt/homebrew/bin
 export PATH
 # 명령의 출력을 읽으므로 번역된 글이 나오지 않게 한다.
 export LC_MESSAGES=C
@@ -31,6 +31,8 @@ export LC_MESSAGES=C
 MIN_DRIVER=580
 FULL_DRIVER=595
 MIN_DOCKER=25
+# Rust 확장 모듈이 요구하는 가장 낮은 rustc. 설계: knowledge/semantic/design/Native.md
+MIN_RUST=1.85
 TEST_IMAGE=ubuntu:24.04
 DRIVER_PACKAGES=('nvidia-driver-*' 'nvidia-headless-*' 'nvidia-utils-*' 'nvidia-dkms-*'
   'nvidia-kernel-*' 'linux-modules-nvidia-*')
@@ -107,6 +109,8 @@ title_of() {
     docker_boot) echo "컴퓨터를 켤 때 Docker 켜기" ;;
     toolkit) echo "NVIDIA Container Toolkit" ;;
     gpu_container) echo "컨테이너 안의 GPU" ;;
+    linker) echo "C 링커" ;;
+    rust) echo "Rust" ;;
     uv) echo "uv" ;;
     libomp) echo "libomp" ;;
     engine) echo "엔진의 라이브러리" ;;
@@ -375,7 +379,44 @@ engine_extras() {
   fi
 }
 
+# version_at_least <판> <가장 낮은 판>: 주 판과 부 판을 견준다.
+version_at_least() {
+  awk -v found="$1" -v least="$2" 'BEGIN {
+    split(found, a, "."); split(least, b, ".")
+    exit !(a[1] + 0 > b[1] + 0 || (a[1] + 0 == b[1] + 0 && a[2] + 0 >= b[2] + 0))
+  }'
+}
+
+check_linker() {
+  if [ "$PLATFORM" = mac ]; then
+    if xcode-select -p >/dev/null 2>&1; then
+      put linker ok "Xcode Command Line Tools"
+    else
+      put linker missing "Xcode Command Line Tools가 없음. Rust가 링크에 씀"
+    fi
+  elif has cc; then
+    put linker ok "$(cc --version 2>/dev/null | head -1)"
+  else
+    put linker missing "cc가 없음. Rust가 링크에 씀"
+  fi
+}
+
+check_rust() {
+  local version
+  version=$(rustc --version 2>/dev/null | sed -n 's/^rustc \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+  if [ -n "$version" ] && has cargo && version_at_least "$version" "$MIN_RUST"; then
+    put rust ok "rustc $version"
+  elif has rustup || [ -z "$version" ]; then
+    put rust missing "${version:+rustc $version. }rustc $MIN_RUST 이상과 cargo가 필요함"
+  else
+    put rust action "rustc $version, rustup 없이 깔림. rustc $MIN_RUST 이상과 cargo가 필요함" \
+      "배포판으로 깐 Rust를 지운 뒤('sudo apt-get remove rustc cargo') 다시 확인하면 rustup으로 까는 명령을 보여 준다."
+  fi
+}
+
 check_tools() {
+  check_linker
+  check_rust
   if has uv; then put uv ok "$(uv --version)"; else put uv missing "설치되지 않음"; fi
   if [ "$PLATFORM" != mac ]; then
     put libomp skipped "Mac에만 필요함"
@@ -388,6 +429,9 @@ check_tools() {
   fi
   if [ -z "$REPO" ]; then
     put engine skipped "저장소를 받은 뒤에 확인한다"
+  elif ! is_ok rust || ! is_ok linker; then
+    # 개발 의존성에 Rust 확장 모듈이 있어 uv sync가 Rust로 빌드한다.
+    put engine missing "깔리지 않음. Rust와 C 링커를 먼저 설치해야 Rust 확장 모듈을 빌드한다 ($(engine_extras))"
   elif has uv && (cd "$REPO" && UV_PYTHON_DOWNLOADS=never uv sync --check --locked $(engine_extras)) >/dev/null 2>&1; then
     put engine ok "$(engine_extras)"
   else
@@ -645,7 +689,7 @@ check_server() {
 make_plan() {
   local id
   is_ok os || return
-  for id in curl docker docker_access docker_boot toolkit uv libomp engine gpu_container; do
+  for id in curl docker docker_access docker_boot toolkit linker rust uv libomp engine gpu_container; do
     [ "$(status_of "$id")" = missing ] && PLAN+=("$id")
   done
   if [ "$(status_of driver)" = missing ]; then
@@ -662,6 +706,10 @@ step_title() {
     docker_access) echo "sudo 없이 Docker 쓰기" ;;
     docker_boot) echo "컴퓨터를 켤 때 Docker 켜기" ;;
     toolkit) echo "NVIDIA Container Toolkit 설치와 연결" ;;
+    linker)
+      if [ "$PLATFORM" = mac ]; then echo "Xcode Command Line Tools 설치"; else echo "C 링커 설치"; fi
+      ;;
+    rust) echo "Rust 설치 (rustup)" ;;
     uv) echo "uv 설치" ;;
     libomp) echo "libomp 설치" ;;
     engine) echo "엔진의 라이브러리 설치 (저장소 루트에서)" ;;
@@ -685,6 +733,14 @@ step_warning() {
       ;;
     docker_access) echo "docker 그룹은 관리자와 같은 권한을 준다. 다시 로그인해야 적용된다." ;;
     toolkit) echo "Docker를 다시 시작하므로 돌던 컨테이너가 잠깐 멈춘다." ;;
+    linker)
+      [ "$PLATFORM" != mac ] ||
+        echo "설치 창이 뜬다. 창에서 설치를 마친 뒤 이 스크립트를 다시 한다."
+      ;;
+    rust)
+      has rustup ||
+        echo "설치 중에 고르라고 하면 기본 설치(1)를 고른다. 셸 설정에 PATH를 더하므로 설치한 뒤 터미널을 새로 연다."
+      ;;
     uv) echo "설치한 뒤 터미널을 새로 연다." ;;
     engine) [ "$PLATFORM" = ubuntu ] && [ "$GPU_USABLE" = 1 ] && echo "3GB 넘게 내려받는다." ;;
     driver_tool) echo "설치한 뒤 이 확인을 다시 돌리면 권하는 드라이버를 보여 준다." ;;
@@ -707,6 +763,22 @@ step_commands() {
     docker_access) echo "sudo usermod -aG docker $(id -un)" ;;
     docker_boot) echo "sudo systemctl enable --now docker.service containerd.service" ;;
     toolkit) toolkit_commands ;;
+    linker)
+      if [ "$PLATFORM" = mac ]; then
+        echo "xcode-select --install"
+      else
+        echo "sudo apt-get update"
+        echo "sudo apt-get install -y build-essential"
+      fi
+      ;;
+    rust)
+      if has rustup; then
+        echo "rustup update stable"
+        echo "rustup default stable"
+      else
+        echo "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
+      fi
+      ;;
     uv) echo "curl -LsSf https://astral.sh/uv/install.sh | sh" ;;
     libomp) echo "brew install libomp" ;;
     engine) echo "uv sync --locked $(engine_extras)" ;;
@@ -846,6 +918,12 @@ install_plan() {
       return
     fi
     record "$id" done
+    if [ "$id" = linker ] && [ "$PLATFORM" = mac ]; then
+      echo
+      echo "Xcode Command Line Tools 설치 창에서 설치를 마친 뒤 'bash deploy/setup.sh install'을 다시 하면 남은 것부터 한다."
+      INSTALL_FAILED=1
+      return
+    fi
   done
   echo
   echo "설치를 마쳤다. 다시 확인한다."

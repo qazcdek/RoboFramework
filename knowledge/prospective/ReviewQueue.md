@@ -177,3 +177,9 @@
   - 잠정 결정: `QuoteHistory`에서는 `DailySeries` 대신 `QuoteColumns.window`가 0 이하나 고가·저가가 맞지 않는 값을 거부한다. 지금 시세 경로에서는 `DailyQuote`와 `Bar`가 먼저 막는다
   - 다른 선택지: `DailySeries`에서도 다시 검사함(느려짐)
   - 미룬 이유: 같은 검사가 앞에서 이미 되고 결과는 같다
+- [ ] R29 컨테이너와 새 컴퓨터의 Rust 설치 세부
+  - 작업: M2-T12
+  - 등록일: 2026-12-21
+  - 잠정 결정: Docker 빌드 단계는 rustup을 `--no-modify-path --profile minimal`, `RUST_TOOLCHAIN=stable`로 깔고, 호스트의 `setup.sh`는 공식 기본 명령을 쓴다. Rust 판이 낮으면 rustup이 있을 때만 `rustup update stable`을 하고 apt로 깐 것이면 할 일만 적는다. Mac의 install은 Xcode 단계 뒤 멈춘다
+  - 다른 선택지: Rust 판을 고정함, apt의 rustc도 받아들임
+  - 미룬 이유: 설치의 세부라 나중에 바꾸기 쉽다

@@ -231,6 +231,36 @@ def test_collection_image_runs_without_gpu_or_training_libraries(tmp_path: Path)
         project.compose("down", "--remove-orphans", "--timeout", "10", check=False)
 
 
+@pytest.mark.parametrize(
+    ("file", "service", "image"),
+    [
+        (COLLECTION_FILE, "collection", "ROBOFRAMEWORK_COLLECTION_IMAGE"),
+        (COMPOSE_FILE, "training", "ROBOFRAMEWORK_GPU_IMAGE"),
+    ],
+)
+def test_images_carry_the_built_rust_extension_without_rust(
+    tmp_path: Path, file: Path, service: str, image: str
+) -> None:
+    """두 이미지 모두 Rust 확장 모듈을 쓰고(NATIVE가 참), 실행 단계에는 Rust와 C 링커가 없다.
+
+    GPU 없이 돌리도록 Compose로 이미지만 만들고 docker run으로 확인한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    project = ComposeProject(file, _project_name(), _folders(tmp_path))
+    project.compose("build", service)
+    script = (
+        "import shutil, roboframework._native as n; "
+        "print(n.NATIVE, [shutil.which(t) for t in ('cargo', 'rustc', 'cc', 'gcc')])"
+    )
+
+    found = run_docker(
+        "run", "--rm", "--entrypoint", "python", TEST_IMAGES[image], "-W", "error", "-c", script
+    )
+
+    assert found.stdout.strip() == "True [None, None, None, None]"
+
+
 @pytest.mark.gpu
 def test_services_run_healthy_as_non_root(compose_project: ComposeProject) -> None:
     """두 서비스가 root가 아닌 사용자로 healthy가 되고 시작 로그를 남긴다.

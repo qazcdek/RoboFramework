@@ -33,17 +33,22 @@
 
 | 단계(`--target`) | 이미지 이름(Compose의 기본값) | 설치 묶음 | 쓰는 곳 | 크기(2026-12-20, x86_64) |
 | --- | --- | --- | --- | --- |
-| `collection` | `roboframework-collection:local` | 없음(`pyarrow`만) | 수집(4.1절) | 약 0.3GB |
-| `gpu` | `roboframework-gpu:local` | `--extra cnn --extra trees` | 학습·추론(4절), 실험(4.2절) | 약 6.2GB |
+| `collection` | `roboframework-collection:local` | `--extra native` | 수집(4.1절) | 약 0.3GB |
+| `gpu` | `roboframework-gpu:local` | `--extra native --extra cnn --extra trees` | 학습·추론(4절), 실험(4.2절) | 약 6.2GB |
 
 - `--target` 없이 만들면 마지막 단계인 수집 이미지가 된다. 큰 이미지를 잘못 만들지 않게 하기 위해서다.
+- **두 이미지 모두 Rust 확장 모듈(`roboframework-native`, [Rust 확장 모듈 설계](Native.md))을 빌드해 넣는다**(E611). 이미지는 `--no-dev`로 설치하므로 `dev` 그룹에 든 확장 모듈이 저절로 들어가지 않아 `--extra native`를 준다. 빠지면 엔진이 경고만 하고 느린 Python 구현으로 돌기 때문이다.
+  - 빌드 단계의 공통 바탕(`build-base`)에 C 링커(`gcc`, `libc6-dev`, Debian의 apt)와 Rust를 둔다. Rust는 [공식 rustup](https://rustup.rs) 설치 스크립트로 `--profile minimal`과 `--default-toolchain stable`로 깔고, `RUSTUP_HOME=/opt/rustup`, `CARGO_HOME=/opt/cargo`, `PATH` 앞에 `/opt/cargo/bin`을 둔다. 확장 모듈은 rustc 1.85 이상을 요구한다. 판은 빌드 인자 `RUST_TOOLCHAIN`으로 바꿀 수 있다.
+  - 확장 모듈은 uv가 `uv.lock`대로 빌드 백엔드(maturin)를 받아 빌드한다. 그래서 빌드 단계는 `pyproject.toml`, `uv.lock`, `.python-version`과 함께 `rust/`를 의존성 층보다 먼저 복사한다.
+  - 실행 단계에는 Rust와 C 링커가 없다. `/opt/venv`만 복사하므로 확장 모듈은 빌드된 파일(`.so`)로만 들어간다.
+  - `.dockerignore`는 `rust/`를 넣고 빌드 결과 폴더 `rust/target/`을 뺀다.
 - 두 이미지의 이름은 환경 변수 `ROBOFRAMEWORK_COLLECTION_IMAGE`, `ROBOFRAMEWORK_GPU_IMAGE`로 바꿀 수 있다. 통합 테스트가 사용자의 이미지를 덮어쓰지 않게 시험용 이름을 주려고 둔다([7.2절](#72-컨테이너-통합-테스트)).
 - GPU 이미지의 기반도 `python:3.12-slim`이다. CUDA판 PyTorch가 CUDA 실행 라이브러리를 pip 패키지(`nvidia-*`)로 함께 설치하므로 `nvidia/cuda` 기반 이미지가 필요 없다. 드라이버의 라이브러리(`libcuda`)와 `nvidia-smi`는 NVIDIA Container Toolkit이 컨테이너를 띄울 때 넣는다. 그러려고 `NVIDIA_DRIVER_CAPABILITIES=compute,utility`를 둔다. 루트 파일 시스템이 읽기 전용이라 CUDA의 커널 캐시는 `CUDA_CACHE_PATH=/tmp/cuda-cache`(tmpfs)에 둔다.
 - GPU 이미지에 드라이버를 넣지 않으므로 컴퓨터의 드라이버가 CUDA 13을 지원해야 한다(580 이상, [9.2절](#92-드라이버)).
 
 - 기반 이미지는 `python:3.12-slim`이다. `.python-version`의 개발 버전 `3.12`와 같다.
 - uv는 Astral이 Docker Hub에 내는 `astral/uv` 이미지에서 실행 파일 `/uv`만 복사한다. 버전은 `0.11.32`로 고정한다. `pyproject.toml`의 빌드 백엔드가 `uv_build>=0.11.0,<0.12`이고, uv는 버전이 맞는 `uv_build`를 내장 백엔드로 직접 빌드하므로 빌드 백엔드를 따로 내려받지 않는다.
-- 빌드 단계는 `pyproject.toml`, `uv.lock`, `.python-version`을 먼저 복사해 `uv sync --locked --no-dev --no-install-project`로 의존성만 설치하고, 그다음 `src/`를 복사해 `uv sync --locked --no-dev --no-editable`로 엔진 패키지를 설치한다. GPU 이미지는 두 명령에 `--extra cnn --extra trees`를 더한다. 의존성 층을 소스 층과 나눠 소스만 바뀌면 의존성 층을 다시 만들지 않게 하기 위해서다.
+- 빌드 단계는 `pyproject.toml`, `uv.lock`, `.python-version`, `rust/`를 먼저 복사해 `uv sync --locked --no-dev --no-install-project --extra native`로 의존성(확장 모듈 포함)만 설치하고, 그다음 `src/`를 복사해 `uv sync --locked --no-dev --no-editable --extra native`로 엔진 패키지를 설치한다. GPU 이미지는 두 명령에 `--extra cnn --extra trees`를 더한다. 의존성 층을 소스 층과 나눠 소스만 바뀌면 의존성 층을 다시 만들지 않게 하기 위해서다.
   - `--locked`: `uv.lock`이 `pyproject.toml`과 맞지 않으면 빌드가 실패한다. 이미지는 잠금 파일대로만 설치한다.
   - `--no-dev`: 개발 의존성(pytest)을 넣지 않는다.
   - `--no-editable`: 엔진 패키지를 가상 환경 안에 복사해 설치한다. 실행 단계에 소스 트리가 없기 때문이다.
@@ -51,7 +56,7 @@
 - 실행 단계는 같은 기반 이미지에 `/opt/venv`만 복사하고 `PATH` 앞에 `/opt/venv/bin`을 둔다. `PYTHONUNBUFFERED=1`로 로그가 바로 나가게 한다.
 - 실행 사용자는 root가 아닌 시스템 사용자 `roboframework`(UID·GID `10001`)다. 홈 디렉터리와 로그인 셸이 없다.
 - `ENTRYPOINT`는 `python -m roboframework.services`이고 기본 `CMD`는 없다. 어느 서비스를 돌릴지는 Compose가 인자로 준다(6절).
-- `.dockerignore`는 모든 파일을 빼고 `pyproject.toml`, `uv.lock`, `.python-version`, `src/roboframework/`만 넣는다(`__pycache__`는 뺀다). 키 파일, `.venv/`, 데스크톱 앱 소스가 컨텍스트에 들어가지 않게 하기 위해서다.
+- `.dockerignore`는 모든 파일을 빼고 `pyproject.toml`, `uv.lock`, `.python-version`, `src/roboframework/`, `rust/`만 넣는다(`__pycache__`와 `rust/target/`은 뺀다). 키 파일, `.venv/`, 데스크톱 앱 소스가 컨텍스트에 들어가지 않게 하기 위해서다.
 
 ## 4. Compose 구성
 
@@ -227,7 +232,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_runner](../../../tests/unit/roboframework/services/test_runner.py) | 5.1 설정 읽기(기본값·환경 변수 값, 잘못된 간격·빈 경로는 `ValueError`), 5.2 서비스 실행(로그와 heartbeat를 남기고 `0`, heartbeat를 쓰지 못하면 `OSError`이지만 할 일이 있으면 계속함, 할 일이 끝나기를 기다림, 할 일이 죽으면 `1`), 5.3 heartbeat(쓰고 읽기, 없는 파일·깨진 내용·시간대 없음·오래됨·미래는 `False`, 두 함수 모두 시간대 없는 `now`는 `ValueError`) |
 | [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함, `run collection`의 설정 오류와 겹쳐 켜기, `status` |
 | [test_gpu_check](../../../tests/unit/roboframework/services/test_gpu_check.py) | 6.1 GPU 확인(하나가 실패해도 모두 함, PyTorch를 먼저 봄, 글과 JSON이 쓸 수 없는 까닭을 알림, `gpu-check`는 모두 GPU를 쓸 때만 `0`). 이 컴퓨터에 NVIDIA 드라이버와 `cnn`·`trees` 묶음이 있으면 진짜 GPU로 둘 다 계산하는지 보고, 없으면 그 테스트만 건너뛴다. |
-| [test_setup_script](../../../tests/unit/roboframework/services/test_setup_script.py) | 9절 환경 확인(빈 Ubuntu, 다 된 Ubuntu, 낮은 드라이버와 옛 GPU, Secure Boot, GPU 없음, 막힌 서버, 키가 출력에 없음, Mac), 9.4 데이터 폴더 채우기(비었음, 옛 경로, `.env` 없음, 있는 폴더는 묻지 않음, 동의 안 함, 터미널 아님, `--json`, 다른 줄 보존, 권한 600), 9.5 설치(동의하면 차례로 하고 적음, 동의 안 하면 아무것도 안 함, 실패하면 멈추고 다음에 지난 일을 보임, docker 그룹 뒤 다시 로그인, 드라이버 뒤 다시 켜기, 터미널 아님과 `--json`은 `2`, 준비된 컴퓨터는 묻지 않음). 명령과 시스템 파일을 가짜로 만들고, 터미널은 의사 터미널(pty)로 만든다. |
+| [test_setup_script](../../../tests/unit/roboframework/services/test_setup_script.py) | 9절 환경 확인(빈 Ubuntu, 다 된 Ubuntu, 낮은 드라이버와 옛 GPU, Secure Boot, GPU 없음, 막힌 서버, 키가 출력에 없음, Mac), 9.4 데이터 폴더 채우기(비었음, 옛 경로, `.env` 없음, 있는 폴더는 묻지 않음, 동의 안 함, 터미널 아님, `--json`, 다른 줄 보존, 권한 600), Rust와 C 링커(없으면 엔진보다 먼저 공식 방법으로 깖, `~/.cargo/bin`의 Rust를 찾음, 낮은 판은 rustup으로만 올림), 9.5 설치(동의하면 차례로 하고 적음, Mac은 Xcode Command Line Tools 뒤에 멈춤, 동의 안 하면 아무것도 안 함, 실패하면 멈추고 다음에 지난 일을 보임, docker 그룹 뒤 다시 로그인, 드라이버 뒤 다시 켜기, 터미널 아님과 `--json`은 `2`, 준비된 컴퓨터는 묻지 않음). 명령과 시스템 파일을 가짜로 만들고, 터미널은 의사 터미널(pty)로 만든다. |
 | [test_collection_settings](../../../tests/unit/roboframework/services/test_collection_settings.py) | 8.1 설정(기본값, 켤 수집, 없는 키와 폴더, 글에 키가 없음) |
 | [test_collection_loop](../../../tests/unit/roboframework/services/test_collection_loop.py) | 8.2~8.4 때와 차례(날이 바뀌는 때, 주말, 밀린 실행, 다시 켜기, 실패와 다시 시도, 묻지 않은 것이 남은 멈춤은 5분 뒤, 급한 수집에 자리 내주기, 종료) |
 | [test_collection_jobs](../../../tests/unit/roboframework/services/test_collection_jobs.py) | 8.3 수집 넷을 실제 수집기와 가짜 공급원으로 돌림(휴장일, 막힌 파일 서버와 ETF 목록, 자정을 넘긴 ETF 목록, 늦게 올라온 원주가, 자정을 넘겨 온 테마·업종 파일을 버림, 종목 목록을 받지 못함, 묻지 않은 ETF가 남은 멈춤은 곧 다시 하고 사용자가 고칠 멈춤은 아님, 종료하면 요청을 보내지 않음, 키가 로그와 파일에 없음) |
@@ -254,6 +259,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | [test_collection_config_uses_the_small_image_without_gpu](../../../tests/integration/test_compose.py#test_collection_config_uses_the_small_image_without_gpu) | 필요 없음 | 4.1절 구성이 수집 이미지를 쓰고 GPU를 요청하지 않으며, 데이터 폴더와 키를 받고 다시 켜는 정책과 사용자를 바꿀 수 있음 |
 | [test_experiments_config_mounts_data_read_only_and_journal_writable](../../../tests/integration/test_compose.py#test_experiments_config_mounts_data_read_only_and_journal_writable) | 필요 없음 | 4.2절 구성이 GPU를 요청하고 데이터와 실험 파일은 읽기 전용, 시도 기록은 쓰기로 붙임 |
 | [test_collection_image_runs_without_gpu_or_training_libraries](../../../tests/integration/test_compose.py#test_collection_image_runs_without_gpu_or_training_libraries) | 필요 없음 | 수집 이미지가 GPU 없이 떠서 `status`를 보이고, PyTorch와 XGBoost가 없음. 서버는 부르지 않는다. |
+| [test_images_carry_the_built_rust_extension_without_rust](../../../tests/integration/test_compose.py#test_images_carry_the_built_rust_extension_without_rust) | 필요 없음 | 수집 이미지와 GPU 이미지 모두 `roboframework._native.NATIVE`가 참이고(경고 없이), 실행 단계에 `cargo`, `rustc`, `cc`, `gcc`가 없음 |
 | [test_services_run_healthy_as_non_root](../../../tests/integration/test_compose.py#test_services_run_healthy_as_non_root) | 필요 | 두 서비스가 root가 아닌 사용자로 `healthy`가 되고 시작 로그를 남김 |
 | [test_libraries_use_the_gpu_in_the_container](../../../tests/integration/test_compose.py#test_libraries_use_the_gpu_in_the_container), [test_gpu_check_fails_loudly_without_a_gpu](../../../tests/integration/test_compose.py#test_gpu_check_fails_loudly_without_a_gpu) | 필요 | 학습 컨테이너 안의 `gpu-check`가 둘 다 GPU를 씀. GPU를 주지 않은 컨테이너의 `gpu-check`는 `1`과 까닭을 냄 |
 | [test_experiments_container_reads_data_and_writes_only_the_journal](../../../tests/integration/test_compose.py#test_experiments_container_reads_data_and_writes_only_the_journal) | 필요 | `/data`와 `/experiments`에 쓰지 못하고 `/journal`에 쓴 파일의 주인이 이 사용자이며 실험 명령이 뜸 |
@@ -424,14 +430,19 @@ bash deploy/setup.sh install  # 확인한 뒤 설치할 명령을 보여 주고,
 | `docker_boot` | 컴퓨터를 켤 때 Docker가 켜지는지 | 건너뜀 | `systemctl enable` |
 | `toolkit` | NVIDIA Container Toolkit이 있고 Docker에 연결되었는지 | 건너뜀 | [공식 apt 저장소](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)와 `nvidia-ctk` |
 | `gpu_container` | 컨테이너 안에서 `nvidia-smi`가 되는지 | 건너뜀 | 시험 이미지(`ubuntu:24.04`)를 받아 돌려 봄 |
+| `linker` | C 링커(`cc`)가 있는지 | Xcode Command Line Tools가 있는지(`xcode-select -p`) | 배포판의 apt(`build-essential`), Mac은 `xcode-select --install` |
+| `rust` | `rustc` 1.85 이상과 `cargo`가 있는지(`~/.cargo/bin`도 본다) | 같음 | [공식 rustup](https://rustup.rs) 설치 스크립트. 낮은 판을 rustup으로 깔았으면 `rustup update stable` |
 | `uv` | 있는지 | 있는지 | [공식 설치 스크립트](https://docs.astral.sh/uv/getting-started/installation/) |
 | `libomp` | 건너뜀. 필요한 것이 XGBoost에 들어 있다. | 있는지([엔진 설계 1.1절](Engine.md#11-xgboost)) | Homebrew |
-| `engine` | 아래의 묶음이 `.venv`에 깔려 있는지 | 같음 | `uv sync` |
+| `engine` | 아래의 묶음과 Rust 확장 모듈이 `.venv`에 깔려 있는지 | 같음 | `uv sync`. `rust`나 `linker`가 되지 않았으면 그것을 먼저 하라고 적는다. |
 | `disk` | 남은 공간 40GB(GPU가 없으면 10GB). 어림이다. | 10GB | 없음 |
 | `env_file` | 필요한 변수의 이름이 채워졌는지. 다른 사용자가 읽을 수 있으면 경고 | 같음 | 없으면 `.env.example`을 복사하기([9.4](#94-데이터-폴더-채우기)) |
 | `data_dir` | 데이터 폴더가 절대 경로이고 있으며 쓸 수 있는지. 수집 컨테이너의 사용자가 주인과 다르면 경고 | 있고 쓸 수 있는지 | 저장소의 `private/data`로 채우기([9.4](#94-데이터-폴더-채우기)) |
 | `server_kis`, `server_portal`, `server_master` | 한국투자증권, 공공데이터포털, 테마 파일 서버에 닿는지 | 같음 | 없음 |
 
+- **Rust는 개발에 꼭 필요하다**(E611). `dev` 그룹에 Rust 확장 모듈이 있어 `uv sync`가 빌드하기 때문이다([엔진 설계 1절](Engine.md#1-프로젝트-구성)). 그래서 `rust`와 `linker`는 `engine`보다 먼저 설치하는 단계이고, 둘 중 하나라도 되지 않았으면 `engine`의 설명에 그것부터 하라고 적는다. 스크립트는 `~/.cargo/bin`을 `PATH`에 더해, 방금 rustup으로 깐 Rust도 찾는다.
+- rustup 설치 명령은 공식 문서의 기본 그대로(`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)다. 설치 중에 기본 설치를 고르라고 묻는다. `--no-modify-path`를 쓰지 않으므로 rustup이 셸 설정 파일에 `PATH`를 더하고, 새로 연 터미널에서 `cargo`가 보인다. 배포판 apt로 깐 낮은 `rustc`만 있으면 설치 명령을 주지 않고 rustup으로 바꾸라고 할 일을 적는다. 둘이 함께 있으면 어느 것이 쓰이는지 헷갈리기 때문이다.
+- Mac의 `xcode-select --install`은 설치 창을 띄우고 바로 끝난다. 창에서 설치를 마친 뒤에 다음 단계가 되므로, `install`은 이 단계 뒤에 멈추고 창을 마친 뒤 다시 하라고 알린다([9.5](#95-설치)).
 - 엔진의 설치 묶음은 환경에 맞게 고른다. 쓸 수 있는 NVIDIA GPU가 있는 Ubuntu와 Mac은 `--extra cnn --extra trees`, 그런 GPU가 없는 Ubuntu는 `--extra cnn-cpu --extra trees`다([엔진 설계 1.2절](Engine.md#12-pytorch)).
 - 컨테이너 없이 개발만 할 때는 Docker와 NVIDIA Container Toolkit이 없어도 된다. 이때도 둘은 없다고 나오고 종료 코드는 `1`이다.
 - 키의 값은 비었는지만 보고 어디에도 출력하지 않는다. 서버에는 키를 보내지 않고 머리 정보만 묻는다(`HEAD`). 테마 파일 서버가 막혔으면 다른 네트워크를 권한다.
@@ -500,7 +511,8 @@ bash deploy/setup.sh install  # 확인한 뒤 설치할 명령을 보여 주고,
 6. 명령 하나가 실패하면 `실패: <명령>`과 `여기서 멈췄다. ...`를 쓰고 그 뒤 단계를 하지 않으며 `1`로 끝난다.
 7. 모두 마치면 `설치를 마쳤다. 다시 확인한다.`를 쓰고 처음부터 다시 확인해 목록을 쓴다. 다시 로그인(docker 그룹)이나 다시 켜기(드라이버)가 남으면 그 뒤에 `install`을 다시 하면 남은 것부터 한다고 쓰고 `3`으로 끝난다.
 
-- **이미 된 것은 건너뛴다.** 단계는 확인에서 `missing`인 것만이므로, 다시 하면 남은 것만 한다. 드라이버는 늘 마지막 단계다. 컨테이너의 GPU 시험은 드라이버, docker 그룹, Toolkit이 된 뒤에야 단계에 들어오므로 다시 켜거나 다시 로그인한 뒤의 `install`이 한다.
+- **이미 된 것은 건너뛴다.** 단계는 확인에서 `missing`인 것만이므로, 다시 하면 남은 것만 한다. 차례는 curl, Docker, docker 그룹, Docker 켜기, Toolkit, C 링커, Rust, uv, libomp, 엔진, 컨테이너의 GPU 시험이고 드라이버는 늘 마지막 단계다.
+- Mac에서 C 링커(Xcode Command Line Tools) 단계를 하면 설치 창을 마칠 때까지 기다려야 하므로 그 뒤 단계를 하지 않고, 창을 마친 뒤 `install`을 다시 하라고 쓰고 `1`로 끝난다. 컨테이너의 GPU 시험은 드라이버, docker 그룹, Toolkit이 된 뒤에야 단계에 들어오므로 다시 켜거나 다시 로그인한 뒤의 `install`이 한다.
 - **한 일을 적는다.** 단계마다 `<시각> <단계> <done|failed> <부팅 번호>` 한 줄을 `${XDG_STATE_HOME:-~/.local/state}/roboframework/setup-install.log`에 더한다. 부팅 번호는 Linux의 `/proc/sys/kernel/random/boot_id`다. 적지 못해도 설치는 계속한다.
 - **다시 켜기를 안다.** 이 기록에 이번 부팅에서 마친 `driver`가 있으면, 확인이 드라이버를 `waiting`("이 스크립트로 설치했고 아직 다시 켜지 않음")으로 두고 `restart`를 `reboot`로 한다. 다시 켜면 부팅 번호가 바뀌어 9.2절대로 다시 본다.
 - 키의 값은 설치에서도 출력하지 않는다.

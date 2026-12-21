@@ -163,6 +163,8 @@ def _install_all(computer: Computer, gpu: str = "NVIDIA GeForce RTX 4090, 595.71
     computer.command("nvidia-ctk", "echo 'NVIDIA Container Toolkit CLI version 1.20.3'")
     computer.file("etc/docker/daemon.json", '{"runtimes": {"nvidia": "nvidia-container-runtime"}}')
     computer.command("uv", "echo 'uv 0.13.17'")
+    _install_rust(computer)
+    _free_disk(computer, 100)
     owner = computer.data_dir.stat()
     computer.write_env(
         {
@@ -171,6 +173,28 @@ def _install_all(computer: Computer, gpu: str = "NVIDIA GeForce RTX 4090, 595.71
             **SECRETS,
         }
     )
+
+
+def _free_disk(computer: Computer, gigabytes: int) -> None:
+    """이 컴퓨터의 실제 남은 공간과 상관없이 df가 gigabytes만큼 남았다고 답하게 한다."""
+    # 진짜 df를 가리키는 링크를 먼저 지운다. 그대로 쓰면 링크를 따라가 진짜 파일을 덮는다.
+    (computer.bin / "df").unlink()
+    kilobytes = gigabytes * 1024 * 1024
+    computer.command(
+        "df", f"echo 'Filesystem 1024-blocks Used Available Capacity Mounted'; "
+        f"echo 'fake {kilobytes * 2} {kilobytes} {kilobytes} 50% /'"
+    )
+
+
+def _install_rust(computer: Computer, version: str = "1.92.0", folder: Path | None = None) -> None:
+    """C 링커와 rustup으로 깐 Rust를 둔다. folder를 주면 rustc와 cargo를 거기에 둔다."""
+    computer.command("cc", "echo 'cc (Ubuntu 13.3.0) 13.3.0'")
+    computer.command("xcode-select", "echo /Library/Developer/CommandLineTools")
+    for name, body in (("rustc", f"echo 'rustc {version} (abc 2026-01-01)'"), ("cargo", "echo cargo")):
+        computer.command(name, body)
+        if folder is not None:
+            folder.mkdir(parents=True, exist_ok=True)
+            (computer.bin / name).rename(folder / name)
 
 
 def test_new_ubuntu_shows_every_step_and_changes_nothing(ubuntu: Computer) -> None:
@@ -184,7 +208,7 @@ def test_new_ubuntu_shows_every_step_and_changes_nothing(ubuntu: Computer) -> No
     text = ubuntu.run()
 
     assert (found["code"], found["ready"], found["platform"]) == (1, False, "ubuntu")
-    order = "docker docker_access docker_boot toolkit uv engine driver"
+    order = "docker docker_access docker_boot toolkit linker rust uv engine driver"
     assert found["order"] == order.split()
     assert "Suites: noble" in "\n".join(found["steps"]["docker"]["commands"])
     assert found["steps"]["docker"]["needs_admin"] and not found["steps"]["uv"]["needs_admin"]
@@ -305,6 +329,7 @@ def test_checking_the_engine_downloads_no_python(ubuntu: Computer) -> None:
     @doc: knowledge/semantic/design/Deploy.md#91-확인하는-것
     """
     ubuntu.command("uv", '[ "$1" != sync ] || [ "$UV_PYTHON_DOWNLOADS" = never ]')
+    _install_rust(ubuntu)
 
     assert ubuntu.check()["status"]["engine"] == "ok"
 
@@ -423,6 +448,7 @@ def test_mac(tmp_path: Path) -> None:
     mac.command("sw_vers", "echo 26.6")
     mac.command("brew", "exit 0")
     mac.command("uv", 'if [ "$1" = sync ]; then exit 1; else echo uv; fi')
+    _install_rust(mac)
 
     found = mac.check()
     assert found["platform"] == "mac" and found["order"] == ["libomp", "engine"]
@@ -769,3 +795,84 @@ def test_install_on_a_ready_computer_asks_nothing(ubuntu: Computer) -> None:
 
     assert ubuntu.code == 0
     assert "모두 준비되었다" in screen and "이대로 할까" not in screen
+
+
+def test_rust_and_linker_come_before_the_engine(ubuntu: Computer) -> None:
+    """Rust와 C 링커가 없으면 공식 방법으로 까는 단계를 엔진보다 먼저 두고, 엔진은 그것부터 하라고 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#91-확인하는-것
+    """
+    _install_all(ubuntu)
+    for name in ("cc", "rustc", "cargo"):
+        (ubuntu.bin / name).unlink()
+
+    found = ubuntu.check()
+
+    assert found["order"] == ["linker", "rust", "engine"]
+    assert found["steps"]["linker"]["commands"] == [
+        "sudo apt-get update",
+        "sudo apt-get install -y build-essential",
+    ]
+    assert found["steps"]["rust"]["commands"] == [
+        "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
+    ]
+    assert not found["steps"]["rust"]["needs_admin"]
+    assert "Rust와 C 링커를 먼저" in found["checks"]["engine"]["detail"]
+    assert not any(line.startswith("uv sync") for line in _called(ubuntu))
+
+
+def test_rust_in_the_cargo_folder_is_found(ubuntu: Computer) -> None:
+    """PATH에 없어도 rustup이 기본으로 까는 ~/.cargo/bin의 Rust를 찾는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#91-확인하는-것
+    """
+    _install_all(ubuntu)
+    _install_rust(ubuntu, folder=ubuntu.home / ".cargo" / "bin")
+
+    found = ubuntu.check()
+
+    assert found["status"]["rust"] == "ok" and found["ready"]
+    assert found["checks"]["rust"]["detail"] == "rustc 1.92"
+
+
+def test_old_rust_is_updated_only_through_rustup(ubuntu: Computer) -> None:
+    """낮은 Rust는 rustup이 있으면 rustup으로 올리고, 배포판으로 깔았으면 할 일만 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#91-확인하는-것
+    """
+    _install_all(ubuntu)
+    _install_rust(ubuntu, version="1.75.0")
+
+    found = ubuntu.check()
+    assert found["status"]["rust"] == "action" and "rust" not in found["steps"]
+    assert "sudo apt-get remove rustc cargo" in found["checks"]["rust"]["action"]
+
+    ubuntu.command("rustup", "exit 0")
+    found = ubuntu.check()
+    assert found["steps"]["rust"]["commands"] == ["rustup update stable", "rustup default stable"]
+
+
+def test_mac_install_stops_after_the_command_line_tools(tmp_path: Path) -> None:
+    """Mac에서 Xcode Command Line Tools 창을 띄우면 그 뒤를 하지 않고 창을 마친 뒤 다시 하라고 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#95-설치
+    """
+    mac = Computer(tmp_path)
+    mac.command("uname", 'if [ "$1" = -m ]; then echo arm64; else echo Darwin; fi')
+    mac.command("sw_vers", "echo 26.6")
+    mac.command("brew", 'if [ "$1" = list ]; then echo "libomp 21.1.0"; fi')
+    mac.command("uv", 'if [ "$1" = sync ]; then exit 1; else echo uv; fi')
+    _install_rust(mac)
+    mac.command("xcode-select", 'if [ "$1" = -p ]; then exit 2; fi')
+    mac.write_env({"ROBOFRAMEWORK_DATA_DIR": str(mac.data_dir), **SECRETS})
+
+    found = mac.check()
+    assert found["order"] == ["linker", "engine"]
+    assert found["steps"]["linker"]["commands"] == ["xcode-select --install"]
+
+    screen = mac.run_on_terminal("y", "install")
+
+    assert mac.code == 1, screen
+    assert "xcode-select --install" in _called(mac)
+    assert "창에서 설치를 마친 뒤" in screen
+    assert not any(line.startswith("uv sync --locked") for line in _called(mac))

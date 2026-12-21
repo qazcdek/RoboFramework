@@ -4,11 +4,7 @@
 
 ## 맡긴 일
 
-### M2-T12 → infra
-- 목표: 개발할 때 Rust를 필수로 두기로 했으니(E611), 새 컴퓨터의 확인·설치(`setup.sh`)와 Docker 이미지가 Rust 확장 모듈을 빌드하게 한다.
-- 범위: infra의 쓰는 곳 안에서 `Deploy.md`를 먼저 고치고 `deploy/setup.sh`, `deploy/Dockerfile`과 그 테스트를 고친다. engine이 정한 빌드(`Native.md`): 따로 된 배포판 `rust/`(maturin, PyO3 0.30.1, abi3-py312), 묶음 `native`, `dev` 그룹에도 들어 있음, rustc 1.85 이상, C 링커 필요, 실행 단계에는 Rust가 필요 없음.
-- 완료 조건: (1) `setup.sh`가 Rust 도구(`rustc`, `cargo`; `~/.cargo/bin`도 봄)와 C 링커를 확인하고, 없으면 공식 방법(rustup, `--no-modify-path`는 쓰지 않고 공식 기본)으로 설치하는 명령을 보여 주며 `install`에서 동의를 받아 설치한다. Mac은 Xcode Command Line Tools와 rustup이다. `engine` 확인과 그 설치 명령이 Rust가 없으면 먼저 Rust를 안내한다. (2) Docker의 GPU 이미지와 수집 이미지가 빌드 단계에서 rustup과 C 링커로 `--extra native`를 빌드하고, 실행 단계에는 확장 파일만 들어간다. 컨테이너 안에서 `roboframework._native.NATIVE`가 참이라는 통합 테스트가 있다. (3) Docker 통합 테스트(`ROBOFRAMEWORK_DOCKER_TESTS=1`)가 통과한다. 진짜 수집 컨테이너와 그 이미지 태그는 건드리지 않는다. (4) `projinit check`가 모두 통과한다.
-- 참고: E605, E611, S36, `Native.md`, `Deploy.md` 3, 9, 9.5절.
+없음
 
 ## 공유 요약
 

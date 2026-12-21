@@ -835,12 +835,15 @@
 - 2026-12-21: engine이 Rust 확장 모듈과 `QuoteColumns`를 보고했다(E609). 300종목·250일 한 번에 67ms에서 3ms다. 평가자가 수락 권고하고(E610) 사용자가 구조와 개발 때 Rust 필수를 정해(E611) 수락했다(E612). `setup.sh`와 Docker를 infra에, `DailySeries`의 비공개 생성 경로를 models에 맡겼다(E613). 그다음 backtest가 `QuoteHistory`에서 쓴다.
 - 2026-12-21: models가 `DailySeries._from_window`를 만들고(E616) 평가자가 수락 권고해(E617) 수락했다(E618). backtest의 읽는 곳에 Rust 쪽 파일을 더하고 `QuoteHistory`에서 쓰는 일을 맡겼다(E619).
 - 2026-12-21: backtest가 `QuoteHistory`를 `QuoteColumns`로 바꾸고(E621) 평가자가 수락 권고해(E622) 수락했다(E623). 가짜 시세에서 6.05초가 0.68초(Rust), 1.65초(Python 대체)다. infra의 Rust 빌드와 `setup.sh`도 수락 권고되어 사용자 확인을 기다린다.
+- 2026-12-21: infra가 두 Docker 이미지에 Rust 확장 빌드를, `setup.sh`에 Rust와 C 링커의 확인과 설치를 더했다(E620). 사용자가 `--json` 항목을 확정해(E624) 수락했다(E625). 디스크는 27GB가 남았고 사용자가 지금 정리하지 않기로 했다.
 
 ### 결정 사항
 - 느린 순수 계산만 Rust로 옮기고 Python 인터페이스를 지킨다(사용자 결정, E601).
 - Rust는 rustup으로 설치하고 PyO3·maturin으로 Python 확장 모듈을 만든다. 시세 저장·묶음을 먼저, 통계량 계산을 다음에 옮긴다(사용자 결정, E605).
 - Rust 확장은 따로 된 배포판 `roboframework-native`로 두고 엔진은 `roboframework._native`에서만 가져온다. 개발할 때 Rust를 필수로 두고 `setup.sh`가 설치한다(사용자 결정, E611).
 - 빌드 세부와 품질 도구는 잠정 결정이다(R25, R26).
+- `setup.sh --json`에 `linker`와 `rust` 항목을 더하고 설치 차례를 C 링커 → Rust → uv → 엔진으로 한다(사용자 결정, E624).
+- Rust 설치의 세부는 잠정 결정이다(R29).
 
 ### 변경 파일
 - `knowledge/prospective/Roadmap.md`, `knowledge/episodic/Ongoing.md`, `knowledge/episodic/Events-M2.md`
