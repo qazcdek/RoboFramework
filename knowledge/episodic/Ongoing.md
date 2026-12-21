@@ -833,6 +833,7 @@
 - 2026-12-21: 사용자가 rustup과 PyO3·maturin, 시세 저장·묶음부터 옮기는 순서를 정했다(E605). 시스템 구조의 기술 스택과 S36에 적었다.
 - 2026-12-21: 리드가 rustup으로 Rust를 사용자 폴더에 설치했다(rustc 1.100.1). engine 역할에 `rust/`와 확장 모듈을 더하고 사용자에게 알렸다(E607). 첫 단계를 engine에 맡겼다(E608).
 - 2026-12-21: engine이 Rust 확장 모듈과 `QuoteColumns`를 보고했다(E609). 300종목·250일 한 번에 67ms에서 3ms다. 평가자가 수락 권고하고(E610) 사용자가 구조와 개발 때 Rust 필수를 정해(E611) 수락했다(E612). `setup.sh`와 Docker를 infra에, `DailySeries`의 비공개 생성 경로를 models에 맡겼다(E613). 그다음 backtest가 `QuoteHistory`에서 쓴다.
+- 2026-12-21: models가 `DailySeries._from_window`를 만들고(E616) 평가자가 수락 권고해(E617) 수락했다(E618). backtest의 읽는 곳에 Rust 쪽 파일을 더하고 `QuoteHistory`에서 쓰는 일을 맡겼다(E619).
 
 ### 결정 사항
 - 느린 순수 계산만 Rust로 옮기고 Python 인터페이스를 지킨다(사용자 결정, E601).

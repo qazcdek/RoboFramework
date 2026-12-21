@@ -71,6 +71,11 @@ src/roboframework/features/
 - 타입이 틀리면 `TypeError`. 길이가 다르거나, 날짜가 늘어나지 않거나, 종가와 거래량 가운데 하나만 `None`이거나, 값이 0 이하이면 `ValueError`다. 거래가 없던 날을 앞 종가와 거래량 0으로 채운 자료가 섞이지 않게 하기 위해서다.
 - 거래가 없던 날은 행을 빼도 되고 `None`으로 넣어도 된다. 계산 결과는 같다. 다만 배율이 1이 아닌 날은 거래가 없었어도 행을 넣어야 한다.
 - **시세를 받지 못한 날과 거래가 없던 날을 구분하지 못한다.** 받지 못한 날이 남은 기간은 부르는 쪽이 넣지 않는다.
+- **검사를 마친 값으로 만드는 비공개 길**(E611, [Rust 확장 모듈 설계 5.2절](Native.md#52-window)): `DailySeries._from_window(window, *, trading_days, share_factors=None)`. 엔진 안에서만 쓴다(backtest의 `QuoteHistory`).
+  - `window`는 `QuoteColumns.window`가 내는 한 열 `(열 번호, 행, 종가, 거래량, 시가, 고가, 저가)` 그대로다. 열 번호는 쓰지 않는다(종목과 짝짓는 일은 부르는 쪽). 행은 날 번호의 튜플이고, 다섯 값은 행마다 하나인 `float | None` 튜플이거나 시가·고가·저가가 통째로 `None`이다.
+  - `trading_days`는 날 번호로 가리키는 시장의 거래일(`trading_days[i]`가 i번째 날), `share_factors`는 배율이 1이 아닌 날 번호마다의 `Fraction`이다. 없는 날은 1이다.
+  - `window`가 이미 [같은 검사](Native.md#52-window)를 했으므로 값을 다시 바꾸거나 검사하지 않고 그대로 담는다. 배율만 `Fraction`이고 0보다 큰지 본다(틀리면 `TypeError`, `ValueError`). 행이 늘어나지 않거나 거래일의 범위 밖이면 그대로 받아 쓰므로 부르는 쪽이 지킨다.
+  - 같은 시세면 위 생성자로 만든 것과 같은 객체(`==`)다. 공개 생성자와 그 검사는 바뀌지 않는다.
 
 아래 함수는 시장의 거래일 `trading_days`를 함께 받는다. 종목마다 자기 거래일을 세면 거래정지가 있던 종목만 다른 기간을 재게 되기 때문이다. 종목의 날짜가 `trading_days`에 없으면 `ValueError`다. 종목은 모두 한 시장이어야 하고 어기면 `ValueError`다. 이 검사와 거래일에 맞추는 일은 `past`와 `future`가 함께 쓰는 [Calendar](../../../src/roboframework/features/series.py#Calendar), [AlignedSeries](../../../src/roboframework/features/series.py#AlignedSeries), [align_all](../../../src/roboframework/features/series.py#align_all)이 한다. 셋은 패키지 안에서만 쓰고 패키지 루트가 내보내지 않는다.
 

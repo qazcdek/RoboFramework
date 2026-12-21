@@ -64,6 +64,47 @@ class DailySeries:
         if any(values is not None for values in given.values()):
             self._check_full_bars()
 
+    @classmethod
+    def _from_window(
+        cls,
+        window: tuple[
+            int,
+            tuple[int, ...],
+            tuple[float | None, ...],
+            tuple[float | None, ...],
+            tuple[float | None, ...] | None,
+            tuple[float | None, ...] | None,
+            tuple[float | None, ...] | None,
+        ],
+        *,
+        trading_days: Sequence[date],
+        share_factors: Mapping[int, Fraction] | None = None,
+    ) -> "DailySeries":
+        """QuoteColumns.window가 검사를 마친 한 열로 만든다. 값을 다시 바꾸거나 검사하지 않는다.
+
+        @doc: knowledge/semantic/design/Features.md#31-dailyseries
+        """
+        _, rows, closes, volumes, opens, highs, lows = window
+        factors = {} if share_factors is None else share_factors
+        for factor in factors.values():
+            if not isinstance(factor, Fraction):
+                raise TypeError(f"share factor must be Fraction, got {type(factor).__name__}")
+            if factor.numerator <= 0:
+                raise ValueError(f"share factor must be positive, got {factor}")
+        one = Fraction(1)
+        series = object.__new__(cls)
+        for name, value in (
+            ("days", tuple(trading_days[row] for row in rows)),
+            ("closes", closes),
+            ("volumes", volumes),
+            ("share_factors", tuple(factors.get(row, one) for row in rows)),
+            ("opens", opens),
+            ("highs", highs),
+            ("lows", lows),
+        ):
+            object.__setattr__(series, name, value)
+        return series
+
     def _check_full_bars(self) -> None:
         if self.opens is None or self.highs is None or self.lows is None:
             raise ValueError("opens, highs and lows must be all given or all None")

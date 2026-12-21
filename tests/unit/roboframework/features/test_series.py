@@ -4,7 +4,7 @@
 """
 
 from dataclasses import FrozenInstanceError
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from typing import Any
@@ -128,3 +128,78 @@ class TestFullBars:
     def test_rejects_wrong_prices(self, prices: dict[str, Any], message: str) -> None:
         with pytest.raises(ValueError, match=message):
             DailySeries(**_fields(**prices))
+
+
+class TestFromWindow:
+    """DailySeries._from_window: QuoteColumns.window의 한 열로 같은 객체를 만든다.
+
+    @doc: knowledge/semantic/design/Features.md#31-dailyseries
+    """
+
+    DAYS = [date(2024, 1, 1) + timedelta(days=offset) for offset in range(8)]
+
+    def _columns(self):  # type: ignore[no-untyped-def]
+        from roboframework._native_fallback import QuoteColumns
+
+        columns = QuoteColumns(len(self.DAYS))
+        first, second = columns.add_column(), columns.add_column()
+        for position, (close, volume) in enumerate(
+            [(100.5, 10.0), (101.0, 12.0), (0, 0), (99.25, 7.0), (98.0, 3.0), (97.5, 1.0),
+             (0, 0), (96.0, 5.0)]
+        ):
+            if close:
+                columns.put(first, position, close, volume)
+                columns.put_bars(first, position, close, close + 1, close - 1)
+        # 거래가 없던 날의 배율 표시도 행이 된다.
+        columns.mark_factor(first, 2)
+        columns.put(second, 5, 50.0, 2.0)
+        columns.put_bars(second, 5, 50.0, 51.0, 49.0)
+        return columns
+
+    @pytest.mark.parametrize("full_bars", [False, True])
+    def test_same_as_constructor(self, full_bars: bool) -> None:
+        columns = self._columns()
+        factors = {2: Fraction(2)}
+        for window in columns.window(1, 8, full_bars=full_bars):
+            index, rows, closes, volumes, opens, highs, lows = window
+            made = DailySeries._from_window(
+                window,
+                trading_days=self.DAYS,
+                share_factors=factors if index == 0 else None,
+            )
+
+            def decimals(values):  # type: ignore[no-untyped-def]
+                return None if values is None else [
+                    None if value is None else Decimal(repr(value)) for value in values
+                ]
+
+            expected = DailySeries(
+                days=[self.DAYS[row] for row in rows],
+                closes=decimals(closes),
+                volumes=decimals(volumes),
+                share_factors=[
+                    factors.get(row, Fraction(1)) if index == 0 else Fraction(1) for row in rows
+                ],
+                opens=decimals(opens),
+                highs=decimals(highs),
+                lows=decimals(lows),
+            )
+            assert made == expected
+            assert type(made) is DailySeries
+
+    def test_first_column_rows(self) -> None:
+        window = self._columns().window(0, 8)[0]
+        made = DailySeries._from_window(window, trading_days=self.DAYS)
+        assert made.days == tuple(self.DAYS[row] for row in (0, 1, 2, 3, 4, 5, 7))
+        assert made.closes[2] is None and made.volumes[2] is None
+        assert made.opens is None
+        assert set(made.share_factors) == {Fraction(1)}
+
+    def test_rejects_bad_share_factor(self) -> None:
+        window = self._columns().window(0, 8)[0]
+        with pytest.raises(TypeError):
+            DailySeries._from_window(window, trading_days=self.DAYS, share_factors={2: 2})
+        with pytest.raises(ValueError):
+            DailySeries._from_window(
+                window, trading_days=self.DAYS, share_factors={2: Fraction(-1)}
+            )

@@ -2126,3 +2126,27 @@
   - 날짜: 2026-12-21
   - 작업: M2-T12
   - 주체: 리드 → infra
+- E614 보고: M2-T12 models가 `_native_fallback.py`와 `Native.md`를 읽을 수 없어 막힘으로 올렸다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: models → 리드
+- E615 사용자에게 알림: models의 읽는 곳에 `src/roboframework/_native.py`, `_native_fallback.py`, `Native.md`를 더했다. `DailySeries`의 비공개 생성 경로를 Rust 함수가 내는 행에 맞추려면 읽어야 하기 때문이다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → 사용자
+- E616 보고: M2-T12 models가 `DailySeries._from_window(window, *, trading_days, share_factors=None)`를 만들어 `QuoteColumns.window`의 한 열을 다시 바꾸거나 검사하지 않고 받게 했다. 공개 생성자는 그대로다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: models → 리드
+- E617 보고: 평가자가 M2-T12 models의 `DailySeries._from_window`를 수락 권고했다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: evaluator → 리드
+- E618 수락: M2-T12 models의 `DailySeries._from_window`. 검사 범위는 잠정 결정 R27이다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → models
+- E619 맡김: M2-T12의 `QuoteHistory`가 `QuoteColumns`와 `_from_window`를 쓰게 하는 일을 backtest에 맡겼다. backtest의 읽는 곳에 `_native.py`, `_native_fallback.py`, `Native.md`를 더했다.
+  - 날짜: 2026-12-21
+  - 작업: M2-T12
+  - 주체: 리드 → backtest
