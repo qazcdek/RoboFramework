@@ -4,26 +4,23 @@
 
 ## 맡긴 일
 
-### M2-T8 → models
-- 목표: 3층 만드는 순서 1(`Portfolio.md` 11.9). 사용자가 확정한 모양(E726)대로 `AllocationInputs`, `AllocationDecision`, `AllocationRule`(추상 클래스, `decide`), `EqualWeightRule`, `InverseVolatilityRule`을 만든다(11.1~11.3).
-- 범위: models의 쓰는 곳 안에서 `models/`에 새 모듈(예: `models/allocation_layer.py`)과 그 테스트를 만든다. 설계는 `Portfolio.md` 11절이 이미 정본이다(고칠 곳만 맞춤). 같은 시간에 backtest가 이 모양을 약속 삼아 여러 포트폴리오 백테스트를 만든다. I64의 `screening.py` 변경은 작업 트리에 그대로 두고 건드리지 않는다.
-- 완료 조건: (1) 11.1의 입력(포트폴리오마다 명세·맡긴 비중·지금 하이퍼파라미터·밝힌 하이퍼파라미터, 현금, 시장 상태 셋, 무위험, 비용, 놀람)과 11.2의 출력(비중과 현금 Decimal 합 1, 포트폴리오마다 하이퍼파라미터, 밝히지 않은 이름은 가림)과 검사. (2) 단순 규칙 둘: 같은 비중, 변동성에 반비례한 비중(명세의 변동성), 현금 0(S35, R43), 하이퍼파라미터는 지금 값 그대로. (3) 테스트: 합이 늘 1, 현금이 음수가 아님, 이름과 자리를 바꿔도 같은 결정(11.1의 원칙), 가림. (4) 모양이 설계와 달라지면 보고 본문에 적는다. (5) `projinit check`가 모두 통과한다(I64로 깨진 실험 테스트 하나는 알려진 것이니 그것만 빼고 본다).
-- 참고: E726, E723, S34, S35, R43, `Portfolio.md` 6.2, 7, 11절.
-- 고칠 점: (가) `models/allocation_layer.py`의 `report_volatility`가 고른 뒤의 날 수를 `after_choice` 맨 위의 `day_count`로 보는데, 실제 명세(`backtest/portfolio_report.py`의 `_periods`)는 `after_choice = {"all": {...}, "recent_252": {...}, "recent_60": {...}}`이고 `day_count`는 각 창 안에만 있어 늘 고르기 전의 변동성을 쓴다. `after_choice["all"]["day_count"]`(또는 `recent_60`의 `day_count`)로 본다. (나) 테스트의 `_report`가 실제 명세의 창 모양을 쓰게 고쳐 (가)를 잡는 테스트가 되게 한다. 고친 뒤 `projinit check`(알려진 I64 실패 하나는 뺌)를 보고에 적는다(E737).
-
-### M2-T10 → backtest
-- 목표: I64의 backtest 몫. models가 만든 두 단계 판정(E731, 작업 트리에 있음: `CandidateResult.judged_t`·`p_value`·`is_strong`, `passes`가 이제 기본 지표를 뺀 예측력, `weak_pool(screening, tested, *, q=0.2, pool=(), overlaps=None)`, `explore_candidates(…, pool=None)`, `POOL_Q`)을 실험 쪽과 숙제에 잇는다. 사용자 결정 E730(S40): 숙제의 알파 칸은 약한 알파 풀에서 여러 개를 한꺼번에 넣어 실험한다.
-- 범위: backtest의 쓰는 곳 안에서 `Experiments.md` 5.4절과 `ExperimentsHomework.md`(5.4절 알파를 실험에 넣는 규칙, 8·9절의 판정 지표)를 먼저 고치고 `experiments/screening.py`, `experiments/homework.py`, `experiments/cli.py`와 그 테스트를 고친다. models의 파일은 고치지 않는다.
-- 완료 조건: (1) `screen`·`screenings`의 출력이 강한 알파(`strong`)와 약한 알파 풀(`pool`)을 따로 보이고, 탐색(`explored`)은 둘 다 아닌 것에서 고른다. `explore`가 검사 결과를 다시 세울 때 `adjusted_power`와 `adjusted_halves`를 함께 세워 새 판정이 맞게 돌게 한다. 알려진 실패(`test_exploration_is_recorded_and_marked`)가 풀린다. (2) 풀은 검사마다의 결과로 쌓이고(이미 풀에 든 알파와의 겹침을 넘김), 숙제 폴더나 검사 기록에 남는다(모양을 정해 보고 본문에 적는다). (3) 숙제의 알파 칸: 풀에서 아직 실험에 넣지 않은 알파를 겹침이 작은 순서로 여러 개(권장 최대 5개, 계획 파일의 값) 1위 실험에 한꺼번에 더한다. 풀이 비면 탐색한 것, 그것도 없으면 모델 변형. 4주 점검의 알파 지표(넘은 비율 등)는 강한 알파와 풀을 따로 센다. (4) 테스트와 `projinit check`가 모두 통과한다. 진짜 `private/`에 시도를 더하지 않는다.
-- 참고: E730, S40, E731, E728, E699, `Models.md` 13.12절, `ExperimentsHomework.md` 5, 8, 9절.
+### I64 → models
+- 목표: 사용자 결정 E744(S41). 약한 알파 풀에 넣을 때 이미 풀에 든 알파와의 겹침을 다시 잰다. 지금 `weak_pool`은 같은 검사 안의 값 상관만 알고, 다른 검사에서 풀에 든 알파와는 상관을 몰라 0으로 본다.
+- 범위: models의 쓰는 곳 안에서 `Models.md` 13.12절을 먼저 고치고 `models/screening.py`와 그 테스트를 고친다.
+- 완료 조건: (1) `screen_alphas`가 비교용 알파(이미 풀에 든 알파의 정의)를 받아, 그 값을 같은 날들로 계산해 후보와의 값 순위 상관만 잰다. 비교용 알파는 후보가 아니어서 판정·시도 수 M·탐색에 들지 않는다. (2) 검사 결과에 후보와 비교용 알파의 상관이 남아, `weak_pool`이 따로 `overlaps`를 받지 않아도 그 상관으로 |ρ| ≥ 0.7인 후보를 뺀다. 비교용 알파를 계산할 수 없으면(자료 부족 등) 그 사실을 결과에 남긴다. (3) 테스트: 앞선 검사의 풀 알파와 같은 값을 가진 새 후보가 풀에 들지 않음, 비교용 알파가 M을 바꾸지 않음. (4) 새 인자와 결과 모양을 보고 본문에 적는다. 실험 쪽(`experiments/screening.py`가 풀의 정의를 넘기는 일)은 backtest가 다음에 한다. (5) `projinit check`가 모두 통과한다.
+- 참고: E744, S41, E743, `Models.md` 13.12절.
 
 ### M2-T8 → backtest
-- 목표: 3층 만드는 순서 2(`Portfolio.md` 11.9). 여러 포트폴리오를 함께 돌리는 백테스트와 명세 역사를 만든다. 모양은 사용자가 확정했다(E726): `AllocationInputs`, `AllocationDecision`, `AllocationRule.decide`(models가 순서 1로 만들 것, 설계 11.1~11.3의 모양을 따른다).
-- 범위: backtest의 쓰는 곳 안에서 `Backtest.md`를 먼저 고치고 `backtest/`와 그 테스트를 고친다. models의 파일은 고치지 않는다. `AllocationRule` 같은 models 쪽 모양은 설계 11절을 약속으로 삼고, 테스트는 가짜 규칙으로 한다.
-- 완료 조건: (1) 계좌 하나에서 여러 포트폴리오를 함께 돌린다: 날마다 각 포트폴리오의 목표와 3층 비중을 받아 계좌 목표 = Σ 비중 × 포트폴리오 목표 + 현금으로 합치고, 자금 배분을 계좌 전체에 한 번 부른다(반대 매매를 지움, 11.7). 실제 비용과 아낀 비용을 줄에 적는다. (2) 포트폴리오마다 명세 역사(날마다의 6.2 명세 줄)를 남겨 3층이 읽을 수 있게 한다. 배우지 않은 날의 줄만 쓰고 홀드아웃 줄은 만들지 않는다(E310, 11.4). (3) 결정 시점의 상태를 저장하고 거기서 다음 결정까지 여러 배분안을 다시 돌릴 수 있게 한다(GRPO 그룹용, 11.5와 11.9 순서 4). 한 그룹(포트폴리오 셋, G=18)을 실제 시세로 다시 돌리는 시간을 재서 보고에 적는다(평가자가 계산량 어림의 근거가 약하다고 짚음, E725). (4) 지금 단일 포트폴리오 백테스트의 결과는 그대로다. (5) `projinit check`가 모두 통과한다. 진짜 `private/`에 시도를 더하지 않는다.
-- 참고: E726, E723, E725, E310, `Portfolio.md` 6, 7, 11절, `Backtest.md`.
+- 목표: 3층 순서 3. (가) 3층 백테스트를 models의 확정 모양으로 맞춘다(E744): `run_allocation`이 결정 시점에 `AllocationInputs`(포트폴리오마다 `PortfolioInput`: 명세, 맡긴 비중, 지금 하이퍼파라미터, 밝힌 하이퍼파라미터, `settings_locked_days`, 놀람; `MarketState`; 현금; 무위험; 비용)를 만들어 `AllocationRule.decide`를 부르고 `AllocationDecision`을 받는다. 자체 배분안 모양(`_Choice`, `make_choice`, `equal_choice`, `Any`)을 없앤다. `Snapshot.replay`도 `AllocationDecision`을 받는다. (나) 운용 시도 기록 `allocations/`(E726: 시도 기록과 같은 모양, 씨앗을 뺀 설정의 해시가 ID, 그룹 크기·안정화 값이 설정에 듦, 운용 시도 수는 실험 시도와 따로 셈)와 단순 규칙 둘을 돌리는 실험 명령.
+- 범위: backtest의 쓰는 곳 안에서 `Backtest.md`, `Experiments.md`(필요하면 `Portfolio.md`는 읽기만)를 먼저 고치고 `backtest/allocation_run.py`, `experiments/`와 그 테스트를 고친다. models의 파일은 고치지 않는다.
+- 완료 조건: (1) 놀람(명세의 줄에서 계산한 평균과 표준편차)과 시장 상태 셋(지수 변동성, 추세, 평균 상관)을 계산해 넘긴다. 계산법을 설계에 적는다. 모르면 None. (2) `EqualWeightRule`과 `InverseVolatilityRule`로 포트폴리오 셋(예측 상위, 저변동성, 시장 전체)을 실제로 돌릴 수 있다(테스트는 가짜 시세). (3) `allocations/` 기록과 명령(예: `allocate`)으로 단순 규칙의 결과를 남기고, 운용 시도 수와 √(2 ln N) 깎기를 보인다. 홀드아웃은 열지 않는다(E310, 사용자가 고른 판 하나만 나중에). (4) 옛 단일 포트폴리오 결과와 `test_allocation_run.py`의 뜻은 그대로다. (5) `projinit check`가 모두 통과하고 진짜 `private/`에 시도를 더하지 않는다. 같은 시간에 engine이 백테스트의 느린 계산을 재고 Rust로 옮길 설계를 한다(backtest 파일은 engine이 고치지 않음).
+- 참고: E726, E738, E743, E744, E310, `Portfolio.md` 11절, `Backtest.md` 6.15절.
 
-- 진행: 작업자가 보고했다(E734). 실제 시세로 그룹 하나를 재는 일은 리드가 했다(E740: 그룹 1.49초, 포트폴리오·일 5.5밀리초). 평가를 기다린다.
+### M2-T14 → engine
+- 목표: 백테스트에 남은 느린 계산을 재서 Rust로 옮긴다(사용자 요청 E742). 3층 GRPO 그룹 하나가 실제 시세에서 포트폴리오·일 약 5.5밀리초다(E740). 남은 시간의 대부분은 모의 계좌마다의 자금 배분과 평가(`backtest/runner.py`의 `trade` 등), 전략의 결정이다(E734).
+- 범위: engine의 쓰는 곳 안에서 `Native.md`를 먼저 고치고 `rust/`, `src/roboframework/_native*`, `tests/unit/roboframework/native/`를 고친다. backtest·allocation·models 파일은 읽기만 한다(같은 시간에 backtest가 `allocation_run.py`를 고친다). 이을 곳(backtest 쪽에서 부를 함수와 대체 경로)은 설계에 적어 두면 리드가 backtest에 맡긴다.
+- 완료 조건: (1) 리드가 돌릴 수 있는 재기 명령을 만들거나 `group_timing`을 cProfile로 돌린 결과를 보고 본문에 적는다(시세 폴더는 읽지 못하므로 가짜 시세로, 실제 시세 재기는 리드가 함). (2) 옮길 후보를 시간 몫 순서로 고르고, 각각 Python과 Rust의 경계(넘기는 값의 모양)와 결과가 같은지 보는 방법을 `Native.md`에 적는다. 결과가 바뀌면 안 된다(Decimal과 정수 주식 수의 반올림 포함). (3) 첫 후보 하나 이상을 Rust와 Python 대체 경로로 만들고, 같은 입력에서 두 경로가 같은 값을 내는 테스트를 둔다. (4) 빌드와 `projinit check`가 모두 통과한다. 공개 모양이 바뀌면 보고 본문에 적는다.
+- 참고: E742, E740, E734, I60, M2-T12(`Native.md`), R25, R26, R29.
 
 ## 공유 요약
 

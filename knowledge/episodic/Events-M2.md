@@ -2658,3 +2658,7 @@
   - 날짜: 2026-12-22
   - 작업: M2-T8
   - 주체: 리드 → models
+- E746 맡김: I64 풀과의 겹침 다시 재기를 models에, M2-T8 3층 순서 3(models 모양으로 맞추기와 `allocations/`)을 backtest에, M2-T14 백테스트 Rust 옮기기를 engine에 맡겼다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T14
+  - 주체: 리드 → engine
