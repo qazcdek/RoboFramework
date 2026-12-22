@@ -110,10 +110,27 @@ def _rank_selection(
     )
 
 
-def _cost_selection(inputs: PortfolioInputs, allowed: frozenset[Instrument], slots: int) -> Selection:
-    """3절의 비용 기준: p > c면 새로 사고, p > 0이면 계속 들며, 갈아탈 때는 차이가 c를 넘어야 한다."""
+def market_relative(predictions: Mapping[Instrument, float]) -> dict[Instrument, float]:
+    """종목의 몫: 예측마다 그날 받은 예측 전체의 단순 평균을 뺀다(3.5, E777).
+
+    크기 맞춤의 시장의 몫은 그날 모든 종목에 같고 종목의 몫은 평균이 0이라, 이것이 종목의 몫이다.
+
+    @doc: knowledge/semantic/design/Portfolio.md#35-시장의-몫을-뺀-종목의-몫
+    """
+    if not predictions:
+        return {}
+    mean = math.fsum(predictions.values()) / len(predictions)
+    return {item: value - mean for item, value in predictions.items()}
+
+
+def _shares(inputs: PortfolioInputs) -> dict[Instrument, float]:
     predictions = inputs.forecast.predictions if inputs.forecast is not None else {}
-    values = {item: prediction.value for item, prediction in predictions.items()}
+    return market_relative({item: prediction.value for item, prediction in predictions.items()})
+
+
+def _cost_selection(inputs: PortfolioInputs, allowed: frozenset[Instrument], slots: int) -> Selection:
+    """3절의 비용 기준: 종목의 몫 p가 c를 넘으면 새로 사고, 0을 넘으면 계속 들며, 갈아탈 때는 차이가 c를 넘어야 한다."""
+    values = _shares(inputs)
     cost = inputs.costs.round_trip
     return Selection(
         scores=values,
@@ -125,7 +142,7 @@ def _cost_selection(inputs: PortfolioInputs, allowed: frozenset[Instrument], slo
 
 
 class CostAwareTopEqualStrategy(_BuiltinStrategy):
-    """예측 상위 같은 비중: 비용을 넘는 예측의 상위 slots개에 1/slots씩 준다.
+    """예측 상위 같은 비중: 종목의 몫(시장의 몫을 뺀 예측)이 비용을 넘는 상위 slots개에 1/slots씩 준다.
 
     @doc: knowledge/semantic/design/Portfolio.md#51-예측-상위-같은-비중
     """
@@ -171,9 +188,9 @@ class CostAwareTopEqualStrategy(_BuiltinStrategy):
         if inputs.is_calibrated:
             return _cost_selection(inputs, allowed, self._slots)
         predictions = inputs.forecast.predictions if inputs.forecast is not None else {}
-        positive = frozenset(
-            item for item in allowed if item in predictions and predictions[item].value > 0
-        )
+        shares = _shares(inputs)
+        # 맞추지 않은 값의 부호는 시장을 알려 주지 않는다. 그날 평균보다 큰 것만 든다(3.5).
+        positive = frozenset(item for item in allowed if shares.get(item, 0.0) > 0)
         # 합친 예측은 순서와 값이 다를 수 있어, 순위의 여유에는 합친 순서를 쓴다(5.5).
         if inputs.order_scores is not None:
             scores = dict(inputs.order_scores)

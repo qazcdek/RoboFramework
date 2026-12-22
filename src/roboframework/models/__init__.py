@@ -106,6 +106,7 @@ from .portfolio_strategies import (
     LowVolatilityStrategy,
     MarketWideStrategy,
     capped_shares,
+    market_relative,
 )
 from .rank_architectures import RankLinear, RankLinearFit, RankLinearWithAverage
 from .rank_linear import UNMEASURED_CONFIDENCE, RankLinearModel
@@ -248,6 +249,7 @@ __all__ = [
     "load_model",
     "manifest_from_json",
     "manifest_to_json",
+    "market_relative",
     "measure_rank_correlation",
     "measure_slope",
     "measure_universe_return_error",

@@ -263,10 +263,15 @@ class TestPortfolioModelStrategy:
         assert len(result.records[-1].weights) == 6
 
     def test_empty_day_sells_everything(self, market_data: Callable) -> None:
-        source = market_data({A: [(100, 100)] * 4})
+        source = market_data({A: [(100, 100)] * 4, B: [(100, 100)] * 4})
+        # 매수 기준은 종목의 몫(그날 예측의 평균을 뺀 값, Portfolio.md 3.5)이라, 예측이 더 낮은 B를
+        # 함께 두어 A의 몫을 비용보다 크게 한다.
         table = PredictionTable(
             prediction_name=NAME,
-            days={day: ({A: 0.01} if offset < 2 else {}) for offset, day in enumerate(source.days)},
+            days={
+                day: ({A: 0.01, B: -0.01} if offset < 2 else {})
+                for offset, day in enumerate(source.days)
+            },
         )
         strategy = PortfolioModelStrategy(
             predictions=table,
@@ -277,7 +282,7 @@ class TestPortfolioModelStrategy:
             rebalance_days=1,
         )
         result = run_backtest(strategy=strategy, **_arguments(source))
-        assert result.records[1].weights
+        assert set(result.records[1].weights) == {A}
         assert result.records[-1].weights == {}
 
     def test_invalid_arguments_are_rejected(self, market_data: Callable) -> None:

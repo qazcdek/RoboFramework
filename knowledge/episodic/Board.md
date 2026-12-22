@@ -4,12 +4,14 @@
 
 ## 맡긴 일
 
-### M2-T8 → models
-- 목표: 예측을 쓰는 포트폴리오(`CostAwareTopEqualStrategy`, 예측 크기를 쓰는 `ForecastSizeWeightStrategy`)가 새로 사고 갈아탈지를 기대수익 전체가 아니라 **시장의 몫을 뺀 종목의 몫**으로 판단하게 한다(사용자 결정 E777). 시장이 나쁠 때 현금을 늘리는 일은 3층이 한다(E537).
-- 배경: 첫 GRPO 운용 시도(E776)에서 예측 시도 26의 예측이 75% 넘게 음수(크기 맞춤의 시장 몫이 음수)라 예측 상위 포트폴리오가 평가 252일 내내 평균 0.5종목, 현금 98.7%였다. 2층이 시장 타이밍까지 한 셈이다.
-- 범위: models의 쓰는 곳 안에서 `Portfolio.md`(3.4, E509를 적은 곳, 5절의 질문 1 등)와 필요하면 `Models.md` 14절을 먼저 고치고 `models/portfolio_strategies.py`와 그 테스트를 고친다. backtest·experiments 파일은 고치지 않는다(필요하면 보고에 적음).
-- 완료 조건: (1) 종목의 몫을 정의한다. 크기 맞춤(`Models.md` 14절)이 시장의 몫과 종목의 몫을 나누는 방식과 맞게, 전략이 받는 예측만으로 그날 계산할 수 있어야 한다(예: 그날 종목들 예측의 평균이나 중앙값을 빼기). 어느 쪽인지와 이유를 설계에 적는다. (2) 새로 살 기준과 갈아탈 기준이 종목의 몫 − 비용으로 바뀐다. 예측이 모두 음수여도 종목의 몫이 비용보다 큰 종목은 산다. (3) 예측 크기 비중 전략도 같은 원칙으로 맞추거나, 맞추지 않으면 이유를 적는다. (4) 명세(`roboframework.portfolio_report`)의 전망 등 기대수익을 적는 칸의 뜻이 바뀌면 설계에 적고 보고에 알린다(3층은 시장 상태로 시장을 본다). (5) 테스트: 모든 예측이 음수인 날에도 종목의 몫이 큰 종목을 담음, 기존 비용 기준 테스트가 새 정의로 맞게 고쳐짐. (6) `projinit check`가 모두 통과한다. 진짜 `private/`는 건드리지 않는다.
-- 참고: E509, E537, E776, E777, `Portfolio.md` 3절·5절, `Models.md` 14절.
+### M2-T8 → backtest
+- 목표: models가 예측 포트폴리오의 매수 기준을 종목의 몫(그날 받은 예측의 평균을 뺀 값, `Portfolio.md` 3.5)으로 바꿔(E777, E779), 종목 하나만 예측하는 backtest 테스트가 깨졌다. 테스트 뜻은 그대로 두고 예측을 고친다.
+- 범위: `tests/unit/roboframework/backtest/test_portfolio_run.py`의 `TestPortfolioModelStrategy::test_empty_day_sells_everything`. 같은 이유로 깨지는 backtest·experiments 테스트가 더 있으면 함께 고친다. 제품 코드는 고치지 않는다(필요하면 보고).
+- 완료 조건: (1) 앞 날들의 예측에 예측이 더 낮은 종목을 더해(예: `{A: 0.01, B: -0.01}`) A의 종목의 몫이 비용을 넘게 하고, 빈 날 모두 파는 뜻은 그대로다. (2) 작업 트리에 models의 바뀐 파일(`Portfolio.md`, `models/portfolio_strategies.py`, `models/_portfolio_rules.py`, `models/__init__.py`, `test_portfolio.py`)이 함께 있는 상태로 `projinit check`가 모두 통과한다. models 파일은 고치지 않는다.
+- 평가: 간단
+- 참고: E777, E779, `Portfolio.md` 3.5.
+
+없음
 
 ## 공유 요약
 

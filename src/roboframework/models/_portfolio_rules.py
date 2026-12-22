@@ -20,7 +20,7 @@ _PLACE = Decimal("0.000001")
 class Selection:
     """전략이 정한 것: 종목을 세우는 점수, 새로 살 수 있는 것, 계속 들 수 있는 것.
 
-    `buyable`은 3절의 `p > c`, `holdable`은 `p > 0`을 전략에 맞게 바꿔 읽은 것이다.
+    `buyable`은 3절의 `p > c`, `holdable`은 `p > 0`을 전략에 맞게 바꿔 읽은 것이다(p는 3.5의 종목의 몫).
     점수가 클수록 앞선다. `buyable`과 `holdable`의 종목은 모두 점수가 있다.
 
     @doc: knowledge/semantic/design/Portfolio.md#32-하루의-순서

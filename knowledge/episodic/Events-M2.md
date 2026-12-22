@@ -2790,3 +2790,27 @@
   - 날짜: 2026-12-22
   - 작업: M2-T8
   - 주체: 리드 → models
+- E779 보고: models가 예측 포트폴리오의 매수·유지·더 사기 기준을 종목의 몫(그날 받은 예측의 평균을 뺀 값, `market_relative`)으로 바꾸고 예측 크기 비중도 종목의 몫 ÷ σ²로 맞췄다(`Portfolio.md` 3.5 새 절). 명세의 `outlook.premium_per_day`는 시장 몫을 포함한 그대로다. 결과는 막힘: backtest 테스트 `test_empty_day_sells_everything`이 종목 하나만 예측해 종목의 몫이 늘 0이라 실패한다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: models → 리드
+- E780 맡김: `test_empty_day_sells_everything`에 예측이 더 낮은 종목을 더하는 일을 backtest에 맡겼다(E779의 막힘).
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: 리드 → backtest
+- E781 보고: backtest가 `test_empty_day_sells_everything`에 B를 더하고 앞 두 날 예측을 `{A: 0.01, B: -0.01}`로 바꿨다(둘째 날은 A만 담음을 확인). models의 바뀐 파일과 함께 `projinit check`가 모두 통과했다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: backtest → 리드
+- E782 보고: 평가자가 M2-T8 models(종목의 몫 기준)와 backtest(깨진 테스트)를 수락 권고했다. 올릴 결정: rank_only 예측의 판단도 그날 평균 기준으로 바꾼 것(E777 문구보다 넓음), 2층 규칙이 바뀌어도 전략 시도·운용 시도의 ID가 그대로라 옛 결과가 재사용되는 것, `market_relative`의 공개.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: evaluator → 리드
+- E783 사용자 결정: 크기를 맞추지 않은(rank_only) 예측도 그날 평균 기준으로 판단한다. 2층 규칙의 판을 전략 시도·운용 시도의 ID에 넣어 새 규칙의 결과를 새 시도로 센다. `market_relative(predictions) -> dict`를 models의 공개 함수로 확정한다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: 사용자 → 리드
+- E784 수락: M2-T8 models의 종목의 몫 기준과 backtest의 테스트 고치기.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: 리드 → models

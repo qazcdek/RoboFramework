@@ -38,11 +38,13 @@ from roboframework.models import (
     TradeCosts,
     TradingPolicyStrategy,
     capped_shares,
+    market_relative,
 )
 
 H = 5
 COSTS = TradeCosts(buy=0.00015, sell=0.00215)
 ZERO_COSTS = TradeCosts(buy=0.0, sell=0.0)
+REST = "REST"
 
 
 def _stock(name: str) -> Instrument:
@@ -70,11 +72,20 @@ def _inputs(
     universe: tuple[str, ...] = (),
     order_scores: Mapping[str, float] | None = None,
     steps: Mapping[str, str] | None = None,
+    rest: bool | None = None,
 ) -> PortfolioInputs:
     """예측(%)과 보유(%)로 입력을 만든다.
 
     통계량에는 예측, universe, 변동성의 종목이 든다. universe를 주지 않으면 보유한 종목도 든다.
+    rest(크기를 맞춘 예측이면 기본 참)면 표에 없는 나머지 종목군을 대신하는 종목 REST를 더해, 그날
+    예측의 평균을 0으로 맞춘다. 그러면 준 예측이 그대로 종목의 몫(3.5)이다.
     """
+    if rest is None:
+        rest = calibrated
+    if rest and predictions:
+        predictions = {**predictions, REST: -sum(predictions.values())}
+        if volatility:
+            volatility = {**volatility, REST: 0.01}
     names = {*(predictions or {}), *universe, *(volatility or {}), *(() if universe else held)}
     features = {
         _stock(name): ({VOLATILITY_FEATURE: volatility[name]} if volatility else {})
@@ -362,6 +373,70 @@ class TestCostRules:
         assert strategy.decide(inputs) == strategy.decide(inputs)
 
 
+class TestStockShare:
+    """3.5: 시장의 몫을 뺀 종목의 몫으로 판단한다(E777).
+
+    @doc: knowledge/semantic/design/Portfolio.md#35-시장의-몫을-뺀-종목의-몫
+    """
+
+    # 평균 −0.6%: 종목의 몫은 A +0.5, B 0, C −0.2, D −0.3이다.
+    NEGATIVE = {"A": -0.10, "B": -0.60, "C": -0.80, "D": -0.90}
+
+    def test_market_relative(self) -> None:
+        a, b = _stock("A"), _stock("B")
+        assert market_relative({a: -0.004, b: -0.002}) == pytest.approx({a: -0.001, b: 0.001})
+        assert market_relative({}) == {}
+
+    def test_all_negative_still_buys_above_cost(self, as_of: datetime) -> None:
+        decision = _top().decide(_inputs(as_of, self.NEGATIVE, {}, rest=False))
+        assert _percent(decision) == {"A": 25, "cash": 75}
+        assert decision.reasons == {_stock("A"): DecisionReason.NEW}
+
+    def test_hold_and_sell_use_the_stock_share(self, as_of: datetime) -> None:
+        # 예측이 모두 음수라 예측의 부호로 보면 모두 팔 것이다. 종목의 몫으로 보면 A와 B를 든다.
+        held = {"A": 25, "B": 25}
+        predictions = {"A": -0.10, "B": -0.45, "C": -0.50, "D": -0.95}
+        decision = _top().decide(_inputs(as_of, predictions, held, rest=False))
+        # 평균 −0.5: A +0.4(든다), B +0.05(0과 c 사이라 든다), C 0(사지 않음), D −0.45.
+        assert _percent(decision) == {"A": 25, "B": 25, "cash": 50}
+        assert _names(decision.kept) == {"A", "B"}
+        # NEGATIVE에서 B는 몫이 0이라 판다.
+        sold = _top().decide(_inputs(as_of, self.NEGATIVE, {"B": 25}, rest=False))
+        assert sold.reasons[_stock("B")] is DecisionReason.SELL
+
+    def test_same_shares_same_decision_whatever_the_market(self, as_of: datetime) -> None:
+        """모든 예측에 같은 값을 더해도(시장의 몫만 바뀜) 결정이 같다."""
+        base = {"A": 0.40, "B": 0.05, "C": -0.02, "D": 0.35, "E": 0.20, "F": 0.10}
+        held = {"A": 25, "B": 25, "C": 25}
+        first = _top().decide(_inputs(as_of, base, held))
+        for market in (-0.8, 0.5):
+            shifted = _inputs(as_of, base, held)
+            moved = {
+                item: Prediction(value=prediction.value + market / 100, confidence=0.5)
+                for item, prediction in shifted.forecast.predictions.items()  # type: ignore[union-attr]
+            }
+            forecast = Forecast(
+                as_of=as_of, prediction_name=risk_premium_name(H), predictions=moved
+            )
+            inputs = PortfolioInputs(
+                observation=shifted.observation, forecast=forecast, is_calibrated=True,
+                holdings=shifted.holdings, costs=COSTS, horizon_days=H,
+            )
+            assert _top().decide(inputs) == first
+
+    def test_size_weights_use_the_stock_share(self, as_of: datetime) -> None:
+        strategy = ForecastSizeWeightStrategy(slots=20, cap=Decimal(1), horizon_days=H)
+        volatility = {name: 0.01 for name in self.NEGATIVE}
+        decision = strategy.decide(_inputs(as_of, self.NEGATIVE, {}, volatility=volatility, rest=False))
+        assert _percent(decision) == {"A": 100, "cash": 0}
+        # 몫 X +0.6, Y +0.3, Z −0.9(평균 0이 되게)에 1% 하락을 더해도 비율은 몫으로 정한다.
+        vol = {"X": (0.0025 / H) ** 0.5, "Y": (0.0009 / H) ** 0.5, "Z": 0.01}
+        shifted = {"X": -0.4, "Y": -0.7, "Z": -1.9}
+        weights = _percent(strategy.decide(_inputs(as_of, shifted, {}, volatility=vol, rest=False)))
+        assert float(weights["X"]) == pytest.approx(41.86, abs=0.01)
+        assert float(weights["Y"]) == pytest.approx(58.14, abs=0.01)
+
+
 class TestRebalance:
     """하이퍼파라미터 rebalance의 선택지마다의 동작.
 
@@ -425,10 +500,19 @@ class TestUncalibrated:
         decision = _top(2).decide(_inputs(as_of, {"F": 0.01, "G": -0.1}, {}, calibrated=False))
         assert _percent(decision) == {"F": 50, "cash": 50}
 
+    def test_rank_only_uses_the_stock_share(self, as_of: datetime) -> None:
+        """맞추지 않은 예측도 부호가 아니라 그날 평균보다 큰지로 본다(3.5)."""
+        predictions = {"A": -0.1, "B": -0.2, "C": -0.9}
+        decision = _top(2).decide(_inputs(as_of, predictions, {"C": 30}, calibrated=False))
+        # 평균 −0.4: A, B는 평균보다 커서 사고, C는 평균보다 작아 판다.
+        assert _percent(decision) == {"A": 50, "B": 50, "cash": 0}
+        assert decision.reasons[_stock("C")] is DecisionReason.SELL
+
     def test_rank_only_uses_order_scores(self, as_of: datetime) -> None:
+        # C는 값이 A보다 작지만 그날 평균(0.567)보다 커서 고를 수 있고, 합친 순서로는 첫째다.
         scores = {"A": 1.0, "B": 2.0, "C": 3.0}
         inputs = _inputs(
-            as_of, {"A": 0.9, "B": 0.8, "C": 0.7}, {}, calibrated=False, order_scores=scores
+            as_of, {"A": 0.9, "B": 0.1, "C": 0.7}, {}, calibrated=False, order_scores=scores
         )
         assert _names(_top(1).decide(inputs).target.weights) == {"C"}
 
