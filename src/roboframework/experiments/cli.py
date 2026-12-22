@@ -358,6 +358,7 @@ def _screenings(
         return _screening_json(screenings.read(number), screenings, rate)
     return {
         "tested_count": tested,
+        "pool": list(screenings.pool()),
         "screenings": [
             {
                 "number": item.number,
@@ -386,6 +387,8 @@ def _screening_json(
     content["tested_count"] = tested
     content["judged"] = None if attempt.result is None else judge(attempt.result, tested)
     content["exploration"] = exploration
+    content["strong"] = None if exploration is None else exploration["strong"]
+    content["pool"] = None if exploration is None else exploration["pool"]
     content["explored"] = None if exploration is None else exploration["explored"]
     return content
 

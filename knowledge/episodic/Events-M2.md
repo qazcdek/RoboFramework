@@ -2646,3 +2646,15 @@
   - 날짜: 2026-12-22
   - 작업: M2-T8
   - 주체: 사용자 → 리드
+- E743 보고: 평가자가 셋을 수락 권고했다. M2-T8 models 3층 순서 1(고친 것), I64 두 단계 판정(models와 backtest), M2-T8 backtest 3층 순서 2다. 올릴 결정: 검사가 다른 알파끼리의 겹침을 모를 때의 처리, I64의 공개 모양과 저장 구조, 3층 백테스트가 models의 확정 모양과 따로 노는 것.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: evaluator → 리드
+- E744 사용자 결정: 풀에 넣을 때 이미 풀에 든 알파와의 겹침은 검사할 때 그 알파의 값도 계산해 다시 잰다(풀 알파는 시도 수 M에 다시 세지 않음). I64의 공개 모양(`judged_t`, `p_value`, `is_strong`, 새 뜻의 `passes`, `weak_pool`, `explore_candidates(…, pool)`, `POOL_Q`, 출력의 `strong`·`pool`, `rebuild_screening`)과 저장 구조(풀은 `explorations.json`에서 다시 만듦, 계획의 `screening.pool_batch` 기본 5)를 확정한다. 3층 백테스트는 models의 모양(`AllocationInputs`, `AllocationRule.decide`, `AllocationDecision`)으로 맞추고 자체 배분안 모양을 없앤다(GRPO 학습 전).
+  - 날짜: 2026-12-22
+  - 작업: I64
+  - 주체: 사용자 → 리드
+- E745 수락: M2-T8 models의 3층 순서 1, I64 두 단계 판정(models, backtest), M2-T8 backtest의 3층 순서 2.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: 리드 → models

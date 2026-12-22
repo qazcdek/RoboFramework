@@ -6,11 +6,12 @@
 import math
 import random
 import statistics
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from itertools import combinations
 from statistics import NormalDist
+from typing import cast
 
 from roboframework.features import PairForm, daily_slope, pair_values, standard_ranks
 from roboframework.market import Instrument
@@ -20,6 +21,7 @@ from ._time_blocks import split_time_blocks
 
 OVERLAP = 0.7
 SAME = 0.99
+POOL_Q = 0.2
 _MIN_ROWS = 10
 _BINS = 5
 _LEVEL = 0.05
@@ -72,19 +74,44 @@ class CandidateResult:
     null_scale: float
     persistence: float
     adjusted_power: DailyMean | None
+    # 기본 지표를 뺀 예측력의 날마다 값을 앞뒤 둘로 나눈 평균. 방향 검사에 쓴다.
+    adjusted_halves: tuple[float, float] | None = None
 
     @property
     def in_parents(self) -> bool:
         """`prediction_gap`이라 기본 지표를 뺀 예측력 대신 "부모에 들어 있음"으로 적는다."""
         return self.pair is not None and self.pair.form is PairForm.PREDICTION_GAP
 
+    @property
+    def judged_t(self) -> float | None:
+        """판정에 쓰는 t값. 기본 지표는 예측력, 다른 후보는 기본 지표를 뺀 예측력이다."""
+        if self.is_base:
+            return self.power.t
+        return None if self.adjusted_power is None else self.adjusted_power.t
+
+    @property
+    def p_value(self) -> float | None:
+        """판정의 t값을 null_scale로 나눈 값의 양쪽 p값. 판정의 t값이 없으면 None."""
+        t = self.judged_t
+        if t is None:
+            return None
+        return 2 * (1 - NormalDist().cdf(abs(t) / self.null_scale))
+
     def required_t(self, tested: int) -> float:
         """서로 다른 후보 tested개를 시험했을 때 넘어야 하는 t값의 크기."""
         return self.null_scale * required_z(tested)
 
+    def is_strong(self, tested: int) -> bool:
+        """강한 알파: 판정의 t값이 기준을 넘으면 참. 기본 지표는 참고로만 본다.
+
+        넘지 못해도 "우연으로도 설명된다"는 표시일 뿐이다.
+        """
+        t = self.judged_t
+        return t is not None and abs(t) >= self.required_t(tested)
+
     def passes(self, tested: int) -> bool:
-        """예측력의 t값이 기준을 넘으면 참. 넘지 못해도 "우연으로도 설명된다"는 표시일 뿐이다."""
-        return abs(self.power.t) >= self.required_t(tested)
+        """is_strong과 같다. 예전 이름이다."""
+        return self.is_strong(tested)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -151,11 +178,17 @@ def required_z(tested: int) -> float:
 
 
 def explore_candidates(
-    screening: Screening, tested: int, *, rate: float = 0.05, seed: int
+    screening: Screening,
+    tested: int,
+    *,
+    rate: float = 0.05,
+    seed: int,
+    pool: Collection[str] | None = None,
 ) -> tuple[str, ...]:
-    """문턱을 넘지 못한 알파 후보마다 따로 rate의 확률로 골라 실험해 볼 이름을 낸다.
+    """강한 알파도 약한 알파 풀도 아닌 후보마다 따로 rate의 확률로 골라 실험해 볼 이름을 낸다.
 
-    문턱은 시험한 서로 다른 후보의 수 tested로 본다. 문턱을 넘은 후보와 기본 지표는 고르지 않는다.
+    판정은 시험한 서로 다른 후보의 수 tested로 본다. 강한 알파, 풀에 든 후보(pool을 주지 않으면
+    weak_pool(screening, tested)), 기본 지표, 부모에 들어 있는 쌍 후보는 고르지 않는다.
     같은 입력과 씨앗이면 늘 같은 이름을 같은 순서(검사 결과의 후보 순서)로 낸다.
 
     @doc: knowledge/semantic/design/Models.md#139-탐색
@@ -168,15 +201,86 @@ def explore_candidates(
         raise ValueError(f"rate must be in [0, 1], got {rate}")
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise TypeError(f"seed must be int, got {type(seed).__name__}")
+    taken = set(weak_pool(screening, tested) if pool is None else pool)
     rng = random.Random(seed)
     chosen = []
     for candidate in screening.candidates:
-        if candidate.is_base or candidate.passes(tested):
+        if (
+            candidate.is_base
+            or candidate.in_parents
+            or candidate.is_strong(tested)
+            or candidate.name in taken
+        ):
             continue
         # 고르든 말든 후보마다 한 번씩 뽑아, 확률을 바꿔도 같은 후보에 같은 수가 쓰인다.
         if rng.random() < rate:
             chosen.append(candidate.name)
     return tuple(chosen)
+
+
+def weak_pool(
+    screening: Screening,
+    tested: int,
+    *,
+    q: float = POOL_Q,
+    pool: Collection[str] = (),
+    overlaps: Mapping[frozenset[str], float] | None = None,
+) -> tuple[str, ...]:
+    """약한 알파 풀에 넣을 후보의 이름. 판정의 t값의 크기가 큰 순서다.
+
+    셋을 모두 지켜야 한다: (1) 판정의 p값으로 tested(M)개에 대해 Benjamini–Hochberg FDR q를 통과,
+    (2) 이미 풀에 있는 알파(pool)와 이 함수가 먼저 받은 후보와 값의 순위 상관 |ρ| < 0.7,
+    (3) 기본 지표를 뺀 예측력의 앞뒤 두 쪽의 부호가 같음. 기본 지표와 판정의 t값이 없는 후보는 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Models.md#1312-두-단계-판정
+    """
+    if not isinstance(screening, Screening):
+        raise TypeError(f"screening must be Screening, got {type(screening).__name__}")
+    required_z(tested)
+    q = _require_real(q, "q")
+    if not 0 < q <= 1:
+        raise ValueError(f"q must be in (0, 1], got {q}")
+    judged = [
+        candidate
+        for candidate in screening.candidates
+        if not candidate.is_base and candidate.p_value is not None
+    ]
+    judged.sort(key=lambda item: (cast(float, item.p_value), item.name))
+    # 이 검사에 없는 후보의 p값은 모르므로 1로 본다. 그래서 M(이 검사의 후보보다 적지 않음)으로 나눈다.
+    total = max(tested, len(judged))
+    passing = 0
+    for rank, candidate in enumerate(judged, start=1):
+        if cast(float, candidate.p_value) <= q * rank / total:
+            passing = rank
+    known = _overlap_table(screening, overlaps)
+    chosen: list[str] = []
+    against = list(pool)
+    for candidate in sorted(
+        judged[:passing], key=lambda item: (-abs(cast(float, item.judged_t)), item.name)
+    ):
+        halves = candidate.adjusted_halves
+        if halves is None or halves[0] * halves[1] <= 0:
+            continue
+        if any(
+            abs(known.get(frozenset({candidate.name, other}), 0.0)) >= OVERLAP
+            for other in against
+        ):
+            continue
+        chosen.append(candidate.name)
+        against.append(candidate.name)
+    return tuple(chosen)
+
+
+def _overlap_table(
+    screening: Screening, overlaps: Mapping[frozenset[str], float] | None
+) -> dict[frozenset[str], float]:
+    """검사 결과의 값의 순위 상관에, 부르는 쪽이 준 것(검사에 없는 짝)을 더한다."""
+    table = {
+        frozenset({item.first, item.second}): item.value_correlation
+        for item in screening.comparisons
+    }
+    table.update(overlaps or {})
+    return table
 
 
 def daily_mean(values: Sequence[float], lag: int) -> DailyMean:
@@ -278,12 +382,12 @@ def screen_alphas(
     results = []
     for key, values in candidates.items():
         pair = lines.get(key)
-        adjusted = None
+        adjusted, halves = None, None
         if key not in base_set and not (pair is not None and pair.form is PairForm.PREDICTION_GAP):
             controls = [name for name in base if name != key]
             if key in parents:
                 controls += [name for name in parents[key] if name not in controls]
-            adjusted = _adjusted_power(days, values, controls, lag)
+            adjusted, halves = _adjusted_power(days, values, controls, lag)
         results.append(
             CandidateResult(
                 name=key,
@@ -293,6 +397,7 @@ def screen_alphas(
                 null_scale=scales[_level(persistence[key])],
                 persistence=persistence[key],
                 adjusted_power=adjusted,
+                adjusted_halves=halves,
             )
         )
     comparisons = [
@@ -441,7 +546,7 @@ def _null_scales(
 
 def _adjusted_power(
     days: Sequence[_Day], values: Sequence[list[float]], controls: Sequence[str], lag: int
-) -> DailyMean:
+) -> tuple[DailyMean, tuple[float, float] | None]:
     """날마다 기본 지표(쌍이면 부모도)와 그 제곱으로 설명되는 몫을 빼고 남은 것의 예측력."""
     powers = []
     for day, scores in zip(days, values, strict=True):
@@ -455,7 +560,11 @@ def _adjusted_power(
         correlation = _pearson(residual, day.answers)
         if correlation is not None:
             powers.append(correlation)
-    return daily_mean(powers, lag)
+    half = len(powers) // 2
+    halves = None
+    if half:
+        halves = (statistics.fmean(powers[:half]), statistics.fmean(powers[half:]))
+    return daily_mean(powers, lag), halves
 
 
 def _residual(target: Sequence[float], regressors: Sequence[Sequence[float]]) -> list[float] | None:

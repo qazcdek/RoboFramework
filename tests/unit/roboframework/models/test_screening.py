@@ -17,6 +17,7 @@ from roboframework.models import (
     explore_candidates,
     required_z,
     screen_alphas,
+    weak_pool,
 )
 
 STOCKS = [
@@ -203,25 +204,42 @@ class TestScreening:
                           volatility="volatility_60d", answer_days=1.5)  # type: ignore[arg-type]
 
 
-def _fake_screening(ts: list[float], base: int = 0) -> Screening:
-    """t값만 정한 후보들. 앞의 base개는 기본 지표다."""
+def _fake_screening(
+    ts: list[float],
+    base: int = 0,
+    *,
+    powers: list[float] | None = None,
+    halves: list[tuple[float, float]] | None = None,
+    comparisons: tuple = (),
+) -> Screening:
+    """판정의 t값(기본 지표를 뺀 예측력)만 정한 후보들. 앞의 base개는 기본 지표다.
+
+    powers를 주면 빼기 전의 예측력 t값이고, 주지 않으면 ts와 같다.
+    """
     from roboframework.models import CandidateResult, DailyMean
+
+    def mean(t: float) -> DailyMean:
+        return DailyMean(mean=0.0, t=t, day_count=100, effective_count=100.0)
 
     candidates = tuple(
         CandidateResult(
             name=f"alpha_{number}",
             is_base=number < base,
             pair=None,
-            power=DailyMean(mean=0.0, t=t, day_count=100, effective_count=100.0),
+            power=mean(powers[number] if powers else t),
             null_scale=1.0,
             persistence=0.0,
-            adjusted_power=None,
+            adjusted_power=None if number < base else mean(t),
+            adjusted_halves=(
+                None if number < base
+                else halves[number] if halves else (math.copysign(1, t), math.copysign(1, t))
+            ),
         )
         for number, t in enumerate(ts)
     )
     return Screening(
         first_day=date(2021, 1, 1), last_day=date(2021, 6, 1), day_count=100, answer_days=5,
-        candidates=candidates, comparisons=(),
+        candidates=candidates, comparisons=comparisons,
     )
 
 
@@ -268,3 +286,88 @@ class TestExploreCandidates:
             explore_candidates(screening, 0, seed=0)
         with pytest.raises(TypeError):
             explore_candidates("screening", 10, seed=0)  # type: ignore[arg-type]
+
+
+class TestTwoStages:
+    """두 단계 판정: 강한 알파와 약한 알파 풀(I64, E730, S40).
+
+    @doc: knowledge/semantic/design/Models.md#1312-두-단계-판정
+    """
+
+    def test_inherited_power_passes_nothing(self) -> None:
+        """빼기 전의 예측력은 크지만 기본 지표를 빼면 작은 후보는 어느 단계도 통과하지 못한다."""
+        screening = _fake_screening([0.3, 0.2], powers=[9.0, -8.0])
+        candidate = screening.candidates[0]
+        assert candidate.judged_t == 0.3
+        assert not candidate.is_strong(10) and not candidate.passes(10)
+        assert weak_pool(screening, 10) == ()
+        assert explore_candidates(screening, 10, rate=1.0, seed=0) == ("alpha_0", "alpha_1")
+
+    def test_base_is_judged_by_power_for_reference(self) -> None:
+        screening = _fake_screening([5.0, 0.1], base=1)
+        assert screening.candidates[0].judged_t == 5.0
+        assert screening.candidates[0].is_strong(10)
+        assert weak_pool(screening, 10) == ()
+
+    def test_without_adjusted_power(self) -> None:
+        from roboframework.models import CandidateResult, DailyMean
+
+        candidate = CandidateResult(
+            name="gap", is_base=False, pair=None,
+            power=DailyMean(mean=0.0, t=9.0, day_count=10, effective_count=10.0),
+            null_scale=1.0, persistence=0.0, adjusted_power=None,
+        )
+        assert candidate.judged_t is None and candidate.p_value is None
+        assert not candidate.is_strong(1)
+
+    def test_benjamini_hochberg(self) -> None:
+        # p값: t=3 → 0.0027, t=2.5 → 0.0124, t=2 → 0.0455, t=1 → 0.317, M=10, q=0.2
+        # 기준 q·k/M: 0.02, 0.04, 0.06, 0.08 → 앞의 셋이 통과한다.
+        screening = _fake_screening([1.0, 2.0, 3.0, 2.5])
+        assert weak_pool(screening, 10) == ("alpha_2", "alpha_3", "alpha_1")
+        # M이 크면 기준이 작아져 첫째만 남는다: 0.2 × 1 ÷ 50 = 0.004.
+        assert weak_pool(screening, 50) == ("alpha_2",)
+        assert weak_pool(screening, 10, q=0.01) == ()
+        # 강한 알파는 본페로니(M=10, 2.81)로 본다.
+        assert [c.name for c in screening.candidates if c.is_strong(10)] == ["alpha_2"]
+
+    def test_overlap_drops_the_weaker(self) -> None:
+        from roboframework.models import Comparison
+
+        comparisons = (
+            Comparison(first="alpha_2", second="alpha_3", value_correlation=0.8,
+                       power_correlation=None, twisted=None),
+        )
+        screening = _fake_screening([1.0, 2.0, 3.0, 2.5], comparisons=comparisons)
+        assert weak_pool(screening, 10) == ("alpha_2", "alpha_1")
+        # 이미 풀에 있는 알파와 겹쳐도 빠진다. 검사에 없는 짝은 overlaps로 준다.
+        assert weak_pool(
+            screening, 10, pool=["old"], overlaps={frozenset({"old", "alpha_2"}): -0.75}
+        ) == ("alpha_3", "alpha_1")
+
+    def test_direction_must_hold(self) -> None:
+        screening = _fake_screening(
+            [3.0, 2.5], halves=[(0.02, -0.01), (0.03, 0.01)]
+        )
+        assert weak_pool(screening, 10) == ("alpha_1",)
+        # 풀에 들지 못한 것은 탐색할 수 있다. 강한 것은 탐색하지 않는다.
+        assert explore_candidates(screening, 10, rate=1.0, seed=0) == ()
+        # M이 크면 둘 다 풀에 들지 못하고 강하지도 않아 탐색할 수 있다.
+        assert explore_candidates(screening, 100, rate=1.0, seed=0) == ("alpha_0", "alpha_1")
+
+    def test_screen_gives_halves(self, result: Screening) -> None:
+        good = next(item for item in result.candidates if item.name == "good")
+        assert good.adjusted_halves is not None
+        assert good.adjusted_halves[0] > 0 and good.adjusted_halves[1] > 0
+        pool = weak_pool(result, 10)
+        # good과 copy는 같은 값이라 하나만 든다.
+        assert len({"good", "copy"} & set(pool)) == 1
+        base = next(item for item in result.candidates if item.name == "base_a")
+        assert base.adjusted_halves is None
+
+    def test_rejects(self) -> None:
+        with pytest.raises(ValueError):
+            weak_pool(_fake_screening([1.0]), 10, q=0.0)
+        with pytest.raises(TypeError):
+            weak_pool("screening", 10)  # type: ignore[arg-type]
+

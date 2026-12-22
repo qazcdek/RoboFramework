@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from itertools import combinations
@@ -32,11 +32,13 @@ from roboframework.features import (
 from roboframework.market import require_aware
 from roboframework.models import (
     CandidateResult,
+    Comparison,
     DailyMean,
     Experiment,
+    PairLine,
     Screening,
     explore_candidates,
-    required_z,
+    weak_pool,
 )
 from roboframework.storage.files import StorageError, write_atomically
 
@@ -386,10 +388,11 @@ class ScreeningJournal:
         return tuple(_read(path)["explorations"])
 
     def explore(self, number: int, rate: float, chosen_at: datetime) -> dict[str, object]:
-        """성공한 검사에서 문턱을 넘지 못한 알파를 rate의 확률로 골라 기록한다.
+        """성공한 검사를 판정해 기록한다: 강한 알파, 약한 알파 풀에 더할 것, 탐색으로 고른 것.
 
-        같은 확률로 이미 골랐으면 그 기록을 준다. 씨앗은 요청 ID와 번호로 정해 다시 보아도 같다.
-        고를 때의 M을 함께 남긴다. 성공하지 않은 검사면 ValueError.
+        판정(강한 알파와 풀)은 그 검사를 처음 판정할 때의 M으로 한 번 정하고, 다른 확률로
+        다시 부르면 그 판정을 그대로 쓰며 탐색만 새로 고른다. 같은 확률로 이미 골랐으면 그
+        기록을 준다. 씨앗은 요청 ID와 번호로 정해 다시 보아도 같다. 성공하지 않은 검사면 ValueError.
         """
         if isinstance(rate, bool) or not isinstance(rate, int | float) or not 0 <= rate <= 1:
             raise ValueError(f"rate must be a number in [0, 1], got {rate!r}")
@@ -400,13 +403,30 @@ class ScreeningJournal:
         for record in found:
             if record["rate"] == rate:
                 return record
-        tested = self.tested_count()
+        if found:
+            tested, strong, pooled = found[0]["tested_count"], found[0]["strong"], found[0]["pool"]
+        else:
+            tested = self.tested_count()
+            screening = rebuild_screening(attempt.result)
+            strong = [item.name for item in screening.candidates if not item.is_base and item.is_strong(tested)]
+            earlier = [entry for entry in self.pool() if entry["screening"] < number]
+            keys = {item["name"]: item["key"] for item in attempt.candidates}
+            known = {entry["key"] for entry in earlier}
+            # 이미 풀에 든 알파와의 겹침을 넘기고, 같은 알파(열쇠)는 다시 넣지 않는다.
+            pooled = [
+                name
+                for name in weak_pool(screening, tested, pool=[entry["name"] for entry in earlier])
+                if keys[name] not in known
+            ]
         seed = exploration_seed(attempt.request_id, number)
+        taken = set(pooled) | {entry["name"] for entry in self.pool() if entry["screening"] < number}
         record = {
             "rate": rate,
             "seed": seed,
             "tested_count": tested,
-            "explored": list(explore(attempt.result, tested, rate=rate, seed=seed)),
+            "strong": list(strong),
+            "pool": list(pooled),
+            "explored": list(explore(attempt.result, tested, rate=rate, seed=seed, pool=taken)),
             "chosen_at": require_aware(chosen_at, "chosen_at").astimezone(UTC).isoformat(),
         }
         _write(
@@ -414,6 +434,36 @@ class ScreeningJournal:
             {"format_version": _FORMAT_VERSION, "explorations": [*found, record]},
         )
         return record
+
+    def pool(self) -> tuple[dict[str, object], ...]:
+        """약한 알파 풀: 검사 번호 순서로 쌓인 후보. 하나는 name, key, screening, t, p_value다.
+
+        같은 열쇠의 후보는 처음 들어온 것 하나만 둔다.
+        """
+        found: list[dict[str, object]] = []
+        seen: set[str] = set()
+        for attempt in self.attempts():
+            records = self.explorations(attempt.number)
+            if not records or attempt.result is None:
+                continue
+            keys = {item["name"]: item["key"] for item in attempt.candidates}
+            values = {item["name"]: item for item in attempt.result["candidates"]}
+            for name in records[0].get("pool", ()):
+                key = keys[name]
+                if key in seen:
+                    continue
+                seen.add(key)
+                adjusted = values[name].get("adjusted_power") or {}
+                found.append(
+                    {
+                        "name": name,
+                        "key": key,
+                        "screening": attempt.number,
+                        "t": adjusted.get("t"),
+                        "tested_count": records[0]["tested_count"],
+                    }
+                )
+        return tuple(found)
 
     def explored_keys(self) -> frozenset[str]:
         """탐색으로 고른 후보의 열쇠. 모든 검사와 모든 확률의 기록을 모은다."""
@@ -500,6 +550,9 @@ def summarize_screening(run: ScreeningRun) -> dict[str, object]:
                 "adjusted_power": None
                 if item.adjusted_power is None
                 else asdict(item.adjusted_power),
+                "adjusted_halves": None
+                if item.adjusted_halves is None
+                else list(item.adjusted_halves),
                 "in_parents": item.in_parents,
             }
             for item in screening.candidates
@@ -534,50 +587,97 @@ def exploration_seed(request_id: str, number: int) -> int:
     return int(digest[:16], 16)
 
 
-def explore(
-    result: Mapping[str, object], tested: int, *, rate: float, seed: int
-) -> tuple[str, ...]:
-    """기록한 검사 결과로 explore_candidates를 부른다. 문턱은 tested(M)로 본다.
+def rebuild_screening(result: Mapping[str, object]) -> Screening:
+    """기록한 검사 결과(result.json의 result)에서 판정에 쓰는 값으로 검사 결과를 다시 세운다.
+
+    예측력, 기본 지표를 뺀 예측력과 그 앞뒤 두 쪽, 배율, 쌍의 모양, 값의 순위 상관을 세운다.
+    두 쪽을 적기 전의 결과는 그 값이 없어 약한 알파 풀에 들지 못한다.
 
     @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
     """
-    candidates = tuple(
-        CandidateResult(
-            name=item["name"],
-            is_base=item["is_base"],
-            pair=None,
-            power=DailyMean(**item["power"]),
-            null_scale=item["null_scale"],
-            persistence=item["persistence"],
-            adjusted_power=None,
+    candidates = []
+    for item in result["candidates"]:
+        pair = item["pair"]
+        adjusted = item.get("adjusted_power")
+        halves = item.get("adjusted_halves")
+        candidates.append(
+            CandidateResult(
+                name=item["name"],
+                is_base=item["is_base"],
+                pair=None
+                if pair is None
+                else PairLine(
+                    first=pair["first"],
+                    second=pair["second"],
+                    form=PairForm(pair["form"]),
+                    first_slope=DailyMean(**pair["first_slope"]),
+                    second_slope=DailyMean(**pair["second_slope"]),
+                ),
+                power=DailyMean(**item["power"]),
+                null_scale=item["null_scale"],
+                persistence=item["persistence"],
+                adjusted_power=None if adjusted is None else DailyMean(**adjusted),
+                adjusted_halves=None if halves is None else (float(halves[0]), float(halves[1])),
+            )
         )
-        for item in result["candidates"]
+    comparisons = tuple(
+        Comparison(
+            first=item["first"],
+            second=item["second"],
+            value_correlation=item["value_correlation"],
+            power_correlation=item["power_correlation"],
+            twisted=None,
+        )
+        for item in result["comparisons"]
     )
-    screening = Screening(
+    return Screening(
         first_day=date.fromisoformat(result["first_day"]),
         last_day=date.fromisoformat(result["last_day"]),
         day_count=result["day_count"],
         answer_days=result["answer_days"],
-        candidates=candidates,
-        comparisons=(),
+        candidates=tuple(candidates),
+        comparisons=comparisons,
     )
-    return explore_candidates(screening, max(tested, 1), rate=rate, seed=seed)
 
 
-def judge(result: Mapping[str, object], tested: int) -> list[dict[str, object]]:
-    """지금의 M으로 후보마다 넘어야 하는 t값과 넘었는지를 다시 계산한다.
+def explore(
+    result: Mapping[str, object],
+    tested: int,
+    *,
+    rate: float,
+    seed: int,
+    pool: Collection[str] | None = None,
+) -> tuple[str, ...]:
+    """기록한 검사 결과로 explore_candidates를 부른다. 강한 알파도 풀도 아닌 것에서 고른다.
+
+    `pool`은 풀에 든 후보의 이름이다(주지 않으면 이 검사만으로 정한 풀).
 
     @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
     """
-    z = required_z(max(tested, 1))
+    return explore_candidates(
+        rebuild_screening(result), max(tested, 1), rate=rate, seed=seed, pool=pool
+    )
+
+
+def judge(result: Mapping[str, object], tested: int) -> list[dict[str, object]]:
+    """지금의 M으로 후보마다 판정의 t값(기본 지표가 아니면 기본 지표를 뺀 예측력), p값,
+    넘어야 하는 t값과 강한 알파인지를 다시 계산한다. `passes`는 `strong`과 같다(예전 이름).
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    screening = rebuild_screening(result)
+    tested = max(tested, 1)
     return [
         {
-            "name": item["name"],
-            "t": item["power"]["t"],
-            "required_t": item["null_scale"] * z,
-            "passes": abs(item["power"]["t"]) >= item["null_scale"] * z,
+            "name": item.name,
+            "t": item.judged_t,
+            "power_t": item.power.t,
+            "p_value": item.p_value,
+            "required_t": item.required_t(tested),
+            "strong": item.is_strong(tested),
+            "passes": item.is_strong(tested),
         }
-        for item in result["candidates"]
+        for item in screening.candidates
     ]
 
 

@@ -61,6 +61,8 @@ _MAX_TRIES = 100
 # 쓰지 못한 칸 1의 후보를 이어 쓰는 주 수(설계 5.4).
 _CARRY_WEEKS = 4
 _PUBLIC_LIST_LEFT = 10
+# 알파 칸이 약한 알파 풀에서 한꺼번에 더하는 알파의 수(권장 최대 5개, E730).
+_POOL_BATCH = 5
 
 type Document = dict[str, Any]
 
@@ -90,11 +92,16 @@ class HomeworkPlan:
             _require_count(weekly[name], f"weekly.{name}", minimum=0)
         if weekly["alpha_slots"] > weekly["variants"]:
             raise ValueError("weekly.alpha_slots must not be more than weekly.variants")
+        # pool_batch는 나중에 더한 값이라 없으면 기본값으로 채운다.
+        given = dict(_require_mapping(self.screening, "screening"))
+        given.setdefault("pool_batch", _POOL_BATCH)
+        object.__setattr__(self, "screening", given)
         screening = _require_keys(
-            self.screening,
-            {"alphas", "sources", "target", "make_pairs", "explore_rate", "level"},
+            given,
+            {"alphas", "sources", "target", "make_pairs", "explore_rate", "level", "pool_batch"},
             "screening",
         )
+        _require_count(screening["pool_batch"], "screening.pool_batch", minimum=1)
         _require_count(screening["alphas"], "screening.alphas", minimum=1)
         _require_ratios(screening["sources"], _SOURCES, "screening.sources")
         target = screening["target"]
@@ -689,15 +696,24 @@ def _decide_experiment(
         return experiment_from_json(json.dumps(task["experiment"])), why, {}
     base = experiment_from_json(json.dumps(recorded.tasks["base"]["experiment"]))
     known = {attempt.experiment_id for attempt in journal.attempts()}
-    for candidate in alpha_candidates(book, week, screenings):
-        experiment = _with_alpha(base, candidate)
-        if experiment is None or experiment.id in known:
+    pooled, explored = alpha_candidates(book, week, screenings, base=base)
+    batch = plan.screening["pool_batch"]
+    for source, candidates in (("pool", pooled), ("explored", explored)):
+        experiment, chosen = base, []
+        for candidate in candidates:
+            if len(chosen) >= batch:
+                break
+            added = _with_alpha(experiment, candidate)
+            if added is not None:
+                experiment, chosen = added, [*chosen, candidate]
+        if not chosen or experiment.id in known:
             continue
-        why = f"alpha {candidate['name']} ({candidate['source']})"
+        why = f"alphas from the {source}: {', '.join(item['name'] for item in chosen)}"
         fields = {
             "experiment": json.loads(experiment_to_json(experiment)),
             "why": why,
-            "alpha": candidate,
+            "alphas": chosen,
+            "alpha_source": source,
         }
         return experiment, why, fields
     # 넣을 알파가 없으면 칸 1은 모델 변형이 된다.
@@ -716,22 +732,35 @@ def _decide_experiment(
     return experiment_from_json(json.dumps(variant["experiment"])), why, fields
 
 
-def alpha_candidates(book: HomeworkBook, week: str, screenings: ScreeningJournal) -> list[Document]:
-    """칸 1에 쓸 알파: 이번 주와 앞 3주의 검사에서 넘은 것(깎은 t값이 큰 순서), 그다음 탐색으로 고른 것.
+def alpha_candidates(
+    book: HomeworkBook, week: str, screenings: ScreeningJournal, *, base: Experiment | None = None
+) -> tuple[list[Document], list[Document]]:
+    """칸 1에 쓸 알파: 약한 알파 풀에서 아직 실험에 넣지 않은 것과, 이번 주와 앞 3주의 검사에서
+    탐색으로 고른 것.
 
-    이미 실험에 쓴 것은 뺀다.
+    풀의 것은 바탕 실험의 통계량과의 겹침(그 검사의 값의 순위 상관의 최대 절댓값, 모르면 0)이
+    작은 순서, 같으면 판정의 t값의 크기가 큰 순서다. 이미 실험에 넣은 것은 뺀다.
 
     @doc: knowledge/semantic/design/ExperimentsHomework.md#54-검사-뒤-실험에-넣는-규칙
     """
-    weeks = [item for item in book.weeks() if item <= week][-_CARRY_WEEKS:]
-    used = set()
-    passed: list[Document] = []
+    used = _used_alpha_keys(book)
+    columns = set() if base is None else {_column(choice) for choice in base.computed_features}
+    pooled = []
+    for entry in screenings.pool():
+        if entry["key"] in used:
+            continue
+        attempt = screenings.read(entry["screening"])
+        choices = {_column(choice): choice for choice in ScreeningRequest.from_document(attempt.request).alphas}
+        if not _usable(entry["name"], choices, attempt):
+            continue
+        candidate = _candidate(entry["name"], entry["key"], choices, attempt, "pool", abs(entry["t"] or 0.0))
+        candidate["overlap"] = _overlap(attempt.result, entry["name"], columns)
+        pooled.append(candidate)
+    pooled.sort(key=lambda item: (item["overlap"], -item["t"], item["name"]))
+    taken = {item["key"] for item in screenings.pool()}
     explored: list[Document] = []
-    for item in weeks:
+    for item in [name for name in book.weeks() if name <= week][-_CARRY_WEEKS:]:
         recorded = book.week(item)
-        for progress in recorded.progress.values():
-            if "alpha" in progress:
-                used.add(progress["alpha"]["key"])
         for task in recorded.tasks["tasks"]:
             if task["kind"] != "screening":
                 continue
@@ -741,25 +770,36 @@ def alpha_candidates(book: HomeworkBook, week: str, screenings: ScreeningJournal
             attempt = screenings.read(progress["number"])
             choices = {_column(choice): choice for choice in ScreeningRequest.from_document(task["request"]).alphas}
             keys = {candidate["name"]: candidate["key"] for candidate in attempt.candidates}
-            exploration = progress["exploration"]
-            judged = judge(attempt.result, exploration["tested_count"])
-            powers = {item["name"]: abs(item["t"]) for item in judged}
-            for item_judged in judged:
-                name = item_judged["name"]
-                if item_judged["passes"] and _usable(name, choices, attempt):
-                    passed.append(_candidate(name, keys[name], choices, attempt, "passed", powers[name]))
-            for name in exploration["explored"]:
-                if _usable(name, choices, attempt):
-                    explored.append(_candidate(name, keys[name], choices, attempt, "explored", powers[name]))
-    passed.sort(key=lambda item: -item["t"])
-    result = []
-    seen = set()
-    for item in [*passed, *explored]:
-        if item["key"] in used or item["key"] in seen:
-            continue
-        seen.add(item["key"])
-        result.append(item)
-    return result
+            powers = {
+                entry["name"]: abs(entry["t"] if entry["t"] is not None else entry["power_t"])
+                for entry in judge(attempt.result, progress["exploration"]["tested_count"])
+            }
+            for name in progress["exploration"]["explored"]:
+                if keys[name] in used or keys[name] in taken or not _usable(name, choices, attempt):
+                    continue
+                explored.append(_candidate(name, keys[name], choices, attempt, "explored", powers[name]))
+                taken.add(keys[name])
+    return pooled, explored
+
+
+def _used_alpha_keys(book: HomeworkBook) -> set[str]:
+    used = set()
+    for item in book.weeks():
+        for progress in book.week(item).progress.values():
+            for candidate in progress.get("alphas", ()):
+                used.add(candidate["key"])
+            if "alpha" in progress:
+                used.add(progress["alpha"]["key"])
+    return used
+
+
+def _overlap(result: Mapping[str, Any], name: str, columns: set[str]) -> float:
+    values = [
+        abs(item["value_correlation"])
+        for item in result["comparisons"]
+        if {item["first"], item["second"]} & {name} and ({item["first"], item["second"]} - {name}) & columns
+    ]
+    return max(values, default=0.0)
 
 
 def _usable(name: str, choices: Mapping[str, PartChoice], attempt: Any) -> bool:
@@ -905,7 +945,10 @@ def _screening_summary(task: Document, progress: Document, screenings: Screening
         "tested_after": None,
         "passed": [],
         "explored": [],
-        "alpha_passed": 0,
+        "strong": [],
+        "pool": [],
+        "alpha_strong": 0,
+        "alpha_pooled": 0,
         "alpha_candidates": 0,
         "max_alpha_t": None,
         "parents": [parent for alpha in task["alphas"] for parent in alpha.get("parents", [])],
@@ -921,13 +964,18 @@ def _screening_summary(task: Document, progress: Document, screenings: Screening
         for candidate in attempt.result["candidates"]
         if not candidate["is_base"] and candidate["pair"] is None
     }
-    alpha_t = [abs(entry["t"]) for entry in judged if entry["name"] in alphas]
+    alpha_t = [abs(entry["t"]) for entry in judged if entry["name"] in alphas and entry["t"] is not None]
+    strong = list(exploration.get("strong", ()))
+    pooled = list(exploration.get("pool", ()))
     item.update(
         candidate_count=len(attempt.candidates),
         tested_after=exploration["tested_count"],
-        passed=[entry["name"] for entry in judged if entry["passes"]],
+        passed=strong,
+        strong=strong,
+        pool=pooled,
         explored=list(exploration["explored"]),
-        alpha_passed=sum(1 for entry in judged if entry["passes"] and entry["name"] in alphas),
+        alpha_strong=sum(1 for name in strong if name in alphas),
+        alpha_pooled=sum(1 for name in pooled if name in alphas),
         alpha_candidates=len(alphas),
         max_alpha_t=max(alpha_t, default=None),
     )
@@ -942,10 +990,11 @@ def _experiment_summary(
         "id": task["id"],
         "slot_kind": task["kind"],
         "number": progress.get("number"),
-        "variant_kind": "alpha" if "alpha" in progress else kind,
+        "variant_kind": "alpha" if "alphas" in progress or "alpha" in progress else kind,
         "width": progress.get("width", task.get("width")),
         "change": progress.get("change", task.get("change")),
-        "alpha": progress.get("alpha"),
+        "alphas": progress.get("alphas", [progress["alpha"]] if "alpha" in progress else None),
+        "alpha_source": progress.get("alpha_source"),
         "adjusted_sharpe": None,
         "difference": None,
         "explored": None,
@@ -1066,13 +1115,16 @@ def _alpha_signals(
         return [entry for item in items for entry in item["screening"] if entry["alpha_candidates"]]
 
     now = screened(summaries)
-    passes = sum(entry["alpha_passed"] for entry in now)
+    # 강한 알파와 풀은 따로 센다. 정체의 판정은 둘 가운데 어느 쪽으로든 나아간 것을 본다.
+    strong = sum(_count(entry, "alpha_strong") for entry in now)
+    pooled = sum(_count(entry, "alpha_pooled") for entry in now)
     halves = (summaries[: len(summaries) // 2], summaries[len(summaries) // 2 :])
     rates = []
     for half in halves:
         entries = screened(half)
         candidates = sum(entry["alpha_candidates"] for entry in entries)
-        rates.append(sum(entry["alpha_passed"] for entry in entries) / candidates if candidates else 0.0)
+        advanced = sum(max(_count(entry, "alpha_strong"), _count(entry, "alpha_pooled")) for entry in entries)
+        rates.append(advanced / candidates if candidates else 0.0)
     best_now = max((entry["max_alpha_t"] for entry in now if entry["max_alpha_t"] is not None), default=None)
     before = screened(earlier)
     best_before = max((entry["max_alpha_t"] for entry in before if entry["max_alpha_t"] is not None), default=None)
@@ -1088,13 +1140,15 @@ def _alpha_signals(
     variation_share = origins.get("variation", 0) / total if total else 0.0
     top_parents = sum(count for _, count in Counter(parents).most_common(3)) / len(parents) if parents else 0.0
     signals = {
-        "no_passes": bool(now) and passes == 0,
+        "no_passes": bool(now) and strong == 0 and pooled == 0,
         "pass_rate_falling": rates[0] > 0 and rates[1] < rates[0] / 2,
         "power_not_rising": bool(before) and best_now is not None and best_before is not None and best_now <= best_before,
         "variation_repeating": variation_share >= 0.7 and (top_parents >= 0.6 or _share(changes) >= 0.6),
     }
     return {
         "signals": signals,
+        "strong_count": strong,
+        "pool_count": pooled,
         "pass_rates": rates,
         "best_t": best_now,
         "best_t_before": best_before,
@@ -1102,6 +1156,11 @@ def _alpha_signals(
         "catalog_left": catalog_left,
         "verdict": _verdict(sum(signals.values()), "alpha_"),
     }
+
+
+def _count(entry: Mapping[str, Any], name: str) -> int:
+    """요약의 수. 강한 알파와 풀을 나누기 전의 요약은 넘은 수(alpha_passed)를 둘 다로 읽는다."""
+    return int(entry.get(name, entry.get("alpha_passed", 0)))
 
 
 def _report(summaries: Sequence[Document]) -> Document:
@@ -1118,7 +1177,8 @@ def _report(summaries: Sequence[Document]) -> Document:
         "top_change": tops[-1] - tops[0] if len(tops) >= 2 and None not in (tops[0], tops[-1]) else None,
         "rank_changes_by_homework": sum(1 for item in summaries if item["ranking"]["by_homework"]),
         "beats_chance": sum(1 for item in summaries if item["ranking"]["end"] and item["ranking"]["end"]["beats_chance"]),
-        "alpha_pass_rate": sum(entry["alpha_passed"] for entry in entries) / candidates if candidates else None,
+        "alpha_strong_rate": sum(_count(entry, "alpha_strong") for entry in entries) / candidates if candidates else None,
+        "alpha_pool_rate": sum(_count(entry, "alpha_pooled") for entry in entries) / candidates if candidates else None,
         "variants": {
             kind: {"count": len(values), "mean": statistics.fmean(values), "median": statistics.median(values)}
             for kind, values in by_kind.items()
@@ -1285,6 +1345,12 @@ def _require_rate(value: object, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
         raise ValueError(f"{name} must be a number in [0, 1], got {value!r}")
     return float(value)
+
+
+def _require_mapping(value: object, name: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{name} must be an object, got {value!r}")
+    return value
 
 
 def _require_keys(value: object, keys: set[str], name: str) -> Mapping[str, Any]:

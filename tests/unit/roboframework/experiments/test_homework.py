@@ -22,6 +22,7 @@ from roboframework.experiments import (
     ScreeningRequest,
 )
 from roboframework.experiments.cli import main
+
 from roboframework.experiments.homework import (
     HomeworkBook,
     HomeworkPlan,
@@ -221,8 +222,11 @@ def test_a_week_is_written_before_it_runs_and_everything_counts(world: SimpleNam
     (screening,) = world.screenings.attempts()
     assert screening.proposed_by == "homework"
     assert world.screenings.tested_count() > 0
-    alpha = done.progress["variant-1"]["alpha"]
-    assert alpha["name"] == "return_4d_skip_1d" and alpha["source"] in ("passed", "explored")
+    alphas = done.progress["variant-1"]["alphas"]
+    # 가짜 시세에서는 풀에 드는 것이 없어 탐색한 것(확률 1)이 들어간다.
+    assert done.progress["variant-1"]["alpha_source"] in ("pool", "explored")
+    assert "return_4d_skip_1d" in [item["name"] for item in alphas]
+    assert len(alphas) <= world.book.plan().screening["pool_batch"]
     summary = done.summary
     assert summary["counts"]["attempts_added"] == 3
     assert summary["experiments"][0]["variant_kind"] == "alpha"
@@ -415,3 +419,51 @@ def test_plan_week_with_the_real_proposers(world: SimpleNamespace) -> None:
         proposers=ModelProposers(),
     )
     assert again == tasks
+
+
+def test_alpha_slot_takes_several_from_the_pool(
+    world: SimpleNamespace, screening_result: Callable
+) -> None:
+    """알파 칸은 약한 알파 풀에서 아직 넣지 않은 알파를 겹침이 작은 순서로 여러 개 한꺼번에 더한다.
+
+    @doc: knowledge/semantic/design/ExperimentsHomework.md#54-검사-뒤-실험에-넣는-규칙
+    """
+    from roboframework.experiments.homework import _decide_experiment, alpha_candidates
+
+    volume = PartChoice("trading_value", {"days": 7})
+    request = ScreeningRequest(alphas=(SHORT, volume), target=PartChoice("forward_return", {"horizon_days": 5}), make_pairs=False)
+    number = world.screenings.begin(request, world.settings, NOW, reason="r", proposed_by="u")
+    world.screenings.finish(
+        number,
+        finished_at=NOW,
+        seconds=1.0,
+        result=screening_result(
+            {"return_4d_skip_1d": (6.0, (0.02, 0.01)), "trading_value_7d": (2.4, (0.01, 0.02))},
+            {("return_4d_skip_1d", "return_9d_skip_1d"): 0.5},
+        ),
+    )
+    world.screenings.explore(number, 0.0, NOW)
+    assert [entry["name"] for entry in world.screenings.pool()] == ["return_4d_skip_1d", "trading_value_7d"]
+    _begin(world)
+    base = experiment_from_json(json.dumps(world.book.week(WEEK).tasks["base"]["experiment"]))
+    pooled, explored = alpha_candidates(world.book, WEEK, world.screenings, base=base)
+    # 바탕의 9d와 0.5 겹치는 4d가 겹침이 없는 7d보다 뒤다.
+    assert [item["name"] for item in pooled] == ["trading_value_7d", "return_4d_skip_1d"]
+    assert explored == []
+    task = world.book.week(WEEK).tasks["tasks"][1]
+    experiment, why, fields = _decide_experiment(
+        world.book, WEEK, task, world.book.plan(), world.journal, world.screenings, world.proposers
+    )
+    assert [item["name"] for item in fields["alphas"]] == ["trading_value_7d", "return_4d_skip_1d"]
+    assert fields["alpha_source"] == "pool" and why.startswith("alphas from the pool")
+    assert len(experiment.features) == len(base.features) + 2
+    # 한꺼번에 넣는 수는 계획의 pool_batch까지다.
+    one = world.book.plan().changed(screening={"pool_batch": 1})
+    _, _, fields = _decide_experiment(
+        world.book, WEEK, task, one, world.journal, world.screenings, world.proposers
+    )
+    assert [item["name"] for item in fields["alphas"]] == ["trading_value_7d"]
+    # 실험에 넣은 것은 다시 넣지 않는다.
+    world.book.update(WEEK, "variant-1", **fields)
+    left, _ = alpha_candidates(world.book, WEEK, world.screenings, base=base)
+    assert [item["name"] for item in left] == ["return_4d_skip_1d"]

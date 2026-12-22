@@ -536,10 +536,11 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 | [TestLowVolatility](../../../tests/unit/roboframework/models/test_portfolio.py#TestLowVolatility), [TestMarketWide](../../../tests/unit/roboframework/models/test_portfolio.py#TestMarketWide), [TestForecastSizeWeight](../../../tests/unit/roboframework/models/test_portfolio.py#TestForecastSizeWeight) | [5.2](#52-저변동성), [5.3](#53-시장-전체), [5.4](#54-예측-크기에-따른-비중)의 전략 |
 | [TestSpeed](../../../tests/unit/roboframework/models/test_portfolio.py#TestSpeed) | [4](#4-목표로-조금씩-옮기기), [4.1](#41-옮기는-중인-종목): 나흘의 예 그대로, 가장 작은 걸음과 남은 차이가 작을 때 한 번에 감, 기본 속도 1이 지금과 같음, 무작위 여러 날에서 옮기는 일이 끝남 |
 | [TestPublicChecks](../../../tests/unit/roboframework/models/test_portfolio.py#TestPublicChecks) | [2.4](#24-공개-메서드와-검사)의 입력·결과 검사, 예외 감싸기, 옛 정책을 감싼 전략 |
+| [models/test_allocation_layer](../../../tests/unit/roboframework/models/test_allocation_layer.py) | [11.1](#111-받는-것)~[11.3](#113-단순한-규칙-둘): 입력과 결정의 값 검사(합이 정확히 1, 밝히지 않은 이름), 같은 비중과 변동성 반비례(모르는 변동성은 같은 몫, 고른 뒤가 짧으면 고르기 전의 변동성), 무작위 여러 경우에 합이 1이고 현금이 음수가 아님, 이름과 자리를 바꿔도 같은 결정, 하이퍼파라미터를 채움·가림·잠금 |
 
 ## 11. 운용 층
 
-[1절](#1-세-층의-그림)의 3층이다. 여러 포트폴리오와 현금에 돈을 나누고, 포트폴리오마다 하이퍼파라미터의 값을 고른다(S34, E538). [7절](#7-강화학습이-명세를-읽는-얼개)의 얼개를 구체로 적는다. **설계만 있고 코드는 없다.** 여기 나오는 이름은 모두 권장 안이며, [11.9](#119-만드는-순서와-역할)의 순서로 나눠 만든다. 잠정으로 정한 것은 [11.10](#1110-잠정으로-정한-것)에 모았다.
+[1절](#1-세-층의-그림)의 3층이다. 여러 포트폴리오와 현금에 돈을 나누고, 포트폴리오마다 하이퍼파라미터의 값을 고른다(S34, E538). [7절](#7-강화학습이-명세를-읽는-얼개)의 얼개를 구체로 적는다. [11.9](#119-만드는-순서와-역할)의 순서 1 가운데 값과 단순한 규칙 둘은 만들었다([roboframework.models.allocation_layer](../../../src/roboframework/models/allocation_layer.py)). 나머지는 설계만 있다. 링크가 없는 이름은 권장 안이며, [11.9](#119-만드는-순서와-역할)의 순서로 나눠 만든다. 잠정으로 정한 것은 [11.10](#1110-잠정으로-정한-것)에 모았다.
 
 ```text
 날마다(장이 끝난 뒤)
@@ -553,7 +554,11 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 
 ### 11.1 받는 것
 
-운용 규칙은 `AllocationInputs` 하나를 받는다. 모두 t일 장이 끝난 뒤 알 수 있는 값이다.
+운용 규칙은 [AllocationInputs](../../../src/roboframework/models/allocation_layer.py#AllocationInputs) 하나를 받는다. 모두 t일 장이 끝난 뒤 알 수 있는 값이다.
+
+- 코드의 모양: `AllocationInputs(portfolios: Mapping[str, PortfolioInput], cash: Decimal, market: MarketState, risk_free: float, costs: TradeCosts)`. `portfolios`의 키는 부르는 쪽이 정한 이름이고 결정을 돌려줄 때만 쓴다(규칙은 이름으로 판단하지 않는다). 포트폴리오가 하나도 없거나, 맡긴 비중과 현금의 합이 정확히 1이 아니면 `ValueError`다.
+- [PortfolioInput](../../../src/roboframework/models/allocation_layer.py#PortfolioInput)`(report, weight, settings, hyperparameters=(), settings_locked_days=0, surprise=None)`: `report`는 그날의 명세(아직 없으면 `None`), `weight`는 맡긴 비중(`Decimal`, 0~1), `settings`는 지금 하이퍼파라미터의 값(밝힌 이름만, 값은 그 하이퍼파라미터의 `check`를 통과), `hyperparameters`는 전략이 밝힌 것, `settings_locked_days`는 하이퍼파라미터를 바꿀 수 있기까지 남은 거래일 수(11.2의 20일), `surprise`는 놀람의 평균과 표준편차(모르면 `None`).
+- [MarketState](../../../src/roboframework/models/allocation_layer.py#MarketState)`(index_volatility=None, trend=None, average_correlation=None)`: 시장 상태 셋. 모르면 `None`이다.
 
 | 이름 | 내용 |
 | --- | --- |
@@ -579,7 +584,10 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 
 ### 11.2 내는 것
 
-`AllocationDecision`:
+[AllocationDecision](../../../src/roboframework/models/allocation_layer.py#AllocationDecision)`(weights, cash, settings)`. 비중과 현금은 `Decimal`이고 0~1, 합이 정확히 1이 아니면 `ValueError`다. `AllocationDecision.from_shares(shares, settings=None)`가 `float` 비중을 소수 여섯째 자리에서 내리고 남는 몫을 현금으로 둔다(합이 1을 넘으면 `ValueError`).
+
+[AllocationRule](../../../src/roboframework/models/allocation_layer.py#AllocationRule)은 `name`(이름)과 `_decide(inputs) -> AllocationDecision`을 채우는 추상 클래스다. 공개 메서드 `decide(inputs)`가 검사한다: `inputs`가 `AllocationInputs`가 아니면 `TypeError`, 결과가 `AllocationDecision`이 아니거나, 모든 포트폴리오에 비중을 주지 않거나 모르는 포트폴리오가 있거나, 밝히지 않은 이름이나 `check`를 어긴 값을 내거나, `settings_locked_days`가 0이 아닌 포트폴리오의 값을 바꾸면 `ModelError`다. 규칙이 내지 않은 하이퍼파라미터는 지금 값으로 채워 돌려준다(그래서 결정의 `settings`에는 밝힌 이름의 값이 모두 있다). 구현에서 난 예외는 `ModelError`로 감싼다.
+
 
 | 이름 | 내용 |
 | --- | --- |
@@ -597,10 +605,11 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 
 | 규칙 | 비중 |
 | --- | --- |
-| `EqualWeightRule` | 포트폴리오 n개에 `(1 − cash_share) ÷ n`씩 |
-| `InverseVolatilityRule` | `(1 − cash_share) × (1 ÷ σ_k) ÷ Σ(1 ÷ σ_j)`. `σ_k`는 명세의 `after_choice.recent_60.volatility`이고, 고른 뒤가 60일보다 적으면 [6.4](#64-성적이-적을-때)의 보유로 잰 변동성이다. 0이거나 없으면 그 포트폴리오는 같은 비중 규칙의 몫을 받는다. |
+| [EqualWeightRule](../../../src/roboframework/models/allocation_layer.py#EqualWeightRule) | 포트폴리오 n개에 `(1 − cash_share) ÷ n`씩 |
+| [InverseVolatilityRule](../../../src/roboframework/models/allocation_layer.py#InverseVolatilityRule) | `(1 − cash_share) × (1 ÷ σ_k) ÷ Σ(1 ÷ σ_j)`. `σ_k`는 [report_volatility](../../../src/roboframework/models/allocation_layer.py#report_volatility): 고른 뒤가 60거래일 이상이면 명세의 `after_choice.recent_60.volatility`, 아니면 `before_choice.recent_60.volatility`다(명세에 [6.4](#64-성적이-적을-때)의 보유로 잰 변동성이 따로 없어서다. 변동성은 고른 사람의 눈이 덜 섞이므로 고르기 전의 것을 쓴다). 명세가 없거나 값이 0 이하이면 그 포트폴리오는 같은 비중 규칙의 몫 `(1 − cash_share) ÷ n`을 받고, 나머지 예산을 아는 포트폴리오들이 `1 ÷ σ`로 나눈다. |
 
-- 두 규칙도 바꾸는 주기(11.2)를 지킨다.
+- 두 규칙 모두 `cash_share`(`Decimal`, 0 이상 1 미만, 기본 0, R43)를 받고 하이퍼파라미터는 지금 값 그대로 둔다. 비중은 소수 여섯째 자리에서 내리고 남는 몫은 현금이다. 포트폴리오의 이름이나 순서를 바꿔도 같은 포트폴리오는 같은 비중을 받는다.
+- 두 규칙도 바꾸는 주기(11.2)를 지킨다. 주기를 지키는 일(언제 규칙을 부르는지)은 부르는 쪽이 한다.
 - **강화학습을 쓰는 조건**(7절의 4): 모든 포트폴리오의 `chosen_on`과 강화학습 설정을 정한 날 가운데 늦은 날 뒤의 기간에서, 날마다 `강화학습의 보상 − 규칙의 보상`(11.5의 보상)을 구해 그 평균의 `kept_mean`(6.2와 같은 방법, 묶음 오차)이 **두 규칙 모두에 대해 0보다 클 때**만 쓴다. 그 기간이 252거래일이 될 때까지는 `InverseVolatilityRule`을 쓴다. 넘은 뒤에도 같은 비교를 날마다 다시 하고, 다시 0 이하가 되면 규칙으로 돌아간다.
 
 ### 11.4 같은 날을 여러 번 보지 않기
@@ -691,7 +700,7 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 
 | 순서 | 만드는 것 | 맡는 곳 |
 | --- | --- | --- |
-| 1 | `AllocationInputs`, `AllocationDecision`, 추상 클래스 `AllocationRule`(`decide(inputs) -> AllocationDecision`, 입력·결과 검사), 명세를 숫자 묶음으로 바꾸는 함수, `EqualWeightRule`, `InverseVolatilityRule` | models |
+| 1 | `AllocationInputs`, `AllocationDecision`, 추상 클래스 `AllocationRule`(`decide(inputs) -> AllocationDecision`, 입력·결과 검사), `EqualWeightRule`, `InverseVolatilityRule`(**만듦**). 명세를 숫자 묶음으로 바꾸는 함수(강화학습과 함께 만듦) | models |
 | 2 | 여러 포트폴리오를 맡긴 비중으로 함께 굴리는 백테스트: 계좌의 목표 합치기, 반대 매매 지우기(11.7), 바꾸는 주기, 계좌의 줄(실제 비용과 아낀 비용), 날마다의 명세 역사(그날까지의 줄로 다시 만든 명세) | backtest |
 | 3 | 운용 시도 기록, 규칙 둘을 같은 포트폴리오들로 견주는 명령 | experiments |
 | 4 | 강화학습: 정책(비중만, 하이퍼파라미터 머리는 끔), 학습 자료의 깎기, GRPO 학습, 저장과 읽기. 11.3의 비교 | models(정책과 학습), backtest(결정 시점의 상태를 저장해 두고 조합마다 다음 결정까지 다시 돌리는 일, 그룹을 프로세스 여럿에 나눔) |

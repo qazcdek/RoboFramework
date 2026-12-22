@@ -28,6 +28,7 @@ from roboframework.experiments import (
     read_request,
 )
 from roboframework.experiments.cli import main
+
 from roboframework.experiments.screening import (
     experiment_keys,
     exploration_seed,
@@ -309,13 +310,26 @@ def test_exploration_is_recorded_and_marked(
         ScreeningRequest(alphas=(MOMENTUM,), target=FIVE), reason="r", proposed_by="u"
     )
     everything = journal.explore(attempt.number, 1.0, NOW)
-    # 확률 1이면 문턱을 넘지 못한 알파 후보가 모두 골린다. 기본 지표는 고르지 않는다.
-    passing = {item["name"] for item in judge(attempt.result, 35) if item["passes"]}
-    base = {item["name"] for item in attempt.candidates if item["is_base"]}
-    expected = [
-        item["name"] for item in attempt.candidates if item["name"] not in passing | base
-    ]
+    # 확률 1이면 강한 알파도 풀도 아닌 후보가 모두 골린다. 기본 지표와 부모에 든 쌍은 고르지 않는다.
+    strong = {item["name"] for item in judge(attempt.result, 35) if item["strong"]}
+    assert set(everything["strong"]) == strong - {
+        item["name"] for item in attempt.candidates if item["is_base"]
+    }
+    skipped = strong | set(everything["pool"]) | {
+        item["name"] for item in attempt.candidates if item["is_base"]
+    } | {
+        item["name"]
+        for item in attempt.result["candidates"]
+        if item["pair"] is not None and item["pair"]["form"] == "prediction_gap"
+    }
+    expected = [item["name"] for item in attempt.candidates if item["name"] not in skipped]
     assert everything["explored"] == expected
+    # 검사 결과에는 기본 지표를 뺀 예측력의 앞뒤 두 쪽이 적힌다.
+    assert all(
+        item["adjusted_halves"] is None or len(item["adjusted_halves"]) == 2
+        for item in attempt.result["candidates"]
+    )
+    assert [entry["name"] for entry in journal.pool()] == everything["pool"]
     assert everything["seed"] == exploration_seed(attempt.request_id, attempt.number)
     assert everything["tested_count"] == 35
     assert journal.explore(attempt.number, 1.0, NOW) == everything
@@ -344,3 +358,59 @@ def test_exploration_is_recorded_and_marked(
     assert main(["screenings", "1", *common, "--explore-rate", "1"]) == 0
     assert json.loads(capsys.readouterr().out)["explored"] == expected
     assert main(["screenings", "1", *common, "--explore-rate", "2"]) == 2
+
+
+VOLUME = PartChoice("trading_value", {"days": 7})
+
+
+def test_strong_alphas_and_the_weak_pool(
+    tmp_path: Path, short: ResearchSettings, screening_result: Callable
+) -> None:
+    """강한 알파와 약한 알파 풀을 따로 적고, 풀은 검사마다 쌓이며 이미 풀에 든 것과 겹치면 넘기고,
+    탐색은 둘 다 아닌 것에서 고른다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    journal = ScreeningJournal(tmp_path / "screenings")
+
+    def screened(alphas: tuple, result: dict) -> int:
+        number = journal.begin(
+            ScreeningRequest(alphas=alphas, target=FIVE, make_pairs=False), short, NOW,
+            reason="r", proposed_by="u",
+        )
+        journal.finish(number, finished_at=NOW, seconds=1.0, result=result)
+        return number
+
+    # 후보 7개(M=7)라 강한 알파의 문턱은 약 2.69다. 9d: 강함. 4d: 풀(FDR)만. 7d: 앞뒤 방향이 달라 풀에 못 듦.
+    first = screened(
+        (MOMENTUM, SHORT, VOLUME),
+        screening_result({
+            "return_9d_skip_1d": (6.0, (0.02, 0.01)),
+            "return_4d_skip_1d": (2.4, (0.01, 0.02)),
+            "trading_value_7d": (2.5, (0.02, -0.01)),
+        }),
+    )
+    record = journal.explore(first, 1.0, NOW)
+    assert record["strong"] == ["return_9d_skip_1d"]
+    assert record["pool"] == ["return_9d_skip_1d", "return_4d_skip_1d"]
+    assert record["explored"] == ["trading_value_7d"]
+    assert [entry["name"] for entry in journal.pool()] == ["return_9d_skip_1d", "return_4d_skip_1d"]
+    # 다른 확률로 다시 보아도 판정은 처음 것 그대로이고 탐색만 새로 고른다.
+    assert journal.explore(first, 0.0, NOW)["pool"] == record["pool"]
+
+    # 다음 검사의 거래대금은 이번에는 방향이 같지만 풀의 9d와 겹친다(0.8).
+    second = screened(
+        (MOMENTUM, VOLUME),
+        screening_result(
+            {"return_9d_skip_1d": (6.0, (0.02, 0.01)), "trading_value_7d": (2.5, (0.02, 0.01))},
+            {("return_9d_skip_1d", "trading_value_7d"): 0.8},
+        ),
+    )
+    again = journal.explore(second, 1.0, NOW)
+    assert again["pool"] == []
+    # 9d는 이미 풀에 있어 다시 넣지 않는다.
+    assert [entry["name"] for entry in journal.pool()] == ["return_9d_skip_1d", "return_4d_skip_1d"]
+    assert "trading_value_7d" in again["explored"] and "return_9d_skip_1d" not in again["explored"]
+    judged = {item["name"]: item for item in judge(journal.read(first).result, 3)}
+    assert judged["return_9d_skip_1d"]["t"] == 6.0 and judged["return_9d_skip_1d"]["power_t"] == 7.0
+    assert judged["volatility_60d"]["t"] == 5.0

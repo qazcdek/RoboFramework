@@ -121,3 +121,51 @@ def settings() -> ResearchSettings:
         tranche_count=2,
         calibrated_architectures=(),
     )
+
+
+def mean_of(t: float) -> dict:
+    """t값 하나로 만든 날마다의 평균 값.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    return {"mean": 0.01, "t": t, "day_count": 100, "effective_count": 50.0}
+
+
+def _screening_result(adjusted: dict, overlaps: dict | None = None) -> dict:
+    """손으로 만든 검사 결과. adjusted는 열 이름마다 (기본 지표를 뺀 t값, 앞뒤 두 쪽)이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    base = ["return_126d_skip_21d", "return_21d", "trading_value_60d", "volatility_60d"]
+    candidates = [
+        {
+            "name": name, "is_base": False, "pair": None, "power": mean_of(t + 1),
+            "null_scale": 1.0, "persistence": 0.1, "adjusted_power": mean_of(t),
+            "adjusted_halves": list(halves), "in_parents": False,
+        }
+        for name, (t, halves) in adjusted.items()
+    ] + [
+        {
+            "name": name, "is_base": True, "pair": None, "power": mean_of(5.0), "null_scale": 1.0,
+            "persistence": 0.1, "adjusted_power": None, "adjusted_halves": None, "in_parents": False,
+        }
+        for name in base
+    ]
+    comparisons = [
+        {"first": first, "second": second, "value_correlation": value, "power_correlation": None,
+         "twisted": None, "overlaps": abs(value) >= 0.7, "is_same": abs(value) >= 0.99}
+        for (first, second), value in (overlaps or {}).items()
+    ]
+    return {
+        "period": {}, "first_day": "2024-03-01", "last_day": "2024-09-01", "day_count": 100,
+        "answer_days": 5, "candidates": candidates, "comparisons": comparisons,
+    }
+
+
+@pytest.fixture
+def screening_result() -> object:
+    """손으로 만든 검사 결과를 만드는 함수(열 이름마다 기본 지표를 뺀 t값과 앞뒤 두 쪽, 겹침).
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    return _screening_result

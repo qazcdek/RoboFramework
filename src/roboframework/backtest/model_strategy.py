@@ -4,11 +4,11 @@
 @doc: knowledge/semantic/design/Backtest.md#57-portfoliomodelstrategy
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
-from typing import cast
+from typing import Any, cast
 
 from roboframework.features import (
     Feature,
@@ -101,6 +101,10 @@ class ModelStrategy(Strategy):
         return find_choice_day(market.trading_days(), self._rebalance_days, self._offset)
 
 
+# 결정 시점에서 다시 돌릴 때 다시 쓰는 값의 수. 몫 하나가 한 그룹에서 보는 날보다 넉넉하다.
+_CACHE_SIZE = 64
+
+
 class PortfolioModelStrategy(HoldingStrategy):
     """정한 거래일마다 다 적어 둔 예측과 지금 보유로 포트폴리오 전략이 결정하게 하는 전략.
 
@@ -161,7 +165,10 @@ class PortfolioModelStrategy(HoldingStrategy):
         row = self._predictions.on(day)
         features: dict[Instrument, dict[str, float]] = {item: {} for item in row}
         if row and self._features:
-            features = self._compute_features(PastMarketData(market, day), row.keys())
+            features = self._cached(
+                ("features", market.origin, day),
+                lambda: self._compute_features(PastMarketData(market, day), row.keys()),
+            )
             # 통계량을 계산할 수 없는 종목은 그날 후보에서 뺀다.
             row = {item: value for item, value in row.items() if item in features}
         if not row:
@@ -189,7 +196,14 @@ class PortfolioModelStrategy(HoldingStrategy):
                 costs=self._costs,
                 horizon_days=self._horizon_days,
                 moving=account.moving,
-                smallest_steps=_smallest_steps(market, account, row.keys()),
+                smallest_steps=_smallest_steps(
+                    self._cached(
+                        ("closes", market.origin, market.last_day),
+                        lambda: _closes(market, row.keys()),
+                    ),
+                    account,
+                    row.keys(),
+                ),
             )
         )
 
@@ -197,6 +211,18 @@ class PortfolioModelStrategy(HoldingStrategy):
         """고르는 날이면 참."""
         position = len(market.trading_days()) - 1
         return position % self._rebalance_days == self._offset
+
+    def _cached(self, key: tuple, compute: Callable[[], Any]) -> Any:
+        """같은 시세 원본(origin)과 날에서 계산한 값을 다시 쓴다. 결정 시점에서 여러 번 다시 돌릴 때 쓴다.
+
+        origin이 같은 시세는 같은 날에 늘 같은 값을 주므로(4.3) 결과가 바뀌지 않는다.
+        """
+        cache = self.__dict__.setdefault("_cache", {})
+        if key not in cache:
+            if len(cache) >= _CACHE_SIZE:
+                cache.pop(next(iter(cache)))
+            cache[key] = compute()
+        return cache[key]
 
     def _compute_features(
         self, past: PastMarketData, instruments: Iterable[Instrument]
@@ -242,16 +268,24 @@ def strategy_feature_choices(names: Sequence[str]) -> tuple[PartChoice, ...]:
     return tuple(known[name] for name in names)
 
 
+def _closes(market: PastMarketData, candidates: Iterable[Instrument]) -> dict[Instrument, Decimal]:
+    """후보마다 그날 종가. 거래가 없던 후보는 없다."""
+    quotes = market.quotes(market.last_day)
+    return {
+        item: quote.bar.close
+        for item in candidates
+        if (quote := quotes.get(item)) is not None and quote.bar is not None
+    }
+
+
 def _smallest_steps(
-    market: PastMarketData, account: Account, candidates: Iterable[Instrument]
+    closes: Mapping[Instrument, Decimal], account: Account, candidates: Iterable[Instrument]
 ) -> dict[Instrument, Decimal]:
     """보유와 후보마다 가장 작은 걸음. 그날 종가가 없는 후보는 건너뛰기 기준이다."""
     prices = dict(account.prices)
-    quotes = market.quotes(market.last_day)
     for instrument in candidates:
-        quote = quotes.get(instrument)
-        if instrument not in prices and quote is not None and quote.bar is not None:
-            prices[instrument] = quote.bar.close
+        if instrument not in prices and instrument in closes:
+            prices[instrument] = closes[instrument]
     steps = {item: account.smallest_step(price) for item, price in prices.items()}
     for instrument in candidates:
         steps.setdefault(instrument, account.skip_threshold)

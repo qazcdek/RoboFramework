@@ -3,6 +3,16 @@
 @doc: knowledge/semantic/design/Models.md#2-패키지-구조
 """
 
+from .allocation_layer import (
+    AllocationDecision,
+    AllocationInputs,
+    AllocationRule,
+    EqualWeightRule,
+    InverseVolatilityRule,
+    MarketState,
+    PortfolioInput,
+    report_volatility,
+)
 from .architecture import (
     AcceleratedArchitecture,
     Architecture,
@@ -102,6 +112,7 @@ from .screening import (
     explore_candidates,
     required_z,
     screen_alphas,
+    weak_pool,
 )
 from .small_cnn import SmallCnn, SmallCnnFit
 from .top_equal import TopEqualWeightPolicy
@@ -119,6 +130,9 @@ from .values import Forecast, Observation, Prediction, TargetWeights
 __all__ = [
     "UNMEASURED_CONFIDENCE",
     "AcceleratedArchitecture",
+    "AllocationDecision",
+    "AllocationInputs",
+    "AllocationRule",
     "Architecture",
     "BoostedTrees",
     "BoostedTreesFit",
@@ -135,6 +149,7 @@ __all__ = [
     "Device",
     "DeviceError",
     "DeviceUse",
+    "EqualWeightRule",
     "Evaluation",
     "EvaluationSplit",
     "Experiment",
@@ -147,10 +162,12 @@ __all__ = [
     "HeldWeights",
     "HoldingPeriod",
     "Hyperparameter",
+    "InverseVolatilityRule",
     "Library",
     "LowVolatilityStrategy",
     "ManifestFormatError",
     "MarketShare",
+    "MarketState",
     "MarketWideStrategy",
     "ModelError",
     "ModelFileError",
@@ -163,6 +180,7 @@ __all__ = [
     "PastAlpha",
     "Period",
     "PortfolioDecision",
+    "PortfolioInput",
     "PortfolioInputs",
     "PortfolioStrategy",
     "Prediction",
@@ -216,6 +234,7 @@ __all__ = [
     "propose_variants",
     "read_experiment",
     "read_manifest",
+    "report_volatility",
     "required_z",
     "save_experiment_model",
     "save_model",
@@ -223,6 +242,7 @@ __all__ = [
     "train_experiment",
     "train_rank_linear_model",
     "train_risk_premium_model",
+    "weak_pool",
     "write_experiment",
     "write_manifest",
 ]

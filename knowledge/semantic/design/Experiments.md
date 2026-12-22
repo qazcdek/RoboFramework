@@ -239,14 +239,17 @@ src/roboframework/experiments/
 
 **기준과 표시.** 볼 때마다 지금의 M으로 다시 계산한다.
 
-- [judge](../../../src/roboframework/experiments/screening.py#judge)`(result, tested)`: 후보마다 `t`(예측력의 깎은 t값), `required_t`(`null_scale × z(M)`), `passes`(`|t| ≥ required_t`). 넘지 못해도 "우연으로도 설명된다"는 표시일 뿐이다.
+- **두 단계 판정**(E730, [투자 모델 설계 13.12](Models.md#1312-두-단계-판정)). **강한 알파**는 판정의 t값(기본 지표가 아니면 기본 지표를 뺀 예측력, 기본 지표는 참고로 예측력)이 `null_scale × z(M)`을 넘은 것이다. **약한 알파 풀**은 기본 지표를 뺀 예측력으로 BH FDR q ≤ 0.2를 통과하고, 이미 풀에 있는 알파와 값의 순위 상관 |ρ| < 0.7이며, 검사 기간의 앞뒤 두 쪽의 방향이 같은 알파다(models의 `weak_pool`). 약한 알파 하나만으로는 근거가 아니고, 쓸모는 모델 실험(시도로 셈)과 홀드아웃이 판정한다.
+- [judge](../../../src/roboframework/experiments/screening.py#judge)`(result, tested)`: 후보마다 `t`(판정의 t값, 없으면 `null`), `power_t`(예측력의 t값), `p_value`, `required_t`(`null_scale × z(M)`), `strong`(강한 알파인지), `passes`(`strong`과 같음, 예전 이름). 넘지 못해도 "우연으로도 설명된다"는 표시일 뿐이다.
+- [rebuild_screening](../../../src/roboframework/experiments/screening.py#rebuild_screening)`(result) -> Screening`: 기록한 결과에서 판정에 쓰는 값(예측력, 기본 지표를 뺀 예측력과 그 앞뒤 두 쪽 `adjusted_halves`, 배율, 쌍의 모양, 값의 순위 상관)으로 검사 결과를 다시 세운다. 두 쪽을 적기 전의 결과는 그 값이 없어 풀에 들지 못한다. 그래서 검사 결과(`result.json`)의 후보마다 `adjusted_halves`(두 수의 목록이나 `null`)를 함께 적는다.
 - **실험 결과의 "검사하지 않음".** [experiment_keys](../../../src/roboframework/experiments/screening.py#experiment_keys)`(experiment)`가 실험의 통계량마다 열쇠를 내고(맞추는 쌍은 부모의 식으로), `screened_keys()`에 없는 열 이름이 검사하지 않은 것이다. 기본 지표도 같다. 명령의 `run`과 `ranking`이 시도마다 `unscreened`와 M을 함께 보인다. 합친 시도와 전략 시도는 `unscreened`가 `null`이다.
 
 **탐색(E684).** 문턱을 넘은 후보만 실험하면 문턱 근처의 알파를 영영 시험하지 않는다. 그래서 넘지 못한 알파 후보도 작은 확률로 골라 실험해 볼 목록을 낸다. 고르는 일은 models의 [explore_candidates](Models.md#139-탐색)`(screening, M, *, rate, seed)`가 하고(문턱을 넘은 후보와 기본 지표는 고르지 않음), 이 패키지는 씨앗을 정하고 고른 것을 기록한다.
 
 - [exploration_seed](../../../src/roboframework/experiments/screening.py#exploration_seed)`(request_id, number)`: 씨앗은 요청 ID와 검사 번호의 SHA-256 앞 16자리(16진수)다. 같은 검사는 다시 보아도 같은 씨앗이다.
-- [explore](../../../src/roboframework/experiments/screening.py#explore)`(result, tested, *, rate, seed)`: 기록한 검사 결과(`result.json`의 `result`)에서 후보의 이름, 기본 지표인지, 예측력의 t값, 배율로 검사 결과를 다시 세워 `explore_candidates`를 부른다.
-- `ScreeningJournal.explore(number, rate, chosen_at) -> dict`: 성공한 검사에서 확률 `rate`(0 이상 1 이하, 아니면 `ValueError`)로 탐색해 `explorations.json`에 더한다. 기록 하나는 `rate`, `seed`, `tested_count`(고를 때의 M), `explored`(고른 후보의 열 이름, 검사 결과의 후보 순서), `chosen_at`이다. **같은 확률로 이미 골랐으면 새로 고르지 않고 그 기록을 준다.** M은 볼 때마다 늘어 문턱을 넘는 후보가 바뀔 수 있으므로, 처음 고른 때의 M과 목록을 그대로 쓴다. 다른 확률로 고르면 기록이 하나 더 는다. 성공하지 않은 검사면 `ValueError`다.
+- [explore](../../../src/roboframework/experiments/screening.py#explore)`(result, tested, *, rate, seed, pool=None)`: 기록한 검사 결과를 다시 세워 `explore_candidates`를 부른다. 탐색은 **강한 알파도 풀도 아닌** 후보(기본 지표와 부모에 든 쌍도 뺌)에서 고른다. `pool`은 풀에 든 후보의 이름이다.
+- `ScreeningJournal.explore(number, rate, chosen_at) -> dict`: 성공한 검사를 판정하고 확률 `rate`(0 이상 1 이하, 아니면 `ValueError`)로 탐색해 `explorations.json`에 더한다. 기록 하나는 `rate`, `seed`, `tested_count`(판정한 때의 M), `strong`(강한 알파의 이름, 기본 지표는 뺌), `pool`(이 검사가 풀에 더한 이름, 판정의 t값이 큰 순서), `explored`(고른 후보의 이름, 검사 결과의 후보 순서), `chosen_at`이다. **판정(`tested_count`, `strong`, `pool`)은 그 검사를 처음 판정할 때 한 번 정하고**, 다른 확률로 다시 부르면 그 판정을 그대로 쓰며 탐색만 새로 고른다. 같은 확률로 이미 골랐으면 그 기록을 준다. M은 볼 때마다 늘어 판정이 바뀔 수 있으므로 처음 판정한 때의 것을 그대로 쓴다. 풀에 더하는 것은 번호가 앞선 검사들이 쌓은 풀의 알파를 이미 풀에 있는 것으로 넘겨 겹침을 보고(같은 검사에 함께 있어 값의 순위 상관을 아는 짝만 본다), 이미 풀에 있는 알파(같은 열쇠)는 다시 넣지 않는다. 성공하지 않은 검사면 `ValueError`다.
+- `pool() -> tuple[dict, ...]`: **약한 알파 풀.** 검사 번호 순서로 각 검사의 첫 기록의 `pool`을 쌓은 것이다. 하나는 `name`(열 이름), `key`(후보 열쇠), `screening`(검사 번호), `t`(기본 지표를 뺀 예측력의 t값), `tested_count`이고, 같은 열쇠는 처음 들어온 것 하나만 둔다. 따로 파일을 두지 않고 검사 기록의 `explorations.json`에서 다시 만든다.
 - `explorations(number)`: 그 검사의 탐색 기록들(고른 순서). `explored_keys()`: 모든 검사, 모든 확률의 탐색 기록에서 고른 후보의 열쇠.
 - 탐색으로 고른 것도 M과 시도 수에서 빼지 않는다. 고른 알파로 실험하면 보통의 시도로 센다.
 - **실험 결과의 "탐색".** 실험의 통계량 가운데 열쇠가 `explored_keys()`에 있는 열 이름을 `run`과 `ranking`이 시도마다 `explored`로 보인다(합친 시도와 전략 시도는 `null`). 탐색으로 고른 알파를 쓴 시도를 알아보기 위해서다.
@@ -278,9 +281,9 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 - `compare-predictions`는 시도들의 예측이 서로 얼마나 닮았는지를 [5.2](#52-예측-합치기)의 `agreement`와 같은 모양으로 출력한다. 시도로 세지 않으므로 합치기 전에 먼저 본다.
 - `combine`은 시도들의 예측을 합쳐 평가하고 시도를 출력한다. 결과에도 `agreement`가 든다.
 - `compare-strategies`는 시도 하나의 예측으로 지금 정책과 전략 파일마다의 전략을 [견주고](#53-전략-견주기) 시도들을 `{"attempts": […]}`로 출력한다. 시도마다 결과의 `strategies`에 지금 정책과 그 전략의 비용을 뺀 수익과 한 해 비용이 나란히 있다.
-- `screen`은 [알파를 검사](#54-알파-검사)하고 검사 기록의 값에 `tested_count`(M), `judged`(지금의 M으로 본 기준. 문턱을 넘은 후보는 `passes`가 참), `exploration`(아래 확률의 탐색 기록)과 `explored`(그 기록의 고른 후보)를 더해 출력한다. 실패하면 1이고 탐색은 `null`이다.
+- `screen`은 [알파를 검사](#54-알파-검사)하고 검사 기록의 값에 `tested_count`(M), `judged`(지금의 M으로 본 판정), `exploration`(아래 확률의 판정과 탐색 기록), `strong`(강한 알파), `pool`(이 검사가 풀에 더한 알파), `explored`(탐색으로 고른 후보)를 더해 출력한다. 실패하면 1이고 셋은 `null`이다.
 - `screen`과 `screenings`는 `--explore-rate <확률>`(기본 0.05)을 받는다. 0 이상 1 이하가 아니면 검사를 돌리기 전에 2로 끝난다. 그 확률로 아직 고르지 않았으면 고르고 기록한다.
-- `screenings`는 번호가 없으면 M과 검사마다 `number`, `status`, `quarter`, `candidate_count`, `reason`을, 번호가 있으면 그 검사를 `screen`과 같은 모양으로 출력한다.
+- `screenings`는 번호가 없으면 M, 약한 알파 풀(`pool`)과 검사마다 `number`, `status`, `quarter`, `candidate_count`, `reason`을, 번호가 있으면 그 검사를 `screen`과 같은 모양으로 출력한다.
 - `run`의 출력에는 `screening`(`tested_count`, `unscreened`, `explored`)이 더 있다.
 - `homework`는 [자기개선 숙제](ExperimentsHomework.md#11-역할-나누기)의 계획, 실행, 요약, 점검, 확인이다.
 - `ranking`은 지금 분기의 순위, M(`screening_tested_count`), 시도마다 검사하지 않은 통계량(`unscreened`)과 탐색으로 고른 통계량(`explored`), 시도마다 예측의 크기를 맞췄는지(`is_calibrated`)와 합친 시도의 번호(`members`), 시도 횟수, 우연의 기준과 넘었는지, 시도마다 쓴 장치와 장치가 섞였는지(`devices_differ`)를 JSON으로 출력한다.
