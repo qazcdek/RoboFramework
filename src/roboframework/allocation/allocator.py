@@ -5,13 +5,14 @@
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from decimal import ROUND_FLOOR, Decimal, localcontext
+from decimal import ROUND_FLOOR, ROUND_HALF_EVEN, Decimal, getcontext, localcontext
 from types import MappingProxyType
 
+from roboframework._native import allocate_shares
 from roboframework.market import Currency, Instrument, require_decimal
 from roboframework.models import TargetWeights
 
-from .costs import CostModel, TradeSide
+from .costs import CostModel, RateCostModel, TradeSide, ZeroCostModel
 
 # 비중(최대 28자리)과 평가 금액의 곱이 반올림되지 않을 만큼 넉넉한 자릿수다.
 _PRECISION = 60
@@ -84,10 +85,18 @@ def allocate(
     missing = [instrument.symbol for instrument in instruments if instrument not in quotes]
     if missing:
         raise ValueError(f"prices are missing for {', '.join(missing)}")
+    # 부른 쪽 문맥의 반올림을 Rust 경로가 따를 수 없으므로 HALF_EVEN일 때만 넘긴다.
+    native = type(cost_model) in (RateCostModel, ZeroCostModel) and (
+        getcontext().rounding == ROUND_HALF_EVEN
+    )
     with localcontext() as context:
         context.prec = _PRECISION
         if balances.get(Currency.KRW, Decimal(0)) < 0:
             return _hold_while_unpaid(held, balances, instruments)
+        if native:
+            return _rebalance_natively(
+                target, held, balances, quotes, instruments, cost_model, skip_threshold, unchanged
+            )
         return _rebalance(
             target, held, balances, quotes, instruments, cost_model, skip_threshold, unchanged
         )
@@ -217,6 +226,42 @@ def _rebalance(
         trades=trades,
         total_cost=sell_cost + buy_cost,
         cash={**balances, Currency.KRW: budget - spent},
+        unpaid=Decimal(0),
+    )
+
+
+def _rebalance_natively(
+    target: TargetWeights,
+    held: Mapping[Instrument, int],
+    balances: Mapping[Currency, Decimal],
+    prices: Mapping[Instrument, Decimal],
+    instruments: list[Instrument],
+    cost_model: CostModel,
+    skip_threshold: Decimal,
+    kept: frozenset[Instrument],
+) -> Allocation:
+    """_rebalance와 같은 계산을 종목 번호로 allocate_shares(Rust나 대체 구현)에 맡긴다."""
+    holdings = [held.get(i, 0) for i in instruments]
+    costs = None
+    if isinstance(cost_model, RateCostModel):
+        costs = (cost_model.buy_fee_rate, cost_model.sell_fee_rate, cost_model.sell_tax_rate)
+    found, total_cost, krw = allocate_shares(
+        _PRECISION,
+        balances.get(Currency.KRW, Decimal(0)),
+        holdings,
+        [prices[i] for i in instruments],
+        [target.weights.get(i, Decimal(0)) for i in instruments],
+        [i in kept for i in instruments],
+        skip_threshold,
+        costs,
+    )
+    trades = {instruments[index]: delta for index, delta in found}
+    final = {i: holding + trades.get(i, 0) for i, holding in zip(instruments, holdings, strict=True)}
+    return Allocation(
+        target_shares={i: quantity for i, quantity in final.items() if quantity > 0},
+        trades=trades,
+        total_cost=total_cost,
+        cash={**balances, Currency.KRW: krw},
         unpaid=Decimal(0),
     )
 

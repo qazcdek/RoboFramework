@@ -54,7 +54,13 @@ from .combination import load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .portfolio_choice import PortfolioChoice, PortfolioTrial
 from .prediction_file import DailyValues
-from .screening import ScreeningAttempt, ScreeningJournal, ScreeningRequest, summarize_screening
+from .screening import (
+    ScreeningAttempt,
+    ScreeningJournal,
+    ScreeningRequest,
+    reference_inputs,
+    summarize_screening,
+)
 from .summary import (
     summarize,
     summarize_agreement,
@@ -240,8 +246,15 @@ class ExperimentRunner:
         if done is not None:
             return done
         self._check_indexes(required_indexes(request.alphas))
+        # 앞 검사들이 쌓은 약한 알파 풀을 비교용 알파로 넘긴다. 후보가 아니라 M에 들지 않는다.
+        references = self._screenings.reference_definitions()
         number = self._screenings.begin(
-            request, self._settings, started_at, reason=reason, proposed_by=proposed_by
+            request,
+            self._settings,
+            started_at,
+            reason=reason,
+            proposed_by=proposed_by,
+            references=references,
         )
         work = partial(
             _run_alpha_screening,
@@ -249,6 +262,7 @@ class ExperimentRunner:
             _korean_day(started_at),
             self._settings.to_json(),
             request=json.dumps(request.to_document()),
+            references=json.dumps(list(references)),
         )
         began = time.monotonic()
         outcome = self._run_process(work)
@@ -849,9 +863,10 @@ def _make_portfolio(
 
 
 def _run_alpha_screening(
-    load_data: LoadData, as_of: date, settings: str, *, request: str
+    load_data: LoadData, as_of: date, settings: str, *, request: str, references: str = "[]"
 ) -> _Outcome:
     chosen = ScreeningRequest.from_document(json.loads(request))
+    alphas, features = reference_inputs(json.loads(references))
     run = run_screening(
         data=load_data(),
         as_of=as_of,
@@ -859,6 +874,8 @@ def _run_alpha_screening(
         target=chosen.target,
         settings=ResearchSettings.from_json(settings),
         make_pairs=chosen.make_pairs,
+        references=alphas,
+        reference_features=features,
     )
     return _Outcome(summary=summarize_screening(run))
 

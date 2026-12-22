@@ -3,13 +3,15 @@
 @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import cast
 
 from roboframework.features import (
+    DailySeries,
     Feature,
+    FeatureValue,
     PartChoice,
     PartKind,
     StockFeature,
@@ -18,7 +20,8 @@ from roboframework.features import (
     find_part,
 )
 from roboframework.features.future import compute_future_open_returns, compute_future_returns
-from roboframework.models import Screening, screen_alphas
+from roboframework.market import Instrument
+from roboframework.models import ReferenceAlpha, Screening, screen_alphas
 
 from .base_universe import BASE_FEATURES, BASE_UNIVERSE
 from .market_data import DailyMarketData, PastMarketData
@@ -132,6 +135,8 @@ def run_screening(
     fake_alphas: int = 50,
     fake_answers: int = 40,
     seed: int = 0,
+    references: Sequence[ReferenceAlpha] = (),
+    reference_features: Sequence[PartChoice] = (),
 ) -> ScreeningRun:
     """검사 기간의 거래일마다 알파와 기본 지표, 앞으로의 수익률을 만들어 검사한다.
 
@@ -140,6 +145,14 @@ def run_screening(
     @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
     """
     columns = alpha_columns(alphas)
+    references = tuple(references)
+    for reference in references:
+        if not isinstance(reference, ReferenceAlpha):
+            raise TypeError(f"references must hold ReferenceAlpha, got {type(reference).__name__}")
+    reference_features = tuple(reference_features)
+    for choice in reference_features:
+        if not isinstance(choice, PartChoice):
+            raise TypeError(f"reference_features must hold PartChoice, got {type(choice).__name__}")
     if not isinstance(target, PartChoice):
         raise TypeError(f"target must be PartChoice, got {type(target).__name__}")
     target = target.normalized(PartKind.TARGET)
@@ -178,6 +191,16 @@ def run_screening(
         horizon_days=horizon_days,
         indexes=visible.index_closes(names) if names else None,
     )
+    known = {column for row in features.values() for values in row.values() for column in values}
+    extra = [
+        choice.normalized(PartKind.FEATURE)
+        for choice in reference_features
+        if cast(Feature, find_part(PartKind.FEATURE, choice.name)).column(choice.params) not in known
+    ]
+    if extra:
+        _add_reference_columns(
+            features, visible, series if full_bars else None, trading_days, days, extra, horizon_days
+        )
     compute = compute_future_open_returns if part.buys_at_next_open else compute_future_returns
     returns = compute(
         trading_days,
@@ -200,7 +223,62 @@ def run_screening(
         fake_alphas=fake_alphas,
         fake_answers=fake_answers,
         seed=seed,
+        references=references,
     )
     return ScreeningRun(
         period=period, screening=screening, alphas=columns, base=base, volatility=volatility
     )
+
+
+def _add_reference_columns(
+    features: dict[date, dict[Instrument, dict[str, FeatureValue]]],
+    visible: PastMarketData,
+    full_series: Mapping[Instrument, DailySeries] | None,
+    trading_days: Sequence[date],
+    days: Sequence[date],
+    choices: Sequence[PartChoice],
+    horizon_days: int,
+) -> None:
+    """비교용 알파의 열을 따로 계산해, 후보의 종목의 줄에 그 종목의 값이 있으면 더한다.
+
+    후보의 종목군과 기간을 바꾸지 않는다. 통계량마다 따로 계산하고, 계산할 수 없는 것은 열을
+    비워 둔다(검사가 계산할 수 없는 비교용 알파로 낸다).
+    """
+    # 후보를 계산하며 읽은 시세가 시가·고가·저가까지 있으면 다시 읽지 않는다.
+    series = full_series
+    if series is None:
+        full_bars = any(
+            find_part(PartKind.FEATURE, choice.name).uses_full_bars(choice.params)
+            for choice in choices
+        )
+        series = visible.daily_series(full_bars=full_bars)
+
+    def compute(group: Sequence[PartChoice]) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
+        names = required_indexes(group)
+        return compute_selected_features(
+            trading_days,
+            series,
+            days,
+            universe=BASE_UNIVERSE,
+            features=list(group),
+            horizon_days=horizon_days,
+            indexes=visible.index_closes(names) if names else None,
+        )
+
+    # 함께 계산하면 한 열이라도 없는 종목의 줄이 모두 빠지므로, 열마다 따로 계산한다.
+    found = []
+    for choice in choices:
+        try:
+            found.append(compute([choice]))
+        except (ValueError, LookupError):
+            continue
+    wanted = {
+        cast(Feature, find_part(PartKind.FEATURE, choice.name)).column(choice.params) for choice in choices
+    }
+    for computed in found:
+        for day, rows in features.items():
+            extra = computed.get(day, {})
+            for instrument, row in rows.items():
+                values = extra.get(instrument)
+                if values is not None:
+                    row.update({name: value for name, value in values.items() if name in wanted})

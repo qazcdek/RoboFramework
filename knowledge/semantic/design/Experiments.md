@@ -218,10 +218,10 @@ src/roboframework/experiments/
 
 | 파일 | 내용 |
 | --- | --- |
-| `proposal.json` | `format_version`, `request_id`, `request`(검사 파일), `candidates`(만든 쌍까지 모든 후보의 `name`, `key`, `is_base`), `reason`, `proposed_by`, `started_at`, `settings_id`, `quarter`. **재기 전에** 쓴다. |
+| `proposal.json` | `format_version`, `request_id`, `request`(검사 파일), `candidates`(만든 쌍까지 모든 후보의 `name`, `key`, `is_base`), `references`(아래의 비교용 알파. 이 키가 생기기 전의 기록에는 없고 빈 목록으로 읽는다), `reason`, `proposed_by`, `started_at`, `settings_id`, `quarter`. **재기 전에** 쓴다. |
 | `result.json` | `format_version`, `status`(`succeeded`, `failed`), `finished_at`, `seconds`, `result`(아래), `error` |
 
-- `result`([summarize_screening](../../../src/roboframework/experiments/screening.py#summarize_screening)): `period`(`first_day`, `last_day`, `data_end`, `comparison_start`, `split`), 실제로 잰 `first_day`, `last_day`, `day_count`, `answer_days`, `candidates`(후보마다 `name`, `is_base`, `pair`(`first`, `second`, `form`, 두 기울기, `is_unstable`), `power`, `null_scale`, `persistence`, `adjusted_power`, `in_parents`), `comparisons`(짝마다 `first`, `second`, `value_correlation`, `power_correlation`, `twisted`, `overlaps`, `is_same`). t값의 묶음은 `mean`, `t`, `day_count`, `effective_count`다. **M에 달린 기준은 적지 않는다.**
+- `result`([summarize_screening](../../../src/roboframework/experiments/screening.py#summarize_screening)): `period`(`first_day`, `last_day`, `data_end`, `comparison_start`, `split`), 실제로 잰 `first_day`, `last_day`, `day_count`, `answer_days`, `candidates`(후보마다 `name`, `is_base`, `pair`(`first`, `second`, `form`, 두 기울기, `is_unstable`), `power`, `null_scale`, `persistence`, `adjusted_power`, `in_parents`), `comparisons`(짝마다 `first`, `second`, `value_correlation`, `power_correlation`, `twisted`, `overlaps`, `is_same`), `references`(비교용 알파마다 `name`, `columns`, `form`, `day_count`, `correlations`(후보 이름 → 값의 순위 상관, 계산할 수 없었으면 `null`), `is_computed`. 이 키가 생기기 전의 결과에는 없고 빈 목록으로 읽는다). t값의 묶음은 `mean`, `t`, `day_count`, `effective_count`다. **M에 달린 기준은 적지 않는다.**
 - 검사 기간은 `result`에 적는다. 기간을 정하려면 시세의 거래일이 필요한데 시세는 검사 프로세스에서만 연다. 재기 전에는 `quarter`와 `settings_id`가 기간을 정한다.
 - `begin(request, settings, started_at, *, reason, proposed_by) -> int`, `finish(number, *, finished_at, seconds, result=None, error=None)`, `read(number) -> ScreeningAttempt`, `attempts()`, `count()`.
 - [ScreeningAttempt](../../../src/roboframework/experiments/screening.py#ScreeningAttempt): 위 두 파일의 값과 `number`, `status`(끝나지 않았으면 `unfinished`).
@@ -234,22 +234,25 @@ src/roboframework/experiments/
 
 1. 같은 요청을 같은 조건에서 이미 성공했으면 그것을 준다.
 2. 알파가 쓰는 지수의 종가가 저장소에 있는지 [5.1](#51-실험-하나-돌리기)의 `require_indexes`로 본다. 없으면 검사로 세지 않는다.
-3. 검사를 적는다.
-4. 새 프로세스에서 시세를 열고 `run_screening`을 부른다. 경계를 정하는 날은 시작한 한국 날짜다.
-5. 결과나 오류를 적는다. 사용자가 멈추면 검사는 `unfinished`로 남고 M에 든다.
+3. **비교용 알파**를 정한다(E744, E752). 지금의 약한 알파 풀(`pool()`)의 알파마다 [reference_definitions](../../../src/roboframework/experiments/screening.py#ScreeningJournal.reference_definitions)`()`가 그 알파를 처음 넣은 검사의 기록에서 정의를 찾는다: 알파 하나면 그 열과 식(검사 파일의 알파나 기본 지표), 쌍이면 부모 두 열과 그 식, 모양이다. 정의는 `name`(풀의 이름), `key`, `screening`(넣은 검사의 번호), `columns`, `form`, `features`(계산할 식의 목록)이고 검사 기록의 `references`에 적는다. 이름이 겹치면(예측 기간이 다른 같은 열 이름) 풀에 먼저 든 것을 둔다. 새 프로세스는 [reference_inputs](../../../src/roboframework/experiments/screening.py#reference_inputs)`(definitions)`로 정의를 models의 `ReferenceAlpha`와 계산할 식(`PartChoice`, 겹치지 않게)으로 바꾼다.
+4. 검사를 적는다.
+5. 새 프로세스에서 시세를 열고 `run_screening`을 부른다. 경계를 정하는 날은 시작한 한국 날짜다. 비교용 알파는 [run_screening](Backtest.md#614-알파-검사의-기간과-입력)의 `references`로 넘긴다.
+6. 결과나 오류를 적는다. 사용자가 멈추면 검사는 `unfinished`로 남고 M에 든다.
+
+- 비교용 알파는 **후보가 아니다.** `candidates`에 들지 않으므로 M(`tested_count`), 판정(강한 알파, FDR), 탐색에 들지 않는다. 같은 요청을 다시 검사하면(1) 앞 결과를 주므로, 비교용 알파는 처음 잰 때의 풀로 정해진다.
 
 **기준과 표시.** 볼 때마다 지금의 M으로 다시 계산한다.
 
 - **두 단계 판정**(E730, [투자 모델 설계 13.12](Models.md#1312-두-단계-판정)). **강한 알파**는 판정의 t값(기본 지표가 아니면 기본 지표를 뺀 예측력, 기본 지표는 참고로 예측력)이 `null_scale × z(M)`을 넘은 것이다. **약한 알파 풀**은 기본 지표를 뺀 예측력으로 BH FDR q ≤ 0.2를 통과하고, 이미 풀에 있는 알파와 값의 순위 상관 |ρ| < 0.7이며, 검사 기간의 앞뒤 두 쪽의 방향이 같은 알파다(models의 `weak_pool`). 약한 알파 하나만으로는 근거가 아니고, 쓸모는 모델 실험(시도로 셈)과 홀드아웃이 판정한다.
 - [judge](../../../src/roboframework/experiments/screening.py#judge)`(result, tested)`: 후보마다 `t`(판정의 t값, 없으면 `null`), `power_t`(예측력의 t값), `p_value`, `required_t`(`null_scale × z(M)`), `strong`(강한 알파인지), `passes`(`strong`과 같음, 예전 이름). 넘지 못해도 "우연으로도 설명된다"는 표시일 뿐이다.
-- [rebuild_screening](../../../src/roboframework/experiments/screening.py#rebuild_screening)`(result) -> Screening`: 기록한 결과에서 판정에 쓰는 값(예측력, 기본 지표를 뺀 예측력과 그 앞뒤 두 쪽 `adjusted_halves`, 배율, 쌍의 모양, 값의 순위 상관)으로 검사 결과를 다시 세운다. 두 쪽을 적기 전의 결과는 그 값이 없어 풀에 들지 못한다. 그래서 검사 결과(`result.json`)의 후보마다 `adjusted_halves`(두 수의 목록이나 `null`)를 함께 적는다.
+- [rebuild_screening](../../../src/roboframework/experiments/screening.py#rebuild_screening)`(result) -> Screening`: 기록한 결과에서 판정에 쓰는 값(예측력, 기본 지표를 뺀 예측력과 그 앞뒤 두 쪽 `adjusted_halves`, 배율, 쌍의 모양, 값의 순위 상관, 비교용 알파와의 상관 `references`)으로 검사 결과를 다시 세운다. `references`가 없는 옛 결과는 비교용 알파 없이 세운다. 두 쪽을 적기 전의 결과는 그 값이 없어 풀에 들지 못한다. 그래서 검사 결과(`result.json`)의 후보마다 `adjusted_halves`(두 수의 목록이나 `null`)를 함께 적는다.
 - **실험 결과의 "검사하지 않음".** [experiment_keys](../../../src/roboframework/experiments/screening.py#experiment_keys)`(experiment)`가 실험의 통계량마다 열쇠를 내고(맞추는 쌍은 부모의 식으로), `screened_keys()`에 없는 열 이름이 검사하지 않은 것이다. 기본 지표도 같다. 명령의 `run`과 `ranking`이 시도마다 `unscreened`와 M을 함께 보인다. 합친 시도와 전략 시도는 `unscreened`가 `null`이다.
 
 **탐색(E684).** 문턱을 넘은 후보만 실험하면 문턱 근처의 알파를 영영 시험하지 않는다. 그래서 넘지 못한 알파 후보도 작은 확률로 골라 실험해 볼 목록을 낸다. 고르는 일은 models의 [explore_candidates](Models.md#139-탐색)`(screening, M, *, rate, seed)`가 하고(문턱을 넘은 후보와 기본 지표는 고르지 않음), 이 패키지는 씨앗을 정하고 고른 것을 기록한다.
 
 - [exploration_seed](../../../src/roboframework/experiments/screening.py#exploration_seed)`(request_id, number)`: 씨앗은 요청 ID와 검사 번호의 SHA-256 앞 16자리(16진수)다. 같은 검사는 다시 보아도 같은 씨앗이다.
 - [explore](../../../src/roboframework/experiments/screening.py#explore)`(result, tested, *, rate, seed, pool=None)`: 기록한 검사 결과를 다시 세워 `explore_candidates`를 부른다. 탐색은 **강한 알파도 풀도 아닌** 후보(기본 지표와 부모에 든 쌍도 뺌)에서 고른다. `pool`은 풀에 든 후보의 이름이다.
-- `ScreeningJournal.explore(number, rate, chosen_at) -> dict`: 성공한 검사를 판정하고 확률 `rate`(0 이상 1 이하, 아니면 `ValueError`)로 탐색해 `explorations.json`에 더한다. 기록 하나는 `rate`, `seed`, `tested_count`(판정한 때의 M), `strong`(강한 알파의 이름, 기본 지표는 뺌), `pool`(이 검사가 풀에 더한 이름, 판정의 t값이 큰 순서), `explored`(고른 후보의 이름, 검사 결과의 후보 순서), `chosen_at`이다. **판정(`tested_count`, `strong`, `pool`)은 그 검사를 처음 판정할 때 한 번 정하고**, 다른 확률로 다시 부르면 그 판정을 그대로 쓰며 탐색만 새로 고른다. 같은 확률로 이미 골랐으면 그 기록을 준다. M은 볼 때마다 늘어 판정이 바뀔 수 있으므로 처음 판정한 때의 것을 그대로 쓴다. 풀에 더하는 것은 번호가 앞선 검사들이 쌓은 풀의 알파를 이미 풀에 있는 것으로 넘겨 겹침을 보고(같은 검사에 함께 있어 값의 순위 상관을 아는 짝만 본다), 이미 풀에 있는 알파(같은 열쇠)는 다시 넣지 않는다. 성공하지 않은 검사면 `ValueError`다.
+- `ScreeningJournal.explore(number, rate, chosen_at) -> dict`: 성공한 검사를 판정하고 확률 `rate`(0 이상 1 이하, 아니면 `ValueError`)로 탐색해 `explorations.json`에 더한다. 기록 하나는 `rate`, `seed`, `tested_count`(판정한 때의 M), `strong`(강한 알파의 이름, 기본 지표는 뺌), `pool`(이 검사가 풀에 더한 이름, 판정의 t값이 큰 순서), `uncomputed_references`(계산할 수 없던 비교용 알파의 이름. 이 키가 생기기 전의 기록에는 없음), `explored`(고른 후보의 이름, 검사 결과의 후보 순서), `chosen_at`이다. **판정(`tested_count`, `strong`, `pool`)은 그 검사를 처음 판정할 때 한 번 정하고**, 다른 확률로 다시 부르면 그 판정을 그대로 쓰며 탐색만 새로 고른다. 같은 확률로 이미 골랐으면 그 기록을 준다. M은 볼 때마다 늘어 판정이 바뀔 수 있으므로 처음 판정한 때의 것을 그대로 쓴다. 풀에 더하는 것은 번호가 앞선 검사들이 쌓은 풀의 알파를 이미 풀에 있는 것으로 넘겨 겹침을 보고(같은 검사에 함께 있는 짝은 검사 2의 상관으로, 다른 검사에서 풀에 든 알파는 이 검사의 비교용 알파의 상관으로 본다), 이미 풀에 있는 알파(같은 열쇠)는 다시 넣지 않는다. **계산할 수 없던 비교용 알파**(`is_computed`가 거짓: 자료가 모자라거나 식을 계산할 수 없음)와의 겹침은 모르므로 후보를 풀에 넣고(사용자 결정 E752), 그 이름을 기록의 `uncomputed_references`에 남긴다. 비교용 알파가 없는 옛 검사의 기록에서는 같은 검사의 짝만 본다. 성공하지 않은 검사면 `ValueError`다.
 - `pool() -> tuple[dict, ...]`: **약한 알파 풀.** 검사 번호 순서로 각 검사의 첫 기록의 `pool`을 쌓은 것이다. 하나는 `name`(열 이름), `key`(후보 열쇠), `screening`(검사 번호), `t`(기본 지표를 뺀 예측력의 t값), `tested_count`이고, 같은 열쇠는 처음 들어온 것 하나만 둔다. 따로 파일을 두지 않고 검사 기록의 `explorations.json`에서 다시 만든다.
 - `explorations(number)`: 그 검사의 탐색 기록들(고른 순서). `explored_keys()`: 모든 검사, 모든 확률의 탐색 기록에서 고른 후보의 열쇠.
 - 탐색으로 고른 것도 M과 시도 수에서 빼지 않는다. 고른 알파로 실험하면 보통의 시도로 센다.
@@ -352,9 +355,9 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 - `compare-predictions`는 시도들의 예측이 서로 얼마나 닮았는지를 [5.2](#52-예측-합치기)의 `agreement`와 같은 모양으로 출력한다. 시도로 세지 않으므로 합치기 전에 먼저 본다.
 - `combine`은 시도들의 예측을 합쳐 평가하고 시도를 출력한다. 결과에도 `agreement`가 든다.
 - `compare-strategies`는 시도 하나의 예측으로 지금 정책과 전략 파일마다의 전략을 [견주고](#53-전략-견주기) 시도들을 `{"attempts": […]}`로 출력한다. 시도마다 결과의 `strategies`에 지금 정책과 그 전략의 비용을 뺀 수익과 한 해 비용이 나란히 있다.
-- `screen`은 [알파를 검사](#54-알파-검사)하고 검사 기록의 값에 `tested_count`(M), `judged`(지금의 M으로 본 판정), `exploration`(아래 확률의 판정과 탐색 기록), `strong`(강한 알파), `pool`(이 검사가 풀에 더한 알파), `explored`(탐색으로 고른 후보)를 더해 출력한다. 실패하면 1이고 셋은 `null`이다.
+- `screen`은 [알파를 검사](#54-알파-검사)하고 검사 기록의 값에 `tested_count`(M), `judged`(지금의 M으로 본 판정), `exploration`(아래 확률의 판정과 탐색 기록), `strong`(강한 알파), `pool`(이 검사가 풀에 더한 알파), `explored`(탐색으로 고른 후보), `uncomputed_references`(계산할 수 없던 비교용 알파의 이름)를 더해 출력한다. 비교용 알파의 정의는 검사 기록의 `references`에, 잰 상관과 `is_computed`는 `result.references`에 있다. 실패하면 1이고 넷은 `null`이다.
 - `screen`과 `screenings`는 `--explore-rate <확률>`(기본 0.05)을 받는다. 0 이상 1 이하가 아니면 검사를 돌리기 전에 2로 끝난다. 그 확률로 아직 고르지 않았으면 고르고 기록한다.
-- `screenings`는 번호가 없으면 M, 약한 알파 풀(`pool`)과 검사마다 `number`, `status`, `quarter`, `candidate_count`, `reason`을, 번호가 있으면 그 검사를 `screen`과 같은 모양으로 출력한다.
+- `screenings`는 번호가 없으면 M, 약한 알파 풀(`pool`)과 검사마다 `number`, `status`, `quarter`, `candidate_count`, `reference_count`(비교용 알파의 수), `uncomputed_references`(판정한 검사에서 계산할 수 없던 비교용 알파의 이름, 판정하지 않았으면 `null`), `reason`을, 번호가 있으면 그 검사를 `screen`과 같은 모양으로 출력한다.
 - `run`의 출력에는 `screening`(`tested_count`, `unscreened`, `explored`)이 더 있다.
 - `allocate`는 시도 하나의 예측으로 [운용 시도](#55-운용-시도)를 돌리고 시도를 출력한다. 출력에는 운용 시도 수(`allocation_count`, N)와 지금의 N으로 깎은 `reward`·`net_return`(`deflated`)이 더 있다. `allocations`는 N과 시도마다 `number`, `status`, `rule`, 예측의 `experiment_id`, `reward`와 `net_return`(`mean`, `error`, `deflated`)을 출력한다. 둘 다 `--allocation-dir`(기본 `<기록 폴더>/../allocations`)을 받는다. 실패하면 `allocate`는 1, 견줄 수 없는 시도나 틀린 설정 파일이면 2이고 시도로 세지 않는다.
 - `homework`는 [자기개선 숙제](ExperimentsHomework.md#11-역할-나누기)의 계획, 실행, 요약, 점검, 확인이다.
@@ -406,7 +409,7 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 | [experiments/test_prediction_file](../../../tests/unit/roboframework/experiments/test_prediction_file.py) | [3.1 예측 파일](#31-예측-파일): 쓴 것과 읽은 것이 같음, 빈 날과 정답이 없는 날, 순서 점수, 일부만 빠진 실제, 깨진 파일 |
 | [experiments/test_combination](../../../tests/unit/roboframework/experiments/test_combination.py) | [5.2 예측 합치기](#52-예측-합치기): 새 프로세스에서 합쳐 평가하기, 다시 세지 않기, 합칠 수 없는 시도, 견주기, 학습 라이브러리를 올리지 않음, 명령 |
 | [experiments/test_strategies](../../../tests/unit/roboframework/experiments/test_strategies.py) | [5.3 전략 견주기](#53-전략-견주기): 전략 파일마다 시도 하나이고 순위에 서지 않지만 셈, 지금 정책의 결과가 예측만으로 실행한 것과 같음, 줄과 명세, 다시 세지 않기, 함수와 시도의 값이 같음, 세지 않는 잘못된 시도와 전략, 전략 파일, 명령 |
-| [experiments/test_screening](../../../tests/unit/roboframework/experiments/test_screening.py) | [5.4 알파 검사](#54-알파-검사): 쌍까지 모든 후보를 적고 M을 서로 다른 후보로 셈, 다시 검사하면 세지 않음, 실패하거나 멈춘 검사도 셈, 검사하지 않은 통계량과 쌍의 열쇠, 탐색의 기록과 씨앗과 다시 보아도 같음과 실험의 표시, 검사 파일, 명령 |
+| [experiments/test_screening](../../../tests/unit/roboframework/experiments/test_screening.py) | [5.4 알파 검사](#54-알파-검사): 비교용 알파의 정의와 기록, 다른 검사에서 풀에 든 알파와 값이 같은 후보가 풀에 들지 않음, 비교용 알파가 M에 들지 않음, 계산할 수 없는 비교용 알파가 기록과 출력에 남고 후보는 풀에 듦, references가 없는 옛 기록, 쌍까지 모든 후보를 적고 M을 서로 다른 후보로 셈, 다시 검사하면 세지 않음, 실패하거나 멈춘 검사도 셈, 검사하지 않은 통계량과 쌍의 열쇠, 탐색의 기록과 씨앗과 다시 보아도 같음과 실험의 표시, 검사 파일, 명령 |
 | [experiments/test_allocation](../../../tests/unit/roboframework/experiments/test_allocation.py) | [5.5 운용 시도](#55-운용-시도): 운용 설정 파일과 씨앗을 뺀 ID, 새 프로세스에서 규칙 둘로 돌린 결과와 줄, 다시 세지 않기, 실험의 시도 수와 따로 셈, 세지 않는 잘못된 시도와 설정, 깎은 평균의 세 경우, 명령 |
 | [experiments/test_holdout_process](../../../tests/unit/roboframework/experiments/test_holdout_process.py) | [백테스트 설계 7.3](Backtest.md#73-새-프로세스에서-평가하기): 새 프로세스에서 평가해도 같은 결과, 새 프로세스의 오류와 죽음을 장부에 적고 기회로 셈, 넘길 수 없는 시세 함수 |
 | [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 구조마다 정한 크기 맞추기와 다른 실험 거부, 다음 날 시가에서 재는 1일과 5일 예측, 크기를 맞춘 것과 견주기와 이미 있는 시도를 다시 세지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

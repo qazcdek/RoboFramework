@@ -720,7 +720,7 @@ src/roboframework/backtest/
 - 날이 4A일보다 적으면 `ValueError`다. 쌍의 네 토막 사이를 A일씩 띄우기 때문이다. 열린 구간이 비교 기간보다 짧아도 `ValueError`다.
 - [ScreeningPeriod](../../../src/roboframework/backtest/alpha_screening.py#ScreeningPeriod): `split`, `comparison_start`, `first_day`, `last_day`, `data_end`
 
-**검사** [run_screening](../../../src/roboframework/backtest/alpha_screening.py#run_screening)`(*, data, as_of, alphas: Sequence[PartChoice], target: PartChoice, settings, make_pairs=True, fake_alphas=50, fake_answers=40, seed=0) -> ScreeningRun`
+**검사** [run_screening](../../../src/roboframework/backtest/alpha_screening.py#run_screening)`(*, data, as_of, alphas: Sequence[PartChoice], target: PartChoice, settings, make_pairs=True, fake_alphas=50, fake_answers=40, seed=0, references=(), reference_features=()) -> ScreeningRun`
 
 1. 알파의 열 이름을 [alpha_columns](../../../src/roboframework/backtest/alpha_screening.py#alpha_columns)로 정한다. 알파는 시세에서 계산하는 종목마다의 숫자(`StockFeature`)여야 한다. 흐름, 종목군 전체의 값, 학습 자료로 맞추는 통계량은 `ValueError`이고, 알파가 없거나 열 이름이 겹쳐도 `ValueError`다. 원소가 `PartChoice`가 아니면 `TypeError`다.
 2. 예측 대상은 매매할 수 있어야 한다(아니면 `ValueError`). A와 H는 그 부품에서 정한다.
@@ -728,6 +728,7 @@ src/roboframework/backtest/
 4. 시세를 `data_end`까지만 보이게 감싸([PastMarketData](#43-pastmarketdata)) 검사 기간의 날마다 통계량을 계산한다(`compute_selected_features`). 그날 모든 통계량을 계산할 수 있는 종목이 종목군이다. 앞으로의 수익률은 예측 대상이 재는 방법으로 그 종목군에서 잰다. 시가·고가·저가는 쓰는 통계량이나 예측 대상이 있을 때만 읽는다.
 5. 변동성은 기본 지표의 `volatility_60d`로 넘긴다. 나머지 값은 받은 그대로 넘긴다.
 6. 알파가 지수 종가를 쓰면([required_indexes](../../../src/roboframework/backtest/alpha_screening.py#required_indexes)가 그 이름을 이름순으로 낸다) `data_end`까지의 그 종가를 4의 계산에 넘긴다.
+7. **비교용 알파**(E744, `Models.md` [13.12](Models.md#1312-두-단계-판정)). `references`는 models의 `ReferenceAlpha`(이미 약한 알파 풀에 든 알파의 열 이름과 쌍의 모양)이고, `reference_features`는 그 열을 계산할 통계량(`PartChoice`)이다. 이 열은 **4와 따로**, 통계량마다 하나씩(함께 계산하면 한 열이라도 없는 종목의 줄이 빠진다) 같은 날과 같은 기본 종목군으로 계산해, 4의 종목의 줄에 그 종목의 값이 있으면 더한다. 4의 통계량에 이미 있는 열은 다시 계산하지 않는다. 그래서 비교용 알파는 기간(창), 종목군, 후보의 결과를 바꾸지 않는다. 계산이 `ValueError`나 `LookupError`(지수가 없음 등)인 통계량은 열을 비워 둔다. 열이 비거나 모자라면 `screen_alphas`가 그 비교용 알파를 계산할 수 없는 것(`is_computed` 거짓)으로 낸다. 원소가 `ReferenceAlpha`·`PartChoice`가 아니면 `TypeError`다.
 
 - **잠긴 기간과 비교 기간을 읽지 않는다.** 경계를 정할 때 거래일 목록만 보고, 시세는 `data_end`까지만 요청한다. 그 뒤의 시세를 바꿔도 결과가 같다.
 - [ScreeningRun](../../../src/roboframework/backtest/alpha_screening.py#ScreeningRun): `period`, `screening`(검사의 결과 값), `alphas`(알파의 열 이름), `base`(기본 지표의 열 이름), `volatility`
@@ -873,6 +874,12 @@ src/roboframework/backtest/
 
 금액은 정밀도 60자리의 `Decimal` 문맥에서 계산한다. [자금 배분](Allocation.md#43-계산-순서)과 같다. 묶인 보유 때문에 비중을 다시 계산할 때만 비중을 소수 20자리로 내린다. 합을 정확히 1로 맞추기 위해서다.
 
+**모의 계좌의 평가 캐시**(E750, [Native.md 9.3](Native.md#93-python-쪽에서-먼저-할-일)). 실행기의 계좌(`runner._Portfolio`)는 총자산(`equity()`)과 보유 비중(`weights()`)을 상태가 바뀔 때만 다시 센다. 같은 상태에서 포트폴리오·일마다 수십 번 불리기 때문이다.
+
+- 상태는 현금, 보유 주식 수, 평가 가격이다. 셋 가운데 하나라도 바뀌면(매매, 배율 적용, 평가 가격 표시, 현금이나 보유·평가 가격의 사전을 통째로 바꿈) 캐시를 비운다. 사전의 값은 계좌의 메서드로만 바꾸고 밖에서 고치지 않는다.
+- 값은 부른 쪽 문맥의 정밀도와 반올림으로 더하고 나눈다(`_step`은 기본 28자리, `trade` 안은 60자리). 그래서 캐시는 (정밀도, 반올림)마다 따로 두고, 캐시가 없을 때와 자리와 지수까지 같은 값을 준다.
+- `weights()`는 캐시의 복사본을 준다.
+
 ## 9. 아직 정하지 않은 것
 
 - 믿을 수 없는 코드의 격리: 잠긴 구간의 파일을 주지 않는 일은 격리 실행 구성 요소가 맡는다.
@@ -900,10 +907,11 @@ src/roboframework/backtest/
 | [backtest/test_kelly](../../../tests/unit/roboframework/backtest/test_kelly.py) | [6.10 켈리 참고 범위](#610-켈리-참고-범위): 손으로 계산한 범위, 위쪽 한도와 0, 거래정지와 상장 전, 그날 뒤의 시세를 바꿔도 같음, 실제 비중과 나란히 적기, 크기를 맞추지 않는 실험이면 없음 |
 | [backtest/test_combination](../../../tests/unit/roboframework/backtest/test_combination.py) | [6.11 예측 합치기](#611-예측-합치기): 손으로 계산한 순서와 값, 순위 평균이 같으면 점수도 정확히 같음, 순위가 높아도 값이 0 이하면 사지 않음, 순서대로 추리기, 다른 종목군과 날, 견준 값, 바뀐 실제, 잘못된 입력 |
 | [backtest/test_portfolio_run](../../../tests/unit/roboframework/backtest/test_portfolio_run.py) | [5.1](#51-strategy)의 `HoldingStrategy`와 계좌, [5.7 PortfolioModelStrategy](#57-portfoliomodelstrategy), [6.12 전략 견주기](#612-전략-견주기), [6.13 줄과 명세](#613-포트폴리오의-날마다의-줄과-명세): 전략이 밝힌 통계량을 고르는 날까지로 계산함과 크기 비례 전략, 종가의 비중과 그대로 둘 종목, 다음 결정까지 두는 표시, 막힌 걸음의 표시, 틀린 결정, 옛 정책을 감싸도 결과가 같음, 비용 기준과 몫마다의 표시, 순서 점수와 시장 전체, 빈 날, 쓰지 않음(`skip`), 지금 정책의 결과가 워크포워드와 같음, 옛 20일 실험의 값이 그대로, 손으로 계산한 명세 값과 묶음 오차, 잘못된 입력 |
-| [backtest/test_alpha_screening](../../../tests/unit/roboframework/backtest/test_alpha_screening.py) | [6.14 알파 검사의 기간과 입력](#614-알파-검사의-기간과-입력): 비교 기간 앞에 A일을 띄운 기간, 비교 기간과 잠긴 기간을 읽지 않고 그 뒤를 바꿔도 같은 결과, 잘못된 알파 |
+| [backtest/test_alpha_screening](../../../tests/unit/roboframework/backtest/test_alpha_screening.py) | [6.14 알파 검사의 기간과 입력](#614-알파-검사의-기간과-입력): 비교 기간 앞에 A일을 띄운 기간, 비교 기간과 잠긴 기간을 읽지 않고 그 뒤를 바꿔도 같은 결과, 잘못된 알파, 비교용 알파(따로 계산해 후보의 결과가 같음, 같은 알파는 상관 1, 쌍, 창이 길어 계산할 수 없음) |
 | [backtest/test_index_closes](../../../tests/unit/roboframework/backtest/test_index_closes.py) | 지수 종가: 마지막 날까지만 주고 그 뒤는 원본을 부르지 않음, 워크포워드의 학습과 예측이 잠긴 기간의 종가를 읽지 않고 그것을 바꿔도 결과가 같음, 지수를 쓰지 않는 실험은 지수를 묻지 않음, 알파 검사, 없는 지수, 저장소의 확인 |
 | [backtest/test_history](../../../tests/unit/roboframework/backtest/test_history.py) | [4.3](#43-pastmarketdata)의 `QuoteHistory`: Rust 확장 모듈과 대체 구현에서 거래정지·분할·상장 전과 폐지 뒤가 섞인 시세의 어느 구간이든 날마다 `Decimal`로 다시 만든 자료와 같음, 날마다 한 번만 읽음, 같은 구간의 거래일이면 맞춘 결과를 다시 계산하지 않고 그 값이 같음, 워크포워드에서 다시 맞추는 일이 없음 |
 | [backtest/test_allocation_run](../../../tests/unit/roboframework/backtest/test_allocation_run.py) | [6.15 여러 포트폴리오를 함께 굴리기](#615-여러-포트폴리오를-함께-굴리기): 반대 매매를 지우고 아낀 비용, 포트폴리오 하나에 모두 맡기면 그 백테스트와 같음, 사이의 날에 움직이는 비중과 5일마다의 결정과 규칙이 받는 입력, 20일에 한 번만 바뀌는 하이퍼파라미터와 `settings_locked_days`, 틀린 규칙과 결정과 하이퍼파라미터, 배우지 않은 날의 줄만 쓰는 명세 역사, 같은 결정을 다시 돌리면 같은 보상이고 원래 결과는 그대로, 단순한 규칙 둘로 예측 상위·저변동성·시장 전체를 함께 굴리고 입력에 시장 상태와 놀람이 듦, 시간 재기 |
+| [backtest/test_portfolio_cache](../../../tests/unit/roboframework/backtest/test_portfolio_cache.py) | [8. 계산 정밀도](#8-계산-정밀도)의 모의 계좌의 평가 캐시: 매매, 배율, 가격 표시, 현금, 사전을 통째로 바꿈 뒤에 캐시가 없을 때와 28자리·60자리 문맥마다 `as_tuple()`까지 같음, 같은 상태에서는 다시 세지 않음, 돌려준 비중을 고쳐도 캐시가 그대로 |
 | [backtest/test_allocation_state](../../../tests/unit/roboframework/backtest/test_allocation_state.py) | [6.15.1 시장 상태와 놀람](#6151-시장-상태와-놀람): 손으로 계산한 지수 변동성과 추세, 두 종목의 평균 상관이 두 종목의 상관과 같음, 분할을 건넌 수익률, 그날 뒤를 바꿔도 같음, 모르면 None, 손으로 계산한 놀람 |
 | [backtest/test_splits](../../../tests/unit/roboframework/backtest/test_splits.py) | [6. 검증 구간](#6-검증-구간): 20%와 간격, 분기마다 바뀌는 경계, 워크포워드, 짧은 기간 |
 | [backtest/test_holdout](../../../tests/unit/roboframework/backtest/test_holdout.py) | [7. 홀드아웃 잠금](#7-홀드아웃-잠금): 잠긴 시세 요청, 결과에 담기는 것, 같은 실험의 두 번째 평가 거부, 분기마다의 상한, 쓸 수 없는 모델, 실패한 시도, 함께 시작하기, 깨진 장부 |

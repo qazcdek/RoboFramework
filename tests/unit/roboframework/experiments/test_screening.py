@@ -36,9 +36,11 @@ from roboframework.experiments.screening import (
     feature_key,
     judge,
     pair_key,
+    rebuild_screening,
+    reference_inputs,
 )
 from roboframework.features import PairForm, PartChoice, PartKind
-from roboframework.models import write_experiment
+from roboframework.models import ReferenceAlpha, weak_pool, write_experiment
 
 NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
 MOMENTUM = PartChoice("momentum", {"days": 9, "skip_days": 1})
@@ -414,3 +416,148 @@ def test_strong_alphas_and_the_weak_pool(
     judged = {item["name"]: item for item in judge(journal.read(first).result, 3)}
     assert judged["return_9d_skip_1d"]["t"] == 6.0 and judged["return_9d_skip_1d"]["power_t"] == 7.0
     assert judged["volatility_60d"]["t"] == 5.0
+
+
+def _reference(name: str, correlations: dict | None) -> dict:
+    """검사 결과에 적힌 비교용 알파 하나."""
+    return {
+        "name": name, "columns": [name], "form": None, "day_count": 0 if correlations is None else 100,
+        "correlations": correlations, "is_computed": correlations is not None,
+    }  # fmt: skip
+
+
+def test_pool_alphas_of_earlier_screenings_are_references(
+    tmp_path: Path,
+    short: ResearchSettings,
+    screening_result: Callable,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """앞 검사의 풀 알파를 비교용 알파로 적고, 그 값과 같은 후보는 다음 검사에서 풀에 들지 않으며,
+    비교용 알파는 M에 들지 않고, 계산할 수 없던 것은 기록과 출력에 남고 후보는 풀에 든다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    journal = ScreeningJournal(tmp_path / "screenings")
+
+    def screened(alphas: tuple, result: dict) -> int:
+        number = journal.begin(
+            ScreeningRequest(alphas=alphas, target=FIVE, make_pairs=False), short, NOW,
+            reason="r", proposed_by="u", references=journal.reference_definitions(),
+        )  # fmt: skip
+        journal.finish(number, finished_at=NOW, seconds=1.0, result=result)
+        return number
+
+    # 첫 검사에는 풀이 없어 비교용 알파도 없다(옛 기록과 같은 모양).
+    first = screened((SHORT,), screening_result({"return_4d_skip_1d": (3.0, (0.01, 0.02))}))
+    assert journal.read(first).references == ()
+    assert journal.explore(first, 0.0, NOW)["pool"] == ["return_4d_skip_1d"]
+    assert journal.explore(first, 0.0, NOW)["uncomputed_references"] == []
+    tested = journal.tested_count()
+
+    # 둘째 검사의 9d는 첫 검사의 풀 알파 4d와 값이 같다. 두 알파는 같은 검사에 없어 검사 2로는 모른다.
+    second_result = screening_result(
+        {"return_9d_skip_1d": (3.0, (0.01, 0.02)), "trading_value_7d": (2.9, (0.01, 0.02))}
+    )
+    plain = rebuild_screening(second_result)
+    assert set(weak_pool(plain, tested + 2)) == {"return_9d_skip_1d", "trading_value_7d"}
+    second_result["references"] = [
+        _reference("return_4d_skip_1d", {"return_9d_skip_1d": 1.0, "trading_value_7d": 0.1})
+    ]
+    second = screened((MOMENTUM, VOLUME), second_result)
+    recorded = journal.read(second).references
+    assert recorded == (
+        {
+            "name": "return_4d_skip_1d",
+            "key": feature_key(SHORT, 5),
+            "screening": first,
+            "columns": ["return_4d_skip_1d"],
+            "form": None,
+            "features": [{"name": "momentum", "params": dict(SHORT.params)}],
+        },
+    )
+    references, features = reference_inputs(recorded)
+    assert references == (ReferenceAlpha(name="return_4d_skip_1d", columns=("return_4d_skip_1d",)),)
+    assert features == (SHORT.normalized(PartKind.FEATURE),)
+    record = journal.explore(second, 0.0, NOW)
+    assert record["pool"] == ["trading_value_7d"]
+    assert record["uncomputed_references"] == []
+    # 비교용 알파는 후보가 아니라 M에 들지 않는다: 새 후보 둘만 더 센다.
+    assert journal.tested_count() == tested + 2
+    assert record["tested_count"] == tested + 2
+
+    # 셋째 검사에서 4d를 계산할 수 없었다. 겹침을 모르므로 후보는 풀에 들고 그 이름이 남는다.
+    third_result = screening_result({"trading_value_5d": (3.0, (0.01, 0.02))})
+    third_result["references"] = [
+        _reference("return_4d_skip_1d", None),
+        _reference("trading_value_7d", {"trading_value_5d": 0.2}),
+    ]
+    third = screened((PartChoice("trading_value", {"days": 5}),), third_result)
+    assert [item["name"] for item in journal.read(third).references] == [
+        "return_4d_skip_1d",
+        "trading_value_7d",
+    ]
+    record = journal.explore(third, 0.0, NOW)
+    assert record["pool"] == ["trading_value_5d"]
+    assert record["uncomputed_references"] == ["return_4d_skip_1d"]
+    rebuilt = {item.name: item for item in rebuild_screening(journal.read(third).result).references}
+    assert not rebuilt["return_4d_skip_1d"].is_computed and rebuilt["trading_value_7d"].is_computed
+
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(short.to_json(), encoding="utf-8")
+    common = ["--journal-dir", str(tmp_path / "journal"), "--settings", str(settings_path)]
+    assert main(["screenings", *common]) == 0
+    listed = json.loads(capsys.readouterr().out)["screenings"]
+    assert [item["reference_count"] for item in listed] == [0, 1, 2]
+    assert [item["uncomputed_references"] for item in listed] == [[], [], ["return_4d_skip_1d"]]
+    assert main(["screenings", str(third), *common, "--explore-rate", "0"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["uncomputed_references"] == ["return_4d_skip_1d"]
+    assert len(shown["references"]) == 2
+
+
+def test_screen_passes_the_pool_as_references(
+    make: Callable, tmp_path: Path, short: ResearchSettings, screening_result: Callable
+) -> None:
+    """검사가 풀의 알파(쌍 포함)를 비교용 알파로 새 프로세스에 넘겨 재고, M에는 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    journal = ScreeningJournal(tmp_path / "screenings")
+    first = journal.begin(
+        ScreeningRequest(alphas=(MOMENTUM,), target=FIVE), short, NOW, reason="r", proposed_by="u"
+    )
+    result = screening_result({"return_9d_skip_1d": (6.0, (0.02, 0.01))})
+    pair = "pair_target_distance_return_9d_skip_1d_vs_volatility_60d"
+    result["candidates"].append(
+        result["candidates"][0]
+        | {
+            "name": pair,
+            "pair": {
+                "first": "return_9d_skip_1d", "second": "volatility_60d", "form": "target_distance",
+                "first_slope": result["candidates"][0]["power"],
+                "second_slope": result["candidates"][0]["power"], "is_unstable": False,
+            },
+            "adjusted_power": result["candidates"][0]["power"],
+        }
+    )  # fmt: skip
+    journal.finish(first, finished_at=NOW, seconds=1.0, result=result)
+    # 쌍의 판정 t값(7)이 커서 먼저 든다.
+    assert journal.explore(first, 0.0, NOW)["pool"] == [pair, "return_9d_skip_1d"]
+    definitions = journal.reference_definitions()
+    assert definitions[0]["columns"] == ["return_9d_skip_1d", "volatility_60d"]
+    assert definitions[0]["form"] == "target_distance"
+    assert len(definitions[0]["features"]) == 2
+
+    second = make().screen(
+        ScreeningRequest(alphas=(SHORT,), target=FIVE), reason="r", proposed_by="u"
+    )
+    assert second.status is AttemptStatus.SUCCEEDED, second.error
+    assert second.references == tuple(json.loads(json.dumps(definitions)))
+    measured = {item["name"]: item for item in second.result["references"]}
+    assert set(measured) == {"return_9d_skip_1d", pair}
+    assert all(item["is_computed"] for item in measured.values())
+    assert set(measured["return_9d_skip_1d"]["correlations"]) == {
+        item["name"] for item in second.result["candidates"]
+    }
+    # 새 알파와 그 쌍만 더 센다. 비교용 알파는 세지 않는다.
+    assert journal.tested_count() == 35 + 1 + 4 * 3

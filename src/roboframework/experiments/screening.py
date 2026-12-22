@@ -36,6 +36,8 @@ from roboframework.models import (
     DailyMean,
     Experiment,
     PairLine,
+    ReferenceAlpha,
+    ReferenceResult,
     Screening,
     explore_candidates,
     weak_pool,
@@ -251,6 +253,7 @@ class ScreeningAttempt:
     seconds: float | None = None
     result: Mapping[str, object] | None = None
     error: str | None = None
+    references: tuple[Mapping[str, object], ...] = ()
 
 
 class ScreeningJournal:
@@ -270,8 +273,9 @@ class ScreeningJournal:
         *,
         reason: str,
         proposed_by: str,
+        references: Sequence[Mapping[str, object]] = (),
     ) -> int:
-        """재기 전에 검사와, 만든 쌍까지 모든 후보를 적고 번호를 준다."""
+        """재기 전에 검사와, 만든 쌍까지 모든 후보, 비교용 알파의 정의를 적고 번호를 준다."""
         if not isinstance(request, ScreeningRequest):
             raise TypeError(f"request must be ScreeningRequest, got {type(request).__name__}")
         for name, value in (("reason", reason), ("proposed_by", proposed_by)):
@@ -285,6 +289,7 @@ class ScreeningJournal:
             "request_id": request.id,
             "request": request.to_document(),
             "candidates": [asdict(item) for item in request.candidates()],
+            "references": [dict(item) for item in references],
             "reason": reason,
             "proposed_by": proposed_by,
             "started_at": started_at.astimezone(UTC).isoformat(),
@@ -350,6 +355,7 @@ class ScreeningJournal:
                 started_at=datetime.fromisoformat(proposal["started_at"]),
                 settings_id=proposal["settings_id"],
                 quarter=proposal["quarter"],
+                references=tuple(proposal.get("references", ())),
                 **outcome,
             )
         except (KeyError, TypeError, ValueError) as error:
@@ -405,6 +411,7 @@ class ScreeningJournal:
                 return record
         if found:
             tested, strong, pooled = found[0]["tested_count"], found[0]["strong"], found[0]["pool"]
+            uncomputed = found[0].get("uncomputed_references", [])
         else:
             tested = self.tested_count()
             screening = rebuild_screening(attempt.result)
@@ -418,6 +425,8 @@ class ScreeningJournal:
                 for name in weak_pool(screening, tested, pool=[entry["name"] for entry in earlier])
                 if keys[name] not in known
             ]
+            # 계산할 수 없던 비교용 알파와의 겹침은 모르므로 겹치지 않는 것으로 보고 남긴다(E752).
+            uncomputed = [item.name for item in screening.references if not item.is_computed]
         seed = exploration_seed(attempt.request_id, number)
         taken = set(pooled) | {entry["name"] for entry in self.pool() if entry["screening"] < number}
         record = {
@@ -426,6 +435,7 @@ class ScreeningJournal:
             "tested_count": tested,
             "strong": list(strong),
             "pool": list(pooled),
+            "uncomputed_references": list(uncomputed),
             "explored": list(explore(attempt.result, tested, rate=rate, seed=seed, pool=taken)),
             "chosen_at": require_aware(chosen_at, "chosen_at").astimezone(UTC).isoformat(),
         }
@@ -463,6 +473,44 @@ class ScreeningJournal:
                         "tested_count": records[0]["tested_count"],
                     }
                 )
+        return tuple(found)
+
+    def reference_definitions(self) -> tuple[dict[str, object], ...]:
+        """지금의 약한 알파 풀의 알파마다 비교용 알파의 정의. 풀의 순서이고 이름이 겹치면 앞의 것을 둔다.
+
+        하나는 name, key, screening(넣은 검사), columns, form(쌍이 아니면 None), features(열을
+        계산할 식의 목록)다. 정의는 그 알파를 넣은 검사의 검사 파일과 결과에서 찾는다.
+        """
+        found: list[dict[str, object]] = []
+        names: set[str] = set()
+        for entry in self.pool():
+            name = cast(str, entry["name"])
+            if name in names:
+                continue
+            attempt = self.read(cast(int, entry["screening"]))
+            request = ScreeningRequest.from_document(attempt.request)
+            choices = {_column(choice): choice for choice in request.alphas}
+            for choice in BASE_FEATURES:
+                choices.setdefault(_column(choice), choice.normalized(PartKind.FEATURE))
+            values = {
+                item["name"]: item for item in cast(Mapping, attempt.result)["candidates"]
+            }
+            pair = values[name].get("pair")
+            if pair is None:
+                columns, form = [name], None
+            else:
+                columns, form = [pair["first"], pair["second"]], pair["form"]
+            names.add(name)
+            found.append(
+                {
+                    "name": name,
+                    "key": entry["key"],
+                    "screening": entry["screening"],
+                    "columns": columns,
+                    "form": form,
+                    "features": [_choice_document(choices[column]) for column in columns],
+                }
+            )
         return tuple(found)
 
     def explored_keys(self) -> frozenset[str]:
@@ -575,6 +623,17 @@ def summarize_screening(run: ScreeningRun) -> dict[str, object]:
             }
             for item in screening.comparisons
         ],
+        "references": [
+            {
+                "name": item.name,
+                "columns": list(item.columns),
+                "form": None if item.form is None else item.form.value,
+                "day_count": item.day_count,
+                "correlations": None if item.correlations is None else dict(item.correlations),
+                "is_computed": item.is_computed,
+            }
+            for item in screening.references
+        ],
     }
 
 
@@ -590,7 +649,8 @@ def exploration_seed(request_id: str, number: int) -> int:
 def rebuild_screening(result: Mapping[str, object]) -> Screening:
     """기록한 검사 결과(result.json의 result)에서 판정에 쓰는 값으로 검사 결과를 다시 세운다.
 
-    예측력, 기본 지표를 뺀 예측력과 그 앞뒤 두 쪽, 배율, 쌍의 모양, 값의 순위 상관을 세운다.
+    예측력, 기본 지표를 뺀 예측력과 그 앞뒤 두 쪽, 배율, 쌍의 모양, 값의 순위 상관, 비교용 알파와의
+    상관을 세운다.
     두 쪽을 적기 전의 결과는 그 값이 없어 약한 알파 풀에 들지 못한다.
 
     @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
@@ -637,7 +697,41 @@ def rebuild_screening(result: Mapping[str, object]) -> Screening:
         answer_days=result["answer_days"],
         candidates=tuple(candidates),
         comparisons=comparisons,
+        references=tuple(
+            ReferenceResult(
+                name=item["name"],
+                columns=tuple(item["columns"]),
+                form=None if item["form"] is None else PairForm(item["form"]),
+                day_count=item["day_count"],
+                correlations=None if item["correlations"] is None else dict(item["correlations"]),
+            )
+            # 비교용 알파를 적기 전의 결과에는 이 키가 없다.
+            for item in result.get("references", ())
+        ),
     )
+
+
+def reference_inputs(
+    definitions: Sequence[Mapping[str, object]],
+) -> tuple[tuple[ReferenceAlpha, ...], tuple[PartChoice, ...]]:
+    """비교용 알파의 정의(검사 기록의 references)에서 검사에 넘길 비교용 알파와 계산할 식.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    references = tuple(
+        ReferenceAlpha(
+            name=item["name"],
+            columns=tuple(item["columns"]),
+            form=None if item["form"] is None else PairForm(item["form"]),
+        )
+        for item in definitions
+    )
+    choices = {
+        _canonical(feature): _choice_from(feature)
+        for item in definitions
+        for feature in item["features"]
+    }
+    return references, tuple(choices.values())
 
 
 def explore(

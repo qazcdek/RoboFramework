@@ -477,3 +477,91 @@ class TestImportBoundary:
             "assert 'roboframework.llm' not in sys.modules"
         )
         subprocess.run([sys.executable, "-c", code], check=True)
+
+
+class _SameRates(RateCostModel):
+    """RateCostModel과 같은 비용을 내는 하위 클래스. 타입이 달라 Python 경로로 돈다."""
+
+
+def _random_case(generator: object) -> dict:
+    stocks = [
+        Instrument(market=Market.KR, symbol=f"{number:06d}", asset_class=AssetClass.STOCK)
+        for number in range(generator.randint(1, 12))
+    ]
+    chosen = generator.sample(stocks, generator.randint(0, len(stocks)))
+    raw = {item: generator.random() for item in chosen}
+    total = sum(raw.values()) * generator.uniform(1.0, 1.3) or 1
+    weights = {
+        item: Decimal(repr(value / total)).quantize(Decimal("1e-6"), rounding="ROUND_FLOOR")
+        for item, value in raw.items()
+    }
+    holdings = {item: generator.randint(0, 3000) for item in stocks if generator.random() < 0.6}
+    return {
+        "target": _target_of(weights),
+        "holdings": holdings,
+        "cash": {Currency.KRW: Decimal(generator.randint(0, 5_000_000)) / 7},
+        "prices": {item: Decimal(generator.randint(100, 900_000)) for item in stocks},
+        "skip_threshold": Decimal(generator.choice(["0", "0.005", "0.02"])),
+        "kept": frozenset(item for item in stocks if generator.random() < 0.2),
+    }
+
+
+def _shape(found: Allocation) -> tuple:
+    return (
+        list(found.trades.items()),
+        dict(found.target_shares),
+        found.total_cost.as_tuple(),
+        {currency: amount.as_tuple() for currency, amount in found.cash.items()},
+        found.unpaid.as_tuple(),
+    )
+
+
+class TestNativePath:
+    """Rust 경로와 Python 경로가 같은 결과를 내고, 조건이 맞을 때만 Rust 경로를 쓴다.
+
+    @doc: knowledge/semantic/design/Allocation.md#44-rust로-세는-경로
+    """
+
+    @pytest.mark.parametrize("implementation", ["native", "fallback"])
+    def test_paths_agree_to_the_digit(self, implementation: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        import random
+
+        from roboframework import _native_fallback
+        from roboframework.allocation import allocator
+
+        if implementation == "fallback":
+            monkeypatch.setattr(allocator, "allocate_shares", _native_fallback.allocate_shares)
+        generator = random.Random(11)
+        same = _SameRates(
+            buy_fee_rate=KIS_LIKE.buy_fee_rate,
+            sell_fee_rate=KIS_LIKE.sell_fee_rate,
+            sell_tax_rate=KIS_LIKE.sell_tax_rate,
+        )
+        for _ in range(300):
+            case = _random_case(generator)
+            for fast, slow in ((KIS_LIKE, same), (ZeroCostModel(), _ZeroAgain())):
+                assert _shape(allocate(cost_model=fast, **case)) == _shape(allocate(cost_model=slow, **case))
+
+    def test_the_path_is_chosen_by_cost_model_rounding_and_cash(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from decimal import ROUND_FLOOR, localcontext
+
+        from roboframework.allocation import allocator
+
+        calls = []
+        real = allocator.allocate_shares
+        monkeypatch.setattr(allocator, "allocate_shares", lambda *args: calls.append(args) or real(*args))
+        target = _target_of({A: Decimal("0.5")})
+        _run(target, cost_model=KIS_LIKE)
+        _run(target)
+        assert len(calls) == 2 and calls[0][-1] == (Decimal("0.00015"), Decimal("0.00015"), Decimal("0.0018"))
+        assert calls[1][-1] is None
+        zero = Decimal(0)
+        _run(target, cost_model=_SameRates(buy_fee_rate=zero, sell_fee_rate=zero, sell_tax_rate=zero))
+        with localcontext(rounding=ROUND_FLOOR):
+            _run(target)
+        _run(target, cash={Currency.KRW: Decimal(-5)})
+        assert len(calls) == 2
+
+
+class _ZeroAgain(ZeroCostModel):
+    """ZeroCostModel의 하위 클래스. Python 경로로 돈다."""

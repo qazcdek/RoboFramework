@@ -2726,3 +2726,19 @@
   - 날짜: 2026-12-22
   - 작업: M2-T14
   - 주체: backtest → 리드
+- E763 사용자에게 알림: 속도 개선(Rust `allocate_shares`, `Instrument` 해시 캐시, `equity`·`weights` 캐시) 뒤 실제 시세로 3층 그룹 하나를 다시 쟀다. 그룹 1.49초 → 0.80초, 포트폴리오·일 5.5 → 2.97밀리초(약 −46%). 포트폴리오 열 개 GRPO 50바퀴는 프로세스 하나로 약 8시간에서 약 4.3시간이 된다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T14
+  - 주체: 리드 → 사용자
+- E764 보고: 평가자가 M2-T14 backtest(Rust 경로 잇기와 평가 캐시)와 I64 backtest(실험 쪽 비교용 알파)를 수락 권고했다. 시간은 다시 재지 않았으나 리드가 실제 시세로 쟀다(E763). 올릴 결정: I64의 공개 모양과 저장 구조.
+  - 날짜: 2026-12-22
+  - 작업: M2-T14
+  - 주체: evaluator → 리드
+- E765 사용자 결정: 검사 기록에 비교용 알파를 남기는 모양(`ScreeningAttempt.references`, `reference_definitions`, `reference_inputs`, `run_screening(…, references, reference_features)`, proposal·result의 `references`, explorations의 `uncomputed_references`, 출력의 `reference_count`)을 확정한다.
+  - 날짜: 2026-12-22
+  - 작업: I64
+  - 주체: 사용자 → 리드
+- E766 수락: M2-T14 backtest의 Rust 경로 잇기와 평가 캐시, I64 backtest의 실험 쪽 비교용 알파.
+  - 날짜: 2026-12-22
+  - 작업: M2-T14
+  - 주체: 리드 → backtest

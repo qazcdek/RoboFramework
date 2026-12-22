@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from decimal import ROUND_FLOOR, Decimal, localcontext
+from decimal import ROUND_FLOOR, Decimal, getcontext, localcontext
 from fractions import Fraction
 from itertools import pairwise
 from types import MappingProxyType
@@ -555,13 +555,19 @@ class _UniverseMarketData(DailyMarketData):
 
 
 class _Portfolio:
-    """현금과 보유, 종목별 마지막 평가 가격을 이어 간다."""
+    """현금과 보유, 종목별 마지막 평가 가격을 이어 간다.
+
+    총자산과 보유 비중은 (문맥의 정밀도, 반올림)마다 캐시하고, 현금·보유·평가 가격이 바뀌면 비운다.
+    보유와 평가 가격의 사전은 이 클래스의 메서드로만 고친다(통째로 바꾸는 것은 된다).
+    """
 
     def __init__(self, cash: Decimal, cost_model: CostModel, skip_threshold: Decimal) -> None:
+        self._equities: dict[tuple[int, str], Decimal] = {}
+        self._weights: dict[tuple[int, str], dict[Instrument, Decimal]] = {}
         self.cash = cash
-        self.holdings: dict[Instrument, int] = {}
+        self.holdings = {}
         self.total_cost = Decimal(0)
-        self._marks: dict[Instrument, Decimal] = {}
+        self._marks = {}
         # 하한가로 팔지 못한 종목과, 다 팔고 난 뒤에 남길 수량.
         self._unsold: dict[Instrument, int] = {}
         self._cost_model = cost_model
@@ -570,6 +576,40 @@ class _Portfolio:
     @property
     def skip_threshold(self) -> Decimal:
         return self._skip_threshold
+
+    @property
+    def cash(self) -> Decimal:
+        return self._cash
+
+    @cash.setter
+    def cash(self, value: Decimal) -> None:
+        self._cash = value
+        self._changed()
+
+    @property
+    def holdings(self) -> dict[Instrument, int]:
+        return self._holdings
+
+    @holdings.setter
+    def holdings(self, value: dict[Instrument, int]) -> None:
+        self._holdings = value
+        self._changed()
+
+    @property
+    def _marks(self) -> dict[Instrument, Decimal]:
+        return self._mark_values
+
+    @_marks.setter
+    def _marks(self, value: dict[Instrument, Decimal]) -> None:
+        self._mark_values = value
+        self._changed()
+
+    def _changed(self) -> None:
+        """상태가 바뀌었으니 총자산과 비중을 다시 센다."""
+        if self._equities:
+            self._equities.clear()
+        if self._weights:
+            self._weights.clear()
 
     def mark_of(self, instrument: Instrument) -> Decimal:
         return self._marks[instrument]
@@ -585,6 +625,7 @@ class _Portfolio:
             mark = self._marks[instrument] * factor.denominator / factor.numerator
             self.cash += _multiply(exact - whole, mark)
             self._marks[instrument] = mark
+            self._changed()
             if instrument in self._unsold:
                 self._unsold[instrument] = int(self._unsold[instrument] * factor)
             self._set_holding(instrument, whole)
@@ -686,20 +727,36 @@ class _Portfolio:
         for instrument, change in trades.items():
             self._marks[instrument] = opens[instrument]
             self._set_holding(instrument, self.holdings.get(instrument, 0) + change)
+        if trades:
+            self._changed()
 
     def mark(self, closes: Mapping[Instrument, Decimal]) -> None:
         for instrument in self.holdings.keys() & closes.keys():
             self._marks[instrument] = closes[instrument]
+        self._changed()
 
     def value_of(self, instruments: Collection[Instrument]) -> Decimal:
         return sum((self.holdings[i] * self._marks[i] for i in instruments), Decimal(0))
 
     def weights(self) -> dict[Instrument, Decimal]:
-        equity = self.equity()
-        return {i: quantity * self._marks[i] / equity for i, quantity in self.holdings.items()}
+        context = getcontext()
+        key = (context.prec, context.rounding)
+        found = self._weights.get(key)
+        if found is None:
+            equity = self.equity()
+            found = {i: quantity * self._marks[i] / equity for i, quantity in self.holdings.items()}
+            self._weights[key] = found
+        return dict(found)
 
     def equity(self) -> Decimal:
-        return self.cash + self.value_of(self.holdings.keys())
+        # 같은 상태여도 문맥이 다르면 더한 값의 반올림이 다르므로 문맥마다 둔다.
+        context = getcontext()
+        key = (context.prec, context.rounding)
+        found = self._equities.get(key)
+        if found is None:
+            found = self.cash + self.value_of(self.holdings.keys())
+            self._equities[key] = found
+        return found
 
     def _set_holding(self, instrument: Instrument, quantity: int) -> None:
         if quantity:
@@ -708,6 +765,7 @@ class _Portfolio:
             del self.holdings[instrument]
             del self._marks[instrument]
             self._unsold.pop(instrument, None)
+        self._changed()
 
 
 def _fit_target(

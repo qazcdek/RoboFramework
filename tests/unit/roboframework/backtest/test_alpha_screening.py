@@ -1,4 +1,5 @@
-"""알파 검사의 기간과 입력: 비교 기간 앞에 A일을 띄움, 잠긴 기간과 비교 기간을 읽지 않음, 잘못된 알파.
+"""알파 검사의 기간과 입력: 비교 기간 앞에 A일을 띄움, 잠긴 기간과 비교 기간을 읽지 않음, 잘못된 알파,
+비교용 알파.
 
 @doc: knowledge/semantic/design/Backtest.md#10-테스트
 """
@@ -15,7 +16,8 @@ from roboframework.backtest import (
     run_screening,
     split_holdout,
 )
-from roboframework.features import PartChoice
+from roboframework.features import PairForm, PartChoice
+from roboframework.models import ReferenceAlpha
 
 MOMENTUM = PartChoice("momentum", {"days": 9, "skip_days": 1})
 FIVE = PartChoice("forward_return", {"horizon_days": 5})
@@ -95,3 +97,58 @@ def test_wrong_alphas_are_rejected() -> None:
         alpha_columns([PartChoice("universe_return", {"days": 20})])
     with pytest.raises(TypeError):
         alpha_columns(["momentum"])
+
+
+def test_references_are_measured_without_changing_the_candidates(
+    market_data: Callable, random_walk: Callable, settings: Callable
+) -> None:
+    """비교용 알파의 열은 따로 계산해 상관만 재고, 후보의 결과를 바꾸지 않으며, 계산할 수 없으면
+    그렇게 낸다.
+
+    @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
+    """
+    source = market_data(random_walk(30, 400))
+    as_of = source.days[-1] + timedelta(days=100)
+    short = PartChoice("momentum", {"days": 4, "skip_days": 1})
+    # 창이 시세보다 길어 값이 없다.
+    long = PartChoice("momentum", {"days": 390, "skip_days": 1})
+
+    def screen(**options: object) -> object:
+        return run_screening(
+            data=source,
+            as_of=as_of,
+            alphas=[MOMENTUM],
+            target=FIVE,
+            settings=settings(),
+            fake_alphas=3,
+            fake_answers=3,
+            **options,
+        )
+
+    plain = screen()
+    run = screen(
+        references=[
+            ReferenceAlpha(name="return_9d_skip_1d", columns=("return_9d_skip_1d",)),
+            ReferenceAlpha(name="return_4d_skip_1d", columns=("return_4d_skip_1d",)),
+            ReferenceAlpha(
+                name="pair",
+                columns=("return_4d_skip_1d", "volatility_60d"),
+                form=PairForm.TARGET_DISTANCE,
+            ),
+            ReferenceAlpha(name="return_390d_skip_1d", columns=("return_390d_skip_1d",)),
+        ],
+        reference_features=[MOMENTUM, short, long],
+    )
+    assert run.period == plain.period
+    assert run.screening.candidates == plain.screening.candidates
+    assert run.screening.comparisons == plain.screening.comparisons
+    found = {item.name: item for item in run.screening.references}
+    # 같은 알파는 값이 같다.
+    assert found["return_9d_skip_1d"].correlations["return_9d_skip_1d"] == pytest.approx(1.0)
+    assert found["return_4d_skip_1d"].is_computed
+    assert found["pair"].is_computed
+    assert not found["return_390d_skip_1d"].is_computed
+    with pytest.raises(TypeError):
+        screen(references=["return_4d_skip_1d"])
+    with pytest.raises(TypeError):
+        screen(reference_features=["momentum"])

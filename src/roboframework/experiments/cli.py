@@ -406,6 +406,8 @@ def _screenings(
                 "status": item.status.value,
                 "quarter": item.quarter,
                 "candidate_count": len(item.candidates),
+                "reference_count": len(item.references),
+                "uncomputed_references": _uncomputed(screenings, item.number),
                 "reason": item.reason,
             }
             for item in screenings.attempts()
@@ -431,7 +433,16 @@ def _screening_json(
     content["strong"] = None if exploration is None else exploration["strong"]
     content["pool"] = None if exploration is None else exploration["pool"]
     content["explored"] = None if exploration is None else exploration["explored"]
+    content["uncomputed_references"] = (
+        None if exploration is None else exploration.get("uncomputed_references", [])
+    )
     return content
+
+
+def _uncomputed(screenings: ScreeningJournal, number: int) -> list[str] | None:
+    """판정한 검사에서 계산할 수 없던 비교용 알파의 이름. 판정하지 않았으면 None."""
+    records = screenings.explorations(number)
+    return None if not records else list(records[0].get("uncomputed_references", []))
 
 
 def _to_json(attempt: Attempt) -> dict[str, object]:
