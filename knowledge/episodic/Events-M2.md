@@ -2690,3 +2690,7 @@
   - 날짜: 2026-12-22
   - 작업: M2-T14
   - 주체: 리드 → engine
+- E754 맡김: M2-T14의 `allocate_shares` 잇기와 `equity` 캐시, I64의 실험 쪽 비교용 알파 넘기기를 backtest에, `Instrument` 해시 캐시를 connectors에, M2-T8 3층 순서 4의 GRPO 정책과 갱신을 models에 맡겼다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T14
+  - 주체: 리드 → backtest
