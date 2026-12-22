@@ -16,12 +16,6 @@
 - 완료 조건: (1) 둘째 검사에서 첫 검사의 풀 알파와 값이 같은 후보가 풀에 들지 않는 테스트(손으로 만든 두 검사). (2) 비교용 알파가 시도 수 M에 들지 않음. (3) 계산할 수 없는 비교용 알파가 기록과 출력에 남음. (4) 옛 검사 기록(references 없음)도 그대로 읽힌다. (5) `projinit check`가 모두 통과한다. 진짜 `private/`에 시도나 검사를 더하지 않는다.
 - 참고: E744, E748, E752, S41, `Models.md` 13.12절.
 
-### M2-T14 → connectors
-- 목표: `Instrument.__hash__`가 백테스트 자기 시간의 39%다(640만 번, 필드 8개의 얼린 dataclass가 부를 때마다 튜플을 새로 만듦, E750). 해시를 객체마다 한 번만 세게 한다. 어림 −18%.
-- 범위: connectors의 쓰는 곳 안에서 `market.py`의 `Instrument`(필요하면 같은 모양의 값 타입)와 `test_market.py`, `Connectors.md` 3.3절.
-- 완료 조건: (1) 같음(`==`)과 해시의 뜻은 그대로다(같은 값이면 같은 해시, pickle과 복사 뒤에도 맞음, 얼린 객체를 바꿀 수 없음). (2) 테스트: 같은 값의 두 객체가 같은 해시, pickle 왕복, `dataclasses.replace` 뒤 새 해시. (3) 전체 pytest와 `projinit check`가 모두 통과한다. 결과 값은 바뀌지 않는다.
-- 참고: E750, `Native.md` 9.3절.
-
 ### M2-T8 → models
 - 목표: 3층 순서 4의 models 몫(`Portfolio.md` 11.5, 11.9). GRPO의 정책과 갱신 계산을 만든다. 학습 고리(백테스트에서 그룹을 다시 돌리는 일)는 backtest가 다음에 잇는다.
 - 범위: models의 쓰는 곳 안에서 `Portfolio.md` 11절을 먼저 맞추고 `models/`에 새 모듈(예: `models/allocation_policy.py`)과 테스트를 만든다. 11.1 표의 놀람 문구를 "모르면 None"으로 맞춘다(E751의 작은 것).

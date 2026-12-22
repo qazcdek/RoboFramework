@@ -78,6 +78,10 @@ src/roboframework/
   - 선물은 `underlying`, `expiry`가 있어야 하고 `strike`, `right`는 `None`이어야 한다.
   - 어기면 `ValueError`, 필드의 타입이 틀리면 `TypeError`를 낸다.
   - `currency` 속성은 시장의 통화다.
+  - 해시는 객체마다 처음 부를 때 한 번 세어 두고 다시 쓴다. 백테스트에서 종목을 딕셔너리 키로 수백만 번 찾으므로, 부를 때마다 필드 8개의 튜플을 새로 만들지 않게 하기 위해서다(E750). 값은 데이터클래스가 만드는 해시와 같은 `hash((market, symbol, asset_class, underlying, expiry, strike, right, multiplier))`라서, 같은 값이면 같은 해시이고 집합과 딕셔너리의 순서도 그대로다.
+    - 세어 둔 값은 필드가 아닌 슬롯(`_hash_value`)에 둔다. 그래서 `==`, `repr`, `dataclasses.fields`·`asdict`에 들지 않는다.
+    - pickle과 복사는 필드만 옮기고 세어 둔 값은 옮기지 않는다. 문자열 해시는 프로세스마다 달라서, 다른 프로세스에서 읽은 객체는 그곳에서 다시 세야 하기 때문이다. `dataclasses.replace`는 새 객체를 만들므로 새로 센다.
+    - 얼린 객체라 필드와 세어 둔 값 모두 보통의 대입으로 바꿀 수 없다. 필드는 `FrozenInstanceError`, 세어 둔 값은 슬롯 데이터클래스의 얼린 `__setattr__`가 내는 `TypeError`로 막힌다.
   - 옵션과 선물의 필드를 처음부터 두어, 나중에 파생상품을 다룰 때 종목 타입을 바꾸지 않아도 되게 한다.
 - [InstrumentInfo](../../../src/roboframework/market.py#InstrumentInfo)는 시장 데이터가 알려 주는 종목의 설명이다. 종목의 정체에 들지 않는, 바뀔 수 있는 정보를 담는다.
   - `instrument: Instrument`, `name: str`(종목 이름, 비면 `ValueError`), `lot_size: Decimal`(주문 단위 수량, 0보다 큼, 기본값 1), `exchange: str | None`(상장 거래소 코드, 기본값 `None`, 있으면 `require_text`로 검사).
@@ -622,7 +626,7 @@ src/roboframework/
 
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
-| [test_market](../../../tests/unit/roboframework/test_market.py) | [3. 공통 시장 타입](#3-공통-시장-타입): 검사 함수, 시장의 시간대와 통화, 종목의 자산 종류별 필드 규칙, 종목 설명, 봉의 가격 관계와 일봉 시각 |
+| [test_market](../../../tests/unit/roboframework/test_market.py) | [3. 공통 시장 타입](#3-공통-시장-타입): 검사 함수, 시장의 시간대와 통화, 종목의 자산 종류별 필드 규칙, 종목 해시를 세어 두기(같은 값이면 같은 해시, pickle·복사·`dataclasses.replace` 뒤 해시, 바꿀 수 없음), 종목 설명, 봉의 가격 관계와 일봉 시각 |
 | [llm/test_client](../../../tests/unit/roboframework/llm/test_client.py) | [4. LLM 연결](#4-llm-연결): 메시지와 사용량 검사, 사용량 더하기, `complete`의 입력 검사와 결과 검사, 실패 사용량, 증권사 패키지를 가져오지 않음 |
 | [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호 |
 | [marketdata/test_source](../../../tests/unit/roboframework/marketdata/test_source.py) | [6. 시장 데이터 연결](#6-시장-데이터-연결): 종목 조회, 봉 조회의 입력 검사와 결과 검사, 예외의 종류와 코드([6.3](#63-에러-종류)) |

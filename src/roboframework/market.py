@@ -112,8 +112,17 @@ class OptionRight(enum.StrEnum):
     PUT = "put"
 
 
+class _CachedHash:
+    """해시를 세어 둘 슬롯 하나만 가진 바탕 클래스.
+
+    @doc: knowledge/semantic/design/Connectors.md#33-종목
+    """
+
+    __slots__ = ("_hash_value",)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Instrument:
+class Instrument(_CachedHash):
     """거래할 수 있는 종목 하나의 정체.
 
     @doc: knowledge/semantic/design/Connectors.md#33-종목
@@ -169,6 +178,27 @@ class Instrument:
                 raise ValueError(f"{self.asset_class} must not have {field}")
         if self.strike is not None and self.strike <= 0:
             raise ValueError(f"strike must be positive, got {self.strike}")
+
+    def __hash__(self) -> int:
+        """데이터클래스와 같은 값의 해시를 처음 부를 때 한 번만 센다."""
+        try:
+            return self._hash_value
+        except AttributeError:
+            value = hash(
+                (
+                    self.market,
+                    self.symbol,
+                    self.asset_class,
+                    self.underlying,
+                    self.expiry,
+                    self.strike,
+                    self.right,
+                    self.multiplier,
+                )
+            )
+            # 얼린 객체이므로 보통의 대입은 막혀 있다. 필드가 아닌 슬롯에만 쓴다.
+            object.__setattr__(self, "_hash_value", value)
+            return value
 
     @property
     def currency(self) -> Currency:
