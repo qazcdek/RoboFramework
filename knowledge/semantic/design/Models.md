@@ -836,7 +836,7 @@ for day in validation_days:  # 날짜 순서로 한 번씩
 | [models/test_devices](../../../tests/unit/roboframework/models/test_devices.py) | [12.8](#128-장치-선택): 가짜 환경에서의 선택, 사람이 고른 것과 쓸 수 없을 때, 조용히 바뀐 장치, 남기는 기록, 실험 ID가 같음 |
 | [models/test_small_cnn](../../../tests/unit/roboframework/models/test_small_cnn.py) | [12.4](#124-작은-cnn): 받는 열과 설정값, 선형과 트리가 흐름을 거부함, 실험의 창과 열, PyTorch가 없을 때. 아래 파일을 새 프로세스에서 돌린다. |
 | [models/test_fitted_features](../../../tests/unit/roboframework/models/test_fitted_features.py) | [13.4](#134-선을-맞추고-실험에-넣는-방법): 맞추는 열과 관찰하는 열, 뒤집은 부모가 같은 실험, 없는 부모 거부, 학습 구간으로만 맞추고 예측할 때 다시 쓰기, `fitted_features.json`의 저장과 읽기와 틀린 파일 |
-| [models/test_screening](../../../tests/unit/roboframework/models/test_screening.py) | [13.2](#132-검사-항목), [13.8](#138-검사의-공개-인터페이스), [13.9](#139-탐색), [13.12](#1312-두-단계-판정): 깎은 t값, 기준의 z, 쌍 후보, 예측력, 기본 지표를 뺀 예측력, 날마다 닮는 알파의 넓은 배율, 같은 알파와 다른 알파의 견줌, 선의 기울기, 같은 씨앗에 같은 결과, 빈값, 거부, 탐색: 같은 씨앗에 같은 고름, 확률 0과 1, 문턱을 넘은 것과 기본 지표는 고르지 않음, 고른 비율이 확률 근처, 두 단계: 빼기 전의 예측력만 큰 후보는 어느 단계도 못 넘음, 기본 지표는 참고, 판정의 t값이 없는 후보, BH의 예, 겹침으로 빠짐, 방향이 바뀌면 빠짐, 검사가 앞뒤 값을 냄 |
+| [models/test_screening](../../../tests/unit/roboframework/models/test_screening.py) | [13.2](#132-검사-항목), [13.8](#138-검사의-공개-인터페이스), [13.9](#139-탐색), [13.12](#1312-두-단계-판정): 깎은 t값, 기준의 z, 쌍 후보, 예측력, 기본 지표를 뺀 예측력, 날마다 닮는 알파의 넓은 배율, 같은 알파와 다른 알파의 견줌, 선의 기울기, 같은 씨앗에 같은 결과, 빈값, 거부, 탐색: 같은 씨앗에 같은 고름, 확률 0과 1, 문턱을 넘은 것과 기본 지표는 고르지 않음, 고른 비율이 확률 근처, 두 단계: 빼기 전의 예측력만 큰 후보는 어느 단계도 못 넘음, 기본 지표는 참고, 판정의 t값이 없는 후보, BH의 예, 겹침으로 빠짐, 방향이 바뀌면 빠짐, 검사가 앞뒤 값을 냄, 비교용 알파: 앞 검사의 풀 알파와 같은 값의 후보가 풀에 들지 않음(열 하나와 쌍), 비교용 알파가 M과 후보의 결과를 바꾸지 않음, 열이 없으면 계산할 수 없음을 남김, 정의의 거부 |
 | [models/test_homework](../../../tests/unit/roboframework/models/test_homework.py) | [13.10](#1310-숙제의-알파-후보), [13.11](#1311-숙제의-모델-변형): 카탈로그가 읽히고 상한 안임, 열쇠가 검사 기록과 같음, 같은 씨앗에 같은 후보, 우선순위, 열쇠가 겹치는 것과 상한을 넘는 것을 내지 않음, 단계 1~3, 겹치는 짝을 묶지 않음, 모자라면 채움, 변형의 폭과 종류, 구조 바꾸기, 아는 ID를 건너뜀, 거부 |
 | [models/small_cnn_cases](../../../tests/unit/roboframework/models/small_cnn_cases.py) | [12.4](#124-작은-cnn), [12.8](#128-장치-선택): PyTorch를 가져오는 테스트. 채널 수가 달라도 모양을 배움, 일찍 멈추기, 합성곱과 같은 값, 같은 씨앗에 같은 파일, 깨진 파일, [채널의 크기 맞추기](#129-알파-여러-개의-흐름을-채널로), 장치 고르기와 장치 사이의 같은 예측, 자동 검사, 실험으로 끝까지 |
 
@@ -1293,7 +1293,7 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 ### 13.8 검사의 공개 인터페이스
 
-[screen_alphas](../../../src/roboframework/models/screening.py#screen_alphas)`(features, returns, *, alphas, base, volatility, answer_days, make_pairs=True, fake_alphas=50, fake_answers=40, seed=0) -> Screening`이 검사 하나를 한다. 파일을 읽거나 쓰지 않고, 시세도 보지 않는다.
+[screen_alphas](../../../src/roboframework/models/screening.py#screen_alphas)`(features, returns, *, alphas, base, volatility, answer_days, make_pairs=True, fake_alphas=50, fake_answers=40, seed=0, references=()) -> Screening`이 검사 하나를 한다. 파일을 읽거나 쓰지 않고, 시세도 보지 않는다.
 
 | 받는 것 | 내용 |
 | --- | --- |
@@ -1304,12 +1304,15 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 | `answer_days` | 정답까지의 날 A. t값을 깎는 길이(`2A`)와 쌍의 네 토막 사이의 간격에 쓴다. 날이 `4A`보다 적으면 `ValueError`다. |
 | `make_pairs` | 참이면 알파와 기본 지표의 모든 두 열(이름순)마다 세 후보를 더한다. |
 | `fake_alphas`, `fake_answers`, `seed` | 가짜 알파의 수, 검사 5의 가짜 정답의 수, 씨앗. 같은 입력과 씨앗이면 결과가 같다. |
+| `references` | 비교용 알파([ReferenceAlpha](../../../src/roboframework/models/screening.py#ReferenceAlpha))의 모음. 이미 약한 알파 풀에 든 알파의 정의이고, 후보가 아니라 겹침만 잰다([13.12](#1312-두-단계-판정)). 이름이 겹치면 `ValueError`, `ReferenceAlpha`가 아니면 `TypeError`다. |
 
 정수가 아니면 `TypeError`, 1보다 작으면 `ValueError`다. 결과는 모두 바꿀 수 없는 값이다.
 
 | 타입 | 필드 |
 | --- | --- |
-| [Screening](../../../src/roboframework/models/screening.py#Screening) | `first_day`, `last_day`, `day_count`, `answer_days`, `candidates`, `comparisons` |
+| [Screening](../../../src/roboframework/models/screening.py#Screening) | `first_day`, `last_day`, `day_count`, `answer_days`, `candidates`, `comparisons`, `references`(비교용 알파의 결과, 주지 않았으면 빈 튜플) |
+| [ReferenceAlpha](../../../src/roboframework/models/screening.py#ReferenceAlpha) | `name`(풀에서의 이름), `columns`(`features`의 열 이름 하나, 쌍이면 부모 둘), `form`(쌍의 모양, 하나면 `None`). 열이 하나면 `form`이 없고 둘이면 있어야 한다. 어기면 `TypeError`나 `ValueError`다. |
+| [ReferenceResult](../../../src/roboframework/models/screening.py#ReferenceResult) | `name`, `columns`, `form`, `day_count`(값을 잴 수 있었던 날), `correlations`(후보 이름 → 값의 순위 상관, 바꿀 수 없는 매핑. 계산할 수 없으면 `None`), `is_computed` |
 | [CandidateResult](../../../src/roboframework/models/screening.py#CandidateResult) | `name`(알파의 열 이름이거나 `pair_<form>_<first>_vs_<second>`), `is_base`, `pair`, `power`(검사 1), `null_scale`, `persistence`(ρ), `adjusted_power`(검사 4. 기본 지표와 `prediction_gap`은 `None`), `adjusted_halves`(검사 4의 날마다 값을 앞뒤 둘로 나눈 평균, 없으면 `None`), `in_parents`, `judged_t`, `p_value`, `required_t(M)`, `is_strong(M)`, `passes(M)`(`is_strong`의 옛 이름). 판정은 [13.12](#1312-두-단계-판정) |
 | [PairLine](../../../src/roboframework/models/screening.py#PairLine) | `first`, `second`, `form`, `first_slope`, `second_slope`(모든 날의 하루 기울기의 깎은 t값), `is_unstable`(어느 쪽이든 \|t\| < 1) |
 | [Comparison](../../../src/roboframework/models/screening.py#Comparison) | `first`, `second`, `value_correlation`(검사 2), `power_correlation`(검사 3. 셀 수 없으면 `None`), `twisted`(검사 5, 쌍 후보가 끼면 `None`), `overlaps`(0.7 이상), `is_same`(0.99 이상) |
@@ -1351,10 +1354,15 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 - **약한 알파는 하나만으로 근거가 아니다.** 풀은 "버리기에는 아까운 것"의 모음이고, 쓸모는 그것을 넣은 모델 실험(시도로 센다, [11.7](#117-시도-기록과-결과))과 홀드아웃이 판정한다. 풀에 들었다는 것을 결과에 근거처럼 적지 않는다.
 - **FDR**: 판정하는 때의 후보 전체 M에 대해 적용한다. 이 검사의 후보(기본 지표를 빼고 판정의 t값이 있는 것)의 p값을 작은 순서로 세워 `p_(k) ≤ q × k ÷ M`인 가장 큰 k까지 통과한다. M은 지금까지 시험한 서로 다른 후보의 수이고, 이 검사에 없는 후보의 p값은 모르므로 1로 본다(덜 넘기는 쪽). M이 이 검사의 후보 수보다 작으면 후보 수를 쓴다.
-- **겹침**: 통과한 후보를 판정의 t값의 크기가 큰 순서로 하나씩 보고, 이미 받은 것(넘겨받은 `pool`과 이번에 받은 것)과 하나라도 |ρ| ≥ 0.7이면 뺀다. 상관은 검사 결과의 [검사 2](#132-검사-항목)와 부르는 쪽이 준 `overlaps`(검사에 없는 짝, 예를 들어 앞 검사에서 풀에 든 알파)를 쓴다. 둘 다에 없는 짝은 겹치지 않는 것으로 본다.
+- **겹침**: 통과한 후보를 판정의 t값의 크기가 큰 순서로 하나씩 보고, 이미 받은 것(넘겨받은 `pool`, 검사 결과의 비교용 알파, 이번에 받은 것)과 하나라도 |ρ| ≥ 0.7이면 뺀다. 상관은 검사 결과의 [검사 2](#132-검사-항목), 비교용 알파의 상관, 부르는 쪽이 준 `overlaps`를 쓴다. 셋 모두에 없는 짝은 겹치지 않는 것으로 본다.
+- **비교용 알파**(E744, S41): 앞 검사에서 풀에 든 알파는 이번 검사의 후보가 아니어서 검사 2에 없다. 그래서 [screen_alphas](#138-검사의-공개-인터페이스)가 `references`로 그 정의를 받아, 이번 검사의 날과 종목으로 값을 다시 계산하고 후보마다 값의 순위 상관만 잰다.
+  - 값: 열 하나면 그 열의 날마다 순위 점수다. 쌍이면 부모 두 열로 후보의 쌍과 같은 네 토막의 선을 이번 날들에서 맞춰 값을 낸다([13.4](#134-선을-맞추고-실험에-넣는-방법)).
+  - 줄: 후보의 줄(그날 모든 열과 정답이 있는 종목) 가운데 비교용 알파의 열도 숫자인 종목만 쓰고, 그 종목들로 후보의 점수와 정답을 다시 순위로 바꾼다. 그 종목이 10개보다 적은 날은 뺀다. 비교용 알파의 열은 후보의 줄을 정하지 않으므로, 비교용 알파를 주든 말든 후보의 결과는 같다.
+  - 상관은 날마다의 상관의 평균이다(검사 2와 같다). 잴 수 있었던 날이 검사 날의 절반보다 적으면(열이 없거나 값이 모자람) 계산할 수 없는 것으로 보고 `correlations`를 `None`으로 남긴다. 그 비교용 알파와의 겹침은 모르는 것이므로 `overlaps`로 주지 않으면 겹치지 않는 것으로 본다. 부르는 쪽은 `is_computed`가 거짓인 것을 기록에 남긴다.
+  - 비교용 알파는 후보가 아니다. 판정(강한 알파, FDR), 시도 수 M, 탐색에 들지 않는다. 이름이 이번 후보와 같아도(같은 알파를 다시 검사) 따로 두며, 그 후보는 자기 자신과 겹쳐 풀에 다시 들지 않는다.
 - **방향**: [screen_alphas](#138-검사의-공개-인터페이스)가 검사 4의 날마다 값을 날의 순서로 앞뒤 둘로 나눈 평균 `adjusted_halves`를 함께 낸다. 두 평균의 곱이 0보다 커야 한다. 앞뒤가 다르면 한쪽 기간의 운으로 보인 것일 수 있다.
 
-`weak_pool(screening, tested, *, q=0.2, pool=(), overlaps=None) -> tuple[str, ...]`: 받은 후보의 이름을 판정의 t값의 크기가 큰 순서로 낸다. `pool`은 이미 풀에 있는 알파의 이름, `overlaps`는 두 이름의 `frozenset` → 값의 순위 상관이다. `screening`이 `Screening`이 아니면 `TypeError`, `q`가 0~1(0 제외) 밖이면 `ValueError`, `tested`는 `required_z`와 같이 검사한다.
+`weak_pool(screening, tested, *, q=0.2, pool=(), overlaps=None) -> tuple[str, ...]`: 받은 후보의 이름을 판정의 t값의 크기가 큰 순서로 낸다. `pool`은 이미 풀에 있는 알파의 이름이고, 검사 결과의 비교용 알파는 주지 않아도 풀에 있는 것으로 본다. `overlaps`는 두 이름의 `frozenset` → 값의 순위 상관이다(검사에도 비교용 알파에도 없는 짝을 줄 때만 쓴다). `screening`이 `Screening`이 아니면 `TypeError`, `q`가 0~1(0 제외) 밖이면 `ValueError`, `tested`는 `required_z`와 같이 검사한다.
 
 - 탐색([13.9](#139-탐색))은 강한 알파도 풀도 아닌 후보에서 고른다.
 - 숙제의 알파 칸([숙제 5.4](ExperimentsHomework.md#54-검사-뒤-실험에-넣는-규칙))과 검사 기록의 판정(`judge`)이 이 두 단계를 쓰게 바꾸는 일은 실험 실행기가 한다.

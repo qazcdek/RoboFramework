@@ -12,6 +12,7 @@ import pytest
 from roboframework.features import PairForm
 from roboframework.market import AssetClass, Instrument, Market
 from roboframework.models import (
+    ReferenceAlpha,
     Screening,
     daily_mean,
     explore_candidates,
@@ -371,3 +372,116 @@ class TestTwoStages:
         with pytest.raises(TypeError):
             weak_pool("screening", 10)  # type: ignore[arg-type]
 
+
+
+class TestReferences:
+    """비교용 알파: 앞 검사에서 풀에 든 알파와의 겹침을 이번 검사의 날로 다시 잰다(E744, S41).
+
+    @doc: knowledge/semantic/design/Models.md#1312-두-단계-판정
+    """
+
+    @staticmethod
+    def _screen(features: dict, returns: dict, references: tuple = (), **options):  # type: ignore[no-untyped-def]
+        settings = dict(
+            alphas=["copy", "noise", "sticky"], base=["base_a"], volatility="volatility_60d",
+            answer_days=H, make_pairs=False, fake_alphas=4, fake_answers=2,
+        )
+        settings.update(options)
+        return screen_alphas(features, returns, references=references, **settings)
+
+    def test_same_values_as_a_pool_alpha_stay_out(self) -> None:
+        """앞 검사에서 good이 풀에 들었다. 같은 값의 copy는 이번 검사에서 풀에 들지 않는다."""
+        features, returns = _world()
+        alone = self._screen(features, returns)
+        assert "copy" in weak_pool(alone, 10)
+        screening = self._screen(
+            features, returns, (ReferenceAlpha(name="good", columns=("good",)),)
+        )
+        (reference,) = screening.references
+        assert reference.is_computed and reference.day_count == screening.day_count
+        assert reference.correlations is not None
+        assert reference.correlations["copy"] == pytest.approx(1.0)
+        assert abs(reference.correlations["noise"]) < 0.2
+        # overlaps도 pool도 주지 않아도 비교용 알파와 겹쳐 빠진다.
+        assert "copy" not in weak_pool(screening, 10)
+
+    def test_references_change_neither_candidates_nor_count(self) -> None:
+        """비교용 알파는 후보가 아니다. 후보의 결과, 판정의 수 M, 탐색이 그대로다."""
+        features, returns = _world()
+        alone = self._screen(features, returns)
+        screening = self._screen(
+            features, returns,
+            (ReferenceAlpha(name="far", columns=("good",)),
+             ReferenceAlpha(name="other", columns=("base_a",))),
+        )
+        assert screening.candidates == alone.candidates
+        assert screening.comparisons == alone.comparisons
+        assert {item.name for item in screening.candidates}.isdisjoint({"far", "other"})
+        # 겹치지 않는 후보의 판정은 같은 M으로 그대로다. 겹치는 copy만 빠진다.
+        assert weak_pool(screening, 1) == tuple(
+            name for name in weak_pool(alone, 1) if name != "copy"
+        )
+        assert explore_candidates(screening, 1, rate=1.0, seed=0, pool=()) == explore_candidates(
+            alone, 1, rate=1.0, seed=0, pool=()
+        )
+
+    def test_missing_rows_are_ranked_again(self) -> None:
+        """비교용 알파의 값이 없는 종목은 빼고, 남은 종목으로 다시 순위를 매긴다."""
+        features, returns = _world()
+        gaps = {
+            day: {
+                stock: {key: value for key, value in row.items()
+                        if not (key == "good" and number < 5)}
+                for number, (stock, row) in enumerate(rows.items())
+            }
+            for day, rows in features.items()
+        }
+        screening = self._screen(gaps, returns, (ReferenceAlpha(name="good", columns=("good",)),))
+        alone = self._screen(gaps, returns)
+        assert screening.candidates == alone.candidates
+        (reference,) = screening.references
+        assert reference.correlations is not None
+        assert reference.correlations["copy"] == pytest.approx(1.0)
+
+    def test_pair_reference(self) -> None:
+        """쌍인 풀 알파는 부모 둘로 같은 네 토막의 선을 맞춰 값을 낸다."""
+        features, returns = _world(days=80)
+        screening = self._screen(
+            features, returns,
+            (ReferenceAlpha(name="old_pair", columns=("copy", "noise"),
+                            form=PairForm.TARGET_DISTANCE),),
+            make_pairs=True,
+        )
+        (reference,) = screening.references
+        assert reference.correlations is not None
+        key = "pair_target_distance_copy_vs_noise"
+        assert reference.correlations[key] == pytest.approx(1.0)
+        assert key not in weak_pool(screening, 10)
+
+    def test_uncomputable_reference_is_recorded(self) -> None:
+        features, returns = _world()
+        screening = self._screen(
+            features, returns, (ReferenceAlpha(name="gone", columns=("absent",)),)
+        )
+        (reference,) = screening.references
+        assert not reference.is_computed
+        assert reference.correlations is None and reference.day_count == 0
+        assert weak_pool(screening, 10) == weak_pool(self._screen(features, returns), 10)
+
+    def test_rejects(self) -> None:
+        with pytest.raises(ValueError):
+            ReferenceAlpha(name="x", columns=("a",), form=PairForm.PREDICTION_GAP)
+        with pytest.raises(ValueError):
+            ReferenceAlpha(name="x", columns=("a", "b"))
+        with pytest.raises(ValueError):
+            ReferenceAlpha(name="x", columns=("a", "a"), form=PairForm.PREDICTION_GAP)
+        with pytest.raises(TypeError):
+            ReferenceAlpha(name="x", columns="a")  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            ReferenceAlpha(name="", columns=("a",))
+        features, returns = _world(days=40)
+        with pytest.raises(ValueError):
+            self._screen(features, returns, (ReferenceAlpha(name="x", columns=("good",)),
+                                             ReferenceAlpha(name="x", columns=("noise",))))
+        with pytest.raises(TypeError):
+            self._screen(features, returns, ("good",))

@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Experiments.md#2-패키지-구조
 """
 
+from .allocation import AllocationSetting, AllocationTrial, read_setting
 from .combination import Combination, Members, load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, Ranking
 from .portfolio_choice import PortfolioChoice, PortfolioTrial, read_choice
@@ -18,6 +19,8 @@ from .runner import CalibrationComparison, ExperimentRunner
 from .summary import summarize
 
 __all__ = [
+    "AllocationSetting",
+    "AllocationTrial",
     "Attempt",
     "AttemptStatus",
     "CalibrationComparison",
@@ -36,6 +39,7 @@ __all__ = [
     "ScreeningRequest",
     "load_members",
     "read_choice",
+    "read_setting",
     "read_request",
     "summarize",
 ]

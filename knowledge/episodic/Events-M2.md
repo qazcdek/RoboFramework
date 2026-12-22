@@ -2666,3 +2666,27 @@
   - 날짜: 2026-12-22
   - 작업: M2-T13
   - 주체: 리드 → 사용자
+- E748 보고: I64 models가 풀과의 겹침 다시 재기를 만들었다(`screen_alphas(…, references=())`, `ReferenceAlpha`, `Screening.references`, `ReferenceResult`, `weak_pool`이 비교용 알파를 이미 풀에 든 것으로 봄). models·features 테스트는 통과하고, `projinit check`의 실패는 backtest가 고치는 중인 `allocation_run.py`·`Backtest.md` 쪽뿐이라 막힘으로 올렸다. 리드는 backtest가 끝난 뒤 함께 평가하기로 했다.
+  - 날짜: 2026-12-22
+  - 작업: I64
+  - 주체: models → 리드
+- E749 보고: M2-T8 backtest가 3층 순서 3을 만들었다. `run_allocation`이 `AllocationRule`을 받아 `AllocationInputs`(명세, 놀람, `MarketState`)를 만들고 `AllocationDecision`을 받으며 자체 배분안 모양을 없앴다. 시장 상태 셋과 놀람의 계산을 `Backtest.md` 6.15.1에, 운용 설정 파일과 `allocations/` 기록, `allocate`·`allocations` 명령, √(2 ln N) 깎기를 `Experiments.md` 5.5에 적었다. 남은 `check_pointers` 실패는 engine이 만드는 중인 파일뿐이다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: backtest → 리드
+- E750 보고: M2-T14 engine이 백테스트를 재고(가짜 시세 포트폴리오·일 4.15ms; 매매 43%, 전략 결정 28%, `Instrument.__hash__`가 자기 시간 39%) `allocate`의 다시 맞추기를 Rust `allocate_shares`(새 십진 계산 `decimal.rs`, Python decimal과 계수·지수까지 같음)로 옮겼다. 호출 하나 240µs → 57µs지만 그룹 전체로는 약 5%다. 큰 이득은 Python 쪽(`Instrument` 해시를 한 번만 셈 −18%, `equity()` 다시 세지 않기)과 계좌 하나의 하루를 Rust로(다음 단계)에 있다고 `Native.md` 9절에 적었다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T14
+  - 주체: engine → 리드
+- E751 보고: 평가자가 셋을 수락 권고했다. I64 models(풀과의 겹침 다시 재기), M2-T8 backtest(3층 순서 3), M2-T14 engine(`allocate_shares`)이다. 올릴 결정: 비교용 알파를 계산할 수 없을 때의 처리, 세 가지의 공개 모양과 저장 구조, 새 Rust 의존성과 같은 계산이 세 곳에 있는 구조.
+  - 날짜: 2026-12-22
+  - 작업: M2-T14
+  - 주체: evaluator → 리드
+- E752 사용자 결정: 비교용 알파를 계산할 수 없으면 후보를 풀에 넣고 그 사실을 검사 기록에 남긴다. `screen_alphas`의 `references`(`ReferenceAlpha`, `ReferenceResult`), 3층 백테스트의 공개 모양(`run_allocation(rule)`, `DecisionRecord`, `measure_market_state`, `measure_surprise` 등)과 운용 설정 파일(`roboframework.allocation-setting` v1)·`allocations/` 기록·`allocate`·`allocations` 명령, Rust 의존성 `num-bigint`·`num-traits`와 주식 수 계산을 세 곳에 두고 테스트로 늘 견주는 구조를 확정한다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T14
+  - 주체: 사용자 → 리드
+- E753 수락: I64 models의 풀 겹침 다시 재기, M2-T8 backtest의 3층 순서 3, M2-T14 engine의 `allocate_shares`.
+  - 날짜: 2026-12-22
+  - 작업: M2-T14
+  - 주체: 리드 → engine

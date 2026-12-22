@@ -25,6 +25,7 @@ from roboframework.models import DeviceError, experiment_from_json, read_experim
 from roboframework.models.calibration import EVIDENCE
 from roboframework.storage import StorageError
 
+from .allocation import read_setting, view_allocation
 from .combination import load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .portfolio_choice import read_choice
@@ -66,6 +67,18 @@ def main(arguments: Sequence[str] | None = None) -> int:
         screenings = ScreeningJournal(
             options.screening_dir or options.journal_dir.parent / "screenings"
         )
+        allocations = ExperimentJournal(
+            getattr(options, "allocation_dir", None) or options.journal_dir.parent / "allocations"
+        )
+        if options.command == "allocations":
+            count = allocations.count()
+            _print(
+                {
+                    "allocation_count": count,
+                    "attempts": [view_allocation(item, count) for item in allocations.attempts()],
+                }
+            )
+            return 0
         if options.command == "homework":
             return _homework(options, settings, journal, screenings)
         if options.command == "ranking":
@@ -80,11 +93,14 @@ def main(arguments: Sequence[str] | None = None) -> int:
         proposal = None
         choices = []
         request = None
+        setting = None
         if options.command == "compare-strategies":
             choices = [read_choice(path) for path in options.choices]
+        elif options.command == "allocate":
+            setting = read_setting(options.setting)
         elif options.command == "screen":
             request = read_request(options.request)
-        elif options.command != "combine":
+        elif options.command not in ("combine", "allocate"):
             proposal = Proposal(
                 experiment=read_experiment(options.experiment),
                 reason=options.reason,
@@ -100,6 +116,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
         screenings=screenings,
         require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
+        allocations=allocations,
     )
     try:
         if options.command == "compare-calibration":
@@ -108,6 +125,16 @@ def main(arguments: Sequence[str] | None = None) -> int:
             found = runner.screen(request, reason=options.reason, proposed_by=options.proposed_by)
             _print(_screening_json(found, screenings, options.explore_rate))
             return 0 if found.status is AttemptStatus.SUCCEEDED else 1
+        if options.command == "allocate":
+            attempt = runner.allocate(
+                options.number, setting, reason=options.reason, proposed_by=options.proposed_by
+            )
+            count = allocations.count()
+            _print(
+                _to_json(attempt)
+                | {"allocation_count": count, "deflated": view_allocation(attempt, count)}
+            )
+            return 0 if attempt.status is AttemptStatus.SUCCEEDED else 1
         if options.command == "compare-strategies":
             attempts = runner.compare_strategies(
                 options.number, choices, reason=options.reason, proposed_by=options.proposed_by
@@ -228,6 +255,20 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     homework.add_argument("--data-dir", type=Path)
     homework.add_argument("--plan-file", type=Path)
     homework.add_argument("--week")
+    allocation = argparse.ArgumentParser(add_help=False)
+    allocation.add_argument("--allocation-dir", type=Path)
+    allocate = commands.add_parser(
+        "allocate",
+        parents=[common, attempt, allocation],
+        help="run an allocation rule over portfolios on one attempt's saved predictions",
+    )
+    allocate.add_argument("number", type=int)
+    allocate.add_argument("setting", type=Path)
+    commands.add_parser(
+        "allocations",
+        parents=[common, allocation],
+        help="show the allocation attempts with means deflated by their count",
+    )
     commands.add_parser("ranking", parents=[common], help="rank this quarter's experiments")
     return parser.parse_args(arguments)
 

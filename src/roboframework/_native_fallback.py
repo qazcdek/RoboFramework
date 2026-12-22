@@ -7,6 +7,7 @@ import math
 import operator
 from array import array
 from collections.abc import Iterable, Sequence
+from decimal import ROUND_FLOOR, ROUND_HALF_EVEN, Decimal, localcontext
 from fractions import Fraction
 
 Window = tuple[
@@ -33,6 +34,8 @@ Aligned = tuple[
 
 _RATIO_PART_LIMIT = 1 << 63
 _RATIO_LIMIT = 1 << 126
+# allocate_shares의 주식 수 한계. Rust 구현이 i128로 세기 때문이다.
+_SHARE_LIMIT = 1 << 127
 
 
 class _Column:
@@ -349,3 +352,187 @@ def _increasing_positions(values: Iterable[int], size: int, name: str) -> list[i
 
 def _optional_numbers(values: Iterable[float | None], name: str) -> list[float | None]:
     return [None if value is None else _number(value, name) for value in values]
+
+
+type Rates = tuple[Decimal, Decimal, Decimal]
+
+
+def allocate_shares(
+    precision: int,
+    cash: Decimal,
+    holdings: Sequence[int],
+    prices: Sequence[Decimal],
+    weights: Sequence[Decimal],
+    kept: Sequence[bool],
+    skip_threshold: Decimal,
+    costs: Rates | None,
+) -> tuple[list[tuple[int, int]], Decimal, Decimal]:
+    """목표 비중을 정수 주식 수와 매매 수량으로 바꾼다(allocator._rebalance를 번호로).
+
+    @doc: knowledge/semantic/design/Native.md#95-allocate_shares
+    """
+    precision = operator.index(precision)
+    if precision < 1:
+        raise ValueError(f"precision must be positive, got {precision}")
+    cash = _not_negative(cash, "cash")
+    skip_threshold = _not_negative(skip_threshold, "skip_threshold")
+    rates = None if costs is None else _rates(costs)
+    held = [_share_count(value) for value in holdings]
+    quotes = [_positive_price(value) for value in prices]
+    wanted_weights = [_not_negative(value, "weight") for value in weights]
+    flags = [_flag(value) for value in kept]
+    if not len(held) == len(quotes) == len(wanted_weights) == len(flags):
+        raise ValueError("holdings, prices, weights and kept must have the same length")
+    with localcontext(prec=precision, rounding=ROUND_HALF_EVEN):
+        value = cash + sum((h * p for h, p in zip(held, quotes, strict=True)), Decimal(0))
+        sells: list[tuple[int, int]] = []
+        buys: list[tuple[int, int]] = []
+        for index, holding in enumerate(held):
+            # 그대로 둘 종목은 시가에서 비중이 달라졌어도 되돌리지 않는다.
+            if flags[index] and holding > 0:
+                continue
+            delta = _desired_shares(
+                wanted_weights[index], holding, quotes[index], value, skip_threshold
+            ) - holding
+            if delta < 0:
+                sells.append((index, -delta))
+            elif delta > 0:
+                buys.append((index, delta))
+        budget, sell_cost = _sell(sells, quotes, rates, cash)
+        bought, spent, buy_cost = _buy(buys, quotes, rates, budget)
+        trades = [(index, -quantity) for index, quantity in sells] + bought
+        return trades, sell_cost + buy_cost, budget - spent
+
+
+def _desired_shares(
+    weight: Decimal, holding: int, price: Decimal, value: Decimal, skip_threshold: Decimal
+) -> int:
+    if weight == 0:
+        return 0
+    target_amount = weight * value
+    if abs(target_amount - holding * price) < skip_threshold * value:
+        return holding
+    shares = int(target_amount // price)
+    if shares >= _SHARE_LIMIT:
+        raise ValueError("the share count is 2**127 or more")
+    return shares
+
+
+def _sell_cost(quantity: int, price: Decimal, rates: Rates | None) -> Decimal:
+    if rates is None:
+        return Decimal(0)
+    rate = rates[1] + rates[2]
+    return quantity * price * rate
+
+
+def _buy_cost(quantity: int, price: Decimal, rates: Rates | None) -> Decimal:
+    if quantity == 0 or rates is None:
+        return Decimal(0)
+    return quantity * price * rates[0]
+
+
+def _outlay(quantity: int, price: Decimal, rates: Rates | None) -> Decimal:
+    return quantity * price + _buy_cost(quantity, price, rates)
+
+
+def _sell(
+    sells: Sequence[tuple[int, int]], prices: Sequence[Decimal], rates: Rates | None, cash: Decimal
+) -> tuple[Decimal, Decimal]:
+    budget = cash
+    total_cost = Decimal(0)
+    for index, quantity in sells:
+        price = prices[index]
+        cost = _sell_cost(quantity, price, rates)
+        budget += quantity * price - cost
+        total_cost += cost
+    if budget < 0:
+        raise ValueError(f"sell costs exceed sell proceeds and KRW cash by {-budget}")
+    return budget, total_cost
+
+
+def _buy(
+    wanted: Sequence[tuple[int, int]],
+    prices: Sequence[Decimal],
+    rates: Rates | None,
+    budget: Decimal,
+) -> tuple[list[tuple[int, int]], Decimal, Decimal]:
+    needs = [_outlay(quantity, prices[index], rates) for index, quantity in wanted]
+    total_need = sum(needs, Decimal(0))
+    if total_need <= budget:
+        bought = list(wanted)
+    else:
+        bought = []
+        for (index, quantity), need in zip(wanted, needs, strict=True):
+            # 내림으로 나눠 매수마다의 예산을 더해도 매수 예산을 넘지 않게 한다.
+            with localcontext(rounding=ROUND_FLOOR):
+                share = budget * need / total_need
+            bought.append(
+                (index, _largest_affordable(prices[index], quantity, share, rates))
+            )
+    bought = [(index, quantity) for index, quantity in bought if quantity > 0]
+    spent = Decimal(0)
+    total_cost = Decimal(0)
+    for index, quantity in bought:
+        cost = _buy_cost(quantity, prices[index], rates)
+        spent += quantity * prices[index] + cost
+        total_cost += cost
+    return bought, spent, total_cost
+
+
+def _largest_affordable(price: Decimal, limit: int, budget: Decimal, rates: Rates | None) -> int:
+    low, high = 0, limit
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _outlay(middle, price, rates) <= budget:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _decimal(value: object, name: str) -> Decimal:
+    if not isinstance(value, Decimal):
+        raise TypeError(f"{name} must be Decimal, got {type(value).__name__}")
+    if not value.is_finite():
+        raise ValueError(f"{name} must be finite, got {value}")
+    return value
+
+
+def _not_negative(value: object, name: str) -> Decimal:
+    number = _decimal(value, name)
+    if number < 0:
+        raise ValueError(f"{name} must not be negative, got {value}")
+    return number
+
+
+def _positive_price(value: object) -> Decimal:
+    price = _decimal(value, "price")
+    if price <= 0:
+        raise ValueError("price must be positive")
+    return price
+
+
+def _rates(costs: object) -> Rates:
+    if not isinstance(costs, tuple):
+        raise TypeError("costs must be a tuple of three Decimal or None")
+    if len(costs) != 3:
+        raise ValueError("costs must hold three rates")
+    names = ("buy_fee_rate", "sell_fee_rate", "sell_tax_rate")
+    buy, fee, tax = (_not_negative(rate, name) for rate, name in zip(costs, names, strict=True))
+    return buy, fee, tax
+
+
+def _share_count(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"holdings must hold int, got {type(value).__name__}")
+    if value < 0:
+        raise ValueError(f"holdings must not be negative, got {value}")
+    if value >= _SHARE_LIMIT:
+        raise ValueError(f"holding {value} is too large")
+    return value
+
+
+def _flag(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"kept must hold bool, got {type(value).__name__}")
+    return value

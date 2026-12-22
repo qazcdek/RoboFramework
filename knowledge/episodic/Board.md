@@ -9,6 +9,7 @@
 - 범위: models의 쓰는 곳 안에서 `Models.md` 13.12절을 먼저 고치고 `models/screening.py`와 그 테스트를 고친다.
 - 완료 조건: (1) `screen_alphas`가 비교용 알파(이미 풀에 든 알파의 정의)를 받아, 그 값을 같은 날들로 계산해 후보와의 값 순위 상관만 잰다. 비교용 알파는 후보가 아니어서 판정·시도 수 M·탐색에 들지 않는다. (2) 검사 결과에 후보와 비교용 알파의 상관이 남아, `weak_pool`이 따로 `overlaps`를 받지 않아도 그 상관으로 |ρ| ≥ 0.7인 후보를 뺀다. 비교용 알파를 계산할 수 없으면(자료 부족 등) 그 사실을 결과에 남긴다. (3) 테스트: 앞선 검사의 풀 알파와 같은 값을 가진 새 후보가 풀에 들지 않음, 비교용 알파가 M을 바꾸지 않음. (4) 새 인자와 결과 모양을 보고 본문에 적는다. 실험 쪽(`experiments/screening.py`가 풀의 정의를 넘기는 일)은 backtest가 다음에 한다. (5) `projinit check`가 모두 통과한다.
 - 참고: E744, S41, E743, `Models.md` 13.12절.
+- 진행: 작업자가 보고했다(E748). 완료 조건 (5)는 backtest의 순서 3이 끝난 뒤 리드가 다시 돌려 함께 평가한다.
 
 ### M2-T8 → backtest
 - 목표: 3층 순서 3. (가) 3층 백테스트를 models의 확정 모양으로 맞춘다(E744): `run_allocation`이 결정 시점에 `AllocationInputs`(포트폴리오마다 `PortfolioInput`: 명세, 맡긴 비중, 지금 하이퍼파라미터, 밝힌 하이퍼파라미터, `settings_locked_days`, 놀람; `MarketState`; 현금; 무위험; 비용)를 만들어 `AllocationRule.decide`를 부르고 `AllocationDecision`을 받는다. 자체 배분안 모양(`_Choice`, `make_choice`, `equal_choice`, `Any`)을 없앤다. `Snapshot.replay`도 `AllocationDecision`을 받는다. (나) 운용 시도 기록 `allocations/`(E726: 시도 기록과 같은 모양, 씨앗을 뺀 설정의 해시가 ID, 그룹 크기·안정화 값이 설정에 듦, 운용 시도 수는 실험 시도와 따로 셈)와 단순 규칙 둘을 돌리는 실험 명령.

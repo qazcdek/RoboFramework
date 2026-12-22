@@ -7,7 +7,6 @@ import math
 import random
 from collections.abc import Callable
 from datetime import date
-from types import SimpleNamespace
 from decimal import Decimal
 
 import pytest
@@ -17,16 +16,25 @@ from roboframework.backtest import (
     PastMarketData,
     PortfolioSpec,
     PredictionTable,
-    make_choice,
     make_portfolio_strategies,
     make_report,
     report_history,
     run_allocation,
 )
-from roboframework.backtest.allocation_run import equal_choice
 from roboframework.features import risk_premium_name
 from roboframework.market import AssetClass, Instrument, Market
-from roboframework.models import CostAwareTopEqualStrategy
+from roboframework.models import (
+    AllocationDecision,
+    AllocationInputs,
+    AllocationRule,
+    ChoiceHyperparameter,
+    CostAwareTopEqualStrategy,
+    EqualWeightRule,
+    InverseVolatilityRule,
+    LowVolatilityStrategy,
+    MarketWideStrategy,
+    ModelError,
+)
 
 H = 5
 X = Instrument(market=Market.KR, symbol="000001", asset_class=AssetClass.STOCK)
@@ -45,11 +53,29 @@ def _fixed(strategy: Callable, plan: Callable[[int], dict]) -> Callable:
     return make
 
 
-def _run(data: object, specs: list, decide: Callable, **overrides: object) -> object:
+class _Rule(AllocationRule):
+    """결정 함수 하나로 결정을 내는 규칙."""
+
+    def __init__(self, decide: Callable[[AllocationInputs], AllocationDecision]) -> None:
+        self._decide_with = decide
+
+    @property
+    def name(self) -> str:
+        return "test"
+
+    def _decide(self, inputs: AllocationInputs) -> AllocationDecision:
+        return self._decide_with(inputs)
+
+
+def _fixed_rule(shares: dict, settings: dict | None = None) -> _Rule:
+    return _Rule(lambda inputs: AllocationDecision.from_shares(shares, settings))
+
+
+def _run(data: object, specs: list, rule: AllocationRule, **overrides: object) -> object:
     arguments = {
         "data": PastMarketData(data, data.days[-1]),
         "portfolios": specs,
-        "decide": decide,
+        "rule": rule,
         "start": data.days[1],
         "end": data.days[-1],
         "initial_cash": Decimal(1_000_000),
@@ -72,7 +98,7 @@ class TestAccount:
         result = _run(
             data,
             [PortfolioSpec(name="a", make=first), PortfolioSpec(name="b", make=second)],
-            lambda state: make_choice({"a": Decimal("0.5"), "b": Decimal("0.5")}),
+            EqualWeightRule(),
         )
         lines = {line.day: line for line in result.lines}
         switch = data.days[4]
@@ -91,7 +117,7 @@ class TestAccount:
         table = _table(source)
         spec = _spec("top", table, CostAwareTopEqualStrategy(slots=3, horizon_days=H))
         result = _run(
-            source, [spec], lambda state: make_choice({"top": Decimal(1)}),
+            source, [spec], EqualWeightRule(),
             start=source.days[40], initial_cash=Decimal(10**9),
         )
         assert result.account.records == result.portfolios["top"].records
@@ -108,9 +134,9 @@ class TestAccount:
         )
         calls = []
 
-        def decide(state: object) -> object:
-            calls.append(state.day)
-            return make_choice({"a": Decimal("0.4"), "b": Decimal("0.4")})
+        def decide(inputs: AllocationInputs) -> AllocationDecision:
+            calls.append(inputs)
+            return AllocationDecision.from_shares({"a": 0.4, "b": 0.4})
 
         result = _run(
             data,
@@ -118,22 +144,29 @@ class TestAccount:
                 PortfolioSpec(name="a", make=_fixed(strategy, lambda day: {X: "1"})),
                 PortfolioSpec(name="b", make=_fixed(strategy, lambda day: {Y: "1"})),
             ],
-            decide,
+            _Rule(decide),
             cost_model=ZeroCostModel(),
         )
-        assert calls == [data.days[0], data.days[5], data.days[10]]
+        assert [record.day for record in result.decisions] == [data.days[0], data.days[5], data.days[10]]
+        assert len(calls) == 3 and calls[0].cash == 1 and calls[1].cash < Decimal("0.3")
+        assert calls[1].portfolios["a"].weight > Decimal("0.4") and calls[1].costs.buy == 0
         line = result.lines[2]
         assert not line.decided and line.weights["a"] > Decimal("0.4") > line.weights["b"]
         assert line.weights["a"] + line.weights["b"] + line.cash_weight == pytest.approx(Decimal(1))
         assert result.lines[5].decided
         with pytest.raises(TypeError, match="PastMarketData"):
             run_allocation(
-                data=data, portfolios=[], decide=decide, start=data.days[1], end=data.days[-1],
+                data=data, portfolios=[], rule=EqualWeightRule(), start=data.days[1], end=data.days[-1],
                 initial_cash=Decimal(1), cost_model=COSTS,
             )
-        bad = SimpleNamespace(weights={"a": Decimal("0.5")}, cash=Decimal("0.4"), settings={})
-        with pytest.raises(ValueError, match="add up"):
-            _run(data, [PortfolioSpec(name="a", make=_fixed(strategy, lambda day: {}))], lambda state: bad)
+        only = [PortfolioSpec(name="a", make=_fixed(strategy, lambda day: {}))]
+        with pytest.raises(TypeError, match="AllocationRule"):
+            _run(data, only, decide)
+        with pytest.raises(ModelError, match="every portfolio"):
+            _run(data, only, _fixed_rule({"b": 0.5}))
+        with pytest.raises(ValueError, match="undeclared"):
+            _run(data, [PortfolioSpec(name="a", make=_fixed(strategy, lambda day: {}), settings={"speed": 1.0})],
+                 EqualWeightRule())
 
     def test_settings_change_at_most_every_twenty_days(self, market_data: Callable, strategy: Callable) -> None:
         data = market_data({X: [(100, 100)] * 50})
@@ -144,16 +177,25 @@ class TestAccount:
             return [strategy(lambda market: {X: "1"})]
 
         flips = iter(range(100))
+        locked = []
+
+        def decide(inputs: AllocationInputs) -> AllocationDecision:
+            flip = next(flips)
+            days = inputs.portfolios["a"].settings_locked_days
+            locked.append(days)
+            # 잠긴 동안에는 바꾸지 않는다(규칙이 지켜야 하는 검사).
+            wanted = {} if days else {"a": {"rebalance": "always" if flip % 2 == 0 else "never"}}
+            return AllocationDecision.from_shares({"a": 1.0}, wanted)
+
+        rebalance = ChoiceHyperparameter(name="rebalance", options=("band", "always", "never"), default="band")
         result = _run(
             data,
-            [PortfolioSpec(name="a", make=make, settings={"rebalance": "band"})],
-            lambda state: make_choice(
-                {"a": Decimal(1)},
-                settings={"a": {"rebalance": "always" if next(flips) % 2 == 0 else "never"}},
-            ),
+            [PortfolioSpec(name="a", make=make, settings={"rebalance": "band"}, hyperparameters=(rebalance,))],
+            _Rule(decide),
         )
-        # 결정은 5일마다 always와 never를 번갈아 내지만, 바꾼 뒤 20일 안의 것은 받지 않는다.
+        # 결정은 5일마다 always와 never를 번갈아 내려 하지만, 바꾼 뒤 20일 안에는 잠긴다.
         # 처음 만들 때(band), 0일(always), 25일(never)에만 바뀐다.
+        assert locked[:7] == [0, 15, 10, 5, 0, 0, 15]
         assert [item["rebalance"] for item in seen] == ["band", "always", "never"]
         assert result.portfolio_lines["a"][-1]["settings"] == {"rebalance": "never"}
 
@@ -199,7 +241,7 @@ class TestHistoryAndReplay:
             _spec("five", table, CostAwareTopEqualStrategy(slots=5, horizon_days=H)),
         ]
         result = _run(
-            source, specs, equal_choice, start=source.days[40], initial_cash=Decimal(10**9),
+            source, specs, EqualWeightRule(), start=source.days[40], initial_cash=Decimal(10**9),
             keep_snapshots=True,
         )
         return source, result
@@ -228,17 +270,58 @@ class TestHistoryAndReplay:
         snapshot = result.snapshots[2]
         position = source.days.index(snapshot.day) - 39
         original = [line.reward for line in result.lines[position : position + 5]]
-        same = snapshot.replay(equal_choice(snapshot.state))
+        same = snapshot.replay(EqualWeightRule().decide(snapshot.inputs))
         assert same == pytest.approx(math.fsum(original))
         others = [
-            snapshot.replay(make_choice({"top": Decimal(share), "five": 1 - Decimal(share)}))
-            for share in ("0", "0.3", "1")
+            snapshot.replay(AllocationDecision.from_shares({"top": share, "five": 1 - share}))
+            for share in (0.0, 0.3, 1.0)
         ]
         assert len(set(others)) == 3
         # 다시 돌려도 원래 결과는 그대로다.
-        assert snapshot.replay(equal_choice(snapshot.state)) == same
+        assert snapshot.replay(EqualWeightRule().decide(snapshot.inputs)) == same
+        with pytest.raises(TypeError, match="AllocationDecision"):
+            snapshot.replay({"top": 1})
         assert [line.reward for line in result.lines[position : position + 5]] == original
-        assert snapshot.state.portfolios["top"].report is not None or snapshot.day < source.days[55]
+        assert snapshot.inputs.portfolios["top"].report is not None or snapshot.day < source.days[55]
+
+
+@pytest.mark.parametrize("rule", [EqualWeightRule(), InverseVolatilityRule()], ids=["equal", "inverse"])
+def test_three_portfolios_with_the_simple_rules(
+    market_data: Callable, random_walk: Callable, rule: AllocationRule
+) -> None:
+    """예측 상위, 저변동성, 시장 전체를 단순한 규칙 둘로 함께 굴린다. 입력에 시장 상태와 놀람이 든다.
+
+    @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
+    """
+    walk = random_walk(20, 170)
+    index = [100 + day + (day % 7) for day in range(170)]
+    source = market_data(walk, named={"KOSPI200": index})
+    table = _table(source)
+    report = {"recipe": {"horizon_days": H}, "trial_count": 3}
+    specs = [
+        _spec("top", table, CostAwareTopEqualStrategy(slots=3, horizon_days=H), predictions=table.days, report=report),
+        _spec("low", table, LowVolatilityStrategy(slots=3, horizon_days=H), report=report),
+        _spec("market", table, MarketWideStrategy(horizon_days=H), report=report),
+    ]
+    result = _run(source, specs, rule, start=source.days[100], initial_cash=Decimal(10**9), keep_history=False)
+    first, last = result.decisions[0], result.decisions[-1]
+    assert first.inputs.cash == 1 and first.inputs.portfolios["top"].report is None
+    assert all(sum(record.decision.weights.values()) + record.decision.cash == 1 for record in result.decisions)
+    market = last.inputs.market
+    assert market.index_volatility > 0 and market.trend is not None and market.average_correlation is not None
+    assert last.inputs.portfolios["top"].surprise is not None
+    assert last.inputs.portfolios["low"].surprise is None and last.inputs.portfolios["market"].surprise is None
+    assert last.inputs.portfolios["top"].report["outlook"] is not None
+    assert last.inputs.portfolios["low"].report["outlook"] is None
+    # 밝힌 하이퍼파라미터를 전략에서 읽고, 규칙이 고르지 않으면 지금 값 그대로다.
+    assert last.inputs.portfolios["top"].hyperparameters
+    assert dict(last.decision.settings["top"]) == dict(last.inputs.portfolios["top"].settings)
+    weights = set(last.decision.weights.values())
+    if isinstance(rule, EqualWeightRule):
+        assert weights == {Decimal("0.333333")}
+    else:
+        assert len(weights) == 3
+    assert result.lines[-1].equity > 0
 
 
 def test_group_timing_runs(market_data: Callable, random_walk: Callable) -> None:

@@ -3,14 +3,19 @@
 //! @doc: knowledge/semantic/design/Native.md#2-크레이트-구조
 
 mod align;
+mod allocate;
+mod decimal;
 
 use std::collections::BTreeMap;
 
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyFloat, PyInt, PyList, PyTuple};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyTuple, PyType};
 
 use align::{Aligned, RatioTooLarge, Row, ShareEvent};
+use allocate::{AllocateError, Line, Rates};
+use decimal::{Decimal, DecimalError};
 
 /// 배율의 분자와 분모가 넘으면 안 되는 크기.
 const RATIO_PART_LIMIT: u64 = 1 << 63;
@@ -580,10 +585,192 @@ fn optional_numbers(values: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<Optio
     Ok(numbers)
 }
 
+/// 목표 비중을 정수 주식 수와 매매 수량으로 바꾼다(allocator._rebalance).
+///
+/// @doc: knowledge/semantic/design/Native.md#95-allocate_shares
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn allocate_shares<'py>(
+    py: Python<'py>,
+    precision: i64,
+    cash: &Bound<'py, PyAny>,
+    holdings: &Bound<'py, PyAny>,
+    prices: &Bound<'py, PyAny>,
+    weights: &Bound<'py, PyAny>,
+    kept: &Bound<'py, PyAny>,
+    skip_threshold: &Bound<'py, PyAny>,
+    costs: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    if !(1..=i64::from(u32::MAX)).contains(&precision) {
+        return Err(PyValueError::new_err(format!(
+            "precision must be positive, got {precision}"
+        )));
+    }
+    let cash = not_negative(py, cash, "cash")?;
+    let skip_threshold = not_negative(py, skip_threshold, "skip_threshold")?;
+    let rates = if costs.is_none() {
+        None
+    } else {
+        let costs = costs.cast::<PyTuple>().map_err(|_| {
+            PyTypeError::new_err("costs must be a tuple of three Decimal or None")
+        })?;
+        if costs.len() != 3 {
+            return Err(PyValueError::new_err("costs must hold three rates"));
+        }
+        Some(Rates {
+            buy_fee: not_negative(py, &costs.get_item(0)?, "buy_fee_rate")?,
+            sell_fee: not_negative(py, &costs.get_item(1)?, "sell_fee_rate")?,
+            sell_tax: not_negative(py, &costs.get_item(2)?, "sell_tax_rate")?,
+        })
+    };
+    let holdings = holdings
+        .try_iter()?
+        .map(|item| share_count(&item?))
+        .collect::<PyResult<Vec<_>>>()?;
+    let prices = prices
+        .try_iter()?
+        .map(|item| {
+            let price = decimal_value(py, &item?, "price")?;
+            if price.is_negative() || price.is_zero() {
+                return Err(PyValueError::new_err("price must be positive"));
+            }
+            Ok(price)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let weights = weights
+        .try_iter()?
+        .map(|item| not_negative(py, &item?, "weight"))
+        .collect::<PyResult<Vec<_>>>()?;
+    let kept = kept
+        .try_iter()?
+        .map(|item| {
+            let item = item?;
+            match item.cast::<PyBool>() {
+                Ok(flag) => Ok(flag.is_true()),
+                Err(_) => Err(PyTypeError::new_err(format!(
+                    "kept must hold bool, got {}",
+                    item.get_type().name()?
+                ))),
+            }
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let count = holdings.len();
+    if prices.len() != count || weights.len() != count || kept.len() != count {
+        return Err(PyValueError::new_err(
+            "holdings, prices, weights and kept must have the same length",
+        ));
+    }
+    let lines: Vec<Line> = holdings
+        .into_iter()
+        .zip(prices)
+        .zip(weights)
+        .zip(kept)
+        .map(|(((holding, price), weight), kept)| Line {
+            holding,
+            price,
+            weight,
+            kept,
+        })
+        .collect();
+    let rebalanced =
+        allocate::allocate_shares(precision as u32, &cash, &lines, &skip_threshold, rates.as_ref())
+            .map_err(|error| allocate_error(py, error))?;
+    let trades = PyList::new(py, rebalanced.trades)?;
+    PyTuple::new(
+        py,
+        [
+            trades.into_any(),
+            to_python_decimal(py, &rebalanced.total_cost)?,
+            to_python_decimal(py, &rebalanced.cash)?,
+        ],
+    )
+}
+
+static DECIMAL: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static INVALID_OPERATION: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static DIVISION_BY_ZERO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+
+/// 유한한 decimal.Decimal을 읽는다.
+fn decimal_value(py: Python<'_>, value: &Bound<'_, PyAny>, name: &str) -> PyResult<Decimal> {
+    if !value.is_instance(DECIMAL.import(py, "decimal", "Decimal")?)? {
+        let type_name = value.get_type().name()?;
+        return Err(PyTypeError::new_err(format!(
+            "{name} must be Decimal, got {type_name}"
+        )));
+    }
+    let text = value.str()?;
+    Decimal::parse(text.to_str()?)
+        .ok_or_else(|| PyValueError::new_err(format!("{name} must be finite, got {text}")))
+}
+
+fn not_negative(py: Python<'_>, value: &Bound<'_, PyAny>, name: &str) -> PyResult<Decimal> {
+    let number = decimal_value(py, value, name)?;
+    if number.is_negative() {
+        return Err(PyValueError::new_err(format!(
+            "{name} must not be negative, got {value}"
+        )));
+    }
+    Ok(number)
+}
+
+/// 보유 주식 수: 0 이상이고 2**127 미만인 int.
+fn share_count(value: &Bound<'_, PyAny>) -> PyResult<i128> {
+    if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyInt>() {
+        let type_name = value.get_type().name()?;
+        return Err(PyTypeError::new_err(format!(
+            "holdings must hold int, got {type_name}"
+        )));
+    }
+    let count: i128 = value
+        .extract()
+        .map_err(|_| PyValueError::new_err(format!("holding {value} is too large")))?;
+    if count < 0 {
+        return Err(PyValueError::new_err(format!(
+            "holdings must not be negative, got {count}"
+        )));
+    }
+    Ok(count)
+}
+
+fn to_python_decimal<'py>(py: Python<'py>, value: &Decimal) -> PyResult<Bound<'py, PyAny>> {
+    DECIMAL
+        .import(py, "decimal", "Decimal")?
+        .call1((value.to_text(),))
+}
+
+fn allocate_error(py: Python<'_>, error: AllocateError) -> PyErr {
+    let (cell, name, message) = match error {
+        AllocateError::SellCostsExceed(amount) => {
+            return match to_python_decimal(py, &amount) {
+                Ok(amount) => PyValueError::new_err(format!(
+                    "sell costs exceed sell proceeds and KRW cash by {amount}"
+                )),
+                Err(error) => error,
+            };
+        }
+        AllocateError::Decimal(DecimalError::DivisionImpossible) => (
+            &INVALID_OPERATION,
+            "InvalidOperation",
+            "the integer quotient has more digits than the precision",
+        ),
+        AllocateError::Decimal(DecimalError::TooLarge) => {
+            return PyValueError::new_err("the share count is 2**127 or more");
+        }
+        AllocateError::Decimal(DecimalError::DivisionByZero) => {
+            (&DIVISION_BY_ZERO, "DivisionByZero", "division by zero")
+        }
+    };
+    match cell.import(py, "decimal", name) {
+        Ok(kind) => PyErr::from_type(kind.clone(), message),
+        Err(error) => error,
+    }
+}
+
 /// @doc: knowledge/semantic/design/Native.md#4-확장-모듈과-대체-구현
 #[pymodule]
 fn roboframework_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<QuoteColumns>()?;
     module.add_function(wrap_pyfunction!(align_columns, module)?)?;
+    module.add_function(wrap_pyfunction!(allocate_shares, module)?)?;
     Ok(())
 }

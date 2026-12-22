@@ -12,12 +12,22 @@ from itertools import pairwise
 from types import MappingProxyType
 from typing import Any
 
-from roboframework.allocation import CostModel
+from roboframework.allocation import CostModel, RateCostModel, ZeroCostModel
 from roboframework.market import Currency, Instrument
-from roboframework.models import TargetWeights, TradeCosts
+from roboframework.models import (
+    AllocationDecision,
+    AllocationInputs,
+    AllocationRule,
+    Hyperparameter,
+    PortfolioInput,
+    TargetWeights,
+    TradeCosts,
+)
 
+from .allocation_state import DEFAULT_MARKET_INDEX, measure_market_state, measure_surprise
 from .market_data import PastMarketData
-from .portfolio_report import daily_risk_free, make_daily_lines, make_report
+from .model_strategy import PortfolioModelStrategy
+from .portfolio_report import _block_error, daily_risk_free, instrument_key, make_daily_lines, make_report
 from .price_limits import find_locked
 from .runner import (
     AnyStrategy,
@@ -33,7 +43,6 @@ from .runner import (
 )
 
 _PRECISION = 60
-_SHARE_UNIT = Decimal("0.000001")
 _WEIGHT_UNIT = Decimal("1e-20")
 DEFAULT_REBALANCE_DAYS = 5
 DEFAULT_SETTINGS_DAYS = 20
@@ -48,7 +57,9 @@ class PortfolioSpec:
 
     `report`는 명세를 만들 때 넘길 값(make_report의 recipe, trial_count 등)이고, `model_days`는
     예측한 날마다 그 예측을 낸 모델의 학습 마지막 날, `answer_days`는 정답까지의 날 A다. 둘로
-    배우지 않은 날의 줄만 명세에 쓴다.
+    배우지 않은 날의 줄만 명세에 쓴다. `hyperparameters`는 전략이 밝힌 하이퍼파라미터이고 None이면
+    처음 만든 전략에서 읽는다. `predictions`는 예측한 날마다의 종목별 예측이고, 주면 결정 시점의
+    명세에 전망이 들고 놀람을 잰다.
 
     @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
     """
@@ -59,33 +70,20 @@ class PortfolioSpec:
     report: Mapping[str, Any] = field(default_factory=dict)
     model_days: Mapping[date, date] | None = None
     answer_days: int = 1
+    hyperparameters: tuple[Hyperparameter, ...] | None = None
+    predictions: Mapping[date, Mapping[Instrument, float]] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class PortfolioView:
-    """운용 규칙이 보는 포트폴리오 하나: 그날의 명세, 맡긴 비중, 지금 하이퍼파라미터 값.
-
-    @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
-    """
-
-    report: Mapping[str, Any] | None
-    weight: Decimal
-    settings: Settings
-    settings_locked_days: int
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class AllocationState:
-    """결정 시점(t일 장 마감)의 상태. 운용 규칙의 입력(AllocationInputs)을 만드는 재료다.
+class DecisionRecord:
+    """결정 시점 하나: 결정한 날(그날 장 마감), 운용 규칙에 준 입력과 받은 결정.
 
     @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
     """
 
     day: date
-    portfolios: Mapping[str, PortfolioView]
-    cash: Decimal
-    risk_free: float
-    costs: TradeCosts | None
+    inputs: AllocationInputs
+    decision: AllocationDecision
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -120,10 +118,8 @@ class AllocationResult:
     portfolios: Mapping[str, BacktestResult]
     portfolio_lines: Mapping[str, tuple[Mapping[str, Any], ...]]
     histories: Mapping[str, tuple[Mapping[str, Any], ...]]
+    decisions: tuple[DecisionRecord, ...]
     snapshots: tuple["Snapshot", ...]
-
-
-type Decide = Callable[[AllocationState], Any]
 
 
 class Snapshot:
@@ -132,10 +128,11 @@ class Snapshot:
     @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
     """
 
-    def __init__(self, engine: "_Engine", position: int, state: AllocationState) -> None:
+    def __init__(self, engine: "_Engine", position: int, inputs: AllocationInputs) -> None:
         self._engine = engine
         self.position = position
-        self.state = state
+        self.day = engine.days[position]
+        self.inputs = inputs
         self._portfolios = {
             name: [_copy_run(run) for run in runs] for name, runs in engine.runs.items()
         }
@@ -144,13 +141,10 @@ class Snapshot:
         self._settings = {name: dict(values) for name, values in engine.settings.items()}
         self._changed = dict(engine.changed_on)
 
-    @property
-    def day(self) -> date:
-        """결정한 날(그날 장 마감)."""
-        return self.state.day
-
-    def replay(self, choice: Any) -> float:
-        """이 상태에서 배분안 하나로 다음 결정 시점까지 다시 돌린 보상의 합. 원래 결과는 그대로다."""
+    def replay(self, decision: AllocationDecision) -> float:
+        """이 상태에서 결정 하나로 다음 결정 시점까지 다시 돌린 보상의 합. 원래 결과는 그대로다."""
+        if not isinstance(decision, AllocationDecision):
+            raise TypeError(f"decision must be AllocationDecision, got {type(decision).__name__}")
         engine = self._engine.copy_for_replay(
             {name: [_copy_run(run) for run in runs] for name, runs in self._portfolios.items()},
             _copy_run(self._account),
@@ -159,7 +153,7 @@ class Snapshot:
             self._changed,
         )
         stop = min(self.position + engine.rebalance_days, len(engine.days) - 1)
-        lines = engine.run_days(self.position, stop, first_choice=choice)
+        lines = engine.run_days(self.position, stop, first_decision=decision)
         return math.fsum(line.reward for line in lines)
 
 
@@ -167,7 +161,7 @@ def run_allocation(
     *,
     data: PastMarketData,
     portfolios: Sequence[PortfolioSpec],
-    decide: Decide,
+    rule: AllocationRule,
     start: date,
     end: date,
     initial_cash: Decimal,
@@ -181,8 +175,9 @@ def run_allocation(
     benchmark: Mapping[date, float] | None = None,
     keep_snapshots: bool = False,
     keep_history: bool = True,
+    market_index: str | None = DEFAULT_MARKET_INDEX,
 ) -> AllocationResult:
-    """포트폴리오들을 한 계좌에서 함께 굴린다. 결정 시점마다 decide가 맡길 비중과 하이퍼파라미터를 낸다.
+    """포트폴리오들을 한 계좌에서 함께 굴린다. 결정 시점마다 rule이 맡길 비중과 하이퍼파라미터를 낸다.
 
     데이터는 열린 구간까지만 보이는 PastMarketData여야 한다(홀드아웃의 줄을 만들지 않는다).
 
@@ -190,6 +185,8 @@ def run_allocation(
     """
     if not isinstance(data, PastMarketData):
         raise TypeError("data must be PastMarketData that ends before the holdout")
+    if not isinstance(rule, AllocationRule):
+        raise TypeError(f"rule must be AllocationRule, got {type(rule).__name__}")
     if not portfolios:
         raise ValueError("portfolios must not be empty")
     names = [spec.name for spec in portfolios]
@@ -202,11 +199,11 @@ def run_allocation(
     engine = _Engine(
         data=data,
         specs=portfolios,
-        decide=decide,
+        rule=rule,
         days=list(_days_with_previous(data.trading_days(), start, end)),
         initial_cash=initial_cash,
         cost_model=cost_model,
-        costs=costs,
+        costs=_trade_costs(cost_model) if costs is None else costs,
         skip_threshold=skip_threshold,
         annualization=annualization,
         rebalance_days=rebalance_days,
@@ -214,6 +211,7 @@ def run_allocation(
         risk_aversion=risk_aversion,
         benchmark=benchmark or {},
         keep_snapshots=keep_snapshots,
+        market_index=market_index,
     )
     lines = engine.run_days(0, len(engine.days) - 1)
     return engine.result(lines, keep_history=keep_history)
@@ -260,10 +258,13 @@ class _Engine:
     def __init__(self, **values: Any) -> None:
         self.data: PastMarketData = values["data"]
         self.specs: Sequence[PortfolioSpec] = values["specs"]
-        self.decide: Decide = values["decide"]
+        self.rule: AllocationRule = values["rule"]
         self.days: list[date] = values["days"]
         self.cost_model: CostModel = values["cost_model"]
-        self.costs: TradeCosts | None = values["costs"]
+        self.costs: TradeCosts = values["costs"]
+        if not isinstance(self.costs, TradeCosts):
+            raise TypeError(f"costs must be TradeCosts, got {type(self.costs).__name__}")
+        self.market_index: str | None = values["market_index"]
         self.skip_threshold: Decimal = values["skip_threshold"]
         self.annualization: int = values["annualization"]
         self.rebalance_days: int = values["rebalance_days"]
@@ -277,8 +278,13 @@ class _Engine:
         self.settings = {spec.name: dict(spec.settings) for spec in self.specs}
         self.changed_on: dict[str, int] = {}
         self.runs: dict[str, list[_Run]] = {}
+        self.hyperparameters: dict[str, tuple[Hyperparameter, ...]] = {}
         for spec in self.specs:
             strategies = list(spec.make(spec.settings))
+            self.hyperparameters[spec.name] = _declared(spec, strategies)
+            self.settings[spec.name] = _checked(
+                spec.settings, self.hyperparameters[spec.name], spec.name
+            )
             self.runs[spec.name] = [
                 _Run(strategy, _Portfolio(cash, self.cost_model, self.skip_threshold), None)
                 for strategy, cash in zip(
@@ -289,6 +295,7 @@ class _Engine:
         # 처음에는 모두 현금이다. 첫 결정이 비중을 정한다.
         self.weights: dict[str, Decimal] = {spec.name: Decimal(0) for spec in self.specs}
         self.snapshots: list[Snapshot] = []
+        self.decisions: list[DecisionRecord] = []
         self.settings_by_day: dict[str, dict[date, dict]] = {spec.name: {} for spec in self.specs}
 
     def copy_for_replay(self, runs, account, weights, settings, changed) -> "_Engine":  # type: ignore[no-untyped-def]
@@ -301,79 +308,93 @@ class _Engine:
         clone.changed_on = dict(changed)
         clone.keep_snapshots = False
         clone.snapshots = []
+        clone.decisions = []
         clone.settings_by_day = {name: {} for name in self.settings_by_day}
         return clone
 
-    def run_days(self, first: int, stop: int, *, first_choice: Any = None) -> list[AccountLine]:
+    def run_days(
+        self, first: int, stop: int, *, first_decision: AllocationDecision | None = None
+    ) -> list[AccountLine]:
         """번호 first의 날 장 마감에 결정해 stop의 날까지 굴린다."""
         lines = []
         for position in range(first, stop):
             previous, day = self.days[position], self.days[position + 1]
             past = PastMarketData(self.data, previous)
             decided = False
-            if first_choice is not None:
-                # 다시 돌릴 때는 처음 날에만 받은 배분안으로 정하고 그 뒤로는 정하지 않는다.
+            if first_decision is not None:
+                # 다시 돌릴 때는 처음 날에만 받은 결정으로 정하고 그 뒤로는 정하지 않는다.
                 if position == first:
-                    self._apply(first_choice, position)
+                    self._apply(first_decision, position)
                     decided = True
             elif position == 0 or position % self.rebalance_days == 0:
-                state = self._state(position, past)
+                inputs = self._inputs(position, past)
                 if self.keep_snapshots:
-                    self.snapshots.append(Snapshot(self, position, state))
-                self._apply(self.decide(state), position)
+                    self.snapshots.append(Snapshot(self, position, inputs))
+                decision = self.rule.decide(inputs)
+                self.decisions.append(DecisionRecord(day=self.days[position], inputs=inputs, decision=decision))
+                self._apply(decision, position)
                 decided = True
             lines.append(self._step(past, previous, day, decided))
         return lines
 
-    def _state(self, position: int, past: PastMarketData) -> AllocationState:
+    def _inputs(self, position: int, past: PastMarketData) -> AllocationInputs:
+        """그날 장 마감까지의 값으로 운용 규칙의 입력을 만든다."""
         day = self.days[position]
-        views = {}
+        positions = {item: number for number, item in enumerate(past.trading_days())}
+        portfolios = {}
         for spec in self.specs:
-            report = None
-            records = [record for run in self.runs[spec.name] for record in run._records]
-            if records:
-                positions = {item: number for number, item in enumerate(past.trading_days())}
+            report = surprise = None
+            if any(run._records for run in self.runs[spec.name]):
                 lines = [
                     line
                     for line in self._lines(spec.name, past)
                     if _unlearned(line, positions, spec.answer_days)
                 ]
                 if lines:
+                    options = _report_options(spec)
+                    rows = None if spec.predictions is None else spec.predictions.get(day)
+                    if spec.predictions is not None:
+                        options["premium"] = {
+                            instrument_key(item): value for item, value in (rows or {}).items()
+                        }
                     report = make_report(
-                        lines,
-                        benchmark=self.benchmark,
-                        annualization=self.annualization,
-                        **_report_options(spec),
+                        lines, benchmark=self.benchmark, annualization=self.annualization, **options
+                    )
+                    surprise = measure_surprise(
+                        lines, spec.predictions, horizon_days=int(options["recipe"]["horizon_days"])
                     )
             locked = 0
             if spec.name in self.changed_on:
                 locked = max(0, self.settings_days - (position - self.changed_on[spec.name]))
-            views[spec.name] = PortfolioView(
+            portfolios[spec.name] = PortfolioInput(
                 report=report,
                 weight=self.weights[spec.name],
-                settings=MappingProxyType(dict(self.settings[spec.name])),
+                settings=self.settings[spec.name],
+                hyperparameters=self.hyperparameters[spec.name],
                 settings_locked_days=locked,
+                surprise=surprise,
             )
-        cash = 1 - sum(self.weights.values(), Decimal(0))
-        return AllocationState(
-            day=day,
-            portfolios=MappingProxyType(views),
-            cash=cash,
+        return AllocationInputs(
+            portfolios=portfolios,
+            cash=1 - sum(self.weights.values(), Decimal(0)),
+            market=measure_market_state(past, index=self.market_index),
             risk_free=daily_risk_free(past.risk_free_rate(day)),
             costs=self.costs,
         )
 
-    def _apply(self, choice: Any, position: int) -> None:
-        weights = {name: Decimal(choice.weights.get(name, 0)) for name in self.weights}
-        if any(weight < 0 for weight in weights.values()):
-            raise ValueError("allocation weights must not be negative")
-        if sum(weights.values(), Decimal(0)) + Decimal(choice.cash) != 1:
-            raise ValueError("allocation weights and cash must add up to exactly 1")
-        self.weights = weights
-        for name, values in dict(getattr(choice, "settings", {}) or {}).items():
+    def _apply(self, decision: AllocationDecision, position: int) -> None:
+        if not isinstance(decision, AllocationDecision):
+            raise TypeError(f"decision must be AllocationDecision, got {type(decision).__name__}")
+        if set(decision.weights) != set(self.weights):
+            raise ValueError(
+                f"the decision must give a weight to exactly the portfolios {sorted(self.weights)}, "
+                f"got {sorted(decision.weights)}"
+            )
+        self.weights = {name: decision.weights[name] for name in self.weights}
+        for name, values in decision.settings.items():
             if name not in self.settings:
                 raise ValueError(f"unknown portfolio {name!r}")
-            new = {**self.settings[name], **dict(values)}
+            new = {**self.settings[name], **_checked(values, self.hyperparameters[name], name)}
             if new == self.settings[name]:
                 continue
             # 하이퍼파라미터는 포트폴리오마다 settings_days에 한 번까지만 바꾼다.
@@ -504,6 +525,7 @@ class _Engine:
             portfolios=MappingProxyType(portfolios),
             portfolio_lines=MappingProxyType(portfolio_lines),
             histories=MappingProxyType(histories),
+            decisions=tuple(self.decisions),
             snapshots=tuple(self.snapshots),
         )
 
@@ -607,38 +629,55 @@ def _copy_run(run: _Run) -> _Run:
     return clone
 
 
-def equal_choice(state: AllocationState, *, cash: Decimal = Decimal(0)) -> Any:
-    """비중을 고르게 나눈 배분안(설계 11.3의 EqualWeightRule과 같은 몫). 시험과 시간 재기에 쓴다.
+def estimate_rewards(lines: Sequence[AccountLine], *, block_days: int = DEFAULT_REBALANCE_DAYS) -> dict[str, Any]:
+    """계좌의 날마다의 보상과 무위험을 넘는 수익률의 평균과 묶음 오차.
+
+    오차는 명세의 net_return과 같이 block_days일 묶음으로 잰다. 하루뿐이면 오차는 None이다.
 
     @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
     """
-    names = list(state.portfolios)
-    share = ((1 - cash) / len(names)).quantize(_SHARE_UNIT, rounding=ROUND_FLOOR)
-    return _Choice(
-        weights=MappingProxyType(dict.fromkeys(names, share)),
-        cash=1 - share * len(names),
-        settings=MappingProxyType({}),
-    )
+    found: dict[str, Any] = {"day_count": len(lines)}
+    for name, values in (
+        ("reward", [line.reward for line in lines]),
+        ("net_return", [line.daily_return - line.risk_free for line in lines]),
+    ):
+        found[name] = {
+            "mean": math.fsum(values) / len(values) if values else None,
+            "error": _block_error(values, block_days) if values else None,
+        }
+    return found
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _Choice:
-    weights: Mapping[str, Decimal]
-    cash: Decimal
-    settings: Mapping[str, Settings]
+def _trade_costs(model: CostModel) -> TradeCosts:
+    """비용 모델에서 운용 규칙에 줄 비용의 비율."""
+    if isinstance(model, RateCostModel):
+        return TradeCosts(
+            buy=float(model.buy_fee_rate), sell=float(model.sell_fee_rate + model.sell_tax_rate)
+        )
+    if isinstance(model, ZeroCostModel):
+        return TradeCosts(buy=0.0, sell=0.0)
+    raise ValueError(f"give costs for the cost model {type(model).__name__}")
 
 
-def make_choice(
-    weights: Mapping[str, Decimal], *, settings: Mapping[str, Settings] | None = None
-) -> Any:
-    """배분안 하나. 비중을 소수 여섯째 자리에서 내리고 남는 몫은 현금이다(설계 11.2).
+def _declared(spec: PortfolioSpec, strategies: Sequence[AnyStrategy]) -> tuple[Hyperparameter, ...]:
+    """밝힌 하이퍼파라미터. 주지 않았으면 처음 만든 포트폴리오 전략의 것이다."""
+    if spec.hyperparameters is not None:
+        return tuple(spec.hyperparameters)
+    first = strategies[0] if strategies else None
+    if isinstance(first, PortfolioModelStrategy):
+        return tuple(first.strategy.hyperparameters)
+    return ()
 
-    @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
-    """
-    floored = {name: Decimal(value).quantize(_SHARE_UNIT, rounding=ROUND_FLOOR) for name, value in weights.items()}
-    return _Choice(
-        weights=MappingProxyType(floored),
-        cash=1 - sum(floored.values(), Decimal(0)),
-        settings=MappingProxyType(dict(settings or {})),
-    )
 
+def _checked(values: Settings, declared: Sequence[Hyperparameter], name: str) -> dict[str, str | float]:
+    """밝힌 이름만, 그 하이퍼파라미터의 check를 통과한 값만 받는다. 아니면 ValueError."""
+    known = {item.name: item for item in declared}
+    checked: dict[str, str | float] = {}
+    for key, value in dict(values).items():
+        if key not in known:
+            raise ValueError(f"{name} has the undeclared hyperparameter {key!r}")
+        try:
+            checked[key] = known[key].check(value)
+        except TypeError as error:
+            raise ValueError(str(error)) from error
+    return checked

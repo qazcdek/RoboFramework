@@ -19,13 +19,15 @@ rust/
 ├── native_build.py   # maturin 빌드 백엔드를 감싸 cargo를 찾는 빌드 백엔드
 ├── .gitignore        # 빌드 산출물 target/
 └── src/
-    ├── lib.rs        # PyO3 모듈 roboframework_native, QuoteColumns와 align_columns
-    └── align.rs      # 거래일에 맞추고 일수익률을 구하는 계산과 배율의 분수 계산(Python을 모름)
+    ├── lib.rs        # PyO3 모듈 roboframework_native, QuoteColumns, align_columns, allocate_shares
+    ├── align.rs      # 거래일에 맞추고 일수익률을 구하는 계산과 배율의 분수 계산(Python을 모름)
+    ├── decimal.rs    # Python decimal과 같은 결과를 내는 십진 계산(Python을 모름)
+    └── allocate.rs   # 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 계산(Python을 모름)
 ```
 
-- 거래일에 맞추는 계산은 [align](../../../rust/src/align.rs)에 두고 Python 값을 다루지 않는다. `lib.rs`는 Python 값을 검사해 바꾸고 이 계산을 부른다.
+- 거래일에 맞추는 계산은 [align](../../../rust/src/align.rs), 십진 계산은 [decimal](../../../rust/src/decimal.rs), 자금 배분은 [allocate](../../../rust/src/allocate.rs)에 두고 Python 값을 다루지 않는다. `lib.rs`는 Python 값을 검사해 바꾸고 이 계산을 부른다.
 - 크레이트는 하나다. Rust 2024 판이고 `rust-version`은 PyO3가 요구하는 1.85다. 이 컴퓨터의 rustc는 1.100.1이다.
-- 의존성은 PyO3 하나다. 기능 `abi3-py312`를 켜 Python 3.12 이상의 모든 버전에서 같은 확장 파일을 쓴다. Python을 3.13으로 올려도 다시 빌드하지 않아도 된다.
+- 의존성은 PyO3와, 큰 정수를 다루는 `num-bigint`·`num-traits`다([9.4](#94-십진-계산)). PyO3는 기능 `abi3-py312`를 켜 Python 3.12 이상의 모든 버전에서 같은 확장 파일을 쓴다. Python을 3.13으로 올려도 다시 빌드하지 않아도 된다.
 - 기능 `extension-module`을 켠다. 확장 모듈이 libpython에 링크하지 않고 그것을 올린 Python의 것을 쓰게 한다.
 
 ## 3. 빌드
@@ -74,11 +76,11 @@ rust/
 
 ## 4. 확장 모듈과 대체 구현
 
-[roboframework._native](../../../src/roboframework/_native.py)는 Rust 확장 모듈을 가져오는 단 하나의 곳이다. 확장 모듈은 [roboframework_native](../../../rust/src/lib.rs#roboframework_native)가 만들며 `QuoteColumns`와 `align_columns`를 담는다.
+[roboframework._native](../../../src/roboframework/_native.py)는 Rust 확장 모듈을 가져오는 단 하나의 곳이다. 확장 모듈은 [roboframework_native](../../../rust/src/lib.rs#roboframework_native)가 만들며 `QuoteColumns`, `align_columns`, `allocate_shares`를 담는다.
 
-- `roboframework_native`를 가져올 수 있으면 그 `QuoteColumns`와 `align_columns`를 내보내고 `NATIVE`가 참이다.
+- `roboframework_native`를 가져올 수 있으면 그 `QuoteColumns`, `align_columns`, `allocate_shares`를 내보내고 `NATIVE`가 참이다.
 - 가져올 수 없으면(`ImportError`) [roboframework._native_fallback](../../../src/roboframework/_native_fallback.py)의 같은 이름 구현을 내보내고 `NATIVE`가 거짓이다. 이때 처음 가져올 때 한 번 `RuntimeWarning`으로 Rust 모듈이 없어 Python 구현을 쓴다는 것과 [3.4](#34-rust-도구가-없을-때)의 설치 방법을 알린다.
-- 대체 구현은 표준 라이브러리만 쓴다. 두 구현의 공개 동작은 [5절](#5-quotecolumns)과 [6절](#6-거래일에-맞추기)이 정하는 그대로 같다. 오류 메시지의 글은 같지 않아도 되고 예외의 종류는 같다.
+- 대체 구현은 표준 라이브러리만 쓴다. 두 구현의 공개 동작은 [5절](#5-quotecolumns), [6절](#6-거래일에-맞추기), [9.5](#95-allocate_shares)가 정하는 그대로 같다. 오류 메시지의 글은 같지 않아도 되고 예외의 종류는 같다.
 
 ## 5. QuoteColumns
 
@@ -222,6 +224,97 @@ rust/
 | [test_native](../../../tests/unit/roboframework/native/test_native.py) | [4절](#4-확장-모듈과-대체-구현): Rust 모듈이 있으면 그것을 씀(정상), 없으면 대체 구현을 쓰고 `RuntimeWarning`(실패). [5절](#5-quotecolumns): Rust 구현과 대체 구현의 `window`가 무작위 시세 여러 벌에서, 구간의 값을 `Decimal`로 옮겨 공개 생성자로 새로 만든 `DailySeries`(QuoteColumns를 쓰기 전의 방법)와 한 자리까지 같음(정상), 잘못된 값과 범위·타입에서 같은 종류의 예외(실패) |
 | [test_align](../../../tests/unit/roboframework/native/test_align.py) | [6절](#6-거래일에-맞추기): Rust 구현과 대체 구현의 `align_columns`와 `QuoteColumns.window_aligned`의 맞춘 값이 무작위 자료 여러 벌(큰 분자·분모의 배율이 겹치는 경우 포함)에서 `AlignedSeries`와 `StockTrack.returns`와 한 자리까지 같음(정상), 잘못된 번호·길이·배율·타입과 값을 넣지 않은 배율에서 정한 예외(실패). [6.5](#65-quotecolumnswindow_aligned): 두 구현의 `window_aligned`가 무작위 자료에서 앞 7개는 `window`, 뒤 9개는 같은 행과 값으로 부른 `align_columns`와 비트까지 같음(정상), 잘못된 구간, 음수 `max_stale_days`, 값을 넣지 않은 배율에서 `ValueError`(실패) |
 
+| [test_allocate](../../../tests/unit/roboframework/native/test_allocate.py) | [9.5](#95-allocate_shares): Rust 구현과 대체 구현의 `allocate_shares`가 무작위 입력 400벌(60자리 가격과 현금, 비용 모델 셋, 건너뛰기, 그대로 두기, 매수를 줄이는 길)에서 공개 함수 `allocate`의 `trades`(차례 포함), `total_cost`, `cash`와 `as_tuple()`까지 같음, 입력이 그 길들을 모두 지남, 정밀도 3–12자리(거의 모든 계산이 반올림됨)에서 두 구현이 같음(정상, [9.4](#94-십진-계산)의 확인), 매도 비용이 현금을 넘음과 너무 큰 몫, 잘못된 정밀도·값·길이·타입에서 정한 예외(실패) |
+
 ## 8. 다음 단계
 
 - 다시 재어, 알파 식 계산을 옮길지 정한다. 옮기면 `math.fsum`과 `math.sumprod`의 차이를 어디까지 허용할지 먼저 정한다.
+- 3층 백테스트는 [9.3](#93-python-쪽에서-먼저-할-일)의 Python 쪽 일과 [9.5](#95-allocate_shares)를 잇는 일을 먼저 하고 다시 잰 뒤, 계좌 하나의 하루([9.2](#92-옮길-후보)의 후보 4)를 옮긴다.
+
+## 9. 3층 백테스트의 계좌 계산
+
+5단계다(M2-T14, E742). 3층 GRPO 그룹 하나를 다시 돌리는 데 실제 시세에서 포트폴리오·일 약 5.5밀리초가 든다(E740). 예측은 미리 낸 것을 쓰므로 남은 시간은 모의 계좌의 자금 배분과 평가, 전략의 결정이다(E734). 어떤 계산을 하는지는 [백테스트 설계 6.15절](Backtest.md#615-여러-포트폴리오를-함께-굴리기)과 [자금 배분 설계 4절](Allocation.md#4-자금-배분)이 정하고, 이 절은 재어 본 결과와 옮길 후보, 옮긴 계산을 정한다.
+
+### 9.1 재기
+
+- 실제 시세: 리드가 `uv run python -m cProfile -s tottime -m roboframework.backtest.group_timing <시세 폴더>`로 잰다. 시세 읽기까지 함께 재므로, 그룹 하나의 몫은 `Snapshot.replay` 아래(`_Engine._step`의 누적)만 본다.
+- 가짜 시세(이 절의 값): 백테스트 테스트의 무작위 걷기 시세(`make_walk(250, 200)`, 날마다의 시세 묶음은 한 번 만들어 둠)로 `time_group(days=60, group=18, universe=200)`을 돌렸다. 포트폴리오는 셋(예측 상위 20종목 4몫, 저변동성, 시장 전체 200종목), 그룹은 18개 배분안 × 5일 = 270 포트폴리오·일이다. cProfile 없이 **포트폴리오·일 4.15밀리초**(그룹 1.12초)다.
+- 부분마다의 시간은 함수의 앞뒤에서 벽시계를 잰 값이다(겹침이 있다. 예: `_record`는 `equity`와 `weights`를 부른다).
+
+| 부분 | 시간 | 몫 |
+| --- | --- | --- |
+| `_Engine._step` 전체 | 1,117ms | 100% |
+| `_Run.trade`(배율 적용, 매매, 평가, 기록) | 484ms | 43% |
+| └ `_Portfolio.rebalance`(그 안의 `allocate` 124ms, 11%) | 206ms | 18% |
+| └ `_record`(`equity`, `weights`를 부름) | 151ms | 14% |
+| └ `_Portfolio.mark` / `apply_share_factors` | 55ms / 25ms | 5% / 2% |
+| `_Run.decide`(전략의 결정. models와 `model_strategy`) | 316ms | 28% |
+| `_portfolio_target`(몫의 목표를 합침. 거의 `equity`, `weights`) | 200ms | 18% |
+| `_Portfolio.equity`(모든 부르는 곳. 포트폴리오·일마다 약 36번) | 268ms | 24% |
+| `_Portfolio.weights`(모든 부르는 곳) | 149ms | 13% |
+
+- cProfile의 자기 시간이 가장 큰 것은 `Instrument.__hash__`다(640만 번, 자기 시간의 39%). `Instrument`는 필드 8개(그 가운데 `Decimal`인 `multiplier`)의 얼린 dataclass라 해시를 부를 때마다 튜플을 만들어 다시 센다. 종목을 열쇠로 하는 사전을 찾을 때마다 부른다. `_Portfolio.value_of`의 생성식(84만 번)이 그 다음이다.
+- `Instrument.__hash__`를 객체마다 한 번만 세게 바꿔 보면(실험) 포트폴리오·일 4.15밀리초가 3.39밀리초로 준다(−18%).
+
+### 9.2 옮길 후보
+
+시간 몫 순서다. 결과가 바뀌지 않아야 하므로(`Decimal`의 반올림과 정수 주식 수 포함) 모든 후보는 Python `decimal`과 자리와 지수까지 같은 값을 내야 한다([9.4](#94-십진-계산)).
+
+| 순서 | 후보 | 몫 | Python과의 경계 | 같은지 보는 방법 | 판단 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 평가: `_Portfolio.equity`, `weights`, `value_of`, `mark` | 약 35%(겹침을 뺀 어림) | 계좌 상태(보유 주식 수, 평가 가격, 현금)가 Python 사전에 있다. 부를 때마다 `Decimal` 수백 개를 넘기고 `weights`는 `Decimal` 수백 개를 새로 만들어 돌려주므로, 상태를 Rust에 두지 않으면 경계를 넘는 값이 계산보다 많다. | 같은 계좌 상태에서 `equity()`, `weights()`의 값과 `Decimal.as_tuple()`이 같음 | 지금은 옮기지 않는다. 먼저 Python에서 같은 상태의 `equity`를 다시 세지 않게 한다([9.3](#93-python-쪽에서-먼저-할-일)). 그 뒤의 몫은 계좌 하나의 하루(후보 4)로 옮긴다. |
+| 2 | 전략의 결정: `_Run.decide` 아래 `model_strategy.decide`, 포트폴리오 규칙 | 28% | 예측, 시세, 계좌를 보고 `PortfolioDecision`을 만든다. models의 객체와 규칙이 얽혀 있다. | `PortfolioDecision`이 같음 | 옮기지 않는다. 규칙이 models의 설계에 따라 계속 바뀌고, 값을 바꾸는 계산보다 객체를 만드는 몫이 크다. models에서 같은 날의 값을 다시 세지 않게 하는 쪽이 먼저다. |
+| 3 | 자금 배분: `allocate`의 매매 계산(`_rebalance`) | 11%(`rebalance` 전체 18%) | 순수 함수다. 종목마다 (목표 비중, 보유, 가격, 그대로 둘지), 원화 현금, 건너뛰기 기준, 비용률을 받아 매매 수량과 비용, 현금을 돌려준다. 종목은 번호로만 가리킨다. | 무작위 입력에서 공개 함수 `allocate`의 `trades`(순서 포함), `total_cost`, `cash`와 `as_tuple()`까지 같음 | **이번에 옮긴다**([9.5](#95-allocate_shares)). 경계가 좁고, 후보 4가 쓸 십진 계산을 모두 쓴다. |
+| 4 | 계좌 하나의 하루: `_Run.trade` 전체(배율, 매매, 평가, 기록) | 43%(후보 1, 3의 대부분을 포함) | 날마다의 시가·종가·배율을 종목 번호의 열로 한 번 넘기고(그날의 계좌 수백 개가 함께 씀), 계좌의 보유와 평가 가격, 현금을 Rust 객체에 둔다. Python에는 결정(목표 비중)만 넘기고 기록에 필요한 값만 받는다. | `BacktestResult`(기록, 체결, 비용, 막힌 주문)가 같음 | 다음 단계. `_Portfolio`를 종목 번호로 바꾸는 일이라 백테스트 설계가 먼저 정한다. 9.5의 계산을 그대로 쓴다. |
+
+### 9.3 Python 쪽에서 먼저 할 일
+
+Rust가 아니라 다른 칸의 파일에서 할 일이다. 결과는 바뀌지 않는다. 리드가 맡긴다.
+
+- `Instrument`의 해시를 객체마다 한 번만 센다(`market.py`). 같은 필드의 튜플 해시이므로 값이 같다. 어림 −18%.
+- `_Portfolio.equity()`를 계좌 상태(현금, 보유, 평가 가격)가 바뀔 때만 다시 센다(`backtest/runner.py`). 지금은 같은 상태에서 포트폴리오·일마다 약 36번 센다. 다만 `equity()`는 부르는 곳의 문맥 정밀도(`_step`과 `_account`는 기본 28자리, `trade` 안은 60자리)로 더하므로, 정밀도마다 따로 두거나 늘 60자리로 세어야 한다. 늘 60자리로 바꾸면 28자리에서 반올림되던 값이 달라질 수 있으므로 정밀도마다 둔다.
+
+### 9.4 십진 계산
+
+[decimal](../../../rust/src/decimal.rs)은 Python `decimal`(libmpdec)과 계수와 지수까지 같은 결과를 내는 유한 십진수 계산이다. 값은 부호, 계수(음이 아닌 정수), 지수다.
+
+- 문맥은 정밀도(자릿수)와 반올림(짝수 쪽으로 반올림 `ROUND_HALF_EVEN`, 내림 `ROUND_FLOOR`)이다. 지수의 한계(`Emax`, `Emin`)는 다루지 않는다. 기본 문맥의 한계(±999999)에 닿는 값은 이 계산에 나오지 않는다.
+- 더하기, 빼기, 곱하기는 정확한 결과를 구해 정밀도로 반올림한다. 정확한 결과의 지수는 더하기·빼기는 두 지수 가운데 작은 것, 곱하기는 두 지수의 합이다. 계수가 정밀도보다 길면 넘는 자리를 문맥의 반올림으로 버리고 지수를 그만큼 올리며, 올림으로 자리가 하나 늘면 한 자리를 더 버린다. Python의 결과도 이렇게 정의된다.
+- 0의 부호: 더해서 0이 되면 `ROUND_FLOOR`에서는 음수, 아니면 양수다. 두 0을 더하면 둘 다 음수일 때만 음수다. 곱의 부호는 두 부호의 배타적 논리합이다.
+- 나누기는 Python의 방법을 그대로 따른다. `shift = len(제수 계수) − len(피제수 계수) + 정밀도 + 1`만큼 피제수를 늘려(음수면 제수를 늘려) 정수 나눗셈을 하고, 나머지가 있으면 몫이 5의 배수일 때 1을 더한 뒤(정밀도보다 한 자리 긴 몫이 반올림을 바르게 하게) 정밀도로 반올림한다. 나머지가 없으면 이상적인 지수(두 지수의 차)에 닿을 때까지 몫의 끝 0을 지운다. 0으로 나누면 오류다.
+- 정수 나눗셈 `//`는 0 쪽으로 버린 몫이다. 몫이 10^정밀도 이상이면 Python처럼 오류(`DivisionImpossible`)이고, `i128`에 들지 않아도 오류다.
+- 절댓값은 부호를 지우고 정밀도로 반올림한다. 비교는 정확하며 부호가 다른 0은 같다.
+- 계수는 `u128`에 들면 그대로, 넘치면 `num-bigint`의 큰 정수로 센다. 60자리 문맥의 곱은 120자리까지 가므로 큰 정수가 필요하다.
+- Python과 주고받을 때는 `str(Decimal)`을 읽고, 돌려줄 때는 `"<부호><계수>E<지수>"` 글로 `Decimal`을 만든다. 글로 만든 `Decimal`은 문맥과 상관없이 계수와 지수를 그대로 둔다. 무한과 NaN은 받지 않는다(`ValueError`).
+
+### 9.5 allocate_shares
+
+`allocate_shares(precision: int, cash: Decimal, holdings: Sequence[int], prices: Sequence[Decimal], weights: Sequence[Decimal], kept: Sequence[bool], skip_threshold: Decimal, costs: tuple[Decimal, Decimal, Decimal] | None) -> tuple[list[tuple[int, int]], Decimal, Decimal]`
+
+[allocate_shares](../../../rust/src/lib.rs#allocate_shares)(대체 구현 [allocate_shares](../../../src/roboframework/_native_fallback.py#allocate_shares))는 [자금 배분 설계 4.3절](Allocation.md#43-계산-순서)의 3–8(원화 현금이 음수가 아닐 때의 매매 계산), 곧 `allocator._rebalance`를 한다. 종목은 배분 대상 종목의 차례(`_instruments_to_allocate`의 차례) 번호로만 가리킨다.
+
+- `precision`은 문맥의 정밀도다(`allocator`의 `_PRECISION`, 60). 반올림은 `ROUND_HALF_EVEN`이고, 4.3절 7의 예산 나눗셈(`B × 필요한 돈 ÷ 필요한 돈의 합`의 곱과 나눗셈)만 `ROUND_FLOOR`다. 상수를 두 곳에 두지 않게 부르는 쪽이 준다.
+- `cash`는 원화 현금(0 이상), `holdings`, `prices`, `weights`, `kept`는 종목마다의 보유 주식 수(0 이상), 가격(양수), 목표 비중(목표에 없으면 0), 그대로 둘지다. 넷의 길이는 같아야 한다.
+- `costs`는 `RateCostModel`의 `(buy_fee_rate, sell_fee_rate, sell_tax_rate)`이고 `None`이면 `ZeroCostModel`이다. 매도율은 Python처럼 매도마다 `sell_fee_rate + sell_tax_rate`를 문맥에서 더하고, 비용은 `수량 × 가격 × 율`이다(곱 두 번). `ZeroCostModel`의 비용은 지수 0의 `Decimal(0)`이며, 율 0을 곱한 값과 지수가 달라 따로 다룬다. 그 밖의 비용 모델은 이 함수로 셀 수 없다.
+- 결과는 `(매매, total_cost, 매매 뒤 원화 현금)`이다. 매매는 `(번호, 수량 변화)`이며 매도를 차례대로 먼저, 그 뒤에 매수를 차례대로 둔다. `allocate`의 `trades` 사전의 차례와 같다. 매매 뒤 주식 수는 부르는 쪽이 보유에 매매를 더해 구한다.
+- 계산의 차례(더하는 차례 포함)는 `allocator._rebalance`, `_desired_shares`, `_sell`, `_buy`, `_largest_affordable`과 하나하나 같다. 합은 `Decimal(0)`(지수 0)에서 시작한다.
+- 오류: 매도 비용이 매도 금액과 현금을 넘으면 `ValueError`(메시지는 `allocator._sell`과 같다. `RateCostModel`은 매도율의 합이 1 이상인 것을 받지 않으므로 `allocate`로는 닿지 않는다). 정수 나눗셈의 몫이 10^정밀도 이상이면 `decimal.InvalidOperation`이다. 길이가 다르거나, `holdings`가 음수이거나, 값이 유한하지 않거나, 가격이 양수가 아니거나, 현금·비중·기준·율이 음수이면 `ValueError`, 값이 `Decimal`이 아니거나 `holdings`가 `int`가 아니거나 `kept`가 `bool`이 아니면 `TypeError`다.
+- 한계: 보유와 목표 주식 수는 2¹²⁷ 미만이어야 하고 넘으면 `ValueError`다. Rust 구현이 `i128`로 세기 때문이며, `allocate`에는 이 한계가 없지만 실제 주식 수로는 닿을 수 없다. 정밀도가 1보다 작으면 `ValueError`다.
+
+**이을 곳**(allocation의 파일이라 리드가 맡긴다): `allocate`가 입력을 검사한 뒤 원화 현금이 음수가 아니고, 비용 모델의 타입이 정확히 `RateCostModel`이나 `ZeroCostModel`이며(하위 클래스는 `_estimate`를 바꿀 수 있다), 문맥의 반올림이 `ROUND_HALF_EVEN`이면 `_rebalance` 대신 `roboframework._native.allocate_shares`를 부르고 그 결과로 `Allocation`을 만든다. 아니면 지금의 `_rebalance`로 돈다. 그 밖의 비용 모델 때문에 `_rebalance`는 남으므로 같은 계산이 두 곳(`_rebalance`, 대체 구현)에 있게 된다. 둘이 어긋나지 않게 [test_allocate](../../../tests/unit/roboframework/native/test_allocate.py)가 `allocate`와 두 구현을 늘 견주고, 4.3절을 바꿀 때는 셋을 함께 고친다.
+
+### 9.6 잰 시간
+
+332번의 `allocate` 호출을 가짜 시세의 그룹 하나에서 그대로 모아(평균 114종목, `RateCostModel`) 이 컴퓨터에서 다시 돌린 호출 하나의 시간이다.
+
+| 방법 | 호출 하나 |
+| --- | --- |
+| 지금의 `allocator._rebalance` | 240µs |
+| 종목 사전에서 번호 목록 넷(보유, 가격, 비중, 그대로 둘지)을 만듦(이을 때 부르는 쪽의 일. 거의 `Instrument.__hash__`) | 69µs |
+| Rust `allocate_shares` | 57µs |
+| └ 그 가운데 값 바꾸기(`Decimal` 약 230개를 글로 읽음) | 23–28µs |
+| 대체 구현 `allocate_shares` | 79µs |
+
+- 이으면 `_rebalance` 몫이 240µs에서 약 126µs(목록 69 + Rust 57)로 준다. 그룹 하나에서 `allocate`는 11%이므로 전체로는 약 5%다. `Instrument`의 해시를 한 번만 세면([9.3](#93-python-쪽에서-먼저-할-일)) 목록을 만드는 몫도 준다.
+- 대체 구현도 지금의 `_rebalance`보다 빠르다. 종목 대신 번호로 세어 `Instrument.__hash__`를 부르지 않기 때문이다.
+- 몫이 작은 까닭은 값 바꾸기와 목록 만들기다. 계좌 상태를 Rust에 두는 후보 4에서는 가격이 날마다 한 번만 넘어가고, 이 계산은 그대로 쓴다.

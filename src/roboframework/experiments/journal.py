@@ -23,6 +23,7 @@ from roboframework.market import Market, require_aware
 from roboframework.models import Device, Experiment, experiment_to_json
 from roboframework.storage.files import StorageError, write_atomically
 
+from .allocation import AllocationTrial, is_allocation_document
 from .combination import Combination
 from .portfolio_choice import PortfolioTrial, is_trial_document
 from .prediction_file import DailyValues, SavedPredictions, read_predictions, write_predictions
@@ -48,20 +49,20 @@ class AttemptStatus(enum.StrEnum):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Proposal:
-    """해 볼 실험이나 예측 합치기, 전략 시도와, 해 보는 이유.
+    """해 볼 실험이나 예측 합치기, 전략 시도, 운용 시도와, 해 보는 이유.
 
     @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
     """
 
-    experiment: Experiment | Combination | PortfolioTrial
+    experiment: Experiment | Combination | PortfolioTrial | AllocationTrial
     reason: str
     proposed_by: str
     parent: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.experiment, Experiment | Combination | PortfolioTrial):
+        if not isinstance(self.experiment, Experiment | Combination | PortfolioTrial | AllocationTrial):
             raise TypeError(
-                "experiment must be Experiment, Combination or PortfolioTrial, "
+                "experiment must be Experiment, Combination, PortfolioTrial or AllocationTrial, "
                 f"got {type(self.experiment).__name__}"
             )
         for name in ("reason", "proposed_by"):
@@ -106,8 +107,8 @@ class Attempt:
 
     @property
     def is_calibrated(self) -> bool | None:
-        """예측의 크기를 맞춘 실험이면 참. 예측을 합친 시도나 전략 시도면 None."""
-        if self.members or self.is_portfolio_trial:
+        """예측의 크기를 맞춘 실험이면 참. 예측을 합친 시도, 전략 시도, 운용 시도면 None."""
+        if self.members or self.is_portfolio_trial or self.is_allocation_trial:
             return None
         return self.experiment.get("calibration") is not None
 
@@ -115,6 +116,11 @@ class Attempt:
     def is_portfolio_trial(self) -> bool:
         """같은 예측으로 포트폴리오 전략을 견준 시도이면 참."""
         return is_trial_document(self.experiment)
+
+    @property
+    def is_allocation_trial(self) -> bool:
+        """같은 예측으로 포트폴리오 여럿에 돈을 나눈 운용 시도이면 참."""
+        return is_allocation_document(self.experiment)
 
     @property
     def members(self) -> tuple[int, ...]:
@@ -337,8 +343,10 @@ def quarter_at(moment: datetime) -> str:
     return quarter_of(moment.astimezone(Market.KR.timezone).date())
 
 
-def _to_document(experiment: Experiment | Combination | PortfolioTrial) -> dict[str, object]:
-    if isinstance(experiment, Combination | PortfolioTrial):
+def _to_document(
+    experiment: Experiment | Combination | PortfolioTrial | AllocationTrial,
+) -> dict[str, object]:
+    if isinstance(experiment, Combination | PortfolioTrial | AllocationTrial):
         return experiment.to_document()
     return json.loads(experiment_to_json(experiment))
 

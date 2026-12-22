@@ -17,13 +17,18 @@ from typing import cast
 
 from roboframework.backtest import (
     DailyMarketData,
+    PortfolioSpec,
     PredictionTable,
     ResearchSettings,
     combine_predictions,
     compare_predictions,
     compare_strategies,
+    make_portfolio_strategies,
     make_recipe,
+    open_prediction_period,
     portfolio_id,
+    run_allocation,
+    run_benchmark,
     run_predictions,
     required_indexes,
     run_screening,
@@ -44,6 +49,7 @@ from roboframework.models import (
 from roboframework.models.architecture import choose_architecture_device
 from roboframework.models.calibration import EVIDENCE
 
+from .allocation import AllocationSetting, AllocationTrial, line_document, summarize_allocation
 from .combination import load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .portfolio_choice import PortfolioChoice, PortfolioTrial
@@ -90,6 +96,7 @@ class _Outcome:
     predictions: PredictionTable | None = None
     returns: DailyValues | None = None
     lines: dict[str, tuple[dict[str, object], ...]] | None = None
+    account_lines: tuple[dict[str, object], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -124,6 +131,7 @@ class ExperimentRunner:
         clock: Callable[[], datetime] | None = None,
         screenings: ScreeningJournal | None = None,
         require_indexes: Callable[[Sequence[str]], None] | None = None,
+        allocations: ExperimentJournal | None = None,
     ) -> None:
         if not isinstance(journal, ExperimentJournal):
             raise TypeError(f"journal must be ExperimentJournal, got {type(journal).__name__}")
@@ -135,6 +143,11 @@ class ExperimentRunner:
             raise TypeError(
                 f"screenings must be ScreeningJournal, got {type(screenings).__name__}"
             )
+        if allocations is not None and not isinstance(allocations, ExperimentJournal):
+            raise TypeError(
+                f"allocations must be ExperimentJournal, got {type(allocations).__name__}"
+            )
+        self._allocations = allocations
         self._screenings = screenings
         self._require_indexes = require_indexes
         self._journal = journal
@@ -335,6 +348,67 @@ class ExperimentRunner:
                 result=None if outcome.summary is None else outcome.summary[name],
                 error=outcome.error,
             )
+
+    def allocate(
+        self, number: int, setting: AllocationSetting, *, reason: str, proposed_by: str
+    ) -> Attempt:
+        """성공한 시도의 예측으로 포트폴리오들을 운용 규칙으로 함께 굴리고 운용 시도 기록에 적는다.
+
+        같은 예측과 설정을 같은 조건으로 이미 돌렸으면 그 시도를 준다. 쓸 수 없는 시도나
+        설정이면 시도를 적지 않고 ValueError를 낸다.
+        """
+        if self._allocations is None:
+            raise ValueError("the runner has no allocation journal")
+        if not isinstance(setting, AllocationSetting):
+            raise TypeError(f"setting must be AllocationSetting, got {type(setting).__name__}")
+        started_at = require_aware(self._clock(), "clock")
+        quarter = quarter_at(started_at)
+        source = _load_source(self._journal, number, self._settings, quarter)
+        _make_trials(source, list(setting.portfolios.values()), distinct=False)
+        trial = AllocationTrial(
+            number=source.attempt.number, experiment_id=source.attempt.experiment_id, setting=setting
+        )
+        done = self._allocations.find_result(trial.id, self._settings.id, quarter)
+        if done is not None:
+            return done
+        recorded = self._allocations.begin(
+            Proposal(
+                experiment=trial,
+                reason=reason,
+                proposed_by=proposed_by,
+                parent=source.attempt.experiment_id,
+            ),
+            self._settings,
+            started_at,
+        )
+        work = partial(
+            _run_allocation_setting,
+            self._load_data,
+            _korean_day(started_at),
+            self._settings.to_json(),
+            setting=json.dumps(setting.to_document()),
+            predictions=source.predictions,
+            horizon_days=source.horizon_days,
+            answer_days=source.answer_days,
+            start=source.start,
+            is_calibrated=source.is_calibrated,
+            experiment_id=source.attempt.experiment_id,
+            model_days=source.model_days,
+            trial_count=self._journal.count(),
+        )
+        began = time.monotonic()
+        outcome = self._run_process(work)
+        seconds = round(time.monotonic() - began, 3)
+        if outcome.error is None:
+            self._allocations.save_lines(recorded, outcome.account_lines)
+        self._allocations.finish(
+            recorded,
+            finished_at=self._clock(),
+            seconds=seconds,
+            result=outcome.summary,
+            error=outcome.error,
+        )
+        return self._allocations.read(recorded)
 
     def compare_calibration(self, proposal: Proposal) -> CalibrationComparison:
         """예측의 크기를 맞추지 않은 것과 맞춘 것을 차례로 돌려 오차를 견준다.
@@ -544,8 +618,13 @@ def _chosen_on(
     return min(days, default=_korean_day(started_at))
 
 
-def _make_trials(source: _Source, choices: Sequence[PortfolioChoice]) -> list[PortfolioTrial]:
-    """전략마다 시도의 이름. 지금 예측으로 쓸 수 없는 전략은 적기 전에 거부한다."""
+def _make_trials(
+    source: _Source, choices: Sequence[PortfolioChoice], *, distinct: bool = True
+) -> list[PortfolioTrial]:
+    """전략마다 시도의 이름. 지금 예측으로 쓸 수 없는 전략은 적기 전에 거부한다.
+
+    distinct가 참이면 같은 전략 파일이 겹칠 때도 거부한다(운용 시도는 겹쳐도 이름으로 가른다).
+    """
     if isinstance(choices, PortfolioChoice) or not choices:
         raise ValueError("give at least one portfolio choice")
     trials = []
@@ -564,7 +643,7 @@ def _make_trials(source: _Source, choices: Sequence[PortfolioChoice]) -> list[Po
                 choice=choice,
             )
         )
-    if len({trial.id for trial in trials}) != len(trials):
+    if distinct and len({trial.id for trial in trials}) != len(trials):
         raise ValueError("portfolio choices must not repeat")
     return trials
 
@@ -685,6 +764,87 @@ def _run_strategy_comparison(
     return _Outcome(
         summary={name: summarize_strategies(comparison, name) for name in chosen},
         lines={name: tuple(dict(line) for line in comparison.lines[name]) for name in chosen},
+    )
+
+
+def _run_allocation_setting(
+    load_data: LoadData,
+    as_of: date,
+    settings: str,
+    *,
+    setting: str,
+    predictions: PredictionTable,
+    horizon_days: int,
+    answer_days: int,
+    start: date,
+    is_calibrated: bool,
+    experiment_id: str,
+    model_days: dict[date, date],
+    trial_count: int,
+) -> _Outcome:
+    chosen = AllocationSetting.from_document(json.loads(setting))
+    research = ResearchSettings.from_json(settings)
+    split, open_data = open_prediction_period(load_data(), as_of, predictions, start, research)
+    end = open_data.last_day
+    specs = []
+    for name, choice in chosen.portfolios.items():
+        strategy = choice.build(horizon_days)
+        specs.append(
+            PortfolioSpec(
+                name=name,
+                make=partial(_make_portfolio, predictions, horizon_days, research, strategy, is_calibrated),
+                settings=dict(strategy.settings),
+                report={
+                    "recipe": make_recipe(
+                        strategy,
+                        experiment=experiment_id,
+                        horizon_days=horizon_days,
+                        is_calibrated=is_calibrated,
+                        parameters=dict(choice.parameters),
+                    ),
+                    "trial_count": trial_count,
+                },
+                model_days=model_days,
+                answer_days=answer_days,
+                predictions=predictions.days if strategy.uses_forecast else None,
+            )
+        )
+    result = run_allocation(
+        data=open_data,
+        portfolios=specs,
+        rule=chosen.build_rule(),
+        start=start,
+        end=end,
+        initial_cash=research.initial_cash,
+        cost_model=research.cost_model,
+        costs=research.trade_costs,
+        skip_threshold=research.skip_threshold,
+        annualization=research.annualization,
+        rebalance_days=chosen.rebalance_days,
+        settings_days=chosen.settings_days,
+        risk_aversion=chosen.risk_aversion,
+        benchmark=run_benchmark(open_data, start, end),
+        keep_history=False,
+    )
+    return _Outcome(
+        summary=summarize_allocation(
+            result, split=split, rule=chosen.rule, block_days=chosen.rebalance_days
+        ),
+        account_lines=tuple(line_document(line) for line in result.lines),
+    )
+
+
+def _make_portfolio(
+    predictions: PredictionTable,
+    horizon_days: int,
+    settings: ResearchSettings,
+    strategy: object,
+    is_calibrated: bool,
+    chosen: dict[str, object],
+) -> list[object]:
+    """하이퍼파라미터의 값으로 포트폴리오 하나의 몫들을 만든다."""
+    return make_portfolio_strategies(
+        predictions, horizon_days, settings, strategy.with_settings(chosen), is_calibrated=is_calibrated
     )
 
 

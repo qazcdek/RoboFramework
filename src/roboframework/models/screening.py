@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 from itertools import combinations
 from statistics import NormalDist
+from types import MappingProxyType
 from typing import cast
 
 from roboframework.features import PairForm, daily_slope, pair_values, standard_ranks
@@ -151,6 +152,55 @@ class Comparison:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReferenceAlpha:
+    """비교용 알파: 이미 약한 알파 풀에 든 알파의 정의. 후보가 아니고 겹침만 잰다.
+
+    columns는 features의 열 이름 하나이거나, 쌍이면 부모 둘이다. 쌍이면 form이 있어야 한다.
+
+    @doc: knowledge/semantic/design/Models.md#1312-두-단계-판정
+    """
+
+    name: str
+    columns: tuple[str, ...]
+    form: PairForm | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name:
+            raise TypeError(f"name must be a non-empty str, got {self.name!r}")
+        if not isinstance(self.columns, tuple) or any(
+            not isinstance(column, str) or not column for column in self.columns
+        ):
+            raise TypeError(f"columns must be a tuple of non-empty str, got {self.columns!r}")
+        if self.form is not None and not isinstance(self.form, PairForm):
+            raise TypeError(f"form must be PairForm or None, got {type(self.form).__name__}")
+        if len(self.columns) == 1 and self.form is not None:
+            raise ValueError("a single column takes no form")
+        if len(self.columns) == 2 and self.form is None:
+            raise ValueError("a pair needs a form")
+        if len(self.columns) not in (1, 2) or len(set(self.columns)) != len(self.columns):
+            raise ValueError(f"columns must be one column or two different ones, got {self.columns!r}")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReferenceResult:
+    """비교용 알파 하나와 후보들의 값의 순위 상관. 계산할 수 없었으면 correlations가 None이다.
+
+    @doc: knowledge/semantic/design/Models.md#1312-두-단계-판정
+    """
+
+    name: str
+    columns: tuple[str, ...]
+    form: PairForm | None
+    day_count: int
+    correlations: Mapping[str, float] | None
+
+    @property
+    def is_computed(self) -> bool:
+        """이번 검사의 날로 값을 계산해 상관을 쟀으면 참."""
+        return self.correlations is not None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Screening:
     """검사 하나의 결과 값.
 
@@ -163,6 +213,7 @@ class Screening:
     answer_days: int
     candidates: tuple[CandidateResult, ...]
     comparisons: tuple[Comparison, ...]
+    references: tuple[ReferenceResult, ...] = ()
 
 
 def required_z(tested: int) -> float:
@@ -229,7 +280,8 @@ def weak_pool(
     """약한 알파 풀에 넣을 후보의 이름. 판정의 t값의 크기가 큰 순서다.
 
     셋을 모두 지켜야 한다: (1) 판정의 p값으로 tested(M)개에 대해 Benjamini–Hochberg FDR q를 통과,
-    (2) 이미 풀에 있는 알파(pool)와 이 함수가 먼저 받은 후보와 값의 순위 상관 |ρ| < 0.7,
+    (2) 이미 풀에 있는 알파(pool과 검사 결과의 비교용 알파)와 이 함수가 먼저 받은 후보와
+    값의 순위 상관 |ρ| < 0.7,
     (3) 기본 지표를 뺀 예측력의 앞뒤 두 쪽의 부호가 같음. 기본 지표와 판정의 t값이 없는 후보는 넣지 않는다.
 
     @doc: knowledge/semantic/design/Models.md#1312-두-단계-판정
@@ -253,8 +305,14 @@ def weak_pool(
         if cast(float, candidate.p_value) <= q * rank / total:
             passing = rank
     known = _overlap_table(screening, overlaps)
+    references = {
+        item.name: item.correlations
+        for item in screening.references
+        if item.correlations is not None
+    }
     chosen: list[str] = []
-    against = list(pool)
+    # 비교용 알파는 이미 풀에 든 알파의 정의이므로 pool로 주지 않아도 견준다.
+    against = list(dict.fromkeys([*pool, *(item.name for item in screening.references)]))
     for candidate in sorted(
         judged[:passing], key=lambda item: (-abs(cast(float, item.judged_t)), item.name)
     ):
@@ -263,6 +321,7 @@ def weak_pool(
             continue
         if any(
             abs(known.get(frozenset({candidate.name, other}), 0.0)) >= OVERLAP
+            or abs(references.get(other, {}).get(candidate.name, 0.0)) >= OVERLAP
             for other in against
         ):
             continue
@@ -331,8 +390,12 @@ def screen_alphas(
     fake_alphas: int = 50,
     fake_answers: int = 40,
     seed: int = 0,
+    references: Sequence[ReferenceAlpha] = (),
 ) -> Screening:
     """알파와 기본 지표, 그 쌍을 다섯 검사로 잰다.
+
+    references(비교용 알파)는 후보가 아니다. 같은 날과 종목으로 값을 계산해 후보와의 값의 순위
+    상관만 재며, 후보의 결과를 바꾸지 않는다.
 
     @doc: knowledge/semantic/design/Models.md#138-검사의-공개-인터페이스
     """
@@ -350,6 +413,12 @@ def screen_alphas(
         raise ValueError("alphas must name at least one column")
     if not isinstance(volatility, str):
         raise TypeError(f"volatility must be str, got {type(volatility).__name__}")
+    references = tuple(references)
+    for reference in references:
+        if not isinstance(reference, ReferenceAlpha):
+            raise TypeError(f"references must hold ReferenceAlpha, got {type(reference).__name__}")
+    if len({reference.name for reference in references}) != len(references):
+        raise ValueError("references must have different names")
     days, dates = _days(features, returns, list(dict.fromkeys([*names, volatility])), volatility)
     blocks = split_time_blocks(len(days), answer_days)
     lag = 2 * answer_days
@@ -423,7 +492,120 @@ def screen_alphas(
         answer_days=answer_days,
         candidates=tuple(results),
         comparisons=tuple(comparisons),
+        references=tuple(
+            _reference(features, days, dates, blocks, candidates, reference)
+            for reference in references
+        ),
     )
+
+
+def _reference(
+    features: Mapping[date, Mapping[Instrument, Mapping[str, object]]],
+    days: Sequence[_Day],
+    dates: Sequence[date],
+    blocks: Sequence,
+    candidates: Mapping[str, list[list[float]]],
+    reference: ReferenceAlpha,
+) -> ReferenceResult:
+    """비교용 알파의 값을 검사의 날과 종목으로 계산해 후보마다 값의 순위 상관을 잰다.
+
+    후보의 줄 가운데 비교용 알파의 열도 숫자인 종목만 쓰고, 그 종목들로 점수와 정답을 다시
+    순위로 바꾼다. 그런 종목이 _MIN_ROWS보다 적은 날은 뺀다.
+    """
+    rows: list[list[int] | None] = []
+    columns: list[dict[str, list[float]] | None] = []
+    answers: list[list[float] | None] = []
+    for day, when in zip(days, dates, strict=True):
+        found = features[when]
+        chosen, values = [], []
+        for number, instrument in enumerate(day.instruments):
+            raw = [found[instrument].get(column) for column in reference.columns]
+            if all(map(_is_number, raw)):
+                chosen.append(number)
+                values.append([float(cast(float, value)) for value in raw])
+        if len(chosen) < _MIN_ROWS:
+            rows.append(None)
+            columns.append(None)
+            answers.append(None)
+            continue
+        rows.append(chosen)
+        columns.append(
+            {
+                column: standard_ranks([row[index] for row in values])
+                for index, column in enumerate(reference.columns)
+            }
+        )
+        answers.append(
+            day.answers if len(chosen) == len(day.answers) else standard_ranks(
+                [day.answers[number] for number in chosen]
+            )
+        )
+    values = _reference_values(blocks, columns, answers, reference)
+    usable = [number for number, value in enumerate(values) if value is not None]
+    if not usable or 2 * len(usable) < len(days):
+        return ReferenceResult(
+            name=reference.name,
+            columns=reference.columns,
+            form=reference.form,
+            day_count=len(usable),
+            correlations=None,
+        )
+    correlations = {}
+    for key, scores in candidates.items():
+        daily = []
+        for number in usable:
+            chosen = cast(list[int], rows[number])
+            full = scores[number]
+            if len(full) != len(days[number].instruments):
+                continue
+            mine = full if len(chosen) == len(full) else standard_ranks([full[n] for n in chosen])
+            daily.append(daily_slope(mine, cast(list[float], values[number])))
+        correlations[key] = statistics.fmean(daily) if daily else 0.0
+    return ReferenceResult(
+        name=reference.name,
+        columns=reference.columns,
+        form=reference.form,
+        day_count=len(usable),
+        correlations=MappingProxyType(correlations),
+    )
+
+
+def _reference_values(
+    blocks: Sequence,
+    columns: Sequence[Mapping[str, list[float]] | None],
+    answers: Sequence[list[float] | None],
+    reference: ReferenceAlpha,
+) -> list[list[float] | None]:
+    """날마다 비교용 알파의 순위 점수. 쌍이면 후보의 쌍과 같은 네 토막의 선으로 낸다."""
+    if reference.form is None:
+        (column,) = reference.columns
+        return [None if day is None else day[column] for day in columns]
+    first, second = reference.columns
+    slopes = {
+        name: [
+            None if day is None else daily_slope(day[name], cast(list[float], answer))
+            for day, answer in zip(columns, answers, strict=True)
+        ]
+        for name in (first, second)
+    }
+    result: list[list[float] | None] = [None] * len(columns)
+    for block in blocks:
+        learned = [number for number in block.learning if columns[number] is not None]
+        if not learned:
+            continue
+        first_slope = statistics.fmean(cast(float, slopes[first][n]) for n in learned)
+        second_slope = statistics.fmean(cast(float, slopes[second][n]) for n in learned)
+        for number in block.stopping:
+            day = columns[number]
+            if day is None:
+                continue
+            if first_slope == 0 and second_slope == 0:
+                result[number] = [0.0] * len(day[first])
+                continue
+            result[number] = standard_ranks(
+                pair_values(reference.form, first_slope, second_slope, day[first], day[second])
+            )
+    return result
 
 
 def _days(

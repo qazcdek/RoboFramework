@@ -1,0 +1,202 @@
+"""운용 시도: 운용 설정 파일과 ID, 규칙 둘로 함께 굴리기, 따로 세기, 다시 세지 않기, 깎은 평균, 명령.
+
+@doc: knowledge/semantic/design/Experiments.md#8-테스트
+"""
+
+import functools
+import json
+import math
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import pytest
+
+from roboframework.backtest import ResearchSettings, StoredDailyMarketData
+from roboframework.experiments import (
+    AllocationSetting,
+    AllocationTrial,
+    AttemptStatus,
+    ExperimentJournal,
+    ExperimentRunner,
+    PortfolioChoice,
+    Proposal,
+    read_setting,
+)
+from roboframework.experiments.allocation import deflate
+from roboframework.experiments.cli import main
+from roboframework.models import write_experiment
+
+NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
+PORTFOLIOS = {
+    "top": PortfolioChoice(strategy="cost_aware_top_equal", parameters={"slots": 3}),
+    "low_volatility": PortfolioChoice(strategy="low_volatility", parameters={"slots": 3}),
+    "market_wide": PortfolioChoice(strategy="market_wide"),
+}
+
+
+def _setting(rule: str = "equal_weight", **values: object) -> AllocationSetting:
+    return AllocationSetting(rule=rule, portfolios=PORTFOLIOS, **values)
+
+
+@pytest.fixture
+def make(data_dir: Path, settings: ResearchSettings, tmp_path: Path) -> Callable:
+    """임시 실험 기록과 운용 시도 기록을 쓰는 실행기를 만드는 함수.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+
+    def build(*, allocations: bool = True) -> ExperimentRunner:
+        return ExperimentRunner(
+            journal=ExperimentJournal(tmp_path / "journal"),
+            settings=settings,
+            load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)),
+            clock=lambda: NOW,
+            allocations=ExperimentJournal(tmp_path / "allocations") if allocations else None,
+        )
+
+    return build
+
+
+def test_setting_file_and_id(tmp_path: Path) -> None:
+    """설정 파일을 쓰고 읽으며, 씨앗은 ID에 들지 않고 그 밖의 값은 든다. 틀린 설정은 ValueError다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    setting = _setting("inverse_volatility", values={"cash_share": "0.10"}, seed=7)
+    assert setting.values == {"cash_share": "0.1"}
+    path = tmp_path / "setting.json"
+    path.write_text(json.dumps(setting.to_document()), encoding="utf-8")
+    assert read_setting(path) == setting
+    assert replace(setting, seed=None).id == setting.id
+    assert _setting("inverse_volatility", values={"cash_share": "0.1"}).id == setting.id
+    for other in (
+        replace(setting, rebalance_days=10),
+        replace(setting, values={"cash_share": "0.2"}),
+        replace(setting, rule="equal_weight"),
+        replace(setting, portfolios={"top": PORTFOLIOS["top"]}),
+    ):
+        assert other.id != setting.id
+    assert setting.build_rule().name == "inverse_volatility"
+    trial = AllocationTrial(number=1, experiment_id="a" * 64, setting=setting)
+    assert trial.id == AllocationTrial(number=2, experiment_id="a" * 64, setting=replace(setting, seed=1)).id
+    assert trial.id != AllocationTrial(number=1, experiment_id="b" * 64, setting=setting).id
+    document = setting.to_document()
+    for broken, message in (
+        (document | {"extra": 1}, "keys"),
+        (document | {"format_version": 2}, "version"),
+        (document | {"rule": "kelly"}, "rule"),
+        (document | {"values": {"group": "16"}}, "no values"),
+        (document | {"values": {"cash_share": "1"}}, "cash_share"),
+        (document | {"values": {"cash_share": 0.1}}, "decimal string"),
+        (document | {"rebalance_days": 0}, "rebalance_days"),
+        (document | {"risk_aversion": -1}, "risk_aversion"),
+        (document | {"seed": "7"}, "seed"),
+        (document | {"portfolios": {}}, "portfolios"),
+        (document | {"portfolios": {"top": {}}}, "portfolio choice"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            AllocationSetting.from_document(broken)
+    path.write_text("{", encoding="utf-8")
+    with pytest.raises(ValueError, match="not JSON"):
+        read_setting(path)
+
+
+def test_both_rules_run_and_are_counted_apart(
+    make: Callable, experiment: Callable, tmp_path: Path, settings: ResearchSettings
+) -> None:
+    """규칙 둘로 포트폴리오 셋을 함께 굴리고, 운용 시도 기록에 실험과 따로 센다. 같은 설정은 다시 세지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    base = make().run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
+    assert base.status is AttemptStatus.SUCCEEDED, base.error
+    journal = ExperimentJournal(tmp_path / "journal")
+    allocations = ExperimentJournal(tmp_path / "allocations")
+    found = []
+    for rule in ("equal_weight", "inverse_volatility"):
+        attempt = make().allocate(base.number, _setting(rule), reason="단순 규칙", proposed_by="user")
+        assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
+        found.append(attempt)
+    assert [attempt.number for attempt in found] == [1, 2]
+    assert allocations.count() == 2 and journal.count() == 1
+    first = found[0]
+    assert first.is_allocation_trial and not first.is_portfolio_trial and first.is_calibrated is None
+    assert first.parent == base.experiment_id
+    assert first.experiment["setting"] == _setting().to_document()
+    assert first.experiment_id == AllocationTrial(
+        number=base.number, experiment_id=base.experiment_id, setting=_setting()
+    ).id
+    result = first.result["allocation"]
+    assert first.result["comparison"] is None and first.result["folds"] == []
+    assert result["rule"] == "equal_weight" and result["decision_count"] >= 2
+    assert result["start"] == base.result["whole"]["start"]
+    assert set(result["weights"]) == set(PORTFOLIOS)
+    assert set(result["market"]) == {"index_volatility", "trend", "average_correlation"}
+    assert result["reward"]["mean"] is not None and set(result["portfolios"]) == set(PORTFOLIOS)
+    lines = allocations.read_lines(first.number)
+    assert len(lines) == result["day_count"] and lines[0]["decided"]
+    assert found[1].result["allocation"]["weights"] != result["weights"]
+    # 씨앗만 다른 설정은 같은 시도이고 다시 세지 않는다.
+    again = make().allocate(base.number, replace(_setting(), seed=3), reason="다시", proposed_by="user")
+    assert again.number == 1 and allocations.count() == 2
+    # 쓸 수 없는 시도나 기록 폴더가 없는 실행기는 세지 않는다.
+    with pytest.raises(ValueError, match="no attempt"):
+        make().allocate(9, _setting(), reason="없음", proposed_by="user")
+    with pytest.raises(ValueError, match="allocation journal"):
+        make(allocations=False).allocate(base.number, _setting(), reason="없음", proposed_by="user")
+    sized = AllocationSetting(
+        rule="equal_weight",
+        portfolios={"size": PortfolioChoice(strategy="forecast_size", parameters={"slots": 3, "cap": "0.5"})},
+    )
+    with pytest.raises(ValueError, match="calibrated"):
+        make().allocate(base.number, sized, reason="맞추지 않은 예측", proposed_by="user")
+    assert allocations.count() == 2 and journal.count() == 1
+
+
+def test_deflate_has_three_cases() -> None:
+    """평균이 0 이하면 그대로, 깎은 값이 양수면 그 값, 양수 평균이 0 이하로 깎이면 0이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    assert deflate(0.01, 0.002, 10) == pytest.approx(0.01 - 0.002 * math.sqrt(2 * math.log(10)))
+    assert deflate(0.001, 0.002, 10) == 0
+    assert deflate(-0.001, 0.002, 10) == -0.001
+    assert deflate(0.01, 0.002, 1) == 0.01
+    assert deflate(0.01, None, 3) is None and deflate(None, 0.1, 3) is None
+
+
+def test_command(
+    experiment: Callable,
+    settings: ResearchSettings,
+    data_dir: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """allocate가 시도와 운용 시도 수, 깎은 평균을 출력하고 allocations가 목록을 보인다. 틀린 파일은 2다.
+
+    @doc: knowledge/semantic/design/Experiments.md#6-명령줄
+    """
+    write_experiment(experiment(), tmp_path / "experiment.json")
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(settings.to_json(), encoding="utf-8")
+    setting_path = tmp_path / "setting.json"
+    setting_path.write_text(json.dumps(_setting().to_document()), encoding="utf-8")
+    common = ["--journal-dir", str(tmp_path / "journal"), "--settings", str(settings_path)]
+    attempt = [*common, "--data-dir", str(data_dir), "--reason", "명령"]
+    assert main(["run", str(tmp_path / "experiment.json"), *attempt]) == 0
+    capsys.readouterr()
+    assert main(["allocate", "1", str(setting_path), *attempt]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["number"] == 1 and printed["allocation_count"] == 1
+    reward = printed["deflated"]["reward"]
+    assert reward["deflated"] == deflate(reward["mean"], reward["error"], 1)
+    assert (tmp_path / "allocations" / "000001" / "lines.jsonl").exists()
+    assert main(["allocations", *common]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["allocation_count"] == 1
+    assert listed["attempts"][0]["rule"] == "equal_weight"
+    setting_path.write_text("{}", encoding="utf-8")
+    assert main(["allocate", "1", str(setting_path), *attempt]) == 2
+    assert main(["allocate", "5", str(tmp_path / "missing.json"), *attempt]) == 2

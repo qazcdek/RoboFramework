@@ -15,9 +15,15 @@ from decimal import Decimal
 
 from roboframework.allocation import RateCostModel
 from roboframework.features import risk_premium_name
-from roboframework.models import CostAwareTopEqualStrategy, LowVolatilityStrategy, MarketWideStrategy
+from roboframework.models import (
+    AllocationDecision,
+    CostAwareTopEqualStrategy,
+    EqualWeightRule,
+    LowVolatilityStrategy,
+    MarketWideStrategy,
+)
 
-from .allocation_run import PortfolioSpec, equal_choice, make_choice, run_allocation
+from .allocation_run import PortfolioSpec, run_allocation
 from .market_data import DailyMarketData, PastMarketData
 from .predictions import PredictionTable
 from .research import ResearchSettings
@@ -29,7 +35,7 @@ _HORIZON = 5
 def time_group(
     source: DailyMarketData, *, days: int = 60, group: int = 18, universe: int = 200, seed: int = 0
 ) -> dict[str, float]:
-    """마지막 days거래일을 세 포트폴리오로 함께 굴리고, 가운데 결정 시점에서 group개의 배분안을 다시 돌린다.
+    """마지막 days거래일을 세 포트폴리오로 함께 굴리고, 가운데 결정 시점에서 group개의 결정을 다시 돌린다.
 
     @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
     """
@@ -68,7 +74,7 @@ def time_group(
     result = run_allocation(
         data=data,
         portfolios=specs,
-        decide=equal_choice,
+        rule=EqualWeightRule(),
         start=trading_days[-days],
         end=trading_days[-1],
         initial_cash=settings.initial_cash,
@@ -83,7 +89,9 @@ def time_group(
     for _ in range(group):
         raw = [generator.random() for _ in range(len(specs) + 1)]
         total = sum(raw)
-        choices.append(make_choice({spec.name: Decimal(raw[k] / total) for k, spec in enumerate(specs)}))
+        choices.append(
+            AllocationDecision.from_shares({spec.name: raw[k] / total for k, spec in enumerate(specs)})
+        )
     began = time.perf_counter()
     for choice in choices:
         snapshot.replay(choice)

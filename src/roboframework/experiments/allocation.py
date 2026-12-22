@@ -1,0 +1,316 @@
+"""운용 설정 파일, 운용 시도의 이름, 운용 시도의 결과와 깎은 평균.
+
+@doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+"""
+
+import hashlib
+import json
+import math
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from types import MappingProxyType
+
+from roboframework.backtest import AccountLine, AllocationResult, HoldoutSplit, estimate_rewards
+from roboframework.models import AllocationRule, EqualWeightRule, InverseVolatilityRule
+
+from .portfolio_choice import PortfolioChoice
+
+SETTING_FORMAT = "roboframework.allocation-setting"
+TRIAL_FORMAT = "roboframework.allocation-trial"
+_FORMAT_VERSION = 1
+_KEYS = {
+    "format",
+    "format_version",
+    "rule",
+    "values",
+    "portfolios",
+    "rebalance_days",
+    "settings_days",
+    "risk_aversion",
+    "seed",
+}
+_ID = re.compile(r"[0-9a-f]{64}")
+# 규칙의 이름과, 규칙마다 받는 설정값의 기본값.
+_RULES: dict[str, tuple[type[AllocationRule], dict[str, str]]] = {
+    "equal_weight": (EqualWeightRule, {"cash_share": "0"}),
+    "inverse_volatility": (InverseVolatilityRule, {"cash_share": "0"}),
+}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AllocationSetting:
+    """운용 설정 하나: 규칙과 그 설정값, 함께 굴릴 포트폴리오들, 주기와 보상의 γ, 씨앗.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+
+    rule: str
+    portfolios: Mapping[str, PortfolioChoice]
+    values: Mapping[str, str] = MappingProxyType({})
+    rebalance_days: int = 5
+    settings_days: int = 20
+    risk_aversion: float = 2.0
+    seed: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.rule, str) or self.rule not in _RULES:
+            raise ValueError(f"rule must be one of {sorted(_RULES)}, got {self.rule!r}")
+        if not isinstance(self.values, Mapping):
+            raise ValueError(f"values must be a mapping, got {type(self.values).__name__}")
+        defaults = _RULES[self.rule][1]
+        unknown = set(self.values) - set(defaults)
+        if unknown:
+            raise ValueError(f"{self.rule} takes no values {sorted(unknown)}")
+        values = {name: _decimal_text(self.values.get(name, default), name) for name, default in defaults.items()}
+        object.__setattr__(self, "values", MappingProxyType(dict(sorted(values.items()))))
+        if not isinstance(self.portfolios, Mapping) or not self.portfolios:
+            raise ValueError("portfolios must be a non-empty mapping")
+        for name, choice in self.portfolios.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f"portfolio names must be non-empty str, got {name!r}")
+            if not isinstance(choice, PortfolioChoice):
+                raise ValueError(f"portfolio {name} must be PortfolioChoice, got {type(choice).__name__}")
+        object.__setattr__(self, "portfolios", MappingProxyType(dict(sorted(self.portfolios.items()))))
+        for name in ("rebalance_days", "settings_days"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+        aversion = self.risk_aversion
+        if isinstance(aversion, bool) or not isinstance(aversion, int | float) or not math.isfinite(aversion):
+            raise ValueError(f"risk_aversion must be a finite number, got {aversion!r}")
+        if aversion < 0:
+            raise ValueError(f"risk_aversion must not be negative, got {aversion}")
+        object.__setattr__(self, "risk_aversion", float(aversion))
+        if self.seed is not None and (isinstance(self.seed, bool) or not isinstance(self.seed, int)):
+            raise ValueError(f"seed must be an integer or null, got {self.seed!r}")
+        # 틀린 값은 시도로 적기 전에 알린다.
+        self.build_rule()
+
+    @property
+    def id(self) -> str:
+        """씨앗을 뺀 내용으로 계산한 64자 16진수."""
+        content = self.to_document()
+        del content["seed"]
+        return _digest(content)
+
+    def build_rule(self) -> AllocationRule:
+        """설정값을 넣어 규칙을 만든다."""
+        kind = _RULES[self.rule][0]
+        try:
+            return kind(cash_share=Decimal(self.values["cash_share"]))
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{self.rule}: {error}") from error
+
+    def to_document(self) -> dict[str, object]:
+        """운용 설정 파일의 JSON 값."""
+        return {
+            "format": SETTING_FORMAT,
+            "format_version": _FORMAT_VERSION,
+            "rule": self.rule,
+            "values": dict(self.values),
+            "portfolios": {name: choice.to_document() for name, choice in self.portfolios.items()},
+            "rebalance_days": self.rebalance_days,
+            "settings_days": self.settings_days,
+            "risk_aversion": self.risk_aversion,
+            "seed": self.seed,
+        }
+
+    @classmethod
+    def from_document(cls, document: object) -> "AllocationSetting":
+        """JSON 값에서 만든다. 모르는 키나 빠진 키, 틀린 판이면 ValueError."""
+        if not isinstance(document, Mapping):
+            raise ValueError(f"an allocation setting must be an object, got {type(document).__name__}")
+        if set(document) != _KEYS:
+            raise ValueError(f"an allocation setting must have keys {sorted(_KEYS)}, got {sorted(document)}")
+        if (document["format"], document["format_version"]) != (SETTING_FORMAT, _FORMAT_VERSION):
+            raise ValueError(
+                f"unknown format {document['format']!r} version {document['format_version']!r}"
+            )
+        portfolios = document["portfolios"]
+        if not isinstance(portfolios, Mapping):
+            raise ValueError(f"portfolios must be an object, got {type(portfolios).__name__}")
+        return cls(
+            rule=document["rule"],
+            values=document["values"],
+            portfolios={name: PortfolioChoice.from_document(value) for name, value in portfolios.items()},
+            rebalance_days=document["rebalance_days"],
+            settings_days=document["settings_days"],
+            risk_aversion=document["risk_aversion"],
+            seed=document["seed"],
+        )
+
+
+def read_setting(path: str | os.PathLike[str]) -> AllocationSetting:
+    """운용 설정 파일을 읽는다. 내용이 틀리면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    text = Path(path).read_text(encoding="utf-8")
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path} is not JSON: {error}") from error
+    return AllocationSetting.from_document(document)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AllocationTrial:
+    """운용 시도 하나: 예측을 빌려 온 시도와 그 실험 ID, 운용 설정.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+
+    number: int
+    experiment_id: str
+    setting: AllocationSetting
+
+    def __post_init__(self) -> None:
+        if isinstance(self.number, bool) or not isinstance(self.number, int):
+            raise TypeError(f"number must be int, got {type(self.number).__name__}")
+        if not (isinstance(self.experiment_id, str) and _ID.fullmatch(self.experiment_id)):
+            raise ValueError(f"experiment_id must be 64 hex digits, got {self.experiment_id!r}")
+        if not isinstance(self.setting, AllocationSetting):
+            raise TypeError(f"setting must be AllocationSetting, got {type(self.setting).__name__}")
+
+    @property
+    def id(self) -> str:
+        """예측의 실험 ID와 설정의 ID로 계산한 64자 16진수. 시도 번호와 씨앗은 보지 않는다."""
+        return _digest(
+            {"format": TRIAL_FORMAT, "predictions": self.experiment_id, "setting": self.setting.id}
+        )
+
+    def to_document(self) -> dict[str, object]:
+        """운용 시도 기록에 실험 대신 적을 값."""
+        return {
+            "format": TRIAL_FORMAT,
+            "format_version": _FORMAT_VERSION,
+            "predictions": {"number": self.number, "experiment_id": self.experiment_id},
+            "setting": self.setting.to_document(),
+        }
+
+
+def is_allocation_document(document: Mapping[str, object]) -> bool:
+    """시도 기록의 실험 칸이 운용 시도이면 참.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    return document.get("format") == TRIAL_FORMAT
+
+
+def summarize_allocation(
+    result: AllocationResult, *, split: HoldoutSplit, rule: str, block_days: int
+) -> dict[str, object]:
+    """운용 시도의 결과. 순위에 서지 않으므로 comparison과 whole은 비운다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    lines = result.lines
+    rewards = estimate_rewards(lines, block_days=block_days)
+    last = lines[-1]
+    market = result.decisions[-1].inputs.market if result.decisions else None
+    return {
+        "split": {
+            name: value.isoformat() if hasattr(value, "isoformat") else value
+            for name, value in asdict(split).items()
+        },
+        "comparison": None,
+        "whole": None,
+        "folds": [],
+        "allocation": {
+            "rule": rule,
+            "start": lines[0].day.isoformat(),
+            "end": last.day.isoformat(),
+            "day_count": len(lines),
+            "decision_count": len(result.decisions),
+            "reward": rewards["reward"],
+            "net_return": rewards["net_return"],
+            "metrics": asdict(result.account.metrics),
+            "cost": str(sum((line.cost for line in lines), Decimal(0))),
+            "cost_before_netting": str(sum((line.cost_before_netting for line in lines), Decimal(0))),
+            "saved_cost": str(sum((line.saved_cost for line in lines), Decimal(0))),
+            "weights": {name: str(value) for name, value in last.weights.items()},
+            "cash_weight": str(last.cash_weight),
+            "market": None if market is None else asdict(market),
+            "portfolios": {
+                name: {"metrics": asdict(backtest.metrics)} for name, backtest in result.portfolios.items()
+            },
+        },
+    }
+
+
+def line_document(line: AccountLine) -> dict[str, object]:
+    """계좌의 하루를 lines.jsonl에 적을 값. 금액과 비중은 Decimal의 문자열이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    return {
+        "day": line.day.isoformat(),
+        "equity": str(line.equity),
+        "daily_return": line.daily_return,
+        "risk_free": line.risk_free,
+        "reward": line.reward,
+        "cost": str(line.cost),
+        "cost_before_netting": str(line.cost_before_netting),
+        "saved_cost": str(line.saved_cost),
+        "weights": {name: str(value) for name, value in line.weights.items()},
+        "cash_weight": str(line.cash_weight),
+        "decided": line.decided,
+    }
+
+
+def deflate(mean: float | None, error: float | None, count: int) -> float | None:
+    """운용 시도 수 count로 깎은 평균: max(0, 평균 − 오차 × √(2 ln count)). 평균이 0 이하면 그대로다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    if mean is None:
+        return None
+    if mean <= 0:
+        return mean
+    if error is None:
+        return None
+    return max(0.0, mean - error * math.sqrt(2 * math.log(max(count, 1))))
+
+
+def view_allocation(attempt: object, count: int) -> dict[str, object]:
+    """운용 시도 하나를 지금의 운용 시도 수로 깎은 평균과 함께 보이는 값.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    document = attempt.experiment
+    found = None if attempt.result is None else attempt.result["allocation"]
+    view: dict[str, object] = {
+        "number": attempt.number,
+        "status": attempt.status.value,
+        "rule": document["setting"]["rule"],
+        "experiment_id": document["predictions"]["experiment_id"],
+    }
+    for name in ("reward", "net_return"):
+        values = None if found is None else found[name]
+        view[name] = None if values is None else {
+            **values,
+            "deflated": deflate(values["mean"], values["error"], count),
+        }
+    return view
+
+
+def _decimal_text(value: object, name: str) -> str:
+    """소수의 문자열을 정규형으로. 0.10과 0.1은 같은 글이 된다."""
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a decimal string, got {type(value).__name__}")
+    try:
+        number = Decimal(value)
+    except InvalidOperation as error:
+        raise ValueError(f"{name} must be a decimal string, got {value!r}") from error
+    if not number.is_finite():
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return format(number.normalize(), "f")
+
+
+def _digest(content: Mapping[str, object]) -> str:
+    text = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
