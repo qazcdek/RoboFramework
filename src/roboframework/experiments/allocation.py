@@ -24,9 +24,20 @@ from roboframework.backtest import (
     compute_metrics,
     estimate_rewards,
 )
-from roboframework.models import AllocationRule, EqualWeightRule, GrpoSettings, InverseVolatilityRule
+from roboframework.models import (
+    PORTFOLIO_RULES_VERSION,
+    AllocationRule,
+    EqualWeightRule,
+    GrpoSettings,
+    InverseVolatilityRule,
+)
 
-from .portfolio_choice import PortfolioChoice
+from .portfolio_choice import (
+    PortfolioChoice,
+    require_rules_version,
+    rules_version_of,
+    with_rules_version,
+)
 
 SETTING_FORMAT = "roboframework.allocation-setting"
 TRIAL_FORMAT = "roboframework.allocation-trial"
@@ -227,8 +238,10 @@ class AllocationTrial:
     number: int
     experiment_id: str
     setting: AllocationSetting
+    rules_version: int = PORTFOLIO_RULES_VERSION
 
     def __post_init__(self) -> None:
+        require_rules_version(self.rules_version)
         if isinstance(self.number, bool) or not isinstance(self.number, int):
             raise TypeError(f"number must be int, got {type(self.number).__name__}")
         if not (isinstance(self.experiment_id, str) and _ID.fullmatch(self.experiment_id)):
@@ -238,9 +251,12 @@ class AllocationTrial:
 
     @property
     def id(self) -> str:
-        """예측의 실험 ID와 설정의 ID로 계산한 64자 16진수. 시도 번호와 씨앗은 보지 않는다."""
+        """예측의 실험 ID, 설정의 ID, 규칙의 판으로 계산한 64자 16진수. 시도 번호와 씨앗은 보지 않는다."""
         return _digest(
-            {"format": TRIAL_FORMAT, "predictions": self.experiment_id, "setting": self.setting.id}
+            with_rules_version(
+                {"format": TRIAL_FORMAT, "predictions": self.experiment_id, "setting": self.setting.id},
+                self.rules_version,
+            )
         )
 
     def to_document(self) -> dict[str, object]:
@@ -250,6 +266,7 @@ class AllocationTrial:
             "format_version": _FORMAT_VERSION,
             "predictions": {"number": self.number, "experiment_id": self.experiment_id},
             "setting": self.setting.to_document(),
+            "rules_version": self.rules_version,
         }
 
 
@@ -374,6 +391,7 @@ def view_allocation(attempt: object, count: int) -> dict[str, object]:
         "number": attempt.number,
         "status": attempt.status.value,
         "rule": document["setting"]["rule"],
+        "rules_version": rules_version_of(document),
         "experiment_id": document["predictions"]["experiment_id"],
     }
     for name in ("reward", "net_return"):

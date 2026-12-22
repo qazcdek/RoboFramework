@@ -28,7 +28,7 @@ from roboframework.storage import StorageError
 from .allocation import read_setting, view_allocation
 from .combination import load_members
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
-from .portfolio_choice import read_choice
+from .portfolio_choice import read_choice, rules_version_of
 from .homework import (
     HomeworkBook,
     HomeworkPlan,
@@ -295,6 +295,9 @@ def _ranking(
                 "training_devices": attempt.training_devices,
                 "inference_devices": attempt.inference_devices,
                 "reason": attempt.reason,
+                "rules_version": rules_version_of(attempt.experiment)
+                if attempt.is_portfolio_trial
+                else None,
                 **{
                     name: value
                     for name, value in _marks(attempt, screenings).items()

@@ -17,6 +17,7 @@ from roboframework.models import (
     CostAwareTopEqualStrategy,
     ForecastSizeWeightStrategy,
     LowVolatilityStrategy,
+    PORTFOLIO_RULES_VERSION,
     MarketWideStrategy,
     PortfolioStrategy,
 )
@@ -127,8 +128,10 @@ class PortfolioTrial:
     number: int
     experiment_id: str
     choice: PortfolioChoice
+    rules_version: int = PORTFOLIO_RULES_VERSION
 
     def __post_init__(self) -> None:
+        require_rules_version(self.rules_version)
         if isinstance(self.number, bool) or not isinstance(self.number, int):
             raise TypeError(f"number must be int, got {type(self.number).__name__}")
         if not (isinstance(self.experiment_id, str) and _ID.fullmatch(self.experiment_id)):
@@ -138,9 +141,12 @@ class PortfolioTrial:
 
     @property
     def id(self) -> str:
-        """예측의 실험 ID와 전략 파일로 계산한 64자 16진수. 시도 번호는 보지 않는다."""
+        """예측의 실험 ID, 전략 파일, 규칙의 판으로 계산한 64자 16진수. 시도 번호는 보지 않는다."""
         return _digest(
-            {"format": TRIAL_FORMAT, "predictions": self.experiment_id, "choice": self.choice.id}
+            with_rules_version(
+                {"format": TRIAL_FORMAT, "predictions": self.experiment_id, "choice": self.choice.id},
+                self.rules_version,
+            )
         )
 
     def to_document(self) -> dict[str, object]:
@@ -150,6 +156,7 @@ class PortfolioTrial:
             "format_version": _FORMAT_VERSION,
             "predictions": {"number": self.number, "experiment_id": self.experiment_id},
             "choice": self.choice.to_document(),
+            "rules_version": self.rules_version,
         }
 
 
@@ -159,6 +166,33 @@ def is_trial_document(document: Mapping[str, object]) -> bool:
     @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
     """
     return document.get("format") == TRIAL_FORMAT
+
+
+def rules_version_of(document: Mapping[str, object]) -> int:
+    """전략 시도나 운용 시도의 기록에 적힌 2층 규칙의 판. 판이 없는 옛 기록은 1이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
+    """
+    value = document.get("rules_version", 1)
+    require_rules_version(value)
+    return int(value)  # type: ignore[arg-type]
+
+
+def require_rules_version(value: object) -> None:
+    """규칙의 판은 1 이상의 정수다. 아니면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"rules_version must be a positive integer, got {value!r}")
+
+
+def with_rules_version(content: Mapping[str, object], version: int) -> dict[str, object]:
+    """ID를 계산할 내용. 판 1은 판이 생기기 전과 같은 ID가 되도록 판을 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
+    """
+    return dict(content) if version == 1 else {**content, "rules_version": version}
 
 
 def _convert(value: object, kind: type, name: str) -> object:

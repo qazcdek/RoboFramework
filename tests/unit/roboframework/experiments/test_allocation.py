@@ -4,6 +4,7 @@
 """
 
 import functools
+import hashlib
 import importlib.util
 import json
 import math
@@ -26,10 +27,11 @@ from roboframework.experiments import (
     Proposal,
     read_setting,
 )
-from roboframework.experiments.allocation import deflate
+from roboframework.experiments.allocation import deflate, view_allocation
+from roboframework.experiments.portfolio_choice import PortfolioTrial, rules_version_of
 from roboframework.experiments.grpo import read_rounds
 from roboframework.experiments.cli import main
-from roboframework.models import write_experiment
+from roboframework.models import PORTFOLIO_RULES_VERSION, write_experiment
 
 NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
 PORTFOLIOS = {
@@ -269,6 +271,19 @@ def test_grpo_trains_saves_and_resumes(
     # 바퀴 하나를 마치고 멈춘 시도를 만든다: 끝나지 않은 기록과 첫 바퀴의 진행, 저장한 정책.
     longer = _setting("grpo", values=values | {"rounds": "3"}, seed=5)
     trial = AllocationTrial(number=base.number, experiment_id=base.experiment_id, setting=longer)
+    # 앞 판(규칙의 판 1)으로 멈춘 시도는 ID가 달라 이어 가지 않는다(E783).
+    older = allocations.begin(
+        Proposal(
+            experiment=replace(trial, rules_version=1), reason="옛 판", proposed_by="user",
+            parent=base.experiment_id,
+        ),
+        settings,
+        NOW,
+    )  # fmt: skip
+    shutil.copytree(folder / "policy", allocations.work_folder(older) / "policy")
+    (allocations.work_folder(older) / "rounds.jsonl").write_text(
+        (folder / "rounds.jsonl").read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8"
+    )
     stopped = allocations.begin(
         Proposal(experiment=trial, reason="멈춘 학습", proposed_by="user", parent=base.experiment_id),
         settings,
@@ -282,12 +297,63 @@ def test_grpo_trains_saves_and_resumes(
     # 씨앗은 ID에 들지 않아 같은 시도로 찾아지지만, 다른 씨앗으로는 이어 가지 않고 기록도 그대로 둔다.
     with pytest.raises(ValueError, match="seed 5"):
         make().allocate(base.number, replace(longer, seed=6), reason="다른 씨앗", proposed_by="user")
-    assert allocations.read(stopped).status is AttemptStatus.UNFINISHED and allocations.count() == 2
+    assert allocations.read(stopped).status is AttemptStatus.UNFINISHED and allocations.count() == 3
     assert [item.number for item in read_rounds(work)] == [1]
     resumed = make().allocate(base.number, longer, reason="이어 감", proposed_by="user")
     assert resumed.status is AttemptStatus.SUCCEEDED, resumed.error
     assert resumed.number == stopped and resumed.reason == "멈춘 학습"
-    assert allocations.count() == 2
+    assert allocations.count() == 3
+    assert allocations.read(older).status is AttemptStatus.UNFINISHED
+    assert resumed.experiment["rules_version"] == PORTFOLIO_RULES_VERSION
     training = resumed.result["allocation"]["training"]
     assert training["resumed_at"] == 2 and training["round_count"] == 3
     assert [item.number for item in read_rounds(work)] == [1, 2, 3]
+
+
+def test_rules_version_is_in_the_trial_ids(
+    make: Callable, experiment: Callable, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2층 규칙의 판이 전략 시도와 운용 시도의 ID에 들고 기록에 적힌다. 판이 없는 옛 기록은 판 1로
+    읽고 그대로 보이며, 같은 설정을 다시 부르면 새 시도가 생긴다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    setting = _setting()
+    now = AllocationTrial(number=1, experiment_id="a" * 64, setting=setting)
+    old = replace(now, rules_version=1)
+    assert now.rules_version == PORTFOLIO_RULES_VERSION == 2
+    assert now.id != old.id and now.to_document()["rules_version"] == 2
+    # 판 1은 판이 생기기 전과 같은 식으로 ID를 계산한다.
+    before = {"format": "roboframework.allocation-trial", "predictions": "a" * 64, "setting": setting.id}
+    assert old.id == hashlib.sha256(
+        json.dumps(before, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    choice = PORTFOLIOS["top"]
+    strategy = PortfolioTrial(number=1, experiment_id="a" * 64, choice=choice)
+    assert strategy.id != replace(strategy, rules_version=1).id
+    assert strategy.to_document()["rules_version"] == PORTFOLIO_RULES_VERSION
+    assert rules_version_of({"format": "roboframework.portfolio-trial"}) == 1
+    assert rules_version_of(strategy.to_document()) == 2
+    for wrong in (0, "2", True):
+        with pytest.raises(ValueError):
+            replace(strategy, rules_version=wrong)
+
+    # 옛 운용 시도: 판이 없는 기록을 만들고, 같은 설정으로 다시 부른다.
+    base = make().run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
+    assert base.status is AttemptStatus.SUCCEEDED, base.error
+    first = make().allocate(base.number, setting, reason="옛 판", proposed_by="user")
+    proposal_path = tmp_path / "allocations" / "000001" / "proposal.json"
+    proposal = json.loads(proposal_path.read_text(encoding="utf-8"))
+    del proposal["experiment"]["rules_version"]
+    proposal["experiment_id"] = replace(now, number=base.number, experiment_id=base.experiment_id, rules_version=1).id
+    proposal_path.write_text(json.dumps(proposal), encoding="utf-8")
+    allocations = ExperimentJournal(tmp_path / "allocations")
+    assert view_allocation(allocations.read(first.number), 1)["rules_version"] == 1
+    again = make().allocate(base.number, setting, reason="새 판", proposed_by="user")
+    assert again.number == 2 and allocations.count() == 2
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(make()._settings.to_json(), encoding="utf-8")
+    common = ["--journal-dir", str(tmp_path / "journal"), "--settings", str(settings_path)]
+    assert main(["allocations", *common]) == 0
+    listed = json.loads(capsys.readouterr().out)["attempts"]
+    assert [item["rules_version"] for item in listed] == [1, 2]

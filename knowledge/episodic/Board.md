@@ -4,12 +4,7 @@
 
 ## 맡긴 일
 
-### M2-T8 → backtest
-- 목표: 2층 규칙의 판을 전략 시도와 운용 시도의 ID에 넣어, 규칙이 바뀐 뒤의 결과를 새 시도로 센다(사용자 결정 E783). 옛 기록은 그대로 둔다.
-- 범위: backtest의 쓰는 곳 안에서 `Experiments.md`(5.3 전략 견주기, 5.5 운용 설정)를 먼저 고치고 `experiments/`와 그 테스트를 고친다. models 파일은 고치지 않는다.
-- 완료 조건: (1) `from roboframework.models import PORTFOLIO_RULES_VERSION`(지금 2, `Portfolio.md` 3.6)을 전략 시도(`compare-strategies`)와 운용 시도(`allocate`)의 ID 계산에 넣는다. 기록의 내용에도 판을 적어 사람이 볼 수 있게 한다. (2) 옛 기록(판이 없는 것)은 판 1로 읽고 그대로 보인다(`allocations`, 순위, 전략 견주기 목록이 깨지지 않음). 옛 시도를 같은 설정으로 다시 부르면 새 시도가 생긴다. (3) 끝나지 않은 GRPO 시도를 이어 가는 것(E770)은 같은 판일 때만이다. (4) 테스트: 판이 다르면 ID가 다름, 옛 기록 읽기, 판이 같은 이어 가기. (5) `projinit check`가 모두 통과한다. 진짜 `private/`에 시도를 더하지 않는다.
-- 평가: 간단
-- 참고: E776, E783, E787, `Portfolio.md` 3.6, `Experiments.md` 5.3·5.5.
+없음
 
 ## 공유 요약
 
