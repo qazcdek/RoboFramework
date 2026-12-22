@@ -279,6 +279,11 @@ def test_grpo_trains_saves_and_resumes(
         (folder / "rounds.jsonl").read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8"
     )
     shutil.copytree(folder / "policy", work / "policy")
+    # 씨앗은 ID에 들지 않아 같은 시도로 찾아지지만, 다른 씨앗으로는 이어 가지 않고 기록도 그대로 둔다.
+    with pytest.raises(ValueError, match="seed 5"):
+        make().allocate(base.number, replace(longer, seed=6), reason="다른 씨앗", proposed_by="user")
+    assert allocations.read(stopped).status is AttemptStatus.UNFINISHED and allocations.count() == 2
+    assert [item.number for item in read_rounds(work)] == [1]
     resumed = make().allocate(base.number, longer, reason="이어 감", proposed_by="user")
     assert resumed.status is AttemptStatus.SUCCEEDED, resumed.error
     assert resumed.number == stopped and resumed.reason == "멈춘 학습"

@@ -4,11 +4,7 @@
 
 ## 맡긴 일
 
-### M2-T8 → backtest
-- 목표: GRPO 학습 고리의 작은 보완 둘(사용자 결정 E770, 평가자 지적 E769).
-- 범위: backtest의 쓰는 곳 안에서 `Backtest.md` 6.15.2와 `Experiments.md` 5.5를 먼저 고치고 `backtest/allocation_training.py`, `experiments/grpo.py`와 그 테스트를 고친다. `Portfolio.md` 11.5의 6은 리드가 이미 고쳤다.
-- 완료 조건: (1) 바퀴마다 뽑는 포트폴리오 수를 max(2, ⌈n/2⌉)~n개로 한다(n=1이면 1개). 테스트: n=2이면 모든 바퀴에 둘 다 듦. (2) 바퀴 기록(`rounds.jsonl`)에 씨앗을 적고, 이어 갈 때 설정의 씨앗이 기록과 다르면 이어 가지 않고 분명한 오류로 멈춘다. 테스트 하나. (3) 기존 같은 씨앗·이어 가기 테스트가 그대로 통과한다. (4) `projinit check`가 모두 통과한다. 진짜 `private/`에 시도를 더하지 않는다.
-- 참고: E768, E769, E770, R49, `Portfolio.md` 11.5의 6·7.
+없음
 
 ## 공유 요약
 

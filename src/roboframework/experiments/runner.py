@@ -52,7 +52,7 @@ from roboframework.models.calibration import EVIDENCE
 
 from .allocation import AllocationSetting, AllocationTrial, line_document, summarize_allocation
 from .combination import load_members
-from .grpo import run_grpo_trial
+from .grpo import read_rounds, require_same_seed, run_grpo_trial
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .portfolio_choice import PortfolioChoice, PortfolioTrial
 from .prediction_file import DailyValues
@@ -394,6 +394,11 @@ class ExperimentRunner:
             else None
         )
         if stopped is not None:
+            # 씨앗은 ID에 들지 않는다. 다른 씨앗으로 배운 바퀴는 이어 가지 않고 기록을 그대로 둔다.
+            require_same_seed(
+                read_rounds(self._allocations.work_folder(stopped.number)),
+                0 if setting.seed is None else setting.seed,
+            )
             recorded = stopped.number
         else:
             recorded = self._allocations.begin(

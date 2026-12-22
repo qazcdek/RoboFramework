@@ -18,7 +18,7 @@ from roboframework.backtest import TrainingRound, should_stop, train_allocation
 
 def _round(number: int, score: float) -> TrainingRound:
     return TrainingRound(
-        number=number, start=date(2026, 1, 6), portfolios=("a",), decision_count=3, loss=0.1, kl=0.0,
+        number=number, seed=0, start=date(2026, 1, 6), portfolios=("a",), decision_count=3, loss=0.1, kl=0.0,
         entropy=1.0, clipped_share=0.0, reward=score, rule_reward=0.0, path_reward=0.0, seconds=0.5,
     )  # fmt: skip
 
@@ -40,6 +40,11 @@ def test_early_stop_and_round_documents() -> None:
     assert TrainingRound.from_document(item.to_document()) == item
     with pytest.raises(ValueError):
         TrainingRound.from_document({"number": 1})
+    # 씨앗이 없는 바퀴 기록은 이어 갈 수 없다.
+    document = item.to_document()
+    del document["seed"]
+    with pytest.raises(ValueError):
+        TrainingRound.from_document(document)
 
 
 def test_a_policy_is_required() -> None:

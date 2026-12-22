@@ -162,11 +162,25 @@ def read_rounds(folder: Path) -> tuple[TrainingRound, ...]:
     )
 
 
+def require_same_seed(rounds: Sequence[TrainingRound], seed: int) -> None:
+    """기록한 바퀴의 씨앗이 seed와 다르면 이어 가지 않도록 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    used = sorted({item.seed for item in rounds} - {seed})
+    if used:
+        raise ValueError(
+            f"the stopped GRPO trial was trained with seed {used[0]}, but the setting has seed {seed}; "
+            f"run it with seed {used[0]} to continue"
+        )
+
+
 def _resume(
     folder: Path, settings: Any, seed: int
 ) -> tuple[AllocationPolicy, tuple[TrainingRound, ...]]:
     """저장한 바퀴와 정책이 있으면 그것을, 없으면 씨앗으로 만든 새 정책을 낸다."""
     history = read_rounds(folder)
+    require_same_seed(history, seed)
     policy_folder = Path(folder) / POLICY_FOLDER
     if history and policy_folder.is_dir():
         files = {path.name: path.read_bytes() for path in policy_folder.iterdir() if path.is_file()}

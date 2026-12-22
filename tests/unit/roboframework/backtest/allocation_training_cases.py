@@ -137,6 +137,21 @@ class TestTraining:
         assert _train(data, specs, _policy(), history=whole) == whole
         with pytest.raises(ValueError, match="rounds"):
             _train(data, specs, _policy(), rounds=0)
+        # 다른 씨앗으로 배운 바퀴는 이어 가지 않는다.
+        with pytest.raises(ValueError, match="seed 7"):
+            _train(data, specs, AllocationPolicy.from_files(files, device="cpu"), history=(first,), seed=8)
+
+    def test_every_round_takes_at_least_two_portfolios(
+        self, market_data: Callable, strategy: Callable
+    ) -> None:
+        data, specs = _world(market_data, strategy)
+        two = specs[:2]
+        rounds = _train(data, two, _policy(), rounds=6)
+        assert all(sorted(item.portfolios) == ["down", "up"] for item in rounds)
+        assert all(item.seed == 7 for item in rounds)
+        # 셋이면 둘이나 셋이다. 하나뿐이면 그 하나다.
+        assert all(len(item.portfolios) >= 2 for item in _train(data, specs, _policy(), rounds=6))
+        assert all(item.portfolios == ("up",) for item in _train(data, specs[:1], _policy(), rounds=2))
 
     def test_learning_beats_the_first_policy(self, market_data: Callable, strategy: Callable) -> None:
         data, specs = _world(market_data, strategy)

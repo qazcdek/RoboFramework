@@ -47,6 +47,7 @@ class TrainingRound:
     """
 
     number: int
+    seed: int
     start: date
     portfolios: tuple[str, ...]
     decision_count: int
@@ -68,6 +69,7 @@ class TrainingRound:
         """rounds.jsonl의 한 줄."""
         return {
             "number": self.number,
+            "seed": self.seed,
             "start": self.start.isoformat(),
             "portfolios": list(self.portfolios),
             "decision_count": self.decision_count,
@@ -87,6 +89,7 @@ class TrainingRound:
         try:
             return cls(
                 number=int(document["number"]),
+                seed=int(document["seed"]),
                 start=date.fromisoformat(document["start"]),
                 portfolios=tuple(str(name) for name in document["portfolios"]),
                 decision_count=int(document["decision_count"]),
@@ -156,6 +159,9 @@ def train_allocation(
     history = tuple(history)
     if any(not isinstance(item, TrainingRound) for item in history):
         raise TypeError("history must hold TrainingRound")
+    other = sorted({item.seed for item in history} - {seed})
+    if other:
+        raise ValueError(f"the rounds so far used seed {other[0]}, not {seed}; they cannot be continued")
     if not isinstance(data, PastMarketData):
         raise TypeError("data must be PastMarketData that ends before the holdout")
     days = [day for day in data.trading_days() if start <= day <= end]
@@ -166,7 +172,9 @@ def train_allocation(
         number = len(done) + 1
         chance = random.Random(_seed(seed, "round", number))
         first = days[chance.randrange(min(rebalance_days, len(days) - 1))]
-        count = chance.randint(math.ceil(len(portfolios) / 2), len(portfolios))
+        # 하나만 뽑으면 "현금 대 그 하나"만 배워 흔들리므로 둘 이상을 뽑는다(E768, E770).
+        least = min(len(portfolios), max(2, math.ceil(len(portfolios) / 2)))
+        count = chance.randint(least, len(portfolios))
         chosen = chance.sample(list(portfolios), count)
         began = time.monotonic()
         policy.begin_round()
@@ -193,6 +201,7 @@ def train_allocation(
         lines = engine.run_days(0, len(engine.days) - 1)
         found = TrainingRound(
             number=number,
+            seed=seed,
             start=first,
             portfolios=tuple(spec.name for spec in chosen),
             decision_count=len(trainer.reports),
