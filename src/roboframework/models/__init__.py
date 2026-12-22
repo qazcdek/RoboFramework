@@ -101,6 +101,7 @@ from .portfolio import (
     TradingPolicyStrategy,
 )
 from .portfolio_strategies import (
+    PORTFOLIO_RULES_VERSION,
     CostAwareTopEqualStrategy,
     ForecastSizeWeightStrategy,
     LowVolatilityStrategy,
@@ -140,6 +141,7 @@ from .universe_return import UniverseReturnError, UniverseReturnFit
 from .values import Forecast, Observation, Prediction, TargetWeights
 
 __all__ = [
+    "PORTFOLIO_RULES_VERSION",
     "UNMEASURED_CONFIDENCE",
     "AcceleratedArchitecture",
     "AllocationDecision",

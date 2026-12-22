@@ -5,13 +5,11 @@
 ## 맡긴 일
 
 ### M2-T8 → backtest
-- 목표: models가 예측 포트폴리오의 매수 기준을 종목의 몫(그날 받은 예측의 평균을 뺀 값, `Portfolio.md` 3.5)으로 바꿔(E777, E779), 종목 하나만 예측하는 backtest 테스트가 깨졌다. 테스트 뜻은 그대로 두고 예측을 고친다.
-- 범위: `tests/unit/roboframework/backtest/test_portfolio_run.py`의 `TestPortfolioModelStrategy::test_empty_day_sells_everything`. 같은 이유로 깨지는 backtest·experiments 테스트가 더 있으면 함께 고친다. 제품 코드는 고치지 않는다(필요하면 보고).
-- 완료 조건: (1) 앞 날들의 예측에 예측이 더 낮은 종목을 더해(예: `{A: 0.01, B: -0.01}`) A의 종목의 몫이 비용을 넘게 하고, 빈 날 모두 파는 뜻은 그대로다. (2) 작업 트리에 models의 바뀐 파일(`Portfolio.md`, `models/portfolio_strategies.py`, `models/_portfolio_rules.py`, `models/__init__.py`, `test_portfolio.py`)이 함께 있는 상태로 `projinit check`가 모두 통과한다. models 파일은 고치지 않는다.
+- 목표: 2층 규칙의 판을 전략 시도와 운용 시도의 ID에 넣어, 규칙이 바뀐 뒤의 결과를 새 시도로 센다(사용자 결정 E783). 옛 기록은 그대로 둔다.
+- 범위: backtest의 쓰는 곳 안에서 `Experiments.md`(5.3 전략 견주기, 5.5 운용 설정)를 먼저 고치고 `experiments/`와 그 테스트를 고친다. models 파일은 고치지 않는다.
+- 완료 조건: (1) `from roboframework.models import PORTFOLIO_RULES_VERSION`(지금 2, `Portfolio.md` 3.6)을 전략 시도(`compare-strategies`)와 운용 시도(`allocate`)의 ID 계산에 넣는다. 기록의 내용에도 판을 적어 사람이 볼 수 있게 한다. (2) 옛 기록(판이 없는 것)은 판 1로 읽고 그대로 보인다(`allocations`, 순위, 전략 견주기 목록이 깨지지 않음). 옛 시도를 같은 설정으로 다시 부르면 새 시도가 생긴다. (3) 끝나지 않은 GRPO 시도를 이어 가는 것(E770)은 같은 판일 때만이다. (4) 테스트: 판이 다르면 ID가 다름, 옛 기록 읽기, 판이 같은 이어 가기. (5) `projinit check`가 모두 통과한다. 진짜 `private/`에 시도를 더하지 않는다.
 - 평가: 간단
-- 참고: E777, E779, `Portfolio.md` 3.5.
-
-없음
+- 참고: E776, E783, E787, `Portfolio.md` 3.6, `Experiments.md` 5.3·5.5.
 
 ## 공유 요약
 

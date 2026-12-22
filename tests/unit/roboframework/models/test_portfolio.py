@@ -16,6 +16,7 @@ import pytest
 from roboframework.features import VOLATILITY_FEATURE, risk_premium_name
 from roboframework.market import AssetClass, Currency, Instrument, Market
 from roboframework.models import (
+    PORTFOLIO_RULES_VERSION,
     ChoiceHyperparameter,
     CostAwareTopEqualStrategy,
     DecisionReason,
@@ -851,3 +852,18 @@ class TestSpeed:
                 break
         assert moving == {}
 
+
+
+def test_rules_version_is_exported_and_in_the_manifests() -> None:
+    """2층 규칙의 판은 2이고, 기본 제공 전략의 설명서 판과 같다.
+
+    @doc: knowledge/semantic/design/Portfolio.md#36-2층-규칙의-판
+    """
+    import roboframework.models as models
+
+    assert PORTFOLIO_RULES_VERSION == 2
+    assert "PORTFOLIO_RULES_VERSION" in models.__all__
+    for strategy in (
+        _top(), LowVolatilityStrategy(), MarketWideStrategy(), ForecastSizeWeightStrategy()
+    ):
+        assert strategy.manifest.version == "2.0.0"

@@ -34,6 +34,12 @@ from .portfolio import PortfolioDecision, PortfolioInputs, PortfolioStrategy
 _BAND_PARAMETERS = (REBALANCE, BAND_UPPER, BAND_LOWER, SPEED)
 
 
+# 2층 규칙의 판(3.6). 같은 설정과 입력에서 전략의 결정이 바뀌는 변경이면 1 올린다.
+# 1: 예측 그대로로 판단, 2: 시장의 몫을 뺀 종목의 몫으로 판단(E777, E783). 설명서의 version은 "<판>.0.0"이다.
+# @doc: knowledge/semantic/design/Portfolio.md#36-2층-규칙의-판
+PORTFOLIO_RULES_VERSION = 2
+
+
 def _require_count(value: object, name: str) -> int:
     # bool은 int의 하위 클래스라서 따로 막아야 참·거짓이 수로 섞이지 않는다.
     if isinstance(value, bool) or not isinstance(value, int):
@@ -49,7 +55,7 @@ def _manifest(
     holding = timedelta(days=calendar_days(horizon_days))
     return ModelManifest(
         name=name,
-        version="1.0.0",
+        version=f"{PORTFOLIO_RULES_VERSION}.0.0",
         kind=ModelKind.POLICY,
         features=features,
         prediction_name=risk_premium_name(horizon_days),
