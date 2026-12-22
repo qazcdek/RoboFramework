@@ -2706,3 +2706,23 @@
   - 날짜: 2026-12-22
   - 작업: M2-T14
   - 주체: 리드 → connectors
+- E758 보고: M2-T8 models가 3층 순서 4의 models 몫을 만들었다. 숫자 묶음 `allocation_state`(포트폴리오마다 101, 전체 10), 정책 `AllocationPolicy`(같은 32×32 망, 가우스 점수와 softmax, 하이퍼파라미터 머리), `sample_group`, `GrpoRule`, `GroupOutcome`과 `update`(클립·KL·엔트로피, 가치망 없음), 저장 `policy.json`·`weights.safetensors`. 어드밴티지는 설계 11.5대로 (보상 − 평균) ÷ 표준편차(G+2개)로 했다. `projinit check`는 backtest가 만드는 중인 파일의 포인터만 실패해 막힘으로 올렸다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: models → 리드
+- E759 보고: 평가자가 M2-T8 models의 3층 순서 4 models 몫(숫자 묶음, GRPO 정책과 갱신, 저장)을 수락 권고했다. `projinit check`는 모두 통과했다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: evaluator → 리드
+- E760 사용자 결정: GRPO 정책의 공개 모양(`allocation_state`, `AllocationPolicy`, `GrpoSettings`, `PolicySample`, `GroupOutcome`, `UpdateReport`, `GrpoRule`)과 저장 구조(`policy.json`, `weights.safetensors`)를 확정한다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: 사용자 → 리드
+- E761 수락: M2-T8 models의 3층 순서 4 models 몫.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: 리드 → models
+- E762 보고: backtest가 M2-T14의 `allocate_shares` 잇기와 `equity`·`weights` 캐시(가짜 시세 2.638 → 2.170 ms/포트폴리오·일, 약 −18%)와 I64의 실험 쪽 비교용 알파 넘기기(`reference_definitions`, `proposal.json`의 `references`, `result.references`, `uncomputed_references`)를 마쳤다. `projinit check`는 모두 통과했다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T14
+  - 주체: backtest → 리드

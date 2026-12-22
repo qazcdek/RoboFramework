@@ -536,11 +536,12 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 | [TestLowVolatility](../../../tests/unit/roboframework/models/test_portfolio.py#TestLowVolatility), [TestMarketWide](../../../tests/unit/roboframework/models/test_portfolio.py#TestMarketWide), [TestForecastSizeWeight](../../../tests/unit/roboframework/models/test_portfolio.py#TestForecastSizeWeight) | [5.2](#52-저변동성), [5.3](#53-시장-전체), [5.4](#54-예측-크기에-따른-비중)의 전략 |
 | [TestSpeed](../../../tests/unit/roboframework/models/test_portfolio.py#TestSpeed) | [4](#4-목표로-조금씩-옮기기), [4.1](#41-옮기는-중인-종목): 나흘의 예 그대로, 가장 작은 걸음과 남은 차이가 작을 때 한 번에 감, 기본 속도 1이 지금과 같음, 무작위 여러 날에서 옮기는 일이 끝남 |
 | [TestPublicChecks](../../../tests/unit/roboframework/models/test_portfolio.py#TestPublicChecks) | [2.4](#24-공개-메서드와-검사)의 입력·결과 검사, 예외 감싸기, 옛 정책을 감싼 전략 |
+| [models/test_allocation_policy](../../../tests/unit/roboframework/models/test_allocation_policy.py) | [11.11](#1111-숫자-묶음과-정책의-코드): 숫자 묶음의 길이와 없음 표시, 크기 맞춤, 깎은 평균, 나눠 맡긴 것과의 상관, 이름과 자리를 바꿔도 같은 묶음. PyTorch는 새 프로세스에서([allocation_policy_cases](../../../tests/unit/roboframework/models/allocation_policy_cases.py)의 [TestPolicy](../../../tests/unit/roboframework/models/allocation_policy_cases.py#TestPolicy), [TestFiles](../../../tests/unit/roboframework/models/allocation_policy_cases.py#TestFiles)): 합성 그룹에서 보상이 높은 배분의 확률이 오름, 이름과 자리를 바꿔도 같은 결정, 같은 씨앗에 같은 그룹, 그룹의 절반만 하이퍼파라미터를 뽑음, 잠긴 포트폴리오는 그대로, 어드밴티지, 저장 왕복, GrpoRule |
 | [models/test_allocation_layer](../../../tests/unit/roboframework/models/test_allocation_layer.py) | [11.1](#111-받는-것)~[11.3](#113-단순한-규칙-둘): 입력과 결정의 값 검사(합이 정확히 1, 밝히지 않은 이름), 같은 비중과 변동성 반비례(모르는 변동성은 같은 몫, 고른 뒤가 짧으면 고르기 전의 변동성), 무작위 여러 경우에 합이 1이고 현금이 음수가 아님, 이름과 자리를 바꿔도 같은 결정, 하이퍼파라미터를 채움·가림·잠금 |
 
 ## 11. 운용 층
 
-[1절](#1-세-층의-그림)의 3층이다. 여러 포트폴리오와 현금에 돈을 나누고, 포트폴리오마다 하이퍼파라미터의 값을 고른다(S34, E538). [7절](#7-강화학습이-명세를-읽는-얼개)의 얼개를 구체로 적는다. [11.9](#119-만드는-순서와-역할)의 순서 1 가운데 값과 단순한 규칙 둘은 만들었다([roboframework.models.allocation_layer](../../../src/roboframework/models/allocation_layer.py)). 나머지는 설계만 있다. 링크가 없는 이름은 권장 안이며, [11.9](#119-만드는-순서와-역할)의 순서로 나눠 만든다. 잠정으로 정한 것은 [11.10](#1110-잠정으로-정한-것)에 모았다.
+[1절](#1-세-층의-그림)의 3층이다. 여러 포트폴리오와 현금에 돈을 나누고, 포트폴리오마다 하이퍼파라미터의 값을 고른다(S34, E538). [7절](#7-강화학습이-명세를-읽는-얼개)의 얼개를 구체로 적는다. [11.9](#119-만드는-순서와-역할)의 순서 1 가운데 값과 단순한 규칙 둘은 만들었다([roboframework.models.allocation_layer](../../../src/roboframework/models/allocation_layer.py)). 순서 4의 models 몫(숫자 묶음, GRPO 정책과 갱신)도 만들었다([11.11](#1111-숫자-묶음과-정책의-코드)). 나머지는 설계만 있다. 링크가 없는 이름은 권장 안이며, [11.9](#119-만드는-순서와-역할)의 순서로 나눠 만든다. 잠정으로 정한 것은 [11.10](#1110-잠정으로-정한-것)에 모았다.
 
 ```text
 날마다(장이 끝난 뒤)
@@ -575,12 +576,13 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 | 고른 뒤의 성적(`after_choice`의 `recent_60`과 `all`) | `net_return.kept_mean`, `net_return.error`, `market_adjusted.kept_mean`, `volatility`, `annual_cost`, `annual_turnover`, `max_drawdown`, `rank_correlation.mean`과 `error`, `ln(1 + day_count)` |
 | 고르기 전의 성적(`before_choice.all`) | 위와 같되 [11.5](#115-강화학습)의 깎은 평균으로 다시 만든 것 |
 | 전망(`outlook`) | `premium_per_day`, `error_per_day`, `kept_periods`. 예측을 쓰지 않으면 0과 "없음" |
-| 놀람 | 최근 20거래일 동안 날마다 `실제 net_return − 그 전날의 outlook.premium_per_day`의 평균과, 그 표본 표준편차. 예측이 실제보다 얼마나 낙관적이었는지를 알려 준다. **상태로만 쓰고 보상이나 기준에는 쓰지 않는다**([11.5](#115-강화학습)). 예측을 쓰지 않으면 0과 "없음" |
+| 놀람 | 최근 20거래일 동안 날마다 `실제 net_return − 그 전날의 outlook.premium_per_day`의 평균과, 그 표본 표준편차. 예측이 실제보다 얼마나 낙관적이었는지를 알려 준다. **상태로만 쓰고 보상이나 기준에는 쓰지 않는다**([11.5](#115-강화학습)). 모르면(예측을 쓰지 않거나 날이 모자라면) `PortfolioInput.surprise`가 `None`이고, 숫자 묶음에는 0과 "없음"으로 든다. |
 | 그 밖 | `is_new`, `ln(trial_count)`, `holdings.stock_share`, `holdings.count`의 로그, `holdings.largest_weight`, 지금 맡긴 비중, **지금 나눠 맡긴 것 전체와의 상관**(7절의 3. 명세의 `correlations`와 맡긴 비중으로 계산한다) |
 | 하이퍼파라미터 | 밝힌 이름마다 지금 값. 선택이면 선택지마다 0/1, 구간이면 `(값 − low) ÷ (high − low)`. 밝히지 않은 이름은 0과 가림 표시 |
 
 - 순위 상관, L(`kept_periods`), 전망 오차, 고른 날은 명세에 참으로 들어 있다(E719).
 - 포트폴리오의 이름, 자리, 전략의 이름, 실험 ID는 넣지 않는다(7절의 1).
+- 숫자 묶음의 정확한 자리와 크기 맞춤은 [11.11](#1111-숫자-묶음과-정책의-코드)에 있다.
 
 ### 11.2 내는 것
 
@@ -665,7 +667,7 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 | 그룹 하나의 경사 단계 | 4번, Adam, 학습률 3×10⁻⁴ | 같은 그룹을 몇 번 쓰되 `ε`로 막는다. |
 | 바퀴 | 50번, 결과가 앞 10바퀴보다 나아지지 않으면 일찍 멈춤 | 학습 구간 안에서만 잰다. |
 
-**계산량 어림.** 학습 구간 600거래일이면 결정 시점은 120개다. 포트폴리오가 10개이면 한 그룹은 `18 × 10 × 5 = 900` 포트폴리오·일의 백테스트다. 예측은 미리 낸 것을 쓰므로 전략과 자금 배분만 다시 돈다. 포트폴리오·일 하나에 1밀리초(Rust로 옮긴 [백테스트](Native.md) 기준의 어림, 아직 재지 않음)면 그룹 하나에 약 1초, 한 바퀴에 약 2분, 50바퀴에 약 2시간이다. Python만이면 몇 배다. 정책의 계산(수만 개의 숫자)은 GPU에서 무시할 만하고, 시간은 거의 모두 백테스트다. 그래서 그룹의 G개는 프로세스 여럿에 나눠 돌린다.
+**계산량 어림.** 학습 구간 600거래일이면 결정 시점은 120개다. 포트폴리오가 10개이면 한 그룹은 `18 × 10 × 5 = 900` 포트폴리오·일의 백테스트다. 예측은 미리 낸 것을 쓰므로 전략과 자금 배분만 다시 돈다. 실제 시세로 잰 값은 포트폴리오 셋의 그룹 하나(`18 × 3 × 5 = 270` 포트폴리오·일)가 1.49초, 포트폴리오·일 하나에 약 5.5밀리초다(E740, 아직 Python). 그러면 포트폴리오 10개의 그룹 하나에 약 5초, 한 바퀴에 약 10분, 50바퀴에 약 8시간이다. 그룹의 18개를 프로세스 여럿에 나누면 그 수만큼 줄고, 남은 느린 계산을 Rust로 옮기는 일(M2-T14, [Native](Native.md))이 더 줄인다. 정책의 계산(수만 개의 숫자)은 GPU에서 무시할 만하고, 시간은 거의 모두 백테스트다. 그래서 그룹의 G개는 프로세스 여럿에 나눠 돌린다.
 
 **학습 자료**(7절의 1~4):
 
@@ -703,7 +705,7 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 | 1 | `AllocationInputs`, `AllocationDecision`, 추상 클래스 `AllocationRule`(`decide(inputs) -> AllocationDecision`, 입력·결과 검사), `EqualWeightRule`, `InverseVolatilityRule`(**만듦**). 명세를 숫자 묶음으로 바꾸는 함수(강화학습과 함께 만듦) | models |
 | 2 | 여러 포트폴리오를 맡긴 비중으로 함께 굴리는 백테스트: 계좌의 목표 합치기, 반대 매매 지우기(11.7), 바꾸는 주기, 계좌의 줄(실제 비용과 아낀 비용), 날마다의 명세 역사(그날까지의 줄로 다시 만든 명세) | backtest |
 | 3 | 운용 시도 기록, 규칙 둘을 같은 포트폴리오들로 견주는 명령 | experiments |
-| 4 | 강화학습: 정책(비중만, 하이퍼파라미터 머리는 끔), 학습 자료의 깎기, GRPO 학습, 저장과 읽기. 11.3의 비교 | models(정책과 학습), backtest(결정 시점의 상태를 저장해 두고 조합마다 다음 결정까지 다시 돌리는 일, 그룹을 프로세스 여럿에 나눔) |
+| 4 | 강화학습: 정책(비중만, 하이퍼파라미터 머리는 끔), 학습 자료의 깎기, GRPO 학습, 저장과 읽기. 11.3의 비교. models 몫(숫자 묶음, 정책, 갱신, 저장과 읽기, 머리를 켜는 스위치)은 **만듦**([11.11](#1111-숫자-묶음과-정책의-코드)) | models(정책과 학습), backtest(결정 시점의 상태를 저장해 두고 조합마다 다음 결정까지 다시 돌리는 일, 그룹을 프로세스 여럿에 나눔) |
 | 5 | 하이퍼파라미터 머리 켜기(그룹의 절반이 하이퍼파라미터도 뽑음) | models, backtest |
 | 6 | 운용 층의 홀드아웃 평가(사용자가 고른 것만) | backtest, experiments |
 
@@ -727,7 +729,51 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 | 알고리즘은 GRPO: 결정 시점마다 G개를 다음 결정까지 백테스트로 돌려 그룹 평균과 표준편차로 어드밴티지, 가치 네트워크 없음(E723) | PPO(가치 네트워크) | 사용자 결정. 우리 매매가 가격을 바꾸지 않아 같은 상태에서 정확히 다시 돌릴 수 있으므로, 배워야 하는 가치 네트워크 대신 실제로 돌린 이웃이 기준이 된다. |
 | 그룹에 단순 규칙 둘을 넣어 기준에 포함하되 경사에는 넣지 않음 | 정책의 G개만 | 정책이 규칙보다 나은 쪽으로 움직이게 한다(E723). |
 | 예측된 기대수익은 기준으로 쓰지 않고, 예측 대비 실제의 놀람은 상태로만 씀 | 예측을 기준으로 | 비관적인 예측을 고르는 쪽으로 치우친다(E723). |
-| `G` 16, `ε` 0.2, `β` 0.02(기준 정책은 앞 바퀴), 엔트로피 0.01, 그룹마다 경사 4번, 50바퀴 | 다른 값 | 11.5의 권장 값 표. 계산량은 50바퀴에 약 2시간(어림, Rust 백테스트 기준)이다. |
+| `G` 16, `ε` 0.2, `β` 0.02(기준 정책은 앞 바퀴), 엔트로피 0.01, 그룹마다 경사 4번, 50바퀴 | 다른 값 | 11.5의 권장 값 표. 계산량은 포트폴리오 10개, 50바퀴에 약 8시간(E740의 실제 값으로 어림, 프로세스 하나)이다. |
 | 작은 신경망(32×32), 보상의 지평은 다음 결정까지(5거래일) | 지평을 늘림 | 지평을 늘리면 그룹 하나의 계산이 그만큼 커진다. 뒤의 영향은 다음 결정의 그룹이 다룬다. |
 | 운용 시도는 실험의 시도와 따로 센다 | 함께 셈(전략 시도처럼, E563) | 고르는 대상이 다르다. 전략 시도는 모델 순위의 성적을 바꾸지만 운용 시도는 모델·전략의 순위를 바꾸지 않는다(11.6). 함께 세면 실험의 우연 기준이 운용 시도로 흔들린다. |
 | 시장 상태는 지수 변동성, 장기 추세, 평균 상관 셋 | 장세 지표 아홉 | 상태가 클수록 몇 번 안 되는 시장 상황을 외우기 쉽다(7절). |
+
+### 11.11 숫자 묶음과 정책의 코드
+
+[11.9](#119-만드는-순서와-역할)의 순서 4 가운데 models 몫이다(E723, E726). 숫자 묶음은 [roboframework.models.allocation_state](../../../src/roboframework/models/allocation_state.py)(표준 라이브러리만), 정책과 갱신은 [roboframework.models.allocation_policy](../../../src/roboframework/models/allocation_policy.py)(PyTorch, 작은 CNN과 같은 선택 묶음)에 있다. 백테스트에서 그룹을 다시 돌려 보상을 내는 학습 고리는 backtest가 잇는다.
+
+**숫자 묶음** [allocation_state](../../../src/roboframework/models/allocation_state.py#allocation_state)`(inputs: AllocationInputs) -> AllocationState`
+
+- [AllocationState](../../../src/roboframework/models/allocation_state.py#AllocationState)`(names, portfolios, overall)`: `portfolios`는 포트폴리오마다의 숫자 묶음(모두 같은 길이 `PORTFOLIO_SIZE`), `names`는 그 묶음의 포트폴리오 이름이다. 순서는 **묶음의 숫자로 정한다**(사전순). 그래서 이름이나 넘긴 자리를 바꿔도 같은 묶음이 같은 자리에 온다. 이름은 결정을 돌려줄 때만 쓴다. `overall`은 모두에 하나인 숫자 묶음(`OVERALL_SIZE`)이다.
+- 값 하나는 숫자 둘이다: 값(없으면 0)과 "없음" 표시(없으면 1, 있으면 0). 숫자가 아니거나 유한하지 않은 값, `bool`도 없음으로 본다.
+- 크기 맞춤: 하루 평균과 그 오차(`kept_mean`, `error`, `premium_per_day`, `error_per_day`, 놀람)는 × 252, 하루 변동성은 × √252, 연 회전율은 `ln(1 + x)`, 날 수와 시도 수와 종목 수는 `ln(1 + x)`, 무위험은 × 252, 잠긴 날은 ÷ 20이다. 나머지(비용, 최대 하락, 순위 상관, 비중, 상관, 시장 상태)는 그대로다.
+
+| 포트폴리오마다의 묶음 | 값 |
+| --- | --- |
+| 성적 셋 | `after_choice.recent_60`, `after_choice.all`, `before_choice.all`마다: `net_return.kept_mean`, `net_return.error`, `market_adjusted.kept_mean`, `volatility`, `annual_cost`, `annual_turnover`, `max_drawdown`, `rank_correlation.mean`, `rank_correlation.error`, `day_count`. `before_choice.all`의 두 `kept_mean` 자리에는 `mean`을 [11.5](#115-강화학습)의 학습 자료 1대로 깎은 값 `shaved_mean(mean, error, trial_count)`를 넣는다. |
+| 전망 | `outlook`의 `premium_per_day`, `error_per_day`, `kept_periods` |
+| 놀람 | `surprise`의 평균과 표준편차 |
+| 그 밖 | `is_new`, `trial_count`, `holdings.stock_share`, `holdings.count`, `holdings.largest_weight`, 지금 맡긴 비중, 나눠 맡긴 것과의 상관, `settings_locked_days` |
+| 하이퍼파라미터 | 공용 어휘 여섯([2.5](#25-하이퍼파라미터))마다 가림 표시(밝히지 않았으면 1)와 지금 값: 선택은 어휘의 선택지마다 0/1, 구간은 `(값 − low) ÷ (high − low)`(밝힌 `low`, `high`). 어휘 밖의 이름은 묶음에 들지 않고 정책이 고르지도 않는다. |
+
+- **나눠 맡긴 것과의 상관**: 명세의 `correlations`에서 다른 포트폴리오(그 명세의 `portfolio` ID로 찾음)와의 상관을 그 포트폴리오의 맡긴 비중으로 평균한 것. 아는 상관이 없거나 그 비중의 합이 0이면 없음이다.
+- **깎은 평균** [shaved_mean](../../../src/roboframework/models/allocation_state.py#shaved_mean)`(mean, error, trials)`: 평균이 0 이하이면 그대로, 양수이면 `max(0, 평균 − 오차 × √(2 ln 시도 수))`. 시도 수가 1 이하이거나 오차를 모르면 깎지 않는다.
+- `overall`: 시장 상태 셋(값과 없음), 무위험 수익률, 현금 비중, 포트폴리오 수의 `ln`, 계좌의 왕복 비용(`costs.round_trip`). 지난번 비중을 정한 뒤의 날 수는 결정이 5거래일마다라 넣지 않는다.
+
+**정책** [AllocationPolicy](../../../src/roboframework/models/allocation_policy.py#AllocationPolicy)`(settings=GrpoSettings(), *, seed=0, device=None)`
+
+- 망: 포트폴리오마다 같은 읽는 망 `φ`(묶음 → 32 → 32, tanh). 맥락 `c = [φ의 평균, φ의 최댓값, overall]`. 비중 점수 `g([φ_k, c])`(→ 32 → 1), 현금 점수 `h(c)`(→ 32 → 1), 잡음의 크기 `log σ`(숫자 하나, 처음 0). 하이퍼파라미터 머리: `[φ_k, c]` → 32를 함께 쓰고 이름마다 선형 층 하나가 선택지 점수를 낸다.
+- **배분안의 분포**: `z = [점수_1 … 점수_n, 점수_현금] + 잡음`, 잡음은 칸마다 `N(0, σ²)`. 비중은 `softmax(z)`이고 [AllocationDecision.from_shares](#112-내는-것)로 소수 여섯째 자리에서 내린다. 뽑힌 배분의 로그 확률은 `z`의 정규분포 밀도의 로그 합이다(`z`가 행동이고 비중은 그것의 함수다).
+- **하이퍼파라미터의 분포**: 포트폴리오와 밝힌 어휘 이름마다 선택지 점수의 범주 분포. 선택지는 선택이면 밝힌 선택지, 구간이면 다섯 칸(`low`, 25%, 50%, 75%, `high`)과 기본값(같은 값은 한 번만). `settings_locked_days`가 0이 아니면 머리를 가린다.
+- **그룹 뽑기** `sample_group(inputs, *, seed) -> tuple[PolicySample, ...]`: `G`개를 뽑는다. `choose_settings`가 참이면 뒤의 `G // 2`개가 하이퍼파라미터도 뽑고 앞의 것은 지금 값이다. 거짓이면(순서 4의 처음) 모두 지금 값이다. 같은 입력, 같은 정책, 같은 씨앗이면 같은 그룹이다. [PolicySample](../../../src/roboframework/models/allocation_policy.py#PolicySample)은 `inputs`, `decision`(`AllocationDecision`), `logits`(`z`, 묶음의 순서에 현금이 끝), `choices`(포트폴리오 이름, 하이퍼파라미터 이름, 선택지 번호), `chooses_settings`, `log_prob`(뽑을 때의 정책)이다.
+- **가장 그럴듯한 배분** `most_likely(inputs) -> AllocationDecision`: 잡음 없이 `softmax(점수)`, 하이퍼파라미터는 머리를 켰으면 점수가 가장 큰 선택지, 아니면 지금 값.
+- [GrpoRule](../../../src/roboframework/models/allocation_policy.py#GrpoRule)`(policy)`: `AllocationRule`을 이어받아 결정할 때 `most_likely`를 낸다. 이름은 `grpo`다.
+
+**갱신** `update(groups: Sequence[GroupOutcome]) -> UpdateReport`
+
+- [GroupOutcome](../../../src/roboframework/models/allocation_policy.py#GroupOutcome)`(samples, rewards, rule_rewards)`: 한 결정 시점의 정책이 뽑은 것과 그 보상(같은 순서), 단순 규칙 둘의 보상. 보상은 부르는 쪽이 11.5대로 다음 결정까지 백테스트로 잰다.
+- 어드밴티지 `A_i = (r_i − 평균) ÷ 표준편차`, 평균과 표준편차(모표준편차)는 규칙을 포함한 `G + 2`개로 잰다(E723). 표준편차가 0이면 모두 0이다. 규칙은 기준에만 든다.
+- 손실 = `−평균_i min(ρ_i A_i, clip(ρ_i, 1 − ε, 1 + ε) A_i) + β × KL(정책 ‖ 기준 정책) − 엔트로피 계수 × 엔트로피`. `ρ_i = exp(log π(z_i, 고른 값) − log_prob_i)`. 하이퍼파라미터를 뽑지 않은 것은 그 머리의 확률이 들지 않는다. KL과 엔트로피는 그룹의 상태에서 정확히 계산한다(정규분포끼리, 범주끼리).
+- 그룹 묶음마다 `steps`번(기본 4) Adam(학습률 3×10⁻⁴)으로 내린다. 기준 정책은 `begin_round()`를 부를 때의 정책이다(처음은 처음 정책). [UpdateReport](../../../src/roboframework/models/allocation_policy.py#UpdateReport)는 마지막 단계의 `loss`, `kl`, `entropy`, `clipped_share`(잘린 것의 비율)다.
+- [GrpoSettings](../../../src/roboframework/models/allocation_policy.py#GrpoSettings)`(group_size=16, clip=0.2, kl=0.02, entropy=0.01, steps=4, learning_rate=3e-4, hidden=32, choose_settings=False)`: 11.5의 권장 값. 운용 시도의 설정에 든다(11.6).
+
+**저장과 읽기** `to_files() -> Mapping[str, bytes]`, `AllocationPolicy.from_files(files, *, device=None)`: `policy.json`(형식 버전, 설정, 묶음의 크기와 어휘, PyTorch 버전)과 `weights.safetensors`(배정밀도. 읽은 정책이 저장한 정책과 같은 결정을 내게 한다). 읽으면 기준 정책은 읽은 정책이고, Adam의 상태는 새로 시작한다. 모양이 맞지 않거나 숫자가 유한하지 않으면 `ValueError`다.
+
+- 장치는 [choose_device](Models.md#128-장치-선택)로 고른다(GPU가 있으면 씀). 계산은 Mac GPU가 아니면 배정밀도다. 숫자가 수만 개라 CPU로도 충분하다.
+- PyTorch가 없어도 패키지는 가져올 수 있고, 정책을 만들 때 `ImportError`다.

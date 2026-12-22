@@ -1,0 +1,175 @@
+"""PyTorch를 가져오는 GRPO 정책 테스트. 이름이 test_로 시작하지 않아 test_allocation_policy가 새 프로세스에서만 돌린다.
+
+@doc: knowledge/semantic/design/Portfolio.md#1111-숫자-묶음과-정책의-코드
+"""
+
+from decimal import Decimal
+
+import pytest
+
+from roboframework.models import (
+    AllocationPolicy,
+    GroupOutcome,
+    GrpoRule,
+    GrpoSettings,
+    ModelError,
+)
+from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE
+
+from .test_allocation_policy import inputs
+
+
+
+def _policy(**changes: object) -> AllocationPolicy:
+    return AllocationPolicy(GrpoSettings(**changes), seed=3, device="cpu")  # type: ignore[arg-type]
+
+
+class TestPolicy:
+    """정책: 뽑기, 가장 그럴듯한 배분, 이름과 자리, 하이퍼파라미터 머리.
+
+    @doc: knowledge/semantic/design/Portfolio.md#1111-숫자-묶음과-정책의-코드
+    """
+
+    def test_group_is_valid_and_repeatable(self) -> None:
+        policy = _policy()
+        group = policy.sample_group(inputs(), seed=5)
+        assert len(group) == 16
+        assert group == policy.sample_group(inputs(), seed=5)
+        assert group != policy.sample_group(inputs(), seed=6)
+        for sample in group:
+            assert sum(sample.decision.weights.values(), sample.decision.cash) == 1
+            assert len(sample.logits) == 4 and not sample.chooses_settings and sample.choices == ()
+
+    def test_names_and_places_do_not_matter(self) -> None:
+        policy = _policy(choose_settings=True)
+        first, other = inputs(), inputs(("x", "y", "z"), (2, 0, 1))
+        rename = {"a": "x", "b": "y", "c": "z"}
+        one, two = policy.most_likely(first), policy.most_likely(other)
+        assert {rename[name]: value for name, value in one.weights.items()} == dict(two.weights)
+        assert one.cash == two.cash
+        assert {rename[name]: dict(value) for name, value in one.settings.items()} == {
+            name: dict(value) for name, value in two.settings.items()
+        }
+        for a, b in zip(policy.sample_group(first, seed=1), policy.sample_group(other, seed=1), strict=True):
+            assert {rename[name]: value for name, value in a.decision.weights.items()} == dict(
+                b.decision.weights
+            )
+            assert a.log_prob == pytest.approx(b.log_prob)
+
+    def test_half_of_the_group_chooses_settings(self) -> None:
+        policy = _policy(choose_settings=True)
+        group = policy.sample_group(inputs(), seed=2)
+        assert [sample.chooses_settings for sample in group] == [False] * 8 + [True] * 8
+        for sample in group:
+            if not sample.chooses_settings:
+                assert sample.choices == () and dict(sample.decision.settings) == {}
+                continue
+            # 잠긴 b와 하이퍼파라미터를 밝히지 않은 c는 고르지 않는다.
+            assert {(name, word) for name, word, _ in sample.choices} == {
+                ("a", "rebalance"),
+                ("a", "speed"),
+            }
+            settings = sample.decision.settings["a"]
+            assert settings["rebalance"] in ("never", "band", "always")
+            assert settings["speed"] in (0.05, 0.2875, 0.525, 0.7625, 1.0)
+        # 결정의 검사(잠금 포함)를 통과한다.
+        assert GrpoRule(policy).decide(inputs()).settings["b"] == {"band_upper": 2.0}
+
+    def test_better_allocation_becomes_more_likely(self) -> None:
+        """보상이 a의 비중인 합성 그룹을 거듭하면 a에 많이 주는 배분이 더 자주 뽑힌다."""
+        policy = _policy(learning_rate=0.01)
+        given = inputs()
+        before = policy.most_likely(given)
+        start = _share_of_a(policy, given)
+        for round_number in range(25):
+            policy.begin_round()
+            group = policy.sample_group(given, seed=round_number)
+            rewards = tuple(float(sample.decision.weights["a"]) for sample in group)
+            report = policy.update(
+                [GroupOutcome(samples=group, rewards=rewards, rule_rewards=(0.2, 0.25))]
+            )
+            assert report.kl >= 0
+        after = policy.most_likely(given)
+        assert after.weights["a"] > before.weights["a"] + Decimal("0.1")
+        # 같은 씨앗으로 뽑은 그룹에서 a의 비중이 0.5를 넘는 것이 늘어난다.
+        assert _share_of_a(policy, given) > start + 0.2
+
+    def test_equal_rewards_move_nothing_but_the_spread(self) -> None:
+        policy = _policy(entropy=0.0, kl=0.0)
+        given = inputs()
+        before = policy.most_likely(given)
+        group = policy.sample_group(given, seed=1)
+        report = policy.update([GroupOutcome(samples=group, rewards=(1.0,) * 16, rule_rewards=(1.0, 1.0))])
+        assert report.loss == pytest.approx(0.0)
+        assert policy.most_likely(given) == before
+
+    def test_rejects(self) -> None:
+        policy = _policy()
+        group = policy.sample_group(inputs(), seed=1)
+        mixed = (*group[:2], *policy.sample_group(inputs(("x", "y", "z")), seed=1)[:1])
+        with pytest.raises(ValueError):
+            policy.update([GroupOutcome(samples=mixed, rewards=(0.0, 0.0, 0.0), rule_rewards=())])
+        with pytest.raises(TypeError):
+            policy.update([])
+        with pytest.raises(TypeError):
+            policy.sample_group(inputs(), seed=True)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            GrpoRule("policy")  # type: ignore[arg-type]
+
+
+class TestFiles:
+    """저장과 읽기.
+
+    @doc: knowledge/semantic/design/Portfolio.md#1111-숫자-묶음과-정책의-코드
+    """
+
+    def test_round_trip(self) -> None:
+        policy = _policy(choose_settings=True, learning_rate=0.01)
+        given = inputs()
+        group = policy.sample_group(given, seed=4)
+        policy.update([GroupOutcome(samples=group, rewards=tuple(range(16)), rule_rewards=(0.0, 1.0))])
+        files = policy.to_files()
+        loaded = AllocationPolicy.from_files(files, device="cpu")
+        assert loaded.settings == policy.settings
+        assert loaded.most_likely(given) == policy.most_likely(given)
+        assert loaded.sample_group(given, seed=8) == policy.sample_group(given, seed=8)
+        assert GrpoRule(loaded).name == "grpo"
+
+    def test_broken_files(self) -> None:
+        files = dict(_policy().to_files())
+        with pytest.raises(ValueError):
+            AllocationPolicy.from_files({POLICY_FILE: files[POLICY_FILE]}, device="cpu")
+        with pytest.raises(ValueError):
+            AllocationPolicy.from_files({**files, WEIGHTS_FILE: b"nonsense"}, device="cpu")
+        other = dict(_policy(hidden=8).to_files())
+        with pytest.raises(ValueError):
+            AllocationPolicy.from_files({**files, WEIGHTS_FILE: other[WEIGHTS_FILE]}, device="cpu")
+        with pytest.raises(ValueError):
+            AllocationPolicy.from_files({**files, POLICY_FILE: b'{"format_version": 99}'}, device="cpu")
+
+
+def _share_of_a(policy: AllocationPolicy, given) -> float:  # type: ignore[no-untyped-def]
+    """씨앗을 고정한 그룹 넷에서 a의 비중이 0.5를 넘는 것의 비율."""
+    samples = [sample for seed in range(1000, 1004) for sample in policy.sample_group(given, seed=seed)]
+    return sum(sample.decision.weights["a"] > Decimal("0.5") for sample in samples) / len(samples)
+
+
+def test_model_error_is_raised_for_a_bad_decision() -> None:
+    """GrpoRule도 AllocationRule의 검사를 받는다: 잠긴 포트폴리오의 값을 바꾸면 ModelError.
+
+    @doc: knowledge/semantic/design/Portfolio.md#1111-숫자-묶음과-정책의-코드
+    """
+
+    class Broken(GrpoRule):
+        def _decide(self, inputs):  # type: ignore[no-untyped-def]
+            decision = super()._decide(inputs)
+            from roboframework.models import AllocationDecision
+
+            return AllocationDecision(
+                weights=decision.weights,
+                cash=decision.cash,
+                settings={"b": {"band_upper": 3.0}},
+            )
+
+    with pytest.raises(ModelError):
+        Broken(_policy()).decide(inputs())
