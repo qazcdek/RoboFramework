@@ -65,13 +65,19 @@ _GRPO_DEFAULTS = {
     "hidden": "32",
     "rounds": "50",
     "choose_settings": "false",
+    "episode_days": "120",
+    "validation_days": "60",
+    "validation_starts": "5",
+    "patience": "10",
+    "folds": "3",
 }
 _RULES: dict[str, tuple[type[AllocationRule] | None, dict[str, str]]] = {
     "equal_weight": (EqualWeightRule, {"cash_share": "0"}),
     "inverse_volatility": (InverseVolatilityRule, {"cash_share": "0"}),
     "grpo": (None, _GRPO_DEFAULTS),
 }
-_INTEGERS = ("group_size", "steps", "hidden", "rounds")
+# 학습 고리와 워크포워드 시험의 수(E796). 모두 1 이상의 정수다.
+_COUNTS = ("rounds", "episode_days", "validation_days", "validation_starts", "patience", "folds")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -128,8 +134,7 @@ class AllocationSetting:
         # 틀린 값은 시도로 적기 전에 알린다.
         if self.rule == "grpo":
             self.grpo_settings()
-            if self.rounds < 1:
-                raise ValueError(f"rounds must be at least 1, got {self.rounds}")
+            self.training_counts()
         else:
             self.build_rule()
 
@@ -172,9 +177,20 @@ class AllocationSetting:
     @property
     def rounds(self) -> int:
         """grpo의 바퀴 수의 상한. grpo가 아니면 ValueError."""
+        return self.training_counts()["rounds"]
+
+    def training_counts(self) -> dict[str, int]:
+        """grpo의 rounds, episode_days, validation_days, validation_starts, patience, folds.
+
+        grpo가 아니거나 1 이상의 정수가 아니면 ValueError.
+        """
         if self.rule != "grpo":
             raise ValueError(f"{self.rule} is not trained")
-        return _integer(self.values["rounds"], "rounds")
+        found = {name: _integer(self.values[name], name) for name in _COUNTS}
+        for name, value in found.items():
+            if value < 1:
+                raise ValueError(f"{name} must be at least 1, got {value}")
+        return found
 
     def to_document(self) -> dict[str, object]:
         """운용 설정 파일의 JSON 값."""

@@ -299,7 +299,7 @@ src/roboframework/experiments/
 
 - 모르는 키, 빠진 키, 다른 판, 모르는 규칙, 규칙이 받지 않는 값, 틀린 전략 파일, 양의 정수가 아닌 주기는 `ValueError`다.
 - `id`는 `seed`를 뺀 내용(키 순서를 맞춘 JSON)의 SHA-256이다(E726). `cash_share`는 `Decimal`의 정규형(`"0.10"`과 `"0.1"`은 같음)으로 적어 계산한다. 그래서 씨앗만 바꾼 설정은 같은 시도이고, 그룹의 크기나 안정화 값을 바꾸면 새 시도다.
-- `build_rule()`이 단순한 규칙을 만든다. `grpo`는 학습해야 규칙이 되므로 `ValueError`이고, [grpo_settings](../../../src/roboframework/experiments/allocation.py#AllocationSetting.grpo_settings)`()`가 models의 `GrpoSettings`를, `rounds`가 바퀴 수를 낸다.
+- `build_rule()`이 단순한 규칙을 만든다. `grpo`는 학습해야 규칙이 되므로 `ValueError`이고, [grpo_settings](../../../src/roboframework/experiments/allocation.py#AllocationSetting.grpo_settings)`()`가 models의 `GrpoSettings`를, `rounds`가 바퀴 수를, `training_counts()`가 학습 고리와 워크포워드의 수(`rounds`, `episode_days`, `validation_days`, `validation_starts`, `patience`, `folds`)를 낸다.
 
 `grpo`의 `values`(`Portfolio.md` 11.5의 권장 값이 기본값):
 
@@ -314,14 +314,19 @@ src/roboframework/experiments/
 | `hidden` | `"32"` | 망의 너비 |
 | `rounds` | `"50"` | 바퀴 수의 상한(일찍 멈출 수 있음) |
 | `choose_settings` | `"false"` | 하이퍼파라미터 머리를 켤지(`"true"`, `"false"`) |
+| `episode_days` | `"120"` | 바퀴마다 학습 구간에서 뽑는 에피소드의 거래일 수(E796) |
+| `validation_days` | `"60"` | 학습 구간 끝에서 떼는 검증 구간의 거래일 수 |
+| `validation_starts` | `"5"` | 검증 구간을 굴리는 시작 날의 수 |
+| `patience` | `"10"` | 최선이 이만큼의 바퀴 동안 바뀌지 않으면 멈춤 |
+| `folds` | `"3"` | 워크포워드 시험 구간의 수 |
 
-- 수는 `Decimal`의 정규형으로 적고, 정수여야 하는 값(`group_size`, `steps`, `hidden`, `rounds`)이 정수가 아니거나 models의 검사를 어기면 `ValueError`다. 모두 ID에 든다. 씨앗(`seed`, `null`이면 0)은 들지 않는다.
+- 수는 `Decimal`의 정규형으로 적고, 정수여야 하는 값(`group_size`, `steps`, `hidden`, `rounds`, `episode_days`, `validation_days`, `validation_starts`, `patience`, `folds`, 뒤의 다섯은 1 이상)이 정수가 아니거나 models의 검사를 어기면 `ValueError`다. 모두 ID에 든다. 씨앗(`seed`, `null`이면 0)은 들지 않는다.
 
 **운용 시도.** [AllocationTrial](../../../src/roboframework/experiments/allocation.py#AllocationTrial)`(*, number, experiment_id, setting, rules_version=PORTFOLIO_RULES_VERSION)`은 예측을 빌려 온 시도의 번호와 실험 ID, 운용 설정, 2층 규칙의 판이다. `id`는 실험 ID와 설정의 `id`, 규칙의 판으로 계산하고 번호는 보지 않는다. 판을 넣는 법과 옛 기록(판 1)은 [5.3](#53-전략-견주기)의 전략 시도와 같다. 기록의 `experiment` 칸에는 `{"format": "roboframework.allocation-trial", "format_version": 1, "predictions": {"number", "experiment_id"}, "setting": <운용 설정>, "rules_version": <판>}`로 적는다. `allocations`는 시도마다 `rules_version`을 보인다(옛 기록은 1). 끝나지 않은 GRPO 시도는 ID가 같을 때만 찾으므로 **같은 판일 때만** 이어 간다. `Attempt.is_allocation_trial`이 이것을 가린다.
 
 **기록과 세는 법**
 
-- 운용 시도 기록은 [시도 기록](#3-시도-기록)과 같은 모양(`ExperimentJournal`)의 **다른 폴더**다(기본 `<기록 폴더>/../allocations`). 시도마다 `<폴더>/<여섯 자리 번호>/`에 `proposal.json`(돌리기 전에 씀), `lines.jsonl`(계좌의 날마다의 줄), `result.json`이 있다. GRPO 운용 시도에는 `rounds.jsonl`(바퀴마다의 진행)과 `policy/`(학습한 정책)가 더 있다. 실패하거나 멈춘 것도 남고 지우지 않는다.
+- 운용 시도 기록은 [시도 기록](#3-시도-기록)과 같은 모양(`ExperimentJournal`)의 **다른 폴더**다(기본 `<기록 폴더>/../allocations`). 시도마다 `<폴더>/<여섯 자리 번호>/`에 `proposal.json`(돌리기 전에 씀), `lines.jsonl`(계좌의 날마다의 줄), `result.json`이 있다. GRPO 운용 시도에는 구간마다 `folds/<번호>/`의 `rounds.jsonl`(바퀴마다의 진행), `policy/`(최선 정책), `latest/`(이어 가기 위한 마지막 정책)가 더 있다. 실패하거나 멈춘 것도 남고 지우지 않는다.
 - **운용 설정 하나가 시도 하나다**(11.6). 운용 시도 수 N은 이 폴더의 시도 수이고, **실험의 시도와 따로 센다**(실험의 `trial_count`와 우연의 기준에 들지 않는다).
 - 같은 예측(실험 ID)과 같은 설정(ID)을 같은 연구 설정과 분기에서 이미 성공했으면 다시 세지 않고 그 시도를 준다.
 - 아래는 시도를 적기 전에 `ValueError`이고 세지 않는다: [5.3](#53-전략-견주기)의 예측을 빌려 올 수 없는 시도(없는 번호, 성공하지 않음, 연구 설정이나 분기가 다름, 전략 시도, 매매할 수 없는 예측, 예측 파일이 없음), 크기를 맞춘 예측이 필요한데 맞추지 않은 예측, 백테스트가 계산할 수 없는 통계량을 밝힌 전략, 운용 시도 기록 폴더가 없는 실행기.
@@ -333,18 +338,25 @@ src/roboframework/experiments/
 3. 새 프로세스에서 [run_allocation](Backtest.md#615-여러-포트폴리오를-함께-굴리기)으로 검증 구간 전체(결과의 `whole.start`부터 열린 구간의 끝까지)를 돌린다. 시세는 [open_prediction_period](Backtest.md#63-run_walk_forward)로 열린 구간까지만 본다. 포트폴리오마다 [make_portfolio_strategies](Backtest.md#612-전략-견주기)로 몫을 나누고, 예측을 쓰는 전략에만 예측을 넘겨 전망과 놀람을 잰다. 명세의 만드는 법은 [make_recipe](Backtest.md#613-포트폴리오의-날마다의-줄과-명세), `trial_count`는 실험 기록의 시도 수, 날마다의 줄은 배우지 않은 날의 것만 쓴다(예측한 날마다의 학습 마지막 날과 A). 비용은 연구 설정의 것이고, 시장 상태의 지수는 KOSPI200이다(없으면 `None`).
 4. 성공하면 계좌의 날마다의 줄을 적고 결과를 적는다. 실패하면 오류를 적는다.
 
-**GRPO 운용 시도**(`rule`이 `grpo`, `Portfolio.md` 11.4·11.5, [6.15.2](Backtest.md#6152-grpo-학습-고리)). 3을 다음으로 바꾼다. 홀드아웃은 열지 않는다(E310). 새 프로세스에서 [roboframework.experiments.grpo](../../../src/roboframework/experiments/grpo.py)의 [run_grpo_trial](../../../src/roboframework/experiments/grpo.py#run_grpo_trial)이 하고, [read_rounds](../../../src/roboframework/experiments/grpo.py#read_rounds)`(folder)`가 `rounds.jsonl`을 `TrainingRound`들로 읽는다.
+**GRPO 운용 시도**(`rule`이 `grpo`, `Portfolio.md` 11.4·11.5, [6.15.2](Backtest.md#6152-grpo-학습-고리)). 3을 다음으로 바꾼다. 홀드아웃은 열지 않는다(E310). 새 프로세스에서 [roboframework.experiments.grpo](../../../src/roboframework/experiments/grpo.py)의 [run_grpo_trial](../../../src/roboframework/experiments/grpo.py#run_grpo_trial)이 하고, [read_rounds](../../../src/roboframework/experiments/grpo.py#read_rounds)`(folder)`가 한 구간의 `rounds.jsonl`을 `TrainingRound`들로 읽는다.
 
-1. 기간을 나눈다. 검증 구간(`whole.start`부터 열린 구간의 끝까지)의 거래일 가운데 마지막 `comparison_days`(연구 설정)일이 **평가 구간**이고, 그 첫날을 E라 한다. **학습 구간**은 `whole.start`부터 E보다 `max(20, 예측 기간)`거래일 앞의 날 T까지다(11.4의 띄움). 학습 구간이 `2 × rebalance_days`거래일보다 짧으면 실패로 적는다.
-2. 정책 `AllocationPolicy(grpo_settings(), seed=씨앗)`을 만들고, 시세를 T까지만 보이게 감싸 [train_allocation](Backtest.md#6152-grpo-학습-고리)으로 학습 구간에서 `rounds`바퀴(일찍 멈출 수 있음)를 돈다. 포트폴리오와 명세는 단순한 규칙과 같다.
-3. **바퀴마다** 시도 폴더의 `rounds.jsonl`에 바퀴 하나(`TrainingRound`의 값)를 더하고, 그 바퀴 뒤의 정책을 `policy/`(`policy.json`, `weights.safetensors`)에 바꿔 쓴다. 학습한 정책은 마지막 바퀴 뒤의 것이다.
-4. **평가.** 검증 구간 전체를 학습한 정책의 `GrpoRule`로 굴리고, 평가 구간(E부터)의 계좌의 줄만으로 결과를 만든다. 평가 구간의 상태도 그 앞의 날들로 만든 명세를 보므로 학습 구간부터 이어 굴린다. 같은 방법으로 처음 정책(같은 씨앗으로 새로 만든 것), `equal_weight`, `inverse_volatility`도 굴려 `baselines`에 둔다.
-5. `lines.jsonl`에는 학습한 정책의 평가 구간의 줄을 적는다.
+**워크포워드 시험**(E796). `rounds.jsonl`과 정책은 구간마다 `folds/<구간 번호>/`에 둔다.
 
-- **이어 가기.** 같은 예측과 설정, 같은 연구 설정과 분기의 **끝나지 않은** GRPO 운용 시도가 있으면 새로 적지 않고 그 시도에서 이어 간다(번호와 이유는 처음 것 그대로, 다시 세지 않음). `rounds.jsonl`과 `policy/`가 있으면 마지막 바퀴의 정책과 바퀴들로 다음 바퀴부터 돈다. Adam의 상태는 새로 시작한다. 씨앗은 ID에 들지 않으므로 씨앗만 다른 설정도 같은 시도로 찾아지는데, **기록한 바퀴의 `seed`가 설정의 씨앗(`null`이면 0)과 다르면 이어 가지 않는다**: 새 프로세스를 띄우기 전에 [require_same_seed](../../../src/roboframework/experiments/grpo.py#require_same_seed)`(rounds, seed)`가 `ValueError`로 멈추고 기록은 그대로 둔다(E769). 같은 씨앗으로 부르면 이어 간다. [ExperimentJournal](../../../src/roboframework/experiments/journal.py#ExperimentJournal)의 `find_unfinished(experiment_id, settings_id, quarter)`와 `work_folder(number)`(끝나지 않은 시도의 폴더)를 쓴다.
-- 결과의 `allocation`은 아래 표와 같은 모양이라 깎은 평균과 `allocations` 명령이 그대로 보인다. 여기에 `allocation.training`(`start`, `end`(T), `evaluation_start`(E), `gap_days`, `round_count`, `stopped_early`, `resumed_at`(이어 간 첫 바퀴, 없으면 `null`), `seed`, 마지막 바퀴의 값 `last_round`)와 `allocation.baselines`(`initial_policy`, `equal_weight`, `inverse_volatility`마다 평가 구간의 `reward`, `net_return`)가 더 있다. `start`, `day_count`, `decision_count`는 평가 구간의 것이다.
+1. **기간을 나눈다.** 3층이 쓸 수 있는 기간은 검증 구간(결과의 `whole.start`부터 열린 구간의 끝까지, 배우지 않은 예측이 있는 날)이다. 그 마지막 `comparison_days`(연구 설정)일을 시간순으로 `folds`개의 **시험 구간**으로 나눈다(이어 붙고, 길이는 많아야 하루 다름). 간격 `g = max(20, 예측 기간)`거래일이다(`Portfolio.md` 11.4).
+2. **구간 i.** 시험 구간의 첫날 앞에 `g`일을 띄우고, 그 앞의 `validation_days`일이 **검증 구간**, 다시 `g`일을 띄우고 그 앞의 `whole.start`부터가 **학습 구간**이다. 그래서 구간 i는 그 시험 구간 앞의 날만으로 배우고 고른다. 첫 구간의 학습 구간이 `2 × rebalance_days`일보다 짧거나 시험 구간이 하루보다 짧으면, 무엇이 모자란지 적은 `ValueError`로 실패한다.
+3. **학습.** 구간마다 정책 `AllocationPolicy(grpo_settings(), seed=씨앗)`(씨앗은 설정의 것, `null`이면 0. 구간마다 같음)을 새로 만들고 [train_allocation](Backtest.md#6152-grpo-학습-고리)으로 학습·검증한다(시세는 검증 구간 끝까지만 보임).
+4. **바퀴마다** `folds/<i>/rounds.jsonl`을 바꿔 쓰고, 그 바퀴의 정책을 `folds/<i>/latest/`에, 최선이면 `folds/<i>/policy/`에도 쓴다(`policy.json`, `weights.safetensors`). 정책을 먼저 쓰고 바퀴를 쓴다.
+5. **시험.** 최선 정책의 `GrpoRule`, 처음 정책(같은 씨앗으로 새로 만든 것), `equal_weight`, `inverse_volatility`로 `whole.start`부터 시험 구간 끝까지 굴리고(시세도 거기까지만 봄), 시험 구간의 계좌의 줄만으로 보상을 잰다. 시험 구간의 상태도 그 앞의 날들로 만든 명세를 보므로 처음부터 이어 굴린다.
+6. **이은 값.** 모든 시험 구간의 줄을 이어 [estimate_rewards](Backtest.md#615-여러-포트폴리오를-함께-굴리기)로 `reward`와 `net_return`의 평균과 오차를 잰다. √(2 ln N) 깎기(`deflate`)는 이 이은 값에 한다. `lines.jsonl`에는 GRPO의 이은 줄을 적는다.
+
+- **결과의 `allocation`**: `rule`, `start`(첫 시험 구간의 첫날), `end`, `day_count`, `decision_count`(시험 구간 안의 결정 수의 합), `reward`, `net_return`(이은 값), `cost`, `cost_before_netting`, `saved_cost`(합), 마지막 날의 `weights`, `cash_weight`, 마지막 결정의 `market`. 계좌가 구간마다 따로라 이은 `metrics`와 `portfolios`는 `null`이고 구간마다 있다. 여기에 다음이 더 있다.
+  - `training`: `seed`, `gap_days`, `fold_count`, `episode_days`, `validation_days`, `validation_starts`, `patience`.
+  - `folds`: 구간마다 `number`, `seed`, `training`·`validation`·`test`(`start`, `end`), `round_count`, `best_round`(최선 바퀴의 값), `stopped_early`, `resumed_at`(이어 간 첫 바퀴, 없으면 `null`), `rewards`(`grpo`, `initial_policy`, `equal_weight`, `inverse_volatility`마다 시험 구간의 `reward`, `net_return`), `metrics`(GRPO의 시험 구간 성과 지표), `portfolios`.
+  - `baselines`: `initial_policy`, `equal_weight`, `inverse_volatility`마다 이은 `reward`, `net_return`.
+- **이어 가기.** 같은 예측과 설정, 같은 연구 설정과 분기의 **끝나지 않은** GRPO 운용 시도가 있으면 새로 적지 않고 그 시도에서 이어 간다(번호와 이유는 처음 것 그대로, 다시 세지 않음). 구간마다 `rounds.jsonl`과 `latest/`가 있으면 그 바퀴들과 마지막 정책으로 다음 바퀴부터 돈다(멈춤 조건을 이미 채운 구간은 더 돌지 않고 시험만 다시 한다). 최선은 바퀴의 `is_best`와 `policy/`로 이어진다. Adam의 상태는 새로 시작한다. 씨앗은 ID에 들지 않으므로 씨앗만 다른 설정도 같은 시도로 찾아지는데, **기록한 바퀴의 `seed`가 설정의 씨앗(`null`이면 0)과 다르면 이어 가지 않는다**: 새 프로세스를 띄우기 전에 [check_resumable](../../../src/roboframework/experiments/grpo.py#check_resumable)`(folder, seed)`가([fold_folder](../../../src/roboframework/experiments/grpo.py#fold_folder)`(folder, i)`의 구간마다 [require_same_seed](../../../src/roboframework/experiments/grpo.py#require_same_seed)`(rounds, seed)`로) `ValueError`로 멈추고 기록은 그대로 둔다(E769). [ExperimentJournal](../../../src/roboframework/experiments/journal.py#ExperimentJournal)의 `find_unfinished(experiment_id, settings_id, quarter)`와 `work_folder(number)`(끝나지 않은 시도의 폴더)를 쓴다.
 - 정책을 만들고 배우는 일은 PyTorch가 있어야 한다(없으면 실패로 적는다). 프로세스 하나로 돌고, 그룹을 나누지 않는다.
 - 정책을 먼저 쓰고 바퀴를 쓴다. 둘 사이에서 멈추면 정책이 바퀴 하나만큼 앞서 있고, 이어 갈 때 그 바퀴를 한 번 더 돈다(드문 일이라 그대로 둔다).
+- `Portfolio.md` 11.4와 다른 점: 11.4는 `T`를 옮겨 가며 여러 번 하고 비교 기간의 결과로 순위를 매긴다고 했다. 여기서는 비교 기간을 `folds`개의 시험 구간으로 나눠 구간마다 앞의 날로 배우고, 이은 값으로 잰다. 학습 구간 끝에 검증 구간을 따로 둔다.
 
 **결과**([summarize_allocation](../../../src/roboframework/experiments/allocation.py#summarize_allocation)`(result, *, split, rule, block_days, since=None, annualization=252)`. `since`를 주면 그날부터의 줄과 결정만 쓰고, 성과 지표도 그 전날의 총자산과 지수를 처음 값으로 그날부터 다시 잰다). 순위에 서지 않으므로 `comparison`과 `whole`은 `null`, `folds`는 비고, `split`과 `allocation`이 있다.
 
@@ -442,6 +454,6 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 | [experiments/test_combination](../../../tests/unit/roboframework/experiments/test_combination.py) | [5.2 예측 합치기](#52-예측-합치기): 새 프로세스에서 합쳐 평가하기, 다시 세지 않기, 합칠 수 없는 시도, 견주기, 학습 라이브러리를 올리지 않음, 명령 |
 | [experiments/test_strategies](../../../tests/unit/roboframework/experiments/test_strategies.py) | [5.3 전략 견주기](#53-전략-견주기): 전략 파일마다 시도 하나이고 순위에 서지 않지만 셈, 지금 정책의 결과가 예측만으로 실행한 것과 같음, 줄과 명세, 다시 세지 않기, 함수와 시도의 값이 같음, 세지 않는 잘못된 시도와 전략, 전략 파일, 명령 |
 | [experiments/test_screening](../../../tests/unit/roboframework/experiments/test_screening.py) | [5.4 알파 검사](#54-알파-검사): 비교용 알파의 정의와 기록, 다른 검사에서 풀에 든 알파와 값이 같은 후보가 풀에 들지 않음, 비교용 알파가 M에 들지 않음, 계산할 수 없는 비교용 알파가 기록과 출력에 남고 후보는 풀에 듦, references가 없는 옛 기록, 쌍까지 모든 후보를 적고 M을 서로 다른 후보로 셈, 다시 검사하면 세지 않음, 실패하거나 멈춘 검사도 셈, 검사하지 않은 통계량과 쌍의 열쇠, 탐색의 기록과 씨앗과 다시 보아도 같음과 실험의 표시, 검사 파일, 명령 |
-| [experiments/test_allocation](../../../tests/unit/roboframework/experiments/test_allocation.py) | [5.5 운용 시도](#55-운용-시도): 운용 설정 파일과 씨앗을 뺀 ID, 새 프로세스에서 규칙 둘로 돌린 결과와 줄, 다시 세지 않기, 실험의 시도 수와 따로 셈, 세지 않는 잘못된 시도와 설정, 깎은 평균의 세 경우, 명령, `grpo` 설정의 값과 ID. PyTorch가 있으면 GRPO 운용 시도(학습 구간과 평가 구간, `rounds.jsonl`과 `policy/`, 결과의 `training`과 `baselines`, 끝나지 않은 시도에서 이어 감, 다른 씨앗으로는 이어 가지 않고 기록을 그대로 둠, 앞 판으로 멈춘 시도는 이어 가지 않음), 2층 규칙의 판(판마다 다른 전략 시도·운용 시도 ID, 판 1은 옛 ID와 같음, 판이 없는 옛 기록을 판 1로 보이고 같은 설정을 다시 부르면 새 시도) |
+| [experiments/test_allocation](../../../tests/unit/roboframework/experiments/test_allocation.py) | [5.5 운용 시도](#55-운용-시도): 운용 설정 파일과 씨앗을 뺀 ID, 새 프로세스에서 규칙 둘로 돌린 결과와 줄, 다시 세지 않기, 실험의 시도 수와 따로 셈, 세지 않는 잘못된 시도와 설정, 깎은 평균의 세 경우, 명령, `grpo` 설정의 값(에피소드, 검증, 멈춤, 구간 수 포함)과 ID. PyTorch가 있으면 GRPO 운용 시도(워크포워드 구간마다 학습 마지막 날 < 검증 < 시험 첫날과 간격, 구간마다 `rounds.jsonl`·`policy/`·`latest/`, 결과의 `folds`·`training`·`baselines`와 이은 값, 첫 구간의 학습 구간이 모자라면 오류, 끝나지 않은 시도에서 이어 감, 다른 씨앗으로는 이어 가지 않고 기록을 그대로 둠, 앞 판으로 멈춘 시도는 이어 가지 않음), 2층 규칙의 판(판마다 다른 전략 시도·운용 시도 ID, 판 1은 옛 ID와 같음, 판이 없는 옛 기록을 판 1로 보이고 같은 설정을 다시 부르면 새 시도) |
 | [experiments/test_holdout_process](../../../tests/unit/roboframework/experiments/test_holdout_process.py) | [백테스트 설계 7.3](Backtest.md#73-새-프로세스에서-평가하기): 새 프로세스에서 평가해도 같은 결과, 새 프로세스의 오류와 죽음을 장부에 적고 기회로 셈, 넘길 수 없는 시세 함수 |
 | [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 구조마다 정한 크기 맞추기와 다른 실험 거부, 다음 날 시가에서 재는 1일과 5일 예측, 크기를 맞춘 것과 견주기와 이미 있는 시도를 다시 세지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

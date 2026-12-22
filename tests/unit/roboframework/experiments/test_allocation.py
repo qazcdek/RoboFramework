@@ -116,6 +116,10 @@ def test_grpo_setting_values_and_id() -> None:
     setting = _setting("grpo", values={"group_size": "8.0", "learning_rate": "0.00030"}, seed=1)
     assert setting.values["group_size"] == "8" and setting.values["learning_rate"] == "0.0003"
     assert setting.values["rounds"] == "50" and setting.values["choose_settings"] == "false"
+    assert setting.training_counts() == {
+        "rounds": 50, "episode_days": 120, "validation_days": 60, "validation_starts": 5, "patience": 10,
+        "folds": 3,
+    }  # fmt: skip
     found = setting.grpo_settings()
     assert (found.group_size, found.clip, found.kl, found.entropy, found.steps, found.hidden) == (
         8, 0.2, 0.02, 0.01, 4, 32,
@@ -125,6 +129,8 @@ def test_grpo_setting_values_and_id() -> None:
     for name, value in (
         ("group_size", "16"), ("clip", "0.3"), ("kl", "0.01"), ("entropy", "0"), ("steps", "2"),
         ("learning_rate", "0.001"), ("hidden", "16"), ("rounds", "10"), ("choose_settings", "true"),
+        ("episode_days", "60"), ("validation_days", "40"), ("validation_starts", "3"), ("patience", "5"),
+        ("folds", "4"),
     ):  # fmt: skip
         assert replace(setting, values={**setting.values, name: value}).id != setting.id
     with pytest.raises(ValueError, match="trained"):
@@ -132,7 +138,8 @@ def test_grpo_setting_values_and_id() -> None:
     with pytest.raises(ValueError, match="no GRPO"):
         _setting().grpo_settings()
     for broken in (
-        {"group_size": "1.5"}, {"group_size": "1"}, {"clip": "1"}, {"rounds": "0"},
+        {"group_size": "1.5"}, {"group_size": "1"}, {"clip": "1"}, {"rounds": "0"}, {"folds": "0"},
+        {"episode_days": "2.5"}, {"validation_starts": "0"}, {"patience": "-1"}, {"validation_days": "0"},
         {"choose_settings": "yes"}, {"cash_share": "0"},
     ):  # fmt: skip
         with pytest.raises(ValueError):
@@ -240,35 +247,60 @@ def test_command(
 
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
 def test_grpo_trains_saves_and_resumes(
-    make: Callable, experiment: Callable, tmp_path: Path, settings: ResearchSettings
+    make: Callable, experiment: Callable, tmp_path: Path, settings: ResearchSettings, data_dir: Path
 ) -> None:
-    """GRPO 운용 시도는 학습 구간에서 배우며 바퀴마다 진행과 정책을 남기고, 평가 구간을 학습한 정책과
-    기준들로 굴려 같은 모양의 결과를 내며, 멈춘 시도는 다시 세지 않고 마지막 바퀴에서 이어 간다.
+    """GRPO 운용 시도는 워크포워드 구간마다 앞의 날로 배우고 골라 바퀴마다 진행과 정책을 남기고, 시험 구간을
+    최선 정책과 기준들로 굴려 이은 결과를 내며, 멈춘 시도는 다시 세지 않고 구간의 마지막 바퀴에서 이어 간다.
 
     @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
     """
     base = make().run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
     assert base.status is AttemptStatus.SUCCEEDED, base.error
     allocations = ExperimentJournal(tmp_path / "allocations")
-    values = {"group_size": "2", "rounds": "2", "learning_rate": "0.01"}
+    values = {
+        "group_size": "2", "rounds": "2", "learning_rate": "0.01", "episode_days": "10", "validation_days": "5",
+        "validation_starts": "2", "folds": "2",
+    }  # fmt: skip
     first = make().allocate(base.number, _setting("grpo", values=values, seed=5), reason="GRPO", proposed_by="user")
     assert first.status is AttemptStatus.SUCCEEDED, first.error
     result = first.result["allocation"]
     training = result["training"]
-    assert result["rule"] == "grpo" and training["round_count"] == 2 and training["resumed_at"] is None
-    assert training["start"] == base.result["whole"]["start"] and training["seed"] == 5
-    assert training["end"] < training["evaluation_start"] == result["start"]
+    assert result["rule"] == "grpo" and training["seed"] == 5 and training["fold_count"] == 2
+    assert training["gap_days"] == 20 and training["validation_days"] == 5
+    days = [day.isoformat() for day in StoredDailyMarketData(data_dir, end=date(2025, 1, 10)).trading_days()]
+    folds = result["folds"]
+    assert [item["number"] for item in folds] == [1, 2]
+    for item in folds:
+        assert item["training"]["start"] == base.result["whole"]["start"]
+        # 학습 마지막 날 < 검증 < 시험 첫날이고, 그 사이를 20거래일 띄운다.
+        assert days.index(item["validation"]["start"]) - days.index(item["training"]["end"]) == 21
+        assert days.index(item["test"]["start"]) - days.index(item["validation"]["end"]) == 21
+        assert item["round_count"] == 2 and item["resumed_at"] is None and item["best_round"]["is_best"]
+        assert set(item["rewards"]) == {"grpo", "initial_policy", "equal_weight", "inverse_volatility"}
+        place = tmp_path / "allocations" / "000001" / "folds" / str(item["number"])
+        assert [found.number for found in read_rounds(place)] == [1, 2]
+        for name in ("policy", "latest"):
+            assert {path.name for path in (place / name).iterdir()} == {"policy.json", "weights.safetensors"}
+    assert days.index(folds[1]["test"]["start"]) == days.index(folds[0]["test"]["end"]) + 1
+    assert result["start"] == folds[0]["test"]["start"] and result["end"] == folds[1]["test"]["end"]
     assert set(result["baselines"]) == {"initial_policy", "equal_weight", "inverse_volatility"}
     assert all(item["reward"]["mean"] is not None for item in result["baselines"].values())
-    folder = tmp_path / "allocations" / "000001"
-    rounds = read_rounds(folder)
-    assert [item.number for item in rounds] == [1, 2]
-    assert rounds[-1].to_document() == training["last_round"]
-    assert {path.name for path in (folder / "policy").iterdir()} == {"policy.json", "weights.safetensors"}
     lines = allocations.read_lines(first.number)
-    assert len(lines) == result["day_count"] and lines[0]["day"] == training["evaluation_start"]
+    assert len(lines) == result["day_count"] == 40 and lines[0]["day"] == result["start"]
+    assert result["metrics"] is None and folds[0]["metrics"] and set(folds[0]["portfolios"]) == set(PORTFOLIOS)
+    folder = tmp_path / "allocations" / "000001" / "folds" / "1"
 
-    # 바퀴 하나를 마치고 멈춘 시도를 만든다: 끝나지 않은 기록과 첫 바퀴의 진행, 저장한 정책.
+    def stop(number: int) -> Path:
+        """구간 1의 바퀴 하나를 마치고 멈춘 시도의 폴더를 만든다."""
+        place = allocations.work_folder(number) / "folds" / "1"
+        place.mkdir(parents=True)
+        (place / "rounds.jsonl").write_text(
+            (folder / "rounds.jsonl").read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8"
+        )
+        for name in ("policy", "latest"):
+            shutil.copytree(folder / name, place / name)
+        return place
+
     longer = _setting("grpo", values=values | {"rounds": "3"}, seed=5)
     trial = AllocationTrial(number=base.number, experiment_id=base.experiment_id, setting=longer)
     # 앞 판(규칙의 판 1)으로 멈춘 시도는 ID가 달라 이어 가지 않는다(E783).
@@ -280,20 +312,13 @@ def test_grpo_trains_saves_and_resumes(
         settings,
         NOW,
     )  # fmt: skip
-    shutil.copytree(folder / "policy", allocations.work_folder(older) / "policy")
-    (allocations.work_folder(older) / "rounds.jsonl").write_text(
-        (folder / "rounds.jsonl").read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8"
-    )
+    stop(older)
     stopped = allocations.begin(
         Proposal(experiment=trial, reason="멈춘 학습", proposed_by="user", parent=base.experiment_id),
         settings,
         NOW,
     )
-    work = allocations.work_folder(stopped)
-    (work / "rounds.jsonl").write_text(
-        (folder / "rounds.jsonl").read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8"
-    )
-    shutil.copytree(folder / "policy", work / "policy")
+    work = stop(stopped)
     # 씨앗은 ID에 들지 않아 같은 시도로 찾아지지만, 다른 씨앗으로는 이어 가지 않고 기록도 그대로 둔다.
     with pytest.raises(ValueError, match="seed 5"):
         make().allocate(base.number, replace(longer, seed=6), reason="다른 씨앗", proposed_by="user")
@@ -305,9 +330,16 @@ def test_grpo_trains_saves_and_resumes(
     assert allocations.count() == 3
     assert allocations.read(older).status is AttemptStatus.UNFINISHED
     assert resumed.experiment["rules_version"] == PORTFOLIO_RULES_VERSION
-    training = resumed.result["allocation"]["training"]
-    assert training["resumed_at"] == 2 and training["round_count"] == 3
+    folds = resumed.result["allocation"]["folds"]
+    assert folds[0]["resumed_at"] == 2 and folds[0]["round_count"] == 3
+    assert folds[1]["resumed_at"] is None
     assert [item.number for item in read_rounds(work)] == [1, 2, 3]
+    # 첫 구간의 학습 구간이 모자라면 무엇이 모자란지 적고 실패한다.
+    short = make().allocate(
+        base.number, _setting("grpo", values=values | {"validation_days": "500"}), reason="짧음",
+        proposed_by="user",
+    )  # fmt: skip
+    assert short.status is AttemptStatus.FAILED and "fold 1: the training period" in short.error
 
 
 def test_rules_version_is_in_the_trial_ids(

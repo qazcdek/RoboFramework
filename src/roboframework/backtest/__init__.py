@@ -14,7 +14,7 @@ from .allocation_run import (
     run_allocation,
 )
 from .allocation_state import measure_market_state, measure_surprise
-from .allocation_training import TrainingRound, should_stop, train_allocation
+from .allocation_training import TrainingRound, best_round, should_stop, train_allocation
 from .alpha_screening import (
     ScreeningPeriod,
     ScreeningRun,
@@ -175,6 +175,7 @@ __all__ = [
     "WalkForwardResult",
     "adjusted_sharpe",
     "alpha_columns",
+    "best_round",
     "chance_threshold",
     "check_universe",
     "combine_predictions",
