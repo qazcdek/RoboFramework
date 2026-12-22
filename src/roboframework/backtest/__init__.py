@@ -14,6 +14,7 @@ from .allocation_run import (
     run_allocation,
 )
 from .allocation_state import measure_market_state, measure_surprise
+from .allocation_training import TrainingRound, should_stop, train_allocation
 from .alpha_screening import (
     ScreeningPeriod,
     ScreeningRun,
@@ -166,6 +167,7 @@ __all__ = [
     "Strategy",
     "StrategyComparison",
     "StrategyRun",
+    "TrainingRound",
     "TrancheSchedule",
     "UniverseCheck",
     "UniverseScore",
@@ -215,8 +217,10 @@ __all__ = [
     "run_screening",
     "run_tranches",
     "run_walk_forward",
+    "should_stop",
     "split_holdout",
     "strategy_feature_choices",
+    "train_allocation",
     "train_final_model",
     "walk_forward",
 ]

@@ -183,6 +183,48 @@ def run_allocation(
 
     @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
     """
+    engine = _make_engine(
+        data=data,
+        portfolios=portfolios,
+        rule=rule,
+        start=start,
+        end=end,
+        initial_cash=initial_cash,
+        cost_model=cost_model,
+        costs=costs,
+        skip_threshold=skip_threshold,
+        annualization=annualization,
+        rebalance_days=rebalance_days,
+        settings_days=settings_days,
+        risk_aversion=risk_aversion,
+        benchmark=benchmark,
+        keep_snapshots=keep_snapshots,
+        market_index=market_index,
+    )
+    lines = engine.run_days(0, len(engine.days) - 1)
+    return engine.result(lines, keep_history=keep_history)
+
+
+def _make_engine(
+    *,
+    data: PastMarketData,
+    portfolios: Sequence[PortfolioSpec],
+    rule: AllocationRule,
+    start: date,
+    end: date,
+    initial_cash: Decimal,
+    cost_model: CostModel,
+    costs: TradeCosts | None,
+    skip_threshold: Decimal,
+    annualization: int,
+    rebalance_days: int,
+    settings_days: int,
+    risk_aversion: float,
+    benchmark: Mapping[date, float] | None,
+    keep_snapshots: bool,
+    market_index: str | None,
+) -> "_Engine":
+    """인자를 검사하고 함께 굴릴 계좌를 만든다. run_allocation과 학습 고리가 함께 쓴다."""
     if not isinstance(data, PastMarketData):
         raise TypeError("data must be PastMarketData that ends before the holdout")
     if not isinstance(rule, AllocationRule):
@@ -196,7 +238,7 @@ def run_allocation(
     for value, name in ((rebalance_days, "rebalance_days"), (settings_days, "settings_days")):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{name} must be a positive integer, got {value!r}")
-    engine = _Engine(
+    return _Engine(
         data=data,
         specs=portfolios,
         rule=rule,
@@ -213,8 +255,6 @@ def run_allocation(
         keep_snapshots=keep_snapshots,
         market_index=market_index,
     )
-    lines = engine.run_days(0, len(engine.days) - 1)
-    return engine.result(lines, keep_history=keep_history)
 
 
 def report_history(

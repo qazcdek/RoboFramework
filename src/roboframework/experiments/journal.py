@@ -278,6 +278,21 @@ class ExperimentJournal:
                 return attempt
         return None
 
+    def find_unfinished(self, experiment_id: str, settings_id: str, quarter: str) -> Attempt | None:
+        """같은 실험을 같은 조건으로 시작해 끝나지 않은 가장 나중의 시도. 없으면 None."""
+        found = [
+            attempt
+            for attempt in self.attempts()
+            if attempt.status is AttemptStatus.UNFINISHED
+            and (attempt.experiment_id, attempt.settings_id, attempt.quarter)
+            == (experiment_id, settings_id, quarter)
+        ]
+        return found[-1] if found else None
+
+    def work_folder(self, number: int) -> Path:
+        """끝나지 않은 시도의 폴더. 시도가 더 적을 파일(학습의 진행 등)을 둔다. 아니면 ValueError."""
+        return self._unfinished_folder(number)
+
     def ranking(self, settings_id: str, quarter: str) -> Ranking:
         """시장 영향을 뺀 성과가 좋은 순서. 기준은 조건이 다른 것까지 모든 시도를 센다."""
         scored = [

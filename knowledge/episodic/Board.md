@@ -5,10 +5,10 @@
 ## 맡긴 일
 
 ### M2-T8 → backtest
-- 목표: 3층 순서 4의 backtest 몫, GRPO 학습 고리(`Portfolio.md` 11.5, 11.9, 11.11). models의 확정 모양(E760: `AllocationPolicy`, `sample_group`, `GroupOutcome(samples, rewards, rule_rewards)`, `update`, `begin_round`, `GrpoRule`, `to_files`/`from_files`)과 backtest의 `run_allocation(keep_snapshots=True)`, `Snapshot.replay(AllocationDecision)`을 잇는다.
-- 범위: backtest의 쓰는 곳 안에서 `Backtest.md`, `Experiments.md` 5.5를 먼저 고치고 `backtest/`·`experiments/`와 그 테스트를 고친다. models 파일은 고치지 않는다.
-- 완료 조건: (1) 한 바퀴: 학습 구간을 굴리며 결정 시점마다 상태를 남기고, 그 시점의 `AllocationInputs`로 `sample_group`(G개)을 뽑아 각각 다음 결정까지 다시 돌린 보상과 단순 규칙 둘의 보상으로 `GroupOutcome`을 만들어 `update`에 넘긴다. 바퀴마다 `begin_round()`. 학습 경로는 정책의 가장 그럴듯한 결정으로 굴린다(설계 11.5와 다르면 설계를 따르고 보고에 적음). (2) 운용 설정의 `rule`에 `grpo`를 더하고 `values`에 GRPO 설정(그룹 크기, 클립, KL, 엔트로피, 단계, 학습률, 바퀴 수, `choose_settings`)을 넣어 ID에 들게 한다. 학습한 정책은 그 운용 시도의 폴더에 저장하고, 평가는 학습 구간 뒤의 검증 구간을 `GrpoRule`로 굴린 결과를 단순 규칙과 같은 모양(`allocation` 결과, √(2 ln N) 깎기)으로 남긴다. 홀드아웃은 열지 않는다(E310). (3) 바퀴마다의 진행(손실, KL, 엔트로피, 클립 몫, 평균 보상과 단순 규칙 평균 보상)을 기록하고, 중간에 멈춰도 마지막 바퀴의 정책에서 이어 갈 수 있게 한다. 여러 프로세스는 이번에 하지 않는다. (4) 테스트(가짜 시세, 작은 G와 몇 바퀴): 학습이 돌고 기록·저장이 됨, 같은 씨앗이면 같은 결과, 보상이 분명한 합성 상황에서 GRPO의 검증 보상이 처음 정책보다 나아짐. (5) 실제 시세로 돌릴 명령(예: `allocate <시도> <grpo 설정>`)과 예상 시간을 보고에 적는다(리드가 돌림). (6) 검사 실패 정보: I64의 비교용 알파 계산에서 `ValueError`·`LookupError`로 비운 열의 오류 내용을 검사 결과의 `references`에 함께 남긴다(평가자 지적 E764, 작은 일). (7) `projinit check`가 모두 통과한다. 진짜 `private/`에 시도를 더하지 않는다.
-- 참고: E723, E726, E740, E760, E763, E764, R43, R47, `Portfolio.md` 11절, `Experiments.md` 5.5절.
+- 목표: GRPO 학습 고리의 작은 보완 둘(사용자 결정 E770, 평가자 지적 E769).
+- 범위: backtest의 쓰는 곳 안에서 `Backtest.md` 6.15.2와 `Experiments.md` 5.5를 먼저 고치고 `backtest/allocation_training.py`, `experiments/grpo.py`와 그 테스트를 고친다. `Portfolio.md` 11.5의 6은 리드가 이미 고쳤다.
+- 완료 조건: (1) 바퀴마다 뽑는 포트폴리오 수를 max(2, ⌈n/2⌉)~n개로 한다(n=1이면 1개). 테스트: n=2이면 모든 바퀴에 둘 다 듦. (2) 바퀴 기록(`rounds.jsonl`)에 씨앗을 적고, 이어 갈 때 설정의 씨앗이 기록과 다르면 이어 가지 않고 분명한 오류로 멈춘다. 테스트 하나. (3) 기존 같은 씨앗·이어 가기 테스트가 그대로 통과한다. (4) `projinit check`가 모두 통과한다. 진짜 `private/`에 시도를 더하지 않는다.
+- 참고: E768, E769, E770, R49, `Portfolio.md` 11.5의 6·7.
 
 ## 공유 요약
 

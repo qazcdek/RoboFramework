@@ -2746,3 +2746,23 @@
   - 날짜: 2026-12-22
   - 작업: M2-T8
   - 주체: 리드 → backtest
+- E768 보고: M2-T8 backtest가 GRPO 학습 고리(`train_allocation`, `TrainingRound`, `should_stop`)와 운용 설정 `grpo`(`run_grpo_trial`, `rounds.jsonl`, `policy/`, 같은 설정의 끝나지 않은 시도에서 이어 가기)를 만들고, 비교용 알파의 오류 내용을 `references`의 `errors`로 남겼다(`MissingIndexError`를 잡지 못하던 결함도 고침). 학습 경로는 설계 11.5대로 뽑은 첫째를 따르고, 평가는 검증 구간의 마지막 `comparison_days`일이다. 포트폴리오가 둘일 때 부분집합 뽑기로 학습이 흔들림을 알렸다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: backtest → 리드
+- E769 보고: 평가자가 M2-T8 backtest의 GRPO 학습 고리를 수락 권고했다. 홀드아웃을 열지 않고 학습은 `PastMarketData(data, training_end)`로 T 뒤의 시세를 볼 수 없다. 올릴 결정: 평가 범위, 이어 가기의 시도 세기, 공개 모양과 저장 구조. 알아 둘 것: 이어 갈 때 다른 씨앗이면 앞뒤 바퀴의 씨앗이 섞임.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: evaluator → 리드
+- E770 사용자 결정: GRPO는 검증 구간의 마지막 `comparison_days`일을 한 번 평가하는 것으로 시작한다(워크포워드는 나중). 끝나지 않은 같은 설정의 GRPO 시도는 같은 번호로 이어 가고 N을 늘리지 않으며(실패한 것은 새 시도), 공개 모양(`train_allocation`, `TrainingRound`, `should_stop`, `run_grpo_trial`, `read_rounds`, `find_unfinished`, `work_folder`, `grpo_settings`, `rounds`, `summarize_allocation`의 `since`, `reference_errors`)과 저장 구조(`values` 키 아홉, `rounds.jsonl`, `policy/`, `allocation.training`·`baselines`, `references[].errors`)를 확정한다. 바퀴마다 뽑는 포트폴리오 수는 max(2, ⌈n/2⌉)~n개로 고친다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: 사용자 → 리드
+- E771 수락: M2-T8 backtest의 GRPO 학습 고리와 운용 설정 `grpo`, 비교용 알파의 오류 내용 기록.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: 리드 → backtest
+- E772 맡김: M2-T8 GRPO 학습 고리의 보완 둘(포트폴리오를 최소 둘 뽑기, 이어 갈 때 씨앗 확인)을 backtest에 맡겼다.
+  - 날짜: 2026-12-22
+  - 작업: M2-T8
+  - 주체: 리드 → backtest

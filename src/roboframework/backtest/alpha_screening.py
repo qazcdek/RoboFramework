@@ -4,7 +4,7 @@
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import cast
 
@@ -24,7 +24,7 @@ from roboframework.market import Instrument
 from roboframework.models import ReferenceAlpha, Screening, screen_alphas
 
 from .base_universe import BASE_FEATURES, BASE_UNIVERSE
-from .market_data import DailyMarketData, PastMarketData
+from .market_data import DailyMarketData, MissingIndexError, PastMarketData
 from .research import ResearchSettings
 from .splits import HoldoutSplit, split_holdout
 
@@ -55,6 +55,7 @@ class ScreeningRun:
     alphas: tuple[str, ...]
     base: tuple[str, ...]
     volatility: str
+    reference_errors: Mapping[str, str] = field(default_factory=dict)
 
 
 def alpha_columns(alphas: Sequence[PartChoice]) -> tuple[str, ...]:
@@ -197,8 +198,9 @@ def run_screening(
         for choice in reference_features
         if cast(Feature, find_part(PartKind.FEATURE, choice.name)).column(choice.params) not in known
     ]
+    errors: dict[str, str] = {}
     if extra:
-        _add_reference_columns(
+        errors = _add_reference_columns(
             features, visible, series if full_bars else None, trading_days, days, extra, horizon_days
         )
     compute = compute_future_open_returns if part.buys_at_next_open else compute_future_returns
@@ -226,7 +228,12 @@ def run_screening(
         references=references,
     )
     return ScreeningRun(
-        period=period, screening=screening, alphas=columns, base=base, volatility=volatility
+        period=period,
+        screening=screening,
+        alphas=columns,
+        base=base,
+        volatility=volatility,
+        reference_errors=errors,
     )
 
 
@@ -238,11 +245,11 @@ def _add_reference_columns(
     days: Sequence[date],
     choices: Sequence[PartChoice],
     horizon_days: int,
-) -> None:
+) -> dict[str, str]:
     """비교용 알파의 열을 따로 계산해, 후보의 종목의 줄에 그 종목의 값이 있으면 더한다.
 
     후보의 종목군과 기간을 바꾸지 않는다. 통계량마다 따로 계산하고, 계산할 수 없는 것은 열을
-    비워 둔다(검사가 계산할 수 없는 비교용 알파로 낸다).
+    비워 두고(검사가 계산할 수 없는 비교용 알파로 낸다) 열 이름마다 그 오류의 글을 낸다.
     """
     # 후보를 계산하며 읽은 시세가 시가·고가·저가까지 있으면 다시 읽지 않는다.
     series = full_series
@@ -267,11 +274,13 @@ def _add_reference_columns(
 
     # 함께 계산하면 한 열이라도 없는 종목의 줄이 모두 빠지므로, 열마다 따로 계산한다.
     found = []
+    errors: dict[str, str] = {}
     for choice in choices:
         try:
             found.append(compute([choice]))
-        except (ValueError, LookupError):
-            continue
+        except (ValueError, LookupError, MissingIndexError) as error:
+            column = cast(Feature, find_part(PartKind.FEATURE, choice.name)).column(choice.params)
+            errors[column] = f"{type(error).__name__}: {error}"
     wanted = {
         cast(Feature, find_part(PartKind.FEATURE, choice.name)).column(choice.params) for choice in choices
     }
@@ -282,3 +291,4 @@ def _add_reference_columns(
                 values = extra.get(instrument)
                 if values is not None:
                     row.update({name: value for name, value in values.items() if name in wanted})
+    return errors

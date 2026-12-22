@@ -4,8 +4,10 @@
 """
 
 import functools
+import importlib.util
 import json
 import math
+import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -25,6 +27,7 @@ from roboframework.experiments import (
     read_setting,
 )
 from roboframework.experiments.allocation import deflate
+from roboframework.experiments.grpo import read_rounds
 from roboframework.experiments.cli import main
 from roboframework.models import write_experiment
 
@@ -101,6 +104,37 @@ def test_setting_file_and_id(tmp_path: Path) -> None:
     path.write_text("{", encoding="utf-8")
     with pytest.raises(ValueError, match="not JSON"):
         read_setting(path)
+
+
+def test_grpo_setting_values_and_id() -> None:
+    """grpo는 GRPO의 값을 기본값과 함께 받아 ID에 넣고, 씨앗은 넣지 않으며, 틀린 값은 ValueError다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    setting = _setting("grpo", values={"group_size": "8.0", "learning_rate": "0.00030"}, seed=1)
+    assert setting.values["group_size"] == "8" and setting.values["learning_rate"] == "0.0003"
+    assert setting.values["rounds"] == "50" and setting.values["choose_settings"] == "false"
+    found = setting.grpo_settings()
+    assert (found.group_size, found.clip, found.kl, found.entropy, found.steps, found.hidden) == (
+        8, 0.2, 0.02, 0.01, 4, 32,
+    )  # fmt: skip
+    assert setting.rounds == 50 and not found.choose_settings
+    assert replace(setting, seed=None).id == setting.id
+    for name, value in (
+        ("group_size", "16"), ("clip", "0.3"), ("kl", "0.01"), ("entropy", "0"), ("steps", "2"),
+        ("learning_rate", "0.001"), ("hidden", "16"), ("rounds", "10"), ("choose_settings", "true"),
+    ):  # fmt: skip
+        assert replace(setting, values={**setting.values, name: value}).id != setting.id
+    with pytest.raises(ValueError, match="trained"):
+        setting.build_rule()
+    with pytest.raises(ValueError, match="no GRPO"):
+        _setting().grpo_settings()
+    for broken in (
+        {"group_size": "1.5"}, {"group_size": "1"}, {"clip": "1"}, {"rounds": "0"},
+        {"choose_settings": "yes"}, {"cash_share": "0"},
+    ):  # fmt: skip
+        with pytest.raises(ValueError):
+            _setting("grpo", values=broken)
 
 
 def test_both_rules_run_and_are_counted_apart(
@@ -200,3 +234,55 @@ def test_command(
     setting_path.write_text("{}", encoding="utf-8")
     assert main(["allocate", "1", str(setting_path), *attempt]) == 2
     assert main(["allocate", "5", str(tmp_path / "missing.json"), *attempt]) == 2
+
+
+@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
+def test_grpo_trains_saves_and_resumes(
+    make: Callable, experiment: Callable, tmp_path: Path, settings: ResearchSettings
+) -> None:
+    """GRPO 운용 시도는 학습 구간에서 배우며 바퀴마다 진행과 정책을 남기고, 평가 구간을 학습한 정책과
+    기준들로 굴려 같은 모양의 결과를 내며, 멈춘 시도는 다시 세지 않고 마지막 바퀴에서 이어 간다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    base = make().run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
+    assert base.status is AttemptStatus.SUCCEEDED, base.error
+    allocations = ExperimentJournal(tmp_path / "allocations")
+    values = {"group_size": "2", "rounds": "2", "learning_rate": "0.01"}
+    first = make().allocate(base.number, _setting("grpo", values=values, seed=5), reason="GRPO", proposed_by="user")
+    assert first.status is AttemptStatus.SUCCEEDED, first.error
+    result = first.result["allocation"]
+    training = result["training"]
+    assert result["rule"] == "grpo" and training["round_count"] == 2 and training["resumed_at"] is None
+    assert training["start"] == base.result["whole"]["start"] and training["seed"] == 5
+    assert training["end"] < training["evaluation_start"] == result["start"]
+    assert set(result["baselines"]) == {"initial_policy", "equal_weight", "inverse_volatility"}
+    assert all(item["reward"]["mean"] is not None for item in result["baselines"].values())
+    folder = tmp_path / "allocations" / "000001"
+    rounds = read_rounds(folder)
+    assert [item.number for item in rounds] == [1, 2]
+    assert rounds[-1].to_document() == training["last_round"]
+    assert {path.name for path in (folder / "policy").iterdir()} == {"policy.json", "weights.safetensors"}
+    lines = allocations.read_lines(first.number)
+    assert len(lines) == result["day_count"] and lines[0]["day"] == training["evaluation_start"]
+
+    # 바퀴 하나를 마치고 멈춘 시도를 만든다: 끝나지 않은 기록과 첫 바퀴의 진행, 저장한 정책.
+    longer = _setting("grpo", values=values | {"rounds": "3"}, seed=5)
+    trial = AllocationTrial(number=base.number, experiment_id=base.experiment_id, setting=longer)
+    stopped = allocations.begin(
+        Proposal(experiment=trial, reason="멈춘 학습", proposed_by="user", parent=base.experiment_id),
+        settings,
+        NOW,
+    )
+    work = allocations.work_folder(stopped)
+    (work / "rounds.jsonl").write_text(
+        (folder / "rounds.jsonl").read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8"
+    )
+    shutil.copytree(folder / "policy", work / "policy")
+    resumed = make().allocate(base.number, longer, reason="이어 감", proposed_by="user")
+    assert resumed.status is AttemptStatus.SUCCEEDED, resumed.error
+    assert resumed.number == stopped and resumed.reason == "멈춘 학습"
+    assert allocations.count() == 2
+    training = resumed.result["allocation"]["training"]
+    assert training["resumed_at"] == 2 and training["round_count"] == 3
+    assert [item.number for item in read_rounds(work)] == [1, 2, 3]

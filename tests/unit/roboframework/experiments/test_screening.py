@@ -555,7 +555,7 @@ def test_screen_passes_the_pool_as_references(
     assert second.references == tuple(json.loads(json.dumps(definitions)))
     measured = {item["name"]: item for item in second.result["references"]}
     assert set(measured) == {"return_9d_skip_1d", pair}
-    assert all(item["is_computed"] for item in measured.values())
+    assert all(item["is_computed"] and item["errors"] == {} for item in measured.values())
     assert set(measured["return_9d_skip_1d"]["correlations"]) == {
         item["name"] for item in second.result["candidates"]
     }

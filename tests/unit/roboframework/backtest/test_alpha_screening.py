@@ -21,6 +21,8 @@ from roboframework.models import ReferenceAlpha
 
 MOMENTUM = PartChoice("momentum", {"days": 9, "skip_days": 1})
 FIVE = PartChoice("forward_return", {"horizon_days": 5})
+INDEXED = PartChoice("volatility_x_return", {"market_days": 20, "days": 5, "index": "NOWHERE"})
+INDEXED_COLUMN = "volatility_nowhere_20d_x_return_5d"
 
 
 def test_period_ends_answer_days_before_the_comparison(settings: Callable) -> None:
@@ -136,8 +138,9 @@ def test_references_are_measured_without_changing_the_candidates(
                 form=PairForm.TARGET_DISTANCE,
             ),
             ReferenceAlpha(name="return_390d_skip_1d", columns=("return_390d_skip_1d",)),
+            ReferenceAlpha(name="indexed", columns=(INDEXED_COLUMN,)),
         ],
-        reference_features=[MOMENTUM, short, long],
+        reference_features=[MOMENTUM, short, long, INDEXED],
     )
     assert run.period == plain.period
     assert run.screening.candidates == plain.screening.candidates
@@ -148,6 +151,11 @@ def test_references_are_measured_without_changing_the_candidates(
     assert found["return_4d_skip_1d"].is_computed
     assert found["pair"].is_computed
     assert not found["return_390d_skip_1d"].is_computed
+    # 저장소에 없는 지수를 쓰는 열은 비우고 그 오류를 남긴다. 창이 길어 값이 없는 것은 오류가 아니다.
+    assert not found["indexed"].is_computed
+    assert set(run.reference_errors) == {INDEXED_COLUMN}
+    assert run.reference_errors[INDEXED_COLUMN].startswith("MissingIndexError")
+    assert plain.reference_errors == {}
     with pytest.raises(TypeError):
         screen(references=["return_4d_skip_1d"])
     with pytest.raises(TypeError):

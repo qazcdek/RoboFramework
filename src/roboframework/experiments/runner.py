@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from datetime import UTC, date, datetime
 from multiprocessing.connection import Connection
+from pathlib import Path
 from typing import cast
 
 from roboframework.backtest import (
@@ -51,6 +52,7 @@ from roboframework.models.calibration import EVIDENCE
 
 from .allocation import AllocationSetting, AllocationTrial, line_document, summarize_allocation
 from .combination import load_members
+from .grpo import run_grpo_trial
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .portfolio_choice import PortfolioChoice, PortfolioTrial
 from .prediction_file import DailyValues
@@ -385,16 +387,26 @@ class ExperimentRunner:
         done = self._allocations.find_result(trial.id, self._settings.id, quarter)
         if done is not None:
             return done
-        recorded = self._allocations.begin(
-            Proposal(
-                experiment=trial,
-                reason=reason,
-                proposed_by=proposed_by,
-                parent=source.attempt.experiment_id,
-            ),
-            self._settings,
-            started_at,
+        # 멈춘 GRPO 운용 시도는 다시 세지 않고 그 시도의 마지막 바퀴에서 이어 간다.
+        stopped = (
+            self._allocations.find_unfinished(trial.id, self._settings.id, quarter)
+            if setting.rule == "grpo"
+            else None
         )
+        if stopped is not None:
+            recorded = stopped.number
+        else:
+            recorded = self._allocations.begin(
+                Proposal(
+                    experiment=trial,
+                    reason=reason,
+                    proposed_by=proposed_by,
+                    parent=source.attempt.experiment_id,
+                ),
+                self._settings,
+                started_at,
+            )
+        folder = self._allocations.work_folder(recorded) if setting.rule == "grpo" else None
         work = partial(
             _run_allocation_setting,
             self._load_data,
@@ -409,6 +421,7 @@ class ExperimentRunner:
             experiment_id=source.attempt.experiment_id,
             model_days=source.model_days,
             trial_count=self._journal.count(),
+            folder=None if folder is None else str(folder),
         )
         began = time.monotonic()
         outcome = self._run_process(work)
@@ -795,6 +808,7 @@ def _run_allocation_setting(
     experiment_id: str,
     model_days: dict[date, date],
     trial_count: int,
+    folder: str | None = None,
 ) -> _Outcome:
     chosen = AllocationSetting.from_document(json.loads(setting))
     research = ResearchSettings.from_json(settings)
@@ -823,6 +837,23 @@ def _run_allocation_setting(
                 predictions=predictions.days if strategy.uses_forecast else None,
             )
         )
+    benchmark = run_benchmark(open_data, start, end)
+    if chosen.rule == "grpo":
+        if folder is None:
+            raise ValueError("a GRPO trial needs its folder")
+        summary, account_lines = run_grpo_trial(
+            data=open_data,
+            portfolios=specs,
+            setting=chosen,
+            research=research,
+            split=split,
+            start=start,
+            end=end,
+            horizon_days=horizon_days,
+            benchmark=benchmark,
+            folder=Path(folder),
+        )
+        return _Outcome(summary=summary, account_lines=account_lines)
     result = run_allocation(
         data=open_data,
         portfolios=specs,
@@ -837,7 +868,7 @@ def _run_allocation_setting(
         rebalance_days=chosen.rebalance_days,
         settings_days=chosen.settings_days,
         risk_aversion=chosen.risk_aversion,
-        benchmark=run_benchmark(open_data, start, end),
+        benchmark=benchmark,
         keep_history=False,
     )
     return _Outcome(

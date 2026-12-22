@@ -631,6 +631,11 @@ def summarize_screening(run: ScreeningRun) -> dict[str, object]:
                 "day_count": item.day_count,
                 "correlations": None if item.correlations is None else dict(item.correlations),
                 "is_computed": item.is_computed,
+                "errors": {
+                    column: run.reference_errors[column]
+                    for column in item.columns
+                    if column in run.reference_errors
+                },
             }
             for item in screening.references
         ],

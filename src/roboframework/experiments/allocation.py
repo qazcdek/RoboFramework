@@ -10,12 +10,21 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from types import MappingProxyType
 
-from roboframework.backtest import AccountLine, AllocationResult, HoldoutSplit, estimate_rewards
-from roboframework.models import AllocationRule, EqualWeightRule, InverseVolatilityRule
+from roboframework.backtest import (
+    AccountLine,
+    AllocationResult,
+    BacktestResult,
+    HoldoutSplit,
+    PerformanceMetrics,
+    compute_metrics,
+    estimate_rewards,
+)
+from roboframework.models import AllocationRule, EqualWeightRule, GrpoSettings, InverseVolatilityRule
 
 from .portfolio_choice import PortfolioChoice
 
@@ -34,11 +43,24 @@ _KEYS = {
     "seed",
 }
 _ID = re.compile(r"[0-9a-f]{64}")
-# 규칙의 이름과, 규칙마다 받는 설정값의 기본값.
-_RULES: dict[str, tuple[type[AllocationRule], dict[str, str]]] = {
+# 규칙의 이름과, 규칙마다 받는 설정값의 기본값. grpo는 학습해야 규칙이 되므로 클래스가 없다.
+_GRPO_DEFAULTS = {
+    "group_size": "16",
+    "clip": "0.2",
+    "kl": "0.02",
+    "entropy": "0.01",
+    "steps": "4",
+    "learning_rate": "0.0003",
+    "hidden": "32",
+    "rounds": "50",
+    "choose_settings": "false",
+}
+_RULES: dict[str, tuple[type[AllocationRule] | None, dict[str, str]]] = {
     "equal_weight": (EqualWeightRule, {"cash_share": "0"}),
     "inverse_volatility": (InverseVolatilityRule, {"cash_share": "0"}),
+    "grpo": (None, _GRPO_DEFAULTS),
 }
+_INTEGERS = ("group_size", "steps", "hidden", "rounds")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -65,7 +87,12 @@ class AllocationSetting:
         unknown = set(self.values) - set(defaults)
         if unknown:
             raise ValueError(f"{self.rule} takes no values {sorted(unknown)}")
-        values = {name: _decimal_text(self.values.get(name, default), name) for name, default in defaults.items()}
+        values = {
+            name: _flag_text(self.values.get(name, default), name)
+            if name == "choose_settings"
+            else _decimal_text(self.values.get(name, default), name)
+            for name, default in defaults.items()
+        }
         object.__setattr__(self, "values", MappingProxyType(dict(sorted(values.items()))))
         if not isinstance(self.portfolios, Mapping) or not self.portfolios:
             raise ValueError("portfolios must be a non-empty mapping")
@@ -88,7 +115,12 @@ class AllocationSetting:
         if self.seed is not None and (isinstance(self.seed, bool) or not isinstance(self.seed, int)):
             raise ValueError(f"seed must be an integer or null, got {self.seed!r}")
         # 틀린 값은 시도로 적기 전에 알린다.
-        self.build_rule()
+        if self.rule == "grpo":
+            self.grpo_settings()
+            if self.rounds < 1:
+                raise ValueError(f"rounds must be at least 1, got {self.rounds}")
+        else:
+            self.build_rule()
 
     @property
     def id(self) -> str:
@@ -98,12 +130,40 @@ class AllocationSetting:
         return _digest(content)
 
     def build_rule(self) -> AllocationRule:
-        """설정값을 넣어 규칙을 만든다."""
+        """설정값을 넣어 단순한 규칙을 만든다. grpo는 학습해야 하므로 ValueError."""
         kind = _RULES[self.rule][0]
+        if kind is None:
+            raise ValueError(f"{self.rule} is trained, not built")
         try:
             return kind(cash_share=Decimal(self.values["cash_share"]))
         except (TypeError, ValueError) as error:
             raise ValueError(f"{self.rule}: {error}") from error
+
+    def grpo_settings(self) -> GrpoSettings:
+        """grpo의 값으로 만든 models의 GrpoSettings. grpo가 아니거나 값이 틀리면 ValueError."""
+        if self.rule != "grpo":
+            raise ValueError(f"{self.rule} has no GRPO settings")
+        values = self.values
+        try:
+            return GrpoSettings(
+                group_size=_integer(values["group_size"], "group_size"),
+                clip=float(values["clip"]),
+                kl=float(values["kl"]),
+                entropy=float(values["entropy"]),
+                steps=_integer(values["steps"], "steps"),
+                learning_rate=float(values["learning_rate"]),
+                hidden=_integer(values["hidden"], "hidden"),
+                choose_settings=values["choose_settings"] == "true",
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"grpo: {error}") from error
+
+    @property
+    def rounds(self) -> int:
+        """grpo의 바퀴 수의 상한. grpo가 아니면 ValueError."""
+        if self.rule != "grpo":
+            raise ValueError(f"{self.rule} is not trained")
+        return _integer(self.values["rounds"], "rounds")
 
     def to_document(self) -> dict[str, object]:
         """운용 설정 파일의 JSON 값."""
@@ -202,16 +262,32 @@ def is_allocation_document(document: Mapping[str, object]) -> bool:
 
 
 def summarize_allocation(
-    result: AllocationResult, *, split: HoldoutSplit, rule: str, block_days: int
+    result: AllocationResult,
+    *,
+    split: HoldoutSplit,
+    rule: str,
+    block_days: int,
+    since: date | None = None,
+    annualization: int = 252,
 ) -> dict[str, object]:
     """운용 시도의 결과. 순위에 서지 않으므로 comparison과 whole은 비운다.
 
+    since를 주면 그날부터의 계좌의 줄과 결정, 성과 지표만 쓴다(GRPO의 평가 구간).
+
     @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
     """
-    lines = result.lines
+    lines = tuple(line for line in result.lines if since is None or line.day >= since)
+    if not lines:
+        raise ValueError(f"no account lines from {since}")
+    decisions = [item for item in result.decisions if since is None or item.day >= since]
     rewards = estimate_rewards(lines, block_days=block_days)
     last = lines[-1]
-    market = result.decisions[-1].inputs.market if result.decisions else None
+    market = decisions[-1].inputs.market if decisions else None
+    account = result.account.metrics if since is None else _metrics_since(result.account, since, annualization)
+    portfolios = {
+        name: backtest.metrics if since is None else _metrics_since(backtest, since, annualization)
+        for name, backtest in result.portfolios.items()
+    }
     return {
         "split": {
             name: value.isoformat() if hasattr(value, "isoformat") else value
@@ -225,21 +301,32 @@ def summarize_allocation(
             "start": lines[0].day.isoformat(),
             "end": last.day.isoformat(),
             "day_count": len(lines),
-            "decision_count": len(result.decisions),
+            "decision_count": len(decisions),
             "reward": rewards["reward"],
             "net_return": rewards["net_return"],
-            "metrics": asdict(result.account.metrics),
+            "metrics": asdict(account),
             "cost": str(sum((line.cost for line in lines), Decimal(0))),
             "cost_before_netting": str(sum((line.cost_before_netting for line in lines), Decimal(0))),
             "saved_cost": str(sum((line.saved_cost for line in lines), Decimal(0))),
             "weights": {name: str(value) for name, value in last.weights.items()},
             "cash_weight": str(last.cash_weight),
             "market": None if market is None else asdict(market),
-            "portfolios": {
-                name: {"metrics": asdict(backtest.metrics)} for name, backtest in result.portfolios.items()
-            },
+            "portfolios": {name: {"metrics": asdict(metrics)} for name, metrics in portfolios.items()},
         },
     }
+
+
+def _metrics_since(backtest: BacktestResult, since: date, annualization: int) -> PerformanceMetrics:
+    """since부터의 날만으로 잰 성과 지표. 그 전날의 총자산과 지수를 처음 값으로 쓴다."""
+    records = backtest.records
+    first = next(number for number, record in enumerate(records) if record.day >= since)
+    before = records[first - 1] if first > 0 else None
+    return compute_metrics(
+        records[first:],
+        initial_equity=backtest.initial_equity if before is None else before.equity,
+        initial_index=backtest.initial_index if before is None else before.index_value,
+        annualization=annualization,
+    )
 
 
 def line_document(line: AccountLine) -> dict[str, object]:
@@ -309,6 +396,21 @@ def _decimal_text(value: object, name: str) -> str:
     if not number.is_finite():
         raise ValueError(f"{name} must be finite, got {value!r}")
     return format(number.normalize(), "f")
+
+
+def _flag_text(value: object, name: str) -> str:
+    """참·거짓의 글. "true"나 "false"가 아니면 ValueError."""
+    if value not in ("true", "false"):
+        raise ValueError(f"{name} must be \"true\" or \"false\", got {value!r}")
+    return str(value)
+
+
+def _integer(text: str, name: str) -> int:
+    """정수인 소수의 글을 정수로. 정수가 아니면 ValueError."""
+    number = Decimal(text)
+    if number != number.to_integral_value():
+        raise ValueError(f"{name} must be an integer, got {text!r}")
+    return int(number)
 
 
 def _digest(content: Mapping[str, object]) -> str:
