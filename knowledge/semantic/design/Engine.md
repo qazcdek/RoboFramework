@@ -98,6 +98,7 @@ src/roboframework/
 ├── features/          # 종목군, 통계량, 예측 대상
 ├── models/            # 투자 모델 명세, 기본 제공 모델, 실험 파일
 ├── allocation/        # 자금 배분
+├── risk/              # 위험 관리(주문 직전의 한도와 긴급 정지)
 ├── backtest/          # 백테스트 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금
 ├── storage/           # 1분봉·일봉·증권그룹·지수 종가 저장소와 수집 기록
 ├── collector/         # 시세 수집기
@@ -118,6 +119,7 @@ src/roboframework/
 | `roboframework.features` | 일봉에서 계산하는 종목군, 통계량, 예측 대상. 미래 자료를 쓰는 예측 대상은 `roboframework.features.future`에만 둔다. 저장소와 백테스트를 가져오지 않는다. | [통계량 설계](Features.md) |
 | `roboframework.models` | 갈아 끼우는 투자 모델의 입출력 명세: 예측 모델 `PredictionModel`, 매매 정책 `TradingPolicy`, 모델 설명서와 그 JSON 파일 쓰기·읽기. 기본 제공 모델과 그 학습, 실험 파일과 모델 구조의 등록도 둔다. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [투자 모델 설계](Models.md) |
 | `roboframework.allocation` | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [자금 배분 설계](Allocation.md) |
+| `roboframework.risk` | 주문 직전에 주문을 막는 위험 관리: 사용자 설정 파일의 한도, 계좌 상태와 제안 주문의 판정, 긴급 정지 파일과 명령줄(`python -m roboframework.risk`). `roboframework.models`와 `roboframework.llm`을 가져오지 않는다. | [위험 관리 설계](EngineRisk.md) |
 | `roboframework.backtest` | 백테스트의 성과 지표, 일 단위 실행기, 검증 구간 나누기와 홀드아웃 잠금. 지표 계산은 날짜별 값만 받고, 실행기는 시세를 추상 클래스 `DailyMarketData`로만 받는다. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [백테스트 설계](Backtest.md) |
 | `roboframework.storage` | 국내 1분봉과 일봉(원주가, 수정주가)의 Parquet 저장소, 증권그룹, 지수 종가와 CD 금리의 저장소, 수집 기록. `pyarrow`는 이 모듈만 가져온다. | [시세 저장과 수집 설계](Data.md) |
 | `roboframework.collector` | 시장 데이터 공급원에서 국내 1분봉과 일봉, 증권그룹, 지수 종가, CD 금리를 받아 저장소에 쌓는 수집기와 실패 처리 | [시세 저장과 수집 설계](Data.md) |

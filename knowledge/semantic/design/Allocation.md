@@ -17,6 +17,7 @@
 src/roboframework/allocation/
 ├── __init__.py        # 공개 심볼을 다시 내보냄
 ├── costs.py           # 매매 방향, 비용 모델
+├── kis_costs.py       # 한국투자증권 국내 주식의 수수료와 세금
 └── allocator.py       # 배분 결과와 배분 함수
 ```
 
@@ -51,7 +52,58 @@ src/roboframework/allocation/
 
 - 필드: `buy_fee_rate`(매수 수수료율), `sell_fee_rate`(매도 수수료율), `sell_tax_rate`(매도 세율). 모두 `Decimal`이고 기본값이 없다. 증권사와 시기마다 비율이 달라, 틀린 기본값이 조용히 쓰이지 않게 하기 위해서다.
 - 검사: `Decimal`이 아니면 `TypeError`(`require_decimal`). 각 비율이 0 이상 1 미만이 아니거나, `sell_fee_rate + sell_tax_rate`가 1 이상이면 `ValueError`. 매도 비용이 매도 금액을 넘지 않게 하기 위해서다.
-- 매수 비용은 `수량 × 가격 × buy_fee_rate`, 매도 비용은 `수량 × 가격 × (sell_fee_rate + sell_tax_rate)`다. 원 단위로 반올림하지 않는다. 증권사의 끝수 처리는 M3-T7의 구현이 정한다.
+- 매수 비용은 `수량 × 가격 × buy_fee_rate`, 매도 비용은 `수량 × 가격 × (sell_fee_rate + sell_tax_rate)`다. 원 단위로 반올림하지 않는다. 증권사의 끝수 처리는 [3.5](#35-kiscostmodel)가 한다.
+
+### 3.5 KisCostModel
+
+한국투자증권 국내 주식·ETF 주문의 수수료와 세금이다(M3-T7, E825). [roboframework.allocation.kis_costs](../../../src/roboframework/allocation/kis_costs.py)에 있다.
+
+**조사한 기준**(2026-12-23에 확인).
+
+수수료(한국투자증권 [수수료 안내](https://securities.koreainvestment.com/main/customer/guide/_static/TF04ae010000.jsp), 표의 기준일 2025-10-27):
+
+| 계좌 | 주식(코스피·코스닥·코넥스) HTS·홈페이지·모바일 | ETF·ETN | 영업점 주문 |
+| --- | --- | --- | --- |
+| 뱅키스(은행·다이렉트·비대면 BanKIS 개설) | 0.0140527% | 0.0146527% | — |
+| 영업점 개설 계좌 | 0.147% | 0.147% | 0.491% |
+
+- **Open API 주문**은 HTS 수수료와 같고 API 이용료는 따로 없다(한국투자증권 [Open API 안내](https://securities.koreainvestment.com/main/customer/systemdown/OpenAPI.jsp)). 그래서 API 주문에는 위 HTS 줄을 쓴다.
+- **유관기관 제비용**(거래소·예탁원 등)은 고객이 부담하고, 주식 KRX 0.0036396%다(같은 안내, 2025년 10월 기준). 수수료율에 들었는지는 안내에 적혀 있지 않다. 수수료율이 유관기관 제비용처럼 소수 일곱째 자리까지 끊긴 값이라 제비용을 넣어 고시한 율로 보고 **따로 더하지 않는다**(추정, 확인하지 못함. 따로 붙는다면 매매마다 0.0036396%가 더 든다). NXT 주문(0.0130527%, 유관 0.0031833%)은 다루지 않는다. 주문은 KRX로 낸다고 본다.
+- **모의투자 계좌의 수수료와 세금은 확인하지 못했다.** 모의투자 안내 화면이 조회되지 않았고 공식 수치를 찾지 못했다. 모의투자의 체결 내역에서 수수료를 확인하기 전까지는 실전과 같은 모델을 쓴다.
+
+세금(매도에만. 매수에는 없다). 증권거래세법 시행령 제5조의 탄력세율과 농어촌특별세(코스피에만 0.15%):
+
+| 시행 기간(양도일) | 코스피(거래세 + 농특세) | 코스닥 | 코넥스 | 근거 |
+| --- | --- | --- | --- | --- |
+| 2019-06-03 ~ 2020-12-31 | 0.10% + 0.15% = 0.25% | 0.25% | 0.10% | **확인하지 못함**(널리 알려진 값으로 넣음) |
+| 2021-01-01 ~ 2022-12-31 | 0.08% + 0.15% = 0.23% | 0.23% | 0.10%(코넥스는 확인하지 못함) | 시행령 제5조(1만분의 8, 1만분의 23) |
+| 2023-01-01 ~ 2023-12-31 | 0.05% + 0.15% = 0.20% | 0.20% | 0.10%(같음) | 시행령 제5조(1만분의 5, 1만분의 20) |
+| 2024-01-01 ~ 2024-12-31 | 0.03% + 0.15% = 0.18% | 0.18% | 0.10%(같음) | 시행령 제5조(1만분의 3, 1만분의 18) |
+| 2025-01-01 ~ 2025-12-31 | 0% + 0.15% = 0.15% | 0.15% | 0.10% | 시행령 제5조(영, 1만분의 15), KB 안내 |
+| 2026-01-01 ~ | 0.05% + 0.15% = 0.20% | 0.20% | 0.10% | 2025년 세제개편에 따른 시행령 개정(금투세 폐지로 2023년 수준 환원), 한국투자증권 세금 표 |
+
+- 출처: [시행령 제5조 게재본](https://www.nepla.ai/law/%EC%A6%9D%EA%B6%8C%EA%B1%B0%EB%9E%98%EC%84%B8%EB%B2%95-%EC%8B%9C%ED%96%89%EB%A0%B9)(제3자 게재본, 원문은 국가법령정보센터), [세정신문 2026년 세율](https://www.taxtimes.co.kr/mobile/article.html?no=272624), [KB 국내 주식 세금](https://kbthink.com/main/asset-management/wealth-manage-tip/kbthink-original/202410/kr-stocktax.html), 위 한국투자증권 안내의 세금 표.
+- 2019-06-03 앞의 날은 받지 않는다(`ValueError`).
+- **ETF 매도에는 증권거래세가 없다**(국내 상장 ETF는 세법상 신탁형 수익증권. [KB자산운용](https://kbam.co.kr/insights/guide/etf-tax-guide-domestic-vs-other-types), [토스](https://toss.im/tossfeed/article/etf-and-tax)). 한국투자증권 세금 표의 '상장수익증권' 줄도 모두 '-'다. ETF의 매매차익·분배금 과세는 거래 비용이 아니라서 넣지 않는다.
+
+끝수 처리:
+
+- 수수료와 세금은 주문(체결) 하나마다 **원 미만을 버린다**. 거래세와 농특세는 따로 버린다. 국고금의 원 미만 끝수를 버리는 관행(국고금 관리법 제47조)과 증권사의 수수료 1원 미만 절사 안내([미래에셋증권](https://securities.miraeasset.com/imf/200/imf602.do))를 따른 것이다. **한국투자증권이 같은 날 같은 종목의 체결을 합쳐 한 번에 버리는지는 확인하지 못했다.** 합쳐 버리면 주문마다 버리는 것보다 많게는 원 몇 개 차이가 난다.
+
+**모델** [KisCostModel](../../../src/roboframework/allocation/kis_costs.py#KisCostModel)`(*, trade_day: date, boards: Mapping[Instrument, KrxBoard], stock_fee_rate: Decimal, etf_fee_rate: Decimal)`. 바꿀 수 없는 dataclass(키워드 전용)이다.
+
+- `trade_day`는 체결하는 날이다. 세율은 이 날의 시행 기간에서 고른다. `CostModel.estimate`가 날을 받지 않으므로 날마다 `on(day) -> KisCostModel`로 날만 바꾼 모델을 만든다.
+- `boards`는 종목마다 시장([KrxBoard](../../../src/roboframework/allocation/kis_costs.py#KrxBoard): `KOSPI`, `KOSDAQ`, `KONEX`)이다. 시장은 시세 쪽의 종목 정보 `InstrumentInfo.exchange`(한국투자증권 종목 마스터의 `"KOSPI"`, `"KOSDAQ"`)에서 받는다. [boards_from](../../../src/roboframework/allocation/kis_costs.py#boards_from)`(infos: Iterable[InstrumentInfo]) -> dict[Instrument, KrxBoard]`이 바꿔 주고, 거래소 이름을 모르는 종목은 `ValueError`다. 자금 배분은 증권사·시세 패키지를 가져오지 않으므로 표는 부르는 쪽이 만든다.
+- 수수료율 두 개에는 기본값이 없다([3.4](#34-ratecostmodel)와 같은 까닭). [KisCostModel.bankis](../../../src/roboframework/allocation/kis_costs.py#KisCostModel.bankis)`(*, trade_day, boards)`는 뱅키스 계좌의 HTS(=API) 수수료(주식 0.0140527%, ETF 0.0146527%)로 만든다. 각 비율은 0 이상 1 미만이어야 하고 아니면 `ValueError`다.
+- 비용: 금액 `A = 수량 × 가격`. 매수는 `⌊A × 수수료율⌋`, 매도는 `⌊A × 수수료율⌋ + ⌊A × 거래세율⌋ + ⌊A × 농특세율⌋`(ETF는 세금이 0). 수수료율은 주식이면 `stock_fee_rate`, ETF면 `etf_fee_rate`다.
+- 주식인데 `boards`에 없는 종목, 원화 주식·ETF가 아닌 종목, 2019-06-03 앞의 날은 `ValueError`다. ETF는 시장을 보지 않는다.
+- [sell_tax_rates](../../../src/roboframework/allocation/kis_costs.py#sell_tax_rates)`(board, day) -> (거래세율, 농특세율)`이 위 표를 낸다.
+
+**연구 설정의 비율 비용과 견줌.** [연구 설정](Backtest.md#65-researchsettings)은 `RateCostModel`(한 쌍의 고정 비율)만 받는다. 이 모델과 다른 점:
+
+- 세금이 날과 시장마다 다르다. 고정 매도 세율 0.20%로 두면 2021~2022년(0.23%)은 0.03%p 적게, 2024년(0.18%)은 0.02%p, 2025년(0.15%)은 0.05%p 많게, 코넥스(0.10%)는 0.10%p 많게 뗀다. ETF 매도의 세금(실제 0)도 0.20%만큼 많이 뗀다.
+- 수수료가 주식과 ETF에서 다르고(0.0140527%와 0.0146527%), 원 미만을 버린다.
+- 연구 설정을 이 모델로 바꿀지는 정하지 않았다. 바꾸면 연구 설정의 판(`format_version`)과 `id`가 바뀌어 순위를 새로 시작하므로 사용자가 정한다. 바꾸려면 연구 설정이 수수료율과 계좌 종류만 적고, 백테스트가 날마다 `on(day)`과 종목 정보의 시장을 넘겨야 한다.
 
 ## 4. 자금 배분
 
@@ -126,7 +178,7 @@ src/roboframework/allocation/
 
 - 달러 종목과 환전: M7에서 정한다. 그때 원화가 아닌 비중의 거부를 풀고 원화가 아닌 보유를 배분에 넣으며, 예상 비용의 합을 통화별로 나눌지도 함께 정한다.
 - 옵션·선물: M8에서 정한다. 그때 승수를 넣어 배분한다.
-- 한국투자증권의 정확한 수수료·세금과 끝수 처리: M3-T7에서 [CostModel](../../../src/roboframework/allocation/costs.py#CostModel)의 구현으로 넣는다.
+- 한국투자증권의 비용 모델([3.5](#35-kiscostmodel))을 연구 설정과 백테스트에 쓸지: 사용자가 정한다. 모의투자의 수수료, 같은 날 체결을 합쳐 끝수를 버리는지는 확인하지 못했다.
 - 레버리지와 종목·시장별 한도: 위험 관리가 정한다. 자금 배분은 원화 현금 안에서만 산다.
 - 매수를 줄이고 남은 예산을 다른 매수에 다시 나누는 일: 지금은 하지 않는다. 남는 돈은 건너뛰기 기준과 내림으로 생기는 작은 금액이라서다.
 
@@ -137,4 +189,5 @@ src/roboframework/allocation/
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
 | [allocation/test_costs](../../../tests/unit/roboframework/allocation/test_costs.py) | [3. 비용 모델](#3-비용-모델): 추상 클래스의 입력·결과 검사, 비용 0 구현, 비율 구현의 매수·매도 값과 비율 검사, 비율에 기본값이 없음 |
+| [allocation/test_kis_costs](../../../tests/unit/roboframework/allocation/test_kis_costs.py) | [3.5 KisCostModel](#35-kiscostmodel): 시장·날짜별 매도 세율(시행 기간의 경계 포함), 매수에는 세금이 없음, 원 미만 버림(수수료와 거래세·농특세 따로), ETF는 세금이 없고 ETF 수수료율, 뱅키스 수수료, 날만 바꾼 모델, 종목 정보에서 시장 표 만들기, 시장을 모르는 주식·옛날·틀린 비율 거부 |
 | [allocation/test_allocator](../../../tests/unit/roboframework/allocation/test_allocator.py) | [4. 자금 배분](#4-자금-배분): 주식 수 내림과 남는 돈의 현금화, 비용을 뗀 뒤 매매 뒤 현금이 음수가 되지 않음(가격이 크고 예산이 빠듯한 경우, 여러 매수를 같은 비율로 줄임, 건너뛴 보유가 현금을 쓴 경우, 수량에 따라 비용이 단조롭지 않은 비용 모델 포함, 매도 비용이 매도 금액과 현금을 넘으면 거부), 0.5%p 미만 차이의 건너뜀과 기준값 경계, 목표 비중 0인 보유 종목의 전량 매도, `kept`의 종목은 시가가 뛰어도 목표 비중이 0이어도 수량을 둠, 달러 종목·달러 현금·옵션 비중 거부, 원화가 아닌 종목과 옵션 보유를 그대로 둠(평가 금액·목표 주식 수·매매 수량에 넣지 않고 가격을 요구하지 않음, 원화가 아닌 음수 현금도 받음), 원화 현금이 음수면 매매하지 않고 미수 금액을 담음(입력 검사는 그대로 함), 가격 누락·0 이하 가격·음수 보유 같은 잘못된 입력, 비용 0 구현과 비율 구현으로 낸 값, 결과 값의 검사와 읽기 전용 복사, Rust 경로와 Python 경로가 무작위 입력에서 `as_tuple()`까지 같은 결과를 냄과 경로를 고르는 조건([4.4](#44-rust로-세는-경로)), 증권사·LLM 패키지를 가져오지 않음 |

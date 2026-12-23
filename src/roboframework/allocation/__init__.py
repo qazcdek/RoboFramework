@@ -5,12 +5,26 @@
 
 from .allocator import Allocation, allocate
 from .costs import CostModel, RateCostModel, TradeSide, ZeroCostModel
+from .kis_costs import (
+    BANKIS_ETF_FEE_RATE,
+    BANKIS_STOCK_FEE_RATE,
+    KisCostModel,
+    KrxBoard,
+    boards_from,
+    sell_tax_rates,
+)
 
 __all__ = [
+    "BANKIS_ETF_FEE_RATE",
+    "BANKIS_STOCK_FEE_RATE",
     "Allocation",
     "CostModel",
+    "KisCostModel",
+    "KrxBoard",
     "RateCostModel",
     "TradeSide",
     "ZeroCostModel",
     "allocate",
+    "boards_from",
+    "sell_tax_rates",
 ]
