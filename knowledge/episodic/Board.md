@@ -4,17 +4,7 @@
 
 ## 맡긴 일
 
-### M3-T4 → connectors
-- 목표: 한국투자증권 모의투자 계좌의 `BrokerClient` 구현을 만든다(S43: 주문·잔고 API는 모의투자 키와 계좌로만).
-- 범위: connectors의 쓰는 곳 안에서 `Connectors.md`(5절과 새 절)를 먼저 고치고 `src/roboframework/broker/`에 구현(예: `broker/kis.py`)과 `tests/unit/roboframework/broker/` 테스트를 만든다. 시세 쪽 `marketdata/kis.py`의 토큰·호출 간격 코드를 다시 쓸 수 있으면 쓴다.
-- 완료 조건: (1) 모의 주소 `https://openapivts.koreainvestment.com:29443`와 모의 거래 코드(`reference/api/kis/API목록.csv`의 모의 TR_ID: 주식주문(현금) 매수·매도, 정정취소 `VTTC0013U`, 잔고조회 `VTTC8434R`, 미체결(정정취소가능) 또는 일별주문체결 조회, 매수가능조회 등 모의에서 되는 것)만 쓴다. 실전 주소나 `TTTC…` 코드로 주문·계좌 API를 부르는 길이 코드에 없게 하고, 테스트로 지킨다. `mode`는 `PAPER`. (2) 키는 생성자 인자로 받고(앱키·시크릿·계좌 8자리·상품코드 01), 환경 변수를 읽는 팩토리는 `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET`, `KIS_PAPER_ACCOUNT_NO`를 읽는다(가능하면 M3-T2의 `roboframework.secrets.get_secret`). 키 값과 토큰은 로그·예외·repr에 내지 않는다. (3) `_get_balances`, `_get_positions`, `_get_open_orders`, `_place_order`(시장가·지정가, `client_order_id`를 어떻게 남기는지 정함), `_cancel_order`를 채운다. 금액·수량은 `Decimal`/`int`. 모의 호출 한도(초당 1건, 호출유량안내.md)를 지키는 간격과 `EGW00201` 재시도. 접근 토큰은 하루 한 번 발급 제한을 생각해 파일에 저장해 다시 쓴다(시세 쪽과 같은 방식, 실전 토큰과 섞이지 않게). (4) 증권사 응답 필드와 코드표를 `Connectors.md`에 적고 응답 예를 테스트 고정 자료로 둔다. 확인하지 못한 필드는 그렇다고 적는다. (5) 테스트는 가짜 HTTP로만 한다. 외부 API를 부르지 않는다. (6) `projinit check`가 모두 통과한다. 실제 모의투자 호출 확인은 리드가 한다(작업자는 `.env`를 읽지 않는다). 리드가 돌릴 수 있는 작은 확인 명령(예: `python -m roboframework.broker.kis check`: 잔고와 미체결만 조회, 주문 없음)을 둔다.
-- 참고: S43, E825, Connectors.md 5절, `reference/api/kis/`.
-
-### M3-T4 → engine
-- 목표: 주문 구성 요소를 만든다. 목표 비중 → 자금 배분(`allocate`) → 위험 관리(`RiskGate`) → 주문(`BrokerClient`) 순서로만 흐르고, 다시 켜질 때 `snapshot()`으로 증권사의 실제 잔고·보유·미체결을 자기 기록과 맞춘 뒤에만 새 주문을 낸다(Connectors.md 5.4).
-- 범위: engine의 쓰는 곳 안에서 새 설계 문서 `knowledge/semantic/design/EngineTrading.md`를 먼저 쓰고 `src/roboframework/trading/`와 테스트를 만든다. 증권사 구현(connectors가 같은 때 만듦)에 기대지 말고 `BrokerClient` 추상과 가짜 증권사로만 시험한다.
-- 완료 조건: (1) 하루 주문 한 회(예: `run_once(targets, ...)`)의 흐름: 맞춰 보기 → 계좌 상태(`AccountState`, 기준 평가액 포함) → `allocate`로 주식 수와 매매 수량 → 매도 먼저·매수 나중 → `RiskGate` 판정 → 통과한 주문만 `place_order` → 결과 기록. 비용 모델은 `KisCostModel`을 받을 수 있게. (2) 주문 기록(저장소 밖 폴더, 형식은 문서에): 낸 주문, `client_order_id`, 위험 관리 판정과 계좌 상태, 증권사 응답. 같은 날 같은 회차를 두 번 돌려도 주문이 두 번 나가지 않게(멱등). (3) 맞춰 보기 규칙: 증권사에만 있는 미체결·보유, 기록에만 있는 주문, 수량이 다른 보유를 어떻게 다루는지(새 주문 전에 멈추고 알릴지, 취소할지) 정하고, 안전한 쪽(모르면 주문하지 않음)으로. (4) 기준 평가액(누적 손실 한도용)과 하루 시작 평가액을 정하는 법, 입출금 반영(EngineRisk.md 8절 5번에서 넘어옴). (5) 위험 관리 설정 파일을 주문 컨테이너에 읽기 전용으로 붙이는 계약을 문서에 적는다(실제 붙이기는 infra). (6) 테스트: 정상 흐름, 위험 관리 거부, 긴급 정지, 재시작 맞춰 보기의 각 경우, 같은 회차 두 번, 증권사 오류. 외부 API 없음. (7) `projinit check`가 모두 통과한다.
-- 참고: S43, S44, Connectors.md 5절, EngineRisk.md, Allocation.md.
+없음
 
 ## 공유 요약
 

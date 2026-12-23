@@ -38,6 +38,7 @@ class HttpResponse:
 
     status: int
     body: bytes = field(repr=False)
+    headers: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
 def urllib_http(request: HttpRequest) -> HttpResponse:
@@ -51,15 +52,28 @@ def urllib_http(request: HttpRequest) -> HttpResponse:
     try:
         try:
             with urllib.request.urlopen(outgoing, timeout=_HTTP_TIMEOUT_SECONDS) as response:
-                return HttpResponse(status=response.status, body=response.read())
+                return HttpResponse(
+                    status=response.status,
+                    body=response.read(),
+                    headers=_lower_headers(response.headers),
+                )
         except urllib.error.HTTPError as error:
             with error:
-                return HttpResponse(status=error.code, body=error.read())
+                return HttpResponse(
+                    status=error.code, body=error.read(), headers=_lower_headers(error.headers)
+                )
     except _NETWORK_ERRORS as error:
         path = urllib.parse.urlsplit(request.url).path
         raise MarketDataError(
             f"{request.method} {path} failed: {error}", kind=FailureKind.TRANSIENT
         ) from error
+
+
+def _lower_headers(headers: object) -> dict[str, str]:
+    items = getattr(headers, "items", None)
+    if items is None:
+        return {}
+    return {str(name).lower(): str(value) for name, value in items()}
 
 
 def send_request(

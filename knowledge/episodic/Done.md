@@ -2,6 +2,38 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
+## M3-T4 주문 구성 요소와 재시작 때 잔고·미체결 주문 맞추기
+
+- 시작일: 2026-12-24
+- 완료일: 2026-12-24
+- 근거 문서: [연결 설계](../semantic/design/Connectors.md) 5절, [위험 관리 설계](../semantic/design/EngineRisk.md), [자금 배분 설계](../semantic/design/Allocation.md)
+- 참고 자료: `reference/api/kis/API목록.csv`, `reference/api/kis/호출유량안내.md`
+- 관련 이슈: 없음
+
+### 계획
+- connectors가 한국투자증권 모의투자 `BrokerClient` 구현(모의 주소와 `VTTC…` 거래 코드만, 실전 주소로는 주문할 수 없게)을 만들고, engine이 주문 구성 요소(목표 비중 → 자금 배분 → 위험 관리 → 주문, 주문 기록, 재시작 때 `snapshot()`으로 맞춰 보기)를 만든다. 둘의 계약은 기존 `BrokerClient`다.
+- 실제 모의투자 호출 확인은 작업자가 `.env`를 읽지 못하므로 리드가 한다(S43: 모의투자 키로만).
+
+### 진행 기록
+- 2026-12-24: connectors와 engine에 맡겼다(E835).
+
+### 결정 사항
+- 없음
+- 주문 처리 규칙과 모의 계좌 금액 한도는 사용자가 정했다(E850, S46). 세부는 R57.
+
+### 변경 파일
+- 없음
+- `knowledge/semantic/design/EngineTrading.md`, `Engine.md`, `Connectors.md`
+- `src/roboframework/trading/`(records, journal, reconcile, runner), `src/roboframework/broker/kis.py`, `src/roboframework/marketdata/kis.py`, `marketdata/http.py`
+- 테스트 `tests/unit/roboframework/trading/`, `broker/test_kis.py`와 fixtures, `marketdata/test_kis.py`, `test_http.py`
+- 2026-12-24: 두 쪽을 받아들였다(E843, E847, E849~E851). 리드가 조회 전용 확인 명령으로 모의 계좌를 불러 PAPER, 현금 10,000,000원을 받았다(E848).
+
+### 결과
+- 주문 구성 요소 `roboframework.trading`(맞춰 보기 → 자금 배분 → 위험 관리 → 주문, 덧붙이는 주문 기록, 회차 멱등, `adopt`와 입출금 기록)과 한국투자증권 모의투자 `KisPaperBroker`(모의 주소와 `VTTC` 코드만)를 만들었다.
+
+### 검증
+- 평가자가 수락 권고했다(E849). marketdata·broker·trading·risk 테스트 701개, 전체 `projinit check` 통과. 실제 모의 계좌 조회 성공(E848). 주문·취소의 실제 응답은 M3-T5의 첫 모의 매매에서 확인한다.
+
 ## M3-T7 한국투자증권의 수수료·세금 기준을 자금 배분의 비용 모델에 정확히 적용
 
 - 시작일: 2026-12-23

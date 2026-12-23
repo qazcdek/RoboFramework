@@ -1,0 +1,275 @@
+"""주문 기록 파일, 잠금, 기록 읽기. 기록은 덧붙이기만 한다.
+
+@doc: knowledge/semantic/design/EngineTrading.md#3-주문-기록
+"""
+
+import contextlib
+import fcntl
+import json
+import os
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+from roboframework.market import require_aware
+from roboframework.trading.reconcile import KnownAccount, PendingOrder
+from roboframework.trading.records import decode_request, decode_snapshot
+
+# @doc: knowledge/semantic/design/EngineTrading.md#31-위치와-잠금
+TRADING_DIR_ENV = "ROBOFRAMEWORK_TRADING_DIR"
+_JOURNAL_NAME = "journal.jsonl"
+_LOCK_NAME = "lock"
+_ZERO = Decimal(0)
+
+
+class JournalError(Exception):
+    """기록이 망가졌다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#34-기록-읽기
+    """
+
+
+class JournalLockedError(Exception):
+    """다른 프로세스가 기록을 잡고 있다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#31-위치와-잠금
+    """
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class JournalView:
+    """기록을 처음부터 읽어 낸 상태.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#34-기록-읽기
+    """
+
+    adopted: bool = False
+    runs: Mapping[str, str | None] = field(default_factory=dict)
+    unfinished: tuple[str, ...] = ()
+    known: KnownAccount = field(default_factory=KnownAccount)
+    baseline_equity: Decimal | None = None
+    day_starts: Mapping[date, Decimal] = field(default_factory=dict)
+    ordered: Mapping[date, tuple[Decimal, int]] = field(default_factory=dict)
+
+    def day_start_equity(self, day: date) -> Decimal | None:
+        """그날 처음 쓴 계좌 상태의 하루 시작 평가액.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#34-기록-읽기
+        """
+        return self.day_starts.get(day)
+
+    def ordered_today(self, day: date) -> tuple[Decimal, int]:
+        """그날 내려고 한 주문의 금액 합과 수. 결과를 모르는 주문도 센다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#34-기록-읽기
+        """
+        return self.ordered.get(day, (_ZERO, 0))
+
+
+class OrderJournal:
+    """기록 폴더 하나. 폴더에 기록 파일과 잠금 파일이 있다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#31-위치와-잠금
+    """
+
+    def __init__(self, folder: Path) -> None:
+        if not isinstance(folder, Path):
+            raise TypeError(f"folder must be Path, got {type(folder).__name__}")
+        if not folder.is_absolute():
+            raise ValueError(f"journal folder must be absolute, got {folder}")
+        self._folder = folder
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> "OrderJournal":
+        """환경 변수의 기록 폴더로 만든다. 없거나 상대 경로면 ValueError다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#31-위치와-잠금
+        """
+        value = environ.get(TRADING_DIR_ENV, "").strip()
+        if not value:
+            raise ValueError(f"{TRADING_DIR_ENV} is not set")
+        return cls(Path(value))
+
+    @property
+    def path(self) -> Path:
+        return self._folder / _JOURNAL_NAME
+
+    @contextlib.contextmanager
+    def lock(self) -> Iterator[None]:
+        """배타 잠금을 건다. 이미 잡혀 있으면 JournalLockedError다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#31-위치와-잠금
+        """
+        self._folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(self._folder / _LOCK_NAME, "a") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise JournalLockedError(f"journal {self._folder} is locked by another process") from None
+            try:
+                yield
+            finally:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+
+    def append(self, kind: str, *, at: datetime, **values: Any) -> None:
+        """줄 하나를 덧붙이고 디스크에 내린다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#32-줄-형식
+        """
+        record = {"type": kind, "at": require_aware(at, "at").isoformat(), **values}
+        line = json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
+        self._folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(self.path, "a", encoding="utf-8") as stream:
+            stream.write(line)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    def records(self) -> list[dict[str, Any]]:
+        """기록의 줄을 모두 읽는다. 망가졌으면 JournalError다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#34-기록-읽기
+        """
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        except (OSError, UnicodeDecodeError) as error:
+            raise JournalError(f"cannot read journal {self.path}: {type(error).__name__}") from None
+        if text and not text.endswith("\n"):
+            raise JournalError(f"journal {self.path} ends with a cut line")
+        records = []
+        for number, line in enumerate(text.splitlines(), start=1):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                raise JournalError(f"journal line {number} is not JSON") from None
+            if not isinstance(record, dict) or not isinstance(record.get("type"), str):
+                raise JournalError(f"journal line {number} has no type")
+            records.append(record)
+        return records
+
+    def view(self) -> JournalView:
+        """기록 전체를 읽어 상태를 낸다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#34-기록-읽기
+        """
+        builder = _ViewBuilder()
+        for number, record in enumerate(self.records(), start=1):
+            try:
+                builder.add(record)
+            except (KeyError, ValueError, TypeError, ArithmeticError) as error:
+                raise JournalError(
+                    f"journal line {number} ({record['type']}) is broken: {type(error).__name__}"
+                ) from None
+        return builder.build()
+
+
+class _ViewBuilder:
+    def __init__(self) -> None:
+        self.adopted = False
+        self.runs: dict[str, str | None] = {}
+        self.run_days: dict[str, date] = {}
+        self.settled: set[str] = set()
+        self.baseline: Decimal | None = None
+        self.transfers = _ZERO
+        self.positions: dict = {}
+        self.open_pending: list[PendingOrder] = []
+        self.submitted: list[PendingOrder] = []
+        self.client_ids: set[str] = set()
+        self.day_starts: dict[date, Decimal] = {}
+        self.ordered: dict[date, tuple[Decimal, int]] = {}
+
+    def add(self, record: dict[str, Any]) -> None:
+        kind = record["type"]
+        handler = getattr(self, f"_on_{kind}", None)
+        if handler is None:
+            raise ValueError(f"unknown record type {kind}")
+        handler(record)
+
+    def _take_snapshot(self, record: dict[str, Any]) -> None:
+        snapshot = decode_snapshot(record)
+        self.positions = {p.instrument: p.quantity for p in snapshot.positions}
+        self.open_pending = [
+            PendingOrder(
+                client_order_id=order.request.client_order_id,
+                instrument=order.request.instrument,
+                side=order.request.side,
+                quantity=order.remaining_quantity,
+            )
+            for order in snapshot.open_orders
+        ]
+        self.client_ids.update(p.client_order_id for p in self.open_pending)
+        self.submitted = []
+
+    def _on_adopted(self, record: dict[str, Any]) -> None:
+        self._take_snapshot(record["snapshot"])
+        self.adopted = True
+        self.baseline = Decimal(record["baseline_equity"])
+        self.transfers = _ZERO
+        self.settled.update(run for run, status in self.runs.items() if status is None)
+
+    def _on_transfer(self, record: dict[str, Any]) -> None:
+        self.transfers += Decimal(record["amount"])
+
+    def _on_run_started(self, record: dict[str, Any]) -> None:
+        self.runs[record["run"]] = None
+        self.run_days[record["run"]] = date.fromisoformat(record["day"])
+
+    def _on_snapshot(self, record: dict[str, Any]) -> None:
+        self._take_snapshot(record["snapshot"])
+
+    def _on_account_state(self, record: dict[str, Any]) -> None:
+        day = self.run_days[record["run"]]
+        self.day_starts.setdefault(day, Decimal(record["state"]["day_start_equity"]))
+
+    def _on_submitting(self, record: dict[str, Any]) -> None:
+        request = decode_request(record["request"])
+        self.submitted.append(
+            PendingOrder(
+                client_order_id=request.client_order_id,
+                instrument=request.instrument,
+                side=request.side,
+                quantity=request.quantity,
+            )
+        )
+        self.client_ids.add(request.client_order_id)
+        day = self.run_days[record["run"]]
+        value, count = self.ordered.get(day, (_ZERO, 0))
+        self.ordered[day] = (value + Decimal(record["value"]), count + 1)
+
+    def _on_run_finished(self, record: dict[str, Any]) -> None:
+        status = record["status"]
+        if not isinstance(status, str):
+            raise TypeError("status must be str")
+        self.runs[record["run"]] = status
+
+    def _ignore(self, record: dict[str, Any]) -> None:
+        # 이 줄들은 상태를 바꾸지 않는다. 회차에 속하는지만 본다.
+        if not isinstance(record.get("run"), str):
+            raise ValueError("record has no run")
+
+    _on_reconciled = _on_allocation = _on_decision = _ignore
+    _on_placed = _on_place_failed = _on_error = _ignore
+
+    def build(self) -> JournalView:
+        unfinished = tuple(
+            run for run, status in self.runs.items() if status is None and run not in self.settled
+        )
+        baseline = None if self.baseline is None else self.baseline + self.transfers
+        return JournalView(
+            adopted=self.adopted,
+            runs=MappingProxyType(dict(self.runs)),
+            unfinished=unfinished,
+            known=KnownAccount(
+                positions=self.positions,
+                pending=(*self.open_pending, *self.submitted),
+                client_order_ids=frozenset(self.client_ids),
+            ),
+            baseline_equity=baseline,
+            day_starts=MappingProxyType(dict(self.day_starts)),
+            ordered=MappingProxyType(dict(self.ordered)),
+        )

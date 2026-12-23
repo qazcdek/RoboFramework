@@ -37,6 +37,8 @@ from roboframework.marketdata.kis import (
     KisIndexSeries,
     KisMarketDataSource,
     KisMasterFile,
+    KisSession,
+    write_private_file,
 )
 
 KST = Market.KR.timezone
@@ -2313,3 +2315,51 @@ def test_cd91_rates_reject_bad_requests_without_http(
     with pytest.raises(UnsupportedRequestError):
         make_source(environment=KisEnvironment.PAPER).get_cd91_rates(TRADING_DAY, TRADING_DAY)
     assert fake.requests == []
+
+
+def test_session_call_post_and_continuation(tmp_path: Path, fake: FakeKis) -> None:
+    """KisSession은 POST 본문을 JSON으로 보내고 연속 조회 헤더를 주고받으며 다른 방법은 막는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    session = KisSession(
+        app_key=APP_KEY,
+        app_secret=APP_SECRET,
+        token_path=tmp_path / "token.json",
+        environment=KisEnvironment.PAPER,
+        http=fake,
+        clock=lambda: NOW,
+        monotonic=lambda: 0.0,
+        sleep=lambda seconds: None,
+        hidden=("50012345",),
+    )
+    assert repr(session) == "KisSession(environment=PAPER)"
+    assert session.hide("account 50012345 key " + APP_KEY) == "account *** key ***"
+    fake.queued = [
+        HttpResponse(status=200, body=b'{"rt_cd": "0", "output": {}}', headers={"tr_cont": "M"})
+    ]
+    reply = session.call("VTTC0012U", "/order", method="POST", body={"A": "1"}, tr_cont="N")
+    assert reply.tr_cont == "M"
+    request = fake.requests[-1]
+    assert request.method == "POST"
+    assert request.url == "https://openapivts.koreainvestment.com:29443/order"
+    assert json.loads(request.body or b"") == {"A": "1"}
+    assert request.headers["tr_cont"] == "N"
+    with pytest.raises(ValueError):
+        session.call("X", "/x", method="PUT")
+
+
+def test_write_private_file_replaces_with_owner_only_file(tmp_path: Path) -> None:
+    """write_private_file은 폴더를 만들고 사용자만 읽는 파일로 바꿔 쓰며 실패는 OSError다.
+
+    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
+    """
+    path = tmp_path / "private" / "file.json"
+    write_private_file(path, "one")
+    write_private_file(path, "two")
+    assert path.read_text(encoding="utf-8") == "two"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert [p.name for p in path.parent.iterdir()] == ["file.json"]
+    with pytest.raises(OSError):
+        write_private_file(path / "below", "x")

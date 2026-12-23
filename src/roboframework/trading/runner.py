@@ -1,0 +1,457 @@
+"""하루 주문 한 회: 맞춰 보기 → 계좌 상태 → 자금 배분 → 위험 관리 → 주문 → 기록.
+
+@doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
+"""
+
+import enum
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from roboframework.allocation import CostModel, allocate
+from roboframework.broker import (
+    AccountMode,
+    AccountSnapshot,
+    BrokerClient,
+    BrokerError,
+    Order,
+    OrderRequest,
+    OrderSide,
+    OrderType,
+)
+from roboframework.market import AssetClass, Currency, Instrument, require_decimal
+from roboframework.models import TargetWeights
+from roboframework.risk import AccountState, RiskDecision, RiskGate
+from roboframework.trading.journal import JournalError, JournalLockedError, JournalView, OrderJournal
+from roboframework.trading.reconcile import ReconcileIssue, reconcile
+from roboframework.trading.records import (
+    encode_decision,
+    encode_instrument,
+    encode_order,
+    encode_request,
+    encode_snapshot,
+    encode_state,
+)
+
+_SEOUL = ZoneInfo("Asia/Seoul")
+_RUN_NAME = re.compile(r"[a-z0-9-]+")
+_ZERO = Decimal(0)
+
+
+class RunStatus(enum.StrEnum):
+    """회차가 끝난 상태.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#61-결과
+    """
+
+    DONE = "done"
+    ALREADY_RAN = "already_ran"
+    LOCKED = "locked"
+    JOURNAL_ERROR = "journal_error"
+    NOT_ADOPTED = "not_adopted"
+    INTERRUPTED = "interrupted"
+    BROKER_ERROR = "broker_error"
+    LIVE_ACCOUNT = "live_account"
+    RECONCILE_STOPPED = "reconcile_stopped"
+    ACCOUNT_ERROR = "account_error"
+    ALLOCATION_ERROR = "allocation_error"
+    HALTED = "halted"
+    PLACE_FAILED = "place_failed"
+    CRASHED = "crashed"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RunResult:
+    """회차의 결과. 알림은 부르는 쪽이 이것으로 보낸다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#61-결과
+    """
+
+    status: RunStatus
+    run_id: str | None = None
+    issues: tuple[ReconcileIssue, ...] = ()
+    decisions: tuple[RiskDecision, ...] = ()
+    orders: tuple[Order, ...] = ()
+    message: str = ""
+
+
+class _Stop(Exception):
+    """회차를 멈추는 예상된 실패."""
+
+    def __init__(self, status: RunStatus, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _default_clock() -> datetime:
+    return datetime.now(UTC)
+
+
+def _equity(snapshot: AccountSnapshot, prices: Mapping[Instrument, Decimal]) -> Decimal:
+    total = sum((b.cash for b in snapshot.balances if b.currency is Currency.KRW), _ZERO)
+    for position in snapshot.positions:
+        if position.instrument.currency is not Currency.KRW:
+            continue
+        price = prices.get(position.instrument)
+        if price is None:
+            raise _Stop(RunStatus.ACCOUNT_ERROR, f"no price for held {position.instrument.symbol}")
+        total += position.quantity * price * position.instrument.multiplier
+    return total
+
+
+def _require_prices(prices: object) -> dict[Instrument, Decimal]:
+    if not isinstance(prices, Mapping):
+        raise TypeError(f"prices must be a mapping, got {type(prices).__name__}")
+    checked = {}
+    for instrument, price in prices.items():
+        if not isinstance(instrument, Instrument):
+            raise TypeError(f"price keys must be Instrument, got {type(instrument).__name__}")
+        if require_decimal(price, f"price of {instrument.symbol}") <= 0:
+            raise ValueError(f"price of {instrument.symbol} must be positive")
+        checked[instrument] = price
+    return checked
+
+
+class OrderRunner:
+    """계좌 하나의 주문 구성 요소.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
+    """
+
+    def __init__(
+        self,
+        *,
+        broker: BrokerClient,
+        gate: RiskGate,
+        journal: OrderJournal,
+        cost_model: CostModel,
+        clock: Callable[[], datetime] = _default_clock,
+        skip_threshold: Decimal = Decimal("0.005"),
+    ) -> None:
+        for value, expected, name in (
+            (broker, BrokerClient, "broker"),
+            (gate, RiskGate, "gate"),
+            (journal, OrderJournal, "journal"),
+            (cost_model, CostModel, "cost_model"),
+        ):
+            if not isinstance(value, expected):
+                raise TypeError(f"{name} must be {expected.__name__}, got {type(value).__name__}")
+        self._broker = broker
+        self._gate = gate
+        self._journal = journal
+        self._cost_model = cost_model
+        self._clock = clock
+        self._skip_threshold = require_decimal(skip_threshold, "skip_threshold")
+
+    def _now(self) -> datetime:
+        return self._clock()
+
+    def _write(self, kind: str, **values: Any) -> None:
+        self._journal.append(kind, at=self._now(), **values)
+
+    def adopt(
+        self,
+        *,
+        prices: Mapping[Instrument, Decimal],
+        baseline_equity: Decimal | None = None,
+        note: str = "",
+    ) -> AccountSnapshot:
+        """지금 증권사 계좌를 기록이 아는 계좌로 받아들인다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#43-계좌-받아들이기
+        """
+        checked = _require_prices(prices)
+        if baseline_equity is not None and require_decimal(baseline_equity, "baseline_equity") <= 0:
+            raise ValueError("baseline_equity must be positive")
+        with self._journal.lock():
+            view = self._journal.view()
+            snapshot = self._broker.snapshot()
+            if snapshot.mode is not AccountMode.PAPER:
+                raise ValueError("refusing to adopt a live account")
+            if snapshot.open_orders:
+                raise ValueError("cannot adopt an account with open orders")
+            try:
+                equity = _equity(snapshot, checked)
+            except _Stop as stop:
+                raise ValueError(stop.message) from None
+            if baseline_equity is None:
+                baseline_equity = view.baseline_equity if view.adopted else equity
+            if baseline_equity is None or baseline_equity <= 0:
+                raise ValueError("baseline equity must be positive")
+            self._write(
+                "adopted",
+                snapshot=encode_snapshot(snapshot),
+                baseline_equity=str(baseline_equity),
+                note=note,
+            )
+        return snapshot
+
+    def record_transfer(self, amount: Decimal, *, note: str = "") -> None:
+        """입출금을 남긴다. 입금은 양수, 출금은 음수다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#52-입출금
+        """
+        if require_decimal(amount, "amount") == 0:
+            raise ValueError("amount must not be zero")
+        with self._journal.lock():
+            self._write("transfer", amount=str(amount), note=note)
+
+    def run_once(
+        self,
+        *,
+        target: TargetWeights,
+        prices: Mapping[Instrument, Decimal],
+        run_name: str = "daily",
+    ) -> RunResult:
+        """한 회차를 돈다. 모르면 주문하지 않는다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
+        """
+        if not isinstance(target, TargetWeights):
+            raise TypeError(f"target must be TargetWeights, got {type(target).__name__}")
+        checked = _require_prices(prices)
+        if not isinstance(run_name, str) or not _RUN_NAME.fullmatch(run_name):
+            raise ValueError(f"run_name must match [a-z0-9-]+, got {run_name!r}")
+        day = self._now().astimezone(_SEOUL).date()
+        run_id = f"{day.isoformat()}-{run_name}"
+        try:
+            with self._journal.lock():
+                return self._locked_run(target, checked, run_name, run_id, day)
+        except JournalLockedError as error:
+            return RunResult(status=RunStatus.LOCKED, message=str(error))
+
+    def _locked_run(
+        self,
+        target: TargetWeights,
+        prices: dict[Instrument, Decimal],
+        run_name: str,
+        run_id: str,
+        day: date,
+    ) -> RunResult:
+        try:
+            view = self._journal.view()
+        except JournalError as error:
+            return RunResult(status=RunStatus.JOURNAL_ERROR, message=str(error))
+        if run_id in view.runs:
+            return RunResult(status=RunStatus.ALREADY_RAN, run_id=run_id, message="run already started")
+        if view.unfinished:
+            return RunResult(
+                status=RunStatus.INTERRUPTED,
+                message=f"unfinished runs: {', '.join(view.unfinished)}",
+            )
+        if not view.adopted:
+            return RunResult(status=RunStatus.NOT_ADOPTED, message="adopt the account first")
+        self._write("run_started", run=run_id, day=day.isoformat())
+        progress = _Progress(run_id)
+        try:
+            self._steps(progress, view, target, prices, run_name, day)
+        except _Stop as stop:
+            progress.status, progress.message = stop.status, stop.message
+            self._write("error", run=run_id, error=stop.message)
+        except BaseException as error:
+            self._write("error", run=run_id, error=f"{type(error).__name__}: {error}")
+            self._write("run_finished", run=run_id, status=RunStatus.CRASHED.value, placed=len(progress.orders))
+            raise
+        self._write("run_finished", run=run_id, status=progress.status.value, placed=len(progress.orders))
+        return progress.result()
+
+    def _steps(
+        self,
+        progress: "_Progress",
+        view: JournalView,
+        target: TargetWeights,
+        prices: dict[Instrument, Decimal],
+        run_name: str,
+        day: date,
+    ) -> None:
+        run_id = progress.run_id
+        snapshot = self._snapshot(run_id, "before", fail=True)
+        if snapshot is None:
+            raise _Stop(RunStatus.BROKER_ERROR, "snapshot failed")
+        if snapshot.mode is not AccountMode.PAPER:
+            raise _Stop(RunStatus.LIVE_ACCOUNT, "refusing to trade a live account")
+        progress.issues = reconcile(view.known, snapshot)
+        self._write(
+            "reconciled",
+            run=run_id,
+            issues=[
+                {
+                    "kind": issue.kind.value,
+                    "symbol": None if issue.instrument is None else issue.instrument.symbol,
+                    "detail": issue.detail,
+                }
+                for issue in progress.issues
+            ],
+        )
+        if progress.issues:
+            raise _Stop(RunStatus.RECONCILE_STOPPED, f"{len(progress.issues)} reconcile issues")
+        state = self._account_state(view, snapshot, prices, day)
+        self._write("account_state", run=run_id, state=encode_state(state))
+        orders = self._orders(snapshot, target, prices, run_name, day, run_id)
+        decisions = self._gate.review(state, orders)
+        progress.decisions = decisions
+        if self._gate.is_halted():
+            progress.status, progress.message = RunStatus.HALTED, "emergency halt is on"
+        for decision in decisions:
+            self._write(
+                "decision",
+                run=run_id,
+                value=str(_order_value(decision.request, prices)),
+                **encode_decision(decision),
+            )
+        for decision in decisions:
+            if decision.approved:
+                self._place(progress, decision.request, prices)
+        self._snapshot(run_id, "after", fail=False)
+
+    def _snapshot(self, run_id: str, phase: str, *, fail: bool) -> AccountSnapshot | None:
+        try:
+            snapshot = self._broker.snapshot()
+        except BrokerError as error:
+            self._write("error", run=run_id, error=f"snapshot {phase}: {type(error).__name__}: {error}")
+            if fail:
+                raise _Stop(RunStatus.BROKER_ERROR, f"snapshot failed: {type(error).__name__}") from None
+            return None
+        self._write("snapshot", run=run_id, phase=phase, snapshot=encode_snapshot(snapshot))
+        return snapshot
+
+    def _account_state(
+        self,
+        view: JournalView,
+        snapshot: AccountSnapshot,
+        prices: dict[Instrument, Decimal],
+        day: date,
+    ) -> AccountState:
+        equity = _equity(snapshot, prices)
+        recorded_start = view.day_start_equity(day)
+        day_start = equity if recorded_start is None else recorded_start
+        ordered_value, order_count = view.ordered_today(day)
+        available = sum(
+            (b.available for b in snapshot.balances if b.currency is Currency.KRW), _ZERO
+        )
+        try:
+            return AccountState(
+                cash=available,
+                equity=equity,
+                day_start_equity=day_start,
+                baseline_equity=_ZERO if view.baseline_equity is None else view.baseline_equity,
+                holdings={p.instrument: p.quantity for p in snapshot.positions},
+                last_prices=prices,
+                ordered_value_today=ordered_value,
+                order_count_today=order_count,
+            )
+        except (TypeError, ValueError) as error:
+            raise _Stop(RunStatus.ACCOUNT_ERROR, f"account state: {error}") from None
+
+    def _orders(
+        self,
+        snapshot: AccountSnapshot,
+        target: TargetWeights,
+        prices: dict[Instrument, Decimal],
+        run_name: str,
+        day: date,
+        run_id: str,
+    ) -> list[OrderRequest]:
+        holdings = {
+            p.instrument: int(p.quantity)
+            for p in snapshot.positions
+            if p.instrument.currency is Currency.KRW
+            and p.instrument.asset_class in (AssetClass.STOCK, AssetClass.ETF)
+        }
+        cash = {b.currency: b.available for b in snapshot.balances}
+        try:
+            allocation = allocate(
+                target=target,
+                holdings=holdings,
+                cash=cash,
+                prices=prices,
+                cost_model=self._cost_model.on(day),
+                skip_threshold=self._skip_threshold,
+            )
+        except (TypeError, ValueError) as error:
+            raise _Stop(RunStatus.ALLOCATION_ERROR, f"allocation: {error}") from None
+        self._write(
+            "allocation",
+            run=run_id,
+            trades=[
+                {"instrument": encode_instrument(instrument), "quantity": quantity}
+                for instrument, quantity in sorted(allocation.trades.items(), key=lambda i: i[0].symbol)
+            ],
+            total_cost=str(allocation.total_cost),
+            unpaid=str(allocation.unpaid),
+        )
+        sells = sorted((i for i, q in allocation.trades.items() if q < 0), key=lambda i: i.symbol)
+        buys = sorted((i for i, q in allocation.trades.items() if q > 0), key=lambda i: i.symbol)
+        requests = []
+        for number, instrument in enumerate([*sells, *buys], start=1):
+            quantity = allocation.trades[instrument]
+            requests.append(
+                OrderRequest(
+                    instrument=instrument,
+                    side=OrderSide.BUY if quantity > 0 else OrderSide.SELL,
+                    quantity=Decimal(abs(quantity)),
+                    order_type=OrderType.MARKET,
+                    client_order_id=f"{day:%Y%m%d}-{run_name}-{number:03d}",
+                )
+            )
+        return requests
+
+    def _place(
+        self, progress: "_Progress", request: OrderRequest, prices: dict[Instrument, Decimal]
+    ) -> None:
+        if progress.status is not RunStatus.DONE:
+            return
+        if self._gate.is_halted():
+            progress.status, progress.message = RunStatus.HALTED, "emergency halt turned on while placing"
+            return
+        run_id = progress.run_id
+        self._write(
+            "submitting",
+            run=run_id,
+            request=encode_request(request),
+            value=str(_order_value(request, prices)),
+        )
+        try:
+            order = self._broker.place_order(request)
+        except BrokerError as error:
+            self._write(
+                "place_failed",
+                run=run_id,
+                client_order_id=request.client_order_id,
+                error=f"{type(error).__name__}: {error}",
+            )
+            progress.status = RunStatus.PLACE_FAILED
+            progress.message = f"order {request.client_order_id} failed: {type(error).__name__}"
+            return
+        self._write("placed", run=run_id, client_order_id=request.client_order_id, order=encode_order(order))
+        progress.orders.append(order)
+
+
+def _order_value(request: OrderRequest, prices: Mapping[Instrument, Decimal]) -> Decimal:
+    price = request.limit_price if request.limit_price is not None else prices.get(request.instrument, _ZERO)
+    return request.quantity * price * request.instrument.multiplier
+
+
+class _Progress:
+    def __init__(self, run_id: str) -> None:
+        self.run_id = run_id
+        self.status = RunStatus.DONE
+        self.message = ""
+        self.issues: tuple[ReconcileIssue, ...] = ()
+        self.decisions: tuple[RiskDecision, ...] = ()
+        self.orders: list[Order] = []
+
+    def result(self) -> RunResult:
+        return RunResult(
+            status=self.status,
+            run_id=self.run_id,
+            issues=self.issues,
+            decisions=self.decisions,
+            orders=tuple(self.orders),
+            message=self.message,
+        )

@@ -380,10 +380,22 @@ def _component_order(component: EtfComponent) -> tuple[Decimal, str]:
     return -component.weight, component.symbol
 
 
-class KisMarketDataSource(MarketDataSource):
-    """한국투자증권 시장 데이터 공급원. 국내 주식·ETF의 종목 목록과 시세, 지수 종가, 금리를 준다.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class KisReply:
+    """성공한 응답 하나. payload는 본문 JSON, tr_cont는 응답 헤더의 연속 조회 표시다.
 
-    @doc: knowledge/semantic/design/Connectors.md#611-만들기
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+
+    payload: dict[str, object] = field(repr=False)
+    tr_cont: str = ""
+
+
+class KisSession:
+    """한국투자증권 API의 토큰, 호출 간격, 응답 검사, 다시 부르기. 시세와 계좌 구현이 함께 쓴다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
     """
 
     def __init__(
@@ -392,7 +404,7 @@ class KisMarketDataSource(MarketDataSource):
         app_key: str,
         app_secret: str,
         token_path: str | os.PathLike[str],
-        environment: KisEnvironment = KisEnvironment.LIVE,
+        environment: KisEnvironment,
         call_interval: timedelta | None = None,
         rate_limit_wait: timedelta = timedelta(seconds=1),
         max_rate_limit_retries: int = 0,
@@ -400,6 +412,8 @@ class KisMarketDataSource(MarketDataSource):
         clock: Callable[[], datetime] | None = None,
         monotonic: Callable[[], float] | None = None,
         sleep: Callable[[float], None] | None = None,
+        hidden: Iterable[str] = (),
+        logger: logging.Logger | None = None,
     ) -> None:
         self._app_key = require_secret(app_key, "app_key")
         self._app_secret = require_secret(app_secret, "app_secret")
@@ -424,10 +438,242 @@ class KisMarketDataSource(MarketDataSource):
         self._http = require_callable(http, "http") or urllib_http
         self._clock = require_callable(clock, "clock") or _utc_now
         self._sleep = require_callable(sleep, "sleep") or _time.sleep
+        self._hidden = tuple(require_secret(text, "hidden item") for text in hidden)
+        if logger is not None and not isinstance(logger, logging.Logger):
+            raise TypeError(f"logger must be logging.Logger, got {type(logger).__name__}")
+        self._log = logger or _LOG
         self._fingerprint = hashlib.sha256(f"{environment}:{self._app_key}".encode()).hexdigest()
         self._token: _Token | None = None
         self._pacer = CallPacer(call_interval, monotonic=monotonic, sleep=sleep)
 
+    def __repr__(self) -> str:
+        return f"KisSession(environment={self._environment})"
+
+    @property
+    def environment(self) -> KisEnvironment:
+        """연결한 환경."""
+        return self._environment
+
+    @property
+    def http(self) -> Callable[[HttpRequest], HttpResponse]:
+        """HTTP를 보내는 함수. 키를 쓰지 않는 파일 받기에 쓴다."""
+        return self._http
+
+    def call(
+        self,
+        tr_id: str,
+        path: str,
+        *,
+        method: str = "GET",
+        params: Mapping[str, str] | None = None,
+        body: Mapping[str, str] | None = None,
+        tr_cont: str = "",
+    ) -> KisReply:
+        """요청 하나를 보내고 성공한 응답을 돌려준다. 한도 초과와 거부된 토큰은 다시 보낸다."""
+        if method == "GET":
+            url = f"{self._environment.domain}{path}?{urllib.parse.urlencode(params or {})}"
+            data = None
+            described = self.hide(" ".join(f"{k}={v}" for k, v in (params or {}).items()))
+        elif method == "POST":
+            url = f"{self._environment.domain}{path}"
+            data = json.dumps(dict(body or {})).encode()
+            described = ""
+        else:
+            raise ValueError(f"method must be GET or POST, got {method!r}")
+        retries = 0
+        token_is_new = False
+        while True:
+            token, issued = self._access_token()
+            token_is_new = token_is_new or issued
+            headers = {
+                "content-type": "application/json; charset=utf-8",
+                "authorization": f"Bearer {token}",
+                "appkey": self._app_key,
+                "appsecret": self._app_secret,
+                "tr_id": tr_id,
+                "custtype": "P",
+            }
+            if tr_cont:
+                headers["tr_cont"] = tr_cont
+            self._log.debug("%s %s", tr_id, described)
+            response, payload = self._exchange(
+                HttpRequest(method=method, url=url, headers=headers, body=data), tr_id
+            )
+            status = response.status
+            if not isinstance(payload, dict):
+                raise KisApiError(
+                    f"{tr_id} returned HTTP {status} without a JSON object",
+                    kind=http_failure_kind(status),
+                )
+            if payload.get("rt_cd") == "0":
+                return KisReply(payload=payload, tr_cont=_reply_tr_cont(response))
+            code = _text_or_none(payload.get("msg_cd"))
+            if code == _RATE_LIMIT_CODE and retries < self._max_rate_limit_retries:
+                retries += 1
+                self._log.warning(
+                    "%s rate limited, retry %d of %d", tr_id, retries, self._max_rate_limit_retries
+                )
+                self._sleep(self._rate_limit_wait.total_seconds())
+                continue
+            # 토큰을 버리면 메시지에서 가릴 수 없으므로 예외를 먼저 만든다.
+            error = self._api_error(tr_id, status, code, _text_or_none(payload.get("msg1")))
+            if code in _TOKEN_REJECTED_CODES:
+                self._discard_token()
+                if not token_is_new:
+                    self._log.warning("%s token rejected (%s), issuing a new one", tr_id, code)
+                    self._renew_token()
+                    token_is_new = True
+                    continue
+            raise error
+
+    def hide(self, text: str) -> str:
+        """키, 접근 토큰, 가릴 문자열을 ***로 가린다."""
+        secrets = [self._app_key, self._app_secret, *self._hidden]
+        if self._token is not None:
+            secrets.append(self._token.access_token)
+        for secret in sorted(secrets, key=len, reverse=True):
+            text = text.replace(secret, "***")
+        return text
+
+    def _api_error(
+        self, label: str, status: int, code: str | None, message: str | None
+    ) -> KisApiError:
+        if code is None:
+            kind = http_failure_kind(status)
+        else:
+            kind = _FAILURE_KINDS.get(code, FailureKind.UNKNOWN)
+            code = self.hide(code)
+        details = self.hide(message or "")
+        return KisApiError(f"{label} failed: {code} {details}".rstrip(), kind=kind, code=code)
+
+    def _exchange(self, request: HttpRequest, label: str) -> tuple[HttpResponse, object]:
+        self._pacer.wait()
+        response = send_request(self._http, request, label=label, hide=self.hide)
+        try:
+            payload: object = json.loads(response.body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            payload = None
+        return response, payload
+
+    def _access_token(self) -> tuple[str, bool]:
+        """쓸 토큰과, 그것을 지금 새로 받았는지."""
+        now = require_aware(self._clock(), "clock()")
+        if self._token is None or not self._is_usable(self._token, now):
+            stored = self._read_token_file()
+            if stored is not None and self._is_usable(stored, now):
+                self._token = stored
+            else:
+                return self._renew_token(), True
+        return self._token.access_token, False
+
+    def _renew_token(self) -> str:
+        token = self._issue_token(require_aware(self._clock(), "clock()"))
+        self._token = token
+        self._write_token_file(token)
+        return token.access_token
+
+    def _discard_token(self) -> None:
+        self._token = None
+        try:
+            self._token_path.unlink(missing_ok=True)
+        except OSError as error:
+            self._log.warning("cannot delete the KIS token file: %s", type(error).__name__)
+
+    def _is_usable(self, token: _Token, now: datetime) -> bool:
+        return (
+            token.fingerprint == self._fingerprint
+            and now < token.expires_at - _TOKEN_REFRESH_MARGIN
+        )
+
+    def _read_token_file(self) -> _Token | None:
+        try:
+            return _Token.from_json(json.loads(self._token_path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeDecodeError, ValueError) as error:
+            self._log.warning("ignoring unreadable KIS token file: %s", type(error).__name__)
+            return None
+
+    def _write_token_file(self, token: _Token) -> None:
+        try:
+            write_private_file(self._token_path, token.to_json())
+        except OSError as error:
+            raise MarketDataError(
+                f"cannot save the KIS token file: {type(error).__name__}",
+                kind=FailureKind.STORAGE,
+            ) from None
+
+    def _issue_token(self, now: datetime) -> _Token:
+        body = json.dumps(
+            {
+                "grant_type": "client_credentials",
+                "appkey": self._app_key,
+                "appsecret": self._app_secret,
+            }
+        ).encode()
+        request = HttpRequest(
+            method="POST",
+            url=f"{self._environment.domain}{_TOKEN_PATH}",
+            headers={"content-type": "application/json; charset=utf-8"},
+            body=body,
+        )
+        response, payload = self._exchange(request, "token")
+        status = response.status
+        if not isinstance(payload, dict):
+            raise KisApiError(
+                f"token request returned HTTP {status} without a JSON object",
+                kind=http_failure_kind(status),
+            )
+        access_token = payload.get("access_token")
+        if not isinstance(access_token, str) or not access_token:
+            code = _text_or_none(payload.get("error_code"))
+            description = _text_or_none(payload.get("error_description"))
+            raise self._api_error("token request", status, code, description)
+        token = _Token(
+            access_token=access_token,
+            expires_at=_token_expiry(payload, now),
+            fingerprint=self._fingerprint,
+        )
+        self._log.info("issued a KIS access token valid until %s", token.expires_at.isoformat())
+        return token
+
+
+class KisMarketDataSource(MarketDataSource):
+    """한국투자증권 시장 데이터 공급원. 국내 주식·ETF의 종목 목록과 시세, 지수 종가, 금리를 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#611-만들기
+    """
+
+    def __init__(
+        self,
+        *,
+        app_key: str,
+        app_secret: str,
+        token_path: str | os.PathLike[str],
+        environment: KisEnvironment = KisEnvironment.LIVE,
+        call_interval: timedelta | None = None,
+        rate_limit_wait: timedelta = timedelta(seconds=1),
+        max_rate_limit_retries: int = 0,
+        http: Callable[[HttpRequest], HttpResponse] | None = None,
+        clock: Callable[[], datetime] | None = None,
+        monotonic: Callable[[], float] | None = None,
+        sleep: Callable[[float], None] | None = None,
+    ) -> None:
+        self._session = KisSession(
+            app_key=app_key,
+            app_secret=app_secret,
+            token_path=token_path,
+            environment=environment,
+            call_interval=call_interval,
+            rate_limit_wait=rate_limit_wait,
+            max_rate_limit_retries=max_rate_limit_retries,
+            http=http,
+            clock=clock,
+            monotonic=monotonic,
+            sleep=sleep,
+            logger=_LOG,
+        )
+        self._environment = environment
     def __repr__(self) -> str:
         return f"KisMarketDataSource(environment={self._environment})"
 
@@ -748,178 +994,15 @@ class KisMarketDataSource(MarketDataSource):
                 yield datetime.combine(row_day, clock_time(0), _KST), row
 
     def _query(self, tr_id: str, path: str, params: Mapping[str, str]) -> dict[str, object]:
-        url = f"{self._environment.domain}{path}?{urllib.parse.urlencode(params)}"
-        retries = 0
-        token_is_new = False
-        while True:
-            token, issued = self._access_token()
-            token_is_new = token_is_new or issued
-            headers = {
-                "content-type": "application/json; charset=utf-8",
-                "authorization": f"Bearer {token}",
-                "appkey": self._app_key,
-                "appsecret": self._app_secret,
-                "tr_id": tr_id,
-                "custtype": "P",
-            }
-            _LOG.debug("%s %s", tr_id, " ".join(f"{k}={v}" for k, v in params.items()))
-            status, payload = self._exchange(
-                HttpRequest(method="GET", url=url, headers=headers), tr_id
-            )
-            if not isinstance(payload, dict):
-                raise KisApiError(
-                    f"{tr_id} returned HTTP {status} without a JSON object",
-                    kind=http_failure_kind(status),
-                )
-            if payload.get("rt_cd") == "0":
-                return payload
-            code = _text_or_none(payload.get("msg_cd"))
-            if code == _RATE_LIMIT_CODE and retries < self._max_rate_limit_retries:
-                retries += 1
-                _LOG.warning(
-                    "%s rate limited, retry %d of %d", tr_id, retries, self._max_rate_limit_retries
-                )
-                self._sleep(self._rate_limit_wait.total_seconds())
-                continue
-            # 토큰을 버리면 메시지에서 가릴 수 없으므로 예외를 먼저 만든다.
-            error = self._api_error(tr_id, status, code, _text_or_none(payload.get("msg1")))
-            if code in _TOKEN_REJECTED_CODES:
-                self._discard_token()
-                if not token_is_new:
-                    _LOG.warning("%s token rejected (%s), issuing a new one", tr_id, code)
-                    self._renew_token()
-                    token_is_new = True
-                    continue
-            raise error
+        return self._session.call(tr_id, path, params=params).payload
 
-    def _api_error(
-        self, label: str, status: int, code: str | None, message: str | None
-    ) -> KisApiError:
-        if code is None:
-            kind = http_failure_kind(status)
-        else:
-            kind = _FAILURE_KINDS.get(code, FailureKind.UNKNOWN)
-            code = self._hide_secrets(code)
-        details = self._hide_secrets(message or "")
-        return KisApiError(f"{label} failed: {code} {details}".rstrip(), kind=kind, code=code)
-
-    def _hide_secrets(self, text: str) -> str:
-        secrets = [self._app_key, self._app_secret]
-        if self._token is not None:
-            secrets.append(self._token.access_token)
-        for secret in sorted(secrets, key=len, reverse=True):
-            text = text.replace(secret, "***")
-        return text
-
-    def _exchange(self, request: HttpRequest, label: str) -> tuple[int, object]:
-        self._pacer.wait()
-        response = send_request(self._http, request, label=label, hide=self._hide_secrets)
-        try:
-            payload: object = json.loads(response.body.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            payload = None
-        return response.status, payload
-
-    def _access_token(self) -> tuple[str, bool]:
-        """쓸 토큰과, 그것을 지금 새로 받았는지."""
-        now = require_aware(self._clock(), "clock()")
-        if self._token is None or not self._is_usable(self._token, now):
-            stored = self._read_token_file()
-            if stored is not None and self._is_usable(stored, now):
-                self._token = stored
-            else:
-                return self._renew_token(), True
-        return self._token.access_token, False
-
-    def _renew_token(self) -> str:
-        token = self._issue_token(require_aware(self._clock(), "clock()"))
-        self._token = token
-        self._write_token_file(token)
-        return token.access_token
-
-    def _discard_token(self) -> None:
-        self._token = None
-        try:
-            self._token_path.unlink(missing_ok=True)
-        except OSError as error:
-            _LOG.warning("cannot delete the KIS token file: %s", type(error).__name__)
-
-    def _is_usable(self, token: _Token, now: datetime) -> bool:
-        return (
-            token.fingerprint == self._fingerprint
-            and now < token.expires_at - _TOKEN_REFRESH_MARGIN
-        )
-
-    def _read_token_file(self) -> _Token | None:
-        try:
-            return _Token.from_json(json.loads(self._token_path.read_text(encoding="utf-8")))
-        except FileNotFoundError:
-            return None
-        except (OSError, UnicodeDecodeError, ValueError) as error:
-            _LOG.warning("ignoring unreadable KIS token file: %s", type(error).__name__)
-            return None
-
-    def _write_token_file(self, token: _Token) -> None:
-        directory = self._token_path.parent
-        try:
-            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            # mkstemp은 사용자만 읽고 쓰는 권한으로 만든다.
-            # 그래서 토큰이 다른 사용자에게 보이는 순간이 없다.
-            descriptor, temporary = tempfile.mkstemp(
-                dir=directory, prefix=f".{self._token_path.name}.", suffix=".tmp"
-            )
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                    handle.write(token.to_json())
-                os.chmod(temporary, 0o600)
-                os.replace(temporary, self._token_path)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    os.unlink(temporary)
-                raise
-        except OSError as error:
-            raise MarketDataError(
-                f"cannot save the KIS token file: {type(error).__name__}",
-                kind=FailureKind.STORAGE,
-            ) from None
-
-    def _issue_token(self, now: datetime) -> _Token:
-        body = json.dumps(
-            {
-                "grant_type": "client_credentials",
-                "appkey": self._app_key,
-                "appsecret": self._app_secret,
-            }
-        ).encode()
-        request = HttpRequest(
-            method="POST",
-            url=f"{self._environment.domain}{_TOKEN_PATH}",
-            headers={"content-type": "application/json; charset=utf-8"},
-            body=body,
-        )
-        status, payload = self._exchange(request, "token")
-        if not isinstance(payload, dict):
-            raise KisApiError(
-                f"token request returned HTTP {status} without a JSON object",
-                kind=http_failure_kind(status),
-            )
-        access_token = payload.get("access_token")
-        if not isinstance(access_token, str) or not access_token:
-            code = _text_or_none(payload.get("error_code"))
-            description = _text_or_none(payload.get("error_description"))
-            raise self._api_error("token request", status, code, description)
-        token = _Token(
-            access_token=access_token,
-            expires_at=_token_expiry(payload, now),
-            fingerprint=self._fingerprint,
-        )
-        _LOG.info("issued a KIS access token valid until %s", token.expires_at.isoformat())
-        return token
 
     def _fetch_master(self, file: KisMasterFile) -> tuple[bytes, bytes]:
         """받은 압축 파일의 바이트와, 그 안에 든 파일의 내용."""
         request = HttpRequest(method="GET", url=f"{_MASTER_BASE_URL}{file}.zip")
-        response = send_request(self._http, request, label=file, hide=self._hide_secrets)
+        response = send_request(
+            self._session.http, request, label=file, hide=self._session.hide
+        )
         if response.status != 200:
             # 키를 쓰지 않는 파일이므로 4xx를 인증 실패로 보지 않는다.
             raise MarketDataError(
@@ -1190,3 +1273,28 @@ def _text_or_none(value: object) -> str | None:
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def write_private_file(path: Path, text: str) -> None:
+    """사용자만 읽고 쓰는 파일에 글을 통째로 바꿔 쓴다. 실패하면 OSError를 낸다.
+
+    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
+    """
+    directory = path.parent
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # mkstemp은 사용자만 읽고 쓰는 권한으로 만든다. 그래서 내용이 다른 사용자에게 보이는 순간이 없다.
+    descriptor, temporary = tempfile.mkstemp(dir=directory, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+def _reply_tr_cont(response: HttpResponse) -> str:
+    value = response.headers.get("tr_cont", "") if isinstance(response.headers, Mapping) else ""
+    return value.strip() if isinstance(value, str) else ""

@@ -38,6 +38,33 @@ def test_urllib_http_returns_error_status(monkeypatch: pytest.MonkeyPatch) -> No
     assert response == HttpResponse(status=500, body=b'{"rt_cd":"1"}')
 
 
+def test_urllib_http_returns_lowercase_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """기본 HTTP 구현은 성공과 오류 상태 모두 응답 헤더를 소문자 이름으로 담는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    headers = http.client.HTTPMessage()
+    headers["TR_CONT"] = "M"
+
+    class Response(io.BytesIO):
+        status = 200
+
+        def __init__(self) -> None:
+            super().__init__(b"{}")
+            self.headers = headers
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: Response())
+    response = urllib_http(HttpRequest(method="GET", url="https://example.invalid/a"))
+    assert response.headers == {"tr_cont": "M"}
+
+    def failing(request: urllib.request.Request, timeout: float) -> object:
+        raise urllib.error.HTTPError(request.full_url, 500, "error", headers, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", failing)
+    response = urllib_http(HttpRequest(method="GET", url="https://example.invalid/a"))
+    assert (response.status, response.headers) == (500, {"tr_cont": "M"})
+
+
 @pytest.mark.parametrize(
     "failure",
     [
