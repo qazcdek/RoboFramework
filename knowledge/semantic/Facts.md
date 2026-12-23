@@ -178,4 +178,8 @@
   - 등록일: 2026-12-23
   - 근거: E830
   - 상태: 유효
+- S45 결정: 증권사·데이터·LLM·텔레그램 키는 `roboframework.secrets`로 암호화해 `~/.local/share/roboframework/secrets.json`에 두고, 열쇠는 저장소 밖 다른 폴더의 열쇠 파일 `~/.config/roboframework/secrets.key`(권한 600)에 둔다. 코드는 `get_secret(name)`으로만 키를 읽는다(저장 파일 → 환경 변수 순). `.env`의 키는 서비스가 저장소를 읽게 바뀐 뒤 옮긴다
+  - 등록일: 2026-12-24
+  - 근거: E838
+  - 상태: 유효
 

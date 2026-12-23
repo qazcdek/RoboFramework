@@ -20,6 +20,7 @@
 | 의존성 | 구분 | 하한 | 쓰는 곳 | 이유 |
 | --- | --- | --- | --- | --- |
 | `pyarrow` | 실행(`dependencies`) | 26.0 | `roboframework.storage`만 | 시세를 사용자 데이터 폴더의 Parquet 파일로 쓰고 읽는다(시세 저장 결정 R12). 가격을 Parquet decimal로, 시각을 UTC로 저장하는 데 쓴다. |
+| `cryptography` | 실행(`dependencies`) | 51.0 | `roboframework.secrets`만 | 키 값을 AES-256-GCM으로 암호화한다([키 보관 설계 3.3절](EngineSecrets.md#33-저장-파일)). 표준 라이브러리에는 인증 암호화가 없다. |
 | `xgboost` | 선택(`trees` 묶음), 개발(`dev` 그룹) | 3.4.1 | `roboframework.models`의 부스팅 트리 구조만 | 부스팅 트리를 학습하고 예측한다(E346, [투자 모델 설계 12.6절](Models.md#126-라이브러리)). |
 | `torch` | 선택(`cnn`, `cnn-cpu` 묶음), 개발(`dev` 그룹, macOS만) | 2.15.0 | `roboframework.models`의 CNN 구조만 | CNN을 학습하고 예측한다(E340, [투자 모델 설계 12.6절](Models.md#126-라이브러리)). |
 | `safetensors` | 선택(`cnn`, `cnn-cpu` 묶음), 개발(`dev` 그룹) | 0.8.0 | `roboframework.models`의 CNN 구조만 | CNN의 가중치를 코드를 실행하지 않는 형식으로 저장한다. `torch`에 딸려 오지 않는다. |
@@ -27,6 +28,7 @@
 | `pytest` | 개발(`dev` 그룹) | 8.3 | 테스트만 | 테스트 실행([4. 테스트](#4-테스트)) |
 | `roboframework-native` | 선택(`native` 묶음), 개발(`dev` 그룹) | 없음(경로 `rust`) | `roboframework._native`만 | 시간을 가장 많이 쓰는 계산을 Rust로 한다(E601, E605, S36). 없으면 같은 결과를 내는 Python 구현으로 돈다. 빌드에 Rust가 필요하다([Rust 확장 모듈 설계 3절](Native.md#3-빌드)). |
 
+- `cryptography`는 `roboframework.secrets` 안에서만 가져온다.
 - `pyarrow`는 저장소 모듈 `roboframework.storage` 안에서만 가져온다. 다른 모듈은 저장소의 공개 인터페이스로 시세를 읽고 쓰며 `pyarrow`를 직접 가져오지 않는다. 그래서 저장 형식을 바꿔도 저장소 밖은 고치지 않는다.
 - 외부 연결 모듈(`roboframework.market`, `roboframework.llm`, `roboframework.broker`, `roboframework.marketdata`)이 표준 라이브러리만 쓴다는 원칙([외부 연결 설계 1절](Connectors.md#1-원칙))은 그대로다. 실행 의존성이 생겨도 이 모듈들은 `pyarrow`, `xgboost`, `torch`를 가져오지 않는다.
 - `empyrical-reloaded`는 `pandas`, `numpy`, `scipy` 등을 함께 설치하지만 `dev` 그룹을 거친 것이라 기본 실행 환경에는 들어가지 않는다. `numpy`와 `scipy`는 `trees` 묶음을 고르면 `xgboost`와 함께 설치된다. 엔진 코드(`src/roboframework/`)는 `dev` 그룹에만 있는 패키지를 가져오지 않는다.
@@ -99,6 +101,7 @@ src/roboframework/
 ├── models/            # 투자 모델 명세, 기본 제공 모델, 실험 파일
 ├── allocation/        # 자금 배분
 ├── risk/              # 위험 관리(주문 직전의 한도와 긴급 정지)
+├── secrets/           # 키 암호화 보관과 키를 읽는 한 곳
 ├── backtest/          # 백테스트 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금
 ├── storage/           # 1분봉·일봉·증권그룹·지수 종가 저장소와 수집 기록
 ├── collector/         # 시세 수집기
@@ -120,6 +123,7 @@ src/roboframework/
 | `roboframework.models` | 갈아 끼우는 투자 모델의 입출력 명세: 예측 모델 `PredictionModel`, 매매 정책 `TradingPolicy`, 모델 설명서와 그 JSON 파일 쓰기·읽기. 기본 제공 모델과 그 학습, 실험 파일과 모델 구조의 등록도 둔다. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [투자 모델 설계](Models.md) |
 | `roboframework.allocation` | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [자금 배분 설계](Allocation.md) |
 | `roboframework.risk` | 주문 직전에 주문을 막는 위험 관리: 사용자 설정 파일의 한도, 계좌 상태와 제안 주문의 판정, 긴급 정지 파일과 명령줄(`python -m roboframework.risk`). `roboframework.models`와 `roboframework.llm`을 가져오지 않는다. | [위험 관리 설계](EngineRisk.md) |
+| `roboframework.secrets` | 증권사·데이터·LLM·텔레그램 키를 사용자 컴퓨터에 암호화해 두는 저장소, 키를 읽는 한 곳 `get_secret`(없으면 환경 변수), 명령줄(`python -m roboframework.secrets`). `cryptography`는 이 모듈만 가져온다. | [키 보관 설계](EngineSecrets.md) |
 | `roboframework.backtest` | 백테스트의 성과 지표, 일 단위 실행기, 검증 구간 나누기와 홀드아웃 잠금. 지표 계산은 날짜별 값만 받고, 실행기는 시세를 추상 클래스 `DailyMarketData`로만 받는다. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [백테스트 설계](Backtest.md) |
 | `roboframework.storage` | 국내 1분봉과 일봉(원주가, 수정주가)의 Parquet 저장소, 증권그룹, 지수 종가와 CD 금리의 저장소, 수집 기록. `pyarrow`는 이 모듈만 가져온다. | [시세 저장과 수집 설계](Data.md) |
 | `roboframework.collector` | 시장 데이터 공급원에서 국내 1분봉과 일봉, 증권그룹, 지수 종가, CD 금리를 받아 저장소에 쌓는 수집기와 실패 처리 | [시세 저장과 수집 설계](Data.md) |
