@@ -4,12 +4,6 @@
 
 ## 맡긴 일
 
-### M3-T2 → infra
-- 목표: 수집·숙제·실험 서비스(Docker 포함)가 키를 `roboframework.secrets.get_secret(name)`으로 읽게 하고, 컨테이너에 열쇠 파일과 저장 파일을 붙인다(S45, EngineSecrets.md 5·7절의 계약). 그래야 사용자가 `.env`에서 키 줄을 지울 수 있다.
-- 범위: infra의 쓰는 곳 안에서 `Deploy.md`를 먼저 고치고 `services/`(예: `collection_settings.py`)와 `deploy/`(compose 파일, `setup.sh`)와 테스트를 고친다. `roboframework.secrets`는 읽기만 한다.
-- 완료 조건: (1) 서비스가 키를 읽는 곳을 모두 `get_secret`으로 바꾼다(저장 파일에 없으면 환경 변수라 지금 `.env`로도 그대로 돈다). (2) compose에 열쇠 파일(`~/.config/roboframework/secrets.key`)과 저장 파일(`~/.local/share/roboframework/secrets.json`)을 읽기 전용으로 붙이고(없으면 붙이지 않거나 환경 변수로만 도는 방법), 컨테이너를 열쇠 주인과 같은 uid로 돌리며, 이미지에 넣지 않는다. 경로는 환경 변수로 바꿀 수 있게. (3) `setup.sh`에 옮기는 안내(또는 단계): `python -m roboframework.secrets import-env` 뒤 지울 `.env` 줄 안내. `.env`를 스스로 지우지 않는다. (4) 테스트(가짜 저장소·환경 변수), 통합 테스트는 지금 방식대로. 외부 API 없음. (5) `projinit check`가 모두 통과한다. 진짜 `private/`, 진짜 홈 폴더, `.env`는 건드리지 않는다.
-- 참고: S45, E838, EngineSecrets.md 5·7절, Deploy.md.
-
 ### M3-T4 → connectors
 - 목표: 한국투자증권 모의투자 계좌의 `BrokerClient` 구현을 만든다(S43: 주문·잔고 API는 모의투자 키와 계좌로만).
 - 범위: connectors의 쓰는 곳 안에서 `Connectors.md`(5절과 새 절)를 먼저 고치고 `src/roboframework/broker/`에 구현(예: `broker/kis.py`)과 `tests/unit/roboframework/broker/` 테스트를 만든다. 시세 쪽 `marketdata/kis.py`의 토큰·호출 간격 코드를 다시 쓸 수 있으면 쓴다.

@@ -21,6 +21,7 @@ import pytest
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 COMPOSE_FILE = DEPLOY / "compose.yaml"
 COLLECTION_FILE = DEPLOY / "compose.collection.yaml"
+COLLECTION_SECRETS_FILE = DEPLOY / "compose.collection.secrets.yaml"
 EXPERIMENTS_FILE = DEPLOY / "compose.experiments.yaml"
 HOMEWORK_FILE = DEPLOY / "compose.homework.yaml"
 SERVICES = ("training", "inference")
@@ -33,6 +34,10 @@ TEST_IMAGES = {
     "ROBOFRAMEWORK_COLLECTION_IMAGE": "roboframework-collection:it",
 }
 GPU_REQUEST = [{"driver": "nvidia", "count": -1, "capabilities": ["gpu"]}]
+SECRET_PATHS = {
+    "ROBOFRAMEWORK_SECRETS_KEY_FILE": "/run/roboframework/secrets.key",
+    "ROBOFRAMEWORK_SECRETS_FILE": "/run/roboframework/secrets.json",
+}
 
 
 def run_docker(
@@ -61,12 +66,15 @@ def run_docker(
     return result
 
 
-def compose_config(file: Path, env: dict[str, str] | None = None) -> dict[str, Any]:
-    """`docker compose config`가 해석한 서비스들.
+def compose_config(
+    file: Path, env: dict[str, str] | None = None, *overlays: Path
+) -> dict[str, Any]:
+    """`docker compose config`가 해석한 서비스들. overlays는 file 뒤에 덧붙이는 구성이다.
 
     @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
     """
-    output = run_docker("compose", "-f", str(file), "config", "--format", "json", env=env).stdout
+    files = [argument for path in (file, *overlays) for argument in ("-f", str(path))]
+    output = run_docker("compose", *files, "config", "--format", "json", env=env).stdout
     return json.loads(output)["services"]
 
 
@@ -182,11 +190,54 @@ def test_collection_config_uses_the_small_image_without_gpu(tmp_path: Path) -> N
     assert service["environment"]["ROBOFRAMEWORK_DATA_DIR"] == "/data"
     assert service["environment"]["KIS_APP_KEY"] == "test-key"
     assert "ROBOFRAMEWORK_DEVICE" not in service["environment"]
+    # 키 저장소의 자리만 가리키고 붙이지는 않는다(4.1.1절).
+    assert SECRET_PATHS.items() <= service["environment"].items()
     assert _volumes(service) == {"/data": (env["ROBOFRAMEWORK_DATA_DIR"], False)}
 
     user = _host_user()
     owned = compose_config(COLLECTION_FILE, {**env, "ROBOFRAMEWORK_COLLECTION_USER": user})
     assert owned["collection"]["user"] == user
+
+
+def test_collection_secrets_overlay_mounts_the_store_read_only(tmp_path: Path) -> None:
+    """4.1.1절: 덧붙임 구성은 열쇠 파일과 저장 파일을 읽기 전용으로 붙이고, 경로 변수로 바꿀 수 있다.
+
+    덧붙임 없이는 키가 없어도 구성이 해석된다(키 저장소나 서비스가 키를 정한다).
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    folders = {k: v for k, v in _folders(tmp_path).items() if not k.startswith("KIS_")}
+    keyless = compose_config(COLLECTION_FILE, folders)["collection"]
+    assert keyless["environment"]["KIS_APP_KEY"] == ""
+    assert keyless["environment"]["KIS_APP_SECRET"] == ""
+
+    home = tmp_path / "home"
+    env = {**folders, "HOME": str(home), "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""}
+    service = compose_config(COLLECTION_FILE, env, COLLECTION_SECRETS_FILE)["collection"]
+    assert SECRET_PATHS.items() <= service["environment"].items()
+    assert _volumes(service) == {
+        "/data": (env["ROBOFRAMEWORK_DATA_DIR"], False),
+        SECRET_PATHS["ROBOFRAMEWORK_SECRETS_KEY_FILE"]: (
+            str(home / ".config/roboframework/secrets.key"),
+            True,
+        ),
+        SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]: (
+            str(home / ".local/share/roboframework/secrets.json"),
+            True,
+        ),
+    }
+    assert all(not item["bind"]["create_host_path"] for item in service["volumes"])
+
+    moved = {
+        "ROBOFRAMEWORK_SECRETS_KEY_FILE": str(tmp_path / "elsewhere" / "k.key"),
+        "ROBOFRAMEWORK_SECRETS_FILE": str(tmp_path / "elsewhere" / "s.json"),
+    }
+    service = compose_config(COLLECTION_FILE, {**env, **moved}, COLLECTION_SECRETS_FILE)
+    sources = {target: source for target, (source, _) in _volumes(service["collection"]).items()}
+    assert sources[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_KEY_FILE"]] == moved[
+        "ROBOFRAMEWORK_SECRETS_KEY_FILE"
+    ]
+    assert sources[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]] == moved["ROBOFRAMEWORK_SECRETS_FILE"]
 
 
 def test_experiments_config_mounts_data_read_only_and_journal_writable(tmp_path: Path) -> None:

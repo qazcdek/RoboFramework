@@ -78,3 +78,19 @@
   - 날짜: 2026-12-24
   - 작업: M3-T7
   - 주체: 리드 → backtest
+- E843 보고: engine이 M3-T4 주문 구성 요소 `roboframework.trading`을 만들었다(EngineTrading.md, `OrderRunner.run_once`: 잠금 → 맞춰 보기 → 계좌 상태 → `allocate`(`cost_model.on(day)`) → 매도 먼저 시장가 → `RiskGate` → `place_order` → 기록, 덧붙이기만 하는 주문 기록과 회차 멱등, 맞춰 보기 문제는 취소하지 않고 멈추며 사람의 `adopt`로 다시 시작, 기준 평가액은 첫 `adopt`와 입출금 기록). trading·risk·secrets 테스트 159개 통과. `projinit check`는 connectors의 진행 중 문서 때문에 코드 쪽 포인터 검사가 아직 돌지 않았다. 잠정 결정 5개를 올렸다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T4
+  - 주체: engine → 리드
+- E844 보고: infra가 M3-T2 후속으로 수집 서비스가 키를 `get_secret`으로 읽게 하고(키를 읽는 서비스는 수집뿐), 열쇠 파일과 저장 파일을 읽기 전용으로 붙이는 덧붙임 파일 `deploy/compose.collection.secrets.yaml`을 두고, `setup.sh`에 키 저장소 확인과 옮기는 안내를 더했다. services 테스트 197개, 통합 테스트 5개 통과, 가짜 저장소로 실제 컨테이너에서 읽기를 확인했다. `projinit check`의 포인터 실패 3건은 connectors의 진행 중 테스트 파일이다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T2
+  - 주체: infra → 리드
+- E845 보고: 평가자가 M3-T2 infra 후속을 수락 권고했다. EngineSecrets.md 5·7절 계약과 Deploy.md 4.1.1이 맞물리고 값이 새는 길이 없으며 `.env`만 있는 기계에서도 수집이 그대로 돈다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T2
+  - 주체: evaluator → 리드
+- E846 수락: M3-T2 infra의 서비스 키 저장소 연결. 리드가 `.env`의 키를 저장소로 옮기고 수집·숙제 서비스를 다시 띄운다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T2
+  - 주체: 리드 → infra

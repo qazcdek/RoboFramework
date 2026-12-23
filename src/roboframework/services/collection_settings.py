@@ -1,4 +1,4 @@
-"""수집 서비스의 설정. 켤 수집, 데이터 폴더, 시세 조회용 키를 환경 변수에서 읽는다.
+"""수집 서비스의 설정. 켤 수집과 데이터 폴더는 환경 변수에서, 시세 조회용 키는 키 저장소나 환경 변수에서 읽는다.
 
 @doc: knowledge/semantic/design/Deploy.md#81-설정
 """
@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
+
+from roboframework.secrets import SecretError, SecretNotFoundError, get_secret
 
 DATA_DIR_ENV = "ROBOFRAMEWORK_DATA_DIR"
 COLLECT_ENV = "ROBOFRAMEWORK_COLLECT"
@@ -57,7 +59,9 @@ class CollectionSettings:
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "CollectionSettings":
-        """환경 변수에서 설정을 읽는다. 잘못된 값은 변수 이름을 담은 ValueError다.
+        """환경 변수에서 설정을 읽는다. 키는 get_secret으로 읽는다(저장 파일, 없으면 환경 변수).
+
+        잘못된 값과 없는 키, 쓸 수 없는 키 저장소는 이름을 담은 ValueError다.
 
         @doc: knowledge/semantic/design/Deploy.md#81-설정
         """
@@ -109,9 +113,18 @@ def jobs_from_env(environ: Mapping[str, str]) -> tuple[CollectionJob, ...]:
 
 
 def _secret(environ: Mapping[str, str], name: str) -> str:
-    value = environ.get(name, "")
-    if not value or value != value.strip():
-        raise ValueError(f"{name} is required and must not have surrounding spaces")
+    required = (
+        f"{name} is required (secret store or environment) and must not have surrounding spaces"
+    )
+    try:
+        value = get_secret(name, environ=environ)
+    except SecretNotFoundError:
+        raise ValueError(required) from None
+    except SecretError as error:
+        # 키 보관의 메시지에는 이름과 경로만 있고 값은 없다.
+        raise ValueError(f"{name}: {error}") from None
+    if value != value.strip():
+        raise ValueError(required)
     return value
 
 

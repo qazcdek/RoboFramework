@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from roboframework.secrets import SecretPaths, SecretStore
+
 REPO = Path(__file__).resolve().parents[4]
 SCRIPT = REPO / "deploy" / "setup.sh"
 # 글을 다루기만 하는 명령은 진짜를 쓴다. 나머지는 가짜가 없으면 없는 명령이다.
@@ -466,6 +468,122 @@ def test_unknown_argument_and_system_are_refused(ubuntu: Computer) -> None:
     ubuntu.file("etc/os-release", "ID=fedora\nVERSION_ID=43\n")
     found = ubuntu.check()
     assert found["status"]["os"] == "action" and found["steps"] == {}
+
+
+# ---- 9.6 키 저장소 ----
+
+
+def _store(computer: Computer, values: dict[str, str], folder: Path | None = None) -> SecretStore:
+    """가짜 홈 폴더(또는 folder)에 진짜 형식의 키 저장소를 만든다."""
+    base = folder or computer.home
+    store = SecretStore(
+        SecretPaths(
+            key_file=base / ".config/roboframework/secrets.key",
+            store_file=base / ".local/share/roboframework/secrets.json",
+        )
+    )
+    for name, value in values.items():
+        store.set(name, value)
+    return store
+
+
+def test_without_store_keys_come_from_env_and_moving_is_explained(ubuntu: Computer) -> None:
+    """저장소가 없으면 ok이고, import-env로 옮긴 뒤 줄을 지우는 차례를 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#96-키-저장소로-옮기기
+    """
+    found = ubuntu.check()
+
+    secrets = found["checks"]["secrets"]
+    assert secrets["status"] == "ok"
+    assert "python -m roboframework.secrets import-env" in secrets["action"]
+    assert str(ubuntu.env_file) in secrets["action"]
+
+
+def test_stored_keys_count_as_filled_and_leftover_lines_are_named(ubuntu: Computer) -> None:
+    """저장소의 키는 .env에 없어도 채워진 것이고, .env에도 남은 키는 지울 이름으로 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#96-키-저장소로-옮기기
+    """
+    _store(ubuntu, SECRETS)
+    ubuntu.write_env({**_owner(ubuntu), "ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir)})
+
+    found = ubuntu.check()
+
+    assert found["status"]["env_file"] == "ok"
+    secrets = found["checks"]["secrets"]
+    assert secrets["status"] == "ok"
+    assert secrets["detail"] == "저장소에 있음: DATA_GO_KR_API_KEY KIS_APP_KEY KIS_APP_SECRET"
+    assert "compose.collection.secrets.yaml" in secrets["action"]
+
+    values = {**_owner(ubuntu), "ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir), **SECRETS}
+    ubuntu.write_env({**values, "DATA_GO_KR_API_KEY": ""})
+    before = ubuntu.env_file.read_text()
+    found = ubuntu.check()
+
+    secrets = found["checks"]["secrets"]
+    assert secrets["status"] == "warning"
+    assert secrets["detail"].endswith("함께 있음: KIS_APP_KEY KIS_APP_SECRET")
+    assert "지우지 않는다" in secrets["action"]
+    assert ubuntu.env_file.read_text() == before
+    printed = ubuntu.run().stdout + json.dumps(found)
+    assert not any(secret in printed for secret in SECRETS.values())
+
+
+def test_missing_or_open_key_file_is_an_action(ubuntu: Computer) -> None:
+    """저장 파일은 있는데 열쇠 파일이 없거나 다른 사용자가 읽을 수 있으면 할 일이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#96-키-저장소로-옮기기
+    """
+    store = _store(ubuntu, {"KIS_APP_KEY": "app-key-value"})
+    store.paths.key_file.chmod(0o640)
+    found = ubuntu.check()
+    assert found["status"]["secrets"] == "action"
+    assert "chmod 600" in found["checks"]["secrets"]["action"]
+
+    store.paths.key_file.unlink()
+    found = ubuntu.check()
+    assert found["status"]["secrets"] == "action"
+    assert "열쇠 파일" in found["checks"]["secrets"]["detail"]
+    assert found["ready"] is False
+
+
+def test_key_owner_must_match_the_collection_user(ubuntu: Computer) -> None:
+    """Ubuntu에서 열쇠 파일 주인의 UID가 수집 컨테이너의 사용자와 다르면 경고한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#96-키-저장소로-옮기기
+    """
+    store = _store(ubuntu, SECRETS)
+    owner = store.paths.key_file.stat()
+    ubuntu.write_env(
+        {"ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir), "ROBOFRAMEWORK_COLLECTION_USER": "4242:4242"}
+    )
+
+    found = ubuntu.check()
+
+    assert found["status"]["secrets"] == "warning"
+    wanted = f"ROBOFRAMEWORK_COLLECTION_USER={owner.st_uid}:{owner.st_gid}"
+    assert wanted in found["checks"]["secrets"]["action"]
+
+
+def test_store_paths_follow_the_env_file(ubuntu: Computer, tmp_path: Path) -> None:
+    """경로 변수가 환경 변수 파일에 있으면(~ 포함) 그 경로의 저장소를 본다.
+
+    @doc: knowledge/semantic/design/Deploy.md#96-키-저장소로-옮기기
+    """
+    store = _store(ubuntu, SECRETS, folder=ubuntu.home / "keys")
+    ubuntu.write_env(
+        {
+            **_owner(ubuntu),
+            "ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir),
+            "ROBOFRAMEWORK_SECRETS_KEY_FILE": str(store.paths.key_file),
+            "ROBOFRAMEWORK_SECRETS_FILE": "~/keys/.local/share/roboframework/secrets.json",
+        }
+    )
+
+    found = ubuntu.check()
+
+    assert (found["status"]["env_file"], found["status"]["secrets"]) == ("ok", "ok")
 
 
 # ---- 9.4 데이터 폴더 채우기 ----

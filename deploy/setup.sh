@@ -117,6 +117,7 @@ title_of() {
     disk) echo "디스크" ;;
     env_file) echo "환경 변수 파일" ;;
     data_dir) echo "데이터 폴더" ;;
+    secrets) echo "키 저장소" ;;
     server_kis) echo "한국투자증권 서버" ;;
     server_portal) echo "공공데이터포털 서버" ;;
     server_master) echo "테마 파일 서버" ;;
@@ -480,16 +481,21 @@ check_env() {
   if [ -z "$ENV_FILE" ]; then
     put env_file skipped "저장소를 받은 뒤에 확인한다"
     put data_dir skipped "환경 변수 파일에서 읽는다"
+    put secrets skipped "환경 변수 파일에서 읽는다"
     return
   fi
   plan_fill
   if [ ! -r "$ENV_FILE" ]; then
     put env_file action "$ENV_FILE 을 읽을 수 없음" "쓰던 컴퓨터에서 옮기거나 .env.example을 복사해 채운다."
     put data_dir action "환경 변수 파일이 없어 알 수 없음" "$(fill_hint "ROBOFRAMEWORK_DATA_DIR을 적는다.")"
+    put secrets skipped "환경 변수 파일에서 읽는다"
     return
   fi
-  for name in ROBOFRAMEWORK_DATA_DIR KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY; do
-    [ -n "$(env_value "$name")" ] || empty="$empty $name"
+  secret_paths
+  [ -n "$(env_value ROBOFRAMEWORK_DATA_DIR)" ] || empty=" ROBOFRAMEWORK_DATA_DIR"
+  # 키는 키 저장소에 있어도 채워진 것으로 본다(9.6절).
+  for name in $KEY_NAMES; do
+    [ -n "$(env_value "$name")" ] || is_stored "$name" || empty="$empty $name"
   done
   mode=$(mode_of "$ENV_FILE")
   if [ -n "$empty" ]; then
@@ -501,6 +507,73 @@ check_env() {
     put env_file ok "필요한 이름이 모두 채워짐"
   fi
   check_data_dir
+  check_secrets
+}
+
+# ---- 키 저장소 (9.6절) ----
+
+# 엔진이 읽는 키. 키 저장소나 환경 변수 파일 중 한 곳에 있으면 된다.
+KEY_NAMES="KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY"
+
+# 열쇠 파일과 저장 파일의 경로. 환경 변수 파일, 셸의 같은 변수, XDG 기본 경로 차례다.
+secret_paths() {
+  SECRET_KEY=$(env_value ROBOFRAMEWORK_SECRETS_KEY_FILE)
+  SECRET_STORE=$(env_value ROBOFRAMEWORK_SECRETS_FILE)
+  [ -n "$SECRET_KEY" ] || SECRET_KEY=${ROBOFRAMEWORK_SECRETS_KEY_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/roboframework/secrets.key}
+  [ -n "$SECRET_STORE" ] || SECRET_STORE=${ROBOFRAMEWORK_SECRETS_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/roboframework/secrets.json}
+  case $SECRET_KEY in "~" | "~/"*) SECRET_KEY=$HOME${SECRET_KEY#"~"} ;; esac
+  case $SECRET_STORE in "~" | "~/"*) SECRET_STORE=$HOME${SECRET_STORE#"~"} ;; esac
+}
+
+# 저장 파일에 든 이름들. 항목의 이름만 보고 열쇠로 풀지 않으며 값은 읽지 않는다.
+stored_names() {
+  [ -r "$SECRET_STORE" ] || return 0
+  grep -Eo '"[A-Z][A-Z0-9_]*"[[:space:]]*:[[:space:]]*[{]' "$SECRET_STORE" | sed 's/^"\([A-Z0-9_]*\)".*/\1/'
+}
+
+is_stored() { stored_names | grep -qx "$1"; }
+
+check_secrets() {
+  local name names= both= mode owner user
+  local move="키를 .env 밖에 두려면 'uv run python -m roboframework.secrets import-env $ENV_FILE'로 옮기고, \
+엔진이 도는 것을 확인한 뒤 그 명령이 알리는 줄을 $ENV_FILE 에서 지운다. 이 스크립트는 그 파일을 바꾸지 않는다."
+  if [ ! -e "$SECRET_STORE" ]; then
+    put secrets ok "없음. 키는 환경 변수 파일에서 읽음" "$move"
+    return
+  fi
+  if [ ! -r "$SECRET_STORE" ]; then
+    put secrets action "$SECRET_STORE 을 읽을 수 없음 (주인 $(owner_of "$SECRET_STORE"))" "주인이나 권한을 고친다."
+    return
+  fi
+  if [ ! -f "$SECRET_KEY" ]; then
+    put secrets action "$SECRET_STORE 은 있는데 열쇠 파일 $SECRET_KEY 이 없음" \
+      "쓰던 컴퓨터에서 열쇠 파일을 옮겨 온다. 열쇠가 없으면 저장된 키를 풀 수 없다."
+    return
+  fi
+  mode=$(mode_of "$SECRET_KEY")
+  if [ "${mode#"${mode%??}"}" != 00 ]; then
+    put secrets action "열쇠 파일 $SECRET_KEY 을 다른 사용자가 읽을 수 있음($mode)" \
+      "'chmod 600 $SECRET_KEY'로 막는다. 넓으면 엔진이 그 열쇠를 쓰지 않는다."
+    return
+  fi
+  owner=$(owner_of "$SECRET_KEY")
+  user=$(env_value ROBOFRAMEWORK_COLLECTION_USER)
+  if [ "$PLATFORM" = ubuntu ] && [ "${user%%:*}" != "${owner%%:*}" ]; then
+    put secrets warning "열쇠 파일 $SECRET_KEY (주인 $owner, 수집 컨테이너의 사용자 ${user:-정하지 않음})" \
+      "수집 컨테이너가 열쇠를 읽으려면 ROBOFRAMEWORK_COLLECTION_USER=$owner 를 적는다."
+    return
+  fi
+  for name in $(stored_names); do
+    names="$names $name"
+    [ -z "$(env_value "$name")" ] || both="$both $name"
+  done
+  if [ -n "$both" ]; then
+    put secrets warning "저장소와 환경 변수 파일에 함께 있음:$both" \
+      "엔진이 저장소로 도는 것을 확인한 뒤 $ENV_FILE 에서 이 이름의 줄을 지운다:$both. 이 스크립트는 지우지 않는다."
+  else
+    put secrets ok "저장소에 있음:${names:- 없음}" \
+      "수집을 컨테이너로 돌리면 -f deploy/compose.collection.secrets.yaml 을 더한다."
+  fi
 }
 
 check_data_dir() {
