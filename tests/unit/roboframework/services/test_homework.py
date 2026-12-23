@@ -17,6 +17,7 @@ from roboframework.market import Market
 from roboframework.services.cli import main
 from roboframework.services.collection_state import DataFolderLock
 from roboframework.services.homework import (
+    HomeworkBookings,
     HomeworkInUseError,
     HomeworkLock,
     HomeworkLoop,
@@ -92,14 +93,20 @@ class World:
         tasks = [{"id": name, "kind": self.kinds.get(name, "variant")} for name in self.hours]
         self.book.begin_week(week, {"plan_revision": 1, "tasks": tasks})
 
-    def run(self, week: str, should_stop: Callable[[], bool]) -> Any:
+    def run(
+        self, week: str, should_stop: Callable[[], bool], *, ends_at: datetime | None = None
+    ) -> Any:
         self.runs.append(week)
+        booked = "-B" in week
         for task in self.book.week(week).tasks["tasks"]:
             name = task["id"]
             status = self.book.week(week).status(name)
             if status in ("done", "failed", "skipped"):
                 continue
-            if week_of(self.now) != week:
+            if booked and ends_at is not None and self.now >= ends_at:
+                self.book.update(week, name, status="skipped", reason="the booking is over")
+                continue
+            if not booked and week_of(self.now) != week:
                 self.book.update(week, name, status="skipped")
                 continue
             if should_stop():
@@ -227,8 +234,8 @@ def test_stopped_service_resumes_the_task_it_was_running(tmp_path: Path) -> None
     stop = threading.Event()
     original = world.run
 
-    def run_and_stop(week: str, should_stop: Callable[[], bool]) -> Any:
-        found = original(week, should_stop)
+    def run_and_stop(week: str, should_stop: Callable[[], bool], **options: Any) -> Any:
+        found = original(week, should_stop, **options)
         stop.set()
         return found
 
@@ -394,3 +401,190 @@ def test_status_shows_the_week_the_tasks_and_the_next_start(
     collection_only = {"ROBOFRAMEWORK_DATA_DIR": environ["ROBOFRAMEWORK_DATA_DIR"]}
     assert main(["status"], environ=collection_only) == 0
     assert "[숙제]" not in capsys.readouterr().out
+
+
+# ── 예약 ────────────────────────────────────────────────────────────────
+
+
+def _book(folder: Path, at: datetime) -> str:
+    booking, _ = HomeworkBookings(folder).add(at, week_of)
+    return booking.name
+
+
+def test_book_command_writes_names_keeps_one_per_time_and_cancels(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """book homework가 회차 이름을 내고, 같은 시각은 새로 적지 않으며, 지운 번호를 다시 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+    environ = _folders(tmp_path)
+    homework = tmp_path / "homework"
+
+    def book(*argv: str) -> tuple[int, str]:
+        code = main(["book", "homework", *argv], environ=environ)
+        return code, capsys.readouterr().out.strip()
+
+    assert book("--at", "2027-01-13 09:00") == (0, "2027-W02-B1")
+    assert book("--at", "2027-01-14 13:30") == (0, "2027-W02-B2")
+    assert book("--at", "2027-01-13 09:00") == (0, "2027-W02-B1")
+    assert book("--at", "2027-01-18 09:00") == (0, "2027-W03-B1")
+    assert [item.name for item in HomeworkBookings(homework).read()] == [
+        "2027-W02-B1",
+        "2027-W02-B2",
+        "2027-W03-B1",
+    ]
+    assert HomeworkBookings(homework).read()[0].at == kst(1, 13, 9)
+
+    assert book("--cancel", "2027-W02-B2") == (0, "2027-W02-B2")
+    assert book("--cancel", "2027-W02-B2")[0] == 2
+    assert book("--at", "2027-01-15 09:00") == (0, "2027-W02-B2")
+    HomeworkState(homework).finish_booking("2027-W02-B2", kst(1, 15, 10))
+    book("--cancel", "2027-W02-B2")
+    assert book("--at", "2027-01-16 09:00") == (0, "2027-W02-B3")
+
+
+@pytest.mark.parametrize("at", ["2027-01-13", "2027-13-01 09:00", "tomorrow", "2027-01-13T09:00"])
+def test_book_command_with_a_wrong_time_exits_two(
+    tmp_path: Path, at: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """시각의 모양이 틀리거나 설정이 틀리면 2로 끝나고 아무것도 적지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+    environ = _folders(tmp_path)
+
+    assert main(["book", "homework", "--at", at], environ=environ) == 2
+    assert HomeworkBookings(tmp_path / "homework").read() == ()
+    assert main(["book", "homework", "--at", "2027-01-13 09:00"], environ={}) == 2
+    with pytest.raises(SystemExit) as raised:
+        main(["book", "homework"], environ=environ)
+    assert raised.value.code == 2
+
+
+def test_past_booking_runs_at_once_outside_the_window_and_only_once(tmp_path: Path) -> None:
+    """지난 예약은 주말 창 밖이어도 바로 돌고, 끝난 예약은 다시 켜도 다시 돌리지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+    world = World(tmp_path, kst(1, 13, 9))
+    world.tasks(a=1, b=1)
+    name = _book(tmp_path, kst(1, 13, 8))
+
+    world.loop(kst(1, 13, 12))
+
+    assert name == "2027-W02-B1"
+    assert world.start_times() == {"a": kst(1, 13, 9), "b": kst(1, 13, 10)}
+    assert world.runs == [name]
+    assert HomeworkState(tmp_path).finished_bookings == (name,)
+    assert HomeworkState(tmp_path).last_finished_week is None
+
+    world.loop(kst(1, 13, 15))
+
+    assert world.runs == [name]
+
+
+def test_booking_waits_for_its_time_and_for_the_noon_collection(tmp_path: Path) -> None:
+    """예약 시각까지 기다리고, 11:30~12:30에는 새 할 일을 시작하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+    world = World(tmp_path, kst(1, 13, 9))
+    world.tasks(a=1, b=1)
+    _book(tmp_path, kst(1, 13, 10, 30))
+
+    world.loop(kst(1, 13, 15))
+
+    assert world.start_times() == {"a": kst(1, 13, 10, 30), "b": kst(1, 13, 12, 30)}
+
+
+def test_booking_goes_before_the_week(tmp_path: Path) -> None:
+    """예약 시각이 되면 주 회차는 돌던 할 일을 마친 뒤 멈추고, 예약을 먼저 한 뒤 이어 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+    world = World(tmp_path, kst(1, 9, 1))
+    world.tasks(a=1, b=1)
+    name = _book(tmp_path, kst(1, 9, 1, 30))
+
+    world.loop(kst(1, 9, 9))
+
+    # 할 일 사이마다 서비스는 1분 쉬고 다시 고른다.
+    assert world.started == [
+        ("a", kst(1, 9, 1)),
+        ("a", kst(1, 9, 2, 1)),
+        ("b", kst(1, 9, 3, 1)),
+        ("b", kst(1, 9, 4, 2)),
+    ]
+    assert world.runs[:3] == ["2027-W01", name, "2027-W01"]
+    assert world.book.week(name).status("b") == "done"
+    assert HomeworkState(tmp_path).finished_bookings == (name,)
+    assert HomeworkState(tmp_path).last_finished_week == "2027-W01"
+
+
+def test_booking_past_its_end_skips_what_is_left(tmp_path: Path) -> None:
+    """예약의 끝(예약 시각 + max_hours)이 지나면 남은 할 일을 건너뛰고 끝난 예약으로 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+    world = World(tmp_path, kst(1, 14, 15))
+    world.tasks(a=1, b=1)
+    started = _book(tmp_path, kst(1, 13, 8))
+    never = _book(tmp_path, kst(1, 13, 9))
+    world.plan(started)
+    world.book.update(started, "a", status="done", seconds=3600)
+
+    world.loop(kst(1, 14, 16))
+
+    assert world.started == []
+    assert world.book.week(started).status("b") == "skipped"
+    assert never not in world.book.weeks()
+    assert HomeworkState(tmp_path).finished_bookings == (started, never)
+
+
+def test_cancelled_booking_stops_after_the_running_task(tmp_path: Path) -> None:
+    """도는 중에 예약을 지우면 돌던 할 일을 마친 뒤 멈추고 다시 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+    world = World(tmp_path, kst(1, 13, 9))
+    world.tasks(a=1, b=1)
+    name = _book(tmp_path, kst(1, 13, 9))
+    original = world.book.update
+
+    def update(week: str, task_id: str, **fields: Any) -> None:
+        original(week, task_id, **fields)
+        if task_id == "a" and fields.get("status") == "done":
+            HomeworkBookings(tmp_path).cancel(name)
+
+    world.book.update = update  # type: ignore[method-assign]
+    world.loop(kst(1, 13, 15))
+
+    assert [task for task, _ in world.started] == ["a"]
+    assert world.book.week(name).status("b") == "pending"
+
+
+def test_status_shows_the_bookings(tmp_path: Path) -> None:
+    """status는 예약마다 이름, 시각, 상태와 정했으면 할 일의 수를 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#124-상태-파일-잠금-상태-보기
+    """
+    environ = _folders(tmp_path)
+    settings = HomeworkSettings.from_env(environ)
+    homework = settings.homework_dir
+    book = HomeworkBook(homework)
+    book.save_plan(HomeworkPlan.from_json(json.dumps(PLAN)))
+    assert "예약: 없음" in describe_homework(settings, kst(1, 13, 9))
+
+    done = _book(homework, kst(1, 12, 9))
+    due = _book(homework, kst(1, 13, 8))
+    later = _book(homework, kst(1, 14, 9))
+    book.begin_week(due, {"plan_revision": 1, "tasks": [{"id": "a"}, {"id": "b"}]})
+    book.update(due, "a", status="done")
+    HomeworkState(homework).finish_booking(done, kst(1, 12, 12))
+
+    text = describe_homework(settings, kst(1, 13, 9))
+
+    assert f"{done}: 2027-01-12 09:00 (한국 시각), 끝남" in text
+    assert f"{due}: 2027-01-13 08:00 (한국 시각), 할 차례, 할 일 1/2개 끝남" in text
+    assert f"{later}: 2027-01-14 09:00 (한국 시각), 기다림" in text

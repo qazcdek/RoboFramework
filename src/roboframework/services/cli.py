@@ -1,4 +1,4 @@
-"""서비스 실행기의 명령줄: `run <서비스>`, `healthcheck`, `status`, `gpu-check`.
+"""서비스 실행기의 명령줄: `run <서비스>`, `book homework`, `healthcheck`, `status`, `gpu-check`.
 
 @doc: knowledge/semantic/design/Deploy.md#6-명령줄
 """
@@ -46,6 +46,8 @@ def main(
         return _run(ServiceRole(args.role), env, stop)
     if args.command == "status":
         return _status(env)
+    if args.command == "book":
+        return _book(env, at=args.at, cancel=args.cancel)
     if args.command == "gpu-check":
         return _gpu_check(as_json=args.json)
     return _healthcheck(env)
@@ -69,6 +71,11 @@ def _build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run one service until SIGTERM or SIGINT")
     run.add_argument("role", choices=[role.value for role in ServiceRole])
+    book = commands.add_parser("book", help="book one homework round at a Korean time")
+    book.add_argument("service", choices=["homework"])
+    which = book.add_mutually_exclusive_group(required=True)
+    which.add_argument("--at", help='Korean time "YYYY-MM-DD HH:MM"')
+    which.add_argument("--cancel", metavar="NAME", help="remove the booking of that name")
     commands.add_parser("healthcheck", help="exit 0 if the heartbeat is fresh")
     commands.add_parser("status", help="show what the collection service has collected")
     gpu = commands.add_parser(
@@ -184,6 +191,34 @@ def _status(environ: Mapping[str, str]) -> int:
             text = f"[숙제]\n  숙제 설정이 틀림: {error}"
         print()
         print(text)
+    return 0
+
+
+def _book(environ: Mapping[str, str], *, at: str | None, cancel: str | None) -> int:
+    from roboframework.services.homework import (
+        HomeworkBookings,
+        homework_dir_from_env,
+        parse_booking_time,
+    )
+
+    try:
+        bookings = HomeworkBookings(homework_dir_from_env(environ))
+        if cancel is not None:
+            if not bookings.cancel(cancel):
+                print(f"no booking named {cancel!r}", file=sys.stderr)
+                return EXIT_BAD_SETTINGS
+            print(cancel)
+            return 0
+        moment = parse_booking_time(at or "")
+        from roboframework.experiments.homework import week_of
+
+        booking, added = bookings.add(moment, week_of)
+    except (OSError, ValueError) as error:
+        print(f"invalid booking: {error}", file=sys.stderr)
+        return EXIT_BAD_SETTINGS
+    if not added:
+        print(f"already booked at {at}", file=sys.stderr)
+    print(booking.name)
     return 0
 
 

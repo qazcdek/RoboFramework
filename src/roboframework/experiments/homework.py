@@ -40,7 +40,8 @@ from .screening import ScreeningJournal, ScreeningRequest, experiment_keys, judg
 PLAN_FORMAT = "roboframework.homework-plan"
 _FORMAT_VERSION = 1
 _PROPOSED_BY = "homework"
-_WEEK = re.compile(r"\d{4}-W\d{2}")
+# 회차 이름: 주 회차 <주>나 예약 회차 <주>-B<n>(n은 1부터).
+_ROUND = re.compile(r"(\d{4}-W\d{2})(?:-B([1-9]\d*))?")
 _PLAN_KEYS = {
     "format",
     "format_version",
@@ -217,6 +218,24 @@ def week_of(moment: datetime) -> str:
     return f"{year}-W{number:02d}"
 
 
+def round_key(name: str) -> tuple[str, int]:
+    """회차의 순서: (주, n). 주 회차는 n이 0이라 그 주의 예약 회차보다 앞이다.
+
+    @doc: knowledge/semantic/design/ExperimentsHomework.md#21-예약-회차
+    """
+    found = _ROUND.fullmatch(_require_week(name))
+    assert found is not None
+    return found.group(1), int(found.group(2) or 0)
+
+
+def is_booked(name: str) -> bool:
+    """예약 회차(<주>-B<n>)인지.
+
+    @doc: knowledge/semantic/design/ExperimentsHomework.md#21-예약-회차
+    """
+    return round_key(name)[1] > 0
+
+
 def week_seed(revision: int, week: str) -> int:
     """주의 씨앗: SHA-256("<계획의 판>:<주 ID>")의 앞 16자리.
 
@@ -385,11 +404,20 @@ class HomeworkBook:
         if not folder.exists():
             return ()
         return tuple(
-            sorted(path.name for path in folder.iterdir() if (path / "tasks.json").exists() and _WEEK.fullmatch(path.name))
+            sorted(
+                (
+                    path.name
+                    for path in folder.iterdir()
+                    if (path / "tasks.json").exists() and _ROUND.fullmatch(path.name)
+                ),
+                key=round_key,
+            )
         )
 
     def save_review(self, week: str, review: Mapping[str, Any]) -> None:
         """점검 보고를 남긴다. 이름은 점검한 마지막 주다."""
+        if is_booked(week):
+            raise ValueError(f"a review is named by a week, not a booked round, got {week!r}")
         path = self._directory / "reviews" / f"{_require_week(week)}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         _write(path, {"format_version": _FORMAT_VERSION, **review})
@@ -572,8 +600,11 @@ def run_week(
     clock: Callable[[], datetime],
     should_stop: Callable[[], bool] = lambda: False,
     proposers: Proposers | None = None,
+    ends_at: datetime | None = None,
 ) -> HomeworkWeek:
     """정한 할 일을 차례로 돌린다. 멈춘 뒤 다시 부르면 끝나지 않은 것부터 한다.
+
+    주 회차는 주가 지나면, 예약 회차는 ends_at(서비스가 정한 끝)이 지나면 남은 할 일을 건너뛴다.
 
     @doc: knowledge/semantic/design/ExperimentsHomework.md#10-실행
     """
@@ -581,13 +612,18 @@ def run_week(
     recorded = book.week(week)
     plan = book.plan(recorded.tasks["plan_revision"])
     limit = timedelta(hours=float(plan.budget["max_hours"]))
+    booked = is_booked(week)
     for task in recorded.tasks["tasks"]:
         task_id = task["id"]
         current = book.week(week)
         status = current.status(task_id)
         if status in ("done", "failed", "skipped"):
             continue
-        if week_of(clock()) != week:
+        if booked:
+            if ends_at is not None and clock() >= ends_at:
+                book.update(week, task_id, status="skipped", reason="the booking is over")
+                continue
+        elif week_of(clock()) != week:
             book.update(week, task_id, status="skipped", reason="the week is over")
             continue
         if _spent(current) >= limit:
@@ -759,7 +795,10 @@ def alpha_candidates(
     pooled.sort(key=lambda item: (item["overlap"], -item["t"], item["name"]))
     taken = {item["key"] for item in screenings.pool()}
     explored: list[Document] = []
-    for item in [name for name in book.weeks() if name <= week][-_CARRY_WEEKS:]:
+    # 예약 회차도 앞선 회차다. 이 회차까지의 마지막 4개 주의 회차를 본다.
+    earlier = [name for name in book.weeks() if round_key(name) <= round_key(week)]
+    carried = sorted({round_key(name)[0] for name in earlier})[-_CARRY_WEEKS:]
+    for item in [name for name in earlier if round_key(name)[0] in carried]:
         recorded = book.week(item)
         for task in recorded.tasks["tasks"]:
             if task["kind"] != "screening":
@@ -1058,12 +1097,15 @@ def review(
     @doc: knowledge/semantic/design/ExperimentsHomework.md#9-4주-점검
     """
     plan = book.plan()
-    done = [item for item in book.weeks() if book.week(item).summary is not None]
+    # 4주 점검은 주 회차만 센다. 예약 회차의 결과는 기록과 순위로 주 회차의 요약에 든다.
+    done = [item for item in book.weeks() if not is_booked(item) and book.week(item).summary is not None]
     chosen = list(weeks) if weeks is not None else done[-plan.review_weeks :]
     if not chosen:
         raise ValueError("no summarized week to review")
+    if any(is_booked(item) for item in chosen):
+        raise ValueError("a review counts weeks only, not booked rounds")
     summaries = [book.week(item).summary for item in chosen]
-    earlier = [book.week(item).summary for item in done if item < chosen[0]][-len(chosen) :]
+    earlier = [book.week(item).summary for item in done if round_key(item) < round_key(chosen[0])][-len(chosen) :]
     model = _model_signals(summaries)
     alpha = _alpha_signals(summaries, earlier, catalog_left)
     report = _report(summaries)
@@ -1330,8 +1372,8 @@ def _iso(moment: datetime) -> str:
 
 
 def _require_week(week: object) -> str:
-    if not (isinstance(week, str) and _WEEK.fullmatch(week)):
-        raise ValueError(f"week must look like 2027-W03, got {week!r}")
+    if not (isinstance(week, str) and _ROUND.fullmatch(week)):
+        raise ValueError(f"week must look like 2027-W03 or a booked round like 2027-W03-B1, got {week!r}")
     return week
 
 

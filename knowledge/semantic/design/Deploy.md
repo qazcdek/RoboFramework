@@ -199,6 +199,7 @@ $E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir
 | `run <training\|inference\|collection\|homework>` | 로그를 표준 출력에 INFO로 내보내도록 설정하고(`<시각> <수준> <로거> <메시지>`), 환경 변수에서 설정을 읽어 [run_service](../../../src/roboframework/services/runner.py#run_service)를 돌린다. `stop`이 `None`이면 새 이벤트를 만들고 [install_stop_handlers](../../../src/roboframework/services/cli.py#install_stop_handlers)로 신호 처리기를 단다. | `run_service`의 결과(`0`, 할 일이 죽었으면 `1`). 설정이 잘못되면 오류를 로그에 남기고 `2`. 수집에서 같은 데이터 폴더를, 숙제에서 같은 숙제 폴더를 다른 서비스가 쓰고 있으면 `3` |
 | `healthcheck` | 환경 변수에서 설정을 읽어 [is_heartbeat_fresh](../../../src/roboframework/services/runner.py#is_heartbeat_fresh)로 heartbeat 파일을 `heartbeat_max_age`로 확인한다. | 살아 있으면 `0`, 아니면 `1`. 설정이 잘못되면 `2` |
 | `status` | 수집의 상태를 표준 출력에 적고, 시도 기록 폴더가 정해져 있으면 숙제의 상태를 더한다([8.6절](#86-상태-보기), [12.4절](#124-상태-파일-잠금-상태-보기)). 키가 필요 없고 공급원을 부르지 않으며, 서비스가 도는 중에도 된다. | `0`. 설정이 잘못되면 `2` |
+| `book homework (--at "YYYY-MM-DD HH:MM" \| --cancel <이름>)` | 숙제를 한 번 돌릴 때를 한국 시각으로 예약하고 회차 이름을 표준 출력에 내거나, 예약을 지운다([12.6절](#126-일회성-예약)). 키가 필요 없고, 숙제 서비스가 도는 중에도 된다. | `0`(같은 시각의 예약이 있어도 `0`). 시각이나 설정이 틀리거나, 예약 파일이 깨졌거나, 지울 이름이 없으면 `2` |
 | `gpu-check [--json]` | PyTorch와 XGBoost가 NVIDIA GPU에서 정말 계산하는지 확인해 표준 출력에 적는다([6.1절](#61-gpu-확인)). `--json`이면 JSON 하나를 쓴다. | 둘 다 GPU를 쓰면 `0`, 하나라도 못 쓰면 `1` |
 
 - 수집에 쓰는 모듈은 `run collection`과 `status`에서만, 학습 라이브러리는 `gpu-check`에서만 가져온다. 다른 서비스와 30초마다 도는 `healthcheck`가 Parquet 라이브러리나 PyTorch를 올리지 않게 하기 위해서다. 그래서 수집 이미지에서도 `gpu-check` 밖의 명령은 모두 된다.
@@ -239,7 +240,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_collection_loop](../../../tests/unit/roboframework/services/test_collection_loop.py) | 8.2~8.4 때와 차례(날이 바뀌는 때, 주말, 밀린 실행, 다시 켜기, 실패와 다시 시도, 묻지 않은 것이 남은 멈춤은 5분 뒤, 급한 수집에 자리 내주기, 종료) |
 | [test_collection_jobs](../../../tests/unit/roboframework/services/test_collection_jobs.py) | 8.3 수집 넷을 실제 수집기와 가짜 공급원으로 돌림(휴장일, 막힌 파일 서버와 ETF 목록, 자정을 넘긴 ETF 목록, 늦게 올라온 원주가, 자정을 넘겨 온 테마·업종 파일을 버림, 종목 목록을 받지 못함, 묻지 않은 ETF가 남은 멈춤은 곧 다시 하고 사용자가 고칠 멈춤은 아님, 종료하면 요청을 보내지 않음, 키가 로그와 파일에 없음) |
 | [test_collection_state](../../../tests/unit/roboframework/services/test_collection_state.py) | 8.5 상태 파일과 잠금 |
-| [test_homework](../../../tests/unit/roboframework/services/test_homework.py) | 12절 숙제 서비스를 가짜 시계와 가짜 `run_week`, 진짜 숙제 폴더로 돌림(창, 12시의 쉼, 돌던 할 일은 끊지 않음, 끝 시각 앞 6시간의 어림, 꺼진 뒤 이어 하기, 종료 신호, 지난 주 닫기, 계획 없음, 설정, 잠금이 데이터 폴더에 없음, 상태 보기) |
+| [test_homework](../../../tests/unit/roboframework/services/test_homework.py) | 12절 숙제 서비스를 가짜 시계와 가짜 `run_week`, 진짜 숙제 폴더로 돌림(창, 12시의 쉼, 돌던 할 일은 끊지 않음, 끝 시각 앞 6시간의 어림, 꺼진 뒤 이어 하기, 종료 신호, 지난 주 닫기, 계획 없음, 설정, 잠금이 데이터 폴더에 없음, 상태 보기, 예약 적기·같은 시각·지우기·틀린 시각은 `2`, 지난 예약을 바로 돌림, 예약이 주 회차보다 먼저, 창 밖에서도 돌고 12시에는 쉼, 끝난 예약을 다시 돌리지 않음, 끝이 지나면 건너뜀) |
 | [test_collection_status](../../../tests/unit/roboframework/services/test_collection_status.py) | 8.6 상태 보기(마지막 성공, 멈춤, 일봉의 코스피200 종가 단계의 멈춤, 빠진 날, 깨진 파일) |
 
 ### 7.2 컨테이너 통합 테스트
@@ -654,6 +655,11 @@ uv run --env-file .env python -m roboframework.services run homework   # 켠다.
 uv run --env-file .env python -m roboframework.services status         # 수집과 숙제의 상태를 본다
 ```
 
+```sh
+uv run --env-file .env python -m roboframework.services book homework --at "2026-12-23 13:30"   # 한 번 돌릴 때를 예약한다
+uv run --env-file .env python -m roboframework.services book homework --cancel 2026-W52-B1     # 예약을 지운다
+```
+
 - 켜기 전에 계획 파일을 넣어 둔다: `python -m roboframework.experiments homework plan --plan-file <계획 파일> …`. 계획이 없으면 서비스는 경고를 남기고 기다린다.
 - 진짜 숙제 서비스를 켜는 일은 리드가 한다.
 
@@ -681,16 +687,19 @@ uv run --env-file .env python -m roboframework.services status         # 수집�
 - 이 셋은 `run_week`의 `should_stop`으로 넘긴다. `run_week`는 할 일마다 시작하기 전에 묻고, 참이면 거기서 멈춘다. 그래서 돌던 할 일은 끊지 않는다.
 - 할 일이 없으면 길어야 60초씩 기다리며 시계를 다시 본다([8.2절](#82-때)과 같은 까닭).
 
+- **예약 회차(12.6)는 창과 끝 시각 앞 6시간을 보지 않는다.** 11:30~12:30에는 새 할 일을 시작하지 않고, 예약의 끝(예약 시각 + 계획의 `max_hours`)이 지나면 새 할 일을 시작하지 않는다.
+
 ### 12.3 차례와 이어 하기
 
-[HomeworkLoop](../../../src/roboframework/services/homework.py#HomeworkLoop)`(work, stop, *, clock=None)`의 `run()`이 `stop`이 설정될 때까지 돈다. `work`는 [HomeworkWork](../../../src/roboframework/services/homework.py#HomeworkWork)의 모양(`book`, `plan(week)`, `run(week, should_stop)`)이고, 진짜는 [ExperimentHomework](../../../src/roboframework/services/homework.py#ExperimentHomework)`(settings, *, clock)`가 실험 명령의 `homework run`과 같은 실행기로 `plan_week`, `begin_week`, `run_week`를 부른다. 테스트는 가짜를 넘긴다.
+[HomeworkLoop](../../../src/roboframework/services/homework.py#HomeworkLoop)`(work, stop, *, clock=None)`의 `run()`이 `stop`이 설정될 때까지 돈다. `work`는 [HomeworkWork](../../../src/roboframework/services/homework.py#HomeworkWork)의 모양(`book`, `plan(name)`, `run(name, should_stop, *, ends_at=None)`, `name`은 회차 이름)이고, 진짜는 [ExperimentHomework](../../../src/roboframework/services/homework.py#ExperimentHomework)`(settings, *, clock)`가 실험 명령의 `homework run`과 같은 실행기로 `plan_week`, `begin_week`, `run_week`를 부른다. 테스트는 가짜를 넘긴다.
 
 1. 계획이 없으면 경고를 한 번 남기고 기다린다.
-2. 지난 주 가운데 끝나지 않은 할 일이 남은 주가 있으면 `run(그 주)`를 한 번 부른다. 주가 바뀌었으므로 `run_week`가 남은 할 일을 `skipped`로 두고 요약을 쓴다. 지난 주의 숙제를 다음 주에 이어서 하지 않는다.
-3. 지금이 창 밖이거나 새로 시작하지 않는 때(12.2)면 기다린다.
-4. 이번 주를 아직 정하지 않았으면 `plan(이번 주)`로 정해 적는다. 그다음 `run(이번 주, should_stop)`을 부른다.
-5. 할 일이 모두 `done`, `failed`, `skipped`이면 상태 파일에 그 주를 마친 주로 적고, 다음 창까지 기다린다.
-6. 할 일이 남았는데 멈출 까닭(12.2, 종료 신호)이 없으면 60초 기다린 뒤 다시 부른다. 같은 할 일을 쉬지 않고 되풀이하지 않기 위해서다.
+2. 지난 주 회차 가운데 끝나지 않은 할 일이 남은 주가 있으면 `run(그 주)`를 한 번 부른다. 주가 바뀌었으므로 `run_week`가 남은 할 일을 `skipped`로 두고 요약을 쓴다. 지난 주의 숙제를 다음 주에 이어서 하지 않는다.
+3. 예약 시각이 지났고 끝나지 않은 예약이 있으면 주 회차보다 먼저 이른 예약부터 한다(12.6). 예약이 11:30~12:30에 걸려 멈추면 주 회차도 시작하지 않고 기다린다.
+4. 지금이 창 밖이거나 새로 시작하지 않는 때(12.2)면 기다린다.
+5. 이번 주를 아직 정하지 않았으면 `plan(이번 주)`로 정해 적는다. 그다음 `run(이번 주, should_stop)`을 부른다. 주 회차를 도는 중에 예약 시각이 되면 `should_stop`이 참이 되어, 돌던 할 일을 마친 뒤 예약을 먼저 한다.
+6. 할 일이 모두 `done`, `failed`, `skipped`이면 상태 파일에 그 주를 마친 주로 적고, 다음 창까지 기다린다.
+7. 할 일이 남았는데 멈출 까닭(12.2, 종료 신호)이 없으면 60초 기다린 뒤 다시 부른다. 같은 할 일을 쉬지 않고 되풀이하지 않기 위해서다.
 
 - **한 번에 하나.** 할 일을 한 스레드에서 차례로 부른다. 한 주의 시간 한도(`max_hours`)는 `run_week`가 지킨다.
 - **멈춤(Ctrl+C, `SIGTERM`).** 다음 할 일을 시작하지 않는다. 돌던 할 일은 끝날 때까지 기다린다. 컨테이너는 `stop_grace_period`가 지나면 Docker가 프로세스를 끝내고, 그 할 일은 `running`으로 남아 다시 켜면 숙제 설계 10절대로 이어 한다(성공했으면 `done`, 아니면 한 번만 다시).
@@ -699,10 +708,10 @@ uv run --env-file .env python -m roboframework.services status         # 수집�
 
 ### 12.4 상태 파일, 잠금, 상태 보기
 
-- 상태 파일은 숙제 폴더의 `service/state.json`이다. `last_finished_week`(마지막으로 마친 주)와 `updated_at`을 적는다. [HomeworkState](../../../src/roboframework/services/homework.py#HomeworkState)가 읽고 쓴다. 깨졌으면 빈 상태로 시작한다.
+- 상태 파일은 숙제 폴더의 `service/state.json`이다. `last_finished_week`(마지막으로 마친 주), `finished_bookings`(끝난 예약 회차의 이름들)와 `updated_at`을 적는다. [HomeworkState](../../../src/roboframework/services/homework.py#HomeworkState)가 읽고 쓴다. 깨졌으면 빈 상태로 시작한다.
 - 잠금은 숙제 폴더의 `service/service.lock`이다([HomeworkLock](../../../src/roboframework/services/homework.py#HomeworkLock), `flock`). 같은 숙제 폴더로 두 서비스를 켜면 뒤의 것이 `3`으로 끝난다.
 - **수집과 부딪치지 않는다.** 숙제는 데이터 폴더에 잠금을 잡지도, 쓰지도 않는다. 수집의 잠금(데이터 폴더의 `services/collection/service.lock`, [8.5절](#85-상태-파일과-잠금))은 수집끼리만 다툰다. 그래서 수집과 숙제는 같은 데이터 폴더로 함께 켠다. 숙제가 읽는 시세 파일은 주말에 12시의 두 수집 말고는 바뀌지 않고, 그때는 숙제가 새로 시작하지 않는다.
-- `status`는 `ROBOFRAMEWORK_JOURNAL_DIR`이 있으면 수집의 상태 뒤에 [describe_homework](../../../src/roboframework/services/homework.py#describe_homework)`(settings, now) -> str`의 글을 더한다: 서비스가 켜져 있는지(잠금), 계획의 판, 지금 주와 그 할 일마다의 상태(`pending`, `running`, `done`, `failed`, `skipped`)와 수, 마지막으로 마친 주, 다음 시작 시각. 숙제 폴더를 읽기만 한다. 숙제 설정이 틀리면 그 사실만 적고 수집의 상태는 그대로 보인다.
+- `status`는 `ROBOFRAMEWORK_JOURNAL_DIR`이 있으면 수집의 상태 뒤에 [describe_homework](../../../src/roboframework/services/homework.py#describe_homework)`(settings, now) -> str`의 글을 더한다: 서비스가 켜져 있는지(잠금), 계획의 판, 지금 주와 그 할 일마다의 상태(`pending`, `running`, `done`, `failed`, `skipped`)와 수, 마지막으로 마친 주, 다음 시작 시각, 예약마다의 이름·시각·상태(`기다림`, `할 차례`, `끝남`)와 그 회차를 정했으면 할 일의 수. 숙제 폴더를 읽기만 한다. 숙제 설정이 틀리면 그 사실만 적고 수집의 상태는 그대로 보인다.
 
 ### 12.5 컨테이너
 
@@ -725,3 +734,16 @@ docker compose --env-file .env -f deploy/compose.homework.yaml exec homework pyt
 - `.env`에는 4.2절의 변수에 더해 `ROBOFRAMEWORK_RESEARCH_SETTINGS`, `ROBOFRAMEWORK_SCREENING_DIR`, `ROBOFRAMEWORK_HOMEWORK_DIR`을 호스트의 절대 경로로 적는다. Compose는 폴더의 기본값을 셈하지 못하므로 컨테이너로 켤 때는 셋 모두 꼭 필요하다.
 - 같은 기록 폴더로 숙제를 컨테이너와 컨테이너 밖에서 함께 켜면 숙제 폴더의 잠금이 하나만 남긴다(같은 운영체제 안). 시도 기록은 한 벌만 쓴다([10.3절](#103-옮긴-뒤)).
 - 확인하지 못한 것: 진짜 계획과 시세로 숙제를 한 주 돌리는 것, 읽기 전용 데이터 폴더에서 실험의 `run`과 검사(`screen`)가 쓰려는 파일이 없는지. 통합 테스트는 구성만 검사한다([7.2절](#72-컨테이너-통합-테스트)의 숙제 구성).
+
+### 12.6 일회성 예약
+
+주말 창과 상관없이 숙제를 한 번 더 돌린다(E813, E814). 예약 회차를 어떻게 정하고 적는지는 [숙제 설계 2.1절](ExperimentsHomework.md#21-예약-회차)이 정하고, 서비스는 예약을 적고 때가 되면 부른다.
+
+- **예약 명령.** `python -m roboframework.services book homework --at "YYYY-MM-DD HH:MM"`. 시각은 한국 시각이고 키가 필요 없다. 숙제 폴더만 쓰므로 `ROBOFRAMEWORK_JOURNAL_DIR`과 `ROBOFRAMEWORK_HOMEWORK_DIR`(12.1의 기본값과 검사)만 읽는다. 회차 이름 `<주>-B<n>`을 표준 출력에 한 줄로 낸다. 주는 예약 시각이 든 ISO 주이고, n은 그 주의 예약 파일, 끝난 예약, 숙제 폴더의 `weeks/<주>-B<n>` 가운데 가장 큰 번호의 다음(처음은 1)이다. 그래서 지운 예약의 번호를 다시 쓰지 않는다.
+- **같은 시각.** 같은 시각의 예약이 있으면 새로 적지 않고 그 이름을 낸다(종료 코드 `0`).
+- **지우기.** `book homework --cancel <이름>`이 예약 파일에서 지운다. 없는 이름이면 `2`다. 도는 중에 지우면 돌던 할 일을 마친 뒤 멈추고, 남은 할 일은 그대로 둔다.
+- **틀린 값.** 시각의 모양이 틀리거나 설정이 틀리거나 예약 파일이 깨졌으면 까닭을 표준 오류에 쓰고 `2`로 끝난다. 깨진 예약 파일을 덮어쓰지 않는다.
+- **예약 파일**은 숙제 폴더의 `service/bookings.json`이다(`{"bookings": [{"name", "at"}]}`, `at`은 시간대가 든 ISO 8601). [HomeworkBookings](../../../src/roboframework/services/homework.py#HomeworkBookings)가 읽고 쓴다. 쓰는 동안 `service/bookings.lock`을 `flock`으로 쥐고, 임시 파일에 써서 바꾼다. 도는 서비스는 할 일을 고를 때마다 다시 읽으므로 컨테이너를 다시 띄우지 않는다. 컨테이너로 켰으면 `docker compose … exec homework python -m roboframework.services book homework --at …`로 적는다. 고리가 읽을 때 깨졌으면 경고를 남기고 예약이 없는 것으로 본다.
+- **돌리기.** 예약 시각이 지났고(지난 예약이면 바로) `finished_bookings`에 없는 예약을 시각 순으로 하나씩 한다. 아직 정하지 않았으면 `plan(이름)`, 그다음 `run(이름, should_stop, ends_at=끝)`이다. 끝은 예약 시각 + 지금 계획의 `max_hours`이다. `should_stop`은 종료 신호, 11:30~12:30, 끝이 지남, 예약이 지워짐에 참이다. 창과 끝 시각 앞 6시간은 보지 않는다.
+- **끝.** 할 일이 모두 `done`, `failed`, `skipped`이면 `finished_bookings`에 적는다. 끝이 지났으면 `run(이름, 멈추지 않음, ends_at=끝)`을 한 번 더 불러 `run_week`가 남은 할 일을 `skipped`(`the booking is over`)로 두고 요약을 쓰게 한 뒤 적는다. 끝이 지난 뒤에야 서비스가 켜졌으면 정하지 않은 예약은 정하지 않고 끝난 것으로 적는다. 끝난 예약은 다시 돌리지 않는다.
+- **주 회차와 따로 센다.** 지난 주를 닫는 일(12.3의 2)과 `last_finished_week`는 주 회차만 본다. 예약 회차가 주를 넘겨도 끝까지 이어 한다.

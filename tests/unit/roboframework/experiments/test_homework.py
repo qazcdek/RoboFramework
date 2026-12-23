@@ -27,8 +27,10 @@ from roboframework.experiments.homework import (
     HomeworkBook,
     HomeworkPlan,
     ModelProposers,
+    is_booked,
     plan_week,
     review,
+    round_key,
     run_week,
     slot_seed,
     week_of,
@@ -274,6 +276,60 @@ def test_a_late_start_skips_the_rest(world: SimpleNamespace) -> None:
     assert len(later.summary["skipped"]) == 4
 
 
+def test_round_names_have_two_shapes_and_an_order(tmp_path: Path) -> None:
+    """회차 이름은 주와 예약 회차 두 모양이고, 주 → 그 주의 예약 회차(n 순)로 늘어선다.
+
+    @doc: knowledge/semantic/design/ExperimentsHomework.md#21-예약-회차
+    """
+    assert round_key("2026-W52") == ("2026-W52", 0) and round_key("2026-W52-B10") == ("2026-W52", 10)
+    assert not is_booked("2026-W52") and is_booked("2026-W52-B1")
+    for broken in ("2026-W52-B0", "2026-W52-B", "2026-W52-X1", "2026W52", "2026-W52-B01", "2026-W5"):
+        with pytest.raises(ValueError):
+            round_key(broken)
+    book = HomeworkBook(tmp_path / "homework")
+    names = ["2026-W53", "2026-W52-B10", "2026-W52-B2", "2026-W52", "2027-W01-B1", "2026-W52-B1"]
+    for name in names:
+        book.begin_week(name, {"week": name, "tasks": []})
+    assert book.weeks() == ("2026-W52", "2026-W52-B1", "2026-W52-B2", "2026-W52-B10", "2026-W53", "2027-W01-B1")
+    assert book.week("2026-W52-B2").week == "2026-W52-B2"
+    with pytest.raises(ValueError):
+        book.begin_week("2026-W52-B0", {"week": "x", "tasks": []})
+    with pytest.raises(ValueError, match="booked"):
+        book.save_review("2026-W52-B1", {})
+    assert week_seed(1, "2026-W52-B1") != week_seed(1, "2026-W52") != week_seed(1, "2026-W52-B2")
+
+
+def test_a_booked_round_plans_runs_and_ends(world: SimpleNamespace) -> None:
+    """예약 회차는 같은 방식으로 할 일을 정하되 씨앗이 다르고, 주가 지나도 이어 하며, 끝 뒤에는 건너뛴다.
+
+    @doc: knowledge/semantic/design/ExperimentsHomework.md#21-예약-회차
+    """
+    weekly = _begin(world)
+    booked = f"{WEEK}-B1"
+    tasks = _begin(world, booked)
+    assert tasks["seed"] == week_seed(1, booked) != weekly["seed"]
+    assert [task["id"] for task in tasks["tasks"]] == [task["id"] for task in weekly["tasks"]]
+    assert world.book.weeks() == (WEEK, booked)
+    later = NOW + timedelta(days=7)
+    arguments = {"journal": world.journal, "screenings": world.screenings, "proposers": world.proposers}
+    done = run_week(
+        world.runner, world.book, booked, clock=lambda: later, ends_at=later + timedelta(hours=1), **arguments
+    )
+    assert all(done.status(task["id"]) == "done" for task in tasks["tasks"]), done.progress
+    assert done.summary["week"] == booked and done.summary["counts"]["attempts_added"] == 3
+    assert all(item.reason.startswith(f"homework {booked} ") for item in world.journal.attempts())
+    assert world.screenings.count() == 1
+    # 주 회차는 그 주가 지났으므로 건너뛴다.
+    weekly_done = run_week(world.runner, world.book, WEEK, clock=lambda: later, **arguments)
+    assert {weekly_done.status(task["id"]) for task in weekly["tasks"]} == {"skipped"}
+    # 서비스가 정한 끝이 지난 예약 회차는 남은 할 일을 건너뛴다.
+    second = f"{WEEK}-B2"
+    _begin(world, second)
+    over = run_week(world.runner, world.book, second, clock=lambda: later, ends_at=later, **arguments)
+    assert {item["reason"] for item in over.progress.values()} == {"the booking is over"}
+    assert world.journal.count() == 3
+
+
 def _summary(week: str, *, top: int, difference: float, passed: int, kind: str, t: float) -> dict:
     return {
         "week": week,
@@ -319,8 +375,14 @@ def test_review_proposes_and_a_person_accepts(tmp_path: Path) -> None:
         book.save_summary(
             week, _summary(week, top=7, difference=0.4 / (position + 1) ** 2, passed=0, kind="training", t=1.0)
         )
+    # 예약 회차는 4주 점검에 세지 않는다.
+    for booked in ("2025-W03-B1", "2025-W04-B1"):
+        book.begin_week(booked, {"week": booked, "tasks": []})
+        book.save_summary(booked, _summary(booked, top=9, difference=0.5, passed=3, kind="architecture", t=9.0))
     found = review(book, catalog_left=30)
     assert found["weeks"] == weeks
+    with pytest.raises(ValueError, match="booked"):
+        review(book, ["2025-W03", "2025-W03-B1"])
     assert found["model"]["verdict"] == "stalled"
     assert found["model"]["signals"] == {
         "top_unchanged": True, "effects_shrinking": True, "repeating": True,
@@ -364,6 +426,11 @@ def test_commands(world: SimpleNamespace, data_dir: Path, tmp_path: Path, capsys
     capsys.readouterr()
     assert HomeworkBook(tmp_path / "fresh").revisions() == (1,)
     assert "2025-W09" in HomeworkBook(tmp_path / "fresh").weeks()
+    # 예약 회차 이름도 받고, 모르는 모양은 2다.
+    assert main(["homework", "plan", *common, "--week", "2025-W09-B1"]) == 0
+    assert json.loads(capsys.readouterr().out)["week"] == "2025-W09-B1"
+    assert HomeworkBook(tmp_path / "fresh").weeks() == ("2025-W09", "2025-W09-B1")
+    assert main(["homework", "plan", *common, "--week", "2025-W09-C1"]) == 2
     assert ExperimentJournal(tmp_path / "journal").count() == 0
 
 

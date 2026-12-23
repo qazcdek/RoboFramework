@@ -254,7 +254,7 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     homework.add_argument("--homework-dir", type=Path)
     homework.add_argument("--data-dir", type=Path)
     homework.add_argument("--plan-file", type=Path)
-    homework.add_argument("--week")
+    homework.add_argument("--week", help="a week like 2026-W52 or a booked round like 2026-W52-B1")
     allocation = argparse.ArgumentParser(add_help=False)
     allocation.add_argument("--allocation-dir", type=Path)
     allocate = commands.add_parser(

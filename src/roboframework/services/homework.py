@@ -1,4 +1,4 @@
-"""숙제 서비스: 주말마다 숙제를 한 번에 하나씩 돌리고, 멈추면 다음에 이어 한다.
+"""숙제 서비스: 주말마다와 예약한 때에 숙제를 한 번에 하나씩 돌리고, 멈추면 다음에 이어 한다.
 
 @doc: knowledge/semantic/design/Deploy.md#12-숙제-서비스
 """
@@ -7,8 +7,11 @@ import fcntl
 import json
 import logging
 import os
+import re
 import threading
 from collections.abc import Callable, Mapping
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
@@ -23,6 +26,9 @@ _LOG = logging.getLogger(LOGGER_NAME)
 _KST = Market.KR.timezone
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _FINISHED = frozenset({"done", "failed", "skipped"})
+_WEEK_NAME = re.compile(r"\d{4}-W\d{2}")
+_BOOKED_NAME = re.compile(r"(\d{4}-W\d{2})-B([1-9]\d*)")
+BOOKING_TIME_FORMAT = "%Y-%m-%d %H:%M"
 
 JOURNAL_DIR_ENV = "ROBOFRAMEWORK_JOURNAL_DIR"
 RESEARCH_SETTINGS_ENV = "ROBOFRAMEWORK_RESEARCH_SETTINGS"
@@ -71,6 +77,15 @@ class HomeworkSettings:
                 environ, HOMEWORK_DIR_ENV, journal_dir.parent / "homework", folder=True
             ),
         )
+
+
+def homework_dir_from_env(environ: Mapping[str, str]) -> Path:
+    """예약 명령이 쓰는 숙제 폴더. HomeworkSettings.from_env와 같은 기본값과 검사다.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+    journal_dir = _existing(environ, JOURNAL_DIR_ENV, None, folder=True)
+    return _existing(environ, HOMEWORK_DIR_ENV, journal_dir.parent / "homework", folder=True)
 
 
 def is_homework_configured(environ: Mapping[str, str]) -> bool:
@@ -196,7 +211,7 @@ def _service_folder(homework_dir: Path) -> Path:
 
 
 class HomeworkState:
-    """숙제 폴더의 service/state.json. 마지막으로 마친 주를 적는다.
+    """숙제 폴더의 service/state.json. 마지막으로 마친 주와 끝난 예약 회차를 적는다.
 
     @doc: knowledge/semantic/design/Deploy.md#124-상태-파일-잠금-상태-보기
     """
@@ -204,10 +219,15 @@ class HomeworkState:
     def __init__(self, homework_dir: Path) -> None:
         self._path = _service_folder(homework_dir) / "state.json"
         self.last_finished_week: str | None = None
+        self.finished_bookings: tuple[str, ...] = ()
         try:
             content = json.loads(self._path.read_text(encoding="utf-8"))
-            week = content.get("last_finished_week") if isinstance(content, dict) else None
+            content = content if isinstance(content, dict) else {}
+            week = content.get("last_finished_week")
             self.last_finished_week = week if isinstance(week, str) else None
+            names = content.get("finished_bookings")
+            if isinstance(names, list):
+                self.finished_bookings = tuple(name for name in names if isinstance(name, str))
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as error:
@@ -216,7 +236,20 @@ class HomeworkState:
     def finish(self, week: str, now: datetime) -> None:
         """그 주를 마친 주로 적는다. 쓰지 못하면 로그만 남긴다."""
         self.last_finished_week = week
-        content = {"last_finished_week": week, "updated_at": now.astimezone(UTC).isoformat()}
+        self._save(now)
+
+    def finish_booking(self, name: str, now: datetime) -> None:
+        """그 예약 회차를 끝난 예약으로 적는다. 쓰지 못하면 로그만 남긴다."""
+        if name not in self.finished_bookings:
+            self.finished_bookings = (*self.finished_bookings, name)
+        self._save(now)
+
+    def _save(self, now: datetime) -> None:
+        content = {
+            "last_finished_week": self.last_finished_week,
+            "finished_bookings": list(self.finished_bookings),
+            "updated_at": now.astimezone(UTC).isoformat(),
+        }
         temporary = self._path.with_name(self._path.name + ".tmp")
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -285,6 +318,120 @@ def is_homework_running(homework_dir: Path) -> bool:
     return False
 
 
+# ── 예약 ────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class Booking:
+    """일회성 예약 하나. name은 회차 이름 `<주>-B<n>`, at은 예약 시각이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+
+    name: str
+    at: datetime
+
+
+def parse_booking_time(text: str) -> datetime:
+    """"YYYY-MM-DD HH:MM"(한국 시각)을 읽는다. 틀리면 ValueError.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+    try:
+        moment = datetime.strptime(text, BOOKING_TIME_FORMAT)
+    except (TypeError, ValueError):
+        raise ValueError(f"booking time must look like 2026-12-23 13:30, got {text!r}") from None
+    return moment.replace(tzinfo=_KST)
+
+
+class HomeworkBookings:
+    """숙제 폴더의 service/bookings.json. 쓰는 동안 service/bookings.lock을 쥔다.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+
+    def __init__(self, homework_dir: Path) -> None:
+        self._homework_dir = homework_dir
+        self._path = _service_folder(homework_dir) / "bookings.json"
+
+    def read(self) -> tuple[Booking, ...]:
+        """예약들. 이른 시각부터다. 없으면 빈 것, 깨졌으면 ValueError."""
+        try:
+            text = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ()
+        try:
+            content = json.loads(text)
+            found = []
+            for item in content["bookings"]:
+                name, at = item["name"], datetime.fromisoformat(item["at"])
+                if not (isinstance(name, str) and _BOOKED_NAME.fullmatch(name)):
+                    raise ValueError(f"bad booking name {name!r}")
+                found.append(Booking(name, require_aware(at, "at")))
+        except (TypeError, KeyError, ValueError) as error:
+            raise ValueError(f"cannot read {self._path}: {error!r}") from error
+        return tuple(sorted(found, key=lambda booking: (booking.at, booking.name)))
+
+    def add(self, at: datetime, week_of: Callable[[datetime], str]) -> tuple[Booking, bool]:
+        """at에 예약을 적는다. 같은 시각의 예약이 있으면 그것과 거짓을 돌려준다."""
+        require_aware(at, "at")
+        with self._locked():
+            bookings = self.read()
+            for booking in bookings:
+                if booking.at == at:
+                    return booking, False
+            week = week_of(at)
+            used = [_booked_number(booking.name, week) for booking in bookings]
+            used += [_booked_number(name, week) for name in HomeworkState(self._homework_dir).finished_bookings]
+            folder = self._homework_dir / "weeks"
+            if folder.is_dir():
+                used += [_booked_number(path.name, week) for path in folder.iterdir()]
+            booking = Booking(f"{week}-B{max(used, default=0) + 1}", at)
+            self._write((*bookings, booking))
+            return booking, True
+
+    def cancel(self, name: str) -> bool:
+        """그 이름의 예약을 지운다. 없으면 거짓."""
+        with self._locked():
+            bookings = self.read()
+            left = tuple(booking for booking in bookings if booking.name != name)
+            if len(left) == len(bookings):
+                return False
+            self._write(left)
+            return True
+
+    def _write(self, bookings: tuple[Booking, ...]) -> None:
+        content = {
+            "bookings": [{"name": item.name, "at": item.at.isoformat()} for item in bookings]
+        }
+        temporary = self._path.with_name(self._path.name + ".tmp")
+        temporary.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, self._path)
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(self._path.with_name("bookings.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)
+
+
+def _booked_number(name: str, week: str) -> int:
+    matched = _BOOKED_NAME.fullmatch(name)
+    return int(matched.group(2)) if matched and matched.group(1) == week else 0
+
+
+def booking_end(book: Any, booking: Booking) -> datetime:
+    """예약의 끝: 예약 시각 + 지금 계획의 max_hours.
+
+    @doc: knowledge/semantic/design/Deploy.md#126-일회성-예약
+    """
+    return booking.at + timedelta(hours=float(book.plan().budget["max_hours"]))
+
+
 # ── 돌리기 ──────────────────────────────────────────────────────────────
 
 
@@ -296,11 +443,13 @@ class HomeworkWork(Protocol):
 
     book: Any
 
-    def plan(self, week: str) -> None:
-        """그 주를 아직 정하지 않았으면 정해 적는다."""
+    def plan(self, name: str) -> None:
+        """그 회차를 아직 정하지 않았으면 정해 적는다."""
 
-    def run(self, week: str, should_stop: Callable[[], bool]) -> Any:
-        """그 주의 할 일을 run_week로 돌린다."""
+    def run(
+        self, name: str, should_stop: Callable[[], bool], *, ends_at: datetime | None = None
+    ) -> Any:
+        """그 회차의 할 일을 run_week로 돌린다. 예약 회차는 끝(ends_at)을 넘긴다."""
 
 
 class ExperimentHomework:
@@ -326,7 +475,7 @@ class ExperimentHomework:
         self.book = HomeworkBook(settings.homework_dir)
 
     def plan(self, week: str) -> None:
-        """그 주를 아직 정하지 않았으면 정해 적는다."""
+        """그 회차를 아직 정하지 않았으면 정해 적는다."""
         from roboframework.experiments.homework import plan_week
         from roboframework.experiments.journal import quarter_at
 
@@ -342,8 +491,10 @@ class ExperimentHomework:
         )
         self.book.begin_week(week, tasks)
 
-    def run(self, week: str, should_stop: Callable[[], bool]) -> Any:
-        """그 주의 할 일을 run_week로 돌린다."""
+    def run(
+        self, week: str, should_stop: Callable[[], bool], *, ends_at: datetime | None = None
+    ) -> Any:
+        """그 회차의 할 일을 run_week로 돌린다. 예약 회차는 끝(ends_at)을 넘긴다."""
         import functools
 
         from roboframework.backtest import StoredDailyMarketData, require_stored_indexes
@@ -359,6 +510,7 @@ class ExperimentHomework:
             screenings=self._screenings,
             require_indexes=functools.partial(require_stored_indexes, data_dir, end=today),
         )
+        extra: dict[str, Any] = {} if ends_at is None else {"ends_at": ends_at}
         return run_week(
             runner,
             self.book,
@@ -367,6 +519,7 @@ class ExperimentHomework:
             screenings=self._screenings,
             clock=self._clock,
             should_stop=should_stop,
+            **extra,
         )
 
 
@@ -387,7 +540,9 @@ class HomeworkLoop:
         self._stop = stop
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
         self._state = HomeworkState(Path(work.book.directory))
+        self._bookings = HomeworkBookings(Path(work.book.directory))
         self._warned_no_plan = False
+        self._warned_bookings = False
 
     def run(self) -> None:
         """종료할 때까지 돈다."""
@@ -419,10 +574,16 @@ class HomeworkLoop:
         now = self._clock()
         week = week_of(now)
         for old in book.weeks():
+            if not _WEEK_NAME.fullmatch(old):
+                continue
             if old < week and next_task(book.week(old)) is not None:
                 _LOG.info("지난 주 %s의 남은 숙제를 skipped로 두고 요약한다.", old)
                 self._work.run(old, lambda: False)
                 self._state.finish(old, self._clock())
+        booking = self._due_booking(now)
+        if booking is not None:
+            self._run_booking(booking)
+            return False
         if self._state.last_finished_week == week:
             return False
         if pause_reason(book, week, now) is not None:
@@ -444,8 +605,73 @@ class HomeworkLoop:
         _LOG.info("%s 숙제를 멈췄다: %s", week, reason)
         return False
 
+    def _due_booking(self, now: datetime) -> Booking | None:
+        """예약 시각이 지났고 끝나지 않은 가장 이른 예약."""
+        try:
+            bookings = self._bookings.read()
+            self._warned_bookings = False
+        except ValueError as error:
+            if not self._warned_bookings:
+                _LOG.warning("예약 파일을 읽을 수 없어 예약이 없는 것으로 본다: %s", error)
+                self._warned_bookings = True
+            return None
+        for booking in bookings:
+            if booking.at <= now and booking.name not in self._state.finished_bookings:
+                return booking
+        return None
+
+    def _run_booking(self, booking: Booking) -> None:
+        book = self._work.book
+        name = booking.name
+        end = booking_end(book, booking)
+        planned = name in book.weeks()
+        if self._clock() >= end:
+            if planned and next_task(book.week(name)) is not None:
+                _LOG.info("예약 %s의 끝이 지나 남은 숙제를 skipped로 두고 요약한다.", name)
+                self._work.run(name, lambda: False, ends_at=end)
+            else:
+                _LOG.info("예약 %s의 끝이 지났다.", name)
+            self._state.finish_booking(name, self._clock())
+            return
+        if in_noon_break(self._clock()):
+            return
+        self._work.plan(name)
+        if next_task(book.week(name)) is None:
+            self._state.finish_booking(name, self._clock())
+            return
+        _LOG.info("예약 %s 숙제를 시작한다.", name)
+        self._work.run(name, lambda: self._should_stop_booking(name, end), ends_at=end)
+        if next_task(book.week(name)) is None:
+            self._state.finish_booking(name, self._clock())
+            _LOG.info("예약 %s 숙제를 마쳤다.", name)
+        else:
+            _LOG.info("예약 %s 숙제를 멈췄다.", name)
+
+    def _should_stop_booking(self, name: str, end: datetime) -> bool:
+        if self._stop.is_set():
+            return True
+        now = self._clock()
+        if now >= end:
+            _LOG.info("새 숙제를 시작하지 않는다: the booking is over")
+            return True
+        if in_noon_break(now):
+            _LOG.info("새 숙제를 시작하지 않는다: the noon collection runs")
+            return True
+        try:
+            names = {booking.name for booking in self._bookings.read()}
+        except ValueError:
+            return False
+        if name not in names:
+            _LOG.info("새 숙제를 시작하지 않는다: the booking was cancelled")
+            return True
+        return False
+
     def _should_stop(self, week: str) -> bool:
         if self._stop.is_set():
+            return True
+        due = self._due_booking(self._clock())
+        if due is not None:
+            _LOG.info("예약 %s를 먼저 하려고 새 숙제를 시작하지 않는다.", due.name)
             return True
         reason = pause_reason(self._work.book, week, self._clock())
         if reason is not None:
@@ -494,6 +720,7 @@ def describe_homework(settings: HomeworkSettings, now: datetime) -> str:
             lines.append(f"  이번 주 {week}: 아직 정하지 않음")
         state = HomeworkState(settings.homework_dir)
         lines.append(f"  마지막으로 마친 주: {state.last_finished_week or '없음'}")
+        lines.extend(_describe_bookings(settings.homework_dir, book, state, now))
         start, end = homework_window(plan.schedule, now)
         if state.last_finished_week == week or now >= end:
             start, _ = homework_window(plan.schedule, end + timedelta(days=1))
@@ -505,3 +732,30 @@ def describe_homework(settings: HomeworkSettings, now: datetime) -> str:
         lines.append(f"  숙제 기록을 읽을 수 없음: {type(error).__name__}")
     return "\n".join(lines)
 
+
+def _describe_bookings(
+    homework_dir: Path, book: Any, state: HomeworkState, now: datetime
+) -> list[str]:
+    try:
+        bookings = HomeworkBookings(homework_dir).read()
+    except ValueError as error:
+        return [f"  예약 파일을 읽을 수 없음: {error}"]
+    if not bookings:
+        return ["  예약: 없음"]
+    lines = ["  예약:"]
+    planned = set(book.weeks())
+    for booking in bookings:
+        if booking.name in state.finished_bookings:
+            status = "끝남"
+        elif booking.at <= now:
+            status = "할 차례"
+        else:
+            status = "기다림"
+        line = f"    {booking.name}: {booking.at.astimezone(_KST):%Y-%m-%d %H:%M} (한국 시각), {status}"
+        if booking.name in planned:
+            found = book.week(booking.name)
+            tasks = found.tasks.get("tasks", ())
+            done = sum(1 for task in tasks if found.status(task["id"]) in _FINISHED)
+            line += f", 할 일 {done}/{len(tasks)}개 끝남"
+        lines.append(line)
+    return lines
