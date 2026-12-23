@@ -2,6 +2,39 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
+## M3-T2 증권사·데이터·LLM 키를 사용자 컴퓨터에 암호화해 보관
+
+- 시작일: 2026-12-24
+- 완료일: 2026-12-24
+- 근거 문서: [시스템 구조](../semantic/Architecture.md) 4절·9절, [제품 비전](../semantic/ProductVision.md)
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 지금 `.env`에 평문으로 둔 키(한국투자증권 실전·모의, 공공데이터포털, Gemini, 텔레그램 등)를 사용자 컴퓨터에 암호화해 두고, 엔진과 서비스(Docker 포함)가 화면 없이도 다시 켜질 때 읽을 수 있게 한다. 암호화 열쇠를 어디에 두는지(Architecture.md 9절의 미결정)는 engine이 선택지를 조사해 추천과 함께 올리고 잠정안으로 만든다.
+- `.env`에서 옮기는 명령과, 키 값을 화면·로그에 내지 않는 규칙을 둔다.
+
+### 진행 기록
+- 2026-12-24: engine에 맡겼다(E833).
+- 2026-12-24: `roboframework.secrets`를 받아들였다(E834, E837, E839). 사용자가 열쇠 파일 방식을 정했고(E838, S45) 서비스가 저장소를 읽게 하는 일을 infra에 맡겼다.
+
+### 결정 사항
+- 없음
+- 열쇠 파일 방식과 옮기는 순서는 사용자가 정했다(E838, S45). 세부는 R55.
+
+### 변경 파일
+- 없음
+- `knowledge/semantic/design/EngineSecrets.md`, `Engine.md`, `Deploy.md`, `pyproject.toml`, `uv.lock`
+- `src/roboframework/secrets/`, `src/roboframework/services/collection_settings.py`, `deploy/compose.collection.yaml`, `deploy/compose.collection.secrets.yaml`, `deploy/setup.sh`
+- 테스트 `tests/unit/roboframework/secrets/`, `services/`의 conftest·test_collection_settings·test_setup_script, `tests/integration/test_compose.py`
+- 2026-12-24: infra 후속을 받아들이고(E844~E846) 키 9개를 저장소로 옮겼으며(E848), 사용자가 `.env`의 키 줄을 지운 뒤 서비스가 저장소로 도는 것을 확인했다(E852).
+
+### 결과
+- 키 암호화 보관 `roboframework.secrets`(열쇠 파일과 AES-256-GCM 저장 파일, `get_secret`, `set|list|delete|import-env`)를 만들고, 수집 서비스가 저장소를 읽게 했다. `.env`에는 이제 키가 없다.
+
+### 검증
+- 평가자가 두 번 수락 권고했다(E837, E845). 수집 컨테이너가 환경 변수 없이 저장소로 설정을 읽고, 모의 계좌 확인 명령이 저장소의 키로 돈다(E852).
+
 ## M3-T4 주문 구성 요소와 재시작 때 잔고·미체결 주문 맞추기
 
 - 시작일: 2026-12-24
