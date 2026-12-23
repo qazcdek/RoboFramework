@@ -122,6 +122,7 @@ def _run(run: StrategyRun) -> dict[str, object]:
         "blocked_sell_count": backtest.blocked_sell_count,
         "index_return": float(records[-1].index_value / backtest.initial_index - 1),
         "metrics": asdict(backtest.metrics),
+        "fills": None if run.fills is None else run.fills.to_document(),
     }
 
 
@@ -145,6 +146,7 @@ def _period(period: PeriodResult | None) -> dict[str, object] | None:
             "equal_weight": asdict(references.equal_weight),
             "low_volatility": asdict(references.low_volatility),
         },
+        "fills": None if period.fills is None else period.fills.to_document(),
     }
 
 

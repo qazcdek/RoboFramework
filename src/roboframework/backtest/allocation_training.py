@@ -38,6 +38,7 @@ from .allocation_run import (
     run_allocation,
 )
 from .allocation_state import DEFAULT_MARKET_INDEX
+from .fills import OPEN_FILL, FillModel
 from .market_data import PastMarketData
 
 DEFAULT_PATIENCE = 10
@@ -154,6 +155,7 @@ def train_allocation(
     patience: int = DEFAULT_PATIENCE,
     history: Sequence[TrainingRound] = (),
     on_round: Callable[[TrainingRound, AllocationPolicy], None] | None = None,
+    fill: FillModel = OPEN_FILL,
 ) -> tuple[TrainingRound, ...]:
     """에피소드마다 결정 시점의 그룹을 다시 돌려 정책을 갱신하고, 검증 구간으로 최선을 고른다.
 
@@ -181,6 +183,8 @@ def train_allocation(
         raise ValueError(f"the rounds so far used seed {other[0]}, not {seed}; they cannot be continued")
     if not isinstance(data, PastMarketData):
         raise TypeError("data must be PastMarketData that ends before the holdout")
+    if not isinstance(fill, FillModel):
+        raise TypeError(f"fill must be FillModel, got {type(fill).__name__}")
     if not end < validation_start <= validation_end:
         raise ValueError(
             f"need training end {end} < validation start {validation_start} <= validation end {validation_end}"
@@ -202,6 +206,7 @@ def train_allocation(
         "risk_aversion": risk_aversion,
         "benchmark": benchmark,
         "market_index": market_index,
+        "fill": fill,
     }
     seen = PastMarketData(data, end)
     checked = PastMarketData(data, validation_end)
@@ -227,7 +232,8 @@ def train_allocation(
             start=episode[0],
             end=episode[-1],
             keep_snapshots=True,
-            **common,
+            # 바퀴마다 다른 체결 가격을 겪게 한다. 그룹의 다시 돌리기는 같은 씨앗을 쓴다.
+            **(common | {"fill": fill if fill.is_open else fill.with_seed(_seed(fill.seed, "fill", number))}),
         )
         trainer.engine = engine
         lines = engine.run_days(0, len(engine.days) - 1)

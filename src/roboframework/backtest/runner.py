@@ -18,6 +18,7 @@ from roboframework.allocation import Allocation, CostModel, TradeSide, allocate
 from roboframework.market import Currency, Instrument, require_decimal
 from roboframework.models import HeldWeights, Moving, PortfolioDecision, TargetWeights
 
+from .fills import OPEN_FILL, FillModel
 from .market_data import DailyMarketData, DailyQuote, PastMarketData, require_day
 from .metrics import DailyRecord, PerformanceMetrics, compute_metrics, require_annualization
 from .price_limits import LockedInstruments, find_locked
@@ -133,6 +134,7 @@ def run_backtest(
     universe: Collection[Instrument] | None = None,
     skip_threshold: Decimal = _DEFAULT_SKIP_THRESHOLD,
     annualization: int = _DEFAULT_ANNUALIZATION,
+    fill: FillModel = OPEN_FILL,
 ) -> BacktestResult:
     """기간의 거래일마다 결정하고 체결해 결과와 지표를 낸다.
 
@@ -144,7 +146,8 @@ def run_backtest(
     visible = PastMarketData(data, require_day(end, "end"))
     if allowed is not None:
         visible = PastMarketData(_UniverseMarketData(visible, allowed), end)
-    run = _Run(strategy, _Portfolio(initial_cash, cost_model, skip_threshold), allowed)
+    _require_fill(fill)
+    run = _Run(strategy, _Portfolio(initial_cash, cost_model, skip_threshold, fill), allowed)
     days = _days_with_previous(visible.trading_days(), start, end)
     _step_through(visible, days, [run])
     return run.finish(visible.index_close(days[0]), annualization)
@@ -160,6 +163,7 @@ def run_tranches(
     cost_model: CostModel,
     skip_threshold: Decimal = _DEFAULT_SKIP_THRESHOLD,
     annualization: int = _DEFAULT_ANNUALIZATION,
+    fill: FillModel = OPEN_FILL,
 ) -> BacktestResult:
     """돈을 전략의 수로 나눠 서로 다른 계좌처럼 함께 실행하고 하나로 합친다.
 
@@ -170,10 +174,11 @@ def run_tranches(
     for strategy in strategies:
         _require_strategy(strategy)
     require_run_settings(initial_cash, cost_model, skip_threshold, annualization)
+    _require_fill(fill)
     visible = PastMarketData(data, require_day(end, "end"))
     days = _days_with_previous(visible.trading_days(), start, end)
     runs = [
-        _Run(strategy, _Portfolio(cash, cost_model, skip_threshold), None)
+        _Run(strategy, _Portfolio(cash, cost_model, skip_threshold, fill), None)
         for strategy, cash in zip(
             strategies, _split_cash(initial_cash, len(strategies)), strict=True
         )
@@ -196,6 +201,7 @@ def check_universe(
     cost_model: CostModel,
     skip_threshold: Decimal = _DEFAULT_SKIP_THRESHOLD,
     annualization: int = _DEFAULT_ANNUALIZATION,
+    fill: FillModel = OPEN_FILL,
 ) -> UniverseCheck:
     """같은 전략을 모든 종목과 준 종목군으로 한 번씩 실행한다.
 
@@ -214,6 +220,7 @@ def check_universe(
             universe=instruments,
             skip_threshold=skip_threshold,
             annualization=annualization,
+            fill=fill,
         )
 
     return UniverseCheck(full=run(None), restricted=run(allowed))
@@ -290,9 +297,11 @@ class _Run:
             portfolio.apply_share_factors(market.quotes)
             paid = portfolio.total_cost
             orders = (
-                portfolio.sell_leftovers(market.opens, market.locked)
+                portfolio.sell_leftovers(market.opens, market.locked, day, market.quotes)
                 if decided is None
-                else portfolio.rebalance(decided.target, market.opens, market.locked, decided.kept)
+                else portfolio.rebalance(
+                    decided.target, market.opens, market.locked, decided.kept, day, market.quotes
+                )
             )
             if isinstance(self._strategy, HoldingStrategy):
                 self._keep_moving(day, decided, orders, market.opens)
@@ -309,7 +318,7 @@ class _Run:
             without_price = frozenset(portfolio.holdings.keys() - market.closes.keys())
             if without_price:
                 self._halted[day] = without_price
-            self._records.append(_record(day, portfolio, traded, market.opens, index_value))
+            self._records.append(_record(day, portfolio, traded, orders.prices, index_value))
 
     def finish(self, initial_index: Decimal, annualization: int) -> BacktestResult:
         """지금까지의 기록과 지표."""
@@ -423,6 +432,8 @@ class _Orders:
     trades: dict[Instrument, int]
     blocked_buys: frozenset[Instrument]
     blocked_sells: frozenset[Instrument]
+    # 체결한 가격. 시가에 체결하면 시가 그대로다.
+    prices: Mapping[Instrument, Decimal]
 
 
 def _step_through(visible: PastMarketData, days: Sequence[date], runs: Sequence[_Run]) -> None:
@@ -561,7 +572,13 @@ class _Portfolio:
     보유와 평가 가격의 사전은 이 클래스의 메서드로만 고친다(통째로 바꾸는 것은 된다).
     """
 
-    def __init__(self, cash: Decimal, cost_model: CostModel, skip_threshold: Decimal) -> None:
+    def __init__(
+        self,
+        cash: Decimal,
+        cost_model: CostModel,
+        skip_threshold: Decimal,
+        fill: FillModel = OPEN_FILL,
+    ) -> None:
         self._equities: dict[tuple[int, str], Decimal] = {}
         self._weights: dict[tuple[int, str], dict[Instrument, Decimal]] = {}
         self.cash = cash
@@ -572,6 +589,7 @@ class _Portfolio:
         self._unsold: dict[Instrument, int] = {}
         self._cost_model = cost_model
         self._skip_threshold = skip_threshold
+        self._fill = fill
 
     @property
     def skip_threshold(self) -> Decimal:
@@ -636,8 +654,13 @@ class _Portfolio:
         opens: Mapping[Instrument, Decimal],
         locked: LockedInstruments,
         kept: frozenset[Instrument] = frozenset(),
+        day: date | None = None,
+        quotes: Mapping[Instrument, DailyQuote] | None = None,
     ) -> _Orders:
-        """목표 비중에 맞춘다. 잠겨서 안 되는 주문이 있으면 그 종목을 묶고 다시 나눈다."""
+        """목표 비중에 맞춘다. 잠겨서 안 되는 주문이 있으면 그 종목을 묶고 다시 나눈다.
+
+        주식 수는 시가로 정하고, 체결 모델이 open이 아니면 뽑은 가격에 체결한다.
+        """
         blocked_buys: frozenset[Instrument] = frozenset()
         unsold: dict[Instrument, int] = {}
         stuck: frozenset[Instrument] = frozenset()
@@ -657,33 +680,109 @@ class _Portfolio:
         # 새 결정이 앞의 주문을 대신하지만, 거래가 없어 주문하지 못한 종목은 계속 팔 것으로 둔다.
         waiting = {i: 0 for i in self._unsold if i not in opens and not target.weights.get(i)}
         self._unsold = waiting | unsold
+        prices: Mapping[Instrument, Decimal] = opens
         if allocation is not None:
-            self.cash = allocation.cash[Currency.KRW]
-            self.total_cost += allocation.total_cost
-            self._apply(trades, opens)
+            if self._fill.is_open or not trades:
+                self.cash = allocation.cash[Currency.KRW]
+                self.total_cost += allocation.total_cost
+            else:
+                trades, prices = self._fill_at_drawn(trades, _require_day_quotes(day, quotes))
+            self._apply(trades, prices)
         return _Orders(
-            trades=dict(trades), blocked_buys=blocked_buys, blocked_sells=frozenset(unsold)
+            trades=dict(trades),
+            blocked_buys=blocked_buys,
+            blocked_sells=frozenset(unsold),
+            prices=prices,
+        )
+
+    def _fill_at_drawn(
+        self, trades: Mapping[Instrument, int], market: tuple[date, Mapping[Instrument, DailyQuote]]
+    ) -> tuple[dict[Instrument, int], dict[Instrument, Decimal]]:
+        """시가로 정한 수량을 뽑은 가격에 체결한다. 돈이 모자라면 사는 수량을 줄여 현금을 음수로 두지 않는다."""
+        day, quotes = market
+        prices = {
+            i: self._fill.price(
+                day=day,
+                instrument=i,
+                side=TradeSide.BUY if change > 0 else TradeSide.SELL,
+                bar=quotes[i].bar,  # type: ignore[arg-type]
+            )
+            for i, change in trades.items()
+        }
+        cash = self.cash
+        for instrument, change in trades.items():
+            if change < 0:
+                cost = self._cost_model.estimate(
+                    side=TradeSide.SELL, instrument=instrument, quantity=-change, price=prices[instrument]
+                )
+                cash += -change * prices[instrument] - cost
+                self.total_cost += cost
+        buys = {i: change for i, change in trades.items() if change > 0}
+        needed = self._spend(buys, prices)
+        if needed > cash:
+            # 모든 매수를 같은 비율로 줄이고, 그래도 모자라면 금액이 큰 것부터 한 주씩 뺀다.
+            buys = {i: int(quantity * cash / needed) for i, quantity in buys.items()}
+            while self._spend(buys, prices) > cash:
+                largest = max(
+                    (i for i, quantity in buys.items() if quantity > 0),
+                    key=lambda i: (buys[i] * prices[i], i.symbol),
+                )
+                buys[largest] -= 1
+            buys = {i: quantity for i, quantity in buys.items() if quantity > 0}
+        for instrument, quantity in buys.items():
+            cost = self._cost_model.estimate(
+                side=TradeSide.BUY, instrument=instrument, quantity=quantity, price=prices[instrument]
+            )
+            cash -= quantity * prices[instrument] + cost
+            self.total_cost += cost
+        self.cash = cash
+        filled = {i: change for i, change in trades.items() if change < 0} | buys
+        return filled, {i: prices[i] for i in filled}
+
+    def _spend(self, buys: Mapping[Instrument, int], prices: Mapping[Instrument, Decimal]) -> Decimal:
+        """사는 데 드는 돈(금액과 비용)."""
+        return sum(
+            (
+                quantity * prices[i]
+                + self._cost_model.estimate(
+                    side=TradeSide.BUY, instrument=i, quantity=quantity, price=prices[i]
+                )
+                for i, quantity in buys.items()
+                if quantity > 0
+            ),
+            Decimal(0),
         )
 
     def sell_leftovers(
-        self, opens: Mapping[Instrument, Decimal], locked: LockedInstruments
+        self,
+        opens: Mapping[Instrument, Decimal],
+        locked: LockedInstruments,
+        day: date | None = None,
+        quotes: Mapping[Instrument, DailyQuote] | None = None,
     ) -> _Orders:
         """하한가로 못 판 주문만 낸다. 오늘도 팔 수 없으면 남겨 둔다."""
         blocked = frozenset(self._unsold.keys() & locked.down)
         trades: dict[Instrument, int] = {}
+        prices = dict(opens)
         for instrument in [i for i in self._unsold if i in opens and i not in blocked]:
             quantity = self.holdings.get(instrument, 0) - self._unsold.pop(instrument)
             if quantity <= 0:
                 continue
             price = opens[instrument]
+            if not self._fill.is_open:
+                found, bars = _require_day_quotes(day, quotes)
+                price = self._fill.price(
+                    day=found, instrument=instrument, side=TradeSide.SELL, bar=bars[instrument].bar  # type: ignore[arg-type]
+                )
+                prices[instrument] = price
             cost = self._cost_model.estimate(
                 side=TradeSide.SELL, instrument=instrument, quantity=quantity, price=price
             )
             self.cash += quantity * price - cost
             self.total_cost += cost
             trades[instrument] = -quantity
-        self._apply(trades, opens)
-        return _Orders(trades=trades, blocked_buys=frozenset(), blocked_sells=blocked)
+        self._apply(trades, prices)
+        return _Orders(trades=trades, blocked_buys=frozenset(), blocked_sells=blocked, prices=prices)
 
     def _allocate(
         self,
@@ -722,10 +821,10 @@ class _Portfolio:
         )
 
     def _apply(
-        self, trades: Mapping[Instrument, int], opens: Mapping[Instrument, Decimal]
+        self, trades: Mapping[Instrument, int], prices: Mapping[Instrument, Decimal]
     ) -> None:
         for instrument, change in trades.items():
-            self._marks[instrument] = opens[instrument]
+            self._marks[instrument] = prices[instrument]
             self._set_holding(instrument, self.holdings.get(instrument, 0) + change)
         if trades:
             self._changed()
@@ -784,6 +883,19 @@ def _fit_target(
     return TargetWeights(as_of=target.as_of, weights=weights, cash={Currency.KRW: cash})
 
 
+def _require_day_quotes(
+    day: date | None, quotes: Mapping[Instrument, DailyQuote] | None
+) -> tuple[date, Mapping[Instrument, DailyQuote]]:
+    if day is None or quotes is None:
+        raise ValueError("a fill model other than open needs the day and its quotes")
+    return day, quotes
+
+
+def _require_fill(fill: object) -> None:
+    if not isinstance(fill, FillModel):
+        raise TypeError(f"fill must be FillModel, got {type(fill).__name__}")
+
+
 def _require_strategy(strategy: object) -> None:
     if not isinstance(strategy, Strategy | HoldingStrategy):
         raise TypeError(
@@ -828,10 +940,10 @@ def _record(
     day: date,
     portfolio: _Portfolio,
     traded: Mapping[Instrument, int],
-    opens: Mapping[Instrument, Decimal],
+    prices: Mapping[Instrument, Decimal],
     index_value: Decimal,
 ) -> DailyRecord:
-    amounts = [quantity * opens[instrument] for instrument, quantity in traded.items()]
+    amounts = [quantity * prices[instrument] for instrument, quantity in traded.items()]
     return DailyRecord(
         day=day,
         equity=portfolio.equity(),

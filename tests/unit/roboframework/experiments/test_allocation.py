@@ -178,6 +178,7 @@ def test_both_rules_run_and_are_counted_apart(
     assert set(result["weights"]) == set(PORTFOLIOS)
     assert set(result["market"]) == {"index_volatility", "trend", "average_correlation"}
     assert result["reward"]["mean"] is not None and set(result["portfolios"]) == set(PORTFOLIOS)
+    assert result["fills"] is None and base.result["comparison"]["fills"] is None
     lines = allocations.read_lines(first.number)
     assert len(lines) == result["day_count"] and lines[0]["decided"]
     assert found[1].result["allocation"]["weights"] != result["weights"]
@@ -196,6 +197,38 @@ def test_both_rules_run_and_are_counted_apart(
     with pytest.raises(ValueError, match="calibrated"):
         make().allocate(base.number, sized, reason="맞추지 않은 예측", proposed_by="user")
     assert allocations.count() == 2 and journal.count() == 1
+
+
+def test_fill_seeds_reach_the_experiment_and_the_allocation_trial(
+    experiment: Callable, tmp_path: Path, settings: ResearchSettings, data_dir: Path
+) -> None:
+    """연구 설정의 체결 모델이 실험의 백테스트와 운용 시도에 닿고, 씨앗마다의 값과 평균을 낸다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    drawn = replace(settings, fill_model="triangular", fill_seeds=2)
+    runner = ExperimentRunner(
+        journal=ExperimentJournal(tmp_path / "journal"),
+        settings=drawn,
+        load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)),
+        clock=lambda: NOW,
+        allocations=ExperimentJournal(tmp_path / "allocations"),
+    )
+    base = runner.run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
+    assert base.status is AttemptStatus.SUCCEEDED, base.error
+    for name in ("comparison", "whole"):
+        period = base.result[name]
+        fills = period["fills"]
+        assert fills["kind"] == "triangular" and fills["seeds"] == [0, 1]
+        assert period["adjusted_sharpe"] == fills["adjusted_sharpe"]["mean"]
+        assert len(fills["adjusted_sharpe"]["values"]) == 2
+        assert period["total_return"] == fills["total_return"]["values"][0]
+    attempt = runner.allocate(base.number, _setting(), reason="체결 씨앗", proposed_by="user")
+    assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
+    result = attempt.result["allocation"]
+    assert result["fills"]["seeds"] == [0, 1]
+    assert result["reward"]["mean"] == result["fills"]["reward"]["mean"]
+    assert result["net_return"]["mean"] == result["fills"]["net_return"]["mean"]
 
 
 def test_deflate_has_three_cases() -> None:
@@ -340,6 +373,36 @@ def test_grpo_trains_saves_and_resumes(
         proposed_by="user",
     )  # fmt: skip
     assert short.status is AttemptStatus.FAILED and "fold 1: the training period" in short.error
+
+
+@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
+def test_grpo_tests_every_fill_seed(
+    experiment: Callable, tmp_path: Path, settings: ResearchSettings, data_dir: Path
+) -> None:
+    """체결 씨앗이 여럿이면 GRPO 운용 시도는 시험을 씨앗마다 굴려 이은 값과 기준을 씨앗의 평균으로 낸다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    runner = ExperimentRunner(
+        journal=ExperimentJournal(tmp_path / "journal"),
+        settings=replace(settings, fill_model="uniform", fill_seeds=2),
+        load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)),
+        clock=lambda: NOW,
+        allocations=ExperimentJournal(tmp_path / "allocations"),
+    )
+    base = runner.run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
+    assert base.status is AttemptStatus.SUCCEEDED, base.error
+    values = {
+        "group_size": "2", "rounds": "1", "episode_days": "10", "validation_days": "5", "validation_starts": "1",
+        "folds": "1",
+    }  # fmt: skip
+    attempt = runner.allocate(base.number, _setting("grpo", values=values), reason="GRPO", proposed_by="user")
+    assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
+    result = attempt.result["allocation"]
+    assert result["fills"]["kind"] == "uniform" and result["fills"]["seeds"] == [0, 1]
+    assert result["reward"]["mean"] == result["fills"]["reward"]["mean"]
+    assert set(result["baselines"]) == {"initial_policy", "equal_weight", "inverse_volatility"}
+    assert all("fills" not in item for item in result["baselines"].values())
 
 
 def test_rules_version_is_in_the_trial_ids(

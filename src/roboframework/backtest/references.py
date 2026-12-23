@@ -98,6 +98,7 @@ def run_references(
             cost_model=settings.cost_model,
             skip_threshold=skip_threshold,
             annualization=settings.annualization,
+            fill=settings.fills()[0],
         )
         return measure(
             result.records,

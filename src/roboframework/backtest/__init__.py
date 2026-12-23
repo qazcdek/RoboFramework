@@ -77,6 +77,7 @@ from .portfolio_report import (
 from .predictions import PredictedDay, PredictionTable, fingerprint_returns, predict_days
 from .references import ReferencePerformance, References
 from .research import ResearchSettings
+from .fills import FILL_KINDS, OPEN_FILL, FillModel, FillSpread, FillValues, measure_spread
 from .runner import (
     Account,
     BacktestResult,
@@ -117,6 +118,12 @@ from .validation import (
 )
 
 __all__ = [
+    "FILL_KINDS",
+    "OPEN_FILL",
+    "FillModel",
+    "FillSpread",
+    "FillValues",
+    "measure_spread",
     "BASE_FEATURES",
     "BASE_UNIVERSE",
     "POLICY",

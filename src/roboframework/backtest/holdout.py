@@ -413,6 +413,7 @@ def _backtest(
         cost_model=settings.cost_model,
         skip_threshold=settings.skip_threshold,
         annualization=settings.annualization,
+        fill=settings.fills()[0],
     )
 
 

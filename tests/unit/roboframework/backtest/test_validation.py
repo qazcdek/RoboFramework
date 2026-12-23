@@ -430,6 +430,40 @@ def test_saved_predictions_give_the_same_result(
         call({day: row for day, row in days.items() if day >= start}, start)
     with pytest.raises(ValueError, match="comparison period"):
         call(days, start, comparison_days=151)
+    assert again.comparison.fills is None and again.whole.fills is None
+
+
+def test_several_fill_seeds_give_the_mean_and_spread(
+    market_data: Callable, random_walk: Callable, run: Callable, settings: Callable
+) -> None:
+    """체결 씨앗마다 돌려 시장 영향을 뺀 Sharpe의 평균을 순위 값으로 내고, 나머지는 첫 씨앗의 실행이다.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+    source = market_data(random_walk(12, DAYS))
+    result = run(source)
+
+    def call(**changes: object) -> object:
+        return run_predictions(
+            data=source,
+            as_of=source.days[-1] + timedelta(days=100),
+            predictions=result.predictions,
+            horizon_days=HORIZON,
+            start=result.folds[0].fold.validation_start,
+            settings=settings(**changes),
+        )
+
+    found = call(fill_model="triangular", fill_seeds=3)
+    for period in (found.comparison, found.whole):
+        spread = period.fills
+        assert spread.kind == "triangular" and spread.seeds == (0, 1, 2)
+        sharpes = spread.values["adjusted_sharpe"]
+        assert len(set(sharpes.values)) == 3 and sharpes.spread > 0
+        assert period.adjusted_sharpe == sharpes.mean
+        assert spread.values["total_return"].values[0] == period.costs.total_return
+    # 같은 설정이면 같고, 시가로 체결한 것과는 다르다.
+    assert call(fill_model="triangular", fill_seeds=3).comparison == found.comparison
+    assert found.comparison.backtest.records != result.comparison.backtest.records
 
 
 def test_first_training_day_may_come_before_the_first_choice(

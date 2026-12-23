@@ -50,7 +50,13 @@ from roboframework.models import (
 from roboframework.models.architecture import choose_architecture_device
 from roboframework.models.calibration import EVIDENCE
 
-from .allocation import AllocationSetting, AllocationTrial, line_document, summarize_allocation
+from .allocation import (
+    AllocationSetting,
+    AllocationTrial,
+    add_fill_spread,
+    line_document,
+    summarize_allocation,
+)
 from .combination import load_members
 from .grpo import check_resumable, run_grpo_trial
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
@@ -859,28 +865,38 @@ def _run_allocation_setting(
             folder=Path(folder),
         )
         return _Outcome(summary=summary, account_lines=account_lines)
-    result = run_allocation(
-        data=open_data,
-        portfolios=specs,
-        rule=chosen.build_rule(),
-        start=start,
-        end=end,
-        initial_cash=research.initial_cash,
-        cost_model=research.cost_model,
-        costs=research.trade_costs,
-        skip_threshold=research.skip_threshold,
-        annualization=research.annualization,
-        rebalance_days=chosen.rebalance_days,
-        settings_days=chosen.settings_days,
-        risk_aversion=chosen.risk_aversion,
-        benchmark=benchmark,
-        keep_history=False,
+    fills = research.fills()
+    results = [
+        run_allocation(
+            data=open_data,
+            portfolios=specs,
+            rule=chosen.build_rule(),
+            start=start,
+            end=end,
+            initial_cash=research.initial_cash,
+            cost_model=research.cost_model,
+            costs=research.trade_costs,
+            skip_threshold=research.skip_threshold,
+            annualization=research.annualization,
+            rebalance_days=chosen.rebalance_days,
+            settings_days=chosen.settings_days,
+            risk_aversion=chosen.risk_aversion,
+            benchmark=benchmark,
+            keep_history=False,
+            fill=fill,
+        )
+        for fill in fills
+    ]
+    summary = summarize_allocation(results[0], split=split, rule=chosen.rule, block_days=chosen.rebalance_days)
+    add_fill_spread(
+        summary["allocation"],  # type: ignore[arg-type]
+        fills,
+        [result.lines for result in results],
+        block_days=chosen.rebalance_days,
     )
     return _Outcome(
-        summary=summarize_allocation(
-            result, split=split, rule=chosen.rule, block_days=chosen.rebalance_days
-        ),
-        account_lines=tuple(line_document(line) for line in result.lines),
+        summary=summary,
+        account_lines=tuple(line_document(line) for line in results[0].lines),
     )
 
 

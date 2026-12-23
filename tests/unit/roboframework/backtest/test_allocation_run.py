@@ -13,6 +13,8 @@ import pytest
 
 from roboframework.allocation import RateCostModel, ZeroCostModel
 from roboframework.backtest import (
+    OPEN_FILL,
+    FillModel,
     PastMarketData,
     PortfolioSpec,
     PredictionTable,
@@ -283,6 +285,34 @@ class TestHistoryAndReplay:
             snapshot.replay({"top": 1})
         assert [line.reward for line in result.lines[position : position + 5]] == original
         assert snapshot.inputs.portfolios["top"].report is not None or snapshot.day < source.days[55]
+
+    def test_a_fill_model_reaches_every_account_and_replay(
+        self, market_data: Callable, random_walk: Callable
+    ) -> None:
+        source = market_data(random_walk(20, 120))
+        table = _table(source)
+        specs = [
+            _spec("top", table, CostAwareTopEqualStrategy(slots=3, horizon_days=H)),
+            _spec("five", table, CostAwareTopEqualStrategy(slots=5, horizon_days=H)),
+        ]
+
+        def run(fill: FillModel) -> object:
+            return _run(
+                source, specs, EqualWeightRule(), start=source.days[40], initial_cash=Decimal(10**9),
+                keep_snapshots=True, fill=fill,
+            )  # fmt: skip
+
+        drawn = run(FillModel(kind="triangular", seed=2))
+        again = run(FillModel(kind="triangular", seed=2))
+        assert drawn.lines == again.lines
+        assert drawn.lines != run(OPEN_FILL).lines
+        assert drawn.portfolios["top"].records != run(OPEN_FILL).portfolios["top"].records
+        assert all(record.cash >= 0 for record in drawn.account.records)
+        # 다시 돌리기도 같은 체결 모델과 씨앗이라 원래 결정의 보상이 그대로 나온다.
+        snapshot = drawn.snapshots[2]
+        position = source.days.index(snapshot.day) - 39
+        original = math.fsum(line.reward for line in drawn.lines[position : position + 5])
+        assert snapshot.replay(EqualWeightRule().decide(snapshot.inputs)) == pytest.approx(original)
 
 
 @pytest.mark.parametrize("rule", [EqualWeightRule(), InverseVolatilityRule()], ids=["equal", "inverse"])

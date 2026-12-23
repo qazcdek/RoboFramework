@@ -12,6 +12,7 @@ from roboframework.market import Instrument
 from roboframework.models import PortfolioStrategy, TopEqualWeightPolicy
 
 from .comparison import adjusted_sharpe, run_benchmark
+from .fills import FillSpread, measure_spread
 from .market_data import DailyMarketData, PastMarketData
 from .metrics import CostEffect, daily_returns, measure_costs
 from .model_strategy import PortfolioModelStrategy
@@ -45,6 +46,7 @@ class StrategyRun:
     backtest: BacktestResult
     costs: CostEffect
     adjusted_sharpe: float
+    fills: FillSpread | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -281,30 +283,45 @@ def _run_period_with_benchmark(
     end = data.last_day
     benchmark = run_benchmark(data, start, end)
     runs = {}
+    fills = settings.fills()
     for name, strategies in plans.items():
-        backtest = run_tranches(
-            data=data,
-            strategies=strategies,
-            start=start,
-            end=end,
-            initial_cash=settings.initial_cash,
-            cost_model=settings.cost_model,
-            skip_threshold=settings.skip_threshold,
-            annualization=settings.annualization,
-        )
-        runs[name] = StrategyRun(
-            backtest=backtest,
-            costs=measure_costs(
-                backtest.records,
-                backtest.costs,
-                initial_equity=backtest.initial_equity,
+        # 체결 씨앗마다 돌린다. 첫 씨앗의 실행이 결과의 나머지 값을 낸다.
+        backtests = [
+            run_tranches(
+                data=data,
+                strategies=strategies,
+                start=start,
+                end=end,
+                initial_cash=settings.initial_cash,
+                cost_model=settings.cost_model,
+                skip_threshold=settings.skip_threshold,
                 annualization=settings.annualization,
-            ),
-            adjusted_sharpe=adjusted_sharpe(
-                daily_returns(backtest.records, initial_equity=backtest.initial_equity),
+                fill=fill,
+            )
+            for fill in fills
+        ]
+        costs = [
+            measure_costs(
+                item.records, item.costs, initial_equity=item.initial_equity, annualization=settings.annualization
+            )
+            for item in backtests
+        ]
+        sharpes = [
+            adjusted_sharpe(
+                daily_returns(item.records, initial_equity=item.initial_equity),
                 benchmark,
                 annualization=settings.annualization,
-            ),
+            )
+            for item in backtests
+        ]
+        spread = measure_spread(
+            fills, {"adjusted_sharpe": sharpes, "total_return": [item.total_return for item in costs]}
+        )
+        runs[name] = StrategyRun(
+            backtest=backtests[0],
+            costs=costs[0],
+            adjusted_sharpe=sharpes[0] if spread is None else spread.values["adjusted_sharpe"].mean,
+            fills=spread,
         )
     period = ComparedPeriod(start=start, end=end, runs=MappingProxyType(runs))
     return period, benchmark

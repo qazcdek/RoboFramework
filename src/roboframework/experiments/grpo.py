@@ -33,7 +33,7 @@ from roboframework.models import (
 )
 from roboframework.storage.files import write_atomically
 
-from .allocation import AllocationSetting, line_document, summarize_allocation
+from .allocation import AllocationSetting, add_fill_spread, line_document, summarize_allocation
 
 ROUNDS_FILE = "rounds.jsonl"
 POLICY_FOLDER = "policy"
@@ -95,8 +95,10 @@ def run_grpo_trial(
         "risk_aversion": setting.risk_aversion,
         "benchmark": benchmark,
     }
+    # 학습과 검증은 첫 체결 씨앗으로, 시험은 씨앗마다 굴린다(E799).
+    fills = research.fills()
     reports: list[dict[str, object]] = []
-    joined: dict[str, list[AccountLine]] = {name: [] for name in ("grpo", *_BASELINES)}
+    joined: list[dict[str, list[AccountLine]]] = [{name: [] for name in ("grpo", *_BASELINES)} for _ in fills]
     summaries: list[dict[str, Any]] = []
     for fold in folds:
         place = fold_folder(folder, fold.number)
@@ -123,6 +125,7 @@ def run_grpo_trial(
             patience=counts["patience"],
             history=history,
             on_round=save,
+            fill=fills[0],
             **common,
         )
         rules: dict[str, AllocationRule] = {
@@ -132,20 +135,26 @@ def run_grpo_trial(
             "inverse_volatility": InverseVolatilityRule(),
         }
         seen = PastMarketData(data, fold.test[1])
-        results: dict[str, AllocationResult] = {
-            name: run_allocation(
-                data=seen,
-                portfolios=portfolios,
-                rule=rule,
-                start=start,
-                end=fold.test[1],
-                keep_history=False,
-                **common,
-            )
-            for name, rule in rules.items()
-        }
-        for name, result in results.items():
-            joined[name].extend(line for line in result.lines if line.day >= fold.test[0])
+        tests: list[dict[str, AllocationResult]] = [
+            {
+                name: run_allocation(
+                    data=seen,
+                    portfolios=portfolios,
+                    rule=rule,
+                    start=start,
+                    end=fold.test[1],
+                    keep_history=False,
+                    fill=fill,
+                    **common,
+                )
+                for name, rule in rules.items()
+            }
+            for fill in fills
+        ]
+        for found, tested_runs in zip(joined, tests, strict=True):
+            for name, result in tested_runs.items():
+                found[name].extend(line for line in result.lines if line.day >= fold.test[0])
+        results = tests[0]
         summary = summarize_allocation(
             results["grpo"],
             split=split,
@@ -182,12 +191,13 @@ def run_grpo_trial(
             }
         )
     first, last = summaries[0], summaries[-1]
-    rewards = estimate_rewards(joined["grpo"], block_days=setting.rebalance_days)
+    lines = joined[0]["grpo"]
+    rewards = estimate_rewards(lines, block_days=setting.rebalance_days)
     allocation: dict[str, object] = {
         "rule": setting.rule,
         "start": first["start"],
         "end": last["end"],
-        "day_count": len(joined["grpo"]),
+        "day_count": len(lines),
         "decision_count": sum(item["decision_count"] for item in summaries),
         "reward": rewards["reward"],
         "net_return": rewards["net_return"],
@@ -208,10 +218,9 @@ def run_grpo_trial(
             **{name: counts[name] for name in ("episode_days", "validation_days", "validation_starts", "patience")},
         },
         "folds": reports,
-        "baselines": {
-            name: _rewards(joined[name], joined[name][0].day, setting.rebalance_days) for name in _BASELINES
-        },
+        "baselines": {name: _joined_rewards(fills, [found[name] for found in joined], setting) for name in _BASELINES},
     }
+    add_fill_spread(allocation, fills, [found["grpo"] for found in joined], block_days=setting.rebalance_days)
     summary = {
         "split": split_document,
         "comparison": None,
@@ -219,7 +228,7 @@ def run_grpo_trial(
         "folds": [],
         "allocation": allocation,
     }
-    return summary, tuple(line_document(line) for line in joined["grpo"])
+    return summary, tuple(line_document(line) for line in lines)
 
 
 def fold_folder(folder: Path, number: int) -> Path:
@@ -343,6 +352,16 @@ def _save(folder: Path, rounds: Sequence[TrainingRound], policy: AllocationPolic
         for item in rounds
     )
     write_atomically(Path(folder) / ROUNDS_FILE, lambda temporary: temporary.write_text(text, encoding="utf-8"))
+
+
+def _joined_rewards(
+    fills: Sequence[Any], line_sets: Sequence[Sequence[AccountLine]], setting: AllocationSetting
+) -> dict[str, object]:
+    """이은 줄의 보상과 net_return. 체결 씨앗이 여럿이면 mean은 씨앗의 평균, error는 첫 씨앗의 것이다."""
+    found: dict[str, object] = _rewards(line_sets[0], line_sets[0][0].day, setting.rebalance_days)
+    add_fill_spread(found, fills, line_sets, block_days=setting.rebalance_days)
+    del found["fills"]
+    return found
 
 
 def _rewards(lines: Sequence[AccountLine], since: date, block_days: int) -> dict[str, object]:

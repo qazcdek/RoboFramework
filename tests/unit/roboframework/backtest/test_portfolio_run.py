@@ -442,6 +442,18 @@ class TestComparison:
         assert compared.whole.runs[POLICY].adjusted_sharpe == result.whole.adjusted_sharpe
         top = compared.whole.runs["top"]
         assert top.costs.annual_cost < compared.whole.runs[POLICY].costs.annual_cost
+        assert top.fills is None
+        # 체결 씨앗이 여럿이면 이름마다 씨앗마다 돌려 평균을 낸다.
+        drawn = compare_strategies(
+            data=source, as_of=source.days[-1] + timedelta(days=100), predictions=result.predictions,
+            horizon_days=H, start=start, settings=replace(used, fill_model="triangular", fill_seeds=2),
+            strategies={"top": CostAwareTopEqualStrategy(slots=3, horizon_days=H)}, is_calibrated=False,
+            experiment=result.experiment.id,
+        )  # fmt: skip
+        for item in drawn.whole.runs.values():
+            assert item.fills.seeds == (0, 1)
+            assert item.adjusted_sharpe == item.fills.values["adjusted_sharpe"].mean
+            assert item.fills.values["total_return"].values[0] == item.costs.total_return
 
         lines = compared.lines["top"]
         assert len(lines) == len(top.backtest.records)

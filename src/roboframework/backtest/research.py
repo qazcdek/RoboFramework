@@ -12,6 +12,7 @@ from roboframework.allocation import RateCostModel
 from roboframework.features import PartKind, find_part
 from roboframework.models import Experiment, TradeCosts
 
+from .fills import FILL_KINDS, OPEN_FILL, FillModel
 from .runner import require_run_settings
 from .splits import require_length
 
@@ -29,6 +30,8 @@ _LENGTHS = (
 )
 _CALIBRATED = "calibrated_architectures"
 _AMOUNTS = ("initial_cash", "skip_threshold")
+# 체결 모델(E799). open이면 적지 않아 앞의 파일과 글과 id가 같다.
+_FILLS = ("fill_model", "fill_seeds")
 # 시장 영향을 빼는 회귀는 값이 셋은 있어야 나머지의 크기를 잴 수 있다.
 _MIN_COMPARISON_DAYS = 3
 # 사용자가 정한 상한이라 설정 파일로 늘릴 수 없다.
@@ -52,6 +55,8 @@ class ResearchSettings:
     holdout_limit: int = _MAX_HOLDOUT_LIMIT
     skip_threshold: Decimal = Decimal("0.005")
     annualization: int = 252
+    fill_model: str = "open"
+    fill_seeds: int = 5
 
     def __post_init__(self) -> None:
         # 비율이 아닌 비용 모델은 파일로 남길 수 없어 어떤 비용이었는지 알 수 없게 된다.
@@ -70,6 +75,9 @@ class ResearchSettings:
                 f"comparison_days must be at least {_MIN_COMPARISON_DAYS}, "
                 f"got {self.comparison_days}"
             )
+        if self.fill_model not in FILL_KINDS:
+            raise ValueError(f"fill_model must be one of {FILL_KINDS}, got {self.fill_model!r}")
+        require_length(self.fill_seeds, "fill_seeds")
         if self.holdout_limit > _MAX_HOLDOUT_LIMIT:
             raise ValueError(
                 f"holdout_limit must be at most {_MAX_HOLDOUT_LIMIT}, got {self.holdout_limit}"
@@ -79,6 +87,12 @@ class ResearchSettings:
     def id(self) -> str:
         """값 전체의 SHA-256. 이 값이 다른 결과는 서로 견주지 않는다."""
         return hashlib.sha256(self.to_json().encode("utf-8")).hexdigest()
+
+    def fills(self) -> tuple[FillModel, ...]:
+        """평가에 쓸 체결 모델들. open이면 하나, 아니면 씨앗 0부터 fill_seeds - 1까지."""
+        if self.fill_model == "open":
+            return (OPEN_FILL,)
+        return tuple(FillModel(kind=self.fill_model, seed=seed) for seed in range(self.fill_seeds))
 
     @property
     def trade_costs(self) -> TradeCosts:
@@ -110,6 +124,11 @@ class ResearchSettings:
                 **{name: _plain(getattr(self, name)) for name in _AMOUNTS},
                 **{name: getattr(self, name) for name in _LENGTHS},
                 _CALIBRATED: list(self.calibrated_architectures),
+                **(
+                    {}
+                    if self.fill_model == "open"
+                    else {"fill_model": self.fill_model, "fill_seeds": self.fill_seeds}
+                ),
             },
             sort_keys=True,
         )
@@ -127,14 +146,21 @@ class ResearchSettings:
                 f"research settings must have format {(_FORMAT, _FORMAT_VERSION)}, got {found}"
             )
         names = {"format", "format_version", *_RATES, *_AMOUNTS, *_LENGTHS, _CALIBRATED}
-        if content.keys() != names:
-            raise ValueError(f"research settings must have exactly the keys {sorted(names)}")
+        if not names <= content.keys() <= names | set(_FILLS):
+            raise ValueError(
+                f"research settings must have exactly the keys {sorted(names)}, and may have {list(_FILLS)}"
+            )
+        # open인데 씨앗 수를 적으면 같은 설정의 글이 둘이 된다.
+        if content.get("fill_model", "open") == "open" and "fill_seeds" in content:
+            raise ValueError("fill_seeds is only for a fill_model other than open")
+        fills = {name: content[name] for name in _FILLS if name in content}
         try:
             return cls(
                 cost_model=RateCostModel(**{name: _amount(content[name]) for name in _RATES}),
                 **{name: _amount(content[name]) for name in _AMOUNTS},
                 **{name: content[name] for name in _LENGTHS},
                 calibrated_architectures=content[_CALIBRATED],
+                **fills,
             )
         except TypeError as error:
             raise ValueError(f"invalid research settings: {error}") from error

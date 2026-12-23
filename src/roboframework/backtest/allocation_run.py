@@ -25,6 +25,7 @@ from roboframework.models import (
 )
 
 from .allocation_state import DEFAULT_MARKET_INDEX, measure_market_state, measure_surprise
+from .fills import OPEN_FILL, FillModel
 from .market_data import PastMarketData
 from .model_strategy import PortfolioModelStrategy
 from .portfolio_report import _block_error, daily_risk_free, instrument_key, make_daily_lines, make_report
@@ -176,6 +177,7 @@ def run_allocation(
     keep_snapshots: bool = False,
     keep_history: bool = True,
     market_index: str | None = DEFAULT_MARKET_INDEX,
+    fill: FillModel = OPEN_FILL,
 ) -> AllocationResult:
     """포트폴리오들을 한 계좌에서 함께 굴린다. 결정 시점마다 rule이 맡길 비중과 하이퍼파라미터를 낸다.
 
@@ -200,6 +202,7 @@ def run_allocation(
         benchmark=benchmark,
         keep_snapshots=keep_snapshots,
         market_index=market_index,
+        fill=fill,
     )
     lines = engine.run_days(0, len(engine.days) - 1)
     return engine.result(lines, keep_history=keep_history)
@@ -223,6 +226,7 @@ def _make_engine(
     benchmark: Mapping[date, float] | None,
     keep_snapshots: bool,
     market_index: str | None,
+    fill: FillModel = OPEN_FILL,
 ) -> "_Engine":
     """인자를 검사하고 함께 굴릴 계좌를 만든다. run_allocation과 학습 고리가 함께 쓴다."""
     if not isinstance(data, PastMarketData):
@@ -235,6 +239,8 @@ def _make_engine(
     if len(set(names)) != len(names):
         raise ValueError(f"portfolio names must not repeat, got {names}")
     require_run_settings(initial_cash, cost_model, skip_threshold, annualization)
+    if not isinstance(fill, FillModel):
+        raise TypeError(f"fill must be FillModel, got {type(fill).__name__}")
     for value, name in ((rebalance_days, "rebalance_days"), (settings_days, "settings_days")):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{name} must be a positive integer, got {value!r}")
@@ -254,6 +260,7 @@ def _make_engine(
         benchmark=benchmark or {},
         keep_snapshots=keep_snapshots,
         market_index=market_index,
+        fill=fill,
     )
 
 
@@ -313,6 +320,7 @@ class _Engine:
         self.benchmark: Mapping[date, float] = values["benchmark"]
         self.keep_snapshots: bool = values["keep_snapshots"]
         self.initial_cash: Decimal = values["initial_cash"]
+        self.fill: FillModel = values.get("fill", OPEN_FILL)
         self.markets: dict[date, _OpenMarket] = {}
         self.indexes: dict[date, Decimal] = {}
         self.settings = {spec.name: dict(spec.settings) for spec in self.specs}
@@ -326,12 +334,14 @@ class _Engine:
                 spec.settings, self.hyperparameters[spec.name], spec.name
             )
             self.runs[spec.name] = [
-                _Run(strategy, _Portfolio(cash, self.cost_model, self.skip_threshold), None)
+                _Run(strategy, _Portfolio(cash, self.cost_model, self.skip_threshold, self.fill), None)
                 for strategy, cash in zip(
                     strategies, _split_cash(self.initial_cash, len(strategies)), strict=True
                 )
             ]
-        self.account = _Run(_NoStrategy(), _Portfolio(self.initial_cash, self.cost_model, self.skip_threshold), None)
+        self.account = _Run(
+            _NoStrategy(), _Portfolio(self.initial_cash, self.cost_model, self.skip_threshold, self.fill), None
+        )
         # 처음에는 모두 현금이다. 첫 결정이 비중을 정한다.
         self.weights: dict[str, Decimal] = {spec.name: Decimal(0) for spec in self.specs}
         self.snapshots: list[Snapshot] = []
@@ -657,7 +667,7 @@ def _combine(
 def _copy_run(run: _Run) -> _Run:
     """전략은 함께 쓰고 계좌만 따로 복사한다. 기록은 복사하지 않고 마지막 줄 하나만 둔다."""
     portfolio = run._portfolio
-    copied = _Portfolio(portfolio.cash, portfolio._cost_model, portfolio._skip_threshold)
+    copied = _Portfolio(portfolio.cash, portfolio._cost_model, portfolio._skip_threshold, portfolio._fill)
     copied.holdings = dict(portfolio.holdings)
     copied.total_cost = portfolio.total_cost
     copied._marks = dict(portfolio._marks)

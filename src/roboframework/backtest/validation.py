@@ -32,6 +32,7 @@ from .base_universe import (
     measure_universe_share,
 )
 from .comparison import adjusted_sharpe, run_benchmark
+from .fills import FillSpread, measure_spread
 from .kelly import KellyReference, measure_kelly
 from .market_data import DailyMarketData, PastMarketData
 from .metrics import CostEffect, daily_returns, measure_costs
@@ -57,6 +58,7 @@ class PeriodResult:
     costs: CostEffect
     references: References
     choice_count: int
+    fills: FillSpread | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -374,36 +376,53 @@ def _run_period(
 ) -> PeriodResult:
     end = data.last_day
     schedule = make_schedule(horizon_days, settings)
-    backtest = run_tranches(
-        data=data,
-        strategies=make_strategies(table, horizon_days, settings),
-        start=start,
-        end=end,
-        initial_cash=settings.initial_cash,
-        cost_model=settings.cost_model,
-        skip_threshold=settings.skip_threshold,
-        annualization=settings.annualization,
+    fills = settings.fills()
+    benchmark = run_benchmark(data, start, end)
+    # 체결 씨앗마다 돌린다. 첫 씨앗의 실행이 결과의 나머지 값을 낸다.
+    backtests = [
+        run_tranches(
+            data=data,
+            strategies=make_strategies(table, horizon_days, settings),
+            start=start,
+            end=end,
+            initial_cash=settings.initial_cash,
+            cost_model=settings.cost_model,
+            skip_threshold=settings.skip_threshold,
+            annualization=settings.annualization,
+            fill=fill,
+        )
+        for fill in fills
+    ]
+    sharpes = [
+        adjusted_sharpe(
+            daily_returns(item.records, initial_equity=item.initial_equity),
+            benchmark,
+            annualization=settings.annualization,
+        )
+        for item in backtests
+    ]
+    costs = [
+        measure_costs(
+            item.records, item.costs, initial_equity=item.initial_equity, annualization=settings.annualization
+        )
+        for item in backtests
+    ]
+    spread = measure_spread(
+        fills,
+        {"adjusted_sharpe": sharpes, "total_return": [item.total_return for item in costs]},
     )
+    backtest = backtests[0]
     days = data.trading_days()
     # 결정은 바로 전 거래일에 하므로, 쓴 고르는 날도 하루 앞에서 찾는다.
     first = bisect_left(days, start)
     choices = {
         day for stop in range(first, len(days)) for day in schedule.choice_days(days[:stop])
     }
-    benchmark = run_benchmark(data, start, end)
     return PeriodResult(
         backtest=backtest,
-        adjusted_sharpe=adjusted_sharpe(
-            daily_returns(backtest.records, initial_equity=backtest.initial_equity),
-            benchmark,
-            annualization=settings.annualization,
-        ),
-        costs=measure_costs(
-            backtest.records,
-            backtest.costs,
-            initial_equity=backtest.initial_equity,
-            annualization=settings.annualization,
-        ),
+        # 순위와 우연의 기준이 쓰는 값은 씨앗마다의 값의 평균이다.
+        adjusted_sharpe=sharpes[0] if spread is None else spread.values["adjusted_sharpe"].mean,
+        costs=costs[0],
         references=run_references(
             data,
             settings,
@@ -412,6 +431,7 @@ def _run_period(
             benchmark=benchmark,
         ),
         choice_count=len(choices),
+        fills=spread,
     )
 
 

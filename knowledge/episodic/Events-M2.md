@@ -2902,3 +2902,23 @@
   - 날짜: 2026-12-23
   - 작업: M2-T4
   - 주체: 리드 → backtest
+- E807 보고: backtest가 체결 모델(`backtest/fills.py`의 `FillModel`: `open`, `triangular`, `uniform`, 씨앗·날·종목·방향의 SHA-256에서 뽑음)을 들였다. 주식 수는 시가로 정하고 체결 금액만 뽑은 가격으로 하며, 돈이 모자라면 매수를 줄여 현금이 음수가 되지 않는다. 연구 설정에 `fill_model`(기본 `open`, JSON과 ID가 그대로)과 `fill_seeds`(5)를 두었다. 순위·깎기에 쓰는 값은 씨앗마다의 `adjusted_sharpe` 평균이다. 추천은 다음 비교부터 `triangular`(씨앗 5)로 바꾸는 것이고, 홀드아웃은 첫 씨앗 하나로 돈다. `projinit check`는 모두 통과했다.
+  - 날짜: 2026-12-23
+  - 작업: M2-T4
+  - 주체: backtest → 리드
+- E808 보고: 평가자가 M2-T4 backtest의 체결 모델을 수락 권고했다. 결정은 `PastMarketData`와 시가로만 하고 뽑은 가격은 체결 금액에만 쓰며, GRPO 바퀴마다의 체결 씨앗은 바퀴 번호로 정해져 같은 씨앗이면 같다. 올릴 결정: 연구 설정의 `fill_model`·`fill_seeds`와 ID, 결과의 `fills` 모양, 순위에 씨앗 평균을 쓰는 것, 기본값.
+  - 날짜: 2026-12-23
+  - 작업: M2-T4
+  - 주체: evaluator → 리드
+- E809 사용자 결정: 체결 모델의 모양(연구 설정의 `fill_model`·`fill_seeds`와 ID, 결과의 `fills`, 순위·깎기는 씨앗별 `adjusted_sharpe`의 평균이고 나머지 값은 첫 씨앗, GRPO는 학습·검증을 첫 씨앗·시험만 씨앗마다)을 확정한다. 연구 설정을 지금 `triangular`·씨앗 5로 바꾼다(설정 v4, 순위와 시도 수가 새로 시작).
+  - 날짜: 2026-12-23
+  - 작업: M2-T4
+  - 주체: 사용자 → 리드
+- E810 수락: M2-T4 backtest의 체결 모델. 리드가 연구 설정 v4(`private/experiments/settings-v4.json`, v3에 `fill_model: triangular`, `fill_seeds: 5`)를 만들고 `.env`의 `ROBOFRAMEWORK_RESEARCH_SETTINGS`를 바꿨다.
+  - 날짜: 2026-12-23
+  - 작업: M2-T4
+  - 주체: 리드 → backtest
+- E811 사용자에게 알림: 검증 구간과 워크포워드 3구간으로 GRPO를 실제 시세에서 끝까지 돌렸다(allocations 3번, 90분). 세 구간 모두 검증이 첫 바퀴보다 오차 이상 나아진 바퀴가 없어 최선이 첫 바퀴였고 11바퀴에서 멈췄다. 그래서 GRPO는 처음 정책과 거의 같다. 이은 시험 하루 보상은 GRPO 3.94bp, 처음 정책 3.93bp, 같은 비중 5.30bp, 변동성 반비례 4.10bp(구간마다 오차 5~9bp). 앞의 8.55bp(E795)는 검증 없이 학습 구간에 맞춘 결과로 본다. S42대로 3층 학습 틀이 끝에서 끝까지 도는 것을 확인했다.
+  - 날짜: 2026-12-23
+  - 작업: M2-T8
+  - 주체: 리드 → 사용자

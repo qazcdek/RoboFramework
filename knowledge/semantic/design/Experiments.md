@@ -87,8 +87,10 @@ src/roboframework/experiments/
 | `split` | 홀드아웃 경계의 날짜와 간격 |
 | `prediction_fingerprint` | 예측 표의 지문. 예측이 같은 두 실험을 알아보는 데 쓴다. |
 | `return_fingerprint` | 예측 파일에 든 실제 수익률의 지문([fingerprint_returns](../../../src/roboframework/backtest/predictions.py#fingerprint_returns)). 날, 종목, 값의 SHA-256이고 종목이 없는 날은 넣지 않는다. |
-| `comparison`, `whole` | 비교 기간과 검증 구간 전체: `start`, `end`, `adjusted_sharpe`, `choice_count`, `total_return`(비용을 뺀 수익), `gross_return`(빼기 전 수익), `annual_cost`([한 해 비용](Backtest.md#37-비용의-크기)), `blocked_buy_count`와 `blocked_sell_count`([상한가·하한가로 잠겨](Backtest.md#52-run_backtest) 못 사고 못 판 횟수. 몫마다 센다), `index_return`, `metrics`([성과 지표](Backtest.md#33-지표-정의) 전부. Sharpe, 정보비율, 최대 하락률, 회전율, 현금 비중 평균이 든다), `references`([견줄 기준](Backtest.md#68-견줄-기준) 셋의 같은 지표, 초과수익 상관, 막힌 횟수). 매매할 수 없으면 `null` |
+| `comparison`, `whole` | 비교 기간과 검증 구간 전체: `start`, `end`, `adjusted_sharpe`, `choice_count`, `total_return`(비용을 뺀 수익), `gross_return`(빼기 전 수익), `annual_cost`([한 해 비용](Backtest.md#37-비용의-크기)), `blocked_buy_count`와 `blocked_sell_count`([상한가·하한가로 잠겨](Backtest.md#52-run_backtest) 못 사고 못 판 횟수. 몫마다 센다), `index_return`, `metrics`([성과 지표](Backtest.md#33-지표-정의) 전부. Sharpe, 정보비율, 최대 하락률, 회전율, 현금 비중 평균이 든다), `references`([견줄 기준](Backtest.md#68-견줄-기준) 셋의 같은 지표, 초과수익 상관, 막힌 횟수), `fills`(아래). 매매할 수 없으면 `null` |
 | `folds` | 구간마다 네 날짜, `training_day_count`, `training`과 `validation`(순위 상관 평균 `rank_correlation`, 오차의 비 `error_ratio`, 치우침 `bias`, 고른 종목의 예상과 실제 평균과 그 차이 `selection`), `total_return`, `index_return`, `training_device`와 `inference_device`(학습하고 예측한 [장치](Models.md#128-장치-선택): 쓴 장치 `device`, 고른 값 `requested`, 까닭 `note`), `calibration`(예측의 크기를 맞춘 [값](Models.md#147-만드는-순서와-테스트) `market`과 `stock`, 검증 구간에서 잰 기울기 `slope`. 두 배율이 모두 0이면 `slope`만 `null`이고, 맞추지 않는 실험이면 전체가 `null`), `base_universe_share`와 `is_universe_changed`([기본 종목군과 겹치는 비율](Backtest.md#69-기본-종목군과-겹치는-비율)과, 2%를 넘게 바뀌었는지), `kelly`(고르는 날마다의 실제 주식 비중과 [켈리 참고 범위](Backtest.md#610-켈리-참고-범위)의 목록. 크기를 맞추지 않는 실험이면 `null`) |
+
+**체결 씨앗**(E799, [체결 모델](Backtest.md#521-체결-모델)). 연구 설정의 `fill_model`이 `open`이 아니면 백테스트를 체결 씨앗마다(`fill_seeds`, 기본 5) 돌린다. `comparison`과 `whole`의 `fills`는 `{"kind", "seeds", "adjusted_sharpe": {"values", "mean", "spread"}, "total_return": {…}}`(`values`는 씨앗 순, `spread`는 표본 표준편차)이고, `open`이면 `null`이다. **`adjusted_sharpe`는 씨앗마다의 값의 평균이고, 순위와 우연의 기준(`ranking`, `chance_threshold`)이 이 값을 쓴다.** 나머지 값은 첫 씨앗(0)의 실행의 것이다([PeriodResult](Backtest.md#63-run_walk_forward)). 체결 모델을 바꾸면 연구 설정의 `id`가 달라지므로 다른 기록의 순위이고, 모든 시도를 새로 센다.
 
 날마다의 예측은 [따로 파일](#31-예측-파일)로 둔다. 날마다의 매매는 적지 않는다. 예측과 시세로 다시 만들 수 있다.
 
@@ -103,7 +105,7 @@ src/roboframework/experiments/
 
 | 키 | 내용 |
 | --- | --- |
-| `strategies` | `comparison`과 `whole`(비교 기간과 검증 구간 전체)마다 `start`, `end`, 그리고 `policy`(지금 정책)와 `strategy`(그 전략)의 `adjusted_sharpe`, `total_return`(비용을 뺀 수익), `gross_return`, `annual_cost`([한 해 비용](Backtest.md#37-비용의-크기)), 막힌 횟수, `index_return`, `metrics`. 둘을 나란히 두어 비용을 뺀 수익과 한 해 비용으로 견준다. |
+| `strategies` | `comparison`과 `whole`(비교 기간과 검증 구간 전체)마다 `start`, `end`, 그리고 `policy`(지금 정책)와 `strategy`(그 전략)의 `adjusted_sharpe`, `total_return`(비용을 뺀 수익), `gross_return`, `annual_cost`([한 해 비용](Backtest.md#37-비용의-크기)), 막힌 횟수, `index_return`, `metrics`, `fills`(위와 같은 모양. `adjusted_sharpe`는 씨앗의 평균이고 나머지는 첫 씨앗의 것). 둘을 나란히 두어 비용을 뺀 수익과 한 해 비용으로 견준다. |
 | `report`, `policy_report` | 검증 구간 전체의 마지막 날로 낸 그 전략과 지금 정책의 [명세](Backtest.md#613-포트폴리오의-날마다의-줄과-명세) |
 
 ## 5. 실행기
@@ -369,6 +371,9 @@ src/roboframework/experiments/
 | `weights`, `cash_weight` | 마지막 날의 맡긴 비중과 현금 비중 |
 | `market` | 마지막 결정 시점의 시장 상태 셋 |
 | `portfolios` | 포트폴리오마다 모의 계좌의 성과 지표(`metrics`) |
+| `fills` | 체결 씨앗이 여럿이면 `{"kind", "seeds", "reward": {"values", "mean", "spread"}, "net_return": {…}}`(씨앗마다의 평균값들), `open`이면 `null` |
+
+- **체결 씨앗**(E799). 연구 설정의 체결 모델이 `open`이 아니면 운용 시도를 씨앗마다 굴린다(`run_allocation`의 `fill`). `reward`와 `net_return`의 `mean`은 씨앗마다의 평균의 평균이고, `error`와 나머지 값(`metrics`, 비용, 비중, 줄)은 첫 씨앗의 것이다. 깎은 평균은 이 `mean`과 `error`로 잰다. GRPO 운용 시도는 학습과 검증을 첫 씨앗으로 하고(학습의 바퀴마다 씨앗은 [6.15.2](Backtest.md#6152-grpo-학습-고리)대로 바뀐다), 시험만 씨앗마다 굴린다. 이은 값과 `baselines`는 씨앗의 평균, 구간마다의 `rewards`와 `metrics`는 첫 씨앗의 것이다.
 
 계좌의 줄(`lines.jsonl`)은 [AccountLine](Backtest.md#615-여러-포트폴리오를-함께-굴리기)의 필드이고 금액과 비중은 `Decimal`의 문자열이다.
 
@@ -454,6 +459,6 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 | [experiments/test_combination](../../../tests/unit/roboframework/experiments/test_combination.py) | [5.2 예측 합치기](#52-예측-합치기): 새 프로세스에서 합쳐 평가하기, 다시 세지 않기, 합칠 수 없는 시도, 견주기, 학습 라이브러리를 올리지 않음, 명령 |
 | [experiments/test_strategies](../../../tests/unit/roboframework/experiments/test_strategies.py) | [5.3 전략 견주기](#53-전략-견주기): 전략 파일마다 시도 하나이고 순위에 서지 않지만 셈, 지금 정책의 결과가 예측만으로 실행한 것과 같음, 줄과 명세, 다시 세지 않기, 함수와 시도의 값이 같음, 세지 않는 잘못된 시도와 전략, 전략 파일, 명령 |
 | [experiments/test_screening](../../../tests/unit/roboframework/experiments/test_screening.py) | [5.4 알파 검사](#54-알파-검사): 비교용 알파의 정의와 기록, 다른 검사에서 풀에 든 알파와 값이 같은 후보가 풀에 들지 않음, 비교용 알파가 M에 들지 않음, 계산할 수 없는 비교용 알파가 기록과 출력에 남고 후보는 풀에 듦, references가 없는 옛 기록, 쌍까지 모든 후보를 적고 M을 서로 다른 후보로 셈, 다시 검사하면 세지 않음, 실패하거나 멈춘 검사도 셈, 검사하지 않은 통계량과 쌍의 열쇠, 탐색의 기록과 씨앗과 다시 보아도 같음과 실험의 표시, 검사 파일, 명령 |
-| [experiments/test_allocation](../../../tests/unit/roboframework/experiments/test_allocation.py) | [5.5 운용 시도](#55-운용-시도): 운용 설정 파일과 씨앗을 뺀 ID, 새 프로세스에서 규칙 둘로 돌린 결과와 줄, 다시 세지 않기, 실험의 시도 수와 따로 셈, 세지 않는 잘못된 시도와 설정, 깎은 평균의 세 경우, 명령, `grpo` 설정의 값(에피소드, 검증, 멈춤, 구간 수 포함)과 ID. PyTorch가 있으면 GRPO 운용 시도(워크포워드 구간마다 학습 마지막 날 < 검증 < 시험 첫날과 간격, 구간마다 `rounds.jsonl`·`policy/`·`latest/`, 결과의 `folds`·`training`·`baselines`와 이은 값, 첫 구간의 학습 구간이 모자라면 오류, 끝나지 않은 시도에서 이어 감, 다른 씨앗으로는 이어 가지 않고 기록을 그대로 둠, 앞 판으로 멈춘 시도는 이어 가지 않음), 2층 규칙의 판(판마다 다른 전략 시도·운용 시도 ID, 판 1은 옛 ID와 같음, 판이 없는 옛 기록을 판 1로 보이고 같은 설정을 다시 부르면 새 시도) |
+| [experiments/test_allocation](../../../tests/unit/roboframework/experiments/test_allocation.py) | [5.5 운용 시도](#55-운용-시도): 운용 설정 파일과 씨앗을 뺀 ID, 새 프로세스에서 규칙 둘로 돌린 결과와 줄, 다시 세지 않기, 실험의 시도 수와 따로 셈, 세지 않는 잘못된 시도와 설정, 깎은 평균의 세 경우, 명령, `grpo` 설정의 값(에피소드, 검증, 멈춤, 구간 수 포함)과 ID. PyTorch가 있으면 GRPO 운용 시도(워크포워드 구간마다 학습 마지막 날 < 검증 < 시험 첫날과 간격, 구간마다 `rounds.jsonl`·`policy/`·`latest/`, 결과의 `folds`·`training`·`baselines`와 이은 값, 첫 구간의 학습 구간이 모자라면 오류, 끝나지 않은 시도에서 이어 감, 다른 씨앗으로는 이어 가지 않고 기록을 그대로 둠, 앞 판으로 멈춘 시도는 이어 가지 않음), 2층 규칙의 판(판마다 다른 전략 시도·운용 시도 ID, 판 1은 옛 ID와 같음, 판이 없는 옛 기록을 판 1로 보이고 같은 설정을 다시 부르면 새 시도), 체결 씨앗 여럿이 실험의 `comparison`·`whole`과 운용 시도에 닿아 평균을 냄(PyTorch가 있으면 GRPO 시험도) |
 | [experiments/test_holdout_process](../../../tests/unit/roboframework/experiments/test_holdout_process.py) | [백테스트 설계 7.3](Backtest.md#73-새-프로세스에서-평가하기): 새 프로세스에서 평가해도 같은 결과, 새 프로세스의 오류와 죽음을 장부에 적고 기회로 셈, 넘길 수 없는 시세 함수 |
 | [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 구조마다 정한 크기 맞추기와 다른 실험 거부, 다음 날 시가에서 재는 1일과 5일 예측, 크기를 맞춘 것과 견주기와 이미 있는 시도를 다시 세지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

@@ -8,7 +8,7 @@ import json
 import math
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -19,10 +19,12 @@ from roboframework.backtest import (
     AccountLine,
     AllocationResult,
     BacktestResult,
+    FillModel,
     HoldoutSplit,
     PerformanceMetrics,
     compute_metrics,
     estimate_rewards,
+    measure_spread,
 )
 from roboframework.models import (
     PORTFOLIO_RULES_VERSION,
@@ -347,6 +349,30 @@ def summarize_allocation(
             "portfolios": {name: {"metrics": asdict(metrics)} for name, metrics in portfolios.items()},
         },
     }
+
+
+def add_fill_spread(
+    allocation: dict[str, object],
+    fills: Sequence[FillModel],
+    line_sets: Sequence[Sequence[AccountLine]],
+    *,
+    block_days: int,
+) -> None:
+    """체결 씨앗마다의 계좌의 줄로 allocation에 fills를 더하고, reward와 net_return의 mean을 씨앗의 평균으로 바꾼다.
+
+    error와 나머지 값은 첫 씨앗의 것 그대로다. 씨앗이 하나(시가)면 fills는 null이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    found = [estimate_rewards(lines, block_days=block_days) for lines in line_sets]
+    spread = measure_spread(
+        fills, {name: [item[name]["mean"] for item in found] for name in ("reward", "net_return")}
+    )
+    allocation["fills"] = None if spread is None else spread.to_document()
+    if spread is None:
+        return
+    for name in ("reward", "net_return"):
+        allocation[name] = {**allocation[name], "mean": spread.values[name].mean}  # type: ignore[dict-item]
 
 
 def _metrics_since(backtest: BacktestResult, since: date, annualization: int) -> PerformanceMetrics:
