@@ -11,7 +11,7 @@ from decimal import Decimal
 
 import pytest
 
-from roboframework.allocation import RateCostModel, ZeroCostModel
+from roboframework.allocation import KisCostModel, RateCostModel, ZeroCostModel
 from roboframework.backtest import (
     OPEN_FILL,
     FillModel,
@@ -111,6 +111,22 @@ class TestAccount:
         weights = result.account.records[-1].weights
         assert weights[X] == pytest.approx(Decimal("0.5"), abs=Decimal("0.001"))
         assert weights[Y] == pytest.approx(Decimal("0.5"), abs=Decimal("0.001"))
+
+    def test_kis_costs_reach_the_account_and_every_portfolio(
+        self, market_data: Callable, strategy: Callable
+    ) -> None:
+        # 체결일이 없는 모델이라 어느 계좌든 그날의 모델(on(day))을 쓰지 않으면 ValueError가 난다.
+        data = market_data({X: [(100, 100)] * 8, Y: [(100, 100)] * 8})
+        first = _fixed(strategy, lambda day: {X: "1"} if day < 3 else {Y: "1"})
+        second = _fixed(strategy, lambda day: {Y: "0.5"})
+        result = _run(
+            data,
+            [PortfolioSpec(name="a", make=first), PortfolioSpec(name="b", make=second)],
+            EqualWeightRule(),
+            cost_model=KisCostModel.bankis(),
+        )
+        assert result.account.total_cost > 0
+        assert all(run.total_cost > 0 for run in result.portfolios.values())
 
     def test_one_portfolio_with_everything_is_its_own_backtest(
         self, market_data: Callable, random_walk: Callable

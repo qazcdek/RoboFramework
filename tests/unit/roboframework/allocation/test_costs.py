@@ -177,3 +177,18 @@ class TestRateCostModel:
         assert _estimate_with(model, side=TradeSide.SELL) == 0
         with pytest.raises(dataclasses.FrozenInstanceError):
             model.buy_fee_rate = Decimal(1)  # type: ignore[misc]
+
+
+class TestOnDay:
+    """CostModel.on: 날짜와 관계없는 모델은 자기 자신.
+
+    @doc: knowledge/semantic/design/Allocation.md#32-costmodel
+    """
+
+    def test_on_returns_the_same_model(self) -> None:
+        from datetime import date
+
+        rate = RateCostModel(buy_fee_rate=Decimal(0), sell_fee_rate=Decimal(0), sell_tax_rate=Decimal(0))
+        zero = ZeroCostModel()
+        assert rate.on(date(2026, 1, 2)) is rate
+        assert zero.on(date(2026, 1, 2)) is zero

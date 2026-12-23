@@ -16,6 +16,7 @@ from roboframework.allocation import (
     TradeSide,
     boards_from,
     sell_tax_rates,
+    stock_sell_tax_rate,
 )
 from roboframework.market import AssetClass, Instrument, InstrumentInfo, Market
 
@@ -136,8 +137,10 @@ class TestKisCostModel:
 
 
     def test_bad_inputs_are_refused(self) -> None:
-        with pytest.raises(ValueError, match="market"):
-            _cost(KisCostModel.bankis(trade_day=date(2026, 1, 2), boards={}), TradeSide.SELL, SAMSUNG, 1, 1000)
+        with pytest.raises(ValueError, match="no trade day"):
+            _cost(KisCostModel.bankis(), TradeSide.BUY, SAMSUNG, 1, 1000)
+        with pytest.raises(TypeError):
+            KisCostModel.bankis().on(datetime(2026, 1, 2))  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="KRW"):
             _cost(_model(), TradeSide.BUY, APPLE, 1, 100)
         with pytest.raises(ValueError, match="before"):
@@ -170,3 +173,29 @@ class TestKisCostModel:
             boards_from([InstrumentInfo(instrument=SAMSUNG, name="삼성전자", exchange="NYSE")])
         with pytest.raises(TypeError):
             boards_from([SAMSUNG])  # type: ignore[list-item]
+
+    def test_the_two_markets_add_up_to_the_same_tax_every_period(self) -> None:
+        for day in (date(2019, 6, 3), date(2022, 1, 3), date(2023, 6, 1), date(2024, 6, 3), date(2025, 6, 2), date(2026, 6, 1)):
+            assert sum(sell_tax_rates(KrxBoard.KOSPI, day)) == sum(sell_tax_rates(KrxBoard.KOSDAQ, day))
+            assert stock_sell_tax_rate(day) == sum(sell_tax_rates(KrxBoard.KOSDAQ, day))
+
+    def test_a_stock_without_a_market_pays_the_kospi_kosdaq_total_at_once(self) -> None:
+        unknown = Instrument(market=Market.KR, symbol="000999", asset_class=AssetClass.STOCK)
+        model = KisCostModel.bankis(trade_day=date(2026, 6, 1))
+        # 99,999원: 수수료 14원 + 합계 0.20%의 199.998 → 199원. 코스피로 따로 버리면 198원이다.
+        assert _cost(model, TradeSide.SELL, unknown, 3, 33333) == Decimal(14 + 199)
+        assert _cost(model, TradeSide.SELL, unknown, 100, 10000) == Decimal(140 + 2000)
+        assert _cost(model.on(date(2025, 6, 2)), TradeSide.SELL, unknown, 100, 10000) == Decimal(140 + 1500)
+        assert _cost(model, TradeSide.BUY, unknown, 100, 10000) == Decimal(140)
+
+    def test_trade_rates_use_the_latest_period(self) -> None:
+        for day in (None, date(2025, 6, 2)):
+            model = KisCostModel.bankis(trade_day=day)
+            assert model.trade_rates() == (Decimal("0.000140527"), Decimal("0.002140527"))
+
+    def test_on_keeps_the_same_model_for_the_same_day(self) -> None:
+        model = _model(date(2026, 1, 2))
+        assert model.on(date(2026, 1, 2)) is model
+        assert hash(KisCostModel.bankis()) == hash(KisCostModel.bankis())
+        assert KisCostModel.bankis() == KisCostModel.bankis(boards={})
+        assert KisCostModel.bankis() != KisCostModel.bankis(boards=BOARDS)

@@ -4,12 +4,6 @@
 
 ## 맡긴 일
 
-### M3-T7 → backtest
-- 목표: 사용자 결정(E830)대로 연구 설정의 비용을 한국투자증권 기준으로 바꾼다. 앞서 만든 `KisCostModel`(E828)을 실험·백테스트·운용 시도가 쓰게 한다.
-- 범위: backtest의 쓰는 곳 안에서 `Backtest.md`·`Experiments.md`·`Allocation.md`를 먼저 고치고 `backtest/`, `experiments/`, `allocation/`과 테스트를 고친다.
-- 완료 조건: (1) 연구 설정에 비용 모델의 종류를 둔다(예: `cost_model: "rate"`(지금 비율, 기본·옛 ID 그대로) 또는 `"kis"`(뱅키스 수수료와 날짜별 매도 세율)). `"kis"`면 ID와 저장 JSON에 들고 판을 올린다. (2) `"kis"`에서 백테스트는 거래일마다 그날의 세율을 쓴다(`on(day)` 등). 코스피·코스닥의 매도 세금 합계가 해마다 같으므로, 시장 정보가 없는 종목(상장폐지 등)도 계산되게 한다(주식이면 코스피·코스닥 합계, ETF면 0, 코넥스 등 다르게 알려진 것만 따로). 실험의 종목 가운데 ETF를 어떻게 가리는지 정해 적는다. (3) 실험, 전략 견주기, 운용 시도(GRPO 학습·검증·시험), 홀드아웃이 모두 같은 비용 모델을 받는다. (4) 지금 판(v4)과 같은 시세로 `"rate"`면 결과가 지금과 같음을 테스트한다. (5) 테스트: 날짜 경계의 세율 바뀜, 시장 정보 없는 주식, ETF 매도세 0, ID 바뀜. (6) `projinit check`가 모두 통과한다. 진짜 `private/`는 건드리지 않는다(설정 v5 파일은 리드가 만든다).
-- 참고: E828, E829, E830, Allocation.md 3.5.
-
 ### M3-T2 → infra
 - 목표: 수집·숙제·실험 서비스(Docker 포함)가 키를 `roboframework.secrets.get_secret(name)`으로 읽게 하고, 컨테이너에 열쇠 파일과 저장 파일을 붙인다(S45, EngineSecrets.md 5·7절의 계약). 그래야 사용자가 `.env`에서 키 줄을 지울 수 있다.
 - 범위: infra의 쓰는 곳 안에서 `Deploy.md`를 먼저 고치고 `services/`(예: `collection_settings.py`)와 `deploy/`(compose 파일, `setup.sh`)와 테스트를 고친다. `roboframework.secrets`는 읽기만 한다.

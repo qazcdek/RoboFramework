@@ -57,6 +57,7 @@ src/roboframework/experiments/
 
 - `ranking(settings_id, quarter) -> Ranking`: 견줄 수 있고 매매할 수 있는 성공한 시도(전략 시도는 `comparison`이 비어 서지 않는다)를 `adjusted_sharpe`가 큰 순서로 세운다. [Ranking](../../../src/roboframework/experiments/journal.py#Ranking)은 `attempts`, `trial_count`, `chance_threshold`와 속성 `devices_differ`다.
 - 연구 설정의 판이 오르면 `id`가 달라져 순위는 새로 시작하지만, 시도 횟수는 폴더의 수라서 이어서 센다.
+- 비용 모델의 종류(`"rate"`나 `"kis"`, E830)도 연구 설정에 든다([ResearchSettings](Backtest.md#65-researchsettings)). 실험, 전략 견주기, 운용 시도, 홀드아웃이 모두 연구 설정의 비용 모델을 쓰고, `"kis"`로 바꾸면 판이 4로 올라 순위를 새로 시작한다.
 - 우연의 기준에 넣는 횟수 `trial_count`는 조건이 다른 것까지 **모든** 시도다. 앞 분기의 결과를 보고 고른 실험도 여러 번 해 본 것의 하나이고, 많이 셀수록 기준이 엄격해진다. 표준편차에는 견줄 수 있는 시도의 값만 쓴다.
 - **장치.** 같은 실험도 학습한 장치가 다르면 모델이 조금 다를 수 있다([투자 모델 설계](Models.md#128-장치-선택)). 그래서 순위에서 빼지는 않고 보이게 한다. `Attempt.training_devices`와 `inference_devices`는 구간들이 쓴 장치의 이름을 겹치지 않게 모은 것이고, 순위에 든 시도들의 학습 장치나 예측 장치가 둘 이상이면 `devices_differ`가 참이다. 합친 시도는 합친 것들의 장치를 모두 모은다. 장치를 적기 전의 결과에는 이 값이 없고, 그때의 구조는 모두 CPU로만 돌았으므로 `cpu`로 읽는다.
 - 기준은 시도가 늘면 올라가므로 파일에 적지 않고 볼 때마다 다시 계산한다.

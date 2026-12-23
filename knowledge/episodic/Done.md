@@ -2,6 +2,40 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
+## M3-T7 한국투자증권의 수수료·세금 기준을 자금 배분의 비용 모델에 정확히 적용
+
+- 시작일: 2026-12-23
+- 완료일: 2026-12-24
+- 근거 문서: [자금 배분 설계](../semantic/design/Allocation.md) 3절
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 한국투자증권 국내 주식의 매매 수수료(온라인·API 기준, 유관기관 제비용 포함)와 증권거래세·농어촌특별세(시장별, 시행 연도별)를 조사해 출처와 함께 적고, `CostModel` 구현으로 넣는다. 모의투자 계좌의 수수료 기준도 확인한다.
+- 백테스트와 실험의 연구 설정 비용(지금은 `buy_fee_rate` 등 비율)과의 관계를 정한다. 연구 설정을 바꾸면 판이 바뀌므로 바꿀지는 잠정으로 정해 검토 목록에 올린다.
+
+### 진행 기록
+- 2026-12-23: backtest에 맡겼다(E826).
+- 2026-12-23: `KisCostModel`을 받아들였고(E828, E829, E832), 사용자가 연구 설정을 지금 바꾸기로 해(E830) 연구 설정에 넣는 일을 다시 맡겼다.
+
+### 결정 사항
+- 없음
+- 연구 설정을 지금 한국투자증권 기준으로 바꾼다(사용자, E830). 세부는 R54, R56.
+
+### 변경 파일
+- 없음
+- `knowledge/semantic/design/Allocation.md`, `Backtest.md`, `Experiments.md`
+- `src/roboframework/allocation/kis_costs.py`, `costs.py`, `__init__.py`, `src/roboframework/backtest/research.py`, `runner.py`, `allocation_run.py`
+- 테스트 `test_kis_costs.py`, `test_costs.py`, `test_research.py`, `test_runner.py`, `test_allocation_run.py`
+- 2026-12-24: 후속을 수락하고 연구 설정 v5를 만들었다(E840~E842).
+
+### 결과
+- 한국투자증권 비용 모델 `KisCostModel`(뱅키스 수수료, 매도 거래세·농특세를 시장과 시행 기간별로, 원 미만 버림, ETF 매도세 0)을 만들고 출처를 Allocation.md 3.5에 적었다.
+- 연구 설정에 비용 모델 종류(`"rate"`, `"kis"`)를 두고 백테스트가 거래일마다 그날 세율을 쓰게 했다. 연구 설정 v5부터 `"kis"`로 평가한다.
+
+### 검증
+- 평가자가 두 번 수락 권고했다(E829, E841). `"rate"` 결과가 바뀌기 전과 비트까지 같음을 테스트가 지킨다. backtest·experiments·allocation 테스트 785개 통과.
+
 ## M3-T3 에이전트 밖의 손실 한도, 주문 한도, 긴급 정지
 
 - 시작일: 2026-12-23

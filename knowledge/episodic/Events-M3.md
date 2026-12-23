@@ -66,3 +66,15 @@
   - 날짜: 2026-12-24
   - 작업: M3-T2
   - 주체: 리드 → engine, infra
+- E840 보고: backtest가 M3-T7 후속으로 연구 설정에 비용 모델 종류를 넣었다(`"rate"`는 판 3·옛 id 그대로, `"kis"`는 판 4·`KisCostModel.bankis()`, `CostModel.on(day)`로 거래일마다 세율, 시장 정보 없는 주식은 코스피·코스닥 합계, ETF는 `asset_class`로 가려 매도세 0, 체결일 없는 KIS 모델은 비용을 낼 때 `ValueError`). backtest·experiments·allocation 테스트 785개, `projinit check` 통과.
+  - 날짜: 2026-12-24
+  - 작업: M3-T7
+  - 주체: backtest → 리드
+- E841 보고: 평가자가 M3-T7 후속(연구 설정의 비용 모델 종류)을 수락 권고했다. `"rate"`는 결과가 비트까지 같고 모든 체결 경로에 `on(day)`가 닿으며 시세 쪽 미래 정보는 새지 않는다. 전략의 비용 어림은 가장 늦은 매도세(0.20%)를 쓰는 고정 상수다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T7
+  - 주체: evaluator → 리드
+- E842 수락: M3-T7 backtest의 연구 설정 비용 모델. 리드가 연구 설정 v5(`private/experiments/settings-v5.json`, v4에서 비율 셋을 빼고 `cost_model: "kis"`, JSON 판 4)를 만들고 `.env`의 `ROBOFRAMEWORK_RESEARCH_SETTINGS`를 바꿨다. 숙제 이미지는 infra의 진행 중 변경이 수락된 뒤 다시 만든다. M3-T7을 완료했다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T7
+  - 주체: 리드 → backtest

@@ -47,6 +47,9 @@ _TAX_PERIODS: tuple[tuple[date, Mapping[KrxBoard, tuple[Decimal, Decimal]]], ...
         (date(2026, 1, 1), "0.0005", "0.0020"),
     )
 )
+# 코스피(거래세 + 농특세)와 코스닥의 합계가 기간마다 같아야 시장을 모르는 주식을 그 합계로 잴 수 있다.
+if any(sum(rates[KrxBoard.KOSPI]) != sum(rates[KrxBoard.KOSDAQ]) for _, rates in _TAX_PERIODS):
+    raise AssertionError("KOSPI and KOSDAQ sell taxes must add up to the same rate")
 # 뱅키스 계좌의 HTS·홈페이지·모바일 수수료(Open API 주문도 같음). 2025-10-27 기준 안내.
 # @doc: knowledge/semantic/design/Allocation.md#35-kiscostmodel
 BANKIS_STOCK_FEE_RATE = Decimal("0.000140527")
@@ -61,6 +64,18 @@ def sell_tax_rates(board: KrxBoard, day: date) -> tuple[Decimal, Decimal]:
     """
     if not isinstance(board, KrxBoard):
         raise TypeError(f"board must be KrxBoard, got {type(board).__name__}")
+    return _rates_on(day)[board]
+
+
+def stock_sell_tax_rate(day: date) -> Decimal:
+    """그날 코스피·코스닥 주식을 팔 때의 매도 세금 합계. 두 시장이 같다.
+
+    @doc: knowledge/semantic/design/Allocation.md#35-kiscostmodel
+    """
+    return sum(_rates_on(day)[KrxBoard.KOSDAQ], Decimal(0))
+
+
+def _rates_on(day: date) -> Mapping[KrxBoard, tuple[Decimal, Decimal]]:
     _require_day(day)
     found = None
     for start, rates in _TAX_PERIODS:
@@ -68,7 +83,7 @@ def sell_tax_rates(board: KrxBoard, day: date) -> tuple[Decimal, Decimal]:
             found = rates
     if found is None:
         raise ValueError(f"no sell tax rate is known before {_TAX_PERIODS[0][0]}, got {day}")
-    return found[board]
+    return found
 
 
 def boards_from(infos: Iterable[InstrumentInfo]) -> dict[Instrument, KrxBoard]:
@@ -96,13 +111,14 @@ class KisCostModel(CostModel):
     @doc: knowledge/semantic/design/Allocation.md#35-kiscostmodel
     """
 
-    trade_day: date
-    boards: Mapping[Instrument, KrxBoard] = field(repr=False)
+    trade_day: date | None = None
+    boards: Mapping[Instrument, KrxBoard] = field(default_factory=dict, repr=False, hash=False)
     stock_fee_rate: Decimal
     etf_fee_rate: Decimal
 
     def __post_init__(self) -> None:
-        _require_day(self.trade_day)
+        if self.trade_day is not None:
+            _require_day(self.trade_day)
         if not isinstance(self.boards, Mapping):
             raise TypeError(f"boards must be a mapping, got {type(self.boards).__name__}")
         for instrument, board in self.boards.items():
@@ -115,21 +131,40 @@ class KisCostModel(CostModel):
                 raise ValueError(f"{name} must be in [0, 1), got {rate}")
 
     @classmethod
-    def bankis(cls, *, trade_day: date, boards: Mapping[Instrument, KrxBoard]) -> "KisCostModel":
+    def bankis(
+        cls,
+        *,
+        trade_day: date | None = None,
+        boards: Mapping[Instrument, KrxBoard] | None = None,
+    ) -> "KisCostModel":
         """뱅키스 계좌의 HTS(=Open API) 수수료로 만든다.
 
         @doc: knowledge/semantic/design/Allocation.md#35-kiscostmodel
         """
         return cls(
             trade_day=trade_day,
-            boards=boards,
+            boards={} if boards is None else boards,
             stock_fee_rate=BANKIS_STOCK_FEE_RATE,
             etf_fee_rate=BANKIS_ETF_FEE_RATE,
         )
 
     def on(self, day: date) -> "KisCostModel":
-        """체결하는 날만 바꾼 모델."""
+        """체결하는 날만 바꾼 모델.
+
+        @doc: knowledge/semantic/design/Allocation.md#35-kiscostmodel
+        """
+        _require_day(day)
+        if day == self.trade_day:
+            return self
         return replace(self, trade_day=day)
+
+    def trade_rates(self) -> tuple[Decimal, Decimal]:
+        """전략이 비용을 어림할 (사는 비율, 파는 비율). 가장 늦은 시행 기간의 세금을 쓴다.
+
+        @doc: knowledge/semantic/design/Allocation.md#35-kiscostmodel
+        """
+        latest = _TAX_PERIODS[-1][0]
+        return self.stock_fee_rate, self.stock_fee_rate + stock_sell_tax_rate(latest)
 
     def _estimate(
         self, *, side: TradeSide, instrument: Instrument, quantity: int, price: Decimal
@@ -139,6 +174,9 @@ class KisCostModel(CostModel):
             AssetClass.ETF,
         ):
             raise ValueError(f"{instrument.symbol} is not a KRW stock or ETF")
+        day = self.trade_day
+        if day is None:
+            raise ValueError("the cost model has no trade day; call on(day) first")
         amount = quantity * price
         is_etf = instrument.asset_class is AssetClass.ETF
         cost = _floor(amount * (self.etf_fee_rate if is_etf else self.stock_fee_rate))
@@ -146,9 +184,11 @@ class KisCostModel(CostModel):
         if side is TradeSide.SELL and not is_etf:
             board = self.boards.get(instrument)
             if board is None:
-                raise ValueError(f"{instrument.symbol}: the market (KOSPI, KOSDAQ, KONEX) is unknown")
-            transaction, rural = sell_tax_rates(board, self.trade_day)
-            cost += _floor(amount * transaction) + _floor(amount * rural)
+                # 코스피와 코스닥의 합계가 같아 시장을 몰라도 잴 수 있다.
+                cost += _floor(amount * stock_sell_tax_rate(day))
+            else:
+                transaction, rural = sell_tax_rates(board, day)
+                cost += _floor(amount * transaction) + _floor(amount * rural)
         return cost
 
 

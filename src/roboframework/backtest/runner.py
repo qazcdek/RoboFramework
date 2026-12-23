@@ -292,6 +292,8 @@ class _Run:
     ) -> None:
         """그날의 배율을 적용하고 시가로 체결해 종가로 평가한다."""
         portfolio = self._portfolio
+        # 세율이 날마다 다른 비용 모델은 그날의 것으로 바꾼다. 아니면 그대로다.
+        portfolio.use_day(day)
         with localcontext() as context:
             context.prec = _PRECISION
             portfolio.apply_share_factors(market.quotes)
@@ -594,6 +596,10 @@ class _Portfolio:
     @property
     def skip_threshold(self) -> Decimal:
         return self._skip_threshold
+
+    def use_day(self, day: date) -> None:
+        """그날 체결하는 주문의 비용 모델로 바꾼다."""
+        self._cost_model = self._cost_model.on(day)
 
     @property
     def cash(self) -> Decimal:

@@ -317,7 +317,7 @@ src/roboframework/backtest/
 | `strategy` | `Strategy \| HoldingStrategy` | 전략 |
 | `start`, `end` | `date` | 평가할 기간(양 끝 포함) |
 | `initial_cash` | `Decimal` | 시작할 때의 원화 현금. 0보다 크다. |
-| `cost_model` | `CostModel` | 수수료와 세금. 기본값이 없다. |
+| `cost_model` | `CostModel` | 수수료와 세금. 기본값이 없다. 거래일마다 그날의 모델(`cost_model.on(day)`, [CostModel](Allocation.md#32-costmodel))로 비용을 잰다. 날짜와 관계없는 모델은 자기 자신을 돌려주므로 계산이 같다. |
 | `universe` | `Collection[Instrument] \| None` | 주면 이 종목만 보이고 살 수 있다. 기본값 `None` |
 | `skip_threshold` | `Decimal` | 자금 배분의 건너뛰기 기준. 기본값 0.005 |
 | `annualization` | `int` | 연환산 계수. 기본값 252 |
@@ -573,7 +573,7 @@ src/roboframework/backtest/
 
 | 필드 | 기본값 | 뜻 |
 | --- | --- | --- |
-| `cost_model: RateCostModel` | 없음 | 수수료율과 세율. 파일로 남길 수 있는 [RateCostModel](Allocation.md#34-ratecostmodel)만 받는다. |
+| `cost_model: RateCostModel \| KisCostModel` | 없음 | 수수료와 세금. 파일로 남길 수 있는 [RateCostModel](Allocation.md#34-ratecostmodel)(비율, `"rate"`)이나 시장 표가 비고 뱅키스 수수료인 [KisCostModel](Allocation.md#35-kiscostmodel)(`"kis"`, E830)만 받는다. 아래 비용 모델의 종류를 본다. |
 | `initial_cash: Decimal` | 없음 | 시작 현금 |
 | `gap_days: int` | 210 | 홀드아웃 앞의 간격(E308). 학습과 검증의 간격은 이것이 아니라 정답에 필요한 날 수다([6.2](#62-워크포워드)). 통계량 창 + 정답에 필요한 날 수의 상한이다. |
 | `comparison_days: int` | 252 | 실험을 줄 세우는 비교 기간(E309) |
@@ -587,7 +587,13 @@ src/roboframework/backtest/
 
 - `fills() -> tuple[FillModel, ...]`: 평가에 쓸 체결 모델들. `open`이면 `(OPEN_FILL,)` 하나, 아니면 씨앗 0부터 `fill_seeds − 1`까지의 `FillModel(kind=fill_model, seed=i)`다. 모든 실험이 같은 씨앗들을 쓰므로(같은 난수로 견줌) 두 실험의 차이에 체결의 운이 덜 섞인다. 백테스트를 부르는 곳은 모두 이것을 쓴다([6.3](#63-run_walk_forward), [6.8](#68-견줄-기준), [6.12](#612-전략-견주기), [7.2](#72-잠금-평가), [운용 시도](Experiments.md#55-운용-시도)). 시장 영향을 뺀 성과의 바구니([6.7](#67-시장-영향을-뺀-성과))는 지수를 대신하는 것이라 늘 시가다.
 
-- `trade_costs`는 [포트폴리오 전략](Portfolio.md#21-받는-것-portfolioinputs)에 넘길 [TradeCosts](Portfolio.md#21-받는-것-portfolioinputs)다. `buy`는 매수 수수료율, `sell`은 매도 수수료율과 세율의 합이다(`float`).
+- `trade_costs`는 [포트폴리오 전략](Portfolio.md#21-받는-것-portfolioinputs)에 넘길 [TradeCosts](Portfolio.md#21-받는-것-portfolioinputs)다. `buy`는 매수 수수료율, `sell`은 매도 수수료율과 세율의 합이다(`float`). `"kis"`면 [KisCostModel.trade_rates](Allocation.md#35-kiscostmodel)의 값(주식 수수료와, 주식 수수료 + 가장 늦은 시행 기간의 코스피·코스닥 매도 세금 합계)이다. 전략이 비용을 어림하는 데만 쓰고 실제 비용은 날마다의 모델이 잰다.
+- **비용 모델의 종류**(E830). `cost_model_kind`는 `"rate"`나 `"kis"`다.
+  - `"rate"`: JSON에 `buy_fee_rate`, `sell_fee_rate`, `sell_tax_rate`를 적고 `cost_model` 키는 적지 않는다. `format_version`은 3 그대로다. 그래서 종류가 생기기 전의 파일과 글과 `id`가 같고 결과도 같다(백테스트는 날마다 `on(day)`를 부르지만 `RateCostModel`은 자기 자신을 돌려준다).
+  - `"kis"`: JSON에 `"cost_model": "kis"`를 적고 세 비율은 적지 않으며 `format_version`은 4다. 비용의 계산이 달라졌으므로 판을 올려, 비율 설정의 결과와 견주지 않는다. 읽으면 `KisCostModel.bankis()`(체결일과 시장 표가 없는 모델)다.
+  - 읽을 때 판 3이면 비율 키를, 판 4이면 `"cost_model": "kis"`를 요구한다. 판 4에 비율을 적거나 판 3에 `cost_model`을 적은 글은 `ValueError`다(같은 설정의 글이 둘이 되지 않게).
+  - 실험의 시세에는 시장(코스피·코스닥) 정보가 없다. 저장한 일봉은 코스피·코스닥 종목만 담고(공공데이터포털 수집이 코넥스를 빼므로) 두 시장의 매도 세금 합계가 해마다 같아, 시장 표 없이 주식은 그 합계로 잰다([3.5](Allocation.md#35-kiscostmodel)). ETF는 종목의 `asset_class`(저장한 일봉의 `asset_class` 열, `AssetClass.ETF`)로 가린다. 매도 세금이 없고 ETF 수수료율을 쓴다.
+  - 연구 설정을 받는 실험([6.3](#63-run_walk_forward)), 견줄 기준([6.8](#68-견줄-기준)), 전략 견주기([6.12](#612-전략-견주기)), 운용 시도([6.15](#615-여러-포트폴리오를-함께-굴리기)와 GRPO 학습·검증·시험), 홀드아웃([7.2](#72-잠금-평가))은 모두 `cost_model`을 그대로 넘기므로 같은 비용 모델을 쓴다.
 - `id`는 값 전체의 SHA-256이다. `0.0050`과 `0.005`는 같은 값으로 본다. 이 값이 다른 결과는 서로 견주지 않는다. 그래서 **체결 모델이나 씨앗 수를 바꾸면 다른 연구 설정**이고, 시도도 새로 센다.
 - `fill_model`이 `open`이면 JSON에 `fill_model`과 `fill_seeds`를 적지 않는다. 그래서 체결 모델이 생기기 전의 파일과 글과 `id`가 같고 앞의 결과를 그대로 쓴다(계산이 같으므로 판을 올리지 않았다). `open`이 아니면 둘 다 적고 `id`에 든다. 읽을 때 두 키는 없어도 되고(없으면 `open`과 5), `open`인데 `fill_seeds`를 적은 파일은 `ValueError`다(같은 설정의 글이 둘이 되지 않게).
 - `to_json() -> str`과 `from_json(text)`로 JSON 글로 바꾸고 되돌린다. 모르는 키, 빠진 키, 틀린 값이면 `ValueError`다. 기준 바구니나 성과의 계산을 바꾸면 글에 든 `format_version`을 올린다. 그러면 `id`도 달라진다. 지금은 3이다. 몫으로 나눈 매매와 짧아진 학습·검증 간격이 2에서, 크기를 맞출 구조의 목록, 예측 기간에 맞춘 몫의 수, [상한가·하한가로 잠긴 날의 체결](#52-run_backtest)이 3에서 들어왔다. 앞의 판의 파일은 읽지 않고, 그 결과와는 견주지 않는다.
@@ -797,7 +803,7 @@ src/roboframework/backtest/
 | `cash` | `1 − Σ 맡긴 비중` |
 | `market` | [시장 상태](#6151-시장-상태와-놀람) |
 | `risk_free` | 그날의 하루 무위험 수익률([daily_risk_free](#613-포트폴리오의-날마다의-줄과-명세)) |
-| `costs` | 받은 `costs`. 주지 않으면 `cost_model`에서 만든다: `RateCostModel`이면 사는 수수료율과 파는 수수료율 + 세율, `ZeroCostModel`이면 0과 0, 그 밖이면 `ValueError` |
+| `costs` | 받은 `costs`. 주지 않으면 `cost_model`에서 만든다: `RateCostModel`이면 사는 수수료율과 파는 수수료율 + 세율, `ZeroCostModel`이면 0과 0, `KisCostModel`이면 `trade_rates()`, 그 밖이면 `ValueError` |
 
 **실행** [run_allocation](../../../src/roboframework/backtest/allocation_run.py#run_allocation)`(*, data: PastMarketData, portfolios, rule, start, end, initial_cash, cost_model, costs=None, skip_threshold=0.005, annualization=252, rebalance_days=5, settings_days=20, risk_aversion=2, benchmark=None, keep_snapshots=False, keep_history=True, market_index="KOSPI200", fill=OPEN_FILL) -> AllocationResult`
 
@@ -965,13 +971,13 @@ src/roboframework/backtest/
 | [backtest/test_metrics](../../../tests/unit/roboframework/backtest/test_metrics.py) | [3. 성과 지표](#3-성과-지표): 손으로 계산한 지표 값, CAGR·Sharpe·최대 하락률의 empyrical-reloaded 검산, 거래 없음·변동 없음·하루뿐인 경우, 연도별 표의 시작 값, 초과수익과 상관, 비용을 빼기 전 수익과 한 해 비용, 잘못된 입력 |
 | [backtest/test_market_data](../../../tests/unit/roboframework/backtest/test_market_data.py) | [4. 시세 입력](#4-시세-입력): 거래가 없는 봉 거부, 배율 추정, 늦은 날 막기, 원본 값 검사, 한 번만 읽기와 보관한 값이 미래를 보여 주지 않음, 시가·고가·저가를 달라고 할 때만 넣기, 금리의 잠금 |
 | [backtest/test_stored_data](../../../tests/unit/roboframework/backtest/test_stored_data.py) | [4.4 StoredDailyMarketData](#44-storeddailymarketdata): 저장소에서 채운 값, 거래정지를 건넌 분할, 종목 고르기, 빠진 지수·원주가·수정주가, 빠지거나 오래된 금리, 고가가 종가보다 낮게 바뀐 파일, 실행기와 잇기 |
-| [backtest/test_runner](../../../tests/unit/roboframework/backtest/test_runner.py) | [5. 일 단위 실행기](#5-일-단위-실행기): 다음 날 시가 체결과 비용, 미래 시세가 앞 결과를 바꾸지 않음, 분할·병합, 거래정지, 정한 날에만 매매하기, 작은 종목군, 잘못된 입력 |
+| [backtest/test_runner](../../../tests/unit/roboframework/backtest/test_runner.py) | [5. 일 단위 실행기](#5-일-단위-실행기): 다음 날 시가 체결과 비용, 미래 시세가 앞 결과를 바꾸지 않음, 분할·병합, 거래정지, 정한 날에만 매매하기, 작은 종목군, 잘못된 입력, 날마다의 비용 모델(`on(day)`)과 비율 모델의 결과가 종류가 생기기 전과 같음, 한국투자증권 모델에서 해가 바뀌는 날 매도 세율이 바뀜·시장 정보 없는 주식·ETF 매도세 0 |
 | [backtest/test_price_limits](../../../tests/unit/roboframework/backtest/test_price_limits.py) | [5.2의 잠긴 날](#52-run_backtest): 예측 대상과 같은 판단(경계와 분할), 상한가에 못 사고 팔 수는 있음, 하한가에 못 팔고 팔 수 있는 첫날 팖, 일부만 줄이는 주문과 분할, 새 결정이 이김, 거래정지가 이어진 경우, 묶인 종목이 있을 때의 나머지, 줄이느라 생긴 매도는 남기지 않음, 몫과 견줄 기준과 바구니, 막힌 횟수 |
 | [backtest/test_fills](../../../tests/unit/roboframework/backtest/test_fills.py) | [5.2.1 체결 모델](#521-체결-모델): 뽑은 가격이 저가~고가 안의 원 단위이고 같은 씨앗이면 같음, 삼각·균등 분포의 평균, 잠긴 날과 저가·고가가 없는 봉은 시가, 씨앗 여럿의 평균과 표본 표준편차, `open`은 지금 결과와 같음, 같은 씨앗이면 같은 실행이고 거래 금액이 저가~고가 안, 돈이 모자라면 사는 수량을 줄이고 현금이 음수가 되지 않음, 몫으로 나눠도 같은 모델, [연구 설정](#65-researchsettings)의 체결 값(`open`이면 앞의 글과 같음, 다른 모델은 `id`에 듦) |
 | [backtest/test_model_strategy](../../../tests/unit/roboframework/backtest/test_model_strategy.py) | [5.5 ModelStrategy](#55-modelstrategy), [6.4 PredictionTable](#64-predictiontable): 고르는 날의 예측 전체를 넘김, 고르는 날과 매매하는 날, 빈 날과 빠진 날, 지문, 잘못된 입력 |
 | [backtest/test_tranches](../../../tests/unit/roboframework/backtest/test_tranches.py) | [5.6 몫으로 나눈 매매](#56-몫으로-나눈-매매): 고르는 날, 한 몫만 바뀜, 몫마다 따로 돌린 것의 합과 같음, 한 몫이면 나누지 않은 것과 같음, 첫날, 나누어떨어지지 않는 돈, 예측 기간마다의 몫의 수, 20일 실험의 결과가 전과 같음 |
 | [backtest/test_validation](../../../tests/unit/roboframework/backtest/test_validation.py) | [6.3 run_walk_forward](#63-run_walk_forward): 이어서 실행한 결과와 구간, 홀드아웃을 읽지 않음, 학습의 정답이 처음 예측하는 날보다 앞에서 끝남, 본 값을 기억하는 모델이 이득을 보지 못함, 뒤의 시세와 금리를 바꿔도 같은 예측, 검증 길이만 다른 실험의 같은 비교 기간, 매매할 수 없는 예측 대상, 시가·고가·저가를 쓰는 식 열 개로 끝까지 돌기, 예측의 크기를 맞춘 실험의 값과 기울기, 다음 날 시가에서 재는 1일과 5일 예측, 예측 표만으로 실행하기, 배율이 0인 구간에는 기울기가 없음, 마지막 모델, 잘못된 설정, 체결 씨앗 여럿의 평균(순위 값)과 퍼짐, 나머지는 첫 씨앗의 실행 |
-| [backtest/test_research](../../../tests/unit/roboframework/backtest/test_research.py) | [6.5 ResearchSettings](#65-researchsettings): 글로 바꾸고 되돌리기, ID, 크기를 맞출 구조, 틀린 값 |
+| [backtest/test_research](../../../tests/unit/roboframework/backtest/test_research.py) | [6.5 ResearchSettings](#65-researchsettings): 글로 바꾸고 되돌리기, ID, 크기를 맞출 구조, 틀린 값, 비용 모델의 종류(비율은 판 3과 옛 ID 그대로, `kis`는 판 4와 다른 ID, 저장할 수 없는 모델 거부, 전략에 줄 비율) |
 | [backtest/test_comparison](../../../tests/unit/roboframework/backtest/test_comparison.py) | [6.7 시장 영향을 뺀 성과](#67-시장-영향을-뺀-성과): 손으로 계산한 바구니와 회귀, 거래대금 상위 200개, 우연의 기준 값, 시장이 오를 때·그대로일 때·내릴 때 난수로 고른 실험이 기준을 넘는 비율 |
 | [backtest/test_references](../../../tests/unit/roboframework/backtest/test_references.py) | [6.8 견줄 기준](#68-견줄-기준): 같은 종목을 같은 비용으로 직접 산 것과 같음, KOSPI의 성과 |
 | [backtest/test_base_universe](../../../tests/unit/roboframework/backtest/test_base_universe.py) | [6.9 기본 종목군과 겹치는 비율](#69-기본-종목군과-겹치는-비율): 손으로 센 비율, 2%의 경계, 기본 실험이면 1 |
@@ -983,7 +989,7 @@ src/roboframework/backtest/
 | [backtest/test_history](../../../tests/unit/roboframework/backtest/test_history.py) | [4.3](#43-pastmarketdata)의 `QuoteHistory`: Rust 확장 모듈과 대체 구현에서 거래정지·분할·상장 전과 폐지 뒤가 섞인 시세의 어느 구간이든 날마다 `Decimal`로 다시 만든 자료와 같음, 날마다 한 번만 읽음, 같은 구간의 거래일이면 맞춘 결과를 다시 계산하지 않고 그 값이 같음, 워크포워드에서 다시 맞추는 일이 없음 |
 | [backtest/test_allocation_training](../../../tests/unit/roboframework/backtest/test_allocation_training.py) | [6.15.2 GRPO 학습 고리](#6152-grpo-학습-고리): 검증으로 멈춤과 최선 바퀴, 바퀴의 기록 읽고 쓰기(씨앗이 없는 기록은 거부), 틀린 인자. PyTorch가 있으면 [allocation_training_cases](../../../tests/unit/roboframework/backtest/allocation_training_cases.py)를 새 프로세스에서 돌린다 |
 | [backtest/allocation_training_cases](../../../tests/unit/roboframework/backtest/allocation_training_cases.py) | [6.15.2 GRPO 학습 고리](#6152-grpo-학습-고리)(PyTorch, 새 프로세스): 바퀴가 돌고 바퀴마다 부름을 받음, 같은 씨앗이면 같은 결과, 저장한 정책과 바퀴로 이어 감, 다른 씨앗의 바퀴는 이어 가지 않음, 에피소드가 학습 구간 안의 `episode_days`일이고 같은 씨앗이면 같음, 검증이 나빠지는 바퀴에서 최선이 그대로 남음, 셋으로 배운 정책을 다섯으로 굴림, 포트폴리오가 둘이면 모든 바퀴에 둘 다 들고 셋이면 둘 이상·하나면 그 하나, 오르는·내리는·현금만 두는 포트폴리오 셋의 가짜 시세에서 학습 구간 뒤의 보상이 처음 정책보다 큼(셋을 쓰는 까닭: 둘이면 바퀴의 절반쯤 하나만 뽑혀 배우는 것이 흔들림), 바퀴 수가 1보다 작으면 거부 |
-| [backtest/test_allocation_run](../../../tests/unit/roboframework/backtest/test_allocation_run.py) | [6.15 여러 포트폴리오를 함께 굴리기](#615-여러-포트폴리오를-함께-굴리기): 반대 매매를 지우고 아낀 비용, 포트폴리오 하나에 모두 맡기면 그 백테스트와 같음, 사이의 날에 움직이는 비중과 5일마다의 결정과 규칙이 받는 입력, 20일에 한 번만 바뀌는 하이퍼파라미터와 `settings_locked_days`, 틀린 규칙과 결정과 하이퍼파라미터, 배우지 않은 날의 줄만 쓰는 명세 역사, 같은 결정을 다시 돌리면 같은 보상이고 원래 결과는 그대로, 단순한 규칙 둘로 예측 상위·저변동성·시장 전체를 함께 굴리고 입력에 시장 상태와 놀람이 듦, 시간 재기, 체결 모델이 모든 계좌와 다시 돌리기에 닿음 |
+| [backtest/test_allocation_run](../../../tests/unit/roboframework/backtest/test_allocation_run.py) | [6.15 여러 포트폴리오를 함께 굴리기](#615-여러-포트폴리오를-함께-굴리기): 반대 매매를 지우고 아낀 비용, 포트폴리오 하나에 모두 맡기면 그 백테스트와 같음, 사이의 날에 움직이는 비중과 5일마다의 결정과 규칙이 받는 입력, 20일에 한 번만 바뀌는 하이퍼파라미터와 `settings_locked_days`, 틀린 규칙과 결정과 하이퍼파라미터, 배우지 않은 날의 줄만 쓰는 명세 역사, 같은 결정을 다시 돌리면 같은 보상이고 원래 결과는 그대로, 단순한 규칙 둘로 예측 상위·저변동성·시장 전체를 함께 굴리고 입력에 시장 상태와 놀람이 듦, 시간 재기, 체결 모델이 모든 계좌와 다시 돌리기에 닿음, 한국투자증권 비용 모델이 계좌와 모든 포트폴리오에 날마다 닿음 |
 | [backtest/test_portfolio_cache](../../../tests/unit/roboframework/backtest/test_portfolio_cache.py) | [8. 계산 정밀도](#8-계산-정밀도)의 모의 계좌의 평가 캐시: 매매, 배율, 가격 표시, 현금, 사전을 통째로 바꿈 뒤에 캐시가 없을 때와 28자리·60자리 문맥마다 `as_tuple()`까지 같음, 같은 상태에서는 다시 세지 않음, 돌려준 비중을 고쳐도 캐시가 그대로 |
 | [backtest/test_allocation_state](../../../tests/unit/roboframework/backtest/test_allocation_state.py) | [6.15.1 시장 상태와 놀람](#6151-시장-상태와-놀람): 손으로 계산한 지수 변동성과 추세, 두 종목의 평균 상관이 두 종목의 상관과 같음, 분할을 건넌 수익률, 그날 뒤를 바꿔도 같음, 모르면 None, 손으로 계산한 놀람 |
 | [backtest/test_splits](../../../tests/unit/roboframework/backtest/test_splits.py) | [6. 검증 구간](#6-검증-구간): 20%와 간격, 분기마다 바뀌는 경계, 워크포워드, 짧은 기간 |

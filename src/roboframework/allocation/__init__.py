@@ -12,6 +12,7 @@ from .kis_costs import (
     KrxBoard,
     boards_from,
     sell_tax_rates,
+    stock_sell_tax_rate,
 )
 
 __all__ = [
@@ -27,4 +28,5 @@ __all__ = [
     "allocate",
     "boards_from",
     "sell_tax_rates",
+    "stock_sell_tax_rate",
 ]

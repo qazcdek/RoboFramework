@@ -12,7 +12,7 @@ from itertools import pairwise
 from types import MappingProxyType
 from typing import Any
 
-from roboframework.allocation import CostModel, RateCostModel, ZeroCostModel
+from roboframework.allocation import CostModel, KisCostModel, RateCostModel, ZeroCostModel
 from roboframework.market import Currency, Instrument
 from roboframework.models import (
     AllocationDecision,
@@ -706,6 +706,9 @@ def _trade_costs(model: CostModel) -> TradeCosts:
         )
     if isinstance(model, ZeroCostModel):
         return TradeCosts(buy=0.0, sell=0.0)
+    if isinstance(model, KisCostModel):
+        buy, sell = model.trade_rates()
+        return TradeCosts(buy=float(buy), sell=float(sell))
     raise ValueError(f"give costs for the cost model {type(model).__name__}")
 
 
