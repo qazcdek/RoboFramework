@@ -29,15 +29,15 @@ evaluator_model = ""
 slots = 6
 
 [team.roles.engine]
-description = "엔진 패키지 루트와 Python 프로젝트 설정, 엔진 설계 문서, Rust 확장 모듈(rust/)과 그 빌드"
-paths = ["src/roboframework/__init__.py", "tests/unit/roboframework/test_package.py", "tests/conftest.py", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine*.md", "rust/**", "src/roboframework/_native*", "tests/unit/roboframework/native/**", "knowledge/semantic/design/Native*.md"]
-read = ["knowledge/semantic/design/*.md", "src/roboframework/**", "tests/unit/roboframework/**"]
+description = "엔진 패키지 루트와 Python 프로젝트 설정, 엔진 설계 문서, Rust 확장 모듈(rust/)과 그 빌드, 위험 관리(안전장치)·주문 구성 요소·키 보관(M3)"
+paths = ["src/roboframework/__init__.py", "tests/unit/roboframework/test_package.py", "tests/conftest.py", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine*.md", "rust/**", "src/roboframework/_native*", "tests/unit/roboframework/native/**", "knowledge/semantic/design/Native*.md", "src/roboframework/risk/**", "src/roboframework/trading/**", "src/roboframework/secrets/**", "tests/unit/roboframework/risk/**", "tests/unit/roboframework/trading/**", "tests/unit/roboframework/secrets/**"]
+read = ["knowledge/semantic/design/*.md", "src/roboframework/**", "tests/unit/roboframework/**", "reference/api/**", "reference/research/**"]
 model = ""
 slot = "worker-1"
 
 [team.roles.connectors]
-description = "LLM, 증권사, 시장 데이터의 추상 클래스와 공통 시장 타입, 그 단위 테스트와 설계 문서"
-paths = ["src/roboframework/market.py", "src/roboframework/llm/**", "src/roboframework/broker/**", "src/roboframework/marketdata/**", "tests/unit/roboframework/test_market.py", "tests/unit/roboframework/llm/**", "tests/unit/roboframework/broker/**", "tests/unit/roboframework/marketdata/**", "knowledge/semantic/design/Connectors.md"]
+description = "LLM, 증권사, 시장 데이터의 추상 클래스와 공통 시장 타입, 알림(텔레그램)과 회원 계정(Supabase) 연결, 그 단위 테스트와 설계 문서"
+paths = ["src/roboframework/market.py", "src/roboframework/llm/**", "src/roboframework/broker/**", "src/roboframework/marketdata/**", "tests/unit/roboframework/test_market.py", "tests/unit/roboframework/llm/**", "tests/unit/roboframework/broker/**", "tests/unit/roboframework/marketdata/**", "knowledge/semantic/design/Connectors.md", "src/roboframework/notify/**", "src/roboframework/accounts/**", "tests/unit/roboframework/notify/**", "tests/unit/roboframework/accounts/**"]
 read = ["src/roboframework/__init__.py", "pyproject.toml", "knowledge/semantic/design/Engine.md", "reference/api/**", "reference/research/**"]
 model = ""
 slot = "worker-3"
