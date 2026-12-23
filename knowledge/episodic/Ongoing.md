@@ -43,3 +43,23 @@
 ### 변경 파일
 - 없음
 
+## M3-T4 주문 구성 요소와 재시작 때 잔고·미체결 주문 맞추기
+
+- 시작일: 2026-12-24
+- 근거 문서: [연결 설계](../semantic/design/Connectors.md) 5절, [위험 관리 설계](../semantic/design/EngineRisk.md), [자금 배분 설계](../semantic/design/Allocation.md)
+- 참고 자료: `reference/api/kis/API목록.csv`, `reference/api/kis/호출유량안내.md`
+- 관련 이슈: 없음
+
+### 계획
+- connectors가 한국투자증권 모의투자 `BrokerClient` 구현(모의 주소와 `VTTC…` 거래 코드만, 실전 주소로는 주문할 수 없게)을 만들고, engine이 주문 구성 요소(목표 비중 → 자금 배분 → 위험 관리 → 주문, 주문 기록, 재시작 때 `snapshot()`으로 맞춰 보기)를 만든다. 둘의 계약은 기존 `BrokerClient`다.
+- 실제 모의투자 호출 확인은 작업자가 `.env`를 읽지 못하므로 리드가 한다(S43: 모의투자 키로만).
+
+### 진행 기록
+- 2026-12-24: connectors와 engine에 맡겼다(E835).
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- 없음
+

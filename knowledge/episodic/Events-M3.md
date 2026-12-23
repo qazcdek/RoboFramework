@@ -42,3 +42,11 @@
   - 날짜: 2026-12-24
   - 작업: M3-T2
   - 주체: 리드 → engine
+- E834 보고: engine이 M3-T2 키 암호화 보관 `roboframework.secrets`를 만들었다(EngineSecrets.md, 값마다 AES-256-GCM·키 이름을 연관 데이터로, 열쇠 파일 `~/.config/roboframework/secrets.key`(600)와 저장 파일 `~/.local/share/roboframework/secrets.json`, `set|list|delete|import-env` 명령, `get_secret(name)`은 저장 파일 → 환경 변수 순, `cryptography` 의존성). 테스트 42개, `projinit check` 통과. 잠정 결정 4개(열쇠 파일 방식, 경로, 옮길 이름 규칙, 의존성)를 올렸고 서비스·Docker에 붙이는 일은 infra 몫이다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T2
+  - 주체: engine → 리드
+- E835 맡김: M3-T4를 나눠 한국투자증권 모의투자 `BrokerClient` 구현을 connectors에, 주문 구성 요소와 재시작 때 맞춰 보기를 engine에 맡겼다(모의투자 키가 `.env`에 들어옴).
+  - 날짜: 2026-12-24
+  - 작업: M3-T4
+  - 주체: 리드 → connectors, engine
