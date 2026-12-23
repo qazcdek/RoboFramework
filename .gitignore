@@ -5,3 +5,7 @@ __pycache__/
 .pytest_cache/
 dist/
 out/
+.DS_Store
+.env
+.env.*
+!.env.example

@@ -3,12 +3,13 @@
 @doc: knowledge/semantic/design/Models.md#4-입출력-값
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from types import MappingProxyType
 
+from roboframework.features import FeatureValue, FloatSequence
 from roboframework.market import Currency, Instrument, require_aware, require_decimal
 
 from ._checks import require_name, require_real
@@ -26,23 +27,32 @@ def _require_instrument(value: object, name: str) -> Instrument:
     return value
 
 
+def _to_feature(value: object, name: str) -> FeatureValue:
+    """숫자 하나는 float로, 숫자의 묶음은 읽기 전용 묶음으로 바꾼다."""
+    if isinstance(value, FloatSequence):
+        return value
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return FloatSequence([require_real(item, name) for item in value])
+    return require_real(value, name)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Observation:
-    """한 시각의 종목별 통계량 묶음.
+    """한 시각의 종목별 통계량 묶음. 값은 숫자 하나이거나 여러 날의 흐름이다.
 
     @doc: knowledge/semantic/design/Models.md#4-입출력-값
     """
 
     as_of: datetime
-    features: Mapping[Instrument, Mapping[str, float]]
+    features: Mapping[Instrument, Mapping[str, FeatureValue]]
 
     def __post_init__(self) -> None:
         require_aware(self.as_of, "as_of")
-        copied: dict[Instrument, Mapping[str, float]] = {}
+        copied: dict[Instrument, Mapping[str, FeatureValue]] = {}
         for instrument, values in _require_mapping(self.features, "features").items():
             _require_instrument(instrument, "features")
             row = {
-                require_name(feature, "feature name"): require_real(value, f"feature {feature}")
+                require_name(feature, "feature name"): _to_feature(value, f"feature {feature}")
                 for feature, value in _require_mapping(values, "feature values").items()
             }
             copied[instrument] = MappingProxyType(row)

@@ -1,0 +1,216 @@
+"""수집 서비스의 일정: 수집마다 때를 알아내고 한 번에 하나씩 부른다.
+
+@doc: knowledge/semantic/design/Deploy.md#8-수집-서비스
+"""
+
+import logging
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from datetime import UTC, datetime, time, timedelta
+
+from roboframework.collector import CollectionStopped
+from roboframework.market import Market, require_aware
+from roboframework.services.collection_settings import CollectionJob
+from roboframework.services.collection_state import CollectionState
+from roboframework.services.runner import LOGGER_NAME, error_place
+
+_LOG = logging.getLogger(LOGGER_NAME)
+_KST = Market.KR.timezone
+RETRY_INTERVAL = timedelta(hours=2)
+# 아직 묻지 않은 것이 남은 채 멈춘 수집을 다시 할 때까지의 시간. 12시부터 잠깐만 켜 두는 날을 위해 짧다.
+SOON_RETRY_INTERVAL = timedelta(minutes=5)
+# 잠든 컴퓨터가 깨어났을 때 오래 기다리지 않도록 시계를 다시 보는 간격.
+MAX_WAIT = timedelta(seconds=60)
+
+# 2026-12-17에 서버의 파일이 10:55에 바뀐 것을 보고 정했다. 더 일찍 받으면 전날 것이 남는다.
+MASTER_FILES_TIME = time(12)
+# 그날의 마스터 파일이 바뀐 뒤여야 그날 상장된 ETF가 목록에 있다.
+ETF_COMPONENTS_TIME = time(12)
+# 막힌 네트워크에서 8분쯤 걸려도 자정 전에 끝나는 시각.
+SAME_DAY_LAST_TRY = time(23, 30)
+# 지나간 날을 되살릴 수 없어 그날만 받는 수집.
+_SAME_DAY_TIMES = {
+    CollectionJob.MASTER_FILES: MASTER_FILES_TIME,
+    CollectionJob.ETF_COMPONENTS: ETF_COMPONENTS_TIME,
+}
+_WEEKDAY_TIMES = {
+    CollectionJob.DAILY_BARS: time(13),
+    CollectionJob.MINUTE_BARS: time(20, 30),
+}
+
+JOB_LABELS = {
+    CollectionJob.MASTER_FILES: "테마·업종 파일",
+    CollectionJob.ETF_COMPONENTS: "ETF 구성",
+    CollectionJob.DAILY_BARS: "일봉",
+    CollectionJob.MINUTE_BARS: "1분봉",
+}
+
+
+class CollectionInterrupted(BaseException):
+    """종료하거나 급한 수집에 자리를 내주려고 하던 수집을 끊는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+
+
+class RetrySoon(Exception):
+    """수집이 멈췄지만 아직 묻지 않은 것이 남아 곧 다시 한다. problem은 끝내지 못한 까닭이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+
+    def __init__(self, problem: str) -> None:
+        super().__init__(problem)
+        self.problem = problem
+
+
+class BreakPoint:
+    """수집을 끊어도 되는 곳. 요청을 보내기 전과 다시 시도하기를 기다릴 때 부른다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+
+    def __init__(self, stop: threading.Event) -> None:
+        self.stop = stop
+        self.must_yield: Callable[[], bool] = lambda: False
+
+    def check(self) -> None:
+        """끊어야 하면 CollectionInterrupted를 낸다."""
+        if self.stop.is_set() or self.must_yield():
+            raise CollectionInterrupted
+
+    def sleep(self, seconds: float) -> None:
+        """seconds초를 기다린다. 종료 신호가 오면 바로 끊는다."""
+        self.check()
+        self.stop.wait(seconds)
+        self.check()
+
+
+def latest_slot(job: CollectionJob, now: datetime) -> datetime | None:
+    """now까지 온 가장 늦은 예정 시각을 돌려준다. 그날만 받는 수집은 오늘 것만 본다.
+
+    @doc: knowledge/semantic/design/Deploy.md#82-때
+    """
+    local = require_aware(now, "now").astimezone(_KST)
+    day = local.date()
+    if job in _SAME_DAY_TIMES:
+        slot = datetime.combine(day, _SAME_DAY_TIMES[job], _KST)
+        return slot if slot <= local else None
+    at = _WEEKDAY_TIMES[job]
+    if local.time() < at:
+        day -= timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return datetime.combine(day, at, _KST)
+
+
+class CollectionLoop:
+    """할 때가 된 수집을 차례대로 하나씩 한다. 실패는 그 수집만 미룬다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+
+    def __init__(
+        self,
+        jobs: Mapping[CollectionJob, Callable[[], str | None]],
+        state: CollectionState,
+        break_point: BreakPoint,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._jobs = {job: jobs[job] for job in CollectionJob if job in jobs}
+        self._state = state
+        self._break_point = break_point
+        self._clock = clock if clock is not None else lambda: datetime.now(UTC)
+        # 다시 켜면 바로 해 보도록 파일에서 읽지 않고 기억만 한다.
+        self._waiting: dict[CollectionJob, tuple[datetime, datetime]] = {}
+
+    def run(self) -> None:
+        """종료할 때까지 수집한다."""
+        stop = self._break_point.stop
+        while not stop.is_set():
+            due = ((job, self._due_slot(job)) for job in self._jobs)
+            job, slot = next(((job, slot) for job, slot in due if slot is not None), (None, None))
+            if job is None:
+                stop.wait(MAX_WAIT.total_seconds())
+            else:
+                self._run_job(job, slot)
+
+    def _due_slot(self, job: CollectionJob) -> datetime | None:
+        """지금 해야 할 예정 시각. 할 때가 아니면 None이다."""
+        now = self._clock()
+        slot = latest_slot(job, now)
+        if slot is None:
+            return None
+        completed = self._state.job(job).completed_slot
+        # 지금보다 늦은 예정 시각은 시계가 틀렸을 때 적힌 것이다.
+        if completed is not None and slot <= completed <= now:
+            return None
+        tried_slot, retry_at = self._waiting.get(job, (None, now))
+        is_waiting = tried_slot == slot and now < retry_at <= now + RETRY_INTERVAL
+        return None if is_waiting else slot
+
+    def _yield_rule(self, job: CollectionJob, slot: datetime) -> Callable[[], bool]:
+        if job is CollectionJob.ETF_COMPONENTS:
+            # 자정에는 수집기가 받은 것을 저장하고 끝낸다. 여기서 끊으면 그것을 잃는다.
+            return lambda: False
+        if job is CollectionJob.MASTER_FILES:
+            # 자정을 넘겨 받으면 새 날의 파일로 너무 일찍 남는다.
+            return lambda: latest_slot(job, self._clock()) != slot
+        urgent = [item for item in _SAME_DAY_TIMES if item in self._jobs]
+        return lambda: any(self._due_slot(item) is not None for item in urgent)
+
+    def _run_job(self, job: CollectionJob, slot: datetime) -> None:
+        label = JOB_LABELS[job]
+        started = self._clock()
+        state = self._state.job(job)
+        state = replace(
+            state, first_attempt_at=state.first_attempt_at or started, last_attempt_at=started
+        )
+        self._state.put(job, state)
+        self._break_point.must_yield = self._yield_rule(job, slot)
+        _LOG.info("%s 수집을 시작한다.", label)
+        interval = RETRY_INTERVAL
+        try:
+            problem = self._jobs[job]()
+        except CollectionInterrupted:
+            _LOG.info("%s 수집을 끊었다. 다음에 이어서 받는다.", label)
+            return
+        except RetrySoon as soon:
+            problem, interval = soon.problem, SOON_RETRY_INTERVAL
+        except CollectionStopped as stopped:
+            problem = f"{stopped.record.collector} {stopped.reason}"
+        except Exception as error:
+            # 예외의 글에는 키가 있을 수 있다.
+            problem = f"{type(error).__name__} ({error_place(error)})"
+            _LOG.error("%s 수집에서 예상하지 못한 오류가 났다: %s", label, problem)
+        finally:
+            self._break_point.must_yield = lambda: False
+        now = self._clock()
+        if problem is None:
+            self._waiting.pop(job, None)
+            done = replace(
+                state, last_success_at=now, completed_slot=slot, problem=None, retry_at=None
+            )
+            self._state.put(job, done)
+            _LOG.info("%s 수집을 마쳤다.", label)
+            return
+        retry_at = _retry_at(job, now, interval)
+        self._waiting[job] = (slot, retry_at)
+        self._state.put(job, replace(state, problem=problem, retry_at=retry_at))
+        _LOG.warning(
+            "%s 수집을 끝내지 못했다: %s. %s 뒤에 다시 한다.",
+            label,
+            problem,
+            retry_at.astimezone(_KST).strftime("%Y-%m-%d %H:%M"),
+        )
+
+
+def _retry_at(job: CollectionJob, now: datetime, interval: timedelta) -> datetime:
+    retry_at = now + interval
+    if job not in _SAME_DAY_TIMES:
+        return retry_at
+    # 그날이 지나면 되살릴 수 없으므로 자정 전에 한 번 더 해 본다.
+    last_try = datetime.combine(now.astimezone(_KST).date(), SAME_DAY_LAST_TRY, _KST)
+    return min(retry_at, last_try) if now < last_try else retry_at

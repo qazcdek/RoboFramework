@@ -3,6 +3,9 @@
 @doc: knowledge/semantic/design/Connectors.md#7-테스트
 """
 
+import copy
+import dataclasses
+import pickle
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -134,6 +137,91 @@ def test_stock_instrument_is_hashable_identity() -> None:
     assert {SAMSUNG: 1}[same] == 1
     assert SAMSUNG.currency is Currency.KRW
     assert not SAMSUNG.asset_class.is_derivative
+
+
+def _field_tuple_hash(instrument: Instrument) -> int:
+    return hash(tuple(getattr(instrument, f.name) for f in dataclasses.fields(instrument)))
+
+
+def test_instrument_hash_is_cached_with_dataclass_value() -> None:
+    """해시는 데이터클래스의 필드 튜플 해시와 같고, 같은 값이면 같으며, 한 번 세어 둔다.
+
+    @doc: knowledge/semantic/design/Connectors.md#33-종목
+    """
+    first = Instrument(market=Market.KR, symbol="005930", asset_class=AssetClass.STOCK)
+    second = Instrument(market=Market.KR, symbol="005930", asset_class=AssetClass.STOCK)
+    assert first is not second
+    assert hash(first) == hash(second) == _field_tuple_hash(first)
+    assert hash(first) == hash(first)
+    assert [f.name for f in dataclasses.fields(first)] == [
+        "market",
+        "symbol",
+        "asset_class",
+        "underlying",
+        "expiry",
+        "strike",
+        "right",
+        "multiplier",
+    ]
+    assert "_hash_value" not in repr(first)
+    assert "_hash_value" not in dataclasses.asdict(first)
+
+
+def test_instrument_hash_cache_cannot_be_assigned() -> None:
+    """얼린 종목은 필드도 세어 둔 해시도 보통의 대입으로 바꿀 수 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#33-종목
+    """
+    instrument = Instrument(market=Market.KR, symbol="005930", asset_class=AssetClass.STOCK)
+    expected = hash(instrument)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        instrument.symbol = "000660"  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        instrument._hash_value = 1  # type: ignore[misc]
+    assert hash(instrument) == expected
+
+
+def test_instrument_hash_survives_pickle_and_copy() -> None:
+    """pickle과 복사는 필드만 옮기고 해시는 받는 쪽에서 다시 센다.
+
+    @doc: knowledge/semantic/design/Connectors.md#33-종목
+    """
+    option = Instrument(
+        market=Market.KR,
+        symbol="201W1340",
+        asset_class=AssetClass.OPTION,
+        underlying="KOSPI200",
+        expiry=date(2024, 1, 11),
+        strike=Decimal("340"),
+        right=OptionRight.CALL,
+        multiplier=Decimal(250000),
+    )
+    expected = hash(option)
+    assert option.__getstate__() == [getattr(option, f.name) for f in dataclasses.fields(option)]
+    for restored in (
+        pickle.loads(pickle.dumps(option)),
+        copy.copy(option),
+        copy.deepcopy(option),
+    ):
+        assert restored == option
+        assert hash(restored) == expected
+        assert {option: 1}[restored] == 1
+
+
+def test_instrument_replace_gets_new_hash() -> None:
+    """dataclasses.replace로 만든 종목은 바뀐 값의 해시를 새로 센다.
+
+    @doc: knowledge/semantic/design/Connectors.md#33-종목
+    """
+    original = Instrument(market=Market.KR, symbol="005930", asset_class=AssetClass.STOCK)
+    hash(original)
+    changed = dataclasses.replace(original, symbol="000660")
+    assert changed != original
+    assert hash(changed) == _field_tuple_hash(changed)
+    assert hash(changed) != hash(original)
+    same = dataclasses.replace(original)
+    assert same == original
+    assert hash(same) == hash(original)
 
 
 def test_option_and_future_instruments() -> None:

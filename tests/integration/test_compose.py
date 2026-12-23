@@ -1,4 +1,7 @@
-"""학습·추론 Compose 구성의 컨테이너 통합 테스트.
+"""Compose 구성 셋과 이미지 둘의 컨테이너 통합 테스트.
+
+이미지는 시험용 태그(`:it`)로 만들고 Compose 프로젝트는 시험용 이름으로 띄워, 사용자가 띄운 구성과
+그 이미지를 건드리지 않는다.
 
 @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
 """
@@ -15,16 +18,27 @@ from typing import Any
 
 import pytest
 
-COMPOSE_FILE = Path(__file__).resolve().parents[2] / "deploy" / "compose.yaml"
+DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
+COMPOSE_FILE = DEPLOY / "compose.yaml"
+COLLECTION_FILE = DEPLOY / "compose.collection.yaml"
+EXPERIMENTS_FILE = DEPLOY / "compose.experiments.yaml"
+HOMEWORK_FILE = DEPLOY / "compose.homework.yaml"
 SERVICES = ("training", "inference")
 NON_ROOT_USER = "10001:10001"
 HEARTBEAT_INTERVAL = "1"
-COMMAND_TIMEOUT = 600
+COMMAND_TIMEOUT = 1800
 RESTART_TIMEOUT = 60.0
+TEST_IMAGES = {
+    "ROBOFRAMEWORK_GPU_IMAGE": "roboframework-gpu:it",
+    "ROBOFRAMEWORK_COLLECTION_IMAGE": "roboframework-collection:it",
+}
+GPU_REQUEST = [{"driver": "nvidia", "count": -1, "capabilities": ["gpu"]}]
 
 
-def run_docker(*args: str, env: dict[str, str] | None = None, check: bool = True) -> str:
-    """`docker` 명령을 실행하고 표준 출력을 돌려준다. 실패하면 표준 오류를 담아 테스트를 실패시킨다.
+def run_docker(
+    *args: str, env: dict[str, str] | None = None, check: bool = True
+) -> subprocess.CompletedProcess[str]:
+    """`docker` 명령을 실행한다. check면 실패할 때 표준 오류를 담아 테스트를 실패시킨다.
 
     @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
     """
@@ -35,7 +49,7 @@ def run_docker(*args: str, env: dict[str, str] | None = None, check: bool = True
         [docker, *args],
         capture_output=True,
         text=True,
-        env=env,
+        env={**os.environ, **TEST_IMAGES, **(env or {})},
         timeout=COMMAND_TIMEOUT,
         check=False,
     )
@@ -44,7 +58,29 @@ def run_docker(*args: str, env: dict[str, str] | None = None, check: bool = True
             f"docker {' '.join(args)} exited {result.returncode}\n"
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
-    return result.stdout
+    return result
+
+
+def compose_config(file: Path, env: dict[str, str] | None = None) -> dict[str, Any]:
+    """`docker compose config`가 해석한 서비스들.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    output = run_docker("compose", "-f", str(file), "config", "--format", "json", env=env).stdout
+    return json.loads(output)["services"]
+
+
+def _folders(tmp_path: Path) -> dict[str, str]:
+    """수집과 실험이 요구하는 폴더와 키. 키는 가짜다."""
+    folders = {}
+    for name in ("data", "experiments", "journal"):
+        (tmp_path / name).mkdir(exist_ok=True)
+        folders[f"ROBOFRAMEWORK_{name.upper()}_DIR"] = str(tmp_path / name)
+    return {**folders, "KIS_APP_KEY": "test-key", "KIS_APP_SECRET": "test-secret"}
+
+
+def _host_user() -> str:
+    return f"{os.getuid()}:{os.getgid()}"
 
 
 class ComposeProject:
@@ -53,30 +89,35 @@ class ComposeProject:
     @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
     """
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, file: Path, name: str, env: dict[str, str] | None = None) -> None:
+        self.file = file
         self.name = name
-        self.env = {**os.environ, "ROBOFRAMEWORK_HEARTBEAT_INTERVAL": HEARTBEAT_INTERVAL}
+        self.env = {"ROBOFRAMEWORK_HEARTBEAT_INTERVAL": HEARTBEAT_INTERVAL, **(env or {})}
 
-    def compose(self, *args: str, check: bool = True) -> str:
+    def compose(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         """이 프로젝트에 `docker compose` 명령을 실행한다."""
         return run_docker(
-            "compose", "-f", str(COMPOSE_FILE), "-p", self.name, *args, env=self.env, check=check
+            "compose", "-f", str(self.file), "-p", self.name, *args, env=self.env, check=check
         )
 
     def inspect(self, service: str) -> dict[str, Any]:
         """서비스 컨테이너의 `docker inspect` 결과를 돌려준다."""
-        container_id = self.compose("ps", "--all", "--quiet", service).strip()
+        container_id = self.compose("ps", "--all", "--quiet", service).stdout.strip()
         assert container_id, f"no container for service {service}"
-        return json.loads(run_docker("inspect", container_id))[0]
+        return json.loads(run_docker("inspect", container_id).stdout)[0]
+
+
+def _project_name() -> str:
+    return f"roboframework-it-{uuid.uuid4().hex[:8]}"
 
 
 @pytest.fixture(scope="module")
 def compose_project() -> Iterator[ComposeProject]:
-    """이미지를 만들고 두 서비스를 healthy까지 띄운 뒤, 끝나면 컨테이너와 네트워크를 지운다.
+    """GPU 이미지를 만들고 두 서비스를 healthy까지 띄운 뒤, 끝나면 컨테이너와 네트워크를 지운다.
 
     @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
     """
-    project = ComposeProject(f"roboframework-it-{uuid.uuid4().hex[:8]}")
+    project = ComposeProject(COMPOSE_FILE, _project_name())
     try:
         project.compose("up", "--build", "--detach", "--wait", "--wait-timeout", "180")
         yield project
@@ -89,24 +130,174 @@ def _is_healthy(container: dict[str, Any]) -> bool:
     return state["Running"] and state.get("Health", {}).get("Status") == "healthy"
 
 
-def test_compose_config_has_no_keys_gpu_or_ports() -> None:
-    """4절: 키·GPU·포트 없이 재시작 정책과 root가 아닌 사용자로 구성된다.
+def _volumes(service: dict[str, Any]) -> dict[str, tuple[str, bool]]:
+    return {
+        item["target"]: (item["source"], bool(item.get("read_only", False)))
+        for item in service["volumes"]
+    }
 
-    @doc: knowledge/semantic/design/Deploy.md#4-compose-구성
+
+def test_engine_config_requests_the_gpu_without_keys_or_ports() -> None:
+    """4절: 학습·추론은 GPU 이미지로 GPU를 요청하고, 키·포트·볼륨 없이 CPU로 가지 않게 둔다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
     """
-    config = json.loads(run_docker("compose", "-f", str(COMPOSE_FILE), "config", "--format", "json"))
+    services = compose_config(COMPOSE_FILE)
 
-    assert set(config["services"]) == set(SERVICES)
-    for name, service in config["services"].items():
+    assert set(services) == set(SERVICES)
+    for name, service in services.items():
         assert service["command"] == ["run", name]
+        assert service["build"]["target"] == "gpu"
+        assert service["image"] == TEST_IMAGES["ROBOFRAMEWORK_GPU_IMAGE"]
         assert service["restart"] == "unless-stopped"
         assert service["init"] is True
         assert service["user"] == NON_ROOT_USER
-        assert set(service.get("environment", {})) == {"ROBOFRAMEWORK_HEARTBEAT_INTERVAL"}
-        for absent in ("env_file", "secrets", "ports", "volumes", "deploy", "devices"):
+        assert service["read_only"] is True
+        assert service["environment"] == {
+            "ROBOFRAMEWORK_HEARTBEAT_INTERVAL": "10",
+            "ROBOFRAMEWORK_DEVICE": "cuda",
+        }
+        assert service["deploy"]["resources"]["reservations"]["devices"] == GPU_REQUEST
+        for absent in ("env_file", "secrets", "ports", "volumes", "devices"):
             assert absent not in service, f"{name} must not have {absent}"
 
 
+def test_collection_config_uses_the_small_image_without_gpu(tmp_path: Path) -> None:
+    """4.1절: 수집은 작은 이미지로 GPU를 요청하지 않고, 데이터 폴더와 키를 받으며 다시 켜도 뜬다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = _folders(tmp_path)
+    services = compose_config(COLLECTION_FILE, env)
+
+    assert set(services) == {"collection"}
+    service = services["collection"]
+    assert service["build"]["target"] == "collection"
+    assert service["image"] == TEST_IMAGES["ROBOFRAMEWORK_COLLECTION_IMAGE"]
+    assert service["command"] == ["run", "collection"]
+    assert service["user"] == NON_ROOT_USER
+    assert service["read_only"] is True
+    assert service["restart"] == "unless-stopped"
+    assert "deploy" not in service and "devices" not in service
+    assert service["environment"]["ROBOFRAMEWORK_DATA_DIR"] == "/data"
+    assert service["environment"]["KIS_APP_KEY"] == "test-key"
+    assert "ROBOFRAMEWORK_DEVICE" not in service["environment"]
+    assert _volumes(service) == {"/data": (env["ROBOFRAMEWORK_DATA_DIR"], False)}
+
+    user = _host_user()
+    owned = compose_config(COLLECTION_FILE, {**env, "ROBOFRAMEWORK_COLLECTION_USER": user})
+    assert owned["collection"]["user"] == user
+
+
+def test_experiments_config_mounts_data_read_only_and_journal_writable(tmp_path: Path) -> None:
+    """4.2절: 실험은 GPU 이미지로 GPU를 요청하고, 데이터와 실험 파일은 읽기 전용, 시도 기록은 쓰기다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {**_folders(tmp_path), "ROBOFRAMEWORK_COLLECTION_USER": _host_user()}
+    service = compose_config(EXPERIMENTS_FILE, env)["experiments"]
+
+    assert service["build"]["target"] == "gpu"
+    assert service["entrypoint"] == ["python", "-m", "roboframework.experiments"]
+    assert service["restart"] == "no"
+    assert service["user"] == _host_user()
+    assert service["environment"] == {"ROBOFRAMEWORK_DEVICE": "cuda"}
+    assert service["deploy"]["resources"]["reservations"]["devices"] == GPU_REQUEST
+    assert _volumes(service) == {
+        "/data": (env["ROBOFRAMEWORK_DATA_DIR"], True),
+        "/experiments": (env["ROBOFRAMEWORK_EXPERIMENTS_DIR"], True),
+        "/journal": (env["ROBOFRAMEWORK_JOURNAL_DIR"], False),
+    }
+
+
+def test_homework_config_writes_only_the_records(tmp_path: Path) -> None:
+    """숙제는 GPU 이미지로 다시 켜도 이어지고, 데이터·연구 설정·실험 폴더는 읽기 전용, 기록만 쓰기다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {**_folders(tmp_path), "ROBOFRAMEWORK_COLLECTION_USER": _host_user()}
+    for name in ("screenings", "homework"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "research.json").write_text("{}")
+    env |= {
+        "ROBOFRAMEWORK_SCREENING_DIR": str(tmp_path / "screenings"),
+        "ROBOFRAMEWORK_HOMEWORK_DIR": str(tmp_path / "homework"),
+        "ROBOFRAMEWORK_RESEARCH_SETTINGS": str(tmp_path / "research.json"),
+    }
+    service = compose_config(HOMEWORK_FILE, env)["homework"]
+
+    assert service["build"]["target"] == "gpu"
+    assert service["command"] == ["run", "homework"]
+    assert service["restart"] == "unless-stopped"
+    assert service["user"] == _host_user()
+    assert service["read_only"] is True
+    assert service["deploy"]["resources"]["reservations"]["devices"] == GPU_REQUEST
+    experiments = env["ROBOFRAMEWORK_EXPERIMENTS_DIR"]
+    assert _volumes(service) == {
+        "/data": (env["ROBOFRAMEWORK_DATA_DIR"], True),
+        "/research_settings.json": (env["ROBOFRAMEWORK_RESEARCH_SETTINGS"], True),
+        experiments: (experiments, True),
+        "/journal": (env["ROBOFRAMEWORK_JOURNAL_DIR"], False),
+        "/screenings": (env["ROBOFRAMEWORK_SCREENING_DIR"], False),
+        "/homework": (env["ROBOFRAMEWORK_HOMEWORK_DIR"], False),
+    }
+    assert not any("KIS" in name for name in service["environment"])
+    assert service["environment"]["ROBOFRAMEWORK_HOMEWORK_DIR"] == "/homework"
+
+
+def test_collection_image_runs_without_gpu_or_training_libraries(tmp_path: Path) -> None:
+    """수집 이미지는 GPU 없이 뜨고 상태를 보이며, PyTorch와 XGBoost가 없다. 서버는 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {**_folders(tmp_path), "ROBOFRAMEWORK_COLLECTION_USER": _host_user()}
+    project = ComposeProject(COLLECTION_FILE, _project_name(), env)
+    try:
+        project.compose("build")
+        status = project.compose("run", "--rm", "collection", "status")
+        assert "꺼져 있음" in status.stdout
+        for library in ("torch", "xgboost"):
+            found = project.compose(
+                "run", "--rm", "--entrypoint", "python", "collection", "-c", f"import {library}",
+                check=False,
+            )
+            assert found.returncode != 0
+            assert "ModuleNotFoundError" in found.stderr
+    finally:
+        project.compose("down", "--remove-orphans", "--timeout", "10", check=False)
+
+
+@pytest.mark.parametrize(
+    ("file", "service", "image"),
+    [
+        (COLLECTION_FILE, "collection", "ROBOFRAMEWORK_COLLECTION_IMAGE"),
+        (COMPOSE_FILE, "training", "ROBOFRAMEWORK_GPU_IMAGE"),
+    ],
+)
+def test_images_carry_the_built_rust_extension_without_rust(
+    tmp_path: Path, file: Path, service: str, image: str
+) -> None:
+    """두 이미지 모두 Rust 확장 모듈을 쓰고(NATIVE가 참), 실행 단계에는 Rust와 C 링커가 없다.
+
+    GPU 없이 돌리도록 Compose로 이미지만 만들고 docker run으로 확인한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    project = ComposeProject(file, _project_name(), _folders(tmp_path))
+    project.compose("build", service)
+    script = (
+        "import shutil, roboframework._native as n; "
+        "print(n.NATIVE, [shutil.which(t) for t in ('cargo', 'rustc', 'cc', 'gcc')])"
+    )
+
+    found = run_docker(
+        "run", "--rm", "--entrypoint", "python", TEST_IMAGES[image], "-W", "error", "-c", script
+    )
+
+    assert found.stdout.strip() == "True [None, None, None, None]"
+
+
+@pytest.mark.gpu
 def test_services_run_healthy_as_non_root(compose_project: ComposeProject) -> None:
     """두 서비스가 root가 아닌 사용자로 healthy가 되고 시작 로그를 남긴다.
 
@@ -117,12 +308,67 @@ def test_services_run_healthy_as_non_root(compose_project: ComposeProject) -> No
 
         assert _is_healthy(container), container["State"]
         assert container["Config"]["User"] == NON_ROOT_USER
-        assert compose_project.compose("exec", "-T", service, "id", "-u").strip() == "10001"
-        logs = compose_project.compose("logs", "--no-color", service)
+        assert compose_project.compose("exec", "-T", service, "id", "-u").stdout.strip() == "10001"
+        logs = compose_project.compose("logs", "--no-color", service).stdout
         assert f"{service} service started: idle" in logs
         assert f"{service} service alive" in logs
 
 
+@pytest.mark.gpu
+def test_libraries_use_the_gpu_in_the_container(compose_project: ComposeProject) -> None:
+    """6.1절: 학습 컨테이너 안에서 PyTorch와 XGBoost가 모두 GPU로 계산한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    found = compose_project.compose("exec", "-T", "training", "python", "-m",
+                                    "roboframework.services", "gpu-check", "--json")
+
+    result = json.loads(found.stdout)
+    assert result["usable"] is True, result
+    assert [item["library"] for item in result["checks"]] == ["PyTorch", "XGBoost"]
+
+
+@pytest.mark.gpu
+def test_gpu_check_fails_loudly_without_a_gpu() -> None:
+    """6.1절: GPU를 주지 않은 컨테이너에서는 CPU로 가지 않고 1로 끝나며 까닭을 쓴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    found = run_docker(
+        "run", "--rm", TEST_IMAGES["ROBOFRAMEWORK_GPU_IMAGE"], "gpu-check", check=False
+    )
+
+    assert found.returncode == 1
+    assert "GPU를 쓸 수 없다" in found.stdout
+    assert "CPU로 바꾸지 않았다" in found.stdout
+
+
+@pytest.mark.gpu
+def test_experiments_container_reads_data_and_writes_only_the_journal(tmp_path: Path) -> None:
+    """4.2절: 실험 컨테이너는 데이터와 실험 파일에 쓰지 못하고, 시도 기록에는 사용자의 파일로 쓴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {**_folders(tmp_path), "ROBOFRAMEWORK_COLLECTION_USER": _host_user()}
+    project = ComposeProject(EXPERIMENTS_FILE, _project_name(), env)
+    script = (
+        "touch /journal/written; "
+        "touch /data/x 2>/dev/null && echo data-writable; "
+        "touch /experiments/x 2>/dev/null && echo experiments-writable; "
+        "python -m roboframework.experiments --help >/dev/null && echo experiments-ok"
+    )
+    try:
+        found = project.compose("run", "--rm", "--entrypoint", "sh", "experiments", "-c", script)
+    finally:
+        project.compose("down", "--remove-orphans", "--timeout", "10", check=False)
+
+    assert found.stdout.split() == ["experiments-ok"]
+    written = tmp_path / "journal" / "written"
+    assert (written.stat().st_uid, written.stat().st_gid) == (os.getuid(), os.getgid())
+    assert list((tmp_path / "data").iterdir()) == []
+
+
+@pytest.mark.gpu
 def test_killed_service_process_is_restarted(compose_project: ComposeProject) -> None:
     """학습 서비스 프로세스를 죽이면 그 컨테이너만 다시 살아나 healthy가 된다.
 
@@ -149,7 +395,7 @@ def test_killed_service_process_is_restarted(compose_project: ComposeProject) ->
 
     assert training_after["Id"] == training_before["Id"]
     assert training_after["State"]["StartedAt"] != training_before["State"]["StartedAt"]
-    logs = compose_project.compose("logs", "--no-color", "training")
+    logs = compose_project.compose("logs", "--no-color", "training").stdout
     assert logs.count("training service started: idle") >= 2
 
     inference_after = compose_project.inspect("inference")

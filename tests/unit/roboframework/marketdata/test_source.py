@@ -19,6 +19,7 @@ from roboframework.market import (
     Market,
 )
 from roboframework.marketdata import (
+    FailureKind,
     InstrumentNotFoundError,
     MarketDataError,
     MarketDataSource,
@@ -206,8 +207,9 @@ def test_get_bars_rejects_wrong_result(bars: list[object]) -> None:
     """
     source = FakeSource()
     source.bars = bars
-    with pytest.raises(MarketDataError):
+    with pytest.raises(MarketDataError) as raised:
         source.get_bars(APPLE, BarInterval.MINUTE_1, OPEN, OPEN + timedelta(minutes=3))
+    assert raised.value.kind is FailureKind.MALFORMED
 
 
 def test_bar_times_compare_across_time_zones() -> None:
@@ -218,3 +220,30 @@ def test_bar_times_compare_across_time_zones() -> None:
     start = OPEN.astimezone(UTC)
     bars = FakeSource().get_bars(APPLE, BarInterval.MINUTE_1, start, start + timedelta(hours=1))
     assert len(bars) == 3
+
+
+def test_failures_carry_kind_and_code() -> None:
+    """주지 않은 종류는 UNKNOWN, 없는 종목은 INSTRUMENT이고, 종류와 코드는 바꿀 수 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#63-에러-종류
+    """
+    plain = MarketDataError("failed")
+    assert (plain.kind, plain.code, str(plain)) == (FailureKind.UNKNOWN, None, "failed")
+    limited = MarketDataError("slow down", kind=FailureKind.RATE_LIMIT, code="23")
+    assert (limited.kind, limited.code) == (FailureKind.RATE_LIMIT, "23")
+    assert InstrumentNotFoundError("X").kind is FailureKind.INSTRUMENT
+    assert UnsupportedRequestError("X").kind is FailureKind.UNKNOWN
+    with pytest.raises(AttributeError):
+        limited.kind = FailureKind.AUTH  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        limited.code = "22"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("arguments", [{"kind": "AUTH"}, {"code": 23}])
+def test_failures_reject_wrong_kind_and_code(arguments: dict[str, object]) -> None:
+    """종류가 FailureKind가 아니거나 코드가 문자열이 아니면 TypeError다.
+
+    @doc: knowledge/semantic/design/Connectors.md#63-에러-종류
+    """
+    with pytest.raises(TypeError):
+        MarketDataError("failed", **arguments)  # type: ignore[arg-type]

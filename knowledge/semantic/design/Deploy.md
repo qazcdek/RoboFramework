@@ -1,32 +1,56 @@
 # 컨테이너 배치 설계
 
-이 문서는 엔진의 학습과 추론을 서로 다른 컨테이너로 띄우는 Docker Compose 구성과, 각 컨테이너가 돌리는 서비스 실행기 `roboframework.services`의 상세 설계다. 이미지 빌드, Compose 서비스, 서비스 실행기의 동작, 테스트를 정한다. 엔진 패키지 전체의 구조는 [엔진 설계](Engine.md)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
+이 문서는 엔진의 학습, 추론, 수집, 실험을 서로 다른 컨테이너로 띄우는 Docker Compose 구성과, 각 컨테이너가 돌리는 서비스 실행기 `roboframework.services`의 상세 설계다. 이미지 빌드, Compose 서비스, 서비스 실행기의 동작, 컨테이너의 [GPU 확인](#61-gpu-확인), 시세를 날마다 받는 [수집 서비스](#8-수집-서비스), 새 컴퓨터를 확인하고 설치하는 [환경 확인](#9-환경-확인), [다른 컴퓨터로 옮기는 절차](#10-다른-컴퓨터로-옮기기), [확인하지 못한 것](#11-확인하지-못한-것과-ubuntu에서-확인하는-순서), 테스트를 정한다. 엔진 패키지 전체의 구조는 [엔진 설계](Engine.md)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
 ## 1. 범위
 
-- 학습 서비스와 추론 서비스를 각자의 컨테이너로 띄운다. 두 컨테이너는 같은 이미지를 쓰고 실행 인자만 다르다.
+- 설치, 실행, 개발을 모두 두 환경에서 한다(사용자 결정 E502): NVIDIA GPU가 있는 Ubuntu와 Mac. 개발과 모델 실험은 두 환경에서 모두 컨테이너 없이 된다. 컨테이너로는 수집을 두 환경에서, 학습·추론·실험을 NVIDIA GPU가 있는 Ubuntu에서 한다. Mac의 Docker는 NVIDIA GPU를 줄 수 없으므로 Mac에서 학습과 실험은 컨테이너 없이 한다.
+- 이미지는 둘이다([3절](#3-이미지)). 수집 이미지는 GPU와 학습 라이브러리가 없어 작고 GPU가 없는 컴퓨터에서도 뜬다. GPU 이미지는 `cnn`과 `trees` 묶음(CUDA판 PyTorch와 XGBoost)을 담고, 학습·추론·실험이 쓴다.
+- 학습 서비스와 추론 서비스를 각자의 컨테이너로 띄운다. 두 컨테이너는 GPU 이미지를 쓰고 실행 인자만 다르다. GPU를 요청하고, GPU를 쓸 수 없으면 CPU로 가지 않고 알린다.
 - 컨테이너의 프로세스가 죽으면 Docker의 재시작 정책이 컨테이너를 다시 띄운다. 엔진은 화면과 따로 계속 돌아야 하기 때문이다.
-- 지금 두 서비스는 실제 학습·추론을 하지 않는다. 살아 있음을 로그와 heartbeat 파일로 알리며 멈추라는 신호를 기다리기만 한다.
-- 만들지 않는 것: 컨테이너 사이의 통신과 작업 대기열(아직 정하지 않았다), GPU, 다른 구성 요소(API, 데이터 수집, 주문 등)의 컨테이너.
+- 수집 서비스는 테마·업종 파일, ETF 구성, 일봉, 1분봉을 날마다 받는다([8절](#8-수집-서비스)). 컨테이너로도, Docker 없이도 같은 명령으로 돈다.
+- 지금 학습과 추론 서비스는 실제 학습·추론을 하지 않는다. 살아 있음을 로그와 heartbeat 파일로 알리며 멈추라는 신호를 기다리기만 한다.
+- 만들지 않는 것: 컨테이너 사이의 통신과 작업 대기열(아직 정하지 않았다), 다른 구성 요소(API, 주문 등)의 컨테이너, Mac의 GPU를 쓰는 컨테이너.
 
 ## 2. 파일 구성
 
 | 파일 | 내용 |
 | --- | --- |
-| [deploy/Dockerfile](../../../deploy/Dockerfile) | 엔진 이미지. 3절 |
+| [deploy/Dockerfile](../../../deploy/Dockerfile) | 수집 이미지와 GPU 이미지. 3절 |
 | [deploy/compose.yaml](../../../deploy/compose.yaml) | 학습·추론 서비스의 Compose 구성. 4절 |
+| [deploy/compose.collection.yaml](../../../deploy/compose.collection.yaml) | 수집 서비스의 Compose 구성. 4.1절 |
+| [deploy/compose.experiments.yaml](../../../deploy/compose.experiments.yaml) | 실험 명령의 Compose 구성. 4.2절 |
+| [deploy/compose.homework.yaml](../../../deploy/compose.homework.yaml) | 숙제 서비스의 Compose 구성. 12.5절 |
+| [deploy/setup.sh](../../../deploy/setup.sh) | 새 컴퓨터의 환경 확인과 설치. 9절 |
 | [.dockerignore](../../../.dockerignore) | 빌드 컨텍스트에 넣을 파일 목록. 3절 |
 | [roboframework.services](../../../src/roboframework/services/__init__.py) | 서비스 실행기 패키지. 5절 |
+| [roboframework.services.gpu_check](../../../src/roboframework/services/gpu_check.py) | GPU 확인. 6.1절 |
+| [roboframework.services.homework](../../../src/roboframework/services/homework.py) | 숙제 서비스. 12절 |
 
 빌드 컨텍스트는 저장소 루트다. 그래서 `.dockerignore`는 저장소 루트에 둔다.
 
 ## 3. 이미지
 
-이미지는 다단계 빌드로 만든다. 빌드 단계에서 uv로 가상 환경을 만들고, 실행 단계에는 그 가상 환경만 복사한다. 실행 이미지에 uv와 소스 트리가 남지 않게 하기 위해서다.
+이미지는 둘이고 한 Dockerfile의 다른 단계(`--target`)다. 모두 다단계 빌드로 만든다. 빌드 단계에서 uv로 가상 환경을 만들고, 실행 단계에는 그 가상 환경만 복사한다. 실행 이미지에 uv와 소스 트리가 남지 않게 하기 위해서다.
+
+| 단계(`--target`) | 이미지 이름(Compose의 기본값) | 설치 묶음 | 쓰는 곳 | 크기(2026-12-20, x86_64) |
+| --- | --- | --- | --- | --- |
+| `collection` | `roboframework-collection:local` | `--extra native` | 수집(4.1절) | 약 0.3GB |
+| `gpu` | `roboframework-gpu:local` | `--extra native --extra cnn --extra trees` | 학습·추론(4절), 실험(4.2절) | 약 6.2GB |
+
+- `--target` 없이 만들면 마지막 단계인 수집 이미지가 된다. 큰 이미지를 잘못 만들지 않게 하기 위해서다.
+- **두 이미지 모두 Rust 확장 모듈(`roboframework-native`, [Rust 확장 모듈 설계](Native.md))을 빌드해 넣는다**(E611). 이미지는 `--no-dev`로 설치하므로 `dev` 그룹에 든 확장 모듈이 저절로 들어가지 않아 `--extra native`를 준다. 빠지면 엔진이 경고만 하고 느린 Python 구현으로 돌기 때문이다.
+  - 빌드 단계의 공통 바탕(`build-base`)에 C 링커(`gcc`, `libc6-dev`, Debian의 apt)와 Rust를 둔다. Rust는 [공식 rustup](https://rustup.rs) 설치 스크립트로 `--profile minimal`과 `--default-toolchain stable`로 깔고, `RUSTUP_HOME=/opt/rustup`, `CARGO_HOME=/opt/cargo`, `PATH` 앞에 `/opt/cargo/bin`을 둔다. 확장 모듈은 rustc 1.85 이상을 요구한다. 판은 빌드 인자 `RUST_TOOLCHAIN`으로 바꿀 수 있다.
+  - 확장 모듈은 uv가 `uv.lock`대로 빌드 백엔드(maturin)를 받아 빌드한다. 그래서 빌드 단계는 `pyproject.toml`, `uv.lock`, `.python-version`과 함께 `rust/`를 의존성 층보다 먼저 복사한다.
+  - 실행 단계에는 Rust와 C 링커가 없다. `/opt/venv`만 복사하므로 확장 모듈은 빌드된 파일(`.so`)로만 들어간다.
+  - `.dockerignore`는 `rust/`를 넣고 빌드 결과 폴더 `rust/target/`을 뺀다.
+- 두 이미지의 이름은 환경 변수 `ROBOFRAMEWORK_COLLECTION_IMAGE`, `ROBOFRAMEWORK_GPU_IMAGE`로 바꿀 수 있다. 통합 테스트가 사용자의 이미지를 덮어쓰지 않게 시험용 이름을 주려고 둔다([7.2절](#72-컨테이너-통합-테스트)).
+- GPU 이미지의 기반도 `python:3.12-slim`이다. CUDA판 PyTorch가 CUDA 실행 라이브러리를 pip 패키지(`nvidia-*`)로 함께 설치하므로 `nvidia/cuda` 기반 이미지가 필요 없다. 드라이버의 라이브러리(`libcuda`)와 `nvidia-smi`는 NVIDIA Container Toolkit이 컨테이너를 띄울 때 넣는다. 그러려고 `NVIDIA_DRIVER_CAPABILITIES=compute,utility`를 둔다. 루트 파일 시스템이 읽기 전용이라 CUDA의 커널 캐시는 `CUDA_CACHE_PATH=/tmp/cuda-cache`(tmpfs)에 둔다.
+- GPU 이미지에 드라이버를 넣지 않으므로 컴퓨터의 드라이버가 CUDA 13을 지원해야 한다(580 이상, [9.2절](#92-드라이버)).
 
 - 기반 이미지는 `python:3.12-slim`이다. `.python-version`의 개발 버전 `3.12`와 같다.
 - uv는 Astral이 Docker Hub에 내는 `astral/uv` 이미지에서 실행 파일 `/uv`만 복사한다. 버전은 `0.11.32`로 고정한다. `pyproject.toml`의 빌드 백엔드가 `uv_build>=0.11.0,<0.12`이고, uv는 버전이 맞는 `uv_build`를 내장 백엔드로 직접 빌드하므로 빌드 백엔드를 따로 내려받지 않는다.
-- 빌드 단계는 `pyproject.toml`, `uv.lock`, `.python-version`을 먼저 복사해 `uv sync --locked --no-dev --no-install-project`로 의존성만 설치하고, 그다음 `src/`를 복사해 `uv sync --locked --no-dev --no-editable`로 엔진 패키지를 설치한다. 의존성 층을 소스 층과 나눠 소스만 바뀌면 의존성 층을 다시 만들지 않게 하기 위해서다.
+- 빌드 단계는 `pyproject.toml`, `uv.lock`, `.python-version`, `rust/`를 먼저 복사해 `uv sync --locked --no-dev --no-install-project --extra native`로 의존성(확장 모듈 포함)만 설치하고, 그다음 `src/`를 복사해 `uv sync --locked --no-dev --no-editable --extra native`로 엔진 패키지를 설치한다. GPU 이미지는 두 명령에 `--extra cnn --extra trees`를 더한다. 의존성 층을 소스 층과 나눠 소스만 바뀌면 의존성 층을 다시 만들지 않게 하기 위해서다.
   - `--locked`: `uv.lock`이 `pyproject.toml`과 맞지 않으면 빌드가 실패한다. 이미지는 잠금 파일대로만 설치한다.
   - `--no-dev`: 개발 의존성(pytest)을 넣지 않는다.
   - `--no-editable`: 엔진 패키지를 가상 환경 안에 복사해 설치한다. 실행 단계에 소스 트리가 없기 때문이다.
@@ -34,16 +58,16 @@
 - 실행 단계는 같은 기반 이미지에 `/opt/venv`만 복사하고 `PATH` 앞에 `/opt/venv/bin`을 둔다. `PYTHONUNBUFFERED=1`로 로그가 바로 나가게 한다.
 - 실행 사용자는 root가 아닌 시스템 사용자 `roboframework`(UID·GID `10001`)다. 홈 디렉터리와 로그인 셸이 없다.
 - `ENTRYPOINT`는 `python -m roboframework.services`이고 기본 `CMD`는 없다. 어느 서비스를 돌릴지는 Compose가 인자로 준다(6절).
-- `.dockerignore`는 모든 파일을 빼고 `pyproject.toml`, `uv.lock`, `.python-version`, `src/roboframework/`만 넣는다(`__pycache__`는 뺀다). 키 파일, `.venv/`, 데스크톱 앱 소스가 컨텍스트에 들어가지 않게 하기 위해서다.
+- `.dockerignore`는 모든 파일을 빼고 `pyproject.toml`, `uv.lock`, `.python-version`, `src/roboframework/`, `rust/`만 넣는다(`__pycache__`와 `rust/target/`은 뺀다). 키 파일, `.venv/`, 데스크톱 앱 소스가 컨텍스트에 들어가지 않게 하기 위해서다.
 
 ## 4. Compose 구성
 
-Compose 프로젝트 이름은 `roboframework`이고, 서비스는 `training`(학습)과 `inference`(추론) 둘이다. 두 서비스는 아래 설정을 함께 쓰고(YAML 앵커), `command`만 다르다.
+Compose 프로젝트 이름은 `roboframework`이고, 서비스는 `training`(학습)과 `inference`(추론) 둘이다. 두 서비스는 아래 설정을 함께 쓰고(YAML 앵커), `command`만 다르다. NVIDIA GPU와 NVIDIA Container Toolkit이 있는 컴퓨터에서만 뜬다. 없으면 Docker가 띄우기 전에 GPU를 줄 수 없다는 오류를 낸다.
 
 | 설정 | 값 | 이유 |
 | --- | --- | --- |
-| `build` | 컨텍스트 `..`(저장소 루트), `dockerfile: deploy/Dockerfile` | 3절 |
-| `image` | `roboframework-engine:local` | 두 서비스가 같은 이미지를 쓴다. |
+| `build` | 컨텍스트 `..`(저장소 루트), `dockerfile: deploy/Dockerfile`, `target: gpu` | 3절 |
+| `image` | `${ROBOFRAMEWORK_GPU_IMAGE:-roboframework-gpu:local}` | 두 서비스와 실험이 같은 이미지를 쓴다. |
 | `command` | `run training`, `run inference` | 6절 |
 | `restart` | `unless-stopped` | 프로세스가 죽으면(종료 코드와 상관없이) Docker가 다시 띄운다. Docker 데몬이 다시 켜져도 다시 띄운다. 사용자가 `docker compose stop`으로 멈춘 것만 다시 띄우지 않는다. |
 | `init` | `true` | Docker의 init 프로세스가 PID 1이 되어 신호를 서비스에 넘기고 좀비 프로세스를 거둔다. 서비스 프로세스가 죽으면 init도 끝나 컨테이너가 끝나고 재시작 정책이 적용된다. |
@@ -52,24 +76,76 @@ Compose 프로젝트 이름은 `roboframework`이고, 서비스는 `training`(�
 | `tmpfs` | `/tmp` | heartbeat 파일을 쓰는 곳 |
 | `cap_drop` | `ALL` | 서비스는 리눅스 권한(capability)이 필요 없다. |
 | `security_opt` | `no-new-privileges:true` | 실행 중에 권한이 늘지 않게 한다. |
-| `environment` | `ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}` | 5.1절. Compose를 실행하는 셸에서 바꿀 수 있다(통합 테스트가 짧게 줄인다). |
+| `environment` | `ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}`, `ROBOFRAMEWORK_DEVICE: cuda` | 간격은 5.1절. Compose를 실행하는 셸에서 바꿀 수 있다(통합 테스트가 짧게 줄인다). 장치를 `cuda`로 정해, GPU를 쓸 수 없으면 [장치 선택기](Models.md#128-장치-선택)가 CPU로 가지 않고 `DeviceError`를 낸다. |
+| `deploy.resources.reservations.devices` | `driver: nvidia`, `count: all`, `capabilities: [gpu]` | 컴퓨터의 NVIDIA GPU를 모두 준다. |
 | `healthcheck` | `python -m roboframework.services healthcheck`, `interval: 30s`, `timeout: 5s`, `retries: 3`, `start_period: 30s`, `start_interval: 1s` | heartbeat가 오래되면 컨테이너를 `unhealthy`로 표시한다(5.3절). 처음 30초는 1초마다 확인해 빨리 `healthy`가 된다. |
 | `stop_grace_period` | `10s` | 멈춤 신호 뒤 이 시간 안에 끝나지 않으면 강제로 끝낸다. |
 | `logging` | `json-file`, `max-size: 10m`, `max-file: 3` | 엔진이 오래 돌아도 로그가 디스크를 채우지 않게 한다. |
 
-- 증권사·LLM 키를 넣지 않는다. `env_file`, `secrets`, 키를 담은 볼륨을 두지 않고 `environment`에는 heartbeat 간격만 둔다. 학습과 추론은 키가 필요 없기 때문이다.
-- GPU 장치를 요청하지 않는다(`deploy.resources.reservations.devices`가 없다).
+- 이 파일의 두 서비스에는 증권사·LLM 키를 넣지 않는다. `env_file`, `secrets`, 키를 담은 볼륨을 두지 않고 `environment`에는 heartbeat 간격과 장치만 둔다. 학습과 추론은 키가 필요 없기 때문이다.
 - 포트를 열지 않고 볼륨을 붙이지 않는다. 서비스 사이의 통신과 데이터 위치는 아직 정하지 않았다. 네트워크는 Compose가 만드는 기본 네트워크 하나다.
-- `unhealthy`가 되어도 Docker Compose는 컨테이너를 다시 띄우지 않는다. 다시 띄우는 것은 프로세스가 끝날 때뿐이다. 서비스는 heartbeat를 쓰지 못하면 예외로 끝나므로(5.2절) 그때 재시작 정책이 적용된다.
+- `unhealthy`가 되어도 Docker Compose는 컨테이너를 다시 띄우지 않는다. 다시 띄우는 것은 프로세스가 끝날 때뿐이다. 학습과 추론은 heartbeat를 쓰지 못하면 예외로 끝나므로(5.2절) 그때 재시작 정책이 적용된다. 수집은 끝나지 않고 `unhealthy`로 남는다.
 
 실행 명령은 저장소 루트에서 다음과 같다.
 
 ```sh
 docker compose -f deploy/compose.yaml up --build --detach --wait   # 이미지를 만들고 두 서비스를 띄운다
+docker compose -f deploy/compose.yaml run --rm training gpu-check  # 컨테이너 안에서 GPU를 쓰는지 본다(6.1절)
 docker compose -f deploy/compose.yaml ps                           # 상태와 health를 본다
 docker compose -f deploy/compose.yaml logs -f                      # heartbeat 로그를 본다
 docker compose -f deploy/compose.yaml down                         # 컨테이너와 네트워크를 지운다
 ```
+
+### 4.1 수집 서비스
+
+수집 서비스 `collection`은 파일을 따로 둔다. 키와 데이터 폴더가 필요한 것은 이 서비스뿐이라, 학습과 추론만 띄울 때 그 값을 요구하지 않고 키가 다른 컨테이너에 들어가지 않게 하기 위해서다. 학습 서비스를 이어받지(`extends`) 않고 설정을 모두 스스로 적는다. 이어받으면 GPU 요청과 GPU 이미지도 따라오기 때문이다. `restart`, `init`, `read_only`, `tmpfs`, `cap_drop`, `security_opt`, `healthcheck`, `logging`은 4절과 같고 아래가 다르다.
+
+| 설정 | 값 | 이유 |
+| --- | --- | --- |
+| `build`, `image` | `target: collection`, `${ROBOFRAMEWORK_COLLECTION_IMAGE:-roboframework-collection:local}` | 작은 수집 이미지(3절). GPU를 요청하지 않아 GPU가 없는 컴퓨터와 Mac에서도 뜬다. |
+| `command` | `run collection` | 6절 |
+| `user` | `${ROBOFRAMEWORK_COLLECTION_USER:-10001:10001}` | Linux에서는 컨테이너 사용자가 데이터 폴더에 쓸 수 있어야 한다. 폴더 주인의 `<UID>:<GID>`를 준다. Docker Desktop(Mac)은 그대로 두면 된다. |
+| `volumes` | `${ROBOFRAMEWORK_DATA_DIR}`을 `/data`에 `bind`로 붙임. 폴더가 없으면 만들지 않고 실패 | 받은 시세는 컨테이너가 사라져도 남아야 한다. |
+| `environment` | heartbeat 간격, `ROBOFRAMEWORK_DATA_DIR=/data`, [8.1절](#81-설정)의 나머지 변수 | 데이터 폴더와 한국투자증권 키가 없으면 Compose가 띄우기 전에 오류를 낸다. 장치 변수는 없다. |
+| `stop_grace_period` | `60s` | 보낸 요청의 답(길어야 30초)을 기다리고 쓰던 파일을 끝낸다. |
+
+```sh
+docker compose --env-file .env -f deploy/compose.collection.yaml up --build --detach --wait
+docker compose --env-file .env -f deploy/compose.collection.yaml exec collection python -m roboframework.services status
+docker compose --env-file .env -f deploy/compose.collection.yaml down
+```
+
+- 프로젝트 이름은 `roboframework-collection`이다. 학습·추론과 따로 띄우고 내린다.
+- **컴퓨터를 다시 켜도 이어진다.** `restart: unless-stopped`라 Docker가 켜질 때 컨테이너를 다시 띄운다. 그러려면 Docker가 컴퓨터를 켤 때 켜져야 한다(`setup.sh`의 `docker_boot`, Ubuntu에서 `systemctl enable docker`). `docker compose stop`이나 `down`으로 멈춘 것은 다시 띄우지 않는다. 다시 띄우면 [8.2절](#82-때)대로 꺼져 있는 동안 지난 것을 바로 받는다.
+- **Ubuntu에서 데이터 폴더의 주인**: 컨테이너 사용자가 폴더 주인과 같아야 쓸 수 있고, 새로 쓴 파일도 사용자의 것이 된다. `.env`에 `ROBOFRAMEWORK_COLLECTION_USER=<id -u>:<id -g>`(예: `1000:1000`)를 적는다. `setup.sh`가 다르면 경고한다([9.1절](#91-확인하는-것)). 폴더의 권한은 주인이 쓸 수 있으면 되고 다른 사용자에게 열 필요가 없다. 토큰 파일은 시세 구현이 주인만 읽게 쓴다([8.5절](#85-상태-파일과-잠금)). Mac의 Docker Desktop은 주인을 맞춰 주므로 적지 않아도 된다.
+- 2026-12-20에 Ubuntu 24.04에서 이 구성을 `ROBOFRAMEWORK_COLLECTION_USER=1000:1000`으로 띄워 healthy와 수집을 확인했다(E530. 이미지를 둘로 나누기 전의 `roboframework-engine:local`). 나눈 뒤의 수집 이미지로는 `status`까지만 띄워 보았다. 통합 테스트([7.2절](#72-컨테이너-통합-테스트))도 수집 서비스는 계속 돌리지 않는다. 돌리면 실제 서버를 부르기 때문이다.
+
+### 4.2 실험
+
+[실험 명령](Engine.md#2-패키지-구조) `python -m roboframework.experiments`를 GPU 이미지에서 한 번 돌리는 구성이다. [deploy/compose.experiments.yaml](../../../deploy/compose.experiments.yaml)에 서비스 `experiments` 하나를 둔다. 실험은 끝나면 끝나는 명령이라 `up`이 아니라 `run --rm`으로 돌린다.
+
+| 설정 | 값 | 이유 |
+| --- | --- | --- |
+| `build`, `image` | `target: gpu`, `${ROBOFRAMEWORK_GPU_IMAGE:-roboframework-gpu:local}` | 학습·추론과 같은 이미지(3절) |
+| `entrypoint` | `python -m roboframework.experiments` | 명령 뒤의 인자가 실험 명령의 인자다. |
+| `restart` | `no` | 끝나면 다시 띄우지 않는다. |
+| `user` | `${ROBOFRAMEWORK_COLLECTION_USER:-10001:10001}` | 시도 기록에 쓴 파일이 사용자의 것이 되도록 수집과 같은 값(폴더 주인)을 쓴다. |
+| `read_only`, `tmpfs`, `cap_drop`, `security_opt`, `init`, `logging` | 4절과 같음 | |
+| `volumes` | `${ROBOFRAMEWORK_DATA_DIR}` → `/data` **읽기 전용**, `${ROBOFRAMEWORK_EXPERIMENTS_DIR}` → `/experiments` **읽기 전용**, `${ROBOFRAMEWORK_JOURNAL_DIR}` → `/journal` 쓰기. 모두 `bind`이고 폴더가 없으면 만들지 않고 실패 | 실험은 시세를 읽기만 한다. 실험 파일과 연구 설정 파일도 읽기만 한다. 시도 기록만 쓴다. 셋 중 하나라도 정하지 않으면 Compose가 띄우기 전에 오류를 낸다. |
+| `environment` | `ROBOFRAMEWORK_DEVICE: ${ROBOFRAMEWORK_DEVICE:-cuda}` | GPU를 쓸 수 없으면 CPU로 가지 않고 `DeviceError`로 끝난다(종료 코드 `2`). CPU로 돌리려면 사람이 `ROBOFRAMEWORK_DEVICE=cpu`를 준다. 키는 넣지 않는다. |
+| `deploy.resources.reservations.devices` | 4절과 같음 | GPU를 요청한다. |
+
+```sh
+# 저장소 루트에서. 컨테이너 안의 경로(/data, /experiments, /journal)를 인자로 준다.
+E="docker compose --env-file .env -f deploy/compose.experiments.yaml run --rm experiments"
+$E ranking --journal-dir /journal --settings /experiments/<설정 파일>
+$E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir /data \
+  --reason '<까닭>' /experiments/<실험 파일>
+```
+
+- `.env`에 `ROBOFRAMEWORK_EXPERIMENTS_DIR`(실험 파일과 연구 설정 파일이 있는 폴더)과 `ROBOFRAMEWORK_JOURNAL_DIR`(시도 기록 폴더, 보통 `<저장소>/private/experiments/journal`)을 절대 경로로 적는다. 시도 기록 폴더가 실험 폴더 안에 있어도 된다. 컨테이너에서는 `/journal`로 따로 붙으므로 그 안에만 쓸 수 있다.
+- 시도 기록은 한 벌만 쓴다([10.3절](#103-옮긴-뒤)). 같은 시도 기록을 컨테이너와 컨테이너 밖에서 함께 쓰지 않는다.
+- 2026-12-20에 이 컴퓨터(RTX 5070 Ti)에서 빈 시도 기록으로 `ranking`을 돌리고, `/data`와 `/experiments`에 쓰지 못하고 `/journal`에 쓴 파일의 주인이 `1000:1000`인 것을 확인했다. 실제 시세로 `run`을 돌려 보지는 않았다([11절](#11-확인하지-못한-것과-ubuntu에서-확인하는-순서)).
 
 ## 5. 서비스 실행기
 
@@ -77,7 +153,7 @@ docker compose -f deploy/compose.yaml down                         # 컨테이�
 
 ### 5.1 서비스 종류와 설정
 
-- [ServiceRole](../../../src/roboframework/services/runner.py#ServiceRole)은 서비스 종류다. 문자열 열거형(`StrEnum`)이고 값은 `TRAINING = "training"`, `INFERENCE = "inference"` 둘이다. 값이 Compose의 `command` 인자와 같다.
+- [ServiceRole](../../../src/roboframework/services/runner.py#ServiceRole)은 서비스 종류다. 문자열 열거형(`StrEnum`)이고 값은 `TRAINING = "training"`, `INFERENCE = "inference"`, `COLLECTION = "collection"`, `HOMEWORK = "homework"`([12절](#12-숙제-서비스)) 넷이다. 값이 Compose의 `command` 인자와 같다.
 - [ServiceSettings](../../../src/roboframework/services/runner.py#ServiceSettings)는 서비스 설정을 담는 변경할 수 없는 데이터 클래스다.
   - `heartbeat_interval: float`: heartbeat 간격(초). 0보다 큰 유한한 수여야 한다.
   - `heartbeat_file: Path`: heartbeat 파일 경로
@@ -94,15 +170,19 @@ docker compose -f deploy/compose.yaml down                         # 컨테이�
 
 ### 5.2 서비스 실행
 
-[run_service](../../../src/roboframework/services/runner.py#run_service)`(role: ServiceRole, settings: ServiceSettings, stop: threading.Event, *, clock: Callable[[], datetime] = ...) -> int`는 서비스 하나를 돌린다. `clock`은 시간대가 있는 현재 시각(UTC)을 돌려주는 함수이고, 기본값은 `datetime.now(UTC)`다.
+[run_service](../../../src/roboframework/services/runner.py#run_service)`(role: ServiceRole, settings: ServiceSettings, stop: threading.Event, *, clock: Callable[[], datetime] = ..., work: Callable[[], None] | None = None) -> int`는 서비스 하나를 돌린다. `work`는 서비스가 할 일이고, `stop`이 설정되면 스스로 끝나야 한다. 학습과 추론은 아직 할 일이 없어 주지 않는다. `clock`은 시간대가 있는 현재 시각(UTC)을 돌려주는 함수이고, 기본값은 `datetime.now(UTC)`다.
 
-1. 로거 `roboframework.services`에 INFO로 `"<role> service started: idle, pid=<pid>"`를 남긴다.
-2. 곧바로 heartbeat를 한 번 쓰고 INFO로 `"<role> service alive"`를 남긴다.
+1. 로거 `roboframework.services`에 INFO로 `"<role> service started: idle, pid=<pid>"`를 남긴다. `work`가 있으면 `idle` 대신 `working`이고, 새 스레드에서 `work`를 시작한다.
+2. 곧바로 heartbeat를 한 번 쓰고 INFO로 `"<role> service alive"`를 남긴다. `work`가 있으면 이 줄은 DEBUG다. 10초마다 나오는 줄이 할 일의 로그를 덮기 때문이다.
 3. `stop`이 설정될 때까지 `heartbeat_interval`초마다 2를 되풀이한다. 기다리는 동안 `stop`이 설정되면 곧바로 깨어난다.
-4. `stop`이 설정되면 INFO로 `"<role> service stopping"`을 남기고 `0`을 돌려준다.
+4. `stop`이 설정되면 INFO로 `"<role> service stopping"`을 남기고 `0`을 돌려준다. `work`가 있으면 끝날 때까지 heartbeat를 계속 쓰며 기다린 뒤에 돌려준다.
 
 - `stop`이 처음부터 설정되어 있어도 1, 2는 한 번 한다. 그래서 시작한 서비스는 언제나 heartbeat를 한 번 남긴다.
-- heartbeat를 쓰지 못하면(`OSError`) 예외를 잡지 않고 그대로 낸다. 프로세스가 끝나 Docker가 컨테이너를 다시 띄우게 하기 위해서다.
+- `work`를 다른 스레드에서 돌리는 것은 몇 시간 걸리는 수집과 숙제 중에도 heartbeat가 끊기지 않게 하기 위해서다.
+- `work`가 예외를 내거나 `stop` 없이 끝나면 ERROR로 남기고 `1`을 돌려준다. 컨테이너면 Docker가 다시 띄운다. 예외의 글에는 키가 있을 수 있어 종류와 난 곳(파일과 줄)만 남긴다.
+- heartbeat를 쓰지 못하면(`OSError`) `work`가 있는지에 따라 다르다.
+  - `work`가 없으면 예외를 그대로 낸다. 프로세스가 끝나 Docker가 컨테이너를 다시 띄우게 하기 위해서다.
+  - `work`가 있으면 ERROR로 남기고 계속한다. Docker 없이 켠 수집 서비스는 끝나면 아무도 다시 켜지 않는데, heartbeat를 못 쓴다고 수집까지 못 하는 것은 아니기 때문이다. 오래된 heartbeat는 healthcheck가 알아낸다. 로그는 실패가 이어지는 동안 한 번만 남기고, 다시 쓰게 되면 INFO로 알린다.
 
 ### 5.3 heartbeat
 
@@ -116,12 +196,33 @@ docker compose -f deploy/compose.yaml down                         # 컨테이�
 
 | 명령 | 동작 | 종료 코드 |
 | --- | --- | --- |
-| `run <training\|inference>` | 로그를 표준 출력에 INFO로 내보내도록 설정하고(`<시각> <수준> <로거> <메시지>`), 환경 변수에서 설정을 읽어 [run_service](../../../src/roboframework/services/runner.py#run_service)를 돌린다. `stop`이 `None`이면 새 이벤트를 만들고 [install_stop_handlers](../../../src/roboframework/services/cli.py#install_stop_handlers)로 신호 처리기를 단다. | `run_service`의 결과(`0`). 설정이 잘못되면 오류를 로그에 남기고 `2` |
+| `run <training\|inference\|collection\|homework>` | 로그를 표준 출력에 INFO로 내보내도록 설정하고(`<시각> <수준> <로거> <메시지>`), 환경 변수에서 설정을 읽어 [run_service](../../../src/roboframework/services/runner.py#run_service)를 돌린다. `stop`이 `None`이면 새 이벤트를 만들고 [install_stop_handlers](../../../src/roboframework/services/cli.py#install_stop_handlers)로 신호 처리기를 단다. | `run_service`의 결과(`0`, 할 일이 죽었으면 `1`). 설정이 잘못되면 오류를 로그에 남기고 `2`. 수집에서 같은 데이터 폴더를, 숙제에서 같은 숙제 폴더를 다른 서비스가 쓰고 있으면 `3` |
 | `healthcheck` | 환경 변수에서 설정을 읽어 [is_heartbeat_fresh](../../../src/roboframework/services/runner.py#is_heartbeat_fresh)로 heartbeat 파일을 `heartbeat_max_age`로 확인한다. | 살아 있으면 `0`, 아니면 `1`. 설정이 잘못되면 `2` |
+| `status` | 수집의 상태를 표준 출력에 적고, 시도 기록 폴더가 정해져 있으면 숙제의 상태를 더한다([8.6절](#86-상태-보기), [12.4절](#124-상태-파일-잠금-상태-보기)). 키가 필요 없고 공급원을 부르지 않으며, 서비스가 도는 중에도 된다. | `0`. 설정이 잘못되면 `2` |
+| `book homework (--at "YYYY-MM-DD HH:MM" \| --cancel <이름>)` | 숙제를 한 번 돌릴 때를 한국 시각으로 예약하고 회차 이름을 표준 출력에 내거나, 예약을 지운다([12.6절](#126-일회성-예약)). 키가 필요 없고, 숙제 서비스가 도는 중에도 된다. | `0`(같은 시각의 예약이 있어도 `0`). 시각이나 설정이 틀리거나, 예약 파일이 깨졌거나, 지울 이름이 없으면 `2` |
+| `gpu-check [--json]` | PyTorch와 XGBoost가 NVIDIA GPU에서 정말 계산하는지 확인해 표준 출력에 적는다([6.1절](#61-gpu-확인)). `--json`이면 JSON 하나를 쓴다. | 둘 다 GPU를 쓰면 `0`, 하나라도 못 쓰면 `1` |
 
+- 수집에 쓰는 모듈은 `run collection`과 `status`에서만, 학습 라이브러리는 `gpu-check`에서만 가져온다. 다른 서비스와 30초마다 도는 `healthcheck`가 Parquet 라이브러리나 PyTorch를 올리지 않게 하기 위해서다. 그래서 수집 이미지에서도 `gpu-check` 밖의 명령은 모두 된다.
 - 명령이 없거나 모르는 명령·서비스 이름이면 `argparse`가 사용법을 출력하고 `SystemExit(2)`를 낸다.
 - [install_stop_handlers](../../../src/roboframework/services/cli.py#install_stop_handlers)`(stop: threading.Event) -> None`은 `SIGTERM`과 `SIGINT`를 받으면 `stop`을 설정하는 처리기를 단다. `docker compose stop`과 `down`이 보내는 `SIGTERM`에 서비스가 정상 종료(`0`)하게 하기 위해서다. 주 스레드에서만 부를 수 있다(`signal.signal`의 제약).
 - 테스트는 `environ`과 `stop`을 넘겨 실제 환경 변수와 신호 처리기를 건드리지 않는다.
+
+### 6.1 GPU 확인
+
+[roboframework.services.gpu_check](../../../src/roboframework/services/gpu_check.py)가 컨테이너(또는 컨테이너 밖의 이 컴퓨터) 안에서 학습 라이브러리가 GPU로 계산하는지 확인한다. 드라이버에 GPU가 보이는 것만으로는 모자라다. 라이브러리의 CUDA 판이 드라이버와 맞지 않거나, 라이브러리에 그 GPU 세대의 커널이 없으면 계산할 때에야 실패하거나 조용히 CPU로 가기 때문이다.
+
+```sh
+docker compose -f deploy/compose.yaml run --rm training gpu-check          # 컨테이너 안에서
+uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 컨테이너 밖에서
+```
+
+- [GpuResult](../../../src/roboframework/services/gpu_check.py#GpuResult)는 라이브러리 이름(`library`), GPU를 쓰는지(`usable`), 쓰는 GPU나 쓸 수 없는 까닭(`detail`)을 담는 바꿀 수 없는 데이터 클래스다.
+- [check_torch](../../../src/roboframework/services/gpu_check.py#check_torch)`() -> GpuResult`: [장치 선택기](Models.md#128-장치-선택)에 `cuda`를 요청한 뒤, 작은 텐서를 GPU에 만들어 내적을 계산하고 결과가 GPU에 있으며 값이 맞는지 본다. 되면 PyTorch와 CUDA의 판, GPU 이름과 compute capability를 적는다.
+- [check_xgboost](../../../src/roboframework/services/gpu_check.py#check_xgboost)`() -> GpuResult`: 장치 선택기에 `cuda`를 요청한다. 장치 선택기가 새 프로세스에서 GPU에 작은 학습을 시키고, XGBoost가 경고만 하고 CPU로 바꾸었으면 쓸 수 없다고 답한다.
+- 쓸 수 없으면 예외(`DeviceError`, 라이브러리가 없으면 `ImportError`, PyTorch의 CUDA 오류 `RuntimeError`)의 첫 줄을 `detail`에 담는다. 키가 들어갈 일이 없는 명령이다.
+- [run_checks](../../../src/roboframework/services/gpu_check.py#run_checks)`(checks=None) -> list[GpuResult]`는 `CHECKS`(PyTorch, XGBoost의 차례)를 모두 한다. 하나가 실패해도 나머지를 한다. PyTorch를 먼저 보는 것은 XGBoost로 계산한 프로세스에서 PyTorch가 계산하면 프로그램이 죽을 수 있기 때문이다([엔진 설계 1.3절](Engine.md#13-xgboost와-pytorch를-한-프로세스에서-쓰지-않는다)). XGBoost의 학습은 새 프로세스에서 하므로 이 프로세스에서는 둘 다 가져오기만 한다.
+- [describe](../../../src/roboframework/services/gpu_check.py#describe)`(results, *, as_json=False) -> str`: 라이브러리마다 `<이름>: GPU를 쓴다. <detail>`이나 `<이름>: GPU를 쓸 수 없다. <detail>` 한 줄, 끝에 `모두 GPU를 쓴다.`나 `GPU를 쓸 수 없는 것이 있다. CPU로 바꾸지 않았다.`를 쓴다. JSON은 `{"usable": <bool>, "checks": [{"library", "usable", "detail"}]}`이다.
+- 2026-12-20에 이 컴퓨터(Ubuntu 24.04, RTX 5070 Ti, 드라이버 595.99)의 GPU 이미지 안에서 `PyTorch 2.15.0+cu132, CUDA 13.2, compute capability 12.0`과 `XGBoost 3.4.1`이 모두 GPU를 썼다. GPU를 주지 않은 컨테이너에서는 둘 다 쓸 수 없다고 적고 `1`로 끝났다.
 
 ## 7. 테스트
 
@@ -131,19 +232,518 @@ docker compose -f deploy/compose.yaml down                         # 컨테이�
 
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
-| [test_runner](../../../tests/unit/roboframework/services/test_runner.py) | 5.1 설정 읽기(기본값·환경 변수 값, 잘못된 간격·빈 경로는 `ValueError`), 5.2 서비스 실행(로그와 heartbeat를 남기고 `0`, heartbeat를 쓰지 못하면 `OSError`), 5.3 heartbeat(쓰고 읽기, 없는 파일·깨진 내용·시간대 없음·오래됨·미래는 `False`, 두 함수 모두 시간대 없는 `now`는 `ValueError`) |
-| [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함 |
+| [test_runner](../../../tests/unit/roboframework/services/test_runner.py) | 5.1 설정 읽기(기본값·환경 변수 값, 잘못된 간격·빈 경로는 `ValueError`), 5.2 서비스 실행(로그와 heartbeat를 남기고 `0`, heartbeat를 쓰지 못하면 `OSError`이지만 할 일이 있으면 계속함, 할 일이 끝나기를 기다림, 할 일이 죽으면 `1`), 5.3 heartbeat(쓰고 읽기, 없는 파일·깨진 내용·시간대 없음·오래됨·미래는 `False`, 두 함수 모두 시간대 없는 `now`는 `ValueError`) |
+| [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함, `run collection`의 설정 오류와 겹쳐 켜기, `status` |
+| [test_gpu_check](../../../tests/unit/roboframework/services/test_gpu_check.py) | 6.1 GPU 확인(하나가 실패해도 모두 함, PyTorch를 먼저 봄, 글과 JSON이 쓸 수 없는 까닭을 알림, `gpu-check`는 모두 GPU를 쓸 때만 `0`). 이 컴퓨터에 NVIDIA 드라이버와 `cnn`·`trees` 묶음이 있으면 진짜 GPU로 둘 다 계산하는지 보고, 없으면 그 테스트만 건너뛴다. |
+| [test_setup_script](../../../tests/unit/roboframework/services/test_setup_script.py) | 9절 환경 확인(빈 Ubuntu, 다 된 Ubuntu, 낮은 드라이버와 옛 GPU, Secure Boot, GPU 없음, 막힌 서버, 키가 출력에 없음, Mac), 9.4 데이터 폴더 채우기(비었음, 옛 경로, `.env` 없음, 있는 폴더는 묻지 않음, 동의 안 함, 터미널 아님, `--json`, 다른 줄 보존, 권한 600), Rust와 C 링커(없으면 엔진보다 먼저 공식 방법으로 깖, `~/.cargo/bin`의 Rust를 찾음, 낮은 판은 rustup으로만 올림), 9.5 설치(동의하면 차례로 하고 적음, Mac은 Xcode Command Line Tools 뒤에 멈춤, 동의 안 하면 아무것도 안 함, 실패하면 멈추고 다음에 지난 일을 보임, docker 그룹 뒤 다시 로그인, 드라이버 뒤 다시 켜기, 터미널 아님과 `--json`은 `2`, 준비된 컴퓨터는 묻지 않음). 명령과 시스템 파일을 가짜로 만들고, 터미널은 의사 터미널(pty)로 만든다. |
+| [test_collection_settings](../../../tests/unit/roboframework/services/test_collection_settings.py) | 8.1 설정(기본값, 켤 수집, 없는 키와 폴더, 글에 키가 없음) |
+| [test_collection_loop](../../../tests/unit/roboframework/services/test_collection_loop.py) | 8.2~8.4 때와 차례(날이 바뀌는 때, 주말, 밀린 실행, 다시 켜기, 실패와 다시 시도, 묻지 않은 것이 남은 멈춤은 5분 뒤, 급한 수집에 자리 내주기, 종료) |
+| [test_collection_jobs](../../../tests/unit/roboframework/services/test_collection_jobs.py) | 8.3 수집 넷을 실제 수집기와 가짜 공급원으로 돌림(휴장일, 막힌 파일 서버와 ETF 목록, 자정을 넘긴 ETF 목록, 늦게 올라온 원주가, 자정을 넘겨 온 테마·업종 파일을 버림, 종목 목록을 받지 못함, 묻지 않은 ETF가 남은 멈춤은 곧 다시 하고 사용자가 고칠 멈춤은 아님, 종료하면 요청을 보내지 않음, 키가 로그와 파일에 없음) |
+| [test_collection_state](../../../tests/unit/roboframework/services/test_collection_state.py) | 8.5 상태 파일과 잠금 |
+| [test_homework](../../../tests/unit/roboframework/services/test_homework.py) | 12절 숙제 서비스를 가짜 시계와 가짜 `run_week`, 진짜 숙제 폴더로 돌림(창, 12시의 쉼, 돌던 할 일은 끊지 않음, 끝 시각 앞 6시간의 어림, 꺼진 뒤 이어 하기, 종료 신호, 지난 주 닫기, 계획 없음, 설정, 잠금이 데이터 폴더에 없음, 상태 보기, 예약 적기·같은 시각·지우기·틀린 시각은 `2`, 지난 예약을 바로 돌림, 예약이 주 회차보다 먼저, 창 밖에서도 돌고 12시에는 쉼, 끝난 예약을 다시 돌리지 않음, 끝이 지나면 건너뜀) |
+| [test_collection_status](../../../tests/unit/roboframework/services/test_collection_status.py) | 8.6 상태 보기(마지막 성공, 멈춤, 일봉의 코스피200 종가 단계의 멈춤, 빠진 날, 깨진 파일) |
 
 ### 7.2 컨테이너 통합 테스트
 
 통합 테스트는 `tests/integration/`에 있고 실제 Docker로 이미지를 만들고 Compose 구성을 띄운다.
 
-- 환경 변수 `ROBOFRAMEWORK_DOCKER_TESTS`가 `1`일 때만 돈다. 아니면 [conftest](../../../tests/integration/conftest.py)가 `tests/integration/` 아래의 테스트를 모두 건너뛴다(skip). 그래서 `uv run pytest`는 Docker 없이 통과한다. `1`인데 `docker` 명령이 없으면 건너뛰지 않고 실패한다. 사용자가 컨테이너 테스트를 요청했기 때문이다.
-- 실행마다 다른 Compose 프로젝트 이름(`roboframework-it-<임의 문자열>`)을 써서 사용자가 띄운 `roboframework` 프로젝트와 부딪치지 않는다. heartbeat 간격은 `1`초로 줄인다.
-- 띄우기는 `docker compose up --build --detach --wait`이고, 끝나면 성공·실패와 상관없이 `docker compose down --remove-orphans`로 컨테이너와 네트워크를 지운다. 이미지는 다음 빌드의 캐시로 남긴다.
+```sh
+ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
+```
 
-| 테스트 모듈 | 검증하는 동작 |
-| --- | --- |
-| [test_compose](../../../tests/integration/test_compose.py) | 4절 구성이 `docker compose config`를 통과하고 키 변수·GPU·포트가 없음, 두 서비스가 root가 아닌 사용자로 `healthy`가 되고 시작 로그를 남김, 학습 서비스의 프로세스를 `SIGKILL`로 죽이면 그 컨테이너만 재시작 횟수가 늘고 다시 `healthy`가 됨 |
+- 환경 변수 `ROBOFRAMEWORK_DOCKER_TESTS`가 `1`일 때만 돈다. 아니면 [conftest](../../../tests/integration/conftest.py)가 `tests/integration/` 아래의 테스트를 모두 건너뛴다(skip). 그래서 `uv run pytest`는 Docker 없이 통과한다. `1`인데 `docker` 명령이 없으면 건너뛰지 않고 실패한다. 사용자가 컨테이너 테스트를 요청했기 때문이다.
+- `gpu` 표시가 있는 테스트는 `1`이어도 이 컴퓨터에 `nvidia-smi`가 없으면 건너뛴다. GPU가 없는 컴퓨터와 Mac에서는 구성 검사와 수집 이미지만 시험한다.
+- 이미지는 시험용 이름(`roboframework-gpu:it`, `roboframework-collection:it`)으로 만들고, 실행마다 다른 Compose 프로젝트 이름(`roboframework-it-<임의 문자열>`)을 쓴다. 사용자가 띄운 프로젝트와 그 이미지를 덮어쓰거나 다시 만들지 않기 위해서다. heartbeat 간격은 `1`초로 줄인다.
+- 테스트 모듈은 [test_compose](../../../tests/integration/test_compose.py)다. [run_docker](../../../tests/integration/test_compose.py#run_docker)가 시험용 이미지 이름을 넣어 `docker`를 부르고, [compose_config](../../../tests/integration/test_compose.py#compose_config)가 `docker compose config`의 해석 결과를 주며, [ComposeProject](../../../tests/integration/test_compose.py#ComposeProject)가 시험용 이름의 프로젝트 하나를 다루고, 모듈 fixture [compose_project](../../../tests/integration/test_compose.py#compose_project)가 학습·추론을 띄우고 지운다.
+- 띄우기는 `docker compose up --build --detach --wait`이고, 끝나면 성공·실패와 상관없이 `docker compose down --remove-orphans`로 컨테이너와 네트워크를 지운다. 이미지는 다음 빌드의 캐시로 남긴다. GPU 이미지는 처음 만들 때 6GB쯤 내려받는다.
+
+| 테스트 | GPU | 검증하는 동작 |
+| --- | --- | --- |
+| [test_engine_config_requests_the_gpu_without_keys_or_ports](../../../tests/integration/test_compose.py#test_engine_config_requests_the_gpu_without_keys_or_ports) | 필요 없음 | 4절 구성이 `docker compose config`를 통과하고, GPU 이미지와 GPU 요청, `ROBOFRAMEWORK_DEVICE=cuda`가 있으며 키·포트·볼륨이 없음 |
+| [test_collection_config_uses_the_small_image_without_gpu](../../../tests/integration/test_compose.py#test_collection_config_uses_the_small_image_without_gpu) | 필요 없음 | 4.1절 구성이 수집 이미지를 쓰고 GPU를 요청하지 않으며, 데이터 폴더와 키를 받고 다시 켜는 정책과 사용자를 바꿀 수 있음 |
+| [test_experiments_config_mounts_data_read_only_and_journal_writable](../../../tests/integration/test_compose.py#test_experiments_config_mounts_data_read_only_and_journal_writable) | 필요 없음 | 4.2절 구성이 GPU를 요청하고 데이터와 실험 파일은 읽기 전용, 시도 기록은 쓰기로 붙임 |
+| [test_homework_config_writes_only_the_records](../../../tests/integration/test_compose.py#test_homework_config_writes_only_the_records) | 필요 없음 | 12.5절 구성이 GPU 이미지로 다시 켜도 이어지고, 데이터·연구 설정·실험 폴더는 읽기 전용, 시도 기록·검사 기록·숙제 폴더만 쓰기이며 키가 없음 |
+| [test_collection_image_runs_without_gpu_or_training_libraries](../../../tests/integration/test_compose.py#test_collection_image_runs_without_gpu_or_training_libraries) | 필요 없음 | 수집 이미지가 GPU 없이 떠서 `status`를 보이고, PyTorch와 XGBoost가 없음. 서버는 부르지 않는다. |
+| [test_images_carry_the_built_rust_extension_without_rust](../../../tests/integration/test_compose.py#test_images_carry_the_built_rust_extension_without_rust) | 필요 없음 | 수집 이미지와 GPU 이미지 모두 `roboframework._native.NATIVE`가 참이고(경고 없이), 실행 단계에 `cargo`, `rustc`, `cc`, `gcc`가 없음 |
+| [test_services_run_healthy_as_non_root](../../../tests/integration/test_compose.py#test_services_run_healthy_as_non_root) | 필요 | 두 서비스가 root가 아닌 사용자로 `healthy`가 되고 시작 로그를 남김 |
+| [test_libraries_use_the_gpu_in_the_container](../../../tests/integration/test_compose.py#test_libraries_use_the_gpu_in_the_container), [test_gpu_check_fails_loudly_without_a_gpu](../../../tests/integration/test_compose.py#test_gpu_check_fails_loudly_without_a_gpu) | 필요 | 학습 컨테이너 안의 `gpu-check`가 둘 다 GPU를 씀. GPU를 주지 않은 컨테이너의 `gpu-check`는 `1`과 까닭을 냄 |
+| [test_experiments_container_reads_data_and_writes_only_the_journal](../../../tests/integration/test_compose.py#test_experiments_container_reads_data_and_writes_only_the_journal) | 필요 | `/data`와 `/experiments`에 쓰지 못하고 `/journal`에 쓴 파일의 주인이 이 사용자이며 실험 명령이 뜸 |
+| [test_killed_service_process_is_restarted](../../../tests/integration/test_compose.py#test_killed_service_process_is_restarted) | 필요 | 학습 서비스의 프로세스를 `SIGKILL`로 죽이면 그 컨테이너만 재시작 횟수가 늘고 다시 `healthy`가 됨 |
 
 - 프로세스 죽이기는 `docker compose exec`로 컨테이너 안에서 init(PID 1)의 자식인 서비스 프로세스에 `kill -KILL`을 보낸다. `docker kill`은 사용자가 멈춘 것으로 다루어질 수 있어, 프로세스가 스스로 죽는 경우를 흉내 내지 못한다.
+
+## 8. 수집 서비스
+
+수집 서비스는 [시세 저장과 수집 설계](Data.md)의 수집기 넷을 날마다 알맞은 때에 부른다. 무엇을 받고 실패를 어떻게 처리하는지는 수집기가 정하고, 서비스는 언제 부르는지와 하나가 다른 것을 막지 않게 하는 일만 한다. 시세 조회만 하고 주문과 계좌 API는 쓰지 않는다.
+
+Docker 없이 켜는 명령은 저장소 루트에서 다음과 같다. `.env`에는 [8.1절](#81-설정)의 변수를 적는다.
+
+```sh
+uv run --env-file .env python -m roboframework.services run collection   # 켠다. Ctrl+C로 끈다
+uv run --env-file .env python -m roboframework.services status           # 상태를 본다
+```
+
+- 컴퓨터가 잠들면 서비스도 멈춘다. 깨어나면 1분 안에 때가 지난 것을 받는다. 테마·업종 파일과 ETF 구성은 그날 12시부터 자정 사이에 한 번은 켜져 있어야 받는다. 아니면 그날은 빠지고 되살릴 수 없다.
+- 컨테이너 없이 켠 것은 컴퓨터를 켤 때 저절로 켜지지 않는다. 저절로 이어지게 하려면 컨테이너로 켠다([4.1절](#41-수집-서비스)).
+
+### 8.1 설정
+
+[CollectionSettings](../../../src/roboframework/services/collection_settings.py#CollectionSettings)는 바꿀 수 없는 데이터 클래스이고 [CollectionSettings.from_env](../../../src/roboframework/services/collection_settings.py#CollectionSettings.from_env)`(environ)`가 환경 변수에서 읽는다.
+
+| 환경 변수 | 기본값 | 뜻 |
+| --- | --- | --- |
+| `ROBOFRAMEWORK_DATA_DIR` | 없음(꼭 필요) | 데이터 폴더. 이미 있는 폴더의 절대 경로이고 `~`를 쓸 수 있다. |
+| `ROBOFRAMEWORK_COLLECT` | `master_files,etf_components,daily_bars` | 켤 수집. `master_files`(테마·업종 파일), `etf_components`(국내 상장 ETF의 구성), `daily_bars`(일봉), `minute_bars`(1분봉)를 쉼표로 잇는다. |
+| `KIS_APP_KEY`, `KIS_APP_SECRET` | 없음(꼭 필요) | 한국투자증권 실전 키. 모의투자 키로는 이 시세를 받을 수 없다. |
+| `DATA_GO_KR_API_KEY` | 없음(일봉을 켜면 필요) | 공공데이터포털 인증키 |
+| `ROBOFRAMEWORK_KIS_CALL_INTERVAL` | `0.06` | 한국투자증권 호출 간격(초). 0.05 이상이다. 새로 만든 실전 앱키는 처음 3영업일 동안 `0.4`로 둔다. |
+
+- 데이터 폴더가 없으면 만들지 않고 오류를 낸다. 경로를 잘못 적으면 빈 폴더에 7년치를 처음부터 다시 받게 되기 때문이다. 전에 받은 시세가 있으면 그 폴더를 준다. 그러면 빠진 날만 받는다.
+- 테마·업종 파일은 기본으로 켜고 날마다 받는다(사용자 결정 E459). 테마 파일은 자주 바뀌지 않지만, 시장 참여자가 인식하는 묶음이 언제 바뀌는지 알아내는 것도 목적이므로 주기를 줄이지 않는다.
+- ETF 구성도 기본으로 켠다. 지나간 날을 되살릴 수 없기 때문이다(E483).
+- 1분봉은 기본으로 끈다. 처음 1년치는 350종목에 5.8시간쯤 걸린다.
+- 잘못된 값은 변수 이름을 담은 `ValueError`다. 키의 값은 오류와 `repr`에 넣지 않는다.
+- `status`는 키가 필요 없으므로 데이터 폴더와 켤 수집만 읽는다([data_dir_from_env](../../../src/roboframework/services/collection_settings.py#data_dir_from_env), [jobs_from_env](../../../src/roboframework/services/collection_settings.py#jobs_from_env)).
+- [CollectionJob](../../../src/roboframework/services/collection_settings.py#CollectionJob)은 수집의 종류다. 적힌 순서가 먼저 하는 차례다.
+
+### 8.2 때
+
+[latest_slot](../../../src/roboframework/services/collection.py#latest_slot)`(job, now) -> datetime | None`은 `now`까지 온 가장 늦은 예정 시각이다. 모두 한국 시각이다. 테마·업종 파일과 ETF 구성은 오늘 것만 받을 수 있으므로 오늘의 예정 시각 전이면 `None`이고, 할 때가 아니다. 아래에서는 이 둘을 **그날만 받는 수집**이라 한다.
+
+| 수집 | 예정 시각 | 이유 |
+| --- | --- | --- |
+| 테마·업종 파일 | 날마다 12시(주말도) | 저장소는 그날 처음 받은 것을 남긴다. 너무 일찍 받으면 전날 것이 오늘 것으로 남는다. 아래 근거를 본다. |
+| ETF 구성 | 날마다 12시(주말도), 테마·업종 파일 다음 | 아래 근거를 본다. |
+| 일봉 | 평일 13시 | 공공데이터포털이 앞 영업일의 원주가를 올리는 때다. 지수와 수정주가는 앞 거래일 것까지 함께 받는다. |
+| 1분봉 | 평일 20시 30분 | 그날의 장이 끝나 하루치가 다 모이는 때다. |
+
+- 12시의 근거: 2026-12-17에 실제 서버에서 받은 종목 파일 둘은 안의 날짜가 그날 07:35이고 서버의 마지막 수정 시각은 10:55였다. 하루만 본 값이라 여유를 1시간쯤 두었다. 바꾸기 쉽게 `MASTER_FILES_TIME` 상수 하나로 둔다. 12시 전에 손으로 받은 파일이 있으면 수집기가 그대로 둔다.
+- ETF 구성을 12시에 받는 근거: 공급원이 구성을 언제 그날 값으로 바꾸는지는 모른다. 저장소는 ETF마다 받은 순간을 적고 어떤 시각의 판단에는 그때까지 받은 것만 쓰므로([시세 저장과 수집 설계 12.2절](Data.md#122-저장)), 전날 값을 받아도 미래를 미리 아는 일은 없고 하루 늦게 알 뿐이다. 그래서 세 가지로 정했다.
+  - ETF의 목록이 종목 마스터 파일에서 오므로, 그날의 마스터 파일이 바뀐 뒤(12시)에 받아야 그날 상장된 ETF가 들어온다.
+  - 되살릴 수 없으므로 실패해도 그날 안에 여러 번 다시 할 시간을 남긴다.
+  - 날마다 같은 시각이어야 바뀐 날을 견줄 수 있다. 바뀌는 때를 알게 되면 `ETF_COMPONENTS_TIME` 상수 하나를 고친다.
+  - 주말에도 받는다. 금요일에 바뀐 것이나 금요일에 빠진 것을 월요일 전에 알 수 있고, 몇 분이면 끝난다.
+- ETF 구성을 받다가 자정이 지나면 수집기가 그때까지 받은 것을 저장하고 끝낸다. 자정 뒤에 온 것은 버린다. 서비스가 자정에 끊으면 아직 저장하지 않은 것(100개 미만)을 잃으므로 끊지 않는다. 다만 ETF 목록의 응답이 자정을 넘겨 오면 새 날의 목록으로 남지 않게 버린다.
+- 테마·업종 파일을 받다가 자정이 지나면 요청을 더 보내지 않고 끊는다. 자정 전에 보낸 요청의 응답이 자정 뒤에 오면 그 파일도 저장하지 않고 버린다. 새 날의 파일을 12시 전에 받아 그날 것으로 남기지 않기 위해서다.
+- 예정 시각의 일을 끝까지 마치면 그 예정 시각을 상태 파일에 적는다. 가장 늦은 예정 시각이 적혀 있지 않으면 할 때가 된 것이다. 그래서 꺼져 있는 동안 지난 것은 켜자마자 한 번에 받고(수집기가 빠진 날을 모두 찾는다), 이미 마친 것은 다시 켜도 부르지 않는다.
+- 상태 파일의 예정 시각이 지금보다 늦으면 믿지 않는다. 컴퓨터 시계가 잠깐 틀렸다가 돌아온 경우다.
+- 평일 휴장일에도 부른다. 휴장일을 미리 알 수 없고, 수집기가 거래일을 확인해 받을 것이 없다고 알려 준다.
+- 할 일이 없으면 길어야 60초씩 기다리며 시계를 다시 본다. 기다리는 동안 컴퓨터가 잠들면 남은 시간이 줄지 않기 때문이다.
+
+### 8.3 수집 하나의 실행
+
+[build_jobs](../../../src/roboframework/services/collection_jobs.py#build_jobs)`(settings, break_point, state, *, http=None, clock=None) -> dict[CollectionJob, Callable[[], str | None]]`이 켠 수집마다 부를 함수를 만든다. 함수는 끝까지 마쳤으면 `None`, 아직 올라오지 않은 자료가 있으면 그 설명을 돌려준다.
+
+- 한국투자증권 시세 객체는 하나만 만들어 모든 수집이 함께 쓰고, 수집은 스레드 하나에서 하나씩 한다. 그래서 호출 간격과 토큰을 나눠 쓰는 일이 없다. 토큰은 데이터 폴더의 파일에 두어, 다시 켜도 새로 발급받지 않는다.
+- 수집기는 부를 때마다 새로 만든다. 중간에 끊긴 실행의 실패 횟수가 다음 실행에 남지 않게 하기 위해서다.
+- ETF 구성: `EtfComponentCollector.collect`([시세 저장과 수집 설계 12.3절](Data.md#123-수집))를 부른다. 그날 못 받은 ETF가 남으면 그 수를 돌려주고 다시 부른다.
+  - ETF 둘 이상이 실패하면 수집기는 나머지를 남기고 멈춘다. 다음 실행은 실패한 것을 뒤로 미루고 남은 것부터 받으므로, 멈춰도 같은 날 안에 다시 부른다([8.4절](#84-순서와-실패)). 마지막 시도까지 남은 것의 수는 `status`에 나온다.
+  - 멈췄을 때 그날 받기로 한 ETF 가운데 **아직 한 번도 묻지 않은 것**이 남았으면 [RetrySoon](../../../src/roboframework/services/collection.py#RetrySoon)을 내어 몇 분 뒤에 다시 부르게 한다(사용자 요청 E519). 12시부터 잠깐만 켜 두는 날에도 그날 것을 다 받게 하기 위해서다. 실패로 적힌 것만 남았으면 지금처럼 멈춤을 그대로 낸다(2시간 뒤). 묻지 않은 것은 그날의 ETF 목록(`read_etfs`)에 있는데 물어본 것(`read_day`)에 없는 것이다. 기록을 읽지 못하면 묻지 않은 것이 없다고 본다.
+  - 사용자가 고치거나 한도가 풀려야 하는 멈춤(`AUTH`, `DAILY_LIMIT`, `STORAGE`)은 묻지 않은 것이 남아도 곧 다시 하지 않는다. 몇 분마다 같은 오류를 내고 토큰 발급과 호출 한도를 쓰기 때문이다.
+  - ETF 목록은 테마·업종과 같은 파일 서버에서 오고, 구성은 한국투자증권 API에서 온다. 파일 서버가 막혀도 구성은 받을 수 있다. 목록의 실패는 수집 단계 이름 `etf_list`로 [실패 처리](Data.md#8-실패-처리)를 따르고, 그래도 받지 못하면 가장 최근에 받은 날의 목록으로 계속하며 그 날짜를 경고로 남긴다. 그날 새로 상장된 ETF는 빠진다. 받은 목록이 하나도 없으면 멈춘다.
+- 일봉: `DailyBarCollector.collect`([시세 저장과 수집 설계 9.1절](Data.md#91-만들기))를 부른다. 공공데이터포털의 하루 호출 수는 수집기가 세고 지킨다. 마친 뒤 최근 7일에 KOSPI 종가는 있는데 원주가가 비어 온 날이 있으면 늦게 올라오는 것으로 보고 다시 부른다. 종가도 없으면 휴장일로 본다. 더 오래된 날은 다음 예정 시각에만 다시 묻는다.
+- 1분봉: 코스피200과 코스닥150의 지금 구성 종목을 최근 365일에 대해 받는다. 새로 들어온 종목의 지난 1년도 함께 채워진다. 거래일은 삼성전자(005930)와 KODEX 200(069500)으로 알아낸다. 최근 7일 안의 거래일을 공급원이 아직 주지 않으면 다시 부른다.
+  - 구성 종목은 테마·업종과 같은 파일 서버에서 온다. 실패는 수집 단계 이름 `index_members`로 [실패 처리](Data.md#8-실패-처리)를 따른다. 그래도 받지 못하면 마지막으로 받은 목록(상태 파일)으로 계속하고, 그것도 없으면 멈춘다.
+- 멈춤(`CollectionStopped`)은 수집기가 기록과 로그에 남긴다. 서비스는 `on_stop`으로 받은 멈춤마다 무엇이 왜 멈췄고 사용자가 무엇을 해야 하는지를 [describe_stop](../../../src/roboframework/services/collection_jobs.py#describe_stop)`(record) -> str`의 한국어 한 줄로 로그에 더한다.
+
+### 8.4 순서와 실패
+
+[CollectionLoop](../../../src/roboframework/services/collection.py#CollectionLoop)`(jobs, state, break_point, *, clock=None)`의 `run()`이 `stop`이 설정될 때까지 돈다.
+
+- 할 때가 된 것 가운데 [8.1절](#81-설정)의 차례가 앞선 것 하나를 한다. 테마·업종 파일, ETF 구성, 일봉, 1분봉의 차례다.
+- 멈추거나, 예외가 나거나, 아직 올라오지 않은 자료가 있으면 2시간(`RETRY_INTERVAL`) 뒤에 그것만 다시 한다. 기다리는 동안 다른 수집은 제 차례대로 한다. 이미 받은 것은 수집기가 건너뛴다.
+  - 수집이 `RetrySoon(problem)`을 내면 5분(`SOON_RETRY_INTERVAL`) 뒤에 다시 한다. 아직 묻지 않은 것이 남은 채 멈췄다는 뜻이다([8.3절](#83-수집-하나의-실행)의 ETF 구성). 상태 파일의 `problem`에는 그 `problem`을, `retry_at`에는 5분 뒤를 적는다. 다시 해서 묻지 않은 것이 없어지면 다음 멈춤부터는 2시간이다.
+  - 그날만 받는 수집은 그날이 끝날 때까지 되풀이한다. 다음 시도가 23시 30분을 넘게 되면 23시 30분으로 당겨, 저녁에 네트워크를 바꾼 경우에도 자정 전에 한 번 더 해 본다. 막힌 네트워크에서도 자정 전에 끝나는 시각이다.
+  - 그 사이에 새 예정 시각이 오면 기다리지 않고 바로 한다. 새로 받을 것이 생겼기 때문이다.
+  - 사용자가 고쳐야 하는 멈춤과 하루 한도도 같다. 하루 한도면 수집기가 풀리는 시각까지 공급원을 부르지 않는다.
+  - 서비스를 다시 켜면 기다리지 않고 바로 다시 해 본다. 사용자가 고치고 켰을 수 있기 때문이다.
+- 어떤 예외도 다른 수집과 서비스를 멈추지 않는다. 예상하지 못한 예외는 종류와 난 곳만 로그에 남긴다.
+- 파일 서버를 막는 네트워크가 있다(연결은 되고 응답이 없다. 2026-12-17에 확인). 거기서는 한 번 시도하는 데 8분쯤 걸리고 그동안 다른 수집이 밀린다. 밀려도 된다. 일봉과 1분봉은 몇 시간 늦게 받아도 잃는 것이 없고, 길어야 하루에 일곱 번, 모두 한 시간쯤이기 때문이다. 동시에 부르지 않는 것은 시세 객체 하나를 한 번에 하나만 쓰기 위해서다.
+  - 파일 서버에서 받는 단계가 `TRANSIENT`로 멈추면, 로그와 상태의 할 일에 다른 네트워크(예: 휴대전화 핫스팟)에서 해 보라는 말을 더한다. 네트워크를 바꾸고 서비스를 다시 켜면 바로 해 본다.
+- 자리 내주기: 일봉이나 1분봉은 몇 시간 걸릴 수 있다. 그 사이에 그날만 받는 수집을 할 때가 되면 하던 것을 요청과 요청 사이에서 끊고, 그것을 먼저 한 뒤 끊은 것을 이어서 한다. 그날만 받는 수집끼리는 끊지 않는다. 몇 분이면 끝나기 때문이다.
+
+끊는 곳은 [BreakPoint](../../../src/roboframework/services/collection.py#BreakPoint)`(stop)`다. 공급원이 요청을 보내기 직전(`check()`)과 다시 시도하기 전에 기다릴 때(`sleep(seconds)`)만 [CollectionInterrupted](../../../src/roboframework/services/collection.py#CollectionInterrupted)를 낸다. 파일을 쓰는 중에는 끊지 않으므로 쓰던 파일은 늘 끝난다.
+
+- `CollectionInterrupted`는 `Exception`이 아니라 `BaseException`의 하위다. 공급원과 수집기가 모르는 `Exception`을 실패로 바꾸어 세거나 다시 시도하지 않게 하기 위해서다.
+- ETF 구성과 1분봉은 아직 저장하지 않은 종목(100개 미만, 1분쯤의 호출)을 다음에 다시 받는다. 일봉은 받은 종목까지 저장한다.
+- 종료 신호를 받으면 같은 곳에서 멈춘다. 보낸 요청이 있으면 답을 기다리므로 길면 30초쯤 걸린다.
+
+### 8.5 상태 파일과 잠금
+
+[roboframework.services.collection_state](../../../src/roboframework/services/collection_state.py)에 있다. 파일은 모두 데이터 폴더의 `services/collection/` 아래에 둔다.
+
+| 파일 | 내용 |
+| --- | --- |
+| `state.json` | 수집마다 [JobState](../../../src/roboframework/services/collection_state.py#JobState), 마지막으로 받은 구성 종목 |
+| `service.lock` | 잠금. 내용은 없다. |
+| `kis_token.json` | 한국투자증권 접근 토큰. 시세 구현이 주인만 읽을 수 있게 쓴다. 하루면 만료되지만 비밀 값이므로 이 폴더를 남에게 줄 때는 지운다. |
+
+- `JobState`: `first_attempt_at`, `last_attempt_at`, `last_success_at`, `completed_slot`, `problem`(마지막 시도가 끝나지 못한 이유. 종류와 코드만), `retry_at`. 없으면 `None`이다. 시각은 UTC로 적는다.
+- [CollectionState](../../../src/roboframework/services/collection_state.py#CollectionState)`(data_dir)`: 만들 때 파일을 읽고, `job(job)`, `put(job, state)`, `members`, `put_members(symbols)`를 준다. 파일이 깨졌으면 경고를 남기고 빈 상태로 시작한다. 잃어도 수집기가 빠진 것을 다시 찾으므로 받은 시세에는 영향이 없다. 쓰지 못하면 로그에 남기고 기억한 값으로 계속한다.
+- [DataFolderLock](../../../src/roboframework/services/collection_state.py#DataFolderLock)`(data_dir)`: `with`로 쓰는 잠금(`flock`)이다. 다른 서비스가 쥐고 있으면 [DataFolderInUseError](../../../src/roboframework/services/collection_state.py#DataFolderInUseError)를 낸다. 프로세스가 어떻게 끝나든 운영체제가 풀어 주므로 남은 잠금을 지울 일이 없다. [is_service_running](../../../src/roboframework/services/collection_state.py#is_service_running)`(data_dir)`은 쥐고 있는 서비스가 있는지 본다. `status`가 확인하는 순간과 겹쳐 켜기가 거부되지 않게, 잠금은 1초 동안 몇 번 다시 시도한다.
+- 잠금은 한 운영체제 안에서만 통한다. Mac에서 컨테이너와 컨테이너 밖의 서비스를 같은 폴더로 함께 켜면 서로 알아보지 못하므로 하나만 켠다.
+- `flock`이 없는 Windows는 지원하지 않는다.
+
+### 8.6 상태 보기
+
+[describe_status](../../../src/roboframework/services/collection_status.py#describe_status)`(data_dir, enabled, now) -> str`가 `status` 명령의 글을 만든다. 저장된 파일만 읽는다. 서비스가 켜져 있는지, 그리고 수집마다 다음을 적는다.
+
+- 켜짐이나 꺼짐, 마지막 성공, 마지막 시도가 끝나지 못한 이유와 다시 할 시각
+- 테마·업종 파일은 네 파일을 모두 받은 마지막 날과, 테마 파일의 내용이 마지막으로 바뀐 날. 바뀐 날은 받은 날 가운데 내용이 앞서 받은 것과 달라진 첫날이고, 앞서 받은 날을 함께 적는다. 체크섬이 같으면 같은 것으로 보고, 다르면 압축을 풀어 안의 내용을 견준다. 내용은 그대로인데 압축만 새로 한 것을 바뀐 것으로 보지 않기 위해서다. 압축 파일에 적힌 만든 날짜도 함께 적는다.
+- 풀리지 않은 멈춤: 단계, 종류와 코드, 멈춘 날과 종목, 사용자가 할 일. 단계는 `STAGE_LABELS`의 이름으로 적는다. 일봉은 원주가, KOSPI 종가, 코스피200 종가(`kospi200_close`), 증권그룹, 수정주가, CD 91일 금리 단계다.
+- 빠진 날: 수와 가장 최근의 열 날
+
+| 수집 | 빠진 날 |
+| --- | --- |
+| 테마·업종 파일 | 처음 시도한 날(더 일찍 받은 파일이 있으면 그날)부터 어제까지 네 파일 가운데 하나라도 없는 날. 되살릴 수 없다. 오늘 아직 받지 않은 파일은 따로 적는다. |
+| ETF 구성 | 처음 시도한 날(더 일찍 받은 날이 있으면 그날)부터 어제까지 받기를 시작하지 못한 날. 되살릴 수 없다. 최근 14일에 일부 ETF만 받은 날은 못 받은 수와 함께, 오늘은 받음·목록이 안 옴·남음의 수를 따로 적는다. |
+| 일봉 | 2020-01-02부터 원주가가 올라와 있을 날 가운데 원주가가 없는 날 |
+| 1분봉 | 최근 365일의 장이 끝난 날 가운데, 마지막으로 받은 구성 종목에서 하나라도 받지 못한 날. 종목 목록을 받은 적이 없으면 셀 수 없다고 적는다. |
+
+- 평일만 세고, 저장된 KOSPI 종가로 휴장일임을 알 수 있는 날은 뺀다. 마지막 종가보다 뒤의 평일은 휴장일인지 알 수 없으므로 넣고, 그 사실을 글에 적는다.
+- 한 수집의 파일을 읽을 수 없으면 그 사실과 경로를 적고 나머지를 계속 적는다.
+
+## 9. 환경 확인
+
+[deploy/setup.sh](../../../deploy/setup.sh)는 새 컴퓨터가 준비되었는지 확인하고, 빠진 것을 설치하는 명령을 차례대로 보여 준다(사용자 요청 E499). **확인(기본)은 아무것도 설치하거나 바꾸지 않는다.** 보여 준 명령은 사용자가 직접 하거나, `install`로 동의하면 이 스크립트가 차례로 한다([9.5](#95-설치)). 확인이 바꾸는 것은 하나, 환경 변수 파일의 데이터 폴더 채우기뿐이고, 사람이 터미널에서 동의할 때만 한다([9.4](#94-데이터-폴더-채우기), 사용자 결정 E528). Ubuntu와 Mac에서 같은 명령이다. Python과 uv가 없는 컴퓨터에서 시작해야 하므로 bash로 쓰고, Mac에 들어 있는 bash 3.2에서도 돈다.
+
+```sh
+bash deploy/setup.sh          # 확인한다
+bash deploy/setup.sh --json   # 데스크톱 앱의 첫 실행 화면(M4-T7)이 읽을 출력
+bash deploy/setup.sh install  # 확인한 뒤 설치할 명령을 보여 주고, 동의하면 차례로 한다
+```
+
+| 선택 | 뜻 |
+| --- | --- |
+| `--env-file <경로>` | 확인할 환경 변수 파일. 기본은 저장소 루트의 `.env` |
+| `--json` | 사람이 읽는 글 대신 JSON 하나를 쓴다. |
+| `--with-docker` | Mac에서 Docker Desktop도 필요한 것으로 본다. Mac에서 Docker는 수집을 컨테이너로 돌릴 때만 쓴다. |
+| `--offline` | 시세 서버와 테마 파일 서버를 확인하지 않는다. |
+
+종료 코드는 준비되었으면 `0`, 빠지거나 사용자가 할 일이 있거나 설치가 멈췄으면 `1`, 명령이 틀리면(터미널이 아닌 `install`도) `2`, 다시 로그인하거나 다시 켜야 하면 `3`이다. 저장소가 없어도 이 파일 하나만 옮겨 돌려 볼 수 있다. 그때 저장소가 있어야 아는 것은 건너뛴다.
+
+### 9.1 확인하는 것
+
+| 이름 | Ubuntu | Mac | 보여 주는 설치 방법 |
+| --- | --- | --- | --- |
+| `os` | 22.04, 24.04, 26.04(x86_64) | 14 이상(Apple Silicon) | 없음 |
+| `curl` | 있는지 | 있는지 | 배포판의 apt |
+| `gpu` | NVIDIA GPU가 있고 compute capability가 7.5(Turing) 이상인지 | 애플 GPU | 없음 |
+| `driver` | `nvidia-smi`가 되고 드라이버가 580 이상인지 | 건너뜀 | [9.2](#92-드라이버) |
+| `docker` | Docker Engine 25 이상과 Compose | 깔려 있거나 `--with-docker`일 때만 | [공식 apt 저장소](https://docs.docker.com/engine/install/ubuntu/), Mac은 [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) |
+| `docker_access` | `sudo` 없이 `docker`를 쓸 수 있는지 | Docker Desktop이 켜져 있는지 | 사용자를 [`docker` 그룹에 넣음](https://docs.docker.com/engine/install/linux-postinstall/) |
+| `docker_boot` | 컴퓨터를 켤 때 Docker가 켜지는지 | 건너뜀 | `systemctl enable` |
+| `toolkit` | NVIDIA Container Toolkit이 있고 Docker에 연결되었는지 | 건너뜀 | [공식 apt 저장소](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)와 `nvidia-ctk` |
+| `gpu_container` | 컨테이너 안에서 `nvidia-smi`가 되는지 | 건너뜀 | 시험 이미지(`ubuntu:24.04`)를 받아 돌려 봄 |
+| `linker` | C 링커(`cc`)가 있는지 | Xcode Command Line Tools가 있는지(`xcode-select -p`) | 배포판의 apt(`build-essential`), Mac은 `xcode-select --install` |
+| `rust` | `rustc` 1.85 이상과 `cargo`가 있는지(`~/.cargo/bin`도 본다) | 같음 | [공식 rustup](https://rustup.rs) 설치 스크립트. 낮은 판을 rustup으로 깔았으면 `rustup update stable` |
+| `uv` | 있는지 | 있는지 | [공식 설치 스크립트](https://docs.astral.sh/uv/getting-started/installation/) |
+| `libomp` | 건너뜀. 필요한 것이 XGBoost에 들어 있다. | 있는지([엔진 설계 1.1절](Engine.md#11-xgboost)) | Homebrew |
+| `engine` | 아래의 묶음과 Rust 확장 모듈이 `.venv`에 깔려 있는지 | 같음 | `uv sync`. `rust`나 `linker`가 되지 않았으면 그것을 먼저 하라고 적는다. |
+| `disk` | 남은 공간 40GB(GPU가 없으면 10GB). 어림이다. | 10GB | 없음 |
+| `env_file` | 필요한 변수의 이름이 채워졌는지. 다른 사용자가 읽을 수 있으면 경고 | 같음 | 없으면 `.env.example`을 복사하기([9.4](#94-데이터-폴더-채우기)) |
+| `data_dir` | 데이터 폴더가 절대 경로이고 있으며 쓸 수 있는지. 수집 컨테이너의 사용자가 주인과 다르면 경고 | 있고 쓸 수 있는지 | 저장소의 `private/data`로 채우기([9.4](#94-데이터-폴더-채우기)) |
+| `server_kis`, `server_portal`, `server_master` | 한국투자증권, 공공데이터포털, 테마 파일 서버에 닿는지 | 같음 | 없음 |
+
+- **Rust는 개발에 꼭 필요하다**(E611). `dev` 그룹에 Rust 확장 모듈이 있어 `uv sync`가 빌드하기 때문이다([엔진 설계 1절](Engine.md#1-프로젝트-구성)). 그래서 `rust`와 `linker`는 `engine`보다 먼저 설치하는 단계이고, 둘 중 하나라도 되지 않았으면 `engine`의 설명에 그것부터 하라고 적는다. 스크립트는 `~/.cargo/bin`을 `PATH`에 더해, 방금 rustup으로 깐 Rust도 찾는다.
+- rustup 설치 명령은 공식 문서의 기본 그대로(`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)다. 설치 중에 기본 설치를 고르라고 묻는다. `--no-modify-path`를 쓰지 않으므로 rustup이 셸 설정 파일에 `PATH`를 더하고, 새로 연 터미널에서 `cargo`가 보인다. 배포판 apt로 깐 낮은 `rustc`만 있으면 설치 명령을 주지 않고 rustup으로 바꾸라고 할 일을 적는다. 둘이 함께 있으면 어느 것이 쓰이는지 헷갈리기 때문이다.
+- Mac의 `xcode-select --install`은 설치 창을 띄우고 바로 끝난다. 창에서 설치를 마친 뒤에 다음 단계가 되므로, `install`은 이 단계 뒤에 멈추고 창을 마친 뒤 다시 하라고 알린다([9.5](#95-설치)).
+- 엔진의 설치 묶음은 환경에 맞게 고른다. 쓸 수 있는 NVIDIA GPU가 있는 Ubuntu와 Mac은 `--extra cnn --extra trees`, 그런 GPU가 없는 Ubuntu는 `--extra cnn-cpu --extra trees`다([엔진 설계 1.2절](Engine.md#12-pytorch)).
+- 컨테이너 없이 개발만 할 때는 Docker와 NVIDIA Container Toolkit이 없어도 된다. 이때도 둘은 없다고 나오고 종료 코드는 `1`이다.
+- 키의 값은 비었는지만 보고 어디에도 출력하지 않는다. 서버에는 키를 보내지 않고 머리 정보만 묻는다(`HEAD`). 테마 파일 서버가 막혔으면 다른 네트워크를 권한다.
+- Docker가 이미 있는데 모자라거나(낮은 판, Compose 없음) snap으로 깔려 있으면 설치 명령을 주지 않고 할 일만 알린다. 공식 판과 함께 쓸 수 없고, 지우면 돌던 컨테이너에 영향이 있기 때문이다. `docker` 명령은 없고 부딪치는 패키지(`containerd`, `runc` 등)만 있으면 설치 명령 앞에 먼저 지우라고 적는다.
+- `engine`을 확인할 때 uv가 Python을 내려받지 않게 한다(`UV_PYTHON_DOWNLOADS=never`).
+- 상태는 `ok`, `missing`(설치 명령이 있음), `action`(사용자가 할 일), `waiting`(다시 로그인하면 됨), `warning`(돌 수는 있음), `skipped`다. `missing`, `action`, `waiting`이 하나도 없으면 준비된 것이다.
+- `ROBOFRAMEWORK_SETUP_ROOT`는 테스트가 시스템 파일을 가짜로 바꿀 때만 쓴다.
+
+### 9.2 드라이버
+
+드라이버를 잘못 바꾸면 화면이 나오지 않을 수 있어, 쓸 수 있는 드라이버가 있으면 건드리지 않는다.
+
+| 지금 상태 | 알려 주는 것 |
+| --- | --- |
+| `nvidia-smi`가 되고 580 이상 | 됨 |
+| `nvidia-smi`가 되지만 580보다 낮음 | 설치 명령을 주지 않는다. `ubuntu-drivers list`에서 580 이상을 골라 올리라고 알린다. |
+| 깔려 있는데 `nvidia-smi`가 안 됨 | 설치 명령을 주지 않는다. 다시 켜거나 Secure Boot를 확인하라고 알린다. `nvidia-smi` 명령이 있거나, 서버용(headless)을 포함한 드라이버 패키지가 하나라도 있으면(판을 묶어 둔 `hold`도) 깔린 것으로 본다. |
+| 없음 | Ubuntu가 권하는 판을 깔 명령(`ubuntu-drivers install`, [Ubuntu 문서](https://ubuntu.com/server/docs/how-to/graphics/install-nvidia-drivers/)). 권하는 판이 580보다 낮거나 알 수 없으면 명령을 주지 않는다. |
+
+- 580은 CUDA 13.x의 가장 낮은 드라이버다([CUDA 호환](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)). 잠금 파일의 CUDA는 13.2라, 595보다 낮으면 호환 방식으로 돌고 일부 기능이 없을 수 있다.
+- Secure Boot가 켜져 있거나 알 수 없으면 명령 앞에 주의를 적는다. 설치 중에 비밀번호를 정하라고 하면, 다시 켤 때 나오는 파란 화면(MOK)에서 `Enroll MOK`를 고르고 그 비밀번호를 넣어야 드라이버가 켜진다([Ubuntu의 Secure Boot](https://documentation.ubuntu.com/security/docs/security-features/platform-protections/secure-boot/)). 컴퓨터 앞에 앉아 있어야 한다. Ubuntu가 서명한 드라이버면 묻지 않기도 한다.
+- 설치 뒤 화면이 나오지 않으면: 켤 때 `Esc`나 `Shift`를 눌러 복구 모드로 들어가 `sudo apt-get remove --purge '^nvidia-driver-.*'`를 하고 다시 켠다. 다른 컴퓨터에서 SSH로 들어갈 수 있게 해 두면 안전하다.
+- **CUDA 13을 쓸 수 없는 GPU**(compute capability 7.5 미만. Maxwell, Pascal, Volta)면 드라이버를 올려도 GPU로 학습할 수 없다([CUDA 13.0 출시 노트](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-toolkit-release-notes/index.html)). 수집은 되고 개발과 실험은 CPU로 된다. 이 GPU로 학습하려면 PyTorch와 XGBoost를 CUDA 12판으로 바꿔야 하며, 그때 리드가 정한다.
+
+### 9.3 JSON 출력
+
+```json
+{"version": 1, "platform": "ubuntu", "ready": false, "restart": "none",
+ "checks": [{"id": "uv", "status": "missing", "title": "uv", "detail": "설치되지 않음", "action": ""}],
+ "steps": [{"id": "uv", "title": "uv 설치", "warning": "설치한 뒤 터미널을 새로 연다.",
+            "commands": ["curl -LsSf https://astral.sh/uv/install.sh | sh"], "needs_admin": false}]}
+```
+
+- `platform`은 `ubuntu`, `mac`, `other`이고 `restart`는 `none`, `login`, `reboot`이다. `reboot`는 이 스크립트로 드라이버를 깔고 아직 다시 켜지 않았을 때다([9.5](#95-설치)). `steps`는 설치할 차례다.
+- 환경 변수의 값은 넣지 않는다. 데이터 폴더의 경로와 주인만 넣는다.
+
+### 9.4 데이터 폴더 채우기
+
+저장소를 어느 폴더에 받아도 `bash deploy/setup.sh` 하나로 `.env`의 `ROBOFRAMEWORK_DATA_DIR`을 채워 바로 돌릴 수 있게 한다(사용자 결정 E528). 코드와 Compose는 여전히 절대 경로만 받고, 수집은 데이터 폴더가 없으면 만들지 않고 실패한다([8.1](#81-설정)). 채우는 일은 이 스크립트가 사람에게 묻고 한다.
+
+`env_file`과 `data_dir`을 확인한 뒤, 저장소가 있으면(`<저장소>`는 `setup.sh`의 위 폴더) 아래처럼 제안할 것을 정한다.
+
+| 지금 상태 | 제안 |
+| --- | --- |
+| 환경 변수 파일이 없음 | `.env.example`을 복사해 만들고(없으면 빈 파일), 아래 "비었음"과 같이 채운다. |
+| `ROBOFRAMEWORK_DATA_DIR`이 비었거나 줄이 없음 | `<저장소>/private/data`의 절대 경로로 채운다. 그 폴더가 없으면 만들기도 함께 제안한다. |
+| 값이 있는데 가리키는 폴더가 없음(클론 위치를 옮김. 절대 경로가 아닌 값도 같다)이고 `<저장소>/private/data`가 있음 | `<저장소>/private/data`로 바꾼다. |
+| 값이 가리키는 폴더가 있음 | 건드리지 않는다. |
+| 그 밖(저장소 없음, 파일을 읽을 수 없음, 옛 경로인데 `<저장소>/private/data`도 없음) | 제안하지 않는다. `data_dir`의 할 일은 전과 같다. |
+
+- **묻는 때**: 제안할 것이 있고, 표준 입력과 표준 출력이 모두 터미널이며 `--json`이 아닐 때만 확인 목록을 쓰기 전에 한 번 묻는다. 바꿀 것(파일 만들기, 바꿀 줄의 지금 상태와 새 값, 폴더 만들기)을 보이고 `이대로 할까? [y/N]`으로 묻는다. `y`나 `yes`만 동의이고 기본은 하지 않는다. 묻지 않고 바꾸는 선택(`--yes` 같은 것)은 두지 않는다.
+- **묻지 않을 때**(터미널이 아니거나 `--json`): 아무것도 바꾸지 않고, `data_dir`의 할 일(`action`)에 적을 줄(`ROBOFRAMEWORK_DATA_DIR=<경로>`)과, 폴더가 없으면 만든다는 것과, 터미널에서 돌리면 묻고 대신 한다는 것을 적는다. 데스크톱 앱(M4-T7)은 이 값을 보여 주고 사람의 동의를 받아 같은 일을 한다.
+- **채우는 차례**: (1) 파일이 없으면 `.env.example`을 복사한다. (2) 폴더가 없으면 만든다(`mkdir -p`). (3) `ROBOFRAMEWORK_DATA_DIR` 줄 하나만 새 값으로 바꾸고, 줄이 없으면 끝에 더한다. 같은 이름의 줄이 여럿이면 읽을 때 쓰는 마지막 줄을 바꾼다. 다른 줄(키 값, 주석)은 그대로 둔다. 같은 폴더의 임시 파일(권한 600)에 쓰고 옮긴다. (4) 파일의 권한을 `600`으로 둔다. 경로에 영문자, 숫자, `/._~+-` 밖의 글자가 있으면 값을 작은따옴표로 감싼다. 저장소 경로에 작은따옴표가 있으면 제안하지 않는다.
+- **출력**: 동의하면 `바꾸었다.`, 새로 만든 빈 폴더면 `<경로> 는 새로 만든 빈 폴더다. 전에 받은 시세가 있으면 이 폴더로 옮긴다.`를 쓰고, 동의하지 않으면 `바꾸지 않았다.`를 쓴다. 바꾸다 실패하면 `바꾸지 못했다.`다. 그다음 `env_file`과 `data_dir`을 다시 확인해 같은 자리의 결과를 바꾼 뒤 확인 목록을 쓴다. 바꾸었으면 `data_dir`은 `ok`다(Ubuntu에서 `ROBOFRAMEWORK_COLLECTION_USER`가 주인과 다르면 지금처럼 `warning`). 새 폴더면 `data_dir`의 할 일에도 옮기라는 말을 남긴다.
+- 키의 값은 묻는 글에도 출력에도 넣지 않는다. 경로만 보인다.
+
+### 9.5 설치
+
+`bash deploy/setup.sh install`은 확인과 같은 일을 한 뒤, `[없음]`을 설치하는 단계(9.1절의 "보여 주는 설치 방법", 확인의 `steps`와 같다)를 차례로 한다(사용자 요청 E499의 8, 10). 설치 명령은 확인이 보여 주는 공식 저장소의 공식 방법뿐이다. 이 스크립트가 따로 아는 설치 방법은 없다.
+
+1. **터미널에서만 한다.** 표준 입력과 출력이 모두 터미널이 아니거나 `--json`이면 아무것도 하지 않고 표준 오류에 까닭을 쓰고 `2`로 끝난다. 묻지 않고 설치하는 선택(`--yes` 같은 것)은 두지 않는다. 데스크톱 앱(M4-T7)은 `--json`의 `steps`를 보여 주고 사람의 동의를 받아 같은 명령을 한다.
+2. 지난 설치에서 한 일이 있으면 먼저 보인다(최근 10줄).
+3. 확인 목록을 쓴다. 설치할 단계가 없으면 확인과 같이 끝낸다(묻지 않는다).
+4. 단계마다 이름, 주의, 명령을 보이고, `sudo`가 든 단계에는 `[관리자 권한: sudo가 비밀번호를 물을 수 있다]`를 붙인다. 그다음 `이대로 할까? [y/N]`으로 한 번 묻는다. `y`나 `yes`만 동의이고, 아니면 `설치하지 않았다.`를 쓰고 `1`로 끝난다.
+5. 동의하면 단계를 차례로 한다. 한 줄이 명령 하나이고, 저장소 루트(저장소가 없으면 홈 폴더)에서 `bash -c`로 하며 줄마다 `$ <명령>`을 먼저 쓴다. `sudo`는 터미널에서 비밀번호를 묻는다.
+6. 명령 하나가 실패하면 `실패: <명령>`과 `여기서 멈췄다. ...`를 쓰고 그 뒤 단계를 하지 않으며 `1`로 끝난다.
+7. 모두 마치면 `설치를 마쳤다. 다시 확인한다.`를 쓰고 처음부터 다시 확인해 목록을 쓴다. 다시 로그인(docker 그룹)이나 다시 켜기(드라이버)가 남으면 그 뒤에 `install`을 다시 하면 남은 것부터 한다고 쓰고 `3`으로 끝난다.
+
+- **이미 된 것은 건너뛴다.** 단계는 확인에서 `missing`인 것만이므로, 다시 하면 남은 것만 한다. 차례는 curl, Docker, docker 그룹, Docker 켜기, Toolkit, C 링커, Rust, uv, libomp, 엔진, 컨테이너의 GPU 시험이고 드라이버는 늘 마지막 단계다.
+- Mac에서 C 링커(Xcode Command Line Tools) 단계를 하면 설치 창을 마칠 때까지 기다려야 하므로 그 뒤 단계를 하지 않고, 창을 마친 뒤 `install`을 다시 하라고 쓰고 `1`로 끝난다. 컨테이너의 GPU 시험은 드라이버, docker 그룹, Toolkit이 된 뒤에야 단계에 들어오므로 다시 켜거나 다시 로그인한 뒤의 `install`이 한다.
+- **한 일을 적는다.** 단계마다 `<시각> <단계> <done|failed> <부팅 번호>` 한 줄을 `${XDG_STATE_HOME:-~/.local/state}/roboframework/setup-install.log`에 더한다. 부팅 번호는 Linux의 `/proc/sys/kernel/random/boot_id`다. 적지 못해도 설치는 계속한다.
+- **다시 켜기를 안다.** 이 기록에 이번 부팅에서 마친 `driver`가 있으면, 확인이 드라이버를 `waiting`("이 스크립트로 설치했고 아직 다시 켜지 않음")으로 두고 `restart`를 `reboot`로 한다. 다시 켜면 부팅 번호가 바뀌어 9.2절대로 다시 본다.
+- 키의 값은 설치에서도 출력하지 않는다.
+
+## 10. 다른 컴퓨터로 옮기기
+
+쓰던 컴퓨터의 작업을 새 컴퓨터에서 이어가는 차례다. 명령은 Mac에서 Ubuntu로 옮기는 것을 적었고, 반대로도 같다. 이 차례는 Mac에서 만들었고 Ubuntu에서 돌려 보지 못했다.
+
+### 10.1 받기와 환경 맞추기
+
+새 컴퓨터에서 한다.
+
+1. 저장소를 받는다. GitHub에 이 컴퓨터의 SSH 키를 먼저 등록한다. `<작업 브랜치>`는 쓰던 컴퓨터에서 쓰던 브랜치다. 이미 받아 둔 저장소면 새로 받지 않고 당겨 온다.
+   ```sh
+   sudo apt-get update && sudo apt-get install -y git openssh-server rsync
+   git clone -b <작업 브랜치> git@github.com:qazcdek/RoboFramework.git
+   cd RoboFramework
+   git config core.hooksPath .githooks
+   ```
+2. 환경을 확인하고, 보여 주는 명령을 위에서부터 한다. `install`로 동의하면 스크립트가 차례로 한다([9.5](#95-설치)). 개발만 먼저 시작하려면 드라이버, `uv`, `engine`만 하면 된다. 끝나면 다시 확인한다.
+   ```sh
+   bash deploy/setup.sh           # 확인만
+   bash deploy/setup.sh install   # 보여 주고 동의하면 설치. 다시 켜거나 로그인한 뒤 또 하면 이어서 한다
+   ```
+3. 라이브러리를 설치한다. `setup.sh`가 이 컴퓨터에 맞는 명령을 보여 준다.
+
+   | 컴퓨터 | 명령 |
+   | --- | --- |
+   | Ubuntu와 NVIDIA GPU(드라이버 580 이상) | `uv sync --locked --extra cnn --extra trees` |
+   | 쓸 수 있는 GPU가 없는 Ubuntu | `uv sync --locked --extra cnn-cpu --extra trees` |
+   | Mac | `uv sync --locked --extra cnn --extra trees` |
+
+   묶음 없이 `uv sync`를 부르면 Ubuntu에서는 PyTorch가 지워진다. 그때는 위 명령을 다시 한다. `uv run`은 빠진 것만 더하고 지우지 않는다.
+4. 되는지 본다. Docker는 필요 없다.
+   ```sh
+   uv run pytest
+   uv run python -c "from roboframework.models import Library, choose_device; print(choose_device(Library.TORCH, 'cuda'))"
+   uv run python -c "from roboframework.models import Library, choose_device; print(choose_device(Library.XGBOOST, 'cuda'))"
+   ```
+   뒤의 둘은 GPU를 쓸 수 없으면 `DeviceError`와 그 까닭을 낸다. XGBoost는 GPU에 작은 학습을 시켜 보고, PyTorch는 드라이버가 맞는지까지만 묻는다. Mac에서는 `TORCH`에 `'mps'`를 준다. XGBoost는 애플 GPU를 쓰지 못한다. NVIDIA GPU에서 둘 다 정말 계산하는지는 `uv run --extra cnn --extra trees python -m roboframework.services gpu-check`로 한 번에 본다([6.1절](#61-gpu-확인)).
+5. 컨테이너로 학습·실험을 하려면(NVIDIA GPU가 있는 Ubuntu) GPU 이미지를 만들고 컨테이너 안에서 GPU를 확인한다. 처음에는 6GB쯤 내려받는다.
+   ```sh
+   docker compose -f deploy/compose.yaml build
+   docker compose -f deploy/compose.yaml run --rm training gpu-check
+   ```
+
+### 10.2 저장소에 없는 것 옮기기
+
+`.env`와 `private/`는 커밋되지 않으므로 따로 옮긴다.
+
+1. **쓰던 컴퓨터에서 수집과 실험을 끈다.** 도는 중에 복사하면 쓰다 만 파일이 섞인다. 수집은 `status`가 `꺼져 있음`인지 본다.
+   ```sh
+   uv run --env-file .env python -m roboframework.services status
+   ```
+2. 쓰던 컴퓨터의 저장소 루트에서 보낸다. `TO`만 바꾼다. 새 컴퓨터의 저장소가 홈 폴더의 `RoboFramework`에 있다고 보고 적었다. 토큰과 잠금 파일은 보내지 않는다.
+   ```sh
+   TO='<사용자>@<새 컴퓨터>'
+   ssh "$TO" 'mkdir -p RoboFramework/private'
+   rsync -a --exclude kis_token.json --exclude service.lock private/ "$TO":RoboFramework/private/
+   scp -p .env "$TO":RoboFramework/.env
+   ssh "$TO" 'chmod 600 RoboFramework/.env'
+   ```
+   - `private/`를 통째로 보낸다. 바로 아래의 파일에도 다시 받을 수 없는 것이 있다.
+   - SSH로 이을 수 없으면 USB 저장 장치를 쓴다. 키가 든 `.env`도 들어가므로 쓰고 나서 지운다.
+     ```sh
+     COPYFILE_DISABLE=1 tar czf <USB>/private.tgz --exclude kis_token.json --exclude service.lock .env private   # 쓰던 컴퓨터
+     tar xzf <USB>/private.tgz && chmod 600 .env                                                                 # 새 컴퓨터의 저장소 루트
+     ```
+     `COPYFILE_DISABLE=1`이 없으면 Mac의 `tar`가 파일마다 `._`로 시작하는 파일을 넣을 수 있고, 그것이 시도 기록에 세어질 수 있다.
+3. 같은지 본다. 아무 파일도 나오지 않으면 같다.
+   ```sh
+   rsync -anc --itemize-changes --exclude kis_token.json --exclude service.lock private/ "$TO":RoboFramework/private/
+   ```
+4. 새 컴퓨터의 저장소 루트에서 터미널로 `bash deploy/setup.sh`를 돌린다. `.env`의 `ROBOFRAMEWORK_DATA_DIR`이 쓰던 컴퓨터의 경로라 폴더가 없고 옮겨 온 `private/data`가 있으면, 이 컴퓨터의 절대 경로(예: `/home/<사용자>/RoboFramework/private/data`)로 바꾸기를 제안한다([9.4](#94-데이터-폴더-채우기)). `y`로 동의한다. 데이터 폴더를 다른 곳에 두었으면 동의하지 않고 손으로 적는다. 수집을 컨테이너로 돌리려면 `ROBOFRAMEWORK_COLLECTION_USER`에 `id -u`와 `id -g`를 `:`로 이어 적는다(예: `1000:1000`). `private/experiments/`의 개인 스크립트에 쓰던 컴퓨터의 경로가 적혀 있으면 그것도 고친다.
+5. `bash deploy/setup.sh`를 다시 돌려 환경 변수 파일과 데이터 폴더가 되었는지 본다.
+
+### 10.3 옮긴 뒤
+
+- **수집은 한 번에 한 컴퓨터에서만 켠다.** 두 곳에서 켜면 토큰을 서로 새로 발급받고 호출 한도를 함께 쓴다. 잠금은 컴퓨터 사이에서 통하지 않는다. 켜는 방법은 [8절](#8-수집-서비스)(컨테이너 없이)이나 [4.1절](#41-수집-서비스)(컨테이너)이다.
+- 테마·업종 파일과 ETF 구성은 지나간 날을 되살릴 수 없다. 수집을 옮기는 일은 하루 안에 끝내고, 새 컴퓨터에서 그날 자정 전에 켠다.
+- 컨테이너로 수집하면 컴퓨터를 다시 켜도 이어진다. 컨테이너 없이 켠 것은 다시 켜야 한다. 데스크톱판 Ubuntu와 Mac은 쓰지 않으면 잠드므로, 수집하는 컴퓨터는 설정의 전원에서 자동 잠자기를 끈다.
+- **시도 기록(`private/experiments/journal`)은 한 벌만 쓴다.** 시도 번호를 차례로 세고, 시도한 횟수로 우연의 기준을 정하기 때문이다. 두 컴퓨터에서 따로 적으면 번호가 겹치고 횟수가 적게 세어진다. 옮긴 뒤에는 새 컴퓨터에서만 실험하고, 되돌아올 때 같은 방법으로 다시 옮긴다.
+- 시세만 다시 가져오려면(받는 컴퓨터의 저장소 루트에서, 수집이 쉬는 때에) `rsync -a <사용자>@<수집하는 컴퓨터>:RoboFramework/private/data/marketdata/ private/data/marketdata/`를 한다. 가져온 폴더로 수집을 켜지 않는다. Mac이 Ubuntu에서 수집한 시세를 가져올 때도 이 명령이다. 수집하는 컴퓨터의 `status`에서 마지막 시도가 모두 끝난 때(예: 0시부터 12시 사이)에 하면 쓰다 만 파일을 가져오지 않는다.
+
+### 10.4 새 버전으로 바꾸기
+
+저장소를 새 버전으로 당긴 뒤 컨테이너를 그 버전으로 바꾸는 차례다. 저장소 루트에서 한다.
+
+```sh
+git pull
+uv sync --locked --extra cnn --extra trees                      # 컨테이너 밖(Ubuntu와 NVIDIA GPU. 9.1절의 묶음)
+docker compose --env-file .env -f deploy/compose.collection.yaml up --build --detach --wait   # 수집
+docker compose --env-file .env -f deploy/compose.collection.yaml exec collection python -m roboframework.services status
+docker compose -f deploy/compose.yaml build                     # 학습·추론·실험의 GPU 이미지
+docker compose -f deploy/compose.yaml run --rm training gpu-check
+```
+
+- `up --build`는 이미지를 새로 만들고, 이미지나 설정이 바뀐 컨테이너만 다시 만든다. 수집은 다시 만들 때 멈춤 신호를 받아 쓰던 파일을 끝내고(길어야 60초), 새 컨테이너가 [8.2절](#82-때)대로 이어서 받는다.
+- 그날만 받는 수집(12시부터 자정)이 도는 중에 바꾸면 ETF 100개 미만을 다시 묻는 것 말고는 잃는 것이 없다. 그래도 0시부터 12시 사이에 바꾸는 것이 가장 조용하다.
+- **이미지를 둘로 나누기 전(`roboframework-engine:local`)에서 바꿀 때**: 위의 수집 명령이 새 이미지 `roboframework-collection:local`을 만들고 같은 프로젝트(`roboframework-collection`)의 컨테이너를 그 이미지로 다시 만든다. 새 컨테이너가 healthy이고 `status`의 첫 줄이 `수집 서비스: 켜져 있음`이면, 옛 이미지는 `docker image rm roboframework-engine:local`로 지운다.
+- 옛 이미지와 빌드 캐시는 `docker image prune`과 `docker builder prune`으로 지운다. GPU 이미지는 판마다 6GB쯤이다.
+
+## 11. 확인하지 못한 것과 Ubuntu에서 확인하는 순서
+
+2026-12-20에 이 저장소의 Ubuntu 컴퓨터(Ubuntu 24.04, RTX 5070 Ti, 드라이버 595.99, Docker 29, Compose 5.1.3, Toolkit 1.19.1)에서 확인한 것은 각 절에 적었다. 아래는 아직 확인하지 못한 것이다.
+
+| 확인하지 못한 것 | 까닭 | 확인하는 방법 |
+| --- | --- | --- |
+| 컴퓨터를 다시 켠 뒤 수집이 저절로 이어지는지 | 수집이 도는 컴퓨터를 다시 켜지 않았다. | 아래 순서의 8 |
+| 수집을 새 수집 이미지로 오래 돌리는 것 | 진짜 수집 컨테이너가 옛 이미지로 돌고 있어 바꾸지 않았다. 새 이미지로는 `status`만 띄웠다. | 10.4절로 바꾼 뒤 하루를 지켜본다. |
+| 실제 시세와 실험 파일로 실험을 컨테이너에서 끝까지 돌리는 것 | 진짜 데이터와 `private/`를 이 작업에서 읽지 않았다. | 아래 순서의 7 |
+| 컨테이너에서 실험이 시도 기록에 적는 실험 파일의 경로 | 컨테이너 안의 경로(`/experiments/...`)가 그대로 적힐 수 있다. 컨테이너 밖에서 같은 시도를 다시 찾을 때 경로가 다르다. | 7에서 돌린 시도의 기록을 본다. |
+| `setup.sh install`을 빈 Ubuntu에서 처음부터 끝까지 | 이 컴퓨터는 이미 모두 되어 있어 설치할 것이 없었다. 단계는 가짜 명령으로만 시험했다. | 새로 설치한 Ubuntu나 가상 머신 |
+| `setup.sh install`의 Mac 단계(Docker Desktop, libomp, uv) | Mac에서 돌려 보지 않았다. | Mac에서 `bash deploy/setup.sh install` |
+| GPU 이미지의 arm64 판, CUDA 13을 못 쓰는 옛 GPU | 그런 컴퓨터가 없다. | 9.2절의 마지막 항목대로 리드가 정한다. |
+| Linux에서 XGBoost와 PyTorch를 한 프로세스에서 계산하는 것 | [엔진 설계 1.3절](Engine.md#13-xgboost와-pytorch를-한-프로세스에서-쓰지-않는다)대로 피했다. | 하지 않는다. |
+
+Ubuntu에서 확인하는 순서다. 저장소 루트에서 차례로 하고, 앞의 것이 되지 않으면 멈춘다. 진짜 수집이 도는 컴퓨터에서는 1~7이 수집을 건드리지 않는다(시험용 이미지 이름과 프로젝트 이름을 쓴다).
+
+1. 환경: `bash deploy/setup.sh`가 `모두 준비되었다`를 쓴다.
+2. 단위 테스트: `uv run --extra cnn --extra trees pytest`가 통과한다. GPU를 쓰는 테스트도 돈다.
+3. 컨테이너 밖의 GPU: `uv run --extra cnn --extra trees python -m roboframework.services gpu-check`가 `모두 GPU를 쓴다.`를 쓰고 `0`으로 끝난다.
+4. 컨테이너 통합 테스트: `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration`이 건너뛰는 것 없이 통과한다(GPU 이미지를 시험용 이름 `roboframework-gpu:it`로 만든다).
+5. 컨테이너 안의 GPU: `docker compose -f deploy/compose.yaml run --rm training gpu-check`가 `0`으로 끝난다.
+6. GPU를 주지 않으면 알리는지: `docker run --rm roboframework-gpu:local gpu-check`가 `CPU로 바꾸지 않았다`를 쓰고 `1`로 끝난다.
+7. 실험: `.env`에 `ROBOFRAMEWORK_EXPERIMENTS_DIR`과 `ROBOFRAMEWORK_JOURNAL_DIR`을 적고 4.2절의 `run`으로 작은 실험 하나를 돌린다. 시도 기록에 새 시도가 생기고 그 파일의 주인이 사용자이며, 데이터 폴더의 파일이 바뀌지 않았는지 본다.
+8. 수집과 다시 켜기: 10.4절로 수집을 새 이미지로 바꾸고, `sudo reboot` 뒤 로그인하지 않고 몇 분 기다렸다가 `docker compose --env-file .env -f deploy/compose.collection.yaml ps`가 `healthy`이고 `exec collection python -m roboframework.services status`의 첫 줄이 `수집 서비스: 켜져 있음`인지 본다. 데이터 폴더에 새로 생긴 파일의 주인이 사용자인지 `ls -ln`으로 본다.
+
+## 12. 숙제 서비스
+
+숙제 서비스는 자기개선 순환(E692, E699)의 [숙제](ExperimentsHomework.md)를 주말마다 저절로 돌린다([숙제 설계 10절](ExperimentsHomework.md#10-실행)과 [11절](ExperimentsHomework.md#11-역할-나누기)의 infra 몫). 무엇을 하고 어떻게 적는지는 `roboframework.experiments.homework`([숙제 설계 11절](ExperimentsHomework.md#11-역할-나누기))가 정하고, 서비스는 언제 부르고 언제 멈추는지만 한다. 시세를 읽기만 하고 키가 필요 없다.
+
+```sh
+uv run --env-file .env python -m roboframework.services run homework   # 켠다. Ctrl+C로 끈다
+uv run --env-file .env python -m roboframework.services status         # 수집과 숙제의 상태를 본다
+```
+
+```sh
+uv run --env-file .env python -m roboframework.services book homework --at "2026-12-23 13:30"   # 한 번 돌릴 때를 예약한다
+uv run --env-file .env python -m roboframework.services book homework --cancel 2026-W52-B1     # 예약을 지운다
+```
+
+- 켜기 전에 계획 파일을 넣어 둔다: `python -m roboframework.experiments homework plan --plan-file <계획 파일> …`. 계획이 없으면 서비스는 경고를 남기고 기다린다.
+- 진짜 숙제 서비스를 켜는 일은 리드가 한다.
+
+### 12.1 설정
+
+[HomeworkSettings](../../../src/roboframework/services/homework.py#HomeworkSettings)는 바꿀 수 없는 데이터 클래스이고 [HomeworkSettings.from_env](../../../src/roboframework/services/homework.py#HomeworkSettings.from_env)`(environ)`가 환경 변수에서 읽는다.
+
+| 환경 변수 | 기본값 | 뜻 |
+| --- | --- | --- |
+| `ROBOFRAMEWORK_DATA_DIR` | 없음(꼭 필요) | 데이터 폴더. 읽기만 한다. [8.1절](#81-설정)과 같은 검사 |
+| `ROBOFRAMEWORK_JOURNAL_DIR` | 없음(꼭 필요) | 시도 기록 폴더 |
+| `ROBOFRAMEWORK_RESEARCH_SETTINGS` | 없음(꼭 필요) | 연구 설정 파일([실험 설계](Experiments.md)의 `--settings`) |
+| `ROBOFRAMEWORK_SCREENING_DIR` | 시도 기록 폴더 옆의 `screenings` | 검사 기록 폴더 |
+| `ROBOFRAMEWORK_HOMEWORK_DIR` | 시도 기록 폴더 옆의 `homework` | 숙제 폴더 |
+
+- 경로는 모두 절대 경로이고(`~`를 쓸 수 있다) 이미 있어야 한다. 없거나 틀리면 변수 이름을 담은 `ValueError`이고 `run homework`는 `2`로 끝난다. 기본값은 실험 명령의 `homework`와 같다.
+
+### 12.2 때
+
+시각은 모두 한국 시각이고, 창은 지금 쓰는 계획의 `schedule`(기본 토 01:00 ~ 일 22:00)이다. [homework_window](../../../src/roboframework/services/homework.py#homework_window)`(schedule, now) -> tuple[datetime, datetime]`가 `now`를 담은 창을, 창 밖이면 다음 창을 돌려준다.
+
+- **창 안에서만 새 할 일을 시작한다.** 끝 시각이 지나면 새 할 일을 시작하지 않고, 돌던 할 일은 끝까지 하게 둔다.
+- **끝 시각 앞 6시간**(`LATE_HOURS`)부터는 다음 할 일의 시간 어림이 남은 시간보다 길면 시작하지 않는다. 어림([estimate_seconds](../../../src/roboframework/services/homework.py#estimate_seconds))은 지난 주들과 이번 주에 같은 종류(`screening`, `variant` 등 할 일의 `kind`)의 할 일이 마친 시간(`seconds`) 가운데 가장 긴 것이다. 마친 것이 없으면 6시간으로 보아, 마지막 6시간에는 시작하지 않는다. 숙제 설계에 할 일마다의 어림이 없어 이렇게 정했다.
+- **12시의 수집과 겹치지 않게** 창 안의 날마다 11:30~12:30(`NOON_BREAK`)에는 새 할 일을 시작하지 않는다(기본 계획이면 토·일). 그날만 받는 수집([8.2절](#82-때))이 12시에 돌기 때문이다.
+- 이 셋은 `run_week`의 `should_stop`으로 넘긴다. `run_week`는 할 일마다 시작하기 전에 묻고, 참이면 거기서 멈춘다. 그래서 돌던 할 일은 끊지 않는다.
+- 할 일이 없으면 길어야 60초씩 기다리며 시계를 다시 본다([8.2절](#82-때)과 같은 까닭).
+
+- **예약 회차(12.6)는 창과 끝 시각 앞 6시간을 보지 않는다.** 11:30~12:30에는 새 할 일을 시작하지 않고, 예약의 끝(예약 시각 + 계획의 `max_hours`)이 지나면 새 할 일을 시작하지 않는다.
+
+### 12.3 차례와 이어 하기
+
+[HomeworkLoop](../../../src/roboframework/services/homework.py#HomeworkLoop)`(work, stop, *, clock=None)`의 `run()`이 `stop`이 설정될 때까지 돈다. `work`는 [HomeworkWork](../../../src/roboframework/services/homework.py#HomeworkWork)의 모양(`book`, `plan(name)`, `run(name, should_stop, *, ends_at=None)`, `name`은 회차 이름)이고, 진짜는 [ExperimentHomework](../../../src/roboframework/services/homework.py#ExperimentHomework)`(settings, *, clock)`가 실험 명령의 `homework run`과 같은 실행기로 `plan_week`, `begin_week`, `run_week`를 부른다. 테스트는 가짜를 넘긴다.
+
+1. 계획이 없으면 경고를 한 번 남기고 기다린다.
+2. 지난 주 회차 가운데 끝나지 않은 할 일이 남은 주가 있으면 `run(그 주)`를 한 번 부른다. 주가 바뀌었으므로 `run_week`가 남은 할 일을 `skipped`로 두고 요약을 쓴다. 지난 주의 숙제를 다음 주에 이어서 하지 않는다.
+3. 예약 시각이 지났고 끝나지 않은 예약이 있으면 주 회차보다 먼저 이른 예약부터 한다(12.6). 예약이 11:30~12:30에 걸려 멈추면 주 회차도 시작하지 않고 기다린다.
+4. 지금이 창 밖이거나 새로 시작하지 않는 때(12.2)면 기다린다.
+5. 이번 주를 아직 정하지 않았으면 `plan(이번 주)`로 정해 적는다. 그다음 `run(이번 주, should_stop)`을 부른다. 주 회차를 도는 중에 예약 시각이 되면 `should_stop`이 참이 되어, 돌던 할 일을 마친 뒤 예약을 먼저 한다.
+6. 할 일이 모두 `done`, `failed`, `skipped`이면 상태 파일에 그 주를 마친 주로 적고, 다음 창까지 기다린다.
+7. 할 일이 남았는데 멈출 까닭(12.2, 종료 신호)이 없으면 60초 기다린 뒤 다시 부른다. 같은 할 일을 쉬지 않고 되풀이하지 않기 위해서다.
+
+- **한 번에 하나.** 할 일을 한 스레드에서 차례로 부른다. 한 주의 시간 한도(`max_hours`)는 `run_week`가 지킨다.
+- **멈춤(Ctrl+C, `SIGTERM`).** 다음 할 일을 시작하지 않는다. 돌던 할 일은 끝날 때까지 기다린다. 컨테이너는 `stop_grace_period`가 지나면 Docker가 프로세스를 끝내고, 그 할 일은 `running`으로 남아 다시 켜면 숙제 설계 10절대로 이어 한다(성공했으면 `done`, 아니면 한 번만 다시).
+- 예외가 나면 종류와 난 곳만 로그에 남기고 60초 뒤에 다시 한다. 서비스는 끝나지 않는다.
+- 메모리 한도(`max_memory_gb`)로 실험을 거르는 일은 하지 않는다. 실험마다의 메모리 어림이 아직 없다.
+
+### 12.4 상태 파일, 잠금, 상태 보기
+
+- 상태 파일은 숙제 폴더의 `service/state.json`이다. `last_finished_week`(마지막으로 마친 주), `finished_bookings`(끝난 예약 회차의 이름들)와 `updated_at`을 적는다. [HomeworkState](../../../src/roboframework/services/homework.py#HomeworkState)가 읽고 쓴다. 깨졌으면 빈 상태로 시작한다.
+- 잠금은 숙제 폴더의 `service/service.lock`이다([HomeworkLock](../../../src/roboframework/services/homework.py#HomeworkLock), `flock`). 같은 숙제 폴더로 두 서비스를 켜면 뒤의 것이 `3`으로 끝난다.
+- **수집과 부딪치지 않는다.** 숙제는 데이터 폴더에 잠금을 잡지도, 쓰지도 않는다. 수집의 잠금(데이터 폴더의 `services/collection/service.lock`, [8.5절](#85-상태-파일과-잠금))은 수집끼리만 다툰다. 그래서 수집과 숙제는 같은 데이터 폴더로 함께 켠다. 숙제가 읽는 시세 파일은 주말에 12시의 두 수집 말고는 바뀌지 않고, 그때는 숙제가 새로 시작하지 않는다.
+- `status`는 `ROBOFRAMEWORK_JOURNAL_DIR`이 있으면 수집의 상태 뒤에 [describe_homework](../../../src/roboframework/services/homework.py#describe_homework)`(settings, now) -> str`의 글을 더한다: 서비스가 켜져 있는지(잠금), 계획의 판, 지금 주와 그 할 일마다의 상태(`pending`, `running`, `done`, `failed`, `skipped`)와 수, 마지막으로 마친 주, 다음 시작 시각, 예약마다의 이름·시각·상태(`기다림`, `할 차례`, `끝남`)와 그 회차를 정했으면 할 일의 수. 숙제 폴더를 읽기만 한다. 숙제 설정이 틀리면 그 사실만 적고 수집의 상태는 그대로 보인다.
+
+### 12.5 컨테이너
+
+[deploy/compose.homework.yaml](../../../deploy/compose.homework.yaml), 프로젝트 이름 `roboframework-homework`, 서비스 `homework` 하나다. 4.2절의 실험 구성과 같은 GPU 이미지에 `command: ["run", "homework"]`이다.
+
+| 설정 | 값 | 이유 |
+| --- | --- | --- |
+| `restart` | `unless-stopped` | 컴퓨터를 다시 켜도 이어진다(4.1절과 같음). |
+| `user` | `${ROBOFRAMEWORK_COLLECTION_USER:-10001:10001}` | 쓴 기록이 사용자의 것이 되게 한다(4.2절과 같음). |
+| `read_only`, `tmpfs`, `init`, `cap_drop`, `security_opt`, `healthcheck`, `logging`, GPU 요청 | 4절과 같음 | |
+| `volumes` | 데이터 폴더 → `/data` **읽기 전용**, 연구 설정 파일 → `/research_settings.json` **읽기 전용**, `${ROBOFRAMEWORK_EXPERIMENTS_DIR}` → **같은 경로** 읽기 전용, 시도 기록 → `/journal`, 검사 기록 → `/screenings`, 숙제 폴더 → `/homework` | 시세와 실험 파일은 읽기만 한다. 실험 폴더를 같은 경로에 붙이는 것은 계획 파일의 `variants.fallback`에 적힌 호스트의 경로가 컨테이너에서도 그대로 열리게 하기 위해서다. **홀드아웃 장부의 폴더는 붙이지 않는다**(E310). 모두 `bind`이고 없으면 만들지 않고 실패한다. |
+| `environment` | heartbeat 간격, `ROBOFRAMEWORK_DATA_DIR=/data`, `ROBOFRAMEWORK_JOURNAL_DIR=/journal`, `ROBOFRAMEWORK_SCREENING_DIR=/screenings`, `ROBOFRAMEWORK_HOMEWORK_DIR=/homework`, `ROBOFRAMEWORK_RESEARCH_SETTINGS=/research_settings.json`, `ROBOFRAMEWORK_DEVICE: ${ROBOFRAMEWORK_DEVICE:-cuda}` | 키는 넣지 않는다. |
+| `stop_grace_period` | `30s` | 돌던 할 일은 그 안에 끝나지 않으면 끝내고, 다음에 이어 한다(12.3). |
+
+```sh
+docker compose --env-file .env -f deploy/compose.homework.yaml up --build --detach --wait
+docker compose --env-file .env -f deploy/compose.homework.yaml exec homework python -m roboframework.services status
+```
+
+- `.env`에는 4.2절의 변수에 더해 `ROBOFRAMEWORK_RESEARCH_SETTINGS`, `ROBOFRAMEWORK_SCREENING_DIR`, `ROBOFRAMEWORK_HOMEWORK_DIR`을 호스트의 절대 경로로 적는다. Compose는 폴더의 기본값을 셈하지 못하므로 컨테이너로 켤 때는 셋 모두 꼭 필요하다.
+- 같은 기록 폴더로 숙제를 컨테이너와 컨테이너 밖에서 함께 켜면 숙제 폴더의 잠금이 하나만 남긴다(같은 운영체제 안). 시도 기록은 한 벌만 쓴다([10.3절](#103-옮긴-뒤)).
+- 확인하지 못한 것: 진짜 계획과 시세로 숙제를 한 주 돌리는 것, 읽기 전용 데이터 폴더에서 실험의 `run`과 검사(`screen`)가 쓰려는 파일이 없는지. 통합 테스트는 구성만 검사한다([7.2절](#72-컨테이너-통합-테스트)의 숙제 구성).
+
+### 12.6 일회성 예약
+
+주말 창과 상관없이 숙제를 한 번 더 돌린다(E813, E814). 예약 회차를 어떻게 정하고 적는지는 [숙제 설계 2.1절](ExperimentsHomework.md#21-예약-회차)이 정하고, 서비스는 예약을 적고 때가 되면 부른다.
+
+- **예약 명령.** `python -m roboframework.services book homework --at "YYYY-MM-DD HH:MM"`. 시각은 한국 시각이고 키가 필요 없다. 숙제 폴더만 쓰므로 `ROBOFRAMEWORK_JOURNAL_DIR`과 `ROBOFRAMEWORK_HOMEWORK_DIR`(12.1의 기본값과 검사)만 읽는다. 회차 이름 `<주>-B<n>`을 표준 출력에 한 줄로 낸다. 주는 예약 시각이 든 ISO 주이고, n은 그 주의 예약 파일, 끝난 예약, 숙제 폴더의 `weeks/<주>-B<n>` 가운데 가장 큰 번호의 다음(처음은 1)이다. 그래서 지운 예약의 번호를 다시 쓰지 않는다.
+- **같은 시각.** 같은 시각의 예약이 있으면 새로 적지 않고 그 이름을 낸다(종료 코드 `0`).
+- **지우기.** `book homework --cancel <이름>`이 예약 파일에서 지운다. 없는 이름이면 `2`다. 도는 중에 지우면 돌던 할 일을 마친 뒤 멈추고, 남은 할 일은 그대로 둔다.
+- **틀린 값.** 시각의 모양이 틀리거나 설정이 틀리거나 예약 파일이 깨졌으면 까닭을 표준 오류에 쓰고 `2`로 끝난다. 깨진 예약 파일을 덮어쓰지 않는다.
+- **예약 파일**은 숙제 폴더의 `service/bookings.json`이다(`{"bookings": [{"name", "at"}]}`, `at`은 시간대가 든 ISO 8601). [HomeworkBookings](../../../src/roboframework/services/homework.py#HomeworkBookings)가 읽고 쓴다. 쓰는 동안 `service/bookings.lock`을 `flock`으로 쥐고, 임시 파일에 써서 바꾼다. 도는 서비스는 할 일을 고를 때마다 다시 읽으므로 컨테이너를 다시 띄우지 않는다. 컨테이너로 켰으면 `docker compose … exec homework python -m roboframework.services book homework --at …`로 적는다. 고리가 읽을 때 깨졌으면 경고를 남기고 예약이 없는 것으로 본다.
+- **돌리기.** 예약 시각이 지났고(지난 예약이면 바로) `finished_bookings`에 없는 예약을 시각 순으로 하나씩 한다. 아직 정하지 않았으면 `plan(이름)`, 그다음 `run(이름, should_stop, ends_at=끝)`이다. 끝은 예약 시각 + 지금 계획의 `max_hours`이다. `should_stop`은 종료 신호, 11:30~12:30, 끝이 지남, 예약이 지워짐에 참이다. 창과 끝 시각 앞 6시간은 보지 않는다.
+- **끝.** 할 일이 모두 `done`, `failed`, `skipped`이면 `finished_bookings`에 적는다. 끝이 지났으면 `run(이름, 멈추지 않음, ends_at=끝)`을 한 번 더 불러 `run_week`가 남은 할 일을 `skipped`(`the booking is over`)로 두고 요약을 쓰게 한 뒤 적는다. 끝이 지난 뒤에야 서비스가 켜졌으면 정하지 않은 예약은 정하지 않고 끝난 것으로 적는다. 끝난 예약은 다시 돌리지 않는다.
+- **주 회차와 따로 센다.** 지난 주를 닫는 일(12.3의 2)과 `last_finished_week`는 주 회차만 본다. 예약 회차가 주를 넘겨도 끝까지 이어 한다.

@@ -1,0 +1,464 @@
+"""실험을 돌리고 순위를 보는 명령.
+
+@doc: knowledge/semantic/design/Experiments.md#6-명령줄
+"""
+
+import argparse
+import functools
+import json
+import sys
+from collections.abc import Sequence
+from dataclasses import asdict, replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+from roboframework.backtest import (
+    MissingIndexError,
+    ResearchSettings,
+    StoredDailyMarketData,
+    compare_predictions,
+    require_stored_indexes,
+)
+from roboframework.features import PartKind, find_part
+from roboframework.market import Market
+from roboframework.models import DeviceError, experiment_from_json, read_experiment
+from roboframework.models.calibration import EVIDENCE
+from roboframework.storage import StorageError
+
+from .allocation import read_setting, view_allocation
+from .combination import load_members
+from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
+from .portfolio_choice import read_choice, rules_version_of
+from .homework import (
+    HomeworkBook,
+    HomeworkPlan,
+    ModelProposers,
+    plan_week,
+    review,
+    run_week,
+    summarize_week,
+    week_of,
+)
+from .screening import (
+    ScreeningAttempt,
+    ScreeningJournal,
+    experiment_keys,
+    feature_key,
+    judge,
+    read_request,
+)
+from .runner import ExperimentRunner
+from .summary import summarize_agreement
+
+
+def main(arguments: Sequence[str] | None = None) -> int:
+    """명령을 실행하고 종료 코드를 돌려준다.
+
+    @doc: knowledge/semantic/design/Experiments.md#6-명령줄
+    """
+    options = _parse(arguments)
+    try:
+        settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
+        journal = ExperimentJournal(options.journal_dir)
+        # 탐색 확률이 틀리면 검사를 돌리기 전에 알린다.
+        rate = getattr(options, "explore_rate", 0.05)
+        if not 0 <= rate <= 1:
+            raise ValueError(f"--explore-rate must be in [0, 1], got {rate}")
+        screenings = ScreeningJournal(
+            options.screening_dir or options.journal_dir.parent / "screenings"
+        )
+        allocations = ExperimentJournal(
+            getattr(options, "allocation_dir", None) or options.journal_dir.parent / "allocations"
+        )
+        if options.command == "allocations":
+            count = allocations.count()
+            _print(
+                {
+                    "allocation_count": count,
+                    "attempts": [view_allocation(item, count) for item in allocations.attempts()],
+                }
+            )
+            return 0
+        if options.command == "homework":
+            return _homework(options, settings, journal, screenings)
+        if options.command == "ranking":
+            _print(_ranking(journal, settings, screenings))
+            return 0
+        if options.command == "screenings":
+            _print(_screenings(screenings, options.number, options.explore_rate))
+            return 0
+        if options.command == "compare-predictions":
+            _print(_compare_predictions(journal, options.numbers, settings))
+            return 0
+        proposal = None
+        choices = []
+        request = None
+        setting = None
+        if options.command == "compare-strategies":
+            choices = [read_choice(path) for path in options.choices]
+        elif options.command == "allocate":
+            setting = read_setting(options.setting)
+        elif options.command == "screen":
+            request = read_request(options.request)
+        elif options.command not in ("combine", "allocate"):
+            proposal = Proposal(
+                experiment=read_experiment(options.experiment),
+                reason=options.reason,
+                proposed_by=options.proposed_by,
+                parent=options.parent,
+            )
+    except (OSError, StorageError, ValueError) as error:
+        return _fail(error)
+    today = datetime.now(Market.KR.timezone).date()
+    runner = ExperimentRunner(
+        journal=journal,
+        settings=settings,
+        load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
+        screenings=screenings,
+        require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
+        allocations=allocations,
+    )
+    try:
+        if options.command == "compare-calibration":
+            return _compare_calibration(runner, proposal)
+        if options.command == "screen":
+            found = runner.screen(request, reason=options.reason, proposed_by=options.proposed_by)
+            _print(_screening_json(found, screenings, options.explore_rate))
+            return 0 if found.status is AttemptStatus.SUCCEEDED else 1
+        if options.command == "allocate":
+            attempt = runner.allocate(
+                options.number, setting, reason=options.reason, proposed_by=options.proposed_by
+            )
+            count = allocations.count()
+            _print(
+                _to_json(attempt)
+                | {"allocation_count": count, "deflated": view_allocation(attempt, count)}
+            )
+            return 0 if attempt.status is AttemptStatus.SUCCEEDED else 1
+        if options.command == "compare-strategies":
+            attempts = runner.compare_strategies(
+                options.number, choices, reason=options.reason, proposed_by=options.proposed_by
+            )
+            _print({"attempts": [_to_json(attempt) for attempt in attempts]})
+            succeeded = all(attempt.status is AttemptStatus.SUCCEEDED for attempt in attempts)
+            return 0 if succeeded else 1
+        if options.command == "combine":
+            attempt = runner.combine(
+                options.numbers, reason=options.reason, proposed_by=options.proposed_by
+            )
+        else:
+            attempt = runner.run(proposal)
+    except (DeviceError, MissingIndexError, StorageError, ValueError) as error:
+        return _fail(error)
+    _print(_to_json(attempt) | {"screening": _marks(attempt, screenings)})
+    return 0 if attempt.status is AttemptStatus.SUCCEEDED else 1
+
+
+def _compare_predictions(
+    journal: ExperimentJournal, numbers: Sequence[int], settings: ResearchSettings
+) -> dict[str, object]:
+    members = load_members(journal, numbers, settings, quarter_at(datetime.now(UTC)))
+    return summarize_agreement(
+        compare_predictions(members.tables, members.returns),
+        [attempt.number for attempt in members.attempts],
+    )
+
+
+def _compare_calibration(runner: ExperimentRunner, proposal: Proposal) -> int:
+    try:
+        # 크기를 맞출 수 없는 실험이면 아무것도 돌리기 전에 알린다.
+        replace(proposal.experiment, calibration=EVIDENCE)
+    except ValueError as error:
+        return _fail(error)
+    try:
+        found = runner.compare_calibration(proposal)
+    except DeviceError:
+        raise
+    except RuntimeError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    _print(
+        {
+            "t_value": found.t_value,
+            "passes": found.passes,
+            "plain_matches_record": found.plain_matches_record,
+            "calibrated_matches_record": found.calibrated_matches_record,
+            "plain": _to_json(found.plain),
+            "calibrated": None if found.calibrated is None else _to_json(found.calibrated),
+        }
+    )
+    return 1 if found.t_value is None else 0
+
+
+def _fail(error: Exception) -> int:
+    print(f"error: {error}", file=sys.stderr)
+    return 2
+
+
+def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="python -m roboframework.experiments")
+    commands = parser.add_subparsers(dest="command", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--journal-dir", type=Path, required=True)
+    common.add_argument("--settings", type=Path, required=True)
+    common.add_argument("--screening-dir", type=Path)
+    attempt = argparse.ArgumentParser(add_help=False)
+    attempt.add_argument("--data-dir", type=Path, required=True)
+    attempt.add_argument("--reason", required=True)
+    attempt.add_argument("--proposed-by", default="user")
+    proposal = argparse.ArgumentParser(add_help=False, parents=[attempt])
+    proposal.add_argument("experiment", type=Path)
+    proposal.add_argument("--parent")
+    numbers = argparse.ArgumentParser(add_help=False)
+    numbers.add_argument("numbers", type=int, nargs="+", metavar="number")
+    commands.add_parser("run", parents=[common, proposal], help="run one experiment file")
+    commands.add_parser(
+        "compare-calibration",
+        parents=[common, proposal],
+        help="run one experiment file with and without calibration",
+    )
+    commands.add_parser(
+        "compare-predictions",
+        parents=[common, numbers],
+        help="show how alike the saved predictions of some attempts are",
+    )
+    commands.add_parser(
+        "combine",
+        parents=[common, attempt, numbers],
+        help="evaluate the mean rank of some attempts' saved predictions as one attempt",
+    )
+    strategies = commands.add_parser(
+        "compare-strategies",
+        parents=[common, attempt],
+        help="run the fixed policy and portfolio strategies on one attempt's saved predictions",
+    )
+    strategies.add_argument("number", type=int)
+    strategies.add_argument("choices", type=Path, nargs="+", metavar="choice")
+    screen = commands.add_parser(
+        "screen",
+        parents=[common, attempt],
+        help="screen alphas before the comparison period and record it",
+    )
+    screen.add_argument("request", type=Path)
+    screen.add_argument("--explore-rate", type=float, default=0.05)
+    shown = commands.add_parser(
+        "screenings", parents=[common], help="show the screenings and the number of candidates"
+    )
+    shown.add_argument("number", type=int, nargs="?")
+    shown.add_argument("--explore-rate", type=float, default=0.05)
+    homework = commands.add_parser(
+        "homework", parents=[common], help="plan, run, summarize and review the weekly homework"
+    )
+    homework.add_argument("task", choices=["plan", "run", "summary", "review", "accept"])
+    homework.add_argument("revision", type=int, nargs="?")
+    homework.add_argument("--homework-dir", type=Path)
+    homework.add_argument("--data-dir", type=Path)
+    homework.add_argument("--plan-file", type=Path)
+    homework.add_argument("--week", help="a week like 2026-W52 or a booked round like 2026-W52-B1")
+    allocation = argparse.ArgumentParser(add_help=False)
+    allocation.add_argument("--allocation-dir", type=Path)
+    allocate = commands.add_parser(
+        "allocate",
+        parents=[common, attempt, allocation],
+        help="run an allocation rule over portfolios on one attempt's saved predictions",
+    )
+    allocate.add_argument("number", type=int)
+    allocate.add_argument("setting", type=Path)
+    commands.add_parser(
+        "allocations",
+        parents=[common, allocation],
+        help="show the allocation attempts with means deflated by their count",
+    )
+    commands.add_parser("ranking", parents=[common], help="rank this quarter's experiments")
+    return parser.parse_args(arguments)
+
+
+def _ranking(
+    journal: ExperimentJournal, settings: ResearchSettings, screenings: ScreeningJournal
+) -> dict[str, object]:
+    quarter = quarter_at(datetime.now(UTC))
+    ranking = journal.ranking(settings.id, quarter)
+    return {
+        "quarter": quarter,
+        "screening_tested_count": screenings.tested_count(),
+        "trial_count": ranking.trial_count,
+        "chance_threshold": ranking.chance_threshold,
+        "devices_differ": ranking.devices_differ,
+        "attempts": [
+            {
+                "number": attempt.number,
+                "experiment_id": attempt.experiment_id,
+                "adjusted_sharpe": attempt.adjusted_sharpe,
+                "is_calibrated": attempt.is_calibrated,
+                "members": attempt.members,
+                "beats_chance": attempt.adjusted_sharpe > ranking.chance_threshold,
+                "training_devices": attempt.training_devices,
+                "inference_devices": attempt.inference_devices,
+                "reason": attempt.reason,
+                "rules_version": rules_version_of(attempt.experiment)
+                if attempt.is_portfolio_trial
+                else None,
+                **{
+                    name: value
+                    for name, value in _marks(attempt, screenings).items()
+                    if name in ("unscreened", "explored")
+                },
+            }
+            for attempt in ranking.attempts
+        ],
+    }
+
+
+def _homework(
+    options: argparse.Namespace,
+    settings: ResearchSettings,
+    journal: ExperimentJournal,
+    screenings: ScreeningJournal,
+) -> int:
+    """숙제의 일 하나. 틀린 입력은 ValueError로 올려 2로 끝난다."""
+    book = HomeworkBook(options.homework_dir or options.journal_dir.parent / "homework")
+    now = datetime.now(UTC)
+    week = options.week or week_of(now)
+    if options.task == "accept":
+        if options.revision is None:
+            raise ValueError("homework accept needs the plan revision to accept")
+        _print(book.accept(options.revision).to_document())
+        return 0
+    if options.task == "review":
+        found = review(book, catalog_left=_catalog_left(book, screenings))
+        book.save_review(found["weeks"][-1], found)
+        _print(found)
+        return 0
+    if options.task == "summary":
+        summary = summarize_week(book, week, journal=journal, screenings=screenings)
+        book.save_summary(week, summary)
+        _print(summary)
+        return 0
+    if options.plan_file is not None and not book.revisions():
+        book.save_plan(HomeworkPlan.from_json(options.plan_file.read_text(encoding="utf-8")))
+    if week not in book.weeks():
+        tasks = plan_week(
+            book.plan(),
+            journal=journal,
+            screenings=screenings,
+            settings=settings,
+            week=week,
+            quarter=quarter_at(now),
+        )
+        book.begin_week(week, tasks)
+    if options.task == "plan":
+        _print(book.week(week).tasks)
+        return 0
+    if options.data_dir is None:
+        raise ValueError("homework run needs --data-dir")
+    today = datetime.now(Market.KR.timezone).date()
+    runner = ExperimentRunner(
+        journal=journal,
+        settings=settings,
+        load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
+        screenings=screenings,
+        require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
+    )
+    done = run_week(
+        runner, book, week, journal=journal, screenings=screenings, clock=lambda: datetime.now(UTC)
+    )
+    _print(done.summary)
+    return 0
+
+
+def _catalog_left(book: HomeworkBook, screenings: ScreeningJournal) -> int | None:
+    """공개 목록에서 아직 검사하지 않은 식의 수. 카탈로그를 읽지 못하면 None."""
+    try:
+        catalog = ModelProposers().alpha_catalog()
+        plan = book.plan()
+    except (ImportError, AttributeError, ValueError):
+        return None
+    target = plan.target.normalized(PartKind.TARGET)
+    horizon = find_part(PartKind.TARGET, target.name).horizon_days(target.params)  # type: ignore[union-attr]
+    screened = screenings.screened_keys()
+    return sum(1 for item in catalog if feature_key(item.choice, horizon) not in screened)
+
+
+def _marks(attempt: Attempt, screenings: ScreeningJournal) -> dict[str, object]:
+    """실험 결과 곁에 보일 M과, 성공한 검사를 거치지 않은 통계량의 열 이름."""
+    tested = screenings.tested_count()
+    if attempt.members or attempt.is_portfolio_trial:
+        return {"tested_count": tested, "unscreened": None, "explored": None}
+    screened = screenings.screened_keys()
+    explored = screenings.explored_keys()
+    keys = experiment_keys(_experiment_of(attempt.experiment))
+    return {
+        "tested_count": tested,
+        "unscreened": sorted(name for name, key in keys.items() if key not in screened),
+        "explored": sorted(name for name, key in keys.items() if key in explored),
+    }
+
+
+def _screenings(
+    screenings: ScreeningJournal, number: int | None, rate: float
+) -> dict[str, object]:
+    tested = screenings.tested_count()
+    if number is not None:
+        return _screening_json(screenings.read(number), screenings, rate)
+    return {
+        "tested_count": tested,
+        "pool": list(screenings.pool()),
+        "screenings": [
+            {
+                "number": item.number,
+                "status": item.status.value,
+                "quarter": item.quarter,
+                "candidate_count": len(item.candidates),
+                "reference_count": len(item.references),
+                "uncomputed_references": _uncomputed(screenings, item.number),
+                "reason": item.reason,
+            }
+            for item in screenings.attempts()
+        ],
+    }
+
+
+def _screening_json(
+    attempt: ScreeningAttempt, screenings: ScreeningJournal, rate: float
+) -> dict[str, object]:
+    """검사 기록과 지금의 M으로 본 기준, 그리고 rate로 탐색해 기록한 후보."""
+    content = {
+        name: value.isoformat() if isinstance(value, datetime) else value
+        for name, value in asdict(attempt).items()
+    }
+    exploration = None
+    if attempt.result is not None:
+        exploration = screenings.explore(attempt.number, rate, datetime.now(UTC))
+    tested = screenings.tested_count()
+    content["tested_count"] = tested
+    content["judged"] = None if attempt.result is None else judge(attempt.result, tested)
+    content["exploration"] = exploration
+    content["strong"] = None if exploration is None else exploration["strong"]
+    content["pool"] = None if exploration is None else exploration["pool"]
+    content["explored"] = None if exploration is None else exploration["explored"]
+    content["uncomputed_references"] = (
+        None if exploration is None else exploration.get("uncomputed_references", [])
+    )
+    return content
+
+
+def _uncomputed(screenings: ScreeningJournal, number: int) -> list[str] | None:
+    """판정한 검사에서 계산할 수 없던 비교용 알파의 이름. 판정하지 않았으면 None."""
+    records = screenings.explorations(number)
+    return None if not records else list(records[0].get("uncomputed_references", []))
+
+
+def _to_json(attempt: Attempt) -> dict[str, object]:
+    return {
+        name: value.isoformat() if isinstance(value, datetime) else value
+        for name, value in asdict(attempt).items()
+    }
+
+
+def _print(content: object) -> None:
+    print(json.dumps(content, ensure_ascii=False, indent=2))
+
+
+def _experiment_of(document: object) -> object:
+    """시도 기록에 적힌 실험의 값을 실험으로 되돌린다."""
+    return experiment_from_json(json.dumps(document))

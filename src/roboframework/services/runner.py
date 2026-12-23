@@ -8,6 +8,7 @@ import math
 import os
 import tempfile
 import threading
+import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -32,6 +33,8 @@ class ServiceRole(StrEnum):
 
     TRAINING = "training"
     INFERENCE = "inference"
+    COLLECTION = "collection"
+    HOMEWORK = "homework"
 
 
 @dataclass(frozen=True)
@@ -85,19 +88,85 @@ def run_service(
     stop: threading.Event,
     *,
     clock: Callable[[], datetime] = _utc_now,
+    work: Callable[[], None] | None = None,
 ) -> int:
-    """서비스 하나를 `stop`이 설정될 때까지 돌리고 정상 종료 코드 0을 돌려준다.
+    """서비스 하나를 `stop`이 설정될 때까지 돌린다. 정상이면 0, 할 일이 죽었으면 1이다.
 
     @doc: knowledge/semantic/design/Deploy.md#52-서비스-실행
     """
-    _logger.info("%s service started: idle, pid=%d", role, os.getpid())
-    while True:
-        write_heartbeat(settings.heartbeat_file, clock())
-        _logger.info("%s service alive", role)
-        if stop.wait(settings.heartbeat_interval):
-            break
-    _logger.info("%s service stopping", role)
-    return 0
+    activity = "idle" if work is None else "working"
+    _logger.info("%s service started: %s, pid=%d", role, activity, os.getpid())
+    worker = None if work is None else _Worker(role, work, stop)
+
+    is_beating = True
+
+    def beat() -> None:
+        nonlocal is_beating
+        try:
+            write_heartbeat(settings.heartbeat_file, clock())
+        except OSError as error:
+            # 할 일이 있으면 계속한다. Docker 없이 켠 서비스는 끝나면 아무도 다시 켜지 않는다.
+            if worker is None:
+                raise
+            if is_beating:
+                _logger.error("%s heartbeat failed, work goes on: %s", role, error)
+            is_beating = False
+            return
+        if not is_beating:
+            _logger.info("%s heartbeat recovered", role)
+        is_beating = True
+        _logger.log(logging.INFO if worker is None else logging.DEBUG, "%s service alive", role)
+
+    if worker is not None:
+        worker.start()
+    try:
+        while True:
+            beat()
+            if stop.wait(settings.heartbeat_interval):
+                break
+        _logger.info("%s service stopping", role)
+        while worker is not None and worker.is_alive():
+            worker.join(settings.heartbeat_interval)
+            beat()
+    finally:
+        if worker is not None:
+            stop.set()
+            worker.join()
+    return 1 if worker is not None and worker.has_failed else 0
+
+
+class _Worker(threading.Thread):
+    """heartbeat와 따로 할 일을 돌리는 스레드. 할 일이 죽으면 서비스를 멈춘다."""
+
+    def __init__(self, role: ServiceRole, work: Callable[[], None], stop: threading.Event) -> None:
+        super().__init__(name=f"{role}-work")
+        self._role = role
+        self._work = work
+        self._stop_event = stop
+        self.has_failed = False
+
+    def run(self) -> None:
+        try:
+            self._work()
+        except BaseException as error:
+            self.has_failed = True
+            place = error_place(error)
+            _logger.error("%s work failed: %s (%s)", self._role, type(error).__name__, place)
+        else:
+            if not self._stop_event.is_set():
+                self.has_failed = True
+                _logger.error("%s work ended without a stop", self._role)
+        finally:
+            self._stop_event.set()
+
+
+def error_place(error: BaseException) -> str:
+    """예외가 난 파일과 줄. 예외의 글에는 키가 있을 수 있어 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#52-서비스-실행
+    """
+    frames = traceback.extract_tb(error.__traceback__)
+    return f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "unknown"
 
 
 def _require_aware(now: datetime) -> None:

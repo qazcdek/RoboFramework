@@ -1,0 +1,523 @@
+"""시장·연도별 Parquet 파일에 원주가와 수정주가를 따로 두는 일봉 저장소.
+
+@doc: knowledge/semantic/design/Data.md#6-일봉-저장소
+"""
+
+import json
+import os
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.compute as pc
+
+from roboframework.market import (
+    AssetClass,
+    Bar,
+    BarInterval,
+    Instrument,
+    Market,
+    require_decimal,
+    require_text,
+)
+from roboframework.storage.files import (
+    StorageError,
+    market_folder,
+    require_day,
+    write_atomically,
+)
+from roboframework.storage.tables import (
+    PRICE_FIELDS,
+    PRICE_TYPE,
+    START_TYPE,
+    drop_symbols,
+    read_table,
+    value_problem,
+    write_table,
+)
+
+_RAW_KIND = "daily_raw"
+_ADJUSTED_KIND = "daily_adjusted"
+_STATE_VERSION = 1
+_SPLIT_RATE_STEP = Decimal("1E-10")
+_SPLIT_RATE_LIMIT = Decimal(10) ** 10
+
+_SHARES_LIMIT = 2**63
+
+_BAR_FIELDS = [
+    pa.field("symbol", pa.string(), nullable=False),
+    pa.field("asset_class", pa.string(), nullable=False),
+    pa.field("start", START_TYPE, nullable=False),
+    *(pa.field(name, PRICE_TYPE) for name in PRICE_FIELDS),
+    pa.field("volume", pa.int64()),
+]
+_RAW_SCHEMA = pa.schema([*_BAR_FIELDS, pa.field("listed_shares", pa.int64(), nullable=False)])
+_ADJUSTED_SCHEMA = pa.schema(
+    [
+        *_BAR_FIELDS,
+        pa.field("ex_code", pa.string()),
+        pa.field("split_rate", pa.decimal128(20, 10)),
+    ]
+)
+
+
+class DailyBarError(ValueError):
+    """저장할 수 없는 일봉이다.
+
+    @doc: knowledge/semantic/design/Data.md#62-저장할-수-있는-값
+    """
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdjustedDay:
+    """한 종목의 하루치 수정주가와 락 구분, 분할 비율.
+
+    @doc: knowledge/semantic/design/Data.md#64-수정주가
+    """
+
+    day: date
+    bar: Bar | None = None
+    ex_code: str | None = None
+    split_rate: Decimal | None = None
+
+    def __post_init__(self) -> None:
+        require_day(self.day, "day")
+        if self.bar is not None and not isinstance(self.bar, Bar):
+            raise TypeError(f"bar must be Bar, got {type(self.bar).__name__}")
+        if self.ex_code is not None:
+            require_text(self.ex_code, "ex_code")
+        if self.split_rate is not None and require_decimal(self.split_rate, "split_rate") <= 0:
+            raise ValueError(f"split_rate must be positive, got {self.split_rate}")
+
+
+def check_adjusted_days(instrument: Instrument, days: Iterable[AdjustedDay]) -> None:
+    """한 종목의 수정주가를 값의 변화 없이 저장할 수 있는지 검사한다.
+
+    @doc: knowledge/semantic/design/Data.md#64-수정주가
+    """
+    previous: date | None = None
+    for item in days:
+        if previous is not None and item.day <= previous:
+            raise DailyBarError(f"{instrument.symbol}: {item.day} is not after {previous}")
+        previous = item.day
+        _check_bar(instrument, item.day, item.bar)
+        rate = item.split_rate
+        if rate is not None and (rate >= _SPLIT_RATE_LIMIT or rate % _SPLIT_RATE_STEP != 0):
+            raise DailyBarError(
+                f"{instrument.symbol} on {item.day}: split_rate {rate} does not fit decimal(20, 10)"
+            )
+
+
+class RawDailyBarStore:
+    """날짜 하나의 전종목을 단위로 원주가 일봉을 쓰고 읽는다.
+
+    @doc: knowledge/semantic/design/Data.md#63-원주가
+    """
+
+    def __init__(self, data_dir: str | os.PathLike[str]) -> None:
+        self._data_dir = Path(data_dir)
+
+    def replace_day(
+        self,
+        market: Market,
+        day: date,
+        bars: Iterable[Bar],
+        untraded: Iterable[Instrument] = (),
+        *,
+        listed_shares: Mapping[Instrument, int],
+    ) -> None:
+        """그날의 행을 모두 준 것으로 바꾼다."""
+        path = _year_path(self._folder(market), require_day(day, "day").year)
+        entries: list[tuple[Instrument, Bar | None]] = [(bar.instrument, bar) for bar in bars]
+        entries += [(instrument, None) for instrument in untraded]
+        if not entries:
+            raise DailyBarError(f"{day} has no instruments")
+        _check_instruments(market, [instrument for instrument, _ in entries])
+        for instrument, bar in entries:
+            _check_bar(instrument, day, bar)
+        _check_listed_shares(day, {instrument for instrument, _ in entries}, listed_shares)
+        table = pa.Table.from_pylist(
+            [
+                {**_bar_row(instrument, day, bar), "listed_shares": listed_shares[instrument]}
+                for instrument, bar in entries
+            ],
+            schema=_RAW_SCHEMA,
+        )
+        if path.exists():
+            stored = read_table(path, _RAW_SCHEMA)
+            other_days = pc.not_equal(
+                stored["start"], pa.scalar(_midnight(market, day), START_TYPE)
+            )
+            table = pa.concat_tables([stored.filter(other_days), table])
+        write_table(path, table)
+
+    def stored_days(self, market: Market, start: date, end: date) -> frozenset[date]:
+        """start부터 end까지 저장된 날을 돌려준다."""
+        days: set[date] = set()
+        for _, table in _read_years(
+            self._folder(market), _RAW_SCHEMA, market, start, end, None, ["start"]
+        ):
+            starts = pc.unique(table["start"]).to_pylist()
+            days.update(item.astimezone(market.timezone).date() for item in starts)
+        return frozenset(days)
+
+    def read_bars(
+        self, market: Market, start: date, end: date, symbols: Iterable[str] | None = None
+    ) -> dict[Instrument, tuple[Bar, ...]]:
+        """start부터 end까지의 봉을 종목별로 날짜 순서로 돌려준다."""
+        return _group(
+            (instrument, bar)
+            for instrument, _, bar, _ in self._rows(market, start, end, symbols)
+            if bar is not None
+        )
+
+    def read_untraded(
+        self, market: Market, start: date, end: date, symbols: Iterable[str] | None = None
+    ) -> dict[Instrument, tuple[date, ...]]:
+        """start부터 end까지 거래가 없던 날을 종목별로 돌려준다."""
+        return _group(
+            (instrument, day)
+            for instrument, day, bar, _ in self._rows(market, start, end, symbols)
+            if bar is None
+        )
+
+    def read_listed_shares(
+        self, market: Market, start: date, end: date, symbols: Iterable[str] | None = None
+    ) -> dict[Instrument, dict[date, int]]:
+        """start부터 end까지의 상장주식수를 종목별로 날짜 순서로 돌려준다."""
+        shares = _group(
+            (instrument, (day, row["listed_shares"]))
+            for instrument, day, _, row in self._rows(market, start, end, symbols)
+        )
+        return {instrument: dict(items) for instrument, items in shares.items()}
+
+    def listed_ranges(self, market: Market) -> dict[Instrument, tuple[date, date]]:
+        """종목별로 저장된 첫날과 마지막 날을 돌려준다. 거래가 없던 날도 센다."""
+        return _day_ranges(self._folder(market), _RAW_SCHEMA, market)
+
+    def _rows(
+        self, market: Market, start: date, end: date, symbols: Iterable[str] | None
+    ) -> Iterator["_Row"]:
+        return _read_rows(self._folder(market), _RAW_SCHEMA, market, start, end, symbols)
+
+    def _folder(self, market: Market) -> Path:
+        return market_folder(self._data_dir, _RAW_KIND, market)
+
+
+class AdjustedDailyBarStore:
+    """종목 하나의 기간을 단위로 수정주가 일봉을 쓰고 읽는다.
+
+    @doc: knowledge/semantic/design/Data.md#64-수정주가
+    """
+
+    def __init__(self, data_dir: str | os.PathLike[str]) -> None:
+        self._data_dir = Path(data_dir)
+
+    def replace(self, market: Market, days: Mapping[Instrument, Sequence[AdjustedDay]]) -> None:
+        """준 종목의 전체 기간을 바꾼다. 다른 연도에 있던 옛 값도 지운다."""
+        folder = self._folder(market)
+        new_years = _adjusted_tables(market, days)
+        if not days:
+            return
+        symbols = {instrument.symbol for instrument in days}
+        state = _read_state(folder)
+        generation = state.generation + 1
+        _write_state(folder, _State(generation, state.incomplete | symbols))
+        for year in sorted(new_years.keys() | _stored_years(folder)):
+            self._rewrite_year(folder, year, symbols, new_years.get(year))
+        _write_state(folder, _State(generation, state.incomplete - symbols))
+
+    def update(self, market: Market, days: Mapping[Instrument, Sequence[AdjustedDay]]) -> None:
+        """준 종목의 준 날만 바꾼다. 저장된 값과 수정 기준이 같아야 한다."""
+        folder = self._folder(market)
+        for year, table in sorted(_adjusted_tables(market, days).items()):
+            path = _year_path(folder, year)
+            if path.exists():
+                stored = read_table(path, _ADJUSTED_SCHEMA)
+                keys = table.select(["symbol", "start"])
+                kept = stored.join(keys, ["symbol", "start"], join_type="left anti")
+                table = pa.concat_tables([kept.cast(_ADJUSTED_SCHEMA), table])
+            write_table(path, table)
+
+    def last_days(self, market: Market) -> dict[Instrument, tuple[date, date | None]]:
+        """종목별로 저장된 마지막 날과 거래가 있던 마지막 날을 돌려준다."""
+        folder = self._folder(market)
+        traded = _day_ranges(folder, _ADJUSTED_SCHEMA, market, pc.field("volume").is_valid())
+        return {
+            instrument: (last, traded[instrument][1] if instrument in traded else None)
+            for instrument, (_, last) in _day_ranges(folder, _ADJUSTED_SCHEMA, market).items()
+        }
+
+    def incomplete_symbols(self, market: Market) -> frozenset[str]:
+        """바꿔 쓰다가 멈춰 전체 기간을 다시 받아야 하는 종목 코드를 돌려준다."""
+        return _read_state(self._folder(market)).incomplete
+
+    def read_days(
+        self, market: Market, start: date, end: date, symbols: Iterable[str] | None = None
+    ) -> dict[Instrument, tuple[AdjustedDay, ...]]:
+        """start부터 end까지의 하루치 값을 종목별로 날짜 순서로 돌려준다."""
+        return _group(
+            (
+                instrument,
+                AdjustedDay(day=day, bar=bar, ex_code=row["ex_code"], split_rate=row["split_rate"]),
+            )
+            for instrument, day, bar, row in self._rows(market, start, end, symbols)
+        )
+
+    def read_bars(
+        self, market: Market, start: date, end: date, symbols: Iterable[str] | None = None
+    ) -> dict[Instrument, tuple[Bar, ...]]:
+        """start부터 end까지의 봉을 종목별로 날짜 순서로 돌려준다."""
+        return _group(
+            (instrument, bar)
+            for instrument, _, bar, _ in self._rows(market, start, end, symbols)
+            if bar is not None
+        )
+
+    def _rows(
+        self, market: Market, start: date, end: date, symbols: Iterable[str] | None
+    ) -> list["_Row"]:
+        folder = self._folder(market)
+        wanted = None if symbols is None else frozenset(symbols)
+        before = _read_state(folder)
+        mixed = before.incomplete if wanted is None else before.incomplete & wanted
+        if mixed:
+            raise StorageError(f"{folder}: replace again, it was interrupted for {sorted(mixed)}")
+        rows = list(_read_rows(folder, _ADJUSTED_SCHEMA, market, start, end, wanted))
+        if _read_state(folder).generation != before.generation:
+            raise StorageError(f"{folder} was replaced while reading, read again")
+        return rows
+
+    def _rewrite_year(
+        self, folder: Path, year: int, symbols: set[str], table: pa.Table | None
+    ) -> None:
+        path = _year_path(folder, year)
+        if path.exists():
+            stored = read_table(path, _ADJUSTED_SCHEMA)
+            kept = drop_symbols(stored, symbols)
+            if table is None and kept.num_rows == stored.num_rows:
+                return
+            table = kept if table is None else pa.concat_tables([kept, table])
+        if table is not None:
+            write_table(path, table)
+
+    def _folder(self, market: Market) -> Path:
+        return market_folder(self._data_dir, _ADJUSTED_KIND, market)
+
+
+_Row = tuple[Instrument, date, Bar | None, dict[str, object]]
+
+
+@dataclass(frozen=True, slots=True)
+class _State:
+    """수정주가 쓰기 상태."""
+
+    generation: int = 0
+    incomplete: frozenset[str] = frozenset()
+
+
+def _read_state(folder: Path) -> _State:
+    path = folder / "state.json"
+    try:
+        content = json.loads(path.read_text(encoding="utf-8"))
+        if content["version"] != _STATE_VERSION:
+            raise ValueError(f"unknown version {content['version']}")
+        return _State(int(content["generation"]), frozenset(content["incomplete"]))
+    except FileNotFoundError:
+        return _State()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise StorageError(f"cannot read {path}: {error!r}") from error
+
+
+def _write_state(folder: Path, state: _State) -> None:
+    text = json.dumps(
+        {
+            "version": _STATE_VERSION,
+            "generation": state.generation,
+            "incomplete": sorted(state.incomplete),
+        }
+    )
+    write_atomically(
+        folder / "state.json", lambda temporary: temporary.write_text(text, encoding="utf-8")
+    )
+
+
+def _year_path(folder: Path, year: int) -> Path:
+    return folder / f"{year:04d}.parquet"
+
+
+def _stored_years(folder: Path) -> set[int]:
+    return {int(path.stem) for path in folder.glob("[0-9][0-9][0-9][0-9].parquet")}
+
+
+def _midnight(market: Market, day: date) -> datetime:
+    return datetime.combine(day, time(), market.timezone)
+
+
+def _check_instruments(market: Market, instruments: Sequence[Instrument]) -> None:
+    symbols: set[str] = set()
+    for instrument in instruments:
+        if instrument.market is not market or instrument.asset_class.is_derivative:
+            raise DailyBarError(f"{instrument.symbol} is not a {market} stock or ETF")
+        if instrument.symbol in symbols:
+            raise DailyBarError(f"{instrument.symbol} is given twice")
+        symbols.add(instrument.symbol)
+
+
+def _check_listed_shares(
+    day: date, instruments: set[Instrument], listed_shares: Mapping[Instrument, int]
+) -> None:
+    mismatched = sorted(item.symbol for item in instruments ^ listed_shares.keys())
+    if mismatched:
+        raise DailyBarError(f"{day}: listed_shares does not match the instruments: {mismatched}")
+    for instrument, shares in listed_shares.items():
+        if not isinstance(shares, int) or isinstance(shares, bool):
+            raise TypeError(f"listed_shares must be int, got {type(shares).__name__}")
+        if not 0 < shares < _SHARES_LIMIT:
+            raise DailyBarError(f"{instrument.symbol} on {day}: listed_shares is {shares}")
+
+
+def _check_bar(instrument: Instrument, day: date, bar: Bar | None) -> None:
+    if bar is None:
+        return
+    where = f"{instrument.symbol} on {day}"
+    if bar.instrument != instrument or bar.interval is not BarInterval.DAY:
+        raise DailyBarError(f"{where}: not a daily bar of the instrument")
+    if bar.start.astimezone(instrument.market.timezone).date() != day:
+        raise DailyBarError(f"{where}: bar starts at {bar.start}")
+    problem = value_problem(bar)
+    if problem is not None:
+        raise DailyBarError(f"{where}: {problem}")
+
+
+def _bar_row(instrument: Instrument, day: date, bar: Bar | None) -> dict[str, object]:
+    return {
+        "symbol": instrument.symbol,
+        "asset_class": instrument.asset_class.value,
+        "start": _midnight(instrument.market, day),
+        **{name: None if bar is None else getattr(bar, name) for name in PRICE_FIELDS},
+        "volume": None if bar is None else int(bar.volume),
+    }
+
+
+def _adjusted_tables(
+    market: Market, days: Mapping[Instrument, Sequence[AdjustedDay]]
+) -> dict[int, pa.Table]:
+    """모두 검사한 뒤 연도별 표로 나눈다."""
+    _check_instruments(market, list(days))
+    rows: dict[int, list[dict[str, object]]] = {}
+    for instrument, instrument_days in days.items():
+        if not instrument_days:
+            raise DailyBarError(f"{instrument.symbol} has no days")
+        check_adjusted_days(instrument, instrument_days)
+        for item in instrument_days:
+            row = _bar_row(instrument, item.day, item.bar)
+            rows.setdefault(item.day.year, []).append(
+                {**row, "ex_code": item.ex_code, "split_rate": item.split_rate}
+            )
+    return {
+        year: pa.Table.from_pylist(year_rows, schema=_ADJUSTED_SCHEMA)
+        for year, year_rows in rows.items()
+    }
+
+
+def _read_years(
+    folder: Path,
+    schema: pa.Schema,
+    market: Market,
+    start: date,
+    end: date,
+    symbols: Iterable[str] | None,
+    columns: list[str] | None = None,
+) -> Iterator[tuple[Path, pa.Table]]:
+    if require_day(start, "start") > require_day(end, "end"):
+        raise ValueError(f"start {start} must not be after end {end}")
+    wanted = None if symbols is None else sorted(set(symbols))
+    if wanted == []:
+        return
+    first = pa.scalar(_midnight(market, start), START_TYPE)
+    after = pa.scalar(_midnight(market, end + timedelta(days=1)), START_TYPE)
+    filters = (pc.field("start") >= first) & (pc.field("start") < after)
+    if wanted is not None:
+        filters &= pc.field("symbol").isin(wanted)
+    for year in sorted(_stored_years(folder)):
+        if start.year <= year <= end.year:
+            path = _year_path(folder, year)
+            yield path, read_table(path, schema, columns=columns, filters=filters)
+
+
+def _day_ranges(
+    folder: Path, schema: pa.Schema, market: Market, filters: pc.Expression | None = None
+) -> dict[Instrument, tuple[date, date]]:
+    """종목별 첫날과 마지막 날. 전체 기간이 수백만 줄이라 행을 파이썬 값으로 바꾸지 않는다."""
+    ranges: dict[Instrument, tuple[date, date]] = {}
+    for year in sorted(_stored_years(folder)):
+        path = _year_path(folder, year)
+        table = read_table(
+            path, schema, columns=["symbol", "asset_class", "start"], filters=filters
+        )
+        days = table.group_by(["symbol", "asset_class"]).aggregate(
+            [("start", "min"), ("start", "max")]
+        )
+        for row in days.to_pylist():
+            try:
+                instrument = Instrument(
+                    market=market,
+                    symbol=row["symbol"],
+                    asset_class=AssetClass(row["asset_class"]),
+                )
+            except (TypeError, ValueError) as error:
+                raise StorageError(f"{path} has an invalid row: {error}") from error
+            first = row["start_min"].astimezone(market.timezone).date()
+            last = row["start_max"].astimezone(market.timezone).date()
+            ranges[instrument] = (ranges.get(instrument, (first, last))[0], last)
+    return ranges
+
+
+def _read_rows(
+    folder: Path,
+    schema: pa.Schema,
+    market: Market,
+    start: date,
+    end: date,
+    symbols: Iterable[str] | None,
+) -> Iterator[_Row]:
+    """행을 연도, 종목, 날짜 순서로 돌려준다. 그래서 한 종목의 날은 늘 순서대로 나온다."""
+    instruments: dict[tuple[str, str], Instrument] = {}
+    for path, table in _read_years(folder, schema, market, start, end, symbols):
+        for row in table.to_pylist():
+            try:
+                key = (row["symbol"], row["asset_class"])
+                if key not in instruments:
+                    instruments[key] = Instrument(
+                        market=market, symbol=key[0], asset_class=AssetClass(key[1])
+                    )
+                begin = row["start"].astimezone(market.timezone)
+                bar = _row_bar(instruments[key], begin, row)
+            except (TypeError, ValueError) as error:
+                raise StorageError(f"{path} has an invalid row: {error}") from error
+            yield instruments[key], begin.date(), bar, row
+
+
+def _row_bar(instrument: Instrument, start: datetime, row: dict[str, object]) -> Bar | None:
+    if all(row[name] is None for name in (*PRICE_FIELDS, "volume")):
+        return None
+    if row["volume"] is None:
+        raise ValueError("volume is missing")
+    return Bar(
+        instrument=instrument,
+        interval=BarInterval.DAY,
+        start=start,
+        volume=Decimal(row["volume"]),
+        **{name: row[name] for name in PRICE_FIELDS},
+    )
+
+
+def _group[T](items: Iterable[tuple[Instrument, T]]) -> dict[Instrument, tuple[T, ...]]:
+    groups: dict[Instrument, list[T]] = {}
+    for instrument, item in items:
+        groups.setdefault(instrument, []).append(item)
+    return {instrument: tuple(group) for instrument, group in groups.items()}

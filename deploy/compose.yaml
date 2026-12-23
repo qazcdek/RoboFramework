@@ -1,12 +1,14 @@
-# 학습·추론 서비스의 Compose 구성. 설계: knowledge/semantic/design/Deploy.md 4절
+# 학습·추론 서비스의 Compose 구성. NVIDIA GPU를 요청한다. 설계: knowledge/semantic/design/Deploy.md 4절
 # 실행: docker compose -f deploy/compose.yaml up --build --detach --wait
+# GPU 확인: docker compose -f deploy/compose.yaml run --rm training gpu-check
 name: roboframework
 
 x-engine-service: &engine-service
   build:
     context: ..
     dockerfile: deploy/Dockerfile
-  image: roboframework-engine:local
+    target: gpu
+  image: ${ROBOFRAMEWORK_GPU_IMAGE:-roboframework-gpu:local}
   restart: unless-stopped
   init: true
   user: "10001:10001"
@@ -17,9 +19,18 @@ x-engine-service: &engine-service
     - ALL
   security_opt:
     - no-new-privileges:true
-  # 학습·추론에는 증권사·LLM 키를 넣지 않는다. 여기에는 heartbeat 간격만 둔다.
+  # 학습·추론에는 증권사·LLM 키를 넣지 않는다.
   environment:
     ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}
+    # GPU를 쓸 수 없으면 CPU로 가지 않고 DeviceError로 알린다.
+    ROBOFRAMEWORK_DEVICE: cuda
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
   healthcheck:
     test: ["CMD", "python", "-m", "roboframework.services", "healthcheck"]
     interval: 30s

@@ -3,11 +3,34 @@ name = "roboframework"
 version = "0.1.0"
 description = "RoboFramework engine"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pyarrow>=26.0",
+]
+
+[project.optional-dependencies]
+native = [
+    "roboframework-native",
+]
+cnn = [
+    "safetensors>=0.8.0",
+    "torch>=2.15.0",
+]
+cnn-cpu = [
+    "safetensors>=0.8.0",
+    "torch>=2.15.0",
+]
+trees = [
+    "xgboost>=3.4.1",
+]
 
 [dependency-groups]
 dev = [
+    "empyrical-reloaded>=0.7.3",
     "pytest>=8.3",
+    "roboframework-native",
+    "safetensors>=0.8.0",
+    "torch>=2.15.0; sys_platform == 'darwin'",
+    "xgboost>=3.4.1",
 ]
 
 [build-system]
@@ -17,3 +40,22 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--import-mode=importlib"]
+
+[tool.uv]
+conflicts = [
+    [
+        { extra = "cnn" },
+        { extra = "cnn-cpu" },
+    ],
+]
+
+[tool.uv.sources]
+roboframework-native = { path = "rust" }
+torch = [
+    { index = "pytorch-cpu", extra = "cnn-cpu", marker = "sys_platform == 'linux'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

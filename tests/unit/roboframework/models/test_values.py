@@ -8,6 +8,7 @@ from decimal import Decimal
 
 import pytest
 
+from roboframework.features import FloatSequence
 from roboframework.market import Currency, Instrument
 from roboframework.models import Forecast, Observation, Prediction, TargetWeights
 
@@ -28,6 +29,17 @@ class TestObservation:
         assert isinstance(observation.features[kr_stock]["return_20d"], float)
         with pytest.raises(TypeError):
             observation.features[kr_stock]["return_20d"] = 2.0  # type: ignore[index]
+
+    def test_value_may_be_many_days(self, as_of: datetime, kr_stock: Instrument) -> None:
+        kept = FloatSequence([0.5, 1.0])
+        row = {"path_3d": [1, 0.25, 0], "kept_2d": kept, "return_20d": 1}
+        values = Observation(as_of=as_of, features={kr_stock: row}).features[kr_stock]
+        assert values["path_3d"] == FloatSequence([1.0, 0.25, 0.0])
+        assert values["kept_2d"] is kept
+        assert values["return_20d"] == 1.0
+        for wrong in ("0.1", [], [1.0, float("nan")], [True], [Decimal("1")], [[1.0]]):
+            with pytest.raises((TypeError, ValueError)):
+                Observation(as_of=as_of, features={kr_stock: {"path": wrong}})  # type: ignore[dict-item]
 
     def test_instruments_may_have_different_features(
         self, as_of: datetime, kr_stock: Instrument, us_stock: Instrument

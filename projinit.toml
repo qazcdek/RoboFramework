@@ -1,7 +1,7 @@
 # ProjInit 검사기 설정. 형식은 knowledge/procedural/VerificationTools.md 11절에 있다.
 
 [projinit]
-version = "0.6.4"
+version = "0.6.6"
 source = "git+https://github.com/qazcdesnu/ProjInit"
 # 쓰는 코딩 에이전트: claude(Claude Code), codex(Codex). 바꾸면 init --refresh-common을 실행한다.
 agents = ["claude"]
@@ -23,45 +23,52 @@ questions = "batch"
 
 [team]
 enabled = true
-lead_paths = ["knowledge/prospective/**", "knowledge/episodic/**", "knowledge/semantic/Facts.md", "knowledge/index.md", "projinit.toml", "knowledge/semantic/ProductVision.md", "knowledge/semantic/Architecture.md", "README.md", ".gitignore"]
+lead_paths = ["knowledge/prospective/**", "knowledge/episodic/**", "knowledge/semantic/Facts.md", "knowledge/index.md", "projinit.toml", "knowledge/semantic/ProductVision.md", "knowledge/semantic/Architecture.md", "README.md", ".gitignore", ".env.example", "reference/**", "knowledge/semantic/Reference.md"]
 shared_read = []
 evaluator_model = ""
 slots = 6
 
 [team.roles.engine]
-description = "엔진 패키지 루트와 Python 프로젝트 설정, 엔진 설계 문서"
-paths = ["src/roboframework/__init__.py", "tests/unit/roboframework/test_package.py", "tests/conftest.py", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine*.md"]
-read = ["knowledge/semantic/design/Connectors.md", "knowledge/semantic/design/Deploy.md", "knowledge/semantic/design/Models.md", "src/roboframework/**"]
+description = "엔진 패키지 루트와 Python 프로젝트 설정, 엔진 설계 문서, Rust 확장 모듈(rust/)과 그 빌드"
+paths = ["src/roboframework/__init__.py", "tests/unit/roboframework/test_package.py", "tests/conftest.py", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine*.md", "rust/**", "src/roboframework/_native*", "tests/unit/roboframework/native/**", "knowledge/semantic/design/Native*.md"]
+read = ["knowledge/semantic/design/*.md", "src/roboframework/**", "tests/unit/roboframework/**"]
 model = ""
 slot = "worker-1"
 
 [team.roles.connectors]
 description = "LLM, 증권사, 시장 데이터의 추상 클래스와 공통 시장 타입, 그 단위 테스트와 설계 문서"
 paths = ["src/roboframework/market.py", "src/roboframework/llm/**", "src/roboframework/broker/**", "src/roboframework/marketdata/**", "tests/unit/roboframework/test_market.py", "tests/unit/roboframework/llm/**", "tests/unit/roboframework/broker/**", "tests/unit/roboframework/marketdata/**", "knowledge/semantic/design/Connectors.md"]
-read = ["src/roboframework/__init__.py", "pyproject.toml", "knowledge/semantic/design/Engine.md"]
+read = ["src/roboframework/__init__.py", "pyproject.toml", "knowledge/semantic/design/Engine.md", "reference/api/**", "reference/research/**"]
 model = ""
 slot = "worker-3"
 
 [team.roles.infra]
 description = "컨테이너 구성(Docker Compose)과 서비스 실행기, 그 단위·통합 테스트와 설계 문서"
 paths = ["deploy/**", ".dockerignore", "src/roboframework/services/**", "tests/unit/roboframework/services/**", "tests/integration/**", "knowledge/semantic/design/Deploy.md"]
-read = ["src/roboframework/__init__.py", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine.md"]
+read = ["src/roboframework/**", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Data*.md", "knowledge/semantic/design/Experiments*.md"]
+model = ""
+slot = "worker-5"
+
+[team.roles.models]
+description = "투자 모델의 추상 클래스와 설명서 형식, 통계량 계산과 기본 제공 모델, 그 단위 테스트와 설계 문서"
+paths = ["src/roboframework/models/**", "src/roboframework/features/**", "tests/unit/roboframework/models/**", "tests/unit/roboframework/features/**", "knowledge/semantic/design/Models.md", "knowledge/semantic/design/Features*.md", "knowledge/semantic/design/Portfolio*.md"]
+read = ["src/roboframework/allocation/**", "knowledge/semantic/design/Allocation*.md", "src/roboframework/__init__.py", "src/roboframework/market.py", "src/roboframework/storage/**", "src/roboframework/backtest/**", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md", "knowledge/semantic/design/Data*.md", "knowledge/semantic/design/Backtest*.md", "knowledge/semantic/design/Experiments*.md", "src/roboframework/experiments/**", "reference/research/**", "src/roboframework/_native.py", "src/roboframework/_native_fallback.py", "knowledge/semantic/design/Native.md"]
+model = ""
+slot = "worker-6"
+
+[team.roles.data]
+description = "시세 저장(Parquet)과 시세 수집기, 그 단위 테스트와 설계 문서"
+paths = ["src/roboframework/storage/**", "src/roboframework/collector/**", "tests/unit/roboframework/storage/**", "tests/unit/roboframework/collector/**", "knowledge/semantic/design/Data*.md"]
+read = ["src/roboframework/__init__.py", "src/roboframework/market.py", "src/roboframework/marketdata/**", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md", "reference/api/**", "reference/research/**"]
 model = ""
 slot = "worker-4"
 
-[team.roles.models]
-description = "투자 모델의 추상 클래스와 설명서 형식, 그 단위 테스트와 설계 문서"
-paths = ["src/roboframework/models/**", "tests/unit/roboframework/models/**", "knowledge/semantic/design/Models.md"]
-read = ["src/roboframework/__init__.py", "src/roboframework/market.py", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md"]
+[team.roles.backtest]
+description = "검증 구간을 둔 백테스트와 모델 실험의 실행·기록, 목표 비중을 주식 수로 바꾸는 자금 배분, 그 단위 테스트와 설계 문서"
+paths = ["src/roboframework/backtest/**", "src/roboframework/experiments/**", "src/roboframework/allocation/**", "tests/unit/roboframework/backtest/**", "tests/unit/roboframework/experiments/**", "tests/unit/roboframework/allocation/**", "knowledge/semantic/design/Backtest*.md", "knowledge/semantic/design/Experiments*.md", "knowledge/semantic/design/Allocation*.md"]
+read = ["src/roboframework/__init__.py", "src/roboframework/market.py", "src/roboframework/models/**", "src/roboframework/features/**", "src/roboframework/storage/**", "pyproject.toml", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Connectors.md", "knowledge/semantic/design/Models.md", "knowledge/semantic/design/Features*.md", "knowledge/semantic/design/Data*.md", "reference/research/**", "knowledge/semantic/design/Portfolio*.md", "src/roboframework/_native.py", "src/roboframework/_native_fallback.py", "knowledge/semantic/design/Native.md", "knowledge/semantic/design/Deploy.md"]
 model = ""
 slot = "worker-2"
-
-[team.roles.desktop]
-description = "데스크톱 앱(Vue, Electron)과 그 단위 테스트, 화면 설계 문서, npm 프로젝트 설정"
-paths = ["src/desktop/**", "tests/unit/desktop/**", "knowledge/semantic/design/Desktop*.md", "package.json", "package-lock.json", ".npmrc"]
-read = []
-model = ""
-slot = "worker-5"
 
 [template]
 repository = "git@github.com:qazcdek/RoboFramework.git"

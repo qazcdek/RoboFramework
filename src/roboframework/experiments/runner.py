@@ -1,0 +1,947 @@
+"""실험 하나를 새 프로세스에서 돌리고 결과를 시도 기록에 남긴다.
+
+@doc: knowledge/semantic/design/Experiments.md#5-실행기
+"""
+
+import json
+import multiprocessing
+import os
+import threading
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from functools import partial
+from datetime import UTC, date, datetime
+from multiprocessing.connection import Connection
+from pathlib import Path
+from typing import cast
+
+from roboframework.backtest import (
+    DailyMarketData,
+    PortfolioSpec,
+    PredictionTable,
+    ResearchSettings,
+    combine_predictions,
+    compare_predictions,
+    compare_strategies,
+    make_portfolio_strategies,
+    make_recipe,
+    open_prediction_period,
+    portfolio_id,
+    run_allocation,
+    run_benchmark,
+    run_predictions,
+    required_indexes,
+    run_screening,
+    strategy_feature_choices,
+    run_walk_forward,
+)
+from roboframework.features import PartKind, find_part
+from roboframework.market import Market, require_aware
+from roboframework.models import (
+    Architecture,
+    DeviceError,
+    Experiment,
+    compare_errors,
+    correlate_predictions,
+    experiment_from_json,
+    experiment_to_json,
+)
+from roboframework.models.architecture import choose_architecture_device
+from roboframework.models.calibration import EVIDENCE
+
+from .allocation import (
+    AllocationSetting,
+    AllocationTrial,
+    add_fill_spread,
+    line_document,
+    summarize_allocation,
+)
+from .combination import load_members
+from .grpo import check_resumable, run_grpo_trial
+from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
+from .portfolio_choice import PortfolioChoice, PortfolioTrial
+from .prediction_file import DailyValues
+from .screening import (
+    ScreeningAttempt,
+    ScreeningJournal,
+    ScreeningRequest,
+    reference_inputs,
+    summarize_screening,
+)
+from .summary import (
+    summarize,
+    summarize_agreement,
+    summarize_predictions,
+    summarize_strategies,
+)
+
+type LoadData = Callable[[], DailyMarketData]
+
+# 맞춘 쪽의 오차가 이보다 뚜렷이 크지 않으면 통과다.
+_MAX_T_VALUE = 1.0
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CalibrationComparison:
+    """예측의 크기를 맞추지 않은 시도와 맞춘 시도를 견준 것. 한쪽이 실패하면 t값이 없다.
+
+    @doc: knowledge/semantic/design/Experiments.md#5-실행기
+    """
+
+    plain: Attempt
+    calibrated: Attempt | None
+    plain_matches_record: bool
+    calibrated_matches_record: bool
+    t_value: float | None
+
+    @property
+    def passes(self) -> bool | None:
+        """맞춘 쪽이 뚜렷이 더 틀리지 않았으면 참."""
+        return None if self.t_value is None else self.t_value <= _MAX_T_VALUE
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Outcome:
+    """실험 프로세스가 돌려주는 것. 오류가 있으면 나머지는 비어 있다."""
+
+    summary: dict[str, object] | None = None
+    error: str | None = None
+    predictions: PredictionTable | None = None
+    returns: DailyValues | None = None
+    lines: dict[str, tuple[dict[str, object], ...]] | None = None
+    account_lines: tuple[dict[str, object], ...] | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Source:
+    """전략을 견줄 예측을 낸 시도와, 그 예측을 쓰는 데 필요한 값."""
+
+    attempt: Attempt
+    predictions: PredictionTable
+    horizon_days: int
+    answer_days: int
+    is_calibrated: bool
+    start: date
+    model_days: dict[date, date]
+    returns: DailyValues
+
+
+type _Work = Callable[[], _Outcome]
+
+
+class ExperimentRunner:
+    """실험을 하나씩 새 프로세스에서 돌린다.
+
+    @doc: knowledge/semantic/design/Experiments.md#5-실행기
+    """
+
+    def __init__(
+        self,
+        *,
+        journal: ExperimentJournal,
+        settings: ResearchSettings,
+        load_data: LoadData,
+        clock: Callable[[], datetime] | None = None,
+        screenings: ScreeningJournal | None = None,
+        require_indexes: Callable[[Sequence[str]], None] | None = None,
+        allocations: ExperimentJournal | None = None,
+    ) -> None:
+        if not isinstance(journal, ExperimentJournal):
+            raise TypeError(f"journal must be ExperimentJournal, got {type(journal).__name__}")
+        if not isinstance(settings, ResearchSettings):
+            raise TypeError(f"settings must be ResearchSettings, got {type(settings).__name__}")
+        if not callable(load_data):
+            raise TypeError("load_data must be callable")
+        if screenings is not None and not isinstance(screenings, ScreeningJournal):
+            raise TypeError(
+                f"screenings must be ScreeningJournal, got {type(screenings).__name__}"
+            )
+        if allocations is not None and not isinstance(allocations, ExperimentJournal):
+            raise TypeError(
+                f"allocations must be ExperimentJournal, got {type(allocations).__name__}"
+            )
+        self._allocations = allocations
+        self._screenings = screenings
+        self._require_indexes = require_indexes
+        self._journal = journal
+        self._settings = settings
+        self._load_data = load_data
+        self._clock = clock or (lambda: datetime.now(UTC))
+
+    def run(self, proposal: Proposal) -> Attempt:
+        """실험을 돌려 시도를 돌려준다. 같은 조건으로 이미 성공했으면 돌리지 않고 그것을 준다.
+
+        고른 장치를 쓸 수 없으면 DeviceError, 예측의 크기를 맞추는지가 연구 설정과 다르면
+        ValueError를 내고 시도를 적지 않는다.
+        """
+        _require_experiment(proposal)
+        self._settings.require_calibration_choice(proposal.experiment)
+        started_at = require_aware(self._clock(), "clock")
+        done = self._find_result(proposal, started_at)
+        if done is not None:
+            return done
+        _require_device(proposal.experiment)
+        self._check_indexes(proposal.experiment.indexes)
+        return self._record(proposal, started_at, self._experiment_work(proposal, started_at))[0]
+
+    def combine(self, numbers: Sequence[int], *, reason: str, proposed_by: str) -> Attempt:
+        """이미 성공한 시도들의 예측을 학습 없이 합쳐 시도 하나로 평가한다.
+
+        같은 실험들을 같은 조건으로 이미 합쳤으면 그 시도를 준다. 합칠 수 없는 시도면 시도를
+        적지 않고 ValueError를 낸다.
+        """
+        started_at = require_aware(self._clock(), "clock")
+        members = load_members(self._journal, numbers, self._settings, quarter_at(started_at))
+        proposal = Proposal(
+            experiment=members.combination, reason=reason, proposed_by=proposed_by
+        )
+        done = self._find_result(proposal, started_at)
+        if done is not None:
+            return done
+        agreement = compare_predictions(members.tables, members.returns)
+        table = combine_predictions(members.tables)
+        returns = {
+            day: {item: members.returns[0][day][item] for item in row}
+            for day, row in table.days.items()
+            if row and all(day in actual for actual in members.returns)
+        }
+        details = {
+            "members": [
+                {
+                    "number": attempt.number,
+                    "experiment_id": attempt.experiment_id,
+                    "training_devices": attempt.training_devices,
+                    "inference_devices": attempt.inference_devices,
+                }
+                for attempt in members.attempts
+            ],
+            "agreement": {
+                **summarize_agreement(agreement, [item.number for item in members.attempts]),
+                "combined_rank_correlation": correlate_predictions(
+                    {day: table.order_on(day) for day in returns}, returns
+                ).mean,
+            },
+        }
+        work = partial(
+            _run_combination,
+            self._load_data,
+            _korean_day(started_at),
+            self._settings.to_json(),
+            predictions=table,
+            returns=returns,
+            horizon_days=members.horizon_days,
+            start=members.start,
+            details=details,
+        )
+        return self._record(proposal, started_at, work)[0]
+
+    def screen(
+        self, request: ScreeningRequest, *, reason: str, proposed_by: str
+    ) -> ScreeningAttempt:
+        """알파를 검사 기간에서 새 프로세스로 검사하고 검사 기록에 남긴다.
+
+        같은 요청을 같은 연구 설정과 분기에서 이미 검사했으면 그 검사를 준다.
+        """
+        if self._screenings is None:
+            raise ValueError("the runner has no screening journal")
+        if not isinstance(request, ScreeningRequest):
+            raise TypeError(f"request must be ScreeningRequest, got {type(request).__name__}")
+        started_at = require_aware(self._clock(), "clock")
+        done = self._screenings.find_result(
+            request.id, self._settings.id, quarter_at(started_at)
+        )
+        if done is not None:
+            return done
+        self._check_indexes(required_indexes(request.alphas))
+        # 앞 검사들이 쌓은 약한 알파 풀을 비교용 알파로 넘긴다. 후보가 아니라 M에 들지 않는다.
+        references = self._screenings.reference_definitions()
+        number = self._screenings.begin(
+            request,
+            self._settings,
+            started_at,
+            reason=reason,
+            proposed_by=proposed_by,
+            references=references,
+        )
+        work = partial(
+            _run_alpha_screening,
+            self._load_data,
+            _korean_day(started_at),
+            self._settings.to_json(),
+            request=json.dumps(request.to_document()),
+            references=json.dumps(list(references)),
+        )
+        began = time.monotonic()
+        outcome = self._run_process(work)
+        self._screenings.finish(
+            number,
+            finished_at=self._clock(),
+            seconds=round(time.monotonic() - began, 3),
+            result=outcome.summary,
+            error=outcome.error,
+        )
+        return self._screenings.read(number)
+
+    def _check_indexes(self, names: Sequence[str]) -> None:
+        """실험이 쓰는 지수의 종가가 없으면 시도로 세기 전에 MissingIndexError를 낸다."""
+        if names and self._require_indexes is not None:
+            self._require_indexes(names)
+
+    def compare_strategies(
+        self, number: int, choices: Sequence[PortfolioChoice], *, reason: str, proposed_by: str
+    ) -> tuple[Attempt, ...]:
+        """성공한 시도의 예측으로 지금 정책과 전략들을 나란히 돌려, 전략마다 시도 하나를 적는다.
+
+        같은 예측과 전략을 같은 조건으로 이미 견줬으면 그 시도를 준다. 쓸 수 없는 시도나
+        전략이면 시도를 적지 않고 ValueError를 낸다.
+        """
+        started_at = require_aware(self._clock(), "clock")
+        source = _load_source(self._journal, number, self._settings, quarter_at(started_at))
+        trials = _make_trials(source, choices)
+        found = {
+            trial.id: self._journal.find_result(trial.id, self._settings.id, quarter_at(started_at))
+            for trial in trials
+        }
+        numbers = {
+            trial.id: self._journal.begin(
+                Proposal(
+                    experiment=trial,
+                    reason=reason,
+                    proposed_by=proposed_by,
+                    parent=source.attempt.experiment_id,
+                ),
+                self._settings,
+                started_at,
+            )
+            for trial in trials
+            if found[trial.id] is None
+        }
+        if numbers:
+            self._run_strategies(source, trials, numbers, started_at)
+        return tuple(
+            found[trial.id] or self._journal.read(numbers[trial.id]) for trial in trials
+        )
+
+    def _run_strategies(
+        self,
+        source: _Source,
+        trials: Sequence[PortfolioTrial],
+        numbers: dict[str, int],
+        started_at: datetime,
+    ) -> None:
+        names = {trial.id: str(numbers[trial.id]) for trial in trials if trial.id in numbers}
+        work = partial(
+            _run_strategy_comparison,
+            self._load_data,
+            _korean_day(started_at),
+            self._settings.to_json(),
+            predictions=source.predictions,
+            horizon_days=source.horizon_days,
+            start=source.start,
+            choices={
+                names[trial.id]: json.dumps(trial.choice.to_document())
+                for trial in trials
+                if trial.id in names
+            },
+            is_calibrated=source.is_calibrated,
+            experiment_id=source.attempt.experiment_id,
+            model_days=source.model_days,
+            trial_count=self._journal.count(),
+            returns=source.returns,
+            answer_days=source.answer_days,
+            chosen_on={
+                names[trial.id]: _chosen_on(self._journal, source, trial, started_at)
+                for trial in trials
+                if trial.id in names
+            },
+        )
+        began = time.monotonic()
+        outcome = self._run_process(work)
+        seconds = round(time.monotonic() - began, 3)
+        for trial_id, name in names.items():
+            number = numbers[trial_id]
+            if outcome.error is None:
+                self._journal.save_lines(number, outcome.lines[name])
+            self._journal.finish(
+                number,
+                finished_at=self._clock(),
+                seconds=seconds,
+                result=None if outcome.summary is None else outcome.summary[name],
+                error=outcome.error,
+            )
+
+    def allocate(
+        self, number: int, setting: AllocationSetting, *, reason: str, proposed_by: str
+    ) -> Attempt:
+        """성공한 시도의 예측으로 포트폴리오들을 운용 규칙으로 함께 굴리고 운용 시도 기록에 적는다.
+
+        같은 예측과 설정을 같은 조건으로 이미 돌렸으면 그 시도를 준다. 쓸 수 없는 시도나
+        설정이면 시도를 적지 않고 ValueError를 낸다.
+        """
+        if self._allocations is None:
+            raise ValueError("the runner has no allocation journal")
+        if not isinstance(setting, AllocationSetting):
+            raise TypeError(f"setting must be AllocationSetting, got {type(setting).__name__}")
+        started_at = require_aware(self._clock(), "clock")
+        quarter = quarter_at(started_at)
+        source = _load_source(self._journal, number, self._settings, quarter)
+        _make_trials(source, list(setting.portfolios.values()), distinct=False)
+        trial = AllocationTrial(
+            number=source.attempt.number, experiment_id=source.attempt.experiment_id, setting=setting
+        )
+        done = self._allocations.find_result(trial.id, self._settings.id, quarter)
+        if done is not None:
+            return done
+        # 멈춘 GRPO 운용 시도는 다시 세지 않고 그 시도의 마지막 바퀴에서 이어 간다.
+        stopped = (
+            self._allocations.find_unfinished(trial.id, self._settings.id, quarter)
+            if setting.rule == "grpo"
+            else None
+        )
+        if stopped is not None:
+            # 씨앗은 ID에 들지 않는다. 다른 씨앗으로 배운 바퀴는 이어 가지 않고 기록을 그대로 둔다.
+            check_resumable(
+                self._allocations.work_folder(stopped.number),
+                0 if setting.seed is None else setting.seed,
+            )
+            recorded = stopped.number
+        else:
+            recorded = self._allocations.begin(
+                Proposal(
+                    experiment=trial,
+                    reason=reason,
+                    proposed_by=proposed_by,
+                    parent=source.attempt.experiment_id,
+                ),
+                self._settings,
+                started_at,
+            )
+        folder = self._allocations.work_folder(recorded) if setting.rule == "grpo" else None
+        work = partial(
+            _run_allocation_setting,
+            self._load_data,
+            _korean_day(started_at),
+            self._settings.to_json(),
+            setting=json.dumps(setting.to_document()),
+            predictions=source.predictions,
+            horizon_days=source.horizon_days,
+            answer_days=source.answer_days,
+            start=source.start,
+            is_calibrated=source.is_calibrated,
+            experiment_id=source.attempt.experiment_id,
+            model_days=source.model_days,
+            trial_count=self._journal.count(),
+            folder=None if folder is None else str(folder),
+        )
+        began = time.monotonic()
+        outcome = self._run_process(work)
+        seconds = round(time.monotonic() - began, 3)
+        if outcome.error is None:
+            self._allocations.save_lines(recorded, outcome.account_lines)
+        self._allocations.finish(
+            recorded,
+            finished_at=self._clock(),
+            seconds=seconds,
+            result=outcome.summary,
+            error=outcome.error,
+        )
+        return self._allocations.read(recorded)
+
+    def compare_calibration(self, proposal: Proposal) -> CalibrationComparison:
+        """예측의 크기를 맞추지 않은 것과 맞춘 것을 차례로 돌려 오차를 견준다.
+
+        이미 성공한 시도는 새로 세지 않고 예측만 다시 얻는다.
+        """
+        _require_experiment(proposal)
+        started_at = require_aware(self._clock(), "clock")
+        plain = replace(proposal, experiment=replace(proposal.experiment, calibration=None))
+        calibrated = replace(
+            proposal,
+            experiment=replace(proposal.experiment, calibration=EVIDENCE),
+            parent=plain.experiment.id,
+        )
+        _require_device(proposal.experiment)
+        self._check_indexes(proposal.experiment.indexes)
+        attempt, ours = self._record_or_repeat(plain, started_at)
+        if attempt.status is not AttemptStatus.SUCCEEDED:
+            return CalibrationComparison(
+                plain=attempt,
+                calibrated=None,
+                plain_matches_record=True,
+                calibrated_matches_record=True,
+                t_value=None,
+            )
+        other, theirs = self._record_or_repeat(calibrated, started_at)
+        t_value = None
+        if other.status is AttemptStatus.SUCCEEDED:
+            try:
+                # 물려받을 종목을 고른 날과 정답이 없는 날의 예측은 견줄 것이 없다.
+                t_value = compare_errors(
+                    {day: theirs.predictions.on(day) for day in theirs.returns},
+                    {day: ours.predictions.on(day) for day in ours.returns},
+                    ours.returns,
+                    horizon_days=proposal.experiment.horizon_days,
+                )
+            except ValueError as error:
+                # 두 번 여는 사이에 시세가 바뀌면 종목군이 다를 수 있다. 시도는 이미 적었다.
+                raise RuntimeError(f"cannot compare the two experiments: {error}") from error
+        return CalibrationComparison(
+            plain=attempt,
+            calibrated=other,
+            plain_matches_record=_matches(attempt, ours),
+            calibrated_matches_record=_matches(other, theirs),
+            t_value=t_value,
+        )
+
+    def _record_or_repeat(
+        self, proposal: Proposal, started_at: datetime
+    ) -> tuple[Attempt, _Outcome]:
+        """이미 성공한 시도가 있으면 시도를 적지 않고 다시 돌린다."""
+        done = self._find_result(proposal, started_at)
+        work = self._experiment_work(proposal, started_at)
+        if done is None:
+            return self._record(proposal, started_at, work)
+        outcome = self._run_process(work)
+        if outcome.error is not None:
+            raise RuntimeError(f"cannot repeat attempt {done.number}: {outcome.error}")
+        return done, outcome
+
+    def _find_result(self, proposal: Proposal, started_at: datetime) -> Attempt | None:
+        return self._journal.find_result(
+            proposal.experiment.id, self._settings.id, quarter_at(started_at)
+        )
+
+    def _experiment_work(self, proposal: Proposal, started_at: datetime) -> "_Work":
+        return partial(
+            _run_experiment,
+            self._load_data,
+            _korean_day(started_at),
+            self._settings.to_json(),
+            experiment=experiment_to_json(proposal.experiment),
+        )
+
+    def _record(
+        self, proposal: Proposal, started_at: datetime, work: "_Work"
+    ) -> tuple[Attempt, _Outcome]:
+        number = self._journal.begin(proposal, self._settings, started_at)
+        began = time.monotonic()
+        outcome = self._run_process(work)
+        seconds = round(time.monotonic() - began, 3)
+        if outcome.error is None:
+            self._journal.save_predictions(number, outcome.predictions, outcome.returns)
+        self._journal.finish(
+            number,
+            finished_at=self._clock(),
+            seconds=seconds,
+            result=outcome.summary,
+            error=outcome.error,
+        )
+        return self._journal.read(number), outcome
+
+    def _run_process(self, work: "_Work") -> _Outcome:
+        """새 프로세스에서 돌려 요약, 예측, 실제를 받는다."""
+        context = multiprocessing.get_context("spawn")
+        receiver, sender = context.Pipe(duplex=False)
+        process = context.Process(target=_work, args=(sender, work))
+        try:
+            process.start()
+            # 이쪽의 것을 닫아야, 프로세스가 말없이 죽었을 때 기다리지 않고 끝을 안다.
+            sender.close()
+            try:
+                outcome = receiver.recv()
+            except EOFError:
+                process.join()
+                return _Outcome(
+                    error=f"the process ended without a result, exit code {process.exitcode}"
+                )
+            process.join()
+            return outcome
+        except KeyboardInterrupt:
+            process.terminate()
+            raise
+        except Exception as problem:
+            # 시세를 여는 함수를 새 프로세스로 넘기지 못하는 때다.
+            return _Outcome(error=_describe(problem))
+        finally:
+            receiver.close()
+
+
+def _require_experiment(proposal: Proposal) -> None:
+    if not isinstance(proposal.experiment, Experiment):
+        raise TypeError(
+            f"proposal must hold an Experiment, got {type(proposal.experiment).__name__}"
+        )
+
+
+def _load_source(
+    journal: ExperimentJournal, number: int, settings: ResearchSettings, quarter: str
+) -> _Source:
+    """전략을 견줄 예측을 낸 시도를 읽고 검사한다. 쓸 수 없으면 ValueError."""
+    if isinstance(number, bool) or not isinstance(number, int):
+        raise TypeError(f"number must be int, got {type(number).__name__}")
+    if number not in {attempt.number for attempt in journal.attempts()}:
+        raise ValueError(f"no attempt with the number {number}")
+    attempt = journal.read(number)
+    if attempt.result is None:
+        raise ValueError(f"attempt {number} did not succeed")
+    if (attempt.settings_id, attempt.quarter) != (settings.id, quarter):
+        raise ValueError(
+            f"attempt {number} was run with other research settings or in another quarter "
+            f"than {quarter}"
+        )
+    if attempt.is_portfolio_trial:
+        raise ValueError(f"attempt {number} is a portfolio trial, not an experiment")
+    makers = [journal.read(item) for item in attempt.members] or [attempt]
+    experiments = [experiment_from_json(json.dumps(item.experiment)) for item in makers]
+    if not experiments[0].is_tradable:
+        raise ValueError(f"attempt {number} predicts something that cannot be traded")
+    saved = journal.read_predictions(number)
+    return _Source(
+        attempt=attempt,
+        predictions=saved.table,
+        horizon_days=experiments[0].horizon_days,
+        answer_days=experiments[0].answer_days,
+        is_calibrated=all(item.calibration is not None for item in experiments),
+        start=date.fromisoformat(attempt.result["whole"]["start"]),
+        model_days=_model_days(saved.table.days, makers),
+        returns=_plain(saved.returns),
+    )
+
+
+def _model_days(days: Sequence[date], makers: Sequence[Attempt]) -> dict[date, date]:
+    """예측한 날마다, 그 예측을 낸 모델들 가운데 가장 늦은 학습 마지막 날."""
+    found: dict[date, date] = {}
+    for attempt in makers:
+        folds = [
+            (
+                date.fromisoformat(fold["validation_start"]),
+                date.fromisoformat(fold["validation_end"]),
+                date.fromisoformat(fold["training_end"]),
+            )
+            for fold in attempt.result["folds"]
+        ]
+        for day in days:
+            # 첫 검증일 앞의 날은 첫 구간의 모델이 물려받을 종목을 고른 날이다.
+            inside = [end for start, last, end in folds if start <= day <= last]
+            end = inside[0] if inside else (folds[0][2] if day < folds[0][0] else None)
+            if end is not None:
+                found[day] = max(found.get(day, end), end)
+    return found
+
+
+def _chosen_on(
+    journal: ExperimentJournal, source: _Source, trial: PortfolioTrial, started_at: datetime
+) -> date:
+    """포트폴리오를 고른 날: 같은 만드는 법(포트폴리오 ID)의 전략 시도를 처음 성공한 한국 날짜.
+
+    아직 없으면 이번 시도를 시작한 날이다.
+    """
+    recipe = make_recipe(
+        trial.choice.build(source.horizon_days),
+        experiment=source.attempt.experiment_id,
+        horizon_days=source.horizon_days,
+        is_calibrated=source.is_calibrated,
+        parameters=dict(trial.choice.parameters),
+    )
+    wanted = portfolio_id(recipe)
+    days = [
+        _korean_day(attempt.started_at)
+        for attempt in journal.attempts()
+        if attempt.is_portfolio_trial
+        and attempt.status is AttemptStatus.SUCCEEDED
+        and attempt.result is not None
+        and attempt.result.get("report", {}).get("portfolio") == wanted
+    ]
+    return min(days, default=_korean_day(started_at))
+
+
+def _make_trials(
+    source: _Source, choices: Sequence[PortfolioChoice], *, distinct: bool = True
+) -> list[PortfolioTrial]:
+    """전략마다 시도의 이름. 지금 예측으로 쓸 수 없는 전략은 적기 전에 거부한다.
+
+    distinct가 참이면 같은 전략 파일이 겹칠 때도 거부한다(운용 시도는 겹쳐도 이름으로 가른다).
+    """
+    if isinstance(choices, PortfolioChoice) or not choices:
+        raise ValueError("give at least one portfolio choice")
+    trials = []
+    for choice in choices:
+        if not isinstance(choice, PortfolioChoice):
+            raise TypeError(f"choices must hold PortfolioChoice, got {type(choice).__name__}")
+        strategy = choice.build(source.horizon_days)
+        if strategy.requires_calibrated and not source.is_calibrated:
+            raise ValueError(f"{choice.strategy} needs calibrated predictions")
+        # 백테스트가 계산할 수 없는 통계량을 밝힌 전략은 적기 전에 거부한다.
+        strategy_feature_choices(strategy.manifest.features)
+        trials.append(
+            PortfolioTrial(
+                number=source.attempt.number,
+                experiment_id=source.attempt.experiment_id,
+                choice=choice,
+            )
+        )
+    if distinct and len({trial.id for trial in trials}) != len(trials):
+        raise ValueError("portfolio choices must not repeat")
+    return trials
+
+
+def _korean_day(moment: datetime) -> date:
+    return moment.astimezone(Market.KR.timezone).date()
+
+
+def _plain(values: DailyValues) -> DailyValues:
+    """읽기 전용 매핑은 프로세스 사이로 넘길 수 없어 dict로 옮긴다."""
+    return {day: dict(row) for day, row in values.items()}
+
+
+def _require_device(experiment: Experiment) -> None:
+    """설정 실수가 실패한 시도로 세어져 우연의 기준을 올리지 않게, 적기 전에 장치를 확인한다."""
+    architecture = find_part(PartKind.ARCHITECTURE, experiment.architecture.name)
+    try:
+        choose_architecture_device(cast(Architecture, architecture))
+    except (ImportError, ValueError) as error:
+        raise DeviceError(f"cannot choose a device: {error}") from error
+
+
+def _matches(attempt: Attempt, outcome: _Outcome) -> bool:
+    """다시 얻은 예측이 기록된 시도의 것과 같으면 참. 실패한 시도는 견줄 것이 없어 참이다."""
+    if attempt.result is None or outcome.summary is None:
+        return True
+    name = "prediction_fingerprint"
+    return attempt.result[name] == outcome.summary[name]
+
+
+def _work(sender: Connection, work: _Work) -> None:
+    """새 프로세스에서 일을 하고 결과나 오류를 보낸다."""
+    threading.Thread(target=_exit_with_parent, daemon=True).start()
+    try:
+        outcome = work()
+    except Exception as error:
+        outcome = _Outcome(error=_describe(error))
+    sender.send(outcome)
+
+
+def _run_experiment(
+    load_data: LoadData, as_of: date, settings: str, *, experiment: str
+) -> _Outcome:
+    result = run_walk_forward(
+        data=load_data(),
+        as_of=as_of,
+        experiment=experiment_from_json(experiment),
+        settings=ResearchSettings.from_json(settings),
+    )
+    return _Outcome(
+        summary=summarize(result),
+        predictions=result.predictions,
+        returns=_plain(result.returns),
+    )
+
+
+def _run_combination(
+    load_data: LoadData,
+    as_of: date,
+    settings: str,
+    *,
+    predictions: PredictionTable,
+    returns: DailyValues,
+    horizon_days: int,
+    start: date,
+    details: dict[str, object],
+) -> _Outcome:
+    run = run_predictions(
+        data=load_data(),
+        as_of=as_of,
+        predictions=predictions,
+        horizon_days=horizon_days,
+        start=start,
+        settings=ResearchSettings.from_json(settings),
+    )
+    return _Outcome(
+        summary=summarize_predictions(run, predictions, returns) | details,
+        predictions=predictions,
+        returns=returns,
+    )
+
+
+def _run_strategy_comparison(
+    load_data: LoadData,
+    as_of: date,
+    settings: str,
+    *,
+    predictions: PredictionTable,
+    horizon_days: int,
+    start: date,
+    choices: dict[str, str],
+    is_calibrated: bool,
+    experiment_id: str,
+    model_days: dict[date, date],
+    trial_count: int,
+    returns: DailyValues | None = None,
+    answer_days: int | None = None,
+    chosen_on: dict[str, date] | None = None,
+) -> _Outcome:
+    chosen = {name: PortfolioChoice.from_document(json.loads(text)) for name, text in choices.items()}
+    comparison = compare_strategies(
+        data=load_data(),
+        as_of=as_of,
+        predictions=predictions,
+        horizon_days=horizon_days,
+        start=start,
+        settings=ResearchSettings.from_json(settings),
+        strategies={name: choice.build(horizon_days) for name, choice in chosen.items()},
+        is_calibrated=is_calibrated,
+        experiment=experiment_id,
+        parameters={name: dict(choice.parameters) for name, choice in chosen.items()},
+        model_days=model_days,
+        trial_count=trial_count,
+        returns=returns,
+        answer_days=answer_days,
+        chosen_on=chosen_on,
+    )
+    return _Outcome(
+        summary={name: summarize_strategies(comparison, name) for name in chosen},
+        lines={name: tuple(dict(line) for line in comparison.lines[name]) for name in chosen},
+    )
+
+
+def _run_allocation_setting(
+    load_data: LoadData,
+    as_of: date,
+    settings: str,
+    *,
+    setting: str,
+    predictions: PredictionTable,
+    horizon_days: int,
+    answer_days: int,
+    start: date,
+    is_calibrated: bool,
+    experiment_id: str,
+    model_days: dict[date, date],
+    trial_count: int,
+    folder: str | None = None,
+) -> _Outcome:
+    chosen = AllocationSetting.from_document(json.loads(setting))
+    research = ResearchSettings.from_json(settings)
+    split, open_data = open_prediction_period(load_data(), as_of, predictions, start, research)
+    end = open_data.last_day
+    specs = []
+    for name, choice in chosen.portfolios.items():
+        strategy = choice.build(horizon_days)
+        specs.append(
+            PortfolioSpec(
+                name=name,
+                make=partial(_make_portfolio, predictions, horizon_days, research, strategy, is_calibrated),
+                settings=dict(strategy.settings),
+                report={
+                    "recipe": make_recipe(
+                        strategy,
+                        experiment=experiment_id,
+                        horizon_days=horizon_days,
+                        is_calibrated=is_calibrated,
+                        parameters=dict(choice.parameters),
+                    ),
+                    "trial_count": trial_count,
+                },
+                model_days=model_days,
+                answer_days=answer_days,
+                predictions=predictions.days if strategy.uses_forecast else None,
+            )
+        )
+    benchmark = run_benchmark(open_data, start, end)
+    if chosen.rule == "grpo":
+        if folder is None:
+            raise ValueError("a GRPO trial needs its folder")
+        summary, account_lines = run_grpo_trial(
+            data=open_data,
+            portfolios=specs,
+            setting=chosen,
+            research=research,
+            split=split,
+            start=start,
+            end=end,
+            horizon_days=horizon_days,
+            benchmark=benchmark,
+            folder=Path(folder),
+        )
+        return _Outcome(summary=summary, account_lines=account_lines)
+    fills = research.fills()
+    results = [
+        run_allocation(
+            data=open_data,
+            portfolios=specs,
+            rule=chosen.build_rule(),
+            start=start,
+            end=end,
+            initial_cash=research.initial_cash,
+            cost_model=research.cost_model,
+            costs=research.trade_costs,
+            skip_threshold=research.skip_threshold,
+            annualization=research.annualization,
+            rebalance_days=chosen.rebalance_days,
+            settings_days=chosen.settings_days,
+            risk_aversion=chosen.risk_aversion,
+            benchmark=benchmark,
+            keep_history=False,
+            fill=fill,
+        )
+        for fill in fills
+    ]
+    summary = summarize_allocation(results[0], split=split, rule=chosen.rule, block_days=chosen.rebalance_days)
+    add_fill_spread(
+        summary["allocation"],  # type: ignore[arg-type]
+        fills,
+        [result.lines for result in results],
+        block_days=chosen.rebalance_days,
+    )
+    return _Outcome(
+        summary=summary,
+        account_lines=tuple(line_document(line) for line in results[0].lines),
+    )
+
+
+def _make_portfolio(
+    predictions: PredictionTable,
+    horizon_days: int,
+    settings: ResearchSettings,
+    strategy: object,
+    is_calibrated: bool,
+    chosen: dict[str, object],
+) -> list[object]:
+    """하이퍼파라미터의 값으로 포트폴리오 하나의 몫들을 만든다."""
+    return make_portfolio_strategies(
+        predictions, horizon_days, settings, strategy.with_settings(chosen), is_calibrated=is_calibrated
+    )
+
+
+def _run_alpha_screening(
+    load_data: LoadData, as_of: date, settings: str, *, request: str, references: str = "[]"
+) -> _Outcome:
+    chosen = ScreeningRequest.from_document(json.loads(request))
+    alphas, features = reference_inputs(json.loads(references))
+    run = run_screening(
+        data=load_data(),
+        as_of=as_of,
+        alphas=chosen.alphas,
+        target=chosen.target,
+        settings=ResearchSettings.from_json(settings),
+        make_pairs=chosen.make_pairs,
+        references=alphas,
+        reference_features=features,
+    )
+    return _Outcome(summary=summarize_screening(run))
+
+
+def _exit_with_parent() -> None:
+    """부른 쪽이 끝나면 이 프로세스도 끝낸다. 결과를 받을 곳이 없는데 오래 도는 것을 막는다."""
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        # 신호를 받아 정리하는 대신 부모의 끝을 기다리면, SIGKILL처럼 처리할 수 없는 때도 안다.
+        parent.join()
+        os._exit(1)
+
+
+def _describe(error: Exception) -> str:
+    text = f"{type(error).__name__}: {error}"
+    # UTF-8로 쓸 수 없는 글자가 있으면 기록을 쓰다가 실패한다.
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
