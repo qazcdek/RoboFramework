@@ -520,3 +520,11 @@
   - 작업: M3-T6
   - 주체: 리드 → connectors
 
+- E949 보고: connectors가 투자 이력 SQL(`supabase/migrations/20261225000000_trading_history.sql`, 표 다섯, 본인 행만 select·insert, update·delete 없음, anon 권한 없음, 한 트랜잭션, 다시 실행해도 됨)과 붙여 넣기 안내, 로컬 Postgres RLS 시험(11개 통과)을 만들었다. 전체 `projinit check` 통과. 실제 Supabase 호출 없음. 체결가·수수료·세금은 아직 주문 기록에 없어 `trading_fills`를 채울 곳이 없고, 회차 승인 여부를 어디서 읽을지는 올리는 코드를 만들 때 정한다.
+  - 날짜: 2026-12-25
+  - 작업: M3-T6
+  - 주체: connectors → 리드
+- E950 사용자 결정: Supabase Authentication의 Confirm email을 껐다. 가입하면 바로 로그인된다. 다른 사람이 쓰게 될 때 SMTP와 함께 다시 켠다.
+  - 날짜: 2026-12-25
+  - 작업: M3-T1
+  - 주체: 사용자 → 리드
