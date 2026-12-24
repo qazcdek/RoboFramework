@@ -148,6 +148,10 @@ class _Pending:
     expires_at: datetime
     message_id: int
     decision: Decision | None = None
+    # 보낸 글(만료 줄 포함). 이 기능 전의 상태 파일에는 없다.
+    text: str | None = None
+    # 답 없이 만료되어 메시지를 고쳤다.
+    closed: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -161,6 +165,8 @@ class _State:
                 "expires_at": pending.expires_at.isoformat(),
                 "message_id": pending.message_id,
                 "decision": None if pending.decision is None else str(pending.decision),
+                "text": pending.text,
+                "closed": pending.closed,
             }
             for request_id, pending in self.confirmations.items()
             if pending.expires_at + _KEEP_ANSWERED >= now
@@ -188,10 +194,18 @@ class _State:
             if isinstance(message_id, bool) or not isinstance(message_id, int):
                 raise ValueError("message_id must be an integer")
             decision = item.get("decision")
+            text = item.get("text")
+            if text is not None and not isinstance(text, str):
+                raise ValueError("text must be a string")
+            closed = item.get("closed", False)
+            if not isinstance(closed, bool):
+                raise ValueError("closed must be a boolean")
             confirmations[request_id] = _Pending(
                 expires_at=expires_at,
                 message_id=message_id,
                 decision=None if decision is None else Decision(decision),
+                text=text,
+                closed=closed,
             )
         return cls(offset=offset, confirmations=confirmations)
 
@@ -345,13 +359,13 @@ class TelegramBot:
             ]
         }
         sent = self._send(escape_markdown(full), reply_markup=keyboard)
-        pending = _Pending(expires_at=expires_at, message_id=sent.message_id)
+        pending = _Pending(expires_at=expires_at, message_id=sent.message_id, text=full)
         updated = replace(state, confirmations={**state.confirmations, request_id: pending})
         self._save_state(updated, now)
         return sent
 
     def edit_message(self, message_id: int, text: str) -> None:
-        """보낸 메시지의 글을 바꾼다. 버튼은 없어진다. 글이 같으면 성공으로 본다."""
+        """보낸 메시지의 글을 바꾸고 빈 키보드를 보내 버튼을 없앤다. 글이 같으면 성공으로 본다."""
         if isinstance(message_id, bool) or not isinstance(message_id, int):
             raise TypeError(f"message_id must be int, got {type(message_id).__name__}")
         if not isinstance(text, str):
@@ -366,6 +380,7 @@ class TelegramBot:
                     "message_id": message_id,
                     "text": escape_markdown(text),
                     "parse_mode": "MarkdownV2",
+                    "reply_markup": {"inline_keyboard": []},
                 },
             )
         except TelegramError as error:
@@ -390,6 +405,8 @@ class TelegramBot:
         confirmations = dict(state.confirmations)
         events: list[TelegramEvent] = []
         notices: list[tuple[str, str]] = []
+        # 고칠 확인 요청과 붙일 결과 줄. 상태 파일을 쓰고 알림을 띄운 뒤에 고친다.
+        edits: list[tuple[str, _Pending, str]] = []
         for update_id, update in updates:
             offset = max(offset, update_id + 1)
             if "message" in update:
@@ -403,13 +420,33 @@ class TelegramBot:
                     notices.append(notice)
                     if event is not None:
                         events.append(event)
+                        pending = confirmations.get(event.request_id)
+                        if pending is not None:
+                            edits.append((event.request_id, pending, _result_line(event)))
+        for request_id, pending in confirmations.items():
+            if pending.decision is None and not pending.closed and now >= pending.expires_at:
+                closed = replace(pending, closed=True)
+                confirmations[request_id] = closed
+                edits.append((request_id, closed, "⌛ 만료됨"))
         self._save_state(_State(offset=offset, confirmations=confirmations), now)
         for callback_id, text in notices:
             try:
                 self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
             except TelegramError as error:
                 _LOG.warning("cannot answer a callback query: %s", error.kind)
+        for request_id, pending, line in edits:
+            self._close_message(request_id, pending, line)
         return tuple(events)
+
+    def _close_message(self, request_id: str, pending: _Pending, line: str) -> None:
+        """확인 요청 메시지의 버튼을 없애고 결과 줄을 붙인다. 실패하면 경고만 남긴다."""
+        suffix = f"\n\n{line}"
+        original = pending.text if pending.text is not None else f"확인 요청 {request_id}"
+        room = _MESSAGE_LIMIT - _utf16_length(suffix)
+        try:
+            self.edit_message(pending.message_id, _cut(original, room) + suffix)
+        except TelegramError as error:
+            _LOG.warning("cannot close confirmation %s: %s", request_id, error.kind)
 
     def _skip_backlog(self, state: _State) -> tuple[TelegramEvent, ...]:
         """처음 켤 때 쌓인 업데이트를 버리고 받기 위치만 정한다."""
@@ -643,6 +680,15 @@ def _cut(line: str, limit: int) -> str:
         if size > limit:
             return line[:index]
     return line
+
+
+def _result_line(answer: ConfirmationAnswer) -> str:
+    if answer.expired:
+        return "⌛ 만료되어 거절함"
+    at = answer.answered_at.astimezone(_KST).strftime("%H:%M")
+    if answer.decision is Decision.APPROVED:
+        return f"✅ 승인함 {at}"
+    return f"❌ 거절함 {at}"
 
 
 def _utc_now() -> datetime:

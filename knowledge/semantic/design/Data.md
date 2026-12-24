@@ -23,6 +23,7 @@ src/roboframework/
 │   ├── reference_data.py  # 증권그룹과 지수 종가 저장소
 │   ├── master_files.py    # 테마·업종 원본 저장소
 │   ├── etf_components.py  # ETF 구성 저장소
+│   ├── realtime.py        # 실시간 호가·체결·지수 저장소와 그날 기록
 │   ├── theme_taxonomy.py  # 테마 분류표 읽기와 검사
 │   ├── theme_membership.py # 테마별 종목과 겹치는 정도 계산
 │   ├── theme_data/        # 테마 분류표(CSV)
@@ -34,6 +35,7 @@ src/roboframework/
     ├── minute_bars.py     # 1분봉 수집기
     ├── daily_bars.py      # 일봉, 증권그룹, 지수 종가 수집기
     ├── master_files.py    # 테마·업종 원본 수집기
+    ├── realtime.py        # 실시간 세션 나눠 쓰기, 종목 고르기, 장중 수집기
     └── etf_components.py  # ETF 구성 수집기
 ```
 
@@ -49,6 +51,7 @@ src/roboframework/
 | 1분봉 수집 기록 | `marketdata/minute_log/<시장>/<연도>/<YYYY-MM-DD>.json` |
 | 원주가 일봉 | `marketdata/daily_raw/<시장>/<연도>.parquet` |
 | 원주가의 임시 날 | `marketdata/daily_raw/<시장>/provisional.json` |
+| 실시간 호가·체결·지수 | [13.1](#131-폴더와-파일) |
 | 임시 원주가와 확정 원주가의 차이 | `marketdata/daily_raw_diff/<시장>/<연도>/<YYYY-MM-DD>.json` |
 | 수정주가 일봉 | `marketdata/daily_adjusted/<시장>/<연도>.parquet` |
 | 수정주가 쓰기 상태 | `marketdata/daily_adjusted/<시장>/state.json` |
@@ -588,6 +591,8 @@ src/roboframework/
 | [test_etf_components](../../../tests/unit/roboframework/storage/test_etf_components.py) | 12.2절: 세 상태의 구별, 받은 것을 바꾸지 않기, 남은 ETF, 쓰다가 멈춘 줄, 깨진 파일, 저장할 수 없는 값 |
 | [test_theme_taxonomy](../../../tests/unit/roboframework/storage/test_theme_taxonomy.py) | 12.4, 12.5절: 그날 유효한 줄, 앞뒤가 맞지 않는 표의 거부, 새 ETF 찾기, 저장소에 든 분류표가 맞는지 |
 | [test_theme_membership](../../../tests/unit/roboframework/storage/test_theme_membership.py) | 12.6~12.8절: 비율과 평균 비중, 비중을 쓸 수 있는지, 그 시각까지 받은 것만 쓰기, 실패와 안 온 목록, 지금의 분류를 과거에 쓰기, 겹치는 정도 |
+| [test_realtime](../../../tests/unit/roboframework/storage/test_realtime.py) | 13.1~13.3절: 조각 쓰기와 합치기, 합치다 멈춘 뒤 다시 합치기, 합치지 않은 조각까지 읽기, 저장할 수 없는 값, 깨진 파일, 그날 기록 |
+| [test_realtime_collector](../../../tests/unit/roboframework/collector/test_realtime_collector.py) | 13.4~13.6절: 등록 나눠 쓰기와 한도, 끊김과 빈 구간, 종목 고르기와 거래대금 순위, 장 시작 전 기다리기와 15:40 끊기, 간격마다 쓰기, 다시 뜬 실행 |
 | [test_etf_collector](../../../tests/unit/roboframework/collector/test_etf_collector.py) | 12.3절: 하루 한 번 모두 받기, 이어 받기, 이상한 응답과 서버 오류 하나, 형식 변경, 자정, 깨진 기록, 줄어든 목록 |
 
 ## 11. 테마·업종 원본
@@ -950,3 +955,105 @@ marketdata/master_file/KR/2026/2026-12-17/
 
 - 초안에서는 반도체 전반과 AI 전반이 0.89였다. 인공지능으로 종목을 고르는 시장 전체 상품 둘을 AI 전반에서 뺀 뒤 낮아졌다.
 - 구성은 날마다 바뀌므로 이 표는 예다. 쓸 때는 그날의 값을 계산한다. 겹치는 테마의 통계량을 서로 다른 근거 둘로 세지 않도록 쓰는 쪽이 이 값을 함께 본다.
+
+## 13. 실시간 호가·체결·지수
+
+고도화(M10)에 쓸 호가를 지금부터 쌓으려고(사용자 결정 E862), 한국투자증권 실시간 웹소켓([외부 연결 설계 6.4](Connectors.md#64-한국투자증권-실시간-시세))으로 장중에 받은 호가·체결·지수를 하루 파일로 쌓는다. 연결은 [KisRealtimeClient](../../../src/roboframework/marketdata/kis_realtime.py#KisRealtimeClient)를 부르기만 하고, 받은 값을 이 절의 타입으로 바꿔 저장한다(1절, 저장소는 공급원을 모른다). 언제 돌릴지(평일, 장 시작 전)는 수집 서비스가 정한다.
+
+### 13.1 폴더와 파일
+
+| 파일 | 경로(데이터 폴더 기준) |
+| --- | --- |
+| 장중 조각 | `marketdata/realtime/<시장>/<연도>/<YYYY-MM-DD>/parts/<종류>-<번호 6자리>.parquet` |
+| 하루 파일 | `marketdata/realtime/<시장>/<연도>/<YYYY-MM-DD>/<종류>.parquet` |
+| 그날 기록 | `marketdata/realtime_log/<시장>/<연도>/<YYYY-MM-DD>.json` |
+
+- `<종류>`는 `order_book`(호가), `trade`(체결), `index`(지수)다. 하루 파일 하나에 그날 모든 종목이 들어 있고 종목은 `symbol` 열로 가른다. 종목마다 파일을 나누면 하루 수십 개의 작은 파일이 생기고, 읽는 쪽은 열 필터로 종목을 고를 수 있기 때문이다.
+- 장중에는 일정 간격(기본 60초)마다 그동안 받은 것을 **새 조각 파일 하나**로 쓴다([write_atomically](#3-파일)). 이미 쓴 파일을 고치지 않으므로, 도중에 꺼져도 깨진 파일이 없고 잃는 것은 마지막 간격의 메모리 속 값뿐이다. 번호는 그날 그 종류의 조각 가운데 가장 큰 번호 + 1이다.
+- 장 뒤에 조각을 하루 파일로 합친다(13.3의 `merge_day`). 합친 뒤 조각을 지운다.
+- 행은 받은 차례다(`part`, `row` 순서). 정렬하려면 하루치를 모두 메모리에 올려야 해서, 조각을 차례로 이어 쓰기만 한다.
+
+### 13.2 열
+
+모든 종류에 `at`(timestamp(us, UTC), 공급원이 준 시각. 초 단위), `received_at`(timestamp(us, UTC), 수집기가 받은 시각), `part`(int32, 조각 번호), `row`(int32, 조각 안의 차례)가 있다. 가격·지수·대비는 decimal(18, 4), 수량·거래량·금액은 int64다. 모두 빈 값이 없다.
+
+| 종류 | 열 |
+| --- | --- |
+| `order_book` | `symbol`, `at`, `received_at`, `hour_class`(string), `ask_price_1`~`ask_price_10`, `ask_quantity_1`~`ask_quantity_10`, `bid_price_1`~`bid_price_10`, `bid_quantity_1`~`bid_quantity_10`, `total_ask_quantity`, `total_bid_quantity`, `part`, `row` |
+| `trade` | `symbol`, `at`, `received_at`, `price`, `change`, `volume`, `cumulative_volume`, `best_ask`, `best_bid`, `side`(string), `part`, `row` |
+| `index` | `index`(string, `KOSPI`·`KOSPI200`), `at`, `received_at`, `value`, `change`, `cumulative_volume`, `cumulative_amount`, `part`, `row` |
+
+- 받은 그대로 둔다. 호가가 없는 단계의 가격 0도 그대로다. 값이 열의 타입에 맞지 않으면(소수인 수량, 넘치는 값) 쓰기 전에 [RealtimeValueError](../../../src/roboframework/storage/realtime.py#RealtimeValueError)(`ValueError`의 하위 예외)다.
+
+### 13.3 저장소
+
+[RealtimeStore](../../../src/roboframework/storage/realtime.py#RealtimeStore)`(data_dir)`. 받는 값은 [BookSnapshot](../../../src/roboframework/storage/realtime.py#BookSnapshot), [TradeTick](../../../src/roboframework/storage/realtime.py#TradeTick), [IndexValue](../../../src/roboframework/storage/realtime.py#IndexValue)다. 필드는 13.2의 열에서 `part`, `row`를 뺀 것이고 호가는 `asks`, `bids`가 `(가격, 수량)` 10개의 튜플이다. 시각은 시간대가 있어야 한다.
+
+- `append(market, day, items: Sequence[BookSnapshot | TradeTick | IndexValue]) -> int`: 종류마다 조각 하나를 쓰고 쓴 행 수를 돌려준다. 비었으면 아무것도 쓰지 않는다. 시각(`at`)의 서울 날짜가 `day`와 다른 값이 있으면 `RealtimeValueError`다.
+- `merge_day(market, day) -> None`: 종류마다 하루 파일과 조각을 이어 하루 파일을 다시 쓰고(바꿔치기) 조각을 지운다. 하루 파일에 이미 든 조각 번호(`part` 열)의 조각은 다시 넣지 않는다. 그래서 하루 파일을 쓴 뒤 조각을 지우기 전에 멈춰도, 다시 부르면 같은 결과다. 합친 뒤에 다시 `append`하면 이어지는 번호의 조각이 생기고 다음 `merge_day`가 덧붙인다.
+- `read_order_books`, `read_trades`, `read_index_values`(`market, day, keys: Iterable[str] | None = None`): 하루 파일과 아직 합치지 않은 조각을 함께 받은 차례로 돌려준다. `keys`는 종목 코드(지수는 지수 이름)다. 없으면 빈 튜플이다. 파일이 깨졌거나 열이 다르면 `StorageError`다.
+- `days(market) -> tuple[date, ...]`: 무엇이든 저장된 날.
+
+[RealtimeDayLog](../../../src/roboframework/storage/realtime.py#RealtimeDayLog)`(data_dir)`: 그날 기록 [RealtimeDayRecord](../../../src/roboframework/storage/realtime.py#RealtimeDayRecord)를 JSON 파일 하나에 둔다. `write(market, record)`, `read(market, day) -> RealtimeDayRecord | None`.
+
+| 필드 | 뜻 |
+| --- | --- |
+| `day` | 그날 |
+| `selections` | [RealtimeSelection](../../../src/roboframework/storage/realtime.py#RealtimeSelection)의 튜플: `session`(`LIVE`·`PAPER`), `channel`(`order_book`·`trade`·`index`), `key`(종목 코드나 지수 이름), `reason`(`index`, `holding`, `target`, `turnover`) |
+| `gaps` | [RealtimeGap](../../../src/roboframework/storage/realtime.py#RealtimeGap)의 튜플: `session`, `start`, `end`(끝까지 붙지 못했으면 `None`), `reason`(실패 종류) |
+| `started_at`, `finished_at` | 붙기 시작한 때, 끊은 때(아직이면 `None`) |
+| `saved_at` | 마지막으로 조각을 쓴(또는 기록을 쓴) 때. 다시 뜬 실행이 꺼져 있던 구간을 아는 데 쓴다 |
+| `rows` | 종류별 저장한 행 수 |
+| `errors` | 받기 중 넘긴 오류(형식 오류, 등록 실패)의 종류별 횟수 |
+
+### 13.4 세션 나눠 쓰기
+
+[RealtimeSessions](../../../src/roboframework/collector/realtime.py#RealtimeSessions)는 한 프로세스가 앱키별 세션(실전·모의 각 하나)을 맡고, 여러 쓰는 쪽(이 절의 수집기, 장중 감시 M3-T9)에게 등록을 나눠 준다. 앱키 하나에 세션 하나라(호출 유량 안내) 실전 키 세션을 두 프로세스가 따로 열 수 없기 때문이다.
+
+- 만들기: `RealtimeSessions(*, environments=(LIVE, PAPER), make_client=None, connect=None, clock=None, sleep=None, error_wait=timedelta(seconds=5), slots=41)`. `environments`가 비었거나 겹치면 `ValueError`다. `environments` 속성이 맡은 세션의 환경이다. `make_client(environment=…, connect=…)`가 세션 하나를 만든다(기본은 `KisRealtimeClient.from_env`). 세션은 `subscribe`, `unsubscribe`, `receive`, `close`를 가진 [RealtimeClient](../../../src/roboframework/collector/realtime.py#RealtimeClient) 모양이면 된다. `connect`는 웹소켓을 여는 함수(기본 `open_websocket`)이고, 세션은 이것을 감싼 함수로 붙는다. 감싼 함수가 붙은 때를 세어 끊김을 안다.
+- `assign(owner: str, environment, entries: Iterable[tuple[RealtimeChannel, str | KisIndexSeries]]) -> None`: `owner`의 그 세션 등록을 `entries`로 바꾼다. 여러 쓰는 쪽이 같은 등록을 원하면 한 번만 등록한다. 아무도 원하지 않게 된 등록은 해제한다. 한도를 넘으면 세션의 `RealtimeLimitError`를 그대로 내고, 그때까지 바꾼 것은 되돌린다.
+- `capacity(environment) -> int`: 그 세션에 더 등록할 수 있는 건수.
+- `add_listener(listener: Callable[[KisEnvironment, RealtimeEvent], None])`, `remove_listener(listener)`: 받은 사건을 모든 듣는 쪽에 준다. 듣는 쪽의 예외는 로그만 남기고 다른 쪽에 계속 준다.
+- 맡지 않은 환경을 `assign`이나 `capacity`에 주면 `ValueError`다.
+- `poll(timeout: float = 0.5) -> int`: 등록이 있는 세션마다 차례로 `receive`를 부르고 받은 사건 수를 돌려준다.
+  - 끊김: 세션이 처음이 아닌 연결을 열면, 그 세션에서 마지막으로 `receive`가 무사히 끝난 때부터 다시 붙은 때까지를 빈 구간으로 적는다. `receive`가 `TRANSIENT`, `AUTH`, `RATE_LIMIT`인 `MarketDataError`를 내면 빈 구간을 열고(이미 열렸으면 그대로) `error_wait`만큼 기다린다. 다음 연결이 그 구간을 닫는다.
+  - 그 밖의 `MarketDataError`(형식 오류, 등록 실패)는 종류별로 세고 계속한다.
+- `gaps() -> tuple[RealtimeGap, ...]`, `errors() -> dict[str, int]`, `started_at`.
+- `close() -> None`: 세션을 모두 닫고, 열린 빈 구간을 닫은 때로 끝낸다(`end`는 그대로 `None`이 아니라 닫은 시각이고 `reason` 뒤에 `, closed`가 붙는다).
+
+### 13.5 종목 고르기
+
+[choose_realtime](../../../src/roboframework/collector/realtime.py#choose_realtime)`(*, holdings, targets, turnover, live_slots=41, paper_slots=41, live_reserved=0) -> tuple[RealtimeSelection, ...]`. R59 잠정안이다.
+
+1. 실전 세션에 KOSPI, KOSPI200 지수(`index`). 모의 세션은 지수를 받지 못한다(Connectors 6.4.1).
+2. 종목 하나는 호가와 체결 두 건이다. 보유 종목(`holding`), 그날 목표 종목(`target`), 전날 거래대금 상위(`turnover`) 차례로, 이미 고른 종목은 건너뛰며 실전 세션부터 채우고 실전이 차면 모의 세션을 채운다. 보유와 목표를 실전에 먼저 두는 것은 실전 세션이 장중 감시와 같은 시세를 받기 때문이다.
+3. 실전 세션은 `live_slots - live_reserved`건까지만 쓴다. `live_reserved`는 장중 감시가 따로 쓸 자리다. 두 건이 들어가지 않는 남는 한 자리는 비워 둔다.
+
+[turnover_ranking](../../../src/roboframework/collector/realtime.py#turnover_ranking)`(raw: RawDailyBarStore, market, before: date) -> tuple[str, ...]`: `before`보다 이른 마지막 저장일의 원주가(임시 포함, [6.7](#67-임시-원주가))에서 종가 × 거래량이 큰 종목 코드 순서다. 원주가 저장소에 거래대금 열이 없어 이것으로 어림한다. 거래가 없던 종목은 넣지 않는다. 저장된 날이 없으면 비었다.
+
+### 13.6 수집기
+
+[RealtimeQuoteCollector](../../../src/roboframework/collector/realtime.py#RealtimeQuoteCollector)`(*, sessions: RealtimeSessions, data_dir, clock=None, sleep=None, flush_every=timedelta(seconds=60), owner="quotes")`.
+
+`collect_day(*, holdings: Iterable[str] = (), targets: Iterable[str] = (), live_reserved: int = 0) -> RealtimeDayRecord`:
+
+1. 지금(서울)이 그날 8시 30분 전이면 그때까지 기다린다. 동시호가가 8시 30분에 시작하기 때문이다. 15시 40분 뒤면 아무것도 하지 않고 그날 기록(있으면)을 돌려준다.
+2. 13.5로 고르고 `assign`한다. 그날 기록에 고른 목록과 이유, `started_at`을 먼저 쓴다.
+3. 15시 40분까지 `poll`을 되풀이한다. 받은 사건은 13.3의 타입으로 바꿔 메모리에 모으고, `flush_every`마다 `append`한 뒤 그날 기록(빈 구간, 오류, 행 수, `saved_at`)을 바꿔 쓴다. 그날 날짜가 아닌 사건은 버리고 오류 `other_day`로 센다. 저장할 수 없는 값(13.2)은 버리고 오류 `invalid`로 센다.
+4. 15시 40분이 되면 남은 것을 `append`하고, 등록을 거두고(`assign(owner, …, ())`), `merge_day`한 뒤 그날 기록(빈 구간, 오류 수, 행 수, `finished_at`)을 쓴다. 세션은 닫지 않는다. 다른 쓰는 쪽이 있을 수 있어 세션을 연 쪽이 닫는다.
+
+- 저장소가 실패하면(`StorageError`, `OSError`) 그 예외를 낸다. 장중 값은 되살릴 수 없지만, 디스크 문제를 숨기고 계속 받아 봐야 쓸 곳이 없다. 수집 서비스가 알린다.
+- 같은 날 다시 부르면(프로세스가 죽고 다시 뜸) 그날 기록의 빈 구간, 오류, 행 수에 이어 적고 조각 번호도 이어 간다. 앞 실행이 끝나지 않았으면(`finished_at`이 없음) 앞 기록의 `saved_at`부터 이번에 시작한 때까지를 세션마다 빈 구간(`reason` `restart`)으로 적는다. `started_at`은 처음 것을 둔다.
+
+### 13.7 하루 용량 어림
+
+받아 본 적이 없어 어림이다. 실전과 모의 세션이 각 약 19~20종목(호가·체결 두 건)이라 약 39종목이다.
+
+- 호가는 거래가 많은 종목에서 초당 수 번 바뀐다. 종목당 평균 초당 3건 × 장중 약 25,200초(8:30~15:30) × 39종목 ≈ 하루 약 300만 행이다. 행 하나가 숫자 46칸이라 zstd로 어림 60~100바이트면 하루 약 180~300MB다.
+- 체결은 종목당 평균 초당 1건이면 하루 약 100만 행, 행당 20~30바이트로 약 20~30MB다. 지수는 수만 행으로 무시할 만하다.
+- 그래서 하루 약 0.2~0.35GB, 한 해(약 250일) 약 50~90GB로 본다. 첫 며칠을 받아 보고 고친다. 장중 조각은 60초마다 종류별 하나라 하루 최대 약 1,200개이고 장 뒤 셋으로 합쳐진다.
+- 합치기는 조각을 하나씩 읽어 이어 쓰므로 하루치를 메모리에 올리지 않는다.
+
+### 13.8 수집 서비스
+
+단계 이름 `realtime_quotes`로, 평일 장 시작 전(8시 30분 전)에 `RealtimeSessions`를 만들고 `RealtimeQuoteCollector.collect_day(holdings=…, targets=…)`를 부르게 한다. 보유 종목은 모의 계좌의 잔고에서, 목표 종목은 그날 목표 파일에서 서비스가 넘긴다. 휴장일에는 등록해도 아무것도 오지 않으므로 빈 하루 파일이 생기지 않는다(받은 것이 없으면 조각을 쓰지 않는다). 서비스 쪽 일은 [배포 설계](Deploy.md)가 정한다.

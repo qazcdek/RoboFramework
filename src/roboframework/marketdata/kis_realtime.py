@@ -177,6 +177,7 @@ class KisRealtimeClient:
 
     @doc: knowledge/semantic/design/Connectors.md#642-만들기
     @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    @doc: knowledge/semantic/design/Data.md#13-실시간-호가체결지수
     """
 
     def __init__(

@@ -322,6 +322,8 @@ def test_send_confirmation_has_buttons_expiry_and_state(
         "expires_at": (NOW + timedelta(minutes=10)).isoformat(),
         "message_id": sent.message_id,
         "decision": None,
+        "text": "매수 3건을 낼까요?\n\n(만료: 2026-12-24 15:10 KST)",
+        "closed": False,
     }
     with pytest.raises(ValueError):
         bot.send_confirmation("order-20261224-1", "다시", expires_at=NOW + timedelta(minutes=10))
@@ -358,7 +360,7 @@ def test_send_confirmation_checks_arguments_before_sending(
 def test_edit_message_and_not_modified(
     make_bot: Callable[..., TelegramBot], fake: FakeTelegram
 ) -> None:
-    """메시지 고치기는 이스케이프한 글을 보내고, 글이 같다는 400은 성공으로 본다.
+    """메시지 고치기는 이스케이프한 글과 빈 키보드를 보내고, 글이 같다는 400은 성공으로 본다.
 
     @doc: knowledge/semantic/design/Connectors.md#82-보내기
     """
@@ -369,6 +371,7 @@ def test_edit_message_and_not_modified(
         "message_id": 51,
         "text": "승인됨\\.",
         "parse_mode": "MarkdownV2",
+        "reply_markup": {"inline_keyboard": []},
     }
     fake.responses["editMessageText"] = [
         _fail(400, "Bad Request: message is not modified: specified new message content is the same")
@@ -521,8 +524,114 @@ def test_button_answers_approve_reject_expire_unknown_and_repeat(
         "late": "rejected",
         "no": "rejected",
     }
+    edits = fake.calls("editMessageText")
+    assert [(c["message_id"], c["text"]) for c in edits] == [
+        (51, "a\n\n\\(만료: 2026\\-12\\-24 15:05 KST\\)\n\n✅ 승인함 15:02"),
+        (52, "b\n\n\\(만료: 2026\\-12\\-24 15:01 KST\\)\n\n⌛ 만료되어 거절함"),
+        (53, "c\n\n\\(만료: 2026\\-12\\-24 15:05 KST\\)\n\n❌ 거절함 15:02"),
+    ]
+    assert all(c["reply_markup"] == {"inline_keyboard": []} for c in edits)
     fake.responses["getUpdates"] = [_ok([_button_update(12, "r:early")])]
     assert make_bot().poll() == ()
+    assert len(fake.calls("editMessageText")) == 3
+
+
+def test_expired_unanswered_confirmation_is_closed_once(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    clock: list[datetime],
+    tmp_path: Path,
+) -> None:
+    """답 없이 만료된 확인 요청은 다음 poll에서 버튼을 없애고 만료됨을 한 번만 남긴다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    @doc: knowledge/semantic/design/Connectors.md#84-상태-파일
+    """
+    bot = _started(make_bot, fake)
+    bot.send_confirmation("quiet", "매수할까요?", expires_at=NOW + timedelta(minutes=5))
+    fake.responses["getUpdates"] = [_ok([])]
+    assert bot.poll() == ()
+    assert fake.calls("editMessageText") == []
+    clock[0] = NOW + timedelta(minutes=5)
+    assert bot.poll() == ()
+    (edit,) = fake.calls("editMessageText")
+    assert edit["message_id"] == 51
+    assert edit["text"].endswith("KST\\)\n\n⌛ 만료됨")
+    assert edit["reply_markup"] == {"inline_keyboard": []}
+    saved = json.loads((tmp_path / "bot" / "state.json").read_text())["confirmations"]["quiet"]
+    assert (saved["decision"], saved["closed"]) == (None, True)
+    assert make_bot().poll() == ()
+    assert len(fake.calls("editMessageText")) == 1
+    fake.responses["getUpdates"] = [_ok([_button_update(6, "a:quiet")])]
+    (answer,) = make_bot().poll()
+    assert answer == ConfirmationAnswer(
+        request_id="quiet", decision=Decision.REJECTED, expired=True, answered_at=clock[0]
+    )
+    assert fake.calls("editMessageText")[-1]["text"].endswith("⌛ 만료되어 거절함")
+
+
+def test_failed_edit_keeps_decision_and_warns(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """메시지 고치기가 실패해도 결정은 돌려주고 남기며 경고만 남긴다. 다시 고치지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _started(make_bot, fake)
+    bot.send_confirmation("x1", "a", expires_at=NOW + timedelta(minutes=5))
+    fake.responses["getUpdates"] = [_ok([_button_update(5, "a:x1")])]
+    fake.responses["editMessageText"] = [_fail(400, "Bad Request: message to edit not found")]
+    with caplog.at_level(logging.WARNING, logger="roboframework.notify.telegram"):
+        (answer,) = bot.poll()
+    assert isinstance(answer, ConfirmationAnswer) and answer.decision is Decision.APPROVED
+    assert [c["text"] for c in fake.calls("answerCallbackQuery")] == ["승인함"]
+    assert "cannot close confirmation x1" in caplog.text
+    assert TOKEN not in caplog.text
+    saved = json.loads((tmp_path / "bot" / "state.json").read_text())["confirmations"]["x1"]
+    assert saved["decision"] == "approved"
+    fake.responses["getUpdates"] = [_ok([])]
+    assert bot.poll() == ()
+    assert len(fake.calls("editMessageText")) == 1
+
+
+def test_old_state_without_text_and_long_text_still_close(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, tmp_path: Path
+) -> None:
+    """보낸 글이 없는 옛 상태 파일은 요청 id로 대신 쓰고, 한도를 넘는 글은 줄여 결과 줄을 넣는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    @doc: knowledge/semantic/design/Connectors.md#84-상태-파일
+    """
+    path = tmp_path / "state.json"
+    soon = (NOW + timedelta(minutes=5)).isoformat()
+    path.write_text(
+        json.dumps(
+            {
+                "offset": 5,
+                "confirmations": {
+                    "legacy": {"expires_at": soon, "message_id": 7, "decision": None},
+                    "long": {
+                        "expires_at": soon,
+                        "message_id": 8,
+                        "decision": None,
+                        "text": "가" * 4096,
+                        "closed": False,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    fake.responses["getUpdates"] = [_ok([_button_update(5, "a:legacy"), _button_update(6, "r:long")])]
+    events = make_bot(state_path=path).poll()
+    assert [e.decision for e in events] == [Decision.APPROVED, Decision.REJECTED]  # type: ignore[union-attr]
+    legacy, long = fake.calls("editMessageText")
+    assert legacy["text"] == "확인 요청 legacy\n\n✅ 승인함 15:00"
+    assert long["text"].endswith("가\n\n❌ 거절함 15:00")
+    assert len(long["text"]) == 4096
 
 
 def test_failed_callback_notice_does_not_lose_events(

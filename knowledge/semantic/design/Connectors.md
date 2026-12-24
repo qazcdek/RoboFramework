@@ -895,8 +895,8 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
   - `request_id`는 영문자·숫자·`_`·`.`·`-` 1~60자다. 콜백 데이터는 `a:<id>`(승인)와 `r:<id>`(거절)이므로 공식 한도 1~64바이트 안에 든다.
   - `expires_at`은 시간대가 있어야 하고 지금보다 뒤여야 한다. 글 끝에 "(만료: YYYY-MM-DD HH:MM KST)"를 붙인다. 붙인 뒤에 한도를 넘으면 `ValueError`다.
   - 같은 `request_id`가 상태 파일에 있으면 `ValueError`다(한 요청에 한 번만 묻는다).
-  - 보낸 뒤 상태 파일에 요청 id, 만료 시각, 메시지 id를 남긴다. 쓰지 못하면 `STORAGE`인 `TelegramError`이고, 그 요청의 응답은 모르는 요청이 되어 거절로 다뤄진다(아래 8.3).
-- `edit_message(message_id: int, text: str) -> None`: 보낸 메시지의 글을 바꾼다(`editMessageText`, 이스케이프한 MarkdownV2). `reply_markup`을 보내지 않으므로 버튼은 없어진다(공식 문서에 명시는 없고 그렇게 동작한다고 본다, 확인 필요). 글이 같아 "message is not modified"(400)가 오면 성공으로 본다. 확인 요청에 답이 온 뒤 결과를 적어 버튼을 없애는 데 쓴다.
+  - 보낸 뒤 상태 파일에 요청 id, 만료 시각, 메시지 id, 보낸 글을 남긴다(8.3의 결과 남기기에 쓴다). 쓰지 못하면 `STORAGE`인 `TelegramError`이고, 그 요청의 응답은 모르는 요청이 되어 거절로 다뤄진다(아래 8.3).
+- `edit_message(message_id: int, text: str) -> None`: 보낸 메시지의 글을 바꾸고 버튼을 없앤다(`editMessageText`, 이스케이프한 MarkdownV2). 버튼을 확실히 없애려고 `reply_markup`에 빈 키보드 `{"inline_keyboard": []}`를 보낸다. [공식 문서](https://core.telegram.org/bots/api#editmessagetext)는 `reply_markup`을 "inline keyboard"(InlineKeyboardMarkup)로만 적고, 빼면 키보드가 어떻게 되는지는 적지 않는다. [InlineKeyboardMarkup](https://core.telegram.org/bots/api#inlinekeyboardmarkup)의 `inline_keyboard`는 버튼 줄의 배열이라 빈 배열도 올바른 값이다. 빈 키보드로 버튼이 없어지는 것은 공식 문서에 적힌 것이 아니라 널리 쓰는 방법이므로, 리드가 실제 봇으로 확인한다. 글이 같아 "message is not modified"(400)가 오면 성공으로 본다. `poll`이 확인 요청의 결과를 남길 때 이것을 쓴다(8.3).
 
 ### 8.3 받기
 
@@ -911,11 +911,16 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
   - 만료 뒤면 어느 버튼이든 `REJECTED`이고 `expired`가 참이다. 콜백에는 누른 시각이 없으므로 받아 처리한 시각으로 판단한다. 봇이 늦게 받으면 제때 누른 승인도 거절이 되는데, 이것이 안전한 쪽이다.
   - 모르는 요청 id면 `REJECTED`, `expired` 참으로 돌려준다. 이미 답한 요청이면 사건을 내지 않는다(첫 응답이 정한다).
   - 답은 상태 파일에 남는다. 콜백마다 `answerCallbackQuery`로 "승인함", "거절함", "만료되어 거절함", "이미 응답함" 가운데 하나를 띄운다. 이것이 실패하면 경고 로그만 남긴다(사용자 화면의 표시일 뿐이다).
+- 결과 남기기: 잠깐 뜨는 알림만으로는 버튼이 그대로 남아 처리되지 않은 것처럼 보이므로, 확인 요청 메시지를 `edit_message`로 고쳐 버튼을 없애고 보낸 글(만료 줄 포함) 끝에 빈 줄과 결과 한 줄을 붙인다.
+  - 답을 처리한 요청(상태 파일에 있는 것): 승인은 "✅ 승인함 HH:MM", 거절은 "❌ 거절함 HH:MM"(처리 시각, KST), 만료 뒤 응답은 "⌛ 만료되어 거절함"이다. 모르는 요청과 이미 답한 요청은 고치지 않는다.
+  - 답 없이 만료된 요청: `poll`마다 상태 파일에서 답이 없고 처리 시각이 만료 뒤이고 아직 닫지 않은 요청을 찾아 "⌛ 만료됨"을 붙인다. 사건은 내지 않는다(답이 없던 요청을 거절로 다루는 것은 부르는 쪽이 만료 시각으로 정한다). 닫은 표시(`closed`)를 남겨 다시 고치지 않는다. 그 뒤에 버튼 응답이 오면 위와 같이 만료 뒤 응답으로 다룬다.
+  - 고칠 글이 한도를 넘으면 보낸 글을 줄여 결과 줄이 들어가게 한다. 상태 파일에 보낸 글이 없으면(이 기능 전의 파일) 보낸 글 대신 "확인 요청 <id>"를 쓴다.
+  - 고치기는 상태 파일을 쓰고 `answerCallbackQuery`를 보낸 뒤에 한다. 요청마다 한 번만 해 본다. 실패하면 요청 id와 오류 종류만 경고 로그로 남기고, 사건은 그대로 돌려준다(사용자 화면의 표시일 뿐이다). 그래서 상태 파일에는 고치기 전에 답과 닫은 표시를 남긴다.
 - `TelegramEvent`는 `Command | ConfirmationAnswer`다. 돌려주는 순서는 업데이트 순서다.
 
 ### 8.4 상태 파일
 
-- JSON 객체 `{"offset": <정수 또는 null>, "confirmations": {<요청 id>: {"expires_at": <ISO 8601>, "message_id": <정수>, "decision": <"approved", "rejected" 또는 null>}}}`이다.
+- JSON 객체 `{"offset": <정수 또는 null>, "confirmations": {<요청 id>: {"expires_at": <ISO 8601>, "message_id": <정수>, "decision": <"approved", "rejected" 또는 null>, "text": <보낸 글(만료 줄 포함)>, "closed": <참이면 답 없이 만료되어 메시지를 고쳤다>}}}`이다. `text`와 `closed`는 이 기능 전의 파일에 없을 수 있으며 없으면 `null`, 거짓으로 읽는다.
 - 쓰기는 [write_private_file](#613-접근-토큰)로 한다(권한 `0600`). 쓸 때 만료가 7일보다 지난 확인 요청은 버린다.
 - 파일이 없으면 처음이다. 읽지 못하거나 형식이 틀리면 `STORAGE` 오류다. 위치를 잃고 처음부터 받으면 하루치 옛 명령이 다시 오기 때문이다.
 - 봇 하나(프로세스 하나)가 쓴다. 같은 토큰으로 `getUpdates`를 두 곳에서 부르면 텔레그램이 409로 거부한다.
