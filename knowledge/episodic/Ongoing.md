@@ -44,3 +44,22 @@
 ### 변경 파일
 - 없음
 
+## M3-T10 고도화(M10)에 쓸 국내 실시간 호가와 체결을 미리 매일 쌓는 수집기
+
+- 시작일: 2026-12-24
+- 근거 문서: [연결 설계](../semantic/design/Connectors.md), [시세 저장과 수집 설계](../semantic/design/Data.md), [배포 설계](../semantic/design/Deploy.md)
+- 참고 자료: `reference/api/kis/호출유량안내.md`, `reference/api/kis/API목록.csv`, `reference/api/kis/한국투자증권_오픈API_전체문서_20261216.xlsx`
+- 관련 이슈: 없음
+
+### 계획
+- connectors가 한국투자증권 실시간 웹소켓 연결을 만들고, data가 호가·체결 저장소와 수집기를, infra가 장중에 도는 서비스를 붙인다. 종목 고르기는 R59의 잠정안을 따른다.
+
+### 진행 기록
+- 2026-12-24: 사용자 요청으로 시작해 connectors에 맡겼다(E862, E863).
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- 없음
+
