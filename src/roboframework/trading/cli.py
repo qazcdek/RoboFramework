@@ -302,6 +302,8 @@ def _print_summary(summary: SyncSummary) -> int:
         print(f"{table}: added {count}, already there {summary.existing.get(table, 0)}")
     for day in summary.unvalued:
         print(f"no valuation for {day} (no account check after the run, or a held price is missing)")
+    for client_order_id in summary.fills_waiting:
+        print(f"fills of {client_order_id} wait until the order is uploaded")
     for warning in summary.warnings:
         print(f"warning: {warning}", file=sys.stderr)
     for run_id, reason in summary.skipped:

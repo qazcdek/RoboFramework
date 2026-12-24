@@ -133,6 +133,7 @@
 - 2026-12-25: 작업을 시작했다.
 - 포인터 확인: knowledge/semantic/design/Portfolio.md → tests/unit/roboframework/models/test_allocation_policy.py#TestGroups: 11.11의 어드밴티지 방식 셋을 손으로 계산한 값과 같은 값 빼기로 시험하는 묶음이다
 
+
 ## M4-T1 엔진과 화면 사이 API
 
 - 시작일: 2026-12-25
@@ -156,6 +157,21 @@
 
 ### 계획
 - 아직 없음
+
+### 진행 기록
+- 2026-12-25: 작업을 시작했다.
+
+
+## M4-T8 쓰지 않는 Docker 이미지와 빌드 캐시를 정해진 때 자동으로 정리하는 구성 도구(켜고 끄기, 주기, 정리한 기록)
+
+- 시작일: 2026-12-25
+- 근거 문서: knowledge/semantic/design/Deploy.md
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- infra: 정리 명령과 설정, 기록
+- engine과 connectors: 화면에서 켜고 끄기
 
 ### 진행 기록
 - 2026-12-25: 작업을 시작했다.

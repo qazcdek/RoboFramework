@@ -57,6 +57,31 @@ alter default privileges in schema public grant all on tables to anon, authentic
 """
 
 
+def _fill_sql(account: str, order: str, *, broker_order: str = "0000117057",
+              filled: str = "10", added: str = "10", day: str = "2026-12-24",
+              extra: str = "") -> str:
+    """주문마다 합친 체결 한 줄을 넣는 SQL. extra는 returning 등 꼬리."""
+    return (
+        "insert into public.trading_fills (account_id, order_id, day, broker_order_id, "
+        "filled_quantity, added_quantity, average_price, filled_amount, estimated_cost, "
+        f"ordered_at) values ('{account}', '{order}', '{day}', '{broker_order}', {filled}, "
+        f"{added}, 70000, 700000, 105, '2026-12-24T00:01:00Z') {extra};"
+    )
+
+
+def _apply_migration(container: str, migration: Path) -> None:
+    """마이그레이션 파일 하나를 그대로 보낸다(파일 안에 begin/commit이 있다)."""
+    done = subprocess.run(
+        ["docker", "exec", "-i", container, "psql", "-U", "postgres", "-v",
+         "ON_ERROR_STOP=1", "-X", "-q"],
+        input=migration.read_text(encoding="utf-8"),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+
+
 class Database:
     """docker exec psql로 SQL을 보내는 손잡이. 역할과 JWT의 sub를 골라 부른다.
 
@@ -153,15 +178,7 @@ def database() -> Iterator[Database]:
         for _ in range(2):
             for migration in MIGRATIONS:
                 # 파일 안에 begin/commit이 있으므로 바깥 트랜잭션 없이 그대로 보낸다.
-                done = subprocess.run(
-                    ["docker", "exec", "-i", name, "psql", "-U", "postgres", "-v",
-                     "ON_ERROR_STOP=1", "-X", "-q"],
-                    input=migration.read_text(encoding="utf-8"),
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
-                assert done.returncode == 0, done.stderr
+                _apply_migration(name, migration)
         yield db
     finally:
         subprocess.run(["docker", "stop", name], capture_output=True, timeout=60)
@@ -192,12 +209,7 @@ def rows(database: Database) -> dict[str, str]:
         "'005930', 'stock', 'buy', 10, 'market', 700000, 'pending', '2026-12-24T00:01:00Z') "
         "returning id;",
     )
-    fill = database.as_user(
-        USER_A,
-        "insert into public.trading_fills (account_id, order_id, fill_key, quantity, price, fee, "
-        f"filled_at) values ('{account}', '{order}', '0000117057-1', 10, 70000, 105, "
-        "'2026-12-24T00:01:05Z') returning id;",
-    )
+    fill = database.as_user(USER_A, _fill_sql(account, order, extra="returning id"))
     valuation = database.as_user(
         USER_A,
         "insert into public.account_valuations (account_id, day, cash, holdings_value, taken_at) "
@@ -272,8 +284,9 @@ def test_other_user_cannot_write_as_owner(database: Database, rows: dict[str, st
         f"values ('{account}', 'x', '2026-12-24', 'done');",
         "insert into public.account_valuations (account_id, day, cash, holdings_value, taken_at) "
         f"values ('{account}', '2026-12-25', 1, 0, now());",
-        "insert into public.trading_fills (account_id, order_id, fill_key, quantity, price, "
-        f"filled_at) select id, '{rows['trading_orders']}', 'k', 1, 1, now() "
+        "insert into public.trading_fills (account_id, order_id, day, broker_order_id, "
+        "filled_quantity, added_quantity, average_price, estimated_cost, ordered_at) "
+        f"select id, '{rows['trading_orders']}', '2026-12-24', 'k', 1, 1, 1, 0, now() "
         "from public.trading_accounts;",
     ]
     own = database.as_user(
@@ -315,9 +328,7 @@ def test_same_engine_ids_are_kept_once(database: Database, rows: dict[str, str])
         )
     skipped = database.as_user(
         USER_A,
-        "insert into public.trading_fills (account_id, order_id, fill_key, quantity, price, "
-        f"filled_at) values ('{account}', '{rows['trading_orders']}', '0000117057-1', 10, 70000, "
-        "now()) on conflict do nothing returning id;",
+        _fill_sql(account, rows["trading_orders"], extra="on conflict do nothing returning id"),
     )
     assert skipped == ""
     for sql in (
@@ -417,10 +428,7 @@ def test_rows_must_stay_in_one_account(database: Database, rows: dict[str, str])
         )
     with pytest.raises(PostgresError, match="foreign key"):
         database.as_user(
-            USER_A,
-            "insert into public.trading_fills (account_id, order_id, fill_key, quantity, price, "
-            f"filled_at) values ('{other}', '{rows['trading_orders']}', 'cross-fill-1', 1, 1, "
-            "now());",
+            USER_A, _fill_sql(other, rows["trading_orders"], broker_order="cross-fill-1")
         )
     unlinked = database.as_user(
         USER_A,
@@ -429,3 +437,107 @@ def test_rows_must_stay_in_one_account(database: Database, rows: dict[str, str])
         "'no-run-001', 'KR', '005930', 'stock', 'buy', 1, 'market', now()) returning id;",
     )
     assert unlinked
+
+
+def test_fill_summaries_columns_and_unknown_costs(database: Database, rows: dict[str, str]) -> None:
+    """체결 행은 누적 수량·평균가·체결 금액·어림 비용·증권사 주문 번호·원주문 번호를 담고, 수수료·세금은 비어 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#102-표와-열
+    """
+    fill = rows["trading_fills"]
+    stored = database.as_user(
+        USER_A,
+        "select concat_ws('|', broker_order_id, coalesce(original_order_id, '-'), filled_quantity, "
+        "added_quantity, average_price, filled_amount, estimated_cost, coalesce(fee::text, '-'), "
+        f"coalesce(tax::text, '-')) from public.trading_fills where id = '{fill}';",
+    )
+    assert stored == "0000117057|-|10|10|70000|700000|105|-|-"
+    columns = database.run(
+        "select string_agg(column_name, ',' order by column_name) from information_schema.columns "
+        "where table_schema = 'public' and table_name = 'trading_fills';"
+    ).split(",")
+    for gone in ("fill_key", "quantity", "price", "filled_at"):
+        assert gone not in columns
+    corrected = database.as_user(
+        USER_A,
+        _fill_sql(rows["trading_accounts"], rows["trading_orders"], broker_order="0000117099",
+                  filled="4", added="4", extra="returning id").replace(
+            "broker_order_id, ", "broker_order_id, original_order_id, fee, tax, "
+        ).replace("'0000117099', ", "'0000117099', '0000117057', 15, 0, "),
+    )
+    assert database.as_user(
+        USER_A,
+        f"select original_order_id || ':' || fee || ':' || tax from public.trading_fills "
+        f"where id = '{corrected}';",
+    ) == "0000117057:15:0"
+
+
+def test_same_order_cumulative_quantity_is_kept_once(
+    database: Database, rows: dict[str, str]
+) -> None:
+    """같은 주문의 같은 누적 수량은 한 번만 들어가고, 누적이 늘면 새 행이 되며 더한 수량은 누적을 넘지 못한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#102-표와-열
+    """
+    account, order = rows["trading_accounts"], rows["trading_orders"]
+    with pytest.raises(PostgresError, match="duplicate key"):
+        database.as_user(USER_A, _fill_sql(account, order, added="3"))
+    grown = database.as_user(
+        USER_A, _fill_sql(account, order, broker_order="0000117058", filled="6", added="6",
+                          extra="returning id")
+    )
+    later = database.as_user(
+        USER_A, _fill_sql(account, order, broker_order="0000117058", filled="9", added="3",
+                          extra="returning id")
+    )
+    assert grown and later
+    for bad in (
+        _fill_sql(account, order, broker_order="0000117059", filled="2", added="3"),
+        _fill_sql(account, order, broker_order="0000117059", filled="0", added="0"),
+        _fill_sql(account, order, broker_order="", filled="1", added="1"),
+    ):
+        with pytest.raises(PostgresError, match="check constraint"):
+            database.as_user(USER_A, bad)
+    assert database.as_user(
+        USER_B, "select count(*) from public.trading_fills;"
+    ) == "0"
+
+
+def test_same_broker_order_on_another_day_is_a_new_row(
+    database: Database, rows: dict[str, str]
+) -> None:
+    """증권사 주문 번호는 날마다 새로 매겨질 수 있어, 다른 날의 같은 번호·같은 누적 수량은 들어간다.
+
+    @doc: knowledge/semantic/design/Connectors.md#102-표와-열
+    """
+    account, order = rows["trading_accounts"], rows["trading_orders"]
+    next_day = database.as_user(
+        USER_A, _fill_sql(account, order, day="2026-12-28", extra="returning id")
+    )
+    assert next_day
+    with pytest.raises(PostgresError, match="duplicate key"):
+        database.as_user(USER_A, _fill_sql(account, order, day="2026-12-28", added="1"))
+
+
+def test_old_cumulative_key_becomes_the_new_one_on_rerun(database: Database) -> None:
+    """날짜 없는 옛 겹침 막기가 있어도 체결 표 마이그레이션을 다시 돌리면 날짜를 묶은 제약이 된다.
+
+    @doc: knowledge/semantic/design/Connectors.md#102-표와-열
+    """
+    definition = (
+        "select pg_get_constraintdef(oid) from pg_constraint "
+        "where conname = 'trading_fills_order_cumulative_key';"
+    )
+    new = "UNIQUE (account_id, day, broker_order_id, filled_quantity)"
+    assert database.run(definition) == new
+    # 옛 제약(날짜 없음)과 부딪히는 다른 날의 행은 표 주인으로 먼저 지운다.
+    database.run(
+        "delete from public.trading_fills where day <> '2026-12-24'; "
+        "alter table public.trading_fills drop constraint trading_fills_order_cumulative_key; "
+        "alter table public.trading_fills add constraint trading_fills_order_cumulative_key "
+        "unique (account_id, broker_order_id, filled_quantity);"
+    )
+    assert database.run(definition) != new
+    fills = next(m for m in MIGRATIONS if m.name.endswith("_order_fill_summaries.sql"))
+    _apply_migration(database.container, fills)
+    assert database.run(definition) == new

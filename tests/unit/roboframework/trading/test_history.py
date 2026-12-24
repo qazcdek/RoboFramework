@@ -42,6 +42,7 @@ UNIQUE = {
     "trading_runs": ("account_id", "run_id"),
     "trading_orders": ("account_id", "client_order_id"),
     "account_valuations": ("account_id", "day"),
+    "trading_fills": ("account_id", "day", "broker_order_id", "filled_quantity"),
 }
 
 
@@ -57,6 +58,7 @@ class FakeRest:
         self.fail: object = None
         self.before_post = None
         self.page = 1000
+        self.old_fills = False
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         self.requests.append(request)
@@ -70,6 +72,10 @@ class FakeRest:
                 return answer
         table = parts.path.removeprefix("/rest/v1/")
         query = dict(urllib.parse.parse_qsl(parts.query))
+        if table == "trading_fills" and self.old_fills:
+            # 두 번째 마이그레이션 전의 표: 새 열이 없다.
+            body = {"code": "42703", "message": "column trading_fills.day does not exist"}
+            return HttpResponse(status=400, body=json.dumps(body).encode())
         if request.method == "GET":
             return self._get(table, query)
         assert request.headers["prefer"] == "return=representation"
@@ -98,6 +104,9 @@ class FakeRest:
         if table == "trading_orders":
             run_ids = {row["id"] for row in self.tables["trading_runs"]}
             assert all(row["run_id"] in run_ids for row in added)
+        if table == "trading_fills":
+            order_ids = {row["id"] for row in self.tables["trading_orders"]}
+            assert all(row["order_id"] in order_ids for row in added)
         self.tables[table].extend(added)
         return HttpResponse(status=201, body=json.dumps(added).encode())
 
@@ -192,7 +201,8 @@ def test_upload_maps_columns(account) -> None:
     assert orders[0]["order_value"] == "1000000" and orders[0]["asset_class"] == "stock"
     [value] = rest.tables["account_valuations"]
     assert value["day"] == "2026-12-24" and value["cash"] == "9000000" and value["holdings_value"] == "1000000"
-    assert summary.added == {"trading_accounts": 1, "trading_runs": 1, "trading_orders": 2, "account_valuations": 1}
+    assert summary.added == {"trading_accounts": 1, "trading_runs": 1, "trading_orders": 2, "account_valuations": 1,
+                             "trading_fills": 0}
     assert summary.skipped == () and summary.unvalued == ()
 
 
@@ -210,7 +220,8 @@ def test_second_sync_adds_nothing_and_continues(account) -> None:
 
     assert {name: len(rows) for name, rows in rest.tables.items()} == counts
     assert set(again.added.values()) == {0}
-    assert again.existing == {"trading_accounts": 1, "trading_runs": 1, "trading_orders": 2, "account_valuations": 1}
+    assert again.existing == {"trading_accounts": 1, "trading_runs": 1, "trading_orders": 2, "account_valuations": 1,
+                              "trading_fills": 0}
     account["run"](DAY2, weight="0.4")
     rest.page = 1
     later = sync_history(account["paths"], alias="paper", client=_client(rest))
@@ -485,19 +496,151 @@ def test_sign_in_and_sign_out_commands(tmp_path: Path, capsys: pytest.CaptureFix
     assert run("sign-out") == 2
 
 
-def test_fill_lines_are_not_uploaded(account) -> None:
-    """fill 줄이 든 기록도 올리지만 trading_fills에는 아무것도 보내지 않는다(표가 바뀔 때까지).
+def _fill(paths: AccountPaths, client_order_id: str, order_id: str, filled: str, added: str, **extra) -> None:
+    values = {
+        "day": "2026-12-24", "client_order_id": client_order_id, "order_id": order_id, "original_order_id": None,
+        "instrument": {"market": "KR", "asset_class": "stock", "symbol": "000002"}, "side": "sell",
+        "filled_quantity": filled, "added_quantity": added, "average_price": "10000", "filled_amount": None,
+        "ordered_at": "2026-12-24T00:01:00+00:00", "notified_at": None, "fee": None, "tax": None,
+        "estimated_cost": "2150",
+    }
+    values.update(extra)
+    OrderJournal(paths.folder).append("fill", at=DAY2, **values)
+
+
+def test_fills_upload_once_with_unknown_costs(account) -> None:
+    """새 체결은 주문 행을 가리켜 올라가고, 모르는 비용은 null, 어림은 estimated_cost에만. 다시 올려도 한 번.
 
     @doc: knowledge/semantic/design/EngineTrading.md#972-표와-열의-대응
     """
     account["run"](DAY1)
-    OrderJournal(account["paths"].folder).append(
-        "fill", at=DAY2, day="2026-12-24", client_order_id="20261224-daily-001", order_id="B1",
-        original_order_id=None, filled_quantity="100", added_quantity="100", average_price="10000",
-    )
+    paths = account["paths"]
+    _fill(paths, "20261224-daily-001", "B1", "100", "100", filled_amount="1000000")
     rest = FakeRest()
 
-    summary = sync_history(account["paths"], alias="paper", client=_client(rest))
+    summary = sync_history(paths, alias="paper", client=_client(rest))
 
-    assert summary.added["trading_orders"] == 2
-    assert all("trading_fills" not in request.url for request in rest.requests)
+    [fill] = rest.tables["trading_fills"]
+    sell = next(o for o in rest.tables["trading_orders"] if o["client_order_id"] == "20261224-daily-001")
+    assert fill["order_id"] == sell["id"] and fill["account_id"] == sell["account_id"]
+    assert {k: fill[k] for k in ("day", "broker_order_id", "original_order_id", "filled_quantity", "added_quantity",
+                                 "average_price", "filled_amount", "estimated_cost", "fee", "tax", "ordered_at",
+                                 "notified_at")} == {
+        "day": "2026-12-24", "broker_order_id": "B1", "original_order_id": None, "filled_quantity": "100",
+        "added_quantity": "100", "average_price": "10000", "filled_amount": "1000000", "estimated_cost": "2150",
+        "fee": None, "tax": None, "ordered_at": "2026-12-24T00:01:00+00:00", "notified_at": None,
+    }
+    assert "client_order_id" not in fill and "instrument" not in fill
+    assert summary.added["trading_fills"] == 1 and summary.fills_waiting == () and summary.warnings == ()
+    again = sync_history(paths, alias="paper", client=_client(rest))
+    assert again.added["trading_fills"] == 0 and again.existing["trading_fills"] == 1
+    assert len(rest.tables["trading_fills"]) == 1
+
+
+def test_more_fills_and_amended_order(account) -> None:
+    """일부 체결 뒤 더 체결되면 행이 하나 더, 정정 주문은 정정 번호와 원주문 번호로 같은 주문 행을 가리킨다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#972-표와-열의-대응
+    """
+    account["run"](DAY1)
+    paths = account["paths"]
+    _fill(paths, "20261224-daily-001", "B1", "40", "40")
+    rest = FakeRest()
+    sync_history(paths, alias="paper", client=_client(rest))
+    _fill(paths, "20261224-daily-001", "B1", "70", "30")
+    _fill(paths, "20261224-daily-001", "B9", "30", "30", original_order_id="B1", fee="15", tax="0")
+
+    summary = sync_history(paths, alias="paper", client=_client(rest))
+
+    rows = rest.tables["trading_fills"]
+    assert [(r["broker_order_id"], r["filled_quantity"], r["added_quantity"]) for r in rows] == [
+        ("B1", "40", "40"), ("B1", "70", "30"), ("B9", "30", "30")]
+    assert len({r["order_id"] for r in rows}) == 1
+    assert rows[2]["original_order_id"] == "B1" and rows[2]["fee"] == "15" and rows[2]["tax"] == "0"
+    assert summary.added["trading_fills"] == 2 and summary.existing["trading_fills"] == 1
+
+
+def test_same_order_number_on_another_day_is_another_fill(account) -> None:
+    """다른 날 같은 증권사 주문 번호와 같은 누적 수량은 다른 체결이다(열쇠에 날짜가 있다).
+
+    @doc: knowledge/semantic/design/EngineTrading.md#973-중복-없음
+    """
+    account["run"](DAY1)
+    account["run"](datetime(2026, 12, 28, 0, 0, tzinfo=UTC), weight="0.1")
+    paths = account["paths"]
+    _fill(paths, "20261224-daily-001", "B1", "100", "100")
+    _fill(paths, "20261228-daily-001", "B1", "100", "100", day="2026-12-28")
+    rest = FakeRest()
+
+    summary = sync_history(paths, alias="paper", client=_client(rest))
+
+    assert summary.added["trading_fills"] == 2
+    assert [r["day"] for r in rest.tables["trading_fills"]] == ["2026-12-24", "2026-12-28"]
+
+
+def test_numeric_quantities_from_the_server_match(account) -> None:
+    """서버가 numeric을 JSON 숫자로 줘도 같은 체결로 본다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#973-중복-없음
+    """
+    account["run"](DAY1)
+    paths = account["paths"]
+    _fill(paths, "20261224-daily-001", "B1", "100", "100")
+    rest = FakeRest()
+    sync_history(paths, alias="paper", client=_client(rest))
+    for row in rest.tables["trading_fills"]:
+        row["filled_quantity"] = 100.0
+
+    again = sync_history(paths, alias="paper", client=_client(rest))
+
+    assert again.added["trading_fills"] == 0 and again.existing["trading_fills"] == 1
+
+
+def test_old_fills_table_skips_only_fills(account, capsys: pytest.CaptureFixture[str]) -> None:
+    """새 표를 적용하기 전에는 체결만 건너뛰고 알리며 나머지는 성공이다. 적용한 뒤 밀린 체결이 올라간다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#972-표와-열의-대응
+    """
+    account["run"](DAY1)
+    paths = account["paths"]
+    _fill(paths, "20261224-daily-001", "B1", "100", "100")
+    rest = FakeRest()
+    rest.old_fills = True
+
+    summary = sync_history(paths, alias="paper", client=_client(rest))
+
+    assert summary.added["trading_orders"] == 2 and "trading_fills" not in summary.added
+    [warning] = summary.warnings
+    assert "trading_fills is not migrated yet" in warning and "1 fill rows" in warning
+    _session(paths)
+    env = {"ROBOFRAMEWORK_TRADING_DIR": str(paths.folder), "SUPABASE_URL": URL}
+    assert main(["sync", "--alias", "paper"], environ=env, http=rest, lookup=lambda name: KEY) == 0
+    assert "not migrated yet" in capsys.readouterr().err
+    rest.old_fills = False
+    later = sync_history(paths, alias="paper", client=_client(rest))
+    assert later.added["trading_fills"] == 1 and later.warnings == ()
+
+
+def test_fill_whose_order_is_not_uploaded_waits(account, capsys: pytest.CaptureFixture[str]) -> None:
+    """주문 행이 아직 없는 체결(회차가 끝나지 않음)은 보내지 않고 기다리며, 주문이 올라간 뒤 올라간다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#972-표와-열의-대응
+    """
+    account["run"](DAY1)
+    paths = account["paths"]
+    journal = OrderJournal(paths.folder)
+    journal.append("run_started", at=DAY2, run="2026-12-25-daily", day="2026-12-25")
+    journal.append(
+        "submitting", at=DAY2, run="2026-12-25-daily", value="100000",
+        request={"client_order_id": "20261225-daily-001", "instrument": {"market": "KR", "asset_class": "stock",
+                 "symbol": "000002"}, "side": "sell", "quantity": "10", "order_type": "market", "limit_price": None},
+    )
+    _fill(paths, "20261225-daily-001", "B1", "10", "10", day="2026-12-25")
+    rest = FakeRest()
+
+    summary = sync_history(paths, alias="paper", client=_client(rest))
+
+    assert summary.fills_waiting == ("20261225-daily-001",) and rest.tables["trading_fills"] == []
+    journal.append("run_finished", at=DAY2, run="2026-12-25-daily", status="done", placed=1)
+    later = sync_history(paths, alias="paper", client=_client(rest))
+    assert later.fills_waiting == () and later.added["trading_fills"] == 1

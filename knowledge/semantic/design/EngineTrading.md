@@ -333,18 +333,20 @@ src/roboframework/trading/
 | `trading_orders` | `run_id`, `client_order_id`, `market`·`symbol`·`asset_class`, `side`, `quantity`, `order_type`, `limit_price`, `order_value`, `submitted_at` | `submitting`의 `run`(회차 행의 `id`), `request`, `value`, `at` |
 | | `broker_order_id`, `submitted_status` | 같은 `client_order_id`의 `placed`의 `order.order_id`, `order.status`. `placed`가 없으면(`place_failed`, 결과 모름) 둘 다 보내지 않는다. |
 | `account_valuations` | `day`, `cash`, `holdings_value`, `taken_at` | 그날 끝난 회차 가운데 마지막 회차의 `snapshot`(`phase: after`)과 그 회차의 `account_state`의 `last_prices`. `cash`는 원화 예수금, `holdings_value`는 원화 보유의 수량 × 가격 × 승수([5.1](#51-기준-평가액과-하루-시작-평가액)과 같은 셈) |
-| `trading_fills` | | 아직 올리지 않는다. 아래 |
+| `trading_fills` | `order_id` | `fill` 줄의 `client_order_id`로 찾은 주문 행의 `id` |
+| | `day`, `broker_order_id`, `original_order_id` | `fill` 줄의 `day`, `order_id`, `original_order_id` |
+| | `filled_quantity`, `added_quantity`, `average_price`, `filled_amount` | 같은 이름의 값(누적 수량, 이번에 늘어난 수량, 누적 평균가, 누적 금액. 금액을 모르면 `null`) |
+| | `fee`, `tax`, `estimated_cost` | 같은 이름의 값. 증권사가 주지 않은 수수료·세금은 `null`로 보내고 0으로 바꾸지 않는다. 비용 모델의 어림은 `estimated_cost`에만 있다. |
+| | `ordered_at`, `notified_at` | 같은 이름의 값(`notified_at`은 비면 `null`) |
 
 - 금액·수량은 `Decimal`의 글로 보낸다. `user_id`는 보내지 않고 표의 기본값(로그인한 사람)에 맡긴다.
 - 회차 뒤 계좌 조회는 주문을 낸 직후라 시장가 주문이 아직 체결되지 않았을 수 있다. 그래서 평가는 "회차를 마친 때의 계좌"이고 그날 종가의 평가가 아니다. `after` 조회가 없거나(조회 실패, 주문 전에 멈춘 회차) 보유 종목의 가격이 `last_prices`에 없으면 그날 평가를 올리지 않는다. 그날 뒤에 끝난 회차가 생기면 다음 `sync`에서 그 회차로 올린다. 이미 올린 날의 평가는 바꾸지 않는다.
-- **체결(`trading_fills`)은 아직 올리지 않는다.** 체결은 [9.9](#99-체결-내역)의 `fill` 줄로 기록에 남지만, 지금 표는 그것을 담기에 맞지 않는다.
-  - 표의 행은 체결 한 건이고 `fill_key`는 증권사의 체결 번호다. 한국투자증권의 조회는 주문마다 합친 수량과 평균가만 주고 체결 번호가 없다([외부 연결 설계 5.5.8](Connectors.md#558-하루-체결-내역)). 늘어난 몫을 한 행으로 올리면 그 가격은 실제 체결가가 아니라 두 평균에서 거꾸로 셈한 값이 된다.
-  - `fee`, `tax`는 0 이상이고 기본이 0이다. 증권사가 주지 않는 비용을 비워 둘 수 없어 0으로 적히거나, 비용 모델의 어림을 넣으면 실제 값과 구별되지 않는다.
-  - 올리려면 표에 필요한 변경(connectors의 몫, 새 마이그레이션): (1) 주문마다 합친 체결을 담는 열(`cumulative_quantity`, `average_price`, `filled_amount`)이나 그런 표(`trading_order_fills`, `(account_id, order_id, cumulative_quantity)`가 겹치지 않음), (2) `fee`, `tax`를 비울 수 있게(`null`은 증권사가 주지 않음) 하고 어림한 비용을 따로 담는 열(`estimated_cost`), (3) 정정 주문의 증권사 주문 번호(`broker_order_id`, `original_order_id`). 그 전까지 `sync`는 `fill` 줄을 읽지 않는다.
+- **체결(`trading_fills`)** 은 `fill` 줄 하나가 한 행이다([9.9](#99-체결-내역)). 주문마다 누적이 늘 때마다, 정정 주문이면 정정 주문 번호로 줄이 생기므로 일부 체결 뒤 더 체결된 주문은 행이 여럿이다. 체결 행은 주문 행을 가리키므로, 주문 행이 아직 없는 체결(주문의 회차가 끝나지 않았거나 건너뛴 회차)은 이번에 보내지 않고 [SyncSummary](#976-로그인과-실패)의 `fills_waiting`에 그 `client_order_id`를 적는다. 주문이 올라간 다음 `sync`에서 함께 올라간다.
+- **새 표가 없을 때**: 체결 표가 아직 옛 모양이면(사용자가 [두 번째 마이그레이션](Connectors.md#101-파일과-실행-순서)을 적용하지 않음) PostgREST가 없는 열이나 표로 답한다(PostgreSQL `42703`·`42P01`, PostgREST `PGRST204`·`PGRST205`, [PostgREST 오류 표](https://docs.postgrest.org/en/stable/references/errors.html)). 그때는 체결만 건너뛰고 경고(`trading_fills is not migrated yet …`)를 남기며, 계좌·회차·주문·평가의 올리기는 성공으로 끝난다(종료 코드 0). 체결은 기록에 남아 있고 매번 처음부터 다시 견주므로, 새 표를 적용한 뒤 설정을 바꾸지 않아도 다음 `sync`가 밀린 체결을 모두 올린다. 다른 표에서 같은 오류가 나면 지금처럼 멈춘다.
 
 #### 9.7.3 중복 없음
 
-- 표마다 먼저 이 계좌의 이미 있는 열쇠를 읽고([select_all](../../../src/roboframework/trading/history.py#PostgrestClient.select_all), `GET /rest/v1/<표>?select=…&account_id=eq.<id>`, 1,000행씩 `limit`·`offset`, 서버의 최대 행 수가 더 작을 수 있으므로 빈 쪽이 올 때까지), 없는 행만 `POST`로 더한다([insert](../../../src/roboframework/trading/history.py#PostgrestClient.insert), 500행씩, `Prefer: return=representation`로 새 행의 `id`를 받음). 열쇠는 계좌는 `alias`, 회차는 `run_id`, 주문은 `client_order_id`, 평가는 `day`다.
+- 표마다 먼저 이 계좌의 이미 있는 열쇠를 읽고([select_all](../../../src/roboframework/trading/history.py#PostgrestClient.select_all), `GET /rest/v1/<표>?select=…&account_id=eq.<id>`, 1,000행씩 `limit`·`offset`, 서버의 최대 행 수가 더 작을 수 있으므로 빈 쪽이 올 때까지), 없는 행만 `POST`로 더한다([insert](../../../src/roboframework/trading/history.py#PostgrestClient.insert), 500행씩, `Prefer: return=representation`로 새 행의 `id`를 받음). 열쇠는 계좌는 `alias`, 회차는 `run_id`, 주문은 `client_order_id`, 평가는 `day`, 체결은 `(day, broker_order_id, filled_quantity)`다(표의 유일 제약 `(account_id, day, broker_order_id, filled_quantity)`와 같음. 증권사 주문 번호는 날마다 새로 매겨질 수 있다). 체결의 수량은 `numeric`이라 PostgREST가 JSON 숫자로 줄 수 있으므로 `Decimal`로 읽어 값으로 견준다(`300`과 `"300.0"`은 같다). 그래서 같은 체결을 다시 올려도 두 번 들어가지 않는다.
 - `on conflict`로 넘기는 upsert(`Prefer: resolution=ignore-duplicates`)는 쓰지 않는다. 넘긴 행은 응답에 오지 않아 주문이 가리킬 회차의 `id`를 다시 읽어야 하고, 겹침의 기준 열을 표의 제약과 맞춰 적어야 하기 때문이다. update를 쓰는 upsert는 권한이 없다.
 - 그 사이 다른 프로세스가 같은 행을 넣어 `POST`가 HTTP 409(PostgreSQL `23505`, 겹침)이면 그 표를 다시 읽고 남은 행만 한 번 더 넣는다. 그래도 409면 멈춘다.
 - 계좌 행은 `alias`로 찾는다. 찾은 계좌의 `mode`가 기록의 `mode`와 다르면 다른 계좌의 별칭이므로 멈춘다.
@@ -363,9 +365,9 @@ src/roboframework/trading/
 
 - 주소는 환경 변수 `SUPABASE_URL`, 공개 키는 `get_secret("SUPABASE_PUBLISHABLE_KEY")`로 읽어 [SupabaseAuth](Connectors.md#91-만들기)를 만들고, 부를 때마다 `access_token()`으로 토큰을 받는다. PostgREST는 [PostgrestClient](../../../src/roboframework/trading/history.py#PostgrestClient)가 `<SUPABASE_URL>/rest/v1/<표>`를 표준 라이브러리 HTTP로 부르며 헤더는 `apikey`, `Authorization: Bearer <접근 토큰>`이다.
 - 세션이 없거나 갱신이 거부되면(`NOT_SIGNED_IN`, `SESSION_EXPIRED`) `sign-in`을 하라는 글과 함께 멈춘다. 주소·키가 없으면(`CONFIG`) 2다.
-- 네트워크 오류, HTTP 오류(PostgREST의 `code`, `message`를 담음), 모양이 틀린 응답은 [SyncError](../../../src/roboframework/trading/history.py#SyncError)로 멈춘다(종료 코드 1). 다시 부르지 않는다. 그때까지 올린 행은 남고, 다시 돌리면 빠진 것만 올린다. 표를 계좌 → 회차 → 주문 → 평가 순서로 올리므로 주문이 가리킬 회차는 늘 먼저 있다.
+- 네트워크 오류, HTTP 오류(PostgREST의 `code`, `message`를 담음), 모양이 틀린 응답은 [SyncError](../../../src/roboframework/trading/history.py#SyncError)로 멈춘다(종료 코드 1). 다시 부르지 않는다. 그때까지 올린 행은 남고, 다시 돌리면 빠진 것만 올린다. 표를 계좌 → 회차 → 주문 → 평가 → 체결 순서로 올리므로 주문이 가리킬 회차와 체결이 가리킬 주문은 늘 먼저 있다.
 - 그날 상태 파일이 깨졌거나 승인이 필요했는데 답이 없는 회차는 건너뛰고(그 회차의 주문과 평가도), 까닭을 출력하고 1로 끝난다. 다른 회차는 올린다. 결과 파일이 깨졌으면 메시지를 빈 글로 두고 경고한다.
-- [SyncSummary](../../../src/roboframework/trading/history.py#SyncSummary): 표마다 더한 행 수(`added`)와 이미 있던 행 수(`existing`), 건너뛴 회차와 까닭(`skipped`), 올리지 않은 평가의 날(`unvalued`), 경고(`warnings`)다.
+- [SyncSummary](../../../src/roboframework/trading/history.py#SyncSummary): 표마다 더한 행 수(`added`)와 이미 있던 행 수(`existing`), 건너뛴 회차와 까닭(`skipped`), 올리지 않은 평가의 날(`unvalued`), 주문 행이 없어 기다리는 체결의 주문(`fills_waiting`), 경고(`warnings`, 새 표가 없어 건너뛴 체결 포함)다. 명령은 경고와 기다리는 체결을 출력하되 종료 코드는 바꾸지 않는다.
 
 ### 9.8 주문 미리 보기 파일
 
@@ -418,8 +420,9 @@ src/roboframework/trading/
 
 - 체결은 [BrokerClient.get_fill_summaries](Connectors.md#52-brokerclient)`(day)`로 읽는다. 증권사 주문 하나마다 그날까지 합친 수량과 평균가다. 체결 한 건마다가 아니다.
 - 기록의 잠금을 잡고 읽고 쓴다. 회차가 도는 중이면 잠금을 못 잡아 멈춘다(종료 코드 1).
-- **우리 주문과 잇기**: 기록의 `placed` 줄의 증권사 주문 번호(`order.order_id`)와 같으면 그 주문이다. 아니고 `original_order_id`(정정 주문의 원주문 번호)가 우리 주문 번호와 같으면 그 주문의 정정이다(E989). 둘 다 아니면 `unknown_order` 문제로 알리고 적지 않는다. 사람이 낸 주문이거나, 결과를 모르는 주문(`place_failed`)이 실제로 나간 것일 수 있다. 버리지 않고 출력한다.
-- **두 번 적지 않기**: 증권사 주문 번호마다 마지막 `fill` 줄의 `filled_quantity`보다 커졌을 때만 새 줄을 쓴다. 같으면 건너뛴다. 옛 줄은 고치지 않는다. 그래서 여러 번 돌려도 되고, 일부 체결 뒤 더 체결되면 새 줄이 하나 더 생긴다. 줄었으면 `decreased` 문제로 알리고 적지 않는다.
+- **열쇠는 (날짜, 주문 번호)**: 증권사 주문 번호는 날마다 새로 매겨질 수 있으므로([외부 연결 설계 5.5](Connectors.md#55-한국투자증권-모의투자-계좌)) 주문 번호만으로 찾지 않는다. `placed` 줄은 그 회차의 `day`와, `fill` 줄은 그 줄의 `day`와, 읽은 체결은 조회한 날과 묶는다.
+- **우리 주문과 잇기**: 그날 `placed` 줄의 증권사 주문 번호(`order.order_id`)와 같으면 그 주문이다. 아니고 `original_order_id`(정정 주문의 원주문 번호)가 그날 우리 주문 번호와 같으면 그 주문의 정정이다(E989). 둘 다 아니면 `unknown_order` 문제로 알리고 적지 않는다. 사람이 낸 주문이거나, 결과를 모르는 주문(`place_failed`)이 실제로 나간 것일 수 있다. 버리지 않고 출력한다.
+- **두 번 적지 않기**: (날짜, 증권사 주문 번호)마다 마지막 `fill` 줄의 `filled_quantity`보다 커졌을 때만 새 줄을 쓴다. 다른 날 같은 번호의 줄은 견주지 않는다. 같으면 건너뛴다. 옛 줄은 고치지 않는다. 그래서 여러 번 돌려도 되고, 일부 체결 뒤 더 체결되면 새 줄이 하나 더 생긴다. 줄었으면 `decreased` 문제로 알리고 적지 않는다.
 - **맞지 않음**: 이은 주문과 종목 코드나 매수·매도가 다르면 `mismatch` 문제로 알리고 적지 않는다. 한 주문(정정 포함)의 합친 체결 수량이 주문 수량을 넘으면 적고 `overfilled` 문제로 알린다.
 - `filled_quantity`는 그 증권사 주문의 합친 수량, `added_quantity`는 앞 줄보다 늘어난 수량, `average_price`·`filled_amount`·`ordered_at`·`notified_at`은 증권사가 준 값이다. 종목(`instrument`)과 `client_order_id`는 우리 주문의 것이다.
 - **비용**: `fee`, `tax`는 증권사가 준 값이고 주지 않으면 `null`이다. 0으로 적지 않는다. 한국투자증권 모의 계좌는 주지 않는다(5.5.8). `estimated_cost`는 [KisCostModel](Allocation.md#35-kiscostmodel)의 그날 값으로 `filled_quantity`를 `average_price`에 사고판다고 어림한 수수료와 세금의 합이다. 이름대로 어림이며 실제 값과 섞지 않는다.
@@ -461,7 +464,7 @@ src/roboframework/trading/
 | [trading/test_journal](../../../tests/unit/roboframework/trading/test_journal.py) | [3. 주문 기록](#3-주문-기록): 줄 쓰기·읽기와 바꾸기, 잠금, 망가진 줄·끊긴 마지막 줄, 아는 계좌·기준 평가액·하루 시작 평가액·오늘 주문 금액의 계산, 경로 검사 |
 | [trading/test_reconcile](../../../tests/unit/roboframework/trading/test_reconcile.py) | [4.2 규칙](#42-규칙): 맞음, 증권사에만 있는 미체결, 기록의 미체결, 증권사에만·기록에만 있는 보유, 범위 안의 부분 체결, 범위 밖 수량, 정수 아닌·음수 보유 |
 | [trading/test_cli](../../../tests/unit/roboframework/trading/test_cli.py) | [8](#8-계좌-폴더)·[9](#9-명령): 계좌 폴더의 경로, 최근가와 종목 읽기(ETF, 오래된 가격), 목표 파일(backtest가 만든 모양 그대로의 파일과 `TargetsBook`이 쓴 파일, ETF, 허용 오차 안의 차이를 현금으로 맞춤, 형식·판·날이 틀림, 실수·없는 종목·종류가 다름·합이 허용 오차보다 더 벗어남), `adopt`·`transfer`·`run`(성공, 거부, 멈춤, 시험 회차)·`status`의 출력과 종료 코드, 결과 파일의 모양, 환경 변수 없음 |
-| [trading/test_history](../../../tests/unit/roboframework/trading/test_history.py) | [9.7 투자 이력 올리기](#97-투자-이력-올리기): 가짜 PostgREST(겹침 409, 1,000행 나눔)에 표마다 올린 행의 열, 두 번 돌려도 중복 없음, 끝나지 않은 회차와 실패한 주문, 승인 상태, 메시지와 별칭의 긴 숫자, 실전·받아들이지 않은 계좌, 다른 모드의 같은 별칭, 그 사이 들어온 행(409), 로그인 안 됨, 네트워크·서버 오류와 다시 돌리면 이어 감, 토큰이 로그·예외·출력에 없음, `sync`·`sign-in`·`sign-out` 명령과 종료 코드 |
+| [trading/test_history](../../../tests/unit/roboframework/trading/test_history.py) | [9.7 투자 이력 올리기](#97-투자-이력-올리기): 가짜 PostgREST(겹침 409, 1,000행 나눔)에 표마다 올린 행의 열, 두 번 돌려도 중복 없음, 끝나지 않은 회차와 실패한 주문, 승인 상태, 메시지와 별칭의 긴 숫자, 실전·받아들이지 않은 계좌, 다른 모드의 같은 별칭, 그 사이 들어온 행(409), 로그인 안 됨, 네트워크·서버 오류와 다시 돌리면 이어 감, 토큰이 로그·예외·출력에 없음, 체결(새 체결, 다시 올리기, 일부 체결 뒤 더 체결, 정정 주문, 비용 모름은 `null`, 숫자로 온 수량, 옛 표면 체결만 건너뛰고 성공, 새 표 적용 뒤 밀린 체결, 주문이 아직 올라가지 않은 체결), `sync`·`sign-in`·`sign-out` 명령과 종료 코드 |
 | [trading/test_preview](../../../tests/unit/roboframework/trading/test_preview.py) | [9.8 주문 미리 보기 파일](#98-주문-미리-보기-파일): 매수·매도가 섞인 날의 주문과 현금 어림(비용 포함), 1주 값이 배정 금액보다 비싼 종목과 건너뛰기 기준보다 작은 종목의 `unfilled`, 위험 관리가 막은 주문(현금 어림에서 빠짐), 긴급 정지, 판정까지 못 가면 파일 없음과 앞 파일 지움, 권한 600, `--dry-run` 없이 주면 2이고 아무것도 하지 않음, 표준 출력이 같음 |
-| [trading/test_fills](../../../tests/unit/roboframework/trading/test_fills.py) | [9.9 체결 내역](#99-체결-내역): 모두 체결, 일부 체결 뒤 더 체결(새 줄, 옛 줄 그대로), 체결 없음, 모르는 주문, 정정 주문, 두 번 돌림, 조회 실패(아무것도 적지 않음), 어림한 비용과 증권사 비용의 구별, 맞지 않음·줄어듦·넘침, `fill` 줄이 든 기록과 옛 기록을 회차와 `sync`가 그대로 읽음, `fills` 명령과 종료 코드 |
+| [trading/test_fills](../../../tests/unit/roboframework/trading/test_fills.py) | [9.9 체결 내역](#99-체결-내역): 모두 체결, 일부 체결 뒤 더 체결(새 줄, 옛 줄 그대로), 체결 없음, 모르는 주문, 정정 주문, 다른 날 같은 주문 번호, 두 번 돌림, 조회 실패(아무것도 적지 않음), 어림한 비용과 증권사 비용의 구별, 맞지 않음·줄어듦·넘침, `fill` 줄이 든 기록과 옛 기록을 회차와 `sync`가 그대로 읽음, `fills` 명령과 종료 코드 |
 | [trading/test_runner](../../../tests/unit/roboframework/trading/test_runner.py) | [4.3](#43-계좌-받아들이기)·[5](#5-평가액)·[6](#6-하루-주문-한-회): 정상 흐름(매도 먼저, 기록 내용), 위험 관리 거부, 긴급 정지(시작 전·주문 중), 같은 회차 두 번, 끝나지 않은 회차, 받아들이지 않음, 맞춰 보기 문제로 멈춤, 첫 조회·주문의 증권사 오류, 실전 계좌, 잠금, 입출금과 기준 평가액, 하루 시작 평가액의 재사용, `KisCostModel` 사용, 시험 회차(기록을 쓰지 않음), LLM 패키지를 가져오지 않음 |

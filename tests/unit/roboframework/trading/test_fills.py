@@ -72,7 +72,13 @@ def account(tmp_path: Path, broker_class):
         now["at"] = at
         return runner().run_once(target=target, prices=PRICES, run_name="later")
 
-    return {"paths": paths, "broker": broker, "journal": OrderJournal(paths.folder), "again": again, "tmp": tmp_path}
+    def run_on(at: datetime, weight: str):
+        now["at"] = at
+        changed = TargetWeights(as_of=at, weights={ALPHA: Decimal(weight)}, cash={Currency.KRW: 1 - Decimal(weight)})
+        return runner().run_once(target=changed, prices=PRICES)
+
+    return {"paths": paths, "broker": broker, "journal": OrderJournal(paths.folder), "again": again, "tmp": tmp_path,
+            "run_on": run_on}
 
 
 def _record(account):
@@ -262,3 +268,31 @@ def test_fills_command_and_exit_codes(account, capsys: pytest.CaptureFixture[str
     assert run("fills") == 1
     lines = (account["paths"].folder / "journal.jsonl").read_text(encoding="utf-8").splitlines()
     assert sum(json.loads(line)["type"] == "fill" for line in lines) == 1
+
+
+def test_same_order_number_on_another_day(account) -> None:
+    """증권사가 다음 날 같은 주문 번호를 다시 쓰면 다른 주문으로 보고 새로 적는다(날짜와 번호가 열쇠).
+
+    @doc: knowledge/semantic/design/EngineTrading.md#99-체결-내역
+    """
+    broker = account["broker"]
+    broker.fill_summaries = [_summary("B1", BETA, OrderSide.SELL, 100, 10_000)]
+    _record(account)
+    broker.fill_all()
+    broker.placed = []  # 다음 날 주문 번호가 B1부터 다시 매겨진다.
+    next_day = date(2026, 12, 28)
+    assert account["run_on"](datetime(2026, 12, 28, 0, 0, tzinfo=UTC), "0.1").status is RunStatus.DONE
+    broker.fill_summaries = [_summary("B1", ALPHA, OrderSide.SELL, 100, 10_000)]
+
+    report = record_fills(account["journal"], broker, day=next_day, cost_model=COSTS, at=DAY2)
+
+    assert report.issues == () and report.unchanged == 0
+    [written] = report.written
+    assert written["day"] == "2026-12-28" and written["order_id"] == "B1"
+    assert written["client_order_id"] == "20261228-daily-001" and written["added_quantity"] == "100"
+    broker.fill_summaries = [_summary("B1", ALPHA, OrderSide.SELL, 50, 10_000)]
+    smaller = record_fills(account["journal"], broker, day=next_day, cost_model=COSTS, at=DAY2)
+    assert [issue.kind for issue in smaller.issues] == ["decreased"]
+    broker.fill_summaries = [_summary("B1", BETA, OrderSide.SELL, 100, 10_000)]
+    again = record_fills(account["journal"], broker, day=TRADE_DAY, cost_model=COSTS, at=DAY2)
+    assert again.issues == () and again.unchanged == 1 and again.written == ()

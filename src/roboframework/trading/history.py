@@ -26,6 +26,8 @@ _BROKER = "kis"
 _SELECT_PAGE = 1000
 _INSERT_BATCH = 500
 _UNIQUE_VIOLATION = "23505"
+# 없는 열이나 표: PostgreSQL 42703·42P01, PostgREST PGRST204·PGRST205.
+_MISSING_SCHEMA = frozenset({"42703", "42P01", "PGRST204", "PGRST205"})
 _APPROVALS = frozenset({"approved", "rejected", "expired"})
 _ZERO = Decimal(0)
 
@@ -33,6 +35,19 @@ ACCOUNTS_TABLE = "trading_accounts"
 RUNS_TABLE = "trading_runs"
 ORDERS_TABLE = "trading_orders"
 VALUATIONS_TABLE = "account_valuations"
+FILLS_TABLE = "trading_fills"
+_FILL_COLUMNS = (
+    "day",
+    "original_order_id",
+    "added_quantity",
+    "average_price",
+    "filled_amount",
+    "estimated_cost",
+    "fee",
+    "tax",
+    "ordered_at",
+    "notified_at",
+)
 
 
 class SyncError(Exception):
@@ -43,6 +58,10 @@ class SyncError(Exception):
 
 
 class _Conflict(SyncError):
+    pass
+
+
+class _MissingSchema(SyncError):
     pass
 
 
@@ -66,6 +85,7 @@ class SyncSummary:
     skipped: tuple[tuple[str, str], ...] = ()
     unvalued: tuple[date, ...] = ()
     warnings: tuple[str, ...] = ()
+    fills_waiting: tuple[str, ...] = ()
 
 
 class PostgrestClient:
@@ -145,7 +165,11 @@ class PostgrestClient:
             code = details.get("code")
             text = " ".join(self._hide(str(part)) for part in (code, details.get("message")) if part)
             _LOG.info("%s failed: HTTP %d %s", label, response.status, self._hide(str(code or "")))
-            error_class = _Conflict if response.status == 409 and code == _UNIQUE_VIOLATION else SyncError
+            error_class: type[SyncError] = SyncError
+            if response.status == 409 and code == _UNIQUE_VIOLATION:
+                error_class = _Conflict
+            elif code in _MISSING_SCHEMA:
+                error_class = _MissingSchema
             raise error_class(f"{label} failed: HTTP {response.status} {text}".rstrip())
         if not isinstance(payload, list) or not all(isinstance(row, dict) for row in payload):
             raise SyncError(f"{label} answered with an unexpected body")
@@ -180,6 +204,7 @@ class _Local:
     skipped: list[tuple[str, str]] = field(default_factory=list)
     unvalued: list[date] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    fills: list[dict[str, Any]] = field(default_factory=list)
 
 
 def sync_history(paths: AccountPaths, *, alias: str, client: PostgrestClient) -> SyncSummary:
@@ -211,16 +236,78 @@ def sync_history(paths: AccountPaths, *, alias: str, client: PostgrestClient) ->
     orders = [
         {"account_id": account_id, "run_id": run_ids[run], **row} for run, row in local.orders
     ]
-    _upload(client, ORDERS_TABLE, "id,client_order_id", "client_order_id", account_id, orders, added, existing)
+    order_ids = _upload(
+        client, ORDERS_TABLE, "id,client_order_id", "client_order_id", account_id, orders, added, existing
+    )
     valuations = [{"account_id": account_id, **row} for row in local.valuations]
     _upload(client, VALUATIONS_TABLE, "id,day", "day", account_id, valuations, added, existing)
+    waiting = _upload_fills(client, account_id, local, order_ids, added, existing)
     return SyncSummary(
         added=added,
         existing=existing,
         skipped=tuple(local.skipped),
         unvalued=tuple(local.unvalued),
         warnings=tuple(local.warnings),
+        fills_waiting=waiting,
     )
+
+
+def _upload_fills(
+    client: PostgrestClient,
+    account_id: str,
+    local: _Local,
+    order_ids: Mapping[str, str],
+    added: dict[str, int],
+    existing: dict[str, int],
+) -> tuple[str, ...]:
+    """체결 줄 가운데 주문 행이 있는 것을 올리고, 주문 행을 기다리는 주문 ID를 돌려준다."""
+    rows = []
+    waiting: list[str] = []
+    for fill in local.fills:
+        order_row = order_ids.get(fill["client_order_id"])
+        if order_row is None:
+            if fill["client_order_id"] not in waiting:
+                waiting.append(fill["client_order_id"])
+            continue
+        row = {
+            "account_id": account_id,
+            "order_id": order_row,
+            "broker_order_id": fill["order_id"],
+            "filled_quantity": fill["filled_quantity"],
+        }
+        row.update({column: fill.get(column) for column in _FILL_COLUMNS})
+        rows.append(row)
+    try:
+        _upload(
+            client,
+            FILLS_TABLE,
+            "id,day,broker_order_id,filled_quantity",
+            _fill_key,
+            account_id,
+            rows,
+            added,
+            existing,
+        )
+    except _MissingSchema:
+        added.pop(FILLS_TABLE, None)
+        existing.pop(FILLS_TABLE, None)
+        local.warnings.append(
+            f"{FILLS_TABLE} is not migrated yet (apply 20261226000000_order_fill_summaries.sql); "
+            f"{len(rows)} fill rows are kept in the journal and will be uploaded by a later sync"
+        )
+    return tuple(waiting)
+
+
+def _fill_key(row: Mapping[str, Any]) -> tuple[str, str, Decimal] | None:
+    day, order_id, quantity = row.get("day"), row.get("broker_order_id"), row.get("filled_quantity")
+    if not isinstance(day, str) or not isinstance(order_id, str):
+        return None
+    if isinstance(quantity, bool) or not isinstance(quantity, str | int | Decimal):
+        return None
+    try:
+        return day, order_id, Decimal(quantity).normalize()
+    except ArithmeticError:
+        return None
 
 
 def _check_alias(alias: object) -> None:
@@ -255,27 +342,31 @@ def _upload(
     client: PostgrestClient,
     table: str,
     columns: str,
-    key: str,
+    key: str | Callable[[Mapping[str, Any]], Any],
     account_id: str,
     rows: list[dict[str, Any]],
     added: dict[str, int],
     existing: dict[str, int],
-) -> dict[str, str]:
-    """없는 행만 더하고 열쇠 → 행 id 표를 돌려준다."""
-    found = _ids(client.select_all(table, columns, {"account_id": f"eq.{account_id}"}), table, key)
-    wanted = {row[key] for row in rows}
+) -> dict[Any, str]:
+    """없는 행만 더하고 열쇠 → 행 id 표를 돌려준다. 열쇠는 열 이름이나 행에서 열쇠를 내는 함수다."""
+    key_of = _column_key(key) if isinstance(key, str) else key
+    found = _ids(client.select_all(table, columns, {"account_id": f"eq.{account_id}"}), table, key_of)
+    unique: dict[Any, dict[str, Any]] = {}
+    for row in rows:
+        unique.setdefault(key_of(row), row)
+    wanted = set(unique)
     existing[table] = len(wanted & found.keys())
     added[table] = 0
     for attempt in range(2):
-        missing = [row for row in rows if row[key] not in found]
+        missing = [row for value, row in unique.items() if value not in found]
         if not missing:
             break
         try:
-            new = _ids(client.insert(table, missing), table, key)
+            new = _ids(client.insert(table, missing), table, key_of)
         except _Conflict:
             if attempt == 1:
                 raise
-            found = _ids(client.select_all(table, columns, {"account_id": f"eq.{account_id}"}), table, key)
+            found = _ids(client.select_all(table, columns, {"account_id": f"eq.{account_id}"}), table, key_of)
             existing[table] = len(wanted & found.keys())
             continue
         added[table] += len(new)
@@ -284,11 +375,21 @@ def _upload(
     return found
 
 
-def _ids(rows: Iterable[dict[str, Any]], table: str, key: str) -> dict[str, str]:
+def _column_key(column: str) -> Callable[[Mapping[str, Any]], str | None]:
+    def key_of(row: Mapping[str, Any]) -> str | None:
+        value = row.get(column)
+        return value if isinstance(value, str) else None
+
+    return key_of
+
+
+def _ids(
+    rows: Iterable[dict[str, Any]], table: str, key_of: Callable[[Mapping[str, Any]], Any]
+) -> dict[Any, str]:
     ids = {}
     for row in rows:
-        value, row_id = row.get(key), row.get("id")
-        if not isinstance(value, str) or not isinstance(row_id, str):
+        value, row_id = key_of(row), row.get("id")
+        if value is None or not isinstance(row_id, str):
             raise SyncError(f"{table} answered with an unexpected body")
         ids[value] = row_id
     return ids
@@ -299,6 +400,7 @@ def _collect(records: list[dict[str, Any]], paths: AccountPaths) -> _Local:
     runs: dict[str, _Run] = {}
     submitting: list[dict[str, Any]] = []
     placed: dict[str, dict[str, Any]] = {}
+    fills: list[dict[str, Any]] = []
     for record in records:
         kind, run = record["type"], record.get("run")
         if kind == "adopted":
@@ -319,11 +421,13 @@ def _collect(records: list[dict[str, Any]], paths: AccountPaths) -> _Local:
             submitting.append(record)
         elif kind == "placed":
             placed[record["client_order_id"]] = record["order"]
+        elif kind == "fill":
+            fills.append(_fill(record))
     if mode is None:
         raise SyncError("the account is not adopted yet; nothing to upload")
     if mode != "paper":
         raise SyncError(f"refusing to upload a {mode} account; only paper accounts are uploaded (S43)")
-    local = _Local(mode=mode)
+    local = _Local(mode=mode, fills=fills)
     finished = {}
     for run in runs.values():
         if run.finished_at is None:
@@ -409,6 +513,25 @@ def _order(record: dict[str, Any], order: dict[str, Any] | None) -> dict[str, An
     return row
 
 
+def _fill(record: dict[str, Any]) -> dict[str, Any]:
+    """fill 줄에서 체결 행에 쓸 값을 꺼낸다. 수량·금액은 Decimal의 글로 다시 쓴다."""
+    for name in ("client_order_id", "order_id", "day", "ordered_at"):
+        if not isinstance(record[name], str):
+            raise TypeError(f"{name} must be str")
+    values = {name: record[name] for name in ("client_order_id", "order_id", "day", "ordered_at")}
+    for name in ("filled_quantity", "added_quantity", "average_price", "estimated_cost"):
+        values[name] = str(Decimal(record[name]))
+    for name in ("filled_amount", "fee", "tax"):
+        value = record.get(name)
+        values[name] = None if value is None else str(Decimal(value))
+    for name in ("original_order_id", "notified_at"):
+        value = record.get(name)
+        if value is not None and not isinstance(value, str):
+            raise TypeError(f"{name} must be str or null")
+        values[name] = value
+    return values
+
+
 def _valuations(finished: Mapping[str, _Run], local: _Local) -> None:
     last: dict[str, _Run] = {}
     for run in finished.values():
@@ -441,6 +564,7 @@ def _value(after: dict[str, Any], prices: list[dict[str, Any]]) -> tuple[Decimal
 
 def _json(body: bytes) -> object:
     try:
-        return json.loads(body.decode("utf-8")) if body else None
+        # numeric 열이 JSON 숫자로 와도 반올림 없이 견주도록 Decimal로 읽는다.
+        return json.loads(body.decode("utf-8"), parse_float=Decimal) if body else None
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None

@@ -63,28 +63,28 @@ def record_fills(
     with journal.lock():
         records = journal.records()
         summaries = broker.get_fill_summaries(day)
-        ours: dict[str, dict[str, Any]] = {}
-        last: dict[str, Decimal] = {}
+        # 증권사 주문 번호는 날마다 새로 매겨질 수 있으므로 (날짜, 주문 번호)로 찾는다.
+        ours = _our_orders(records)
+        last: dict[tuple[str, str], Decimal] = {}
+        originals: dict[tuple[str, str], str | None] = {}
         for record in records:
-            if record["type"] == "placed":
-                order = record["order"]
-                ours[order["order_id"]] = order["request"]
-            elif record["type"] == "fill":
-                last[record["order_id"]] = Decimal(record["filled_quantity"])
+            if record["type"] == "fill":
+                key = (record["day"], record["order_id"])
+                last[key] = Decimal(record["filled_quantity"])
+                originals[key] = record.get("original_order_id")
         totals: dict[str, Decimal] = defaultdict(lambda: _ZERO)
-        for order_id, quantity in last.items():
-            request = _request_of(ours, order_id, records)
+        for key, quantity in last.items():
+            request = _lookup(ours, key[0], key[1], originals[key])
             if request is not None:
                 totals[request["client_order_id"]] += quantity
+        today = day.isoformat()
         written: list[dict[str, Any]] = []
         issues: list[FillIssue] = []
         unchanged = 0
         costs = cost_model.on(day)
         for summary in summaries:
             symbol = summary.instrument.symbol
-            request = ours.get(summary.order_id)
-            if request is None and summary.original_order_id is not None:
-                request = ours.get(summary.original_order_id)
+            request = _lookup(ours, today, summary.order_id, summary.original_order_id)
             if request is None:
                 issues.append(
                     FillIssue(
@@ -106,7 +106,7 @@ def record_fills(
                     )
                 )
                 continue
-            before = last.get(summary.order_id, _ZERO)
+            before = last.get((today, summary.order_id), _ZERO)
             if summary.filled_quantity == before:
                 unchanged += 1
                 continue
@@ -123,7 +123,7 @@ def record_fills(
             values = _fill_values(summary, ordered.client_order_id, request, before, costs, day)
             journal.append("fill", at=at, **values)
             written.append({"type": "fill", **values})
-            last[summary.order_id] = summary.filled_quantity
+            last[(today, summary.order_id)] = summary.filled_quantity
             totals[ordered.client_order_id] += summary.filled_quantity - before
             if totals[ordered.client_order_id] > ordered.quantity:
                 issues.append(
@@ -137,17 +137,24 @@ def record_fills(
     return FillReport(written=tuple(written), unchanged=unchanged, issues=tuple(issues))
 
 
-def _request_of(
-    ours: dict[str, dict[str, Any]], order_id: str, records: list[dict[str, Any]]
-) -> dict[str, Any] | None:
-    if order_id in ours:
-        return ours[order_id]
+def _our_orders(records: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """placed 줄의 (회차의 날짜, 증권사 주문 번호) → 주문 요청."""
+    days = {r["run"]: r["day"] for r in records if r["type"] == "run_started"}
+    ours: dict[tuple[str, str], dict[str, Any]] = {}
     for record in records:
-        if record["type"] == "fill" and record["order_id"] == order_id:
-            original = record.get("original_order_id")
-            if original in ours:
-                return ours[original]
-    return None
+        if record["type"] == "placed":
+            order = record["order"]
+            ours[(days[record["run"]], order["order_id"])] = order["request"]
+    return ours
+
+
+def _lookup(
+    ours: dict[tuple[str, str], dict[str, Any]], day: str, order_id: str, original: str | None
+) -> dict[str, Any] | None:
+    request = ours.get((day, order_id))
+    if request is None and original is not None:
+        request = ours.get((day, original))
+    return request
 
 
 def _fill_values(

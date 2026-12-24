@@ -1251,6 +1251,7 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 ### 10.1 파일과 실행 순서
 
 - [supabase/migrations/20261225000000_trading_history.sql](../../../supabase/migrations/20261225000000_trading_history.sql): 표, 색인, 권한, 정책을 만드는 SQL 하나. 한 트랜잭션(`begin`…`commit`)이라 중간에 실패하면 아무것도 바뀌지 않는다.
+- [supabase/migrations/20261226000000_order_fill_summaries.sql](../../../supabase/migrations/20261226000000_order_fill_summaries.sql): `trading_fills`를 주문마다 합친 체결에 맞춘다(E986, E1026). 옛 열 넷을 지우고(표에 자료가 없을 때만 된다) 새 열과 겹침 막기를 더한다. 행 수준 보안은 그대로다. 앞 파일 뒤에 실행한다.
 - [supabase/README.md](../../../supabase/README.md): 사용자가 대시보드의 SQL Editor에 붙여 넣어 실행하는 순서와 확인 방법.
 - 다시 실행해도 깨지지 않는다. 표와 색인은 `if not exists`로 만들고, 권한은 거둔 뒤 다시 주고, 정책은 `drop policy if exists` 뒤 다시 만든다. 이미 있는 표의 열을 바꾸는 일은 이 파일이 하지 않는다. 표를 바꿀 때는 번호가 더 큰 새 파일을 더한다.
 - 파일 이름은 Supabase CLI의 마이그레이션 이름(`<UTC 시각>_<이름>.sql`)을 따른다. 나중에 CLI로 옮겨도 그대로 쓸 수 있게 하기 위해서다.
@@ -1303,17 +1304,24 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 
 주문의 상태는 바뀌지만 행은 고치지 않는다. 낼 때의 상태만 담고, 그 뒤의 진행은 체결 행으로 쌓는다.
 
-**`trading_fills`**: 체결 하나. 주문 하나에 여럿. `(account_id, fill_key)`가 겹치지 않는다.
+**`trading_fills`**: 증권사 주문 하나의 누적 체결이 늘어난 때 하나. 증권사가 체결 한 건마다가 아니라 주문마다 합친 값을 주기 때문이다([5.5.8](#558-하루-체결-내역)). 행은 엔진 주문 기록의 `fill` 줄([체결 내역](EngineTrading.md#99-체결-내역)) 하나다. 주문 하나에 여럿(누적이 늘 때마다, 정정 주문마다). **`(account_id, day, broker_order_id, filled_quantity)`가 겹치지 않는다**: 같은 날 같은 주문의 같은 누적 수량은 한 번만 들어간다(`trading_fills_order_cumulative_key`). 날짜를 묶는 것은 증권사 주문 번호가 날마다 새로 매겨질 수 있어서다([5.5](#55-한국투자증권-모의투자-계좌)). 그래서 다른 날의 같은 번호·같은 수량은 다른 행이다. 이 제약은 마이그레이션을 돌릴 때마다 지우고 다시 만들어, 날짜 없이 만든 옛 제약이 있어도 새 모양이 된다.
 
-| 열 | 타입 | 규칙 | 오는 곳 |
+| 열 | 타입 | 규칙 | 오는 곳(`fill` 줄) |
 | --- | --- | --- | --- |
-| `account_id`, `order_id` | `uuid` | 같은 사용자의 계좌·주문 | |
-| `fill_key` | `text` | 1~80자 | 증권사의 체결 번호(없으면 `<증권사 주문 번호>-<순번>`) |
-| `quantity`, `price` | `numeric` | 0보다 큼 | 체결 수량과 가격 |
-| `fee`, `tax` | `numeric` | 0 이상, 기본 0 | 수수료와 세금 |
-| `filled_at` | `timestamptz` | | 체결 시각 |
+| `account_id`, `order_id` | `uuid` | 같은 사용자의 계좌·주문 | `client_order_id`로 찾은 주문 행 |
+| `day` | `date` | | `day` |
+| `broker_order_id` | `text` | 1~40자 | `order_id`(증권사 주문 번호. 정정 주문이면 정정 주문의 번호) |
+| `original_order_id` | `text` | 비면 `null`, 1~40자 | `original_order_id`(원주문 번호) |
+| `filled_quantity` | `numeric` | 0보다 큼 | 그 주문의 누적 체결 수량 |
+| `added_quantity` | `numeric` | 0보다 큼, `filled_quantity` 이하 | 이번에 늘어난 수량 |
+| `average_price` | `numeric` | 0보다 큼 | 누적 체결의 평균가(체결 수량 가중) |
+| `filled_amount` | `numeric` | 비면 `null`, 0보다 큼 | 누적 체결 금액 |
+| `estimated_cost` | `numeric` | 0 이상 | 비용 모델로 어림한 수수료·세금 |
+| `fee`, `tax` | `numeric` | 비면 `null`(모름), 0 이상 | 증권사가 준 수수료와 세금. 한국투자증권은 주지 않으므로 지금은 늘 `null`이다. 0으로 적지 않는다. |
+| `ordered_at` | `timestamptz` | | 주문 시각 |
+| `notified_at` | `timestamptz` | 비면 `null` | 증권사의 마지막 체결 통보 시각 |
 
-엔진의 주문 기록에는 아직 체결가·수수료·세금이 없다. 이 표를 채우려면 증권사의 체결 조회를 기록하는 일이 먼저 있어야 한다(올리는 코드와 함께 정한다).
+옛 열(`fill_key`, `quantity`, `price`, `filled_at`, 체결 한 건마다)은 두 번째 마이그레이션이 지운다. 표에 자료가 없던 때에 바꿨다.
 
 **`account_valuations`**: 계좌의 하루 평가. `(account_id, day)`가 겹치지 않는다.
 
@@ -1345,12 +1353,12 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 
 ### 10.5 사용자 실행 순서
 
-[supabase/README.md](../../../supabase/README.md)에 적는다. 요약: 대시보드 → SQL Editor → 새 질의에 마이그레이션 파일을 통째로 붙여 넣고 Run → Table Editor에서 다섯 표에 "RLS enabled"가 붙었는지 본다. 실제 Supabase에서 돌려 보지는 않았다.
+[supabase/README.md](../../../supabase/README.md)에 적는다. 요약: 대시보드 → SQL Editor → 새 질의에 마이그레이션 파일을 번호 순서대로 하나씩 통째로 붙여 넣고 Run(이미 실행한 파일은 건너뜀) → Table Editor에서 다섯 표에 "RLS enabled"가 붙었는지 본다. 실제 Supabase에서 돌려 보지는 않았다.
 
 ### 10.6 검증
 
 [test_supabase_schema](../../../tests/integration/test_supabase_schema.py)가 로컬 Docker의 `postgres:17-alpine`에서 확인한다. 실제 Supabase는 부르지 않는다. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다.
 
 - Supabase의 `auth` 스키마를 흉내 낸다: `auth.users(id)`, `request.jwt.claims`의 `sub`를 읽는 `auth.uid()`, `anon`·`authenticated` 역할, 그리고 Supabase처럼 `public`의 새 표에 두 역할의 권한을 모두 여는 기본 권한.
-- 마이그레이션을 두 번 적용한 뒤: 사용자 A가 표마다 한 행씩 쓰고 읽는다. B와 `anon`은 A의 행을 읽지 못한다. B는 A의 `user_id`로 쓰지 못하고, 자기 `user_id`로 A의 계좌·주문에 행을 붙이지도 못한다. update·delete·truncate는 A에게도 막힌다. 같은 엔진 ID는 한 번만 쌓인다. 정책 식이 `(select auth.uid()) = user_id`이고 `user_id` 색인과 권한이 맞다. 회원을 지우면 행이 지워진다.
+- 마이그레이션을 두 번 적용한 뒤: 사용자 A가 표마다 한 행씩 쓰고 읽는다. B와 `anon`은 A의 행을 읽지 못한다. B는 A의 `user_id`로 쓰지 못하고, 자기 `user_id`로 A의 계좌·주문에 행을 붙이지도 못한다. update·delete·truncate는 A에게도 막힌다. 같은 엔진 ID는 한 번만 쌓인다. 체결 행은 새 열을 담고 수수료·세금을 비울 수 있으며, 같은 날 같은 주문의 같은 누적 수량은 한 번만 들어가되 다른 날의 같은 번호·수량은 들어가고, 날짜 없는 옛 제약을 미리 만들어 두고 다시 돌려도 새 제약이 되며, 더한 수량이 누적을 넘지 못하며 옛 열이 없다. 정책 식이 `(select auth.uid()) = user_id`이고 `user_id` 색인과 권한이 맞다. 회원을 지우면 행이 지워진다.
 - [Database](../../../tests/integration/test_supabase_schema.py#Database)와 [PostgresError](../../../tests/integration/test_supabase_schema.py#PostgresError)는 이 테스트가 `docker exec psql`로 SQL을 보내는 도구다. 새 Python 의존성을 더하지 않기 위해서다.
