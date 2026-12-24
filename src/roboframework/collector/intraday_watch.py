@@ -82,11 +82,12 @@ class WatchRules:
     session_open: time = time(9, 0)
     session_close: time = time(15, 30)
     start_grace: timedelta = timedelta(minutes=5)
+    resend_after: timedelta = timedelta(minutes=1)
 
     def __post_init__(self) -> None:
         for name in ("stock_day_steps", "stock_fast_steps", "index_day_steps"):
             object.__setattr__(self, name, _steps(getattr(self, name), name))
-        for name in ("fast_window", "feed_stale_after", "symbol_stale_after"):
+        for name in ("fast_window", "feed_stale_after", "symbol_stale_after", "resend_after"):
             value = getattr(self, name)
             if not isinstance(value, timedelta):
                 raise TypeError(f"{name} must be timedelta")
@@ -157,6 +158,8 @@ class IntradayWatcher:
         self._day: date | None = None
         self._alerted: dict[str, int] = {}
         self._pending: list[WatchEvent] = []
+        # 돌려줬지만 아직 확인되지 않은 사건과 마지막으로 돌려준 때.
+        self._outstanding: dict[str, tuple[WatchEvent, datetime]] = {}
         self._last_event: datetime | None = None
         self._watch_start: datetime | None = None
 
@@ -226,6 +229,9 @@ class IntradayWatcher:
         """RealtimeSessions의 듣는 쪽. 사건은 check()가 돌려준다."""
         if isinstance(event, Trade):
             self.observe_trade(event.symbol, event.at, event.price, event.change)
+            # None(모름)은 정상으로 보지 않지만 알리지도 않는다. 체결이 끊기면 SYMBOL_STALE이 알린다.
+            if event.halted is True:
+                self.observe_halt(event.symbol, event.at, True)
         elif isinstance(event, IndexTick):
             self.observe_index(event.index.value, event.at, event.value)
         else:
@@ -324,8 +330,17 @@ class IntradayWatcher:
             if self._watch_start is None:
                 self._watch_start = now
             self._check_stale(now)
-            events, self._pending = tuple(self._pending), []
-            return events
+            fresh, self._pending = self._pending, []
+            events: dict[str, WatchEvent] = {}
+            for event in fresh:
+                events[event.event_id] = event
+            # 살아 있는 동안에도 확인이 오지 않은 사건은 resend_after마다 같은 번호로 다시 낸다.
+            for event_id, (event, returned_at) in self._outstanding.items():
+                if event_id not in events and now - returned_at >= self._rules.resend_after:
+                    events[event_id] = event
+            for event_id, event in events.items():
+                self._outstanding[event_id] = (event, now)
+            return tuple(events.values())
 
     def _check_stale(self, now: datetime) -> None:
         rules = self._rules
@@ -439,7 +454,7 @@ class IntradayWatcher:
         self._pending.append(event)
 
     def acknowledge(self, events: Iterable[WatchEvent | str]) -> None:
-        """보낼 함에 넣은 사건을 보냄으로 적는다. 확인하지 않은 사건은 다시 켜질 때 또 낸다."""
+        """보낼 함에 넣은 사건을 보냄으로 적는다. 확인하지 않은 사건은 check가 다시 낸다."""
         by_day: dict[date, list[str]] = {}
         for item in events:
             event_id = item.event_id if isinstance(item, WatchEvent) else item
@@ -449,6 +464,8 @@ class IntradayWatcher:
         with self._lock:
             for day, ids in by_day.items():
                 self._log.acknowledge(_MARKET, day, ids)
+                for event_id in ids:
+                    self._outstanding.pop(event_id, None)
 
     def _resend_unsent(self, day: date) -> None:
         """앞 실행이 확인받지 못한 사건을 다시 낸다. 처음 날을 정할 때 지난 며칠도 본다."""
@@ -456,7 +473,8 @@ class IntradayWatcher:
         days = [day - timedelta(days=n) for n in range(_RESEND_LOOKBACK, 0, -1)] if first else []
         for past in [*days, day]:
             for record in self._log.unsent(_MARKET, past):
-                self._pending.append(_from_content(record.event_id, record.content))
+                if record.event_id not in self._outstanding:
+                    self._pending.append(_from_content(record.event_id, record.content))
 
 
 def estimate_limit_down(reference: Decimal) -> Decimal:

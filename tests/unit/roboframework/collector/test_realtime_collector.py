@@ -8,10 +8,14 @@ from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from roboframework.collector import (
+    IntradayWatcher,
+    WatchEvent,
+    WatchKind,
     RealtimeQuoteCollector,
     RealtimeSessions,
     choose_realtime,
@@ -29,6 +33,7 @@ from roboframework.marketdata.kis_realtime import (
     Trade,
 )
 from roboframework.storage import (
+    IntradayAlertLog,
     RawDailyBarStore,
     RealtimeDayLog,
     RealtimeGap,
@@ -440,3 +445,116 @@ def test_wrong_arguments_are_rejected(tmp_path: Path) -> None:
         "PAPER",
     ]
     assert RealtimeSelection(session="PAPER", channel="trade", key="000001", reason="turnover")
+
+
+def falling_trade(symbol: str, moment: datetime) -> Trade:
+    """기준가 110 대비 -9.1%인 체결.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    return Trade(
+        symbol=symbol,
+        at=moment,
+        price=Decimal(100),
+        change=Decimal(-10),
+        volume=Decimal(1),
+        cumulative_volume=Decimal(10),
+        best_ask=Decimal(101),
+        best_bid=Decimal(100),
+        side="5",
+    )
+
+
+def watching(setup: Setup, watcher: object, alerts: list[Any], **options: object) -> None:
+    """감시기를 붙인 수집기로 바꾼다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    setup.collector = RealtimeQuoteCollector(
+        sessions=setup.sessions,
+        data_dir=setup.root,
+        clock=setup.clock,
+        sleep=setup.clock.sleep,
+        watcher=watcher,  # type: ignore[arg-type]
+        on_alerts=alerts.append,
+        **options,  # type: ignore[arg-type]
+    )
+
+
+def test_collector_feeds_the_watcher_and_acknowledges(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#159-수집-서비스가-쓰는-법"""
+    watcher = IntradayWatcher(data_dir=setup.root, clock=setup.clock)
+    watcher.set_holdings(["000001"])
+    alerts: list[tuple[WatchEvent, ...]] = []
+    watching(setup, watcher, alerts)
+    setup.clock.now = at(15, 0)
+    live, paper = setup.clients[LIVE], setup.clients[PAPER]
+    live.step = paper.step = timedelta(minutes=5)
+    live.script.extend([(falling_trade("000001", at(15, 10)),)])
+    record = setup.collector.collect_day(holdings=["000001"])
+    found = {(event.kind, event.key) for batch in alerts for event in batch}
+    assert (WatchKind.STOCK_DAY_DROP, "000001") in found
+    assert IntradayAlertLog(setup.root).unsent(KR, DAY) == ()  # 넘긴 뒤 확인했다.
+    assert record.rows["trade"] == 1  # 저장도 그대로다.
+    assert "watch" not in record.errors
+
+
+class BrokenWatcher(IntradayWatcher):
+    """듣기와 확인에서 늘 실패하는 감시기.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+
+    def listen(self, environment: KisEnvironment, event: object) -> None:  # type: ignore[override]
+        raise RuntimeError("broken listen")
+
+    def check(self, now: datetime) -> tuple[WatchEvent, ...]:
+        raise RuntimeError("broken check")
+
+
+def test_watcher_failure_does_not_stop_collection(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#159-수집-서비스가-쓰는-법"""
+    alerts: list[tuple[WatchEvent, ...]] = []
+    watching(setup, BrokenWatcher(data_dir=setup.root, clock=setup.clock), alerts)
+    setup.clock.now = at(15, 0)
+    live, paper = setup.clients[LIVE], setup.clients[PAPER]
+    live.step = paper.step = timedelta(minutes=5)
+    live.script.extend([(trade("000001", at(15, 10)),), (index_tick(at(15, 15)),)])
+    record = setup.collector.collect_day(holdings=["000001"])
+    assert record.rows == {"trade": 1, "index": 1}
+    assert record.errors["watch"] >= 3
+    assert record.finished_at is not None and alerts == []
+
+
+def test_failed_hand_over_is_not_acknowledged(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#159-수집-서비스가-쓰는-법"""
+    watcher = IntradayWatcher(data_dir=setup.root, clock=setup.clock)
+    watcher.set_holdings(["000001"])
+
+    def refuse(events: tuple[WatchEvent, ...]) -> None:
+        raise RuntimeError("telegram queue is down")
+
+    setup.collector = RealtimeQuoteCollector(
+        sessions=setup.sessions,
+        data_dir=setup.root,
+        clock=setup.clock,
+        sleep=setup.clock.sleep,
+        watcher=watcher,
+        on_alerts=refuse,
+    )
+    setup.clock.now = at(15, 0)
+    live, paper = setup.clients[LIVE], setup.clients[PAPER]
+    live.step = paper.step = timedelta(minutes=5)
+    live.script.extend([(falling_trade("000001", at(15, 10)),)])
+    record = setup.collector.collect_day(holdings=["000001"])
+    assert record.rows["trade"] == 1
+    unsent = IntradayAlertLog(setup.root).unsent(KR, DAY)
+    assert "stock_day_drop" in [item.content["kind"] for item in unsent]
+    assert record.errors["watch"] >= 1
+
+
+def test_on_alerts_needs_a_watcher(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#159-수집-서비스가-쓰는-법"""
+    sessions = RealtimeSessions(make_client=lambda **kwargs: None)  # type: ignore[arg-type,return-value]
+    with pytest.raises(ValueError):
+        RealtimeQuoteCollector(sessions=sessions, data_dir=tmp_path, on_alerts=print)

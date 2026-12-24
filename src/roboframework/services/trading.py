@@ -25,6 +25,7 @@ from roboframework.services.order_preview import (
     order_list_messages,
     read_names,
     read_preview,
+    read_previous_day,
     summary_message,
     target_method,
 )
@@ -338,12 +339,14 @@ class TradingLoop:
         if result["status"] == "done" and not _is_plain_file_name(name):
             result = {"status": "failed", "detail": f"결과 파일의 목표 파일 이름 {name!r}이 파일 이름이 아님"}
         path = settings.targets_dir / str(result.get("file", ""))
-        digest = _sha256(path) if result["status"] == "done" else None
+        # 원본을 한 번만 읽어 계좌 폴더의 사본에 쓴다. 미리 보기와 주문은 사본만 쓴다(E997).
+        copy = self._copy_file(day)
+        digest = _copy_targets(path, copy) if result["status"] == "done" else None
         if result["status"] == "done" and digest is not None:
             approved = self._days.approved_before(day)
             state = replace(
                 state,
-                targets={"status": "done", "path": str(path), "at": now, "sha256": digest},
+                targets={"status": "done", "path": str(path), "copy": str(copy), "at": now, "sha256": digest},
                 approval_needed=approved < settings.approval_days,
             )
             self._days.write(state)
@@ -363,7 +366,7 @@ class TradingLoop:
             state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
             self._days.write(state)
             return state
-        path = state.targets["path"] if state.targets else ""
+        path = str((state.targets or {}).get("copy", ""))
         tag = account_tag(self._settings.trading_dir)
         if tag == UNKNOWN_TAG:
             self._post(f"{UNKNOWN_TAG} {day} 계좌 종류를 알 수 없어 승인 요청을 보내지 않고 오늘은 주문하지 않는다.")
@@ -398,6 +401,7 @@ class TradingLoop:
             preview = read_preview(preview_file, day)
             method = target_method(Path(path))
             names = read_names(self._settings.data_dir, day)
+            previous = read_previous_day(self._settings.trading_dir / JOURNAL_FILE_NAME, day)
             listing = order_list_messages(preview, names, tag=tag)
             summary = summary_message(
                 preview,
@@ -408,6 +412,7 @@ class TradingLoop:
                 method=method,
                 listed=len(listing),
                 tag=tag,
+                previous=previous,
             )
         except (PreviewError, ArithmeticError, ValueError, TypeError) as error:
             # 내용을 모르는 채 승인받지 않게 확인 요청을 보내지 않는다.
@@ -450,7 +455,7 @@ class TradingLoop:
         started = self._now()
         state = replace(state, order={"status": "started", "at": started.isoformat()})
         self._days.write(state)
-        path = state.targets["path"] if state.targets else ""
+        path = str((state.targets or {}).get("copy", ""))
         _LOG.info("running the order round of %s", day)
         result = self._run_module(
             "roboframework.trading", ["run", "--targets", path], ORDER_TIMEOUT, False
@@ -468,7 +473,11 @@ class TradingLoop:
         """목표 파일이 목표를 받을 때 잰 SHA-256과 같은지. 값이 없거나 잴 수 없으면 아니다."""
         targets = state.targets or {}
         expected = targets.get("sha256")
-        return isinstance(expected, str) and _sha256(Path(str(targets.get("path", "")))) == expected
+        copy = targets.get("copy")
+        return isinstance(expected, str) and isinstance(copy, str) and _sha256(Path(copy)) == expected
+
+    def _copy_file(self, day: date) -> Path:
+        return self._settings.trading_dir / "service" / "targets" / f"{day}.json"
 
     def _preview_file(self, day: date) -> Path:
         return self._settings.trading_dir / "service" / "previews" / f"{day}.json"
@@ -553,6 +562,26 @@ def account_tag(trading_dir: Path) -> str:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return UNKNOWN_TAG
     return _TAGS.get(mode, UNKNOWN_TAG) if isinstance(mode, str) else UNKNOWN_TAG
+
+
+def _copy_targets(source: Path, copy: Path) -> str | None:
+    """원본을 한 번 읽어 사본에 권한 600으로 쓰고 그 내용의 SHA-256을 돌려준다. 못 하면 None이다."""
+    try:
+        content = source.read_bytes()
+        copy.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(dir=copy.parent, prefix=".targets-", suffix=".part")
+        try:
+            os.chmod(temporary, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(content)
+            os.replace(temporary, copy)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+    except OSError as error:
+        _LOG.error("cannot copy the targets file: %s", type(error).__name__)
+        return None
+    return hashlib.sha256(content).hexdigest()
 
 
 def _sha256(path: Path) -> str | None:

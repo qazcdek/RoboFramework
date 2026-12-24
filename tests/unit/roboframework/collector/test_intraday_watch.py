@@ -49,6 +49,8 @@ def watcher(root: Path, **rules: object) -> IntradayWatcher:
 
     @doc: knowledge/semantic/design/Data.md#10-테스트
     """
+    # 다시 내기는 따로 시험한다. 다른 시험에서는 확인하지 않은 사건이 다시 나오지 않게 한다.
+    rules.setdefault("resend_after", timedelta(days=30))
     made = IntradayWatcher(
         data_dir=root,
         rules=WatchRules(**rules),  # type: ignore[arg-type]
@@ -90,7 +92,11 @@ def test_change_in_trade_sets_the_reference(tmp_path: Path) -> None:
 
 def test_no_previous_close_is_reported_once_and_other_rules_still_run(tmp_path: Path) -> None:
     """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
-    w = IntradayWatcher(data_dir=tmp_path, clock=lambda: at(8, 0))
+    w = IntradayWatcher(
+        data_dir=tmp_path,
+        rules=WatchRules(resend_after=timedelta(days=30)),
+        clock=lambda: at(8, 0),
+    )
     w.set_holdings(["000002"], limit_downs={"000002": D(700)})
     w.observe_trade("000002", at(9, 1), D(1_000))
     w.observe_trade("000002", at(9, 2), D(960))
@@ -426,3 +432,64 @@ def test_rules_are_checked(tmp_path: Path) -> None:
         w.observe_trade("000001", at(9), 1)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         w.set_holdings(["000001"], previous_closes={"000001": D(0)})
+
+
+def test_unacknowledged_event_is_returned_again_while_alive(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#154-중복-막기"""
+    rules = {
+        "stock_fast_steps": (),
+        "feed_stale_after": timedelta(hours=9),
+        "resend_after": timedelta(minutes=1),
+    }
+    w = watcher(tmp_path, **rules)
+    w.observe_trade("000001", at(9, 1), D(9_200))
+    (event,) = w.check(at(9, 1))
+    assert w.check(at(9, 1, 59)) == ()
+    assert w.check(at(9, 2)) == (event,)  # 1분이 지나 같은 번호로 다시 낸다.
+    assert w.check(at(9, 2, 30)) == ()
+    assert w.check(at(9, 3)) == (event,)
+    w.acknowledge([event])
+    assert w.check(at(9, 10)) == ()  # 확인하면 멈춘다.
+
+
+def test_unacknowledged_event_survives_the_day_change(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#154-중복-막기"""
+    rules = {
+        "stock_fast_steps": (),
+        "feed_stale_after": timedelta(hours=9),
+        "resend_after": timedelta(minutes=1),
+    }
+    w = watcher(tmp_path, **rules)
+    w.observe_trade("000001", at(15, 20), D(9_200))
+    (event,) = w.check(at(15, 20))
+    nxt = DAY + timedelta(days=1)
+    assert w.check(at(8, 0, day=nxt)) == (event,)
+    w.acknowledge([event.event_id])
+    assert w.check(at(8, 5, day=nxt)) == ()
+    assert IntradayAlertLog(tmp_path).unsent(KR, DAY) == ()
+
+
+def test_trade_halted_flag(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#156-거래정지와-지수를-아는-방법"""
+    w = watcher(tmp_path, feed_stale_after=timedelta(hours=9), stock_fast_steps=())
+
+    def trade(minute: int, halted: bool | None) -> Trade:
+        return Trade(
+            symbol="000001",
+            at=at(9, minute),
+            price=D(10_000),
+            change=D(0),
+            volume=D(1),
+            cumulative_volume=D(1),
+            best_ask=D(10_010),
+            best_bid=D(10_000),
+            side="1",
+            halted=halted,
+        )
+
+    w.listen(KisEnvironment.LIVE, trade(1, None))
+    w.listen(KisEnvironment.LIVE, trade(2, False))
+    assert w.check(at(9, 2)) == ()  # 모름(None)은 알리지 않는다.
+    w.listen(KisEnvironment.LIVE, trade(3, True))
+    w.listen(KisEnvironment.LIVE, trade(4, True))
+    assert kinds(w.check(at(9, 4))) == [(WatchKind.HALTED, "000001")]

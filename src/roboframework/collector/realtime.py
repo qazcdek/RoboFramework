@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Protocol
 
+from roboframework.collector.intraday_watch import IntradayWatcher, WatchEvent
 from roboframework.market import Market, require_aware
 from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.kis import KisEnvironment, KisIndexSeries
@@ -361,9 +362,18 @@ class RealtimeQuoteCollector:
         flush_every: timedelta = timedelta(seconds=60),
         owner: str = "quotes",
         poll_timeout: float = 0.5,
+        watcher: IntradayWatcher | None = None,
+        on_alerts: Callable[[tuple[WatchEvent, ...]], None] | None = None,
+        watch_every: timedelta = timedelta(seconds=5),
     ) -> None:
         if not isinstance(sessions, RealtimeSessions):
             raise TypeError("sessions must be RealtimeSessions")
+        if watcher is not None and not isinstance(watcher, IntradayWatcher):
+            raise TypeError("watcher must be IntradayWatcher")
+        if on_alerts is not None and watcher is None:
+            raise ValueError("on_alerts needs a watcher")
+        if not isinstance(watch_every, timedelta) or watch_every <= timedelta(0):
+            raise ValueError("watch_every must be a positive timedelta")
         if not isinstance(flush_every, timedelta) or flush_every <= timedelta(0):
             raise ValueError("flush_every must be a positive timedelta")
         self._sessions = sessions
@@ -379,6 +389,10 @@ class RealtimeQuoteCollector:
         self._day: date | None = None
         self._dropped = 0
         self._invalid = 0
+        self._watcher = watcher
+        self._on_alerts = on_alerts
+        self._watch_every = watch_every
+        self._watch_errors = 0
 
     def collect_day(
         self,
@@ -402,6 +416,7 @@ class RealtimeQuoteCollector:
             return earlier if earlier is not None else RealtimeDayRecord(day=day)
         if now < connect_at:
             self._sleep((connect_at - now).total_seconds())
+        holdings = tuple(holdings)
         selections = choose_realtime(
             holdings=holdings,
             targets=targets,
@@ -410,6 +425,12 @@ class RealtimeQuoteCollector:
             paper_slots=_SLOTS if KisEnvironment.PAPER in self._sessions.environments else 0,
             live_reserved=live_reserved,
         )
+        if self._watcher is not None:
+            traded = {item.key for item in selections if item.channel == "trade"}
+            unwatched = [symbol for symbol in holdings if symbol not in traded]
+            if unwatched:
+                # 구독 한도를 넘은 보유 종목은 체결이 오지 않아 감시기가 SYMBOL_STALE로 알린다.
+                _LOG.warning("holdings without a trade subscription: %s", ", ".join(unwatched))
         started = self._now()
         base = self._base_record(day, earlier, started)
         base = replace(base, selections=selections, saved_at=started)
@@ -425,14 +446,18 @@ class RealtimeQuoteCollector:
                     if item.session == environment.value
                 ]
                 self._sessions.assign(self._owner, environment, entries)
-            last_flush = self._now()
+            last_flush = last_watch = self._now()
             while self._now() < disconnect_at:
                 self._sessions.poll(self._poll_timeout)
                 if self._now() - last_flush >= self._flush_every:
                     rows += self._flush(day)
                     last_flush = self._now()
                     self._log.write(_MARKET, self._record(base, rows, None))
+                if self._now() - last_watch >= self._watch_every:
+                    self._check_watch()
+                    last_watch = self._now()
             rows += self._flush(day)
+            self._check_watch()
         finally:
             self._sessions.remove_listener(self._listen)
             for environment in self._sessions.environments:
@@ -478,6 +503,8 @@ class RealtimeQuoteCollector:
             errors["other_day"] += self._dropped
         if self._invalid:
             errors["invalid"] += self._invalid
+        if self._watch_errors:
+            errors["watch"] += self._watch_errors
         return replace(
             base,
             gaps=(*base.gaps, *self._sessions.gaps()),
@@ -497,8 +524,33 @@ class RealtimeQuoteCollector:
             return
         if self._day is None or item.at.astimezone(_MARKET.timezone).date() != self._day:
             self._dropped += 1
+            self._watch(environment, event)
             return
         self._buffer.append(item)
+        self._watch(environment, event)
+
+    def _watch(self, environment: KisEnvironment, event: RealtimeEvent) -> None:
+        """감시기에 넘긴다. 감시기의 실패는 받기와 저장을 멈추지 않는다."""
+        if self._watcher is None:
+            return
+        try:
+            self._watcher.listen(environment, event)
+        except Exception as error:
+            _LOG.error("intraday watcher failed on an event: %r", error)
+            self._watch_errors += 1
+
+    def _check_watch(self) -> None:
+        """감시기의 사건을 넘기고 확인한다. 넘기다 실패하면 확인하지 않아 감시기가 다시 낸다."""
+        if self._watcher is None or self._on_alerts is None:
+            return
+        try:
+            events = self._watcher.check(self._now())
+            if events:
+                self._on_alerts(events)
+                self._watcher.acknowledge(events)
+        except Exception as error:
+            _LOG.error("intraday watcher check failed: %r", error)
+            self._watch_errors += 1
 
     def _flush(self, day: date) -> Counter[str]:
         items, self._buffer = self._buffer, []

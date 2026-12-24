@@ -99,6 +99,56 @@ class OrderPreview:
     issues: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PreviousDay:
+    """전날 회차: 그날, 그 회차의 평가금액, 그 뒤의 입출금 합.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+
+    day: date
+    equity: Decimal
+    transfers: Decimal
+
+
+def read_previous_day(journal_file: Path, day: date) -> PreviousDay | None:
+    """주문 기록에서 day보다 앞선 마지막 회차와 그 뒤의 입출금을 읽는다. 없거나 읽을 수 없으면 None이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    runs: dict[str, tuple[date, str]] = {}
+    equities: dict[str, Decimal] = {}
+    transfers: list[tuple[str, Decimal]] = []
+    try:
+        with journal_file.open(encoding="utf-8") as stream:
+            for line in stream:
+                if not any(kind in line for kind in ('"run_started"', '"account_state"', '"transfer"')):
+                    continue
+                record = json.loads(line)
+                kind = record.get("type") if isinstance(record, dict) else None
+                if kind == "run_started":
+                    runs[str(record["run"])] = (date.fromisoformat(record["day"]), str(record["at"]))
+                elif kind == "account_state":
+                    equities.setdefault(str(record["run"]), Decimal(str(record["state"]["equity"])))
+                elif kind == "transfer":
+                    transfers.append((str(record["at"]), Decimal(str(record["amount"]))))
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, ArithmeticError):
+        return None
+    earlier = [
+        (run_day, at, run) for run, (run_day, at) in runs.items() if run_day < day and run in equities
+    ]
+    if not earlier:
+        return None
+    run_day, started_at, run = max(earlier, key=lambda item: (item[0], _moment(item[1])))
+    after = _moment(started_at)
+    moved = sum((amount for at, amount in transfers if _moment(at) > after), Decimal(0))
+    return PreviousDay(day=run_day, equity=equities[run], transfers=moved)
+
+
+def _moment(text: str) -> datetime:
+    return datetime.fromisoformat(text)
+
+
 def read_preview(path: Path, day: date) -> OrderPreview:
     """그날의 미리 보기 파일을 읽는다. 없거나 틀리면 까닭을 담은 PreviewError다.
 
@@ -236,6 +286,7 @@ def summary_message(
     method: str = RULE_NOTE,
     listed: int = 1,
     tag: str = DEFAULT_TAG,
+    previous: PreviousDay | None = None,
 ) -> str:
     """둘째 메시지: 승인 버튼과 함께 보낼 요약. 자르지 않고, 한도를 넘으면 PreviewError다.
 
@@ -254,6 +305,7 @@ def summary_message(
         f"{tag} {preview.day} 오늘 주문을 승인할까요? (승인 {nth}/{total}번째 날)",
         f"답할 수 있는 마지막 시각: {expires_at.astimezone(Market.KR.timezone):%H:%M}",
         f"앞서 보낸 주문 목록 메시지: {listed}개",
+        *_previous_lines(preview, previous, passed, names),
         "",
         f"매수 {len(buys)}종목 {_won(_total(buys))} / 매도 {len(sells)}종목 {_won(_total(sells))}"
         + (" (위험 관리를 통과한 것만)" if blocked else ""),
@@ -309,6 +361,47 @@ def summary_message(
         # 잘린 요약으로 승인받지 않게 보내지 않는다.
         raise PreviewError(f"요약이 길이 한도({MESSAGE_LIMIT}자)를 넘음")
     return text
+
+
+def _previous_lines(
+    preview: OrderPreview,
+    previous: PreviousDay | None,
+    passed: Sequence[PreviewOrder],
+    names: Mapping[str, str],
+) -> list[str]:
+    """전날과 달라진 점. 전날 회차가 없으면 넣지 않는다."""
+    if previous is None:
+        return []
+    change = preview.equity - previous.equity - previous.transfers
+    rate = f" ({_signed_percent(change / previous.equity)})" if previous.equity > 0 else ""
+    line = f"전날({previous.day}) 대비 평가금액: {_signed_won(change)}{rate}"
+    if previous.transfers:
+        line += f" (입출금 {_signed_won(previous.transfers)}은 빼고 계산)"
+    new = [order for order in passed if order.side == "buy" and order.held_before == 0]
+    gone = [order for order in passed if order.side == "sell" and order.quantity == order.held_before]
+    return [
+        "",
+        line,
+        f"새로 사는 종목: {_symbols(new, names)}",
+        f"모두 파는 종목: {_symbols(gone, names)}",
+    ]
+
+
+def _symbols(orders: Sequence[PreviewOrder], names: Mapping[str, str]) -> str:
+    if not orders:
+        return "0종목"
+    ranked = _by_amount(orders)
+    shown = ", ".join(_name(order.symbol, names) for order in ranked[:UNFILLED_NAMES])
+    more = len(ranked) - UNFILLED_NAMES
+    return f"{len(ranked)}종목 ({shown}{f' 외 {more}' if more > 0 else ''})"
+
+
+def _signed_won(value: Decimal) -> str:
+    return ("+" if value > 0 else "") + _won(value)
+
+
+def _signed_percent(value: Decimal) -> str:
+    return ("+" if value > 0 else "") + _percent(value)
 
 
 def _held_change(order: PreviewOrder) -> str:

@@ -7,6 +7,7 @@ import io
 import json
 import zipfile
 from datetime import date, datetime, time
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -16,9 +17,11 @@ from roboframework.services.order_preview import (
     MESSAGE_LIMIT,
     RULE_NOTE,
     PreviewError,
+    PreviousDay,
     order_list_messages,
     read_names,
     read_preview,
+    read_previous_day,
     summary_message,
     target_method,
 )
@@ -330,3 +333,77 @@ def test_target_method_reads_the_optional_allocation(tmp_path: Path) -> None:
     target.write_text("{")
     with pytest.raises(PreviewError, match="목표 파일"):
         target_method(target)
+
+
+def _journal(tmp_path: Path, lines: list[dict]) -> Path:
+    path = tmp_path / "journal.jsonl"
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    return path
+
+
+def _run(run: str, day: str, at: str, equity: str) -> list[dict]:
+    return [
+        {"type": "run_started", "at": at, "run": run, "day": day},
+        {"type": "account_state", "at": at, "run": run, "state": {"equity": equity, "day_start_equity": equity}},
+    ]
+
+
+def test_previous_day_change_and_new_and_sold_symbols(tmp_path: Path) -> None:
+    """전날 회차가 있으면 평가금액의 변화(원, %)와 새로 사는 종목, 모두 파는 종목을 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    lines = [*_run("r1", "2026-12-22", "2026-12-22T00:01:00+00:00", "9000000"), *_run("r2", "2026-12-23", "2026-12-23T00:01:00+00:00", "9800000")]
+    previous = read_previous_day(_journal(tmp_path, lines), DAY)
+    assert previous == PreviousDay(day=date(2026, 12, 23), equity=Decimal("9800000"), transfers=Decimal(0))
+    orders = [
+        order("005930", "buy", "2", "72000"),
+        {**order("000660", "sell", "3", "175000"), "held_before": "3"},
+        {**order("247540", "sell", "1", "150000"), "held_before": "4"},
+        order("095570", "buy", "1", "4560", approved=False, reasons=("max_order_value",)),
+    ]
+    loaded = read_preview(_written(tmp_path, preview(orders)), DAY)
+
+    summary = summary_message(loaded, {}, nth=2, total=3, expires_at=EXPIRES, previous=previous)
+    assert "전날(2026-12-23) 대비 평가금액: +200,000원 (+2.0%)" in summary
+    assert "새로 사는 종목: 1종목 (005930)" in summary
+    assert "모두 파는 종목: 1종목 (000660)" in summary
+    assert "입출금" not in summary
+
+
+def test_previous_day_change_leaves_out_transfers(tmp_path: Path) -> None:
+    """전날 회차 뒤의 입출금은 평가금액 변화에서 빼고 그 사실을 적는다. 회차 앞의 입출금은 세지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    lines = [
+        {"type": "transfer", "at": "2026-12-20T00:00:00+00:00", "amount": "5000000", "note": "first"},
+        *_run("r1", "2026-12-23", "2026-12-23T00:01:00+00:00", "9800000"),
+        {"type": "transfer", "at": "2026-12-23T09:00:00+00:00", "amount": "1000000", "note": "deposit"},
+        {"type": "transfer", "at": "2026-12-23T10:00:00+00:00", "amount": "-300000", "note": "withdrawal"},
+    ]
+    previous = read_previous_day(_journal(tmp_path, lines), DAY)
+    assert previous is not None and previous.transfers == Decimal("700000")
+    loaded = read_preview(_written(tmp_path, preview([], equity="10400000")), DAY)
+
+    summary = summary_message(loaded, {}, nth=2, total=3, expires_at=EXPIRES, previous=previous)
+    assert "전날(2026-12-23) 대비 평가금액: -100,000원 (-1.0%) (입출금 +700,000원은 빼고 계산)" in summary
+    assert "새로 사는 종목: 0종목" in summary and "모두 파는 종목: 0종목" in summary
+
+
+def test_no_previous_run_leaves_the_block_out(tmp_path: Path) -> None:
+    """전날 회차가 없거나(첫날, 같은 날의 회차뿐, 상태 줄이 없음) 기록을 읽을 수 없으면 그 줄들을 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    assert read_previous_day(tmp_path / "missing.jsonl", DAY) is None
+    same_day = _run("r1", DAY.isoformat(), "2026-12-24T00:01:00+00:00", "9800000")
+    assert read_previous_day(_journal(tmp_path, same_day), DAY) is None
+    started_only = [{"type": "run_started", "at": "2026-12-23T00:01:00+00:00", "run": "r1", "day": "2026-12-23"}]
+    assert read_previous_day(_journal(tmp_path, started_only), DAY) is None
+    (tmp_path / "journal.jsonl").write_text('{"type": "run_started", "run": \n')
+    assert read_previous_day(tmp_path / "journal.jsonl", DAY) is None
+
+    loaded = read_preview(_written(tmp_path, preview([order("005930", "buy", "1", "1000")])), DAY)
+    summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES, previous=None)
+    assert "전날" not in summary and "새로 사는 종목" not in summary

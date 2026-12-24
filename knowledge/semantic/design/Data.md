@@ -598,11 +598,11 @@ src/roboframework/
 | [test_theme_taxonomy](../../../tests/unit/roboframework/storage/test_theme_taxonomy.py) | 12.4, 12.5절: 그날 유효한 줄, 앞뒤가 맞지 않는 표의 거부, 새 ETF 찾기, 저장소에 든 분류표가 맞는지 |
 | [test_theme_membership](../../../tests/unit/roboframework/storage/test_theme_membership.py) | 12.6~12.8절: 비율과 평균 비중, 비중을 쓸 수 있는지, 그 시각까지 받은 것만 쓰기, 실패와 안 온 목록, 지금의 분류를 과거에 쓰기, 겹치는 정도 |
 | [test_realtime](../../../tests/unit/roboframework/storage/test_realtime.py) | 13.1~13.3절: 조각 쓰기와 합치기, 합치다 멈춘 뒤 다시 합치기, 합치지 않은 조각까지 읽기, 저장할 수 없는 값, 깨진 파일, 그날 기록 |
-| [test_realtime_collector](../../../tests/unit/roboframework/collector/test_realtime_collector.py) | 13.4~13.6절: 등록 나눠 쓰기와 한도, 끊김과 빈 구간, 종목 고르기와 거래대금 순위, 장 시작 전 기다리기와 15:40 끊기, 간격마다 쓰기, 다시 뜬 실행 |
+| [test_realtime_collector](../../../tests/unit/roboframework/collector/test_realtime_collector.py) | 13.4~13.6절: 등록 나눠 쓰기와 한도, 끊김과 빈 구간, 종목 고르기와 거래대금 순위, 장 시작 전 기다리기와 15:40 끊기, 간격마다 쓰기, 다시 뜬 실행, 감시기에 넘기고 확인하기, 감시기가 실패해도 받기와 저장이 이어짐, 넘기다 실패하면 확인하지 않음 |
 | [test_disclosures](../../../tests/unit/roboframework/storage/test_disclosures.py) | 14.2~14.3절: 쓰고 읽기, 같은 접수번호는 한 번만(처음 받은 행을 둠), 접수일별 파일, `available_at`과 종목으로 거르기, 깨진 파일, 날짜별 받은 기록, 고유번호 목록의 받은 날별 저장 |
 | [test_disclosure_collector](../../../tests/unit/roboframework/collector/test_disclosure_collector.py) | 14.5~14.6절: 첫 실행의 시작일, 빈 날 기록, 이어 받기, 다시 받아도 중복 없음, 90일 이하로 나누기, 한도에서 멈추고 다음 날 이어 받기, 인증 오류, 건수가 바뀌는 구간, 일시 오류, 고유번호 목록의 간격, 호출 수 기록 |
 | [test_intraday_alerts](../../../tests/unit/roboframework/storage/test_intraday_alerts.py) | 15.4절: 사건 적기와 확인, 보내지 않은 사건, 같은 번호 막기, 틀린 값, 깨진 기록 |
-| [test_intraday_watch](../../../tests/unit/roboframework/collector/test_intraday_watch.py) | 15절: 규칙마다 걸리는 경우와 걸리지 않는 경우, 단계가 깊어짐, 체결의 기준가, 전날 종가 없음, 5분 창, 지수, 하한가 어림, 거래정지, 다시 켬(적은 뒤 죽음, 돌려준 뒤 죽음, 확인 뒤 다시 켬, 전날의 확인 안 된 사건), 보유 종목이 바뀜, 날이 바뀌면 전날 값 비우기, 체결이 아주 많은 종목의 5분 창, 시세 전체와 종목의 끊김, 실시간 사건 듣기, 저장소에서 전날 종가 읽기, 규칙 검사 |
+| [test_intraday_watch](../../../tests/unit/roboframework/collector/test_intraday_watch.py) | 15절: 규칙마다 걸리는 경우와 걸리지 않는 경우, 단계가 깊어짐, 체결의 기준가, 전날 종가 없음, 5분 창, 지수, 하한가 어림, 거래정지, 다시 켬(적은 뒤 죽음, 돌려준 뒤 죽음, 확인 뒤 다시 켬, 전날의 확인 안 된 사건), 살아 있는 동안 다시 내기와 확인하면 멈춤, 날이 바뀐 뒤 전날 사건, `Trade.halted`의 `True`와 `None`, 보유 종목이 바뀜, 날이 바뀌면 전날 값 비우기, 체결이 아주 많은 종목의 5분 창, 시세 전체와 종목의 끊김, 실시간 사건 듣기, 저장소에서 전날 종가 읽기, 규칙 검사 |
 | [test_etf_collector](../../../tests/unit/roboframework/collector/test_etf_collector.py) | 12.3절: 하루 한 번 모두 받기, 이어 받기, 이상한 응답과 서버 오류 하나, 형식 변경, 자정, 깨진 기록, 줄어든 목록 |
 
 ## 11. 테마·업종 원본
@@ -1043,7 +1043,7 @@ marketdata/master_file/KR/2026/2026-12-17/
 
 ### 13.6 수집기
 
-[RealtimeQuoteCollector](../../../src/roboframework/collector/realtime.py#RealtimeQuoteCollector)`(*, sessions: RealtimeSessions, data_dir, clock=None, sleep=None, flush_every=timedelta(seconds=60), owner="quotes")`.
+[RealtimeQuoteCollector](../../../src/roboframework/collector/realtime.py#RealtimeQuoteCollector)`(*, sessions: RealtimeSessions, data_dir, clock=None, sleep=None, flush_every=timedelta(seconds=60), owner="quotes", poll_timeout=0.5, watcher=None, on_alerts=None, watch_every=timedelta(seconds=5))`. 장중 감시를 함께 돌리는 마지막 세 인자는 [15.9](#159-수집-서비스가-쓰는-법)에 있다.
 
 `collect_day(*, holdings: Iterable[str] = (), targets: Iterable[str] = (), live_reserved: int = 0, end_at: time = time(15, 40)) -> RealtimeDayRecord`:
 
@@ -1221,6 +1221,7 @@ marketdata/master_file/KR/2026/2026-12-17/
 | `FEED_RESUMED` | `FEED_STALE` 뒤에 사건이 다시 옴 | |
 | `SYMBOL_STALE` | 정규장 안에서 보유 종목의 체결이 `symbol_stale_after` 동안 없음 | `symbol_stale_after=10분` |
 | `NO_REFERENCE` | 기준가(종목)나 전날 종가(지수)를 몰라 하루 대비 규칙을 볼 수 없음 | |
+| (다시 내기) | 돌려준 사건에 확인이 오지 않으면 다시 냄(15.4) | `resend_after=1분` |
 
 - **기준가**: 체결에 `change`가 있으면 `price - change`다. 이것이 거래소의 그날 기준가라서 권리락·분할 날에도 맞는다. `change`가 없으면 `previous_closes`의 전날 종가다. 둘 다 없으면 `NO_REFERENCE`이고, 5분 규칙·하한가(하한가를 넘겨받았으면)·거래정지는 그대로 본다.
 - **지수의 전날 종가**: `set_index_closes`의 값만 쓴다. `IndexTick.change`의 부호는 아직 확인하지 않았기 때문이다(15.7).
@@ -1243,7 +1244,7 @@ marketdata/master_file/KR/2026/2026-12-17/
   2. 부르는 쪽은 받은 사건을 텔레그램 보낼 함에 넣은 뒤 `acknowledge(events)`(사건이나 `event_id`의 목록)를 부른다. 그래야 '보냄'이 된다. 모르는 꼴의 번호는 `ValueError`다.
   3. 다시 켜진 감시기는 처음 날을 정할 때 그날과 앞 7일의 기록에서 '보냄'이 아닌 사건을 다음 `check`에서 다시 낸다(같은 `event_id`). 그래서 적은 뒤 꺼져도, 돌려준 뒤 확인 전에 꺼져도 사건은 남고, 대신 두 번 갈 수 있다.
   4. 열쇠의 수는 적을 때 늘어나므로, 확인했든 아니든 규칙이 같은 사건을 다시 만들지는 않는다. 확인된 사건은 다시 내지 않는다.
-  - 한 실행 안에서는 `check`가 한 사건을 한 번만 돌려준다. 확인하지 않은 사건을 같은 실행 안에서 다시 내지는 않는다.
+  - 살아 있는 동안에도: `check`가 돌려준 사건에 `rules.resend_after`(기본 1분) 동안 확인이 오지 않으면, 그 뒤의 `check`가 같은 `event_id`로 다시 낸다. 확인이 올 때까지 `resend_after`마다 되풀이한다. 감시기는 돌려준 것을 기억하므로 날이 바뀌어도 전날의 확인되지 않은 사건을 계속 다시 낸다(E1023).
 - 기록의 메서드:
   - `read(market, day) -> dict[str, int]`: 열쇠(`<kind>|<key>`)별 알린 단계 수(단계가 없는 종류는 1, 끊김은 구간 수).
   - `record(market, day, key, count, event_id, content)`: 열쇠의 수와 아직 보내지 않은 사건 하나를 함께 적는다. `count`는 1 이상, 같은 `event_id`를 두 번 적으면 `ValueError`다. `content`는 JSON으로 쓸 수 있는 값이고 저장소는 그 뜻을 모른다(1절).
@@ -1263,19 +1264,30 @@ marketdata/master_file/KR/2026/2026-12-17/
 지금 받는 실시간 자료로 알 수 있는 것과 없는 것이다(KIS 전체 문서 `H0STCNT0`, `reference/api/kis/한국투자증권_오픈API_전체문서_20261216.xlsx`).
 
 - 지수: 실전 세션의 `H0UPCNT0`로 KOSPI, KOSPI200을 받는다. 모의 세션만 있으면 지수가 없어 `INDEX_DAY_DROP`을 볼 수 없다.
-- 하한가: 실시간 체결의 원문에는 `PRDY_VRSS_SIGN`(전일 대비 부호, `4`가 하한)이 있지만, 지금의 `Trade`([Connectors 6.4](Connectors.md#64-한국투자증권-실시간-시세))는 이것을 담지 않는다. 그래서 하한가는 15.2처럼 어림하거나 넘겨받는다.
-- 거래정지: 실시간 체결의 원문에 `TRHT_YN`(거래정지 여부, 36번째 칸)이 있지만 `Trade`가 담지 않는다. 또 거래정지 동안에는 체결이 없으므로 체결로는 정지를 알기 어렵다. 그래서 지금은 `observe_halt`에 부르는 쪽이 넘기는 상태로만 알고, 그 밖에는 `SYMBOL_STALE`로 "체결 없음"을 알린다. 더 받아야 할 것은 15.8에 적었다.
+- 하한가: `Trade.change_sign`([Connectors 6.4.5](Connectors.md#645-돌려주는-값))에 전일 대비 부호가 생겼다. 감시기는 아직 이 값을 쓰지 않고, 하한가는 15.2처럼 어림하거나 넘겨받는다(`KisMarketDataSource.get_trading_status`의 `lower_limit`, [Connectors 6.1](Connectors.md#61-한국투자증권-시장-데이터)).
+- 거래정지: `listen`이 받은 `Trade.halted`(`TRHT_YN`, Connectors 6.4.5)가 `True`면 `observe_halt(symbol, at, True)`로 넘겨 `HALTED`를 낸다(보유 종목만, 하루 한 번). `None`(모름, 옛 자료)은 정상으로 보지 않지만 알리지도 않는다. 거래정지 동안에는 체결이 없으므로 체결로는 정지 직전·재개 뒤만 보인다. 그래서 장중 정지는 `SYMBOL_STALE`(체결 없음)이 알리고, 부르는 쪽이 REST 조회(`get_trading_status`의 `halted`)로 확인해 `observe_halt`에 넘기면 `HALTED`가 된다.
 
 ### 15.7 확인하지 않은 것
 
 - `IndexTick.change`(`bstp_nmix_prdy_vrss`)의 부호. 확인되면 지수도 체결처럼 전날 종가를 실시간 값에서 얻을 수 있다.
 - 하한가 어림의 반올림 방향과 ETF의 호가 단위.
 
-### 15.8 더 받아야 할 것(연결 쪽 일)
+### 15.8 연결 쪽에 더해진 것
 
-- `Trade`에 `change_sign`(`PRDY_VRSS_SIGN`, 4번째 칸)과 `trading_halted`(`TRHT_YN`)를 더한다. 앞의 것으로 하한가를 어림 없이 알고, 뒤의 것으로 정지 직전·재개 뒤의 체결에서 정지를 안다.
-- 보유 종목의 거래정지 여부와 그날 하한가를 REST로 받는 조회. 거래정지는 주식기본조회의 `tr_stop_yn`, 하한가는 국내주식기간별시세(지금 일봉에 쓰는 조회) `output1`의 `stck_llam`에 있다([발췌](../../../reference/api/kis/전체문서_국내주식시세발췌.md)). 지금 연결은 둘 다 꺼내지 않는다. 보유 종목은 수십 개 이하라 장 시작 전과 장중 몇 분마다 불러도 호출이 적다. 받으면 `observe_halt`와 `set_holdings(limit_downs=…)`로 넘긴다.
+- `Trade.change_sign`, `Trade.halted`(Connectors 6.4.5)와 REST 조회 `KisMarketDataSource.get_trading_status(instrument) -> KisTradingStatus`(`halted`, `upper_limit`, `lower_limit`)가 더해졌다(E984). 근거 자료는 [발췌](../../../reference/api/kis/전체문서_국내주식시세발췌.md)의 주식기본조회 `tr_stop_yn`과 국내주식기간별시세 `output1`의 `stck_llam`이다.
+- 감시기가 쓰는 것은 `Trade.halted`뿐이다. REST 조회는 수집 서비스가 보유 종목마다 장 시작 전과 장중 몇 분마다 불러 `observe_halt`와 `set_holdings(limit_downs=…)`로 넘긴다. 보유 종목은 수십 개 이하라 호출이 적다.
 
 ### 15.9 수집 서비스가 쓰는 법
 
-실시간 장중 수집기와 같은 프로세스에서 `RealtimeSessions`를 하나만 만들고, `watcher = IntradayWatcher(data_dir=…)`, `watcher.set_holdings(…, previous_closes=previous_closes(…))`, `watcher.set_index_closes(previous_index_closes(…))`, `sessions.add_listener(watcher.listen)`을 한 뒤, 수집기가 도는 동안 따로 `watcher.check(now)`를 주기적으로 불러 나온 사건을 텔레그램 보낼 함에 넣고 `watcher.acknowledge(사건들)`을 부른다. 같은 `event_id`가 다시 오면 보내는 쪽이 걸러도 된다. 보유 종목이 바뀌면 `set_holdings`를 다시 부른다. 보유 종목이 실시간 등록에 없으면 수집기의 `holdings`로 넘겨 등록되게 한다([13.5](#135-종목-고르기)).
+장중 수집기([13.6](#136-수집기))가 감시기를 함께 돌린다. 새 웹소켓을 열지 않고, 수집기가 받은 체결·지수·호가를 그대로 감시기에 넘긴다.
+
+- `RealtimeQuoteCollector(..., watcher=None, on_alerts=None, watch_every=timedelta(seconds=5))`. 셋 다 없으면 지금 동작 그대로다.
+  - `watcher`: [IntradayWatcher](#151-들어오는-것). 받은 사건마다(저장할 버퍼에 넣은 다음) `watcher.listen`을 부른다. 그날이 아닌 사건도 넘긴다(감시기가 날을 가린다).
+  - `on_alerts(events: tuple[WatchEvent, ...])`: 받기 루프에서 `watch_every`마다, 그리고 15시 40분에 끊기 직전에 `watcher.check(now)`를 불러 사건이 있으면 이것에 넘기고, 예외 없이 돌아오면 `watcher.acknowledge(events)`를 부른다. 텔레그램 보낼 함에 넣는 함수를 준다. `watcher` 없이 주면 `ValueError`다. `on_alerts`가 없으면 수집기는 `check`를 부르지 않는다(부르는 쪽이 따로 부른다).
+  - 감시기나 `on_alerts`가 예외를 내면 로그를 남기고 그날 기록의 오류 `watch`로 센 뒤 계속한다. 받기, 조각 쓰기, 합치기는 멈추지도 늦어지지도 않는다(넘기는 일은 저장할 값을 버퍼에 넣은 뒤에 한다). 넘기다 실패한 사건은 확인되지 않았으므로 감시기가 `resend_after` 뒤에 다시 낸다.
+- 보유 종목의 구독: 보유 종목은 [13.5](#135-종목-고르기)에서 목표·거래대금 종목보다 먼저 실전, 그다음 모의 세션에 호가·체결 두 건씩 등록된다. 그래서 따로 더할 것은 없고, 두 세션이 다 차도(약 40종목) 보유 종목이 남으면 그 종목은 체결이 오지 않아 감시기가 `SYMBOL_STALE`로 알린다. 수집기는 체결 구독이 없는 보유 종목을 로그에 남긴다. 장중 감시가 더 많은 종목을 봐야 하면 목표·거래대금 종목을 줄이는 쪽(`live_reserved`)을 먼저 쓴다.
+- 서비스가 부를 순서(하루):
+  1. 장 시작 전: `watcher = IntradayWatcher(data_dir=…)`, `watcher.set_holdings(보유, previous_closes=previous_closes(data_dir, 보유, 오늘), limit_downs=…)`, `watcher.set_index_closes(previous_index_closes(data_dir, 오늘))`. 하한가와 거래정지는 `get_trading_status`로 받아 넘길 수 있다(15.8).
+  2. `RealtimeQuoteCollector(sessions=…, data_dir=…, watcher=watcher, on_alerts=텔레그램_함에_넣기)`를 만들고 `collect_day(holdings=보유, targets=…)`를 부른다. 같은 보유 종목을 감시기와 수집기에 함께 준다.
+  3. 장중에 보유 종목이 바뀌면 `watcher.set_holdings`를 다시 부른다(구독은 그날 바꾸지 않는다).
+  4. 보내는 쪽은 같은 `event_id`가 다시 오면 걸러도 된다. 다시 켜지면 감시기가 확인되지 않은 사건을 다시 낸다(15.4).

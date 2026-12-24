@@ -7,6 +7,7 @@ import hashlib
 import json
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -128,7 +129,7 @@ class World:
             folders[name] = tmp_path / name
         if mode is not None:
             adopted = {"type": "adopted", "snapshot": {"mode": mode}, "baseline_equity": "10000000"}
-            lines = [{"type": "run_started", "run": "r0", "day": "2026-12-01"}, adopted]
+            lines = [{"type": "run_started", "at": "2026-12-01T00:00:00+00:00", "run": "r0", "day": "2026-12-01"}, adopted]
             (folders["trading"] / "journal.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
         (tmp_path / "research.json").write_text("{}")
         (tmp_path / "risk.toml").write_text("")
@@ -213,7 +214,7 @@ def test_approved_day_makes_targets_asks_and_orders(tmp_path: Path) -> None:
     preview_file = world.settings.trading_dir / "service" / "previews" / "2027-01-04.json"
     assert world.commands.calls[1] == (
         "roboframework.trading",
-        ("run", "--targets", str(world.settings.targets_dir / "2027-01-04.json"), "--dry-run", "--preview-out", str(preview_file)),
+        ("run", "--targets", str(world.settings.trading_dir / "service" / "targets" / "2027-01-04.json"), "--dry-run", "--preview-out", str(preview_file)),
     )
 
     world.answer("approved")
@@ -381,19 +382,46 @@ def test_unknown_account_mode_sends_no_confirmation(tmp_path: Path, journal: str
     assert world.texts() == ["[매매: 계좌 종류 모름] 2027-01-04 계좌 종류를 알 수 없어 승인 요청을 보내지 않고 오늘은 주문하지 않는다."]
 
 
+def test_order_uses_the_approved_copy_even_if_the_original_changes(tmp_path: Path) -> None:
+    """목표를 받을 때 계좌 폴더에 권한 600의 사본을 두고, 미리 보기와 주문은 사본을 쓴다. 원본이 바뀌어도 승인한 사본으로 주문한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#133-하루의-차례
+    """
+    world = World(tmp_path)
+    world.at(kst(DAY, 7, 30))
+    target = world.settings.targets_dir / "2027-01-04.json"
+    copy = world.settings.trading_dir / "service" / "targets" / "2027-01-04.json"
+    approved = target.read_bytes()
+    state = world.days.read(DAY)
+    assert state.targets["copy"] == str(copy)
+    assert state.targets["sha256"] == hashlib.sha256(approved).hexdigest()
+    assert copy.read_bytes() == approved and copy.stat().st_mode & 0o777 == 0o600
+
+    target.write_text('{"changed": "before the preview"}')
+    world.at(kst(DAY, 8))
+    world.answer("approved")
+    target.write_text('{"changed": "after the approval"}')
+    world.at(kst(DAY, 9, 1))
+
+    assert world.commands.names() == ["targets", "dry-run", "run"]
+    for _, args in world.commands.calls[1:]:
+        assert args[args.index("--targets") + 1] == str(copy)
+    assert copy.read_bytes() == approved
+    assert world.days.read(DAY).order["status"] == "done"
+
+
 @pytest.mark.parametrize("approval_days", [3, 0])
-def test_targets_changed_after_approval_means_no_order(tmp_path: Path, approval_days: int) -> None:
-    """목표 파일이 목표를 받은 뒤 바뀌면 승인했어도, 승인이 필요 없는 날에도 주문하지 않고 알린다.
+def test_changed_copy_means_no_order(tmp_path: Path, approval_days: int) -> None:
+    """사본이 받은 뒤 바뀌었거나 없어졌으면 승인했어도, 승인이 필요 없는 날에도 주문하지 않고 알린다.
 
     @doc: knowledge/semantic/design/Deploy.md#133-하루의-차례
     """
     world = World(tmp_path, approval_days=approval_days)
     world.at(kst(DAY, 7, 30))
-    target = world.settings.targets_dir / "2027-01-04.json"
-    assert world.days.read(DAY).targets["sha256"] == hashlib.sha256(target.read_bytes()).hexdigest()
+    copy = world.settings.trading_dir / "service" / "targets" / "2027-01-04.json"
     world.at(kst(DAY, 8))
     world.answer("approved")
-    target.write_text('{"changed": true}')
+    copy.write_text('{"changed": true}')
     world.at(kst(DAY, 9, 1))
 
     assert "run" not in world.commands.names()
@@ -401,18 +429,44 @@ def test_targets_changed_after_approval_means_no_order(tmp_path: Path, approval_
     assert world.days.read(DAY).order == {"status": "skipped", "detail": "targets changed"}
 
 
-def test_targets_changed_before_the_preview_sends_no_confirmation(tmp_path: Path) -> None:
-    """확인 요청 전에 목표 파일이 바뀌었으면 승인 요청을 보내지 않고 그날 멈춘다.
+def test_changed_copy_before_the_preview_sends_no_confirmation(tmp_path: Path) -> None:
+    """확인 요청 전에 사본이 바뀌었으면 승인 요청을 보내지 않고 그날 멈춘다. 옛 상태 파일(사본 없음)도 같다.
 
     @doc: knowledge/semantic/design/Deploy.md#133-하루의-차례
     """
     world = World(tmp_path)
     world.at(kst(DAY, 7, 30))
-    (world.settings.targets_dir / "2027-01-04.json").write_text('{"changed": true}')
+    (world.settings.trading_dir / "service" / "targets" / "2027-01-04.json").write_text('{"changed": true}')
     world.at(kst(DAY, 8))
 
     assert all(item["kind"] == "text" for item in world.outbox())
     assert world.texts() == ["[모의매매] 2027-01-04 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: 목표 파일이 목표를 받은 뒤 바뀜"]
+
+    (tmp_path / "old").mkdir()
+    old = World(tmp_path / "old", approval_days=0)
+    old.at(kst(DAY, 7, 30))
+    state = old.days.read(DAY)
+    old.days.write(replace(state, targets={k: v for k, v in state.targets.items() if k != "copy"}))
+    old.at(kst(DAY, 9, 1))
+    assert "run" not in old.commands.names()
+
+
+def test_confirmation_compares_with_the_previous_run(tmp_path: Path) -> None:
+    """주문 기록에 전날 회차가 있으면 확인 요청의 요약에 전날 대비 평가금액과 새로 사는 종목을 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    world = World(tmp_path)
+    journal = world.settings.trading_dir / "journal.jsonl"
+    state = {"type": "account_state", "at": "2026-12-31T00:01:00+00:00", "run": "r1", "state": {"equity": "9500000"}}
+    started = {"type": "run_started", "at": "2026-12-31T00:01:00+00:00", "run": "r1", "day": "2026-12-31"}
+    journal.write_text(journal.read_text() + json.dumps(started) + "\n" + json.dumps(state) + "\n")
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+
+    text = world.outbox()[-1]["text"]
+    assert "전날(2026-12-31) 대비 평가금액: +500,000원 (+5.3%)" in text
+    assert "새로 사는 종목: 1종목 (005930)" in text
 
 
 def test_holidays_and_weekends_do_nothing(tmp_path: Path) -> None:
