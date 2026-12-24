@@ -42,6 +42,8 @@ src/roboframework/backtest/
 ├── alpha_screening.py      # 알파 검사의 기간과 입력
 ├── allocation_run.py       # 여러 포트폴리오를 한 계좌에서 함께 굴리기(운용 층)
 ├── allocation_state.py     # 운용 층의 시장 상태와 놀람
+├── allocation_baselines.py # GRPO의 기준값 후보(B0~B6)
+├── allocation_diagnosis.py # 얼린 정책으로 기준값 후보를 견주는 진단
 └── group_timing.py         # GRPO 그룹 하나를 다시 돌리는 시간 재기
 ```
 
@@ -892,7 +894,7 @@ src/roboframework/backtest/
 
 [운용 층](Portfolio.md#11-운용-층)의 만드는 순서 4 가운데 backtest 몫이다(`Portfolio.md` [11.5](Portfolio.md#115-강화학습), 11.9, E723, E760). models의 [AllocationPolicy](Portfolio.md#1111-숫자-묶음과-정책의-코드)(`sample_group`, `update`, `begin_round`)와 위의 [run_allocation](#615-여러-포트폴리오를-함께-굴리기)의 결정 시점 스냅숏과 `replay`를 잇는다. [roboframework.backtest.allocation_training](../../../src/roboframework/backtest/allocation_training.py)에 있다. 정책은 PyTorch가 있어야 만들 수 있고, 이 모듈은 PyTorch 없이도 가져올 수 있다.
 
-**학습** [train_allocation](../../../src/roboframework/backtest/allocation_training.py#train_allocation)`(*, data: PastMarketData, portfolios, policy, start, end, validation_start, validation_end, rounds, seed, initial_cash, cost_model, costs=None, skip_threshold=0.005, annualization=252, rebalance_days=5, settings_days=20, risk_aversion=2, benchmark=None, market_index="KOSPI200", episode_days=120, validation_starts=5, patience=10, history=(), on_round=None, fill=OPEN_FILL) -> tuple[TrainingRound, ...]`
+**학습** [train_allocation](../../../src/roboframework/backtest/allocation_training.py#train_allocation)`(*, data: PastMarketData, portfolios, policy, start, end, validation_start, validation_end, rounds, seed, initial_cash, cost_model, costs=None, skip_threshold=0.005, annualization=252, rebalance_days=5, settings_days=20, risk_aversion=2, benchmark=None, market_index="KOSPI200", episode_days=120, validation_starts=5, patience=10, history=(), on_round=None, fill=OPEN_FILL, reward_days=None, discount=1.0, baseline="B0", premium_per_day=0.0002, cash_range=None, reward_scale=1.0) -> tuple[TrainingRound, ...]`. 뒤의 여섯은 [6.15.3](#6153-장기-보상-기준값-후보와-진단)이고 기본값이면 아래 그대로다.
 
 `fill`은 [체결 모델](#521-체결-모델)이다. `open`이 아니면 바퀴마다 씨앗을 `fill.seed`와 바퀴 번호로 새로 정해(같은 씨앗이면 같음) 에피소드를 굴리고, 그룹의 다시 돌리기도 그 씨앗을 쓴다. 바퀴마다 다른 체결 가격을 겪어 한 가격 경로에 맞춰 배우지 않게 한다. 검증은 받은 `fill` 그대로 굴린다(바퀴끼리 같은 가격으로 견줌).
 
@@ -917,6 +919,58 @@ src/roboframework/backtest/
 - 정책은 포트폴리오마다 같은 망을 쓰고 평균과 최댓값으로 묶으므로(Deep Sets, `Portfolio.md` 11.11), 셋으로 배운 정책을 다섯으로 굴려도 된다.
 - 홀드아웃은 열지 않는다. 그룹을 프로세스 여럿에 나누는 일은 이번에 하지 않는다.
 - `Portfolio.md` 11.5와 다른 점: 바퀴의 시작 날을 처음 `rebalance_days`일에서 고르던 것을 에피소드로, 일찍 멈춤을 검증 보상으로 바꿨다(E796).
+
+#### 6.15.3 장기 보상, 기준값 후보와 진단
+
+I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간을 나누고, 바퀴마다 조건을 바꿔 학습 자료를 늘리며, 시장 몫을 빼는 기준값 후보를 견주는 진단을 둔다. **기본값은 지금 동작 그대로다**(보상 기간을 주지 않으면 다음 결정 시점까지, 할인 1, 기준값 B0, 시작 금액 고정). 홀드아웃은 쓰지 않는다(E310).
+
+**이어 굴리기** [Snapshot.rollout](../../../src/roboframework/backtest/allocation_run.py#Snapshot.rollout)`(decision, *, days=None, discount=1.0, follow=None) -> Rollout`.
+
+- 결정 시점의 상태에서 `decision`을 처음 날에 적용하고 굴린다. `days`가 없으면 다음 결정 시점(`rebalance_days`거래일 뒤)까지이고 `replay`와 같다(`replay(decision)`은 `rollout(decision).reward`).
+- `days = H`이면 H거래일을 굴리되 계좌의 마지막 날(학습이면 학습 구간의 끝)을 넘지 않는다. 그 사이 결정 시점(굴리기의 처음 날부터 센 번호가 `rebalance_days`의 배수인 날, `rebalance_days`가 1이면 날마다)에는 `follow`(학습에서는 그때의 정책의 `GrpoRule`)가 정한다. `follow`가 없으면 처음 결정을 그대로 둔다.
+- 보상은 날마다 보상 `r_t`(t = 0부터)의 할인 합 `Σ γ^t r_t`(γ = `discount`, 0 초과 1 이하)다. γ가 1이면 `math.fsum`으로 더해 `replay`와 같은 값이다.
+- [Rollout](../../../src/roboframework/backtest/allocation_run.py#Rollout): `reward`, `discount`, 날마다 `days`, `rewards`, `stock_shares`(그날 시가의 매매 뒤 계좌의 종목 비중 합 `w_t`. 시가로 잰 보유 ÷ (그것 + 현금)이고, 시가가 없는 종목은 앞의 값으로 잰다. 그날의 수익률이 들지 않아 `R_{m,t}`와 함께 움직이는 치우침이 없다), `market_returns`(그날 지수 `index_close`의 수익률 `R_{m,t}`), `risk_free`(그날의 하루 무위험 수익률 `f_t`), 처음 결정의 `cash`(정책이 정한 현금 비중).
+- 계좌의 `run_days`는 이것을 위해 `follow`와 `shares`(날마다 시가의 매매 뒤 계좌의 종목 비중을 모을 목록)를 받는다. 둘 다 없으면 전과 같다.
+
+**기준값 후보** [roboframework.backtest.allocation_baselines](../../../src/roboframework/backtest/allocation_baselines.py). `w_t`, `R_{m,t}`, `f_t`, `c_t`는 날마다의 값이고, 보상 기간이 여러 날이면 같은 할인으로 더한다(E1015 뒤 리드의 지시).
+
+| 후보 | 조합 i의 어드밴티지 |
+| --- | --- |
+| `B0` | 지금 방식: `(r_i − 평균) ÷ 모표준편차`, 평균과 표준편차는 규칙 둘을 포함한 `G + 2`개로 잼, 표준편차가 0이면 모두 0([GroupOutcome.advantages](Portfolio.md#1111-숫자-묶음과-정책의-코드)와 같음) |
+| `B1` | `r_i − 평균`(표준편차로 나누지 않음) |
+| `B2` | `r_i − 자기를 뺀 G + 1개의 평균` |
+| `B3` | 보상을 `Σ γ^t (r_t − w_t·(R_{m,t} − f_t − μ̂))`로 바꾼 뒤 B0. μ̂는 하루의 시장 초과수익의 기대값 `premium_per_day`(기본 [DEFAULT_PREMIUM_PER_DAY](../../../src/roboframework/backtest/allocation_baselines.py#DEFAULT_PREMIUM_PER_DAY) = 0.0002, 한 해 약 5%) |
+| `B4_0.5`, `B4_1` | `Σ γ^t (r_t − λ·w_t·(R_{m,t} − f_t))`(λ = 0.5, 1) 뒤 B0. B3의 μ̂ = 0은 B4의 λ = 1과 같다. |
+| `B5` | `Σ γ^t (r_t − (R_{m,t} − f_t))`(모두에게서 같은 값을 뺌) 뒤 B0. 점검용이고 B0과 같아야 한다. |
+| `B6` | `Σ γ^t (r_t − w_t·(max(R_{m,t} − f_t, 0) − c_t))` 뒤 B0. `c_t`는 학습 구간의 첫날부터 t 전날까지의 `max(R_m − f, 0)`의 평균(그날 이후의 값을 쓰지 않음, 앞선 날이 없으면 0) |
+| `B6_0` | B6에서 `c_t = 0`. 진단에서만 잰다. |
+| `B3+B1`, `B4_0.5+B1`, `B4_1+B1`, `B6+B1`, `B6_0+B1` | 앞의 바꾼 보상(규칙 포함)에 B0 대신 B1(`group_mean`, 표준편차로 나누지 않음). 진단에서 잰다. 학습에서는 `baseline`과 `GrpoSettings.advantage = group_mean`을 함께 주면 같다. |
+
+- 규칙 둘의 보상도 같은 식으로 바꿔 평균과 표준편차에 넣는다.
+- B0~B2는 models가 `GroupOutcome`에 방식을 더하는 중이라(I74 → models) 그 전에는 여기서 같은 식으로 계산한다([group_advantages](../../../src/roboframework/backtest/allocation_baselines.py#group_advantages)`(rewards, rule_rewards, mode)`). 바꾼 보상은 [adjusted_reward](../../../src/roboframework/backtest/allocation_baselines.py#adjusted_reward)`(rollout, kind, *, premium_per_day, floors)`, 후보의 어드밴티지는 [baseline_advantages](../../../src/roboframework/backtest/allocation_baselines.py#baseline_advantages)`(kind, samples, rules, *, premium_per_day, floors)`, `c_t`는 [market_floors](../../../src/roboframework/backtest/allocation_baselines.py#market_floors)`(data, start, end) -> dict[date, float]`가 낸다. 후보 이름은 [BASELINES](../../../src/roboframework/backtest/allocation_baselines.py#BASELINES), 학습에 쓸 수 있는 보상 바꾸기는 [TRAINING_BASELINES](../../../src/roboframework/backtest/allocation_baselines.py#TRAINING_BASELINES)(`B0`, `B3`, `B4_0.5`, `B4_1`, `B6`)다. B1·B2는 보상을 바꾸지 않고 어드밴티지의 방식만 바꾸므로, 학습에서는 models의 `GrpoSettings.advantage`(`group_mean`, `leave_one_out`, [Portfolio.md 11.11](Portfolio.md#1111-숫자-묶음과-정책의-코드))로 고르고 보상 바꾸기(B3·B4·B6)와 함께 쓸 수 있다. 진단은 models와 같은 식을 여기서 계산한다.
+
+**학습에 더한 값**([train_allocation](#6152-grpo-학습-고리)의 인자, 기본값은 지금 동작).
+
+- `reward_days`(기본 `None`): 주면 그룹의 조합과 규칙 둘을 `rollout(days=reward_days, discount=discount, follow=GrpoRule(지금 정책))`으로 잰다. 이때 계좌는 에피소드의 날(`episode_days`)만 굴리고, 이어 굴리기는 에피소드 끝을 넘어 학습 구간 끝까지 갈 수 있다.
+- 지금 방식(`reward_days`가 `None`)의 계좌는 시세가 보이는 학습 구간 끝까지의 날을 가지므로, 실제로는 에피소드의 첫날부터 **학습 구간 끝까지** 굴린다(`episode_days`는 시작 날을 뽑는 범위와 바퀴 기록의 `end`만 정함. I74에서 확인). 옛 결과를 바꾸지 않으려고 그대로 둔다.
+- `discount`(기본 1), `baseline`(기본 `"B0"`), `premium_per_day`: 위와 같다. B0이 아니면 바꾼 보상을 `GroupOutcome`에 넘긴다(models가 B3·B4를 받는 방식, I74 → models).
+- `reward_scale`(기본 1): 그룹의 모든 보상(조합과 규칙 둘)에 곱해 `GroupOutcome`에 넘기는 수(0보다 큼). B1·B2의 어드밴티지는 보상 단위라 작으므로(하루 보상이 0.001 안팎) 학습률에 맞게 키울 때 쓴다. B0은 곱해도 어드밴티지가 같다. 바퀴 기록의 `reward`, `rule_reward`는 곱하기 전의 값이다.
+- `cash_range`(기본 `None`): `(낮은 값, 높은 값)`을 주면 바퀴마다 시작 금액을 그 범위에서 로그 균등으로 뽑아 원 단위로 내린다(씨앗과 바퀴 번호로 정해짐, 바퀴의 다른 뽑기와 따로인 난수). 시작 날과 체결 씨앗은 전부터 바퀴마다 바뀐다. backtest에는 주문 실패의 모형이 따로 없어, 실패의 씨앗은 체결 모델의 씨앗이 맡는다.
+- 같은 그룹의 조합은 같은 스냅숏에서 굴리므로 같은 금액·날·체결 씨앗을 쓴다. 검증은 늘리지 않으며(받은 시작 금액, 시작 날들), 늘린 굴림을 검증 오차의 독립된 표본으로 세지 않는다.
+
+**계좌의 상태**(I73, models의 상태 판 2, [Portfolio.md 11.1](Portfolio.md#111-받는-것)). 규칙이 정책을 가졌고(`policy` 속성) 그 `settings.state_version`이 2면, 계좌는 결정 시점마다 `AllocationInputs`의 `equity`(장 마감 계좌의 총자산), `held_cash`(계좌에 실제로 든 현금 ÷ 총자산), `unbought`(계좌의 마지막 목표의 종목 비중 합 − 실제 종목 비중, 0 아래면 0)를 채운다. 그 밖의 규칙(판 1의 정책, 단순 규칙)에는 전처럼 `None`으로 두어 입력과 결정이 그대로다. 스냅숏은 마지막 목표도 저장해 다시 돌릴 때 같은 값을 낸다.
+
+**진단** [roboframework.backtest.allocation_diagnosis](../../../src/roboframework/backtest/allocation_diagnosis.py). 정책을 얼려 두고(갱신하지 않음) 후보마다 학습 신호가 어떤지 잰다.
+
+- [plan_episodes](../../../src/roboframework/backtest/allocation_diagnosis.py#plan_episodes)`(trading_days, *, start, end, count, seed, episode_days, cash_range, initial_cash) -> tuple[EpisodePlan, ...]`: 에피소드 k(1부터)마다 `씨앗, k`로 정한 난수로 학습 구간 안의 시작 날, 시작 금액(`cash_range`가 있으면 로그 균등, 없으면 `initial_cash`), 체결 씨앗을 뽑는다. [EpisodePlan](../../../src/roboframework/backtest/allocation_diagnosis.py#EpisodePlan): `number`, `start`, `last`(에피소드의 마지막 결정 날), `cash`, `fill_seed`.
+- [diagnose_episode](../../../src/roboframework/backtest/allocation_diagnosis.py#diagnose_episode)`(*, data, portfolios, policy, plan, training_start, training_end, horizons, discount, seed, fill_kind, rebalance_days, …run_allocation의 값) -> dict`: 계좌를 `plan.start`부터 학습 구간 끝까지 만들고 정책의 가장 그럴듯한 결정으로 굴린다. `plan.last`까지의 결정 시점(`rebalance_days`마다. 1이면 날마다 정하는 학습의 신호를 잰다)마다 정책이 G개를 뽑고(씨앗은 `씨앗, k, 결정 번호`), 조합마다와 규칙 둘마다 `horizons`(기본 5, 20, 60)의 보상 기간마다 `rollout(follow=GrpoRule(정책))`을 한다. JSON으로 적을 값(`format_version`, `rebalance_days`, 결정 날마다 이름, 조합마다 `logits`와 현금 비중, 기간마다 [Rollout](#6153-장기-보상-기준값-후보와-진단)의 날마다 값과 `c_t`)을 낸다.
+- **에피소드 기록의 판** [EPISODE_VERSION](../../../src/roboframework/backtest/allocation_diagnosis.py#EPISODE_VERSION) = 2. 판 1은 `w_t`가 장 마감 비중이었다. 파일의 값이 바뀌면 판을 올리고, 요청의 ID에도 넣어 옛 파일과 한 폴더에 섞이지 않게 한다. 요약은 판이 다른 에피소드를 함께 받으면 `ValueError`다.
+- [summarize_diagnosis](../../../src/roboframework/backtest/allocation_diagnosis.py#summarize_diagnosis)`(episodes, *, premium_per_day) -> dict`: 후보마다(위 표의 모든 이름), 보상 기간마다 셋을 잰다.
+  - `snr`(경사의 신호 대 잡음): 결정마다 출력 공간의 경사 `g = (1/G) Σ A_i (z_i − z̄)`(z는 조합의 `logits`, 포트폴리오 이름과 현금마다)를 낸다. 같은 날의 결정들은 먼저 평균한다(에피소드가 같은 날을 겹쳐 보거나 늘린 굴림이 있어도 한 표본). **겹치는 보상 기간을 독립 표본으로 세지 않도록**, 날의 차례(에피소드의 결정 날과 이어 굴린 날을 모두 모은 거래일 순서)로 보상 기간 H거래일씩 묶어 묶음마다 평균한다. 이웃한 묶음은 보상 기간이 겹쳐 서로 기대므로(겹친 합이면 상관 약 1/4), 오차는 묶음 평균의 분산에 바로 이웃한 묶음끼리의 공분산을 더한 값(바틀렛 가중, 지연 1)으로 잰다. 자리마다 `|평균| ÷ √(그 값 ÷ 묶음 수)`를 내고 그 가운데값이다. 묶음이 [LEAST_BLOCKS](../../../src/roboframework/backtest/allocation_diagnosis.py#LEAST_BLOCKS)(4)보다 적은 자리는 빼고, 모두 빠지면 `None`이다. 신호가 없으면 결정 주기와 보상 기간에 관계없이 `|t|`의 가운데값(약 0.67) 근처다(고치기 전에는 겹침을 세지 않아 √(H ÷ 결정 주기)만큼 커졌다). 망의 숫자에 대한 경사가 아니라 정책의 평균이 움직일 쪽의 경사다(models에 경사를 내는 공개 함수가 없어서, 잠정).
+  - `market_sign_share`: 조합마다 `A_i`의 부호가 `(w_i − w̄)·M`(w는 1 − 현금 비중, M은 기간의 `Σ γ^t (R_{m,t} − f_t)`)의 부호와 같은 비율(둘 다 0이 아닌 것만). 1에 가까우면 어드밴티지가 시장의 오르내림을 따른다.
+  - `flips`: 보상 기간의 쌍(예: `5-20`)마다 같은 조합의 어드밴티지 부호가 바뀐 비율(둘 다 0이 아닌 것만).
+  - `episode_version`, `rebalance_days`(에피소드들의 결정 주기 목록), `decision_count`, `day_count`도 낸다.
+- 같은 씨앗과 계획이면 같은 결과다. 에피소드는 서로 따로이므로 어느 프로세스에서 돌려도 같다(나누기와 이어 가기는 [Experiments.md 5.5](Experiments.md#55-운용-시도)).
 
 ## 7. 홀드아웃 잠금
 
@@ -1017,7 +1071,8 @@ src/roboframework/backtest/
 | [backtest/test_index_closes](../../../tests/unit/roboframework/backtest/test_index_closes.py) | 지수 종가: 마지막 날까지만 주고 그 뒤는 원본을 부르지 않음, 워크포워드의 학습과 예측이 잠긴 기간의 종가를 읽지 않고 그것을 바꿔도 결과가 같음, 지수를 쓰지 않는 실험은 지수를 묻지 않음, 알파 검사, 없는 지수, 저장소의 확인 |
 | [backtest/test_history](../../../tests/unit/roboframework/backtest/test_history.py) | [4.3](#43-pastmarketdata)의 `QuoteHistory`: Rust 확장 모듈과 대체 구현에서 거래정지·분할·상장 전과 폐지 뒤가 섞인 시세의 어느 구간이든 날마다 `Decimal`로 다시 만든 자료와 같음, 날마다 한 번만 읽음, 같은 구간의 거래일이면 맞춘 결과를 다시 계산하지 않고 그 값이 같음, 워크포워드에서 다시 맞추는 일이 없음 |
 | [backtest/test_allocation_training](../../../tests/unit/roboframework/backtest/test_allocation_training.py) | [6.15.2 GRPO 학습 고리](#6152-grpo-학습-고리): 검증으로 멈춤과 최선 바퀴, 바퀴의 기록 읽고 쓰기(씨앗이 없는 기록은 거부), 틀린 인자. PyTorch가 있으면 [allocation_training_cases](../../../tests/unit/roboframework/backtest/allocation_training_cases.py)를 새 프로세스에서 돌린다 |
-| [backtest/allocation_training_cases](../../../tests/unit/roboframework/backtest/allocation_training_cases.py) | [6.15.2 GRPO 학습 고리](#6152-grpo-학습-고리)(PyTorch, 새 프로세스): 바퀴가 돌고 바퀴마다 부름을 받음, 같은 씨앗이면 같은 결과, 저장한 정책과 바퀴로 이어 감, 다른 씨앗의 바퀴는 이어 가지 않음, 에피소드가 학습 구간 안의 `episode_days`일이고 같은 씨앗이면 같음, 검증이 나빠지는 바퀴에서 최선이 그대로 남음, 셋으로 배운 정책을 다섯으로 굴림, 포트폴리오가 둘이면 모든 바퀴에 둘 다 들고 셋이면 둘 이상·하나면 그 하나, 오르는·내리는·현금만 두는 포트폴리오 셋의 가짜 시세에서 학습 구간 뒤의 보상이 처음 정책보다 큼(셋을 쓰는 까닭: 둘이면 바퀴의 절반쯤 하나만 뽑혀 배우는 것이 흔들림), 바퀴 수가 1보다 작으면 거부 |
+| [backtest/test_allocation_baselines](../../../tests/unit/roboframework/backtest/test_allocation_baselines.py) | [6.15.3](#6153-장기-보상-기준값-후보와-진단)의 이어 굴리기와 기준값 후보: 할인 합이 날마다 보상으로 손으로 계산한 것과 같음, 보상 기간이 없으면 `replay`와 같음, 계좌의 마지막 날에서 멈춤, 다음 결정 시점부터 `follow`가 정함, 날마다의 종목 비중·지수 수익률·무위험, B0·B1·B2와 B3·B4·B5·B6·B6_0을 손으로 계산한 값, 지수 상수를 모두에게서 뺀 B5가 B0과 같음, `c_t`가 그날 뒤의 지수를 보지 않음, 내리는 지수에 하루 1.5%의 초과수익을 심은 가짜 시세에서 B4(λ=1)가 그 초과수익을 찾고 B0은 지수에 끌림, `w_t`가 시가의 매매 뒤 비중(첫날 0.5, 그 뒤는 전날 장 마감의 비중), `+B1` 짝이 바꾼 보상의 B1과 같음, 겹친 보상 기간의 신호 없는 난수에서 `snr`이 결정 주기 1·5와 보상 기간 5·20·60에 관계없이 약 0.7, 심은 신호는 큼, 같은 날을 두 번 넣어도 같음, 묶음이 모자라면 `None`, 상태 판 2의 정책일 때만 계좌 금액·실제 현금 비중·못 산 비중을 채우고(판 1과 단순 규칙은 `None`) 돈이 모자라 못 산 몫이 `unbought`에 듦, 스냅숏이 결정 시점의 값을 그대로 냄 |
+| [backtest/allocation_training_cases](../../../tests/unit/roboframework/backtest/allocation_training_cases.py) | [6.15.2 GRPO 학습 고리](#6152-grpo-학습-고리)(PyTorch, 새 프로세스): [6.15.3](#6153-장기-보상-기준값-후보와-진단)의 기본값이면 옛 학습과 같은 바퀴와 정책, 지금 방식이 에피소드의 첫날부터 학습 구간 끝까지 굴림, 장기 보상·할인·기준값·시작 금액이 있어도 같은 씨앗이면 같고 에피소드의 날만 굴림, 시작 금액의 로그 균등 뽑기, `group_mean`·`leave_one_out`에서 `reward_scale`이 학습을 바꿈, 상태 판 2의 정책이 같은 씨앗이면 같게 배움, 틀린 값 거부, 진단의 에피소드 계획과 같은 씨앗이면 같은 기록, 에피소드 기록의 판과 결정 주기(날마다 결정 포함), 판이 다른 에피소드를 섞으면 거부, 얼린 정책이 바뀌지 않음, 이어 굴리기가 학습 구간 끝을 넘지 않음, 요약에서 B5가 B0과 같음; 바퀴가 돌고 바퀴마다 부름을 받음, 같은 씨앗이면 같은 결과, 저장한 정책과 바퀴로 이어 감, 다른 씨앗의 바퀴는 이어 가지 않음, 에피소드가 학습 구간 안의 `episode_days`일이고 같은 씨앗이면 같음, 검증이 나빠지는 바퀴에서 최선이 그대로 남음, 셋으로 배운 정책을 다섯으로 굴림, 포트폴리오가 둘이면 모든 바퀴에 둘 다 들고 셋이면 둘 이상·하나면 그 하나, 오르는·내리는·현금만 두는 포트폴리오 셋의 가짜 시세에서 학습 구간 뒤의 보상이 처음 정책보다 큼(셋을 쓰는 까닭: 둘이면 바퀴의 절반쯤 하나만 뽑혀 배우는 것이 흔들림), 바퀴 수가 1보다 작으면 거부 |
 | [backtest/test_allocation_run](../../../tests/unit/roboframework/backtest/test_allocation_run.py) | [6.15 여러 포트폴리오를 함께 굴리기](#615-여러-포트폴리오를-함께-굴리기): 반대 매매를 지우고 아낀 비용, 포트폴리오 하나에 모두 맡기면 그 백테스트와 같음, 사이의 날에 움직이는 비중과 5일마다의 결정과 규칙이 받는 입력, 20일에 한 번만 바뀌는 하이퍼파라미터와 `settings_locked_days`, 틀린 규칙과 결정과 하이퍼파라미터, 배우지 않은 날의 줄만 쓰는 명세 역사, 같은 결정을 다시 돌리면 같은 보상이고 원래 결과는 그대로, 단순한 규칙 둘로 예측 상위·저변동성·시장 전체를 함께 굴리고 입력에 시장 상태와 놀람이 듦, 시간 재기, 체결 모델이 모든 계좌와 다시 돌리기에 닿음, 한국투자증권 비용 모델이 계좌와 모든 포트폴리오에 날마다 닿음, 결정하는 날의 목표가 `run_allocation`의 결정·줄과 같고 다음 날 시세 없이 나옴(결정 시점인 날과 아닌 날) |
 | [backtest/test_portfolio_cache](../../../tests/unit/roboframework/backtest/test_portfolio_cache.py) | [8. 계산 정밀도](#8-계산-정밀도)의 모의 계좌의 평가 캐시: 매매, 배율, 가격 표시, 현금, 사전을 통째로 바꿈 뒤에 캐시가 없을 때와 28자리·60자리 문맥마다 `as_tuple()`까지 같음, 같은 상태에서는 다시 세지 않음, 돌려준 비중을 고쳐도 캐시가 그대로 |
 | [backtest/test_allocation_state](../../../tests/unit/roboframework/backtest/test_allocation_state.py) | [6.15.1 시장 상태와 놀람](#6151-시장-상태와-놀람): 손으로 계산한 지수 변동성과 추세, 두 종목의 평균 상관이 두 종목의 상관과 같음, 분할을 건넌 수익률, 그날 뒤를 바꿔도 같음, 모르면 None, 손으로 계산한 놀람 |

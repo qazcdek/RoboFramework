@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Backtest.md#10-테스트
 """
 
+import math
 from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
@@ -11,13 +12,18 @@ import pytest
 
 from roboframework.allocation import ZeroCostModel
 from roboframework.backtest import (
+    BASELINES,
+    EPISODE_VERSION,
     PastMarketData,
     PortfolioSpec,
     TrainingRound,
     best_round,
+    diagnose_episode,
     estimate_rewards,
+    plan_episodes,
     run_allocation,
     should_stop,
+    summarize_diagnosis,
     train_allocation,
 )
 from roboframework.market import AssetClass, Instrument, Market
@@ -254,3 +260,149 @@ class TestChoosing:
         # 둘씩 같은 포트폴리오는 같은 입력이라 같은 몫을 받는다(Deep Sets는 순서와 이름을 보지 않음).
         last = result.decisions[-1].decision.weights
         assert abs(float(last["up"]) - float(last["up_too"])) < 1e-9
+
+
+class TestLongReward:
+    """장기 보상과 학습 자료 늘리기: 기본값은 그대로, 같은 씨앗이면 같음, 에피소드만 굴림, 시작 금액 뽑기, 틀린 값.
+
+    @doc: knowledge/semantic/design/Backtest.md#6153-장기-보상-기준값-후보와-진단
+    """
+
+    def test_defaults_keep_the_old_training(self, market_data: Callable, strategy: Callable) -> None:
+        data, specs = _world(market_data, strategy)
+        old, explicit = _policy(), _policy()
+        rounds = _train(data, specs, old, episode_days=20, rounds=2)
+        same = _train(
+            data, specs, explicit, episode_days=20, rounds=2, reward_days=None, discount=1.0, baseline="B0",
+            cash_range=None,
+        )  # fmt: skip
+        assert _without_time(same) == _without_time(rounds)
+        assert explicit.to_files() == old.to_files()
+        # 지금 방식은 에피소드의 첫날부터 학습 구간 끝까지 굴린다(5일마다 결정).
+        for item in rounds:
+            assert item.decision_count == math.ceil((TRAINING_END - data.days.index(item.start) + 1) / 5)
+
+    def test_long_rewards_repeat_and_stay_in_the_episode(self, market_data: Callable, strategy: Callable) -> None:
+        data, specs = _world(market_data, strategy)
+        options = {
+            "episode_days": 20, "rounds": 2, "reward_days": 20, "discount": 0.95, "baseline": "B4_1",
+            "cash_range": (Decimal(5_000_000), Decimal(100_000_000)),
+        }  # fmt: skip
+        first, second = _policy(), _policy()
+        rounds = _train(data, specs, first, **options)
+        assert _without_time(_train(data, specs, second, **options)) == _without_time(rounds)
+        assert first.to_files() == second.to_files()
+        # 장기 보상은 에피소드의 20거래일만 굴린다(5일마다 결정하니 넷).
+        assert all(item.decision_count == 4 for item in rounds)
+        for baseline in ("B0", "B3", "B4_0.5", "B6"):
+            assert len(_train(data, specs, _policy(), **(options | {"baseline": baseline, "rounds": 1}))) == 1
+        plain = _train(data, specs, _policy(), **(options | {"baseline": "B0", "rounds": 1}))
+        assert plain[0].reward == plain[0].reward
+
+    def test_advantage_modes_scale_and_state_version_two(self, market_data: Callable, strategy: Callable) -> None:
+        data, specs = _world(market_data, strategy)
+        options = {"episode_days": 20, "rounds": 1, "cash_range": (Decimal(5_000_000), Decimal(100_000_000))}
+        for mode in ("group_mean", "leave_one_out"):
+            small, large = _policy(advantage=mode), _policy(advantage=mode)
+            _train(data, specs, small, **options)
+            _train(data, specs, large, **options, reward_scale=1000.0)
+            # 보상 단위의 어드밴티지는 곱한 수만큼 커져 다르게 배운다.
+            assert small.to_files() != large.to_files()
+        # 상태 판 2의 정책은 계좌 금액, 실제 현금 비중, 못 산 비중을 받아 배우고, 같은 씨앗이면 같다.
+        first, second = _policy(state_version=2), _policy(state_version=2)
+        rounds = _train(data, specs, first, **options, reward_days=10)
+        assert _without_time(_train(data, specs, second, **options, reward_days=10)) == _without_time(rounds)
+        assert first.to_files() == second.to_files()
+        with pytest.raises(ValueError, match="reward_scale"):
+            _train(data, specs, _policy(), reward_scale=0)
+
+    def test_starting_cash_is_drawn_log_uniformly(self) -> None:
+        from roboframework.backtest.allocation_training import _draw_cash, _seed
+
+        low, high = Decimal(5_000_000), Decimal(100_000_000)
+        drawn = [_draw_cash((low, high), _seed(7, "cash", number)) for number in range(1, 201)]
+        assert all(low <= value <= high and value == value.to_integral_value() for value in drawn)
+        assert drawn == [_draw_cash((low, high), _seed(7, "cash", number)) for number in range(1, 201)]
+        # 로그 균등이면 기하 평균(약 2,236만 원) 아래와 위가 반쯤씩이다.
+        below = sum(value < Decimal(22_360_680) for value in drawn)
+        assert 70 < below < 130
+        assert _draw_cash((low, low), 1) == low
+
+    def test_wrong_values_are_refused(self, market_data: Callable, strategy: Callable) -> None:
+        data, specs = _world(market_data, strategy)
+        for changes, message in (
+            ({"reward_days": 0}, "reward_days"),
+            ({"discount": 0}, "discount"),
+            ({"discount": 1.5}, "discount"),
+            ({"baseline": "B5"}, "baseline"),
+            ({"cash_range": (Decimal(10), Decimal(5))}, "cash_range"),
+        ):
+            with pytest.raises(ValueError, match=message):
+                _train(data, specs, _policy(), **changes)
+
+
+class TestDiagnosis:
+    """진단: 에피소드 계획, 같은 씨앗이면 같음, 학습 구간 끝에서 멈춤, 정책은 그대로, 요약, B5와 B0이 같음.
+
+    @doc: knowledge/semantic/design/Backtest.md#6153-장기-보상-기준값-후보와-진단
+    """
+
+    def _episode(self, data: object, specs: list, policy: AllocationPolicy, plan: object, period: int = 5) -> dict:
+        return diagnose_episode(
+            data=PastMarketData(data, data.days[VALIDATION[1]]), portfolios=specs, policy=policy, plan=plan,
+            training_start=data.days[1], training_end=data.days[TRAINING_END], cost_model=ZeroCostModel(),
+            horizons=(5, 20), discount=0.95, seed=3, market_index=None, rebalance_days=period,
+        )  # fmt: skip
+
+    def test_plans_episodes_and_summary(self, market_data: Callable, strategy: Callable) -> None:
+        data, specs = _world(market_data, strategy)
+        arguments = {
+            "start": data.days[1], "end": data.days[TRAINING_END], "count": 3, "seed": 3, "episode_days": 15,
+            "cash_range": (Decimal(5_000_000), Decimal(100_000_000)), "initial_cash": Decimal(10**8),
+        }  # fmt: skip
+        plans = plan_episodes(data.days, **arguments)
+        assert plans == plan_episodes(data.days, **arguments)
+        assert [plan.number for plan in plans] == [1, 2, 3]
+        for plan in plans:
+            first, last = data.days.index(plan.start), data.days.index(plan.last)
+            assert 1 <= first and last <= TRAINING_END and last - first == 14
+        policy = _policy()
+        before = policy.to_files()
+        found = self._episode(data, specs, policy, plans[0])
+        # 정책은 얼려 두므로 바뀌지 않고, 같은 씨앗이면 같은 기록이다.
+        assert policy.to_files() == before
+        assert found == self._episode(data, specs, _policy(), plans[0])
+        assert found["points"] and len(found["points"][0]["samples"]) == 4 and len(found["points"][0]["rules"]) == 2
+        end = data.days[TRAINING_END].isoformat()
+        for point in found["points"]:
+            assert point["day"] <= _plan_last(plans[0])
+            for item in [*point["samples"], *point["rules"]]:
+                for rolled in item["rollouts"].values():
+                    # 학습 구간의 끝을 넘지 않는다.
+                    assert rolled["days"][-1] <= end and len(rolled["floors"]) == len(rolled["days"])
+        assert (found["format_version"], found["rebalance_days"]) == (EPISODE_VERSION, 5)
+        # 결정 주기를 받아 날마다 결정하는 학습의 신호도 잰다.
+        daily = self._episode(data, specs, _policy(), plans[0], period=1)
+        # 계좌의 첫 결정은 시작 날 앞의 거래일 장 마감이라, 15거래일 에피소드면 날마다 16번 정한다.
+        assert daily["rebalance_days"] == 1 and len(daily["points"]) == 16
+        episodes = [self._episode(data, specs, _policy(), plan) for plan in plans]
+        with pytest.raises(ValueError, match="versions"):
+            summarize_diagnosis([*episodes, {**episodes[0], "format_version": 1}])
+        summary = summarize_diagnosis(episodes)
+        assert (summary["episode_version"], summary["rebalance_days"]) == (EPISODE_VERSION, [5])
+        assert set(summary["baselines"]) == set(BASELINES)
+        assert summary["decision_count"] == sum(len(item["points"]) for item in episodes)
+        b0, b5 = summary["baselines"]["B0"], summary["baselines"]["B5"]
+        assert set(b0["horizons"]) == {"5", "20"} and set(b0["flips"]) == {"5-20"}
+        # 지수 상수를 모두에게서 빼면 B0과 같다.
+        assert b5["flips"] == b0["flips"]
+        for horizon in ("5", "20"):
+            one, other = b0["horizons"][horizon]["snr"], b5["horizons"][horizon]["snr"]
+            # 짧은 가짜 시세에서는 묶음이 모자라 None일 수 있다. 그래도 둘은 같다.
+            assert (one is None and other is None) or other == pytest.approx(one, rel=1e-6)
+            assert b5["horizons"][horizon]["market_sign_share"] == b0["horizons"][horizon]["market_sign_share"]
+
+
+def _plan_last(plan: object) -> str:
+    """에피소드의 마지막 결정 날의 글."""
+    return plan.last.isoformat()  # type: ignore[attr-defined]

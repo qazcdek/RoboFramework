@@ -126,6 +126,7 @@ def run_grpo_trial(
             history=history,
             on_round=save,
             fill=fills[0],
+            **setting.long_reward(),
             **common,
         )
         rules: dict[str, AllocationRule] = {

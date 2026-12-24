@@ -26,6 +26,7 @@ src/roboframework/experiments/
 ├── allocation.py       # 운용 설정 파일과 운용 시도의 이름, 깎은 평균
 ├── targets.py          # 모의 매매에 줄 그날의 목표 비중
 ├── live_allocation.py  # 그날 목표를 3층 운용 정책으로 정하는 계산
+├── allocation_diagnosis.py # GRPO 기준값 진단을 나눠 돌리고 이어 가기
 ├── runner.py     # 새 프로세스에서 실험 하나 돌리기
 └── cli.py        # 명령줄
 ```
@@ -327,6 +328,31 @@ src/roboframework/experiments/
 
 - 수는 `Decimal`의 정규형으로 적고, 정수여야 하는 값(`group_size`, `steps`, `hidden`, `rounds`, `episode_days`, `validation_days`, `validation_starts`, `patience`, `folds`, 뒤의 다섯은 1 이상)이 정수가 아니거나 models의 검사를 어기면 `ValueError`다. 모두 ID에 든다. 씨앗(`seed`, `null`이면 0)은 들지 않는다.
 
+**장기 보상과 학습 자료 늘리기**(I74, [Backtest.md 6.15.3](Backtest.md#6153-장기-보상-기준값-후보와-진단)). `grpo`는 다음 값도 받는다. **기본값과 같으면 `values`에 적지 않는다.** 그래서 이 값을 쓰지 않는 옛 설정(운용 시도 3 등)의 내용과 `id`는 그대로이고, 기본값으로는 지금 학습과 똑같다.
+
+| 키 | 기본값 | 뜻 |
+| --- | --- | --- |
+| `reward_days` | `"0"` | 보상 기간 H(거래일, 0 이상의 정수). 0이면 다음 결정 시점까지(지금 방식). 1 이상이면 조합마다 정한 뒤 그때의 정책으로 결정 시점마다 정하며 H거래일 이어 굴린다(학습 구간 끝을 넘지 않음). 날마다 정하려면 `rebalance_days`를 1로 둔다. |
+| `discount` | `"1"` | 날마다의 할인 γ(0 초과 1 이하) |
+| `baseline` | `"B0"` | 기준값 후보([TRAINING_BASELINES](Backtest.md#6153-장기-보상-기준값-후보와-진단): `B0`, `B3`, `B4_0.5`, `B4_1`, `B6`) |
+| `premium_per_day` | `"0.0002"` | B3의 μ̂(하루) |
+| `cash_low`, `cash_high` | `"0"`, `"0"` | 둘 다 0이 아니면 바퀴마다 시작 금액을 그 사이에서 로그 균등으로 뽑는다(0 < 낮은 값 ≤ 높은 값, 원) |
+| `reward_scale` | `"1"` | 그룹의 모든 보상에 곱하는 수(0보다 큼). B1·B2(`advantage`가 `group_mean`, `leave_one_out`)는 어드밴티지가 보상 단위라 작으므로 이 값으로 키운다. 시도 설정에 적혀 남는다. |
+| `advantage` | `"group_std"` | 어드밴티지의 방식(`group_std` B0, `group_mean` B1, `leave_one_out` B2). models의 `GrpoSettings.advantage`로 넘긴다. |
+| `state_version` | `"1"` | 정책 입력의 상태 판(1, 2). models의 `GrpoSettings.state_version`으로 넘긴다. 2면 계좌가 계좌 금액, 실제 현금 비중, 못 산 비중을 채운다([Backtest.md 6.15.3](Backtest.md#6153-장기-보상-기준값-후보와-진단)). |
+
+- [run_grpo_trial](../../../src/roboframework/experiments/grpo.py#run_grpo_trial)이 `reward_scale`부터 `cash_high`까지를 [train_allocation](Backtest.md#6152-grpo-학습-고리)의 `reward_scale`, `reward_days`, `discount`, `baseline`, `premium_per_day`, `cash_range`로 넘긴다. `training_counts()`와 따로 [AllocationSetting.long_reward](../../../src/roboframework/experiments/allocation.py#AllocationSetting.long_reward)`()`가 이 여섯을 파이썬 값(`dict`)으로 낸다. `advantage`와 `state_version`은 `grpo_settings()`가 `GrpoSettings`에 넣으므로 정책 파일에도 남고, 정책을 읽을 때(`load_policy`) 설정과 같은지 견준다. 기본값이면 `GrpoSettings`도 전과 같아 운용 시도 3의 정책과 결정이 그대로다.
+- 학습은 오래 걸리므로 리드가 커밋된 코드의 사본으로 뒤에서 돌린다. 학습의 씨앗을 여러 개 돌리려면 씨앗만 다른 설정으로 운용 시도를 따로 돌리되(씨앗은 ID에 들지 않으므로 다른 기록 폴더에), 프로세스마다 하나씩 띄운다. 한 시도 안의 바퀴는 정책을 차례로 갱신하므로 나누지 않는다.
+
+**기준값 진단**(I74). [run_diagnosis](../../../src/roboframework/experiments/allocation_diagnosis.py#run_diagnosis)`(*, allocations, journal, settings, load_data, request, folder, workers=1, clock=None) -> dict`는 GRPO 운용 시도의 정책을 얼려 두고 [진단](Backtest.md#6153-장기-보상-기준값-후보와-진단)을 돈다. **운용 시도로 세지 않고**(운용 시도 기록에 적지 않음) 돌린 사실은 진단 폴더에 남긴다.
+
+- [DiagnosisRequest](../../../src/roboframework/experiments/allocation_diagnosis.py#DiagnosisRequest)`(*, trial, episodes=8, horizons=(5, 20, 60), discount=1.0, premium_per_day=0.0002, cash_low=None, cash_high=None, episode_days=120, seed=0, rebalance_days=None)`. `rebalance_days`는 진단의 결정 주기이고 없으면 운용 설정의 값이다(1이면 날마다 정하는 학습의 신호를 잰다). `id`는 내용과 [에피소드 기록의 판](Backtest.md#6153-장기-보상-기준값-후보와-진단)의 SHA-256이라, 판이 바뀌면 다른 폴더에 쓴다.
+- 정책은 [choose_policy](#561-3층-운용-정책으로-정하기)로 고른다(마지막 구간). 예측은 그 운용 시도가 빌려 온 예측 시도의 저장된 예측과 학습 마지막 날이고, 포트폴리오는 운용 설정의 것이다([make_allocation_specs](#55-운용-시도)). `settings`는 **그 운용 시도를 돌린 연구 설정**이어야 한다(`id`가 시도의 `settings_id`와 다르면 `ValueError`). 기간은 정책을 고른 구간의 학습 구간(결과의 `folds[…].training`)이고 시세는 그 끝까지만 본다. 홀드아웃과 검증·시험 구간은 보지 않는다(E310).
+- **폴더** `<folder>/<요청 id 앞 12자>/`: `run.json`(요청, 운용 시도 번호, 정책의 구간과 지문, 시작 시각, 끝나면 끝난 시각), `episodes/<k>.json`(에피소드마다 [diagnose_episode](Backtest.md#6153-장기-보상-기준값-후보와-진단)의 값, 다 쓴 뒤 바꿔 넣음), `summary.json`([summarize_diagnosis](Backtest.md#6153-장기-보상-기준값-후보와-진단)의 값). 기본 `folder`는 `<기록 폴더>/../diagnoses`다.
+- **나누기와 이어 가기.** 아직 파일이 없는 에피소드를 번호 순서로 `workers`개의 새 프로세스(`spawn`)에 돌려 가며(번호를 프로세스 수로 나눈 나머지) 나눈다. 프로세스마다 시세를 열고 정책을 읽는다. 에피소드는 서로 따로이고 씨앗이 번호로 정해지므로 결과는 프로세스 수와 관계없이 같다. 끊기면 같은 요청으로 다시 부르면 파일이 있는 에피소드는 건너뛴다. 요약은 모든 에피소드 파일을 번호 순서로 읽어 만든다. 프로세스가 실패하면 그 오류를 담은 `ValueError`이고 이미 쓴 에피소드는 남는다.
+- **요약만 다시.** [summarize_folder](../../../src/roboframework/experiments/allocation_diagnosis.py#summarize_folder)`(folder, *, premium_per_day=None) -> dict`가 진단 폴더 하나(`<folder>/<요청 id 앞 12자>/`)의 에피소드 파일만 읽어 지금의 요약을 다시 계산한다(시세와 정책은 읽지 않고, 파일도 쓰지 않음). μ̂는 없으면 `run.json`의 값이다. 판 1의 폴더도 읽지만 그때의 `w_t`는 장 마감 비중이고, 요약의 `episode_version`이 1로 나온다.
+
+
 **운용 시도.** [AllocationTrial](../../../src/roboframework/experiments/allocation.py#AllocationTrial)`(*, number, experiment_id, setting, rules_version=PORTFOLIO_RULES_VERSION)`은 예측을 빌려 온 시도의 번호와 실험 ID, 운용 설정, 2층 규칙의 판이다. `id`는 실험 ID와 설정의 `id`, 규칙의 판으로 계산하고 번호는 보지 않는다. 판을 넣는 법과 옛 기록(판 1)은 [5.3](#53-전략-견주기)의 전략 시도와 같다. 기록의 `experiment` 칸에는 `{"format": "roboframework.allocation-trial", "format_version": 1, "predictions": {"number", "experiment_id"}, "setting": <운용 설정>, "rules_version": <판>}`로 적는다. `allocations`는 시도마다 `rules_version`을 보인다(옛 기록은 1). 끝나지 않은 GRPO 시도는 ID가 같을 때만 찾으므로 **같은 판일 때만** 이어 간다. `Attempt.is_allocation_trial`이 이것을 가린다.
 
 **기록과 세는 법**
@@ -501,6 +527,8 @@ python -m roboframework.experiments allocate <시도 번호> <운용 설정 파�
 python -m roboframework.experiments allocations --journal-dir <기록 폴더> --settings <연구 설정 파일> [--allocation-dir <운용 시도 기록 폴더>]
 python -m roboframework.experiments homework plan|run|summary|review|accept [<판>] --journal-dir <기록 폴더> --settings <연구 설정 파일> [--data-dir <시세 폴더>] [--plan-file <계획 파일>] [--week <ISO 주나 예약 회차>]
 python -m roboframework.experiments ranking --journal-dir <기록 폴더> --settings <연구 설정 파일>
+python -m roboframework.experiments diagnose-allocation <운용 시도 번호> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <그 운용 시도의 연구 설정 파일> [--allocation-dir <운용 시도 기록 폴더>] [--diagnosis-dir <진단 폴더>] [--episodes 8] [--horizons 5,20,60] [--discount 1] [--premium-per-day 0.0002] [--cash-range <낮은 값>:<높은 값>] [--episode-days 120] [--seed 0] [--workers 1] [--rebalance-days <결정 주기>]
+python -m roboframework.experiments summarize-diagnosis <진단 폴더> [--premium-per-day <μ̂>]
 python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> [--attempt <시도 번호>] [--close <YYYY-MM-DD>] [--targets-dir <목표 폴더>] [--allocation <운용 시도 번호>] [--allocation-dir <운용 시도 기록 폴더>] [--roll-start <YYYY-MM-DD>] [--retrain-days <거래일>] [--models-dir <모델 폴더>]
 ```
 
@@ -516,6 +544,7 @@ python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시�
 - `screenings`는 번호가 없으면 M, 약한 알파 풀(`pool`)과 검사마다 `number`, `status`, `quarter`, `candidate_count`, `reference_count`(비교용 알파의 수), `uncomputed_references`(판정한 검사에서 계산할 수 없던 비교용 알파의 이름, 판정하지 않았으면 `null`), `reason`을, 번호가 있으면 그 검사를 `screen`과 같은 모양으로 출력한다.
 - `run`의 출력에는 `screening`(`tested_count`, `unscreened`, `explored`)이 더 있다.
 - `allocate`는 시도 하나의 예측으로 [운용 시도](#55-운용-시도)를 돌리고 시도를 출력한다. 출력에는 운용 시도 수(`allocation_count`, N)와 지금의 N으로 깎은 `reward`·`net_return`(`deflated`)이 더 있다. `allocations`는 N과 시도마다 `number`, `status`, `rule`, `rules_version`, 예측의 `experiment_id`, `reward`와 `net_return`(`mean`, `error`, `deflated`)을 출력한다. 둘 다 `--allocation-dir`(기본 `<기록 폴더>/../allocations`)을 받는다. 실패하면 `allocate`는 1, 견줄 수 없는 시도나 틀린 설정 파일이면 2이고 시도로 세지 않는다.
+- `diagnose-allocation`은 GRPO 운용 시도의 정책으로 [기준값 진단](#55-운용-시도)을 돌리고(이어 가며) 요약을 출력한다. 시도로 세지 않는다. 틀린 인자나 쓸 수 없는 운용 시도·연구 설정이면 2, 정책을 쓸 수 없으면 4다. `summarize-diagnosis`는 진단 폴더의 에피소드 파일로 요약만 다시 계산해 출력한다(기록 폴더와 연구 설정이 필요 없음, 읽을 수 없으면 2).
 - `homework`는 [자기개선 숙제](ExperimentsHomework.md#11-역할-나누기)의 계획, 실행, 요약, 점검, 확인이다.
 - `ranking`은 지금 분기의 순위, M(`screening_tested_count`), 시도마다 검사하지 않은 통계량(`unscreened`)과 탐색으로 고른 통계량(`explored`), 시도마다 예측의 크기를 맞췄는지(`is_calibrated`)와 합친 시도의 번호(`members`), 시도 횟수, 우연의 기준과 넘었는지, 시도마다 쓴 장치와 장치가 섞였는지(`devices_differ`), 전략 시도의 규칙의 판(`rules_version`)을 JSON으로 출력한다.
 - `targets`는 [그날의 목표 비중](#56-그날의-목표-비중)을 만들어(이미 있으면 읽어) 파일의 내용을 출력한다. `--date`는 주문할 날, `--attempt`는 쓸 시도(없으면 순위 1위), `--close`는 결정하는 날(없으면 `--date` 앞의 마지막 KOSPI 종가의 날), `--targets-dir`의 기본은 `<기록 폴더>/../targets`다. 목표를 내지 않으면 `{"targets": null, "reason", "message"}`를 출력하고 시세가 갱신되지 않았으면(`stale_calendar`, `stale_quotes`) 3, 쓸 시도가 없거나 다시 돌릴 수 없으면(`no_attempt`, `cannot_rerun`, `failed`) 4로 끝난다. 인자가 틀리거나 그날 파일과 다른 연구 설정, `--attempt`, `--close`면 2다. 어느 경우에도 시도로 세지 않는다.
@@ -570,6 +599,7 @@ python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시�
 | [experiments/test_screening](../../../tests/unit/roboframework/experiments/test_screening.py) | [5.4 알파 검사](#54-알파-검사): 비교용 알파의 정의와 기록, 다른 검사에서 풀에 든 알파와 값이 같은 후보가 풀에 들지 않음, 비교용 알파가 M에 들지 않음, 계산할 수 없는 비교용 알파가 기록과 출력에 남고 후보는 풀에 듦, references가 없는 옛 기록, 쌍까지 모든 후보를 적고 M을 서로 다른 후보로 셈, 다시 검사하면 세지 않음, 실패하거나 멈춘 검사도 셈, 검사하지 않은 통계량과 쌍의 열쇠, 탐색의 기록과 씨앗과 다시 보아도 같음과 실험의 표시, 검사 파일, 명령 |
 | [experiments/test_allocation](../../../tests/unit/roboframework/experiments/test_allocation.py) | [5.5 운용 시도](#55-운용-시도): 운용 설정 파일과 씨앗을 뺀 ID, 새 프로세스에서 규칙 둘로 돌린 결과와 줄, 다시 세지 않기, 실험의 시도 수와 따로 셈, 세지 않는 잘못된 시도와 설정, 깎은 평균의 세 경우, 명령, `grpo` 설정의 값(에피소드, 검증, 멈춤, 구간 수 포함)과 ID. PyTorch가 있으면 GRPO 운용 시도(워크포워드 구간마다 학습 마지막 날 < 검증 < 시험 첫날과 간격, 구간마다 `rounds.jsonl`·`policy/`·`latest/`, 결과의 `folds`·`training`·`baselines`와 이은 값, 첫 구간의 학습 구간이 모자라면 오류, 끝나지 않은 시도에서 이어 감, 다른 씨앗으로는 이어 가지 않고 기록을 그대로 둠, 앞 판으로 멈춘 시도는 이어 가지 않음), 2층 규칙의 판(판마다 다른 전략 시도·운용 시도 ID, 판 1은 옛 ID와 같음, 판이 없는 옛 기록을 판 1로 보이고 같은 설정을 다시 부르면 새 시도), 체결 씨앗 여럿이 실험의 `comparison`·`whole`과 운용 시도에 닿아 평균을 냄(PyTorch가 있으면 GRPO 시험도) |
 | [experiments/test_targets](../../../tests/unit/roboframework/experiments/test_targets.py) | [5.6 그날의 목표 비중](#56-그날의-목표-비중): 순위 1위와 고른 번호, 앞 분기의 순위로 내려감, 쓸 수 없는 시도(합친 시도, 다른 연구 설정, 실패, 없는 번호), 결정하는 날과 갱신되지 않은 시세·달력, 새 프로세스에서 만든 파일의 값(합 1 이하, 몫, 예측), 같은 날 다시 부르면 같은 파일, 다른 시도 번호·결정하는 날·연구 설정 거부, 죽은 프로세스, 시도 수를 늘리지 않음, 명령과 종료 코드 |
+| [experiments/test_allocation_diagnosis](../../../tests/unit/roboframework/experiments/test_allocation_diagnosis.py) | [5.5](#55-운용-시도)의 장기 보상 값과 기준값 진단: 기본값을 적지 않아 옛 설정의 내용과 ID·`GrpoSettings`가 그대로, 값마다 ID가 바뀌고 학습 값으로 읽힘, `advantage`·`state_version`이 `GrpoSettings`로 가고 `reward_scale`이 학습 값으로 감, 틀린 값 거부. PyTorch가 있으면 장기 보상으로 학습한 GRPO 운용 시도의 정책으로 진단, 프로세스 하나와 둘의 에피소드 파일과 요약이 같음, 요약만 다시 계산해도 같고 명령이 냄, 결정 주기를 바꾸면 다른 요청이고 그 주기로 정함, 운용 시도로 세지 않음, 끊긴 뒤 없는 에피소드만 다시 돌림, 없는 시도 거부, 명령의 종료 코드 |
 | [experiments/test_live_allocation](../../../tests/unit/roboframework/experiments/test_live_allocation.py) | [5.6.1 3층 운용 정책](#561-3층-운용-정책으로-정하기): 정책 고르기와 지문, 없거나 깨진 정책과 다른 설정의 정책 거부, 홀드아웃 안의 첫날과 모자란 날 거부, 종목 비중과 현금의 합 1, 같은 날 다시 계산하면 같음, 결정하는 날 뒤의 시세를 바꿔도 같음, 다시 정하는 날과 아닌 날, 다른 정책으로 바꾸면 다른 지문과 결정, `run_allocation`과 같은 결정과 줄, 번호가 없으면 지금과 같은 파일, 다른 번호 거부, 명령과 환경 변수 |
 | [experiments/test_holdout_process](../../../tests/unit/roboframework/experiments/test_holdout_process.py) | [백테스트 설계 7.3](Backtest.md#73-새-프로세스에서-평가하기): 새 프로세스에서 평가해도 같은 결과, 새 프로세스의 오류와 죽음을 장부에 적고 기회로 셈, 넘길 수 없는 시세 함수 |
 | [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 구조마다 정한 크기 맞추기와 다른 실험 거부, 다음 날 시가에서 재는 1일과 5일 예측, 크기를 맞춘 것과 견주기와 이미 있는 시도를 다시 세지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

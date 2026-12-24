@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Any
 
 from roboframework.allocation import CostModel
@@ -27,11 +27,18 @@ from roboframework.models import (
     TradeCosts,
 )
 
+from .allocation_baselines import (
+    DEFAULT_PREMIUM_PER_DAY,
+    TRAINING_BASELINES,
+    adjusted_reward,
+    market_floors,
+)
 from .allocation_run import (
     DEFAULT_REBALANCE_DAYS,
     DEFAULT_RISK_AVERSION,
     DEFAULT_SETTINGS_DAYS,
     PortfolioSpec,
+    Rollout,
     _Engine,
     _make_engine,
     estimate_rewards,
@@ -156,10 +163,18 @@ def train_allocation(
     history: Sequence[TrainingRound] = (),
     on_round: Callable[[TrainingRound, AllocationPolicy], None] | None = None,
     fill: FillModel = OPEN_FILL,
+    reward_days: int | None = None,
+    discount: float = 1.0,
+    baseline: str = "B0",
+    premium_per_day: float = DEFAULT_PREMIUM_PER_DAY,
+    cash_range: tuple[Decimal, Decimal] | None = None,
+    reward_scale: float = 1.0,
 ) -> tuple[TrainingRound, ...]:
     """에피소드마다 결정 시점의 그룹을 다시 돌려 정책을 갱신하고, 검증 구간으로 최선을 고른다.
 
     history는 앞서 끝낸 바퀴들이고 그 다음 바퀴부터 돈다. 끝낸 바퀴를 모두(history 포함) 낸다.
+    reward_days, discount, baseline, premium_per_day, cash_range는 6.15.3의 장기 보상과 학습 자료 늘리기이고,
+    기본값이면 그 전과 같다.
 
     @doc: knowledge/semantic/design/Backtest.md#6152-grpo-학습-고리
     """
@@ -208,8 +223,21 @@ def train_allocation(
         "market_index": market_index,
         "fill": fill,
     }
+    if reward_days is not None:
+        _require_count(reward_days, "reward_days")
+    if isinstance(discount, bool) or not isinstance(discount, int | float) or not 0 < discount <= 1:
+        raise ValueError(f"discount must be in (0, 1], got {discount!r}")
+    if isinstance(reward_scale, bool) or not isinstance(reward_scale, int | float) or not reward_scale > 0:
+        raise ValueError(f"reward_scale must be positive, got {reward_scale!r}")
+    if baseline not in TRAINING_BASELINES:
+        raise ValueError(f"baseline must be one of {TRAINING_BASELINES}, got {baseline!r}")
+    if cash_range is not None:
+        low, high = cash_range
+        if not (isinstance(low, Decimal) and isinstance(high, Decimal) and 0 < low <= high):
+            raise ValueError(f"cash_range must be two Decimals with 0 < low <= high, got {cash_range!r}")
     seen = PastMarketData(data, end)
     checked = PastMarketData(data, validation_end)
+    floors = market_floors(seen, start, end) if baseline == "B6" else None
     starts = _validation_starts(checks, rebalance_days, validation_starts)
     done = list(history)
     while len(done) < rounds and not should_stop(done, patience):
@@ -224,7 +252,17 @@ def train_allocation(
         chosen = chance.sample(list(portfolios), count)
         began = time.monotonic()
         policy.begin_round()
-        trainer = _Trainer(policy, seed, number)
+        trainer = _Trainer(
+            policy, seed, number,
+            reward=_Reward(days=reward_days, discount=discount, baseline=baseline,
+                           premium_per_day=premium_per_day, floors=floors, scale=float(reward_scale)),
+        )  # fmt: skip
+        changed: dict[str, Any] = {
+            # 바퀴마다 다른 체결 가격을 겪게 한다. 그룹의 다시 돌리기는 같은 씨앗을 쓴다.
+            "fill": fill if fill.is_open else fill.with_seed(_seed(fill.seed, "fill", number))
+        }
+        if cash_range is not None:
+            changed["initial_cash"] = _draw_cash(cash_range, _seed(seed, "cash", number))
         engine = _make_engine(
             data=seen,
             portfolios=chosen,
@@ -232,11 +270,13 @@ def train_allocation(
             start=episode[0],
             end=episode[-1],
             keep_snapshots=True,
-            # 바퀴마다 다른 체결 가격을 겪게 한다. 그룹의 다시 돌리기는 같은 씨앗을 쓴다.
-            **(common | {"fill": fill if fill.is_open else fill.with_seed(_seed(fill.seed, "fill", number))}),
+            **(common | changed),
         )
         trainer.engine = engine
-        lines = engine.run_days(0, len(engine.days) - 1)
+        # 계좌의 날은 시세가 보이는 학습 구간 끝까지다. 지금 방식은 그 끝까지 굴리고(6.15.2), 장기 보상은
+        # 에피소드의 날만 굴리며 이어 굴리기가 학습 구간 끝까지 갈 수 있다(6.15.3).
+        last = len(engine.days) - 1 if reward_days is None else engine.days.index(episode[-1])
+        lines = engine.run_days(0, last)
         mean, error = _validate(checked, portfolios, policy, starts, validation_end, common)
         best = best_round(done)
         found = TrainingRound(
@@ -309,10 +349,11 @@ def _require_count(value: object, name: str) -> None:
 class _Trainer(AllocationRule):
     """결정 시점마다 그룹을 뽑아 다시 돌리고 갱신한 뒤, 정책이 뽑은 첫째를 따라 간다."""
 
-    def __init__(self, policy: AllocationPolicy, seed: int, number: int) -> None:
+    def __init__(self, policy: AllocationPolicy, seed: int, number: int, reward: "_Reward | None" = None) -> None:
         self.policy = policy
         self.seed = seed
         self.number = number
+        self.reward = reward or _Reward()
         self.engine: _Engine | None = None
         self.reports: list[Any] = []
         self.rewards: list[float] = []
@@ -331,17 +372,65 @@ class _Trainer(AllocationRule):
         samples = self.policy.sample_group(
             inputs, seed=_seed(self.seed, "group", self.number, snapshot.position)
         )
-        rewards = tuple(snapshot.replay(sample.decision) for sample in samples)
-        rules = tuple(
-            snapshot.replay(rule.decide(inputs)) for rule in (EqualWeightRule(), InverseVolatilityRule())
-        )
+        settings = self.reward
+        if settings.days is None and settings.discount == 1 and settings.baseline == "B0":
+            # 지금 방식: 다음 결정 시점까지의 보상의 합(6.15.2).
+            rewards = tuple(snapshot.replay(sample.decision) for sample in samples)
+            rules = tuple(
+                snapshot.replay(rule.decide(inputs)) for rule in (EqualWeightRule(), InverseVolatilityRule())
+            )
+            given_rewards, given_rules = rewards, rules
+        else:
+            follow = GrpoRule(self.policy) if settings.days is not None else None
+
+            def roll(decision: AllocationDecision) -> Rollout:
+                return snapshot.rollout(decision, days=settings.days, discount=settings.discount, follow=follow)
+
+            rolled = [roll(sample.decision) for sample in samples]
+            ruled = [roll(rule.decide(inputs)) for rule in (EqualWeightRule(), InverseVolatilityRule())]
+            rewards = tuple(item.reward for item in rolled)
+            rules = tuple(item.reward for item in ruled)
+            # B3·B4·B6은 바꾼 보상을 넘긴다(models가 받는 방식).
+            given_rewards, given_rules = (
+                tuple(
+                    adjusted_reward(
+                        item, settings.baseline, premium_per_day=settings.premium_per_day, floors=settings.floors
+                    )
+                    for item in group
+                )
+                for group in (rolled, ruled)
+            )
+        if settings.scale != 1:
+            # B1·B2의 어드밴티지는 보상 단위라 작으므로 모든 보상에 같은 수를 곱해 넘긴다.
+            given_rewards = tuple(settings.scale * value for value in given_rewards)
+            given_rules = tuple(settings.scale * value for value in given_rules)
         self.reports.append(
-            self.policy.update([GroupOutcome(samples=samples, rewards=rewards, rule_rewards=rules)])
+            self.policy.update([GroupOutcome(samples=samples, rewards=given_rewards, rule_rewards=given_rules)])
         )
         self.rewards.extend(rewards)
         self.rule_rewards.extend(rules)
         # 11.5의 6: 다음 결정 시점의 상태는 정책이 뽑은 G개 가운데 첫째를 따라 이어 간다.
         return samples[0].decision
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Reward:
+    """그룹의 보상을 재는 법: 보상 기간(None이면 다음 결정까지), 할인, 기준값 후보와 그 값."""
+
+    days: int | None = None
+    discount: float = 1.0
+    baseline: str = "B0"
+    premium_per_day: float = DEFAULT_PREMIUM_PER_DAY
+    floors: Mapping[date, float] | None = None
+    scale: float = 1.0
+
+
+def _draw_cash(cash_range: tuple[Decimal, Decimal], seed: int) -> Decimal:
+    """범위에서 로그 균등으로 뽑은 시작 금액(원 단위로 내림). 바퀴의 다른 뽑기와 따로인 난수를 쓴다."""
+    low, high = cash_range
+    value = math.exp(random.Random(seed).uniform(math.log(float(low)), math.log(float(high))))
+    drawn = Decimal(repr(value)).quantize(Decimal(1), rounding=ROUND_FLOOR)
+    return min(max(drawn, low), high)
 
 
 def _seed(*parts: object) -> int:

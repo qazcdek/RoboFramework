@@ -11,9 +11,12 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from roboframework.backtest import (
+    DEFAULT_HORIZONS,
+    DEFAULT_PREMIUM_PER_DAY,
     MissingIndexError,
     ResearchSettings,
     StoredDailyMarketData,
@@ -27,9 +30,8 @@ from roboframework.models.calibration import EVIDENCE
 from roboframework.storage import IndexCloseStore, StorageError
 
 from .allocation import read_setting, view_allocation
+from .allocation_diagnosis import DiagnosisRequest, run_diagnosis, summarize_folder
 from .combination import load_members
-from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
-from .portfolio_choice import read_choice, rules_version_of
 from .homework import (
     HomeworkBook,
     HomeworkPlan,
@@ -40,6 +42,10 @@ from .homework import (
     summarize_week,
     week_of,
 )
+from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
+from .live_allocation import DEFAULT_RETRAIN_DAYS, DEFAULT_ROLL_START, PolicyUnusable
+from .portfolio_choice import read_choice, rules_version_of
+from .runner import ExperimentRunner
 from .screening import (
     ScreeningAttempt,
     ScreeningJournal,
@@ -48,9 +54,7 @@ from .screening import (
     judge,
     read_request,
 )
-from .runner import ExperimentRunner
 from .summary import summarize_agreement
-from .live_allocation import DEFAULT_RETRAIN_DAYS, DEFAULT_ROLL_START
 from .targets import TargetsBook, TargetsRefused, make_daily_targets
 
 
@@ -60,6 +64,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
     @doc: knowledge/semantic/design/Experiments.md#6-명령줄
     """
     options = _parse(arguments)
+    if options.command == "summarize-diagnosis":
+        return _summarize_diagnosis(options)
     try:
         settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
         journal = ExperimentJournal(options.journal_dir)
@@ -82,6 +88,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 }
             )
             return 0
+        if options.command == "diagnose-allocation":
+            return _diagnose(options, settings, journal, allocations)
         if options.command == "homework":
             return _homework(options, settings, journal, screenings)
         if options.command == "targets":
@@ -275,6 +283,28 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         help="show the allocation attempts with means deflated by their count",
     )
     commands.add_parser("ranking", parents=[common], help="rank this quarter's experiments")
+    diagnose = commands.add_parser(
+        "diagnose-allocation",
+        parents=[common, allocation],
+        help="compare GRPO baselines with a frozen policy of one allocation attempt (not counted)",
+    )
+    diagnose.add_argument("number", type=int)
+    diagnose.add_argument("--data-dir", type=Path, required=True)
+    diagnose.add_argument("--diagnosis-dir", type=Path)
+    diagnose.add_argument("--episodes", type=int, default=8)
+    diagnose.add_argument("--horizons", default=",".join(map(str, DEFAULT_HORIZONS)))
+    diagnose.add_argument("--discount", type=float, default=1.0)
+    diagnose.add_argument("--premium-per-day", type=float, default=DEFAULT_PREMIUM_PER_DAY)
+    diagnose.add_argument("--cash-range", help="low:high in won, drawn log-uniformly per episode")
+    diagnose.add_argument("--episode-days", type=int, default=120)
+    diagnose.add_argument("--seed", type=int, default=0)
+    diagnose.add_argument("--workers", type=int, default=1)
+    diagnose.add_argument("--rebalance-days", type=int, help="decision period (default: the setting's)")
+    summarized = commands.add_parser(
+        "summarize-diagnosis", help="recompute the summary of one diagnosis folder from its episode files"
+    )
+    summarized.add_argument("folder", type=Path)
+    summarized.add_argument("--premium-per-day", type=float)
     targets = commands.add_parser(
         "targets", parents=[common, allocation], help="make the target weights to trade on one day"
     )
@@ -302,6 +332,61 @@ ALLOCATION_TRIAL_VARIABLE = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
 ROLL_START_VARIABLE = "ROBOFRAMEWORK_ALLOCATION_START"
 # @doc: knowledge/semantic/design/Experiments.md#6-명령줄
 MODELS_DIR_VARIABLE = "ROBOFRAMEWORK_TARGETS_MODELS_DIR"
+
+
+def _diagnose(
+    options: argparse.Namespace,
+    settings: ResearchSettings,
+    journal: ExperimentJournal,
+    allocations: ExperimentJournal,
+) -> int:
+    """기준값 진단을 돌리고(이어 가며) 요약을 출력한다. 정책을 쓸 수 없으면 4다."""
+    try:
+        low = high = None
+        if options.cash_range is not None:
+            parts = options.cash_range.split(":")
+            if len(parts) != 2:
+                raise ValueError(f"--cash-range must be low:high, got {options.cash_range!r}")
+            low, high = Decimal(parts[0]), Decimal(parts[1])
+        request = DiagnosisRequest(
+            trial=options.number,
+            episodes=options.episodes,
+            horizons=tuple(int(item) for item in options.horizons.split(",") if item.strip()),
+            discount=options.discount,
+            premium_per_day=options.premium_per_day,
+            cash_low=low,
+            cash_high=high,
+            episode_days=options.episode_days,
+            seed=options.seed,
+            rebalance_days=options.rebalance_days,
+        )
+        today = datetime.now(Market.KR.timezone).date()
+        summary = run_diagnosis(
+            allocations=allocations,
+            journal=journal,
+            settings=settings,
+            load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
+            request=request,
+            folder=options.diagnosis_dir or options.journal_dir.parent / "diagnoses",
+            workers=options.workers,
+        )
+    except PolicyUnusable as unusable:
+        print(f"error: {unusable}", file=sys.stderr)
+        return _NO_TARGETS_EXIT
+    except (ArithmeticError, ValueError) as error:
+        return _fail(error)
+    _print(summary)
+    return 0
+
+
+def _summarize_diagnosis(options: argparse.Namespace) -> int:
+    """진단 폴더의 에피소드 파일로 요약만 다시 계산해 출력한다."""
+    try:
+        summary = summarize_folder(options.folder, premium_per_day=options.premium_per_day)
+    except (OSError, KeyError, ValueError) as error:
+        return _fail(error)
+    _print(summary)
+    return 0
 
 
 def _targets(

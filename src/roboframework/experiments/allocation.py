@@ -14,8 +14,10 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 from roboframework.backtest import (
+    TRAINING_BASELINES,
     AccountLine,
     AllocationResult,
     BacktestResult,
@@ -78,6 +80,23 @@ _RULES: dict[str, tuple[type[AllocationRule] | None, dict[str, str]]] = {
     "inverse_volatility": (InverseVolatilityRule, {"cash_share": "0"}),
     "grpo": (None, _GRPO_DEFAULTS),
 }
+# grpo의 장기 보상과 학습 자료 늘리기(I74). 기본값과 같으면 values에 적지 않아 옛 설정의 id가 그대로다.
+_LONG_DEFAULTS = {
+    "reward_days": "0",
+    "discount": "1",
+    "baseline": "B0",
+    "premium_per_day": "0.0002",
+    "cash_low": "0",
+    "cash_high": "0",
+    "reward_scale": "1",
+    "advantage": "group_std",
+    "state_version": "1",
+}
+# 글로 적는 장기 보상 값과 받는 값. models의 AdvantageMode와 같은 이름이다.
+_WORD_VALUES = {
+    "baseline": TRAINING_BASELINES,
+    "advantage": ("group_std", "group_mean", "leave_one_out"),
+}
 # 학습 고리와 워크포워드 시험의 수(E796). 모두 1 이상의 정수다.
 _COUNTS = ("rounds", "episode_days", "validation_days", "validation_starts", "patience", "folds")
 
@@ -103,7 +122,8 @@ class AllocationSetting:
         if not isinstance(self.values, Mapping):
             raise ValueError(f"values must be a mapping, got {type(self.values).__name__}")
         defaults = _RULES[self.rule][1]
-        unknown = set(self.values) - set(defaults)
+        optional = _LONG_DEFAULTS if self.rule == "grpo" else {}
+        unknown = set(self.values) - set(defaults) - set(optional)
         if unknown:
             raise ValueError(f"{self.rule} takes no values {sorted(unknown)}")
         values = {
@@ -112,6 +132,18 @@ class AllocationSetting:
             else _decimal_text(self.values.get(name, default), name)
             for name, default in defaults.items()
         }
+        for name, default in optional.items():
+            if name not in self.values:
+                continue
+            given = self.values[name]
+            if name in _WORD_VALUES:
+                if given not in _WORD_VALUES[name]:
+                    raise ValueError(f"{name} must be one of {_WORD_VALUES[name]}, got {given!r}")
+                text, normal = str(given), default
+            else:
+                text, normal = _decimal_text(given, name), _decimal_text(default, name)
+            if text != normal:
+                values[name] = text
         object.__setattr__(self, "values", MappingProxyType(dict(sorted(values.items()))))
         if not isinstance(self.portfolios, Mapping) or not self.portfolios:
             raise ValueError("portfolios must be a non-empty mapping")
@@ -137,6 +169,7 @@ class AllocationSetting:
         if self.rule == "grpo":
             self.grpo_settings()
             self.training_counts()
+            self.long_reward()
         else:
             self.build_rule()
 
@@ -172,6 +205,8 @@ class AllocationSetting:
                 learning_rate=float(values["learning_rate"]),
                 hidden=_integer(values["hidden"], "hidden"),
                 choose_settings=values["choose_settings"] == "true",
+                advantage=values.get("advantage", _LONG_DEFAULTS["advantage"]),
+                state_version=_integer(values.get("state_version", _LONG_DEFAULTS["state_version"]), "state_version"),
             )
         except (TypeError, ValueError) as error:
             raise ValueError(f"grpo: {error}") from error
@@ -193,6 +228,36 @@ class AllocationSetting:
             if value < 1:
                 raise ValueError(f"{name} must be at least 1, got {value}")
         return found
+
+    def long_reward(self) -> dict[str, Any]:
+        """grpo의 장기 보상과 학습 자료 늘리기: reward_scale, reward_days(0이면 None), discount, baseline,
+        premium_per_day, cash_range(없으면 None). advantage와 state_version은 grpo_settings()가 넘긴다. grpo가 아니거나 값이 틀리면 ValueError.
+
+        @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+        """
+        if self.rule != "grpo":
+            raise ValueError(f"{self.rule} is not trained")
+        values = {**_LONG_DEFAULTS, **{name: self.values[name] for name in _LONG_DEFAULTS if name in self.values}}
+        days = _integer(values["reward_days"], "reward_days")
+        if days < 0:
+            raise ValueError(f"reward_days must not be negative, got {days}")
+        discount = float(values["discount"])
+        if not 0 < discount <= 1:
+            raise ValueError(f"discount must be in (0, 1], got {values['discount']}")
+        low, high = Decimal(values["cash_low"]), Decimal(values["cash_high"])
+        if (low == 0) != (high == 0) or (low != 0 and not 0 < low <= high):
+            raise ValueError(f"cash_low and cash_high must both be 0 or 0 < low <= high, got {low}, {high}")
+        scale = float(values["reward_scale"])
+        if not scale > 0:
+            raise ValueError(f"reward_scale must be positive, got {values['reward_scale']}")
+        return {
+            "reward_scale": scale,
+            "reward_days": days or None,
+            "discount": discount,
+            "baseline": values["baseline"],
+            "premium_per_day": float(values["premium_per_day"]),
+            "cash_range": None if low == 0 else (low, high),
+        }
 
     def to_document(self) -> dict[str, object]:
         """운용 설정 파일의 JSON 값."""
