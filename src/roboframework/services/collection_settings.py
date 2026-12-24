@@ -23,6 +23,8 @@ DEFAULT_KIS_CALL_INTERVAL = 0.06
 # 실전 호출 한도가 1초에 20번이다.
 MIN_KIS_CALL_INTERVAL = 0.05
 MAX_KIS_CALL_INTERVAL = 60.0
+# 기본값으로 켠 공시를 키가 없어 끌 때 시작 로그와 status에 남기는 말.
+KEYLESS_NOTE = "공시: 키 없음, 꺼짐"
 
 
 class CollectionJob(StrEnum):
@@ -62,6 +64,8 @@ class CollectionSettings:
     kis_app_secret: str = field(repr=False)
     data_go_kr_key: str | None = field(default=None, repr=False)
     dart_key: str | None = field(default=None, repr=False)
+    # 기본값으로 켰지만 키가 없어 끈 수집(E941).
+    keyless: tuple[CollectionJob, ...] = ()
     kis_call_interval: timedelta = timedelta(seconds=DEFAULT_KIS_CALL_INTERVAL)
 
     @classmethod
@@ -69,10 +73,12 @@ class CollectionSettings:
         """환경 변수에서 설정을 읽는다. 키는 get_secret으로 읽는다(저장 파일, 없으면 환경 변수).
 
         잘못된 값과 없는 키, 쓸 수 없는 키 저장소는 이름을 담은 ValueError다.
+        기본값으로 켠 공시의 키가 없기만 하면 공시를 빼고 keyless에 남긴다.
 
         @doc: knowledge/semantic/design/Deploy.md#81-설정
         """
-        jobs = jobs_from_env(environ)
+        keyless = keyless_jobs(environ)
+        jobs = tuple(job for job in jobs_from_env(environ) if job not in keyless)
         needs_portal = bool({CollectionJob.DAILY_BARS, CollectionJob.DAILY_RAW_KIS} & set(jobs))
         return cls(
             data_dir=data_dir_from_env(environ),
@@ -81,6 +87,7 @@ class CollectionSettings:
             kis_app_secret=_secret(environ, KIS_APP_SECRET_ENV),
             data_go_kr_key=_secret(environ, DATA_GO_KR_KEY_ENV) if needs_portal else None,
             dart_key=_secret(environ, DART_KEY_ENV) if CollectionJob.DISCLOSURES in jobs else None,
+            keyless=keyless,
             kis_call_interval=_call_interval(environ),
         )
 
@@ -111,13 +118,34 @@ def jobs_from_env(environ: Mapping[str, str]) -> tuple[CollectionJob, ...]:
     @doc: knowledge/semantic/design/Deploy.md#81-설정
     """
     raw = environ.get(COLLECT_ENV)
-    if raw is None:
+    # 컨테이너는 .env에 없으면 빈 값을 넘긴다(Deploy.md 4.1절).
+    if raw is None or not raw.strip():
         return DEFAULT_JOBS
     names = {name.strip() for name in raw.split(",")}
     if names - {job.value for job in CollectionJob}:
         known = ", ".join(job.value for job in CollectionJob)
         raise ValueError(f"{COLLECT_ENV}={raw!r} must list some of {known}")
     return tuple(job for job in CollectionJob if job.value in names)
+
+
+def keyless_jobs(environ: Mapping[str, str]) -> tuple[CollectionJob, ...]:
+    """기본값으로 켰지만 키가 저장소에도 환경 변수에도 없어 끌 수집. 값은 돌려주지 않는다.
+
+    사용자가 직접 적은 수집과 쓸 수 없는 키 저장소는 끄지 않는다(from_env가 오류를 낸다).
+
+    @doc: knowledge/semantic/design/Deploy.md#81-설정
+    """
+    raw = environ.get(COLLECT_ENV)
+    if raw is not None and raw.strip():
+        return ()
+    try:
+        get_secret(DART_KEY_ENV, environ=environ)
+    except SecretNotFoundError:
+        return (CollectionJob.DISCLOSURES,)
+    except SecretError:
+        # 쓸 수 없는 저장소는 from_env가 이름을 담은 오류로 알린다.
+        pass
+    return ()
 
 
 def _secret(environ: Mapping[str, str], name: str) -> str:

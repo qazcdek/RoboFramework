@@ -4,12 +4,7 @@
 
 ## 맡긴 일
 
-### I72 → infra
-- 목표: DART 키가 없는 컴퓨터에서도 수집 서비스가 뜨게 한다(사용자 결정 E941).
-- 범위: infra의 쓰는 곳 안에서. 기본값으로 켜진 `disclosures`는 키(`DART_API_KEY`)가 없으면 그 단계만 끄고, 시작 로그와 `status`에 `공시: 키 없음, 꺼짐`을 남긴다. 사용자가 `ROBOFRAMEWORK_COLLECT`에 `disclosures`를 직접 적었을 때만 지금처럼 설정 오류 2로 끝낸다. `deploy/setup.sh`의 키 점검에 `DART_API_KEY`를 선택 키로 더해 없으면 경고하고, 수집용 키 파일 안내(copied 확인)에도 더한다. `.env.example`에 `DART_API_KEY=` 자리를 더한다(`.env.example`이 infra 범위 밖이면 보고에 적어 리드가 고친다). Deploy.md 8.1과 9.6 표를 맞춘다.
-- 완료 조건: (1) 기본값·키 없음 → 공시만 꺼지고 서비스가 뜨는 테스트, 직접 켬·키 없음 → 설정 오류 2 테스트, status 표시 테스트. (2) setup.sh 테스트가 DART 키 없음 경고를 본다. (3) `uv run pytest -q tests/unit/roboframework/services`, `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest -q tests/integration -k "config or overlay"`, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 컨테이너는 띄우지 않는다.
-- 평가: 간단
-- 참고: E940, E941, I72, Deploy.md 8.1·9.6, S51.
+- 없음
 
 ## 공유 요약
 

@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from roboframework.services.collection_settings import CollectionJob, jobs_from_env
+
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 COMPOSE_FILE = DEPLOY / "compose.yaml"
 COLLECTION_FILE = DEPLOY / "compose.collection.yaml"
@@ -194,8 +196,10 @@ def test_collection_config_uses_the_small_image_without_gpu(tmp_path: Path) -> N
     assert "deploy" not in service and "devices" not in service
     assert service["environment"]["ROBOFRAMEWORK_DATA_DIR"] == "/data"
     assert service["environment"]["KIS_APP_KEY"] == "test-key"
-    # 공시를 기본으로 켜고(8.1절), 키는 저장소에 있으면 비어도 된다.
-    assert service["environment"]["ROBOFRAMEWORK_COLLECT"].split(",")[-1] == "disclosures"
+    # 켤 수집을 비워 넘겨 서비스의 기본값(공시 포함)을 쓰게 하고(8.1절), 키는 저장소에 있으면 비어도 된다.
+    collect = service["environment"]["ROBOFRAMEWORK_COLLECT"]
+    assert collect == ""
+    assert CollectionJob.DISCLOSURES in jobs_from_env({"ROBOFRAMEWORK_COLLECT": collect})
     assert "DART_API_KEY" in service["environment"]
     assert "ROBOFRAMEWORK_DEVICE" not in service["environment"]
     # 키 저장소의 자리만 가리키고 붙이지는 않는다(4.1.1절).

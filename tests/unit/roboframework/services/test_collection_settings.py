@@ -49,6 +49,42 @@ def test_defaults_leave_minute_bars_off(tmp_path: Path) -> None:
     assert "value" not in repr(settings)
 
 
+@pytest.mark.parametrize("collect", [None, "", " "])
+def test_default_without_dart_key_turns_off_only_disclosures(
+    tmp_path: Path, collect: str | None
+) -> None:
+    """ROBOFRAMEWORK_COLLECT가 없거나 비었으면 기본값이고, DART 키가 없으면 공시만 끈다(E941).
+
+    @doc: knowledge/semantic/design/Deploy.md#81-설정
+    """
+    environ = _environ(tmp_path) if collect is None else _environ(tmp_path, ROBOFRAMEWORK_COLLECT=collect)
+    del environ["DART_API_KEY"]
+
+    settings = CollectionSettings.from_env(environ)
+
+    assert settings.jobs == (
+        CollectionJob.MASTER_FILES,
+        CollectionJob.ETF_COMPONENTS,
+        CollectionJob.DAILY_BARS,
+        CollectionJob.DAILY_RAW_KIS,
+    )
+    assert settings.keyless == (CollectionJob.DISCLOSURES,)
+    assert settings.dart_key is None
+    assert CollectionSettings.from_env(_environ(tmp_path)).keyless == ()
+
+
+def test_chosen_disclosures_without_dart_key_is_an_error(tmp_path: Path) -> None:
+    """ROBOFRAMEWORK_COLLECT에 공시를 직접 적었으면 키가 없을 때 이름을 담은 ValueError다.
+
+    @doc: knowledge/semantic/design/Deploy.md#81-설정
+    """
+    environ = _environ(tmp_path, ROBOFRAMEWORK_COLLECT="master_files,disclosures")
+    del environ["DART_API_KEY"]
+
+    with pytest.raises(ValueError, match="DART_API_KEY"):
+        CollectionSettings.from_env(environ)
+
+
 def test_jobs_keep_priority_and_portal_key_is_optional_without_daily(tmp_path: Path) -> None:
     """적은 순서와 관계없이 정한 차례이고, 일봉을 끄면 공공데이터포털 키가 없어도 된다.
 
@@ -69,7 +105,6 @@ def test_jobs_keep_priority_and_portal_key_is_optional_without_daily(tmp_path: P
         ("ROBOFRAMEWORK_DATA_DIR", ""),
         ("ROBOFRAMEWORK_DATA_DIR", "relative/data"),
         ("ROBOFRAMEWORK_DATA_DIR", "/no/such/folder"),
-        ("ROBOFRAMEWORK_COLLECT", ""),
         ("ROBOFRAMEWORK_COLLECT", "daily"),
         ("ROBOFRAMEWORK_KIS_CALL_INTERVAL", "0.01"),
         ("ROBOFRAMEWORK_KIS_CALL_INTERVAL", "nan"),

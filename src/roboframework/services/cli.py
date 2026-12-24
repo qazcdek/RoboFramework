@@ -123,7 +123,7 @@ def _run_collection(
     # 다른 서비스와 healthcheck가 Parquet 라이브러리를 올리지 않도록 여기서 가져온다.
     from roboframework.services.collection import BreakPoint, CollectionLoop
     from roboframework.services.collection_jobs import build_jobs
-    from roboframework.services.collection_settings import CollectionSettings
+    from roboframework.services.collection_settings import KEYLESS_NOTE, CollectionSettings
     from roboframework.services.collection_state import (
         CollectionState,
         DataFolderInUseError,
@@ -143,6 +143,8 @@ def _run_collection(
             watch = DiskWatch(collection.data_dir, telegram_dir, limit_gb=limit_gb)
             # 몇 시간 걸리는 수집 중에도 보도록 따로 돈다. 서비스가 끝나면 함께 끝난다.
             threading.Thread(target=watch.run, args=(stop,), name="disk-watch", daemon=True).start()
+            if collection.keyless:
+                _logger.warning("%s", KEYLESS_NOTE)
             _logger.info("data folder %s, collecting %s", collection.data_dir, ", ".join(jobs))
             return run_service(ServiceRole.COLLECTION, settings, stop, work=work)
     except ValueError as error:
@@ -331,7 +333,11 @@ def _utc_now() -> datetime:
 
 
 def _status(environ: Mapping[str, str]) -> int:
-    from roboframework.services.collection_settings import data_dir_from_env, jobs_from_env
+    from roboframework.services.collection_settings import (
+        data_dir_from_env,
+        jobs_from_env,
+        keyless_jobs,
+    )
     from roboframework.services.collection_status import describe_status
 
     try:
@@ -340,7 +346,7 @@ def _status(environ: Mapping[str, str]) -> int:
         print(f"invalid settings: {error}", file=sys.stderr)
         return EXIT_BAD_SETTINGS
     now = datetime.now(UTC)
-    print(describe_status(data_dir, jobs, now))
+    print(describe_status(data_dir, jobs, now, keyless_jobs(environ)))
     from roboframework.services.homework import (
         HomeworkSettings,
         describe_homework,

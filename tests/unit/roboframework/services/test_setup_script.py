@@ -23,6 +23,7 @@ SECRETS = {
     "KIS_APP_KEY": "app-key-value",
     "KIS_APP_SECRET": "app-secret-value",
     "DATA_GO_KR_API_KEY": "portal-key-value",
+    "DART_API_KEY": "dart-key-value",
 }
 
 
@@ -521,7 +522,7 @@ def test_stored_keys_count_as_filled_and_leftover_lines_are_named(ubuntu: Comput
     assert found["status"]["env_file"] == "ok"
     secrets = found["checks"]["secrets"]
     assert secrets["status"] == "ok"
-    assert secrets["detail"] == "저장소에 있음: DATA_GO_KR_API_KEY KIS_APP_KEY KIS_APP_SECRET"
+    assert secrets["detail"] == "저장소에 있음: DART_API_KEY DATA_GO_KR_API_KEY KIS_APP_KEY KIS_APP_SECRET"
     assert "compose.collection.secrets.yaml" in secrets["action"]
 
     values = {**_owner(ubuntu), "ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir), **SECRETS}
@@ -531,11 +532,30 @@ def test_stored_keys_count_as_filled_and_leftover_lines_are_named(ubuntu: Comput
 
     secrets = found["checks"]["secrets"]
     assert secrets["status"] == "warning"
-    assert secrets["detail"].endswith("함께 있음: KIS_APP_KEY KIS_APP_SECRET")
+    assert secrets["detail"].endswith("함께 있음: DART_API_KEY KIS_APP_KEY KIS_APP_SECRET")
     assert "지우지 않는다" in secrets["action"]
     assert ubuntu.env_file.read_text() == before
     printed = ubuntu.run().stdout + json.dumps(found)
     assert not any(secret in printed for secret in SECRETS.values())
+
+
+def test_missing_dart_key_is_only_a_warning(ubuntu: Computer) -> None:
+    """선택 키 DART_API_KEY가 .env에도 저장소에도 없으면 env_file이 경고하고 할 일로 막지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#91-확인하는-것
+    """
+    keys = {name: value for name, value in SECRETS.items() if name != "DART_API_KEY"}
+    ubuntu.write_env({**_owner(ubuntu), "ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir), **keys})
+
+    found = ubuntu.check()
+
+    env_file = found["checks"]["env_file"]
+    assert env_file["status"] == "warning"
+    assert env_file["detail"] == "필요한 이름이 모두 채워짐. 선택 키 없음: DART_API_KEY"
+    assert "공시만 꺼진다" in env_file["action"]
+
+    _collection_store(_store(ubuntu, {"DART_API_KEY": "dart-key-value"}))
+    assert ubuntu.check()["status"]["env_file"] == "ok"
 
 
 def test_missing_or_open_key_file_is_an_action(ubuntu: Computer) -> None:
@@ -613,6 +633,7 @@ def test_store_without_the_collection_store_explains_the_move(ubuntu: Computer) 
     action = secrets["action"]
     assert f"split-secrets --to {collection} KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY DART_API_KEY" in action
     assert "copied" in action and "compose.collection.secrets.yaml up" in action
+    assert "공시를 받으려면 DART_API_KEY" in action
     assert f"ROBOFRAMEWORK_COLLECTION_SECRETS_FILE={store.paths.store_file}" in action
     assert "\n" not in action
     printed = ubuntu.run().stdout + json.dumps(found)

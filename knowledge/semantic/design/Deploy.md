@@ -123,7 +123,7 @@ docker compose -f deploy/compose.yaml down                         # 컨테이�
 | `command` | `run collection` | 6절 |
 | `user` | `${ROBOFRAMEWORK_COLLECTION_USER:-10001:10001}` | Linux에서는 컨테이너 사용자가 데이터 폴더에 쓸 수 있어야 한다. 폴더 주인의 `<UID>:<GID>`를 준다. Docker Desktop(Mac)은 그대로 두면 된다. |
 | `volumes` | `${ROBOFRAMEWORK_DATA_DIR}`을 `/data`에 `bind`로 붙임. 폴더가 없으면 만들지 않고 실패 | 받은 시세는 컨테이너가 사라져도 남아야 한다. |
-| `environment` | heartbeat 간격, `ROBOFRAMEWORK_DATA_DIR=/data`, [8.1절](#81-설정)의 나머지 변수 | 데이터 폴더와 한국투자증권 키가 없으면 Compose가 띄우기 전에 오류를 낸다. 장치 변수는 없다. |
+| `environment` | heartbeat 간격, `ROBOFRAMEWORK_DATA_DIR=/data`, [8.1절](#81-설정)의 나머지 변수 | 데이터 폴더와 한국투자증권 키가 없으면 Compose가 띄우기 전에 오류를 낸다. 장치 변수는 없다. `ROBOFRAMEWORK_COLLECT`는 `.env`에 없으면 비워 넘겨 기본값을 서비스가 정한다. 기본값을 구성에 적으면 서비스가 사용자가 직접 적은 것과 구별하지 못해 DART 키가 없을 때 공시만 끄지 못하기 때문이다(8.1절). |
 | `stop_grace_period` | `60s` | 보낸 요청의 답(길어야 30초)을 기다리고 쓰던 파일을 끝낸다. |
 
 ```sh
@@ -165,7 +165,7 @@ docker compose --env-file .env -f deploy/compose.collection.yaml -f deploy/compo
 
 | 서비스 | 저장 파일에 드는 이름 | 호스트 경로(바꾸는 변수, 기본값) | 덧붙임 구성 |
 | --- | --- | --- | --- |
-| 수집(`collection`) | `KIS_APP_KEY`, `KIS_APP_SECRET`, `DATA_GO_KR_API_KEY`, `DART_API_KEY`(공시 수집을 M3에서 시작하므로 미리 넣는다. 지금 수집 서비스는 읽지 않는다) | `ROBOFRAMEWORK_COLLECTION_SECRETS_FILE`, 없으면 `${XDG_DATA_HOME:-$HOME/.local/share}/roboframework/secrets-collection.json` | [compose.collection.secrets.yaml](../../../deploy/compose.collection.secrets.yaml) |
+| 수집(`collection`) | `KIS_APP_KEY`, `KIS_APP_SECRET`, `DATA_GO_KR_API_KEY`, `DART_API_KEY`(공시 수집. 없으면 기본값으로 켠 공시만 꺼진다, 8.1절) | `ROBOFRAMEWORK_COLLECTION_SECRETS_FILE`, 없으면 `${XDG_DATA_HOME:-$HOME/.local/share}/roboframework/secrets-collection.json` | [compose.collection.secrets.yaml](../../../deploy/compose.collection.secrets.yaml) |
 | 매매(`trading`) | `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET`, `KIS_PAPER_ACCOUNT_NO` | `ROBOFRAMEWORK_TRADING_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-trading.json` | [compose.trading.secrets.yaml](../../../deploy/compose.trading.secrets.yaml) |
 | 실시간 호가(`realtime`) | `KIS_APP_KEY`, `KIS_APP_SECRET`(실전 키, 시세만 받는다. S43), 모의 세션을 켜면 `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET` | `ROBOFRAMEWORK_REALTIME_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-realtime.json` | [compose.realtime.secrets.yaml](../../../deploy/compose.realtime.secrets.yaml) |
 | 텔레그램 봇(`telegram`) | `TELEGRAM_BOT_TOKEN` | `ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-telegram.json` | 같음 |
@@ -188,7 +188,7 @@ uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/r
 **이미 `secrets.json`을 붙여 돌던 수집을 옮기는 차례**(반려 E907). 덧붙임 구성의 수집용 저장 파일 기본값이 `secrets.json`에서 `secrets-collection.json`으로 바뀌었으므로, 그 파일 없이 다시 띄우면 Compose가 없는 파일을 붙이지 못해 수집이 뜨지 않는다. 다시 띄우기(`up`, 새 버전으로 바꾸기, 컴퓨터를 다시 켠 뒤 `up`) 전에 아래를 한다. `setup.sh`는 `secrets.json`은 있는데 수집용 저장 파일이 없으면 이 차례를 알린다([9.6절](#96-키-저장소로-옮기기)).
 
 1. 수집용 저장 파일을 만든다. 위의 첫 명령(`--to …/secrets-collection.json KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY DART_API_KEY`)이다.
-2. 출력에서 `copied` 줄의 이름을 본다. `KIS_APP_KEY`, `KIS_APP_SECRET`과 일봉·저녁 일봉을 켰으면 `DATA_GO_KR_API_KEY`가 `copied`여야 한다. 그중 `not stored`가 있으면 그 키는 `.env`에 있어야 수집이 뜬다. `DART_API_KEY`는 `not stored`여도 된다.
+2. 출력에서 `copied` 줄의 이름을 본다. `KIS_APP_KEY`, `KIS_APP_SECRET`과 일봉·저녁 일봉을 켰으면 `DATA_GO_KR_API_KEY`가 `copied`여야 한다. 그중 `not stored`가 있으면 그 키는 `.env`에 있어야 수집이 뜬다. 공시를 받으려면 `DART_API_KEY`도 `copied`여야 한다. `not stored`이고 `.env`에도 없으면 수집은 뜨고 기본값으로 켠 공시만 꺼진다(8.1절).
 3. 다시 띄우고 `healthy`인지 본다.
    ```sh
    docker compose --env-file .env -f deploy/compose.collection.yaml -f deploy/compose.collection.secrets.yaml up --build --detach --wait
@@ -310,10 +310,10 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
 | [test_runner](../../../tests/unit/roboframework/services/test_runner.py) | 5.1 설정 읽기(기본값·환경 변수 값, 잘못된 간격·빈 경로는 `ValueError`), 5.2 서비스 실행(로그와 heartbeat를 남기고 `0`, heartbeat를 쓰지 못하면 `OSError`이지만 할 일이 있으면 계속함, 할 일이 끝나기를 기다림, 할 일이 죽으면 `1`), 5.3 heartbeat(쓰고 읽기, 없는 파일·깨진 내용·시간대 없음·오래됨·미래는 `False`, 두 함수 모두 시간대 없는 `now`는 `ValueError`) |
-| [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함, `run collection`의 설정 오류와 겹쳐 켜기, `status` |
+| [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함, `run collection`의 설정 오류와 겹쳐 켜기, 기본값에서 DART 키가 없으면 공시만 끄고 뜨며 로그를 남김, 직접 켠 공시의 키가 없으면 `2`, `status`(키 없이 꺼진 공시 표시) |
 | [test_gpu_check](../../../tests/unit/roboframework/services/test_gpu_check.py) | 6.1 GPU 확인(하나가 실패해도 모두 함, PyTorch를 먼저 봄, 글과 JSON이 쓸 수 없는 까닭을 알림, `gpu-check`는 모두 GPU를 쓸 때만 `0`). 이 컴퓨터에 NVIDIA 드라이버와 `cnn`·`trees` 묶음이 있으면 진짜 GPU로 둘 다 계산하는지 보고, 없으면 그 테스트만 건너뛴다. |
-| [test_setup_script](../../../tests/unit/roboframework/services/test_setup_script.py) | 9절 환경 확인(빈 Ubuntu, 다 된 Ubuntu, 낮은 드라이버와 옛 GPU, Secure Boot, GPU 없음, 막힌 서버, 키가 출력에 없음, Mac), 9.4 데이터 폴더 채우기(비었음, 옛 경로, `.env` 없음, 있는 폴더는 묻지 않음, 동의 안 함, 터미널 아님, `--json`, 다른 줄 보존, 권한 600), Rust와 C 링커(없으면 엔진보다 먼저 공식 방법으로 깖, `~/.cargo/bin`의 Rust를 찾음, 낮은 판은 rustup으로만 올림), 9.6 키 저장소(없으면 옮기는 방법, 저장소의 키는 `.env`에 없어도 채워짐, `.env`에도 남은 키는 경고, 열쇠 파일 없음과 넓은 권한, 열쇠 주인과 컨테이너 사용자가 다름, 수집용 저장 파일이 없으면 옮기는 차례와 되돌리기를 경고, 경로 변수, 값이 출력에 없음, `.env`를 바꾸지 않음), 9.5 설치(동의하면 차례로 하고 적음, Mac은 Xcode Command Line Tools 뒤에 멈춤, 동의 안 하면 아무것도 안 함, 실패하면 멈추고 다음에 지난 일을 보임, docker 그룹 뒤 다시 로그인, 드라이버 뒤 다시 켜기, 터미널 아님과 `--json`은 `2`, 준비된 컴퓨터는 묻지 않음). 명령과 시스템 파일을 가짜로 만들고, 터미널은 의사 터미널(pty)로 만든다. |
-| [test_collection_settings](../../../tests/unit/roboframework/services/test_collection_settings.py) | 8.1 설정(기본값, 켤 수집, 없는 키와 폴더, 글에 키가 없음, 키 저장소의 값이 환경 변수보다 먼저, 저장소에 없으면 환경 변수, 환경 변수 없이 저장소만으로 됨, 맞지 않는 열쇠는 이름만 담은 `ValueError`). 키 저장소는 임시 폴더의 가짜이고, [conftest](../../../tests/unit/roboframework/services/conftest.py)가 홈 폴더를 임시 폴더로 바꿔 진짜 키 저장소를 읽지 않게 한다. |
+| [test_setup_script](../../../tests/unit/roboframework/services/test_setup_script.py) | 9절 환경 확인(빈 Ubuntu, 다 된 Ubuntu, 낮은 드라이버와 옛 GPU, Secure Boot, GPU 없음, 막힌 서버, 키가 출력에 없음, Mac), 9.4 데이터 폴더 채우기(비었음, 옛 경로, `.env` 없음, 있는 폴더는 묻지 않음, 동의 안 함, 터미널 아님, `--json`, 다른 줄 보존, 권한 600), Rust와 C 링커(없으면 엔진보다 먼저 공식 방법으로 깖, `~/.cargo/bin`의 Rust를 찾음, 낮은 판은 rustup으로만 올림), 9.6 키 저장소(없으면 옮기는 방법, 저장소의 키는 `.env`에 없어도 채워짐, `.env`에도 남은 키는 경고, 열쇠 파일 없음과 넓은 권한, 열쇠 주인과 컨테이너 사용자가 다름, 수집용 저장 파일이 없으면 옮기는 차례와 되돌리기를 경고, 선택 키 `DART_API_KEY`가 없으면 `env_file` 경고, 경로 변수, 값이 출력에 없음, `.env`를 바꾸지 않음), 9.5 설치(동의하면 차례로 하고 적음, Mac은 Xcode Command Line Tools 뒤에 멈춤, 동의 안 하면 아무것도 안 함, 실패하면 멈추고 다음에 지난 일을 보임, docker 그룹 뒤 다시 로그인, 드라이버 뒤 다시 켜기, 터미널 아님과 `--json`은 `2`, 준비된 컴퓨터는 묻지 않음). 명령과 시스템 파일을 가짜로 만들고, 터미널은 의사 터미널(pty)로 만든다. |
+| [test_collection_settings](../../../tests/unit/roboframework/services/test_collection_settings.py) | 8.1 설정(기본값, 빈 `ROBOFRAMEWORK_COLLECT`는 기본값, 기본값에서 DART 키가 없으면 공시만 끔, 직접 켠 공시는 키가 없으면 오류, 켤 수집, 없는 키와 폴더, 글에 키가 없음, 키 저장소의 값이 환경 변수보다 먼저, 저장소에 없으면 환경 변수, 환경 변수 없이 저장소만으로 됨, 맞지 않는 열쇠는 이름만 담은 `ValueError`). 키 저장소는 임시 폴더의 가짜이고, [conftest](../../../tests/unit/roboframework/services/conftest.py)가 홈 폴더를 임시 폴더로 바꿔 진짜 키 저장소를 읽지 않게 한다. |
 | [test_collection_loop](../../../tests/unit/roboframework/services/test_collection_loop.py) | 8.2~8.4 때와 차례(날이 바뀌는 때, 주말, 밀린 실행, 다시 켜기, 실패와 다시 시도, 묻지 않은 것이 남은 멈춤은 5분 뒤, 급한 수집에 자리 내주기, 종료, 공시는 날마다 6시에 하루 한 번이고 다른 수집이 할 때가 되면 끊고 뒤에 이음) |
 | [test_collection_jobs](../../../tests/unit/roboframework/services/test_collection_jobs.py) | 8.3 수집 넷을 실제 수집기와 가짜 공급원으로 돌림(휴장일, 막힌 파일 서버와 ETF 목록, 자정을 넘긴 ETF 목록, 늦게 올라온 원주가, 자정을 넘겨 온 테마·업종 파일을 버림, 종목 목록을 받지 못함, 묻지 않은 ETF가 남은 멈춤은 곧 다시 하고 사용자가 고칠 멈춤은 아님, 종료하면 요청을 보내지 않음, 키가 로그와 파일에 없음, 저녁 일봉 뒤에 장이 끝난 날까지 시세를 읽음, 저녁 원주가가 멈추면 지수 종가를 받지 않음, 공시를 가짜 DART 공급원으로 받고 한도 멈춤 뒤 그날은 부르지 않으며 다음 날 이어 받음, 공시 첫 실행이 다른 수집에 자리를 내주고 끊긴 구간부터 이음) |
 | [test_collection_state](../../../tests/unit/roboframework/services/test_collection_state.py) | 8.5 상태 파일과 잠금 |
@@ -345,7 +345,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | 테스트 | GPU | 검증하는 동작 |
 | --- | --- | --- |
 | [test_engine_config_requests_the_gpu_without_keys_or_ports](../../../tests/integration/test_compose.py#test_engine_config_requests_the_gpu_without_keys_or_ports) | 필요 없음 | 4절 구성이 `docker compose config`를 통과하고, GPU 이미지와 GPU 요청, `ROBOFRAMEWORK_DEVICE=cuda`가 있으며 키·포트·볼륨이 없음 |
-| [test_collection_config_uses_the_small_image_without_gpu](../../../tests/integration/test_compose.py#test_collection_config_uses_the_small_image_without_gpu) | 필요 없음 | 4.1절 구성이 수집 이미지를 쓰고 GPU를 요청하지 않으며, 공시를 기본으로 켜고 DART 키 자리를 두며, 데이터 폴더와 키를 받고 다시 켜는 정책과 사용자를 바꿀 수 있음. 키 저장소의 경로는 컨테이너 경로이고 붙이지는 않음 |
+| [test_collection_config_uses_the_small_image_without_gpu](../../../tests/integration/test_compose.py#test_collection_config_uses_the_small_image_without_gpu) | 필요 없음 | 4.1절 구성이 수집 이미지를 쓰고 GPU를 요청하지 않으며, 켤 수집을 비워 넘겨 기본값(공시 포함)을 서비스가 정하게 하고 DART 키 자리를 두며, 데이터 폴더와 키를 받고 다시 켜는 정책과 사용자를 바꿀 수 있음. 키 저장소의 경로는 컨테이너 경로이고 붙이지는 않음 |
 | [test_experiments_config_mounts_data_read_only_and_journal_writable](../../../tests/integration/test_compose.py#test_experiments_config_mounts_data_read_only_and_journal_writable) | 필요 없음 | 4.2절 구성이 GPU를 요청하고 데이터와 실험 파일은 읽기 전용, 시도 기록은 쓰기로 붙임 |
 | [test_homework_config_writes_only_the_records](../../../tests/integration/test_compose.py#test_homework_config_writes_only_the_records) | 필요 없음 | 12.5절 구성이 GPU 이미지로 다시 켜도 이어지고, 데이터·연구 설정·실험 폴더는 읽기 전용, 시도 기록·검사 기록·숙제 폴더만 쓰기이며 키가 없음 |
 | [test_collection_secrets_overlay_mounts_the_store_read_only](../../../tests/integration/test_compose.py#test_collection_secrets_overlay_mounts_the_store_read_only) | 필요 없음 | 4.1.1절 덧붙임 구성이 열쇠 파일과 수집용 저장 파일을 읽기 전용으로 붙이고, 경로 변수로 호스트 경로를 바꾸며(기존 저장소의 변수는 영향이 없음), 덧붙임 없이도 키 없이 구성이 해석됨 |
@@ -382,21 +382,21 @@ uv run --env-file .env python -m roboframework.services status           # 상�
 | 환경 변수 | 기본값 | 뜻 |
 | --- | --- | --- |
 | `ROBOFRAMEWORK_DATA_DIR` | 없음(꼭 필요) | 데이터 폴더. 이미 있는 폴더의 절대 경로이고 `~`를 쓸 수 있다. |
-| `ROBOFRAMEWORK_COLLECT` | `master_files,etf_components,daily_bars,daily_raw_kis,disclosures` | 켤 수집. `master_files`(테마·업종 파일), `etf_components`(국내 상장 ETF의 구성), `daily_bars`(일봉), `daily_raw_kis`(저녁 일봉, 8.3절), `minute_bars`(1분봉), `disclosures`(DART 공시, 8.3절)를 쉼표로 잇는다. |
+| `ROBOFRAMEWORK_COLLECT` | `master_files,etf_components,daily_bars,daily_raw_kis,disclosures` | 켤 수집. `master_files`(테마·업종 파일), `etf_components`(국내 상장 ETF의 구성), `daily_bars`(일봉), `daily_raw_kis`(저녁 일봉, 8.3절), `minute_bars`(1분봉), `disclosures`(DART 공시, 8.3절)를 쉼표로 잇는다. 없거나 비었으면 기본값이다(컨테이너는 이 변수를 비워 넘긴다, 4.1절). |
 | `KIS_APP_KEY`, `KIS_APP_SECRET` | 없음(꼭 필요) | 한국투자증권 실전 키. 모의투자 키로는 이 시세를 받을 수 없다. 키 저장소에 있으면 환경 변수가 없어도 된다. |
 | `DATA_GO_KR_API_KEY` | 없음(일봉이나 저녁 일봉을 켜면 필요) | 공공데이터포털 인증키. 키 저장소에 있으면 환경 변수가 없어도 된다. |
-| `DART_API_KEY` | 없음(공시를 켜면 필요) | DART 오픈API 인증키. 수집용 키 저장 파일에 있다(4.1.2, S51). 없는 컴퓨터는 `ROBOFRAMEWORK_COLLECT`에서 `disclosures`를 뺀다. |
+| `DART_API_KEY` | 없음(공시를 직접 켜면 필요) | DART 오픈API 인증키. 수집용 키 저장 파일에 있다(4.1.2, S51). 기본값으로 켠 공시는 키가 없으면 그 수집만 끄고, 시작 로그와 `status`에 `공시: 키 없음, 꺼짐`을 남긴다(E941). `ROBOFRAMEWORK_COLLECT`에 `disclosures`를 직접 적었으면 키가 없을 때 설정 오류 `2`다. |
 | `ROBOFRAMEWORK_KIS_CALL_INTERVAL` | `0.06` | 한국투자증권 호출 간격(초). 0.05 이상이다. 새로 만든 실전 앱키는 처음 3영업일 동안 `0.4`로 둔다. |
 
 - 데이터 폴더가 없으면 만들지 않고 오류를 낸다. 경로를 잘못 적으면 빈 폴더에 7년치를 처음부터 다시 받게 되기 때문이다. 전에 받은 시세가 있으면 그 폴더를 준다. 그러면 빠진 날만 받는다.
 - 테마·업종 파일은 기본으로 켜고 날마다 받는다(사용자 결정 E459). 테마 파일은 자주 바뀌지 않지만, 시장 참여자가 인식하는 묶음이 언제 바뀌는지 알아내는 것도 목적이므로 주기를 줄이지 않는다.
 - ETF 구성도 기본으로 켠다. 지나간 날을 되살릴 수 없기 때문이다(E483).
 - 1분봉은 기본으로 끈다. 처음 1년치는 350종목에 5.8시간쯤 걸린다.
-- 공시는 기본으로 켠다(E910, E931). 공시 수집을 M3에서 시작하기로 했고, 하루치는 HTTP 열 번 안팎이며, 지나간 날도 되살릴 수 있지만 늦게 시작할수록 첫 실행이 길어지기 때문이다. 키가 없으면 설정 오류 `2`로 끝나므로 키가 없는 컴퓨터는 이 수집을 뺀다.
+- 공시는 기본으로 켠다(E910, E931). 공시 수집을 M3에서 시작하기로 했고, 하루치는 HTTP 열 번 안팎이며, 지나간 날도 되살릴 수 있지만 늦게 시작할수록 첫 실행이 길어지기 때문이다. 기본값에서 `DART_API_KEY`가 저장소에도 환경 변수에도 없으면 공시만 끄고 나머지 수집으로 뜬다(사용자 결정 E941). DART 키가 없는 컴퓨터도 설정을 바꾸지 않고 수집을 돌리게 하기 위해서다. 꺼진 수집은 [CollectionSettings](../../../src/roboframework/services/collection_settings.py#CollectionSettings)의 `keyless`에 남고, 시작 로그(경고)와 `status`에 `공시: 키 없음, 꺼짐`이 나온다. 사용자가 `ROBOFRAMEWORK_COLLECT`에 `disclosures`를 직접 적었으면 켜라는 뜻이 분명하므로 키가 없을 때 전처럼 설정 오류 `2`로 끝낸다. 저장소를 쓸 수 없는 것(아래)은 기본값이어도 오류다.
 - **키 셋은 `get_secret(name, environ=environ)`으로 읽는다**(S45, [키 보관 설계 5절](EngineSecrets.md#5-키를-읽는-한-곳)). 키 저장소의 저장 파일에 그 이름이 있으면 그 값이고, 없으면 같은 이름의 환경 변수다. 그래서 `.env`에만 키가 있어도 전과 같이 돌고, 저장소로 옮긴 뒤에는 `.env`의 키 줄을 지워도 된다. 저장소의 경로는 `environ`의 `ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SECRETS_FILE`(없으면 XDG 기본 경로)이다. 컨테이너에서는 4.1절이 정한다.
-- 키가 저장소에도 환경 변수에도 없거나, 앞뒤에 공백이 있거나, 저장소를 쓸 수 없으면(열쇠 파일이 없거나 권한이 넓거나 저장 파일과 맞지 않음, 저장 파일이 깨짐) 키 이름을 담은 `ValueError`다. 그래서 `run collection`은 설정 오류 `2`로 끝난다(6절).
+- 키가 저장소에도 환경 변수에도 없거나, 앞뒤에 공백이 있거나, 저장소를 쓸 수 없으면(열쇠 파일이 없거나 권한이 넓거나 저장 파일과 맞지 않음, 저장 파일이 깨짐) 키 이름을 담은 `ValueError`다. 기본값으로 켠 공시의 키가 없기만 한 것은 예외다(위). 그래서 `run collection`은 설정 오류 `2`로 끝난다(6절).
 - 잘못된 값은 변수 이름을 담은 `ValueError`다. 키의 값은 오류와 `repr`에 넣지 않는다.
-- `status`는 키가 필요 없으므로 데이터 폴더와 켤 수집만 읽는다([data_dir_from_env](../../../src/roboframework/services/collection_settings.py#data_dir_from_env), [jobs_from_env](../../../src/roboframework/services/collection_settings.py#jobs_from_env)).
+- `status`는 키의 값이 필요 없으므로 데이터 폴더와 켤 수집만 읽는다([data_dir_from_env](../../../src/roboframework/services/collection_settings.py#data_dir_from_env), [jobs_from_env](../../../src/roboframework/services/collection_settings.py#jobs_from_env)). 기본값으로 켠 공시의 키가 있는지만 [keyless_jobs](../../../src/roboframework/services/collection_settings.py#keyless_jobs)로 보고, 없으면 그 수집을 끔으로 적는다.
 - [CollectionJob](../../../src/roboframework/services/collection_settings.py#CollectionJob)은 수집의 종류다. 적힌 순서가 먼저 하는 차례다.
 
 ### 8.2 때
@@ -495,7 +495,7 @@ uv run --env-file .env python -m roboframework.services status           # 상�
 
 ### 8.6 상태 보기
 
-[describe_status](../../../src/roboframework/services/collection_status.py#describe_status)`(data_dir, enabled, now) -> str`가 `status` 명령의 글을 만든다. 저장된 파일만 읽는다. 서비스가 켜져 있는지, 그리고 수집마다 다음을 적는다.
+[describe_status](../../../src/roboframework/services/collection_status.py#describe_status)`(data_dir, enabled, now, keyless=()) -> str`가 `status` 명령의 글을 만든다. 저장된 파일만 읽는다. 서비스가 켜져 있는지, 키가 없어 꺼진 수집(`공시: 키 없음, 꺼짐`, 8.1절), 그리고 수집마다 다음을 적는다.
 
 - 켜짐이나 꺼짐, 마지막 성공, 마지막 시도가 끝나지 못한 이유와 다시 할 시각
 - 테마·업종 파일은 네 파일을 모두 받은 마지막 날과, 테마 파일의 내용이 마지막으로 바뀐 날. 바뀐 날은 받은 날 가운데 내용이 앞서 받은 것과 달라진 첫날이고, 앞서 받은 날을 함께 적는다. 체크섬이 같으면 같은 것으로 보고, 다르면 압축을 풀어 안의 내용을 견준다. 내용은 그대로인데 압축만 새로 한 것을 바뀐 것으로 보지 않기 위해서다. 압축 파일에 적힌 만든 날짜도 함께 적는다.
@@ -564,7 +564,7 @@ bash deploy/setup.sh install  # 확인한 뒤 설치할 명령을 보여 주고,
 | `libomp` | 건너뜀. 필요한 것이 XGBoost에 들어 있다. | 있는지([엔진 설계 1.1절](Engine.md#11-xgboost)) | Homebrew |
 | `engine` | 아래의 묶음과 Rust 확장 모듈이 `.venv`에 깔려 있는지 | 같음 | `uv sync`. `rust`나 `linker`가 되지 않았으면 그것을 먼저 하라고 적는다. |
 | `disk` | 남은 공간 40GB(GPU가 없으면 10GB). 어림이다. | 10GB | 없음 |
-| `env_file` | 필요한 변수의 이름이 채워졌는지(키는 `secrets`의 저장 파일에 있어도 채워진 것으로 본다). 다른 사용자가 읽을 수 있으면 경고 | 같음 | 없으면 `.env.example`을 복사하기([9.4](#94-데이터-폴더-채우기)) |
+| `env_file` | 필요한 변수의 이름이 채워졌는지(키는 `secrets`의 저장 파일에 있어도 채워진 것으로 본다). 다른 사용자가 읽을 수 있거나 선택 키 `DART_API_KEY`가 `.env`에도 저장 파일에도 없으면 경고(없으면 공시만 꺼진다, 8.1절) | 같음 | 없으면 `.env.example`을 복사하기([9.4](#94-데이터-폴더-채우기)) |
 | `data_dir` | 데이터 폴더가 절대 경로이고 있으며 쓸 수 있는지. 수집 컨테이너의 사용자가 주인과 다르면 경고 | 있고 쓸 수 있는지 | 저장소의 `private/data`로 채우기([9.4](#94-데이터-폴더-채우기)) |
 | `secrets` | 키 저장소(9.6)가 있으면 열쇠 파일이 있고 주인만 읽는지, 수집 컨테이너의 사용자가 열쇠 파일의 주인과 다르면 경고, 저장소로 옮긴 키가 아직 `.env`에도 있으면 경고. 없으면 옮기는 방법을 알림 | 같음(주인 비교는 건너뜀) | 없음. 옮기기는 사람이 한다(9.6) |
 | `server_kis`, `server_portal`, `server_master` | 한국투자증권, 공공데이터포털, 테마 파일 서버에 닿는지 | 같음 | 없음 |
@@ -665,11 +665,12 @@ bash deploy/setup.sh install  # 확인한 뒤 설치할 명령을 보여 주고,
 | 열쇠 파일을 다른 사용자가 읽을 수 있음 | `action` | `chmod 600`. 키 보관이 그 열쇠를 거부한다. |
 | Ubuntu에서 열쇠 파일 주인의 UID가 `ROBOFRAMEWORK_COLLECTION_USER`의 UID와 다름 | `warning` | 컨테이너가 열쇠를 읽으려면 `ROBOFRAMEWORK_COLLECTION_USER`를 열쇠 주인으로 적는다. |
 | 저장소에 있는 키가 `.env`에도 채워져 있음 | `warning` | 엔진이 저장소로 도는 것을 확인한 뒤 `.env`에서 지울 이름 |
-| 저장 파일은 있는데 수집용 저장 파일(`.env`나 셸의 `ROBOFRAMEWORK_COLLECTION_SECRETS_FILE`, 없으면 `secrets-collection.json`)이 없음 | `warning` | 수집을 다시 띄우기 전에 할 차례([4.1.2절](#412-서비스마다-나눈-키-저장소)): `split-secrets` 명령, `copied` 확인, `compose up`, 실패하면 `ROBOFRAMEWORK_COLLECTION_SECRETS_FILE`로 옛 저장 파일을 가리켜 되돌림 |
+| 저장 파일은 있는데 수집용 저장 파일(`.env`나 셸의 `ROBOFRAMEWORK_COLLECTION_SECRETS_FILE`, 없으면 `secrets-collection.json`)이 없음 | `warning` | 수집을 다시 띄우기 전에 할 차례([4.1.2절](#412-서비스마다-나눈-키-저장소)): `split-secrets` 명령, `copied` 확인(`KIS_APP_KEY`, `KIS_APP_SECRET`, 일봉을 켰으면 `DATA_GO_KR_API_KEY`, 공시를 받으려면 `DART_API_KEY`), `compose up`, 실패하면 `ROBOFRAMEWORK_COLLECTION_SECRETS_FILE`로 옛 저장 파일을 가리켜 되돌림 |
 | 그 밖 | `ok` | 저장소에 있는 키 이름과 덧붙임 구성 명령 |
 
 - 저장소에 어떤 이름이 있는지는 저장 파일(JSON)의 항목 이름만 보고 판단한다. 열쇠로 풀지 않으며 키의 값은 읽지도 출력하지도 않는다. 이름은 비밀이 아니다.
 - 여럿에 걸리면 위의 표에서 먼저 나오는 것 하나만 알린다.
+- `DART_API_KEY`는 선택 키다. 없어도 수집은 뜨고 공시만 꺼지므로(8.1절, E941) `secrets`가 아니라 `env_file`이 `warning`으로 알린다(9.1절). 키 셋(`KIS_APP_KEY`, `KIS_APP_SECRET`, `DATA_GO_KR_API_KEY`)이 비면 `action`이다.
 
 ## 10. 다른 컴퓨터로 옮기기
 

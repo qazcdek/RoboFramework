@@ -477,7 +477,7 @@ mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 owner_of() { stat -c %u:%g "$1" 2>/dev/null || stat -f %u:%g "$1"; }
 
 check_env() {
-  local name empty= mode
+  local name empty= optional= mode
   if [ -z "$ENV_FILE" ]; then
     put env_file skipped "저장소를 받은 뒤에 확인한다"
     put data_dir skipped "환경 변수 파일에서 읽는다"
@@ -497,12 +497,18 @@ check_env() {
   for name in $KEY_NAMES; do
     [ -n "$(env_value "$name")" ] || is_stored "$name" || empty="$empty $name"
   done
+  for name in $OPTIONAL_KEY_NAMES; do
+    [ -n "$(env_value "$name")" ] || is_stored "$name" || optional="$optional $name"
+  done
   mode=$(mode_of "$ENV_FILE")
   if [ -n "$empty" ]; then
     put env_file action "비었거나 없음:$empty" "$ENV_FILE 에 적는다."
   elif [ "${mode#"${mode%??}"}" != 00 ]; then
-    put env_file warning "필요한 이름이 모두 채워짐. 다른 사용자가 읽을 수 있음($mode)" \
+    put env_file warning "필요한 이름이 모두 채워짐${optional:+(선택 키 없음:$optional)}. 다른 사용자가 읽을 수 있음($mode)" \
       "'chmod 600 $ENV_FILE'로 막는다."
+  elif [ -n "$optional" ]; then
+    put env_file warning "필요한 이름이 모두 채워짐. 선택 키 없음:$optional" \
+      "공시를 받으려면 $ENV_FILE 에 DART_API_KEY를 적거나 키 저장소에 넣는다. 없으면 수집은 뜨고 공시만 꺼진다(Deploy.md 8.1절)."
   else
     put env_file ok "필요한 이름이 모두 채워짐"
   fi
@@ -514,6 +520,8 @@ check_env() {
 
 # 엔진이 읽는 키. 키 저장소나 환경 변수 파일 중 한 곳에 있으면 된다.
 KEY_NAMES="KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY"
+# 없어도 수집이 뜨는 키. 없으면 경고만 한다(기본값의 공시만 꺼진다, Deploy.md 8.1절).
+OPTIONAL_KEY_NAMES="DART_API_KEY"
 
 # 열쇠 파일과 저장 파일의 경로. 환경 변수 파일, 셸의 같은 변수, XDG 기본 경로 차례다.
 secret_paths() {
@@ -577,7 +585,7 @@ check_secrets() {
   elif [ ! -e "$COLLECTION_STORE" ]; then
     put secrets warning "저장소 $SECRET_STORE 은 있는데 수집용 저장 파일 $COLLECTION_STORE 이 없음" \
       "수집을 덧붙임 구성으로 다시 띄우기 전에 (Deploy.md 4.1.2절) 1) 'uv run python -m roboframework.services split-secrets --to $COLLECTION_STORE KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY DART_API_KEY' \
-2) 출력의 copied 줄에 KIS_APP_KEY, KIS_APP_SECRET(일봉을 켰으면 DATA_GO_KR_API_KEY)이 있는지 본다 \
+2) 출력의 copied 줄에 KIS_APP_KEY, KIS_APP_SECRET(일봉을 켰으면 DATA_GO_KR_API_KEY, 공시를 받으려면 DART_API_KEY)이 있는지 본다 \
 3) 'docker compose --env-file $ENV_FILE -f deploy/compose.collection.yaml -f deploy/compose.collection.secrets.yaml up --build --detach --wait' \
 4) 실패하면 $ENV_FILE 에 ROBOFRAMEWORK_COLLECTION_SECRETS_FILE=$SECRET_STORE 를 적어 옛 저장소로 되돌리고 같은 명령으로 다시 띄운다."
   else

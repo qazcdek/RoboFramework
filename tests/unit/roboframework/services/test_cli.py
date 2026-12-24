@@ -163,6 +163,36 @@ def test_run_collection_without_setting_returns_two(tmp_path: Path, missing: str
     assert main(["run", "collection"], environ=environ, stop=_stopped()) == 2
 
 
+def test_default_collection_without_dart_key_starts_without_disclosures(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """기본값에서 DART 키가 없으면 공시만 끄고 뜨며, 시작 로그에 남긴다(E941).
+
+    @doc: knowledge/semantic/design/Deploy.md#81-설정
+    """
+    environ = _collection_environ(tmp_path)
+    del environ["DART_API_KEY"]
+
+    with caplog.at_level("INFO"):
+        assert main(["run", "collection"], environ=environ, stop=_stopped()) == 0
+
+    assert "공시: 키 없음, 꺼짐" in caplog.text
+    collecting = next(r.getMessage() for r in caplog.records if "collecting" in r.getMessage())
+    assert "daily_bars" in collecting and "disclosures" not in collecting
+
+
+@pytest.mark.parametrize("collect", ["disclosures", "master_files, disclosures"])
+def test_chosen_disclosures_without_dart_key_returns_two(tmp_path: Path, collect: str) -> None:
+    """ROBOFRAMEWORK_COLLECT에 공시를 직접 적었는데 키가 없으면 설정 오류 2다.
+
+    @doc: knowledge/semantic/design/Deploy.md#81-설정
+    """
+    environ = {**_collection_environ(tmp_path), "ROBOFRAMEWORK_COLLECT": collect}
+    del environ["DART_API_KEY"]
+
+    assert main(["run", "collection"], environ=environ, stop=_stopped()) == 2
+
+
 def test_second_collection_on_same_folder_returns_three(tmp_path: Path) -> None:
     """같은 데이터 폴더를 쓰는 수집이 돌고 있으면 3이다.
 
@@ -180,5 +210,30 @@ def test_status_needs_no_keys(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     @doc: knowledge/semantic/design/Deploy.md#6-명령줄
     """
     assert main(["status"], environ={"ROBOFRAMEWORK_DATA_DIR": str(tmp_path)}) == 0
-    assert "[테마·업종 파일] 켬" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "[테마·업종 파일] 켬" in out
     assert main(["status"], environ={}) == 2
+
+
+def test_status_shows_disclosures_off_without_dart_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """기본값에서 DART 키가 없으면 status가 공시를 키 없음으로 꺼짐이라 적는다. 키가 있으면 켬이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#86-상태-보기
+    """
+    environ = {"ROBOFRAMEWORK_DATA_DIR": str(tmp_path)}
+
+    assert main(["status"], environ=environ) == 0
+    out = capsys.readouterr().out
+    assert "공시: 키 없음, 꺼짐" in out and "[공시] 끔" in out
+
+    assert main(["status"], environ={**environ, "DART_API_KEY": "d" * 40}) == 0
+    out = capsys.readouterr().out
+    assert "키 없음" not in out and "[공시] 켬" in out
+    assert "d" * 40 not in out
+
+    chosen = {**environ, "ROBOFRAMEWORK_COLLECT": "master_files"}
+    assert main(["status"], environ=chosen) == 0
+    out = capsys.readouterr().out
+    assert "키 없음" not in out and "[공시] 끔" in out

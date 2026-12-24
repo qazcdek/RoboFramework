@@ -18,7 +18,7 @@ from roboframework.services.collection import (
     MASTER_FILES_TIME,
 )
 from roboframework.services.collection_jobs import MINUTE_HISTORY, STAGE_LABELS, describe_stop
-from roboframework.services.collection_settings import CollectionJob
+from roboframework.services.collection_settings import KEYLESS_NOTE, CollectionJob
 from roboframework.services.collection_state import CollectionState, is_service_running
 from roboframework.storage import (
     CollectionLog,
@@ -43,7 +43,12 @@ def _disclosure_lines(data_dir: Path) -> list[str]:
     return [f"  받은 마지막 날: {last}" if last is not None else "  아직 받은 날이 없음(첫 실행은 2020-01-02부터)"]
 
 
-def describe_status(data_dir: Path, enabled: Collection[CollectionJob], now: datetime) -> str:
+def describe_status(
+    data_dir: Path,
+    enabled: Collection[CollectionJob],
+    now: datetime,
+    keyless: Collection[CollectionJob] = (),
+) -> str:
     """수집마다 마지막 성공, 멈춤, 빠진 날을 적은 글을 돌려준다.
 
     @doc: knowledge/semantic/design/Deploy.md#86-상태-보기
@@ -62,6 +67,9 @@ def describe_status(data_dir: Path, enabled: Collection[CollectionJob], now: dat
         f"데이터 폴더: {data_dir}",
         f"수집 서비스: {'켜져 있음' if is_service_running(data_dir) else '꺼져 있음'}",
     ]
+    if CollectionJob.DISCLOSURES in keyless:
+        lines.append(KEYLESS_NOTE)
+    enabled = [job for job in enabled if job not in keyless]
     for job in CollectionJob:
         lines += ["", f"[{JOB_LABELS[job]}] {'켬' if job in enabled else '끔'}"]
         lines += _attempt_lines(state, job)
