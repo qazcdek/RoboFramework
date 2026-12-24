@@ -4,7 +4,11 @@
 
 ## 맡긴 일
 
-- 없음
+### M3-T6 → engine
+- 목표: 사용자 컴퓨터의 주문 기록을 Supabase 투자 이력 표에 올리는 명령을 만든다(Architecture.md: 사용자 컴퓨터에 먼저 적고 Supabase에 맞춘다). 표와 RLS는 이미 실제 Supabase에 적용되어 있고 시험 계정으로 확인했다(E956, E957, Connectors.md 10절).
+- 범위: engine의 쓰는 곳 안에서 EngineTrading.md에 새 절을 먼저 쓰고 `trading/`에 만든다. `python -m roboframework.trading sync`(이름은 정해서 적는다): 계좌 폴더의 주문 기록(`journal.jsonl`), 회차 결과(`results/`), 승인 여부(서비스의 승인 기록, Deploy.md 13장의 계좌 폴더 `service/`에서 읽기만)를 읽어 `trading_accounts`(별칭과 모드만, 계좌번호 끝자리는 넣지 않음), `trading_runs`, `trading_orders`, `account_valuations`에 올린다. 로그인은 `roboframework.accounts.SupabaseAuth`의 `access_token()`을 쓰고 PostgREST(`/rest/v1/<표>`)를 표준 라이브러리로 부른다. 다시 돌려도 중복이 없게 한다(엔진 주문 ID·회차 ID의 unique에 맞춰 이미 있는 행은 건너뜀. update 권한이 없으므로 upsert의 update는 쓸 수 없다). 올리기 전에 회차 메시지에서 숫자 6자리 이상을 가린다(계좌번호 방어, E953). 체결가·수수료·세금은 지금 기록에 없으므로 `trading_fills`는 비워 두고, 그것을 기록하려면 무엇이 필요한지(증권사 연결의 체결 조회 등) 보고에 적는다. 실전 계좌의 기록은 올리지 않거나 모드만 다르게 올린다(정해서 적는다, S43). 매매 서비스에 붙이는 것은 이번 범위가 아니다.
+- 완료 조건: (1) EngineTrading.md에 명령, 읽는 곳, 표와 열의 대응, 중복 없음, 가리기, 실패 처리가 있다. (2) 단위 테스트는 외부 API를 부르지 않는다(가짜 HTTP). 두 번 돌려도 중복 없음, 메시지 가리기, 로그인 안 됨·네트워크 오류 처리, 토큰이 로그·예외에 없음을 시험한다. (3) `uv run pytest -q tests/unit/roboframework/trading`, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 실제 Supabase 호출은 하지 않는다(리드가 확인한다).
+- 참고: E956, E957, E953, R65, Connectors.md 9절·10절, EngineTrading.md 3절·8절·9.6, Deploy.md 13장, S43, S53.
 
 ## 공유 요약
 
