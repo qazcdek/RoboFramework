@@ -27,7 +27,7 @@ src/roboframework/
 │   ├── theme_membership.py # 테마별 종목과 겹치는 정도 계산
 │   ├── theme_data/        # 테마 분류표(CSV)
 │   ├── collection_log.py  # 분봉의 날짜·종목별 수집 기록
-│   └── collection_state.py # 멈춤과 실패 기록, API 호출 수, 수정주가의 진행
+│   └── collection_state.py # 멈춤과 실패 기록, API 호출 수, 수정주가의 진행, 임시·확정 원주가의 차이
 └── collector/
     ├── __init__.py        # 공개 심볼을 다시 내보냄
     ├── failures.py        # 실패 처리(다시 시도, 멈춤, 알림)
@@ -48,6 +48,8 @@ src/roboframework/
 | 1분봉 | `marketdata/minute/<시장>/<연도>/<YYYY-MM-DD>.parquet` |
 | 1분봉 수집 기록 | `marketdata/minute_log/<시장>/<연도>/<YYYY-MM-DD>.json` |
 | 원주가 일봉 | `marketdata/daily_raw/<시장>/<연도>.parquet` |
+| 원주가의 임시 날 | `marketdata/daily_raw/<시장>/provisional.json` |
+| 임시 원주가와 확정 원주가의 차이 | `marketdata/daily_raw_diff/<시장>/<연도>/<YYYY-MM-DD>.json` |
 | 수정주가 일봉 | `marketdata/daily_adjusted/<시장>/<연도>.parquet` |
 | 수정주가 쓰기 상태 | `marketdata/daily_adjusted/<시장>/state.json` |
 | 증권그룹 | `marketdata/security_group/<시장>/groups.json` |
@@ -231,8 +233,10 @@ src/roboframework/
 
 [RawDailyBarStore](../../../src/roboframework/storage/daily_bars.py#RawDailyBarStore)`(data_dir)`. 날짜 범위 `start`, `end`는 양 끝을 포함하는 시장 날짜이고, `start`가 `end`보다 늦으면 `ValueError`다.
 
-- `replace_day(market, day, bars: Iterable[Bar], untraded: Iterable[Instrument] = (), *, listed_shares: Mapping[Instrument, int]) -> None`: 그날의 행을 모두 지우고 준 것으로 바꾼다. `untraded`는 그날 거래가 없던 종목이다. `listed_shares`는 `bars`와 `untraded`의 모든 종목의 상장주식수이고, 빠진 종목이나 남는 종목이 있으면 `DailyBarError`다. 하루라도 비면 그 앞뒤의 변화를 놓치기 때문이다. 둘 다 비었으면 `DailyBarError`다. 공급원의 빈 결과는 휴장일이거나 아직 올라오지 않은 날이라, 받아 둔 날을 지우는 데 쓰이면 안 된다.
-- `stored_days(market, start, end) -> frozenset[date]`: 저장된 날. 수집기가 빠진 날을 찾는 데 쓴다.
+- `replace_day(market, day, bars: Iterable[Bar], untraded: Iterable[Instrument] = (), *, listed_shares: Mapping[Instrument, int], provisional_source: str | None = None) -> None`: 그날의 행을 모두 지우고 준 것으로 바꾼다. `untraded`는 그날 거래가 없던 종목이다. `listed_shares`는 `bars`와 `untraded`의 모든 종목의 상장주식수이고, 빠진 종목이나 남는 종목이 있으면 `DailyBarError`다. 하루라도 비면 그 앞뒤의 변화를 놓치기 때문이다. 둘 다 비었으면 `DailyBarError`다. 공급원의 빈 결과는 휴장일이거나 아직 올라오지 않은 날이라, 받아 둔 날을 지우는 데 쓰이면 안 된다.
+  - `provisional_source`를 주면 그날을 **임시**로 적는다(값은 공급원 이름, 예: `"kis"`. 영문 소문자·숫자·`_`). 주지 않으면 확정 값이고, 그날의 임시 표시를 지운다. 임시와 확정은 [6.7](#67-임시-원주가)에 있다.
+- `stored_days(market, start, end) -> frozenset[date]`: 저장된 날(임시 날 포함). 수집기가 빠진 날을 찾는 데 쓴다.
+- `provisional_days(market, start, end) -> dict[date, str]`: 그 기간의 임시 날과 그 공급원 이름을 날짜 순서로 돌려준다.
 - `read_bars(market, start, end, symbols: Iterable[str] | None = None) -> dict[Instrument, tuple[Bar, ...]]`: 여러 종목의 기간을 한 번에, 종목별로 날짜 순서로 돌려준다. `symbols`를 주지 않으면 모든 종목이다. 봉이 없는 종목은 넣지 않는다. `start`는 시장 시간대다.
 - `read_untraded(market, start, end, symbols=None) -> dict[Instrument, tuple[date, ...]]`: 거래가 없던 날.
 - `read_listed_shares(market, start, end, symbols=None) -> dict[Instrument, dict[date, int]]`: 종목별로 날짜 순서의 상장주식수. 거래가 없던 날도 들어 있다.
@@ -282,6 +286,30 @@ src/roboframework/
   - 남는 빈틈: 분할된 날 저녁에 새 날은 새 기준으로 왔는데 지난 날은 아직 옛 기준이고 락 구분과 분할 비율도 없으면 알아내지 못한다. 다음 날부터는 분할된 날부터만 겹치기 때문이다. 이런 응답을 본 적은 없다.
 - 주식의 상장주식수는 유상증자나 전환사채 전환으로도 바뀐다. 이때 다시 받는 것은 호출이 늘 뿐 값은 틀리지 않으므로 가리지 않는다.
 - 상장주식수의 비율로 수정주가를 직접 계산하지 않는다. 카카오의 주식 수는 정확히 5배였지만 수정주가의 조정 비율은 호가 단위로 맞춘 기준가 때문에 4.982배였다.
+
+### 6.7 임시 원주가
+
+장 시작 전에 어제 종가가 있게 하려고, 저녁에 한국투자증권에서 받은 그날 원주가를 **임시**로 넣고 다음 날 공공데이터포털의 값(**확정**)으로 덮는다(사용자 결정 E858). 수집은 [9.6](#96-저녁의-임시-원주가)에 있다.
+
+- 임시 값은 확정 값과 같은 연도 파일, 같은 열에 둔다. 그래서 읽는 쪽(통계량, 백테스트, `experiments targets`)은 출처를 모르고 `read_bars`, `read_untraded`, `read_listed_shares`, `listed_ranges`로 그날을 그대로 읽는다. 열을 더하지 않은 것은 이미 쌓인 연도 파일을 다시 쓰지 않기 위해서다.
+- 어느 날이 임시인지는 상태 파일 `provisional.json`에 둔다: `{"version": 1, "days": {"2026-12-24": "kis"}}`. 날짜 순서이고 값은 공급원 이름이다. 파일이 없으면 임시 날이 없다. 읽을 수 없거나 형식이 틀리면 `StorageError`다.
+- 쓰는 차례: 임시로 쓸 때는 표시를 먼저 적고 연도 파일을 바꾼다. 확정으로 쓸 때는 연도 파일을 먼저 바꾸고 표시를 지운다. 그래서 도중에 멈춰도 확정 값이 임시로 남지 않는다. 남는 것은 (가) 행이 없는 날의 표시나 (나) 확정 값인데 임시 표시가 남은 날뿐이다. 둘 다 수집기가 그날을 다시 받아 확정으로 쓰면 풀린다.
+- 확정 값이 있는 날을 임시로 쓰려 하면 `DailyBarError`다. 덜 정확한 값이 확정 값을 덮지 않게 하기 위해서다.
+- 임시 날의 상장주식수는 그 종목이 앞 저장일에 가졌던 값을 그대로 쓴다([9.6](#96-저녁의-임시-원주가)). 그래서 임시 날에는 상장주식수의 변화가 보이지 않는다.
+- 수정주가와 배율: 수정주가는 원주가와 따로 한국투자증권의 수정주가로 받으므로([9.4](#94-수정주가)) 임시 원주가로 계산하지 않는다. 그날(가장 최근 거래일)의 수정주가는 원주가와 같으므로 원주가 ÷ 수정주가의 배율은 임시 날에 1이다. 수정주가를 다시 받을 신호 가운데 상장주식수는 임시 날을 보지 않는다(9.4의 `shares_through`는 확정 날까지만 나아간다).
+
+[RawDayDiff](../../../src/roboframework/storage/collection_state.py#RawDayDiff)와 [RawDiffLog](../../../src/roboframework/storage/collection_state.py#RawDiffLog)`(data_dir)`: 임시 날을 확정 값으로 덮을 때의 차이를 그날 파일 하나에 둔다. 두 공급원이 얼마나 다른지 알기 위해서다.
+
+| 필드 | 뜻 |
+| --- | --- |
+| `day` | 그날 |
+| `provisional_source`, `final_source` | 임시와 확정의 공급원 이름(`"kis"`, `"data_go_kr"`) |
+| `compared` | 두 값에 모두 있는 종목 수 |
+| `only_provisional`, `only_final` | 한쪽에만 있는 종목 코드(순서대로) |
+| `differences` | [RawValueDiff](../../../src/roboframework/storage/collection_state.py#RawValueDiff)의 튜플: `symbol`, `field`(`open`, `high`, `low`, `close`, `volume`, `traded`, `listed_shares`), `provisional`, `final`(값의 글. 거래가 없어 값이 없으면 `None`) |
+
+- `write(market, diff) -> None`: 그날의 파일을 바꾼다. `read(market, day) -> RawDayDiff | None`: 없으면 `None`. 읽을 수 없으면 `StorageError`다.
+- 한쪽만 거래가 없던 종목은 `traded` 한 줄로 적고 가격과 거래량은 비교하지 않는다. 둘 다 거래가 있던 종목만 가격과 거래량을 비교한다.
 
 ## 7. 증권그룹과 지수 종가
 
@@ -418,16 +446,20 @@ src/roboframework/
 - 앞 단계가 뒤 단계의 기준이 된다. 원주가가 종목과 상장주식수를, KOSPI 종가가 거래일을 알려 준다. 코스피200 종가는 어느 단계의 기준도 아니지만 KOSPI 종가와 같은 조회라 그 바로 뒤에 둔다. 금리는 어느 단계의 기준도 아니라 맨 뒤에 둔다([9.5](#95-cd-91일-금리)).
 - 한 단계가 멈추면 같은 문제에 걸리지 않을 단계는 계속하고, 끝에 처음 난 `CollectionStopped`를 낸다. 원주가는 공급원이 달라 다른 단계를 막지 않는다. 한국투자증권 단계가 `AUTH`, `RATE_LIMIT`, `DAILY_LIMIT`, `TRANSIENT`로 멈추면 나머지 한국투자증권 단계를 하지 않는다. `STORAGE`면 바로 모두 멈춘다.
 - [DailyCollection](../../../src/roboframework/collector/daily_bars.py#DailyCollection): `raw: RawResult`, `index_days: tuple[date, ...]`(KOSPI), `kospi200_days: tuple[date, ...]`, `groups: GroupResult`, `adjusted: AdjustedResult`, `rate_days: tuple[date, ...]`.
+- 저녁의 임시 원주가([9.6](#96-저녁의-임시-원주가)) `collect_provisional_raw()`는 `collect()`에 넣지 않고 따로 부른다. 한국투자증권을 종목마다 4천 번쯤 부르는 단계라, 언제 돌릴지(장이 끝난 저녁)를 부르는 쪽이 정하게 하기 위해서다. 수집 서비스에서는 단계 하나로 둔다(9.6).
 
 ### 9.2 원주가
 
-`collect_raw() -> RawResult`는 2020-01-02부터 오늘까지 받을 수 있는 평일 가운데 저장하지 않은 날을 오랜 날부터 하루씩 받는다. 전에 실패한 날은 [8.6](#86-실패한-것의-차례)대로 뒤로 간다.
+`collect_raw() -> RawResult`는 2020-01-02부터 오늘까지 받을 수 있는 평일 가운데 저장하지 않았거나 **임시로만 저장한**([6.7](#67-임시-원주가)) 날을 오랜 날부터 하루씩 받는다. 전에 실패한 날은 [8.6](#86-실패한-것의-차례)대로 뒤로 간다.
+
+- 임시 날을 받으면 그날의 저장된 임시 값을 먼저 읽어 받은 값과 견주고, 차이를 [RawDiffLog](#67-임시-원주가)에 적은 뒤 확정으로 덮는다(`provisional_source` 없이 `replace_day`). 차이가 없어도 파일을 남긴다(`compared`로 몇 종목을 견줬는지 알 수 있다). 차이는 로그에도 개수만 남긴다.
+- 임시 날에 공급원이 빈 결과나 일부만 올라온 결과를 주면 임시 값을 그대로 두고 다음 실행에서 다시 받는다.
 
 - 받을 수 있는 날: [is_raw_day_published](../../../src/roboframework/collector/daily_bars.py#is_raw_day_published)`(day, now)`가 참인 날. 공급원은 다음 영업일 13시 뒤에 올린다. 다음 영업일을 다음 평일로 본다. 그날이 휴장일이면 이르게 물을 뿐이고, 빈 결과라 다음에 다시 받는다.
 - 주식과 ETF 가운데 하나만 올라온 날은 공급원이 `NOT_READY`로 알린다. 빈 결과와 같이 저장하지 않고 다음 날로 가며, 다음 실행에서 다시 받는다.
 - 빈 결과는 저장하거나 기록하지 않는다. 휴장일인지 늦게 올라오는지 알 수 없기 때문이다. 그래서 평일 휴장일은 실행할 때마다 다시 묻는다. 1년에 약 15일이라 7년치여도 약 200회다.
 - 2020-01-02보다 이른 날은 공급원에 없으므로 묻지 않는다.
-- [RawResult](../../../src/roboframework/collector/daily_bars.py#RawResult): `collected`(받아 저장한 날), `empty`(빈 결과이거나 일부만 올라온 날).
+- [RawResult](../../../src/roboframework/collector/daily_bars.py#RawResult): `collected`(받아 저장한 날), `empty`(빈 결과이거나 일부만 올라온 날), `overwritten`(`collected` 가운데 임시 값을 확정으로 덮은 날).
 
 호출 수: [CallCountLog](../../../src/roboframework/storage/collection_state.py#CallCountLog)`(data_dir)`가 공급원마다 한국 날짜별 호출 수를 JSON 파일에 둔다. `read(market, source, day) -> int`, `add(market, source, day, count) -> None`이다.
 
@@ -469,7 +501,7 @@ src/roboframework/
 | --- | --- |
 | `since` | 전체 기간을 받은 첫날. 그때 원주가에 있던 그 종목의 첫날이다. |
 | `through` | 여기까지 받았다. |
-| `shares_through` | 상장주식수의 변화를 확인한 마지막 날. ETF는 적기만 하고 쓰지 않는다 |
+| `shares_through` | 상장주식수의 변화를 확인한 마지막 날. ETF는 적기만 하고 쓰지 않는다. 임시 날([6.7](#67-임시-원주가))로는 나아가지 않는다: 원주가의 마지막 날과, 가장 이른 임시 날 앞의 마지막 확정 날 가운데 이른 날이다. 임시 날의 상장주식수는 앞 날의 것이라, 임시 날까지 확인했다고 적으면 다음 날 확정 값의 변화를 견줄 앞 날이 없어 놓치기 때문이다 |
 | `is_empty` | 공급원에 시세가 없는 상장폐지 종목이면 참 |
 
 종목마다 다음과 같이 한다.
@@ -503,6 +535,39 @@ src/roboframework/
 - 새 값이 없고 마지막 금리가 14일보다 오래되었으면 경고를 로그에 남긴다. 값이 끊긴 것을 알아채기 위해서다.
 - 0 이하의 금리가 오면 저장소가 거부하므로 `MALFORMED`(코드 `ValueError`)로 멈추고 알린다. 함께 온 다른 날도 저장하지 않으며, 전에 저장한 금리는 그대로다. 다음 실행도 같은 곳에서 멈추므로 조용히 빠지는 날은 없다. 다른 단계는 계속한다. 실제로 0 이하가 나오면 저장 규칙을 사용자에게 물어 바꾼다.
 
+### 9.6 저녁의 임시 원주가
+
+`collect_provisional_raw() -> ProvisionalResult`는 장이 끝난 뒤 한국투자증권 시세 조회(실전 키, 시세만, S43)로 가장 최근 거래일의 전종목 원주가 일봉을 받아 원주가 저장소에 **임시**(`provisional_source="kis"`)로 쓴다([6.7](#67-임시-원주가)). 공공데이터포털 원주가는 다음 영업일 13시 뒤에 오므로([9.2](#92-원주가)), 이것이 없으면 장 시작 전에 어제 종가가 없다(사용자 결정 E858). 다음 날 `collect_raw`가 확정 값으로 덮는다.
+
+언제, 어느 날:
+
+- 마지막 날은 장이 끝난 날([5.1](#51-장이-끝난-날)의 `is_session_settled`, 20시 30분)이다. 그 전에 부르면 어제가 마지막 날이다. 18시가 아니라 20시 30분인 것은 2026-09-14부터 16:00~19:59의 애프터마켓이 있어, 그 전에 받은 일봉이 마지막 값인지 확인하지 못했기 때문이다. 장 시작(9시) 전이면 된다.
+- 받는 기간은 저장된 마지막 날(임시 포함)의 다음 날부터 마지막 날까지이고, 길어도 14일이다. 저장된 날이 없으면 아무것도 하지 않는다(종목 목록이 없다).
+- 그 기간에 응답에 나온 가장 늦은 날 하루(**그날**)만 쓴다. 그날보다 이른 날은 공공데이터포털이 채운다. 공급원의 일봉은 수정주가이고(`FID_ORG_ADJ_PRC=0`, [Connectors 6.1.9](Connectors.md#619-일봉과-락-구분분할-비율)), 수정주가는 가장 최근 거래일의 값만 원주가와 같기 때문이다. 이른 날은 그 뒤에 락이나 분할이 있으면 원주가와 다르다.
+- 응답에 아무 날도 없으면(휴장일이거나 아직 없음) 쓰지 않는다. 그날이 이미 저장되어 있으면 쓰지 않는다.
+
+종목과 값:
+
+- 종목 목록은 저장된 마지막 날의 원주가에 있던 종목(거래가 없던 종목 포함, 주식과 ETF, KONEX 포함)이다. 상장주식수도 그날의 값을 그대로 쓴다. 공급원의 일봉에는 날짜별 상장주식수가 없기 때문이다(`output1.lstn_stcn`은 지금 값 하나이고 `KisDailyRecord`에 없다).
+  - 종목 마스터 파일을 쓰지 않은 까닭: 마스터에만 있는 새 상장 종목은 상장주식수가 없어 `replace_day`에 넣을 수 없고, 마스터 파일은 받지 못한 적이 있다([실제 응답 확인](../../../reference/api/kis/실제응답확인.md#종목-마스터-파일)). 새 상장 종목은 다음 날 확정 값에서 들어온다.
+- 종목마다 `get_daily_records(instrument, 기간 첫날 0시, 마지막 날 다음 날 0시)`를 한 번 부른다(기간이 100일 안이라 호출 하나다). 그날의 기록에 봉이 있으면 봉, 봉이 없으면(거래량 0) 거래가 없던 종목이다. 그날의 기록이 없는 종목은 그날 넣지 않는다(상장폐지 등. 거래정지 종목은 공급원이 거래량 0인 행을 준다).
+- 차례는 [8.6](#86-실패한-것의-차례)대로다. 종목만의 실패(`INSTRUMENT`, `skippable`)와 `NOT_READY`는 그 종목만 빼고 계속한다. 그 밖의 실패로 멈추면(`CollectionStopped`) 받은 것을 **쓰지 않는다**. 반쯤 받은 날을 쓰면 저장된 날이 되어 빠진 종목을 다시 받지 않기 때문이다. 다음 실행에서 처음부터 다시 받는다.
+- 모두 받은 뒤 그날 하루를 `replace_day(..., provisional_source="kis")`로 한 번에 쓴다.
+- [ProvisionalResult](../../../src/roboframework/collector/daily_bars.py#ProvisionalResult): `day`(쓴 날, 없으면 `None`), `collected`(그날 넣은 종목), `absent`(그날 기록이 없거나 `NOT_READY`인 종목), `failed`(종목만의 실패).
+- 실패 처리의 수집 단계 이름은 `daily_raw_kis`다. 다른 단계의 멈춤·실패 기록과 섞이지 않는다.
+
+호출 수와 시간: 2026-12-15의 원주가가 주식 2,879, ETF 1,199로 약 4,100종목이다. 한 종목에 한 번이라 약 4,100회다. 실전 한도는 초당 18건이고([호출 유량 안내](../../../reference/api/kis/호출유량안내.md#rest-api)) 시세 공급원의 기본 간격은 60ms라, 간격만으로 약 4분이다. 응답을 기다리는 시간이 더해져 10분 안팎으로 본다. 하루 한도는 공지가 없다. 실제 시간은 처음 돌릴 때 잰다.
+
+검토한 다른 조회(지금 `marketdata/kis.py`에 없어 쓰지 않았다. 쓰려면 연결 설계에 먼저 더한다):
+
+| 조회 | 한 번에 | 상장주식수 | 메모 |
+| --- | --- | --- | --- |
+| 국내주식기간별시세 `FHKST03010100`의 원주가(`FID_ORG_ADJ_PRC=1`) | 1종목 | 없음 | 지금 쓰는 조회의 원주가판. 쓰면 "가장 최근 거래일만" 제약이 없어진다 |
+| 관심종목(멀티종목) 시세조회 `FHKST11300006` | 30종목 | 없음 | 약 137회로 1분 안. 시가·고가·저가·현재가·누적 거래량. 누적 값은 다음 영업일 5시 30분~6시에 초기화된다. 실전만. 장 뒤의 현재가가 정규장 종가인지는 확인해야 한다 |
+| 주식현재가 시세 `FHKST01010100` | 1종목 | 있음(`lstn_stcn`) | 상장주식수까지 받으려면 이것. 호출 수는 지금과 같다 |
+
+수집 서비스: 단계 이름 `daily_raw_kis`로 `DailyBarCollector.collect_provisional_raw()`를 부르게 한다(`ROBOFRAMEWORK_COLLECT`에 더하는 일은 [배포 설계](Deploy.md)가 정한다). 시각은 장이 끝난 뒤(20시 30분 뒤) 하루 한 번이다. 같은 날 다시 불러도 그날이 이미 저장되어 있어 부르지 않는다. 다음 날 13시 뒤의 `collect()`(원주가 단계)가 확정으로 덮는다.
+
 ## 10. 테스트
 
 외부 API를 부르지 않고, 수집기 테스트의 공급원은 가짜 `MarketDataSource`를 쓴다.
@@ -513,11 +578,11 @@ src/roboframework/
 | [test_minute_bars](../../../tests/unit/roboframework/storage/test_minute_bars.py) | 4.1~4.3절: 열과 타입, 쓰고 읽기, 종목별 바꾸기, 저장할 수 없는 봉, 깨진 파일 |
 | [test_collection_log](../../../tests/unit/roboframework/storage/test_collection_log.py) | 4.4절: 기록의 규칙, 쓰고 읽기, 깨진 기록 |
 | [test_minute_collector](../../../tests/unit/roboframework/collector/test_minute_collector.py) | 5절: 장이 끝난 날, 빠진 날, 실패와 빈 날의 구분, 멈춘 뒤 이어 받기 |
-| [test_daily_bars](../../../tests/unit/roboframework/storage/test_daily_bars.py) | 6절: 원주가의 날짜 바꾸기와 상장주식수, 수정주가의 종목 바꾸기와 하루 더하기, 여러 종목의 기간 읽기, 연도 경계, 멈춘 뒤의 상태와 되살리기 |
+| [test_daily_bars](../../../tests/unit/roboframework/storage/test_daily_bars.py) | 6절: 원주가의 날짜 바꾸기와 상장주식수, 수정주가의 종목 바꾸기와 하루 더하기, 여러 종목의 기간 읽기, 연도 경계, 멈춘 뒤의 상태와 되살리기, 임시 날의 표시와 지우기, 확정 날을 임시로 덮지 않기 |
 | [test_reference_data](../../../tests/unit/roboframework/storage/test_reference_data.py) | 7절: 증권그룹과 지수 종가의 쓰고 읽기, 일부만 바꾸기, 저장할 수 없는 값, 깨진 파일 |
-| [test_collection_state](../../../tests/unit/roboframework/storage/test_collection_state.py) | 8.3, 8.6, 9.2, 9.4절: 멈춤과 실패 기록, 호출 수, 수정주가 진행의 쓰고 읽기와 깨진 파일 |
+| [test_collection_state](../../../tests/unit/roboframework/storage/test_collection_state.py) | 6.7, 8.3, 8.6, 9.2, 9.4절: 멈춤과 실패 기록, 호출 수, 수정주가 진행, 임시와 확정의 차이 기록의 쓰고 읽기와 깨진 파일 |
 | [test_failures](../../../tests/unit/roboframework/collector/test_failures.py) | 8절: 종류마다의 다시 시도와 멈춤, 횟수 세기, 멈춤 기록과 풀림, 알림, 키 숨기기 |
-| [test_daily_collector](../../../tests/unit/roboframework/collector/test_daily_collector.py) | 9절: 원주가의 빠진 날과 호출 한도, KOSPI·코스피200 종가와 증권그룹, 금리, 수정주가를 다시 받는 신호와 100일 창으로 나눠 부르기, 실패한 창만 다시 부르기, 멈춘 뒤 이어 받기 |
+| [test_daily_collector](../../../tests/unit/roboframework/collector/test_daily_collector.py) | 9절: 원주가의 빠진 날과 호출 한도, KOSPI·코스피200 종가와 증권그룹, 금리, 수정주가를 다시 받는 신호와 100일 창으로 나눠 부르기, 실패한 창만 다시 부르기, 멈춘 뒤 이어 받기, 저녁의 임시 원주가와 다음 날 확정으로 덮기·차이 기록, 임시 날의 상장주식수를 신호로 보지 않기 |
 | [storage/test_master_files](../../../tests/unit/roboframework/storage/test_master_files.py) | 11.1, 11.2절: 바이트 그대로 쓰고 읽기, 한국 날짜, 덮어쓰지 않기, 깨진 파일과 받은 기록 |
 | [test_master_collector](../../../tests/unit/roboframework/collector/test_master_collector.py) | 11.3, 11.4절: 하루 한 번 받기, 파일마다의 성공과 실패, 자정 넘기기, 빠진 날, 빠진 날 찾기와 멈춤 기록이 깨져도 받기, 다른 단계와의 독립 |
 | [test_etf_components](../../../tests/unit/roboframework/storage/test_etf_components.py) | 12.2절: 세 상태의 구별, 받은 것을 바꾸지 않기, 남은 ETF, 쓰다가 멈춘 줄, 깨진 파일, 저장할 수 없는 값 |

@@ -34,6 +34,7 @@ src/roboframework/
     ├── http.py            # 구현들이 함께 쓰는 HTTP 요청·응답과 키 검사
     ├── pacing.py          # 구현들이 함께 쓰는 호출 간격
     ├── kis.py             # 한국투자증권 구현(KisMarketDataSource)과 토큰·호출 간격(KisSession)
+    ├── kis_realtime.py    # 한국투자증권 실시간 웹소켓(KisRealtimeClient)
     └── datagokr.py        # 공공데이터포털 원주가 일봉(DataGoKrDailyPriceSource)
 ```
 
@@ -756,6 +757,93 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 | `30` | 403 | 등록되지 않은 키이거나 활용신청이 안 됨 | `AUTH` | 실제 응답 |
 | `31` | 모름 | 키 기한 만료 | `AUTH` | 공식 문서 |
 
+### 6.4 한국투자증권 실시간 시세
+
+[roboframework.marketdata.kis_realtime](../../../src/roboframework/marketdata/kis_realtime.py)은 한국투자증권 실시간 웹소켓으로 국내 주식의 호가와 체결, 국내 지수의 체결을 받는다. 장중 감시(M3-T9)와 호가 쌓기(고도화)가 같은 연결을 쓴다. 받은 값을 저장하는 일은 이 모듈의 일이 아니다. 근거는 [전체 문서](../../../reference/api/kis/한국투자증권_오픈API_전체문서_20261216.xlsx)의 "실시간 (웹소켓) 접속키 발급", "국내주식 실시간호가 (KRX)", "국내주식 실시간체결가 (KRX)", "국내지수 실시간체결" 시트와 [API 목록](../../../reference/api/kis/API목록.csv)이다.
+
+#### 6.4.1 받는 시세와 받지 않는 것
+
+[RealtimeChannel](../../../src/roboframework/marketdata/kis_realtime.py#RealtimeChannel)은 받을 수 있는 실시간 시세 셋뿐이다.
+
+| 값 | TR_ID | 등록 키(`tr_key`) | 모의 주소 |
+| --- | --- | --- | --- |
+| `ORDER_BOOK` | `H0STASP0`(국내주식 실시간호가, KRX) | 종목 코드 6자리 | 된다 |
+| `TRADE` | `H0STCNT0`(국내주식 실시간체결가, KRX) | 종목 코드 6자리 | 된다 |
+| `INDEX` | `H0UPCNT0`(국내지수 실시간체결) | 업종 코드([KisIndexSeries](#6111-지수-일별-종가)의 `code`, KOSPI `0001`, KOSPI200 `2001`) | 모의투자 미지원 |
+
+- 주문과 체결통보(`H0STCNI0`, 모의 `H0STCNI9`)는 이 목록에 없으므로 실전 키로도 모의 키로도 등록할 길이 없다(S43). 체결통보는 AES256-CBC로 암호화되어 오고(첫 칸이 `1`), 열쇠와 IV는 등록 응답의 `body.output.key`, `body.output.iv`, 본문은 Base64라고 공식 문서와 [다른 사람의 글](https://algolab.co.kr/blog/kis-api-websocket-realtime-quote-2026)이 적었다. 이 모듈은 풀지 않는다. 암호화된 시세가 오면 경고 로그만 남기고 버린다.
+- 모의 환경에서 `INDEX`를 등록하려 하면 연결 전에 `UnsupportedRequestError`다.
+
+#### 6.4.2 만들기
+
+[KisRealtimeClient](../../../src/roboframework/marketdata/kis_realtime.py#KisRealtimeClient)의 인자는 모두 키워드 전용이다.
+
+| 인자 | 타입 | 기본값 | 뜻 |
+| --- | --- | --- | --- |
+| `app_key`, `app_secret` | `str` | 없음 | 앱키와 앱시크릿 |
+| `environment` | `KisEnvironment` | `LIVE` | 실전은 웹소켓 `ws://ops.koreainvestment.com:21000`, 모의는 `ws://ops.koreainvestment.com:31000`. 접속키는 그 환경의 REST 주소([6.1.1](#611-만들기))에서 받는다. |
+| `max_subscriptions` | `int` | 41 | 한 번에 등록해 둘 수 있는 최대 건수. 1~41이다. |
+| `reconnect_wait` | `timedelta` | 5초 | 끊긴 뒤 다시 붙기 전에 기다리는 시간 |
+| `http` | | `None` | 접속키 발급에 쓰는 HTTP 함수([6.1.2](#612-http와-호출-간격)) |
+| `connect` | `Callable[[str], WebSocketConnection] \| None` | `None` | 웹소켓 주소를 받아 연결을 여는 함수. `None`이면 [open_websocket](#644-웹소켓)이다. 테스트는 가짜를 넣는다. |
+| `clock`, `monotonic`, `sleep` | | `None` | 지금 시각, 접속키 발급 간격, 기다리기 |
+
+- 타입이 틀리면 `TypeError`, 값이 틀리면 `ValueError`다.
+- 앱키, 앱시크릿, 접속키는 로그, 예외 메시지, `repr`에 나오지 않는다. `repr`은 `KisRealtimeClient(environment=LIVE)`다.
+- [from_env](../../../src/roboframework/marketdata/kis_realtime.py#KisRealtimeClient.from_env)`(*, environment=LIVE, lookup=None, **options)`: 실전은 `KIS_APP_KEY`, `KIS_APP_SECRET`, 모의는 `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET`을 `lookup`(기본 `get_secret`)으로 읽는다. 없으면 이름만 담은 `MarketDataError`(`AUTH`)다.
+
+#### 6.4.3 접속, 등록, 받기
+
+- 접속키: `POST /oauth2/Approval`에 `{"grant_type": "client_credentials", "appkey": …, "secretkey": <앱시크릿>}`을 보내고 응답의 `approval_key`를 쓴다. 발급은 초당 1건이 한도라([호출 유량 안내](../../../reference/api/kis/호출유량안내.md#웹소켓)) 발급 사이를 1.1초 띄운다. 공식 문서는 접속키가 24시간 유효하고 연결할 때 한 번만 쓰인다고 적었다. 그래서 받은 뒤 23시간 안에는 다시 붙을 때도 같은 키를 쓰고, 그보다 오래되면 새로 받는다. 응답에 `approval_key`가 없으면 `KisApiError`다. 응답 코드(`error_code`나 `msg_cd`)가 있으면 종류는 `AUTH`, 없으면 HTTP 상태로 정한다([6.3](#63-에러-종류)).
+- 세션: 앱키 하나에 세션 하나다(호출 유량 안내). 객체 하나가 연결 하나를 연다. 같은 앱키로 두 곳에서 붙지 않는 것은 부르는 쪽의 일이다.
+- `subscribe(channel, key)`: 등록 목록에 더한다. `ORDER_BOOK`과 `TRADE`의 키는 종목 코드(영문자·숫자 6자리), `INDEX`의 키는 `KisIndexSeries`다. 이미 있으면 아무것도 하지 않는다. 더하면 `max_subscriptions`를 넘으면 [RealtimeLimitError](../../../src/roboframework/marketdata/kis_realtime.py#RealtimeLimitError)(`MarketDataError`의 하위 예외)를 내고 등록하지 않는다. 등록 41건은 실시간 시세를 모두 합친 한도다(호출 유량 안내). 연결되어 있으면 바로 등록 요청을 보내고, 아니면 다음 연결 때 보낸다.
+- `unsubscribe(channel, key)`: 목록에서 빼고, 연결되어 있으면 해제 요청(`tr_type` `2`)을 보낸다. 목록에 없으면 아무것도 하지 않는다.
+- 등록 요청은 `{"header": {"approval_key": …, "custtype": "P", "tr_type": "1" 또는 "2", "content-type": "utf-8"}, "body": {"input": {"tr_id": …, "tr_key": …}}}`의 JSON 글이다.
+- `receive(timeout: float = 1.0) -> tuple[RealtimeEvent, ...]`: 연결이 없으면 접속키를 준비해 붙고 목록을 모두 등록한 뒤 빈 튜플을 돌려준다. 연결이 있으면 메시지 하나를 `timeout`초까지 기다려 사건으로 바꿔 돌려준다. 받은 것이 없거나 시세가 아니면 빈 튜플이다. `timeout`이 음수거나 숫자가 아니면 `ValueError`다.
+  - `PINGPONG`: JSON의 `header.tr_id`가 `PINGPONG`이면 받은 글을 그대로 돌려보낸다. 돌려보내지 않으면 서버가 연결을 끊는다고 알려져 있다.
+  - 등록 응답: JSON의 `body.rt_cd`가 `"0"`이면 성공이다(`msg1` 예: `SUBSCRIBE SUCCESS`). 아니면 그 등록을 목록에서 빼고 `KisApiError`(코드 `msg_cd`, 종류 `UNKNOWN`. 웹소켓 등록 응답 코드는 아직 확인한 것이 없다)를 낸다. 연결은 그대로다.
+  - 시세: `<암호화 0|1>|<TR_ID>|<건수 3자리>|<값^값^…>`이다. 한 메시지에 여러 건이 오면 값들이 `^`로 이어져 온다. 값의 개수를 건수로 나눈 것이 한 건의 칸 수이고, 나누어떨어지지 않거나 칸 수가 아래 표의 쓰는 칸보다 적으면 `MALFORMED`다. 한 건의 칸이 문서보다 많아도(뒤에 칸이 더해져도) 앞의 칸만 쓴다.
+  - 끊김: 연결이 끊기거나 받기·보내기가 실패하면 연결을 닫고 `reconnect_wait`만큼 기다린 뒤 다시 붙어 목록을 모두 다시 등록하고 빈 튜플을 돌려준다. 다시 붙기도 실패하면 종류 `TRANSIENT`인 `MarketDataError`를 내고, 다음 `receive`가 다시 붙기를 시도한다. 몇 번까지 다시 부를지는 부르는 쪽이 정한다.
+- `close()`: 연결을 닫는다. 등록 목록은 남아 다음 `receive`가 다시 붙으면 다시 등록한다.
+
+#### 6.4.4 웹소켓
+
+표준 라이브러리에는 웹소켓 클라이언트가 없다. 받을 것이 글 메시지뿐이고 주소가 암호화되지 않은 `ws://`라서, 새 의존성을 들이지 않고 [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)의 클라이언트에 필요한 만큼만 [open_websocket](../../../src/roboframework/marketdata/kis_realtime.py#open_websocket)`(url: str) -> WebSocketConnection`으로 만든다.
+
+- `ws://`와 `wss://`(TLS)를 받는다. 연결과 핸드셰이크의 제한 시간은 10초다. 응답이 `101`이 아니거나 `Sec-WebSocket-Accept`가 맞지 않으면 `MALFORMED`, 연결 실패는 `TRANSIENT`인 `MarketDataError`다.
+- 경로는 주소의 경로이고 없으면 `/`다. 공식 문서의 "URL 명"(`/tryitout/H0STASP0` 등)은 TR마다 다르지만 한 세션으로 여러 TR을 등록하므로 경로 없이 붙는다. 실제로 붙는지는 리드가 시험 명령으로 확인한다.
+- [WebSocketConnection](../../../src/roboframework/marketdata/kis_realtime.py#WebSocketConnection)은 `send_text(text: str) -> None`, `receive_text(timeout: float) -> str | None`(시간 안에 온 글, 없으면 `None`), `close() -> None`을 가진다. 끊기면 `send_text`와 `receive_text`가 `TRANSIENT`인 `MarketDataError`를 낸다.
+- 보내는 프레임은 규약대로 가린다(mask). 받은 핑(ping)에는 같은 내용의 퐁(pong)으로 답하고, 조각난 글은 이어 붙이며, 이진 프레임은 UTF-8 글로 읽는다. 닫기 프레임을 받으면 끊긴 것으로 본다. 한 프레임을 읽기 시작하면 끝까지 30초 제한으로 읽는다.
+
+#### 6.4.5 돌려주는 값
+
+`RealtimeEvent`는 `OrderBook | Trade | IndexTick`이다. 시각은 서울 시간(`Asia/Seoul`)이고 가격, 수량, 지수, 금액은 `Decimal`이다.
+
+- [OrderBook](../../../src/roboframework/marketdata/kis_realtime.py#OrderBook): `symbol`, `at`(그날 서울 날짜와 `BSOP_HOUR`. 호가에는 날짜 칸이 없어 받은 때의 서울 날짜를 쓴다), `asks`, `bids`(각각 [OrderBookLevel](../../../src/roboframework/marketdata/kis_realtime.py#OrderBookLevel)`(price, quantity)` 10개, 1단계부터. 호가가 없는 단계는 가격 0으로 온다), `total_ask_quantity`(`TOTAL_ASKP_RSQN`), `total_bid_quantity`(`TOTAL_BIDP_RSQN`), `hour_class`(`HOUR_CLS_CODE`, `0`이 장중).
+- [Trade](../../../src/roboframework/marketdata/kis_realtime.py#Trade): `symbol`, `at`(`BSOP_DATE`와 `STCK_CNTG_HOUR`), `price`(`STCK_PRPR`), `change`(`PRDY_VRSS`, 전일 대비, 부호 있음), `volume`(`CNTG_VOL`, 그 체결의 수량), `cumulative_volume`(`ACML_VOL`), `best_ask`(`ASKP1`), `best_bid`(`BIDP1`), `side`(`CCLD_DVSN`: `1` 매수, `3` 장전, `5` 매도).
+- [IndexTick](../../../src/roboframework/marketdata/kis_realtime.py#IndexTick): `index: KisIndexSeries`(등록 키 `bstp_cls_code`에서), `at`(그날 서울 날짜와 `bsop_hour`), `value`(`prpr_nmix`), `change`(`bstp_nmix_prdy_vrss`), `cumulative_volume`(`acml_vol`), `cumulative_amount`(`acml_tr_pbmn`).
+- 쓰는 칸(0부터 센 자리): 호가는 0 종목, 1 시각, 2 시간 구분, 3~12 매도호가, 13~22 매수호가, 23~32 매도 잔량, 33~42 매수 잔량, 43 총 매도 잔량, 44 총 매수 잔량. 체결은 0 종목, 1 시각, 2 현재가, 4 전일 대비, 10 매도호가1, 11 매수호가1, 12 체결량, 13 누적 거래량, 21 체결구분, 33 영업 일자. 지수는 0 업종, 1 시각, 2 현재가 지수, 4 전일 대비, 5 누적 거래량, 6 누적 거래대금.
+- 숫자 칸이 숫자가 아니거나 시각이 `HHMMSS`, 날짜가 `YYYYMMDD`가 아니면 `MALFORMED`다.
+
+#### 6.4.6 시험 명령
+
+```text
+python -m roboframework.marketdata.kis_realtime watch --symbol 005930 [--seconds 30] [--paper] [--index KOSPI]
+```
+
+- [main](../../../src/roboframework/marketdata/kis_realtime.py#main)`(argv=None, *, lookup=None, http=None, connect=None) -> int`이 이 명령이다. `from_env`로 만들어 종목 하나의 호가와 체결(그리고 `--index`를 주면 그 지수)을 등록하고 `--seconds`초 동안 받은 사건을 한 줄씩 찍는다. `--paper`는 모의 키와 모의 주소를 쓴다.
+- 성공하면 종료 코드 0, `MarketDataError`면 종류와 글을 표준 오류에 찍고 1이다.
+
+#### 6.4.7 확인하지 못한 것
+
+우리 키로 붙어 본 것은 아직 없다. 리드가 시험 명령으로 확인할 것:
+
+- 경로 없이 붙어도 되는지(6.4.4).
+- 등록 실패의 응답 모양과 코드(한도 초과, 이미 등록, 틀린 접속키 등). 지금은 `rt_cd`가 `"0"`이 아니면 실패로 본다.
+- 등록 한도 41건이 실시간 시세 전체의 한도인지. 호가와 체결을 합쳐 20건이라는 [다른 사람의 글](https://algolab.co.kr/blog/kis-api-websocket-realtime-quote-2026)도 있다. 다르면 `max_subscriptions`를 낮춰 준다.
+- 모의 주소에서 호가와 체결이 실제로 오는지.
+- 호가의 `BSOP_HOUR`가 받은 때의 서울 날짜와 어긋나는 때(자정 넘어)가 없는지.
+
 ## 7. 테스트
 
 단위 테스트는 [엔진 설계의 테스트](Engine.md#4-테스트) 배치를 따른다. 추상 클래스는 테스트 파일 안의 가짜 구현으로 약속(입력 검사, 결과 검사, 실전 계좌 보호)을 확인한다. 구현은 HTTP를 가짜로 바꿔 확인한다. 테스트는 외부 API와 실전 계좌를 부르지 않는다.
@@ -771,6 +859,7 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 | [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, `send_request`의 종류와 키 숨기기, 키 검사 |
 | [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |
 | [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분과 종류. 가짜 HTTP만 쓴다. |
+| [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다. |
 | [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 429 다시 보내기, 실패 종류, 시험 명령. 가짜 HTTP만 쓴다. |
 
 ## 8. 텔레그램 봇

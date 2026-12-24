@@ -1,0 +1,720 @@
+"""한국투자증권 실시간 웹소켓 연결 roboframework.marketdata.kis_realtime을 가짜 웹소켓으로 검증한다.
+
+@doc: knowledge/semantic/design/Connectors.md#7-테스트
+"""
+
+import base64
+import hashlib
+import json
+import logging
+import socket
+import struct
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+
+import roboframework.marketdata.kis_realtime as realtime
+from roboframework.market import Market
+from roboframework.marketdata import FailureKind, MarketDataError, UnsupportedRequestError
+from roboframework.marketdata.http import HttpRequest, HttpResponse
+from roboframework.marketdata.kis import KisApiError, KisEnvironment, KisIndexSeries
+from roboframework.marketdata.kis_realtime import (
+    IndexTick,
+    KisRealtimeClient,
+    OrderBook,
+    RealtimeChannel,
+    RealtimeLimitError,
+    Trade,
+    main,
+    open_websocket,
+)
+
+KST = Market.KR.timezone
+NOW = datetime(2026, 12, 24, 0, 37, 30, tzinfo=UTC)
+APP_KEY = "PSrealkeyEXAMPLE0000000000000000000000"
+APP_SECRET = "realsecretEXAMPLE+/000000000000000000000000000000"
+APPROVAL = "a2585daf-8c09-4587-9fce-8ab893000001"
+SECRETS = (APP_KEY, APP_SECRET, APPROVAL)
+# 공식 문서의 응답 예(줄바꿈을 이음)다.
+BOOK = (
+    "005930^093730^0^71900^72000^72100^72200^72300^72400^72500^72600^72700^72800^71800^71700"
+    "^71600^71500^71400^71300^71200^71100^71000^70900^91918^117942^92673^79708^106729^141988"
+    "^176192^113906^134077^104229^95221^159371^220746^284657^212742^195370^182710^209747"
+    "^376432^158171^1159362^2095167^0^0^0^0^525579^-72000^5^-100.00^3159115^0^8^0^0^0"
+)
+TRADE = (
+    "005930^093354^71900^5^-100^-0.14^72023.83^72100^72400^71700^71900^71800^1^3052507"
+    "^219853241700^5105^6937^1832^84.90^1366314^1159996^1^0.39^20.28^090020^5^-200^090820^5"
+    "^-500^092619^2^200^20230612^20^N^65945^216924^1118750^2199206^0.05^2424142^125.92^0^^72100"
+)
+INDEX = (
+    "0001^091240^2624.54^2^32.68^63952^1650684^439^10335^1.26^2615.72^2624.82^2610.00^23.86"
+    "^2^32.96^2^18.14^2^0.92^1.27^0.70^0^670^72^177^0^0^0^19"
+)
+PING = '{"header":{"tr_id":"PINGPONG","datetime":"20261224093015"}}'
+
+
+def _ack(tr_id: str, key: str, rt_cd: str = "0", msg: str = "SUBSCRIBE SUCCESS") -> str:
+    return json.dumps(
+        {
+            "header": {"tr_id": tr_id, "tr_key": key, "encrypt": "N"},
+            "body": {"rt_cd": rt_cd, "msg_cd": "OPSP0000" if rt_cd == "0" else "OPSP9999", "msg1": msg},
+        }
+    )
+
+
+class FakeWebSocket:
+    """받을 글을 차례로 주고 보낸 글을 남기는 가짜 웹소켓 연결.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+
+    def __init__(self, incoming: list[str | Exception] | None = None) -> None:
+        self.incoming: list[str | Exception] = list(incoming or [])
+        self.sent: list[str] = []
+        self.closed = False
+        self.fail_send = False
+
+    def send_text(self, text: str) -> None:
+        if self.fail_send:
+            raise MarketDataError("broken pipe", kind=FailureKind.TRANSIENT)
+        self.sent.append(text)
+
+    def receive_text(self, timeout: float) -> str | None:
+        if not self.incoming:
+            return None
+        item = self.incoming.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def close(self) -> None:
+        self.closed = True
+
+    def registrations(self) -> list[tuple[str, str, str]]:
+        found = []
+        for text in self.sent:
+            message = json.loads(text)
+            if "body" in message and "input" in message["body"]:
+                body = message["body"]["input"]
+                found.append((message["header"]["tr_type"], body["tr_id"], body["tr_key"]))
+        return found
+
+
+class FakeServer:
+    """접속키 발급(가짜 HTTP)과 웹소켓 열기(가짜 연결)를 흉내 낸다.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+
+    def __init__(self) -> None:
+        self.http_requests: list[HttpRequest] = []
+        self.approvals: list[HttpResponse] = [
+            HttpResponse(status=200, body=json.dumps({"approval_key": APPROVAL}).encode())
+        ]
+        self.sockets: list[FakeWebSocket] = [FakeWebSocket()]
+        self.urls: list[str] = []
+        self.connect_failures = 0
+
+    def http(self, request: HttpRequest) -> HttpResponse:
+        self.http_requests.append(request)
+        return self.approvals.pop(0) if len(self.approvals) > 1 else self.approvals[0]
+
+    def connect(self, url: str) -> FakeWebSocket:
+        self.urls.append(url)
+        if self.connect_failures:
+            self.connect_failures -= 1
+            raise MarketDataError("refused", kind=FailureKind.TRANSIENT)
+        return self.sockets.pop(0) if len(self.sockets) > 1 else self.sockets[0]
+
+
+@pytest.fixture
+def server() -> FakeServer:
+    """가짜 서버.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    return FakeServer()
+
+
+@pytest.fixture
+def sleeps() -> list[float]:
+    """가짜 sleep이 받은 기다린 시간.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    return []
+
+
+@pytest.fixture
+def clock() -> list[datetime]:
+    """클라이언트가 읽는 지금 시각.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    return [NOW]
+
+
+@pytest.fixture
+def make_client(
+    server: FakeServer, sleeps: list[float], clock: list[datetime]
+) -> Callable[..., KisRealtimeClient]:
+    """가짜 서버로 클라이언트를 만드는 함수.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+
+    def make(**overrides: object) -> KisRealtimeClient:
+        arguments: dict[str, object] = {
+            "app_key": APP_KEY,
+            "app_secret": APP_SECRET,
+            "http": server.http,
+            "connect": server.connect,
+            "clock": lambda: clock[0],
+            "monotonic": lambda: 0.0,
+            "sleep": sleeps.append,
+        }
+        arguments.update(overrides)
+        return KisRealtimeClient(**arguments)  # type: ignore[arg-type]
+
+    return make
+
+
+def _connected(make_client: Callable[..., KisRealtimeClient], **overrides: object) -> KisRealtimeClient:
+    client = make_client(**overrides)
+    client.subscribe(RealtimeChannel.ORDER_BOOK, "005930")
+    assert client.receive() == ()
+    return client
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"app_key": ""}, ValueError),
+        ({"environment": "LIVE"}, TypeError),
+        ({"max_subscriptions": 42}, ValueError),
+        ({"max_subscriptions": 0}, ValueError),
+        ({"max_subscriptions": 1.0}, TypeError),
+        ({"reconnect_wait": timedelta(seconds=-1)}, ValueError),
+        ({"connect": "ws"}, TypeError),
+    ],
+)
+def test_constructor_checks_arguments(
+    make_client: Callable[..., KisRealtimeClient], overrides: dict[str, object], error: type
+) -> None:
+    """만들기의 인자 검사. 키는 메시지에 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#642-만들기
+    """
+    with pytest.raises(error) as raised:
+        make_client(**overrides)
+    for secret in SECRETS:
+        assert secret not in str(raised.value)
+
+
+def test_repr_and_from_env(server: FakeServer) -> None:
+    """repr은 환경만 보이고, from_env는 환경에 맞는 이름으로 키를 읽는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#642-만들기
+    """
+    names: list[str] = []
+
+    def lookup(name: str) -> str:
+        names.append(name)
+        return APP_KEY if name.endswith("KEY") else APP_SECRET
+
+    live = KisRealtimeClient.from_env(lookup=lookup, http=server.http, connect=server.connect)
+    paper = KisRealtimeClient.from_env(environment=KisEnvironment.PAPER, lookup=lookup)
+    assert repr(live) == "KisRealtimeClient(environment=LIVE)"
+    assert paper.environment is KisEnvironment.PAPER
+    assert names == ["KIS_APP_KEY", "KIS_APP_SECRET", "KIS_PAPER_APP_KEY", "KIS_PAPER_APP_SECRET"]
+    with pytest.raises(MarketDataError, match="KIS_APP_KEY is not set") as raised:
+        KisRealtimeClient.from_env(lookup={}.get)
+    assert raised.value.kind is FailureKind.AUTH
+
+
+def test_connect_issues_approval_and_registers(
+    make_client: Callable[..., KisRealtimeClient], server: FakeServer
+) -> None:
+    """처음 받기는 접속키를 받아 실전 주소로 붙고 목록을 등록한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    client = make_client()
+    client.subscribe(RealtimeChannel.ORDER_BOOK, "005930")
+    client.subscribe(RealtimeChannel.TRADE, "005930")
+    client.subscribe(RealtimeChannel.INDEX, KisIndexSeries.KOSPI200)
+    assert client.receive() == ()
+    (approval,) = server.http_requests
+    assert approval.url == "https://openapi.koreainvestment.com:9443/oauth2/Approval"
+    assert json.loads(approval.body or b"") == {
+        "grant_type": "client_credentials",
+        "appkey": APP_KEY,
+        "secretkey": APP_SECRET,
+    }
+    assert server.urls == ["ws://ops.koreainvestment.com:21000"]
+    socket_ = server.sockets[0]
+    assert socket_.registrations() == [
+        ("1", "H0STASP0", "005930"),
+        ("1", "H0STCNT0", "005930"),
+        ("1", "H0UPCNT0", "2001"),
+    ]
+    header = json.loads(socket_.sent[0])["header"]
+    assert header == {"approval_key": APPROVAL, "custtype": "P", "tr_type": "1", "content-type": "utf-8"}
+    client.subscribe(RealtimeChannel.TRADE, "000660")
+    client.unsubscribe(RealtimeChannel.ORDER_BOOK, "005930")
+    client.unsubscribe(RealtimeChannel.ORDER_BOOK, "005930")
+    client.subscribe(RealtimeChannel.TRADE, "000660")
+    assert socket_.registrations()[3:] == [("1", "H0STCNT0", "000660"), ("2", "H0STASP0", "005930")]
+    assert len(client.subscriptions) == 3
+
+
+def test_paper_uses_paper_addresses_and_refuses_index(
+    make_client: Callable[..., KisRealtimeClient], server: FakeServer
+) -> None:
+    """모의는 모의 주소를 쓰고 지수 등록은 붙기 전에 막는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#641-받는-시세와-받지-않는-것
+    """
+    client = make_client(environment=KisEnvironment.PAPER)
+    with pytest.raises(UnsupportedRequestError):
+        client.subscribe(RealtimeChannel.INDEX, KisIndexSeries.KOSPI)
+    client.subscribe(RealtimeChannel.TRADE, "005930")
+    client.receive()
+    assert server.http_requests[0].url.startswith("https://openapivts.koreainvestment.com:29443/")
+    assert server.urls == ["ws://ops.koreainvestment.com:31000"]
+
+
+def test_only_quote_channels_exist() -> None:
+    """받을 수 있는 TR은 호가, 체결, 지수 셋뿐이고 주문·체결통보 TR은 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#641-받는-시세와-받지-않는-것
+    """
+    assert {c.value for c in RealtimeChannel} == {"H0STASP0", "H0STCNT0", "H0UPCNT0"}
+
+
+@pytest.mark.parametrize(
+    ("channel", "key", "error"),
+    [
+        (RealtimeChannel.TRADE, "5930", ValueError),
+        (RealtimeChannel.TRADE, 5930, TypeError),
+        (RealtimeChannel.TRADE, KisIndexSeries.KOSPI, TypeError),
+        (RealtimeChannel.INDEX, "0001", TypeError),
+        ("H0STCNT0", "005930", TypeError),
+    ],
+)
+def test_subscribe_checks_keys(
+    make_client: Callable[..., KisRealtimeClient], channel: Any, key: Any, error: type
+) -> None:
+    """등록 키의 검사.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    with pytest.raises(error):
+        make_client().subscribe(channel, key)
+
+
+def test_subscription_limit(make_client: Callable[..., KisRealtimeClient]) -> None:
+    """등록 한도를 넘기려 하면 RealtimeLimitError이고 목록은 그대로다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    client = make_client()
+    for number in range(41):
+        client.subscribe(RealtimeChannel.TRADE, f"{number:06d}")
+    with pytest.raises(RealtimeLimitError):
+        client.subscribe(RealtimeChannel.ORDER_BOOK, "005930")
+    assert len(client.subscriptions) == 41
+    small = make_client(max_subscriptions=1)
+    small.subscribe(RealtimeChannel.TRADE, "005930")
+    with pytest.raises(RealtimeLimitError):
+        small.subscribe(RealtimeChannel.ORDER_BOOK, "005930")
+
+
+def test_pingpong_is_echoed(make_client: Callable[..., KisRealtimeClient], server: FakeServer) -> None:
+    """PINGPONG은 받은 글 그대로 돌려보낸다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    client = _connected(make_client)
+    server.sockets[0].incoming = [PING, _ack("H0STASP0", "005930")]
+    assert client.receive() == ()
+    assert client.receive() == ()
+    assert server.sockets[0].sent[-1] == PING
+
+
+def test_failed_registration_is_removed_and_raised(
+    make_client: Callable[..., KisRealtimeClient], server: FakeServer
+) -> None:
+    """등록 실패 응답은 목록에서 빼고 KisApiError를 내며 연결은 그대로다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    client = _connected(make_client)
+    server.sockets[0].incoming = [_ack("H0STASP0", "005930", rt_cd="1", msg=f"MAX SUBSCRIBE OVER {APPROVAL}")]
+    with pytest.raises(KisApiError) as raised:
+        client.receive()
+    assert raised.value.code == "OPSP9999"
+    assert APPROVAL not in str(raised.value)
+    assert client.subscriptions == ()
+    assert not server.sockets[0].closed
+
+
+def test_order_book_fields(make_client: Callable[..., KisRealtimeClient], server: FakeServer) -> None:
+    """호가는 10단계 매도·매수 호가와 잔량, 총잔량, 서울 시각을 Decimal로 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#645-돌려주는-값
+    """
+    client = _connected(make_client)
+    server.sockets[0].incoming = [f"0|H0STASP0|001|{BOOK}"]
+    (book,) = client.receive()
+    assert isinstance(book, OrderBook)
+    assert book.symbol == "005930"
+    assert book.at == datetime(2026, 12, 24, 9, 37, 30, tzinfo=KST)
+    assert [level.price for level in book.asks] == [Decimal(71900 + 100 * i) for i in range(10)]
+    assert [level.price for level in book.bids] == [Decimal(71800 - 100 * i) for i in range(10)]
+    assert book.asks[0].quantity == Decimal(91918)
+    assert book.bids[0].quantity == Decimal(95221)
+    assert book.bids[9].quantity == Decimal(158171)
+    assert (book.total_ask_quantity, book.total_bid_quantity) == (Decimal(1159362), Decimal(2095167))
+    assert book.hour_class == "0"
+
+
+def test_trade_fields_and_several_records(
+    make_client: Callable[..., KisRealtimeClient], server: FakeServer
+) -> None:
+    """체결 여러 건이 한 메시지에 오면 건수로 나눠 모두 돌려준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    @doc: knowledge/semantic/design/Connectors.md#645-돌려주는-값
+    """
+    client = _connected(make_client)
+    second = TRADE.replace("093354^71900", "093355^72000", 1)
+    server.sockets[0].incoming = [f"0|H0STCNT0|002|{TRADE}^{second}"]
+    first, later = client.receive()
+    assert isinstance(first, Trade) and isinstance(later, Trade)
+    assert first.at == datetime(2023, 6, 12, 9, 33, 54, tzinfo=KST)
+    assert (first.price, first.change, first.volume, first.cumulative_volume) == (
+        Decimal(71900),
+        Decimal(-100),
+        Decimal(1),
+        Decimal(3052507),
+    )
+    assert (first.best_ask, first.best_bid, first.side) == (Decimal(71900), Decimal(71800), "1")
+    assert later.price == Decimal(72000)
+    assert later.at.second == 55
+
+
+def test_index_fields(make_client: Callable[..., KisRealtimeClient], server: FakeServer) -> None:
+    """지수 체결은 지수, 서울 시각, 값과 누적 거래량·대금을 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#645-돌려주는-값
+    """
+    client = _connected(make_client)
+    server.sockets[0].incoming = [f"0|H0UPCNT0|001|{INDEX}"]
+    (tick,) = client.receive()
+    assert tick == IndexTick(
+        index=KisIndexSeries.KOSPI,
+        at=datetime(2026, 12, 24, 9, 12, 40, tzinfo=KST),
+        value=Decimal("2624.54"),
+        change=Decimal("32.68"),
+        cumulative_volume=Decimal(63952),
+        cumulative_amount=Decimal(1650684),
+    )
+
+
+def test_encrypted_and_unknown_feeds_are_dropped(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """암호화된 시세와 모르는 TR은 경고만 남기고 버린다.
+
+    @doc: knowledge/semantic/design/Connectors.md#641-받는-시세와-받지-않는-것
+    """
+    client = _connected(make_client)
+    server.sockets[0].incoming = ["1|H0STCNI0|001|c2VjcmV0", "0|H0STVIC0|001|a^b"]
+    with caplog.at_level(logging.WARNING):
+        assert client.receive() == ()
+        assert client.receive() == ()
+    assert "encrypted" in caplog.text and "H0STVIC0" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "0|H0STCNT0|001",
+        "0|H0STCNT0|00x|" + TRADE,
+        "0|H0STCNT0|002|" + TRADE,
+        "0|H0UPCNT0|001|0001^091240^2624.54",
+        "0|H0UPCNT0|001|" + INDEX.replace("2624.54", "N/A", 1),
+        "0|H0UPCNT0|001|" + INDEX.replace("091240", "0912", 1),
+        "0|H0UPCNT0|001|" + INDEX.replace("0001", "9999", 1),
+        "0|H0STCNT0|001|" + TRADE.replace("20230612", "2023-06", 1),
+        "not json",
+    ],
+)
+def test_malformed_feeds(
+    make_client: Callable[..., KisRealtimeClient], server: FakeServer, text: str
+) -> None:
+    """형식이 틀린 메시지는 MALFORMED다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    client = _connected(make_client)
+    server.sockets[0].incoming = [text]
+    with pytest.raises(MarketDataError) as raised:
+        client.receive()
+    assert raised.value.kind is FailureKind.MALFORMED
+
+
+def test_reconnects_and_resubscribes_after_drop(
+    make_client: Callable[..., KisRealtimeClient], server: FakeServer, sleeps: list[float]
+) -> None:
+    """끊기면 기다렸다 다시 붙어 목록을 다시 등록하고, 접속키는 다시 쓴다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    first, second = FakeWebSocket(), FakeWebSocket()
+    server.sockets = [first, second]
+    client = _connected(make_client)
+    client.subscribe(RealtimeChannel.TRADE, "005930")
+    first.incoming = [MarketDataError("closed", kind=FailureKind.TRANSIENT)]
+    assert client.receive() == ()
+    assert first.closed
+    assert 5.0 in sleeps
+    assert second.registrations() == [("1", "H0STASP0", "005930"), ("1", "H0STCNT0", "005930")]
+    assert len(server.http_requests) == 1
+    second.incoming = [f"0|H0STCNT0|001|{TRADE}"]
+    assert isinstance(client.receive()[0], Trade)
+
+
+def test_failed_reconnect_raises_then_retries(
+    make_client: Callable[..., KisRealtimeClient], server: FakeServer
+) -> None:
+    """다시 붙기가 실패하면 TRANSIENT 오류이고 다음 받기가 다시 붙는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    first, second = FakeWebSocket(), FakeWebSocket()
+    server.sockets = [first, second]
+    client = _connected(make_client)
+    first.incoming = [MarketDataError("closed", kind=FailureKind.TRANSIENT)]
+    server.connect_failures = 1
+    with pytest.raises(MarketDataError) as raised:
+        client.receive()
+    assert raised.value.kind is FailureKind.TRANSIENT
+    assert client.receive() == ()
+    assert second.registrations() == [("1", "H0STASP0", "005930")]
+
+
+def test_approval_key_is_renewed_after_23_hours(
+    make_client: Callable[..., KisRealtimeClient], server: FakeServer, clock: list[datetime]
+) -> None:
+    """23시간이 지난 접속키는 다시 붙을 때 새로 받는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    client = _connected(make_client)
+    client.close()
+    clock[0] = NOW + timedelta(hours=23, minutes=1)
+    client.receive()
+    assert len(server.http_requests) == 2
+
+
+def test_approval_failure_hides_keys(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """접속키를 못 받으면 KisApiError이고 글과 로그에 키가 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    caplog.set_level(logging.DEBUG)
+    body = {"error_code": "EGW00103", "error_description": f"bad appkey {APP_KEY}"}
+    server.approvals = [HttpResponse(status=403, body=json.dumps(body).encode())]
+    with pytest.raises(KisApiError) as raised:
+        _connected(make_client)
+    assert raised.value.kind is FailureKind.AUTH and raised.value.code == "EGW00103"
+    for secret in SECRETS:
+        assert secret not in str(raised.value)
+        assert secret not in caplog.text
+
+
+def test_logs_hide_secrets(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """받기와 다시 붙기의 로그에 키와 접속키가 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#642-만들기
+    """
+    caplog.set_level(logging.DEBUG)
+    client = _connected(make_client)
+    server.sockets[0].incoming = [PING, f"0|H0STASP0|001|{BOOK}", MarketDataError("x", kind=FailureKind.TRANSIENT)]
+    for _ in range(3):
+        client.receive()
+    assert "H0STASP0" in caplog.text
+    for secret in SECRETS:
+        assert secret not in caplog.text
+        assert secret not in repr(client)
+
+
+def test_receive_checks_timeout(make_client: Callable[..., KisRealtimeClient]) -> None:
+    """받기의 기다리는 시간은 음수가 아닌 숫자다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    with pytest.raises(ValueError):
+        make_client().receive(-1)
+
+
+def _server_frame(opcode: int, payload: bytes) -> bytes:
+    header = bytes([0x80 | opcode])
+    if len(payload) < 126:
+        return header + bytes([len(payload)]) + payload
+    return header + bytes([126]) + struct.pack("!H", len(payload)) + payload
+
+
+def _read_client_frame(sock: socket.socket) -> tuple[int, bytes]:
+    def read(size: int) -> bytes:
+        data = b""
+        while len(data) < size:
+            data += sock.recv(size - len(data))
+        return data
+
+    first, second = read(2)
+    length = second & 0x7F
+    if length == 126:
+        (length,) = struct.unpack("!H", read(2))
+    assert second & 0x80, "client frames must be masked"
+    mask = read(4)
+    payload = bytes(b ^ mask[i % 4] for i, b in enumerate(read(length)))
+    return first & 0x0F, payload
+
+
+def test_open_websocket_handshake_and_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    """웹소켓은 핸드셰이크를 확인하고, 가린 글을 보내며, 핑에 퐁으로 답하고, 조각난 글을 잇는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#644-웹소켓
+    """
+    client_end, server_end = socket.socketpair()
+    monkeypatch.setattr(realtime.socket, "create_connection", lambda address, timeout: client_end)
+    received: dict[str, Any] = {}
+
+    def serve() -> None:
+        request = b""
+        while b"\r\n\r\n" not in request:
+            request += server_end.recv(4096)
+        lines = request.decode().split("\r\n")
+        received["request_line"] = lines[0]
+        key = next(line.split(": ", 1)[1] for line in lines if line.startswith("Sec-WebSocket-Key"))
+        accept = base64.b64encode(
+            hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+        ).decode()
+        server_end.sendall(
+            (
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            ).encode()
+            + _server_frame(0x9, b"hi")
+            + bytes([0x01, 3])
+            + b"abc"
+            + bytes([0x80, 3])
+            + b"def"
+            + _server_frame(0x1, ("가" * 100).encode())
+        )
+        received["pong"] = _read_client_frame(server_end)
+        received["text"] = _read_client_frame(server_end)
+        server_end.sendall(_server_frame(0x8, b""))
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    connection = open_websocket("ws://ops.example.test:21000")
+    assert connection.receive_text(1.0) == "abcdef"
+    assert connection.receive_text(1.0) == "가" * 100
+    connection.send_text("hello")
+    with pytest.raises(MarketDataError) as raised:
+        connection.receive_text(1.0)
+    assert raised.value.kind is FailureKind.TRANSIENT
+    thread.join(5)
+    connection.close()
+    server_end.close()
+    assert received["request_line"] == "GET / HTTP/1.1"
+    assert received["pong"] == (0xA, b"hi")
+    assert received["text"] == (0x1, b"hello")
+
+
+def test_open_websocket_timeout_and_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """시간 안에 온 글이 없으면 None, 101이 아닌 핸드셰이크는 MALFORMED, 연결 실패는 TRANSIENT다.
+
+    @doc: knowledge/semantic/design/Connectors.md#644-웹소켓
+    """
+    client_end, server_end = socket.socketpair()
+    monkeypatch.setattr(realtime.socket, "create_connection", lambda address, timeout: client_end)
+
+    def accept_then_idle() -> None:
+        request = b""
+        while b"\r\n\r\n" not in request:
+            request += server_end.recv(4096)
+        key = request.decode().split("Sec-WebSocket-Key: ", 1)[1].split("\r\n", 1)[0]
+        accept = base64.b64encode(
+            hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+        ).decode()
+        server_end.sendall(f"HTTP/1.1 101 OK\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+
+    thread = threading.Thread(target=accept_then_idle)
+    thread.start()
+    connection = open_websocket("ws://ops.example.test:21000/path")
+    thread.join(5)
+    assert connection.receive_text(0.05) is None
+    connection.close()
+    server_end.close()
+
+    refused_client, refused_server = socket.socketpair()
+    monkeypatch.setattr(realtime.socket, "create_connection", lambda address, timeout: refused_client)
+    refused_server.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+    with pytest.raises(MarketDataError) as raised:
+        open_websocket("ws://ops.example.test:21000")
+    assert raised.value.kind is FailureKind.MALFORMED
+    refused_server.close()
+
+    def fail(address: object, timeout: float) -> socket.socket:
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(realtime.socket, "create_connection", fail)
+    with pytest.raises(MarketDataError) as raised:
+        open_websocket("ws://ops.example.test:21000")
+    assert raised.value.kind is FailureKind.TRANSIENT
+    with pytest.raises(ValueError):
+        open_websocket("http://ops.example.test")
+
+
+def test_watch_command_prints_events(
+    server: FakeServer, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """시험 명령은 호가와 체결을 등록하고 받은 사건을 찍는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#646-시험-명령
+    """
+    server.sockets[0].incoming = [
+        _ack("H0STASP0", "005930"),
+        f"0|H0STASP0|001|{BOOK}",
+        f"0|H0STCNT0|001|{TRADE}",
+        f"0|H0UPCNT0|001|{INDEX}",
+    ]
+    keys = {"KIS_APP_KEY": APP_KEY, "KIS_APP_SECRET": APP_SECRET}
+    argv = ["watch", "--symbol", "005930", "--seconds", "0.3", "--index", "KOSPI"]
+    assert main(argv, lookup=keys.get, http=server.http, connect=server.connect) == 0
+    output = capsys.readouterr().out
+    assert "book 005930" in output and "trade 005930" in output and "index KOSPI" in output
+    assert server.sockets[0].closed
+    assert main(["watch", "--symbol", "005930", "--paper", "--index", "KOSPI"], lookup={
+        "KIS_PAPER_APP_KEY": APP_KEY, "KIS_PAPER_APP_SECRET": APP_SECRET}.get) == 1
+    assert "UnsupportedRequestError" in capsys.readouterr().err

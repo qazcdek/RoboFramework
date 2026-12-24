@@ -14,6 +14,7 @@ from roboframework.collector import (
     AdjustedResult,
     CollectionStopped,
     DailyBarCollector,
+    ProvisionalResult,
     RawResult,
     is_raw_day_published,
 )
@@ -28,6 +29,8 @@ from roboframework.storage import (
     FailureLog,
     IndexCloseStore,
     RawDailyBarStore,
+    RawDiffLog,
+    RawValueDiff,
     SecurityGroupStore,
     StopLog,
     StopRecord,
@@ -935,3 +938,168 @@ def test_wrong_arguments_are_rejected(setup: Setup) -> None:
     for options in ({"flush_every": 0}, {"raw_call_limit": 1}):
         with pytest.raises(ValueError):
             setup.build(**options)
+
+
+def provisional_evening(setup: Setup) -> None:
+    """화요일까지의 확정 원주가를 받고 수요일 저녁이 된다. B는 한국투자증권 값이 다르다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    setup.market.now = at(WED, 21)
+    setup.collector.collect_raw()
+    setup.market.record_calls.clear()
+
+
+def test_evening_stores_the_settled_day_provisionally(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#96-저녁의-임시-원주가"""
+    setup.market.halted.add(("000002", WED))
+    setup.market.shares[("000001", WED)] = 9999
+    provisional_evening(setup)
+    result = setup.collector.collect_provisional_raw()
+    assert result == ProvisionalResult(day=WED, collected=(A, B))
+    assert setup.market.record_calls == [("000001", WED, WED), ("000002", WED, WED)]
+    assert setup.raw.provisional_days(KR, THU, NEXT_THU) == {WED: "kis"}
+    assert setup.raw.stored_days(KR, THU, NEXT_THU) == {THU, FRI, TUE, WED}
+    # 읽는 쪽은 출처를 모르고 그날을 읽는다. 상장주식수는 앞 저장일의 것이다.
+    assert setup.raw.read_bars(KR, WED, WED) == {A: (make_bar(A, WED, "100"),)}
+    assert setup.raw.read_untraded(KR, WED, WED) == {B: (WED,)}
+    assert setup.raw.read_listed_shares(KR, WED, WED) == {A: {WED: 1000}, B: {WED: 1000}}
+
+    # 같은 저녁에 다시 불러도 부르지 않는다.
+    setup.market.record_calls.clear()
+    assert setup.collector.collect_provisional_raw() == ProvisionalResult()
+    assert setup.market.record_calls == []
+
+
+def test_evening_waits_for_the_session_to_settle(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#96-저녁의-임시-원주가"""
+    provisional_evening(setup)
+    setup.market.now = at(WED, 20, 29)
+    assert setup.collector.collect_provisional_raw() == ProvisionalResult()
+    assert setup.market.record_calls == []
+    # 다음 날 아침 장 시작 전에도 어제를 받는다.
+    setup.market.now = at(NEXT_THU, 8)
+    assert setup.collector.collect_provisional_raw().day == WED
+
+
+def test_evening_with_nothing_stored_asks_nothing(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#96-저녁의-임시-원주가"""
+    assert setup.collector.collect_provisional_raw() == ProvisionalResult()
+    assert setup.market.record_calls == []
+
+
+def test_evening_keeps_only_the_latest_trading_day(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#96-저녁의-임시-원주가"""
+    setup.market.now = at(FRI, 13)
+    setup.collector.collect_raw()
+    setup.market.now = at(TUE, 21)
+    result = setup.collector.collect_provisional_raw()
+    assert result.day == TUE
+    assert setup.market.record_calls == [("000001", FRI, TUE), ("000002", FRI, TUE)]
+    # 금요일은 그 뒤에 락이 있으면 수정주가가 원주가와 달라 쓰지 않는다.
+    assert setup.raw.stored_days(KR, THU, NEXT_THU) == {THU, TUE}
+    assert setup.raw.provisional_days(KR, THU, NEXT_THU) == {TUE: "kis"}
+
+
+def test_evening_of_a_holiday_stores_nothing(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#96-저녁의-임시-원주가"""
+    setup.market.now = at(HOLIDAY, 21)
+    setup.collector.collect_raw()
+    setup.market.record_calls.clear()
+    assert setup.collector.collect_provisional_raw() == ProvisionalResult()
+    # 저장된 마지막 날(금요일)의 다음 날부터 묻는다.
+    saturday = date(2020, 1, 4)
+    assert setup.market.record_calls == [("000001", saturday, HOLIDAY), ("000002", saturday, HOLIDAY)]
+    assert setup.raw.provisional_days(KR, THU, NEXT_THU) == {}
+
+
+def test_evening_leaves_out_absent_and_failed_instruments(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#96-저녁의-임시-원주가"""
+    c = stock("000003")
+    setup.market.listed = {A: list(ALL), B: [THU, FRI, TUE], c: list(ALL)}
+    setup.market.price[c] = "300"
+    setup.market.errors["000003"] = failure(FailureKind.INSTRUMENT, "X")
+    provisional_evening(setup)
+    result = setup.collector.collect_provisional_raw()
+    assert result == ProvisionalResult(day=WED, collected=(A,), absent=(B,), failed=(c,))
+    assert set(setup.raw.read_bars(KR, WED, WED)) == {A}
+    assert "000003" in FailureLog(setup.root).read(KR, "daily_raw_kis")
+
+
+def test_evening_stop_writes_nothing(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#96-저녁의-임시-원주가"""
+    provisional_evening(setup)
+    setup.market.errors["000002"] = failure(FailureKind.AUTH)
+    with pytest.raises(CollectionStopped) as caught:
+        setup.collector.collect_provisional_raw()
+    assert caught.value.record.collector == "daily_raw_kis"
+    assert setup.raw.stored_days(KR, THU, NEXT_THU) == {THU, FRI, TUE}
+    assert setup.raw.provisional_days(KR, THU, NEXT_THU) == {}
+
+    setup.market.errors.clear()
+    assert setup.collector.collect_provisional_raw().collected == (A, B)
+    assert not StopLog(setup.root).read(KR, "daily_raw_kis").is_open
+
+
+def test_final_values_overwrite_the_provisional_day_and_keep_the_difference(
+    setup: Setup,
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#92-원주가"""
+    c = stock("000003")
+    setup.market.listed = {A: list(ALL), B: list(ALL), c: [THU, FRI, TUE]}
+    setup.market.price.update({B: "200", c: "300"})
+    setup.market.shares[("000001", WED)] = 2000
+    setup.market.halted.add(("000003", TUE))
+    provisional_evening(setup)
+    setup.collector.collect_provisional_raw()
+    d = stock("000004")
+    setup.market.listed[d] = [WED]
+
+    setup.market.now = at(NEXT_THU, 13)
+    result = setup.collector.collect_raw()
+    assert (result.collected, result.overwritten) == ((WED,), (WED,))
+    assert setup.raw.provisional_days(KR, THU, NEXT_THU) == {}
+    assert setup.raw.read_bars(KR, WED, WED)[B] == (make_bar(B, WED, "100"),)
+    diff = RawDiffLog(setup.root).read(KR, WED)
+    assert (diff.provisional_source, diff.final_source) == ("kis", "data_go_kr")
+    assert (diff.compared, diff.only_provisional, diff.only_final) == (2, (), ("000004",))
+    assert diff.differences == (
+        RawValueDiff(symbol="000001", field="listed_shares", provisional="1000", final="2000"),
+        *(
+            RawValueDiff(symbol="000002", field=name, provisional="200.0000", final="100")
+            for name in ("open", "high", "low", "close")
+        ),
+    )
+    # 덮은 날은 다시 받지 않는다.
+    setup.market.raw_calls.clear()
+    assert setup.collector.collect_raw().collected == ()
+    assert WED not in setup.market.raw_calls
+
+
+def test_provisional_day_waits_when_the_final_values_are_late(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#92-원주가"""
+    provisional_evening(setup)
+    setup.collector.collect_provisional_raw()
+    setup.market.late.add(WED)
+    setup.market.now = at(NEXT_THU, 13)
+    result = setup.collector.collect_raw()
+    assert (result.empty, result.overwritten) == ((HOLIDAY, WED), ())
+    assert setup.raw.provisional_days(KR, THU, NEXT_THU) == {WED: "kis"}
+    assert RawDiffLog(setup.root).read(KR, WED) is None
+
+
+def test_provisional_shares_are_not_a_signal_until_final(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#94-수정주가"""
+    setup.market.shares[("000001", WED)] = 5000
+    provisional_evening(setup)
+    setup.collector.collect_provisional_raw()
+    setup.collector.collect_index_closes()
+    assert setup.collector.collect_adjusted() == AdjustedResult(replaced=(A, B))
+    assert {item.shares_through for item in setup.progress.read(KR).values()} == {TUE}
+
+    # 목요일 13시 뒤 확정 값에서 수요일의 주식 수가 바뀐 것이 보인다.
+    setup.market.now = at(NEXT_THU, 14)
+    setup.collector.collect_raw()
+    setup.market.record_calls.clear()
+    assert setup.collector.collect_adjusted() == AdjustedResult(replaced=(A,))
+    assert {item.shares_through for item in setup.progress.read(KR).values()} == {WED}

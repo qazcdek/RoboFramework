@@ -5,6 +5,7 @@
 
 import json
 import os
+import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -26,8 +27,10 @@ from roboframework.market import (
 from roboframework.storage.files import (
     StorageError,
     market_folder,
+    read_json,
     require_day,
     write_atomically,
+    write_json,
 )
 from roboframework.storage.tables import (
     PRICE_FIELDS,
@@ -42,6 +45,9 @@ from roboframework.storage.tables import (
 _RAW_KIND = "daily_raw"
 _ADJUSTED_KIND = "daily_adjusted"
 _STATE_VERSION = 1
+_PROVISIONAL_VERSION = 1
+_PROVISIONAL_FILE = "provisional.json"
+_SOURCE_NAME = re.compile(r"[a-z0-9_]+")
 _SPLIT_RATE_STEP = Decimal("1E-10")
 _SPLIT_RATE_LIMIT = Decimal(10) ** 10
 
@@ -128,9 +134,19 @@ class RawDailyBarStore:
         untraded: Iterable[Instrument] = (),
         *,
         listed_shares: Mapping[Instrument, int],
+        provisional_source: str | None = None,
     ) -> None:
-        """그날의 행을 모두 준 것으로 바꾼다."""
-        path = _year_path(self._folder(market), require_day(day, "day").year)
+        """그날의 행을 모두 준 것으로 바꾼다. provisional_source를 주면 그날을 임시로 적는다."""
+        folder = self._folder(market)
+        path = _year_path(folder, require_day(day, "day").year)
+        if provisional_source is not None and (
+            not isinstance(provisional_source, str)
+            or _SOURCE_NAME.fullmatch(provisional_source) is None
+        ):
+            raise ValueError(
+                "provisional_source must be lowercase letters, digits and underscores, "
+                f"got {provisional_source!r}"
+            )
         entries: list[tuple[Instrument, Bar | None]] = [(bar.instrument, bar) for bar in bars]
         entries += [(instrument, None) for instrument in untraded]
         if not entries:
@@ -146,13 +162,21 @@ class RawDailyBarStore:
             ],
             schema=_RAW_SCHEMA,
         )
-        if path.exists():
-            stored = read_table(path, _RAW_SCHEMA)
-            other_days = pc.not_equal(
-                stored["start"], pa.scalar(_midnight(market, day), START_TYPE)
-            )
-            table = pa.concat_tables([stored.filter(other_days), table])
+        provisional = _read_provisional(folder)
+        midnight = pa.scalar(_midnight(market, day), START_TYPE)
+        stored = read_table(path, _RAW_SCHEMA) if path.exists() else None
+        if provisional_source is not None:
+            is_stored = stored is not None and pc.any(pc.equal(stored["start"], midnight)).as_py()
+            if is_stored and day not in provisional:
+                raise DailyBarError(f"{day} has final values, they are not replaced provisionally")
+            # 표시를 먼저 적어, 멈춰도 임시 값이 확정으로 남지 않게 한다.
+            _write_provisional(folder, {**provisional, day: provisional_source})
+        if stored is not None:
+            table = pa.concat_tables([stored.filter(pc.not_equal(stored["start"], midnight)), table])
         write_table(path, table)
+        if provisional_source is None and day in provisional:
+            # 확정 값을 쓴 뒤에 지워, 멈춰도 확정 값이 임시로만 남는다.
+            _write_provisional(folder, {key: v for key, v in provisional.items() if key != day})
 
     def stored_days(self, market: Market, start: date, end: date) -> frozenset[date]:
         """start부터 end까지 저장된 날을 돌려준다."""
@@ -163,6 +187,13 @@ class RawDailyBarStore:
             starts = pc.unique(table["start"]).to_pylist()
             days.update(item.astimezone(market.timezone).date() for item in starts)
         return frozenset(days)
+
+    def provisional_days(self, market: Market, start: date, end: date) -> dict[date, str]:
+        """start부터 end까지의 임시 날과 그 공급원 이름을 날짜 순서로 돌려준다."""
+        if require_day(start, "start") > require_day(end, "end"):
+            raise ValueError(f"start {start} must not be after end {end}")
+        days = _read_provisional(self._folder(market))
+        return {day: days[day] for day in sorted(days) if start <= day <= end}
 
     def read_bars(
         self, market: Market, start: date, end: date, symbols: Iterable[str] | None = None
@@ -343,6 +374,24 @@ def _write_state(folder: Path, state: _State) -> None:
     write_atomically(
         folder / "state.json", lambda temporary: temporary.write_text(text, encoding="utf-8")
     )
+
+
+def _read_provisional(folder: Path) -> dict[date, str]:
+    return read_json(folder / _PROVISIONAL_FILE, _PROVISIONAL_VERSION, _parse_provisional, {})
+
+
+def _parse_provisional(content: dict[str, object]) -> dict[date, str]:
+    days: dict[date, str] = {}
+    for key, source in dict(content["days"]).items():
+        if not isinstance(source, str) or _SOURCE_NAME.fullmatch(source) is None:
+            raise ValueError(f"invalid source {source!r} on {key}")
+        days[date.fromisoformat(key)] = source
+    return days
+
+
+def _write_provisional(folder: Path, days: Mapping[date, str]) -> None:
+    content = {day.isoformat(): days[day] for day in sorted(days)}
+    write_json(folder / _PROVISIONAL_FILE, _PROVISIONAL_VERSION, {"days": content})
 
 
 def _year_path(folder: Path, year: int) -> Path:

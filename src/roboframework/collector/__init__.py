@@ -8,6 +8,7 @@ from roboframework.collector.daily_bars import (
     DailyBarCollector,
     DailyCollection,
     GroupResult,
+    ProvisionalResult,
     RawResult,
     is_raw_day_published,
 )
@@ -45,6 +46,7 @@ __all__ = [
     "MasterFileSource",
     "MinuteBarCollector",
     "MissingDay",
+    "ProvisionalResult",
     "RawResult",
     "SessionNotSettledError",
     "is_raw_day_published",
