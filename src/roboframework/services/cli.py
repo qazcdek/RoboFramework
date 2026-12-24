@@ -288,6 +288,7 @@ def _run_realtime(
                 _realtime_collector(realtime.data_dir),
                 stop,
                 clock=_utc_now,
+                make_status=_realtime_status(realtime, lookup),
             )
             names = ", ".join(environment.value for environment in realtime.environments)
             _logger.info("data folder %s, realtime sessions %s", realtime.data_dir, names)
@@ -314,10 +315,33 @@ def _realtime_sessions(environments: Sequence[object], lookup: Callable[[str], s
 
 
 def _realtime_collector(data_dir: object) -> Callable[..., object]:
-    def make(sessions: object, clock: Callable[[], datetime], sleep: Callable[[float], None]) -> object:
+    def make(
+        sessions: object, clock: Callable[[], datetime], sleep: Callable[[float], None], **watch: object
+    ) -> object:
         from roboframework.collector.realtime import RealtimeQuoteCollector
 
-        return RealtimeQuoteCollector(sessions=sessions, data_dir=data_dir, clock=clock, sleep=sleep)  # type: ignore[arg-type]
+        # watch는 장중 감시를 켠 날의 watcher=, on_alerts=다(Deploy.md 15.7).
+        return RealtimeQuoteCollector(sessions=sessions, data_dir=data_dir, clock=clock, sleep=sleep, **watch)  # type: ignore[arg-type]
+
+    return make
+
+
+def _realtime_status(realtime: object, lookup: Callable[[str], str]) -> Callable[[], object | None]:
+    """장중 확인의 거래정지·하한가 조회. 실전 세션을 열 때만 실전 키로 만들고, 수집의 토큰 파일을 함께 쓴다."""
+
+    def make() -> object | None:
+        from roboframework.marketdata.kis import KisEnvironment, KisMarketDataSource
+        from roboframework.services.collection_state import service_folder
+        from roboframework.services.intraday_alerts import STATUS_CALL_INTERVAL
+
+        if KisEnvironment.LIVE not in realtime.environments:  # type: ignore[attr-defined]
+            return None
+        return KisMarketDataSource(
+            app_key=lookup("KIS_APP_KEY"),
+            app_secret=lookup("KIS_APP_SECRET"),
+            token_path=service_folder(realtime.data_dir) / "kis_token.json",  # type: ignore[attr-defined]
+            call_interval=STATUS_CALL_INTERVAL,
+        )
 
     return make
 

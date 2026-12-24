@@ -324,6 +324,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_disk_watch](../../../tests/unit/roboframework/services/test_disk_watch.py) | 8.7 남은 디스크 알림(한국 시각 하루 한 번, 다시 켜도 그날은 한 번, 넉넉함·읽지 못함은 알리지 않음, 텔레그램 폴더가 없으면 로그만, 설정) |
 | [test_secret_split](../../../tests/unit/roboframework/services/test_secret_split.py) | 4.1.2 키 저장소 나누기(적은 이름만 같은 열쇠로, 없는 이름은 알림, 적지 않은 이름과 원래 저장소에 없는 이름의 옛 값은 지움, 값이 출력에 없음, 원래 저장소는 그대로, 권한 600, 같은 파일·상대 경로·틀린 이름·맞지 않는 열쇠는 `2`) |
 | [test_realtime_service](../../../tests/unit/roboframework/services/test_realtime_service.py) | 15절 실시간 호가 서비스를 가짜 세션과 가짜 수집기로 돌림(거래일만, 늦게 여는 날의 시작, 15:40 뒤에는 하지 않음, 끝난 날은 다시 하지 않음, 끝나지 않은 날은 다시 부름, 멈춤 신호는 시계를 넘기고 그날을 끝내지 않음, 실패하면 1분 뒤 다시·알림은 하루 한 번, 목표 종목을 넘기고 읽지 못한 보유 기록은 비움, 설정과 키 이름 확인, 잠금은 `3`) |
+| [test_intraday_alerts](../../../tests/unit/roboframework/services/test_intraday_alerts.py) | 15.7 장중 감시 알림(사건 종류마다의 글과 모르는 값, 하한가가 받은 값인지 어림인지 밝힘, 보낼 함의 글과 폴더를 fsync한 뒤 번호를 적음, 같은 `event_id`는 다시 켜도 한 번만 넣음, 보낼 함에 넣기 실패 뒤 감시기가 다시 내면 넣음, 개장 1분 뒤부터 10분마다 보유 종목만 거래정지·하한가 조회, 조회 실패는 그 종목만 건너뛰고 하루 한 번 알림, 보유 종목 없음과 장중에 생긴 보유, 전날 값 없음, 하루 조회 한도, 감시를 켠 날 수집기에 감시기와 알림 넣기를 넘김, 감시 끔·텔레그램 폴더 없음은 옛 동작, 감시를 만들다 실패해도 수집, 설정) |
 | [test_market_days](../../../tests/unit/roboframework/services/test_market_days.py) | 13.2 거래일(평일과 목록, 모르는 해, 틀린 파일, 없는 파일, 늦게 여는 날의 개장 시각과 틀린 개장, 저장소의 잠정 파일) |
 | [test_commands](../../../tests/unit/roboframework/services/test_commands.py) | 새 프로세스로 부르기(출력과 종료 코드, 시간 한도, 멈춤 신호는 끊을 수 있는 명령만, 표준 오류의 마지막 줄). 표준 라이브러리 모듈만 부른다. |
 | [test_telegram_service](../../../tests/unit/roboframework/services/test_telegram_service.py) | 14절 봇 서비스를 가짜 연결과 가짜 명령으로 돌림(보낼 함의 차례와 지우기, 보낼 수 없는 것은 failed/, 연결 실패의 기다림, 409, 답 파일은 처음 답만, 명령 넷과 도움말, 실패한 명령의 종료 코드, 폴더 잠금, 설정, `run trading`·`run telegram`의 `2`와 `3`) |
@@ -353,7 +354,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | [test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot](../../../tests/integration/test_compose.py#test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot) | 필요 없음 | 8.7절 덧붙임 구성이 텔레그램 폴더를 쓰기로 붙이고 한도를 넘기며, 기본 구성에는 텔레그램 폴더가 없음 |
 | [test_trading_config_connects_the_account_risk_and_telegram_folders](../../../tests/integration/test_compose.py#test_trading_config_connects_the_account_risk_and_telegram_folders) | 필요 없음 | 13.6절 구성의 세 서비스가 정한 이미지·사용자·명령으로 GPU와 Docker 소켓 없이 돌고, 목표는 목표 폴더에만 쓰며 위험 관리·계좌·텔레그램·키가 없고, 매매는 데이터 폴더(`ROBOFRAMEWORK_DATA_DIR=/data`)와 목표 폴더를 읽기만 하며, 위험 관리 설정은 읽기 전용, 긴급 정지 폴더는 봇만 쓰고, 키 저장소는 덧붙임 구성으로 매매와 봇에 서로 다른 저장 파일을 붙임. 올리기의 별칭·Supabase 주소·공개 키는 매매에만 넘김(13.8) |
 | [test_trading_allocation_overlay_mounts_the_allocation_and_model_folders](../../../tests/integration/test_compose.py#test_trading_allocation_overlay_mounts_the_allocation_and_model_folders) | 필요 없음 | 13.6절·13.7.1절: 기본 구성은 운용 번호와 첫날만 넘기고(비면 빈 값) 목표 컨테이너의 메모리 한도가 있으며, 덧붙임 구성이 목표 컨테이너에만 운용 시도 기록 폴더(기본 `<기록 폴더>/../allocations`, 바꿀 수 있음)를 읽기 전용으로, 모델 폴더를 쓰기로 붙이고 위험 관리·계좌·키는 붙이지 않음 |
-| [test_realtime_config_writes_only_the_data_folder_with_its_own_keys](../../../tests/integration/test_compose.py#test_realtime_config_writes_only_the_data_folder_with_its_own_keys) | 필요 없음 | 15.6절 구성이 수집 이미지로 GPU 없이 돌고, 데이터 폴더와 텔레그램 폴더만 쓰기, 목표·계좌·휴장일은 읽기 전용, 위험 관리 폴더가 없으며, 덧붙임 구성이 실시간용 저장 파일을 붙임 |
+| [test_realtime_config_writes_only_the_data_folder_with_its_own_keys](../../../tests/integration/test_compose.py#test_realtime_config_writes_only_the_data_folder_with_its_own_keys) | 필요 없음 | 15.6절 구성이 수집 이미지로 GPU 없이 돌고, 데이터 폴더와 텔레그램 폴더만 쓰기, 목표·계좌·휴장일은 읽기 전용, 위험 관리 폴더가 없으며, 덧붙임 구성이 실시간용 저장 파일을 붙임. 장중 감시 설정은 기본 `on`이고 끌 수 있으며 계좌 키·Supabase 값이 없음(15.7) |
 | [test_collection_image_runs_without_gpu_or_training_libraries](../../../tests/integration/test_compose.py#test_collection_image_runs_without_gpu_or_training_libraries) | 필요 없음 | 수집 이미지가 GPU 없이 떠서 `status`를 보이고, PyTorch와 XGBoost가 없음. 서버는 부르지 않는다. |
 | [test_images_carry_the_built_rust_extension_without_rust](../../../tests/integration/test_compose.py#test_images_carry_the_built_rust_extension_without_rust) | 필요 없음 | 수집 이미지와 GPU 이미지 모두 `roboframework._native.NATIVE`가 참이고(경고 없이), 실행 단계에 `cargo`, `rustc`, `cc`, `gcc`가 없음 |
 | [test_services_run_healthy_as_non_root](../../../tests/integration/test_compose.py#test_services_run_healthy_as_non_root) | 필요 | 두 서비스가 root가 아닌 사용자로 `healthy`가 되고 시작 로그를 남김 |
@@ -1221,7 +1222,7 @@ uv run --env-file .env python -m roboframework.services run telegram
 
 ### 14.3 텔레그램 폴더
 
-매매 서비스와 봇 서비스는 텔레그램 폴더의 파일로만 주고받는다. [TelegramFolder](../../../src/roboframework/services/telegram_folder.py#TelegramFolder)가 읽고 쓴다. 모든 파일은 주인만 읽고 쓰며 임시 파일에 써서 이름을 바꾼다. 키나 토큰은 이 폴더에 쓰지 않는다.
+매매 서비스와 봇 서비스는 텔레그램 폴더의 파일로만 주고받는다. [TelegramFolder](../../../src/roboframework/services/telegram_folder.py#TelegramFolder)가 읽고 쓴다. 모든 파일은 주인만 읽고 쓰며 임시 파일에 써서 이름을 바꾼다. 이름을 바꾸기 전에 내용을, 바꾼 뒤에 폴더 항목을 fsync해 전원이 나가도 넣은 파일이 남는다([sync_folder](../../../src/roboframework/services/telegram_folder.py#sync_folder)). 키나 토큰은 이 폴더에 쓰지 않는다.
 
 | 경로 | 쓰는 쪽 | 내용 |
 | --- | --- | --- |
@@ -1257,7 +1258,7 @@ docker compose --env-file .env -f deploy/compose.realtime.yaml -f deploy/compose
 ```
 
 - **수집 서비스와 따로 둔 까닭**: 수집 서비스는 수집을 한 번에 하나씩 차례로 한다(8.4). 웹소켓을 7시간 쥐는 이 일을 그 차례에 넣으면 그동안 13시의 일봉, 12시의 테마·업종 파일과 ETF 구성이 막힌다. 수집 프로세스 안의 스레드로 두면 차례는 안 막지만, 실시간 세션이 죽거나 멈춰도 수집이 함께 다시 떠야 하고 반대도 같다. 그래서 따로 도는 서비스와 컨테이너로 둔다. 데이터 폴더는 같이 쓰지만 쓰는 파일이 겹치지 않는다(수집은 일봉 등, 이 서비스는 `marketdata/realtime*/`와 `services/realtime/`).
-- **세션은 이 프로세스 하나가 쥔다.** 앱키 하나에 실시간 세션 하나라([시세 저장 설계 13.4절](Data.md#134-세션-나눠-쓰기)), 나중의 장중 감시(M3-T9)는 다른 프로세스로 띄우지 않고 이 서비스 안에서 그날의 [RealtimeSessions](Data.md#134-세션-나눠-쓰기)를 다른 `owner`로 나눠 쓴다. 지금은 수집만 등록한다.
+- **세션은 이 프로세스 하나가 쥔다.** 앱키 하나에 실시간 세션 하나라([시세 저장 설계 13.4절](Data.md#134-세션-나눠-쓰기)), 장중 감시(M3-T9)는 다른 프로세스로 띄우지 않고 이 서비스 안에서 수집기가 받은 체결·지수를 그대로 감시기에 넘긴다(15.7, [시세 저장 설계 15.9절](Data.md#159-수집-서비스가-쓰는-법)).
 
 ### 15.1 설정
 
@@ -1270,7 +1271,8 @@ docker compose --env-file .env -f deploy/compose.realtime.yaml -f deploy/compose
 | `ROBOFRAMEWORK_REALTIME_SESSIONS` | `live,paper` | 열 세션. `live`(실전 키), `paper`(모의 키)를 쉼표로 잇는다. 모의 세션은 지수를 받지 못하고 종목만 더 받는다(Data.md 13.5). |
 | `ROBOFRAMEWORK_TARGETS_DIR` | 없음 | 목표 폴더. 있으면 그날 목표 파일의 종목을 `targets`로 넘긴다. |
 | `ROBOFRAMEWORK_TRADING_DIR` | 없음 | 계좌 폴더. 있으면 주문 기록이 아는 보유 종목(수량이 0보다 큰 것)을 `holdings`로 넘긴다. 증권사를 부르지 않는다. |
-| `ROBOFRAMEWORK_TELEGRAM_DIR` | 없음 | 텔레그램 폴더. 있으면 15.4의 알림을 보낼 함에 둔다. 없으면 로그에만 남긴다. |
+| `ROBOFRAMEWORK_TELEGRAM_DIR` | 없음 | 텔레그램 폴더. 있으면 15.4의 알림과 15.7의 장중 알림을 보낼 함에 둔다. 없으면 로그에만 남기고 장중 감시는 꺼진다. |
+| `ROBOFRAMEWORK_INTRADAY_WATCH` | `on` | 장중 감시(15.7)를 켤지. `on`이나 `off`이고 그 밖은 설정 오류다. `off`면 수집만 하는 옛 동작이다. |
 | `KIS_APP_KEY`, `KIS_APP_SECRET`, `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET` | 없음 | 연 세션의 키. 키 저장소나 환경 변수에서 읽는다(4.1.2). 켤 때 이름이 있는지 보고, 없으면 그 이름을 담은 설정 오류 `2`다. 값은 로그에 내지 않는다. |
 
 - 목표 파일이나 주문 기록을 읽지 못하면 경고를 남기고 그 목록은 비운다. 거래대금 상위로 자리를 채우므로 수집은 한다.
@@ -1303,6 +1305,7 @@ docker compose --env-file .env -f deploy/compose.realtime.yaml -f deploy/compose
 | 휴장일 파일 문제 | `[실시간] <날짜> 휴장일을 알 수 없어 오늘은 받지 않는다: <까닭>` |
 | 하루를 마쳤는데 받은 행이 없거나 빈 구간이 있음 | `[실시간] <날짜> 호가 수집을 마쳤다: 행 <종류별 수>, 빈 구간 <n>개` |
 
+- 장중 감시의 알림(감시를 켜지 못함, 상태 조회 실패)과 장중 알림 글은 15.7에 있다.
 - 디스크: 이 서비스는 수집 서비스와 같은 데이터 폴더를 쓰므로 남은 디스크 알림은 수집 서비스가 한다(8.7). 하루 0.2~0.35GB쯤 쌓인다(Data.md 13.7).
 
 ### 15.5 키
@@ -1323,5 +1326,64 @@ docker compose --env-file .env -f deploy/compose.realtime.yaml -f deploy/compose
 | 텔레그램 폴더(`ROBOFRAMEWORK_TELEGRAM_DIR`) | `/telegram` | 쓰기(보낼 함) |
 | 덧붙임 구성의 열쇠 파일과 실시간용 저장 파일 | `/run/roboframework/secrets.key`, `/run/roboframework/secrets.json` | 읽기 전용 |
 
-- 위험 관리 폴더는 붙이지 않는다. 환경 변수로는 키 넷(비어도 됨, 저장소에 있으면), `ROBOFRAMEWORK_REALTIME_SESSIONS`(기본 `live,paper`), 15.1의 컨테이너 경로를 넘긴다.
+- 위험 관리 폴더는 붙이지 않는다. 환경 변수로는 키 넷(비어도 됨, 저장소에 있으면), `ROBOFRAMEWORK_REALTIME_SESSIONS`(기본 `live,paper`), `ROBOFRAMEWORK_INTRADAY_WATCH`(기본 `on`, 15.7), 15.1의 컨테이너 경로를 넘긴다. 장중 감시를 위해 더하는 키나 폴더는 없다.
 - 확인하지 못한 것: 실제로 띄워 하루를 받는 것(리드가 한다).
+
+### 15.7 장중 감시 알림
+
+수집기가 받은 보유 종목의 체결과 지수로 [장중 감시기](Data.md#15-장중-감시)(`IntradayWatcher`)를 함께 돌려 급락, 하한가, 거래정지, 시세 끊김을 텔레그램 보낼 함에 넣는다(E861, E1003). **알리기만 하고 주문하거나 매매를 멈추지 않는다.** 새 웹소켓을 열지 않고, 이 컨테이너에 매매 키나 계좌 키를 더하지 않으며, 텔레그램 토큰은 텔레그램 서비스에만 있다(S51). 구현은 [intraday_alerts](../../../src/roboframework/services/intraday_alerts.py)다.
+
+**흐름(하루).** [RealtimeLoop](../../../src/roboframework/services/realtime.py#RealtimeLoop)가 그날 수집기를 만들기 바로 전(개장 30분 전)에 한다.
+
+1. 보유 종목: 15.1처럼 주문 기록이 아는 보유 종목(수량이 0보다 큼)을 읽는다. 증권사를 부르지 않는다.
+2. 감시기를 만들고 `set_holdings(보유, previous_closes=previous_closes(데이터 폴더, 보유, 오늘))`, `set_index_closes(previous_index_closes(데이터 폴더, 오늘))`로 전날 종가와 전날 지수 종가를 넣는다.
+3. `RealtimeQuoteCollector(..., watcher=감시기, on_alerts=알림 넣기)`로 그날 수집을 돌린다. 수집기가 받은 사건마다 감시기에 넘기고 5초마다 `check`해 사건을 `on_alerts`에 넘긴다(Data.md 15.9).
+4. 장중 확인([IntradayStatusWatch](../../../src/roboframework/services/intraday_alerts.py#IntradayStatusWatch)): 수집과 따로 도는 스레드가 개장 1분 뒤부터 15:30 전까지 10분(`STATUS_INTERVAL`)마다 보유 종목을 다시 읽어(주문 뒤 바뀐다) 바뀌었으면 `set_holdings`를 다시 부르고, 보유 종목마다 `KisMarketDataSource.get_trading_status`([StatusSource](../../../src/roboframework/services/intraday_alerts.py#StatusSource) 모양)로 거래정지와 그날 하한가를 확인한다. 거래정지면 `observe_halt(종목, 시각, True)`, 하한가는 `set_holdings(limit_downs=…)`로 넘긴다. 저장소에 전날 종가가 없던 종목은 조회의 전날 종가로 채운다. 개장 전에는 앞 거래일 값일 수 있어 묻지 않는다(E1006).
+
+**알림 넣기**([AlertPoster](../../../src/roboframework/services/intraday_alerts.py#AlertPoster)).
+
+- 사건 하나에 글 하나를 보낼 함에 넣기만 하고 바로 돌아온다(보내기는 텔레그램 서비스가 한다).
+- **같은 `event_id`는 두 번 넣지 않는다.** 넣은 번호를 `<데이터 폴더>/services/realtime/alerts/<날짜>.txt`에 한 줄씩 덧붙여 적고(주인만 읽고 씀), 다시 오면 넣지 않고 넣은 것으로 친다. 차례는 ① 보낼 함의 글 파일을 쓰고 내용과 폴더 항목을 fsync한 뒤(14.3), ② 번호를 덧붙여 쓰고 fsync한다(파일을 새로 만들었으면 폴더도). 그래서 전원이 나가도 번호만 남고 글이 사라지는 일은 없고, ①과 ② 사이에 꺼지면 한 번 더 갈 수 있다(E1003: 잃지 않는 쪽).
+- 보낼 함에 넣지 못하면(`OSError`) 예외를 내어 수집기가 그 묶음을 확인하지 않게 한다. 감시기가 1분(`resend_after`) 뒤에 같은 번호로 다시 내므로 그때 다시 넣는다. 이미 넣은 것은 번호로 걸러진다.
+
+**글**([alert_text](../../../src/roboframework/services/intraday_alerts.py#alert_text)). 맨 앞은 계좌 종류의 머리말이다(13.5.1의 머리말 규칙: 주문 기록의 마지막 `adopted` 줄이 모의면 `[모의매매]`, 실계좌면 `[매매]`, 모르면 `[매매: 계좌 종류 모름]`). 종목은 `이름(코드)`(마스터 파일에 없으면 코드만, 13.5.1), 시각은 관측 시각(한국 시각 `HH:MM`)이고 마지막 줄은 늘 `알림만 보냈고 주문은 하지 않았다.`다. 사건 종류마다의 예(값은 예시, 둘째 줄까지만 적음):
+
+| 사건 | 글 |
+| --- | --- |
+| `STOCK_DAY_DROP` | `[모의매매] 장중 알림 10:32`<br>`삼성전자(005930)가 오늘 7.2% 떨어졌다. 지금 64,960원, 기준가 70,000원(알림 기준 -7%).` |
+| `STOCK_FAST_DROP` | `[모의매매] 장중 알림 10:32`<br>`삼성전자(005930)가 최근 5분 사이 3.4% 떨어졌다. 지금 67,600원, 5분 안 가장 높은 값 70,000원(알림 기준 -3%).` |
+| `INDEX_DAY_DROP` | `[모의매매] 장중 알림 11:05`<br>`KOSPI 지수가 전날보다 2.1% 떨어졌다. 지금 2,448.5, 전날 종가 2,501(알림 기준 -2%).` |
+| `LIMIT_DOWN` | `[모의매매] 장중 알림 13:20`<br>`삼성전자(005930)가 하한가에 닿았다. 지금 49,000원, 하한가 49,000원.`<br>하한가가 증권사에서 받은 값이 아니면(장중 확인 전이거나 조회 실패로 감시기가 기준가로 어림): `… 지금 49,000원, 어림한 하한가(기준가의 70%, 증권사에서 받은 값이 아님) 49,000원.` |
+| `HALTED` | `[모의매매] 장중 알림 09:11`<br>`삼성전자(005930)의 거래가 정지되었다.` |
+| `FEED_STALE` | `[모의매매] 장중 알림 10:02`<br>`실시간 시세가 10:00부터 오지 않는다. 그동안의 급락은 알 수 없다.` |
+| `FEED_RESUMED` | `[모의매매] 장중 알림 10:07`<br>`실시간 시세가 다시 온다.` |
+| `SYMBOL_STALE` | `[모의매매] 장중 알림 10:15`<br>`삼성전자(005930)의 체결이 10분 넘게 없다. 거래정지일 수 있으니 증권사 앱에서 종목 상태를 확인해 보길 권한다.` |
+| `NO_REFERENCE` | `[모의매매] 장중 알림 09:00`<br>`삼성전자(005930)의 기준가를 몰라 오늘 등락은 볼 수 없다. 5분 급락과 거래정지는 보고, 하한가는 증권사에서 받은 값이 있을 때만 본다.` |
+
+- 하한가를 어림인지 가르는 법: 알림 넣기가 장중 확인이 증권사에서 받은 종목별 하한가([IntradayStatusWatch](../../../src/roboframework/services/intraday_alerts.py#IntradayStatusWatch)`.received_limits()`)를 보고, 사건의 기준(`reference`)이 그 값과 같을 때만 `하한가`라 적는다. 받은 값이 없거나 다르면 감시기가 기준가로 어림한 것이다(Data.md 15.2). 받은 하한가는 장중 확인 스레드가 고친 사본을 한 번에 바꿔 끼우므로 받는 스레드가 읽는 중에 바뀌지 않는다.
+- 비율은 소수 한 자리, 원은 천 단위 쉼표, 지수는 소수 둘째 자리까지(끝의 0은 뺌)다. 값이 없으면 그 부분을 `?`로 적는다. 5분은 감시 규칙의 `fast_window`, 10분은 `symbol_stale_after`에서 온다. 지수의 이름은 감시기의 열쇠(`KOSPI`, `KOSPI200`) 그대로다.
+
+**호출 한도.** 상태 확인은 실전 키의 REST 조회라 수집 서비스와 같은 앱키의 한도(초당 20건)를 함께 쓴다. 그래서 이 조회는 1초에 1건(`STATUS_CALL_INTERVAL`, 종목 하나에 2건이므로 2초)으로 늦추고, 하루 1,500종목 조회(`STATUS_DAILY_LIMIT`, REST 3,000건)를 넘으면 그날은 더 묻지 않는다. 수집의 REST 간격(60ms, 초당 약 16건)과 합쳐도 초당 18건 아래다. 보유 20종목이면 하루 39번 × 20 = 780종목 조회다. 접근 토큰은 수집 서비스의 토큰 파일(`<데이터 폴더>/services/collection/kis_token.json`, 8.5)을 함께 써 토큰을 따로 받지 않는다. 실전 세션을 열지 않으면(`ROBOFRAMEWORK_REALTIME_SESSIONS=paper`) 상태 확인은 하지 않고, 실시간 체결의 거래정지 표시와 시세 끊김만으로 본다.
+
+**실패 처리.**
+
+| 실패 | 처리 |
+| --- | --- |
+| 감시기를 만들거나 전날 값을 넣다 실패 | 로그와 `[실시간] <날짜> 장중 감시를 켜지 못했다: <예외 종류>. 호가 수집은 계속한다.`(하루 한 번). 그날은 감시 없이 수집한다. |
+| 감시기나 `on_alerts`가 예외를 냄 | 수집기가 로그를 남기고 그날 기록의 오류 `watch`로 세며 계속한다(Data.md 15.9). 받기와 저장은 멈추지 않는다. |
+| 보낼 함에 넣기 실패 | 위의 알림 넣기처럼 1분 뒤 다시 넣는다. |
+| 상태 조회 실패(통신, 한도, 응답 모양) | 그 종목만 건너뛰고 다음 종목을 묻는다. `[실시간] <날짜> 보유 종목의 거래정지·하한가를 조회하지 못했다: <예외 종류>. 실시간 체결 감시는 계속한다.`(하루 한 번). 다음 확인 때 다시 묻는다. |
+| 상태 확인 스레드 안의 그 밖의 예외 | 로그만 남기고 다음 확인 때 다시 한다. |
+| 보유 종목 없음 | 감시기는 지수와 시세 끊김만 본다. 상태 조회를 하지 않는다. |
+| 전날 값 없음 | 감시기가 `NO_REFERENCE`를 낸다(위의 글). 체결의 전일 대비로 기준가를 얻으면 하루 대비도 본다(Data.md 15.2). |
+| 텔레그램 폴더 없음 | 감시를 켜지 않는다(로그 경고). |
+
+- 감시를 끄면(`ROBOFRAMEWORK_INTRADAY_WATCH=off`) 감시기와 상태 확인 스레드를 만들지 않고 수집기를 전처럼 만든다.
+- 확인하지 못한 것: 실제 장에서 감시와 알림이 오는 것, 두 컨테이너가 토큰 파일을 함께 쓸 때 만료 직후 두 쪽이 동시에 새 토큰을 받으려는 경우(하나는 한도 오류로 그 조회만 실패하고 다음 확인 때 다시 묻는다).
+
+**띄우는 순서.** 2026-12-28의 첫 실시간 수집은 지금 떠 있는 판으로 한다. 이 판은 그날 수집이 끝난 뒤(15:40 뒤) 실시간 컨테이너만 다시 만든다. 장중에 다시 띄우면 수집은 15.3처럼 이어지지만 감시기는 그때부터 잰다.
+
+```sh
+docker compose --env-file .env -f deploy/compose.realtime.yaml -f deploy/compose.realtime.secrets.yaml up --build --detach --wait
+docker compose --env-file .env -f deploy/compose.realtime.yaml logs --tail 50 realtime
+```

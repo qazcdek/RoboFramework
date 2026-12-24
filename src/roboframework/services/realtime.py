@@ -17,12 +17,15 @@ from pathlib import Path
 from types import TracebackType
 from typing import Protocol
 
-from roboframework.market import Market, require_aware
+from roboframework.collector.intraday_watch import IntradayWatcher
+from roboframework.market import Instrument, Market, require_aware
 from roboframework.marketdata.kis import KisEnvironment
 from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
+from roboframework.services.intraday_alerts import AlertPoster, IntradayStatusWatch, StatusSource
 from roboframework.services.runner import LOGGER_NAME, error_place
 from roboframework.services.targets import TARGETS_DIR_ENV, existing_path
 from roboframework.services.telegram_folder import TELEGRAM_DIR_ENV, TelegramFolder
+from roboframework.services.trading import UNKNOWN_TAG, account_tag
 from roboframework.storage import RealtimeDayLog, RealtimeDayRecord
 
 _LOG = logging.getLogger(LOGGER_NAME)
@@ -32,6 +35,10 @@ _KST = _MARKET.timezone
 DATA_DIR_ENV = "ROBOFRAMEWORK_DATA_DIR"
 TRADING_DIR_ENV = "ROBOFRAMEWORK_TRADING_DIR"
 SESSIONS_ENV = "ROBOFRAMEWORK_REALTIME_SESSIONS"
+WATCH_ENV = "ROBOFRAMEWORK_INTRADAY_WATCH"
+_WATCH_VALUES = {"on": True, "off": False}
+# 장중 확인 스레드가 시계를 보는 간격(실제 초).
+WATCH_POLL_SECONDS = 15.0
 _SESSION_NAMES = {"live": KisEnvironment.LIVE, "paper": KisEnvironment.PAPER}
 _KEY_PREFIX = {KisEnvironment.LIVE: "KIS", KisEnvironment.PAPER: "KIS_PAPER"}
 
@@ -56,6 +63,8 @@ class RealtimeServiceSettings:
     targets_dir: Path | None = None
     trading_dir: Path | None = None
     telegram_dir: Path | None = None
+    # 장중 감시(15.7). 텔레그램 폴더가 없으면 켜지지 않는다.
+    watch: bool = True
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "RealtimeServiceSettings":
@@ -70,6 +79,7 @@ class RealtimeServiceSettings:
             targets_dir=_optional_folder(environ, TARGETS_DIR_ENV),
             trading_dir=_optional_folder(environ, TRADING_DIR_ENV),
             telegram_dir=_optional_folder(environ, TELEGRAM_DIR_ENV),
+            watch=_watch(environ),
         )
 
     def key_names(self) -> tuple[str, ...]:
@@ -90,6 +100,13 @@ def _environments(environ: Mapping[str, str]) -> tuple[KisEnvironment, ...]:
     if not names or any(name not in _SESSION_NAMES for name in names) or len(set(names)) != len(names):
         raise ValueError(f"{SESSIONS_ENV}={raw!r} must list live and/or paper once each")
     return tuple(_SESSION_NAMES[name] for name in names)
+
+
+def _watch(environ: Mapping[str, str]) -> bool:
+    raw = environ.get(WATCH_ENV, "").strip().lower() or "on"
+    if raw not in _WATCH_VALUES:
+        raise ValueError(f"{WATCH_ENV}={raw!r} must be on or off")
+    return _WATCH_VALUES[raw]
 
 
 def _optional_folder(environ: Mapping[str, str], name: str) -> Path | None:
@@ -170,7 +187,26 @@ class Collector(Protocol):
 
 
 # 세션 묶음, 수집기에 줄 시계, 수집기에 줄 기다리기로 수집기를 만든다.
-MakeCollector = Callable[[Sessions, Callable[[], datetime], Callable[[float], None]], Collector]
+# 장중 감시를 켠 날은 watcher=, on_alerts=를 이름으로 더 넘긴다(15.7).
+MakeCollector = Callable[..., Collector]
+# 함수 하나를 뒤에서 돌리기 시작하고, 멈추는 함수를 돌려준다.
+Background = Callable[[Callable[[threading.Event], None]], Callable[[], None]]
+
+
+def run_in_thread(work: Callable[[threading.Event], None]) -> Callable[[], None]:
+    """work(done)를 데몬 스레드로 돌리고, done을 세우고 기다리는 함수를 돌려준다.
+
+    @doc: knowledge/semantic/design/Deploy.md#157-장중-감시-알림
+    """
+    done = threading.Event()
+    thread = threading.Thread(target=work, args=(done,), name="intraday-status", daemon=True)
+    thread.start()
+
+    def stop() -> None:
+        done.set()
+        thread.join(timeout=10)
+
+    return stop
 
 
 class RealtimeLoop:
@@ -187,10 +223,16 @@ class RealtimeLoop:
         stop: threading.Event,
         *,
         clock: Callable[[], datetime] | None = None,
+        make_status: Callable[[], StatusSource | None] | None = None,
+        background: Background = run_in_thread,
     ) -> None:
         self._settings = settings
         self._make_sessions = make_sessions
         self._make_collector = make_collector
+        self._make_status = make_status
+        self._background = background
+        # 그날의 장중 확인. 테스트가 step을 직접 부를 수 있게 남긴다.
+        self.status_watch: IntradayStatusWatch | None = None
         self._stop = stop
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
         self._calendar = MarketCalendar(settings.holidays_file)
@@ -228,14 +270,25 @@ class RealtimeLoop:
         if earlier is not None and earlier.finished_at is not None:
             self._done.add(day)
             return
-        self._collect(day)
+        self._collect(day, start + START_BEFORE_OPEN)
 
-    def _collect(self, day: date) -> None:
-        holdings, targets = self._holdings(), self._targets(day)
+    def _collect(self, day: date, opening: datetime) -> None:
+        instruments = self._instruments()
+        holdings = tuple(sorted(item.symbol for item in instruments))
+        targets = self._targets(day)
         _LOG.info("collecting realtime quotes of %s: %d holdings, %d targets", day, len(holdings), len(targets))
+        watch = self._start_watch(day, opening, holdings)
         sessions = self._make_sessions()
+        stop_status: Callable[[], None] | None = None
         try:
-            collector = self._make_collector(sessions, self._collector_clock, self._stop.wait)
+            if watch is None:
+                collector = self._make_collector(sessions, self._collector_clock, self._stop.wait)
+            else:
+                watcher, poster, status_watch = watch
+                collector = self._make_collector(
+                    sessions, self._collector_clock, self._stop.wait, watcher=watcher, on_alerts=poster
+                )
+                stop_status = self._background(lambda done: self._status_loop(status_watch, done))
             record = collector.collect_day(holdings=holdings, targets=targets)
         except Exception as error:
             # 예외의 글에는 키가 있을 수 있다.
@@ -245,6 +298,8 @@ class RealtimeLoop:
             self._tell_once(day, "failed", f"[실시간] {day} 호가 수집이 멈췄다: {kind}. 1분 뒤 다시 붙는다.")
             return
         finally:
+            if stop_status is not None:
+                stop_status()
             sessions.close()
         self._retry_at = None
         if self._stop.is_set():
@@ -262,7 +317,8 @@ class RealtimeLoop:
         now = self._now()
         return now + timedelta(days=1) if self._stop.is_set() else now
 
-    def _holdings(self) -> tuple[str, ...]:
+    def _instruments(self) -> tuple[Instrument, ...]:
+        """주문 기록이 아는 보유 종목(수량이 0보다 큼). 증권사를 부르지 않는다. 못 읽으면 비운다."""
         folder = self._settings.trading_dir
         if folder is None:
             return ()
@@ -270,10 +326,72 @@ class RealtimeLoop:
             from roboframework.trading.journal import OrderJournal
 
             positions = OrderJournal(folder).view().known.positions
-            return tuple(sorted(item.symbol for item, quantity in positions.items() if quantity > 0))
+            held = [item for item, quantity in positions.items() if quantity > 0]
+            return tuple(sorted(held, key=lambda item: item.symbol))
         except Exception as error:
             _LOG.warning("cannot read the holdings in %s: %s", folder, type(error).__name__)
             return ()
+
+    # ---- 장중 감시(15.7) ----
+
+    def _start_watch(
+        self, day: date, opening: datetime, holdings: tuple[str, ...]
+    ) -> tuple[IntradayWatcher, AlertPoster, IntradayStatusWatch] | None:
+        """그날 감시기, 알림 넣기, 장중 확인을 만든다. 끄거나 만들지 못하면 None이고 수집은 전처럼 한다."""
+        settings = self._settings
+        self.status_watch = None
+        if not settings.watch:
+            return None
+        if self._folder is None:
+            _LOG.warning("intraday watch is off: no telegram folder")
+            return None
+        try:
+            from roboframework.collector.intraday_watch import previous_index_closes
+            from roboframework.services.order_preview import read_names
+
+            watcher = IntradayWatcher(data_dir=settings.data_dir, clock=self._now)
+            status = self._make_status() if self._make_status is not None else None
+            status_watch = IntradayStatusWatch(
+                watcher=watcher,
+                data_dir=settings.data_dir,
+                day=day,
+                opening=opening,
+                holdings=self._instruments,
+                status=status,
+                tell=lambda key, text: self._tell_once(day, key, text),
+                stopped=self._stop.is_set,
+            )
+            status_watch.start(holdings)
+            watcher.set_index_closes(previous_index_closes(settings.data_dir, day), day=day)
+            folder = self._folder
+            poster = AlertPoster(
+                data_dir=settings.data_dir,
+                post=folder.post_text,
+                tag=self._tag,
+                names=read_names(settings.data_dir, day),
+                rules=watcher.rules,
+                limits=status_watch.received_limits,
+            )
+        except Exception as error:
+            kind = type(error).__name__
+            _LOG.error("intraday watch of %s could not start: %s (%s)", day, kind, error_place(error))
+            self._tell_once(day, "watch", f"[실시간] {day} 장중 감시를 켜지 못했다: {kind}. 호가 수집은 계속한다.")
+            return None
+        self.status_watch = status_watch
+        return watcher, poster, status_watch
+
+    def _status_loop(self, status_watch: IntradayStatusWatch, done: threading.Event) -> None:
+        """받는 스레드와 다른 스레드에서 장중 확인을 자주 부른다. 예외는 로그만 남긴다."""
+        while not done.is_set() and not self._stop.is_set():
+            try:
+                status_watch.step(self._now())
+            except Exception as error:  # noqa: BLE001 - 확인의 실패가 수집을 멈추면 안 된다.
+                _LOG.error("intraday status check failed: %s (%s)", type(error).__name__, error_place(error))
+            done.wait(WATCH_POLL_SECONDS)
+
+    def _tag(self) -> str:
+        folder = self._settings.trading_dir
+        return UNKNOWN_TAG if folder is None else account_tag(folder)
 
     def _targets(self, day: date) -> tuple[str, ...]:
         folder = self._settings.targets_dir

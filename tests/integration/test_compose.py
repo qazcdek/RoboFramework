@@ -350,6 +350,10 @@ def test_realtime_config_writes_only_the_data_folder_with_its_own_keys(tmp_path:
     assert service["restart"] == "unless-stopped" and "deploy" not in service
     assert service["environment"]["ROBOFRAMEWORK_REALTIME_SESSIONS"] == "live,paper"
     assert service["environment"]["ROBOFRAMEWORK_DATA_DIR"] == "/data"
+    # 15.7: 장중 감시는 기본으로 켜고 끌 수 있으며, 매매 키·계좌 키·텔레그램 토큰을 더하지 않는다.
+    assert service["environment"]["ROBOFRAMEWORK_INTRADAY_WATCH"] == "on"
+    assert compose_config(REALTIME_FILE, {**env, "ROBOFRAMEWORK_INTRADAY_WATCH": "off"})["realtime"]["environment"]["ROBOFRAMEWORK_INTRADAY_WATCH"] == "off"
+    assert not any("ACCOUNT" in name or "SUPABASE" in name for name in service["environment"])
     assert SECRET_PATHS.items() <= service["environment"].items()
     assert not any("RISK" in name or "TELEGRAM_BOT" in name for name in service["environment"])
     assert _volumes(service) == {

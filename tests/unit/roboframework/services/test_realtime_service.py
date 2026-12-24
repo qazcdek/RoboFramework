@@ -79,6 +79,8 @@ class World:
             environments=(KisEnvironment.LIVE,),
             targets_dir=tmp_path / "targets",
             telegram_dir=tmp_path / "telegram" if telegram else None,
+            # 장중 감시는 따로 시험한다(아래 15.7). 끄면 옛 동작이다.
+            watch=False,
         )
         self.now = _kst(DAY, 8)
         self.stop = threading.Event()

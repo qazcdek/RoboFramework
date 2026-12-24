@@ -164,7 +164,28 @@ def _write_private(path: Path, content: dict[str, Any]) -> None:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             json.dump(content, stream, ensure_ascii=False)
             stream.write("\n")
+            # 전원이 나가도 넣은 글이 남게 내용과 폴더 항목을 디스크에 내린다(15.7, 14.3).
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+    sync_folder(path.parent)
+
+
+def sync_folder(folder: Path) -> None:
+    """폴더 항목(새 파일, 바꾼 이름)을 디스크에 내린다. 지원하지 않는 곳에서는 넘어간다.
+
+    @doc: knowledge/semantic/design/Deploy.md#143-텔레그램-폴더
+    """
+    try:
+        descriptor = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
