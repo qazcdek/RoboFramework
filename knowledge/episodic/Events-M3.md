@@ -172,3 +172,11 @@
   - 날짜: 2026-12-24
   - 작업: M3-T10
   - 주체: 사용자 → 리드
+- E866 보고: engine이 E859의 고칠 점을 마쳤다. `load_targets`가 `roboframework.daily-targets` v1을 읽고(형식·판 확인, `target.weights[]`, `target.cash`를 원화로, 기준 시각은 `close_day` 15:30), 파일의 `day`가 오늘과 같아야 하며, 합이 1보다 작으면 남은 몫을 원화 현금으로 둔다. backtest의 `_weights`로 만든 파일을 읽는 테스트와 잘못된 파일 16가지를 더했고 `Engine.md`에 `roboframework.notify`를 더했다. trading 테스트 62개 통과. `projinit check`는 진행 중인 M3-T10 문서의 포인터 하나로 멈췄다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T5
+  - 주체: engine → 리드
+- E867 사용자 요청: 조사 자료를 reference 폴더에 저장하고 있는지. 리드가 FMP 확인만 저장돼 있고 공급원 비교와 사용자가 준 한도 정리는 빠졌음을 알리고 `reference/research/시세공급원비교.md`로 넣어 목록 문서에 올렸다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T10
+  - 주체: 사용자 → 리드
