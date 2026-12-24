@@ -511,4 +511,12 @@
   - 날짜: 2026-12-24
   - 작업: M3-T11
   - 주체: 리드 → infra
+- E947 사용자 요청: 사용자가 Supabase 표와 본인만 보기 보안을 대시보드에서 어떻게 하는지 물었고, SQL을 언제 만들어 주느냐고 했다. 리드가 대시보드 순서를 설명하고 M3-T6을 바로 시작했다. 팀 구성에서 connectors의 쓰는 곳에 `supabase/**`와 `tests/integration/test_supabase_schema.py`를, 읽는 곳에 trading 코드와 EngineTrading.md, Architecture.md를 더했다.
+  - 날짜: 2026-12-25
+  - 작업: M3-T6
+  - 주체: 사용자 → 리드
+- E948 맡김: M3-T6의 Supabase 표와 행 수준 보안 SQL을 connectors에 맡겼다.
+  - 날짜: 2026-12-25
+  - 작업: M3-T6
+  - 주체: 리드 → connectors
 

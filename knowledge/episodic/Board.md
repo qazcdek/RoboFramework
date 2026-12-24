@@ -4,7 +4,11 @@
 
 ## 맡긴 일
 
-- 없음
+### M3-T6 → connectors
+- 목표: 투자 이력을 Supabase에 둘 표와 "본인 행만 읽고 쓰기" 행 수준 보안(RLS)을 SQL로 만든다. 사용자가 대시보드 SQL Editor에 붙여 넣어 실행할 파일이다(E947). 주문 기록은 사용자 컴퓨터(`journal.jsonl`, EngineTrading.md 3절·8절)에 먼저 적고 Supabase에 맞춘다(Architecture.md 저장소 표).
+- 범위: connectors의 쓰는 곳 안에서(리드가 `supabase/**`와 `tests/integration/test_supabase_schema.py`를 범위에 더하고 trading 코드와 EngineTrading.md, Architecture.md를 읽기에 더했다). Connectors.md에 새 절(Supabase 표와 RLS)을 먼저 쓴다. 표는 주문 기록에서 화면(M4-T5 투자 이력과 계좌 상태)이 보여 줄 것을 담는다: 적어도 계좌(사용자당 여럿, 모의/실전 구분, 계좌번호 원문은 넣지 않고 끝 몇 자리나 별칭만), 회차(날짜, 결과, 승인 여부), 주문·체결(종목, 매수/매도, 수량, 가격, 수수료·세금, 시각, 엔진 기록의 주문 ID로 중복 없이 맞추기), 하루 계좌 평가(현금, 평가액). 모든 표에 `user_id uuid not null default auth.uid() references auth.users on delete cascade`와 RLS를 건다. 정책: 로그인한 사람은 자기 행만 select·insert. update·delete 정책은 두지 않는다(쌓기만 하는 기록, 바로잡기가 필요하면 까닭을 적어 제안). 정책은 `(select auth.uid()) = user_id` 꼴로 쓰고 `user_id`에 색인을 단다. anon 역할에는 아무 권한도 주지 않는다. 파일은 `supabase/migrations/<번호>_<이름>.sql` 하나와, 사용자가 붙여 넣을 순서를 적은 `supabase/README.md`. 다시 실행해도 깨지지 않게(`if not exists`, 정책은 지우고 다시 만들기 등) 한다. 엔진에서 올리는 코드(업로드)는 이번 범위가 아니다.
+- 완료 조건: (1) Connectors.md에 표와 열, 주문 기록의 어느 값에서 오는지, RLS 정책, 바꿀 수 없는 기록인 까닭, 사용자 실행 순서가 있다. (2) `tests/integration/test_supabase_schema.py`: 로컬 Docker의 `postgres:17-alpine`(이미 있음)에 Supabase의 `auth` 스키마 흉내(`auth.users`, `auth.uid()`가 `request.jwt.claims`의 sub를 읽음, `authenticated`·`anon` 역할)를 만들고 마이그레이션을 두 번 적용한 뒤, 사용자 A가 쓴 행을 B와 anon이 못 읽고, B가 A의 `user_id`로 쓰지 못하고, update·delete가 막히는 것을 시험한다. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다(다른 통합 테스트와 같은 방식). (3) `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest -q tests/integration/test_supabase_schema.py`, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 실제 Supabase는 부르지 않는다.
+- 참고: E947, R64, Architecture.md 저장소 표, EngineTrading.md 3절·8절·9.6, Connectors.md 9절, S43(키 값을 내지 않음, 실전 계좌번호를 남기지 않음).
 
 ## 공유 요약
 
