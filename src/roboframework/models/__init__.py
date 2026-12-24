@@ -14,6 +14,7 @@ from .allocation_layer import (
     report_volatility,
 )
 from .allocation_policy import (
+    AdvantageMode,
     AllocationPolicy,
     GroupOutcome,
     GrpoRule,
@@ -144,6 +145,7 @@ __all__ = [
     "PORTFOLIO_RULES_VERSION",
     "UNMEASURED_CONFIDENCE",
     "AcceleratedArchitecture",
+    "AdvantageMode",
     "AllocationDecision",
     "AllocationInputs",
     "AllocationPolicy",

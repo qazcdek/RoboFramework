@@ -5,6 +5,7 @@ PyTorch는 정책을 만들 때 가져온다. 라이브러리가 없어도 패�
 @doc: knowledge/semantic/design/Portfolio.md#1111-숫자-묶음과-정책의-코드
 """
 
+import enum
 import json
 import math
 from collections.abc import Mapping, Sequence
@@ -14,11 +15,12 @@ from typing import Any
 from . import _torch
 from .allocation_layer import AllocationDecision, AllocationInputs, AllocationRule, PortfolioInput
 from .allocation_state import (
-    OVERALL_SIZE,
+    STATE_VERSIONS,
     PORTFOLIO_SIZE,
     VOCABULARY,
     AllocationState,
     allocation_state,
+    overall_size,
 )
 from .devices import Device, Library, choose_device
 from .hyperparameters import ChoiceHyperparameter, Hyperparameter, RangeHyperparameter
@@ -28,6 +30,20 @@ POLICY_FILE = "policy.json"
 WEIGHTS_FILE = "weights.safetensors"
 _CELLS = (0.0, 0.25, 0.5, 0.75, 1.0)
 _LAST_SCALE = 0.1
+
+
+class AdvantageMode(enum.StrEnum):
+    """그룹의 보상에서 어드밴티지를 내는 방식(I74). 평균은 규칙의 보상까지 넣어 잰다.
+
+    @doc: knowledge/semantic/design/Portfolio.md#1111-숫자-묶음과-정책의-코드
+    """
+
+    # B0: (보상 − 평균) ÷ 모표준편차. 지금까지의 방식이고 기본이다.
+    GROUP_STD = "group_std"
+    # B1: 보상 − 평균. 나누지 않는다.
+    GROUP_MEAN = "group_mean"
+    # B2: 보상 − 자기를 뺀 나머지의 평균. 나누지 않는다.
+    LEAVE_ONE_OUT = "leave_one_out"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -45,6 +61,8 @@ class GrpoSettings:
     learning_rate: float = 3e-4
     hidden: int = 32
     choose_settings: bool = False
+    advantage: AdvantageMode = AdvantageMode.GROUP_STD
+    state_version: int = 1
 
     def __post_init__(self) -> None:
         for name, low in (("group_size", 2), ("steps", 1), ("hidden", 1)):
@@ -64,6 +82,14 @@ class GrpoSettings:
             raise ValueError("kl and entropy must not be negative, and learning_rate must be positive")
         if not isinstance(self.choose_settings, bool):
             raise TypeError(f"choose_settings must be bool, got {type(self.choose_settings).__name__}")
+        if not isinstance(self.advantage, str):
+            raise TypeError(f"advantage must be a str, got {type(self.advantage).__name__}")
+        object.__setattr__(self, "advantage", AdvantageMode(self.advantage))
+        version = self.state_version
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise TypeError(f"state_version must be int, got {type(version).__name__}")
+        if version not in STATE_VERSIONS:
+            raise ValueError(f"state_version must be one of {list(STATE_VERSIONS)}, got {version}")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -108,10 +134,23 @@ class GroupOutcome:
         object.__setattr__(self, "rewards", tuple(map(float, rewards)))
         object.__setattr__(self, "rule_rewards", tuple(map(float, rules)))
 
-    def advantages(self) -> tuple[float, ...]:
-        """(보상 − 평균) ÷ 표준편차. 평균과 모표준편차는 규칙을 포함한 모두로 잰다. 0이면 모두 0."""
+    def advantages(self, mode: AdvantageMode | str = AdvantageMode.GROUP_STD) -> tuple[float, ...]:
+        """정책이 뽑은 것마다의 어드밴티지. 평균은 규칙을 포함한 모두로 잰다.
+
+        group_std: (보상 − 평균) ÷ 모표준편차(0이면 모두 0). group_mean: 보상 − 평균.
+        leave_one_out: 보상 − 자기를 뺀 나머지의 평균. 모두에 같은 수를 더해도 셋 다 그대로다.
+        """
+        mode = AdvantageMode(mode)
         everything = (*self.rewards, *self.rule_rewards)
-        mean = math.fsum(everything) / len(everything)
+        total = math.fsum(everything)
+        mean = total / len(everything)
+        if mode is AdvantageMode.GROUP_MEAN:
+            return tuple(value - mean for value in self.rewards)
+        if mode is AdvantageMode.LEAVE_ONE_OUT:
+            if len(everything) == 1:
+                return (0.0,)
+            rest = len(everything) - 1
+            return tuple(value - (total - value) / rest for value in self.rewards)
         spread = math.sqrt(math.fsum((value - mean) ** 2 for value in everything) / len(everything))
         if spread <= 1e-12 * max(1.0, abs(mean)):
             return tuple(0.0 for _ in self.rewards)
@@ -193,7 +232,7 @@ class AllocationPolicy:
 
     def _shapes(self) -> dict[str, tuple[int, ...]]:
         hidden = self.settings.hidden
-        context = 2 * hidden + OVERALL_SIZE
+        context = 2 * hidden + overall_size(self.settings.state_version)
         shapes = {
             "read_1.weight": (hidden, PORTFOLIO_SIZE),
             "read_1.bias": (hidden,),
@@ -293,7 +332,7 @@ class AllocationPolicy:
         if isinstance(seed, bool) or not isinstance(seed, int):
             raise TypeError(f"seed must be int, got {type(seed).__name__}")
         torch = _torch._load_library()
-        state = allocation_state(inputs)
+        state = allocation_state(inputs, version=self.settings.state_version)
         random = torch.Generator().manual_seed(seed)
         size = self.settings.group_size
         with torch.no_grad():
@@ -334,7 +373,7 @@ class AllocationPolicy:
     def most_likely(self, inputs: AllocationInputs) -> AllocationDecision:
         """잡음 없는 배분과, 머리를 켰으면 점수가 가장 큰 하이퍼파라미터 값."""
         torch = _torch._load_library()
-        state = allocation_state(inputs)
+        state = allocation_state(inputs, version=self.settings.state_version)
         with torch.no_grad():
             out = self._forward(state, self._parameters)
             shares = torch.softmax(out["mean"].cpu().double(), dim=0)
@@ -382,7 +421,7 @@ class AllocationPolicy:
         prepared = []
         for group in groups:
             inputs = group.samples[0].inputs
-            state = allocation_state(inputs)
+            state = allocation_state(inputs, version=self.settings.state_version)
             for sample in group.samples:
                 if sample.inputs is not inputs and sample.inputs != inputs:
                     raise ValueError("a group must share one decision point")
@@ -395,7 +434,7 @@ class AllocationPolicy:
                 for sample in group.samples
             ]
             prepared.append(
-                (group, inputs, state, reference, logits, self._heads(state, inputs), group.advantages())
+                (group, inputs, state, reference, logits, self._heads(state, inputs), group.advantages(self.settings.advantage))
             )
         clip = self.settings.clip
         report = None
@@ -436,7 +475,7 @@ class AllocationPolicy:
             "format_version": FORMAT_VERSION,
             "settings": asdict(self.settings),
             "portfolio_size": PORTFOLIO_SIZE,
-            "overall_size": OVERALL_SIZE,
+            "overall_size": overall_size(self.settings.state_version),
             "vocabulary": [[word.name, _head_size(word)] for word in VOCABULARY],
             "torch_version": _torch.library_version(),
         }
@@ -465,17 +504,18 @@ class AllocationPolicy:
             raise ValueError(f"not a saved allocation policy: {error}") from error
         if not isinstance(document, dict) or document.get("format_version") != FORMAT_VERSION:
             raise ValueError("unknown allocation policy format")
+        # advantage와 state_version이 없는 옛 파일(운용 시도 3)은 기본값으로 읽는다.
+        try:
+            settings = GrpoSettings(**document["settings"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"bad policy settings: {error}") from error
         expected = {
             "portfolio_size": PORTFOLIO_SIZE,
-            "overall_size": OVERALL_SIZE,
+            "overall_size": overall_size(settings.state_version),
             "vocabulary": [[word.name, _head_size(word)] for word in VOCABULARY],
         }
         if any(document.get(key) != value for key, value in expected.items()):
             raise ValueError("the saved policy reads a different state")
-        try:
-            settings = GrpoSettings(**document["settings"])
-        except (KeyError, TypeError) as error:
-            raise ValueError(f"bad policy settings: {error}") from error
         policy = cls(settings, device=device)
         shapes = policy._shapes()
         if {name: tuple(value.shape) for name, value in tensors.items()} != shapes:

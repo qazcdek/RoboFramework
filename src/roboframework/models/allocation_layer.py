@@ -114,7 +114,8 @@ class AllocationInputs:
     """운용 규칙이 t일 장이 끝난 뒤 받는 값.
 
     `portfolios`의 키는 부르는 쪽이 정한 이름이다. 결정을 돌려줄 때만 쓰고, 규칙은 이름으로 판단하지
-    않는다(7절의 1).
+    않는다(7절의 1). `equity`(원), `held_cash`(실제로 든 현금의 비중), `unbought`(못 산 몫의 비중)는
+    계좌의 실제 상태이고 모르면 None이다.
 
     @doc: knowledge/semantic/design/Portfolio.md#111-받는-것
     """
@@ -124,6 +125,10 @@ class AllocationInputs:
     market: MarketState
     risk_free: float
     costs: TradeCosts
+    # 계좌의 실제 상태(I73). 상태 판 2의 정책만 읽는다. 모르면 None.
+    equity: Decimal | None = None
+    held_cash: Decimal | None = None
+    unbought: Decimal | None = None
 
     def __post_init__(self) -> None:
         portfolios: dict[str, PortfolioInput] = {}
@@ -145,6 +150,15 @@ class AllocationInputs:
         object.__setattr__(self, "risk_free", require_real(self.risk_free, "risk_free"))
         if not isinstance(self.costs, TradeCosts):
             raise TypeError(f"costs must be TradeCosts, got {type(self.costs).__name__}")
+        if self.equity is not None:
+            equity = require_decimal(self.equity, "equity")
+            if not equity > 0:
+                raise ValueError(f"equity must be positive, got {equity}")
+            object.__setattr__(self, "equity", equity)
+        for name in ("held_cash", "unbought"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _require_share(value, name))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

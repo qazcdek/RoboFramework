@@ -131,7 +131,7 @@
 
 ### 진행 기록
 - 2026-12-25: 작업을 시작했다.
-
+- 포인터 확인: knowledge/semantic/design/Portfolio.md → tests/unit/roboframework/models/test_allocation_policy.py#TestGroups: 11.11의 어드밴티지 방식 셋을 손으로 계산한 값과 같은 값 빼기로 시험하는 묶음이다
 
 ## M4-T1 엔진과 화면 사이 API
 
