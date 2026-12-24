@@ -1,6 +1,550 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from "vue";
+
+import type { DashboardSource, StopResult } from "../main/contract";
+import { pickBridge } from "./bridge";
+import {
+  applyResult,
+  cashWeight,
+  equityChart,
+  formatKst,
+  formatPercent,
+  formatWon,
+  initialState,
+  modeBanner,
+  orderRows,
+  safetySummary,
+  stockLabel,
+  targetsLabel,
+  todayChange,
+  weightGaps,
+  changeTitle,
+  stopOutcomeLine,
+} from "./dashboard";
+
+const props = withDefaults(
+  defineProps<{ bridge?: DashboardSource | null; refreshMs?: number; now?: () => Date }>(),
+  {
+    bridge: undefined,
+    refreshMs: 30000,
+    now: () => new Date(),
+  },
+);
+
+const bridge = props.bridge === undefined ? pickBridge(window) : props.bridge;
+const state = ref(initialState());
+const confirming = ref(false);
+const reason = ref("");
+const stopping = ref(false);
+const stopResult = ref<StopResult | null>(null);
+let timer: ReturnType<typeof setInterval> | undefined;
+
+const data = computed(() => state.value.data);
+const account = computed(() => data.value?.account ?? null);
+const banner = computed(() => modeBanner(account.value?.mode ?? null));
+const change = computed(() => todayChange(account.value, data.value?.history ?? null, props.now()));
+const cash = computed(() => cashWeight(account.value));
+const chart = computed(() => equityChart(data.value?.history ?? null, 760, 200));
+const hovered = ref<number | null>(null);
+const hoveredPoint = computed(() => (hovered.value === null ? null : (chart.value?.points[hovered.value] ?? null)));
+const gaps = computed(() => weightGaps(data.value?.targets ?? null, account.value));
+const orders = computed(() => orderRows(data.value?.orders.orders ?? []));
+const safety = computed(() => safetySummary(data.value?.safety ?? null));
+const positions = computed(() =>
+  [...(account.value?.positions ?? [])].sort((a, b) => Number(b.value ?? 0) - Number(a.value ?? 0)),
+);
+
+function weightOf(value: string | null): string {
+  const equity = Number(account.value?.equity ?? NaN);
+  if (value === null || !(equity > 0)) {
+    return "—";
+  }
+  return formatPercent(Number(value) / equity, 1);
+}
+
+function statusNote(status: string | undefined, problem: string | null | undefined): string | null {
+  if (status === "empty") {
+    return "자료 없음";
+  }
+  if (status === "broken") {
+    return `자료를 읽을 수 없음: ${problem ?? "까닭 모름"}`;
+  }
+  return null;
+}
+
+async function load(): Promise<void> {
+  if (bridge === null) {
+    state.value = { ...state.value, loading: false };
+    return;
+  }
+  let result;
+  try {
+    result = await bridge.loadDashboard();
+  } catch {
+    result = {
+      source: state.value.source ?? "engine",
+      fetchedAt: props.now().toISOString(),
+      data: null,
+      failure: { kind: "bad_response" as const, message: "주 프로세스에서 자료를 받지 못했다." },
+    };
+  }
+  state.value = applyResult(state.value, result);
+  // 정지했다고 들었어도 새 자료에서 정지가 켜져 있지 않으면 "정지했다."를 남기지 않는다.
+  if (stopResult.value?.outcome === "stopped" && result.failure === null && state.value.data?.safety.halted !== true) {
+    stopResult.value = null;
+  }
+}
+
+async function confirmStop(): Promise<void> {
+  if (bridge === null) {
+    return;
+  }
+  stopping.value = true;
+  try {
+    stopResult.value = await bridge.stopTrading(reason.value);
+  } catch {
+    stopResult.value = {
+      outcome: "maybe",
+      stopped: false,
+      alreadyHalted: false,
+      haltedAt: null,
+      message: "정지되지 않았을 수 있다. 정지를 보내다가 오류가 났다. 증권사 앱과 엔진 상태를 확인한다.",
+    };
+  } finally {
+    stopping.value = false;
+    confirming.value = false;
+  }
+  await load();
+}
+
+function cancelStop(): void {
+  confirming.value = false;
+  reason.value = "";
+}
+
+onMounted(() => {
+  void load();
+  if (bridge !== null && props.refreshMs > 0) {
+    timer = setInterval(() => void load(), props.refreshMs);
+  }
+});
+
+onUnmounted(() => {
+  if (timer !== undefined) {
+    clearInterval(timer);
+  }
+});
+</script>
+
 <template>
-  <main>
-    <h1>RoboFramework</h1>
-    <p>엔진 연결은 아직 없다.</p>
-  </main>
+  <div class="page">
+    <div class="top">
+      <header class="banner" :class="`banner--${banner.tone}`" data-test="banner">
+        <div class="banner__mode">
+          <span data-test="mode">{{ banner.label }}</span>
+          <span v-if="state.source === 'sample'" class="banner__sample" data-test="sample">예시 자료</span>
+        </div>
+        <div class="banner__meta">
+          <span data-test="fetched-at">읽은 시각 {{ formatKst(state.dataFetchedAt) }}</span>
+          <button type="button" class="ghost" data-test="refresh" :disabled="bridge === null" @click="load">새로 고침</button>
+          <template v-if="bridge !== null">
+            <span v-if="safety?.emergencyHalted" class="halted-badge" data-test="halted-note">
+              긴급 정지 중 — 해제는 <code>python -m roboframework.risk resume</code>
+            </span>
+            <button v-else-if="!confirming" type="button" class="danger" data-test="stop-button" @click="confirming = true">긴급 정지</button>
+          </template>
+        </div>
+      </header>
+      <section v-if="bridge !== null && (confirming || stopResult)" class="stop" data-test="stop">
+        <div v-if="confirming" class="confirm" data-test="stop-confirm">
+          <p><strong>정말 정지할까요?</strong> 정지하면 엔진이 새 주문을 내지 않는다. 이미 낸 주문은 증권사 앱에서 확인한다.</p>
+          <input v-model="reason" maxlength="200" placeholder="까닭(선택)" data-test="stop-reason" />
+          <button type="button" class="danger" data-test="stop-confirm-button" :disabled="stopping" @click="confirmStop">정말 정지한다</button>
+          <button type="button" class="plain" data-test="stop-cancel" @click="cancelStop">취소</button>
+        </div>
+        <p v-if="stopResult" class="stop-result" :class="{ 'stop-result--fail': stopResult.outcome !== 'stopped' }" data-test="stop-result">
+          {{ stopOutcomeLine(stopResult) }}
+        </p>
+      </section>
+    </div>
+
+    <p v-if="bridge === null" class="notice" data-test="no-bridge">
+      주 프로세스와 연결되지 않았다. 앱으로 켜거나, 브라우저라면 주소에 <code>?sample=1</code>을 붙인다.
+    </p>
+
+    <p v-if="state.failure" class="notice notice--warn" data-test="failure">
+      {{ state.failure.message }}
+      <span v-if="state.data"> · 마지막 자료: {{ formatKst(state.dataFetchedAt) }}</span>
+      <span v-else> · 아직 받은 자료가 없다.</span>
+    </p>
+
+    <p v-if="bridge !== null && state.loading" class="notice" data-test="loading">자료를 읽는 중</p>
+
+    <template v-if="data">
+      <section class="cards">
+        <article class="card" data-test="equity">
+          <h2>총액</h2>
+          <template v-if="account?.status === 'ok'">
+            <p class="big">{{ formatWon(account.equity) }}</p>
+            <p class="small">계좌 조회 {{ formatKst(account.as_of) }} · 가격 {{ account.prices_as_of ?? "—" }}</p>
+            <p v-if="account.problem" class="small warn">{{ account.problem }}</p>
+          </template>
+          <p v-else class="muted" data-test="account-note">
+            {{ statusNote(account?.status, account?.problem) }}<span v-if="account?.status === 'empty'"> — 계좌를 받아들인 적이 없다</span>
+          </p>
+        </article>
+        <article class="card" data-test="change">
+          <h2 data-test="change-title">{{ changeTitle(change) }}</h2>
+          <template v-if="change">
+            <p class="big" :class="Number(change.amount) < 0 ? 'down' : 'up'">{{ formatWon(change.amount, true) }}</p>
+            <p class="small">{{ formatPercent(change.rate, 2, true) }} · {{ change.since }} 대비<span v-if="change.transfers !== 0"> · 입출금 {{ formatWon(String(change.transfers), true) }} 뺌</span></p>
+          </template>
+          <p v-else class="muted">견줄 날이 없다</p>
+        </article>
+        <article class="card" data-test="cash">
+          <h2>현금 비중</h2>
+          <p class="big">{{ formatPercent(cash, 1) }}</p>
+          <p class="small">현금 {{ formatWon(account?.cash ?? null) }}</p>
+        </article>
+        <article
+          class="card"
+          :class="{ 'card--halted': safety?.state === 'halted' || safety?.state === 'settings_broken', 'card--unknown': safety?.state === 'unknown' }"
+          data-test="safety"
+        >
+          <h2>안전 상태</h2>
+          <template v-if="safety">
+            <p class="big">{{ safety.headline }}</p>
+            <p class="small">{{ safety.detail }}</p>
+            <p v-if="safety.usageLine" class="small" data-test="usage">{{ safety.usageLine }}</p>
+          </template>
+          <p v-else class="muted">{{ statusNote(data.safety.status, data.safety.problem) }}</p>
+          <p class="small">{{ formatKst(data.safety.as_of) }}</p>
+        </article>
+      </section>
+
+      <section class="panel" data-test="chart">
+        <h2>총액 그래프 <span class="small">{{ formatKst(data.history.as_of) }}</span></h2>
+        <svg v-if="chart" viewBox="0 0 760 200" class="chart" role="img" aria-label="날마다의 총액" @mouseleave="hovered = null">
+          <g v-for="tick in chart.yTicks" :key="tick.label">
+            <line :x1="chart.left" x2="752" :y1="tick.y" :y2="tick.y" class="chart__grid" />
+            <text :x="chart.left - 6" :y="tick.y + 4" class="chart__label" text-anchor="end">{{ tick.label }}</text>
+          </g>
+          <text v-for="label in chart.xLabels" :key="label.label" :x="label.x" y="194" class="chart__label" text-anchor="middle">{{ label.label }}</text>
+          <line v-if="chart.baselineY !== null" :x1="chart.left" x2="752" :y1="chart.baselineY" :y2="chart.baselineY" class="chart__baseline" />
+          <path :d="chart.path" class="chart__line" />
+          <circle v-for="point in chart.points.filter((p) => p.transfer)" :key="`t${point.day}`" :cx="point.x" :cy="point.y" r="4" class="chart__transfer" />
+          <circle v-if="hoveredPoint" :cx="hoveredPoint.x" :cy="hoveredPoint.y" r="4" class="chart__hover" />
+          <rect
+            v-for="(point, i) in chart.points"
+            :key="point.day"
+            :x="point.x - 6"
+            y="0"
+            width="12"
+            height="178"
+            class="chart__hit"
+            :data-test="`chart-point-${i}`"
+            @mouseenter="hovered = i"
+          >
+            <title>{{ point.day }} {{ formatWon(String(point.value)) }}</title>
+          </rect>
+        </svg>
+        <p v-else class="muted">{{ statusNote(data.history.status, data.history.problem) ?? "그래프를 그릴 날이 부족하다" }}</p>
+        <p v-if="chart" class="small" data-test="chart-note">
+          <span v-if="hoveredPoint" class="chart__readout" data-test="chart-readout">{{ hoveredPoint.day }} · {{ formatWon(String(hoveredPoint.value)) }} · </span>
+          <span v-if="!chart.zeroBased">세로축은 0이 아니라 {{ chart.yTicks[0]?.label }}에서 시작한다 · </span>
+          점선은 기준 평가액 {{ formatWon(data.history.baseline_equity) }} · 점에 마우스를 올리면 그날 금액이 보인다
+        </p>
+      </section>
+
+      <div class="columns">
+        <section class="panel" data-test="positions">
+          <h2>보유 종목 <span class="small">{{ formatKst(account?.as_of ?? null) }}</span></h2>
+          <table v-if="positions.length">
+            <thead>
+              <tr><th>종목</th><th class="num">수량</th><th class="num">평균가</th><th class="num">현재가</th><th class="num">평가 금액</th><th class="num">손익</th><th class="num">비중</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in positions" :key="row.symbol">
+                <td>{{ stockLabel(row.symbol, row.name) }}</td>
+                <td class="num">{{ row.quantity }}</td>
+                <td class="num">{{ formatWon(row.average_price) }}</td>
+                <td class="num">{{ formatWon(row.price) }}</td>
+                <td class="num">{{ formatWon(row.value) }}</td>
+                <td class="num" :class="Number(row.profit ?? 0) < 0 ? 'down' : 'up'">
+                  {{ formatWon(row.profit, true) }} ({{ formatPercent(row.profit_rate, 2, true) }})
+                </td>
+                <td class="num">{{ weightOf(row.value) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="muted">{{ statusNote(account?.status, account?.problem) ?? "보유 종목 없음" }}</p>
+        </section>
+
+        <section class="panel" data-test="gaps">
+          <h2>목표와 실제 비중 <span class="small" data-test="targets-label">{{ targetsLabel(data.targets) }}</span></h2>
+          <table v-if="data.targets.status === 'ok'">
+            <thead><tr><th>종목</th><th class="num">목표</th><th class="num">실제</th><th class="num">차이</th></tr></thead>
+            <tbody>
+              <tr v-for="row in gaps" :key="row.symbol">
+                <td>{{ row.label }}</td>
+                <td class="num">{{ formatPercent(row.target, 1) }}</td>
+                <td class="num">{{ formatPercent(row.actual, 1) }}</td>
+                <td class="num">{{ row.gap === null ? "—" : `${formatPercent(row.gap, 1, true).replace("%", "")}%p` }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="muted">{{ statusNote(data.targets.status, data.targets.problem) }}</p>
+        </section>
+      </div>
+
+      <section class="panel" data-test="orders">
+        <h2>주문과 체결 <span class="small">{{ formatKst(data.orders.as_of) }}</span></h2>
+        <table v-if="orders.length">
+          <thead>
+            <tr><th>날짜</th><th>종목</th><th>구분</th><th class="num">수량</th><th>결과</th><th class="num">체결</th><th class="num">평균가</th><th>막힌 까닭</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in orders" :key="row.id">
+              <td>{{ row.day }}</td>
+              <td>{{ row.symbol }}</td>
+              <td>{{ row.side }}</td>
+              <td class="num">{{ row.quantity }}</td>
+              <td :class="{ warn: row.warn }">{{ row.result }}</td>
+              <td class="num">{{ row.filled }}</td>
+              <td class="num">{{ row.averagePrice }}</td>
+              <td>{{ row.reasons }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-else class="muted">{{ statusNote(data.orders.status, data.orders.problem) ?? "주문 없음" }}</p>
+      </section>
+    </template>
+
+  </div>
 </template>
+
+<style>
+:root {
+  font-family: "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  color: #1d2433;
+  background: #f4f6fa;
+}
+body {
+  margin: 0;
+}
+.page {
+  padding: 0 24px 32px;
+}
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  margin: 0 -24px 16px;
+}
+.halted-badge {
+  background: #fff;
+  color: #c62828;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 6px;
+}
+.stop {
+  background: #fff;
+  border-bottom: 3px solid #c62828;
+  padding: 10px 24px;
+}
+.plain {
+  background: #fff;
+}
+.banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 24px;
+  color: #fff;
+}
+.banner--paper {
+  background: #1f5fbf;
+}
+.banner--live {
+  background: #c62828;
+}
+.banner--unknown {
+  background: #6b7280;
+}
+.banner__mode {
+  font-size: 28px;
+  font-weight: 700;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.banner__sample {
+  font-size: 16px;
+  padding: 2px 10px;
+  border: 2px solid #fff;
+  border-radius: 999px;
+}
+.banner__meta {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.notice {
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #e5e9f2;
+}
+.notice--warn {
+  background: #fff4cc;
+  border: 1px solid #e0b400;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+.card,
+.panel {
+  background: #fff;
+  border-radius: 8px;
+  padding: 14px 16px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+.panel {
+  margin-top: 12px;
+}
+.stop-result {
+  margin: 6px 0 0;
+  font-size: 14px;
+}
+.stop-result--fail {
+  color: #c62828;
+  font-weight: 700;
+}
+.card--unknown {
+  background: #fff8e1;
+  border: 2px solid #e0b400;
+}
+.card--halted {
+  background: #fdecec;
+  border: 2px solid #c62828;
+}
+h2 {
+  font-size: 14px;
+  margin: 0 0 8px;
+  color: #4b5563;
+}
+.big {
+  font-size: 24px;
+  font-weight: 700;
+  margin: 0 0 4px;
+}
+.small {
+  font-size: 12px;
+  color: #6b7280;
+  margin: 2px 0;
+  font-weight: 400;
+}
+.muted {
+  color: #6b7280;
+}
+.up {
+  color: #c62828;
+}
+.down {
+  color: #1f5fbf;
+}
+.warn {
+  color: #b45309;
+}
+.columns {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  gap: 12px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+th,
+td {
+  padding: 5px 6px;
+  border-bottom: 1px solid #eef0f4;
+  text-align: left;
+}
+th.num {
+  text-align: right;
+}
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.chart {
+  width: 100%;
+  height: 200px;
+}
+.chart__grid {
+  stroke: #eef0f4;
+}
+.chart__label {
+  font-size: 11px;
+  fill: #6b7280;
+}
+.chart__hit {
+  fill: transparent;
+}
+.chart__hover {
+  fill: #1f5fbf;
+}
+.chart__readout {
+  color: #1d2433;
+  font-weight: 700;
+}
+.chart__line {
+  fill: none;
+  stroke: #1f5fbf;
+  stroke-width: 2;
+}
+.chart__baseline {
+  stroke: #9ca3af;
+  stroke-dasharray: 4 4;
+}
+.chart__transfer {
+  fill: #e0b400;
+}
+button {
+  font: inherit;
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid #c8ccd6;
+  background: #fff;
+  cursor: pointer;
+}
+.ghost {
+  background: transparent;
+  color: inherit;
+  border-color: currentcolor;
+}
+.danger {
+  background: #c62828;
+  color: #fff;
+  border-color: #c62828;
+  font-weight: 700;
+}
+.confirm {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.confirm p {
+  width: 100%;
+  margin: 0;
+}
+.confirm input {
+  flex: 1;
+  padding: 6px;
+}
+</style>

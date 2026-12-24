@@ -3,17 +3,32 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createMainWindow, startApp } from "../../../../src/desktop/main/app";
+import { captureWindow, createMainWindow, parseLaunchOptions, startApp } from "../../../../src/desktop/main/app";
+import type { BrowserWindow } from "electron";
+import { CHANNELS } from "../../../../src/desktop/main/contract";
+import { createSampleSource } from "../../../../src/desktop/main/sample";
 
 const electron = vi.hoisted(() => {
   const handlers = new Map<string, () => void>();
   const windows: Array<{ options: unknown; loadFile: ReturnType<typeof vi.fn> }> = [];
   const state = { loadFile: vi.fn(async (_path: string) => undefined) };
+  const capturePage = vi.fn(async () => ({ toPNG: () => Buffer.from("png") }));
   const BrowserWindow = vi.fn(function (this: Record<string, unknown>, options: unknown) {
     this.options = options;
     this.loadFile = state.loadFile;
+    const webContents = {
+      capturePage,
+      setWindowOpenHandler: vi.fn(),
+      listeners: new Map<string, (event: { preventDefault: () => void }, url: string) => void>(),
+      on: vi.fn((event: string, listener: (event: { preventDefault: () => void }, url: string) => void) => {
+        webContents.listeners.set(event, listener);
+      }),
+    };
+    this.webContents = webContents;
     windows.push(this as never);
   }) as unknown as ReturnType<typeof vi.fn> & { getAllWindows: () => unknown[] };
+  const ipcHandlers = new Map<string, unknown>();
+  const ipcMain = { handle: vi.fn((channel: string, handler: unknown) => ipcHandlers.set(channel, handler)) };
   BrowserWindow.getAllWindows = () => windows;
   const app = {
     on: vi.fn((event: string, handler: () => void) => {
@@ -23,11 +38,14 @@ const electron = vi.hoisted(() => {
     quit: vi.fn(),
     exit: vi.fn(),
   };
-  return { app, BrowserWindow, handlers, windows, state };
+  return { app, BrowserWindow, handlers, windows, state, ipcMain, ipcHandlers, capturePage };
 });
 
+const fsMock = vi.hoisted(() => ({ writeFile: vi.fn(async (_path: string, _data: unknown) => undefined) }));
+vi.mock("node:fs/promises", () => ({ writeFile: fsMock.writeFile, readFile: vi.fn() }));
+
 // vi.mock은 파일 맨 위로 끌어올려져 위의 import보다 먼저 적용된다.
-vi.mock("electron", () => ({ app: electron.app, BrowserWindow: electron.BrowserWindow }));
+vi.mock("electron", () => ({ app: electron.app, BrowserWindow: electron.BrowserWindow, ipcMain: electron.ipcMain }));
 
 const originalPlatform = process.platform;
 
@@ -42,6 +60,7 @@ async function flushPromises(): Promise<void> {
 beforeEach(() => {
   vi.clearAllMocks();
   electron.handlers.clear();
+  electron.ipcHandlers.clear();
   electron.windows.length = 0;
   electron.state.loadFile = vi.fn(async (_path: string) => undefined);
 });
@@ -136,5 +155,81 @@ describe("startApp", () => {
 
     expect(consoleError).toHaveBeenCalledWith("주 창을 열지 못했다:", failure);
     expect(electron.app.exit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("preload와 IPC, 그림 남기기", () => {
+  it("preload 경로를 주면 격리 설정에 더한다", async () => {
+    await createMainWindow("/app/renderer/index.html", "/app/main/preload.cjs");
+    expect(electron.BrowserWindow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: "/app/main/preload.cjs" },
+      }),
+    );
+  });
+
+  it("자료를 주는 쪽이 있으면 준비될 때 IPC 채널 둘을 등록한다", async () => {
+    startApp("/app/renderer/index.html", { source: createSampleSource() });
+    await flushPromises();
+    expect([...electron.ipcHandlers.keys()].sort()).toEqual([CHANNELS.load, CHANNELS.stop].sort());
+  });
+
+  it("그림 경로를 주면 창을 연 뒤 PNG를 쓰고 끝낸다", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    startApp("/app/renderer/index.html", { screenshotPath: "/tmp/shot.png" });
+    await vi.advanceTimersByTimeAsync(2000);
+    vi.useRealTimers();
+    expect(electron.capturePage).toHaveBeenCalledOnce();
+    expect(fsMock.writeFile).toHaveBeenCalledWith("/tmp/shot.png", Buffer.from("png"));
+    expect(electron.app.quit).toHaveBeenCalledOnce();
+  });
+
+  it("그림을 쓰지 못하면 종료 코드 1로 끝낸다", async () => {
+    fsMock.writeFile.mockRejectedValueOnce(new Error("디스크 가득"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const window = { webContents: { capturePage: electron.capturePage } };
+    await expect(captureWindow(window as never, "/tmp/x.png", 0)).rejects.toThrow("디스크 가득");
+    vi.useFakeTimers();
+    fsMock.writeFile.mockRejectedValueOnce(new Error("디스크 가득"));
+    startApp("/app/renderer/index.html", { screenshotPath: "/tmp/shot.png" });
+    await vi.advanceTimersByTimeAsync(2000);
+    vi.useRealTimers();
+    expect(electron.app.exit).toHaveBeenCalledWith(1);
+  });
+
+  it("명령 인자와 환경 변수로 예시 자료와 그림 경로를 고른다", () => {
+    expect(parseLaunchOptions(["electron", "."], {})).toEqual({ sample: false, screenshotPath: null });
+    expect(parseLaunchOptions(["electron", ".", "--sample", "--screenshot=out/a.png"], {})).toEqual({
+      sample: true,
+      screenshotPath: "out/a.png",
+    });
+    expect(parseLaunchOptions([], { ROBOFRAMEWORK_DESKTOP_SAMPLE: "1" }).sample).toBe(true);
+    expect(parseLaunchOptions(["--screenshot="], {}).screenshotPath).toBeNull();
+  });
+});
+
+describe("창의 이동 막기", () => {
+  it("다른 주소로 옮기기와 새 창 열기를 막고 앱의 화면 주소는 둔다", async () => {
+    const window = (await createMainWindow("/app/renderer/index.html")) as unknown as BrowserWindow & {
+      webContents: {
+        setWindowOpenHandler: ReturnType<typeof vi.fn>;
+        listeners: Map<string, (event: { preventDefault: () => void }, url: string) => void>;
+      };
+    };
+    const opener = window.webContents.setWindowOpenHandler.mock.calls[0][0] as () => { action: string };
+    expect(opener()).toEqual({ action: "deny" });
+    for (const name of ["will-navigate", "will-redirect"]) {
+      const listener = window.webContents.listeners.get(name);
+      const blocked = { preventDefault: vi.fn() };
+      listener?.(blocked, "https://example.com/");
+      expect(blocked.preventDefault).toHaveBeenCalledOnce();
+      const other = { preventDefault: vi.fn() };
+      listener?.(other, "file:///home/user/evil.html");
+      expect(other.preventDefault).toHaveBeenCalledOnce();
+      const allowed = { preventDefault: vi.fn() };
+      listener?.(allowed, "file:///app/renderer/index.html?sample=1");
+      expect(allowed.preventDefault).not.toHaveBeenCalled();
+    }
   });
 });

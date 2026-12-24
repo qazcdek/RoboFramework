@@ -1,10 +1,49 @@
 // 주 프로세스의 창과 앱 수명 동작이다. Electron 없이 테스트하려고 진입점과 나눈다.
-// @doc: knowledge/semantic/design/Desktop.md#4-주-프로세스
+// @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 
-import { app, BrowserWindow } from "electron";
+import { writeFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 
-// @doc: knowledge/semantic/design/Desktop.md#4-주-프로세스
-export async function createMainWindow(indexHtmlPath: string): Promise<BrowserWindow> {
+import { app, BrowserWindow, ipcMain } from "electron";
+
+import type { DashboardSource } from "./contract.js";
+import { isAppPage, registerDashboardHandlers } from "./ipc.js";
+
+// @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
+export interface StartOptions {
+  preloadPath?: string;
+  source?: DashboardSource;
+  screenshotPath?: string;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
+export interface LaunchOptions {
+  sample: boolean;
+  screenshotPath: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
+export function parseLaunchOptions(
+  argv: readonly string[],
+  env: Record<string, string | undefined>,
+): LaunchOptions {
+  let screenshotPath: string | null = null;
+  for (const arg of argv) {
+    if (arg.startsWith("--screenshot=")) {
+      screenshotPath = arg.slice("--screenshot=".length) || null;
+    }
+  }
+  return {
+    sample: argv.includes("--sample") || env.ROBOFRAMEWORK_DESKTOP_SAMPLE === "1",
+    screenshotPath,
+  };
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
+export async function createMainWindow(
+  indexHtmlPath: string,
+  preloadPath?: string,
+): Promise<BrowserWindow> {
   const window = new BrowserWindow({
     width: 1200,
     height: 800,
@@ -13,21 +52,49 @@ export async function createMainWindow(indexHtmlPath: string): Promise<BrowserWi
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      ...(preloadPath === undefined ? {} : { preload: preloadPath }),
     },
   });
+  guardNavigation(window, pathToFileURL(indexHtmlPath).href);
   await window.loadFile(indexHtmlPath);
   return window;
 }
 
-// @doc: knowledge/semantic/design/Desktop.md#4-주-프로세스
-export function startApp(indexHtmlPath: string): void {
-  const openMainWindow = async (): Promise<void> => {
+// @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
+export function guardNavigation(window: Pick<BrowserWindow, "webContents">, appUrl: string): void {
+  // 창은 앱의 화면만 보인다. 다른 주소로 옮기거나 새 창을 여는 것은 막는다.
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const block = (event: { preventDefault: () => void }, url: string): void => {
+    if (!isAppPage(url, appUrl)) {
+      event.preventDefault();
+    }
+  };
+  window.webContents.on("will-navigate", block);
+  window.webContents.on("will-redirect", block);
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#45-ipc와-그림-남기기
+export async function captureWindow(
+  window: Pick<BrowserWindow, "webContents">,
+  path: string,
+  delayMs = 1500,
+): Promise<void> {
+  // 화면이 자료를 받아 그릴 때까지 기다린다.
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
+  const image = await window.webContents.capturePage();
+  await writeFile(path, image.toPNG());
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
+export function startApp(indexHtmlPath: string, options: StartOptions = {}): void {
+  const openMainWindow = async (): Promise<BrowserWindow | null> => {
     try {
-      await createMainWindow(indexHtmlPath);
+      return await createMainWindow(indexHtmlPath, options.preloadPath);
     } catch (error) {
       // 창 없이 앱만 떠 있으면 사용자가 끝낼 방법이 없다.
       console.error("주 창을 열지 못했다:", error);
       app.exit(1);
+      return null;
     }
   };
 
@@ -43,5 +110,21 @@ export function startApp(indexHtmlPath: string): void {
     }
   });
 
-  void app.whenReady().then(openMainWindow);
+  void app.whenReady().then(async () => {
+    if (options.source !== undefined) {
+      registerDashboardHandlers(ipcMain, options.source, pathToFileURL(indexHtmlPath).href);
+    }
+    const window = await openMainWindow();
+    if (window === null || options.screenshotPath === undefined) {
+      return;
+    }
+    try {
+      await captureWindow(window, options.screenshotPath);
+      console.log(`화면을 남겼다: ${options.screenshotPath}`);
+      app.quit();
+    } catch (error) {
+      console.error("화면을 남기지 못했다:", error);
+      app.exit(1);
+    }
+  });
 }

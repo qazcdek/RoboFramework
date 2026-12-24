@@ -1,16 +1,221 @@
-// 최상위 화면 컴포넌트의 표시를 검사한다.
+// 계좌 화면의 상태마다의 모습과 긴급 정지 확인을 검사한다.
 // @doc: knowledge/semantic/design/Desktop.md#7-테스트
 
-import { mount } from "@vue/test-utils";
-import { describe, expect, it } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import { describe, expect, it, vi } from "vitest";
 
+import type { DashboardResult, DashboardSource, StopResult } from "../../../../src/desktop/main/contract";
+import { sampleDashboard } from "../../../../src/desktop/main/sample";
 import App from "../../../../src/desktop/renderer/App.vue";
 
-describe("App", () => {
-  it("제목과 엔진 연결 안내를 보여 준다", () => {
-    const wrapper = mount(App);
+const SECRET = "engine-token-should-never-reach-the-screen";
 
-    expect(wrapper.get("h1").text()).toBe("RoboFramework");
-    expect(wrapper.get("p").text()).toBe("엔진 연결은 아직 없다.");
+function result(overrides: Partial<DashboardResult> = {}): DashboardResult {
+  return { source: "engine", fetchedAt: "2026-12-28T00:06:00+00:00", data: sampleDashboard(), failure: null, ...overrides };
+}
+
+function bridgeOf(results: DashboardResult[], stop?: StopResult): DashboardSource & {
+  stopTrading: ReturnType<typeof vi.fn>;
+} {
+  const queue = [...results];
+  return {
+    loadDashboard: vi.fn(async () => (queue.length > 1 ? queue.shift() : queue[0]) as DashboardResult),
+    stopTrading: vi.fn(
+      async (): Promise<StopResult> => stop ?? { outcome: "stopped", stopped: true, alreadyHalted: false, haltedAt: null, message: null },
+    ),
+  };
+}
+
+async function mounted(bridge: DashboardSource | null, now = () => new Date("2026-12-28T03:00:00Z")) {
+  const wrapper = mount(App, { props: { bridge, refreshMs: 0, now } });
+  await flushPromises();
+  return wrapper;
+}
+
+describe("App", () => {
+  it("모의 계좌는 파란 띠에 모의매매를 크게 보이고 요약과 표를 그린다", async () => {
+    const wrapper = await mounted(bridgeOf([result()]));
+
+    expect(wrapper.get("[data-test=banner]").classes()).toContain("banner--paper");
+    expect(wrapper.get("[data-test=mode]").text()).toBe("모의매매");
+    expect(wrapper.get("[data-test=equity]").text()).toContain("9,899,550원");
+    expect(wrapper.get("[data-test=cash]").text()).toContain("70.7%");
+    expect(wrapper.findAll("[data-test=positions] tbody tr")).toHaveLength(5);
+    expect(wrapper.findAll("[data-test=orders] tbody tr")).toHaveLength(4);
+    expect(wrapper.get("[data-test=orders]").text()).toContain("위험 관리가 막음");
+    expect(wrapper.find("[data-test=chart] svg").exists()).toBe(true);
+    expect(wrapper.find("[data-test=sample]").exists()).toBe(false);
+  });
+
+  it("실계좌는 붉은 띠에 실제 매매를, 예시 자료는 예시 표시를 보인다", async () => {
+    const live = sampleDashboard();
+    live.account.mode = "live";
+    const wrapper = await mounted(bridgeOf([result({ data: live })]));
+    expect(wrapper.get("[data-test=banner]").classes()).toContain("banner--live");
+    expect(wrapper.get("[data-test=mode]").text()).toBe("실제 매매 · 실제 돈");
+
+    const sample = await mounted(bridgeOf([result({ source: "sample" })]));
+    expect(sample.get("[data-test=sample]").text()).toBe("예시 자료");
+  });
+
+  it("계좌 자료가 비었거나 깨졌으면 그 칸에 알린다", async () => {
+    const empty = sampleDashboard();
+    empty.account = { ...empty.account, status: "empty", mode: null, equity: null, cash: null, positions: [] };
+    const wrapper = await mounted(bridgeOf([result({ data: empty })]));
+    expect(wrapper.get("[data-test=mode]").text()).toBe("계좌 종류 모름");
+    expect(wrapper.get("[data-test=account-note]").text()).toContain("계좌를 받아들인 적이 없다");
+
+    const broken = sampleDashboard();
+    broken.orders = { ...broken.orders, status: "broken", problem: "journal.jsonl 12줄이 JSON이 아님", orders: [] };
+    const other = await mounted(bridgeOf([result({ data: broken })]));
+    expect(other.get("[data-test=orders]").text()).toContain("자료를 읽을 수 없음: journal.jsonl 12줄이 JSON이 아님");
+  });
+
+  it("엔진에 닿지 못하면 마지막 자료를 두고 언제 것인지 함께 알린다", async () => {
+    const failure = result({ data: null, fetchedAt: "2026-12-28T00:07:00+00:00", failure: { kind: "unreachable", message: "엔진에 닿지 못했다." } });
+    const bridge = bridgeOf([result(), failure]);
+    const wrapper = await mounted(bridge);
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get("[data-test=failure]").text()).toContain("엔진에 닿지 못했다.");
+    expect(wrapper.get("[data-test=failure]").text()).toContain("마지막 자료: 12월 28일 09:06");
+    expect(wrapper.get("[data-test=equity]").text()).toContain("9,899,550원");
+  });
+
+  it("처음부터 닿지 못하면 받은 자료가 없다고 알린다", async () => {
+    const wrapper = await mounted(bridgeOf([result({ data: null, failure: { kind: "not_configured", message: "설정이 없다." } })]));
+    expect(wrapper.get("[data-test=failure]").text()).toContain("아직 받은 자료가 없다");
+    expect(wrapper.find("[data-test=equity]").exists()).toBe(false);
+  });
+
+  it("주 프로세스와 연결이 없으면 그렇게 알린다", async () => {
+    const wrapper = await mounted(null);
+    expect(wrapper.find("[data-test=no-bridge]").exists()).toBe(true);
+    expect(wrapper.find("[data-test=stop]").exists()).toBe(false);
+  });
+
+  it("긴급 정지는 확인을 눌러야만 부르고, 취소하면 부르지 않는다", async () => {
+    const bridge = bridgeOf([result(), result({ data: sampleDashboard({ halted_at: "2026-12-28T00:09:30+00:00", reason: "desktop" }) })]);
+    const wrapper = await mounted(bridge);
+
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    expect(bridge.stopTrading).not.toHaveBeenCalled();
+    await wrapper.get("[data-test=stop-cancel]").trigger("click");
+    expect(wrapper.find("[data-test=stop-confirm]").exists()).toBe(false);
+    expect(bridge.stopTrading).not.toHaveBeenCalled();
+
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    await wrapper.get("[data-test=stop-reason]").setValue("화면에서 정지");
+    await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+    await flushPromises();
+
+    expect(bridge.stopTrading).toHaveBeenCalledExactlyOnceWith("화면에서 정지");
+    expect(wrapper.get("[data-test=stop-result]").text()).toContain("정지했다.");
+  });
+
+  it("정지를 못 하면 안내를 보이고, 이미 정지돼 있으면 단추 대신 해제 방법을 보인다", async () => {
+    const failed = bridgeOf([result()], {
+      outcome: "not_stopped",
+      stopped: false,
+      alreadyHalted: false,
+      haltedAt: null,
+      message: "정지되지 않았다. 주문이 계속 나갈 수 있다. 정지 파일을 직접 만든다.",
+    });
+    const wrapper = await mounted(failed);
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=stop-result]").text()).toBe("정지되지 않았다. 주문이 계속 나갈 수 있다. 정지 파일을 직접 만든다.");
+
+    const halted = await mounted(bridgeOf([result({ data: sampleDashboard({ halted_at: "2026-12-28T00:09:30+00:00", reason: "desktop" }) })]));
+    expect(halted.find("[data-test=stop-button]").exists()).toBe(false);
+    expect(halted.get("[data-test=halted-note]").text()).toContain("python -m roboframework.risk resume");
+    expect(halted.get("[data-test=safety]").text()).toContain("긴급 정지 켜짐");
+  });
+
+  it("종목은 이름과 코드로, 숫자 칸 제목은 오른쪽에, 목표는 모델 번호로 보인다", async () => {
+    const wrapper = await mounted(bridgeOf([result()]));
+    const positions = wrapper.get("[data-test=positions]");
+    expect(positions.text()).toContain("삼성전자 005930");
+    expect(positions.text()).toContain("069500");
+    const headers = positions.findAll("th");
+    expect(headers[0].classes()).not.toContain("num");
+    expect(headers.slice(1).every((th) => th.classes().includes("num"))).toBe(true);
+    expect(wrapper.get("[data-test=targets-label]").text()).toBe("2026-12-28 목표 · 예측 모델 33번 · 강화학습 운용 3번");
+    expect(wrapper.get("[data-test=orders]").text()).toContain("주문 한 번의 한도를 넘음");
+    expect(wrapper.get("[data-test=usage]").text()).toBe("오늘 주문 2,181,000원 / 하루 한도 100,000,000원 (2.2%)");
+  });
+
+  it("긴급 정지 단추는 맨 위 띠에 있다", async () => {
+    const wrapper = await mounted(bridgeOf([result()]));
+    expect(wrapper.find(".top [data-test=stop-button]").exists()).toBe(true);
+  });
+
+  it("그래프는 눈금과 날짜를 두고, 점을 가리키면 그날 금액을 보인다", async () => {
+    const wrapper = await mounted(bridgeOf([result()]));
+    const chart = wrapper.get("[data-test=chart]");
+    expect(chart.findAll("text").some((t) => t.text().endsWith("만원"))).toBe(true);
+    expect(chart.text()).toContain("11월 16일");
+    expect(chart.get("[data-test=chart-note]").text()).toContain("세로축은 0이 아니라");
+    await chart.get("[data-test=chart-point-0]").trigger("mouseenter");
+    expect(chart.get("[data-test=chart-readout]").text()).toMatch(/^2026-11-16 · [\d,]+원/);
+  });
+
+  it("화면에는 토큰이 닿지 않는다", async () => {
+    const wrapper = await mounted(bridgeOf([result()]));
+    expect(wrapper.html()).not.toContain(SECRET);
+    expect(JSON.stringify(result())).not.toMatch(/token/i);
+  });
+});
+
+describe("App 고친 점", () => {
+  it("설정이 깨졌으면 긴급 정지와 다른 글을 보이고 해제 명령 없이 정지 단추를 남긴다", async () => {
+    const data = sampleDashboard();
+    data.safety = { ...data.safety, status: "broken", settings_ok: false, halted: true, halt: null, limits: null, used: null, problem: "risk.json이 없음" };
+    const wrapper = await mounted(bridgeOf([result({ data })]));
+    expect(wrapper.get("[data-test=safety]").text()).toContain("위험 관리 설정 오류");
+    expect(wrapper.get("[data-test=safety]").text()).not.toContain("긴급 정지 켜짐");
+    expect(wrapper.find("[data-test=halted-note]").exists()).toBe(false);
+    expect(wrapper.html()).not.toContain("risk resume");
+    expect(wrapper.find("[data-test=stop-button]").exists()).toBe(true);
+  });
+
+  it("정지했다고 들었어도 새 자료에서 정지가 꺼져 있으면 정지했다를 지운다", async () => {
+    const bridge = bridgeOf([result()]);
+    const wrapper = await mounted(bridge);
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+    await flushPromises();
+    expect(bridge.stopTrading).toHaveBeenCalledOnce();
+    expect(wrapper.find("[data-test=stop-result]").exists()).toBe(false);
+    expect(wrapper.html()).not.toContain("정지했다.");
+    expect(wrapper.get("[data-test=safety]").text()).toContain("정상");
+  });
+
+  it("정지 호출이 예외를 내도 정지되지 않았을 수 있다고 보인다", async () => {
+    const bridge = bridgeOf([result()]);
+    bridge.stopTrading.mockRejectedValueOnce(new Error("ipc closed"));
+    const wrapper = await mounted(bridge);
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=stop-result]").text()).toContain("정지되지 않았을 수 있다");
+    expect(wrapper.get("[data-test=stop-result]").classes()).toContain("stop-result--fail");
+  });
+
+  it("정지 여부를 모르면 정상이라 하지 않는다", async () => {
+    const data = sampleDashboard();
+    delete (data.safety as Partial<typeof data.safety>).halted;
+    const wrapper = await mounted(bridgeOf([result({ data })]));
+    expect(wrapper.get("[data-test=safety]").text()).toContain("정지 여부 모름");
+    expect(wrapper.get("[data-test=safety]").text()).not.toContain("정상");
+  });
+
+  it("계좌 조회가 오늘 것이 아니면 날짜를 붙인 제목을 쓴다", async () => {
+    const today = await mounted(bridgeOf([result()]));
+    expect(today.get("[data-test=change-title]").text()).toBe("오늘 바뀐 금액");
+    const later = await mounted(bridgeOf([result()]), () => new Date("2026-12-30T03:00:00Z"));
+    expect(later.get("[data-test=change-title]").text()).toBe("12월 28일 계좌 조회의 바뀐 금액");
   });
 });
