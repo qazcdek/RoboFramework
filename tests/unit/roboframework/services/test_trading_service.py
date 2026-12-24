@@ -27,6 +27,30 @@ DAY = date(2027, 1, 4)  # 월요일
 HOLIDAY = date(2027, 1, 5)
 
 
+def preview_of(day: date) -> dict:
+    """주문 명령의 --preview-out을 흉내 낸 미리 보기(매수 하나).
+
+    @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
+    """
+    return {
+        "format": "roboframework.order-preview",
+        "format_version": 1,
+        "day": day.isoformat(),
+        "price_day": (day - timedelta(days=3)).isoformat(),
+        "attempt": 33,
+        "equity": "10000000",
+        "cash_before": "10000000",
+        "cash_after": "7840000",
+        "target_cash": "0.1",
+        "orders": [
+            {"symbol": "005930", "side": "buy", "quantity": "3", "price": "72000", "amount": "216000",
+             "held_before": "0", "target_weight": "0.0216", "approved": True, "reasons": []},
+        ],
+        "unfilled": [],
+        "issues": [],
+    }
+
+
 def kst(day: date, hour: int, minute: int = 0) -> datetime:
     """한국 시각.
 
@@ -47,6 +71,7 @@ class FakeCommands:
         self.calls: list[tuple[str, tuple[str, ...]]] = []
         self.targets_code = 0
         self.dry_run = CommandResult(0, "order c1 buy 005930 3: approved\n", "")
+        self.writes_preview = True
         self.order_code = 0
         self.writes_result = True
 
@@ -62,6 +87,10 @@ class FakeCommands:
             reason = {"targets": None, "reason": "stale", "message": "prices are old"}
             return CommandResult(self.targets_code, json.dumps(reason), "error: prices are old\n")
         if "--dry-run" in args:
+            out = Path(args[args.index("--preview-out") + 1])
+            day = date.fromisoformat(out.stem)
+            if self.writes_preview and self.dry_run.code in (0, 3):
+                out.write_text(json.dumps(preview_of(day)))
             return self.dry_run
         assert not interruptible
         if self.writes_result:
@@ -167,15 +196,17 @@ def test_approved_day_makes_targets_asks_and_orders(tmp_path: Path) -> None:
     assert args[args.index("--targets-dir") + 1] == str(world.settings.targets_dir)
 
     world.at(kst(DAY, 8))
-    (confirmation,) = world.outbox()
+    listing, confirmation = world.outbox()
+    assert listing == {"kind": "text", "text": "[매매] 2027-01-04 주문 목록 (매도 0, 매수 1)\n매수\n- 005930 매수 3주 216,000원"}
     assert confirmation["kind"] == "confirmation"
     assert confirmation["request_id"] == "trade-2027-01-04"
     assert confirmation["expires_at"] == kst(DAY, 9).isoformat()
     assert "승인 1/3번째 날" in confirmation["text"]
-    assert "order c1 buy 005930 3: approved" in confirmation["text"]
+    assert "목표: 1층 예측과 고정 규칙으로 정했다." in confirmation["text"]
+    preview_file = world.settings.trading_dir / "service" / "previews" / "2027-01-04.json"
     assert world.commands.calls[1] == (
         "roboframework.trading",
-        ("run", "--targets", str(world.settings.targets_dir / "2027-01-04.json"), "--dry-run"),
+        ("run", "--targets", str(world.settings.targets_dir / "2027-01-04.json"), "--dry-run", "--preview-out", str(preview_file)),
     )
 
     world.answer("approved")
@@ -224,7 +255,7 @@ def test_approvals_are_counted_from_past_days(tmp_path: Path) -> None:
 
     world.at(kst(DAY, 7, 30))
     world.at(kst(DAY, 8))
-    assert "승인 2/2번째 날" in world.outbox()[0]["text"]
+    assert "승인 2/2번째 날" in world.outbox()[-1]["text"]
 
     world.days.write(TradingDayState(day=date(2026, 12, 30), approval="approved"))
     nxt = DAY + timedelta(days=2)
@@ -276,6 +307,41 @@ def test_failed_dry_run_sends_no_confirmation(tmp_path: Path) -> None:
     assert world.texts() == [
         "[매매] 2027-01-04 주문 미리 보기가 실패해 오늘은 주문하지 않는다: 종료 코드 1, stopped: StalePricesError: old"
     ]
+
+
+@pytest.mark.parametrize("content", [None, "not json", '{"format": "other", "format_version": 1}'])
+def test_missing_or_broken_preview_sends_no_confirmation(tmp_path: Path, content: str | None) -> None:
+    """미리 보기 파일이 없거나 깨졌으면 주문 목록도 확인 요청도 보내지 않고 알리며 그날 멈춘다.
+
+    지난 회차의 파일이 남아 있어도 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    world = World(tmp_path)
+    previews = world.settings.trading_dir / "service" / "previews"
+    previews.mkdir(parents=True)
+    (previews / "2027-01-04.json").write_text(json.dumps(preview_of(DAY)))
+    world.commands.writes_preview = False
+    if content is not None:
+        world.commands.dry_run = CommandResult(0, "", "")
+        original = world.commands.__call__
+
+        def writing(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+            result = original(module, args, timeout, interruptible)
+            if "--dry-run" in args:
+                Path(args[args.index("--preview-out") + 1]).write_text(content)
+            return result
+
+        world.loop = TradingLoop(world.settings, writing, world.stop, clock=lambda: world.now)
+
+    for moment in (kst(DAY, 7, 30), kst(DAY, 8), kst(DAY, 9, 1)):
+        world.at(moment)
+
+    assert world.commands.names() == ["targets", "dry-run"]
+    assert all(item["kind"] == "text" for item in world.outbox())
+    (text,) = world.texts()
+    assert text.startswith("[매매] 2027-01-04 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: ")
+    assert world.days.read(DAY).confirmation["status"] == "failed"
 
 
 def test_holidays_and_weekends_do_nothing(tmp_path: Path) -> None:
@@ -377,7 +443,7 @@ def test_start_between_steps_catches_up_in_order(tmp_path: Path) -> None:
     world = World(tmp_path)
     world.at(kst(DAY, 8, 30))
     assert world.commands.names() == ["targets", "dry-run"]
-    assert world.outbox()[0]["kind"] == "confirmation"
+    assert world.outbox()[-1]["kind"] == "confirmation"
 
     (tmp_path / "late").mkdir()
     other = World(tmp_path / "late")
@@ -456,6 +522,9 @@ def test_settings_are_read_from_the_environment(tmp_path: Path) -> None:
     assert read == s
     assert read.approval_days == 3
     assert TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_APPROVAL_DAYS": "0"}).approval_days == 0
+    assert read.data_dir is None
+    data = TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_DATA_DIR": str(tmp_path / "data")})
+    assert data.data_dir == tmp_path / "data"
 
     for name, value in [("ROBOFRAMEWORK_APPROVAL_DAYS", "-1"), ("ROBOFRAMEWORK_MARKET_HOLIDAYS", "/no/file"), ("ROBOFRAMEWORK_TRADING_DIR", "relative")]:
         with pytest.raises(ValueError, match=name):
@@ -476,7 +545,7 @@ def test_late_opening_day_moves_expiry_order_and_deadline(tmp_path: Path) -> Non
     world = World(tmp_path, holidays=late)
     world.at(kst(DAY, 7, 30))
     world.at(kst(DAY, 8))
-    assert world.outbox()[0]["expires_at"] == kst(DAY, 10).isoformat()
+    assert world.outbox()[-1]["expires_at"] == kst(DAY, 10).isoformat()
 
     world.answer("approved")
     world.at(kst(DAY, 9, 45))

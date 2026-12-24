@@ -1,0 +1,286 @@
+"""승인 요청 메시지(주문 목록과 요약)의 단위 테스트. 미리 보기 파일과 마스터 파일은 임시 폴더의 가짜다.
+
+@doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
+"""
+
+import io
+import json
+import zipfile
+from datetime import date, datetime, time
+from pathlib import Path
+
+import pytest
+
+from roboframework.market import Market
+from roboframework.services.order_preview import (
+    MESSAGE_LIMIT,
+    RULE_NOTE,
+    PreviewError,
+    order_list_messages,
+    read_names,
+    read_preview,
+    summary_message,
+    target_method,
+)
+from roboframework.storage import MasterFileStore
+
+KST = Market.KR.timezone
+DAY = date(2026, 12, 24)
+EXPIRES = datetime.combine(DAY, time(9), KST)
+
+
+def order(symbol: str, side: str, quantity: str, price: str, *, approved: bool = True, reasons: tuple[str, ...] = ()) -> dict:
+    """미리 보기의 주문 하나.
+
+    @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
+    """
+    amount = str(int(quantity) * int(price))
+    return {
+        "symbol": symbol, "side": side, "quantity": quantity, "price": price, "amount": amount,
+        "held_before": "0", "target_weight": "0.05", "approved": approved, "reasons": list(reasons),
+    }
+
+
+def preview(orders: list[dict], unfilled: list[dict] | None = None, **changes: object) -> dict:
+    """roboframework.order-preview v1 모양의 가짜 미리 보기.
+
+    @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
+    """
+    content = {
+        "format": "roboframework.order-preview",
+        "format_version": 1,
+        "day": DAY.isoformat(),
+        "price_day": "2026-12-23",
+        "attempt": 33,
+        "equity": "10000000",
+        "cash_before": "10000000",
+        "cash_after": "1500000",
+        "target_cash": "0.1",
+        "orders": orders,
+        "unfilled": unfilled or [],
+        "issues": [],
+    }
+    content.update(changes)
+    return content
+
+
+def _written(tmp_path: Path, content: dict | str) -> Path:
+    path = tmp_path / "preview.json"
+    path.write_text(content if isinstance(content, str) else json.dumps(content))
+    return path
+
+
+def master_zip(file: str, rows: dict[str, str], tail: int) -> bytes:
+    """한국투자증권 마스터 파일 모양의 압축(코드 9자, 표준 코드 12자, 이름, 고정 길이 꼬리).
+
+    @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
+    """
+    lines = [f"{code:<9}{'KR7' + code + '003':<12}{name}" + "S" * tail for code, name in rows.items()]
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(file, "\n".join(lines).encode("cp949"))
+    return buffer.getvalue()
+
+
+def _data_with_names(tmp_path: Path) -> Path:
+    data = tmp_path / "data"
+    store = MasterFileStore(data)
+    received = datetime.combine(DAY, time(8), KST)
+    store.write(Market.KR, "kospi_code.mst", master_zip("kospi_code.mst", {"005930": "삼성전자", "000660": "SK하이닉스"}, 227), received)
+    store.write(Market.KR, "kosdaq_code.mst", master_zip("kosdaq_code.mst", {"247540": "에코프로비엠"}, 221), received)
+    return data
+
+
+def test_first_day_with_buys_only(tmp_path: Path) -> None:
+    """매수만 있는 첫날: 목록은 매수만, 요약은 승인 차례, 마지막 시각, 현금 나눔, 기준가, 방법 한 줄.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    names = read_names(_data_with_names(tmp_path), DAY)
+    loaded = read_preview(_written(tmp_path, preview([order("005930", "buy", "100", "72000"), order("247540", "buy", "10", "150000")])), DAY)
+
+    (listing,) = order_list_messages(loaded, names)
+    assert listing == (
+        "[매매] 2026-12-24 주문 목록 (매도 0, 매수 2)\n매수\n"
+        "- 삼성전자(005930) 매수 100주 7,200,000원\n"
+        "- 에코프로비엠(247540) 매수 10주 1,500,000원"
+    )
+    summary = summary_message(loaded, names, nth=1, total=3, expires_at=EXPIRES)
+    lines = summary.splitlines()
+    assert lines[0] == "[매매] 2026-12-24 오늘 주문을 승인할까? (승인 1/3번째 날)"
+    assert lines[1] == "답할 수 있는 마지막 시각: 09:00"
+    assert "매수 2종목 8,700,000원 / 매도 0종목 0원" in lines
+    assert "주문 뒤 현금(어림): 1,500,000원 (평가금액 10,000,000원의 15.0%)" in lines
+    assert "- 모델이 정한 현금 10.0%: 1,000,000원" in lines
+    assert "- 못 사서 남은 돈: 0원" in lines
+    assert "- 그 밖(막힌 주문, 주 단위 나머지, 수수료·세금 등): 500,000원" in lines
+    assert "못 사는 종목: 없음" in lines
+    assert "1. 삼성전자(005930) 매수 7,200,000원" in lines
+    assert "위험 관리: 2건 중 2건 통과, 0건 막힘" in lines
+    assert "경고:" not in lines
+    assert lines[-2:] == ["기준가 2026-12-23 종가, 모델 시도 33", RULE_NOTE]
+
+
+def test_day_with_sells_lists_sells_first(tmp_path: Path) -> None:
+    """매도가 섞인 날: 매도를 먼저, 각각 금액이 큰 차례로 적고 요약에 매도 수와 금액이 있다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    names = read_names(_data_with_names(tmp_path), DAY)
+    orders = [order("005930", "buy", "1", "72000"), order("000660", "sell", "3", "175000"), order("247540", "sell", "1", "150000")]
+    loaded = read_preview(_written(tmp_path, preview(orders)), DAY)
+
+    (listing,) = order_list_messages(loaded, names)
+    assert listing.splitlines()[:4] == [
+        "[매매] 2026-12-24 주문 목록 (매도 2, 매수 1)",
+        "매도",
+        "- SK하이닉스(000660) 매도 3주 525,000원",
+        "- 에코프로비엠(247540) 매도 1주 150,000원",
+    ]
+    summary = summary_message(loaded, names, nth=2, total=3, expires_at=EXPIRES)
+    assert "매수 1종목 72,000원 / 매도 2종목 675,000원" in summary
+
+
+def test_unfilled_symbols_and_leftover_cash(tmp_path: Path) -> None:
+    """못 사는 종목은 수, 목표 비중의 합, 비중이 큰 차례의 이름 다섯과 나머지 수를 적고 남은 돈을 나눠 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    unfilled = [
+        {"symbol": f"00{n:04d}", "target_weight": f"0.0{n}", "price": "900000", "allotted": "100000", "reason": "below_one_share"}
+        for n in range(1, 8)
+    ]
+    loaded = read_preview(_written(tmp_path, preview([order("005930", "buy", "1", "72000")], unfilled, cash_after="2000000")), DAY)
+
+    summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES)
+    assert "못 사는 종목: 7종목, 목표 비중 28.0% (000007, 000006, 000005, 000004, 000003 외 2)" in summary
+    assert "- 까닭: 1주 값이 배정 금액보다 큼 7" in summary
+    assert "- 못 사서 남은 돈: 700,000원" in summary
+    assert "- 그 밖(막힌 주문, 주 단위 나머지, 수수료·세금 등): 300,000원" in summary
+    assert "- 못 사서 남은 돈이 평가금액의 7.0%다." in summary
+
+
+def test_symbols_without_names_show_codes_only(tmp_path: Path) -> None:
+    """마스터 파일에 없는 종목, 데이터 폴더가 없거나 깨진 마스터 파일이면 코드만 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    names = read_names(_data_with_names(tmp_path), DAY)
+    loaded = read_preview(_written(tmp_path, preview([order("095570", "buy", "2", "4560")])), DAY)
+    assert order_list_messages(loaded, names)[0].endswith("- 095570 매수 2주 9,120원")
+
+    assert read_names(None, DAY) == {}
+    assert read_names(tmp_path / "nowhere", DAY) == {}
+    broken = tmp_path / "broken"
+    MasterFileStore(broken).write(Market.KR, "kospi_code.mst", b"not a zip", datetime.combine(DAY, time(8), KST))
+    assert read_names(broken, DAY) == {}
+    assert read_names(_data_with_names(tmp_path / "later"), date(2026, 12, 23)) == {}
+
+
+def test_blocked_orders_are_marked_and_warned(tmp_path: Path) -> None:
+    """위험 관리가 막은 주문은 목록에 까닭과 함께 표시하고, 요약의 위험 관리 결과와 경고에 나온다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    orders = [order("005930", "buy", "10", "72000"), order("000660", "buy", "100", "175000", approved=False, reasons=("max_order_value",))]
+    loaded = read_preview(_written(tmp_path, preview(orders, cash_after="-500000", price_day="2026-12-15", issues=[{"kind": "stale_price", "symbol": "000660", "detail": "old"}])), DAY)
+
+    (listing,) = order_list_messages(loaded, {})
+    assert "- 000660 매수 100주 17,500,000원 [위험 관리가 막음: max_order_value]" in listing
+    summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES)
+    assert "위험 관리: 2건 중 1건 통과, 1건 막힘" in summary
+    assert "매수 1종목 720,000원 / 매도 0종목 0원 (위험 관리를 통과한 것만)" in summary
+    assert "- 000660 매수: max_order_value" in summary
+    assert "- 위험 관리가 막은 주문 1건은 승인해도 나가지 않는다." in summary
+    assert "- 주문 뒤 현금이 모자랄 수 있다(-500,000원)." in summary
+    assert "- 기준가가 9일 전 것이다." in summary
+    assert "- 주문 명령이 알린 문제: stale_price 000660 old" in summary
+
+
+def test_unfilled_reasons_and_missing_attempt(tmp_path: Path) -> None:
+    """못 사는 까닭 셋을 한국어로 세고, 목표 파일에 시도 번호가 없으면 알 수 없음이라 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    unfilled = [
+        {"symbol": "000001", "target_weight": "0.001", "price": "1000", "allotted": "10000", "reason": "below_skip_threshold"},
+        {"symbol": "000002", "target_weight": "0.02", "price": "900000", "allotted": "200000", "reason": "below_one_share"},
+        {"symbol": "000003", "target_weight": "0.03", "price": "1000", "allotted": "300000", "reason": "budget_short"},
+    ]
+    loaded = read_preview(_written(tmp_path, preview([], unfilled, attempt=None)), DAY)
+
+    summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES)
+    assert "- 까닭: 돈이 모자람 1, 1주 값이 배정 금액보다 큼 1, 비중이 작아 건너뜀 1" in summary
+    assert "기준가 2026-12-23 종가, 모델 시도 알 수 없음" in summary
+
+
+def test_long_order_list_is_split_under_the_telegram_limit(tmp_path: Path) -> None:
+    """텔레그램 한도를 넘는 긴 목록은 줄 단위로 나눠 차례를 붙이고, 모든 주문이 한 번씩 나온다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    orders = [order(f"{n:06d}", "buy", "1", str(1000 + n)) for n in range(400)]
+    loaded = read_preview(_written(tmp_path, preview(orders)), DAY)
+
+    messages = order_list_messages(loaded, {})
+    assert len(messages) > 1
+    assert all(len(text) <= MESSAGE_LIMIT for text in messages)
+    assert messages[0].startswith(f"[매매] 2026-12-24 주문 목록 (매도 0, 매수 400) (1/{len(messages)})")
+    listed = [line for text in messages for line in text.splitlines() if line.startswith("- ")]
+    assert len(listed) == 400
+    summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES)
+    assert len(summary) <= MESSAGE_LIMIT + 30
+
+
+def test_no_orders_says_so(tmp_path: Path) -> None:
+    """주문이 없으면 목록은 `주문 없음` 한 줄이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    loaded = read_preview(_written(tmp_path, preview([])), DAY)
+    assert order_list_messages(loaded, {}) == ["[매매] 2026-12-24 주문 목록 (매도 0, 매수 0)\n주문 없음"]
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ("not json", "읽을 수 없음"),
+        ("[]", "객체가 아님"),
+        (json.dumps(preview([], format_version=2)), "형식"),
+        (json.dumps(preview([], day="2026-12-23")), "날짜"),
+        (json.dumps(preview([], equity=10000000)), "equity"),
+        (json.dumps(preview([{**order("005930", "buy", "1", "1"), "side": "short"}])), "방향"),
+        (json.dumps(preview([], unfilled=[{"symbol": "005930"}])), "target_weight"),
+    ],
+)
+def test_broken_preview_is_refused(tmp_path: Path, content: str, reason: str) -> None:
+    """모양이 틀린 미리 보기는 까닭을 담은 PreviewError다. 없는 파일도 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    with pytest.raises(PreviewError, match=reason):
+        read_preview(_written(tmp_path, content), DAY)
+    with pytest.raises(PreviewError, match="없음"):
+        read_preview(tmp_path / "missing.json", DAY)
+
+
+def test_target_method_reads_the_optional_allocation(tmp_path: Path) -> None:
+    """목표 파일에 allocation이 있으면 강화학습 운용 시도와 포트폴리오별 비중, 없으면 1층 예측과 고정 규칙이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    target = tmp_path / "2026-12-24.json"
+    target.write_text(json.dumps({"format": "roboframework.targets", "target": {}}))
+    assert target_method(target) == RULE_NOTE
+
+    allocation = {"number": 3, "rule": "grpo", "portfolios": {"top": "0.6", "low_volatility": "0.3"}, "cash_weight": "0.1"}
+    target.write_text(json.dumps({"target": {}, "allocation": allocation}))
+    assert target_method(target) == "목표: 강화학습 운용 시도 3번으로 정했다(top 60.0%, low_volatility 30.0%, 현금 10.0%)."
+
+    listed = {"number": 4, "portfolios": [{"name": "top", "weight": "1"}]}
+    target.write_text(json.dumps({"allocation": listed}))
+    assert target_method(target) == "목표: 강화학습 운용 시도 4번으로 정했다(top 100.0%)."
+
+    target.write_text("{")
+    with pytest.raises(PreviewError, match="목표 파일"):
+        target_method(target)

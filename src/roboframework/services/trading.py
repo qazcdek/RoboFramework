@@ -19,6 +19,14 @@ from typing import Any
 from roboframework.market import Market, require_aware
 from roboframework.services.commands import CommandResult, RunModule
 from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
+from roboframework.services.order_preview import (
+    PreviewError,
+    order_list_messages,
+    read_names,
+    read_preview,
+    summary_message,
+    target_method,
+)
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.services.targets import TARGETS_DIR_ENV, existing_path, read_result
 from roboframework.services.telegram_folder import TELEGRAM_DIR_ENV, TelegramFolder
@@ -39,8 +47,7 @@ ORDER_DELAY = timedelta(minutes=1)
 DEADLINE_AFTER_OPEN = timedelta(minutes=30)
 ORDER_TIMEOUT = 600.0
 CHECK_INTERVAL = timedelta(seconds=30)
-# 확인 요청의 글 한도(텔레그램 4,096자에서 만료 줄과 머리말을 뺀 것).
-_PREVIEW_LIMIT = 3500
+DATA_DIR_ENV = "ROBOFRAMEWORK_DATA_DIR"
 _DRY_RUN_OK = (0, 3)
 
 
@@ -57,6 +64,8 @@ class TradingServiceSettings:
     telegram_dir: Path
     holidays_file: Path
     approval_days: int = DEFAULT_APPROVAL_DAYS
+    # 승인 요청의 종목 이름만 읽는다. 없거나 틀리면 코드만 적는다(13.5.1).
+    data_dir: Path | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TradingServiceSettings":
@@ -71,7 +80,16 @@ class TradingServiceSettings:
             telegram_dir=existing_path(environ, TELEGRAM_DIR_ENV, folder=True),
             holidays_file=existing_path(environ, HOLIDAYS_ENV, folder=False),
             approval_days=_approval_days(environ),
+            data_dir=_data_dir(environ),
         )
+
+
+def _data_dir(environ: Mapping[str, str]) -> Path | None:
+    raw = environ.get(DATA_DIR_ENV, "").strip()
+    try:
+        return Path(raw).expanduser() if raw else None
+    except RuntimeError:
+        return None
 
 
 def _approval_days(environ: Mapping[str, str]) -> int:
@@ -338,9 +356,16 @@ class TradingLoop:
             self._days.write(state)
             return state
         path = state.targets["path"] if state.targets else ""
+        preview_file = self._preview_file(day)
+        try:
+            preview_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # 지난 회차의 파일로 메시지를 만들지 않게 먼저 지운다.
+            preview_file.unlink(missing_ok=True)
+        except OSError as error:
+            _LOG.error("cannot clear the preview file: %s", type(error).__name__)
         result = self._run_module(
             "roboframework.trading",
-            ["run", "--targets", path, "--dry-run"],
+            ["run", "--targets", path, "--dry-run", "--preview-out", str(preview_file)],
             self._seconds_until_deadline(),
             True,
         )
@@ -353,12 +378,32 @@ class TradingLoop:
             self._days.write(state)
             return state
         nth = self._days.approved_before(day) + 1
-        header = f"[매매] {day} 오늘 주문을 승인할까? (승인 {nth}/{self._settings.approval_days}번째 날)"
-        text = f"{header}\n\n{_preview(result.stdout)}"
+        try:
+            preview = read_preview(preview_file, day)
+            method = target_method(Path(path))
+            names = read_names(self._settings.data_dir, day)
+            listing = order_list_messages(preview, names)
+            summary = summary_message(
+                preview,
+                names,
+                nth=nth,
+                total=self._settings.approval_days,
+                expires_at=expires_at,
+                method=method,
+            )
+        except (PreviewError, ArithmeticError, ValueError, TypeError) as error:
+            # 내용을 모르는 채 승인받지 않게 확인 요청을 보내지 않는다.
+            detail = str(error) if isinstance(error, PreviewError) else f"메시지를 만들 수 없음: {error!r}"
+            self._post(f"[매매] {day} 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: {detail}")
+            state = replace(state, confirmation={"status": "failed", "detail": detail})
+            self._days.write(state)
+            return state
         if self._now() >= expires_at:
             state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
         else:
-            self._folder.post_confirmation(state.request_id, text, expires_at=expires_at)
+            for text in listing:
+                self._folder.post_text(text)
+            self._folder.post_confirmation(state.request_id, summary, expires_at=expires_at)
             state = replace(
                 state,
                 confirmation={
@@ -396,6 +441,9 @@ class TradingLoop:
             )
         )
         _LOG.info("order round of %s ended with exit code %s", day, result.code)
+
+    def _preview_file(self, day: date) -> Path:
+        return self._settings.trading_dir / "service" / "previews" / f"{day}.json"
 
     def _approval(self, state: TradingDayState) -> str:
         if not state.confirmation or "request_id" not in state.confirmation:
@@ -477,13 +525,6 @@ def _command_failure(result: CommandResult) -> str:
     if result.code is None:
         return "시간 안에 끝나지 않음"
     return f"종료 코드 {result.code}" + (f", {result.last_error_line}" if result.last_error_line else "")
-
-
-def _preview(text: str) -> str:
-    text = text.strip() or "(미리 보기 출력 없음)"
-    if len(text) <= _PREVIEW_LIMIT:
-        return text
-    return text[:_PREVIEW_LIMIT].rstrip() + "\n… (길어서 뒤를 잘랐다)"
 
 
 def _read_result(path: Path, started: datetime) -> dict[str, Any] | None:
