@@ -1,6 +1,6 @@
 """주문 구성 요소 테스트가 함께 쓰는 가짜 증권사와 고정 값.
 
-@doc: knowledge/semantic/design/EngineTrading.md#9-테스트
+@doc: knowledge/semantic/design/EngineTrading.md#11-테스트
 """
 
 from collections.abc import Callable, Iterable
@@ -29,7 +29,7 @@ PRICE = Decimal(10_000)
 class FakeBroker(BrokerClient):
     """메모리 안의 모의 계좌. 주문은 받기만 하고 fill_all을 불러야 체결된다.
 
-    @doc: knowledge/semantic/design/EngineTrading.md#9-테스트
+    @doc: knowledge/semantic/design/EngineTrading.md#11-테스트
     """
 
     def __init__(self, *, cash: Decimal, positions: dict[Instrument, Decimal] | None = None) -> None:
@@ -84,7 +84,7 @@ class FakeBroker(BrokerClient):
     def fill_all(self) -> None:
         """미체결 주문을 모두 최근가로 체결한다.
 
-        @doc: knowledge/semantic/design/EngineTrading.md#9-테스트
+        @doc: knowledge/semantic/design/EngineTrading.md#11-테스트
         """
         for order in self.open:
             request = order.request
@@ -98,6 +98,6 @@ class FakeBroker(BrokerClient):
 def broker_class() -> type[FakeBroker]:
     """가짜 증권사 클래스.
 
-    @doc: knowledge/semantic/design/EngineTrading.md#9-테스트
+    @doc: knowledge/semantic/design/EngineTrading.md#11-테스트
     """
     return FakeBroker

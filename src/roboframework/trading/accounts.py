@@ -1,0 +1,61 @@
+"""계좌 하나의 폴더와 그 안의 파일 경로.
+
+@doc: knowledge/semantic/design/EngineTrading.md#8-계좌-폴더
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from roboframework.trading.journal import JOURNAL_FILE_NAME, LOCK_FILE_NAME, TRADING_DIR_ENV
+
+
+@dataclass(frozen=True, slots=True)
+class AccountPaths:
+    """계좌 폴더 하나. 주문 기록과 증권사 연결의 파일을 모두 이 폴더에 둔다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#8-계좌-폴더
+    """
+
+    folder: Path
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.folder, Path):
+            raise TypeError(f"folder must be Path, got {type(self.folder).__name__}")
+        if not self.folder.is_absolute():
+            raise ValueError(f"account folder must be absolute, got {self.folder}")
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> "AccountPaths":
+        """ROBOFRAMEWORK_TRADING_DIR에서 계좌 폴더를 읽는다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#8-계좌-폴더
+        """
+        value = environ.get(TRADING_DIR_ENV, "").strip()
+        if not value:
+            raise ValueError(f"{TRADING_DIR_ENV} is not set")
+        return cls(Path(value).expanduser())
+
+    @property
+    def journal_file(self) -> Path:
+        return self.folder / JOURNAL_FILE_NAME
+
+    @property
+    def lock_file(self) -> Path:
+        return self.folder / LOCK_FILE_NAME
+
+    @property
+    def token_file(self) -> Path:
+        return self.folder / "kis_token.json"
+
+    @property
+    def broker_orders_file(self) -> Path:
+        return self.folder / "kis_orders.json"
+
+    @property
+    def results_dir(self) -> Path:
+        return self.folder / "results"
+
+    @property
+    def last_result_file(self) -> Path:
+        return self.folder / "last_result.json"

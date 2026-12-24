@@ -1,0 +1,122 @@
+"""연구 쪽이 낸 그날의 목표 파일(roboframework.daily-targets 판 1) 읽기.
+
+@doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+"""
+
+import json
+from datetime import date, datetime, time
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from roboframework.market import AssetClass, Currency, Instrument, Market
+from roboframework.models import TargetWeights
+from roboframework.trading.prices import MarketView
+
+_FORMAT = "roboframework.daily-targets"
+_FORMAT_VERSION = 1
+# @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+SUM_TOLERANCE = Decimal("0.000001")
+# 결정하는 날의 장 마감 시각을 목표의 기준 시각으로 쓴다.
+_CLOSE_TIME = time(15, 30)
+_SEOUL = ZoneInfo("Asia/Seoul")
+
+
+class TargetsError(ValueError):
+    """목표 파일을 읽을 수 없거나 모양·값이 틀렸다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+    """
+
+
+def _share(value: object, name: str) -> Decimal:
+    # JSON 실수는 이진 부동소수라 받지 않는다.
+    if not isinstance(value, str):
+        raise TargetsError(f"{name} must be a number written as a string, got {type(value).__name__}")
+    try:
+        share = Decimal(value)
+    except InvalidOperation:
+        raise TargetsError(f"{name} is not a number: {value!r}") from None
+    if not share.is_finite() or share < 0:
+        raise TargetsError(f"{name} must be a finite number at least 0, got {value!r}")
+    return share
+
+
+def _day(value: object, name: str) -> date:
+    if not isinstance(value, str):
+        raise TargetsError(f"{name} must be a YYYY-MM-DD date")
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise TargetsError(f"{name} must be a YYYY-MM-DD date, got {value!r}") from None
+
+
+def _instrument(item: object, market: MarketView) -> tuple[Instrument, Decimal]:
+    if not isinstance(item, dict):
+        raise TargetsError("each target weight must be an object")
+    missing = {"market", "asset_class", "symbol", "weight"} - set(item)
+    if missing:
+        raise TargetsError(f"target weight lacks {', '.join(sorted(missing))}")
+    symbol = item["symbol"]
+    if not isinstance(symbol, str):
+        raise TargetsError("symbol must be a string")
+    if item["market"] != Market.KR.value:
+        raise TargetsError(f"symbol {symbol}: only market KR is traded, got {item['market']!r}")
+    try:
+        asset_class = AssetClass(item["asset_class"])
+    except ValueError:
+        raise TargetsError(f"symbol {symbol}: unknown asset_class {item['asset_class']!r}") from None
+    stored = market.instruments.get(symbol)
+    if stored is None:
+        raise TargetsError(f"symbol {symbol} is not in the stored daily bars")
+    if stored.asset_class is not asset_class:
+        raise TargetsError(
+            f"symbol {symbol} is {asset_class.value} in targets but {stored.asset_class.value} in daily bars"
+        )
+    return stored, _share(item["weight"], f"weight of {symbol}")
+
+
+def load_targets(path: Path, market: MarketView, *, day: date) -> TargetWeights:
+    """그날의 목표 파일을 TargetWeights로 읽는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+    """
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as error:
+        raise TargetsError(f"cannot read targets {path}: {type(error).__name__}") from None
+    except json.JSONDecodeError:
+        raise TargetsError(f"targets {path} is not JSON") from None
+    if not isinstance(document, dict):
+        raise TargetsError("targets must be a JSON object")
+    found = (document.get("format"), document.get("format_version"))
+    if found != (_FORMAT, _FORMAT_VERSION) or isinstance(found[1], bool):
+        raise TargetsError(
+            f"targets format must be {_FORMAT} version {_FORMAT_VERSION}, "
+            f"got {found[0]!r} version {found[1]!r}"
+        )
+    target_day = _day(document.get("day"), "day")
+    if target_day != day:
+        raise TargetsError(f"targets are for {target_day}, not for {day}")
+    close_day = _day(document.get("close_day"), "close_day")
+    target = document.get("target")
+    if not isinstance(target, dict) or not isinstance(target.get("weights"), list) or "cash" not in target:
+        raise TargetsError("target must be an object with a weights list and cash")
+    weights: dict[Instrument, Decimal] = {}
+    for item in target["weights"]:
+        instrument, weight = _instrument(item, market)
+        if instrument in weights:
+            raise TargetsError(f"symbol {instrument.symbol} appears twice")
+        weights[instrument] = weight
+    cash = _share(target["cash"], "cash weight")
+    total = sum(weights.values(), cash)
+    if abs(total - 1) > SUM_TOLERANCE:
+        raise TargetsError(f"sum of weights and cash must be 1 within {SUM_TOLERANCE}, got {total}")
+    try:
+        return TargetWeights(
+            as_of=datetime.combine(close_day, _CLOSE_TIME, tzinfo=_SEOUL),
+            weights=weights,
+            cash={Currency.KRW: cash + (1 - total)},
+        )
+    except (TypeError, ValueError) as error:
+        raise TargetsError(f"targets are not valid: {error}") from None

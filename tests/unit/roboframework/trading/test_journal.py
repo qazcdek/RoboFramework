@@ -197,3 +197,23 @@ def test_append_requires_aware_time_and_paths(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         OrderJournal.from_env({})
     assert journal.records() == []
+
+
+def test_last_run_and_error(tmp_path: Path) -> None:
+    """마지막 회차와 그 회차의 마지막 오류를 낸다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#34-기록-읽기
+    """
+    journal = OrderJournal(tmp_path)
+    assert journal.view().last_run is None
+    journal.append("run_started", at=AT, run="r1", day="2026-12-23")
+    journal.append("error", at=AT, run="r1", error="old")
+    journal.append("run_finished", at=AT, run="r1", status="broker_error", placed=0)
+    journal.append("run_started", at=AT, run="r2", day="2026-12-24")
+    journal.append("error", at=AT, run="r2", error="first")
+    journal.append("error", at=AT, run="r2", error="second")
+
+    view = journal.view()
+
+    assert view.last_run == "r2"
+    assert view.last_error == "second"

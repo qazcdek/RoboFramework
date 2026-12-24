@@ -6,7 +6,7 @@
 import enum
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -77,6 +77,7 @@ class RunResult:
     decisions: tuple[RiskDecision, ...] = ()
     orders: tuple[Order, ...] = ()
     message: str = ""
+    dry_run: bool = False
 
 
 class _Stop(Exception):
@@ -147,12 +148,15 @@ class OrderRunner:
         self._cost_model = cost_model
         self._clock = clock
         self._skip_threshold = require_decimal(skip_threshold, "skip_threshold")
+        self._dry_run = False
 
     def _now(self) -> datetime:
         return self._clock()
 
     def _write(self, kind: str, **values: Any) -> None:
-        self._journal.append(kind, at=self._now(), **values)
+        # 시험 회차는 기록에 아무것도 남기지 않는다.
+        if not self._dry_run:
+            self._journal.append(kind, at=self._now(), **values)
 
     def adopt(
         self,
@@ -196,10 +200,7 @@ class OrderRunner:
 
         @doc: knowledge/semantic/design/EngineTrading.md#52-입출금
         """
-        if require_decimal(amount, "amount") == 0:
-            raise ValueError("amount must not be zero")
-        with self._journal.lock():
-            self._write("transfer", amount=str(amount), note=note)
+        record_transfer(self._journal, amount, at=self._now(), note=note)
 
     def run_once(
         self,
@@ -207,8 +208,9 @@ class OrderRunner:
         target: TargetWeights,
         prices: Mapping[Instrument, Decimal],
         run_name: str = "daily",
+        dry_run: bool = False,
     ) -> RunResult:
-        """한 회차를 돈다. 모르면 주문하지 않는다.
+        """한 회차를 돈다. 모르면 주문하지 않는다. dry_run이면 판정까지만 하고 쓰지 않는다.
 
         @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
         """
@@ -217,13 +219,19 @@ class OrderRunner:
         checked = _require_prices(prices)
         if not isinstance(run_name, str) or not _RUN_NAME.fullmatch(run_name):
             raise ValueError(f"run_name must match [a-z0-9-]+, got {run_name!r}")
+        if not isinstance(dry_run, bool):
+            raise TypeError(f"dry_run must be bool, got {type(dry_run).__name__}")
         day = self._now().astimezone(_SEOUL).date()
         run_id = f"{day.isoformat()}-{run_name}"
         try:
             with self._journal.lock():
-                return self._locked_run(target, checked, run_name, run_id, day)
+                self._dry_run = dry_run
+                result = self._locked_run(target, checked, run_name, run_id, day)
         except JournalLockedError as error:
-            return RunResult(status=RunStatus.LOCKED, message=str(error))
+            result = RunResult(status=RunStatus.LOCKED, message=str(error))
+        finally:
+            self._dry_run = False
+        return replace(result, dry_run=dry_run)
 
     def _locked_run(
         self,
@@ -304,6 +312,8 @@ class OrderRunner:
                 value=str(_order_value(decision.request, prices)),
                 **encode_decision(decision),
             )
+        if self._dry_run:
+            return
         for decision in decisions:
             if decision.approved:
                 self._place(progress, decision.request, prices)
@@ -430,6 +440,19 @@ class OrderRunner:
             return
         self._write("placed", run=run_id, client_order_id=request.client_order_id, order=encode_order(order))
         progress.orders.append(order)
+
+
+def record_transfer(journal: OrderJournal, amount: Decimal, *, at: datetime, note: str = "") -> None:
+    """입출금을 잠금 안에서 transfer 줄로 남긴다. 증권사를 부르지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#52-입출금
+    """
+    if require_decimal(amount, "amount") == 0:
+        raise ValueError("amount must not be zero")
+    if not isinstance(note, str):
+        raise TypeError(f"note must be str, got {type(note).__name__}")
+    with journal.lock():
+        journal.append("transfer", at=at, amount=str(amount), note=note)
 
 
 def _order_value(request: OrderRequest, prices: Mapping[Instrument, Decimal]) -> Decimal:

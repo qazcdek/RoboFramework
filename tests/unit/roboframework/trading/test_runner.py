@@ -30,7 +30,7 @@ TARGET = TargetWeights(as_of=NOW, weights={ALPHA: Decimal("0.3")}, cash={Currenc
 class Clock:
     """테스트가 옮길 수 있는 시계.
 
-    @doc: knowledge/semantic/design/EngineTrading.md#9-테스트
+    @doc: knowledge/semantic/design/EngineTrading.md#11-테스트
     """
 
     def __init__(self, now: datetime = NOW) -> None:
@@ -44,7 +44,7 @@ class Clock:
 def setup(tmp_path: Path, broker_class):
     """1,000만 원 계좌(BETA 100주, 현금 900만 원)와 위험 관리 설정, 주문 기록.
 
-    @doc: knowledge/semantic/design/EngineTrading.md#9-테스트
+    @doc: knowledge/semantic/design/EngineTrading.md#11-테스트
     """
 
     def make(settings: str = 'max_position_weight = "0.5"\n', cost_model=None, adopt: bool = True):
@@ -356,3 +356,23 @@ def test_does_not_import_llm() -> None:
         "raise SystemExit(1 if bad else 0)"
     )
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+
+
+def test_dry_run_reviews_without_writing(setup) -> None:
+    """시험 회차는 판정까지 하고 주문하지 않으며 기록에 아무것도 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#62-시험-회차
+    """
+    runner, broker, journal, _, _ = setup()
+    before = journal.records()
+
+    result = runner.run_once(target=TARGET, prices=PRICES, dry_run=True)
+
+    assert result.status is RunStatus.DONE and result.dry_run
+    assert len(result.decisions) == 2 and result.orders == ()
+    assert broker.placed == []
+    assert journal.records() == before
+    real = runner.run_once(target=TARGET, prices=PRICES)
+    assert real.status is RunStatus.DONE and not real.dry_run
+    with pytest.raises(TypeError):
+        runner.run_once(target=TARGET, prices=PRICES, dry_run=1)  # type: ignore[arg-type]

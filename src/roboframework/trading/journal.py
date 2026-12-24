@@ -21,8 +21,8 @@ from roboframework.trading.records import decode_request, decode_snapshot
 
 # @doc: knowledge/semantic/design/EngineTrading.md#31-위치와-잠금
 TRADING_DIR_ENV = "ROBOFRAMEWORK_TRADING_DIR"
-_JOURNAL_NAME = "journal.jsonl"
-_LOCK_NAME = "lock"
+JOURNAL_FILE_NAME = "journal.jsonl"
+LOCK_FILE_NAME = "lock"
 _ZERO = Decimal(0)
 
 
@@ -54,6 +54,8 @@ class JournalView:
     baseline_equity: Decimal | None = None
     day_starts: Mapping[date, Decimal] = field(default_factory=dict)
     ordered: Mapping[date, tuple[Decimal, int]] = field(default_factory=dict)
+    last_run: str | None = None
+    last_error: str | None = None
 
     def day_start_equity(self, day: date) -> Decimal | None:
         """그날 처음 쓴 계좌 상태의 하루 시작 평가액.
@@ -96,7 +98,7 @@ class OrderJournal:
 
     @property
     def path(self) -> Path:
-        return self._folder / _JOURNAL_NAME
+        return self._folder / JOURNAL_FILE_NAME
 
     @contextlib.contextmanager
     def lock(self) -> Iterator[None]:
@@ -105,7 +107,7 @@ class OrderJournal:
         @doc: knowledge/semantic/design/EngineTrading.md#31-위치와-잠금
         """
         self._folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with open(self._folder / _LOCK_NAME, "a") as stream:
+        with open(self._folder / LOCK_FILE_NAME, "a") as stream:
             try:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -182,6 +184,8 @@ class _ViewBuilder:
         self.client_ids: set[str] = set()
         self.day_starts: dict[date, Decimal] = {}
         self.ordered: dict[date, tuple[Decimal, int]] = {}
+        self.last_run: str | None = None
+        self.errors: dict[str, str] = {}
 
     def add(self, record: dict[str, Any]) -> None:
         kind = record["type"]
@@ -217,6 +221,7 @@ class _ViewBuilder:
 
     def _on_run_started(self, record: dict[str, Any]) -> None:
         self.runs[record["run"]] = None
+        self.last_run = record["run"]
         self.run_days[record["run"]] = date.fromisoformat(record["day"])
 
     def _on_snapshot(self, record: dict[str, Any]) -> None:
@@ -252,8 +257,12 @@ class _ViewBuilder:
         if not isinstance(record.get("run"), str):
             raise ValueError("record has no run")
 
+    def _on_error(self, record: dict[str, Any]) -> None:
+        self._ignore(record)
+        self.errors[record["run"]] = str(record["error"])
+
     _on_reconciled = _on_allocation = _on_decision = _ignore
-    _on_placed = _on_place_failed = _on_error = _ignore
+    _on_placed = _on_place_failed = _ignore
 
     def build(self) -> JournalView:
         unfinished = tuple(
@@ -272,4 +281,6 @@ class _ViewBuilder:
             baseline_equity=baseline,
             day_starts=MappingProxyType(dict(self.day_starts)),
             ordered=MappingProxyType(dict(self.ordered)),
+            last_run=self.last_run,
+            last_error=None if self.last_run is None else self.errors.get(self.last_run),
         )
