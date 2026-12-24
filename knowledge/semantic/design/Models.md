@@ -51,12 +51,15 @@ src/roboframework/models/
 ├── hyperparameters.py # 포트폴리오 전략의 하이퍼파라미터(포트폴리오 설계 2.5절)
 ├── portfolio.py       # PortfolioStrategy와 그 입출력 값, 옛 정책을 감싸는 전략
 ├── _portfolio_rules.py # 비용을 넘는 매매만 하는 하루의 순서
-└── portfolio_strategies.py # 기본 제공 포트폴리오 전략 넷
+├── portfolio_strategies.py # 기본 제공 포트폴리오 전략 넷
+├── index_forecast.py  # 지수 예측의 인터페이스, 견줄 대상, 재는 명령(16절)
+└── index_foundation.py # 공개 지수 예측 모델 잇기(16절, 선택 의존성)
 ```
 
 - 패키지 루트 [roboframework.models](../../../src/roboframework/models/__init__.py)가 `_checks`와 `_ranks`를 뺀 모듈의 공개 심볼을 다시 내보내므로 `from roboframework.models import PredictionModel`처럼 가져온다. 학습 함수 안에서만 쓰는 `fit_coefficients`와 `fit_universe_return`도 내보내지 않는다.
 - 기본 제공 모델은 [10. 기본 제공 모델](#10-기본-제공-모델)에 있다.
 - 포트폴리오 전략(`hyperparameters`, `portfolio`, `_portfolio_rules`, `portfolio_strategies`)은 [포트폴리오 설계](Portfolio.md)가 정한다. `_portfolio_rules`는 내보내지 않는다.
+- 지수 예측의 검사(`index_forecast`, `index_foundation`)는 연구용 명령이라 패키지 루트에서 내보내지 않고 모듈에서 가져온다([16](#16-지수-예측의-검사)).
 
 ## 3. 값 검사
 
@@ -1732,3 +1735,78 @@ t = compare_errors(calibrated, plain, returns, horizon_days=experiment.horizon_d
 5. 비용은 연구 설정의 수수료율과 세율을 그대로 쓴다. 정책이 따로 적으면 채점하는 비용과 어긋난다.
 6. [크기를 맞춘](#14-예측의-크기-맞추기) 실험에만 쓴다. 맞추지 않은 예측은 크기를 믿을 수 없어 비용과 견줄 수 없다.
 7. 같은 예측으로 지금 정책과 새 정책을 나란히 돌려, 비용을 뺀 수익과 한 해 비용으로 견준다. 기준의 배수나 속도를 검증 구간의 결과를 보고 고르면 그것도 시도로 센다.
+
+## 16. 지수 예측의 검사
+
+공개된 시계열 예측 모델이 KOSPI200의 등락을 쉬운 예측보다 잘 맞히는지 재는 도구다(M10-T2, S60, E1020~E1022). 넘는 모델만 강화학습 운용의 기준값(B3의 μ̂)과 정책 입력에 쓴다. 조사는 [지수 예측 모델 검토](../../../reference/research/지수예측모델검토.md)에 있다. 코드는 [roboframework.models.index_forecast](../../../src/roboframework/models/index_forecast.py)(표준 라이브러리, 종가 파일을 읽을 때만 pyarrow)와 [roboframework.models.index_foundation](../../../src/roboframework/models/index_foundation.py)(공개 모델, 선택 의존성)에 있다.
+
+### 16.1 인터페이스
+
+- [IndexForecaster](../../../src/roboframework/models/index_forecast.py#IndexForecaster): `name`과 `forecast_many(histories, horizons) -> list[dict[int, IndexForecast]]`. `histories`는 날마다 **그날까지의** 종가(양수 `float`, 오래된 것부터)다. 부르는 쪽이 그날 뒤의 종가를 잘라 넘기므로 모델은 미래를 볼 수 없다. 구현은 `_forecast_many`를 채운다. 공개 메서드가 입력(비지 않음, 유한한 양수)과 결과(기간마다 하나, 유한한 평균, 0보다 큰 표준편차)를 검사하고, 어기면 `ModelError`다. 공개 모델은 여러 날을 한 번에 계산하려고 묶음으로 받는다.
+- [IndexForecast](../../../src/roboframework/models/index_forecast.py#IndexForecast)`(mean, std)`: 앞으로 `h`거래일의 **누적 로그 수익률** `ln(종가_{t+h} ÷ 종가_t)`의 평균과 표준편차. 기간은 1, 5, 20거래일(`HORIZONS`)이다.
+- 견줄 대상 셋도 같은 인터페이스다. 평균은 아래와 같고, 표준편차는 셋 모두 최근 252거래일(모자라면 있는 만큼)의 하루 로그 수익률의 표준편차 × √h다. 하루 수익률이 둘보다 적으면 표준편차는 0.01 × √h로 둔다.
+
+| 이름 | 클래스 | 평균 |
+| --- | --- | --- |
+| `zero` | [ZeroForecaster](../../../src/roboframework/models/index_forecast.py#ZeroForecaster) | 0 |
+| `recent_mean_5` | [RecentMeanForecaster](../../../src/roboframework/models/index_forecast.py#RecentMeanForecaster)`(days=5)` | 최근 5거래일 하루 로그 수익률의 평균 × h. 5일이 안 되면 있는 만큼, 하나도 없으면 0 |
+| `history_mean` | [HistoryMeanForecaster](../../../src/roboframework/models/index_forecast.py#HistoryMeanForecaster) | 그날까지 모든 하루 로그 수익률의 평균 × h |
+
+### 16.2 공개 모델
+
+판(리비전 해시)을 고정한다. 받은 폴더에 `config.json`과 `model.safetensors`만 쓰고, 파이썬 파일이 있거나 `config.json`에 `auto_map`(원격 코드를 부르는 표시)이 있거나 pickle 형식의 가중치(`.bin`, `.pt`, `.pkl`)가 있으면 읽지 않고 `ValueError`다. `trust_remote_code`는 쓰지 않는다. 받기는 `huggingface_hub.snapshot_download(repo, revision=고정한 해시, allow_patterns=["config.json", "model.safetensors"])`이다.
+
+| 이름 | 저장소와 판 | 라이선스 | 크기 | 학습 자료의 마지막 날 | 부르는 법 |
+| --- | --- | --- | --- | --- | --- |
+| `chronos-2` | `amazon/chronos-2` @ `915ec4364a8c2ad819c5cbfaf17fb092943969b0` | Apache-2.0 | 1.2억 개, 약 0.48GB(F32) | 적혀 있지 않음(카드와 [논문](https://arxiv.org/abs/2510.15821)). 학습 자료에 주가는 적혀 있지 않다 | `chronos.Chronos2Pipeline`(`chronos-forecasting>=3.0`) |
+| `chronos-3-base` | `amazon/chronos-3-base` @ `b65dbfd2bd25406babf520e5da5a13a5e94beca2` | Apache-2.0 | 4.7억 개, 약 0.95GB(F16) | 2025-01-15(카드의 `TRAINING_DATA.md`) | `chronos.Chronos3Pipeline`(`chronos-forecasting>=3.0`) |
+| `kronos-small` | `NeoQuasar/Kronos-small` @ `901c26c1332695a2a8f243eb2f37243a37bea320`, 토크나이저 `NeoQuasar/Kronos-Tokenizer-base` @ `0e0117387f39004a9016484a186a908917e22426` | MIT | 2,470만 개, 약 0.1GB | 2024-06([논문](https://arxiv.org/abs/2508.02739)). 한국 거래소(XKRX)가 학습 자료에 든다 | 공식 저장소 `shiyu-coder/Kronos` @ `67b630e67f6a18c9e9be918d9b4337c960db1e9a`의 `model` 모듈 |
+
+- **Chronos**: 종가의 로그를 대상으로 넣고(최근 2,048거래일까지), 20거래일 앞까지의 분위 0.1, 0.5, 0.9를 받는다. 기간 `h`의 평균은 `h`번째 날의 `predictions` − 오늘의 로그 종가, 표준편차는 `(분위 0.9 − 분위 0.1) ÷ (2 × 1.2816)`이다(정규분포로 본 값). 날짜는 거래일 간격과 상관없이 하루 간격의 가짜 날짜를 붙인다. **서로 다른 날은 한 번에 넣지 않는다**(`batch_size`, 기본 1). 리드가 실제로 재 보니 Chronos-3은 한 번에 넣은 다른 날의 자료를 함께 보아, 64일씩 넣으면 하루 방향 적중이 91.9%, 하루씩 넣으면 47.9%였다(E1048). Chronos-2는 64와 1이 같았다. 묶음(`--batch-size`)은 아래의 엿보기 검사를 실제 모델로 통과할 때만 결과를 낸다.
+- **Kronos**: PyPI에 공식 패키지가 없어 공식 저장소를 고정한 판으로 받은 폴더(`--kronos-source`)의 `model` 모듈을 가져온다. 가중치는 위의 고정한 판에서 safetensors로 읽는다. 종가 파일에 `open`, `high`, `low`가 없으면 셋을 종가로 채운다(봉 모양을 모르는 채로 예측하므로 불리하다). 최근 512거래일까지 넣고 `predict_batch`로 같은 날을 `samples`번(기본 20) 뽑아, 기간마다 `ln(예측 종가_h ÷ 종가_t)`의 평균과 표준편차를 낸다. 한 호출에는 한 날만 넣고, 날마다 씨앗을 다시 정해 같은 날이면 같은 표본을 뽑는다.
+- **Kronos 코드 폴더의 확인**: 가져오기 전에 그 폴더에서 `git rev-parse HEAD`가 고정한 판(`67b630e…`)과 같고 `git status --porcelain`이 비었는지(작업 트리가 깨끗한지) 본다. `sys.modules`에 이미 다른 `model` 모듈이 있으면 가져오지 않는다. 어기면 `ValueError`다.
+- **받아 둔 가중치의 판 확인**([verify_revision](../../../src/roboframework/models/index_foundation.py#verify_revision)): `snapshot_download`가 폴더에 남기는 `.cache/huggingface/download/<파일>.metadata`(첫 줄 커밋 해시, 둘째 줄 etag)를 읽어, 두 파일의 커밋 해시가 고정한 판과 같고 `model.safetensors`의 SHA-256이 etag와 같은지 본다. 기록이 없거나 다르면 `ValueError`로 멈추고 폴더를 지우고 다시 받으라고 적는다. 그래서 네트워크가 없는 곳에서도 미리 받은 폴더를 붙여 확인한 뒤 쓸 수 있다.
+- **엿보기 검사**([check_no_peeking](../../../src/roboframework/models/index_forecast.py#check_no_peeking)): 재는 명령은 견줄 대상이 아닌 모델마다 결과를 내기 전에 언제나 이것을 돌린다. 예측하는 날 가운데 셋(처음, 가운데, 끝 쪽)을 고른다. 고른 날 `t`마다 (1) 그날까지의 종가 하나만 넣은 예측과, (2) 그날의 종가와 그 뒤 날 일곱(그날 뒤의 종가를 모두 1.3배로 바꾼 것)을 한 번의 `forecast_many`로 넣은 예측을 견준다. (2)는 그날을 맨 앞에 둔 것과 맨 뒤에 둔 것 둘이다. 평균이나 표준편차가 `1e-6`(로그 수익률)보다 많이 다르면 [PeekingError](../../../src/roboframework/models/index_forecast.py#PeekingError)(`ModelError`)로 멈추고 결과를 쓰지 않는다(명령은 종료 코드 3). 모델이 다른 날을 볼 수 있는 길은 같은 호출에 함께 든 자료뿐이라 이 검사가 그 길을 본다. Kronos도 같은 검사를 받는다.
+- 패키지가 없으면 [MissingPackageError](../../../src/roboframework/models/index_foundation.py#MissingPackageError)(`ImportError`)로 무엇을 깔아야 하는지 밝히며 멈춘다. 필요한 것: Chronos는 `chronos-forecasting>=3.0`(torch, transformers, pandas를 끌어옴), 받기는 `huggingface_hub`, Kronos는 공식 저장소의 `requirements.txt`(torch, pandas, einops, huggingface_hub, safetensors). `pyproject.toml`의 선택 묶음은 engine이 더한다.
+- **학습 자료와 겹치는 날**: 학습 자료의 마지막 날을 아는 모델은 그날 뒤의 날만으로 잰 성적(`after_training`)을 따로 내고 그것으로 판정한다. 그 앞의 성적은 모델이 이미 본 날일 수 있어 부풀려졌을 수 있다. 마지막 날을 모르는 모델은 판정을 보류한다(16.3).
+
+### 16.3 재는 명령
+
+`python -m roboframework.models.index_forecast --closes <종가 Parquet> --end <YYYY-MM-DD> [--start <날>] [--skip 252] [--models zero,recent_mean_5,history_mean,chronos-2] [--every 1] [--batch-size 1] [--models-dir <받은 폴더>] [--kronos-source <폴더>] [--device auto] [--output <JSON>]`
+
+- 종가 파일은 열이 `day`(날짜), `close`인 Parquet이다. 날짜 순으로 정렬하고, 같은 날이 두 번 있거나 종가가 양수가 아니면 `ValueError`다.
+- `--end`는 꼭 받는다. 2025-05-23 이후면 홀드아웃이라 거부한다(E310, 종료 코드 2). 끝 날짜 뒤의 종가는 읽은 뒤 바로 버려 정답으로도 쓰지 않는다.
+- 예측하는 날은 앞의 `--skip`거래일(기본 252)을 뺀 날부터 끝 날짜까지이고, `--every`일마다 하나다. 날마다 그날까지의 종가만 넘긴다. 기간 `h`의 정답은 그 날에서 `h`거래일 뒤의 종가가 끝 날짜 안에 있을 때만 있다.
+- **`--every`와 겹침**: 예측하는 날이 `k`(= `--every`)거래일 간격이면, 기간 `h`의 정답 구간은 이웃한 `⌈h ÷ k⌉ − 1`개의 날과 겹친다. 그래서 Newey–West의 지연과 아래 보정의 기간은 `h`가 아니라 `q = ⌈h ÷ k⌉`로 쓴다(지연 `q − 1`). `k = 1`이면 지연이 `h − 1`이고, `k ≥ h`이면 겹치지 않아 지연이 0이다. 겹치는 날을 버리지 않으므로 `k = 1`이 표본을 가장 많이 쓴다.
+- [evaluate_forecasters](../../../src/roboframework/models/index_forecast.py#evaluate_forecasters)가 모델과 기간마다 [HorizonScore](../../../src/roboframework/models/index_forecast.py#HorizonScore)를 낸다. 단위는 로그 수익률(표에는 %)이다.
+
+| 값 | 뜻 |
+| --- | --- |
+| `count` | 정답이 있는 날 수 |
+| `rmse` | 평균 예측의 오차의 제곱평균제곱근 |
+| `r2_vs_zero`, `r2_vs_recent_mean_5`, `r2_vs_history_mean` | 표본 밖 R² = `1 − SSE(모델) ÷ SSE(견줄 대상)`. 0보다 크면 견줄 대상보다 잘 맞힌다 |
+| `hit_rate` | 예측과 실제의 부호가 같은 비율. 예측이나 실제가 0인 날은 뺀다. 남는 날이 없으면 `None`(늘 0% 예측) |
+| `coverage_80` | 실제가 `평균 ± 1.2816 × 표준편차` 안에 든 비율. 0.8에 가까워야 한다 |
+| `z_rms` | `(실제 − 평균) ÷ 표준편차`의 제곱평균제곱근. 1보다 크면 불확실성을 작게 본 것이다 |
+| `dm_vs_zero`, `dm_vs_recent_mean_5` | Diebold–Mariano 검정: 제곱 오차의 차 `d_t = e_견줄대상² − e_모델²`의 평균 ÷ 그 표준오차. 표준오차는 기간이 겹쳐 생기는 자기상관을 Newey–West(지연 `q − 1`, Bartlett 가중)로 고친다. 작은 표본의 치우침은 Harvey–Leybourne–Newbold 보정 `DM × √((n + 1 − 2q + q(q − 1) ÷ n) ÷ n)`으로 고치고, 한쪽 p값은 자유도 `n − 1`의 t분포로 낸다 |
+| `holm_p` | 아래의 Holm 보정을 한 p값. 견줄 대상은 `None` |
+
+- **이김**([passes](../../../src/roboframework/models/index_forecast.py#HorizonScore.passes)): 기간마다 따로 본다. `r2_vs_zero > 0`이고 `r2_vs_recent_mean_5 > 0`이며, 보정한 p값 `holm_p`가 0.05보다 작아야 한다(E1022: 5거래일 평균과 늘 0% 둘 다 넘어야 함). 견줄 대상 자신은 이김으로 세지 않는다.
+- **여럿을 견주는 보정**([holm_adjust](../../../src/roboframework/models/index_forecast.py#holm_adjust)): (모델, 기간)마다 두 검정의 p값 중 큰 것 `max(p_zero, p_recent5)`를 그 쌍의 p값으로 한다(둘 다 이겨야 하므로 큰 쪽이 그 쌍의 검정이다). 한 번의 재기에서 견줄 대상이 아닌 모든 모델 × 모든 기간의 쌍 `m`개에 Holm 보정을 한다: 작은 것부터 `p_(k)`에 `(m − k + 1)`을 곱하고 누적 최댓값을 취한 뒤 1에서 자른다. `after_training`의 성적은 따로 한 묶음으로 보정한다. 견준 횟수 `m`은 JSON의 `comparisons`(전체 기간)와 `after_training_comparisons`에 적는다. p값이 없는 쌍은 `m`에 세고 이기지 않는다.
+- **판정**([verdict](../../../src/roboframework/models/index_forecast.py#ModelResult.verdicts)): 기간마다 `pass`(합격), `fail`(불합격), `hold`(보류) 가운데 하나다. 견줄 대상은 판정하지 않는다(`None`).
+
+| 모델 | 판정 |
+| --- | --- |
+| 학습 자료의 마지막 날을 앎 | `after_training`이 이기면 `pass`, 아니면 `fail`. 그 뒤의 날이 하나도 없어도 `fail`이다 |
+| 마지막 날을 모름 | 전체 기간에서 지면 `fail`, 이겨도 이미 본 날일 수 있어 `hold` |
+
+- 판정마다 그 판정에 쓴 날 수(`judged_days`)를 함께 낸다.
+- 출력: 표준 출력에 모델과 기간마다 한 줄의 표, `--output`에 JSON(`end`, `start`, `skip`, `every`, `days`, 모델마다 `spec`(공개 모델의 저장소, 판, 라이선스, 학습 자료의 마지막 날), 기간마다 위의 값과 `passes`, `after_training`, 판정 `verdicts`(기간마다 `verdict`와 `judged_days`), `comparisons`, `after_training_comparisons`, 엿보기 검사를 받은 모델과 날). 견줄 대상 셋은 늘 함께 잰다.
+- 리드가 잰 기준선(1거래일 RMSE: 5거래일 평균 1.311%, 늘 0% 1.181%)과 같은 구간이면 견줄 대상의 값이 이와 비슷해야 한다. 로그 수익률로 재므로 끝자리는 다를 수 있다.
+
+### 16.4 테스트
+
+| 테스트 | 덮는 것 |
+| --- | --- |
+| [models/test_index_forecast](../../../tests/unit/roboframework/models/test_index_forecast.py) | 견줄 대상 셋을 손으로 계산한 값, 미래 종가를 바꿔도 그날까지의 예측이 그대로임, 묶음을 엿보는 가짜 모델을 엿보기 검사가 잡음(명령은 결과 없이 3으로 끝남), 지표와 Diebold–Mariano(HLN, t분포, `--every`의 지연)와 Holm 보정을 손으로 계산한 값, 합격·불합격·보류, 홀드아웃 날짜 거부, 종가 파일 읽기, 명령의 표와 JSON |
+| [models/test_index_foundation](../../../tests/unit/roboframework/models/test_index_foundation.py) | 패키지가 없을 때 멈춤, 가짜 `chronos`와 가짜 Kronos 모듈로 평균과 표준편차의 계산, 기본은 하루씩 넣음, 묶음을 엿보는 가짜 Chronos와 가짜 Kronos를 엿보기 검사가 잡음, Kronos 코드 폴더의 판과 깨끗함과 `model` 모듈 충돌의 거부, 받아 둔 가중치의 판과 SHA-256 확인, 원격 코드나 pickle이 든 폴더 거부, 고정한 판으로 받기. 테스트는 아무것도 내려받지 않는다 |
