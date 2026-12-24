@@ -28,6 +28,9 @@ ETF = CollectionJob.ETF_COMPONENTS
 DAILY = CollectionJob.DAILY_BARS
 MINUTE = CollectionJob.MINUTE_BARS
 EVENING = CollectionJob.DAILY_RAW_KIS
+DISCLOSURES = CollectionJob.DISCLOSURES
+# 공시는 날마다 6시라 따로 시험한다.
+EXCEPT_DISCLOSURES = tuple(job for job in CollectionJob if job is not DISCLOSURES)
 
 
 def kst(day: int, hour: int, minute: int = 0) -> datetime:
@@ -50,7 +53,7 @@ class World:
         self.calls: list[tuple[CollectionJob, datetime]] = []
         self.actions: dict[CollectionJob, Callable[[], str | None]] = {}
 
-    def run(self, until: datetime, jobs: tuple[CollectionJob, ...] = tuple(CollectionJob)) -> None:
+    def run(self, until: datetime, jobs: tuple[CollectionJob, ...] = EXCEPT_DISCLOSURES) -> None:
         """서비스를 새로 켜서 until까지 돌린다."""
         world = self
 
@@ -365,3 +368,60 @@ def test_stop_interrupts_at_the_break_point(tmp_path: Path) -> None:
     assert CollectionState(tmp_path).job(DAILY).completed_slot is None
     with pytest.raises(CollectionInterrupted):
         world.break_point.check()
+
+
+@pytest.mark.parametrize(
+    ("now", "slot"),
+    [
+        (kst(19, 5, 59), kst(18, 6)),
+        (kst(19, 6), kst(19, 6)),  # 토요일에도 한다
+        (kst(20, 23), kst(20, 6)),
+    ],
+)
+def test_disclosures_slot_is_six_every_day(now: datetime, slot: datetime) -> None:
+    """공시의 예정 시각은 주말을 포함한 날마다 6시다.
+
+    @doc: knowledge/semantic/design/Deploy.md#82-때
+    """
+    assert latest_slot(DISCLOSURES, now) == slot
+
+
+def test_disclosures_run_once_a_day_including_weekends(tmp_path: Path) -> None:
+    """공시는 날마다 6시에 한 번 하고, 다시 켜도 그날은 다시 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#82-때
+    """
+    world = World(tmp_path, kst(18, 5))
+    CollectionState(tmp_path).put(DISCLOSURES, JobState(completed_slot=kst(17, 6)))
+    world.run(kst(20, 5), (DISCLOSURES,))
+    world.run(kst(20, 12), (DISCLOSURES,))
+
+    assert world.times(DISCLOSURES) == [kst(18, 6), kst(19, 6), kst(20, 6)]
+
+
+def test_long_first_disclosures_run_yields_to_every_other_job(tmp_path: Path) -> None:
+    """공시 첫 실행이 길면 다른 수집(일봉)이 할 때 끊고, 그것을 먼저 한 뒤 공시를 잇는다. 공시는 그날 한 번으로 친다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+    world = World(tmp_path, kst(17, 12, 30))
+    for job in (MASTER, ETF):
+        CollectionState(tmp_path).put(job, JobState(completed_slot=kst(17, 12)))
+    CollectionState(tmp_path).put(DAILY, JobState(completed_slot=kst(16, 13)))
+    CollectionState(tmp_path).put(DISCLOSURES, JobState(completed_slot=kst(16, 6)))
+    requests: list[datetime] = []
+
+    def first_run() -> str | None:
+        for _ in range(120):
+            world.break_point.check()
+            requests.append(world.now)
+            world.now += timedelta(minutes=1)
+        return None
+
+    world.actions[DISCLOSURES] = first_run
+
+    world.run(kst(17, 16), (MASTER, ETF, DAILY, DISCLOSURES))
+
+    assert world.calls == [(DISCLOSURES, kst(17, 12, 30)), (DAILY, kst(17, 13)), (DISCLOSURES, kst(17, 13))]
+    assert len(requests) == 30 + 120
+    assert CollectionState(tmp_path).job(DISCLOSURES).completed_slot == kst(17, 6)

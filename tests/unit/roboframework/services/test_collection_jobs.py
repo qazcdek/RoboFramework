@@ -164,7 +164,7 @@ class Service:
         self.state = CollectionState(self.data_dir)
         settings = CollectionSettings(
             data_dir=self.data_dir,
-            jobs=tuple(CollectionJob),
+            jobs=tuple(job for job in CollectionJob if job is not CollectionJob.DISCLOSURES),
             kis_app_key=SECRETS["app"],
             kis_app_secret=SECRETS["secret"],
             data_go_kr_key=SECRETS["portal"],
@@ -486,3 +486,54 @@ def test_evening_bars_stop_before_the_index_when_the_raw_prices_stop(service: Se
 
     assert stopped.value.record.collector == "daily_raw_kis"
     assert service.server.count("inquire-daily-indexchartprice") == 0
+
+
+class FakeDart:
+    """공시를 주는 가짜 DART 공급원. limit_until 전에는 한도 오류를 낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.asked: list[tuple[date, date]] = []
+        self.limited = True
+
+    def list_disclosures(self, start: date, end: date) -> tuple:
+        from roboframework.marketdata.dart import DartLimitError
+
+        self.calls += 1
+        if self.limited:
+            raise DartLimitError("limit", status=200, code="020", kind=FailureKind.DAILY_LIMIT)
+        self.asked.append((start, end))
+        return ()
+
+    def get_corp_codes(self) -> tuple:
+        self.calls += 1
+        return ()
+
+
+def test_disclosures_stop_at_the_limit_and_continue_the_next_day(tmp_path: Path) -> None:
+    """한도에 걸리면 멈추고 그날은 DART를 다시 부르지 않으며, 다음 날 멈춘 구간부터 어제까지 잇는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    from roboframework.services.collection_jobs import collect_disclosures_today
+
+    source = FakeDart()
+    moment = [datetime(2027, 1, 5, 6, tzinfo=Market.KR.timezone)]
+    options = {"clock": lambda: moment[0], "sleep": lambda _: None, "first_day": date(2027, 1, 1), "corp_code_every": None}
+
+    with pytest.raises(CollectionStopped):
+        collect_disclosures_today(source, tmp_path, date(2027, 1, 5), **options)
+    assert source.calls == 1
+
+    source.limited = False
+    moment[0] = datetime(2027, 1, 5, 8, tzinfo=Market.KR.timezone)
+    with pytest.raises(CollectionStopped):
+        collect_disclosures_today(source, tmp_path, date(2027, 1, 5), **options)
+    assert source.calls == 1
+
+    moment[0] = datetime(2027, 1, 6, 6, tzinfo=Market.KR.timezone)
+    assert collect_disclosures_today(source, tmp_path, date(2027, 1, 6), **options) is None
+    assert source.asked == [(date(2027, 1, 1), date(2027, 1, 5))]

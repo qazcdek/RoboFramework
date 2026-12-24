@@ -135,6 +135,7 @@ def _collection_environ(tmp_path: Path) -> dict[str, str]:
         "KIS_APP_KEY": "app-key-value",
         "KIS_APP_SECRET": "app-secret-value",
         "DATA_GO_KR_API_KEY": "portal-key-value",
+        "DART_API_KEY": "d" * 40,
     }
 
 

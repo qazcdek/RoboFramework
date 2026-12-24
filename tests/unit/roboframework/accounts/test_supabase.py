@@ -490,3 +490,35 @@ def test_secrets_never_reach_logs_errors_or_repr(
     assert "***" in str(wrong.value) and "***" in str(network.value)
     assert network.value.__cause__ is None and network.value.__context__ is None
     assert "me@example.org" not in caplog.text
+
+
+def test_email_echoed_by_the_server_is_hidden(
+    make_auth: Callable[..., SupabaseAuth],
+    fake: FakeSupabase,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """서버가 오류 글에 이메일을 되돌려 보내도 예외 글과 로그에 이메일이 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#95-비밀-숨기기
+    """
+    email = "someone.private@example.org"
+    fake.responses += [
+        _fail(422, "user_already_exists", f"User {email} already registered"),
+        _json(400, {"error": "invalid_grant", "error_description": f"no user {email}"}),
+        OSError(f"connection reset while sending {email}"),
+    ]
+    auth = make_auth()
+    errors = []
+    with caplog.at_level(logging.DEBUG, logger="roboframework.accounts.supabase"):
+        for call in (auth.sign_up, auth.sign_in, auth.sign_in):
+            with pytest.raises(AccountError) as raised:
+                call(email, PASSWORD)
+            errors.append(raised.value)
+    assert [e.kind for e in errors] == [
+        AccountFailure.USER_EXISTS,
+        AccountFailure.INVALID_CREDENTIALS,
+        AccountFailure.TRANSIENT,
+    ]
+    for error in errors:
+        assert email not in str(error) and "***" in str(error)
+    assert email not in caplog.text

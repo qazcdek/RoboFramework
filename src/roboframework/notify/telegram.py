@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from roboframework.market import Market, require_aware
+from roboframework.marketdata.files import write_private_file
 from roboframework.marketdata.http import (
     HttpRequest,
     HttpResponse,
@@ -27,7 +28,6 @@ from roboframework.marketdata.http import (
     send_request,
     urllib_http,
 )
-from roboframework.marketdata.kis import write_private_file
 from roboframework.marketdata.pacing import CallPacer, require_duration
 from roboframework.marketdata.source import FailureKind, MarketDataError
 

@@ -3,7 +3,6 @@
 @doc: knowledge/semantic/design/Connectors.md#61-한국투자증권-시장-데이터
 """
 
-import contextlib
 import enum
 import hashlib
 import io
@@ -11,7 +10,6 @@ import json
 import logging
 import os
 import re
-import tempfile
 import time as _time
 import urllib.parse
 import zipfile
@@ -33,6 +31,7 @@ from roboframework.market import (
     require_decimal,
     require_text,
 )
+from roboframework.marketdata.files import write_private_file
 from roboframework.marketdata.http import (
     HttpRequest,
     HttpResponse,
@@ -1273,26 +1272,6 @@ def _text_or_none(value: object) -> str | None:
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
-
-
-def write_private_file(path: Path, text: str) -> None:
-    """사용자만 읽고 쓰는 파일에 글을 통째로 바꿔 쓴다. 실패하면 OSError를 낸다.
-
-    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
-    """
-    directory = path.parent
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # mkstemp은 사용자만 읽고 쓰는 권한으로 만든다. 그래서 내용이 다른 사용자에게 보이는 순간이 없다.
-    descriptor, temporary = tempfile.mkstemp(dir=directory, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temporary)
-        raise
 
 
 def _reply_tr_cont(response: HttpResponse) -> str:

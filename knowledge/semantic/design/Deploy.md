@@ -314,8 +314,8 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_gpu_check](../../../tests/unit/roboframework/services/test_gpu_check.py) | 6.1 GPU 확인(하나가 실패해도 모두 함, PyTorch를 먼저 봄, 글과 JSON이 쓸 수 없는 까닭을 알림, `gpu-check`는 모두 GPU를 쓸 때만 `0`). 이 컴퓨터에 NVIDIA 드라이버와 `cnn`·`trees` 묶음이 있으면 진짜 GPU로 둘 다 계산하는지 보고, 없으면 그 테스트만 건너뛴다. |
 | [test_setup_script](../../../tests/unit/roboframework/services/test_setup_script.py) | 9절 환경 확인(빈 Ubuntu, 다 된 Ubuntu, 낮은 드라이버와 옛 GPU, Secure Boot, GPU 없음, 막힌 서버, 키가 출력에 없음, Mac), 9.4 데이터 폴더 채우기(비었음, 옛 경로, `.env` 없음, 있는 폴더는 묻지 않음, 동의 안 함, 터미널 아님, `--json`, 다른 줄 보존, 권한 600), Rust와 C 링커(없으면 엔진보다 먼저 공식 방법으로 깖, `~/.cargo/bin`의 Rust를 찾음, 낮은 판은 rustup으로만 올림), 9.6 키 저장소(없으면 옮기는 방법, 저장소의 키는 `.env`에 없어도 채워짐, `.env`에도 남은 키는 경고, 열쇠 파일 없음과 넓은 권한, 열쇠 주인과 컨테이너 사용자가 다름, 수집용 저장 파일이 없으면 옮기는 차례와 되돌리기를 경고, 경로 변수, 값이 출력에 없음, `.env`를 바꾸지 않음), 9.5 설치(동의하면 차례로 하고 적음, Mac은 Xcode Command Line Tools 뒤에 멈춤, 동의 안 하면 아무것도 안 함, 실패하면 멈추고 다음에 지난 일을 보임, docker 그룹 뒤 다시 로그인, 드라이버 뒤 다시 켜기, 터미널 아님과 `--json`은 `2`, 준비된 컴퓨터는 묻지 않음). 명령과 시스템 파일을 가짜로 만들고, 터미널은 의사 터미널(pty)로 만든다. |
 | [test_collection_settings](../../../tests/unit/roboframework/services/test_collection_settings.py) | 8.1 설정(기본값, 켤 수집, 없는 키와 폴더, 글에 키가 없음, 키 저장소의 값이 환경 변수보다 먼저, 저장소에 없으면 환경 변수, 환경 변수 없이 저장소만으로 됨, 맞지 않는 열쇠는 이름만 담은 `ValueError`). 키 저장소는 임시 폴더의 가짜이고, [conftest](../../../tests/unit/roboframework/services/conftest.py)가 홈 폴더를 임시 폴더로 바꿔 진짜 키 저장소를 읽지 않게 한다. |
-| [test_collection_loop](../../../tests/unit/roboframework/services/test_collection_loop.py) | 8.2~8.4 때와 차례(날이 바뀌는 때, 주말, 밀린 실행, 다시 켜기, 실패와 다시 시도, 묻지 않은 것이 남은 멈춤은 5분 뒤, 급한 수집에 자리 내주기, 종료) |
-| [test_collection_jobs](../../../tests/unit/roboframework/services/test_collection_jobs.py) | 8.3 수집 넷을 실제 수집기와 가짜 공급원으로 돌림(휴장일, 막힌 파일 서버와 ETF 목록, 자정을 넘긴 ETF 목록, 늦게 올라온 원주가, 자정을 넘겨 온 테마·업종 파일을 버림, 종목 목록을 받지 못함, 묻지 않은 ETF가 남은 멈춤은 곧 다시 하고 사용자가 고칠 멈춤은 아님, 종료하면 요청을 보내지 않음, 키가 로그와 파일에 없음, 저녁 일봉 뒤에 장이 끝난 날까지 시세를 읽음, 저녁 원주가가 멈추면 지수 종가를 받지 않음) |
+| [test_collection_loop](../../../tests/unit/roboframework/services/test_collection_loop.py) | 8.2~8.4 때와 차례(날이 바뀌는 때, 주말, 밀린 실행, 다시 켜기, 실패와 다시 시도, 묻지 않은 것이 남은 멈춤은 5분 뒤, 급한 수집에 자리 내주기, 종료, 공시는 날마다 6시에 하루 한 번이고 다른 수집이 할 때가 되면 끊고 뒤에 이음) |
+| [test_collection_jobs](../../../tests/unit/roboframework/services/test_collection_jobs.py) | 8.3 수집 넷을 실제 수집기와 가짜 공급원으로 돌림(휴장일, 막힌 파일 서버와 ETF 목록, 자정을 넘긴 ETF 목록, 늦게 올라온 원주가, 자정을 넘겨 온 테마·업종 파일을 버림, 종목 목록을 받지 못함, 묻지 않은 ETF가 남은 멈춤은 곧 다시 하고 사용자가 고칠 멈춤은 아님, 종료하면 요청을 보내지 않음, 키가 로그와 파일에 없음, 저녁 일봉 뒤에 장이 끝난 날까지 시세를 읽음, 저녁 원주가가 멈추면 지수 종가를 받지 않음, 공시를 가짜 DART 공급원으로 받고 한도 멈춤 뒤 그날은 부르지 않으며 다음 날 이어 받음, 공시 첫 실행이 다른 수집에 자리를 내주고 끊긴 구간부터 이음) |
 | [test_collection_state](../../../tests/unit/roboframework/services/test_collection_state.py) | 8.5 상태 파일과 잠금 |
 | [test_homework](../../../tests/unit/roboframework/services/test_homework.py) | 12절 숙제 서비스를 가짜 시계와 가짜 `run_week`, 진짜 숙제 폴더로 돌림(창, 12시의 쉼, 돌던 할 일은 끊지 않음, 끝 시각 앞 6시간의 어림, 꺼진 뒤 이어 하기, 종료 신호, 지난 주 닫기, 계획 없음, 설정, 잠금이 데이터 폴더에 없음, 상태 보기, 예약 적기·같은 시각·지우기·틀린 시각은 `2`, 지난 예약을 바로 돌림, 예약이 주 회차보다 먼저, 창 밖에서도 돌고 12시에는 쉼, 끝난 예약을 다시 돌리지 않음, 끝이 지나면 건너뜀) |
 | [test_trading_service](../../../tests/unit/roboframework/services/test_trading_service.py) | 13절 매매 서비스를 목표 서비스와 함께 가짜 시계와 가짜 명령으로 돌림(목표·확인 요청·주문의 차례와 인자, 목표 결과 파일을 기다림, 개장 30분 뒤까지 오지 않은 목표, 깨졌거나 다른 날이거나 파일 이름이 아닌 `file`(`..`, `/`, `\`, 절대 경로)을 담은 결과 파일, 거절·만료·답 없음은 주문하지 않음, 지난 승인 수로 묻는 날을 셈, 승인 수 0, 목표 실패와 미리 보기 실패는 그날 멈춤, 휴장일과 주말, 휴장일 파일에 해가 없음, 늦게 켜짐, 단계 사이에 켜짐, 늦게 여는 날의 만료·주문·건너뛰기 시각, 시작만 적힌 주문을 다시 부름, 결과 파일 없는 실패의 알림, 깨진 상태 파일, 설정) |
@@ -345,7 +345,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | 테스트 | GPU | 검증하는 동작 |
 | --- | --- | --- |
 | [test_engine_config_requests_the_gpu_without_keys_or_ports](../../../tests/integration/test_compose.py#test_engine_config_requests_the_gpu_without_keys_or_ports) | 필요 없음 | 4절 구성이 `docker compose config`를 통과하고, GPU 이미지와 GPU 요청, `ROBOFRAMEWORK_DEVICE=cuda`가 있으며 키·포트·볼륨이 없음 |
-| [test_collection_config_uses_the_small_image_without_gpu](../../../tests/integration/test_compose.py#test_collection_config_uses_the_small_image_without_gpu) | 필요 없음 | 4.1절 구성이 수집 이미지를 쓰고 GPU를 요청하지 않으며, 데이터 폴더와 키를 받고 다시 켜는 정책과 사용자를 바꿀 수 있음. 키 저장소의 경로는 컨테이너 경로이고 붙이지는 않음 |
+| [test_collection_config_uses_the_small_image_without_gpu](../../../tests/integration/test_compose.py#test_collection_config_uses_the_small_image_without_gpu) | 필요 없음 | 4.1절 구성이 수집 이미지를 쓰고 GPU를 요청하지 않으며, 공시를 기본으로 켜고 DART 키 자리를 두며, 데이터 폴더와 키를 받고 다시 켜는 정책과 사용자를 바꿀 수 있음. 키 저장소의 경로는 컨테이너 경로이고 붙이지는 않음 |
 | [test_experiments_config_mounts_data_read_only_and_journal_writable](../../../tests/integration/test_compose.py#test_experiments_config_mounts_data_read_only_and_journal_writable) | 필요 없음 | 4.2절 구성이 GPU를 요청하고 데이터와 실험 파일은 읽기 전용, 시도 기록은 쓰기로 붙임 |
 | [test_homework_config_writes_only_the_records](../../../tests/integration/test_compose.py#test_homework_config_writes_only_the_records) | 필요 없음 | 12.5절 구성이 GPU 이미지로 다시 켜도 이어지고, 데이터·연구 설정·실험 폴더는 읽기 전용, 시도 기록·검사 기록·숙제 폴더만 쓰기이며 키가 없음 |
 | [test_collection_secrets_overlay_mounts_the_store_read_only](../../../tests/integration/test_compose.py#test_collection_secrets_overlay_mounts_the_store_read_only) | 필요 없음 | 4.1.1절 덧붙임 구성이 열쇠 파일과 수집용 저장 파일을 읽기 전용으로 붙이고, 경로 변수로 호스트 경로를 바꾸며(기존 저장소의 변수는 영향이 없음), 덧붙임 없이도 키 없이 구성이 해석됨 |
@@ -382,15 +382,17 @@ uv run --env-file .env python -m roboframework.services status           # 상�
 | 환경 변수 | 기본값 | 뜻 |
 | --- | --- | --- |
 | `ROBOFRAMEWORK_DATA_DIR` | 없음(꼭 필요) | 데이터 폴더. 이미 있는 폴더의 절대 경로이고 `~`를 쓸 수 있다. |
-| `ROBOFRAMEWORK_COLLECT` | `master_files,etf_components,daily_bars,daily_raw_kis` | 켤 수집. `master_files`(테마·업종 파일), `etf_components`(국내 상장 ETF의 구성), `daily_bars`(일봉), `daily_raw_kis`(저녁 일봉, 8.3절), `minute_bars`(1분봉)를 쉼표로 잇는다. |
+| `ROBOFRAMEWORK_COLLECT` | `master_files,etf_components,daily_bars,daily_raw_kis,disclosures` | 켤 수집. `master_files`(테마·업종 파일), `etf_components`(국내 상장 ETF의 구성), `daily_bars`(일봉), `daily_raw_kis`(저녁 일봉, 8.3절), `minute_bars`(1분봉), `disclosures`(DART 공시, 8.3절)를 쉼표로 잇는다. |
 | `KIS_APP_KEY`, `KIS_APP_SECRET` | 없음(꼭 필요) | 한국투자증권 실전 키. 모의투자 키로는 이 시세를 받을 수 없다. 키 저장소에 있으면 환경 변수가 없어도 된다. |
 | `DATA_GO_KR_API_KEY` | 없음(일봉이나 저녁 일봉을 켜면 필요) | 공공데이터포털 인증키. 키 저장소에 있으면 환경 변수가 없어도 된다. |
+| `DART_API_KEY` | 없음(공시를 켜면 필요) | DART 오픈API 인증키. 수집용 키 저장 파일에 있다(4.1.2, S51). 없는 컴퓨터는 `ROBOFRAMEWORK_COLLECT`에서 `disclosures`를 뺀다. |
 | `ROBOFRAMEWORK_KIS_CALL_INTERVAL` | `0.06` | 한국투자증권 호출 간격(초). 0.05 이상이다. 새로 만든 실전 앱키는 처음 3영업일 동안 `0.4`로 둔다. |
 
 - 데이터 폴더가 없으면 만들지 않고 오류를 낸다. 경로를 잘못 적으면 빈 폴더에 7년치를 처음부터 다시 받게 되기 때문이다. 전에 받은 시세가 있으면 그 폴더를 준다. 그러면 빠진 날만 받는다.
 - 테마·업종 파일은 기본으로 켜고 날마다 받는다(사용자 결정 E459). 테마 파일은 자주 바뀌지 않지만, 시장 참여자가 인식하는 묶음이 언제 바뀌는지 알아내는 것도 목적이므로 주기를 줄이지 않는다.
 - ETF 구성도 기본으로 켠다. 지나간 날을 되살릴 수 없기 때문이다(E483).
 - 1분봉은 기본으로 끈다. 처음 1년치는 350종목에 5.8시간쯤 걸린다.
+- 공시는 기본으로 켠다(E910, E931). 공시 수집을 M3에서 시작하기로 했고, 하루치는 HTTP 열 번 안팎이며, 지나간 날도 되살릴 수 있지만 늦게 시작할수록 첫 실행이 길어지기 때문이다. 키가 없으면 설정 오류 `2`로 끝나므로 키가 없는 컴퓨터는 이 수집을 뺀다.
 - **키 셋은 `get_secret(name, environ=environ)`으로 읽는다**(S45, [키 보관 설계 5절](EngineSecrets.md#5-키를-읽는-한-곳)). 키 저장소의 저장 파일에 그 이름이 있으면 그 값이고, 없으면 같은 이름의 환경 변수다. 그래서 `.env`에만 키가 있어도 전과 같이 돌고, 저장소로 옮긴 뒤에는 `.env`의 키 줄을 지워도 된다. 저장소의 경로는 `environ`의 `ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SECRETS_FILE`(없으면 XDG 기본 경로)이다. 컨테이너에서는 4.1절이 정한다.
 - 키가 저장소에도 환경 변수에도 없거나, 앞뒤에 공백이 있거나, 저장소를 쓸 수 없으면(열쇠 파일이 없거나 권한이 넓거나 저장 파일과 맞지 않음, 저장 파일이 깨짐) 키 이름을 담은 `ValueError`다. 그래서 `run collection`은 설정 오류 `2`로 끝난다(6절).
 - 잘못된 값은 변수 이름을 담은 `ValueError`다. 키의 값은 오류와 `repr`에 넣지 않는다.
@@ -408,6 +410,7 @@ uv run --env-file .env python -m roboframework.services status           # 상�
 | 일봉 | 평일 13시 | 공공데이터포털이 앞 영업일의 원주가를 올리는 때다. 지수와 수정주가는 앞 거래일 것까지 함께 받는다. |
 | 저녁 일봉(`daily_raw_kis`) | 평일 20시 30분, 1분봉보다 먼저 | 장이 끝난 날([시세 저장과 수집 설계 9.6절](Data.md#96-저녁의-임시-원주가)의 20시 30분)의 원주가·지수·수정주가를 다음 날 장 시작 전에 갖추려고 한다. 꺼져 있었으면 켜자마자(예: 다음 날 아침) 받는다. |
 | 1분봉 | 평일 20시 30분 | 그날의 장이 끝나 하루치가 다 모이는 때다. |
+| 공시(`disclosures`) | 날마다 6시(주말도) | 전날까지의 공시를 받는다. 7시 30분의 목표 만들기([13.7절](#137-목표-서비스)) 전에 끝나게 새벽에 둔다([시세 저장과 수집 설계 14.6절](Data.md#146-수집-서비스가-부를-함수)). 주말과 휴일에도 돌아 공시가 없는 날을 받은 기록에 남긴다. 늦게 켜졌으면 켜자마자 받는다. |
 
 - 12시의 근거: 2026-12-17에 실제 서버에서 받은 종목 파일 둘은 안의 날짜가 그날 07:35이고 서버의 마지막 수정 시각은 10:55였다. 하루만 본 값이라 여유를 1시간쯤 두었다. 바꾸기 쉽게 `MASTER_FILES_TIME` 상수 하나로 둔다. 12시 전에 손으로 받은 파일이 있으면 수집기가 그대로 둔다.
 - ETF 구성을 12시에 받는 근거: 공급원이 구성을 언제 그날 값으로 바꾸는지는 모른다. 저장소는 ETF마다 받은 순간을 적고 어떤 시각의 판단에는 그때까지 받은 것만 쓰므로([시세 저장과 수집 설계 12.2절](Data.md#122-저장)), 전날 값을 받아도 미래를 미리 아는 일은 없고 하루 늦게 알 뿐이다. 그래서 세 가지로 정했다.
@@ -442,6 +445,11 @@ uv run --env-file .env python -m roboframework.services status           # 상�
   - 1이 멈추면 뒤를 하지 않고 멈춤을 낸다. 원주가 없이 그날의 지수 종가만 쓰면 원주가와 지수의 날이 어긋나 시세 읽기가 거부하기 때문이다. 2~4의 멈춤은 일봉과 같이 앞의 것을 마친 뒤 처음 멈춤을 낸다. 다음 날 13시의 일봉(`collect()`)이 확정 원주가로 덮고 빠진 것을 채운다.
   - 시세 공급원은 일봉과 같은 것(공공데이터포털 객체를 만들지만 부르지 않음, 한국투자증권 객체 하나)이라 공공데이터포털 키가 필요하다.
   - 멈춤의 단계 이름은 `daily_raw_kis`(저녁 원주가)이고 나머지는 일봉과 같다. `status`에는 `저녁 일봉`으로 나온다.
+- 공시(`disclosures`, E910, E931): [collect_disclosures_today](../../../src/roboframework/services/collection_jobs.py#collect_disclosures_today)`(source, data_dir, day, **options)`가 `DisclosureCollector(...).collect(day)`를 한국 시각의 오늘로 부른다. [collect_disclosures](Data.md#146-수집-서비스가-부를-함수)와 같고, 시계·기다리기·`on_stop`을 다른 수집처럼 서비스 것으로 준다. 받은 기록의 다음 날부터 어제까지를 90일 구간으로 나눠 받고, 일주일에 한 번 고유번호 목록을 받는다(Data.md 14.5). 공급원은 `DART_API_KEY`로 만든 DART 연결이고, 요청마다 끊는 곳([BreakPoint](../../../src/roboframework/services/collection.py#BreakPoint)`.check()`)을 거친다.
+  - **첫 실행**: 받은 기록이 없으면 2020-01-02부터 받는다. 약 1만 3천 번 요청이라(Data.md 14.7) 몇 시간이 걸릴 수 있다. 그동안 다른 수집이 할 때가 되면 요청과 요청 사이에서 끊고 그것을 먼저 한다(8.4의 자리 내주기). 수집기는 구간마다 저장하고 받은 기록을 적으므로, 끊으면 하던 구간만 버리고 다음에 그 구간부터 잇는다.
+  - **한도**: DART 하루 한도(`DAILY_LIMIT`)에 걸리면 수집기가 멈춤(`CollectionStopped`)을 내고, 다음 날 0시까지는 DART를 부르지 않고 바로 멈춘다(Data.md 14.5). 서비스의 2시간 뒤 다시 하기는 그날 안에는 요청 없이 멈춤만 되풀이하고, 다음 날 6시(또는 0시 뒤 다시 하기)부터 이어 받는다. 첫 실행은 한도(일반 2만 번) 안이라 하루나 이틀이면 끝난다.
+  - `NOT_READY`로 끝난 실행(받는 동안 건수가 바뀜)은 끝까지 마친 것으로 보고, 다음 날 그 구간부터 잇는다.
+  - 멈춤의 단계 이름은 `dart_disclosure`(공시 목록), `dart_corp_code`(고유번호 목록)다. `status`에는 `공시`로 나오고, 받은 기록의 마지막 날을 적는다.
 - 1분봉: 코스피200과 코스닥150의 지금 구성 종목을 최근 365일에 대해 받는다. 새로 들어온 종목의 지난 1년도 함께 채워진다. 거래일은 삼성전자(005930)와 KODEX 200(069500)으로 알아낸다. 최근 7일 안의 거래일을 공급원이 아직 주지 않으면 다시 부른다.
   - 구성 종목은 테마·업종과 같은 파일 서버에서 온다. 실패는 수집 단계 이름 `index_members`로 [실패 처리](Data.md#8-실패-처리)를 따른다. 그래도 받지 못하면 마지막으로 받은 목록(상태 파일)으로 계속하고, 그것도 없으면 멈춘다.
 - 멈춤(`CollectionStopped`)은 수집기가 기록과 로그에 남긴다. 서비스는 `on_stop`으로 받은 멈춤마다 무엇이 왜 멈췄고 사용자가 무엇을 해야 하는지를 [describe_stop](../../../src/roboframework/services/collection_jobs.py#describe_stop)`(record) -> str`의 한국어 한 줄로 로그에 더한다.
@@ -450,7 +458,7 @@ uv run --env-file .env python -m roboframework.services status           # 상�
 
 [CollectionLoop](../../../src/roboframework/services/collection.py#CollectionLoop)`(jobs, state, break_point, *, clock=None)`의 `run()`이 `stop`이 설정될 때까지 돈다.
 
-- 할 때가 된 것 가운데 [8.1절](#81-설정)의 차례가 앞선 것 하나를 한다. 테마·업종 파일, ETF 구성, 일봉, 1분봉의 차례다.
+- 할 때가 된 것 가운데 [8.1절](#81-설정)의 차례가 앞선 것 하나를 한다. 테마·업종 파일, ETF 구성, 일봉, 저녁 일봉, 1분봉, 공시의 차례다. 공시를 마지막에 두는 것은 첫 실행이 길어 끊긴 뒤 다른 수집을 먼저 하게 하기 위해서다.
 - 멈추거나, 예외가 나거나, 아직 올라오지 않은 자료가 있으면 2시간(`RETRY_INTERVAL`) 뒤에 그것만 다시 한다. 기다리는 동안 다른 수집은 제 차례대로 한다. 이미 받은 것은 수집기가 건너뛴다.
   - 수집이 `RetrySoon(problem)`을 내면 5분(`SOON_RETRY_INTERVAL`) 뒤에 다시 한다. 아직 묻지 않은 것이 남은 채 멈췄다는 뜻이다([8.3절](#83-수집-하나의-실행)의 ETF 구성). 상태 파일의 `problem`에는 그 `problem`을, `retry_at`에는 5분 뒤를 적는다. 다시 해서 묻지 않은 것이 없어지면 다음 멈춤부터는 2시간이다.
   - 그날만 받는 수집은 그날이 끝날 때까지 되풀이한다. 다음 시도가 23시 30분을 넘게 되면 23시 30분으로 당겨, 저녁에 네트워크를 바꾼 경우에도 자정 전에 한 번 더 해 본다. 막힌 네트워크에서도 자정 전에 끝나는 시각이다.
@@ -461,6 +469,7 @@ uv run --env-file .env python -m roboframework.services status           # 상�
 - 파일 서버를 막는 네트워크가 있다(연결은 되고 응답이 없다. 2026-12-17에 확인). 거기서는 한 번 시도하는 데 8분쯤 걸리고 그동안 다른 수집이 밀린다. 밀려도 된다. 일봉과 1분봉은 몇 시간 늦게 받아도 잃는 것이 없고, 길어야 하루에 일곱 번, 모두 한 시간쯤이기 때문이다. 동시에 부르지 않는 것은 시세 객체 하나를 한 번에 하나만 쓰기 위해서다.
   - 파일 서버에서 받는 단계가 `TRANSIENT`로 멈추면, 로그와 상태의 할 일에 다른 네트워크(예: 휴대전화 핫스팟)에서 해 보라는 말을 더한다. 네트워크를 바꾸고 서비스를 다시 켜면 바로 해 본다.
 - 자리 내주기: 일봉이나 1분봉은 몇 시간 걸릴 수 있다. 그 사이에 그날만 받는 수집을 할 때가 되면 하던 것을 요청과 요청 사이에서 끊고, 그것을 먼저 한 뒤 끊은 것을 이어서 한다. 그날만 받는 수집끼리는 끊지 않는다. 몇 분이면 끝나기 때문이다.
+  - 공시는 다른 어느 수집이든 할 때가 되면 끊는다. 첫 실행이 몇 시간 걸려도 일봉, 저녁 일봉, 1분봉을 막지 않게 하기 위해서다. 끊긴 공시는 그 수집들을 마친 뒤 이어서 한다(차례가 마지막이다).
 
 끊는 곳은 [BreakPoint](../../../src/roboframework/services/collection.py#BreakPoint)`(stop)`다. 공급원이 요청을 보내기 직전(`check()`)과 다시 시도하기 전에 기다릴 때(`sleep(seconds)`)만 [CollectionInterrupted](../../../src/roboframework/services/collection.py#CollectionInterrupted)를 낸다. 파일을 쓰는 중에는 끊지 않으므로 쓰던 파일은 늘 끝난다.
 

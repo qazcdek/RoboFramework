@@ -194,6 +194,9 @@ def test_collection_config_uses_the_small_image_without_gpu(tmp_path: Path) -> N
     assert "deploy" not in service and "devices" not in service
     assert service["environment"]["ROBOFRAMEWORK_DATA_DIR"] == "/data"
     assert service["environment"]["KIS_APP_KEY"] == "test-key"
+    # 공시를 기본으로 켜고(8.1절), 키는 저장소에 있으면 비어도 된다.
+    assert service["environment"]["ROBOFRAMEWORK_COLLECT"].split(",")[-1] == "disclosures"
+    assert "DART_API_KEY" in service["environment"]
     assert "ROBOFRAMEWORK_DEVICE" not in service["environment"]
     # 키 저장소의 자리만 가리키고 붙이지는 않는다(4.1.1절).
     assert SECRET_PATHS.items() <= service["environment"].items()

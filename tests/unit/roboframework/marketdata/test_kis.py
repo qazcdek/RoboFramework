@@ -38,7 +38,6 @@ from roboframework.marketdata.kis import (
     KisMarketDataSource,
     KisMasterFile,
     KisSession,
-    write_private_file,
 )
 
 KST = Market.KR.timezone
@@ -2347,19 +2346,3 @@ def test_session_call_post_and_continuation(tmp_path: Path, fake: FakeKis) -> No
     assert request.headers["tr_cont"] == "N"
     with pytest.raises(ValueError):
         session.call("X", "/x", method="PUT")
-
-
-def test_write_private_file_replaces_with_owner_only_file(tmp_path: Path) -> None:
-    """write_private_file은 폴더를 만들고 사용자만 읽는 파일로 바꿔 쓰며 실패는 OSError다.
-
-    @doc: knowledge/semantic/design/Connectors.md#613-접근-토큰
-    """
-    path = tmp_path / "private" / "file.json"
-    write_private_file(path, "one")
-    write_private_file(path, "two")
-    assert path.read_text(encoding="utf-8") == "two"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-    assert [p.name for p in path.parent.iterdir()] == ["file.json"]
-    with pytest.raises(OSError):
-        write_private_file(path / "below", "x")

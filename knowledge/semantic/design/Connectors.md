@@ -36,6 +36,7 @@ src/roboframework/
     ├── source.py          # MarketDataSource
     ├── http.py            # 구현들이 함께 쓰는 HTTP 요청·응답과 키 검사
     ├── pacing.py          # 구현들이 함께 쓰는 호출 간격
+    ├── files.py           # 연결들이 함께 쓰는 주인만 읽는 파일 쓰기
     ├── kis.py             # 한국투자증권 구현(KisMarketDataSource)과 토큰·호출 간격(KisSession)
     ├── kis_realtime.py    # 한국투자증권 실시간 웹소켓(KisRealtimeClient)
     ├── datagokr.py        # 공공데이터포털 원주가 일봉(DataGoKrDailyPriceSource)
@@ -353,6 +354,7 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
   - 기본값은 공식 한도([호출 유량 안내](../../../reference/api/kis/호출유량안내.md#rest-api))인 실전 초당 18건, 모의 초당 1건을 넘지 않게 정한다. 실전 0.06초는 초당 약 16.7건, 모의 1.1초는 초당 약 0.9건이다.
   - 새로 받은 실전 앱키는 처음 3영업일 동안 한도가 3건이다. 공지에 단위가 없어 초당 3건으로 본다. 이 구현은 앱키를 언제 받았는지 모르므로, 그동안은 부르는 쪽이 `call_interval`을 0.4초(초당 2.5건)로 주어야 한다.
 - 간격을 지키는 일은 [CallPacer](../../../src/roboframework/marketdata/pacing.py#CallPacer)가 한다. `CallPacer(interval, *, monotonic=None, sleep=None)`의 `wait()`를 호출 직전마다 부르면, 앞 호출 뒤 `interval`이 지나지 않았을 때 남은 시간만큼 기다린다. 기간 검사 [require_duration](../../../src/roboframework/marketdata/pacing.py#require_duration)`(value: object, name: str) -> timedelta`는 `timedelta`가 아니면 `TypeError`, 음수면 `ValueError`를 낸다. 둘 다 [roboframework.marketdata.pacing](../../../src/roboframework/marketdata/pacing.py)에 있다.
+- 주인만 읽는 파일 쓰기: [write_private_file](../../../src/roboframework/marketdata/files.py#write_private_file)`(path: Path, text: str) -> None`은 같은 폴더에 권한 `0600`(사용자만 읽고 씀)인 임시 파일을 만들어 글을 쓰고 `os.replace`로 바꿔 넣는다. 폴더가 없으면 권한 `0700`으로 만든다. 실패하면 임시 파일을 지우고 `OSError`를 그대로 낸다. 쓰는 도중에 끊겨도 반쯤 쓴 파일이 남지 않고, 내용이 다른 사용자에게 보이는 순간이 없다. 한국투자증권 접근 토큰([6.1.3](#613-접근-토큰)), 모의투자 주문 기록([5.5.5](#555-주문-기록과-client_order_id)), 텔레그램 상태 파일([8.4](#84-상태-파일)), 회원 계정 세션 파일([9.4](#94-세션-파일))이 이 함수로 쓴다. 연결 여럿이 함께 쓰므로 [roboframework.marketdata.files](../../../src/roboframework/marketdata/files.py)에 둔다.
 - 토큰, 호출 간격, 응답 검사, 다시 부르기는 [KisSession](../../../src/roboframework/marketdata/kis.py#KisSession)이 맡는다. `KisMarketDataSource`와 모의투자 계좌 구현([5.5](#55-한국투자증권-모의투자-계좌))이 함께 쓴다. 이 절과 [6.1.3](#613-접근-토큰)의 규칙이 모두 `KisSession`의 동작이다.
   - `KisSession(*, app_key, app_secret, token_path, environment, call_interval=None, rate_limit_wait=timedelta(seconds=1), max_rate_limit_retries=0, http=None, clock=None, monotonic=None, sleep=None, hidden=(), logger=None)`: 인자 뜻과 검사는 [6.1.1](#611-만들기)과 같다. `environment`는 기본값이 없다. `hidden`은 키 말고도 로그와 예외 글에서 가릴 문자열(계좌 번호 등)이다. `logger`는 거래 ID를 남길 로거이고 `None`이면 `roboframework.marketdata.kis`의 로거다.
   - `call(tr_id, path, *, method="GET", params=None, body=None, tr_cont="") -> KisReply`: 요청 하나를 보내고 성공한 응답을 돌려준다. `GET`은 `params`를 주소에 붙이고 `POST`는 `body`를 JSON 본문으로 보낸다. `tr_cont`가 비지 않으면 같은 이름의 요청 헤더로 보낸다(연속 조회). [KisReply](../../../src/roboframework/marketdata/kis.py#KisReply)는 `payload: dict[str, object]`와 응답 헤더의 `tr_cont: str`(없으면 빈 문자열)이다.
@@ -372,7 +374,7 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
   - 순서: 메모리에 둔 토큰 → 파일의 토큰 → 새로 발급. 쓸 수 있는 토큰은 지금이 만료 5분 전보다 이른 것이다. 조회 도중 만료되지 않게 5분을 남긴다.
   - 파일은 JSON 객체 `{"access_token": …, "expires_at": <시간대 있는 ISO 8601>, "key_fingerprint": …}`다. `key_fingerprint`는 환경과 앱키를 이은 문자열의 SHA-256(16진수)이다. 키를 파일에 두지 않고도, 키나 환경이 바뀌면 다른 키의 토큰을 쓰지 않고 새로 받기 위해서다.
   - 파일이 없거나, 읽지 못하거나, 형식이 틀리거나, 지문이 다르거나, 만료가 다가왔으면 새로 받아 덮어쓴다.
-- 파일 쓰기: 같은 폴더에 권한 `0600`(사용자만 읽고 씀)인 임시 파일을 만들어 쓰고 `os.replace`로 바꿔 넣는다. 이 일은 [write_private_file](../../../src/roboframework/marketdata/kis.py#write_private_file)`(path: Path, text: str) -> None`이 하고, 실패하면 `OSError`를 그대로 낸다. 모의투자 계좌의 주문 기록([5.5.5](#555-주문-기록과-client_order_id))도 이 함수로 쓴다. 그래서 쓰는 도중에 끊겨도 반쯤 쓴 파일이 남지 않고, 토큰이 다른 사용자에게 보이는 순간이 없다. 폴더가 없으면 권한 `0700`으로 만든다. 파일을 쓰지 못하면 종류가 `STORAGE`인 `MarketDataError`를 낸다. 경로 설정이 틀린 것을 부르는 쪽이 알게 하기 위해서다. 받은 토큰은 메모리에 남아 같은 객체는 다시 발급하지 않고 쓴다. 여러 프로세스가 같은 파일을 함께 쓰는 경우는 다루지 않는다(수집기 하나가 쓴다).
+- 파일 쓰기: [write_private_file](#612-http와-호출-간격)로 쓴다(권한 `0600`, 임시 파일을 바꿔 넣음). 그래서 쓰는 도중에 끊겨도 반쯤 쓴 파일이 남지 않고, 토큰이 다른 사용자에게 보이는 순간이 없다. 파일을 쓰지 못하면 종류가 `STORAGE`인 `MarketDataError`를 낸다. 경로 설정이 틀린 것을 부르는 쪽이 알게 하기 위해서다. 받은 토큰은 메모리에 남아 같은 객체는 다시 발급하지 않고 쓴다. 여러 프로세스가 같은 파일을 함께 쓰는 경우는 다루지 않는다(수집기 하나가 쓴다).
 - 토큰이 거부됐을 때: 조회의 `msg_cd`가 `EGW00121`(유효하지 않은 토큰), `EGW00122`(토큰을 찾을 수 없음), `EGW00123`(기간이 만료된 토큰)이면 서버가 토큰을 거부한 것으로 본다. 보관한 만료 시각이 남아 있어도 서버가 토큰을 먼저 끊을 수 있고, 그대로 두면 매일 도는 수집이 사람이 파일을 지울 때까지 멈추기 때문이다.
   - 메모리와 파일의 토큰을 버리고, 한 번만 새로 받아 보관한 뒤 같은 요청을 다시 보낸다. 조회 한 번(HTTP 요청 하나와 그것을 다시 보낸 것)에 새로 받는 일은 한 번뿐이다.
   - 그 조회에서 새로 받은 토큰도 거부되면 다시 받지 않고 종류 `AUTH`인 `KisApiError`를 낸다. 보관한 토큰이 없어 이번 조회에서 처음 받은 토큰이 거부된 때도 같다. 거부된 토큰은 이때도 버리므로 다음 조회는 새로 받는 것부터 시작한다. 6시간 안에는 새로 받아도 같은 토큰이 올 수 있어, 서버가 그 토큰을 끊었으면 이 경우가 된다.
@@ -972,6 +974,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 거부된 토큰을 한 번만 새로 받기, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 원본과 종목 목록, 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI·KOSPI200 종가와 CD 91일 금리의 나눠 부르기, 지수별 업종 코드, ETF 구성 종목과 목록이 비거나 덜 온 때, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다. |
 | [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, `send_request`의 종류와 키 숨기기, 키 검사 |
 | [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |
+| [marketdata/test_files](../../../tests/unit/roboframework/marketdata/test_files.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 주인만 읽는 파일 쓰기(폴더·파일 권한, 바꿔 쓰기, 임시 파일이 남지 않음, 실패는 `OSError`) |
 | [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분과 종류. 가짜 HTTP만 쓴다. |
 | [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다. |
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다. |
@@ -1037,7 +1040,7 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
 ### 8.4 상태 파일
 
 - JSON 객체 `{"offset": <정수 또는 null>, "confirmations": {<요청 id>: {"expires_at": <ISO 8601>, "message_id": <정수>, "decision": <"approved", "rejected" 또는 null>, "text": <보낸 글(만료 줄 포함)>, "closed": <참이면 답 없이 만료되어 메시지를 고쳤다>}}}`이다. `text`와 `closed`는 이 기능 전의 파일에 없을 수 있으며 없으면 `null`, 거짓으로 읽는다.
-- 쓰기는 [write_private_file](#613-접근-토큰)로 한다(권한 `0600`). 쓸 때 만료가 7일보다 지난 확인 요청은 버린다.
+- 쓰기는 [write_private_file](#612-http와-호출-간격)로 한다(권한 `0600`). 쓸 때 만료가 7일보다 지난 확인 요청은 버린다.
 - 파일이 없으면 처음이다. 읽지 못하거나 형식이 틀리면 `STORAGE` 오류다. 위치를 잃고 처음부터 받으면 하루치 옛 명령이 다시 오기 때문이다.
 - 봇 하나(프로세스 하나)가 쓴다. 같은 토큰으로 `getUpdates`를 두 곳에서 부르면 텔레그램이 409로 거부한다.
 
@@ -1148,7 +1151,7 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 ### 9.4 세션 파일
 
 - JSON 객체 `{"access_token", "refresh_token", "expires_at": <ISO 8601>, "user": {"id", "email", "email_confirmed_at", "created_at"}}`이다.
-- 쓰기는 [write_private_file](#613-접근-토큰)로 한다(폴더 `0700`, 파일 `0600`, 임시 파일을 바꿔 넣음). 사용자 컴퓨터의 주인만 읽는다.
+- 쓰기는 [write_private_file](#612-http와-호출-간격)로 한다(폴더 `0700`, 파일 `0600`, 임시 파일을 바꿔 넣음). 사용자 컴퓨터의 주인만 읽는다.
 - `expires_at`은 응답의 `expires_in`(초)을 받은 시각에 더한 값이다. 서버의 시각이 아니라 이 컴퓨터의 시계로 재므로 시계가 어긋나도 미리 갱신하는 셈이 맞다.
 - 파일이 없으면 로그인하지 않은 것이다. 읽지 못하거나 형식이 틀리면 `STORAGE`다.
 - 한 세션 파일은 한 프로세스가 쓴다고 본다. 두 프로세스가 같은 갱신 토큰을 동시에 쓰면 서버의 재사용 허용 시간을 넘긴 쪽이 `SESSION_EXPIRED`가 될 수 있다(추정).
@@ -1156,7 +1159,9 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 ### 9.5 비밀 숨기기
 
 - 공개 키, 비밀번호, 접근 토큰, 갱신 토큰을 로그, 예외 메시지, `repr`에 넣지 않는다. 서버의 글이나 HTTP 함수의 오류 글에 이 값이 있으면 `***`로 가린다. 공개 키는 공개해도 되는 값이지만 다른 키와 같이 다룬다.
+- 가입·로그인 중에 받은 이메일도 그 호출의 오류 글에서 `***`로 가린다. 서버가 "이미 있는 이메일" 같은 글에 이메일을 되돌려 보내도 `AccountError`의 글에 남지 않는다. 예외 글은 로그나 알림으로 퍼질 수 있기 때문이다.
 - 로그에는 하는 일과 HTTP 상태, 오류 코드만 남긴다. 이메일은 로그에 남기지 않는다.
+- 예외: `AccountUser`의 `repr`에는 이메일이 보인다. 본인 화면에 자기 계정을 보여 주는 값이라 그대로 둔다. 부르는 쪽은 `AccountUser`를 남이 보는 로그에 찍지 않는다.
 - 세션 토큰은 메모리에 두는 동안에도 `repr`에 나오지 않는다.
 
 ### 9.6 실제로 쓰기 전에 사용자가 할 것

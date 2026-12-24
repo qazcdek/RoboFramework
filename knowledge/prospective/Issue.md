@@ -138,3 +138,6 @@
 - [~] I71 계정 연결이 서버가 되돌려 보낸 이메일을 AccountError 글에서도 가리고, write_private_file을 marketdata.kis에서 공용 위치로 옮긴다(E935)
   - 등록일: 2026-12-24
   - 연결 작업: M3-T1
+- [~] I72 DART 키가 없으면 공시 단계만 끄고 시작 로그·status에 경고, 사용자가 직접 켠 때만 설정 오류. setup.sh KEY_NAMES(선택 키)와 안내, .env.example에 DART_API_KEY(E941)
+  - 등록일: 2026-12-24
+  - 연결 작업: M3-T11

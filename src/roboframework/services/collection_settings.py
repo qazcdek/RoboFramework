@@ -17,6 +17,7 @@ COLLECT_ENV = "ROBOFRAMEWORK_COLLECT"
 KIS_APP_KEY_ENV = "KIS_APP_KEY"
 KIS_APP_SECRET_ENV = "KIS_APP_SECRET"
 DATA_GO_KR_KEY_ENV = "DATA_GO_KR_API_KEY"
+DART_KEY_ENV = "DART_API_KEY"
 KIS_CALL_INTERVAL_ENV = "ROBOFRAMEWORK_KIS_CALL_INTERVAL"
 DEFAULT_KIS_CALL_INTERVAL = 0.06
 # 실전 호출 한도가 1초에 20번이다.
@@ -35,6 +36,8 @@ class CollectionJob(StrEnum):
     DAILY_BARS = "daily_bars"
     DAILY_RAW_KIS = "daily_raw_kis"
     MINUTE_BARS = "minute_bars"
+    # 첫 실행이 길어 다른 수집에 자리를 내주고 뒤에 잇도록 마지막에 둔다.
+    DISCLOSURES = "disclosures"
 
 
 DEFAULT_JOBS = (
@@ -42,6 +45,7 @@ DEFAULT_JOBS = (
     CollectionJob.ETF_COMPONENTS,
     CollectionJob.DAILY_BARS,
     CollectionJob.DAILY_RAW_KIS,
+    CollectionJob.DISCLOSURES,
 )
 
 
@@ -57,6 +61,7 @@ class CollectionSettings:
     kis_app_key: str = field(repr=False)
     kis_app_secret: str = field(repr=False)
     data_go_kr_key: str | None = field(default=None, repr=False)
+    dart_key: str | None = field(default=None, repr=False)
     kis_call_interval: timedelta = timedelta(seconds=DEFAULT_KIS_CALL_INTERVAL)
 
     @classmethod
@@ -75,6 +80,7 @@ class CollectionSettings:
             kis_app_key=_secret(environ, KIS_APP_KEY_ENV),
             kis_app_secret=_secret(environ, KIS_APP_SECRET_ENV),
             data_go_kr_key=_secret(environ, DATA_GO_KR_KEY_ENV) if needs_portal else None,
+            dart_key=_secret(environ, DART_KEY_ENV) if CollectionJob.DISCLOSURES in jobs else None,
             kis_call_interval=_call_interval(environ),
         )
 

@@ -22,6 +22,7 @@ from roboframework.services.collection_settings import CollectionJob
 from roboframework.services.collection_state import CollectionState, is_service_running
 from roboframework.storage import (
     CollectionLog,
+    DisclosureDayLog,
     EtfComponentStore,
     EtfStatus,
     IndexCloseStore,
@@ -37,6 +38,11 @@ _SHOWN_DAYS = 10
 _PARTIAL_LOOKBACK = timedelta(days=14)
 
 
+def _disclosure_lines(data_dir: Path) -> list[str]:
+    last = DisclosureDayLog(data_dir).last_day(_MARKET)
+    return [f"  받은 마지막 날: {last}" if last is not None else "  아직 받은 날이 없음(첫 실행은 2020-01-02부터)"]
+
+
 def describe_status(data_dir: Path, enabled: Collection[CollectionJob], now: datetime) -> str:
     """수집마다 마지막 성공, 멈춤, 빠진 날을 적은 글을 돌려준다.
 
@@ -50,6 +56,7 @@ def describe_status(data_dir: Path, enabled: Collection[CollectionJob], now: dat
         # 받은 날은 일봉의 빠진 날에 함께 나온다.
         CollectionJob.DAILY_RAW_KIS: lambda: [],
         CollectionJob.MINUTE_BARS: lambda: _minute_lines(data_dir, state.members, now),
+        CollectionJob.DISCLOSURES: lambda: _disclosure_lines(data_dir),
     }
     lines = [
         f"데이터 폴더: {data_dir}",

@@ -34,6 +34,8 @@ _SAME_DAY_TIMES = {
     CollectionJob.MASTER_FILES: MASTER_FILES_TIME,
     CollectionJob.ETF_COMPONENTS: ETF_COMPONENTS_TIME,
 }
+# 주말에도 하는, 지나간 날을 되살릴 수 있는 수집. 7시 30분의 목표 만들기 전에 끝나게 한다.
+_DAILY_TIMES = {CollectionJob.DISCLOSURES: time(6)}
 _WEEKDAY_TIMES = {
     CollectionJob.DAILY_BARS: time(13),
     # 장이 끝난 날(20:30, Data.md 9.6)의 시세를 다음 날 장 시작 전에 갖춘다.
@@ -47,6 +49,7 @@ JOB_LABELS = {
     CollectionJob.DAILY_BARS: "일봉",
     CollectionJob.DAILY_RAW_KIS: "저녁 일봉",
     CollectionJob.MINUTE_BARS: "1분봉",
+    CollectionJob.DISCLOSURES: "공시",
 }
 
 
@@ -100,6 +103,9 @@ def latest_slot(job: CollectionJob, now: datetime) -> datetime | None:
     if job in _SAME_DAY_TIMES:
         slot = datetime.combine(day, _SAME_DAY_TIMES[job], _KST)
         return slot if slot <= local else None
+    if job in _DAILY_TIMES:
+        at = _DAILY_TIMES[job]
+        return datetime.combine(day if local.time() >= at else day - timedelta(days=1), at, _KST)
     at = _WEEKDAY_TIMES[job]
     if local.time() < at:
         day -= timedelta(days=1)
@@ -161,6 +167,10 @@ class CollectionLoop:
         if job is CollectionJob.MASTER_FILES:
             # 자정을 넘겨 받으면 새 날의 파일로 너무 일찍 남는다.
             return lambda: latest_slot(job, self._clock()) != slot
+        if job is CollectionJob.DISCLOSURES:
+            # 첫 실행이 몇 시간 걸려도 다른 수집을 막지 않는다. 끊긴 구간은 다음에 잇는다.
+            others = [item for item in self._jobs if item is not job]
+            return lambda: any(self._due_slot(item) is not None for item in others)
         urgent = [item for item in _SAME_DAY_TIMES if item in self._jobs]
         return lambda: any(self._due_slot(item) is not None for item in urgent)
 

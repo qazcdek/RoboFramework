@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from roboframework.market import require_aware
+from roboframework.marketdata.files import write_private_file
 from roboframework.marketdata.http import (
     HttpRequest,
     HttpResponse,
@@ -27,7 +28,6 @@ from roboframework.marketdata.http import (
     send_request,
     urllib_http,
 )
-from roboframework.marketdata.kis import write_private_file
 from roboframework.marketdata.pacing import require_duration
 from roboframework.marketdata.source import FailureKind, MarketDataError
 
@@ -217,7 +217,7 @@ class SupabaseAuth:
         self._clock = require_callable(clock, "clock") or _utc_now
         self._session: _Session | None = None
         self._loaded = False
-        # 지금 부르는 동안의 비밀번호. 오류 글에서 가린다.
+        # 지금 부르는 동안의 비밀번호와 이메일. 오류 글에서 가린다.
         self._secrets: tuple[str, ...] = ()
 
     @classmethod
@@ -365,7 +365,8 @@ class SupabaseAuth:
             raise ValueError("email must look like name@domain.tld")
         if not password:
             raise ValueError("password must not be empty")
-        self._secrets = (password,)
+        # 서버가 오류 글에 되돌려 보낼 수 있으므로 이메일도 이 호출 동안 가린다.
+        self._secrets = (password, email)
         return {"email": email, "password": password}
 
     def _call(

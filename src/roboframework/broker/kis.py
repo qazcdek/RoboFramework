@@ -30,8 +30,9 @@ from roboframework.broker.client import (
     Position,
 )
 from roboframework.market import AssetClass, Currency, Instrument, Market, require_aware
+from roboframework.marketdata.files import write_private_file
 from roboframework.marketdata.http import HttpRequest, HttpResponse, require_callable, require_secret
-from roboframework.marketdata.kis import KisEnvironment, KisReply, KisSession, write_private_file
+from roboframework.marketdata.kis import KisEnvironment, KisReply, KisSession
 from roboframework.marketdata.source import FailureKind, MarketDataError
 
 _LOG = logging.getLogger(__name__)

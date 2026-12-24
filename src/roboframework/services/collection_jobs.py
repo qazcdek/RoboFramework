@@ -77,6 +77,10 @@ STAGE_LABELS = {
         MEMBERS_STAGE: "코스피200·코스닥150 종목 목록",
         "minute_bars": "1분봉",
     },
+    CollectionJob.DISCLOSURES: {
+        "dart_disclosure": "공시 목록",
+        "dart_corp_code": "고유번호 목록",
+    },
 }
 _LABELS = {name: label for stages in STAGE_LABELS.values() for name, label in stages.items()}
 _FILE_SERVER_STAGES = frozenset(
@@ -205,7 +209,29 @@ def build_jobs(
 
         jobs[CollectionJob.DAILY_BARS] = collect_daily_bars
         jobs[CollectionJob.DAILY_RAW_KIS] = collect_evening_bars
+    if settings.dart_key is not None:
+        from roboframework.marketdata.dart import DartDisclosureSource
+
+        dart = DartDisclosureSource(api_key=settings.dart_key, http=guarded_http, sleep=break_point.sleep)
+
+        def collect_disclosure_list() -> str | None:
+            return collect_disclosures_today(dart, data_dir, today(), **common)
+
+        jobs[CollectionJob.DISCLOSURES] = collect_disclosure_list
     return {job: jobs[job] for job in settings.jobs}
+
+
+def collect_disclosures_today(source: object, data_dir: object, day: date, **options: object) -> str | None:
+    """공시: 받은 기록의 다음 날부터 어제까지 받는다. 멈추면 수집기의 멈춤을 그대로 낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    from roboframework.collector.disclosures import DisclosureCollector
+
+    collector = DisclosureCollector(source=source, data_dir=data_dir, **options)  # type: ignore[arg-type]
+    # 받는 동안 건수가 바뀐 구간(not_ready)은 마친 것으로 보고 다음 날 잇는다(Data.md 14.5).
+    collector.collect(day)
+    return None
 
 
 def collect_evening(collector: DailyBarCollector) -> str | None:

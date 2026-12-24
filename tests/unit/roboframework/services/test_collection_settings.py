@@ -24,12 +24,13 @@ def _environ(tmp_path: Path, **changes: str) -> dict[str, str]:
         "KIS_APP_KEY": "app-key-value",
         "KIS_APP_SECRET": "app-secret-value",
         "DATA_GO_KR_API_KEY": "portal-key-value",
+        "DART_API_KEY": "dart-key-value",
         **changes,
     }
 
 
 def test_defaults_leave_minute_bars_off(tmp_path: Path) -> None:
-    """기본은 1분봉만 끄고, repr에 키가 없다.
+    """기본은 1분봉만 끄고 공시를 켜며, repr에 키가 없다.
 
     @doc: knowledge/semantic/design/Deploy.md#81-설정
     """
@@ -40,7 +41,9 @@ def test_defaults_leave_minute_bars_off(tmp_path: Path) -> None:
         CollectionJob.ETF_COMPONENTS,
         CollectionJob.DAILY_BARS,
         CollectionJob.DAILY_RAW_KIS,
+        CollectionJob.DISCLOSURES,
     )
+    assert settings.dart_key == "dart-key-value"
     assert settings.kis_call_interval == timedelta(milliseconds=60)
     assert settings.kis_app_key == "app-key-value"
     assert "value" not in repr(settings)
@@ -121,6 +124,7 @@ def test_keys_can_live_only_in_the_secret_store(tmp_path: Path) -> None:
         "KIS_APP_KEY": "stored-key-value",
         "KIS_APP_SECRET": "stored-secret-value",
         "DATA_GO_KR_API_KEY": "stored-portal-value",
+        "DART_API_KEY": "stored-dart-value",
     }
     environ = {"ROBOFRAMEWORK_DATA_DIR": str(tmp_path), **_store(tmp_path, stored)}
 
