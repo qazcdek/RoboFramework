@@ -220,3 +220,7 @@
   - 날짜: 2026-12-24
   - 작업: M3-T5
   - 주체: 리드 → engine
+- E878 사용자 요청: ProjInit을 올린 뒤 개선 이슈를 검토하라(E871에서 이어짐). 리드가 작업 트리가 깨끗해진 때 `projinit upgrade`로 v0.6.6에서 v0.12.0으로 올렸다. 진입 문서가 `AGENTS.md`가 되고(`CLAUDE.md`는 가져오기만), `/start`·`/review`·`/workflow`가 skill로 바뀌었으며, `task start|log|decide|done`과 `issue add|done` 같은 기록 명령, 3-way 갱신과 `.projinit/` 기준본이 들어왔다.
+  - 날짜: 2026-12-24
+  - 작업: I69
+  - 주체: 사용자 → 리드
