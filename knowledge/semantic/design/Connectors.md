@@ -28,6 +28,9 @@ src/roboframework/
 ├── notify/
 │   ├── __init__.py
 │   └── telegram.py        # 텔레그램 봇(TelegramBot)과 시험 명령
+├── accounts/
+│   ├── __init__.py
+│   └── supabase.py        # Supabase 회원 계정의 가입·로그인·세션(SupabaseAuth)
 └── marketdata/
     ├── __init__.py
     ├── source.py          # MarketDataSource
@@ -972,6 +975,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분과 종류. 가짜 HTTP만 쓴다. |
 | [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다. |
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다. |
+| [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다. |
 | [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 429 다시 보내기, 실패 종류, 시험 명령. 가짜 HTTP만 쓴다. |
 
 ## 8. 텔레그램 봇
@@ -1067,3 +1071,99 @@ python -m roboframework.notify.telegram poll --state-path <상태 파일> [--tim
 - `send-test`는 시험 글 하나와 5분 뒤 만료되는 확인 요청 하나(요청 id `send-test-<UTC 시각>`)를 보내고 메시지 id를 찍는다.
 - `poll`은 `poll`을 한 번 불러 받은 사건을 한 줄씩 찍는다(처음이면 쌓인 것을 버리므로 아무것도 찍지 않을 수 있다).
 - 성공하면 종료 코드 0, `TelegramError`면 종류와 글을 표준 오류에 찍고 1이다.
+
+## 9. 회원 계정
+
+[roboframework.accounts.supabase](../../../src/roboframework/accounts/supabase.py)는 Supabase Auth로 회원 계정의 이메일·비밀번호 가입, 로그인, 세션 갱신, 로그아웃, 현재 사용자 확인을 한다. 화면(M4-T2)과 투자 이력(M3-T6)이 이 연결을 쓴다. 데이터베이스 표와 행 수준 보안은 이 모듈의 일이 아니다. 패키지 루트 [roboframework.accounts](../../../src/roboframework/accounts/__init__.py)가 공개 심볼을 다시 내보낸다.
+
+API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다. 새 의존성은 없다. 주소는 `<SUPABASE_URL>/auth/v1/<경로>`이고 요청 본문은 JSON이다. HTTP는 시장 데이터의 [HttpRequest·HttpResponse·send_request](#612-http와-호출-간격)를 그대로 쓴다. 근거는 [Supabase Auth 저장소의 README](https://github.com/supabase/auth/blob/master/README.md), [API 키 안내](https://supabase.com/docs/guides/api/api-keys), [오류 코드 안내](https://supabase.com/docs/guides/auth/debugging/error-codes)다(2026-12-24에 읽음).
+
+| 하는 일 | 요청 | 인증 |
+| --- | --- | --- |
+| 가입 | `POST /auth/v1/signup` `{"email", "password"}` | `apikey` |
+| 로그인 | `POST /auth/v1/token?grant_type=password` `{"email", "password"}` | `apikey` |
+| 세션 갱신 | `POST /auth/v1/token?grant_type=refresh_token` `{"refresh_token"}` | `apikey` |
+| 현재 사용자 | `GET /auth/v1/user` | `apikey`, `Authorization: Bearer <접근 토큰>` |
+| 로그아웃 | `POST /auth/v1/logout?scope=local` | `apikey`, `Authorization: Bearer <접근 토큰>` |
+
+- 공개 키는 늘 `apikey` 헤더로만 보낸다. 새 공개 키(`sb_publishable_…`)는 JWT가 아니므로 `Authorization: Bearer`에 넣지 말라는 것이 공식 안내다. `Authorization`에는 사용자의 접근 토큰만 넣는다.
+- 로그아웃의 `scope=local`은 이 컴퓨터의 세션만 끝낸다(다른 기기의 로그인은 그대로). 공식 클라이언트의 [signOut 범위](https://supabase.com/docs/reference/javascript/auth-signout)와 같은 인자다.
+
+### 9.1 만들기
+
+[SupabaseAuth](../../../src/roboframework/accounts/supabase.py#SupabaseAuth)의 인자는 모두 키워드 전용이다.
+
+| 인자 | 타입 | 기본값 | 뜻 |
+| --- | --- | --- | --- |
+| `url` | `str` | 없음 | 프로젝트 주소(`https://<프로젝트>.supabase.co`). 끝의 `/`는 뗀다. |
+| `publishable_key` | `str` | 없음 | 공개 키(`sb_publishable_…` 또는 예전의 `anon` JWT) |
+| `session_path` | `str \| os.PathLike` | 없음 | 세션 토큰을 둘 파일([9.4](#94-세션-파일)) |
+| `refresh_margin` | `timedelta` | 60초 | 접근 토큰의 만료가 이만큼 남으면 미리 갱신한다. |
+| `http`, `clock` | | `None` | HTTP 함수와 지금 시각(시간대 있는 `datetime`). 테스트는 가짜를 넣는다. |
+
+- 주소는 `https`여야 한다. 로컬 개발용 `http://localhost`와 `http://127.0.0.1`(포트 가능)만 예외다. 경로·인자·사용자 정보가 있거나 호스트가 없으면 `ValueError`다.
+- 공개 키는 `require_secret`으로 검사한다. 비밀 키(`sb_secret_…`)와 역할이 `service_role`인 예전 JWT는 `ValueError`로 거부한다. 서비스 역할 키는 행 수준 보안을 건너뛰므로 사용자 컴퓨터에 두지 않는다. 메시지에 키 값을 넣지 않는다.
+- [SupabaseAuth.from_env](../../../src/roboframework/accounts/supabase.py#SupabaseAuth.from_env)`(*, session_path, lookup=None, environ=None, **options)`: 주소는 `environ`(기본 `os.environ`)의 `SUPABASE_URL`, 키는 `lookup("SUPABASE_PUBLISHABLE_KEY")`(`None`이면 [키 보관 설계](EngineSecrets.md)의 `get_secret`)로 읽는다. 없거나 비었거나 `lookup`이 예외를 내면 이름만 담은 `CONFIG` 오류다.
+- `repr`은 `SupabaseAuth(url=<주소>)`다. 주소는 비밀로 보지 않는다.
+
+### 9.2 메서드
+
+- [AccountUser](../../../src/roboframework/accounts/supabase.py#AccountUser)는 `id: str`(비지 않은 글), `email: str | None`, `email_confirmed_at: datetime | None`, `created_at: datetime | None`이다. `email_confirmed` 속성은 `email_confirmed_at`이 있으면 참이다. 응답의 시각은 ISO 8601(UTC)이고 읽지 못하면 `None`으로 둔다.
+- `sign_up(email: str, password: str) -> SignUpResult`: 가입한다. [SignUpResult](../../../src/roboframework/accounts/supabase.py#SignUpResult)는 `user: AccountUser`, `signed_in: bool`이다.
+  - 응답에 접근 토큰이 있으면(이메일 확인을 끈 프로젝트) 세션을 저장하고 `signed_in`이 참이다.
+  - 없으면(이메일 확인을 켠 프로젝트) 세션 없이 사용자만 돌려준다. 사용자가 메일의 링크를 누른 뒤 `sign_in`한다.
+  - 이메일 확인을 켠 프로젝트는 이미 있는 이메일에도 가짜 사용자를 돌려준다(README). 그래서 `USER_EXISTS`가 오지 않을 수 있다. 계정이 있는지 남에게 알리지 않기 위한 서버의 동작이다.
+- `sign_in(email: str, password: str) -> AccountUser`: 로그인하고 세션을 저장한다.
+- `refresh() -> AccountUser`: 저장된 갱신 토큰으로 새 세션을 받아 저장한다. 갱신 토큰은 한 번 쓰면 바뀌므로 새 세션을 저장하고 나서 돌려준다.
+- `access_token() -> str`: 쓸 수 있는 접근 토큰. 만료까지 `refresh_margin`보다 적게 남았으면 먼저 갱신한다. 투자 이력 연결이 데이터베이스를 부를 때 쓴다.
+- `current_user() -> AccountUser`: 서버에 현재 사용자를 묻는다. 접근 토큰이 거부되면(`SESSION_EXPIRED`) 한 번 갱신하고 다시 묻는다. 서버에서 사용자가 지워졌거나 막혔는지 알 수 있다.
+- `session_user() -> AccountUser | None`: 세션 파일의 사용자. 서버를 부르지 않는다. 없으면 `None`이다.
+- `sign_out() -> None`: 서버에 로그아웃을 알리고 세션 파일을 지운다. 서버 호출이 실패해도 경고 로그만 남기고 파일은 지운다(이 컴퓨터에서 토큰을 없애는 것이 먼저다). 세션이 없으면 아무것도 하지 않는다.
+- 이메일은 `@`와 `.`이 있는 공백 없는 글이어야 하고, 비밀번호는 비지 않은 글이어야 한다. 타입이 틀리면 `TypeError`, 값이 틀리면 `ValueError`이고 부르기 전에 검사한다. 비밀번호의 강도는 서버가 정한다(`WEAK_PASSWORD`).
+- 세션이 없는데 `refresh`, `access_token`, `current_user`를 부르면 `NOT_SIGNED_IN`이다.
+
+### 9.3 오류
+
+실패는 [AccountError](../../../src/roboframework/accounts/supabase.py#AccountError)다. 읽기 속성 `kind: `[AccountFailure](../../../src/roboframework/accounts/supabase.py#AccountFailure), `status: int | None`(HTTP 상태), `code: str | None`(응답의 오류 코드)를 갖는다. 메시지에는 하는 일, HTTP 상태, 오류 코드, 서버의 글만 넣고 원인 예외를 잇지 않는다.
+
+응답의 오류 코드는 `error_code`, 글자인 `code`, 예전 모양의 `error` 가운데 먼저 있는 것이다. 글은 `msg`, `message`, `error_description` 가운데 먼저 있는 것이다.
+
+| 코드 | 종류 |
+| --- | --- |
+| `invalid_credentials` | `INVALID_CREDENTIALS` |
+| `email_not_confirmed` | `EMAIL_NOT_CONFIRMED` |
+| `user_already_exists`, `email_exists` | `USER_EXISTS` |
+| `weak_password` | `WEAK_PASSWORD` |
+| `over_request_rate_limit`, `over_email_send_rate_limit`, 또는 HTTP 429 | `RATE_LIMIT` |
+| `refresh_token_not_found`, `refresh_token_already_used`, `session_not_found`, `session_expired`, `bad_jwt`, `user_not_found` | `SESSION_EXPIRED` |
+| `no_authorization` | `NOT_SIGNED_IN` |
+| `signup_disabled`, `email_provider_disabled` | `SIGNUP_DISABLED` |
+| `email_address_invalid`, `validation_failed` | `INVALID_INPUT` |
+
+- 표에 없거나 코드가 없으면 HTTP 상태로 정한다. 500 이상과 연결 실패·시간 초과는 `TRANSIENT`다. 400, 401, 403은 하는 일에 따라 정한다. 로그인은 `INVALID_CREDENTIALS`(예전 모양의 `invalid_grant`가 여기 든다), 갱신·현재 사용자·로그아웃은 `SESSION_EXPIRED`, 가입은 `INVALID_INPUT`이다. 그 밖은 `UNKNOWN`이다.
+- 성공 상태인데 본문이 약속한 모양이 아니면 `MALFORMED`, 세션 파일을 읽거나 쓰지 못하면 `STORAGE`, 주소나 키가 없으면 `CONFIG`다.
+- 갱신이 `SESSION_EXPIRED`로 실패하면 세션 파일을 지운다. 다시 써도 소용없는 토큰을 남기지 않고 화면이 로그인으로 돌아가게 하기 위해서다.
+- 다시 부르기는 하지 않는다. `RATE_LIMIT`과 `TRANSIENT`를 다시 부를지는 부르는 쪽이 정한다.
+
+### 9.4 세션 파일
+
+- JSON 객체 `{"access_token", "refresh_token", "expires_at": <ISO 8601>, "user": {"id", "email", "email_confirmed_at", "created_at"}}`이다.
+- 쓰기는 [write_private_file](#613-접근-토큰)로 한다(폴더 `0700`, 파일 `0600`, 임시 파일을 바꿔 넣음). 사용자 컴퓨터의 주인만 읽는다.
+- `expires_at`은 응답의 `expires_in`(초)을 받은 시각에 더한 값이다. 서버의 시각이 아니라 이 컴퓨터의 시계로 재므로 시계가 어긋나도 미리 갱신하는 셈이 맞다.
+- 파일이 없으면 로그인하지 않은 것이다. 읽지 못하거나 형식이 틀리면 `STORAGE`다.
+- 한 세션 파일은 한 프로세스가 쓴다고 본다. 두 프로세스가 같은 갱신 토큰을 동시에 쓰면 서버의 재사용 허용 시간을 넘긴 쪽이 `SESSION_EXPIRED`가 될 수 있다(추정).
+
+### 9.5 비밀 숨기기
+
+- 공개 키, 비밀번호, 접근 토큰, 갱신 토큰을 로그, 예외 메시지, `repr`에 넣지 않는다. 서버의 글이나 HTTP 함수의 오류 글에 이 값이 있으면 `***`로 가린다. 공개 키는 공개해도 되는 값이지만 다른 키와 같이 다룬다.
+- 로그에는 하는 일과 HTTP 상태, 오류 코드만 남긴다. 이메일은 로그에 남기지 않는다.
+- 세션 토큰은 메모리에 두는 동안에도 `repr`에 나오지 않는다.
+
+### 9.6 실제로 쓰기 전에 사용자가 할 것
+
+이 연결은 실제 Supabase를 불러 보지 않았다. 실제 확인 전에 사용자가 Supabase 대시보드에서 할 일이다.
+
+- Authentication → Providers에서 Email을 켠다.
+- 이메일 확인(Confirm email)을 켤지 정한다. 켜면 가입 뒤 메일의 링크를 눌러야 로그인할 수 있다. 기본 메일 발송은 시간당 몇 통으로 제한되므로 실제 서비스 전에는 SMTP를 붙인다(대시보드의 안내).
+- 확인 메일의 링크가 돌아올 주소(Site URL, Redirect URLs)를 화면(M4)의 주소로 정한다.
+- `SUPABASE_URL`을 `.env`에, `SUPABASE_PUBLISHABLE_KEY`를 키 저장소에 넣는다. 비밀 키(서비스 역할 키)는 넣지 않는다.

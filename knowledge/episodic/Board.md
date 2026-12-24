@@ -4,12 +4,6 @@
 
 ## 맡긴 일
 
-### M3-T1 → connectors
-- 목표: Supabase 회원 계정의 로그인·세션 연결을 `src/roboframework/accounts/`에 만든다. 화면(M4-T2)과 투자 이력(M3-T6)이 이 연결을 쓴다.
-- 범위: connectors의 쓰는 곳 안에서 Connectors.md에 계정 절을 먼저 쓰고 만든다. 이메일·비밀번호 가입, 로그인, 세션 갱신, 로그아웃, 현재 사용자 확인. Supabase Auth의 REST(GoTrue)를 표준 라이브러리 HTTP로 부르거나, 새 의존성이 꼭 필요하면 까닭을 보고에 적는다(새 의존성은 리드가 정한다). 주소는 `SUPABASE_URL`(.env), 키는 공개 키 `SUPABASE_PUBLISHABLE_KEY`(키 저장소)만 쓴다. 서비스 역할 키는 쓰지 않고 만들지 않는다. 세션 토큰은 사용자 컴퓨터에 주인만 읽는 파일로 두고, 토큰·비밀번호를 로그·repr·예외에 내지 않는다. 데이터베이스 표와 행 수준 보안 마이그레이션(`supabase/`)은 이번 범위가 아니다(역할 범위를 정한 뒤 따로).
-- 완료 조건: (1) Connectors.md 계정 절에 타입, 메서드, 오류, 토큰 보관, 비밀 숨기기가 있다. (2) 단위 테스트는 외부 API를 부르지 않는다. (3) `uv run pytest -q tests/unit/roboframework/accounts`와 `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 실제 Supabase 호출은 하지 않는다. 실제 가입·로그인 확인에 사용자가 할 일(예: 이메일 확인 설정)이 있으면 보고에 적는다.
-- 참고: Architecture.md 저장소 표, S43(키 값을 내지 않음), Connectors.md 8절(텔레그램 연결의 비밀 숨기기 모양).
-
 ### M3-T11 → infra
 - 목표: DART 공시 수집(`collector/disclosures.py`의 `collect_disclosures(data_dir, today)`, Data.md 14절)을 수집 서비스의 새 단계 `disclosures`로 붙여 매일 돌린다(E910, E931).
 - 범위: infra의 쓰는 곳 안에서 Deploy.md를 먼저 고치고 `services/`를 고친다. 때는 매일 06:00쯤(07:30 목표보다 먼저, 주말·휴일에도 돌아 빈 날을 기록해도 됨)이고 하루 한 번이다. 첫 실행은 2020-01-02부터 받아 오래 걸릴 수 있으니(약 1만 3천 번 요청) 다른 단계를 오래 막지 않게 한다(예: 한 번에 받는 구간 수를 나누어 여러 번에 걸쳐 받기, 또는 다른 단계가 급하면 끊고 다음에 이어 받기). 한도 멈춤(`CollectionStopped`)은 그날 멈추고 다음 날 잇는다. 상태(`status`) 표에 `공시`로 보인다. 수집용 키 저장 파일에는 이미 `DART_API_KEY`가 있다(S51). `ROBOFRAMEWORK_COLLECT` 기본값에 넣을지 정해서 적는다.
