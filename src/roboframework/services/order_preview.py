@@ -24,6 +24,10 @@ PREVIEW_VERSION = 1
 MESSAGE_LIMIT = 3500
 TOP_ORDERS = 5
 UNFILLED_NAMES = 5
+# 요약에 하나씩 적는 막힌 주문과 문제의 수. 나머지는 "외 n건"이다.
+LISTED_BLOCKED = 5
+LISTED_ISSUES = 5
+DEFAULT_TAG = "[매매]"
 LEFTOVER_WARNING = Decimal("0.05")
 STALE_PRICE_DAYS = 5
 RULE_NOTE = "목표: 1층 예측과 고정 규칙으로 정했다."
@@ -59,6 +63,7 @@ class PreviewOrder:
     quantity: Decimal
     price: Decimal
     amount: Decimal
+    held_before: Decimal
     approved: bool
     reasons: tuple[str, ...]
 
@@ -171,26 +176,15 @@ def target_method(target_file: Path) -> str:
         return RULE_NOTE
     if not isinstance(allocation, dict):
         return "목표: 강화학습 운용 시도로 정했다(내용을 읽을 수 없음)."
-    number = allocation.get("number", allocation.get("attempt", "?"))
-    parts = [f"{name} {_percent_text(weight)}" for name, weight in _portfolio_weights(allocation)]
-    cash = allocation.get("cash_weight")
+    number = allocation.get("trial", "?")
+    weights = allocation.get("weights")
+    pairs = weights.items() if isinstance(weights, dict) else ()
+    parts = [f"{name} {_percent_text(weight)}" for name, weight in pairs]
+    cash = allocation.get("cash")
     if cash is not None:
         parts.append(f"현금 {_percent_text(cash)}")
     detail = f"({', '.join(parts)})" if parts else ""
     return f"목표: 강화학습 운용 시도 {number}번으로 정했다{detail}."
-
-
-def _portfolio_weights(allocation: Mapping[str, Any]) -> list[tuple[str, object]]:
-    portfolios = allocation.get("portfolios")
-    if isinstance(portfolios, dict):
-        return [(str(name), weight) for name, weight in portfolios.items()]
-    if isinstance(portfolios, list):
-        return [
-            (str(item.get("name", item.get("id", "?"))), item["weight"])
-            for item in portfolios
-            if isinstance(item, dict) and "weight" in item
-        ]
-    return []
 
 
 def _percent_text(value: object) -> str:
@@ -200,14 +194,16 @@ def _percent_text(value: object) -> str:
         return str(value)
 
 
-def order_list_messages(preview: OrderPreview, names: Mapping[str, str]) -> list[str]:
+def order_list_messages(
+    preview: OrderPreview, names: Mapping[str, str], *, tag: str = DEFAULT_TAG
+) -> list[str]:
     """첫째 메시지: 모든 주문의 목록. 길면 줄 단위로 나눈다.
 
     @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
     """
     sells = _by_amount(order for order in preview.orders if order.side == "sell")
     buys = _by_amount(order for order in preview.orders if order.side != "sell")
-    head = f"[매매] {preview.day} 주문 목록 (매도 {len(sells)}, 매수 {len(buys)})"
+    head = f"{tag} {preview.day} 주문 목록 (매도 {len(sells)}, 매수 {len(buys)})"
     lines: list[str] = []
     for title, orders in (("매도", sells), ("매수", buys)):
         if orders:
@@ -238,8 +234,10 @@ def summary_message(
     total: int,
     expires_at: datetime,
     method: str = RULE_NOTE,
+    listed: int = 1,
+    tag: str = DEFAULT_TAG,
 ) -> str:
-    """둘째 메시지: 승인 버튼과 함께 보낼 요약.
+    """둘째 메시지: 승인 버튼과 함께 보낼 요약. 자르지 않고, 한도를 넘으면 PreviewError다.
 
     @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
     """
@@ -253,8 +251,9 @@ def summary_message(
     leftover = sum((item.allotted for item in preview.unfilled), Decimal(0))
     other = preview.cash_after - model_cash - leftover
     lines = [
-        f"[매매] {preview.day} 오늘 주문을 승인할까? (승인 {nth}/{total}번째 날)",
+        f"{tag} {preview.day} 오늘 주문을 승인할까요? (승인 {nth}/{total}번째 날)",
         f"답할 수 있는 마지막 시각: {expires_at.astimezone(Market.KR.timezone):%H:%M}",
+        f"앞서 보낸 주문 목록 메시지: {listed}개",
         "",
         f"매수 {len(buys)}종목 {_won(_total(buys))} / 매도 {len(sells)}종목 {_won(_total(sells))}"
         + (" (위험 관리를 통과한 것만)" if blocked else ""),
@@ -284,12 +283,11 @@ def summary_message(
         lines += ["", "큰 주문:"]
         for n, order in enumerate(_by_amount(preview.orders)[:TOP_ORDERS], 1):
             side = _SIDES.get(order.side, order.side)
-            lines.append(f"{n}. {_name(order.symbol, names)} {side} {_won(order.amount)}")
-    lines += ["", f"위험 관리: {len(preview.orders)}건 중 {len(preview.orders) - len(blocked)}건 통과, {len(blocked)}건 막힘"]
-    for order in blocked:
-        side = _SIDES.get(order.side, order.side)
-        reasons = ", ".join(order.reasons) or "까닭 없음"
-        lines.append(f"- {_name(order.symbol, names)} {side}: {reasons}")
+            share = _percent(_share(order.amount, equity))
+            lines.append(
+                f"{n}. {_name(order.symbol, names)} {side} {_won(order.amount)} "
+                f"(평가금액의 {share}){_held_change(order)}"
+            )
     warnings = _warnings(preview, blocked, leftover)
     if warnings:
         lines += ["", "경고:"] + [f"- {text}" for text in warnings]
@@ -297,11 +295,27 @@ def summary_message(
         "",
         f"기준가 {preview.price_day} 종가, 모델 시도 {preview.attempt}",
         method,
+        "",
+        f"위험 관리: {len(preview.orders)}건 중 {len(passed)}건 통과, {len(blocked)}건 막힘",
     ]
+    for order in blocked[:LISTED_BLOCKED]:
+        side = _SIDES.get(order.side, order.side)
+        reasons = ", ".join(order.reasons) or "까닭 없음"
+        lines.append(f"- {_name(order.symbol, names)} {side}: {reasons}")
+    if len(blocked) > LISTED_BLOCKED:
+        lines.append(f"- 외 {len(blocked) - LISTED_BLOCKED}건")
     text = "\n".join(lines)
-    if len(text) <= MESSAGE_LIMIT:
-        return text
-    return text[:MESSAGE_LIMIT].rstrip() + "\n… (길어서 뒤를 잘랐다)"
+    if len(text) > MESSAGE_LIMIT:
+        # 잘린 요약으로 승인받지 않게 보내지 않는다.
+        raise PreviewError(f"요약이 길이 한도({MESSAGE_LIMIT}자)를 넘음")
+    return text
+
+
+def _held_change(order: PreviewOrder) -> str:
+    if order.held_before <= 0:
+        return ""
+    after = order.held_before - order.quantity if order.side == "sell" else order.held_before + order.quantity
+    return f" ({_plain(order.held_before)}주 → {_plain(after)}주)"
 
 
 def _warnings(preview: OrderPreview, blocked: Sequence[PreviewOrder], leftover: Decimal) -> list[str]:
@@ -315,13 +329,16 @@ def _warnings(preview: OrderPreview, blocked: Sequence[PreviewOrder], leftover: 
     age = (preview.day - preview.price_day).days
     if age > STALE_PRICE_DAYS:
         warnings.append(f"기준가가 {age}일 전 것이다.")
-    warnings += [f"주문 명령이 알린 문제: {issue}" for issue in preview.issues]
+    warnings += [f"주문 명령이 알린 문제: {issue}" for issue in preview.issues[:LISTED_ISSUES]]
+    if len(preview.issues) > LISTED_ISSUES:
+        warnings.append(f"주문 명령이 알린 문제 외 {len(preview.issues) - LISTED_ISSUES}건")
     return warnings
 
 
 def _order_line(order: PreviewOrder, names: Mapping[str, str]) -> str:
     side = _SIDES.get(order.side, order.side)
     line = f"{_name(order.symbol, names)} {side} {_plain(order.quantity)}주 {_won(order.amount)}"
+    line += _held_change(order)
     if not order.approved:
         line += f" [위험 관리가 막음: {', '.join(order.reasons) or '까닭 없음'}]"
     return line
@@ -414,6 +431,7 @@ def _order(item: object) -> PreviewOrder:
         quantity=_number(item, "quantity"),
         price=_number(item, "price"),
         amount=_number(item, "amount"),
+        held_before=_number(item, "held_before"),
         approved=item.get("approved") is True,
         reasons=tuple(str(reason) for reason in reasons),
     )

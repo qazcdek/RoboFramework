@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
 """
 
+import hashlib
 import json
 import threading
 from collections.abc import Callable, Sequence
@@ -118,11 +119,17 @@ class World:
     @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
     """
 
-    def __init__(self, tmp_path: Path, *, approval_days: int = 3, holidays: object = None) -> None:
+    def __init__(
+        self, tmp_path: Path, *, approval_days: int = 3, holidays: object = None, mode: str | None = "paper"
+    ) -> None:
         folders = {}
         for name in ("trading", "data", "journal", "targets", "telegram"):
             (tmp_path / name).mkdir()
             folders[name] = tmp_path / name
+        if mode is not None:
+            adopted = {"type": "adopted", "snapshot": {"mode": mode}, "baseline_equity": "10000000"}
+            lines = [{"type": "run_started", "run": "r0", "day": "2026-12-01"}, adopted]
+            (folders["trading"] / "journal.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
         (tmp_path / "research.json").write_text("{}")
         (tmp_path / "risk.toml").write_text("")
         holiday_file = tmp_path / "holidays.json"
@@ -197,7 +204,7 @@ def test_approved_day_makes_targets_asks_and_orders(tmp_path: Path) -> None:
 
     world.at(kst(DAY, 8))
     listing, confirmation = world.outbox()
-    assert listing == {"kind": "text", "text": "[매매] 2027-01-04 주문 목록 (매도 0, 매수 1)\n매수\n- 005930 매수 3주 216,000원"}
+    assert listing == {"kind": "text", "text": "[모의매매] 2027-01-04 주문 목록 (매도 0, 매수 1)\n매수\n- 005930 매수 3주 216,000원"}
     assert confirmation["kind"] == "confirmation"
     assert confirmation["request_id"] == "trade-2027-01-04"
     assert confirmation["expires_at"] == kst(DAY, 9).isoformat()
@@ -240,7 +247,7 @@ def test_no_approval_means_no_order(tmp_path: Path, decision: str | None, expire
     world.at(kst(DAY, 9, 1))
 
     assert world.commands.names() == ["targets", "dry-run"]
-    assert world.texts()[-1] == f"[매매] 2027-01-04 승인이 없어({why}) 오늘은 주문하지 않았다."
+    assert world.texts()[-1] == f"[모의매매] 2027-01-04 승인이 없어({why}) 오늘은 주문하지 않았다."
     assert world.days.read(DAY).order == {"status": "skipped", "detail": "rejected" if why == "거절" else "expired"}
 
 
@@ -289,7 +296,7 @@ def test_failed_targets_stop_the_day(tmp_path: Path) -> None:
         world.at(moment)
 
     assert world.commands.names() == ["targets"]
-    assert world.texts() == ["[매매] 2027-01-04 목표를 만들지 못해 오늘은 주문하지 않는다: stale: prices are old"]
+    assert world.texts() == ["[모의매매] 2027-01-04 목표를 만들지 못해 오늘은 주문하지 않는다: stale: prices are old"]
 
 
 def test_failed_dry_run_sends_no_confirmation(tmp_path: Path) -> None:
@@ -305,7 +312,7 @@ def test_failed_dry_run_sends_no_confirmation(tmp_path: Path) -> None:
 
     assert world.commands.names() == ["targets", "dry-run"]
     assert world.texts() == [
-        "[매매] 2027-01-04 주문 미리 보기가 실패해 오늘은 주문하지 않는다: 종료 코드 1, stopped: StalePricesError: old"
+        "[모의매매] 2027-01-04 주문 미리 보기가 실패해 오늘은 주문하지 않는다: 종료 코드 1, stopped: StalePricesError: old"
     ]
 
 
@@ -340,8 +347,72 @@ def test_missing_or_broken_preview_sends_no_confirmation(tmp_path: Path, content
     assert world.commands.names() == ["targets", "dry-run"]
     assert all(item["kind"] == "text" for item in world.outbox())
     (text,) = world.texts()
-    assert text.startswith("[매매] 2027-01-04 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: ")
+    assert text.startswith("[모의매매] 2027-01-04 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: ")
     assert world.days.read(DAY).confirmation["status"] == "failed"
+
+
+@pytest.mark.parametrize(("mode", "tag"), [("paper", "[모의매매]"), ("live", "[매매]")])
+def test_prefix_follows_the_account_mode(tmp_path: Path, mode: str, tag: str) -> None:
+    """모든 글의 머리말은 주문 기록의 adopted 줄의 계좌 종류로 정한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    world = World(tmp_path, mode=mode)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    assert all(text.startswith(f"{tag} 2027-01-04 ") for text in world.texts())
+    assert world.outbox()[-1]["text"].startswith(f"{tag} 2027-01-04 오늘 주문을 승인할까요?")
+    assert "앞서 보낸 주문 목록 메시지: 1개" in world.outbox()[-1]["text"]
+
+
+@pytest.mark.parametrize("journal", [None, "broken", '{"type": "adopted", "snapshot": {"mode": "other"}}\n'])
+def test_unknown_account_mode_sends_no_confirmation(tmp_path: Path, journal: str | None) -> None:
+    """계좌 종류를 모르면(기록 없음, 깨짐, 모르는 값) 승인 요청을 보내지 않고 모름 머리말로 알린 뒤 그날 멈춘다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    world = World(tmp_path, mode=None)
+    if journal is not None:
+        (world.settings.trading_dir / "journal.jsonl").write_text(journal)
+    for moment in (kst(DAY, 7, 30), kst(DAY, 8), kst(DAY, 9, 1)):
+        world.at(moment)
+
+    assert world.commands.names() == ["targets"]
+    assert world.texts() == ["[매매: 계좌 종류 모름] 2027-01-04 계좌 종류를 알 수 없어 승인 요청을 보내지 않고 오늘은 주문하지 않는다."]
+
+
+@pytest.mark.parametrize("approval_days", [3, 0])
+def test_targets_changed_after_approval_means_no_order(tmp_path: Path, approval_days: int) -> None:
+    """목표 파일이 목표를 받은 뒤 바뀌면 승인했어도, 승인이 필요 없는 날에도 주문하지 않고 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#133-하루의-차례
+    """
+    world = World(tmp_path, approval_days=approval_days)
+    world.at(kst(DAY, 7, 30))
+    target = world.settings.targets_dir / "2027-01-04.json"
+    assert world.days.read(DAY).targets["sha256"] == hashlib.sha256(target.read_bytes()).hexdigest()
+    world.at(kst(DAY, 8))
+    world.answer("approved")
+    target.write_text('{"changed": true}')
+    world.at(kst(DAY, 9, 1))
+
+    assert "run" not in world.commands.names()
+    assert world.texts()[-1] == "[모의매매] 2027-01-04 목표 파일이 목표를 받은 뒤 바뀌어 오늘은 주문하지 않았다."
+    assert world.days.read(DAY).order == {"status": "skipped", "detail": "targets changed"}
+
+
+def test_targets_changed_before_the_preview_sends_no_confirmation(tmp_path: Path) -> None:
+    """확인 요청 전에 목표 파일이 바뀌었으면 승인 요청을 보내지 않고 그날 멈춘다.
+
+    @doc: knowledge/semantic/design/Deploy.md#133-하루의-차례
+    """
+    world = World(tmp_path)
+    world.at(kst(DAY, 7, 30))
+    (world.settings.targets_dir / "2027-01-04.json").write_text('{"changed": true}')
+    world.at(kst(DAY, 8))
+
+    assert all(item["kind"] == "text" for item in world.outbox())
+    assert world.texts() == ["[모의매매] 2027-01-04 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: 목표 파일이 목표를 받은 뒤 바뀜"]
 
 
 def test_holidays_and_weekends_do_nothing(tmp_path: Path) -> None:
@@ -380,7 +451,7 @@ def test_late_start_skips_the_day(tmp_path: Path) -> None:
     world.trading_at(kst(DAY, 9, 30))
     world.trading_at(kst(DAY, 10))
     assert world.commands.names() == ["targets"]
-    assert world.texts() == ["[매매] 2027-01-04 늦게 켜져 오늘은 하지 않았다."]
+    assert world.texts() == ["[모의매매] 2027-01-04 늦게 켜져 오늘은 하지 않았다."]
 
 
 def test_targets_that_never_arrive_stop_the_day_once(tmp_path: Path) -> None:
@@ -397,7 +468,7 @@ def test_targets_that_never_arrive_stop_the_day_once(tmp_path: Path) -> None:
     world.at(kst(DAY, 9, 45))
 
     assert world.commands.calls == []
-    assert world.texts() == ["[매매] 2027-01-04 목표가 개장 30분 뒤까지 오지 않아 오늘은 주문하지 않는다. 목표 서비스를 본다."]
+    assert world.texts() == ["[모의매매] 2027-01-04 목표가 개장 30분 뒤까지 오지 않아 오늘은 주문하지 않는다. 목표 서비스를 본다."]
     assert world.days.read(DAY).targets == {"status": "failed", "detail": "not arrived"}
 
 
@@ -431,7 +502,7 @@ def test_bad_targets_result_stops_the_day(tmp_path: Path, content: str, detail: 
     world.trading_at(kst(DAY, 7, 30))
 
     assert world.commands.calls == []
-    assert len(world.texts()) == 1 and world.texts()[0].startswith("[매매] 2027-01-04 목표를 만들지 못해")
+    assert len(world.texts()) == 1 and world.texts()[0].startswith("[모의매매] 2027-01-04 목표를 만들지 못해")
     assert detail in world.texts()[0]
 
 
@@ -483,7 +554,7 @@ def test_order_failure_without_result_file_is_reported(tmp_path: Path) -> None:
     for moment in (kst(DAY, 7, 30), kst(DAY, 9, 1)):
         world.at(moment)
 
-    assert world.texts()[-1] == "[매매] 2027-01-04 주문 결과: 끝나지 못함 (종료 코드 1)\nstopped: BrokerError: down"
+    assert world.texts()[-1] == "[모의매매] 2027-01-04 주문 결과: 끝나지 못함 (종료 코드 1)\nstopped: BrokerError: down"
 
 
 def test_broken_state_file_stops_the_day_once(tmp_path: Path) -> None:
@@ -558,4 +629,4 @@ def test_late_opening_day_moves_expiry_order_and_deadline(tmp_path: Path) -> Non
     other.at(kst(DAY, 10, 15))
     assert other.commands.names() == ["targets"]
     other.at(kst(DAY + timedelta(days=1), 9, 45))
-    assert other.texts()[-1].startswith("[매매] 2027-01-05 목표가 개장 30분 뒤까지 오지 않아")
+    assert other.texts()[-1].startswith("[모의매매] 2027-01-05 목표가 개장 30분 뒤까지 오지 않아")

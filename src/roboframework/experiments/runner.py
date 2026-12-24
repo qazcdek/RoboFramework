@@ -825,29 +825,17 @@ def _run_allocation_setting(
     research = ResearchSettings.from_json(settings)
     split, open_data = open_prediction_period(load_data(), as_of, predictions, start, research)
     end = open_data.last_day
-    specs = []
-    for name, choice in chosen.portfolios.items():
-        strategy = choice.build(horizon_days)
-        specs.append(
-            PortfolioSpec(
-                name=name,
-                make=partial(_make_portfolio, predictions, horizon_days, research, strategy, is_calibrated),
-                settings=dict(strategy.settings),
-                report={
-                    "recipe": make_recipe(
-                        strategy,
-                        experiment=experiment_id,
-                        horizon_days=horizon_days,
-                        is_calibrated=is_calibrated,
-                        parameters=dict(choice.parameters),
-                    ),
-                    "trial_count": trial_count,
-                },
-                model_days=model_days,
-                answer_days=answer_days,
-                predictions=predictions.days if strategy.uses_forecast else None,
-            )
-        )
+    specs = make_allocation_specs(
+        chosen,
+        predictions=predictions,
+        horizon_days=horizon_days,
+        research=research,
+        is_calibrated=is_calibrated,
+        experiment_id=experiment_id,
+        trial_count=trial_count,
+        model_days=model_days,
+        answer_days=answer_days,
+    )
     benchmark = run_benchmark(open_data, start, end)
     if chosen.rule == "grpo":
         if folder is None:
@@ -898,6 +886,48 @@ def _run_allocation_setting(
         summary=summary,
         account_lines=tuple(line_document(line) for line in results[0].lines),
     )
+
+
+def make_allocation_specs(
+    setting: AllocationSetting,
+    *,
+    predictions: PredictionTable,
+    horizon_days: int,
+    research: ResearchSettings,
+    is_calibrated: bool,
+    experiment_id: str,
+    trial_count: int,
+    model_days: dict[date, date],
+    answer_days: int,
+) -> list[PortfolioSpec]:
+    """운용 설정의 포트폴리오마다 함께 굴릴 명세를 만든다. 운용 시도와 그날의 목표가 함께 쓴다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    specs = []
+    for name, choice in setting.portfolios.items():
+        strategy = choice.build(horizon_days)
+        specs.append(
+            PortfolioSpec(
+                name=name,
+                make=partial(_make_portfolio, predictions, horizon_days, research, strategy, is_calibrated),
+                settings=dict(strategy.settings),
+                report={
+                    "recipe": make_recipe(
+                        strategy,
+                        experiment=experiment_id,
+                        horizon_days=horizon_days,
+                        is_calibrated=is_calibrated,
+                        parameters=dict(choice.parameters),
+                    ),
+                    "trial_count": trial_count,
+                },
+                model_days=model_days,
+                answer_days=answer_days,
+                predictions=predictions.days if strategy.uses_forecast else None,
+            )
+        )
+    return specs
 
 
 def _make_portfolio(

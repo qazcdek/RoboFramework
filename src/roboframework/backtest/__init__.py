@@ -5,11 +5,13 @@
 
 from .allocation_run import (
     AccountLine,
+    AllocationDay,
     AllocationResult,
     DecisionRecord,
     PortfolioSpec,
     Snapshot,
     estimate_rewards,
+    decide_allocation_day,
     report_history,
     run_allocation,
 )
@@ -108,6 +110,7 @@ from .stored_data import MissingMarketDataError, StoredDailyMarketData, require_
 from .tranches import TrancheSchedule
 from .validation import (
     FoldResult,
+    ForwardPredictions,
     LiveTargets,
     PeriodResult,
     PredictionRun,
@@ -115,6 +118,7 @@ from .validation import (
     WalkForwardResult,
     make_live_targets,
     open_prediction_period,
+    predict_forward,
     run_predictions,
     run_walk_forward,
     train_final_model,
@@ -132,6 +136,7 @@ __all__ = [
     "POLICY",
     "Account",
     "AccountLine",
+    "AllocationDay",
     "AllocationResult",
     "DecisionRecord",
     "BacktestResult",
@@ -221,6 +226,7 @@ __all__ = [
     "report_history",
     "require_stored_indexes",
     "required_indexes",
+    "decide_allocation_day",
     "run_allocation",
     "run_backtest",
     "run_benchmark",
@@ -233,8 +239,10 @@ __all__ = [
     "strategy_feature_choices",
     "train_allocation",
     "train_final_model",
+    "ForwardPredictions",
     "LiveTargets",
     "TrancheTarget",
     "make_live_targets",
+    "predict_forward",
     "walk_forward",
 ]

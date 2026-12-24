@@ -10,25 +10,39 @@ import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from functools import partial
 from pathlib import Path
 
 from roboframework.backtest import (
     DailyMarketData,
     LiveTargets,
+    PredictionTable,
     ResearchSettings,
     make_live_targets,
 )
-from roboframework.market import Instrument, require_aware
+from roboframework.market import Currency, Instrument, require_aware
 from roboframework.models import (
     Experiment,
     TargetWeights,
     experiment_from_json,
     experiment_to_json,
 )
+from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE
 
+from .allocation import AllocationSetting, is_allocation_document
+from .grpo import POLICY_FOLDER, fold_folder
 from .journal import Attempt, AttemptStatus, ExperimentJournal, quarter_at
+from .live_allocation import (
+    DEFAULT_RETRAIN_DAYS,
+    DEFAULT_ROLL_START,
+    InputsUnavailable,
+    LiveAllocation,
+    PolicyUnusable,
+    allocation_parts,
+    load_policy,
+    policy_fingerprint,
+)
 from .runner import _describe, _work
 
 type LoadQuotes = Callable[[date], DailyMarketData]
@@ -36,6 +50,8 @@ type ReadIndexDays = Callable[[date], Sequence[date]]
 
 _FORMAT = "roboframework.daily-targets"
 _FORMAT_VERSION = 1
+# 운용 정책의 목표에서 버리는 자리. make_live_targets와 같다.
+_STEP = Decimal("1E-12")
 # 이 안에 KOSPI 종가가 없으면 지수 수집이 멈춘 것으로 본다. 가장 긴 연휴보다 넉넉하다.
 _CALENDAR_DAYS = 10
 
@@ -50,6 +66,8 @@ class RefusalReason(enum.StrEnum):
     STALE_QUOTES = "stale_quotes"
     NO_ATTEMPT = "no_attempt"
     CANNOT_RERUN = "cannot_rerun"
+    NO_POLICY = "no_policy"
+    NO_INPUTS = "no_inputs"
     FAILED = "failed"
 
     @property
@@ -111,6 +129,71 @@ def choose_attempt(
         )
     return ChosenAttempt(
         attempt=attempt, experiment=experiment, chosen_by=chosen_by, ranking_quarter=quarter
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ChosenPolicy:
+    """목표를 정할 운용 시도의 정책: 시도 번호, 운용 설정, 구간, 파일, 지문, 정책이 배운 예측 시도.
+
+    @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
+    """
+
+    trial: int
+    setting: AllocationSetting
+    fold: int
+    files: Mapping[str, bytes]
+    fingerprint: str
+    learned_on: Mapping[str, object]
+
+
+def choose_policy(allocations: ExperimentJournal, number: int) -> ChosenPolicy:
+    """운용 시도 number의 마지막 구간의 최선 정책. 쓸 수 없으면 TargetsRefused(no_policy).
+
+    @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
+    """
+    if isinstance(number, bool) or not isinstance(number, int):
+        raise TypeError(f"number must be int, got {type(number).__name__}")
+    if number not in {attempt.number for attempt in allocations.attempts()}:
+        raise TargetsRefused(RefusalReason.NO_POLICY, f"no allocation attempt with the number {number}")
+    attempt = allocations.read(number)
+    if attempt.status is not AttemptStatus.SUCCEEDED or attempt.result is None:
+        raise TargetsRefused(RefusalReason.NO_POLICY, f"allocation attempt {number} did not succeed")
+    document = attempt.experiment
+    if not is_allocation_document(document):
+        raise TargetsRefused(RefusalReason.NO_POLICY, f"attempt {number} is not an allocation attempt")
+    try:
+        setting = AllocationSetting.from_document(document["setting"])
+        source = document["predictions"]
+        learned_on = {
+            "attempt": int(source["number"]),
+            "experiment_id": str(source["experiment_id"]),
+            "settings_id": attempt.settings_id,
+        }
+        folds = attempt.result["allocation"]["folds"]
+        fold = int(folds[-1]["number"])
+    except (KeyError, IndexError, TypeError, ValueError) as error:
+        raise TargetsRefused(
+            RefusalReason.NO_POLICY, f"allocation attempt {number} has no trained folds: {error!r}"
+        ) from None
+    if setting.rule != "grpo":
+        raise TargetsRefused(
+            RefusalReason.NO_POLICY, f"allocation attempt {number} uses {setting.rule}, not a trained policy"
+        )
+    place = fold_folder(allocations.finished_folder(number), fold) / POLICY_FOLDER
+    try:
+        files = {name: (place / name).read_bytes() for name in (POLICY_FILE, WEIGHTS_FILE)}
+    except OSError as error:
+        raise TargetsRefused(
+            RefusalReason.NO_POLICY, f"the policy of fold {fold} of allocation attempt {number} is missing: {error}"
+        ) from None
+    return ChosenPolicy(
+        trial=number,
+        setting=setting,
+        fold=fold,
+        files=files,
+        fingerprint=policy_fingerprint(files),
+        learned_on=learned_on,
     )
 
 
@@ -194,8 +277,15 @@ def make_daily_targets(
     number: int | None = None,
     close: date | None = None,
     clock: Callable[[], datetime] | None = None,
+    allocations: ExperimentJournal | None = None,
+    allocation: int | None = None,
+    roll_start: date = DEFAULT_ROLL_START,
+    retrain_days: int = DEFAULT_RETRAIN_DAYS,
+    models_dir: str | os.PathLike[str] | None = None,
 ) -> dict[str, object]:
     """그날 목표를 만들어 파일로 두고 내용을 돌려준다. 이미 있으면 그것을 돌려준다.
+
+    allocation(운용 시도 번호)을 주면 그 시도의 정책으로 포트폴리오의 비중과 현금을 정한다.
 
     @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
     """
@@ -212,12 +302,24 @@ def make_daily_targets(
                     f"the targets of {day} were made with {name} {saved[name]}, not {value}; "
                     f"move {book.path(day)} away to make them again"
                 )
+        made_with = (saved.get("allocation") or {}).get("trial")
+        if allocation is not None and made_with != allocation:
+            raise ValueError(
+                f"the targets of {day} were made with allocation attempt {made_with}, not {allocation}; "
+                f"move {book.path(day)} away to make them again"
+            )
         return saved
     chosen = choose_attempt(journal, settings, day, number)
+    policy = None
+    if allocation is not None:
+        if allocations is None:
+            raise ValueError("an allocation attempt needs the allocation journal")
+        policy = choose_policy(allocations, allocation)
+        _require_after_holdout(chosen.attempt, roll_start)
     # 시세는 새 프로세스에서 연다. 여기서는 KOSPI 종가로 결정하는 날만 정한다.
     close_day = _calendar_close(day, list(index_days(day)), close)
-    outcome = _run_process(
-        partial(
+    if policy is None:
+        work = partial(
             _make_in_process,
             load_data,
             day,
@@ -225,15 +327,59 @@ def make_daily_targets(
             experiment_to_json(chosen.experiment),
             settings.to_json(),
         )
-    )
+    else:
+        work = partial(
+            _allocate_in_process,
+            load_data,
+            day,
+            close_day,
+            experiment_to_json(chosen.experiment),
+            settings.to_json(),
+            json.dumps(policy.setting.to_document()),
+            dict(policy.files),
+            experiment_id=chosen.attempt.experiment_id,
+            roll_start=roll_start,
+            retrain_days=retrain_days,
+            trial_count=journal.count(),
+            models_dir=None if models_dir is None else str(models_dir),
+        )
+    outcome = _run_process(work)
     if isinstance(outcome, TargetsRefused):
         raise outcome
     if not isinstance(outcome, dict):
         raise TargetsRefused(RefusalReason.FAILED, str(getattr(outcome, "error", outcome)))
+    if policy is not None:
+        outcome = {
+            **outcome,
+            "allocation": {
+                "trial": policy.trial,
+                "rule": policy.setting.rule,
+                "fold": policy.fold,
+                "fingerprint": policy.fingerprint,
+                "learned_on": dict(policy.learned_on),
+                **outcome["allocation"],
+            },
+        }
     created_at = require_aware((clock or (lambda: datetime.now(UTC)))(), "clock")
     document = _document(day, chosen, settings, outcome, created_at)
     book.write(day, document)
     return document
+
+
+def _require_after_holdout(attempt: Attempt, roll_start: date) -> None:
+    """굴리기의 첫날이 예측 시도의 홀드아웃 뒤가 아니면 거부한다. 홀드아웃의 날을 예측하지 않는다."""
+    try:
+        end = date.fromisoformat(attempt.result["split"]["holdout_end"])
+    except (KeyError, TypeError, ValueError):
+        raise TargetsRefused(
+            RefusalReason.NO_INPUTS, f"attempt {attempt.number} has no holdout boundary to roll after"
+        ) from None
+    if roll_start <= end:
+        raise TargetsRefused(
+            RefusalReason.NO_INPUTS,
+            f"the roll starts on {roll_start}, inside the holdout of attempt {attempt.number} "
+            f"that ends on {end}",
+        )
 
 
 def _calendar_close(day: date, index_days: Sequence[date], close: date | None) -> date:
@@ -260,6 +406,98 @@ def _make_in_process(
             experiment=experiment_from_json(experiment),
             settings=ResearchSettings.from_json(settings),
         )
+    )
+
+
+def _allocate_in_process(
+    load_data: LoadQuotes,
+    day: date,
+    close_day: date,
+    experiment: str,
+    settings: str,
+    setting: str,
+    files: dict[str, bytes],
+    *,
+    experiment_id: str,
+    roll_start: date,
+    retrain_days: int,
+    trial_count: int,
+    models_dir: str | None,
+) -> dict[str, object] | TargetsRefused:
+    """정책을 읽고 시세를 열어 굴린 뒤 그날의 목표를 글로 낸다. 정책이나 입력이 없으면 거부를 돌려준다."""
+    chosen = AllocationSetting.from_document(json.loads(setting))
+    try:
+        rule = load_policy(files, chosen)
+    except PolicyUnusable as unusable:
+        return TargetsRefused(RefusalReason.NO_POLICY, str(unusable))
+    data = load_data(close_day)
+    try:
+        find_close_day(day, [close_day], data.trading_days(), close_day)
+        found = allocation_parts(
+            data=data,
+            close_day=close_day,
+            experiment=experiment_from_json(experiment),
+            experiment_id=experiment_id,
+            settings=ResearchSettings.from_json(settings),
+            setting=chosen,
+            rule=rule,
+            roll_start=roll_start,
+            retrain_days=retrain_days,
+            trial_count=trial_count,
+            models_dir=models_dir,
+        )
+    except TargetsRefused as refused:
+        return refused
+    except InputsUnavailable as missing:
+        return TargetsRefused(RefusalReason.NO_INPUTS, str(missing))
+    return _allocation_parts(found)
+
+
+def _allocation_parts(found: LiveAllocation) -> dict[str, object]:
+    result = found.day
+    decision = result.last_decision.decision
+    return {
+        "close_day": found.close_day.isoformat(),
+        "target": _weights(_floored(result.target)),
+        "tranches": [
+            {
+                "portfolio": name,
+                "choice_day": choice.isoformat(),
+                "chooses_today": chooses,
+                **_weights(target),
+            }
+            for name in sorted(result.tranches)
+            for choice, (target, chooses) in zip(found.choice_days[name], result.tranches[name], strict=True)
+        ],
+        "predictions": _predictions(found.predictions),
+        "allocation": {
+            "roll_start": found.roll_start.isoformat(),
+            "first_decision_day": result.first_decision_day.isoformat(),
+            "retrain_days": found.retrain_days,
+            "rebalances_today": result.decided,
+            "last_rebalance_day": result.last_decision.day.isoformat(),
+            "weights": {name: _plain(value) for name, value in sorted(result.weights.items())},
+            "cash": _plain(result.cash_weight),
+            "policy_weights": {name: _plain(value) for name, value in sorted(decision.weights.items())},
+            "policy_cash": _plain(decision.cash),
+            "settings": {name: dict(values) for name, values in sorted(result.settings.items())},
+            "backtest_trades": result.trades,
+            "trial_count": found.trial_count,
+            "missing_inputs": list(found.missing_inputs),
+        },
+    }
+
+
+def _floored(target: TargetWeights) -> TargetWeights:
+    """비중의 10⁻¹²보다 작은 자리를 버리고 남은 것을 원화 현금에 둔다(make_live_targets와 같은 자리)."""
+    weights = {
+        item: weight.quantize(_STEP, rounding=ROUND_FLOOR) for item, weight in target.weights.items()
+    }
+    weights = {item: weight for item, weight in weights.items() if weight > 0}
+    return TargetWeights(
+        as_of=target.as_of,
+        weights=weights,
+        cash={Currency.KRW: 1 - sum(weights.values(), Decimal(0))},
     )
 
 
@@ -365,17 +603,19 @@ def _live_parts(targets: LiveTargets) -> dict[str, object]:
             }
             for item in targets.tranches
         ],
-        "predictions": {
-            "prediction_name": targets.predictions.prediction_name,
-            "days": {
-                choice.isoformat(): [
-                    {**_instrument(item), "prediction": value}
-                    for item, value in sorted(
-                        targets.predictions.on(choice).items(), key=lambda pair: pair[0].symbol
-                    )
-                ]
-                for choice in targets.predictions.days
-            },
+        "predictions": _predictions(targets.predictions),
+    }
+
+
+def _predictions(table: PredictionTable) -> dict[str, object]:
+    return {
+        "prediction_name": table.prediction_name,
+        "days": {
+            choice.isoformat(): [
+                {**_instrument(item), "prediction": value}
+                for item, value in sorted(table.on(choice).items(), key=lambda pair: pair[0].symbol)
+            ]
+            for choice in table.days
         },
     }
 

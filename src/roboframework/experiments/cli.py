@@ -6,8 +6,9 @@
 import argparse
 import functools
 import json
+import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -49,6 +50,7 @@ from .screening import (
 )
 from .runner import ExperimentRunner
 from .summary import summarize_agreement
+from .live_allocation import DEFAULT_RETRAIN_DAYS, DEFAULT_ROLL_START
 from .targets import TargetsBook, TargetsRefused, make_daily_targets
 
 
@@ -83,7 +85,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         if options.command == "homework":
             return _homework(options, settings, journal, screenings)
         if options.command == "targets":
-            return _targets(options, settings, journal)
+            return _targets(options, settings, journal, allocations)
         if options.command == "ranking":
             _print(_ranking(journal, settings, screenings))
             return 0
@@ -274,13 +276,17 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     )
     commands.add_parser("ranking", parents=[common], help="rank this quarter's experiments")
     targets = commands.add_parser(
-        "targets", parents=[common], help="make the target weights to trade on one day"
+        "targets", parents=[common, allocation], help="make the target weights to trade on one day"
     )
     targets.add_argument("--date", type=date.fromisoformat, required=True)
     targets.add_argument("--data-dir", type=Path, required=True)
     targets.add_argument("--attempt", type=int)
     targets.add_argument("--close", type=date.fromisoformat)
     targets.add_argument("--targets-dir", type=Path)
+    targets.add_argument("--allocation", type=int)
+    targets.add_argument("--roll-start", type=date.fromisoformat)
+    targets.add_argument("--retrain-days", type=int, default=DEFAULT_RETRAIN_DAYS)
+    targets.add_argument("--models-dir", type=Path)
     return parser.parse_args(arguments)
 
 
@@ -289,11 +295,30 @@ _STALE_EXIT = 3
 _NO_TARGETS_EXIT = 4
 
 
+# 목표 명령이 읽는 환경 변수. 명령줄 인자가 있으면 인자가 먼저다.
+# @doc: knowledge/semantic/design/Experiments.md#6-명령줄
+ALLOCATION_TRIAL_VARIABLE = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
+# @doc: knowledge/semantic/design/Experiments.md#6-명령줄
+ROLL_START_VARIABLE = "ROBOFRAMEWORK_ALLOCATION_START"
+# @doc: knowledge/semantic/design/Experiments.md#6-명령줄
+MODELS_DIR_VARIABLE = "ROBOFRAMEWORK_TARGETS_MODELS_DIR"
+
+
 def _targets(
-    options: argparse.Namespace, settings: ResearchSettings, journal: ExperimentJournal
+    options: argparse.Namespace,
+    settings: ResearchSettings,
+    journal: ExperimentJournal,
+    allocations: ExperimentJournal,
 ) -> int:
     book = TargetsBook(options.targets_dir or options.journal_dir.parent / "targets")
     try:
+        allocation = options.allocation
+        if allocation is None:
+            allocation = _environment(ALLOCATION_TRIAL_VARIABLE, int)
+        roll_start = options.roll_start or _environment(ROLL_START_VARIABLE, date.fromisoformat)
+        models_dir = options.models_dir or _environment(MODELS_DIR_VARIABLE, Path)
+        if options.retrain_days < 1:
+            raise ValueError(f"--retrain-days must be a positive integer, got {options.retrain_days}")
         document = make_daily_targets(
             journal=journal,
             settings=settings,
@@ -303,13 +328,31 @@ def _targets(
             index_days=functools.partial(_kospi_days, options.data_dir),
             number=options.attempt,
             close=options.close,
+            allocations=allocations,
+            allocation=allocation,
+            roll_start=roll_start or DEFAULT_ROLL_START,
+            retrain_days=options.retrain_days,
+            models_dir=models_dir,
         )
     except TargetsRefused as refused:
         print(f"error: {refused}", file=sys.stderr)
         _print({"targets": None, "reason": refused.reason.value, "message": str(refused)})
         return _STALE_EXIT if refused.reason.is_stale else _NO_TARGETS_EXIT
+    except ValueError as error:
+        return _fail(error)
     _print(document)
     return 0
+
+
+def _environment[T](name: str, convert: Callable[[str], T]) -> T | None:
+    """비었으면 None. 값이 틀리면 변수 이름을 담은 ValueError."""
+    text = os.environ.get(name, "").strip()
+    if not text:
+        return None
+    try:
+        return convert(text)
+    except ValueError as error:
+        raise ValueError(f"{name}={text!r} is not valid: {error}") from None
 
 
 def _stored_quotes(data_dir: Path, close_day: date) -> StoredDailyMarketData:

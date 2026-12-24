@@ -293,6 +293,13 @@ class ExperimentJournal:
         """끝나지 않은 시도의 폴더. 시도가 더 적을 파일(학습의 진행 등)을 둔다. 아니면 ValueError."""
         return self._unfinished_folder(number)
 
+    def finished_folder(self, number: int) -> Path:
+        """끝난 시도의 폴더. 시도가 남긴 파일(학습한 정책 등)을 읽을 때 쓴다. 끝나지 않았으면 ValueError."""
+        folder = self._folder(number)
+        if not (folder / _RESULT).exists():
+            raise ValueError(f"attempt {number} is not finished")
+        return folder
+
     def ranking(self, settings_id: str, quarter: str) -> Ranking:
         """시장 영향을 뺀 성과가 좋은 순서. 기준은 조건이 다른 것까지 모든 시도를 센다."""
         scored = [

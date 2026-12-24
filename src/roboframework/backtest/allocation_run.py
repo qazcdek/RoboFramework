@@ -208,6 +208,128 @@ def run_allocation(
     return engine.result(lines, keep_history=keep_history)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AllocationDay:
+    """결정하는 날 장 마감의 상태에서 낸 다음 거래일의 계좌 목표와, 그것을 낸 비중과 결정.
+
+    @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
+    """
+
+    day: date
+    target: TargetWeights
+    portfolio_targets: Mapping[str, TargetWeights]
+    tranches: Mapping[str, tuple[tuple[TargetWeights, bool], ...]]
+    weights: Mapping[str, Decimal]
+    cash_weight: Decimal
+    decided: bool
+    last_decision: DecisionRecord
+    first_decision_day: date
+    settings: Mapping[str, Mapping[str, str | float]]
+    trades: bool
+    lines: tuple[AccountLine, ...]
+    decisions: tuple[DecisionRecord, ...]
+
+
+def decide_allocation_day(
+    *,
+    data: PastMarketData,
+    portfolios: Sequence[PortfolioSpec],
+    rule: AllocationRule,
+    start: date,
+    end: date,
+    initial_cash: Decimal,
+    cost_model: CostModel,
+    costs: TradeCosts | None = None,
+    skip_threshold: Decimal = Decimal("0.005"),
+    annualization: int = 252,
+    rebalance_days: int = DEFAULT_REBALANCE_DAYS,
+    settings_days: int = DEFAULT_SETTINGS_DAYS,
+    risk_aversion: float = DEFAULT_RISK_AVERSION,
+    benchmark: Mapping[date, float] | None = None,
+    market_index: str | None = DEFAULT_MARKET_INDEX,
+    fill: FillModel = OPEN_FILL,
+) -> AllocationDay:
+    """run_allocation과 같이 end까지 굴리고, end 장 마감에 정해 다음 거래일의 계좌 목표를 낸다.
+
+    end 뒤의 시세는 읽지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
+    """
+    engine = _make_engine(
+        data=PastMarketData(data, end),
+        portfolios=portfolios,
+        rule=rule,
+        start=start,
+        end=end,
+        initial_cash=initial_cash,
+        cost_model=cost_model,
+        costs=costs,
+        skip_threshold=skip_threshold,
+        annualization=annualization,
+        rebalance_days=rebalance_days,
+        settings_days=settings_days,
+        risk_aversion=risk_aversion,
+        benchmark=benchmark,
+        keep_snapshots=False,
+        market_index=market_index,
+        fill=fill,
+    )
+    if engine.days[-1] != end:
+        raise ValueError(f"{end} is not a trading day of the market data")
+    position = len(engine.days) - 1
+    lines = engine.run_days(0, position)
+    past = PastMarketData(engine.data, end)
+    decided = position % engine.rebalance_days == 0
+    if decided:
+        inputs = engine._inputs(position, past)
+        decision = engine.rule.decide(inputs)
+        engine.decisions.append(DecisionRecord(day=end, inputs=inputs, decision=decision))
+        engine._apply(decision, position)
+    targets: dict[str, _Target] = {}
+    portfolio_targets: dict[str, TargetWeights] = {}
+    tranches: dict[str, tuple[tuple[TargetWeights, bool], ...]] = {}
+    for name, runs in engine.runs.items():
+        # 다음 거래일에 run_allocation이 할 결정과 같다. 굴리기는 여기서 끝나므로 전략의 상태가 바뀌어도 된다.
+        decisions = [run.decide(past) for run in runs]
+        weights, kept, trades = _portfolio_target(runs, decisions)
+        targets[name] = _Target(weights=weights, kept=kept, trades=trades, cost=Decimal(0), equity=_equity(runs))
+        portfolio_targets[name] = _combine({name: targets[name]}, {name: Decimal(1)}, past.as_of).target
+        tranches[name] = tuple(
+            (
+                _held(run, past) if decision is None else decision.target,
+                decision is not None,
+            )
+            for run, decision in zip(runs, decisions, strict=True)
+        )
+    return AllocationDay(
+        day=end,
+        target=_combine(targets, engine.weights, past.as_of).target,
+        portfolio_targets=MappingProxyType(portfolio_targets),
+        tranches=MappingProxyType(tranches),
+        weights=MappingProxyType(dict(engine.weights)),
+        cash_weight=1 - sum(engine.weights.values(), Decimal(0)),
+        decided=decided,
+        last_decision=engine.decisions[-1],
+        first_decision_day=engine.days[0],
+        settings=MappingProxyType({name: dict(values) for name, values in engine.settings.items()}),
+        trades=decided or any(item.trades for item in targets.values()),
+        lines=tuple(lines),
+        decisions=tuple(engine.decisions),
+    )
+
+
+def _held(run: _Run, past: PastMarketData) -> TargetWeights:
+    """오늘 고르지 않는 몫의 지금 보유 비중."""
+    weights = {
+        item: weight.quantize(_WEIGHT_UNIT, rounding=ROUND_FLOOR)
+        for item, weight in run._portfolio.weights().items()
+    }
+    weights = {item: weight for item, weight in weights.items() if weight > 0}
+    return TargetWeights(
+        as_of=past.as_of, weights=weights, cash={Currency.KRW: 1 - sum(weights.values(), Decimal(0))}
+    )
+
+
 def _make_engine(
     *,
     data: PastMarketData,

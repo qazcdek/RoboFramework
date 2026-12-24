@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
 """
 
+import hashlib
 import os
 import tempfile
 from bisect import bisect_left
@@ -21,6 +22,7 @@ from roboframework.models import (
     TargetWeights,
     TopEqualWeightPolicy,
     compute_experiment_future_returns,
+    experiment_to_json,
     load_experiment_model,
     measure_slope,
     save_experiment_model,
@@ -318,6 +320,63 @@ def make_live_targets(
         tranches=tuple(tranches),
         target=_average(past, [item.target for item in tranches]),
     )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ForwardPredictions:
+    """홀드아웃 뒤의 날마다 워크포워드로 낸 예측과, 날마다 그 예측을 낸 모델의 학습 마지막 날.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+
+    predictions: PredictionTable
+    model_days: Mapping[date, date]
+
+
+def predict_forward(
+    *,
+    data: DailyMarketData,
+    experiment: Experiment,
+    first: date,
+    last: date,
+    retrain_days: int = 20,
+    models_dir: str | os.PathLike[str] | None = None,
+) -> ForwardPredictions:
+    """first부터 last까지 날마다, 그날보다 정답까지의 날 이상 앞에서 끝난 학습으로 예측한다.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+    if not isinstance(experiment, Experiment):
+        raise TypeError(f"experiment must be Experiment, got {type(experiment).__name__}")
+    if isinstance(retrain_days, bool) or not isinstance(retrain_days, int) or retrain_days < 1:
+        raise ValueError(f"retrain_days must be a positive integer, got {retrain_days!r}")
+    past = PastMarketData(data, last)
+    trading_days = past.trading_days()
+    start = bisect_left(trading_days, first)
+    if start == len(trading_days):
+        raise ValueError(f"no trading day from {first} to {last}")
+    needed = experiment.training_days + experiment.window - 1
+    if start - experiment.answer_days + 1 < needed:
+        raise ValueError(
+            f"the first model before {trading_days[start]} needs {needed} trading days of training"
+        )
+    predicted: dict[date, PredictedDay] = {}
+    model_days: dict[date, date] = {}
+    # 실험 ID는 씨앗을 빼므로, 모델 폴더는 씨앗까지 든 실험 파일의 내용으로 나눈다.
+    key = hashlib.sha256(experiment_to_json(experiment).encode("utf-8")).hexdigest()[:16]
+    with tempfile.TemporaryDirectory(prefix="roboframework-models-") as directory:
+        for block in range(start, len(trading_days), retrain_days):
+            # 구간의 첫날보다 A일 앞에서 끝난 학습이라, 구간의 모든 날이 배우지 않은 날이다.
+            end = block - experiment.answer_days
+            training = (trading_days[end - experiment.training_days + 1], trading_days[end])
+            name = f"{key}-{training[0].isoformat()}-{training[1].isoformat()}"
+            folder = Path(models_dir if models_dir is not None else directory) / name
+            if not folder.is_dir():
+                save_experiment_model(_fit(past, experiment, *training, _LIVE_VERSION), folder)
+            days = list(trading_days[block : block + retrain_days])
+            predicted |= predict_days(load_experiment_model(folder), past, days)
+            model_days.update(dict.fromkeys(days, training[1]))
+    return ForwardPredictions(predictions=_to_table(experiment, predicted), model_days=model_days)
 
 
 def _average(past: PastMarketData, targets: Sequence[TargetWeights]) -> TargetWeights:

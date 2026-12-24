@@ -105,20 +105,20 @@ def test_first_day_with_buys_only(tmp_path: Path) -> None:
         "- 삼성전자(005930) 매수 100주 7,200,000원\n"
         "- 에코프로비엠(247540) 매수 10주 1,500,000원"
     )
-    summary = summary_message(loaded, names, nth=1, total=3, expires_at=EXPIRES)
+    summary = summary_message(loaded, names, nth=1, total=3, expires_at=EXPIRES, tag="[모의매매]")
     lines = summary.splitlines()
-    assert lines[0] == "[매매] 2026-12-24 오늘 주문을 승인할까? (승인 1/3번째 날)"
+    assert lines[0] == "[모의매매] 2026-12-24 오늘 주문을 승인할까요? (승인 1/3번째 날)"
     assert lines[1] == "답할 수 있는 마지막 시각: 09:00"
+    assert lines[2] == "앞서 보낸 주문 목록 메시지: 1개"
     assert "매수 2종목 8,700,000원 / 매도 0종목 0원" in lines
     assert "주문 뒤 현금(어림): 1,500,000원 (평가금액 10,000,000원의 15.0%)" in lines
     assert "- 모델이 정한 현금 10.0%: 1,000,000원" in lines
     assert "- 못 사서 남은 돈: 0원" in lines
     assert "- 그 밖(막힌 주문, 주 단위 나머지, 수수료·세금 등): 500,000원" in lines
     assert "못 사는 종목: 없음" in lines
-    assert "1. 삼성전자(005930) 매수 7,200,000원" in lines
-    assert "위험 관리: 2건 중 2건 통과, 0건 막힘" in lines
+    assert "1. 삼성전자(005930) 매수 7,200,000원 (평가금액의 72.0%)" in lines
     assert "경고:" not in lines
-    assert lines[-2:] == ["기준가 2026-12-23 종가, 모델 시도 33", RULE_NOTE]
+    assert lines[-4:] == ["기준가 2026-12-23 종가, 모델 시도 33", RULE_NOTE, "", "위험 관리: 2건 중 2건 통과, 0건 막힘"]
 
 
 def test_day_with_sells_lists_sells_first(tmp_path: Path) -> None:
@@ -214,6 +214,48 @@ def test_unfilled_reasons_and_missing_attempt(tmp_path: Path) -> None:
     assert "기준가 2026-12-23 종가, 모델 시도 알 수 없음" in summary
 
 
+def test_big_orders_show_share_and_quantity_change(tmp_path: Path) -> None:
+    """큰 주문마다 평가금액에 대한 비중을, 이미 든 종목이면 주문 전후 수량을 적는다(목록에도).
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    buy = {**order("005930", "buy", "2", "72000"), "held_before": "5"}
+    sell = {**order("000660", "sell", "3", "175000"), "held_before": "3"}
+    loaded = read_preview(_written(tmp_path, preview([buy, sell])), DAY)
+
+    summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES)
+    assert "1. 000660 매도 525,000원 (평가금액의 5.3%) (3주 → 0주)" in summary
+    assert "2. 005930 매수 144,000원 (평가금액의 1.4%) (5주 → 7주)" in summary
+    (listing,) = order_list_messages(loaded, {})
+    assert "- 005930 매수 2주 144,000원 (5주 → 7주)" in listing
+
+
+def test_many_blocked_orders_keep_the_warnings(tmp_path: Path) -> None:
+    """막힌 주문이 수십 건이어도 경고·기준가·방법 줄이 남고 막힌 주문은 다섯 건 뒤 외 n건으로 줄인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    blocked = [order(f"{n:06d}", "buy", "1", "1000", approved=False, reasons=("max_order_value",)) for n in range(60)]
+    loaded = read_preview(_written(tmp_path, preview(blocked)), DAY)
+
+    summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES, listed=2)
+    assert len(summary) <= MESSAGE_LIMIT
+    assert "- 위험 관리가 막은 주문 60건은 승인해도 나가지 않는다." in summary
+    assert "기준가 2026-12-23 종가, 모델 시도 33" in summary and RULE_NOTE in summary
+    assert "앞서 보낸 주문 목록 메시지: 2개" in summary
+    assert summary.endswith("- 000004 매수: max_order_value\n- 외 55건")
+
+
+def test_too_long_summary_is_refused_not_cut(tmp_path: Path) -> None:
+    """줄여도 한도를 넘는 요약은 자르지 않고 PreviewError다(승인 요청을 보내지 않는다).
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    loaded = read_preview(_written(tmp_path, preview([order("005930", "buy", "1", "1000")])), DAY)
+    with pytest.raises(PreviewError, match="길이 한도"):
+        summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES, method="목표: " + "가" * 4000)
+
+
 def test_long_order_list_is_split_under_the_telegram_limit(tmp_path: Path) -> None:
     """텔레그램 한도를 넘는 긴 목록은 줄 단위로 나눠 차례를 붙이고, 모든 주문이 한 번씩 나온다.
 
@@ -273,13 +315,17 @@ def test_target_method_reads_the_optional_allocation(tmp_path: Path) -> None:
     target.write_text(json.dumps({"format": "roboframework.targets", "target": {}}))
     assert target_method(target) == RULE_NOTE
 
-    allocation = {"number": 3, "rule": "grpo", "portfolios": {"top": "0.6", "low_volatility": "0.3"}, "cash_weight": "0.1"}
+    # Experiments.md 5.6.1의 allocation 키(trial, weights, cash)
+    allocation = {
+        "trial": 3, "rule": "grpo", "fold": 3, "fingerprint": "abc",
+        "weights": {"top": "0.6", "low_volatility": "0.3"}, "cash": "0.1",
+        "policy_weights": {"top": "0.5"}, "policy_cash": "0.5",
+    }
     target.write_text(json.dumps({"target": {}, "allocation": allocation}))
     assert target_method(target) == "목표: 강화학습 운용 시도 3번으로 정했다(top 60.0%, low_volatility 30.0%, 현금 10.0%)."
 
-    listed = {"number": 4, "portfolios": [{"name": "top", "weight": "1"}]}
-    target.write_text(json.dumps({"allocation": listed}))
-    assert target_method(target) == "목표: 강화학습 운용 시도 4번으로 정했다(top 100.0%)."
+    target.write_text(json.dumps({"allocation": {"trial": 4, "weights": "odd"}}))
+    assert target_method(target) == "목표: 강화학습 운용 시도 4번으로 정했다."
 
     target.write_text("{")
     with pytest.raises(PreviewError, match="목표 파일"):

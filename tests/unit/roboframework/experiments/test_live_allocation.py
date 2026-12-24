@@ -1,0 +1,340 @@
+"""그날 목표를 3층 운용 정책으로 정하기: 정책 고르기, 거부, 합, 다시 계산, 결정 시점, 정책 바꾸기, 명령.
+
+@doc: knowledge/semantic/design/Experiments.md#8-테스트
+"""
+
+import functools
+import importlib.util
+import json
+import shutil
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from roboframework.backtest import PastMarketData, ResearchSettings, StoredDailyMarketData, run_allocation, run_benchmark
+from roboframework.experiments import AllocationSetting, AllocationTrial, ExperimentJournal, PortfolioChoice, Proposal
+from roboframework.experiments.cli import _stored_quotes, main
+from roboframework.experiments.live_allocation import (
+    PolicyUnusable,
+    allocation_parts,
+    load_policy,
+    policy_fingerprint,
+)
+from roboframework.experiments.runner import make_allocation_specs
+from roboframework.experiments.targets import (
+    RefusalReason,
+    TargetsBook,
+    TargetsRefused,
+    choose_policy,
+    make_daily_targets,
+)
+
+pytestmark = pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
+
+DAYS = [date(2024, 1, 2) + timedelta(days=offset) for offset in range(280)]
+STARTED = datetime(2024, 8, 15, 3, tzinfo=UTC)
+ROLL = date(2024, 8, 1)
+HOLDOUT_END = date(2024, 7, 31)
+PORTFOLIOS = {
+    "top": PortfolioChoice(strategy="cost_aware_top_equal", parameters={"slots": 3}),
+    "low_volatility": PortfolioChoice(strategy="low_volatility", parameters={"slots": 3}),
+    "market_wide": PortfolioChoice(strategy="market_wide"),
+}
+# 굴리기의 첫 결정은 8월 5일(첫날 8월 1일 + 예측 기간 5일 - 1)이고 5일마다 정한다.
+REBALANCE_ORDER = date(2024, 8, 31)
+BETWEEN_ORDER = date(2024, 9, 2)
+
+
+def _setting(hidden: int = 8, seed: int | None = None) -> AllocationSetting:
+    return AllocationSetting(rule="grpo", portfolios=PORTFOLIOS, values={"hidden": str(hidden)}, seed=seed)
+
+
+@dataclass
+class World:
+    """시도 기록, 운용 시도 기록, 목표 폴더와 그날 목표를 만드는 함수.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+
+    journal: ExperimentJournal
+    allocations: ExperimentJournal
+    settings: ResearchSettings
+    data_dir: Path
+    folder: Path
+    attempt: int
+
+    def trial(self, setting: AllocationSetting, *, policy_seed: int = 0, policy_hidden: int | None = None) -> int:
+        """정책을 학습한 것처럼 저장한 성공한 GRPO 운용 시도를 적는다."""
+        from roboframework.models.allocation_policy import AllocationPolicy, GrpoSettings
+
+        source = self.journal.read(self.attempt)
+        trial = AllocationTrial(number=self.attempt, experiment_id=source.experiment_id, setting=setting)
+        number = self.allocations.begin(
+            Proposal(experiment=trial, reason="test", proposed_by="test"), self.settings, STARTED
+        )
+        grpo = setting.grpo_settings()
+        if policy_hidden is not None:
+            grpo = GrpoSettings(hidden=policy_hidden)
+        place = self.allocations.work_folder(number) / "folds" / "2" / "policy"
+        place.mkdir(parents=True)
+        for name, content in AllocationPolicy(grpo, seed=policy_seed).to_files().items():
+            (place / name).write_bytes(content)
+        self.allocations.finish(
+            number,
+            finished_at=STARTED,
+            seconds=1.0,
+            result={
+                "comparison": None, "whole": None, "folds": [],
+                "allocation": {"rule": setting.rule, "folds": [{"number": 1}, {"number": 2}]},
+            },
+        )
+        return number
+
+    def make(self, day: date, allocation: int | None, *, book: str = "targets", **changes: object) -> dict:
+        arguments = {
+            "journal": self.journal,
+            "settings": self.settings,
+            "book": TargetsBook(self.folder / book),
+            "day": day,
+            "load_data": functools.partial(_stored_quotes, self.data_dir),
+            "index_days": lambda _: DAYS,
+            "clock": lambda: STARTED,
+        }
+        if allocation is not None:
+            arguments |= {
+                "allocations": self.allocations,
+                "allocation": allocation,
+                "roll_start": ROLL,
+                "retrain_days": 10,
+                "models_dir": self.folder / "models",
+            }
+        return make_daily_targets(**(arguments | changes))
+
+
+@pytest.fixture
+def world(tmp_path: Path, settings: ResearchSettings, experiment: Callable, data_dir: Path) -> World:
+    """순위 1위의 예측 시도 하나와 빈 운용 시도 기록.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    journal = ExperimentJournal(tmp_path / "journal")
+    number = journal.begin(Proposal(experiment=experiment(), reason="test", proposed_by="test"), settings, STARTED)
+    journal.finish(
+        number,
+        finished_at=STARTED,
+        seconds=1.0,
+        result={
+            "comparison": {"adjusted_sharpe": 0.5},
+            "folds": [],
+            "split": {"holdout_end": HOLDOUT_END.isoformat()},
+        },
+    )
+    return World(
+        journal=journal,
+        allocations=ExperimentJournal(tmp_path / "allocations"),
+        settings=settings,
+        data_dir=data_dir,
+        folder=tmp_path,
+        attempt=number,
+    )
+
+
+def _total(part: dict) -> Decimal:
+    return sum((Decimal(item["weight"]) for item in part["weights"]), Decimal(0)) + Decimal(part["cash"])
+
+
+class TestChoosePolicy:
+    """choose_policy와 정책 읽기: 마지막 구간의 정책과 지문, 없거나 깨지거나 다른 정책의 거부.
+
+    @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
+    """
+
+    def test_the_last_fold_and_its_fingerprint(self, world: World) -> None:
+        number = world.trial(_setting())
+        chosen = choose_policy(world.allocations, number)
+        assert (chosen.trial, chosen.fold, chosen.setting) == (number, 2, _setting())
+        assert set(chosen.files) == {"policy.json", "weights.safetensors"}
+        assert chosen.fingerprint == policy_fingerprint(chosen.files)
+        assert chosen.learned_on == {
+            "attempt": world.attempt,
+            "experiment_id": world.journal.read(world.attempt).experiment_id,
+            "settings_id": world.settings.id,
+        }
+        assert load_policy(chosen.files, chosen.setting).name == "grpo"
+        changed = dict(chosen.files) | {"policy.json": chosen.files["policy.json"] + b" "}
+        assert policy_fingerprint(changed) != chosen.fingerprint
+
+    def test_missing_or_unusable_policies_are_refused(self, world: World) -> None:
+        def refused(number: int) -> RefusalReason:
+            with pytest.raises(TargetsRefused) as caught:
+                choose_policy(world.allocations, number)
+            return caught.value.reason
+
+        assert refused(1) is RefusalReason.NO_POLICY
+        plain = AllocationSetting(rule="equal_weight", portfolios=PORTFOLIOS)
+        trial = AllocationTrial(number=world.attempt, experiment_id="0" * 64, setting=plain)
+        simple = world.allocations.begin(Proposal(experiment=trial, reason="t", proposed_by="t"), world.settings, STARTED)
+        world.allocations.finish(simple, finished_at=STARTED, seconds=1.0, result={"comparison": None, "folds": [], "allocation": {"folds": []}})
+        assert refused(simple) is RefusalReason.NO_POLICY
+        failed = world.allocations.begin(
+            Proposal(experiment=AllocationTrial(number=world.attempt, experiment_id="0" * 64, setting=_setting()),
+                     reason="t", proposed_by="t"),
+            world.settings, STARTED,
+        )  # fmt: skip
+        world.allocations.finish(failed, finished_at=STARTED, seconds=1.0, error="ValueError: x")
+        assert refused(failed) is RefusalReason.NO_POLICY
+        missing = world.trial(_setting())
+        (world.allocations.finished_folder(missing) / "folds" / "2" / "policy" / "weights.safetensors").unlink()
+        assert refused(missing) is RefusalReason.NO_POLICY
+        good = choose_policy(world.allocations, world.trial(_setting()))
+        with pytest.raises(PolicyUnusable, match="cannot be read"):
+            load_policy(dict(good.files) | {"weights.safetensors": b"broken"}, good.setting)
+        other = choose_policy(world.allocations, world.trial(_setting(), policy_hidden=4))
+        with pytest.raises(PolicyUnusable, match="other settings"):
+            load_policy(other.files, other.setting)
+
+    def test_a_broken_policy_refuses_the_targets(self, world: World) -> None:
+        number = world.trial(_setting())
+        (world.allocations.finished_folder(number) / "folds" / "2" / "policy" / "weights.safetensors").write_bytes(b"x")
+        with pytest.raises(TargetsRefused) as caught:
+            world.make(BETWEEN_ORDER, number)
+        assert caught.value.reason is RefusalReason.NO_POLICY
+        assert not (world.folder / "targets").exists()
+
+
+class TestTargetsFromPolicy:
+    """make_daily_targets에 운용 시도 번호를 주면 그 정책으로 포트폴리오의 비중과 현금을 정한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
+    """
+
+    def test_the_file_sums_to_one_and_is_the_same_when_made_again(self, world: World) -> None:
+        number = world.trial(_setting())
+        document = world.make(BETWEEN_ORDER, number)
+        assert (document["format"], document["format_version"]) == ("roboframework.daily-targets", 1)
+        assert document["close_day"] == "2024-09-01" and document["attempt"] == world.attempt
+        assert _total(document["target"]) == 1
+        assert all(Decimal(item["weight"]) > 0 for item in document["target"]["weights"])
+        found = document["allocation"]
+        assert (found["trial"], found["rule"], found["fold"]) == (number, "grpo", 2)
+        assert found["fingerprint"] == choose_policy(world.allocations, number).fingerprint
+        assert found["learned_on"]["attempt"] == world.attempt
+        assert found["roll_start"] == "2024-08-01" and found["first_decision_day"] == "2024-08-05"
+        assert found["rebalances_today"] is False and found["last_rebalance_day"] == "2024-08-30"
+        assert set(found["weights"]) == set(PORTFOLIOS) == set(found["policy_weights"])
+        assert sum(Decimal(value) for value in found["weights"].values()) + Decimal(found["cash"]) == 1
+        assert sum(Decimal(value) for value in found["policy_weights"].values()) + Decimal(found["policy_cash"]) == 1
+        assert found["trial_count"] == 1 and isinstance(found["missing_inputs"], list)
+        assert not any(key in json.dumps(found) for key in ("equity", "reward", "return"))
+        # 몫이 둘(5일 예측, 적어도 2몫이면 5몫)이고 포트폴리오마다 적는다.
+        assert {item["portfolio"] for item in document["tranches"]} == set(PORTFOLIOS)
+        assert all(_total(item) == 1 for item in document["tranches"])
+        assert sorted(document["predictions"]["days"]) == [f"2024-08-{day}" for day in range(28, 32)] + ["2024-09-01"]
+        # 같은 날 다시 부르면 파일을 그대로 돌려주고, 파일을 치우고 다시 만들어도 같다.
+        assert world.make(BETWEEN_ORDER, number) == document
+        assert world.make(BETWEEN_ORDER, number, book="again") == document
+        shutil.rmtree(world.folder / "models")
+        assert world.make(BETWEEN_ORDER, number, book="fresh") == document
+        with pytest.raises(ValueError, match="allocation attempt"):
+            world.make(BETWEEN_ORDER, number + 1)
+
+    def test_a_rebalance_day_uses_the_policy_of_that_day(self, world: World) -> None:
+        number = world.trial(_setting())
+        document = world.make(REBALANCE_ORDER, number)
+        found = document["allocation"]
+        assert document["close_day"] == "2024-08-30"
+        assert found["rebalances_today"] is True and found["last_rebalance_day"] == "2024-08-30"
+        assert found["weights"] == found["policy_weights"] and found["cash"] == found["policy_cash"]
+        assert found["backtest_trades"] is True
+        between = world.make(BETWEEN_ORDER, number)["allocation"]
+        # 사이의 날에는 정책의 결정이 그대로이고 비중만 움직인다.
+        assert between["policy_weights"] == found["policy_weights"]
+
+    def test_another_policy_is_used_when_swapped(self, world: World) -> None:
+        first = world.make(REBALANCE_ORDER, world.trial(_setting(), policy_seed=1))
+        second = world.make(REBALANCE_ORDER, world.trial(_setting(), policy_seed=2), book="swapped")
+        assert first["allocation"]["fingerprint"] != second["allocation"]["fingerprint"]
+        assert first["allocation"]["policy_weights"] != second["allocation"]["policy_weights"]
+
+    def test_inputs_that_cannot_be_made_are_refused(self, world: World) -> None:
+        number = world.trial(_setting())
+        with pytest.raises(TargetsRefused) as inside:
+            world.make(BETWEEN_ORDER, number, roll_start=HOLDOUT_END)
+        assert inside.value.reason is RefusalReason.NO_INPUTS
+        with pytest.raises(TargetsRefused) as early:
+            world.make(date(2024, 8, 5), number)
+        assert early.value.reason is RefusalReason.NO_INPUTS
+        assert not (world.folder / "targets").exists()
+
+    def test_without_a_number_the_targets_are_as_before(self, world: World) -> None:
+        world.trial(_setting())
+        plain = world.make(BETWEEN_ORDER, None)
+        with_journal = world.make(BETWEEN_ORDER, None, book="journal", allocations=world.allocations)
+        assert plain == with_journal and "allocation" not in plain
+        assert len(plain["tranches"]) == 5 and "portfolio" not in plain["tranches"][0]
+
+
+def test_the_decision_is_the_one_of_run_allocation(world: World, settings: ResearchSettings, experiment: Callable) -> None:
+    """allocation_parts의 굴리기와 결정이 같은 명세로 다음 날까지 굴린 run_allocation의 것과 같다.
+
+    @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
+    """
+    chosen = choose_policy(world.allocations, world.trial(_setting()))
+    close = date(2024, 8, 30)
+    data = StoredDailyMarketData(world.data_dir, end=close + timedelta(days=1))
+    made = experiment()
+    found = allocation_parts(
+        data=data, close_day=close, experiment=made, experiment_id=made.id, settings=settings,
+        setting=chosen.setting, rule=load_policy(chosen.files, chosen.setting), roll_start=ROLL,
+        retrain_days=10, trial_count=1,
+    )  # fmt: skip
+    from roboframework.backtest import predict_forward
+
+    forward = predict_forward(data=data, experiment=made, first=ROLL, last=close, retrain_days=10)
+    specs = make_allocation_specs(
+        chosen.setting, predictions=forward.predictions, horizon_days=5, research=settings,
+        is_calibrated=False, experiment_id=made.id, trial_count=1, model_days=dict(forward.model_days), answer_days=5,
+    )  # fmt: skip
+    start = date(2024, 8, 6)
+    later = run_allocation(
+        data=PastMarketData(data, close + timedelta(days=1)), portfolios=specs,
+        rule=load_policy(chosen.files, chosen.setting), start=start, end=close + timedelta(days=1),
+        initial_cash=settings.initial_cash, cost_model=settings.cost_model, costs=settings.trade_costs,
+        skip_threshold=settings.skip_threshold, rebalance_days=5, settings_days=20, risk_aversion=2.0,
+        benchmark=run_benchmark(PastMarketData(data, close), start, close), keep_history=False,
+    )  # fmt: skip
+    assert found.day.lines == later.lines[:-1]
+    assert [item.decision for item in found.day.decisions] == [item.decision for item in later.decisions]
+    assert found.day.decided and later.decisions[-1].day == close
+
+
+def test_command_and_environment(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """targets 명령은 --allocation이나 ROBOFRAMEWORK_ALLOCATION_TRIAL로 운용 정책을 쓴다.
+
+    @doc: knowledge/semantic/design/Experiments.md#6-명령줄
+    """
+    number = world.trial(_setting())
+    path = world.folder / "settings.json"
+    path.write_text(world.settings.to_json(), encoding="utf-8")
+    base = [
+        "targets", "--journal-dir", str(world.folder / "journal"), "--settings", str(path),
+        "--data-dir", str(world.data_dir), "--close", "2024-09-01", "--roll-start", ROLL.isoformat(),
+        "--retrain-days", "10",
+    ]  # fmt: skip
+    # KOSPI 종가의 날은 저장소에서 읽는다(시험 시세는 날마다 있다).
+    assert main([*base, "--date", "2024-09-02", "--targets-dir", str(world.folder / "one"), "--allocation", str(number)]) == 0
+    monkeypatch.setenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", str(number))
+    monkeypatch.setenv("ROBOFRAMEWORK_TARGETS_MODELS_DIR", str(world.folder / "models"))
+    assert main([*base, "--date", "2024-09-02", "--targets-dir", str(world.folder / "two")]) == 0
+    one = json.loads((world.folder / "one" / "2024-09-02.json").read_text(encoding="utf-8"))
+    two = json.loads((world.folder / "two" / "2024-09-02.json").read_text(encoding="utf-8"))
+    assert one["allocation"] == two["allocation"] and one["target"] == two["target"]
+    assert (world.folder / "models").is_dir()
+    monkeypatch.setenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", "x")
+    assert main([*base, "--date", "2024-09-02", "--targets-dir", str(world.folder / "three")]) == 2
+    monkeypatch.setenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", "99")
+    assert main([*base, "--date", "2024-09-02", "--targets-dir", str(world.folder / "four")]) == 4
