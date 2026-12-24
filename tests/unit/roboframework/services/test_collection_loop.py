@@ -27,6 +27,7 @@ MASTER = CollectionJob.MASTER_FILES
 ETF = CollectionJob.ETF_COMPONENTS
 DAILY = CollectionJob.DAILY_BARS
 MINUTE = CollectionJob.MINUTE_BARS
+EVENING = CollectionJob.DAILY_RAW_KIS
 
 
 def kst(day: int, hour: int, minute: int = 0) -> datetime:
@@ -134,6 +135,7 @@ def test_each_job_runs_once_per_slot(tmp_path: Path) -> None:
     state = CollectionState(tmp_path)
     state.put(DAILY, JobState(completed_slot=kst(17, 13)))
     state.put(MINUTE, JobState(completed_slot=kst(17, 20, 30)))
+    state.put(EVENING, JobState(completed_slot=kst(17, 20, 30)))
 
     world.run(kst(21, 23))
 
@@ -141,6 +143,7 @@ def test_each_job_runs_once_per_slot(tmp_path: Path) -> None:
     assert world.times(ETF) == world.times(MASTER)
     assert world.times(DAILY) == [kst(18, 13), kst(21, 13)]
     assert world.times(MINUTE) == [kst(18, 20, 30), kst(21, 20, 30)]
+    assert world.times(EVENING) == world.times(MINUTE)
 
 
 def test_missed_slots_run_at_start_in_priority_order(tmp_path: Path) -> None:
@@ -152,7 +155,7 @@ def test_missed_slots_run_at_start_in_priority_order(tmp_path: Path) -> None:
 
     world.run(kst(19, 16))
 
-    assert world.calls == [(job, kst(19, 15)) for job in (MASTER, ETF, DAILY, MINUTE)]
+    assert world.calls == [(job, kst(19, 15)) for job in (MASTER, ETF, DAILY, EVENING, MINUTE)]
 
 
 def test_restart_does_not_repeat_finished_slots(tmp_path: Path) -> None:
@@ -246,7 +249,7 @@ def test_failure_does_not_stop_other_jobs(
 
     world.run(kst(14, 22))
 
-    assert [job for job, _ in world.calls] == [MASTER, ETF, DAILY, MINUTE]
+    assert [job for job, _ in world.calls] == [MASTER, ETF, DAILY, EVENING, MINUTE]
     assert type(error).__name__ in (CollectionState(tmp_path).job(MASTER).problem or "")
     files = [path.read_text() for path in tmp_path.rglob("*.json")]
     assert files and not any("secret-text" in text for text in [*files, caplog.text])

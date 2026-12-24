@@ -71,6 +71,8 @@ STAGE_LABELS = {
         "daily_adjusted": "일봉 수정주가",
         "interest_rate": "CD 91일 금리",
     },
+    # 지수·수정주가·금리 단계의 멈춤은 일봉과 같은 이름이라 일봉에 나온다.
+    CollectionJob.DAILY_RAW_KIS: {"daily_raw_kis": "저녁 원주가"},
     CollectionJob.MINUTE_BARS: {
         MEMBERS_STAGE: "코스피200·코스닥150 종목 목록",
         "minute_bars": "1분봉",
@@ -195,8 +197,43 @@ def build_jobs(
             closes = IndexCloseStore(data_dir).read(_MARKET, "KOSPI", end - _LATE_PERIOD, end)
             return _late_text(day.isoformat() for day in result.raw.empty if day in closes)
 
+        def collect_evening_bars() -> str | None:
+            collector = DailyBarCollector(
+                raw_source=portal, kis_source=kis, data_dir=data_dir, **common
+            )
+            return collect_evening(collector)
+
         jobs[CollectionJob.DAILY_BARS] = collect_daily_bars
+        jobs[CollectionJob.DAILY_RAW_KIS] = collect_evening_bars
     return {job: jobs[job] for job in settings.jobs}
+
+
+def collect_evening(collector: DailyBarCollector) -> str | None:
+    """저녁 일봉: 임시 원주가, 지수 종가, 수정주가, 금리를 차례로 받는다.
+
+    임시 원주가가 멈추면 뒤를 하지 않는다. 원주가 없이 그날의 지수 종가만 쓰면 두 날이 어긋난다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    collector.collect_provisional_raw()
+    first_stop: CollectionStopped | None = None
+    steps = (
+        collector.collect_index_closes,
+        collector.collect_kospi200_closes,
+        collector.collect_adjusted,
+        collector.collect_interest_rates,
+    )
+    for step in steps:
+        try:
+            step()
+        except CollectionStopped as stop:
+            first_stop = first_stop or stop
+            # 공급원 전체가 막혔으면 뒤의 단계도 같은 오류를 낸다.
+            if stop.record.kind in _WAIT_LONG_KINDS:
+                break
+    if first_stop is not None:
+        raise first_stop
+    return None
 
 
 class _SameDayFiles:

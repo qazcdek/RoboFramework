@@ -1,0 +1,498 @@
+"""매매 서비스: 거래일 아침에 목표 서비스가 만든 목표를 받아, 처음 며칠은 승인을 받고, 모의투자 계좌로 하루 한 회 주문한다.
+
+목표는 목표 서비스의 결과 파일로 받고, 주문은 주문 명령을 새 프로세스로 부르기만 한다. 알림과 확인 요청은 텔레그램 폴더에 둔다.
+
+@doc: knowledge/semantic/design/Deploy.md#13-매매-서비스
+"""
+
+import json
+import logging
+import os
+import tempfile
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+
+from roboframework.market import Market, require_aware
+from roboframework.services.commands import CommandResult, RunModule
+from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
+from roboframework.services.runner import LOGGER_NAME
+from roboframework.services.targets import TARGETS_DIR_ENV, existing_path, read_result
+from roboframework.services.telegram_folder import TELEGRAM_DIR_ENV, TelegramFolder
+
+_LOG = logging.getLogger(LOGGER_NAME)
+_KST = Market.KR.timezone
+
+TRADING_DIR_ENV = "ROBOFRAMEWORK_TRADING_DIR"
+RISK_SETTINGS_ENV = "ROBOFRAMEWORK_RISK_SETTINGS"
+APPROVAL_DAYS_ENV = "ROBOFRAMEWORK_APPROVAL_DAYS"
+DEFAULT_APPROVAL_DAYS = 3
+
+TARGETS_TIME = time(7, 30)
+CONFIRM_TIME = time(8, 0)
+# 승인 만료는 개장 시각(보통 09:00), 주문은 개장 1분 뒤다. 늦게 여는 날은 휴장일 파일이 개장 시각을 준다.
+ORDER_DELAY = timedelta(minutes=1)
+# 개장 뒤 이만큼 지나면 그날은 더 하지 않는다. 장중에 늦게 낸 주문이 아침의 목표와 멀어지지 않게 한다.
+DEADLINE_AFTER_OPEN = timedelta(minutes=30)
+ORDER_TIMEOUT = 600.0
+CHECK_INTERVAL = timedelta(seconds=30)
+# 확인 요청의 글 한도(텔레그램 4,096자에서 만료 줄과 머리말을 뺀 것).
+_PREVIEW_LIMIT = 3500
+_DRY_RUN_OK = (0, 3)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TradingServiceSettings:
+    """매매 서비스의 설정.
+
+    @doc: knowledge/semantic/design/Deploy.md#131-설정
+    """
+
+    trading_dir: Path
+    targets_dir: Path
+    risk_settings: Path
+    telegram_dir: Path
+    holidays_file: Path
+    approval_days: int = DEFAULT_APPROVAL_DAYS
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> "TradingServiceSettings":
+        """환경 변수에서 읽는다. 틀리면 변수 이름을 담은 ValueError다.
+
+        @doc: knowledge/semantic/design/Deploy.md#131-설정
+        """
+        return cls(
+            trading_dir=existing_path(environ, TRADING_DIR_ENV, folder=True),
+            targets_dir=existing_path(environ, TARGETS_DIR_ENV, folder=True),
+            risk_settings=existing_path(environ, RISK_SETTINGS_ENV, folder=False),
+            telegram_dir=existing_path(environ, TELEGRAM_DIR_ENV, folder=True),
+            holidays_file=existing_path(environ, HOLIDAYS_ENV, folder=False),
+            approval_days=_approval_days(environ),
+        )
+
+
+def _approval_days(environ: Mapping[str, str]) -> int:
+    raw = environ.get(APPROVAL_DAYS_ENV, "").strip()
+    if not raw:
+        return DEFAULT_APPROVAL_DAYS
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        raise ValueError(f"{APPROVAL_DAYS_ENV}={raw!r} must be a whole number of days, 0 or more")
+    return value
+
+
+class TradingStateError(Exception):
+    """상태 파일이 깨졌다. 덮어쓰지 않고 그날은 멈춘다.
+
+    @doc: knowledge/semantic/design/Deploy.md#134-상태-파일
+    """
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TradingDayState:
+    """거래일 하루의 진행. 단계마다 상태 파일에 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#134-상태-파일
+    """
+
+    day: date
+    targets: dict[str, Any] | None = None
+    approval_needed: bool | None = None
+    confirmation: dict[str, Any] | None = None
+    approval: str | None = None
+    order: dict[str, Any] | None = None
+    notices: tuple[str, ...] = field(default=())
+
+    @property
+    def request_id(self) -> str:
+        return f"trade-{self.day.isoformat()}"
+
+    @property
+    def is_over(self) -> bool:
+        """그날 할 일이 더 없는지."""
+        stopped = (self.targets or {}).get("status") == "failed"
+        stopped = stopped or (self.confirmation or {}).get("status") == "failed"
+        return stopped or (self.order or {}).get("status") in ("done", "skipped")
+
+    def to_json(self) -> str:
+        data = asdict(self)
+        data["day"] = self.day.isoformat()
+        data["notices"] = list(self.notices)
+        return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+    @classmethod
+    def from_json(cls, text: str) -> "TradingDayState":
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("state must be an object")
+        for name in ("targets", "confirmation", "order"):
+            if data.get(name) is not None and not isinstance(data[name], dict):
+                raise ValueError(f"{name} must be an object")
+        if data.get("approval") not in (None, "approved", "rejected", "expired"):
+            raise ValueError("approval is unknown")
+        needed = data.get("approval_needed")
+        if needed is not None and not isinstance(needed, bool):
+            raise ValueError("approval_needed must be a boolean")
+        notices = data.get("notices", [])
+        if not isinstance(notices, list) or not all(isinstance(item, str) for item in notices):
+            raise ValueError("notices must be a list of names")
+        return cls(
+            day=date.fromisoformat(data["day"]),
+            targets=data.get("targets"),
+            approval_needed=needed,
+            confirmation=data.get("confirmation"),
+            approval=data.get("approval"),
+            order=data.get("order"),
+            notices=tuple(notices),
+        )
+
+
+class TradingDays:
+    """`<계좌 폴더>/service/days/<날짜>.json`의 상태 파일들.
+
+    @doc: knowledge/semantic/design/Deploy.md#134-상태-파일
+    """
+
+    def __init__(self, trading_dir: Path) -> None:
+        self._folder = Path(trading_dir) / "service" / "days"
+
+    def path(self, day: date) -> Path:
+        return self._folder / f"{day.isoformat()}.json"
+
+    def read(self, day: date) -> TradingDayState:
+        """그날 상태. 없으면 빈 상태이고, 깨졌으면 TradingStateError다."""
+        path = self.path(day)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return TradingDayState(day=day)
+        except (OSError, UnicodeDecodeError) as error:
+            raise TradingStateError(f"cannot read {path}: {type(error).__name__}") from None
+        try:
+            state = TradingDayState.from_json(text)
+        except (ValueError, KeyError, TypeError) as error:
+            raise TradingStateError(f"{path} is broken: {error}") from None
+        if state.day != day:
+            raise TradingStateError(f"{path} is for {state.day}")
+        return state
+
+    def write(self, state: TradingDayState) -> None:
+        path = self.path(state.day)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".day-")
+        try:
+            os.chmod(temporary, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                stream.write(state.to_json())
+            os.replace(temporary, path)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+
+    def approved_before(self, day: date) -> int:
+        """day 앞의 날 가운데 승인한 날의 수. 깨진 파일은 세지 않는다.
+
+        @doc: knowledge/semantic/design/Deploy.md#135-승인과-알림
+        """
+        count = 0
+        try:
+            names = sorted(os.listdir(self._folder))
+        except FileNotFoundError:
+            return 0
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            try:
+                past = date.fromisoformat(name.removesuffix(".json"))
+                if past < day and self.read(past).approval == "approved":
+                    count += 1
+            except (ValueError, TradingStateError):
+                _LOG.warning("trading state %s is unreadable and not counted", name)
+        return count
+
+
+class TradingLoop:
+    """거래일마다 목표, 확인 요청, 주문을 차례로 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#133-하루의-차례
+    """
+
+    def __init__(
+        self,
+        settings: TradingServiceSettings,
+        run_module: RunModule,
+        stop: threading.Event,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._settings = settings
+        self._run_module = run_module
+        self._stop = stop
+        self._clock = clock if clock is not None else lambda: datetime.now(UTC)
+        self._calendar = MarketCalendar(settings.holidays_file)
+        self._days = TradingDays(settings.trading_dir)
+        self._folder = TelegramFolder(settings.telegram_dir)
+        # 상태 파일에 적을 수 없을 때 같은 알림을 되풀이하지 않으려고 기억한다.
+        self._told: set[tuple[date, str]] = set()
+        # 그날의 만료, 주문, 마감 시각. tick이 휴장일 파일의 개장 시각으로 정한다.
+        self._expires_at = self._order_at = self._deadline = datetime.min.replace(tzinfo=UTC)
+
+    def run(self) -> None:
+        """종료할 때까지 돈다."""
+        while not self._stop.is_set():
+            self.tick()
+            self._stop.wait(CHECK_INTERVAL.total_seconds())
+
+    def tick(self) -> None:
+        """지금 할 때가 된 단계를 한다."""
+        local = self._local()
+        day = local.date()
+        if local.time() < TARGETS_TIME:
+            return
+        try:
+            if not self._calendar.is_trading_day(day):
+                return
+            opening = datetime.combine(day, self._calendar.open_time(day), _KST)
+        except MarketCalendarError as error:
+            self._tell_once(day, "calendar", f"[매매] {day} 휴장일을 알 수 없어 오늘은 주문하지 않는다: {error}")
+            return
+        try:
+            state = self._days.read(day)
+        except TradingStateError as error:
+            self._tell_once(day, "state", f"[매매] {day} 상태 파일이 깨져 오늘은 멈춘다: {error}")
+            return
+        if state.is_over:
+            return
+        self._expires_at = opening
+        self._order_at = opening + ORDER_DELAY
+        self._deadline = opening + DEADLINE_AFTER_OPEN
+        if state.targets is None:
+            state = self._read_targets(state)
+            if state.is_over:
+                return
+        if local >= self._deadline and not _order_started(state):
+            if state.targets is None:
+                self._post(
+                    f"[매매] {day} 목표가 개장 30분 뒤까지 오지 않아 오늘은 주문하지 않는다. "
+                    "목표 서비스를 본다."
+                )
+                detail = "not arrived"
+                self._days.write(replace(state, targets={"status": "failed", "detail": detail}))
+            elif "late" not in state.notices:
+                self._post(f"[매매] {day} 늦게 켜져 오늘은 하지 않았다.")
+                self._days.write(replace(state, notices=(*state.notices, "late")))
+            return
+        if state.targets is None:
+            return
+        if state.approval_needed and state.confirmation is None:
+            if self._local().time() < CONFIRM_TIME:
+                return
+            state = self._confirm(state)
+            if state.is_over:
+                return
+        if self._now() >= self._order_at:
+            self._order(state)
+
+    # ---- 단계 ----
+
+    def _read_targets(self, state: TradingDayState) -> TradingDayState:
+        """목표 서비스의 결과 파일을 본다. 아직 없으면 state를 그대로 돌려준다."""
+        day = state.day
+        settings = self._settings
+        result = read_result(settings.targets_dir, day)
+        if result is None:
+            return state
+        now = self._now().isoformat()
+        name = result.get("file")
+        if result["status"] == "done" and not _is_plain_file_name(name):
+            result = {"status": "failed", "detail": f"결과 파일의 목표 파일 이름 {name!r}이 파일 이름이 아님"}
+        path = settings.targets_dir / str(result.get("file", ""))
+        if result["status"] == "done" and path.is_file():
+            approved = self._days.approved_before(day)
+            state = replace(
+                state,
+                targets={"status": "done", "path": str(path), "at": now},
+                approval_needed=approved < settings.approval_days,
+            )
+            self._days.write(state)
+            _LOG.info("targets of %s are %s", day, path)
+            return state
+        detail = result["detail"] if result["status"] == "failed" else f"목표 파일 {path}이 없음"
+        self._post(f"[매매] {day} 목표를 만들지 못해 오늘은 주문하지 않는다: {detail}")
+        state = replace(state, targets={"status": "failed", "detail": detail, "at": now})
+        self._days.write(state)
+        _LOG.error("targets of %s failed: %s", day, detail)
+        return state
+
+    def _confirm(self, state: TradingDayState) -> TradingDayState:
+        day = state.day
+        expires_at = self._expires_at
+        if self._now() >= expires_at:
+            state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
+            self._days.write(state)
+            return state
+        path = state.targets["path"] if state.targets else ""
+        result = self._run_module(
+            "roboframework.trading",
+            ["run", "--targets", path, "--dry-run"],
+            self._seconds_until_deadline(),
+            True,
+        )
+        if self._stop.is_set() and result.code is None:
+            return state
+        if result.code not in _DRY_RUN_OK:
+            detail = _command_failure(result)
+            self._post(f"[매매] {day} 주문 미리 보기가 실패해 오늘은 주문하지 않는다: {detail}")
+            state = replace(state, confirmation={"status": "failed", "detail": detail})
+            self._days.write(state)
+            return state
+        nth = self._days.approved_before(day) + 1
+        header = f"[매매] {day} 오늘 주문을 승인할까? (승인 {nth}/{self._settings.approval_days}번째 날)"
+        text = f"{header}\n\n{_preview(result.stdout)}"
+        if self._now() >= expires_at:
+            state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
+        else:
+            self._folder.post_confirmation(state.request_id, text, expires_at=expires_at)
+            state = replace(
+                state,
+                confirmation={
+                    "request_id": state.request_id,
+                    "sent_at": self._now().isoformat(),
+                    "expires_at": expires_at.isoformat(),
+                },
+            )
+        self._days.write(state)
+        return state
+
+    def _order(self, state: TradingDayState) -> None:
+        day = state.day
+        if state.approval_needed and state.approval is None:
+            state = replace(state, approval=self._approval(state))
+            self._days.write(state)
+        if state.approval_needed and state.approval != "approved":
+            why = "거절" if state.approval == "rejected" else "만료"
+            self._post(f"[매매] {day} 승인이 없어({why}) 오늘은 주문하지 않았다.")
+            self._days.write(replace(state, order={"status": "skipped", "detail": state.approval}))
+            return
+        started = self._now()
+        state = replace(state, order={"status": "started", "at": started.isoformat()})
+        self._days.write(state)
+        path = state.targets["path"] if state.targets else ""
+        _LOG.info("running the order round of %s", day)
+        result = self._run_module(
+            "roboframework.trading", ["run", "--targets", path], ORDER_TIMEOUT, False
+        )
+        self._post(self._result_text(day, result, started))
+        self._days.write(
+            replace(
+                state,
+                order={"status": "done", "exit_code": result.code, "at": self._now().isoformat()},
+            )
+        )
+        _LOG.info("order round of %s ended with exit code %s", day, result.code)
+
+    def _approval(self, state: TradingDayState) -> str:
+        if not state.confirmation or "request_id" not in state.confirmation:
+            return "expired"
+        answer = self._folder.read_answer(state.request_id)
+        if answer is None or answer.expired:
+            return "expired"
+        return "approved" if answer.decision == "approved" else "rejected"
+
+    def _result_text(self, day: date, result: CommandResult, started: datetime) -> str:
+        record = _read_result(self._settings.trading_dir / "last_result.json", started)
+        code = result.code if result.code is not None else "없음(시간 초과)"
+        if record is None:
+            reason = result.last_error_line or "결과 파일이 없음"
+            return f"[매매] {day} 주문 결과: 끝나지 못함 (종료 코드 {code})\n{reason}"
+        lines = [f"[매매] {day} 주문 결과: {record.get('status')} (종료 코드 {code})"]
+        if record.get("message"):
+            lines.append(f"메시지: {record['message']}")
+        for order in record.get("orders") or []:
+            lines.append(
+                f"주문 {order.get('symbol')} {order.get('side')} {order.get('quantity')}: "
+                f"{order.get('status')}"
+            )
+        for decision in record.get("decisions") or []:
+            if not decision.get("approved", True):
+                reasons = ", ".join(decision.get("reasons") or [])
+                lines.append(
+                    f"거부 {decision.get('symbol')} {decision.get('side')} "
+                    f"{decision.get('quantity')}: {reasons}"
+                )
+        for issue in record.get("issues") or []:
+            lines.append(f"문제 {issue.get('kind')} {issue.get('symbol') or '-'}: {issue.get('detail')}")
+        if result.code not in (0, 3) and result.last_error_line:
+            lines.append(result.last_error_line)
+        return "\n".join(lines)
+
+    # ---- 도움 ----
+
+    def _post(self, text: str) -> None:
+        try:
+            self._folder.post_text(text)
+        except OSError as error:
+            _LOG.error("cannot leave a notice in the telegram folder: %s", type(error).__name__)
+        _LOG.info("notice: %s", text.splitlines()[0])
+
+    def _tell_once(self, day: date, key: str, text: str) -> None:
+        if (day, key) in self._told:
+            return
+        self._told.add((day, key))
+        self._post(text)
+
+    def _now(self) -> datetime:
+        return require_aware(self._clock(), "clock()")
+
+    def _local(self) -> datetime:
+        return self._now().astimezone(_KST)
+
+    def _seconds_until_deadline(self) -> float:
+        return (self._deadline - self._now()).total_seconds()
+
+
+def _is_plain_file_name(name: object) -> bool:
+    """경로 구분자나 `..` 없는 파일 이름인지. 결과 파일이 목표 폴더 밖을 가리키지 못하게 한다."""
+    return (
+        isinstance(name, str)
+        and name not in ("", ".")
+        and ".." not in name
+        and "/" not in name
+        and "\\" not in name
+        and "\0" not in name
+    )
+
+
+def _order_started(state: TradingDayState) -> bool:
+    return (state.order or {}).get("status") == "started"
+
+
+def _command_failure(result: CommandResult) -> str:
+    if result.code is None:
+        return "시간 안에 끝나지 않음"
+    return f"종료 코드 {result.code}" + (f", {result.last_error_line}" if result.last_error_line else "")
+
+
+def _preview(text: str) -> str:
+    text = text.strip() or "(미리 보기 출력 없음)"
+    if len(text) <= _PREVIEW_LIMIT:
+        return text
+    return text[:_PREVIEW_LIMIT].rstrip() + "\n… (길어서 뒤를 잘랐다)"
+
+
+def _read_result(path: Path, started: datetime) -> dict[str, Any] | None:
+    """이번 회차가 쓴 결과 파일. 아니면 None이다."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        at = datetime.fromisoformat(record["at"])
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return None
+    if at.utcoffset() is None or at < started:
+        return None
+    return record if isinstance(record, dict) else None

@@ -22,8 +22,11 @@ DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 COMPOSE_FILE = DEPLOY / "compose.yaml"
 COLLECTION_FILE = DEPLOY / "compose.collection.yaml"
 COLLECTION_SECRETS_FILE = DEPLOY / "compose.collection.secrets.yaml"
+COLLECTION_TELEGRAM_FILE = DEPLOY / "compose.collection.telegram.yaml"
 EXPERIMENTS_FILE = DEPLOY / "compose.experiments.yaml"
 HOMEWORK_FILE = DEPLOY / "compose.homework.yaml"
+TRADING_FILE = DEPLOY / "compose.trading.yaml"
+TRADING_SECRETS_FILE = DEPLOY / "compose.trading.secrets.yaml"
 SERVICES = ("training", "inference")
 NON_ROOT_USER = "10001:10001"
 HEARTBEAT_INTERVAL = "1"
@@ -200,7 +203,7 @@ def test_collection_config_uses_the_small_image_without_gpu(tmp_path: Path) -> N
 
 
 def test_collection_secrets_overlay_mounts_the_store_read_only(tmp_path: Path) -> None:
-    """4.1.1절: 덧붙임 구성은 열쇠 파일과 저장 파일을 읽기 전용으로 붙이고, 경로 변수로 바꿀 수 있다.
+    """4.1.1절: 덧붙임 구성은 열쇠 파일과 수집용 저장 파일을 읽기 전용으로 붙이고, 경로 변수로 바꿀 수 있다.
 
     덧붙임 없이는 키가 없어도 구성이 해석된다(키 저장소나 서비스가 키를 정한다).
 
@@ -222,7 +225,7 @@ def test_collection_secrets_overlay_mounts_the_store_read_only(tmp_path: Path) -
             True,
         ),
         SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]: (
-            str(home / ".local/share/roboframework/secrets.json"),
+            str(home / ".local/share/roboframework/secrets-collection.json"),
             True,
         ),
     }
@@ -230,14 +233,32 @@ def test_collection_secrets_overlay_mounts_the_store_read_only(tmp_path: Path) -
 
     moved = {
         "ROBOFRAMEWORK_SECRETS_KEY_FILE": str(tmp_path / "elsewhere" / "k.key"),
-        "ROBOFRAMEWORK_SECRETS_FILE": str(tmp_path / "elsewhere" / "s.json"),
+        "ROBOFRAMEWORK_COLLECTION_SECRETS_FILE": str(tmp_path / "elsewhere" / "s.json"),
+        # 기존 저장소의 변수는 수집 컨테이너에 붙일 파일을 바꾸지 않는다.
+        "ROBOFRAMEWORK_SECRETS_FILE": str(tmp_path / "elsewhere" / "all.json"),
     }
     service = compose_config(COLLECTION_FILE, {**env, **moved}, COLLECTION_SECRETS_FILE)
     sources = {target: source for target, (source, _) in _volumes(service["collection"]).items()}
     assert sources[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_KEY_FILE"]] == moved[
         "ROBOFRAMEWORK_SECRETS_KEY_FILE"
     ]
-    assert sources[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]] == moved["ROBOFRAMEWORK_SECRETS_FILE"]
+    assert sources[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]] == moved["ROBOFRAMEWORK_COLLECTION_SECRETS_FILE"]
+
+
+def test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot(tmp_path: Path) -> None:
+    """8.7절: 덧붙임 구성은 텔레그램 폴더를 쓰기로 붙이고 한도를 넘긴다. 없으면 텔레그램 폴더가 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = dict(_folders(tmp_path))
+    plain = compose_config(COLLECTION_FILE, env)["collection"]
+    assert "ROBOFRAMEWORK_TELEGRAM_DIR" not in plain["environment"]
+    (tmp_path / "telegram").mkdir()
+    env["ROBOFRAMEWORK_TELEGRAM_DIR"] = str(tmp_path / "telegram")
+    service = compose_config(COLLECTION_FILE, env, COLLECTION_TELEGRAM_FILE)["collection"]
+    assert service["environment"]["ROBOFRAMEWORK_TELEGRAM_DIR"] == "/telegram"
+    assert service["environment"]["ROBOFRAMEWORK_DISK_ALERT_GB"] == "30"
+    assert _volumes(service)["/telegram"] == (str(tmp_path / "telegram"), False)
 
 
 def test_experiments_config_mounts_data_read_only_and_journal_writable(tmp_path: Path) -> None:
@@ -453,3 +474,88 @@ def test_killed_service_process_is_restarted(compose_project: ComposeProject) ->
     assert inference_after["RestartCount"] == inference_before["RestartCount"]
     assert inference_after["State"]["StartedAt"] == inference_before["State"]["StartedAt"]
     assert _is_healthy(inference_after)
+
+
+def test_trading_config_connects_the_account_risk_and_telegram_folders(tmp_path: Path) -> None:
+    """13.6절: 목표는 GPU 이미지로 GPU 없이 목표 폴더에만 쓰고 위험 관리·계좌·텔레그램·키가 없다. 매매와 봇은 수집 이미지다.
+    위험 관리 설정은 읽기 전용이고 긴급 정지 폴더는 봇만 쓴다. 키 저장소는 덧붙임 구성으로 서비스마다 다른 저장 파일을 붙인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {k: v for k, v in _folders(tmp_path).items() if not k.startswith("KIS_")}
+    for name in ("targets", "trading", "risk", "telegram"):
+        (tmp_path / name).mkdir()
+        env[f"ROBOFRAMEWORK_{name.upper()}_DIR"] = str(tmp_path / name)
+    (tmp_path / "risk" / "risk.toml").write_text("")
+    for name, file in (("RESEARCH_SETTINGS", "research.json"), ("MARKET_HOLIDAYS", "holidays.json")):
+        (tmp_path / file).write_text("{}")
+        env[f"ROBOFRAMEWORK_{name}"] = str(tmp_path / file)
+    env |= {"TELEGRAM_CHAT_ID": "1", "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""}
+    env["ROBOFRAMEWORK_COLLECTION_USER"] = _host_user()
+
+    services = compose_config(TRADING_FILE, env)
+    assert set(services) == {"targets", "trading", "telegram"}
+    targets, trading, telegram = services["targets"], services["trading"], services["telegram"]
+    assert targets["image"] == TEST_IMAGES["ROBOFRAMEWORK_GPU_IMAGE"]
+    assert trading["image"] == TEST_IMAGES["ROBOFRAMEWORK_COLLECTION_IMAGE"]
+    assert telegram["image"] == TEST_IMAGES["ROBOFRAMEWORK_COLLECTION_IMAGE"]
+    for service in (targets, trading, telegram):
+        assert service["restart"] == "unless-stopped"
+        assert service["user"] == _host_user()
+        assert service["read_only"] is True
+        assert "deploy" not in service
+        assert all("docker.sock" not in item["source"] for item in service["volumes"])
+    for service in (trading, telegram):
+        assert service["environment"]["ROBOFRAMEWORK_RISK_SETTINGS"] == "/risk/risk.toml"
+        assert SECRET_PATHS.items() <= service["environment"].items()
+    assert targets["command"] == ["run", "targets"]
+    assert trading["command"] == ["run", "trading"]
+    assert telegram["command"] == ["run", "telegram"]
+    assert targets["environment"]["ROBOFRAMEWORK_DEVICE"] == "cpu"
+    assert not any("SECRET" in name or "KIS" in name or "TELEGRAM" in name or "RISK" in name for name in targets["environment"])
+    assert trading["environment"]["ROBOFRAMEWORK_APPROVAL_DAYS"] == "3"
+    assert "TELEGRAM_BOT_TOKEN" not in trading["environment"]
+    assert "KIS_PAPER_APP_KEY" not in telegram["environment"]
+    experiments = env["ROBOFRAMEWORK_EXPERIMENTS_DIR"]
+    assert _volumes(targets) == {
+        "/data": (env["ROBOFRAMEWORK_DATA_DIR"], True),
+        "/research_settings.json": (env["ROBOFRAMEWORK_RESEARCH_SETTINGS"], True),
+        experiments: (experiments, True),
+        "/journal": (env["ROBOFRAMEWORK_JOURNAL_DIR"], True),
+        "/targets": (env["ROBOFRAMEWORK_TARGETS_DIR"], False),
+        "/market_holidays.json": (env["ROBOFRAMEWORK_MARKET_HOLIDAYS"], True),
+    }
+    assert _volumes(trading) == {
+        "/targets": (env["ROBOFRAMEWORK_TARGETS_DIR"], True),
+        "/trading": (env["ROBOFRAMEWORK_TRADING_DIR"], False),
+        "/risk": (env["ROBOFRAMEWORK_RISK_DIR"], True),
+        "/telegram": (env["ROBOFRAMEWORK_TELEGRAM_DIR"], False),
+        "/market_holidays.json": (env["ROBOFRAMEWORK_MARKET_HOLIDAYS"], True),
+    }
+    assert _volumes(telegram) == {
+        "/telegram": (env["ROBOFRAMEWORK_TELEGRAM_DIR"], False),
+        "/trading": (env["ROBOFRAMEWORK_TRADING_DIR"], True),
+        "/risk": (env["ROBOFRAMEWORK_RISK_DIR"], False),
+        "/risk/risk.toml": (str(tmp_path / "risk" / "risk.toml"), True),
+    }
+
+    with_keys = compose_config(TRADING_FILE, env, TRADING_SECRETS_FILE)
+    assert _volumes(with_keys["targets"]) == _volumes(targets)
+    stores = {"trading": "secrets-trading.json", "telegram": "secrets-telegram.json"}
+    for name, store in stores.items():
+        volumes = _volumes(with_keys[name])
+        assert volumes[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_KEY_FILE"]] == (
+            str(tmp_path / "home/.config/roboframework/secrets.key"),
+            True,
+        )
+        assert volumes[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]] == (
+            str(tmp_path / "home/.local/share/roboframework" / store),
+            True,
+        )
+    moved = {
+        "ROBOFRAMEWORK_TRADING_SECRETS_FILE": str(tmp_path / "t.json"),
+        "ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE": str(tmp_path / "b.json"),
+    }
+    moved_keys = compose_config(TRADING_FILE, {**env, **moved}, TRADING_SECRETS_FILE)
+    assert _volumes(moved_keys["trading"])[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]][0] == moved["ROBOFRAMEWORK_TRADING_SECRETS_FILE"]
+    assert _volumes(moved_keys["telegram"])[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]][0] == moved["ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE"]

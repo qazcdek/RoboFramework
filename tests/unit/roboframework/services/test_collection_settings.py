@@ -39,6 +39,7 @@ def test_defaults_leave_minute_bars_off(tmp_path: Path) -> None:
         CollectionJob.MASTER_FILES,
         CollectionJob.ETF_COMPONENTS,
         CollectionJob.DAILY_BARS,
+        CollectionJob.DAILY_RAW_KIS,
     )
     assert settings.kis_call_interval == timedelta(milliseconds=60)
     assert settings.kis_app_key == "app-key-value"

@@ -519,10 +519,14 @@ KEY_NAMES="KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY"
 secret_paths() {
   SECRET_KEY=$(env_value ROBOFRAMEWORK_SECRETS_KEY_FILE)
   SECRET_STORE=$(env_value ROBOFRAMEWORK_SECRETS_FILE)
+  COLLECTION_STORE=$(env_value ROBOFRAMEWORK_COLLECTION_SECRETS_FILE)
   [ -n "$SECRET_KEY" ] || SECRET_KEY=${ROBOFRAMEWORK_SECRETS_KEY_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/roboframework/secrets.key}
   [ -n "$SECRET_STORE" ] || SECRET_STORE=${ROBOFRAMEWORK_SECRETS_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/roboframework/secrets.json}
   case $SECRET_KEY in "~" | "~/"*) SECRET_KEY=$HOME${SECRET_KEY#"~"} ;; esac
+  # 수집 컨테이너에 붙이는 수집용 저장 파일(Deploy.md 4.1.2절).
+  [ -n "$COLLECTION_STORE" ] || COLLECTION_STORE=${ROBOFRAMEWORK_COLLECTION_SECRETS_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/roboframework/secrets-collection.json}
   case $SECRET_STORE in "~" | "~/"*) SECRET_STORE=$HOME${SECRET_STORE#"~"} ;; esac
+  case $COLLECTION_STORE in "~" | "~/"*) COLLECTION_STORE=$HOME${COLLECTION_STORE#"~"} ;; esac
 }
 
 # 저장 파일에 든 이름들. 항목의 이름만 보고 열쇠로 풀지 않으며 값은 읽지 않는다.
@@ -570,9 +574,15 @@ check_secrets() {
   if [ -n "$both" ]; then
     put secrets warning "저장소와 환경 변수 파일에 함께 있음:$both" \
       "엔진이 저장소로 도는 것을 확인한 뒤 $ENV_FILE 에서 이 이름의 줄을 지운다:$both. 이 스크립트는 지우지 않는다."
+  elif [ ! -e "$COLLECTION_STORE" ]; then
+    put secrets warning "저장소 $SECRET_STORE 은 있는데 수집용 저장 파일 $COLLECTION_STORE 이 없음" \
+      "수집을 덧붙임 구성으로 다시 띄우기 전에 (Deploy.md 4.1.2절) 1) 'uv run python -m roboframework.services split-secrets --to $COLLECTION_STORE KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY DART_API_KEY' \
+2) 출력의 copied 줄에 KIS_APP_KEY, KIS_APP_SECRET(일봉을 켰으면 DATA_GO_KR_API_KEY)이 있는지 본다 \
+3) 'docker compose --env-file $ENV_FILE -f deploy/compose.collection.yaml -f deploy/compose.collection.secrets.yaml up --build --detach --wait' \
+4) 실패하면 $ENV_FILE 에 ROBOFRAMEWORK_COLLECTION_SECRETS_FILE=$SECRET_STORE 를 적어 옛 저장소로 되돌리고 같은 명령으로 다시 띄운다."
   else
     put secrets ok "저장소에 있음:${names:- 없음}" \
-      "수집을 컨테이너로 돌리면 -f deploy/compose.collection.secrets.yaml 을 더한다."
+      "수집을 컨테이너로 돌리면 -f deploy/compose.collection.secrets.yaml 을 더한다(수집용 저장 파일 $COLLECTION_STORE)."
   fi
 }
 

@@ -33,6 +33,7 @@ class CollectionJob(StrEnum):
     MASTER_FILES = "master_files"
     ETF_COMPONENTS = "etf_components"
     DAILY_BARS = "daily_bars"
+    DAILY_RAW_KIS = "daily_raw_kis"
     MINUTE_BARS = "minute_bars"
 
 
@@ -40,6 +41,7 @@ DEFAULT_JOBS = (
     CollectionJob.MASTER_FILES,
     CollectionJob.ETF_COMPONENTS,
     CollectionJob.DAILY_BARS,
+    CollectionJob.DAILY_RAW_KIS,
 )
 
 
@@ -66,7 +68,7 @@ class CollectionSettings:
         @doc: knowledge/semantic/design/Deploy.md#81-설정
         """
         jobs = jobs_from_env(environ)
-        needs_portal = CollectionJob.DAILY_BARS in jobs
+        needs_portal = bool({CollectionJob.DAILY_BARS, CollectionJob.DAILY_RAW_KIS} & set(jobs))
         return cls(
             data_dir=data_dir_from_env(environ),
             jobs=jobs,

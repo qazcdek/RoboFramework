@@ -36,6 +36,8 @@ _SAME_DAY_TIMES = {
 }
 _WEEKDAY_TIMES = {
     CollectionJob.DAILY_BARS: time(13),
+    # 장이 끝난 날(20:30, Data.md 9.6)의 시세를 다음 날 장 시작 전에 갖춘다.
+    CollectionJob.DAILY_RAW_KIS: time(20, 30),
     CollectionJob.MINUTE_BARS: time(20, 30),
 }
 
@@ -43,6 +45,7 @@ JOB_LABELS = {
     CollectionJob.MASTER_FILES: "테마·업종 파일",
     CollectionJob.ETF_COMPONENTS: "ETF 구성",
     CollectionJob.DAILY_BARS: "일봉",
+    CollectionJob.DAILY_RAW_KIS: "저녁 일봉",
     CollectionJob.MINUTE_BARS: "1분봉",
 }
 

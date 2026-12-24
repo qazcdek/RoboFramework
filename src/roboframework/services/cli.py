@@ -1,4 +1,4 @@
-"""서비스 실행기의 명령줄: `run <서비스>`, `book homework`, `healthcheck`, `status`, `gpu-check`.
+"""서비스 실행기의 명령줄: `run <서비스>`, `book homework`, `healthcheck`, `status`, `split-secrets`, `gpu-check`.
 
 @doc: knowledge/semantic/design/Deploy.md#6-명령줄
 """
@@ -50,6 +50,8 @@ def main(
         return _book(env, at=args.at, cancel=args.cancel)
     if args.command == "gpu-check":
         return _gpu_check(as_json=args.json)
+    if args.command == "split-secrets":
+        return _split_secrets(env, args.to, args.names)
     return _healthcheck(env)
 
 
@@ -78,6 +80,11 @@ def _build_parser() -> argparse.ArgumentParser:
     which.add_argument("--cancel", metavar="NAME", help="remove the booking of that name")
     commands.add_parser("healthcheck", help="exit 0 if the heartbeat is fresh")
     commands.add_parser("status", help="show what the collection service has collected")
+    split = commands.add_parser(
+        "split-secrets", help="copy only the named keys of the secret store into another store file"
+    )
+    split.add_argument("--to", required=True, help="absolute path of the store file to write")
+    split.add_argument("names", nargs="+", metavar="NAME")
     gpu = commands.add_parser(
         "gpu-check", help="exit 0 if PyTorch and XGBoost both compute on an NVIDIA GPU"
     )
@@ -99,6 +106,12 @@ def _run(role: ServiceRole, environ: Mapping[str, str], stop: threading.Event | 
         return _run_collection(settings, environ, stop)
     if role is ServiceRole.HOMEWORK:
         return _run_homework(settings, environ, stop)
+    if role is ServiceRole.TARGETS:
+        return _run_targets(settings, environ, stop)
+    if role is ServiceRole.TRADING:
+        return _run_trading(settings, environ, stop)
+    if role is ServiceRole.TELEGRAM:
+        return _run_telegram(settings, environ, stop)
     return run_service(role, settings, stop)
 
 
@@ -115,13 +128,19 @@ def _run_collection(
         DataFolderLock,
     )
 
+    from roboframework.services.disk_watch import DiskWatch, disk_alert_from_env
+
     try:
         collection = CollectionSettings.from_env(environ)
+        limit_gb, telegram_dir = disk_alert_from_env(environ)
         with DataFolderLock(collection.data_dir):
             break_point = BreakPoint(stop)
             state = CollectionState(collection.data_dir)
             jobs = build_jobs(collection, break_point, state)
             work: Callable[[], None] = CollectionLoop(jobs, state, break_point).run
+            watch = DiskWatch(collection.data_dir, telegram_dir, limit_gb=limit_gb)
+            # 몇 시간 걸리는 수집 중에도 보도록 따로 돈다. 서비스가 끝나면 함께 끝난다.
+            threading.Thread(target=watch.run, args=(stop,), name="disk-watch", daemon=True).start()
             _logger.info("data folder %s, collecting %s", collection.data_dir, ", ".join(jobs))
             return run_service(ServiceRole.COLLECTION, settings, stop, work=work)
     except ValueError as error:
@@ -161,6 +180,92 @@ def _run_homework(
     except HomeworkInUseError as error:
         _logger.error("%s", error)
         return EXIT_DATA_FOLDER_IN_USE
+
+
+def _run_targets(
+    settings: ServiceSettings, environ: Mapping[str, str], stop: threading.Event
+) -> int:
+    from roboframework.services.commands import ModuleRunner
+    from roboframework.services.targets import TargetsLoop, TargetsServiceSettings
+
+    try:
+        targets = TargetsServiceSettings.from_env(environ)
+    except ValueError as error:
+        _logger.error("invalid settings: %s", error)
+        return EXIT_BAD_SETTINGS
+    loop = TargetsLoop(targets, ModuleRunner(environ, stop), stop, clock=_utc_now)
+    _logger.info("targets folder %s", targets.targets_dir)
+    return run_service(ServiceRole.TARGETS, settings, stop, work=loop.run)
+
+
+def _split_secrets(environ: Mapping[str, str], to: str, names: Sequence[str]) -> int:
+    from pathlib import Path
+
+    from roboframework.secrets import SecretError
+    from roboframework.services.secret_split import split_secrets
+
+    try:
+        split_secrets(environ, Path(to), names)
+    except (SecretError, ValueError, OSError) as error:
+        # 메시지에는 이름과 경로만 있고 값은 없다.
+        text = f"{error.strerror}: {error.filename}" if isinstance(error, OSError) else str(error)
+        print(f"error: {text}", file=sys.stderr)
+        return EXIT_BAD_SETTINGS
+    return 0
+
+
+def _run_trading(
+    settings: ServiceSettings, environ: Mapping[str, str], stop: threading.Event
+) -> int:
+    from roboframework.services.commands import ModuleRunner
+    from roboframework.services.trading import TradingLoop, TradingServiceSettings
+
+    try:
+        trading = TradingServiceSettings.from_env(environ)
+    except ValueError as error:
+        _logger.error("invalid settings: %s", error)
+        return EXIT_BAD_SETTINGS
+    loop = TradingLoop(trading, ModuleRunner(environ, stop), stop, clock=_utc_now)
+    _logger.info(
+        "account folder %s, approvals needed for %d trading days",
+        trading.trading_dir,
+        trading.approval_days,
+    )
+    return run_service(ServiceRole.TRADING, settings, stop, work=loop.run)
+
+
+def _run_telegram(
+    settings: ServiceSettings, environ: Mapping[str, str], stop: threading.Event
+) -> int:
+    from roboframework.notify.telegram import TelegramBot, TelegramError
+    from roboframework.services.commands import ModuleRunner
+    from roboframework.services.telegram_folder import TelegramFolder
+    from roboframework.services.telegram_service import (
+        BotLoop,
+        TelegramInUseError,
+        TelegramLock,
+        TelegramServiceSettings,
+    )
+
+    try:
+        folder = TelegramFolder(TelegramServiceSettings.from_env(environ).telegram_dir)
+        bot = TelegramBot.from_env(state_path=folder.state_file, environ=environ, lookup=_lookup(environ))
+        with TelegramLock(folder):
+            loop = BotLoop(bot, folder, ModuleRunner(environ, stop), stop, clock=_utc_now)
+            _logger.info("telegram folder %s", folder.folder)
+            return run_service(ServiceRole.TELEGRAM, settings, stop, work=loop.run)
+    except (ValueError, OSError, TelegramError) as error:
+        _logger.error("invalid settings: %s", error)
+        return EXIT_BAD_SETTINGS
+    except TelegramInUseError as error:
+        _logger.error("%s", error)
+        return EXIT_DATA_FOLDER_IN_USE
+
+
+def _lookup(environ: Mapping[str, str]) -> Callable[[str], str]:
+    from roboframework.secrets import get_secret
+
+    return lambda name: get_secret(name, environ=environ)
 
 
 def _utc_now() -> datetime:

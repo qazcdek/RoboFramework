@@ -487,6 +487,14 @@ def _store(computer: Computer, values: dict[str, str], folder: Path | None = Non
     return store
 
 
+def _collection_store(store: SecretStore) -> Path:
+    """저장소 옆에 수집용 저장 파일을 만든다(split-secrets로 나눈 뒤의 모습)."""
+    path = store.paths.store_file.with_name("secrets-collection.json")
+    split = SecretStore(SecretPaths(key_file=store.paths.key_file, store_file=path))
+    split.set("KIS_APP_KEY", "split-value")
+    return path
+
+
 def test_without_store_keys_come_from_env_and_moving_is_explained(ubuntu: Computer) -> None:
     """저장소가 없으면 ok이고, import-env로 옮긴 뒤 줄을 지우는 차례를 알린다.
 
@@ -505,7 +513,7 @@ def test_stored_keys_count_as_filled_and_leftover_lines_are_named(ubuntu: Comput
 
     @doc: knowledge/semantic/design/Deploy.md#96-키-저장소로-옮기기
     """
-    _store(ubuntu, SECRETS)
+    _collection_store(_store(ubuntu, SECRETS))
     ubuntu.write_env({**_owner(ubuntu), "ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir)})
 
     found = ubuntu.check()
@@ -572,18 +580,46 @@ def test_store_paths_follow_the_env_file(ubuntu: Computer, tmp_path: Path) -> No
     @doc: knowledge/semantic/design/Deploy.md#96-키-저장소로-옮기기
     """
     store = _store(ubuntu, SECRETS, folder=ubuntu.home / "keys")
+    _collection_store(store)
     ubuntu.write_env(
         {
             **_owner(ubuntu),
             "ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir),
             "ROBOFRAMEWORK_SECRETS_KEY_FILE": str(store.paths.key_file),
             "ROBOFRAMEWORK_SECRETS_FILE": "~/keys/.local/share/roboframework/secrets.json",
+            "ROBOFRAMEWORK_COLLECTION_SECRETS_FILE": "~/keys/.local/share/roboframework/secrets-collection.json",
         }
     )
 
     found = ubuntu.check()
 
     assert (found["status"]["env_file"], found["status"]["secrets"]) == ("ok", "ok")
+
+
+def test_store_without_the_collection_store_explains_the_move(ubuntu: Computer) -> None:
+    """저장소는 있는데 수집용 저장 파일이 없으면 다시 띄우기 전의 차례(나누기, copied 확인, up, 되돌리기)를 경고로 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#96-키-저장소로-옮기기
+    """
+    store = _store(ubuntu, SECRETS)
+    ubuntu.write_env({**_owner(ubuntu), "ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir)})
+
+    found = ubuntu.check()
+
+    secrets = found["checks"]["secrets"]
+    assert secrets["status"] == "warning"
+    collection = store.paths.store_file.with_name("secrets-collection.json")
+    assert str(collection) in secrets["detail"]
+    action = secrets["action"]
+    assert f"split-secrets --to {collection} KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY DART_API_KEY" in action
+    assert "copied" in action and "compose.collection.secrets.yaml up" in action
+    assert f"ROBOFRAMEWORK_COLLECTION_SECRETS_FILE={store.paths.store_file}" in action
+    assert "\n" not in action
+    printed = ubuntu.run().stdout + json.dumps(found)
+    assert not any(secret in printed for secret in SECRETS.values())
+
+    _collection_store(store)
+    assert ubuntu.check()["checks"]["secrets"]["status"] == "ok"
 
 
 # ---- 9.4 데이터 폴더 채우기 ----

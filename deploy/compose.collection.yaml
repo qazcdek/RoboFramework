@@ -33,7 +33,7 @@ services:
     environment:
       ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}
       ROBOFRAMEWORK_DATA_DIR: /data
-      ROBOFRAMEWORK_COLLECT: ${ROBOFRAMEWORK_COLLECT:-master_files,etf_components,daily_bars}
+      ROBOFRAMEWORK_COLLECT: ${ROBOFRAMEWORK_COLLECT:-master_files,etf_components,daily_bars,daily_raw_kis}
       ROBOFRAMEWORK_KIS_CALL_INTERVAL: ${ROBOFRAMEWORK_KIS_CALL_INTERVAL:-0.06}
       # 키는 키 저장소에 있으면 비어도 된다. 저장소에도 여기에도 없으면 서비스가 설정 오류로 끝난다.
       KIS_APP_KEY: ${KIS_APP_KEY:-}

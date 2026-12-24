@@ -47,6 +47,8 @@ def describe_status(data_dir: Path, enabled: Collection[CollectionJob], now: dat
         CollectionJob.MASTER_FILES: lambda: _master_lines(data_dir, state, now),
         CollectionJob.ETF_COMPONENTS: lambda: _etf_lines(data_dir, state, now),
         CollectionJob.DAILY_BARS: lambda: _daily_lines(data_dir, now),
+        # 받은 날은 일봉의 빠진 날에 함께 나온다.
+        CollectionJob.DAILY_RAW_KIS: lambda: [],
         CollectionJob.MINUTE_BARS: lambda: _minute_lines(data_dir, state.members, now),
     }
     lines = [
