@@ -336,12 +336,14 @@ def test_same_engine_ids_are_kept_once(database: Database, rows: dict[str, str])
         "insert into public.trading_accounts (mode, alias, account_suffix) values ('paper', 'a', '12345678');",
         "insert into public.trading_accounts (mode, alias) values ('real', 'b');",
         "insert into public.trading_accounts (mode, alias) values ('paper', '');",
+        "insert into public.trading_accounts (mode, alias) values ('paper', '모의 50123456');",
+        "insert into public.trading_accounts (mode, alias) values ('paper', 'a123456');",
     ],
 )
 def test_account_number_and_values_are_checked(
     database: Database, rows: dict[str, str], sql: str
 ) -> None:
-    """계좌번호는 끝 네 자리까지만, 모드와 별칭은 정한 값만 받는다.
+    """계좌번호는 끝 네 자리까지만, 모드와 별칭은 정한 값만 받고 별칭에 여섯 자리 넘는 숫자는 막는다.
 
     @doc: knowledge/semantic/design/Connectors.md#102-표와-열
     """
@@ -393,3 +395,37 @@ def test_deleting_the_user_removes_their_rows(database: Database, rows: dict[str
     database.run(f"delete from auth.users where id = '{temporary}';")
     left = database.run(f"select count(*) from public.trading_accounts where user_id = '{temporary}';")
     assert left == "0"
+
+
+def test_rows_must_stay_in_one_account(database: Database, rows: dict[str, str]) -> None:
+    """주문은 같은 계좌의 회차에만, 체결은 같은 계좌의 주문에만 붙는다. 다섯 자리 숫자 별칭은 된다.
+
+    @doc: knowledge/semantic/design/Connectors.md#102-표와-열
+    """
+    other = database.as_user(
+        USER_A,
+        "insert into public.trading_accounts (mode, alias) values ('paper', '모의 12345') "
+        "returning id;",
+    )
+    with pytest.raises(PostgresError, match="foreign key"):
+        database.as_user(
+            USER_A,
+            "insert into public.trading_orders (account_id, run_id, client_order_id, market, "
+            "symbol, asset_class, side, quantity, order_type, submitted_at) values "
+            f"('{other}', '{rows['trading_runs']}', 'cross-run-001', 'KR', '005930', 'stock', "
+            "'buy', 1, 'market', now());",
+        )
+    with pytest.raises(PostgresError, match="foreign key"):
+        database.as_user(
+            USER_A,
+            "insert into public.trading_fills (account_id, order_id, fill_key, quantity, price, "
+            f"filled_at) values ('{other}', '{rows['trading_orders']}', 'cross-fill-1', 1, 1, "
+            "now());",
+        )
+    unlinked = database.as_user(
+        USER_A,
+        "insert into public.trading_orders (account_id, client_order_id, market, symbol, "
+        f"asset_class, side, quantity, order_type, submitted_at) values ('{other}', "
+        "'no-run-001', 'KR', '005930', 'stock', 'buy', 1, 'market', now()) returning id;",
+    )
+    assert unlinked

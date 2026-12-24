@@ -982,7 +982,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다. |
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다. |
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다. |
-| [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
+| [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
 | [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 429 다시 보내기, 실패 종류, 시험 명령. 가짜 HTTP만 쓴다. |
 
 ## 8. 텔레그램 봇
@@ -1192,7 +1192,7 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 
 모든 표에 `user_id uuid not null default auth.uid() references auth.users on delete cascade`가 있다. 올리는 쪽은 `user_id`를 보내지 않고 기본값(로그인한 사람)에 맡긴다. 회원을 지우면 그 회원의 행이 모두 지워진다. 기본 키는 `id uuid`(`gen_random_uuid()`), 행을 쓴 시각은 `created_at`(`now()`)이다. 금액·수량은 `numeric`이다(엔진의 `Decimal`을 문자열로 보내 반올림 없이 담는다).
 
-아래 표가 다른 표를 가리킬 때는 `(account_id, user_id)`처럼 `user_id`를 함께 묶은 외래 키를 쓴다. 외래 키 검사는 RLS를 거치지 않으므로, 이렇게 해야 다른 사람의 계좌·회차·주문에 자기 행을 붙이지 못한다.
+아래 표가 다른 표를 가리킬 때는 `user_id`를 함께 묶은 외래 키를 쓴다. 외래 키 검사는 RLS를 거치지 않으므로, 이렇게 해야 다른 사람의 계좌·회차·주문에 자기 행을 붙이지 못한다. 회차와 주문을 가리킬 때는 계좌까지 묶는다: 주문의 회차는 `(run_id, account_id, user_id)`, 체결의 주문은 `(order_id, account_id, user_id)`다. 그래서 같은 사용자라도 다른 계좌의 회차에 주문을, 다른 계좌의 주문에 체결을 붙이지 못한다. 주문의 `run_id`가 비어 있으면 회차 검사는 하지 않는다.
 
 **`trading_accounts`**: 증권사 계좌 하나. 사용자당 여럿.
 
@@ -1200,7 +1200,7 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 | --- | --- | --- | --- |
 | `broker` | `text` | 영문 소문자·숫자·`_` 20자 이하, 기본 `kis` | 증권사 구현 |
 | `mode` | `text` | `paper`, `live` | 계좌 조회의 `mode`([주문 기록 3.2](EngineTrading.md#32-줄-형식)) |
-| `alias` | `text` | 1~40자, 사용자 안에서 겹치지 않음 | 사용자가 정한 이름 |
+| `alias` | `text` | 1~40자, 숫자가 여섯 자리 넘게 이어지지 않음, 사용자 안에서 겹치지 않음 | 사용자가 정한 이름. 긴 숫자를 막는 것은 계좌번호 원문이 별칭으로 들어가지 않게 하기 위해서다(S43). 다섯 자리까지는 된다. |
 | `account_suffix` | `text` | 숫자 2~4자리 또는 비움 | 계좌번호의 끝 몇 자리. 계좌번호 원문은 넣지 않는다(S43). 실전 계좌는 비워 두기를 권한다. |
 
 **`trading_runs`**: 하루 주문 한 회([6절](EngineTrading.md#6-하루-주문-한-회)). `(account_id, run_id)`가 겹치지 않는다.
@@ -1214,8 +1214,10 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 | `dry_run` | `boolean` | | 결과 파일의 `dry_run` |
 | `approval` | `text` | `not_required`, `approved`, `rejected`, `expired` | 매매 서비스의 텔레그램 확인 요청 결과([8.3](#83-받기)). 확인이 필요 없던 날은 `not_required` |
 | `placed_count` | `integer` | 0 이상 | `run_finished`의 `placed` |
-| `message` | `text` | 2,000자 이하 | 결과 파일의 `message` |
+| `message` | `text` | 2,000자 이하 | 결과 파일의 `message`. 긴 숫자를 막지 않는다(아래). |
 | `started_at`, `finished_at` | `timestamptz` | 비어도 됨 | `run_started`, `run_finished`의 `at` |
+
+회차의 `message`는 엔진이 만든 자유 글이라 별칭과 같은 위험이 있다. 그래도 긴 숫자를 막지 않는다. 결과 글에는 증권사 주문 번호(예: `0000117057`), 날짜(`20261224`), 금액 같은 긴 숫자가 정상으로 들어가 막으면 회차를 올리지 못한다. 계좌번호는 증권사 연결이 오류 글에서 이미 가리고([5.5](#55-한국투자증권-모의투자-계좌)) 결과 파일에도 넣지 않으므로([9.6](EngineTrading.md#96-회차-결과-파일)), 올리는 코드가 보내기 전에 계좌번호를 한 번 더 가리는 것으로 막는다(올리는 코드를 만들 때 정한다).
 
 **`trading_orders`**: 낸 주문 하나. `(account_id, client_order_id)`가 겹치지 않아 같은 주문을 두 번 올려도 한 행이다.
 

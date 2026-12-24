@@ -11,7 +11,8 @@ create table if not exists public.trading_accounts (
     user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
     broker text not null default 'kis' check (broker ~ '^[a-z0-9_]{1,20}$'),
     mode text not null check (mode in ('paper', 'live')),
-    alias text not null check (char_length(alias) between 1 and 40),
+    -- 숫자가 여섯 자리 넘게 이어지면 막는다. 계좌번호 원문을 별칭에 넣지 않게 하기 위해서다.
+    alias text not null check (char_length(alias) between 1 and 40 and alias !~ '[0-9]{6,}'),
     account_suffix text check (account_suffix ~ '^[0-9]{2,4}$'),
     created_at timestamptz not null default now(),
     unique (user_id, alias),
@@ -39,7 +40,7 @@ create table if not exists public.trading_runs (
     finished_at timestamptz,
     created_at timestamptz not null default now(),
     unique (account_id, run_id),
-    unique (id, user_id),
+    unique (id, account_id, user_id),
     foreign key (account_id, user_id)
         references public.trading_accounts (id, user_id) on delete cascade
 );
@@ -67,11 +68,12 @@ create table if not exists public.trading_orders (
     created_at timestamptz not null default now(),
     check ((order_type = 'limit') = (limit_price is not null)),
     unique (account_id, client_order_id),
-    unique (id, user_id),
+    unique (id, account_id, user_id),
     foreign key (account_id, user_id)
         references public.trading_accounts (id, user_id) on delete cascade,
-    foreign key (run_id, user_id)
-        references public.trading_runs (id, user_id) on delete cascade
+    -- 회차는 같은 사용자의 같은 계좌 것이어야 한다. run_id가 비면 검사하지 않는다.
+    foreign key (run_id, account_id, user_id)
+        references public.trading_runs (id, account_id, user_id) on delete cascade
 );
 
 -- 4. 체결: 주문 하나에 여럿. 증권사의 체결 번호(fill_key)로 한 번만 쌓는다.
@@ -90,8 +92,9 @@ create table if not exists public.trading_fills (
     unique (account_id, fill_key),
     foreign key (account_id, user_id)
         references public.trading_accounts (id, user_id) on delete cascade,
-    foreign key (order_id, user_id)
-        references public.trading_orders (id, user_id) on delete cascade
+    -- 주문은 같은 사용자의 같은 계좌 것이어야 한다.
+    foreign key (order_id, account_id, user_id)
+        references public.trading_orders (id, account_id, user_id) on delete cascade
 );
 
 -- 5. 하루 계좌 평가: 계좌·날짜마다 하나(회차 뒤 계좌 조회).

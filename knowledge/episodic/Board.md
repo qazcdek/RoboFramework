@@ -4,12 +4,7 @@
 
 ## 맡긴 일
 
-### M3-T6 → connectors
-- 목표: 사용자가 붙여 넣기 전에 투자 이력 마이그레이션에 평가 권고 둘을 넣는다(E951, E952).
-- 범위: 아직 실제 Supabase에 적용하지 않았으므로 같은 파일 `supabase/migrations/20261225000000_trading_history.sql`을 고친다. (1) 계좌 `alias`에 숫자 6자리 이상이 이어지면 막는 제약(예: `check (alias !~ '[0-9]{6,}')`)을 더해 계좌번호 원문이 들어가지 않게 한다(S43). 회차 `message`처럼 자유 글인 열도 같은 위험이 있는지 보고, 막을지 판단해 적는다. (2) 주문의 회차 외래 키를 `(run_id, account_id, user_id)`로 맞춰 다른 계좌의 회차에 붙지 않게 한다(필요하면 회차 표에 `unique (id, account_id, user_id)`). Connectors.md 10절과 시험을 맞춘다.
-- 완료 조건: (1) 시험에 긴 숫자 별칭 거부, 다른 계좌 회차에 붙는 주문 거부가 더해진다. (2) `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest -q tests/integration/test_supabase_schema.py`, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (3) 실제 Supabase는 부르지 않는다.
-- 평가: 간단
-- 참고: E951, E952, S43, R65.
+- 없음
 
 ## 공유 요약
 
