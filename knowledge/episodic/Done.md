@@ -2,6 +2,72 @@
 
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
+
+## M3-T1 Supabase 회원 계정과 로그인
+
+- 시작일: 2026-12-24
+- 완료일: 2026-12-25
+- 근거 문서: knowledge/semantic/Architecture.md
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- connectors: accounts/ 패키지의 Supabase 로그인·세션 연결(공개 키만, 서비스 키 없음)
+- 이후: supabase/ 마이그레이션과 행 수준 보안(역할 범위 정한 뒤)
+
+### 진행 기록
+- 2026-12-24: 작업을 시작했다.
+- 2026-12-24: 2026-12-24: connectors의 Supabase 로그인·세션 연결을 받아들였다(E929, E935, E936). 남은 것: 사용자의 Supabase 대시보드 설정과 실제 가입·로그인 확인, 표와 행 수준 보안 마이그레이션(supabase/).
+- 2026-12-25: 2026-12-25: 실제 Supabase에서 가입·로그인·세션을 확인했다(E957). 이메일 확인은 끔(S53).
+- 2026-12-25: 완료 절차의 `facts` 절차: S53
+- 2026-12-25: 완료 절차의 정본 병합: Connectors.md 9절에 이미 반영함
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `"reference/research/\352\260\225\355\231\224\355\225\231\354\212\265\354\232\264\354\232\251\352\270\260\354\244\200\352\260\222\354\241\260\354\202\254.md"`, `"reference/research/\354\247\200\354\210\230\354\230\210\354\270\241\353\252\250\353\215\270\352\262\200\355\206\240.md"`, `.env.example`, `deploy/compose.collection.yaml`, `deploy/compose.realtime.secrets.yaml`, `deploy/compose.realtime.yaml`, `deploy/compose.trading.allocation.yaml`, `deploy/compose.trading.yaml`, `deploy/setup.sh`, `knowledge/episodic/Board.md`, `knowledge/prospective/ReviewQueue.md`, `knowledge/semantic/Reference.md`, `knowledge/semantic/design/Backtest.md`, `knowledge/semantic/design/Connectors.md`, `knowledge/semantic/design/Data.md`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/Engine.md`, `knowledge/semantic/design/EngineTrading.md`, `knowledge/semantic/design/Experiments.md`, `projinit.toml`, `src/roboframework/accounts/__init__.py`, `src/roboframework/accounts/supabase.py`, `src/roboframework/backtest/__init__.py`, `src/roboframework/backtest/allocation_run.py`, `src/roboframework/backtest/validation.py`, `src/roboframework/broker/__init__.py`, `src/roboframework/broker/client.py`, `src/roboframework/broker/kis.py`, `src/roboframework/collector/__init__.py`, `src/roboframework/collector/disclosures.py`, `src/roboframework/collector/intraday_watch.py`, `src/roboframework/collector/realtime.py`, `src/roboframework/experiments/cli.py`, `src/roboframework/experiments/journal.py`, `src/roboframework/experiments/live_allocation.py`, `src/roboframework/experiments/runner.py`, `src/roboframework/experiments/targets.py`, `src/roboframework/marketdata/files.py`, `src/roboframework/marketdata/kis.py`, `src/roboframework/marketdata/kis_realtime.py`, `src/roboframework/notify/telegram.py`, `src/roboframework/services/cli.py`, `src/roboframework/services/collection.py`, `src/roboframework/services/collection_jobs.py`, `src/roboframework/services/collection_settings.py`, `src/roboframework/services/collection_status.py`, `src/roboframework/services/order_preview.py`, `src/roboframework/services/realtime.py`, `src/roboframework/services/runner.py`, `src/roboframework/services/targets.py`, `src/roboframework/services/trading.py`, `src/roboframework/storage/__init__.py`, `src/roboframework/storage/disclosures.py`, `src/roboframework/storage/intraday_alerts.py`, `src/roboframework/trading/accounts.py`, `src/roboframework/trading/cli.py`, `src/roboframework/trading/fills.py`, `src/roboframework/trading/history.py`, `src/roboframework/trading/journal.py`, `src/roboframework/trading/preview.py`, `src/roboframework/trading/runner.py`, `src/roboframework/trading/targets.py`, `supabase/README.md`, `supabase/migrations/20261225000000_trading_history.sql`, `tests/integration/test_compose.py`, `tests/integration/test_supabase_schema.py`, `tests/unit/roboframework/accounts/test_supabase.py`, `tests/unit/roboframework/backtest/test_allocation_run.py`, `tests/unit/roboframework/backtest/test_forward_predictions.py`, `tests/unit/roboframework/broker/test_client.py`, `tests/unit/roboframework/broker/test_kis.py`, `tests/unit/roboframework/collector/test_disclosure_collector.py`, `tests/unit/roboframework/collector/test_intraday_watch.py`, `tests/unit/roboframework/collector/test_realtime_collector.py`, `tests/unit/roboframework/experiments/test_live_allocation.py`, `tests/unit/roboframework/marketdata/test_files.py`, `tests/unit/roboframework/marketdata/test_kis.py`, `tests/unit/roboframework/marketdata/test_kis_realtime.py`, `tests/unit/roboframework/services/test_cli.py`, `tests/unit/roboframework/services/test_collection_jobs.py`, `tests/unit/roboframework/services/test_collection_loop.py`, `tests/unit/roboframework/services/test_collection_settings.py`, `tests/unit/roboframework/services/test_order_preview.py`, `tests/unit/roboframework/services/test_realtime_service.py`, `tests/unit/roboframework/services/test_runner.py`, `tests/unit/roboframework/services/test_setup_script.py`, `tests/unit/roboframework/services/test_targets_service.py`, `tests/unit/roboframework/services/test_trading_service.py`, `tests/unit/roboframework/storage/test_disclosures.py`, `tests/unit/roboframework/storage/test_intraday_alerts.py`, `tests/unit/roboframework/trading/conftest.py`, `tests/unit/roboframework/trading/test_fills.py`, `tests/unit/roboframework/trading/test_history.py`, `tests/unit/roboframework/trading/test_preview.py`
+
+### 결과
+- Supabase 이메일 가입과 로그인, 세션 파일을 만들었고 사용자가 실제 계정으로 로그인했다.
+- 다시 볼 문서 절: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기 ↔ src/roboframework/backtest/allocation_run.py#DecisionRecord: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기 ↔ src/roboframework/backtest/allocation_run.py#Snapshot: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#52-brokerclient ↔ src/roboframework/broker/client.py#BrokerClient: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#52-brokerclient ↔ src/roboframework/broker/client.py#BrokerError: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#53-실전-계좌-보호 ↔ src/roboframework/broker/client.py#BrokerClient: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#53-실전-계좌-보호 ↔ tests/unit/roboframework/broker/test_client.py#test_live_account_blocked_by_default: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#55-한국투자증권-모의투자-계좌 ↔ src/roboframework/broker/kis.py#KisPaperBroker: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#551-만들기 ↔ src/roboframework/broker/kis.py#KisPaperBroker: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#552-모의만-부르기 ↔ src/roboframework/broker/kis.py#KisPaperBroker: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#611-만들기 ↔ src/roboframework/marketdata/kis.py#KisMarketDataSource: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#131-설정 ↔ src/roboframework/services/trading.py#TradingServiceSettings: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#133-하루의-차례 ↔ src/roboframework/services/trading.py#TradingLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#134-상태-파일 ↔ src/roboframework/services/trading.py#TradingDayState: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#137-목표-서비스 ↔ src/roboframework/services/targets.py#TargetsLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#137-목표-서비스 ↔ src/roboframework/services/targets.py#TargetsServiceSettings: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#6-명령줄 ↔ src/roboframework/services/cli.py#install_stop_handlers: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#6-명령줄 ↔ src/roboframework/services/runner.py#run_service: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#81-설정 ↔ src/roboframework/services/collection_settings.py#CollectionJob: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#81-설정 ↔ src/roboframework/services/collection_settings.py#CollectionSettings.from_env: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#81-설정 ↔ src/roboframework/services/collection_settings.py#data_dir_from_env: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; … 외 20개
+
+### 검증
+- 실제 Supabase에서 가입·로그인·세션을 확인함(E957). 사용자의 로그인 뒤 서버가 세션을 받아들임
+
+
+## M3-T11 종목 분석(M10)에 쓸 DART 공시를 공개 시각과 함께 미리 매일 쌓는 수집기
+
+- 시작일: 2026-12-24
+- 완료일: 2026-12-25
+- 근거 문서: reference/research/Winnow12B검토.md
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- connectors: DART 오픈API 공시 목록 연결(시세 키와 따로, DART_API_KEY)
+- data: 공시 목록 저장소와 매일 수집(공개 시각 보존)
+- infra: 수집 서비스의 저녁 단계에 붙이기
+
+### 진행 기록
+- 2026-12-24: 작업을 시작했다.
+- 2026-12-25: 완료 절차의 `facts` 절차: 올리지 않음: 새 결정은 E941과 기존 항목에 있다
+- 2026-12-25: 완료 절차의 정본 병합: Data.md, Connectors.md, Deploy.md에 이미 반영함
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `"reference/api/dart/\352\263\265\354\213\234\352\262\200\354\203\211\352\263\274\352\263\240\354\234\240\353\262\210\355\230\270.md"`, `"reference/research/\352\260\225\355\231\224\355\225\231\354\212\265\354\232\264\354\232\251\352\270\260\354\244\200\352\260\222\354\241\260\354\202\254.md"`, `"reference/research/\354\247\200\354\210\230\354\230\210\354\270\241\353\252\250\353\215\270\352\262\200\355\206\240.md"`, `.env.example`, `deploy/compose.collection.secrets.yaml`, `deploy/compose.collection.telegram.yaml`, `deploy/compose.collection.yaml`, `deploy/compose.realtime.secrets.yaml`, `deploy/compose.realtime.yaml`, `deploy/compose.trading.allocation.yaml`, `deploy/compose.trading.secrets.yaml`, `deploy/compose.trading.yaml`, `deploy/market-days-kr.json`, `deploy/setup.sh`, `knowledge/episodic/Board.md`, `knowledge/prospective/ReviewQueue.md`, `knowledge/semantic/Reference.md`, `knowledge/semantic/design/Backtest.md`, `knowledge/semantic/design/Connectors.md`, `knowledge/semantic/design/Data.md`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/Engine.md`, `knowledge/semantic/design/EngineTrading.md`, `knowledge/semantic/design/Experiments.md`, `projinit.toml`, `src/roboframework/accounts/__init__.py`, `src/roboframework/accounts/supabase.py`, `src/roboframework/backtest/__init__.py`, `src/roboframework/backtest/allocation_run.py`, `src/roboframework/backtest/validation.py`, `src/roboframework/broker/__init__.py`, `src/roboframework/broker/client.py`, `src/roboframework/broker/kis.py`, `src/roboframework/collector/__init__.py`, `src/roboframework/collector/disclosures.py`, `src/roboframework/collector/intraday_watch.py`, `src/roboframework/collector/realtime.py`, `src/roboframework/experiments/cli.py`, `src/roboframework/experiments/journal.py`, `src/roboframework/experiments/live_allocation.py`, `src/roboframework/experiments/runner.py`, `src/roboframework/experiments/targets.py`, `src/roboframework/marketdata/dart.py`, `src/roboframework/marketdata/files.py`, `src/roboframework/marketdata/kis.py`, `src/roboframework/marketdata/kis_realtime.py`, `src/roboframework/notify/telegram.py`, `src/roboframework/services/cli.py`, `src/roboframework/services/collection.py`, `src/roboframework/services/collection_jobs.py`, `src/roboframework/services/collection_settings.py`, `src/roboframework/services/collection_status.py`, `src/roboframework/services/commands.py`, `src/roboframework/services/disk_watch.py`, `src/roboframework/services/market_days.py`, `src/roboframework/services/order_preview.py`, `src/roboframework/services/realtime.py`, `src/roboframework/services/runner.py`, `src/roboframework/services/secret_split.py`, `src/roboframework/services/targets.py`, `src/roboframework/services/telegram_folder.py`, `src/roboframework/services/telegram_service.py`, `src/roboframework/services/trading.py`, `src/roboframework/storage/__init__.py`, `src/roboframework/storage/disclosures.py`, `src/roboframework/storage/intraday_alerts.py`, `src/roboframework/trading/accounts.py`, `src/roboframework/trading/cli.py`, `src/roboframework/trading/fills.py`, `src/roboframework/trading/history.py`, `src/roboframework/trading/journal.py`, `src/roboframework/trading/preview.py`, `src/roboframework/trading/runner.py`, `src/roboframework/trading/targets.py`, `supabase/README.md`, `supabase/migrations/20261225000000_trading_history.sql`, `tests/integration/test_compose.py`, `tests/integration/test_supabase_schema.py`, `tests/unit/roboframework/accounts/test_supabase.py`, `tests/unit/roboframework/backtest/test_allocation_run.py`, `tests/unit/roboframework/backtest/test_forward_predictions.py`, `tests/unit/roboframework/broker/test_client.py`, `tests/unit/roboframework/broker/test_kis.py`, `tests/unit/roboframework/collector/test_disclosure_collector.py`, `tests/unit/roboframework/collector/test_intraday_watch.py`, `tests/unit/roboframework/collector/test_realtime_collector.py`, `tests/unit/roboframework/experiments/test_live_allocation.py`, `tests/unit/roboframework/marketdata/test_dart.py`, `tests/unit/roboframework/marketdata/test_files.py`, `tests/unit/roboframework/marketdata/test_kis.py`, `tests/unit/roboframework/marketdata/test_kis_realtime.py`, `tests/unit/roboframework/services/test_cli.py`, `tests/unit/roboframework/services/test_collection_jobs.py`, `tests/unit/roboframework/services/test_collection_loop.py`, `tests/unit/roboframework/services/test_collection_settings.py`, `tests/unit/roboframework/services/test_commands.py`, `tests/unit/roboframework/services/test_disk_watch.py`, `tests/unit/roboframework/services/test_market_days.py`, `tests/unit/roboframework/services/test_order_preview.py`, `tests/unit/roboframework/services/test_realtime_service.py`, `tests/unit/roboframework/services/test_runner.py`, `tests/unit/roboframework/services/test_secret_split.py`, `tests/unit/roboframework/services/test_setup_script.py`, `tests/unit/roboframework/services/test_targets_service.py`, `tests/unit/roboframework/services/test_telegram_service.py`, `tests/unit/roboframework/services/test_trading_service.py`, `tests/unit/roboframework/storage/test_disclosures.py`, `tests/unit/roboframework/storage/test_intraday_alerts.py`, `tests/unit/roboframework/trading/conftest.py`, `tests/unit/roboframework/trading/test_fills.py`, `tests/unit/roboframework/trading/test_history.py`, `tests/unit/roboframework/trading/test_preview.py`
+
+### 결과
+- DART 공시 목록을 접수일별로 모으는 수집기가 날마다 06:00에 돈다. 2020-01-02부터 2026-12-24까지 2,549일을 모두 받았고 공시 1,677,040건이며 빠진 거래일이 없다.
+- 다시 볼 문서 절: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기 ↔ src/roboframework/backtest/allocation_run.py#DecisionRecord: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기 ↔ src/roboframework/backtest/allocation_run.py#Snapshot: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#52-brokerclient ↔ src/roboframework/broker/client.py#BrokerClient: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#52-brokerclient ↔ src/roboframework/broker/client.py#BrokerError: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#53-실전-계좌-보호 ↔ src/roboframework/broker/client.py#BrokerClient: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#53-실전-계좌-보호 ↔ tests/unit/roboframework/broker/test_client.py#test_live_account_blocked_by_default: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#55-한국투자증권-모의투자-계좌 ↔ src/roboframework/broker/kis.py#KisPaperBroker: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#551-만들기 ↔ src/roboframework/broker/kis.py#KisPaperBroker: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#552-모의만-부르기 ↔ src/roboframework/broker/kis.py#KisPaperBroker: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#611-만들기 ↔ src/roboframework/marketdata/kis.py#KisMarketDataSource: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#6-명령줄 ↔ src/roboframework/services/cli.py#install_stop_handlers: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#6-명령줄 ↔ src/roboframework/services/cli.py#main: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#6-명령줄 ↔ src/roboframework/services/runner.py#run_service: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#81-설정 ↔ src/roboframework/services/collection_settings.py#CollectionJob: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#81-설정 ↔ src/roboframework/services/collection_settings.py#CollectionSettings.from_env: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#81-설정 ↔ src/roboframework/services/collection_settings.py#data_dir_from_env: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#82-때 ↔ src/roboframework/services/collection.py#latest_slot: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#83-수집-하나의-실행 ↔ src/roboframework/services/collection.py#BreakPoint: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#83-수집-하나의-실행 ↔ src/roboframework/services/collection_jobs.py#build_jobs: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Deploy.md#84-순서와-실패 ↔ src/roboframework/services/collection.py#CollectionLoop: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; … 외 16개
+
+### 검증
+- 리드가 저장된 파일과 날짜 기록을 대조함(빠진 날 0). 각 구현의 테스트와 전체 검사는 받아들일 때 통과함(E942, E946)
+
+
 ## M3-T2 증권사·데이터·LLM 키를 사용자 컴퓨터에 암호화해 보관
 
 - 시작일: 2026-12-24
@@ -35,6 +101,7 @@
 ### 검증
 - 평가자가 두 번 수락 권고했다(E837, E845). 수집 컨테이너가 환경 변수 없이 저장소로 설정을 읽고, 모의 계좌 확인 명령이 저장소의 키로 돈다(E852).
 
+
 ## M3-T4 주문 구성 요소와 재시작 때 잔고·미체결 주문 맞추기
 
 - 시작일: 2026-12-24
@@ -66,6 +133,7 @@
 
 ### 검증
 - 평가자가 수락 권고했다(E849). marketdata·broker·trading·risk 테스트 701개, 전체 `projinit check` 통과. 실제 모의 계좌 조회 성공(E848). 주문·취소의 실제 응답은 M3-T5의 첫 모의 매매에서 확인한다.
+
 
 ## M3-T7 한국투자증권의 수수료·세금 기준을 자금 배분의 비용 모델에 정확히 적용
 
@@ -101,6 +169,7 @@
 ### 검증
 - 평가자가 두 번 수락 권고했다(E829, E841). `"rate"` 결과가 바뀌기 전과 비트까지 같음을 테스트가 지킨다. backtest·experiments·allocation 테스트 785개 통과.
 
+
 ## M3-T3 에이전트 밖의 손실 한도, 주문 한도, 긴급 정지
 
 - 시작일: 2026-12-23
@@ -133,4 +202,3 @@
 
 ### 검증
 - 평가자가 수락 권고했다(E829). risk 테스트 83개, 전체 `projinit check` 통과. NaN·Infinity 설정 거부, models·llm·네트워크 라이브러리를 가져오지 않음을 평가자가 확인했다.
-
