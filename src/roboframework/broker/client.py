@@ -158,6 +158,7 @@ class OrderFillSummary:
     notified_at: datetime | None = None
     fee: Decimal | None = None
     tax: Decimal | None = None
+    original_order_id: str | None = None
 
     def __post_init__(self) -> None:
         require_text(self.order_id, "order_id")
@@ -175,6 +176,8 @@ class OrderFillSummary:
             value = getattr(self, name)
             if value is not None and require_decimal(value, name) < 0:
                 raise ValueError(f"{name} must not be negative, got {value}")
+        if self.original_order_id is not None:
+            require_text(self.original_order_id, "original_order_id")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -31,6 +31,7 @@ from roboframework.marketdata.kis import (
     HttpRequest,
     HttpResponse,
     KisApiError,
+    KisChangeSign,
     KisDailyRecord,
     KisEnvironment,
     KisIndex,
@@ -38,6 +39,9 @@ from roboframework.marketdata.kis import (
     KisMarketDataSource,
     KisMasterFile,
     KisSession,
+    KisTradingStatus,
+    change_sign_or_none,
+    halted_or_none,
 )
 
 KST = Market.KR.timezone
@@ -2346,3 +2350,132 @@ def test_session_call_post_and_continuation(tmp_path: Path, fake: FakeKis) -> No
     assert request.headers["tr_cont"] == "N"
     with pytest.raises(ValueError):
         session.call("X", "/x", method="PUT")
+
+
+# 거래정지와 가격 제한폭
+
+
+def _chart_summary(**changes: object) -> HttpResponse:
+    output1: dict[str, object] = {
+        "stck_shrn_iscd": "005930",
+        "stck_prpr": "64000",
+        "prdy_vrss_sign": "4",
+        "stck_prdy_clpr": "91400",
+        "stck_mxpr": "118800",
+        "stck_llam": "64000",
+    }
+    output1.update(changes)
+    return _json({"rt_cd": "0", "msg_cd": "MCA00000", "output1": output1, "output2": []})
+
+
+def test_trading_status_reads_halt_and_limits(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """주식기본조회의 거래정지와 기간별시세 output1의 상한가·하한가·부호를 묶어 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6115-거래정지와-가격-제한폭
+    """
+    fake.queued = [_stock_info({"tr_stop_yn": "N", "scty_grp_id_cd": "ST"}), _chart_summary()]
+    status = make_source().get_trading_status(SAMSUNG)
+    assert status == KisTradingStatus(
+        symbol="005930",
+        checked_at=NOW,
+        halted=False,
+        upper_limit=Decimal(118800),
+        lower_limit=Decimal(64000),
+        previous_close=Decimal(91400),
+        change_sign=KisChangeSign.LOWER_LIMIT,
+    )
+    assert fake.api_requests("CTPF1002R") == [{"PRDT_TYPE_CD": "300", "PDNO": "005930"}]
+    (chart,) = fake.api_requests("FHKST03010100")
+    assert (chart["FID_INPUT_ISCD"], chart["FID_INPUT_DATE_1"], chart["FID_INPUT_DATE_2"]) == (
+        "005930",
+        "20261209",
+        "20261216",
+    )
+    tr_ids = {r.headers.get("tr_id") for r in fake.requests} - {None}
+    assert tr_ids == {"CTPF1002R", "FHKST03010100"}
+    for request in fake.requests:
+        assert "/trading/" not in urlsplit(request.url).path
+
+
+@pytest.mark.parametrize(
+    ("stop", "halted"),
+    [("Y", True), ("N", False), ("", None), ("X", None), (None, None), (1, None)],
+)
+def test_trading_status_unknown_halt_is_none(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    stop: object,
+    halted: bool | None,
+) -> None:
+    """거래정지 여부는 Y와 N만 읽고, 비었거나 모르는 값은 정상으로 여기지 않고 None이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6115-거래정지와-가격-제한폭
+    """
+    info = {} if stop is None else {"tr_stop_yn": stop}
+    fake.queued = [
+        _stock_info(info),
+        _chart_summary(stck_mxpr="", stck_llam="0", prdy_vrss_sign="9", stck_prdy_clpr=" "),
+    ]
+    status = make_source().get_trading_status(SAMSUNG)
+    assert status.halted is halted
+    assert (status.upper_limit, status.lower_limit, status.previous_close) == (None, None, None)
+    assert status.change_sign is None
+
+
+@pytest.mark.parametrize(
+    ("responses", "kind"),
+    [
+        ([_stock_info(None)], FailureKind.MALFORMED),
+        ([_stock_info({"tr_stop_yn": "N"}), _json({"rt_cd": "0", "output1": []})], FailureKind.MALFORMED),
+        ([_stock_info({"tr_stop_yn": "N"}), _chart_summary(stck_llam="abc")], FailureKind.MALFORMED),
+        ([_stock_info({"tr_stop_yn": "N"}), _chart_summary(stck_llam="-1")], FailureKind.MALFORMED),
+        ([_json({"rt_cd": "7", "msg_cd": "KIER2620", "msg1": "틀림"})], FailureKind.INSTRUMENT),
+    ],
+)
+def test_trading_status_failures(
+    make_source: Callable[..., KisMarketDataSource],
+    fake: FakeKis,
+    responses: list[HttpResponse],
+    kind: FailureKind,
+) -> None:
+    """응답 오류나 빠진 output, 숫자가 아닌 가격은 반만 주지 않고 종류가 있는 예외다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6115-거래정지와-가격-제한폭
+    """
+    fake.queued = list(responses)
+    with pytest.raises(MarketDataError) as raised:
+        make_source().get_trading_status(SAMSUNG)
+    assert raised.value.kind is kind
+    assert APP_KEY not in str(raised.value) and APP_SECRET not in str(raised.value)
+
+
+def test_trading_status_rejects_paper_and_bad_instruments_without_http(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """모의 환경, 국내가 아닌 종목, Instrument가 아닌 값은 HTTP를 부르지 않고 거부한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6115-거래정지와-가격-제한폭
+    """
+    apple = Instrument(market=Market.US, symbol="AAPL", asset_class=AssetClass.STOCK)
+    with pytest.raises(TypeError):
+        make_source().get_trading_status("005930")  # type: ignore[arg-type]
+    with pytest.raises(UnsupportedRequestError):
+        make_source().get_trading_status(apple)
+    with pytest.raises(UnsupportedRequestError):
+        make_source(environment=KisEnvironment.PAPER).get_trading_status(SAMSUNG)
+    assert fake.requests == []
+
+
+def test_change_sign_and_halt_readers() -> None:
+    """부호는 1~5만, 거래정지는 Y/N만 읽고 나머지는 None이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#645-돌려주는-값
+    """
+    assert [change_sign_or_none(c) for c in "12345"] == list(KisChangeSign)
+    for bad in ("", "0", "6", " ", None, 4):
+        assert change_sign_or_none(bad) is None
+    assert (halted_or_none("Y"), halted_or_none(" N ")) == (True, False)
+    for bad in ("", "y", "1", None, True):
+        assert halted_or_none(bad) is None

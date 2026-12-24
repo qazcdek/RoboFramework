@@ -964,6 +964,8 @@ def test_fill_summaries_merge_per_order_with_unknown_costs(
     )
     assert (partial.filled_amount, partial.notified_at) == (None, None)
     assert [s.order_id for s in summaries] == ["0001569157", "0001569158", "0001569160"]
+    assert summaries[2].original_order_id == "0001569150"
+    assert summaries[0].original_order_id is None
     assert all(s.fee is None and s.tax is None for s in summaries)
     (params,) = fake.params("VTTC0081R")
     assert params["INQR_STRT_DT"] == params["INQR_END_DT"] == "20261224"

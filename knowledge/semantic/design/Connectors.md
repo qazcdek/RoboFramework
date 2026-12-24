@@ -150,7 +150,7 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
   - 필드: `mode: AccountMode`, `balances`, `positions`, `open_orders`(각각 `CashBalance`, `Position`, `Order`의 튜플. 다른 순서열을 주면 튜플로 바꿔 담는다), `taken_at: datetime`(시간대 있음).
   - 같은 통화의 잔고, 같은 종목의 보유, 같은 주문 번호가 두 번 나오면 `ValueError`, `open_orders`에 `is_open`이 거짓인 주문이 있으면 `ValueError`를 낸다.
 - [OrderFillSummary](../../../src/roboframework/broker/client.py#OrderFillSummary)는 **주문 하나의 체결을 합친 것**이다. 체결 한 건마다가 아니다. 한국투자증권의 조회가 주문마다 합친 값만 주기 때문이다([5.5.8](#558-하루-체결-내역)).
-  - `order_id: str`(증권사 주문 번호, 비지 않음), `instrument: Instrument`, `side: OrderSide`, `filled_quantity: Decimal`(그 날까지 합친 체결 수량, 0보다 큼), `average_price: Decimal`(체결 수량으로 가중한 평균 체결 가격, 0보다 큼), `filled_amount: Decimal | None`(합친 체결 금액, 주면 0보다 큼), `ordered_at: datetime`(주문 시각), `notified_at: datetime | None`(증권사의 마지막 체결 통보 시각. 주지 않으면 `None`), `fee: Decimal | None`, `tax: Decimal | None`(그 주문의 수수료와 세금. 증권사가 주문마다 주지 않으면 `None`이다. 0으로 적지 않는다).
+  - `order_id: str`(증권사 주문 번호, 비지 않음), `instrument: Instrument`, `side: OrderSide`, `filled_quantity: Decimal`(그 날까지 합친 체결 수량, 0보다 큼), `average_price: Decimal`(체결 수량으로 가중한 평균 체결 가격, 0보다 큼), `filled_amount: Decimal | None`(합친 체결 금액, 주면 0보다 큼), `original_order_id: str | None`(원주문 번호 `orgn_odno`. 정정 주문이면 그 원래 주문, 아니면 `None`. 기본값 `None`), `ordered_at: datetime`(주문 시각), `notified_at: datetime | None`(증권사의 마지막 체결 통보 시각. 주지 않으면 `None`), `fee: Decimal | None`, `tax: Decimal | None`(그 주문의 수수료와 세금. 증권사가 주문마다 주지 않으면 `None`이다. 0으로 적지 않는다).
   - 시각은 시간대가 있어야 하고, 수수료·세금은 주면 0 이상이어야 한다. 어기면 `ValueError`, 타입이 틀리면 `TypeError`다.
 
 ### 5.2 BrokerClient
@@ -315,6 +315,7 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 | 필드 | 쓰는 곳 | 규칙 |
 | --- | --- | --- |
 | `odno` | `order_id` | 비면 `MALFORMED` |
+| `orgn_odno` | `original_order_id` | 비면 `None` |
 | `ord_dt` | | `day`와 같아야 한다 |
 | `pdno` | `instrument`(`instrument_for`) | |
 | `sll_buy_dvsn_cd` | `side`(`01` 매도, `02` 매수) | 그 밖은 `MALFORMED` |
@@ -324,7 +325,7 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 | `ord_tmd` | `ordered_at`(HHMMSS, 한국 시각) | 틀리면 `MALFORMED` |
 | `infm_tmd` | `notified_at` | 비거나 틀리면 `None` |
 
-- 원주문 번호(`orgn_odno`)가 있는 행(정정·취소 주문)도 체결이 있으면 담는다. 취소 행은 체결이 0이라 빠진다. 같은 주문 번호가 두 번 나오면 `MALFORMED`다.
+- 원주문 번호(`orgn_odno`)가 있는 행(정정·취소 주문)도 체결이 있으면 담고 `original_order_id`에 원주문 번호를 둔다(E989). 같은 주문의 정정 전후는 이 번호로 잇는다. 취소 행은 체결이 0이라 빠진다. 같은 주문 번호가 두 번 나오면 `MALFORMED`다.
 - 수수료·세금: 응답의 행에는 주문마다의 수수료·세금이 없다. 그래서 `fee`, `tax`는 늘 `None`이다. `output2`의 `prsm_tlex_smtl`은 공식 표의 이름 칸이 한 줄씩 어긋나 있어 "총체결금액"인지 "추정제비용합계"인지 확실하지 않고, 하루 전체의 값이라 주문마다 나눌 수 없어 쓰지 않는다.
 - 실패: 응답 오류와 HTTP 실패는 조회와 같다([5.5.3](#553-조회), `KisBrokerError`). 초당 한도 초과는 `max_rate_limit_retries`만큼 다시 부른다. 읽기 요청이라 다시 불러도 주문이 다시 나가지 않는다. 메시지에 키, 계좌 번호, 접근 토큰이 있으면 가린다.
 
@@ -611,6 +612,30 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 - 형식이 다르면 `MALFORMED`다: `output1`이나 `output2`가 없음, 종목 수가 0 이상의 정수가 아님, 항목이 없음, 이름이 빔, 비중이 숫자가 아니거나 0~100% 밖, 같은 종목의 다른 값. 다른 실패의 종류는 다른 조회와 같다([6.3](#63-에러-종류)).
 - 실전만 된다(모의투자 미지원). 모의 환경, 국내가 아닌 종목, ETF가 아닌 종목은 HTTP를 부르기 전에 `UnsupportedRequestError`다. `Instrument`가 아니면 `TypeError`다.
 
+#### 6.1.15 거래정지와 가격 제한폭
+
+[KisMarketDataSource.get_trading_status](../../../src/roboframework/marketdata/kis.py#KisMarketDataSource.get_trading_status)`(instrument: Instrument) -> KisTradingStatus`는 종목 하나가 지금 거래정지인지와 그날의 상한가·하한가를 준다. 장중 감시가 거래정지와 하한가를 가격으로 어림하지 않게 하려는 것이다(E984).
+
+- 시세 조회 두 번이다. 주문·계좌 API는 부르지 않으며 시세 조회 키(`KisMarketDataSource`의 키)로만 부른다.
+  1. 주식기본조회(CTPF1002R, `GET /uapi/domestic-stock/v1/quotations/search-stock-info`, `PRDT_TYPE_CD=300`, `PDNO=<종목 코드>`)의 `output.tr_stop_yn`(거래정지여부).
+  2. 국내주식기간별시세(FHKST03010100, `GET /uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice`, `FID_COND_MRKT_DIV_CODE=J`, 날짜는 오늘 한국 날짜의 7일 전부터 오늘까지, `FID_PERIOD_DIV_CODE=D`, `FID_ORG_ADJ_PRC=0`)의 `output1`(한 개)에서 `stck_mxpr`(상한가), `stck_llam`(하한가), `stck_prdy_clpr`(전일 종가), `prdy_vrss_sign`(전일 대비 부호). `output2`의 일봉은 쓰지 않는다.
+- 실전만 된다(주식기본조회가 모의투자 미지원). 모의 환경, 국내가 아닌 종목, 주식과 ETF가 아닌 종목은 HTTP를 부르기 전에 `UnsupportedRequestError`, `Instrument`가 아니면 `TypeError`다.
+- [KisTradingStatus](../../../src/roboframework/marketdata/kis.py#KisTradingStatus)(얼린 데이터클래스):
+
+| 필드 | 타입 | 값 |
+| --- | --- | --- |
+| `symbol` | `str` | 종목 코드 |
+| `checked_at` | `datetime` | 조회를 시작한 시각(시계, 시간대 있음) |
+| `halted` | `bool \| None` | `tr_stop_yn`이 `Y`면 참, `N`이면 거짓, 비었거나 다른 값이면 `None`(모름) |
+| `upper_limit` | `Decimal \| None` | `stck_mxpr`. 비었거나 0이면 `None` |
+| `lower_limit` | `Decimal \| None` | `stck_llam`. 비었거나 0이면 `None` |
+| `previous_close` | `Decimal \| None` | `stck_prdy_clpr`. 비었거나 0이면 `None` |
+| `change_sign` | `KisChangeSign \| None` | `prdy_vrss_sign`([6.4.5](#645-돌려주는-값)와 같은 값). 비었거나 모르면 `None` |
+
+- 실패: `output`이나 `output1`이 객체가 아니면 `MALFORMED`, 가격 칸이 숫자 글이 아니거나 음수면 `MALFORMED`다. 없는 종목 코드 등 응답 오류와 HTTP 실패는 다른 조회와 같다([6.3](#63-에러-종류)). 두 조회 가운데 하나라도 실패하면 값을 반만 주지 않고 예외를 낸다. 읽기만 하므로 부르는 쪽이 다시 불러도 된다.
+- 확인한 것(전체문서 xlsx의 주식기본조회, 국내주식기간별시세 시트): 주소, 거래 ID, 인자, 필드 이름과 뜻, 주식기본조회는 모의투자 미지원, 기간별시세 `output1`은 한 개(single).
+- 짐작한 것(리드가 실제 응답으로 확인할 것): `tr_stop_yn`이 그날 장중의 정지를 바로 반영하는지(정지 지정일의 장중에 `Y`가 되는지, 아니면 다음 날부터인지). `output1`의 상한가·하한가가 조회 날짜와 상관없이 지금 거래일의 값인지, 장 시작 전에는 전날 값인지 그날 값인지. 휴장일에도 `output1`이 오는지.
+
 ### 6.2 공공데이터포털 일봉(원주가)
 
 [roboframework.marketdata.datagokr](../../../src/roboframework/marketdata/datagokr.py)에 있다. 공공데이터포털의 금융위원회 시세정보로 하루치 KOSPI·KOSDAQ 주식과 ETF 전종목의 원주가 일봉을 준다. 근거 자료는 [금융위원회 시세정보](../../../reference/api/data-go-kr/금융위원회_시세정보.md)다.
@@ -867,9 +892,13 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 `RealtimeEvent`는 `OrderBook | Trade | IndexTick`이다. 시각은 서울 시간(`Asia/Seoul`)이고 가격, 수량, 지수, 금액은 `Decimal`이다.
 
 - [OrderBook](../../../src/roboframework/marketdata/kis_realtime.py#OrderBook): `symbol`, `at`(그날 서울 날짜와 `BSOP_HOUR`. 호가에는 날짜 칸이 없어 받은 때의 서울 날짜를 쓴다), `asks`, `bids`(각각 [OrderBookLevel](../../../src/roboframework/marketdata/kis_realtime.py#OrderBookLevel)`(price, quantity)` 10개, 1단계부터. 호가가 없는 단계는 가격 0으로 온다), `total_ask_quantity`(`TOTAL_ASKP_RSQN`), `total_bid_quantity`(`TOTAL_BIDP_RSQN`), `hour_class`(`HOUR_CLS_CODE`, `0`이 장중).
-- [Trade](../../../src/roboframework/marketdata/kis_realtime.py#Trade): `symbol`, `at`(`BSOP_DATE`와 `STCK_CNTG_HOUR`), `price`(`STCK_PRPR`), `change`(`PRDY_VRSS`, 전일 대비, 부호 있음), `volume`(`CNTG_VOL`, 그 체결의 수량), `cumulative_volume`(`ACML_VOL`), `best_ask`(`ASKP1`), `best_bid`(`BIDP1`), `side`(`CCLD_DVSN`: `1` 매수, `3` 장전, `5` 매도).
+- [Trade](../../../src/roboframework/marketdata/kis_realtime.py#Trade): `symbol`, `at`(`BSOP_DATE`와 `STCK_CNTG_HOUR`), `price`(`STCK_PRPR`), `change`(`PRDY_VRSS`, 전일 대비, 부호 있음), `volume`(`CNTG_VOL`, 그 체결의 수량), `cumulative_volume`(`ACML_VOL`), `best_ask`(`ASKP1`), `best_bid`(`BIDP1`), `side`(`CCLD_DVSN`: `1` 매수, `3` 장전, `5` 매도), `change_sign`(`PRDY_VRSS_SIGN`, 전일 대비 부호), `halted`(`TRHT_YN`, 거래정지 여부).
+  - `change_sign: KisChangeSign | None`은 [KisChangeSign](../../../src/roboframework/marketdata/kis.py#KisChangeSign)이다: `1` 상한(`UPPER_LIMIT`), `2` 상승(`RISE`), `3` 보합(`FLAT`), `4` 하한(`LOWER_LIMIT`), `5` 하락(`FALL`). 비었거나 문서에 없는 값은 `None`이다. 하한가에 닿았는지는 이 값이 `LOWER_LIMIT`인지로 본다.
+  - `halted: bool | None`은 `Y`면 참(정지), `N`이면 거짓(정상 거래), 비었거나 다른 값이거나 칸이 없으면 `None`이다. **`None`은 정상이 아니라 모름이다.** 부르는 쪽은 `halted is False`일 때만 정상으로 본다.
+  - 읽기는 [change_sign_or_none](../../../src/roboframework/marketdata/kis.py#change_sign_or_none)과 [halted_or_none](../../../src/roboframework/marketdata/kis.py#halted_or_none)이 하며, 시세 조회([6.1.15](#6115-거래정지와-가격-제한폭))도 같은 함수를 쓴다.
+  - 두 필드는 기본값이 `None`이라 이 필드를 모르던 코드와 저장된 옛 자료로 `Trade`를 만들어도 깨지지 않는다. 받는 칸은 늘리지 않으므로(최소 34칸) 칸이 36개보다 적은 체결도 받고 `halted`만 `None`으로 둔다.
 - [IndexTick](../../../src/roboframework/marketdata/kis_realtime.py#IndexTick): `index: KisIndexSeries`(등록 키 `bstp_cls_code`에서), `at`(그날 서울 날짜와 `bsop_hour`), `value`(`prpr_nmix`), `change`(`bstp_nmix_prdy_vrss`), `cumulative_volume`(`acml_vol`), `cumulative_amount`(`acml_tr_pbmn`).
-- 쓰는 칸(0부터 센 자리): 호가는 0 종목, 1 시각, 2 시간 구분, 3~12 매도호가, 13~22 매수호가, 23~32 매도 잔량, 33~42 매수 잔량, 43 총 매도 잔량, 44 총 매수 잔량. 체결은 0 종목, 1 시각, 2 현재가, 4 전일 대비, 10 매도호가1, 11 매수호가1, 12 체결량, 13 누적 거래량, 21 체결구분, 33 영업 일자. 지수는 0 업종, 1 시각, 2 현재가 지수, 4 전일 대비, 5 누적 거래량, 6 누적 거래대금.
+- 쓰는 칸(0부터 센 자리): 호가는 0 종목, 1 시각, 2 시간 구분, 3~12 매도호가, 13~22 매수호가, 23~32 매도 잔량, 33~42 매수 잔량, 43 총 매도 잔량, 44 총 매수 잔량. 체결은 0 종목, 1 시각, 2 현재가, 3 전일 대비 부호, 4 전일 대비, 10 매도호가1, 11 매수호가1, 12 체결량, 13 누적 거래량, 21 체결구분, 33 영업 일자, 35 거래정지 여부(있을 때만). 지수는 0 업종, 1 시각, 2 현재가 지수, 4 전일 대비, 5 누적 거래량, 6 누적 거래대금.
 - 숫자 칸이 숫자가 아니거나 시각이 `HHMMSS`, 날짜가 `YYYYMMDD`가 아니면 `MALFORMED`다.
 
 #### 6.4.6 시험 명령
@@ -1010,14 +1039,14 @@ python -m roboframework.marketdata.dart corp-codes
 | [test_market](../../../tests/unit/roboframework/test_market.py) | [3. 공통 시장 타입](#3-공통-시장-타입): 검사 함수, 시장의 시간대와 통화, 종목의 자산 종류별 필드 규칙, 종목 해시를 세어 두기(같은 값이면 같은 해시, pickle·복사·`dataclasses.replace` 뒤 해시, 바꿀 수 없음), 종목 설명, 봉의 가격 관계와 일봉 시각 |
 | [llm/test_client](../../../tests/unit/roboframework/llm/test_client.py) | [4. LLM 연결](#4-llm-연결): 메시지와 사용량 검사, 사용량 더하기, `complete`의 입력 검사와 결과 검사, 실패 사용량, 증권사 패키지를 가져오지 않음 |
 | [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호, 합친 체결의 값 검사와 체결 조회의 결과 검사·기본 미지원 |
-| [broker/test_kis](../../../tests/unit/roboframework/broker/test_kis.py) | [5.5 한국투자증권 모의투자 계좌](#55-한국투자증권-모의투자-계좌): 하루 체결 내역(체결 여럿·일부 체결·체결 없음·여러 쪽·날짜 범위·오류 응답과 빠진 값·수수료 `None`), 만들기의 검사와 키·계좌 번호 숨기기, `from_env`의 이름과 계좌 번호 모양, 모의 주소와 모의 거래 코드만 부름(소스 검사 포함), 잔고·보유·미체결의 필드 대응과 연속 조회, 주문 상태 정하기, 주문 본문과 주문 기록, 같은 `client_order_id` 막기, 주문 전 검사, 취소, `EGW00201`과 거부된 토큰의 다시 부르기, 연결 실패를 다시 보내지 않음, 토큰 파일 다시 쓰기, 확인 명령. 고정 응답과 가짜 HTTP만 쓴다. |
+| [broker/test_kis](../../../tests/unit/roboframework/broker/test_kis.py) | [5.5 한국투자증권 모의투자 계좌](#55-한국투자증권-모의투자-계좌): 하루 체결 내역(체결 여럿·일부 체결·체결 없음·여러 쪽·날짜 범위·오류 응답과 빠진 값·수수료 `None`, 정정 주문의 원주문 번호), 만들기의 검사와 키·계좌 번호 숨기기, `from_env`의 이름과 계좌 번호 모양, 모의 주소와 모의 거래 코드만 부름(소스 검사 포함), 잔고·보유·미체결의 필드 대응과 연속 조회, 주문 상태 정하기, 주문 본문과 주문 기록, 같은 `client_order_id` 막기, 주문 전 검사, 취소, `EGW00201`과 거부된 토큰의 다시 부르기, 연결 실패를 다시 보내지 않음, 토큰 파일 다시 쓰기, 확인 명령. 고정 응답과 가짜 HTTP만 쓴다. |
 | [marketdata/test_source](../../../tests/unit/roboframework/marketdata/test_source.py) | [6. 시장 데이터 연결](#6-시장-데이터-연결): 종목 조회, 봉 조회의 입력 검사와 결과 검사, 예외의 종류와 코드([6.3](#63-에러-종류)) |
-| [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 거부된 토큰을 한 번만 새로 받기, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 원본과 종목 목록, 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI·KOSPI200 종가와 CD 91일 금리의 나눠 부르기, 지수별 업종 코드, ETF 구성 종목과 목록이 비거나 덜 온 때, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다. |
+| [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 거부된 토큰을 한 번만 새로 받기, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 원본과 종목 목록, 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI·KOSPI200 종가와 CD 91일 금리의 나눠 부르기, 지수별 업종 코드, ETF 구성 종목과 목록이 비거나 덜 온 때, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다., 거래정지와 가격 제한폭(값마다, 빈 값, 모의 거부, 조회 오류) |
 | [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, `send_request`의 종류와 키 숨기기, 키 검사 |
 | [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |
 | [marketdata/test_files](../../../tests/unit/roboframework/marketdata/test_files.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 주인만 읽는 파일 쓰기(폴더·파일 권한, 바꿔 쓰기, 임시 파일이 남지 않음, 실패는 `OSError`) |
 | [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분과 종류. 가짜 HTTP만 쓴다. |
-| [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다. |
+| [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다., 체결의 전일 대비 부호와 거래정지 여부(값마다, 모르는 값, 빈 값, 칸이 짧은 옛 모양, 옛 자료로 만들기) |
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다. |
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다. |
 | [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |

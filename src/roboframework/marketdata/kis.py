@@ -148,6 +148,69 @@ class KisEnvironment(enum.StrEnum):
         return _DOMAINS[self]
 
 
+class KisChangeSign(enum.StrEnum):
+    """전일 대비 부호. 한국투자증권의 한 글자 코드다.
+
+    @doc: knowledge/semantic/design/Connectors.md#645-돌려주는-값
+    """
+
+    UPPER_LIMIT = "1"
+    RISE = "2"
+    FLAT = "3"
+    LOWER_LIMIT = "4"
+    FALL = "5"
+
+
+def change_sign_or_none(value: object) -> KisChangeSign | None:
+    """부호 코드를 읽는다. 비었거나 모르는 값은 None이다(정상으로 여기지 않는다).
+
+    @doc: knowledge/semantic/design/Connectors.md#645-돌려주는-값
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        return KisChangeSign(value.strip())
+    except ValueError:
+        return None
+
+
+def halted_or_none(value: object) -> bool | None:
+    """거래정지 여부 Y/N을 읽는다. 그 밖의 값은 None(모름)이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#645-돌려주는-값
+    """
+    text = value.strip() if isinstance(value, str) else None
+    return {"Y": True, "N": False}.get(text or "")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class KisTradingStatus:
+    """종목 하나의 거래정지 여부와 그날의 가격 제한폭. 모르는 값은 None이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6115-거래정지와-가격-제한폭
+    """
+
+    symbol: str
+    checked_at: datetime
+    halted: bool | None
+    upper_limit: Decimal | None
+    lower_limit: Decimal | None
+    previous_close: Decimal | None
+    change_sign: KisChangeSign | None
+
+    def __post_init__(self) -> None:
+        require_text(self.symbol, "symbol")
+        require_aware(self.checked_at, "checked_at")
+        if self.halted is not None and not isinstance(self.halted, bool):
+            raise TypeError(f"halted must be bool or None, got {type(self.halted).__name__}")
+        for name in ("upper_limit", "lower_limit", "previous_close"):
+            value = getattr(self, name)
+            if value is not None and require_decimal(value, name) <= 0:
+                raise ValueError(f"{name} must be positive, got {value}")
+        if self.change_sign is not None and not isinstance(self.change_sign, KisChangeSign):
+            raise TypeError("change_sign must be KisChangeSign or None")
+
+
 _DOMAINS = {
     KisEnvironment.LIVE: "https://openapi.koreainvestment.com:9443",
     KisEnvironment.PAPER: "https://openapivts.koreainvestment.com:29443",
@@ -673,6 +736,8 @@ class KisMarketDataSource(MarketDataSource):
             logger=_LOG,
         )
         self._environment = environment
+        self._clock = require_callable(clock, "clock") or _utc_now
+
     def __repr__(self) -> str:
         return f"KisMarketDataSource(environment={self._environment})"
 
@@ -761,6 +826,49 @@ class KisMarketDataSource(MarketDataSource):
         if _SECURITY_GROUP.fullmatch(group) is None:
             raise malformed_error(f"invalid security group of {instrument.symbol}: {group!r}")
         return group
+
+    def get_trading_status(self, instrument: Instrument) -> KisTradingStatus:
+        """종목 하나가 지금 거래정지인지와 그날의 상한가·하한가를 돌려준다. 시세 조회만 부른다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6115-거래정지와-가격-제한폭
+        """
+        if not isinstance(instrument, Instrument):
+            raise TypeError(f"instrument must be Instrument, got {type(instrument).__name__}")
+        self._require_live("trading status queries")
+        self._check_market(instrument.market)
+        _require_tradable(instrument)
+        checked_at = require_aware(self._clock(), "clock()")
+        info = self._query(
+            _STOCK_INFO_TR_ID,
+            _STOCK_INFO_PATH,
+            {"PRDT_TYPE_CD": "300", "PDNO": instrument.symbol},
+        ).get("output")
+        if not isinstance(info, dict):
+            raise malformed_error(f"{_STOCK_INFO_TR_ID} has no output")
+        today = checked_at.astimezone(_KST).date()
+        prices = self._query(
+            _DAILY_TR_ID,
+            _DAILY_PATH,
+            {
+                "FID_COND_MRKT_DIV_CODE": "J",
+                "FID_INPUT_ISCD": instrument.symbol,
+                "FID_INPUT_DATE_1": (today - timedelta(days=7)).strftime("%Y%m%d"),
+                "FID_INPUT_DATE_2": today.strftime("%Y%m%d"),
+                "FID_PERIOD_DIV_CODE": "D",
+                "FID_ORG_ADJ_PRC": "0",
+            },
+        ).get("output1")
+        if not isinstance(prices, dict):
+            raise malformed_error(f"{_DAILY_TR_ID} has no output1")
+        return KisTradingStatus(
+            symbol=instrument.symbol,
+            checked_at=checked_at,
+            halted=halted_or_none(info.get("tr_stop_yn")),
+            upper_limit=_price_or_none(prices, "stck_mxpr"),
+            lower_limit=_price_or_none(prices, "stck_llam"),
+            previous_close=_price_or_none(prices, "stck_prdy_clpr"),
+            change_sign=change_sign_or_none(prices.get("prdy_vrss_sign")),
+        )
 
     def get_etf_components(self, instrument: Instrument) -> EtfComponents:
         """국내 상장 ETF가 지금 담은 종목과 비중을 돌려준다. 목록이 전부가 아닐 수 있다.
@@ -1234,6 +1342,17 @@ def _decimal_field(row: dict[str, object], name: str) -> Decimal:
     if not number.is_finite():
         raise malformed_error(f"{name} is not finite: {value!r}")
     return number
+
+
+def _price_or_none(row: dict[str, object], name: str) -> Decimal | None:
+    """가격 칸. 비었거나 0이면 None, 숫자가 아니거나 음수면 MALFORMED."""
+    value = row.get(name)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    number = _decimal_field(row, name)
+    if number < 0:
+        raise malformed_error(f"{name} is negative: {value!r}")
+    return number if number > 0 else None
 
 
 def _add_bar(bars: dict[datetime, Bar], bar: Bar | None) -> None:

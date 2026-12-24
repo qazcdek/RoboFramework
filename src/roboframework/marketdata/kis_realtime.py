@@ -35,7 +35,14 @@ from roboframework.marketdata.http import (
     send_request,
     urllib_http,
 )
-from roboframework.marketdata.kis import KisApiError, KisEnvironment, KisIndexSeries
+from roboframework.marketdata.kis import (
+    KisApiError,
+    KisChangeSign,
+    KisEnvironment,
+    KisIndexSeries,
+    change_sign_or_none,
+    halted_or_none,
+)
 from roboframework.marketdata.pacing import CallPacer, require_duration
 from roboframework.marketdata.source import (
     FailureKind,
@@ -135,6 +142,9 @@ class Trade:
     best_ask: Decimal
     best_bid: Decimal
     side: str
+    # 기본값은 옛 자료와 옛 코드가 깨지지 않게 하려는 것이다. None은 정상이 아니라 모름이다.
+    change_sign: KisChangeSign | None = None
+    halted: bool | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -554,6 +564,8 @@ def _trade(values: Sequence[str], today: date) -> Trade:
         best_ask=_number(values, 10),
         best_bid=_number(values, 11),
         side=values[21],
+        change_sign=change_sign_or_none(values[3]),
+        halted=halted_or_none(values[35]) if len(values) > 35 else None,
     )
 
 

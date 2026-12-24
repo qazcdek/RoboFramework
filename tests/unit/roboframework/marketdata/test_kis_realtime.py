@@ -22,6 +22,7 @@ from roboframework.market import Market
 from roboframework.marketdata import FailureKind, MarketDataError, UnsupportedRequestError
 from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.marketdata.kis import KisApiError, KisEnvironment, KisIndexSeries
+from roboframework.marketdata.kis import KisChangeSign
 from roboframework.marketdata.kis_realtime import (
     IndexTick,
     KisRealtimeClient,
@@ -718,3 +719,68 @@ def test_watch_command_prints_events(
     assert main(["watch", "--symbol", "005930", "--paper", "--index", "KOSPI"], lookup={
         "KIS_PAPER_APP_KEY": APP_KEY, "KIS_PAPER_APP_SECRET": APP_SECRET}.get) == 1
     assert "UnsupportedRequestError" in capsys.readouterr().err
+
+
+def _trade_with(sign: str, halt: str | None) -> str:
+    values = TRADE.split("^")
+    values[3] = sign
+    if halt is None:
+        values = values[:34]
+    else:
+        values[35] = halt
+    return "^".join(values)
+
+
+@pytest.mark.parametrize(
+    ("sign", "halt", "change_sign", "halted"),
+    [
+        ("1", "N", KisChangeSign.UPPER_LIMIT, False),
+        ("2", "N", KisChangeSign.RISE, False),
+        ("3", "N", KisChangeSign.FLAT, False),
+        ("4", "N", KisChangeSign.LOWER_LIMIT, False),
+        ("5", "Y", KisChangeSign.FALL, True),
+        ("", "", None, None),
+        ("9", "X", None, None),
+        ("4", None, KisChangeSign.LOWER_LIMIT, None),
+    ],
+)
+def test_trade_change_sign_and_halt(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sign: str,
+    halt: str | None,
+    change_sign: KisChangeSign | None,
+    halted: bool | None,
+) -> None:
+    """체결의 전일 대비 부호와 거래정지 여부를 값마다 읽고, 비었거나 모르는 값이나 칸이 없으면 None이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#645-돌려주는-값
+    """
+    client = _connected(make_client)
+    server.sockets[0].incoming = [f"0|H0STCNT0|001|{_trade_with(sign, halt)}"]
+    (trade,) = client.receive()
+    assert isinstance(trade, Trade)
+    assert trade.change_sign is change_sign
+    assert trade.halted is halted
+    assert trade.price == Decimal(71900)
+
+
+def test_trade_sample_and_old_records() -> None:
+    """공식 예의 체결은 하락·정상 거래이고, 새 필드를 모르는 옛 자료로 만든 체결은 모름(None)이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#645-돌려주는-값
+    """
+    values = TRADE.split("^")
+    assert (values[3], values[35]) == ("5", "N")
+    old = Trade(
+        symbol="005930",
+        at=datetime(2023, 6, 12, 9, 33, 54, tzinfo=KST),
+        price=Decimal(71900),
+        change=Decimal(-100),
+        volume=Decimal(1),
+        cumulative_volume=Decimal(3052507),
+        best_ask=Decimal(71900),
+        best_bid=Decimal(71800),
+        side="1",
+    )
+    assert (old.change_sign, old.halted) == (None, None)

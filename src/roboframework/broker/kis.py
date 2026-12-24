@@ -514,6 +514,7 @@ class KisPaperBroker(BrokerClient):
                 # 응답 행에 주문마다의 수수료·세금이 없다. 0으로 적지 않는다.
                 fee=None,
                 tax=None,
+                original_order_id=_optional(row, "orgn_odno"),
             )
         )
 

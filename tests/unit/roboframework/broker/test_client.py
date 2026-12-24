@@ -406,7 +406,8 @@ def test_fill_summary_checks_values() -> None:
 
     @doc: knowledge/semantic/design/Connectors.md#51-주문과-계좌-타입
     """
-    assert (FILL.fee, FILL.tax, FILL.notified_at) == (None, None, None)
+    assert (FILL.fee, FILL.tax, FILL.notified_at, FILL.original_order_id) == (None,) * 4
+    assert replace(FILL, original_order_id="o-0").original_order_id == "o-0"
     assert replace(FILL, fee=Decimal("0"), tax=Decimal("1.5")).tax == Decimal("1.5")
     for changes, error in [
         ({"filled_quantity": Decimal("0")}, ValueError),
@@ -418,6 +419,8 @@ def test_fill_summary_checks_values() -> None:
         ({"filled_quantity": 3}, TypeError),
         ({"side": "buy"}, TypeError),
         ({"order_id": ""}, ValueError),
+        ({"original_order_id": ""}, ValueError),
+        ({"original_order_id": 5}, TypeError),
     ]:
         with pytest.raises(error):
             replace(FILL, **changes)
