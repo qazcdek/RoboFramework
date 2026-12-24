@@ -558,3 +558,34 @@ def test_on_alerts_needs_a_watcher(tmp_path: Path) -> None:
     sessions = RealtimeSessions(make_client=lambda **kwargs: None)  # type: ignore[arg-type,return-value]
     with pytest.raises(ValueError):
         RealtimeQuoteCollector(sessions=sessions, data_dir=tmp_path, on_alerts=print)
+
+
+def test_slow_on_alerts_is_logged(setup: Setup, caplog: pytest.LogCaptureFixture) -> None:
+    """@doc: knowledge/semantic/design/Data.md#159-수집-서비스가-쓰는-법"""
+    watcher = IntradayWatcher(data_dir=setup.root, clock=setup.clock)
+    watcher.set_holdings(["000001"])
+    calls: list[int] = []
+
+    def slow(events: tuple[WatchEvent, ...]) -> None:
+        calls.append(len(events))
+        setup.clock.now += timedelta(seconds=2 if len(calls) == 1 else 0)
+
+    setup.collector = RealtimeQuoteCollector(
+        sessions=setup.sessions,
+        data_dir=setup.root,
+        clock=setup.clock,
+        sleep=setup.clock.sleep,
+        watcher=watcher,
+        on_alerts=slow,
+    )
+    setup.clock.now = at(15, 0)
+    live, paper = setup.clients[LIVE], setup.clients[PAPER]
+    live.step = paper.step = timedelta(minutes=5)
+    live.script.extend([(falling_trade("000001", at(15, 10)),)])
+    with caplog.at_level("WARNING", logger="roboframework.collector.realtime"):
+        record = setup.collector.collect_day(holdings=["000001"])
+    slow_logs = [r for r in caplog.records if "on_alerts took" in r.getMessage()]
+    assert len(slow_logs) == 1 and "2.0s" in slow_logs[0].getMessage()
+    assert len(calls) >= 2
+    assert IntradayAlertLog(setup.root).unsent(KR, DAY) == ()  # 늦어도 확인은 한다.
+    assert record.rows["trade"] == 1

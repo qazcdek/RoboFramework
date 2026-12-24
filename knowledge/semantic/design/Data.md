@@ -598,7 +598,7 @@ src/roboframework/
 | [test_theme_taxonomy](../../../tests/unit/roboframework/storage/test_theme_taxonomy.py) | 12.4, 12.5절: 그날 유효한 줄, 앞뒤가 맞지 않는 표의 거부, 새 ETF 찾기, 저장소에 든 분류표가 맞는지 |
 | [test_theme_membership](../../../tests/unit/roboframework/storage/test_theme_membership.py) | 12.6~12.8절: 비율과 평균 비중, 비중을 쓸 수 있는지, 그 시각까지 받은 것만 쓰기, 실패와 안 온 목록, 지금의 분류를 과거에 쓰기, 겹치는 정도 |
 | [test_realtime](../../../tests/unit/roboframework/storage/test_realtime.py) | 13.1~13.3절: 조각 쓰기와 합치기, 합치다 멈춘 뒤 다시 합치기, 합치지 않은 조각까지 읽기, 저장할 수 없는 값, 깨진 파일, 그날 기록 |
-| [test_realtime_collector](../../../tests/unit/roboframework/collector/test_realtime_collector.py) | 13.4~13.6절: 등록 나눠 쓰기와 한도, 끊김과 빈 구간, 종목 고르기와 거래대금 순위, 장 시작 전 기다리기와 15:40 끊기, 간격마다 쓰기, 다시 뜬 실행, 감시기에 넘기고 확인하기, 감시기가 실패해도 받기와 저장이 이어짐, 넘기다 실패하면 확인하지 않음 |
+| [test_realtime_collector](../../../tests/unit/roboframework/collector/test_realtime_collector.py) | 13.4~13.6절: 등록 나눠 쓰기와 한도, 끊김과 빈 구간, 종목 고르기와 거래대금 순위, 장 시작 전 기다리기와 15:40 끊기, 간격마다 쓰기, 다시 뜬 실행, 감시기에 넘기고 확인하기, 감시기가 실패해도 받기와 저장이 이어짐, 넘기다 실패하면 확인하지 않음, 느린 `on_alerts`의 경고 로그 |
 | [test_disclosures](../../../tests/unit/roboframework/storage/test_disclosures.py) | 14.2~14.3절: 쓰고 읽기, 같은 접수번호는 한 번만(처음 받은 행을 둠), 접수일별 파일, `available_at`과 종목으로 거르기, 깨진 파일, 날짜별 받은 기록, 고유번호 목록의 받은 날별 저장 |
 | [test_disclosure_collector](../../../tests/unit/roboframework/collector/test_disclosure_collector.py) | 14.5~14.6절: 첫 실행의 시작일, 빈 날 기록, 이어 받기, 다시 받아도 중복 없음, 90일 이하로 나누기, 한도에서 멈추고 다음 날 이어 받기, 인증 오류, 건수가 바뀌는 구간, 일시 오류, 고유번호 목록의 간격, 호출 수 기록 |
 | [test_intraday_alerts](../../../tests/unit/roboframework/storage/test_intraday_alerts.py) | 15.4절: 사건 적기와 확인, 보내지 않은 사건, 같은 번호 막기, 틀린 값, 깨진 기록 |
@@ -1284,7 +1284,8 @@ marketdata/master_file/KR/2026/2026-12-17/
 - `RealtimeQuoteCollector(..., watcher=None, on_alerts=None, watch_every=timedelta(seconds=5))`. 셋 다 없으면 지금 동작 그대로다.
   - `watcher`: [IntradayWatcher](#151-들어오는-것). 받은 사건마다(저장할 버퍼에 넣은 다음) `watcher.listen`을 부른다. 그날이 아닌 사건도 넘긴다(감시기가 날을 가린다).
   - `on_alerts(events: tuple[WatchEvent, ...])`: 받기 루프에서 `watch_every`마다, 그리고 15시 40분에 끊기 직전에 `watcher.check(now)`를 불러 사건이 있으면 이것에 넘기고, 예외 없이 돌아오면 `watcher.acknowledge(events)`를 부른다. 텔레그램 보낼 함에 넣는 함수를 준다. `watcher` 없이 주면 `ValueError`다. `on_alerts`가 없으면 수집기는 `check`를 부르지 않는다(부르는 쪽이 따로 부른다).
-  - 감시기나 `on_alerts`가 예외를 내면 로그를 남기고 그날 기록의 오류 `watch`로 센 뒤 계속한다. 받기, 조각 쓰기, 합치기는 멈추지도 늦어지지도 않는다(넘기는 일은 저장할 값을 버퍼에 넣은 뒤에 한다). 넘기다 실패한 사건은 확인되지 않았으므로 감시기가 `resend_after` 뒤에 다시 낸다.
+  - 감시기나 `on_alerts`가 예외를 내면 로그를 남기고 그날 기록의 오류 `watch`로 센 뒤 계속한다. 예외로는 받기, 조각 쓰기, 합치기가 멈추지 않는다(넘기는 일은 저장할 값을 버퍼에 넣은 뒤에 한다). 넘기다 실패한 사건은 확인되지 않았으므로 감시기가 `resend_after` 뒤에 다시 낸다.
+  - 다만 감시기와 `on_alerts`는 받기와 **같은 스레드**에서 돈다. 오래 걸리면 그동안 받기와 저장이 늦어진다. 그래서 `on_alerts`는 파일로 된 보낼 함에 넣기처럼 빨리 끝나야 하고, 텔레그램 같은 네트워크를 부르면 안 된다. 보내기는 다른 프로세스나 스레드가 그 함을 읽어 한다. `on_alerts`가 1초를 넘기면 수집기가 경고 로그를 남긴다.
 - 보유 종목의 구독: 보유 종목은 [13.5](#135-종목-고르기)에서 목표·거래대금 종목보다 먼저 실전, 그다음 모의 세션에 호가·체결 두 건씩 등록된다. 그래서 따로 더할 것은 없고, 두 세션이 다 차도(약 40종목) 보유 종목이 남으면 그 종목은 체결이 오지 않아 감시기가 `SYMBOL_STALE`로 알린다. 수집기는 체결 구독이 없는 보유 종목을 로그에 남긴다. 장중 감시가 더 많은 종목을 봐야 하면 목표·거래대금 종목을 줄이는 쪽(`live_reserved`)을 먼저 쓴다.
 - 서비스가 부를 순서(하루):
   1. 장 시작 전: `watcher = IntradayWatcher(data_dir=…)`, `watcher.set_holdings(보유, previous_closes=previous_closes(data_dir, 보유, 오늘), limit_downs=…)`, `watcher.set_index_closes(previous_index_closes(data_dir, 오늘))`. 하한가와 거래정지는 `get_trading_status`로 받아 넘길 수 있다(15.8).

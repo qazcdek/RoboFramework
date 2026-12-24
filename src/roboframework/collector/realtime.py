@@ -40,6 +40,8 @@ from roboframework.storage import (
 _LOG = logging.getLogger(__name__)
 _MARKET = Market.KR
 _SLOTS = 41
+# on_alerts가 이보다 오래 걸리면 로그에 남긴다.
+_SLOW_ALERTS = timedelta(seconds=1)
 # 동시호가가 시작하는 때에 붙고, 장이 끝나고 10분 뒤에 끊는다.
 _CONNECT_AT = time(8, 30)
 _DISCONNECT_AT = time(15, 40)
@@ -546,7 +548,15 @@ class RealtimeQuoteCollector:
         try:
             events = self._watcher.check(self._now())
             if events:
+                started = self._now()
                 self._on_alerts(events)
+                spent = self._now() - started
+                if spent > _SLOW_ALERTS:
+                    # 받기와 같은 스레드라 그동안 받기와 저장이 멈춘다.
+                    _LOG.warning(
+                        "on_alerts took %.1fs; it runs on the receiving thread and must be quick",
+                        spent.total_seconds(),
+                    )
                 self._watcher.acknowledge(events)
         except Exception as error:
             _LOG.error("intraday watcher check failed: %r", error)
