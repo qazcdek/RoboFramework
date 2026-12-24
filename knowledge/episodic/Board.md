@@ -72,6 +72,18 @@
 - 완료 조건: (1) Backtest.md에 규칙이 있다. (2) 테스트: 기본에서는 앞쪽 날을 주지 않음, 상태마다 멈춤이나 표시, 지수가 2016년부터 있을 때와 2020년부터 있을 때 특징값과 목표가 같음. (3) backtest와 experiments 테스트, projinit check 통과.
 - 참고: I65, I32, Data.md 16절, S42.
 
+### M3-T6 → engine
+- 목표: 투자 이력을 올리는 회원 계정의 로그인이 풀리면 사람이 하지 않아도 저절로 다시 로그인하고, 로그인 상태를 확인하는 명령을 갖춘다.
+- 범위: `M4-T2 → engine`의 고칠 점을 보고한 뒤, `M4-T3 → engine`보다 먼저 한다. EngineTrading.md를 먼저 고친다. (가) 키 보관소의 `SUPABASE_EMAIL`, `SUPABASE_PASSWORD`(둘 다 없어도 됨). 세션이 없거나 갱신이 거부되면(`NOT_SIGNED_IN`, `SESSION_EXPIRED`) 이 둘로 한 번 로그인한다. 로그인은 `member.sign_in_member`를 거쳐 계좌 폴더의 주인과 같은 회원일 때만 세션을 바꾼다. 주인도 세션도 없으면 저절로 로그인하지 않는다. (나) 사람이 일부러 로그아웃했으면(`sign-out` 명령, 엔진 API) 그 사실을 남기고, 사람이 다시 로그인하기 전까지 저절로 로그인하지 않는다. (다) 비밀번호가 틀리면 되풀이하지 않는다. 틀린 사실을 남기고 저장된 비밀번호가 바뀌거나 사람이 로그인할 때까지 다시 하지 않는다(비밀번호 자체나 그 해시를 남기지 말고 저장 파일의 바뀐 때 같은 것으로 안다). 요청 제한과 연결 실패는 다음 확인에서 다시 한다. (라) 명령 `check-session [--json]`: 필요하면 세션을 갱신하고 서버에 회원을 물어 `ok`, `renewed`, `signed_in_again`, `signed_out_by_user`, `needs_password`, `wrong_password`, `other_user`, `unreachable`, `not_configured` 가운데 하나를 낸다. (마) `sync`도 같은 길로 저절로 로그인한다. (바) 비밀번호, 토큰, 이메일을 로그, 오류, 출력, 기록 파일에 남기지 않는다.
+- 완료 조건: (1) EngineTrading.md에 상태, 종료 코드, 남기는 파일이 있다. (2) 테스트(가짜 서버): 상태마다, 갱신 거부 뒤 다시 로그인하고 `sync`가 이어짐, 일부러 로그아웃한 뒤에는 하지 않음, 틀린 비밀번호를 한 번만 보냄, 주인이 다르면 세션을 바꾸지 않음, 두 프로세스가 함께 할 때 세션이 깨지지 않음, 값이 남지 않음. (3) 주문 길에 닿지 않는다. (4) trading, api, accounts 테스트와 projinit check 통과.
+- 참고: S43, S61, EngineTrading.md 9.7, Connectors.md 9절.
+
+### M3-T6 → infra
+- 목표: 매매 서비스가 회원 계정의 로그인 상태를 날마다 확인하고, 저절로 고치지 못한 때만 텔레그램으로 알린다.
+- 범위: `M4-T7 → infra`보다 먼저 한다. Deploy.md를 먼저 고친다. (가) 매매 서비스가 하루 두 번(아침 승인 요청 전과 이력을 올리기 전) `python -m roboframework.trading check-session --json`을 따로 띄운 프로세스로 부른다(engine이 만드는 중이다. 상태 이름은 `M3-T6 → engine`의 (라)). 쉬는 날에도 한 번은 부른다. (나) 결과를 상태 파일에 남겨 텔레그램 `/status`와 `status` 명령에 "이력 올리기: 정상 / 다시 로그인함 / 사람이 할 일"로 보인다. (다) `needs_password`, `wrong_password`, `other_user`는 텔레그램으로 할 일을 알린다. 같은 까닭은 하루 한 번만 알린다. `unreachable`은 이틀 이어지면 알린다. `signed_out_by_user`는 알리지 않는다. (라) 이 확인이 실패하거나 느려도 매매와 컨테이너의 healthcheck는 정상이어야 한다. 시간 제한을 둔다. (마) `split-secrets`로 매매용 키 파일에 `SUPABASE_EMAIL`, `SUPABASE_PASSWORD`를 더하는 명령을 문서에 적는다.
+- 완료 조건: (1) 테스트: 상태마다 알림과 상태 글, 하루 한 번, 시간 초과, 명령이 없는 옛 판, 주문 차례가 늦어지지 않음. (2) services 테스트와 projinit check 통과(다른 역할의 파일 실패는 이름을 적음). (3) 실제 서비스는 바꾸지 않는다.
+- 참고: S43, S61, Deploy.md의 매매 서비스 절, EngineTrading.md 9.7.
+
 ## 공유 요약
 
 ### 실험 시간 재기(3차)
