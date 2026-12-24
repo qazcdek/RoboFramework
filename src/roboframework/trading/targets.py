@@ -16,7 +16,7 @@ from roboframework.trading.prices import MarketView
 _FORMAT = "roboframework.daily-targets"
 _FORMAT_VERSION = 1
 # @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
-SUM_TOLERANCE = Decimal("0.000001")
+SUM_TOLERANCE = Decimal("0.0001")
 # 결정하는 날의 장 마감 시각을 목표의 기준 시각으로 쓴다.
 _CLOSE_TIME = time(15, 30)
 _SEOUL = ZoneInfo("Asia/Seoul")

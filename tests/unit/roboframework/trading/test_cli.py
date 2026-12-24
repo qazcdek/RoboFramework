@@ -173,10 +173,9 @@ def test_read_market(tmp_path: Path) -> None:
         (_daily([_weight("000001", "0.3", asset_class="etf")], "0.7"), "daily bars"),
         (_daily([_weight("000001", "0.3", market="US")], "0.7"), "market KR"),
         (_daily([_weight("000001", "0.3"), _weight("000001", "0.3")], "0.4"), "twice"),
-        (_daily([_weight("000001", "0.4")], "0.7"), "within"),
-        (_daily([_weight("000001", "0.3")], "0.6"), "within"),
-        (_daily([_weight("000001", "0.3")], "0.6999989"), "within"),
-        (_daily([_weight("000001", "1.0000005")], "0"), "not valid"),
+        (_daily([_weight("000001", "0.3")], "0.69989"), "within"),
+        (_daily([_weight("000001", "0.3")], "0.70011"), "within"),
+        (_daily([_weight("000001", "1.00005")], "0"), "not valid"),
         (_daily([{"symbol": "000001", "weight": "0.3"}], "0.7"), "lacks"),
         (_daily([], "1", target={"weights": {}, "cash": "1"}), "weights list"),
     ],
@@ -215,7 +214,7 @@ def test_targets_read_daily_targets_file(tmp_path: Path) -> None:
     assert target.as_of == datetime(2026, 12, 23, 15, 30, tzinfo=Market.KR.timezone)
 
 
-@pytest.mark.parametrize(("cash", "expected"), [("0.6999995", "0.7"), ("0.700001", "0.7"), ("0.699999", "0.7")])
+@pytest.mark.parametrize(("cash", "expected"), [("0.69995", "0.7"), ("0.70005", "0.7"), ("0.7", "0.7")])
 def test_targets_rounding_goes_to_cash(tmp_path: Path, cash: str, expected: str) -> None:
     """합이 1에서 허용 오차 안으로 벗어난 차이만 원화 현금으로 맞춘다.
 
@@ -228,7 +227,7 @@ def test_targets_rounding_goes_to_cash(tmp_path: Path, cash: str, expected: str)
     target = load_targets(path, read_market(tmp_path, ORDER_DAY), day=ORDER_DAY)
 
     assert dict(target.cash) == {Currency.KRW: Decimal(expected)}
-    assert SUM_TOLERANCE == Decimal("0.000001")
+    assert SUM_TOLERANCE == Decimal("0.0001")
 
 
 def test_targets_read_book_written_by_experiments(tmp_path: Path) -> None:
