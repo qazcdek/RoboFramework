@@ -48,13 +48,6 @@
 - 참고: I53, I54, I55, E528, E532, E1071, S42, S43, EngineApi.md 4절, Desktop.md 6절.
 - 공유: I53은 Deploy.md 9.4절의 동의 답("`y`나 `yes`만")을 `setup.sh`가 받는 대소문자(`Y`, `Yes`, `YES`도 받음)와 맞추는 것이다. I54는 `setup.sh --json`의 `data_dir`에 적을 줄을 문장이 아닌 따로 된 필드로 주는 것이다. I55는 `ROBOFRAMEWORK_EXPERIMENTS_DIR`, `ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_COLLECTION_USER`도 저장소 위치와 `id -u`·`id -g`로 제안해 채우는 것이다. 엔진 API는 `uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--host 127.0.0.1] [--token-file PATH]`로 뜬다. 환경 변수는 `ROBOFRAMEWORK_TRADING_DIR`(꼭), `ROBOFRAMEWORK_RISK_SETTINGS`(없으면 긴급 정지가 듣지 않음), `ROBOFRAMEWORK_TARGETS_DIR`, `ROBOFRAMEWORK_DATA_DIR`, `SUPABASE_URL`, `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SUPABASE_SESSION`이다. 앞의 셋은 컨테이너 안의 경로가 아니라 매매 컨테이너가 마운트한 바로 그 폴더의 호스트 경로여야 한다. 종료 코드는 0 정상, 2 설정이나 인자 오류, 3 같은 토큰 파일의 API가 이미 떠 있음, 4 포트를 남이 씀이다. 토큰 파일은 뜰 때 쓰고 끝낼 때 지운다.
 
-### M4-T3 → connectors
-- 목표: 데스크톱에 증권사, 데이터, LLM 키를 넣고 바꾸고 지우는 화면을 만든다.
-- 범위: connectors의 쓰는 곳 안에서 Desktop.md를 먼저 고친다. 계약은 engine이 쓰는 EngineApi.md의 키 절이다(만드는 중이니 바뀌면 따른다). (가) 키마다 쓰임, 들어 있는지, 바꾼 날, 어느 서비스에 언제 닿는지. 값은 보이지 않는다. (나) 넣기와 바꾸기는 입력 칸에서 한 번만 받고 보내기 전에 지운다. 로그인 화면의 비밀번호와 같은 규칙이다. (다) 모의와 실전 키를 색과 말로 뚜렷이 나누고, 실전 키는 시세에만 쓴다고 적는다. 실전 주문을 켜는 단추는 만들지 않는다. (라) 지우기와 매매에 영향이 있는 바꾸기는 무엇이 일어나는지 보이고 한 번 더 확인받는다. (마) 예시 자료로도 볼 수 있게 한다. (바) 화면이 길어졌으니 계좌, 회원 계정, 키를 나누는 메뉴를 둔다. 긴급 정지와 모의·실전 표시는 어느 화면에서나 보인다.
-- 완료 조건: (1) Desktop.md에 화면과 상태가 있다. (2) 테스트: 키 값이 화면·저장소·콘솔·결과에 남지 않음, 실패의 까닭마다, 지우기 확인, 메뉴를 옮겨도 긴급 정지가 보이고 됨. (3) npm test, typecheck, build와 projinit check 통과(다른 역할의 파일 실패는 이름을 적음). (4) 화면 그림을 남긴다.
-- 참고: S43, EngineApi.md, Desktop.md 4.6·5.4.
-- 고칠 점: 로그인 화면의 평가에서 나온 다듬기를 함께 한다. `signed_in`인데 `problem`이 있으면 그 까닭을 회원 계정 화면에 보이고, 요청 중에는 로그인과 회원가입 탭도 막는다. 회원 계정 화면의 배치도 리드가 보낸 대로 고친다. (추가) 안전 상태의 `halted`가 null이면 `settings_ok`가 거짓이어도 "정지 여부 모름"으로 보인다. `contract.ts`의 타입에도 null을 넣는다. 엔진은 로그인 때 Supabase를 최대 30초 기다리므로 제한 시간을 그보다 길게 하고, 시간 초과 뒤에는 로그인 상태를 다시 읽는다.
-
 ### I58 → data
 - 목표: 지수 종가의 첫 채우기와 분봉 수집에서, 한 창이 거부되면(`EGW00201`) 그 창만 다시 부른다.
 - 범위: data의 쓰는 곳 안에서 Data.md를 먼저 고친다. 지금은 KOSPI와 KOSPI200 종가의 빠진 기간과 분봉의 하루치를 한 번의 실패 처리로 묶어, 한 번 거부되면 모두 다시 부른다. 수정주가(I56)와 2016년 채우기(I65)가 쓰는 창별 재시도와 같은 부품을 쓴다. 이미 받은 창은 저장하고, 끝내 실패한 창만 실패 기록에 남긴다. 저녁 일봉과 지수, 목표 만들기가 쓰는 파일의 모양과 값은 바꾸지 않는다. I65의 파일은 평가 중이니 그 동작을 바꾸지 말고 이어서 쓴다.
@@ -66,6 +59,7 @@
 - 범위: `M4-T3 → connectors`를 마친 뒤에 한다. `KisMarketDataSource.get_raw_daily_records(instrument, start, end) -> tuple[KisDailyRecord, ...]`를 더한다. FHKST03010100을 `FID_ORG_ADJ_PRC=1`로 부르고 나머지는 `get_daily_records`와 같다. Connectors.md를 먼저 고친다. `get_daily_records`의 동작은 바꾸지 않는다.
 - 완료 조건: 테스트로 요청의 값, 결과의 `adjusted`가 거짓임, 창과 빈 응답, 오류를 확인한다(외부 API를 부르지 않음). marketdata 테스트와 projinit check 통과.
 - 참고: I65, S43, reference/research/과거시세출처.md, reference/api.
+- 고칠 점: 키 화면의 평가에서 나온 다듬기를 이 일의 보고 뒤에 따로 한다. 모의 키를 바꿀 때 "모의투자 앱 키만 넣는다. 실전 키를 넣으면 다음 회차가 증권사 오류로 멈춘다"를 보이고, 요청 중 메뉴를 옮겨도 결과 줄과 돌릴 명령이 남게 한다. 키 표에 `SUPABASE_EMAIL`과 `SUPABASE_PASSWORD`가 더해지면 화면에도 더한다.
 
 ### I65 → backtest
 - 목표: 2020년 앞의 종목 자료가 살아남은 종목뿐일 때, 모르고 백테스트에 쓰는 일을 막는다.
