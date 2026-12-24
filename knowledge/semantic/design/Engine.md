@@ -21,6 +21,9 @@
 | --- | --- | --- | --- | --- |
 | `pyarrow` | 실행(`dependencies`) | 26.0 | `roboframework.storage`만 | 시세를 사용자 데이터 폴더의 Parquet 파일로 쓰고 읽는다(시세 저장 결정 R12). 가격을 Parquet decimal로, 시각을 UTC로 저장하는 데 쓴다. |
 | `cryptography` | 실행(`dependencies`) | 51.0 | `roboframework.secrets`만 | 키 값을 AES-256-GCM으로 암호화한다([키 보관 설계 3.3절](EngineSecrets.md#33-저장-파일)). 표준 라이브러리에는 인증 암호화가 없다. |
+| `fastapi` | 선택(`api` 묶음), 개발(`dev` 그룹) | 0.168 | `roboframework.api`만 | 데스크톱 화면이 부르는 로컬 HTTP API(R67, [엔진 API 설계](EngineApi.md)). 매매 컨테이너에는 설치하지 않으려고 선택 묶음으로 둔다. |
+| `uvicorn` | 선택(`api` 묶음), 개발(`dev` 그룹) | 0.58 | `roboframework.api`만 | 엔진 API를 띄우는 ASGI 서버(R67) |
+| `httpx` | 개발(`dev` 그룹) | 0.29 | 테스트만 | FastAPI의 `TestClient`가 쓴다. |
 | `xgboost` | 선택(`trees` 묶음), 개발(`dev` 그룹) | 3.4.1 | `roboframework.models`의 부스팅 트리 구조만 | 부스팅 트리를 학습하고 예측한다(E346, [투자 모델 설계 12.6절](Models.md#126-라이브러리)). |
 | `torch` | 선택(`cnn`, `cnn-cpu` 묶음), 개발(`dev` 그룹, macOS만) | 2.15.0 | `roboframework.models`의 CNN 구조만 | CNN을 학습하고 예측한다(E340, [투자 모델 설계 12.6절](Models.md#126-라이브러리)). |
 | `safetensors` | 선택(`cnn`, `cnn-cpu` 묶음), 개발(`dev` 그룹) | 0.8.0 | `roboframework.models`의 CNN 구조만 | CNN의 가중치를 코드를 실행하지 않는 형식으로 저장한다. `torch`에 딸려 오지 않는다. |
@@ -29,6 +32,7 @@
 | `roboframework-native` | 선택(`native` 묶음), 개발(`dev` 그룹) | 없음(경로 `rust`) | `roboframework._native`만 | 시간을 가장 많이 쓰는 계산을 Rust로 한다(E601, E605, S36). 없으면 같은 결과를 내는 Python 구현으로 돈다. 빌드에 Rust가 필요하다([Rust 확장 모듈 설계 3절](Native.md#3-빌드)). |
 
 - `cryptography`는 `roboframework.secrets` 안에서만 가져온다.
+- `fastapi`와 `uvicorn`은 `roboframework.api` 안에서만 가져온다. 켜려면 `uv run --extra api python -m roboframework.api`다.
 - `pyarrow`는 저장소 모듈 `roboframework.storage` 안에서만 가져온다. 다른 모듈은 저장소의 공개 인터페이스로 시세를 읽고 쓰며 `pyarrow`를 직접 가져오지 않는다. 그래서 저장 형식을 바꿔도 저장소 밖은 고치지 않는다.
 - 외부 연결 모듈(`roboframework.market`, `roboframework.llm`, `roboframework.broker`, `roboframework.marketdata`)이 표준 라이브러리만 쓴다는 원칙([외부 연결 설계 1절](Connectors.md#1-원칙))은 그대로다. 실행 의존성이 생겨도 이 모듈들은 `pyarrow`, `xgboost`, `torch`를 가져오지 않는다.
 - `empyrical-reloaded`는 `pandas`, `numpy`, `scipy` 등을 함께 설치하지만 `dev` 그룹을 거친 것이라 기본 실행 환경에는 들어가지 않는다. `numpy`와 `scipy`는 `trees` 묶음을 고르면 `xgboost`와 함께 설치된다. 엔진 코드(`src/roboframework/`)는 `dev` 그룹에만 있는 패키지를 가져오지 않는다.
@@ -105,6 +109,7 @@ src/roboframework/
 ├── notify/            # 텔레그램 봇(알림, 확인 요청, 명령 받기)
 ├── accounts/          # 회원 계정(Supabase 로그인과 세션)
 ├── trading/           # 주문 구성 요소(맞춰 보기, 자금 배분 → 위험 관리 → 주문, 주문 기록)
+├── api/               # 데스크톱 화면이 부르는 로컬 HTTP API
 ├── backtest/          # 백테스트 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금
 ├── storage/           # 1분봉·일봉·증권그룹·지수 종가 저장소와 수집 기록
 ├── collector/         # 시세 수집기
@@ -130,6 +135,7 @@ src/roboframework/
 | `roboframework.notify` | 텔레그램 봇 하나로 알림과 확인 요청을 보내고 사용자의 명령과 버튼 응답을 정해진 모양으로 받는 `TelegramBot`. 주문, 한도, 실전 사용을 직접 바꾸지 않으며 `roboframework.broker`, `roboframework.risk`, `roboframework.trading`을 가져오지 않는다. | [외부 연결 설계 8절](Connectors.md#8-텔레그램-봇) |
 | `roboframework.accounts` | Supabase Auth로 가입, 로그인, 세션 갱신, 로그아웃, 현재 사용자 확인을 하는 `SupabaseAuth`. 공개 키만 쓰고 비밀 키·서비스 역할 키는 받지 않으며, 세션은 주인만 읽는 파일에 둔다. | [외부 연결 설계 9절](Connectors.md#9-회원-계정) |
 | `roboframework.trading` | 주문 구성 요소: 다시 켜질 때 증권사 계좌와 기록을 맞춰 본 뒤 목표 비중 → 자금 배분 → 위험 관리 → 주문 순서로 하루 한 회 주문을 내고 모두 기록한다. 계좌 폴더 하나의 경로와 명령줄(`python -m roboframework.trading`), 주문 기록을 Supabase 투자 이력 표에 올리는 명령(`sync`, 로그인은 `roboframework.accounts`)도 둔다. `roboframework.llm`을 가져오지 않는다. | [주문 구성 요소 설계](EngineTrading.md) |
+| `roboframework.api` | 데스크톱 화면이 엔진 상태를 읽고 긴급 정지를 거는 로컬 HTTP API와 명령줄(`python -m roboframework.api`). 파일만 읽고 증권사·Supabase를 부르지 않는다. `roboframework.broker.kis`, `roboframework.accounts`, `roboframework.llm`을 가져오지 않는다. | [엔진 API 설계](EngineApi.md) |
 | `roboframework.backtest` | 백테스트의 성과 지표, 일 단위 실행기, 검증 구간 나누기와 홀드아웃 잠금. 지표 계산은 날짜별 값만 받고, 실행기는 시세를 추상 클래스 `DailyMarketData`로만 받는다. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [백테스트 설계](Backtest.md) |
 | `roboframework.storage` | 국내 1분봉과 일봉(원주가, 수정주가)의 Parquet 저장소, 증권그룹, 지수 종가와 CD 금리의 저장소, 수집 기록. `pyarrow`는 이 모듈만 가져온다. | [시세 저장과 수집 설계](Data.md) |
 | `roboframework.collector` | 시장 데이터 공급원에서 국내 1분봉과 일봉, 증권그룹, 지수 종가, CD 금리를 받아 저장소에 쌓는 수집기와 실패 처리 | [시세 저장과 수집 설계](Data.md) |

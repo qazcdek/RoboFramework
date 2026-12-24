@@ -83,7 +83,7 @@ src/roboframework/trading/
 - `baseline_equity`: [5.1](#51-기준-평가액과-하루-시작-평가액)의 기준 평가액.
 - `day_start_equity(day)`: 그날 처음 쓴 `account_state`의 `day_start_equity`. 없으면 `None`.
 - `ordered_today(day) -> (금액, 수)`: 그날 `submitting` 줄의 `value` 합과 줄 수. 결과를 모르는 주문도 낸 것으로 센다(안전한 쪽).
-- [view_records](../../../src/roboframework/trading/journal.py#view_records)`(records) -> JournalView`는 이미 읽은 줄로 같은 상태를 낸다. 잠그지 않고 읽는 엔진 API가 쓴다.
+- [view_records](../../../src/roboframework/trading/journal.py#view_records)`(records) -> JournalView`는 이미 읽은 줄로 같은 상태를 낸다. 잠그지 않고 읽는 [엔진 API](EngineApi.md#1-원칙)가 쓴다.
 - `fill` 줄은 읽기만 하고 위의 어느 값도 바꾸지 않는다. 맞춰 보기는 지금처럼 계좌 조회와 `submitting` 줄로 한다. `fill` 줄이 없는 옛 기록도 그대로 읽는다.
 - `last_run`: 마지막으로 시작한 회차 ID(없으면 `None`). `last_error`: 그 회차의 마지막 `error` 줄의 글(없으면 `None`). 상태 명령이 쓴다.
 

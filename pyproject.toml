@@ -23,14 +23,21 @@ cnn-cpu = [
 trees = [
     "xgboost>=3.4.1",
 ]
+api = [
+    "fastapi>=0.168",
+    "uvicorn>=0.58",
+]
 
 [dependency-groups]
 dev = [
     "empyrical-reloaded>=0.7.3",
+    "fastapi>=0.168",
+    "httpx>=0.29",
     "pytest>=8.3",
     "roboframework-native",
     "safetensors>=0.8.0",
     "torch>=2.15.0; sys_platform == 'darwin'",
+    "uvicorn>=0.58",
     "xgboost>=3.4.1",
 ]
 

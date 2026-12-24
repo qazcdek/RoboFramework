@@ -1,0 +1,230 @@
+"""엔진 API의 FastAPI 앱: 경로, 토큰 확인, 오류 모양.
+
+@doc: knowledge/semantic/design/EngineApi.md#2-응답-예시
+@doc: knowledge/semantic/design/EngineApi.md#3-공통-규칙
+"""
+
+import hmac
+import json
+import logging
+import re
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from roboframework import get_version
+from roboframework.api import reading
+from roboframework.api.settings import ApiSettings
+from roboframework.risk import RiskSettingsError, load_settings
+from roboframework.risk.emergency import halt
+from roboframework.services.order_preview import read_names
+
+API_VERSION = 1
+_LOG = logging.getLogger(__name__)
+_SEOUL = ZoneInfo("Asia/Seoul")
+_MAX_RANGE_DAYS = 400
+_REASON_LIMIT = 200
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_FIRST_DAY = date(2000, 1, 1)
+_LAST_DAY = date(2100, 12, 31)
+_LOCAL_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+_ERROR_CODES = {400: "bad_request", 401: "unauthorized", 404: "not_found", 405: "method_not_allowed"}
+
+
+class _ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+def _error(status: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
+
+
+def create_app(
+    settings: ApiSettings, *, token: str, clock: Callable[[], datetime] | None = None
+) -> FastAPI:
+    """경로와 토큰 확인을 단 앱을 만든다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#4-켜기
+    """
+    if not isinstance(token, str) or len(token) < 16:
+        raise ValueError("token must be a string of at least 16 characters")
+    now = clock or (lambda: datetime.now(UTC))
+    expected = f"Bearer {token}".encode()
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def check_token(request: Request, call_next):  # type: ignore[no-untyped-def]
+        # 다른 사이트가 이름을 127.0.0.1로 돌려 부르는 일(DNS rebinding)을 막는다.
+        if not _local_host(request.headers.get("host", "")):
+            return _error(400, "bad_host", "the Host header must be a loopback address")
+        given = request.headers.get("authorization", "").encode()
+        if not hmac.compare_digest(given, expected):
+            return _error(401, "unauthorized", "missing or wrong token")
+        try:
+            return await call_next(request)
+        except Exception as error:
+            # 글에 값이 섞일 수 있으므로 예외의 종류만 남긴다.
+            _LOG.error("%s %s failed: %s", request.method, request.url.path, type(error).__name__)
+            return _error(500, "internal", type(error).__name__)
+
+    @app.exception_handler(_ApiError)
+    async def api_error(request: Request, error: _ApiError) -> JSONResponse:
+        return _error(error.status, error.code, error.message)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, error: StarletteHTTPException) -> JSONResponse:
+        code = _ERROR_CODES.get(error.status_code, "internal")
+        return _error(error.status_code, code, str(error.detail))
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+        return _error(400, "bad_request", "request is not valid")
+
+    cache: dict[str, Any] = {}
+
+    def names() -> dict[str, str]:
+        # 종목 마스터는 하루에 한 번만 바뀌므로 서울 날짜가 바뀔 때만 다시 읽는다.
+        today = now().astimezone(_SEOUL).date()
+        if cache.get("day") != today:
+            cache["names"] = read_names(settings.data_dir, today)
+            cache["day"] = today
+        return cache["names"]
+
+    def journal() -> tuple[list[dict[str, Any]] | None, str | None]:
+        try:
+            return reading.read_journal(settings.trading_dir), None
+        except reading.BrokenData as error:
+            return None, str(error)
+
+    @app.get("/v1/health")
+    def health() -> dict[str, Any]:
+        return {"status": "ok", "api_version": API_VERSION, "engine_version": get_version(), "time": now().isoformat()}
+
+    @app.get("/v1/account")
+    def account() -> dict[str, Any]:
+        records, problem = journal()
+        if records is None:
+            return {**reading.empty_account(), "status": "broken", "problem": problem}
+        try:
+            return reading.account(records, settings.data_dir, now(), names())
+        except reading.BrokenData as error:
+            return {**reading.empty_account(), "status": "broken", "problem": str(error)}
+
+    @app.get("/v1/targets/latest")
+    def targets_latest() -> dict[str, Any]:
+        return reading.targets_latest(settings.targets_dir, names())
+
+    @app.get("/v1/orders")
+    def orders(request: Request) -> dict[str, Any]:
+        start, end = _period(request, now(), 30)
+        records, problem = journal()
+        empty = {"status": "broken", "as_of": None, "problem": problem, "from": start.isoformat(),
+                 "to": end.isoformat(), "orders": []}
+        if records is None:
+            return empty
+        try:
+            return reading.orders(records, start, end, names())
+        except reading.BrokenData as error:
+            return {**empty, "problem": str(error)}
+
+    @app.get("/v1/history")
+    def history(request: Request) -> dict[str, Any]:
+        start, end = _period(request, now(), 90)
+        records, problem = journal()
+        empty = {"status": "broken", "as_of": None, "problem": problem, "from": start.isoformat(),
+                 "to": end.isoformat(), "baseline_equity": None, "days": [], "transfers": []}
+        if records is None:
+            return empty
+        try:
+            return reading.history(records, start, end)
+        except reading.BrokenData as error:
+            return {**empty, "problem": str(error)}
+
+    @app.get("/v1/safety")
+    def safety() -> dict[str, Any]:
+        records, problem = journal()
+        return reading.safety(settings.risk_settings, records, now(), problem)
+
+    @app.post("/v1/safety/stop")
+    async def stop(request: Request) -> dict[str, Any]:
+        reason = await _reason(request)
+        if settings.risk_settings is None:
+            raise _ApiError(500, "stop_failed", "ROBOFRAMEWORK_RISK_SETTINGS is not set")
+        try:
+            halt_file = load_settings(settings.risk_settings).halt_file
+        except RiskSettingsError:
+            raise _ApiError(500, "stop_failed", "risk settings cannot be read, so the halt file is unknown") from None
+        problem = None
+        try:
+            made = halt(halt_file, reason=f"desktop: {reason}" if reason else "desktop", now=now())
+        except OSError as error:
+            problem = type(error).__name__
+        if problem is not None:
+            raise _ApiError(500, "stop_failed", f"cannot write the halt file: {problem}")
+        _LOG.warning("emergency halt %s from the desktop", "turned on" if made else "was already on")
+        return {"status": "ok", "stopped": True, "already_halted": not made, "halt": reading.halt_info(halt_file)}
+
+    return app
+
+
+def _period(request: Request, now: datetime, default_days: int) -> tuple[date, date]:
+    today = now.astimezone(_SEOUL).date()
+    end = _date(request.query_params.get("to"), "to") or today
+    start = _date(request.query_params.get("from"), "from") or end - timedelta(days=default_days)
+    if start > end:
+        raise _ApiError(400, "bad_request", "from must not be later than to")
+    if (end - start).days > _MAX_RANGE_DAYS:
+        raise _ApiError(400, "bad_request", f"the period must be at most {_MAX_RANGE_DAYS} days")
+    return start, end
+
+
+def _date(text: str | None, name: str) -> date | None:
+    if text is None or text == "":
+        return None
+    problem = f"{name} must be YYYY-MM-DD between {_FIRST_DAY} and {_LAST_DAY}"
+    if not _DATE.fullmatch(text):
+        raise _ApiError(400, "bad_request", problem)
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        raise _ApiError(400, "bad_request", problem) from None
+    if not _FIRST_DAY <= day <= _LAST_DAY:
+        raise _ApiError(400, "bad_request", problem)
+    return day
+
+
+def _local_host(header: str) -> bool:
+    host = header.strip().lower()
+    if host.startswith("["):
+        name, _, rest = host[1:].partition("]")
+        port = rest.removeprefix(":") if rest.startswith(":") else (None if not rest else "x")
+    else:
+        name, _, port = host.partition(":")
+        port = port if _ else None
+    if port is not None and not port.isdigit():
+        return False
+    return name in _LOCAL_NAMES
+
+
+async def _reason(request: Request) -> str:
+    body = await request.body()
+    if not body.strip():
+        return ""
+    try:
+        content = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise _ApiError(400, "bad_request", "body must be JSON") from None
+    if not isinstance(content, dict):
+        raise _ApiError(400, "bad_request", "body must be a JSON object")
+    reason = content.get("reason", "")
+    if not isinstance(reason, str) or len(reason) > _REASON_LIMIT:
+        raise _ApiError(400, "bad_request", f"reason must be text of at most {_REASON_LIMIT} characters")
+    return reason.strip()
