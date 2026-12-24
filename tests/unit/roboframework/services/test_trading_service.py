@@ -447,25 +447,56 @@ def test_changed_copy_means_no_order(tmp_path: Path, approval_days: int) -> None
 
 
 def test_changed_copy_before_the_preview_sends_no_confirmation(tmp_path: Path) -> None:
-    """확인 요청 전에 사본이 바뀌었으면 승인 요청을 보내지 않고 그날 멈춘다. 옛 상태 파일(사본 없음)도 같다.
+    """미리 보기를 부르기 전에 사본이 바뀌었으면 미리 보기를 부르지 않고, 부르는 동안 바뀌면 승인 요청을 보내지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#133-하루의-차례
     """
     world = World(tmp_path)
     world.at(kst(DAY, 7, 30))
-    (world.settings.trading_dir / "service" / "targets" / "2027-01-04.json").write_text('{"changed": true}')
+    copy = world.settings.trading_dir / "service" / "targets" / "2027-01-04.json"
+    copy.write_text('{"changed": true}')
     world.at(kst(DAY, 8))
 
-    assert all(item["kind"] == "text" for item in world.outbox())
-    assert world.texts() == ["[모의매매] 2027-01-04 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: 목표 파일이 목표를 받은 뒤 바뀜"]
+    assert "dry-run" not in world.commands.names()
+    assert world.texts() == ["[모의매매] 2027-01-04 주문 미리 보기를 부르지 않고 오늘은 주문하지 않는다: 목표 파일이 목표를 받은 뒤 바뀜"]
 
-    (tmp_path / "old").mkdir()
-    old = World(tmp_path / "old", approval_days=0)
-    old.at(kst(DAY, 7, 30))
-    state = old.days.read(DAY)
-    old.days.write(replace(state, targets={k: v for k, v in state.targets.items() if k != "copy"}))
-    old.at(kst(DAY, 9, 1))
-    assert "run" not in old.commands.names()
+    (tmp_path / "during").mkdir()
+    during = World(tmp_path / "during")
+    original = during.commands.__call__
+
+    def changing(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        result = original(module, args, timeout, interruptible)
+        if "--dry-run" in args:
+            Path(args[args.index("--targets") + 1]).write_text('{"changed": "during the preview"}')
+        return result
+
+    during.loop = TradingLoop(during.settings, changing, during.stop, clock=lambda: during.now)
+    during.at(kst(DAY, 7, 30))
+    during.at(kst(DAY, 8))
+    assert all(item["kind"] == "text" for item in during.outbox())
+    assert during.texts() == ["[모의매매] 2027-01-04 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: 목표 파일이 목표를 받은 뒤 바뀜"]
+
+
+@pytest.mark.parametrize("approval_days", [3, 0])
+def test_old_state_without_a_copy_calls_neither_preview_nor_order(tmp_path: Path, approval_days: int) -> None:
+    """사본이 없는 옛 상태 파일인 날은 미리 보기도 주문도 부르지 않고 그 까닭을 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#133-하루의-차례
+    """
+    world = World(tmp_path, approval_days=approval_days)
+    world.at(kst(DAY, 7, 30))
+    state = world.days.read(DAY)
+    world.days.write(replace(state, targets={k: v for k, v in state.targets.items() if k != "copy"}))
+    world.at(kst(DAY, 8))
+    world.at(kst(DAY, 9, 1))
+
+    assert world.commands.names() == ["targets"]
+    if approval_days:
+        assert world.texts() == ["[모의매매] 2027-01-04 주문 미리 보기를 부르지 않고 오늘은 주문하지 않는다: 목표의 사본이 없는 옛 상태 파일"]
+        assert world.days.read(DAY).confirmation == {"status": "failed", "detail": "목표의 사본이 없는 옛 상태 파일"}
+    else:
+        assert world.texts() == ["[모의매매] 2027-01-04 목표의 사본이 없는 옛 상태 파일이라 오늘은 주문하지 않았다."]
+        assert world.days.read(DAY).order == {"status": "skipped", "detail": "no approved copy"}
 
 
 def test_confirmation_compares_with_the_previous_run(tmp_path: Path) -> None:

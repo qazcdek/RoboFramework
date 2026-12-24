@@ -51,6 +51,8 @@ ORDER_TIMEOUT = 600.0
 CHECK_INTERVAL = timedelta(seconds=30)
 DATA_DIR_ENV = "ROBOFRAMEWORK_DATA_DIR"
 SYNC_ALIAS_ENV = "ROBOFRAMEWORK_SYNC_ALIAS"
+# 승인한 사본(13.3)이 생기기 전의 판이 쓴 상태 파일.
+OLD_STATE_REASON = "목표의 사본이 없는 옛 상태 파일"
 # 장 마감 뒤 체결 적기와 투자 이력 올리기(13.8).
 AFTER_CLOSE_DELAY = timedelta(hours=7)
 AFTER_CLOSE_RETRY = timedelta(minutes=30)
@@ -400,6 +402,13 @@ class TradingLoop:
             state = replace(state, confirmation={"status": "failed", "detail": "unknown account mode"})
             self._days.write(state)
             return state
+        # 사본이 없거나 받은 뒤 바뀌었으면 미리 보기를 부르지 않는다(13.3).
+        refusal = self._copy_problem(state)
+        if refusal is not None:
+            self._post(f"[매매] {day} 주문 미리 보기를 부르지 않고 오늘은 주문하지 않는다: {refusal}")
+            state = replace(state, confirmation={"status": "failed", "detail": refusal})
+            self._days.write(state)
+            return state
         preview_file = self._preview_file(day)
         try:
             preview_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -474,6 +483,10 @@ class TradingLoop:
             why = "거절" if state.approval == "rejected" else "만료"
             self._post(f"[매매] {day} 승인이 없어({why}) 오늘은 주문하지 않았다.")
             self._days.write(replace(state, order={"status": "skipped", "detail": state.approval}))
+            return
+        if "copy" not in (state.targets or {}):
+            self._post(f"[매매] {day} {OLD_STATE_REASON}이라 오늘은 주문하지 않았다.")
+            self._days.write(replace(state, order={"status": "skipped", "detail": "no approved copy"}))
             return
         if not self._targets_unchanged(state):
             self._post(f"[매매] {day} 목표 파일이 목표를 받은 뒤 바뀌어 오늘은 주문하지 않았다.")
@@ -575,6 +588,14 @@ class TradingLoop:
                 f"주문과 다음 날 매매는 그대로 한다.\n{detail}"
             )
         self._post(text)
+
+    def _copy_problem(self, state: TradingDayState) -> str | None:
+        """미리 보기 전에 사본을 본다. 없으면 옛 상태 파일, 해시가 다르면 바뀜이다. 괜찮으면 None이다."""
+        if "copy" not in (state.targets or {}):
+            return OLD_STATE_REASON
+        if not self._targets_unchanged(state):
+            return "목표 파일이 목표를 받은 뒤 바뀜"
+        return None
 
     def _targets_unchanged(self, state: TradingDayState) -> bool:
         """목표 파일이 목표를 받을 때 잰 SHA-256과 같은지. 값이 없거나 잴 수 없으면 아니다."""

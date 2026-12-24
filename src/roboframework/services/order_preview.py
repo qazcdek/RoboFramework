@@ -66,6 +66,7 @@ class PreviewOrder:
     held_before: Decimal
     approved: bool
     reasons: tuple[str, ...]
+    target_weight: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -97,6 +98,7 @@ class OrderPreview:
     orders: tuple[PreviewOrder, ...]
     unfilled: tuple[Unfilled, ...]
     issues: tuple[str, ...]
+    cash_before: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -134,19 +136,28 @@ def read_previous_day(journal_file: Path, day: date) -> PreviousDay | None:
                     transfers.append((str(record["at"]), Decimal(str(record["amount"]))))
     except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, ArithmeticError):
         return None
-    earlier = [
-        (run_day, at, run) for run, (run_day, at) in runs.items() if run_day < day and run in equities
-    ]
-    if not earlier:
+    # 깨진 시각, 시간대가 없는 시각, 숫자가 아닌 값(NaN 등)을 만나면 그 줄들만 빼도록 None이다.
+    try:
+        earlier = [
+            (run_day, _moment(at), run) for run, (run_day, at) in runs.items() if run_day < day and run in equities
+        ]
+        if not earlier:
+            return None
+        run_day, after, run = max(earlier, key=lambda item: (item[0], item[1]))
+        moved = sum((amount for at, amount in transfers if _moment(at) > after), Decimal(0))
+        equity = equities[run]
+        if not (equity.is_finite() and moved.is_finite() and equity > 0):
+            return None
+    except (ValueError, TypeError, ArithmeticError):
         return None
-    run_day, started_at, run = max(earlier, key=lambda item: (item[0], _moment(item[1])))
-    after = _moment(started_at)
-    moved = sum((amount for at, amount in transfers if _moment(at) > after), Decimal(0))
-    return PreviousDay(day=run_day, equity=equities[run], transfers=moved)
+    return PreviousDay(day=run_day, equity=equity, transfers=moved)
 
 
 def _moment(text: str) -> datetime:
-    return datetime.fromisoformat(text)
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError(f"time {text!r} has no time zone")
+    return moment
 
 
 def read_preview(path: Path, day: date) -> OrderPreview:
@@ -173,6 +184,7 @@ def read_preview(path: Path, day: date) -> OrderPreview:
         attempt="알 수 없음" if content.get("attempt") is None else str(content["attempt"]),
         equity=_number(content, "equity"),
         cash_after=_number(content, "cash_after"),
+        cash_before=_number(content, "cash_before"),
         target_cash=_number(content, "target_cash"),
         orders=tuple(_order(item) for item in _list(content, "orders")),
         unfilled=tuple(_unfilled(item) for item in _list(content, "unfilled")),
@@ -300,7 +312,9 @@ def summary_message(
     equity = preview.equity
     model_cash = equity * preview.target_cash
     leftover = sum((item.allotted for item in preview.unfilled), Decimal(0))
-    other = preview.cash_after - model_cash - leftover
+    kept = _kept_over_target(preview)
+    # 원 단위로 적은 줄들의 합이 적은 주문 뒤 현금과 꼭 같도록 그 밖을 반올림한 값들로 셈한다.
+    other = _rounded(preview.cash_after) - _rounded(model_cash) - _rounded(leftover) + _rounded(kept)
     lines = [
         f"{tag} {preview.day} 오늘 주문을 승인할까요? (승인 {nth}/{total}번째 날)",
         f"답할 수 있는 마지막 시각: {expires_at.astimezone(Market.KR.timezone):%H:%M}",
@@ -313,6 +327,7 @@ def summary_message(
         f"{_percent(_share(preview.cash_after, equity))})",
         f"- 모델이 정한 현금 {_percent(preview.target_cash)}: {_won(model_cash)}",
         f"- 못 사서 남은 돈: {_won(leftover)}",
+        *_kept_lines(kept),
         f"- 그 밖(막힌 주문, 주 단위 나머지, 수수료·세금 등): {_won(other)}",
     ]
     if preview.unfilled:
@@ -404,6 +419,34 @@ def _signed_percent(value: Decimal) -> str:
     return ("+" if value > 0 else "") + _percent(value)
 
 
+def _kept_over_target(preview: OrderPreview) -> Decimal:
+    """주문 없이 그대로 두는 보유분이 그 목표 금액보다 얼마나 많은지(적으면 음수). 그만큼 현금이 줄어든다.
+
+    그대로 두는 보유의 금액 = 평가금액 - 주문 전 현금 - 주문이 있는 종목의 주문 전 보유 금액.
+    그 목표 금액 = 평가금액 × (1 - 목표 현금 - 주문이 있는 종목과 못 사는 종목의 목표 비중).
+    그대로 두는 보유가 없으면 0이다(남는 차이는 그 밖에 든다).
+    """
+    if preview.cash_before is None:
+        return Decimal(0)
+    ordered = {order.symbol: order for order in preview.orders}
+    held = preview.equity - preview.cash_before - sum(
+        (order.held_before * order.price for order in ordered.values()), Decimal(0)
+    )
+    if held <= 0:
+        return Decimal(0)
+    weights = sum((order.target_weight for order in ordered.values()), Decimal(0))
+    weights += sum((item.target_weight for item in preview.unfilled), Decimal(0))
+    return held - preview.equity * (1 - preview.target_cash - weights)
+
+
+def _kept_lines(kept: Decimal) -> list[str]:
+    if _rounded(kept) == 0:
+        return []
+    if kept > 0:
+        return [f"- 목표보다 많지만 차이가 작아 그대로 둔 보유: {_won(-_rounded(kept))}"]
+    return [f"- 목표보다 적지만 차이가 작아 그대로 둔 보유: {_won(-_rounded(kept))}"]
+
+
 def _held_change(order: PreviewOrder) -> str:
     if order.held_before <= 0:
         return ""
@@ -448,6 +491,10 @@ def _total(orders: Sequence[PreviewOrder]) -> Decimal:
 def _name(symbol: str, names: Mapping[str, str]) -> str:
     name = names.get(symbol)
     return f"{name}({symbol})" if name else symbol
+
+
+def _rounded(value: Decimal) -> Decimal:
+    return value.quantize(Decimal(1), rounding=ROUND_HALF_UP)
 
 
 def _won(value: Decimal) -> str:
@@ -527,6 +574,7 @@ def _order(item: object) -> PreviewOrder:
         held_before=_number(item, "held_before"),
         approved=item.get("approved") is True,
         reasons=tuple(str(reason) for reason in reasons),
+        target_weight=_number(item, "target_weight"),
     )
 
 

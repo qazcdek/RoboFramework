@@ -407,3 +407,83 @@ def test_no_previous_run_leaves_the_block_out(tmp_path: Path) -> None:
     loaded = read_preview(_written(tmp_path, preview([order("005930", "buy", "1", "1000")])), DAY)
     summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES, previous=None)
     assert "전날" not in summary and "새로 사는 종목" not in summary
+
+
+def _cash_lines(summary: str) -> tuple[int, list[int]]:
+    """요약의 주문 뒤 현금과 그 아래 '- ' 줄들의 원 금액."""
+    lines = summary.splitlines()
+    start = next(index for index, line in enumerate(lines) if line.startswith("주문 뒤 현금"))
+
+    def won(line: str) -> int:
+        return int(line.rsplit(": ", 1)[1].split("원")[0].replace(",", ""))
+
+    total = int(lines[start].split(": ", 1)[1].split("원")[0].replace(",", ""))
+    parts = []
+    for line in lines[start + 1 :]:
+        if not line.startswith("- "):
+            break
+        parts.append(won(line))
+    return total, parts
+
+
+def test_kept_holdings_get_their_own_cash_line_and_the_lines_add_up(tmp_path: Path) -> None:
+    """주문 없이 그대로 둔 보유가 목표보다 많은 만큼을 따로 한 줄로 떼고, 남는 돈의 줄을 더하면 주문 뒤 현금과 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    # 평가금액 1,000만 원: 현금 100만, 주문하는 종목의 보유 0, 그대로 두는 보유 900만(목표는 1,000만 × (1 - 0.1 - 0.05 - 0.06) = 790만).
+    orders = [{**order("005930", "buy", "7", "71000"), "target_weight": "0.05"}]
+    unfilled = [{"symbol": "207940", "target_weight": "0.06", "price": "1020000", "allotted": "600000.4", "reason": "below_one_share"}]
+    content = preview(orders, unfilled, cash_before="1000000", cash_after="502333.7")
+    summary = summary_message(read_preview(_written(tmp_path, content), DAY), {}, nth=1, total=3, expires_at=EXPIRES)
+
+    assert "- 목표보다 많지만 차이가 작아 그대로 둔 보유: -1,100,000원" in summary
+    total, parts = _cash_lines(summary)
+    assert total == 502334 and sum(parts) == total
+    assert len(parts) == 4
+
+    fewer = preview(orders, unfilled, cash_before="1000000", cash_after="502333.7", equity="4000000")
+    summary = summary_message(read_preview(_written(tmp_path, fewer), DAY), {}, nth=1, total=3, expires_at=EXPIRES)
+    assert "- 목표보다 적지만 차이가 작아 그대로 둔 보유: 160,000원" in summary
+    total, parts = _cash_lines(summary)
+    assert sum(parts) == total
+
+
+def test_first_day_has_no_kept_holdings_line(tmp_path: Path) -> None:
+    """그대로 두는 보유가 없으면(첫날) 그 줄을 넣지 않고 세 줄의 합이 주문 뒤 현금이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    content = preview([order("005930", "buy", "3", "72000")], cash_after="9783999.6")
+    summary = summary_message(read_preview(_written(tmp_path, content), DAY), {}, nth=1, total=3, expires_at=EXPIRES)
+    assert "그대로 둔 보유" not in summary
+    total, parts = _cash_lines(summary)
+    assert len(parts) == 3 and sum(parts) == total
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"type": "run_started", "at": "not a time", "run": "r1", "day": "2026-12-23"},
+        {"type": "run_started", "at": "2026-12-23T09:01:00", "run": "r1", "day": "2026-12-23"},
+        {"type": "account_state", "at": "2026-12-23T00:01:00+00:00", "run": "r1", "state": {"equity": "NaN"}},
+        {"type": "transfer", "at": "2026-12-23T09:00:00", "amount": "1000", "note": "naive time"},
+        {"type": "transfer", "at": "2026-12-23T09:00:00+00:00", "amount": "NaN", "note": "nan"},
+    ],
+    ids=["broken time", "run without zone", "nan equity", "transfer without zone", "nan transfer"],
+)
+def test_broken_previous_records_leave_only_those_lines_out(tmp_path: Path, broken: dict) -> None:
+    """깨진 시각, 시간대가 섞인 시각, NaN을 만나면 전날 회차는 None이고 요약은 그 줄들만 빼고 만든다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    lines = _run("r1", "2026-12-23", "2026-12-23T00:01:00+00:00", "9800000")
+    if broken["type"] == "transfer":
+        lines.append(broken)
+    else:
+        lines = [broken if line["type"] == broken["type"] else line for line in lines]
+    previous = read_previous_day(_journal(tmp_path, lines), DAY)
+    assert previous is None
+    loaded = read_preview(_written(tmp_path, preview([order("005930", "buy", "1", "1000")])), DAY)
+    summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES, previous=previous)
+    assert "전날" not in summary and "주문 뒤 현금" in summary
