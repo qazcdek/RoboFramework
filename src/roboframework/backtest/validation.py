@@ -6,18 +6,19 @@
 import os
 import tempfile
 from bisect import bisect_left
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 
-from roboframework.market import Instrument
+from roboframework.market import Currency, Instrument
 from roboframework.models import (
     Calibration,
     DeviceUse,
     Experiment,
     ExperimentModel,
+    TargetWeights,
     TopEqualWeightPolicy,
     compute_experiment_future_returns,
     load_experiment_model,
@@ -36,7 +37,7 @@ from .fills import FillSpread, measure_spread
 from .kelly import KellyReference, measure_kelly
 from .market_data import DailyMarketData, PastMarketData
 from .metrics import CostEffect, daily_returns, measure_costs
-from .model_strategy import ModelStrategy
+from .model_strategy import ModelStrategy, find_choice_day
 from .predictions import PredictedDay, PredictionTable, predict_days
 from .references import References, run_references
 from .research import ResearchSettings
@@ -233,6 +234,106 @@ def train_final_model(
     start = open_data.trading_days()[-experiment.training_days]
     model = _fit(open_data, experiment, start, split.open_end, version)
     save_experiment_model(model, folder)
+
+
+# 모의 매매의 목표 비중에서 버리는 자리. 몫의 평균이 끝없는 소수가 되어도 합이 1을 넘지 않게 한다.
+_LIVE_STEP = Decimal("1E-12")
+_LIVE_VERSION = "1.0.0"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TrancheTarget:
+    """몫 하나가 고른 날과 그 목표 비중.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+
+    choice_day: date
+    target: TargetWeights
+    chooses_today: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LiveTargets:
+    """결정하는 날 종가까지의 시세로 낸, 다음 거래일에 맞출 목표 비중.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+
+    close_day: date
+    experiment: Experiment
+    predictions: PredictionTable
+    tranches: tuple[TrancheTarget, ...]
+    target: TargetWeights
+
+
+def make_live_targets(
+    *,
+    data: DailyMarketData,
+    close_day: date,
+    experiment: Experiment,
+    settings: ResearchSettings,
+) -> LiveTargets:
+    """결정하는 날까지의 시세로 학습하고, 몫마다 고르는 날을 예측해 계좌의 목표 비중을 낸다.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+    if not isinstance(experiment, Experiment):
+        raise TypeError(f"experiment must be Experiment, got {type(experiment).__name__}")
+    if not isinstance(settings, ResearchSettings):
+        raise TypeError(f"settings must be ResearchSettings, got {type(settings).__name__}")
+    if not experiment.is_tradable:
+        raise ValueError(f"{experiment.prediction_name} cannot be traded")
+    past = PastMarketData(data, close_day)
+    trading_days = past.trading_days()
+    if not trading_days or trading_days[-1] != close_day:
+        raise ValueError(f"{close_day} is not a trading day of the market data")
+    needed = experiment.training_days + experiment.window - 1
+    if len(trading_days) < needed:
+        raise ValueError(
+            f"training needs {needed} trading days up to {close_day}, got {len(trading_days)}"
+        )
+    start = trading_days[-experiment.training_days]
+    schedule = make_schedule(experiment.horizon_days, settings)
+    choice_days = sorted(set(schedule.choice_days(trading_days)))
+    with tempfile.TemporaryDirectory(prefix="roboframework-models-") as directory:
+        folder = Path(directory) / "live"
+        save_experiment_model(_fit(past, experiment, start, close_day, _LIVE_VERSION), folder)
+        table = _to_table(experiment, predict_days(load_experiment_model(folder), past, choice_days))
+    strategies = make_strategies(table, experiment.horizon_days, settings)
+    tranches = []
+    # make_strategies는 일정의 차례대로 몫마다 전략 하나를 만든다.
+    for offset, strategy in zip(schedule.offsets, strategies, strict=True):
+        day = find_choice_day(trading_days, experiment.horizon_days, offset)
+        tranches.append(
+            TrancheTarget(
+                choice_day=day, target=strategy.decide(past), chooses_today=day == close_day
+            )
+        )
+    tranches.sort(key=lambda item: item.choice_day)
+    return LiveTargets(
+        close_day=close_day,
+        experiment=experiment,
+        predictions=table,
+        tranches=tuple(tranches),
+        target=_average(past, [item.target for item in tranches]),
+    )
+
+
+def _average(past: PastMarketData, targets: Sequence[TargetWeights]) -> TargetWeights:
+    """몫의 목표를 같은 무게로 더한다. 버린 자리는 원화 현금에 둔다."""
+    totals: dict[Instrument, Decimal] = {}
+    for target in targets:
+        for instrument, weight in target.weights.items():
+            totals[instrument] = totals.get(instrument, Decimal(0)) + weight
+    count = len(targets)
+    weights = {
+        instrument: (total / count).quantize(_LIVE_STEP, rounding=ROUND_FLOOR)
+        for instrument, total in totals.items()
+    }
+    weights = {instrument: weight for instrument, weight in weights.items() if weight > 0}
+    cash = 1 - sum(weights.values(), Decimal(0))
+    return TargetWeights(as_of=past.as_of, weights=weights, cash={Currency.KRW: cash})
 
 
 def make_schedule(horizon_days: int, settings: ResearchSettings) -> TrancheSchedule:

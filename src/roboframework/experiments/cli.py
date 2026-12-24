@@ -9,7 +9,7 @@ import json
 import sys
 from collections.abc import Sequence
 from dataclasses import asdict, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from roboframework.backtest import (
@@ -23,7 +23,7 @@ from roboframework.features import PartKind, find_part
 from roboframework.market import Market
 from roboframework.models import DeviceError, experiment_from_json, read_experiment
 from roboframework.models.calibration import EVIDENCE
-from roboframework.storage import StorageError
+from roboframework.storage import IndexCloseStore, StorageError
 
 from .allocation import read_setting, view_allocation
 from .combination import load_members
@@ -49,6 +49,7 @@ from .screening import (
 )
 from .runner import ExperimentRunner
 from .summary import summarize_agreement
+from .targets import TargetsBook, TargetsRefused, make_daily_targets
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
@@ -81,6 +82,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
             return 0
         if options.command == "homework":
             return _homework(options, settings, journal, screenings)
+        if options.command == "targets":
+            return _targets(options, settings, journal)
         if options.command == "ranking":
             _print(_ranking(journal, settings, screenings))
             return 0
@@ -270,7 +273,53 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         help="show the allocation attempts with means deflated by their count",
     )
     commands.add_parser("ranking", parents=[common], help="rank this quarter's experiments")
+    targets = commands.add_parser(
+        "targets", parents=[common], help="make the target weights to trade on one day"
+    )
+    targets.add_argument("--date", type=date.fromisoformat, required=True)
+    targets.add_argument("--data-dir", type=Path, required=True)
+    targets.add_argument("--attempt", type=int)
+    targets.add_argument("--close", type=date.fromisoformat)
+    targets.add_argument("--targets-dir", type=Path)
     return parser.parse_args(arguments)
+
+
+# 목표를 내지 않은 까닭마다의 종료 코드. 시세가 갱신되지 않았으면 3, 쓸 시도가 없으면 4다.
+_STALE_EXIT = 3
+_NO_TARGETS_EXIT = 4
+
+
+def _targets(
+    options: argparse.Namespace, settings: ResearchSettings, journal: ExperimentJournal
+) -> int:
+    book = TargetsBook(options.targets_dir or options.journal_dir.parent / "targets")
+    try:
+        document = make_daily_targets(
+            journal=journal,
+            settings=settings,
+            book=book,
+            day=options.date,
+            load_data=functools.partial(_stored_quotes, options.data_dir),
+            index_days=functools.partial(_kospi_days, options.data_dir),
+            number=options.attempt,
+            close=options.close,
+        )
+    except TargetsRefused as refused:
+        print(f"error: {refused}", file=sys.stderr)
+        _print({"targets": None, "reason": refused.reason.value, "message": str(refused)})
+        return _STALE_EXIT if refused.reason.is_stale else _NO_TARGETS_EXIT
+    _print(document)
+    return 0
+
+
+def _stored_quotes(data_dir: Path, close_day: date) -> StoredDailyMarketData:
+    """결정하는 날까지의 저장된 시세. 새 프로세스로 넘길 수 있게 모듈의 함수로 둔다."""
+    return StoredDailyMarketData(data_dir, end=close_day)
+
+
+def _kospi_days(data_dir: Path, day: date) -> list[date]:
+    """주문할 날 앞 한 달의 KOSPI 종가가 있는 날. 거래일 달력으로 쓴다."""
+    return list(IndexCloseStore(data_dir).read(Market.KR, "KOSPI", day - timedelta(days=31), day))
 
 
 def _ranking(

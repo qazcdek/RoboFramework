@@ -108,9 +108,12 @@ from .stored_data import MissingMarketDataError, StoredDailyMarketData, require_
 from .tranches import TrancheSchedule
 from .validation import (
     FoldResult,
+    LiveTargets,
     PeriodResult,
     PredictionRun,
+    TrancheTarget,
     WalkForwardResult,
+    make_live_targets,
     open_prediction_period,
     run_predictions,
     run_walk_forward,
@@ -230,5 +233,8 @@ __all__ = [
     "strategy_feature_choices",
     "train_allocation",
     "train_final_model",
+    "LiveTargets",
+    "TrancheTarget",
+    "make_live_targets",
     "walk_forward",
 ]

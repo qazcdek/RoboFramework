@@ -548,6 +548,16 @@ src/roboframework/backtest/
 
 **실제로 쓸 모델.** [train_final_model](../../../src/roboframework/backtest/validation.py#train_final_model)`(*, data, as_of, experiment, settings, folder, version) -> None`은 열린 구간의 마지막 `training_days`거래일로 학습해 `folder`에 저장한다. 홀드아웃 평가([7.2](#72-잠금-평가))에는 이 폴더를 넘긴다. 검사는 위와 같다.
 
+**그날의 목표 비중.** [make_live_targets](../../../src/roboframework/backtest/validation.py#make_live_targets)`(*, data: DailyMarketData, close_day: date, experiment: Experiment, settings: ResearchSettings) -> LiveTargets`는 모의 매매가 다음 거래일 장 시작에 맞출 목표 비중을 낸다(M3-T5, [그날의 목표 비중](Experiments.md#56-그날의-목표-비중)). `close_day`는 결정하는 날, 곧 그 종가까지의 시세를 보는 마지막 거래일이다. 백테스트가 고르는 날 종가로 정하고 다음 거래일 시가에 체결하는 것과 같은 자리다.
+
+- 시세를 `close_day`까지만 보이게 감싼다(`PastMarketData`). 그 뒤의 시세는 요청하지 않는다. `close_day`가 시세의 거래일이 아니면 `ValueError`다.
+- **학습.** `close_day`에서 끝나는 마지막 `training_days`거래일로 구간의 학습과 똑같이 학습한다. 정답이 `close_day`까지 나온 날만 학습에 들므로 마지막 A일은 저절로 빠진다. 홀드아웃과 간격, 이번 분기의 시세도 학습에 든다. 평가가 아니라 매매에 쓸 모델이라 가장 최근 자료로 학습한다. 이 모델로 낸 값은 채점하지 않고 시도와 순위, 홀드아웃 장부에 넣지 않는다. 그래서 홀드아웃을 여는 것이 아니다. 모델은 임시 폴더에 저장하고 새로 읽어 쓴 뒤 지운다(버전 `1.0.0`).
+- **고르는 날.** [몫](#56-몫으로-나눈-매매)마다 `close_day`(그날 포함) 앞의 마지막 고르는 날이다(`make_schedule(H, settings).choice_days`). 시세의 첫 거래일부터 센 번호라 실험의 백테스트와 같은 날이다. 그 날들을 이른 날부터 [predict_days](#64-predictiontable)로 예측한다. 날마다 그날까지의 시세만 본다.
+- **목표 비중.** 몫마다 [make_strategies](#63-run_walk_forward)의 전략에 `close_day`까지의 시세를 넘겨 몫의 목표 비중을 얻는다(실험의 백테스트와 같은 정책과 추리기). 계좌의 목표는 몫의 목표를 같은 무게(1 ÷ 몫의 수)로 더한 것이다. 비중은 10⁻¹²보다 작은 자리를 버리고, 원화 현금은 1에서 비중의 합을 뺀 값이다. 그래서 합이 1을 넘지 않는다.
+- [LiveTargets](../../../src/roboframework/backtest/validation.py#LiveTargets): `close_day`, `experiment`, `predictions`(고르는 날들의 [예측 표](#64-predictiontable)), `tranches`(이른 고르는 날부터 [TrancheTarget](../../../src/roboframework/backtest/validation.py#TrancheTarget): `choice_day`, `target`(`TargetWeights`), `chooses_today`(고르는 날이 `close_day`이면 참)), `target`(계좌의 `TargetWeights`. 시각은 `close_day`의 `as_of`).
+- **백테스트와 다른 점.** 백테스트에서는 몫마다 고른 날에 있던 모델로 골랐고 몫끼리의 비중이 흘러간다. 여기서는 오늘의 모델로 모든 몫의 고르는 날을 다시 예측하고 몫을 같은 무게로 더한다. 몫마다의 목표와 오늘 고르는 몫을 함께 내므로, 백테스트처럼 오늘 고르는 몫만 바꿀지는 주문하는 쪽이 정한다.
+- 매매할 수 없는 예측 대상이거나 `close_day`까지의 거래일이 `training_days + window − 1`보다 적으면 `ValueError`, 타입이 틀리면 `TypeError`다.
+
 **예측 표만으로 실행하기.** [run_predictions](../../../src/roboframework/backtest/validation.py#run_predictions)`(*, data, as_of, predictions: PredictionTable, horizon_days, start, settings) -> `[PredictionRun](../../../src/roboframework/backtest/validation.py#PredictionRun)은 학습 없이, 이미 적은 예측 표를 위의 3과 똑같이 실행한다. 여러 예측을 [합친 표](#611-예측-합치기)를 평가할 때 쓴다.
 
 - `start`는 검증 구간의 첫날이다. 그 앞에 물려받을 고르는 날의 예측도 표에 있어야 한다. 없으면 `ValueError`다.
@@ -977,6 +987,7 @@ src/roboframework/backtest/
 | [backtest/test_model_strategy](../../../tests/unit/roboframework/backtest/test_model_strategy.py) | [5.5 ModelStrategy](#55-modelstrategy), [6.4 PredictionTable](#64-predictiontable): 고르는 날의 예측 전체를 넘김, 고르는 날과 매매하는 날, 빈 날과 빠진 날, 지문, 잘못된 입력 |
 | [backtest/test_tranches](../../../tests/unit/roboframework/backtest/test_tranches.py) | [5.6 몫으로 나눈 매매](#56-몫으로-나눈-매매): 고르는 날, 한 몫만 바뀜, 몫마다 따로 돌린 것의 합과 같음, 한 몫이면 나누지 않은 것과 같음, 첫날, 나누어떨어지지 않는 돈, 예측 기간마다의 몫의 수, 20일 실험의 결과가 전과 같음 |
 | [backtest/test_validation](../../../tests/unit/roboframework/backtest/test_validation.py) | [6.3 run_walk_forward](#63-run_walk_forward): 이어서 실행한 결과와 구간, 홀드아웃을 읽지 않음, 학습의 정답이 처음 예측하는 날보다 앞에서 끝남, 본 값을 기억하는 모델이 이득을 보지 못함, 뒤의 시세와 금리를 바꿔도 같은 예측, 검증 길이만 다른 실험의 같은 비교 기간, 매매할 수 없는 예측 대상, 시가·고가·저가를 쓰는 식 열 개로 끝까지 돌기, 예측의 크기를 맞춘 실험의 값과 기울기, 다음 날 시가에서 재는 1일과 5일 예측, 예측 표만으로 실행하기, 배율이 0인 구간에는 기울기가 없음, 마지막 모델, 잘못된 설정, 체결 씨앗 여럿의 평균(순위 값)과 퍼짐, 나머지는 첫 씨앗의 실행 |
+| [backtest/test_live_targets](../../../tests/unit/roboframework/backtest/test_live_targets.py) | [6.3](#63-run_walk_forward)의 그날의 목표 비중: 결정하는 날 뒤의 시세가 바뀌어도 결과가 같음(미래 정보 차단), 몫마다의 고르는 날과 오늘 고르는 몫, 계좌의 목표가 몫의 평균이고 합이 1 이하, 거래일이 아닌 날·짧은 시세·매매할 수 없는 대상 거부 |
 | [backtest/test_research](../../../tests/unit/roboframework/backtest/test_research.py) | [6.5 ResearchSettings](#65-researchsettings): 글로 바꾸고 되돌리기, ID, 크기를 맞출 구조, 틀린 값, 비용 모델의 종류(비율은 판 3과 옛 ID 그대로, `kis`는 판 4와 다른 ID, 저장할 수 없는 모델 거부, 전략에 줄 비율) |
 | [backtest/test_comparison](../../../tests/unit/roboframework/backtest/test_comparison.py) | [6.7 시장 영향을 뺀 성과](#67-시장-영향을-뺀-성과): 손으로 계산한 바구니와 회귀, 거래대금 상위 200개, 우연의 기준 값, 시장이 오를 때·그대로일 때·내릴 때 난수로 고른 실험이 기준을 넘는 비율 |
 | [backtest/test_references](../../../tests/unit/roboframework/backtest/test_references.py) | [6.8 견줄 기준](#68-견줄-기준): 같은 종목을 같은 비용으로 직접 산 것과 같음, KOSPI의 성과 |

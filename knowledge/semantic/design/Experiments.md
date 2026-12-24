@@ -24,6 +24,7 @@ src/roboframework/experiments/
 ├── portfolio_choice.py # 전략 파일과 전략 시도의 이름
 ├── screening.py        # 알파 검사의 요청 파일과 검사 기록
 ├── allocation.py       # 운용 설정 파일과 운용 시도의 이름, 깎은 평균
+├── targets.py          # 모의 매매에 줄 그날의 목표 비중
 ├── runner.py     # 새 프로세스에서 실험 하나 돌리기
 └── cli.py        # 명령줄
 ```
@@ -380,6 +381,46 @@ src/roboframework/experiments/
 
 **깎은 평균**(11.3, 11.6). 운용 시도를 볼 때마다 지금의 N으로 [deflate](../../../src/roboframework/experiments/allocation.py#deflate)`(mean, error, count)`를 계산해 함께 보인다. 파일에는 적지 않는다(N이 늘면 바뀌므로). 세 경우는 [11.5](Portfolio.md#115-강화학습)의 학습 자료 1과 같다: 평균이 0 이하면 그대로, `평균 − 오차 × √(2 ln N)`이 양수면 그 값, 평균은 양수인데 그 값이 0 이하면 0이다. N이 1이면 깎지 않는다. 오차를 모르면 `null`이다. 보상과 `net_return`에 함께 적용한다.
 
+### 5.6 그날의 목표 비중
+
+모의 매매 서비스가 매일 장 시작 전에 부를 그날의 목표 비중을 낸다(M3-T5, S42). [roboframework.experiments.targets](../../../src/roboframework/experiments/targets.py)에 있다. 계산은 [make_live_targets](Backtest.md#63-run_walk_forward)가 한다. 시도로 세지 않고, 시도 기록과 순위를 바꾸지 않으며, 홀드아웃을 열지 않는다.
+
+**쓰는 시도** [choose_attempt](../../../src/roboframework/experiments/targets.py#choose_attempt)`(journal, settings, day, number=None) -> ChosenAttempt`.
+
+- `number`가 없으면 지금 연구 설정의 순위 1위 시도다. 순위는 `day`가 든 분기의 것이고, 그 분기에 순위에 선 시도가 없으면 같은 연구 설정의 순위가 있는 가장 늦은 앞 분기의 것이다. 분기가 바뀐 직후에는 아직 다시 돌린 실험이 없어 목표를 못 내게 되기 때문이다. 쓴 분기를 `ranking_quarter`로 남긴다.
+- `number`가 있으면 사용자가 고른 그 시도다. 성공했고 연구 설정의 `id`가 같아야 한다. 분기는 보지 않는다.
+- 다시 돌릴 수 있는 것은 실험 하나의 시도뿐이다. [합친 시도](#52-예측-합치기), 전략 시도, 운용 시도, 매매할 수 없는 예측 대상은 `cannot_rerun`이다. 합친 시도는 멤버마다 다시 학습해야 하므로 지금은 하지 않는다.
+- [ChosenAttempt](../../../src/roboframework/experiments/targets.py#ChosenAttempt): `attempt`, `experiment`, `chosen_by`(`"ranking"`이나 `"user"`), `ranking_quarter`(사용자가 골랐으면 `None`).
+
+**결정하는 날** [find_close_day](../../../src/roboframework/experiments/targets.py#find_close_day)`(day, index_days, quote_days, close=None) -> date`. `day`는 주문할 날(장이 열릴 날), `index_days`는 저장된 KOSPI 종가의 날(한국투자증권에서 그날 저녁에 받으므로 거래일 달력으로 쓴다), `quote_days`는 시세(원주가)의 거래일이다.
+
+- 결정하는 날은 `close`를 주면 그날, 아니면 `day` 앞의 가장 늦은 KOSPI 종가의 날이다. 주는 `close`는 KOSPI 종가가 있고 `day`보다 일러야 하며, 아니면 `ValueError`다.
+- `day` 앞 10일(달력) 안에 KOSPI 종가가 하나도 없으면 `stale_calendar`다. 지수 수집이 멈춘 것과 긴 연휴를 구별할 수 없어, 가장 긴 연휴보다 넉넉한 길이에서 멈춘다.
+- 시세의 마지막 거래일이 결정하는 날이 아니면 `stale_quotes`다. 그날 원주가를 아직 받지 못한 것이다.
+- **원주가가 올라오는 때.** 원주가는 공급원이 다음 영업일 13시 뒤에 올린다([일봉 수집기 9.2](Data.md#92-원주가)). 그래서 장 시작 전(9시 앞)에는 어제의 원주가가 없고, 결정하는 날을 정하지 않으면 늘 `stale_quotes`다. 장 시작 전에 돌리려면 `close`로 하루 앞의 거래일을 주어(결정에서 주문까지 하루가 더 걸림) 돌리거나, 어제의 시세를 저녁에 받는 길을 수집기에 더해야 한다. 어느 쪽으로 할지는 사용자가 정한다.
+
+**결과 파일.** [TargetsBook](../../../src/roboframework/experiments/targets.py#TargetsBook)`(directory)`는 주문할 날마다 `<폴더>/<YYYY-MM-DD>.json` 하나를 둔다. 다 쓴 뒤 바꿔 넣는다. `read(day) -> dict | None`, `write(day, document) -> None`(이미 있으면 `ValueError`).
+
+| 키 | 내용 |
+| --- | --- |
+| `format`, `format_version` | `"roboframework.daily-targets"`, 1 |
+| `day`, `close_day` | 주문할 날과 결정하는 날 |
+| `attempt`, `experiment_id`, `settings_id` | 쓴 시도의 번호, 실험 ID, 연구 설정의 `id` |
+| `chosen_by`, `ranking_quarter` | 위의 [ChosenAttempt](#56-그날의-목표-비중) |
+| `created_at` | 만든 시각(UTC, ISO 8601) |
+| `target` | 계좌의 목표: `weights`(종목마다 `market`, `asset_class`, `symbol`, `weight`. 종목 코드 순서), `cash`(원화 현금 비중). 비중은 `Decimal`의 글이고 합이 1 이하다. |
+| `tranches` | 몫마다 `choice_day`, `chooses_today`, `weights`, `cash` |
+| `predictions` | `prediction_name`과 `days`(고르는 날마다 종목의 `market`, `asset_class`, `symbol`, `prediction`) |
+
+**만들기** [make_daily_targets](../../../src/roboframework/experiments/targets.py#make_daily_targets)`(*, journal, settings, book, day, load_data, index_days, number=None, close=None, clock=None) -> dict`.
+
+1. 그날 파일이 이미 있으면 다시 계산하지 않고 그 내용을 돌려준다. 그래서 같은 날 다시 부르면 같은 결과(`created_at`까지)다. 다만 파일의 연구 설정 `id`가 지금과 다르거나, 준 `number`나 `close`가 파일의 시도나 결정하는 날과 다르면 `ValueError`다. 다시 만들려면 사람이 그 파일을 치운다.
+2. 시도를 고르고, `index_days(day)`로 KOSPI 종가의 날을 읽어 결정하는 날을 정한다.
+3. 새 프로세스(`spawn`)에서 `load_data(close_day)`로 결정하는 날까지의 시세를 열고, 시세의 거래일을 보아 `stale_quotes`를 가린 뒤 `make_live_targets`를 부른다. 실험처럼 학습 라이브러리가 부른 쪽에 남지 않게 하기 위해서다. 학습이나 시세 열기가 실패하거나 프로세스가 죽으면 `failed`다.
+4. 파일을 쓰고 내용을 돌려준다.
+
+목표를 내지 않을 때는 [TargetsRefused](../../../src/roboframework/experiments/targets.py#TargetsRefused)(`reason`: [RefusalReason](../../../src/roboframework/experiments/targets.py#RefusalReason)의 `stale_calendar`, `stale_quotes`, `no_attempt`(순위에 선 시도가 없거나 고른 번호의 시도를 쓸 수 없음), `cannot_rerun`, `failed`)를 내고 파일을 쓰지 않는다. 주문하지 않는 쪽이다.
+
 ## 6. 명령줄
 
 [roboframework.experiments.cli](../../../src/roboframework/experiments/cli.py)의 [main](../../../src/roboframework/experiments/cli.py#main)이 명령을 실행한다. 진입점은 [\_\_main\_\_](../../../src/roboframework/experiments/__main__.py)이다.
@@ -396,6 +437,7 @@ python -m roboframework.experiments allocate <시도 번호> <운용 설정 파�
 python -m roboframework.experiments allocations --journal-dir <기록 폴더> --settings <연구 설정 파일> [--allocation-dir <운용 시도 기록 폴더>]
 python -m roboframework.experiments homework plan|run|summary|review|accept [<판>] --journal-dir <기록 폴더> --settings <연구 설정 파일> [--data-dir <시세 폴더>] [--plan-file <계획 파일>] [--week <ISO 주나 예약 회차>]
 python -m roboframework.experiments ranking --journal-dir <기록 폴더> --settings <연구 설정 파일>
+python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> [--attempt <시도 번호>] [--close <YYYY-MM-DD>] [--targets-dir <목표 폴더>]
 ```
 
 모든 명령은 `--screening-dir <검사 기록 폴더>`를 받는다. 주지 않으면 기록 폴더 옆의 `screenings`(`<기록 폴더>/../screenings`)다.
@@ -412,6 +454,7 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 - `allocate`는 시도 하나의 예측으로 [운용 시도](#55-운용-시도)를 돌리고 시도를 출력한다. 출력에는 운용 시도 수(`allocation_count`, N)와 지금의 N으로 깎은 `reward`·`net_return`(`deflated`)이 더 있다. `allocations`는 N과 시도마다 `number`, `status`, `rule`, `rules_version`, 예측의 `experiment_id`, `reward`와 `net_return`(`mean`, `error`, `deflated`)을 출력한다. 둘 다 `--allocation-dir`(기본 `<기록 폴더>/../allocations`)을 받는다. 실패하면 `allocate`는 1, 견줄 수 없는 시도나 틀린 설정 파일이면 2이고 시도로 세지 않는다.
 - `homework`는 [자기개선 숙제](ExperimentsHomework.md#11-역할-나누기)의 계획, 실행, 요약, 점검, 확인이다.
 - `ranking`은 지금 분기의 순위, M(`screening_tested_count`), 시도마다 검사하지 않은 통계량(`unscreened`)과 탐색으로 고른 통계량(`explored`), 시도마다 예측의 크기를 맞췄는지(`is_calibrated`)와 합친 시도의 번호(`members`), 시도 횟수, 우연의 기준과 넘었는지, 시도마다 쓴 장치와 장치가 섞였는지(`devices_differ`), 전략 시도의 규칙의 판(`rules_version`)을 JSON으로 출력한다.
+- `targets`는 [그날의 목표 비중](#56-그날의-목표-비중)을 만들어(이미 있으면 읽어) 파일의 내용을 출력한다. `--date`는 주문할 날, `--attempt`는 쓸 시도(없으면 순위 1위), `--close`는 결정하는 날(없으면 `--date` 앞의 마지막 KOSPI 종가의 날), `--targets-dir`의 기본은 `<기록 폴더>/../targets`다. 목표를 내지 않으면 `{"targets": null, "reason", "message"}`를 출력하고 시세가 갱신되지 않았으면(`stale_calendar`, `stale_quotes`) 3, 쓸 시도가 없거나 다시 돌릴 수 없으면(`no_attempt`, `cannot_rerun`, `failed`) 4로 끝난다. 인자가 틀리거나 그날 파일과 다른 연구 설정, `--attempt`, `--close`면 2다. 어느 경우에도 시도로 세지 않는다.
 - 종료 코드: 성공 0(견주기는 통과하지 못해도 0), 실험이 실패하면 1(전략 견주기는 시도 하나라도 실패하면 1), 인자, 파일, 고른 장치, 구조마다 정한 크기 맞추기가 틀리거나, 실험이나 검사가 쓰는 지수의 종가가 저장소에 없거나 합칠 수 없는 시도, 견줄 수 없는 시도나 전략 파일이면 2. 2로 끝난 것은 시도로 세지 않는다.
 - 시도 기록의 파일이 하나라도 깨졌으면 모든 명령이 그 파일의 경로를 담은 한 줄 오류를 내고 2로 끝난다. 조용히 빼면 순위와 우연의 기준이 달라지기 때문이다. 사람이 그 파일을 고친 뒤 다시 돌린다.
 
@@ -461,5 +504,6 @@ python -m roboframework.experiments ranking --journal-dir <기록 폴더> --sett
 | [experiments/test_strategies](../../../tests/unit/roboframework/experiments/test_strategies.py) | [5.3 전략 견주기](#53-전략-견주기): 전략 파일마다 시도 하나이고 순위에 서지 않지만 셈, 지금 정책의 결과가 예측만으로 실행한 것과 같음, 줄과 명세, 다시 세지 않기, 함수와 시도의 값이 같음, 세지 않는 잘못된 시도와 전략, 전략 파일, 명령 |
 | [experiments/test_screening](../../../tests/unit/roboframework/experiments/test_screening.py) | [5.4 알파 검사](#54-알파-검사): 비교용 알파의 정의와 기록, 다른 검사에서 풀에 든 알파와 값이 같은 후보가 풀에 들지 않음, 비교용 알파가 M에 들지 않음, 계산할 수 없는 비교용 알파가 기록과 출력에 남고 후보는 풀에 듦, references가 없는 옛 기록, 쌍까지 모든 후보를 적고 M을 서로 다른 후보로 셈, 다시 검사하면 세지 않음, 실패하거나 멈춘 검사도 셈, 검사하지 않은 통계량과 쌍의 열쇠, 탐색의 기록과 씨앗과 다시 보아도 같음과 실험의 표시, 검사 파일, 명령 |
 | [experiments/test_allocation](../../../tests/unit/roboframework/experiments/test_allocation.py) | [5.5 운용 시도](#55-운용-시도): 운용 설정 파일과 씨앗을 뺀 ID, 새 프로세스에서 규칙 둘로 돌린 결과와 줄, 다시 세지 않기, 실험의 시도 수와 따로 셈, 세지 않는 잘못된 시도와 설정, 깎은 평균의 세 경우, 명령, `grpo` 설정의 값(에피소드, 검증, 멈춤, 구간 수 포함)과 ID. PyTorch가 있으면 GRPO 운용 시도(워크포워드 구간마다 학습 마지막 날 < 검증 < 시험 첫날과 간격, 구간마다 `rounds.jsonl`·`policy/`·`latest/`, 결과의 `folds`·`training`·`baselines`와 이은 값, 첫 구간의 학습 구간이 모자라면 오류, 끝나지 않은 시도에서 이어 감, 다른 씨앗으로는 이어 가지 않고 기록을 그대로 둠, 앞 판으로 멈춘 시도는 이어 가지 않음), 2층 규칙의 판(판마다 다른 전략 시도·운용 시도 ID, 판 1은 옛 ID와 같음, 판이 없는 옛 기록을 판 1로 보이고 같은 설정을 다시 부르면 새 시도), 체결 씨앗 여럿이 실험의 `comparison`·`whole`과 운용 시도에 닿아 평균을 냄(PyTorch가 있으면 GRPO 시험도) |
+| [experiments/test_targets](../../../tests/unit/roboframework/experiments/test_targets.py) | [5.6 그날의 목표 비중](#56-그날의-목표-비중): 순위 1위와 고른 번호, 앞 분기의 순위로 내려감, 쓸 수 없는 시도(합친 시도, 다른 연구 설정, 실패, 없는 번호), 결정하는 날과 갱신되지 않은 시세·달력, 새 프로세스에서 만든 파일의 값(합 1 이하, 몫, 예측), 같은 날 다시 부르면 같은 파일, 다른 시도 번호·결정하는 날·연구 설정 거부, 죽은 프로세스, 시도 수를 늘리지 않음, 명령과 종료 코드 |
 | [experiments/test_holdout_process](../../../tests/unit/roboframework/experiments/test_holdout_process.py) | [백테스트 설계 7.3](Backtest.md#73-새-프로세스에서-평가하기): 새 프로세스에서 평가해도 같은 결과, 새 프로세스의 오류와 죽음을 장부에 적고 기회로 셈, 넘길 수 없는 시세 함수 |
 | [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 구조마다 정한 크기 맞추기와 다른 실험 거부, 다음 날 시가에서 재는 1일과 5일 예측, 크기를 맞춘 것과 견주기와 이미 있는 시도를 다시 세지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록 |

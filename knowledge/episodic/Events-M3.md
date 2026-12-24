@@ -122,3 +122,33 @@
   - 날짜: 2026-12-24
   - 작업: M3-T5
   - 주체: 리드 → backtest, engine, connectors
+- E854 보고: engine이 M3-T5 주문 구성 요소 명령 `python -m roboframework.trading adopt|transfer|run [--dry-run]|status`를 붙이고 계좌 폴더(`ROBOFRAMEWORK_TRADING_DIR`) 하나에 주문 기록·잠금·증권사 토큰·증권사 쪽 주문 기록·회차 결과(`results/`, `last_result.json`)를 모았다. 종료 코드 0 성공·1 멈춤·2 설정 오류·3 거부, 시험 회차는 아무것도 쓰지 않음, 최근가는 저장 원주가 종가이고 7일보다 오래되면 주문하지 않음. trading 테스트 50개 통과. `projinit check`는 다른 작업자의 진행 중 문서 때문에 코드 쪽 검사가 아직 돌지 않았다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T5
+  - 주체: engine → 리드
+- E855 보고: connectors가 M3-T8 텔레그램 봇 연결 `TelegramBot`(`roboframework.notify.telegram`)을 만들었다(MarkdownV2 글 나누기, 승인·거절 버튼 확인 요청과 만료, `poll`은 offset을 먼저 쓰고 처음 켤 때 쌓인 업데이트를 버림, 등록 대화 밖은 버림, 토큰은 `get_secret`·모든 메시지에서 가림, 429 다시 보내기, broker·risk·trading을 가져오지 않음, `send-test`·`poll` 시험 명령). notify 테스트 45개, `projinit check` 통과. 실제 봇 확인과 `Engine.md` 표에 notify를 더하는 일이 남았다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T8
+  - 주체: connectors → 리드
+- E856 보고: backtest가 M3-T5 그날의 목표 비중 `python -m roboframework.experiments targets`를 만들었다(`make_live_targets`: 결정하는 날까지의 시세만, 마지막 `training_days`로 매일 다시 학습, 몫의 평균, 1위 시도 또는 `--attempt`, 결과 파일 `roboframework.daily-targets` v1, 같은 날은 같은 파일, 종료 코드 0·2·3·4, 시도로 세지 않고 홀드아웃을 열지 않음). 테스트 통과, `projinit check` 통과. 올린 결정: 원주가가 다음 영업일 13시 뒤에 올라와 장 시작 전에는 어제 원주가가 없다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T5
+  - 주체: backtest → 리드
+- E857 보고: 평가자가 M3-T5 backtest(E856)와 M3-T8 connectors(E855)는 수락 권고, M3-T5 engine(E854)은 반려 권고했다. engine의 `run --targets`가 backtest가 쓰는 `roboframework.daily-targets` v1 파일을 읽지 못한다(다른 작업자의 보고와 충돌). 그 밖의 점검은 문제가 없고 `projinit check`는 통과했다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T5
+  - 주체: evaluator → 리드
+- E858 사용자 결정: 장 마감 뒤 저녁에 한국투자증권 시세 API로 그날 전종목 종가를 받아 두고, 다음 날 13시 뒤 공공데이터포털 원주가가 오면 그것으로 덮어 맞춘다. 그래서 어제 종가로 오늘 시가에 주문한다(백테스트와 같은 타이밍).
+  - 날짜: 2026-12-24
+  - 작업: M3-T5
+  - 주체: 사용자 → 리드
+- E859 반려: M3-T5 engine. 반려 기준은 다른 작업자의 보고와 충돌이고, 고칠 점은 `load_targets`가 `roboframework.daily-targets` v1을 읽게 하고 그 모양을 그대로 읽는 테스트를 더하는 것이다. 함께 `Engine.md` 표에 `roboframework.notify`를 더하게 했다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T5
+  - 주체: 리드 → engine
+  - 반려 기준: 보고 충돌
+  - 고칠 점: `load_targets`가 `roboframework.daily-targets` v1을 읽게 하고 그 모양을 그대로 읽는 테스트를 더한다
+- E860 수락: M3-T5 backtest의 그날 목표 비중과 M3-T8 connectors의 텔레그램 봇 연결. 저녁 종가 수집을 M3-T5의 다음 맡김으로 data에 맡겼다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T5
+  - 주체: 리드 → backtest, connectors, data

@@ -1,0 +1,98 @@
+"""그날의 목표 비중: 미래 정보 차단, 몫마다의 고르는 날, 평균과 합, 잘못된 입력.
+
+@doc: knowledge/semantic/design/Backtest.md#10-테스트
+"""
+
+from collections.abc import Callable
+from decimal import Decimal
+
+import pytest
+
+from roboframework.backtest import LiveTargets, TrancheTarget, make_live_targets
+from roboframework.features import PartChoice
+from roboframework.market import Currency
+
+
+class TestMakeLiveTargets:
+    """make_live_targets: 결정하는 날까지의 시세로 학습하고 몫의 목표를 더한다.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+
+    def _call(self, data: object, close: int, experiment: Callable, settings: Callable, **changes: object) -> LiveTargets:
+        return make_live_targets(
+            data=data,
+            close_day=data.days[close],
+            experiment=experiment(**changes),
+            settings=settings(tranche_count=4),
+        )
+
+    def test_later_quotes_change_nothing(
+        self, market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable
+    ) -> None:
+        prices = random_walk(25, 120, seed=4)
+        close = 89
+        # 결정하는 날 뒤의 시세를 크게 바꿔도 결과가 같아야 미래 정보가 들지 않은 것이다.
+        changed = {
+            item: series[: close + 1] + [(price * 3, price // 3) for price, _ in series[close + 1 :]]
+            for item, series in prices.items()
+        }
+        first = market_data(prices)
+        second = market_data(changed)
+        one = self._call(first, close, experiment, settings)
+        two = self._call(second, close, experiment, settings)
+        assert one.target == two.target
+        assert one.predictions.fingerprint == two.predictions.fingerprint
+        assert one.tranches == two.tranches
+        assert max(second.requested) <= second.days[close]
+        assert one.close_day == first.days[close]
+        assert one.target.as_of.date() == first.days[close]
+
+    def test_each_tranche_and_the_average(
+        self, market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable
+    ) -> None:
+        data = market_data(random_walk(25, 120, seed=5))
+        close = 100
+        result = self._call(data, close, experiment, settings)
+        # 5일 예측, 적어도 4몫이면 5몫이 하루씩 다른 날에 고른다.
+        assert [item.choice_day for item in result.tranches] == list(data.days[close - 4 : close + 1])
+        assert [item.chooses_today for item in result.tranches] == [False] * 4 + [True]
+        assert sorted(result.predictions.days) == list(data.days[close - 4 : close + 1])
+        assert all(isinstance(item, TrancheTarget) for item in result.tranches)
+        target = result.target
+        assert sum(target.weights.values()) + target.cash[Currency.KRW] == 1
+        assert sum(target.weights.values()) <= 1
+        assert all(weight > 0 for weight in target.weights.values())
+        for instrument, weight in target.weights.items():
+            mean = sum(
+                (item.target.weights.get(instrument, Decimal(0)) for item in result.tranches),
+                Decimal(0),
+            ) / len(result.tranches)
+            assert mean - Decimal("1E-12") < weight <= mean
+        # 몫마다 연구 설정의 종목 수(3)까지 산다.
+        assert all(len(item.target.weights) <= 3 for item in result.tranches)
+
+    def test_wrong_inputs(
+        self, market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable
+    ) -> None:
+        data = market_data(random_walk(25, 120, seed=6))
+        with pytest.raises(ValueError, match="not a trading day"):
+            make_live_targets(
+                data=data,
+                close_day=data.days[-1].replace(year=data.days[-1].year + 1),
+                experiment=experiment(),
+                settings=settings(),
+            )
+        with pytest.raises(ValueError, match="training needs"):
+            self._call(data, 20, experiment, settings)
+        with pytest.raises(ValueError, match="cannot be traded"):
+            self._call(
+                data,
+                100,
+                experiment,
+                settings,
+                target=PartChoice("forward_excess_return", {"horizon_days": 5}),
+                architecture=PartChoice("rank_linear", {}),
+            )
+        with pytest.raises(TypeError):
+            make_live_targets(data=data, close_day=data.days[100], experiment="x", settings=settings())  # type: ignore[arg-type]
