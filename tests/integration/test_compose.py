@@ -28,6 +28,7 @@ COLLECTION_TELEGRAM_FILE = DEPLOY / "compose.collection.telegram.yaml"
 EXPERIMENTS_FILE = DEPLOY / "compose.experiments.yaml"
 HOMEWORK_FILE = DEPLOY / "compose.homework.yaml"
 TRADING_FILE = DEPLOY / "compose.trading.yaml"
+TRADING_ALLOCATION_FILE = DEPLOY / "compose.trading.allocation.yaml"
 TRADING_SECRETS_FILE = DEPLOY / "compose.trading.secrets.yaml"
 REALTIME_FILE = DEPLOY / "compose.realtime.yaml"
 REALTIME_SECRETS_FILE = DEPLOY / "compose.realtime.secrets.yaml"
@@ -611,3 +612,50 @@ def test_trading_config_connects_the_account_risk_and_telegram_folders(tmp_path:
     moved_keys = compose_config(TRADING_FILE, {**env, **moved}, TRADING_SECRETS_FILE)
     assert _volumes(moved_keys["trading"])[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]][0] == moved["ROBOFRAMEWORK_TRADING_SECRETS_FILE"]
     assert _volumes(moved_keys["telegram"])[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]][0] == moved["ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE"]
+
+
+def test_trading_allocation_overlay_mounts_the_allocation_and_model_folders(tmp_path: Path) -> None:
+    """13.6절·13.7.1절: 기본 구성은 운용 번호와 첫날만 넘기고(비면 빈 값), 덧붙임 구성이 목표 컨테이너에만
+    운용 시도 기록 폴더를 읽기 전용으로, 모델 폴더를 쓰기로 붙인다. 위험 관리·계좌·키는 붙이지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {k: v for k, v in _folders(tmp_path).items() if not k.startswith("KIS_")}
+    for name in ("targets", "trading", "risk", "telegram"):
+        (tmp_path / name).mkdir()
+        env[f"ROBOFRAMEWORK_{name.upper()}_DIR"] = str(tmp_path / name)
+    (tmp_path / "risk" / "risk.toml").write_text("")
+    for name, file in (("RESEARCH_SETTINGS", "research.json"), ("MARKET_HOLIDAYS", "holidays.json")):
+        (tmp_path / file).write_text("{}")
+        env[f"ROBOFRAMEWORK_{name}"] = str(tmp_path / file)
+    env |= {"TELEGRAM_CHAT_ID": "1", "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""}
+    env["ROBOFRAMEWORK_COLLECTION_USER"] = _host_user()
+
+    plain = compose_config(TRADING_FILE, env)["targets"]
+    assert plain["environment"]["ROBOFRAMEWORK_ALLOCATION_TRIAL"] == ""
+    assert plain["environment"]["ROBOFRAMEWORK_ALLOCATION_START"] == ""
+    assert "ROBOFRAMEWORK_TARGETS_MODELS_DIR" not in plain["environment"]
+    assert "/allocations" not in _volumes(plain) and "/models" not in _volumes(plain)
+    assert plain["mem_limit"] in ("6g", 6 * 1024**3, "6442450944")
+
+    (tmp_path / "models").mkdir()
+    allocations = Path(env["ROBOFRAMEWORK_JOURNAL_DIR"]).parent / "allocations"
+    allocations.mkdir(exist_ok=True)
+    chosen = {**env, "ROBOFRAMEWORK_ALLOCATION_TRIAL": "3", "ROBOFRAMEWORK_TARGETS_MODELS_DIR": str(tmp_path / "models")}
+    services = compose_config(TRADING_FILE, chosen, TRADING_ALLOCATION_FILE)
+    targets = services["targets"]
+    assert targets["environment"]["ROBOFRAMEWORK_ALLOCATION_TRIAL"] == "3"
+    assert targets["environment"]["ROBOFRAMEWORK_ALLOCATION_DIR"] == "/allocations"
+    assert targets["environment"]["ROBOFRAMEWORK_TARGETS_MODELS_DIR"] == "/models"
+    volumes = _volumes(targets)
+    assert volumes["/allocations"][1] is True
+    assert Path(volumes["/allocations"][0]).resolve() == allocations.resolve()
+    assert volumes["/models"] == (str(tmp_path / "models"), False)
+    assert not any("SECRET" in name or "KIS" in name or "TELEGRAM" in name or "RISK" in name for name in targets["environment"])
+    assert not {"/trading", "/risk", "/telegram"} & set(volumes)
+    assert _volumes(services["trading"]) == _volumes(compose_config(TRADING_FILE, chosen)["trading"])
+
+    moved = tmp_path / "elsewhere"
+    moved.mkdir()
+    relocated = compose_config(TRADING_FILE, {**chosen, "ROBOFRAMEWORK_ALLOCATION_DIR": str(moved)}, TRADING_ALLOCATION_FILE)
+    assert _volumes(relocated["targets"])["/allocations"] == (str(moved), True)

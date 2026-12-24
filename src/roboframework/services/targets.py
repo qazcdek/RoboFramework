@@ -28,6 +28,11 @@ DATA_DIR_ENV = "ROBOFRAMEWORK_DATA_DIR"
 JOURNAL_DIR_ENV = "ROBOFRAMEWORK_JOURNAL_DIR"
 RESEARCH_SETTINGS_ENV = "ROBOFRAMEWORK_RESEARCH_SETTINGS"
 TARGETS_DIR_ENV = "ROBOFRAMEWORK_TARGETS_DIR"
+# 3층 운용 정책(Deploy.md 13.7.1). 번호가 비면 지금 동작 그대로다.
+ALLOCATION_TRIAL_ENV = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
+ALLOCATION_DIR_ENV = "ROBOFRAMEWORK_ALLOCATION_DIR"
+MODELS_DIR_ENV = "ROBOFRAMEWORK_TARGETS_MODELS_DIR"
+ALLOCATION_START_ENV = "ROBOFRAMEWORK_ALLOCATION_START"
 
 TARGETS_TIME = time(7, 30)
 # 개장 뒤 이만큼 지나면 그날은 더 하지 않는다. 매매 서비스의 건너뛰기 기준과 같다.
@@ -47,6 +52,7 @@ class TargetsServiceSettings:
     research_settings: Path
     targets_dir: Path
     holidays_file: Path
+    allocation: "AllocationSettings | None" = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TargetsServiceSettings":
@@ -67,7 +73,65 @@ class TargetsServiceSettings:
             research_settings=existing_path(environ, RESEARCH_SETTINGS_ENV, folder=False),
             targets_dir=targets_dir,
             holidays_file=existing_path(environ, HOLIDAYS_ENV, folder=False),
+            allocation=AllocationSettings.from_env(environ, journal_dir),
         )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AllocationSettings:
+    """3층 운용 정책으로 목표를 만들 때의 설정. 번호가 없으면 만들지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1371-3층-운용-정책강화학습으로-목표-만들기
+    """
+
+    trial: int
+    allocation_dir: Path
+    models_dir: Path
+    roll_start: date | None = None
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str], journal_dir: Path) -> "AllocationSettings | None":
+        """번호가 비면 None이다. 틀린 번호·날짜, 없는 폴더는 변수 이름을 담은 ValueError다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1371-3층-운용-정책강화학습으로-목표-만들기
+        """
+        raw = environ.get(ALLOCATION_TRIAL_ENV, "").strip()
+        if not raw:
+            return None
+        if not (raw.isascii() and raw.isdigit()) or int(raw) <= 0:
+            raise ValueError(f"{ALLOCATION_TRIAL_ENV}={raw!r} must be a positive whole number")
+        allocation_dir = (
+            existing_path(environ, ALLOCATION_DIR_ENV, folder=True)
+            if environ.get(ALLOCATION_DIR_ENV, "").strip()
+            else journal_dir.parent / "allocations"
+        )
+        if not allocation_dir.is_dir():
+            raise ValueError(f"{ALLOCATION_DIR_ENV}: allocation folder {allocation_dir} does not exist")
+        start = environ.get(ALLOCATION_START_ENV, "").strip()
+        try:
+            roll_start = date.fromisoformat(start) if start else None
+        except ValueError:
+            raise ValueError(f"{ALLOCATION_START_ENV}={start!r} must be a date like 2026-10-01") from None
+        return cls(
+            trial=int(raw),
+            allocation_dir=allocation_dir,
+            models_dir=existing_path(environ, MODELS_DIR_ENV, folder=True),
+            roll_start=roll_start,
+        )
+
+    def args(self) -> list[str]:
+        """목표 명령에 더할 인자.
+
+        @doc: knowledge/semantic/design/Deploy.md#1371-3층-운용-정책강화학습으로-목표-만들기
+        """
+        args = [
+            "--allocation", str(self.trial),
+            "--allocation-dir", str(self.allocation_dir),
+            "--models-dir", str(self.models_dir),
+        ]  # fmt: skip
+        if self.roll_start is not None:
+            args += ["--roll-start", self.roll_start.isoformat()]
+        return args
 
 
 def existing_path(environ: Mapping[str, str], name: str, *, folder: bool) -> Path:
@@ -174,6 +238,9 @@ class TargetsLoop:
             "--settings", str(settings.research_settings),
             "--targets-dir", str(settings.targets_dir),
         ]  # fmt: skip
+        # 거부(no_policy, no_inputs)나 실패여도 번호 없이 다시 부르지 않는다(고정 규칙으로 몰래 바꾸지 않음).
+        if settings.allocation is not None:
+            args += settings.allocation.args()
         _LOG.info("making the targets of %s", day)
         timeout = (deadline - self._now()).total_seconds()
         result = self._run_module("roboframework.experiments", args, timeout, True)
