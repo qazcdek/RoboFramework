@@ -1,0 +1,428 @@
+"""장중 감시 규칙과 감시기 테스트. 증권사를 부르지 않고 관측을 직접 넣는다.
+
+@doc: knowledge/semantic/design/Data.md#15-장중-감시
+"""
+
+import random
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from roboframework.collector import (
+    IntradayWatcher,
+    WatchEvent,
+    WatchKind,
+    WatchRules,
+    estimate_limit_down,
+    previous_closes,
+    previous_index_closes,
+)
+from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
+from roboframework.marketdata.kis import KisEnvironment, KisIndexSeries
+from roboframework.marketdata.kis_realtime import (
+    IndexTick,
+    OrderBook,
+    OrderBookLevel,
+    Trade,
+)
+from roboframework.storage import IndexCloseStore, IntradayAlertLog, RawDailyBarStore
+
+KR = Market.KR
+DAY = date(2026, 12, 24)
+D = Decimal
+
+
+def at(hour: int, minute: int = 0, second: int = 0, day: date = DAY) -> datetime:
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
+    return datetime.combine(day, time(hour, minute, second), KR.timezone)
+
+
+def kinds(events: tuple[WatchEvent, ...]) -> list[tuple[WatchKind, str]]:
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
+    return [(event.kind, event.key) for event in events]
+
+
+def watcher(root: Path, **rules: object) -> IntradayWatcher:
+    """보유 종목 000001(전날 종가 10,000)과 KOSPI(전날 2,500)를 지켜보는 감시기.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    made = IntradayWatcher(
+        data_dir=root,
+        rules=WatchRules(**rules),  # type: ignore[arg-type]
+        clock=lambda: at(8, 0),
+    )
+    made.set_holdings(["000001"], previous_closes={"000001": D(10_000)})
+    made.set_index_closes({"KOSPI": D(2_500)})
+    return made
+
+
+def test_day_drop_fires_at_each_deeper_step_once(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#154-중복-막기"""
+    w = watcher(tmp_path)
+    w.observe_trade("000001", at(9, 1), D(9_400))
+    assert w.check(at(9, 1)) == ()
+    w.observe_trade("000001", at(9, 2), D(9_280))
+    (event,) = w.check(at(9, 2))
+    assert (event.kind, event.level, event.reference) == (
+        WatchKind.STOCK_DAY_DROP,
+        D("-0.07"),
+        D(10_000),
+    )
+    assert event.change == D("-0.072") and "-7.2%" in event.text
+    w.observe_trade("000001", at(9, 30), D(9_500))
+    w.observe_trade("000001", at(9, 40), D(9_200))
+    assert WatchKind.STOCK_DAY_DROP not in [e.kind for e in w.check(at(9, 40))]
+    w.observe_trade("000001", at(10, 0), D(8_400))
+    day_drops = [e for e in w.check(at(10, 0)) if e.kind is WatchKind.STOCK_DAY_DROP]
+    assert [e.level for e in day_drops] == [D("-0.15")]
+
+
+def test_change_in_trade_sets_the_reference(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
+    w = watcher(tmp_path)
+    # 권리락으로 기준가가 9,000이면 8,500은 -5.6%라 걸리지 않는다.
+    w.observe_trade("000001", at(9, 1), D(8_500), change=D(-500))
+    assert WatchKind.STOCK_DAY_DROP not in [e.kind for e in w.check(at(9, 1))]
+
+
+def test_no_previous_close_is_reported_once_and_other_rules_still_run(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
+    w = IntradayWatcher(data_dir=tmp_path, clock=lambda: at(8, 0))
+    w.set_holdings(["000002"], limit_downs={"000002": D(700)})
+    w.observe_trade("000002", at(9, 1), D(1_000))
+    w.observe_trade("000002", at(9, 2), D(960))
+    w.observe_trade("000002", at(9, 3), D(700))
+    assert kinds(w.check(at(9, 3))) == [
+        (WatchKind.NO_REFERENCE, "000002"),
+        (WatchKind.STOCK_FAST_DROP, "000002"),
+        (WatchKind.LIMIT_DOWN, "000002"),
+    ]
+    w.observe_index("KOSPI", at(9, 4), D(2_400))
+    assert kinds(w.check(at(9, 4))) == [(WatchKind.NO_REFERENCE, "KOSPI")]
+
+
+def test_fast_drop_uses_the_high_inside_the_window(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
+    w = watcher(tmp_path)
+    w.observe_trade("000001", at(9, 0), D(10_500))
+    w.observe_trade("000001", at(9, 6), D(10_200))  # 9:00의 값은 창 밖이다.
+    assert w.check(at(9, 6)) == ()
+    w.observe_trade("000001", at(9, 8), D(9_890))
+    (event,) = w.check(at(9, 8))
+    assert event.kind is WatchKind.STOCK_FAST_DROP and event.reference == D(10_200)
+    w.observe_trade("000001", at(9, 20), D(9_950))
+    w.observe_trade("000001", at(9, 22), D(9_600))
+    assert w.check(at(9, 22)) == ()  # 같은 단계는 하루 한 번이다.
+
+
+def test_index_drop(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
+    w = watcher(tmp_path)
+    w.observe_index("KOSPI", at(9, 1), D(2_460))
+    assert w.check(at(9, 1)) == ()
+    w.observe_index("KOSPI", at(9, 2), D(2_449))
+    w.observe_index("KOSPI", at(9, 3), D(2_390))
+    events = w.check(at(9, 3))
+    assert [(e.kind, e.level) for e in events] == [
+        (WatchKind.INDEX_DAY_DROP, D("-0.02")),
+        (WatchKind.INDEX_DAY_DROP, D("-0.04")),
+    ]
+
+
+def test_limit_down_from_the_estimate(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
+    assert estimate_limit_down(D(70_000)) == D(49_000)
+    assert estimate_limit_down(D(10_010)) == D(7_010)
+    assert estimate_limit_down(D(2_850)) == D(1_995)
+    assert estimate_limit_down(D(1_000_000)) == D(700_000)
+    w = watcher(tmp_path, stock_day_steps=(), stock_fast_steps=())
+    w.observe_trade("000001", at(9, 1), D(7_010))
+    assert w.check(at(9, 1)) == ()
+    w.observe_trade("000001", at(9, 2), D(7_000))
+    (event,) = w.check(at(9, 2))
+    assert (event.kind, event.reference) == (WatchKind.LIMIT_DOWN, D(7_000))
+    off = watcher(tmp_path / "off", limit_down=False, stock_day_steps=(), stock_fast_steps=())
+    off.observe_trade("000001", at(9, 2), D(7_000))
+    assert off.check(at(9, 2)) == ()
+
+
+def test_halted_symbol(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#156-거래정지와-지수를-아는-방법"""
+    w = watcher(tmp_path, feed_stale_after=timedelta(hours=5))
+    w.observe_halt("000001", at(9, 10), False)
+    w.observe_halt("999999", at(9, 10), True)  # 보유하지 않은 종목
+    assert w.check(at(9, 10)) == ()
+    w.observe_halt("000001", at(9, 11), True)
+    w.observe_halt("000001", at(9, 12), True)
+    assert kinds(w.check(at(9, 12))) == [(WatchKind.HALTED, "000001")]
+
+
+def test_restart_does_not_repeat_alerts(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#154-중복-막기"""
+    first = watcher(tmp_path, stock_fast_steps=())
+    first.observe_trade("000001", at(9, 1), D(9_200))
+    sent = first.check(at(9, 1))
+    assert len(sent) == 1
+    first.acknowledge(sent)
+    again = watcher(tmp_path, stock_fast_steps=())
+    again.observe_trade("000001", at(9, 30), D(9_250))
+    assert again.check(at(9, 30)) == ()
+    again.observe_trade("000001", at(9, 31), D(8_400))
+    assert [e.level for e in again.check(at(9, 31))] == [D("-0.15")]
+    assert IntradayAlertLog(tmp_path).read(KR, DAY) == {"stock_day_drop|000001": 2}
+    # 다음 날은 그날의 전날 종가를 받아 새로 알린다.
+    nxt = DAY + timedelta(days=1)
+    again.set_holdings(["000001"], previous_closes={"000001": D(9_000)}, day=nxt)
+    again.observe_trade("000001", at(9, 1, day=nxt), D(8_300))
+    assert kinds(again.check(at(9, 1, day=nxt))) == [(WatchKind.STOCK_DAY_DROP, "000001")]
+
+
+def test_written_but_not_returned_is_sent_after_restart(tmp_path: Path) -> None:
+    """적은 뒤 죽음: 돌려주기 전에 꺼져도 다시 켜면 낸다.
+
+    @doc: knowledge/semantic/design/Data.md#154-중복-막기
+    """
+    first = watcher(tmp_path, stock_fast_steps=(), feed_stale_after=timedelta(hours=9))
+    first.observe_trade("000001", at(9, 1), D(9_200))  # check 전에 꺼진다.
+    again = watcher(tmp_path, stock_fast_steps=(), feed_stale_after=timedelta(hours=9))
+    (event,) = again.check(at(9, 2))
+    assert (event.kind, event.key, event.value, event.level) == (
+        WatchKind.STOCK_DAY_DROP,
+        "000001",
+        D(9_200),
+        D("-0.07"),
+    )
+    assert event.at == at(9, 1) and event.event_id == "2026-12-24|stock_day_drop|000001|1"
+    # 같은 사건을 규칙이 다시 내지 않는다.
+    again.observe_trade("000001", at(9, 3), D(9_150))
+    assert again.check(at(9, 3)) == ()
+
+
+def test_returned_but_not_acknowledged_is_sent_again(tmp_path: Path) -> None:
+    """돌려준 뒤 죽음: 확인하지 않은 사건은 다시 켜면 또 낸다. 확인한 것은 내지 않는다.
+
+    @doc: knowledge/semantic/design/Data.md#154-중복-막기
+    """
+    rules = {"stock_fast_steps": (), "feed_stale_after": timedelta(hours=9)}
+    first = watcher(tmp_path, **rules)
+    first.observe_trade("000001", at(9, 1), D(9_200))
+    first.observe_index("KOSPI", at(9, 1), D(2_440))
+    day_drop, index_drop = first.check(at(9, 1))
+    first.acknowledge([index_drop])
+    again = watcher(tmp_path, **rules)
+    assert again.check(at(9, 2)) == (day_drop,)
+    again.acknowledge([day_drop.event_id])
+    third = watcher(tmp_path, **rules)
+    assert third.check(at(9, 3)) == ()
+    assert IntradayAlertLog(tmp_path).unsent(KR, DAY) == ()
+
+
+def test_unsent_from_the_day_before_is_sent_after_restart(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#154-중복-막기"""
+    rules = {"stock_fast_steps": (), "feed_stale_after": timedelta(hours=9)}
+    first = watcher(tmp_path, **rules)
+    first.observe_trade("000001", at(15, 0), D(9_200))
+    nxt = DAY + timedelta(days=1)
+    again = watcher(tmp_path, **rules)
+    events = again.check(at(8, 0, day=nxt))
+    assert kinds(events) == [(WatchKind.STOCK_DAY_DROP, "000001")]
+    again.acknowledge(events)
+    assert IntradayAlertLog(tmp_path).unsent(KR, DAY) == ()
+    with pytest.raises(ValueError):
+        again.acknowledge(["nonsense"])
+
+
+def test_holdings_change(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#151-들어오는-것"""
+    w = watcher(tmp_path)
+    w.observe_trade("000003", at(9, 1), D(1))  # 보유하지 않은 종목은 보지 않는다.
+    assert w.check(at(9, 1)) == ()
+    w.observe_trade("000001", at(9, 2), D(9_200))
+    assert len(w.check(at(9, 2))) == 1
+    w.set_holdings(["000003"], previous_closes={"000003": D(100)})
+    w.observe_trade("000001", at(9, 3), D(8_000))
+    w.observe_trade("000003", at(9, 3), D(92))
+    assert kinds(w.check(at(9, 3))) == [(WatchKind.STOCK_DAY_DROP, "000003")]
+    w.set_holdings(["000001", "000003"])
+    w.observe_trade("000001", at(9, 4), D(9_250))
+    assert w.check(at(9, 4)) == ()  # 같은 날 이미 알렸다.
+
+
+def test_feed_stale_and_resumed(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#155-자료가-끊겼을-때"""
+    w = watcher(tmp_path, symbol_stale_after=timedelta(hours=3))
+    assert w.check(at(8, 50)) == ()  # 정규장 앞에는 보지 않는다.
+    assert w.check(at(9, 6)) == ()  # 9:05부터 잰다.
+    (stale,) = w.check(at(9, 7))
+    assert stale.kind is WatchKind.FEED_STALE and stale.since is None
+    assert w.check(at(9, 20)) == ()  # 끊긴 구간마다 한 번이다.
+    w.observe_index("KOSPI", at(9, 21), D(2_500))
+    resumed = w.check(at(9, 21))
+    assert kinds(resumed) == [(WatchKind.FEED_RESUMED, "feed")]
+    w.acknowledge(resumed)
+    assert w.check(at(9, 22)) == ()
+    (again,) = w.check(at(9, 23))
+    assert again.kind is WatchKind.FEED_STALE and again.since == at(9, 21)
+    assert "09:21:00" in again.text
+    assert w.check(at(15, 45)) == ()  # 장 뒤에는 보지 않는다.
+    # 확인한 뒤 다시 켜면 열린 구간을 또 알리지 않고, 다시 오면 알린다.
+    w.acknowledge([stale, again])
+    w.acknowledge([event.event_id for event in w.check(at(15, 46))])
+    restarted = watcher(tmp_path, symbol_stale_after=timedelta(hours=3))
+    assert restarted.check(at(10, 0)) == ()
+    restarted.observe_index("KOSPI", at(10, 1), D(2_500))
+    assert kinds(restarted.check(at(10, 1))) == [(WatchKind.FEED_RESUMED, "feed")]
+
+
+def test_symbol_stale(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#155-자료가-끊겼을-때"""
+    w = watcher(tmp_path, feed_stale_after=timedelta(hours=5))
+    w.check(at(9, 0))
+    w.observe_trade("000001", at(9, 10), D(10_000))
+    assert w.check(at(9, 19)) == ()
+    (event,) = w.check(at(9, 20))
+    assert (event.kind, event.key, event.since) == (WatchKind.SYMBOL_STALE, "000001", at(9, 10))
+    assert w.check(at(11, 0)) == ()
+
+
+def test_listen_takes_realtime_events(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#151-들어오는-것"""
+    w = watcher(tmp_path, feed_stale_after=timedelta(minutes=2))
+    w.set_index_closes({"KOSPI200": D(400)})
+    live = KisEnvironment.LIVE
+    trade = Trade(
+        symbol="000001",
+        at=at(9, 10),
+        price=D(9_000),
+        change=D(-1_000),
+        volume=D(1),
+        cumulative_volume=D(10),
+        best_ask=D(9_010),
+        best_bid=D(9_000),
+        side="5",
+    )
+    tick = IndexTick(
+        index=KisIndexSeries.KOSPI200,
+        at=at(9, 10),
+        value=D(390),
+        change=D(-10),
+        cumulative_volume=D(1),
+        cumulative_amount=D(1),
+    )
+    book = OrderBook(
+        symbol="000009",
+        at=at(9, 12),
+        asks=tuple(OrderBookLevel(price=D(10), quantity=D(1)) for _ in range(10)),
+        bids=tuple(OrderBookLevel(price=D(9), quantity=D(1)) for _ in range(10)),
+        total_ask_quantity=D(10),
+        total_bid_quantity=D(10),
+        hour_class="0",
+    )
+    w.listen(live, trade)
+    w.listen(live, tick)
+    w.listen(live, book)
+    assert kinds(w.check(at(9, 13))) == [
+        (WatchKind.STOCK_DAY_DROP, "000001"),
+        (WatchKind.INDEX_DAY_DROP, "KOSPI200"),
+    ]
+    assert w.check(at(9, 13, 59)) == ()  # 호가도 시세가 오는 표시다.
+
+
+def test_previous_day_values_are_dropped_when_the_day_changes(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#151-들어오는-것"""
+    w = watcher(tmp_path, stock_fast_steps=(), feed_stale_after=timedelta(hours=9))
+    closes, limits = {"000001": D(10_000)}, {"000001": D(7_000)}
+    w.set_holdings(["000001"], previous_closes=closes, limit_downs=limits)
+    w.observe_trade("000001", at(9, 1), D(9_500))
+    w.observe_index("KOSPI", at(9, 1), D(2_500))
+    assert w.check(at(9, 1)) == ()
+    nxt = DAY + timedelta(days=1)
+    # 다음 날 그날 값을 받기 전에는 어제의 전날 종가·하한가·지수 종가로 판정하지 않는다.
+    w.observe_trade("000001", at(9, 1, day=nxt), D(6_900))
+    w.observe_index("KOSPI", at(9, 1, day=nxt), D(2_000))
+    assert kinds(w.check(at(9, 1, day=nxt))) == [
+        (WatchKind.NO_REFERENCE, "000001"),
+        (WatchKind.NO_REFERENCE, "KOSPI"),
+    ]
+    # 그날 값을 받으면 다시 판정한다. 미리 받은 다음 날 값은 그날까지 쓰지 않는다.
+    later = nxt + timedelta(days=1)
+    w.set_holdings(["000001"], previous_closes={"000001": D(7_000)}, day=later)
+    w.set_index_closes({"KOSPI": D(2_000)}, day=later)
+    w.observe_trade("000001", at(9, 2, day=nxt), D(6_000))
+    assert w.check(at(9, 2, day=nxt)) == ()
+    w.observe_trade("000001", at(9, 1, day=later), D(6_500))
+    w.observe_index("KOSPI", at(9, 1, day=later), D(1_950))
+    assert kinds(w.check(at(9, 1, day=later))) == [
+        (WatchKind.STOCK_DAY_DROP, "000001"),
+        (WatchKind.INDEX_DAY_DROP, "KOSPI"),
+    ]
+
+
+def test_fast_window_high_with_many_trades(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
+    rules = {"stock_day_steps": (), "limit_down": False, "feed_stale_after": timedelta(hours=9)}
+    w = watcher(tmp_path, stock_fast_steps=(D("-0.5"),), **rules)
+    generator = random.Random(7)
+    start = at(9, 0)
+    prices: list[tuple[datetime, Decimal]] = []
+    for n in range(50_000):
+        moment = start + timedelta(milliseconds=200 * n)
+        price = D(10_000 + generator.randint(-300, 300))
+        prices.append((moment, price))
+        w.observe_trade("000001", moment, price)
+    stock = w._stocks["000001"]
+    last = prices[-1][0]
+    expected = max(p for t, p in prices if t >= last - timedelta(minutes=5))
+    assert stock.highs[0][1] == expected
+    assert len(stock.highs) < 200  # 줄어드는 차례만 남아 창의 체결 수(1,500)보다 훨씬 적다.
+    w.observe_trade("000001", last + timedelta(seconds=1), expected / 2)
+    events = w.check(last + timedelta(seconds=1))
+    assert [(e.kind, e.reference) for e in events] == [(WatchKind.STOCK_FAST_DROP, expected)]
+
+
+def test_previous_closes_from_stores(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#151-들어오는-것"""
+    instrument = Instrument(market=KR, symbol="000001", asset_class=AssetClass.STOCK)
+    for day, close in ((date(2026, 12, 22), "9000"), (date(2026, 12, 23), "9100")):
+        bar = Bar(
+            instrument=instrument,
+            interval=BarInterval.DAY,
+            start=datetime.combine(day, time(), KR.timezone),
+            open=D(close),
+            high=D(close),
+            low=D(close),
+            close=D(close),
+            volume=D(1),
+        )
+        RawDailyBarStore(tmp_path).replace_day(KR, day, [bar], [], listed_shares={instrument: 1})
+    assert previous_closes(tmp_path, ["000001", "000002"], DAY) == {"000001": D(9_100)}
+    assert previous_closes(tmp_path, ["000001"], date(2026, 12, 23)) == {"000001": D(9_000)}
+    assert previous_closes(tmp_path, [], DAY) == {}
+    IndexCloseStore(tmp_path).update(KR, "KOSPI", {date(2026, 12, 23): D("2500.5")})
+    assert previous_index_closes(tmp_path, DAY) == {"KOSPI": D("2500.5")}
+
+
+def test_rules_are_checked(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
+    assert WatchRules(stock_day_steps=(D("-0.15"), D("-0.07"))).stock_day_steps == (
+        D("-0.07"),
+        D("-0.15"),
+    )
+    with pytest.raises(ValueError):
+        WatchRules(stock_day_steps=(D("0.07"),))
+    with pytest.raises(TypeError):
+        WatchRules(index_day_steps=(-0.02,))  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        WatchRules(feed_stale_after=timedelta(0))
+    with pytest.raises(ValueError):
+        WatchRules(session_open=time(16), session_close=time(15))
+    w = watcher(tmp_path)
+    with pytest.raises(ValueError):
+        w.observe_trade("000001", datetime(2026, 12, 24, 9), D(1))
+    with pytest.raises(TypeError):
+        w.observe_trade("000001", at(9), 1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        w.set_holdings(["000001"], previous_closes={"000001": D(0)})
