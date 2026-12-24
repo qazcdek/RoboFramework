@@ -25,7 +25,11 @@ from roboframework.backtest import (
     market_floors,
     run_allocation,
 )
-from roboframework.backtest.allocation_diagnosis import _snr
+from roboframework.backtest.allocation_diagnosis import (
+    _block_counts,
+    _null_reference,
+    _snr,
+)
 from roboframework.backtest.portfolio_report import daily_risk_free
 from roboframework.market import AssetClass, Instrument, Market
 from roboframework.models import AllocationDecision, AllocationInputs, AllocationRule
@@ -343,3 +347,31 @@ class TestOverlapScore:
         assert _snr(doubled, positions, 20) == pytest.approx(_snr(plain, positions, 20))
         short, positions = _noise(5, 60, seed=3, days=150)
         assert _snr(short, positions, 60) is None
+
+
+class TestNullReference:
+    """신호 없는 기준값: 묶음이 4, 10, 30개면 가운데값이 줄고(적으면 0.67보다 큼), 같은 씨앗이면 같으며, 묶음 수를 셈.
+
+    @doc: knowledge/semantic/design/Backtest.md#6153-장기-보상-기준값-후보와-진단
+    """
+
+    @staticmethod
+    def _layout(blocks: int) -> tuple:
+        days = [f"d{number:04d}" for number in range(blocks * 5)]
+        positions = {day: number for number, day in enumerate(days)}
+        return {slot: {day: [0.0] for day in days} for slot in ("a", "b", "cash")}, positions
+
+    def test_reference_by_block_count(self) -> None:
+        found = {}
+        for blocks in (4, 10, 30):
+            gradients, positions = self._layout(blocks)
+            assert set(_block_counts(gradients, positions, 5).values()) == {blocks}
+            reference = _null_reference(gradients, positions, 5)
+            assert reference == _null_reference(gradients, positions, 5)
+            assert reference["draws"] == 200 and reference["p95"] > reference["median"]
+            found[blocks] = reference["median"]
+        # 묶음이 적으면 신호가 없어도 0.67보다 크다(4개 약 0.87, 10개 약 0.78, 30개 약 0.68).
+        assert found[4] > found[10] > found[30]
+        assert 0.75 < found[4] < 1.1 and 0.65 < found[10] < 0.95 and 0.6 < found[30] < 0.8
+        short, positions = self._layout(3)
+        assert _null_reference(short, positions, 5) == {"median": None, "p95": None, "draws": 200}

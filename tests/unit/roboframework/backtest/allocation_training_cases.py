@@ -393,6 +393,14 @@ class TestDiagnosis:
         assert set(summary["baselines"]) == set(BASELINES)
         assert summary["decision_count"] == sum(len(item["points"]) for item in episodes)
         b0, b5 = summary["baselines"]["B0"], summary["baselines"]["B5"]
+        # 자리마다 묶음 수와 신호 없는 기준값을 함께 내고, 기준값은 후보와 관계없이 같다.
+        for horizon in ("5", "20"):
+            assert set(b0["horizons"][horizon]["block_count"]) == {"down", "still", "up", "cash"}
+            assert b0["horizons"][horizon]["null_snr"] == b5["horizons"][horizon]["null_snr"]
+            assert b0["horizons"][horizon]["null_snr"]["draws"] == 200
+        # 옛 판의 에피소드도 그대로 요약을 다시 낸다(같은 판끼리면).
+        old = [{key: value for key, value in item.items() if key != "format_version"} for item in episodes]
+        assert summarize_diagnosis(old)["episode_version"] == 1
         assert set(b0["horizons"]) == {"5", "20"} and set(b0["flips"]) == {"5-20"}
         # 지수 상수를 모두에게서 빼면 B0과 같다.
         assert b5["flips"] == b0["flips"]

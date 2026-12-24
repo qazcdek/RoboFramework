@@ -50,6 +50,11 @@ DEFAULT_HORIZONS = (5, 20, 60)
 # 에피소드 기록의 판. 2부터 w_t가 시가의 매매 뒤 비중이다(1은 장 마감 비중). 값이 바뀌면 올린다.
 # @doc: knowledge/semantic/design/Backtest.md#6153-장기-보상-기준값-후보와-진단
 EPISODE_VERSION = 2
+# 신호 없는 기준값을 내는 난수 뽑기의 수와 씨앗. 같은 에피소드면 같은 기준값이다.
+# @doc: knowledge/semantic/design/Backtest.md#6153-장기-보상-기준값-후보와-진단
+NULL_DRAWS = 200
+# @doc: knowledge/semantic/design/Backtest.md#6153-장기-보상-기준값-후보와-진단
+NULL_SEED = 0
 # 경사의 신호 대 잡음을 내는 데 드는 묶음의 최소 수. 모자라면 None이다.
 # @doc: knowledge/semantic/design/Backtest.md#6153-장기-보상-기준값-후보와-진단
 LEAST_BLOCKS = 4
@@ -291,6 +296,7 @@ def summarize_diagnosis(
         "day_count": len(days),
         "baselines": {},
     }
+    references: dict[int, dict[str, Any]] = {}
     for kind in BASELINES:
         advantages: dict[int, list[tuple[float, ...]]] = {horizon: [] for horizon in horizons}
         per_horizon: dict[str, Any] = {}
@@ -328,8 +334,13 @@ def summarize_diagnosis(
                     if value != 0 and expected != 0:
                         total += 1
                         agree += (value > 0) == (expected > 0)
+            if horizon not in references:
+                # 신호 없는 기준값은 날과 결정 수만 보므로 후보마다 같다. 보상 기간마다 한 번 잰다.
+                references[horizon] = _null_reference(gradients, positions, horizon)
             per_horizon[str(horizon)] = {
                 "snr": _snr(gradients, positions, horizon),
+                "block_count": _block_counts(gradients, positions, horizon),
+                "null_snr": references[horizon],
                 "market_sign_share": agree / total if total else None,
             }
         flips = {}
@@ -354,21 +365,65 @@ def _snr(
     보상 기간이 겹쳐 서로 기대므로, 오차는 묶음 평균의 분산에 바로 이웃한 묶음끼리의 공분산을 더한 값(바틀렛 가중,
     지연 1)으로 잰다. 묶음이 LEAST_BLOCKS보다 적으면 None이다.
     """
-    ratios = []
-    for by_day in gradients.values():
-        blocks: dict[int, list[float]] = {}
-        for day, items in by_day.items():
-            blocks.setdefault(positions[day] // horizon, []).append(statistics.fmean(items))
-        if len(blocks) < LEAST_BLOCKS:
-            continue
-        means = {number: statistics.fmean(values) for number, values in blocks.items()}
-        count = len(means)
-        centre = statistics.fmean(means.values())
-        variance = math.fsum((value - centre) ** 2 for value in means.values()) / (count - 1)
-        neighbours = math.fsum(
-            (value - centre) * (means[number + 1] - centre) for number, value in means.items() if number + 1 in means
-        ) / (count - 1)
-        spread = variance + neighbours
-        if spread > 0:
-            ratios.append(abs(centre) / math.sqrt(spread / count))
+    ratios = [
+        ratio
+        for by_day in gradients.values()
+        if (ratio := _ratio({day: statistics.fmean(items) for day, items in by_day.items()}, positions, horizon))
+        is not None
+    ]
     return statistics.median(ratios) if ratios else None
+
+
+def _ratio(values: Mapping[str, float], positions: Mapping[str, int], horizon: int) -> float | None:
+    """자리 하나의 날마다 값으로 낸 |평균| ÷ 겹침을 고려한 오차. 묶음이 모자라거나 오차가 0이면 None."""
+    blocks: dict[int, list[float]] = {}
+    for day, value in values.items():
+        blocks.setdefault(positions[day] // horizon, []).append(value)
+    if len(blocks) < LEAST_BLOCKS:
+        return None
+    means = {number: statistics.fmean(items) for number, items in blocks.items()}
+    count = len(means)
+    centre = statistics.fmean(means.values())
+    variance = math.fsum((value - centre) ** 2 for value in means.values()) / (count - 1)
+    neighbours = math.fsum(
+        (value - centre) * (means[number + 1] - centre) for number, value in means.items() if number + 1 in means
+    ) / (count - 1)
+    spread = variance + neighbours
+    return abs(centre) / math.sqrt(spread / count) if spread > 0 else None
+
+
+def _block_counts(
+    gradients: Mapping[str, Mapping[str, Sequence[float]]], positions: Mapping[str, int], horizon: int
+) -> dict[str, int]:
+    """자리마다 묶음 수."""
+    return {key: len({positions[day] // horizon for day in by_day}) for key, by_day in gradients.items()}
+
+
+def _null_reference(
+    gradients: Mapping[str, Mapping[str, Sequence[float]]], positions: Mapping[str, int], horizon: int
+) -> dict[str, Any]:
+    """같은 날, 같은 결정 수, 같은 묶음에 신호 없는 난수(결정마다 표준정규)를 넣어 낸 snr의 가운데값과 95% 자리.
+
+    묶음이 적으면 신호가 없어도 snr이 0.67보다 커지므로, 읽는 쪽이 이 값과 견준다. 씨앗은 NULL_SEED와 보상 기간으로
+    정해 같은 에피소드면 같은 값이다.
+    """
+    chance = random.Random(_seed(NULL_SEED, "null", horizon))
+    found = []
+    for _ in range(NULL_DRAWS):
+        ratios = []
+        for by_day in gradients.values():
+            # 그날 결정 k개의 평균은 표준편차 1/√k의 정규분포다.
+            noise = {day: chance.gauss(0.0, 1.0) / math.sqrt(len(items)) for day, items in sorted(by_day.items())}
+            ratio = _ratio(noise, positions, horizon)
+            if ratio is not None:
+                ratios.append(ratio)
+        if ratios:
+            found.append(statistics.median(ratios))
+    if not found:
+        return {"median": None, "p95": None, "draws": NULL_DRAWS}
+    ordered = sorted(found)
+    return {
+        "median": statistics.median(ordered),
+        "p95": ordered[min(len(ordered) - 1, math.ceil(0.95 * len(ordered)) - 1)],
+        "draws": NULL_DRAWS,
+    }
