@@ -4,7 +4,7 @@
 """
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
@@ -17,6 +17,7 @@ from roboframework.broker import (
     CashBalance,
     LiveTradingDisabledError,
     Order,
+    OrderFillSummary,
     OrderRequest,
     OrderSide,
     OrderStatus,
@@ -43,6 +44,15 @@ PENDING = Order(
     submitted_at=NOW,
 )
 CASH = CashBalance(currency=Currency.USD, cash=Decimal("5000"), available=Decimal("3497.50"))
+FILL = OrderFillSummary(
+    order_id="o-1",
+    instrument=APPLE,
+    side=OrderSide.BUY,
+    filled_quantity=Decimal("3"),
+    average_price=Decimal("149.5"),
+    filled_amount=Decimal("448.5"),
+    ordered_at=NOW,
+)
 HOLDING = Position(instrument=APPLE, quantity=Decimal("3"), average_price=Decimal("140"))
 
 
@@ -59,6 +69,7 @@ class FakeBroker(BrokerClient):
         self.orders: list[object] = [PENDING]
         self.placed: object | None = None
         self.cancelled: object | None = None
+        self.fills: list[object] = [FILL]
 
     @property
     def mode(self) -> AccountMode:
@@ -87,6 +98,10 @@ class FakeBroker(BrokerClient):
         if self.cancelled is not None:
             return self.cancelled  # type: ignore[return-value]
         return replace(PENDING, order_id=order_id, status=OrderStatus.CANCELLED)
+
+    def _get_fill_summaries(self, day: date) -> list[OrderFillSummary]:
+        self.calls += 1
+        return self.fills  # type: ignore[return-value]
 
 
 def test_order_request_market_and_limit() -> None:
@@ -348,6 +363,7 @@ def test_live_account_works_when_enabled() -> None:
         lambda b: b.place_order(BUY_LIMIT),
         lambda b: b.cancel_order("o-1"),
         lambda b: b.snapshot(),
+        lambda b: b.get_fill_summaries(date(2026, 1, 2)),
     ],
 )
 def test_live_account_blocked_by_default(call: object) -> None:
@@ -383,3 +399,48 @@ def test_unknown_mode_is_broker_error() -> None:
     """
     with pytest.raises(BrokerError):
         FakeBroker("live", allow_live=True).get_balances()
+
+
+def test_fill_summary_checks_values() -> None:
+    """합친 체결은 수량·평균가가 양수이고, 수수료·세금은 모르면 None이며 음수를 받지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#51-주문과-계좌-타입
+    """
+    assert (FILL.fee, FILL.tax, FILL.notified_at) == (None, None, None)
+    assert replace(FILL, fee=Decimal("0"), tax=Decimal("1.5")).tax == Decimal("1.5")
+    for changes, error in [
+        ({"filled_quantity": Decimal("0")}, ValueError),
+        ({"average_price": Decimal("-1")}, ValueError),
+        ({"filled_amount": Decimal("0")}, ValueError),
+        ({"fee": Decimal("-0.01")}, ValueError),
+        ({"ordered_at": datetime(2026, 1, 2, 9, 0)}, ValueError),
+        ({"notified_at": datetime(2026, 1, 2, 9, 0)}, ValueError),
+        ({"filled_quantity": 3}, TypeError),
+        ({"side": "buy"}, TypeError),
+        ({"order_id": ""}, ValueError),
+    ]:
+        with pytest.raises(error):
+            replace(FILL, **changes)
+
+
+def test_fill_summaries_are_checked_and_default_is_unsupported() -> None:
+    """체결 조회는 날짜 타입과 결과를 검사하고, 구현하지 않은 증권사는 BrokerError다.
+
+    @doc: knowledge/semantic/design/Connectors.md#52-brokerclient
+    """
+    broker = FakeBroker()
+    assert broker.get_fill_summaries(date(2026, 1, 2)) == (FILL,)
+    broker.fills = []
+    assert broker.get_fill_summaries(date(2026, 1, 2)) == ()
+    with pytest.raises(TypeError):
+        broker.get_fill_summaries(NOW)  # type: ignore[arg-type]
+    for bad in ([FILL, FILL], [PENDING]):
+        broker.fills = bad  # type: ignore[assignment]
+        with pytest.raises(BrokerError):
+            broker.get_fill_summaries(date(2026, 1, 2))
+
+    class NoFills(FakeBroker):
+        _get_fill_summaries = BrokerClient._get_fill_summaries
+
+    with pytest.raises(BrokerError, match="does not support"):
+        NoFills().get_fill_summaries(date(2026, 1, 2))

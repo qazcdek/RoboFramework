@@ -8,7 +8,7 @@ import json
 import logging
 import stat
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -20,6 +20,7 @@ import roboframework.broker.kis as kis_module
 from roboframework.broker import (
     AccountMode,
     BrokerError,
+    OrderFillSummary,
     OrderRequest,
     OrderSide,
     OrderStatus,
@@ -877,3 +878,202 @@ def test_check_command_queries_without_ordering(
     assert main(argv, lookup=values.get, http=fake) == 1
     error = capsys.readouterr().err
     assert "AUTH" in error and APP_KEY not in error
+
+
+def _fill_row(order_id: str, **changes: str) -> dict[str, str]:
+    row = {
+        "ord_dt": "20261224",
+        "ord_gno_brno": "06010",
+        "odno": order_id,
+        "orgn_odno": "",
+        "sll_buy_dvsn_cd": "02",
+        "pdno": "009150",
+        "ord_qty": "10",
+        "ord_unpr": "150000",
+        "ord_tmd": "090105",
+        "tot_ccld_qty": "10",
+        "avg_prvs": "149850",
+        "tot_ccld_amt": "1498500",
+        "cncl_yn": "",
+        "rmn_qty": "0",
+        "rjct_qty": "0",
+        "infm_tmd": "090233",
+    }
+    row.update(changes)
+    return row
+
+
+def _fills(*rows: dict[str, str], tr_cont: str = "", key: str = "") -> HttpResponse:
+    payload = {
+        "rt_cd": "0",
+        "msg_cd": "KIOK0460",
+        "msg1": "조회 되었습니다.",
+        "ctx_area_fk100": key,
+        "ctx_area_nk100": key,
+        "output1": list(rows),
+        "output2": {"tot_ord_qty": "0", "tot_ccld_qty": "0", "tot_ccld_amt": "0"},
+    }
+    return _json(payload, tr_cont=tr_cont)
+
+
+DAY = date(2026, 12, 24)
+
+
+def test_fill_summaries_merge_per_order_with_unknown_costs(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis
+) -> None:
+    """하루 체결은 주문마다 합친 값이고, 일부 체결도 담고, 체결 없는 행은 빼며 수수료·세금은 None이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#558-하루-체결-내역
+    """
+    fake.responses["VTTC0081R"] = [
+        _fills(
+            _fill_row("0001569157"),
+            _fill_row(
+                "0001569158",
+                sll_buy_dvsn_cd="01",
+                pdno="005930",
+                ord_qty="10",
+                tot_ccld_qty="4",
+                avg_prvs="70100",
+                tot_ccld_amt="",
+                infm_tmd="",
+                ord_tmd="090210",
+            ),
+            _fill_row("0001569159", tot_ccld_qty="0", avg_prvs="0", tot_ccld_amt="0"),
+            _fill_row("0001569160", orgn_odno="0001569150", tot_ccld_qty="2", avg_prvs="150000",
+                      tot_ccld_amt="300000"),
+        )
+    ]
+    summaries = make_broker().get_fill_summaries(DAY)
+    assert summaries[0] == OrderFillSummary(
+        order_id="0001569157",
+        instrument=SEMCO,
+        side=OrderSide.BUY,
+        filled_quantity=Decimal(10),
+        average_price=Decimal(149850),
+        filled_amount=Decimal(1498500),
+        ordered_at=datetime(2026, 12, 24, 9, 1, 5, tzinfo=KST),
+        notified_at=datetime(2026, 12, 24, 9, 2, 33, tzinfo=KST),
+    )
+    partial = summaries[1]
+    assert (partial.side, partial.filled_quantity, partial.average_price) == (
+        OrderSide.SELL,
+        Decimal(4),
+        Decimal(70100),
+    )
+    assert (partial.filled_amount, partial.notified_at) == (None, None)
+    assert [s.order_id for s in summaries] == ["0001569157", "0001569158", "0001569160"]
+    assert all(s.fee is None and s.tax is None for s in summaries)
+    (params,) = fake.params("VTTC0081R")
+    assert params["INQR_STRT_DT"] == params["INQR_END_DT"] == "20261224"
+    assert (params["CCLD_DVSN"], params["INQR_DVSN"], params["CANO"]) == ("01", "01", ACCOUNT)
+    for request in fake.requests:
+        assert request.url.startswith(PAPER + "/")
+
+
+def test_fill_summaries_empty_day_and_pages(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis
+) -> None:
+    """체결이 없으면 빈 튜플이고, 여러 쪽은 연속 조회로 끝까지 읽는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#558-하루-체결-내역
+    """
+    fake.responses["VTTC0081R"] = [_fills()]
+    assert make_broker().get_fill_summaries(DAY) == ()
+    fake.responses["VTTC0081R"] = [
+        _fills(_fill_row("0001569157"), tr_cont="M", key="next-page"),
+        _fills(_fill_row("0001569158"), tr_cont="D"),
+    ]
+    summaries = make_broker().get_fill_summaries(DAY)
+    assert [s.order_id for s in summaries] == ["0001569157", "0001569158"]
+    second = fake.params("VTTC0081R")[-1]
+    assert second["CTX_AREA_FK100"] == second["CTX_AREA_NK100"] == "next-page"
+    assert fake.calls("VTTC0081R")[-1].headers["tr_cont"] == "N"
+
+
+def test_fill_summaries_check_the_day_before_calling(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis
+) -> None:
+    """미래의 날과 90일보다 앞선 날은 부르기 전에 막는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#558-하루-체결-내역
+    """
+    broker = make_broker()
+    for day in (date(2026, 12, 25), date(2026, 9, 24)):
+        with pytest.raises(ValueError):
+            broker.get_fill_summaries(day)
+    assert fake.calls("VTTC0081R") == []
+    fake.responses["VTTC0081R"] = [_fills()]
+    assert broker.get_fill_summaries(date(2026, 9, 25)) == ()
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [_fill_row("0001569157", avg_prvs="0")],
+        [_fill_row("0001569157", avg_prvs="")],
+        [_fill_row("0001569157", tot_ccld_qty="many")],
+        [_fill_row("0001569157", tot_ccld_qty="-1")],
+        [_fill_row("0001569157", sll_buy_dvsn_cd="03")],
+        [_fill_row("0001569157", ord_dt="20261223")],
+        [_fill_row("0001569157", ord_tmd="9")],
+        [_fill_row("")],
+        [_fill_row("0001569157"), _fill_row("0001569157")],
+    ],
+)
+def test_bad_fill_rows_are_malformed(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis, rows: list[dict[str, str]]
+) -> None:
+    """평균가·수량·매매 구분·날짜·시각이 틀리거나 빠지거나 주문이 두 번 나오면 MALFORMED다.
+
+    @doc: knowledge/semantic/design/Connectors.md#558-하루-체결-내역
+    """
+    fake.responses["VTTC0081R"] = [_fills(*rows)]
+    with pytest.raises(KisBrokerError) as raised:
+        make_broker().get_fill_summaries(DAY)
+    assert raised.value.kind is FailureKind.MALFORMED
+
+
+def test_fill_summary_errors_hide_secrets(
+    make_broker: Callable[..., KisPaperBroker],
+    fake: FakeKis,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """오류 응답은 KisBrokerError이고, 로그와 예외 글에 키·계좌 번호·토큰이 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#558-하루-체결-내역
+    """
+    caplog.set_level(logging.DEBUG)
+    message = f"bad {APP_KEY} {APP_SECRET} {ACCOUNT} {TOKEN}"
+    fake.responses["VTTC0081R"] = [
+        _fills(_fill_row("0001569157")),
+        _json({"rt_cd": "1", "msg_cd": "OPSQ0001", "msg1": message}),
+    ]
+    broker = make_broker()
+    broker.get_fill_summaries(DAY)
+    with pytest.raises(KisBrokerError) as raised:
+        broker.get_fill_summaries(DAY)
+    assert raised.value.code == "OPSQ0001"
+    assert raised.value.kind is FailureKind.TRANSIENT
+    for secret in SECRETS:
+        assert secret not in caplog.text
+        assert secret not in str(raised.value)
+
+
+def test_fill_summaries_are_blocked_for_a_live_account() -> None:
+    """실전 계좌로 보이면 실전 보호가 막고 증권사를 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
+    """
+    from roboframework.broker import LiveTradingDisabledError
+
+    class LiveLooking(KisPaperBroker):
+        @property
+        def mode(self) -> AccountMode:
+            return AccountMode.LIVE
+
+    broker = LiveLooking.__new__(LiveLooking)
+    broker._allow_live = False  # noqa: SLF001
+    with pytest.raises(LiveTradingDisabledError):
+        broker.get_fill_summaries(DAY)

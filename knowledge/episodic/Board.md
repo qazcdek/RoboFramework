@@ -23,18 +23,19 @@
 - 범위: data의 쓰는 곳 안에서 Data.md를 먼저 고친다. 이미 받는 실시간 체결·호가(`collector/realtime.py`)와 1분봉에서 판정하는 순수한 규칙과, 사건 목록을 내는 감시기를 만든다. 보유 종목은 부르는 쪽이 넘긴다. 규칙의 처음 값은 종목이 전날 종가 대비 -7%와 최근 5분 -3%, 지수가 전날 종가 대비 -2%, 하한가 도달, 거래정지이고 모두 설정으로 바꿀 수 있다. 같은 종목·같은 까닭은 하루 한 번만 알리고, 더 큰 단계(예: -7% 다음 -15%)로 가면 다시 알린다. 다시 켜져도 이미 알린 것을 또 알리지 않는다. 받은 시세가 오래되었거나 끊겼으면 정상으로 여기지 않고 그 사실을 사건으로 낸다. 새 웹소켓 연결을 더 열지 않는다. 텔레그램으로 보내기와 서비스에 잇기는 infra가 이어서 한다.
 - 완료 조건: (1) Data.md에 규칙, 값, 사건 모양, 중복 막기, 자료가 끊겼을 때의 처리가 있다. (2) 테스트: 규칙마다 걸리는 경우와 걸리지 않는 경우, 단계가 커짐, 다시 켬, 끊긴 시세, 보유 종목이 바뀜, 전날 종가 없음, 거래정지 종목. (3) 지금 실시간 자료에서 거래정지와 지수를 알 수 있는지 확인해, 없는 것은 무엇을 더 받아야 하는지 보고한다. (4) `uv run pytest -q tests/unit/roboframework/collector tests/unit/roboframework/storage`와 `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (5) 실제 증권사는 부르지 않는다.
 - 참고: S12, S43, E861, Data.md의 실시간 절, `src/roboframework/collector/realtime.py`.
-
-### M3-T6 → connectors
-- 목표: 체결 가격·수수료·세금을 투자 이력에 남길 수 있게, 증권사의 하루 체결 내역 조회를 더한다(E973).
-- 범위: connectors의 쓰는 곳 안에서 Connectors.md를 먼저 고친다. `BrokerClient`에 정한 날의 체결 내역을 읽는 메서드를 더하고 한국투자증권 모의투자로 구현한다. 줄마다 증권사 주문 ID, 종목, 매수·매도, 체결 수량, 체결 가격, 체결 시각을 담고, 증권사가 주는 값의 단위(체결마다인지 주문마다 합친 평균인지)를 이름과 문서에 분명히 적는다. 수수료와 세금은 모의투자에서 주는지 확인해, 주면 담고 안 주면 `None`으로 둔다(0으로 적지 않는다). 여러 쪽 응답을 끝까지 읽고, 읽기 요청이라 다시 시도해도 되지만 주문은 다시 보내지 않는다. 실계좌 주소와 키로는 부를 수 없게 막는다(S43).
-- 완료 조건: (1) Connectors.md에 메서드, 모양, 단위, 실패 처리가 있다. (2) 테스트: 체결 여럿, 일부 체결, 체결 없음, 여러 쪽, 오류 응답과 빠진 값, 실계좌 거부, 로그와 예외에 계좌번호와 키가 없음. (3) `uv run pytest -q tests/unit/roboframework/broker`와 `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 실제 증권사는 부르지 않는다. 12월 28일 첫 주문 뒤 리드가 실제 응답으로 확인할 것을 보고에 적는다. (5) 공식 문서에서 확인한 것과 짐작한 것을 나눠 보고한다.
-- 참고: E973, S43, S46, Connectors.md의 한국투자증권 주문 절, `src/roboframework/broker/`, `reference/api/`.
+- 고칠 점: (평가 뒤 보완, E992) (가) 날이 바뀌면 `set_holdings`와 `set_index_closes`로 받은 전날 종가와 하한가를 비우고, 그날 값이 다시 들어올 때까지 그 값이 필요한 규칙은 판정하지 않고 그 사실을 사건으로 낸다. (나) `listen`이 수신 스레드를 늦추지 않게 5분 창의 최고값을 단조 deque로 계산한다. 테스트로 날 바뀜과 체결이 아주 많은 종목을 덮는다. 알림을 잃는 쪽과 두 번 보내는 쪽의 선택은 사용자의 답을 기다리므로 건드리지 않는다.
 
 ### M3-T6 → infra
 - 목표: 매매가 끝나면 투자 이력을 Supabase에 자동으로 올린다(E978).
 - 범위: infra의 쓰는 곳 안에서 Deploy.md를 먼저 고친다. 매매 서비스가 그날 회차가 끝난 뒤 `python -m roboframework.trading sync --alias <별칭>`을 부른다(EngineTrading.md 9.7). 별칭은 환경 변수로 받고, 없으면 올리기를 끈다. 실패하면 정한 간격으로 그날 안에 몇 번 다시 하고, 그래도 안 되면 텔레그램으로 하루 한 번 알린다. 로그인이 풀린 것이면 다시 로그인하는 명령을 함께 적는다. 올리기의 실패가 주문, 결과 알림, 다음 날 매매를 막거나 늦추지 않게 한다. 컨테이너에 `SUPABASE_URL`과 `SUPABASE_PUBLISHABLE_KEY`(매매 서비스의 키 파일)를 넘기는 법을 compose와 문서에 적는다. 세션 파일은 계좌 폴더의 것을 그대로 쓴다.
 - 완료 조건: (1) Deploy.md에 순서, 설정, 실패 처리, 키 파일을 다시 만드는 명령이 있다. (2) 테스트: 성공, 통신 실패 뒤 다시 함, 로그인 풀림 알림, 하루 한 번만 알림, 별칭 없음, 올리기가 실패해도 매매는 그대로, 주문이 없던 날. (3) services 테스트와 projinit check 통과. (4) 실제 Supabase는 부르지 않는다.
 - 참고: E976, E978, S43, S51, EngineTrading.md 9.7, Deploy.md 9.6·13절.
+
+### M3-T9 → connectors
+- 목표: 장중 감시가 거래정지와 하한가를 어림하지 않고 알 수 있게, 버리던 값과 조회를 더한다(E984).
+- 범위: connectors의 쓰는 곳 안에서 Connectors.md를 먼저 고친다. (가) 실시간 체결 `Trade`에 전날 대비 부호(`PRDY_VRSS_SIGN`)와 거래정지 여부(`TRHT_YN`)를 더한다. 기본값을 두어 이미 쓰는 곳과 저장된 자료가 깨지지 않게 하고, 모르는 값은 정상으로 여기지 않고 `None`으로 둔다. (나) 종목 하나의 거래정지 여부와 그날 하한가·상한가를 읽는 시세 조회를 더한다(주식기본조회의 `tr_stop_yn`, 국내주식기간별시세 `output1`의 `stck_llam`). 시세 조회 키로만 부르고 주문·계좌 API는 부르지 않는다. (다) `OrderFillSummary`에 원주문 번호(`orgn_odno`, 없으면 `None`)를 더한다(E989).
+- 완료 조건: (1) Connectors.md에 값과 모양이 있다. (2) 테스트: 부호와 거래정지의 값마다, 모르는 값, 빈 값, 옛 자료 읽기, 조회 성공과 오류, 정정 주문의 원주문 번호. (3) `uv run pytest -q tests/unit/roboframework/marketdata tests/unit/roboframework/broker tests/unit/roboframework/collector tests/unit/roboframework/storage`와 `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 실제 증권사는 부르지 않는다. 문서로 확인한 것과 짐작한 것을 나눠 보고한다.
+- 참고: E984, E989, S43, Connectors.md 5.5.8·6.4, Data.md 15.8, `reference/api/kis/`.
 
 ## 공유 요약
 

@@ -23,6 +23,7 @@ from roboframework.broker.client import (
     BrokerError,
     CashBalance,
     Order,
+    OrderFillSummary,
     OrderRequest,
     OrderSide,
     OrderStatus,
@@ -52,6 +53,9 @@ _CANCEL_PATH = "/uapi/domestic-stock/v1/trading/order-rvsecncl"
 
 _MORE_PAGES = frozenset({"F", "M"})
 _MAX_PAGES = 100
+# 주식일별주문체결조회의 이 거래 ID는 3개월 이내만 준다. 3개월을 줄여 잡는다.
+_FILL_HISTORY = timedelta(days=90)
+_SIDES = {"01": OrderSide.SELL, "02": OrderSide.BUY}
 _JOURNAL_DAYS = 30
 _TRADABLE = frozenset({AssetClass.STOCK, AssetClass.ETF})
 
@@ -440,6 +444,78 @@ class KisPaperBroker(BrokerClient):
                     raise self._malformed(f"order {order.order_id} appears twice")
                 orders[order.order_id] = (order, row)
         return list(orders.values())
+
+    def _get_fill_summaries(self, day: date) -> Iterable[OrderFillSummary]:
+        today = require_aware(self._clock(), "clock()").astimezone(_KST).date()
+        if day > today:
+            raise ValueError(f"day {day} is after today {today}")
+        if day < today - _FILL_HISTORY:
+            raise ValueError(f"day {day} is more than {_FILL_HISTORY.days} days ago")
+        text = day.strftime("%Y%m%d")
+        params = {
+            **self._account(),
+            "INQR_STRT_DT": text,
+            "INQR_END_DT": text,
+            "SLL_BUY_DVSN_CD": "00",
+            "PDNO": "",
+            "ORD_GNO_BRNO": "",
+            "ODNO": "",
+            "CCLD_DVSN": "01",
+            "INQR_DVSN": "01",
+            "INQR_DVSN_1": "",
+            "INQR_DVSN_3": "00",
+            "EXCG_ID_DVSN_CD": "KRX",
+            "CTX_AREA_FK100": "",
+            "CTX_AREA_NK100": "",
+        }
+        summaries: dict[str, OrderFillSummary] = {}
+        for payload in self._pages(_ORDERS_TR_ID, _ORDERS_PATH, params):
+            for row in self._rows(payload, "output1"):
+                summary = self._fill_from_row(row, day)
+                if summary is None:
+                    continue
+                if summary.order_id in summaries:
+                    raise self._malformed(f"order {summary.order_id} appears twice")
+                summaries[summary.order_id] = summary
+        _LOG.info("%s fills on %s: %d orders", _ORDERS_TR_ID, day, len(summaries))
+        return list(summaries.values())
+
+    def _fill_from_row(self, row: dict[str, object], day: date) -> OrderFillSummary | None:
+        """체결이 있는 주문 행 하나. 체결이 0이면 None."""
+        order_id = self._field(row, "odno")
+        if self._field(row, "ord_dt") != day.strftime("%Y%m%d"):
+            raise self._malformed(f"order {order_id} is of another day")
+        filled = self._number(row, "tot_ccld_qty", blank_is_zero=True)
+        if filled == 0:
+            return None
+        if filled < 0:
+            raise self._malformed(f"order {order_id} has negative fills")
+        side = _SIDES.get(_optional(row, "sll_buy_dvsn_cd") or "")
+        if side is None:
+            raise self._malformed(f"order {order_id} has an unknown side")
+        average = self._number(row, "avg_prvs", blank_is_zero=True)
+        if average <= 0:
+            raise self._malformed(f"order {order_id} has fills but no average price")
+        amount = self._number(row, "tot_ccld_amt", blank_is_zero=True)
+        ordered_at = _kst_time(day, _optional(row, "ord_tmd"))
+        if ordered_at is None:
+            raise self._malformed(f"order {order_id} has a bad time")
+        symbol = self._field(row, "pdno")
+        return self._value(
+            lambda: OrderFillSummary(
+                order_id=order_id,
+                instrument=self._instrument_for(symbol),
+                side=side,
+                filled_quantity=filled,
+                average_price=average,
+                filled_amount=amount if amount > 0 else None,
+                ordered_at=ordered_at,
+                notified_at=_kst_time(day, _optional(row, "infm_tmd")),
+                # 응답 행에 주문마다의 수수료·세금이 없다. 0으로 적지 않는다.
+                fee=None,
+                tax=None,
+            )
+        )
 
     def _find_today_order(self, order_id: str) -> tuple[Order, dict[str, object]]:
         for order, row in self._today_orders():

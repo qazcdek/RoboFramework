@@ -149,6 +149,9 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
 - [AccountSnapshot](../../../src/roboframework/broker/client.py#AccountSnapshot)은 한 시점의 계좌 상태다. 엔진이 다시 켜졌을 때 자기 기록과 맞춰 보는 데 쓴다.
   - 필드: `mode: AccountMode`, `balances`, `positions`, `open_orders`(각각 `CashBalance`, `Position`, `Order`의 튜플. 다른 순서열을 주면 튜플로 바꿔 담는다), `taken_at: datetime`(시간대 있음).
   - 같은 통화의 잔고, 같은 종목의 보유, 같은 주문 번호가 두 번 나오면 `ValueError`, `open_orders`에 `is_open`이 거짓인 주문이 있으면 `ValueError`를 낸다.
+- [OrderFillSummary](../../../src/roboframework/broker/client.py#OrderFillSummary)는 **주문 하나의 체결을 합친 것**이다. 체결 한 건마다가 아니다. 한국투자증권의 조회가 주문마다 합친 값만 주기 때문이다([5.5.8](#558-하루-체결-내역)).
+  - `order_id: str`(증권사 주문 번호, 비지 않음), `instrument: Instrument`, `side: OrderSide`, `filled_quantity: Decimal`(그 날까지 합친 체결 수량, 0보다 큼), `average_price: Decimal`(체결 수량으로 가중한 평균 체결 가격, 0보다 큼), `filled_amount: Decimal | None`(합친 체결 금액, 주면 0보다 큼), `ordered_at: datetime`(주문 시각), `notified_at: datetime | None`(증권사의 마지막 체결 통보 시각. 주지 않으면 `None`), `fee: Decimal | None`, `tax: Decimal | None`(그 주문의 수수료와 세금. 증권사가 주문마다 주지 않으면 `None`이다. 0으로 적지 않는다).
+  - 시각은 시간대가 있어야 하고, 수수료·세금은 주면 0 이상이어야 한다. 어기면 `ValueError`, 타입이 틀리면 `TypeError`다.
 
 ### 5.2 BrokerClient
 
@@ -160,7 +163,8 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
 - `place_order(request: OrderRequest) -> Order`: 주문을 낸다. `OrderRequest`가 아니면 `TypeError`. `_place_order(request)`를 부르고, 돌려받은 값이 `Order`가 아니거나 그 `request`가 보낸 것과 다르면 `BrokerError`를 낸다.
 - `cancel_order(order_id: str) -> Order`: 주문을 취소한다. `order_id`를 `require_text`로 검사하고 `_cancel_order(order_id)`를 불러 취소 요청 뒤의 주문 상태를 돌려준다. 돌려받은 값이 `Order`가 아니거나 주문 번호가 다르면 `BrokerError`를 낸다.
 - `snapshot() -> AccountSnapshot`: 잔고, 보유 종목, 미체결 주문을 차례로 조회해 [AccountSnapshot](#51-주문과-계좌-타입)으로 묶는다. `taken_at`은 조회를 시작한 UTC 시각이다. 세 조회는 원자적이지 않으므로, 그 사이의 체결은 맞춰 보는 쪽이 다시 조회해 확인한다.
-- 구현은 `mode`와 다섯 보호 메서드만 채운다.
+- `get_fill_summaries(day: date) -> tuple[OrderFillSummary, ...]`: 그 날(거래소 날짜) 체결이 있던 주문마다 합친 체결을 조회한다. `date`가 아니거나 `datetime`이면 `TypeError`. 실전 계좌 보호(5.3)를 거친 뒤 `_get_fill_summaries(day)`를 부르고, `OrderFillSummary`가 아닌 값이 섞이거나 같은 주문 번호가 두 번 나오면 `BrokerError`를 낸다. 체결이 없으면 빈 튜플이다. 읽기만 하는 조회라 부르는 쪽이 다시 불러도 된다.
+- 구현은 `mode`와 다섯 보호 메서드를 채운다. `_get_fill_summaries`는 추상이 아니고 기본은 [BrokerError](../../../src/roboframework/broker/client.py#BrokerError)("not supported")다. 체결 조회가 없는 구현(테스트의 가짜 증권사 등)을 깨지 않기 위해서다.
 
 ### 5.3 실전 계좌 보호
 
@@ -299,6 +303,40 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 - 주문 응답의 `KRX_FWDG_ORD_ORGNO`와 조회의 `ord_gno_brno`가 같은 값인지(공식 예에서는 둘 다 `06010`).
 - 연속 조회 응답 헤더 `tr_cont`의 실제 값과 모의 계좌의 쪽 크기(공식 문서: 잔고 20건, 주문체결 15건).
 - 주문 거부(잔고 부족, 호가 단위 틀림 등)의 응답 코드. 지금은 코드표에 없으므로 `UNKNOWN`으로 낸다.
+
+#### 5.5.8 하루 체결 내역
+
+`_get_fill_summaries(day)`는 [주식일별주문체결조회](#553-조회)(`GET /uapi/domestic-stock/v1/trading/inquire-daily-ccld`, 모의 `VTTC0081R`)를 그 날 하루로 부른다. 새 API가 아니라 미체결 주문 조회와 같은 API다. 모의 주소와 모의 거래 ID만 쓰므로 실전 계좌로는 부를 수 없다([5.5.2](#552-모의만-부르기)).
+
+- 인자: `INQR_STRT_DT`·`INQR_END_DT`는 `day`(YYYYMMDD), `CCLD_DVSN=01`(체결만), `INQR_DVSN=01`(정순), `SLL_BUY_DVSN_CD=00`, `INQR_DVSN_3=00`, `EXCG_ID_DVSN_CD=KRX`, 나머지는 미체결 조회와 같다. 연속 조회(`tr_cont`, `CTX_AREA_*`)로 끝까지 읽는다. 100쪽을 넘으면 `MALFORMED`다.
+- 날짜: 오늘(시계의 한국 날짜)보다 뒤면 `ValueError`, 90일보다 앞이면 `ValueError`다. 이 거래 ID는 공식 문서상 "3개월 이내"만 주고 그 전은 다른 거래 ID(`VTSC9215R`)라서다. 90일은 3개월을 안전하게 줄여 잡은 값이다.
+- 행마다(`output1`):
+
+| 필드 | 쓰는 곳 | 규칙 |
+| --- | --- | --- |
+| `odno` | `order_id` | 비면 `MALFORMED` |
+| `ord_dt` | | `day`와 같아야 한다 |
+| `pdno` | `instrument`(`instrument_for`) | |
+| `sll_buy_dvsn_cd` | `side`(`01` 매도, `02` 매수) | 그 밖은 `MALFORMED` |
+| `tot_ccld_qty` | `filled_quantity` | 0이면 그 행을 뺀다(체결 없음) |
+| `avg_prvs` | `average_price` | 체결이 있는데 0이거나 비면 `MALFORMED` |
+| `tot_ccld_amt` | `filled_amount` | 비거나 0이면 `None` |
+| `ord_tmd` | `ordered_at`(HHMMSS, 한국 시각) | 틀리면 `MALFORMED` |
+| `infm_tmd` | `notified_at` | 비거나 틀리면 `None` |
+
+- 원주문 번호(`orgn_odno`)가 있는 행(정정·취소 주문)도 체결이 있으면 담는다. 취소 행은 체결이 0이라 빠진다. 같은 주문 번호가 두 번 나오면 `MALFORMED`다.
+- 수수료·세금: 응답의 행에는 주문마다의 수수료·세금이 없다. 그래서 `fee`, `tax`는 늘 `None`이다. `output2`의 `prsm_tlex_smtl`은 공식 표의 이름 칸이 한 줄씩 어긋나 있어 "총체결금액"인지 "추정제비용합계"인지 확실하지 않고, 하루 전체의 값이라 주문마다 나눌 수 없어 쓰지 않는다.
+- 실패: 응답 오류와 HTTP 실패는 조회와 같다([5.5.3](#553-조회), `KisBrokerError`). 초당 한도 초과는 `max_rate_limit_retries`만큼 다시 부른다. 읽기 요청이라 다시 불러도 주문이 다시 나가지 않는다. 메시지에 키, 계좌 번호, 접근 토큰이 있으면 가린다.
+
+확인한 것(공식 문서, `reference/api/kis/`의 전체문서 xlsx 주식일별주문체결조회 시트): 주소, 모의 거래 ID(3개월 이내 `VTTC0081R`), 인자와 `CCLD_DVSN`의 값, 응답 행의 필드 이름(`tot_ccld_qty` 총체결수량, `avg_prvs` 평균가, `tot_ccld_amt` 총체결금액, `infm_tmd` 통보시각), 행마다 수수료·세금 필드가 없다는 것, 연속 조회.
+
+짐작한 것(리드가 2026-12-28 첫 모의 주문 뒤 실제 응답으로 확인할 것):
+
+- 한 주문이 여러 번 나눠 체결돼도 한 행에 합쳐 나온다는 것(체결 한 건마다 행이 따로 오지 않는다는 것).
+- `avg_prvs`가 체결 수량으로 가중한 평균 체결 가격이고 `tot_ccld_amt`가 그 금액의 합이라는 것(`avg_prvs × tot_ccld_qty ≈ tot_ccld_amt`인지 본다).
+- `infm_tmd`가 마지막 체결 통보 시각이라는 것. 모의에서 비어 오면 `notified_at`은 `None`이다.
+- `CCLD_DVSN=01`이 체결이 하나라도 있는 주문(일부 체결 포함)을 모두 준다는 것.
+- 모의 계좌의 `output2`에 비용 값이 오는지, 오면 어느 필드인지.
 
 ## 6. 시장 데이터 연결
 
@@ -971,8 +1009,8 @@ python -m roboframework.marketdata.dart corp-codes
 | --- | --- |
 | [test_market](../../../tests/unit/roboframework/test_market.py) | [3. 공통 시장 타입](#3-공통-시장-타입): 검사 함수, 시장의 시간대와 통화, 종목의 자산 종류별 필드 규칙, 종목 해시를 세어 두기(같은 값이면 같은 해시, pickle·복사·`dataclasses.replace` 뒤 해시, 바꿀 수 없음), 종목 설명, 봉의 가격 관계와 일봉 시각 |
 | [llm/test_client](../../../tests/unit/roboframework/llm/test_client.py) | [4. LLM 연결](#4-llm-연결): 메시지와 사용량 검사, 사용량 더하기, `complete`의 입력 검사와 결과 검사, 실패 사용량, 증권사 패키지를 가져오지 않음 |
-| [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호 |
-| [broker/test_kis](../../../tests/unit/roboframework/broker/test_kis.py) | [5.5 한국투자증권 모의투자 계좌](#55-한국투자증권-모의투자-계좌): 만들기의 검사와 키·계좌 번호 숨기기, `from_env`의 이름과 계좌 번호 모양, 모의 주소와 모의 거래 코드만 부름(소스 검사 포함), 잔고·보유·미체결의 필드 대응과 연속 조회, 주문 상태 정하기, 주문 본문과 주문 기록, 같은 `client_order_id` 막기, 주문 전 검사, 취소, `EGW00201`과 거부된 토큰의 다시 부르기, 연결 실패를 다시 보내지 않음, 토큰 파일 다시 쓰기, 확인 명령. 고정 응답과 가짜 HTTP만 쓴다. |
+| [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호, 합친 체결의 값 검사와 체결 조회의 결과 검사·기본 미지원 |
+| [broker/test_kis](../../../tests/unit/roboframework/broker/test_kis.py) | [5.5 한국투자증권 모의투자 계좌](#55-한국투자증권-모의투자-계좌): 하루 체결 내역(체결 여럿·일부 체결·체결 없음·여러 쪽·날짜 범위·오류 응답과 빠진 값·수수료 `None`), 만들기의 검사와 키·계좌 번호 숨기기, `from_env`의 이름과 계좌 번호 모양, 모의 주소와 모의 거래 코드만 부름(소스 검사 포함), 잔고·보유·미체결의 필드 대응과 연속 조회, 주문 상태 정하기, 주문 본문과 주문 기록, 같은 `client_order_id` 막기, 주문 전 검사, 취소, `EGW00201`과 거부된 토큰의 다시 부르기, 연결 실패를 다시 보내지 않음, 토큰 파일 다시 쓰기, 확인 명령. 고정 응답과 가짜 HTTP만 쓴다. |
 | [marketdata/test_source](../../../tests/unit/roboframework/marketdata/test_source.py) | [6. 시장 데이터 연결](#6-시장-데이터-연결): 종목 조회, 봉 조회의 입력 검사와 결과 검사, 예외의 종류와 코드([6.3](#63-에러-종류)) |
 | [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 거부된 토큰을 한 번만 새로 받기, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 원본과 종목 목록, 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI·KOSPI200 종가와 CD 91일 금리의 나눠 부르기, 지수별 업종 코드, ETF 구성 종목과 목록이 비거나 덜 온 때, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다. |
 | [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, `send_request`의 종류와 키 숨기기, 키 검사 |
