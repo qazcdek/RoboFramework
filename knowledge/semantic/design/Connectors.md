@@ -35,7 +35,8 @@ src/roboframework/
     ├── pacing.py          # 구현들이 함께 쓰는 호출 간격
     ├── kis.py             # 한국투자증권 구현(KisMarketDataSource)과 토큰·호출 간격(KisSession)
     ├── kis_realtime.py    # 한국투자증권 실시간 웹소켓(KisRealtimeClient)
-    └── datagokr.py        # 공공데이터포털 원주가 일봉(DataGoKrDailyPriceSource)
+    ├── datagokr.py        # 공공데이터포털 원주가 일봉(DataGoKrDailyPriceSource)
+    └── dart.py            # DART 공시 목록과 회사 고유번호(DartDisclosureSource)와 확인 명령
 ```
 
 - [roboframework.market](../../../src/roboframework/market.py)은 세 연결과 투자 모델 명세(M1-T3)가 함께 쓰는 타입을 둔다. 세 연결 패키지를 가져오지 않는다.
@@ -844,6 +845,116 @@ python -m roboframework.marketdata.kis_realtime watch --symbol 005930 [--seconds
 - 모의 주소에서 호가와 체결이 실제로 오는지.
 - 호가의 `BSOP_HOUR`가 받은 때의 서울 날짜와 어긋나는 때(자정 넘어)가 없는지.
 
+### 6.5 DART 공시 목록
+
+[roboframework.marketdata.dart](../../../src/roboframework/marketdata/dart.py)에 있다. 금융감독원 전자공시 [DART 오픈API](https://opendart.fss.or.kr/)에서 공시 목록과 회사 고유번호 목록을 받는다. 종목 분석 모델(M10)에 쓸 글 자료를 공개 시각과 함께 미리 쌓기 위한 연결이다(E910, E862). 공시 조회만 하고 주문·계좌와는 관계가 없다. 원문 본문(`document.xml`)은 아직 받지 않는다. 나중에 붙일 수 있게 접수번호를 꼭 담는다. 근거는 공식 개발가이드의 [공시검색](https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019001)과 [고유번호](https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019018)다(2026-12-24에 읽음).
+
+#### 6.5.1 만들기와 키
+
+[DartDisclosureSource](../../../src/roboframework/marketdata/dart.py#DartDisclosureSource)의 인자는 모두 키워드 전용이다.
+
+| 인자 | 타입 | 기본값 | 뜻 |
+| --- | --- | --- | --- |
+| `api_key` | `str` | 없음 | DART 인증키(영문자·숫자 40자) |
+| `call_interval` | `timedelta` | 0.2초 | 호출 사이 최소 간격([CallPacer](#612-http와-호출-간격)). 분당 한도는 공식 문서에 없어 넉넉히 띄운다. |
+| `http`, `monotonic`, `sleep` | | `None` | [6.2.1](#621-만들기와-호출-단위)과 같다. 테스트는 가짜를 넣는다. |
+
+- 키는 `require_secret`으로 검사하고 영문자·숫자 40자가 아니면 `ValueError`다(메시지에 값을 넣지 않는다). 인코딩해도 바뀌지 않는 글자만 받으므로 주소의 키와 받은 키가 같다.
+- [DartDisclosureSource.from_env](../../../src/roboframework/marketdata/dart.py#DartDisclosureSource.from_env)`(*, lookup=None, **options)`: 키를 `lookup("DART_API_KEY")`로 읽는다(`None`이면 [키 보관 설계](EngineSecrets.md)의 `get_secret`). 없거나 비었거나 `lookup`이 예외를 내면 이름만 담은 `DartAuthError`(`AUTH`)다.
+- 키 숨기기: 키가 주소의 `crtfc_key` 인자로 나가므로 [6.2.1](#621-만들기와-호출-단위)의 공공데이터포털과 같이 지킨다. 요청의 `repr`에 주소를 넣지 않고, 로그에는 기능 이름·날짜·쪽만 남기고, 예외 메시지의 글에 키가 있으면 `***`로 가리고, 원인 예외를 잇지 않는다. `repr`은 `DartDisclosureSource()`다.
+- `calls`(속성) `-> int`: 지금까지 보낸 HTTP 요청 수. 하루 한도를 세는 것은 부르는 쪽의 일이고, 이 값은 그 셈과 확인 명령에 쓴다.
+- `MarketDataSource`를 상속하지 않는다. 시세가 아니라 글 자료이고 호출 단위(날짜 구간의 전체 공시)가 그 클래스와 맞지 않는다. 예외는 같은 `MarketDataError` 계열을 쓴다.
+
+#### 6.5.2 공시 목록
+
+[DartDisclosureSource.list_disclosures](../../../src/roboframework/marketdata/dart.py#DartDisclosureSource.list_disclosures)`(start: date, end: date, corp_class: DartCorpClass | None = None) -> tuple[Disclosure, ...]`은 접수일자가 `start`~`end`(둘 다 포함)인 공시를 모두 받는다.
+
+- 요청: `GET https://opendart.fss.or.kr/api/list.json`, 인자 `crtfc_key`, `bgn_de`, `end_de`(YYYYMMDD), `last_reprt_at=N`(정정 전 보고서도 받는다. 그때 공개된 글을 그대로 쌓기 위해서다), `sort=date`, `sort_mth=asc`, `page_no`, `page_count=100`(최대), `corp_cls`(주면).
+- 인자 검사: `date`가 아니거나 `datetime`이면 `TypeError`, `start`가 `end`보다 늦거나 구간이 90일을 넘으면 `ValueError`다. 회사를 정하지 않은 검색은 공식 문서가 3개월로 제한하기 때문이다. `corp_class`가 `DartCorpClass`가 아니면 `TypeError`다.
+- [DartCorpClass](../../../src/roboframework/marketdata/dart.py#DartCorpClass)는 `KOSPI`(`Y`), `KOSDAQ`(`K`), `KONEX`(`N`), `OTHER`(`E`)다. 공식 문서상 한 번에 하나만 줄 수 있다. 수집은 `KOSPI`와 `KOSDAQ`을 따로 부르거나 `None`(전체)으로 불러 거른다.
+- 페이지: 1쪽부터 `total_page`까지 부른다. 응답의 `page_no`가 요청과 다르거나, 받은 건수가 `total_count`와 다르거나, 남았는데 빈 쪽이 오면 `MALFORMED`다. 쪽 사이에 `total_count`가 바뀌면(받는 동안 새 공시가 들어옴) `NOT_READY`이고 부르는 쪽이 다시 부른다. 같은 접수번호가 두 번 나와도 `MALFORMED`다.
+- 1쪽이 `013`(조회된 데이터 없음)이면 오류가 아니라 빈 튜플이다. 2쪽 이후의 `013`은 `MALFORMED`다.
+- 돌려주는 순서는 받은 순서(접수일자 오름차순)다.
+
+[Disclosure](../../../src/roboframework/marketdata/dart.py#Disclosure)는 공시 하나다. 모두 만들 때 검사하고 틀리면 `ValueError`(타입이 틀리면 `TypeError`)이며, 응답 행이 틀리면 그 목록 전체가 `MALFORMED`다.
+
+| 필드 | 타입 | 응답 필드 | 규칙 |
+| --- | --- | --- | --- |
+| `receipt_no` | `str` | `rcept_no` | 숫자 14자리. 원문(`document.xml`)과 공시 뷰어(`https://dart.fss.or.kr/dsaf001/main.do?rcpNo=<접수번호>`)의 열쇠다. |
+| `corp_code` | `str` | `corp_code` | 숫자 8자리. 회사 고유번호 |
+| `corp_class` | `DartCorpClass` | `corp_cls` | `corp_class`를 주고 불렀으면 같아야 한다. |
+| `corp_name` | `str` | `corp_name` | 비지 않은 글 |
+| `stock_code` | `str \| None` | `stock_code` | 상장회사면 영문 대문자·숫자 6자리, 아니면(빈 글, 공백) `None` |
+| `report_name` | `str` | `report_nm` | 비지 않은 글. `[기재정정]` 같은 머리말을 그대로 둔다. |
+| `filer_name` | `str` | `flr_nm` | 비지 않은 글 |
+| `receipt_date` | `date` | `rcept_dt` | YYYYMMDD. 요청 구간 안이어야 한다. |
+| `remarks` | `str` | `rm` | 받은 글 그대로(없으면 빈 글). 글자마다 `유`(유가증권), `코`(코스닥), `채`(채권상장법인), `넥`(코넥스), `공`(공정위 공시), `연`(연결부분 포함), `정`(뒤에 정정 공시가 있음), `철`(철회)이다. `정`과 `철`은 나중에 붙으므로 같은 공시도 언제 받았는지에 따라 다르다. |
+
+- `available_at`(속성) `-> datetime`: 이 공시를 쓸 수 있다고 보는 첫 시각. 아래 [6.5.5](#655-공개-시각).
+
+#### 6.5.3 고유번호 목록
+
+[DartDisclosureSource.get_corp_codes](../../../src/roboframework/marketdata/dart.py#DartDisclosureSource.get_corp_codes)`() -> tuple[DartCorpCode, ...]`은 공시대상회사 전체의 고유번호 목록을 받는다.
+
+- 요청: `GET https://opendart.fss.or.kr/api/corpCode.xml`, 인자 `crtfc_key`뿐이다. 성공하면 본문이 ZIP 파일이고 안의 XML 하나(`CORPCODE.xml`로 알려짐)에 `<list>` 요소가 회사마다 있다.
+- 본문이 ZIP이 아니면 오류 응답으로 보고 JSON이나 XML에서 `status`·`message`를 찾는다([6.5.4](#654-오류와-한도)). 둘 다 없으면 `MALFORMED`다.
+- ZIP 안에 XML 파일이 정확히 하나가 아니거나, 풀린 크기가 200MB를 넘거나, XML이 깨졌거나, 회사가 하나도 없으면 `MALFORMED`다. 크기 한도는 깨진 응답이 메모리를 다 쓰지 않게 하기 위해서다.
+- [DartCorpCode](../../../src/roboframework/marketdata/dart.py#DartCorpCode)는 `corp_code: str`(숫자 8자리), `corp_name: str`, `english_name: str | None`(`corp_eng_name`, 없거나 비면 `None`), `stock_code: str | None`(6자리, 비상장이면 `None`), `modify_date: date`(`modify_date`)다. 같은 고유번호가 두 번 나오면 `MALFORMED`다.
+- [stock_code_map](../../../src/roboframework/marketdata/dart.py#stock_code_map)`(codes: Iterable[DartCorpCode]) -> Mapping[str, DartCorpCode]`: 종목코드가 있는 회사만 종목코드로 찾는 바꿀 수 없는 표를 만든다. 한 종목코드에 회사가 둘 이상이면 `modify_date`가 늦은 쪽을, 같으면 고유번호가 큰 쪽을 남긴다(예전에 쓰던 종목코드가 남아 있는 회사가 있을 수 있다고 보았다, 추정). 실제 목록에는 상장폐지된 회사도 종목코드를 가진 채 남아 있으므로, 이 표는 지금 상장된 종목만의 표가 아니다.
+
+#### 6.5.4 오류와 한도
+
+응답의 `status`가 `000`이 아니면 실패다(`013`의 빈 결과만 예외). 공식 문서의 메시지 코드표로 종류를 정한다. 확인 정도는 모두 공식 문서다.
+
+| 코드 | 뜻 | 예외 | 종류 |
+| --- | --- | --- | --- |
+| `010` | 등록되지 않은 키 | [DartAuthError](../../../src/roboframework/marketdata/dart.py#DartAuthError) | `AUTH` |
+| `011` | 사용할 수 없는 키(일시 사용 중지) | `DartAuthError` | `AUTH` |
+| `012` | 접근할 수 없는 IP | `DartAuthError` | `AUTH` |
+| `901` | 개인정보 보유기간이 끝나 쓸 수 없는 키 | `DartAuthError` | `AUTH` |
+| `020` | 요청 제한 초과(공식 문서: 일반적으로 20,000건 이상) | [DartLimitError](../../../src/roboframework/marketdata/dart.py#DartLimitError) | `DAILY_LIMIT` |
+| `800` | 시스템 점검으로 서비스 중지 | [DartApiError](../../../src/roboframework/marketdata/dart.py#DartApiError) | `TRANSIENT` |
+| `013` | 조회된 데이터 없음 | 공시 목록 1쪽이면 빈 결과, 그 밖은 `DartApiError` | `UNKNOWN` |
+| `014`, `021`, `100`, `101`, `900`, 표에 없는 코드 | 파일 없음, 회사 수 초과, 필드 값이 틀림, 부적절한 접근, 정의되지 않은 오류 | `DartApiError` | `UNKNOWN` |
+
+- `DartApiError`는 `MarketDataError`의 하위 예외이고 `DartAuthError`, `DartLimitError`의 부모다. `status`(HTTP 상태)와 `code`(DART 코드)를 갖는다. 메시지에는 기능 이름, HTTP 상태, 코드, DART의 메시지만 넣는다.
+- 코드가 없으면 HTTP 상태로 정한다([6.3](#63-에러-종류)의 표). 연결 실패와 시간 초과는 `TRANSIENT`다.
+- 부르는 쪽은 `AUTH`와 `DAILY_LIMIT`이면 그날 수집을 멈추고 사용자에게 알린다. 이 구현은 스스로 다시 부르지 않는다.
+- 호출 한도: 공식 문서는 `020`의 설명에 "일반적으로 20,000건 이상의 요청"이라고만 적는다. 키마다 다르게 설정될 수 있다고 한다. 분당 한도와 한도가 풀리는 시각은 공식 문서에서 찾지 못했다. 하루 공시는 수백 건에서 천여 건(2026-12-23은 704건, [6.5.7](#657-확인한-것과-남은-추정))이라 하루치 목록은 열 번 안팎(100건씩)이면 되고, 고유번호 목록은 한 번이다. 같은 키를 다른 수집(재무제표 등)과 나눠 쓰면 횟수가 합쳐진다.
+
+#### 6.5.5 공개 시각
+
+목록에는 접수일자만 있고 시각이 없다. 접수번호의 앞 8자리도 날짜일 뿐이고, 접수일자와 다를 수도 있다(정정 공시에서 앞 8자리가 전날인 것을 실제 응답에서 보았다). 그래서 접수번호로 날짜를 짐작하지 않고 `rcept_dt`만 쓴다. 그래서 보수적으로 **접수일 다음 날 0시(한국 시각)에 공개된 것**으로 본다. `Disclosure.available_at`이 이 값이다.
+
+- t일 결정에는 `available_at`이 결정 시각 이전인 공시, 곧 t일보다 앞선 날에 접수된 공시만 쓴다. 매일 아침(07:30) 만드는 목표에는 전날까지의 공시가 들어간다.
+- 같은 날 장 마감(15:30) 뒤로 보지 않는 까닭: 장 마감 뒤에 접수되는 공시가 많아, 그렇게 보면 그날 종가 결정에 아직 나오지 않은 공시가 섞인다. 장중 공시가 그날 반영되지 않는 손해는 미래 정보가 섞이는 위험보다 작다고 보았다.
+- 실제 공개 시각이 필요하면 나중에 공시 뷰어나 원문에서 시각을 얻는 방법을 따로 찾는다. 이것은 리드에게 올린 결정이다.
+
+#### 6.5.6 확인 명령
+
+리드가 키를 확인하는 명령이다. 키는 `from_env`로 읽는다.
+
+```text
+python -m roboframework.marketdata.dart list --date <YYYY-MM-DD> [--corp-class Y|K|N|E]
+python -m roboframework.marketdata.dart corp-codes
+```
+
+- [main](../../../src/roboframework/marketdata/dart.py#main)`(argv=None, *, lookup=None, http=None) -> int`이 이 명령이다. `lookup`과 `http`는 테스트가 가짜를 넣는 자리다.
+- `list`는 그날 하루의 공시를 받아 건수, 시장별 건수, 비고 글자별 건수, HTTP 호출 수, 첫 공시 하나를 찍는다. `corp-codes`는 회사 수, 종목코드가 있는 회사 수, 종목코드 표의 크기, HTTP 호출 수, 상장회사 하나를 찍는다. 키는 찍지 않는다.
+- 성공하면 0, `MarketDataError`나 `ValueError`면 종류와 글을 표준 오류에 찍고 1이다.
+
+#### 6.5.7 확인한 것과 남은 추정
+
+2026-12-24에 리드의 허락으로 실제 키로 두 번 불렀다(확인 명령).
+
+- 공시 목록: 2026-12-23 하루(법인구분 없이) 704건, HTTP 8번(100건씩 8쪽). 시장별 KOSPI 219, KOSDAQ 243, KONEX 6, OTHER 236. 비고 글자는 `공` 88, `코` 101, `유` 79, `정` 7, `넥` 1이었다. 필드 모양은 [6.5.2](#652-공시-목록)의 표와 같았고 모든 행이 검사를 통과했다. 접수번호의 앞 8자리가 접수일자와 다른 정정 공시가 있었다.
+- 고유번호 목록: 회사 120,400개, 종목코드가 있는 회사 4,032개, 종목코드 표 4,032개(한 종목코드에 회사가 둘인 경우는 없었다). HTTP 1번. 종목코드가 있는 회사에 상장폐지된 회사(최종변경일자 2017년)도 있었다.
+
+아래는 아직 추정이다. 어긋나면 이 절을 먼저 고친다.
+
+- 오류 응답의 모양: 고유번호 목록의 오류가 JSON인지 XML인지 공식 문서에 없어 둘 다 읽는다. 실제 오류 응답은 보지 않았다.
+- 분당 한도와 하루 한도가 풀리는 시각.
+
 ## 7. 테스트
 
 단위 테스트는 [엔진 설계의 테스트](Engine.md#4-테스트) 배치를 따른다. 추상 클래스는 테스트 파일 안의 가짜 구현으로 약속(입력 검사, 결과 검사, 실전 계좌 보호)을 확인한다. 구현은 HTTP를 가짜로 바꿔 확인한다. 테스트는 외부 API와 실전 계좌를 부르지 않는다.
@@ -860,6 +971,7 @@ python -m roboframework.marketdata.kis_realtime watch --symbol 005930 [--seconds
 | [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |
 | [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분과 종류. 가짜 HTTP만 쓴다. |
 | [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다. |
+| [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다. |
 | [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 429 다시 보내기, 실패 종류, 시험 명령. 가짜 HTTP만 쓴다. |
 
 ## 8. 텔레그램 봇

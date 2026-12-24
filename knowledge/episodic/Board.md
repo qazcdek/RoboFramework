@@ -4,11 +4,11 @@
 
 ## 맡긴 일
 
-### M3-T11 → connectors
-- 목표: DART 오픈API(금융감독원 전자공시)에서 공시 목록을 받는 연결을 `marketdata/`에 만든다. 종목 분석 모델(M10)에 쓸 글 자료를 지금부터 공개 시각과 함께 쌓기 위한 첫 단계다(사용자 결정 E910, 자료는 미리 쌓는다 E862).
-- 범위: 공시검색 API(`list.json`)로 날짜 구간과 시장(유가·코스닥)별 공시 목록을 페이지를 넘기며 받는 클라이언트. 필드는 회사 고유번호, 종목코드, 회사명, 보고서명, 접수번호, 제출인, 접수일자, 비고(유·코·정 등)를 담는 불변 값 타입으로. 회사 고유번호 목록(`corpCode.xml`, zip) 받기와 종목코드 대응. 원문 본문(`document.xml`)은 이번 범위가 아니다. 다만 나중에 붙일 수 있게 접수번호를 꼭 보존한다. 키는 `get_secret("DART_API_KEY")`로만 읽는다. 값을 로그·예외 메시지·repr에 내지 않는다(요청 URL에 키가 들어가므로 URL을 로그에 남기지 않는다). 호출 한도: DART 공식 한도(하루 20,000회로 알려짐, 확인해서 적는다)와 오류 코드(예: 020 한도 초과, 013 자료 없음)를 다룬다. 013은 빈 결과로, 한도 초과와 키 오류는 멈춤으로. 공개 시각: 목록에는 접수일자만 있고 시각이 없다. 이것을 어떻게 다룰지(예: 접수일 장 마감 뒤 공개로 보수적으로 본다) 설계 문서에 적고 보고에 올릴 결정으로 남긴다.
-- 완료 조건: 1. Connectors.md에 DART 연결 절이 있고 타입·메서드·오류·한도·공개 시각 처리가 적혀 있다. 2. 단위 테스트는 외부 API를 부르지 않는다(가짜 응답). 페이지 넘김, 013 빈 결과, 한도 초과, 키 오류, 키가 로그에 나오지 않음을 시험한다. 3. `uv run pytest -q tests/unit/roboframework/marketdata` 통과, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. 4. 리드 허락 범위 안에서 실제 키로 최근 하루의 공시 목록 한 번과 고유번호 목록 한 번을 받아, 건수와 필드 모양만 보고한다(값 일부도 키는 내지 않는다). 5. 보고에 DART API 명세 요약(엔드포인트, 요청 필드, 응답 필드, 오류 코드, 한도, 출처 URL)을 따로 적는다. 리드가 `reference/api/dart/`에 넣는다.
-- 참고: S43(주문·계좌 API 금지와 무관, DART는 공시 조회만), Connectors.md의 기존 시세 연결(data-go-kr, KIS) 모양, `reference/research/Winnow12B검토.md` 4절.
+### M3-T5 → infra
+- 목표: 매매 컨테이너에서 주문 명령(`trading run`, 시험 회차 포함)이 실제로 돌게 한다. 리드가 띄워 본 시험 회차가 `error: ROBOFRAMEWORK_DATA_DIR is required`(종료 2)로 멈췄다(E918). 주문 명령은 최근가와 종목을 데이터 폴더의 원주가 일봉에서 읽는다(EngineTrading.md 9.2 `read_market`).
+- 범위: `deploy/compose.trading.yaml`의 `trading`에 데이터 폴더를 `/data` 읽기 전용으로 붙이고 `ROBOFRAMEWORK_DATA_DIR=/data`를 준다. Deploy.md 13.1 표와 13.6 표를 고친다("매매 서비스는 데이터 폴더를 읽지 않는다"는 문장은 "서비스는 읽지 않지만 주문 명령이 최근가를 읽는다"로). `telegram`의 `/status`가 부르는 명령도 같은 것이 필요한지 보고(status는 데이터 폴더를 읽지 않는 것으로 안다), 필요하면 같이 고친다. 이번 일을 막을 통합 검사를 더한다: 예를 들어 compose 구성 테스트에서 trading 서비스에 `ROBOFRAMEWORK_DATA_DIR`와 `/data` 읽기 전용 마운트가 있는지 본다.
+- 완료 조건: (1) compose.trading.yaml과 Deploy.md 13.1·13.6이 위처럼 바뀐다. (2) compose 구성 테스트가 trading의 데이터 폴더 마운트를 확인한다. (3) `uv run pytest -q tests/unit/roboframework/services`, `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest -q tests/integration -k "config or overlay"`, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 실제 컨테이너를 다시 띄우는 것과 시험 회차는 리드가 한다(띄우지 않는다).
+- 참고: E918, EngineTrading.md 9.2와 7절(데이터 폴더는 위험 관리 폴더가 아니므로 7절과 충돌 없음), Deploy.md 13장, S43, S51.
 
 ## 공유 요약
 
