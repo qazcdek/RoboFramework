@@ -15,6 +15,7 @@ from roboframework.broker import (
     BrokerError,
     CashBalance,
     Order,
+    OrderFillSummary,
     OrderRequest,
     OrderSide,
     OrderStatus,
@@ -42,6 +43,8 @@ class FakeBroker(BrokerClient):
         self.fail_snapshot = False
         self.fail_place_at: int | None = None
         self.on_place: Callable[[OrderRequest], None] | None = None
+        self.fill_summaries: list[OrderFillSummary] = []
+        self.fail_fills = False
 
     @property
     def mode(self) -> AccountMode:
@@ -61,6 +64,11 @@ class FakeBroker(BrokerClient):
 
     def _get_open_orders(self) -> Iterable[Order]:
         return list(self.open)
+
+    def _get_fill_summaries(self, day) -> Iterable[OrderFillSummary]:
+        if self.fail_fills:
+            raise BrokerError("fill query down")
+        return list(self.fill_summaries)
 
     def _place_order(self, request: OrderRequest) -> Order:
         if self.fail_place_at is not None and len(self.placed) + 1 == self.fail_place_at:

@@ -8,7 +8,7 @@ import getpass
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -21,6 +21,7 @@ from roboframework.risk import RiskGate, RiskSettingsError
 from roboframework.services.collection_settings import data_dir_from_env
 from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.fills import FillReport, record_fills
 from roboframework.trading.history import PostgrestClient, SyncError, SyncSummary, sync_history
 from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal
 from roboframework.trading.prices import MarketView, StalePricesError, read_market
@@ -81,6 +82,8 @@ def main(
             return EXIT_OK
         if args.command == "status":
             return _status(paths, env, now())
+        if args.command == "fills":
+            return _fills(paths, env, args, now, broker_factory or _default_broker)
         if args.command in ("sync", "sign-in", "sign-out"):
             return _account_command(args, paths, env, http=http, lookup=lookup, prompt=password_prompt)
         market = read_market(_data_dir(env), now().astimezone(_SEOUL).date())
@@ -118,6 +121,8 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--preview-out", help="with --dry-run, write the order preview JSON here")
     commands.add_parser("status", help="show the journal state without calling the broker")
+    fills = commands.add_parser("fills", help="add the broker's fills of a day to the journal")
+    fills.add_argument("--date", help="exchange date YYYY-MM-DD (default: today in Seoul)")
     sync = commands.add_parser("sync", help="upload the journal to the Supabase trading history")
     sync.add_argument("--alias", required=True)
     sign_in = commands.add_parser("sign-in", help="sign in to the member account (asks the password)")
@@ -302,3 +307,46 @@ def _print_summary(summary: SyncSummary) -> int:
     for run_id, reason in summary.skipped:
         print(f"skipped run {run_id}: {reason}", file=sys.stderr)
     return EXIT_STOPPED if summary.skipped else EXIT_OK
+
+
+def _fills(
+    paths: AccountPaths,
+    env: Mapping[str, str],
+    args: argparse.Namespace,
+    now: Callable[[], datetime],
+    broker_factory: BrokerFactory,
+) -> int:
+    today = now().astimezone(_SEOUL).date()
+    try:
+        day = today if args.date is None else date.fromisoformat(args.date)
+    except ValueError:
+        raise _UsageError(f"--date must be YYYY-MM-DD, got {args.date!r}") from None
+    try:
+        market = read_market(_data_dir(env), today)
+    except (_UsageError, StalePricesError):
+        # 체결은 우리 주문의 종목으로 적으므로 최근가가 없어도 된다.
+        market = MarketView(last_day=today)
+    report = record_fills(
+        OrderJournal(paths.folder),
+        broker_factory(paths, market),
+        day=day,
+        cost_model=KisCostModel.bankis(),
+        at=now(),
+    )
+    return _print_fills(report, day)
+
+
+def _print_fills(report: FillReport, day: date) -> int:
+    for line in report.written:
+        if line["fee"] is None and line["tax"] is None:
+            cost = f"estimated cost {line['estimated_cost']}"
+        else:
+            cost = f"fee {line['fee']} tax {line['tax']} (estimated {line['estimated_cost']})"
+        print(
+            f"fill {line['client_order_id']} ({line['order_id']}) {line['side']} {line['instrument']['symbol']}: "
+            f"+{line['added_quantity']} to {line['filled_quantity']} at {line['average_price']}, {cost}"
+        )
+    print(f"fills of {day}: {len(report.written)} written, {report.unchanged} unchanged, {len(report.issues)} issues")
+    for issue in report.issues:
+        print(f"issue {issue.kind} {issue.order_id} {issue.symbol}: {issue.detail}", file=sys.stderr)
+    return EXIT_STOPPED if report.issues else EXIT_OK

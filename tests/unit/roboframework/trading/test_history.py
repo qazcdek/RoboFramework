@@ -483,3 +483,21 @@ def test_sign_in_and_sign_out_commands(tmp_path: Path, capsys: pytest.CaptureFix
     assert "pw-secret" not in out.out + out.err and TOKEN not in out.out + out.err
     env["ROBOFRAMEWORK_SUPABASE_SESSION"] = "relative.json"
     assert run("sign-out") == 2
+
+
+def test_fill_lines_are_not_uploaded(account) -> None:
+    """fill 줄이 든 기록도 올리지만 trading_fills에는 아무것도 보내지 않는다(표가 바뀔 때까지).
+
+    @doc: knowledge/semantic/design/EngineTrading.md#972-표와-열의-대응
+    """
+    account["run"](DAY1)
+    OrderJournal(account["paths"].folder).append(
+        "fill", at=DAY2, day="2026-12-24", client_order_id="20261224-daily-001", order_id="B1",
+        original_order_id=None, filled_quantity="100", added_quantity="100", average_price="10000",
+    )
+    rest = FakeRest()
+
+    summary = sync_history(account["paths"], alias="paper", client=_client(rest))
+
+    assert summary.added["trading_orders"] == 2
+    assert all("trading_fills" not in request.url for request in rest.requests)

@@ -26,6 +26,7 @@ src/roboframework/trading/
 ├── results.py     # 회차 결과 파일과 종료 코드
 ├── preview.py     # 시험 회차의 주문 미리 보기 파일
 ├── history.py     # Supabase 투자 이력 표에 올리기
+├── fills.py       # 증권사의 그날 체결을 기록에 더하기
 ├── cli.py         # adopt, transfer, run, status, sync, sign-in, sign-out 명령
 └── __main__.py    # python -m roboframework.trading 진입점
 ```
@@ -67,6 +68,7 @@ src/roboframework/trading/
 | `place_failed` | `place_order`가 `BrokerError`를 냄 | `run`, `client_order_id`, `error`(예외 종류와 메시지) |
 | `error` | 회차를 멈춘 오류 | `run`, `error` |
 | `run_finished` | 회차 끝 | `run`, `status`, `placed`(낸 주문 수) |
+| `fill` | [체결 내역 읽기](#99-체결-내역)에서 증권사 주문 하나의 합친 체결 수량이 늘었을 때 | `day`, `client_order_id`, `order_id`, `original_order_id`, `instrument`, `side`, `filled_quantity`, `added_quantity`, `average_price`, `filled_amount`, `ordered_at`, `notified_at`, `fee`, `tax`, `estimated_cost`. 회차 밖의 줄이라 `run`이 없다. |
 
 - 키 값은 기록에 넣지 않는다. 증권사 예외 메시지에 키가 섞이지 않게 하는 것은 증권사 구현의 일이다([외부 연결 설계 1절](Connectors.md#1-원칙)).
 
@@ -81,6 +83,8 @@ src/roboframework/trading/
 - `baseline_equity`: [5.1](#51-기준-평가액과-하루-시작-평가액)의 기준 평가액.
 - `day_start_equity(day)`: 그날 처음 쓴 `account_state`의 `day_start_equity`. 없으면 `None`.
 - `ordered_today(day) -> (금액, 수)`: 그날 `submitting` 줄의 `value` 합과 줄 수. 결과를 모르는 주문도 낸 것으로 센다(안전한 쪽).
+- [view_records](../../../src/roboframework/trading/journal.py#view_records)`(records) -> JournalView`는 이미 읽은 줄로 같은 상태를 낸다. 잠그지 않고 읽는 엔진 API가 쓴다.
+- `fill` 줄은 읽기만 하고 위의 어느 값도 바꾸지 않는다. 맞춰 보기는 지금처럼 계좌 조회와 `submitting` 줄로 한다. `fill` 줄이 없는 옛 기록도 그대로 읽는다.
 - `last_run`: 마지막으로 시작한 회차 ID(없으면 `None`). `last_error`: 그 회차의 마지막 `error` 줄의 글(없으면 `None`). 상태 명령이 쓴다.
 
 ## 4. 맞춰 보기
@@ -208,7 +212,7 @@ src/roboframework/trading/
 | `results_dir` | `results/` | 회차마다 결과 파일 `<회차 ID>.json`([9.6](#96-회차-결과-파일)) |
 | `last_result_file` | `last_result.json` | 마지막 회차의 결과 |
 | `service_days_dir` | `service/days/` | 매매 서비스의 하루 상태 파일([컨테이너 배치 설계 13.4](Deploy.md#134-상태-파일)). 이 구성 요소는 읽기만 한다([9.7](#97-투자-이력-올리기)). |
-| `supabase_session_file` | `supabase_session.json` | 회원 계정의 세션 파일([외부 연결 설계 9.4](Connectors.md#94-세션-파일)). `ROBOFRAMEWORK_SUPABASE_SESSION`(절대 경로)이 있으면 그 파일을 쓴다. |
+| `supabase_session_file` | `supabase_session.json` | 회원 계정의 세션 파일([외부 연결 설계 9.4](Connectors.md#94-세션-파일)). `ROBOFRAMEWORK_SUPABASE_SESSION`(절대 경로)이 있으면 그 파일을 쓴다([AccountPaths.session_file](../../../src/roboframework/trading/accounts.py#AccountPaths.session_file)). |
 
 - 계좌 폴더 밖에서 읽는 것은 둘이다. 위험 관리 설정 `ROBOFRAMEWORK_RISK_SETTINGS`(읽기 전용, [7절](#7-위험-관리-설정을-붙이는-계약))와 시세 데이터 폴더 `ROBOFRAMEWORK_DATA_DIR`(읽기만, [9.2](#92-최근가와-종목))다. 키는 [키 보관](EngineSecrets.md)에서 `get_secret`으로 읽는다.
 - 컨테이너에 붙일 때 계좌 폴더는 읽고 쓰게, 나머지 둘은 읽기 전용으로 붙인다.
@@ -270,6 +274,7 @@ src/roboframework/trading/
 | `transfer --amount N [--note TEXT]` | [입출금 기록](#52-입출금). `N`은 부호가 있는 원 금액이다. |
 | `run --targets FILE [--name NAME] [--dry-run] [--preview-out PATH]` | 하루 회차([6](#6-하루-주문-한-회)). `FILE`은 그날의 [목표 파일](#93-목표-파일)이다. `--preview-out`은 시험 회차가 [주문 미리 보기 파일](#98-주문-미리-보기-파일)을 `PATH`에 쓰게 한다. `--dry-run` 없이 주면 아무것도 하지 않고 2로 끝난다. `--name`의 기본은 `daily`. `--dry-run`은 [시험 회차](#62-시험-회차)다. 상태, 맞춰 보기 문제, 판정(주문마다 통과·거부와 이유), 증권사가 받은 주문을 출력한다. |
 | `sync --alias NAME` | 주문 기록을 Supabase 투자 이력 표에 올린다([9.7](#97-투자-이력-올리기)). 올린 행과 이미 있던 행의 수, 건너뛴 회차를 출력한다. |
+| `fills [--date YYYY-MM-DD]` | 그날 체결을 주문 기록에 `fill` 줄로 더한다([9.9](#99-체결-내역)). 적은 줄, 바뀌지 않은 주문 수, 문제를 출력한다. |
 | `sign-in --email EMAIL` | 회원 계정에 로그인해 세션 파일을 쓴다. 비밀번호는 터미널에서 묻는다(인자와 환경 변수로 받지 않는다). |
 | `sign-out` | 회원 계정에서 로그아웃하고 세션 파일을 지운다. |
 | `status` | 계좌를 받아들였는지, 기준 평가액, 오늘의 하루 시작 평가액과 주문 금액·수, 마지막 회차와 그 상태·멈춘 이유, 긴급 정지 여부(위험 관리 설정이 없으면 `unknown`)를 출력한다. 증권사를 부르지 않는다. |
@@ -279,8 +284,8 @@ src/roboframework/trading/
 | 코드 | 뜻 |
 | --- | --- |
 | 0 | 성공. 회차가 `DONE`이고 거부된 주문이 없음, `ALREADY_RAN`(다시 부른 것), `adopt`·`transfer`·`status`·`sign-in`·`sign-out` 성공, `sync`가 건너뛴 회차 없이 끝남 |
-| 1 | 멈춤. `DONE`·`ALREADY_RAN`이 아닌 회차 상태, 받아들이기 거부(미체결 주문, 실전 계좌, 가격 없음), 오래된 가격, 증권사 오류, 망가진 기록, `sync`의 로그인 안 됨·네트워크·서버 오류·실전 계좌·건너뛴 회차, 로그인 실패 |
-| 2 | 설정·입력 오류. 환경 변수가 없거나 틀림, 목표 파일 오류, 잘못된 인자 |
+| 1 | 멈춤. `DONE`·`ALREADY_RAN`이 아닌 회차 상태, 받아들이기 거부(미체결 주문, 실전 계좌, 가격 없음), 오래된 가격, 증권사 오류, 망가진 기록, `sync`의 로그인 안 됨·네트워크·서버 오류·실전 계좌·건너뛴 회차, 로그인 실패, `fills`의 문제·조회 실패 |
+| 2 | 설정·입력 오류. 환경 변수가 없거나 틀림, 목표 파일 오류, 잘못된 인자(`fills`의 날짜 포함) |
 | 3 | 거부. 회차는 `DONE`이지만 위험 관리가 거부한 주문이 하나 이상 있음 |
 
 [exit_code_for](../../../src/roboframework/trading/results.py#exit_code_for)`(result: RunResult) -> int`가 회차 결과의 코드를 정한다.
@@ -328,11 +333,14 @@ src/roboframework/trading/
 | `trading_orders` | `run_id`, `client_order_id`, `market`·`symbol`·`asset_class`, `side`, `quantity`, `order_type`, `limit_price`, `order_value`, `submitted_at` | `submitting`의 `run`(회차 행의 `id`), `request`, `value`, `at` |
 | | `broker_order_id`, `submitted_status` | 같은 `client_order_id`의 `placed`의 `order.order_id`, `order.status`. `placed`가 없으면(`place_failed`, 결과 모름) 둘 다 보내지 않는다. |
 | `account_valuations` | `day`, `cash`, `holdings_value`, `taken_at` | 그날 끝난 회차 가운데 마지막 회차의 `snapshot`(`phase: after`)과 그 회차의 `account_state`의 `last_prices`. `cash`는 원화 예수금, `holdings_value`는 원화 보유의 수량 × 가격 × 승수([5.1](#51-기준-평가액과-하루-시작-평가액)과 같은 셈) |
-| `trading_fills` | | 올리지 않는다. 아래 |
+| `trading_fills` | | 아직 올리지 않는다. 아래 |
 
 - 금액·수량은 `Decimal`의 글로 보낸다. `user_id`는 보내지 않고 표의 기본값(로그인한 사람)에 맡긴다.
 - 회차 뒤 계좌 조회는 주문을 낸 직후라 시장가 주문이 아직 체결되지 않았을 수 있다. 그래서 평가는 "회차를 마친 때의 계좌"이고 그날 종가의 평가가 아니다. `after` 조회가 없거나(조회 실패, 주문 전에 멈춘 회차) 보유 종목의 가격이 `last_prices`에 없으면 그날 평가를 올리지 않는다. 그날 뒤에 끝난 회차가 생기면 다음 `sync`에서 그 회차로 올린다. 이미 올린 날의 평가는 바꾸지 않는다.
-- **체결(`trading_fills`)은 비워 둔다.** 기록에는 체결가·수수료·세금이 없고, 주문 상태는 낼 때의 것뿐이다. 채우려면 (1) 증권사 연결의 체결 조회(한국투자증권의 주식일별주문체결조회, 체결 번호·체결가·체결 수량·시각)를 `BrokerClient`에 더하고, (2) 회차 뒤나 다음 회차의 맞춰 보기에서 그것을 `fill` 줄로 기록하고, (3) 수수료·세금은 [자금 배분의 비용 모델](Allocation.md#35-kiscostmodel)로 셈하거나 증권사의 정산 조회로 받아야 한다.
+- **체결(`trading_fills`)은 아직 올리지 않는다.** 체결은 [9.9](#99-체결-내역)의 `fill` 줄로 기록에 남지만, 지금 표는 그것을 담기에 맞지 않는다.
+  - 표의 행은 체결 한 건이고 `fill_key`는 증권사의 체결 번호다. 한국투자증권의 조회는 주문마다 합친 수량과 평균가만 주고 체결 번호가 없다([외부 연결 설계 5.5.8](Connectors.md#558-하루-체결-내역)). 늘어난 몫을 한 행으로 올리면 그 가격은 실제 체결가가 아니라 두 평균에서 거꾸로 셈한 값이 된다.
+  - `fee`, `tax`는 0 이상이고 기본이 0이다. 증권사가 주지 않는 비용을 비워 둘 수 없어 0으로 적히거나, 비용 모델의 어림을 넣으면 실제 값과 구별되지 않는다.
+  - 올리려면 표에 필요한 변경(connectors의 몫, 새 마이그레이션): (1) 주문마다 합친 체결을 담는 열(`cumulative_quantity`, `average_price`, `filled_amount`)이나 그런 표(`trading_order_fills`, `(account_id, order_id, cumulative_quantity)`가 겹치지 않음), (2) `fee`, `tax`를 비울 수 있게(`null`은 증권사가 주지 않음) 하고 어림한 비용을 따로 담는 열(`estimated_cost`), (3) 정정 주문의 증권사 주문 번호(`broker_order_id`, `original_order_id`). 그 전까지 `sync`는 `fill` 줄을 읽지 않는다.
 
 #### 9.7.3 중복 없음
 
@@ -404,6 +412,27 @@ src/roboframework/trading/
 - 판정 뒤 긴급 정지가 켜져 있으면(`HALTED`) 파일은 쓰고 종료 코드는 1이다.
 - 파일을 쓰지 못하면(폴더 권한 등) `error: cannot write preview …`를 내고 1로 끝난다.
 
+### 9.9 체결 내역
+
+`fills [--date YYYY-MM-DD]`는 증권사에서 그날(거래소 날짜, 기본은 지금의 서울 날짜) 체결을 읽어 [주문 기록](#3-주문-기록)에 `fill` 줄로 더한다(E973, E986). [record_fills](../../../src/roboframework/trading/fills.py#record_fills)`(journal, broker, *, day, cost_model, at) -> `[FillReport](../../../src/roboframework/trading/fills.py#FillReport)가 하고, 명령은 그 결과를 출력한다. 읽기만 하고 주문하지 않는다. 회차와 맞춰 보기, 위험 관리는 `fill` 줄을 쓰지 않는다.
+
+- 체결은 [BrokerClient.get_fill_summaries](Connectors.md#52-brokerclient)`(day)`로 읽는다. 증권사 주문 하나마다 그날까지 합친 수량과 평균가다. 체결 한 건마다가 아니다.
+- 기록의 잠금을 잡고 읽고 쓴다. 회차가 도는 중이면 잠금을 못 잡아 멈춘다(종료 코드 1).
+- **우리 주문과 잇기**: 기록의 `placed` 줄의 증권사 주문 번호(`order.order_id`)와 같으면 그 주문이다. 아니고 `original_order_id`(정정 주문의 원주문 번호)가 우리 주문 번호와 같으면 그 주문의 정정이다(E989). 둘 다 아니면 `unknown_order` 문제로 알리고 적지 않는다. 사람이 낸 주문이거나, 결과를 모르는 주문(`place_failed`)이 실제로 나간 것일 수 있다. 버리지 않고 출력한다.
+- **두 번 적지 않기**: 증권사 주문 번호마다 마지막 `fill` 줄의 `filled_quantity`보다 커졌을 때만 새 줄을 쓴다. 같으면 건너뛴다. 옛 줄은 고치지 않는다. 그래서 여러 번 돌려도 되고, 일부 체결 뒤 더 체결되면 새 줄이 하나 더 생긴다. 줄었으면 `decreased` 문제로 알리고 적지 않는다.
+- **맞지 않음**: 이은 주문과 종목 코드나 매수·매도가 다르면 `mismatch` 문제로 알리고 적지 않는다. 한 주문(정정 포함)의 합친 체결 수량이 주문 수량을 넘으면 적고 `overfilled` 문제로 알린다.
+- `filled_quantity`는 그 증권사 주문의 합친 수량, `added_quantity`는 앞 줄보다 늘어난 수량, `average_price`·`filled_amount`·`ordered_at`·`notified_at`은 증권사가 준 값이다. 종목(`instrument`)과 `client_order_id`는 우리 주문의 것이다.
+- **비용**: `fee`, `tax`는 증권사가 준 값이고 주지 않으면 `null`이다. 0으로 적지 않는다. 한국투자증권 모의 계좌는 주지 않는다(5.5.8). `estimated_cost`는 [KisCostModel](Allocation.md#35-kiscostmodel)의 그날 값으로 `filled_quantity`를 `average_price`에 사고판다고 어림한 수수료와 세금의 합이다. 이름대로 어림이며 실제 값과 섞지 않는다.
+- 금액·수량은 `Decimal`의 글, 시각은 ISO 8601이다. 계좌번호와 키는 넣지 않는다.
+
+| 종료 코드 | 뜻 |
+| --- | --- |
+| 0 | 읽고 적음(적을 것이 없었던 것 포함), 문제 없음 |
+| 1 | 문제(`unknown_order`, `mismatch`, `decreased`, `overfilled`)가 있음, 증권사 조회 실패(`BrokerError`, 아무것도 적지 않음), 잠금, 망가진 기록, 실전 계좌 |
+| 2 | 날짜가 틀림, 환경 변수가 없음 |
+
+[FillReport](../../../src/roboframework/trading/fills.py#FillReport): 새로 적은 줄(`written`), 바뀌지 않은 주문 수(`unchanged`), 문제(`issues`, 문제마다 [FillIssue](../../../src/roboframework/trading/fills.py#FillIssue)의 `kind`, `order_id`, `symbol`, `detail`)다.
+
 ## 10. 잠정 결정과 남은 것
 
 잠정 결정(사용자 검토에 올린다):
@@ -419,6 +448,7 @@ src/roboframework/trading/
 - 시험 회차는 기록과 결과 파일에 아무것도 쓰지 않는다.
 - 투자 이력은 끝난 회차만 올리고, 실전 계좌의 기록은 올리지 않는다. 계좌번호 끝자리는 보내지 않고 회차 메시지의 여섯 자리 이상 숫자는 가린다. 체결 표는 체결 조회를 기록할 때까지 비워 둔다([9.7](#97-투자-이력-올리기)).
 - 평가는 회차를 마친 때의 계좌이고 그날 종가의 평가가 아니다.
+- 체결은 증권사 주문마다 합친 값으로 기록하고, 비용은 증권사 값과 어림을 나눠 적는다. 표가 바뀔 때까지 체결은 Supabase에 올리지 않는다([9.7.2](#972-표와-열의-대응)).
 
 남은 것: 회차를 정해진 때에 부르는 서비스(컨테이너)와 알림은 infra와 텔레그램 작업이 이 명령과 결과 파일로 붙인다. 기록 파일을 해마다 나누는 일은 기록이 커지면 정한다.
 
@@ -433,4 +463,5 @@ src/roboframework/trading/
 | [trading/test_cli](../../../tests/unit/roboframework/trading/test_cli.py) | [8](#8-계좌-폴더)·[9](#9-명령): 계좌 폴더의 경로, 최근가와 종목 읽기(ETF, 오래된 가격), 목표 파일(backtest가 만든 모양 그대로의 파일과 `TargetsBook`이 쓴 파일, ETF, 허용 오차 안의 차이를 현금으로 맞춤, 형식·판·날이 틀림, 실수·없는 종목·종류가 다름·합이 허용 오차보다 더 벗어남), `adopt`·`transfer`·`run`(성공, 거부, 멈춤, 시험 회차)·`status`의 출력과 종료 코드, 결과 파일의 모양, 환경 변수 없음 |
 | [trading/test_history](../../../tests/unit/roboframework/trading/test_history.py) | [9.7 투자 이력 올리기](#97-투자-이력-올리기): 가짜 PostgREST(겹침 409, 1,000행 나눔)에 표마다 올린 행의 열, 두 번 돌려도 중복 없음, 끝나지 않은 회차와 실패한 주문, 승인 상태, 메시지와 별칭의 긴 숫자, 실전·받아들이지 않은 계좌, 다른 모드의 같은 별칭, 그 사이 들어온 행(409), 로그인 안 됨, 네트워크·서버 오류와 다시 돌리면 이어 감, 토큰이 로그·예외·출력에 없음, `sync`·`sign-in`·`sign-out` 명령과 종료 코드 |
 | [trading/test_preview](../../../tests/unit/roboframework/trading/test_preview.py) | [9.8 주문 미리 보기 파일](#98-주문-미리-보기-파일): 매수·매도가 섞인 날의 주문과 현금 어림(비용 포함), 1주 값이 배정 금액보다 비싼 종목과 건너뛰기 기준보다 작은 종목의 `unfilled`, 위험 관리가 막은 주문(현금 어림에서 빠짐), 긴급 정지, 판정까지 못 가면 파일 없음과 앞 파일 지움, 권한 600, `--dry-run` 없이 주면 2이고 아무것도 하지 않음, 표준 출력이 같음 |
+| [trading/test_fills](../../../tests/unit/roboframework/trading/test_fills.py) | [9.9 체결 내역](#99-체결-내역): 모두 체결, 일부 체결 뒤 더 체결(새 줄, 옛 줄 그대로), 체결 없음, 모르는 주문, 정정 주문, 두 번 돌림, 조회 실패(아무것도 적지 않음), 어림한 비용과 증권사 비용의 구별, 맞지 않음·줄어듦·넘침, `fill` 줄이 든 기록과 옛 기록을 회차와 `sync`가 그대로 읽음, `fills` 명령과 종료 코드 |
 | [trading/test_runner](../../../tests/unit/roboframework/trading/test_runner.py) | [4.3](#43-계좌-받아들이기)·[5](#5-평가액)·[6](#6-하루-주문-한-회): 정상 흐름(매도 먼저, 기록 내용), 위험 관리 거부, 긴급 정지(시작 전·주문 중), 같은 회차 두 번, 끝나지 않은 회차, 받아들이지 않음, 맞춰 보기 문제로 멈춤, 첫 조회·주문의 증권사 오류, 실전 계좌, 잠금, 입출금과 기준 평가액, 하루 시작 평가액의 재사용, `KisCostModel` 사용, 시험 회차(기록을 쓰지 않음), LLM 패키지를 가져오지 않음 |

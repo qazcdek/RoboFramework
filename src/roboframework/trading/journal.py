@@ -7,7 +7,7 @@ import contextlib
 import fcntl
 import json
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -170,6 +170,22 @@ class OrderJournal:
         return builder.build()
 
 
+def view_records(records: Iterable[dict[str, Any]]) -> JournalView:
+    """이미 읽은 기록 줄로 상태를 낸다. 잠그지 않고 읽는 쪽(엔진 API)이 쓴다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#34-기록-읽기
+    """
+    builder = _ViewBuilder()
+    for number, record in enumerate(records, start=1):
+        try:
+            builder.add(record)
+        except (KeyError, ValueError, TypeError, ArithmeticError) as error:
+            raise JournalError(
+                f"journal line {number} ({record.get('type')}) is broken: {type(error).__name__}"
+            ) from None
+    return builder.build()
+
+
 class _ViewBuilder:
     def __init__(self) -> None:
         self.adopted = False
@@ -256,6 +272,11 @@ class _ViewBuilder:
         # 이 줄들은 상태를 바꾸지 않는다. 회차에 속하는지만 본다.
         if not isinstance(record.get("run"), str):
             raise ValueError("record has no run")
+
+    def _on_fill(self, record: dict[str, Any]) -> None:
+        # 체결 내역 줄은 회차 밖의 줄이고 맞춰 보기와 위험 관리의 값을 바꾸지 않는다.
+        if not isinstance(record.get("order_id"), str):
+            raise ValueError("fill record has no order_id")
 
     def _on_error(self, record: dict[str, Any]) -> None:
         self._ignore(record)
