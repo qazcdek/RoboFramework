@@ -50,6 +50,19 @@ DEADLINE_AFTER_OPEN = timedelta(minutes=30)
 ORDER_TIMEOUT = 600.0
 CHECK_INTERVAL = timedelta(seconds=30)
 DATA_DIR_ENV = "ROBOFRAMEWORK_DATA_DIR"
+SYNC_ALIAS_ENV = "ROBOFRAMEWORK_SYNC_ALIAS"
+# 장 마감 뒤 체결 적기와 투자 이력 올리기(13.8).
+AFTER_CLOSE_DELAY = timedelta(hours=7)
+AFTER_CLOSE_RETRY = timedelta(minutes=30)
+AFTER_CLOSE_ATTEMPTS = 4
+AFTER_CLOSE_END = time(22, 0)
+FILLS_TIMEOUT = 120.0
+SYNC_TIMEOUT = 300.0
+SIGN_IN_HINT = "run sign-in first"
+SIGN_IN_COMMAND = (
+    "docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.trading.secrets.yaml "
+    "run --rm --entrypoint python trading -m roboframework.trading sign-in --email <회원 이메일>"
+)
 # 계좌 폴더의 주문 기록(EngineTrading.md 8절). 머리말의 계좌 종류를 마지막 adopted 줄에서 읽는다.
 JOURNAL_FILE_NAME = "journal.jsonl"
 PAPER_TAG = "[모의매매]"
@@ -74,6 +87,8 @@ class TradingServiceSettings:
     approval_days: int = DEFAULT_APPROVAL_DAYS
     # 승인 요청의 종목 이름만 읽는다. 없거나 틀리면 코드만 적는다(13.5.1).
     data_dir: Path | None = None
+    # 투자 이력을 올릴 계좌 별칭. 없으면 올리기를 끈다(13.8).
+    sync_alias: str | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TradingServiceSettings":
@@ -89,6 +104,7 @@ class TradingServiceSettings:
             holidays_file=existing_path(environ, HOLIDAYS_ENV, folder=False),
             approval_days=_approval_days(environ),
             data_dir=_data_dir(environ),
+            sync_alias=environ.get(SYNC_ALIAS_ENV, "").strip() or None,
         )
 
 
@@ -134,6 +150,7 @@ class TradingDayState:
     approval: str | None = None
     order: dict[str, Any] | None = None
     notices: tuple[str, ...] = field(default=())
+    after_close: dict[str, Any] | None = None
 
     @property
     def request_id(self) -> str:
@@ -157,7 +174,7 @@ class TradingDayState:
         data = json.loads(text)
         if not isinstance(data, dict):
             raise ValueError("state must be an object")
-        for name in ("targets", "confirmation", "order"):
+        for name in ("targets", "confirmation", "order", "after_close"):
             if data.get(name) is not None and not isinstance(data[name], dict):
                 raise ValueError(f"{name} must be an object")
         if data.get("approval") not in (None, "approved", "rejected", "expired"):
@@ -176,6 +193,7 @@ class TradingDayState:
             approval=data.get("approval"),
             order=data.get("order"),
             notices=tuple(notices),
+            after_close=data.get("after_close"),
         )
 
 
@@ -288,6 +306,15 @@ class TradingLoop:
         except MarketCalendarError as error:
             self._tell_once(day, "calendar", f"[매매] {day} 휴장일을 알 수 없어 오늘은 주문하지 않는다: {error}")
             return
+        self._trade(day, local, opening)
+        if local >= opening + AFTER_CLOSE_DELAY:
+            try:
+                self._after_close(day)
+            except Exception:  # noqa: BLE001 - 기록 단계의 실패가 매매 고리를 멈추면 안 된다(13.8).
+                _LOG.exception("the after-close step of %s failed", day)
+
+    def _trade(self, day: date, local: datetime, opening: datetime) -> None:
+        """목표, 확인 요청, 주문 가운데 할 때가 된 단계를 한다."""
         try:
             state = self._days.read(day)
         except TradingStateError as error:
@@ -468,6 +495,86 @@ class TradingLoop:
             )
         )
         _LOG.info("order round of %s ended with exit code %s", day, result.code)
+
+    def _after_close(self, day: date) -> None:
+        """장 마감 뒤 체결을 적고 투자 이력을 올린다. 실패하면 정한 간격으로 다시 하고 끝내 안 되면 한 번 알린다.
+
+        @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+        """
+        try:
+            state = self._days.read(day)
+        except TradingStateError:
+            return  # 주문 단계가 이미 알렸다.
+        step = dict(state.after_close or {})
+        if step.get("status") in ("done", "failed"):
+            return
+        attempts = int(step.get("attempts", 0))
+        last = step.get("at")
+        if last is not None and self._now() < datetime.fromisoformat(last) + AFTER_CLOSE_RETRY:
+            return
+        if self._local().time() >= AFTER_CLOSE_END:
+            if attempts:
+                self._after_close_failed(state, step, attempts)
+            # 한 번도 하지 못했으면 알리지 않는다. 다음 거래일의 올리기가 함께 올린다.
+            return
+        attempts += 1
+        failures: list[str] = []
+        if step.get("fills") != 0:
+            _LOG.info("recording the fills of %s", day)
+            fills = self._run_module(
+                "roboframework.trading", ["fills", "--date", day.isoformat()], FILLS_TIMEOUT, True
+            )
+            step["fills"] = fills.code
+            if fills.code != 0:
+                failures.append(f"체결 적기: {_command_failure(fills)}")
+        final = False
+        alias = self._settings.sync_alias
+        if alias is None:
+            step["sync"] = "off"
+        else:
+            _LOG.info("uploading the trading history of %s", day)
+            sync = self._run_module("roboframework.trading", ["sync", "--alias", alias], SYNC_TIMEOUT, True)
+            step["sync"] = sync.code
+            if SIGN_IN_HINT in sync.stderr:
+                step["login"] = True
+                final = True
+                failures.append("올리기: 회원 로그인이 풀림")
+            elif sync.code == 2:
+                final = True
+                failures.append(f"올리기: {_command_failure(sync)}")
+            elif sync.code != 0:
+                failures.append(f"올리기: {_command_failure(sync)}")
+        step |= {"attempts": attempts, "at": self._now().isoformat(), "detail": "\n".join(failures)}
+        if not failures:
+            step["status"] = "done"
+            self._days.write(replace(self._days.read(day), after_close=step))
+            _LOG.info("after-close step of %s is done", day)
+            return
+        _LOG.warning("after-close attempt %s of %s failed: %s", attempts, day, "; ".join(failures))
+        step["status"] = "pending"
+        if final or attempts >= AFTER_CLOSE_ATTEMPTS:
+            self._after_close_failed(state, step, attempts)
+            return
+        self._days.write(replace(self._days.read(day), after_close=step))
+
+    def _after_close_failed(self, state: TradingDayState, step: dict[str, Any], attempts: int) -> None:
+        """그날 장 마감 뒤 단계를 실패로 적고 한 번만 알린다."""
+        day = state.day
+        step = {**step, "status": "failed", "attempts": attempts}
+        self._days.write(replace(self._days.read(day), after_close=step))
+        if step.get("login"):
+            text = (
+                f"[매매] {day} 투자 이력을 올리지 못했다: 회원 로그인이 풀렸다. "
+                "서버에서 다시 로그인한 뒤에는 다음 거래일에 함께 올린다.\n"
+                f"{SIGN_IN_COMMAND}"
+            )
+        else:
+            detail = step.get("detail") or "시도할 시간이 지남"
+            text = (
+                f"[매매] {day} 장 마감 뒤 기록을 마치지 못했다({attempts}번 시도). "
+                f"주문과 다음 날 매매는 그대로 한다.\n{detail}"
+            )
+        self._post(text)
 
     def _targets_unchanged(self, state: TradingDayState) -> bool:
         """목표 파일이 목표를 받을 때 잰 SHA-256과 같은지. 값이 없거나 잴 수 없으면 아니다."""

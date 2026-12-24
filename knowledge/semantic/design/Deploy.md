@@ -166,7 +166,7 @@ docker compose --env-file .env -f deploy/compose.collection.yaml -f deploy/compo
 | 서비스 | 저장 파일에 드는 이름 | 호스트 경로(바꾸는 변수, 기본값) | 덧붙임 구성 |
 | --- | --- | --- | --- |
 | 수집(`collection`) | `KIS_APP_KEY`, `KIS_APP_SECRET`, `DATA_GO_KR_API_KEY`, `DART_API_KEY`(공시 수집. 없으면 기본값으로 켠 공시만 꺼진다, 8.1절) | `ROBOFRAMEWORK_COLLECTION_SECRETS_FILE`, 없으면 `${XDG_DATA_HOME:-$HOME/.local/share}/roboframework/secrets-collection.json` | [compose.collection.secrets.yaml](../../../deploy/compose.collection.secrets.yaml) |
-| 매매(`trading`) | `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET`, `KIS_PAPER_ACCOUNT_NO` | `ROBOFRAMEWORK_TRADING_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-trading.json` | [compose.trading.secrets.yaml](../../../deploy/compose.trading.secrets.yaml) |
+| 매매(`trading`) | `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET`, `KIS_PAPER_ACCOUNT_NO`, `SUPABASE_PUBLISHABLE_KEY`(투자 이력 올리기, 13.8. 없으면 올리기만 실패한다) | `ROBOFRAMEWORK_TRADING_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-trading.json` | [compose.trading.secrets.yaml](../../../deploy/compose.trading.secrets.yaml) |
 | 실시간 호가(`realtime`) | `KIS_APP_KEY`, `KIS_APP_SECRET`(실전 키, 시세만 받는다. S43), 모의 세션을 켜면 `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET` | `ROBOFRAMEWORK_REALTIME_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-realtime.json` | [compose.realtime.secrets.yaml](../../../deploy/compose.realtime.secrets.yaml) |
 | 텔레그램 봇(`telegram`) | `TELEGRAM_BOT_TOKEN` | `ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE`, 없으면 같은 폴더의 `secrets-telegram.json` | 같음 |
 | 목표(`targets`) | 없음(붙이지 않음) | | |
@@ -175,7 +175,7 @@ docker compose --env-file .env -f deploy/compose.collection.yaml -f deploy/compo
 
 ```sh
 uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-collection.json" KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY DART_API_KEY
-uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-trading.json" KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET KIS_PAPER_ACCOUNT_NO
+uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-trading.json" KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET KIS_PAPER_ACCOUNT_NO SUPABASE_PUBLISHABLE_KEY
 uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-telegram.json" TELEGRAM_BOT_TOKEN
 uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-realtime.json" KIS_APP_KEY KIS_APP_SECRET KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET
 ```
@@ -318,7 +318,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_collection_jobs](../../../tests/unit/roboframework/services/test_collection_jobs.py) | 8.3 수집 넷을 실제 수집기와 가짜 공급원으로 돌림(휴장일, 막힌 파일 서버와 ETF 목록, 자정을 넘긴 ETF 목록, 늦게 올라온 원주가, 자정을 넘겨 온 테마·업종 파일을 버림, 종목 목록을 받지 못함, 묻지 않은 ETF가 남은 멈춤은 곧 다시 하고 사용자가 고칠 멈춤은 아님, 종료하면 요청을 보내지 않음, 키가 로그와 파일에 없음, 저녁 일봉 뒤에 장이 끝난 날까지 시세를 읽음, 저녁 원주가가 멈추면 지수 종가를 받지 않음, 공시를 가짜 DART 공급원으로 받고 한도 멈춤 뒤 그날은 부르지 않으며 다음 날 이어 받음, 공시 첫 실행이 다른 수집에 자리를 내주고 끊긴 구간부터 이음) |
 | [test_collection_state](../../../tests/unit/roboframework/services/test_collection_state.py) | 8.5 상태 파일과 잠금 |
 | [test_homework](../../../tests/unit/roboframework/services/test_homework.py) | 12절 숙제 서비스를 가짜 시계와 가짜 `run_week`, 진짜 숙제 폴더로 돌림(창, 12시의 쉼, 돌던 할 일은 끊지 않음, 끝 시각 앞 6시간의 어림, 꺼진 뒤 이어 하기, 종료 신호, 지난 주 닫기, 계획 없음, 설정, 잠금이 데이터 폴더에 없음, 상태 보기, 예약 적기·같은 시각·지우기·틀린 시각은 `2`, 지난 예약을 바로 돌림, 예약이 주 회차보다 먼저, 창 밖에서도 돌고 12시에는 쉼, 끝난 예약을 다시 돌리지 않음, 끝이 지나면 건너뜀) |
-| [test_trading_service](../../../tests/unit/roboframework/services/test_trading_service.py) | 13절 매매 서비스를 목표 서비스와 함께 가짜 시계와 가짜 명령으로 돌림(목표·확인 요청·주문의 차례와 인자, 목표 결과 파일을 기다림, 개장 30분 뒤까지 오지 않은 목표, 깨졌거나 다른 날이거나 파일 이름이 아닌 `file`(`..`, `/`, `\`, 절대 경로)을 담은 결과 파일, 거절·만료·답 없음은 주문하지 않음, 지난 승인 수로 묻는 날을 셈, 승인 수 0, 목표 실패와 미리 보기 실패는 그날 멈춤, 미리 보기 파일이 없거나 깨졌거나 지난 회차의 것만 있으면 주문 목록도 확인 요청도 보내지 않음, 주문 목록 뒤에 요약 확인 요청, 계좌 종류의 머리말(모의·실계좌)과 모르면 승인 요청 없음, 계좌 폴더의 권한 600 사본으로 미리 보기와 주문을 하고 원본이 바뀌어도 승인한 사본으로 주문, 사본이 바뀌거나 없으면 확인 요청이나 주문 없음(승인이 필요 없는 날, 옛 상태 파일 포함), 주문 기록의 전날 회차로 전날 대비를 적음, 휴장일과 주말, 휴장일 파일에 해가 없음, 늦게 켜짐, 단계 사이에 켜짐, 늦게 여는 날의 만료·주문·건너뛰기 시각, 시작만 적힌 주문을 다시 부름, 결과 파일 없는 실패의 알림, 깨진 상태 파일, 설정) |
+| [test_trading_service](../../../tests/unit/roboframework/services/test_trading_service.py) | 13절 매매 서비스를 목표 서비스와 함께 가짜 시계와 가짜 명령으로 돌림(목표·확인 요청·주문의 차례와 인자, 목표 결과 파일을 기다림, 개장 30분 뒤까지 오지 않은 목표, 깨졌거나 다른 날이거나 파일 이름이 아닌 `file`(`..`, `/`, `\`, 절대 경로)을 담은 결과 파일, 거절·만료·답 없음은 주문하지 않음, 지난 승인 수로 묻는 날을 셈, 승인 수 0, 목표 실패와 미리 보기 실패는 그날 멈춤, 미리 보기 파일이 없거나 깨졌거나 지난 회차의 것만 있으면 주문 목록도 확인 요청도 보내지 않음, 주문 목록 뒤에 요약 확인 요청, 계좌 종류의 머리말(모의·실계좌)과 모르면 승인 요청 없음, 계좌 폴더의 권한 600 사본으로 미리 보기와 주문을 하고 원본이 바뀌어도 승인한 사본으로 주문, 사본이 바뀌거나 없으면 확인 요청이나 주문 없음(승인이 필요 없는 날, 옛 상태 파일 포함), 주문 기록의 전날 회차로 전날 대비를 적음, 휴장일과 주말, 휴장일 파일에 해가 없음, 늦게 켜짐, 단계 사이에 켜짐, 늦게 여는 날의 만료·주문·건너뛰기 시각, 시작만 적힌 주문을 다시 부름, 결과 파일 없는 실패의 알림, 깨진 상태 파일, 설정, 13.8 장 마감 뒤 체결 적기와 올리기(성공, 통신 실패 뒤 다시 함, 체결 적기만 실패, 로그인 풀림 알림과 다시 로그인 명령, 설정 오류, 하루 한 번만 알림, 22:00 뒤 시작 안 함, 별칭 없음, 올리기 실패에도 주문·결과 알림·다음 날 매매는 그대로, 주문이 없던 날, 장중에는 시작 안 함)) |
 | [test_order_preview](../../../tests/unit/roboframework/services/test_order_preview.py) | 13.5.1 승인 요청 메시지(매수만 있는 첫날, 매도가 섞인 날의 차례, 못 사는 종목과 남은 돈, 이름 없는 종목과 데이터 폴더·마스터 파일이 없거나 깨짐, 위험 관리가 막은 주문과 경고, 막힌 주문이 수십 건이어도 경고·기준가·방법 줄이 남음, 줄여도 너무 긴 요약은 자르지 않고 거부, 큰 주문의 비중과 전후 수량, 앞서 보낸 목록 수, 전날 대비 평가금액과 입출금 빼기, 새로 사는 종목과 모두 파는 종목, 전날 회차가 없거나 읽을 수 없으면 넣지 않음, 텔레그램 한도를 넘는 긴 목록 나누기, 주문 없음, 틀린 미리 보기 거부, 목표 파일의 `allocation`으로 정한 방법 한 줄) |
 | [test_targets_service](../../../tests/unit/roboframework/services/test_targets_service.py) | 13.7 목표 서비스(07:30에 한 번, 3층 운용 번호가 있으면 운용 인자를 넘기고 없으면 넘기지 않음, 거부(종료 코드 4)는 `failed`로 남고 번호 없이 다시 부르지 않음, 번호·폴더·첫날의 설정 오류, 시간 한도는 개장 30분 뒤까지, 결과 파일과 권한, 실패의 까닭과 다시 하지 않음, 멈춤 신호는 결과를 남기지 않고 다시 켜면 다시 함, 휴장일·주말·늦게 켜짐·모르는 해는 부르지 않음, 설정과 `run targets`의 `2`) |
 | [test_disk_watch](../../../tests/unit/roboframework/services/test_disk_watch.py) | 8.7 남은 디스크 알림(한국 시각 하루 한 번, 다시 켜도 그날은 한 번, 넉넉함·읽지 못함은 알리지 않음, 텔레그램 폴더가 없으면 로그만, 설정) |
@@ -351,7 +351,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | [test_homework_config_writes_only_the_records](../../../tests/integration/test_compose.py#test_homework_config_writes_only_the_records) | 필요 없음 | 12.5절 구성이 GPU 이미지로 다시 켜도 이어지고, 데이터·연구 설정·실험 폴더는 읽기 전용, 시도 기록·검사 기록·숙제 폴더만 쓰기이며 키가 없음 |
 | [test_collection_secrets_overlay_mounts_the_store_read_only](../../../tests/integration/test_compose.py#test_collection_secrets_overlay_mounts_the_store_read_only) | 필요 없음 | 4.1.1절 덧붙임 구성이 열쇠 파일과 수집용 저장 파일을 읽기 전용으로 붙이고, 경로 변수로 호스트 경로를 바꾸며(기존 저장소의 변수는 영향이 없음), 덧붙임 없이도 키 없이 구성이 해석됨 |
 | [test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot](../../../tests/integration/test_compose.py#test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot) | 필요 없음 | 8.7절 덧붙임 구성이 텔레그램 폴더를 쓰기로 붙이고 한도를 넘기며, 기본 구성에는 텔레그램 폴더가 없음 |
-| [test_trading_config_connects_the_account_risk_and_telegram_folders](../../../tests/integration/test_compose.py#test_trading_config_connects_the_account_risk_and_telegram_folders) | 필요 없음 | 13.6절 구성의 세 서비스가 정한 이미지·사용자·명령으로 GPU와 Docker 소켓 없이 돌고, 목표는 목표 폴더에만 쓰며 위험 관리·계좌·텔레그램·키가 없고, 매매는 데이터 폴더(`ROBOFRAMEWORK_DATA_DIR=/data`)와 목표 폴더를 읽기만 하며, 위험 관리 설정은 읽기 전용, 긴급 정지 폴더는 봇만 쓰고, 키 저장소는 덧붙임 구성으로 매매와 봇에 서로 다른 저장 파일을 붙임 |
+| [test_trading_config_connects_the_account_risk_and_telegram_folders](../../../tests/integration/test_compose.py#test_trading_config_connects_the_account_risk_and_telegram_folders) | 필요 없음 | 13.6절 구성의 세 서비스가 정한 이미지·사용자·명령으로 GPU와 Docker 소켓 없이 돌고, 목표는 목표 폴더에만 쓰며 위험 관리·계좌·텔레그램·키가 없고, 매매는 데이터 폴더(`ROBOFRAMEWORK_DATA_DIR=/data`)와 목표 폴더를 읽기만 하며, 위험 관리 설정은 읽기 전용, 긴급 정지 폴더는 봇만 쓰고, 키 저장소는 덧붙임 구성으로 매매와 봇에 서로 다른 저장 파일을 붙임. 올리기의 별칭·Supabase 주소·공개 키는 매매에만 넘김(13.8) |
 | [test_trading_allocation_overlay_mounts_the_allocation_and_model_folders](../../../tests/integration/test_compose.py#test_trading_allocation_overlay_mounts_the_allocation_and_model_folders) | 필요 없음 | 13.6절·13.7.1절: 기본 구성은 운용 번호와 첫날만 넘기고(비면 빈 값) 목표 컨테이너의 메모리 한도가 있으며, 덧붙임 구성이 목표 컨테이너에만 운용 시도 기록 폴더(기본 `<기록 폴더>/../allocations`, 바꿀 수 있음)를 읽기 전용으로, 모델 폴더를 쓰기로 붙이고 위험 관리·계좌·키는 붙이지 않음 |
 | [test_realtime_config_writes_only_the_data_folder_with_its_own_keys](../../../tests/integration/test_compose.py#test_realtime_config_writes_only_the_data_folder_with_its_own_keys) | 필요 없음 | 15.6절 구성이 수집 이미지로 GPU 없이 돌고, 데이터 폴더와 텔레그램 폴더만 쓰기, 목표·계좌·휴장일은 읽기 전용, 위험 관리 폴더가 없으며, 덧붙임 구성이 실시간용 저장 파일을 붙임 |
 | [test_collection_image_runs_without_gpu_or_training_libraries](../../../tests/integration/test_compose.py#test_collection_image_runs_without_gpu_or_training_libraries) | 필요 없음 | 수집 이미지가 GPU 없이 떠서 `status`를 보이고, PyTorch와 XGBoost가 없음. 서버는 부르지 않는다. |
@@ -935,6 +935,8 @@ docker compose --env-file .env -f deploy/compose.trading.yaml up --build --detac
 | `ROBOFRAMEWORK_MARKET_HOLIDAYS` | 없음(꼭 필요. 컨테이너는 저장소의 잠정 파일) | 휴장일 파일(13.2) |
 | `ROBOFRAMEWORK_APPROVAL_DAYS` | `3` | 승인받아야 하는 거래일 수. 0 이상의 정수이고 `0`이면 묻지 않는다. |
 | `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET`, `KIS_PAPER_ACCOUNT_NO` | 없음 | 주문 명령이 키 저장소나 환경 변수에서 읽는다. 서비스는 읽지 않고 새 프로세스에 환경 변수를 그대로 넘긴다. |
+| `ROBOFRAMEWORK_SYNC_ALIAS` | 없음(올리기 꺼짐) | 투자 이력을 올릴 때 쓰는 계좌 별칭(13.8). 비면 장 마감 뒤에 체결만 적고 올리지 않는다. |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | 없음 | 올리기 명령(`trading sync`)이 읽는다. 주소는 환경 변수, 키는 매매용 키 저장소나 환경 변수다(13.8). 서비스는 읽지 않고 새 프로세스에 그대로 넘긴다. |
 
 - 매매 서비스는 시도 기록과 연구 설정을 읽지 않는다. 그것은 목표 서비스의 설정이다(13.7). 데이터 폴더는 서비스가 종목 이름(13.5.1)만 읽고, 주문 명령이 최근가와 종목을 원주가 일봉에서 읽으므로([주문 구성 요소 설계 9절](EngineTrading.md#9-명령)의 9.2, `read_market`) 아래 `ROBOFRAMEWORK_DATA_DIR`로 받아 그대로 넘긴다(E918). `status`는 읽지 않으므로 봇에는 데이터 폴더가 없다.
 
@@ -961,6 +963,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml up --build --detac
 | 07:30부터 | 목표(`targets`) | 목표 서비스(13.7)의 결과 파일 `<목표 폴더>/service/<날짜>.json`을 기다린다. `done`이고 그날 목표 파일이 있으면 됨. `failed`이거나 결과 파일이 깨졌거나 목표 파일이 없으면 **그날은 멈추고** 까닭(결과 파일의 `detail`)을 알린다. 다시 하지 않는다. 건너뛰기 기준까지 결과 파일이 오지 않으면 그날 멈추고 알린다. |
 | 08:00 | 확인 요청(`confirm`) | 승인이 필요한 날(13.5)만. `python -m roboframework.trading run --targets <목표 파일> --dry-run --preview-out <계좌 폴더>/service/previews/<날짜>.json`을 부르고, 종료 코드가 `0`이나 `3`(거부된 주문이 있음)이면 그 미리 보기 파일로 주문 목록과 요약을 만들어(13.5.1) 확인 요청을 만료 **개장 시각**(보통 09:00)으로 보낸다. 그 밖의 종료 코드이거나 미리 보기 파일을 읽지 못하면 확인 요청을 보내지 않고 그날 멈추며 알린다. |
 | 개장 1분 뒤(보통 09:01) | 주문(`order`) | **승인한 사본으로 주문한다**(E997). 목표를 받을 때 목표 파일을 한 번 읽어 그 내용을 계좌 폴더의 사본(13.4의 `targets.copy`, 권한 600)에 쓰고 그 내용의 SHA-256을 적는다. 미리 보기와 주문은 모두 사본을 `--targets`로 쓴다. 그래서 목표 폴더의 원본이 승인 뒤에 바뀌어도 승인한 내용으로 주문한다. 주문 바로 전에 사본의 SHA-256을 다시 재어 `targets.sha256`과 견주고, 다르거나 잴 수 없으면(사본이 없는 옛 상태 파일 포함) 승인과 관계없이 부르지 않고 `<머리말> <날짜> 목표 파일이 목표를 받은 뒤 바뀌어 오늘은 주문하지 않았다.`를 알린다(승인이 필요 없는 날도 같다, E981). 확인 요청도 미리 보기를 부르기 전과 뒤에 같은 것을 보고, 다르면 미리 보기 실패로 그날 멈춘다. 같으면, 승인이 필요한 날은 승인되었을 때만 `python -m roboframework.trading run --targets <사본>`을 부른다. 거절·만료·답 없음이면 부르지 않고 "승인이 없어 주문하지 않았다"고 알린다. 부른 뒤 결과를 알린다(13.5). |
+| 개장 7시간 뒤(보통 16:00)부터 | 장 마감 뒤(`after_close`) | 그날 체결을 주문 기록에 적고(`trading fills`) 투자 이력을 올린다(`trading sync`). 주문 단계와 상관없이 거래일마다 한다(주문이 없던 날, 멈춘 날도). 13.8 |
 
 - **늦게 여는 날**: 만료, 주문, 아래의 건너뛰기 기준이 모두 휴장일 파일의 개장 시각을 따라 옮겨진다(예: 10:00에 열면 만료 10:00, 주문 10:01, 건너뛰기 10:30). 목표(07:30)와 확인 요청(08:00)은 그대로다.
 - **늦게 켜진 날**: 각 단계는 앞 단계를 마쳤을 때만 한다. 개장 30분 뒤(`DEADLINE_AFTER_OPEN`, 보통 09:30)가 지나면 그날은 더 하지 않고(마치지 못한 단계가 있으면 "늦게 켜져 하지 않았다"고 한 번 알림) 다음 거래일을 기다린다. 장중에 늦게 낸 주문이 아침에 정한 목표와 멀어지지 않게 하기 위해서다. 확인 요청을 보낼 때 이미 만료(개장 시각)가 지났으면 보내지 않고, 그날은 승인 없음이다.
@@ -980,6 +983,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml up --build --detac
 | `confirmation` | `null`이나 `{"request_id", "sent_at", "expires_at"}`. 보내지 못했으면 `{"status": "failed", "detail"}` |
 | `approval` | `null`, `approved`, `rejected`, `expired`(만료 뒤 답이나 답 없음) |
 | `order` | `null`, `{"status": "started", "at"}`, `{"status": "done", "exit_code", "at"}`, `{"status": "skipped", "detail"}` |
+| `after_close` | 장 마감 뒤 단계(13.8): `null`이나 `{"status": "pending"\|"done"\|"failed", "attempts", "at", "fills", "sync", "detail"}`. `fills`와 `sync`는 마지막 시도의 종료 코드(시간 초과는 `null`, 별칭이 없어 부르지 않았으면 `sync`가 `"off"`), `detail`은 실패의 까닭, `login`은 로그인이 풀려 멈췄을 때만 `true` |
 | `notices` | 그날 보낸 알림의 이름(같은 알림을 두 번 보내지 않으려고). 지금은 늦게 켜짐(`late`)만. 목표가 오지 않은 날은 `targets`가 `failed`가 되므로 따로 적지 않는다. |
 
 - 확인 요청의 `request_id`는 `trade-<날짜>`다.
@@ -1005,6 +1009,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml up --build --detac
 | 승인 없음 | `[매매] <날짜> 승인이 없어(<거절\|만료>) 오늘은 주문하지 않았다.` |
 | 주문 뒤 | `[매매] <날짜> 주문 결과: <status> (종료 코드 <n>)`와 `last_result.json`([주문 구성 요소 설계 9.6절](EngineTrading.md#96-회차-결과-파일))의 낸 주문(체결 상태), 위험 관리가 거부한 주문과 까닭, 맞춰 보기 문제, 메시지. 그 파일이 이번 회차의 것이 아니면(종료 코드 `2`, 멈춤 등으로 쓰지 않음) 표준 오류의 마지막 줄을 붙인다. |
 | 휴장일 파일 문제, 상태 파일이 깨짐, 늦게 켜짐 | `[매매] <날짜> …` 한 줄 |
+| 체결 적기나 올리기가 끝내 실패함(하루 한 번) | 13.8 |
 
 #### 13.5.1 승인 요청 메시지
 
@@ -1082,12 +1087,12 @@ docker compose --env-file .env -f deploy/compose.trading.yaml up --build --detac
 | 서비스 | 이미지 | 붙이는 것 | 환경 변수 |
 | --- | --- | --- | --- |
 | `targets` | GPU 이미지(목표 명령이 모델 라이브러리를 쓴다). GPU는 요청하지 않는다 | 데이터 폴더 → `/data` 읽기 전용, 연구 설정 → `/research_settings.json` 읽기 전용, 실험 폴더 → 같은 경로 읽기 전용, 시도 기록 → `/journal` **읽기 전용**, 목표 폴더 → `/targets`(유일한 쓰기), 휴장일 파일 → `/market_holidays.json` 읽기 전용. **위험 관리 폴더, 계좌 폴더, 텔레그램 폴더, 키 저장소는 붙이지 않는다.** | 13.7의 변수(컨테이너 경로), `ROBOFRAMEWORK_DEVICE: ${ROBOFRAMEWORK_DEVICE:-cpu}`. 키는 없다. |
-| `trading` | 수집 이미지(주문 명령은 모델 라이브러리를 쓰지 않는다) | 데이터 폴더 → `/data` **읽기 전용**(주문 명령의 최근가), 목표 폴더 → `/targets` **읽기 전용**, 계좌 폴더 → `/trading`, 위험 관리 폴더 → `/risk` **읽기 전용**, 텔레그램 폴더 → `/telegram`, 휴장일 파일(정하지 않으면 저장소의 `deploy/market-days-kr.json`) → `/market_holidays.json` 읽기 전용 | 13.1의 변수(컨테이너 경로), 모의투자 키 셋(비어도 됨), 키 저장소 경로(4.1과 같음) |
+| `trading` | 수집 이미지(주문 명령은 모델 라이브러리를 쓰지 않는다) | 데이터 폴더 → `/data` **읽기 전용**(주문 명령의 최근가), 목표 폴더 → `/targets` **읽기 전용**, 계좌 폴더 → `/trading`, 위험 관리 폴더 → `/risk` **읽기 전용**, 텔레그램 폴더 → `/telegram`, 휴장일 파일(정하지 않으면 저장소의 `deploy/market-days-kr.json`) → `/market_holidays.json` 읽기 전용 | 13.1의 변수(컨테이너 경로), 모의투자 키 셋(비어도 됨), 올리기의 `ROBOFRAMEWORK_SYNC_ALIAS`·`SUPABASE_URL`·`SUPABASE_PUBLISHABLE_KEY`(모두 비어도 됨, 13.8), 키 저장소 경로(4.1과 같음) |
 | `telegram` | 수집 이미지 | 텔레그램 폴더 → `/telegram`, 계좌 폴더 → `/trading` **읽기 전용**, 위험 관리 폴더 → `/risk`(긴급 정지 파일을 쓴다) 위에 설정 파일 → `/risk/<이름>` **읽기 전용** | 14.1의 변수(컨테이너 경로), `TELEGRAM_BOT_TOKEN`(비어도 됨), `TELEGRAM_CHAT_ID`(꼭 필요), 키 저장소 경로 |
 
 - **위험 관리 설정**: 호스트의 `ROBOFRAMEWORK_RISK_DIR`(설정 파일이 든 폴더)와 `ROBOFRAMEWORK_RISK_SETTINGS_NAME`(그 안의 파일 이름, 기본 `risk.toml`)으로 붙인다. 컨테이너의 `ROBOFRAMEWORK_RISK_SETTINGS`는 `/risk/<이름>`이다. 설정 파일은 매매와 봇 모두에서 읽기 전용이다. 긴급 정지 파일은 설정의 `halt_file`(기본은 설정 파일 옆의 `HALT`)이라 **위험 관리 폴더 안의 이름이어야** 컨테이너와 호스트가 같은 파일을 본다. 봇만 그 폴더에 쓸 수 있다. 매매 서비스는 긴급 정지를 읽기만 하고, 목표 서비스에는 그 폴더가 없다.
 - **텔레그램 컨테이너의 예외**(사용자 결정 E901, 반려 E902): 위험 관리 폴더는 모든 서비스에서 읽기 전용이 원칙이지만, 텔레그램 컨테이너만 `/halt`·`/resume`을 위해 **그 폴더에 긴급 정지 파일을 쓰고 지운다.** 설정 파일은 그 위에 읽기 전용으로 덮어 붙여, 봇은 한도를 바꾸지 못한다(쓰면 `EROFS`, 지우거나 이름을 바꾸면 `EBUSY`. 실제 컨테이너로 확인했다). 봇이 그 폴더에 하는 일은 긴급 정지 명령(`python -m roboframework.risk halt`·`resume`)이 긴급 정지 파일을 다루는 것뿐이다. 이 예외는 [주문 구성 요소 설계 7절](EngineTrading.md)에도 적혀 있다(리드가 고침). 폴더 쓰기 권한이라 다른 새 파일을 만드는 것은 막지 못하지만, 위험 관리는 설정 파일과 긴급 정지 파일만 읽는다.
-- **키**: 덧붙임 구성 [deploy/compose.trading.secrets.yaml](../../../deploy/compose.trading.secrets.yaml)이 매매에 열쇠 파일과 **매매용 저장 파일**(모의투자 키만)을, 봇에 열쇠 파일과 **봇용 저장 파일**(텔레그램 토큰만)을 읽기 전용으로 붙인다([4.1.2절](#412-서비스마다-나눈-키-저장소)). 목표 서비스에는 붙이지 않는다. 환경 변수로도 매매에 모의투자 키만, 봇에 텔레그램 토큰만 넘긴다.
+- **키**: 덧붙임 구성 [deploy/compose.trading.secrets.yaml](../../../deploy/compose.trading.secrets.yaml)이 매매에 열쇠 파일과 **매매용 저장 파일**(모의투자 키만)을, 봇에 열쇠 파일과 **봇용 저장 파일**(텔레그램 토큰만)을 읽기 전용으로 붙인다([4.1.2절](#412-서비스마다-나눈-키-저장소)). 목표 서비스에는 붙이지 않는다. 환경 변수로도 매매에 모의투자 키와 Supabase 주소·공개 키(13.8)만, 봇에 텔레그램 토큰만 넘긴다.
 - **3층 운용 정책(13.7.1)**: 덧붙임 구성 [deploy/compose.trading.allocation.yaml](../../../deploy/compose.trading.allocation.yaml)이 목표 컨테이너에만 운용 시도 기록 폴더(`ROBOFRAMEWORK_ALLOCATION_DIR`, 없으면 `${ROBOFRAMEWORK_JOURNAL_DIR}/../allocations`)를 `/allocations`에 **읽기 전용**으로, 모델 폴더(`ROBOFRAMEWORK_TARGETS_MODELS_DIR`)를 `/models`에 쓰기로 붙이고 그 컨테이너 경로를 환경 변수로 준다. 두 폴더 모두 만들지 않으므로(`create_host_path: false`) 먼저 만들어 둔다. 기본 구성은 번호(`ROBOFRAMEWORK_ALLOCATION_TRIAL`)와 굴리기 첫날(`ROBOFRAMEWORK_ALLOCATION_START`)을 `.env`에서 넘기기만 한다(비면 지금 동작). 번호를 주고 덧붙임 구성을 빼면 폴더가 없어 목표 서비스가 시작할 때 설정 오류로 끝난다(13.7.1). 위험 관리 폴더, 계좌 폴더, 거래 키는 이 컨테이너에 붙이지 않는다(S51). 목표 컨테이너의 메모리 한도는 `ROBOFRAMEWORK_TARGETS_MEMORY`(기본 `6g`)다.
 - 실험 폴더를 같은 경로에 붙이는 것은 12.5절과 같은 까닭이다. 목표 명령이 시도 기록을 쓰지 않으므로 시도 기록은 읽기 전용이다.
 - 매매 컨테이너와 목표 컨테이너는 같은 호스트 목표 폴더를 같은 컨테이너 경로 `/targets`에 붙인다. 그래서 결과 파일의 목표 파일 이름을 매매 서비스가 자기 `/targets`에서 찾는다.
@@ -1138,6 +1143,49 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 - 휴장일 파일에 문제가 있으면 로그에만 남기고 그날 부르지 않는다. 알림은 같은 파일을 읽는 매매 서비스가 보낸다(13.2). 건너뛰기 기준이 지나 켜진 날도 부르지 않는다(매매 서비스가 "목표가 오지 않음"을 알린다).
 - 알림은 하지 않는다. 텔레그램 폴더가 없기 때문이다. 실패는 매매 서비스가 결과 파일을 읽고 알린다.
 
+
+### 13.8 투자 이력 올리기
+
+거래일마다 장이 끝난 뒤 매매 서비스가 그날 체결을 주문 기록에 적고 투자 이력을 회원 계정의 Supabase에 올린다(E976, E978). 두 일 모두 주문 명령의 하위 명령을 새 프로세스로 부르기만 한다([주문 구성 요소 설계 9절](EngineTrading.md#9-명령)). 올리기는 기록을 남기는 일이라 **주문, 결과 알림, 다음 날 매매를 막거나 늦추지 않는다.**
+
+**차례.** 그날 개장 시각 7시간 뒤(`AFTER_CLOSE_DELAY`, 보통 16:00. 정규장 마감 15:30 뒤이고, 늦게 여는 날은 함께 옮겨진다)부터 한 번 시도하는 것은 아래 둘이다.
+
+1. `python -m roboframework.trading fills --date <날짜>`: 증권사의 그날 체결을 주문 기록에 `fill` 줄로 적는다. 여러 번 불러도 두 번 적지 않는다. 문제가 있으면(조회 실패, 모르는 주문) `1`이다. 시간 한도 2분.
+2. `python -m roboframework.trading sync --alias <ROBOFRAMEWORK_SYNC_ALIAS>`: 주문 기록을 투자 이력 표에 올린다. 이미 있는 줄은 다시 쓰지 않으므로 다시 불러도 된다. 별칭이 없으면 부르지 않는다(올리기 꺼짐). 1이 실패해도 부른다. 체결을 표에 올리는 것은 표를 고칠 때까지 주문 명령이 꺼 둔다. 시간 한도 5분.
+
+- **시도와 다시 하기**: 둘 다 `0`(별칭이 없으면 1만 `0`)이면 그날 단계는 `done`이다. 아니면 30분(`AFTER_CLOSE_RETRY`) 뒤에 다시 한다. 1이 이미 `0`이었으면 다시 부르지 않는다. 시도는 하루 4번(`AFTER_CLOSE_ATTEMPTS`)까지이고, 22:00(`AFTER_CLOSE_END`)이 지나면 새로 시작하지 않는다. 다음 날 07:30의 목표 단계와 겹치지 않게 하기 위해서다.
+- **다시 하지 않는 실패**: 올리기의 표준 오류에 `run sign-in first`가 있으면(로그인하지 않음, 세션이 풀림) 다시 해도 같으므로 바로 `failed`이다. 올리기가 `2`(설정 오류. 주소나 공개 키가 없음 등)여도 바로 `failed`이다.
+- **알림은 하루 한 번**: 그날 단계가 `failed`가 될 때만 텔레그램 보낼 함에 둔다. 시도마다 알리지 않는다. 상태 파일에 적으므로 다시 켜도 다시 알리지 않는다. 주문, 결과 알림과 다른 글이다.
+  - 로그인이 풀림: `[매매] <날짜> 투자 이력을 올리지 못했다: 회원 로그인이 풀렸다. 서버에서 다시 로그인한 뒤에는 다음 거래일에 함께 올린다.`와 아래 다시 로그인 명령
+  - 그 밖: `[매매] <날짜> 장 마감 뒤 기록을 마치지 못했다(<n>번 시도). 주문과 다음 날 매매는 그대로 한다.`와 `체결 적기: <까닭>`, `올리기: <까닭>` 가운데 실패한 줄. 까닭은 표준 오류의 마지막 줄(없으면 종료 코드)이다.
+- **막지 않는다**: 이 단계는 주문 단계의 뒤, 같은 순서 안에서만 한다(30초마다 도는 고리). 장중에는 시작하지 않고, 명령마다 시간 한도가 있으며, 멈춤 신호에 끊는다(다시 부르면 이어 한다). 서비스 안의 예외도 이 단계에서 잡아 로그만 남긴다. 주문 단계의 상태와 다른 필드(`after_close`)에 적으므로 그날의 주문과 다음 날의 단계에 쓰이지 않는다.
+- **빠진 날**: 서비스가 꺼져 있던 날의 체결은 따로 적지 않는다(필요하면 손으로 `fills --date`). 올리기는 주문 기록 전체를 올리므로 다음 거래일의 올리기가 빠진 날도 함께 올린다.
+
+**설정과 키.**
+
+| 무엇 | 어디서 | 컨테이너 |
+| --- | --- | --- |
+| 계좌 별칭 | `.env`의 `ROBOFRAMEWORK_SYNC_ALIAS`(비면 꺼짐) | 같은 이름의 환경 변수 |
+| Supabase 주소 | `.env`의 `SUPABASE_URL` | 같은 이름의 환경 변수 |
+| Supabase 공개 키 | **매매용 키 저장소**의 `SUPABASE_PUBLISHABLE_KEY`(4.1.2), 없으면 `.env`의 같은 이름 | 덧붙임 구성 `compose.trading.secrets.yaml`이 붙인 저장 파일, 또는 환경 변수 |
+| 회원 세션 | 계좌 폴더의 `supabase_session.json`([주문 구성 요소 설계 8절](EngineTrading.md#8-계좌-폴더)) | `/trading/supabase_session.json`. 경로 변수를 주지 않고 계좌 폴더의 것을 그대로 쓴다 |
+
+**매매용 키 파일을 다시 만드는 명령**(공개 키를 더할 때. 저장소 루트에서 리드가 한다). 먼저 기존 저장소에 공개 키를 넣고(값은 숨긴 입력으로 받는다) 매매용 저장 파일을 다시 나눈 뒤 매매 컨테이너를 다시 띄운다.
+
+```sh
+uv run python -m roboframework.secrets set SUPABASE_PUBLISHABLE_KEY
+uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-trading.json" KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET KIS_PAPER_ACCOUNT_NO SUPABASE_PUBLISHABLE_KEY
+docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.trading.secrets.yaml up --build --detach --wait
+```
+
+**다시 로그인하는 명령**(세션이 없거나 풀렸을 때. 비밀번호는 숨긴 입력으로 묻는다). 매매 컨테이너와 같은 사용자·폴더로 돌려 세션 파일이 계좌 폴더에 주인만 읽는 파일로 남게 한다.
+
+```sh
+docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.trading.secrets.yaml run --rm --entrypoint python trading -m roboframework.trading sign-in --email <회원 이메일>
+```
+
+- 실전 계좌의 이력은 올리지 않는다(올리기 명령이 모의 계좌만 올린다. EngineTrading.md 9.7). 증권사에는 체결 조회만 하고 주문하지 않는다.
+- 확인하지 못한 것: 실제 Supabase로 올리는 것과 컨테이너 안의 다시 로그인(리드가 한다). 테스트는 가짜 명령으로 차례와 실패 처리만 본다(7.1).
 
 ## 14. 텔레그램 봇 서비스
 

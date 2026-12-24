@@ -566,6 +566,17 @@ def test_trading_config_connects_the_account_risk_and_telegram_folders(tmp_path:
     assert trading["environment"]["ROBOFRAMEWORK_APPROVAL_DAYS"] == "3"
     assert "TELEGRAM_BOT_TOKEN" not in trading["environment"]
     assert "KIS_PAPER_APP_KEY" not in telegram["environment"]
+    # 13.8: 올리기의 별칭과 Supabase 주소·공개 키는 매매에만 넘기고, 비면 빈 값이다.
+    assert {name: trading["environment"][name] for name in ("ROBOFRAMEWORK_SYNC_ALIAS", "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY")} == {
+        "ROBOFRAMEWORK_SYNC_ALIAS": "",
+        "SUPABASE_URL": "",
+        "SUPABASE_PUBLISHABLE_KEY": "",
+    }
+    assert "ROBOFRAMEWORK_SUPABASE_SESSION" not in trading["environment"]
+    assert not any("SUPABASE" in name for name in (*targets["environment"], *telegram["environment"]))
+    chosen_alias = compose_config(TRADING_FILE, {**env, "ROBOFRAMEWORK_SYNC_ALIAS": "모의1", "SUPABASE_URL": "https://example.supabase.co"})
+    assert chosen_alias["trading"]["environment"]["ROBOFRAMEWORK_SYNC_ALIAS"] == "모의1"
+    assert chosen_alias["trading"]["environment"]["SUPABASE_URL"] == "https://example.supabase.co"
     experiments = env["ROBOFRAMEWORK_EXPERIMENTS_DIR"]
     assert _volumes(targets) == {
         "/data": (env["ROBOFRAMEWORK_DATA_DIR"], True),

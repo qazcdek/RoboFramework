@@ -156,6 +156,11 @@ services:
       KIS_PAPER_APP_KEY: ${KIS_PAPER_APP_KEY:-}
       KIS_PAPER_APP_SECRET: ${KIS_PAPER_APP_SECRET:-}
       KIS_PAPER_ACCOUNT_NO: ${KIS_PAPER_ACCOUNT_NO:-}
+      # 장 마감 뒤 투자 이력 올리기(Deploy.md 13.8). 별칭이 비면 올리기를 끈다.
+      # 공개 키는 매매용 키 저장소에 있으면 비어도 된다. 세션은 계좌 폴더의 supabase_session.json이다.
+      ROBOFRAMEWORK_SYNC_ALIAS: ${ROBOFRAMEWORK_SYNC_ALIAS:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
       ROBOFRAMEWORK_SECRETS_KEY_FILE: /run/roboframework/secrets.key
       ROBOFRAMEWORK_SECRETS_FILE: /run/roboframework/secrets.json
 

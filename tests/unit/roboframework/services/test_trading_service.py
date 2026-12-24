@@ -76,6 +76,10 @@ class FakeCommands:
         self.writes_preview = True
         self.order_code = 0
         self.writes_result = True
+        # 장 마감 뒤의 체결 적기와 올리기가 차례로 낼 결과. 마지막 것을 되풀이한다.
+        self.fills = [CommandResult(0, "fills of the day: 1 written, 0 unchanged, 0 issues\n", "")]
+        self.syncs = [CommandResult(0, "trading_runs: added 1, already there 0\n", "")]
+        self.sync_error: Exception | None = None
 
     def __call__(self, module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
         self.calls.append((module, tuple(args)))
@@ -88,6 +92,12 @@ class FakeCommands:
                 return CommandResult(0, "{}", "")
             reason = {"targets": None, "reason": "stale", "message": "prices are old"}
             return CommandResult(self.targets_code, json.dumps(reason), "error: prices are old\n")
+        if args[0] in ("fills", "sync"):
+            assert interruptible
+            if args[0] == "sync" and self.sync_error is not None:
+                raise self.sync_error
+            queue = self.fills if args[0] == "fills" else self.syncs
+            return queue.pop(0) if len(queue) > 1 else queue[0]
         if "--dry-run" in args:
             out = Path(args[args.index("--preview-out") + 1])
             day = date.fromisoformat(out.stem)
@@ -121,7 +131,13 @@ class World:
     """
 
     def __init__(
-        self, tmp_path: Path, *, approval_days: int = 3, holidays: object = None, mode: str | None = "paper"
+        self,
+        tmp_path: Path,
+        *,
+        approval_days: int = 3,
+        holidays: object = None,
+        mode: str | None = "paper",
+        alias: str | None = None,
     ) -> None:
         folders = {}
         for name in ("trading", "data", "journal", "targets", "telegram"):
@@ -149,6 +165,7 @@ class World:
             telegram_dir=folders["telegram"],
             holidays_file=holiday_file,
             approval_days=approval_days,
+            sync_alias=alias,
         )
         self.now = kst(DAY, 7)
         self.commands = FakeCommands(self.settings, lambda: self.now)
@@ -650,6 +667,9 @@ def test_settings_are_read_from_the_environment(tmp_path: Path) -> None:
     assert read.data_dir is None
     data = TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_DATA_DIR": str(tmp_path / "data")})
     assert data.data_dir == tmp_path / "data"
+    assert read.sync_alias is None
+    assert TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_SYNC_ALIAS": "  "}).sync_alias is None
+    assert TradingServiceSettings.from_env({**environ, "ROBOFRAMEWORK_SYNC_ALIAS": " 모의1 "}).sync_alias == "모의1"
 
     for name, value in [("ROBOFRAMEWORK_APPROVAL_DAYS", "-1"), ("ROBOFRAMEWORK_MARKET_HOLIDAYS", "/no/file"), ("ROBOFRAMEWORK_TRADING_DIR", "relative")]:
         with pytest.raises(ValueError, match=name):
@@ -684,3 +704,216 @@ def test_late_opening_day_moves_expiry_order_and_deadline(tmp_path: Path) -> Non
     assert other.commands.names() == ["targets"]
     other.at(kst(DAY + timedelta(days=1), 9, 45))
     assert other.texts()[-1].startswith("[모의매매] 2027-01-05 목표가 개장 30분 뒤까지 오지 않아")
+
+
+# ---- 13.8 장 마감 뒤 체결 적기와 투자 이력 올리기 ----
+
+NEXT_DAY = date(2027, 1, 6)  # HOLIDAY 다음 거래일
+SIGNED_OUT = CommandResult(1, "", "stopped: SESSION_EXPIRED: the session expired (run sign-in first)\n")
+NETWORK_DOWN = CommandResult(1, "", "stopped: NETWORK: cannot reach supabase\n")
+
+
+def _ordered_day(world: World, day: date = DAY) -> None:
+    """승인이 필요 없는 날의 목표와 주문까지 돌린다."""
+    world.at(kst(day, 7, 30))
+    world.at(kst(day, 9, 1))
+
+
+def _after_close_calls(world: World) -> list[tuple[str, ...]]:
+    return [args for _, args in world.commands.calls if args[0] in ("fills", "sync")]
+
+
+def test_after_close_records_fills_then_uploads(tmp_path: Path) -> None:
+    """개장 7시간 뒤(16:00)에 체결 적기, 그다음 올리기를 한 번 부르고, 장중에는 부르지 않으며 알림을 더하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    _ordered_day(world)
+    world.at(kst(DAY, 15, 59))
+    assert _after_close_calls(world) == []
+    notices = world.texts()
+
+    world.at(kst(DAY, 16))
+    assert _after_close_calls(world) == [("fills", "--date", "2027-01-04"), ("sync", "--alias", "모의1")]
+    step = world.days.read(DAY).after_close
+    assert step["status"] == "done" and step["attempts"] == 1 and step["fills"] == 0 and step["sync"] == 0
+    assert world.days.read(DAY).order["status"] == "done"
+
+    world.at(kst(DAY, 17))
+    assert len(_after_close_calls(world)) == 2
+    assert world.texts() == notices
+
+
+def test_after_close_retries_after_a_network_failure(tmp_path: Path) -> None:
+    """올리기가 통신 실패면 30분 뒤에 다시 하고, 이미 된 체결 적기는 다시 부르지 않는다. 되면 알리지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    world.commands.syncs = [NETWORK_DOWN, world.commands.syncs[0]]
+    _ordered_day(world)
+    notices = world.texts()
+
+    world.at(kst(DAY, 16))
+    step = world.days.read(DAY).after_close
+    assert step["status"] == "pending" and step["attempts"] == 1
+    assert "올리기: 종료 코드 1, stopped: NETWORK: cannot reach supabase" in step["detail"]
+    world.at(kst(DAY, 16, 29))
+    assert len(_after_close_calls(world)) == 2
+
+    world.at(kst(DAY, 16, 30))
+    assert _after_close_calls(world)[2:] == [("sync", "--alias", "모의1")]
+    assert world.days.read(DAY).after_close["status"] == "done"
+    assert world.texts() == notices
+
+
+def test_after_close_retries_the_fills_too(tmp_path: Path) -> None:
+    """체결 적기가 실패해도 올리기는 부르고, 다음 시도에 체결 적기를 다시 부른다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    world.commands.fills = [CommandResult(1, "", "stopped: BrokerError: down\n"), world.commands.fills[0]]
+    _ordered_day(world)
+    world.at(kst(DAY, 16))
+    assert [args[0] for args in _after_close_calls(world)] == ["fills", "sync"]
+    assert world.days.read(DAY).after_close["detail"] == "체결 적기: 종료 코드 1, stopped: BrokerError: down"
+    world.at(kst(DAY, 16, 30))
+    assert [args[0] for args in _after_close_calls(world)] == ["fills", "sync", "fills", "sync"]
+    assert world.days.read(DAY).after_close["status"] == "done"
+
+
+def test_signed_out_upload_tells_the_sign_in_command_once(tmp_path: Path) -> None:
+    """로그인이 풀렸으면 다시 하지 않고 바로 한 번 알리며, 다시 로그인하는 명령을 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    world.commands.syncs = [SIGNED_OUT]
+    _ordered_day(world)
+    world.at(kst(DAY, 16))
+    text = world.texts()[-1]
+    assert text.startswith("[모의매매] 2027-01-04 투자 이력을 올리지 못했다: 회원 로그인이 풀렸다.")
+    assert "run --rm --entrypoint python trading -m roboframework.trading sign-in --email <회원 이메일>" in text
+    assert world.days.read(DAY).after_close["status"] == "failed"
+
+    count = len(world.texts())
+    for hour in (16, 17, 18, 21):
+        world.at(kst(DAY, hour, 30))
+    assert len(_after_close_calls(world)) == 2
+    assert len(world.texts()) == count
+
+
+def test_upload_config_error_is_not_retried(tmp_path: Path) -> None:
+    """올리기가 설정 오류(2)면 다시 하지 않고 한 번 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    world.commands.syncs = [CommandResult(2, "", "error: SUPABASE_URL is not set\n")]
+    _ordered_day(world)
+    world.at(kst(DAY, 16))
+    world.at(kst(DAY, 16, 30))
+    assert len(_after_close_calls(world)) == 2
+    assert world.texts()[-1] == (
+        "[모의매매] 2027-01-04 장 마감 뒤 기록을 마치지 못했다(1번 시도). 주문과 다음 날 매매는 그대로 한다.\n"
+        "올리기: 종료 코드 2, error: SUPABASE_URL is not set"
+    )
+
+
+def test_failed_upload_is_told_once_a_day_even_after_a_restart(tmp_path: Path) -> None:
+    """끝내 안 되면 네 번째 시도 뒤에 한 번만 알리고, 그 뒤와 다시 켠 뒤에는 부르지도 알리지도 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    world.commands.syncs = [NETWORK_DOWN]
+    _ordered_day(world)
+    count = len(world.texts())
+    for moment in (kst(DAY, 16), kst(DAY, 16, 30), kst(DAY, 17), kst(DAY, 17, 30)):
+        world.at(moment)
+    assert [args[0] for args in _after_close_calls(world)] == ["fills", "sync", "sync", "sync", "sync"]
+    assert world.texts()[count:] == [
+        "[모의매매] 2027-01-04 장 마감 뒤 기록을 마치지 못했다(4번 시도). 주문과 다음 날 매매는 그대로 한다.\n"
+        "올리기: 종료 코드 1, stopped: NETWORK: cannot reach supabase"
+    ]
+    world.at(kst(DAY, 18))
+    world.loop = TradingLoop(world.settings, world.commands, world.stop, clock=lambda: world.now)
+    world.at(kst(DAY, 18, 30))
+    assert len(_after_close_calls(world)) == 5
+    assert len(world.texts()) == count + 1
+
+
+def test_after_close_does_not_start_after_22(tmp_path: Path) -> None:
+    """22:00 뒤에는 새로 시작하지 않는다. 한 번도 못 했으면 알리지 않고, 하다 남았으면 그때 한 번 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    (tmp_path / "late").mkdir()
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    _ordered_day(world)
+    count = len(world.texts())
+    world.at(kst(DAY, 22))
+    assert _after_close_calls(world) == [] and len(world.texts()) == count
+
+    late = World(tmp_path / "late", approval_days=0, alias="모의1")
+    late.commands.syncs = [NETWORK_DOWN]
+    _ordered_day(late)
+    late.at(kst(DAY, 21, 50))
+    late.at(kst(DAY, 22, 20))
+    assert len(_after_close_calls(late)) == 2
+    assert "장 마감 뒤 기록을 마치지 못했다(1번 시도)" in late.texts()[-1]
+    assert late.days.read(DAY).after_close["status"] == "failed"
+
+
+def test_without_an_alias_only_the_fills_are_recorded(tmp_path: Path) -> None:
+    """별칭이 없으면 올리기를 끄고 체결만 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0)
+    _ordered_day(world)
+    world.at(kst(DAY, 16))
+    assert _after_close_calls(world) == [("fills", "--date", "2027-01-04")]
+    step = world.days.read(DAY).after_close
+    assert step["status"] == "done" and step["sync"] == "off"
+
+
+def test_failed_upload_leaves_orders_and_the_next_day_alone(tmp_path: Path) -> None:
+    """올리기가 실패하거나 서비스 안에서 예외가 나도 그날 주문 결과 알림은 이미 갔고, 다음 거래일은 그대로 돈다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    world.commands.syncs = [SIGNED_OUT]
+    _ordered_day(world)
+    assert "주문 결과: done" in world.texts()[-1]
+    world.at(kst(DAY, 16))
+    assert world.days.read(DAY).order["status"] == "done"
+
+    world.commands.sync_error = RuntimeError("boom")
+    _ordered_day(world, NEXT_DAY)
+    assert world.days.read(NEXT_DAY).order["status"] == "done"
+    assert "2027-01-06 주문 결과: done" in world.texts()[-1]
+    world.at(kst(NEXT_DAY, 16))  # 예외를 내지 않는다.
+    assert world.days.read(NEXT_DAY).after_close is None
+    world.commands.sync_error = None
+    world.commands.syncs = [CommandResult(0, "", "")]
+    world.at(kst(NEXT_DAY, 16, 30))
+    assert world.days.read(NEXT_DAY).after_close["status"] == "done"
+
+
+def test_a_day_without_orders_still_records_and_uploads(tmp_path: Path) -> None:
+    """목표가 실패해 주문하지 않은 날에도 장 마감 뒤 체결 적기와 올리기를 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#138-투자-이력-올리기
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    world.commands.targets_code = 1
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 9, 1))
+    assert "run" not in world.commands.names()
+    world.at(kst(DAY, 16))
+    assert [args[0] for args in _after_close_calls(world)] == ["fills", "sync"]
+    assert world.days.read(DAY).after_close["status"] == "done"
