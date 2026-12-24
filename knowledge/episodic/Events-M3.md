@@ -614,3 +614,27 @@
   - 날짜: 2026-12-25
   - 작업: M3-T9
   - 주체: 리드 → data
+- E972 보고: M3-T8 engine이 `trading run --dry-run --preview-out`을 만들었다(`roboframework.order-preview` v1). 못 사는 종목의 까닭 셋(`below_skip_threshold`, `below_one_share`, `budget_short`), `cash_after`는 위험 관리를 통과한 주문만 센다. 시험 회차가 위험 판단까지 가지 못하면 파일이 없다. trading 테스트 88개 통과, 전체 검사는 infra가 고치는 중인 서비스 코드의 7건만 실패.
+  - 날짜: 2026-12-25
+  - 작업: M3-T8
+  - 주체: engine → 리드
+- E973 보고: M3-T6 engine이 `trading sync --alias`(계좌, 회차, 주문, 하루 평가를 중복 없이 올림)와 `sign-in`, `sign-out`을 만들었다. 실계좌와 받아들이지 않은 계좌는 올리지 않고, 끝난 회차만 올린다. 체결 표를 채우려면 증권사 체결 조회, 그 기록, 수수료·세금 계산이 더 필요하다. 가짜 서버로만 시험했다.
+  - 날짜: 2026-12-25
+  - 작업: M3-T6
+  - 주체: engine → 리드
+- E974 보고: 평가자가 engine의 M3-T8 미리 보기와 M3-T6 sync를 모두 수락 권고했다. trading 테스트 88개 통과. 전체 검사는 infra가 쓰는 중인 `test_order_preview.py`의 문서 포인터 2건만 실패했다. 하루 평가는 종가 평가가 아니라 마지막 회차 뒤 잔고라 화면(M4-T5)에 그렇게 보여야 한다.
+  - 날짜: 2026-12-25
+  - 작업: M3-T8
+  - 주체: evaluator → 리드
+- E975 수락: M3-T8 engine의 주문 미리 보기 JSON.
+  - 날짜: 2026-12-25
+  - 작업: M3-T8
+  - 주체: 리드 → engine
+- E976 수락: M3-T6 engine의 `trading sync`, `sign-in`, `sign-out`. 올릴 회차는 첫 모의 매매 뒤에 생기므로 실제 Supabase 확인은 그 뒤에 한다.
+  - 날짜: 2026-12-25
+  - 작업: M3-T6
+  - 주체: 리드 → engine
+- E977 맡김: M3-T6의 체결 내역 조회를 connectors에 맡겼다. journal 기록과 `trading_fills` 올리기는 그 뒤 engine이 한다.
+  - 날짜: 2026-12-25
+  - 작업: M3-T6
+  - 주체: 리드 → connectors

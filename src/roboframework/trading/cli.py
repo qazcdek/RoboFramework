@@ -1,9 +1,10 @@
-"""주문 구성 요소 명령줄: adopt, transfer, run, status.
+"""주문 구성 요소 명령줄: adopt, transfer, run, status, sync, sign-in, sign-out.
 
 @doc: knowledge/semantic/design/EngineTrading.md#9-명령
 """
 
 import argparse
+import getpass
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -12,12 +13,15 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from roboframework.allocation import KisCostModel
+from roboframework.accounts import AccountError, AccountFailure, SupabaseAuth
+from roboframework.allocation import CostModel, KisCostModel
 from roboframework.broker import BrokerClient, BrokerError
 from roboframework.market import Currency
 from roboframework.risk import RiskGate, RiskSettingsError
 from roboframework.services.collection_settings import data_dir_from_env
+from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.history import PostgrestClient, SyncError, SyncSummary, sync_history
 from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal
 from roboframework.trading.prices import MarketView, StalePricesError, read_market
 from roboframework.trading.results import (
@@ -29,7 +33,8 @@ from roboframework.trading.results import (
     write_result,
 )
 from roboframework.trading.runner import OrderRunner, RunResult, record_transfer
-from roboframework.trading.targets import TargetsError, load_targets
+from roboframework.trading.preview import preview_record, write_preview
+from roboframework.trading.targets import TargetsError, load_target_file
 
 _SEOUL = ZoneInfo("Asia/Seoul")
 BrokerFactory = Callable[[AccountPaths, MarketView], BrokerClient]
@@ -55,6 +60,9 @@ def main(
     environ: Mapping[str, str] | None = None,
     clock: Callable[[], datetime] | None = None,
     broker_factory: BrokerFactory | None = None,
+    http: Callable[[HttpRequest], HttpResponse] | None = None,
+    lookup: Callable[[str], str | None] | None = None,
+    password_prompt: Callable[[str], str] | None = None,
 ) -> int:
     """명령을 해석해 실행하고 종료 코드를 돌려준다.
 
@@ -64,6 +72,8 @@ def main(
     env = os.environ if environ is None else environ
     now = clock or (lambda: datetime.now(UTC))
     try:
+        if args.command == "run" and args.preview_out is not None and not args.dry_run:
+            raise _UsageError("--preview-out needs --dry-run")
         paths = AccountPaths.from_env(env)
         if args.command == "transfer":
             record_transfer(OrderJournal(paths.folder), _amount(args.amount, "--amount"), at=now(), note=args.note)
@@ -71,17 +81,20 @@ def main(
             return EXIT_OK
         if args.command == "status":
             return _status(paths, env, now())
+        if args.command in ("sync", "sign-in", "sign-out"):
+            return _account_command(args, paths, env, http=http, lookup=lookup, prompt=password_prompt)
         market = read_market(_data_dir(env), now().astimezone(_SEOUL).date())
+        cost_model = KisCostModel.bankis()
         runner = OrderRunner(
             broker=(broker_factory or _default_broker)(paths, market),
             gate=RiskGate.from_env(env),
             journal=OrderJournal(paths.folder),
-            cost_model=KisCostModel.bankis(),
+            cost_model=cost_model,
             clock=now,
         )
         if args.command == "adopt":
             return _adopt(runner, paths, market, args)
-        return _run(runner, paths, market, args, now)
+        return _run(runner, paths, market, args, now, cost_model)
     except (_UsageError, TargetsError, RiskSettingsError, ValueError, TypeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
@@ -103,7 +116,13 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--targets", required=True)
     run.add_argument("--name", default="daily")
     run.add_argument("--dry-run", action="store_true")
+    run.add_argument("--preview-out", help="with --dry-run, write the order preview JSON here")
     commands.add_parser("status", help="show the journal state without calling the broker")
+    sync = commands.add_parser("sync", help="upload the journal to the Supabase trading history")
+    sync.add_argument("--alias", required=True)
+    sign_in = commands.add_parser("sign-in", help="sign in to the member account (asks the password)")
+    sign_in.add_argument("--email", required=True)
+    commands.add_parser("sign-out", help="sign out of the member account")
     return parser
 
 
@@ -144,13 +163,34 @@ def _run(
     market: MarketView,
     args: argparse.Namespace,
     now: Callable[[], datetime],
+    cost_model: CostModel,
 ) -> int:
-    target = load_targets(Path(args.targets), market, day=now().astimezone(_SEOUL).date())
-    result = runner.run_once(target=target, prices=market.prices, run_name=args.name, dry_run=args.dry_run)
+    day = now().astimezone(_SEOUL).date()
+    target = load_target_file(Path(args.targets), market, day=day)
+    preview = None if args.preview_out is None else Path(args.preview_out)
+    if preview is not None:
+        # 남은 파일이 이번 시험 회차의 것으로 읽히지 않게 먼저 지운다.
+        preview.unlink(missing_ok=True)
+    result = runner.run_once(target=target.target, prices=market.prices, run_name=args.name, dry_run=args.dry_run)
     code = exit_code_for(result)
     if not result.dry_run:
         write_result(paths, result_record(result, at=now(), exit_code=code))
     _print_result(result, code, market)
+    if preview is not None:
+        record = preview_record(
+            result,
+            target=target,
+            day=day,
+            price_day=market.last_day,
+            prices=market.prices,
+            cost_model=cost_model,
+        )
+        if record is not None:
+            try:
+                write_preview(preview, record)
+            except OSError as error:
+                print(f"error: cannot write preview {preview}: {type(error).__name__}", file=sys.stderr)
+                return EXIT_STOPPED
     return code
 
 
@@ -196,3 +236,69 @@ def _status(paths: AccountPaths, env: Mapping[str, str], now: datetime) -> int:
         print(f"unfinished runs: {', '.join(view.unfinished)}")
     print(f"emergency halt: {halted}")
     return EXIT_OK
+
+
+def _account_command(
+    args: argparse.Namespace,
+    paths: AccountPaths,
+    env: Mapping[str, str],
+    *,
+    http: Callable[[HttpRequest], HttpResponse] | None,
+    lookup: Callable[[str], str | None] | None,
+    prompt: Callable[[str], str] | None,
+) -> int:
+    seen: dict[str, str | None] = {}
+
+    def capture(name: str) -> str | None:
+        if lookup is None:
+            from roboframework.secrets import get_secret
+
+            seen[name] = get_secret(name)
+        else:
+            seen[name] = lookup(name)
+        return seen[name]
+
+    try:
+        auth = SupabaseAuth.from_env(session_path=paths.session_file(env), lookup=capture, environ=env, http=http)
+        if args.command == "sign-in":
+            auth.sign_in(args.email, (prompt or getpass.getpass)("password: "))
+            print("signed in")
+            return EXIT_OK
+        if args.command == "sign-out":
+            auth.sign_out()
+            print("signed out")
+            return EXIT_OK
+        client = PostgrestClient(
+            url=env["SUPABASE_URL"].strip(),
+            publishable_key=str(seen["SUPABASE_PUBLISHABLE_KEY"]).strip(),
+            access_token=auth.access_token,
+            http=http,
+        )
+        summary = sync_history(paths, alias=args.alias, client=client)
+    except AccountError as error:
+        if error.kind is AccountFailure.CONFIG:
+            print(f"error: {error}", file=sys.stderr)
+            return EXIT_USAGE
+        hint = (
+            " (run sign-in first)"
+            if error.kind in (AccountFailure.NOT_SIGNED_IN, AccountFailure.SESSION_EXPIRED)
+            else ""
+        )
+        print(f"stopped: {error.kind.value}: {error}{hint}", file=sys.stderr)
+        return EXIT_STOPPED
+    except SyncError as error:
+        print(f"stopped: {error} (run sync again to continue)", file=sys.stderr)
+        return EXIT_STOPPED
+    return _print_summary(summary)
+
+
+def _print_summary(summary: SyncSummary) -> int:
+    for table, count in summary.added.items():
+        print(f"{table}: added {count}, already there {summary.existing.get(table, 0)}")
+    for day in summary.unvalued:
+        print(f"no valuation for {day} (no account check after the run, or a held price is missing)")
+    for warning in summary.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    for run_id, reason in summary.skipped:
+        print(f"skipped run {run_id}: {reason}", file=sys.stderr)
+    return EXIT_STOPPED if summary.skipped else EXIT_OK

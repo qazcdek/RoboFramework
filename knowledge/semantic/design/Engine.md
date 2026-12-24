@@ -129,7 +129,7 @@ src/roboframework/
 | `roboframework.secrets` | 증권사·데이터·LLM·텔레그램 키를 사용자 컴퓨터에 암호화해 두는 저장소, 키를 읽는 한 곳 `get_secret`(없으면 환경 변수), 명령줄(`python -m roboframework.secrets`). `cryptography`는 이 모듈만 가져온다. | [키 보관 설계](EngineSecrets.md) |
 | `roboframework.notify` | 텔레그램 봇 하나로 알림과 확인 요청을 보내고 사용자의 명령과 버튼 응답을 정해진 모양으로 받는 `TelegramBot`. 주문, 한도, 실전 사용을 직접 바꾸지 않으며 `roboframework.broker`, `roboframework.risk`, `roboframework.trading`을 가져오지 않는다. | [외부 연결 설계 8절](Connectors.md#8-텔레그램-봇) |
 | `roboframework.accounts` | Supabase Auth로 가입, 로그인, 세션 갱신, 로그아웃, 현재 사용자 확인을 하는 `SupabaseAuth`. 공개 키만 쓰고 비밀 키·서비스 역할 키는 받지 않으며, 세션은 주인만 읽는 파일에 둔다. | [외부 연결 설계 9절](Connectors.md#9-회원-계정) |
-| `roboframework.trading` | 주문 구성 요소: 다시 켜질 때 증권사 계좌와 기록을 맞춰 본 뒤 목표 비중 → 자금 배분 → 위험 관리 → 주문 순서로 하루 한 회 주문을 내고 모두 기록한다. 계좌 폴더 하나의 경로와 명령줄(`python -m roboframework.trading`)도 둔다. `roboframework.llm`을 가져오지 않는다. | [주문 구성 요소 설계](EngineTrading.md) |
+| `roboframework.trading` | 주문 구성 요소: 다시 켜질 때 증권사 계좌와 기록을 맞춰 본 뒤 목표 비중 → 자금 배분 → 위험 관리 → 주문 순서로 하루 한 회 주문을 내고 모두 기록한다. 계좌 폴더 하나의 경로와 명령줄(`python -m roboframework.trading`), 주문 기록을 Supabase 투자 이력 표에 올리는 명령(`sync`, 로그인은 `roboframework.accounts`)도 둔다. `roboframework.llm`을 가져오지 않는다. | [주문 구성 요소 설계](EngineTrading.md) |
 | `roboframework.backtest` | 백테스트의 성과 지표, 일 단위 실행기, 검증 구간 나누기와 홀드아웃 잠금. 지표 계산은 날짜별 값만 받고, 실행기는 시세를 추상 클래스 `DailyMarketData`로만 받는다. `roboframework.broker`와 `roboframework.llm`을 가져오지 않는다. | [백테스트 설계](Backtest.md) |
 | `roboframework.storage` | 국내 1분봉과 일봉(원주가, 수정주가)의 Parquet 저장소, 증권그룹, 지수 종가와 CD 금리의 저장소, 수집 기록. `pyarrow`는 이 모듈만 가져온다. | [시세 저장과 수집 설계](Data.md) |
 | `roboframework.collector` | 시장 데이터 공급원에서 국내 1분봉과 일봉, 증권그룹, 지수 종가, CD 금리를 받아 저장소에 쌓는 수집기와 실패 처리 | [시세 저장과 수집 설계](Data.md) |

@@ -9,6 +9,8 @@ from pathlib import Path
 
 from roboframework.trading.journal import JOURNAL_FILE_NAME, LOCK_FILE_NAME, TRADING_DIR_ENV
 
+SUPABASE_SESSION_ENV = "ROBOFRAMEWORK_SUPABASE_SESSION"
+
 
 @dataclass(frozen=True, slots=True)
 class AccountPaths:
@@ -59,3 +61,24 @@ class AccountPaths:
     @property
     def last_result_file(self) -> Path:
         return self.folder / "last_result.json"
+
+    @property
+    def service_days_dir(self) -> Path:
+        return self.folder / "service" / "days"
+
+    @property
+    def supabase_session_file(self) -> Path:
+        return self.folder / "supabase_session.json"
+
+    def session_file(self, environ: Mapping[str, str]) -> Path:
+        """회원 계정의 세션 파일. ROBOFRAMEWORK_SUPABASE_SESSION(절대 경로)이 있으면 그것이다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#8-계좌-폴더
+        """
+        value = environ.get(SUPABASE_SESSION_ENV, "").strip()
+        if not value:
+            return self.supabase_session_file
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            raise ValueError(f"{SUPABASE_SESSION_ENV} must be an absolute path, got {value}")
+        return path

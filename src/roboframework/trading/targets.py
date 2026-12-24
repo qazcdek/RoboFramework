@@ -4,6 +4,7 @@
 """
 
 import json
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -76,8 +77,28 @@ def _instrument(item: object, market: MarketView) -> tuple[Instrument, Decimal]:
     return stored, _share(item["weight"], f"weight of {symbol}")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TargetFile:
+    """읽은 목표 파일: 목표 비중, 시도 번호, 파일에 적힌 현금 비중.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+    """
+
+    target: TargetWeights
+    attempt: int | None
+    cash: Decimal
+
+
 def load_targets(path: Path, market: MarketView, *, day: date) -> TargetWeights:
     """그날의 목표 파일을 TargetWeights로 읽는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
+    """
+    return load_target_file(path, market, day=day).target
+
+
+def load_target_file(path: Path, market: MarketView, *, day: date) -> TargetFile:
+    """그날의 목표 파일을 읽는다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#93-목표-파일
     """
@@ -113,10 +134,14 @@ def load_targets(path: Path, market: MarketView, *, day: date) -> TargetWeights:
     if abs(total - 1) > SUM_TOLERANCE:
         raise TargetsError(f"sum of weights and cash must be 1 within {SUM_TOLERANCE}, got {total}")
     try:
-        return TargetWeights(
+        target_weights = TargetWeights(
             as_of=datetime.combine(close_day, _CLOSE_TIME, tzinfo=_SEOUL),
             weights=weights,
             cash={Currency.KRW: cash + (1 - total)},
         )
     except (TypeError, ValueError) as error:
         raise TargetsError(f"targets are not valid: {error}") from None
+    attempt = document.get("attempt")
+    if isinstance(attempt, bool) or not isinstance(attempt, int):
+        attempt = None
+    return TargetFile(target=target_weights, attempt=attempt, cash=cash)

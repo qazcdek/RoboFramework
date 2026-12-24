@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from roboframework.allocation import CostModel, allocate
+from roboframework.allocation import Allocation, CostModel, allocate
 from roboframework.broker import (
     AccountMode,
     AccountSnapshot,
@@ -78,6 +78,8 @@ class RunResult:
     orders: tuple[Order, ...] = ()
     message: str = ""
     dry_run: bool = False
+    account: AccountState | None = None
+    allocation: Allocation | None = None
 
 
 class _Stop(Exception):
@@ -300,7 +302,8 @@ class OrderRunner:
             raise _Stop(RunStatus.RECONCILE_STOPPED, f"{len(progress.issues)} reconcile issues")
         state = self._account_state(view, snapshot, prices, day)
         self._write("account_state", run=run_id, state=encode_state(state))
-        orders = self._orders(snapshot, target, prices, run_name, day, run_id)
+        progress.account = state
+        orders = self._orders(progress, snapshot, target, prices, run_name, day, run_id)
         decisions = self._gate.review(state, orders)
         progress.decisions = decisions
         if self._gate.is_halted():
@@ -360,6 +363,7 @@ class OrderRunner:
 
     def _orders(
         self,
+        progress: "_Progress",
         snapshot: AccountSnapshot,
         target: TargetWeights,
         prices: dict[Instrument, Decimal],
@@ -385,6 +389,7 @@ class OrderRunner:
             )
         except (TypeError, ValueError) as error:
             raise _Stop(RunStatus.ALLOCATION_ERROR, f"allocation: {error}") from None
+        progress.allocation = allocation
         self._write(
             "allocation",
             run=run_id,
@@ -468,6 +473,8 @@ class _Progress:
         self.issues: tuple[ReconcileIssue, ...] = ()
         self.decisions: tuple[RiskDecision, ...] = ()
         self.orders: list[Order] = []
+        self.account: AccountState | None = None
+        self.allocation: Allocation | None = None
 
     def result(self) -> RunResult:
         return RunResult(
@@ -477,4 +484,6 @@ class _Progress:
             decisions=self.decisions,
             orders=tuple(self.orders),
             message=self.message,
+            account=self.account,
+            allocation=self.allocation,
         )
