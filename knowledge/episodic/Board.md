@@ -10,6 +10,18 @@
 - 완료 조건: (1) EngineTrading.md에 명령, 읽는 곳, 표와 열의 대응, 중복 없음, 가리기, 실패 처리가 있다. (2) 단위 테스트는 외부 API를 부르지 않는다(가짜 HTTP). 두 번 돌려도 중복 없음, 메시지 가리기, 로그인 안 됨·네트워크 오류 처리, 토큰이 로그·예외에 없음을 시험한다. (3) `uv run pytest -q tests/unit/roboframework/trading`, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 실제 Supabase 호출은 하지 않는다(리드가 확인한다).
 - 참고: E956, E957, E953, R65, Connectors.md 9절·10절, EngineTrading.md 3절·8절·9.6, Deploy.md 13장, S43, S53.
 
+### M3-T8 → engine
+- 목표: 승인 요청 메시지가 쓸 주문 미리 보기를 시험 회차가 JSON 파일로 남기게 한다(E960, E963). 12월 28일 08:00 전에 쓴다. 지금 하는 M3-T6보다 먼저 한다.
+- 범위: engine의 쓰는 곳 안에서 EngineTrading.md 9절을 먼저 고친다. `trading run --dry-run --preview-out <파일>`이 다음 모양을 쓴다: `roboframework.order-preview` v1 JSON: `format`, `format_version`, `day`, `price_day`, `attempt`(목표 파일의 시도 번호), `equity`, `cash_before`, `cash_after`(기준가로 어림, 수수료·세금 포함), `target_cash`(목표 파일의 현금 비중), `orders`[`symbol`, `side`, `quantity`, `price`, `amount`, `held_before`, `target_weight`, `approved`(위험 관리 통과), `reasons`], `unfilled`[`symbol`, `target_weight`, `price`, `allotted`(배정 금액), `reason`(예: `below_one_share`)], `issues`. 금액·비중·수량은 문자열이고 계좌번호는 넣지 않는다. `--dry-run` 없이 쓰면 오류로 끝난다. 임시 파일에 써서 바꾸고 권한은 600이다. 지금 표준 출력은 그대로 둔다. 주문 판단과 실제 주문 경로는 바꾸지 않는다.
+- 완료 조건: (1) EngineTrading.md에 명령과 JSON 모양이 있다. (2) 테스트: 매수·매도가 섞인 날, 1주 값이 배정 금액보다 비싸 주문이 없는 종목이 `unfilled`에 남음, 현금 어림, 위험 관리가 막은 주문, 실제 회차에서 거부. (3) `uv run pytest -q tests/unit/roboframework/trading`과 `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 실제 증권사는 부르지 않는다.
+- 참고: E960, E963, S43, S49, S50, EngineTrading.md 9절.
+
+### M3-T8 → infra
+- 목표: 승인 요청 메시지를 사용자가 매매에 문제가 있는지 판단할 수 있게 고친다(E960, E963). 12월 28일 08:00 전에 쓴다.
+- 범위: infra의 쓰는 곳 안에서 Deploy.md 13절을 먼저 고치고 `services/trading.py`(필요하면 새 모듈)를 고친다. 시험 회차를 `--preview-out`으로 부르고 그 파일로 한국어 글을 만든다. 모양은 `roboframework.order-preview` v1 JSON: `format`, `format_version`, `day`, `price_day`, `attempt`(목표 파일의 시도 번호), `equity`, `cash_before`, `cash_after`(기준가로 어림, 수수료·세금 포함), `target_cash`(목표 파일의 현금 비중), `orders`[`symbol`, `side`, `quantity`, `price`, `amount`, `held_before`, `target_weight`, `approved`(위험 관리 통과), `reasons`], `unfilled`[`symbol`, `target_weight`, `price`, `allotted`(배정 금액), `reason`(예: `below_one_share`)], `issues`. 금액·비중·수량은 문자열이고 계좌번호는 넣지 않는다. 메시지는 둘이다. 먼저 전체 주문 목록(종목 이름과 코드, 매수·매도, 수량, 금액)을 보통 글로 보내고, 이어서 요약과 승인·거절 버튼을 보낸다. 요약에는 날짜와 몇 번째 승인일인지, 답할 수 있는 마지막 시각, 매수·매도 종목 수와 금액, 주문 뒤 현금(모델이 정한 현금 비중과 못 사서 남은 돈을 나눠 적음), 못 사는 종목 수·비중과 이름 몇 개, 큰 주문 다섯, 위험 한도 결과, 기준가 날짜와 모델 시도 번호, 지금은 1층 예측과 고정 규칙으로 정한 목표라는 한 줄을 넣는다. 경고는 정해진 규칙으로만 만들고 LLM은 쓰지 않는다. 종목 이름은 데이터 폴더의 마스터 파일에서 읽고 없으면 코드만 적는다. 메시지를 만들다 실패하거나 미리 보기 파일이 없으면 승인 요청을 보내지 않고 알린다(내용을 모르는 채 승인받지 않게). 의견 기록과 주문 줄이기 명령은 만들지 않는다(E961).
+- 완료 조건: (1) Deploy.md 13절에 메시지 모양과 실패 처리가 있다. (2) 테스트: 매수만 있는 첫날, 매도가 섞인 날, 못 사는 종목, 이름 없는 종목, 위험 관리가 막은 주문, 텔레그램 길이 한도를 넘는 긴 목록, 미리 보기 파일 없음. (3) `uv run pytest -q tests/unit/roboframework/services`와 `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 보고에 12-24 목표로 만든 메시지 예를 그대로 붙인다. 컨테이너를 띄우거나 텔레그램으로 보내는 것은 리드가 한다.
+- 참고: E960, E961, E963, S43, S50, Deploy.md 13절. engine이 `--preview-out`을 함께 만드는 중이므로 위 모양의 가짜 파일로 먼저 만든다.
+
 ## 공유 요약
 
 ### 실험 시간 재기(3차)
