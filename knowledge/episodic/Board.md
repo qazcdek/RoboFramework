@@ -5,10 +5,11 @@
 ## 맡긴 일
 
 ### M3-T6 → connectors
-- 목표: 투자 이력을 Supabase에 둘 표와 "본인 행만 읽고 쓰기" 행 수준 보안(RLS)을 SQL로 만든다. 사용자가 대시보드 SQL Editor에 붙여 넣어 실행할 파일이다(E947). 주문 기록은 사용자 컴퓨터(`journal.jsonl`, EngineTrading.md 3절·8절)에 먼저 적고 Supabase에 맞춘다(Architecture.md 저장소 표).
-- 범위: connectors의 쓰는 곳 안에서(리드가 `supabase/**`와 `tests/integration/test_supabase_schema.py`를 범위에 더하고 trading 코드와 EngineTrading.md, Architecture.md를 읽기에 더했다). Connectors.md에 새 절(Supabase 표와 RLS)을 먼저 쓴다. 표는 주문 기록에서 화면(M4-T5 투자 이력과 계좌 상태)이 보여 줄 것을 담는다: 적어도 계좌(사용자당 여럿, 모의/실전 구분, 계좌번호 원문은 넣지 않고 끝 몇 자리나 별칭만), 회차(날짜, 결과, 승인 여부), 주문·체결(종목, 매수/매도, 수량, 가격, 수수료·세금, 시각, 엔진 기록의 주문 ID로 중복 없이 맞추기), 하루 계좌 평가(현금, 평가액). 모든 표에 `user_id uuid not null default auth.uid() references auth.users on delete cascade`와 RLS를 건다. 정책: 로그인한 사람은 자기 행만 select·insert. update·delete 정책은 두지 않는다(쌓기만 하는 기록, 바로잡기가 필요하면 까닭을 적어 제안). 정책은 `(select auth.uid()) = user_id` 꼴로 쓰고 `user_id`에 색인을 단다. anon 역할에는 아무 권한도 주지 않는다. 파일은 `supabase/migrations/<번호>_<이름>.sql` 하나와, 사용자가 붙여 넣을 순서를 적은 `supabase/README.md`. 다시 실행해도 깨지지 않게(`if not exists`, 정책은 지우고 다시 만들기 등) 한다. 엔진에서 올리는 코드(업로드)는 이번 범위가 아니다.
-- 완료 조건: (1) Connectors.md에 표와 열, 주문 기록의 어느 값에서 오는지, RLS 정책, 바꿀 수 없는 기록인 까닭, 사용자 실행 순서가 있다. (2) `tests/integration/test_supabase_schema.py`: 로컬 Docker의 `postgres:17-alpine`(이미 있음)에 Supabase의 `auth` 스키마 흉내(`auth.users`, `auth.uid()`가 `request.jwt.claims`의 sub를 읽음, `authenticated`·`anon` 역할)를 만들고 마이그레이션을 두 번 적용한 뒤, 사용자 A가 쓴 행을 B와 anon이 못 읽고, B가 A의 `user_id`로 쓰지 못하고, update·delete가 막히는 것을 시험한다. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다(다른 통합 테스트와 같은 방식). (3) `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest -q tests/integration/test_supabase_schema.py`, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 실제 Supabase는 부르지 않는다.
-- 참고: E947, R64, Architecture.md 저장소 표, EngineTrading.md 3절·8절·9.6, Connectors.md 9절, S43(키 값을 내지 않음, 실전 계좌번호를 남기지 않음).
+- 목표: 사용자가 붙여 넣기 전에 투자 이력 마이그레이션에 평가 권고 둘을 넣는다(E951, E952).
+- 범위: 아직 실제 Supabase에 적용하지 않았으므로 같은 파일 `supabase/migrations/20261225000000_trading_history.sql`을 고친다. (1) 계좌 `alias`에 숫자 6자리 이상이 이어지면 막는 제약(예: `check (alias !~ '[0-9]{6,}')`)을 더해 계좌번호 원문이 들어가지 않게 한다(S43). 회차 `message`처럼 자유 글인 열도 같은 위험이 있는지 보고, 막을지 판단해 적는다. (2) 주문의 회차 외래 키를 `(run_id, account_id, user_id)`로 맞춰 다른 계좌의 회차에 붙지 않게 한다(필요하면 회차 표에 `unique (id, account_id, user_id)`). Connectors.md 10절과 시험을 맞춘다.
+- 완료 조건: (1) 시험에 긴 숫자 별칭 거부, 다른 계좌 회차에 붙는 주문 거부가 더해진다. (2) `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest -q tests/integration/test_supabase_schema.py`, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (3) 실제 Supabase는 부르지 않는다.
+- 평가: 간단
+- 참고: E951, E952, S43, R65.
 
 ## 공유 요약
 

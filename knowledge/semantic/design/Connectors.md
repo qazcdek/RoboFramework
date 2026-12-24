@@ -31,6 +31,9 @@ src/roboframework/
 ├── accounts/
 │   ├── __init__.py
 │   └── supabase.py        # Supabase 회원 계정의 가입·로그인·세션(SupabaseAuth)
+supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10절)
+├── README.md              # 사용자가 실행하는 순서
+└── migrations/            # 투자 이력 표와 행 수준 보안
 └── marketdata/
     ├── __init__.py
     ├── source.py          # MarketDataSource
@@ -979,6 +982,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다. |
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다. |
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다. |
+| [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
 | [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 429 다시 보내기, 실패 종류, 시험 명령. 가짜 HTTP만 쓴다. |
 
 ## 8. 텔레그램 봇
@@ -1172,3 +1176,112 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 - 이메일 확인(Confirm email)을 켤지 정한다. 켜면 가입 뒤 메일의 링크를 눌러야 로그인할 수 있다. 기본 메일 발송은 시간당 몇 통으로 제한되므로 실제 서비스 전에는 SMTP를 붙인다(대시보드의 안내).
 - 확인 메일의 링크가 돌아올 주소(Site URL, Redirect URLs)를 화면(M4)의 주소로 정한다.
 - `SUPABASE_URL`을 `.env`에, `SUPABASE_PUBLISHABLE_KEY`를 키 저장소에 넣는다. 비밀 키(서비스 역할 키)는 넣지 않는다.
+
+## 10. Supabase 표와 행 수준 보안
+
+투자 이력을 Supabase(PostgreSQL)에 둘 표와 "본인 행만 읽고 쓰기" 행 수준 보안(RLS)이다. 화면(M4-T5 투자 이력과 계좌 상태)이 이 표를 읽는다. 주문 기록은 사용자 컴퓨터의 [주문 기록](EngineTrading.md#3-주문-기록)(`journal.jsonl`)에 먼저 적고 Supabase에 맞춘다([시스템 구조의 데이터 저장](../Architecture.md#4-데이터-저장)). 연결이 끊겨도 기록이 남게 하기 위해서다. 엔진에서 표에 올리는 코드는 아직 없다(나중 일). 로그인은 [9. 회원 계정](#9-회원-계정)이 한다.
+
+### 10.1 파일과 실행 순서
+
+- [supabase/migrations/20261225000000_trading_history.sql](../../../supabase/migrations/20261225000000_trading_history.sql): 표, 색인, 권한, 정책을 만드는 SQL 하나. 한 트랜잭션(`begin`…`commit`)이라 중간에 실패하면 아무것도 바뀌지 않는다.
+- [supabase/README.md](../../../supabase/README.md): 사용자가 대시보드의 SQL Editor에 붙여 넣어 실행하는 순서와 확인 방법.
+- 다시 실행해도 깨지지 않는다. 표와 색인은 `if not exists`로 만들고, 권한은 거둔 뒤 다시 주고, 정책은 `drop policy if exists` 뒤 다시 만든다. 이미 있는 표의 열을 바꾸는 일은 이 파일이 하지 않는다. 표를 바꿀 때는 번호가 더 큰 새 파일을 더한다.
+- 파일 이름은 Supabase CLI의 마이그레이션 이름(`<UTC 시각>_<이름>.sql`)을 따른다. 나중에 CLI로 옮겨도 그대로 쓸 수 있게 하기 위해서다.
+
+### 10.2 표와 열
+
+모든 표에 `user_id uuid not null default auth.uid() references auth.users on delete cascade`가 있다. 올리는 쪽은 `user_id`를 보내지 않고 기본값(로그인한 사람)에 맡긴다. 회원을 지우면 그 회원의 행이 모두 지워진다. 기본 키는 `id uuid`(`gen_random_uuid()`), 행을 쓴 시각은 `created_at`(`now()`)이다. 금액·수량은 `numeric`이다(엔진의 `Decimal`을 문자열로 보내 반올림 없이 담는다).
+
+아래 표가 다른 표를 가리킬 때는 `(account_id, user_id)`처럼 `user_id`를 함께 묶은 외래 키를 쓴다. 외래 키 검사는 RLS를 거치지 않으므로, 이렇게 해야 다른 사람의 계좌·회차·주문에 자기 행을 붙이지 못한다.
+
+**`trading_accounts`**: 증권사 계좌 하나. 사용자당 여럿.
+
+| 열 | 타입 | 규칙 | 오는 곳 |
+| --- | --- | --- | --- |
+| `broker` | `text` | 영문 소문자·숫자·`_` 20자 이하, 기본 `kis` | 증권사 구현 |
+| `mode` | `text` | `paper`, `live` | 계좌 조회의 `mode`([주문 기록 3.2](EngineTrading.md#32-줄-형식)) |
+| `alias` | `text` | 1~40자, 사용자 안에서 겹치지 않음 | 사용자가 정한 이름 |
+| `account_suffix` | `text` | 숫자 2~4자리 또는 비움 | 계좌번호의 끝 몇 자리. 계좌번호 원문은 넣지 않는다(S43). 실전 계좌는 비워 두기를 권한다. |
+
+**`trading_runs`**: 하루 주문 한 회([6절](EngineTrading.md#6-하루-주문-한-회)). `(account_id, run_id)`가 겹치지 않는다.
+
+| 열 | 타입 | 규칙 | 오는 곳 |
+| --- | --- | --- | --- |
+| `account_id` | `uuid` | 같은 사용자의 계좌 | |
+| `run_id` | `text` | 1~80자 | `run_started`의 `run`(예: `2026-12-24-daily`) |
+| `day` | `date` | | `run_started`의 `day` |
+| `status` | `text` | `RunStatus`의 값 14가지 | `run_finished`의 `status`, [회차 결과 파일](EngineTrading.md#96-회차-결과-파일)의 `status` |
+| `dry_run` | `boolean` | | 결과 파일의 `dry_run` |
+| `approval` | `text` | `not_required`, `approved`, `rejected`, `expired` | 매매 서비스의 텔레그램 확인 요청 결과([8.3](#83-받기)). 확인이 필요 없던 날은 `not_required` |
+| `placed_count` | `integer` | 0 이상 | `run_finished`의 `placed` |
+| `message` | `text` | 2,000자 이하 | 결과 파일의 `message` |
+| `started_at`, `finished_at` | `timestamptz` | 비어도 됨 | `run_started`, `run_finished`의 `at` |
+
+**`trading_orders`**: 낸 주문 하나. `(account_id, client_order_id)`가 겹치지 않아 같은 주문을 두 번 올려도 한 행이다.
+
+| 열 | 타입 | 규칙 | 오는 곳 |
+| --- | --- | --- | --- |
+| `account_id`, `run_id` | `uuid` | 같은 사용자의 계좌·회차(`run_id`는 비어도 됨) | |
+| `client_order_id` | `text` | 1~80자 | `submitting`의 `request.client_order_id` |
+| `broker_order_id` | `text` | 비어도 됨 | `placed`의 `order.order_id` |
+| `market`, `symbol`, `asset_class` | `text` | `KR`·`US`, 1~40자, `stock`·`etf`·`option`·`future` | `request.instrument` |
+| `side` | `text` | `buy`, `sell` | `request.side` |
+| `quantity` | `numeric` | 0보다 큼 | `request.quantity` |
+| `order_type`, `limit_price` | `text`, `numeric` | `market`·`limit`. 지정가일 때만 가격이 있다 | `request.order_type`, `request.limit_price` |
+| `order_value` | `numeric` | 0 이상, 비어도 됨 | `submitting`의 `value` |
+| `submitted_status` | `text` | `OrderStatus`의 값 또는 비움 | `placed`의 `order.status`. 비어 있으면 증권사가 받았다는 기록이 없는 주문(`place_failed`, 결과 모름)이다. |
+| `submitted_at` | `timestamptz` | | `submitting`의 `at` |
+
+주문의 상태는 바뀌지만 행은 고치지 않는다. 낼 때의 상태만 담고, 그 뒤의 진행은 체결 행으로 쌓는다.
+
+**`trading_fills`**: 체결 하나. 주문 하나에 여럿. `(account_id, fill_key)`가 겹치지 않는다.
+
+| 열 | 타입 | 규칙 | 오는 곳 |
+| --- | --- | --- | --- |
+| `account_id`, `order_id` | `uuid` | 같은 사용자의 계좌·주문 | |
+| `fill_key` | `text` | 1~80자 | 증권사의 체결 번호(없으면 `<증권사 주문 번호>-<순번>`) |
+| `quantity`, `price` | `numeric` | 0보다 큼 | 체결 수량과 가격 |
+| `fee`, `tax` | `numeric` | 0 이상, 기본 0 | 수수료와 세금 |
+| `filled_at` | `timestamptz` | | 체결 시각 |
+
+엔진의 주문 기록에는 아직 체결가·수수료·세금이 없다. 이 표를 채우려면 증권사의 체결 조회를 기록하는 일이 먼저 있어야 한다(올리는 코드와 함께 정한다).
+
+**`account_valuations`**: 계좌의 하루 평가. `(account_id, day)`가 겹치지 않는다.
+
+| 열 | 타입 | 규칙 | 오는 곳 |
+| --- | --- | --- | --- |
+| `account_id` | `uuid` | 같은 사용자의 계좌 | |
+| `day` | `date` | | 회차의 날짜 |
+| `cash` | `numeric` | 음수 가능(미수) | 회차 뒤 계좌 조회(`snapshot`, `phase: after`)의 원화 예수금 |
+| `holdings_value` | `numeric` | 0 이상 | 같은 조회의 보유 평가액([평가액 5.1](EngineTrading.md#51-기준-평가액과-하루-시작-평가액)의 셈) |
+| `equity` | `numeric` | 만든 열(`cash + holdings_value`) | |
+| `taken_at` | `timestamptz` | | 계좌 조회의 `taken_at` |
+
+### 10.3 행 수준 보안
+
+- 다섯 표 모두 RLS를 켠다. 정책은 표마다 둘이다.
+  - `<표>_select_own`: `authenticated`의 `select`, `using ((select auth.uid()) = user_id)`.
+  - `<표>_insert_own`: `authenticated`의 `insert`, `with check ((select auth.uid()) = user_id)`.
+- `auth.uid()`를 `(select …)`로 감싸 행마다 다시 부르지 않고 한 번만 부르게 한다. Supabase의 [RLS 안내](https://supabase.com/docs/guides/database/postgres/row-level-security)("Call functions with `select`", "Add indexes")를 따른 것이고, 같은 까닭으로 표마다 `user_id`에 색인을 단다.
+- 권한: 표마다 `anon`, `authenticated`, `PUBLIC`의 권한을 모두 거둔 뒤 `authenticated`에만 `select`, `insert`를 준다. Supabase는 `public`의 새 표에 `anon`, `authenticated`, `service_role`의 권한을 모두 열어 두므로(같은 안내) 이렇게 거둬야 `anon`이 표에 아무것도 하지 못한다. 정책과 권한을 겹쳐 두어 한쪽이 잘못되어도 다른 쪽이 막는다.
+- 로그인하지 않은 요청(공개 키만, `anon`)은 표를 읽지도 쓰지도 못한다. 로그인했는데 `sub`가 없으면 `auth.uid()`가 비어 아무 행도 보이지 않고 `user_id`가 비어 쓸 수 없다.
+- 서비스 역할 키는 RLS를 건너뛰므로 엔진과 화면 어디에도 두지 않는다([9.1](#91-만들기)). 표 주인(대시보드의 `postgres`)은 RLS를 건너뛰며, 바로잡기는 그 자리에서만 한다(10.4).
+
+### 10.4 바꿀 수 없는 기록
+
+- `update`와 `delete` 정책도 권한도 두지 않는다. 그래서 로그인한 주인도 행을 고치거나 지우지 못한다(`truncate`도 막힌다).
+- 까닭: 사용자 컴퓨터의 주문 기록이 덧붙이기만 하므로([3.1](EngineTrading.md#31-위치와-잠금)) 그 사본도 같은 성질이어야 한다. 열쇠를 잃거나 화면 코드가 잘못되어도 지난 기록이 바뀌지 않는다. 같은 기록을 다시 올리면 겹치지 않는 열(`client_order_id` 등)에 걸리므로, 올리는 쪽은 `on conflict do nothing`으로 넘긴다.
+- 바로잡기가 필요하면(잘못 올린 계좌 별칭 등) 지금은 대시보드에서 표 주인으로 한다. 자주 필요해지면 행을 고치지 않고 "바로잡음" 행을 더하는 표를 따로 제안한다.
+- 계좌를 지우는 길은 회원 삭제(연쇄 삭제)뿐이다.
+
+### 10.5 사용자 실행 순서
+
+[supabase/README.md](../../../supabase/README.md)에 적는다. 요약: 대시보드 → SQL Editor → 새 질의에 마이그레이션 파일을 통째로 붙여 넣고 Run → Table Editor에서 다섯 표에 "RLS enabled"가 붙었는지 본다. 실제 Supabase에서 돌려 보지는 않았다.
+
+### 10.6 검증
+
+[test_supabase_schema](../../../tests/integration/test_supabase_schema.py)가 로컬 Docker의 `postgres:17-alpine`에서 확인한다. 실제 Supabase는 부르지 않는다. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다.
+
+- Supabase의 `auth` 스키마를 흉내 낸다: `auth.users(id)`, `request.jwt.claims`의 `sub`를 읽는 `auth.uid()`, `anon`·`authenticated` 역할, 그리고 Supabase처럼 `public`의 새 표에 두 역할의 권한을 모두 여는 기본 권한.
+- 마이그레이션을 두 번 적용한 뒤: 사용자 A가 표마다 한 행씩 쓰고 읽는다. B와 `anon`은 A의 행을 읽지 못한다. B는 A의 `user_id`로 쓰지 못하고, 자기 `user_id`로 A의 계좌·주문에 행을 붙이지도 못한다. update·delete·truncate는 A에게도 막힌다. 같은 엔진 ID는 한 번만 쌓인다. 정책 식이 `(select auth.uid()) = user_id`이고 `user_id` 색인과 권한이 맞다. 회원을 지우면 행이 지워진다.
+- [Database](../../../tests/integration/test_supabase_schema.py#Database)와 [PostgresError](../../../tests/integration/test_supabase_schema.py#PostgresError)는 이 테스트가 `docker exec psql`로 SQL을 보내는 도구다. 새 Python 의존성을 더하지 않기 위해서다.
