@@ -38,6 +38,7 @@ class ServiceRole(StrEnum):
     TARGETS = "targets"
     TRADING = "trading"
     TELEGRAM = "telegram"
+    REALTIME = "realtime"
 
 
 @dataclass(frozen=True)

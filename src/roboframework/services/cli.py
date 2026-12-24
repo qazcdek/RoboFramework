@@ -112,6 +112,8 @@ def _run(role: ServiceRole, environ: Mapping[str, str], stop: threading.Event | 
         return _run_trading(settings, environ, stop)
     if role is ServiceRole.TELEGRAM:
         return _run_telegram(settings, environ, stop)
+    if role is ServiceRole.REALTIME:
+        return _run_realtime(settings, environ, stop)
     return run_service(role, settings, stop)
 
 
@@ -260,6 +262,62 @@ def _run_telegram(
     except TelegramInUseError as error:
         _logger.error("%s", error)
         return EXIT_DATA_FOLDER_IN_USE
+
+
+def _run_realtime(
+    settings: ServiceSettings, environ: Mapping[str, str], stop: threading.Event
+) -> int:
+    from roboframework.services.realtime import (
+        RealtimeInUseError,
+        RealtimeLock,
+        RealtimeLoop,
+        RealtimeServiceSettings,
+        check_keys,
+    )
+
+    try:
+        realtime = RealtimeServiceSettings.from_env(environ)
+        lookup = _lookup(environ)
+        check_keys(realtime, lookup)
+        with RealtimeLock(realtime.data_dir):
+            loop = RealtimeLoop(
+                realtime,
+                _realtime_sessions(realtime.environments, lookup),
+                _realtime_collector(realtime.data_dir),
+                stop,
+                clock=_utc_now,
+            )
+            names = ", ".join(environment.value for environment in realtime.environments)
+            _logger.info("data folder %s, realtime sessions %s", realtime.data_dir, names)
+            return run_service(ServiceRole.REALTIME, settings, stop, work=loop.run)
+    except (ValueError, OSError) as error:
+        _logger.error("invalid settings: %s", error)
+        return EXIT_BAD_SETTINGS
+    except RealtimeInUseError as error:
+        _logger.error("%s", error)
+        return EXIT_DATA_FOLDER_IN_USE
+
+
+def _realtime_sessions(environments: Sequence[object], lookup: Callable[[str], str]) -> Callable[[], object]:
+    def make() -> object:
+        from roboframework.collector.realtime import RealtimeSessions
+        from roboframework.marketdata.kis_realtime import KisRealtimeClient
+
+        def client(**options: object) -> object:
+            return KisRealtimeClient.from_env(lookup=lookup, **options)  # type: ignore[arg-type]
+
+        return RealtimeSessions(environments=environments, make_client=client)  # type: ignore[arg-type]
+
+    return make
+
+
+def _realtime_collector(data_dir: object) -> Callable[..., object]:
+    def make(sessions: object, clock: Callable[[], datetime], sleep: Callable[[float], None]) -> object:
+        from roboframework.collector.realtime import RealtimeQuoteCollector
+
+        return RealtimeQuoteCollector(sessions=sessions, data_dir=data_dir, clock=clock, sleep=sleep)  # type: ignore[arg-type]
+
+    return make
 
 
 def _lookup(environ: Mapping[str, str]) -> Callable[[str], str]:

@@ -27,6 +27,8 @@ EXPERIMENTS_FILE = DEPLOY / "compose.experiments.yaml"
 HOMEWORK_FILE = DEPLOY / "compose.homework.yaml"
 TRADING_FILE = DEPLOY / "compose.trading.yaml"
 TRADING_SECRETS_FILE = DEPLOY / "compose.trading.secrets.yaml"
+REALTIME_FILE = DEPLOY / "compose.realtime.yaml"
+REALTIME_SECRETS_FILE = DEPLOY / "compose.realtime.secrets.yaml"
 SERVICES = ("training", "inference")
 NON_ROOT_USER = "10001:10001"
 HEARTBEAT_INTERVAL = "1"
@@ -316,6 +318,46 @@ def test_homework_config_writes_only_the_records(tmp_path: Path) -> None:
     assert not any("KIS" in name for name in service["environment"])
     assert service["environment"]["ROBOFRAMEWORK_HOMEWORK_DIR"] == "/homework"
 
+
+
+def test_realtime_config_writes_only_the_data_folder_with_its_own_keys(tmp_path: Path) -> None:
+    """15.6절: 실시간 호가는 수집 이미지로 GPU 없이 돌고, 데이터와 텔레그램 폴더만 쓰며 목표·계좌·휴장일은 읽기 전용이고
+    위험 관리 폴더가 없다. 덧붙임 구성은 실시간용 저장 파일을 읽기 전용으로 붙인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {k: v for k, v in _folders(tmp_path).items() if not k.startswith("KIS_")}
+    for name in ("targets", "trading", "telegram"):
+        (tmp_path / name).mkdir()
+        env[f"ROBOFRAMEWORK_{name.upper()}_DIR"] = str(tmp_path / name)
+    (tmp_path / "holidays.json").write_text("{}")
+    env["ROBOFRAMEWORK_MARKET_HOLIDAYS"] = str(tmp_path / "holidays.json")
+    env |= {"HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""}
+    env["ROBOFRAMEWORK_COLLECTION_USER"] = _host_user()
+
+    service = compose_config(REALTIME_FILE, env)["realtime"]
+    assert service["image"] == TEST_IMAGES["ROBOFRAMEWORK_COLLECTION_IMAGE"]
+    assert service["command"] == ["run", "realtime"]
+    assert service["user"] == _host_user() and service["read_only"] is True
+    assert service["restart"] == "unless-stopped" and "deploy" not in service
+    assert service["environment"]["ROBOFRAMEWORK_REALTIME_SESSIONS"] == "live,paper"
+    assert service["environment"]["ROBOFRAMEWORK_DATA_DIR"] == "/data"
+    assert SECRET_PATHS.items() <= service["environment"].items()
+    assert not any("RISK" in name or "TELEGRAM_BOT" in name for name in service["environment"])
+    assert _volumes(service) == {
+        "/data": (env["ROBOFRAMEWORK_DATA_DIR"], False),
+        "/market_holidays.json": (env["ROBOFRAMEWORK_MARKET_HOLIDAYS"], True),
+        "/targets": (env["ROBOFRAMEWORK_TARGETS_DIR"], True),
+        "/trading": (env["ROBOFRAMEWORK_TRADING_DIR"], True),
+        "/telegram": (env["ROBOFRAMEWORK_TELEGRAM_DIR"], False),
+    }
+
+    volumes = _volumes(compose_config(REALTIME_FILE, env, REALTIME_SECRETS_FILE)["realtime"])
+    assert volumes[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_KEY_FILE"]] == (str(tmp_path / "home/.config/roboframework/secrets.key"), True)
+    assert volumes[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]] == (
+        str(tmp_path / "home/.local/share/roboframework/secrets-realtime.json"),
+        True,
+    )
 
 def test_collection_image_runs_without_gpu_or_training_libraries(tmp_path: Path) -> None:
     """수집 이미지는 GPU 없이 뜨고 상태를 보이며, PyTorch와 XGBoost가 없다. 서버는 부르지 않는다.

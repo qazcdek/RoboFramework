@@ -27,6 +27,14 @@ from roboframework.storage.daily_bars import (
     RawDailyBarStore,
     check_adjusted_days,
 )
+from roboframework.storage.disclosures import (
+    CorpCodeRow,
+    CorpCodeStore,
+    DisclosureDay,
+    DisclosureDayLog,
+    DisclosureRow,
+    DisclosureStore,
+)
 from roboframework.storage.etf_components import (
     EtfComponentStore,
     EtfHolding,
@@ -67,6 +75,12 @@ from roboframework.storage.theme_taxonomy import (
 )
 
 __all__ = [
+    "CorpCodeRow",
+    "CorpCodeStore",
+    "DisclosureDay",
+    "DisclosureDayLog",
+    "DisclosureRow",
+    "DisclosureStore",
     "BookSnapshot",
     "IndexValue",
     "RealtimeDayLog",

@@ -386,12 +386,17 @@ class RealtimeQuoteCollector:
         holdings: Iterable[str] = (),
         targets: Iterable[str] = (),
         live_reserved: int = 0,
+        end_at: time = _DISCONNECT_AT,
     ) -> RealtimeDayRecord:
-        """그날 8:30부터 15:40까지 받아 쌓고 그날 기록을 돌려준다."""
+        """그날 8:30부터 end_at(기본 15:40)까지 받아 쌓고 그날 기록을 돌려준다."""
+        if not isinstance(end_at, time):
+            raise TypeError(f"end_at must be time, got {type(end_at).__name__}")
+        if end_at.tzinfo is not None or end_at <= _CONNECT_AT:
+            raise ValueError(f"end_at must be a local time after {_CONNECT_AT}, got {end_at}")
         now = self._now()
         day = now.date()
         connect_at = datetime.combine(day, _CONNECT_AT, _MARKET.timezone)
-        disconnect_at = datetime.combine(day, _DISCONNECT_AT, _MARKET.timezone)
+        disconnect_at = datetime.combine(day, end_at, _MARKET.timezone)
         earlier = self._log.read(_MARKET, day)
         if now >= disconnect_at:
             return earlier if earlier is not None else RealtimeDayRecord(day=day)

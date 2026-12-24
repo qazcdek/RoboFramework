@@ -374,6 +374,18 @@ def test_collector_after_1540_does_nothing(setup: Setup) -> None:
     assert setup.clients[LIVE].calls == []
 
 
+def test_collector_takes_a_later_end_time(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#136-수집기"""
+    setup.clock.now = at(15, 41)
+    setup.clients[LIVE].step = setup.clients[PAPER].step = timedelta(minutes=10)
+    record = setup.collector.collect_day(end_at=time(16, 40))
+    assert setup.clock.now >= at(16, 40)
+    assert record.finished_at is not None and record.finished_at >= at(16, 40)
+    for bad, error in ((time(8, 0), ValueError), ("16:40", TypeError)):
+        with pytest.raises(error):
+            setup.collector.collect_day(end_at=bad)  # type: ignore[arg-type]
+
+
 def test_restarted_collector_continues_the_day(setup: Setup) -> None:
     """@doc: knowledge/semantic/design/Data.md#136-수집기"""
     log = RealtimeDayLog(setup.root)

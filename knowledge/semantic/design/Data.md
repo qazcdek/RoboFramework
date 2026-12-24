@@ -1,6 +1,6 @@
 # 시세 저장과 수집 설계
 
-이 문서는 국내 1분봉과 일봉을 사용자 컴퓨터의 Parquet 파일로 저장하고 읽는 저장소 `roboframework.storage`와, 시장 데이터 공급원에서 1분봉과 일봉을 받아 쌓는 수집기 `roboframework.collector`의 상세 설계다. 한국투자증권의 테마·업종 파일을 날마다 원본 그대로 쌓는 일도 다룬다([11절](#11-테마업종-원본)). 국내 상장 ETF가 담은 종목을 날마다 쌓고, 테마 분류표와 함께 테마별 종목을 계산하는 일도 다룬다([12절](#12-etf-구성과-테마-분류표)). 매일 정해진 때 돌리는 서비스, 명령줄 도구는 다루지 않는다. 봉과 종목 타입, 시장 데이터 공급원은 [외부 연결 설계](Connectors.md#6-시장-데이터-연결)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
+이 문서는 국내 1분봉과 일봉을 사용자 컴퓨터의 Parquet 파일로 저장하고 읽는 저장소 `roboframework.storage`와, 시장 데이터 공급원에서 1분봉과 일봉을 받아 쌓는 수집기 `roboframework.collector`의 상세 설계다. 한국투자증권의 테마·업종 파일을 날마다 원본 그대로 쌓는 일도 다룬다([11절](#11-테마업종-원본)). 국내 상장 ETF가 담은 종목을 날마다 쌓고, 테마 분류표와 함께 테마별 종목을 계산하는 일도 다룬다([12절](#12-etf-구성과-테마-분류표)). 장중 실시간 호가·체결([13절](#13-실시간-호가체결지수))과 DART 공시 목록([14절](#14-dart-공시-목록))을 쌓는 일도 다룬다. 매일 정해진 때 돌리는 서비스, 명령줄 도구는 다루지 않는다. 봉과 종목 타입, 시장 데이터 공급원은 [외부 연결 설계](Connectors.md#6-시장-데이터-연결)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
 ## 1. 원칙
 
@@ -24,6 +24,7 @@ src/roboframework/
 │   ├── master_files.py    # 테마·업종 원본 저장소
 │   ├── etf_components.py  # ETF 구성 저장소
 │   ├── realtime.py        # 실시간 호가·체결·지수 저장소와 그날 기록
+│   ├── disclosures.py     # DART 공시 목록·고유번호 목록 저장소와 날짜별 받은 기록
 │   ├── theme_taxonomy.py  # 테마 분류표 읽기와 검사
 │   ├── theme_membership.py # 테마별 종목과 겹치는 정도 계산
 │   ├── theme_data/        # 테마 분류표(CSV)
@@ -36,6 +37,7 @@ src/roboframework/
     ├── daily_bars.py      # 일봉, 증권그룹, 지수 종가 수집기
     ├── master_files.py    # 테마·업종 원본 수집기
     ├── realtime.py        # 실시간 세션 나눠 쓰기, 종목 고르기, 장중 수집기
+    ├── disclosures.py     # DART 공시 목록 수집기
     └── etf_components.py  # ETF 구성 수집기
 ```
 
@@ -52,6 +54,7 @@ src/roboframework/
 | 원주가 일봉 | `marketdata/daily_raw/<시장>/<연도>.parquet` |
 | 원주가의 임시 날 | `marketdata/daily_raw/<시장>/provisional.json` |
 | 실시간 호가·체결·지수 | [13.1](#131-폴더와-파일) |
+| DART 공시 목록과 고유번호 목록 | [14.1](#141-폴더와-파일) |
 | 임시 원주가와 확정 원주가의 차이 | `marketdata/daily_raw_diff/<시장>/<연도>/<YYYY-MM-DD>.json` |
 | 수정주가 일봉 | `marketdata/daily_adjusted/<시장>/<연도>.parquet` |
 | 수정주가 쓰기 상태 | `marketdata/daily_adjusted/<시장>/state.json` |
@@ -593,6 +596,8 @@ src/roboframework/
 | [test_theme_membership](../../../tests/unit/roboframework/storage/test_theme_membership.py) | 12.6~12.8절: 비율과 평균 비중, 비중을 쓸 수 있는지, 그 시각까지 받은 것만 쓰기, 실패와 안 온 목록, 지금의 분류를 과거에 쓰기, 겹치는 정도 |
 | [test_realtime](../../../tests/unit/roboframework/storage/test_realtime.py) | 13.1~13.3절: 조각 쓰기와 합치기, 합치다 멈춘 뒤 다시 합치기, 합치지 않은 조각까지 읽기, 저장할 수 없는 값, 깨진 파일, 그날 기록 |
 | [test_realtime_collector](../../../tests/unit/roboframework/collector/test_realtime_collector.py) | 13.4~13.6절: 등록 나눠 쓰기와 한도, 끊김과 빈 구간, 종목 고르기와 거래대금 순위, 장 시작 전 기다리기와 15:40 끊기, 간격마다 쓰기, 다시 뜬 실행 |
+| [test_disclosures](../../../tests/unit/roboframework/storage/test_disclosures.py) | 14.2~14.3절: 쓰고 읽기, 같은 접수번호는 한 번만(처음 받은 행을 둠), 접수일별 파일, `available_at`과 종목으로 거르기, 깨진 파일, 날짜별 받은 기록, 고유번호 목록의 받은 날별 저장 |
+| [test_disclosure_collector](../../../tests/unit/roboframework/collector/test_disclosure_collector.py) | 14.5~14.6절: 첫 실행의 시작일, 빈 날 기록, 이어 받기, 다시 받아도 중복 없음, 90일 이하로 나누기, 한도에서 멈추고 다음 날 이어 받기, 인증 오류, 건수가 바뀌는 구간, 일시 오류, 고유번호 목록의 간격, 호출 수 기록 |
 | [test_etf_collector](../../../tests/unit/roboframework/collector/test_etf_collector.py) | 12.3절: 하루 한 번 모두 받기, 이어 받기, 이상한 응답과 서버 오류 하나, 형식 변경, 자정, 깨진 기록, 줄어든 목록 |
 
 ## 11. 테마·업종 원본
@@ -1035,7 +1040,10 @@ marketdata/master_file/KR/2026/2026-12-17/
 
 [RealtimeQuoteCollector](../../../src/roboframework/collector/realtime.py#RealtimeQuoteCollector)`(*, sessions: RealtimeSessions, data_dir, clock=None, sleep=None, flush_every=timedelta(seconds=60), owner="quotes")`.
 
-`collect_day(*, holdings: Iterable[str] = (), targets: Iterable[str] = (), live_reserved: int = 0) -> RealtimeDayRecord`:
+`collect_day(*, holdings: Iterable[str] = (), targets: Iterable[str] = (), live_reserved: int = 0, end_at: time = time(15, 40)) -> RealtimeDayRecord`:
+
+- `end_at`은 그날 끊는 시각(서울, 시간대 없는 `time`)이다. 기본은 15시 40분이고, 장이 늦게 끝나는 날(수능일 등)에 수집 서비스가 넘긴다. `time`이 아니면 `TypeError`, 시간대가 있거나 8시 30분보다 이르면(같아도) `ValueError`다. 아래의 15시 40분은 모두 `end_at`이다.
+
 
 1. 지금(서울)이 그날 8시 30분 전이면 그때까지 기다린다. 동시호가가 8시 30분에 시작하기 때문이다. 15시 40분 뒤면 아무것도 하지 않고 그날 기록(있으면)을 돌려준다.
 2. 13.5로 고르고 `assign`한다. 그날 기록에 고른 목록과 이유, `started_at`을 먼저 쓴다.
@@ -1056,4 +1064,118 @@ marketdata/master_file/KR/2026/2026-12-17/
 
 ### 13.8 수집 서비스
 
-단계 이름 `realtime_quotes`로, 평일 장 시작 전(8시 30분 전)에 `RealtimeSessions`를 만들고 `RealtimeQuoteCollector.collect_day(holdings=…, targets=…)`를 부르게 한다. 보유 종목은 모의 계좌의 잔고에서, 목표 종목은 그날 목표 파일에서 서비스가 넘긴다. 휴장일에는 등록해도 아무것도 오지 않으므로 빈 하루 파일이 생기지 않는다(받은 것이 없으면 조각을 쓰지 않는다). 서비스 쪽 일은 [배포 설계](Deploy.md)가 정한다.
+단계 이름 `realtime_quotes`로, 평일 장 시작 전(8시 30분 전)에 `RealtimeSessions`를 만들고 `RealtimeQuoteCollector.collect_day(holdings=…, targets=…)`를 부르게 한다. 보유 종목은 모의 계좌의 잔고에서, 목표 종목은 그날 목표 파일에서 서비스가 넘긴다. 장이 늦게 끝나는 날에는 그날의 끝 시각(장 마감 + 10분)을 `end_at`으로 넘긴다. 휴장일에는 등록해도 아무것도 오지 않으므로 빈 하루 파일이 생기지 않는다(받은 것이 없으면 조각을 쓰지 않는다). 서비스 쪽 일은 [배포 설계](Deploy.md)가 정한다.
+
+## 14. DART 공시 목록
+
+종목 분석 모델(M10)이 쓸 글 자료를 미래 정보 없이 지금부터 쌓으려고(E910, E916, S52), 금융감독원 DART의 공시 목록을 날마다 받아 쌓는다. 연결은 [외부 연결 설계 6.5](Connectors.md#65-dart-공시-목록)의 `DartDisclosureSource`를 부르기만 한다. 공시 원문(`document.xml`)은 받지 않는다. 행마다 접수번호가 있어 나중에 원문을 붙일 수 있다. 언제 돌릴지는 수집 서비스가 정한다(14.6).
+
+### 14.1 폴더와 파일
+
+| 파일 | 경로(데이터 폴더 기준) |
+| --- | --- |
+| 공시 목록 | `marketdata/disclosure/<시장>/<연도>/<YYYY-MM-DD>.parquet` |
+| 날짜별 받은 기록 | `marketdata/disclosure_log/<시장>/days.json` |
+| 고유번호 목록 | `marketdata/dart_corp_code/<시장>/<연도>/<YYYY-MM-DD>.parquet` |
+| DART 호출 수 | `marketdata/api_calls/<시장>/dart.json`([CallCountLog](../../../src/roboframework/storage/collection_state.py#CallCountLog)) |
+
+- 공시 목록의 날짜는 **접수일**(`rcept_dt`)이다. 하루 파일 하나에 그날 접수된 모든 회사(상장·비상장, 법인구분 넷)의 공시가 들어 있다. 하루 약 700건이라(Connectors 6.5.7) 종목·회사마다 나누지 않는다.
+- 고유번호 목록의 날짜는 **받은 날**(한국 날짜)이다. 목록에는 상장폐지된 회사도 종목코드를 가진 채 남아 있으므로(Connectors 6.5.3), 이것을 "그날 상장된 종목 목록"으로 쓰지 않는다. 고유번호와 종목코드를 잇거나 회사 이름을 찾는 데만 쓴다.
+- `<시장>`은 `KR`이다. DART는 국내 공시만 있다.
+
+### 14.2 열
+
+공시 목록(파일의 행 하나가 공시 하나, 접수번호 차례):
+
+| 열 | 타입 | 빈 값 | 뜻 |
+| --- | --- | --- | --- |
+| `receipt_no` | string | 없음 | 접수번호 14자리. 키다. |
+| `corp_code` | string | 없음 | 회사 고유번호 8자리 |
+| `stock_code` | string | 있음 | 종목코드 6자리. 비상장이면 빈 값 |
+| `corp_name` | string | 없음 | 회사명 |
+| `report_name` | string | 없음 | 보고서명. `[기재정정]` 같은 머리말을 그대로 둔다. |
+| `filer_name` | string | 없음 | 제출인 |
+| `receipt_date` | date32 | 없음 | 접수일 |
+| `remarks` | string | 없음 | 비고(`rm`)를 받은 그대로. 없으면 빈 글 |
+| `market` | string | 없음 | 법인구분 `DartCorpClass`([Connectors 6.5.2](Connectors.md#652-공시-목록))의 이름(`KOSPI`, `KOSDAQ`, `KONEX`, `OTHER`) |
+| `available_at` | timestamp(us, UTC) | 없음 | 쓸 수 있다고 보는 첫 시각. 접수일 다음 날 0시(한국 시각)다([Connectors 6.5.5](Connectors.md#655-공개-시각)). |
+| `received_at` | timestamp(us, UTC) | 없음 | 이 행을 처음 받은 때 |
+
+고유번호 목록: `corp_code`(string), `corp_name`(string), `english_name`(string, 빈 값 있음), `stock_code`(string, 빈 값 있음), `modify_date`(date32). 고유번호 차례다. 받은 날은 파일 이름이다.
+
+저장소는 공급원을 모르므로([1절](#1-원칙)) `marketdata.dart`의 타입을 받지 않고 자기 행 타입을 받는다. 백테스트가 저장소를 가져와도 연결 모듈이 따라 들어오지 않게 하기 위해서이기도 하다. 바꾸는 일은 수집기가 한다(14.5).
+
+- [DisclosureRow](../../../src/roboframework/storage/disclosures.py#DisclosureRow): 위 표의 열과 같은 필드다. 만들 때 검사한다. 접수번호는 숫자 14자리, 고유번호는 숫자 8자리, 종목코드는 영문 대문자·숫자 6자리(또는 `None`), 이름 셋은 빈 글이 아니고, `market`은 `MARKETS`(`KOSPI`, `KOSDAQ`, `KONEX`, `OTHER`) 가운데 하나, 두 시각은 시간대가 있어야 한다. 어긋나면 `ValueError`(타입이 틀리면 `TypeError`)다.
+- [CorpCodeRow](../../../src/roboframework/storage/disclosures.py#CorpCodeRow): 고유번호 목록의 열과 같은 필드이고 같은 규칙으로 검사한다.
+
+### 14.3 저장과 중복 처리
+
+[DisclosureStore](../../../src/roboframework/storage/disclosures.py#DisclosureStore)`(data_dir)`.
+
+- `add(market, rows: Iterable[DisclosureRow]) -> int`: 행을 접수일별로 나눠 그날 파일에 더하고, 새로 더한 행 수를 돌려준다.
+  - **같은 접수번호는 한 번만 둔다.** 그날 파일에 이미 있는 접수번호는 건너뛰고 처음 받은 행을 그대로 둔다. 들어온 것 안에서 겹치면 앞의 것을 남긴다. 그래서 같은 기간을 다시 받아도 행이 늘지 않는다.
+  - 처음 받은 행을 덮지 않는 까닭: 비고의 `정`(뒤에 정정 공시가 있음)과 `철`(철회)은 나중에 붙는 값이라, 다시 받은 값으로 덮으면 그때 몰랐던 정보가 섞인다. 정정 공시는 따로 접수번호가 있는 새 행으로 들어온다.
+  - 새로 더할 것이 없는 날은 파일을 쓰지 않는다. 쓸 때는 그날 파일 전체를 바꿔치기로 다시 쓴다([write_atomically](#3-파일), zstd).
+  - 접수번호는 접수일 하나에만 있다고 본다(DART의 키). 다른 날 파일에 같은 접수번호가 있는지는 보지 않는다.
+  - `DisclosureRow`가 아닌 것이 있으면 `TypeError`다.
+- `read(market, start, end, *, available_by: datetime | None = None, stock_codes: Iterable[str] | None = None) -> tuple[DisclosureRow, ...]`: 접수일이 `start`~`end`(둘 다 포함)인 공시를 접수일, 접수번호 차례로 돌려준다. `available_by`를 주면 `available_at`이 그 시각 이하인 행만, `stock_codes`를 주면 그 종목의 행만 준다(Parquet 열 필터). 파일이 깨졌거나 열이 다르면 `StorageError`다.
+- `days(market) -> tuple[date, ...]`: 공시 파일이 있는 날.
+
+[DisclosureDayLog](../../../src/roboframework/storage/disclosures.py#DisclosureDayLog)`(data_dir)`: 날짜별 받은 기록을 JSON 파일 하나에 둔다. 공시가 없는 날(주말, 휴일)도 받았으면 적으므로 "받았는데 없음"과 "아직 받지 않음"을 가른다.
+
+- [DisclosureDay](../../../src/roboframework/storage/disclosures.py#DisclosureDay): `day`, `received`(그날 받은 건수), `added`(새로 저장한 건수), `received_at`(받은 때). 건수가 음수이거나 `added`가 `received`보다 크면 `ValueError`다.
+- `put(market, days: Iterable[DisclosureDay]) -> None`: 그날들의 기록을 더하거나 바꾼다(같은 날은 새 것으로).
+- `read(market) -> dict[date, DisclosureDay]`, `last_day(market) -> date | None`(기록이 있는 가장 늦은 날).
+
+[CorpCodeStore](../../../src/roboframework/storage/disclosures.py#CorpCodeStore)`(data_dir)`: 고유번호 목록을 받은 날별로 둔다.
+
+- `write(market, day, codes: Iterable[CorpCodeRow]) -> None`: 그날 목록을 쓴다(같은 날이면 바꿔 쓴다). 비었거나 고유번호가 겹치면 `ValueError`다.
+- `read(market, day) -> tuple[CorpCodeRow, ...] | None`: 그날 받은 목록. 없으면 `None`.
+- `latest(market, on_or_before: date | None = None) -> tuple[date, tuple[CorpCodeRow, ...]] | None`: 그날 이전에 받은 가장 늦은 목록과 받은 날.
+- `days(market) -> tuple[date, ...]`.
+
+### 14.4 읽는 쪽이 미래 정보를 거르는 방법
+
+- 결정 시각 `t`(시간대 있음)에는 `read(..., available_by=t)`로 읽는다. 접수일이 `t`의 한국 날짜보다 앞선 공시만 남는다. 매일 아침 07:30의 목표에는 전날까지 접수된 공시가 들어간다.
+- 백테스트는 같은 방법으로 지나간 날마다 `available_by`를 준다. 접수일로 거르므로 나중에 몰아 받은 기간(첫 실행)에도 그대로 쓸 수 있다.
+- 다만 나중에 몰아 받은 행(`received_at`이 `available_at`보다 한참 뒤)의 비고 `정`·`철`은 받은 때의 값이라 그날에는 몰랐던 정보다. 그런 행에서는 이 두 글자를 쓰지 않는다. `received_at`이 `available_at` 뒤 하루 안인 행(매일 받은 행)은 받은 그때의 값이다. 정정·철회 여부가 필요하면 보고서명의 머리말과 뒤에 들어온 정정 공시 행으로 안다.
+- 고유번호 목록은 `latest(on_or_before=t의 날짜)`로 그때까지 받은 목록을 쓴다. 첫 목록을 받은 날보다 이른 날에는 목록이 없다. 공시 행에 이미 고유번호와 종목코드가 있으므로 공시를 쓰는 데는 목록이 없어도 된다.
+
+### 14.5 수집기
+
+[DisclosureCollector](../../../src/roboframework/collector/disclosures.py#DisclosureCollector)`(*, source, data_dir, first_day=DISCLOSURE_FIRST_DAY, max_days=90, corp_code_every=timedelta(days=7), clock=None, sleep=None, on_stop=None)`. `source`는 [DisclosureSource](../../../src/roboframework/collector/disclosures.py#DisclosureSource) 모양(`list_disclosures(start, end)`, `get_corp_codes()`, `calls`)이면 된다. `max_days`가 1~90이 아니면 `ValueError`, `corp_code_every`가 `None`이면 고유번호 목록을 받지 않는다.
+
+`collect(today: date) -> DisclosureCollection`:
+
+1. **받을 기간**: 받은 기록의 마지막 날 다음 날부터 어제(`today` − 1일)까지다. 기록이 없으면(첫 실행) `first_day`부터다. 기록이 있으면 `first_day`는 보지 않는다. 시작이 어제보다 늦으면 공시는 부르지 않는다. 오늘은 받지 않는다. 오늘 공시는 아직 들어오는 중이고 어차피 내일 0시에야 쓸 수 있다(14.4).
+2. **나누기**: 기간을 앞에서부터 `max_days`일(기본 90일, DART가 회사를 정하지 않은 검색을 3개월로 제한함) 이하의 구간으로 나눠 차례로 `list_disclosures(구간 첫날, 구간 끝날)`을 부른다. 법인구분은 주지 않고 전체를 받는다.
+3. **구간마다 쓰기**: 받으면 [disclosure_row](../../../src/roboframework/collector/disclosures.py#disclosure_row)`(item, received_at)`로 행을 만들어(`market`은 `corp_class`의 이름, `available_at`은 `Disclosure.available_at`, `received_at`은 받은 때) `DisclosureStore.add`로 저장하고, 그다음 구간의 모든 날(공시가 없는 날 포함)을 `DisclosureDayLog.put`으로 적는다. 저장 뒤 기록 차례라, 그 사이에 멈추면 다음 실행이 그 구간을 다시 받고 중복 없이 더한다.
+4. **고유번호 목록**: 공시를 다 받은 뒤, 가장 늦게 받은 목록이 `corp_code_every`보다 오래되었거나 없으면 `get_corp_codes()`로 받아 [corp_code_row](../../../src/roboframework/collector/disclosures.py#corp_code_row)로 바꿔 `today`의 목록으로 쓴다. 날마다 받지 않는 까닭은 하루 약 3MB(어림)의 파일이 날마다 쌓이고, 쓰는 곳(회사 찾기)에 일주일 묵은 목록이면 되기 때문이다.
+5. 이번 실행의 DART 호출 수(`source.calls`의 늘어난 만큼)를 `CallCountLog`의 `dart`에 `today`로 더한다. 멈출 때도 더한다.
+
+실패([8절](#8-실패-처리)의 [FailureGuard](#85-failureguard)):
+
+- 수집 단계 이름은 공시 목록이 `dart_disclosure`, 고유번호 목록이 `dart_corp_code`다.
+- **한도**(`DartLimitError`, `DAILY_LIMIT`): 바로 멈추고(`CollectionStopped`) 알린다. 멈춘 구간은 기록하지 않았으므로 다음 실행이 그 구간부터 받는다. `FailureGuard`가 다음 날 0시(한국)를 다시 시작할 때로 적어, 그 전의 실행은 부르지 않고 멈춘다. 그래서 한도에 걸린 날은 그 뒤로 그날 다시 부르지 않고, 다음 날 첫 실행이 이어 받는다. 구간 하나가 길면(90일 약 600쪽) 한도에 걸린 구간의 받은 쪽은 버려진다. 첫 실행의 전체 기간(2020년부터 약 7년)은 어림 1만 3천 번이라([14.7](#147-확인한-것)) 한도(일반 2만 번) 안에서 하루나 이틀이면 끝난다.
+- 인증(`AUTH`), 형식 오류(`MALFORMED`), 저장소 실패는 바로 멈추고, 일시 오류는 8.1대로 다시 시도한 뒤 멈춘다. 멈추면 그때까지 기록한 구간은 남는다.
+- **`NOT_READY`**(받는 동안 총 건수가 바뀜): 그 구간을 한 번 더 부른다. 또 그러면 이번 실행을 거기서 끝내고 `not_ready=True`인 결과를 돌려준다(멈춤이 아니다). 다음 실행이 그 구간부터 받는다.
+- 공시 목록이 멈추면 고유번호 목록은 부르지 않는다.
+
+[DisclosureCollection](../../../src/roboframework/collector/disclosures.py#DisclosureCollection): `start`, `end`(이번에 받으려던 기간, 없으면 `None`), `days`(이번에 적은 `DisclosureDay`의 튜플), `received`, `added`(합), `requests`(이번 실행의 HTTP 요청 수), `corp_codes`(받은 회사 수, 받지 않았으면 `None`), `not_ready`.
+
+### 14.6 수집 서비스가 부를 함수
+
+[collect_disclosures](../../../src/roboframework/collector/disclosures.py#collect_disclosures)`(data_dir, today: date, *, source=None, start=None, on_stop=None, corp_code_every=timedelta(days=7)) -> DisclosureCollection`. `source`가 없으면 `DartDisclosureSource.from_env()`(키 `DART_API_KEY`)이고, `start`가 없으면 [DISCLOSURE_FIRST_DAY](../../../src/roboframework/collector/disclosures.py#DISCLOSURE_FIRST_DAY)다. `DisclosureCollector(...).collect(today)`를 부른다.
+
+- 첫 실행의 기본 시작일 `DISCLOSURE_FIRST_DAY`는 **2020-01-02**다. 백테스트 자료(원주가 일봉, [9.2](#92-원주가))가 시작하는 날과 같게 두어, 백테스트의 모든 날에 공시가 있게 한다.
+- 수집 서비스는 단계 이름 `disclosures`로 하루 한 번 부른다. 시각은 0시 뒤면 언제든 되지만(전날까지를 받는다), 아침 목표(07:30) 전에 끝나게 새벽(예: 06:00)을 권한다. 하루치는 HTTP 열 번 안팎이다. 서비스 쪽 일은 [배포 설계](Deploy.md)가 정한다.
+
+### 14.7 확인한 것
+
+2026-12-24에 리드의 허락으로 실제 키로 한 번 돌렸다(`collect_disclosures(임시 폴더, 2026-12-24, start=2026-12-17, corp_code_every=None)`, 고유번호 목록은 받지 않음).
+
+- 2026-12-17~2026-12-23(7일)을 구간 하나로 받았다. HTTP 요청 37번(100건씩), 3,625건, 중복 없이 모두 저장했다.
+- 날짜별 건수: 12-17 915, 12-18 715, 12-19(토) 0, 12-20(일) 0, 12-21 541, 12-22 750, 12-23 704. 주말은 파일 없이 받은 기록에만 0건으로 남았다.
+- 법인구분별: KOSPI 1,165, KOSDAQ 1,114, KONEX 26, OTHER 1,320.
+- 파일 크기: 평일 하루 약 20~27KB(zstd), 5일 합 118,537바이트. 한 해(약 250일) 약 6MB로 본다. 받은 기록 JSON은 814바이트다.
+- 그래서 첫 실행(2020-01-02부터 약 7년, 약 127만 건)은 약 1만 3천 번의 요청으로 어림한다. 고유번호 목록 파일의 크기는 아직 재지 않았다(하루 약 3MB는 어림).

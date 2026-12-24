@@ -12,6 +12,13 @@ from roboframework.collector.daily_bars import (
     RawResult,
     is_raw_day_published,
 )
+from roboframework.collector.disclosures import (
+    DISCLOSURE_FIRST_DAY,
+    DisclosureCollection,
+    DisclosureCollector,
+    DisclosureSource,
+    collect_disclosures,
+)
 from roboframework.collector.etf_components import (
     EtfCollection,
     EtfComponentCollector,
@@ -38,6 +45,11 @@ from roboframework.collector.realtime import (
 )
 
 __all__ = [
+    "DISCLOSURE_FIRST_DAY",
+    "DisclosureCollection",
+    "DisclosureCollector",
+    "DisclosureSource",
+    "collect_disclosures",
     "AdjustedResult",
     "CollectionStopped",
     "DailyBarCollector",

@@ -427,4 +427,29 @@
   - 날짜: 2026-12-24
   - 작업: M3-T1
   - 주체: 리드 → connectors
+- E927 보고: infra가 장중 실시간 수집 서비스(`run realtime`, 따로 도는 컨테이너 `compose.realtime.yaml`, 실시간용 키 저장 파일)를 만들었으나 막힘으로 보고했다. services 테스트 277개와 compose 구성 테스트 8개는 통과한다. 전체 `projinit check`는 data의 진행 중인 공시 작업 때문에 실패한다: `storage/disclosures.py`가 `marketdata.dart`를 가져와 backtest의 import 경계 시험이 깨지고, `test_disclosures.py`에 `@doc`이 없다. 장이 늦게 끝나는 날은 수집기의 끝 시각(15:40 고정)을 넘기는 길이 데이터 쪽에 필요하다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T10
+  - 주체: infra → 리드
+
+- E928 보고: data가 DART 공시 저장소(`storage/disclosures.py`, 접수일별 Parquet, 접수번호 한 번만)와 수집기(`collect_disclosures`, 2020-01-02부터, 90일씩, 한도 멈춤 뒤 다음 날 이어 받기)를 만들었다. E927의 고칠 점 셋(storage가 marketdata를 가져오지 않음, `@doc`, `collect_day`의 `end_at`)도 했다. 실제 호출 한 번: 최근 7일 3,625건, 요청 37번, 118,537바이트(한 해 약 6MB). 전체 `projinit check` 통과.
+  - 날짜: 2026-12-24
+  - 작업: M3-T11
+  - 주체: data → 리드
+- E929 보고: connectors가 Supabase 회원 계정 연결(`accounts/supabase.py`, `SupabaseAuth`)을 마쳤다. 표준 라이브러리로 Auth REST를 부르고(새 의존성 없음), 공개 키만 받으며 비밀 키·service_role 키는 만들 때 거부한다. 세션은 0600 파일에 둔다. 단위 테스트 40개, 전체 `projinit check` 통과. 실제 Supabase 호출은 없었다. 리드가 Engine.md 패키지 표에 `accounts`를 더했다. 실제 확인 전에 사용자가 Supabase 대시보드에서 정할 것이 있다(Connectors.md 9.6).
+  - 날짜: 2026-12-24
+  - 작업: M3-T1
+  - 주체: connectors → 리드
+- E930 보고: 평가자가 M3-T11 data(E928)와 M3-T10 infra(E927)를 모두 수락 권고했다. 전체 `projinit check` 통과. 장이 늦게 끝나는 날의 끝 시각 넘기기는 남은 일이다. 미룰 수 있는 결정: 공시 수집 시작일 2020-01-02와 고유번호 7일 주기, 실시간 수집을 따로 도는 컨테이너로 둔 것.
+  - 날짜: 2026-12-24
+  - 작업: M3-T10
+  - 주체: evaluator → 리드
+- E931 수락: M3-T11 data의 공시 저장소와 수집기를 받아들였다(미룬 결정 R62).
+  - 날짜: 2026-12-24
+  - 작업: M3-T11
+  - 주체: 리드 → data
+- E932 수락: M3-T10 infra의 장중 실시간 수집 서비스를 받아들였다(미룬 결정 R63). 장이 늦게 끝나는 날은 이슈로 남겼다.
+  - 날짜: 2026-12-24
+  - 작업: M3-T10
+  - 주체: 리드 → infra
 
