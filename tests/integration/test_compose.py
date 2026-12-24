@@ -525,7 +525,10 @@ def test_trading_config_connects_the_account_risk_and_telegram_folders(tmp_path:
         "/targets": (env["ROBOFRAMEWORK_TARGETS_DIR"], False),
         "/market_holidays.json": (env["ROBOFRAMEWORK_MARKET_HOLIDAYS"], True),
     }
+    # E918: 주문 명령이 최근가를 데이터 폴더에서 읽는다.
+    assert trading["environment"]["ROBOFRAMEWORK_DATA_DIR"] == "/data"
     assert _volumes(trading) == {
+        "/data": (env["ROBOFRAMEWORK_DATA_DIR"], True),
         "/targets": (env["ROBOFRAMEWORK_TARGETS_DIR"], True),
         "/trading": (env["ROBOFRAMEWORK_TRADING_DIR"], False),
         "/risk": (env["ROBOFRAMEWORK_RISK_DIR"], True),

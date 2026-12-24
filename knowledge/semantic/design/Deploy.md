@@ -344,7 +344,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | [test_homework_config_writes_only_the_records](../../../tests/integration/test_compose.py#test_homework_config_writes_only_the_records) | 필요 없음 | 12.5절 구성이 GPU 이미지로 다시 켜도 이어지고, 데이터·연구 설정·실험 폴더는 읽기 전용, 시도 기록·검사 기록·숙제 폴더만 쓰기이며 키가 없음 |
 | [test_collection_secrets_overlay_mounts_the_store_read_only](../../../tests/integration/test_compose.py#test_collection_secrets_overlay_mounts_the_store_read_only) | 필요 없음 | 4.1.1절 덧붙임 구성이 열쇠 파일과 수집용 저장 파일을 읽기 전용으로 붙이고, 경로 변수로 호스트 경로를 바꾸며(기존 저장소의 변수는 영향이 없음), 덧붙임 없이도 키 없이 구성이 해석됨 |
 | [test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot](../../../tests/integration/test_compose.py#test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot) | 필요 없음 | 8.7절 덧붙임 구성이 텔레그램 폴더를 쓰기로 붙이고 한도를 넘기며, 기본 구성에는 텔레그램 폴더가 없음 |
-| [test_trading_config_connects_the_account_risk_and_telegram_folders](../../../tests/integration/test_compose.py#test_trading_config_connects_the_account_risk_and_telegram_folders) | 필요 없음 | 13.6절 구성의 세 서비스가 정한 이미지·사용자·명령으로 GPU와 Docker 소켓 없이 돌고, 목표는 목표 폴더에만 쓰며 위험 관리·계좌·텔레그램·키가 없고, 매매는 목표 폴더를 읽기만 하며, 위험 관리 설정은 읽기 전용, 긴급 정지 폴더는 봇만 쓰고, 키 저장소는 덧붙임 구성으로 매매와 봇에 서로 다른 저장 파일을 붙임 |
+| [test_trading_config_connects_the_account_risk_and_telegram_folders](../../../tests/integration/test_compose.py#test_trading_config_connects_the_account_risk_and_telegram_folders) | 필요 없음 | 13.6절 구성의 세 서비스가 정한 이미지·사용자·명령으로 GPU와 Docker 소켓 없이 돌고, 목표는 목표 폴더에만 쓰며 위험 관리·계좌·텔레그램·키가 없고, 매매는 데이터 폴더(`ROBOFRAMEWORK_DATA_DIR=/data`)와 목표 폴더를 읽기만 하며, 위험 관리 설정은 읽기 전용, 긴급 정지 폴더는 봇만 쓰고, 키 저장소는 덧붙임 구성으로 매매와 봇에 서로 다른 저장 파일을 붙임 |
 | [test_collection_image_runs_without_gpu_or_training_libraries](../../../tests/integration/test_compose.py#test_collection_image_runs_without_gpu_or_training_libraries) | 필요 없음 | 수집 이미지가 GPU 없이 떠서 `status`를 보이고, PyTorch와 XGBoost가 없음. 서버는 부르지 않는다. |
 | [test_images_carry_the_built_rust_extension_without_rust](../../../tests/integration/test_compose.py#test_images_carry_the_built_rust_extension_without_rust) | 필요 없음 | 수집 이미지와 GPU 이미지 모두 `roboframework._native.NATIVE`가 참이고(경고 없이), 실행 단계에 `cargo`, `rustc`, `cc`, `gcc`가 없음 |
 | [test_services_run_healthy_as_non_root](../../../tests/integration/test_compose.py#test_services_run_healthy_as_non_root) | 필요 | 두 서비스가 root가 아닌 사용자로 `healthy`가 되고 시작 로그를 남김 |
@@ -910,13 +910,14 @@ docker compose --env-file .env -f deploy/compose.trading.yaml up --build --detac
 | --- | --- | --- |
 | `ROBOFRAMEWORK_TRADING_DIR` | 없음(꼭 필요) | 계좌 폴더([주문 구성 요소 설계 8절](EngineTrading.md#8-계좌-폴더)). 서비스의 상태는 그 안의 `service/`에 둔다(13.4). |
 | `ROBOFRAMEWORK_TARGETS_DIR` | 없음(꼭 필요) | 목표 폴더. 목표 서비스의 결과 파일(13.7)과 그날 목표 파일 `<날짜>.json`을 읽기만 한다. |
+| `ROBOFRAMEWORK_DATA_DIR` | 없음 | 데이터 폴더. 서비스는 읽지 않고 주문 명령에 환경 변수로 넘긴다. 없으면 주문 명령이 `2`(`ROBOFRAMEWORK_DATA_DIR is required`)로 끝난다. 컨테이너는 `/data`다. |
 | `ROBOFRAMEWORK_RISK_SETTINGS` | 없음(꼭 필요) | 위험 관리 설정 파일. 주문 명령에 그대로 넘긴다. |
 | `ROBOFRAMEWORK_TELEGRAM_DIR` | 없음(꼭 필요) | 텔레그램 봇 서비스와 나눠 쓰는 폴더(14.3). 알림과 확인 요청을 여기에 두고 답을 여기서 읽는다. |
 | `ROBOFRAMEWORK_MARKET_HOLIDAYS` | 없음(꼭 필요. 컨테이너는 저장소의 잠정 파일) | 휴장일 파일(13.2) |
 | `ROBOFRAMEWORK_APPROVAL_DAYS` | `3` | 승인받아야 하는 거래일 수. 0 이상의 정수이고 `0`이면 묻지 않는다. |
 | `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET`, `KIS_PAPER_ACCOUNT_NO` | 없음 | 주문 명령이 키 저장소나 환경 변수에서 읽는다. 서비스는 읽지 않고 새 프로세스에 환경 변수를 그대로 넘긴다. |
 
-- 매매 서비스는 데이터 폴더, 시도 기록, 연구 설정을 읽지 않는다. 그것은 목표 서비스의 설정이다(13.7).
+- 매매 서비스는 시도 기록과 연구 설정을 읽지 않는다. 그것은 목표 서비스의 설정이다(13.7). 데이터 폴더는 서비스는 읽지 않지만 주문 명령이 최근가와 종목을 원주가 일봉에서 읽으므로([주문 구성 요소 설계 9절](EngineTrading.md#9-명령)의 9.2, `read_market`) 아래 `ROBOFRAMEWORK_DATA_DIR`로 받아 그대로 넘긴다(E918). `status`는 읽지 않으므로 봇에는 데이터 폴더가 없다.
 
 ### 13.2 거래일과 휴장일
 
@@ -989,7 +990,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml up --build --detac
 | 서비스 | 이미지 | 붙이는 것 | 환경 변수 |
 | --- | --- | --- | --- |
 | `targets` | GPU 이미지(목표 명령이 모델 라이브러리를 쓴다). GPU는 요청하지 않는다 | 데이터 폴더 → `/data` 읽기 전용, 연구 설정 → `/research_settings.json` 읽기 전용, 실험 폴더 → 같은 경로 읽기 전용, 시도 기록 → `/journal` **읽기 전용**, 목표 폴더 → `/targets`(유일한 쓰기), 휴장일 파일 → `/market_holidays.json` 읽기 전용. **위험 관리 폴더, 계좌 폴더, 텔레그램 폴더, 키 저장소는 붙이지 않는다.** | 13.7의 변수(컨테이너 경로), `ROBOFRAMEWORK_DEVICE: ${ROBOFRAMEWORK_DEVICE:-cpu}`. 키는 없다. |
-| `trading` | 수집 이미지(주문 명령은 모델 라이브러리를 쓰지 않는다) | 목표 폴더 → `/targets` **읽기 전용**, 계좌 폴더 → `/trading`, 위험 관리 폴더 → `/risk` **읽기 전용**, 텔레그램 폴더 → `/telegram`, 휴장일 파일(정하지 않으면 저장소의 `deploy/market-days-kr.json`) → `/market_holidays.json` 읽기 전용 | 13.1의 변수(컨테이너 경로), 모의투자 키 셋(비어도 됨), 키 저장소 경로(4.1과 같음) |
+| `trading` | 수집 이미지(주문 명령은 모델 라이브러리를 쓰지 않는다) | 데이터 폴더 → `/data` **읽기 전용**(주문 명령의 최근가), 목표 폴더 → `/targets` **읽기 전용**, 계좌 폴더 → `/trading`, 위험 관리 폴더 → `/risk` **읽기 전용**, 텔레그램 폴더 → `/telegram`, 휴장일 파일(정하지 않으면 저장소의 `deploy/market-days-kr.json`) → `/market_holidays.json` 읽기 전용 | 13.1의 변수(컨테이너 경로), 모의투자 키 셋(비어도 됨), 키 저장소 경로(4.1과 같음) |
 | `telegram` | 수집 이미지 | 텔레그램 폴더 → `/telegram`, 계좌 폴더 → `/trading` **읽기 전용**, 위험 관리 폴더 → `/risk`(긴급 정지 파일을 쓴다) 위에 설정 파일 → `/risk/<이름>` **읽기 전용** | 14.1의 변수(컨테이너 경로), `TELEGRAM_BOT_TOKEN`(비어도 됨), `TELEGRAM_CHAT_ID`(꼭 필요), 키 저장소 경로 |
 
 - **위험 관리 설정**: 호스트의 `ROBOFRAMEWORK_RISK_DIR`(설정 파일이 든 폴더)와 `ROBOFRAMEWORK_RISK_SETTINGS_NAME`(그 안의 파일 이름, 기본 `risk.toml`)으로 붙인다. 컨테이너의 `ROBOFRAMEWORK_RISK_SETTINGS`는 `/risk/<이름>`이다. 설정 파일은 매매와 봇 모두에서 읽기 전용이다. 긴급 정지 파일은 설정의 `halt_file`(기본은 설정 파일 옆의 `HALT`)이라 **위험 관리 폴더 안의 이름이어야** 컨테이너와 호스트가 같은 파일을 본다. 봇만 그 폴더에 쓸 수 있다. 매매 서비스는 긴급 정지를 읽기만 하고, 목표 서비스에는 그 폴더가 없다.

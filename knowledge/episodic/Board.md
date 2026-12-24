@@ -4,11 +4,7 @@
 
 ## 맡긴 일
 
-### M3-T5 → infra
-- 목표: 매매 컨테이너에서 주문 명령(`trading run`, 시험 회차 포함)이 실제로 돌게 한다. 리드가 띄워 본 시험 회차가 `error: ROBOFRAMEWORK_DATA_DIR is required`(종료 2)로 멈췄다(E918). 주문 명령은 최근가와 종목을 데이터 폴더의 원주가 일봉에서 읽는다(EngineTrading.md 9.2 `read_market`).
-- 범위: `deploy/compose.trading.yaml`의 `trading`에 데이터 폴더를 `/data` 읽기 전용으로 붙이고 `ROBOFRAMEWORK_DATA_DIR=/data`를 준다. Deploy.md 13.1 표와 13.6 표를 고친다("매매 서비스는 데이터 폴더를 읽지 않는다"는 문장은 "서비스는 읽지 않지만 주문 명령이 최근가를 읽는다"로). `telegram`의 `/status`가 부르는 명령도 같은 것이 필요한지 보고(status는 데이터 폴더를 읽지 않는 것으로 안다), 필요하면 같이 고친다. 이번 일을 막을 통합 검사를 더한다: 예를 들어 compose 구성 테스트에서 trading 서비스에 `ROBOFRAMEWORK_DATA_DIR`와 `/data` 읽기 전용 마운트가 있는지 본다.
-- 완료 조건: (1) compose.trading.yaml과 Deploy.md 13.1·13.6이 위처럼 바뀐다. (2) compose 구성 테스트가 trading의 데이터 폴더 마운트를 확인한다. (3) `uv run pytest -q tests/unit/roboframework/services`, `ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest -q tests/integration -k "config or overlay"`, `uvx --from git+https://github.com/qazcdesnu/ProjInit@v0.12.0 projinit check` 통과. (4) 실제 컨테이너를 다시 띄우는 것과 시험 회차는 리드가 한다(띄우지 않는다).
-- 참고: E918, EngineTrading.md 9.2와 7절(데이터 폴더는 위험 관리 폴더가 아니므로 7절과 충돌 없음), Deploy.md 13장, S43, S51.
+- 없음
 
 ## 공유 요약
 

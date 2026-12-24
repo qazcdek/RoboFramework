@@ -102,6 +102,13 @@ services:
     # 주문 프로세스를 끊지 않고 기다린다.
     stop_grace_period: 120s
     volumes:
+      # 서비스는 읽지 않지만 주문 명령이 최근가와 종목을 원주가 일봉에서 읽는다.
+      - type: bind
+        source: ${ROBOFRAMEWORK_DATA_DIR:?set the data folder}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ${ROBOFRAMEWORK_TARGETS_DIR:?set the targets folder}
         target: /targets
@@ -133,6 +140,7 @@ services:
           create_host_path: false
     environment:
       ROBOFRAMEWORK_HEARTBEAT_INTERVAL: ${ROBOFRAMEWORK_HEARTBEAT_INTERVAL:-10}
+      ROBOFRAMEWORK_DATA_DIR: /data
       ROBOFRAMEWORK_TARGETS_DIR: /targets
       ROBOFRAMEWORK_TRADING_DIR: /trading
       ROBOFRAMEWORK_RISK_SETTINGS: /risk/${ROBOFRAMEWORK_RISK_SETTINGS_NAME:-risk.toml}
