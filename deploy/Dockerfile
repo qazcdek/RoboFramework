@@ -41,6 +41,8 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable --extra native --extra cnn --extra trees
 
 FROM ${PYTHON_IMAGE} AS runtime
+# 정리 도구가 이름을 잃은 옛 이미지를 이 프로젝트의 것으로 알아보게 한다(Deploy.md 16절).
+LABEL org.roboframework.project="roboframework"
 RUN groupadd --system --gid 10001 roboframework \
     && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \
        --shell /usr/sbin/nologin roboframework

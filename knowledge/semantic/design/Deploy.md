@@ -43,6 +43,7 @@
 | [roboframework.services.commands](../../../src/roboframework/services/commands.py) | 다른 구성 요소의 명령을 새 프로세스로 부름. 13.3절 |
 | [roboframework.services.telegram_service](../../../src/roboframework/services/telegram_service.py) | 텔레그램 봇 서비스. 14절 |
 | [roboframework.services.telegram_folder](../../../src/roboframework/services/telegram_folder.py) | 두 서비스가 주고받는 폴더. 14.3절 |
+| [roboframework.services.docker_cleanup](../../../src/roboframework/services/docker_cleanup.py) | 쓰지 않는 Docker 이미지와 빌드 캐시 정리(호스트 명령). 16절 |
 
 빌드 컨텍스트는 저장소 루트다. 그래서 `.dockerignore`는 저장소 루트에 둔다.
 
@@ -73,6 +74,7 @@
   - `--no-editable`: 엔진 패키지를 가상 환경 안에 복사해 설치한다. 실행 단계에 소스 트리가 없기 때문이다.
   - 가상 환경 위치는 `UV_PROJECT_ENVIRONMENT=/opt/venv`, Python은 기반 이미지의 것을 쓴다(`UV_PYTHON_DOWNLOADS=never`).
 - 실행 단계는 같은 기반 이미지에 `/opt/venv`만 복사하고 `PATH` 앞에 `/opt/venv/bin`을 둔다. `PYTHONUNBUFFERED=1`로 로그가 바로 나가게 한다.
+- 실행 단계에 라벨 `org.roboframework.project=roboframework`를 단다. 다시 빌드해 이름을 잃은 옛 이미지를 정리 도구가 이 프로젝트의 것으로 알아보게 하기 위해서다(16절).
 - 실행 사용자는 root가 아닌 시스템 사용자 `roboframework`(UID·GID `10001`)다. 홈 디렉터리와 로그인 셸이 없다.
 - `ENTRYPOINT`는 `python -m roboframework.services`이고 기본 `CMD`는 없다. 어느 서비스를 돌릴지는 Compose가 인자로 준다(6절).
 - `.dockerignore`는 모든 파일을 빼고 `pyproject.toml`, `uv.lock`, `.python-version`, `src/roboframework/`, `rust/`만 넣는다(`__pycache__`와 `rust/target/`은 뺀다). 키 파일, `.venv/`, 데스크톱 앱 소스가 컨텍스트에 들어가지 않게 하기 위해서다.
@@ -277,6 +279,7 @@ $E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir
 | `status` | 수집의 상태를 표준 출력에 적고, 시도 기록 폴더가 정해져 있으면 숙제의 상태를 더한다([8.6절](#86-상태-보기), [12.4절](#124-상태-파일-잠금-상태-보기)). 키가 필요 없고 공급원을 부르지 않으며, 서비스가 도는 중에도 된다. | `0`. 설정이 잘못되면 `2` |
 | `book homework (--at "YYYY-MM-DD HH:MM" \| --cancel <이름>)` | 숙제를 한 번 돌릴 때를 한국 시각으로 예약하고 회차 이름을 표준 출력에 내거나, 예약을 지운다([12.6절](#126-일회성-예약)). 키가 필요 없고, 숙제 서비스가 도는 중에도 된다. | `0`(같은 시각의 예약이 있어도 `0`). 시각이나 설정이 틀리거나, 예약 파일이 깨졌거나, 지울 이름이 없으면 `2` |
 | `split-secrets --to <파일> <이름>…` | 기존 키 저장소에서 적은 이름만 골라 서비스용 저장 파일을 만든다([4.1.2절](#412-서비스마다-나눈-키-저장소)). 값은 출력하지 않는다. | `0`(없는 이름이 있어도). 같은 파일이거나 열쇠·저장소를 쓸 수 없으면 `2` |
+| `docker-cleanup <preview\|run\|status\|enable\|disable\|apply> [--json]` | 호스트에서 쓰지 않는 Docker 이미지와 빌드 캐시를 정리하거나 그 예약과 상태를 다룬다(16절). | 됨 `0`, docker나 systemctl이 없거나 실패 `1`, 설정이 틀림 `2` |
 | `gpu-check [--json]` | PyTorch와 XGBoost가 NVIDIA GPU에서 정말 계산하는지 확인해 표준 출력에 적는다([6.1절](#61-gpu-확인)). `--json`이면 JSON 하나를 쓴다. | 둘 다 GPU를 쓰면 `0`, 하나라도 못 쓰면 `1` |
 
 - 수집에 쓰는 모듈은 `run collection`과 `status`에서만, 학습 라이브러리는 `gpu-check`에서만 가져온다. 다른 서비스와 30초마다 도는 `healthcheck`가 Parquet 라이브러리나 PyTorch를 올리지 않게 하기 위해서다. 그래서 수집 이미지에서도 `gpu-check` 밖의 명령은 모두 된다.
@@ -311,6 +314,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | --- | --- |
 | [test_runner](../../../tests/unit/roboframework/services/test_runner.py) | 5.1 설정 읽기(기본값·환경 변수 값, 잘못된 간격·빈 경로는 `ValueError`), 5.2 서비스 실행(로그와 heartbeat를 남기고 `0`, heartbeat를 쓰지 못하면 `OSError`이지만 할 일이 있으면 계속함, 할 일이 끝나기를 기다림, 할 일이 죽으면 `1`), 5.3 heartbeat(쓰고 읽기, 없는 파일·깨진 내용·시간대 없음·오래됨·미래는 `False`, 두 함수 모두 시간대 없는 `now`는 `ValueError`) |
 | [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함, `run collection`의 설정 오류와 겹쳐 켜기, 기본값에서 DART 키가 없으면 공시만 끄고 뜨며 로그를 남김, 직접 켠 공시의 키가 없으면 `2`, `status`(키 없이 꺼진 공시 표시) |
+| [test_docker_cleanup](../../../tests/unit/roboframework/services/test_docker_cleanup.py) | 16절 Docker 정리(가짜 docker와 systemctl): 쓰는 이미지(도는 것과 멈춘 것), 이름 있는 이미지, 라벨 없는 이미지, 다른 라벨의 이미지를 필터가 틀려도 지우지 않음, `--force`와 prune·볼륨 명령을 쓰지 않음, 끔이면 docker를 부르지 않고 `disabled`를 적음, 미리 보기는 지우지 않고 기록하지 않음, 빌드 캐시는 켰을 때만 날수로 지움, docker가 없거나 컨테이너 목록이 실패하면 지우지 않고 `1`, 지우기 거절과 캐시 실패는 `partial`, 틀린 설정은 `2`이고 아무것도 부르지 않음, 켜기·끄기·맞추기가 이 도구의 단위 두 개만 쓰고 지움(같은 폴더의 다른 단위는 그대로), 켜기 실패는 설정을 켜지 않음, Mac은 `1`, 설정이 깨져도 끄기는 예약만 지우고 파일은 그대로, 설정을 읽거나 쓰지 못하면 `2`(쓰지 못하면 예약도 지움), 꺼져 있으면 미리 보기가 지우지 않는다고 밝힘, Dockerfile의 라벨. 가짜는 [env](../../../tests/unit/roboframework/services/test_docker_cleanup.py#env)(임시 홈 폴더)와 [docker](../../../tests/unit/roboframework/services/test_docker_cleanup.py#docker) 픽스처다. |
 | [test_gpu_check](../../../tests/unit/roboframework/services/test_gpu_check.py) | 6.1 GPU 확인(하나가 실패해도 모두 함, PyTorch를 먼저 봄, 글과 JSON이 쓸 수 없는 까닭을 알림, `gpu-check`는 모두 GPU를 쓸 때만 `0`). 이 컴퓨터에 NVIDIA 드라이버와 `cnn`·`trees` 묶음이 있으면 진짜 GPU로 둘 다 계산하는지 보고, 없으면 그 테스트만 건너뛴다. |
 | [test_setup_script](../../../tests/unit/roboframework/services/test_setup_script.py) | 9절 환경 확인(빈 Ubuntu, 다 된 Ubuntu, 낮은 드라이버와 옛 GPU, Secure Boot, GPU 없음, 막힌 서버, 키가 출력에 없음, Mac), 9.4 데이터 폴더 채우기(비었음, 옛 경로, `.env` 없음, 있는 폴더는 묻지 않음, 동의 안 함, 터미널 아님, `--json`, 다른 줄 보존, 권한 600), Rust와 C 링커(없으면 엔진보다 먼저 공식 방법으로 깖, `~/.cargo/bin`의 Rust를 찾음, 낮은 판은 rustup으로만 올림), 9.6 키 저장소(없으면 옮기는 방법, 저장소의 키는 `.env`에 없어도 채워짐, `.env`에도 남은 키는 경고, 열쇠 파일 없음과 넓은 권한, 열쇠 주인과 컨테이너 사용자가 다름, 수집용 저장 파일이 없으면 옮기는 차례와 되돌리기를 경고, 선택 키 `DART_API_KEY`가 없으면 `env_file` 경고, 경로 변수, 값이 출력에 없음, `.env`를 바꾸지 않음), 9.5 설치(동의하면 차례로 하고 적음, Mac은 Xcode Command Line Tools 뒤에 멈춤, 동의 안 하면 아무것도 안 함, 실패하면 멈추고 다음에 지난 일을 보임, docker 그룹 뒤 다시 로그인, 드라이버 뒤 다시 켜기, 터미널 아님과 `--json`은 `2`, 준비된 컴퓨터는 묻지 않음). 명령과 시스템 파일을 가짜로 만들고, 터미널은 의사 터미널(pty)로 만든다. |
 | [test_collection_settings](../../../tests/unit/roboframework/services/test_collection_settings.py) | 8.1 설정(기본값, 빈 `ROBOFRAMEWORK_COLLECT`는 기본값, 기본값에서 DART 키가 없으면 공시만 끔, 직접 켠 공시는 키가 없으면 오류, 켤 수집, 없는 키와 폴더, 글에 키가 없음, 키 저장소의 값이 환경 변수보다 먼저, 저장소에 없으면 환경 변수, 환경 변수 없이 저장소만으로 됨, 맞지 않는 열쇠는 이름만 담은 `ValueError`). 키 저장소는 임시 폴더의 가짜이고, [conftest](../../../tests/unit/roboframework/services/conftest.py)가 홈 폴더를 임시 폴더로 바꿔 진짜 키 저장소를 읽지 않게 한다. |
@@ -1158,7 +1162,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 **차례.** 그날 개장 시각 7시간 뒤(`AFTER_CLOSE_DELAY`, 보통 16:00. 정규장 마감 15:30 뒤이고, 늦게 여는 날은 함께 옮겨진다)부터 한 번 시도하는 것은 아래 둘이다.
 
 1. `python -m roboframework.trading fills --date <날짜>`: 증권사의 그날 체결을 주문 기록에 `fill` 줄로 적는다. 여러 번 불러도 두 번 적지 않는다. 문제가 있으면(조회 실패, 모르는 주문) `1`이다. 시간 한도 2분.
-2. `python -m roboframework.trading sync --alias <ROBOFRAMEWORK_SYNC_ALIAS>`: 주문 기록을 투자 이력 표에 올린다. 이미 있는 줄은 다시 쓰지 않으므로 다시 불러도 된다. 별칭이 없으면 부르지 않는다(올리기 꺼짐). 1이 실패해도 부른다. 체결을 표에 올리는 것은 표를 고칠 때까지 주문 명령이 꺼 둔다. 시간 한도 5분.
+2. `python -m roboframework.trading sync --alias <ROBOFRAMEWORK_SYNC_ALIAS>`: 주문 기록을 투자 이력 표에 올린다. 이미 있는 줄은 다시 쓰지 않으므로 다시 불러도 된다. 별칭이 없으면 부르지 않는다(올리기 꺼짐). 1이 실패해도 부른다. 체결을 올릴 새 표가 없으면 `sync`가 체결만 건너뛰고 그 사실을 알린다(EngineTrading.md 9.7). 시간 한도 5분.
 
 - **시도와 다시 하기**: 둘 다 `0`(별칭이 없으면 1만 `0`)이면 그날 단계는 `done`이다. 아니면 30분(`AFTER_CLOSE_RETRY`) 뒤에 다시 한다. 1이 이미 `0`이었으면 다시 부르지 않는다. 시도는 하루 4번(`AFTER_CLOSE_ATTEMPTS`)까지이고, 22:00(`AFTER_CLOSE_END`)이 지나면 새로 시작하지 않는다. 다음 날 07:30의 목표 단계와 겹치지 않게 하기 위해서다.
 - **다시 하지 않는 실패**: 올리기의 표준 오류에 `run sign-in first`가 있으면(로그인하지 않음, 세션이 풀림) 다시 해도 같으므로 바로 `failed`이다. 올리기가 `2`(설정 오류. 주소나 공개 키가 없음 등)여도 바로 `failed`이다.
@@ -1387,3 +1391,85 @@ docker compose --env-file .env -f deploy/compose.realtime.yaml -f deploy/compose
 docker compose --env-file .env -f deploy/compose.realtime.yaml -f deploy/compose.realtime.secrets.yaml up --build --detach --wait
 docker compose --env-file .env -f deploy/compose.realtime.yaml logs --tail 50 realtime
 ```
+
+## 16. Docker 정리
+
+쓰지 않는 Docker 이미지와 오래된 빌드 캐시를 정한 때 정리하는 **호스트의 명령**이다(E628, E629). 컨테이너 안에서 돌지 않고, 어느 컨테이너에도 Docker 소켓을 붙이지 않는다(매매 컨테이너 포함). 구현은 [docker_cleanup](../../../src/roboframework/services/docker_cleanup.py)이고 docker CLI를 새 프로세스로 부른다. 이 컴퓨터의 crontab에 있는 옛 정리(이름 없는 이미지를 모두 지움)는 이 도구를 켠 뒤 사용자가 지운다(16.6).
+
+```sh
+uv run python -m roboframework.services docker-cleanup preview          # 무엇을 얼마나 지울지만 본다
+uv run python -m roboframework.services docker-cleanup run              # 설정이 켜져 있으면 정리한다
+uv run python -m roboframework.services docker-cleanup status --json    # 설정, 예약, 마지막 기록
+uv run python -m roboframework.services docker-cleanup enable           # 설정을 켜고 예약을 건다
+uv run python -m roboframework.services docker-cleanup disable          # 설정을 끄고 예약을 지운다
+uv run python -m roboframework.services docker-cleanup apply            # 설정 파일대로 예약을 맞춘다(화면이 설정을 고친 뒤)
+```
+
+모든 명령은 `--json`이면 JSON 하나를 표준 출력에 쓴다(화면이 쓴다. 엔진 API와 화면은 다음 일이다). 종료 코드는 됨 `0`, docker나 systemctl이 없거나 실패함 `1`, 설정 파일이 틀렸거나 읽거나 쓸 수 없음(`OSError`) `2`다. 명령 해석은 [run_cli](../../../src/roboframework/services/docker_cleanup.py#run_cli)이고, docker와 systemctl은 [run_command](../../../src/roboframework/services/docker_cleanup.py#run_command)가 셸 없이 새 프로세스로 부른다. 결과는 [CommandResult](../../../src/roboframework/services/docker_cleanup.py#CommandResult), 실행 파일이 없으면 [CommandMissingError](../../../src/roboframework/services/docker_cleanup.py#CommandMissingError), 부를 수 없거나 실패하면 [CleanupError](../../../src/roboframework/services/docker_cleanup.py#CleanupError)(`1`)다. 글 출력의 크기는 [human_size](../../../src/roboframework/services/docker_cleanup.py#human_size)로 적는다(1000 단위, docker와 같은 표기).
+
+### 16.1 지우는 것과 지우지 않는 것
+
+| 지운다 | 조건 |
+| --- | --- |
+| RoboFramework가 만든 이름 없는 이미지 | 이름(저장소:태그)이 없고(`dangling`), 라벨 `org.roboframework.project=roboframework`가 있고, 어느 컨테이너도(멈춘 것 포함) 쓰지 않는 이미지. 다시 빌드해 이름을 잃은 옛 이미지가 이것이다. 라벨은 Dockerfile의 실행 단계(`runtime`)에 단다. `gpu`와 `collection` 단계는 `FROM runtime`으로 시작하므로 라벨이 그대로 물려져 두 이미지 모두 갖는다(3절). |
+| 오래된 빌드 캐시 | 설정의 `build_cache.enabled`가 켜졌을 때만. `docker builder prune --force --filter until=<날수×24>h`로 정한 날수보다 오래 쓰지 않은 캐시만 지운다. **빌드 캐시는 프로젝트를 가릴 수 없어** 다른 프로젝트의 캐시도 함께 지워지므로 따로 켜야 한다. |
+
+- **절대 지우지 않는 것**: 어느 컨테이너든(멈춘 것도) 쓰는 이미지, 이름 있는 이미지, 라벨이 없거나 다른 값인 이미지(다른 프로젝트), 볼륨, 컨테이너, 네트워크. `docker image prune`, `docker system prune`, 이미지 지우기의 `--force`를 쓰지 않는다.
+- 고른 결과는 [CleanupPlan](../../../src/roboframework/services/docker_cleanup.py#CleanupPlan)(지울 [ImageEntry](../../../src/roboframework/services/docker_cleanup.py#ImageEntry)들과 쓰는 중이라 뺀 수)이다.
+- 고르는 차례([plan_cleanup](../../../src/roboframework/services/docker_cleanup.py#plan_cleanup)): ① `docker image ls --all --no-trunc --quiet --filter dangling=true --filter label=org.roboframework.project=roboframework`로 후보를 받는다. ② `docker container ls --all --quiet --no-trunc`와 `docker container inspect --format '{{.Image}}' <ID>…`로 컨테이너가 쓰는 이미지를 뺀다. ③ `docker image inspect <ID>…`로 후보마다 이름(`RepoTags`)이 없고 라벨이 맞는지 다시 본다(필터가 틀려도 지우지 않게). ④ 정리할 때 `docker image rm <ID>`로 하나씩 지운다. `--force` 없이 지우므로 그 사이에 컨테이너가 쓰기 시작한 이미지는 Docker가 거절하고, 그 거절은 실패로 기록한다.
+- 되찾은 크기: 이미지는 `docker image inspect`의 `Size` 합이라 층을 함께 쓰면 실제보다 클 수 있다(어림). 빌드 캐시는 `docker builder prune`이 마지막에 내는 `Total:` 줄(예: `Total:	1.2GB`)을 그대로 적는다. 미리 보기에서 빌드 캐시는 날수로 가린 크기를 알 수 없어 [build_cache_usage](../../../src/roboframework/services/docker_cleanup.py#build_cache_usage)가 `docker system df --format '{{json .}}'`의 전체 빌드 캐시 크기(`Size`)와 되찾을 수 있는 크기(`Reclaimable`)만 적는다.
+
+### 16.2 설정 파일
+
+[CleanupSettings](../../../src/roboframework/services/docker_cleanup.py#CleanupSettings), JSON 파일 `${XDG_CONFIG_HOME:-$HOME/.config}/roboframework/docker-cleanup.json`(바꾸려면 `ROBOFRAMEWORK_DOCKER_CLEANUP_SETTINGS`에 절대 경로). 자리는 [CleanupPaths](../../../src/roboframework/services/docker_cleanup.py#CleanupPaths)가 정한다. 파일이 없으면 기본값이다([load_settings](../../../src/roboframework/services/docker_cleanup.py#load_settings)). `enable`과 `disable`은 `enabled`만 바꿔 쓴다([save_settings](../../../src/roboframework/services/docker_cleanup.py#save_settings), 주인만 읽고 씀, 임시 파일에 써서 바꿈).
+
+```json
+{"enabled": false, "schedule": "weekly", "weekday": "sun", "time": "04:30", "build_cache": {"enabled": false, "older_than_days": 14}}
+```
+
+| 키 | 기본값 | 뜻 |
+| --- | --- | --- |
+| `enabled` | `false` | 정리를 켤지. 끄면 `run`은 docker를 부르지 않고 `꺼져 있어 정리하지 않았다`만 적고 `0`으로 끝난다. |
+| `schedule` | `weekly` | `daily`나 `weekly` |
+| `weekday` | `sun` | `weekly`일 때 요일(`mon`~`sun`) |
+| `time` | `04:30` | 시각 `HH:MM`(컴퓨터의 시간대). 수집과 매매가 쉬는 새벽이다. |
+| `build_cache.enabled` | `false` | 빌드 캐시를 지울지(16.1) |
+| `build_cache.older_than_days` | `14` | 이보다 오래 쓰지 않은 캐시만 지운다. 1 이상의 정수 |
+
+- 모르는 키나 틀린 값은 그 키 이름을 담은 설정 오류(`2`)이고, 그때 예약을 바꾸지 않는다. 파일을 읽을 수 없거나(권한, 폴더) `enable`·`disable`이 쓰지 못해도 `2`다. `enable`이 설정을 쓰지 못하면 방금 건 예약을 지운다.
+- **설정이 깨져도 `disable`은 된다.** 깨진 파일은 고쳐 쓰지 않고(사람이 고친다) 예약만 지우며 `0`으로 끝난다. 출력의 `settings`는 `null`이고 `settings_error`에 까닭을 적는다. 설정이 깨져 있는 동안 `run`은 `2`로 끝나 정리하지 않는다.
+
+### 16.3 예약: 사용자 권한의 systemd timer
+
+예약은 **사용자 권한의 systemd timer**로 건다. crontab을 고르지 않은 까닭은, crontab은 한 파일에 모든 항목이 들어 있어 켜고 끌 때 남의 줄을 읽고 다시 써야 하기 때문이다. timer는 이 도구의 파일 두 개(`roboframework-docker-cleanup.service`, `roboframework-docker-cleanup.timer`)만 만들고 지우므로 남의 항목을 건드릴 일이 없다. 또 `Persistent=true`로 꺼져 있던 동안 놓친 정리를 켜질 때 한 번 하고, 출력이 사용자 저널(`journalctl --user -u roboframework-docker-cleanup`)에 남는다.
+
+- 파일은 `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`에 쓴다([ScheduleFiles](../../../src/roboframework/services/docker_cleanup.py#ScheduleFiles)). 서비스는 `Type=oneshot`, `WorkingDirectory=<명령을 부른 폴더(저장소 루트)>`, `ExecStart=<이 가상 환경의 python> -m roboframework.services docker-cleanup run`이고, 켤 때의 설정 파일과 기록 파일 자리를 `Environment=`로 넘긴다(셸의 덮어쓰기 환경 변수가 timer에서도 같게). 타이머는 `OnCalendar=*-*-* HH:MM:00`(매일)이나 `OnCalendar=Sun *-*-* HH:MM:00`(매주)와 `Persistent=true`다.
+- `enable`: 설정의 `enabled`를 켜고 두 파일을 쓴 뒤 `systemctl --user daemon-reload`, `systemctl --user enable --now roboframework-docker-cleanup.timer`를 부른다. 그 가운데 하나가 실패하면 설정을 켜지 않고 `1`로 끝난다(`disable`로 파일을 치운다). `apply`는 설정이 켜져 있으면 같은 일(설정은 그대로)을, 꺼져 있으면 `disable`의 예약 지우기를 한다.
+- `disable`: 설정의 `enabled`를 끄고, 타이머 파일이 있으면 `systemctl --user disable --now roboframework-docker-cleanup.timer`, 두 파일을 지우고 `systemctl --user daemon-reload`를 부른다.
+- systemctl은 이 이름의 단위에만 부르고, 그 폴더의 다른 파일은 읽거나 바꾸지 않는다([Scheduler](../../../src/roboframework/services/docker_cleanup.py#Scheduler)).
+- 로그아웃한 뒤에도 돌게 하려면 사용자가 한 번 `loginctl enable-linger $USER`를 한다(이 도구는 하지 않는다). Mac은 systemd가 없어 `enable`과 `apply`가 `1`로 끝난다(손으로 `run`을 부른다).
+
+### 16.4 정리한 기록
+
+[run_cleanup](../../../src/roboframework/services/docker_cleanup.py#run_cleanup)이 [CleanupLog](../../../src/roboframework/services/docker_cleanup.py#CleanupLog)에 적는다. `${XDG_STATE_HOME:-$HOME/.local/state}/roboframework/docker-cleanup.jsonl`에 `run` 한 번마다 한 줄을 덧붙인다(주인만 읽고 씀. 바꾸려면 `ROBOFRAMEWORK_DOCKER_CLEANUP_LOG`에 절대 경로).
+
+```json
+{"at": "2027-01-10T04:30:02+09:00", "status": "done", "images": [{"id": "sha256:…", "size": 6200000000}], "image_bytes": 6200000000, "build_cache": {"enabled": true, "older_than_days": 14, "reclaimed": "12.3GB"}, "failures": []}
+```
+
+- `status`: `done`(실패 없음), `partial`(일부 실패), `failed`(docker가 없거나 목록을 못 받음), `disabled`(꺼져 있어 하지 않음).
+- `failures`: `{"what": "image <ID>"|"build cache"|"docker", "detail": <표준 오류의 마지막 줄>}`의 목록.
+- 미리 보기는 기록하지 않는다. `status`는 마지막 줄을 함께 보인다.
+
+### 16.5 상태와 설정 JSON
+
+- `status --json`: `{"settings": <16.2의 모양>, "schedule": {"kind": "systemd-user", "installed": <두 파일이 있는지>, "unit": "roboframework-docker-cleanup.timer"}, "last": <16.4의 마지막 줄이나 null>, "settings_file", "log_file"}`. 설정이 깨진 채 `disable`했을 때만 `settings`가 `null`이고 `settings_error`가 붙는다(16.2).
+- `preview --json`: `{"enabled", "images": [{"id", "size"}], "image_bytes", "skipped_in_use", "build_cache": {"enabled", "older_than_days", "total", "reclaimable"}}`. `enabled`는 설정의 켜짐이다. 꺼져 있으면 글 출력의 첫 줄이 `정리가 꺼져 있어 run은 아무것도 지우지 않는다(아래는 켰을 때 지울 것).`이다. `skipped_in_use`는 쓰는 중이라 뺀 수다. docker를 부를 수 없으면 `{"error": <까닭>}`과 `1`이다.
+- `run --json`: 16.4의 그 줄.
+
+### 16.6 리드가 돌리는 차례
+
+1. 이미지를 다시 빌드해 라벨을 단다(라벨이 없는 옛 이미지는 이 도구가 지우지 않는다).
+2. `docker-cleanup preview`로 지울 것을 본다.
+3. 설정 파일에서 빌드 캐시를 켤지 정하고 `docker-cleanup enable`로 예약을 건다. `systemctl --user list-timers roboframework-docker-cleanup.timer`로 다음 때를 본다.
+4. 옛 crontab 줄(이름 없는 이미지 정리)을 `crontab -e`로 지운다.

@@ -1,4 +1,5 @@
-"""서비스 실행기의 명령줄: `run <서비스>`, `book homework`, `healthcheck`, `status`, `split-secrets`, `gpu-check`.
+"""서비스 실행기의 명령줄: `run <서비스>`, `book homework`, `healthcheck`, `status`, `split-secrets`,
+`docker-cleanup`, `gpu-check`.
 
 @doc: knowledge/semantic/design/Deploy.md#6-명령줄
 """
@@ -52,6 +53,10 @@ def main(
         return _gpu_check(as_json=args.json)
     if args.command == "split-secrets":
         return _split_secrets(env, args.to, args.names)
+    if args.command == "docker-cleanup":
+        from roboframework.services.docker_cleanup import run_cli
+
+        return run_cli(args.action, as_json=args.json, environ=env)
     return _healthcheck(env)
 
 
@@ -85,6 +90,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     split.add_argument("--to", required=True, help="absolute path of the store file to write")
     split.add_argument("names", nargs="+", metavar="NAME")
+    cleanup = commands.add_parser(
+        "docker-cleanup", help="preview, run or schedule the cleanup of unused Docker images"
+    )
+    cleanup.add_argument(
+        "action", choices=["preview", "run", "status", "enable", "disable", "apply"]
+    )
+    cleanup.add_argument("--json", action="store_true", help="write one JSON object")
     gpu = commands.add_parser(
         "gpu-check", help="exit 0 if PyTorch and XGBoost both compute on an NVIDIA GPU"
     )
