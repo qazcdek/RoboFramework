@@ -550,3 +550,11 @@
   - 작업: M3-T6
   - 주체: 리드 → connectors
 
+- E956 사용자 요청: 사용자가 Supabase SQL Editor에서 투자 이력 마이그레이션을 실행했다. "destructive operation" 경고 뒤 실행해 "Success. No rows returned"가 나왔다.
+  - 날짜: 2026-12-25
+  - 작업: M3-T6
+  - 주체: 사용자 → 리드
+- E957 사용자에게 알림: 리드가 실제 Supabase에서 시험 계정 둘(rf-test-a-…, rf-test-b-…@roboframework-test.dev)로 `SupabaseAuth` 가입·로그인과 RLS를 확인했다. 가입 즉시 로그인됨. A는 자기 계좌를 쓰고 읽음(201, 1행). B는 A의 행을 못 봄(0행). anon은 읽기·쓰기 모두 permission denied(401). B가 A의 user_id로 쓰기 거부(403). B가 A의 계좌에 회차를 붙이기 거부(외래 키 23503). A도 수정·삭제 거부(403). 긴 숫자 별칭 거부(23514). 시험 계정은 사용자가 Authentication → Users에서 지운다.
+  - 날짜: 2026-12-25
+  - 작업: M3-T6
+  - 주체: 리드 → 사용자
