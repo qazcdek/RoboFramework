@@ -30,13 +30,6 @@
 - 완료 조건: (1) Desktop.md에 화면과 상태가 있다. (2) 테스트: 상태마다, 수익률이 기간과 지수 없이 나오지 않음, 깨진 기록, 설정 없음, 메뉴를 옮겨도 긴급 정지가 됨. (3) npm test, typecheck, build와 projinit check 통과. (4) 화면 그림을 남긴다.
 - 참고: S42, S43, Experiments.md 5.7, Desktop.md 5.6.
 
-### M4-T4 → infra
-- 목표: 앱이 띄운 엔진 API에서 모델 관리 화면이 실험 기록을 읽고, 매매 컨테이너가 저장된 이메일과 비밀번호로 다시 로그인할 수 있게 한다.
-- 범위: `M4-T7 → infra`를 보고한 뒤에 한다. (가) `engine-api run`이 넘기는 이름에 `ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_ALLOCATION_DIR`, `ROBOFRAMEWORK_TARGETS_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`, `ROBOFRAMEWORK_ALLOCATION_TRIAL`(EngineApi.md 2.17과 4절의 이름)을 더한다. 없으면 넘기지 않고 멈추지도 않는다. 비밀 값은 여전히 넘기지 않는다. (나) Deploy.md 4.1.2의 매매 키 파일 나누기 명령에 `SUPABASE_EMAIL`, `SUPABASE_PASSWORD`를 더하고, 둘이 없으면 `check-session`이 `needs_password`를 낸다고 적는다. (다) `check-session --json`의 실제 모양은 `{"status", "detail"}` 한 줄이고 종료 코드는 0(`ok`, `renewed`, `signed_in_again`), 1(그 밖, `not_configured` 포함), 2(인자 틀림)다(EngineTrading.md 9.7.8). 지금의 `session_check.py`가 이 모양을 그대로 읽는지 진짜 명령(가짜 서버)으로 이어 보고, 맞으면 고치지 않는다.
-- 완료 조건: (1) Deploy.md가 맞다. (2) 테스트: 이름을 넘김, 없을 때, 진짜 `check-session`의 상태마다 읽기. (3) services 테스트 통과.
-- 참고: S43, S61, EngineTrading.md 9.7.8, Experiments.md 5.7, EngineApi.md 4절.
-- 고칠 점: (M4-T7에서 넘어온 다듬기) Deploy.md 17.1의 `pkill -TERM -f` 글은 그 글이 든 셸까지 끈다. `pgrep -af`로 번호를 보고 `kill -TERM <번호>`를 하도록 바꾼다.
-
 ### M4-T6 → engine
 - 목표: 사용자가 자동 투자를 끄고 켜는 스위치를 만든다. 긴급 정지와는 다른 것이다. 긴급 정지는 모든 주문을 바로 막는 비상 장치이고, 이 스위치는 "앞으로 매일의 새 매매를 하지 않는다"는 평소의 설정이다.
 - 범위: 문서(EngineTrading.md, EngineApi.md, 필요하면 EngineRisk.md)를 먼저 고친다. (가) 스위치의 저장: 켜짐·꺼짐, 바꾼 시각, 바꾼 곳(app, telegram, command), 까닭. 매매 컨테이너와 엔진 API가 함께 보는 폴더에 원자적으로 쓴다. 파일이 없으면 켜짐(지금의 동작 그대로), 읽지 못하거나 모양이 틀리면 꺼짐으로 보고 까닭을 낸다. (나) 매매 단계의 확인: 그날의 회차를 시작할 때(승인을 묻기 전)와 주문을 내기 바로 앞에서 본다. 꺼져 있으면 새 주문을 내지 않고 그날을 "자동 투자가 꺼져 있어 주문하지 않았다"로 남긴다. 이미 낸 주문의 체결 확인, 기록, 올리기는 그대로 한다. 도중에 꺼지면 남은 주문을 내지 않는다. (다) 명령: `python -m roboframework.trading auto on|off|status`. (라) API: 스위치를 읽는 GET과 바꾸는 PUT. 켜기는 긴급 정지를 풀지 않고 승인과 한도 규칙도 바꾸지 않는다. 실계좌에서 켜는 요청은 거부한다(S43). 토큰 없이는 바꾸지 못한다. 서비스(`services/`)와 텔레그램은 고치지 말고, infra가 이을 함수와 결과 값을 보고에 적는다. 리드가 정한 계약(EngineApi.md 2.19에 engine이 그대로 적는다): `GET /v1/auto-trading` → 200 `{"enabled": true|false, "changed_at": "<ISO 시각>"|null, "changed_by": "app"|"telegram"|"command"|null, "reason": "<글>"|null, "problem": "<글>"|null}`. 파일이 없으면 `enabled: true`이고 나머지는 `null`이다. 파일이 망가졌으면 `enabled: false`와 `problem`이다. `PUT /v1/auto-trading` `{"enabled": bool, "reason": "<200자 이하>"|없음}` → 바뀐 상태를 같은 모양으로 준다. 이미 그 상태여도 200이고 `changed_at`은 그대로다. 오류: 400 `bad_request`, 401, 409 `live_account`(실계좌에서 켜기), 500 `auto_trading_unwritable`, 503 `not_configured`.
@@ -61,6 +54,7 @@
 - 범위: Deploy.md를 먼저 고친다. (가) 먼저 지금의 동작을 코드로 확인해 적는다: 저녁 일봉과 지수 종가가 23시 30분까지 실패하면 다음 날 아침 개장 전에 다시 받는가. 받지 않으면 거래일 아침(예: 06시 30분부터 08시 30분 사이)에 빠진 직전 거래일의 종가를 다시 받게 한다. 호출 한도와 인증 오류의 멈춤 규칙은 그대로 지킨다. (나) 목표 서비스는 묵은 종가 때문에 거부된 날(`stale_calendar`)만 다시 만든다. 다른 까닭의 실패는 지금처럼 그날을 건너뛴다. 새 종가가 저장된 것을 본 뒤에 다시 하고, 횟수와 마지막 시각을 둔다. 마지막 시각은 승인 요청에 답할 시간이 남는 때로 정한다(개장 뒤에는 새로 승인을 묻지 않는다). (다) 매매 서비스는 다시 할 수 있는 실패를 받으면 그날을 끝내지 않고 기다리고, "종가를 기다리는 중"을 한 번만 알린다. 마지막 시각까지 안 되면 지금처럼 까닭을 알리고 건너뛴다. (라) 같은 날 두 번 승인을 묻거나 두 번 주문하지 않는다. 목표 파일은 여전히 하루에 하나다. (마) 옛 상태 파일과 결과 파일을 새 판이 읽고, 새 판이 쓴 것을 옛 판이 읽어도 안전한 쪽(주문하지 않음)으로 끝난다.
 - 완료 조건: (1) 문서가 먼저 맞다. (2) 테스트: 07:30에 거부된 뒤 종가가 옴, 끝내 안 옴, 승인 시한에 가깝게 옴, 다른 까닭의 실패, 다시 켜짐, 늦게 여는 날, 두 번 주문하지 않음. (3) services 테스트 통과. `experiments/targets.py`의 결과에서 까닭을 가를 수 없으면 고치지 말고 필요한 것을 보고한다.
 - 참고: S49, S51, E1200, Deploy.md 13.3·13.7, Data.md 9.6. 이 일은 12월 28일 배포에 싣지 않는다. 28일 배포에 실릴 `services/`의 판은 이미 커밋된 것과 `refs/lead/infra-m4t4`다.
+- 고칠 점: (M4-T4에서 넘어온 다듬기. I75보다 먼저 하고 함께 보고한다) (1) 모델 화면만 쓰는 값(`ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_ALLOCATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`, `ROBOFRAMEWORK_ALLOCATION_TRIAL`)이 틀리거나 셸과 다르면 엔진 API를 막지 말고(종료 코드 2·5) 그 값을 빼고 `warnings`로 알린다. 막히면 앱의 긴급 정지까지 못 쓰기 때문이다. (2) 적은 기록 폴더가 실제로 없을 때도 알린다. (3) `test_session_check_command.py`의 자식에게 `PYTHONPATH`로 지금 시험하는 코드의 `src`를 준다.
 
 ## 공유 요약
 

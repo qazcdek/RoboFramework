@@ -38,11 +38,17 @@ RISK_NAME = "ROBOFRAMEWORK_RISK_SETTINGS_NAME"
 RISK_SETTINGS = "ROBOFRAMEWORK_RISK_SETTINGS"
 DATA_DIR = "ROBOFRAMEWORK_DATA_DIR"
 # 경로가 아닌 값과 키 저장소의 경로. 키의 값은 넘기지 않는다.
-PASSED_TEXT = ("SUPABASE_URL",)
+# 모델 관리 화면이 실험 기록을 읽는 데 쓰는 값도 넘긴다(M4-T4, EngineApi.md 2.17). 없으면 넘기지 않는다.
+# 목표 폴더(ROBOFRAMEWORK_TARGETS_DIR)는 매매 컨테이너와 견주는 값으로 따로 넘긴다.
+JOURNAL_DIR = "ROBOFRAMEWORK_JOURNAL_DIR"
+PASSED_TEXT = ("SUPABASE_URL", "ROBOFRAMEWORK_ALLOCATION_TRIAL")
 PASSED_PATHS = (
     "ROBOFRAMEWORK_SECRETS_FILE",
     "ROBOFRAMEWORK_SECRETS_KEY_FILE",
     "ROBOFRAMEWORK_SUPABASE_SESSION",
+    JOURNAL_DIR,
+    "ROBOFRAMEWORK_ALLOCATION_DIR",
+    "ROBOFRAMEWORK_HOLDOUT_DIR",
 )
 COMPARED = (TRADING_DIR, TARGETS_DIR, RISK_DIR, RISK_NAME, DATA_DIR)
 DAEMON_OFF_MARKS = ("Cannot connect to the Docker daemon", "Is the docker daemon running")
@@ -204,6 +210,8 @@ def plan_api(
         plan.warnings.append(
             f"{RISK_DIR}가 없어 엔진 API의 긴급 정지가 매매 서비스에 닿지 않는다."
         )
+    if JOURNAL_DIR not in plan.passed:
+        plan.warnings.append(f"{JOURNAL_DIR}가 없어 모델 관리 화면이 실험 기록을 읽지 못한다.")
     _compare_container(plan, docker)
     return plan
 

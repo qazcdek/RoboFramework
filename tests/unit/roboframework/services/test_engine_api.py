@@ -443,3 +443,45 @@ def test_mismatch_comes_before_already_running(world: World, tmp_path: Path) -> 
     world.running = True
     assert world.run("check")[0] == EXIT_MISMATCH
     assert world.run("run")[0] == EXIT_MISMATCH
+
+
+def test_experiment_values_are_passed_when_set(world: World, tmp_path: Path) -> None:
+    """시도 기록, 운용 시도 기록, 시험 구간 폴더와 운용 시도 번호가 있으면 넘기고 키는 여전히 넘기지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
+    """
+    world.values |= {
+        "ROBOFRAMEWORK_JOURNAL_DIR": str(tmp_path / "experiments" / "journal"),
+        "ROBOFRAMEWORK_ALLOCATION_DIR": "~/allocations",
+        "ROBOFRAMEWORK_HOLDOUT_DIR": str(tmp_path / "holdout"),
+        "ROBOFRAMEWORK_ALLOCATION_TRIAL": "7",
+    }
+    world.write()
+    code, body = world.run("run")
+    assert code == EXIT_OK
+    assert not any("ROBOFRAMEWORK_JOURNAL_DIR" in warning for warning in body["warnings"])
+    (_, env), = world.started
+    assert env["ROBOFRAMEWORK_JOURNAL_DIR"] == str(tmp_path / "experiments" / "journal")
+    assert env["ROBOFRAMEWORK_ALLOCATION_DIR"] == str(tmp_path / "home" / "allocations")
+    assert env["ROBOFRAMEWORK_HOLDOUT_DIR"] == str(tmp_path / "holdout")
+    assert env["ROBOFRAMEWORK_TARGETS_DIR"] == str(world.folders["targets"])
+    assert env["ROBOFRAMEWORK_ALLOCATION_TRIAL"] == "7"
+    assert "KIS_PAPER_APP_KEY" not in env
+
+
+def test_missing_experiment_values_are_not_passed(world: World) -> None:
+    """없으면 넘기지 않고 멈추지도 않는다. 시도 기록 폴더가 없으면 경고만 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
+    """
+    code, body = world.run("run")
+    assert code == EXIT_OK and body["state"] == "ready"
+    assert any("ROBOFRAMEWORK_JOURNAL_DIR" in warning for warning in body["warnings"])
+    (_, env), = world.started
+    for name in (
+        "ROBOFRAMEWORK_JOURNAL_DIR",
+        "ROBOFRAMEWORK_ALLOCATION_DIR",
+        "ROBOFRAMEWORK_HOLDOUT_DIR",
+        "ROBOFRAMEWORK_ALLOCATION_TRIAL",
+    ):
+        assert name not in env
