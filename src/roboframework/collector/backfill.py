@@ -16,9 +16,12 @@ from itertools import batched
 from pathlib import Path
 from typing import Protocol
 
-from roboframework.collector.delisted_import import DelistedImportError, read_delisted_download
+from roboframework.collector.delisted_import import (
+    DelistedImportError,
+    read_delisted_download,
+)
 from roboframework.collector.failures import CollectionStopped, FailureGuard
-from roboframework.market import AssetClass, Bar, Instrument, Market
+from roboframework.market import Bar, Instrument, Market
 from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.kis import KisDailyRecord
 from roboframework.storage import (
@@ -47,6 +50,7 @@ from roboframework.storage.backfill import (
     SymbolProgress,
     merge_backfill,
 )
+from roboframework.storage.backfill_check import check_backfill
 from roboframework.storage.daily_bars import LISTED_SHARES_FROM_YEAR
 
 _LOG = logging.getLogger(__name__)
@@ -594,6 +598,9 @@ def _needs_backfill(
         return True
     if record.state is BackfillState.UNCHECKED:
         return True
+    if record.state is BackfillState.EXCLUDED:
+        # 합치기가 이음매가 어긋나 일부러 뺐다. 다시 받아도 같은 자료다.
+        return False
     # 일봉 수집기의 replace가 2020년 앞의 수정주가를 지웠다.
     is_wiped = first_stored is None or first_stored.year >= LISTED_SHARES_FROM_YEAR
     return record.wrote_adjusted and is_wiped
@@ -654,7 +661,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m roboframework.collector.backfill",
         description="2016년부터 2019년 끝까지의 국내 시세를 채운다(Data.md 16절).",
     )
-    parser.add_argument("target", choices=("indexes", "stocks", "merge", "import-delisted"))
+    parser.add_argument("target", choices=("indexes", "stocks", "merge", "import-delisted", "check"))
     parser.add_argument("files", nargs="*", type=Path)
     parser.add_argument("--data-dir", required=True, type=Path)
     parser.add_argument("--token-path", type=Path)
@@ -798,6 +805,45 @@ def _blocking(reasons: Sequence[str], no_market_column: bool) -> list[str]:
     ]
 
 
+def _check(source_dir: Path | None, data_dir: Path) -> int:
+    """채운 폴더를 읽기만 하며 점검하고 결과를 한 줄 JSON으로 낸다. 막는 문제가 있으면 1이다."""
+    try:
+        checked = check_backfill(source_dir, data_dir)
+    except (StorageError, ValueError, OSError) as error:
+        print(json.dumps({"error": str(error)}, ensure_ascii=False))
+        return _EXIT_UNABLE
+    print(
+        json.dumps(
+            {
+                "blocking": list(checked.blocking),
+                "status": checked.status,
+                "per_year": {
+                    str(year): {
+                        "weekdays": count.weekdays,
+                        "trading_days": count.trading_days,
+                        "closed_weekdays": count.closed_weekdays,
+                        "raw_days": count.raw_days,
+                        "adjusted_days": count.adjusted_days,
+                        "raw_symbols": count.raw_symbols,
+                        "adjusted_symbols": count.adjusted_symbols,
+                    }
+                    for year, count in checked.per_year.items()
+                },
+                "counts": checked.counts,
+                "problems": {name: list(items) for name, items in checked.problems.items()},
+                "seam": {
+                    "checked": checked.seam_checked,
+                    "mismatched": checked.counts.get("seam_mismatch", 0),
+                    "max_deviation": checked.seam_max_deviation,
+                },
+                "later_files": {key: list(value) for key, value in checked.later_files.items()},
+            },
+            ensure_ascii=False,
+        )
+    )
+    return _EXIT_STOPPED if checked.blocking else _EXIT_FINISHED
+
+
 def _merge(source_dir: Path, data_dir: Path) -> int:
     """사본 폴더의 앞쪽 자료를 운영 폴더로 합치고 결과를 한 줄 JSON으로 낸다."""
     try:
@@ -812,6 +858,7 @@ def _merge(source_dir: Path, data_dir: Path) -> int:
                 "adjusted_years": list(merged.adjusted_years),
                 "adjusted_symbols": len(merged.adjusted_symbols),
                 "mismatched_symbols": list(merged.mismatched_symbols),
+                "excluded_symbols": list(merged.excluded_symbols),
                 "index_added": merged.index_added,
                 "groups_added": list(merged.groups_added),
             },
@@ -844,6 +891,8 @@ def main(
         if args.source_dir is None:
             parser.error("merge needs --source-dir")
         return _merge(args.source_dir, args.data_dir)
+    if args.target == "check":
+        return _check(args.source_dir, args.data_dir)
     if args.token_path is None:
         parser.error(f"{args.target} needs --token-path")
     start, end = args.window

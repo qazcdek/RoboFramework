@@ -357,16 +357,23 @@ def read_backfill_status(data_dir: str | os.PathLike[str], market: Market) -> Ba
 
 def _parse_status(content: dict[str, object]) -> BackfillStatus:
     sha = content["delisted_sha256"]
+    count = content["delisted_count"]
+    survivors_only = content["survivors_only"]
+    partial = content.get("delisted_partial")
+    if partial is None:
+        # 덮은 기간을 적기 전의 표시 파일이다. 그때는 목록이 다 덮는지 보지 않고 표시를
+        # 지웠으므로 살아남은 종목만으로 읽는다.
+        survivors_only = True
+        partial = isinstance(count, int) and not isinstance(count, bool) and count > 0
     return BackfillStatus(
         first_day=date.fromisoformat(str(content["first_day"])),
-        survivors_only=content["survivors_only"],  # type: ignore[arg-type]
-        delisted_count=content["delisted_count"],  # type: ignore[arg-type]
+        survivors_only=survivors_only,  # type: ignore[arg-type]
+        delisted_count=count,  # type: ignore[arg-type]
         delisted_sha256=None if sha is None else str(sha),
         listed_shares_from=content["listed_shares_from"],  # type: ignore[arg-type]
-        # 덮은 기간을 적기 전의 표시 파일에는 이 키들이 없다.
         first_delisted_on=_day_or_none(content.get("first_delisted_on")),
         last_delisted_on=_day_or_none(content.get("last_delisted_on")),
-        delisted_partial=content.get("delisted_partial", False),  # type: ignore[arg-type]
+        delisted_partial=partial,  # type: ignore[arg-type]
     )
 
 
@@ -379,6 +386,7 @@ class BackfillState(StrEnum):
     DONE = "done"
     EMPTY = "empty"
     UNCHECKED = "unchecked"
+    EXCLUDED = "excluded"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -507,6 +515,7 @@ class BackfillMerge:
     adjusted_years: tuple[int, ...] = ()
     adjusted_symbols: tuple[str, ...] = ()
     mismatched_symbols: tuple[str, ...] = ()
+    excluded_symbols: tuple[str, ...] = ()
     index_added: dict[str, int] = field(default_factory=dict)
     groups_added: tuple[str, ...] = ()
 
@@ -532,10 +541,17 @@ def merge_backfill(
         raise StorageError(f"{source_dir} has stock data before 2020 without the backfill status")
     source_adjusted = AdjustedDailyBarStore(source_dir)
     target_adjusted = AdjustedDailyBarStore(target_dir)
+    # 순환 가져오기를 피한다(점검 모듈이 이 모듈의 기록 형식을 쓴다).
+    from roboframework.storage.backfill_check import seam_mismatches
+
+    # 이음매가 어긋난 종목은 2020년 앞을 옮기면 이음매에서 가짜 수익이 생긴다.
+    excluded = seam_mismatches(source_dir, market)
+    for symbol in excluded:
+        _LOG.warning("adjusted factor of %s breaks at 2020-01-02, it is not merged", symbol)
     candidates = sorted(
         instrument.symbol
         for instrument, first in source_adjusted.first_days(market).items()
-        if first.year < LISTED_SHARES_FROM_YEAR
+        if first.year < LISTED_SHARES_FROM_YEAR and instrument.symbol not in excluded
     )
     source_closes, target_closes = IndexCloseStore(source_dir), IndexCloseStore(target_dir)
     last = date(LISTED_SHARES_FROM_YEAR - 1, 12, 31)
@@ -548,7 +564,7 @@ def merge_backfill(
     # 표시를 자료보다 먼저 옮겨, 운영 폴더에 표시 없는 앞쪽 종목 자료가 생기지 않게 한다.
     if source_status is not None:
         BackfillStatusLog(target_dir).write(market, source_status)
-    raw_years = target_raw.merge_backfill(market, source_raw)
+    raw_years = target_raw.merge_backfill(market, source_raw, excluded)
 
     start = date(LISTED_SHARES_FROM_YEAR, 1, 1)
     adjusted_years, mismatched = target_adjusted.merge_backfill(
@@ -579,6 +595,11 @@ def merge_backfill(
     for name, item in source_progress.read_series(market).items():
         target_progress.update_series(market, name, item)
     records = dict(source_progress.read_symbols(market))
+    for symbol in excluded:
+        # 어긋난 종목은 2020년 앞의 자료가 있으니 위에서 표시가 있음을 확인했다.
+        assert source_status is not None
+        first_day = records[symbol].first_day if symbol in records else source_status.first_day
+        records[symbol] = SymbolProgress(first_day=first_day, state=BackfillState.EXCLUDED)
     for symbol in mismatched:
         if symbol in records:
             # 운영 폴더에서 다시 받게 한다.
@@ -591,6 +612,7 @@ def merge_backfill(
         adjusted_years=adjusted_years,
         adjusted_symbols=tuple(movable),
         mismatched_symbols=tuple(mismatched),
+        excluded_symbols=excluded,
         index_added=index_added,
         groups_added=tuple(sorted(new_groups)),
     )

@@ -269,14 +269,21 @@ class RawDailyBarStore:
         with write_lock(folder):
             _merge_years(folder, tables, _raw_schema)
 
-    def merge_backfill(self, market: Market, source: "RawDailyBarStore") -> tuple[int, ...]:
-        """source의 LISTED_SHARES_FROM_YEAR 앞 해 파일의 행을 모두 가져와 더한다."""
+    def merge_backfill(
+        self, market: Market, source: "RawDailyBarStore", exclude: Iterable[str] = ()
+    ) -> tuple[int, ...]:
+        """source의 LISTED_SHARES_FROM_YEAR 앞 해 파일의 행을 exclude의 종목만 빼고 가져와 더한다."""
         source_folder = source._folder(market)
+        skipped = sorted(set(exclude))
         tables = {
             year: read_table(_year_path(source_folder, year), _RAW_BACKFILL_SCHEMA)
             for year in sorted(_stored_years(source_folder))
             if year < LISTED_SHARES_FROM_YEAR
         }
+        if skipped:
+            drop = pc.field("symbol").isin(skipped)
+            tables = {year: table.filter(~drop) for year, table in tables.items()}
+            tables = {year: table for year, table in tables.items() if table.num_rows}
         with write_lock(self._folder(market)):
             _merge_years(self._folder(market), tables, _raw_schema)
         return tuple(sorted(tables))

@@ -363,8 +363,16 @@ def test_status_without_coverage_keys_is_read(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     status = read_backfill_status(tmp_path, KR)
-    assert status is not None and not status.survivors_only
-    assert status.first_delisted_on is None and not status.delisted_partial
+    # 옛 파일의 지운 표시는 목록을 보지 않고 지운 것이라 참으로 읽는다.
+    assert status is not None and status.survivors_only
+    assert status.first_delisted_on is None and status.delisted_partial
+    path.write_text(
+        '{"version": 1, "first_day": "2016-01-04", "survivors_only": true, '
+        '"delisted_count": 0, "delisted_sha256": null, "listed_shares_from": 2020}',
+        encoding="utf-8",
+    )
+    status = read_backfill_status(tmp_path, KR)
+    assert status is not None and status.survivors_only and not status.delisted_partial
     full = BackfillStatus(
         first_day=BACKFILL_FIRST_DAY,
         survivors_only=False,
