@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // 회원 계정 칸: 로그인 상태, 로그인·회원가입, 로그아웃. 비밀번호는 입력 칸과 그 요청에만 있다.
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 
 import type { AuthResult, AuthSessionResult, AuthSource } from "../main/contract";
 import { MAX_CREDENTIAL_LENGTH } from "../main/contract";
 import { authResultLine, sessionView } from "./auth";
 
-const props = defineProps<{ auth: AuthSource }>();
+// active: 메뉴에서 이 화면이 보이는지. App이 화면을 지우지 않고 숨긴다(5.6).
+const props = withDefaults(defineProps<{ auth: AuthSource; active?: boolean }>(), { active: true });
 
 const session = ref<AuthSessionResult | null>(null);
 const mode = ref<"sign-in" | "sign-up">("sign-in");
@@ -76,6 +77,19 @@ async function signOut(): Promise<void> {
 onMounted(() => {
   void loadSession();
 });
+
+watch(
+  () => props.active,
+  (now) => {
+    if (!now) {
+      // 숨은 화면에 비밀번호가 남지 않게 떠날 때 비운다. 이메일과 결과 줄은 남긴다.
+      password.value = "";
+    } else if (!busy.value) {
+      // 다시 보이면 실제 로그인 상태를 읽는다. 요청 중이면 끝난 뒤 늘 다시 읽는다.
+      void loadSession();
+    }
+  },
+);
 </script>
 
 <template>

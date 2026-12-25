@@ -5,7 +5,8 @@ import type { AutoTradingResult, DashboardSource, EngineStatus, StopResult } fro
 import AuthPanel from "./AuthPanel.vue";
 import AutoTradingPanel from "./AutoTradingPanel.vue";
 import { autoTradingLabel } from "./autoTrading";
-import { pickAuth, pickAutoTrading, pickBridge, pickKeys, pickLauncher, pickModels } from "./bridge";
+import { pickAuth, pickAutoTrading, pickBridge, pickDockerCleanup, pickKeys, pickLauncher, pickModels } from "./bridge";
+import DockerCleanupPanel from "./DockerCleanupPanel.vue";
 import EngineBanner from "./EngineBanner.vue";
 import SetupPanel from "./SetupPanel.vue";
 import { STOP_CHECKING, stopReachLine } from "./setup";
@@ -46,6 +47,8 @@ const auth = pickAuth(bridge);
 const keys = pickKeys(bridge);
 // 모델 관리(Desktop.md 4.8, 5.7).
 const models = pickModels(bridge);
+// Docker 정리(Desktop.md 4.11, 5.10).
+const cleanup = pickDockerCleanup(bridge);
 // 엔진 띄우기와 시작 화면(Desktop.md 4.9, 5.8).
 const launcher = pickLauncher(bridge);
 // 자동 투자 켜기·끄기(Desktop.md 4.10, 5.9). 계좌 자료를 새로 읽을 때마다 함께 다시 읽는다.
@@ -53,22 +56,38 @@ const autoTrading = pickAutoTrading(bridge);
 const autoResult = ref<AutoTradingResult | null>(null);
 const autoRefresh = ref(0);
 // 메뉴(5.6): 계좌, 회원 계정, 키, 모델. 계좌 띠와 긴급 정지는 어느 화면에서나 위에 있다.
-type Page = "account" | "auth" | "keys" | "models" | "setup";
+type Page = "account" | "auth" | "keys" | "models" | "cleanup" | "setup";
 const pages: Array<{ id: Page; label: string }> = [
   { id: "account", label: "계좌" },
   ...(auth !== null ? [{ id: "auth" as const, label: "회원 계정" }] : []),
   ...(keys !== null ? [{ id: "keys" as const, label: "키" }] : []),
   ...(models !== null ? [{ id: "models" as const, label: "모델" }] : []),
+  ...(cleanup !== null ? [{ id: "cleanup" as const, label: "Docker 정리" }] : []),
   ...(launcher !== null ? [{ id: "setup" as const, label: "시작" }] : []),
 ];
-// 주소의 `#auth`·`#keys`·`#models`로 처음 화면을 고를 수 있다(그림 남기기용). 없거나 쓸 수 없는 화면이면 계좌다.
+// 주소의 `#auth`·`#keys`·`#models`·`#cleanup`으로 처음 화면을 고를 수 있다(그림 남기기용). 없거나 쓸 수 없는 화면이면 계좌다.
 const hashPage = typeof window === "undefined" ? "" : window.location.hash.slice(1);
 const page = ref<Page>(pages.some((item) => item.id === hashPage) ? (hashPage as Page) : "account");
 // 키 화면은 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다(요청 중의 결과와 돌릴 명령을 남기려고).
 const keysOpened = ref(page.value === "keys");
+// Docker 정리 화면도 한 번 연 뒤로 지우지 않고 숨긴다. 설정 바꾸기가 6분까지 걸려, 그 사이 메뉴를 옮겨도 결과와 붉은 띠를 남기기 위해서다.
+const cleanupOpened = ref(page.value === "cleanup");
+// 회원 계정 화면도 한 번 연 뒤로 숨기기만 한다. 로그인 요청 중에 옮겨도 결과를 남기려고. 떠날 때 비밀번호 칸은 화면이 비운다.
+const authOpened = ref(page.value === "auth");
+// 자동 투자 칸은 계좌 화면을 한 번 그린 뒤로 숨기기만 한다(켜기·끄기 요청 중의 결과를 남기려고).
+const accountOpened = ref(page.value === "account");
 watch(page, (next) => {
+  if (next === "auth") {
+    authOpened.value = true;
+  }
+  if (next === "account") {
+    accountOpened.value = true;
+  }
   if (next === "keys") {
     keysOpened.value = true;
+  }
+  if (next === "cleanup") {
+    cleanupOpened.value = true;
   }
 });
 const state = ref(initialState());
@@ -388,15 +407,22 @@ onUnmounted(() => {
           <p class="small">{{ formatKst(data.safety.as_of) }}</p>
         </article>
       </section>
+    </template>
+    </template>
 
-      <AutoTradingPanel
-        v-if="autoTrading !== null"
-        :source="autoTrading"
-        :halted="data.safety.status === 'ok' ? data.safety.halted : null"
-        :refresh-key="autoRefresh"
-        @state="autoResult = $event"
-      />
+    <!-- 자동 투자 칸은 계좌 화면 밖에 두고 숨기기만 한다(5.6). 자리는 요약 칸 바로 아래 그대로다. -->
+    <AutoTradingPanel
+      v-if="autoTrading !== null && data && accountOpened"
+      v-show="page === 'account'"
+      :source="autoTrading"
+      :halted="data.safety.status === 'ok' ? data.safety.halted : null"
+      :refresh-key="autoRefresh"
+      :active="page === 'account'"
+      @state="autoResult = $event"
+    />
 
+    <template v-if="page === 'account'">
+    <template v-if="data">
       <section class="panel" data-test="chart">
         <h2>총액 그래프 <span class="small">{{ formatKst(data.history.as_of) }}</span></h2>
         <svg v-if="chart" viewBox="0 0 760 200" class="chart" role="img" aria-label="날마다의 총액" @mouseleave="hovered = null">
@@ -496,8 +522,9 @@ onUnmounted(() => {
     </template>
     </template>
 
-    <AuthPanel v-if="auth !== null && page === 'auth'" :auth="auth" />
+    <AuthPanel v-if="auth !== null && authOpened" v-show="page === 'auth'" :auth="auth" :active="page === 'auth'" />
     <ModelsPanel v-if="models !== null && page === 'models'" :models="models" />
+    <DockerCleanupPanel v-if="cleanup !== null && cleanupOpened" v-show="page === 'cleanup'" :source="cleanup" :active="page === 'cleanup'" />
     <KeysPanel v-if="keys !== null && keysOpened" v-show="page === 'keys'" :keys="keys" :active="page === 'keys'" />
   </div>
 </template>

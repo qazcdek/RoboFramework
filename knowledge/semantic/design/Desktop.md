@@ -11,7 +11,8 @@
 - M4-T4가 **모델 관리 화면**을 더한다. 지금 매매에 쓰는 예측 모델과 운용 모델, 시도 목록과 자세히를 [엔진 API의 모델 읽기](EngineApi.md)(`GET /v1/models/...`, JSON은 [실험의 5.7](Experiments.md#57-모델-관리-화면이-읽을-자료) 그대로)로 **읽기만** 한다([4.8](#48-모델-관리), [5.7](#57-모델-관리-화면)). 모델을 바꾸는 단추는 없다.
 - M4-T7이 **엔진 띄우기**와 **첫 실행 화면**을 더한다. 앱을 켜면 주 프로세스가 엔진 API를 [Deploy.md 17절](Deploy.md#17-엔진-api-띄우기)의 `engine-api run`으로 띄우고 끌 때 끈다([4.9](#49-엔진-띄우기)). 띄우지 못하면 까닭과 할 일을, 컴퓨터 준비는 [`setup.sh --json`](Deploy.md#93-json-출력)으로 확인해 보인다([5.8](#58-시작-화면)). 사람이 할 명령은 복사만 하게 하고 앱이 돌리지 않는다.
 - M4-T6이 **자동 투자 켜기·끄기**를 더한다. 계좌 화면에서 자동 투자의 상태(켜짐, 꺼짐, 모름)와 바꾼 시각·곳·까닭을 보이고, 확인을 거쳐 끄고 켠다([엔진 API 2.19](EngineApi.md#219-get-v1auto-trading)·[2.20](EngineApi.md#220-put-v1auto-trading)의 `GET`·`PUT /v1/auto-trading`, [4.10](#410-자동-투자), [5.9](#59-자동-투자-칸)). 긴급 정지와는 다른 것이다. 끄면 다음 회차부터 새 주문만 쉬고, 실계좌에서는 켜지 않는다(엔진이 거부한다).
-- 화면은 보기, 긴급 정지, 자동 투자 켜기·끄기, 회원 계정, 키 관리, 모델 보기, 준비 확인만 한다. 주문, 승인, 정지 해제는 하지 않는다(엔진 API에 그 길이 없다).
+- M4-T8이 **Docker 정리 화면**을 더한다. 쓰지 않는 RoboFramework 이미지(와 켰을 때만 오래된 빌드 캐시)를 정리하는 도구의 상태를 보고, 켜고 끄고, 주기를 바꾸고, 미리 보고, 지금 정리한다([엔진 API 2.21~2.25](EngineApi.md#221-get-v1docker-cleanup), [4.11](#411-docker-정리), [5.10](#510-docker-정리-화면)). 앱은 docker를 부르지 않고 엔진 API만 부른다.
+- 화면은 보기, 긴급 정지, 자동 투자 켜기·끄기, Docker 정리, 회원 계정, 키 관리, 모델 보기, 준비 확인만 한다. 주문, 승인, 정지 해제는 하지 않는다(엔진 API에 그 길이 없다).
 
 ## 2. 폴더 구조
 
@@ -36,7 +37,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | 구분 | 실행 환경 | 맡는 일 |
 | --- | --- | --- |
 | 주 프로세스 | Node.js와 Electron API | 앱 수명(시작, 창이 모두 닫힘, 다시 활성화), 창 만들기, 화면 파일 읽어 들이기, **엔진 API 부르기와 토큰 읽기**, 예시 자료, 화면 그림 남기기 |
-| preload | 화면이 뜨기 전에 도는 격리된 스크립트 | `contextBridge`로 계좌 화면의 함수 둘(`loadDashboard`, `stopTrading`)과 회원 계정의 함수 넷(`loadSession`, `signIn`, `signUp`, `signOut`), 키 관리의 함수 셋(`loadKeys`, `setKey`, `deleteKey`), 모델 관리의 함수 셋(`loadCurrentModels`, `listAttempts`, `showAttempt`), 시작 화면의 함수 넷(`engineStatus`, `startEngine`, `recheckEngine`, `checkSetup`)만 화면에 내놓는다 |
+| preload | 화면이 뜨기 전에 도는 격리된 스크립트 | `contextBridge`로 계좌 화면의 함수 둘(`loadDashboard`, `stopTrading`)과 회원 계정의 함수 넷(`loadSession`, `signIn`, `signUp`, `signOut`), 키 관리의 함수 셋(`loadKeys`, `setKey`, `deleteKey`), 모델 관리의 함수 셋(`loadCurrentModels`, `listAttempts`, `showAttempt`), 시작 화면의 함수 넷(`engineStatus`, `startEngine`, `recheckEngine`, `checkSetup`), 자동 투자의 함수 둘(`loadAutoTrading`, `setAutoTrading`), Docker 정리의 함수 넷(`loadDockerCleanup`, `previewDockerCleanup`, `setDockerCleanup`, `runDockerCleanup`)만 화면에 내놓는다 |
 | 화면(renderer) | 창 안의 웹 페이지. Node.js API를 쓰지 못한다 | Vue로 그리는 사용자 화면. 값의 셈과 글 만들기 |
 
 - **토큰은 주 프로세스만 안다.** 주 프로세스가 엔진의 토큰 파일을 읽어 요청 헤더에 넣고, 화면에는 응답의 자료만 넘긴다. 화면이 받는 값(4.2의 `DashboardResult`, `StopResult`)에는 토큰도 토큰 파일 경로도 없다. 화면은 엔진 주소를 모르고 HTTP를 직접 부르지 않는다(콘텐츠 보안 정책도 막는다).
@@ -112,7 +113,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
   - [isAppPage](../../../src/desktop/main/ipc.ts#isAppPage)`(url, appUrl)`: 둘 다 `file:`이고, 쿼리와 `#` 뒤를 뗀 두 주소를 `fileURLToPath`로 파일 경로로 바꾸어 같을 때만 참이다. 주소 글 그대로 견주지 않는다. 설치 경로에 `~`, `[`, `]`, `^`, `|`, 빈칸, 한글이 있으면 `pathToFileURL`과 Chromium이 글자를 다르게 이스케이프해서, 글로 견주면 앱이 자기 화면의 IPC를 모두 거절하기 때문이다. `file:`로 시작한다고 받지 않는다. 같은 컴퓨터의 다른 HTML 파일이 정지를 부를 수 있기 때문이다. 프레임이 없으면 거절한다.
   - 정지 까닭은 글이 아니거나 200자를 넘으면 엔진을 부르지 않고 `not_stopped`로 답한다.
   - `source`가 예외를 내면 잡는다. 읽기는 `bad_response` 실패로, 정지는 `maybe`("정지되지 않았을 수 있다")로 바꾼다(화면에 예외 글이 그대로 가지 않게).
-- [preload.cts](../../../src/desktop/main/preload.cts): `contextBridge.exposeInMainWorld("roboframework", {loadDashboard, stopTrading, loadSession, signIn, signUp, signOut, loadKeys, setKey, deleteKey, loadCurrentModels, listAttempts, showAttempt, engineStatus, startEngine, recheckEngine, checkSetup, loadAutoTrading, setAutoTrading})`. 함수들은 `ipcRenderer.invoke`로 위 채널, 회원 계정의 채널(4.6), 키 관리의 채널(4.7), 모델 관리의 채널(4.8), 시작 화면의 채널(4.9), 자동 투자의 채널(4.10)만 부른다. 샌드박스 preload는 CommonJS여야 하므로 `.cts`로 써서 `out/desktop/main/preload.cjs`로 컴파일한다. 다른 파일을 가져올 수 없으므로 채널 이름을 글로 적고, 테스트가 `CHANNELS`와 같은지 본다.
+- [preload.cts](../../../src/desktop/main/preload.cts): `contextBridge.exposeInMainWorld("roboframework", {loadDashboard, stopTrading, loadSession, signIn, signUp, signOut, loadKeys, setKey, deleteKey, loadCurrentModels, listAttempts, showAttempt, engineStatus, startEngine, recheckEngine, checkSetup, loadAutoTrading, setAutoTrading, loadDockerCleanup, previewDockerCleanup, setDockerCleanup, runDockerCleanup})`. 함수들은 `ipcRenderer.invoke`로 위 채널, 회원 계정의 채널(4.6), 키 관리의 채널(4.7), 모델 관리의 채널(4.8), 시작 화면의 채널(4.9), 자동 투자의 채널(4.10), Docker 정리의 채널(4.11)만 부른다. 샌드박스 preload는 CommonJS여야 하므로 `.cts`로 써서 `out/desktop/main/preload.cjs`로 컴파일한다. 다른 파일을 가져올 수 없으므로 채널 이름을 글로 적고, 테스트가 `CHANNELS`와 같은지 본다.
 - [captureWindow](../../../src/desktop/main/app.ts#captureWindow)`(window, path, delayMs=1500)`: 화면이 자료를 그릴 때까지 기다린 뒤 `webContents.capturePage()`로 PNG를 `path`에 쓴다. 쓰지 못하면 표준 오류에 까닭을 쓰고 종료 코드 1로 끝낸다.
 
 ### 4.6 회원 계정
@@ -200,11 +201,27 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.autoTrading`이 있으면 두 채널도 등록한다. `main.ts`는 계좌 화면과 같은 쪽을 준다. preload는 `loadAutoTrading`, `setAutoTrading`을 더 내놓는다.
 - 예시 자료: 계좌의 위험 한도는 실제 모의 계좌의 설정과 같다(주문 한 번 200만 원, 하루 1,000만 원). 자동 투자는 처음에는 켜짐(바꾼 기록 없음)이고 메모리에만 둔다. 주소의 `&auto=<장면>`으로 `off`(텔레그램으로 끈 기록과 까닭), `broken`(파일이 망가져 꺼짐과 `problem`), `unreadable`(읽기가 `unreachable`로 실패), `slow`(바꾸기의 답이 오지 않아 `unknown`, 상태는 바뀜)를 고른다(그림 남기기와 화면 손보기용, [SAMPLE_AUTO_SCENES](../../../src/desktop/main/sample.ts#SAMPLE_AUTO_SCENES)). 예시 계좌는 모의라 켜기가 거부되지 않는다.
 
+### 4.11 Docker 정리
+
+엔진 API의 Docker 정리 네 경로([EngineApi.md 2.21](EngineApi.md#221-get-v1docker-cleanup)~[2.25](EngineApi.md#225-docker-정리-오류))를 잇는 쪽이다. 앱은 docker와 systemctl을 부르지 않는다. 지울 것을 고르고 지우는 것은 엔진이 부르는 정리 도구다. 다른 화면(4.2~4.10)과 따로 두어 그 동작을 바꾸지 않는다.
+
+- 계약: `GET /v1/docker-cleanup` → 200 상태(`settings`(`enabled`, `schedule`, `weekday`, `time`, `build_cache`의 `enabled`·`older_than_days`)나 `null`, `settings_error`, `schedule`의 `installed`, `last`(마지막 정리 기록)나 `null`, `running`, `run_started_at`, `last_request`, `settings_file`, `log_file`). 설정이 깨졌어도 200이다(`settings: null`과 `settings_error`). `GET /v1/docker-cleanup/preview` → 200 `{enabled, images, image_bytes, skipped_in_use, build_cache: {enabled, older_than_days, total, reclaimable}}`(엔진이 도구를 최대 120초 기다림). `PUT /v1/docker-cleanup/settings` 본문은 바꿀 키만 담은 객체 → 200 상태. `POST /v1/docker-cleanup/run` 본문 없음 → 202 `{started: true, started_at}`(기다리지 않음, 끝난 결과는 상태의 `last`나 `last_request`).
+- 설정 바꾸기의 실패에는 오류 본문에 `state`가 붙을 수 있다(2.23): `{"error": {"code", "message", "state": {"outcome", "enabled", "schedule_installed"}}}`. `outcome`은 `restored`(앞 설정으로 켜져 있음), `turned_off`(켜져 있던 정리가 꺼짐), `stayed_off`(꺼진 채), `left_on`(실패했지만 켜져 있음), `unknown`(설정을 읽지 못함)이고, `enabled`는 참·거짓이거나 `null`(확인하지 못함)이다. **화면은 글(`message`)이나 `outcome`의 이름이 아니라 `enabled`로 지금 켜짐·꺼짐을 정한다.** 모르는 `outcome`이 와도 `enabled`로 보인다.
+- 오류(2.25의 표): 400 `bad_request`, 401 `unauthorized`, 409 `cleanup_busy`·`cleanup_disabled`·`cleanup_settings_broken`, 500 `cleanup_settings_unwritable`·`cleanup_failed`, 502 `schedule_failed`, 503 `docker_unavailable`, 504 `cleanup_timeout`. 엔진 공통의 400 `bad_host`, 500 `internal`도 올 수 있다(모르는 code의 글).
+- 타입: [DockerCleanupSettings](../../../src/desktop/main/contract.ts#DockerCleanupSettings), [DockerCleanupLast](../../../src/desktop/main/contract.ts#DockerCleanupLast), [DockerCleanupStatus](../../../src/desktop/main/contract.ts#DockerCleanupStatus), [DockerCleanupPreview](../../../src/desktop/main/contract.ts#DockerCleanupPreview), [DockerCleanupPatch](../../../src/desktop/main/contract.ts#DockerCleanupPatch)(바꿀 키만), [DockerCleanupState](../../../src/desktop/main/contract.ts#DockerCleanupState)(실패의 `state`), [DockerCleanupResult](../../../src/desktop/main/contract.ts#DockerCleanupResult)`{data, failure}`(읽기와 미리 보기), [DockerCleanupChange](../../../src/desktop/main/contract.ts#DockerCleanupChange)`{outcome, status, state, code, message}`(설정 바꾸기), [DockerCleanupRun](../../../src/desktop/main/contract.ts#DockerCleanupRun)`{outcome, startedAt, code, message}`(지금 정리), [DockerCleanupSource](../../../src/desktop/main/contract.ts#DockerCleanupSource)(`loadDockerCleanup()`, `previewDockerCleanup()`, `setDockerCleanup(patch)`, `runDockerCleanup()`), 채널 [DOCKER_CLEANUP_CHANNELS](../../../src/desktop/main/contract.ts#DOCKER_CLEANUP_CHANNELS)(`docker-cleanup:load`, `docker-cleanup:preview`, `docker-cleanup:set`, `docker-cleanup:run`).
+- `DockerCleanupChange.outcome`: `changed`는 엔진이 200으로 새 상태를 줌. `refused`는 엔진이 3.2 모양의 오류로 답했거나 보내기 전에 실패함. 이때 `state`가 있으면 그것이 바꾼 뒤의 상태다(`state`가 없으면 아무것도 바꾸지 않았다. 단, 엔진 공통의 500 `internal`은 바꾸는 도중에 났을 수 있어 화면은 상태를 모른다고 보고 다시 읽는다). `unknown`은 보낸 뒤 답을 받지 못함(시간 초과, 끊김, 읽을 수 없는 답, 3.2 모양이 아닌 HTTP 오류)이다. 화면은 무엇이든 상태를 다시 읽는다.
+- `DockerCleanupRun.outcome`: `started`(202), `refused`(오류 code, 정리를 시작하지 않음), `unknown`(보낸 뒤 답을 받지 못함). 화면은 무엇이든 상태를 다시 읽는다.
+- 엔진 쪽([createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)): 네 경로를 토큰과 함께 부른다. 제한 시간: 상태 읽기와 지금 정리는 계좌 읽기와 같은 5초, 미리 보기는 엔진의 120초보다 긴 130초(`deps.cleanupPreviewTimeoutMs`), 설정 바꾸기는 **6분 40초**(`deps.cleanupSettingsTimeoutMs`, 400초)다. 설정 바꾸기는 엔진이 도구 명령(`enable`, 실패하면 되돌리는 `enable`, 치우는 `disable`, 각각 최대 120초)을 차례로 부를 수 있어 6분까지 걸리기 때문이다. Node의 `fetch`(undici)는 응답 머리를 300초까지만 기다려 302초에 끊으므로(Electron 45.7, Node 22에서 확인), 설정 바꾸기는 `fetch`가 아니라 [localHttpFetch](../../../src/desktop/main/engine.ts#localHttpFetch)(`node:http`로 이 컴퓨터의 엔진만 부르는 작은 fetch, 제한 시간은 앱의 것만 따름)로 부른다(`deps.longFetch`로 바꿀 수 있고, 테스트가 `deps.fetch`만 주면 그것을 쓴다). 200인데 모양이 틀리면(`settings`가 객체도 `null`도 아님, `running`이 참·거짓이 아님 등) 읽기는 `bad_response`, 바꾸기는 `unknown`이다. 오류 본문의 `state`는 `enabled`가 참·거짓·`null` 중 하나일 때만 읽고, 아니면 `state`를 `null`로 둔다(그때 화면은 켜짐·꺼짐을 모른다고 보인다). 다시 보내지 않는다.
+- IPC([registerDockerCleanupHandlers](../../../src/desktop/main/ipc.ts#registerDockerCleanupHandlers)`(ipcMain, source, appUrl)`): 네 채널을 등록하고 앱의 화면 주소에서 온 요청만 받는다. 설정 바꾸기의 인자([isCleanupPatch](../../../src/desktop/main/ipc.ts#isCleanupPatch))가 객체가 아니거나, 모르는 키가 있거나, `enabled`·`build_cache.enabled`가 참·거짓이 아니거나, `schedule`·`weekday`·`time`이 20자 이하의 글이 아니거나, `older_than_days`가 0~3650의 정수가 아니면 엔진을 부르지 않고 `refused`·`bad_request`로 답한다. 값의 뜻(주기 이름, 요일, 시각의 모양)은 엔진이 도구의 검사로 본다. 나머지 세 채널은 인자를 받지 않는다. 예외는 잡아 읽기는 `bad_response`, 바꾸기와 정리는 `unknown`으로 바꾼다.
+- [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.dockerCleanup`이 있으면 네 채널도 등록한다. `main.ts`는 계좌 화면과 같은 쪽을 준다.
+- 예시 자료([sampleDockerCleanup](../../../src/desktop/main/sampleCleanup.ts#sampleDockerCleanup)): 메모리에만 두고 docker를 부르지 않는다. 처음은 매주 일요일 04:30에 켜짐, 빌드 캐시 꺼짐(14일), 예약 있음, 마지막 정리는 이미지 둘(6.2GB)을 지우고 끝남이다. 지금 정리하면 1.5초 동안 `running`이고 그 뒤 기록이 하나 쌓인다. 주소의 `&cleanup=<장면>`으로 고른다([SAMPLE_CLEANUP_SCENES](../../../src/desktop/main/sampleCleanup.ts#SAMPLE_CLEANUP_SCENES)): `off`(꺼짐, 정리한 적 없음), `never`(켜짐, 정리한 적 없음), `broken`(설정이 깨짐), `nodocker`(미리 보기가 `docker_unavailable`), `running`(정리가 도는 중, 지금 정리는 `cleanup_busy`), `failed`(마지막 정리가 일부 실패 `partial`이고 앞 요청이 기록 없이 끝남), `lock`(마지막 기록이 다른 정리와 겹쳐 하지 않음), `disabled`(꺼진 뒤 남은 예약이 돌아 "꺼져 있어 하지 않음"을 남김), `turnoff`(설정 바꾸기가 `schedule_failed`와 `state.outcome: turned_off`), `unknownstate`(설정 바꾸기가 `cleanup_failed`와 `state.enabled: null`), `slow`(설정 바꾸기의 답이 오지 않음, 상태는 바뀜), `down`(엔진에 닿지 못함).
+
 ## 5. 화면
 
 - `src/desktop/renderer/index.html`: 화면의 HTML. `#app` 요소와 진입 스크립트 `main.ts`를 둔다.
 - [renderer/main.ts](../../../src/desktop/renderer/main.ts): 화면 진입점이다. 최상위 컴포넌트 `App.vue`로 Vue 앱을 만들어 `#app`에 붙인다.
 - [SetupPanel.vue](../../../src/desktop/renderer/SetupPanel.vue)와 [EngineBanner.vue](../../../src/desktop/renderer/EngineBanner.vue): 시작 화면과 엔진 알림([5.8](#58-시작-화면)). 글은 [setup.ts](../../../src/desktop/renderer/setup.ts)가 정한다.
+- [DockerCleanupPanel.vue](../../../src/desktop/renderer/DockerCleanupPanel.vue): Docker 정리 화면([5.10](#510-docker-정리-화면)). 글은 [dockerCleanup.ts](../../../src/desktop/renderer/dockerCleanup.ts)가 정한다.
 - [AutoTradingPanel.vue](../../../src/desktop/renderer/AutoTradingPanel.vue): 계좌 화면의 자동 투자 칸([5.9](#59-자동-투자-칸)). 글은 [autoTrading.ts](../../../src/desktop/renderer/autoTrading.ts)가 정한다.
 - [ModelsPanel.vue](../../../src/desktop/renderer/ModelsPanel.vue): 모델 관리 화면([5.7](#57-모델-관리-화면)). 글과 셈은 [models.ts](../../../src/desktop/renderer/models.ts)가 정한다.
 - [KeysPanel.vue](../../../src/desktop/renderer/KeysPanel.vue): 키 관리 화면([5.5](#55-키-관리-화면)). 묶음과 글은 [keys.ts](../../../src/desktop/renderer/keys.ts)가 정한다.
@@ -299,6 +316,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 - 양식: `로그인`과 `회원가입` 탭(요청 중에는 탭도 막는다), 이메일 칸(`type=email`), 비밀번호 칸(`type=password`, 가입이면 `autocomplete=new-password`), `로그인한다`/`가입한다` 단추. 둘 다 1,000자까지이고 비면 단추를 누를 수 없다.
 - 보낼 때: 비밀번호를 지역 변수로 옮기고 입력 칸을 바로 비운 뒤(화면에 비운 값이 그려진 다음) 요청을 보낸다. 결과가 실패여도 비밀번호를 되살리지 않는다. 이메일은 남긴다. 요청이 예외를 내면 `bad_response`로 본다.
+- 메뉴를 옮기면 화면은 숨기만 하고(5.6), 그때 비밀번호 칸을 비운다.
 - 결과 줄([authResultLine](../../../src/desktop/renderer/auth.ts#authResultLine)): "로그인했다.", "가입하고 로그인했다.", "가입했다. 확인 메일의 링크를 누른 뒤 로그인한다."(`needsConfirmation`), "로그아웃했다.", 실패면 [authMessage](../../../src/desktop/renderer/auth.ts#authMessage)의 글을 붉고 굵게.
 - [authMessage](../../../src/desktop/renderer/auth.ts#authMessage)의 글(아는 이름의 목록은 `KNOWN_AUTH_CODES`):
 
@@ -354,11 +372,14 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 ### 5.6 메뉴
 
-[App.vue](../../../src/desktop/renderer/App.vue)의 위에 붙은 칸(계좌 띠와 긴급 정지 확인 칸) 바로 아래에 메뉴 `계좌`, `회원 계정`, `키`, `모델`, `시작`을 탭 모양으로 둔다. 회원 계정, 키, 모델, 시작은 자료를 주는 쪽이 그 함수를 가질 때만 있고([pickModels](../../../src/desktop/renderer/bridge.ts#pickModels) 등), 메뉴가 하나뿐이면 메뉴를 그리지 않는다. 처음은 `계좌`이고, 엔진이 `failed`나 `exited`로 처음 읽히면 한 번만 `시작`으로 옮긴다. 주소에 `#auth`, `#keys`, `#models`, `#setup`이 있으면 그 화면으로 시작한다(그림 남기기용, 예: `index.html?sample=1#keys`).
+[App.vue](../../../src/desktop/renderer/App.vue)의 위에 붙은 칸(계좌 띠와 긴급 정지 확인 칸) 바로 아래에 메뉴 `계좌`, `회원 계정`, `키`, `모델`, `Docker 정리`, `시작`을 탭 모양으로 둔다. 회원 계정, 키, 모델, Docker 정리, 시작은 자료를 주는 쪽이 그 함수를 가질 때만 있고([pickModels](../../../src/desktop/renderer/bridge.ts#pickModels) 등), 메뉴가 하나뿐이면 메뉴를 그리지 않는다. 처음은 `계좌`이고, 엔진이 `failed`나 `exited`로 처음 읽히면 한 번만 `시작`으로 옮긴다. 주소에 `#auth`, `#keys`, `#models`, `#cleanup`, `#setup`이 있으면 그 화면으로 시작한다(그림 남기기용, 예: `index.html?sample=1#keys`).
 
 - 계좌 띠(모의·실전 표시), 읽은 시각, 새로 고침, **긴급 정지 단추와 확인 칸, 정지 결과**는 메뉴 위의 붙은 칸에 있어 어느 화면에서나 보이고 쓸 수 있다. 연결 실패 알림도 화면과 상관없이 보인다.
 - 계좌 자료는 어느 화면에 있든 30초마다 읽는다. 긴급 정지 표시가 늘 지금 상태이게 하기 위해서다.
-- 회원 계정 화면과 모델 화면은 메뉴로 열 때마다 새로 그리고 상태를 다시 읽는다.
+- 모델 화면은 메뉴로 열 때마다 새로 그리고 상태를 다시 읽는다(바꾸는 단추가 없어 잃을 결과가 없다).
+- 계좌 화면의 자동 투자 칸(5.9)은 한 번 그린 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다. 켜기·끄기 요청 중에 다른 화면으로 옮겨도 결과 줄이 남게 하기 위해서다. 숨겨진 동안에는 계좌 자료를 새로 읽어도 자동 투자를 다시 읽지 않고(쓸데없는 주기 읽기를 하지 않는다), 다시 보일 때 한 번 읽는다(요청 중이면 끝난 뒤에 읽는다). 나머지 계좌 화면(요약 칸, 그래프, 표)은 예전처럼 보일 때만 그린다.
+- 회원 계정 화면(5.4)도 한 번 연 뒤로 지우지 않고 숨기기만 한다. 로그인·가입·로그아웃 요청 중에 옮겨도 결과 줄이 남게 하기 위해서다. 다시 보일 때 로그인 상태를 다시 읽는다(요청 중이면 끝난 뒤에 읽는다). **화면을 떠나면 비밀번호 칸을 비운다.** 숨은 화면에 비밀번호가 남지 않게 하기 위해서다(보낼 때는 이미 비웠다). 이메일과 결과 줄은 남긴다. 이 화면은 주기로 읽지 않는다.
+- Docker 정리 화면은 키 화면처럼 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다. 설정 바꾸기가 6분까지 걸려, 그 사이 다른 화면으로 옮겼다 와도 결과 줄과 붉은 띠가 남게 하기 위해서다. 다시 보일 때 상태를 다시 읽는다(요청 중이면 끝난 뒤에 읽는다). 숨겨진 동안에도 도는 정리의 다시 읽기는 계속된다.
 - 키 화면은 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다. 넣기·지우기 요청 중에 다른 화면으로 옮겨도 돌아오면 결과 줄과 돌릴 명령이 남아 있게 하기 위해서다. 다시 보일 때 목록을 새로 읽는다(요청 중이면 끝난 뒤에 읽는다). 화면을 떠나면 보내지 않은 키 값과 입력 단계(확인·입력·지우기 확인)는 지우고, 결과 줄과 돌릴 명령만 남긴다. 값이 다른 화면에 있는 동안 남지 않게 하기 위해서다(요청 중이면 값은 이미 비었고, 끝나면 단계가 닫힌다).
 
 ### 5.7 모델 관리 화면
@@ -486,8 +507,75 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - **켜기**(꺼짐일 때 `자동 투자 켜기`): 확인 칸을 연다([onConfirmLines](../../../src/desktop/renderer/autoTrading.ts#onConfirmLines)`(halted)`): "자동 투자를 켤까요? 다음 매매 회차부터 새 주문이 나간다." 긴급 정지가 켜져 있으면 "긴급 정지가 켜져 있어 켜도 주문이 나가지 않는다. 정지를 풀려면 텔레그램에서 /resume을 보낸다. 풀어도 그날 주문은 다시 나가지 않는다(다음 회차부터 나간다)."를, 긴급 정지 상태를 모르면 "긴급 정지가 켜져 있는지 모른다. 켜져 있으면 켜도 주문이 나가지 않는다."를 더한다. 까닭 입력, `켠다`, `취소`.
 - **결과**([changeLine](../../../src/desktop/renderer/autoTrading.ts#changeLine)): `changed`면 "자동 투자를 껐다."·"자동 투자를 켰다."(이미 그 상태였으면 "이미 꺼져 있다."·"이미 켜져 있다."). `refused`면 code마다의 글([autoTradingMessage](../../../src/desktop/renderer/autoTrading.ts#autoTradingMessage)): `live_account` "실계좌에서는 앱이 자동 투자를 켜지 않는다. 상태는 그대로다.", `auto_trading_unwritable` "엔진이 자동 투자 파일을 쓰지 못했거나, 실계좌인지 보려고 읽은 주문 기록이 깨져 켜지 않았다. 상태는 그대로다.", `not_configured` "엔진에 자동 투자 설정(계좌 폴더)이 없다.", `bad_request` "요청이 틀렸다(까닭은 200자 이하).", `unauthorized`, `unreachable` 등 연결 실패의 글, 모르는 code는 "자동 투자를 바꾸지 못했다(<code>)." `unknown`이면 "답을 받지 못해 바뀌었는지 모른다. 다시 읽어 확인한다." 그 뒤 화면은 늘 상태를 다시 읽는다([afterUnknownLine](../../../src/desktop/renderer/autoTrading.ts#afterUnknownLine)). `unknown` 뒤 다시 읽은 상태가 바란 것이면 "다시 읽어 보니 꺼져(켜져) 있다.", 그대로면 [LATE_RECHECK](../../../src/desktop/renderer/autoTrading.ts#LATE_RECHECK) "엔진이 늦게 바꿀 수 있어 잠시 뒤 다시 읽는다."를 보이고 3초 뒤 한 번 더 읽어 "다시 읽어 보니 꺼져 있다."나 "다시 읽어 보니 바뀌지 않았다."로 고친다. 그 늦은 읽기를 기다리는 동안 끄기·켜기를 새로 눌렀거나 더 새 읽기(다시 읽기 단추, 30초마다의 읽기)가 화면을 고쳤으면, 늦은 답은 결과 글을 바꾸지 않는다(요청마다 차례 번호를 두고 늦은 답이 자기 차례인지 본다). 다시 읽지도 못했으면 상태를 "모름"으로 둔다. 결과 글은 자기가 말하는 상태를 함께 갖고([ResultLine](../../../src/desktop/renderer/autoTrading.ts#ResultLine)의 `claims`), 나중에 읽은 상태(30초마다의 읽기 등)가 그와 다르면 결과 글을 지운다.
 - **낡은 엔진**: 이 경로가 없는 엔진(404, `not_found`나 `http_404`)이면 읽기와 바꾸기 모두 [OLD_ENGINE](../../../src/desktop/renderer/autoTrading.ts#OLD_ENGINE) "엔진이 낡아 자동 투자를 모른다. 엔진을 새 판으로 바꾼다."를 보이고, 상태는 "모름"이며 끄기·켜기 단추를 두지 않는다.
-- 요청 중에는 단추를 막는다. 계좌 자료를 새로 읽을 때(30초마다, 새로 고침, 긴급 정지 뒤) 자동 투자도 다시 읽는다. 늦게 온 옛 답은 버린다.
+- 요청 중에는 단추를 막는다. 계좌 자료를 새로 읽을 때(30초마다, 새로 고침, 긴급 정지 뒤) 자동 투자도 다시 읽는다. 다만 다른 메뉴로 옮겨 칸이 숨겨진 동안에는 읽지 않고, 다시 보일 때 읽는다(5.6). 늦게 온 옛 답은 버린다.
 - 실전 주문을 켜는 단추는 없다. 실계좌에서 켜기를 누르면 엔진이 거부하고 그 글을 보인다.
+
+### 5.10 Docker 정리 화면
+
+메뉴의 `Docker 정리`([DockerCleanupPanel.vue](../../../src/desktop/renderer/DockerCleanupPanel.vue))다. 자료를 주는 쪽이 Docker 정리의 함수 넷을 가질 때만 있다([pickDockerCleanup](../../../src/desktop/renderer/bridge.ts#pickDockerCleanup)). 글과 셈은 [dockerCleanup.ts](../../../src/desktop/renderer/dockerCleanup.ts)에 있다. 칸은 위에서부터 상태, 설정, 미리 보기, 지금 정리하기다. 제목 아래에 [CLEANUP_NOTE](../../../src/desktop/renderer/dockerCleanup.ts#CLEANUP_NOTE) "RoboFramework가 만든 이미지 가운데 이름이 없고 어느 컨테이너도 쓰지 않는 것만 지운다. 쓰는 이미지(멈춘 컨테이너 포함), 이름이 붙은 이미지, 다른 프로젝트의 이미지는 지우지 않는다. 빌드 캐시는 따로 켰을 때만 지운다."를 둔다.
+
+**크기 쓰기**([formatBytes](../../../src/desktop/renderer/dockerCleanup.ts#formatBytes)): 바이트 수를 docker처럼 1000 단위로 `6.2GB`, `350MB`, `12kB`, `512B`로 쓴다. 수가 아니거나 음수면 `—`. 빌드 캐시의 `total`·`reclaimable`·`reclaimed`가 글이면(docker의 표기) 그대로 쓴다.
+
+**(1) 상태**([cleanupView](../../../src/desktop/renderer/dockerCleanup.ts#cleanupView), [CleanupView](../../../src/desktop/renderer/dockerCleanup.ts#CleanupView)):
+
+- 큰 글 "Docker 정리: 켜짐", "Docker 정리: 꺼짐", "Docker 정리: 설정이 깨짐", "Docker 정리: 모름". 읽지 못했으면(엔진이 꺼짐, 시간 초과, 모양이 틀림) "모름"과 실패 글([cleanupMessage](../../../src/desktop/renderer/dockerCleanup.ts#cleanupMessage))이고 다른 칸의 단추를 막는다.
+- 주기([scheduleLabel](../../../src/desktop/renderer/dockerCleanup.ts#scheduleLabel)): `daily`면 "매일 03:00", `weekly`면 "매주 일요일 04:30"(요일 `mon`~`sun`을 월요일~일요일로, [WEEKDAYS](../../../src/desktop/renderer/dockerCleanup.ts#WEEKDAYS)). 모르는 주기나 요일은 그대로 쓴다. 꺼져 있으면 "(꺼져 있어 돌지 않음)"을 붙인다.
+- 예약: 켜짐인데 예약(`schedule.installed`)이 없으면 주황 "켜져 있는데 예약이 걸려 있지 않다. 설정을 다시 저장하면 다시 건다.", 꺼짐인데 예약이 남았으면 "꺼져 있는데 예약 파일이 남아 있다. 남은 예약이 돌아도 정리가 꺼져 있어 아무것도 지우지 않는다. 다시 끄면 치운다."
+- 빌드 캐시: 꺼짐이면 "빌드 캐시: 지우지 않음", 켜짐이면 주황 "빌드 캐시: <N>일보다 오래된 것을 지움(다른 프로젝트의 빌드 캐시도 지워진다)".
+- 마지막 정리([lastLines](../../../src/desktop/renderer/dockerCleanup.ts#lastLines)): `last`가 `null`이면 "정리한 적이 없다." 있으면 "마지막 정리: <한국 시각> · <결과>". 결과는 도구의 `status` 넷([Deploy.md 16.4](Deploy.md#164-정리한-기록))마다 다르다: `done`(실패 없음)이면 "끝남 · 이미지 <N>개, <크기>를 되찾음"(지운 이미지가 없으면 "끝남 · 지울 이미지가 없었다"), `partial`(일부 실패)이면 주황 "일부 실패 · <이미지 줄>", `failed`(docker가 없거나 목록을 받지 못함)면 주황 "실패(지우지 못했다)", `disabled`(꺼져 있어 하지 않음)면 "꺼져 있어 정리하지 않았다." 엔진이 기록 파일을 읽지 못한 `unreadable`이면 "정리 기록을 읽지 못했다(<error>)", 그 밖의 값은 "결과: <status>"와 이미지 줄. 빌드 캐시를 지웠으면(`build_cache.reclaimed`가 `null`이 아님) "빌드 캐시 <크기>를 되찾음". `failures`가 비어 있지 않으면 주황 "실패 <N>건:"과 그 아래 한 줄씩([failureText](../../../src/desktop/renderer/dockerCleanup.ts#failureText)): 도구의 항목은 `{"what": "image <ID>"|"build cache"|"docker"|"lock", "detail": <글>}`뿐이고([Deploy.md 16.4](Deploy.md#164-정리한-기록)) "<what>: <detail>"로 쓴다. 모양이 다르면 글은 그대로, 그 밖은 JSON을 200자로 자른 것이다. 실패 줄과 일부 실패·실패의 결과 줄은 앱 전체의 작은 회색 글이 아니라 주황 글이다. `build_cache.reclaimed`는 `"12.3GB"` 같은 docker의 글이다. 단, 예약된 정리와 앱의 정리가 겹쳐 한쪽이 하지 않고 끝난 기록(`status: "failed"`이고 `failures`가 모두 `what: "lock"`)은 고장이 아니므로 주황 글 없이 "마지막 정리: <시각> · 다른 정리가 돌고 있어 이번에는 하지 않았다."로 보인다.
+- 앱에서 시작한 정리가 기록 없이 끝났으면(`last_request`) 주황 "앱에서 시작한 정리가 기록을 남기지 못하고 끝났다(<시각>): <엔진의 글>".
+- 도는 중(`running`)이면 "지금 정리하는 중(<시각>에 시작). 30분까지 걸릴 수 있다." 화면은 도는 동안 3초마다 상태를 다시 읽는다(`pollMs`).
+- 설정이 깨졌으면 주황 "설정 파일이 깨져 정리가 돌지 않는다: <settings_error>"와 "끄기는 할 수 있다. 아래의 다섯 칸을 모두 정해 새로 쓰면 꺼진 채로 고쳐진다."
+- 설정 파일과 기록 파일의 경로를 작게 보인다.
+- `다시 읽기` 단추.
+
+**(2) 설정.**
+
+- 켜고 끄기: 꺼짐이면 `정리 켜기`, 켜짐이면 `정리 끄기`. 누르면 확인 칸을 연다. 켜기 확인([ON_CONFIRM](../../../src/desktop/renderer/dockerCleanup.ts#ON_CONFIRM)): "Docker 정리를 켤까요? 정한 주기마다 쓰지 않는 RoboFramework 이미지를 지운다. 쓰는 이미지와 다른 프로젝트의 이미지는 지우지 않는다." 빌드 캐시가 켜져 있으면 "빌드 캐시도 지운다(다른 프로젝트의 것도)."를 더한다. 끄기 확인([OFF_CONFIRM](../../../src/desktop/renderer/dockerCleanup.ts#OFF_CONFIRM)): "Docker 정리를 끌까요? 예약을 지우고 더 지우지 않는다. 이미 지운 것은 돌아오지 않는다." 보내는 본문은 `{"enabled": true}`나 `{"enabled": false}`뿐이다.
+- 주기와 시각: 주기(`매일`·`매주`), 요일(`매주`일 때만, 월~일), 시각(`HH:MM`, 입력 칸), 빌드 캐시의 날수(1 이상의 정수). `저장`은 바뀐 칸만 보낸다(`schedule`, `weekday`, `time`, `build_cache.older_than_days`). 바뀐 것이 없으면 누를 수 없다. 시각이 `HH:MM`(00:00~23:59, ASCII 숫자)이 아니거나 날수가 1~3650의 정수가 아니면 보내지 않고 그 자리에 까닭을 보인다. 켜져 있으면 저장하면 엔진이 새 주기로 예약을 다시 건다.
+- **빌드 캐시**: 꺼짐이 기본이다. `빌드 캐시도 지우기`를 누르면 따로 확인 칸을 연다([CACHE_CONFIRM](../../../src/desktop/renderer/dockerCleanup.ts#CACHE_CONFIRM)): "빌드 캐시도 지울까요? 빌드 캐시는 컴퓨터 전체가 함께 쓰는 것이라 다른 프로젝트의 빌드 캐시도 <N>일보다 오래되면 지워진다. 지운 뒤 처음 빌드는 오래 걸린다." 확인해야 `{"build_cache": {"enabled": true}}`를 보낸다. 켜져 있으면 `빌드 캐시 지우지 않기`가 확인 없이 `{"build_cache": {"enabled": false}}`를 보낸다.
+- 설정이 깨졌을 때: 켜기·저장·빌드 캐시 단추 대신 `정리 끄기`(`{"enabled": false}`, 엔진이 예약만 지움)와 `이 설정으로 새로 쓰기(꺼진 채)`를 둔다. 새로 쓰기는 다섯 키를 모두 보낸다(`enabled: false`, 기본 매주 일요일 04:30, 빌드 캐시 꺼짐 14일에서 사람이 고친 값). 확인 칸 "깨진 설정 파일을 이 값으로 새로 쓴다. 정리는 꺼진 채다. 켜려면 그 뒤에 켠다."를 거친다.
+- 요청 중에는 모든 단추를 막고 "바꾸는 중(엔진이 예약을 거는 데 몇 분 걸릴 수 있다)"을 보인다. 요청의 제한 시간은 6분 40초다(4.11).
+- **결과**([changeLines](../../../src/desktop/renderer/dockerCleanup.ts#changeLines)`(change, before)`): `before`는 보내기 전의 켜짐(참·거짓·모름).
+  - `changed`: "바꿨다. Docker 정리: 켜짐/꺼짐."(새 상태의 `settings.enabled`).
+  - `refused`이고 `state`가 있음: 글(`message`)과 `outcome`의 이름이 아니라 `state.enabled`로 지금 상태를 쓴다. 참이면 "바꾸지 못했다(<까닭>). Docker 정리는 지금 켜져 있다.", 거짓이면 "…지금 꺼져 있다.", `null`이면 "…켜져 있는지 확인하지 못했다. 다시 읽어 확인한다." **보내기 전에 켜져 있었는데 `state.enabled`가 거짓이면** 붉은 띠([TURNED_OFF_ALERT](../../../src/desktop/renderer/dockerCleanup.ts#TURNED_OFF_ALERT)) "켜져 있던 Docker 정리가 꺼졌다. 설정을 바꾸다 실패해 엔진이 정리를 껐다. 정리를 다시 켜려면 설정을 확인하고 다시 켠다."를 결과 맨 위에 둔다(`outcome`이 `turned_off`가 아니어도 같다). `state.schedule_installed`가 참이고 `state.enabled`가 참이 아니면(켜져 있으면 예약이 남은 것이 정상이다) "예약 파일이 남아 있다. 정리가 꺼져 있으면 남은 예약이 돌아도 지우지 않는다. 다시 끄면 치운다."를 더한다.
+  - `refused`이고 `state`가 없음: code마다의 글(아래)과 "상태는 그대로다." 단, `internal`이면 "바꾸지 못했다(엔진 안에서 오류가 났다). 엔진 안에서 오류가 나 지금 상태를 모른다. 상태를 다시 읽는다."이고 다시 읽은 뒤 `unknown`처럼 글을 더한다.
+  - `unknown`: "답을 받지 못해 바뀌었는지 모른다. 상태를 다시 읽는다." 다시 읽은 뒤 "다시 읽어 보니 Docker 정리는 켜져(꺼져) 있다."를 더한다. 보내기 전에 켜져 있었는데 다시 읽은 상태가 꺼짐이고 끄기를 보낸 것이 아니면 같은 붉은 띠를 둔다. 다시 읽지 못했으면 "다시 읽지 못해 지금 상태를 모른다."
+  - 무엇이든 그 뒤 상태를 다시 읽는다.
+- code의 글([cleanupMessage](../../../src/desktop/renderer/dockerCleanup.ts#cleanupMessage)): `bad_request` "값이 틀렸다(엔진의 글: <message>).", `cleanup_busy` "정리나 설정 바꾸기가 이미 도는 중이다. 끝난 뒤 다시 한다.", `cleanup_disabled` "정리가 꺼져 있어 지금 정리할 수 없다. 먼저 켠다.", `cleanup_settings_broken` "설정 파일이 깨져 있다. 끄거나 다섯 칸을 모두 정해 새로 쓴다.", `cleanup_settings_unwritable` "설정 파일을 쓰지 못했다.", `cleanup_failed` "정리 도구가 답 없이 끝났다.", `schedule_failed` "예약을 걸거나 지우지 못했다.", `docker_unavailable` "Docker가 없거나 멈춰 있다. Docker를 켠 뒤 다시 한다.", `cleanup_timeout` "정리 도구가 120초 안에 끝나지 않았다.", 연결 실패의 글(`unreachable` "엔진에 닿지 못했다. 엔진 API가 켜져 있는지 본다." 등), `not_found`·`http_404` "엔진이 낡아 Docker 정리를 모른다. 엔진을 새 판으로 바꾼다.", 모르는 code "Docker 정리를 하지 못했다(<code>)."
+
+**(3) 미리 보기**([previewLines](../../../src/desktop/renderer/dockerCleanup.ts#previewLines)). 오래 걸릴 수 있어(엔진이 도구를 최대 120초 기다림) 열 때 읽지 않고 `미리 보기` 단추로 읽는다. 읽는 동안 "지울 것을 세는 중(최대 2분)". 결과:
+
+- "지금 정리하면 이미지 <N>개, 어림 <크기>를 지운다(층을 함께 쓰는 이미지는 실제보다 크게 셀 수 있다)." 지울 것이 없으면 "지금 정리하면 지울 이미지가 없다."
+- 쓰는 중이라 뺀 수가 있으면 "쓰는 중이라 지우지 않는 이미지 <M>개."
+- 늘 "쓰는 이미지와 다른 프로젝트의 이미지는 지우지 않는다."
+- 빌드 캐시: 켜져 있으면 주황 "빌드 캐시: <N>일보다 오래된 것을 지운다. 다른 프로젝트의 빌드 캐시도 지워진다. 전체 <total>, 되찾을 수 있는 크기 <reclaimable>(날수로 가리기 전)." 꺼져 있으면 "빌드 캐시는 지우지 않는다(지금 전체 <total>)."
+- 미리 보기의 `enabled`가 거짓이면 "정리가 꺼져 있어 지금은 아무것도 지우지 않는다."를 앞에 둔다.
+- 실패: `docker_unavailable`이면 "Docker가 없거나 멈춰 있다. Docker를 켠 뒤 다시 한다."와 엔진의 글, 그 밖은 code의 글.
+
+**(4) 지금 정리하기.** `지금 정리하기` 단추. 누를 수 없을 때는 파란색을 빼고 `저장`처럼 흐리게 보인다(꺼짐, 도는 중, 깨짐, 요청 중. 상태를 모르면 이 칸 자체를 그리지 않는다). 누를 수 없는 때와 그 자리의 까닭([runBlocked](../../../src/desktop/renderer/dockerCleanup.ts#runBlocked)): 상태를 모름 "상태를 읽지 못해 정리할 수 없다.", 설정이 깨짐 "설정 파일이 깨져 정리할 수 없다.", 꺼짐 "정리가 꺼져 있어 지금 정리할 수 없다. 먼저 켠다.", 도는 중 "이미 정리하는 중이다.", 요청 중. 누르면 확인 칸([RUN_CONFIRM](../../../src/desktop/renderer/dockerCleanup.ts#RUN_CONFIRM)): "지금 정리할까요? 쓰지 않는 RoboFramework 이미지를 지운다(미리 보기로 먼저 볼 수 있다). 쓰는 이미지와 다른 프로젝트의 이미지는 지우지 않는다. 30분까지 걸릴 수 있고, 지운 것은 돌아오지 않는다." 빌드 캐시가 켜져 있으면 "빌드 캐시도 <N>일보다 오래된 것을 지운다(다른 프로젝트의 것도)."를 더한다. `정리한다`, `취소`.
+
+- `started`면 "정리를 시작했다(<시각>)." 그 뒤 상태를 다시 읽고, `running`인 동안 3초마다 읽는다. 도는 동안 읽기가 한 번 실패해도 다시 읽기를 멈추지 않는다. 끝나면(`running`이 거짓이 되면) 상태 칸의 마지막 정리가 새 기록이 되고, 결과 줄을 새 기록에 따라 바꾼다([finishedLine](../../../src/desktop/renderer/dockerCleanup.ts#finishedLine)): `done` "정리가 끝났다. 위의 마지막 정리를 본다.", `partial` "정리가 일부 실패로 끝났다. 위의 실패 줄을 본다.", `failed` "정리가 실패로 끝났다. 위의 실패 줄을 본다.", 겹침(`lock`) "다른 정리가 돌고 있어 이번에는 하지 않고 끝났다.", `disabled` "정리가 꺼져 있어 하지 않고 끝났다.", 새 `last_request`가 생겼으면 "정리가 기록을 남기지 못하고 끝났다. 위의 글을 본다."
+- 끝났다고 말하는 것은 도는 것(`running`)을 보았거나 시작 앞과 다른 새 기록(`last.at`이나 `last_request.at`)을 보았을 때뿐이다. 시작의 답을 잃었는데(`unknown`) 둘 다 보지 못했으면 "정리가 시작된 흔적이 없다. 상태를 다시 읽거나 다시 정리한다."다.
+- `refused`면 code의 글(`cleanup_busy`면 "이미 정리하는 중이다."). `unknown`이면 "답을 받지 못해 정리가 시작됐는지 모른다. 상태를 다시 읽는다." 무엇이든 상태를 다시 읽는다.
+- 화면을 떠나면 다시 읽기를 멈춘다. 돌아오면 다시 읽는다.
+
+**상태마다의 모습.**
+
+| 상태 | 모습 |
+| --- | --- |
+| 읽는 중 | "Docker 정리 상태를 읽는 중" |
+| 켜짐 | 파란 테두리, "Docker 정리: 켜짐", 주기, 마지막 정리, 단추 모두 |
+| 꺼짐 | 회색 테두리, "Docker 정리: 꺼짐", 지금 정리하기는 막히고 까닭 |
+| 정리한 적 없음 | "정리한 적이 없다." |
+| 설정이 깨짐 | 주황 테두리, "Docker 정리: 설정이 깨짐"과 까닭, 끄기와 새로 쓰기만 |
+| 정리 중 | "지금 정리하는 중(…)", 지금 정리하기는 막힘, 3초마다 다시 읽음 |
+| Docker가 없거나 멈춤 | 미리 보기 자리에 "Docker가 없거나 멈춰 있다. …"(상태 읽기는 파일만 읽어 그대로 보인다) |
+| 엔진이 꺼짐 | "Docker 정리: 모름"과 "엔진에 닿지 못했다. …", 단추는 `다시 읽기`만 |
+| 켜져 있던 정리가 꺼짐 | 결과 맨 위의 붉은 띠 |
+| 확인하지 못함(`state.enabled: null`) | "켜져 있는지 확인하지 못했다. 다시 읽어 확인한다."와 다시 읽은 상태 |
+
+- 이 화면에도 위의 붙은 칸의 계좌 띠와 긴급 정지는 그대로 있다(5.6). Docker 정리는 매매와 상관이 없고, 정리는 쓰는 중인 매매 컨테이너의 이미지를 지우지 않는다.
 
 ## 6. 빌드와 실행
 
@@ -519,15 +607,20 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | [main/app.test.ts](../../../tests/unit/desktop/main/app.test.ts) | [4.1](#41-창과-앱-수명)의 `createMainWindow`(격리 설정과 preload, 파일 읽기, 읽기 실패 시 거부, 다른 주소로 옮기기·돌려보내기와 새 창을 막고 앱 주소는 둠)와 `startApp`(준비되면 IPC 등록과 창 열기, 모든 창이 닫힐 때의 플랫폼별 동작, 활성화 시 창 다시 열기, 창을 열지 못하면 종료 코드 1, 그림 남기기), `parseLaunchOptions`, 회원 계정을 주면 그 채널 넷도 등록함([4.6](#46-회원-계정)), 키 관리를 주면 그 채널 셋도 등록함([4.7](#47-키-관리)) |
 | [main/engine.test.ts](../../../tests/unit/desktop/main/engine.test.ts) | [4.3](#43-엔진-api-부르기): 다섯 경로를 토큰과 함께 부름, 설정 없음·밖 주소, 토큰 파일 없음, 닿지 못함, 시간 초과, 401, JSON 아님, 본문이 멈추면 시간 초과, `empty`·`broken`은 실패가 아님, 정지 성공·이미 정지, `stop_failed_settings_broken`과 `stop_not_applied`의 다른 글, 모르는 코드·이상한 답·보낸 뒤 시간 초과·보낸 뒤 끊긴 연결은 `maybe`, 연결이 맺어지지 않은 실패만 `not_stopped`, 결과와 실패 글에 토큰이 없음; [4.6](#46-회원-계정): 로그인 상태 읽기, 로그인·가입의 본문과 결과에 비밀번호가 없음, 실패 `code`, 닿지 못함·설정 없음·JSON 아님, 로그아웃은 본문 없음, 회원 계정 요청의 긴 제한 시간; [4.7](#47-키-관리): 키 목록, 넣기의 PUT 본문과 결과에 값이 없음, 지우기의 DELETE, 실패 `code` 일곱, 닿지 못함; [4.8](#48-모델-관리): 세 경로를 토큰과 함께 GET, JSON 그대로, 설정 없음·없는 번호·닿지 못함의 `code`, 결과에 토큰이 없음, 자동 투자의 읽기·바꾸기(PUT 본문, 까닭이 비면 뺌), `enabled`가 틀린 답, `live_account` 거부, 보낸 뒤 시간 초과·끊김은 모름, 보내기 전 실패·토큰 거절은 거부 |
 | [main/launcher.test.ts](../../../tests/unit/desktop/main/launcher.test.ts) | [4.9](#49-엔진-띄우기)(가짜 프로세스): 정해진 명령을 셸 없이 저장소 루트에서 띄움, 토큰 파일이 생기면 `ready`, 다시 띄우지 않음, 종료 코드 3은 붙고 끄지 않음, 2·4·5·그 밖은 `failed`와 `problems`, 명령 없음과 다시 띄우기, 토큰 파일이 생기지 않으면 끄고 `no_token`, 띄우기 전부터 있던 토큰 파일로는 `ready`가 되지 않음(1초 너그러움), 3인데 JSON 없음, 도중에 죽음은 `exited`, 앱을 닫을 때 자기 것만 끔, 토큰 파일 설정이 있으면 띄우지 않음, 첫 줄만 읽음, 다시 확인(5를 남김, 함께 기다림, 떠 있지 않으면 안 돌리고 `not_running`, 시간 초과, 5분마다와 멈춤), 붙은 엔진이 죽음(다시 확인의 `ready`면 `exited`와 다시 띄우기, `running`이면 그대로, 계좌 읽기가 닿지 않으면 바로 다시 확인), 준비 확인(JSON, 함께 기다림, 종료 코드 2·JSON 아님·명령 없음·시간 초과) |
+| [main/localHttpFetch.test.ts](../../../tests/unit/desktop/main/localHttpFetch.test.ts) | [4.11](#411-docker-정리): 이 컴퓨터의 작은 서버로 방법·머리·본문·상태·JSON, signal로 끊음, 닫힌 포트는 연결이 맺어지지 않은 실패, 설정 바꾸기가 기본으로 이것을 쓰고 앱의 제한 시간을 지킴. 300초를 넘는 진짜 확인은 [live/longRequest.live.ts](../../../tests/unit/desktop/live/longRequest.live.ts)(310초 늦는 로컬 서버, `ROBOFRAMEWORK_LIVE_SLOW=1 npm run test:live`일 때만) |
+| [main/sampleCleanup.test.ts](../../../tests/unit/desktop/main/sampleCleanup.test.ts) | [4.11](#411-docker-정리): 예시 Docker 정리의 장면 모두, 켜고 끄기와 주기 바꾸기가 메모리에만 남음, 지금 정리하면 도는 중을 거쳐 기록이 쌓임, 꺼짐·깨짐·도는 중의 거부, 실패의 `state` |
+| [main/dockerCleanup.test.ts](../../../tests/unit/desktop/main/dockerCleanup.test.ts) | [4.11](#411-docker-정리): 네 경로를 토큰과 함께 부름(GET·GET·PUT 본문·POST 본문 없음), 경로마다의 제한 시간(설정 바꾸기 6분 40초를 견딤, 미리 보기 130초), 모양이 틀린 답, 오류 code, `state`의 `enabled` 참·거짓·`null`과 틀린 `state`, 보낸 뒤 시간 초과·끊김은 모름, 보내기 전 실패는 거부, 202의 `started_at`; IPC 네 채널, 앱 밖 거절, 틀린 패치는 엔진을 부르지 않음, 예외를 바꿈, preload의 네 함수 |
+| [renderer/dockerCleanup.test.ts](../../../tests/unit/desktop/renderer/dockerCleanup.test.ts) | [5.10](#510-docker-정리-화면): 크기 쓰기, 주기 이름, 상태의 큰 글(켜짐·꺼짐·깨짐·모름), 예약이 맞지 않음, 빌드 캐시 줄, 마지막 정리(없음, 끝남, 읽지 못함, 실패 목록, 모르는 결과), 앞 요청의 실패, 미리 보기의 글(지울 것 없음, 쓰는 중, 빌드 캐시 켜짐·꺼짐, 꺼진 정리), 설정 바꾸기 결과가 `state.enabled`로 켜짐·꺼짐·확인하지 못함을 정함(모르는 `outcome`, 글과 다른 `outcome`), 켜져 있던 정리가 꺼지면 붉은 띠, 남은 예약, 모름 뒤 다시 읽음, code의 글, 지금 정리를 막는 까닭, 시각과 날수 검사 |
+| [renderer/DockerCleanupPanel.test.ts](../../../tests/unit/desktop/renderer/DockerCleanupPanel.test.ts) | [5.10](#510-docker-정리-화면)·[5.6](#56-메뉴): 예시 자료의 장면마다의 모습, 켜기·끄기·빌드 캐시·지금 정리는 확인 뒤에만 보냄, 바뀐 칸만 저장, 깨진 설정은 끄기와 새로 쓰기(다섯 키), 실패 뒤 `state.enabled`로 보이고 붉은 띠, 모름 뒤 다시 읽음, 정리 중 다시 읽기와 끝난 결과, 꺼짐이면 지금 정리를 누를 수 없음, Docker 없음, 엔진 꺼짐, 메뉴의 `Docker 정리`와 `#cleanup`, 설정 바꾸는 중에 메뉴를 옮겼다 와도 결과와 붉은 띠가 남고 다시 보이면 실제 상태를 읽음, 시작의 답을 잃고 흔적이 없으면 끝났다고 하지 않음, 도는 중 읽기 실패에도 다시 읽음과 겹침으로 끝남 |
 | [main/sample.test.ts](../../../tests/unit/desktop/main/sample.test.ts) | [4.4](#44-예시-자료): 예시 자료의 모양과 합(총액 = 현금 + 보유), 정지를 누르면 켜짐, 예시 회원 계정의 로그인·로그아웃과 실패 흉내, 이메일 가리기, 예시 키 관리의 열두 개 키와 넣기·지우기, 실패 흉내, 예시 모델 자료가 실제 `catalog` 모양(견줄 기준의 `metrics`, 전략 시도, 수 `predictions`, 운용 구간의 `number`·`training`), 예시 자동 투자(처음 켜짐, 끄고 켬, 이미 그 상태면 기록 그대로, 장면 넷) |
 | [main/ipc.test.ts](../../../tests/unit/desktop/main/ipc.test.ts) | [4.5](#45-ipc와-그림-남기기): 채널 등록, 앱 밖에서 보낸 요청 거절(다른 `file:` HTML과 프레임 없음 포함, `isAppPage`의 쿼리·경로, 설치 경로의 특수 글자), 정지 예외는 `maybe`, 까닭 검사, 예외를 실패로 바꿈, preload가 내놓는 함수와 채널 이름이 같고 토큰을 다루지 않음; [4.6](#46-회원-계정): 네 채널 등록, 앱 밖 거절, 이메일·비밀번호 검사, 예외를 비밀번호 없이 실패로 바꿈, preload가 아홉 함수만 내놓고 콘솔·저장소를 쓰지 않음; [4.7](#47-키-관리): 세 채널 등록, 앱 밖 거절, 모르는 이름·틀린 값은 엔진을 부르지 않음, 예외를 값 없이 실패로 바꿈; [4.8](#48-모델-관리): 세 채널 등록, 앱 밖 거절, 틀린 종류·번호는 엔진을 부르지 않음, 예외를 `bad_response`로, preload가 열여섯 함수만 내놓고 시작 화면의 채널은 인자가 없음; [4.9](#49-엔진-띄우기): 네 채널 등록, 화면이 보낸 인자(명령 글)를 넘기지 않음, 앱 밖 거절, 예외, 자동 투자의 두 채널과 앱 화면만 받음, 틀린 인자는 엔진을 부르지 않음, 예외를 바꿈, preload의 두 함수 |
 | [renderer/dashboard.test.ts](../../../tests/unit/desktop/renderer/dashboard.test.ts) | [5.2](#52-표시-규칙): 금액과 비율의 표시, 모르는 값, 계좌 종류의 띠, 현금 비중, 오늘 바뀐 금액과 입출금, 오늘이 아닌 계좌 조회의 제목, 비중 차이, 그래프, 주문 줄(증권사 거부·취소는 접수가 아님), 안전 요약(설정 오류, 주문 기록만 깨짐, `halted` 없음은 모름), 정지 결과의 글, 연결 실패에 마지막 자료 남기기 |
 | [renderer/auth.test.ts](../../../tests/unit/desktop/renderer/auth.test.ts) | [5.4](#54-회원-계정-화면): 엔진 API 2.12의 13개 `code`와 연결 실패 넷의 글(하나라도 빠지면 실패), 모르는 `code`, 결과 줄, 상태마다의 제목 |
-| [renderer/AuthPanel.test.ts](../../../tests/unit/desktop/renderer/AuthPanel.test.ts) | [5.4](#54-회원-계정-화면): 로그인하지 않은 상태와 쓰임, 로그인·가입·로그아웃 성공, 틀린 비밀번호, 이미 있는 이메일, 연결 안 됨과 설정 없음, 상태를 읽지 못함, 예외, 비밀번호가 보내기 전에 지워지고 화면·저장소·콘솔에 남지 않음, 로그인하지 않고 긴급 정지, 계정 함수가 없으면 칸이 없음, `signed_in`의 `problem`, 요청 중 탭 막기, 배치(탭, 이름표, 보내는 단추 하나) |
+| [renderer/AuthPanel.test.ts](../../../tests/unit/desktop/renderer/AuthPanel.test.ts) | [5.4](#54-회원-계정-화면): 로그인하지 않은 상태와 쓰임, 로그인·가입·로그아웃 성공, 틀린 비밀번호, 이미 있는 이메일, 연결 안 됨과 설정 없음, 상태를 읽지 못함, 예외, 비밀번호가 보내기 전에 지워지고 화면·저장소·콘솔에 남지 않음, 로그인하지 않고 긴급 정지, 계정 함수가 없으면 칸이 없음, `signed_in`의 `problem`, 요청 중 탭 막기, 배치(탭, 이름표, 보내는 단추 하나); [5.6](#56-메뉴): App에서 로그인 중에 메뉴를 옮겼다 와도 결과 줄이 남음, 떠나면 숨은 화면의 비밀번호 칸이 비고 이메일은 남음 |
 | [renderer/keys.test.ts](../../../tests/unit/desktop/renderer/keys.test.ts) | [5.5](#55-키-관리-화면): 엔진 API 2.16의 여덟 `code`와 연결 실패 다섯의 글(하나라도 빠지면 실패), 모의·실전 묶음, 들어 있음·바꾼 날·쓰는 서비스, 확인이 필요한 때, 결과와 상태의 글 |
 | [renderer/KeysPanel.test.ts](../../../tests/unit/desktop/renderer/KeysPanel.test.ts) | [5.5](#55-키-관리-화면)·[5.6](#56-메뉴): 모의 앱 키에 실전 키를 넣지 말라는 글, 요청 중 메뉴를 옮겨도 결과와 명령이 남음, 줄의 내용과 모의·실전의 색과 말, 실전 주문 단추 없음, 값이 보내기 전에 지워지고 화면·저장소·콘솔·결과에 남지 않음, 매매에 닿는 키의 확인과 닿는 곳의 명령, 지우기 확인과 취소, 실패의 까닭마다, 예외, 보관소 깨짐·목록 못 읽음, 메뉴를 옮겨도 계좌 띠와 긴급 정지가 보이고 됨, 키 함수가 없으면 메뉴에 없음, 화면을 떠나면 보내지 않은 값과 입력 단계가 지워지고 결과 줄과 명령은 남음 |
 | [renderer/autoTrading.test.ts](../../../tests/unit/desktop/renderer/autoTrading.test.ts) | [5.9](#59-자동-투자-칸): 켜짐·꺼짐과 바꾼 시각·곳·까닭, 읽지 못하면 모름(끄기만), 망가진 파일의 꺼짐과 까닭, 켜짐인데 긴급 정지 중, 끄기·켜기의 확인 글(/resume, 그날 주문은 다시 나가지 않음, 정지 상태 모름), 바뀜·이미 그 상태·거부(code마다)·모름의 글, 모름 뒤 다시 읽은 결과, 끄기 확인의 긴급 정지 안내, 낡은 엔진(404), 늦게 바뀜에 대비한 두 번째 읽기의 글 |
-| [renderer/AutoTradingPanel.test.ts](../../../tests/unit/desktop/renderer/AutoTradingPanel.test.ts) | [5.9](#59-자동-투자-칸): 확인 뒤에만 바꿈과 취소, 긴급 정지가 켜진 때 켜기, 실계좌 거부, 시간 초과 뒤 다시 읽음, 예외와 다시 읽기 실패의 모름, 읽지 못함의 모름, 예시 자료의 칸과 안전 칸의 한 줄, 긴급 정지와 다른 자리·색, 답이 없고 다시 읽어도 그대로면 잠시 뒤 한 번 더 읽음, 그 늦은 답이 새 요청과 새 읽기의 글을 덮지 않음, 나중에 읽은 상태가 다르면 결과 글을 지움, 낡은 엔진 |
+| [renderer/AutoTradingPanel.test.ts](../../../tests/unit/desktop/renderer/AutoTradingPanel.test.ts) | [5.9](#59-자동-투자-칸): 확인 뒤에만 바꿈과 취소, 긴급 정지가 켜진 때 켜기, 실계좌 거부, 시간 초과 뒤 다시 읽음, 예외와 다시 읽기 실패의 모름, 읽지 못함의 모름, 예시 자료의 칸과 안전 칸의 한 줄, 긴급 정지와 다른 자리·색, 답이 없고 다시 읽어도 그대로면 잠시 뒤 한 번 더 읽음, 그 늦은 답이 새 요청과 새 읽기의 글을 덮지 않음, 나중에 읽은 상태가 다르면 결과 글을 지움, 낡은 엔진; [5.6](#56-메뉴): App에서 끄는 중에 메뉴를 옮겼다 와도 결과 줄이 남음, 숨은 동안 계좌 자료를 읽어도 자동 투자는 읽지 않음, 돌아오면 한 번 읽어 실제 상태를 보임 |
 | [renderer/models.test.ts](../../../tests/unit/desktop/renderer/models.test.ts) | [5.7](#57-모델-관리-화면): 수익률의 한 줄(기간, 비용, 같은 기간 지수), 기간이나 지수가 없으면 숫자를 보이지 않음, 운용의 `net_return`은 비용과 무위험을 뺀 하루 평균으로 숨기지 않음, 지수 값이 없으면 까닭, `reward`는 효용이라 %가 아니고 수익률 칸에 없음, 구간별 `rewards`와 `baselines`의 시험 기간과 하루 평균, 평가한 홀드아웃의 기간·비용·까닭·정보 비율, 견줄 기준의 기간·비용 곁 지표(kospi는 비용 없음), 상태·종류의 이름, 모델과 성적의 글, 최종 시험 구간 있음·없음·모름, 시도 횟수와 우연의 기준, 구간 성적, 견줄 기준, 설정과 목표 파일이 다름, 목표 파일 없음, 실패 글, 실제 `catalog` 출력의 모양([catalogOutput.ts](../../../tests/unit/desktop/renderer/catalogOutput.ts))으로 빌려 온 예측 번호·규칙의 우리말 이름·전략 시도의 전략과 지금 정책·견줄 기준의 `metrics`·구간 날짜·영어 까닭을 우리말로·kospi의 비용 표시가 한 번·"예측 N번이 본 적 있음"·우연의 기준이 없으면 "넘었는지 모름", 운용 모델의 네 상태(쓰지 않음, 모름, 설정에만 있음, 설정 번호 모름), 최대 낙폭은 늘 빼기·회전율과 비중에 + 없음·음수의 `−`, 주요 지표 다섯과 접는 칸(우리말 이름, 모르는 지표는 원래 이름), 지수 자신의 줄에 "같은 기간 KOSPI" 없음, 운용 깎은 값의 기간과 기간 모름, 초과수익 상관의 이름과 자리, 모양이 틀린 항목을 건너뜀, 엔진의 글 표시와 빈칸 있는 경로, `shutting_down`, 전략 이름, `null` 판·수, 옛 자료 경고(없음·`null`·표시·생존 종목만·모양이 틀림, 지금 쓰는 모델의 두 줄) |
 | [renderer/catalogOutput.ts](../../../tests/unit/desktop/renderer/catalogOutput.ts) | 테스트 자료: 실제 `catalog list\|show\|current` 출력을 본뜬 실험·전략·운용 시도와 지금 쓰는 모델(목표 폴더 모름 포함). models.test.ts가 쓴다 |
 | [renderer/ModelsPanel.test.ts](../../../tests/unit/desktop/renderer/ModelsPanel.test.ts) | [5.7](#57-모델-관리-화면)·[5.6](#56-메뉴): 예시 자료로 지금 쓰는 모델·목록·자세히·운용 시도 탭, 깨진 기록과 실패한 시도, 바꾸는 단추 없음과 바꾸는 방법, 설정 불일치 띠, 실험 기록 설정 없음, 예외와 늦게 온 옛 목록, 모델 화면에서도 긴급 정지가 됨, 모델 함수가 없으면 메뉴에 없음, 전략 시도의 전략·지금 정책 줄과 "넘었는지 모름", 운용 시도의 빌려 온 예측 번호와 "예측 N번이 본 적 없음", 수익률 칸 이름의 비교 기간과 자세히의 비교 기간·검증 구간 전체 두 줄, 목록·구간의 `null` 항목을 건너뛰고 수를 알림, 옛 자료 경고가 목록·자세히·지금 쓰는 모델에 보이고 표시 없는 시도에는 없음, 모양이 틀린 표시를 숨기지 않음 |

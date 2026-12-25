@@ -6,11 +6,12 @@ import { pathToFileURL } from "node:url";
 
 import { app, BrowserWindow, ipcMain } from "electron";
 
-import type { AuthSource, AutoTradingSource, DashboardSource, KeySource, LauncherSource, ModelSource } from "./contract.js";
+import type { AuthSource, AutoTradingSource, DashboardSource, DockerCleanupSource, KeySource, LauncherSource, ModelSource } from "./contract.js";
 import {
   isAppPage,
   registerAuthHandlers,
   registerAutoTradingHandlers,
+  registerDockerCleanupHandlers,
   registerDashboardHandlers,
   registerKeyHandlers,
   registerLaunchHandlers,
@@ -29,6 +30,8 @@ export interface StartOptions {
   models?: ModelSource;
   // 자동 투자 켜기·끄기(4.10). 주면 그 채널 둘을 등록한다.
   autoTrading?: AutoTradingSource;
+  // Docker 정리(4.11). 주면 그 채널 넷을 등록한다.
+  dockerCleanup?: DockerCleanupSource;
   // 엔진 띄우기와 시작 화면(4.9). 주면 준비되었을 때 엔진을 띄우고 끝낼 때 끈다.
   launcher?: LauncherSource & { stop?: () => void };
   screenshotPath?: string;
@@ -148,6 +151,9 @@ export function startApp(indexHtmlPath: string, options: StartOptions = {}): voi
     }
     if (options.autoTrading !== undefined) {
       registerAutoTradingHandlers(ipcMain, options.autoTrading, pathToFileURL(indexHtmlPath).href);
+    }
+    if (options.dockerCleanup !== undefined) {
+      registerDockerCleanupHandlers(ipcMain, options.dockerCleanup, pathToFileURL(indexHtmlPath).href);
     }
     if (options.launcher !== undefined) {
       registerLaunchHandlers(ipcMain, options.launcher, pathToFileURL(indexHtmlPath).href);

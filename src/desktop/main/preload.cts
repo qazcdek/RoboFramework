@@ -1,4 +1,4 @@
-// 화면에 계좌 화면의 함수 둘, 회원 계정의 함수 넷, 키 관리의 함수 셋, 모델 관리의 함수 셋, 시작 화면의 함수 넷, 자동 투자의 함수 둘만 내놓는 preload다. 샌드박스 preload라 CommonJS이고 다른 파일을 가져오지 않는다.
+// 화면에 계좌 화면의 함수 둘, 회원 계정의 함수 넷, 키 관리의 함수 셋, 모델 관리의 함수 셋, 시작 화면의 함수 넷, 자동 투자의 함수 둘, Docker 정리의 함수 넷만 내놓는 preload다. 샌드박스 preload라 CommonJS이고 다른 파일을 가져오지 않는다.
 // 채널 이름은 contract.ts의 CHANNELS와 같아야 한다(테스트가 본다). 토큰은 여기 오지 않는다.
 // @doc: knowledge/semantic/design/Desktop.md#45-ipc와-그림-남기기
 
@@ -24,4 +24,8 @@ electron.contextBridge.exposeInMainWorld("roboframework", {
   checkSetup: () => electron.ipcRenderer.invoke("setup:check"),
   loadAutoTrading: () => electron.ipcRenderer.invoke("auto-trading:load"),
   setAutoTrading: (enabled: boolean, reason: string) => electron.ipcRenderer.invoke("auto-trading:set", enabled, reason),
+  loadDockerCleanup: () => electron.ipcRenderer.invoke("docker-cleanup:load"),
+  previewDockerCleanup: () => electron.ipcRenderer.invoke("docker-cleanup:preview"),
+  setDockerCleanup: (patch: unknown) => electron.ipcRenderer.invoke("docker-cleanup:set", patch),
+  runDockerCleanup: () => electron.ipcRenderer.invoke("docker-cleanup:run"),
 });

@@ -232,4 +232,38 @@ describe("로그인 시간 초과", () => {
     expect(wrapper.get("[data-test=auth-result]").text()).toContain("로그인됐는지 모르니 로그인 상태를 다시 읽었다");
     expect(wrapper.get("[data-test=auth-state]").text()).toContain("로그인됨: a***@example.com");
   });
+
+  it("App: 로그인 중에 메뉴를 옮겼다 와도 결과 줄이 남고, 떠나면 비밀번호 칸을 비운다", async () => {
+    const base = createSampleSource(() => new Date("2026-12-28T03:00:00Z"));
+    let finish: (result: AuthResult) => void = () => undefined;
+    const signIn = vi.fn(() => new Promise<AuthResult>((done) => (finish = done)));
+    window.location.hash = "#auth";
+    const wrapper = mount(App, { props: { bridge: { ...base, signIn }, refreshMs: 0, now: () => new Date("2026-12-28T03:00:00Z") } });
+    await flushPromises();
+    await wrapper.get("[data-test=auth-email]").setValue("me@example.com");
+    await wrapper.get("[data-test=auth-password]").setValue(PASSWORD);
+    await wrapper.get("[data-test=auth-form]").trigger("submit");
+    await flushPromises();
+    await wrapper.get("[data-test=menu-account]").trigger("click");
+    await flushPromises();
+    finish({ ok: true, code: null, signedIn: true, needsConfirmation: false, email: "m***@example.com" });
+    await flushPromises();
+    await wrapper.get("[data-test=menu-auth]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=auth-result]").text()).toBe("로그인했다.");
+
+    // 가짜 로그인이라 예시의 상태는 로그아웃 그대로다. 비밀번호를 쓰다가 떠나면 숨은 화면의 칸이 빈다. 이메일은 남는다.
+    await wrapper.get("[data-test=auth-password]").setValue(PASSWORD);
+    await wrapper.get("[data-test=menu-account]").trigger("click");
+    await flushPromises();
+    const hidden = wrapper.get("[data-test=auth-password]").element as HTMLInputElement;
+    expect(hidden.value).toBe("");
+    expect(wrapper.html()).not.toContain(PASSWORD);
+    await wrapper.get("[data-test=menu-auth]").trigger("click");
+    await flushPromises();
+    expect((wrapper.get("[data-test=auth-password]").element as HTMLInputElement).value).toBe("");
+    expect((wrapper.get("[data-test=auth-email]").element as HTMLInputElement).value).toBe("me@example.com");
+    window.location.hash = "";
+    wrapper.unmount();
+  });
 });

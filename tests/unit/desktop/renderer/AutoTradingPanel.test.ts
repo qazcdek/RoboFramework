@@ -239,4 +239,43 @@ describe("계좌 화면의 자동 투자 칸", () => {
     await wrapper.get("[data-test=auto-on]").trigger("click");
     expect(wrapper.get("[data-test=auto-confirm]").text()).toContain("/resume");
   });
+
+  it("App: 끄는 중에 메뉴를 옮겼다 와도 결과 줄이 남고, 숨은 동안 읽지 않으며, 돌아오면 실제 상태를 읽는다", async () => {
+    const base = createSampleSource(NOW);
+    let enabled = true;
+    let finish: (change: AutoTradingChange) => void = () => undefined;
+    const loadAutoTrading = vi.fn(async (): Promise<AutoTradingResult> => ({ state: { ...ON, enabled }, failure: null }));
+    const loadDashboard = vi.fn(base.loadDashboard);
+    const bridge = {
+      ...base,
+      loadDashboard,
+      loadAutoTrading,
+      setAutoTrading: vi.fn(() => new Promise<AutoTradingChange>((done) => (finish = done))),
+    };
+    window.location.hash = "";
+    const wrapper = mount(App, { props: { bridge, refreshMs: 20, now: NOW } });
+    await flushPromises();
+    await wrapper.get("[data-test=auto-off]").trigger("click");
+    await wrapper.get("[data-test=auto-confirm-button]").trigger("click");
+    await flushPromises();
+    await wrapper.get("[data-test=menu-models]").trigger("click");
+    await flushPromises();
+    enabled = false;
+    finish({ outcome: "changed", state: { ...ON, enabled: false }, code: null, message: null });
+    await flushPromises();
+    // 숨은 동안 계좌 자료는 30초(여기서는 20ms)마다 읽어도 자동 투자는 읽지 않는다.
+    const readsWhileHidden = loadAutoTrading.mock.calls.length;
+    const dashboardBefore = loadDashboard.mock.calls.length;
+    await new Promise((done) => setTimeout(done, 90));
+    await flushPromises();
+    expect(loadDashboard.mock.calls.length).toBeGreaterThan(dashboardBefore);
+    expect(loadAutoTrading.mock.calls.length).toBe(readsWhileHidden);
+    await wrapper.get("[data-test=menu-account]").trigger("click");
+    await flushPromises();
+    // 돌아오면 읽는다(20ms마다의 계좌 읽기가 겹쳐 한 번 더 읽을 수 있다).
+    expect(loadAutoTrading.mock.calls.length).toBeGreaterThan(readsWhileHidden);
+    expect(wrapper.get("[data-test=auto-result]").text()).toBe("자동 투자를 껐다.");
+    expect(wrapper.get("[data-test=auto-headline]").text()).toBe("자동 투자: 꺼짐");
+    wrapper.unmount();
+  });
 });

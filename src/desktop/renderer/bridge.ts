@@ -1,7 +1,7 @@
 // 화면이 자료를 받는 쪽을 고른다: preload가 내놓은 window.roboframework, 브라우저의 ?sample=1, 없음.
 // @doc: knowledge/semantic/design/Desktop.md#5-화면
 
-import type { AuthSource, AutoTradingSource, DashboardSource, KeySource, LauncherSource, ModelSource } from "../main/contract";
+import type { AuthSource, AutoTradingSource, DashboardSource, DockerCleanupSource, KeySource, LauncherSource, ModelSource } from "../main/contract";
 import { createSampleSource } from "../main/sample";
 
 declare global {
@@ -11,7 +11,8 @@ declare global {
       Partial<KeySource> &
       Partial<ModelSource> &
       Partial<LauncherSource> &
-      Partial<AutoTradingSource>;
+      Partial<AutoTradingSource> &
+      Partial<DockerCleanupSource>;
   }
 }
 
@@ -19,15 +20,21 @@ declare global {
 export function pickBridge(
   target: Pick<Window, "roboframework" | "location">,
 ):
-  | (DashboardSource & Partial<AuthSource> & Partial<KeySource> & Partial<ModelSource> & Partial<LauncherSource> & Partial<AutoTradingSource>)
+  | (DashboardSource &
+      Partial<AuthSource> &
+      Partial<KeySource> &
+      Partial<ModelSource> &
+      Partial<LauncherSource> &
+      Partial<AutoTradingSource> &
+      Partial<DockerCleanupSource>)
   | null {
   if (target.roboframework !== undefined) {
     return target.roboframework;
   }
   const params = new URLSearchParams(target.location.search);
   if (params.get("sample") === "1") {
-    // `&engine=<장면>`으로 시작 화면의, `&auto=<장면>`으로 자동 투자의 예시 장면을 고른다(4.9, 4.10).
-    return createSampleSource(undefined, params.get("engine"), params.get("auto"));
+    // `&engine=<장면>`으로 시작 화면의, `&auto=<장면>`으로 자동 투자의, `&cleanup=<장면>`으로 Docker 정리의 예시 장면을 고른다(4.9~4.11).
+    return createSampleSource(undefined, params.get("engine"), params.get("auto"), params.get("cleanup"));
   }
   return null;
 }
@@ -97,4 +104,19 @@ export function pickAutoTrading(bridge: (DashboardSource & Partial<AutoTradingSo
     return null;
   }
   return bridge as AutoTradingSource;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#510-docker-정리-화면
+export function pickDockerCleanup(bridge: (DashboardSource & Partial<DockerCleanupSource>) | null): DockerCleanupSource | null {
+  // Docker 정리의 함수 넷이 모두 있을 때만 쓴다. 없으면 메뉴에 Docker 정리가 없다.
+  if (
+    bridge === null ||
+    typeof bridge.loadDockerCleanup !== "function" ||
+    typeof bridge.previewDockerCleanup !== "function" ||
+    typeof bridge.setDockerCleanup !== "function" ||
+    typeof bridge.runDockerCleanup !== "function"
+  ) {
+    return null;
+  }
+  return bridge as DockerCleanupSource;
 }

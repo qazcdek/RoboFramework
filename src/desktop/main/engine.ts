@@ -2,6 +2,7 @@
 // @doc: knowledge/semantic/design/Desktop.md#43-엔진-api-부르기
 
 import { readFile as readFileAsync } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 
 import type {
   AutoTradingChange,
@@ -26,6 +27,15 @@ import type {
   AttemptList,
   CurrentModels,
   DashboardSource,
+  DockerCleanupChange,
+  DockerCleanupPatch,
+  DockerCleanupPreview,
+  DockerCleanupResult,
+  DockerCleanupRun,
+  DockerCleanupSettings,
+  DockerCleanupSource,
+  DockerCleanupState,
+  DockerCleanupStatus,
   LoadFailure,
   LoadFailureKind,
   StopResponse,
@@ -70,6 +80,13 @@ export interface EngineDeps {
   authTimeoutMs: number;
   // 모델 관리 읽기의 제한 시간.
   modelTimeoutMs: number;
+  // Docker 정리 미리 보기의 제한 시간. 엔진이 도구를 120초까지 기다리므로 그보다 길다.
+  cleanupPreviewTimeoutMs: number;
+  // Docker 정리 설정 바꾸기의 제한 시간. 엔진이 도구 명령을 셋까지(각 120초) 차례로 부를 수 있어 6분을 견딘다.
+  cleanupSettingsTimeoutMs: number;
+  // 오래 걸리는 요청(Docker 정리 설정 바꾸기)에 쓰는 fetch. Node의 fetch는 응답 머리를 300초까지만 기다리므로
+  // 기본은 node:http로 부르는 localHttpFetch다(제한 시간은 call의 것만 쓴다). fetch를 주고 이것을 주지 않으면 그 fetch를 쓴다.
+  longFetch: typeof fetch;
   // 앱이 띄운 엔진의 토큰 파일(4.9). 주면 환경 변수 대신 부를 때마다 이것을 쓴다. null이면 아직 붙을 곳이 없다.
   tokenFile: () => string | null;
 }
@@ -110,8 +127,9 @@ function stopFailure(outcome: "not_stopped" | "maybe", detail: string | null): S
 export function createEngineSource(
   env: Record<string, string | undefined>,
   deps: Partial<EngineDeps> = {},
-): DashboardSource & AuthSource & KeySource & ModelSource & AutoTradingSource {
+): DashboardSource & AuthSource & KeySource & ModelSource & AutoTradingSource & DockerCleanupSource {
   const fetchImpl = deps.fetch ?? fetch;
+  const longFetchImpl = deps.longFetch ?? deps.fetch ?? (localHttpFetch as unknown as typeof fetch);
   const readFile = deps.readFile ?? ((path: string) => readFileAsync(path, "utf8"));
   const now = deps.now ?? (() => new Date());
   const timeoutMs = deps.timeoutMs ?? 5000;
@@ -120,6 +138,8 @@ export function createEngineSource(
   // 시도 기록이 많으면 읽는 데 오래 걸릴 수 있다. 엔진은 이 읽기를 따로 돌린다(계좌·긴급 정지를 막지 않음).
   // 엔진이 60초에 models_timeout으로 답하므로 그보다 길게 기다린다(EngineApi.md 2.18).
   const modelTimeoutMs = deps.modelTimeoutMs ?? 75000;
+  const cleanupPreviewTimeoutMs = deps.cleanupPreviewTimeoutMs ?? 130000;
+  const cleanupSettingsTimeoutMs = deps.cleanupSettingsTimeoutMs ?? 400000;
   const fixedTokenFile = env.ROBOFRAMEWORK_ENGINE_TOKEN_FILE?.trim() || null;
   const base = parseBase(env.ROBOFRAMEWORK_ENGINE_URL?.trim() || DEFAULT_URL);
 
@@ -152,7 +172,7 @@ export function createEngineSource(
     return value;
   }
 
-  async function call(path: string, init: RequestInit = {}, limitMs = timeoutMs): Promise<{ status: number; body: unknown }> {
+  async function call(path: string, init: RequestInit = {}, limitMs = timeoutMs, impl: typeof fetch = fetchImpl): Promise<{ status: number; body: unknown }> {
     const secret = await token();
     const controller = new AbortController();
     // 제한 시간은 응답 머리부터 본문을 다 읽을 때까지 건다.
@@ -165,7 +185,7 @@ export function createEngineSource(
       let response: Response;
       try {
         response = await Promise.race([
-          fetchImpl(new URL(path, base as URL), {
+          impl(new URL(path, base as URL), {
             ...init,
             headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${secret}` },
             signal: controller.signal,
@@ -292,6 +312,22 @@ export function createEngineSource(
     return { data: null, failure: { code, message } };
   }
 
+  async function cleanupRead<T>(path: string, limitMs: number, shape: (body: unknown) => T | null): Promise<DockerCleanupResult<T>> {
+    let status: number;
+    let body: unknown;
+    try {
+      ({ status, body } = await call(path, {}, limitMs));
+    } catch (error) {
+      const failure = toFailure(error);
+      return { data: null, failure: { code: failure.kind, message: cleanupFailureText(failure) } };
+    }
+    if (status === 200) {
+      const data = shape(body);
+      return data === null ? { data: null, failure: { code: "bad_response", message: MESSAGES.bad_response } } : { data, failure: null };
+    }
+    return { data: null, failure: engineError(body, status) };
+  }
+
   return {
     loadCurrentModels(): Promise<ModelResult<CurrentModels>> {
       return modelCall<CurrentModels>("/v1/models/current");
@@ -405,6 +441,64 @@ export function createEngineSource(
       const { code, message } = engineError(body, status);
       // 엔진이 3.2 모양의 오류로 답하면 바꾸지 않았다. 모양이 아닌 HTTP 오류는 무엇을 했는지 모른다.
       return { outcome: code.startsWith("http_") ? "unknown" : "refused", state: null, code, message };
+    },
+
+    async loadDockerCleanup(): Promise<DockerCleanupResult<DockerCleanupStatus>> {
+      return cleanupRead("/v1/docker-cleanup", timeoutMs, cleanupStatus);
+    },
+
+    async previewDockerCleanup(): Promise<DockerCleanupResult<DockerCleanupPreview>> {
+      return cleanupRead("/v1/docker-cleanup/preview", cleanupPreviewTimeoutMs, cleanupPreview);
+    },
+
+    async setDockerCleanup(patch: DockerCleanupPatch): Promise<DockerCleanupChange> {
+      let status: number;
+      let body: unknown;
+      try {
+        ({ status, body } = await call(
+          "/v1/docker-cleanup/settings",
+          { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) },
+          cleanupSettingsTimeoutMs,
+          longFetchImpl,
+        ));
+      } catch (error) {
+        const failure = toFailure(error);
+        // 보내기 전에 실패했거나 토큰을 거절당했으면 바뀌지 않은 것이 확실하다. 보낸 뒤의 실패는 모른다.
+        const certain = error instanceof Failure && (!error.sent || error.kind === "unauthorized");
+        return { outcome: certain ? "refused" : "unknown", status: null, state: null, code: failure.kind, message: cleanupFailureText(failure) };
+      }
+      if (status === 200) {
+        const next = cleanupStatus(body);
+        return next === null
+          ? { outcome: "unknown", status: null, state: null, code: "bad_response", message: MESSAGES.bad_response }
+          : { outcome: "changed", status: next, state: null, code: null, message: null };
+      }
+      const { code, message } = engineError(body, status);
+      // 3.2 모양이 아닌 HTTP 오류는 엔진이 무엇을 했는지 모른다.
+      if (code.startsWith("http_")) {
+        return { outcome: "unknown", status: null, state: null, code, message };
+      }
+      return { outcome: "refused", status: null, state: cleanupState(body), code, message };
+    },
+
+    async runDockerCleanup(): Promise<DockerCleanupRun> {
+      let status: number;
+      let body: unknown;
+      try {
+        ({ status, body } = await call("/v1/docker-cleanup/run", { method: "POST" }));
+      } catch (error) {
+        const failure = toFailure(error);
+        const certain = error instanceof Failure && (!error.sent || error.kind === "unauthorized");
+        return { outcome: certain ? "refused" : "unknown", startedAt: null, code: failure.kind, message: failure.message };
+      }
+      if (status === 202 && isRecord(body) && body.started === true) {
+        return { outcome: "started", startedAt: textOrNull(body.started_at), code: null, message: null };
+      }
+      if (status === 202 || status === 200) {
+        return { outcome: "unknown", startedAt: null, code: "bad_response", message: MESSAGES.bad_response };
+      }
+      const { code, message } = engineError(body, status);
+      return { outcome: code.startsWith("http_") ? "unknown" : "refused", startedAt: null, code, message };
     },
 
     async stopTrading(reason: string): Promise<StopResult> {
@@ -551,4 +645,133 @@ function toFailure(error: unknown): LoadFailure {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function cleanupFailureText(failure: LoadFailure): string {
+  // 긴 요청의 시간 초과에 "5초"라고 쓰지 않는다.
+  return failure.kind === "timeout" ? "엔진이 제한 시간 안에 답하지 않았다." : failure.message;
+}
+
+function cleanupSettings(value: unknown): DockerCleanupSettings | null | undefined {
+  // null은 설정이 깨진 것, undefined는 모양이 틀린 것이다.
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value) || typeof value.enabled !== "boolean" || !isRecord(value.build_cache)) {
+    return undefined;
+  }
+  const cache = value.build_cache;
+  if (typeof cache.enabled !== "boolean" || typeof cache.older_than_days !== "number") {
+    return undefined;
+  }
+  if (typeof value.schedule !== "string" || typeof value.weekday !== "string" || typeof value.time !== "string") {
+    return undefined;
+  }
+  return {
+    enabled: value.enabled,
+    schedule: value.schedule,
+    weekday: value.weekday,
+    time: value.time,
+    build_cache: { enabled: cache.enabled, older_than_days: cache.older_than_days },
+  };
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export function cleanupStatus(body: unknown): DockerCleanupStatus | null {
+  // settings(객체나 null)와 running(참·거짓)이 맞지 않으면 읽을 수 없는 답이다. 나머지는 모양이 틀리면 null로 둔다.
+  if (!isRecord(body) || typeof body.running !== "boolean") {
+    return null;
+  }
+  const settings = cleanupSettings(body.settings);
+  if (settings === undefined) {
+    return null;
+  }
+  const schedule = isRecord(body.schedule) && typeof body.schedule.installed === "boolean" ? (body.schedule as DockerCleanupStatus["schedule"]) : null;
+  return {
+    settings,
+    settings_error: textOrNull(body.settings_error),
+    schedule,
+    last: isRecord(body.last) ? (body.last as DockerCleanupStatus["last"]) : null,
+    running: body.running,
+    run_started_at: textOrNull(body.run_started_at),
+    last_request: isRecord(body.last_request) ? (body.last_request as DockerCleanupStatus["last_request"]) : null,
+    settings_file: textOrNull(body.settings_file),
+    log_file: textOrNull(body.log_file),
+  };
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export function cleanupPreview(body: unknown): DockerCleanupPreview | null {
+  if (
+    !isRecord(body) ||
+    typeof body.enabled !== "boolean" ||
+    !Array.isArray(body.images) ||
+    typeof body.image_bytes !== "number" ||
+    typeof body.skipped_in_use !== "number"
+  ) {
+    return null;
+  }
+  return {
+    enabled: body.enabled,
+    images: body.images.filter(isRecord) as DockerCleanupPreview["images"],
+    image_bytes: body.image_bytes,
+    skipped_in_use: body.skipped_in_use,
+    build_cache: isRecord(body.build_cache) ? (body.build_cache as DockerCleanupPreview["build_cache"]) : null,
+  };
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export function cleanupState(body: unknown): DockerCleanupState | null {
+  // 오류 본문의 error.state. enabled가 참·거짓·null 중 하나일 때만 읽는다. 아니면 상태를 모른다(null).
+  const error = isRecord(body) && isRecord(body.error) ? body.error : null;
+  const state = error !== null && isRecord(error.state) ? error.state : null;
+  if (state === null || !("enabled" in state) || (typeof state.enabled !== "boolean" && state.enabled !== null)) {
+    return null;
+  }
+  return {
+    outcome: textOrNull(state.outcome),
+    enabled: state.enabled,
+    schedule_installed: typeof state.schedule_installed === "boolean" ? state.schedule_installed : null,
+  };
+}
+
+// 이 컴퓨터의 엔진(http, 루프백)만 부르는 작은 fetch. Node의 fetch(undici)는 응답 머리를 300초까지만 기다려
+// 6분이 걸릴 수 있는 요청을 302초에 끊으므로, 그 요청은 이것으로 부른다. 제한 시간은 부르는 쪽의 signal만 따른다.
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export function localHttpFetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(String(input));
+    const signal = init.signal ?? undefined;
+    if (signal?.aborted) {
+      reject(new DOMException("aborted", "AbortError"));
+      return;
+    }
+    const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
+    const body = typeof init.body === "string" ? init.body : undefined;
+    if (body !== undefined) {
+      headers["Content-Length"] = String(Buffer.byteLength(body));
+    }
+    const req = httpRequest(url, { method: init.method ?? "GET", headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("error", reject);
+      res.on("end", () => {
+        const status = res.statusCode ?? 0;
+        const responseHeaders = new Headers();
+        for (const [name, value] of Object.entries(res.headers)) {
+          if (typeof value === "string") {
+            responseHeaders.set(name, value);
+          }
+        }
+        const noBody = status === 204 || status === 304;
+        resolve(new Response(noBody ? null : Buffer.concat(chunks), { status, headers: responseHeaders }));
+      });
+    });
+    req.on("error", reject);
+    signal?.addEventListener("abort", () => req.destroy(new DOMException("aborted", "AbortError")), { once: true });
+    if (body !== undefined) {
+      req.write(body);
+    }
+    req.end();
+  });
 }

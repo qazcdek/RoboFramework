@@ -10,6 +10,7 @@ import {
   AUTO_TRADING_CHANNELS,
   AUTH_CHANNELS,
   CHANNELS,
+  DOCKER_CLEANUP_CHANNELS,
   KEY_CHANNELS,
   KEY_NAMES,
   MODEL_CHANNELS,
@@ -27,6 +28,13 @@ import type {
   AuthSource,
   DashboardResult,
   DashboardSource,
+  DockerCleanupChange,
+  DockerCleanupPatch,
+  DockerCleanupPreview,
+  DockerCleanupResult,
+  DockerCleanupRun,
+  DockerCleanupSource,
+  DockerCleanupStatus,
   KeyChangeResult,
   KeySource,
   KeysResult,
@@ -309,6 +317,105 @@ export function registerAutoTradingHandlers(ipcMain: Pick<IpcMain, "handle">, so
       return await source.setAutoTrading(enabled, reason);
     } catch {
       return { outcome: "unknown", state: null, code: "bad_response", message: "자동 투자를 바꾸다가 앱 안에서 오류가 났다." };
+    }
+  });
+}
+
+const PATCH_KEYS = new Set(["enabled", "schedule", "weekday", "time", "build_cache"]);
+const CACHE_KEYS = new Set(["enabled", "older_than_days"]);
+
+function shortText(value: unknown): boolean {
+  return typeof value === "string" && value.length <= 20;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export function isCleanupPatch(value: unknown): value is DockerCleanupPatch {
+  // 모양만 본다. 주기 이름, 요일, 시각의 뜻은 엔진이 도구의 검사로 본다.
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const patch = value as Record<string, unknown>;
+  if (!Object.keys(patch).every((key) => PATCH_KEYS.has(key))) {
+    return false;
+  }
+  if ("enabled" in patch && typeof patch.enabled !== "boolean") {
+    return false;
+  }
+  for (const key of ["schedule", "weekday", "time"]) {
+    if (key in patch && !shortText(patch[key])) {
+      return false;
+    }
+  }
+  if ("build_cache" in patch) {
+    const cache = patch.build_cache;
+    if (typeof cache !== "object" || cache === null || Array.isArray(cache)) {
+      return false;
+    }
+    const fields = cache as Record<string, unknown>;
+    if (!Object.keys(fields).every((key) => CACHE_KEYS.has(key))) {
+      return false;
+    }
+    if ("enabled" in fields && typeof fields.enabled !== "boolean") {
+      return false;
+    }
+    if ("older_than_days" in fields) {
+      const days = fields.older_than_days;
+      if (typeof days !== "number" || !Number.isInteger(days) || days < 0 || days > 3650) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export function registerDockerCleanupHandlers(ipcMain: Pick<IpcMain, "handle">, source: DockerCleanupSource, appUrl: string): void {
+  const guard = (event: IpcMainInvokeEvent): void => {
+    if (!isAppPage(event.senderFrame?.url ?? "", appUrl)) {
+      throw new Error("refused: not the app page");
+    }
+  };
+  const readFailed = <T>(what: string): DockerCleanupResult<T> => ({
+    data: null,
+    failure: { code: "bad_response", message: `Docker 정리 ${what}을 읽다가 앱 안에서 오류가 났다.` },
+  });
+
+  ipcMain.handle(DOCKER_CLEANUP_CHANNELS.load, async (event): Promise<DockerCleanupResult<DockerCleanupStatus>> => {
+    guard(event);
+    try {
+      return await source.loadDockerCleanup();
+    } catch {
+      return readFailed("상태");
+    }
+  });
+
+  ipcMain.handle(DOCKER_CLEANUP_CHANNELS.preview, async (event): Promise<DockerCleanupResult<DockerCleanupPreview>> => {
+    guard(event);
+    try {
+      return await source.previewDockerCleanup();
+    } catch {
+      return readFailed("미리 보기");
+    }
+  });
+
+  ipcMain.handle(DOCKER_CLEANUP_CHANNELS.set, async (event, patch: unknown): Promise<DockerCleanupChange> => {
+    guard(event);
+    if (!isCleanupPatch(patch)) {
+      return { outcome: "refused", status: null, state: null, code: "bad_request", message: "바꿀 설정의 모양이 틀렸다." };
+    }
+    try {
+      return await source.setDockerCleanup(patch);
+    } catch {
+      return { outcome: "unknown", status: null, state: null, code: "bad_response", message: "Docker 정리 설정을 바꾸다가 앱 안에서 오류가 났다." };
+    }
+  });
+
+  ipcMain.handle(DOCKER_CLEANUP_CHANNELS.run, async (event): Promise<DockerCleanupRun> => {
+    guard(event);
+    try {
+      return await source.runDockerCleanup();
+    } catch {
+      return { outcome: "unknown", startedAt: null, code: "bad_response", message: "Docker 정리를 시작하다가 앱 안에서 오류가 났다." };
     }
   });
 }

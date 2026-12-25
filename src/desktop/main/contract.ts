@@ -618,3 +618,114 @@ export const AUTO_TRADING_CHANNELS = {
   load: "auto-trading:load",
   set: "auto-trading:set",
 } as const;
+
+// Docker 정리(M4-T8). 계약은 EngineApi.md 2.21~2.25다. 앱은 docker를 부르지 않고 엔진 API만 부른다.
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export interface DockerCleanupSettings {
+  enabled: boolean;
+  // "daily" | "weekly". 모르는 값도 그대로 둔다.
+  schedule: string;
+  // "mon"~"sun".
+  weekday: string;
+  // "HH:MM".
+  time: string;
+  build_cache: { enabled: boolean; older_than_days: number };
+}
+
+// 정리 한 번의 기록(엔진이 도구의 기록 파일 마지막 줄을 그대로 준다). 화면이 쓰는 칸만 이름 짓는다.
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export interface DockerCleanupLast {
+  at?: string | null;
+  // "done", 기록 파일을 읽지 못했으면 "unreadable", 그 밖의 값도 그대로 둔다.
+  status?: string | null;
+  images?: Array<{ id?: string; size?: number }> | null;
+  image_bytes?: number | null;
+  build_cache?: { enabled?: boolean; older_than_days?: number; reclaimed?: string | number | null } | null;
+  failures?: unknown[] | null;
+  error?: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export interface DockerCleanupStatus {
+  // 설정 파일이 깨졌으면 null이고 settings_error에 까닭이 있다.
+  settings: DockerCleanupSettings | null;
+  settings_error: string | null;
+  schedule: { kind?: string; installed: boolean; unit?: string } | null;
+  last: DockerCleanupLast | null;
+  running: boolean;
+  run_started_at: string | null;
+  last_request: { action?: string; at?: string; error?: string } | null;
+  settings_file: string | null;
+  log_file: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export interface DockerCleanupPreview {
+  enabled: boolean;
+  images: Array<{ id?: string; size?: number }>;
+  image_bytes: number;
+  skipped_in_use: number;
+  build_cache: { enabled?: boolean; older_than_days?: number; total?: string | null; reclaimable?: string | null } | null;
+}
+
+// 설정 바꾸기의 본문. 바꿀 키만 담는다.
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export interface DockerCleanupPatch {
+  enabled?: boolean;
+  schedule?: string;
+  weekday?: string;
+  time?: string;
+  build_cache?: { enabled?: boolean; older_than_days?: number };
+}
+
+// 설정 바꾸기가 실패했을 때 엔진이 붙이는 바꾼 뒤의 상태(2.23). 화면은 enabled로 켜짐·꺼짐을 정한다.
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export interface DockerCleanupState {
+  // "restored" | "turned_off" | "stayed_off" | "left_on" | "unknown". 모르는 값도 그대로 둔다.
+  outcome: string | null;
+  // null이면 켜져 있는지 확인하지 못함.
+  enabled: boolean | null;
+  schedule_installed: boolean | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export interface DockerCleanupResult<T> {
+  data: T | null;
+  failure: { code: string; message: string } | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export interface DockerCleanupChange {
+  // changed: 엔진이 새 상태를 줌. refused: 엔진이 오류로 답했거나 보내기 전에 실패함(state가 있으면 바꾼 뒤의 상태).
+  // unknown: 보낸 뒤 답을 받지 못함.
+  outcome: "changed" | "refused" | "unknown";
+  status: DockerCleanupStatus | null;
+  state: DockerCleanupState | null;
+  code: string | null;
+  message: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export interface DockerCleanupRun {
+  outcome: "started" | "refused" | "unknown";
+  startedAt: string | null;
+  code: string | null;
+  message: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export interface DockerCleanupSource {
+  loadDockerCleanup(): Promise<DockerCleanupResult<DockerCleanupStatus>>;
+  previewDockerCleanup(): Promise<DockerCleanupResult<DockerCleanupPreview>>;
+  setDockerCleanup(patch: DockerCleanupPatch): Promise<DockerCleanupChange>;
+  runDockerCleanup(): Promise<DockerCleanupRun>;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
+export const DOCKER_CLEANUP_CHANNELS = {
+  load: "docker-cleanup:load",
+  preview: "docker-cleanup:preview",
+  set: "docker-cleanup:set",
+  run: "docker-cleanup:run",
+} as const;

@@ -188,7 +188,7 @@ describe("메뉴", () => {
     const stop = vi.spyOn(bridge, "stopTrading");
     const wrapper = mount(App, { props: { bridge, refreshMs: 0, now: NOW } });
     await flushPromises();
-    expect(wrapper.findAll("[data-test=menu] button").map((node) => node.text())).toEqual(["계좌", "회원 계정", "키", "모델", "시작"]);
+    expect(wrapper.findAll("[data-test=menu] button").map((node) => node.text())).toEqual(["계좌", "회원 계정", "키", "모델", "Docker 정리", "시작"]);
     expect(wrapper.find("[data-test=equity]").exists()).toBe(true);
     expect(wrapper.find("[data-test=keys]").exists()).toBe(false);
 

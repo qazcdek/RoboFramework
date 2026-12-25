@@ -13,7 +13,8 @@ import {
   type ResultLine,
 } from "./autoTrading";
 
-const props = defineProps<{
+// 불리언 prop은 주지 않으면 거짓이 되므로 active의 기본을 참으로 둔다.
+const props = withDefaults(defineProps<{
   source: AutoTradingSource;
   // 긴급 정지: 참 켜짐, 거짓 꺼짐, null 모름.
   halted: boolean | null;
@@ -21,7 +22,9 @@ const props = defineProps<{
   refreshKey: number;
   // 답을 받지 못하고 다시 읽어도 그대로일 때 한 번 더 읽기까지 기다리는 시간.
   lateMs?: number;
-}>();
+  // 메뉴에서 계좌 화면이 보이는지. 숨겨진 동안에는 refreshKey가 바뀌어도 읽지 않고, 다시 보이면 읽는다(5.6).
+  active?: boolean;
+}>(), { active: true });
 const emit = defineEmits<{ state: [result: AutoTradingResult | null] }>();
 
 const result = ref<AutoTradingResult | null>(null);
@@ -128,7 +131,17 @@ onMounted(() => {
 watch(
   () => props.refreshKey,
   () => {
-    if (!busy.value) {
+    if (!busy.value && props.active) {
+      void load();
+    }
+  },
+);
+
+watch(
+  () => props.active,
+  (now) => {
+    // 다시 보이면 실제 상태를 읽는다. 요청 중이면 요청이 끝난 뒤 늘 다시 읽는다.
+    if (now && !busy.value) {
       void load();
     }
   },
@@ -182,7 +195,8 @@ watch(
   font-weight: 700;
   margin: 4px 0;
 }
-.auto__warn {
+/* 앱 전체의 .small(회색)보다 앞서게 한다. */
+.auto .auto__warn {
   color: #b45309;
 }
 .auto__buttons,
