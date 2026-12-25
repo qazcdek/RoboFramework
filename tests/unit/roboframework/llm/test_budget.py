@@ -673,6 +673,8 @@ def test_completion_carries_the_ledger_row_and_settled_krw(tmp_path: Path) -> No
     assert result.ledger_ids == tuple(reserves) and len(reserves) == 2
     assert result.ledger_id == reserves[-1]
     assert result.cost_krw == Decimal(str(settle[-1]["cost_krw"])) == Decimal("0.2")
+    # 첫 시도는 사용량 없이 실패해 0원으로 확정되었다. 합은 두 줄의 확정 원화다.
+    assert result.total_cost_krw == _ledger_total(path, result.ledger_ids) == Decimal("0.2")
 
 
 def test_failed_calls_carry_their_ledger_rows(tmp_path: Path) -> None:
@@ -686,6 +688,7 @@ def test_failed_calls_carry_their_ledger_rows(tmp_path: Path) -> None:
         llm.complete(HELLO, max_output_tokens=100)
     (ident,) = {row["id"] for row in rows(path)}
     assert caught.value.ledger_ids == (ident,) and caught.value.ledger_id == ident
+    assert caught.value.total_cost_krw == Decimal(0)
     poor = LLMSettings(
         model=MODEL, daily_limit_krw=Decimal("0.001"), monthly_limit_krw=Decimal(25),
         krw_per_usd=Decimal(1000), prices=(PRICE,),
@@ -694,6 +697,7 @@ def test_failed_calls_carry_their_ledger_rows(tmp_path: Path) -> None:
     with pytest.raises(LLMBudgetError) as budget:
         refused.complete(HELLO, max_output_tokens=100)
     assert budget.value.ledger_ids == () and budget.value.ledger_id is None
+    assert budget.value.total_cost_krw == Decimal(0)
 
 
 def test_existing_values_are_kept_and_a_failed_settle_reports_the_reserve(tmp_path: Path) -> None:
@@ -718,5 +722,60 @@ def test_existing_values_are_kept_and_a_failed_settle_reports_the_reserve(tmp_pa
     ledger.settle = broken
     result = llm.complete(HELLO, max_output_tokens=100)
     assert result.cost_krw == worst_krw(100) and result.ledger_id == rows(path)[0]["id"]
+    assert result.total_cost_krw == worst_krw(100)
     with pytest.raises(ValueError):
         Completion(text="x", usage=Usage(input_tokens=1, output_tokens=1), model=MODEL, cost_krw=Decimal(-1))
+
+
+def _ledger_total(path: Path, idents: tuple[str, ...]) -> Decimal:
+    # 기록에서 그 줄들의 쓴 원화: settle이 있으면 그 값, 없으면 reserve의 값.
+    reserve: dict[str, Decimal] = {}
+    settle: dict[str, Decimal] = {}
+    for row in rows(path):
+        target = reserve if row["kind"] == "reserve" else settle
+        target[str(row["id"])] = Decimal(str(row["cost_krw"]))
+    return sum((settle.get(ident, reserve[ident]) for ident in idents), Decimal(0))
+
+
+def test_total_cost_matches_the_ledger_over_random_failures(tmp_path: Path) -> None:
+    """무작위로 섞은 실패(사용량이 있는 것, 답을 잃은 것, 아무것도 없는 것)와 성공에서 total_cost_krw는 기록의 합과 같다.
+
+    cost_krw는 답을 낸 줄 하나의 값이고, 다시 부른 시도가 돈을 쓰면 합보다 작다.
+
+    @doc: knowledge/semantic/design/Connectors.md#451-호출마다의-비용
+    """
+    import random
+
+    generator = random.Random(20261226)
+    roomy = LLMSettings(
+        model=MODEL, daily_limit_krw=Decimal(100000), monthly_limit_krw=Decimal(1000000),
+        krw_per_usd=Decimal(1000), max_retries=3, retry_base_seconds=Decimal(1), prices=(PRICE,),
+    )
+    smaller = 0
+    for trial in range(200):
+        path = tmp_path / f"cost-{trial}.jsonl"
+        steps: list[object] = []
+        for _ in range(generator.randint(0, 4)):
+            kind = generator.choice(("usage", "lost", "none", "fatal"))
+            used = Usage(input_tokens=generator.randint(1, 500), output_tokens=generator.randint(0, 300))
+            if kind == "usage":
+                steps.append(LLMError("busy", kind=LLMFailure.SERVER, retryable=True, usage=used))
+            elif kind == "lost":
+                steps.append(LLMError("lost", kind=LLMFailure.SERVER, retryable=True, lost=True))
+            elif kind == "none":
+                steps.append(LLMError("busy", kind=LLMFailure.SERVER, retryable=True))
+            else:
+                steps.append(LLMError("bad", kind=LLMFailure.BAD_REQUEST, usage=used))
+        steps.append(done(generator.randint(1, 500), generator.randint(1, 300)))
+        llm, _ = budgeted(FakeLLM(*steps), path, settings=roomy)
+        try:
+            result = llm.complete(HELLO, max_output_tokens=100)
+        except LLMError as error:
+            assert error.total_cost_krw == _ledger_total(path, error.ledger_ids)
+            assert set(error.ledger_ids) == {str(row["id"]) for row in rows(path)}
+        else:
+            assert result.total_cost_krw == _ledger_total(path, result.ledger_ids)
+            assert set(result.ledger_ids) == {str(row["id"]) for row in rows(path)}
+            assert result.cost_krw is not None and result.cost_krw <= result.total_cost_krw
+            smaller += result.cost_krw < result.total_cost_krw
+    assert smaller > 0

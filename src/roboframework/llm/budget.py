@@ -614,7 +614,7 @@ class BudgetedLLM(LLMClient):
         self, messages: tuple[Message, ...], max_output_tokens: int, options: CallOptions
     ) -> Completion:
         # 이 호출이 쓴 비용 기록 줄의 ID를 모아 답이나 오류에 붙인다(카드마다 비용을 보이기 위해).
-        rows: list[str] = []
+        rows = _CallRows()
         try:
             if self._tier is LLMTier.FREE:
                 result = self._complete_free(messages, max_output_tokens, options, rows)
@@ -622,19 +622,24 @@ class BudgetedLLM(LLMClient):
                 result = self._complete_paid(messages, max_output_tokens, options, rows)
         except LLMError as error:
             if not error.ledger_ids:
-                error.ledger_ids = tuple(rows)
-                error.ledger_id = rows[-1] if rows else None
+                error.ledger_ids = tuple(rows.ids)
+                error.ledger_id = rows.ids[-1] if rows.ids else None
+                error.total_cost_krw = rows.total()
             raise
-        if result.ledger_ids:
-            return result
-        return replace(result, ledger_ids=tuple(rows))
+        # 이미 있는 값은 그대로 둔다.
+        filled: dict[str, object] = {}
+        if not result.ledger_ids:
+            filled["ledger_ids"] = tuple(rows.ids)
+        if result.total_cost_krw is None:
+            filled["total_cost_krw"] = rows.total()
+        return replace(result, **filled) if filled else result
 
     def _complete_paid(
         self,
         messages: tuple[Message, ...],
         max_output_tokens: int,
         options: CallOptions,
-        rows: list[str],
+        rows: "_CallRows",
     ) -> Completion:
         total = options.total_timeout_seconds
         deadline = None if total is None else self._monotonic() + total
@@ -660,7 +665,7 @@ class BudgetedLLM(LLMClient):
         messages: tuple[Message, ...],
         max_output_tokens: int,
         options: CallOptions,
-        rows: list[str],
+        rows: "_CallRows",
     ) -> Completion:
         # 무료: 붐빔·시간 초과·분 한도는 다시 부르고, 안 되거나 하루 한도면 다음 무료 모델로 넘어간다.
         settings = self._settings
@@ -766,7 +771,7 @@ class BudgetedLLM(LLMClient):
         options: CallOptions,
         deadline: float | None,
         total: float | None,
-        rows: list[str],
+        rows: "_CallRows",
     ) -> Completion:
         # 기록에 잡기 전에 알 수 있는 틀린 인자는 거절한다(잡을 것도 셀 것도 없다).
         client.check_options(options)
@@ -798,13 +803,14 @@ class BudgetedLLM(LLMClient):
             tier=self._tier,
             shadow_cost=reserved if free else Decimal(0),
         )
-        rows.append(ident)
+        # 확정하기 전에는 잡아 둔 원화로 센다(무료는 0).
+        rows.add(ident, Decimal(0) if free else reserved)
         attempt_options = options
         if deadline is not None:
             # 잠금을 기다리느라 시간이 갔을 수 있어 잡은 뒤에 남은 시간을 다시 본다.
             remaining = deadline - self._monotonic()
             if remaining <= 0:
-                self._settle(ident, client.model, Usage(input_tokens=0, output_tokens=0), price, reserved)
+                rows.costs[ident] = self._settle(ident, client.model, Usage(input_tokens=0, output_tokens=0), price, reserved)
                 raise _out_of_time(total)
             per = options.timeout_seconds or client.default_timeout_seconds
             limit = remaining if per is None else min(per, remaining)
@@ -823,20 +829,21 @@ class BudgetedLLM(LLMClient):
         except LLMError as error:
             cause = error.cause if free else None
             if error.usage is not None:
-                self._settle(ident, client.model, error.usage, price, reserved, cause=cause)
+                rows.costs[ident] = self._settle(ident, client.model, error.usage, price, reserved, cause=cause)
             elif error.lost:
-                self._settle(ident, client.model, worst, price, reserved, keep=True, cause=cause)
+                rows.costs[ident] = self._settle(ident, client.model, worst, price, reserved, keep=True, cause=cause)
             else:
                 zero = Usage(input_tokens=0, output_tokens=0)
-                self._settle(ident, client.model, zero, price, reserved, cause=cause)
+                rows.costs[ident] = self._settle(ident, client.model, zero, price, reserved, cause=cause)
             raise
         except BaseException:
             # 구현의 버그 등: 쓴 것을 모르므로 잡아 둔 만큼 남긴다.
-            self._settle(ident, client.model, worst, price, reserved, keep=True)
+            rows.costs[ident] = self._settle(ident, client.model, worst, price, reserved, keep=True)
             raise
         finally:
             _FREE_PASS.reset(token)
         settled = self._settle(ident, client.model, result.usage, price, reserved)
+        rows.costs[ident] = settled
         if result.ledger_id is not None:
             # 안 클라이언트가 이미 채운 값이 있으면 그것을 쓴다.
             return result
@@ -874,6 +881,22 @@ class BudgetedLLM(LLMClient):
         except LLMBudgetError:
             return Decimal(0) if free else reserved
         return Decimal(0) if free else cost
+
+
+class _CallRows:
+    # 한 호출이 쓴 비용 기록 줄의 ID(쓴 차례)와 줄마다 기록에 남은 원화.
+    __slots__ = ("costs", "ids")
+
+    def __init__(self) -> None:
+        self.ids: list[str] = []
+        self.costs: dict[str, Decimal] = {}
+
+    def add(self, ident: str, cost: Decimal) -> None:
+        self.ids.append(ident)
+        self.costs[ident] = cost
+
+    def total(self) -> Decimal:
+        return sum(self.costs.values(), Decimal(0))
 
 
 def _free_note(model: str, failures: list[LLMCause | None]) -> str:

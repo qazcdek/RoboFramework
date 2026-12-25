@@ -114,6 +114,8 @@ class Completion:
     ledger_id: str | None = None
     cost_krw: Decimal | None = None
     ledger_ids: tuple[str, ...] = ()
+    # 이 호출이 쓴 모든 줄의 확정 원화의 합(확정하지 못한 줄은 잡아 둔 원화). cost_krw는 답을 낸 줄 하나의 값이다.
+    total_cost_krw: Decimal | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.text, str):
@@ -123,10 +125,10 @@ class Completion:
         require_text(self.model, "model")
         if self.ledger_id is not None:
             require_text(self.ledger_id, "ledger_id")
-        if self.cost_krw is not None and (
-            not isinstance(self.cost_krw, Decimal) or not self.cost_krw.is_finite() or self.cost_krw < 0
-        ):
-            raise ValueError("cost_krw must be a non-negative Decimal")
+        for name in ("cost_krw", "total_cost_krw"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, Decimal) or not value.is_finite() or value < 0):
+                raise ValueError(f"{name} must be a non-negative Decimal")
         if not isinstance(self.ledger_ids, tuple) or not all(isinstance(i, str) and i for i in self.ledger_ids):
             raise TypeError("ledger_ids must be a tuple of non-empty str")
 
@@ -210,6 +212,8 @@ class LLMError(Exception):
         # 기록에 잡기 전에 거절되었으면 비어 있다.
         self.ledger_ids: tuple[str, ...] = ()
         self.ledger_id: str | None = None
+        # 그 줄들의 확정 원화의 합(확정하지 못한 줄은 잡아 둔 원화). 기록 전에 거절되면 0.
+        self.total_cost_krw = Decimal(0)
 
 
 class LLMBudgetError(LLMError):

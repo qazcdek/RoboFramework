@@ -220,7 +220,7 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
 - 시간 한도: `total_timeout_seconds`를 주면 처음 시도를 시작할 때부터 잰다(`monotonic`). 시도마다 안 클라이언트에 넘기는 `timeout_seconds`는 주어진 한 시도의 한도(없으면 안 클라이언트의 기본 [LLMClient.default_timeout_seconds](../../../src/roboframework/llm/client.py#LLMClient.default_timeout_seconds))와 남은 전체 시간 가운데 짧은 것이다. 시도가 시간을 넘으면 안 클라이언트가 `network`(`lost=True`)를 내므로 비용은 잡아 둔 만큼 남는다. 다시 부르기 전에 기록에 잡은 뒤에도 남은 시간을 다시 본다(잠금을 기다리느라 시간이 갔을 수 있다). 없으면 0원으로 끝맺고 부르지 않는다. 남은 시간이 기다림보다 짧거나 없으면 다시 부르지 않고 `LLMError(kind="network", lost=False)`("total time limit … reached")를 낸다(그 앞 시도의 셈은 이미 끝났다).
 - 다시 부르기: `retryable`인 `LLMError`(429, 5xx)만 `max_retries`번(0~10)까지 다시 부른다. 유료에서도 하루 한도의 429(`cause="daily_quota"`)는 `retryable=False`라 다시 부르지 않는다(다시 불러도 다음 초기화까지 같은 답이므로, I80에서 바뀜, 리드가 허락함). 실패의 글 끝에는 원인 낱말(예: " 붐빔(busy)", " 하루 한도(daily_quota) limit 20")이 붙는다([4.2](#42-gemini-구현)). 시간 초과의 글도 바뀌었다: 벽시계 한도면 "Gemini request failed: timed out after <초> s 시간 초과(timeout)", 소켓의 `TimeoutError`면 전의 "Gemini request failed: TimeoutError" 대신 "Gemini request failed: timed out 시간 초과(timeout)"다(`cause="timeout"`). 유료는 시간 초과를 전처럼 다시 부르지 않는다. 이것들 말고는 유료의 다시 부르기가 I80 전과 같다. 다시 부르는 도중 한도가 차면 거기서 `LLMBudgetError`다. 기다림은 `retry_base_seconds × 2^(n-1)`에 0~1배의 흔들림을 더한다. 다시 부를 때마다 1~4를 새로 한다. 다 써도 실패하면 마지막 `LLMError`를 낸다.
 - 부르는 곳 무리의 한도(M5-T3): `caller`가 `caller_group_limits`([4.4](#44-설정))의 앞부분으로 시작하는 무리마다, 기록을 잠근 채 그 무리의 합에 이번 호출의 최악 값을 더해 견준다. 유료는 무리의 오늘(KST) 비용 합과 이번 달 합을 `daily_limit_krw`, `monthly_limit_krw`와, 무료는 무리의 오늘 그림자 값 합을 `free_shadow_daily_limit_krw`와 견주고, 넘으면 잡지 않고 `LLMBudgetError(kind="budget")`다(글에 무리의 앞부분). 잠금 안에서 세고 잡으므로 두 프로세스가 함께 불러도 넘지 않는다. 여러 무리에 드는 `caller`(예: `agent.collect.x`는 `agent.`과 `agent.collect.`)는 모든 무리의 한도를 지킨다. 어느 무리에도 들지 않는 `caller`(예: `feedback`)는 전과 같다. 무료의 무리 한도에 걸리면 모든 무료 모델에 같으므로 다음 모델로 넘어가지 않는다([4.8.1](#481-무료의-다시-부르기와-모델-넘기기)). 무리의 합은 [CostLedger.spent_by_prefix](../../../src/roboframework/llm/budget.py#CostLedger.spent_by_prefix)`(now, prefix)`로도 본다. 이것은 `caller`가 그 앞부분(`.`로 끝나야 함, 아니면 `ValueError`)으로 시작하는 줄만 더한 [Spent](../../../src/roboframework/llm/budget.py#Spent)다. 무료 허락 목록([4.8](#48-무료-등급)의 `FREE_TIER_CALLERS`)은 이 일에서 바꾸지 않았다. 사용자의 답이 오면 그 집합에 `caller` 이름 한 줄을 더하면 된다.
-- `caller`마다 하루 부르는 수: 설정의 `caller_daily_limits`([4.4](#44-설정))에 그 `caller`가 있으면, 기록에서 오늘(KST) 그 `caller`의 `reserve` 줄 수(등급 상관없이, 다시 부르기도 한 번씩)를 잠근 채 세어 한도 이상이면 잡지 않고 `LLMBudgetError(kind="budget")`를 낸다. 공급자를 부르지 않는다. 설정에 없는 `caller`는 수의 한도가 없다(돈의 한도는 그대로). 처음 값은 `feedback` 6번, 제안하는 에이전트 `agent.model.propose` 6번과 `agent.trade.propose` 3번이다. 사용자의 `llm.toml`에 `[caller_daily_limits]`를 적으면 다른 표처럼 처음 값의 표를 통째로 바꾼다. 그래서 거기에 없는 `caller`는 수의 한도가 없어진다.
+- `caller`마다 하루 부르는 수: 설정의 `caller_daily_limits`([4.4](#44-설정))에 그 `caller`가 있으면, 기록에서 오늘(KST) 그 `caller`의 `reserve` 줄 수(등급 상관없이, 다시 부르기도 한 번씩)를 잠근 채 세어 한도 이상이면 잡지 않고 `LLMBudgetError(kind="budget")`를 낸다. 공급자를 부르지 않는다. 설정에 없는 `caller`는 수의 한도가 없다(돈의 한도는 그대로). 처음 값은 `feedback` 6번, 제안하는 에이전트 `agent.model.propose` 12번과 `agent.trade.propose` 6번이다. 제안하는 에이전트는 하루에 약 6번과 3번 성공해 제안한다(EngineAgents.md 7절). 이 수는 성공한 부름만이 아니라 다시 부른 시도도 한 번씩 센다. 그래서 제안마다 한 번 다시 부르는 몫을 더해 두 배로 둔다. 돈의 한도(무리의 `agent.` 하루 500원, 한 달 10,000원)는 그대로라 횟수를 올려도 돈의 한도는 늘지 않는다. 사용자의 `llm.toml`에 `[caller_daily_limits]`를 적으면 다른 표처럼 처음 값의 표를 통째로 바꾼다. 그래서 거기에 없는 `caller`는 수의 한도가 없어진다.
 - 날과 달은 잡아 둔 때의 KST로 정한다. 23:59에 잡고 00:01에 끝난 호출은 앞날에 센다.
 - 등급: `BudgetedLLM(..., tier=LLMTier.PAID)`가 기본이다. `tier=LLMTier.FREE`의 셈과 막기는 [4.8](#48-무료-등급)을 따른다.
 - 이 겉싸개도 `complete`의 입력 검사를 지나므로 에이전트는 겉싸개의 `complete`만 부른다. [spent](../../../src/roboframework/llm/budget.py#BudgetedLLM.spent)`()`는 오늘과 이번 달에 쓴 원화([Spent](../../../src/roboframework/llm/budget.py#Spent), 잡아 둔 것 포함)를 돌려준다.
@@ -268,8 +268,8 @@ free_max_retries = 3                    # 무료가 한 모델에서 다시 부�
 
 [caller_daily_limits]                   # caller마다 하루(KST) 부르는 수의 한도. 없는 caller는 한도 없음
 feedback = 6
-"agent.model.propose" = 6               # 예측 모델을 제안하는 에이전트(EngineAgents.md 10절)
-"agent.trade.propose" = 3               # 매매 모델을 제안하는 에이전트
+"agent.model.propose" = 12              # 예측 모델을 제안하는 에이전트(EngineAgents.md 10절)
+"agent.trade.propose" = 6               # 매매 모델을 제안하는 에이전트
 
 [caller_group_limits."agent."]          # 부르는 곳 무리(caller의 앞부분)의 원화 한도(M5-T3). 없는 값은 한도 없음
 daily_limit_krw = "500"                 # 유료 하루(KST)
@@ -311,13 +311,14 @@ free_shadow_daily_limit_krw = "100"
 
 - 답([Completion](../../../src/roboframework/llm/client.py#Completion)):
   - `ledger_id`: 답을 낸 시도의 줄 `id`다.
-  - `cost_krw`: 그 줄의 확정된 원화다(`settle`의 `cost_krw`). 무료는 0이다. 확정 줄을 쓰지 못했으면 기록에 남는 잡아 둔 원화다.
-  - `ledger_ids`: 이 호출이 쓴 모든 줄의 `id`를 쓴 차례대로 담는다. 붐벼서 다시 부른 시도와 무료에서 넘어간 모델의 시도도 들고, 마지막이 `ledger_id`다. 카드의 비용을 셀 때는 이 줄들의 확정 원화를 더한다.
-  - 기본값은 `None`, `None`, `()`다. `GeminiClient` 같은 안 클라이언트는 채우지 않는다.
-  - 이미 있는 값은 그대로 둔다. 안 클라이언트가 `ledger_id`를 채워 돌려주면 겉싸개는 그 `ledger_id`와 `cost_krw`를 바꾸지 않는다. `ledger_ids`가 이미 있으면 그것도 바꾸지 않는다.
+  - `cost_krw`: 답을 낸 줄 하나의 확정된 원화다(`settle`의 `cost_krw`). 무료는 0이다. 확정 줄을 쓰지 못했으면 기록에 남는 잡아 둔 원화다. **호출 전체의 비용이 아니다.** 앞서 실패해 다시 부른 시도가 돈을 썼으면 그 값은 들지 않는다.
+  - `total_cost_krw`: 호출 전체의 비용이다. 이 호출이 쓴 모든 줄의 확정 원화를 더하고, 확정하지 못한 줄은 잡아 둔 원화로 센다(기록의 셈과 같다). 무료는 0이다. 카드의 비용은 이 값을 쓴다.
+  - `ledger_ids`: 이 호출이 쓴 모든 줄의 `id`를 쓴 차례대로 담는다. 붐벼서 다시 부른 시도와 무료에서 넘어간 모델의 시도도 들고, 마지막이 `ledger_id`다. 그 줄들의 확정 원화의 합이 `total_cost_krw`다.
+  - 기본값은 `None`, `None`, `()`, `None`이다. `GeminiClient` 같은 안 클라이언트는 채우지 않는다.
+  - 이미 있는 값은 그대로 둔다. 안 클라이언트가 `ledger_id`를 채워 돌려주면 겉싸개는 그 `ledger_id`와 `cost_krw`를 바꾸지 않는다. `ledger_ids`와 `total_cost_krw`도 이미 있으면 바꾸지 않는다.
 - 오류([LLMError](../../../src/roboframework/llm/client.py#LLMError)):
-  - `ledger_ids`와 `ledger_id`(마지막 줄)를 담는다.
-  - 비용 한도나 호출 수 한도, 허락 목록 때문에 기록에 잡기 전에 거절된 호출은 `()`와 `None`이다.
+  - `ledger_ids`, `ledger_id`(마지막 줄), `total_cost_krw`(그 줄들의 합)를 담는다.
+  - 비용 한도나 호출 수 한도, 허락 목록 때문에 기록에 잡기 전에 거절된 호출은 `()`, `None`, 0이다.
 - 부르는 곳의 동작은 그대로다. 연결 시험과 피드백은 새 값을 읽지 않는다. 기록의 줄 모양도 바뀌지 않는다.
 
 ### 4.6 테스트
@@ -1313,7 +1314,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [test_market](../../../tests/unit/roboframework/test_market.py) | [3. 공통 시장 타입](#3-공통-시장-타입): 검사 함수, 시장의 시간대와 통화, 종목의 자산 종류별 필드 규칙, 종목 해시를 세어 두기(같은 값이면 같은 해시, pickle·복사·`dataclasses.replace` 뒤 해시, 바꿀 수 없음), 종목 설명, 봉의 가격 관계와 일봉 시각 |
 | [llm/test_client](../../../tests/unit/roboframework/llm/test_client.py) | [4. LLM 연결](#4-llm-연결): 메시지와 사용량 검사(캐시·생각 토큰 포함), 사용량 더하기, `complete`의 입력 검사와 결과 검사, 실패 사용량과 종류, 증권사·주문 패키지를 가져오지 않음 |
 | [llm/test_gemini](../../../tests/unit/roboframework/llm/test_gemini.py) | [4.2 Gemini 구현](#42-gemini-구현)·[4.7](#47-만드는-함수): 글이 있는데 토큰 칸이 없거나 0인 답(`STOP`·잘림·막힘)은 `malformed`이고 lost, 생각만 한 답과 입력이 막힌 답의 사용량, `llm` 밖에서 `GeminiClient`를 가져오지 않음, 다른 호스트로의 3xx를 따라가지 않고 키를 보내지 않음(로컬 서버 둘), 사용량 없는 200의 실패는 답을 잃은 것, 요청의 주소·머리·본문(키는 머리에만), 시스템 메시지와 역할, 사용량 칸(캐시, 생각, 도구 입력, 남는 합), 생각 부분 빼기, 막힘·잘림·빈 응답과 그 사용량, 오류 상태의 종류와 다시 부를 수 있음, 끊긴 답, 모양이 틀린 200, 키가 repr·예외·로그에 없음, `from_env`. 가짜 HTTP만 쓴다. |
-| [llm/test_budget](../../../tests/unit/roboframework/llm/test_budget.py) | [4.3 비용 한도](#43-비용-한도)·[4.5 비용 기록](#45-비용-기록)·[4.7 만드는 함수](#47-만드는-함수): 경로를 한곳에서 정함과 없는 폴더(만들지 않음), 글이 있는데 셈을 믿을 수 없는 200을 겉싸개까지 이어 잡아 둔 만큼 셈, 줄바꿈만 빠진 마지막 줄을 살림, 최악의 비용, 한도를 넘으면 부르지 않음, 실제 사용량으로 바꿈, 끊긴 답은 잡아 둔 만큼, 실패 사용량, 다시 부르기의 횟수·기다림·비용, 값 표에 없는 모델, 날과 달이 바뀌는 때(KST), 여러 프로세스가 함께 불러도 한도를 넘지 않음, 끊긴 마지막 줄, 깨진 기록과 권한, 기록에 글과 키가 없음. 가짜 안 클라이언트만 쓴다., `llm` 밖에서 테스트용 인자와 `BudgetedLLM`·`CostLedger`를 쓰거나 무료 등급의 허락된 caller 이름을 빌리면 잡음, 기록 줄의 `v` 2 모양(등급, 그림자 값), 글도 생각도 없고 사용량이 `{}`인 200은 잡아 둔 만큼 [4.5.1](#451-호출마다의-비용): 답의 줄 ID·확정 원화·모든 줄 ID, 실패한 호출의 줄 ID, 이미 있는 값과 확정 줄을 쓰지 못한 때. |
+| [llm/test_budget](../../../tests/unit/roboframework/llm/test_budget.py) | [4.3 비용 한도](#43-비용-한도)·[4.5 비용 기록](#45-비용-기록)·[4.7 만드는 함수](#47-만드는-함수): 경로를 한곳에서 정함과 없는 폴더(만들지 않음), 글이 있는데 셈을 믿을 수 없는 200을 겉싸개까지 이어 잡아 둔 만큼 셈, 줄바꿈만 빠진 마지막 줄을 살림, 최악의 비용, 한도를 넘으면 부르지 않음, 실제 사용량으로 바꿈, 끊긴 답은 잡아 둔 만큼, 실패 사용량, 다시 부르기의 횟수·기다림·비용, 값 표에 없는 모델, 날과 달이 바뀌는 때(KST), 여러 프로세스가 함께 불러도 한도를 넘지 않음, 끊긴 마지막 줄, 깨진 기록과 권한, 기록에 글과 키가 없음. 가짜 안 클라이언트만 쓴다., `llm` 밖에서 테스트용 인자와 `BudgetedLLM`·`CostLedger`를 쓰거나 무료 등급의 허락된 caller 이름을 빌리면 잡음, 기록 줄의 `v` 2 모양(등급, 그림자 값), 글도 생각도 없고 사용량이 `{}`인 200은 잡아 둔 만큼 [4.5.1](#451-호출마다의-비용): 답의 줄 ID·확정 원화·모든 줄 ID·호출 전체의 합(무작위로 섞은 실패에서 기록과 같음), 실패한 호출의 줄 ID, 이미 있는 값과 확정 줄을 쓰지 못한 때. |
 | [llm/test_settings](../../../tests/unit/roboframework/llm/test_settings.py) | [4.4 설정](#44-설정): 기본값, TOML 읽기, 틀린 값, 날짜별 값 고르기, 무료 모델 표와 무료 한도 |
 | [llm/test_options](../../../tests/unit/roboframework/llm/test_options.py) | [4. LLM 연결](#4-llm-연결)·[4.2](#42-gemini-구현)·[4.3](#43-비용-한도): 인자를 주지 않으면 요청이 같음, JSON 스키마의 요청 칸과 답의 글을 그대로 돌려줌, 생각 깊이의 칸과 모델 표가 받지 않는 값, 한 시도의 벽시계 한도(느린 가짜 HTTP), 전체 한도와 다시 부르기(모자라면 network, 시간 초과는 잡아 둔 만큼), `caller`마다 하루 수의 한도(KST, 다시 부르기 포함, 없는 caller는 한도 없음), 무료의 허락 표시를 다른 스레드에서도 지킴, 인자 검사. 가짜 HTTP만 쓴다. |
 | [llm/test_caller_groups](../../../tests/unit/roboframework/llm/test_caller_groups.py) | [4.3](#43-비용-한도)·[4.4](#44-설정): 기본 무리 한도와 그대로인 무료 허락 목록, `spent_by_prefix`, 유료 무리의 하루·한 달 한도, 무료 무리의 그림자 값 한도, 여러 무리를 모두 지킴, 무리 밖 caller는 전과 같음, 여러 프로세스가 함께 잡아도 넘지 않음, TOML과 옛 설정. 실제 Gemini는 부르지 않는다. |

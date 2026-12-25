@@ -234,8 +234,9 @@ class LLMSettings:
     caller_group_limits: Mapping[str, GroupLimit] = field(default_factory=_default_group_limits)
     caller_daily_limits: Mapping[str, int] = field(
         default_factory=lambda: types.MappingProxyType(
-            # 제안하는 에이전트는 하루에 이만큼만 부른다(EngineAgents.md 10절).
-            {"feedback": 6, "agent.model.propose": 6, "agent.trade.propose": 3}
+            # 제안하는 에이전트는 하루에 이만큼만 부른다(EngineAgents.md 10절). 다시 부른 시도도 한 번씩
+            # 세므로 하루 제안 6번과 3번에 시도마다 한 번의 다시 부름을 감안해 두 배로 둔다.
+            {"feedback": 6, "agent.model.propose": 12, "agent.trade.propose": 6}
         )
     )
 

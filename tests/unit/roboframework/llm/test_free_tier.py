@@ -410,4 +410,4 @@ def test_free_answer_carries_its_ledger_row_with_zero_krw(env: Env) -> None:
     result = env.create(tier="free").complete(HELLO, max_output_tokens=10)
     ids = [row["id"] for row in env.rows() if row["kind"] == "reserve"]
     assert result.ledger_ids == tuple(ids) and result.ledger_id == ids[-1]
-    assert result.cost_krw == Decimal(0)
+    assert result.cost_krw == Decimal(0) and result.total_cost_krw == Decimal(0)
