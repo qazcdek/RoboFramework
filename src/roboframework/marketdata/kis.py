@@ -41,6 +41,12 @@ from roboframework.marketdata.http import (
     send_request,
     urllib_http,
 )
+from roboframework.marketdata.kis_dividends import (
+    DIVIDEND_PATH,
+    DIVIDEND_TR_ID,
+    KisDividend,
+    fetch_dividends,
+)
 from roboframework.marketdata.pacing import CallPacer, require_duration
 from roboframework.marketdata.source import (
     FailureKind,
@@ -887,6 +893,26 @@ class KisMarketDataSource(MarketDataSource):
             previous_close=_price_or_none(prices, "stck_prdy_clpr"),
             change_sign=change_sign_or_none(prices.get("prdy_vrss_sign")),
         )
+
+    def get_dividends(
+        self, instrument: Instrument, start: date, end: date
+    ) -> tuple[KisDividend, ...]:
+        """주식·ETF 하나의 기준일이 start~end(양 끝 포함)인 배당과 분배금을 돌려준다. 폐지된 종목도 된다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6116-배당일정
+        """
+        if not isinstance(instrument, Instrument):
+            raise TypeError(f"instrument must be Instrument, got {type(instrument).__name__}")
+        _require_day_range(start, end)
+        self._require_live("dividend schedules")
+        self._check_market(instrument.market)
+        _require_tradable(instrument)
+
+        def query(params: Mapping[str, str]) -> tuple[dict[str, object], str]:
+            reply = self._session.call(DIVIDEND_TR_ID, DIVIDEND_PATH, params=params)
+            return reply.payload, reply.tr_cont
+
+        return fetch_dividends(query, instrument.symbol, start, end)
 
     def get_etf_components(self, instrument: Instrument) -> EtfComponents:
         """국내 상장 ETF가 지금 담은 종목과 비중을 돌려준다. 목록이 전부가 아닐 수 있다.

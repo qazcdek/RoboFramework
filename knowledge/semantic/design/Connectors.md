@@ -50,6 +50,7 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
     ├── files.py           # 연결들이 함께 쓰는 주인만 읽는 파일 쓰기
     ├── kis.py             # 한국투자증권 구현(KisMarketDataSource)과 토큰·호출 간격(KisSession)
     ├── kis_realtime.py    # 한국투자증권 실시간 웹소켓(KisRealtimeClient)
+    ├── kis_dividends.py   # 한국투자증권 배당일정의 값과 읽기(KisDividend, 6.1.16)
     ├── datagokr.py        # 공공데이터포털 원주가 일봉(DataGoKrDailyPriceSource)
     └── dart.py            # DART 공시 목록과 회사 고유번호(DartDisclosureSource)와 확인 명령
 ```
@@ -904,6 +905,50 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 - 확인한 것(전체문서 xlsx의 주식기본조회, 국내주식기간별시세 시트): 주소, 거래 ID, 인자, 필드 이름과 뜻, 주식기본조회는 모의투자 미지원, 기간별시세 `output1`은 한 개(single).
 - 짐작한 것(리드가 실제 응답으로 확인할 것): `tr_stop_yn`이 그날 장중의 정지를 바로 반영하는지(정지 지정일의 장중에 `Y`가 되는지, 아니면 다음 날부터인지). `output1`의 상한가·하한가가 조회 날짜와 상관없이 지금 거래일의 값인지, 장 시작 전에는 전날 값인지 그날 값인지. 휴장일에도 `output1`이 오는지.
 
+#### 6.1.16 배당일정
+
+[KisMarketDataSource.get_dividends](../../../src/roboframework/marketdata/kis.py#KisMarketDataSource.get_dividends)`(instrument: Instrument, start: date, end: date) -> tuple[KisDividend, ...]`는 주식이나 ETF 하나의 기준일이 `start`부터 `end`까지(양 끝 포함)인 배당과 분배금을 준다. 배당을 수익률에 넣을지는 사용자가 정한다. 그 전에 자료를 미리 받아 두려고 만든 것이다(I42, `reference/research/배당조사.md`). 읽기와 검사는 [kis_dividends](../../../src/roboframework/marketdata/kis_dividends.py)에 있다.
+
+- **부르는 것**: 예탁원정보(배당일정)(HHKDB669102C0, `GET /uapi/domestic-stock/v1/ksdinfo/dividend`) 하나다. 인자는 `CTS` 빈칸, `GB1=0`(배당 전체), `F_DT`, `T_DT`(`YYYYMMDD`), `SHT_CD=<종목 코드>`, `HIGH_GB` 빈칸이다. 시세·종목 정보 조회만 부르고 주문·계좌 API는 부르지 않는다. 토큰, 호출 간격, 한도 초과의 다시 부르기는 [KisSession](#612-http와-호출-간격)이 맡는다.
+- **실전만 된다**(모의투자 미지원). 모의 환경, 국내가 아닌 종목, 주식과 ETF가 아닌 종목은 HTTP를 부르기 전에 `UnsupportedRequestError`다. `Instrument`나 `date`가 아니면 `TypeError`, `start > end`면 `ValueError`다.
+- **ETF의 분배금**: 같은 조회로 온다(069500의 2026-10-30 기준 136원, 지급 2026-11-03, 액면가 0). 액면가 0도 그대로 `0`으로 돌려준다. 채권 ETF(예: 0000Y0)는 102,849원처럼 주식 배당보다 훨씬 큰 금액이 오는데, 손대지 않고 그대로 돌려준다. 쓰는 쪽이 금액의 크기로 이상을 짐작하지 않는다.
+- **우선주**: 우선주 코드(예: 005935)로 물으면 우선주 줄이 그 코드로 온다.
+- **폐지된 종목**: 종목 코드로 그대로 받는다. 마스터 파일에 없어도 된다(리드가 2026-12-26에 메리츠화재 000060, 옛 우리은행 000030으로 확인).
+- **잘린 답**: 한 번에 많아야 100줄이 오고, 더 있으면 응답 머리의 `tr_cont`가 `F`나 `M`이다(끝은 `E`). `F`나 `M`이면 잘린 답이다. 줄이 100개 이상이고 `tr_cont`가 `E`가 아니면(빈칸, `D`) 그것도 잘린 답으로 본다. 실제로 100줄에 `tr_cont`가 빈칸인 답이 한 번 왔기 때문이다. 100줄보다 적으면 빈칸과 `D`도 끝으로 본다. 응답에 이어 받을 `cts` 값이 없고 이어 받는 방법이 문서로 확인되지 않는다. 그래서 이어 받지 않고 기간을 반으로 나눠 다시 받는다. 하루짜리 기간도 잘리면 `MALFORMED`다. 모르는 `tr_cont` 값도 `MALFORMED`다. 잘린 답을 다 받은 것으로 하지 않는다. 종목을 주고 부르면 보통 한 번에 끝난다. 종목을 비우면 12월 31일 하루도 100줄에서 잘리므로 이 함수는 늘 종목을 주고 부른다.
+- **돌려주는 값** [KisDividend](../../../src/roboframework/marketdata/kis_dividends.py#KisDividend)(얼린 데이터클래스). 기준일, 종류(없으면 앞), 주식 종류의 원래 글 차례로 돌려준다(같으면 받은 차례). 물은 기간(나눠 받았으면 그 기간) 밖의 기준일인 줄은 `MALFORMED`다. 나눠 받는 기간은 서로 겹치지 않으므로 같은 줄이 두 기간에서 두 번 올 수 없다. 그래서 똑같은 줄이 오면 말없이 합치지 않고 받은 대로 모두 돌려주며 경고 로그를 남긴다(리드가 본 실제 답 10,341줄에는 똑같은 줄도, 기간 밖의 줄도 없었다):
+
+| 필드 | 타입 | 값 |
+| --- | --- | --- |
+| `symbol` | `str` | 종목 코드(`sht_cd`). 물은 종목과 다르면 `MALFORMED` |
+| `name` | `str` | 종목명(`isin_name`) |
+| `record_date` | `date` | 기준일(`record_date`). 꼭 있어야 한다 |
+| `kind` | [KisDividendKind](../../../src/roboframework/marketdata/kis_dividends.py#KisDividendKind)` \| None` | `divi_kind`: `결산`, `분기`, `반기`, `중간`. **빈칸은 `None`(종류 없음)**이다. ETF·리츠·펀드의 분배금에 많다(069500, 251600 등). `중간`은 실제 호출에서 한 번도 오지 않았지만 받아 둔다 |
+| `share_kind` | [KisShareKind](../../../src/roboframework/marketdata/kis_dividends.py#KisShareKind)` \| None` | `stk_kind`: `보통`은 `COMMON`, `우선`과 `2우선`~`10우선`은 `PREFERRED`(끝에 `주`가 붙어도 같다). 빈칸은 `None` |
+| `share_kind_text` | `str` | `stk_kind`의 원래 글(앞뒤 공백을 뗌). `2우선`처럼 몇째 우선주인지는 여기서 본다. 빈칸은 `""` |
+| `cash_per_share` | `Decimal \| None` | 주당 현금배당금이나 분배금(`per_sto_divi_amt`, 원). 빈칸은 `None`. **`0`은 배당 없음만이 아니다**: 아직 정해지지 않은 배당도 `0`과 지급일 빈칸으로 온다(삼성전자·SK하이닉스·KB금융·현대차의 2026-12-31 결산). 지난 기준일의 배당 없음도 모양이 같다. 그때의 주식 수 기준이라 액면분할 뒤의 수정주가와 쓰려면 분할을 맞춰야 한다 |
+| `cash_rate_percent` | `Decimal \| None` | 현금배당률(`divi_rate`, %). 빈칸은 `None` |
+| `face_value` | `Decimal \| None` | 액면가(`face_val`, 원). 앞의 0은 떼어 읽는다. ETF는 `0`이다. 빈칸은 `None` |
+| `stock_rate_percent` | `Decimal \| None` | 주식배당률(`stk_divi_rate`, %). 빈칸은 `None` |
+| `pay_date` | `date \| None` | 배당금지급일(`divi_pay_dt`). 빈칸은 `None` |
+| `stock_pay_date` | `date \| None` | 주식배당지급일(`stk_div_pay_dt`). 빈칸은 `None` |
+| `odd_pay_date` | `date \| None` | 단주대금 지급일(`odd_pay_dt`). 빈칸은 `None` |
+
+- **배당 없음과 아직 정해지지 않음은 답만으로 가릴 수 없다.** 속성 `zero_or_undecided`는 금액이 `0`이나 빈칸이고, 현금 지급일이 없고, 주식배당이 없을 때(주식배당률이 없거나 0이고, 주식배당지급일과 단주대금 지급일이 없음) 참이다. 주식배당만 있는 줄(001210 금호전기 2017-12-31 주식배당 1%, 080010은 주식배당 22.06%에 단주대금 지급일만 있음. 실제 19줄)은 거짓이다. 이 줄을 배당 없음으로 단정하지 않는다. 언제부터 배당 없음으로 볼지(예: 기준일에서 몇 달 지나도 그대로면)는 쓰는 쪽이 기준일에서 지난 날로 정한다. 같은 기준일을 나중에 다시 받으면 금액이 바뀌어 있을 수 있다.
+- **금액을 모르는 줄**: 속성 `amount_missing`은 금액이 `0`이나 빈칸인데 현금 지급일이 있을 때 참이다. 현금을 주었다는데 주당 금액이 없다는 뜻이므로 0원으로 읽지 않는다. 실제 347줄이 있었다.
+  - 현금배당률이 0보다 큰 줄(139410 리츠: 금액 0, 배당률 7.52, 액면가 5,000)은 액면가 × 배당률 ÷ 100으로 메울 수 있으나, 메울지는 쓰는 쪽이 정한다. 이 함수는 메우지 않고 받은 값을 그대로 준다.
+  - 배당률도 0이고 지급일만 있는 줄(083030)은 뜻을 모른다.
+
+- **엄격히 읽음**: 모르는 모양은 말없이 버리지 않고 `MALFORMED`다.
+  - 날짜는 `YYYYMMDD`, `YYYY/MM/DD`, `YYYY-MM-DD` 셋만 받는다. 실제로 기준일은 `20161231`, 지급일은 `2017/04/24`처럼 섞여 온다. 앞뒤 공백은 뗀다. 없는 날(`20230230`)과 다른 모양(`2017.04.24`, `00000000`)은 실패다.
+  - 숫자는 앞뒤 공백을 뗀 뒤 `0`~`9`와 소수점 하나만 받는다. 쉼표, 부호, 지수는 실패이고, 음수도 실패다.
+  - 빈칸이 아닌 모르는 배당 종류와 주식 종류(예: `특별`, `기타`, `1우선`, `11우선`)는 실패다. 줄이 객체가 아니거나 `output1`이 목록이 아니어도 실패다.
+  - 위 표의 필드가 줄에 없거나 글이 아니면 실패다. 값이 `null`이면 빈칸으로 읽는다.
+- **배당락일은 주지 않는다.** 답에 없다. 쓰는 쪽은 기준일의 앞 거래일로 셈하고, 일봉의 락 구분([6.1.9](#619-일봉과-락-구분분할-비율))으로 맞춰 본다.
+- **확인한 것**: 전체문서 xlsx의 예탁원정보(배당일정) 시트(주소, 거래 ID, 인자, 필드, 모의투자 미지원, "tr_cont를 이용한 다음조회 불가 API"). 리드의 실제 호출로 본 것:
+  - 2026-12-26 첫 호출: 2016년부터 오고 폐지 회사도 오는 것, 종목을 비우면 100줄과 `F`, 끝은 `E`, `cts` 값 없음, 섞인 날짜 모양.
+  - 2026-12-26 두째 호출(2016~2027년 276번, 종목 125개): 아직 정해지지 않은 배당이 금액 `0`과 지급일 빈칸으로 옴. `stk_kind`는 `보통`, `우선`, `2우선`~`10우선`, 빈칸(코드 `000000`과 몇 종목). `divi_kind`는 결산·분기·반기와 빈칸(5,525줄, 거의 ETF·리츠·펀드), `중간`은 없음. ETF 분배금이 같은 조회로 옴(액면가 0, 채권 ETF는 큰 금액). 우선주 코드로 물으면 우선주 줄이 바르게 옴. 종목을 비우면 12월 31일 하루도 잘림.
+- **짐작한 것**: 빈칸이 `""`인지 공백인지는 따로 보지 않았다(둘 다 빈칸으로 읽는다). 금액이 빈칸으로 오는 줄은 보지 못했다(오면 `None`으로 읽는다).
+
 ### 6.2 공공데이터포털 일봉(원주가)
 
 [roboframework.marketdata.datagokr](../../../src/roboframework/marketdata/datagokr.py)에 있다. 공공데이터포털의 금융위원회 시세정보로 하루치 KOSPI·KOSDAQ 주식과 ETF 전종목의 원주가 일봉을 준다. 근거 자료는 [금융위원회 시세정보](../../../reference/api/data-go-kr/금융위원회_시세정보.md)다.
@@ -1329,6 +1374,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |
 | [marketdata/test_files](../../../tests/unit/roboframework/marketdata/test_files.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 주인만 읽는 파일 쓰기(폴더·파일 권한, 바꿔 쓰기, 임시 파일이 남지 않음, 실패는 `OSError`) |
 | [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분과 종류. 가짜 HTTP만 쓴다., 3xx는 빈 날이 아닌 실패 |
+| [marketdata/test_kis_dividends](../../../tests/unit/roboframework/marketdata/test_kis_dividends.py) | [6.1.16 배당일정](#6116-배당일정): 요청 주소·거래 ID·인자, 필드마다의 타입, 섞인 날짜 모양, 금액 0과 빈칸(`zero_or_undecided`), 보통·우선·n우선·빈칸의 주식 종류, 빈칸 배당 종류, ETF 분배금(액면가 0, 큰 금액), 우선주 코드, 폐지 종목 코드, 기간 밖 줄 버림, 잘린 답(`F`, `M`)에서 기간을 반으로 나눠 다시 받기와 하루짜리도 잘릴 때의 실패, 모르는 `tr_cont`, 겹친 줄 합치기, 모르는 날짜·숫자·종류·빠진 필드의 실패, 모의·외국 종목 거부, 한도 초과의 다시 부르기. 가짜 HTTP만 쓴다. |
 | [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 접속키 발급(3xx·4xx·5xx·틀린 200)과 접속이 되풀이 실패할 때의 호출 수, `retry_at`, 그 전의 `receive`가 외부를 부르지 않고 `timeout`까지만 쉬고 앞의 실패를 다시 냄, 늘어나는 기다림과 한계, 붙자마자 끊기는 되풀이에서도 느는 기다림, 1분 이어진 뒤의 되돌림, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다., 체결의 전일 대비 부호와 거래정지 여부(값마다, 모르는 값, 빈 값, 칸이 짧은 옛 모양, 옛 자료로 만들기) |
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다., 302(error1.html)는 빈 날이 아닌 실패이고 한 번만 부름 |
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |
@@ -1429,11 +1475,26 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
   - 죽어도 거짓이 남지 않고 잃지 않음: `defer_answers=True`는 `save_offset=False`와 함께만 쓴다(아니면 `ValueError`). 정하지 않은 응답이 있으면 `save_offset()`은 `RuntimeError`다. 그래서 봇이 정하기 전에 죽으면 화면에는 아무 결과도 없고(버튼과 텔레그램의 기다림 표시만 남는다), 상태 파일에 답도 위치도 남지 않아 다시 켤 때 같은 응답을 다시 받는다. 순서는 `poll(save_offset=False, defer_answers=True)` → 응답마다 `resolve` → `save_offset()`이다.
   - 정하지 않은 응답이 있는 요청은 `poll`의 "⌛ 만료됨" 닫기에서 뺀다.
   - 정하지 않은 응답은 다음 `poll`이 시작할 때 버린다(저장하지 않은 위치가 없을 때만 `poll`이 불리므로, 그것은 앞 `poll`이 상태 파일을 쓰지 못해 위치가 올라가지 않은 경우다). 그 응답은 같은 업데이트로 다시 오므로 다시 사건이 된다. 그래서 쓰기가 한 번 실패해도 다음 `poll`이 버튼 응답과 `/halt`를 받는다.
+- **확인 요청 목록**(M5-T7, 봇이 글을 받는 기능 F5): [confirmations](../../../src/roboframework/notify/telegram.py#TelegramBot.confirmations)`() -> Mapping[str, int] | None`은 상태 파일에 남은 확인 요청의 이름과 메시지 번호를 준다. 봇이 켤 때 보낸 뒤 표시를 메우고, 새 이름을 정할 때 이미 쓴 이름을 아는 데 쓴다(EngineFeedback.md 14.7).
+  - 답한 것, 만료된 것, 닫은 것을 모두 넣는다. 쓸 때 만료가 7일보다 지나 버린 것([8.4](#84-상태-파일))은 없다.
+  - 상태 파일이 아예 없으면 `None`이다(처음 켰거나 파일을 잃음. 둘을 가리는 것은 부르는 쪽이다). 파일이 있지만 확인 요청이 없으면 빈 값이다. 읽지 못하거나 형식이 틀리면(빈 바이트 파일 포함) `TelegramError(kind=STORAGE)`다.
+  - 부를 때마다 파일을 새로 읽고, 상태 파일도 메모리의 상태도 바꾸지 않는다. HTTP도 부르지 않는다.
+- **확인 요청 닫기**(M5-T7 F5): [close_confirmation](../../../src/roboframework/notify/telegram.py#TelegramBot.close_confirmation)`(request_id, note, *, quick=False, timeout_seconds=None) -> bool`은 답을 받지 않은 확인 요청을 답 없이 닫는다. 다른 안으로 바꾸거나("다른 안을 아래에 보냈어요.") 오늘 쉬기로 할 때(EngineFeedback.md 2.4, 3.4) 쓴다.
+  - 차례: 상태 파일의 그 요청에 닫은 글(`note`)을 먼저 남긴다. 답(`decision`)은 비워 둔다. 그다음 원래 글(만료 줄 포함) 끝에 빈 줄과 `note`를 붙여 메시지를 고치고 버튼을 없앤다. 고치기에 성공하면 닫은 표시(`closed`)를 남긴다. `note`는 1~200자이고 이스케이프해 보낸다. 고칠 글이 한도를 넘으면 원래 글을 줄인다(결과 줄과 같다).
+  - 상태 파일을 쓰지 못하면 `STORAGE` 오류이고 메시지는 고치지 않는다. 고치기가 실패하면 경고 로그만 남기고 참을 돌려준다. 닫은 글은 남았으므로 다음 `poll`이나 같은 이름의 `close_confirmation`이 다시 고친다. 그래서 상태 파일에 쓴 뒤 고치기 전에 죽거나 텔레그램이 끊겨도 다음에 이어서 버튼을 없앤다. 다만 텔레그램이 400으로 거절하면(메시지가 지워짐 등) 다시 해도 되지 않으므로 경고만 남기고 닫은 것으로 한다. 글이 같다는 400은 지금처럼 성공이다.
+  - 두 번 불러도 같다. 이미 닫았으면 HTTP를 부르지 않고 참이다. 닫은 글은 처음 것을 쓴다(다른 `note`로 다시 불러도 바꾸지 않는다).
+  - 모르는 이름(상태 파일에 없음)이면 `ValueError`이고 아무것도 쓰거나 보내지 않는다. 틀린 모양의 이름과 `note`도 `ValueError`다.
+  - 이미 답한 요청(`decision`이 있음)이면 아무것도 바꾸지 않고 거짓을 돌려준다. 그 메시지에는 답의 결과 줄이 있거나 붙을 것이므로 덮지 않는다.
+  - 답 없이 만료되어 "⌛ 만료됨"으로 이미 닫은 요청이면 아무것도 바꾸지 않고 참이다(이미 버튼이 없다).
+  - 닫은 요청은 `poll`의 "⌛ 만료됨" 닫기에서 빼므로 만료 때 다시 고치지 않는다.
+  - 닫은 요청에 늦게 온 버튼 응답: 승인으로 적지 않는다. 사건은 지금처럼 `ConfirmationAnswer`로 넘기되 `decision`은 `REJECTED`, 새 칸 `withdrawn`이 참이다(`expired`는 만료 시각대로). `defer_answers=True`면 봇이 `resolve(answer, RETRY, note=…)`로 정한다. 그때 답은 `rejected`로 남고 메시지는 `note`(없으면 기본 줄)로 다시 고친다. 닫은 요청에 `APPROVED`를 정하면 만료된 응답과 같이 `ValueError`이고(`already_recorded=True`면 맞춘다), `UNAVAILABLE`은 열어 두지 않고 `RETRY`처럼 닫는다. `defer_answers=False`면 연결이 답을 남기지 않고 메시지도 고치지 않으며 "이미 닫힌 요청"을 띄운다.
+  - 두 함수를 부르지 않으면 요청, 화면, 상태 파일이 이 일 전과 바이트까지 같다(`note` 칸은 닫은 요청에만 쓴다).
 - `TelegramEvent`는 `Command | ConfirmationAnswer | ChatMessage`다. 돌려주는 순서는 업데이트 순서다.
 
 ### 8.4 상태 파일
 
-- JSON 객체 `{"offset": <정수 또는 null>, "confirmations": {<요청 id>: {"expires_at": <ISO 8601>, "message_id": <정수>, "decision": <"approved", "rejected" 또는 null>, "text": <보낸 글(만료 줄 포함)>, "closed": <참이면 답 없이 만료되어 메시지를 고쳤다>}}}`이다. `text`와 `closed`는 이 기능 전의 파일에 없을 수 있으며 없으면 `null`, 거짓으로 읽는다.
+- JSON 객체 `{"offset": <정수 또는 null>, "confirmations": {<요청 id>: {"expires_at": <ISO 8601>, "message_id": <정수>, "decision": <"approved", "rejected" 또는 null>, "text": <보낸 글(만료 줄 포함)>, "closed": <참이면 답 없이 만료되어 메시지를 고쳤다>, "note": <close_confirmation의 닫은 글. 닫은 요청에만 있다>}}}`이다. `text`와 `closed`는 이 기능 전의 파일에 없을 수 있으며 없으면 `null`, 거짓으로 읽는다. `note`가 없으면 닫지 않은 것이다. `note`가 있고 `closed`가 거짓이면 메시지 고치기가 남은 것이다.
+- 되돌릴 때(옛 판이 `note`가 있는 파일을 읽을 때): 옛 판은 모르는 칸을 버리고 읽으므로 실패하지 않는다. 대신 닫은 요청을 닫지 않은 요청으로 본다. 만료 전에 늦게 누른 승인 버튼을 승인으로 받고, 고치기가 남은 요청은 만료 때 "⌛ 만료됨"으로 고친다. 옛 판이 파일을 다시 쓰면 `note`가 사라진다. 그러므로 되돌리려면 닫은 요청이 모두 만료된 뒤에 한다.
 - 쓰기는 [write_private_file](#612-http와-호출-간격)로 한다(권한 `0600`). 쓸 때 만료가 7일보다 지난 확인 요청은 버린다.
 - 파일이 없으면 처음이다. 읽지 못하거나 형식이 틀리면 `STORAGE` 오류다. 위치를 잃고 처음부터 받으면 하루치 옛 명령이 다시 오기 때문이다.
 - 봇 하나(프로세스 하나)가 쓴다. 같은 토큰으로 `getUpdates`를 두 곳에서 부르면 텔레그램이 409로 거부한다.

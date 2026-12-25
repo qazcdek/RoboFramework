@@ -1450,3 +1450,399 @@ def test_already_recorded_approval_can_be_shown_after_expiry(
     assert fake.calls("editMessageText")[-1]["text"].endswith("✅ 승인함 15:10")
     saved = json.loads((tmp_path / "bot" / "state.json").read_text())["confirmations"]["d-1"]
     assert saved["decision"] == "approved"
+
+
+# 확인 요청 목록과 닫기(M5-T7 F5)
+
+
+def _state(tmp_path: Path) -> dict[str, Any]:
+    return json.loads((tmp_path / "bot" / "state.json").read_text())
+
+
+def test_confirmations_lists_names_and_message_ids(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """파일이 없으면 None, 확인 요청이 없으면 빈 값, 있으면 이름과 메시지 번호다. 아무것도 바꾸지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = make_bot()
+    assert bot.confirmations() is None
+    assert not (tmp_path / "bot").exists() and fake.requests == []
+    bot = _started(make_bot, fake)
+    empty = bot.confirmations()
+    assert empty is not None and dict(empty) == {}
+    bot.send_confirmation("d-1", "살까요?", expires_at=NOW + timedelta(minutes=5))
+    bot.send_confirmation("d-2", "팔까요?", expires_at=NOW + timedelta(minutes=5))
+    before = (tmp_path / "bot" / "state.json").read_bytes()
+    requests = len(fake.requests)
+    listed = bot.confirmations()
+    assert dict(listed or {}) == {"d-1": 51, "d-2": 52}
+    with pytest.raises(TypeError):
+        listed["d-3"] = 1  # type: ignore[index]
+    assert (tmp_path / "bot" / "state.json").read_bytes() == before
+    assert len(fake.requests) == requests
+    # 다른 객체(다시 켠 봇)도 파일에서 읽는다. 답한 것과 닫은 것도 넣는다.
+    fake.queue = [_button_update(5, "a:d-1")]
+    clock[0] = NOW + timedelta(minutes=1)
+    bot.poll()
+    assert dict(make_bot().confirmations() or {}) == {"d-1": 51, "d-2": 52}
+
+
+@pytest.mark.parametrize("content", [b"", b"{", b"[]", b'{"offset": 1}'])
+def test_confirmations_unreadable_state_is_storage(
+    make_bot: Callable[..., TelegramBot], tmp_path: Path, content: bytes
+) -> None:
+    """읽지 못하거나 형식이 틀린 상태 파일은 STORAGE다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    path = tmp_path / "bot" / "state.json"
+    path.parent.mkdir()
+    path.write_bytes(content)
+    with pytest.raises(TelegramError) as raised:
+        make_bot().confirmations()
+    assert raised.value.kind is FailureKind.STORAGE
+    assert path.read_bytes() == content
+
+
+def test_confirmations_directory_state_is_storage(
+    make_bot: Callable[..., TelegramBot], tmp_path: Path
+) -> None:
+    """상태 파일 자리가 폴더라 읽지 못해도 STORAGE다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    (tmp_path / "bot" / "state.json").mkdir(parents=True)
+    with pytest.raises(TelegramError) as raised:
+        make_bot().confirmations()
+    assert raised.value.kind is FailureKind.STORAGE
+
+
+def test_close_confirmation_records_then_edits(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """닫은 글을 먼저 남기고(답은 비움), 원래 글에 note를 붙여 버튼을 없앤 뒤 닫은 표시를 남긴다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    seen: list[dict[str, Any]] = []
+    original = fake.__call__
+
+    def watch(request: HttpRequest) -> HttpResponse:
+        if request.url.endswith("/editMessageText"):
+            seen.append(_state(tmp_path)["confirmations"]["d-1"])
+        return original(request)
+
+    bot = make_bot(http=watch)
+    assert bot.close_confirmation("d-1", "다른 안을 아래에 보냈어요.") is True
+    assert seen == [
+        {
+            "expires_at": (NOW + timedelta(minutes=5)).isoformat(),
+            "message_id": 51,
+            "decision": None,
+            "text": seen[0]["text"],
+            "closed": False,
+            "note": "다른 안을 아래에 보냈어요.",
+        }
+    ]
+    (edit,) = fake.calls("editMessageText")
+    assert edit["message_id"] == 51
+    assert edit["text"] == escape_markdown(f"{seen[0]['text']}\n\n다른 안을 아래에 보냈어요.")
+    assert edit["reply_markup"] == {"inline_keyboard": []}
+    saved = _state(tmp_path)["confirmations"]["d-1"]
+    assert (saved["decision"], saved["closed"], saved["note"]) == (
+        None,
+        True,
+        "다른 안을 아래에 보냈어요.",
+    )
+
+
+def test_close_confirmation_twice_is_the_same(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """두 번 불러도 같다. 두 번째는 HTTP를 부르지 않고 처음 글을 둔다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    assert bot.close_confirmation("d-1", "오늘은 쉬기로 했어요")
+    before = (tmp_path / "bot" / "state.json").read_bytes()
+    requests = len(fake.requests)
+    assert bot.close_confirmation("d-1", "다른 글")
+    assert make_bot().close_confirmation("d-1", "다른 글")
+    assert len(fake.requests) == requests
+    assert (tmp_path / "bot" / "state.json").read_bytes() == before
+
+
+def test_close_confirmation_unknown_and_bad_arguments(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """모르는 이름, 틀린 이름과 note는 ValueError이고 아무것도 쓰거나 보내지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    before = (tmp_path / "bot" / "state.json").read_bytes()
+    requests = len(fake.requests)
+    for request_id, note in [
+        ("nope", "닫음"),
+        ("bad id", "닫음"),
+        ("d-1", ""),
+        ("d-1", "   "),
+        ("d-1", "x" * 201),
+        ("d-1", 3),
+    ]:
+        with pytest.raises(ValueError):
+            bot.close_confirmation(request_id, note)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        bot.close_confirmation("d-1", "닫음", quick="yes")  # type: ignore[arg-type]
+    assert len(fake.requests) == requests
+    assert (tmp_path / "bot" / "state.json").read_bytes() == before
+
+
+def test_close_confirmation_leaves_answered_and_expired_requests(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """이미 답한 요청은 거짓이고 그대로, 답 없이 만료되어 닫은 요청은 참이고 그대로다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    bot.send_confirmation("d-2", "팔까요?", expires_at=NOW + timedelta(minutes=2))
+    fake.queue = [_button_update(5, "r:d-1")]
+    bot.poll()
+    clock[0] = NOW + timedelta(minutes=3)
+    fake.queue = []
+    bot.poll()
+    assert _state(tmp_path)["confirmations"]["d-2"]["closed"] is True
+    before = (tmp_path / "bot" / "state.json").read_bytes()
+    edits = len(fake.calls("editMessageText"))
+    assert bot.close_confirmation("d-1", "닫음") is False
+    assert bot.close_confirmation("d-2", "닫음") is True
+    assert (tmp_path / "bot" / "state.json").read_bytes() == before
+    assert len(fake.calls("editMessageText")) == edits
+
+
+def test_closed_request_is_not_edited_again_at_expiry(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """닫은 요청은 만료 때 "⌛ 만료됨"으로 다시 고치지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    bot.close_confirmation("d-1", "다른 안을 아래에 보냈어요.")
+    clock[0] = NOW + timedelta(minutes=10)
+    fake.queue = []
+    bot.poll()
+    assert len(fake.calls("editMessageText")) == 1
+    saved = _state(tmp_path)["confirmations"]["d-1"]
+    assert (saved["decision"], saved["closed"]) == (None, True)
+
+
+def test_close_resumes_after_dying_before_the_edit(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """상태에 쓴 뒤 고치기 전에 죽어도 다음 poll이 이어서 버튼을 없앤다. 만료 뒤라도 note로 고친다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    _deferred_bot(make_bot, fake, clock)
+
+    def dying(request: HttpRequest) -> HttpResponse:
+        if request.url.endswith("/editMessageText"):
+            raise SystemExit("killed")
+        return fake(request)
+
+    with pytest.raises(SystemExit):
+        make_bot(http=dying).close_confirmation("d-1", "다른 안을 아래에 보냈어요.")
+    saved = _state(tmp_path)["confirmations"]["d-1"]
+    assert (saved["closed"], saved["note"]) == (False, "다른 안을 아래에 보냈어요.")
+    clock[0] = NOW + timedelta(minutes=10)
+    fake.queue = []
+    make_bot().poll()
+    (edit,) = fake.calls("editMessageText")
+    assert edit["text"].endswith(escape_markdown("다른 안을 아래에 보냈어요."))
+    assert "만료됨" not in edit["text"]
+    assert _state(tmp_path)["confirmations"]["d-1"]["closed"] is True
+
+
+def test_close_resumes_after_telegram_fails(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """텔레그램이 끊기면 경고만 남기고 참이다. 다음 poll이나 다시 부른 close가 이어서 고친다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    fake.responses["editMessageText"] = [_fail(429, "Too Many Requests"), _ok(True)]
+    assert bot.close_confirmation("d-1", "닫음", quick=True) is True
+    assert _state(tmp_path)["confirmations"]["d-1"]["closed"] is False
+    assert bot.close_confirmation("d-1", "닫음") is True
+    assert len(fake.calls("editMessageText")) == 2
+    assert _state(tmp_path)["confirmations"]["d-1"]["closed"] is True
+    fake.queue = []
+    bot.poll()
+    assert len(fake.calls("editMessageText")) == 2
+
+
+def test_close_poll_retries_until_telegram_answers(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """끊긴 동안은 poll마다 다시 해 보고, 되면 그친다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    fake.responses["editMessageText"] = [
+        _fail(429, "Too Many Requests"),
+        _fail(429, "Too Many Requests"),
+        _ok(True),
+    ]
+    bot.close_confirmation("d-1", "닫음", quick=True)
+    fake.queue = []
+    bot.poll(quick=True)
+    assert _state(tmp_path)["confirmations"]["d-1"]["closed"] is False
+    bot.poll(quick=True)
+    assert _state(tmp_path)["confirmations"]["d-1"]["closed"] is True
+    bot.poll(quick=True)
+    assert len(fake.calls("editMessageText")) == 3
+
+
+def test_close_gives_up_on_a_400(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """400(메시지가 지워짐 등)은 다시 해도 되지 않으므로 닫은 것으로 한다. 글이 같다는 400은 성공이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    bot.send_confirmation("d-2", "팔까요?", expires_at=NOW + timedelta(minutes=5))
+    fake.responses["editMessageText"] = [
+        _fail(400, "Bad Request: message to edit not found"),
+        _fail(400, "Bad Request: message is not modified"),
+    ]
+    assert bot.close_confirmation("d-1", "닫음")
+    assert bot.close_confirmation("d-2", "닫음")
+    assert _state(tmp_path)["confirmations"]["d-1"]["closed"] is True
+    assert _state(tmp_path)["confirmations"]["d-2"]["closed"] is True
+    fake.queue = []
+    bot.poll()
+    assert len(fake.calls("editMessageText")) == 2
+
+
+def test_close_state_write_failure_shows_nothing(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """상태 파일을 쓰지 못하면 STORAGE이고 메시지를 고치지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    folder = tmp_path / "bot"
+    folder.chmod(0o500)
+    try:
+        with pytest.raises(TelegramError) as raised:
+            bot.close_confirmation("d-1", "닫음")
+    finally:
+        folder.chmod(0o700)
+    assert raised.value.kind is FailureKind.STORAGE
+    assert fake.calls("editMessageText") == []
+    assert "note" not in _state(tmp_path)["confirmations"]["d-1"]
+
+
+def test_late_button_on_closed_request_is_not_approval(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """닫은 요청에 늦게 온 승인 버튼은 사건(withdrawn)으로 넘기고, 봇이 RETRY로 정한다. 승인은 막는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    bot.close_confirmation("d-1", "다른 안을 아래에 보냈어요.")
+    fake.queue = [_button_update(5, "a:d-1")]
+    (answer,) = bot.poll(save_offset=False, defer_answers=True)
+    assert isinstance(answer, ConfirmationAnswer)
+    assert (answer.decision, answer.withdrawn, answer.expired) == (Decision.REJECTED, True, False)
+    with pytest.raises(ValueError):
+        bot.resolve(answer, AnswerOutcome.APPROVED)
+    bot.resolve(answer, AnswerOutcome.RETRY, note="이 안은 아래의 다른 안으로 바뀌었어요")
+    saved = _state(tmp_path)["confirmations"]["d-1"]
+    assert (saved["decision"], saved["closed"]) == ("rejected", True)
+    assert [c["text"] for c in fake.calls("answerCallbackQuery")] == ["다시 확인 필요"]
+    assert fake.calls("editMessageText")[-1]["text"].endswith(
+        escape_markdown("이 안은 아래의 다른 안으로 바뀌었어요")
+    )
+    bot.save_offset()
+
+
+def test_late_button_on_closed_request_cannot_stay_open(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """닫은 요청의 UNAVAILABLE은 열어 두지 않고 닫는다. already_recorded면 승인으로 맞춘다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    bot.send_confirmation("d-2", "팔까요?", expires_at=NOW + timedelta(minutes=5))
+    bot.close_confirmation("d-1", "닫음")
+    bot.close_confirmation("d-2", "닫음")
+    fake.queue = [_button_update(5, "a:d-1"), _button_update(6, "a:d-2")]
+    first, second = bot.poll(save_offset=False, defer_answers=True)
+    bot.resolve(first, AnswerOutcome.UNAVAILABLE)
+    bot.resolve(second, AnswerOutcome.APPROVED, already_recorded=True)
+    saved = _state(tmp_path)["confirmations"]
+    assert (saved["d-1"]["decision"], saved["d-1"]["closed"]) == ("rejected", True)
+    assert saved["d-2"]["decision"] == "approved"
+
+
+def test_late_button_on_closed_request_without_deferring(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """미루지 않으면 답을 남기지 않고 메시지를 고치지 않으며 "이미 닫힌 요청"을 띄운다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    bot.close_confirmation("d-1", "닫음")
+    before = _state(tmp_path)["confirmations"]
+    fake.queue = [_button_update(5, "a:d-1")]
+    (answer,) = bot.poll()
+    assert isinstance(answer, ConfirmationAnswer)
+    assert (answer.decision, answer.withdrawn) == (Decision.REJECTED, True)
+    assert _state(tmp_path)["confirmations"] == before
+    assert [c["text"] for c in fake.calls("answerCallbackQuery")] == ["이미 닫힌 요청"]
+    assert len(fake.calls("editMessageText")) == 1
+
+
+def test_old_state_files_still_read_and_unused_functions_change_nothing(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """note가 없는 옛 파일을 그대로 읽고, 두 함수를 부르지 않으면 파일에 note 칸이 생기지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#84-상태-파일
+    """
+    path = tmp_path / "bot" / "state.json"
+    path.parent.mkdir()
+    old = {
+        "offset": 5,
+        "confirmations": {
+            "o-1": {
+                "expires_at": (NOW + timedelta(minutes=5)).isoformat(),
+                "message_id": 7,
+                "decision": None,
+            }
+        },
+    }
+    path.write_text(json.dumps(old))
+    bot = make_bot()
+    assert dict(bot.confirmations() or {}) == {"o-1": 7}
+    bot.send_confirmation("d-1", "살까요?", expires_at=NOW + timedelta(minutes=5))
+    clock[0] = NOW + timedelta(minutes=10)
+    fake.queue = []
+    bot.poll()
+    assert "note" not in path.read_text()
+    assert bot.close_confirmation("o-1", "닫음") is True
+

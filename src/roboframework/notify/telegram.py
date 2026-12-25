@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 
 from roboframework.market import Market, require_aware
 from roboframework.marketdata.files import write_private_file
@@ -199,6 +200,8 @@ class ConfirmationAnswer:
     expired: bool
     answered_at: datetime
     update_id: int | None = None
+    # close_confirmation으로 닫은 요청에 온 응답이다. decision은 늘 REJECTED다.
+    withdrawn: bool = False
 
 
 class MessageContent(enum.StrEnum):
@@ -251,8 +254,10 @@ class _Pending:
     decision: Decision | None = None
     # 보낸 글(만료 줄 포함). 이 기능 전의 상태 파일에는 없다.
     text: str | None = None
-    # 답 없이 만료되어 메시지를 고쳤다.
+    # 답 없이 만료되어 메시지를 고쳤다. note가 있으면 close_confirmation의 고치기를 마쳤다.
     closed: bool = False
+    # close_confirmation의 닫은 글. 있으면 답 없이 닫은 요청이다.
+    note: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -262,13 +267,7 @@ class _State:
 
     def to_json(self, now: datetime) -> str:
         kept = {
-            request_id: {
-                "expires_at": pending.expires_at.isoformat(),
-                "message_id": pending.message_id,
-                "decision": None if pending.decision is None else str(pending.decision),
-                "text": pending.text,
-                "closed": pending.closed,
-            }
+            request_id: _pending_json(pending)
             for request_id, pending in self.confirmations.items()
             if pending.expires_at + _KEEP_ANSWERED >= now
         }
@@ -301,14 +300,32 @@ class _State:
             closed = item.get("closed", False)
             if not isinstance(closed, bool):
                 raise ValueError("closed must be a boolean")
+            note = item.get("note")
+            if note is not None and not isinstance(note, str):
+                raise ValueError("note must be a string")
             confirmations[request_id] = _Pending(
                 expires_at=expires_at,
                 message_id=message_id,
                 decision=None if decision is None else Decision(decision),
                 text=text,
                 closed=closed,
+                note=note,
             )
         return cls(offset=offset, confirmations=confirmations)
+
+
+def _pending_json(pending: _Pending) -> dict[str, object]:
+    item: dict[str, object] = {
+        "expires_at": pending.expires_at.isoformat(),
+        "message_id": pending.message_id,
+        "decision": None if pending.decision is None else str(pending.decision),
+        "text": pending.text,
+        "closed": pending.closed,
+    }
+    if pending.note is not None:
+        # 닫은 요청에만 쓴다. 닫지 않으면 파일이 이 칸 전과 바이트까지 같다.
+        item["note"] = pending.note
+    return item
 
 
 def escape_markdown(text: str) -> str:
@@ -590,11 +607,17 @@ class TelegramBot:
                     if event is not None:
                         events.append(event)
                         pending = confirmations.get(event.request_id)
-                        if pending is not None:
+                        if pending is not None and not event.withdrawn:
                             edits.append((event.request_id, pending, _result_line(event)))
         undecided = {deferred.request_id for deferred in self._deferred.values()}
+        # close_confirmation이 남긴 고치기(앞에서 죽었거나 텔레그램이 끊김).
+        owed = [
+            request_id
+            for request_id, pending in confirmations.items()
+            if request_id not in undecided and _close_owed(pending)
+        ]
         for request_id, pending in confirmations.items():
-            if request_id in undecided:
+            if request_id in undecided or pending.note is not None:
                 continue
             if pending.decision is None and not pending.closed and now >= pending.expires_at:
                 closed = replace(pending, closed=True)
@@ -618,6 +641,8 @@ class TelegramBot:
                 _LOG.warning("cannot answer a callback query: %s", error.kind)
         for request_id, pending, line in edits:
             self._close_message(request_id, pending, line, answer_options)
+        for request_id in owed:
+            self._finish_close(request_id, answer_options)
         return tuple(events)
 
     def save_offset(self) -> None:
@@ -635,8 +660,11 @@ class TelegramBot:
 
     def _close_message(
         self, request_id: str, pending: _Pending, line: str, options: Mapping[str, object]
-    ) -> None:
-        """확인 요청 메시지의 버튼을 없애고 결과 줄을 붙인다. 실패하면 경고만 남긴다."""
+    ) -> bool | None:
+        """확인 요청 메시지의 버튼을 없애고 결과 줄을 붙인다. 실패하면 경고만 남긴다.
+
+        고쳤으면 참, 다시 해도 안 되는 거절(400)이면 None, 다시 해 볼 만한 실패면 거짓이다.
+        """
         suffix = f"\n\n{line}"
         original = pending.text if pending.text is not None else f"확인 요청 {request_id}"
         room = _MESSAGE_LIMIT - _utf16_length(suffix)
@@ -644,6 +672,87 @@ class TelegramBot:
             self.edit_message(pending.message_id, _cut(original, room) + suffix, **options)  # type: ignore[arg-type]
         except TelegramError as error:
             _LOG.warning("cannot close confirmation %s: %s", request_id, error.kind)
+            return None if error.code == 400 else False
+        return True
+
+    def confirmations(self) -> Mapping[str, int] | None:
+        """상태 파일의 확인 요청 이름과 메시지 번호. 파일이 없으면 None이고, 아무것도 바꾸지 않는다.
+
+        @doc: knowledge/semantic/design/Connectors.md#83-받기
+        """
+        try:
+            text = self._state_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise TelegramError(
+                f"cannot read the bot state: {type(error).__name__}", kind=FailureKind.STORAGE
+            ) from None
+        try:
+            state = _State.from_json(json.loads(text))
+        except (ValueError, TypeError, KeyError) as error:
+            raise TelegramError(
+                f"bot state is malformed: {type(error).__name__}", kind=FailureKind.STORAGE
+            ) from None
+        return MappingProxyType(
+            {request_id: pending.message_id for request_id, pending in state.confirmations.items()}
+        )
+
+    def close_confirmation(
+        self,
+        request_id: str,
+        note: str,
+        *,
+        quick: bool = False,
+        timeout_seconds: float | None = None,
+    ) -> bool:
+        """답을 받지 않은 확인 요청을 답 없이 닫는다. 닫은 글을 먼저 남기고 메시지에 note를 붙여 버튼을 없앤다.
+
+        이미 답한 요청이면 아무것도 바꾸지 않고 거짓이다. 모르는 이름이면 ValueError다.
+
+        @doc: knowledge/semantic/design/Connectors.md#83-받기
+        """
+        options = _send_options(quick, timeout_seconds)
+        if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
+            raise ValueError("request_id must be 1-60 letters, digits, '_', '.' or '-'")
+        if not isinstance(note, str) or not 1 <= len(note.strip()) <= _NOTE_LIMIT:
+            raise ValueError(f"note must be 1-{_NOTE_LIMIT} characters")
+        state = self._load_state()
+        pending = state.confirmations.get(request_id)
+        if pending is None:
+            raise ValueError(f"confirmation {request_id} is not in the bot state")
+        if pending.decision is not None:
+            return False
+        if pending.note is None:
+            if pending.closed:
+                # 답 없이 만료되어 이미 버튼을 없앴다.
+                return True
+            closing = replace(pending, note=note.strip())
+            self._save_state(
+                replace(state, confirmations={**state.confirmations, request_id: closing}),
+                self._now(),
+            )
+        if _close_owed(self._load_state().confirmations[request_id]):
+            self._finish_close(request_id, options)
+        return True
+
+    def _finish_close(self, request_id: str, options: Mapping[str, object]) -> None:
+        """close_confirmation이 남긴 고치기를 하고, 되었으면 닫은 표시를 남긴다."""
+        pending = self._load_state().confirmations.get(request_id)
+        if pending is None or pending.note is None:
+            return
+        if self._close_message(request_id, pending, pending.note, options) is False:
+            return
+        state = self._load_state()
+        current = state.confirmations.get(request_id)
+        if current is None or not _close_owed(current):
+            return
+        confirmations = {**state.confirmations, request_id: replace(current, closed=True)}
+        try:
+            self._save_state(replace(state, confirmations=confirmations), self._now())
+        except TelegramError as error:
+            # 고치기는 되었다. 표시를 못 남기면 다음에 같은 글로 다시 고친다(글이 같아 성공으로 본다).
+            _LOG.warning("cannot record that confirmation %s is closed: %s", request_id, error.kind)
 
     def _skip_backlog(self, state: _State) -> tuple[TelegramEvent, ...]:
         """처음 켤 때 쌓인 업데이트를 버리고 받기 위치만 정한다."""
@@ -702,6 +811,17 @@ class TelegramBot:
         if pending is not None and pending.decision is not None:
             return None, (callback_id, "이미 응답함")
         expired = pending is None or now >= pending.expires_at
+        if pending is not None and pending.note is not None:
+            # 답 없이 닫은 요청: 답을 남기지 않고 승인으로 받지 않는다.
+            answer = ConfirmationAnswer(
+                request_id=request_id,
+                decision=Decision.REJECTED,
+                expired=expired,
+                answered_at=now,
+                update_id=update_id,
+                withdrawn=True,
+            )
+            return answer, (callback_id, "이미 닫힌 요청")
         decision = Decision.APPROVED if choice == "a" and not expired else Decision.REJECTED
         if pending is not None:
             confirmations[request_id] = replace(pending, decision=decision)
@@ -774,13 +894,17 @@ class TelegramBot:
             raise ValueError("this answer is not waiting to be resolved")
         state = self._load_state()
         pending = state.confirmations.get(answer.request_id)
-        if outcome is AnswerOutcome.APPROVED and (pending is None or (answer.expired and not already_recorded)):
-            raise ValueError("an expired or unknown confirmation cannot be approved")
+        withdrawn = answer.withdrawn or (pending is not None and pending.note is not None)
+        if outcome is AnswerOutcome.APPROVED and (
+            pending is None or ((answer.expired or withdrawn) and not already_recorded)
+        ):
+            raise ValueError("an expired, closed or unknown confirmation cannot be approved")
         now = self._now()
         keep_open = (
             outcome is AnswerOutcome.UNAVAILABLE
             and pending is not None
             and not answer.expired
+            and not withdrawn
             and now < pending.expires_at
         )
         if pending is not None and not keep_open:
@@ -965,6 +1089,11 @@ class TelegramBot:
 
     def _now(self) -> datetime:
         return require_aware(self._clock(), "clock()")
+
+
+def _close_owed(pending: _Pending) -> bool:
+    """close_confirmation으로 닫았으나 메시지 고치기가 남았는지."""
+    return pending.note is not None and pending.decision is None and not pending.closed
 
 
 def _timestamp(value: object) -> datetime | None:
