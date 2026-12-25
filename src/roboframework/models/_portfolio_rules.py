@@ -5,7 +5,7 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 
 from roboframework.market import Currency, Instrument
 
@@ -256,7 +256,9 @@ class _Day:
         speed = self._band.speed
         if speed >= 1:
             return gap
-        smallest = self._inputs.smallest_step(item)
+        # 가장 작은 걸음(한 주의 비중)은 소수 자리가 길 수 있다. 여섯째 자리로 올려 써야
+        # 비중과 현금이 모두 여섯째 자리에 머물러 합이 정확히 1이다.
+        smallest = self._inputs.smallest_step(item).quantize(_PLACE, rounding=ROUND_CEILING)
         step = max((speed * gap).quantize(_PLACE, rounding=ROUND_DOWN), smallest)
         if step <= 0 or gap - step < smallest:
             return gap

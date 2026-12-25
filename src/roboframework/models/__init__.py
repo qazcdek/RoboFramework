@@ -110,6 +110,12 @@ from .portfolio_strategies import (
     capped_shares,
     market_relative,
 )
+from .portfolio_candidates import (
+    BETA_FEATURE,
+    InverseVolatilityTopStrategy,
+    LowBetaStrategy,
+    SlowTradeStrategy,
+)
 from .rank_architectures import RankLinear, RankLinearFit, RankLinearWithAverage
 from .rank_linear import UNMEASURED_CONFIDENCE, RankLinearModel
 from .risk_premium import RiskPremiumModel
@@ -142,6 +148,7 @@ from .universe_return import UniverseReturnError, UniverseReturnFit
 from .values import Forecast, Observation, Prediction, TargetWeights
 
 __all__ = [
+    "BETA_FEATURE",
     "PORTFOLIO_RULES_VERSION",
     "UNMEASURED_CONFIDENCE",
     "AcceleratedArchitecture",
@@ -185,7 +192,10 @@ __all__ = [
     "Hyperparameter",
     "InverseVolatilityRule",
     "Library",
+    "InverseVolatilityTopStrategy",
+    "LowBetaStrategy",
     "LowVolatilityStrategy",
+    "SlowTradeStrategy",
     "ManifestFormatError",
     "MarketShare",
     "MarketState",

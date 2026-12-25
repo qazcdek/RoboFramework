@@ -271,7 +271,7 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 
 - **속도는 하이퍼파라미터 `speed`다**([2.5](#25-하이퍼파라미터), E538). 기본값은 1(3절만 쓴 것과 같음)이라, 고르지 않으면 지금까지의 동작이 그대로다. 정해 두지 않고 3층이 고른다. 권하는 값은 `1 ÷ H`이고 자료로 고르지 않는다. 1일 예측은 속도가 1이라 3절만 쓴 것과 같다. 하루면 사라질 예측을 며칠에 걸쳐 따라가는 것은 뜻이 없기 때문이다.
 - **걸음을 줄이는 곳.** 3.2의 5와 6이다. 파는 중인 것은 지금 비중에서 0까지의 걸음, 줄이는 중인 것은 주려던 비중까지의 걸음만큼 줄이고, 사는 중인 것은 `min(주려던 비중까지의 걸음, 남은 쓸 돈)`만큼 산다. 걸음은 소수 여섯째 자리에서 내린다. 무엇을 할지 정하는 1~4는 그대로다. 걸음이 남은 차이 전부인 날 줄이는 중·사는 중 표시를 지우고, 그렇지 않으면 남긴다([4.1](#41-옮기는-중인-종목)). 파는 중인 종목은 보유에서 사라질 때까지 표시가 남는다. 계산은 [apply_rules](../../../src/roboframework/models/_portfolio_rules.py#apply_rules)가 한다.
-- **가장 작은 걸음이 있다.** 20일이면 목표 5%의 한 걸음이 0.25%p인데 자금 배분의 건너뛰기 기준 0.5%p에 걸려 **영원히 사지 못한다.** 그래서 걸음이 `smallest_steps`보다 작으면 그만큼 옮긴다. 옮긴 뒤 남을 차이가 그보다 작으면 목표까지 한 번에 간다.
+- **가장 작은 걸음이 있다.** 20일이면 목표 5%의 한 걸음이 0.25%p인데 자금 배분의 건너뛰기 기준 0.5%p에 걸려 **영원히 사지 못한다.** 그래서 걸음이 `smallest_steps`보다 작으면 그만큼 옮긴다. 옮긴 뒤 남을 차이가 그보다 작으면 목표까지 한 번에 간다. **가장 작은 걸음은 소수 여섯째 자리로 올려 쓴다.** 한 주의 비중(`주가 ÷ 몫의 자산`)은 28자리까지 가는 값이라, 그대로 쓰면 비중이 여섯째 자리를 벗어나 합이 1에서 어긋나고 공개 메서드가 `ModelError`를 낸다(M10-T4에서 찾은 결함, `speed < 1`인 모든 전략). 속도가 1이면 이 계산을 하지 않아 결과가 그대로다.
 - 주려던 비중이 5%(20종목)면 값이 그대로일 때 0에서 목표까지 5일 예측은 8일, 20일 예측은 10일 걸린다. 갈수록 걸음이 작아지므로 5일 예측은 H보다 길다.
 - 비용이 있으면 목표로 단번에 가지 않고 일부만 옮기는 편이 낫고, 빨리 사라지는 예측에는 덜 기대야 한다는 결과가 있다([Gârleanu·Pedersen](https://www.nber.org/papers/w15205), 원자재 선물). 우리 시장에서도 그런지는 시험한다.
 
@@ -1024,7 +1024,9 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 - **공매도를 쓰는 롱숏**: 계좌가 매수만 한다.
 - **지수 ETF로 대신하기**(5.3의 실제 돈): ETF 시세를 받는지 이 글에서 확인하지 않았다.
 
-**추천 순서**(잠정, 12.10의 물음 5). C(비용을 줄여 작은 계좌에 가장 맞음) → A(만들기 가장 쉬움) → G(지수만 더 씀) → D(상한과 하한을 넣은 것). 한 분기에 확인 3번이므로 첫 분기는 C, A, G다. A와 G는 이미 쓰는 5.1, 5.2와의 상관이 높을 수 있어, 관문 1의 ③에 걸리면 그 자리를 D에 준다. 다만 포트폴리오 수의 한도(12.8) 때문에 합격해도 한 번에 하나만 더한다.
+**시험 차례**(리드가 정함, 12.10의 물음 5). A(만들기 가장 쉬움) → G(지수만 더 씀) → C → D(상한과 하한을 넣은 것). 첫 분기는 A, G, C다. **C는 고르기 구간에서 한 해 비용이 지금의 5.4(몫 5)보다 낮을 때만 확인에 올린다.** 평가자의 흉내에서 C(몫 1, 한 해 비용 5.8%)가 5.4(몫 5, 5.3%)보다 싸지 않았다. 몫으로 나눈 매매가 이미 매매를 늦추기 때문이다(13.1). A와 G는 이미 쓰는 5.1, 5.2와의 상관이 높을 수 있어, 관문 1의 ③에 걸리면 그 자리를 D에 준다. 다만 포트폴리오 수의 한도(12.8) 때문에 합격해도 한 번에 하나만 더한다.
+
+- 첫 분기의 셋(C, A, G)은 [13절](#13-첫-후보-전략-셋)에 만들었다(M10-T4). 지금 운용하는 세 전략과 운용 설정은 바꾸지 않았고, 새 전략은 운용 설정에 넣지 않았다.
 
 ### 12.8 3층으로 넘기기
 
@@ -1074,7 +1076,7 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 | 2. 2층의 확인은 몇 번까지 | 10번, 분기마다 3번(12.3) | 1층과 같다. 아무것도 벌지 않는 가짜는 0.5% 아래만 지난다. |
 | 3. 예측이 바뀌면 다시 시험하나 | t값은 늘 시도 33의 예측으로 재고, 새 예측으로는 돈을 버는지, 새 예측의 5.1을 이기는지, 2020년과 비용 견딤만 다시 본다. 장부에 적되 한도에는 세지 않는다(12.6) | 새 예측은 2016~2019로 고른 것이라 그 구간에서 t값을 재면 부풀린다. 이미 합격한 전략의 홀드아웃은 다시 열지 않는다. |
 | 4. 운용 층에 넘기는 포트폴리오는 몇 개까지 | 건너뛰기 0.5%에서 4개(지금 셋 + 새것 하나). 기준을 바꾸면 다시 셈(12.8) | 앞의 "1,000만 원에서 6개, 1억 원에서 10개"는 건너뛰기 기준이 계좌의 비율이라는 것을 놓친 셈이라 고쳤다. 건너뛰기 기준을 낮출지는 단계 1의 수로 리드가 정한다(12.7). |
-| 5. 어떤 새 전략부터 | C, A, G(12.7) | C는 매매 비용을 줄이는 것이 목적이라 작은 계좌에 가장 맞고, A와 G는 만들기 쉽다. |
+| 5. 어떤 새 전략부터 | A, G, C의 차례(12.7). C는 고르기 구간에서 한 해 비용이 5.4(몫 5)보다 낮을 때만 확인에 올린다 | A와 G는 만들기 쉽다. C는 비용을 줄이려는 것인데, 평가자의 흉내에서 몫 5의 5.4보다 싸지 않았다(13.1). |
 
 **사용자에게 묻는 것.**
 
@@ -1105,3 +1107,81 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 - Maillard, Roncalli, Teïletche (2010), "The Properties of Equally Weighted Risk Contribution Portfolios". <https://econbiz.de/Record/the-properties-of-equally-weighted-risk-contribution-portfolios-maillard-s%C3%A9bastien/10008445483>. 후보 F.
 - Frazzini, Pedersen (2014), "Betting Against Beta", Journal of Financial Economics 111(1). <https://econpapers.repec.org/RePEc:eee:jfinec:v:111:y:2014:i:1:p:1-25>. 비판: Novy-Marx, Velikov (2022), "Betting against betting against beta", JFE 143(1) <https://ideas.repec.org/a/eee/jfinec/v143y2022i1p80-106.html>, 요약 <https://alphaarchitect.com/betting-against-beta-new-insights/>. 후보 G.
 - Cederburg 외 (2020)와 Moreira·Muir (2017): [공개 알파 목록 C11](../../../reference/research/공개알파목록.md).
+
+## 13. 첫 후보 전략 셋
+
+[12.7](#127-늘릴-전략-후보)의 C, A, G를 만든 것이다(M10-T4, 12.9의 단계 5). 실제 자료로 성적을 내지 않았다. 셋 모두 [5절](#5-전략-후보-넷)의 틀(3.2의 하루의 순서, 4절의 걸음, [apply_rules](../../../src/roboframework/models/_portfolio_rules.py#apply_rules))을 그대로 쓰고, 전략마다 정하는 것은 5절처럼 셋(점수, 주려는 비중, 매매를 막는 기준)이다. 코드는 [roboframework.models.portfolio_candidates](../../../src/roboframework/models/portfolio_candidates.py)에 두어 지금 운용하는 세 전략의 파일([portfolio_strategies](../../../src/roboframework/models/portfolio_strategies.py))은 한 글자도 바꾸지 않았다. 새 전략은 운용 설정에 넣지 않았다.
+
+| | C. 느린 옮김 | A. 예측 상위의 역변동성 비중 | G. 낮은 베타 |
+| --- | --- | --- | --- |
+| 클래스 | [SlowTradeStrategy](../../../src/roboframework/models/portfolio_candidates.py#SlowTradeStrategy) | [InverseVolatilityTopStrategy](../../../src/roboframework/models/portfolio_candidates.py#InverseVolatilityTopStrategy) | [LowBetaStrategy](../../../src/roboframework/models/portfolio_candidates.py#LowBetaStrategy) |
+| 설명서의 이름(기본) | `slow-trade-20-cap-10-kr` | `top-20-inverse-volatility-cap-10-kr` | `low-beta-20-kr` |
+| 전략 파일의 이름(12.9) | `slow_trade` | `top_inverse_volatility` | `low_beta` |
+| 만들 때 정하는 값 | `slots`(20), `cap`(0.1), `horizon_days` | `slots`(20), `cap`(0.1), `horizon_days` | `slots`(20), `horizon_days` |
+| 예측 | 씀. 크기를 맞춘 것만(`requires_calibrated`) | 씀. 맞추지 않은 것은 5.1처럼 `uncalibrated`대로 | 안 씀 |
+| 통계량 | `volatility_60d` | `volatility_60d` | `beta_kospi200_252d`([통계량 설계 10.5](Features.md#105-지수에-대한-베타)) |
+| 점수와 고르기 | 5.4와 같다(3절의 비용 기준, 종목의 몫 p) | 5.1과 같다 | 베타가 낮은 순, 5.2의 순위 여유 |
+| 주려는 비중 | `p ÷ σ²`에 비례, 한 종목 `cap`까지 | `1 ÷ σ`에 비례, 자리에 든 몫 합이 `자리에 든 수 ÷ slots`, 한 종목 `cap`까지 | `1 ÷ slots` |
+| 옮기는 법 | 늘 맞춤(`always`), 속도 `1 ÷ H` 고정 | 하이퍼파라미터(5.1과 같음) | 하이퍼파라미터(5.2와 같음) |
+| 하이퍼파라미터 | 없음 | `rebalance`, `band_upper`, `band_lower`, `speed`, `uncalibrated`, `exit_rank_multiple` | `rebalance`, `band_upper`, `band_lower`, `speed`, `exit_rank_multiple` |
+
+- 설명서의 판은 다른 기본 제공 전략과 같은 `PORTFOLIO_RULES_VERSION`이다. 이름의 규칙도 5절과 같다(기본 예측 기간이 아니면 `-5d`처럼 붙임, 비율은 `_percent`처럼 백분율). 만들 때의 값이 틀리면 5절과 같은 `TypeError`, `ValueError`다.
+- **인자의 값은 문헌과 이 설계의 앞선 값에서 왔고 우리 자료로 고르지 않았다.** 자리 20과 상한 10%는 5.1, 5.4와 같은 값이다(견줄 때 다른 것이 담는 법 하나뿐이게). 다른 값의 까닭은 전략마다 적는다.
+
+### 13.1 C. 느린 옮김
+
+[Gârleanu·Pedersen](https://www.nber.org/papers/w15205)의 두 가지를 우리 틀로 줄여 옮긴 것이다: (1) 겨냥 포트폴리오는 예측과 위험으로 정한 평균-분산 포트폴리오이고, (2) 매일 지금 보유에서 겨냥까지의 차이 가운데 정한 몫만 옮긴다. 비용이 있을 때 문턱을 두고 한 번에 옮기는 것보다, 늘 조금씩 옮기는 것이 비용과 위험을 함께 줄인다는 결과다.
+
+- **논문과 다른 가정.** 논문은 매매 비용이 **매매 크기의 제곱에 비례한다**(시장 충격)고 두고 그 아래에서 "일부만 옮김"이 최적임을 보였다. 우리 비용은 수수료와 세금이라 **금액에 비례한다**(Allocation.md 3.5). 비례 비용에서는 이론상 "문턱 안에서는 쉬고 밖이면 문턱까지 옮김"이 최적이고 일부만 옮기는 것이 최적이라는 보장이 없다. 그래서 C는 논문의 결론을 그대로 옮긴 것이 아니라, 겨냥과 옮기는 몫이라는 모양만 빌려 **겨냥을 줄여 쓴 것**이다(공분산은 대각만, 예측은 한 기간만, 매수만).
+- **겨냥.** 고른 종목의 `p ÷ σ²`에 비례(σ²은 `volatility_60d`² × H)하고 한 종목 `cap`까지다. 고르기와 비중의 계산은 [5.4](#54-예측-크기에-따른-비중)와 같다. 공분산은 대각(종목 사이의 상관을 0으로 봄)만 쓴다. 원래 논문의 공분산 전체는 200종목에 일봉 60일로는 표본보다 차원이 커서 그대로 쓸 수 없고, 축소 추정(D)과 함께 다시 본다. 매수만 하므로 겨냥의 음수는 0이다(3절의 `p > c`가 이미 막는다). 논문의 겨냥은 앞날의 예측 포트폴리오까지 섞는데, 우리 예측은 한 기간 하나라 섞을 것이 없다.
+- **옮기는 몫.** 하루에 남은 차이의 `1 ÷ H`(5일이면 0.2, 20일이면 0.05, 1일이면 1)를 옮긴다. 4절이 권한 값이다. 논문의 최적 몫은 비용의 크기와 위험 회피 정도에 달려 있는데, 우리에게는 둘 다 정해 둔 값이 없다. 그래서 "예측이 사라지는 빠르기만큼 옮긴다"는 논문의 성질(빨리 사라지는 예측은 빨리 옮긴다)만 따른다. 3층이 고르지 않도록 하이퍼파라미터로 밝히지 않는다.
+- **늘 맞춤.** 논문에는 여유 폭이 없고 매일 겨냥 쪽으로 간다. 그래서 `rebalance`는 늘 `always`다. 값이 움직여 생긴 작은 차이는 가장 작은 걸음(건너뛰기 기준 0.5%p)보다 작아 매매가 되지 않는다(4절).
+- **몫 하나로 날마다 돌린다**([4.2](#42-몫으로-나눈-매매와의-관계)의 둘째 단계). 속도로 매매를 나누므로 [몫으로 나눈 매매](Backtest.md#56-몫으로-나눈-매매)와 겹쳐 쓰지 않는다. 몫을 5개로 나누면 몫마다 따로 조금씩 옮겨 늦춤이 두 번 걸리고, 한 몫이 파는 종목을 다른 몫이 사는 일도 생긴다. 백테스트에서는 몫의 수 1, 고르는 간격 1일(`rebalance_days` 1)로 돌린다(13.5).
+- **5.4와 견줄 때.** 5.4는 몫 5개(5일 예측이면 날마다 한 몫이 다시 고름)로 돌고, C는 몫 하나에 속도 `1 ÷ H`로 돈다. 둘 다 매매를 늦추는 방법이라, 나란히 돌린 차이는 "조금씩 옮기기"만의 몫이 아니라 **늦추는 두 방법의 차이**다. 평가자의 흉내에서 C의 한 해 비용(5.8%)이 5.4(5.3%)보다 낮지 않았다. 그래서 C는 고르기 구간에서 5.4보다 한 해 비용이 낮을 때만 확인에 올린다(12.7).
+- 크기를 맞추지 않은 예측이면 `ValueError`다(5.4와 같은 까닭: 크기가 없으면 `p ÷ σ²`의 비율을 낼 수 없다).
+
+### 13.2 A. 예측 상위의 역변동성 비중
+
+5.1과 똑같이 고르고(크기를 맞추지 않은 예측도 5.1의 `uncalibrated`대로), 자리에 든 종목의 비중만 `1 ÷ σ`에 비례하게 한다.
+
+`w_i = (n ÷ slots) × (1 ÷ σ_i) ÷ Σ_j (1 ÷ σ_j)`, 한 종목은 `cap`까지(넘는 몫은 나머지에 다시 나누고 모두 상한이면 현금, [capped_shares](../../../src/roboframework/models/portfolio_strategies.py#capped_shares)). n은 그날 자리에 든 종목 수다.
+
+- **`n ÷ slots`를 곱하는 까닭.** 5.1은 자리에 든 수가 slots보다 적으면 나머지를 현금으로 둔다(10종목이면 50%). A도 같은 몫만 주식에 두어, 5.1과 다른 것이 종목 사이의 나눔뿐이게 한다.
+- **`1 ÷ σ`(분산이 아니라)인 까닭.** 종목 사이의 상관이 모두 같으면 `1 ÷ σ`가 위험 기여를 같게 하는 비중(ERC)이다([Maillard·Roncalli·Teïletche 2010](https://econbiz.de/Record/the-properties-of-equally-weighted-risk-contribution-portfolios-maillard-s%C3%A9bastien/10008445483)). [Kirby·Ostdiek](https://ideas.repec.org/a/cup/jfinqa/v47y2012i02p437-467_00.html)의 변동성 맞춤은 `(1 ÷ σ²)^η`이고 η를 키울수록 회전이 는다. `1 ÷ σ`는 그 식의 η = 1/2인 쪽이다(덜 기울어 회전이 적다). 12.4의 견줄 기준 "역변동성 200종목"과 같은 `1 ÷ σ`라 둘을 견줄 수 있다.
+- 상한 10%는 5.4와 같다. 20자리면 같은 비중이 5%이므로 두 배까지다.
+
+예(자리 4, 상한 50%): A와 B가 자리에 들고 σ가 1%, 2%면 `1 ÷ σ`가 100, 50이라 A가 `0.5 × 2/3 = 33.3333%`, B가 16.6666%, 현금 50.0001%다. 네 종목이 모두 들고 σ가 1%, 4%, 4%, 4%면 A의 몫 57.1%가 상한 50%에 걸려 A 50%, 나머지 셋이 16.6666%씩이다.
+
+### 13.3 G. 낮은 베타
+
+KOSPI200에 대한 베타가 낮은 20종목을 같은 비중으로 담는다. 5.2(저변동성)에서 점수만 `volatility_60d`를 베타로 바꾼 것이다. 순위 여유(20위 안이면 사고 `exit_rank_multiple` × 20위 밖이면 팖), 같은 비중, 순위가 같으면 종목 코드 순서, 갈아타기 없음은 5.2와 같다.
+
+- **베타는 보통의 회귀 베타다**: 지난 252거래일의 종목 일수익률을 KOSPI200 일수익률에 최소제곱으로 회귀한 기울기([Features.md 10.5](Features.md#105-지수에-대한-베타)). [Frazzini·Pedersen](https://econpapers.repec.org/RePEc:eee:jfinec:v:111:y:2014:i:1:p:1-25)는 변동성(1년)과 상관(5년, 3일 겹친 수익률)을 따로 재어 곱하고 1 쪽으로 줄였는데, [Novy-Marx·Velikov](https://ideas.repec.org/a/eee/jfinec/v143y2022i1p80-106.html)는 그 방법이 예측 가능한 치우침을 만든다고 비판했다. 그래서 그 방법을 쓰지 않는다. 1 쪽으로 줄이는 것(`0.6β + 0.4`)은 순서를 바꾸지 않아 매수만 하는 순위 전략에서는 뜻이 없다.
+- **252일**은 1년의 일봉이고, 보통의 베타 추정에 흔히 쓰는 길이다. 통계량의 창이 253일이라 예측의 학습 실험이 받는 창의 한도(9.3의 210일)보다 길다. 이 통계량은 전략이 쓰는 것이라 예측의 실험 파일에 들지 않으므로 그 한도를 받지 않는다(백테스트가 전략을 위해 따로 계산한다, 13.5).
+- 베타가 음수인 종목도 순위대로 앞에 선다. 매수만 하므로 시장과 반대로 움직이는 종목을 담는 것이고, 막을 근거가 없다.
+
+### 13.4 비거나 못 셀 때, 거래정지·폐지·새 상장
+
+| 경우 | C | A | G |
+| --- | --- | --- | --- |
+| 예측이 없음(`forecast`가 `None`) | `ValueError`(2.4의 3). 백테스트는 그날 예측이 없으면 전략을 부르지 않고 모두 현금으로 둔다 | C와 같음 | 받지 않는다(예측이 있으면 `ValueError`) |
+| 예측이 모두 같음 | 종목의 몫 p가 모두 0이라 새로 사지 않고, 든 것은 `p > 0`이 아니라 판다(5.1, 5.4와 같음) | 크기를 맞춘 예측이면 C와 같다. 맞추지 않은 예측(`rank_only`)이면 p가 모두 0이라 평균보다 큰 종목이 없어 사지 않고 판다. `skip`이면 그대로 든다 | 상관없음 |
+| 변동성을 셀 수 없음 | 통계량이 없는 종목은 그날 종목군에 들지 않는다(백테스트가 통계량을 계산할 수 있는 종목만 넘긴다). 통계량에 넣었는데 값이 빠지면 [통계량 검사](Models.md#52-입력-검사)의 `ValueError` | C와 같음 | 쓰지 않음 |
+| 변동성이 0 | 비중을 정할 수 없어 사지도 들지도 않는다(든 것은 판다, 5.4와 같음) | C와 같음 | 쓰지 않음 |
+| 베타를 셀 수 없음 | 쓰지 않음 | 쓰지 않음 | 짝지은 수익률이 기간의 3분의 2보다 적거나 지수의 분산이 0이면 그 종목의 베타가 없어 그날 종목군에 들지 않는다. 들고 있던 종목이면 통계량에 없는 보유라 판다(5.2와 같음) |
+| 거래정지 | t일에 거래가 없으면 종목군에서 빠진다(Features.md 4.3). 든 것은 실행기가 묶어 둔다(2.3) | 같음 | 같음. 정지한 날은 베타의 짝에서 빠진다 |
+| 상장폐지 | 폐지 뒤에는 시세가 없어 종목군에 없다. 든 것의 처리는 실행기의 몫이다([Backtest.md](Backtest.md#52-run_backtest)의 폐지 처리). 전략은 폐지를 미리 알지 못한다 | 같음 | 같음 |
+| 새 상장 | 종목군 규칙(약 6개월) 뒤에 들어온다 | 같음 | 베타에 252일 가운데 168일 이상의 짝이 있어야 하므로 약 8개월 뒤에 들어온다. 그래서 G의 종목군은 다른 전략보다 조금 작을 수 있다(통계량을 모두 셀 수 있는 종목 가운데 상위 200개, Features.md 8.2) |
+
+### 13.5 다른 역할에 필요한 것
+
+- **전략 파일의 이름(experiments).** 견줄 전략의 목록은 experiments의 `portfolio_choice`(`PortfolioChoice`)에 있다. 이름만으로 부르려면 그 목록에 `"slow_trade": (SlowTradeStrategy, {"slots": int, "cap": Decimal})`, `"top_inverse_volatility": (InverseVolatilityTopStrategy, {"slots": int, "cap": Decimal})`, `"low_beta": (LowBetaStrategy, {"slots": int})`를 더한다. 지금 이름 넷의 차례와 값은 그대로 둔다.
+- **베타 통계량(backtest).** 백테스트가 전략에 넘기는 통계량은 기본 지표 넷뿐이다(backtest의 `strategy_feature_choices`). G를 돌리려면 (1) 그 목록이 `beta`([BetaToIndex](../../../src/roboframework/features/beta_parts.py#BetaToIndex), 설정값 `{"days": 252, "index": "KOSPI200"}`, 열 이름 `beta_kospi200_252d`, 창 253일)를 찾게 하고, (2) 부품의 `indexes`가 낸 지수의 종가를 [compute_selected_features](Features.md#82-종목군)의 `indexes`로 넘겨야 한다. 지수 종가가 없는 날은 그날 모든 종목의 베타가 없을 수 있다(그날 종목군이 비면 모두 현금).
+- **C의 실행(backtest).** C는 몫의 수 1, 날마다 고르기(`rebalance_days` 1)로 돌려야 한다(13.1). 연구 설정의 `tranche_count`(5일이면 5몫)를 그대로 쓰면 늦춤이 두 번 걸린다. 그래서 전략 견주기가 전략 파일 `slow_trade`를 받으면 연구 설정의 몫의 수 대신 몫 하나, 날마다 고르기로 돌리는 길이 필요하다(전략이 "몫을 나누지 않음"을 밝히는 값을 두고 실행기가 그것을 읽는 모양을 권한다). 실행기 자체는 지금 [run_tranches](Backtest.md#56-몫으로-나눈-매매)에 전략 하나를 `rebalance_days` 1로 넘기면 되고, 그렇게 돈 시험이 [test_slow_trade_runner](../../../tests/unit/roboframework/models/test_slow_trade_runner.py)다.
+
+### 13.6 테스트
+
+| 파일 | 보는 것 |
+| --- | --- |
+| [test_portfolio_candidates](../../../tests/unit/roboframework/models/test_portfolio_candidates.py) | 설명서와 하이퍼파라미터([TestManifests](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestManifests)), C의 첫 걸음과 5.4와 같은 겨냥([TestSlowTrade](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestSlowTrade)), A의 손 계산 예와 빈 값([TestInverseVolatility](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestInverseVolatility)), G의 순위 여유([TestLowBeta](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestLowBeta)), 무작위 여러 날의 합·음수·한도·같은 결과([TestRandomDays](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestRandomDays)), 28자리 가장 작은 걸음에서 `speed < 1`의 합([TestLongSmallestSteps](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestLongSmallestSteps)) |
+| [test_slow_trade_runner](../../../tests/unit/roboframework/models/test_slow_trade_runner.py) | 실제 실행기(`run_tranches`, 몫 하나, 날마다)로 돈 C([test_slow_trade_runs_through_tranches](../../../tests/unit/roboframework/models/test_slow_trade_runner.py#test_slow_trade_runs_through_tranches)). 한 주 값이 몫의 0.5%를 넘는 작은 계좌 |

@@ -7,6 +7,8 @@
 
 from . import builtin_parts as _builtin_parts  # 가져오는 것만으로 부품이 등록된다.
 from . import regime_parts as _regime_parts  # 가져오는 것만으로 부품이 등록된다.
+# 베타는 등록의 마지막에 둔다. 앞의 부품의 차례와 목록을 바꾸지 않기 위해서다.
+from . import beta_parts as _beta_parts  # noqa: E402, I001
 from .formula_text import Formula, FormulaError, parse_formula
 from .history import StockHistory
 from .parts import (

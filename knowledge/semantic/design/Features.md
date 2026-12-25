@@ -620,6 +620,7 @@ DailySeries(
 | [features/test_market_track](../../../tests/unit/roboframework/features/test_market_track.py) | [9.6](#96-종목-사이의-순위): 손으로 계산한 순위, 날마다 바뀌는 순위 종목, 순위 종목이 아닌 종목, 상장폐지, 값이 모자란 날, 가격 크기의 순위와 분할, 부르는 순서, 그날 뒤·창·나중에 상장한 종목, 종목군 밖의 종목과 ETF |
 | [models/test_experiment](../../../tests/unit/roboframework/models/test_experiment.py) | [9.1](#91-실험-파일에-적는-모양): 식을 고른 실험의 창과 ID, 시가·고가·저가가 필요한지, 틀리거나 겹친 식 |
 | [features/test_formula_indicators](../../../tests/unit/roboframework/features/test_formula_indicators.py) | [9.8](#98-지수-평균과-공개-지표): 지표 여덟의 글과 창, `ema`의 맞춘 글·부호·열 이름·크기 검사·기간, 서로 다른 마디만 셈, RSI(14)·RSI(2)·MACD(PPO)·ADX를 따로 만든 계산과 보통의 계산에 견줌, 거래일로 매긴 무게와 빈 날, 값이 모자란 날, 그날 거래정지, 앞날을 보지 않음, 창만큼만 줘도 같음 |
+| [features/test_beta_parts](../../../tests/unit/roboframework/features/test_beta_parts.py) | [10.5](#105-지수에-대한-베타): 손으로 셈한 베타, 지수 종가가 빈 날과 모자란 쌍, 분산 0, 열 이름과 창, 등록이 마지막([TestBetaPart](../../../tests/unit/roboframework/features/test_beta_parts.py#TestBetaPart)) |
 
 ### 9.8 지수 평균과 공개 지표
 
@@ -756,3 +757,18 @@ DailySeries(
 | 시간에 따른 표준화(250일)는 하지 않는다. | 그날까지의 250일로 표준화 | 같은 210일 한도. 트리는 표준화가 필요 없다. |
 | 순위 종목은 실험의 종목군 설정과 관계없이 정한다. | 실험의 종목군 | [9.6](#96-종목-사이의-순위)과 같은 까닭. 조사의 "상위 300종목"은 200개로 둔다. |
 
+
+### 10.5 지수에 대한 베타
+
+2층의 후보 전략 G(낮은 베타, [포트폴리오 설계 13.3](Portfolio.md#133-g-낮은-베타))가 쓰는 종목마다의 통계량이다(M10-T4). 부품은 [roboframework.features.beta_parts](../../../src/roboframework/features/beta_parts.py)의 `beta`([BetaToIndex](../../../src/roboframework/features/beta_parts.py#BetaToIndex))이고, 지수 종가를 받는 다른 부품과 같은 모양(`indexes`, `data`에 `index_closes`)이다.
+
+| 설정값(기본) | 값 | 열 이름 | 창 |
+| --- | --- | --- | --- |
+| `days`(252), `index`(KOSPI200) | 마지막 `days`일 가운데 종목과 지수의 일수익률이 함께 있는 날로 구한 `cov(종목, 지수) ÷ var(지수)`(보통의 최소제곱 기울기, 둘 다 N−1로 나눔) | `beta_<지수 소문자>_<days>d`(예: `beta_kospi200_252d`) | `days + 1` |
+
+- 종목의 일수익률은 그날과 앞 거래일 모두 거래가 있던 날의 `종가 ÷ 앞 거래일 종가 − 1`(분할을 맞춘 종가)이다. 거래정지 뒤 다시 시작한 날의 수익률은 짝에 넣지 않는다. 그 하루가 정지 기간 전체의 움직임이라 지수의 하루와 짝이 맞지 않기 때문이다(4.2의 변동성은 그 하루를 넣는다는 점이 다르다).
+- 지수의 일수익률은 [index_returns](#101-시장의-요약-값)이고, 종가가 없는 날은 짝에서 빠진다.
+- 짝이 `days`의 3분의 2(올림)보다 적거나 지수 수익률의 분산이 0이면 `None`이다(0으로 채우지 않는다). 4.2의 변동성과 같은 3분의 2 규칙이다.
+- `days`는 3 이상 1,000 이하다. 252일은 1년의 일봉이고 전략이 쓰는 값이다. 예측 실험의 통계량으로 쓰면 창이 9.3의 한도에 걸린다(예측 20일이면 `days` 189까지).
+- 그날 뒤의 시세는 읽지 않는다(창 안의 값만 쓴다).
+- 수익률은 가격만이다. 현금 배당은 넣지 않는다(사용자 결정). 지수도 가격 지수(KOSPI200)다.
