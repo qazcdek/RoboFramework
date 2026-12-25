@@ -551,6 +551,7 @@
 3. 켜는 요청이면 `docker-cleanup enable --json`을 부른다. 예약을 걸고 그 뒤에 `enabled`를 켜는 것은 도구가 한다. 어떤 까닭으로든 실패하면(예약 실패 502 `schedule_failed`, 120초 넘김 504 `cleanup_timeout`, 답 없이 죽음 500 `cleanup_failed`, 설정을 쓰지 못함 500 `cleanup_settings_unwritable`) 같은 뒷정리를 하고 **켜졌다고 답하지 않는다**.
    - 바꾸기 전에 켜져 있었으면 앞 설정을 다시 쓰고 `enable`을 한 번 더 불러 앞 예약으로 되돌려 본다. 되면 `outcome: "restored"`(정리는 앞 설정대로 켜져 있다).
    - 되돌리지 못했거나 앞에 꺼져 있었으면 `docker-cleanup disable --json`으로 남은 단위 파일을 치운다. 앞에 켜져 있었으면 `outcome: "turned_off"`(켜져 있던 정리가 꺼졌다), 아니면 `outcome: "stayed_off"`.
+   - `outcome`과 글은 뒷정리 뒤에 설정 파일을 다시 읽어 맞춘다. 도구가 예약을 걸고 설정까지 켠 뒤 답 없이 죽고 뒷정리 `disable`도 실패하면 정리는 실제로 켜져 있으므로 `outcome: "left_on"`(`enabled: true`)이고 "꺼짐"이라고 말하지 않는다. 되돌렸다고 여겼는데 다시 읽은 설정이 꺼져 있으면 `turned_off`, 설정을 읽지 못하면 `unknown`(`enabled: null`)이다.
    - 뒷정리까지 실패해 단위 파일이 남으면 글에 그렇게 적고 `schedule_installed`가 참이다. 설정이 꺼져 있으므로 남은 timer가 돌아도 도구의 `run`은 아무것도 지우지 않는다. 다시 끄는 요청이 파일을 치운다.
    - 이 실패들의 오류 본문에는 `code`·`message`에 더해 `state`가 붙는다(3.2의 모양에 필드 하나를 더한 것):
 
@@ -590,7 +591,7 @@
 | 409 | `cleanup_settings_broken` | 설정이 깨졌는데 미리 보기, 정리, 일부만 바꾸기 |
 | 500 | `cleanup_settings_unwritable` | 설정 파일을 쓰지 못함 |
 | 500 | `cleanup_failed` | 도구가 JSON으로 답하지 않고 끝남(2.23에서는 `state`가 붙음) |
-| 502 | `schedule_failed` | 예약을 걸거나 지우지 못함. 2.23에서는 `state`(`outcome`: `restored` 앞 설정으로 켜져 있음, `turned_off` 켜져 있던 정리가 꺼짐, `stayed_off` 꺼진 채, `enabled`, `schedule_installed`)가 붙음 |
+| 502 | `schedule_failed` | 예약을 걸거나 지우지 못함. 2.23에서는 `state`(`outcome`: `restored` 앞 설정으로 켜져 있음, `turned_off` 켜져 있던 정리가 꺼짐, `stayed_off` 꺼진 채, `left_on` 도구가 켜 놓고 실패해 켜져 있음, `unknown` 설정을 읽지 못함, `enabled`, `schedule_installed`)가 붙음 |
 | 503 | `docker_unavailable` | 미리 보기에서 docker가 없거나 멈춤 |
 | 504 | `cleanup_timeout` | 미리 보기나 설정 명령이 120초 안에 끝나지 않음(2.23에서는 `state`가 붙음) |
 

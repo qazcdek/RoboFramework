@@ -232,10 +232,19 @@ class DockerCleanupRoutes:
         except ValueError:
             enabled = None
         installed = paths.service_file.exists() or paths.timer_file.exists()
+        # 뒷정리 뒤에 다시 읽은 설정에 맞춘다(도구가 설정까지 켜 놓고 죽었을 수 있다).
+        if enabled is True and outcome != "restored":
+            outcome = "left_on"
+        elif enabled is not True and outcome == "restored":
+            outcome = "turned_off"
+        elif enabled is None:
+            outcome = "unknown"
         words = {
             "restored": "the previous settings and schedule were put back; cleanup is still on",
             "turned_off": "cleanup that was on is now off",
             "stayed_off": "cleanup stays off",
+            "left_on": "cleanup is on (the tool turned it on before it failed, and turning it off failed too)",
+            "unknown": "the cleanup settings cannot be read, so whether cleanup is on is unknown",
         }[outcome]
         if enabled is False and installed:
             words += "; the schedule unit files are left behind (turn cleanup off again to remove them)"

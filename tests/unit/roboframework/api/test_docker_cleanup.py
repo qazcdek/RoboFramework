@@ -80,6 +80,10 @@ if action == "enable":
         os._exit(3)  # 답 없이 죽음
     if mode == "systemctl":
         behaviour["systemctl"] = "fail"
+if action == "enable" and behaviour.get("enable_after") == "die":
+    # 예약을 걸고 설정까지 켠 뒤 답 없이 죽는다.
+    run_cli(action, as_json=True, environ=os.environ, runner=runner, platform="linux", out=open(os.devnull, "w"))
+    os._exit(3)
 if action == "disable" and behaviour.get("disable") == "die":
     os._exit(3)
 if action == "run":
@@ -372,3 +376,18 @@ def test_cleanup_after_failure_that_leaves_unit_files(cleanup) -> None:
     assert response.status_code == 500 and error["code"] == "cleanup_failed"
     assert error["state"] == {"outcome": "turned_off", "enabled": False, "schedule_installed": True}
     assert "unit files are left behind" in error["message"]
+
+
+def test_tool_that_turned_cleanup_on_before_dying(cleanup) -> None:
+    """enable이 설정까지 켜 놓고 죽고 뒷정리 disable도 실패하면 꺼졌다고 말하지 않는다(left_on, enabled 참).
+
+    @doc: knowledge/semantic/design/EngineApi.md#223-put-v1docker-cleanupsettings
+    """
+    client = cleanup["client"]
+    cleanup["behave"](enable_after="die", disable="die")
+    response = client.put("/v1/docker-cleanup/settings", json={"enabled": True})
+    error = response.json()["error"]
+    assert response.status_code == 500 and error["code"] == "cleanup_failed"
+    assert error["state"] == {"outcome": "left_on", "enabled": True, "schedule_installed": True}
+    assert "cleanup is on" in error["message"] and "off" not in error["message"].split("(")[0]
+    assert client.get("/v1/docker-cleanup").json()["settings"]["enabled"] is True
