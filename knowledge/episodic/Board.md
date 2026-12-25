@@ -85,6 +85,18 @@
 - 완료 조건: (1) 설계 문서에 구간, 간격, 규칙이 있다. (2) 테스트: 학습이 2020년과 간격 안의 날을 보지 않음, 2020년 뒤로 배운 예측은 거부, 앞쪽 자료가 없을 때의 까닭, 본 횟수, 구간마다 따로 나온 성적, 통과한 설정과 다르면 운용할 정책을 만들지 않음, 모든 구간의 학습에서도 예측이 그날 앞의 자료로만 나옴. (3) backtest와 experiments 테스트, projinit check 통과.
 - 참고: I74, I65, S42, S62, S63, E796, E809, Data.md 16절.
 
+### M4-T4 → engine
+- 목표: 모델 관리 화면이 부를 읽기 전용 API를 둔다.
+- 범위: `M4-T3 → engine`을 마친 뒤에 한다. EngineApi.md를 먼저 고친다. `GET /v1/models/attempts?kind=prediction|allocation`, `GET /v1/models/attempts/{kind}/{number}`, `GET /v1/models/current`가 backtest의 `experiments.catalog`(`list_attempts`, `show_attempt`, `current_models`, Experiments.md 5.7)의 JSON을 그대로 돌려준다. 실험 기록 폴더의 환경 변수가 없으면 `not_configured`다. 모델이나 매매 설정을 바꾸는 길은 만들지 않는다. 기록이 많아도 계좌와 긴급 정지의 응답을 막지 않게 따로 도는 일로 한다. API가 PyTorch 같은 무거운 라이브러리를 올리지 않게 한다.
+- 완료 조건: (1) EngineApi.md에 모양이 있다. (2) 테스트: 목록, 상세, 지금 쓰는 모델, 없는 번호, 깨진 기록, 설정 없음, 긴급 정지를 막지 않음, 무거운 라이브러리를 올리지 않음. (3) api 테스트와 projinit check 통과.
+- 참고: S42, S43, Experiments.md 5.7, EngineApi.md.
+
+### M4-T4 → connectors
+- 목표: 데스크톱에 모델 관리 화면을 만든다.
+- 범위: `I65 → connectors`의 고칠 점(키 화면의 다듬기)을 마친 뒤에 한다. Desktop.md를 먼저 고친다. 계약은 `M4-T4 → engine`에 적힌 세 경로이고, JSON의 모양은 `python -m roboframework.experiments catalog list|show|current`가 내는 것 그대로다(Experiments.md 5.7을 이 일 동안 읽어도 된다). (가) 메뉴에 `모델`을 더한다. (나) 맨 위에 지금 매매에 쓰는 예측 모델과 운용 모델, 고른 까닭. 설정과 목표 파일이 다르면 눈에 띄게 알린다. (다) 시도 목록: 번호, 종류, 모델, 날짜, 상태, 성적. 수익률은 늘 기간, 비용을 뺐는지, 같은 기간의 비교 지수와 한 줄에 보인다. (라) 상세: 구간마다의 성적, 견줄 기준, 시도 횟수와 우연의 기준, 씨앗 사이의 퍼짐. "여러 번 시도한 뒤 고른 성적이라 실제보다 좋게 나올 수 있다"를 적는다. (마) 최종 시험 구간을 본 적 있음, 없음, 모름. (바) 깨진 기록과 실패한 시도. (사) 모델을 바꾸는 단추는 만들지 않고, 바꾸는 방법을 글로 적는다. (아) 예시 자료로도 보인다.
+- 완료 조건: (1) Desktop.md에 화면과 상태가 있다. (2) 테스트: 상태마다, 수익률이 기간과 지수 없이 나오지 않음, 깨진 기록, 설정 없음, 메뉴를 옮겨도 긴급 정지가 됨. (3) npm test, typecheck, build와 projinit check 통과. (4) 화면 그림을 남긴다.
+- 참고: S42, S43, Experiments.md 5.7, Desktop.md 5.6.
+
 ## 공유 요약
 
 ### 실험 시간 재기(3차)
