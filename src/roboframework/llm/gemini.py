@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from roboframework.llm.client import (
+    _FREE_PASS,
     Completion,
     LLMClient,
     LLMError,
@@ -23,10 +24,14 @@ from roboframework.llm.client import (
     Role,
     Usage,
 )
-from roboframework.llm.settings import require_model_name
+from roboframework.llm.settings import LLMTier, require_model_name, require_tier
 from roboframework.marketdata.http import open_without_redirects
 
+# 유료 키와 무료 등급 키의 이름. 한 등급은 다른 등급의 이름을 읽지 않는다.
+# @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
 KEY_NAME = "GEMINI_API_KEY"
+# @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
+FREE_KEY_NAME = "GEMINI_FREE_API_KEY"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/"
 _CODE = re.compile(r"[A-Za-z0-9_]{1,64}")
 _TRUNCATED = {"MAX_TOKENS", "CONTINUATION"}
@@ -146,6 +151,7 @@ class GeminiClient(LLMClient):
         *,
         api_key: str,
         model: str,
+        tier: LLMTier | str = LLMTier.PAID,
         http: Callable[[HttpRequest], HttpResponse] | None = None,
         timeout_seconds: float = 120,
         base_url: str = DEFAULT_BASE_URL,
@@ -163,6 +169,7 @@ class GeminiClient(LLMClient):
         if not isinstance(base_url, str) or not base_url.startswith("https://"):
             raise ValueError("base_url must start with https://")
         self.model = require_model_name(model)
+        self._tier = require_tier(tier)
         self._api_key = api_key
         self._http = http or urllib_http
         self._timeout = float(timeout_seconds)
@@ -173,13 +180,17 @@ class GeminiClient(LLMClient):
         cls,
         model: str,
         *,
+        tier: LLMTier | str = LLMTier.PAID,
         lookup: Callable[[str], str | None] | None = None,
         **options: object,
     ) -> "GeminiClient":
-        """키를 get_secret("GEMINI_API_KEY")로 읽어 만든다.
+        """그 등급의 키 하나만 get_secret으로 읽어 만든다(유료 GEMINI_API_KEY, 무료 GEMINI_FREE_API_KEY).
 
         @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+        @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
         """
+        name_tier = require_tier(tier)
+        name = FREE_KEY_NAME if name_tier is LLMTier.FREE else KEY_NAME
         if lookup is None:
             from roboframework.secrets import get_secret
 
@@ -188,17 +199,19 @@ class GeminiClient(LLMClient):
             raise TypeError("lookup must be callable")
         failure = None
         try:
-            key = lookup(KEY_NAME)
+            key = lookup(name)
         except Exception as error:
             failure = type(error).__name__
         # 원인 예외의 글에 값이 있을 수 있으므로 이름만 넣고 except 밖에서 낸다.
         if failure is not None:
-            raise LLMError(f"cannot read {KEY_NAME}: {failure}", kind=LLMFailure.AUTH)
+            raise LLMError(f"cannot read {name}: {failure}", kind=LLMFailure.AUTH)
         if not isinstance(key, str) or not key.strip():
-            raise LLMError(f"{KEY_NAME} is not set", kind=LLMFailure.AUTH)
-        return cls(api_key=key.strip(), model=model, **options)  # type: ignore[arg-type]
+            raise LLMError(f"{name} is not set", kind=LLMFailure.AUTH)
+        return cls(api_key=key.strip(), model=model, tier=name_tier, **options)  # type: ignore[arg-type]
 
     def __repr__(self) -> str:
+        if self._tier is LLMTier.FREE:
+            return f"GeminiClient(model={self.model!r}, tier='free')"
         return f"GeminiClient(model={self.model!r})"
 
     def request_body(self, messages: tuple[Message, ...], max_output_tokens: int) -> dict[str, object]:
@@ -222,7 +235,21 @@ class GeminiClient(LLMClient):
             body["systemInstruction"] = {"parts": [{"text": "\n".join(system)}]}
         return body
 
+    @property
+    def tier(self) -> LLMTier:
+        """이 클라이언트의 키 등급. 만들 때 정하고 바뀌지 않는다.
+
+        @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
+        """
+        return self._tier
+
     def _complete(self, messages: tuple[Message, ...], max_output_tokens: int) -> Completion:
+        # 무료 키는 허락 목록과 기록을 지난 BudgetedLLM의 한 시도 안에서만 보낸다.
+        if self._tier is LLMTier.FREE and _FREE_PASS.get() is not self:
+            raise LLMError(
+                "a free tier GeminiClient sends only through create_llm; not calling the LLM",
+                kind=LLMFailure.NOT_ALLOWED,
+            )
         body = json.dumps(self.request_body(messages, max_output_tokens)).encode("utf-8")
         model_path = urllib.parse.quote(self.model, safe="")
         request = HttpRequest(

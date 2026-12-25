@@ -55,6 +55,18 @@ describe("KeysPanel", () => {
     expect(wrapper.findAll("button").filter((node) => /실전|주문/.test(node.text()))).toHaveLength(0);
   });
 
+  it("Gemini 무료 등급 키는 쉬운 경고와 함께 보이고, 넣을 때 무료 등급 프로젝트의 키만 넣으라고 적는다", async () => {
+    const wrapper = await panel(createSampleSource());
+    const row = wrapper.get("[data-test=key-row-GEMINI_FREE_API_KEY]");
+    expect(row.text()).toContain("GEMINI_FREE_API_KEY");
+    expect(wrapper.get("[data-test=key-note-GEMINI_FREE_API_KEY]").text()).toContain(
+      "무료 등급: 보낸 내용이 구글의 제품 개선에 쓰일 수 있음",
+    );
+    expect(wrapper.find("[data-test=key-note-GEMINI_API_KEY]").exists()).toBe(false);
+    await wrapper.get("[data-test=key-set-GEMINI_FREE_API_KEY]").trigger("click");
+    expect(wrapper.get("[data-test=key-input-note]").text()).toContain("무료 등급");
+  });
+
   it("넣기는 값을 한 번만 받고 보내기 전에 지우며, 값은 화면·저장소·콘솔·결과에 남지 않는다", async () => {
     const base = createSampleSource();
     let seenWhileSending: string | null = null;

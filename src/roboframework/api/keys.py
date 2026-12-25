@@ -77,7 +77,14 @@ KEYS: dict[str, KeySpec] = {
     ),
     "DATA_GO_KR_API_KEY": KeySpec("data", "공공데이터포털 API 키(일봉)", None, "data", ("collection",)),
     "DART_API_KEY": KeySpec("data", "DART 공시 API 키", None, "data", ("collection",)),
-    "GEMINI_API_KEY": KeySpec("llm", "Gemini API 키(아직 쓰는 서비스가 없다)", None, "llm", ()),
+    "GEMINI_API_KEY": KeySpec(
+        "llm", "Gemini 유료 키. 에이전트(M5)가 LLM을 부를 때 쓴다. 아직 이 키를 쓰는 서비스(컨테이너)는 없다.",
+        None, "llm", (),
+    ),
+    "GEMINI_FREE_API_KEY": KeySpec(
+        "llm", "Gemini 무료 등급 키. 연결 시험처럼 허락한 일만 쓴다. 보낸 내용이 구글의 제품 개선에 쓰일 수 있다.",
+        None, "llm", (),
+    ),
     "TELEGRAM_BOT_TOKEN": KeySpec("notify", "텔레그램 봇 토큰", None, "notify", ("telegram",)),
     "SUPABASE_PUBLISHABLE_KEY": KeySpec(
         "account", "Supabase 공개 키(회원 로그인, 투자 이력 올리기)", None, "account", ("trading",),

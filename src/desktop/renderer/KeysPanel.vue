@@ -8,6 +8,7 @@ import {
   changeImpact,
   changeResultLine,
   keyInputNote,
+  keyRowNote,
   keySections,
   keysStateLine,
   reachLine,
@@ -216,7 +217,10 @@ watch(
         <tbody>
           <tr v-for="row in section.rows" :key="row.name" :data-test="`key-row-${row.name}`">
             <td><code>{{ row.name }}</code></td>
-            <td>{{ row.purpose }}</td>
+            <td>
+              {{ row.purpose }}
+              <span v-if="keyRowNote(row)" class="key-row-note" :data-test="`key-note-${row.name}`">{{ keyRowNote(row) }}</span>
+            </td>
             <td :class="{ muted: !row.stored }">{{ storedLabel(row) }}</td>
             <td>{{ updatedLabel(row) }}</td>
             <td>{{ servicesLabel(row) }}</td>
@@ -290,6 +294,15 @@ watch(
   border: 2px solid #e0b400;
   border-radius: 8px;
   background: #fffbea;
+}
+.key-row-note {
+  display: block;
+  margin-top: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #fff4c2;
+  color: #6b4f00;
+  font-size: 13px;
 }
 .field__note {
   font-size: 13px;

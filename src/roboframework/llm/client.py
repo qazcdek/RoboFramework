@@ -5,12 +5,20 @@
 @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
 """
 
+import contextvars
 import enum
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from roboframework.llm.settings import LLMTier
 from roboframework.market import require_text
+
+# 무료 등급의 클라이언트가 보내도 되는 때의 표시. BudgetedLLM이 허락 목록과 기록을 지난 한 시도 동안만
+# 그 안 클라이언트를 담는다. contextvars라 다른 스레드나 다른 클라이언트에 새지 않는다.
+_FREE_PASS: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "roboframework_llm_free_pass", default=None
+)
 
 
 class Role(enum.StrEnum):
@@ -124,6 +132,7 @@ class LLMFailure(enum.StrEnum):
     MALFORMED = "malformed"
     BUDGET = "budget"
     LEDGER = "ledger"
+    NOT_ALLOWED = "not_allowed"
     UNKNOWN = "unknown"
 
 
@@ -166,6 +175,14 @@ class LLMClient(ABC):
 
     # 부를 모델 이름. 비용 한도가 값 표에서 찾는다. 구현이 정한다.
     model: str = "unknown"
+
+    @property
+    def tier(self) -> LLMTier:
+        """이 클라이언트가 쓰는 키의 등급. 기본은 유료이고, 무료 키를 쓰는 구현이 바꾼다.
+
+        @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
+        """
+        return LLMTier.PAID
 
     def complete(self, messages: Sequence[Message], *, max_output_tokens: int) -> Completion:
         """메시지를 보내 응답 하나와 사용량을 받는다."""

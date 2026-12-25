@@ -3,6 +3,36 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## I79 Gemini 무료 등급 키를 따로 두고, 시험과 중요하지 않은 작업을 무료 모델로 돌리기
+
+- 시작일: 2026-12-25
+- 완료일: 2026-12-25
+- 근거 문서: 없음
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 아직 없음
+
+### 진행 기록
+- 2026-12-25: 작업을 시작했다.
+- 2026-12-25: 완료 절차의 `facts` 절차: 없음
+- 2026-12-25: 완료 절차의 정본 병합: knowledge/semantic/design/Connectors.md
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `knowledge/episodic/Board.md`, `knowledge/index.md`, `knowledge/prospective/ReviewQueue.md`, `knowledge/semantic/design/Engine.md`, `knowledge/semantic/design/EngineFeedback.md`
+
+### 결과
+- Gemini 무료 등급 키(GEMINI_FREE_API_KEY)를 유료와 나눴다. 허락한 작업만 무료로 부르고, 막혀도 유료로 넘어가지 않는다. 실제 무료 키로 연결 시험을 통과했다.
+- 다시 볼 문서 절: knowledge/semantic/design/Connectors.md#4-llm-연결 ↔ src/roboframework/llm/client.py#LLMClient: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#42-gemini-구현 ↔ src/roboframework/llm/gemini.py#GeminiClient: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#42-gemini-구현 ↔ src/roboframework/llm/gemini.py#HttpRequest: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#42-gemini-구현 ↔ src/roboframework/llm/gemini.py#HttpResponse: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#42-gemini-구현 ↔ src/roboframework/llm/gemini.py#KEY_NAME: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#42-gemini-구현 ↔ src/roboframework/llm/gemini.py#urllib_http: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#42-gemini-구현 ↔ src/roboframework/llm/settings.py#require_model_name: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#43-비용-한도 ↔ src/roboframework/llm/budget.py#BudgetedLLM: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#43-비용-한도 ↔ src/roboframework/llm/budget.py#Spent: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#44-설정 ↔ src/roboframework/llm/settings.py#LLMSettings: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#44-설정 ↔ src/roboframework/llm/settings.py#load_settings: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#45-비용-기록 ↔ src/roboframework/llm/budget.py#CostLedger: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#55-키-관리-화면 ↔ src/desktop/renderer/keys.ts#changeImpact: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#55-키-관리-화면 ↔ src/desktop/renderer/keys.ts#serviceLabel: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#55-키-관리-화면 ↔ src/desktop/renderer/keys.ts#servicesLabel: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#55-키-관리-화면 ↔ src/desktop/renderer/keys.ts#storedLabel: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Desktop.md#55-키-관리-화면 ↔ src/desktop/renderer/keys.ts#updatedLabel: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineApi.md#213-get-v1keys ↔ src/roboframework/api/keys.py#KEYS: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineApi.md#214-put-v1keysname ↔ tests/unit/roboframework/api/test_keys.py#test_put_change_delete_and_file_modes: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineApi.md#5-패키지-구조 ↔ src/roboframework/api/keys.py#KEYS: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; … 외 1개
+
+### 검증
+- python -m roboframework.llm check --tier free 성공, llm·api 테스트 통과
+
+
 ## M5-T1 Gemini 연결과 LLM 비용 한도
 
 - 시작일: 2026-12-25

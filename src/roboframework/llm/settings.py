@@ -4,6 +4,7 @@
 """
 
 import datetime as dt
+import enum
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -11,6 +12,28 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 _MODEL_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
+
+
+class LLMTier(enum.StrEnum):
+    """Gemini의 등급. 유료(PAID)가 기본이고 무료(FREE)는 부르는 쪽이 명시한 때만 쓴다.
+
+    @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
+    """
+
+    PAID = "paid"
+    FREE = "free"
+
+
+def require_tier(value: object) -> LLMTier:
+    """등급을 LLMTier로 읽는다. "paid"·"free"나 LLMTier만 받는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
+    """
+    if isinstance(value, LLMTier):
+        return value
+    if isinstance(value, str) and value in LLMTier._value2member_map_:
+        return LLMTier(value)
+    raise ValueError("tier must be 'paid' or 'free'")
 
 
 def require_model_name(value: object, name: str = "model") -> str:
@@ -99,6 +122,15 @@ def _default_prices() -> tuple[ModelPrice, ...]:
     )
 
 
+# 무료 등급이 "Free of charge"로 확인되고(가격 표, 2026-12-25에 원문으로 봄) 유료 값 표에도 있는 글 모델.
+_DEFAULT_FREE_MODELS = (
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LLMSettings:
     """LLM 비용 한도의 설정. 금액은 원(KRW)이고 값 표는 달러다.
@@ -114,9 +146,27 @@ class LLMSettings:
     max_retries: int = 2
     retry_base_seconds: Decimal = Decimal("2")
     prices: tuple[ModelPrice, ...] = field(default_factory=_default_prices)
+    # 무료 등급(Connectors.md 4.8). 모델 표는 값 표와 따로 둔다.
+    free_model: str = "gemini-3.5-flash-lite"
+    free_models: tuple[str, ...] = _DEFAULT_FREE_MODELS
+    # 무료 키가 사실은 결제가 이어진 프로젝트의 것이면 돈이 들 수 있어, 유료였다면 들었을 값의 하루 합을 묶는다.
+    free_shadow_daily_limit_krw: Decimal = Decimal("300")
+    free_requests_per_minute: int = 5
+    free_requests_per_day: int = 100
 
     def __post_init__(self) -> None:
         require_model_name(self.model)
+        require_model_name(self.free_model, "free_model")
+        if isinstance(self.free_models, str) or not isinstance(self.free_models, (tuple, list)):
+            raise TypeError("free_models must be a list of model names")
+        free_models = tuple(require_model_name(name, "free_models") for name in self.free_models)
+        if self.free_model not in free_models:
+            raise ValueError("free_model must be one of free_models")
+        object.__setattr__(self, "free_models", free_models)
+        shadow = _money(self.free_shadow_daily_limit_krw, "free_shadow_daily_limit_krw", positive=True)
+        object.__setattr__(self, "free_shadow_daily_limit_krw", shadow)
+        _count(self.free_requests_per_minute, "free_requests_per_minute", minimum=1)
+        _count(self.free_requests_per_day, "free_requests_per_day", minimum=1)
         for name in ("daily_limit_krw", "monthly_limit_krw", "krw_per_usd"):
             object.__setattr__(self, name, _money(getattr(self, name), name, positive=True))
         retry = _money(self.retry_base_seconds, "retry_base_seconds")
@@ -153,6 +203,11 @@ _KEYS = {
     "max_retries",
     "retry_base_seconds",
     "prices",
+    "free_model",
+    "free_models",
+    "free_shadow_daily_limit_krw",
+    "free_requests_per_minute",
+    "free_requests_per_day",
 }
 _PRICE_REQUIRED = {"model", "since", "input", "cached_input", "output"}
 _PRICE_KEYS = _PRICE_REQUIRED | {"thinking_reserve_tokens"}
@@ -175,6 +230,8 @@ def load_settings(path: Path | None) -> LLMSettings:
     if unknown:
         raise ValueError(f"unknown LLM settings: {', '.join(sorted(unknown))}")
     options: dict[str, object] = {key: value for key, value in data.items() if key != "prices"}
+    if "free_models" in options and isinstance(options["free_models"], list):
+        options["free_models"] = tuple(options["free_models"])
     if "prices" in data:
         rows = data["prices"]
         if not isinstance(rows, list) or not rows:

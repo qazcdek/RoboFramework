@@ -364,7 +364,8 @@
 | `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET` | `broker` | `paper` | `paper_orders` | `trading`, `realtime` |
 | `KIS_PAPER_ACCOUNT_NO` | `broker` | `paper` | `paper_orders` | `trading` |
 | `DATA_GO_KR_API_KEY`, `DART_API_KEY` | `data` | `null` | `data` | `collection` |
-| `GEMINI_API_KEY` | `llm` | `null` | `llm` | 없음(아직 쓰는 서비스가 없다, M5) |
+| `GEMINI_API_KEY` | `llm` | `null` | `llm` | 없음(유료 키. M5의 에이전트가 LLM을 부를 때 쓰며, 아직 이 키를 쓰는 서비스는 없다) |
+| `GEMINI_FREE_API_KEY` | `llm` | `null` | `llm` | 없음(무료 등급 키. 연결 시험처럼 허락한 `caller`만 쓴다. 보낸 내용이 구글의 제품 개선에 쓰일 수 있다. [외부 연결 설계 4절](Connectors.md#4-llm-연결)) |
 | `TELEGRAM_BOT_TOKEN` | `notify` | `null` | `notify` | `telegram` |
 | `SUPABASE_PUBLISHABLE_KEY` | `account` | `null` | `account` | `trading`(투자 이력 올리기), 엔진 API의 로그인(2.8~2.11) |
 | `SUPABASE_EMAIL`, `SUPABASE_PASSWORD` | `account` | `null` | `account` | `trading`(회원 계정 묶음. 세션이 풀리면 저절로 다시 로그인하는 데 쓴다, [주문 구성 요소 설계 9.7.8](EngineTrading.md#978-저절로-다시-로그인하기)) |

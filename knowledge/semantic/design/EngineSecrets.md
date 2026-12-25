@@ -78,7 +78,7 @@ UTF-8 JSON 하나다. 권한 600으로, 같은 폴더의 임시 파일에 쓰고
 
 [SecretStore](../../../src/roboframework/secrets/store.py#SecretStore)`(paths: SecretPaths)`는 저장 파일 하나다. 부를 때마다 파일을 새로 읽는다. `repr`에는 경로만 담는다.
 
-- 키 이름은 `[A-Z][A-Z0-9_]*`이어야 한다. [require_name](../../../src/roboframework/secrets/store.py#require_name)`(name: object) -> str`이 검사해, 문자열이 아니면 `TypeError`, 모양이 틀리면 `ValueError`(이름은 메시지에 담는다)를 낸다. `.env`의 이름을 그대로 쓴다. 지금 쓰거나 쓸 이름은 `KIS_APP_KEY`, `KIS_APP_SECRET`, `KIS_PAPER_*`, `DATA_GO_KR_API_KEY`, `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN` 등이다. 목록을 코드에 고정하지 않는다.
+- 키 이름은 `[A-Z][A-Z0-9_]*`이어야 한다. [require_name](../../../src/roboframework/secrets/store.py#require_name)`(name: object) -> str`이 검사해, 문자열이 아니면 `TypeError`, 모양이 틀리면 `ValueError`(이름은 메시지에 담는다)를 낸다. `.env`의 이름을 그대로 쓴다. 지금 쓰거나 쓸 이름은 `KIS_APP_KEY`, `KIS_APP_SECRET`, `KIS_PAPER_*`, `DATA_GO_KR_API_KEY`, `GEMINI_API_KEY`(유료), `GEMINI_FREE_API_KEY`(무료 등급), `TELEGRAM_BOT_TOKEN` 등이다. 목록을 코드에 고정하지 않는다.
 - 값은 비지 않은 문자열이다. 아니면 `TypeError`나 `ValueError`이고, 메시지에 값을 담지 않는다.
 - [SecretStore.names](../../../src/roboframework/secrets/store.py#SecretStore.names)`() -> tuple[str, ...]`: 저장된 이름을 정렬해 돌려준다. 저장 파일이 없으면 빈 튜플이다. 열쇠를 읽지 않는다.
 - [SecretStore.get](../../../src/roboframework/secrets/store.py#SecretStore.get)`(name: str) -> str | None`: 값을 풀어 돌려준다. 이름이 없으면 `None`이다. 열쇠가 없거나 틀리면(`key_id`가 다르거나 복호화 실패) 이름을 담은 `SecretKeyError`다.

@@ -86,6 +86,7 @@ describe("예시 키 관리", () => {
       "DATA_GO_KR_API_KEY",
       "DART_API_KEY",
       "GEMINI_API_KEY",
+      "GEMINI_FREE_API_KEY",
       "TELEGRAM_BOT_TOKEN",
       "SUPABASE_PUBLISHABLE_KEY",
       "SUPABASE_EMAIL",

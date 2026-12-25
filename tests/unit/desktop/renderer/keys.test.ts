@@ -8,7 +8,9 @@ import { createSampleSource } from "../../../../src/desktop/main/sample";
 import {
   changeImpact,
   changeResultLine,
+  keyInputNote,
   keyMessage,
+  keyRowNote,
   keySections,
   keysStateLine,
   KNOWN_KEY_CODES,
@@ -118,5 +120,22 @@ describe("결과와 상태의 글", () => {
       text: "키 보관소를 읽지 못했다: secrets.json: JSON이 아님",
       warn: true,
     });
+  });
+});
+
+describe("Gemini 무료 등급 키", () => {
+  it("줄과 입력 칸에 무료 등급의 경고를 늘 보이고, 다른 키에는 보이지 않는다", async () => {
+    const list = await rows();
+    const free = row(list, "GEMINI_FREE_API_KEY");
+    expect(free.group).toBe("llm");
+    expect(keyRowNote(free)).toContain("무료 등급: 보낸 내용이 구글의 제품 개선에 쓰일 수 있음");
+    expect(keyRowNote({ ...free, purpose: "" })).toContain("무료 등급");
+    expect(keyInputNote(free)).toContain("GEMINI_API_KEY");
+    for (const other of list.filter((item) => item.name !== "GEMINI_FREE_API_KEY")) {
+      expect(keyRowNote(other)).toBeNull();
+    }
+    expect(keyInputNote(row(list, "GEMINI_API_KEY"))).toBeNull();
+    const llm = keySections(list).find((section) => section.rows.some((item) => item.name === "GEMINI_API_KEY"));
+    expect(llm?.rows.map((item) => item.name)).toEqual(["GEMINI_API_KEY", "GEMINI_FREE_API_KEY"]);
   });
 });

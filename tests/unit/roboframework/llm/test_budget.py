@@ -158,8 +158,9 @@ def test_reserve_then_settle_with_actual_usage(tmp_path: Path) -> None:
     assert settle["thought_tokens"] == 20 and settle["caller"] == "agent.test"
     assert set(settle) == {
         "v", "id", "kind", "at", "caller", "model", "input_tokens", "cached_input_tokens",
-        "output_tokens", "thought_tokens", "cost_krw", "over_reserve",
+        "output_tokens", "thought_tokens", "cost_krw", "over_reserve", "tier", "shadow_cost_krw",
     }
+    assert settle["v"] == 2 and settle["tier"] == "paid" and settle["shadow_cost_krw"] == "0"
     assert SECRET_TEXT not in path.read_text()
     assert os.stat(path).st_mode & 0o777 == 0o600
     assert os.stat(path.parent).st_mode & 0o777 == 0o700
@@ -550,7 +551,7 @@ _TEST_ONLY = {"environ", "lookup", "http", "clock"}
 
 
 def _misuses(root: Path) -> list[str]:
-    """llm 밖의 src에서 create_llm에 테스트용 인자를 주거나 BudgetedLLM·CostLedger를 쓰는 곳.
+    """llm 밖의 src에서 create_llm에 테스트용 인자를 주거나 BudgetedLLM·CostLedger를 쓰거나, 무료 등급의 허락된 caller 이름을 빌리는 곳.
 
     @doc: knowledge/semantic/design/Connectors.md#7-테스트
     """
@@ -563,6 +564,13 @@ def _misuses(root: Path) -> list[str]:
         text = path.read_text(encoding="utf-8")
         if "BudgetedLLM" in text or "CostLedger" in text:
             found.append(f"{path}: BudgetedLLM/CostLedger")
+        # 무료 키와 Gemini 클라이언트는 llm 안에서만 쓴다. 엔진의 키 목록은 이름을 보여야 하므로 뺀다.
+        keys_list = path == root / "api" / "keys.py"
+        if not keys_list and any(name in text for name in ("GeminiClient", "FREE_KEY_NAME", "GEMINI_FREE_API_KEY")):
+            found.append(f"{path}: Gemini client or free key")
+        # 무료 등급의 허락 목록에 있는 이름은 llm 안의 연결 시험만 쓴다.
+        if any(name in text for name in ("llm.connection-test", "CONNECTION_TEST_CALLER", "FREE_TIER_CALLERS")):
+            found.append(f"{path}: free tier caller name")
         for node in ast.walk(ast.parse(text)):
             if not isinstance(node, ast.Call):
                 continue
@@ -587,6 +595,17 @@ def test_test_only_arguments_and_internals_are_not_used_outside_llm(tmp_path: Pa
         'llm = create_llm("agent.a", environ={})\nfrom roboframework.llm import CostLedger\n'
     )
     assert len(_misuses(fake_root)) == 2
+    (fake_root / "agents" / "borrow.py").write_text(
+        'llm = create_llm("llm.connection-test", tier="free")\n'
+    )
+    assert len(_misuses(fake_root)) == 3
+    (fake_root / "api").mkdir()
+    (fake_root / "api" / "keys.py").write_text('KEYS = {"GEMINI_FREE_API_KEY": 1}\n')
+    assert len(_misuses(fake_root)) == 3
+    (fake_root / "agents" / "direct.py").write_text(
+        'from roboframework.llm.gemini import GeminiClient\nkey = "GEMINI_FREE_API_KEY"\n'
+    )
+    assert len(_misuses(fake_root)) == 4
 
 
 def test_empty_200_without_text_or_thought_counts_reserved(tmp_path: Path) -> None:

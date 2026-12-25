@@ -159,11 +159,26 @@ export function changeImpact(row: KeyRow, action: "set" | "delete"): string | nu
   return parts.join(" ");
 }
 
+// Gemini 무료 등급 키의 이름. 엔진의 purpose 글과 상관없이 화면이 경고를 늘 보인다.
+const FREE_LLM_KEY = "GEMINI_FREE_API_KEY";
+
 // @doc: knowledge/semantic/design/Desktop.md#55-키-관리-화면
 export function keyInputNote(row: KeyRow): string | null {
-  // 모의투자 앱 키·시크릿 칸에 실전 키를 넣는 실수를 막는 글. 그 밖의 키는 null.
+  // 모의투자 앱 키·시크릿 칸에 실전 키를 넣는 실수를 막는 글. 무료 등급 칸에 유료 키를 넣는 실수도 막는다. 그 밖의 키는 null.
   if (row.mode === "paper" && row.name !== "KIS_PAPER_ACCOUNT_NO") {
     return "모의투자 앱 키만 넣는다. 실전 키를 넣으면 다음 회차가 증권사 오류로 멈춘다.";
+  }
+  if (row.name === FREE_LLM_KEY) {
+    return "결제를 잇지 않은(무료 등급) 프로젝트의 키만 넣는다. 유료 키는 GEMINI_API_KEY에 넣는다.";
+  }
+  return null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#55-키-관리-화면
+export function keyRowNote(row: KeyRow): string | null {
+  // 줄의 쓰임 아래에 덧붙이는 경고. 지금은 Gemini 무료 등급 키 하나다.
+  if (row.name === FREE_LLM_KEY) {
+    return "무료 등급: 보낸 내용이 구글의 제품 개선에 쓰일 수 있음. 연결 시험처럼 허락한 일만 쓰고, 계좌·주문·사용자가 쓴 글은 보내지 않는다.";
   }
   return null;
 }

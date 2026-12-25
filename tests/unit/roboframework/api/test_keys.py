@@ -53,7 +53,7 @@ def test_listing_names_uses_and_live_keys(keys) -> None:
     assert body["status"] == "ok" and body["store_exists"] is False and body["live_keys"] == "market_data_only"
     assert [k["name"] for k in body["keys"]] == [
         "KIS_APP_KEY", "KIS_APP_SECRET", "KIS_PAPER_APP_KEY", "KIS_PAPER_APP_SECRET", "KIS_PAPER_ACCOUNT_NO",
-        "DATA_GO_KR_API_KEY", "DART_API_KEY", "GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "SUPABASE_PUBLISHABLE_KEY",
+        "DATA_GO_KR_API_KEY", "DART_API_KEY", "GEMINI_API_KEY", "GEMINI_FREE_API_KEY", "TELEGRAM_BOT_TOKEN", "SUPABASE_PUBLISHABLE_KEY",
         "SUPABASE_EMAIL", "SUPABASE_PASSWORD"]
     live = [k for k in body["keys"] if k["mode"] == "live"]
     assert {k["name"] for k in live} == {"KIS_APP_KEY", "KIS_APP_SECRET"}
@@ -61,6 +61,8 @@ def test_listing_names_uses_and_live_keys(keys) -> None:
     assert all(k["use"] == "paper_orders" for k in body["keys"] if k["mode"] == "paper")
     assert all(k["stored"] is False and k["updated_at"] is None for k in body["keys"])
     assert _entry(body, "GEMINI_API_KEY")["services"] == []
+    free = _entry(body, "GEMINI_FREE_API_KEY")
+    assert free["group"] == "llm" and free["services"] == [] and "무료" in free["purpose"]
 
 
 def test_put_change_delete_and_file_modes(keys) -> None:
@@ -89,6 +91,8 @@ def test_put_change_delete_and_file_modes(keys) -> None:
                     "reaches": first["reaches"]}
     assert client.delete("/v1/keys/KIS_PAPER_APP_KEY").json()["existed"] is False
     assert client.put("/v1/keys/GEMINI_API_KEY", json={"value": "gemini"}).json()["reaches"] == []
+    assert client.put("/v1/keys/GEMINI_FREE_API_KEY", json={"value": "gemini-free"}).json()["reaches"] == []
+    assert keys["store"].get("GEMINI_FREE_API_KEY") == "gemini-free" and keys["store"].get("GEMINI_API_KEY") == "gemini"
 
 
 def test_change_from_the_command_line_makes_the_date_unknown(keys) -> None:
