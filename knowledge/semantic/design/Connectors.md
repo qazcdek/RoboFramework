@@ -1252,7 +1252,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다., 302(error1.html)는 빈 날이 아닌 실패이고 한 번만 부름 |
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |
 | [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
-| [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 429 다시 보내기, 실패 종류, 시험 명령. 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패 |
+| [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 명령이 아닌 메시지(글, 종류, 보낸 사람, 1:1, 전달, 고침, 글이 repr과 로그에 없음), 받기 위치를 나중에 저장하기, 429 다시 보내기, 실패 종류, 시험 명령(글 대신 길이). 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패 |
 
 ## 8. 텔레그램 봇
 
@@ -1292,13 +1292,15 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
 
 ### 8.3 받기
 
-`poll(timeout: int = 25) -> tuple[TelegramEvent, ...]`은 `getUpdates`를 한 번 부르고 받은 업데이트를 사건으로 바꿔 돌려준다. `timeout`은 긴 폴링의 기다리는 초(0~25)다. HTTP 제한 시간 30초보다 짧아야 하기 때문이다. `allowed_updates`는 `["message", "callback_query"]`다.
+`poll(timeout: int = 25, *, save_offset: bool = True) -> tuple[TelegramEvent, ...]`은 `getUpdates`를 한 번 부르고 받은 업데이트를 사건으로 바꿔 돌려준다. `timeout`은 긴 폴링의 기다리는 초(0~25)다. HTTP 제한 시간 30초보다 짧아야 하기 때문이다. `allowed_updates`는 `["message", "edited_message", "callback_query"]`다(고친 글을 받으려고 `edited_message`를 더했다, M5-T7).
 
 - 받기 위치: `offset`은 마지막으로 받은 `update_id`보다 1 큰 값이고 상태 파일에 남긴다. 다음 `getUpdates`가 이 값을 보내야 앞의 업데이트가 확인된다(공식 문서). 상태 파일을 먼저 쓰고 나서 사건을 돌려준다. 쓰지 못하면 사건을 돌려주지 않고 `STORAGE` 오류를 내며 메모리의 위치도 올리지 않는다. 그래서 다음 `poll`이 같은 업데이트를 다시 받는다.
+- 받기 위치를 나중에 저장하기(M5-T7): `save_offset=False`면 상태 파일의 위치는 그대로 두고(확인 요청의 답은 전처럼 남긴다) 받은 위치는 메모리에만 둔다. 부르는 쪽이 받은 글을 제 기록에 남긴 뒤 [save_offset](../../../src/roboframework/notify/telegram.py#TelegramBot.save_offset)`()`을 부르면 그때 메모리의 위치를 상태 파일에 쓴다(쓰지 못하면 `STORAGE`). **저장하지 않은 위치가 있는 동안의 `poll`은 부르지 않고 `RuntimeError`다.** 다음 `getUpdates`가 더 큰 `offset`을 보내면 텔레그램이 그 앞의 업데이트를 지우므로([getUpdates](https://core.telegram.org/bots/api#getupdates): "All previous updates will be forgotten"), 저장하기 전에 다음 위치로 받으면 아직 남기지 않은 글을 잃기 때문이다. 저장하기 전에 프로세스가 끝나면 다음에 켤 때 저장된 위치부터 다시 받는다. 그래서 같은 업데이트가 두 번 올 수 있고, 부르는 쪽은 사건의 `update_id`로 거른다. 다시 온 버튼 응답은 이미 답한 요청이라 사건을 내지 않는다. 기본(`True`)은 이 일 전과 같다. 처음 켤 때 쌓인 것을 버리는 것(아래)은 늘 바로 저장한다.
 - 처음(상태 파일에 위치가 없을 때)은 쌓인 업데이트를 버린다. `offset=-1`로 마지막 하나만 받아 그 다음을 위치로 삼고 사건으로 돌려주지 않는다. 봇이 꺼져 있던 동안 쌓인 옛 명령(`/resume` 등)이 처음 켤 때 실행되지 않게 하기 위해서다.
 - 대화 거르기: 메시지의 `chat.id`, 콜백의 `message.chat.id`가 `chat_id`가 아니면 버리고 `update_id`와 대화 id만 경고 로그로 남긴다. 위치는 그래도 올린다.
-- 명령: 대화의 글이 `/`로 시작하면 첫 낱말(`@봇이름`은 뗀다)을 명령으로, 나머지를 공백으로 나눈 인자로 본다. [Command](../../../src/roboframework/notify/telegram.py#Command)는 `name: CommandName`, `args: tuple[str, ...]`, `message_id: int`, `sent_at: datetime`(메시지의 `date`, UTC)이다. [CommandName](../../../src/roboframework/notify/telegram.py#CommandName)은 `STATUS`(`/status`), `HALT`(`/halt`), `RESUME`(`/resume`), `AUTO`(`/auto`, M4-T6), `HELP`(`/help`, `/start`), `UNKNOWN`(그 밖의 `/명령`)이다. `/auto`는 뒤의 글을 다른 명령처럼 인자로 그대로 넘긴다: `/auto`는 `args=()`, `/auto off 휴가 중`은 `("off", "휴가", "중")`, `/auto on`은 `("on",)`. `on`·`off`의 뜻과 까닭의 검사(200자, 제어 문자)는 서비스 쪽이 한다([배포 설계 14.4](Deploy.md#144-명령)). 이 모듈은 인자를 고치거나 거르지 않는다. 다른 명령처럼 허락한 대화의 `/auto`만 해석하고 다른 대화의 것은 버린다. 봇의 명령 목록을 텔레그램에 올리는 곳(`setMyCommands`)은 없으므로 더할 곳이 없다. `/`로 시작하지 않는 글과 글이 없는 메시지는 버린다. 오래된 명령을 버릴지는 `sent_at`을 보고 부르는 쪽이 정한다.
-- 버튼 응답: 콜백 데이터가 `a:<id>`나 `r:<id>`가 아니면 버린다. [ConfirmationAnswer](../../../src/roboframework/notify/telegram.py#ConfirmationAnswer)는 `request_id`, `decision: `[Decision](../../../src/roboframework/notify/telegram.py#Decision)(`APPROVED`, `REJECTED`), `expired: bool`, `answered_at: datetime`(받아 처리한 시각)이다.
+- 모양이 틀린 메시지: 허락한 대화의 메시지(명령, 명령이 아닌 글, 고친 글)의 `message_id`나 `date`가 없거나 정수가 아니거나 `date`를 시각으로 바꿀 수 없으면(터무니없이 큰 수 등) 예외를 내지 않고 버리며 `update_id`만 경고 로그로 남긴다. 위치는 올린다. 이상한 업데이트 하나가 받기를 되풀이해 멈추게 하여 그 뒤의 `/halt`가 닿지 않는 일을 막기 위해서다.
+- 명령: 대화의 글이 `/`로 시작하면 첫 낱말(`@봇이름`은 뗀다)을 명령으로, 나머지를 공백으로 나눈 인자로 본다. [Command](../../../src/roboframework/notify/telegram.py#Command)는 `name: CommandName`, `args: tuple[str, ...]`, `message_id: int`, `sent_at: datetime`(메시지의 `date`, UTC), `update_id: int | None`이다. `poll`이 낸 사건에는 `update_id`가 늘 있다(다시 온 것을 거르는 데 쓴다). 기본값 `None`은 사건을 직접 만드는 옛 코드를 위한 것이다. [CommandName](../../../src/roboframework/notify/telegram.py#CommandName)은 `STATUS`(`/status`), `HALT`(`/halt`), `RESUME`(`/resume`), `AUTO`(`/auto`, M4-T6), `HELP`(`/help`, `/start`), `UNKNOWN`(그 밖의 `/명령`)이다. `/auto`는 뒤의 글을 다른 명령처럼 인자로 그대로 넘긴다: `/auto`는 `args=()`, `/auto off 휴가 중`은 `("off", "휴가", "중")`, `/auto on`은 `("on",)`. `on`·`off`의 뜻과 까닭의 검사(200자, 제어 문자)는 서비스 쪽이 한다([배포 설계 14.4](Deploy.md#144-명령)). 이 모듈은 인자를 고치거나 거르지 않는다. 다른 명령처럼 허락한 대화의 `/auto`만 해석하고 다른 대화의 것은 버린다. 봇의 명령 목록을 텔레그램에 올리는 곳(`setMyCommands`)은 없으므로 더할 곳이 없다. 오래된 명령을 버릴지는 `sent_at`을 보고 부르는 쪽이 정한다.
+- 버튼 응답: 콜백 데이터가 `a:<id>`나 `r:<id>`가 아니면 버린다. [ConfirmationAnswer](../../../src/roboframework/notify/telegram.py#ConfirmationAnswer)는 `request_id`, `decision: `[Decision](../../../src/roboframework/notify/telegram.py#Decision)(`APPROVED`, `REJECTED`), `expired: bool`, `answered_at: datetime`(받아 처리한 시각), `update_id: int | None`(`Command`와 같다)이다.
   - 상태 파일의 그 요청이 아직 답이 없고 처리 시각이 만료 전이면 누른 버튼대로다.
   - 만료 뒤면 어느 버튼이든 `REJECTED`이고 `expired`가 참이다. 콜백에는 누른 시각이 없으므로 받아 처리한 시각으로 판단한다. 봇이 늦게 받으면 제때 누른 승인도 거절이 되는데, 이것이 안전한 쪽이다.
   - 모르는 요청 id면 `REJECTED`, `expired` 참으로 돌려준다. 이미 답한 요청이면 사건을 내지 않는다(첫 응답이 정한다).
@@ -1308,7 +1310,17 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
   - 답 없이 만료된 요청: `poll`마다 상태 파일에서 답이 없고 처리 시각이 만료 뒤이고 아직 닫지 않은 요청을 찾아 "⌛ 만료됨"을 붙인다. 사건은 내지 않는다(답이 없던 요청을 거절로 다루는 것은 부르는 쪽이 만료 시각으로 정한다). 닫은 표시(`closed`)를 남겨 다시 고치지 않는다. 그 뒤에 버튼 응답이 오면 위와 같이 만료 뒤 응답으로 다룬다.
   - 고칠 글이 한도를 넘으면 보낸 글을 줄여 결과 줄이 들어가게 한다. 상태 파일에 보낸 글이 없으면(이 기능 전의 파일) 보낸 글 대신 "확인 요청 <id>"를 쓴다.
   - 고치기는 상태 파일을 쓰고 `answerCallbackQuery`를 보낸 뒤에 한다. 요청마다 한 번만 해 본다. 실패하면 요청 id와 오류 종류만 경고 로그로 남기고, 사건은 그대로 돌려준다(사용자 화면의 표시일 뿐이다). 그래서 상태 파일에는 고치기 전에 답과 닫은 표시를 남긴다.
-- `TelegramEvent`는 `Command | ConfirmationAnswer`다. 돌려주는 순서는 업데이트 순서다.
+- 명령이 아닌 메시지(M5-T7, S65): 허락한 대화에서 온 메시지 가운데 `/`로 시작하는 글이 아닌 것은 버리지 않고 [ChatMessage](../../../src/roboframework/notify/telegram.py#ChatMessage)로 돌려준다. 봇이 답하는 것은 봇을 돌리는 서비스(infra)가 한다. 허락하지 않은 대화의 것은 위의 대화 거르기대로 버린다.
+  - `update_id: int`, `message_id: int`, `sent_at: datetime`(메시지의 `date`, UTC).
+  - `text: str | None`: 글(`text`). 글이 없고 사진 등에 붙은 설명(`caption`)이 있으면 그것. 둘 다 없으면 `None`.
+  - `content:` [MessageContent](../../../src/roboframework/notify/telegram.py#MessageContent): 메시지의 종류. `TEXT`, `PHOTO`, `STICKER`, `DOCUMENT`, `VOICE`, `VIDEO`, `AUDIO`, `ANIMATION`, `VIDEO_NOTE`, `LOCATION`, `CONTACT`, `POLL`, 그 밖은 `OTHER`. [Message](https://core.telegram.org/bots/api#message)의 같은 이름 칸(`text`, `photo`, `sticker` …)이 있는지로 정한다. `animation`인 메시지에는 `document`도 함께 오므로 `animation`을 먼저 본다.
+  - `sender_id: int | None`: 보낸 사람(`from.id`). 없으면(채널 등) `None`.
+  - `private: bool`: 1:1 대화(`chat.type`이 `"private"`)인지.
+  - `forwarded: bool`: 전달된 글(`forward_origin`, 옛 칸 `forward_date`가 있음)인지.
+  - `edited: bool`: 고친 글(`edited_message` 업데이트)인지. 고친 글은 `/`로 시작해도 명령으로 보지 않고 버린다. 명령은 처음 보낸 글로만 정한다(지금과 같다).
+  - 글은 `repr`에 넣지 않는다(`text` 칸은 `repr=False`). 이 모듈은 글을 로그에 남기지 않는다. 시험 명령의 `poll`도 글 대신 길이만 찍는다.
+  - 이 사건을 모르는 옛 봇 코드는 사건의 타입을 보고 다루므로(`Command`, `ConfirmationAnswer`) 새 사건에는 아무 일도 하지 않는다. 그래서 옛 봇 코드와 함께 돌아도 깨지지 않는다.
+- `TelegramEvent`는 `Command | ConfirmationAnswer | ChatMessage`다. 돌려주는 순서는 업데이트 순서다.
 
 ### 8.4 상태 파일
 
@@ -1345,7 +1357,7 @@ python -m roboframework.notify.telegram poll --state-path <상태 파일> [--tim
 
 - [main](../../../src/roboframework/notify/telegram.py#main)`(argv=None, *, lookup=None, environ=None, http=None) -> int`이 이 명령이다. `lookup`, `environ`, `http`는 테스트가 가짜를 넣는 자리다.
 - `send-test`는 시험 글 하나와 5분 뒤 만료되는 확인 요청 하나(요청 id `send-test-<UTC 시각>`)를 보내고 메시지 id를 찍는다.
-- `poll`은 `poll`을 한 번 불러 받은 사건을 한 줄씩 찍는다(처음이면 쌓인 것을 버리므로 아무것도 찍지 않을 수 있다).
+- `poll`은 `poll`을 한 번 불러 받은 사건을 한 줄씩 찍는다(처음이면 쌓인 것을 버리므로 아무것도 찍지 않을 수 있다). 명령이 아닌 메시지는 종류, 글의 길이, 1:1·전달·고침 여부만 찍고 글은 찍지 않는다.
 - 성공하면 종료 코드 0, `TelegramError`면 종류와 글을 표준 오류에 찍고 1이다.
 
 ## 9. 회원 계정

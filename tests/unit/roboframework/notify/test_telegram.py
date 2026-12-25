@@ -17,10 +17,12 @@ from roboframework.market import Market
 from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.marketdata.source import FailureKind, MarketDataError
 from roboframework.notify import (
+    ChatMessage,
     Command,
     CommandName,
     ConfirmationAnswer,
     Decision,
+    MessageContent,
     TelegramBot,
     TelegramError,
     escape_markdown,
@@ -78,10 +80,18 @@ class FakeTelegram:
             "answerCallbackQuery": [_ok(True)],
             "editMessageText": [_ok(True)],
         }
+        # 채우면 getUpdates가 실제 규칙을 따른다: 받은 offset 앞의 업데이트는 지우고(잊고) 남은 것을 준다.
+        self.queue: list[dict[str, Any]] | None = None
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         self.requests.append(request)
         method = request.url.rsplit("/", 1)[-1]
+        if method == "getUpdates" and self.queue is not None:
+            offset = json.loads(request.body or b"{}").get("offset", 0)
+            if offset < 0:
+                return _ok(self.queue[offset:])
+            self.queue = [update for update in self.queue if update["update_id"] >= offset]
+            return _ok(list(self.queue))
         if method == "sendMessage" and method not in self.responses:
             self.next_message_id += 1
             return _ok({"message_id": self.next_message_id, "chat": {"id": CHAT}, "date": 0})
@@ -394,7 +404,7 @@ def test_first_poll_skips_backlog_and_saves_offset(
     assert fake.calls("getUpdates")[0] == {
         "offset": -1,
         "timeout": 0,
-        "allowed_updates": ["message", "callback_query"],
+        "allowed_updates": ["message", "edited_message", "callback_query"],
     }
     assert json.loads((tmp_path / "bot" / "state.json").read_text())["offset"] == 5
     fake.responses["getUpdates"] = [_ok([])]
@@ -422,7 +432,7 @@ def test_poll_parses_commands_and_drops_other_chats(
     fake: FakeTelegram,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """이 대화의 명령만 해석하고 다른 대화와 명령이 아닌 글은 버리며 위치는 올린다.
+    """이 대화의 명령만 해석하고 다른 대화는 버리며 위치는 올린다. 명령이 아닌 글은 따로 나온다(M5-T7).
 
     @doc: knowledge/semantic/design/Connectors.md#83-받기
     """
@@ -443,29 +453,30 @@ def test_poll_parses_commands_and_drops_other_chats(
     ]
     with caplog.at_level(logging.WARNING):
         events = bot.poll()
-    assert events == (
+    assert [event.update_id for event in events if isinstance(event, ChatMessage)] == [8, 11]
+    assert tuple(event for event in events if isinstance(event, Command)) == (
         Command(
             name=CommandName.STATUS,
             args=(),
-            message_id=105,
+            message_id=105, update_id=5,
             sent_at=datetime.fromtimestamp(1_798_092_000, UTC),
         ),
         Command(
             name=CommandName.HALT,
             args=("오늘", "장"),
-            message_id=107,
+            message_id=107, update_id=7,
             sent_at=datetime.fromtimestamp(1_798_092_000, UTC),
         ),
         Command(
             name=CommandName.HELP,
             args=(),
-            message_id=109,
+            message_id=109, update_id=9,
             sent_at=datetime.fromtimestamp(1_798_092_000, UTC),
         ),
         Command(
             name=CommandName.UNKNOWN,
             args=("005930",),
-            message_id=110,
+            message_id=110, update_id=10,
             sent_at=datetime.fromtimestamp(1_798_092_000, UTC),
         ),
     )
@@ -500,9 +511,9 @@ def test_poll_parses_auto_with_its_words_and_drops_other_chats(
         events = bot.poll()
     sent = datetime.fromtimestamp(1_798_092_000, UTC)
     assert events == (
-        Command(name=CommandName.AUTO, args=(), message_id=105, sent_at=sent),
-        Command(name=CommandName.AUTO, args=("off", "휴가", "중"), message_id=106, sent_at=sent),
-        Command(name=CommandName.AUTO, args=("on",), message_id=108, sent_at=sent),
+        Command(name=CommandName.AUTO, args=(), message_id=105, update_id=5, sent_at=sent),
+        Command(name=CommandName.AUTO, args=("off", "휴가", "중"), message_id=106, update_id=6, sent_at=sent),
+        Command(name=CommandName.AUTO, args=("on",), message_id=108, update_id=8, sent_at=sent),
     )
     assert f"another chat {OTHER_CHAT}" in caplog.text
     bot.poll()
@@ -540,10 +551,10 @@ def test_button_answers_approve_reject_expire_unknown_and_repeat(
     events = bot.poll()
     at = NOW + timedelta(minutes=2)
     assert events == (
-        ConfirmationAnswer(request_id="early", decision=Decision.APPROVED, expired=False, answered_at=at),
-        ConfirmationAnswer(request_id="late", decision=Decision.REJECTED, expired=True, answered_at=at),
-        ConfirmationAnswer(request_id="no", decision=Decision.REJECTED, expired=False, answered_at=at),
-        ConfirmationAnswer(request_id="ghost", decision=Decision.REJECTED, expired=True, answered_at=at),
+        ConfirmationAnswer(request_id="early", decision=Decision.APPROVED, expired=False, answered_at=at, update_id=5),
+        ConfirmationAnswer(request_id="late", decision=Decision.REJECTED, expired=True, answered_at=at, update_id=6),
+        ConfirmationAnswer(request_id="no", decision=Decision.REJECTED, expired=False, answered_at=at, update_id=7),
+        ConfirmationAnswer(request_id="ghost", decision=Decision.REJECTED, expired=True, answered_at=at, update_id=8),
     )
     notices = [(c["callback_query_id"], c["text"]) for c in fake.calls("answerCallbackQuery")]
     assert notices == [
@@ -600,7 +611,7 @@ def test_expired_unanswered_confirmation_is_closed_once(
     fake.responses["getUpdates"] = [_ok([_button_update(6, "a:quiet")])]
     (answer,) = make_bot().poll()
     assert answer == ConfirmationAnswer(
-        request_id="quiet", decision=Decision.REJECTED, expired=True, answered_at=clock[0]
+        request_id="quiet", decision=Decision.REJECTED, expired=True, answered_at=clock[0], update_id=6
     )
     assert fake.calls("editMessageText")[-1]["text"].endswith("⌛ 만료되어 거절함")
 
@@ -891,3 +902,165 @@ def test_redirect_is_a_failure_even_with_ok_body(
     assert raised.value.kind is FailureKind.UNKNOWN
     assert TOKEN not in str(raised.value) and "x.example" not in str(raised.value)
     assert len(fake.calls("sendMessage")) == 1
+
+
+def test_chat_messages_carry_their_shape_and_hide_text(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """명령이 아닌 메시지는 글, 때, update_id, 보낸 사람, 1:1, 전달, 고침, 종류를 담고 글은 repr과 로그에 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _started(make_bot, fake)
+    private = {"id": CHAT, "type": "private"}
+    base = {"date": 1_798_092_000, "chat": private, "from": {"id": 9001, "is_bot": False}}
+    secret = "내 계좌 비밀 메모"
+    fake.responses["getUpdates"] = [
+        _ok(
+            [
+                {"update_id": 5, "message": {**base, "message_id": 20, "text": secret}},
+                {"update_id": 6, "message": {**base, "message_id": 21, "photo": [{"file_id": "p"}], "caption": "차트"}},
+                {"update_id": 7, "message": {**base, "message_id": 22, "sticker": {"file_id": "s"}}},
+                {"update_id": 8, "message": {**base, "message_id": 23, "animation": {}, "document": {}}},
+                {"update_id": 9, "message": {**base, "message_id": 24, "text": "옮김", "forward_origin": {"type": "user"}}},
+                {"update_id": 10, "edited_message": {**base, "message_id": 20, "text": "고친 글", "edit_date": 1}},
+                {"update_id": 11, "edited_message": {**base, "message_id": 25, "text": "/halt"}},
+                {"update_id": 12, "message": {**base, "chat": {"id": OTHER_CHAT, "type": "private"}, "message_id": 26, "text": "남"}},
+                {"update_id": 13, "message": {"message_id": 27, "date": 1_798_092_000, "chat": {"id": CHAT, "type": "group"}, "new_chat_title": "t"}},
+            ]
+        ),
+    ]
+    with caplog.at_level(logging.DEBUG):
+        events = bot.poll()
+    messages = [event for event in events if isinstance(event, ChatMessage)]
+    assert len(events) == len(messages) == 7
+    first = messages[0]
+    assert (first.update_id, first.message_id, first.text, first.content) == (5, 20, secret, MessageContent.TEXT)
+    assert first.sent_at == datetime.fromtimestamp(1_798_092_000, UTC)
+    assert (first.sender_id, first.private, first.forwarded, first.edited) == (9001, True, False, False)
+    assert [(m.content, m.text) for m in messages[1:4]] == [
+        (MessageContent.PHOTO, "차트"),
+        (MessageContent.STICKER, None),
+        (MessageContent.ANIMATION, None),
+    ]
+    assert messages[4].forwarded and messages[4].text == "옮김"
+    assert messages[5].edited and messages[5].text == "고친 글" and messages[5].update_id == 10
+    last = messages[6]
+    assert (last.content, last.private, last.sender_id) == (MessageContent.OTHER, False, None)
+    assert secret not in repr(first) and secret not in caplog.text and "고친 글" not in caplog.text
+
+
+def test_unsaved_offset_refuses_the_next_poll_until_saved(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    tmp_path: Path,
+) -> None:
+    """저장하지 않은 위치가 있으면 다음 poll을 거절해, 텔레그램이 앞 글을 지우지 않게 한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _started(make_bot, fake)
+    state_file = tmp_path / "bot" / "state.json"
+    fake.queue = [_text_update(5, "안녕"), _text_update(6, "/status")]
+    events = bot.poll(save_offset=False)
+    assert [(type(event), event.update_id) for event in events] == [(ChatMessage, 5), (Command, 6)]
+    assert json.loads(state_file.read_text())["offset"] == 5
+    with pytest.raises(RuntimeError):
+        bot.poll()
+    with pytest.raises(RuntimeError):
+        bot.poll(save_offset=False)
+    # 거절한 poll은 텔레그램을 부르지 않으므로 앞 글이 남아 있다.
+    assert [update["update_id"] for update in fake.queue] == [5, 6]
+    # 저장하기 전에 다시 켜면 저장된 위치부터 같은 글을 다시 받는다(부르는 쪽이 update_id로 거른다).
+    restarted = make_bot()
+    again = restarted.poll(save_offset=False)
+    assert [event.update_id for event in again] == [5, 6]
+    bot.save_offset()
+    assert json.loads(state_file.read_text())["offset"] == 7
+    bot.save_offset()
+    fake.queue.append(_text_update(7, "/halt"))
+    (halt,) = bot.poll()
+    assert isinstance(halt, Command) and halt.name is CommandName.HALT and halt.update_id == 7
+    with pytest.raises(TypeError):
+        bot.poll(save_offset=1)  # type: ignore[arg-type]
+
+
+def test_unsaved_offset_still_saves_button_answers(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    tmp_path: Path,
+) -> None:
+    """위치를 나중에 남겨도 버튼 응답의 답은 바로 남아 다시 와도 사건이 두 번 나지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _started(make_bot, fake)
+    bot.send_confirmation("req-1", "살까요?", expires_at=NOW + timedelta(minutes=5))
+    fake.responses["getUpdates"] = [_ok([_button_update(5, "a:req-1")])]
+    (answer,) = bot.poll(save_offset=False)
+    assert isinstance(answer, ConfirmationAnswer) and answer.decision is Decision.APPROVED
+    saved = json.loads((tmp_path / "bot" / "state.json").read_text())
+    assert saved["offset"] == 5 and saved["confirmations"]["req-1"]["decision"] == "approved"
+    assert make_bot().poll() == ()
+
+
+def test_test_command_prints_chat_messages_without_text(
+    fake: FakeTelegram,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """시험 명령의 poll은 명령이 아닌 메시지의 글 대신 길이만 찍는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#86-시험-명령
+    """
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    keys = {"lookup": {"TELEGRAM_BOT_TOKEN": TOKEN}.get, "environ": {"TELEGRAM_CHAT_ID": str(CHAT)}}
+    state = ["--state-path", str(tmp_path / "state.json")]
+    assert main(["poll", *state, "--timeout", "0"], http=fake, **keys) == 0  # type: ignore[arg-type]
+    fake.responses["getUpdates"] = [_ok([_text_update(1, "비밀 글")])]
+    assert main(["poll", *state, "--timeout", "0"], http=fake, **keys) == 0  # type: ignore[arg-type]
+    output = capsys.readouterr().out
+    assert "message text length 4" in output and "비밀" not in output
+
+
+
+@pytest.mark.parametrize(
+    "weird",
+    [
+        {"update_id": 5, "message": {"chat": {"id": CHAT}, "text": "날짜 없음", "message_id": 1}},
+        {"update_id": 5, "message": {"chat": {"id": CHAT}, "text": "/status", "message_id": 1}},
+        {"update_id": 5, "message": {"chat": {"id": CHAT}, "text": "x", "message_id": "1", "date": 1}},
+        {"update_id": 5, "message": {"chat": {"id": CHAT}, "text": "x", "message_id": 1, "date": 10**20}},
+        {"update_id": 5, "message": {"chat": {"id": CHAT}, "text": "/halt", "message_id": 1, "date": -10**15}},
+        {"update_id": 5, "message": {"chat": {"id": CHAT}, "text": "x", "message_id": 1, "date": 1.5}},
+        {"update_id": 5, "message": {"chat": {"id": CHAT}, "sticker": {}, "message_id": True, "date": 1}},
+        {"update_id": 5, "edited_message": {"chat": {"id": CHAT}, "text": "고침", "message_id": 1}},
+        {"update_id": 5, "edited_message": {"chat": {"id": CHAT}, "text": "고침", "message_id": 1, "date": 10**20}},
+        {"update_id": 5, "message": "글"},
+        {"update_id": 5, "message": {"chat": "x", "text": "x"}},
+        {"update_id": 5, "callback_query": {"id": 1, "data": None, "message": {"chat": {"id": CHAT}}}},
+        {"update_id": 5, "callback_query": "x"},
+        {"update_id": 5, "channel_post": {"text": "x"}},
+    ],
+)
+def test_halt_after_any_weird_update_still_arrives(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    caplog: pytest.LogCaptureFixture,
+    weird: dict[str, Any],
+) -> None:
+    """이상한 업데이트 하나가 받기를 멈추지 않는다: 버리고 위치를 올려 그 뒤의 /halt가 닿는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _started(make_bot, fake)
+    fake.queue = [weird, _text_update(6, "/halt")]
+    with caplog.at_level(logging.WARNING):
+        events = bot.poll()
+    halts = [event for event in events if isinstance(event, Command)]
+    assert [(event.name, event.update_id) for event in halts] == [(CommandName.HALT, 6)]
+    assert bot.poll() == ()
+    assert fake.calls("getUpdates")[-1]["offset"] == 7

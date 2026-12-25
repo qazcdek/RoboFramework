@@ -4,10 +4,12 @@
 """
 
 from roboframework.notify.telegram import (
+    ChatMessage,
     Command,
     CommandName,
     ConfirmationAnswer,
     Decision,
+    MessageContent,
     SentMessage,
     TelegramBot,
     TelegramError,
@@ -16,10 +18,12 @@ from roboframework.notify.telegram import (
 )
 
 __all__ = [
+    "ChatMessage",
     "Command",
     "CommandName",
     "ConfirmationAnswer",
     "Decision",
+    "MessageContent",
     "SentMessage",
     "TelegramBot",
     "TelegramError",

@@ -14,7 +14,7 @@ import re
 import sys
 import time as _time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -38,7 +38,7 @@ _MESSAGE_LIMIT = 4096
 _MAX_POLL_TIMEOUT = 25
 _MAX_RETRY_AFTER = 60
 _KEEP_ANSWERED = timedelta(days=7)
-_ALLOWED_UPDATES = ["message", "callback_query"]
+_ALLOWED_UPDATES = ["message", "edited_message", "callback_query"]
 _TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
 _CHAT_NAME = "TELEGRAM_CHAT_ID"
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_.-]{1,60}")
@@ -126,6 +126,8 @@ class Command:
     args: tuple[str, ...]
     message_id: int
     sent_at: datetime
+    # poll이 낸 사건에는 늘 있다. 다시 온 업데이트를 거르는 데 쓴다.
+    update_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -139,10 +141,50 @@ class ConfirmationAnswer:
     decision: Decision
     expired: bool
     answered_at: datetime
+    update_id: int | None = None
+
+
+class MessageContent(enum.StrEnum):
+    """명령이 아닌 메시지의 종류. 텔레그램 Message의 같은 이름 칸이 있는지로 정한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+
+    TEXT = "text"
+    ANIMATION = "animation"
+    PHOTO = "photo"
+    STICKER = "sticker"
+    DOCUMENT = "document"
+    VOICE = "voice"
+    VIDEO = "video"
+    VIDEO_NOTE = "video_note"
+    AUDIO = "audio"
+    LOCATION = "location"
+    CONTACT = "contact"
+    POLL = "poll"
+    OTHER = "other"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ChatMessage:
+    """허락한 대화에서 받은 명령이 아닌 메시지 하나. 글은 repr에 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+
+    update_id: int
+    message_id: int
+    sent_at: datetime
+    text: str | None = field(repr=False)
+    content: MessageContent
+    sender_id: int | None
+    private: bool
+    forwarded: bool
+    edited: bool
 
 
 # poll이 돌려주는 사건이다.
-TelegramEvent = Command | ConfirmationAnswer
+TelegramEvent = Command | ConfirmationAnswer | ChatMessage
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -266,6 +308,8 @@ class TelegramBot:
             require_duration(call_interval, "call_interval"), monotonic=monotonic, sleep=sleep
         )
         self._state: _State | None = None
+        # poll(save_offset=False)로 받았으나 아직 상태 파일에 남기지 않은 위치.
+        self._unsaved_offset: int | None = None
 
     @classmethod
     def from_env(
@@ -390,20 +434,31 @@ class TelegramBot:
                 return
             raise
 
-    def poll(self, timeout: int = _MAX_POLL_TIMEOUT) -> tuple[TelegramEvent, ...]:
-        """getUpdates를 한 번 불러 이 대화의 명령과 버튼 응답을 돌려준다. 받기 위치를 먼저 남긴다."""
+    def poll(self, timeout: int = _MAX_POLL_TIMEOUT, *, save_offset: bool = True) -> tuple[TelegramEvent, ...]:
+        """getUpdates를 한 번 불러 이 대화의 명령, 버튼 응답, 명령이 아닌 메시지를 돌려준다.
+
+        save_offset이 참이면 받기 위치를 먼저 남긴다. 거짓이면 위치는 메모리에만 두고 save_offset()이 남긴다.
+
+        @doc: knowledge/semantic/design/Connectors.md#83-받기
+        """
         if isinstance(timeout, bool) or not isinstance(timeout, int):
             raise TypeError(f"timeout must be int, got {type(timeout).__name__}")
         if not 0 <= timeout <= _MAX_POLL_TIMEOUT:
             raise ValueError(f"timeout must be 0-{_MAX_POLL_TIMEOUT} seconds")
+        if not isinstance(save_offset, bool):
+            raise TypeError("save_offset must be bool")
+        if self._unsaved_offset is not None:
+            # 더 큰 offset으로 받으면 텔레그램이 앞의 업데이트를 지우므로 저장하기 전에는 받지 않는다.
+            raise RuntimeError("call save_offset() before the next poll")
         state = self._load_state()
         if state.offset is None:
             return self._skip_backlog(state)
+        start = state.offset
         updates = self._updates(
-            {"offset": state.offset, "timeout": timeout, "allowed_updates": _ALLOWED_UPDATES}
+            {"offset": start, "timeout": timeout, "allowed_updates": _ALLOWED_UPDATES}
         )
         now = self._now()
-        offset = state.offset
+        offset = start
         confirmations = dict(state.confirmations)
         events: list[TelegramEvent] = []
         notices: list[tuple[str, str]] = []
@@ -411,10 +466,12 @@ class TelegramBot:
         edits: list[tuple[str, _Pending, str]] = []
         for update_id, update in updates:
             offset = max(offset, update_id + 1)
-            if "message" in update:
-                command = self._command(update_id, update["message"])
-                if command is not None:
-                    events.append(command)
+            if "message" in update or "edited_message" in update:
+                edited = "message" not in update
+                message = update["edited_message"] if edited else update["message"]
+                event = self._message(update_id, message, edited=edited)
+                if event is not None:
+                    events.append(event)
             elif "callback_query" in update:
                 handled = self._answer(update_id, update["callback_query"], confirmations, now)
                 if handled is not None:
@@ -430,7 +487,13 @@ class TelegramBot:
                 closed = replace(pending, closed=True)
                 confirmations[request_id] = closed
                 edits.append((request_id, closed, "⌛ 만료됨"))
-        self._save_state(_State(offset=offset, confirmations=confirmations), now)
+        if save_offset:
+            self._save_state(_State(offset=offset, confirmations=confirmations), now)
+            self._unsaved_offset = None
+        else:
+            # 파일의 위치는 그대로 두고 답만 남긴다. 받은 위치는 save_offset()이 남긴다.
+            self._save_state(_State(offset=state.offset, confirmations=confirmations), now)
+            self._unsaved_offset = offset
         for callback_id, text in notices:
             try:
                 self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
@@ -439,6 +502,17 @@ class TelegramBot:
         for request_id, pending, line in edits:
             self._close_message(request_id, pending, line)
         return tuple(events)
+
+    def save_offset(self) -> None:
+        """poll(save_offset=False)로 받은 위치를 상태 파일에 남긴다. 남길 것이 없으면 아무것도 하지 않는다.
+
+        @doc: knowledge/semantic/design/Connectors.md#83-받기
+        """
+        if self._unsaved_offset is None:
+            return
+        state = self._load_state()
+        self._save_state(replace(state, offset=self._unsaved_offset), self._now())
+        self._unsaved_offset = None
 
     def _close_message(self, request_id: str, pending: _Pending, line: str) -> None:
         """확인 요청 메시지의 버튼을 없애고 결과 줄을 붙인다. 실패하면 경고만 남긴다."""
@@ -459,22 +533,29 @@ class TelegramBot:
         self._save_state(replace(state, offset=offset), self._now())
         return ()
 
-    def _command(self, update_id: int, message: object) -> Command | None:
+    def _message(self, update_id: int, message: object, *, edited: bool) -> Command | ChatMessage | None:
         if not isinstance(message, dict) or not self._from_our_chat(update_id, message):
             return None
         text = message.get("text")
+        message_id, sent = message.get("message_id"), message.get("date")
+        sent_at = _timestamp(sent)
+        if not _is_int(message_id) or sent_at is None:
+            # 이상한 메시지 하나가 받기를 멈추지 않게 버리고 위치는 올린다.
+            _LOG.warning("dropped update %d: message without a usable id or date", update_id)
+            return None
         if not isinstance(text, str) or not text.startswith("/"):
+            return _chat_message(update_id, message, message_id, sent_at, edited=edited)
+        if edited:
+            # 명령은 처음 보낸 글로만 정한다. 고친 명령은 버린다.
             return None
         words = text.split()
         name = words[0][1:].split("@", 1)[0].lower()
-        message_id, sent = message.get("message_id"), message.get("date")
-        if not _is_int(message_id) or not _is_int(sent):
-            raise _malformed(f"update {update_id} has a message without id or date")
         return Command(
             name=_COMMANDS.get(name, CommandName.UNKNOWN),
             args=tuple(words[1:]),
             message_id=message_id,
-            sent_at=datetime.fromtimestamp(sent, UTC),
+            sent_at=sent_at,
+            update_id=update_id,
         )
 
     def _answer(
@@ -508,7 +589,7 @@ class TelegramBot:
         else:
             notice = "승인함" if decision is Decision.APPROVED else "거절함"
         answer = ConfirmationAnswer(
-            request_id=request_id, decision=decision, expired=expired, answered_at=now
+            request_id=request_id, decision=decision, expired=expired, answered_at=now, update_id=update_id
         )
         return answer, (callback_id, notice)
 
@@ -623,6 +704,47 @@ class TelegramBot:
 
     def _now(self) -> datetime:
         return require_aware(self._clock(), "clock()")
+
+
+def _timestamp(value: object) -> datetime | None:
+    # 정수가 아니거나 시각으로 바꿀 수 없으면 None.
+    if not _is_int(value):
+        return None
+    try:
+        return datetime.fromtimestamp(value, UTC)  # type: ignore[arg-type]
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _chat_message(
+    update_id: int, message: Mapping[str, object], message_id: int, sent_at: datetime, *, edited: bool
+) -> ChatMessage:
+    text = message.get("text")
+    if not isinstance(text, str):
+        caption = message.get("caption")
+        text = caption if isinstance(caption, str) else None
+    content = MessageContent.TEXT if isinstance(message.get("text"), str) else MessageContent.OTHER
+    if content is MessageContent.OTHER:
+        # animation인 메시지에는 document도 함께 오므로 animation을 먼저 본다.
+        for kind in MessageContent:
+            if kind not in (MessageContent.TEXT, MessageContent.OTHER) and kind.value in message:
+                content = kind
+                break
+    sender = message.get("from")
+    sender_id = sender.get("id") if isinstance(sender, dict) else None
+    chat = message.get("chat")
+    private = isinstance(chat, dict) and chat.get("type") == "private"
+    return ChatMessage(
+        update_id=update_id,
+        message_id=message_id,
+        sent_at=sent_at,
+        text=text,
+        content=content,
+        sender_id=sender_id if _is_int(sender_id) else None,
+        private=private,
+        forwarded="forward_origin" in message or "forward_date" in message,
+        edited=edited,
+    )
 
 
 def _is_int(value: object) -> bool:
@@ -742,6 +864,14 @@ def main(
 
 
 def _describe(event: TelegramEvent) -> str:
+    if isinstance(event, ChatMessage):
+        # 글은 찍지 않는다.
+        length = 0 if event.text is None else len(event.text)
+        return (
+            f"message {event.content} length {length} private={event.private} "
+            f"forwarded={event.forwarded} edited={event.edited} update {event.update_id} "
+            f"at {event.sent_at.isoformat()}"
+        )
     if isinstance(event, Command):
         args = " ".join(event.args)
         return f"command {event.name} [{args}] message {event.message_id} at {event.sent_at.isoformat()}"
