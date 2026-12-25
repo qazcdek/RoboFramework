@@ -37,6 +37,16 @@ from roboframework.marketdata.http import open_without_redirects
 KEY_NAME = "GEMINI_API_KEY"
 # @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
 FREE_KEY_NAME = "GEMINI_FREE_API_KEY"
+
+
+def agent_key_names() -> frozenset[str]:
+    """에이전트 키 보관소에 들어도 되는 Gemini 키의 이름(유료와 무료). 이름만 주고 값은 주지 않는다.
+
+    무료 키를 누가 쓰는지는 이 집합이 아니라 무료 등급의 허락 목록이 정한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#47-만드는-함수
+    """
+    return frozenset({KEY_NAME, FREE_KEY_NAME})
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/"
 _FULL = frozenset({ThinkingLevel.MINIMAL, ThinkingLevel.LOW, ThinkingLevel.MEDIUM, ThinkingLevel.HIGH})
 # 모델마다 받는 생각의 깊이(생각 문서의 표, 2026-12-25에 봄). 표에 없는 모델은 공급자의 답을 따른다.

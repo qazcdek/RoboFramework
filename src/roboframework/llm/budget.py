@@ -865,6 +865,81 @@ def llm_paths(environ: Mapping[str, str] | None = None) -> tuple[Path, Path]:
     return folder / SETTINGS_FILE_NAME, folder / LEDGER_FILE_NAME
 
 
+class SpendReader:
+    """비용 기록을 읽기만 하는 것. 무리의 쓴 원화(spent_by_prefix)만 줄 수 있다.
+
+    파일과 폴더를 만들지 않고 고치지도 않는다. 비용 기록이 없으면 0으로 본다.
+
+    @doc: knowledge/semantic/design/Connectors.md#47-만드는-함수
+    """
+
+    __slots__ = ("_lock_path", "_path")
+
+    def __init__(self, path: Path) -> None:
+        if not isinstance(path, Path):
+            raise TypeError(f"path must be Path, got {type(path).__name__}")
+        self._path = path
+        self._lock_path = path.with_name(path.name + ".lock")
+
+    def __repr__(self) -> str:
+        return f"SpendReader({str(self._path)!r})"
+
+    def spent_by_prefix(self, now: dt.datetime, prefix: str) -> Spent:
+        """caller가 그 앞부분('.'로 끝남)으로 시작하는 호출만 더한 오늘과 이번 달의 원화.
+
+        @doc: knowledge/semantic/design/Connectors.md#47-만드는-함수
+        """
+        require_group_prefix(prefix)
+        return _group_spent(self._read_rows(), now, prefix)
+
+    def _read_rows(self) -> list[dict[str, object]]:
+        # 쓰는 쪽이 잠금 파일을 만들었으면 함께 읽는 잠금을 쥔다. 없으면 아직 쓴 적이 없다.
+        try:
+            descriptor = os.open(self._lock_path, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            descriptor = None
+        except OSError as error:
+            raise _ledger_error(f"cannot open LLM cost ledger lock: {type(error).__name__}") from None
+        try:
+            if descriptor is not None:
+                fcntl.flock(descriptor, fcntl.LOCK_SH)
+            with open(self._path, "rb") as handle:
+                raw = handle.read()
+        except FileNotFoundError:
+            return []
+        except OSError as error:
+            raise _ledger_error(f"cannot read LLM cost ledger: {type(error).__name__}") from None
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+        lines = raw.split(b"\n")
+        # 줄바꿈 없이 끝난 마지막 줄은 온전하면 세고, 쓰다 끊긴 것이면 뺀다(쓰는 쪽이 고친다).
+        tail = lines.pop()
+        rows = []
+        for number, line in enumerate(lines, start=1):
+            try:
+                rows.append(_check_row(json.loads(line)))
+            except (ValueError, TypeError, UnicodeDecodeError, KeyError):
+                raise _ledger_error(f"LLM cost ledger line {number} is unreadable") from None
+        if tail:
+            try:
+                rows.append(_check_row(json.loads(tail)))
+            except (ValueError, TypeError, UnicodeDecodeError, KeyError):
+                pass
+        return rows
+
+
+def open_spend_source(environ: Mapping[str, str] | None = None) -> SpendReader:
+    """create_llm과 같은 경로 규칙(llm_paths)으로 비용 기록을 읽기만 하는 SpendReader를 연다.
+
+    폴더가 없거나 상대 경로면 LLMBudgetError(kind=ledger). 비용 기록 파일이 없으면 0으로 본다.
+
+    @doc: knowledge/semantic/design/Connectors.md#47-만드는-함수
+    """
+    _, ledger_path = llm_paths(environ)
+    return SpendReader(ledger_path)
+
+
 def create_llm(
     caller: str,
     *,

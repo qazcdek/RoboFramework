@@ -7,8 +7,10 @@ from roboframework.llm.budget import (
     FREE_TIER_CALLERS,
     BudgetedLLM,
     CostLedger,
+    SpendReader,
     Spent,
     create_llm,
+    open_spend_source,
 )
 from roboframework.llm.client import (
     CallOptions,
@@ -22,7 +24,7 @@ from roboframework.llm.client import (
     ThinkingLevel,
     Usage,
 )
-from roboframework.llm.gemini import GeminiClient
+from roboframework.llm.gemini import GeminiClient, agent_key_names
 from roboframework.llm.settings import (
     DEFAULT_SETTINGS,
     GroupLimit,
@@ -50,9 +52,12 @@ __all__ = [
     "Message",
     "ModelPrice",
     "Role",
+    "SpendReader",
     "Spent",
     "ThinkingLevel",
     "Usage",
+    "agent_key_names",
     "create_llm",
     "load_settings",
+    "open_spend_source",
 ]
