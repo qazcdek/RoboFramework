@@ -216,8 +216,10 @@
 ```
 
 - `as_of`: 응답을 만든 시각(정지 파일은 그 순간에 읽는다).
-- `halted`: 참이면 엔진이 새 주문을 내지 않는다. `halt`: 정지 파일의 `halted_at`과 `reason`. 손으로 만든 파일처럼 내용이 JSON이 아니면 `{"halted_at": null, "reason": null, "note": "<파일 내용 앞 200자>"}`이고, 꺼져 있으면 `null`이다.
-- `settings_ok`: 위험 관리 설정이 읽히는지. 거짓이면(설정 경로가 없거나 파일이 망가짐) `"status": "broken"`이고, 엔진이 모든 주문을 거부하는 상태라 `halted`가 참, `halt`·`limits`·`used`는 `null`, `problem`에 까닭이 있다.
+- `halted`: 참이면 엔진이 새 주문을 내지 않는다. 거짓이면 정지가 걸려 있지 않다. `null`이면 모른다(아래 `settings_ok`). `halt`: 정지 파일의 `halted_at`과 `reason`. 손으로 만든 파일처럼 내용이 JSON이 아니면 `{"halted_at": null, "reason": null, "note": "<파일 내용 앞 200자>"}`이고, 꺼져 있으면 `null`이다.
+- `settings_ok`: 위험 관리 설정이 읽히는지. 거짓이면 `"status": "broken"`이고 `halt`·`limits`·`used`는 `null`, `problem`에 까닭이 있다. `halted`는 경우에 따라 다르다.
+  - 설정 파일이 있지만 망가짐: 매매 회차도 같은 파일을 읽어 모든 주문을 거부하므로 `halted`가 참이다(2.7의 `stop_failed_settings_broken`과 같은 사정).
+  - API에 `ROBOFRAMEWORK_RISK_SETTINGS`가 없음: API는 매매 쪽의 설정을 모르므로 `halted`가 `null`(정지 여부 모름)이다. 화면은 `null`을 "정지 여부 모름"으로 보인다. 이때 2.7은 `stop_not_applied`다.
 - `used`: 오늘(한국 날짜) 낸 주문 금액과 수(결과를 모르는 주문 포함), 오늘의 하루 시작 평가액(오늘 회차가 없으면 `null`), 기준 평가액.
 
 ### 2.7 POST /v1/safety/stop
@@ -229,7 +231,203 @@
 ```
 
 - 이미 켜져 있으면 파일을 건드리지 않고 `"already_halted": true`, `"stopped": true`다. 그래서 두 번 눌러도 된다.
-- 설정이 망가져 정지 파일 경로를 알 수 없거나 파일을 쓰지 못하면 HTTP 500 `stop_failed`다(이때 엔진은 이미 모든 주문을 거부하는 상태다). 화면은 사람에게 `touch <정지 파일>`이나 증권사 앱을 쓰라고 알린다.
+- 정지를 켜지 못하면 HTTP 500이고, 주문이 나갈 수 있는지에 따라 `code`가 둘이다. 화면은 둘을 다르게 알린다.
+
+| `code` | 때 | 주문 |
+| --- | --- | --- |
+| `stop_failed_settings_broken` | 위험 관리 설정 파일이 있지만 읽지 못해(형식이 틀림 등) 정지 파일 경로를 알 수 없음 | 매매 회차도 같은 설정 파일을 읽으므로([4절](#4-켜기)) 설정이 망가진 동안 모든 주문을 거부한다([위험 관리 설계 3절](EngineRisk.md)). 정지 파일은 쓰지 않았으니 설정을 고치는 순간 주문이 다시 나갈 수 있다. 화면은 "지금은 주문이 막혀 있지만 정지는 걸리지 않았다"고 알린다. |
+| `stop_not_applied` | 정지 파일을 쓰지 못함(권한, 디스크, 읽기 전용 등), 또는 API에 `ROBOFRAMEWORK_RISK_SETTINGS`가 없어 정지 파일을 모름 | **정지가 걸리지 않았다. 주문이 계속 나갈 수 있다.** 화면은 이것을 가장 크게 알리고, 사람에게 매매 서비스 쪽에서 `python -m roboframework.risk halt`나 `touch <정지 파일>`, 또는 증권사 앱으로 멈추라고 안내한다. |
+
+- 글(`message`)도 위 뜻을 그대로 담는다. 예전 `stop_failed`는 쓰지 않는다.
+
+### 2.8 GET /v1/auth/session
+
+회원 계정의 로그인 상태다(M4-T2). 매매 서비스와 같은 세션 파일([주문 구성 요소 설계 8절](EngineTrading.md#8-계좌-폴더)의 `supabase_session_file`)을 읽고 Supabase를 부르지 않는다.
+
+```json
+{"status": "signed_in", "problem": null, "email": "a***@example.com", "email_confirmed": true, "owner_bound": true, "owner_matches": true, "uploads": "on"}
+```
+
+로그인하지 않았을 때(늘 HTTP 200, 키는 언제나 모두 있다):
+
+```json
+{"status": "signed_out", "problem": null, "email": null, "email_confirmed": null, "owner_bound": true, "owner_matches": null, "uploads": "off"}
+```
+
+- `status`: `signed_in`, `signed_out`(세션 파일이 없음), `not_configured`(`SUPABASE_URL`이나 공개 키가 없음. `problem`에 빠진 이름), `broken`(세션 파일을 읽지 못함).
+- `email`: 첫 글자와 `@` 뒤만 보이게 가린 이메일(`a***@example.com`). 로그인하지 않았으면 `null`. 사용자 ID와 토큰은 싣지 않는다.
+- `owner_bound`: 이 계좌 폴더의 회원이 정해졌는지([주문 구성 요소 설계 9.7.7](EngineTrading.md#977-계좌-폴더의-회원)). `owner_matches`: 로그인한 회원이 그 회원인지(정해지지 않았거나 로그인하지 않았으면 `null`).
+- 회원 파일을 읽지 못하면 `status`는 세션대로 두고 `problem`에 까닭을 담으며 `uploads`는 `off`다(매매 서비스의 `sync`도 그 파일 때문에 멈춘다).
+- `uploads`: 매매 서비스의 투자 이력 올리기가 될지. `on`(로그인했고 회원이 맞거나 아직 정해지지 않음), `off`(로그인하지 않음, 설정 없음, 세션 파일 깨짐, 회원이 다름). 매매(주문)는 이것과 상관없이 돈다.
+
+### 2.9 POST /v1/auth/sign-in
+
+본문 `{"email": "<이메일>", "password": "<비밀번호>"}`. 로그인하고 세션 파일을 바꾼다.
+
+```json
+{"status": "ok", "email": "a***@example.com", "email_confirmed": true, "owner_bound": true, "owner_newly_bound": false}
+```
+
+- 확인과 임시 파일 방식은 명령줄 `sign-in`과 함께 쓰는 한 곳(`sign_in_member`, [주문 구성 요소 설계 9.7.7](EngineTrading.md#977-계좌-폴더의-회원))이다. 이메일 모양(`a@@b.c`, `@b.c`, `a@.c`, `a@b.`, `a@b@c.d` 같은 것)이 틀리면 Supabase를 부르지 않고 400 `bad_request`다.
+- `owner_newly_bound`: 이번 로그인으로 계좌 폴더의 회원이 새로 정해졌으면 참이다. 주문 기록이나 올린 이력이 이미 있어도 회원 파일이 없고 세션이 없거나 깨졌으면(읽지 못함) 처음 로그인한 회원이 회원이 된다(엔진은 앞서 누가 올렸는지 모른다). 화면은 참일 때 "이 계좌 폴더의 이력은 이제 이 회원에게 올라갑니다"를 알린다.
+- 로그인 도중 죽어 남은 임시 세션 파일(토큰이 들어 있다)은 로그인할 때마다와 엔진 API를 켤 때 지운다.
+
+- 새 세션은 먼저 같은 폴더의 임시 파일에 받고, 계좌 폴더의 회원을 확인한 뒤에만 세션 파일로 바꿔 넣는다. 그래서 거부되거나 실패해도 지금 세션(매매 서비스가 쓰는 것)은 그대로다.
+- 회원 확인: 계좌 폴더의 회원 파일이 있으면 그 회원, 없으면 지금 세션 파일의 회원을 기준으로 본다. 기준이 있고 새 로그인이 다른 회원이면 받은 세션을 서버에서 로그아웃하고 지운 뒤 HTTP 409 `other_user`다. 기준이 없으면 이 회원이 계좌 폴더의 회원이 된다.
+- 같은 회원으로 다시 로그인하면 세션만 새것이 된다.
+
+### 2.10 POST /v1/auth/sign-up
+
+본문은 2.9와 같다. 회원가입한다.
+
+```json
+{"status": "ok", "signed_in": true, "needs_confirmation": false, "email": "a***@example.com", "owner_bound": true}
+```
+
+- 이메일 확인을 끈 프로젝트(지금 설정, S53)는 가입과 함께 로그인되어 2.9처럼 세션을 바꿔 넣고 계좌 폴더의 회원이 된다. 이메일 확인을 켠 프로젝트는 `signed_in: false`, `needs_confirmation: true`이고 세션은 그대로다. 메일의 링크를 누른 뒤 2.9로 로그인한다.
+- 먼저 회원 파일이 없고 지금 세션에 회원이 있으면 그 회원을 계좌 폴더의 회원으로 정한다(2.11과 같은 확인). 회원이 있으면 새 회원은 반드시 다른 회원이므로 Supabase를 부르지 않고 HTTP 409 `other_user`다. 회원 파일을 쓰지 못하면 500 `session_storage`다.
+- 이메일 확인을 켠 프로젝트는 이미 있는 이메일에도 성공처럼 답한다([외부 연결 설계 9.2](Connectors.md#92-메서드)). 그때는 `user_exists`가 오지 않는다.
+
+### 2.11 POST /v1/auth/sign-out
+
+본문이 없다. 서버에 로그아웃을 알리고 세션 파일을 지운다(서버에 닿지 않아도 파일은 지운다). 로그인하지 않았으면 아무것도 하지 않는다.
+
+```json
+{"status": "ok", "signed_in": false}
+```
+
+- **지우기 전에 회원을 정한다**: 회원 파일이 없고 세션 파일에 회원이 있으면 그 회원을 계좌 폴더의 회원으로 정한 뒤 지운다. 그러지 않으면 로그아웃한 뒤 다른 회원으로 로그인했을 때 그 회원이 회원으로 굳어 `sync`가 앞 회원의 이력을 통째로 올린다. 회원 파일을 쓰지 못하면 로그아웃하지 않고(세션 파일을 그대로 두고) 500 `session_storage`다. 세션 파일을 읽지 못하면(깨졌거나 권한이 없음) 정할 회원을 모르므로 로그아웃하지 않고 500 `session_storage`로 거부하며 파일을 그대로 둔다. 사람이 파일을 손으로 지우거나 다시 로그인(2.9, 새 세션으로 바꿔 넣음)한다.
+- `SUPABASE_URL`이나 공개 키가 없으면 세션 파일을 읽을 수 없어 회원을 정하지 못한다. 그래서 회원 파일이 있거나 세션 파일이 없을 때만 지우고 성공으로 답하고(서버에 알리지는 못한다), 회원 파일이 없는데 세션 파일이 있으면 로그아웃하지 않고 503 `not_configured`다.
+- 계좌 폴더의 회원 파일은 지우지 않는다. 그래서 로그아웃 뒤에도 다른 회원으로는 로그인할 수 없다.
+- **매매에 주는 영향**: 매매 서비스는 같은 세션 파일로 투자 이력을 올리므로([주문 구성 요소 설계 9.7.6](EngineTrading.md#976-로그인과-실패)) 로그아웃하면 다음 올리기부터 `sign-in`을 하라는 까닭으로 멈춘다(매매 서비스가 하루 한 번 알린다). 주문, 결과 알림, 계좌 화면(2.2~2.7)은 그대로 돈다. 다시 로그인하면 다음 올리기가 밀린 이력을 모두 올린다.
+
+### 2.12 로그인 오류
+
+2.9~2.11의 실패는 3.2의 모양이다. 글은 아래 표의 고정된 글이고 서버의 글, 이메일, 비밀번호, 토큰을 담지 않는다.
+
+| HTTP | `code` | 때 |
+| --- | --- | --- |
+| 400 | `bad_request` | 본문이 JSON 객체가 아님, `email`·`password`가 글이 아니거나 비었음, 이메일 모양이 틀림, 1,000자를 넘음 |
+| 400 | `invalid_credentials` | 이메일이나 비밀번호가 틀림 |
+| 400 | `weak_password` | 비밀번호가 서버의 기준보다 약함 |
+| 400 | `invalid_input` | 서버가 이메일을 받지 않음 |
+| 403 | `email_not_confirmed` | 확인 메일의 링크를 누르지 않음 |
+| 403 | `signup_disabled` | 프로젝트가 가입을 막음 |
+| 409 | `user_exists` | 이미 있는 이메일 |
+| 409 | `other_user` | 계좌 폴더의 회원과 다른 회원 |
+| 429 | `rate_limited` | 서버의 횟수 제한 |
+| 500 | `session_storage` | 세션 파일이나 회원 파일을 읽거나 쓰지 못함 |
+| 502 | `supabase_error` | 서버가 뜻을 알 수 없게 답함 |
+| 503 | `supabase_unreachable` | Supabase에 닿지 않음(연결 실패, 시간 초과, 500대 응답) |
+| 503 | `not_configured` | `SUPABASE_URL`이나 공개 키(`SUPABASE_PUBLISHABLE_KEY`)가 없음 |
+
+### 2.13 GET /v1/keys
+
+증권사·데이터·LLM·알림·회원 계정 키의 목록이다(M4-T3). **값은 어떤 응답에도 싣지 않는다**(일부도, 가린 모양도, 길이도 싣지 않는다). 지금의 암호화 보관소([키 보관 설계](EngineSecrets.md), `ROBOFRAMEWORK_SECRETS_FILE`과 열쇠 파일)를 읽기만 하고, 값을 풀지 않는다.
+
+```json
+{
+  "status": "ok",
+  "problem": null,
+  "store_exists": true,
+  "live_keys": "market_data_only",
+  "keys": [
+    {
+      "name": "KIS_APP_KEY",
+      "group": "broker",
+      "purpose": "한국투자증권 실전 앱 키. 시세·호가를 받는 데만 쓴다. 주문에 쓰지 않는다.",
+      "mode": "live",
+      "use": "market_data_only",
+      "stored": true,
+      "updated_at": "2026-12-25T03:00:00+00:00",
+      "services": ["collection", "realtime"]
+    },
+    {
+      "name": "KIS_PAPER_ACCOUNT_NO",
+      "group": "broker",
+      "purpose": "한국투자증권 모의투자 계좌번호",
+      "mode": "paper",
+      "use": "paper_orders",
+      "stored": true,
+      "updated_at": null,
+      "services": ["trading"]
+    }
+  ]
+}
+```
+
+[KeyRoutes.listing](../../../src/roboframework/api/keys.py#KeyRoutes.listing)이 답한다. [KeyRoutes.attach](../../../src/roboframework/api/keys.py#KeyRoutes.attach)가 2.13~2.15의 경로를 단다. 정한 이름과 쓰임은 [KEYS](../../../src/roboframework/api/keys.py#KEYS)의 [KeySpec](../../../src/roboframework/api/keys.py#KeySpec)이다. 정한 이름은 아래뿐이다. 다른 이름은 받지 않는다(2.16의 `unknown_key`). 이름의 순서는 이 표의 순서다.
+
+| 이름 | `group` | `mode` | `use` | `services` |
+| --- | --- | --- | --- | --- |
+| `KIS_APP_KEY`, `KIS_APP_SECRET` | `broker` | `live` | `market_data_only` | `collection`, `realtime` |
+| `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET` | `broker` | `paper` | `paper_orders` | `trading`, `realtime` |
+| `KIS_PAPER_ACCOUNT_NO` | `broker` | `paper` | `paper_orders` | `trading` |
+| `DATA_GO_KR_API_KEY`, `DART_API_KEY` | `data` | `null` | `data` | `collection` |
+| `GEMINI_API_KEY` | `llm` | `null` | `llm` | 없음(아직 쓰는 서비스가 없다, M5) |
+| `TELEGRAM_BOT_TOKEN` | `notify` | `null` | `notify` | `telegram` |
+| `SUPABASE_PUBLISHABLE_KEY` | `account` | `null` | `account` | `trading`(투자 이력 올리기), 엔진 API의 로그인(2.8~2.11) |
+| `SUPABASE_EMAIL`, `SUPABASE_PASSWORD` | `account` | `null` | `account` | `trading`(회원 계정 묶음. 세션이 풀리면 저절로 다시 로그인하는 데 쓴다, [주문 구성 요소 설계 9.7.8](EngineTrading.md#978-저절로-다시-로그인하기)) |
+
+- **모의 키와 실전 키**: `mode`가 `live`인 키는 실전 계좌의 키이고 `use`가 늘 `market_data_only`다. 응답의 `live_keys`도 늘 `"market_data_only"`다. 실전 주문을 켜는 길은 엔진 API에도 엔진에도 없다(S43). 화면은 두 묶음을 나눠 보이고 실전 키 옆에 "시세에만 씀"을 적는다.
+- `stored`: 보관소에 그 이름이 있는지. 환경 변수(`.env`)로 넘기는 값은 보지 않는다(API가 매매 컨테이너의 환경 변수를 모르기 때문이다).
+- `updated_at`: 엔진 API로 넣거나 바꾼 때. 보관소 옆의 기록 파일 `<저장 파일>.changes.json`(권한 600, 이름마다 시각과 그때의 논스, 값 없음)에서 읽는다. 명령줄(`python -m roboframework.secrets set`, `import-env`)로 바꾼 뒤에는 보관소의 논스가 기록과 달라지므로 `null`(모름)이다. 보관소 파일의 형식은 바꾸지 않는다. 나눈 키 파일도 같은 형식을 쓰고 돌고 있는 컨테이너가 그것을 읽기 때문이다.
+- `services`: 그 키를 쓰는 서비스([컨테이너 배치 설계 4.1.2](Deploy.md#412-서비스마다-나눈-키-저장소)). 각 서비스는 자기 몫만 든 나눈 키 파일을 읽는다.
+- 보관소 파일이 깨졌으면 `"status": "broken"`, `problem`에 까닭(파일 이름과 까닭만), `keys`의 `stored`·`updated_at`은 `null`이다. 보관소가 없으면 `store_exists: false`이고 모두 `stored: false`다.
+
+### 2.14 PUT /v1/keys/{name}
+
+본문 `{"value": "<값>"}`. 넣거나 바꾼다. [KeyRoutes.put](../../../src/roboframework/api/keys.py#KeyRoutes.put)이 한다. `SecretStore.set`을 그대로 부른다(보관소와 열쇠가 모두 없으면 열쇠를 만든다, 권한 600).
+
+```json
+{
+  "status": "ok",
+  "name": "KIS_PAPER_APP_KEY",
+  "created": false,
+  "stored": true,
+  "updated_at": "2026-12-28T00:10:00+00:00",
+  "reaches": [
+    {"service": "trading", "key_file": "secrets-trading.json", "when": "after_split_and_restart",
+     "command": "uv run python -m roboframework.services split-secrets --to \"$HOME/.local/share/roboframework/secrets-trading.json\" KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET KIS_PAPER_ACCOUNT_NO SUPABASE_PUBLISHABLE_KEY SUPABASE_EMAIL SUPABASE_PASSWORD"},
+    {"service": "realtime", "key_file": "secrets-realtime.json", "when": "after_split_and_restart",
+     "command": "uv run python -m roboframework.services split-secrets --to \"$HOME/.local/share/roboframework/secrets-realtime.json\" KIS_APP_KEY KIS_APP_SECRET KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET"}
+  ]
+}
+```
+
+- 값: 비지 않은 글, 4,096자 이하, 앞뒤 공백과 줄바꿈이 없음. `KIS_PAPER_ACCOUNT_NO`는 증권사 연결이 받는 모양과 같이 숫자 8자리 뒤에 `-`와 숫자 2자리가 붙거나 붙지 않아야 한다(`50123456-01`, `5012345601`, `50123456`. 뒤 두 자리가 없으면 `01`). 틀리면 400 `bad_value`이고 글에 값을 넣지 않는다.
+- `SUPABASE_EMAIL`은 이메일 모양이어야 한다(2.9와 같은 검사). 틀리면 400 `bad_value`다.
+- **비밀번호를 바꾸면**: 저장된 비밀번호가 틀려 저절로 로그인이 멈춘 상태(`wrong_password`, 9.7.8)는 `SUPABASE_PASSWORD`를 넣거나 바꾸면 풀린다. 보관소 항목의 논스가 새로 뽑혀 멈출 때 남긴 표지와 달라지기 때문이다. 매매 서비스는 나눈 파일을 다시 만들고 다시 띄운 뒤의 다음 확인에서 한 번 다시 로그인한다.
+- **언제 닿는가**: 엔진 API는 기존 보관소(`ROBOFRAMEWORK_SECRETS_FILE`)만 바꾼다. 서비스는 나눈 키 파일을 읽으므로 바꾼 키는 **그 서비스의 나눈 파일을 다시 만들고(`split-secrets`) 컨테이너를 다시 띄운 뒤**에 닿는다(`when: "after_split_and_restart"`). 나눈 파일은 컨테이너에 파일 하나로 붙어 있어 파일을 바꿔 넣어도 다시 띄우기 전에는 옛 파일을 본다. `reaches`의 `command`는 [컨테이너 배치 설계 4.1.2](Deploy.md#412-서비스마다-나눈-키-저장소)의 명령에 `SUPABASE_EMAIL`, `SUPABASE_PASSWORD`를 더한 것이다(매매용 파일. 그 문서에 더하는 일은 infra의 몫이다). 엔진 API는 나눈 파일을 만들거나 컨테이너를 다시 띄우지 않는다(정한 길: 화면이 명령을 보여 주고 사람이 돌린다. 매매가 도는 중에 키가 바뀌는 일을 사람이 고르게 하기 위해서다). 쓰는 서비스가 없는 키(`GEMINI_API_KEY`)는 `reaches`가 비고, 엔진을 컨테이너 없이 돌릴 때는 바로 닿는다(`get_secret`은 부를 때마다 보관소를 읽는다). `SUPABASE_PUBLISHABLE_KEY`는 엔진 API의 로그인에 바로 닿는다.
+- **매매 중의 거부**(2.16의 `trading_running`, `account_in_use`):
+  - 아래 거부는 이미 든 모의 키를 다른 값으로 바꾸거나 지울 때만 본다. 처음 넣는 것과 같은 값으로 다시 넣는 것은 바꾸는 것이 아니므로 받는다(든 값을 풀어 견준다. 계좌번호는 `50123456`과 `50123456-01`을 같다고 본다).
+  - 매매 회차가 끝나지 않았으면(주문 기록에 끝나지 않은 회차가 있음, 잠그지 않고 읽음) 모의 키 셋(`KIS_PAPER_*`)을 바꾸거나 지우는 요청은 409 `trading_running`이다. 나눈 파일을 바로 다시 만들지는 않더라도 회차가 끝난 뒤 바꾸게 한다.
+  - 계좌를 받아들인 계좌 폴더(주문 기록에 `adopted`가 있음)에서 `KIS_PAPER_ACCOUNT_NO`를 바꾸거나 지우는 요청은 409 `account_in_use`다. 다른 계좌번호로 바꾸면 다음 회차가 이 계좌 폴더의 기록과 다른 계좌를 맞춰 보게 되어 받아들인 상태가 깨진다. 다른 계좌를 쓰려면 새 계좌 폴더에서 받아들인다.
+  - 같은 계좌 폴더에서 모의 앱 키·시크릿을 지우는 요청도 409 `account_in_use`다. 지우고 다시 띄우면 다음 회차가 증권사에 닿지 못해 멈춘다. 바꾸는 것(새 키로 갈아 끼움)은 받는다.
+
+### 2.15 DELETE /v1/keys/{name}
+
+본문이 없다. 지운다(열쇠를 읽지 않는다). [KeyRoutes.delete](../../../src/roboframework/api/keys.py#KeyRoutes.delete)가 한다. 2.14의 거부 규칙을 따른다.
+
+```json
+{"status": "ok", "name": "GEMINI_API_KEY", "existed": true, "stored": false, "reaches": []}
+```
+
+- 없던 이름을 지우면 `existed: false`이고 성공이다. `reaches`는 2.14와 같다(나눈 파일을 다시 만들어야 거기서도 지워진다. `split-secrets`는 기존 보관소에 없는 이름을 나눈 파일에서 지운다).
+
+### 2.16 키 오류
+
+| HTTP | `code` | 때 |
+| --- | --- | --- |
+| 400 | `bad_value` | 본문이 `{"value": <글>}`이 아님, 값의 모양이 틀림(2.14) |
+| 404 | `unknown_key` | 2.13의 표에 없는 이름 |
+| 409 | `trading_running` | 끝나지 않은 매매 회차가 있는데 모의 키를 바꾸거나 지움 |
+| 409 | `account_in_use` | 받아들인 계좌 폴더의 계좌번호를 바꾸거나 지움, 모의 앱 키·시크릿을 지움 |
+| 500 | `store_broken` | 보관소 파일을 읽지 못함(JSON이 아님, 모양이 틀림) |
+| 500 | `key_file_problem` | 열쇠 파일이 없거나 권한이 넓거나 보관소와 맞지 않음 |
+| 500 | `journal_broken` | 매매 중인지 보려고 읽은 주문 기록이 깨짐(바꾸지 않음) |
+
+글에는 이름과 파일 이름, 까닭만 넣는다. 값, 열쇠, 계좌번호는 넣지 않는다.
 
 ## 3. 공통 규칙
 
@@ -252,11 +450,14 @@
 | HTTP | `code` | 때 |
 | --- | --- | --- |
 | 400 | `bad_host` | `Host`가 로컬 주소가 아님(3.1) |
+| 400~503 | 2.12의 코드 | 로그인 경로의 실패(2.12) |
+| 400~500 | 2.16의 코드 | 키 경로의 실패(2.16) |
 | 400 | `bad_request` | `from`·`to`가 정확히 `YYYY-MM-DD`가 아니거나(`20261224`, `2026-W52-1`, 시각이 붙은 글도 거부) 2000-01-01~2100-12-31 밖임(`0001-01-01` 포함), `from`이 `to`보다 늦음, 기간이 400일을 넘음, `reason`이 글이 아니거나 200자를 넘음, 본문이 JSON이 아님 |
 | 401 | `unauthorized` | 토큰이 없거나 틀림 |
 | 404 | `not_found` | 없는 경로 |
 | 405 | `method_not_allowed` | 경로는 있는데 방법이 다름 |
-| 500 | `stop_failed` | 긴급 정지를 켜지 못함(2.7) |
+| 500 | `stop_failed_settings_broken` | 설정이 망가져 정지를 켜지 못함. 주문은 설정이 망가진 동안 거부됨(2.7) |
+| 500 | `stop_not_applied` | 정지를 켜지 못함. 주문이 계속 나갈 수 있음(2.7) |
 | 500 | `internal` | 그 밖의 프로그램 오류. 글은 예외의 종류만 담는다. |
 
 ### 3.3 자료의 상태
@@ -275,7 +476,7 @@
 
 ## 4. 켜기
 
-[roboframework.api](../../../src/roboframework/api/__init__.py)에 있다. [create_app](../../../src/roboframework/api/app.py#create_app)`(settings: ApiSettings, *, token: str, clock=None) -> FastAPI`가 앱을 만들고, [main](../../../src/roboframework/api/cli.py#main)`(argv=None, *, environ=None) -> int`가 `python -m roboframework.api`([진입점](../../../src/roboframework/api/__main__.py))를 실행한다.
+[roboframework.api](../../../src/roboframework/api/__init__.py)에 있다. [create_app](../../../src/roboframework/api/app.py#create_app)`(settings: ApiSettings, *, token: str, clock=None, accounts_http=None, lookup=None) -> FastAPI`가 앱을 만들고(`accounts_http`·`lookup`은 회원 계정 연결의 HTTP 함수와 키 읽기, 테스트가 가짜를 넣는 자리), [main](../../../src/roboframework/api/cli.py#main)`(argv=None, *, environ=None) -> int`가 `python -m roboframework.api`([진입점](../../../src/roboframework/api/__main__.py))를 실행한다.
 
 ```sh
 uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--host 127.0.0.1] [--token-file PATH]
@@ -286,9 +487,12 @@ uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--
 | 환경 변수 | 필요 | 뜻 |
 | --- | --- | --- |
 | `ROBOFRAMEWORK_TRADING_DIR` | 꼭 | 계좌 폴더([주문 구성 요소 설계 8절](EngineTrading.md#8-계좌-폴더)). 주문 기록을 읽는다. |
-| `ROBOFRAMEWORK_RISK_SETTINGS` | 없으면 2.6이 `broken`, 2.7이 `stop_failed` | 위험 관리 설정 파일 |
+| `ROBOFRAMEWORK_RISK_SETTINGS` | 없으면 2.6이 `broken`, 2.7이 `stop_not_applied` | 위험 관리 설정 파일 |
 | `ROBOFRAMEWORK_TARGETS_DIR` | 없으면 2.3이 `empty` | 목표 폴더 |
 | `ROBOFRAMEWORK_DATA_DIR` | 없으면 현재가는 회차의 가격, 종목 이름은 `null` | 데이터 폴더(저장 일봉, 종목 마스터) |
+| `SUPABASE_URL` | 없으면 2.8이 `not_configured`, 2.9~2.11이 `not_configured` | Supabase 프로젝트 주소. 공개 키는 키 보관소의 `SUPABASE_PUBLISHABLE_KEY`([키 보관 설계](EngineSecrets.md))다. |
+| `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE` | 없으면 XDG 기본 경로 | 키 보관소와 열쇠 파일([키 보관 설계 3.1](EngineSecrets.md#31-경로)). 2.13~2.15가 쓴다. |
+| `ROBOFRAMEWORK_SUPABASE_SESSION` | 없으면 계좌 폴더의 `supabase_session.json` | 세션 파일(매매 서비스와 같은 규칙, [AccountPaths.session_file](EngineTrading.md#8-계좌-폴더)) |
 
 - **매매 컨테이너와 같은 것을 가리킨다.** 계좌 폴더, 위험 관리 설정, 목표 폴더는 매매 서비스([컨테이너 배치 설계](Deploy.md))가 쓰는 바로 그 폴더와 파일이어야 한다(컨테이너 안의 경로가 아니라 같은 곳을 가리키는 이 컴퓨터의 경로). 다르면 화면이 엉뚱한 계좌와 목표를 보여 주고, 무엇보다 긴급 정지(2.7)가 매매 서비스가 보지 않는 정지 파일을 만들어 **정지가 걸리지 않는다**. 정지 파일은 설정 파일의 `halt_file`(없으면 설정 파일 옆 `HALT`, [위험 관리 설계 5절](EngineRisk.md#5-긴급-정지))이므로 같은 설정 파일을 써야 같은 정지 파일이 된다.
 
@@ -312,6 +516,8 @@ src/roboframework/api/
 ├── settings.py    # 환경 변수와 경로
 ├── reading.py     # 주문 기록·목표·위험 관리 파일을 읽어 응답의 값을 만듦(잠그지 않음)
 ├── app.py         # FastAPI 앱, 인증, 오류 모양
+├── auth.py        # 회원 로그인 경로(2.8~2.12)
+├── keys.py        # 키 관리 경로(2.13~2.16)
 ├── cli.py         # python -m roboframework.api
 └── __main__.py    # 진입점
 ```
@@ -319,7 +525,9 @@ src/roboframework/api/
 - [reading](../../../src/roboframework/api/reading.py)이 응답의 값을 만든다: [read_journal](../../../src/roboframework/api/reading.py#read_journal)(잠그지 않고 읽고 끊긴 마지막 줄을 뺌), [account](../../../src/roboframework/api/reading.py#account)와 [empty_account](../../../src/roboframework/api/reading.py#empty_account)(2.2), [targets_latest](../../../src/roboframework/api/reading.py#targets_latest)와 [empty_targets](../../../src/roboframework/api/reading.py#empty_targets)(2.3), [orders](../../../src/roboframework/api/reading.py#orders)(2.4), [history](../../../src/roboframework/api/reading.py#history)(2.5), [safety](../../../src/roboframework/api/reading.py#safety)와 [halt_info](../../../src/roboframework/api/reading.py#halt_info)(2.6, 2.7). 깨진 자료는 [BrokenData](../../../src/roboframework/api/reading.py#BrokenData)로 알리고 앱이 `broken`으로 바꾼다. 금액은 [plain](../../../src/roboframework/api/reading.py#plain)이 꼬리 0 없는 글로 바꾼다.
 - 토큰 파일은 [write_token](../../../src/roboframework/api/cli.py#write_token)이 쓴다(3.1).
 - 의존성: `fastapi`, `uvicorn`(R67). 테스트는 FastAPI의 `TestClient`(`httpx`)를 쓴다.
-- `roboframework.api`는 `roboframework.trading`의 기록 읽기, `roboframework.risk`의 설정·긴급 정지, 종목 이름을 읽는 `roboframework.services.order_preview.read_names`(승인 메시지와 같은 길)를 가져온다. 증권사 연결(`roboframework.broker.kis`)과 `roboframework.accounts`, `roboframework.llm`은 가져오지 않는다.
+- 키 경로는 [keys](../../../src/roboframework/api/keys.py)에 있다. [KeyRoutes](../../../src/roboframework/api/keys.py#KeyRoutes)가 2.13~2.15를 달고, [KEYS](../../../src/roboframework/api/keys.py#KEYS)가 정한 이름과 쓰임, [SPLIT_FILES](../../../src/roboframework/api/keys.py#SPLIT_FILES)가 서비스마다 나눈 파일과 이름이다. 보관소는 `roboframework.secrets`의 `SecretStore`를 그대로 쓴다.
+- 로그인 경로는 [auth](../../../src/roboframework/api/auth.py)에 있다. [AuthRoutes](../../../src/roboframework/api/auth.py#AuthRoutes)가 2.8~2.11을 앱에 달고, [mask_email](../../../src/roboframework/api/auth.py#mask_email)이 이메일을 가린다. 회원 계정 연결은 [SupabaseAuth](Connectors.md#91-만들기)를 그대로 쓰고 계좌 폴더의 회원은 [주문 구성 요소의 owner](EngineTrading.md#977-계좌-폴더의-회원)를 쓴다.
+- `roboframework.api`는 `roboframework.accounts`(회원 계정), `roboframework.trading`의 기록 읽기, `roboframework.risk`의 설정·긴급 정지, 종목 이름을 읽는 `roboframework.services.order_preview.read_names`(승인 메시지와 같은 길)를 가져온다. 증권사 연결(`roboframework.broker.kis`)과 `roboframework.llm`은 가져오지 않는다.
 
 ## 6. 테스트
 
@@ -328,4 +536,6 @@ src/roboframework/api/
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
 | [api/test_app](../../../tests/unit/roboframework/api/test_app.py) | [2. 응답 예시](#2-응답-예시)·[3. 공통 규칙](#3-공통-규칙): 경로마다 정상·빈 자료·깨진 자료의 응답, 토큰 없음과 틀림, 응답에 토큰·키·계좌번호가 없음, 기간 인자 오류, 정지가 실제로 정지 파일을 만들고 두 번 눌러도 됨, 설정이 없을 때의 정지 실패, 회차가 기록을 잠그고 쓰는 중에도 읽고 끊긴 마지막 줄을 뺌, 모양이 틀린 줄이면 account·orders·history가 broken, 한글 중간에서 끊긴 마지막 줄, 형식·범위 밖 날짜의 400, 로컬이 아닌 Host의 거부, 종목 마스터의 이름과 없을 때 null과 날이 바뀌면 다시 읽음 |
+| [api/test_auth](../../../tests/unit/roboframework/api/test_auth.py) | [2.8~2.12 로그인](#28-get-v1authsession): 가짜 Supabase Auth로 로그인 상태, 가입(바로 로그인, 확인 메일), 로그인 성공, 틀린 비밀번호, 이미 있는 이메일, 연결 안 됨, 설정 없음, 다른 회원으로 로그인과 가입(세션 그대로), 로그아웃(회원 파일 그대로), 로그와 응답과 오류에 비밀번호·토큰·이메일 원문이 없음 |
+| [api/test_keys](../../../tests/unit/roboframework/api/test_keys.py) | [2.13~2.16 키](#213-get-v1keys): 목록과 쓰임·모의·실전, 넣기·바꾸기·지우기, 보관소와 열쇠 파일 권한 600, 바꾼 때와 명령줄로 바꾼 뒤의 모름, 모르는 이름 거부, 틀린 값, 깨진 보관소와 맞지 않는 열쇠, 매매 중과 받아들인 계좌의 거부, 값이 응답·오류·로그에 없음 |
 | [api/test_cli](../../../tests/unit/roboframework/api/test_cli.py) | [4. 켜기](#4-켜기): 토큰 파일의 권한 600과 끝낼 때 지움, 밖 주소 거부, 환경 변수 없음, 두 번째 API(같은 포트·다른 포트)가 먼저 켠 토큰을 건드리지 않음, 자기 토큰일 때만 지움, 포트 충돌의 4 |

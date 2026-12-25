@@ -219,3 +219,49 @@ describe("App 고친 점", () => {
     expect(later.get("[data-test=change-title]").text()).toBe("12월 28일 계좌 조회의 바뀐 금액");
   });
 });
+
+describe("App 늦은 응답과 다른 길의 정지", () => {
+  const haltedData = () => sampleDashboard({ halted_at: "2026-12-28T00:09:30+00:00", reason: "risk halt" });
+
+  it("정지하지 못했다고 알렸어도 다른 길로 정지가 켜지면 그 글을 지운다", async () => {
+    const bridge = bridgeOf([result(), result(), result({ data: haltedData() })], {
+      outcome: "not_stopped",
+      stopped: false,
+      alreadyHalted: false,
+      haltedAt: null,
+      message: "정지되지 않았다. 주문이 계속 나갈 수 있다.",
+    });
+    const wrapper = await mounted(bridge);
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+    await flushPromises();
+    // 정지 뒤 다시 읽은 자료에서도 정지가 꺼져 있으므로 실패 글이 남는다.
+    expect(wrapper.get("[data-test=stop-result]").text()).toContain("정지되지 않았다");
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-test=stop-result]").exists()).toBe(false);
+    expect(wrapper.find("[data-test=halted-note]").exists()).toBe(true);
+  });
+
+  it("늦게 온 옛 새로 고침 응답은 버린다", async () => {
+    const resolvers: Array<(value: DashboardResult) => void> = [];
+    const bridge = {
+      loadDashboard: vi.fn(() => new Promise<DashboardResult>((resolve) => resolvers.push(resolve))),
+      stopTrading: vi.fn(),
+    };
+    const wrapper = mount(App, { props: { bridge, refreshMs: 0, now: () => new Date("2026-12-28T03:00:00Z") } });
+    await flushPromises();
+    resolvers[0](result());
+    await flushPromises();
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    expect(resolvers).toHaveLength(3);
+    // 새 것(정지 켜짐)이 먼저 오고, 옛 것(정지 꺼짐)이 늦게 온다.
+    resolvers[2](result({ data: haltedData(), fetchedAt: "2026-12-28T00:10:00+00:00" }));
+    await flushPromises();
+    resolvers[1](result({ fetchedAt: "2026-12-28T00:09:00+00:00" }));
+    await flushPromises();
+    expect(wrapper.find("[data-test=halted-note]").exists()).toBe(true);
+    expect(wrapper.get("[data-test=safety]").text()).toContain("긴급 정지 켜짐");
+  });
+});

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -22,6 +23,7 @@ from roboframework.trading.owner import OwnerError, check_owner, owner_of
 # 앞부분 하나, @ 하나, 빈 칸 없는 점으로 나뉜 도메인.
 _EMAIL = re.compile(r"[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+")
 _SIGN_IN_MARK = ".signin-"
+_LOCK_TIMEOUT = 120.0
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -83,7 +85,7 @@ def remove_stale_sign_ins(target: Path) -> int:
 
 
 @contextlib.contextmanager
-def session_lock(target: Path) -> Iterator[None]:
+def session_lock(target: Path, *, timeout: float = _LOCK_TIMEOUT) -> Iterator[None]:
     """세션 파일 옆 .<이름>.lock의 flock 잠금. 로그인, 로그아웃, 저절로 다시 로그인하기가 함께 잡는다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#977-계좌-폴더의-회원
@@ -95,7 +97,15 @@ def session_lock(target: Path) -> Iterator[None]:
     except OSError:
         raise AccountError("session lock cannot be opened", kind=AccountFailure.STORAGE) from None
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise AccountError("the session lock is held too long", kind=AccountFailure.STORAGE) from None
+                time.sleep(0.05)
         yield
     finally:
         os.close(descriptor)
@@ -178,18 +188,32 @@ def sign_in_member(
             # 받은 세션을 서버에서 끝내고 지운다. 지금 세션 파일은 건드리지 않는다.
             pending.sign_out()
             raise OwnerError("this account folder belongs to another member", other_user=True)
-        check_owner(paths, user.id, at=at)
         try:
-            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.replace(temporary, target)
-        except OSError:
-            raise AccountError("session file cannot be written", kind=AccountFailure.STORAGE) from None
+            check_owner(paths, user.id, at=at)
+            try:
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                os.replace(temporary, target)
+            except OSError:
+                raise AccountError("session file cannot be written", kind=AccountFailure.STORAGE) from None
+        except (OwnerError, AccountError):
+            # 진 쪽이거나 바꿔 넣지 못했으면 받은 세션을 서버에서 끝낸다.
+            end_session(pending)
+            raise
     finally:
         with contextlib.suppress(OSError):
             temporary.unlink()
     mark_auto_sign_in(paths, "signed_out_by_user", None)
     mark_auto_sign_in(paths, "wrong_password", None)
     return SignedIn(user=user, owner_newly_bound=owner is None)
+
+
+def end_session(pending: SupabaseAuth) -> None:
+    """받았지만 쓰지 않을 세션을 서버에서 끝내고 그 임시 파일을 지운다. 실패해도 조용히 넘어간다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#977-계좌-폴더의-회원
+    """
+    with contextlib.suppress(AccountError, OSError):
+        pending.sign_out()
 
 
 def _session_member(auth: SupabaseAuth) -> str | None:

@@ -2,7 +2,9 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import type { DashboardSource, StopResult } from "../main/contract";
-import { pickBridge } from "./bridge";
+import AuthPanel from "./AuthPanel.vue";
+import { pickAuth, pickBridge, pickKeys } from "./bridge";
+import KeysPanel from "./KeysPanel.vue";
 import {
   applyResult,
   cashWeight,
@@ -32,6 +34,20 @@ const props = withDefaults(
 );
 
 const bridge = props.bridge === undefined ? pickBridge(window) : props.bridge;
+// 회원 계정(Desktop.md 4.6, 5.4). 자료를 주는 쪽이 계정 함수를 가질 때만 칸을 그린다.
+const auth = pickAuth(bridge);
+// 키 관리(Desktop.md 4.7, 5.5).
+const keys = pickKeys(bridge);
+// 메뉴(5.6): 계좌, 회원 계정, 키. 계좌 띠와 긴급 정지는 어느 화면에서나 위에 있다.
+type Page = "account" | "auth" | "keys";
+const pages: Array<{ id: Page; label: string }> = [
+  { id: "account", label: "계좌" },
+  ...(auth !== null ? [{ id: "auth" as const, label: "회원 계정" }] : []),
+  ...(keys !== null ? [{ id: "keys" as const, label: "키" }] : []),
+];
+// 주소의 `#auth`·`#keys`로 처음 화면을 고를 수 있다(그림 남기기용). 없거나 쓸 수 없는 화면이면 계좌다.
+const hashPage = typeof window === "undefined" ? "" : window.location.hash.slice(1);
+const page = ref<Page>(pages.some((item) => item.id === hashPage) ? (hashPage as Page) : "account");
 const state = ref(initialState());
 const confirming = ref(false);
 const reason = ref("");
@@ -72,11 +88,15 @@ function statusNote(status: string | undefined, problem: string | null | undefin
   return null;
 }
 
+// 새로 고침마다 번호를 매겨, 늦게 온 옛 응답이 새 응답을 덮지 않게 한다.
+let loadSeq = 0;
+
 async function load(): Promise<void> {
   if (bridge === null) {
     state.value = { ...state.value, loading: false };
     return;
   }
+  const seq = ++loadSeq;
   let result;
   try {
     result = await bridge.loadDashboard();
@@ -88,9 +108,21 @@ async function load(): Promise<void> {
       failure: { kind: "bad_response" as const, message: "주 프로세스에서 자료를 받지 못했다." },
     };
   }
+  if (seq !== loadSeq) {
+    // 그 사이에 더 새 읽기를 시작했다. 이 답은 옛 것이므로 버린다.
+    return;
+  }
   state.value = applyResult(state.value, result);
+  if (result.failure !== null || stopResult.value === null) {
+    return;
+  }
+  const halted = safetySummary(state.value.data?.safety ?? null)?.emergencyHalted === true;
   // 정지했다고 들었어도 새 자료에서 정지가 켜져 있지 않으면 "정지했다."를 남기지 않는다.
-  if (stopResult.value?.outcome === "stopped" && result.failure === null && state.value.data?.safety.halted !== true) {
+  if (stopResult.value.outcome === "stopped" && state.value.data?.safety.halted !== true) {
+    stopResult.value = null;
+  }
+  // 정지하지 못했다고 알렸어도 다른 길(정지 파일, 다른 창)로 정지가 켜졌으면 그 글을 지운다.
+  else if (stopResult.value.outcome !== "stopped" && halted) {
     stopResult.value = null;
   }
 }
@@ -166,6 +198,20 @@ onUnmounted(() => {
           {{ stopOutcomeLine(stopResult) }}
         </p>
       </section>
+      <nav v-if="pages.length > 1" class="menu" data-test="menu">
+        <button
+          v-for="item in pages"
+          :key="item.id"
+          type="button"
+          class="menu__item"
+          :class="{ 'menu__item--active': page === item.id }"
+          :aria-current="page === item.id ? 'page' : undefined"
+          :data-test="`menu-${item.id}`"
+          @click="page = item.id"
+        >
+          {{ item.label }}
+        </button>
+      </nav>
     </div>
 
     <p v-if="bridge === null" class="notice" data-test="no-bridge">
@@ -178,6 +224,7 @@ onUnmounted(() => {
       <span v-else> · 아직 받은 자료가 없다.</span>
     </p>
 
+    <template v-if="page === 'account'">
     <p v-if="bridge !== null && state.loading" class="notice" data-test="loading">자료를 읽는 중</p>
 
     <template v-if="data">
@@ -319,7 +366,10 @@ onUnmounted(() => {
         <p v-else class="muted">{{ statusNote(data.orders.status, data.orders.problem) ?? "주문 없음" }}</p>
       </section>
     </template>
+    </template>
 
+    <AuthPanel v-if="auth !== null && page === 'auth'" :auth="auth" />
+    <KeysPanel v-if="keys !== null && page === 'keys'" :keys="keys" />
   </div>
 </template>
 
@@ -352,6 +402,27 @@ body {
   background: #fff;
   border-bottom: 3px solid #c62828;
   padding: 10px 24px;
+}
+.menu {
+  display: flex;
+  gap: 4px;
+  padding: 0 24px;
+  background: #fff;
+  border-bottom: 1px solid #d5dbe5;
+}
+.menu__item {
+  border: none;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 16px;
+  font-size: 15px;
+  color: #4b5563;
+}
+.menu__item--active {
+  border-bottom-color: #1f5fbf;
+  color: #1d2433;
+  font-weight: 700;
 }
 .plain {
   background: #fff;

@@ -433,6 +433,17 @@ export function safetySummary(safety: SafetyResponse | null): SafetyView | null 
   if (safety === null || safety.status === "empty") {
     return null;
   }
+  if (safety.settings_ok === false && typeof safety.halted !== "boolean") {
+    // EngineApi 2.6: API가 매매 쪽의 설정을 모르면 halted가 null이다. 주문이 막혀 있다고 하지 않는다.
+    return {
+      state: "unknown",
+      headline: "정지 여부 모름",
+      detail: `엔진이 정지 여부를 알지 못한다. ${safety.problem ?? ""}`.trim(),
+      usage: null,
+      usageLine: null,
+      emergencyHalted: false,
+    };
+  }
   if (safety.settings_ok === false) {
     // EngineApi 2.6: 설정을 읽지 못하면 엔진이 모든 주문을 거부한다고 답한다. 긴급 정지 파일과는 다르다.
     return {

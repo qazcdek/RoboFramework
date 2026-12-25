@@ -81,6 +81,12 @@ _DETAILS = {
 }
 
 
+_UNRECORDED = (
+    "the stored password was refused, but this could not be recorded in the account folder; "
+    "it is sent once more at the next check"
+)
+
+
 def _check(status: SessionStatus, detail: str | None = None) -> SessionCheck:
     return SessionCheck(status=status, detail=detail or _DETAILS[status])
 
@@ -217,8 +223,11 @@ def _sign_in_again(
             record = {"at": at.isoformat()}
             if current is not None:
                 record["password_stamp"] = current
-            mark_auto_sign_in(paths, _WRONG, record)
             _LOG.info("automatic sign-in refused: wrong password")
+            try:
+                mark_auto_sign_in(paths, _WRONG, record)
+            except AccountError:
+                return _check(SessionStatus.WRONG_PASSWORD, _UNRECORDED)
             return _check(SessionStatus.WRONG_PASSWORD)
         if error.kind is AccountFailure.EMAIL_NOT_CONFIRMED:
             return _check(SessionStatus.NEEDS_PASSWORD, "the stored account has not confirmed its email")

@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { createEngineSource } from "../../../../src/desktop/main/engine";
+import { connectionNotMade, createEngineSource } from "../../../../src/desktop/main/engine";
 import { sampleDashboard } from "../../../../src/desktop/main/sample";
 
 const TOKEN = "tok_abcdefghijklmnopqrstuvwxyz0123456789ABCD";
@@ -153,7 +153,7 @@ describe("createEngineSource", () => {
     expect(failed).toHaveBeenCalledOnce();
 
     const down = vi.fn(async () => {
-      throw new TypeError("fetch failed");
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }) });
     });
     const offline = await source(down as never).stopTrading("x");
     expect(offline.outcome).toBe("not_stopped");
@@ -214,5 +214,231 @@ describe("정지 결과의 확실함", () => {
     expect(result.failure?.kind).toBe("timeout");
     const stop = await source(stalled as never).stopTrading("x");
     expect(stop.outcome).toBe("maybe");
+  });
+});
+
+describe("회원 계정", () => {
+  const PASSWORD = "pw-should-never-leak-1234";
+  const SESSION = {
+    status: "signed_in",
+    problem: null,
+    email: "a***@example.com",
+    email_confirmed: true,
+    owner_bound: true,
+    owner_matches: true,
+    uploads: "on",
+  };
+
+  it("로그인 상태를 토큰과 함께 읽는다", async () => {
+    const fetchImpl = engineFetch({ "/v1/auth/session": () => json(SESSION) });
+    const result = await source(fetchImpl).loadSession();
+    expect(result).toEqual({ session: SESSION, failure: null });
+    expect((fetchImpl.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+    const broken = await source(engineFetch({ "/v1/auth/session": () => json({ status: "weird" }) })).loadSession();
+    expect(broken.failure?.kind).toBe("bad_response");
+    const offline = await source(vi.fn(async () => Promise.reject(new Error("ECONNREFUSED"))) as never).loadSession();
+    expect(offline.failure?.kind).toBe("unreachable");
+  });
+
+  it("로그인과 회원가입은 본문에 이메일과 비밀번호를 담아 POST하고, 결과에는 비밀번호가 없다", async () => {
+    const fetchImpl = engineFetch({
+      "/v1/auth/sign-in": () => json({ status: "ok", email: "a***@example.com", email_confirmed: true, owner_bound: true }),
+      "/v1/auth/sign-up": () =>
+        json({ status: "ok", signed_in: false, needs_confirmation: true, email: "a***@example.com", owner_bound: false }),
+    });
+    const signedIn = await source(fetchImpl).signIn("a@example.com", PASSWORD);
+    expect(signedIn).toEqual({ ok: true, code: null, signedIn: true, needsConfirmation: false, email: "a***@example.com" });
+    const [input, init] = fetchImpl.mock.calls[0];
+    expect(String(input)).toBe("http://127.0.0.1:8731/v1/auth/sign-in");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({ email: "a@example.com", password: PASSWORD });
+    const signedUp = await source(fetchImpl).signUp("a@example.com", PASSWORD);
+    expect(signedUp).toMatchObject({ ok: true, signedIn: false, needsConfirmation: true });
+    expect(JSON.stringify([signedIn, signedUp])).not.toContain(PASSWORD);
+  });
+
+  it.each([
+    [400, "invalid_credentials"],
+    [409, "user_exists"],
+    [409, "other_user"],
+    [503, "supabase_unreachable"],
+    [503, "not_configured"],
+    [429, "rate_limited"],
+  ])("실패 %i %s는 그 code를 준다", async (status, code) => {
+    const fetchImpl = engineFetch({ "/v1/auth/sign-in": () => json({ error: { code, message: "fixed" } }, status) });
+    const result = await source(fetchImpl).signIn("a@example.com", PASSWORD);
+    expect(result).toEqual({ ok: false, code, signedIn: false, needsConfirmation: false, email: null });
+  });
+
+  it("엔진에 닿지 못하거나 설정이 없으면 그 종류를 code로 준다", async () => {
+    const down = vi.fn(async () => Promise.reject(new Error(`ECONNREFUSED ${PASSWORD}`)));
+    const offline = await source(down as never).signIn("a@example.com", PASSWORD);
+    expect(offline).toMatchObject({ ok: false, code: "unreachable" });
+    expect(JSON.stringify(offline)).not.toContain(PASSWORD);
+    const notConfigured = await source(engineFetch(), {}).signIn("a@example.com", PASSWORD);
+    expect(notConfigured.code).toBe("not_configured");
+    const odd = await source(engineFetch({ "/v1/auth/sign-in": () => new Response("<html>", { status: 502 }) })).signIn("a@example.com", PASSWORD);
+    expect(odd.code).toBe("bad_response");
+  });
+
+  it("로그아웃은 본문 없이 POST한다", async () => {
+    const fetchImpl = engineFetch({ "/v1/auth/sign-out": () => json({ status: "ok", signed_in: false }) });
+    const result = await source(fetchImpl).signOut();
+    expect(result).toMatchObject({ ok: true, signedIn: false });
+    expect(fetchImpl.mock.calls[0][1]?.body).toBeUndefined();
+  });
+
+  it("회원 계정 요청은 읽기보다 긴 제한 시간을 쓴다", async () => {
+    vi.useFakeTimers();
+    try {
+      const slow = vi.fn(
+        async (_input: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
+            setTimeout(() => resolve(json({ status: "ok", email: null })), 3000);
+            init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+          }),
+      );
+      const auth = createEngineSource(ENV, { fetch: slow as never, readFile: async () => TOKEN, now: NOW, timeoutMs: 1000, authTimeoutMs: 5000 });
+      const pending = auth.signIn("a@example.com", PASSWORD);
+      await vi.advanceTimersByTimeAsync(3500);
+      expect((await pending).ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("연결 실패의 확실함", () => {
+  const coded = (code: string) => new TypeError("fetch failed", { cause: Object.assign(new Error("x"), { code }) });
+
+  it("연결이 맺어지지 않은 실패만 정지되지 않았다고 단정한다", async () => {
+    for (const code of ["ECONNREFUSED", "ENOTFOUND", "EHOSTUNREACH"]) {
+      const result = await source(vi.fn(async () => Promise.reject(coded(code))) as never).stopTrading("x");
+      expect(result.outcome).toBe("not_stopped");
+    }
+    const aggregate = new TypeError("fetch failed", {
+      cause: new AggregateError([Object.assign(new Error("a"), { code: "ECONNREFUSED" })]),
+    });
+    expect(connectionNotMade(aggregate)).toBe(true);
+  });
+
+  it("보낸 뒤 끊긴 것과 까닭을 모르는 실패는 모름이다", async () => {
+    for (const error of [coded("ECONNRESET"), coded("UND_ERR_SOCKET"), coded("EPIPE"), new TypeError("fetch failed"), new Error("ECONNREFUSED")]) {
+      const result = await source(vi.fn(async () => Promise.reject(error)) as never).stopTrading("x");
+      expect(result.outcome).toBe("maybe");
+      expect(result.message).toContain("정지되지 않았을 수 있다");
+    }
+  });
+
+  it("읽기에서는 둘 다 닿지 못함이다", async () => {
+    const reset = await source(vi.fn(async () => Promise.reject(coded("ECONNRESET"))) as never).loadDashboard();
+    expect(reset.failure?.kind).toBe("unreachable");
+  });
+});
+
+describe("키 관리", () => {
+  const VALUE = "key-value-should-never-leak-9876";
+  const KEYS = {
+    status: "ok",
+    problem: null,
+    store_exists: true,
+    live_keys: "market_data_only",
+    keys: [
+      {
+        name: "KIS_APP_KEY",
+        group: "broker",
+        purpose: "실전",
+        mode: "live",
+        use: "market_data_only",
+        stored: true,
+        updated_at: null,
+        services: ["collection", "realtime"],
+      },
+    ],
+  };
+  const REACH = { service: "trading", key_file: "secrets-trading.json", when: "after_split_and_restart", command: "uv run x" };
+
+  it("키 목록을 토큰과 함께 읽는다", async () => {
+    const fetchImpl = engineFetch({ "/v1/keys": () => json(KEYS) });
+    expect(await source(fetchImpl).loadKeys()).toEqual({ keys: KEYS, failure: null });
+    expect((fetchImpl.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+    const odd = await source(engineFetch({ "/v1/keys": () => json({ status: "ok" }) })).loadKeys();
+    expect(odd.failure?.kind).toBe("bad_response");
+    const broken = await source(engineFetch({ "/v1/keys": () => json({ ...KEYS, status: "broken", problem: "secrets.json" }) })).loadKeys();
+    expect(broken.keys?.status).toBe("broken");
+  });
+
+  it("넣기는 PUT 본문에 값을 담고, 결과에는 값이 없다", async () => {
+    const fetchImpl = engineFetch({
+      "/v1/keys/KIS_PAPER_APP_KEY": () =>
+        json({ status: "ok", name: "KIS_PAPER_APP_KEY", created: false, stored: true, updated_at: "2026-12-28T00:10:00+00:00", reaches: [REACH, { bad: 1 }] }),
+    });
+    const result = await source(fetchImpl).setKey("KIS_PAPER_APP_KEY", VALUE);
+    expect(result).toEqual({
+      ok: true,
+      code: null,
+      name: "KIS_PAPER_APP_KEY",
+      created: false,
+      existed: null,
+      updatedAt: "2026-12-28T00:10:00+00:00",
+      reaches: [REACH],
+    });
+    const [input, init] = fetchImpl.mock.calls[0];
+    expect(String(input)).toBe("http://127.0.0.1:8731/v1/keys/KIS_PAPER_APP_KEY");
+    expect(init?.method).toBe("PUT");
+    expect(JSON.parse(String(init?.body))).toEqual({ value: VALUE });
+    expect(JSON.stringify(result)).not.toContain(VALUE);
+  });
+
+  it("지우기는 본문 없이 DELETE한다", async () => {
+    const fetchImpl = engineFetch({
+      "/v1/keys/GEMINI_API_KEY": () => json({ status: "ok", name: "GEMINI_API_KEY", existed: true, stored: false, reaches: [] }),
+    });
+    const result = await source(fetchImpl).deleteKey("GEMINI_API_KEY");
+    expect(result).toMatchObject({ ok: true, existed: true, reaches: [] });
+    expect(fetchImpl.mock.calls[0][1]?.method).toBe("DELETE");
+    expect(fetchImpl.mock.calls[0][1]?.body).toBeUndefined();
+  });
+
+  it.each([
+    [400, "bad_value"],
+    [404, "unknown_key"],
+    [409, "trading_running"],
+    [409, "account_in_use"],
+    [500, "store_broken"],
+    [500, "key_file_problem"],
+    [500, "journal_broken"],
+  ])("실패 %i %s는 그 code를 준다", async (status, code) => {
+    const fetchImpl = engineFetch({ "/v1/keys/KIS_PAPER_ACCOUNT_NO": () => json({ error: { code, message: "fixed" } }, status) });
+    const result = await source(fetchImpl).setKey("KIS_PAPER_ACCOUNT_NO", VALUE);
+    expect(result).toMatchObject({ ok: false, code, name: "KIS_PAPER_ACCOUNT_NO", reaches: [] });
+  });
+
+  it("엔진에 닿지 못하면 그 종류를 code로 주고 값을 넣지 않는다", async () => {
+    const down = vi.fn(async () => Promise.reject(new TypeError(`fetch failed ${VALUE}`, { cause: Object.assign(new Error("x"), { code: "ECONNREFUSED" }) })));
+    const result = await source(down as never).setKey("GEMINI_API_KEY", VALUE);
+    expect(result).toMatchObject({ ok: false, code: "unreachable" });
+    expect(JSON.stringify(result)).not.toContain(VALUE);
+  });
+});
+
+describe("로그인 제한 시간의 기본값", () => {
+  it("엔진이 Supabase를 기다리는 30초보다 길다", async () => {
+    vi.useFakeTimers();
+    try {
+      const slow = vi.fn(
+        async (_input: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
+            setTimeout(() => resolve(json({ error: { code: "supabase_unreachable", message: "x" } }, 503)), 31000);
+            init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+          }),
+      );
+      const auth = createEngineSource(ENV, { fetch: slow as never, readFile: async () => TOKEN, now: NOW });
+      const pending = auth.signIn("a@example.com", "pw");
+      await vi.advanceTimersByTimeAsync(32000);
+      expect((await pending).code).toBe("supabase_unreachable");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

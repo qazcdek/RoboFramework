@@ -2,13 +2,14 @@
 // @doc: knowledge/semantic/design/Desktop.md#7-테스트
 
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { CHANNELS } from "../../../../src/desktop/main/contract";
-import type { DashboardSource } from "../../../../src/desktop/main/contract";
-import { isAppPage, registerDashboardHandlers } from "../../../../src/desktop/main/ipc";
+import { AUTH_CHANNELS, CHANNELS, KEY_CHANNELS } from "../../../../src/desktop/main/contract";
+import type { AuthSource, DashboardSource, KeySource } from "../../../../src/desktop/main/contract";
+import { isAppPage, registerAuthHandlers, registerDashboardHandlers, registerKeyHandlers } from "../../../../src/desktop/main/ipc";
 import { createSampleSource } from "../../../../src/desktop/main/sample";
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
@@ -90,12 +91,179 @@ describe("registerDashboardHandlers", () => {
 describe("preload", () => {
   const source = readFileSync(resolve(process.cwd(), "src/desktop/main/preload.cts"), "utf8");
 
-  it("두 함수만 같은 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
+  it("계좌 화면의 두 함수와 회원 계정의 네 함수만 같은 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
     expect(source).toContain('exposeInMainWorld("roboframework"');
     expect(source).toContain(`invoke("${CHANNELS.load}")`);
     expect(source).toContain(`invoke("${CHANNELS.stop}", reason)`);
-    expect(source.match(/invoke\(/g)).toHaveLength(2);
+    expect(source).toContain(`invoke("${AUTH_CHANNELS.session}")`);
+    expect(source).toContain(`invoke("${AUTH_CHANNELS.signIn}", email, password)`);
+    expect(source).toContain(`invoke("${AUTH_CHANNELS.signUp}", email, password)`);
+    expect(source).toContain(`invoke("${AUTH_CHANNELS.signOut}")`);
+    expect(source).toContain(`invoke("${KEY_CHANNELS.list}")`);
+    expect(source).toContain(`invoke("${KEY_CHANNELS.set}", name, value)`);
+    expect(source).toContain(`invoke("${KEY_CHANNELS.delete}", name)`);
+    expect(source.match(/invoke\(/g)).toHaveLength(9);
+    // 비밀번호를 콘솔이나 저장소에 두지 않는다.
+    expect(source).not.toMatch(/console|localStorage|sessionStorage/);
     const code = source.split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");
     expect(code).not.toMatch(/token|fs|process|require\("(?!electron)/i);
+  });
+});
+
+describe("registerAuthHandlers", () => {
+  const PASSWORD = "pw-should-never-leak-1234";
+
+  function registerAuth(source: AuthSource): Map<string, Handler> {
+    const handlers = new Map<string, Handler>();
+    registerAuthHandlers({ handle: (channel: string, handler: Handler) => handlers.set(channel, handler) } as never, source, APP_URL);
+    return handlers;
+  }
+
+  function fakeAuth(): AuthSource & Record<keyof AuthSource, ReturnType<typeof vi.fn>> {
+    const ok = { ok: true, code: null, signedIn: true, needsConfirmation: false, email: "a***@example.com" };
+    return {
+      loadSession: vi.fn(async () => ({ session: null, failure: null })),
+      signIn: vi.fn(async () => ok),
+      signUp: vi.fn(async () => ok),
+      signOut: vi.fn(async () => ({ ...ok, signedIn: false, email: null })),
+    } as never;
+  }
+
+  it("네 채널을 등록하고 이메일과 비밀번호를 그대로 넘긴다", async () => {
+    const auth = fakeAuth();
+    const handlers = registerAuth(auth);
+    expect([...handlers.keys()].sort()).toEqual(Object.values(AUTH_CHANNELS).sort());
+    await handlers.get(AUTH_CHANNELS.signIn)?.(APP, "a@example.com", PASSWORD);
+    expect(auth.signIn).toHaveBeenCalledExactlyOnceWith("a@example.com", PASSWORD);
+    await handlers.get(AUTH_CHANNELS.signUp)?.(APP, "a@example.com", PASSWORD);
+    expect(auth.signUp).toHaveBeenCalledOnce();
+    await handlers.get(AUTH_CHANNELS.signOut)?.(APP);
+    expect(auth.signOut).toHaveBeenCalledOnce();
+    await handlers.get(AUTH_CHANNELS.session)?.(APP);
+    expect(auth.loadSession).toHaveBeenCalledOnce();
+  });
+
+  it("앱 밖에서 보낸 요청은 거절한다", async () => {
+    const auth = fakeAuth();
+    const handlers = registerAuth(auth);
+    for (const channel of Object.values(AUTH_CHANNELS)) {
+      await expect(handlers.get(channel)?.(OTHER_FILE, "a@example.com", PASSWORD)).rejects.toThrow("refused");
+    }
+    expect(auth.signIn).not.toHaveBeenCalled();
+  });
+
+  it("글이 아니거나 비었거나 1000자를 넘으면 엔진을 부르지 않고 bad_request다", async () => {
+    const auth = fakeAuth();
+    const handlers = registerAuth(auth);
+    for (const [email, password] of [
+      [1, PASSWORD],
+      ["a@example.com", ""],
+      ["a@example.com", "x".repeat(1001)],
+      [undefined, undefined],
+    ]) {
+      const result = await handlers.get(AUTH_CHANNELS.signIn)?.(APP, email, password);
+      expect(result).toMatchObject({ ok: false, code: "bad_request" });
+      expect(JSON.stringify(result)).not.toContain(PASSWORD);
+    }
+    expect(auth.signIn).not.toHaveBeenCalled();
+  });
+
+  it("예외는 비밀번호 없이 실패로 바꾼다", async () => {
+    const auth = fakeAuth();
+    auth.signIn.mockRejectedValueOnce(new Error(`boom ${PASSWORD}`));
+    auth.loadSession.mockRejectedValueOnce(new Error("boom"));
+    const handlers = registerAuth(auth);
+    const result = await handlers.get(AUTH_CHANNELS.signIn)?.(APP, "a@example.com", PASSWORD);
+    expect(result).toMatchObject({ ok: false, code: "bad_response" });
+    expect(JSON.stringify(result)).not.toContain(PASSWORD);
+    expect(await handlers.get(AUTH_CHANNELS.session)?.(APP)).toMatchObject({ session: null, failure: { kind: "bad_response" } });
+  });
+});
+
+describe("isAppPage와 설치 경로의 특수 글자", () => {
+  it.each(["/home/u/my~apps/app", "/opt/[beta]/app", "/opt/a^b/app", "/opt/a|b/app", "/opt/한글 폴더/app", "/opt/100%/app"])(
+    "%s에 설치해도 앱 자신의 화면을 받는다",
+    (root) => {
+      const appUrl = pathToFileURL(`${root}/out/desktop/renderer/index.html`).href;
+      // Chromium이 이스케이프하지 않고 두는 글자를 그대로 둔 주소도 같은 파일로 본다.
+      const raw = `file://${root.replace(/ /g, "%20").replace(/%(?!20)/g, "%25").replace(/한글/g, encodeURIComponent("한글"))}/out/desktop/renderer/index.html`;
+      expect(isAppPage(appUrl, appUrl)).toBe(true);
+      expect(isAppPage(raw, appUrl)).toBe(true);
+      expect(isAppPage(`${appUrl}?sample=1#x`, appUrl)).toBe(true);
+      expect(isAppPage(pathToFileURL(`${root}/out/desktop/renderer/other.html`).href, appUrl)).toBe(false);
+    },
+  );
+
+  it("특수 글자 경로에 설치해도 IPC를 받는다", async () => {
+    const appUrl = pathToFileURL("/opt/[beta]~x/out/desktop/renderer/index.html").href;
+    const source = { loadDashboard: vi.fn(async () => ({ source: "sample", fetchedAt: "", data: null, failure: null })), stopTrading: vi.fn() };
+    const handlers = new Map<string, Handler>();
+    registerDashboardHandlers({ handle: (channel: string, handler: Handler) => handlers.set(channel, handler) } as never, source as never, appUrl);
+    await handlers.get(CHANNELS.load)?.({ senderFrame: { url: "file:///opt/[beta]~x/out/desktop/renderer/index.html" } });
+    expect(source.loadDashboard).toHaveBeenCalledOnce();
+  });
+});
+
+describe("registerKeyHandlers", () => {
+  const VALUE = "key-value-should-never-leak-9876";
+
+  function registerKeys(source: KeySource): Map<string, Handler> {
+    const handlers = new Map<string, Handler>();
+    registerKeyHandlers({ handle: (channel: string, handler: Handler) => handlers.set(channel, handler) } as never, source, APP_URL);
+    return handlers;
+  }
+
+  function fakeKeys() {
+    const ok = { ok: true, code: null, name: "GEMINI_API_KEY", created: true, existed: null, updatedAt: null, reaches: [] };
+    return {
+      loadKeys: vi.fn(async () => ({ keys: null, failure: null })),
+      setKey: vi.fn(async () => ok),
+      deleteKey: vi.fn(async () => ok),
+    };
+  }
+
+  it("세 채널을 등록하고 이름과 값을 그대로 넘긴다", async () => {
+    const keys = fakeKeys();
+    const handlers = registerKeys(keys as never);
+    expect([...handlers.keys()].sort()).toEqual(Object.values(KEY_CHANNELS).sort());
+    await handlers.get(KEY_CHANNELS.set)?.(APP, "GEMINI_API_KEY", VALUE);
+    expect(keys.setKey).toHaveBeenCalledExactlyOnceWith("GEMINI_API_KEY", VALUE);
+    await handlers.get(KEY_CHANNELS.delete)?.(APP, "GEMINI_API_KEY");
+    expect(keys.deleteKey).toHaveBeenCalledExactlyOnceWith("GEMINI_API_KEY");
+    await handlers.get(KEY_CHANNELS.list)?.(APP);
+    expect(keys.loadKeys).toHaveBeenCalledOnce();
+  });
+
+  it("앱 밖에서 보낸 요청은 거절한다", async () => {
+    const keys = fakeKeys();
+    const handlers = registerKeys(keys as never);
+    for (const channel of Object.values(KEY_CHANNELS)) {
+      await expect(handlers.get(channel)?.(OTHER_FILE, "GEMINI_API_KEY", VALUE)).rejects.toThrow("refused");
+    }
+    expect(keys.setKey).not.toHaveBeenCalled();
+  });
+
+  it("모르는 이름과 틀린 값은 엔진을 부르지 않는다", async () => {
+    const keys = fakeKeys();
+    const handlers = registerKeys(keys as never);
+    expect(await handlers.get(KEY_CHANNELS.set)?.(APP, "AWS_SECRET", VALUE)).toMatchObject({ ok: false, code: "unknown_key" });
+    expect(await handlers.get(KEY_CHANNELS.delete)?.(APP, 42)).toMatchObject({ ok: false, code: "unknown_key" });
+    for (const value of ["", 5, "x".repeat(4097), undefined]) {
+      const result = await handlers.get(KEY_CHANNELS.set)?.(APP, "GEMINI_API_KEY", value);
+      expect(result).toMatchObject({ ok: false, code: "bad_value" });
+    }
+    expect(keys.setKey).not.toHaveBeenCalled();
+    expect(keys.deleteKey).not.toHaveBeenCalled();
+  });
+
+  it("예외는 값 없이 실패로 바꾼다", async () => {
+    const keys = fakeKeys();
+    keys.setKey.mockRejectedValueOnce(new Error(`boom ${VALUE}`));
+    keys.loadKeys.mockRejectedValueOnce(new Error("boom"));
+    const handlers = registerKeys(keys as never);
+    const result = await handlers.get(KEY_CHANNELS.set)?.(APP, "GEMINI_API_KEY", VALUE);
+    expect(result).toMatchObject({ ok: false, code: "bad_response" });
+    expect(JSON.stringify(result)).not.toContain(VALUE);
+    expect(await handlers.get(KEY_CHANNELS.list)?.(APP)).toMatchObject({ keys: null, failure: { kind: "bad_response" } });
   });
 });

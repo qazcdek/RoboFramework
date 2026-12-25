@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { captureWindow, createMainWindow, parseLaunchOptions, startApp } from "../../../../src/desktop/main/app";
 import type { BrowserWindow } from "electron";
-import { CHANNELS } from "../../../../src/desktop/main/contract";
+import { AUTH_CHANNELS, CHANNELS, KEY_CHANNELS } from "../../../../src/desktop/main/contract";
 import { createSampleSource } from "../../../../src/desktop/main/sample";
 
 const electron = vi.hoisted(() => {
@@ -172,6 +172,20 @@ describe("preload와 IPC, 그림 남기기", () => {
     startApp("/app/renderer/index.html", { source: createSampleSource() });
     await flushPromises();
     expect([...electron.ipcHandlers.keys()].sort()).toEqual([CHANNELS.load, CHANNELS.stop].sort());
+  });
+
+  it("키 관리를 주면 그 채널 셋도 등록한다", async () => {
+    const source = createSampleSource();
+    startApp("/app/renderer/index.html", { source, keys: source });
+    await flushPromises();
+    expect([...electron.ipcHandlers.keys()].sort()).toEqual([CHANNELS.load, CHANNELS.stop, ...Object.values(KEY_CHANNELS)].sort());
+  });
+
+  it("회원 계정을 주면 그 채널 넷도 등록한다", async () => {
+    const source = createSampleSource();
+    startApp("/app/renderer/index.html", { source, auth: source });
+    await flushPromises();
+    expect([...electron.ipcHandlers.keys()].sort()).toEqual([CHANNELS.load, CHANNELS.stop, ...Object.values(AUTH_CHANNELS)].sort());
   });
 
   it("그림 경로를 주면 창을 연 뒤 PNG를 쓰고 끝낸다", async () => {

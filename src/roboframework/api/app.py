@@ -20,8 +20,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from roboframework import get_version
 from roboframework.api import reading
+from roboframework.api.auth import AuthRoutes
+from roboframework.api.keys import KeyRoutes
 from roboframework.api.settings import ApiSettings
 from roboframework.risk import RiskSettingsError, load_settings
+from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.risk.emergency import halt
 from roboframework.services.order_preview import read_names
 
@@ -48,7 +51,12 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 
 def create_app(
-    settings: ApiSettings, *, token: str, clock: Callable[[], datetime] | None = None
+    settings: ApiSettings,
+    *,
+    token: str,
+    clock: Callable[[], datetime] | None = None,
+    accounts_http: Callable[[HttpRequest], HttpResponse] | None = None,
+    lookup: Callable[[str], str | None] | None = None,
 ) -> FastAPI:
     """경로와 토큰 확인을 단 앱을 만든다.
 
@@ -157,21 +165,37 @@ def create_app(
     async def stop(request: Request) -> dict[str, Any]:
         reason = await _reason(request)
         if settings.risk_settings is None:
-            raise _ApiError(500, "stop_failed", "ROBOFRAMEWORK_RISK_SETTINGS is not set")
+            raise _ApiError(
+                500,
+                "stop_not_applied",
+                "the halt was NOT turned on: ROBOFRAMEWORK_RISK_SETTINGS is not set, so the halt file is unknown; "
+                "orders may still go out",
+            )
         try:
             halt_file = load_settings(settings.risk_settings).halt_file
         except RiskSettingsError:
-            raise _ApiError(500, "stop_failed", "risk settings cannot be read, so the halt file is unknown") from None
+            raise _ApiError(
+                500,
+                "stop_failed_settings_broken",
+                "the halt was not turned on because the risk settings cannot be read; "
+                "while they stay broken every order is refused, but orders resume once they are fixed",
+            ) from None
         problem = None
         try:
             made = halt(halt_file, reason=f"desktop: {reason}" if reason else "desktop", now=now())
         except OSError as error:
             problem = type(error).__name__
         if problem is not None:
-            raise _ApiError(500, "stop_failed", f"cannot write the halt file: {problem}")
+            raise _ApiError(
+                500,
+                "stop_not_applied",
+                f"the halt was NOT turned on: the halt file cannot be written ({problem}); orders may still go out",
+            )
         _LOG.warning("emergency halt %s from the desktop", "turned on" if made else "was already on")
         return {"status": "ok", "stopped": True, "already_halted": not made, "halt": reading.halt_info(halt_file)}
 
+    AuthRoutes(settings, now, http=accounts_http, lookup=lookup).attach(app)
+    KeyRoutes(settings, now).attach(app)
     return app
 
 

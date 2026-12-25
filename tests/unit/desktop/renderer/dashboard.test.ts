@@ -288,7 +288,12 @@ describe("고친 점", () => {
     const missing = { ...data.safety } as Partial<typeof data.safety>;
     delete missing.halted;
     expect(safetySummary(missing as typeof data.safety)).toMatchObject({ state: "unknown", headline: "정지 여부 모름", emergencyHalted: false });
-    expect(safetySummary({ ...data.safety, halted: null as unknown as boolean })?.state).toBe("unknown");
+    expect(safetySummary({ ...data.safety, halted: null })?.state).toBe("unknown");
+    // API가 매매 쪽의 설정을 모르면 settings_ok가 거짓이고 halted가 null이다. 설정 오류가 아니라 모름이다.
+    const unknownSettings = { ...data.safety, status: "broken" as const, settings_ok: false, halted: null, halt: null, limits: null, used: null, problem: "ROBOFRAMEWORK_RISK_SETTINGS가 없음" };
+    expect(safetySummary(unknownSettings)).toMatchObject({ state: "unknown", headline: "정지 여부 모름", emergencyHalted: false });
+    expect(safetySummary(unknownSettings)?.detail).toContain("ROBOFRAMEWORK_RISK_SETTINGS가 없음");
+    expect(safetySummary(unknownSettings)?.detail).not.toContain("거부");
   });
 
   it("증권사가 거부하거나 취소한 주문은 접수로 보이지 않는다", () => {

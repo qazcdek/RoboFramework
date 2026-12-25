@@ -119,7 +119,8 @@ export interface HaltInfo {
 
 // @doc: knowledge/semantic/design/Desktop.md#42-자료의-모양
 export interface SafetyResponse extends DataResponse {
-  halted: boolean;
+  // 참: 정지됨, 거짓: 정지 안 됨, null: 모름(API가 매매 쪽의 위험 관리 설정을 모를 때, EngineApi 2.6).
+  halted: boolean | null;
   halt: HaltInfo | null;
   settings_ok: boolean;
   today: string | null;
@@ -198,3 +199,139 @@ export const CHANNELS = {
 // 정지 까닭의 최대 길이(EngineApi.md 2.7).
 // @doc: knowledge/semantic/design/Desktop.md#45-ipc와-그림-남기기
 export const MAX_REASON_LENGTH = 200;
+
+// 회원 계정(M4-T2). 엔진 API 2.8~2.12의 모양이다. 비밀번호는 요청에만 있고 어디에도 담지 않는다.
+
+// @doc: knowledge/semantic/design/Desktop.md#46-회원-계정
+export type AuthStatus = "signed_in" | "signed_out" | "not_configured" | "broken";
+
+// @doc: knowledge/semantic/design/Desktop.md#46-회원-계정
+export interface AuthSessionResponse {
+  status: AuthStatus;
+  problem: string | null;
+  // 가린 이메일(`a***@example.com`). 사용자 ID와 토큰은 오지 않는다.
+  email: string | null;
+  email_confirmed: boolean | null;
+  owner_bound: boolean | null;
+  owner_matches: boolean | null;
+  uploads: "on" | "off" | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#46-회원-계정
+export interface AuthSessionResult {
+  session: AuthSessionResponse | null;
+  failure: LoadFailure | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#46-회원-계정
+export interface AuthResult {
+  ok: boolean;
+  // 실패의 까닭: 엔진 API 2.12의 `code`이거나 연결 실패의 `LoadFailureKind`. 성공이면 null.
+  code: string | null;
+  signedIn: boolean;
+  needsConfirmation: boolean;
+  email: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#46-회원-계정
+export interface AuthSource {
+  loadSession(): Promise<AuthSessionResult>;
+  signIn(email: string, password: string): Promise<AuthResult>;
+  signUp(email: string, password: string): Promise<AuthResult>;
+  signOut(): Promise<AuthResult>;
+}
+
+export const AUTH_CHANNELS = {
+  session: "auth:session",
+  signIn: "auth:sign-in",
+  signUp: "auth:sign-up",
+  signOut: "auth:sign-out",
+} as const;
+
+// 엔진 API 2.12의 bad_request 기준과 같다.
+export const MAX_CREDENTIAL_LENGTH = 1000;
+
+// 키 관리(M4-T3). 엔진 API 2.13~2.16의 모양이다. 키 값은 넣기·바꾸기 요청에만 있고 어떤 응답에도 없다.
+
+// @doc: knowledge/semantic/design/Desktop.md#47-키-관리
+export type KeyGroup = "broker" | "data" | "llm" | "notify" | "account";
+
+// @doc: knowledge/semantic/design/Desktop.md#47-키-관리
+export interface KeyRow {
+  name: string;
+  group: KeyGroup;
+  purpose: string;
+  // live: 실전 계좌의 키(늘 시세에만 씀). paper: 모의투자. null: 계좌와 상관없음.
+  mode: "live" | "paper" | null;
+  use: "market_data_only" | "paper_orders" | "data" | "llm" | "notify" | "account";
+  // 보관소에 있는지. 보관소가 깨졌으면 null(모름).
+  stored: boolean | null;
+  updated_at: string | null;
+  services: string[];
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#47-키-관리
+export interface KeysResponse {
+  status: "ok" | "broken";
+  problem: string | null;
+  store_exists: boolean;
+  live_keys: "market_data_only";
+  keys: KeyRow[];
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#47-키-관리
+export interface KeysResult {
+  keys: KeysResponse | null;
+  failure: LoadFailure | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#47-키-관리
+export interface KeyReach {
+  service: string;
+  key_file: string;
+  when: string;
+  command: string;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#47-키-관리
+export interface KeyChangeResult {
+  ok: boolean;
+  // 실패의 까닭: 엔진 API 2.16의 `code`이거나 연결 실패의 `LoadFailureKind`. 성공이면 null.
+  code: string | null;
+  name: string;
+  // 넣기면 새로 만들었는지, 지우기면 있었는지. 모르면 null.
+  created: boolean | null;
+  existed: boolean | null;
+  updatedAt: string | null;
+  reaches: KeyReach[];
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#47-키-관리
+export interface KeySource {
+  loadKeys(): Promise<KeysResult>;
+  setKey(name: string, value: string): Promise<KeyChangeResult>;
+  deleteKey(name: string): Promise<KeyChangeResult>;
+}
+
+export const KEY_CHANNELS = {
+  list: "keys:list",
+  set: "keys:set",
+  delete: "keys:delete",
+} as const;
+
+// 엔진 API 2.13의 표의 이름과 차례. 주 프로세스는 이 밖의 이름을 엔진에 보내지 않는다.
+export const KEY_NAMES = [
+  "KIS_APP_KEY",
+  "KIS_APP_SECRET",
+  "KIS_PAPER_APP_KEY",
+  "KIS_PAPER_APP_SECRET",
+  "KIS_PAPER_ACCOUNT_NO",
+  "DATA_GO_KR_API_KEY",
+  "DART_API_KEY",
+  "GEMINI_API_KEY",
+  "TELEGRAM_BOT_TOKEN",
+  "SUPABASE_PUBLISHABLE_KEY",
+] as const;
+
+// 엔진 API 2.14의 값 길이 한도.
+export const MAX_KEY_VALUE_LENGTH = 4096;

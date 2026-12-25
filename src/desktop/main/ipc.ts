@@ -1,24 +1,59 @@
 // 화면이 부르는 IPC 채널 둘을 등록한다. 화면에는 자료만 가고 토큰은 가지 않는다.
 // @doc: knowledge/semantic/design/Desktop.md#45-ipc와-그림-남기기
 
+import { normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 
-import { CHANNELS, MAX_REASON_LENGTH } from "./contract.js";
-import type { DashboardResult, DashboardSource, StopResult } from "./contract.js";
+import {
+  AUTH_CHANNELS,
+  CHANNELS,
+  KEY_CHANNELS,
+  KEY_NAMES,
+  MAX_CREDENTIAL_LENGTH,
+  MAX_KEY_VALUE_LENGTH,
+  MAX_REASON_LENGTH,
+} from "./contract.js";
+import type {
+  AuthResult,
+  AuthSessionResult,
+  AuthSource,
+  DashboardResult,
+  DashboardSource,
+  KeyChangeResult,
+  KeySource,
+  KeysResult,
+  StopResult,
+} from "./contract.js";
 
 // @doc: knowledge/semantic/design/Desktop.md#45-ipc와-그림-남기기
 export function isAppPage(url: string, appUrl: string): boolean {
-  // 앱의 index.html 그 주소만 받는다. 쿼리와 조각(#)은 떼고 견준다.
+  // 앱의 index.html 그 파일만 받는다. 쿼리와 조각(#)은 떼고, 두 주소를 파일 경로로 바꾸어 견준다.
+  // 주소의 글자 이스케이프(`~`, `[`, `^`, `|` 등)는 만드는 쪽마다 달라서 주소 글 그대로 견주면 앱 자신을 거절한다.
   // `file:`로 시작한다고 받으면 같은 컴퓨터의 다른 HTML 파일이 정지를 부를 수 있다.
-  let page: URL;
-  let app: URL;
+  const page = filePath(url);
+  const app = filePath(appUrl);
+  return page !== null && app !== null && page === app;
+}
+
+function filePath(text: string): string | null {
+  let url: URL;
   try {
-    page = new URL(url);
-    app = new URL(appUrl);
+    url = new URL(text);
   } catch {
-    return false;
+    return null;
   }
-  return page.protocol === "file:" && page.protocol === app.protocol && page.host === app.host && page.pathname === app.pathname;
+  if (url.protocol !== "file:") {
+    return null;
+  }
+  url.search = "";
+  url.hash = "";
+  try {
+    return normalize(fileURLToPath(url));
+  } catch {
+    return null;
+  }
 }
 
 function refused(message: string): StopResult {
@@ -73,6 +108,121 @@ export function registerDashboardHandlers(
         haltedAt: null,
         message: "정지되지 않았을 수 있다. 정지를 보내다가 앱 안에서 오류가 났다. 증권사 앱과 엔진 상태를 확인한다.",
       };
+    }
+  });
+}
+
+function authRefused(code: string): AuthResult {
+  return { ok: false, code, signedIn: false, needsConfirmation: false, email: null };
+}
+
+function credential(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && value.length <= MAX_CREDENTIAL_LENGTH;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#46-회원-계정
+export function registerAuthHandlers(ipcMain: Pick<IpcMain, "handle">, source: AuthSource, appUrl: string): void {
+  const fromApp = (event: IpcMainInvokeEvent): boolean => isAppPage(event.senderFrame?.url ?? "", appUrl);
+  const guard = (event: IpcMainInvokeEvent): void => {
+    if (!fromApp(event)) {
+      throw new Error("refused: not the app page");
+    }
+  };
+
+  ipcMain.handle(AUTH_CHANNELS.session, async (event): Promise<AuthSessionResult> => {
+    guard(event);
+    try {
+      return await source.loadSession();
+    } catch {
+      return { session: null, failure: { kind: "bad_response", message: "로그인 상태를 읽다가 앱 안에서 오류가 났다." } };
+    }
+  });
+
+  // 비밀번호는 이 처리기 안에서 엔진에 넘기기만 하고, 거절하거나 예외가 나도 글에 넣지 않는다.
+  const credentialHandler =
+    (send: (email: string, password: string) => Promise<AuthResult>) =>
+    async (event: IpcMainInvokeEvent, email: unknown, password: unknown): Promise<AuthResult> => {
+      guard(event);
+      if (!credential(email) || !credential(password)) {
+        return authRefused("bad_request");
+      }
+      try {
+        return await send(email, password);
+      } catch {
+        return authRefused("bad_response");
+      }
+    };
+  ipcMain.handle(AUTH_CHANNELS.signIn, credentialHandler((email, password) => source.signIn(email, password)));
+  ipcMain.handle(AUTH_CHANNELS.signUp, credentialHandler((email, password) => source.signUp(email, password)));
+
+  ipcMain.handle(AUTH_CHANNELS.signOut, async (event): Promise<AuthResult> => {
+    guard(event);
+    try {
+      return await source.signOut();
+    } catch {
+      return authRefused("bad_response");
+    }
+  });
+}
+
+function keyRefused(name: unknown, code: string): KeyChangeResult {
+  return {
+    ok: false,
+    code,
+    name: typeof name === "string" ? name.slice(0, 64) : "",
+    created: null,
+    existed: null,
+    updatedAt: null,
+    reaches: [],
+  };
+}
+
+function knownKey(name: unknown): name is string {
+  return typeof name === "string" && (KEY_NAMES as readonly string[]).includes(name);
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#47-키-관리
+export function registerKeyHandlers(ipcMain: Pick<IpcMain, "handle">, source: KeySource, appUrl: string): void {
+  const guard = (event: IpcMainInvokeEvent): void => {
+    if (!isAppPage(event.senderFrame?.url ?? "", appUrl)) {
+      throw new Error("refused: not the app page");
+    }
+  };
+
+  ipcMain.handle(KEY_CHANNELS.list, async (event): Promise<KeysResult> => {
+    guard(event);
+    try {
+      return await source.loadKeys();
+    } catch {
+      return { keys: null, failure: { kind: "bad_response", message: "키 목록을 읽다가 앱 안에서 오류가 났다." } };
+    }
+  });
+
+  // 키 값은 이 처리기 안에서 엔진에 넘기기만 하고, 거절하거나 예외가 나도 글에 넣지 않는다.
+  ipcMain.handle(KEY_CHANNELS.set, async (event, name: unknown, value: unknown): Promise<KeyChangeResult> => {
+    guard(event);
+    if (!knownKey(name)) {
+      return keyRefused(name, "unknown_key");
+    }
+    if (typeof value !== "string" || value === "" || value.length > MAX_KEY_VALUE_LENGTH) {
+      return keyRefused(name, "bad_value");
+    }
+    try {
+      return await source.setKey(name, value);
+    } catch {
+      return keyRefused(name, "bad_response");
+    }
+  });
+
+  ipcMain.handle(KEY_CHANNELS.delete, async (event, name: unknown): Promise<KeyChangeResult> => {
+    guard(event);
+    if (!knownKey(name)) {
+      return keyRefused(name, "unknown_key");
+    }
+    try {
+      return await source.deleteKey(name);
+    } catch {
+      return keyRefused(name, "bad_response");
     }
   });
 }

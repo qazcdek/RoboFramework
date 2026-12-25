@@ -2,6 +2,14 @@
 // @doc: knowledge/semantic/design/Desktop.md#44-예시-자료
 
 import type {
+  AuthResult,
+  AuthSessionResult,
+  AuthSource,
+  KeyChangeResult,
+  KeyReach,
+  KeyRow,
+  KeySource,
+  KeysResult,
   AccountResponse,
   DashboardData,
   DashboardResult,
@@ -257,9 +265,20 @@ export function sampleDashboard(halt: { halted_at: string; reason: string } | nu
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#44-예시-자료
-export function createSampleSource(now: () => Date = () => new Date()): DashboardSource {
+export function createSampleSource(now: () => Date = () => new Date()): DashboardSource & AuthSource & KeySource {
   let halt: { halted_at: string; reason: string } | null = null;
+  // 예시 회원 계정: 메모리에만 두고 비밀번호는 견주기만 하고 남기지 않는다.
+  let signedInEmail: string | null = null;
+  const auth = sampleAuth(
+    () => signedInEmail,
+    (email) => {
+      signedInEmail = email;
+    },
+  );
+  const keys = sampleKeys(now);
   return {
+    ...auth,
+    ...keys,
     async loadDashboard(): Promise<DashboardResult> {
       return { source: "sample", fetchedAt: now().toISOString(), data: sampleDashboard(halt), failure: null };
     },
@@ -270,6 +289,193 @@ export function createSampleSource(now: () => Date = () => new Date()): Dashboar
         halt = { halted_at: now().toISOString(), reason: trimmed === "" ? "desktop" : `desktop: ${trimmed}` };
       }
       return { outcome: "stopped", stopped: true, alreadyHalted: already, haltedAt: halt.halted_at, message: "예시 자료라 실제로 정지하지 않았다." };
+    },
+  };
+}
+
+// 예시 자료에서 이미 있는 것으로 치는 이메일과, 틀린 것으로 치는 비밀번호.
+export const SAMPLE_TAKEN_EMAIL = "taken@example.com";
+export const SAMPLE_WRONG_PASSWORD = "wrong-password";
+// 예시 자료에서 회원 서버에 닿지 않는 것으로 치는 이메일.
+export const SAMPLE_OFFLINE_EMAIL = "offline@example.com";
+
+// @doc: knowledge/semantic/design/Desktop.md#44-예시-자료
+export function maskEmail(email: string): string {
+  const at = email.indexOf("@");
+  if (at < 1) {
+    return "***";
+  }
+  return `${email[0]}***${email.slice(at)}`;
+}
+
+function sampleAuth(current: () => string | null, set: (email: string | null) => void): AuthSource {
+  const ok = (signedIn: boolean, email: string | null): AuthResult => ({
+    ok: true,
+    code: null,
+    signedIn,
+    needsConfirmation: false,
+    email: email === null ? null : maskEmail(email),
+  });
+  const fail = (code: string): AuthResult => ({ ok: false, code, signedIn: false, needsConfirmation: false, email: null });
+  const check = (email: string, password: string): AuthResult | null => {
+    if (!email.includes("@") || password === "") {
+      return fail("bad_request");
+    }
+    if (email === SAMPLE_OFFLINE_EMAIL) {
+      return fail("supabase_unreachable");
+    }
+    const owner = current();
+    if (owner !== null && owner !== email) {
+      return fail("other_user");
+    }
+    return null;
+  };
+  return {
+    async loadSession(): Promise<AuthSessionResult> {
+      const email = current();
+      return {
+        session: {
+          status: email === null ? "signed_out" : "signed_in",
+          problem: null,
+          email: email === null ? null : maskEmail(email),
+          email_confirmed: email === null ? null : true,
+          owner_bound: email !== null,
+          owner_matches: email === null ? null : true,
+          uploads: email === null ? "off" : "on",
+        },
+        failure: null,
+      };
+    },
+    async signIn(email: string, password: string): Promise<AuthResult> {
+      const refused = check(email, password);
+      if (refused !== null) {
+        return refused;
+      }
+      if (password === SAMPLE_WRONG_PASSWORD) {
+        return fail("invalid_credentials");
+      }
+      set(email);
+      return ok(true, email);
+    },
+    async signUp(email: string, password: string): Promise<AuthResult> {
+      const refused = check(email, password);
+      if (refused !== null) {
+        return refused;
+      }
+      if (email === SAMPLE_TAKEN_EMAIL) {
+        return fail("user_exists");
+      }
+      set(email);
+      return ok(true, email);
+    },
+    async signOut(): Promise<AuthResult> {
+      set(null);
+      return ok(false, null);
+    },
+  };
+}
+
+// 예시 키 목록의 뼈대. 엔진 API 2.13의 표 그대로다. 값은 어디에도 두지 않는다.
+const SAMPLE_KEYS: Array<Omit<KeyRow, "stored" | "updated_at">> = [
+  { name: "KIS_APP_KEY", group: "broker", purpose: "한국투자증권 실전 앱 키. 시세·호가를 받는 데만 쓴다. 주문에 쓰지 않는다.", mode: "live", use: "market_data_only", services: ["collection", "realtime"] },
+  { name: "KIS_APP_SECRET", group: "broker", purpose: "한국투자증권 실전 앱 시크릿. 시세·호가를 받는 데만 쓴다. 주문에 쓰지 않는다.", mode: "live", use: "market_data_only", services: ["collection", "realtime"] },
+  { name: "KIS_PAPER_APP_KEY", group: "broker", purpose: "한국투자증권 모의투자 앱 키", mode: "paper", use: "paper_orders", services: ["trading", "realtime"] },
+  { name: "KIS_PAPER_APP_SECRET", group: "broker", purpose: "한국투자증권 모의투자 앱 시크릿", mode: "paper", use: "paper_orders", services: ["trading", "realtime"] },
+  { name: "KIS_PAPER_ACCOUNT_NO", group: "broker", purpose: "한국투자증권 모의투자 계좌번호", mode: "paper", use: "paper_orders", services: ["trading"] },
+  { name: "DATA_GO_KR_API_KEY", group: "data", purpose: "공공데이터포털 키(금융위원회 시세)", mode: null, use: "data", services: ["collection"] },
+  { name: "DART_API_KEY", group: "data", purpose: "금융감독원 DART 공시 키", mode: null, use: "data", services: ["collection"] },
+  { name: "GEMINI_API_KEY", group: "llm", purpose: "Google Gemini 키(에이전트, M5)", mode: null, use: "llm", services: [] },
+  { name: "TELEGRAM_BOT_TOKEN", group: "notify", purpose: "텔레그램 봇 토큰(알림과 승인)", mode: null, use: "notify", services: ["telegram"] },
+  { name: "SUPABASE_PUBLISHABLE_KEY", group: "account", purpose: "Supabase 공개 키(회원 계정과 투자 이력)", mode: null, use: "account", services: ["trading"] },
+];
+
+// 예시 보관소에 처음부터 든 키와 바꾼 날.
+const SAMPLE_STORED: Record<string, string | null> = {
+  KIS_APP_KEY: "2026-12-20T03:00:00+00:00",
+  KIS_APP_SECRET: "2026-12-20T03:00:00+00:00",
+  KIS_PAPER_APP_KEY: "2026-12-21T01:30:00+00:00",
+  KIS_PAPER_APP_SECRET: "2026-12-21T01:30:00+00:00",
+  KIS_PAPER_ACCOUNT_NO: null,
+  DATA_GO_KR_API_KEY: "2026-12-18T09:00:00+00:00",
+  TELEGRAM_BOT_TOKEN: null,
+  SUPABASE_PUBLISHABLE_KEY: "2026-12-22T05:00:00+00:00",
+};
+
+function sampleReaches(name: string): KeyReach[] {
+  const row = SAMPLE_KEYS.find((key) => key.name === name);
+  return (row?.services ?? []).map((service) => {
+    const names = SAMPLE_KEYS.filter((key) => key.services.includes(service)).map((key) => key.name);
+    const file = `secrets-${service}.json`;
+    return {
+      service,
+      key_file: file,
+      when: "after_split_and_restart",
+      command: `uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/${file}" ${names.join(" ")}`,
+    };
+  });
+}
+
+// 예시 키 관리: 들어 있는지와 바꾼 날만 메모리에 두고 값은 견주기만 하고 버린다.
+// 계좌를 받아들인 계좌 폴더로 친다: 모의 계좌번호를 바꾸거나 지우는 것, 모의 앱 키·시크릿을 지우는 것은 account_in_use다.
+function sampleKeys(now: () => Date): KeySource {
+  const stored = new Map<string, string | null>(Object.entries(SAMPLE_STORED));
+  const fail = (name: string, code: string): KeyChangeResult => ({
+    ok: false,
+    code,
+    name,
+    created: null,
+    existed: null,
+    updatedAt: null,
+    reaches: [],
+  });
+  const known = (name: string): boolean => SAMPLE_KEYS.some((key) => key.name === name);
+  return {
+    async loadKeys(): Promise<KeysResult> {
+      return {
+        keys: {
+          status: "ok",
+          problem: null,
+          store_exists: true,
+          live_keys: "market_data_only",
+          keys: SAMPLE_KEYS.map((key) => ({
+            ...key,
+            services: [...key.services],
+            stored: stored.has(key.name),
+            updated_at: stored.get(key.name) ?? null,
+          })),
+        },
+        failure: null,
+      };
+    },
+    async setKey(name: string, value: string): Promise<KeyChangeResult> {
+      if (!known(name)) {
+        return fail(name, "unknown_key");
+      }
+      if (value === "" || value.length > 4096 || value.trim() !== value || /[\r\n]/.test(value)) {
+        return fail(name, "bad_value");
+      }
+      if (name === "KIS_PAPER_ACCOUNT_NO") {
+        if (!/^\d{8}-\d{2}$/.test(value)) {
+          return fail(name, "bad_value");
+        }
+        if (stored.has(name)) {
+          return fail(name, "account_in_use");
+        }
+      }
+      const created = !stored.has(name);
+      const updatedAt = now().toISOString();
+      stored.set(name, updatedAt);
+      return { ok: true, code: null, name, created, existed: null, updatedAt, reaches: sampleReaches(name) };
+    },
+    async deleteKey(name: string): Promise<KeyChangeResult> {
+      if (!known(name)) {
+        return fail(name, "unknown_key");
+      }
+      if (["KIS_PAPER_ACCOUNT_NO", "KIS_PAPER_APP_KEY", "KIS_PAPER_APP_SECRET"].includes(name) && stored.has(name)) {
+        return fail(name, "account_in_use");
+      }
+      const existed = stored.delete(name);
+      return { ok: true, code: null, name, created: null, existed, updatedAt: null, reaches: sampleReaches(name) };
     },
   };
 }

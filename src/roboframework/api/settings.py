@@ -7,15 +7,19 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from roboframework.secrets import SecretPaths
+from roboframework.trading.accounts import AccountPaths
+
 TRADING_DIR_ENV = "ROBOFRAMEWORK_TRADING_DIR"
 RISK_SETTINGS_ENV = "ROBOFRAMEWORK_RISK_SETTINGS"
 TARGETS_DIR_ENV = "ROBOFRAMEWORK_TARGETS_DIR"
 DATA_DIR_ENV = "ROBOFRAMEWORK_DATA_DIR"
+SUPABASE_URL_ENV = "SUPABASE_URL"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApiSettings:
-    """계좌 폴더(꼭 필요), 위험 관리 설정, 목표 폴더, 데이터 폴더.
+    """계좌 폴더(꼭 필요), 위험 관리 설정, 목표 폴더, 데이터 폴더, Supabase 주소와 세션 파일, 키 보관소.
 
     @doc: knowledge/semantic/design/EngineApi.md#4-켜기
     """
@@ -24,6 +28,9 @@ class ApiSettings:
     risk_settings: Path | None = None
     targets_dir: Path | None = None
     data_dir: Path | None = None
+    supabase_url: str | None = None
+    session_file: Path | None = None
+    secret_paths: SecretPaths | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "ApiSettings":
@@ -39,7 +46,15 @@ class ApiSettings:
             risk_settings=_path(environ, RISK_SETTINGS_ENV),
             targets_dir=_path(environ, TARGETS_DIR_ENV),
             data_dir=_path(environ, DATA_DIR_ENV),
+            supabase_url=environ.get(SUPABASE_URL_ENV, "").strip() or None,
+            session_file=AccountPaths(trading).session_file(environ),
+            secret_paths=SecretPaths.from_env(environ),
         )
+
+    @property
+    def supabase_session_file(self) -> Path:
+        """회원 세션 파일. 정하지 않았으면 계좌 폴더의 supabase_session.json이다."""
+        return self.session_file or AccountPaths(self.trading_dir).supabase_session_file
 
     @property
     def default_token_file(self) -> Path:

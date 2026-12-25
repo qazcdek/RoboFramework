@@ -39,6 +39,7 @@ class FakeAuth:
         self.refuse_refresh = False
         self.down = False
         self.slow = 0.0
+        self.on_password = None
         self.issued = 0
         self.lock = threading.Lock()
 
@@ -51,6 +52,8 @@ class FakeAuth:
         self.requests.append(route)
         body = json.loads(request.body) if request.body else {}
         if route == "POST /auth/v1/token?grant_type=password":
+            if self.on_password is not None:
+                self.on_password()
             known = self.users.get(body["email"])
             if known is None or known[1] != body["password"]:
                 return _json(400, {"error_code": "invalid_credentials", "msg": "Invalid login credentials"})
@@ -299,3 +302,75 @@ def test_no_password_token_or_email_left(keeper, capsys: pytest.CaptureFixture[s
         for secret in (PASSWORD, "wrong-password-SECRET", "other-password-SECRET", "SECRET", EMAIL, OTHER,
                        "owner-mail", "user-1", "user-2"):
             assert secret not in text, secret
+
+
+def test_wrong_password_that_cannot_be_recorded(keeper, capsys: pytest.CaptureFixture[str]) -> None:
+    """틀린 비밀번호의 기록을 쓰지 못하면 상태는 wrong_password이고 detail이 다음 확인에서 한 번 더 보낸다고 알린다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#978-저절로-다시-로그인하기
+    """
+    keeper["session"]()
+    keeper["check"](capsys)
+    keeper["paths"].supabase_session_file.unlink()
+    keeper["secrets"]["SUPABASE_PASSWORD"] = "wrong-password-SECRET"
+    keeper["paths"].auto_sign_in_file.mkdir()  # 이 자리에 파일을 쓸 수 없다
+
+    code, body = keeper["check"](capsys)
+
+    assert code == 1 and body["status"] == "wrong_password"
+    assert "could not be recorded" in body["detail"] and "SECRET" not in body["detail"]
+    assert keeper["check"](capsys)[1]["status"] == "wrong_password"
+    assert keeper["server"].count("password") == 2  # 기록이 없어 한 번 더 보냄
+
+
+def test_session_lock_gives_up(keeper, tmp_path: Path) -> None:
+    """잠금을 오래 잡고 있으면 기다리다 포기하고 저장 오류(STORAGE)를 낸다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#977-계좌-폴더의-회원
+    """
+    from roboframework.accounts import AccountError, AccountFailure
+    from roboframework.trading.member import session_lock
+
+    target = tmp_path / "session.json"
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        with session_lock(target):
+            held.set()
+            release.wait(5)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    held.wait(5)
+    started = time.monotonic()
+    with pytest.raises(AccountError) as caught, session_lock(target, timeout=0.3):
+        pass
+    release.set()
+    thread.join()
+
+    assert caught.value.kind is AccountFailure.STORAGE and time.monotonic() - started < 3
+    with session_lock(target, timeout=0.3):
+        pass
+
+
+def test_losing_side_ends_the_received_session(keeper, capsys: pytest.CaptureFixture[str]) -> None:
+    """로그인하는 사이 다른 프로세스가 다른 회원을 주인으로 정하면 받은 세션을 서버에서 끝내고 세션을 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#977-계좌-폴더의-회원
+    """
+    paths, server = keeper["paths"], keeper["server"]
+
+    def someone_else_binds() -> None:
+        paths.folder.mkdir(parents=True, exist_ok=True)
+        paths.owner_file.write_text(json.dumps({"user_id": "user-2", "bound_at": "2026-12-28T00:00:00+00:00"}),
+                                    encoding="utf-8")
+
+    server.on_password = someone_else_binds
+
+    assert keeper["run"]("sign-in", "--email", EMAIL) == 1
+
+    assert "another member" in capsys.readouterr().err
+    assert server.requests[-1].endswith("/logout?scope=local")
+    assert not paths.supabase_session_file.exists()
+    assert list(paths.folder.glob(".supabase_session.json.signin-*")) == []

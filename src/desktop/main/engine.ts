@@ -4,8 +4,17 @@
 import { readFile as readFileAsync } from "node:fs/promises";
 
 import type {
+  AuthResult,
+  AuthSessionResponse,
+  AuthSessionResult,
+  AuthSource,
   DashboardData,
   DashboardResult,
+  KeyChangeResult,
+  KeyReach,
+  KeysResponse,
+  KeysResult,
+  KeySource,
   DashboardSource,
   LoadFailure,
   LoadFailureKind,
@@ -47,6 +56,8 @@ export interface EngineDeps {
   readFile: (path: string) => Promise<string>;
   now: () => Date;
   timeoutMs: number;
+  // 회원 계정 요청의 제한 시간. 엔진이 Supabase를 거치므로 읽기보다 길다.
+  authTimeoutMs: number;
 }
 
 class Failure extends Error {
@@ -59,6 +70,8 @@ class Failure extends Error {
     super(message);
   }
 }
+
+const DROPPED = "엔진과의 연결이 답을 받기 전에 끊겼다. 엔진 API가 켜져 있는지 본다.";
 
 const MESSAGES: Record<LoadFailureKind, string> = {
   not_configured: "엔진 연결 설정이 없다. ROBOFRAMEWORK_ENGINE_TOKEN_FILE을 정하고 다시 켠다.",
@@ -83,11 +96,13 @@ function stopFailure(outcome: "not_stopped" | "maybe", detail: string | null): S
 export function createEngineSource(
   env: Record<string, string | undefined>,
   deps: Partial<EngineDeps> = {},
-): DashboardSource {
+): DashboardSource & AuthSource & KeySource {
   const fetchImpl = deps.fetch ?? fetch;
   const readFile = deps.readFile ?? ((path: string) => readFileAsync(path, "utf8"));
   const now = deps.now ?? (() => new Date());
   const timeoutMs = deps.timeoutMs ?? 5000;
+  // 엔진은 로그인 때 Supabase를 최대 30초 기다린다. 그보다 길게 기다려 엔진의 답(supabase_unreachable)을 받는다.
+  const authTimeoutMs = deps.authTimeoutMs ?? 40000;
   const tokenFile = env.ROBOFRAMEWORK_ENGINE_TOKEN_FILE?.trim() || null;
   const base = parseBase(env.ROBOFRAMEWORK_ENGINE_URL?.trim() || DEFAULT_URL);
 
@@ -109,7 +124,7 @@ export function createEngineSource(
     return value;
   }
 
-  async function call(path: string, init: RequestInit = {}): Promise<{ status: number; body: unknown }> {
+  async function call(path: string, init: RequestInit = {}, limitMs = timeoutMs): Promise<{ status: number; body: unknown }> {
     const secret = await token();
     const controller = new AbortController();
     // 제한 시간은 응답 머리부터 본문을 다 읽을 때까지 건다.
@@ -117,7 +132,7 @@ export function createEngineSource(
       controller.signal.addEventListener("abort", () => reject(new Failure("timeout", MESSAGES.timeout, true)));
     });
     expired.catch(() => undefined);
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), limitMs);
     try {
       let response: Response;
       try {
@@ -134,9 +149,13 @@ export function createEngineSource(
         if (error instanceof Failure) {
           throw error;
         }
-        throw controller.signal.aborted
-          ? new Failure("timeout", MESSAGES.timeout, true)
-          : new Failure("unreachable", MESSAGES.unreachable, false);
+        if (controller.signal.aborted) {
+          throw new Failure("timeout", MESSAGES.timeout, true);
+        }
+        // 연결이 맺어지지 않았다고 확실한 때만 요청이 가지 않았다고 본다.
+        // 보낸 뒤 끊긴 것(ECONNRESET 등)과 까닭을 모르는 실패는 엔진이 받았을 수 있다.
+        const notMade = connectionNotMade(error);
+        throw new Failure("unreachable", notMade ? MESSAGES.unreachable : DROPPED, !notMade);
       }
       if (response.status === 401) {
         throw new Failure("unauthorized", MESSAGES.unauthorized, true);
@@ -164,7 +183,112 @@ export function createEngineSource(
     return body;
   }
 
+  // 로그인·가입·로그아웃을 보낸다. 비밀번호는 이 함수의 요청 본문에만 있고 결과와 오류에 넣지 않는다.
+  async function authCall(path: string, credentials: { email: string; password: string } | null): Promise<AuthResult> {
+    let status: number;
+    let body: unknown;
+    try {
+      ({ status, body } = await call(
+        path,
+        {
+          method: "POST",
+          headers: credentials === null ? {} : { "Content-Type": "application/json" },
+          body: credentials === null ? undefined : JSON.stringify(credentials),
+        },
+        authTimeoutMs,
+      ));
+    } catch (error) {
+      return authFailure(toFailure(error).kind);
+    }
+    if (status === 200 && isRecord(body) && body.status === "ok") {
+      // sign-in은 signed_in이 없다(성공이면 로그인됨). sign-up·sign-out은 signed_in을 준다.
+      const signedIn = typeof body.signed_in === "boolean" ? body.signed_in : path === "/v1/auth/sign-in";
+      return {
+        ok: true,
+        code: null,
+        signedIn,
+        needsConfirmation: body.needs_confirmation === true,
+        email: typeof body.email === "string" ? body.email : null,
+      };
+    }
+    const error = isRecord(body) && isRecord(body.error) ? body.error : null;
+    const code = typeof error?.code === "string" ? error.code : `http_${status}`;
+    return authFailure(code);
+  }
+
+  // 키를 넣거나 지운다. 값은 이 함수의 요청 본문에만 있고 결과와 오류에 넣지 않는다.
+  async function keyCall(name: string, value: string | null): Promise<KeyChangeResult> {
+    let status: number;
+    let body: unknown;
+    try {
+      ({ status, body } = await call(`/v1/keys/${encodeURIComponent(name)}`, {
+        method: value === null ? "DELETE" : "PUT",
+        headers: value === null ? {} : { "Content-Type": "application/json" },
+        body: value === null ? undefined : JSON.stringify({ value }),
+      }));
+    } catch (error) {
+      return keyFailure(name, toFailure(error).kind);
+    }
+    if (status === 200 && isRecord(body) && body.status === "ok") {
+      return {
+        ok: true,
+        code: null,
+        name,
+        created: typeof body.created === "boolean" ? body.created : null,
+        existed: typeof body.existed === "boolean" ? body.existed : null,
+        updatedAt: typeof body.updated_at === "string" ? body.updated_at : null,
+        reaches: Array.isArray(body.reaches) ? body.reaches.filter(isReach) : [],
+      };
+    }
+    const error = isRecord(body) && isRecord(body.error) ? body.error : null;
+    return keyFailure(name, typeof error?.code === "string" ? error.code : `http_${status}`);
+  }
+
   return {
+    async loadKeys(): Promise<KeysResult> {
+      try {
+        const { status, body } = await call("/v1/keys");
+        if (status !== 200 || !isRecord(body) || !KEY_STATUSES.has(String(body.status)) || !Array.isArray(body.keys)) {
+          throw new Failure("bad_response", `${MESSAGES.bad_response} (/v1/keys, HTTP ${status})`, true);
+        }
+        return { keys: body as unknown as KeysResponse, failure: null };
+      } catch (error) {
+        return { keys: null, failure: toFailure(error) };
+      }
+    },
+
+    setKey(name: string, value: string): Promise<KeyChangeResult> {
+      return keyCall(name, value);
+    },
+
+    deleteKey(name: string): Promise<KeyChangeResult> {
+      return keyCall(name, null);
+    },
+
+    async loadSession(): Promise<AuthSessionResult> {
+      try {
+        const { status, body } = await call("/v1/auth/session");
+        if (status !== 200 || !isRecord(body) || !AUTH_STATUSES.has(String(body.status))) {
+          throw new Failure("bad_response", `${MESSAGES.bad_response} (/v1/auth/session, HTTP ${status})`, true);
+        }
+        return { session: body as unknown as AuthSessionResponse, failure: null };
+      } catch (error) {
+        return { session: null, failure: toFailure(error) };
+      }
+    },
+
+    signIn(email: string, password: string): Promise<AuthResult> {
+      return authCall("/v1/auth/sign-in", { email, password });
+    },
+
+    signUp(email: string, password: string): Promise<AuthResult> {
+      return authCall("/v1/auth/sign-up", { email, password });
+    },
+
+    signOut(): Promise<AuthResult> {
+      return authCall("/v1/auth/sign-out", null);
+    },
+
     async loadDashboard(): Promise<DashboardResult> {
       const fetchedAt = now().toISOString();
       try {
@@ -213,6 +337,63 @@ export function createEngineSource(
       return stopFailure("maybe", `(HTTP ${status}${code === null ? "" : `, ${code}`}${engineText === null ? "" : `: ${engineText}`})`);
     },
   };
+}
+
+// 연결을 맺기 전에 실패했음을 뜻하는 오류 코드(Node.js의 시스템 오류, undici의 연결 오류).
+const NOT_CONNECTED_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EADDRNOTAVAIL",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+// @doc: knowledge/semantic/design/Desktop.md#43-엔진-api-부르기
+export function connectionNotMade(error: unknown): boolean {
+  // fetch는 TypeError("fetch failed")를 내고 까닭을 cause에 둔다. cause가 여러 겹이거나 AggregateError일 수 있다.
+  const seen = new Set<unknown>();
+  const queue: unknown[] = [error];
+  while (queue.length > 0) {
+    const item = queue.shift();
+    if (typeof item !== "object" || item === null || seen.has(item)) {
+      continue;
+    }
+    seen.add(item);
+    const code = (item as { code?: unknown }).code;
+    if (typeof code === "string" && NOT_CONNECTED_CODES.has(code)) {
+      return true;
+    }
+    queue.push((item as { cause?: unknown }).cause);
+    const errors = (item as { errors?: unknown }).errors;
+    if (Array.isArray(errors)) {
+      queue.push(...errors);
+    }
+  }
+  return false;
+}
+
+const KEY_STATUSES = new Set(["ok", "broken"]);
+
+function keyFailure(name: string, code: string): KeyChangeResult {
+  return { ok: false, code, name, created: null, existed: null, updatedAt: null, reaches: [] };
+}
+
+function isReach(value: unknown): value is KeyReach {
+  return (
+    isRecord(value) &&
+    typeof value.service === "string" &&
+    typeof value.key_file === "string" &&
+    typeof value.when === "string" &&
+    typeof value.command === "string"
+  );
+}
+
+const AUTH_STATUSES = new Set(["signed_in", "signed_out", "not_configured", "broken"]);
+
+function authFailure(code: string): AuthResult {
+  return { ok: false, code, signedIn: false, needsConfirmation: false, email: null };
 }
 
 function parseBase(text: string): URL | null {

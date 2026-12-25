@@ -458,7 +458,9 @@ def safety(settings_path: Path | None, records: list[dict[str, Any]] | None, now
         "used": None,
     }
     if settings_path is None:
-        return {**response, "status": "broken", "problem": "ROBOFRAMEWORK_RISK_SETTINGS is not set"}
+        # API가 매매 쪽의 설정을 모르므로 정지 여부도 모른다(null).
+        problem = "ROBOFRAMEWORK_RISK_SETTINGS is not set for the engine api, so whether trading is halted is unknown"
+        return {**response, "status": "broken", "halted": None, "problem": problem}
     try:
         settings = load_settings(settings_path)
     except RiskSettingsError as error:

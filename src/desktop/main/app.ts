@@ -6,13 +6,17 @@ import { pathToFileURL } from "node:url";
 
 import { app, BrowserWindow, ipcMain } from "electron";
 
-import type { DashboardSource } from "./contract.js";
-import { isAppPage, registerDashboardHandlers } from "./ipc.js";
+import type { AuthSource, DashboardSource, KeySource } from "./contract.js";
+import { isAppPage, registerAuthHandlers, registerDashboardHandlers, registerKeyHandlers } from "./ipc.js";
 
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export interface StartOptions {
   preloadPath?: string;
   source?: DashboardSource;
+  // 회원 계정(4.6). 주면 그 채널 넷을 등록한다.
+  auth?: AuthSource;
+  // 키 관리(4.7). 주면 그 채널 셋을 등록한다.
+  keys?: KeySource;
   screenshotPath?: string;
 }
 
@@ -113,6 +117,12 @@ export function startApp(indexHtmlPath: string, options: StartOptions = {}): voi
   void app.whenReady().then(async () => {
     if (options.source !== undefined) {
       registerDashboardHandlers(ipcMain, options.source, pathToFileURL(indexHtmlPath).href);
+    }
+    if (options.auth !== undefined) {
+      registerAuthHandlers(ipcMain, options.auth, pathToFileURL(indexHtmlPath).href);
+    }
+    if (options.keys !== undefined) {
+      registerKeyHandlers(ipcMain, options.keys, pathToFileURL(indexHtmlPath).href);
     }
     const window = await openMainWindow();
     if (window === null || options.screenshotPath === undefined) {

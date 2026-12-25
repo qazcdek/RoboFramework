@@ -197,6 +197,8 @@ def test_broken_data(engine) -> None:
     assert safety["status"] == "broken" and safety["settings_ok"] is False and safety["halted"] is True
     no_settings = engine["client"](risk=None).get("/v1/safety").json()
     assert no_settings["status"] == "broken" and "ROBOFRAMEWORK_RISK_SETTINGS" in no_settings["problem"]
+    assert no_settings["halted"] is None and "unknown" in no_settings["problem"]
+    assert no_settings["settings_ok"] is False and no_settings["halt"] is None
 
 
 def test_stop_turns_on_the_halt(engine) -> None:
@@ -224,18 +226,21 @@ def test_stop_turns_on_the_halt(engine) -> None:
 
 
 def test_stop_failures_and_bad_body(engine) -> None:
-    """설정이 없거나 망가지면 stop_failed, 틀린 본문은 bad_request다.
+    """설정이 없으면 stop_not_applied, 망가지면 stop_failed_settings_broken, 틀린 본문은 bad_request다.
 
     @doc: knowledge/semantic/design/EngineApi.md#27-post-v1safetystop
     """
-    assert engine["client"](risk=None).post("/v1/safety/stop").json()["error"]["code"] == "stop_failed"
+    unset = engine["client"](risk=None).post("/v1/safety/stop").json()["error"]
+    assert unset["code"] == "stop_not_applied" and "NOT turned on" in unset["message"]
     client = engine["client"]()
     assert client.post("/v1/safety/stop", content=b"{oops").status_code == 400
     assert client.post("/v1/safety/stop", json={"reason": "x" * 201}).status_code == 400
     assert client.post("/v1/safety/stop", json=["no"]).status_code == 400
     (engine["risk"] / "risk.toml").write_text("max_daily_loss = 0.03\n", encoding="utf-8")
     response = engine["client"]().post("/v1/safety/stop")
-    assert response.status_code == 500 and response.json()["error"]["code"] == "stop_failed"
+    error = response.json()["error"]
+    assert response.status_code == 500 and error["code"] == "stop_failed_settings_broken"
+    assert "every order is refused" in error["message"]
 
 
 def test_no_secrets_in_responses_or_logs(engine, caplog: pytest.LogCaptureFixture) -> None:
@@ -385,3 +390,38 @@ def test_names_from_the_stored_master(engine, tmp_path: Path) -> None:
     clock["now"] = datetime(2026, 12, 25, 0, 0, tzinfo=UTC)
     weights = client.get("/v1/targets/latest").json()["weights"]
     assert [w["name"] for w in weights] == ["알파화학", "베타전자"]
+
+
+def test_stop_that_cannot_write_the_halt_file_says_orders_may_go_out(engine) -> None:
+    """정지 파일을 쓰지 못하면 stop_not_applied이고, 정지가 걸리지 않아 다음 회차가 주문을 낸다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#27-post-v1safetystop
+    """
+    engine["adopt"]()
+    blocked = engine["risk"] / "not-a-folder"
+    blocked.write_text("a file, so the halt file inside it cannot be written", encoding="utf-8")
+    (engine["risk"] / "risk.toml").write_text(
+        f'max_position_weight = "0.5"\nhalt_file = "{blocked / "HALT"}"\n', encoding="utf-8")
+
+    response = engine["client"]().post("/v1/safety/stop", json={"reason": "화면에서 정지"})
+
+    error = response.json()["error"]
+    assert response.status_code == 500 and error["code"] == "stop_not_applied"
+    assert "NOT turned on" in error["message"] and "orders may still go out" in error["message"]
+    assert engine["client"]().get("/v1/safety").json()["halted"] is False
+    assert engine["run"]().status is RunStatus.DONE and engine["broker"].open != []
+
+
+def test_broken_settings_refuse_orders_without_a_halt_file(engine) -> None:
+    """설정이 망가져 정지를 못 켜도(stop_failed_settings_broken) 그동안 회차는 주문하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#27-post-v1safetystop
+    """
+    engine["adopt"]()
+    (engine["risk"] / "risk.toml").write_text("max_daily_loss = 0.03\n", encoding="utf-8")
+
+    response = engine["client"]().post("/v1/safety/stop")
+
+    assert response.json()["error"]["code"] == "stop_failed_settings_broken"
+    assert not (engine["risk"] / "HALT").exists()
+    assert engine["run"]().status is not RunStatus.DONE and engine["broker"].open == []
