@@ -15,7 +15,7 @@ from pathlib import Path
 
 from roboframework.market import Market, require_aware
 from roboframework.marketdata.kis import KisEnvironment
-from roboframework.marketdata.kis_realtime import IndexTick, RealtimeEvent, Trade
+from roboframework.marketdata.kis_realtime import IndexTick, RealtimeChannel, RealtimeEvent, Trade
 from roboframework.storage import IndexCloseStore, IntradayAlertLog, RawDailyBarStore
 from roboframework.storage.files import require_day
 
@@ -23,6 +23,9 @@ _MARKET = Market.KR
 _KST = _MARKET.timezone
 _FEED = "feed"
 _INDEXES = ("KOSPI", "KOSPI200")
+# 등록 거부를 모으는 묶음.
+_REJECTED_INDEX = "index"
+_REJECTED_HOLDINGS = "holdings"
 _LOOKBACK = timedelta(days=14)
 _RESEND_LOOKBACK = 7
 _LIMIT_RATIO = Decimal("0.7")
@@ -52,6 +55,9 @@ class WatchKind(enum.StrEnum):
     HALTED = "halted"
     FEED_STALE = "feed_stale"
     FEED_RESUMED = "feed_resumed"
+    SESSION_STALE = "session_stale"
+    SESSION_RESUMED = "session_resumed"
+    SUBSCRIPTION_REJECTED = "subscription_rejected"
     SYMBOL_STALE = "symbol_stale"
     NO_REFERENCE = "no_reference"
 
@@ -79,6 +85,7 @@ class WatchRules:
     halted: bool = True
     feed_stale_after: timedelta = timedelta(minutes=2)
     symbol_stale_after: timedelta = timedelta(minutes=10)
+    session_stale_after: timedelta = timedelta(minutes=10)
     session_open: time = time(9, 0)
     session_close: time = time(15, 30)
     start_grace: timedelta = timedelta(minutes=5)
@@ -87,7 +94,13 @@ class WatchRules:
     def __post_init__(self) -> None:
         for name in ("stock_day_steps", "stock_fast_steps", "index_day_steps"):
             object.__setattr__(self, name, _steps(getattr(self, name), name))
-        for name in ("fast_window", "feed_stale_after", "symbol_stale_after", "resend_after"):
+        for name in (
+            "fast_window",
+            "feed_stale_after",
+            "symbol_stale_after",
+            "session_stale_after",
+            "resend_after",
+        ):
             value = getattr(self, name)
             if not isinstance(value, timedelta):
                 raise TypeError(f"{name} must be timedelta")
@@ -114,6 +127,7 @@ class WatchEvent:
     change: Decimal | None = None
     level: Decimal | None = None
     since: datetime | None = None
+    symbols: tuple[str, ...] = ()
     event_id: str = ""
 
     @property
@@ -162,6 +176,11 @@ class IntradayWatcher:
         self._outstanding: dict[str, tuple[WatchEvent, datetime]] = {}
         self._last_event: datetime | None = None
         self._watch_start: datetime | None = None
+        # 사건이 와야 할 세션과 세션마다 그날 마지막으로 받은 사건의 때.
+        self._sessions: tuple[KisEnvironment, ...] = ()
+        self._session_last: dict[KisEnvironment, datetime] = {}
+        # 묶음(index, holdings)마다 거부된 지수 이름이나 종목 코드와 처음 거부된 때.
+        self._rejected: dict[str, dict[str, datetime]] = {}
 
     @property
     def rules(self) -> WatchRules:
@@ -197,6 +216,34 @@ class IntradayWatcher:
                 self._holdings[symbol] = stock
             self._drop_stale_values()
 
+    def set_sessions(self, environments: Iterable[KisEnvironment]) -> None:
+        """사건이 와야 할 실시간 세션. 둘 이상이면 한 세션만 조용할 때 SESSION_STALE을 낸다."""
+        sessions = tuple(dict.fromkeys(environments))
+        for environment in sessions:
+            if not isinstance(environment, KisEnvironment):
+                raise TypeError(f"environment must be KisEnvironment, got {environment!r}")
+        with self._lock:
+            self._sessions = sessions
+
+    def observe_rejection(
+        self, environment: KisEnvironment, channel: RealtimeChannel, key: str, at: datetime
+    ) -> None:
+        """실시간 등록이 거부되었다. 지수와 보유 종목의 체결만 모아 check()가 알린다."""
+        at = require_aware(at, "at")
+        if not isinstance(environment, KisEnvironment):
+            raise TypeError(f"environment must be KisEnvironment, got {environment!r}")
+        if not isinstance(channel, RealtimeChannel):
+            raise TypeError(f"channel must be RealtimeChannel, got {channel!r}")
+        with self._lock:
+            self._switch_day(at)
+            if channel is RealtimeChannel.INDEX:
+                group = _REJECTED_INDEX
+            elif channel is RealtimeChannel.TRADE and key in self._holdings:
+                group = _REJECTED_HOLDINGS
+            else:
+                return
+            self._rejected.setdefault(group, {}).setdefault(key, at)
+
     def set_index_closes(self, closes: Mapping[str, Decimal], *, day: date | None = None) -> None:
         """지수별 전날 종가(day의 값, 기본은 오늘)."""
         target = self._target_day(day)
@@ -227,6 +274,8 @@ class IntradayWatcher:
 
     def listen(self, environment: KisEnvironment, event: RealtimeEvent) -> None:
         """RealtimeSessions의 듣는 쪽. 사건은 check()가 돌려준다."""
+        with self._lock:
+            self._session_seen(environment, require_aware(event.at, "at"))
         if isinstance(event, Trade):
             self.observe_trade(event.symbol, event.at, event.price, event.change)
             # None(모름)은 정상으로 보지 않지만 알리지도 않는다. 체결이 끊기면 SYMBOL_STALE이 알린다.
@@ -330,6 +379,7 @@ class IntradayWatcher:
             if self._watch_start is None:
                 self._watch_start = now
             self._check_stale(now)
+            self._check_rejected(now)
             fresh, self._pending = self._pending, []
             events: dict[str, WatchEvent] = {}
             for event in fresh:
@@ -364,10 +414,69 @@ class IntradayWatcher:
                 stale_count + 1,
                 WatchEvent(kind=WatchKind.FEED_STALE, key=_FEED, at=now, since=self._last_event),
             )
+            is_open = True
+        if not is_open and len(self._sessions) > 1:
+            self._check_sessions(now, baseline)
         for symbol, stock in self._holdings.items():
             seen = max(stock.last_trade or baseline, baseline)
             if now - seen >= rules.symbol_stale_after:
                 self._once(WatchKind.SYMBOL_STALE, symbol, now, since=stock.last_trade)
+
+    def _check_rejected(self, now: datetime) -> None:
+        """정규장이 시작된 뒤 묶음마다 하루에 한 번, 그때까지 거부된 것을 모아 알린다."""
+        if not self._rejected:
+            return
+        local = now.astimezone(_KST)
+        if local < datetime.combine(local.date(), self._rules.session_open, _KST):
+            return
+        for group, found in self._rejected.items():
+            if not found:
+                continue
+            name = _key(WatchKind.SUBSCRIPTION_REJECTED, group)
+            if self._alerted.get(name, 0) >= 1:
+                continue
+            event = WatchEvent(
+                kind=WatchKind.SUBSCRIPTION_REJECTED,
+                key=group,
+                at=now,
+                since=min(found.values()),
+                symbols=tuple(sorted(found)),
+            )
+            self._emit(name, 1, event)
+
+    def _check_sessions(self, now: datetime, baseline: datetime) -> None:
+        """다른 세션은 받는데 한 세션만 오래 조용하면 그 끊김마다 한 번 알린다.
+
+        모든 세션이 조용하면 FEED_STALE이 알리므로 부르지 않는다.
+        """
+        for environment in self._sessions:
+            seen = self._session_last.get(environment)
+            last = max(seen or baseline, baseline)
+            if now - last < self._rules.session_stale_after:
+                continue
+            stale_key = _key(WatchKind.SESSION_STALE, environment.value)
+            stale_count = self._alerted.get(stale_key, 0)
+            if stale_count > self._alerted.get(
+                _key(WatchKind.SESSION_RESUMED, environment.value), 0
+            ):
+                continue
+            event = WatchEvent(
+                kind=WatchKind.SESSION_STALE, key=environment.value, at=now, since=seen
+            )
+            self._emit(stale_key, stale_count + 1, event)
+
+    def _session_seen(self, environment: KisEnvironment, at: datetime) -> None:
+        self._switch_day(at)
+        last = self._session_last.get(environment)
+        if last is None or at > last:
+            self._session_last[environment] = at
+        key = environment.value
+        stale_count = self._alerted.get(_key(WatchKind.SESSION_STALE, key), 0)
+        resumed_key = _key(WatchKind.SESSION_RESUMED, key)
+        resumed = self._alerted.get(resumed_key, 0)
+        if stale_count > resumed:
+            event = WatchEvent(kind=WatchKind.SESSION_RESUMED, key=key, at=at)
+            self._emit(resumed_key, resumed + 1, event)
 
     def _seen(self, at: datetime) -> None:
         self._switch_day(at)
@@ -390,6 +499,8 @@ class IntradayWatcher:
         self._alerted = self._log.read(_MARKET, day)
         self._last_event = None
         self._watch_start = None
+        self._session_last = {}
+        self._rejected = {}
         for stock in self._stocks.values():
             stock.highs.clear()
             stock.reference = None
@@ -528,7 +639,7 @@ def _to_content(event: WatchEvent) -> dict[str, object]:
             return None
         return value.isoformat() if isinstance(value, datetime) else str(value)
 
-    return {
+    content: dict[str, object] = {
         "kind": event.kind.value,
         "key": event.key,
         "at": text(event.at),
@@ -538,6 +649,9 @@ def _to_content(event: WatchEvent) -> dict[str, object]:
         "level": text(event.level),
         "since": text(event.since),
     }
+    if event.symbols:
+        content["symbols"] = list(event.symbols)
+    return content
 
 
 def _from_content(event_id: str, content: Mapping[str, object]) -> WatchEvent:
@@ -561,8 +675,17 @@ def _from_content(event_id: str, content: Mapping[str, object]) -> WatchEvent:
         change=number("change"),
         level=number("level"),
         since=moment("since"),
+        symbols=_symbols(content.get("symbols")),
         event_id=event_id,
     )
+
+
+def _symbols(value: object) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError("symbols must be a list of str")
+    return tuple(value)
 
 
 def _key(kind: WatchKind, key: str) -> str:
@@ -602,6 +725,14 @@ def _describe(event: WatchEvent) -> str:
         return f"실시간 시세 끊김 (마지막 수신 {since})"
     if kind is WatchKind.FEED_RESUMED:
         return "실시간 시세 다시 받음"
+    if kind is WatchKind.SESSION_STALE:
+        since = "받은 적 없음" if event.since is None else f"{event.since.astimezone(_KST):%H:%M:%S}"
+        return f"실시간 {key} 세션만 받지 못함 (마지막 수신 {since})"
+    if kind is WatchKind.SESSION_RESUMED:
+        return f"실시간 {key} 세션 다시 받음"
+    if kind is WatchKind.SUBSCRIPTION_REJECTED:
+        what = "지수" if key == _REJECTED_INDEX else "보유 종목"
+        return f"실시간 {what} 등록 거부: {', '.join(event.symbols)}"
     if kind is WatchKind.SYMBOL_STALE:
         return f"{key} 체결 없음, 상태를 확인할 수 없음 (거래정지일 수 있음)"
     return f"{key} 기준가를 몰라 하루 대비를 볼 수 없음"

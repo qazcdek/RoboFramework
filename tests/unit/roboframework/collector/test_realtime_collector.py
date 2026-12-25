@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Data.md#13-실시간-호가체결지수
 """
 
+import json
 from collections import deque
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
@@ -320,26 +321,25 @@ def test_sessions_hand_events_to_listeners_and_record_gaps(setup: Setup) -> None
     assert sessions.gaps() == (
         RealtimeGap(session="LIVE", start=alive, end=setup.clock.now, reason="disconnected"),
     )
-    failed_from = setup.clock.now
     sessions.poll()  # TRANSIENT로 빈 구간을 열고 그 세션은 5초 쉰다.
     assert setup.clock.sleeps == []
-    assert sessions.gaps()[-1] == RealtimeGap(
-        session="LIVE", start=failed_from, end=None, reason="TRANSIENT"
+    # 끊김 구간의 끝에 곧바로 이어져 하나로 합쳤다.
+    assert sessions.gaps() == (
+        RealtimeGap(session="LIVE", start=alive, end=None, reason="disconnected, TRANSIENT"),
     )
     for _ in range(10):
         sessions.poll()  # 쉬는 동안은 부르지 않고 조금씩 잔다.
     assert setup.clock.sleeps == [0.5] * 10 and len(setup.connects) == 2
     sessions.poll()  # 다시 붙어 빈 구간을 닫는다.
     assert sessions.gaps()[-1].end == setup.clock.now
-    alive = setup.clock.now
-    sessions.poll()  # 형식 오류도 빈 구간을 연다.
-    assert sessions.gaps()[-1] == RealtimeGap(
-        session="LIVE", start=alive, end=None, reason="MALFORMED"
-    )
+    closed = sessions.gaps()
+    live.step = timedelta(seconds=1)
+    sessions.poll()  # 형식 오류 하나는 세기만 하고 빈 구간을 열지 않는다.
+    assert sessions.gaps() == closed and len(closed) == 1
     assert sessions.errors() == {"TRANSIENT": 1, "MALFORMED": 1}
     for _ in range(11):
         sessions.poll()
-    assert sessions.gaps()[-1].end == setup.clock.now  # 다음에 무사히 받아 닫았다.
+    assert sessions.gaps() == closed
 
     live.script.append(MarketDataError("down", kind=FailureKind.TRANSIENT))
     sessions.poll()
@@ -608,7 +608,6 @@ def test_slow_on_alerts_is_logged(setup: Setup, caplog: pytest.LogCaptureFixture
     assert record.rows["trade"] == 1
 
 
-
 class RetryingClient(FakeClient):
     """I76의 계약대로 다음 시도 때를 정해 retry_at으로 내놓는 세션. rejecting이면 붙기를 거부한다.
 
@@ -674,6 +673,8 @@ def test_any_failure_from_the_first_call_leaves_a_gap(setup: Setup, kind: Failur
     )
     assert max(setup.clock.sleeps) <= 0.5
     live.script.clear()
+    # 형식 오류의 구간은 정상 시세가 와야 닫힌다.
+    live.script.append((trade("005930", at(9)),))
     recovered = setup.clock.now
     while sessions.gaps()[-1].end is None:
         sessions.poll()
@@ -754,6 +755,44 @@ def test_rejected_paper_does_not_slow_live_watch_or_saving(retrying: Setup) -> N
     assert paper.attempts <= 6
 
 
+def test_paper_refused_all_morning_is_alerted_without_delaying_drops(retrying: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
+    put_raw(retrying.root, date(2026, 12, 23), {"000003": ("10", 10), "000004": ("100", 10)})
+    watcher = IntradayWatcher(data_dir=retrying.root, clock=retrying.clock)
+    watcher.set_holdings(["000001"])
+    alerts: list[tuple[datetime, WatchEvent]] = []
+    retrying.collector = RealtimeQuoteCollector(
+        sessions=retrying.sessions,
+        data_dir=retrying.root,
+        clock=retrying.clock,
+        sleep=retrying.clock.sleep,
+        watcher=watcher,
+        on_alerts=lambda events: alerts.extend((retrying.clock.now, e) for e in events),
+    )
+    retrying.clock.now = at(9, 0)
+    live, paper = retrying.clients[LIVE], retrying.clients[PAPER]
+    assert isinstance(paper, RetryingClient)
+    paper.rejecting = True
+    live.step = timedelta(seconds=1)
+    start = at(9, 0, 1)
+    moments = [start + timedelta(seconds=n) for n in range(25 * 60)]
+    drop_at = at(9, 16)
+    live.script.extend(
+        (falling_trade("000001", m) if m == drop_at else trade("000001", m),) for m in moments
+    )
+    retrying.collector.collect_day(holdings=["000001"], live_reserved=37, end_at=time(9, 25))
+    assert retrying.clock.sleeps == []
+    sent = [(moment, event.kind, event.key) for moment, event in alerts]
+    # 모의만 받지 못하면 정규장(9:05부터)에 10분 뒤 한 번 알리고, 시세 전체 끊김은 내지 않는다.
+    stale = [(moment, kind) for moment, kind, key in sent if kind is WatchKind.SESSION_STALE]
+    assert [key for _, kind, key in sent if kind is WatchKind.SESSION_STALE] == ["PAPER"]
+    assert at(9, 15) <= stale[0][0] <= at(9, 15, 6)
+    assert not [kind for _, kind, _ in sent if kind is WatchKind.FEED_STALE]
+    # 급락 알림은 감시 간격(5초) 안에 나갔다.
+    (drop,) = [moment for moment, kind, _ in sent if kind is WatchKind.STOCK_DAY_DROP]
+    assert drop - drop_at <= timedelta(seconds=6)
+
+
 def test_resting_sessions_end_on_time(retrying: Setup) -> None:
     """@doc: knowledge/semantic/design/Data.md#136-수집기"""
     retrying.clock.now = at(15, 38)
@@ -800,14 +839,18 @@ def test_repeated_drop_right_after_connecting_leaves_gaps(setup: Setup) -> None:
     for _ in range(3):
         sessions.poll()
         marks.append(setup.clock.now)
-    # 붙자마자 끊기는 동안이 빈틈 없이 빈 구간으로 이어진다.
-    spans = list(pairwise(marks))
-    assert [(gap.start, gap.end) for gap in sessions.gaps()] == spans
+    # 붙자마자 끊기는 동안이 빈틈 없이 빈 구간 하나로 이어진다.
+    assert [(gap.start, gap.end) for gap in sessions.gaps()] == [(marks[0], marks[-1])]
     assert {gap.reason for gap in sessions.gaps()} == {"disconnected"}
 
 
 class FakeSocket:
-    """실전 웹소켓. 받을 때마다 1초가 흐르고 체결을 하나씩 준다. fail_at에 끊긴다.
+    """실전 웹소켓. 받을 때마다 step(1초)이 흐르고 체결을 하나씩 준다. fail_at에 끊긴다.
+
+    malformed_every번째 메시지마다 형식이 틀린 글을 주고, flapping이면 붙자마자 끊긴다.
+    bad_trades면 체결이 모두 틀리고, bad_books면 체결 사이마다 틀린 호가를 준다.
+    pingpong_every마다 PINGPONG을, reject에 든 키의 등록에는 거부 답을 준다.
+    send_step은 보낼 때마다 흐르는 시간이다(접속과 등록 사이).
 
     @doc: knowledge/semantic/design/Data.md#10-테스트
     """
@@ -817,18 +860,52 @@ class FakeSocket:
         self.sent: list[str] = []
         self.fail_at: datetime | None = None
         self.closed = False
+        self.step = timedelta(seconds=1)
+        self.malformed_every = 0
+        self.flapping = False
+        self.count = 0
+        self.bad_trades = False
+        self.bad_books = False
+        self.pingpong_every: timedelta | None = None
+        self.next_ping = clock.now
+        self.reject: set[str] = set()
+        self.replies: deque[str] = deque()
+        self.send_step = timedelta(0)
+        self.silent = False
 
     def send_text(self, text: str) -> None:
         self.sent.append(text)
+        self.clock.now += self.send_step
+        message = json.loads(text)
+        body = message.get("body") if isinstance(message, dict) else None
+        wanted = body.get("input") if isinstance(body, dict) else None
+        if isinstance(wanted, dict) and wanted.get("tr_key") in self.reject:
+            header = {"tr_id": wanted["tr_id"], "tr_key": wanted["tr_key"]}
+            reply = {"rt_cd": "1", "msg_cd": "OPSP9999", "msg1": "NOT ALLOWED"}
+            self.replies.append(json.dumps({"header": header, "body": reply}))
 
     def receive_text(self, timeout: float) -> str | None:
-        self.clock.now += timedelta(seconds=1)
-        if self.fail_at is not None and self.clock.now >= self.fail_at:
+        self.clock.now += self.step
+        if self.flapping or (self.fail_at is not None and self.clock.now >= self.fail_at):
             self.fail_at = None
             raise MarketDataError("socket closed", kind=FailureKind.TRANSIENT)
+        if self.replies:
+            return self.replies.popleft()
+        if self.silent:
+            return None
+        if self.pingpong_every is not None and self.clock.now >= self.next_ping:
+            self.next_ping = self.clock.now + self.pingpong_every
+            return json.dumps({"header": {"tr_id": "PINGPONG", "datetime": "20261224090000"}})
+        self.count += 1
+        if self.bad_books and self.count % 2 == 0:
+            return "0|H0STASP0|001|000001^bad"
+        if self.malformed_every and self.count % self.malformed_every == 0:
+            return "not a feed"
+        if self.bad_trades:
+            return "0|H0STCNT0|001|000001^bad"
         local = self.clock.now.astimezone(KR.timezone)
         values = ["0"] * 34
-        values[0], values[1], values[2], values[3] = "000001", f"{local:%H%M%S}", "100", "2"
+        values[0], values[1], values[2], values[3] = ("000001", f"{local:%H%M%S}", "100", "2")
         values[21], values[33] = "1", f"{local:%Y%m%d}"
         return "0|H0STCNT0|001|" + "^".join(values)
 
@@ -836,7 +913,9 @@ class FakeSocket:
         self.closed = True
 
 
-def real_sessions(clock: Clock, paper_status: int) -> tuple[RealtimeSessions, list[str], FakeSocket]:
+def real_sessions(
+    clock: Clock, paper_status: int
+) -> tuple[RealtimeSessions, list[str], FakeSocket]:
     """진짜 KisRealtimeClient 둘(가짜 HTTP와 웹소켓). 모의의 접속키 요청은 paper_status로 거부한다.
 
     @doc: knowledge/semantic/design/Data.md#10-테스트
@@ -911,3 +990,201 @@ def test_real_clients_live_keeps_receiving_while_paper_is_refused(status: int) -
     assert reopened is not None
     assert timedelta(seconds=5) <= reopened - lost <= timedelta(seconds=7)
     assert calls.count("LIVE") == 1  # 접속키는 다시 청하지 않았다.
+
+
+def test_malformed_messages_on_a_live_connection_do_not_open_gaps(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    clock = Clock(at(9, 0))
+    sessions, _, socket = real_sessions(clock, 200)
+    got: list[object] = []
+    sessions.add_listener(lambda environment, event: got.append(event))
+    sessions.assign("quotes", LIVE, [(TRADE, "000001")])
+    socket.step = timedelta(seconds=0.05)
+    socket.malformed_every = 3
+    start = clock.now
+    with caplog.at_level("ERROR"):
+        while clock.now < start + timedelta(minutes=1):
+            sessions.poll()
+    # 1초 20건 가운데 3분의 1이 틀려도 세기만 하고 기록이 부풀지 않는다.
+    assert sessions.gaps() == ()
+    assert sessions.errors() == {"MALFORMED": socket.count // 3}
+    assert len(got) == socket.count - socket.count // 3 >= 790
+    assert not [item for item in caplog.records if item.levelname == "ERROR"]
+
+    # 모든 메시지가 틀리면 받지 못한 때로 보고 5초 뒤에 연다.
+    socket.malformed_every = 1
+    alive = clock.now
+    while not sessions.gaps():
+        sessions.poll()
+    assert alive - timedelta(seconds=0.1) <= sessions.gaps()[0].start <= alive
+    assert clock.now - alive <= timedelta(seconds=5.1)
+
+
+def test_flapping_connection_logs_once_and_leaves_one_gap(caplog: pytest.LogCaptureFixture) -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    clock = Clock(at(9, 0))
+    sessions, _, socket = real_sessions(clock, 200)
+    sessions.assign("quotes", LIVE, [(TRADE, "000001")])
+    for _ in range(10):
+        sessions.poll()
+    alive = clock.now
+    socket.flapping = True
+    with caplog.at_level("ERROR"):
+        while clock.now < alive + timedelta(minutes=12):
+            sessions.poll()
+    # 붙었다 곧 끊기기를 되풀이해도 이어진 실패로 세어 10분 뒤에 한 번 알린다.
+    errors = [item for item in caplog.records if item.levelname == "ERROR"]
+    assert len(errors) == 1 and "has failed" in errors[0].getMessage()
+    assert len(socket.sent) > 10  # 그동안 여러 번 다시 붙었다.
+    # 그동안이 받지 못한 시간 하나로 남는다.
+    gaps = sessions.gaps()
+    assert len(gaps) == 1 and gaps[0].start == alive and gaps[0].reason == "TRANSIENT"
+    socket.flapping = False
+    while sessions.gaps()[-1].end is None:
+        sessions.poll()
+    assert len(sessions.gaps()) == 1
+
+
+def test_rejected_index_and_holding_registrations_are_logged_and_alerted(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    clock = Clock(at(8, 30))
+    sessions, _, socket = real_sessions(clock, 200)
+    socket.reject = {"0001", "2001", "000002"}  # KOSPI, KOSPI200, 보유 000002
+    watcher = IntradayWatcher(data_dir=tmp_path, clock=clock)
+    watcher.set_holdings(["000001", "000002"])
+    alerts: list[tuple[datetime, WatchEvent]] = []
+    collector = RealtimeQuoteCollector(
+        sessions=sessions,
+        data_dir=tmp_path,
+        clock=clock,
+        sleep=clock.sleep,
+        watcher=watcher,
+        on_alerts=lambda events: alerts.extend((clock.now, e) for e in events),
+    )
+    with caplog.at_level("WARNING", logger="roboframework.collector.realtime"):
+        record = collector.collect_day(holdings=["000001", "000002"], end_at=time(9, 10))
+    rejected = [r.getMessage() for r in caplog.records if "registration rejected" in r.getMessage()]
+    # 보유 000002는 체결과 호가가 같은 키라 둘 다 거부된다.
+    assert len(rejected) == 4 and any("index KOSPI200" in m for m in rejected)
+    assert not any("app-key" in m or "approval-1234" in m for m in rejected)
+    assert {(env, channel, key) for env, channel, key, _ in sessions.rejections()} == {
+        (LIVE, INDEX, "KOSPI"),
+        (LIVE, INDEX, "KOSPI200"),
+        (LIVE, TRADE, "000002"),
+        (LIVE, BOOK, "000002"),
+    }
+    reasons = {gap.reason for gap in record.gaps}
+    assert {"REJECTED index KOSPI", "REJECTED trade 000002"} <= reasons
+    assert record.errors["UNKNOWN"] == 4
+    # 08:30의 거부를 정규장이 시작되면 묶음마다 한 번 알린다.
+    events = [(moment, e) for moment, e in alerts if e.kind is WatchKind.SUBSCRIPTION_REJECTED]
+    assert [(e.key, e.symbols) for _, e in events] == [
+        ("index", ("KOSPI", "KOSPI200")),
+        ("holdings", ("000002",)),
+    ]
+    assert all(at(9, 0) <= moment <= at(9, 0, 6) for moment, _ in events)
+    assert events[0][1].since is not None and events[0][1].since < at(8, 31)
+    assert "KOSPI, KOSPI200" in events[0][1].text
+    assert record.rows["trade"] > 2000  # 거부되지 않은 체결은 그대로 받았다.
+
+
+def test_one_channel_all_malformed_opens_its_gap_and_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    clock = Clock(at(9, 0))
+    sessions, _, socket = real_sessions(clock, 200)
+    sessions.assign("quotes", LIVE, [(TRADE, "000001"), (BOOK, "000001")])
+    for _ in range(5):
+        sessions.poll()
+    socket.step = timedelta(seconds=0.05)
+    socket.bad_books = True
+    socket.pingpong_every = timedelta(seconds=3)
+    start = clock.now
+    with caplog.at_level("WARNING", logger="roboframework.collector.realtime"):
+        while clock.now < start + timedelta(minutes=20):
+            sessions.poll()
+    # 체결은 받는데 호가만 모두 틀린 것이 호가의 빈 구간으로 드러난다.
+    gaps = sessions.gaps()
+    assert [(gap.reason, gap.end) for gap in gaps] == [("MALFORMED order_book", None)]
+    # 그날 정상 호가가 없었으므로 처음 부른 때부터다.
+    assert gaps[0].start == sessions.started_at
+    assert sessions.errors()["MALFORMED"] > 10_000
+    messages = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert sum("malformed order_book message:" in m for m in messages) == 1  # 처음 한 건
+    summaries = [m for m in messages if "malformed messages in the last" in m]
+    assert 19 <= len(summaries) <= 21 and all("order_book=" in m for m in summaries)
+    assert any("only malformed order_book" in m for m in messages)
+    # 호가가 다시 오면 닫힌다.
+    socket.bad_books = False
+    socket.count = 0
+    socket.malformed_every = 0
+    books = order_book_text(clock)
+    socket.replies.extend([books])
+    sessions.poll()
+    assert sessions.gaps()[0].end is not None
+
+
+def order_book_text(clock: Clock) -> str:
+    """000001의 정상 호가 글.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    local = clock.now.astimezone(KR.timezone)
+    values = ["1"] * 45
+    values[0], values[1], values[2] = "000001", f"{local:%H%M%S}", "0"
+    return "0|H0STASP0|001|" + "^".join(values)
+
+
+def test_all_malformed_with_pingpong_opens_a_gap_but_a_quiet_session_does_not() -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    clock = Clock(at(9, 0))
+    sessions, _, socket = real_sessions(clock, 200)
+    sessions.assign("quotes", LIVE, [(TRADE, "000001")])
+    for _ in range(5):
+        sessions.poll()
+    # 아무것도 오지 않는 조용한 세션은 열지 않는다.
+    socket.silent = True
+    quiet = clock.now
+    while clock.now < quiet + timedelta(minutes=2):
+        sessions.poll()
+    assert sessions.gaps() == ()
+    # 1초 20건이 모두 틀리고 3초마다 PINGPONG이 와도 5초 뒤에 연다.
+    socket.silent = False
+    socket.step = timedelta(seconds=0.05)
+    socket.bad_trades = True
+    socket.pingpong_every = timedelta(seconds=3)
+    socket.next_ping = clock.now
+    bad_from = clock.now
+    while not sessions.gaps():
+        sessions.poll()
+    assert clock.now - bad_from <= timedelta(seconds=5.1)
+    (gap,) = sessions.gaps()
+    assert gap.reason == "MALFORMED trade" and gap.start <= quiet
+    assert any("PINGPONG" in text for text in socket.sent)  # PINGPONG을 받아 돌려줬다.
+
+
+def test_flapping_with_time_passing_while_registering_leaves_one_gap() -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    clock = Clock(at(9, 0))
+    sessions, _, socket = real_sessions(clock, 200)
+    sessions.assign("quotes", LIVE, [(TRADE, "000001"), (BOOK, "000001")])
+    socket.send_step = timedelta(milliseconds=1)
+    for _ in range(10):
+        sessions.poll()
+    alive = clock.now
+    socket.flapping = True
+    while clock.now < alive + timedelta(hours=2):
+        sessions.poll()
+    socket.flapping = False
+    while sessions.gaps()[-1].end is None:
+        sessions.poll()
+    # 접속과 등록 사이에 시계가 흘러도 두 시간이 구간 하나로 남는다.
+    assert len(socket.sent) > 100
+    (gap,) = sessions.gaps()
+    assert gap.start == alive and gap.end is not None
+    assert gap.end - alive >= timedelta(hours=2)

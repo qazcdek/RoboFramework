@@ -69,6 +69,22 @@ def _event(kind: WatchKind, key: str = "005930", **values: object) -> WatchEvent
         ),
         (_event(WatchKind.FEED_RESUMED, "feed"), "실시간 시세가 다시 온다."),
         (
+            _event(WatchKind.SESSION_STALE, "LIVE", since=_kst(10, 20)),
+            "실시간 시세 연결 둘 가운데 지수와 보유 종목을 먼저 받는 연결에서 10:20부터 시세가 오지 않는다. "
+            "지수 급락 알림과, 이 연결로 받는 보유 종목의 급락·하한가 알림이 늦거나 빠질 수 있다. 다른 연결은 받고 있다. "
+            "저절로 다시 붙으니 지금 할 일은 없고, 다시 받으면 알린다. "
+            "다음 거래일에도 같은 알림이 오면 실시간 시세의 키 설정을 확인해 보길 권한다.",
+        ),
+        (
+            _event(WatchKind.SESSION_RESUMED, "LIVE"),
+            "지수와 보유 종목을 먼저 받는 실시간 시세 연결이 다시 시세를 받는다. 급락 알림도 다시 제때 간다.",
+        ),
+        (
+            _event(WatchKind.SUBSCRIPTION_REJECTED, "index", since=_kst(8, 31), symbols=("KOSPI", "KOSPI200")),
+            "KOSPI, KOSPI200 지수의 실시간 시세 등록이 08:31에 거부되었다. 오늘은 다시 받지 않으므로 "
+            "오늘 지수 급락 알림은 오지 않는다. 고칠 것은 없고 다음 거래일에 다시 등록한다. 오늘은 증권사 앱에서 직접 보길 권한다.",
+        ),
+        (
             _event(WatchKind.SYMBOL_STALE, "000660"),
             "000660의 체결이 10분 넘게 없다. 거래정지일 수 있으니 증권사 앱에서 종목 상태를 확인해 보길 권한다.",
         ),
@@ -462,3 +478,104 @@ def test_watch_setting_is_read_from_the_environment(tmp_path: Path) -> None:
     assert RealtimeServiceSettings.from_env({**environ, "ROBOFRAMEWORK_INTRADAY_WATCH": "OFF"}).watch is False
     with pytest.raises(ValueError, match="ROBOFRAMEWORK_INTRADAY_WATCH"):
         RealtimeServiceSettings.from_env({**environ, "ROBOFRAMEWORK_INTRADAY_WATCH": "maybe"})
+
+
+_TODO = (
+    "저절로 다시 붙으니 지금 할 일은 없고, 다시 받으면 알린다. "
+    "다음 거래일에도 같은 알림이 오면 실시간 시세의 키 설정을 확인해 보길 권한다."
+)
+
+
+@pytest.mark.parametrize(
+    ("event", "body"),
+    [
+        (
+            _event(WatchKind.SESSION_STALE, "PAPER", since=_kst(9, 5)),
+            "실시간 시세 연결 둘 가운데 첫 연결에 다 들어가지 않은 종목을 받는 연결에서 09:05부터 시세가 오지 않는다. "
+            "보유 종목이 많아 이 연결로 받는 종목이 있으면 그 종목의 급락·하한가 알림이 늦거나 빠질 수 있다. "
+            f"지수와 첫 연결의 보유 종목은 그대로 본다. {_TODO}",
+        ),
+        (
+            _event(WatchKind.SESSION_STALE, "PAPER"),
+            "실시간 시세 연결 둘 가운데 첫 연결에 다 들어가지 않은 종목을 받는 연결에서 감시를 켠 뒤로 아직 시세를 받지 못했다. "
+            "보유 종목이 많아 이 연결로 받는 종목이 있으면 그 종목의 급락·하한가 알림이 늦거나 빠질 수 있다. "
+            f"지수와 첫 연결의 보유 종목은 그대로 본다. {_TODO}",
+        ),
+        (
+            _event(WatchKind.SESSION_STALE, "LIVE"),
+            "실시간 시세 연결 둘 가운데 지수와 보유 종목을 먼저 받는 연결에서 감시를 켠 뒤로 아직 시세를 받지 못했다. "
+            "지수 급락 알림과, 이 연결로 받는 보유 종목의 급락·하한가 알림이 늦거나 빠질 수 있다. "
+            f"다른 연결은 받고 있다. {_TODO}",
+        ),
+        (
+            _event(WatchKind.SESSION_RESUMED, "PAPER"),
+            "첫 연결에 다 들어가지 않은 종목을 받는 실시간 시세 연결이 다시 시세를 받는다. 급락 알림도 다시 제때 간다.",
+        ),
+        (
+            _event(WatchKind.SESSION_STALE, "OTHER", since=_kst(11)),
+            "실시간 시세 연결 하나에서 11:00부터 시세가 오지 않는다. "
+            f"이 연결로 받는 종목의 급락·하한가 알림이 늦거나 빠질 수 있다. 다른 연결은 받고 있다. {_TODO}",
+        ),
+        (
+            _event(WatchKind.SESSION_RESUMED, "OTHER"),
+            "실시간 시세 연결 하나가 다시 시세를 받는다. 급락 알림도 다시 제때 간다.",
+        ),
+    ],
+    ids=["paper", "paper-never", "live-never", "paper-resumed", "unknown", "unknown-resumed"],
+)
+def test_session_texts_name_what_the_connection_carries(event: WatchEvent, body: str) -> None:
+    """세션 사건의 글은 앱키 이름이나 상수 없이 무엇을 못 받는지, 어떤 알림이 늦을 수 있는지, 할 일을 쉬운 말로 적는다.
+
+    마지막 수신 시각이 없으면(그날 한 번도 못 받음) 그렇게 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#157-장중-감시-알림
+    """
+    text = alert_text(event, tag="[모의매매]", names=NAMES, rules=RULES)
+    assert text == f"[모의매매] 장중 알림 10:32\n{body}\n{NO_ORDER}"
+    for word in ("LIVE", "PAPER", "OTHER", "앱키", "실전", "모의 키", "session", "None"):
+        assert word not in body
+
+
+_REJECTED_TODO = "고칠 것은 없고 다음 거래일에 다시 등록한다. 오늘은 증권사 앱에서 직접 보길 권한다."
+
+
+@pytest.mark.parametrize(
+    ("event", "body"),
+    [
+        (
+            _event(WatchKind.SUBSCRIPTION_REJECTED, "holdings", since=_kst(8, 31), symbols=("005930",)),
+            "보유 종목 1개(삼성전자(005930))의 실시간 시세 등록이 08:31에 거부되었다. 오늘은 다시 받지 않으므로 "
+            f"이 종목의 급락·하한가 알림은 오늘 오지 않는다. {_REJECTED_TODO}",
+        ),
+        (
+            _event(
+                WatchKind.SUBSCRIPTION_REJECTED,
+                "holdings",
+                since=_kst(9, 40),
+                symbols=("000270", "000660", "005380", "005930", "035420"),
+            ),
+            "보유 종목 5개(000270, SK하이닉스(000660), 005380 외 2개)의 실시간 시세 등록이 09:40에 거부되었다. "
+            f"오늘은 다시 받지 않으므로 이 종목의 급락·하한가 알림은 오늘 오지 않는다. {_REJECTED_TODO}",
+        ),
+        (
+            _event(WatchKind.SUBSCRIPTION_REJECTED, "index", symbols=("KOSPI",)),
+            "KOSPI 지수의 실시간 시세 등록이 거부되었다. 오늘은 다시 받지 않으므로 "
+            f"오늘 지수 급락 알림은 오지 않는다. {_REJECTED_TODO}",
+        ),
+        (
+            _event(WatchKind.SUBSCRIPTION_REJECTED, "other", since=_kst(10), symbols=("A", "B")),
+            "실시간 시세 등록 2건(A, B)이 10:00에 거부되었다. 오늘은 다시 받지 않으므로 "
+            f"이 등록의 급락 알림은 오늘 오지 않는다. {_REJECTED_TODO}",
+        ),
+    ],
+    ids=["one-holding", "many-holdings", "index-no-since", "unknown-group"],
+)
+def test_rejected_subscriptions_say_which_alerts_will_not_come(event: WatchEvent, body: str) -> None:
+    """등록 거부의 글은 오늘 오지 않을 알림과 할 일을 적고, 종목은 이름(코드)로 셋까지 적고 나머지는 수로 줄인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#157-장중-감시-알림
+    """
+    names = {"005930": "삼성전자", "000660": "SK하이닉스"}
+    text = alert_text(event, tag="[모의매매]", names=names, rules=RULES)
+    assert text == f"[모의매매] 장중 알림 10:32\n{body}\n{NO_ORDER}"
+    assert "holdings" not in text and "index" not in text and "None" not in text

@@ -25,6 +25,7 @@ from roboframework.marketdata.kis_realtime import (
     IndexTick,
     OrderBook,
     OrderBookLevel,
+    RealtimeChannel,
     Trade,
 )
 from roboframework.storage import IndexCloseStore, IntradayAlertLog, RawDailyBarStore
@@ -281,6 +282,107 @@ def test_feed_stale_and_resumed(tmp_path: Path) -> None:
     assert restarted.check(at(10, 0)) == ()
     restarted.observe_index("KOSPI", at(10, 1), D(2_500))
     assert kinds(restarted.check(at(10, 1))) == [(WatchKind.FEED_RESUMED, "feed")]
+
+
+def test_one_quiet_session_is_alerted_once_and_not_with_feed_stale(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
+    w = watcher(tmp_path, symbol_stale_after=timedelta(hours=5))
+    live, paper = KisEnvironment.LIVE, KisEnvironment.PAPER
+    w.set_sessions([live, paper])
+    sent: list[WatchEvent] = []
+
+    def run(start: datetime, end: datetime, *, live_on: bool) -> None:
+        moment = start
+        while moment < end:
+            if live_on:
+                w.listen(
+                    live,
+                    IndexTick(
+                        index=KisIndexSeries.KOSPI,
+                        at=moment,
+                        value=D(2_500),
+                        change=D(0),
+                        cumulative_volume=D(1),
+                        cumulative_amount=D(1),
+                    ),
+                )
+            events = w.check(moment)
+            w.acknowledge(events)
+            sent.extend(events)
+            moment += timedelta(seconds=30)
+
+    run(at(9, 0), at(9, 15), live_on=True)
+    assert sent == []  # 9:05부터 10분이 되기 전이다.
+    run(at(9, 15), at(9, 26), live_on=True)
+    assert kinds(tuple(sent)) == [(WatchKind.SESSION_STALE, "PAPER")]
+    assert sent[0].at == at(9, 15) and sent[0].since is None
+    assert "PAPER" in sent[0].text and "받지 못함" in sent[0].text
+    w.listen(
+        paper,
+        Trade(
+            symbol="000009",
+            at=at(9, 26),
+            price=D(100),
+            change=D(0),
+            volume=D(1),
+            cumulative_volume=D(1),
+            best_ask=D(101),
+            best_bid=D(100),
+            side="1",
+        ),
+    )
+    run(at(9, 26), at(9, 30), live_on=True)
+    assert kinds(tuple(sent[1:])) == [(WatchKind.SESSION_RESUMED, "PAPER")]
+    # 둘 다 조용하면 FEED_STALE 하나만 내고 세션 끊김은 겹쳐 내지 않는다.
+    run(at(9, 30), at(9, 50), live_on=False)
+    assert kinds(tuple(sent[2:])) == [(WatchKind.FEED_STALE, "feed")]
+    # 실전만 돌아오면 모의가 아직 조용한 것을 다시 알린다.
+    run(at(9, 50), at(9, 51), live_on=True)
+    assert kinds(tuple(sent[3:])) == [
+        (WatchKind.FEED_RESUMED, "feed"),
+        (WatchKind.SESSION_STALE, "PAPER"),
+    ]
+    assert sent[4].since == at(9, 26)
+
+
+def test_single_session_is_left_to_feed_stale(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
+    w = watcher(tmp_path, symbol_stale_after=timedelta(hours=5))
+    w.set_sessions([KisEnvironment.LIVE])
+    w.check(at(9, 0))
+    for minute in range(5, 40):
+        w.observe_index("KOSPI", at(9, minute), D(2_500))
+        assert w.check(at(9, minute)) == ()
+    with pytest.raises(TypeError):
+        w.set_sessions(["LIVE"])  # type: ignore[list-item]
+
+
+def test_rejected_registrations_are_grouped_once_a_day(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
+    rules = {"feed_stale_after": timedelta(hours=9), "symbol_stale_after": timedelta(hours=9)}
+    w = watcher(tmp_path, **rules)
+    live = KisEnvironment.LIVE
+    w.observe_rejection(live, RealtimeChannel.INDEX, "KOSPI200", at(8, 30, 2))
+    w.observe_rejection(live, RealtimeChannel.INDEX, "KOSPI", at(8, 30, 1))
+    w.observe_rejection(live, RealtimeChannel.TRADE, "000001", at(8, 30, 3))
+    w.observe_rejection(live, RealtimeChannel.TRADE, "000777", at(8, 30, 3))  # 보유가 아님
+    w.observe_rejection(live, RealtimeChannel.ORDER_BOOK, "000001", at(8, 30, 3))
+    assert w.check(at(8, 59, 59)) == ()  # 정규장 앞에는 모아 둔다.
+    events = w.check(at(9, 0))
+    assert [(e.kind, e.key, e.symbols, e.since) for e in events] == [
+        (WatchKind.SUBSCRIPTION_REJECTED, "index", ("KOSPI", "KOSPI200"), at(8, 30, 1)),
+        (WatchKind.SUBSCRIPTION_REJECTED, "holdings", ("000001",), at(8, 30, 3)),
+    ]
+    assert "KOSPI, KOSPI200" in events[0].text and "보유 종목" in events[1].text
+    # 같은 날 나중의 거부는 그 묶음이 이미 났으면 다시 내지 않는다.
+    w.observe_rejection(live, RealtimeChannel.INDEX, "KOSPI", at(10, 0))
+    assert w.check(at(10, 0)) == ()
+    # 확인하지 않고 다시 켜면 같은 사건(종목들 포함)을 다시 낸다.
+    restarted = watcher(tmp_path, **rules)
+    again = restarted.check(at(10, 1))
+    assert [(e.event_id, e.symbols) for e in again] == [(e.event_id, e.symbols) for e in events]
+    with pytest.raises(TypeError):
+        w.observe_rejection(live, "H0UPCNT0", "KOSPI", at(9))  # type: ignore[arg-type]
 
 
 def test_symbol_stale(tmp_path: Path) -> None:

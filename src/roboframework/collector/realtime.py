@@ -14,7 +14,7 @@ from typing import Protocol
 
 from roboframework.collector.intraday_watch import IntradayWatcher, WatchEvent
 from roboframework.market import Market, require_aware
-from roboframework.marketdata import MarketDataError
+from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.kis import KisEnvironment, KisIndexSeries
 from roboframework.marketdata.kis_realtime import (
     IndexTick,
@@ -54,8 +54,22 @@ _CHANNELS_BY_NAME = {name: channel for channel, name in _CHANNEL_NAMES.items()}
 _INDEXES = (KisIndexSeries.KOSPI, KisIndexSeries.KOSPI200)
 
 Entry = tuple[RealtimeChannel, str]
+# 빈 구간의 종류: None은 세션 전체(연결이 닫힘), 그 밖은 "MALFORMED", "MALFORMED <채널>",
+# "REJECTED <채널> <키>"다.
+Scope = str | None
+Rejection = tuple[KisEnvironment, RealtimeChannel, str, datetime]
 # retry_at 속성이 없는 세션(옛 연결, 시험의 가짜)을 가린다.
 _NO_RETRY_AT = object()
+# 마지막 정상 시세 뒤로 형식 오류만 이만큼 이어지면 받지 못한 때로 보고 빈 구간을 연다.
+_GAP_AFTER = timedelta(seconds=5)
+# 형식 오류 사이가 이만큼 비면 이어짐을 새로 잰다.
+_BAD_RUN_BREAK = timedelta(minutes=1)
+# 형식 오류의 수를 모아 로그에 남기는 간격.
+_BAD_REPORT_EVERY = timedelta(minutes=1)
+# 같은 종류의 앞 구간이 끝난 뒤 이 안에 시작한 구간은 하나로 합친다(다시 붙는 데 드는 틈).
+_MERGE_WITHIN = timedelta(seconds=3)
+# 무사히 받은 뒤 이만큼 실패 없이 지나야 이어진 실패가 끝난다(연결의 _ALIVE_RESET과 같다).
+_STREAK_RESET = timedelta(minutes=1)
 
 
 class RealtimeClient(Protocol):
@@ -132,6 +146,8 @@ class RealtimeSessions:
         # 연결이 retry_at을 내놓지 않을 때 다시 부를 때.
         self._failures: Counter[KisEnvironment] = Counter()
         self._failing_since: dict[KisEnvironment, datetime] = {}
+        # 마지막 실패 뒤 처음 무사히 받은 때.
+        self._ok_since: dict[KisEnvironment, datetime] = {}
         self._retry_at: dict[KisEnvironment, datetime] = {}
         self._alerted: set[KisEnvironment] = set()
         self._slots = slots
@@ -140,8 +156,18 @@ class RealtimeSessions:
         self._clients: dict[KisEnvironment, RealtimeClient] = {}
         self._connects: Counter[KisEnvironment] = Counter()
         self._alive: dict[KisEnvironment, datetime] = {}
-        self._open_gaps: dict[KisEnvironment, RealtimeGap] = {}
-        self._gaps: list[RealtimeGap] = []
+        self._open_gaps: dict[tuple[KisEnvironment, Scope], RealtimeGap] = {}
+        self._gaps: list[tuple[Scope, RealtimeGap]] = []
+        # 연결이 마지막으로 받은 글의 채널(시세 글이 아니면 None).
+        self._last_text: dict[KisEnvironment, RealtimeChannel | None] = {}
+        # (세션, 채널 또는 None=어느 채널이든)마다 마지막 정상 시세와 그 뒤 형식 오류의 이어짐.
+        self._last_data: dict[tuple[KisEnvironment, RealtimeChannel | None], datetime] = {}
+        self._bad_since: dict[tuple[KisEnvironment, RealtimeChannel | None], datetime] = {}
+        self._bad_last: dict[tuple[KisEnvironment, RealtimeChannel | None], datetime] = {}
+        self._bad_counts: dict[KisEnvironment, Counter[str]] = {}
+        self._bad_reported: dict[KisEnvironment, datetime] = {}
+        self._rejected: dict[KisEnvironment, set[Entry]] = {}
+        self._rejections: list[Rejection] = []
         self._errors: Counter[str] = Counter()
         self._owners: dict[tuple[str, KisEnvironment], tuple[Entry, ...]] = {}
         self._listeners: list[Listener] = []
@@ -221,11 +247,12 @@ class RealtimeSessions:
             try:
                 events = client.receive(timeout)
             except MarketDataError as error:
-                self._failed(environment, error)
+                self._failed(environment, client, error)
                 continue
             self._succeeded(environment)
             for event in events:
                 received += 1
+                self._data(environment, event)
                 for listener in list(self._listeners):
                     try:
                         listener(environment, event)
@@ -235,11 +262,17 @@ class RealtimeSessions:
             # 모두 쉬는 중이면 바쁘게 돌지 않되, 부르는 쪽의 감시 확인이 돌 만큼만 잔다.
             rest = (min(waits) - self._clock()).total_seconds()
             self._sleep(max(0.0, min(timeout, rest)))
+        if self._bad_counts:
+            self._report_malformed(force=False)
         return received
 
     def gaps(self) -> tuple[RealtimeGap, ...]:
         """닫힌 빈 구간과 열린 빈 구간."""
-        return (*self._gaps, *self._open_gaps.values())
+        return (*(gap for _, gap in self._gaps), *self._open_gaps.values())
+
+    def rejections(self) -> tuple[Rejection, ...]:
+        """거부된 등록(환경, 채널, 종목 코드나 지수 이름, 안 때). 등록마다 한 번."""
+        return tuple(self._rejections)
 
     def errors(self) -> dict[str, int]:
         """실패의 종류별 횟수."""
@@ -248,9 +281,11 @@ class RealtimeSessions:
     def close(self) -> None:
         """세션을 모두 닫고 열린 빈 구간을 끝낸다."""
         now = self._clock()
-        for environment, gap in list(self._open_gaps.items()):
-            self._gaps.append(replace(gap, end=max(now, gap.start), reason=f"{gap.reason}, closed"))
-            del self._open_gaps[environment]
+        self._report_malformed(force=True)
+        for (environment, scope), gap in list(self._open_gaps.items()):
+            closed = replace(gap, end=max(now, gap.start), reason=f"{gap.reason}, closed")
+            self._gaps.append((scope, closed))
+            del self._open_gaps[(environment, scope)]
         for client in self._clients.values():
             try:
                 client.close()
@@ -272,42 +307,179 @@ class RealtimeSessions:
     def _watch(
         self, environment: KisEnvironment, inner: Callable[[str], WebSocketConnection]
     ) -> Callable[[str], WebSocketConnection]:
+        def remember(text: str | None) -> None:
+            self._last_text[environment] = _text_channel(text)
+
         def connect(url: str) -> WebSocketConnection:
             connection = inner(url)
             now = self._clock()
             self._connects[environment] += 1
-            gap = self._open_gaps.pop(environment, None)
-            if gap is not None:
-                self._gaps.append(replace(gap, end=max(now, gap.start)))
-            elif self._connects[environment] > 1:
+            if not self._close_gap(environment, None, now) and self._connects[environment] > 1:
                 start = self._alive.get(environment, now)
-                self._gaps.append(
+                self._add_gap(
+                    None,
                     RealtimeGap(
                         session=environment.value,
                         start=min(start, now),
                         end=now,
                         reason="disconnected",
-                    )
+                    ),
                 )
-            return connection
+                self._streak(environment, now, "disconnected")
+            # 틀린 메시지의 채널을 알려고 받은 글을 엿본다.
+            return connection if connection is None else _TappedConnection(connection, remember)
 
         return connect
 
-    def _failed(self, environment: KisEnvironment, error: MarketDataError) -> None:
-        """어떤 실패든 빈 구간을 열고 세며, 오래 이어지면 한 번 알린다."""
+    def _failed(
+        self, environment: KisEnvironment, client: RealtimeClient, error: MarketDataError
+    ) -> None:
+        """실패를 세고 닫힘, 형식 오류, 등록 거부로 나눠 다룬다(13.4)."""
         now = self._clock()
-        _LOG.warning("realtime %s failed: %s %s", environment, error.kind, error.code)
         self._errors[error.kind.value] += 1
-        if environment not in self._open_gaps:
-            # 그날 한 번도 받지 못했으면 처음 부른 때부터 빈 구간이다.
-            start = self._alive.get(environment, self.started_at or now)
-            self._open_gaps[environment] = RealtimeGap(
-                session=environment.value, start=min(start, now), end=None, reason=error.kind.value
-            )
-        self._failures[environment] += 1
-        since = self._failing_since.setdefault(environment, now)
         # 기다림은 연결이 정한다(retry_at). 내놓지 않는 연결에만 늘리지 않는 error_wait를 쓴다.
         self._retry_at[environment] = now + self._error_wait
+        retry_at = getattr(client, "retry_at", _NO_RETRY_AT)
+        if retry_at is _NO_RETRY_AT:
+            closed = error.kind is not FailureKind.MALFORMED
+        else:
+            # 연결이 다음 시도를 기다리면 닫힌 것이다. None이면 연결은 살아 있다.
+            closed = retry_at is not None
+        if closed:
+            _LOG.warning("realtime %s failed: %s %s", environment, error.kind, error.code)
+            if (environment, None) not in self._open_gaps:
+                # 그날 한 번도 받지 못했으면 처음 부른 때부터다.
+                start = min(self._alive.get(environment, self.started_at or now), now)
+                self._open_gap(
+                    None,
+                    RealtimeGap(
+                        session=environment.value, start=start, end=None, reason=error.kind.value
+                    ),
+                )
+            self._streak(environment, now, error.kind.value)
+        elif error.kind is FailureKind.MALFORMED:
+            self._malformed(environment, now, error)
+        elif not self._reject(environment, client, now, error):
+            _LOG.warning("realtime %s failed: %s %s", environment, error.kind, error.code)
+
+    def _malformed(
+        self, environment: KisEnvironment, now: datetime, error: MarketDataError
+    ) -> None:
+        """형식 오류를 모아 로그에 남기고, 정상 시세 없이 5초 넘게 이어지면 빈 구간을 연다."""
+        channel = self._last_text.get(environment)
+        name = "unknown" if channel is None else _CHANNEL_NAMES[channel]
+        counts = self._bad_counts.setdefault(environment, Counter())
+        if environment not in self._bad_reported:
+            self._bad_reported[environment] = now
+            _LOG.warning("realtime %s malformed %s message: %s", environment, name, error)
+        else:
+            counts[name] += 1
+        key = (environment, channel)
+        last_bad = self._bad_last.get(key)
+        if last_bad is None or now - last_bad > _BAD_RUN_BREAK:
+            self._bad_since[key] = now
+        self._bad_last[key] = now
+        since = self._bad_since.setdefault(key, now)
+        if now - since < _GAP_AFTER:
+            return
+        scope = "MALFORMED" if channel is None else f"MALFORMED {name}"
+        if (environment, scope) not in self._open_gaps:
+            start = min(self._last_data.get(key, self.started_at or now), now)
+            _LOG.warning(
+                "realtime %s received only malformed %s messages since %s",
+                environment,
+                name,
+                start.isoformat(),
+            )
+            self._open_gap(
+                scope, RealtimeGap(session=environment.value, start=start, end=None, reason=scope)
+            )
+        self._streak(environment, now, scope)
+
+    def _report_malformed(self, *, force: bool) -> None:
+        """그동안 모은 형식 오류의 수를 세션마다 한 줄로 남긴다."""
+        now = self._clock()
+        for environment, counts in self._bad_counts.items():
+            reported = self._bad_reported.get(environment, now)
+            if not counts or (not force and now - reported < _BAD_REPORT_EVERY):
+                continue
+            _LOG.warning(
+                "realtime %s had %d malformed messages in the last %.0f s (%s)",
+                environment,
+                sum(counts.values()),
+                (now - reported).total_seconds(),
+                ", ".join(f"{name}={count}" for name, count in sorted(counts.items())),
+            )
+            counts.clear()
+            self._bad_reported[environment] = now
+
+    def _reject(
+        self,
+        environment: KisEnvironment,
+        client: RealtimeClient,
+        now: datetime,
+        error: MarketDataError,
+    ) -> bool:
+        """세션의 등록 목록에서 빠진 등록을 거부된 것으로 적는다. 없으면 False다."""
+        subscriptions = getattr(client, "subscriptions", None)
+        if subscriptions is None:
+            return False
+        have = {_normal(channel, key) for channel, key in subscriptions}
+        rejected = self._rejected.setdefault(environment, set())
+        missing = [
+            entry
+            for entry in self._active(environment)
+            if entry not in rejected and _normal(*entry) not in have
+        ]
+        for entry in missing:
+            channel, key = entry
+            name = _CHANNEL_NAMES[channel]
+            rejected.add(entry)
+            self._rejections.append((environment, channel, key, now))
+            _LOG.warning(
+                "realtime %s registration rejected: %s %s (%s %s)",
+                environment,
+                name,
+                key,
+                error.kind,
+                error.code,
+            )
+            scope = f"REJECTED {name} {key}"
+            if (environment, scope) not in self._open_gaps:
+                self._open_gap(
+                    scope, RealtimeGap(session=environment.value, start=now, end=None, reason=scope)
+                )
+        return bool(missing)
+
+    def _data(self, environment: KisEnvironment, event: RealtimeEvent) -> None:
+        """정상 시세 하나. 형식 오류의 이어짐을 끊고 그 채널의 구간을 닫는다."""
+        channel = _event_channel(event)
+        if channel is None:
+            return
+        now = self._alive[environment]
+        for key in ((environment, channel), (environment, None)):
+            self._last_data[key] = now
+            self._bad_since.pop(key, None)
+            self._bad_last.pop(key, None)
+        if self._open_gaps:
+            name = _CHANNEL_NAMES[channel]
+            self._close_gap(environment, "MALFORMED", now)
+            self._close_gap(environment, f"MALFORMED {name}", now)
+            if self._rejected.get(environment):
+                entry = _event_entry(event, channel)
+                if entry in self._rejected[environment]:
+                    self._close_gap(environment, f"REJECTED {name} {entry[1]}", now)
+
+    def _streak(self, environment: KisEnvironment, now: datetime, reason: str) -> None:
+        """이어진 실패를 센다. 붙었다 곧 끊겨도 이어지며, alert_after를 넘으면 한 번 알린다."""
+        ok_since = self._ok_since.pop(environment, None)
+        if ok_since is not None and now - ok_since >= _STREAK_RESET:
+            # 실패 없이 오래 받았다. 앞의 이어짐은 끝났다.
+            self._failures.pop(environment, None)
+            self._failing_since.pop(environment, None)
+            self._alerted.discard(environment)
+        self._failures[environment] += 1
+        since = self._failing_since.setdefault(environment, now)
         if now - since >= self._alert_after and environment not in self._alerted:
             self._alerted.add(environment)
             _LOG.error(
@@ -315,8 +487,57 @@ class RealtimeSessions:
                 environment,
                 self._failures[environment],
                 since.isoformat(),
-                error.kind,
+                reason,
             )
+
+    def _open_gap(self, scope: Scope, gap: RealtimeGap) -> None:
+        """빈 구간을 연다. 같은 종류의 앞 구간이 끝난 뒤 곧 시작하면 그 구간을 다시 연다."""
+        environment = KisEnvironment(gap.session)
+        index = self._previous(scope, gap)
+        if index is not None:
+            _, previous = self._gaps.pop(index)
+            gap = replace(
+                gap,
+                start=min(previous.start, gap.start),
+                reason=_join_reasons(previous.reason, gap.reason),
+            )
+        self._open_gaps[(environment, scope)] = gap
+
+    def _close_gap(self, environment: KisEnvironment, scope: Scope, now: datetime) -> bool:
+        gap = self._open_gaps.pop((environment, scope), None)
+        if gap is None:
+            return False
+        self._add_gap(scope, replace(gap, end=max(now, gap.start)))
+        return True
+
+    def _add_gap(self, scope: Scope, gap: RealtimeGap) -> None:
+        """닫힌 빈 구간을 적는다. 같은 종류의 앞 구간이 끝난 뒤 곧 시작했으면 하나로 합친다."""
+        index = self._previous(scope, gap)
+        if index is not None and gap.end is not None:
+            _, previous = self._gaps[index]
+            assert previous.end is not None
+            self._gaps[index] = (
+                scope,
+                replace(
+                    previous,
+                    start=min(previous.start, gap.start),
+                    end=max(previous.end, gap.end),
+                    reason=_join_reasons(previous.reason, gap.reason),
+                ),
+            )
+            return
+        self._gaps.append((scope, gap))
+
+    def _previous(self, scope: Scope, gap: RealtimeGap) -> int | None:
+        """gap에 이어 붙일 같은 세션, 같은 종류의 마지막 닫힌 구간의 자리."""
+        for index in range(len(self._gaps) - 1, -1, -1):
+            kind, previous = self._gaps[index]
+            if previous.session != gap.session or kind != scope:
+                continue
+            if previous.end is not None and gap.start - previous.end <= _MERGE_WITHIN:
+                return index
+            return None
+        return None
 
     def _next_try(self, environment: KisEnvironment, client: RealtimeClient) -> datetime | None:
         """그 세션을 다시 부를 수 있는 때. 연결이 retry_at을 내놓으면 그것만 쓴다."""
@@ -331,13 +552,71 @@ class RealtimeSessions:
         """무사히 받았다. 열린 빈 구간을 닫고 쉬기를 처음으로 돌린다."""
         now = self._clock()
         self._alive[environment] = now
-        gap = self._open_gaps.pop(environment, None)
-        if gap is not None:
-            self._gaps.append(replace(gap, end=max(now, gap.start)))
-        self._failures.pop(environment, None)
-        self._failing_since.pop(environment, None)
+        if self._open_gaps:
+            self._close_gap(environment, None, now)
+        # 이어진 실패는 여기서 끝내지 않는다. 붙자마자 끊기는 되풀이도 이어짐으로 센다(_streak).
+        self._ok_since.setdefault(environment, now)
         self._retry_at.pop(environment, None)
-        self._alerted.discard(environment)
+
+
+class _TappedConnection:
+    """받은 글을 엿보는 웹소켓. 틀린 메시지의 채널을 알려고 쓴다."""
+
+    def __init__(self, inner: WebSocketConnection, on_text: Callable[[str | None], None]) -> None:
+        self._inner = inner
+        self._on_text = on_text
+
+    def send_text(self, text: str) -> None:
+        self._inner.send_text(text)
+
+    def receive_text(self, timeout: float) -> str | None:
+        text = self._inner.receive_text(timeout)
+        self._on_text(text)
+        return text
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+def _text_channel(text: str | None) -> RealtimeChannel | None:
+    """시세 글(0|H0STASP0|…)의 채널. 시세 글이 아니면 None."""
+    if text is None or text[:1] not in ("0", "1"):
+        return None
+    parts = text.split("|", 2)
+    if len(parts) < 3 or parts[1] not in RealtimeChannel._value2member_map_:
+        return None
+    return RealtimeChannel(parts[1])
+
+
+def _event_channel(event: RealtimeEvent) -> RealtimeChannel | None:
+    if isinstance(event, OrderBook):
+        return RealtimeChannel.ORDER_BOOK
+    if isinstance(event, Trade):
+        return RealtimeChannel.TRADE
+    if isinstance(event, IndexTick):
+        return RealtimeChannel.INDEX
+    return None
+
+
+def _event_entry(event: RealtimeEvent, channel: RealtimeChannel) -> Entry:
+    if isinstance(event, IndexTick):
+        return channel, event.index.value
+    return channel, str(getattr(event, "symbol", ""))
+
+
+def _normal(channel: RealtimeChannel, key: object) -> tuple[RealtimeChannel, str]:
+    """등록을 세션의 등록 목록 모양(지수는 업종 코드)으로 맞춘다."""
+    if channel is RealtimeChannel.INDEX:
+        if isinstance(key, KisIndexSeries):
+            return channel, key.code
+        if isinstance(key, str) and key in KisIndexSeries._value2member_map_:
+            return channel, KisIndexSeries(key).code
+    return channel, str(key)
+
+
+def _join_reasons(first: str, second: str) -> str:
+    parts = first.split(", ")
+    return first if second in parts else f"{first}, {second}"
 
 
 def choose_realtime(
@@ -453,6 +732,7 @@ class RealtimeQuoteCollector:
         self._on_alerts = on_alerts
         self._watch_every = watch_every
         self._watch_errors = 0
+        self._rejections_seen = 0
 
     def collect_day(
         self,
@@ -486,6 +766,8 @@ class RealtimeQuoteCollector:
             live_reserved=live_reserved,
         )
         if self._watcher is not None:
+            # 한 세션만 오래 조용하면 감시기가 SESSION_STALE로 알린다.
+            self._watcher.set_sessions(KisEnvironment(item.session) for item in selections)
             traded = {item.key for item in selections if item.channel == "trade"}
             unwatched = [symbol for symbol in holdings if symbol not in traded]
             if unwatched:
@@ -509,6 +791,7 @@ class RealtimeQuoteCollector:
             last_flush = last_watch = self._now()
             while self._now() < disconnect_at:
                 self._sessions.poll(self._poll_timeout)
+                self._forward_rejections()
                 if self._now() - last_flush >= self._flush_every:
                     rows += self._flush(day)
                     last_flush = self._now()
@@ -598,6 +881,20 @@ class RealtimeQuoteCollector:
         except Exception as error:
             _LOG.error("intraday watcher failed on an event: %r", error)
             self._watch_errors += 1
+
+    def _forward_rejections(self) -> None:
+        """세션이 새로 안 등록 거부를 감시기에 넘긴다. 감시기의 실패는 받기를 멈추지 않는다."""
+        found = self._sessions.rejections()
+        if self._watcher is None or len(found) <= self._rejections_seen:
+            self._rejections_seen = len(found)
+            return
+        for environment, channel, key, at in found[self._rejections_seen :]:
+            try:
+                self._watcher.observe_rejection(environment, channel, key, at)
+            except Exception as error:
+                _LOG.error("intraday watcher failed on a rejection: %r", error)
+                self._watch_errors += 1
+        self._rejections_seen = len(found)
 
     def _check_watch(self) -> None:
         """감시기의 사건을 넘기고 확인한다. 넘기다 실패하면 확인하지 않아 감시기가 다시 낸다."""

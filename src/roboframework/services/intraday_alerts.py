@@ -86,6 +86,14 @@ def _body(event: WatchEvent, names: Mapping[str, str], rules: WatchRules, limits
         return f"실시간 시세가 {since}부터 오지 않는다. 그동안의 급락은 알 수 없다."
     if kind is WatchKind.FEED_RESUMED:
         return "실시간 시세가 다시 온다."
+    if kind is WatchKind.SESSION_STALE:
+        return _session_stale(event)
+    if kind is WatchKind.SESSION_RESUMED:
+        known = _SESSION_WHAT.get(event.key)
+        which = f"{known[0]} 실시간 시세 연결이" if known else "실시간 시세 연결 하나가"
+        return f"{which} 다시 시세를 받는다. 급락 알림도 다시 제때 간다."
+    if kind is WatchKind.SUBSCRIPTION_REJECTED:
+        return _rejected(event, names)
     if kind is WatchKind.SYMBOL_STALE:
         return (
             f"{who}의 체결이 {_minutes(rules.symbol_stale_after)}분 넘게 없다. "
@@ -94,6 +102,68 @@ def _body(event: WatchEvent, names: Mapping[str, str], rules: WatchRules, limits
     return (
         f"{who}의 기준가를 몰라 오늘 등락은 볼 수 없다. 5분 급락과 거래정지는 보고, "
         "하한가는 증권사에서 받은 값이 있을 때만 본다."
+    )
+
+
+# 세션 사건의 글: 앱키 이름이나 상수 대신 그 연결이 무엇을 받는지로 부른다(Data.md 13.5).
+# 값은 (연결을 꾸미는 말, 늦거나 빠질 수 있는 알림, 그대로 보는 것)이다.
+_SESSION_WHAT: dict[str, tuple[str, str, str]] = {
+    "LIVE": (
+        "지수와 보유 종목을 먼저 받는",
+        "지수 급락 알림과, 이 연결로 받는 보유 종목의 급락·하한가 알림이 늦거나 빠질 수 있다.",
+        "다른 연결은 받고 있다.",
+    ),
+    "PAPER": (
+        "첫 연결에 다 들어가지 않은 종목을 받는",
+        "보유 종목이 많아 이 연결로 받는 종목이 있으면 그 종목의 급락·하한가 알림이 늦거나 빠질 수 있다.",
+        "지수와 첫 연결의 보유 종목은 그대로 본다.",
+    ),
+}
+_SESSION_OTHER = ("", "이 연결로 받는 종목의 급락·하한가 알림이 늦거나 빠질 수 있다.", "다른 연결은 받고 있다.")
+_SESSION_TODO = (
+    "저절로 다시 붙으니 지금 할 일은 없고, 다시 받으면 알린다. "
+    "다음 거래일에도 같은 알림이 오면 실시간 시세의 키 설정을 확인해 보길 권한다."
+)
+
+
+def _session_stale(event: WatchEvent) -> str:
+    known = _SESSION_WHAT.get(event.key)
+    which = f"실시간 시세 연결 둘 가운데 {known[0]} 연결" if known else "실시간 시세 연결 하나"
+    effect, still = (known or _SESSION_OTHER)[1:]
+    if event.since is None:
+        # 감시기는 받은 때를 메모리에만 두므로, 장중에 다시 켜면 그 전에 받은 것을 모른다.
+        missing = "감시를 켠 뒤로 아직 시세를 받지 못했다."
+    else:
+        missing = f"{event.since.astimezone(_KST):%H:%M}부터 시세가 오지 않는다."
+    return f"{which}에서 {missing} {effect} {still} {_SESSION_TODO}"
+
+
+REJECTED_SHOWN = 3  # 거부된 종목을 이만큼만 적고 나머지는 수로 줄인다.
+_REJECTED_TODO = "고칠 것은 없고 다음 거래일에 다시 등록한다. 오늘은 증권사 앱에서 직접 보길 권한다."
+
+
+def _rejected(event: WatchEvent, names: Mapping[str, str]) -> str:
+    when = "" if event.since is None else f" {event.since.astimezone(_KST):%H:%M}에"
+    if event.key == "index":
+        what = ", ".join(event.symbols) or "?"
+        return (
+            f"{what} 지수의 실시간 시세 등록이{when} 거부되었다. 오늘은 다시 받지 않으므로 "
+            f"오늘 지수 급락 알림은 오지 않는다. {_REJECTED_TODO}"
+        )
+    shown = [_who(symbol, names) for symbol in event.symbols[:REJECTED_SHOWN]]
+    rest = len(event.symbols) - len(shown)
+    listed = ", ".join(shown) + (f" 외 {rest}개" if rest > 0 else "")
+    count = len(event.symbols)
+    if event.key == "holdings":
+        which = f"보유 종목 {count}개({listed})" if count else "보유 종목"
+        return (
+            f"{which}의 실시간 시세 등록이{when} 거부되었다. 오늘은 다시 받지 않으므로 "
+            f"이 종목의 급락·하한가 알림은 오늘 오지 않는다. {_REJECTED_TODO}"
+        )
+    which = f"실시간 시세 등록 {count}건({listed})이" if count else "실시간 시세 등록 일부가"
+    return (
+        f"{which}{when} 거부되었다. 오늘은 다시 받지 않으므로 "
+        f"이 등록의 급락 알림은 오늘 오지 않는다. {_REJECTED_TODO}"
     )
 
 

@@ -625,11 +625,11 @@ src/roboframework/
 | [test_theme_taxonomy](../../../tests/unit/roboframework/storage/test_theme_taxonomy.py) | 12.4, 12.5절: 그날 유효한 줄, 앞뒤가 맞지 않는 표의 거부, 새 ETF 찾기, 저장소에 든 분류표가 맞는지 |
 | [test_theme_membership](../../../tests/unit/roboframework/storage/test_theme_membership.py) | 12.6~12.8절: 비율과 평균 비중, 비중을 쓸 수 있는지, 그 시각까지 받은 것만 쓰기, 실패와 안 온 목록, 지금의 분류를 과거에 쓰기, 겹치는 정도 |
 | [test_realtime](../../../tests/unit/roboframework/storage/test_realtime.py) | 13.1~13.3절: 조각 쓰기와 합치기, 합치다 멈춘 뒤 다시 합치기, 합치지 않은 조각까지 읽기, 저장할 수 없는 값, 깨진 파일, 그날 기록 |
-| [test_realtime_collector](../../../tests/unit/roboframework/collector/test_realtime_collector.py) | 13.4~13.6절: 등록 나눠 쓰기와 한도, 끊김과 빈 구간, 어떤 실패든 처음 접속부터 빈 구간을 남김, 연결의 `retry_at`까지 그 세션만 건너뛰고 따로 늘리지 않음(`retry_at`이 없으면 `error_wait`마다), 진짜 `KisRealtimeClient`로 실전 정상 + 모의 거부(302, 403, 500)에서 실전이 잠들지 않고 받음과 끊긴 receive의 실패로 여는 빈 구간, 모의 거부 중에도 급락 알림과 30초마다의 저장이 늦지 않음, 모두 쉬어도 0.5초씩만 자서 15:40에 곧 끝남, 오래 이어진 실패를 한 번 로그로 알림, 한 번도 붙지 못한 날과 붙자마자 끊기는 날의 빈 구간, 종목 고르기와 거래대금 순위, 장 시작 전 기다리기와 15:40 끊기, 간격마다 쓰기, 다시 뜬 실행, 감시기에 넘기고 확인하기, 감시기가 실패해도 받기와 저장이 이어짐, 넘기다 실패하면 확인하지 않음, 느린 `on_alerts`의 경고 로그 |
+| [test_realtime_collector](../../../tests/unit/roboframework/collector/test_realtime_collector.py) | 13.4~13.6절: 등록 나눠 쓰기와 한도, 끊김과 빈 구간, 어떤 실패든 처음 접속부터 빈 구간을 남김, 연결의 `retry_at`까지 그 세션만 건너뛰고 따로 늘리지 않음(`retry_at`이 없으면 `error_wait`마다), 진짜 `KisRealtimeClient`로 실전 정상 + 모의 거부(302, 403, 500)에서 실전이 잠들지 않고 받음과 끊긴 receive의 실패로 여는 빈 구간, 모의 거부 중에도 급락 알림과 30초마다의 저장이 늦지 않음, 모두 쉬어도 0.5초씩만 자서 15:40에 곧 끝남, 오래 이어진 실패를 한 번 로그로 알림, 한 번도 붙지 못한 날의 빈 구간, 붙자마자 끊기는 동안을 빈 구간 하나로 합침, 살아 있는 연결의 형식 오류(1초 20건 가운데 3분의 1)는 세기만 하고 모두 틀리면 5초 뒤에 엶, 붙었다 곧 끊기는 되풀이에서도 10분 ERROR 로그 한 번, 등록할 때 시계가 1ms씩 흘러도 두 시간의 붙었다 끊기기가 구간 하나, 지수와 보유 종목의 등록 거부가 WARNING과 `REJECTED` 구간과 9:00의 `SUBSCRIPTION_REJECTED` 두 묶음으로 남음, 호가만 모두 틀린 20분이 `MALFORMED order_book` 구간과 처음 한 건과 1분마다의 WARNING으로 드러남, 모두 틀리고 3초마다 `PINGPONG`이 와도 5초 뒤에 열고 조용한 세션은 열지 않음, 모의가 아침 내내 거부되면 9:15에 `SESSION_STALE` 한 번과 급락 알림이 5초 안에 나감, 종목 고르기와 거래대금 순위, 장 시작 전 기다리기와 15:40 끊기, 간격마다 쓰기, 다시 뜬 실행, 감시기에 넘기고 확인하기, 감시기가 실패해도 받기와 저장이 이어짐, 넘기다 실패하면 확인하지 않음, 느린 `on_alerts`의 경고 로그 |
 | [test_disclosures](../../../tests/unit/roboframework/storage/test_disclosures.py) | 14.2~14.3절: 쓰고 읽기, 같은 접수번호는 한 번만(처음 받은 행을 둠), 접수일별 파일, `available_at`과 종목으로 거르기, 깨진 파일, 날짜별 받은 기록, 고유번호 목록의 받은 날별 저장 |
 | [test_disclosure_collector](../../../tests/unit/roboframework/collector/test_disclosure_collector.py) | 14.5~14.6절: 첫 실행의 시작일, 빈 날 기록, 이어 받기, 다시 받아도 중복 없음, 90일 이하로 나누기, 한도에서 멈추고 다음 날 이어 받기, 인증 오류, 건수가 바뀌는 구간, 일시 오류, 고유번호 목록의 간격, 호출 수 기록 |
 | [test_intraday_alerts](../../../tests/unit/roboframework/storage/test_intraday_alerts.py) | 15.4절: 사건 적기와 확인, 보내지 않은 사건, 같은 번호 막기, 틀린 값, 깨진 기록 |
-| [test_intraday_watch](../../../tests/unit/roboframework/collector/test_intraday_watch.py) | 15절: 규칙마다 걸리는 경우와 걸리지 않는 경우, 단계가 깊어짐, 체결의 기준가, 전날 종가 없음, 5분 창, 지수, 하한가 어림, 거래정지, 다시 켬(적은 뒤 죽음, 돌려준 뒤 죽음, 확인 뒤 다시 켬, 전날의 확인 안 된 사건), 살아 있는 동안 다시 내기와 확인하면 멈춤, 날이 바뀐 뒤 전날 사건, `Trade.halted`의 `True`와 `None`, 보유 종목이 바뀜, 날이 바뀌면 전날 값 비우기, 체결이 아주 많은 종목의 5분 창, 시세 전체와 종목의 끊김, 실시간 사건 듣기, 저장소에서 전날 종가 읽기, 규칙 검사 |
+| [test_intraday_watch](../../../tests/unit/roboframework/collector/test_intraday_watch.py) | 15절: 규칙마다 걸리는 경우와 걸리지 않는 경우, 단계가 깊어짐, 체결의 기준가, 전날 종가 없음, 5분 창, 지수, 하한가 어림, 거래정지, 다시 켬(적은 뒤 죽음, 돌려준 뒤 죽음, 확인 뒤 다시 켬, 전날의 확인 안 된 사건), 살아 있는 동안 다시 내기와 확인하면 멈춤, 날이 바뀐 뒤 전날 사건, `Trade.halted`의 `True`와 `None`, 보유 종목이 바뀜, 날이 바뀌면 전날 값 비우기, 체결이 아주 많은 종목의 5분 창, 시세 전체와 종목의 끊김, 한 세션만 조용할 때 한 번 알리고 돌아오면 알림과 둘 다 조용할 때 `FEED_STALE`과 겹치지 않음, 세션이 하나면 세션 끊김을 보지 않음, 등록 거부를 정규장 앞에 모았다가 묶음마다 하루 한 번 알리고 보유가 아닌 종목과 호가는 넘김, 다시 켜도 같은 사건을 종목들과 함께 다시 냄, 실시간 사건 듣기, 저장소에서 전날 종가 읽기, 규칙 검사 |
 | [test_backfill](../../../tests/unit/roboframework/storage/test_backfill.py) | 1, 16.5, 16.6, 16.8절: 다른 쪽이 잠금을 잡은 동안 지수·수정주가·원주가 쓰기가 기다림과 두 쓰기의 값이 모두 남음, 폐지 목록의 읽기와 틀린 목록, 목록 쓰기와 `replace`일 때만 바꾸고 앞의 것을 남김, 덮은 기간의 쓰고 읽기와 손으로 쓰거나 고친 목록은 부분 목록, 덮은 기간 키가 없는 옛 표시 파일(지운 표시를 참으로 읽음), 잠금을 기다리다 포기함과 쓰기 권한이 없을 때의 까닭, 겹친 날이 바뀐 종목은 쓰지 않음(`update_matching`), 표시와 진행의 쓰고 읽기, 깨진 파일, 상장주식수가 빈 연도 파일의 쓰고 읽기, 2020년부터의 파일을 건드리지 않음 |
 | [test_delisted_import](../../../tests/unit/roboframework/collector/test_delisted_import.py) | 16.5.1: KRX CSV(EUC-KR, UTF-8)와 KIND의 HTML 표 `.xls`, 다 덮지 못한 목록(빠진 해, 한 시장, 3,000줄)은 `--partial`이 있어야 넣고 부분으로 적음, 시장 열 없는 파일은 `--no-market-column`이 있어야 받음, 깨진 CSV, 모르는 시장 이름의 경고, 사라진 앞자리 0과 코드의 여러 모양, 날짜의 여러 모양과 읽지 못하는 날짜, 코넥스·증권 구분·이전상장·2016년 앞 빼기, 겹친 코드, 열 없음과 본 열, 진짜 엑셀 거부, 명령의 쓰기·`--replace`·`--dry-run`·오류 |
 | [test_backfill_check](../../../tests/unit/roboframework/collector/test_backfill_check.py) | 16.13: 깨끗한 채우기는 통과, 막는 문제마다 하나(표시 없음, 끝나지 않은 종목, 달력 없음, 휴장일의 봉, 봉 없는 거래일, 원주가·수정주가의 날 다름, 이음매 비율 다름), 첫날에 락이 있으면 이음매를 막지 않음, 어긋난 종목이 1% 아래면 막지 않고 1원 반올림은 어긋남이 아님, 합치기가 어긋난 종목의 2020년 앞을 옮기지 않고 `EXCLUDED`로 적음, 상하한가(±31% 안)는 셈하지 않음, 상장주식수가 다섯 배 넘게 바뀌고 원주가가 반대로 31% 넘게 움직였는데 수정주가 비율이 그대로인 종목(`--source-dir` 없이도), 가격이 그대로인 주식 수 변화(ETF 설정·환매)는 세지 않음, 배수가 큰 것부터, 까닭 글에 지수 명령, 이음매가 1%를 넘게 어긋나면 합치기가 쓰기 전에 멈춤, 앞서 옮긴 어긋난 종목의 2020년 앞 행을 지움, 진짜 폴더에서 수정 기준이 바뀐 종목을 미리 셈, 자료가 없는 사본은 점검도 실패, `UNCHECKED` 종목은 날이 달라도 막지 않음, 막지 않는 문제(빈 날이 많은 종목, 하루 변화의 설명별 수와 설명 없는 변화, 2020년부터의 파일이 다름), 명령의 종료 코드와 폴더를 바꾸지 않음 |
@@ -1058,10 +1058,16 @@ marketdata/master_file/KR/2026/2026-12-17/
 - 맡지 않은 환경을 `assign`이나 `capacity`에 주면 `ValueError`다.
 - `poll(timeout: float = 0.5) -> int`: 등록이 있는 세션마다 차례로 `receive`를 부르고 받은 사건 수를 돌려준다.
   - 끊김: 세션이 처음이 아닌 연결을 열면, 그 세션에서 마지막으로 `receive`가 무사히 끝난 때부터 다시 붙은 때까지를 빈 구간으로 적는다.
-  - 실패: `receive`가 종류와 상관없이(`TRANSIENT`, `AUTH`, `RATE_LIMIT`, `MALFORMED`, `UNKNOWN`, `INSTRUMENT` 등 모든 `FailureKind`) `MarketDataError`를 내면 그 세션의 빈 구간을 연다(이미 열렸으면 그대로). 시작은 그 세션에서 마지막으로 `receive`가 무사히 끝난 때이고, 그날 한 번도 무사히 끝난 적이 없으면 처음 `receive`를 부른 때(`started_at`)다. 그래서 처음 접속부터 한 번도 되지 않은 날도 빈 구간이 남는다. 다음 연결이나 다음에 무사히 끝난 `receive`가 그 구간을 닫는다. 종류별 횟수는 `errors()`에 센다. 접속키 요청이 302·307처럼 틀린 모양으로 답해 바로 실패해도 쉬지 않고 다시 부르지 않게 하기 위해서다(평가자의 가짜 HTTP 3초: 기다림 없이 4번).
+  - 실패: `receive`가 `MarketDataError`를 내면 종류별로 `errors()`에 세고, 실패를 셋으로 나눈다.
+    - 닫힘: 연결이 `retry_at`을 내놓으면 실패 뒤의 `retry_at`이 `None`이 아닌 때(연결이 닫혀 다음 시도를 기다림: 접속키 거부, 접속 실패, 끊김)다. `retry_at`이 없는 세션(옛 연결, 시험의 가짜)은 `MALFORMED`가 아닌 모든 실패다. 그 세션의 빈 구간을 열고(이미 열렸으면 그대로) `WARNING`(종류와 코드)을 남긴다. 시작은 그 세션에서 마지막으로 `receive`가 무사히 끝난 때이고, 그날 한 번도 무사히 끝난 적이 없으면 처음 `receive`를 부른 때(`started_at`)다. 그래서 처음 접속부터 한 번도 되지 않은 날도 빈 구간이 남는다. 다음 연결이나 다음에 무사히 끝난 `receive`가 그 구간을 닫는다.
+    - 등록 거부: 연결이 살아 있는데(`MALFORMED`가 아님) 실패 뒤에 세션의 `subscriptions`에서 빠진 등록이 있으면, 거래소가 그 등록을 거부한 것이다(`KisRealtimeClient`는 거부된 등록을 목록에서 뺀다). 빠진 등록마다 늘 `WARNING`(환경, 채널, 종목 코드나 지수 이름, 실패의 종류와 코드. 앱키·접속키 값은 없음)을 남기고, `reason`이 `REJECTED <채널> <키>`(예: `REJECTED index KOSPI`)인 빈 구간을 연다. 그 등록의 사건이 다시 오거나 `close`가 그 구간을 닫는다. 거부는 `rejections()`에 남고, 수집기가 감시기의 `observe_rejection`으로 넘겨 `SUBSCRIPTION_REJECTED`(15.2)로 사람에게 알린다. 빠진 등록이 없는 그 밖의 실패도 `WARNING`으로 남긴다.
+    - 형식 오류(`MALFORMED`, 연결은 살아 있음): 빈 구간 없이 세기만 한다. 로그는 세션마다 처음 한 건을 곧바로, 그 뒤로는 1분마다 그동안의 수를 채널별로 모아 `WARNING` 한 줄로 남긴다. 1초에 20건 가운데 3분의 1이 틀려도 기록과 로그가 부풀지 않는다.
+      - 채널: 세션이 연 웹소켓을 감싸 마지막으로 받은 글의 TR_ID(`0|H0STASP0|…`)로 틀린 메시지의 채널(호가, 체결, 지수)을 안다. 시세 글이 아니어서 모르면 채널 없음이다.
+      - 5초 규칙: 한 채널에서 마지막 정상 시세 뒤로 그 채널의 형식 오류만 5초 넘게 이어지면 `reason`이 `MALFORMED <채널>`(예: `MALFORMED order_book`)인 빈 구간을 연다. 시작은 그 채널의 마지막 정상 시세(그날 없었으면 `started_at`)이고, 그 채널의 정상 시세가 다시 오면 닫는다. 채널을 모르는 형식 오류는 세션의 마지막 정상 시세(어느 채널이든) 뒤로 이어진 시간으로 재고 `reason`이 `MALFORMED`인 구간을 연다. 잴 때는 사건이 나온 받기만 정상으로 본다. `PINGPONG`, 등록 답, 빈 `receive`는 시계를 되돌리지 않는다. 아무 메시지도 오지 않는 조용한 세션이나 채널은 형식 오류가 없으므로 열지 않는다. 형식 오류 사이가 1분 넘게 비면 이어짐을 새로 잰다(드문 형식 오류 둘이 그 사이의 조용한 시간을 구간으로 만들지 않게).
+    - 합치기: 같은 세션, 같은 구간 종류(세션 전체, `MALFORMED <채널>`, `REJECTED <채널> <키>`)의 구간은 앞 구간이 끝난 뒤 3초 안에 다음 구간이 시작되면 하나로 합친다. 다시 붙는 데 드는 짧은 틈(접속과 등록 사이에 흐른 시간, 붙자마자 받은 빈 `receive`)으로 붙었다 곧 끊기는 되풀이가 짧은 구간 여럿으로 갈리지 않는다. 그 3초 안에 받은 시세가 있었어도 구간에 든다.
   - 쉬기(I76과 함께 지키는 계약): 다음 시도 때는 연결(`KisRealtimeClient`)이 정하고(5, 10, 20, 40, 60초, 한계 60초) `retry_at` 속성(`datetime | None`)으로 내놓는다. 그때가 되기 전의 `receive(timeout)`은 외부를 부르지 않고 길어야 `timeout`만 쉰 뒤 앞의 실패를 다시 낸다. `poll`은 `retry_at`이 지금보다 뒤인 세션은 `receive`를 부르지 않고 건너뛰고, 다른 세션은 그대로 받는다. 수집기는 자기 기다림을 따로 늘리지 않는다. `retry_at` 속성이 없는 세션(옛 연결, 시험의 가짜)만 실패 뒤 늘리지 않는 `error_wait`만큼 건너뛴다. 세션 하나의 실패가 다른 세션의 체결(급락 알림, S58)과 저장을 늦추지 않게 `sleep`으로 막지 않는다. 받을 세션이 모두 쉬는 중일 때만 `min(timeout, 가장 먼저 끝나는 쉬기까지)`를 잔다. 그래서 한 번에 `timeout`(기본 0.5초)보다 오래 막지 않아, 부르는 쪽의 감시 확인, 장의 끝(15:40), 멈춤 신호가 1초 안에 닿는다.
-  - 알림: 한 세션의 실패가 `alert_after` 넘게 이어지면 그 이어짐마다 한 번 `ERROR` 로그를 남긴다. 사람에게 닿는 길은 감시기(15절)의 `FEED_STALE`(15.2)이다. 장중(9:00+유예~15:30)에 사건이 끊기면 알림으로 간다. 8:30~9:00의 실패는 빈 구간과 로그로만 남는다.
-- `gaps() -> tuple[RealtimeGap, ...]`, `errors() -> dict[str, int]`(실패의 종류별 횟수), `started_at`.
+  - 알림: 한 세션의 이어진 실패가 `alert_after`(10분) 넘게 이어지면 그 이어짐마다 한 번 `ERROR` 로그를 남긴다. 이어진 실패에는 닫힘, 5초 규칙으로 구간을 열거나 늘린 형식 오류, 다시 붙은 끊김(처음이 아닌 연결)이 든다. 이어짐은 무사히 받기 시작해 1분 넘게 그런 실패 없이 이어져야 끝난다(연결의 실패 수가 처음으로 돌아가는 1분과 같다). 5초가 되지 않은 형식 오류와 등록 거부는 이어짐에 들지 않는다. 붙자마자 끊기는 되풀이도 10분이 지나면 로그가 남는다. 사람에게는 정규장의 감시기 알림으로 닿는다: 모든 세션이 조용하면 `FEED_STALE`, 한 세션만 조용하면 `SESSION_STALE`(15.2). 8:30~9:00의 실패는 빈 구간과 로그로만 남는다.
+- `gaps() -> tuple[RealtimeGap, ...]`, `errors() -> dict[str, int]`(실패의 종류별 횟수), `started_at`, `rejections() -> tuple[tuple[KisEnvironment, RealtimeChannel, str, datetime], ...]`(거부된 등록: 환경, 채널, 종목 코드나 지수 이름(`KOSPI`, `KOSPI200`), 안 때. 등록마다 한 번).
 - `close() -> None`: 세션을 모두 닫고, 열린 빈 구간을 닫은 때로 끝낸다(`end`는 그대로 `None`이 아니라 닫은 시각이고 `reason` 뒤에 `, closed`가 붙는다).
 
 ### 13.5 종목 고르기
@@ -1236,6 +1242,8 @@ marketdata/master_file/KR/2026/2026-12-17/
 - 만들기: `IntradayWatcher(*, data_dir, rules=None, clock=None)`. `clock`은 아래 `day`의 기본값(오늘, 서울)을 정하는 시계이고 기본은 지금 시각이다.
 - `at`은 시간대가 있어야 한다. 날짜(서울)가 바뀌면 그날의 상태(5분 창, 기준가, 받은 때, 중복 막기 기록)를 새로 읽고, **전날 종가·하한가·지수 종가 가운데 새 날보다 이른 날의 값을 비운다.** 그날 값이 다시 들어올 때까지 그 값이 필요한 판정(체결에 `change`가 없을 때의 하루 대비, 넘겨받은 하한가, 지수의 하루 대비)은 하지 않고 `NO_REFERENCE`를 낸다. 지난 날의 종가로 판정하면 하루 대비가 하루 어긋나기 때문이다.
 - `set_holdings(symbols, *, previous_closes=None, limit_downs=None, day=None)`: 지켜볼 보유 종목을 바꾼다. `previous_closes`와 `limit_downs`는 `day`(기본은 `clock`의 오늘) 하루에 쓰는 값이다. 감시기의 지금 날보다 늦은 날의 값(예: 전날 밤에 넘긴 다음 날 값)은 그날이 될 때까지 쓰지 않고 남겨 둔다. 지금 날보다 이른 날의 값은 바로 버린다. 보유 종목은 부르는 쪽(모의 계좌 잔고)이 넘긴다. 빠진 종목은 더 알리지 않고, 같은 날 다시 들어오면 그날 이미 알린 것은 다시 알리지 않는다(기록이 남아 있다). `previous_closes`는 종목별 전날 종가, `limit_downs`는 종목별 그날 하한가(알면)다.
+- `observe_rejection(environment, channel, key, at)`: 등록이 거부되었다(13.4). 지수(`RealtimeChannel.INDEX`, `key`는 `KOSPI`·`KOSPI200`)와 보유 종목의 체결(`RealtimeChannel.TRADE`, `key`가 보유 종목)만 모으고 나머지는 넘긴다. 수집기가 `rejections()`에서 새로 생긴 것을 넘긴다.
+- `set_sessions(environments)`: 사건이 와야 할 실시간 세션(`KisEnvironment`). 수집기(13.6)가 그날 등록이 있는 세션으로 부른다. 부르지 않으면 `SESSION_STALE`을 보지 않는다.
 - `set_index_closes(closes, *, day=None)`: 지수별 전날 종가. `day`의 뜻은 `set_holdings`와 같다. [IndexCloseStore](#72-지수-종가)에서 읽어 넘긴다.
 - [previous_closes](../../../src/roboframework/collector/intraday_watch.py#previous_closes)`(data_dir, symbols, day) -> dict[str, Decimal]`과 [previous_index_closes](../../../src/roboframework/collector/intraday_watch.py#previous_index_closes)`(data_dir, day) -> dict[str, Decimal]`: 원주가 저장소(임시 포함, [6.7](#67-임시-원주가))와 지수 종가 저장소에서 `day`보다 이른 마지막 날의 종가를 읽는 도움 함수다. 14일 안에 없으면 그 종목은 넣지 않는다.
 
@@ -1252,6 +1260,9 @@ marketdata/master_file/KR/2026/2026-12-17/
 | `HALTED` | 거래정지로 관측됨 | `halted=True` |
 | `FEED_STALE` | 정규장 안에서 어떤 실시간 사건도 `feed_stale_after` 동안 오지 않음 | `feed_stale_after=2분` |
 | `FEED_RESUMED` | `FEED_STALE` 뒤에 사건이 다시 옴 | |
+| `SESSION_STALE` | 정규장 안에서 `set_sessions`로 받은 세션 하나(`key`는 `LIVE`, `PAPER`)의 사건이 `session_stale_after` 동안 오지 않는데 다른 세션은 받고 있음. 모든 세션이 조용하면 `FEED_STALE`만 내고 이것은 내지 않는다(두 번 보내지 않음) | `session_stale_after=10분` |
+| `SESSION_RESUMED` | `SESSION_STALE` 뒤에 그 세션의 사건이 다시 옴 | |
+| `SUBSCRIPTION_REJECTED` | 지수나 보유 종목 체결의 실시간 등록이 거부됨. `key`는 `index`(지수) 또는 `holdings`(보유 종목)이고, 그 묶음마다 하루에 한 번, 그때까지 거부된 것을 `symbols`(지수 이름이나 종목 코드, 정렬)에 모아 낸다. `since`는 그 묶음의 첫 거부 때, `at`은 낸 때다. 정규장 앞(08:30~09:00)의 거부는 모아 두었다가 `session_open`(09:00)이 지난 첫 `check`에 낸다. 같은 날 나중에 거부된 것은 그 묶음이 이미 났으면 다시 내지 않는다(로그와 빈 구간에는 남는다) | |
 | `SYMBOL_STALE` | 정규장 안에서 보유 종목의 체결이 `symbol_stale_after` 동안 없음 | `symbol_stale_after=10분` |
 | `NO_REFERENCE` | 기준가(종목)나 전날 종가(지수)를 몰라 하루 대비 규칙을 볼 수 없음 | |
 | (다시 내기) | 돌려준 사건에 확인이 오지 않으면 다시 냄(15.4) | `resend_after=1분` |
@@ -1260,18 +1271,18 @@ marketdata/master_file/KR/2026/2026-12-17/
 - **지수의 전날 종가**: `set_index_closes`의 값만 쓴다. `IndexTick.change`의 부호는 아직 확인하지 않았기 때문이다(15.7).
 - **하한가**: `limit_downs`에 있으면 그 값이다. 없으면 기준가로 어림한다([estimate_limit_down](../../../src/roboframework/collector/intraday_watch.py#estimate_limit_down)`(reference) -> Decimal`). 기준가 × 0.7을 그 가격대의 호가 단위로 올림한 값이다(호가 단위: 2,000원 미만 1원, 5,000원 미만 5원, 2만 원 미만 10원, 5만 원 미만 50원, 20만 원 미만 100원, 50만 원 미만 500원, 그 위 1,000원. 2023-01-25부터의 주식 표). 어림이다. 레버리지 ETF처럼 가격제한폭이 30%가 아닌 종목이나 ETF의 호가 단위에는 맞지 않으므로, 정확히 하려면 부르는 쪽이 하한가(국내주식기간별시세 `output1`의 `stck_llam`, 15.8)를 넘긴다.
 - 단계 판정: 비율이 단계 이하인 단계 가운데 가장 깊은 것이 그 사건의 단계다. 단계는 만들 때 0보다 작은지 보고 깊어지는 차례로 정렬한다. 단계가 비었으면 그 규칙을 끈다.
-- 정규장: 시세 끊김(`FEED_STALE`, `SYMBOL_STALE`)은 `session_open`(09:00)+`start_grace`(5분)부터 `session_close`(15:30)까지만 본다. 감시를 시작한 때(첫 `check`)가 그보다 늦으면 그때부터 잰다. 가격 규칙은 받은 체결이면 언제든 본다(동시호가의 예상 체결은 실시간 체결에 오지 않는다).
+- 정규장: 시세 끊김(`FEED_STALE`, `SESSION_STALE`, `SYMBOL_STALE`)은 `session_open`(09:00)+`start_grace`(5분)부터 `session_close`(15:30)까지만 본다. 감시를 시작한 때(첫 `check`)가 그보다 늦으면 그때부터 잰다. 가격 규칙은 받은 체결이면 언제든 본다(동시호가의 예상 체결은 실시간 체결에 오지 않는다).
 
 ### 15.3 사건 모양
 
-[WatchEvent](../../../src/roboframework/collector/intraday_watch.py#WatchEvent): `kind`([WatchKind](../../../src/roboframework/collector/intraday_watch.py#WatchKind)), `key`(종목 코드, 지수 이름, 시세 끊김은 `feed`), `at`(관측 시각, 끊김은 확인한 시각), `value`(체결가·지수 값, 없으면 `None`), `reference`(비교한 값: 기준가, 전날 종가, 창 안의 가장 높은 값, 하한가, 마지막으로 받은 때는 없음), `change`(비율, 없으면 `None`), `level`(걸린 단계, 없으면 `None`), `since`(끊김의 마지막으로 받은 때, 그 밖은 `None`), `event_id`(사건 번호 `<YYYY-MM-DD>|<kind>|<key>|<수>`, 그날 그 열쇠의 몇 번째 사건인지라 같은 사건을 다시 내도 같다. 보내는 쪽은 이것으로 두 번 온 사건을 가려낼 수 있다).
+[WatchEvent](../../../src/roboframework/collector/intraday_watch.py#WatchEvent): `kind`([WatchKind](../../../src/roboframework/collector/intraday_watch.py#WatchKind)), `key`(종목 코드, 지수 이름, 시세 끊김은 `feed`, 세션 끊김은 `LIVE`·`PAPER`, 등록 거부는 `index`·`holdings`), `at`(관측 시각, 끊김은 확인한 시각), `value`(체결가·지수 값, 없으면 `None`), `reference`(비교한 값: 기준가, 전날 종가, 창 안의 가장 높은 값, 하한가, 마지막으로 받은 때는 없음), `change`(비율, 없으면 `None`), `level`(걸린 단계, 없으면 `None`), `since`(끊김의 마지막으로 받은 때, 등록 거부의 첫 거부 때, 그 밖은 `None`), `symbols`(등록 거부의 지수 이름이나 종목 코드들, 그 밖은 빈 튜플. 기록에는 비지 않을 때만 적는다), `event_id`(사건 번호 `<YYYY-MM-DD>|<kind>|<key>|<수>`, 그날 그 열쇠의 몇 번째 사건인지라 같은 사건을 다시 내도 같다. 보내는 쪽은 이것으로 두 번 온 사건을 가려낼 수 있다).
 
 - `text`(속성): 사람이 읽는 한 줄(예: `005930 하루 -7.2% (단계 -7%, 기준가 70,000 → 64,960)`). 알림 문구는 보내는 쪽이 바꿔도 된다.
 
 ### 15.4 중복 막기
 
 - 같은 날 같은 `(kind, key)`는 한 번만 알린다. 단계가 있는 종류는 그날 알린 가장 깊은 단계보다 더 깊은 단계로 가면 다시 알린다(예: -7% 다음 -15%). 값이 다시 올랐다가 같은 단계로 내려와도 다시 알리지 않는다.
-- `FEED_STALE`은 끊긴 구간마다 한 번, 다시 오면 `FEED_RESUMED` 한 번이다.
+- `FEED_STALE`은 끊긴 구간마다 한 번, 다시 오면 `FEED_RESUMED` 한 번이다. `SESSION_STALE`과 `SESSION_RESUMED`도 세션마다 같다.
 - **알림은 두 번 가더라도 잃지 않는다**(사용자 결정 E1003).
   1. 규칙에 걸리면 사건을 [IntradayAlertLog](../../../src/roboframework/storage/intraday_alerts.py#IntradayAlertLog)(`marketdata/intraday_alert/<시장>/<연도>/<YYYY-MM-DD>.json`)에 열쇠의 수와 함께 **'아직 보내지 않음'으로 먼저 적고**(한 번의 바꿔치기 쓰기), 그다음 `check`가 돌려줄 목록에 넣는다.
   2. 부르는 쪽은 받은 사건을 텔레그램 보낼 함에 넣은 뒤 `acknowledge(events)`(사건이나 `event_id`의 목록)를 부른다. 그래야 '보냄'이 된다. 모르는 꼴의 번호는 `ValueError`다.
@@ -1289,6 +1300,7 @@ marketdata/master_file/KR/2026/2026-12-17/
 
 - 받은 시세가 오래되었으면 값이 멀쩡해 보여도 정상으로 보지 않는다. `check(now) -> tuple[WatchEvent, ...]`을 자주(예: `poll`마다) 부른다. 이 메서드가 그때까지 관측에서 생긴 사건, 끊김 사건, 앞 실행이 확인받지 못한 사건(15.4)을 함께 돌려준다.
 - 시세 전체: 마지막 사건(어느 종류든)에서 `feed_stale_after`가 지나면 `FEED_STALE`(`since`가 마지막으로 받은 때)이다. 실전 세션의 지수는 장중 몇 초마다 오므로 2분 동안 아무것도 오지 않으면 끊긴 것으로 본다. 세션이 다시 붙어 사건이 오면 `FEED_RESUMED`다.
+- 세션 하나: `set_sessions`로 둘 이상의 세션을 받았으면, 다른 세션은 받는데 한 세션(예: 접속키가 거부된 모의)의 사건이 `session_stale_after`(10분) 동안 오지 않을 때 `SESSION_STALE`(`key`는 그 세션, `since`는 그 세션의 마지막 사건)이고, 그 세션의 사건이 다시 오면 `SESSION_RESUMED`다. 수집기가 그날 등록이 있는 세션으로 `set_sessions`를 부른다(13.6). 세션의 등록 종목이 10분 동안 체결도 호가도 없으면 잘못 알릴 수 있으나, 정규장의 등록 41개에서는 드물다.
 - 종목 하나: 보유 종목의 체결이 `symbol_stale_after` 동안 없으면 `SYMBOL_STALE`이다. 거래정지일 수도, 등록되지 않았을 수도, 거래가 드문 종목일 수도 있으니 "확인할 수 없음"으로 알린다. 하루 한 번이다.
 - 끊겼던 동안의 가격 규칙은 되짚지 않는다. 다시 오면 그때의 값으로 본다.
 
