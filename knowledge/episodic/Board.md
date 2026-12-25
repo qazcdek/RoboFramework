@@ -66,6 +66,7 @@
 - 범위: `M4-T3 → engine`을 마친 뒤에 한다. EngineApi.md를 먼저 고친다. `GET /v1/models/attempts?kind=prediction|allocation`, `GET /v1/models/attempts/{kind}/{number}`, `GET /v1/models/current`가 backtest의 `experiments.catalog`(`list_attempts`, `show_attempt`, `current_models`, Experiments.md 5.7)의 JSON을 그대로 돌려준다. 실험 기록 폴더의 환경 변수가 없으면 `not_configured`다. 모델이나 매매 설정을 바꾸는 길은 만들지 않는다. 기록이 많아도 계좌와 긴급 정지의 응답을 막지 않게 따로 도는 일로 한다. API가 PyTorch 같은 무거운 라이브러리를 올리지 않게 한다.
 - 완료 조건: (1) EngineApi.md에 모양이 있다. (2) 테스트: 목록, 상세, 지금 쓰는 모델, 없는 번호, 깨진 기록, 설정 없음, 긴급 정지를 막지 않음, 무거운 라이브러리를 올리지 않음. (3) api 테스트와 projinit check 통과.
 - 참고: S42, S43, Experiments.md 5.7, EngineApi.md.
+- 고칠 점: 앞에서 넘어온 다듬기를 이 일과 함께 한다. (1) `session_lock`이 끝없이 기다리지 않게 120초쯤에서 포기하고 저장 실패(`unreachable`)로 알린다. (2) 틀린 비밀번호의 기록을 쓰지 못한 때의 테스트. (3) 동시에 로그인해 진 쪽은 `pending.sign_out()`으로 받은 세션을 끝낸다. 보고에서 모델 API와 나눠 적는다.
 
 ### M4-T4 → connectors
 - 목표: 데스크톱에 모델 관리 화면을 만든다.
