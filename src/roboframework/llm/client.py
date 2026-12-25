@@ -12,6 +12,7 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 
 from roboframework.llm.settings import LLMTier, ThinkingLevel
 from roboframework.market import require_text
@@ -108,6 +109,11 @@ class Completion:
     text: str
     usage: Usage
     model: str
+    # 비용 한도 겉싸개(BudgetedLLM)가 채운다. 답을 낸 시도의 비용 기록 줄 ID와 그 줄의 확정된 원화,
+    # 그리고 이 호출이 쓴 모든 줄의 ID(앞서 실패해 다시 부른 시도 포함, 쓴 차례대로)다.
+    ledger_id: str | None = None
+    cost_krw: Decimal | None = None
+    ledger_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.text, str):
@@ -115,6 +121,14 @@ class Completion:
         if not isinstance(self.usage, Usage):
             raise TypeError(f"usage must be Usage, got {type(self.usage).__name__}")
         require_text(self.model, "model")
+        if self.ledger_id is not None:
+            require_text(self.ledger_id, "ledger_id")
+        if self.cost_krw is not None and (
+            not isinstance(self.cost_krw, Decimal) or not self.cost_krw.is_finite() or self.cost_krw < 0
+        ):
+            raise ValueError("cost_krw must be a non-negative Decimal")
+        if not isinstance(self.ledger_ids, tuple) or not all(isinstance(i, str) and i for i in self.ledger_ids):
+            raise TypeError("ledger_ids must be a tuple of non-empty str")
 
 
 class LLMFailure(enum.StrEnum):
@@ -192,6 +206,10 @@ class LLMError(Exception):
         self.lost = bool(lost)
         self.cause = None if cause is None else LLMCause(cause)
         self.retry_after_seconds = retry_after_seconds
+        # 비용 한도 겉싸개가 채운다: 이 호출이 쓴 비용 기록 줄의 ID(쓴 차례대로)와 마지막 줄의 ID.
+        # 기록에 잡기 전에 거절되었으면 비어 있다.
+        self.ledger_ids: tuple[str, ...] = ()
+        self.ledger_id: str | None = None
 
 
 class LLMBudgetError(LLMError):

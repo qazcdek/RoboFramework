@@ -233,7 +233,10 @@ class LLMSettings:
     # 부르는 곳 무리마다의 원화 한도(M5-T3). 앞부분은 '.'로 끝난다.
     caller_group_limits: Mapping[str, GroupLimit] = field(default_factory=_default_group_limits)
     caller_daily_limits: Mapping[str, int] = field(
-        default_factory=lambda: types.MappingProxyType({"feedback": 6})
+        default_factory=lambda: types.MappingProxyType(
+            # 제안하는 에이전트는 하루에 이만큼만 부른다(EngineAgents.md 10절).
+            {"feedback": 6, "agent.model.propose": 6, "agent.trade.propose": 3}
+        )
     )
 
     def __post_init__(self) -> None:

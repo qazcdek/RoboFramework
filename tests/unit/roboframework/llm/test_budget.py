@@ -656,3 +656,67 @@ def test_empty_200_without_text_or_thought_counts_reserved(tmp_path: Path) -> No
         llm.complete(HELLO, max_output_tokens=100)
     assert caught.value.kind is LLMFailure.EMPTY and caught.value.lost
     assert Decimal(str(rows(path)[-1]["cost_krw"])) == worst_krw(100)
+
+
+def test_completion_carries_the_ledger_row_and_settled_krw(tmp_path: Path) -> None:
+    """답은 답을 낸 시도의 비용 기록 줄 ID와 그 줄의 확정된 원화, 이 호출이 쓴 모든 줄의 ID를 함께 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#451-호출마다의-비용
+    """
+    path = tmp_path / "cost.jsonl"
+    busy = LLMError("busy", kind=LLMFailure.SERVER, retryable=True)
+    llm, _ = budgeted(FakeLLM(busy, done(100, 50)), path)
+    result = llm.complete(HELLO, max_output_tokens=100)
+    written = rows(path)
+    reserves = [row["id"] for row in written if row["kind"] == "reserve"]
+    settle = [row for row in written if row["kind"] == "settle" and row["id"] == result.ledger_id]
+    assert result.ledger_ids == tuple(reserves) and len(reserves) == 2
+    assert result.ledger_id == reserves[-1]
+    assert result.cost_krw == Decimal(str(settle[-1]["cost_krw"])) == Decimal("0.2")
+
+
+def test_failed_calls_carry_their_ledger_rows(tmp_path: Path) -> None:
+    """실패한 호출도 쓴 줄의 ID를 오류에 담는다. 기록에 잡기 전에 거절되면 비어 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#451-호출마다의-비용
+    """
+    path = tmp_path / "cost.jsonl"
+    llm, _ = budgeted(FakeLLM(LLMError("bad", kind=LLMFailure.BAD_REQUEST)), path)
+    with pytest.raises(LLMError) as caught:
+        llm.complete(HELLO, max_output_tokens=100)
+    (ident,) = {row["id"] for row in rows(path)}
+    assert caught.value.ledger_ids == (ident,) and caught.value.ledger_id == ident
+    poor = LLMSettings(
+        model=MODEL, daily_limit_krw=Decimal("0.001"), monthly_limit_krw=Decimal(25),
+        krw_per_usd=Decimal(1000), prices=(PRICE,),
+    )
+    refused, _ = budgeted(FakeLLM(), tmp_path / "other.jsonl", settings=poor)
+    with pytest.raises(LLMBudgetError) as budget:
+        refused.complete(HELLO, max_output_tokens=100)
+    assert budget.value.ledger_ids == () and budget.value.ledger_id is None
+
+
+def test_existing_values_are_kept_and_a_failed_settle_reports_the_reserve(tmp_path: Path) -> None:
+    """안 클라이언트가 이미 채운 줄 ID와 원화는 그대로 쓴다. 확정 줄을 쓰지 못하면 잡아 둔 원화를 준다.
+
+    @doc: knowledge/semantic/design/Connectors.md#451-호출마다의-비용
+    """
+    filled = Completion(
+        text="x", usage=Usage(input_tokens=1, output_tokens=1), model=MODEL,
+        ledger_id="inner-row", cost_krw=Decimal(7), ledger_ids=("inner-row",),
+    )
+    llm, _ = budgeted(FakeLLM(filled), tmp_path / "a.jsonl")
+    result = llm.complete(HELLO, max_output_tokens=100)
+    assert (result.ledger_id, result.cost_krw, result.ledger_ids) == ("inner-row", Decimal(7), ("inner-row",))
+    path = tmp_path / "b.jsonl"
+    llm, _ = budgeted(FakeLLM(done(100, 50)), path)
+    ledger = llm._ledger  # type: ignore[attr-defined]
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise LLMBudgetError("disk full", kind=LLMFailure.LEDGER)
+
+    ledger.settle = broken
+    result = llm.complete(HELLO, max_output_tokens=100)
+    assert result.cost_krw == worst_krw(100) and result.ledger_id == rows(path)[0]["id"]
+    with pytest.raises(ValueError):
+        Completion(text="x", usage=Usage(input_tokens=1, output_tokens=1), model=MODEL, cost_krw=Decimal(-1))

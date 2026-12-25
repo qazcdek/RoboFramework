@@ -613,14 +613,35 @@ class BudgetedLLM(LLMClient):
     def _complete(
         self, messages: tuple[Message, ...], max_output_tokens: int, options: CallOptions
     ) -> Completion:
-        if self._tier is LLMTier.FREE:
-            return self._complete_free(messages, max_output_tokens, options)
+        # 이 호출이 쓴 비용 기록 줄의 ID를 모아 답이나 오류에 붙인다(카드마다 비용을 보이기 위해).
+        rows: list[str] = []
+        try:
+            if self._tier is LLMTier.FREE:
+                result = self._complete_free(messages, max_output_tokens, options, rows)
+            else:
+                result = self._complete_paid(messages, max_output_tokens, options, rows)
+        except LLMError as error:
+            if not error.ledger_ids:
+                error.ledger_ids = tuple(rows)
+                error.ledger_id = rows[-1] if rows else None
+            raise
+        if result.ledger_ids:
+            return result
+        return replace(result, ledger_ids=tuple(rows))
+
+    def _complete_paid(
+        self,
+        messages: tuple[Message, ...],
+        max_output_tokens: int,
+        options: CallOptions,
+        rows: list[str],
+    ) -> Completion:
         total = options.total_timeout_seconds
         deadline = None if total is None else self._monotonic() + total
         attempt = 0
         while True:
             try:
-                return self._attempt(self._inner, messages, max_output_tokens, options, deadline, total)
+                return self._attempt(self._inner, messages, max_output_tokens, options, deadline, total, rows)
             except LLMBudgetError:
                 raise
             except LLMError as error:
@@ -635,7 +656,11 @@ class BudgetedLLM(LLMClient):
                 self._sleep(wait)
 
     def _complete_free(
-        self, messages: tuple[Message, ...], max_output_tokens: int, options: CallOptions
+        self,
+        messages: tuple[Message, ...],
+        max_output_tokens: int,
+        options: CallOptions,
+        rows: list[str],
     ) -> Completion:
         # 무료: 붐빔·시간 초과·분 한도는 다시 부르고, 안 되거나 하루 한도면 다음 무료 모델로 넘어간다.
         settings = self._settings
@@ -667,7 +692,9 @@ class BudgetedLLM(LLMClient):
                 attempt_options = replace(options, timeout_seconds=cap, total_timeout_seconds=None)
                 started = self._monotonic()
                 try:
-                    return self._attempt(client, messages, max_output_tokens, attempt_options, deadline, total)
+                    return self._attempt(
+                        client, messages, max_output_tokens, attempt_options, deadline, total, rows
+                    )
                 except _ModelSkipped as error:
                     last = error
                     failures.append(error.cause)
@@ -739,6 +766,7 @@ class BudgetedLLM(LLMClient):
         options: CallOptions,
         deadline: float | None,
         total: float | None,
+        rows: list[str],
     ) -> Completion:
         # 기록에 잡기 전에 알 수 있는 틀린 인자는 거절한다(잡을 것도 셀 것도 없다).
         client.check_options(options)
@@ -770,6 +798,7 @@ class BudgetedLLM(LLMClient):
             tier=self._tier,
             shadow_cost=reserved if free else Decimal(0),
         )
+        rows.append(ident)
         attempt_options = options
         if deadline is not None:
             # 잠금을 기다리느라 시간이 갔을 수 있어 잡은 뒤에 남은 시간을 다시 본다.
@@ -807,8 +836,11 @@ class BudgetedLLM(LLMClient):
             raise
         finally:
             _FREE_PASS.reset(token)
-        self._settle(ident, client.model, result.usage, price, reserved)
-        return result
+        settled = self._settle(ident, client.model, result.usage, price, reserved)
+        if result.ledger_id is not None:
+            # 안 클라이언트가 이미 채운 값이 있으면 그것을 쓴다.
+            return result
+        return replace(result, ledger_id=ident, cost_krw=settled)
 
     def _settle(
         self,
@@ -820,12 +852,13 @@ class BudgetedLLM(LLMClient):
         *,
         keep: bool = False,
         cause: LLMCause | None = None,
-    ) -> None:
+    ) -> Decimal:
+        """그 줄을 확정하고 기록에 남은 원화(무료는 0)를 돌려준다."""
         cost = reserved if keep else cost_krw(usage, price, self._settings.krw_per_usd)
         free = self._tier is LLMTier.FREE
         # 결과를 쓰지 못하면 잡아 둔 것이 쓴 것으로 남는다. 부른 결과는 그대로 돌려준다.
         # 무료는 비용 0이고, 유료였다면 들었을 값을 그림자 값으로 적는다.
-        with contextlib.suppress(LLMBudgetError):
+        try:
             self._ledger.settle(
                 ident,
                 now=self._now(),
@@ -838,6 +871,9 @@ class BudgetedLLM(LLMClient):
                 shadow_cost=cost if free else Decimal(0),
                 cause=cause,
             )
+        except LLMBudgetError:
+            return Decimal(0) if free else reserved
+        return Decimal(0) if free else cost
 
 
 def _free_note(model: str, failures: list[LLMCause | None]) -> str:

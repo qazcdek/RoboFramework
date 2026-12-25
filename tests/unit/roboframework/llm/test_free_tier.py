@@ -400,3 +400,14 @@ def test_wrapper_refuses_a_client_of_the_other_tier(env: Env, client_tier: str, 
         )
     assert caught.value.kind is LLMFailure.NOT_ALLOWED
     assert env.sent == [] and env.rows() == []
+
+
+def test_free_answer_carries_its_ledger_row_with_zero_krw(env: Env) -> None:
+    """무료의 답도 줄 ID를 주고 확정된 원화는 0이다(그림자 값은 기록에만 있다).
+
+    @doc: knowledge/semantic/design/Connectors.md#451-호출마다의-비용
+    """
+    result = env.create(tier="free").complete(HELLO, max_output_tokens=10)
+    ids = [row["id"] for row in env.rows() if row["kind"] == "reserve"]
+    assert result.ledger_ids == tuple(ids) and result.ledger_id == ids[-1]
+    assert result.cost_krw == Decimal(0)
