@@ -65,7 +65,7 @@ class FakeLLM(LLMClient):
         self.results = list(results)
         self.calls = 0
 
-    def _complete(self, messages: tuple[Message, ...], max_output_tokens: int) -> Completion:
+    def _complete(self, messages: tuple[Message, ...], max_output_tokens: int, options: object) -> Completion:
         self.calls += 1
         item = self.results.pop(0) if self.results else done(10, 10)
         if isinstance(item, BaseException):

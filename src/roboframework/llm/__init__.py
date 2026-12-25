@@ -11,6 +11,7 @@ from roboframework.llm.budget import (
     create_llm,
 )
 from roboframework.llm.client import (
+    CallOptions,
     Completion,
     LLMBudgetError,
     LLMClient,
@@ -18,6 +19,7 @@ from roboframework.llm.client import (
     LLMFailure,
     Message,
     Role,
+    ThinkingLevel,
     Usage,
 )
 from roboframework.llm.gemini import GeminiClient
@@ -33,6 +35,7 @@ __all__ = [
     "DEFAULT_SETTINGS",
     "FREE_TIER_CALLERS",
     "BudgetedLLM",
+    "CallOptions",
     "Completion",
     "CostLedger",
     "GeminiClient",
@@ -46,6 +49,7 @@ __all__ = [
     "ModelPrice",
     "Role",
     "Spent",
+    "ThinkingLevel",
     "Usage",
     "create_llm",
     "load_settings",

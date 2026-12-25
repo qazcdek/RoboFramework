@@ -7,8 +7,10 @@
 
 import contextvars
 import enum
+import json
+import math
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from roboframework.llm.settings import LLMTier
@@ -167,6 +169,85 @@ class LLMBudgetError(LLMError):
     """
 
 
+class ThinkingLevel(enum.StrEnum):
+    """생각의 깊이. 모델마다 받는 값이 다르다(Connectors.md 4.1의 표).
+
+    @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+    """
+
+    MINIMAL = "minimal"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    XHIGH = "xhigh"
+
+
+def _seconds(value: object, name: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number of seconds, got {type(value).__name__}")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a positive finite number of seconds")
+    return float(value)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CallOptions:
+    """부를 때 주는 인자: 한 시도와 전체의 시간 한도, JSON 답의 스키마, 생각의 깊이. 모두 없으면 지금과 같다.
+
+    @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+    """
+
+    timeout_seconds: float | None = None
+    total_timeout_seconds: float | None = None
+    # JSON 글로 바꾼 스키마. 같은 값이 바뀌지 않게 글로 둔다.
+    response_schema_json: str | None = None
+    thinking_level: ThinkingLevel | None = None
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        timeout_seconds: object = None,
+        total_timeout_seconds: object = None,
+        response_schema: object = None,
+        thinking_level: object = None,
+    ) -> "CallOptions":
+        """인자를 검사해 만든다. 틀린 타입은 TypeError, 틀린 값은 ValueError."""
+        schema = None
+        if response_schema is not None:
+            if not isinstance(response_schema, Mapping):
+                raise TypeError("response_schema must be a mapping")
+            try:
+                schema = json.dumps(response_schema, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            except (TypeError, ValueError):
+                raise TypeError("response_schema must hold JSON values only") from None
+        level = None
+        if thinking_level is not None:
+            if isinstance(thinking_level, str) and thinking_level in ThinkingLevel._value2member_map_:
+                level = ThinkingLevel(thinking_level)
+            else:
+                raise ValueError("thinking_level must be minimal, low, medium, high or xhigh")
+        return cls(
+            timeout_seconds=_seconds(timeout_seconds, "timeout_seconds"),
+            total_timeout_seconds=_seconds(total_timeout_seconds, "total_timeout_seconds"),
+            response_schema_json=schema,
+            thinking_level=level,
+        )
+
+    @property
+    def response_schema(self) -> object:
+        """스키마(새로 읽은 dict) 또는 None."""
+        return None if self.response_schema_json is None else json.loads(self.response_schema_json)
+
+    @property
+    def attempt_timeout(self) -> float | None:
+        """한 시도에 쓸 한도: 주어진 둘 가운데 짧은 것. 둘 다 없으면 None."""
+        given = [value for value in (self.timeout_seconds, self.total_timeout_seconds) if value is not None]
+        return min(given) if given else None
+
+
 class LLMClient(ABC):
     """LLM 공급자 하나에 대한 추상 클래스. 구현은 _complete만 채운다.
 
@@ -184,8 +265,25 @@ class LLMClient(ABC):
         """
         return LLMTier.PAID
 
-    def complete(self, messages: Sequence[Message], *, max_output_tokens: int) -> Completion:
-        """메시지를 보내 응답 하나와 사용량을 받는다."""
+    @property
+    def default_timeout_seconds(self) -> float | None:
+        """한 시도의 한도를 주지 않았을 때 구현이 쓰는 시간(초). 모르면 None.
+
+        @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+        """
+        return None
+
+    def complete(
+        self,
+        messages: Sequence[Message],
+        *,
+        max_output_tokens: int,
+        timeout_seconds: float | None = None,
+        total_timeout_seconds: float | None = None,
+        response_schema: Mapping[str, object] | None = None,
+        thinking_level: ThinkingLevel | str | None = None,
+    ) -> Completion:
+        """메시지를 보내 응답 하나와 사용량을 받는다. 뒤의 넷을 주지 않으면 지금과 같다."""
         checked = tuple(messages)
         if not checked:
             raise ValueError("messages must not be empty")
@@ -194,11 +292,19 @@ class LLMClient(ABC):
                 raise TypeError(f"messages must hold Message, got {type(message).__name__}")
         if _require_count(max_output_tokens, "max_output_tokens") <= 0:
             raise ValueError(f"max_output_tokens must be positive, got {max_output_tokens}")
-        result = self._complete(checked, max_output_tokens)
+        options = CallOptions.build(
+            timeout_seconds=timeout_seconds,
+            total_timeout_seconds=total_timeout_seconds,
+            response_schema=response_schema,
+            thinking_level=thinking_level,
+        )
+        result = self._complete(checked, max_output_tokens, options)
         if not isinstance(result, Completion):
             raise LLMError(f"implementation returned {type(result).__name__}, not Completion")
         return result
 
     @abstractmethod
-    def _complete(self, messages: tuple[Message, ...], max_output_tokens: int) -> Completion:
+    def _complete(
+        self, messages: tuple[Message, ...], max_output_tokens: int, options: CallOptions
+    ) -> Completion:
         """공급자를 불러 응답을 받는다. 구현이 채운다."""

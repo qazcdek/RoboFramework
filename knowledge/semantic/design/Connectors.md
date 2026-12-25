@@ -134,10 +134,15 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
   - [LLMBudgetError](../../../src/roboframework/llm/client.py#LLMBudgetError)는 `LLMError`의 하위 예외다. 한도를 넘어서(`kind="budget"`)나 기록을 읽거나 쓰지 못해서(`kind="ledger"`) 부르지 않았을 때 낸다. 이때는 공급자를 부르지 않았다.
 - [LLMClient](../../../src/roboframework/llm/client.py#LLMClient)는 LLM 공급자 하나에 대한 추상 클래스다.
   - `model: str` 속성은 부를 모델 이름이다. 비용 한도가 값 표에서 이 이름을 찾는다.
-  - `complete(messages: Sequence[Message], *, max_output_tokens: int) -> Completion`은 메시지를 보내 응답 하나를 받는다.
+  - [default_timeout_seconds](../../../src/roboframework/llm/client.py#LLMClient.default_timeout_seconds) 속성은 부를 때 한 시도의 한도를 주지 않았을 때 구현이 쓰는 시간(초)이다. 모르면 `None`(기본)이고, `GeminiClient`는 만들 때의 `timeout_seconds`다.
+  - `complete(messages: Sequence[Message], *, max_output_tokens: int, timeout_seconds=None, total_timeout_seconds=None, response_schema=None, thinking_level=None) -> Completion`은 메시지를 보내 응답 하나를 받는다. 뒤의 넷을 주지 않으면 넣기 전과 요청과 결과가 같다.
+    - `timeout_seconds: float | None`은 한 시도의 시간 한도(초), `total_timeout_seconds: float | None`은 다시 부르기와 그 사이의 기다림까지 합친 전체의 한도(초)다. 둘 다 0보다 큰 유한한 수여야 하고(`bool`은 `TypeError`), 없으면 한 시도는 구현의 기본(Gemini 120초), 전체는 한도가 없다. 전체 한도는 다시 부르기를 하는 [4.3](#43-비용-한도)의 겉싸개가 지킨다. 다시 부르지 않는 구현에서는 한 시도의 한도와 같이 쓰인다(둘 중 짧은 것).
+    - `response_schema: Mapping[str, object] | None`은 JSON 답의 스키마([JSON Schema](https://json-schema.org/)의 부분 집합)다. 주면 공급자의 JSON 출력 모드로 보내고 답의 글(JSON 글)을 그대로 `Completion.text`로 돌려준다. **답이 JSON인지, 스키마에 맞는지는 연결이 보지 않고 부르는 쪽이 다시 본다.** JSON으로 바꿀 수 없는 값이 있으면 `TypeError`다.
+    - `thinking_level: ThinkingLevel | str | None`은 생각의 깊이([ThinkingLevel](../../../src/roboframework/llm/client.py#ThinkingLevel): `minimal`, `low`, `medium`, `high`, `xhigh`)다. 모델마다 받는 값이 다르다([4.1](#41-공식-문서에서-확인한-것)).
+    - 이 넷은 [CallOptions](../../../src/roboframework/llm/client.py#CallOptions)로 묶여 구현의 `_complete`에 넘어간다.
     - `messages`가 비면 `ValueError`, `Message`가 아닌 항목이 있으면 `TypeError`를 낸다.
     - `max_output_tokens`가 `int`가 아니면(`bool` 포함) `TypeError`, 0 이하면 `ValueError`를 낸다.
-    - 검사를 통과하면 `_complete(messages: tuple[Message, ...], max_output_tokens: int) -> Completion`을 부른다. 구현이 `Completion`이 아닌 값을 돌려주면 `LLMError`를 낸다. 그래서 성공한 호출은 반드시 사용량을 돌려준다.
+    - 검사를 통과하면 `_complete(messages: tuple[Message, ...], max_output_tokens: int, options: CallOptions) -> Completion`을 부른다. 구현이 `Completion`이 아닌 값을 돌려주면 `LLMError`를 낸다. 그래서 성공한 호출은 반드시 사용량을 돌려준다.
   - 구현은 `_complete`만 채운다. 막히거나 잘린 응답은 성공으로 돌려주지 않고 `LLMError`(쓴 토큰은 `usage`)를 낸다. 다시 부르기는 구현이 하지 않고 [4.3](#43-비용-한도)의 겉싸개가 한다. 다시 부를 때마다 비용을 따로 잡고 세기 위해서다.
 
 ### 4.1 공식 문서에서 확인한 것
@@ -150,6 +155,17 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
 - [API 오류](https://aistudio.google.com/docs/api-errors)와 [문제 해결](https://aistudio.google.com/docs/troubleshooting): 400·401·402·403·404는 그대로 다시 부르지 말 것, 429와 500·503은 지수적으로 늘리는 간격으로 다시 부를 것, 504는 기한을 늘릴 것. 오류 본문은 `{"error": {"code": <글>, "message": <글>}}`이다. 옛 모양 `{"error": {"code": <수>, "message", "status": "RESOURCE_EXHAUSTED"}}`도 읽는다(추정: 옛 v1beta의 모양).
 - [가격](https://aistudio.google.com/docs/pricing)(유료, Standard, 100만 토큰당 달러, 출력은 생각 토큰 포함): `gemini-3.5-flash-lite` 입력 0.30, 출력 2.50, 캐시 0.03. `gemini-3.1-flash-lite` 입력 0.25, 출력 1.50, 캐시 0.025. `gemini-3.6-flash`와 `gemini-3.8-flash` 입력 0.75, 출력 3.75, 캐시 0.075(2026-12-31까지), 2027-01-01부터 입력 1.50, 출력 7.50, 캐시 0.15. `gemini-2.5-flash`와 `gemini-2.5-pro`는 지금 가격 표에 없다.
 - [가격](https://aistudio.google.com/docs/pricing)의 무료 등급(Free Tier, 2026-12-25에 원문으로 다시 봄): 무료 등급의 줄은 "Used to improve our products"가 "Yes"다(보낸 글과 답이 제품 개선에 쓰인다). 글 모델 가운데 입력·출력이 "Free of charge"인 것은 `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3-flash-preview`, `gemini-2.5-flash-lite`다. Gemma 4도 "Free of charge"이지만 그 절에 모델 ID가 적혀 있지 않다. `gemini-4-carbon`, `gemini-4-neon`, `gemini-3.1-pro-preview`는 "Not available"이다. 등급은 키가 아니라 그 키의 프로젝트에 결제가 이어졌는지로 정해지고, 하루 한도는 태평양 시각 자정에 새로 세며, 한도 숫자는 모델마다 AI Studio의 화면에서만 보인다(리드가 rate-limits, billing, terms 문서에서 봄).
+- [generateContent 참조](https://aistudio.google.com/api-reference/generate-content)의 JSON 답과 생각(2026-12-25에 봄): `generationConfig.responseMimeType`이 `"application/json"`이면 후보의 글이 JSON이다. 스키마는 `generationConfig.responseJsonSchema`(객체)로 준다(`responseSchema`는 "internal detail"이니 `responseJsonSchema`를 쓰라고 적혀 있다). `generationConfig.thinkingConfig.thinkingLevel`은 `MINIMAL`(little to no thinking), `LOW`, `MEDIUM`, `HIGH`, `XHIGH`이고 Gemini 3 이후 모델에 권하며, 생각을 지원하지 않는 모델에 주면 오류다.
+- [구조화된 출력](https://aistudio.google.com/docs/structured-output): 받는 스키마 낱말은 `type`(string, number, integer, boolean, object, array, null), `title`, `description`, `properties`, `required`, `additionalProperties`, `enum`, `format`, `minimum`, `maximum`, `items`, `prefixItems`, `minItems`, `maxItems`, `anyOf`, `oneOf`(anyOf처럼 다룸)다. `minLength`, `maxLength`, `minProperties`, `maxProperties`, `uniqueItems`, `contains` 등은 오류 없이 지워지고, `allOf`는 지키지 않는다. 너무 크거나 깊은 스키마는 `400 INVALID_ARGUMENT`다(이 연결에서는 `bad_request`). 그래서 지켜지지 않는 낱말이 있어도 부르는 쪽이 다시 검사해야 한다. (이 문서의 REST 예는 `interactions` 끝점의 `response_format`이다. 이 연결은 `generateContent`의 칸을 쓴다.)
+- [생각](https://aistudio.google.com/docs/thinking)의 모델 표(2026-12-25에 봄). 문서에 생각을 완전히 끄는 값은 없고, 가장 적은 것은 `minimal`("Near-off thinking")이다:
+
+| 모델 | 기본 | 받는 값 |
+| --- | --- | --- |
+| `gemini-3.8-flash` | 켬(medium) | low, medium, high (`minimal`은 받지 않음) |
+| `gemini-3.6-flash` | 켬(medium) | minimal, low, medium, high |
+| `gemini-3.5-flash-lite` | 켬(minimal) | minimal, low, medium, high |
+| `gemini-3.1-flash-lite` | 켬(minimal) | minimal, low, medium, high |
+
 - [생각](https://aistudio.google.com/docs/thinking): 최대 출력 토큰은 "생각 토큰을 포함해 응답이 만들 수 있는 최대 토큰 수"이고, 생각 토큰은 출력 값으로 매긴다. 그래서 최악의 출력은 `maxOutputTokens`이고 생각 여유의 기본은 0이다.
 - 추정(문서에서 확인하지 못함):
   - 토큰 수가 UTF-8 바이트 수를 넘지 않는다는 것. 입력 어림에 쓴다.
@@ -172,6 +188,10 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
   - `usageMetadata`가 `{}`이거나 토큰이 모두 0이면 사용량이 없는 것으로 본다(글도 생각도 없는 빈 답이어도 0원이 아니라 잡아 둔 만큼 센다).
   - 모두 `usageMetadata`가 있으면 그 사용량을 `LLMError.usage`에 담는다. 200인데 `usageMetadata`가 없으면 공급자가 처리해 값이 들었을 수 있으므로 막힘·잘림·빈 응답도 `lost=True`다(0원으로 세지 않고 잡아 둔 만큼 센다). 성공이면 `Completion(model=modelVersion 또는 부른 모델)`. 글은 있는데 `usageMetadata`가 없으면 셀 수 없으므로 성공으로 돌려주지 않고 `malformed`(`lost=True`)다.
   - JSON이 아니거나 모양이 틀린 200은 `malformed`이고 `lost=True`(사용량을 모름).
+- 부를 때의 인자([CallOptions](../../../src/roboframework/llm/client.py#CallOptions)):
+  - `response_schema`를 주면 `generationConfig`에 `responseMimeType: "application/json"`과 `responseJsonSchema: <스키마>`를 더한다. 답의 글은 그대로 돌려준다.
+  - `thinking_level`을 주면 `generationConfig.thinkingConfig.thinkingLevel`에 대문자 값(`MINIMAL` 등)을 넣는다. 위 표([4.1](#41-공식-문서에서-확인한-것))의 모델([THINKING_LEVELS](../../../src/roboframework/llm/gemini.py#THINKING_LEVELS))이 받지 않는 값이면 보내지 않고 `bad_request`다(값이 들지 않음). 표에 없는 모델은 그대로 보내고 공급자의 답을 따른다.
+  - `timeout_seconds`(없으면 만들 때의 `timeout_seconds`)를 요청의 `timeout_seconds`로 쓴다. 부를 때 `timeout_seconds`나 `total_timeout_seconds`를 주면 둘 중 짧은 것을 **벽시계 한도**로도 지킨다: `http` 함수를 따로 띄운 스레드에서 부르고 그 시간 안에 끝나지 않으면 기다리지 않고 `network`(`lost=True`, "timed out after <초> s")를 낸다(urllib의 시간 초과는 한 번의 읽기마다라, 조금씩 오는 답은 그것만으로는 끝나지 않는다). 그 스레드는 버려지고 소켓 시간 초과로 끝난다. 인자를 주지 않으면 지금처럼 부르는 스레드에서 부른다.
 - 사용량([usage_from](../../../src/roboframework/llm/gemini.py#usage_from)): `input_tokens = promptTokenCount + toolUsePromptTokenCount`, `cached_input_tokens = cachedContentTokenCount`(입력보다 크면 입력으로 자름), `output_tokens = candidatesTokenCount + thoughtsTokenCount`에 `totalTokenCount`가 이 합들보다 크면 그 차이를 더함, `thought_tokens = thoughtsTokenCount`. 빠진 칸은 0으로 읽는다(다만 글이 있는 답은 위의 규칙대로 입력과 후보 칸이 0보다 커야 한다). 수가 아닌 칸은 `malformed`.
 - 오류 응답: 429는 `rate_limit`, 5xx는 `server`(`lost=True`), 401·403은 `auth`, 그 밖은 `bad_request`. 둘 다 다시 부를 수 있는 것은 429와 5xx뿐이다. 글에는 상태 번호와 오류 코드(영숫자와 `_`만, 64자까지)만 넣고 공급자의 오류 글은 넣지 않는다(요청을 되풀이해 담을 수 있다).
 - 연결 실패와 시간 초과는 `network`이고 `retryable=False`, `lost=True`다. 요청이 닿았는지 모르므로 다시 부르지 않는다. 글에는 예외의 이름만 넣고, 원인 예외를 잇지 않는다(`from None`).
@@ -187,7 +207,9 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
   3. 안의 클라이언트를 부른다.
   4. 결과를 기록에 쓴다(잡아 둔 것을 바꿈). 성공이면 `Completion.usage`, `LLMError`이면 `usage`가 있으면 그것, 없고 `lost`면 잡아 둔 만큼, 없고 `lost`가 아니면 0이다. 그 밖의 예외(구현의 버그 등)도 잡아 둔 만큼이다. 실제 비용이 잡아 둔 것보다 크면 실제 비용을 쓰고 `over_reserve`를 표시한다(다음 부르기부터 한도가 막는다).
   5. 결과를 쓰지 못하면 잡아 둔 것이 그대로 남아(쓴 것으로 센다) 한도를 넘지 않는다.
+- 시간 한도: `total_timeout_seconds`를 주면 처음 시도를 시작할 때부터 잰다(`monotonic`). 시도마다 안 클라이언트에 넘기는 `timeout_seconds`는 주어진 한 시도의 한도(없으면 안 클라이언트의 기본 [LLMClient.default_timeout_seconds](../../../src/roboframework/llm/client.py#LLMClient.default_timeout_seconds))와 남은 전체 시간 가운데 짧은 것이다. 시도가 시간을 넘으면 안 클라이언트가 `network`(`lost=True`)를 내므로 비용은 잡아 둔 만큼 남는다. 다시 부르기 전에 남은 시간이 기다림보다 짧거나 없으면 다시 부르지 않고 `LLMError(kind="network", lost=False)`("total time limit … reached")를 낸다(그 앞 시도의 셈은 이미 끝났다).
 - 다시 부르기: `retryable`인 `LLMError`(429, 5xx)만 `max_retries`번(0~10)까지 다시 부른다. 다시 부르는 도중 한도가 차면 거기서 `LLMBudgetError`다. 기다림은 `retry_base_seconds × 2^(n-1)`에 0~1배의 흔들림을 더한다. 다시 부를 때마다 1~4를 새로 한다. 다 써도 실패하면 마지막 `LLMError`를 낸다.
+- `caller`마다 하루 부르는 수: 설정의 `caller_daily_limits`([4.4](#44-설정))에 그 `caller`가 있으면, 기록에서 오늘(KST) 그 `caller`의 `reserve` 줄 수(등급 상관없이, 다시 부르기도 한 번씩)를 잠근 채 세어 한도 이상이면 잡지 않고 `LLMBudgetError(kind="budget")`를 낸다. 공급자를 부르지 않는다. 설정에 없는 `caller`는 수의 한도가 없다(돈의 한도는 그대로).
 - 날과 달은 잡아 둔 때의 KST로 정한다. 23:59에 잡고 00:01에 끝난 호출은 앞날에 센다.
 - 등급: `BudgetedLLM(..., tier=LLMTier.PAID)`가 기본이다. `tier=LLMTier.FREE`의 셈과 막기는 [4.8](#48-무료-등급)을 따른다.
 - 이 겉싸개도 `complete`의 입력 검사를 지나므로 에이전트는 겉싸개의 `complete`만 부른다. [spent](../../../src/roboframework/llm/budget.py#BudgetedLLM.spent)`()`는 오늘과 이번 달에 쓴 원화([Spent](../../../src/roboframework/llm/budget.py#Spent), 잡아 둔 것 포함)를 돌려준다.
@@ -218,12 +240,15 @@ free_models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", 
 free_shadow_daily_limit_krw = "300"     # 무료 호출이 유료였다면 들었을 값의 하루(KST) 한도
 free_requests_per_minute = 5            # 무료 호출 수의 한도(지난 60초)
 free_requests_per_day = 100             # 무료 호출 수의 한도(태평양 시각의 하루)
+
+[caller_daily_limits]                   # caller마다 하루(KST) 부르는 수의 한도. 없는 caller는 한도 없음
+feedback = 6
 ```
 
 - 값 표의 줄 하나는 [ModelPrice](../../../src/roboframework/llm/settings.py#ModelPrice)다. 값 표를 적으면 기본 값 표를 통째로 바꾼다. 같은 모델과 `since`의 줄이 둘이면 `ValueError`다.
 - 금액은 `Decimal`로 읽는다(글이나 정수만, 실수는 `TypeError`). 한도는 0보다 커야 하고, 값은 0 이상이다.
 - 값 표에 없는 모델과, 오늘(KST)보다 늦은 `since`만 있는 모델은 부르지 않는다(`LLMBudgetError(kind="budget")`).
-- 무료 모델 표(`free_models`)는 값 표와 따로 둔다. 기본은 [4.1](#41-공식-문서에서-확인한-것)에서 무료 등급이 "Free of charge"로 확인되고 값 표에도 있는 네 모델이다. `gemini-3-flash-preview`, `gemini-2.5-flash-lite`, Gemma 4는 무료이지만 값 표에 유료 값이 없어(유료였다면 들었을 값을 셀 수 없어) 넣지 않는다. `free_model`이 `free_models`에 없거나, 호출 수 한도가 1보다 작으면 `ValueError`다.
+- 무료 모델 표(`free_models`)는 값 표와 따로 둔다. 기본은 [4.1](#41-공식-문서에서-확인한-것)에서 무료 등급이 "Free of charge"로 확인되고 값 표에도 있는 네 모델이다. `gemini-3-flash-preview`, `gemini-2.5-flash-lite`, Gemma 4는 무료이지만 값 표에 유료 값이 없어(유료였다면 들었을 값을 셀 수 없어) 넣지 않는다. `free_model`이 `free_models`에 없거나, 호출 수 한도가 1보다 작으면 `ValueError`다. `caller_daily_limits`의 이름은 `caller`의 모양(영숫자와 `.`, `-`, `_`, 64자까지), 값은 1 이상의 정수여야 한다. 기본값은 `{"feedback": 6}`이다.
 - 기본 값 표는 [4.1](#41-공식-문서에서-확인한-것)의 네 모델(3.6과 3.8 flash는 날짜별 두 줄)이고 생각 여유는 모두 0이다. 환율 1,600원은 2026-12의 환율보다 넉넉하다(추정).
 
 ### 4.5 비용 기록
@@ -241,7 +266,7 @@ free_requests_per_day = 100             # 무료 호출 수의 한도(태평양 
 
 ### 4.6 테스트
 
-[llm/test_gemini](../../../tests/unit/roboframework/llm/test_gemini.py), [llm/test_budget](../../../tests/unit/roboframework/llm/test_budget.py), [llm/test_settings](../../../tests/unit/roboframework/llm/test_settings.py), [llm/test_free_tier](../../../tests/unit/roboframework/llm/test_free_tier.py)는 가짜 HTTP와 가짜 안 클라이언트만 쓴다. 실제 Gemini는 부르지 않는다.
+[llm/test_gemini](../../../tests/unit/roboframework/llm/test_gemini.py), [llm/test_budget](../../../tests/unit/roboframework/llm/test_budget.py), [llm/test_settings](../../../tests/unit/roboframework/llm/test_settings.py), [llm/test_free_tier](../../../tests/unit/roboframework/llm/test_free_tier.py), [llm/test_options](../../../tests/unit/roboframework/llm/test_options.py)는 가짜 HTTP와 가짜 안 클라이언트만 쓴다. 실제 Gemini는 부르지 않는다.
 
 ### 4.7 만드는 함수
 
@@ -272,6 +297,7 @@ free_requests_per_day = 100             # 무료 호출 수의 한도(태평양 
 - **기록과 셈**: 무료 호출도 같은 비용 기록([4.5](#45-비용-기록))에 `"tier": "free"`로 남긴다. `cost_krw`는 0이고, `shadow_cost_krw`에 유료 값 표로 센 값(잡을 때는 최악, 끝나면 실제, 답을 잃으면 잡아 둔 만큼)을 적는다. 무료 호출은 유료의 하루·한 달 한도를 쓰지 않고, 유료 한도가 찼는지도 보지 않는다(유료 한도가 차도 무료는 무료 한도 안에서 부른다).
 - **그림자 값의 하루 한도**: 무료 줄의 `shadow_cost_krw`의 오늘(KST) 합에 이번 호출의 최악을 더해 `free_shadow_daily_limit_krw`를 넘으면 부르지 않고 `LLMBudgetError(kind="budget")`다. 까닭: 등급은 키가 아니라 프로젝트의 결제 연결로 정해지므로, 무료라고 넣은 키가 사실은 결제가 이어진 프로젝트의 것이면 무료 호출도 돈이 든다. 그때 들 수 있는 돈을 이 한도로 묶는다.
 - **호출 수의 한도**: 무료 줄의 `reserve` 수를 센다. 지난 60초의 수가 `free_requests_per_minute` 이상이거나, 오늘(태평양 시각 `America/Los_Angeles`의 날, 공급자가 하루 한도를 새로 세는 때)의 수가 `free_requests_per_day` 이상이면 부르지 않고 `LLMBudgetError(kind="budget")`다. 공급자의 숫자는 AI Studio 화면에서만 보이므로 기본값은 넉넉히 낮게 잡는다(추정). 다시 부르기도 한 번으로 센다.
+- **`http` 함수 안에서 맥락을 떠 두지 않는다.** 시간 한도를 주면 `http` 함수는 다른 스레드에서 돈다([4.2](#42-gemini-구현)). 그래서 무료 허락 표시(`contextvars`)는 `http`를 부르기 전에 부르는 스레드에서 본다. `http` 함수(테스트의 가짜 포함)는 맥락 변수나 스레드에 묶인 값에 기대지 않는다.
 - **키가 섞이지 않음**: 무료는 `GEMINI_FREE_API_KEY`만, 유료는 `GEMINI_API_KEY`만 읽는다. 키는 오류 글, 로그, 기록, `repr`에 남지 않는다. 두 이름에 같은 값을 넣는 것은 사용자의 실수이고 코드가 다른 이름을 읽어 견주지는 않는다(한 등급이 다른 등급의 키를 읽지 않기 위해).
 
 ### 4.9 연결 시험
@@ -1212,6 +1238,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [llm/test_gemini](../../../tests/unit/roboframework/llm/test_gemini.py) | [4.2 Gemini 구현](#42-gemini-구현)·[4.7](#47-만드는-함수): 글이 있는데 토큰 칸이 없거나 0인 답(`STOP`·잘림·막힘)은 `malformed`이고 lost, 생각만 한 답과 입력이 막힌 답의 사용량, `llm` 밖에서 `GeminiClient`를 가져오지 않음, 다른 호스트로의 3xx를 따라가지 않고 키를 보내지 않음(로컬 서버 둘), 사용량 없는 200의 실패는 답을 잃은 것, 요청의 주소·머리·본문(키는 머리에만), 시스템 메시지와 역할, 사용량 칸(캐시, 생각, 도구 입력, 남는 합), 생각 부분 빼기, 막힘·잘림·빈 응답과 그 사용량, 오류 상태의 종류와 다시 부를 수 있음, 끊긴 답, 모양이 틀린 200, 키가 repr·예외·로그에 없음, `from_env`. 가짜 HTTP만 쓴다. |
 | [llm/test_budget](../../../tests/unit/roboframework/llm/test_budget.py) | [4.3 비용 한도](#43-비용-한도)·[4.5 비용 기록](#45-비용-기록)·[4.7 만드는 함수](#47-만드는-함수): 경로를 한곳에서 정함과 없는 폴더(만들지 않음), 글이 있는데 셈을 믿을 수 없는 200을 겉싸개까지 이어 잡아 둔 만큼 셈, 줄바꿈만 빠진 마지막 줄을 살림, 최악의 비용, 한도를 넘으면 부르지 않음, 실제 사용량으로 바꿈, 끊긴 답은 잡아 둔 만큼, 실패 사용량, 다시 부르기의 횟수·기다림·비용, 값 표에 없는 모델, 날과 달이 바뀌는 때(KST), 여러 프로세스가 함께 불러도 한도를 넘지 않음, 끊긴 마지막 줄, 깨진 기록과 권한, 기록에 글과 키가 없음. 가짜 안 클라이언트만 쓴다., `llm` 밖에서 테스트용 인자와 `BudgetedLLM`·`CostLedger`를 쓰거나 무료 등급의 허락된 caller 이름을 빌리면 잡음, 기록 줄의 `v` 2 모양(등급, 그림자 값), 글도 생각도 없고 사용량이 `{}`인 200은 잡아 둔 만큼 |
 | [llm/test_settings](../../../tests/unit/roboframework/llm/test_settings.py) | [4.4 설정](#44-설정): 기본값, TOML 읽기, 틀린 값, 날짜별 값 고르기, 무료 모델 표와 무료 한도 |
+| [llm/test_options](../../../tests/unit/roboframework/llm/test_options.py) | [4. LLM 연결](#4-llm-연결)·[4.2](#42-gemini-구현)·[4.3](#43-비용-한도): 인자를 주지 않으면 요청이 같음, JSON 스키마의 요청 칸과 답의 글을 그대로 돌려줌, 생각 깊이의 칸과 모델 표가 받지 않는 값, 한 시도의 벽시계 한도(느린 가짜 HTTP), 전체 한도와 다시 부르기(모자라면 network, 시간 초과는 잡아 둔 만큼), `caller`마다 하루 수의 한도(KST, 다시 부르기 포함, 없는 caller는 한도 없음), 무료의 허락 표시를 다른 스레드에서도 지킴, 인자 검사. 가짜 HTTP만 쓴다. |
 | [llm/test_free_tier](../../../tests/unit/roboframework/llm/test_free_tier.py) | [4.8 무료 등급](#48-무료-등급)·[4.9 연결 시험](#49-연결-시험): 기본은 유료, 허락 목록 밖의 `caller`와 무료 아닌 모델은 키를 읽지 않고 부르지 않음, 등급마다 자기 키 이름만 읽음, 무료 키가 없거나 429·실패여도 유료로 넘어가지 않음, 무료 줄의 등급·0원·그림자 값, 그림자 값의 하루 한도, 분과 하루(태평양 시각)의 호출 수 한도, 옛 `v1` 줄을 유료로 읽음, 기록과 오류에 키가 없음, 연결 시험 명령. 가짜 HTTP만 쓴다. |
 | [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호, 합친 체결의 값 검사와 체결 조회의 결과 검사·기본 미지원 |
 | [broker/test_kis](../../../tests/unit/roboframework/broker/test_kis.py) | [5.5 한국투자증권 모의투자 계좌](#55-한국투자증권-모의투자-계좌): 하루 체결 내역(체결 여럿·일부 체결·체결 없음·여러 쪽·날짜 범위·오류 응답과 빠진 값·수수료 `None`, 정정 주문의 원주문 번호), 만들기의 검사와 키·계좌 번호 숨기기, `from_env`의 이름과 계좌 번호 모양, 모의 주소와 모의 거래 코드만 부름(소스 검사 포함), 잔고·보유·미체결의 필드 대응과 연속 조회, 주문 상태 정하기, 주문 본문과 주문 기록, 같은 `client_order_id` 막기, 주문 전 검사, 취소, `EGW00201`과 거부된 토큰의 다시 부르기, 연결 실패를 다시 보내지 않음, 토큰 파일 다시 쓰기, 확인 명령. 고정 응답과 가짜 HTTP만 쓴다., 주문의 3xx는 결과를 모르는 실패로 다시 보내지 않고 기록하지 않음, 조회의 3xx는 성공이 아님 |

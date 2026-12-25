@@ -7,11 +7,14 @@ import datetime as dt
 import enum
 import re
 import tomllib
+import types
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 _MODEL_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
+_CALLER_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 class LLMTier(enum.StrEnum):
@@ -153,6 +156,10 @@ class LLMSettings:
     free_shadow_daily_limit_krw: Decimal = Decimal("300")
     free_requests_per_minute: int = 5
     free_requests_per_day: int = 100
+    # caller마다 하루(KST) 부르는 수의 한도. 없는 caller는 수의 한도가 없다(Connectors.md 4.3).
+    caller_daily_limits: Mapping[str, int] = field(
+        default_factory=lambda: types.MappingProxyType({"feedback": 6})
+    )
 
     def __post_init__(self) -> None:
         require_model_name(self.model)
@@ -167,6 +174,14 @@ class LLMSettings:
         object.__setattr__(self, "free_shadow_daily_limit_krw", shadow)
         _count(self.free_requests_per_minute, "free_requests_per_minute", minimum=1)
         _count(self.free_requests_per_day, "free_requests_per_day", minimum=1)
+        if not isinstance(self.caller_daily_limits, Mapping):
+            raise TypeError("caller_daily_limits must be a table of caller = count")
+        limits = {}
+        for caller, limit in self.caller_daily_limits.items():
+            if not isinstance(caller, str) or _CALLER_NAME.fullmatch(caller) is None:
+                raise ValueError("caller_daily_limits names must use letters, digits, '.', '-', '_' (up to 64)")
+            limits[caller] = _count(limit, f"caller_daily_limits.{caller}", minimum=1)
+        object.__setattr__(self, "caller_daily_limits", types.MappingProxyType(limits))
         for name in ("daily_limit_krw", "monthly_limit_krw", "krw_per_usd"):
             object.__setattr__(self, name, _money(getattr(self, name), name, positive=True))
         retry = _money(self.retry_base_seconds, "retry_base_seconds")
@@ -208,6 +223,7 @@ _KEYS = {
     "free_shadow_daily_limit_krw",
     "free_requests_per_minute",
     "free_requests_per_day",
+    "caller_daily_limits",
 }
 _PRICE_REQUIRED = {"model", "since", "input", "cached_input", "output"}
 _PRICE_KEYS = _PRICE_REQUIRED | {"thinking_reserve_tokens"}

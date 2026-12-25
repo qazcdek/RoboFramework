@@ -23,7 +23,7 @@ class FakeLLM(LLMClient):
         self.result = result
         self.calls: list[tuple[tuple[Message, ...], int]] = []
 
-    def _complete(self, messages: tuple[Message, ...], max_output_tokens: int) -> Completion:
+    def _complete(self, messages: tuple[Message, ...], max_output_tokens: int, options: object) -> Completion:
         self.calls.append((messages, max_output_tokens))
         return self.result  # type: ignore[return-value]
 

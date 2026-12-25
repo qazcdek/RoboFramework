@@ -8,6 +8,7 @@
 import http.client
 import json
 import re
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,12 +17,14 @@ from dataclasses import dataclass, field
 
 from roboframework.llm.client import (
     _FREE_PASS,
+    CallOptions,
     Completion,
     LLMClient,
     LLMError,
     LLMFailure,
     Message,
     Role,
+    ThinkingLevel,
     Usage,
 )
 from roboframework.llm.settings import LLMTier, require_model_name, require_tier
@@ -33,6 +36,15 @@ KEY_NAME = "GEMINI_API_KEY"
 # @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
 FREE_KEY_NAME = "GEMINI_FREE_API_KEY"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/"
+_FULL = frozenset({ThinkingLevel.MINIMAL, ThinkingLevel.LOW, ThinkingLevel.MEDIUM, ThinkingLevel.HIGH})
+# 모델마다 받는 생각의 깊이(생각 문서의 표, 2026-12-25에 봄). 표에 없는 모델은 공급자의 답을 따른다.
+# @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+THINKING_LEVELS: dict[str, frozenset[ThinkingLevel]] = {
+    "gemini-3.8-flash": frozenset({ThinkingLevel.LOW, ThinkingLevel.MEDIUM, ThinkingLevel.HIGH}),
+    "gemini-3.6-flash": _FULL,
+    "gemini-3.5-flash-lite": _FULL,
+    "gemini-3.1-flash-lite": _FULL,
+}
 _CODE = re.compile(r"[A-Za-z0-9_]{1,64}")
 _TRUNCATED = {"MAX_TOKENS", "CONTINUATION"}
 
@@ -214,8 +226,13 @@ class GeminiClient(LLMClient):
             return f"GeminiClient(model={self.model!r}, tier='free')"
         return f"GeminiClient(model={self.model!r})"
 
-    def request_body(self, messages: tuple[Message, ...], max_output_tokens: int) -> dict[str, object]:
-        """보낼 JSON 본문을 만든다."""
+    def request_body(
+        self,
+        messages: tuple[Message, ...],
+        max_output_tokens: int,
+        options: CallOptions | None = None,
+    ) -> dict[str, object]:
+        """보낼 JSON 본문을 만든다. options가 없거나 비었으면 넣기 전과 같다."""
         system = [message.content for message in messages if message.role is Role.SYSTEM]
         contents = [
             {
@@ -227,13 +244,24 @@ class GeminiClient(LLMClient):
         ]
         if not contents:
             raise ValueError("messages must hold a user or assistant message")
-        body: dict[str, object] = {
-            "contents": contents,
-            "generationConfig": {"maxOutputTokens": max_output_tokens},
-        }
+        config: dict[str, object] = {"maxOutputTokens": max_output_tokens}
+        if options is not None and options.response_schema_json is not None:
+            config["responseMimeType"] = "application/json"
+            config["responseJsonSchema"] = options.response_schema
+        if options is not None and options.thinking_level is not None:
+            config["thinkingConfig"] = {"thinkingLevel": options.thinking_level.value.upper()}
+        body: dict[str, object] = {"contents": contents, "generationConfig": config}
         if system:
             body["systemInstruction"] = {"parts": [{"text": "\n".join(system)}]}
         return body
+
+    @property
+    def default_timeout_seconds(self) -> float | None:
+        """한 시도의 한도를 주지 않았을 때 쓰는 시간(만들 때의 timeout_seconds).
+
+        @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+        """
+        return self._timeout
 
     @property
     def tier(self) -> LLMTier:
@@ -243,30 +271,37 @@ class GeminiClient(LLMClient):
         """
         return self._tier
 
-    def _complete(self, messages: tuple[Message, ...], max_output_tokens: int) -> Completion:
+    def _complete(
+        self, messages: tuple[Message, ...], max_output_tokens: int, options: CallOptions
+    ) -> Completion:
         # 무료 키는 허락 목록과 기록을 지난 BudgetedLLM의 한 시도 안에서만 보낸다.
         if self._tier is LLMTier.FREE and _FREE_PASS.get() is not self:
             raise LLMError(
                 "a free tier GeminiClient sends only through create_llm; not calling the LLM",
                 kind=LLMFailure.NOT_ALLOWED,
             )
-        body = json.dumps(self.request_body(messages, max_output_tokens)).encode("utf-8")
+        level = options.thinking_level
+        supported = THINKING_LEVELS.get(self.model)
+        if level is not None and supported is not None and level not in supported:
+            raise LLMError(
+                f"model {self.model} does not accept thinking level {level}; not calling the LLM",
+                kind=LLMFailure.BAD_REQUEST,
+            )
+        body = json.dumps(self.request_body(messages, max_output_tokens, options)).encode("utf-8")
+        timeout = options.timeout_seconds or self._timeout
+        wall = options.attempt_timeout
         model_path = urllib.parse.quote(self.model, safe="")
         request = HttpRequest(
             method="POST",
             url=f"{self._base_url}models/{model_path}:generateContent",
             headers={"Content-Type": "application/json", "x-goog-api-key": self._api_key},
             body=body,
-            timeout_seconds=self._timeout,
+            timeout_seconds=min(timeout, wall) if wall is not None else timeout,
         )
-        failure = None
-        response = None
-        try:
-            response = self._http(request)
-        except (OSError, http.client.HTTPException) as error:
-            failure = type(error).__name__
-        except Exception as error:
-            failure = type(error).__name__
+        if wall is None:
+            response, failure = self._send(request)
+        else:
+            response, failure = self._send_within(request, wall)
         if failure is not None or not isinstance(response, HttpResponse):
             # 요청이 닿았는지 모르므로 다시 부르지 않고, 사용량을 모른다(lost).
             what = failure or f"http returned {type(response).__name__}"
@@ -274,6 +309,25 @@ class GeminiClient(LLMClient):
                 f"Gemini request failed: {what}", kind=LLMFailure.NETWORK, lost=True
             )
         return self._read(response)
+
+    def _send(self, request: HttpRequest) -> tuple[object, str | None]:
+        try:
+            return self._http(request), None
+        except (OSError, http.client.HTTPException) as error:
+            return None, type(error).__name__
+        except Exception as error:
+            return None, type(error).__name__
+
+    def _send_within(self, request: HttpRequest, seconds: float) -> tuple[object, str | None]:
+        # urllib의 시간 초과는 한 번의 읽기마다라 벽시계 한도는 따로 지킨다.
+        # http 함수는 다른 스레드에서 돈다. 맥락 변수를 넘기지 않는다(Connectors.md 4.8).
+        box: list[tuple[object, str | None]] = []
+        worker = threading.Thread(target=lambda: box.append(self._send(request)), daemon=True)
+        worker.start()
+        worker.join(seconds)
+        if not box:
+            return None, f"timed out after {seconds:g} s"
+        return box[0]
 
     def _read(self, response: HttpResponse) -> Completion:
         status = response.status

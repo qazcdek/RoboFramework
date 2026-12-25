@@ -15,13 +15,14 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from roboframework.llm.client import (
     _FREE_PASS,
+    CallOptions,
     Completion,
     LLMBudgetError,
     LLMClient,
@@ -95,6 +96,7 @@ class _Tally:
     spent: Spent
     free_last_minute: int
     free_today_pacific: int
+    caller_today: dict[str, int]
 
 
 def _ledger_error(message: str) -> LLMBudgetError:
@@ -197,10 +199,14 @@ class CostLedger:
                 settled[ident] = (cost, shadow)
         day = month = free_shadow = Decimal(0)
         minute = pacific = 0
+        callers: dict[str, int] = {}
+        caller_of = {str(row["id"]): str(row["caller"]) for row in rows if row["kind"] == "reserve"}
         today = now.astimezone(KST).date()
         pacific_today = now.astimezone(_PACIFIC).date()
         for ident, (at, tier, cost, shadow) in reserved.items():
             actual, actual_shadow = settled.get(ident, (cost, shadow))
+            if at.date() == today:
+                callers[caller_of[ident]] = callers.get(caller_of[ident], 0) + 1
             if (at.year, at.month) == (today.year, today.month):
                 month += actual
                 if at.date() == today:
@@ -213,7 +219,9 @@ class CostLedger:
                 if at.astimezone(_PACIFIC).date() == pacific_today:
                     pacific += 1
         spent = Spent(day_krw=day, month_krw=month, free_shadow_day_krw=free_shadow)
-        return _Tally(spent=spent, free_last_minute=minute, free_today_pacific=pacific)
+        return _Tally(
+            spent=spent, free_last_minute=minute, free_today_pacific=pacific, caller_today=callers
+        )
 
     def spent(self, now: dt.datetime) -> Spent:
         """오늘과 이번 달(KST)에 쓴 원화. 기록을 읽지 못하면 LLMBudgetError(kind=ledger)."""
@@ -239,6 +247,12 @@ class CostLedger:
         with self._locked():
             tally = self._tally(self._read_lines(), now)
             spent = tally.spent
+            limit = settings.caller_daily_limits.get(caller)
+            if limit is not None and tally.caller_today.get(caller, 0) >= limit:
+                raise LLMBudgetError(
+                    f"caller {caller} already made {limit} LLM calls today (KST limit {limit})",
+                    kind=LLMFailure.BUDGET,
+                )
             if tier is LLMTier.FREE:
                 # 무료는 유료 한도가 찼는지 보지 않는다(비용 0). 무료 한도만 본다.
                 _check_free(tally, shadow_cost, settings)
@@ -282,6 +296,12 @@ class CostLedger:
                     over=over_reserve, tier=tier, shadow=shadow_cost,
                 )
             )
+
+
+def _out_of_time(total: float | None) -> LLMError:
+    return LLMError(
+        f"total time limit {total:g} s reached; not calling the LLM again", kind=LLMFailure.NETWORK
+    )
 
 
 def _check_free(tally: _Tally, shadow_cost: Decimal, settings: LLMSettings) -> None:
@@ -402,6 +422,7 @@ class BudgetedLLM(LLMClient):
         clock: Callable[[], dt.datetime] | None = None,
         jitter: Callable[[], float] = random.random,
         tier: LLMTier | str = LLMTier.PAID,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if not isinstance(inner, LLMClient):
             raise TypeError(f"inner must be LLMClient, got {type(inner).__name__}")
@@ -427,6 +448,7 @@ class BudgetedLLM(LLMClient):
         self._sleep = sleep
         self._clock = clock or (lambda: dt.datetime.now(KST))
         self._jitter = jitter
+        self._monotonic = monotonic
         self._price(self._now())
 
     def __repr__(self) -> str:
@@ -459,11 +481,28 @@ class BudgetedLLM(LLMClient):
         """오늘과 이번 달(KST)에 쓴 원화."""
         return self._ledger.spent(self._now())
 
-    def _complete(self, messages: tuple[Message, ...], max_output_tokens: int) -> Completion:
+    @property
+    def default_timeout_seconds(self) -> float | None:
+        """안 클라이언트의 기본 한 시도 시간."""
+        return self._inner.default_timeout_seconds
+
+    def _complete(
+        self, messages: tuple[Message, ...], max_output_tokens: int, options: CallOptions
+    ) -> Completion:
+        total = options.total_timeout_seconds
+        deadline = None if total is None else self._monotonic() + total
         attempt = 0
         while True:
+            attempt_options = options
+            if deadline is not None:
+                remaining = deadline - self._monotonic()
+                if remaining <= 0:
+                    raise _out_of_time(total)
+                per = options.timeout_seconds or self._inner.default_timeout_seconds
+                limit = remaining if per is None else min(per, remaining)
+                attempt_options = replace(options, timeout_seconds=limit, total_timeout_seconds=None)
             try:
-                return self._attempt(messages, max_output_tokens)
+                return self._attempt(messages, max_output_tokens, attempt_options)
             except LLMBudgetError:
                 raise
             except LLMError as error:
@@ -471,9 +510,15 @@ class BudgetedLLM(LLMClient):
                     raise
                 attempt += 1
                 base = float(self._settings.retry_base_seconds) * 2 ** (attempt - 1)
-                self._sleep(base * (1 + self._jitter()))
+                wait = base * (1 + self._jitter())
+                # 남은 전체 시간이 기다림보다 짧으면 다시 부르지 않는다.
+                if deadline is not None and deadline - self._monotonic() <= wait:
+                    raise _out_of_time(total) from None
+                self._sleep(wait)
 
-    def _attempt(self, messages: tuple[Message, ...], max_output_tokens: int) -> Completion:
+    def _attempt(
+        self, messages: tuple[Message, ...], max_output_tokens: int, options: CallOptions
+    ) -> Completion:
         now = self._now()
         price = self._price(now)
         worst = Usage(
@@ -495,7 +540,14 @@ class BudgetedLLM(LLMClient):
         # 무료면 이 시도 동안만 안 클라이언트에 보내도 된다는 표시를 켠다.
         token = _FREE_PASS.set(self._inner if free else None)
         try:
-            result = self._inner.complete(messages, max_output_tokens=max_output_tokens)
+            result = self._inner.complete(
+                messages,
+                max_output_tokens=max_output_tokens,
+                timeout_seconds=options.timeout_seconds,
+                total_timeout_seconds=options.total_timeout_seconds,
+                response_schema=options.response_schema,  # type: ignore[arg-type]
+                thinking_level=options.thinking_level,
+            )
         except LLMError as error:
             if error.usage is not None:
                 self._settle(ident, error.usage, price, reserved)
