@@ -235,8 +235,11 @@ describe("로그인 시간 초과", () => {
 
   it("App: 로그인 중에 메뉴를 옮겼다 와도 결과 줄이 남고, 떠나면 비밀번호 칸을 비운다", async () => {
     const base = createSampleSource(() => new Date("2026-12-28T03:00:00Z"));
-    let finish: (result: AuthResult) => void = () => undefined;
-    const signIn = vi.fn(() => new Promise<AuthResult>((done) => (finish = done)));
+    let finish: () => void = () => undefined;
+    // 예시 계정으로 로그인하되 답은 메뉴를 옮긴 뒤에 온다.
+    const signIn = vi.fn(
+      (email: string, password: string) => new Promise<AuthResult>((done) => (finish = () => void base.signIn(email, password).then(done))),
+    );
     window.location.hash = "#auth";
     const wrapper = mount(App, { props: { bridge: { ...base, signIn }, refreshMs: 0, now: () => new Date("2026-12-28T03:00:00Z") } });
     await flushPromises();
@@ -246,13 +249,15 @@ describe("로그인 시간 초과", () => {
     await flushPromises();
     await wrapper.get("[data-test=menu-account]").trigger("click");
     await flushPromises();
-    finish({ ok: true, code: null, signedIn: true, needsConfirmation: false, email: "m***@example.com" });
+    finish();
     await flushPromises();
     await wrapper.get("[data-test=menu-auth]").trigger("click");
     await flushPromises();
     expect(wrapper.get("[data-test=auth-result]").text()).toBe("로그인했다.");
 
-    // 가짜 로그인이라 예시의 상태는 로그아웃 그대로다. 비밀번호를 쓰다가 떠나면 숨은 화면의 칸이 빈다. 이메일은 남는다.
+    // 로그아웃한 뒤 비밀번호를 쓰다가 떠나면 숨은 화면의 칸이 빈다. 이메일은 남는다.
+    await wrapper.get("[data-test=auth-sign-out]").trigger("click");
+    await flushPromises();
     await wrapper.get("[data-test=auth-password]").setValue(PASSWORD);
     await wrapper.get("[data-test=menu-account]").trigger("click");
     await flushPromises();
@@ -265,5 +270,69 @@ describe("로그인 시간 초과", () => {
     expect((wrapper.get("[data-test=auth-email]").element as HTMLInputElement).value).toBe("me@example.com");
     window.location.hash = "";
     wrapper.unmount();
+  });
+
+  it("App: 다른 화면에 있는 동안 세션이 끊기면 돌아왔을 때 \"로그인했다.\"를 지운다", async () => {
+    const base = createSampleSource(() => new Date("2026-12-28T03:00:00Z"));
+    window.location.hash = "#auth";
+    const wrapper = mount(App, { props: { bridge: base, refreshMs: 0, now: () => new Date("2026-12-28T03:00:00Z") } });
+    await flushPromises();
+    await submit(wrapper as never, "me@example.com", PASSWORD);
+    expect(wrapper.get("[data-test=auth-result]").text()).toBe("로그인했다.");
+    await wrapper.get("[data-test=menu-account]").trigger("click");
+    // 다른 곳에서 로그아웃되었다.
+    await base.signOut();
+    await wrapper.get("[data-test=menu-auth]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=auth-state]").text()).toContain("로그인하지 않았다");
+    expect(wrapper.find("[data-test=auth-result]").exists()).toBe(false);
+    window.location.hash = "";
+    wrapper.unmount();
+  });
+
+  it("상태를 읽지 못하면 결과 줄을 지우지 않는다", async () => {
+    const base = createSampleSource();
+    let calls = 0;
+    const loadSession = vi.fn(async () => {
+      calls += 1;
+      return calls >= 3 ? { session: null, failure: { kind: "unreachable", message: "x" } } : base.loadSession();
+    });
+    const wrapper = mount(AuthPanel, { props: { auth: { ...base, loadSession } as AuthSource } });
+    await flushPromises();
+    await submit(wrapper, "me@example.com", PASSWORD);
+    await wrapper.setProps({ active: false });
+    await wrapper.setProps({ active: true });
+    await flushPromises();
+    expect(loadSession).toHaveBeenCalledTimes(3);
+    expect(wrapper.get("[data-test=auth-result]").text()).toBe("로그인했다.");
+  });
+
+  it("로그인 상태의 늦게 온 옛 답은 로그아웃 뒤의 상태를 덮지 않는다", async () => {
+    const base = createSampleSource();
+    await base.signIn("me@example.com", PASSWORD);
+    const signedIn = await base.loadSession();
+    let releaseOld: () => void = () => undefined;
+    let calls = 0;
+    const loadSession = vi.fn(async () => {
+      calls += 1;
+      if (calls === 2) {
+        // 다시 보일 때의 읽기: 로그인된 옛 상태를 늦게 돌려준다.
+        await new Promise<void>((done) => (releaseOld = done));
+        return signedIn;
+      }
+      return base.loadSession();
+    });
+    const wrapper = mount(AuthPanel, { props: { auth: { ...base, loadSession } as AuthSource } });
+    await flushPromises();
+    await wrapper.setProps({ active: false });
+    await wrapper.setProps({ active: true });
+    await flushPromises();
+    await wrapper.get("[data-test=auth-sign-out]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=auth-state]").text()).toContain("로그인하지 않았다");
+    releaseOld();
+    await flushPromises();
+    expect(wrapper.get("[data-test=auth-state]").text()).toContain("로그인하지 않았다");
+    expect(wrapper.get("[data-test=auth-result]").text()).toBe("로그아웃했다.");
   });
 });

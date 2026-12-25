@@ -56,6 +56,10 @@ async function read(): Promise<{ next: AutoTradingResult; applied: boolean }> {
     if (outcome.value?.claims !== null && outcome.value !== null && next.state !== null && next.state.enabled !== outcome.value.claims) {
       outcome.value = null;
     }
+    // 켜기 확인 칸은 꺼짐일 때만 둔다(켜짐이나 모름이 되었으면 닫는다). 요청 중이면 그 요청이 끝난 뒤 닫힌다.
+    if (asking.value === "on" && !busy.value && next.state?.enabled !== false) {
+      cancel();
+    }
   }
   return { next, applied: mine === seq };
 }
@@ -86,6 +90,11 @@ function cancel(): void {
 
 async function confirm(): Promise<void> {
   if (asking.value === null || busy.value) {
+    return;
+  }
+  // "모름"이나 켜짐에서는 켜기를 보내지 않는다.
+  if (asking.value === "on" && result.value?.state?.enabled !== false) {
+    cancel();
     return;
   }
   stopLate();
@@ -140,8 +149,13 @@ watch(
 watch(
   () => props.active,
   (now) => {
-    // 다시 보이면 실제 상태를 읽는다. 요청 중이면 요청이 끝난 뒤 늘 다시 읽는다.
-    if (now && !busy.value) {
+    if (!now) {
+      // 떠날 때 요청 중이 아니면 확인 칸과 까닭을 닫는다(키 화면처럼).
+      if (!busy.value) {
+        cancel();
+      }
+    } else if (!busy.value) {
+      // 다시 보이면 실제 상태를 읽는다. 요청 중이면 요청이 끝난 뒤 늘 다시 읽는다.
       void load();
     }
   },

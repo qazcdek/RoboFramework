@@ -16,15 +16,39 @@ const password = ref("");
 const busy = ref(false);
 const resultLine = ref<string | null>(null);
 const resultFailed = ref(false);
+// 결과 줄이 말하는 로그인 상태(참 로그인, 거짓 로그아웃, null 말하지 않음). 나중에 읽은 상태와 다르면 결과 줄을 지운다.
+let resultClaims: boolean | null = null;
+// 로그인 상태 읽기의 차례. 늦게 온 옛 답을 버린다.
+let sessionSeq = 0;
 
 const view = computed(() => sessionView(session.value));
 
 async function loadSession(): Promise<void> {
+  const mine = ++sessionSeq;
+  let next: AuthSessionResult;
   try {
-    session.value = await props.auth.loadSession();
+    next = await props.auth.loadSession();
   } catch {
-    session.value = { session: null, failure: { kind: "bad_response", message: "주 프로세스에서 로그인 상태를 받지 못했다." } };
+    next = { session: null, failure: { kind: "bad_response", message: "주 프로세스에서 로그인 상태를 받지 못했다." } };
   }
+  if (mine !== sessionSeq) {
+    return;
+  }
+  session.value = next;
+  if (resultClaims !== null && next.session !== null && (next.session.status === "signed_in") !== resultClaims) {
+    resultLine.value = null;
+    resultClaims = null;
+  }
+}
+
+function claimsOf(action: "sign-in" | "sign-up" | "sign-out", result: AuthResult): boolean | null {
+  if (!result.ok) {
+    return null;
+  }
+  if (action === "sign-out") {
+    return false;
+  }
+  return result.needsConfirmation ? null : true;
 }
 
 function failed(): AuthResult {
@@ -53,6 +77,7 @@ async function submit(): Promise<void> {
   }
   resultLine.value = authResultLine(action, result);
   resultFailed.value = !result.ok;
+  resultClaims = claimsOf(action, result);
   await loadSession();
 }
 
@@ -71,6 +96,7 @@ async function signOut(): Promise<void> {
   }
   resultLine.value = authResultLine("sign-out", result);
   resultFailed.value = !result.ok;
+  resultClaims = claimsOf("sign-out", result);
   await loadSession();
 }
 

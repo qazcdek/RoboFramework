@@ -278,4 +278,47 @@ describe("계좌 화면의 자동 투자 칸", () => {
     expect(wrapper.get("[data-test=auto-headline]").text()).toBe("자동 투자: 꺼짐");
     wrapper.unmount();
   });
+
+  it("떠날 때 요청 중이 아니면 확인 칸과 까닭을 닫고, \"모름\"에서는 켜기를 보내지 않는다", async () => {
+    const off = { ...ON, enabled: false };
+    const source = fake([{ state: off, failure: null }], { outcome: "changed", state: ON, code: null, message: null });
+    const wrapper = mount(AutoTradingPanel, { props: { source, halted: false, refreshKey: 0, lateMs: 10, active: true } });
+    await flushPromises();
+    await wrapper.get("[data-test=auto-on]").trigger("click");
+    await wrapper.get("[data-test=auto-reason]").setValue("다시");
+    await wrapper.setProps({ active: false });
+    expect(wrapper.find("[data-test=auto-confirm]").exists()).toBe(false);
+    await wrapper.setProps({ active: true });
+    await flushPromises();
+    await wrapper.get("[data-test=auto-on]").trigger("click");
+    expect((wrapper.get("[data-test=auto-reason]").element as HTMLInputElement).value).toBe("");
+
+    // 확인 칸이 열린 채 엔진이 꺼져 상태가 "모름"이 되면 켜기 확인 칸을 닫는다.
+    source.loadAutoTrading.mockResolvedValue({ state: null, failure: { code: "unreachable", message: "x" } });
+    await wrapper.setProps({ refreshKey: 1 });
+    await flushPromises();
+    expect(wrapper.get("[data-test=auto-headline]").text()).toBe("자동 투자: 모름");
+    expect(wrapper.find("[data-test=auto-confirm]").exists()).toBe(false);
+    expect(source.setAutoTrading).not.toHaveBeenCalled();
+  });
+
+  it("App: 켜기 확인을 열고 떠났다가 엔진이 꺼진 뒤 돌아오면 켤 수 없다", async () => {
+    const base = createSampleSource(NOW);
+    let state: AutoTradingResult = { state: { ...ON, enabled: false }, failure: null };
+    const setAutoTrading = vi.fn(async (): Promise<AutoTradingChange> => ({ outcome: "changed", state: ON, code: null, message: null }));
+    const bridge = { ...base, loadAutoTrading: vi.fn(async () => state), setAutoTrading };
+    window.location.hash = "";
+    const wrapper = mount(App, { props: { bridge, refreshMs: 0, now: NOW } });
+    await flushPromises();
+    await wrapper.get("[data-test=auto-on]").trigger("click");
+    await wrapper.get("[data-test=menu-models]").trigger("click");
+    await flushPromises();
+    state = { state: null, failure: { code: "unreachable", message: "x" } };
+    await wrapper.get("[data-test=menu-account]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=auto-headline]").text()).toBe("자동 투자: 모름");
+    expect(wrapper.find("[data-test=auto-confirm-button]").exists()).toBe(false);
+    expect(setAutoTrading).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
 });
