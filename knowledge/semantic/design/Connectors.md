@@ -499,6 +499,7 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 | `bar` | `Bar \| None` | 그날의 수정주가 일봉. `get_bars`가 주는 봉과 같다. 체결이 없던 날([6.1.6](#616-봉-응답의-공통-규칙))은 `None`이다. 있으면 일봉이고 날짜가 `day`여야 한다. |
 | `ex_code` | `str \| None` | 락 구분 코드(두 자리 숫자). 응답이 `00`이거나 비었으면 `None` |
 | `split_rate` | `Decimal \| None` | 분할 비율(기준가 ÷ 전일 종가). 0보다 크다. 응답의 백분율을 바꾼 값이다. 응답이 0이거나 비었으면 `None` |
+| `adjusted` | `bool` | 봉이 수정주가면 참(기본값), 원주가면 거짓. `get_daily_records`는 참, `get_raw_daily_records`는 거짓을 준다. `bool`이 아니면 `TypeError` |
 
 - 체결이 없던 날도 기록을 준다. 거래가 멈춘 날에 권리 변동이 있으면 봉만으로는 알 수 없기 때문이다.
 - 락 구분 코드: `01` 권리락, `02` 배당락, `03` 분배락, `04` 권배락, `05` 중간(분기)배당락, `06` 권리중간배당락, `07` 권리분기배당락([전체문서 발췌의 필드 표](../../../reference/api/kis/전체문서_국내주식시세발췌.md)). 문서에 없는 두 자리 코드도 그대로 준다. 새 코드 하나 때문에 시세를 받지 못하는 일이 없게 하기 위해서다. 두 자리 숫자가 아니면 `MarketDataError`다.
@@ -508,6 +509,7 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
   - 숫자가 아니거나, 위 범위를 벗어나거나, 바꾼 비율이 0 이하이면(백분율이 -100 이하) 종류가 `MALFORMED`인 `MarketDataError`다.
 - 두 필드가 응답 행에 아예 없으면 `MarketDataError`다. `get_bars`는 두 필드를 읽지 않으므로 영향이 없다.
 - 같은 날이 두 번 오면 기록이 같을 때 하나만 두고, 다르면 `MarketDataError`다.
+- **원주가**(I65): [KisMarketDataSource.get_raw_daily_records](../../../src/roboframework/marketdata/kis.py#KisMarketDataSource.get_raw_daily_records)`(instrument, start, end) -> tuple[KisDailyRecord, ...]`는 같은 API(`FHKST03010100`)를 `FID_ORG_ADJ_PRC=1`(원주가, [전체문서 발췌의 요청 표](../../../reference/api/kis/전체문서_국내주식시세발췌.md))로 불러 액면분할·병합으로 보정하지 않은 그날의 가격을 준다. 그 밖의 요청 인자, 100일 창으로 나눠 부르기, 입력 검사, 날짜 범위, 체결 없는 날, 락 구분·분할 비율 읽기, 같은 날 두 번, 오류는 `get_daily_records`와 같고 기록의 `adjusted`만 거짓이다. 2016~2019년처럼 KRX가 원주가를 주지 않는 기간의 종목 원주가를 채우는 데 쓴다([과거 시세 출처 조사](../../../reference/research/과거시세출처.md)). `get_daily_records`의 동작은 그대로다.
 - 실제 응답으로 확인한 것([실제 응답 확인](../../../reference/api/kis/실제응답확인.md)):
   - `00`은 락이 없다는 뜻이고, `02`(배당락)는 배당락 날에 온다.
   - **액면분할은 이 두 필드에 나오지 않을 수 있다.** 카카오의 5:1 액면분할(2021-04-15) 앞뒤로 락 구분은 모두 `00`, 분할 비율은 모두 `0.00`이었다. 그래서 분할을 알아내거나 수정주가를 다시 받을 종목을 찾는 데 이 두 필드만 쓰면 안 된다. 상장주식수의 변화([6.2.2](#622-요청과-응답)의 `listed_shares`)와, 다시 받은 수정주가가 저장한 값과 다른지를 함께 본다.

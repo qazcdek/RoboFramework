@@ -2479,3 +2479,104 @@ def test_change_sign_and_halt_readers() -> None:
     assert (halted_or_none("Y"), halted_or_none(" N ")) == (True, False)
     for bad in ("", "y", "1", None, True):
         assert halted_or_none(bad) is None
+
+
+def test_raw_daily_records_ask_for_unadjusted_prices_in_windows(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """원주가는 같은 API를 FID_ORG_ADJ_PRC=1로 100일 창마다 부르고, 기록의 adjusted가 거짓이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    first = date(2016, 1, 4)
+    days = [first + timedelta(days=i) for i in range(150) if (first + timedelta(days=i)).weekday() < 5]
+    fake.day_rows = [_day_row(day, 1_200_000 + i) for i, day in enumerate(days)]
+    fake.day_rows[3] = _day_row(days[3], 1_200_003, flng_cls_code="02", prtt_rate="-0.17")
+    start = datetime.combine(first, time(0), KST)
+    end = datetime.combine(days[-1], time(0), KST) + timedelta(days=1)
+    records = make_source().get_raw_daily_records(SAMSUNG, start, end)
+    assert [r.day for r in records] == days
+    assert all(r.adjusted is False for r in records)
+    assert records[0].bar is not None and records[0].bar.close == Decimal(1_200_050)
+    assert (records[3].ex_code, records[3].split_rate) == ("02", Decimal("0.9983"))
+    calls = fake.api_requests("FHKST03010100")
+    assert [(c["FID_INPUT_DATE_1"], c["FID_INPUT_DATE_2"]) for c in calls] == [
+        ("20160104", "20160412"),
+        ("20160413", days[-1].strftime("%Y%m%d")),
+    ]
+    assert all(
+        c["FID_ORG_ADJ_PRC"] == "1"
+        and c["FID_PERIOD_DIV_CODE"] == "D"
+        and c["FID_COND_MRKT_DIV_CODE"] == "J"
+        and c["FID_INPUT_ISCD"] == "005930"
+        for c in calls
+    )
+
+
+def test_adjusted_daily_records_are_unchanged(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """수정주가 기록은 그대로 FID_ORG_ADJ_PRC=0이고 adjusted가 참이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    fake.day_rows = [_day_row(TRADING_DAY, 50000)]
+    source = make_source()
+    (adjusted,) = source.get_daily_records(SAMSUNG, *_day_range(TRADING_DAY))
+    (raw,) = source.get_raw_daily_records(SAMSUNG, *_day_range(TRADING_DAY))
+    assert adjusted.adjusted is True and raw.adjusted is False
+    assert adjusted.bar == raw.bar and adjusted != raw
+    first, second = fake.api_requests("FHKST03010100")
+    assert (first["FID_ORG_ADJ_PRC"], second["FID_ORG_ADJ_PRC"]) == ("0", "1")
+    assert {k: v for k, v in first.items() if k != "FID_ORG_ADJ_PRC"} == {
+        k: v for k, v in second.items() if k != "FID_ORG_ADJ_PRC"
+    }
+
+
+def test_raw_daily_records_of_an_empty_range_are_empty(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """응답에 행이 없거나 날짜가 빈 행만 있으면 빈 튜플이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    fake.day_rows = [{"stck_bsop_date": ""}]
+    assert make_source().get_raw_daily_records(SAMSUNG, *_day_range(date(2017, 3, 2))) == ()
+
+
+def test_raw_daily_records_fail_like_adjusted_ones(
+    make_source: Callable[..., KisMarketDataSource], fake: FakeKis
+) -> None:
+    """입력 검사는 HTTP 전에 하고, 형식이 틀린 행과 API 오류는 MarketDataError다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    source = make_source()
+    start, end = _day_range(TRADING_DAY)
+    with pytest.raises(TypeError):
+        source.get_raw_daily_records("005930", start, end)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        source.get_raw_daily_records(SAMSUNG, end, start)
+    apple = Instrument(market=Market.US, symbol="AAPL", asset_class=AssetClass.STOCK)
+    with pytest.raises(UnsupportedRequestError):
+        source.get_raw_daily_records(apple, start, end)
+    assert fake.requests == []
+
+    fake.day_rows = [_day_row(TRADING_DAY, 50000, flng_cls_code="1")]
+    with pytest.raises(MarketDataError) as malformed:
+        source.get_raw_daily_records(SAMSUNG, start, end)
+    assert malformed.value.kind is FailureKind.MALFORMED
+
+    fake.queued = [_json({"rt_cd": "1", "msg_cd": "OPSQ0001", "msg1": "조회할 자료가 없습니다"})]
+    with pytest.raises(KisApiError) as failed:
+        source.get_raw_daily_records(SAMSUNG, start, end)
+    assert failed.value.code == "OPSQ0001"
+
+
+def test_daily_record_adjusted_must_be_bool() -> None:
+    """adjusted는 bool이어야 한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+    """
+    with pytest.raises(TypeError):
+        KisDailyRecord(day=TRADING_DAY, bar=None, ex_code=None, split_rate=None, adjusted=1)  # type: ignore[arg-type]

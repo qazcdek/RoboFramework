@@ -355,8 +355,12 @@ class KisDailyRecord:
     bar: Bar | None
     ex_code: str | None
     split_rate: Decimal | None
+    # 봉이 수정주가면 참, 원주가(get_raw_daily_records)면 거짓.
+    adjusted: bool = True
 
     def __post_init__(self) -> None:
+        if not isinstance(self.adjusted, bool):
+            raise TypeError(f"adjusted must be bool, got {type(self.adjusted).__name__}")
         if not isinstance(self.day, date) or isinstance(self.day, datetime):
             raise TypeError(f"day must be date, got {type(self.day).__name__}")
         if self.bar is not None:
@@ -786,13 +790,27 @@ class KisMarketDataSource(MarketDataSource):
 
         @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
         """
+        return self._daily_records(instrument, start, end, adjusted=True)
+
+    def get_raw_daily_records(
+        self, instrument: Instrument, start: datetime, end: datetime
+    ) -> tuple[KisDailyRecord, ...]:
+        """원주가 일봉과 락 구분, 분할 비율을 날짜 순서로 돌려준다. 기록의 adjusted는 거짓이다.
+
+        @doc: knowledge/semantic/design/Connectors.md#619-일봉과-락-구분분할-비율
+        """
+        return self._daily_records(instrument, start, end, adjusted=False)
+
+    def _daily_records(
+        self, instrument: Instrument, start: datetime, end: datetime, *, adjusted: bool
+    ) -> tuple[KisDailyRecord, ...]:
         self._check_bar_request(instrument, BarInterval.DAY, start, end)
         _require_tradable(instrument)
         records: dict[date, KisDailyRecord] = {}
-        for moment, row in self._daily_rows(instrument, start, end):
+        for moment, row in self._daily_rows(instrument, start, end, adjusted=adjusted):
             if not start <= moment < end:
                 continue
-            record = _daily_record(instrument, moment, row)
+            record = _daily_record(instrument, moment, row, adjusted=adjusted)
             if records.setdefault(record.day, record) != record:
                 raise malformed_error(
                     f"two different daily records of {instrument.symbol} on {record.day}"
@@ -1077,7 +1095,7 @@ class KisMarketDataSource(MarketDataSource):
             cursor = next_cursor
 
     def _daily_rows(
-        self, instrument: Instrument, start: datetime, end: datetime
+        self, instrument: Instrument, start: datetime, end: datetime, *, adjusted: bool = True
     ) -> Iterator[tuple[datetime, dict[str, object]]]:
         first = start.astimezone(_KST).date()
         last = (end.astimezone(_KST) - timedelta(microseconds=1)).date()
@@ -1091,7 +1109,8 @@ class KisMarketDataSource(MarketDataSource):
                     "FID_INPUT_DATE_1": window_start.strftime("%Y%m%d"),
                     "FID_INPUT_DATE_2": window_end.strftime("%Y%m%d"),
                     "FID_PERIOD_DIV_CODE": "D",
-                    "FID_ORG_ADJ_PRC": "0",
+                    # 0: 수정주가, 1: 원주가(전체문서 발췌의 FHKST03010100 요청 표).
+                    "FID_ORG_ADJ_PRC": "0" if adjusted else "1",
                 },
             )
             for row in _output_rows(payload):
@@ -1256,7 +1275,7 @@ def _daily_bar(instrument: Instrument, start: datetime, row: dict[str, object]) 
 
 
 def _daily_record(
-    instrument: Instrument, start: datetime, row: dict[str, object]
+    instrument: Instrument, start: datetime, row: dict[str, object], *, adjusted: bool = True
 ) -> KisDailyRecord:
     ex_code = row.get("flng_cls_code")
     if not isinstance(ex_code, str):
@@ -1272,6 +1291,7 @@ def _daily_record(
             bar=bar,
             ex_code=None if ex_code in ("", _NO_EX_CODE) else ex_code,
             split_rate=split_rate,
+            adjusted=adjusted,
         )
     except ValueError as error:
         raise malformed_error(
