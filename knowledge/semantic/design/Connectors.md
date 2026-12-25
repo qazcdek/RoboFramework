@@ -36,6 +36,9 @@ src/roboframework/
 ├── accounts/
 │   ├── __init__.py
 │   └── supabase.py        # Supabase 회원 계정의 가입·로그인·세션(SupabaseAuth)
+├── papers/
+│   ├── __init__.py
+│   └── arxiv.py           # arXiv 새 논문의 메타데이터 받기(ArxivClient, 11절)
 supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10절)
 ├── README.md              # 사용자가 실행하는 순서
 └── migrations/            # 투자 이력 표와 행 수준 보안
@@ -314,14 +317,14 @@ free_shadow_daily_limit_krw = "100"
 - 설정은 `llm.toml`을 읽고(없으면 기본값), 틀리면 `LLMBudgetError(kind="budget")`다. 모델은 `model` 인자가 없으면 유료는 설정의 `model`, 무료는 설정의 `free_model`이다.
 - `create_llm`의 `environ`, `lookup`, `http`, `clock`은 테스트만 쓴다. 에이전트와 서비스는 `create_llm(caller)`나 `create_llm(caller, model=...)`만 부른다. `llm` 밖의 `src`가 이 인자를 주거나 `BudgetedLLM`, `CostLedger`를 쓰면 테스트가 실패한다.
 - 키는 [GeminiClient.from_env](../../../src/roboframework/llm/gemini.py#GeminiClient.from_env)로 그 등급의 이름만 읽는다. 돌려주는 것은 `BudgetedLLM(GeminiClient)`다. 무료면 키를 읽기 전에 `caller`와 모델을 [4.8](#48-무료-등급)대로 검사한다.
-
-### 4.8 무료 등급
-
 - 에이전트의 실행기(EngineAgents.md 13.2, 13.8)는 llm의 안쪽 이름을 쓰지 않고 아래 두 공개 함수만 쓴다.
   - [agent_key_names](../../../src/roboframework/llm/gemini.py#agent_key_names)`() -> frozenset[str]`: 에이전트 키 보관소에 들어도 되는 Gemini 키의 이름, 곧 유료 `GEMINI_API_KEY`와 무료 `GEMINI_FREE_API_KEY` 둘이다. 이름만 주고 값은 주지 않는다. 이 집합은 보관소에 둘 수 있는 이름일 뿐이고, 무료 키를 누가 쓰는지는 지금처럼 [4.8](#48-무료-등급)의 허락 목록 `FREE_TIER_CALLERS`가 막는다. 실행기는 이것을 `child_environment`의 `key_names`로 넘긴다.
   - [open_spend_source](../../../src/roboframework/llm/budget.py#open_spend_source)`(environ=None) -> `[SpendReader](../../../src/roboframework/llm/budget.py#SpendReader): `create_llm`과 같은 경로 규칙(`llm_paths`)으로 비용 기록을 연다. 폴더가 없거나 상대 경로면 `LLMBudgetError(kind="ledger")`다. 돌려주는 것은 [spent_by_prefix](../../../src/roboframework/llm/budget.py#SpendReader.spent_by_prefix)`(now, prefix) -> Spent` 하나만 갖고, 실행기의 `SpendSource`와 모양이 같다. `reserve`와 `settle`이 없으므로 기록을 쓸 수 없다.
   - `SpendReader`는 읽기만 한다. 폴더, 기록, 잠금 파일을 만들지 않는다. 기록 파일이 없으면 0으로 본다. 쓰는 쪽이 잠금 파일을 만들었으면 그 파일을 `O_NOFOLLOW`로 열어 함께 읽는 잠금(`LOCK_SH`)을 쥐고 읽는다. 줄바꿈 없이 끝난 마지막 줄은 고치지 않는다. 온전하면 세고, 쓰다 끊긴 것이면 빼고 센다(고치는 일은 다음에 쓰는 `CostLedger`가 한다). 가운데 줄이 깨졌으면 `LLMBudgetError(kind="ledger")`다.
   - 두 함수의 이름에는 위 테스트가 막는 글자(`CostLedger`, `BudgetedLLM`, `GeminiClient`, 무료 키의 이름)가 없다. 그래서 llm 밖에서 써도 막는 것은 그대로 막힌다.
+
+### 4.8 무료 등급
+
 무료 등급(Free Tier)의 키 `GEMINI_FREE_API_KEY`를 유료 키 `GEMINI_API_KEY`와 따로 둔다. 시험과 중요하지 않은 작업만 무료로 부른다.
 
 - 등급은 [LLMTier](../../../src/roboframework/llm/settings.py#LLMTier)(`PAID` `"paid"`, `FREE` `"free"`)다. [require_tier](../../../src/roboframework/llm/settings.py#require_tier)는 `LLMTier`나 그 값의 글만 받고 그 밖은 `ValueError`다(대문자 `"FREE"`도 받지 않는다). 무료를 써도 되는지는 [check_free_tier](../../../src/roboframework/llm/budget.py#check_free_tier)`(caller, model, settings)`가 본다. [BudgetedLLM.tier](../../../src/roboframework/llm/budget.py#BudgetedLLM.tier)는 만든 뒤 바뀌지 않는다.
@@ -1297,10 +1300,10 @@ python -m roboframework.marketdata.dart corp-codes
 | [llm/test_settings](../../../tests/unit/roboframework/llm/test_settings.py) | [4.4 설정](#44-설정): 기본값, TOML 읽기, 틀린 값, 날짜별 값 고르기, 무료 모델 표와 무료 한도 |
 | [llm/test_options](../../../tests/unit/roboframework/llm/test_options.py) | [4. LLM 연결](#4-llm-연결)·[4.2](#42-gemini-구현)·[4.3](#43-비용-한도): 인자를 주지 않으면 요청이 같음, JSON 스키마의 요청 칸과 답의 글을 그대로 돌려줌, 생각 깊이의 칸과 모델 표가 받지 않는 값, 한 시도의 벽시계 한도(느린 가짜 HTTP), 전체 한도와 다시 부르기(모자라면 network, 시간 초과는 잡아 둔 만큼), `caller`마다 하루 수의 한도(KST, 다시 부르기 포함, 없는 caller는 한도 없음), 무료의 허락 표시를 다른 스레드에서도 지킴, 인자 검사. 가짜 HTTP만 쓴다. |
 | [llm/test_caller_groups](../../../tests/unit/roboframework/llm/test_caller_groups.py) | [4.3](#43-비용-한도)·[4.4](#44-설정): 기본 무리 한도와 그대로인 무료 허락 목록, `spent_by_prefix`, 유료 무리의 하루·한 달 한도, 무료 무리의 그림자 값 한도, 여러 무리를 모두 지킴, 무리 밖 caller는 전과 같음, 여러 프로세스가 함께 잡아도 넘지 않음, TOML과 옛 설정. 실제 Gemini는 부르지 않는다. |
+| [llm/test_public_for_agents](../../../tests/unit/roboframework/llm/test_public_for_agents.py) | [4.7](#47-만드는-함수): `agent_key_names`가 유료·무료 키 이름 둘만 주는 것. `open_spend_source`가 `create_llm`과 같은 기록에서 무리의 합만 읽는 것. 기록이 없으면 0이고 아무 파일도 만들지 않는 것. 끊긴 마지막 줄을 고치지 않는 것. 폴더 규칙과 심볼릭 링크 잠금 파일. |
 | [llm/test_free_retry](../../../tests/unit/roboframework/llm/test_free_retry.py) | [4.2](#42-gemini-구현)·[4.8.1 무료의 다시 부르기와 모델 넘기기](#481-무료의-다시-부르기와-모델-넘기기)·[4.9](#49-연결-시험): 실제 답의 모양을 본뜬 503·429(하루와 분, `QuotaFailure`, `RetryInfo`)의 원인 낱말과 글(공급자 글과 키 없음), 무료의 시간 한도 기본값, 503과 시간 초과의 다시 부르기와 기다림, 다음 무료 모델로 넘어가기와 답한 모델의 기록, 넘어가지 않게 하기, 하루 한도를 기억해 그 모델을 태평양 자정까지 건너뜀, 모델마다 하루 수(실패도 셈), 전체 한도에선 넘어가지 않음, 유료는 전과 같음, 연결 시험의 512와 `--no-fallback`. 가짜 HTTP만 쓴다. |
 | [llm/test_free_tier](../../../tests/unit/roboframework/llm/test_free_tier.py) | [4.8 무료 등급](#48-무료-등급)·[4.9 연결 시험](#49-연결-시험): 기본은 유료, 허락 목록 밖의 `caller`와 무료 아닌 모델은 키를 읽지 않고 부르지 않음, 등급마다 자기 키 이름만 읽음, 무료 키가 없거나 429·실패여도 유료로 넘어가지 않음, 무료 줄의 등급·0원·그림자 값, 그림자 값의 하루 한도, 분과 하루(태평양 시각)의 호출 수 한도, 옛 `v1` 줄을 유료로 읽음, 기록과 오류에 키가 없음, 연결 시험 명령. 가짜 HTTP만 쓴다. |
 | [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호, 합친 체결의 값 검사와 체결 조회의 결과 검사·기본 미지원 |
-| [llm/test_public_for_agents](../../../tests/unit/roboframework/llm/test_public_for_agents.py) | [4.7](#47-만드는-함수): `agent_key_names`가 유료·무료 키 이름 둘만 주는 것. `open_spend_source`가 `create_llm`과 같은 기록에서 무리의 합만 읽는 것. 기록이 없으면 0이고 아무 파일도 만들지 않는 것. 끊긴 마지막 줄을 고치지 않는 것. 폴더 규칙과 심볼릭 링크 잠금 파일. |
 | [broker/test_kis](../../../tests/unit/roboframework/broker/test_kis.py) | [5.5 한국투자증권 모의투자 계좌](#55-한국투자증권-모의투자-계좌): 하루 체결 내역(체결 여럿·일부 체결·체결 없음·여러 쪽·날짜 범위·오류 응답과 빠진 값·수수료 `None`, 정정 주문의 원주문 번호), 만들기의 검사와 키·계좌 번호 숨기기, `from_env`의 이름과 계좌 번호 모양, 모의 주소와 모의 거래 코드만 부름(소스 검사 포함), 잔고·보유·미체결의 필드 대응과 연속 조회, 주문 상태 정하기, 주문 본문과 주문 기록, 같은 `client_order_id` 막기, 주문 전 검사, 취소, `EGW00201`과 거부된 토큰의 다시 부르기, 연결 실패를 다시 보내지 않음, 토큰 파일 다시 쓰기, 확인 명령. 고정 응답과 가짜 HTTP만 쓴다., 주문의 3xx는 결과를 모르는 실패로 다시 보내지 않고 기록하지 않음, 조회의 3xx는 성공이 아님 |
 | [marketdata/test_source](../../../tests/unit/roboframework/marketdata/test_source.py) | [6. 시장 데이터 연결](#6-시장-데이터-연결): 종목 조회, 봉 조회의 입력 검사와 결과 검사, 예외의 종류와 코드([6.3](#63-에러-종류)) |
 | [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 거부된 토큰을 한 번만 새로 받기, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 원본과 종목 목록, 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI·KOSPI200 종가와 CD 91일 금리의 나눠 부르기, 지수별 업종 코드, ETF 구성 종목과 목록이 비거나 덜 온 때, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다., 거래정지와 가격 제한폭(값마다, 빈 값, 모의 거부, 조회 오류) |
@@ -1312,6 +1315,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다., 302(error1.html)는 빈 날이 아닌 실패이고 한 번만 부름 |
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |
 | [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
+| [papers/test_arxiv](../../../tests/unit/roboframework/papers/test_arxiv.py) | [11. 논문 받기(arXiv)](#11-논문-받기arxiv): [11.4](#114-테스트)의 항목. 가짜 HTTP만 쓴다. |
 | [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 명령이 아닌 메시지(글, 종류, 보낸 사람, 1:1, 전달, 고침, 글이 repr과 로그에 없음), 받기 위치를 나중에 저장하기, 429 다시 보내기, 기다리지 않고 보내기(quick, 전체 시간 한도, 보내지 못함과 보냈는지 모름의 구분, 버튼 응답의 답), 봇이 버튼의 결과를 정하기(미루기, 네 결과, 두 번 누름, 죽은 뒤 다시 받음), 실패 종류, 시험 명령(글 대신 길이). 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패 |
 
 ## 8. 텔레그램 봇
@@ -1668,3 +1672,43 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 - 마이그레이션을 두 번 적용한 뒤: 사용자 A가 표마다 한 행씩 쓰고 읽는다. B와 `anon`은 A의 행을 읽지 못한다. B는 A의 `user_id`로 쓰지 못하고, 자기 `user_id`로 A의 계좌·주문에 행을 붙이지도 못한다. update·delete·truncate는 A에게도 막힌다. 같은 엔진 ID는 한 번만 쌓인다. 체결 행은 새 열을 담고 수수료·세금을 비울 수 있으며, 같은 날 같은 주문의 같은 누적 수량은 한 번만 들어가되 다른 날의 같은 번호·수량은 들어가고, 날짜 없는 옛 제약을 미리 만들어 두고 다시 돌려도 새 제약이 되며, 더한 수량이 누적을 넘지 못하며 옛 열이 없다. 정책 식이 `(select auth.uid()) = user_id`이고 `user_id` 색인과 권한이 맞다. 회원을 지우면 행이 지워진다.
 - 회차 상태 `auto_off`: 넣을 수 있고, 목록에 없는 상태는 거부된다. 행이 있는 채로 그 마이그레이션을 다시 적용해도 행이 그대로이고 검사는 하나뿐이며, 정책과 권한은 위와 같다. status와 다른 열을 함께 보는 검사는 다시 적용해도 지워지지 않는다.
 - [Database](../../../tests/integration/test_supabase_schema.py#Database)와 [PostgresError](../../../tests/integration/test_supabase_schema.py#PostgresError)는 이 테스트가 `docker exec psql`로 SQL을 보내는 도구다. 새 Python 의존성을 더하지 않기 위해서다.
+
+## 11. 논문 받기(arXiv)
+
+[roboframework.papers.arxiv](../../../src/roboframework/papers/arxiv.py)는 전략 수집 에이전트(EngineAgents.md 10절의 4단계)가 쓸 arXiv 새 논문의 메타데이터(제목, 요약, ID, 판, 낸 날, 고친 날)를 받는다. 본문(PDF)과 원천은 받지 않는다. 받은 것을 파일로 남기는 일과 이미 받은 것을 거르는 일은 engine이 한다. 패키지 루트 [roboframework.papers](../../../src/roboframework/papers/__init__.py)가 공개 심볼을 다시 내보낸다.
+
+### 11.1 공식 문서에서 확인한 것(2026-12-25)
+
+- [arXiv API User's Manual](https://info.arxiv.org/help/api/user-manual.html): 질의는 `export.arxiv.org/api/query`에 `search_query`(분류는 `cat:` 앞붙이), `start`(0부터), `max_results`(한 번에 많아야 2,000, 기본 10), `sortBy`(`relevance`, `lastUpdatedDate`, `submittedDate`), `sortOrder`(`ascending`, `descending`)다. 답은 UTF-8의 Atom 1.0이다. `entry`마다 `id`(`http://arxiv.org/abs/<ID>`, 보통 끝에 `v<판>`), `published`(첫 판을 낸 때), `updated`(받은 판을 낸 때), `title`, `summary`, `link`(판이 붙은 주소)가 있다. 질의의 오류도 같은 꼴로 오고, `entry` 하나의 `summary`에 오류 글이 든다. 같은 질의를 되풀이하면 3초를 띄우라고 한다.
+- [arXiv API Terms of Use](https://info.arxiv.org/help/api/tou.html): 3초에 한 번보다 자주 부르지 않고, 연결은 한 번에 하나다. 모든 기계를 합친 한도다. 본문을 저장하거나 내보이지 않는다. 메타데이터는 CC0 1.0이다. User-Agent에 대한 요구는 없다.
+
+### 11.2 받기
+
+- [ArxivClient](../../../src/roboframework/papers/arxiv.py#ArxivClient)`(*, pace_file, http=None, clock=None, sleep=None, max_requests=50, max_retries=3)`.
+  - `pace_file`은 여러 프로세스가 함께 쓰는 간격 파일의 경로다(아래 11.3).
+  - `max_requests`는 한 객체(한 실행)가 보내는 요청의 수(다시 하기 포함)의 한도다(1~50). 넘으면 보내지 않고 `DAILY_LIMIT`(한 실행의 한도로 쓴다)인 [ArxivError](../../../src/roboframework/papers/arxiv.py#ArxivError)다. `ArxivError`는 읽기 속성 `kind`([6.3](#63-에러-종류)의 `FailureKind`)와 `status`(HTTP 상태, 없으면 `None`)를 갖는다.
+- [fetch](../../../src/roboframework/papers/arxiv.py#ArxivClient.fetch)`(category, *, since=None, resume=None, page_size=100, max_pages=5) -> `[PaperBatch](../../../src/roboframework/papers/arxiv.py#PaperBatch).
+  - `category`는 [ArxivCategory](../../../src/roboframework/papers/arxiv.py#ArxivCategory)(`q-fin.TR`, `q-fin.PM`, `q-fin.ST`)뿐이다. 질의는 코드가 만든 `search_query=cat:<분류>`, `sortBy=lastUpdatedDate`, `sortOrder=descending`, `start`(처음 0, 이어 받을 때는 `resume`의 `next_start`), `max_results`뿐이고 부르는 쪽의 검색어를 받지 않는다.
+  - 고친 날이 새것부터 차례로 받는다. `since`(시간대가 있는 시각)를 주면 `updated`가 `since` 이하인 논문을 만나면 거기서 멈추고 그 앞의 것만 돌려준다. `page_size`(1~500)씩 `max_pages`(1~20)쪽까지 받는다.
+  - [PaperBatch](../../../src/roboframework/papers/arxiv.py#PaperBatch)는 `category`, `since`(이 묶음을 받은 기준), `papers`, `total`(질의의 전체 수), `complete`, `next_start`(다 받지 못했으면 이어 받을 자리, 아니면 `None`), `newest_updated`, `next_since`, `removed_characters`(이 묶음에서 지운 글자 수의 합)다.
+  - `complete`는 `since`에 닿았거나 `total`까지 받았을 때만 참이다. `total`에 이르기 전에 빈 쪽이 오면 끝으로 보지 않고 `complete=False`와 그 자리의 `next_start`를 돌려준다(그 자리를 다시 받는다). `resume`으로 이어 받는데 `total`이 0으로 와도 앞 묶음과 맞지 않으므로 `complete=False`와 같은 `next_start`를 돌려준다.
+  - 이어 받기: `complete`가 아니면 `fetch(category, resume=<그 묶음>)`로 부른다. `resume`은 앞 묶음의 `since`와 `next_start`를 그대로 쓰므로 `since`와 함께 줄 수 없고, 분류가 같아야 하며, 다 받은 묶음은 받지 않는다. 이어 받은 묶음의 `newest_updated`는 앞 묶음들까지 합친 가장 늦은 `updated`다(이어 받는 쪽은 고친 날이 더 이른 논문이므로 그 묶음만의 값을 쓰면 다음 기준이 뒤로 밀린다).
+  - 다음 기준: `complete`인 묶음의 `next_since`를 다음 `since`로 남긴다. `next_since`는 `min(newest_updated, 지금)`에서 겹침 [SINCE_OVERLAP](../../../src/roboframework/papers/arxiv.py#SINCE_OVERLAP)(14일)을 뺀 시각이다. 고친 날이 앞날로 적혀 와도 기준이 지금보다 앞으로 가지 않게 지금 시각(`clock`)으로 자른다. 받은 논문이 없으면 준 `since` 그대로다(처음 부를 때처럼 `since`가 없었으면 `None`). 다 받지 못한 묶음의 `next_since`는 `None`이다. 겹침은 arXiv에 늦게 나타나는 논문(고친 날이 이미 지난 시각으로 적혀 나오는 것)이 빠지지 않게 하려는 것이다. 그래서 같은 논문과 판이 여러 번 오며 engine이 ID와 판으로 거른다.
+  - 실패: 여러 쪽을 받다가 뒤쪽에서 실패하면 [ArxivError](../../../src/roboframework/papers/arxiv.py#ArxivError)를 내고 그 호출에서 앞서 받은 쪽도 버린다. 부르는 쪽은 남긴 기준(같은 `since`나 같은 `resume`)으로 다시 부른다.
+  - [Paper](../../../src/roboframework/papers/arxiv.py#Paper)는 `arxiv_id`(판을 뗀 ID, 예 `2612.01234`나 `q-fin/0501001`), `version`(판, 정수), `title`, `summary`, `published`, `updated`(UTC), `removed_characters`다.
+- 글 다듬기([clean_text](../../../src/roboframework/papers/arxiv.py#clean_text)): NFC로 맞추고, 줄바꿈과 탭을 뺀 유니코드 범주 C(제어, 형식, 대리, 사용자 정의, 미할당)의 글자를 지우며 지운 수를 센다. 앞뒤의 공백을 떼고, 제목은 300자, 요약은 5,000자에서 자른다(자른 것은 지운 수에 넣지 않는다). 빈 제목이나 요약은 빈 글 그대로 둔다.
+
+### 11.3 요청의 규칙
+
+- 주소는 `https://export.arxiv.org/api/query`로 고정이다. HTTPS만, 이 호스트만 쓴다. 3xx는 어디로 가든 따르지 않고 `UNKNOWN`인 실패다. 기본 HTTP 함수는 `http.client.HTTPSConnection`으로 이 주소에 바로 보내며, 넘겨주기를 따르는 처리기가 없다. 이 주소(scheme, 호스트, 경로)가 아닌 URL은 보내지 않고 `UNKNOWN`이다.
+- 간격: `pace_file`을 `flock`으로 잠근 채 파일에 적힌 앞 요청의 시작 시각(벽시계)에서 3초가 지날 때까지 기다리고, 지금 시각을 적고, 요청을 보내고 답을 다 읽은 뒤에 잠금을 푼다. 그래서 같은 파일을 쓰는 여러 프로세스가 함께 불러도 3초에 한 번, 연결 하나다. 파일은 주인만 읽고 쓴다(`0600`). 파일을 열거나 잠그지 못하면 `STORAGE`다. 간격 파일은 `O_NOFOLLOW`로 열어 심볼릭 링크를 따르지 않는다(`STORAGE`). 기다림은 많아야 3초다. 파일에 앞날의 시각이 적혀 있거나 숫자 꼴(정수 12자리, 소수 9자리까지)이 아니면 3초를 기다린다. 그래서 잠금을 쥔 채 오래 멈추지 않는다.
+- 다시 하기: 503과 429면 `Retry-After`(정수 초, 1~60)나 없으면 `3 × 2^(n-1)`초(60초까지)를 기다렸다 `max_retries`번(0~5)까지 다시 보낸다. 다시 보낼 때도 간격과 요청 수를 지킨다. 500·502·504와 시간 초과, 연결 실패(`status`가 없는 `TRANSIENT`)는 같은 간격과 요청 수 안에서 모두 합쳐 2번까지 다시 한다(기다림은 간격 3초뿐이다). `MALFORMED`, 넘겨주기, 그 밖의 4xx·5xx는 다시 하지 않는다. 다 다시 한 뒤에도 실패하면 그 종류대로 낸다(`AUTH`, `TRANSIENT`, `UNKNOWN`은 [6.3](#63-에러-종류)의 [http_failure_kind](#612-http와-호출-간격)대로). `Retry-After`가 60초를 넘으면 기다리지 않고 다시 하지도 않으며 그 상태의 실패(429는 `RATE_LIMIT`, 503은 `TRANSIENT`)다. 다시 하기 전의 기다림은 잠금 밖에서 한다.
+- 크기: 답은 2 MiB(2,097,152바이트)까지 읽으며 세고 넘으면 끊고 `MALFORMED`다. 기본 HTTP 함수는 조각으로 읽어 한도를 넘는 순간 그만 읽는다([read_limited](../../../src/roboframework/papers/arxiv.py#read_limited)). 가짜 HTTP의 답도 길이를 다시 본다. 시간: 답 하나는 연결부터 다 읽기까지 [RESPONSE_DEADLINE_SECONDS](../../../src/roboframework/papers/arxiv.py#RESPONSE_DEADLINE_SECONDS)(60초) 안에 끝난다. 기본 HTTP 함수([https_limited_http](../../../src/roboframework/papers/arxiv.py#https_limited_http))는 소켓의 한 번 기다림을 30초로 둔다(실제 arXiv의 첫 바이트가 10초를 넘긴 일이 있다). 연결과 함께 60초 타이머를 켜고, 60초가 되면 타이머가 소켓을 `shutdown`으로 끊는다. 그래서 첫 바이트가 늦어도 60초까지는 본문을 읽는다. 머리가 느리거나 조각 크기 줄(chunked)이 느리거나 본문이 멈춘 것도 60초에 끊긴다. 끊긴 뒤에는 끝난 것처럼 보이는 본문도 답으로 주지 않고 `TRANSIENT`다. 조각은 `read1`로 읽고, 한도 시각이 지났으면 다음 조각을 읽지 않는다. 그래서 잠금을 60초보다 오래 쥐지 않는다(소켓을 끊는 데 걸리는 짧은 시간은 뺀다).
+- 답의 검사(넘으면 `MALFORMED`): 상태 200, `Content-Type`이 `application/atom+xml`(뒤의 매개변수 허용, `charset`이 있으면 `utf-8`만), 본문은 UTF-8로 엄격히 푼다(깨지면 실패). 본문에 `<!DOCTYPE`나 `<!ENTITY`(대소문자 무시)가 있으면 읽지 않는다. 그래서 XML 파서는 DTD와 엔티티, 바깥 자원을 만나지 않는다. `opensearch:totalResults`가 없거나 `entry`의 `id`, `updated`, `published`가 틀리면 실패다. arXiv의 오류 답(`id`가 `http://arxiv.org/api/errors`로 시작하는 `entry`)은 `UNKNOWN`이고 글에는 오류 글의 앞 200자만 넣는다. 숫자와 날짜도 본다: `totalResults`는 9자리까지, 판은 4자리까지, ID는 64자까지다. `published`와 `updated`는 1991-01-01 이상 2200-01-01 미만이어야 한다. 넘으면 `MALFORMED`다.
+- 빈 결과(`entry`가 없음)는 실패가 아니라 빈 `papers`와 `complete=True`다.
+- User-Agent는 일반적인 이름 `paper-reader/1.0`만 보낸다. 이메일, 사용자 이름, 저장소 이름을 넣지 않는다.
+
+### 11.4 테스트
+
+[papers/test_arxiv](../../../tests/unit/roboframework/papers/test_arxiv.py)는 가짜 HTTP와 가짜 시계로 시험한다. 실제 arXiv는 부르지 않는다(리드가 한 번 시험한다). 넘겨주기, 크기(가짜와 조각 읽기), `DOCTYPE`과 `ENTITY`, 틀린 `Content-Type`, 깨진 UTF-8, 빈 결과, arXiv의 오류 답, 정해진 질의만 보냄과 HTTPS·호스트, 간격(같은 프로세스와 여러 프로세스), 503·429의 다시 하기와 한 실행의 요청 수, `since`에서 멈추기와 이어 가기, 글 다듬기와 자르기, User-Agent를 본다. 고친 뒤에 더한 시험: 총수 앞의 빈 쪽, `resume`과 합친 `newest_updated`와 `next_since`, 새 논문이 없을 때의 `next_since`, 앞날이나 깨진 간격 파일의 기다림 3초, 심볼릭 링크 간격 파일, 60초를 넘는 `Retry-After`, 긴 숫자와 범위 밖의 날짜, `read1`과 시간 한도. 셋째 판에서 더한 시험: 기본 HTTP 함수가 이 주소에만 30초 소켓으로 보냄, 늦은 머리와 멈춘 본문을 타이머가 끊음, 시간 초과·연결 실패·500·502·504를 2번까지 다시 함과 MALFORMED·4xx는 다시 하지 않음, `next_since`를 지금으로 자름, `resume` 중의 `total` 0.
+
