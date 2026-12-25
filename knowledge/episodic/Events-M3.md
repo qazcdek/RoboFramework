@@ -1708,3 +1708,13 @@
   - 날짜: 2026-12-25
   - 작업: M4-T6
   - 주체: 리드 → connectors
+- E1237 보고: 평가자가 모델 화면을 반려 권고했다. 운용 시도의 깎은 수익률 한 줄에 기간이 없고, 기준과의 초과수익 상관을 KOSPI와의 상관으로 잘못 옮겼다. 실제 기록을 넣어 본 리드의 확인에서는 이 둘을 알아채지 못했다.
+  - 날짜: 2026-12-25
+  - 작업: M4-T4
+  - 주체: evaluator → 리드
+- E1238 반려: 모델 화면. 운용의 수익률에 기간을 붙이고 지표의 이름을 바로잡는다.
+  - 날짜: 2026-12-25
+  - 작업: M4-T4
+  - 주체: 리드 → connectors
+  - 반려 기준: 완료 조건 미달
+  - 고칠 점: (1) `multipleTestingLine`의 운용 글에 `validation`의 `start`~`end`를 같은 줄에 넣고, 기간을 모르면 수익률을 보이지 않는다. 테스트의 정답 글도 바꾼다. (2) `excess_correlation`의 이름을 "이 실험과의 초과수익 상관(1에 가까우면 거의 같은 전략)"으로 바꾸고 주요 지표처럼 접지 않고 보인다. Desktop.md 5.7과 테스트를 맞추고 예시 자료의 `kospi` 값은 `null`로 한다. (3) `folds`, `evaluated`, `attempts`가 배열이 아니거나 항목이 `null`이면 건너뛰고 "읽지 못한 항목 N개"로 알린다. `benchmark.why`가 글이 아닐 때도 견딘다. (4) 엔진의 503 `shutting_down`의 글을 더한다. (5) 처음 보는 영어 까닭 앞에 "엔진의 글:"을 붙인다. `targetsReason`은 경로에 빈칸이 있어도 우리말로 바꾼다. (6) 전략 이름 넷(`market_wide`, `low_volatility`, `cost_aware_top_equal`, `forecast_size`)을 우리말로 바꾼다. (7) `rules_version`과 `allocation_count`가 `null`일 때 "판 null", "null번"이 나오지 않게 한다. (8) Desktop.md 4.4와 7절의 "열 개 키"를 열두 개로 고친다.
