@@ -825,6 +825,51 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 - 장치는 [choose_device](Models.md#128-장치-선택)로 고른다(GPU가 있으면 씀). 계산은 Mac GPU가 아니면 배정밀도다. 숫자가 수만 개라 CPU로도 충분하다.
 - PyTorch가 없어도 패키지는 가져올 수 있고, 정책을 만들 때 `ImportError`다.
 
+### 11.12 실제 계좌 크기에 맞춘 학습과 새 후보의 몫
+
+3층의 학습을 실제 계좌(1,000만 원, 종목 20, 몫 4)의 크기에 맞추는 틀과, [12.8](#128-3층으로-넘기기)의 새 후보 몫을 3층의 출력 뒤에 자르는 함수다(I73). 틀만 만들고 실제 자료로 다시 배우지 않는다(S64).
+
+**왜 계좌 크기인가.** 연구 설정의 시작 현금으로 배우면 정수 주식, 0.5% 건너뛰기, 사지 못한 종목이 거의 없는 계좌에서 배운다. 1,000만 원 계좌에서는 같은 배분안이라도 못 사서 남는 현금이 생겨 보상이 다르다. 그래서 학습의 그룹을 다시 돌리는 백테스트(11.5의 3)를 **실제 크기의 계좌로 굴리고, 그 마찰이 보상에 그대로 들게** 한다. 보상의 식은 그대로다(`R_t`가 이미 계좌 전체의 수익률이다). 정책에 따로 벌점을 주지 않는다.
+
+**시작 금액**: [GrpoSettings](../../../src/roboframework/models/allocation_policy.py#GrpoSettings)의 `starting_equity`(원, `(낮은 값, 높은 값)`, 기본 `None`).
+
+| 값 | 뜻 |
+| --- | --- |
+| `None`(기본) | 지금과 같다. 굴리는 쪽의 연구 설정 시작 현금을 쓴다 |
+| `(a, a)` | 모든 바퀴를 `a`원으로 시작한다 |
+| `(a, b)`, `a < b` | **바퀴(에피소드)마다** `a`~`b`에서 로그로 고르게 뽑는다. 권장 `(7_000_000, 30_000_000)` |
+
+- **바퀴마다 뽑는 것을 권한다.** 계좌 금액은 상태 판 2의 `ln(equity ÷ 10⁸)`로 정책에 들어간다(11.11). 한 금액으로만 배우면 그 값이 에피소드 안의 수익률만큼(±30%쯤)밖에 움직이지 않아, 정책이 "작은 계좌에서는 덜 나누어 담는다" 같은 관계를 배울 수 없다. 실제 계좌는 손익과 입금으로 바뀌므로 그 범위를 보아 두어야 한다. 7백만~3천만 원은 1,000만 원에서 손실 30%와 몇 배의 입금을 덮는다. 로그로 고르게 뽑는 것은 마찰이 금액의 비가 아니라 크기의 자릿수에 달려 있기 때문이다(정수 주식은 금액에 반비례).
+- 하나로 정하면(`(10_000_000, 10_000_000)`) 지금 계좌에는 가장 맞지만, 계좌가 바뀌면 다시 배워야 한다.
+- 뽑기: [GrpoSettings.draw_starting_equity](../../../src/roboframework/models/allocation_policy.py#GrpoSettings.draw_starting_equity)`(seed) -> int | None`. 같은 씨앗이면 같은 금액이고, 만 원 단위로 내린다(`a` 아래로는 내리지 않는다). 바퀴의 씨앗은 굴리는 쪽이 바퀴 번호와 학습의 씨앗으로 정한다.
+- `starting_equity`를 쓰려면 `state_version`이 2여야 한다. 계좌 금액을 읽지 못하는 정책에 금액을 바꿔 가며 배우게 하면 마찰을 우연으로 배운다. 어기면 `ValueError`다.
+- 저장: `None`이면 `policy.json`에 이 칸을 쓰지 않는다. 그래서 이 칸이 없이 저장한 정책은 읽고 다시 저장해도 바이트까지 같고, 앞의 입력으로 배운 정책(운용 시도 3)은 그대로 읽어 같은 답을 낸다. 칸이 없는 파일은 `None`으로 읽는다. 목록으로 저장하고 읽을 때 짝으로 바꾼다.
+- 시험: [TestStartingEquity](../../../tests/unit/roboframework/models/test_allocation_account_size.py#TestStartingEquity)(같은 씨앗, 범위와 만 원 단위, 로그로 고름, 하나의 금액, 저장, 판 1이면 `ValueError`).
+
+**정책의 입력.** 새로 더할 것은 없다. 상태 판 2(11.11)에 이미 계좌 금액 `ln(equity ÷ 10⁸)`, 실제로 든 현금 `held_cash`, 사지 못한 몫 `unbought`가 있다. 바란 비중과 실제로 담긴 비중의 차이는 `held_cash − cash`(맡긴 현금보다 더 든 현금)와 `unbought`로 읽는다. 정규화도 11.11 그대로다(셋 다 비율이거나 로그라 크기 맞춤이 필요 없다). 새 입력은 `state_version=2`로 켤 때만이다.
+
+**굴리는 쪽(backtest)에 필요한 것**(리드에게 올림).
+
+- 학습 고리가 바퀴마다 `settings.draw_starting_equity(바퀴의 씨앗)`을 불러, `None`이 아니면 그 금액으로 계좌를 시작한다. 그룹의 조합을 다시 돌릴 때도 같은 계좌 금액과 지금 보유에서 시작한다.
+- 결정 시점의 `AllocationInputs`에 `equity`(그날 계좌 금액), `held_cash`, `unbought`를 채운다. 셋은 실제 계좌의 굴리기에서 잰다.
+- 같은 금액을 쓰는 건너뛰기 기준과 정수 주식은 지금 자금 배분 그대로다.
+
+**큰 계좌의 정책을 작은 계좌에 쓸 때의 차이**는 [test_allocation_account_size](../../../tests/unit/roboframework/models/test_allocation_account_size.py)의 가짜 자료로 잰다.
+
+- [TestAccountFriction](../../../tests/unit/roboframework/models/test_allocation_account_size.py#TestAccountFriction): 한 주 값이 정해진 가짜 포트폴리오 셋을 자금 배분(Allocation.md의 `allocate`, 정수 주식과 0.5% 건너뛰기)으로 담으면, 같은 배분안이 700만 원 계좌에서 10억 원 계좌보다 현금을 더 남기고 사지 못한 몫이 생기며, 보상이 정확히 담긴 몫 × 오름이라 그만큼 낮다(마찰이 보상에 든다). 계좌가 클수록 남는 현금이 준다. 상태 판 1은 두 계좌에 같은 상태를, 판 2는 다른 상태를 준다.
+- [TestTrainingWithAccountSize](../../../tests/unit/roboframework/models/allocation_account_size_cases.py#TestTrainingWithAccountSize)(PyTorch, [test_training_cases_pass_in_a_new_process](../../../tests/unit/roboframework/models/test_allocation_account_size.py#test_training_cases_pass_in_a_new_process)가 새 프로세스에서 돌림): 바퀴마다 뽑은 금액의 계좌로 보상을 재며 세 바퀴 배운 정책이 저장하고 읽어도 같은 답을 내고, 작은 계좌와 큰 계좌에 다른 답을 낸다. 칸이 없는 정책은 다시 저장해도 바이트까지 같고, 운용 시도 3과 같은 모양의 옛 정책은 같은 답을 낸다.
+
+**새 후보의 몫 자르기** [limit_new_portfolio](../../../src/roboframework/models/allocation_layer.py#limit_new_portfolio)`(decision, name=None, days_entered=0, *, floor=0.15, cap=0.25, floor_days=60) -> AllocationDecision`
+
+- 3층의 결정(규칙이든 강화학습이든) 뒤에 부른다. `name`은 시험 중인 새 후보의 이름, `days_entered`는 `entered_on`부터 지난 거래일 수다(들어온 날이 0).
+- `name`이 `None`이면 받은 결정을 **그대로 돌려준다**(같은 객체). 후보가 없으면 지금과 바이트까지 같다.
+- 들어온 뒤 `floor_days`(60) 거래일 동안은 후보의 비중을 `floor`(15%)~`cap`(25%)으로, 그 뒤에는 0~`cap`으로 자른다. 판단 날(252거래일) 뒤의 일(남기거나 빼기)은 부르는 쪽이 운용 설정으로 한다.
+- **넘친 몫**(후보가 `cap`보다 많음): 넘친 만큼을 다른 포트폴리오에 그 비중대로 나눈다. 다른 비중이 모두 0이면 현금으로 둔다.
+- **모자란 몫**(후보가 `floor`보다 적음): 모자란 만큼을 다른 포트폴리오와 현금에서 그 비중대로 덜어 온다. 3층이 현금을 들고 있었다면 현금도 내놓는다.
+- 비중은 소수 여섯째 자리에서 내리고 남는 몫은 현금이다(11.2). 후보의 비중은 정확히 자른 값이다. 하이퍼파라미터의 값은 그대로다. 이미 안에 있으면 받은 결정을 그대로 돌려준다.
+- `name`이 결정에 없으면 `ValueError`, `days_entered`가 음수거나 정수가 아니면 `ValueError`/`TypeError`, `0 ≤ floor ≤ cap ≤ 1`을 어기면 `ValueError`다.
+- 시험: [test_allocation_account_size](../../../tests/unit/roboframework/models/test_allocation_account_size.py)의 [TestLimitNewPortfolio](../../../tests/unit/roboframework/models/test_allocation_account_size.py#TestLimitNewPortfolio)(없음은 같은 객체, 하한·상한, 60일 뒤, 남은 몫 나누기, 다른 비중이 모두 0, 합이 정확히 1, 무작위 결정).
+
 ## 12. 2층의 합격 심사와 늘릴 전략
 
 2층(포트폴리오 전략)을 "쓸 만하다"고 보는 기준과 늘릴 전략의 후보다(M10-T4). **결과를 보기 전에 정한 설계이고, 코드는 아직 없다.** 1층의 기준([실험 실행기 설계 9절](Experiments.md#9-1층의-합격-기준), S68)을 그대로 따르고, 2층에서 달라지는 것만 적는다. 날짜는 2026Q4의 경계로 적고, 분기가 바뀌면 [9.2](Experiments.md#92-구간과-쓰임)의 규칙대로 옮겨진다. 확인 구간과 홀드아웃의 성적은 만들거나 보지 않았다. 12.10의 물음 1~5는 리드가 추천대로 잠정으로 정했고, 물음 6은 사용자가 정했다(S72: 섞으면 나아지는 전략도 받고, 새로운 것을 찾는 시도를 0에 가깝게 두지 않는다. 최종 목표는 마지막 강화학습 운용의 수익률이다). 그래서 기준을 **판 2**로 올렸다(12.3). 아직 확인한 후보가 없어 판 1로 잰 것은 없다.

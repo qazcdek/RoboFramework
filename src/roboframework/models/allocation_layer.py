@@ -348,3 +348,60 @@ def _decision(shares: Mapping[str, Decimal | float]) -> AllocationDecision:
     return AllocationDecision(
         weights=floored, cash=1 - sum(floored.values(), Decimal(0)), settings={}
     )
+
+
+def limit_new_portfolio(
+    decision: AllocationDecision,
+    name: str | None = None,
+    days_entered: int = 0,
+    *,
+    floor: Decimal = Decimal("0.15"),
+    cap: Decimal = Decimal("0.25"),
+    floor_days: int = 60,
+) -> AllocationDecision:
+    """시험 중인 새 후보의 비중을 3층의 결정 뒤에 자른다. 후보가 없으면 받은 결정 그대로.
+
+    @doc: knowledge/semantic/design/Portfolio.md#1112-실제-계좌-크기에-맞춘-학습과-새-후보의-몫
+    """
+    if not isinstance(decision, AllocationDecision):
+        raise TypeError(f"decision must be AllocationDecision, got {type(decision).__name__}")
+    floor = _require_share(floor, "floor")
+    cap = _require_share(cap, "cap")
+    if floor > cap:
+        raise ValueError(f"floor must not exceed cap, got {floor} > {cap}")
+    for label, value in (("days_entered", days_entered), ("floor_days", floor_days)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{label} must be int, got {type(value).__name__}")
+        if value < 0:
+            raise ValueError(f"{label} must not be negative, got {value}")
+    if name is None:
+        return decision
+    if name not in decision.weights:
+        raise ValueError(f"{name!r} is not in the decision")
+    weight = decision.weights[name]
+    low = floor if days_entered < floor_days else Decimal(0)
+    target = min(max(weight, low), cap).quantize(_PLACE, rounding=ROUND_DOWN)
+    if target == weight:
+        return decision
+    others = {key: value for key, value in decision.weights.items() if key != name}
+    cash = decision.cash
+    if target < weight:
+        spare = weight - target
+        total = sum(others.values(), Decimal(0))
+        if total > 0:
+            others = {key: value + spare * value / total for key, value in others.items()}
+        else:
+            cash += spare
+    else:
+        need = target - weight
+        pool = sum(others.values(), cash)
+        others = {key: value - need * value / pool for key, value in others.items()}
+        cash -= need * cash / pool
+    weights = {key: value.quantize(_PLACE, rounding=ROUND_DOWN) for key, value in others.items()}
+    weights[name] = target
+    ordered = {key: weights[key] for key in decision.weights}
+    return AllocationDecision(
+        weights=ordered,
+        cash=1 - sum(ordered.values(), Decimal(0)),
+        settings=decision.settings,
+    )

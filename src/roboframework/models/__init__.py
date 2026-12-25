@@ -11,6 +11,7 @@ from .allocation_layer import (
     InverseVolatilityRule,
     MarketState,
     PortfolioInput,
+    limit_new_portfolio,
     report_volatility,
 )
 from .allocation_policy import (
@@ -271,6 +272,7 @@ __all__ = [
     "propose_variants",
     "read_experiment",
     "read_manifest",
+    "limit_new_portfolio",
     "report_volatility",
     "required_z",
     "save_experiment_model",

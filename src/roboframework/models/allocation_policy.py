@@ -8,6 +8,7 @@ PyTorch는 정책을 만들 때 가져온다. 라이브러리가 없어도 패�
 import enum
 import json
 import math
+import random as _random
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -30,6 +31,8 @@ POLICY_FILE = "policy.json"
 WEIGHTS_FILE = "weights.safetensors"
 _CELLS = (0.0, 0.25, 0.5, 0.75, 1.0)
 _LAST_SCALE = 0.1
+# 학습 바퀴의 시작 금액을 내리는 단위(원).
+_EQUITY_STEP = 10_000
 
 
 class AdvantageMode(enum.StrEnum):
@@ -63,6 +66,8 @@ class GrpoSettings:
     choose_settings: bool = False
     advantage: AdvantageMode = AdvantageMode.GROUP_STD
     state_version: int = 1
+    # 바퀴마다의 시작 금액(원)의 (낮은 값, 높은 값). None이면 굴리는 쪽의 시작 현금이다(11.12).
+    starting_equity: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
         for name, low in (("group_size", 2), ("steps", 1), ("hidden", 1)):
@@ -90,6 +95,26 @@ class GrpoSettings:
             raise TypeError(f"state_version must be int, got {type(version).__name__}")
         if version not in STATE_VERSIONS:
             raise ValueError(f"state_version must be one of {list(STATE_VERSIONS)}, got {version}")
+        if self.starting_equity is not None:
+            object.__setattr__(self, "starting_equity", _starting_equity(self.starting_equity))
+            if version < 2:
+                raise ValueError("starting_equity needs state_version 2, which reads the account size")
+
+    def draw_starting_equity(self, seed: int | str) -> int | None:
+        """이 바퀴의 시작 금액. 같은 씨앗이면 같고, 로그로 고르게 뽑아 만 원 단위로 내린다.
+
+        @doc: knowledge/semantic/design/Portfolio.md#1112-실제-계좌-크기에-맞춘-학습과-새-후보의-몫
+        """
+        if isinstance(seed, bool) or not isinstance(seed, int | str):
+            raise TypeError(f"seed must be int or str, got {type(seed).__name__}")
+        if self.starting_equity is None:
+            return None
+        low, high = self.starting_equity
+        if low == high:
+            return low
+        draw = _random.Random(f"starting_equity:{seed}").uniform(math.log(low), math.log(high))
+        amount = int(math.exp(draw)) // _EQUITY_STEP * _EQUITY_STEP
+        return min(max(amount, low), high)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -473,7 +498,7 @@ class AllocationPolicy:
 
         document = {
             "format_version": FORMAT_VERSION,
-            "settings": asdict(self.settings),
+            "settings": _settings_document(self.settings),
             "portfolio_size": PORTFOLIO_SIZE,
             "overall_size": overall_size(self.settings.state_version),
             "vocabulary": [[word.name, _head_size(word)] for word in VOCABULARY],
@@ -530,6 +555,28 @@ class AllocationPolicy:
                 policy._parameters[name].copy_(value.to(device=policy.device, dtype=policy._dtype))
         policy.begin_round()
         return policy
+
+
+def _starting_equity(value: Any) -> tuple[int, int]:
+    if not isinstance(value, tuple | list) or len(value) != 2:
+        raise TypeError(f"starting_equity must be a pair of ints, got {value!r}")
+    low, high = value
+    for item in (low, high):
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise TypeError(f"starting_equity must be a pair of ints, got {value!r}")
+    if not 0 < low <= high:
+        raise ValueError(f"starting_equity must satisfy 0 < low <= high, got {value!r}")
+    return (low, high)
+
+
+def _settings_document(settings: GrpoSettings) -> dict[str, Any]:
+    # starting_equity가 없으면 칸을 쓰지 않는다. 앞의 정책(운용 시도 3)을 다시 저장해도 바이트까지 같다.
+    document = asdict(settings)
+    if settings.starting_equity is None:
+        del document["starting_equity"]
+    else:
+        document["starting_equity"] = list(settings.starting_equity)
+    return document
 
 
 class GrpoRule(AllocationRule):

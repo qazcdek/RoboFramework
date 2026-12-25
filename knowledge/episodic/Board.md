@@ -77,6 +77,7 @@
 - 범위: `src/roboframework/marketdata/**`, Connectors.md. 저장과 수집 명령은 data의 일이다.
 - 완료 조건: (1) 문서 먼저. 종목과 기간을 주면 날마다의 줄을 날짜 차례로 주는 함수 넷. 한 번에 오는 줄(30, 100)을 넘으면 알아서 이어 받고, 빠지거나 겹치지 않는다. 휴장일과 자료 없는 날을 빠진 것으로 잘못 보지 않는다. (2) 폐지 뒤의 가짜 줄(거래량 0에 마지막 종가, 날짜가 빈 줄)을 그대로 넘기지 않고 구분한다. 거래 정지로 0인 날과 어떻게 가르는지 적는다. (3) 칸의 뜻과 단위(금액은 백만 원 등)를 적는다. 리드의 확인(카카오 2021-04-15 분할): 수량은 넷 모두 그날의 원래 수량이나, 같은 줄의 거래량과 종가는 자료마다 맞춘 값과 원래 값이 섞여 있고 공매도 비중도 맞춘 거래량으로 나눈 값이다. 이 셋은 넘기지 않는다. 모르는 것은 리드에게 실제로 불러 볼 것을 적는다. (4) 그 값을 언제부터 알 수 있는지(그날 장 마감 뒤, 신용은 결제일이 이틀 뒤)를 칸이나 문서로 남긴다. (5) 라이브 앱키의 시세 조회만 부른다. 주문·계좌 경로를 부를 길이 없다. 초당 한도는 지금의 것을 쓴다. (6) 가짜 응답으로 시험, `check_docs`, `check_pointers`.
 - 참고: Connectors.md 6.1.16(배당, 같은 모양), 리드가 불러 본 결과: 넷 모두 2016-01-04까지, 폐지 종목까지 온다. `FHPTJ04160001` `investor-trade-by-stock-daily`(`FID_COND_MRKT_DIV_CODE` J, `FID_INPUT_ISCD`, `FID_INPUT_DATE_1` 끝날, `FID_ORG_ADJ_PRC`·`FID_ETC_CLS_CODE` 빈 글, `output2` 30줄, 칸 `stck_bsop_date`, `frgn_ntby_qty`, `prsn_ntby_qty`, `orgn_ntby_qty`, `*_ntby_tr_pbmn`, `*_seln_vol`, `*_shnu_vol`), `FHPST04830000` `daily-short-sale`(`FID_INPUT_DATE_1` 첫날, `FID_INPUT_DATE_2` 끝날, `output2` 뒤에서 100줄, `ssts_cntg_qty`, `ssts_vol_rlim`, `ssts_tr_pbmn`), `FHPST04760000` `daily-credit-balance`(`FID_COND_SCR_DIV_CODE` 20476, `FID_INPUT_DATE_1` 끝 결제일, `output` 30줄, `deal_date`, `stlm_date`, `whol_loan_*`, `whol_stln_*`), `HHPST074500C0` `daily-loan-trans`(`MRKT_DIV_CLS_CODE` 3, `MKSC_SHRN_ISCD`, `START_DATE`, `END_DATE`, `CTS`, `output1` 뒤에서 100줄, 더 있으면 `tr_cont` F, `bsop_date`, `new_stcn`, `rdmp_stcn`, `rmnd_stcn`, `rmnd_amt`). 경로는 모두 `/uapi/domestic-stock/v1/quotations/` 아래다.
+- 고칠 점: 신용의 첫 끝 결제일을 `end` + 31일로 한다(지금 10일이면 `end`가 2017-09-29, 2025-10-02처럼 긴 연휴 바로 앞일 때 마지막 날들이 소리 없이 빠진다). Connectors.md 6.1.17의 글을 고치고 2017년 추석의 시험을 더한다. 한 번의 답이 모두 빈 날짜여도 이어 받기를 그치지 않는다.
 
 ### M10-T3 → backtest
 
@@ -89,7 +90,7 @@
 ### I73 → backtest
 
 - 목표: 강화학습 운용의 학습 고리에 계좌 크기의 뽑기를 잇는다. 지금 맡은 M10-T3의 일이 끝난 뒤에 한다.
-- 범위: `src/roboframework/backtest/allocation_training.py`와 그 시험, Backtest.md.
+- 범위: `src/roboframework/backtest/allocation_training.py`, `experiments/allocation.py`의 `grpo_settings()`(`starting_equity`를 넘김. 옛 설정의 ID는 그대로)와 그 시험, Backtest.md.
 - 완료 조건: (1) 바퀴마다 `settings.draw_starting_equity(바퀴의 씨앗)`을 부르고, `None`이 아니면 그 금액으로 계좌를 시작한다. 그룹을 다시 돌릴 때도 같은 금액과 보유에서 시작한다. (2) 결정하는 때의 `AllocationInputs`에 `equity`, `held_cash`, `unbought`를 채운다. (3) `None`이면 지금과 바이트까지 같다. (4) 작은 가짜 자료로 시험. 실제 자료로 배우지 않는다(S64). `check_docs`, `check_pointers`.
 - 참고: Portfolio.md 11.12.
 
