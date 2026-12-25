@@ -47,6 +47,7 @@
 - 완료 조건: (1) Deploy.md에 띄우는 방법, 확인 항목, JSON의 모양이 있다. (2) 테스트: 폴더가 다를 때 멈춤, API가 이미 떠 있음, 항목마다 있음과 없음, I53~I55의 경우. (3) services와 setup 테스트, projinit check 통과(다른 역할의 파일 실패는 이름을 적음). (4) 실제로 설치하거나 서비스를 켜지 않는다. 리드와 사용자가 돌릴 명령을 나누어 보고에 적는다.
 - 참고: I53, I54, I55, E528, E532, E1071, S42, S43, EngineApi.md 4절, Desktop.md 6절.
 - 공유: I53은 Deploy.md 9.4절의 동의 답("`y`나 `yes`만")을 `setup.sh`가 받는 대소문자(`Y`, `Yes`, `YES`도 받음)와 맞추는 것이다. I54는 `setup.sh --json`의 `data_dir`에 적을 줄을 문장이 아닌 따로 된 필드로 주는 것이다. I55는 `ROBOFRAMEWORK_EXPERIMENTS_DIR`, `ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_COLLECTION_USER`도 저장소 위치와 `id -u`·`id -g`로 제안해 채우는 것이다. 엔진 API는 `uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--host 127.0.0.1] [--token-file PATH]`로 뜬다. 환경 변수는 `ROBOFRAMEWORK_TRADING_DIR`(꼭), `ROBOFRAMEWORK_RISK_SETTINGS`(없으면 긴급 정지가 듣지 않음), `ROBOFRAMEWORK_TARGETS_DIR`, `ROBOFRAMEWORK_DATA_DIR`, `SUPABASE_URL`, `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SUPABASE_SESSION`이다. 앞의 셋은 컨테이너 안의 경로가 아니라 매매 컨테이너가 마운트한 바로 그 폴더의 호스트 경로여야 한다. 종료 코드는 0 정상, 2 설정이나 인자 오류, 3 같은 토큰 파일의 API가 이미 떠 있음, 4 포트를 남이 씀이다. 토큰 파일은 뜰 때 쓰고 끝낼 때 지운다.
+- 고칠 점: `M3-T6 → infra`를 보고한 뒤에 한다. (1) 멈췄거나 만들어지기만 한 매매 컨테이너도 `--all`로 찾아 폴더를 견주고, 다르면 5로 멈춘다. `compose start`나 docker 데몬의 재시작은 옛 폴더 그대로 되살린다. (2) docker가 꺼져 견주지 못했으면 `warnings`에 견주지 못했고 docker가 켜지면 옛 폴더의 컨테이너가 되살아날 수 있다고 적는다. (3) Deploy.md 17.2의 "도는 것이 없음" 줄을 고치고(다시 만드는 것은 `compose up`뿐), 확인은 띄울 때만 한다는 것과 앱이 `engine-api check`를 다시 부르는 때를 적는다. (4) 테스트: 멈춘 컨테이너의 폴더가 다름, docker가 꺼짐의 경고. (5) 사용자 번호 채우기는 데이터 폴더의 주인이 같을 때만 제안한다. 설치 테스트의 터미널 읽기에 60초쯤의 끝을 둔다.
 
 ### I58 → data
 - 목표: 지수 종가의 첫 채우기와 분봉 수집에서, 한 창이 거부되면(`EGW00201`) 그 창만 다시 부른다.
@@ -103,6 +104,7 @@
 - 범위: Desktop.md를 먼저 고친다. 계약은 Deploy.md 9.3(`setup.sh --json`), 9.7(Electron의 격리), 17절(`python -m roboframework.services engine-api check|run`)이고 이 일 동안 읽어도 된다. 평가 중이라 조금 바뀔 수 있다. (가) 주 프로세스가 `engine-api run`을 띄우고, 토큰 파일이 생기면 화면을 잇는다. 이미 떠 있으면(종료 코드 3) 그것을 쓰고, 앱을 닫을 때 앱이 띄운 것만 끈다. (나) 종료 코드마다(설정 오류 2, 포트 4, 매매 컨테이너와 폴더가 다름 5) 쉬운 말로 까닭과 할 일을 보인다. 5일 때는 긴급 정지가 듣지 않는다는 것을 크게 알리고 텔레그램으로 정지하는 방법을 적는다. (다) `setup.sh --json`의 항목을 준비됨, 할 일, 모름으로 보이고, 사람이 할 관리자 명령(`manual_steps`)은 복사할 수 있게만 하고 앱이 돌리지 않는다. (라) `.env` 채우기(`fill`)는 무엇을 적을지 보이고, 앱이 직접 쓰지 않고 터미널에서 돌릴 명령을 준다. (마) 앱이 실행하는 명령은 정해진 것뿐이고 화면이 보낸 글을 명령에 넣지 않는다. (바) 예시 자료로도 보인다.
 - 완료 조건: (1) Desktop.md에 화면, 상태, 프로세스를 띄우고 끄는 규칙이 있다. (2) 테스트(가짜 프로세스): 종료 코드마다, 이미 떠 있음, 앱을 닫을 때 자기 것만 끔, 엔진이 도중에 죽음, 항목마다 상태, 화면이 명령을 바꾸지 못함. (3) npm test, typecheck, build 통과. (4) 화면 그림을 남긴다. 진짜 `.env`로 띄우거나 `setup.sh`를 돌리지 않는다. 리드가 한다.
 - 참고: S42, S43, Desktop.md 4.5·6절, Deploy.md 9.3·9.7·17.
+- 고칠 점: (추가) 폴더가 같은지는 엔진을 띄울 때만 확인되므로, 앱이 `engine-api check`를 5분마다, 그리고 긴급 정지를 누른 뒤에 다시 부른다. 정지는 확인을 기다리지 않고 먼저 보낸다. 확인이 5(폴더가 다름)면 "정지가 매매에 닿지 않았을 수 있다"를 크게 알리고 텔레그램으로 정지하라고 적는다. 띄운 엔진이 이미 있어 check가 3을 내는 것은 정상으로 본다. 다만 3일 때도 폴더를 견준 결과를 알 수 있는지 Deploy.md 17절에서 보고, 알 수 없으면 보고에 적어라.
 
 ## 공유 요약
 
