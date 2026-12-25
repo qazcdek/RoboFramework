@@ -1,0 +1,308 @@
+"""모델 관리 화면이 읽을 자료: 기록 없음, 깨진 기록, 끝나지 않은·실패한 시도, 홀드아웃, 지금 쓰는 모델, 명령.
+
+@doc: knowledge/semantic/design/Experiments.md#8-테스트
+"""
+
+import dataclasses
+import json
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from roboframework.backtest import (
+    HoldoutAttempt,
+    HoldoutLedger,
+    PerformanceMetrics,
+    ResearchSettings,
+    split_holdout,
+)
+from roboframework.experiments import (
+    AllocationSetting,
+    AllocationTrial,
+    ExperimentJournal,
+    PortfolioChoice,
+    PortfolioTrial,
+    Proposal,
+)
+from roboframework.experiments.catalog import (
+    CatalogSources,
+    current_models,
+    list_attempts,
+    show_attempt,
+)
+from roboframework.experiments.cli import main
+
+STARTED = datetime(2026, 12, 20, 3, tzinfo=UTC)
+METRICS = PerformanceMetrics(
+    annual_return=0.1, cagr=0.1, sharpe=1.0, information_ratio=0.5, turnover=0.2, fitness=None, max_drawdown=-0.1,
+    margin_bps=None, average_holdings=10.0, average_cash_ratio=0.05, max_weight=0.1,
+)  # fmt: skip
+
+
+def _period(sharpe: float) -> dict:
+    return {
+        "start": "2025-01-02", "end": "2025-12-30", "adjusted_sharpe": sharpe, "choice_count": 48,
+        "total_return": 0.12, "gross_return": 0.15, "annual_cost": 0.02, "index_return": 0.08,
+        "fills": {"adjusted_sharpe": {"spread": 0.03}},
+        "references": {"kospi": {"total_return": 0.08, "metrics": {"sharpe": 0.5}},
+                       "equal_weight": {"total_return": 0.1, "metrics": {"sharpe": 0.4}}},
+    }  # fmt: skip
+
+
+def _result(sharpe: float) -> dict:
+    return {
+        "comparison": _period(sharpe), "whole": _period(sharpe), "split": {"holdout_end": "2026-09-30"},
+        "folds": [{
+            "training_start": "2023-01-02", "training_end": "2024-06-28", "validation_start": "2024-12-02",
+            "validation_end": "2025-12-30", "total_return": 0.1, "index_return": 0.07,
+            "validation": {"rank_correlation": 0.03, "error_ratio": 0.98},
+        }],
+    }  # fmt: skip
+
+
+class World:
+    """시도 기록, 운용 시도 기록, 목표 폴더, 홀드아웃 장부를 tmp_path 아래에 만든다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+
+    def __init__(self, root: Path, settings: ResearchSettings, experiment: Callable) -> None:
+        self.root = root
+        self.settings = settings
+        self.experiment = experiment
+        self.journal = ExperimentJournal(root / "journal")
+        self.allocations = ExperimentJournal(root / "allocations")
+
+    def sources(self, **changes: object) -> CatalogSources:
+        values = {
+            "journal": self.root / "journal", "allocations": self.root / "allocations",
+            "targets": self.root / "targets", "holdout": self.root / "holdout",
+        } | changes  # fmt: skip
+        return CatalogSources(**values)  # type: ignore[arg-type]
+
+    def attempt(self, seed: int, *, result: dict | None = None, error: str | None = None, finish: bool = True) -> int:
+        number = self.journal.begin(
+            Proposal(experiment=self.experiment(training_days=30 + seed), reason=f"시도 {seed}", proposed_by="user"),
+            self.settings, STARTED,
+        )  # fmt: skip
+        if finish:
+            self.journal.finish(number, finished_at=STARTED, seconds=1.0, result=result, error=error)
+        return number
+
+    def allocation(self, source: int) -> int:
+        setting = AllocationSetting(rule="equal_weight", portfolios={"top": PortfolioChoice(strategy="market_wide")})
+        trial = AllocationTrial(number=source, experiment_id=self.journal.read(source).experiment_id, setting=setting)
+        number = self.allocations.begin(Proposal(experiment=trial, reason="운용", proposed_by="user"), self.settings, STARTED)
+        allocation = {
+            "rule": "equal_weight", "start": "2025-06-02", "end": "2025-12-30", "day_count": 140,
+            "reward": {"mean": 0.0004, "error": 0.0002}, "net_return": {"mean": 0.0005, "error": 0.0003},
+            "baselines": {"B_hold": {"reward": {"mean": 0.0001, "error": 0.0001},
+                                     "net_return": {"mean": 0.0002, "error": 0.0001}}},
+            "folds": [{"number": 1, "test": {"start": "2025-06-02", "end": "2025-09-30"},
+                       "rewards": {"grpo": {"reward": {"mean": 0.0003, "error": 0.0002},
+                                            "net_return": {"mean": 0.0004, "error": 0.0002}}}}],
+        }  # fmt: skip
+        self.allocations.finish(
+            number, finished_at=STARTED, seconds=1.0,
+            result={"comparison": None, "whole": None, "folds": [], "allocation": allocation},
+        )  # fmt: skip
+        return number
+
+    def holdout(self, experiment_id: str, *, passed: bool | None = None, error: str | None = None) -> None:
+        days = [date(2024, 1, 1) + timedelta(days=offset) for offset in range(800)]
+        attempt = HoldoutAttempt(
+            experiment_id=experiment_id, model_name="m", model_version="1",
+            split=split_holdout(days, as_of=date(2026, 12, 20), gap_days=35), started_at=STARTED,
+        )  # fmt: skip
+        ledger = HoldoutLedger(self.root / "holdout", limit=3)
+        ledger.begin(attempt)
+        if passed is not None:
+            ledger.finish(dataclasses.replace(attempt, passed=passed, metrics=METRICS))
+        elif error is not None:
+            ledger.finish(dataclasses.replace(attempt, error=error))
+
+    def targets(self, day: str, document: dict) -> None:
+        (self.root / "targets").mkdir(exist_ok=True)
+        (self.root / "targets" / f"{day}.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.fixture
+def world(tmp_path: Path, settings: ResearchSettings, experiment: Callable) -> World:
+    """빈 기록들.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    return World(tmp_path, settings, experiment)
+
+
+class TestCatalog:
+    """목록과 자세한 내용: 기록 없음, 깨진 기록, 끝나지 않은·실패한 시도, 숫자의 기간·비용·지수, 시도 횟수, 홀드아웃.
+
+    @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
+    """
+
+    def test_no_records(self, world: World) -> None:
+        assert list_attempts(world.sources()) == {"kind": "prediction", "attempt_count": 0, "broken_count": 0, "attempts": []}
+        assert list_attempts(world.sources(), kind="allocation")["attempts"] == []
+        with pytest.raises(ValueError, match="no prediction attempt"):
+            show_attempt(world.sources(), 1)
+        current = current_models(world.sources())
+        assert current["prediction"] is None and "no targets file" in current["reason"]
+
+    def test_broken_unfinished_failed_and_good(self, world: World) -> None:
+        good = world.attempt(1, result=_result(0.9))
+        failed = world.attempt(2, error="ValueError: 실패")
+        unfinished = world.attempt(3, finish=False)
+        broken = world.attempt(4, result=_result(0.1))
+        (world.root / "journal" / f"{broken:06d}" / "result.json").write_text("{", encoding="utf-8")
+        (world.root / "journal" / "000009").mkdir()
+        found = list_attempts(world.sources())
+        assert (found["attempt_count"], found["broken_count"]) == (5, 2)
+        entries = {item["number"]: item for item in found["attempts"]}
+        assert entries[broken]["status"] == "broken" and "result.json" in entries[broken]["error"]
+        assert entries[9]["status"] == "broken"
+        assert entries[failed]["status"] == "failed" and entries[failed]["error"] == "ValueError: 실패"
+        assert entries[failed]["validation"] is None
+        assert entries[unfinished]["status"] == "unfinished" and entries[unfinished]["finished_at"] is None
+        item = entries[good]
+        assert item["kind"] == "experiment" and item["reason"] == "시도 1" and item["created_at"] == STARTED.isoformat()
+        assert set(item["model"]) == {"architecture", "target", "features", "calibrated"}
+        validation = item["validation"]
+        assert (validation["adjusted_sharpe"], validation["sample_count"], validation["spread"]) == (0.9, 48, 0.03)
+        # 수익률은 늘 기간, 비용을 뺐는지, 견준 지수와 함께 싣는다.
+        assert validation["total_return"] == {
+            "value": 0.12, "start": "2025-01-02", "end": "2025-12-30", "after_costs": True,
+            "benchmark": {"name": "KOSPI", "value": 0.08},
+        }  # fmt: skip
+        assert validation["gross_return"]["after_costs"] is False
+        detail = show_attempt(world.sources(), good)
+        assert detail["experiment"]["architecture"]["name"] == item["model"]["architecture"]
+        assert detail["folds"][0]["total_return"]["benchmark"]["value"] == 0.07
+        assert detail["folds"][0]["rank_correlation"] == 0.03
+        kospi, basket = detail["references"]["kospi"], detail["references"]["equal_weight"]
+        # 견줄 기준의 수익률도 기간, 비용, 지수와 함께 싣는다. 지수에는 비용이 없다.
+        assert kospi["total_return"] == {
+            "value": 0.08, "start": "2025-01-02", "end": "2025-12-30", "after_costs": False,
+            "benchmark": {"name": "KOSPI", "value": 0.08},
+        }  # fmt: skip
+        assert basket["after_costs"] is True and basket["metrics"] == {"sharpe": 0.4}
+        assert basket["total_return"]["start"] == "2025-01-02"
+        testing = detail["multiple_testing"]
+        assert testing["trial_count"] == 5 and testing["broken_count"] == 2
+        assert testing["chance_threshold"] is not None and testing["passes"] == (0.9 > testing["chance_threshold"])
+        assert show_attempt(world.sources(), broken)["status"] == "broken"
+
+    def test_holdout_only_shows_what_the_user_evaluated(self, world: World) -> None:
+        evaluated = world.attempt(1, result=_result(0.9))
+        never = world.attempt(2, result=_result(0.5))
+        running = world.attempt(3, result=_result(0.4))
+        world.holdout(world.journal.read(evaluated).experiment_id, passed=True)
+        world.holdout(world.journal.read(running).experiment_id)
+        holdout = show_attempt(world.sources(), evaluated)["holdout"]
+        assert holdout["seen"] is True and holdout["incomplete_count"] == 0
+        first = holdout["evaluated"][0]
+        assert first["passed"] is True and first["metrics"]["sharpe"] == 1.0
+        # 홀드아웃 성적에도 기간, 비용, 견준 지수(없다는 까닭)를 붙인다.
+        assert (first["start"], first["end"]) == (first["start"][:10], first["end"][:10]) and first["start"] < first["end"]
+        assert first["after_costs"] is True and first["benchmark"]["name"] == "KOSPI"
+        assert first["benchmark"]["value"] is None and "information_ratio" in first["benchmark"]["why"]
+        assert show_attempt(world.sources(), never)["holdout"] == {
+            "seen": False, "evaluated": [], "incomplete_count": 0, "ledger_broken_count": 0,
+        }  # fmt: skip
+        # 끝나지 않은 평가는 본 것으로 치지만 성적은 내지 않는다.
+        unfinished = show_attempt(world.sources(), running)["holdout"]
+        assert unfinished["seen"] is True and unfinished["evaluated"] == [] and unfinished["incomplete_count"] == 1
+        assert show_attempt(world.sources(holdout=None), evaluated)["holdout"]["seen"] is None
+        # 깨진 장부 파일은 세기만 하고, 파일 이름으로 본 적이 있는지는 안다.
+        never_id = world.journal.read(never).experiment_id
+        (world.root / "holdout" / "2026Q3").mkdir()
+        (world.root / "holdout" / "2026Q3" / f"{never_id}.json").write_text("{", encoding="utf-8")
+        broken_ledger = show_attempt(world.sources(), never)["holdout"]
+        assert broken_ledger["seen"] is True and broken_ledger["evaluated"] == []
+        assert broken_ledger["ledger_broken_count"] == 1 and broken_ledger["incomplete_count"] == 0
+        assert len(HoldoutLedger(world.root / "holdout", limit=3).readable_attempts()[0]) == 2
+        # 운용 시도는 빌려 온 예측의 홀드아웃을 보인다.
+        trial = world.allocation(evaluated)
+        detail = show_attempt(world.sources(), trial, kind="allocation")
+        assert detail["holdout"]["seen"] is True and detail["kind"] == "allocation"
+        net = detail["validation"]["net_return"]
+        assert net["after_costs"] is True and net["start"] == "2025-06-02" and net["per"] == "day"
+        assert net["benchmark"] == {"name": "risk_free", "already_subtracted": True} and "value" not in net
+        reward = detail["validation"]["reward"]
+        assert reward["unit"] == "utility" and "benchmark" not in reward and "after_costs" not in reward
+        assert reward["deflated"] is not None
+        fold = detail["folds"][0]["rewards"]["grpo"]
+        assert (fold["net_return"]["start"], fold["net_return"]["end"]) == ("2025-06-02", "2025-09-30")
+        assert fold["net_return"]["benchmark"]["already_subtracted"] is True and fold["reward"]["unit"] == "utility"
+        baseline = detail["references"]["B_hold"]["net_return"]
+        assert (baseline["start"], baseline["end"], baseline["per"]) == ("2025-06-02", "2025-12-30", "day")
+        assert detail["multiple_testing"]["allocation_count"] == 1
+
+    def test_strategy_trial_uses_strategies(self, world: World) -> None:
+        source = world.attempt(1, result=_result(0.9))
+        trial = PortfolioTrial(number=source, experiment_id=world.journal.read(source).experiment_id,
+                               choice=PortfolioChoice(strategy="market_wide"))  # fmt: skip
+        number = world.journal.begin(Proposal(experiment=trial, reason="전략", proposed_by="user"), world.settings, STARTED)
+        run = {"adjusted_sharpe": 0.3, "total_return": 0.05, "gross_return": 0.06, "annual_cost": 0.01,
+               "index_return": 0.04, "fills": None}  # fmt: skip
+        period = {"start": "2025-01-02", "end": "2025-12-30", "policy": run, "strategy": run}
+        whole = {**period, "start": "2024-01-02"}
+        world.journal.finish(number, finished_at=STARTED, seconds=1.0, result={
+            "comparison": None, "whole": None, "folds": [], "strategies": {"comparison": period, "whole": whole},
+        })  # fmt: skip
+        detail = show_attempt(world.sources(), number)
+        assert detail["kind"] == "strategy" and detail["validation"]["strategy"]["adjusted_sharpe"] == 0.3
+        assert detail["whole"]["start"] == "2024-01-02"
+        assert detail["whole"]["policy"]["total_return"]["benchmark"] == {"name": "KOSPI", "value": 0.04}
+
+
+class TestCurrentModels:
+    """지금 매매에 쓰는 것: 가장 늦은 목표 파일의 예측 시도와 운용 정책, 고른 까닭, 설정한 운용 시도와 다름.
+
+    @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
+    """
+
+    def test_latest_targets_and_why(self, world: World) -> None:
+        old = world.attempt(1, result=_result(0.5))
+        used = world.attempt(2, result=_result(0.9))
+        trial = world.allocation(used)
+        world.targets("2026-12-28", {"day": "2026-12-28", "close_day": "2026-12-24", "attempt": old,
+                                     "experiment_id": "x", "chosen_by": "user", "ranking_quarter": None})  # fmt: skip
+        world.targets("2026-12-29", {
+            "day": "2026-12-29", "close_day": "2026-12-28", "created_at": "2026-12-28T22:00:00+00:00",
+            "attempt": used, "experiment_id": world.journal.read(used).experiment_id, "chosen_by": "ranking",
+            "ranking_quarter": "2026Q4",
+            "allocation": {"trial": trial, "rule": "grpo", "fold": 3, "fingerprint": "f" * 64,
+                           "learned_on": {"attempt": used}, "roll_start": "2026-10-01"},
+        })  # fmt: skip
+        found = current_models(world.sources(allocation_trial=trial))
+        assert found["targets_day"] == "2026-12-29" and found["prediction"]["number"] == used
+        assert found["prediction"]["chosen_by"] == "ranking" and "2026Q4" in found["prediction"]["why"]
+        assert found["prediction"]["attempt"]["validation"]["adjusted_sharpe"] == 0.9
+        assert found["allocation"]["trial"] == trial and found["allocation"]["attempt"]["kind"] == "allocation"
+        assert found["allocation_mismatch"] is False
+        assert current_models(world.sources(allocation_trial=trial + 5))["allocation_mismatch"] is True
+        assert current_models(world.sources(targets=None))["reason"] == "the targets folder is not known"
+        (world.root / "targets" / "2026-12-30.json").write_text("{", encoding="utf-8")
+        assert "cannot read" in current_models(world.sources())["reason"]
+
+    def test_command(self, world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+        good = world.attempt(1, result=_result(0.9))
+        broken = world.attempt(2, result=_result(0.1))
+        (world.root / "journal" / f"{broken:06d}" / "proposal.json").write_text("{", encoding="utf-8")
+        common = ["--journal-dir", str(world.root / "journal"), "--holdout-dir", str(world.root / "holdout")]
+        assert main(["catalog", "list", *common]) == 0
+        listed = json.loads(capsys.readouterr().out)
+        assert listed["broken_count"] == 1 and listed["attempts"][0]["number"] == good
+        assert main(["catalog", "show", str(good), *common]) == 0
+        assert json.loads(capsys.readouterr().out)["number"] == good
+        assert main(["catalog", "show", str(broken), *common]) == 2
+        assert main(["catalog", "show", "99", *common]) == 2
+        assert main(["catalog", "show", *common]) == 2
+        monkeypatch.setenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", "7")
+        capsys.readouterr()
+        assert main(["catalog", "current", *common]) == 0
+        assert json.loads(capsys.readouterr().out)["configured_allocation"] == 7
+        assert main(["catalog", "list", "--allocations", *common]) == 0

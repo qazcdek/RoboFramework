@@ -31,6 +31,7 @@ from roboframework.storage import IndexCloseStore, StorageError
 
 from .allocation import read_setting, view_allocation
 from .allocation_diagnosis import DiagnosisRequest, run_diagnosis, summarize_folder
+from .catalog import CatalogSources, current_models, list_attempts, show_attempt
 from .combination import load_members
 from .homework import (
     HomeworkBook,
@@ -66,6 +67,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
     options = _parse(arguments)
     if options.command == "summarize-diagnosis":
         return _summarize_diagnosis(options)
+    if options.command == "catalog":
+        return _catalog(options)
     try:
         settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
         journal = ExperimentJournal(options.journal_dir)
@@ -300,6 +303,14 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     diagnose.add_argument("--seed", type=int, default=0)
     diagnose.add_argument("--workers", type=int, default=1)
     diagnose.add_argument("--rebalance-days", type=int, help="decision period (default: the setting's)")
+    catalog = commands.add_parser("catalog", help="read the attempts for the model management screen (read only)")
+    catalog.add_argument("view", choices=("list", "show", "current"))
+    catalog.add_argument("number", type=int, nargs="?")
+    catalog.add_argument("--journal-dir", type=Path, required=True)
+    catalog.add_argument("--allocations", action="store_true", help="read the allocation attempts")
+    catalog.add_argument("--allocation-dir", type=Path)
+    catalog.add_argument("--targets-dir", type=Path)
+    catalog.add_argument("--holdout-dir", type=Path)
     summarized = commands.add_parser(
         "summarize-diagnosis", help="recompute the summary of one diagnosis folder from its episode files"
     )
@@ -377,6 +388,32 @@ def _diagnose(
         return _fail(error)
     _print(summary)
     return 0
+
+
+def _catalog(options: argparse.Namespace) -> int:
+    """모델 관리 화면이 읽을 자료를 출력한다. 읽기만 하고, 깨진 기록이 있어도 나머지를 낸다."""
+    try:
+        sources = CatalogSources(
+            journal=options.journal_dir,
+            allocations=options.allocation_dir or options.journal_dir.parent / "allocations",
+            targets=options.targets_dir or options.journal_dir.parent / "targets",
+            holdout=options.holdout_dir,
+            allocation_trial=_environment(ALLOCATION_TRIAL_VARIABLE, int),
+        )
+        kind = "allocation" if options.allocations else "prediction"
+        if options.view == "current":
+            _print(current_models(sources))
+            return 0
+        if options.view == "list":
+            _print(list_attempts(sources, kind=kind))
+            return 0
+        if options.number is None:
+            raise ValueError("catalog show needs an attempt number")
+        found = show_attempt(sources, options.number, kind=kind)
+    except (OSError, ValueError) as error:
+        return _fail(error)
+    _print(found)
+    return 2 if found.get("status") == "broken" else 0
 
 
 def _summarize_diagnosis(options: argparse.Namespace) -> int:

@@ -1,0 +1,436 @@
+"""모델 관리 화면이 읽을 자료: 시도 목록, 시도 하나의 자세한 내용, 지금 매매에 쓰는 것. 읽기만 한다.
+
+@doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
+"""
+
+import json
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from roboframework.backtest.holdout import HoldoutAttempt, HoldoutLedger
+
+from .allocation import deflate
+from .journal import Attempt, AttemptStatus, ExperimentJournal, chance_threshold
+from .portfolio_choice import rules_version_of
+
+# 실험의 수익률과 견주는 지수(백테스트의 index_close).
+# @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
+EXPERIMENT_BENCHMARK = "KOSPI"
+# 운용 시도의 net_return이 이미 뺀 기준.
+# @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
+ALLOCATION_BENCHMARK = "risk_free"
+_KINDS = ("prediction", "allocation")
+_TARGETS_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CatalogSources:
+    """읽는 곳: 예측 시도 기록, 운용 시도 기록, 목표 폴더, 홀드아웃 장부 폴더, 설정한 운용 시도 번호. 없으면 None.
+
+    @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
+    """
+
+    journal: str | os.PathLike[str]
+    allocations: str | os.PathLike[str] | None = None
+    targets: str | os.PathLike[str] | None = None
+    holdout: str | os.PathLike[str] | None = None
+    allocation_trial: int | None = None
+
+
+def list_attempts(sources: CatalogSources, *, kind: str = "prediction") -> dict[str, Any]:
+    """번호 순서의 시도 목록. 깨진 폴더는 broken 항목으로 내고 나머지는 그대로 낸다.
+
+    @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
+    """
+    reader = _Reader(sources, kind)
+    return {
+        "kind": kind,
+        "attempt_count": len(reader.numbers),
+        "broken_count": reader.broken_count,
+        "attempts": [reader.entry(number) for number in reader.numbers],
+    }
+
+
+def show_attempt(sources: CatalogSources, number: int, *, kind: str = "prediction") -> dict[str, Any]:
+    """시도 하나의 자세한 내용. 없는 번호는 ValueError, 깨진 것은 broken 항목이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
+    """
+    if isinstance(number, bool) or not isinstance(number, int):
+        raise TypeError(f"number must be int, got {type(number).__name__}")
+    reader = _Reader(sources, kind)
+    if number not in reader.numbers:
+        raise ValueError(f"no {kind} attempt with the number {number}")
+    attempt = reader.read(number)
+    if not isinstance(attempt, Attempt):
+        return attempt
+    found = reader.entry(number)
+    if found["status"] == "broken":
+        return found
+    result = attempt.result or {}
+    found |= {"experiment": attempt.experiment, "parent": attempt.parent, "seconds": attempt.seconds}
+    if kind == "allocation":
+        allocation = result.get("allocation") or {}
+        found |= {
+            "whole": None,
+            "folds": [_allocation_fold(item) for item in allocation.get("folds") or []],
+            "references": _allocation_rewards(allocation.get("baselines"), allocation.get("start"), allocation.get("end")),
+            "multiple_testing": {
+                "allocation_count": len(reader.numbers),
+                **{
+                    name: ((found["validation"] or {}).get(name) or {}).get("deflated")
+                    for name in ("reward", "net_return")
+                },
+            },
+        }
+    else:
+        if attempt.is_portfolio_trial:
+            # 전략 시도는 comparison과 whole이 비고 strategies에 있다.
+            whole = _strategy_period((result.get("strategies") or {}).get("whole"))
+            compared = (result.get("strategies") or {}).get("comparison") or {}
+            references = compared.get("references")
+        else:
+            whole = _period(result.get("whole"))
+            compared = result.get("comparison") or {}
+            references = compared.get("references")
+        found |= {
+            "whole": whole,
+            "folds": [_experiment_fold(item) for item in result.get("folds") or []],
+            "references": _references(references, compared),
+            "multiple_testing": reader.multiple_testing(attempt),
+        }
+    found["holdout"] = reader.holdout(attempt)
+    return found
+
+
+def current_models(sources: CatalogSources) -> dict[str, Any]:
+    """지금 매매에 쓰는 예측 시도와 운용 정책: 가장 늦은 목표 파일과 설정한 운용 시도 번호. 고치는 길은 없다.
+
+    @doc: knowledge/semantic/design/Experiments.md#57-모델-관리-화면이-읽을-자료
+    """
+    found: dict[str, Any] = {
+        "targets_day": None, "close_day": None, "created_at": None, "prediction": None, "allocation": None,
+        "configured_allocation": sources.allocation_trial, "allocation_mismatch": False, "reason": None,
+    }  # fmt: skip
+    if sources.targets is None:
+        return found | {"reason": "the targets folder is not known"}
+    files = sorted(path for path in Path(sources.targets).glob("*.json") if _TARGETS_FILE.fullmatch(path.name))
+    if not files:
+        return found | {"reason": f"no targets file in {sources.targets}"}
+    try:
+        document = json.loads(files[-1].read_text(encoding="utf-8"))
+        number = int(document["attempt"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return found | {"reason": f"cannot read {files[-1]}: {type(error).__name__}: {error}"}
+    found |= {"targets_day": document.get("day"), "close_day": document.get("close_day"),
+              "created_at": document.get("created_at")}  # fmt: skip
+    chosen_by = document.get("chosen_by")
+    why = (
+        f"the first of the ranking in {document.get('ranking_quarter')}" if chosen_by == "ranking"
+        else "chosen by the user" if chosen_by == "user" else None
+    )  # fmt: skip
+    predictions = _Reader(sources, "prediction")
+    found["prediction"] = {
+        "number": number,
+        "experiment_id": document.get("experiment_id"),
+        "chosen_by": chosen_by,
+        "ranking_quarter": document.get("ranking_quarter"),
+        "why": why,
+        "attempt": predictions.entry(number) if number in predictions.numbers else None,
+    }
+    allocation = document.get("allocation")
+    if isinstance(allocation, Mapping) and sources.allocations is not None:
+        trial = int(allocation["trial"])
+        trials = _Reader(sources, "allocation")
+        found["allocation"] = {
+            **{key: allocation.get(key) for key in ("trial", "rule", "fold", "fingerprint", "learned_on", "roll_start")},
+            "why": "the allocation attempt set for the trading service",
+            "attempt": trials.entry(trial) if trial in trials.numbers else None,
+        }
+        found["allocation_mismatch"] = sources.allocation_trial is not None and sources.allocation_trial != trial
+    elif sources.allocation_trial is not None:
+        found["allocation_mismatch"] = True
+    return found
+
+
+class _Reader:
+    """기록 하나를 번호마다 따로 읽는다. 읽을 수 없는 번호는 broken 항목이다."""
+
+    def __init__(self, sources: CatalogSources, kind: str) -> None:
+        if kind not in _KINDS:
+            raise ValueError(f"kind must be one of {_KINDS}, got {kind!r}")
+        if kind == "allocation" and sources.allocations is None:
+            raise ValueError("the allocation folder is not known")
+        self.sources = sources
+        self.kind = kind
+        self.journal = ExperimentJournal(sources.journal if kind == "prediction" else sources.allocations)
+        self.numbers = self.journal._numbers()
+        self.cache: dict[int, Attempt | dict[str, Any]] = {}
+        self._holdout: list[HoldoutAttempt] | None = None
+        self._holdout_broken = 0
+
+    @property
+    def broken_count(self) -> int:
+        return sum(not isinstance(self.read(number), Attempt) for number in self.numbers)
+
+    def read(self, number: int) -> Attempt | dict[str, Any]:
+        if number not in self.cache:
+            try:
+                self.cache[number] = self.journal.read(number)
+            except Exception as error:  # noqa: BLE001 - 깨진 기록 하나가 나머지를 막지 않게 한다
+                self.cache[number] = {"number": number, "status": "broken", "error": f"{type(error).__name__}: {error}"}
+        return self.cache[number]
+
+    def entry(self, number: int) -> dict[str, Any]:
+        attempt = self.read(number)
+        if not isinstance(attempt, Attempt):
+            return attempt
+        try:
+            return self._entry(attempt)
+        except (KeyError, TypeError, ValueError, AttributeError) as error:
+            return {"number": number, "status": "broken", "error": f"{type(error).__name__}: {error}"}
+
+    def _entry(self, attempt: Attempt) -> dict[str, Any]:
+        document = attempt.experiment
+        result = attempt.result
+        if self.kind == "allocation":
+            kind = "allocation"
+            model = {
+                "rule": document["setting"]["rule"],
+                "rules_version": rules_version_of(document),
+                "predictions": document["predictions"]["number"],
+            }
+            validation = None if result is None else _allocation_validation(result, len(self.numbers))
+        elif attempt.is_portfolio_trial:
+            kind = "strategy"
+            model = {"strategy": document["choice"]["strategy"], "predictions": document["predictions"]["number"]}
+            validation = None if result is None else _strategy_validation(result)
+        elif attempt.members:
+            kind = "combination"
+            model = {"members": list(attempt.members)}
+            validation = None if result is None else _period(result.get("comparison"))
+        else:
+            kind = "experiment"
+            model = {
+                "architecture": document["architecture"]["name"],
+                "target": document["target"]["name"],
+                "features": [item["name"] for item in document["features"]],
+                "calibrated": bool(attempt.is_calibrated),
+            }
+            validation = None if result is None else _period(result.get("comparison"))
+        return {
+            "number": attempt.number,
+            "kind": kind,
+            "model": model,
+            "created_at": attempt.started_at.isoformat(),
+            "finished_at": None if attempt.finished_at is None else attempt.finished_at.isoformat(),
+            "status": attempt.status.value,
+            "reason": attempt.reason,
+            "proposed_by": attempt.proposed_by,
+            "quarter": attempt.quarter,
+            "settings_id": attempt.settings_id,
+            "error": attempt.error,
+            "validation": validation,
+            "holdout_seen": self.holdout(attempt)["seen"],
+        }
+
+    def multiple_testing(self, attempt: Attempt) -> dict[str, Any]:
+        """그 시도의 연구 설정과 분기에서 잰 우연의 기준. 깨진 것은 시도 수에만 든다."""
+        scores = [
+            item.adjusted_sharpe
+            for item in (self.read(number) for number in self.numbers)
+            if isinstance(item, Attempt)
+            and item.status is AttemptStatus.SUCCEEDED
+            and (item.settings_id, item.quarter) == (attempt.settings_id, attempt.quarter)
+            and item.adjusted_sharpe is not None
+        ]
+        count = len(self.numbers)
+        threshold = chance_threshold(count, scores) if count and scores else None
+        mine = attempt.adjusted_sharpe
+        return {
+            "trial_count": count,
+            "chance_threshold": threshold,
+            "passes": None if threshold is None or mine is None else mine > threshold,
+            "broken_count": self.broken_count,
+        }
+
+    def holdout(self, attempt: Attempt) -> dict[str, Any]:
+        """장부에서 그 실험(운용·전략 시도면 빌려 온 예측의 실험)의 기록. 끝난 평가만 성적을 낸다."""
+        if self.sources.holdout is None:
+            return {"seen": None, "evaluated": [], "incomplete_count": 0, "ledger_broken_count": 0}
+        document = attempt.experiment
+        if attempt.is_portfolio_trial or attempt.is_allocation_trial:
+            experiment_id = document["predictions"]["experiment_id"]
+        else:
+            experiment_id = attempt.experiment_id
+        records = [item for item in self._ledger() if item.experiment_id == experiment_id]
+        finished = [item for item in records if item.passed is not None and item.metrics is not None]
+        # 장부 파일의 이름이 실험 ID라서, 파일이 깨졌어도 본 적이 있는지는 안다.
+        seen = any(Path(self.sources.holdout).glob(f"*/{experiment_id}.json"))
+        return {
+            "seen": seen,
+            "evaluated": [_evaluated(item) for item in finished],
+            "incomplete_count": len(records) - len(finished),  # 깨진 파일은 ledger_broken_count에만 든다
+            "ledger_broken_count": self._holdout_broken,
+        }
+
+    def _ledger(self) -> list[HoldoutAttempt]:
+        if self._holdout is None:
+            # 상한은 읽기에 쓰지 않으므로 아무 값이나 준다.
+            found, self._holdout_broken = HoldoutLedger(self.sources.holdout, limit=1).readable_attempts()  # type: ignore[arg-type]
+            self._holdout = list(found)
+        return self._holdout
+
+
+def _evaluated(item: HoldoutAttempt) -> dict[str, Any]:
+    """사용자가 평가해 끝난 홀드아웃 기록 하나: 기간, 비용을 뺐는지, 견준 지수와 함께."""
+    return {
+        "quarter": item.quarter,
+        "started_at": item.started_at.isoformat(),
+        "passed": item.passed,
+        "start": item.split.holdout_start.isoformat(),
+        "end": item.split.holdout_end.isoformat(),
+        # 홀드아웃 평가는 연구 설정의 비용 모델로 매매한다(Backtest.md 7.3).
+        "after_costs": True,
+        "benchmark": {
+            "name": EXPERIMENT_BENCHMARK,
+            "value": None,
+            "why": "the ledger does not keep the KOSPI return of the holdout period; "
+            "information_ratio in the metrics is measured against KOSPI",
+        },
+        "metrics": None if item.metrics is None else asdict(item.metrics),
+    }
+
+
+def _money(value: object, start: object, end: object, *, after_costs: bool, index: object) -> dict[str, Any]:
+    """수익률 하나: 값, 기간, 비용을 뺐는지, 견준 지수의 같은 기간 수익률."""
+    return {
+        "value": value, "start": start, "end": end, "after_costs": after_costs,
+        "benchmark": {"name": EXPERIMENT_BENCHMARK, "value": index},
+    }  # fmt: skip
+
+
+def _period(period: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """비교 기간이나 검증 구간 전체의 성적. 매매할 수 없으면 None."""
+    if not period:
+        return None
+    start, end, index = period.get("start"), period.get("end"), period.get("index_return")
+    fills = period.get("fills") or {}
+    return {
+        "start": start,
+        "end": end,
+        "adjusted_sharpe": period.get("adjusted_sharpe"),
+        "sample_count": period.get("choice_count"),
+        "spread": (fills.get("adjusted_sharpe") or {}).get("spread"),
+        "total_return": _money(period.get("total_return"), start, end, after_costs=True, index=index),
+        "gross_return": _money(period.get("gross_return"), start, end, after_costs=False, index=index),
+        "annual_cost": period.get("annual_cost"),
+    }
+
+
+def _strategy_validation(result: Mapping[str, Any]) -> dict[str, Any] | None:
+    return _strategy_period((result.get("strategies") or {}).get("comparison"))
+
+
+def _strategy_period(period: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """전략 시도의 한 기간: 전략과 지금 정책을 나란히."""
+    if not period:
+        return None
+    start, end = period.get("start"), period.get("end")
+    return {
+        "start": start,
+        "end": end,
+        **{name: _period({"start": start, "end": end, "index_return": period.get("index_return"), **period[name]})
+           for name in ("strategy", "policy") if name in period},
+    }  # fmt: skip
+
+
+def _references(references: Mapping[str, Any] | None, period: Mapping[str, Any]) -> dict[str, Any] | None:
+    """견줄 기준 셋(kospi, equal_weight, low_volatility)에 기간, 비용을 뺐는지, 견준 지수를 붙인다."""
+    if not references:
+        return None
+    start, end, index = period.get("start"), period.get("end"), period.get("index_return")
+    found = {}
+    for name, reference in references.items():
+        # kospi는 지수라서 비용과 배당이 없고, 바구니 둘은 연구 설정의 비용 모델로 매매한다(Backtest.md 6.8).
+        after_costs = name != "kospi"
+        found[name] = {
+            **reference,
+            "start": start,
+            "end": end,
+            "after_costs": after_costs,
+            "total_return": _money(reference.get("total_return"), start, end, after_costs=after_costs, index=index),
+        }
+    return found
+
+
+def _utility(found: Mapping[str, Any] | None, start: object, end: object, count: int | None) -> dict[str, Any] | None:
+    """운용의 보상: 수익률이 아니라 효용이고, 날마다의 평균이다."""
+    if found is None:
+        return None
+    return {
+        "mean": found.get("mean"), "error": found.get("error"),
+        "deflated": None if count is None else deflate(found.get("mean"), found.get("error"), count),
+        "unit": "utility", "per": "day", "start": start, "end": end,
+    }  # fmt: skip
+
+
+def _net(found: Mapping[str, Any] | None, start: object, end: object, count: int | None) -> dict[str, Any] | None:
+    """운용의 무위험을 넘는 수익률: 날마다의 평균이고, 비용과 무위험 수익률을 이미 뺐다."""
+    if found is None:
+        return None
+    return {
+        "mean": found.get("mean"), "error": found.get("error"),
+        "deflated": None if count is None else deflate(found.get("mean"), found.get("error"), count),
+        "unit": "return", "per": "day", "start": start, "end": end, "after_costs": True,
+        "benchmark": {"name": ALLOCATION_BENCHMARK, "already_subtracted": True},
+    }  # fmt: skip
+
+
+def _allocation_rewards(rewards: Mapping[str, Any] | None, start: object, end: object) -> dict[str, Any] | None:
+    """규칙마다의 보상과 net_return(시험 기간, 날마다의 평균, 무위험은 이미 뺌)."""
+    if not rewards:
+        return None
+    return {
+        name: {"reward": _utility(item.get("reward"), start, end, None),
+               "net_return": _net(item.get("net_return"), start, end, None)}
+        for name, item in rewards.items()
+    }  # fmt: skip
+
+
+def _allocation_validation(result: Mapping[str, Any], count: int) -> dict[str, Any] | None:
+    allocation = result.get("allocation")
+    if not allocation:
+        return None
+    start, end = allocation.get("start"), allocation.get("end")
+    return {
+        "start": start,
+        "end": end,
+        "day_count": allocation.get("day_count"),
+        "reward": _utility(allocation.get("reward"), start, end, count),
+        "net_return": _net(allocation.get("net_return"), start, end, count),
+        "allocation_count": count,
+    }
+
+
+def _experiment_fold(fold: Mapping[str, Any]) -> dict[str, Any]:
+    start, end = fold.get("validation_start"), fold.get("validation_end")
+    validation = fold.get("validation") or {}
+    return {
+        **{key: fold.get(key) for key in ("training_start", "training_end", "validation_start", "validation_end")},
+        "total_return": _money(fold.get("total_return"), start, end, after_costs=True, index=fold.get("index_return")),
+        "rank_correlation": validation.get("rank_correlation"),
+        "error_ratio": validation.get("error_ratio"),
+    }
+
+
+def _allocation_fold(fold: Mapping[str, Any]) -> dict[str, Any]:
+    test = fold.get("test") or {}
+    return {
+        **{key: fold.get(key) for key in ("number", "training", "validation", "test")},
+        "rewards": _allocation_rewards(fold.get("rewards"), test.get("start"), test.get("end")),
+    }

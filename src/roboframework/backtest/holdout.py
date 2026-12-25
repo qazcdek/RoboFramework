@@ -162,6 +162,17 @@ class HoldoutLedger:
             sorted((_read(path) for path in self._files()), key=lambda item: item.started_at)
         )
 
+    def readable_attempts(self) -> tuple[tuple[HoldoutAttempt, ...], int]:
+        """읽을 수 있는 시도를 시작한 순서로, 읽을 수 없는 파일의 수와 함께 준다. 보기만 하는 쪽이 쓴다."""
+        found = []
+        broken = 0
+        for path in self._files():
+            try:
+                found.append(_read(path))
+            except Exception:  # noqa: BLE001 - 깨진 파일 하나가 나머지를 가리지 않게 세기만 한다
+                broken += 1
+        return tuple(sorted(found, key=lambda item: item.started_at)), broken
+
     @contextmanager
     def _lock(self) -> Iterator[None]:
         # 세기와 적기 사이에 다른 프로세스가 적으면 상한을 넘을 수 있다. 프로세스가 죽으면
