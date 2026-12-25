@@ -331,7 +331,278 @@ export const KEY_NAMES = [
   "GEMINI_API_KEY",
   "TELEGRAM_BOT_TOKEN",
   "SUPABASE_PUBLISHABLE_KEY",
+  "SUPABASE_EMAIL",
+  "SUPABASE_PASSWORD",
 ] as const;
 
 // 엔진 API 2.14의 값 길이 한도.
 export const MAX_KEY_VALUE_LENGTH = 4096;
+
+// 모델 관리(M4-T4). JSON은 실험 목록(Experiments.md 5.7, `catalog list|show|current`)의 모양 그대로다.
+// 화면은 읽기만 하고 모델이나 매매 설정을 바꾸는 길은 없다. 숫자는 글이거나 수일 수 있다.
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export type ModelKind = "prediction" | "allocation";
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export type Num = number | string | null;
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export interface ReturnFigure {
+  value?: Num;
+  // 운용 시도의 수익률은 value 대신 mean과 error, deflated를 쓴다.
+  mean?: Num;
+  error?: Num;
+  deflated?: Num;
+  start?: string | null;
+  end?: string | null;
+  after_costs?: boolean | null;
+  // 운용 시도의 net_return: unit "return", per "day", benchmark는 {name: "risk_free", already_subtracted: true}.
+  unit?: string;
+  per?: string;
+  benchmark?: { name?: string | null; value?: Num; why?: string | null; already_subtracted?: boolean } | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export interface UtilityFigure {
+  // 운용 시도의 reward(효용). 수익률이 아니다. unit "utility", per "day".
+  mean?: Num;
+  error?: Num;
+  deflated?: Num;
+  unit?: string;
+  per?: string;
+  start?: string | null;
+  end?: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export interface AttemptItem {
+  number: number;
+  status: "succeeded" | "failed" | "unfinished" | "broken" | string;
+  kind?: "experiment" | "combination" | "strategy" | "allocation" | string;
+  model?: Record<string, unknown> | null;
+  created_at?: string | null;
+  finished_at?: string | null;
+  reason?: string | null;
+  proposed_by?: string | null;
+  quarter?: string | null;
+  settings_id?: string | null;
+  error?: string | null;
+  validation?: Record<string, unknown> | null;
+  holdout_seen?: boolean | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export interface AttemptList {
+  kind: ModelKind;
+  attempt_count: number;
+  broken_count: number;
+  attempts: AttemptItem[];
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export interface HoldoutInfo {
+  seen?: boolean | null;
+  evaluated?: Array<{
+    quarter?: string;
+    started_at?: string;
+    passed?: boolean;
+    start?: string | null;
+    end?: string | null;
+    after_costs?: boolean | null;
+    benchmark?: { name?: string | null; value?: Num; why?: string | null } | null;
+    metrics?: Record<string, unknown>;
+  }>;
+  incomplete_count?: number;
+  ledger_broken_count?: number;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export interface AttemptDetail extends AttemptItem {
+  experiment?: Record<string, unknown> | null;
+  parent?: string | null;
+  seconds?: Num;
+  whole?: Record<string, unknown> | null;
+  folds?: Array<Record<string, unknown>> | null;
+  references?: unknown;
+  multiple_testing?: Record<string, unknown> | null;
+  holdout?: HoldoutInfo | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export interface CurrentModels {
+  targets_day?: string | null;
+  close_day?: string | null;
+  created_at?: string | null;
+  reason?: string | null;
+  prediction?: {
+    number?: number | null;
+    experiment_id?: string | null;
+    chosen_by?: string | null;
+    ranking_quarter?: string | null;
+    why?: string | null;
+    attempt?: AttemptItem | null;
+  } | null;
+  allocation?: (Record<string, unknown> & { why?: string | null; attempt?: AttemptItem | null }) | null;
+  configured_allocation?: Num;
+  allocation_mismatch?: boolean | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export interface ModelResult<T> {
+  data: T | null;
+  // 실패의 까닭: 엔진의 `code`(not_configured, not_found 등)이거나 연결 실패의 `LoadFailureKind`.
+  failure: { code: string; message: string } | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export interface ModelSource {
+  loadCurrentModels(): Promise<ModelResult<CurrentModels>>;
+  listAttempts(kind: ModelKind): Promise<ModelResult<AttemptList>>;
+  showAttempt(kind: ModelKind, number: number): Promise<ModelResult<AttemptDetail>>;
+}
+
+export const MODEL_CHANNELS = {
+  current: "models:current",
+  list: "models:list",
+  show: "models:show",
+} as const;
+
+// 엔진 띄우기와 시작 화면(M4-T7). 앱이 돌리는 명령은 정해진 셋뿐이고 화면은 인자를 보내지 않는다.
+
+// @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
+export type EnginePhase = "external" | "starting" | "ready" | "attached" | "failed" | "exited";
+
+// @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
+export interface EngineCheck {
+  // Deploy.md 17.3의 JSON 첫 줄. 키의 값은 없다.
+  state?: string | null;
+  port?: number | null;
+  token_file?: string | null;
+  settings?: Record<string, string | null> | null;
+  container?: string | null;
+  problems?: string[];
+  warnings?: string[];
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
+export interface EngineStatus {
+  phase: EnginePhase;
+  exitCode: number | null;
+  reason: "spawn_failed" | "no_token" | "bad_output" | null;
+  startedByApp: boolean;
+  check: EngineCheck | null;
+  // 띄운 뒤 다시 부른 `engine-api check`의 마지막 결과(5분마다, 긴급 정지 뒤). 아직 없으면 null.
+  recheck: EngineRecheck | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
+export interface EngineRecheck {
+  // check의 종료 코드. null이면 돌리지 못함(reason).
+  exitCode: number | null;
+  check: EngineCheck | null;
+  at: string;
+  // not_running: 엔진이 떠 있지 않아 확인하지 않음. error: 앱 안의 예외.
+  reason: "spawn_failed" | "timeout" | "not_running" | "error" | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
+export interface SetupCheckItem {
+  id: string;
+  status: string;
+  title?: string;
+  detail?: string;
+  action?: string;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
+export interface SetupStep {
+  id: string;
+  title?: string;
+  warning?: string;
+  commands: string[];
+  needs_admin?: boolean;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
+export interface SetupFillLine {
+  name: string;
+  value?: string;
+  line: string;
+  now?: string;
+  make_dir?: boolean;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
+export interface SetupReport {
+  version?: number;
+  platform?: string;
+  ready: boolean;
+  restart?: "none" | "login" | "reboot" | string;
+  checks: SetupCheckItem[];
+  steps: SetupStep[];
+  manual_steps: SetupStep[];
+  fill?: { env_file?: string; create_file?: boolean; lines: SetupFillLine[] } | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
+export interface SetupResult {
+  report: SetupReport | null;
+  failure: { code: string; message: string } | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
+export interface LauncherSource {
+  engineStatus(): Promise<EngineStatus>;
+  startEngine(): Promise<EngineStatus>;
+  checkSetup(): Promise<SetupResult>;
+  // `engine-api check`를 다시 불러 폴더가 매매 컨테이너와 같은지 본다. 긴급 정지를 보낸 뒤 화면이 부른다.
+  recheckEngine(): Promise<EngineStatus>;
+}
+
+export const LAUNCH_CHANNELS = {
+  status: "engine:status",
+  start: "engine:start",
+  setup: "setup:check",
+  recheck: "engine:recheck",
+} as const;
+
+// 자동 투자 켜기·끄기(M4-T6). 계약은 EngineApi.md 2.19(리드가 정함)이다. 긴급 정지와는 다른 것이다.
+
+// @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
+export interface AutoTradingResponse {
+  enabled: boolean;
+  changed_at: string | null;
+  // "app" | "telegram" | "command" | null. 모르는 값도 그대로 둔다.
+  changed_by: string | null;
+  reason: string | null;
+  // 파일이 망가졌으면 그 까닭(그때 enabled는 거짓).
+  problem: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
+export interface AutoTradingResult {
+  state: AutoTradingResponse | null;
+  failure: { code: string; message: string } | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
+export interface AutoTradingChange {
+  // changed: 엔진이 바뀐 상태를 줌. refused: 바뀌지 않은 것이 확실함. unknown: 보낸 뒤 답을 받지 못해 모름.
+  outcome: "changed" | "refused" | "unknown";
+  state: AutoTradingResponse | null;
+  code: string | null;
+  message: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
+export interface AutoTradingSource {
+  loadAutoTrading(): Promise<AutoTradingResult>;
+  setAutoTrading(enabled: boolean, reason: string): Promise<AutoTradingChange>;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
+export const AUTO_TRADING_CHANNELS = {
+  load: "auto-trading:load",
+  set: "auto-trading:set",
+} as const;

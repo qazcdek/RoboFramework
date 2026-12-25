@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 
-import type { DashboardSource, StopResult } from "../main/contract";
+import type { AutoTradingResult, DashboardSource, EngineStatus, StopResult } from "../main/contract";
 import AuthPanel from "./AuthPanel.vue";
-import { pickAuth, pickBridge, pickKeys } from "./bridge";
+import AutoTradingPanel from "./AutoTradingPanel.vue";
+import { autoTradingLabel } from "./autoTrading";
+import { pickAuth, pickAutoTrading, pickBridge, pickKeys, pickLauncher, pickModels } from "./bridge";
+import EngineBanner from "./EngineBanner.vue";
+import SetupPanel from "./SetupPanel.vue";
+import { STOP_CHECKING, stopReachLine } from "./setup";
 import KeysPanel from "./KeysPanel.vue";
+import ModelsPanel from "./ModelsPanel.vue";
 import {
   applyResult,
   cashWeight,
@@ -38,22 +44,117 @@ const bridge = props.bridge === undefined ? pickBridge(window) : props.bridge;
 const auth = pickAuth(bridge);
 // 키 관리(Desktop.md 4.7, 5.5).
 const keys = pickKeys(bridge);
-// 메뉴(5.6): 계좌, 회원 계정, 키. 계좌 띠와 긴급 정지는 어느 화면에서나 위에 있다.
-type Page = "account" | "auth" | "keys";
+// 모델 관리(Desktop.md 4.8, 5.7).
+const models = pickModels(bridge);
+// 엔진 띄우기와 시작 화면(Desktop.md 4.9, 5.8).
+const launcher = pickLauncher(bridge);
+// 자동 투자 켜기·끄기(Desktop.md 4.10, 5.9). 계좌 자료를 새로 읽을 때마다 함께 다시 읽는다.
+const autoTrading = pickAutoTrading(bridge);
+const autoResult = ref<AutoTradingResult | null>(null);
+const autoRefresh = ref(0);
+// 메뉴(5.6): 계좌, 회원 계정, 키, 모델. 계좌 띠와 긴급 정지는 어느 화면에서나 위에 있다.
+type Page = "account" | "auth" | "keys" | "models" | "setup";
 const pages: Array<{ id: Page; label: string }> = [
   { id: "account", label: "계좌" },
   ...(auth !== null ? [{ id: "auth" as const, label: "회원 계정" }] : []),
   ...(keys !== null ? [{ id: "keys" as const, label: "키" }] : []),
+  ...(models !== null ? [{ id: "models" as const, label: "모델" }] : []),
+  ...(launcher !== null ? [{ id: "setup" as const, label: "시작" }] : []),
 ];
-// 주소의 `#auth`·`#keys`로 처음 화면을 고를 수 있다(그림 남기기용). 없거나 쓸 수 없는 화면이면 계좌다.
+// 주소의 `#auth`·`#keys`·`#models`로 처음 화면을 고를 수 있다(그림 남기기용). 없거나 쓸 수 없는 화면이면 계좌다.
 const hashPage = typeof window === "undefined" ? "" : window.location.hash.slice(1);
 const page = ref<Page>(pages.some((item) => item.id === hashPage) ? (hashPage as Page) : "account");
+// 키 화면은 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다(요청 중의 결과와 돌릴 명령을 남기려고).
+const keysOpened = ref(page.value === "keys");
+watch(page, (next) => {
+  if (next === "keys") {
+    keysOpened.value = true;
+  }
+});
 const state = ref(initialState());
 const confirming = ref(false);
 const reason = ref("");
 const stopping = ref(false);
 const stopResult = ref<StopResult | null>(null);
 let timer: ReturnType<typeof setInterval> | undefined;
+const engine = ref<EngineStatus | null>(null);
+const engineBusy = ref(false);
+// 긴급 정지 뒤 다시 확인한 결과의 글. 폴더가 다르면 정지가 매매에 닿지 않았을 수 있다.
+const stopReach = ref<{ tone: "ok" | "danger" | "checking"; text: string } | null>(null);
+let engineTimer: ReturnType<typeof setTimeout> | undefined;
+let engineSeq = 0;
+let movedToSetup = false;
+let unmounted = false;
+
+function showEngine(next: EngineStatus): void {
+  engine.value = next;
+  // 엔진을 띄우지 못했으면 한 번만 시작 화면으로 옮긴다.
+  if (!movedToSetup && (next.phase === "failed" || next.phase === "exited")) {
+    movedToSetup = true;
+    page.value = "setup";
+  }
+}
+
+async function loadEngine(): Promise<void> {
+  if (launcher === null) {
+    return;
+  }
+  const seq = ++engineSeq;
+  let next: EngineStatus;
+  try {
+    next = await launcher.engineStatus();
+  } catch {
+    return;
+  }
+  if (seq === engineSeq) {
+    showEngine(next);
+  }
+  scheduleEngine();
+}
+
+function scheduleEngine(): void {
+  if (engineTimer !== undefined) {
+    clearTimeout(engineTimer);
+  }
+  if (unmounted || props.refreshMs <= 0) {
+    return;
+  }
+  // 띄우는 중이면 1초마다, 그 밖이면 계좌와 같은 간격으로 읽는다.
+  engineTimer = setTimeout(() => void loadEngine(), engine.value?.phase === "starting" ? 1000 : props.refreshMs);
+}
+
+async function restartEngine(): Promise<void> {
+  if (launcher === null || engineBusy.value) {
+    return;
+  }
+  engineBusy.value = true;
+  try {
+    ++engineSeq;
+    engine.value = await launcher.startEngine();
+  } catch {
+    // 상태를 다시 읽어 보인다.
+  } finally {
+    engineBusy.value = false;
+  }
+  await loadEngine();
+  await load();
+}
+
+async function recheckAfterStop(): Promise<void> {
+  // 정지를 먼저 보낸 뒤 폴더가 매매 컨테이너와 같은지 다시 본다.
+  if (launcher === null) {
+    return;
+  }
+  stopReach.value = { tone: "checking", text: STOP_CHECKING };
+  try {
+    ++engineSeq;
+    const next = await launcher.recheckEngine();
+    engine.value = next;
+    stopReach.value = stopReachLine(next.recheck);
+  } catch {
+    stopReach.value = stopReachLine({ exitCode: null, check: null, at: "", reason: "error" });
+  }
+}
 
 const data = computed(() => state.value.data);
 const account = computed(() => data.value?.account ?? null);
@@ -97,6 +198,7 @@ async function load(): Promise<void> {
     return;
   }
   const seq = ++loadSeq;
+  autoRefresh.value += 1;
   let result;
   try {
     result = await bridge.loadDashboard();
@@ -132,6 +234,7 @@ async function confirmStop(): Promise<void> {
     return;
   }
   stopping.value = true;
+  stopReach.value = null;
   try {
     stopResult.value = await bridge.stopTrading(reason.value);
   } catch {
@@ -146,7 +249,7 @@ async function confirmStop(): Promise<void> {
     stopping.value = false;
     confirming.value = false;
   }
-  await load();
+  await Promise.all([load(), recheckAfterStop()]);
 }
 
 function cancelStop(): void {
@@ -156,14 +259,19 @@ function cancelStop(): void {
 
 onMounted(() => {
   void load();
+  void loadEngine();
   if (bridge !== null && props.refreshMs > 0) {
     timer = setInterval(() => void load(), props.refreshMs);
   }
 });
 
 onUnmounted(() => {
+  unmounted = true;
   if (timer !== undefined) {
     clearInterval(timer);
+  }
+  if (engineTimer !== undefined) {
+    clearTimeout(engineTimer);
   }
 });
 </script>
@@ -187,7 +295,7 @@ onUnmounted(() => {
           </template>
         </div>
       </header>
-      <section v-if="bridge !== null && (confirming || stopResult)" class="stop" data-test="stop">
+      <section v-if="bridge !== null && (confirming || stopResult || stopReach)" class="stop" data-test="stop">
         <div v-if="confirming" class="confirm" data-test="stop-confirm">
           <p><strong>정말 정지할까요?</strong> 정지하면 엔진이 새 주문을 내지 않는다. 이미 낸 주문은 증권사 앱에서 확인한다.</p>
           <input v-model="reason" maxlength="200" placeholder="까닭(선택)" data-test="stop-reason" />
@@ -197,7 +305,16 @@ onUnmounted(() => {
         <p v-if="stopResult" class="stop-result" :class="{ 'stop-result--fail': stopResult.outcome !== 'stopped' }" data-test="stop-result">
           {{ stopOutcomeLine(stopResult) }}
         </p>
+        <p v-if="stopReach" class="stop-reach" :class="`stop-reach--${stopReach.tone}`" data-test="stop-reach">{{ stopReach.text }}</p>
       </section>
+      <EngineBanner
+        v-if="engine !== null && page !== 'setup'"
+        :status="engine"
+        :busy="engineBusy"
+        :show-setup-link="true"
+        @restart="restartEngine"
+        @open-setup="page = 'setup'"
+      />
       <nav v-if="pages.length > 1" class="menu" data-test="menu">
         <button
           v-for="item in pages"
@@ -223,6 +340,8 @@ onUnmounted(() => {
       <span v-if="state.data"> · 마지막 자료: {{ formatKst(state.dataFetchedAt) }}</span>
       <span v-else> · 아직 받은 자료가 없다.</span>
     </p>
+
+    <SetupPanel v-if="launcher !== null && page === 'setup'" :launcher="launcher" :status="engine" :busy="engineBusy" @restart="restartEngine" />
 
     <template v-if="page === 'account'">
     <p v-if="bridge !== null && state.loading" class="notice" data-test="loading">자료를 읽는 중</p>
@@ -265,9 +384,18 @@ onUnmounted(() => {
             <p v-if="safety.usageLine" class="small" data-test="usage">{{ safety.usageLine }}</p>
           </template>
           <p v-else class="muted">{{ statusNote(data.safety.status, data.safety.problem) }}</p>
+          <p v-if="autoTrading !== null" class="small" data-test="safety-auto">{{ autoTradingLabel(autoResult) }}</p>
           <p class="small">{{ formatKst(data.safety.as_of) }}</p>
         </article>
       </section>
+
+      <AutoTradingPanel
+        v-if="autoTrading !== null"
+        :source="autoTrading"
+        :halted="data.safety.status === 'ok' ? data.safety.halted : null"
+        :refresh-key="autoRefresh"
+        @state="autoResult = $event"
+      />
 
       <section class="panel" data-test="chart">
         <h2>총액 그래프 <span class="small">{{ formatKst(data.history.as_of) }}</span></h2>
@@ -369,7 +497,8 @@ onUnmounted(() => {
     </template>
 
     <AuthPanel v-if="auth !== null && page === 'auth'" :auth="auth" />
-    <KeysPanel v-if="keys !== null && page === 'keys'" :keys="keys" />
+    <ModelsPanel v-if="models !== null && page === 'models'" :models="models" />
+    <KeysPanel v-if="keys !== null && keysOpened" v-show="page === 'keys'" :keys="keys" :active="page === 'keys'" />
   </div>
 </template>
 
@@ -492,6 +621,24 @@ body {
 .stop-result--fail {
   color: #c62828;
   font-weight: 700;
+}
+.stop-reach--ok,
+.stop-reach--checking {
+  border-color: #9aa5b8 !important;
+  background: #f4f6fa !important;
+  color: #333 !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+}
+.stop-reach {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 3px solid #b71c1c;
+  border-radius: 6px;
+  background: #fdecea;
+  color: #b71c1c;
+  font-size: 17px;
+  font-weight: 800;
 }
 .card--unknown {
   background: #fff8e1;

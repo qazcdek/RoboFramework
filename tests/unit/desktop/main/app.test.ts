@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { captureWindow, createMainWindow, parseLaunchOptions, startApp } from "../../../../src/desktop/main/app";
 import type { BrowserWindow } from "electron";
-import { AUTH_CHANNELS, CHANNELS, KEY_CHANNELS } from "../../../../src/desktop/main/contract";
+import { AUTH_CHANNELS, CHANNELS, KEY_CHANNELS, LAUNCH_CHANNELS, MODEL_CHANNELS } from "../../../../src/desktop/main/contract";
 import { createSampleSource } from "../../../../src/desktop/main/sample";
 
 const electron = vi.hoisted(() => {
@@ -179,6 +179,25 @@ describe("preload와 IPC, 그림 남기기", () => {
     startApp("/app/renderer/index.html", { source, keys: source });
     await flushPromises();
     expect([...electron.ipcHandlers.keys()].sort()).toEqual([CHANNELS.load, CHANNELS.stop, ...Object.values(KEY_CHANNELS)].sort());
+  });
+
+  it("엔진 띄우기를 주면 채널을 등록하고 엔진을 띄우며 끝날 때 끈다", async () => {
+    const source = createSampleSource();
+    const launcher = { ...source, startEngine: vi.fn(source.startEngine), stop: vi.fn() };
+    startApp("/app/renderer/index.html", { source, launcher });
+    await flushPromises();
+    expect([...electron.ipcHandlers.keys()].sort()).toEqual([CHANNELS.load, CHANNELS.stop, ...Object.values(LAUNCH_CHANNELS)].sort());
+    expect(launcher.startEngine).toHaveBeenCalledOnce();
+    expect(launcher.stop).not.toHaveBeenCalled();
+    electron.handlers.get("will-quit")?.();
+    expect(launcher.stop).toHaveBeenCalledOnce();
+  });
+
+  it("모델 관리를 주면 그 채널 셋도 등록한다", async () => {
+    const source = createSampleSource();
+    startApp("/app/renderer/index.html", { source, models: source });
+    await flushPromises();
+    expect([...electron.ipcHandlers.keys()].sort()).toEqual([CHANNELS.load, CHANNELS.stop, ...Object.values(MODEL_CHANNELS)].sort());
   });
 
   it("회원 계정을 주면 그 채널 넷도 등록한다", async () => {

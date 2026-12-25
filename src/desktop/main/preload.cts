@@ -1,4 +1,4 @@
-// 화면에 계좌 화면의 함수 둘, 회원 계정의 함수 넷, 키 관리의 함수 셋만 내놓는 preload다. 샌드박스 preload라 CommonJS이고 다른 파일을 가져오지 않는다.
+// 화면에 계좌 화면의 함수 둘, 회원 계정의 함수 넷, 키 관리의 함수 셋, 모델 관리의 함수 셋, 시작 화면의 함수 넷, 자동 투자의 함수 둘만 내놓는 preload다. 샌드박스 preload라 CommonJS이고 다른 파일을 가져오지 않는다.
 // 채널 이름은 contract.ts의 CHANNELS와 같아야 한다(테스트가 본다). 토큰은 여기 오지 않는다.
 // @doc: knowledge/semantic/design/Desktop.md#45-ipc와-그림-남기기
 
@@ -14,4 +14,14 @@ electron.contextBridge.exposeInMainWorld("roboframework", {
   loadKeys: () => electron.ipcRenderer.invoke("keys:list"),
   setKey: (name: string, value: string) => electron.ipcRenderer.invoke("keys:set", name, value),
   deleteKey: (name: string) => electron.ipcRenderer.invoke("keys:delete", name),
+  loadCurrentModels: () => electron.ipcRenderer.invoke("models:current"),
+  listAttempts: (kind: string) => electron.ipcRenderer.invoke("models:list", kind),
+  showAttempt: (kind: string, number: number) => electron.ipcRenderer.invoke("models:show", kind, number),
+  // 시작 화면의 함수는 인자를 받지 않는다. 앱이 돌리는 명령을 화면이 바꾸지 못하게 하기 위해서다.
+  engineStatus: () => electron.ipcRenderer.invoke("engine:status"),
+  startEngine: () => electron.ipcRenderer.invoke("engine:start"),
+  recheckEngine: () => electron.ipcRenderer.invoke("engine:recheck"),
+  checkSetup: () => electron.ipcRenderer.invoke("setup:check"),
+  loadAutoTrading: () => electron.ipcRenderer.invoke("auto-trading:load"),
+  setAutoTrading: (enabled: boolean, reason: string) => electron.ipcRenderer.invoke("auto-trading:set", enabled, reason),
 });

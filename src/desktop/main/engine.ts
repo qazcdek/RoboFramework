@@ -4,6 +4,10 @@
 import { readFile as readFileAsync } from "node:fs/promises";
 
 import type {
+  AutoTradingChange,
+  AutoTradingResponse,
+  AutoTradingResult,
+  AutoTradingSource,
   AuthResult,
   AuthSessionResponse,
   AuthSessionResult,
@@ -15,6 +19,12 @@ import type {
   KeysResponse,
   KeysResult,
   KeySource,
+  ModelKind,
+  ModelResult,
+  ModelSource,
+  AttemptDetail,
+  AttemptList,
+  CurrentModels,
   DashboardSource,
   LoadFailure,
   LoadFailureKind,
@@ -58,6 +68,10 @@ export interface EngineDeps {
   timeoutMs: number;
   // 회원 계정 요청의 제한 시간. 엔진이 Supabase를 거치므로 읽기보다 길다.
   authTimeoutMs: number;
+  // 모델 관리 읽기의 제한 시간.
+  modelTimeoutMs: number;
+  // 앱이 띄운 엔진의 토큰 파일(4.9). 주면 환경 변수 대신 부를 때마다 이것을 쓴다. null이면 아직 붙을 곳이 없다.
+  tokenFile: () => string | null;
 }
 
 class Failure extends Error {
@@ -96,18 +110,32 @@ function stopFailure(outcome: "not_stopped" | "maybe", detail: string | null): S
 export function createEngineSource(
   env: Record<string, string | undefined>,
   deps: Partial<EngineDeps> = {},
-): DashboardSource & AuthSource & KeySource {
+): DashboardSource & AuthSource & KeySource & ModelSource & AutoTradingSource {
   const fetchImpl = deps.fetch ?? fetch;
   const readFile = deps.readFile ?? ((path: string) => readFileAsync(path, "utf8"));
   const now = deps.now ?? (() => new Date());
   const timeoutMs = deps.timeoutMs ?? 5000;
   // 엔진은 로그인 때 Supabase를 최대 30초 기다린다. 그보다 길게 기다려 엔진의 답(supabase_unreachable)을 받는다.
   const authTimeoutMs = deps.authTimeoutMs ?? 40000;
-  const tokenFile = env.ROBOFRAMEWORK_ENGINE_TOKEN_FILE?.trim() || null;
+  // 시도 기록이 많으면 읽는 데 오래 걸릴 수 있다. 엔진은 이 읽기를 따로 돌린다(계좌·긴급 정지를 막지 않음).
+  // 엔진이 60초에 models_timeout으로 답하므로 그보다 길게 기다린다(EngineApi.md 2.18).
+  const modelTimeoutMs = deps.modelTimeoutMs ?? 75000;
+  const fixedTokenFile = env.ROBOFRAMEWORK_ENGINE_TOKEN_FILE?.trim() || null;
   const base = parseBase(env.ROBOFRAMEWORK_ENGINE_URL?.trim() || DEFAULT_URL);
 
   async function token(): Promise<string> {
-    if (tokenFile === null || base === null) {
+    if (base === null) {
+      throw new Failure("not_configured", MESSAGES.not_configured, false);
+    }
+    let tokenFile = fixedTokenFile;
+    if (deps.tokenFile !== undefined) {
+      tokenFile = deps.tokenFile();
+      if (tokenFile === null) {
+        // 앱이 엔진을 띄우는 중이거나 띄우지 못했다. 시작 화면이 까닭을 보인다.
+        throw new Failure("unreachable", "엔진 API가 떠 있지 않다. 시작 화면을 본다.", false);
+      }
+    }
+    if (tokenFile === null) {
       throw new Failure("not_configured", MESSAGES.not_configured, false);
     }
     let text: string;
@@ -244,7 +272,39 @@ export function createEngineSource(
     return keyFailure(name, typeof error?.code === "string" ? error.code : `http_${status}`);
   }
 
+  // 모델 관리의 읽기. 200이면 실험 목록의 JSON 그대로, 아니면 엔진의 code나 연결 실패의 종류.
+  async function modelCall<T>(path: string): Promise<ModelResult<T>> {
+    let status: number;
+    let body: unknown;
+    try {
+      ({ status, body } = await call(path, {}, modelTimeoutMs));
+    } catch (error) {
+      const failure = toFailure(error);
+      return { data: null, failure: { code: failure.kind, message: failure.message } };
+    }
+    if (status === 200 && isRecord(body)) {
+      return { data: body as unknown as T, failure: null };
+    }
+    const error = isRecord(body) && isRecord(body.error) ? body.error : null;
+    const code = typeof error?.code === "string" ? error.code : `http_${status}`;
+    // 엔진의 오류 글(3.2)에는 키·토큰이 없다.
+    const message = typeof error?.message === "string" ? error.message.slice(0, 300) : `HTTP ${status}`;
+    return { data: null, failure: { code, message } };
+  }
+
   return {
+    loadCurrentModels(): Promise<ModelResult<CurrentModels>> {
+      return modelCall<CurrentModels>("/v1/models/current");
+    },
+
+    listAttempts(kind: ModelKind): Promise<ModelResult<AttemptList>> {
+      return modelCall<AttemptList>(`/v1/models/attempts?kind=${encodeURIComponent(kind)}`);
+    },
+
+    showAttempt(kind: ModelKind, number: number): Promise<ModelResult<AttemptDetail>> {
+      return modelCall<AttemptDetail>(`/v1/models/attempts/${encodeURIComponent(kind)}/${number}`);
+    },
+
     async loadKeys(): Promise<KeysResult> {
       try {
         const { status, body } = await call("/v1/keys");
@@ -299,6 +359,52 @@ export function createEngineSource(
       } catch (error) {
         return { source: "engine", fetchedAt, data: null, failure: toFailure(error) };
       }
+    },
+
+    async loadAutoTrading(): Promise<AutoTradingResult> {
+      let status: number;
+      let body: unknown;
+      try {
+        ({ status, body } = await call("/v1/auto-trading"));
+      } catch (error) {
+        const failure = toFailure(error);
+        return { state: null, failure: { code: failure.kind, message: failure.message } };
+      }
+      if (status === 200) {
+        const state = autoTradingState(body);
+        return state === null
+          ? { state: null, failure: { code: "bad_response", message: MESSAGES.bad_response } }
+          : { state, failure: null };
+      }
+      const { code, message } = engineError(body, status);
+      return { state: null, failure: { code, message } };
+    },
+
+    async setAutoTrading(enabled: boolean, reason: string): Promise<AutoTradingChange> {
+      const trimmed = reason.trim();
+      let status: number;
+      let body: unknown;
+      try {
+        ({ status, body } = await call("/v1/auto-trading", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(trimmed === "" ? { enabled } : { enabled, reason: trimmed }),
+        }));
+      } catch (error) {
+        const failure = toFailure(error);
+        // 보내기 전에 실패했거나 토큰을 거절당했으면 바뀌지 않은 것이 확실하다. 보낸 뒤의 실패는 모른다.
+        const certain = error instanceof Failure && (!error.sent || error.kind === "unauthorized");
+        return { outcome: certain ? "refused" : "unknown", state: null, code: failure.kind, message: failure.message };
+      }
+      if (status === 200) {
+        const state = autoTradingState(body);
+        return state === null
+          ? { outcome: "unknown", state: null, code: "bad_response", message: MESSAGES.bad_response }
+          : { outcome: "changed", state, code: null, message: null };
+      }
+      const { code, message } = engineError(body, status);
+      // 엔진이 3.2 모양의 오류로 답하면 바꾸지 않았다. 모양이 아닌 HTTP 오류는 무엇을 했는지 모른다.
+      return { outcome: code.startsWith("http_") ? "unknown" : "refused", state: null, code, message };
     },
 
     async stopTrading(reason: string): Promise<StopResult> {
@@ -407,6 +513,33 @@ function parseBase(text: string): URL | null {
     return null;
   }
   return url;
+}
+
+function engineError(body: unknown, status: number): { code: string; message: string } {
+  const error = isRecord(body) && isRecord(body.error) ? body.error : null;
+  const code = typeof error?.code === "string" ? error.code : `http_${status}`;
+  // 엔진의 오류 글(3.2)에는 키·토큰이 없다.
+  const message = typeof error?.message === "string" ? error.message.slice(0, 300) : `HTTP ${status}`;
+  return { code, message };
+}
+
+function textOrNull(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
+export function autoTradingState(body: unknown): AutoTradingResponse | null {
+  // enabled가 참·거짓이 아니면 읽을 수 없는 답이다. 나머지 칸은 글이 아니면 null로 둔다.
+  if (!isRecord(body) || typeof body.enabled !== "boolean") {
+    return null;
+  }
+  return {
+    enabled: body.enabled,
+    changed_at: textOrNull(body.changed_at),
+    changed_by: textOrNull(body.changed_by),
+    reason: textOrNull(body.reason),
+    problem: textOrNull(body.problem),
+  };
 }
 
 function toFailure(error: unknown): LoadFailure {

@@ -5,7 +5,7 @@ import type { KeyChangeResult, KeyReach, KeyRow, KeysResult } from "../main/cont
 import { formatKst } from "./dashboard";
 
 const KEY_MESSAGES: Record<string, string> = {
-  bad_value: "값의 모양이 틀렸다. 앞뒤 빈칸과 줄바꿈 없이 넣는다. 모의 계좌번호는 50123456-01 모양이다.",
+  bad_value: "값의 모양이 틀렸다. 앞뒤 빈칸과 줄바꿈 없이 넣는다. 모의 계좌번호는 50123456-01 모양이고, 회원 이메일은 이메일 모양이다.",
   unknown_key: "엔진이 모르는 키 이름이다.",
   trading_running: "매매 회차가 도는 중이라 모의 키를 바꾸거나 지우지 않았다. 회차가 끝난 뒤 다시 한다.",
   account_in_use:
@@ -133,6 +133,10 @@ export function changeImpact(row: KeyRow, action: "set" | "delete"): string | nu
     return null;
   }
   const parts: string[] = [];
+  const note = keyInputNote(row);
+  if (action === "set" && note !== null) {
+    parts.push(note);
+  }
   if (action === "delete") {
     parts.push(`${row.name}를 보관소에서 지운다. 되돌릴 수 없고, 다시 쓰려면 값을 새로 넣어야 한다.`);
   } else {
@@ -151,6 +155,15 @@ export function changeImpact(row: KeyRow, action: "set" | "delete"): string | nu
     );
   }
   return parts.join(" ");
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#55-키-관리-화면
+export function keyInputNote(row: KeyRow): string | null {
+  // 모의투자 앱 키·시크릿 칸에 실전 키를 넣는 실수를 막는 글. 그 밖의 키는 null.
+  if (row.mode === "paper" && row.name !== "KIS_PAPER_ACCOUNT_NO") {
+    return "모의투자 앱 키만 넣는다. 실전 키를 넣으면 다음 회차가 증권사 오류로 멈춘다.";
+  }
+  return null;
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#55-키-관리-화면

@@ -7,9 +7,17 @@ import { resolve } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { AUTH_CHANNELS, CHANNELS, KEY_CHANNELS } from "../../../../src/desktop/main/contract";
+import { AUTO_TRADING_CHANNELS, AUTH_CHANNELS, CHANNELS, KEY_CHANNELS, KEY_NAMES, LAUNCH_CHANNELS, MODEL_CHANNELS } from "../../../../src/desktop/main/contract";
 import type { AuthSource, DashboardSource, KeySource } from "../../../../src/desktop/main/contract";
-import { isAppPage, registerAuthHandlers, registerDashboardHandlers, registerKeyHandlers } from "../../../../src/desktop/main/ipc";
+import {
+  isAppPage,
+  registerAuthHandlers,
+  registerAutoTradingHandlers,
+  registerDashboardHandlers,
+  registerKeyHandlers,
+  registerLaunchHandlers,
+  registerModelHandlers,
+} from "../../../../src/desktop/main/ipc";
 import { createSampleSource } from "../../../../src/desktop/main/sample";
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
@@ -91,7 +99,7 @@ describe("registerDashboardHandlers", () => {
 describe("preload", () => {
   const source = readFileSync(resolve(process.cwd(), "src/desktop/main/preload.cts"), "utf8");
 
-  it("계좌 화면의 두 함수와 회원 계정의 네 함수만 같은 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
+  it("계좌 화면의 두 함수, 회원 계정의 네 함수, 키의 세 함수, 모델의 세 함수, 시작 화면의 네 함수, 자동 투자의 두 함수만 같은 채널 이름으로 내놓고 토큰을 다루지 않는다", () => {
     expect(source).toContain('exposeInMainWorld("roboframework"');
     expect(source).toContain(`invoke("${CHANNELS.load}")`);
     expect(source).toContain(`invoke("${CHANNELS.stop}", reason)`);
@@ -102,7 +110,16 @@ describe("preload", () => {
     expect(source).toContain(`invoke("${KEY_CHANNELS.list}")`);
     expect(source).toContain(`invoke("${KEY_CHANNELS.set}", name, value)`);
     expect(source).toContain(`invoke("${KEY_CHANNELS.delete}", name)`);
-    expect(source.match(/invoke\(/g)).toHaveLength(9);
+    expect(source).toContain(`invoke("${MODEL_CHANNELS.current}")`);
+    expect(source).toContain(`invoke("${MODEL_CHANNELS.list}", kind)`);
+    expect(source).toContain(`invoke("${MODEL_CHANNELS.show}", kind, number)`);
+    for (const channel of Object.values(LAUNCH_CHANNELS)) {
+      // 시작 화면의 채널은 인자를 넘기지 않는다.
+      expect(source).toContain(`invoke("${channel}")`);
+    }
+    expect(source).toContain(`invoke("${AUTO_TRADING_CHANNELS.load}")`);
+    expect(source).toContain(`invoke("${AUTO_TRADING_CHANNELS.set}", enabled, reason)`);
+    expect(source.match(/invoke\(/g)).toHaveLength(18);
     // 비밀번호를 콘솔이나 저장소에 두지 않는다.
     expect(source).not.toMatch(/console|localStorage|sessionStorage/);
     const code = source.split("\n").filter((line) => !line.trim().startsWith("//")).join("\n");
@@ -243,6 +260,20 @@ describe("registerKeyHandlers", () => {
     expect(keys.setKey).not.toHaveBeenCalled();
   });
 
+  it("받는 키 이름은 엔진의 이름 표(api/keys.py의 KEYS)와 같다", async () => {
+    const source = readFileSync(resolve(process.cwd(), "src/roboframework/api/keys.py"), "utf-8");
+    const table = source.slice(source.indexOf("KEYS: dict[str, KeySpec] = {"), source.indexOf("\n}\n", source.indexOf("KEYS: dict[str, KeySpec] = {")));
+    const engine = [...table.matchAll(/^ {4}"([A-Z0-9_]+)": KeySpec\(/gm)].map((match) => match[1]);
+    expect(engine.length).toBeGreaterThan(0);
+    expect([...KEY_NAMES]).toEqual(engine);
+    const keys = fakeKeys();
+    const handlers = registerKeys(keys as never);
+    for (const name of ["SUPABASE_EMAIL", "SUPABASE_PASSWORD"]) {
+      await handlers.get(KEY_CHANNELS.set)?.(APP, name, "member@example.com");
+    }
+    expect(keys.setKey).toHaveBeenCalledTimes(2);
+  });
+
   it("모르는 이름과 틀린 값은 엔진을 부르지 않는다", async () => {
     const keys = fakeKeys();
     const handlers = registerKeys(keys as never);
@@ -265,5 +296,127 @@ describe("registerKeyHandlers", () => {
     expect(result).toMatchObject({ ok: false, code: "bad_response" });
     expect(JSON.stringify(result)).not.toContain(VALUE);
     expect(await handlers.get(KEY_CHANNELS.list)?.(APP)).toMatchObject({ keys: null, failure: { kind: "bad_response" } });
+  });
+});
+
+describe("registerModelHandlers", () => {
+  function registerModels(source: unknown): Map<string, Handler> {
+    const handlers = new Map<string, Handler>();
+    registerModelHandlers({ handle: (channel: string, handler: Handler) => handlers.set(channel, handler) } as never, source as never, APP_URL);
+    return handlers;
+  }
+
+  it("세 채널을 등록하고 앱 화면의 읽기만 넘긴다", async () => {
+    const handlers = registerModels(createSampleSource());
+    expect([...handlers.keys()].sort()).toEqual(Object.values(MODEL_CHANNELS).sort());
+    const list = (await handlers.get(MODEL_CHANNELS.list)?.(APP, "prediction")) as { data: { kind: string } };
+    expect(list.data.kind).toBe("prediction");
+    const detail = (await handlers.get(MODEL_CHANNELS.show)?.(APP, "allocation", 3)) as { data: { number: number } };
+    expect(detail.data.number).toBe(3);
+    await expect(handlers.get(MODEL_CHANNELS.current)?.(OTHER)).rejects.toThrow("refused");
+  });
+
+  it("틀린 종류나 번호는 보내지 않고 예외는 bad_response로 바꾼다", async () => {
+    const source = {
+      loadCurrentModels: vi.fn(async () => {
+        throw new Error("boom");
+      }),
+      listAttempts: vi.fn(),
+      showAttempt: vi.fn(),
+    };
+    const handlers = registerModels(source);
+    for (const args of [["live"], [{}]]) {
+      expect(await handlers.get(MODEL_CHANNELS.list)?.(APP, ...args)).toMatchObject({ failure: { code: "bad_request" } });
+    }
+    for (const args of [["prediction", 0], ["prediction", 1.5], ["prediction", "3"], ["x", 3]]) {
+      expect(await handlers.get(MODEL_CHANNELS.show)?.(APP, ...args)).toMatchObject({ failure: { code: "bad_request" } });
+    }
+    expect(source.listAttempts).not.toHaveBeenCalled();
+    expect(source.showAttempt).not.toHaveBeenCalled();
+    expect(await handlers.get(MODEL_CHANNELS.current)?.(APP)).toMatchObject({ data: null, failure: { code: "bad_response" } });
+  });
+});
+
+describe("registerLaunchHandlers", () => {
+  function registerLaunch(source: unknown): Map<string, Handler> {
+    const handlers = new Map<string, Handler>();
+    registerLaunchHandlers({ handle: (channel: string, handler: Handler) => handlers.set(channel, handler) } as never, source as never, APP_URL);
+    return handlers;
+  }
+
+  it("네 채널을 등록하고 화면이 보낸 인자는 넘기지 않는다", async () => {
+    const source = createSampleSource();
+    const spies = {
+      engineStatus: vi.fn(source.engineStatus),
+      startEngine: vi.fn(source.startEngine),
+      recheckEngine: vi.fn(source.recheckEngine),
+      checkSetup: vi.fn(source.checkSetup),
+    };
+    const handlers = registerLaunch(spies);
+    expect([...handlers.keys()].sort()).toEqual(Object.values(LAUNCH_CHANNELS).sort());
+    const evil = ["rm -rf /", { command: "sh", args: ["-c", "x"] }];
+    await handlers.get(LAUNCH_CHANNELS.start)?.(APP, ...evil);
+    await handlers.get(LAUNCH_CHANNELS.setup)?.(APP, ...evil);
+    await handlers.get(LAUNCH_CHANNELS.recheck)?.(APP, ...evil);
+    await handlers.get(LAUNCH_CHANNELS.status)?.(APP, ...evil);
+    for (const spy of Object.values(spies)) {
+      expect(spy).toHaveBeenCalledExactlyOnceWith();
+    }
+    await expect(handlers.get(LAUNCH_CHANNELS.start)?.(OTHER)).rejects.toThrow("refused");
+    expect(spies.startEngine).toHaveBeenCalledOnce();
+  });
+
+  it("예외는 failed와 bad_response로 바꾼다", async () => {
+    const boom = async () => {
+      throw new Error("boom");
+    };
+    const handlers = registerLaunch({ engineStatus: boom, startEngine: boom, recheckEngine: boom, checkSetup: boom });
+    expect(await handlers.get(LAUNCH_CHANNELS.status)?.(APP)).toMatchObject({ phase: "failed" });
+    expect(await handlers.get(LAUNCH_CHANNELS.recheck)?.(APP)).toMatchObject({ phase: "failed" });
+    expect(await handlers.get(LAUNCH_CHANNELS.setup)?.(APP)).toMatchObject({ report: null, failure: { code: "bad_response" } });
+  });
+});
+
+describe("registerAutoTradingHandlers", () => {
+  function registerAuto(source: unknown): Map<string, Handler> {
+    const handlers = new Map<string, Handler>();
+    registerAutoTradingHandlers({ handle: (channel: string, handler: Handler) => handlers.set(channel, handler) } as never, source as never, APP_URL);
+    return handlers;
+  }
+  const ON = { enabled: true, changed_at: null, changed_by: null, reason: null, problem: null };
+
+  it("두 채널을 등록하고 앱의 화면이 아니면 거절한다", async () => {
+    const source = { loadAutoTrading: vi.fn(async () => ({ state: ON, failure: null })), setAutoTrading: vi.fn() };
+    const handlers = registerAuto(source);
+    expect([...handlers.keys()].sort()).toEqual(Object.values(AUTO_TRADING_CHANNELS).sort());
+    expect(await handlers.get(AUTO_TRADING_CHANNELS.load)?.(APP)).toEqual({ state: ON, failure: null });
+    await expect(handlers.get(AUTO_TRADING_CHANNELS.set)?.(OTHER_FILE, false, "")).rejects.toThrow("refused");
+    expect(source.setAutoTrading).not.toHaveBeenCalled();
+  });
+
+  it("켜기·끄기가 참·거짓이 아니거나 까닭이 200자를 넘으면 엔진을 부르지 않는다", async () => {
+    const source = { loadAutoTrading: vi.fn(), setAutoTrading: vi.fn() };
+    const handlers = registerAuto(source);
+    for (const args of [["yes", ""], [1, ""], [true, 5], [false, "x".repeat(201)], [undefined, undefined]]) {
+      expect(await handlers.get(AUTO_TRADING_CHANNELS.set)?.(APP, ...args)).toMatchObject({ outcome: "refused", code: "bad_request" });
+    }
+    expect(source.setAutoTrading).not.toHaveBeenCalled();
+  });
+
+  it("예외는 읽기는 bad_response, 바꾸기는 모름으로 바꾼다", async () => {
+    const source = {
+      loadAutoTrading: vi.fn(async () => {
+        throw new Error("secret-ish detail");
+      }),
+      setAutoTrading: vi.fn(async () => {
+        throw new Error("secret-ish detail");
+      }),
+    };
+    const handlers = registerAuto(source);
+    expect(await handlers.get(AUTO_TRADING_CHANNELS.load)?.(APP)).toMatchObject({ state: null, failure: { code: "bad_response" } });
+    const change = await handlers.get(AUTO_TRADING_CHANNELS.set)?.(APP, false, "쉰다");
+    expect(change).toMatchObject({ outcome: "unknown" });
+    expect(JSON.stringify(change)).not.toContain("secret-ish");
+    expect(source.setAutoTrading).toHaveBeenCalledWith(false, "쉰다");
   });
 });

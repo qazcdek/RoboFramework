@@ -8,7 +8,10 @@
 - M4-T5(E1027)가 **계좌 화면**을 더한다. 계좌 상태와 투자 이력을 [엔진 API](EngineApi.md)에서 읽어 보여 주고 긴급 정지를 걸 수 있다. 엔진이 없어도 볼 수 있게 예시 자료로 켜는 방식이 있다([4.4](#44-예시-자료)).
 - M4-T2가 **회원 계정 칸**을 더한다. 회원가입, 로그인, 로그아웃과 지금 로그인한 상태를 [엔진 API 2.8~2.12](EngineApi.md#28-get-v1authsession)로 다룬다([4.6](#46-회원-계정), [5.4](#54-회원-계정-화면)). 로그인은 투자 이력을 회원 계정에 올리는 데만 쓰고, 로그인하지 않아도 계좌 화면과 긴급 정지는 그대로 쓴다.
 - M4-T3이 **키 관리 화면**과 **메뉴**를 더한다. 증권사, 데이터, LLM, 알림, 회원 계정의 키를 [엔진 API 2.13~2.16](EngineApi.md#213-get-v1keys)으로 넣고 바꾸고 지운다([4.7](#47-키-관리), [5.5](#55-키-관리-화면)). 화면이 길어져 계좌, 회원 계정, 키를 메뉴로 나눈다([5.6](#56-메뉴)).
-- 화면은 보기, 긴급 정지, 회원 계정, 키 관리만 한다. 주문, 승인, 정지 해제는 하지 않는다(엔진 API에 그 길이 없다).
+- M4-T4가 **모델 관리 화면**을 더한다. 지금 매매에 쓰는 예측 모델과 운용 모델, 시도 목록과 자세히를 [엔진 API의 모델 읽기](EngineApi.md)(`GET /v1/models/...`, JSON은 [실험의 5.7](Experiments.md#57-모델-관리-화면이-읽을-자료) 그대로)로 **읽기만** 한다([4.8](#48-모델-관리), [5.7](#57-모델-관리-화면)). 모델을 바꾸는 단추는 없다.
+- M4-T7이 **엔진 띄우기**와 **첫 실행 화면**을 더한다. 앱을 켜면 주 프로세스가 엔진 API를 [Deploy.md 17절](Deploy.md#17-엔진-api-띄우기)의 `engine-api run`으로 띄우고 끌 때 끈다([4.9](#49-엔진-띄우기)). 띄우지 못하면 까닭과 할 일을, 컴퓨터 준비는 [`setup.sh --json`](Deploy.md#93-json-출력)으로 확인해 보인다([5.8](#58-시작-화면)). 사람이 할 명령은 복사만 하게 하고 앱이 돌리지 않는다.
+- M4-T6이 **자동 투자 켜기·끄기**를 더한다. 계좌 화면에서 자동 투자의 상태(켜짐, 꺼짐, 모름)와 바꾼 시각·곳·까닭을 보이고, 확인을 거쳐 끄고 켠다([엔진 API 2.19](EngineApi.md)의 `GET`·`PUT /v1/auto-trading`, [4.10](#410-자동-투자), [5.9](#59-자동-투자-칸)). 긴급 정지와는 다른 것이다. 끄면 다음 회차부터 새 주문만 쉬고, 실계좌에서는 켜지 않는다(엔진이 거부한다).
+- 화면은 보기, 긴급 정지, 자동 투자 켜기·끄기, 회원 계정, 키 관리, 모델 보기, 준비 확인만 한다. 주문, 승인, 정지 해제는 하지 않는다(엔진 API에 그 길이 없다).
 
 ## 2. 폴더 구조
 
@@ -33,11 +36,11 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | 구분 | 실행 환경 | 맡는 일 |
 | --- | --- | --- |
 | 주 프로세스 | Node.js와 Electron API | 앱 수명(시작, 창이 모두 닫힘, 다시 활성화), 창 만들기, 화면 파일 읽어 들이기, **엔진 API 부르기와 토큰 읽기**, 예시 자료, 화면 그림 남기기 |
-| preload | 화면이 뜨기 전에 도는 격리된 스크립트 | `contextBridge`로 계좌 화면의 함수 둘(`loadDashboard`, `stopTrading`)과 회원 계정의 함수 넷(`loadSession`, `signIn`, `signUp`, `signOut`), 키 관리의 함수 셋(`loadKeys`, `setKey`, `deleteKey`)만 화면에 내놓는다 |
+| preload | 화면이 뜨기 전에 도는 격리된 스크립트 | `contextBridge`로 계좌 화면의 함수 둘(`loadDashboard`, `stopTrading`)과 회원 계정의 함수 넷(`loadSession`, `signIn`, `signUp`, `signOut`), 키 관리의 함수 셋(`loadKeys`, `setKey`, `deleteKey`), 모델 관리의 함수 셋(`loadCurrentModels`, `listAttempts`, `showAttempt`), 시작 화면의 함수 넷(`engineStatus`, `startEngine`, `recheckEngine`, `checkSetup`)만 화면에 내놓는다 |
 | 화면(renderer) | 창 안의 웹 페이지. Node.js API를 쓰지 못한다 | Vue로 그리는 사용자 화면. 값의 셈과 글 만들기 |
 
 - **토큰은 주 프로세스만 안다.** 주 프로세스가 엔진의 토큰 파일을 읽어 요청 헤더에 넣고, 화면에는 응답의 자료만 넘긴다. 화면이 받는 값(4.2의 `DashboardResult`, `StopResult`)에는 토큰도 토큰 파일 경로도 없다. 화면은 엔진 주소를 모르고 HTTP를 직접 부르지 않는다(콘텐츠 보안 정책도 막는다).
-- 화면과 주 프로세스는 IPC 채널로만 말한다: `dashboard:load`(인자 없음)와 `safety:stop`(정지 까닭 글 하나), 회원 계정의 `auth:session`, `auth:sign-in`·`auth:sign-up`(이메일과 비밀번호), `auth:sign-out`, 키 관리의 `keys:list`, `keys:set`(이름과 값), `keys:delete`(이름). 채널 이름은 [contract.ts](../../../src/desktop/main/contract.ts)의 `CHANNELS`, `AUTH_CHANNELS`, `KEY_CHANNELS`에 있다.
+- 화면과 주 프로세스는 IPC 채널로만 말한다: `dashboard:load`(인자 없음)와 `safety:stop`(정지 까닭 글 하나), 회원 계정의 `auth:session`, `auth:sign-in`·`auth:sign-up`(이메일과 비밀번호), `auth:sign-out`, 키 관리의 `keys:list`, `keys:set`(이름과 값), `keys:delete`(이름), 모델 관리의 `models:current`, `models:list`(종류), `models:show`(종류와 번호), 시작 화면의 `engine:status`, `engine:start`, `engine:recheck`, `setup:check`(넷 다 인자 없음). 채널 이름은 [contract.ts](../../../src/desktop/main/contract.ts)의 `CHANNELS`, `AUTH_CHANNELS`, `KEY_CHANNELS`, `MODEL_CHANNELS`, `LAUNCH_CHANNELS`에 있다.
 - **비밀번호는 입력 칸과 그 요청에만 있다.** 화면은 보내기 전에 입력 칸을 비우고, 주 프로세스는 받은 비밀번호를 엔진 요청의 본문에 넣기만 한다. 로그, 오류 글, 결과, 화면 상태, 브라우저 저장소(`localStorage` 등)에 넣지 않는다(S43). 엔진이 돌려주는 이메일은 가린 것(`a***@example.com`)이다. **키 값도 같은 규칙이다.** 넣기·바꾸기의 입력 칸과 그 요청에만 있고, 엔진의 어떤 응답에도 값이 없다(일부, 가린 모양, 길이도 없다).
 
 - 화면은 격리한다. 창의 `webPreferences`는 `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`다. 화면 코드가 Node.js와 파일 시스템에 직접 닿지 못하게 하기 위해서다.
@@ -99,7 +102,8 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 - `source`는 `"sample"`이고 화면은 맨 위에 "예시 자료"를 크게 보인다. 실제 계좌로 오해하지 않게 하기 위해서다.
 - 예시 회원 계정: 로그아웃 상태로 시작하고 메모리에만 둔다. 아무 이메일로나 로그인·가입되고, 비밀번호는 견주기만 하고 남기지 않는다. 실패를 보려고 비밀번호 `wrong-password`는 `invalid_credentials`, 가입의 `taken@example.com`은 `user_exists`, `offline@example.com`은 `supabase_unreachable`, `@`가 없는 이메일이나 빈 비밀번호는 `bad_request`, 로그인한 동안 다른 이메일은 `other_user`로 답한다. 이메일은 [maskEmail](../../../src/desktop/main/sample.ts#maskEmail)로 가린다.
-- 예시 키 관리: 엔진 API 2.13의 열 개 키를 주고, 처음에는 실전 앱 키·시크릿, 모의 앱 키·시크릿, 모의 계좌번호(바꾼 날 모름), 공공데이터포털 키, 텔레그램 봇 토큰(바꾼 날 모름), Supabase 공개 키가 들어 있다. 들어 있는지와 바꾼 날만 메모리에 두고 값은 견주기만 하고 버린다. `reaches`는 2.13의 표에서 서비스마다 만든다. 계좌를 받아들인 계좌 폴더로 쳐서 들어 있는 모의 계좌번호를 바꾸거나 지우는 것과 모의 앱 키·시크릿을 지우는 것은 `account_in_use`, 앞뒤 빈칸·줄바꿈이 있거나 모양이 틀린 계좌번호는 `bad_value`, 표에 없는 이름은 `unknown_key`로 답한다. `trading_running`은 흉내 내지 않는다.
+- 예시 키 관리: 엔진 API 2.13의 열두 개 키(회원 이메일과 비밀번호 포함)를 주고, 처음에는 실전 앱 키·시크릿, 모의 앱 키·시크릿, 모의 계좌번호(바꾼 날 모름), 공공데이터포털 키, 텔레그램 봇 토큰(바꾼 날 모름), Supabase 공개 키가 들어 있다. 들어 있는지와 바꾼 날만 메모리에 두고 값은 견주기만 하고 버린다. `reaches`는 2.13의 표에서 서비스마다 만든다. 계좌를 받아들인 계좌 폴더로 쳐서 들어 있는 모의 계좌번호를 바꾸거나 지우는 것과 모의 앱 키·시크릿을 지우는 것은 `account_in_use`, 앞뒤 빈칸·줄바꿈이 있거나 모양이 틀린 계좌번호는 `bad_value`, 표에 없는 이름은 `unknown_key`로 답한다. `trading_running`은 흉내 내지 않는다.
+- 예시 모델 관리([sampleModels](../../../src/desktop/main/sampleModels.ts#sampleModels)): 모양은 [Experiments.md 5.7](Experiments.md#57-모델-관리-화면이-읽을-자료) 그대로다(운용의 `net_return`·`reward`, 구간별 `rewards`와 `baselines`, 견줄 기준 셋의 기간·비용, 평가한 홀드아웃 하나(예측 31번)). `catalog`의 실제 출력처럼 실험 구간의 날짜는 `training_start` 등, 운용 구간은 `number`와 `training`·`validation`·`test`의 `start`·`end`, 견줄 기준의 지표는 `metrics` 안(최대 낙폭은 크기인 양수, `kospi`의 `excess_correlation`은 `null`), 빌려 온 예측은 수 `predictions`, 운용 `multiple_testing`의 `reward`·`net_return`은 수, 엔진의 `why`·홀드아웃 `benchmark.why`는 영어다. 지금 쓰는 모델은 예측 33번(`chosen_by` `ranking`, 2026Q4)과 운용 3번(설정과 같음). 예측 시도는 성공 둘, 실패 하나, 깨진 기록 하나, 끝나지 않은 합친 것 하나, 성공한 전략 시도 하나(36번, 비교 기간의 전략·지금 정책, 우연의 기준 없음)이고, 운용 시도는 성공 둘과 실패 하나다. 자세히는 구간 성적, 견줄 기준, 시도 횟수와 우연의 기준, 홀드아웃을 준다. 없는 번호는 `not_found`다.
 - 화면을 브라우저에서 바로 열었을 때(preload가 없음) 주소에 `?sample=1`이 있으면 화면이 같은 예시 자료를 쓴다(그림 남기기와 화면 손보기용). 없으면 "주 프로세스와 연결되지 않았다"고 보인다.
 
 ### 4.5 IPC와 그림 남기기
@@ -108,7 +112,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
   - [isAppPage](../../../src/desktop/main/ipc.ts#isAppPage)`(url, appUrl)`: 둘 다 `file:`이고, 쿼리와 `#` 뒤를 뗀 두 주소를 `fileURLToPath`로 파일 경로로 바꾸어 같을 때만 참이다. 주소 글 그대로 견주지 않는다. 설치 경로에 `~`, `[`, `]`, `^`, `|`, 빈칸, 한글이 있으면 `pathToFileURL`과 Chromium이 글자를 다르게 이스케이프해서, 글로 견주면 앱이 자기 화면의 IPC를 모두 거절하기 때문이다. `file:`로 시작한다고 받지 않는다. 같은 컴퓨터의 다른 HTML 파일이 정지를 부를 수 있기 때문이다. 프레임이 없으면 거절한다.
   - 정지 까닭은 글이 아니거나 200자를 넘으면 엔진을 부르지 않고 `not_stopped`로 답한다.
   - `source`가 예외를 내면 잡는다. 읽기는 `bad_response` 실패로, 정지는 `maybe`("정지되지 않았을 수 있다")로 바꾼다(화면에 예외 글이 그대로 가지 않게).
-- [preload.cts](../../../src/desktop/main/preload.cts): `contextBridge.exposeInMainWorld("roboframework", {loadDashboard, stopTrading, loadSession, signIn, signUp, signOut, loadKeys, setKey, deleteKey})`. 함수들은 `ipcRenderer.invoke`로 위 채널, 회원 계정의 채널(4.6), 키 관리의 채널(4.7)만 부른다. 샌드박스 preload는 CommonJS여야 하므로 `.cts`로 써서 `out/desktop/main/preload.cjs`로 컴파일한다. 다른 파일을 가져올 수 없으므로 채널 이름을 글로 적고, 테스트가 `CHANNELS`와 같은지 본다.
+- [preload.cts](../../../src/desktop/main/preload.cts): `contextBridge.exposeInMainWorld("roboframework", {loadDashboard, stopTrading, loadSession, signIn, signUp, signOut, loadKeys, setKey, deleteKey, loadCurrentModels, listAttempts, showAttempt, engineStatus, startEngine, recheckEngine, checkSetup, loadAutoTrading, setAutoTrading})`. 함수들은 `ipcRenderer.invoke`로 위 채널, 회원 계정의 채널(4.6), 키 관리의 채널(4.7), 모델 관리의 채널(4.8), 시작 화면의 채널(4.9), 자동 투자의 채널(4.10)만 부른다. 샌드박스 preload는 CommonJS여야 하므로 `.cts`로 써서 `out/desktop/main/preload.cjs`로 컴파일한다. 다른 파일을 가져올 수 없으므로 채널 이름을 글로 적고, 테스트가 `CHANNELS`와 같은지 본다.
 - [captureWindow](../../../src/desktop/main/app.ts#captureWindow)`(window, path, delayMs=1500)`: 화면이 자료를 그릴 때까지 기다린 뒤 `webContents.capturePage()`로 PNG를 `path`에 쓴다. 쓰지 못하면 표준 오류에 까닭을 쓰고 종료 코드 1로 끝낸다.
 
 ### 4.6 회원 계정
@@ -136,10 +140,72 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.keys`가 있으면 세 채널도 등록한다. `main.ts`는 계좌 화면과 같은 쪽을 준다.
 - 실전 주문을 켜는 함수, 채널, 단추는 없다(엔진 API에도 없다, S43).
 
+### 4.8 모델 관리
+
+엔진 API의 모델 읽기 세 경로(`M4-T4 → engine`)를 잇는 쪽이다. 응답 JSON은 실험 목록([Experiments.md 5.7](Experiments.md#57-모델-관리-화면이-읽을-자료)의 `list_attempts`, `show_attempt`, `current_models`, 명령 `catalog list|show|current`의 출력)의 모양 그대로이고, 주 프로세스는 고치지 않고 넘긴다. 다른 화면(4.2~4.7)과 따로 두어 그 동작을 바꾸지 않는다.
+
+- [ModelSource](../../../src/desktop/main/contract.ts#ModelSource): `loadCurrentModels()`, `listAttempts(kind)`, `showAttempt(kind, number)`. `kind`는 [ModelKind](../../../src/desktop/main/contract.ts#ModelKind)(`prediction`, `allocation`). 셋 다 [ModelResult](../../../src/desktop/main/contract.ts#ModelResult)`{data, failure}`를 돌려준다. `failure`는 `{code, message}`이고 `code`는 엔진의 `code`([EngineApi.md 2.18](EngineApi.md#218-모델-관리-오류)의 `bad_request`, `attempt_not_found`, `models_unreadable`, `models_failed`, `not_configured`, `models_timeout`)이거나 연결 실패의 `LoadFailureKind`, 3.2 모양이 아닌 HTTP 오류는 `http_<상태>`다.
+- 자료의 타입: [CurrentModels](../../../src/desktop/main/contract.ts#CurrentModels), [AttemptList](../../../src/desktop/main/contract.ts#AttemptList), [AttemptItem](../../../src/desktop/main/contract.ts#AttemptItem), [AttemptDetail](../../../src/desktop/main/contract.ts#AttemptDetail), [HoldoutInfo](../../../src/desktop/main/contract.ts#HoldoutInfo), [ReturnFigure](../../../src/desktop/main/contract.ts#ReturnFigure)(수익률 모양 `{value, start, end, after_costs, benchmark}`, 운용 시도의 `net_return`은 `{mean, error, deflated, unit: "return", per: "day", start, end, after_costs, benchmark: {name: "risk_free", already_subtracted: true}}`), [UtilityFigure](../../../src/desktop/main/contract.ts#UtilityFigure)(운용 시도의 `reward`, 효용 `{mean, error, deflated, unit: "utility", per: "day", start, end}`), [Num](../../../src/desktop/main/contract.ts#Num)(숫자는 수나 글). 5.7의 모든 칸을 정하지 않고 화면이 쓰는 칸만 이름 짓는다.
+- 엔진 쪽([createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)): `GET /v1/models/current`, `GET /v1/models/attempts?kind=<종류>`, `GET /v1/models/attempts/<종류>/<번호>`를 토큰과 함께 부른다. 기록이 많으면 오래 걸린다. 엔진은 60초가 넘으면 504 `models_timeout`으로 답하므로 앱의 제한 시간은 그보다 긴 75초(`deps.modelTimeoutMs`)다. 엔진의 답이 먼저 오게 하기 위해서다. 엔진은 이 읽기를 따로 돌려 계좌와 긴급 정지를 막지 않는다. 다시 보내지 않는다.
+- IPC([registerModelHandlers](../../../src/desktop/main/ipc.ts#registerModelHandlers)`(ipcMain, source, appUrl)`): 세 채널을 등록하고 앱의 화면 주소에서 온 요청만 받는다. 종류가 `prediction`·`allocation`이 아니거나 번호가 1 이상의 정수가 아니면 엔진을 부르지 않고 `bad_request`로 답한다. 예외는 잡아서 `bad_response`로 바꾼다.
+- [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.models`가 있으면 세 채널도 등록한다. `main.ts`는 계좌 화면과 같은 쪽을 준다.
+- 모델이나 매매 설정을 바꾸는 함수, 채널, 단추는 없다(엔진 API에도 없다).
+
+### 4.9 엔진 띄우기
+
+[launcher.ts](../../../src/desktop/main/launcher.ts)의 [createLauncher](../../../src/desktop/main/launcher.ts#createLauncher)`(options, deps?) -> LauncherSource & {tokenFile, stop}`가 엔진 API를 띄우고 끄며, 컴퓨터 준비를 확인한다. [Deploy.md 17절](Deploy.md#17-엔진-api-띄우기)대로 **앱이 띄우고 앱이 끈다.**
+
+**정해진 명령만 돌린다.** 앱이 실행하는 명령은 아래 셋뿐이고, 저장소 루트(`options.repoRoot`, 빌드한 주 프로세스 `out/desktop/main/`의 세 단계 위)에서 셸 없이(`shell: false`) 인자 목록으로 띄운다. 화면이 보낸 글은 명령에 넣지 않는다. 시작 화면의 채널은 인자를 받지 않고, 보내도 버린다.
+
+| 이름 | 명령 |
+| --- | --- |
+| [ENGINE_COMMAND](../../../src/desktop/main/launcher.ts#ENGINE_COMMAND) | `uv run --extra api python -m roboframework.services engine-api run --json` |
+| [CHECK_COMMAND](../../../src/desktop/main/launcher.ts#CHECK_COMMAND) | `uv run --extra api python -m roboframework.services engine-api check --json` |
+| [setupCommand](../../../src/desktop/main/launcher.ts#setupCommand) | `bash <저장소>/deploy/setup.sh --json` |
+
+- 환경은 앱이 받은 환경 그대로다(`.env`는 `engine-api run`이 저장소 루트의 것을 읽는다). 앱은 `.env`를 읽지도 쓰지도 않는다.
+- **이미 엔진에 붙을 곳을 정했으면 띄우지 않는다.** `ROBOFRAMEWORK_ENGINE_TOKEN_FILE`이 있으면 사람이 엔진을 따로 띄운 것으로 보고(`external`) 그 토큰 파일을 쓴다(4.3). 예시 자료(`--sample`)도 띄우지 않는다.
+
+**엔진의 상태**([EngineStatus](../../../src/desktop/main/contract.ts#EngineStatus)의 `phase`, [EnginePhase](../../../src/desktop/main/contract.ts#EnginePhase)):
+
+| `phase` | 언제 | 화면이 쓰는 토큰 파일 |
+| --- | --- | --- |
+| `external` | 토큰 파일 설정이 있어 띄우지 않음 | 설정의 것 |
+| `starting` | `engine-api run`을 띄웠고 토큰 파일이 아직 없음 | 없음 |
+| `ready` | 앱이 띄운 엔진의 JSON 첫 줄(17.3의 `state: "ready"`)이 준 `token_file`이 **새로 쓰임**(파일의 수정 시각이 띄운 시각 1초 전 이후. 띄우기 전부터 있던 옛 토큰 파일로는 `ready`가 되지 않는다) | 그것 |
+| `attached` | `run`이 종료 코드 `3`(이미 떠 있음)으로 끝남. 그 JSON의 `token_file`에 붙는다. 앱이 띄운 것이 아니므로 끄지 않는다 | 그것 |
+| `failed` | 띄우기 전에 끝남(종료 코드 `2`, `4`, `5`, 그 밖), 명령을 찾지 못함(`reason: "spawn_failed"`), 60초 안에 토큰 파일이 생기지 않음(`no_token`, 띄운 것을 끈다), JSON이 없어 붙을 곳을 모름(`bad_output`) | 없음 |
+| `exited` | `ready` 뒤에 엔진이 앱이 끄지 않았는데 끝남(도중에 죽음). 또는 `attached`인데 다시 확인이 종료 코드 0과 `state: "ready"`(띄울 수 있음, 곧 떠 있는 엔진이 없음)를 냄(붙은 엔진이 죽음) | 없음 |
+
+- `EngineStatus`는 `phase`, `exitCode`, `reason`, `startedByApp`, `check`(17.3 JSON 첫 줄의 [EngineCheck](../../../src/desktop/main/contract.ts#EngineCheck): `state`, `port`, `token_file`, `container`, `problems`, `warnings`, `settings`)다. 표준 출력은 첫 줄만 읽고(64KB까지), 표준 오류는 읽지 않는다. 키의 값은 출력에 없다(17.3).
+- **붙은 엔진이 죽었는지 바로 본다**: [watchDashboard](../../../src/desktop/main/launcher.ts#watchDashboard)`(source, launcher)`가 계좌 읽기를 감싸, 엔진에 닿지 않으면(`unreachable`) `attached`일 때 기다리지 않고 다시 확인한다. 5분을 기다리지 않고 `exited`로 바꿔 다시 띄울 수 있게 하기 위해서다. `main.ts`가 엔진 쪽에 씌운다.
+- **앱이 갑자기 죽으면 엔진이 남는다**(리드 결정). 저절로 끄지 않는다. 다음 실행의 `run`이 종료 코드 3을 내면 그 엔진에 붙어 쓴다(`attached`). 시작 화면은 붙은 엔진을 끄는 방법([STOP_ATTACHED_COMMAND](../../../src/desktop/renderer/setup.ts#STOP_ATTACHED_COMMAND)의 두 줄: [STOP_ATTACHED_FIND](../../../src/desktop/renderer/setup.ts#STOP_ATTACHED_FIND) `pgrep -af 'roboframework.api --host 127.0.0.1'`로 번호를 찾아 눈으로 본 뒤 `kill -TERM <번호>`)을 보이고 첫 줄만 복사하게 한다. 이름으로 한꺼번에 끄지 않는다. 앱이 돌리지 않는다.
+- `startEngine()`은 `starting`, `ready`, `attached`, `external`이면 아무것도 하지 않고 지금 상태를 준다. `failed`나 `exited`면 같은 명령으로 다시 띄운다(사람이 까닭을 고친 뒤 "다시 띄우기").
+- **끄기**(`stop()`): 앱이 띄웠고 아직 돌고 있는 자식에만 `SIGTERM`을 보낸다. 엔진 API는 자기 토큰 파일을 지우고 끝난다(Deploy.md 17.1). `attached`와 `external`은 끄지 않는다. [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.launcher`가 있으면 준비되었을 때 `startEngine()`을 부르고, `will-quit`에서 `stop()`을 부른다.
+- **다시 확인**(`recheckEngine()`, [EngineRecheck](../../../src/desktop/main/contract.ts#EngineRecheck)): 폴더가 매매 컨테이너와 같은지는 띄울 때만 확인되므로(Deploy.md 17.2), 엔진이 떠 있는 동안(`ready`, `attached`, `external`) `CHECK_COMMAND`를 **5분마다**, 그리고 **긴급 정지를 보낸 뒤에**(화면이 정지를 먼저 보내고 답을 받은 뒤 부른다. 정지는 확인을 기다리지 않는다) 다시 부른다. 결과(종료 코드, JSON 첫 줄, 시각, 돌리지 못한 까닭 `spawn_failed`·`timeout`, 엔진이 떠 있지 않아 돌리지 않았으면 `not_running`)를 `EngineStatus.recheck`에 둔다. `phase`는 위의 붙은 엔진이 죽은 때만 바꾼다. 제한 시간은 60초이고 도는 중이면 함께 기다린다. 종료 코드 `5`면 폴더가 다르다. 종료 코드 `0`이어도 JSON의 `state`가 `ready`면 떠 있는 엔진이 없다는 뜻이라 "확인하지 못했다(엔진 API가 떠 있지 않다)"이고 긴급 정지 뒤라면 텔레그램 `/halt`를 함께 보인다. **같다**고 보는 것은 종료 코드 `0`이나 `3`이고 `state`가 `ready`가 아니며 `container`가 `running`이나 `stopped`(실제로 견줌)이며 `settings.risk_settings`가 있을 때뿐이다([recheckVerdict](../../../src/desktop/renderer/setup.ts#recheckVerdict)). 그 밖(시간 초과, 띄우지 못함, 다른 코드, 예외, 떠 있지 않음, 견줄 매매 컨테이너가 없음, 위험 관리 폴더 없음)은 **확인하지 못함**이다. 17.2의 차례가 매매 컨테이너와 견주기(2)를 이미 떠 있는지 보기(3)보다 먼저 하므로, 떠 있는 동안의 `check`도 폴더를 견준 결과이고, `run`의 `3`도 폴더가 같을 때만 나온다. 타이머는 `stop()`에서 멈춘다.
+- **준비 확인**(`checkSetup()`): `setupCommand`를 돌려 표준 출력 전체(1MB까지)를 [SetupReport](../../../src/desktop/main/contract.ts#SetupReport)(9.3의 모양)로 읽는다. 종료 코드 `0`, `1`, `3`은 모두 JSON을 준다. 제한 시간은 180초이고 넘으면 끈다. 이미 도는 중이면 새로 띄우지 않고 그 결과를 함께 기다린다. 결과는 [SetupResult](../../../src/desktop/main/contract.ts#SetupResult)`{report, failure}`이고 실패의 `code`는 `spawn_failed`, `timeout`, `bad_output`, `exit_<코드>`다.
+- IPC([registerLaunchHandlers](../../../src/desktop/main/ipc.ts#registerLaunchHandlers)`(ipcMain, source, appUrl)`): 네 채널(`engine:status`, `engine:start`, `engine:recheck`, `setup:check`)을 등록하고 앱의 화면 주소에서 온 요청만 받는다. 인자는 넘기지 않는다. 예외는 잡아 `failed`나 `bad_response`로 바꾼다.
+- 예시 자료([sampleLauncher](../../../src/desktop/main/sampleLauncher.ts#sampleLauncher)`(scene)`): 명령을 돌리지 않는다. 기본은 `ready`(위험 관리 폴더 없음 경고 하나)와 준비됨·할 일·경고·건너뜀이 섞인 확인 결과, Electron 격리의 `manual_steps`, 데이터 폴더의 `fill` 한 줄이다. 브라우저의 `?sample=1&engine=<장면>`으로 `attached`, `mismatch`(종료 코드 5), `bad_settings`(2), `port_in_use`(4), `exited`, `starting`, `spawn_failed`, `recheck_mismatch`(떠 있는데 다시 확인이 5)를 고른다(그림 남기기용, [SAMPLE_ENGINE_SCENES](../../../src/desktop/main/sampleLauncher.ts#SAMPLE_ENGINE_SCENES), 장면의 형 [SampleEngineScene](../../../src/desktop/main/sampleLauncher.ts#SampleEngineScene)).
+
+### 4.10 자동 투자
+
+엔진 API의 자동 투자 두 경로(리드가 정한 계약, `M4-T6 → engine`이 EngineApi.md 2.19에 적는다)를 잇는 쪽이다. 다른 화면(4.2~4.9)과 따로 두어 그 동작을 바꾸지 않는다.
+
+- 계약: `GET /v1/auto-trading` → 200 `{"enabled", "changed_at", "changed_by", "reason", "problem"}`. 파일이 없으면 `enabled: true`이고 나머지는 `null`이다. 파일이 망가졌으면 `enabled: false`와 `problem`이다. `PUT /v1/auto-trading` 본문 `{"enabled": bool, "reason": "<200자 이하>"}`(까닭이 비었으면 `reason`을 넣지 않는다) → 바뀐 상태를 같은 모양으로 준다. 이미 그 상태여도 200이고 `changed_at`은 그대로다. 오류: 400 `bad_request`, 401 `unauthorized`, 409 `live_account`(실계좌에서 켜기), 500 `auto_trading_unwritable`, 503 `not_configured`.
+- 타입: [AutoTradingResponse](../../../src/desktop/main/contract.ts#AutoTradingResponse)(위의 모양), [AutoTradingResult](../../../src/desktop/main/contract.ts#AutoTradingResult)`{state, failure}`(`failure`는 `{code, message}`이고 `code`는 엔진의 `code`나 연결 실패의 `LoadFailureKind`, 3.2 모양이 아닌 HTTP 오류는 `http_<상태>`), [AutoTradingChange](../../../src/desktop/main/contract.ts#AutoTradingChange)`{outcome, state, code, message}`, [AutoTradingSource](../../../src/desktop/main/contract.ts#AutoTradingSource)(`loadAutoTrading()`, `setAutoTrading(enabled, reason)`), 채널 [AUTO_TRADING_CHANNELS](../../../src/desktop/main/contract.ts#AUTO_TRADING_CHANNELS)(`auto-trading:load`, `auto-trading:set`).
+- `AutoTradingChange.outcome`: `changed`는 엔진이 200으로 바뀐 상태를 줌. `refused`는 엔진이 오류 `code`로 거부했거나 요청을 보내기 전에 실패함(토큰 없음, 연결이 맺어지지 않음)이라 상태가 바뀌지 않은 것이 확실함. `unknown`은 보낸 뒤 답을 받지 못함(시간 초과, 보낸 뒤 끊김, 읽을 수 없는 답)이라 바뀌었는지 모름. 화면은 `unknown`이면 다시 읽어 확인한다.
+- 엔진 쪽([createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)): 두 경로를 토큰과 함께 부른다. 제한 시간은 계좌 읽기와 같은 5초다. 200인데 `enabled`가 참·거짓이 아니면 읽기는 `bad_response`, 바꾸기는 `unknown`이다. 다시 보내지 않는다.
+- IPC([registerAutoTradingHandlers](../../../src/desktop/main/ipc.ts#registerAutoTradingHandlers)`(ipcMain, source, appUrl)`): 두 채널을 등록하고 앱의 화면 주소에서 온 요청만 받는다. `enabled`가 참·거짓이 아니거나 까닭이 글이 아니거나 200자를 넘으면 엔진을 부르지 않고 `refused`·`bad_request`로 답한다. 예외는 잡아 읽기는 `bad_response`, 바꾸기는 `unknown`으로 바꾼다.
+- [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.autoTrading`이 있으면 두 채널도 등록한다. `main.ts`는 계좌 화면과 같은 쪽을 준다. preload는 `loadAutoTrading`, `setAutoTrading`을 더 내놓는다.
+- 예시 자료: 계좌의 위험 한도는 실제 모의 계좌의 설정과 같다(주문 한 번 200만 원, 하루 1,000만 원). 자동 투자는 처음에는 켜짐(바꾼 기록 없음)이고 메모리에만 둔다. 주소의 `&auto=<장면>`으로 `off`(텔레그램으로 끈 기록과 까닭), `broken`(파일이 망가져 꺼짐과 `problem`), `unreadable`(읽기가 `unreachable`로 실패), `slow`(바꾸기의 답이 오지 않아 `unknown`, 상태는 바뀜)를 고른다(그림 남기기와 화면 손보기용, [SAMPLE_AUTO_SCENES](../../../src/desktop/main/sample.ts#SAMPLE_AUTO_SCENES)). 예시 계좌는 모의라 켜기가 거부되지 않는다.
+
 ## 5. 화면
 
 - `src/desktop/renderer/index.html`: 화면의 HTML. `#app` 요소와 진입 스크립트 `main.ts`를 둔다.
 - [renderer/main.ts](../../../src/desktop/renderer/main.ts): 화면 진입점이다. 최상위 컴포넌트 `App.vue`로 Vue 앱을 만들어 `#app`에 붙인다.
+- [SetupPanel.vue](../../../src/desktop/renderer/SetupPanel.vue)와 [EngineBanner.vue](../../../src/desktop/renderer/EngineBanner.vue): 시작 화면과 엔진 알림([5.8](#58-시작-화면)). 글은 [setup.ts](../../../src/desktop/renderer/setup.ts)가 정한다.
+- [AutoTradingPanel.vue](../../../src/desktop/renderer/AutoTradingPanel.vue): 계좌 화면의 자동 투자 칸([5.9](#59-자동-투자-칸)). 글은 [autoTrading.ts](../../../src/desktop/renderer/autoTrading.ts)가 정한다.
+- [ModelsPanel.vue](../../../src/desktop/renderer/ModelsPanel.vue): 모델 관리 화면([5.7](#57-모델-관리-화면)). 글과 셈은 [models.ts](../../../src/desktop/renderer/models.ts)가 정한다.
 - [KeysPanel.vue](../../../src/desktop/renderer/KeysPanel.vue): 키 관리 화면([5.5](#55-키-관리-화면)). 묶음과 글은 [keys.ts](../../../src/desktop/renderer/keys.ts)가 정한다.
 - [AuthPanel.vue](../../../src/desktop/renderer/AuthPanel.vue): 회원 계정 칸([5.4](#54-회원-계정-화면)). 글은 [auth.ts](../../../src/desktop/renderer/auth.ts)가 정한다.
 - [App.vue](../../../src/desktop/renderer/App.vue): 최상위 컴포넌트다. [bridge.ts](../../../src/desktop/renderer/bridge.ts)의 [pickBridge](../../../src/desktop/renderer/bridge.ts#pickBridge)로 자료를 주는 쪽(preload의 `window.roboframework`, 브라우저의 `?sample=1`이면 예시 자료, 둘 다 없으면 `null`)을 고르고 계좌 화면을 그린다. 판단과 셈은 [dashboard.ts](../../../src/desktop/renderer/dashboard.ts)에 있다.
@@ -150,7 +216,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 1. **계좌 띠**(맨 위, 화면 너비 전체, 내려도 위에 붙어 늘 보인다): 계좌 종류를 크게 보인다. 모의 계좌는 파란 띠에 `모의매매`, 실계좌는 붉은 띠에 `실제 매매 · 실제 돈`, 모르면 회색 띠에 `계좌 종류 모름`. 예시 자료면 띠 옆에 `예시 자료`를 붙인다. 띠에는 마지막으로 읽은 시각(`fetchedAt`), 새로 고침 단추, **긴급 정지 단추**(8)가 있다.
 2. **연결 알림**(실패했을 때만): 노란 줄에 실패 글과 "마지막 자료: <시각>"을 보인다. 마지막 자료가 있으면 아래는 그 자료를 그대로 보이고, 없으면 "아직 받은 자료가 없다"만 보인다.
-3. **요약 칸 넷**: 총액(`equity`), 오늘 바뀐 금액과 비율(계좌 조회가 오늘의 것이 아니면 제목을 "12월 24일 계좌 조회의 바뀐 금액"처럼 그 날로 쓴다), 현금 비중(`cash ÷ equity`), 안전 상태(정상, 긴급 정지 켜짐, 위험 관리 설정 오류, 정지 여부 모름 중 하나와 오늘 주문 수, "오늘 주문 2,181,000원 / 하루 한도 100,000,000원 (2.2%)"처럼 사용액과 한도와 비율을 함께).
+3. **요약 칸 넷**(안전 상태 칸에 자동 투자의 한 줄, 그 아래 자동 투자 칸 [5.9](#59-자동-투자-칸)): 총액(`equity`), 오늘 바뀐 금액과 비율(계좌 조회가 오늘의 것이 아니면 제목을 "12월 24일 계좌 조회의 바뀐 금액"처럼 그 날로 쓴다), 현금 비중(`cash ÷ equity`), 안전 상태(정상, 긴급 정지 켜짐, 위험 관리 설정 오류, 정지 여부 모름 중 하나와 오늘 주문 수, "오늘 주문 2,181,000원 / 하루 한도 10,000,000원 (21.8%)"처럼 사용액과 한도와 비율을 함께).
 4. **총액 그래프**: 날마다의 평가액(`/v1/history`의 `days`) 꺾은선. 왼쪽에 금액 눈금(`990만원`처럼 짧게)과 가로 격자, 아래에 날짜 넷(처음, 1/3, 2/3, 끝)을 둔다. 세로축은 값의 범위에 맞춰 0에서 시작하지 않으므로 그래프 아래에 "세로축은 0이 아니라 <첫 눈금>에서 시작한다"를 적는다. 점을 가리키면 그날 날짜와 금액을 그래프 아래와 풍선 도움말로 보인다. 기준 평가액을 점선으로 긋고, 입출금이 있던 날을 표시한다. 이틀이 안 되면 그래프 대신 "그래프를 그릴 날이 부족하다".
 5. **보유 종목 표**: 종목(`삼성전자 005930`처럼 이름과 코드. 응답에 `name`이 없으면 코드만), 수량, 평균가, 현재가, 평가 금액, 손익(원과 %), 비중. 평가 금액 큰 순. 숫자 칸은 제목과 값 모두 오른쪽에 맞춘다(아래 표들도 같다).
 6. **목표와 실제 비중**: 최근 목표 파일의 종목·현금 비중과 지금 비중, 차이(실제 − 목표, %p). 차이가 큰 순. 제목 옆에 "2026-12-28 목표 · 예측 모델 33번 · 강화학습 운용 3번"처럼 목표의 날짜와 출처를 보인다(운용 번호는 있을 때만).
@@ -263,7 +329,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - 맨 위에 "키 값은 화면에 보이지 않는다. 넣은 값은 엔진의 암호화 보관소에만 있다"를 적는다. 목록의 상태([keysStateLine](../../../src/desktop/renderer/keys.ts#keysStateLine)): 읽는 중, 읽지 못함(연결 실패 글), 보관소가 깨짐("키 보관소를 읽지 못했다: <problem>", 들어 있는지는 `모름`), 보관소가 없음("첫 키를 넣으면 만든다").
 - 묶음([keySections](../../../src/desktop/renderer/keys.ts#keySections)): 차례대로 **모의투자 키**(파란 왼쪽 띠와 `모의` 표, "모의 계좌로 주문하는 데 쓴다"), **실전 키 · 시세에만 씀**(붉은 왼쪽 띠와 `실전` 표, "실전 계좌의 키는 시세·호가를 받는 데만 쓰고 주문에 쓰지 않는다. 실전 주문을 켜는 길은 앱에도 엔진에도 없다"), 데이터 키, LLM 키, 알림 키, 회원 계정 키. 실전 주문을 켜는 단추는 만들지 않는다.
 - 줄마다: 이름, 쓰임(`purpose`), 들어 있음([storedLabel](../../../src/desktop/renderer/keys.ts#storedLabel): 들어 있음, 없음, 모름), 바꾼 날([updatedLabel](../../../src/desktop/renderer/keys.ts#updatedLabel): 한국 시각, 들어 있는데 `updated_at`이 없으면 "모름(명령줄로 바꿈)", 없으면 `—`), 쓰는 서비스([servicesLabel](../../../src/desktop/renderer/keys.ts#servicesLabel), [serviceLabel](../../../src/desktop/renderer/keys.ts#serviceLabel): `collection` 수집, `realtime` 실시간 시세, `trading` 매매, `telegram` 텔레그램 봇, Supabase 공개 키는 "앱의 로그인(바로)"을 더함, 없으면 "아직 쓰는 서비스가 없다"), 단추 `넣기`(없을 때)나 `바꾸기`와, 들어 있거나 모를 때 `지우기`. 값은 어느 칸에도 없다.
-- 넣기·바꾸기: 매매에 닿는 키(`services`에 `trading`)는 먼저 [changeImpact](../../../src/desktop/renderer/keys.ts#changeImpact)의 글(무엇을 바꾸는지, 쓰는 서비스, 나눈 파일을 다시 만들고 다시 띄우면 새 키로 돎, 틀린 값이면 다음 매매 회차가 실패함, 회차가 도는 중이면 엔진이 거절함)을 노란 상자에 보이고 `이해했다. 값을 넣는다`를 눌러야 입력 칸이 열린다. 그 밖의 키는 바로 입력 칸이 열린다. 입력 칸은 이름표 "<이름>의 새 값", `type=password`, `autocomplete=off`이고, 보내기 단추(`넣는다`/`바꾼다`)는 하나다. 보낼 때 값을 지역 변수로 옮기고 입력 칸을 비운 뒤(화면에 그려진 다음) 보낸다. 취소하면 칸을 비운다. 값은 한 번만 받는다(결과가 실패여도 되살리지 않는다).
+- 넣기·바꾸기: 매매에 닿는 키(`services`에 `trading`)는 먼저 [changeImpact](../../../src/desktop/renderer/keys.ts#changeImpact)의 글(무엇을 바꾸는지, 쓰는 서비스, 나눈 파일을 다시 만들고 다시 띄우면 새 키로 돎, 틀린 값이면 다음 매매 회차가 실패함, 회차가 도는 중이면 엔진이 거절함)을 노란 상자에 보이고 `이해했다. 값을 넣는다`를 눌러야 입력 칸이 열린다. 그 밖의 키는 바로 입력 칸이 열린다. 모의투자 앱 키·시크릿(`mode`가 `paper`이고 계좌번호가 아닌 것)은 확인 글의 맨 앞과 입력 칸의 이름표 아래에 [keyInputNote](../../../src/desktop/renderer/keys.ts#keyInputNote)의 "모의투자 앱 키만 넣는다. 실전 키를 넣으면 다음 회차가 증권사 오류로 멈춘다."를 붉게 보인다. 입력 칸은 이름표 "<이름>의 새 값", `type=password`, `autocomplete=off`이고, 보내기 단추(`넣는다`/`바꾼다`)는 하나다. 보낼 때 값을 지역 변수로 옮기고 입력 칸을 비운 뒤(화면에 그려진 다음) 보낸다. 취소하면 칸을 비운다. 값은 한 번만 받는다(결과가 실패여도 되살리지 않는다).
 - 지우기: 늘 [changeImpact](../../../src/desktop/renderer/keys.ts#changeImpact)의 글(되돌릴 수 없음, 쓰는 서비스, 매매에 쓰는 키면 다음 회차가 닿지 못할 수 있음)을 보이고 `정말 지운다`를 눌러야 부른다. `취소`하면 부르지 않는다.
 - 결과([changeResultLine](../../../src/desktop/renderer/keys.ts#changeResultLine)): "<이름>를 넣었다/바꿨다/지웠다", "원래 없던 키다", 실패면 [keyMessage](../../../src/desktop/renderer/keys.ts#keyMessage)의 글을 붉고 굵게. 성공이면 `reaches`마다 [reachLine](../../../src/desktop/renderer/keys.ts#reachLine)("매매: secrets-trading.json를 다시 만들고 컨테이너를 다시 띄운 뒤에 닿는다. 그 전에는 옛 키를 쓴다.")과 그 `command`를 글 상자로 보인다. 화면은 명령을 돌리지 않는다(엔진 API 2.14의 정한 길: 사람이 돌린다). 요청이 예외를 내면 `bad_response`로 본다.
 - [keyMessage](../../../src/desktop/renderer/keys.ts#keyMessage)의 글(아는 이름의 목록은 `KNOWN_KEY_CODES`):
@@ -286,11 +352,132 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 ### 5.6 메뉴
 
-[App.vue](../../../src/desktop/renderer/App.vue)의 위에 붙은 칸(계좌 띠와 긴급 정지 확인 칸) 바로 아래에 메뉴 `계좌`, `회원 계정`, `키`를 탭 모양으로 둔다. 회원 계정과 키는 자료를 주는 쪽이 그 함수를 가질 때만 있고, 메뉴가 하나뿐이면 메뉴를 그리지 않는다. 처음은 `계좌`이고, 주소에 `#auth`나 `#keys`가 있으면 그 화면으로 시작한다(그림 남기기용, 예: `index.html?sample=1#keys`).
+[App.vue](../../../src/desktop/renderer/App.vue)의 위에 붙은 칸(계좌 띠와 긴급 정지 확인 칸) 바로 아래에 메뉴 `계좌`, `회원 계정`, `키`, `모델`, `시작`을 탭 모양으로 둔다. 회원 계정, 키, 모델, 시작은 자료를 주는 쪽이 그 함수를 가질 때만 있고([pickModels](../../../src/desktop/renderer/bridge.ts#pickModels) 등), 메뉴가 하나뿐이면 메뉴를 그리지 않는다. 처음은 `계좌`이고, 엔진이 `failed`나 `exited`로 처음 읽히면 한 번만 `시작`으로 옮긴다. 주소에 `#auth`, `#keys`, `#models`, `#setup`이 있으면 그 화면으로 시작한다(그림 남기기용, 예: `index.html?sample=1#keys`).
 
 - 계좌 띠(모의·실전 표시), 읽은 시각, 새로 고침, **긴급 정지 단추와 확인 칸, 정지 결과**는 메뉴 위의 붙은 칸에 있어 어느 화면에서나 보이고 쓸 수 있다. 연결 실패 알림도 화면과 상관없이 보인다.
 - 계좌 자료는 어느 화면에 있든 30초마다 읽는다. 긴급 정지 표시가 늘 지금 상태이게 하기 위해서다.
-- 회원 계정과 키 화면은 메뉴로 열 때마다 새로 그리고 상태를 다시 읽는다.
+- 회원 계정 화면과 모델 화면은 메뉴로 열 때마다 새로 그리고 상태를 다시 읽는다.
+- 키 화면은 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다. 넣기·지우기 요청 중에 다른 화면으로 옮겨도 돌아오면 결과 줄과 돌릴 명령이 남아 있게 하기 위해서다. 다시 보일 때 목록을 새로 읽는다(요청 중이면 끝난 뒤에 읽는다). 화면을 떠나면 보내지 않은 키 값과 입력 단계(확인·입력·지우기 확인)는 지우고, 결과 줄과 돌릴 명령만 남긴다. 값이 다른 화면에 있는 동안 남지 않게 하기 위해서다(요청 중이면 값은 이미 비었고, 끝나면 단계가 닫힌다).
+
+### 5.7 모델 관리 화면
+
+[ModelsPanel.vue](../../../src/desktop/renderer/ModelsPanel.vue)가 그리고 [models.ts](../../../src/desktop/renderer/models.ts)가 글을 정한다. **읽기만** 한다. 좋아 보이는 숫자 하나만 보이지 않는다(S42).
+
+**(1) 지금 매매에 쓰는 모델**(맨 위, [currentView](../../../src/desktop/renderer/models.ts#currentView), [CurrentView](../../../src/desktop/renderer/models.ts#CurrentView)). 예측 모델(`예측 <번호>번 · <모델>`)과 고른 까닭, 운용 모델(`운용 <번호>번 · <규칙>`)과 까닭, 그 목표 파일의 날. 엔진의 `why`, `reason`, `benchmark.why`는 영어라 그대로 보이지 않는다.
+
+- 고른 까닭([chosenWhy](../../../src/desktop/renderer/models.ts#chosenWhy))은 `chosen_by`와 `ranking_quarter`로 만든다: `ranking`이면 "2026Q4 분기 순위 1위", `user`면 "사용자가 고름".
+- 처음 보는 엔진의 영어 글(목표 파일의 까닭, 홀드아웃의 `benchmark.why`)은 그대로 두되 앞에 "엔진의 글:"을 붙인다([engineText](../../../src/desktop/renderer/models.ts#engineText)). `benchmark.why`가 글이 아니면 "까닭 모름"이다.
+- 목표 파일의 까닭([targetsReason](../../../src/desktop/renderer/models.ts#targetsReason)): "the targets folder is not known" → "목표 폴더를 모른다(엔진에 목표 폴더 설정이 없다).", "no targets file in <폴더>" → "목표 파일이 아직 없다(<폴더>).", "cannot read <파일>: <오류>" → "목표 파일을 읽지 못했다(<파일>): <오류>"(경로에 빈칸이 있어도 `.json`까지를 파일로 본다). 모르는 글은 그대로 둔다.
+- 운용 모델의 상태([AllocationState](../../../src/desktop/renderer/models.ts#AllocationState)) 넷:
+
+| 상태 | 조건 | 글 |
+| --- | --- | --- |
+| `unknown` | 목표 파일이 없음(`targets_day`와 `prediction`이 없다) | "모름(목표 파일이 없다)" |
+| `used` | 목표 파일에 `allocation`이 있다 | "운용 N번 · <규칙>", 까닭 "매매 서비스 설정의 운용 시도". 설정한 번호(`configured_allocation`)가 `null`이면 그 아래 "매매 서비스에 설정한 운용 시도 번호를 모른다(엔진에 ROBOFRAMEWORK_ALLOCATION_TRIAL이 없다). 설정과 목표 파일이 같은지 견주지 못했다." |
+| `configured_only` | 목표 파일에 `allocation`이 없고 설정한 번호가 있다 | "설정에만 있음(…)", 주황 띠 "매매 서비스 설정의 운용 시도(N번)가 목표 파일에 없다. 설정을 바꾼 뒤 새 목표 파일이 아직 없거나, 엔진이 운용 시도 기록 폴더를 몰라 읽지 못했다. 다음 매매는 목표 파일의 것을 쓴다." |
+| `unused` | 목표 파일에 `allocation`이 없고 설정한 번호도 없다 | "쓰지 않음(목표 파일에 운용이 없다. …)" |
+
+- 둘 다 있는데 번호가 다르고 `allocation_mismatch`가 참이면 주황 띠로 "매매 서비스 설정의 운용 시도(N번)와 목표 파일의 운용 시도(M번)가 다르다. 설정을 바꾼 뒤 새 목표 파일이 아직 없다. 다음 매매는 목표 파일의 것을 쓴다."를 보인다. 예측이 없으면 "모름", 기록이 깨졌으면 "기록이 깨짐"이다.
+
+ 그 아래 접힌 칸 "모델을 바꾸는 방법"에 [HOW_TO_CHANGE](../../../src/desktop/renderer/models.ts#HOW_TO_CHANGE)의 글(예측은 순위나 실험 명령줄, 운용은 `ROBOFRAMEWORK_ALLOCATION_TRIAL`을 바꾸고 매매 서비스를 다시 띄움)을 적는다. **바꾸는 단추는 없다.**
+
+**(2) 시도 목록.** 탭 `예측 시도`(`kind=prediction`)와 `운용 시도`(`allocation`). 탭을 바꾸면 자세히를 닫고 목록을 다시 읽으며, 늦게 온 옛 목록은 버린다. 목록 위에 [SELECTION_WARNING](../../../src/desktop/renderer/models.ts#SELECTION_WARNING) "여러 번 시도한 뒤 고른 성적이라 실제보다 좋게 나올 수 있다."와 `시도 N번 · 깨진 기록 K개(보기만 하고 건너뜀)`를 둔다. 표의 칸:
+
+| 칸 | 내용 |
+| --- | --- |
+| 번호, 종류 | `number`, [kindLabel](../../../src/desktop/renderer/models.ts#kindLabel)(실험, 합친 것, 전략 시도, 운용 시도) |
+| 모델 | [modelLabel](../../../src/desktop/renderer/models.ts#modelLabel): 실험은 `구조 → 목표, 특성 N개, 보정함`, 합친 것은 구성원, 전략은 `전략 · 예측 N번`(전략 이름은 [strategyLabel](../../../src/desktop/renderer/models.ts#strategyLabel)이 `market_wide` 시장 전체, `low_volatility` 낮은 변동성, `cost_aware_top_equal` 비용을 따진 상위 같은 비중, `forecast_size` 예측 크기 비중으로. 모르는 이름은 그대로), 운용은 `규칙 판 N · 예측 N번`(`rules_version`이 없거나 `null`이면 "판"을 쓰지 않는다). 빌려 온 예측 번호는 `model.predictions`(수, 배열이어도 읽음). 규칙 이름은 [ruleLabel](../../../src/desktop/renderer/models.ts#ruleLabel)이 우리말로(`grpo` GRPO 정책, `equal_weight` 같은 비중, `inverse_volatility` 변동성 역수 비중, `initial_policy` 학습 전 정책, `mean_variance` 평균-분산; 모르는 이름은 그대로) |
+| 날짜, 상태 | 시작 시각(한국 시각), [statusLabel](../../../src/desktop/renderer/models.ts#statusLabel)(성공, 실패, 끝나지 않음, 깨진 기록) |
+| 성적 | [scoreLine](../../../src/desktop/renderer/models.ts#scoreLine): 실험은 조정 샤프와 고른 횟수, 씨앗 사이 퍼짐(하나뿐이면 "씨앗 하나라 퍼짐을 모름"). 운용은 날 수와 `net_return`(비용과 무위험 수익률을 뺀 하루 평균 ± 오차). 전략은 "조정 샤프: 전략 X, 지금 정책 Y". `reward`(효용)는 이 칸과 수익률 칸에 넣지 않는다. 실패·깨진 것은 오류 글. 성공했는데 `validation`이 없으면 "매매할 수 없는 예측(성적 없음)" |
+| 수익률(비교 기간) | [itemReturn](../../../src/desktop/renderer/models.ts#itemReturn): 비교 기간(`validation`)의 비용을 뺀 `total_return`(전략은 `strategy.total_return`). 칸 이름에 "비교 기간"을 적는다. 자세히의 검증 구간 전체와 다를 수 있기 때문이다 |
+| 최종 시험 구간 | [holdoutLabel](../../../src/desktop/renderer/models.ts#holdoutLabel): 본 적 있음, 없음, 모름(`null`). 운용·전략 시도는 홀드아웃을 열지 않으므로 "예측 N번이 최종 시험 구간을 본 적 있음"처럼 빌려 온 예측을 적는다 |
+
+**숫자 쓰기.** 음수는 늘 빼기 글자 `−`를 쓴다(수익률은 [formatRate](../../../src/desktop/renderer/models.ts#formatRate), 샤프·정보 비율·상관은 [formatNumber](../../../src/desktop/renderer/models.ts#formatNumber)). 최대 낙폭은 엔진이 크기(양수)로 주든 음수로 주든 [formatDrawdown](../../../src/desktop/renderer/models.ts#formatDrawdown)이 `−14.6%`로 쓴다. 좋은 값처럼 보이지 않게 하기 위해서다. 회전율, 비중, 비용은 방향이 없어 [formatShare](../../../src/desktop/renderer/models.ts#formatShare)가 `+` 없이 쓴다.
+
+**수익률의 한 줄**([returnLine](../../../src/desktop/renderer/models.ts#returnLine)): `+11.8% (2023-01-02~2025-05-22, 비용 뺌) · 같은 기간 KOSPI +8.3%`. 비용은 `after_costs`로 "비용 뺌", "비용 빼기 전", "비용 모름". `benchmark.already_subtracted`가 참인 것(운용 시도의 `net_return`)은 `비용과 무위험 수익률을 뺀 하루 평균 +0.034% ± 0.012% (2023-01-02~2025-05-22)`로 보이고, 비교 지수를 모른다고 숨기지 않는다(기간이 없으면 `validation`의 `start`, `end`로 채운다). 그 밖에 견준 지수의 값이 `null`이면 `같은 기간 KOSPI 모름(<why>)`이라고 적는다. **기간(`start`, `end`)이나 `benchmark`가 없으면 숫자를 보이지 않고** "수익률을 보이지 않음(기간이나 견준 지수를 모름)"이라고 적는다. 값이 없으면 `—`다.
+
+**(3) 자세히.** 줄을 누르면 그 시도를 읽어 아래에 보인다(늦게 온 옛 응답은 버린다).
+
+- 종류, 모델, 상태, 제안 까닭, 실패면 오류 글. 다시 SELECTION_WARNING.
+- 성적(목록의 성적 칸과 같음). 운용 시도는 그 아래에 [rewardLine](../../../src/desktop/renderer/models.ts#rewardLine)·[utilityLine](../../../src/desktop/renderer/models.ts#utilityLine)의 "보상(효용, 수익률 아님) 하루 평균 X ± E, 시도 수로 깎으면 D (기간)"을 따로 두고 수익률과 견주지 않는다고 적는다. 효용은 %로 보이지 않는다.
+- 시도 횟수([multipleTestingLine](../../../src/desktop/renderer/models.ts#multipleTestingLine)): 예측은 "시도 N번 중 고름. 우연의 기준(조정 샤프) X를 넘음/못 넘음 · 깨진 기록 K개는 시도 수에만 듦". 기준(`chance_threshold`)이 `null`이면 "우연의 기준을 잴 수 없어 넘었는지 모름", `passes`만 `null`이면 "넘었는지 모름". 운용은 "운용 시도 N번을 반영해 깎은 하루 평균(start~end): 비용과 무위험 수익률을 뺀 수익률 …%, 보상(효용) …"이고 기간은 `validation`의 `start`~`end`다. 기간을 모르면 "…깎은 하루 평균: 기간을 몰라 보이지 않음"으로 수익률을 보이지 않는다. `allocation_count`가 `null`이면 "운용 시도 수(모름)를 반영해…"다.
+- 실험은 기간을 적어 둘 다 보인다: "비교 기간: <validation.total_return의 한 줄>"(목록의 수익률과 같음)과 "검증 구간 전체: <whole.total_return의 한 줄>". 전략 시도는 [strategyLines](../../../src/desktop/renderer/models.ts#strategyLines)로 `validation`(비교 기간)과 `whole`(검증 구간 전체)의 `strategy`(전략)와 `policy`(지금 정책)를 각각 "<기간 이름> 전략: <수익률의 한 줄> · 조정 샤프 X" 한 줄씩 보인다. 한쪽이 없으면 "성적 없음".
+- 구간마다의 성적([foldRows](../../../src/desktop/renderer/models.ts#foldRows), [FoldRow](../../../src/desktop/renderer/models.ts#FoldRow)): 실험은 학습·검증 기간(`training_start`, `training_end`, `validation_start`, `validation_end`; 없으면 `?`), 수익률의 한 줄, 순위 상관과 오차 비율. 운용은 학습·검증·시험 기간과 규칙마다의 `net_return`과 `reward`(각각 위의 글), 그리고 "시험 기간(start~end)의 하루 평균".
+- 견줄 기준([referenceLines](../../../src/desktop/renderer/models.ts#referenceLines)): 실험은 묶음(KOSPI 지수, 같은 비중 바구니, 낮은 변동성 바구니)마다 `<이름> (기간, 비용 표시): 수익률 X · 같은 기간 KOSPI Y · <주요 지표>` 한 줄이다([referenceRows](../../../src/desktop/renderer/models.ts#referenceRows), [ReferenceRow](../../../src/desktop/renderer/models.ts#ReferenceRow)). KOSPI 지수 자신의 줄에는 "같은 기간 KOSPI"를 쓰지 않는다. 비용 표시는 한 번만 적는다: `kospi`는 "비용 없음(지수라 비용과 배당이 없다)"이고 "비용 빼기 전"을 함께 쓰지 않는다. 바구니는 "비용 뺌". 지표는 `metrics` 안(과 겉)의 수를 [metricGroups](../../../src/desktop/renderer/models.ts#metricGroups)([MetricGroups](../../../src/desktop/renderer/models.ts#MetricGroups))가 우리말 이름으로 적고, 값이 `null`인 것은 뺀다. 샤프, 조정 샤프, 연 수익률, 최대 낙폭, 평균 현금 비중, 이 실험과의 초과수익 상관(이 차례)만 그 줄에 보이고, 나머지(정보 비율, 회전율, 최대 비중, `blocked_buy_count` "상한가 등으로 사지 못한 횟수", `blocked_sell_count` "하한가 등으로 팔지 못한 횟수", `excess_correlation` "이 실험과의 초과수익 상관(1에 가까우면 거의 같은 전략)"(이 실험과 그 기준의 초과수익이 얼마나 같이 움직이는지. 1에 가까우면 그 기준과 거의 같은 전략이라는 경고라 접지 않고 주요 지표 끝에 보인다) 등)는 접은 칸 "다른 지표 N개"에 둔다. 모르는 지표는 접은 칸에 원래 이름으로 보인다. [metricLines](../../../src/desktop/renderer/models.ts#metricLines)는 둘을 이은 것이다. 기간이 없으면 "기간을 몰라 지표를 보이지 않음". 운용 시도의 `baselines`는 규칙마다 `net_return`과 `reward`(이은 시험 기간 전체의 하루 평균).
+- 최종 시험 구간([holdoutDetail](../../../src/desktop/renderer/models.ts#holdoutDetail)): 본 적 있음·없음·모름, 사용자가 평가한 것마다 "<분기> 분기에 평가함: 통과/통과 못 함 (홀드아웃 기간, 비용 뺌) · KOSPI 수익률 모름(<까닭>) · KOSPI와 견준 정보 비율 <information_ratio>"(엔진의 영어 `why` "the ledger does not keep the KOSPI return …"는 "장부에 그 기간의 KOSPI 수익률이 없다. 정보 비율이 KOSPI와 견준 값이다"로), 끝나지 않은 평가 수, 장부에서 읽지 못한 파일 수.
+- 깨진 기록이면 "깨진 기록이라 읽지 못했다: <오류의 종류와 파일>"만 보인다.
+- **모양이 틀린 항목**: `attempts`(목록), `folds`(구간), `holdout.evaluated`(평가)가 배열이 아니거나 그 항목이 객체가 아니면(`null` 등) 건너뛰고 "읽지 못한 항목 N개(건너뜀)"(평가는 "읽지 못한 평가 항목 N개(건너뜀)")를 그 자리에 알린다([readableItems](../../../src/desktop/renderer/models.ts#readableItems), [unreadNote](../../../src/desktop/renderer/models.ts#unreadNote)). 화면은 멈추지 않는다.
+
+**상태마다의 모습.**
+
+| 상태 | 모습 |
+| --- | --- |
+| 읽는 중 | "읽는 중", "시도 목록을 읽는 중" |
+| 실험 기록 폴더 설정 없음(`not_configured`) | 지금 쓰는 모델과 목록 자리에 "실험 기록 폴더 설정이 없다. 엔진에 실험 기록 폴더를 정하면 보인다." |
+| 엔진이 꺼지는 중(`shutting_down`, 503) | "엔진이 꺼지는 중이다. 엔진을 다시 띄운 뒤 다시 읽는다." |
+| 없는 번호(`attempt_not_found`), 기록 폴더를 읽지 못함(`models_unreadable`), 읽는 일이 결과 없이 끝남(`models_failed`), 엔진의 60초 초과(`models_timeout`), 닿지 못함, 앱의 시간 초과, 토큰 거부, 답을 읽을 수 없음 | [modelFailure](../../../src/desktop/renderer/models.ts#modelFailure)의 글. 모르는 `code`는 "모델 기록을 읽지 못했다(<code>)." |
+| 깨진 기록 | 목록에 남기고 붉게, 상태 "깨진 기록", 성적 칸에 오류. 개수를 목록 위에 |
+| 실패한 시도 | 붉게, 성적 칸에 오류 글 |
+| 설정과 목표 파일이 다름 | 맨 위 주황 띠 |
+| 예외 | "엔진의 답을 읽을 수 없다."(화면이 멈추지 않음) |
+
+- 이 화면에 있어도 위의 붙은 칸의 계좌 띠와 긴급 정지는 그대로 쓴다(5.6).
+
+### 5.8 시작 화면
+
+엔진을 띄우지 못했거나 컴퓨터에 빠진 것이 있을 때 무엇을 할지 보이는 화면이다. 판단과 글은 [setup.ts](../../../src/desktop/renderer/setup.ts)에 있다.
+
+**엔진 알림**([EngineBanner.vue](../../../src/desktop/renderer/EngineBanner.vue)). 메뉴 위의 붙은 칸(계좌 띠와 긴급 정지 아래)에 둔다. 어느 화면에서나 보인다. `starting`이면 1초마다, 그 밖이면 30초마다 상태를 다시 읽는다.
+
+- `ready`, `attached`, `external`이고 경고가 없으면 알림이 없다. `attached`면 작게 "이미 떠 있던 엔진 API에 붙었다. 앱을 닫아도 끄지 않는다.", 경고가 있으면 노랑으로 경고를 보인다(예: 위험 관리 폴더가 없으면 "긴급 정지가 듣지 않는다").
+- `starting`: "엔진 API를 띄우는 중이다."
+- `failed`, `exited`: 빨강으로 [engineView](../../../src/desktop/renderer/setup.ts#engineView)의 제목과 까닭, 할 일, `problems`를 보이고 "다시 띄우기" 단추(`startEngine`)와 "시작 화면 보기"를 둔다.
+- **띄운 뒤 다시 확인한 결과가 5**(4.9의 다시 확인): 아래 종료 코드 5와 같이 크게 알리고 제목은 "엔진이 쓰는 폴더가 매매 컨테이너와 달라졌다", 할 일은 `.env`와 매매 컨테이너를 맞추고 앱을 다시 켜는 것이다.
+- **긴급 정지 뒤**: 정지 결과 아래에 확인하는 동안 [STOP_CHECKING](../../../src/desktop/renderer/setup.ts#STOP_CHECKING) "정지가 매매에 닿았는지 확인하는 중이다."를, 끝나면 [stopReachLine](../../../src/desktop/renderer/setup.ts#stopReachLine)을 보인다.
+  - 다름(5): 붉은 테두리의 큰 글로 "정지가 매매에 닿지 않았을 수 있다. 엔진이 쓰는 폴더가 매매 컨테이너와 다르다."와 텔레그램 정지 방법.
+  - 확인하지 못함: 같은 큰 글로 "정지가 매매에 닿았는지 확인하지 못했다(<까닭>)."와 텔레그램 정지 방법. 말 없음이나 "같다"로 두지 않는다.
+  - 같음: 작은 회색 글 "엔진이 매매 컨테이너와 같은 폴더를 쓴다고 다시 확인했다."
+- 경고는 띄울 때의 `warnings`와 다시 확인한 `warnings`를 함께(같은 글은 한 번) 보인다.
+- **종료 코드 5(매매 컨테이너와 폴더가 다름)**: 알림 전체를 크게 빨강으로 하고 "화면의 긴급 정지가 매매 서비스에 닿지 않는다."를 맨 위에 둔다. 그 아래 [TELEGRAM_STOP](../../../src/desktop/renderer/setup.ts#TELEGRAM_STOP)의 "텔레그램 봇에 `/halt <까닭>`을 보내 멈춘다. 봇이 없으면 매매 서비스 쪽에서 `python -m roboframework.risk halt`를 돌리거나 증권사 앱에서 멈춘다."를 적는다.
+
+[engineView](../../../src/desktop/renderer/setup.ts#engineView)의 글:
+
+| 상태 | 제목 | 할 일 |
+| --- | --- | --- |
+| 종료 코드 2 | 엔진 설정이 틀렸다 | `.env`의 `ROBOFRAMEWORK_TRADING_DIR`이 있는 폴더의 절대 경로인지 본다. 시작 화면의 준비 확인을 본다 |
+| 종료 코드 4 | 엔진 API의 포트(8731)를 다른 프로그램이 쓴다 | 그 프로그램을 끄고 다시 띄운다(`ss -ltnp 'sport = :8731'`로 찾는다) |
+| 종료 코드 5 | 엔진이 쓸 폴더가 매매 컨테이너와 다르다(또는 견줄 수 없다) | `.env`와 셸의 값, 매매 컨테이너를 띄운 `.env`를 맞추고 다시 띄운다. 긴급 정지 안내(위) |
+| 그 밖의 종료 코드 | 엔진 API가 띄우기 전에 끝났다(코드 N) | 터미널에서 `engine-api check`를 돌려 본다 |
+| `spawn_failed` | uv를 찾지 못해 엔진을 띄우지 못했다 | 시작 화면의 준비 확인을 따라 uv를 깔고, 앱을 다시 켠다 |
+| `no_token` | 엔진 API가 60초 안에 뜨지 않았다 | 다시 띄운다. 되풀이되면 터미널에서 `engine-api run`을 돌려 오류를 본다 |
+| `bad_output` | 엔진 API의 답을 읽지 못했다 | 같음 |
+| `exited` | 엔진 API가 도중에 멈췄다(코드 N) | 다시 띄운다. 긴급 정지가 지금은 듣지 않는다 |
+
+터미널 명령은 [engineCheckCommand](../../../src/desktop/renderer/setup.ts#engineCheckCommand)로 저장소 경로 없이 `uv run --extra api python -m roboframework.services engine-api check`를 보인다(저장소 루트에서 돌린다고 적는다).
+
+**시작 화면**([SetupPanel.vue](../../../src/desktop/renderer/SetupPanel.vue), 메뉴 `시작`):
+
+1. **엔진 API**: 위의 알림과 같은 내용에 다시 확인의 결과([recheckLine](../../../src/desktop/renderer/setup.ts#recheckLine): 같다, 다르다, 확인하지 못했다와 까닭), `attached`면 앱이 띄운 것이 아니라 닫아도 끄지 않는다는 말과 끄는 명령(복사만), `check`의 매매 컨테이너 상태([containerLabel](../../../src/desktop/renderer/setup.ts#containerLabel))와 쓰는 폴더(`settings`), 경고를 더한다.
+2. **컴퓨터 준비**: 화면을 열면 `checkSetup()`을 한 번 부르고 "다시 확인" 단추를 둔다(도는 동안 막는다. 오래 걸릴 수 있다고 적는다). 결과의 `ready`면 "준비됨", 아니면 "할 일이 있다". `restart`가 `login`·`reboot`면 다시 로그인·다시 켜라고 맨 위에 적는다.
+   - 항목마다 [checkGroup](../../../src/desktop/renderer/setup.ts#checkGroup)으로 **준비됨**(`ok`), **할 일**(`missing`, `action`, `waiting`), **확인 필요**(`warning`), **건너뜀**(`skipped`), **모름**(그 밖의 상태)으로 나눠, 할 일을 맨 위에 둔다. 줄에는 이름, 상태 이름([setupStatusLabel](../../../src/desktop/renderer/setup.ts#setupStatusLabel)), `detail`, `action`.
+   - **설치할 차례**(`steps`): 단계마다 이름, 주의, 명령. 앱은 설치하지 않는다. "터미널에서 `bash deploy/setup.sh install`을 돌리면 묻고 차례로 한다"고 적는다.
+   - **사람이 할 관리자 명령**(`manual_steps`): 단계마다 이름, 주의, 명령과 "복사" 단추. 앱은 이 명령을 돌리지 않는다. 복사는 화면의 클립보드 쓰기(`navigator.clipboard.writeText`)이고, 쓰지 못하면 명령 글을 골라 두었다고 알린다.
+   - **`.env` 채우기**(`fill`): `lines`가 있으면 파일(`env_file`, 만들어야 하면 그렇다고), 줄마다 지금 상태, 적을 줄, 폴더를 만드는지를 보인다. 앱은 쓰지 않는다. "터미널에서 저장소 루트로 가서 `bash deploy/setup.sh`를 돌리면 이것을 보여 주고 `y`로 동의할 때 쓴다"를 적고 그 명령을 복사하게 한다([FILL_COMMAND](../../../src/desktop/renderer/setup.ts#FILL_COMMAND)).
+   - 실패: [setupFailure](../../../src/desktop/renderer/setup.ts#setupFailure)의 글(`spawn_failed`: bash나 저장소의 `deploy/setup.sh`를 찾지 못함, `timeout`, `bad_output`, `exit_2`: 명령이 틀림).
+- 이 화면에도 위의 붙은 칸의 긴급 정지가 그대로 있다(5.6).
+
+### 5.9 자동 투자 칸
+
+계좌 화면에서 요약 칸 넷 바로 아래, 화면 너비 전체의 칸이다([AutoTradingPanel.vue](../../../src/desktop/renderer/AutoTradingPanel.vue)). 자료를 주는 쪽이 자동 투자의 함수 둘을 가질 때만 그린다([pickAutoTrading](../../../src/desktop/renderer/bridge.ts#pickAutoTrading)). 안전 상태 칸에는 한 줄 "자동 투자: 켜짐/꺼짐/모름 (아래 칸에서 바꾼다)"만 둔다.
+
+- **긴급 정지와 나눔**: 긴급 정지는 맨 위 붙은 칸의 붉은 단추와 붉은 확인 칸이다. 자동 투자는 계좌 화면 안의 칸이고 테두리와 단추가 파란색·회색이며 붉은색을 쓰지 않는다. 제목은 "자동 투자"이고 그 아래에 "긴급 정지와 다르다. 끄면 다음 매매 회차부터 새 주문을 내지 않을 뿐이다."를 둔다.
+- **상태**([autoTradingView](../../../src/desktop/renderer/autoTrading.ts#autoTradingView), [AutoTradingView](../../../src/desktop/renderer/autoTrading.ts#AutoTradingView)): 큰 글 "자동 투자: 켜짐", "자동 투자: 꺼짐", "자동 투자: 모름". 읽지 못했으면(응답 없음, 실패, 모양이 틀림) 켜짐이나 꺼짐으로 보이지 않고 "모름"과 실패 글을 보인다. 그 아래 바꾼 시각(한국 시각), 바꾼 곳(`app` 앱, `telegram` 텔레그램, `command` 명령줄, 모르는 값은 그대로), 까닭. 바꾼 기록이 없으면(`changed_at`이 `null`) "바꾼 기록 없음(처음부터 켜짐)". `problem`이 있으면 주황 줄 "자동 투자 파일을 읽지 못해 꺼짐으로 본다: <problem>". 켜짐인데 긴급 정지가 켜져 있으면 "긴급 정지가 켜져 있어 지금은 주문이 나가지 않는다."를 더한다.
+- **끄기**(켜짐이거나 모름일 때 `자동 투자 끄기`): 누르면 바로 바꾸지 않고 확인 칸을 연다([OFF_CONFIRM](../../../src/desktop/renderer/autoTrading.ts#OFF_CONFIRM)): "자동 투자를 끌까요? 가진 주식은 그대로 두고, 다음 매매 회차부터 새 주문만 쉰다. 이미 낸 주문은 취소되지 않는다(증권사 앱에서 확인한다). 급하면 위의 긴급 정지를 쓴다." 까닭 입력(선택, 200자), `끈다`, `취소`.
+- **켜기**(꺼짐일 때 `자동 투자 켜기`): 확인 칸을 연다([onConfirmLines](../../../src/desktop/renderer/autoTrading.ts#onConfirmLines)`(halted)`): "자동 투자를 켤까요? 다음 매매 회차부터 새 주문이 나간다." 긴급 정지가 켜져 있으면 "긴급 정지가 켜져 있어 켜도 주문이 나가지 않는다. 정지를 풀려면 텔레그램에서 /resume을 보낸다. 풀어도 그날 주문은 다시 나가지 않는다(다음 회차부터 나간다)."를, 긴급 정지 상태를 모르면 "긴급 정지가 켜져 있는지 모른다. 켜져 있으면 켜도 주문이 나가지 않는다."를 더한다. 까닭 입력, `켠다`, `취소`.
+- **결과**([changeLine](../../../src/desktop/renderer/autoTrading.ts#changeLine)): `changed`면 "자동 투자를 껐다."·"자동 투자를 켰다."(이미 그 상태였으면 "이미 꺼져 있다."·"이미 켜져 있다."). `refused`면 code마다의 글([autoTradingMessage](../../../src/desktop/renderer/autoTrading.ts#autoTradingMessage)): `live_account` "실계좌에서는 앱이 자동 투자를 켜지 않는다. 상태는 그대로다.", `auto_trading_unwritable` "엔진이 자동 투자 파일을 쓰지 못했다. 상태는 그대로다.", `not_configured` "엔진에 자동 투자 설정(계좌 폴더)이 없다.", `bad_request` "요청이 틀렸다(까닭은 200자 이하).", `unauthorized`, `unreachable` 등 연결 실패의 글, 모르는 code는 "자동 투자를 바꾸지 못했다(<code>)." `unknown`이면 "답을 받지 못해 바뀌었는지 모른다. 다시 읽어 확인한다." 그 뒤 화면은 늘 상태를 다시 읽는다([afterUnknownLine](../../../src/desktop/renderer/autoTrading.ts#afterUnknownLine)). `unknown` 뒤 다시 읽은 상태가 바란 것이면 "다시 읽어 보니 꺼져(켜져) 있다.", 그대로면 [LATE_RECHECK](../../../src/desktop/renderer/autoTrading.ts#LATE_RECHECK) "엔진이 늦게 바꿀 수 있어 잠시 뒤 다시 읽는다."를 보이고 3초 뒤 한 번 더 읽어 "다시 읽어 보니 꺼져 있다."나 "다시 읽어 보니 바뀌지 않았다."로 고친다. 다시 읽지도 못했으면 상태를 "모름"으로 둔다. 결과 글은 자기가 말하는 상태를 함께 갖고([ResultLine](../../../src/desktop/renderer/autoTrading.ts#ResultLine)의 `claims`), 나중에 읽은 상태(30초마다의 읽기 등)가 그와 다르면 결과 글을 지운다.
+- **낡은 엔진**: 이 경로가 없는 엔진(404, `not_found`나 `http_404`)이면 읽기와 바꾸기 모두 [OLD_ENGINE](../../../src/desktop/renderer/autoTrading.ts#OLD_ENGINE) "엔진이 낡아 자동 투자를 모른다. 엔진을 새 판으로 바꾼다."를 보이고, 상태는 "모름"이며 끄기·켜기 단추를 두지 않는다.
+- 요청 중에는 단추를 막는다. 계좌 자료를 새로 읽을 때(30초마다, 새로 고침, 긴급 정지 뒤) 자동 투자도 다시 읽는다. 늦게 온 옛 답은 버린다.
+- 실전 주문을 켜는 단추는 없다. 실계좌에서 켜기를 누르면 엔진이 거부하고 그 글을 보인다.
 
 ## 6. 빌드와 실행
 
@@ -301,7 +488,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | `npm test` | Vitest로 `tests/unit/desktop/`의 단위 테스트를 한 번 돌린다 |
 | `npm run typecheck` | `vue-tsc`로 `src/desktop/tsconfig.json`의 타입을 검사한다(출력 없음) |
 | `npm run build` | 타입 검사, 화면 빌드([vite.config.ts](../../../src/desktop/vite.config.ts), `out/desktop/renderer/`), 주 프로세스 컴파일(`tsc`, `out/desktop/main/`)을 차례로 한다 |
-| `npm start` | 빌드한 앱을 Electron으로 띄운다. 먼저 `npm run build`를 한다. 엔진에 붙으려면 `ROBOFRAMEWORK_ENGINE_TOKEN_FILE`(필요하면 `ROBOFRAMEWORK_ENGINE_URL`)을 준다 |
+| `npm start` | 빌드한 앱을 Electron으로 띄운다. 먼저 `npm run build`를 한다. 엔진 API는 앱이 띄운다([4.9](#49-엔진-띄우기)). 따로 띄운 엔진에 붙으려면 `ROBOFRAMEWORK_ENGINE_TOKEN_FILE`(필요하면 `ROBOFRAMEWORK_ENGINE_URL`)을 준다 |
 | `npm run start:sample` | 예시 자료로 띄운다(`electron . --sample`). 엔진이 필요 없다 |
 | `npm run screenshot:sample` | 예시 자료로 띄워 화면을 `out/desktop/screenshot.png`로 남기고 끝낸다(`electron . --sample --screenshot=out/desktop/screenshot.png`). 화면(디스플레이)이 있어야 한다. 리눅스 서버에서는 `xvfb-run -a npm run screenshot:sample` |
 
@@ -319,12 +506,20 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | 테스트 | 확인하는 동작 |
 | --- | --- |
 | [main/app.test.ts](../../../tests/unit/desktop/main/app.test.ts) | [4.1](#41-창과-앱-수명)의 `createMainWindow`(격리 설정과 preload, 파일 읽기, 읽기 실패 시 거부, 다른 주소로 옮기기·돌려보내기와 새 창을 막고 앱 주소는 둠)와 `startApp`(준비되면 IPC 등록과 창 열기, 모든 창이 닫힐 때의 플랫폼별 동작, 활성화 시 창 다시 열기, 창을 열지 못하면 종료 코드 1, 그림 남기기), `parseLaunchOptions`, 회원 계정을 주면 그 채널 넷도 등록함([4.6](#46-회원-계정)), 키 관리를 주면 그 채널 셋도 등록함([4.7](#47-키-관리)) |
-| [main/engine.test.ts](../../../tests/unit/desktop/main/engine.test.ts) | [4.3](#43-엔진-api-부르기): 다섯 경로를 토큰과 함께 부름, 설정 없음·밖 주소, 토큰 파일 없음, 닿지 못함, 시간 초과, 401, JSON 아님, 본문이 멈추면 시간 초과, `empty`·`broken`은 실패가 아님, 정지 성공·이미 정지, `stop_failed_settings_broken`과 `stop_not_applied`의 다른 글, 모르는 코드·이상한 답·보낸 뒤 시간 초과·보낸 뒤 끊긴 연결은 `maybe`, 연결이 맺어지지 않은 실패만 `not_stopped`, 결과와 실패 글에 토큰이 없음; [4.6](#46-회원-계정): 로그인 상태 읽기, 로그인·가입의 본문과 결과에 비밀번호가 없음, 실패 `code`, 닿지 못함·설정 없음·JSON 아님, 로그아웃은 본문 없음, 회원 계정 요청의 긴 제한 시간; [4.7](#47-키-관리): 키 목록, 넣기의 PUT 본문과 결과에 값이 없음, 지우기의 DELETE, 실패 `code` 일곱, 닿지 못함 |
-| [main/sample.test.ts](../../../tests/unit/desktop/main/sample.test.ts) | [4.4](#44-예시-자료): 예시 자료의 모양과 합(총액 = 현금 + 보유), 정지를 누르면 켜짐, 예시 회원 계정의 로그인·로그아웃과 실패 흉내, 이메일 가리기, 예시 키 관리의 열 개 키와 넣기·지우기, 실패 흉내 |
-| [main/ipc.test.ts](../../../tests/unit/desktop/main/ipc.test.ts) | [4.5](#45-ipc와-그림-남기기): 채널 등록, 앱 밖에서 보낸 요청 거절(다른 `file:` HTML과 프레임 없음 포함, `isAppPage`의 쿼리·경로, 설치 경로의 특수 글자), 정지 예외는 `maybe`, 까닭 검사, 예외를 실패로 바꿈, preload가 내놓는 함수와 채널 이름이 같고 토큰을 다루지 않음; [4.6](#46-회원-계정): 네 채널 등록, 앱 밖 거절, 이메일·비밀번호 검사, 예외를 비밀번호 없이 실패로 바꿈, preload가 아홉 함수만 내놓고 콘솔·저장소를 쓰지 않음; [4.7](#47-키-관리): 세 채널 등록, 앱 밖 거절, 모르는 이름·틀린 값은 엔진을 부르지 않음, 예외를 값 없이 실패로 바꿈 |
+| [main/engine.test.ts](../../../tests/unit/desktop/main/engine.test.ts) | [4.3](#43-엔진-api-부르기): 다섯 경로를 토큰과 함께 부름, 설정 없음·밖 주소, 토큰 파일 없음, 닿지 못함, 시간 초과, 401, JSON 아님, 본문이 멈추면 시간 초과, `empty`·`broken`은 실패가 아님, 정지 성공·이미 정지, `stop_failed_settings_broken`과 `stop_not_applied`의 다른 글, 모르는 코드·이상한 답·보낸 뒤 시간 초과·보낸 뒤 끊긴 연결은 `maybe`, 연결이 맺어지지 않은 실패만 `not_stopped`, 결과와 실패 글에 토큰이 없음; [4.6](#46-회원-계정): 로그인 상태 읽기, 로그인·가입의 본문과 결과에 비밀번호가 없음, 실패 `code`, 닿지 못함·설정 없음·JSON 아님, 로그아웃은 본문 없음, 회원 계정 요청의 긴 제한 시간; [4.7](#47-키-관리): 키 목록, 넣기의 PUT 본문과 결과에 값이 없음, 지우기의 DELETE, 실패 `code` 일곱, 닿지 못함; [4.8](#48-모델-관리): 세 경로를 토큰과 함께 GET, JSON 그대로, 설정 없음·없는 번호·닿지 못함의 `code`, 결과에 토큰이 없음, 자동 투자의 읽기·바꾸기(PUT 본문, 까닭이 비면 뺌), `enabled`가 틀린 답, `live_account` 거부, 보낸 뒤 시간 초과·끊김은 모름, 보내기 전 실패·토큰 거절은 거부 |
+| [main/launcher.test.ts](../../../tests/unit/desktop/main/launcher.test.ts) | [4.9](#49-엔진-띄우기)(가짜 프로세스): 정해진 명령을 셸 없이 저장소 루트에서 띄움, 토큰 파일이 생기면 `ready`, 다시 띄우지 않음, 종료 코드 3은 붙고 끄지 않음, 2·4·5·그 밖은 `failed`와 `problems`, 명령 없음과 다시 띄우기, 토큰 파일이 생기지 않으면 끄고 `no_token`, 띄우기 전부터 있던 토큰 파일로는 `ready`가 되지 않음(1초 너그러움), 3인데 JSON 없음, 도중에 죽음은 `exited`, 앱을 닫을 때 자기 것만 끔, 토큰 파일 설정이 있으면 띄우지 않음, 첫 줄만 읽음, 다시 확인(5를 남김, 함께 기다림, 떠 있지 않으면 안 돌리고 `not_running`, 시간 초과, 5분마다와 멈춤), 붙은 엔진이 죽음(다시 확인의 `ready`면 `exited`와 다시 띄우기, `running`이면 그대로, 계좌 읽기가 닿지 않으면 바로 다시 확인), 준비 확인(JSON, 함께 기다림, 종료 코드 2·JSON 아님·명령 없음·시간 초과) |
+| [main/sample.test.ts](../../../tests/unit/desktop/main/sample.test.ts) | [4.4](#44-예시-자료): 예시 자료의 모양과 합(총액 = 현금 + 보유), 정지를 누르면 켜짐, 예시 회원 계정의 로그인·로그아웃과 실패 흉내, 이메일 가리기, 예시 키 관리의 열두 개 키와 넣기·지우기, 실패 흉내, 예시 모델 자료가 실제 `catalog` 모양(견줄 기준의 `metrics`, 전략 시도, 수 `predictions`, 운용 구간의 `number`·`training`), 예시 자동 투자(처음 켜짐, 끄고 켬, 이미 그 상태면 기록 그대로, 장면 넷) |
+| [main/ipc.test.ts](../../../tests/unit/desktop/main/ipc.test.ts) | [4.5](#45-ipc와-그림-남기기): 채널 등록, 앱 밖에서 보낸 요청 거절(다른 `file:` HTML과 프레임 없음 포함, `isAppPage`의 쿼리·경로, 설치 경로의 특수 글자), 정지 예외는 `maybe`, 까닭 검사, 예외를 실패로 바꿈, preload가 내놓는 함수와 채널 이름이 같고 토큰을 다루지 않음; [4.6](#46-회원-계정): 네 채널 등록, 앱 밖 거절, 이메일·비밀번호 검사, 예외를 비밀번호 없이 실패로 바꿈, preload가 아홉 함수만 내놓고 콘솔·저장소를 쓰지 않음; [4.7](#47-키-관리): 세 채널 등록, 앱 밖 거절, 모르는 이름·틀린 값은 엔진을 부르지 않음, 예외를 값 없이 실패로 바꿈; [4.8](#48-모델-관리): 세 채널 등록, 앱 밖 거절, 틀린 종류·번호는 엔진을 부르지 않음, 예외를 `bad_response`로, preload가 열여섯 함수만 내놓고 시작 화면의 채널은 인자가 없음; [4.9](#49-엔진-띄우기): 네 채널 등록, 화면이 보낸 인자(명령 글)를 넘기지 않음, 앱 밖 거절, 예외, 자동 투자의 두 채널과 앱 화면만 받음, 틀린 인자는 엔진을 부르지 않음, 예외를 바꿈, preload의 두 함수 |
 | [renderer/dashboard.test.ts](../../../tests/unit/desktop/renderer/dashboard.test.ts) | [5.2](#52-표시-규칙): 금액과 비율의 표시, 모르는 값, 계좌 종류의 띠, 현금 비중, 오늘 바뀐 금액과 입출금, 오늘이 아닌 계좌 조회의 제목, 비중 차이, 그래프, 주문 줄(증권사 거부·취소는 접수가 아님), 안전 요약(설정 오류, 주문 기록만 깨짐, `halted` 없음은 모름), 정지 결과의 글, 연결 실패에 마지막 자료 남기기 |
 | [renderer/auth.test.ts](../../../tests/unit/desktop/renderer/auth.test.ts) | [5.4](#54-회원-계정-화면): 엔진 API 2.12의 13개 `code`와 연결 실패 넷의 글(하나라도 빠지면 실패), 모르는 `code`, 결과 줄, 상태마다의 제목 |
 | [renderer/AuthPanel.test.ts](../../../tests/unit/desktop/renderer/AuthPanel.test.ts) | [5.4](#54-회원-계정-화면): 로그인하지 않은 상태와 쓰임, 로그인·가입·로그아웃 성공, 틀린 비밀번호, 이미 있는 이메일, 연결 안 됨과 설정 없음, 상태를 읽지 못함, 예외, 비밀번호가 보내기 전에 지워지고 화면·저장소·콘솔에 남지 않음, 로그인하지 않고 긴급 정지, 계정 함수가 없으면 칸이 없음, `signed_in`의 `problem`, 요청 중 탭 막기, 배치(탭, 이름표, 보내는 단추 하나) |
 | [renderer/keys.test.ts](../../../tests/unit/desktop/renderer/keys.test.ts) | [5.5](#55-키-관리-화면): 엔진 API 2.16의 일곱 `code`와 연결 실패 다섯의 글(하나라도 빠지면 실패), 모의·실전 묶음, 들어 있음·바꾼 날·쓰는 서비스, 확인이 필요한 때, 결과와 상태의 글 |
-| [renderer/KeysPanel.test.ts](../../../tests/unit/desktop/renderer/KeysPanel.test.ts) | [5.5](#55-키-관리-화면)·[5.6](#56-메뉴): 줄의 내용과 모의·실전의 색과 말, 실전 주문 단추 없음, 값이 보내기 전에 지워지고 화면·저장소·콘솔·결과에 남지 않음, 매매에 닿는 키의 확인과 닿는 곳의 명령, 지우기 확인과 취소, 실패의 까닭마다, 예외, 보관소 깨짐·목록 못 읽음, 메뉴를 옮겨도 계좌 띠와 긴급 정지가 보이고 됨, 키 함수가 없으면 메뉴에 없음 |
+| [renderer/KeysPanel.test.ts](../../../tests/unit/desktop/renderer/KeysPanel.test.ts) | [5.5](#55-키-관리-화면)·[5.6](#56-메뉴): 모의 앱 키에 실전 키를 넣지 말라는 글, 요청 중 메뉴를 옮겨도 결과와 명령이 남음, 줄의 내용과 모의·실전의 색과 말, 실전 주문 단추 없음, 값이 보내기 전에 지워지고 화면·저장소·콘솔·결과에 남지 않음, 매매에 닿는 키의 확인과 닿는 곳의 명령, 지우기 확인과 취소, 실패의 까닭마다, 예외, 보관소 깨짐·목록 못 읽음, 메뉴를 옮겨도 계좌 띠와 긴급 정지가 보이고 됨, 키 함수가 없으면 메뉴에 없음, 화면을 떠나면 보내지 않은 값과 입력 단계가 지워지고 결과 줄과 명령은 남음 |
+| [renderer/autoTrading.test.ts](../../../tests/unit/desktop/renderer/autoTrading.test.ts) | [5.9](#59-자동-투자-칸): 켜짐·꺼짐과 바꾼 시각·곳·까닭, 읽지 못하면 모름(끄기만), 망가진 파일의 꺼짐과 까닭, 켜짐인데 긴급 정지 중, 끄기·켜기의 확인 글(/resume, 그날 주문은 다시 나가지 않음, 정지 상태 모름), 바뀜·이미 그 상태·거부(code마다)·모름의 글, 모름 뒤 다시 읽은 결과, 끄기 확인의 긴급 정지 안내, 낡은 엔진(404), 늦게 바뀜에 대비한 두 번째 읽기의 글 |
+| [renderer/AutoTradingPanel.test.ts](../../../tests/unit/desktop/renderer/AutoTradingPanel.test.ts) | [5.9](#59-자동-투자-칸): 확인 뒤에만 바꿈과 취소, 긴급 정지가 켜진 때 켜기, 실계좌 거부, 시간 초과 뒤 다시 읽음, 예외와 다시 읽기 실패의 모름, 읽지 못함의 모름, 예시 자료의 칸과 안전 칸의 한 줄, 긴급 정지와 다른 자리·색, 답이 없고 다시 읽어도 그대로면 잠시 뒤 한 번 더 읽음, 나중에 읽은 상태가 다르면 결과 글을 지움, 낡은 엔진 |
+| [renderer/models.test.ts](../../../tests/unit/desktop/renderer/models.test.ts) | [5.7](#57-모델-관리-화면): 수익률의 한 줄(기간, 비용, 같은 기간 지수), 기간이나 지수가 없으면 숫자를 보이지 않음, 운용의 `net_return`은 비용과 무위험을 뺀 하루 평균으로 숨기지 않음, 지수 값이 없으면 까닭, `reward`는 효용이라 %가 아니고 수익률 칸에 없음, 구간별 `rewards`와 `baselines`의 시험 기간과 하루 평균, 평가한 홀드아웃의 기간·비용·까닭·정보 비율, 견줄 기준의 기간·비용 곁 지표(kospi는 비용 없음), 상태·종류의 이름, 모델과 성적의 글, 최종 시험 구간 있음·없음·모름, 시도 횟수와 우연의 기준, 구간 성적, 견줄 기준, 설정과 목표 파일이 다름, 목표 파일 없음, 실패 글, 실제 `catalog` 출력의 모양([catalogOutput.ts](../../../tests/unit/desktop/renderer/catalogOutput.ts))으로 빌려 온 예측 번호·규칙의 우리말 이름·전략 시도의 전략과 지금 정책·견줄 기준의 `metrics`·구간 날짜·영어 까닭을 우리말로·kospi의 비용 표시가 한 번·"예측 N번이 본 적 있음"·우연의 기준이 없으면 "넘었는지 모름", 운용 모델의 네 상태(쓰지 않음, 모름, 설정에만 있음, 설정 번호 모름), 최대 낙폭은 늘 빼기·회전율과 비중에 + 없음·음수의 `−`, 주요 지표 다섯과 접는 칸(우리말 이름, 모르는 지표는 원래 이름), 지수 자신의 줄에 "같은 기간 KOSPI" 없음, 운용 깎은 값의 기간과 기간 모름, 초과수익 상관의 이름과 자리, 모양이 틀린 항목을 건너뜀, 엔진의 글 표시와 빈칸 있는 경로, `shutting_down`, 전략 이름, `null` 판·수 |
+| [renderer/catalogOutput.ts](../../../tests/unit/desktop/renderer/catalogOutput.ts) | 테스트 자료: 실제 `catalog list\|show\|current` 출력을 본뜬 실험·전략·운용 시도와 지금 쓰는 모델(목표 폴더 모름 포함). models.test.ts가 쓴다 |
+| [renderer/ModelsPanel.test.ts](../../../tests/unit/desktop/renderer/ModelsPanel.test.ts) | [5.7](#57-모델-관리-화면)·[5.6](#56-메뉴): 예시 자료로 지금 쓰는 모델·목록·자세히·운용 시도 탭, 깨진 기록과 실패한 시도, 바꾸는 단추 없음과 바꾸는 방법, 설정 불일치 띠, 실험 기록 설정 없음, 예외와 늦게 온 옛 목록, 모델 화면에서도 긴급 정지가 됨, 모델 함수가 없으면 메뉴에 없음, 전략 시도의 전략·지금 정책 줄과 "넘었는지 모름", 운용 시도의 빌려 온 예측 번호와 "예측 N번이 본 적 없음", 수익률 칸 이름의 비교 기간과 자세히의 비교 기간·검증 구간 전체 두 줄, 목록·구간의 `null` 항목을 건너뛰고 수를 알림 |
+| [renderer/setup.test.ts](../../../tests/unit/desktop/renderer/setup.test.ts) | [5.8](#58-시작-화면): 떠 있음·붙음·띄우는 중의 알림, 종료 코드 2·4·5·그 밖의 제목과 할 일, 명령 없음·토큰 없음·출력 없음·도중에 죽음, 다시 확인이 5면 크게 알림, "같다"는 0·3이고 컨테이너가 `running`·`stopped`이고 위험 관리 설정이 있을 때만, 시간 초과·띄우지 못함·떠 있지 않음·예외·다른 코드·견줄 컨테이너 없음·위험 관리 없음은 "확인하지 못했다"와 텔레그램 정지, 다시 확인한 경고, `stopped`의 말, 항목의 묶음(준비됨·할 일·확인 필요·건너뜀·모름), 다시 로그인·켜기, 실패 글 |
+| [renderer/SetupPanel.test.ts](../../../tests/unit/desktop/renderer/SetupPanel.test.ts) | [5.8](#58-시작-화면)·[5.6](#56-메뉴): 항목 묶음과 설치 차례, 관리자 명령과 `.env` 채우기는 복사만(돌리는 단추 없음), 복사 실패, 준비 확인 실패와 다시 확인, 매매 컨테이너·폴더·다시 확인, 장면마다 시작 화면으로 옮기고 까닭(5는 텔레그램 정지)과 다시 띄우기, 붙음은 계좌에 머묾, 시작 화면에서도 긴급 정지가 되고 정지 뒤 다시 확인해 폴더가 다르면 크게 알림, 확인하는 중, 같으면 작게 같다고, 견줄 컨테이너 없음·예외·엔진 없음은 확인하지 못했다고 크게, 붙은 엔진을 끄는 명령은 복사만, 시작 함수가 없으면 메뉴와 알림이 없음 |
 | [renderer/App.test.ts](../../../tests/unit/desktop/renderer/App.test.ts) | [5.1](#51-화면-구성)·[5.3](#53-상태마다의-모습): 모의와 실제의 띠, 빈 자료, 깨진 자료, 연결 실패와 마지막 자료, 주 프로세스 없음, 정지는 확인을 눌러야만 부름과 취소, 정지 실패 글, 정지 예외도 실패로 보임, 새 자료에서 정지가 꺼져 있으면 "정지했다." 지움, 다른 길로 정지가 켜지면 실패 글 지움, 늦게 온 옛 응답 버림, 설정 오류는 해제 명령 없이 정지 단추를 남김, 정지 여부 모름, 오늘이 아닌 계좌 조회의 제목, 화면에 토큰이 닿지 않음 |

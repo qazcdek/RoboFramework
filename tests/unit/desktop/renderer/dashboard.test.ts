@@ -237,11 +237,11 @@ describe("orders and safety", () => {
       state: "running",
       emergencyHalted: false,
       headline: "정상",
-      usage: 0.02181,
-      usageLine: "오늘 주문 2,181,000원 / 하루 한도 100,000,000원 (2.2%)",
+      usage: 0.2181,
+      usageLine: "오늘 주문 2,181,000원 / 하루 한도 10,000,000원 (21.8%)",
     });
-    const tight = { ...data.safety, limits: { ...data.safety.limits, max_daily_order_value: "10000000" } };
-    expect(safetySummary(tight)?.usageLine).toBe("오늘 주문 2,181,000원 / 하루 한도 10,000,000원 (21.8%)");
+    const tight = { ...data.safety, limits: { ...data.safety.limits, max_daily_order_value: "5000000" } };
+    expect(safetySummary(tight)?.usageLine).toBe("오늘 주문 2,181,000원 / 하루 한도 5,000,000원 (43.6%)");
     const halted = sampleDashboard({ halted_at: "2026-12-28T00:09:30+00:00", reason: "desktop: 화면에서 정지" }).safety;
     expect(safetySummary(halted)).toMatchObject({ state: "halted", emergencyHalted: true, headline: "긴급 정지 켜짐", detail: "desktop: 화면에서 정지 · 12월 28일 09:09" });
     const broken = { ...data.safety, status: "broken" as const, settings_ok: false, halted: true, halt: null, limits: null, used: null, problem: "risk.json이 없음" };

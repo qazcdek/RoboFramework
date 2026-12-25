@@ -2,6 +2,10 @@
 // @doc: knowledge/semantic/design/Desktop.md#44-예시-자료
 
 import type {
+  AutoTradingChange,
+  AutoTradingResponse,
+  AutoTradingResult,
+  AutoTradingSource,
   AuthResult,
   AuthSessionResult,
   AuthSource,
@@ -10,6 +14,8 @@ import type {
   KeyRow,
   KeySource,
   KeysResult,
+  ModelSource,
+  LauncherSource,
   AccountResponse,
   DashboardData,
   DashboardResult,
@@ -21,6 +27,8 @@ import type {
   StopResult,
   TargetsResponse,
 } from "./contract.js";
+import { sampleLauncher } from "./sampleLauncher.js";
+import { sampleModels } from "./sampleModels.js";
 
 const AS_OF = "2026-12-28T00:05:12+00:00";
 
@@ -237,8 +245,9 @@ function safety(halt: { halted_at: string; reason: string } | null): SafetyRespo
     limits: {
       max_daily_loss: "0.03",
       max_total_loss: "0.15",
-      max_order_value: "5000000",
-      max_daily_order_value: "100000000",
+      // 실제 모의 계좌의 설정과 같다: 주문 한 번 200만 원, 하루 1,000만 원.
+      max_order_value: "2000000",
+      max_daily_order_value: "10000000",
       max_position_weight: "0.2",
       max_daily_order_count: 100,
       max_price_deviation: "0.05",
@@ -265,7 +274,11 @@ export function sampleDashboard(halt: { halted_at: string; reason: string } | nu
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#44-예시-자료
-export function createSampleSource(now: () => Date = () => new Date()): DashboardSource & AuthSource & KeySource {
+export function createSampleSource(
+  now: () => Date = () => new Date(),
+  engineScene: string | null = null,
+  autoScene: string | null = null,
+): DashboardSource & AuthSource & KeySource & ModelSource & LauncherSource & AutoTradingSource {
   let halt: { halted_at: string; reason: string } | null = null;
   // 예시 회원 계정: 메모리에만 두고 비밀번호는 견주기만 하고 남기지 않는다.
   let signedInEmail: string | null = null;
@@ -279,6 +292,9 @@ export function createSampleSource(now: () => Date = () => new Date()): Dashboar
   return {
     ...auth,
     ...keys,
+    ...sampleModels(),
+    ...sampleLauncher(engineScene, now),
+    ...sampleAutoTrading(autoScene, now),
     async loadDashboard(): Promise<DashboardResult> {
       return { source: "sample", fetchedAt: now().toISOString(), data: sampleDashboard(halt), failure: null };
     },
@@ -289,6 +305,42 @@ export function createSampleSource(now: () => Date = () => new Date()): Dashboar
         halt = { halted_at: now().toISOString(), reason: trimmed === "" ? "desktop" : `desktop: ${trimmed}` };
       }
       return { outcome: "stopped", stopped: true, alreadyHalted: already, haltedAt: halt.halted_at, message: "예시 자료라 실제로 정지하지 않았다." };
+    },
+  };
+}
+
+// 예시 자동 투자의 장면(4.10). 주소의 `&auto=<장면>`으로 고른다. 없거나 모르는 값이면 on(바꾼 기록 없이 켜짐).
+// @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
+export const SAMPLE_AUTO_SCENES = ["on", "off", "broken", "unreadable", "slow"] as const;
+
+function sampleAutoTrading(scene: string | null, now: () => Date): AutoTradingSource {
+  const chosen = (SAMPLE_AUTO_SCENES as readonly string[]).includes(scene ?? "") ? scene : "on";
+  let state: AutoTradingResponse =
+    chosen === "off"
+      ? { enabled: false, changed_at: "2026-12-27T23:40:00+00:00", changed_by: "telegram", reason: "연휴 앞이라 쉰다", problem: null }
+      : chosen === "broken"
+        ? { enabled: false, changed_at: null, changed_by: null, reason: null, problem: "auto_trading.json을 JSON으로 읽지 못했다" }
+        : { enabled: true, changed_at: null, changed_by: null, reason: null, problem: null };
+  return {
+    async loadAutoTrading(): Promise<AutoTradingResult> {
+      if (chosen === "unreadable") {
+        return { state: null, failure: { code: "unreachable", message: "엔진에 닿지 못했다. 엔진 API가 켜져 있는지 본다." } };
+      }
+      return { state: { ...state }, failure: null };
+    },
+    async setAutoTrading(enabled: boolean, reason: string): Promise<AutoTradingChange> {
+      if (reason.length > 200) {
+        return { outcome: "refused", state: null, code: "bad_request", message: "reason is longer than 200" };
+      }
+      if (state.enabled !== enabled || state.problem !== null) {
+        const trimmed = reason.trim();
+        state = { enabled, changed_at: now().toISOString(), changed_by: "app", reason: trimmed === "" ? null : trimmed, problem: null };
+      }
+      if (chosen === "slow") {
+        // 상태는 바뀌었지만 답이 오지 않은 것처럼 군다.
+        return { outcome: "unknown", state: null, code: "timeout", message: "엔진이 5초 안에 답하지 않았다." };
+      }
+      return { outcome: "changed", state: { ...state }, code: null, message: null };
     },
   };
 }
@@ -387,6 +439,8 @@ const SAMPLE_KEYS: Array<Omit<KeyRow, "stored" | "updated_at">> = [
   { name: "GEMINI_API_KEY", group: "llm", purpose: "Google Gemini 키(에이전트, M5)", mode: null, use: "llm", services: [] },
   { name: "TELEGRAM_BOT_TOKEN", group: "notify", purpose: "텔레그램 봇 토큰(알림과 승인)", mode: null, use: "notify", services: ["telegram"] },
   { name: "SUPABASE_PUBLISHABLE_KEY", group: "account", purpose: "Supabase 공개 키(회원 계정과 투자 이력)", mode: null, use: "account", services: ["trading"] },
+  { name: "SUPABASE_EMAIL", group: "account", purpose: "회원 계정 이메일(세션이 풀리면 저절로 다시 로그인하는 데 쓴다)", mode: null, use: "account", services: ["trading"] },
+  { name: "SUPABASE_PASSWORD", group: "account", purpose: "회원 계정 비밀번호(저절로 다시 로그인하는 데 쓴다)", mode: null, use: "account", services: ["trading"] },
 ];
 
 // 예시 보관소에 처음부터 든 키와 바꾼 날.

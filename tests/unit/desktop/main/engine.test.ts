@@ -442,3 +442,117 @@ describe("로그인 제한 시간의 기본값", () => {
     }
   });
 });
+
+describe("모델 관리", () => {
+  it("세 경로를 토큰과 함께 GET으로 부르고 JSON을 그대로 돌려준다", async () => {
+    const list = { kind: "allocation", attempt_count: 1, broken_count: 0, attempts: [{ number: 2, status: "succeeded" }] };
+    const fetchImpl = engineFetch({
+      "/v1/models/current": () => json({ prediction: null, allocation: null, reason: "목표 파일 없음" }),
+      "/v1/models/attempts": () => json(list),
+      "/v1/models/attempts/allocation/2": () => json({ number: 2, status: "succeeded", folds: [] }),
+    });
+    const engine = source(fetchImpl);
+    expect(await engine.loadCurrentModels()).toEqual({ data: { prediction: null, allocation: null, reason: "목표 파일 없음" }, failure: null });
+    expect(await engine.listAttempts("allocation")).toEqual({ data: list, failure: null });
+    expect((await engine.showAttempt("allocation", 2)).data?.number).toBe(2);
+    const urls = fetchImpl.mock.calls.map(([input]) => String(input));
+    expect(urls).toEqual([
+      "http://127.0.0.1:8731/v1/models/current",
+      "http://127.0.0.1:8731/v1/models/attempts?kind=allocation",
+      "http://127.0.0.1:8731/v1/models/attempts/allocation/2",
+    ]);
+    for (const [, init] of fetchImpl.mock.calls) {
+      expect(init?.method ?? "GET").toBe("GET");
+      expect((init?.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+    }
+  });
+
+  it("설정 없음, 없는 번호, 닿지 못함을 code로 알린다", async () => {
+    const fetchImpl = engineFetch({
+      "/v1/models/current": () => json({ error: { code: "not_configured", message: "ROBOFRAMEWORK_JOURNAL_DIR is not set" } }, 503),
+      "/v1/models/attempts/prediction/99": () => json({ error: { code: "attempt_not_found", message: "no attempt 99" } }, 404),
+      "/v1/models/attempts": () => Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error("c"), { code: "ECONNREFUSED" }) })),
+    });
+    const engine = source(fetchImpl);
+    expect((await engine.loadCurrentModels()).failure?.code).toBe("not_configured");
+    expect((await engine.showAttempt("prediction", 99)).failure?.code).toBe("attempt_not_found");
+    const unreachable = await engine.listAttempts("prediction");
+    expect(unreachable.failure?.code).toBe("unreachable");
+    expect(JSON.stringify(unreachable)).not.toContain(TOKEN);
+  });
+});
+
+describe("앱이 띄운 엔진의 토큰 파일", () => {
+  it("부를 때마다 getter의 토큰 파일을 쓰고, 없으면 부르지 않는다", async () => {
+    const fetchImpl = engineFetch();
+    let file: string | null = null;
+    const readFile = vi.fn(async (path: string) => `${TOKEN}-${path}\n`);
+    const engine = createEngineSource(
+      { ROBOFRAMEWORK_ENGINE_URL: "http://127.0.0.1:8731" },
+      { fetch: fetchImpl as unknown as typeof fetch, readFile, now: NOW, timeoutMs: 50, tokenFile: () => file },
+    );
+    const waiting = await engine.loadDashboard();
+    expect(waiting.failure?.kind).toBe("unreachable");
+    expect(waiting.failure?.message).toContain("시작 화면");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    file = "/launched/token";
+    expect((await engine.loadDashboard()).failure).toBeNull();
+    expect(readFile).toHaveBeenCalledWith("/launched/token");
+  });
+});
+
+describe("자동 투자(GET·PUT /v1/auto-trading)", () => {
+  const OFF = { enabled: false, changed_at: "2026-12-28T00:10:00+00:00", changed_by: "app", reason: "쉰다", problem: null };
+
+  it("읽기는 상태를 그대로 주고, enabled가 참·거짓이 아니면 읽을 수 없는 답이다", async () => {
+    const ok = await source(engineFetch({ "/v1/auto-trading": () => json(OFF) })).loadAutoTrading();
+    expect(ok).toEqual({ state: OFF, failure: null });
+    const broken = await source(engineFetch({ "/v1/auto-trading": () => json({ enabled: "yes" }) })).loadAutoTrading();
+    expect(broken).toMatchObject({ state: null, failure: { code: "bad_response" } });
+    const missing = await source(
+      engineFetch({ "/v1/auto-trading": () => json({ error: { code: "not_configured", message: "no account dir" } }, 503) }),
+    ).loadAutoTrading();
+    expect(missing).toMatchObject({ state: null, failure: { code: "not_configured" } });
+  });
+
+  it("바꾸기는 PUT으로 enabled와 까닭을 보내고 바뀐 상태를 준다. 까닭이 비면 보내지 않는다", async () => {
+    const fetchImpl = engineFetch({ "/v1/auto-trading": () => json(OFF) });
+    const change = await source(fetchImpl).setAutoTrading(false, "  쉰다 ");
+    expect(change).toEqual({ outcome: "changed", state: OFF, code: null, message: null });
+    const [, init] = fetchImpl.mock.calls[0];
+    expect(init?.method).toBe("PUT");
+    expect(JSON.parse(String(init?.body))).toEqual({ enabled: false, reason: "쉰다" });
+    await source(fetchImpl).setAutoTrading(true, "   ");
+    expect(JSON.parse(String(fetchImpl.mock.calls[1][1]?.body))).toEqual({ enabled: true });
+  });
+
+  it("실계좌에서 켜기는 live_account로 거부된다(바뀌지 않음이 확실)", async () => {
+    const fetchImpl = engineFetch({
+      "/v1/auto-trading": () => json({ error: { code: "live_account", message: "refusing to enable on a live account" } }, 409),
+    });
+    expect(await source(fetchImpl).setAutoTrading(true, "")).toMatchObject({ outcome: "refused", code: "live_account", state: null });
+  });
+
+  it("보낸 뒤 시간 초과나 끊김은 모름, 보내기 전 실패와 토큰 거절은 거부다", async () => {
+    const slow = engineFetch({ "/v1/auto-trading": () => new Promise<Response>(() => undefined) });
+    expect(await source(slow).setAutoTrading(false, "")).toMatchObject({ outcome: "unknown", code: "timeout" });
+    const dropped = engineFetch({
+      "/v1/auto-trading": () => Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } })),
+    });
+    expect(await source(dropped).setAutoTrading(false, "")).toMatchObject({ outcome: "unknown", code: "unreachable" });
+    const refused = engineFetch({
+      "/v1/auto-trading": () => Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } })),
+    });
+    expect(await source(refused).setAutoTrading(false, "")).toMatchObject({ outcome: "refused", code: "unreachable" });
+    const noToken = await source(engineFetch(), ENV, async () => {
+      throw new Error("ENOENT");
+    }).setAutoTrading(false, "");
+    expect(noToken).toMatchObject({ outcome: "refused" });
+    const unauthorized = engineFetch({ "/v1/auto-trading": () => json({ error: { code: "unauthorized", message: "no" } }, 401) });
+    expect(await source(unauthorized).setAutoTrading(true, "")).toMatchObject({ outcome: "refused", code: "unauthorized" });
+    const odd = engineFetch({ "/v1/auto-trading": () => new Response("oops", { status: 502 }) });
+    expect(await source(odd).setAutoTrading(true, "")).toMatchObject({ outcome: "unknown" });
+    const badBody = engineFetch({ "/v1/auto-trading": () => json({ status: "ok" }) });
+    expect(await source(badBody).setAutoTrading(true, "")).toMatchObject({ outcome: "unknown", code: "bad_response" });
+  });
+});

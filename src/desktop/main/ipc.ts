@@ -7,15 +7,21 @@ import { fileURLToPath } from "node:url";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 
 import {
+  AUTO_TRADING_CHANNELS,
   AUTH_CHANNELS,
   CHANNELS,
   KEY_CHANNELS,
   KEY_NAMES,
+  MODEL_CHANNELS,
+  LAUNCH_CHANNELS,
   MAX_CREDENTIAL_LENGTH,
   MAX_KEY_VALUE_LENGTH,
   MAX_REASON_LENGTH,
 } from "./contract.js";
 import type {
+  AutoTradingChange,
+  AutoTradingResult,
+  AutoTradingSource,
   AuthResult,
   AuthSessionResult,
   AuthSource,
@@ -24,6 +30,11 @@ import type {
   KeyChangeResult,
   KeySource,
   KeysResult,
+  ModelResult,
+  ModelSource,
+  EngineStatus,
+  LauncherSource,
+  SetupResult,
   StopResult,
 } from "./contract.js";
 
@@ -223,6 +234,122 @@ export function registerKeyHandlers(ipcMain: Pick<IpcMain, "handle">, source: Ke
       return await source.deleteKey(name);
     } catch {
       return keyRefused(name, "bad_response");
+    }
+  });
+}
+
+function modelRefused<T>(code: string, message: string): ModelResult<T> {
+  return { data: null, failure: { code, message } };
+}
+
+function modelKind(kind: unknown): kind is "prediction" | "allocation" {
+  return kind === "prediction" || kind === "allocation";
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export function registerModelHandlers(ipcMain: Pick<IpcMain, "handle">, source: ModelSource, appUrl: string): void {
+  const guard = (event: IpcMainInvokeEvent): void => {
+    if (!isAppPage(event.senderFrame?.url ?? "", appUrl)) {
+      throw new Error("refused: not the app page");
+    }
+  };
+  const safely = async <T>(read: () => Promise<ModelResult<T>>): Promise<ModelResult<T>> => {
+    try {
+      return await read();
+    } catch {
+      return modelRefused<T>("bad_response", "모델 기록을 읽다가 앱 안에서 오류가 났다.");
+    }
+  };
+
+  ipcMain.handle(MODEL_CHANNELS.current, async (event) => {
+    guard(event);
+    return safely(() => source.loadCurrentModels());
+  });
+
+  ipcMain.handle(MODEL_CHANNELS.list, async (event, kind: unknown) => {
+    guard(event);
+    if (!modelKind(kind)) {
+      return modelRefused("bad_request", "시도의 종류는 prediction이나 allocation이다.");
+    }
+    return safely(() => source.listAttempts(kind));
+  });
+
+  ipcMain.handle(MODEL_CHANNELS.show, async (event, kind: unknown, number: unknown) => {
+    guard(event);
+    if (!modelKind(kind) || typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) {
+      return modelRefused("bad_request", "시도의 종류와 1 이상의 번호가 필요하다.");
+    }
+    return safely(() => source.showAttempt(kind, number));
+  });
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
+export function registerAutoTradingHandlers(ipcMain: Pick<IpcMain, "handle">, source: AutoTradingSource, appUrl: string): void {
+  const guard = (event: IpcMainInvokeEvent): void => {
+    if (!isAppPage(event.senderFrame?.url ?? "", appUrl)) {
+      throw new Error("refused: not the app page");
+    }
+  };
+
+  ipcMain.handle(AUTO_TRADING_CHANNELS.load, async (event): Promise<AutoTradingResult> => {
+    guard(event);
+    try {
+      return await source.loadAutoTrading();
+    } catch {
+      return { state: null, failure: { code: "bad_response", message: "자동 투자 상태를 읽다가 앱 안에서 오류가 났다." } };
+    }
+  });
+
+  ipcMain.handle(AUTO_TRADING_CHANNELS.set, async (event, enabled: unknown, reason: unknown): Promise<AutoTradingChange> => {
+    guard(event);
+    if (typeof enabled !== "boolean" || typeof reason !== "string" || reason.length > MAX_REASON_LENGTH) {
+      return { outcome: "refused", state: null, code: "bad_request", message: `켜기·끄기와 ${MAX_REASON_LENGTH}자 이하의 까닭이 필요하다.` };
+    }
+    try {
+      return await source.setAutoTrading(enabled, reason);
+    } catch {
+      return { outcome: "unknown", state: null, code: "bad_response", message: "자동 투자를 바꾸다가 앱 안에서 오류가 났다." };
+    }
+  });
+}
+
+function launchFailed(): EngineStatus {
+  return { phase: "failed", exitCode: null, reason: "bad_output", startedByApp: false, check: null, recheck: null };
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
+export function registerLaunchHandlers(ipcMain: Pick<IpcMain, "handle">, source: LauncherSource, appUrl: string): void {
+  // 화면이 보낸 인자는 받지 않는다. 앱이 돌리는 명령은 주 프로세스가 정한 것뿐이다.
+  const guard = (event: IpcMainInvokeEvent): void => {
+    if (!isAppPage(event.senderFrame?.url ?? "", appUrl)) {
+      throw new Error("refused: not the app page");
+    }
+  };
+  const engine = async (run: () => Promise<EngineStatus>): Promise<EngineStatus> => {
+    try {
+      return await run();
+    } catch {
+      return launchFailed();
+    }
+  };
+  ipcMain.handle(LAUNCH_CHANNELS.status, async (event) => {
+    guard(event);
+    return engine(() => source.engineStatus());
+  });
+  ipcMain.handle(LAUNCH_CHANNELS.start, async (event) => {
+    guard(event);
+    return engine(() => source.startEngine());
+  });
+  ipcMain.handle(LAUNCH_CHANNELS.recheck, async (event) => {
+    guard(event);
+    return engine(() => source.recheckEngine());
+  });
+  ipcMain.handle(LAUNCH_CHANNELS.setup, async (event): Promise<SetupResult> => {
+    guard(event);
+    try {
+      return await source.checkSetup();
+    } catch {
+      return { report: null, failure: { code: "bad_response", message: "준비 확인을 읽다가 앱 안에서 오류가 났다." } };
     }
   });
 }

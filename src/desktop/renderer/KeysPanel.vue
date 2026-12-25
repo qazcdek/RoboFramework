@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // 키 관리 화면: 키마다 쓰임, 들어 있는지, 바꾼 날, 쓰는 서비스. 값은 보이지 않고 입력 칸과 그 요청에만 있다.
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 
 import type { KeyChangeResult, KeyReach, KeyRow, KeySource, KeysResult } from "../main/contract";
 import { MAX_KEY_VALUE_LENGTH } from "../main/contract";
 import {
   changeImpact,
   changeResultLine,
+  keyInputNote,
   keySections,
   keysStateLine,
   reachLine,
@@ -15,7 +16,8 @@ import {
   updatedLabel,
 } from "./keys";
 
-const props = defineProps<{ keys: KeySource }>();
+// active: 메뉴에서 이 화면이 보이는지. 화면을 떠나도 지우지 않아 요청 중에 옮겨도 결과와 명령이 남는다.
+const props = withDefaults(defineProps<{ keys: KeySource; active?: boolean }>(), { active: true });
 
 const result = ref<KeysResult | null>(null);
 // 하는 일: 넣기·바꾸기의 확인(confirm)과 입력(input), 지우기의 확인(delete).
@@ -119,6 +121,24 @@ async function confirmDelete(): Promise<void> {
 onMounted(() => {
   void loadKeys();
 });
+
+// 화면을 떠나면 보내지 않은 값과 입력 단계를 지우고 결과와 돌릴 명령만 남긴다(요청 중이면 값은 이미 비었고 끝나면 단계가 닫힌다).
+// 다시 보일 때 목록을 새로 읽는다. 요청 중이면 끝난 뒤 읽으므로 건너뛴다.
+watch(
+  () => props.active,
+  (active, before) => {
+    if (!active && before) {
+      value.value = "";
+      if (!busy.value) {
+        cancel();
+      }
+      return;
+    }
+    if (active && !before && !busy.value) {
+      void loadKeys();
+    }
+  },
+);
 </script>
 
 <template>
@@ -140,6 +160,7 @@ onMounted(() => {
       <form v-else-if="action.step === 'input'" class="key-action__form" data-test="key-form" @submit.prevent="submitValue">
         <label class="field">
           <span class="field__label">{{ target.name }}의 새 값</span>
+          <span v-if="keyInputNote(target)" class="field__note" data-test="key-input-note">{{ keyInputNote(target) }}</span>
           <input
             v-model="value"
             type="password"
@@ -269,6 +290,11 @@ onMounted(() => {
   border: 2px solid #e0b400;
   border-radius: 8px;
   background: #fffbea;
+}
+.field__note {
+  font-size: 13px;
+  color: #c62828;
+  font-weight: 600;
 }
 .key-action__impact {
   margin: 0 0 8px;

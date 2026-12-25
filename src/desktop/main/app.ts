@@ -6,8 +6,16 @@ import { pathToFileURL } from "node:url";
 
 import { app, BrowserWindow, ipcMain } from "electron";
 
-import type { AuthSource, DashboardSource, KeySource } from "./contract.js";
-import { isAppPage, registerAuthHandlers, registerDashboardHandlers, registerKeyHandlers } from "./ipc.js";
+import type { AuthSource, AutoTradingSource, DashboardSource, KeySource, LauncherSource, ModelSource } from "./contract.js";
+import {
+  isAppPage,
+  registerAuthHandlers,
+  registerAutoTradingHandlers,
+  registerDashboardHandlers,
+  registerKeyHandlers,
+  registerLaunchHandlers,
+  registerModelHandlers,
+} from "./ipc.js";
 
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export interface StartOptions {
@@ -17,6 +25,12 @@ export interface StartOptions {
   auth?: AuthSource;
   // 키 관리(4.7). 주면 그 채널 셋을 등록한다.
   keys?: KeySource;
+  // 모델 관리(4.8). 주면 그 채널 셋을 등록한다.
+  models?: ModelSource;
+  // 자동 투자 켜기·끄기(4.10). 주면 그 채널 둘을 등록한다.
+  autoTrading?: AutoTradingSource;
+  // 엔진 띄우기와 시작 화면(4.9). 주면 준비되었을 때 엔진을 띄우고 끝낼 때 끈다.
+  launcher?: LauncherSource & { stop?: () => void };
   screenshotPath?: string;
 }
 
@@ -108,6 +122,11 @@ export function startApp(indexHtmlPath: string, options: StartOptions = {}): voi
     }
   });
 
+  app.on("will-quit", () => {
+    // 앱이 띄운 엔진에만 SIGTERM을 보낸다(이미 떠 있던 것은 두고).
+    options.launcher?.stop?.();
+  });
+
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       void openMainWindow();
@@ -123,6 +142,16 @@ export function startApp(indexHtmlPath: string, options: StartOptions = {}): voi
     }
     if (options.keys !== undefined) {
       registerKeyHandlers(ipcMain, options.keys, pathToFileURL(indexHtmlPath).href);
+    }
+    if (options.models !== undefined) {
+      registerModelHandlers(ipcMain, options.models, pathToFileURL(indexHtmlPath).href);
+    }
+    if (options.autoTrading !== undefined) {
+      registerAutoTradingHandlers(ipcMain, options.autoTrading, pathToFileURL(indexHtmlPath).href);
+    }
+    if (options.launcher !== undefined) {
+      registerLaunchHandlers(ipcMain, options.launcher, pathToFileURL(indexHtmlPath).href);
+      void options.launcher.startEngine().catch(() => undefined);
     }
     const window = await openMainWindow();
     if (window === null || options.screenshotPath === undefined) {

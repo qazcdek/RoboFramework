@@ -139,6 +139,9 @@ describe("KeysPanel", () => {
   ])("실패 %s를 쉬운 글로 알린다", async (code, text) => {
     const wrapper = await panel(failing(code));
     await wrapper.get("[data-test=key-set-GEMINI_API_KEY]").trigger("click");
+    if (wrapper.find("[data-test=key-continue]").exists()) {
+      await wrapper.get("[data-test=key-continue]").trigger("click");
+    }
     await wrapper.get("[data-test=key-value]").setValue(VALUE);
     await wrapper.get("[data-test=key-form]").trigger("submit");
     await flushPromises();
@@ -151,6 +154,9 @@ describe("KeysPanel", () => {
     const keys = { ...createSampleSource(), setKey: vi.fn(async () => Promise.reject(new Error(`ipc ${VALUE}`))) };
     const wrapper = await panel(keys);
     await wrapper.get("[data-test=key-set-GEMINI_API_KEY]").trigger("click");
+    if (wrapper.find("[data-test=key-continue]").exists()) {
+      await wrapper.get("[data-test=key-continue]").trigger("click");
+    }
     await wrapper.get("[data-test=key-value]").setValue(VALUE);
     await wrapper.get("[data-test=key-form]").trigger("submit");
     await flushPromises();
@@ -181,7 +187,7 @@ describe("메뉴", () => {
     const stop = vi.spyOn(bridge, "stopTrading");
     const wrapper = mount(App, { props: { bridge, refreshMs: 0, now: NOW } });
     await flushPromises();
-    expect(wrapper.findAll("[data-test=menu] button").map((node) => node.text())).toEqual(["계좌", "회원 계정", "키"]);
+    expect(wrapper.findAll("[data-test=menu] button").map((node) => node.text())).toEqual(["계좌", "회원 계정", "키", "모델", "시작"]);
     expect(wrapper.find("[data-test=equity]").exists()).toBe(true);
     expect(wrapper.find("[data-test=keys]").exists()).toBe(false);
 
@@ -231,5 +237,102 @@ describe("처음 화면", () => {
     const other = mount(App, { props: { bridge: createSampleSource(NOW), refreshMs: 0, now: NOW } });
     await flushPromises();
     expect(other.find("[data-test=equity]").exists()).toBe(true);
+  });
+});
+
+describe("키 화면 다듬기", () => {
+  it("모의 앱 키를 바꿀 때 모의 키만 넣으라고 알린다", async () => {
+    const wrapper = await panel(createSampleSource());
+    await wrapper.get("[data-test=key-set-KIS_PAPER_APP_SECRET]").trigger("click");
+    const warning = "모의투자 앱 키만 넣는다. 실전 키를 넣으면 다음 회차가 증권사 오류로 멈춘다.";
+    expect(wrapper.get("[data-test=key-impact]").text()).toContain(warning);
+    await wrapper.get("[data-test=key-continue]").trigger("click");
+    expect(wrapper.get("[data-test=key-input-note]").text()).toBe(warning);
+    await wrapper.get("[data-test=key-cancel]").trigger("click");
+    await wrapper.get("[data-test=key-set-KIS_PAPER_ACCOUNT_NO]").trigger("click");
+    expect(wrapper.get("[data-test=key-impact]").text()).not.toContain("앱 키만");
+    await wrapper.get("[data-test=key-cancel]").trigger("click");
+    await wrapper.get("[data-test=key-set-GEMINI_API_KEY]").trigger("click");
+    expect(wrapper.find("[data-test=key-input-note]").exists()).toBe(false);
+  });
+
+  it("요청 중에 메뉴를 옮겨도 결과 줄과 돌릴 명령이 남는다", async () => {
+    const bridge = createSampleSource(NOW);
+    let release: () => void = () => undefined;
+    const setKey = bridge.setKey.bind(bridge);
+    bridge.setKey = vi.fn(async (name: string, value: string) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return setKey(name, value);
+    });
+    const wrapper = mount(App, { props: { bridge, refreshMs: 0, now: NOW } });
+    await flushPromises();
+    await wrapper.get("[data-test=menu-keys]").trigger("click");
+    await flushPromises();
+    await wrapper.get("[data-test=key-set-KIS_PAPER_APP_KEY]").trigger("click");
+    await wrapper.get("[data-test=key-continue]").trigger("click");
+    await wrapper.get("[data-test=key-value]").setValue(VALUE);
+    await wrapper.get("[data-test=key-form]").trigger("submit");
+    await flushPromises();
+    await wrapper.get("[data-test=menu-account]").trigger("click");
+    release();
+    await flushPromises();
+    expect(wrapper.get("[data-test=keys]").attributes("style")).toContain("display: none");
+    await wrapper.get("[data-test=menu-keys]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=keys]").attributes("style") ?? "").not.toContain("display: none");
+    expect(wrapper.get("[data-test=key-result]").text()).toBe("KIS_PAPER_APP_KEY를 바꿨다.");
+    expect(wrapper.get("[data-test=key-reaches]").text()).toContain("split-secrets");
+    expect(wrapper.html()).not.toContain(VALUE);
+  });
+});
+
+describe("키 화면을 떠날 때", () => {
+  async function openKeys() {
+    const bridge = createSampleSource(NOW);
+    const wrapper = mount(App, { props: { bridge, refreshMs: 0, now: NOW } });
+    await flushPromises();
+    await wrapper.get("[data-test=menu-keys]").trigger("click");
+    await flushPromises();
+    return wrapper;
+  }
+
+  async function startInput(wrapper: Awaited<ReturnType<typeof openKeys>>, name: string) {
+    await wrapper.get(`[data-test=key-set-${name}]`).trigger("click");
+    if (wrapper.find("[data-test=key-continue]").exists()) {
+      await wrapper.get("[data-test=key-continue]").trigger("click");
+    }
+  }
+
+  async function leaveAndReturn(wrapper: Awaited<ReturnType<typeof openKeys>>) {
+    await wrapper.get("[data-test=menu-account]").trigger("click");
+    await flushPromises();
+    await wrapper.get("[data-test=menu-keys]").trigger("click");
+    await flushPromises();
+  }
+
+  it("보내지 않은 값과 입력 단계를 지운다", async () => {
+    const wrapper = await openKeys();
+    await startInput(wrapper, "DART_API_KEY");
+    const left = "typed-but-not-sent-5555";
+    await wrapper.get("[data-test=key-value]").setValue(left);
+    await wrapper.get("[data-test=menu-account]").trigger("click");
+    await flushPromises();
+    expect(wrapper.html()).not.toContain(left);
+    await wrapper.get("[data-test=menu-keys]").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-test=key-action]").exists()).toBe(false);
+    expect(wrapper.html()).not.toContain(left);
+  });
+
+  it("결과 줄과 돌릴 명령은 남긴다", async () => {
+    const wrapper = await openKeys();
+    await startInput(wrapper, "KIS_PAPER_APP_KEY");
+    await wrapper.get("[data-test=key-value]").setValue(VALUE);
+    await wrapper.get("[data-test=key-form]").trigger("submit");
+    await flushPromises();
+    await leaveAndReturn(wrapper);
+    expect(wrapper.get("[data-test=key-result]").text()).toBe("KIS_PAPER_APP_KEY를 바꿨다.");
+    expect(wrapper.get("[data-test=key-reaches]").text()).toContain("split-secrets");
+    expect(wrapper.html()).not.toContain(VALUE);
   });
 });

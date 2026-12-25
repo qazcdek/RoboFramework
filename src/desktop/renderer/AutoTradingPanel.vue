@@ -1,0 +1,198 @@
+<script setup lang="ts">
+// 계좌 화면의 자동 투자 칸(Desktop.md 5.9). 긴급 정지와 다른 것이라 파란색·회색만 쓰고 자리를 나눈다.
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+
+import type { AutoTradingChange, AutoTradingResult, AutoTradingSource } from "../main/contract";
+import {
+  AUTO_TRADING_NOTE,
+  OFF_CONFIRM,
+  afterUnknownLine,
+  autoTradingView,
+  changeLine,
+  onConfirmLines,
+  type ResultLine,
+} from "./autoTrading";
+
+const props = defineProps<{
+  source: AutoTradingSource;
+  // 긴급 정지: 참 켜짐, 거짓 꺼짐, null 모름.
+  halted: boolean | null;
+  // 바뀌면 다시 읽는다(계좌 자료를 새로 읽을 때마다 App이 바꾼다).
+  refreshKey: number;
+  // 답을 받지 못하고 다시 읽어도 그대로일 때 한 번 더 읽기까지 기다리는 시간.
+  lateMs?: number;
+}>();
+const emit = defineEmits<{ state: [result: AutoTradingResult | null] }>();
+
+const result = ref<AutoTradingResult | null>(null);
+const asking = ref<"on" | "off" | null>(null);
+const reason = ref("");
+const busy = ref(false);
+const outcome = ref<ResultLine | null>(null);
+let seq = 0;
+let lateTimer: ReturnType<typeof setTimeout> | undefined;
+
+const view = computed(() => autoTradingView(result.value, props.halted));
+
+async function load(): Promise<AutoTradingResult> {
+  const mine = ++seq;
+  let next: AutoTradingResult;
+  try {
+    next = await props.source.loadAutoTrading();
+  } catch {
+    next = { state: null, failure: { code: "bad_response", message: "자동 투자 상태를 읽다가 오류가 났다." } };
+  }
+  // 늦게 온 옛 답은 버린다.
+  if (mine === seq) {
+    result.value = next;
+    emit("state", next);
+    // 결과 글이 말하는 상태와 지금 읽은 상태가 다르면 그 글을 지운다.
+    if (outcome.value?.claims !== null && outcome.value !== null && next.state !== null && next.state.enabled !== outcome.value.claims) {
+      outcome.value = null;
+    }
+  }
+  return next;
+}
+
+function stopLate(): void {
+  if (lateTimer !== undefined) {
+    clearTimeout(lateTimer);
+    lateTimer = undefined;
+  }
+}
+
+function ask(kind: "on" | "off"): void {
+  stopLate();
+  asking.value = kind;
+  reason.value = "";
+  outcome.value = null;
+}
+
+function cancel(): void {
+  asking.value = null;
+  reason.value = "";
+}
+
+async function confirm(): Promise<void> {
+  if (asking.value === null || busy.value) {
+    return;
+  }
+  stopLate();
+  const wanted = asking.value === "on";
+  const before = result.value?.state?.enabled ?? null;
+  busy.value = true;
+  let change: AutoTradingChange;
+  try {
+    change = await props.source.setAutoTrading(wanted, reason.value);
+  } catch {
+    change = { outcome: "unknown", state: null, code: "bad_response", message: null };
+  }
+  outcome.value = changeLine(change, wanted, before);
+  asking.value = null;
+  reason.value = "";
+  // 답이 무엇이든 다시 읽어 지금 상태를 보인다. 답을 받지 못했으면 다시 읽은 결과로 글을 고친다.
+  const reread = await load();
+  if (change.outcome === "unknown") {
+    outcome.value = afterUnknownLine(reread, wanted, false);
+    if (reread.state !== null && reread.state.enabled !== wanted) {
+      // 엔진이 늦게 바꿀 수 있다. 몇 초 뒤 한 번 더 읽어 결과 글을 고친다.
+      lateTimer = setTimeout(() => {
+        lateTimer = undefined;
+        void load().then((late) => {
+          outcome.value = afterUnknownLine(late, wanted, true);
+        });
+      }, props.lateMs ?? 3000);
+    }
+  }
+  busy.value = false;
+}
+
+onUnmounted(stopLate);
+
+onMounted(() => {
+  void load();
+});
+
+watch(
+  () => props.refreshKey,
+  () => {
+    if (!busy.value) {
+      void load();
+    }
+  },
+);
+</script>
+
+<template>
+  <section class="panel auto" :class="`auto--${view.tone}`" data-test="auto">
+    <h2>자동 투자</h2>
+    <p class="small muted" data-test="auto-note">{{ AUTO_TRADING_NOTE }}</p>
+    <p class="auto__headline" data-test="auto-headline">{{ view.headline }}</p>
+    <p v-for="line in view.lines" :key="line" class="small" data-test="auto-line">{{ line }}</p>
+    <p v-for="line in view.warnings" :key="line" class="small auto__warn" data-test="auto-warning">{{ line }}</p>
+
+    <div v-if="asking === null" class="auto__buttons">
+      <button v-if="view.canTurnOff" type="button" class="auto__button" :disabled="busy" data-test="auto-off" @click="ask('off')">자동 투자 끄기</button>
+      <button v-if="view.canTurnOn" type="button" class="auto__button" :disabled="busy" data-test="auto-on" @click="ask('on')">자동 투자 켜기</button>
+      <button type="button" class="plain" :disabled="busy" data-test="auto-reload" @click="load">다시 읽기</button>
+    </div>
+    <div v-else class="auto__confirm" data-test="auto-confirm">
+      <template v-if="asking === 'off'">
+        <p data-test="auto-confirm-text">{{ OFF_CONFIRM }}</p>
+      </template>
+      <template v-else>
+        <p v-for="line in onConfirmLines(halted)" :key="line" data-test="auto-confirm-text">{{ line }}</p>
+      </template>
+      <input v-model="reason" maxlength="200" placeholder="까닭(선택)" data-test="auto-reason" />
+      <button type="button" class="auto__button" :disabled="busy" data-test="auto-confirm-button" @click="confirm">
+        {{ asking === "off" ? "끈다" : "켠다" }}
+      </button>
+      <button type="button" class="plain" :disabled="busy" data-test="auto-cancel" @click="cancel">취소</button>
+    </div>
+    <p v-if="busy" class="small muted" data-test="auto-busy">바꾸는 중</p>
+    <p v-if="outcome" class="small" :class="{ auto__warn: outcome.failed }" data-test="auto-result">{{ outcome.text }}</p>
+  </section>
+</template>
+
+<style>
+.auto {
+  border-left: 6px solid #1f5fbf;
+}
+.auto--off {
+  border-left-color: #6b7280;
+}
+.auto--unknown {
+  border-left-color: #9ca3af;
+  background: #f3f4f6;
+}
+.auto__headline {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 4px 0;
+}
+.auto__warn {
+  color: #b45309;
+}
+.auto__buttons,
+.auto__confirm {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.auto__confirm p {
+  width: 100%;
+  margin: 0;
+}
+.auto__confirm input {
+  flex: 1;
+  padding: 6px;
+}
+.auto__button {
+  background: #e8f0fb;
+  border-color: #1f5fbf;
+  color: #1f5fbf;
+  font-weight: 700;
+}
+</style>

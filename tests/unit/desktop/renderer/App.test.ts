@@ -144,7 +144,7 @@ describe("App", () => {
     expect(headers.slice(1).every((th) => th.classes().includes("num"))).toBe(true);
     expect(wrapper.get("[data-test=targets-label]").text()).toBe("2026-12-28 목표 · 예측 모델 33번 · 강화학습 운용 3번");
     expect(wrapper.get("[data-test=orders]").text()).toContain("주문 한 번의 한도를 넘음");
-    expect(wrapper.get("[data-test=usage]").text()).toBe("오늘 주문 2,181,000원 / 하루 한도 100,000,000원 (2.2%)");
+    expect(wrapper.get("[data-test=usage]").text()).toBe("오늘 주문 2,181,000원 / 하루 한도 10,000,000원 (21.8%)");
   });
 
   it("긴급 정지 단추는 맨 위 띠에 있다", async () => {

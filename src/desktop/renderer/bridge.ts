@@ -1,25 +1,33 @@
 // 화면이 자료를 받는 쪽을 고른다: preload가 내놓은 window.roboframework, 브라우저의 ?sample=1, 없음.
 // @doc: knowledge/semantic/design/Desktop.md#5-화면
 
-import type { AuthSource, DashboardSource, KeySource } from "../main/contract";
+import type { AuthSource, AutoTradingSource, DashboardSource, KeySource, LauncherSource, ModelSource } from "../main/contract";
 import { createSampleSource } from "../main/sample";
 
 declare global {
   interface Window {
-    roboframework?: DashboardSource & Partial<AuthSource> & Partial<KeySource>;
+    roboframework?: DashboardSource &
+      Partial<AuthSource> &
+      Partial<KeySource> &
+      Partial<ModelSource> &
+      Partial<LauncherSource> &
+      Partial<AutoTradingSource>;
   }
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#5-화면
 export function pickBridge(
   target: Pick<Window, "roboframework" | "location">,
-): (DashboardSource & Partial<AuthSource> & Partial<KeySource>) | null {
+):
+  | (DashboardSource & Partial<AuthSource> & Partial<KeySource> & Partial<ModelSource> & Partial<LauncherSource> & Partial<AutoTradingSource>)
+  | null {
   if (target.roboframework !== undefined) {
     return target.roboframework;
   }
   const params = new URLSearchParams(target.location.search);
   if (params.get("sample") === "1") {
-    return createSampleSource();
+    // `&engine=<장면>`으로 시작 화면의, `&auto=<장면>`으로 자동 투자의 예시 장면을 고른다(4.9, 4.10).
+    return createSampleSource(undefined, params.get("engine"), params.get("auto"));
   }
   return null;
 }
@@ -51,4 +59,42 @@ export function pickKeys(bridge: (DashboardSource & Partial<KeySource>) | null):
     return null;
   }
   return bridge as KeySource;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
+export function pickModels(bridge: (DashboardSource & Partial<ModelSource> & Partial<LauncherSource>) | null): ModelSource | null {
+  // 모델 관리의 함수 셋이 모두 있을 때만 쓴다. 없으면 메뉴에 모델이 없다.
+  if (
+    bridge === null ||
+    typeof bridge.loadCurrentModels !== "function" ||
+    typeof bridge.listAttempts !== "function" ||
+    typeof bridge.showAttempt !== "function"
+  ) {
+    return null;
+  }
+  return bridge as ModelSource;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#58-시작-화면
+export function pickLauncher(bridge: (DashboardSource & Partial<LauncherSource>) | null): LauncherSource | null {
+  // 시작 화면의 함수 넷이 모두 있을 때만 쓴다. 없으면 메뉴에 시작이 없고 엔진 알림도 없다.
+  if (
+    bridge === null ||
+    typeof bridge.engineStatus !== "function" ||
+    typeof bridge.startEngine !== "function" ||
+    typeof bridge.recheckEngine !== "function" ||
+    typeof bridge.checkSetup !== "function"
+  ) {
+    return null;
+  }
+  return bridge as LauncherSource;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#59-자동-투자-칸
+export function pickAutoTrading(bridge: (DashboardSource & Partial<AutoTradingSource>) | null): AutoTradingSource | null {
+  // 자동 투자의 함수 둘이 모두 있을 때만 쓴다. 없으면 계좌 화면에 자동 투자 칸이 없다.
+  if (bridge === null || typeof bridge.loadAutoTrading !== "function" || typeof bridge.setAutoTrading !== "function") {
+    return null;
+  }
+  return bridge as AutoTradingSource;
 }
