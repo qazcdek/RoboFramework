@@ -104,7 +104,6 @@ def check_early_days(
     """2020년 앞의 start부터 쓸 수 있는지 채우기 표시를 보고 표시를 돌려준다. 못 쓰면 EarlyDataError.
 
     @doc: knowledge/semantic/design/Backtest.md#441-2020년-앞의-날
-    @doc: knowledge/semantic/design/Experiments.md#6-명령줄
     """
     if require_day(start, "start") >= _FIRST_DAY:
         raise ValueError(f"start {start} is not before {_FIRST_DAY}")

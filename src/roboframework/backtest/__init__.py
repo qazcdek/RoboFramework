@@ -148,6 +148,7 @@ from .runner import (
 )
 from .scoring import PredictionScore, SelectionScore, UniverseScore
 from .splits import (
+    HOLDOUT_COUNT_FROM,
     HoldoutSplit,
     WalkForwardFold,
     quarter_of,
@@ -237,6 +238,7 @@ __all__ = [
     "HoldoutEvaluator",
     "HoldoutLedger",
     "HoldoutLimitError",
+    "HOLDOUT_COUNT_FROM",
     "HoldoutSplit",
     "HoldoutVerdict",
     "KellyReference",

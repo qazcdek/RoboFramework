@@ -65,9 +65,18 @@ class TestKisCostModel:
         assert sell_tax_rates(KrxBoard.KONEX, day) == (Decimal("0.0010"), Decimal(0))
 
 
+    def test_the_rates_before_the_2019_cut_are_used_from_2016(self) -> None:
+        """2019-06-03 앞(2016-01-01부터)은 코스피 0.15% + 농특세 0.15%, 코스닥과 코넥스 0.30%다."""
+        for day in (date(2016, 1, 1), date(2016, 1, 4), date(2019, 6, 2)):
+            assert sell_tax_rates(KrxBoard.KOSPI, day) == (Decimal("0.0015"), Decimal("0.0015"))
+            assert sell_tax_rates(KrxBoard.KOSDAQ, day) == (Decimal("0.0030"), Decimal(0))
+            assert sell_tax_rates(KrxBoard.KONEX, day) == (Decimal("0.0030"), Decimal(0))
+            assert stock_sell_tax_rate(day) == Decimal("0.0030")
+        assert sell_tax_rates(KrxBoard.KONEX, date(2019, 6, 3)) == (Decimal("0.0010"), Decimal(0))
+
     def test_sell_tax_rates_reject_old_days_and_wrong_types(self) -> None:
         with pytest.raises(ValueError, match="before"):
-            sell_tax_rates(KrxBoard.KOSPI, date(2019, 6, 2))
+            sell_tax_rates(KrxBoard.KOSPI, date(2015, 12, 31))
         with pytest.raises(TypeError):
             sell_tax_rates("KOSPI", date(2026, 1, 2))  # type: ignore[arg-type]
         with pytest.raises(TypeError):
@@ -144,7 +153,7 @@ class TestKisCostModel:
         with pytest.raises(ValueError, match="KRW"):
             _cost(_model(), TradeSide.BUY, APPLE, 1, 100)
         with pytest.raises(ValueError, match="before"):
-            _cost(_model(date(2018, 1, 2)), TradeSide.SELL, SAMSUNG, 1, 1000)
+            _cost(_model(date(2015, 12, 30)), TradeSide.SELL, SAMSUNG, 1, 1000)
         with pytest.raises(TypeError):
             KisCostModel.bankis(trade_day=datetime(2026, 1, 2), boards=BOARDS)  # type: ignore[arg-type]
         with pytest.raises(TypeError):

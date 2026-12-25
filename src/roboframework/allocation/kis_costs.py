@@ -27,7 +27,8 @@ class KrxBoard(enum.StrEnum):
 
 
 # 증권거래세법 시행령 제5조의 탄력세율과 농어촌특별세(코스피에만). 시작일부터 다음 줄의 앞날까지.
-# (시작일, {시장: (거래세율, 농특세율)}). 2019-06-03 줄은 확인하지 못한 값이다(Allocation.md 3.5).
+# (시작일, {시장: (거래세율, 농특세율)}). 2016-01-01 줄은 1층의 확인 구간을 위한 2019년 인하(대통령령 제29788호)
+# 전의 값이다. 세금은 결제일에 매기지만 체결일로 줄을 고르는 어림이다(Allocation.md 3.5).
 _RURAL = Decimal("0.0015")
 _TAX_PERIODS: tuple[tuple[date, Mapping[KrxBoard, tuple[Decimal, Decimal]]], ...] = tuple(
     (
@@ -35,16 +36,17 @@ _TAX_PERIODS: tuple[tuple[date, Mapping[KrxBoard, tuple[Decimal, Decimal]]], ...
         {
             KrxBoard.KOSPI: (Decimal(kospi), _RURAL),
             KrxBoard.KOSDAQ: (Decimal(kosdaq), Decimal(0)),
-            KrxBoard.KONEX: (Decimal("0.0010"), Decimal(0)),
+            KrxBoard.KONEX: (Decimal(konex), Decimal(0)),
         },
     )
-    for start, kospi, kosdaq in (
-        (date(2019, 6, 3), "0.0010", "0.0025"),
-        (date(2021, 1, 1), "0.0008", "0.0023"),
-        (date(2023, 1, 1), "0.0005", "0.0020"),
-        (date(2024, 1, 1), "0.0003", "0.0018"),
-        (date(2025, 1, 1), "0", "0.0015"),
-        (date(2026, 1, 1), "0.0005", "0.0020"),
+    for start, kospi, kosdaq, konex in (
+        (date(2016, 1, 1), "0.0015", "0.0030", "0.0030"),
+        (date(2019, 6, 3), "0.0010", "0.0025", "0.0010"),
+        (date(2021, 1, 1), "0.0008", "0.0023", "0.0010"),
+        (date(2023, 1, 1), "0.0005", "0.0020", "0.0010"),
+        (date(2024, 1, 1), "0.0003", "0.0018", "0.0010"),
+        (date(2025, 1, 1), "0", "0.0015", "0.0010"),
+        (date(2026, 1, 1), "0.0005", "0.0020", "0.0010"),
     )
 )
 # 코스피(거래세 + 농특세)와 코스닥의 합계가 기간마다 같아야 시장을 모르는 주식을 그 합계로 잴 수 있다.

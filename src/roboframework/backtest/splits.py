@@ -12,6 +12,9 @@ from .market_data import require_day, require_trading_days
 
 # 마지막 20%를 잠근다.
 _HOLDOUT_DIVISOR = 5
+# 홀드아웃의 20%를 세는 첫날. 그 앞의 날(2016~2019)은 1층의 확인 구간이라 경계 계산에 넣지 않는다.
+# @doc: knowledge/semantic/design/Backtest.md#61-홀드아웃-경계
+HOLDOUT_COUNT_FROM = date(2020, 1, 2)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -60,8 +63,11 @@ def split_holdout(
     require_length(gap_days, "gap_days")
     quarter_start = date(as_of.year, (as_of.month - 1) // 3 * 3 + 1, 1)
     days = trading_days[: bisect_left(trading_days, quarter_start)]
+    # 2020-01-02 앞의 날은 세지 않는다. 시세의 첫날에 따라 같은 분기의 경계가 달라지지 않게 한다.
+    # 그날부터의 날이 없는 가짜 자료는 모두 센다.
+    counted = len(days) - bisect_left(days, HOLDOUT_COUNT_FROM) or len(days)
     # 나머지가 있으면 올려, 잠그는 구간이 20%보다 짧아지지 않게 한다.
-    holdout_count = -(-len(days) // _HOLDOUT_DIVISOR)
+    holdout_count = -(-counted // _HOLDOUT_DIVISOR)
     open_count = len(days) - holdout_count - gap_days
     if open_count < 1:
         raise ValueError(

@@ -71,6 +71,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     @doc: knowledge/semantic/design/Experiments.md#6-명령줄
     """
     options = _parse(arguments)
+    if options.command in ("run", "screen") and options.early_start is not None:
+        # 시도로 세기 전에 거부한다. 2016~2019의 1층 성적은 확인 구간이라 고르기에서 보이면 안 된다.
+        return _fail(ValueError(_EARLY_REFUSAL))
     if options.command == "summarize-diagnosis":
         return _summarize_diagnosis(options)
     if options.command == "catalog":
@@ -134,27 +137,12 @@ def main(arguments: Sequence[str] | None = None) -> int:
     except (OSError, StorageError, ValueError) as error:
         return _fail(error)
     today = datetime.now(Market.KR.timezone).date()
-    early_start = getattr(options, "early_start", None)
-    load_options: dict[str, object] = {}
-    early_data = None
-    if early_start is not None:
-        accept = options.accept_survivors_only
-        try:
-            # 시도로 세기 전에 채우기 표시를 본다.
-            early_data = check_early_days(options.data_dir, early_start, accept_survivors_only=accept).to_document()
-        except (EarlyDataError, ValueError, StorageError) as error:
-            return _fail(error)
-        load_options = {"start": early_start, "early_days": True, "accept_survivors_only": accept}
     runner = ExperimentRunner(
         journal=journal,
         settings=settings,
-        early_data=early_data,
-        load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today, **load_options),
+        load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
         screenings=screenings,
-        # 앞쪽 날을 켜면 지수도 그 첫날부터 본다.
-        require_indexes=functools.partial(
-            require_stored_indexes, options.data_dir, end=today, **({} if early_start is None else {"start": early_start})
-        ),
+        require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
         allocations=allocations,
     )
     try:
@@ -229,6 +217,12 @@ def _compare_calibration(runner: ExperimentRunner, proposal: Proposal) -> int:
     return 1 if found.t_value is None else 0
 
 
+def _refuse_early(command: argparse.ArgumentParser) -> None:
+    # 받기는 하되 main이 까닭과 함께 거부한다. 모르는 인자로 끝나면 까닭을 알 수 없다.
+    command.add_argument("--early-start", type=date.fromisoformat, help="refused: the first layer may not use it")
+    command.add_argument("--accept-survivors-only", action="store_true", help="refused with --early-start")
+
+
 def _fail(error: Exception) -> int:
     print(f"error: {error}", file=sys.stderr)
     return 2
@@ -251,14 +245,7 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     numbers = argparse.ArgumentParser(add_help=False)
     numbers.add_argument("numbers", type=int, nargs="+", metavar="number")
     run = commands.add_parser("run", parents=[common, proposal], help="run one experiment file")
-    run.add_argument(
-        "--early-start", type=date.fromisoformat, help="open the market data from this day before 2020-01-02"
-    )
-    run.add_argument(
-        "--accept-survivors-only",
-        action="store_true",
-        help="use the days before 2020 even if their stocks are only the survivors (marked in the result)",
-    )
+    _refuse_early(run)
     commands.add_parser(
         "compare-calibration",
         parents=[common, proposal],
@@ -288,6 +275,7 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     )
     screen.add_argument("request", type=Path)
     screen.add_argument("--explore-rate", type=float, default=0.05)
+    _refuse_early(screen)
     shown = commands.add_parser(
         "screenings", parents=[common], help="show the screenings and the number of candidates"
     )
@@ -386,6 +374,10 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
 
 # 목표를 내지 않은 까닭마다의 종료 코드. 시세가 갱신되지 않았으면 3, 쓸 시도가 없으면 4다.
 _STALE_EXIT = 3
+_EARLY_REFUSAL = (
+    "the days before 2020-01-02 are the confirmation period of the first layer "
+    "(Experiments.md 9.2); run and screen may not use --early-start"
+)
 _NO_TARGETS_EXIT = 4
 
 

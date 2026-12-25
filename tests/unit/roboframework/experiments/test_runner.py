@@ -604,11 +604,11 @@ class TestEarlyData:
         assert choose_attempt(journal, settings, date(2025, 1, 13), normal.number).attempt == normal
         assert marked.early_data == mark and normal.early_data is None
 
-    def test_index_check_starts_on_the_early_start(
+    def test_run_refuses_the_early_start_before_the_index_check(
         self, settings: ResearchSettings, data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture,
     ) -> None:  # fmt: skip
-        """run --early-start면 지수 검사도 그 첫날부터 본다(기본은 2020-01-02부터)."""
+        """run --early-start는 지수 검사와 시도 앞에서 거부하고, 기본 길은 지수를 2020-01-02부터 본다(M10-T3)."""
         from roboframework.experiments import cli
 
         seen: list[dict] = []
@@ -641,8 +641,9 @@ class TestEarlyData:
             str(tmp_path / "settings.json"), "--data-dir", str(folder), "--reason", "지수",
         ]  # fmt: skip
         assert main([*common, "--early-start", "2019-12-02"]) == 2
+        assert seen == [] and "confirmation period" in capsys.readouterr().err
         assert main(common) == 2
-        assert seen[0]["start"] == date(2019, 12, 2) and "start" not in seen[1]
+        assert len(seen) == 1 and "start" not in seen[0]
         assert "stop here" in capsys.readouterr().err
         assert ExperimentJournal(tmp_path / "journal").count() == 0
 
@@ -686,7 +687,7 @@ class TestEarlyData:
         assert failed.status is AttemptStatus.FAILED and failed.early_data == mark
         assert _tried(journal) == {journal.read(stopped).experiment_id}
 
-    def test_command_stops_before_counting_without_a_backfill_status(
+    def test_run_and_screen_refuse_the_early_start(
         self, settings: ResearchSettings, experiment: Callable, data_dir: Path, tmp_path: Path,
         capsys: pytest.CaptureFixture,
     ) -> None:  # fmt: skip
@@ -699,8 +700,18 @@ class TestEarlyData:
             "--early-start", "2019-12-02", "--accept-survivors-only",
         ]  # fmt: skip
         assert main(run) == 2
-        assert "no backfill status" in capsys.readouterr().err
+        assert "confirmation period of the first layer" in capsys.readouterr().err
         assert ExperimentJournal(tmp_path / "journal").count() == 0
+        request = tmp_path / "request.json"
+        request.write_text("{}", encoding="utf-8")
+        screen = [
+            "screen", str(request), "--journal-dir", str(tmp_path / "journal"), "--settings",
+            str(tmp_path / "settings.json"), "--data-dir", str(data_dir), "--reason", "앞쪽",
+            "--early-start", "2019-12-02",
+        ]  # fmt: skip
+        assert main(screen) == 2
+        assert "run and screen may not use --early-start" in capsys.readouterr().err
+        assert not (tmp_path / "screenings").exists() or not any((tmp_path / "screenings").iterdir())
 
     def test_index_backfill_keeps_the_training_result(
         self, experiment: Callable, settings: ResearchSettings, data_dir: Path, tmp_path: Path

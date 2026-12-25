@@ -554,7 +554,8 @@ src/roboframework/backtest/
 [split_holdout](../../../src/roboframework/backtest/splits.py#split_holdout)`(trading_days: Sequence[date], *, as_of: date, gap_days: int) -> HoldoutSplit`
 
 - 쓸 수 있는 기간은 `as_of`가 든 분기가 시작하기 전의 거래일 전부다. 그래서 경계는 분기 안에서는 바뀌지 않고 분기가 바뀌면 다시 계산된다. 이번 분기의 시세는 경계 계산에도 평가에도 쓰지 않고 잠근다.
-- 쓸 수 있는 거래일이 n개면 마지막 `ceil(n ÷ 5)`일(20%)이 홀드아웃이다. 그 앞 `gap_days`일이 간격이고, 나머지 앞부분이 열린 구간이다. 간격은 [연구 설정](#65-researchsettings)의 고정값이고, 통계량 창 길이 + 정답에 필요한 날 수가 이보다 긴 실험은 [run_walk_forward](#63-run_walk_forward)가 거부한다. 간격은 앞 80%에서 뗀다.
+- **센 거래일은 2020-01-02부터다**([HOLDOUT_COUNT_FROM](../../../src/roboframework/backtest/splits.py#HOLDOUT_COUNT_FROM), M10-T3). 2016년부터의 시세를 받아도 그 앞의 날은 20%를 셀 때 넣지 않고 열린 구간의 앞에만 붙는다. 그래서 같은 분기에는 시세의 첫날과 관계없이 홀드아웃과 간격, 열린 구간의 끝이 같다(`run`, `screen`, `policy-test`, 홀드아웃 평가 모두). 2020-01-02부터의 시세만 받으면 앞과 똑같다. 그날부터의 거래일이 하나도 없으면(가짜 자료) 받은 거래일을 모두 센다.
+- 그 쓸 수 있는 거래일이 n개면 마지막 `ceil(n ÷ 5)`일(20%)이 홀드아웃이다. 그 앞 `gap_days`일이 간격이고, 나머지 앞부분이 열린 구간이다. 간격은 [연구 설정](#65-researchsettings)의 고정값이고, 통계량 창 길이 + 정답에 필요한 날 수가 이보다 긴 실험은 [run_walk_forward](#63-run_walk_forward)가 거부한다. 간격은 앞 80%에서 뗀다.
 - 간격도 진화에 보여 주지 않는다. 열린 구간의 마지막 날 뒤는 모두 잠긴다.
 - [HoldoutSplit](../../../src/roboframework/backtest/splits.py#HoldoutSplit): `open_start`, `open_end`, `holdout_start`, `holdout_end`(모두 양 끝 포함 `date`), `gap_days`. 날짜가 차례대로가 아니면 `ValueError`다.
 - [quarter_of](../../../src/roboframework/backtest/splits.py#quarter_of)`(day) -> str`은 경계가 바뀌지 않는 분기의 이름이다(예: `2026Q4`). 시도 장부와 실험의 시도 기록이 쓴다.
@@ -699,6 +700,8 @@ src/roboframework/backtest/
 - 바구니도 [run_backtest](#52-run_backtest)로 실행한다. 체결 시각, 분할, 거래정지, 상한가·하한가로 잠긴 날의 처리가 실험과 같아야 차이가 성과로 잡히지 않는다. 비용은 0이고, 주식 수를 정수로 자르는 영향이 없도록 시작 현금을 10조 원으로 둔다.
 - [adjusted_sharpe](../../../src/roboframework/backtest/comparison.py#adjusted_sharpe)`(returns, benchmark, *, annualization=252) -> float`: `전략 = α + β × 바구니 + 나머지`의 최소제곱 회귀에서 `α ÷ (나머지의 표준편차) × √annualization`이다. 나머지의 표준편차는 자유도 `n − 2`로 낸다. 나머지의 표준편차가 10⁻¹² 이하면(내내 현금) 0이다. 바구니가 움직이지 않았으면 β는 0이다. 두 날짜가 다르거나 3일보다 짧으면 `ValueError`다.
 - [chance_threshold](../../../src/roboframework/backtest/comparison.py#chance_threshold)`(trial_count, scores) -> float`: `max(1, s) × Φ⁻¹(0.95^(1/trial_count))`. `s`는 `scores`의 표본 표준편차이고 둘보다 적으면 0이다.
+
+- **배당은 넣지 않는다**(사용자의 결정, 2026-12-26). 백테스트의 수익률, 정답, 지수 견줌은 모두 가격만으로 재고, 견줄 지수는 배당을 뺀 코스피(가격 지수)다.
 
 ### 6.8 견줄 기준
 
@@ -1060,6 +1063,42 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 
 **지수 예측은 쓰지 않는다.** 공개된 지수 예측 모델이 모두 기준(5거래일 평균과 늘 0%)을 넘지 못했으므로(M10-T2) 정책 입력과 기준값에 지수 예측을 넣지 않는다. 지수의 예측이 필요한 자리는 늘 0%로 두므로, max(지수 예측, 무위험)처럼 쓰는 자리는 무위험 수익률이 된다. 지금 기준값 후보([6.15.3](#6153-장기-보상-기준값-후보와-진단))는 지나간 실제 값만 쓰므로 바뀌는 것이 없다.
 
+### 6.16 1층의 견줄 대상
+
+1층 후보를 견주는 대상(Experiments.md 9.5) 가운데 예측이 아닌 다섯을 [PredictionTable](#64-predictiontable)로 만든다(M10-T3 단계 4). 후보와 같은 매매 정책(상위 `holding_count`종목, 몫으로 나눈 매매), 같은 비용, 같은 날로 돌리려고 예측 표의 모양으로 둔다. 예측만 다르다. [roboframework.backtest.baselines](../../../src/roboframework/backtest/baselines.py)에 있다. [6.8 견줄 기준](#68-견줄-기준)은 순위 옆에 적는 참고이고, 이것은 1층 관문 2의 ④에 쓴다.
+
+| 이름 | 날마다의 순서(앞일수록 먼저 산다) |
+| --- | --- |
+| `baseline:constant_rank` | 표의 날 가운데 기본 종목군이 처음 비지 않은 날(보통 첫날)의 60거래일 거래대금이 큰 순. 그날 뒤로는 바꾸지 않는다(늘 같은 순위). 그날의 종목 가운데 그 뒤의 날에 상장된(그날 시세에 행이 있는) 종목만 남으므로 종목 수는 폐지로만 준다. 첫날에 없던 종목은 들지 않는다. |
+| `baseline:momentum` | 6개월 모멘텀(최근 한 달을 뺀 `momentum`)이 높은 순 |
+| `baseline:reversal` | 1개월 수익률이 낮은 순(단기 되돌림) |
+| `baseline:low_volatility` | 60거래일 변동성이 낮은 순 |
+| `baseline:trading_value` | 60거래일 거래대금이 큰 순 |
+
+- **표의 값은 그날의 순위(1, 2, …, 종목 수)다.** 가장 먼저 살 종목이 가장 큰 값이다. 같으면 종목 코드 순서다. 매매 정책(`TopEqualWeightPolicy`)은 값이 0보다 큰 종목만 사므로(예측한 초과수익이 없으면 현금, E261, E267) 통계량을 그대로나 부호만 바꿔 넣으면 낮은 변동성은 한 종목도 사지 않고, 모멘텀은 내리는 시장에서 대부분 현금이 된다. **후보는 예측이 음수면 현금을 들 수 있지만 견줄 대상은 늘 상위 `holding_count`종목을 산다.** 견줄 대상은 그 순서의 종목을 고르는 힘을 재려는 것이고, 현금을 드는 판단은 예측의 몫이기 때문이다. 그래서 후보가 견줄 대상을 이기는 데에는 내리는 때에 현금을 든 몫도 든다.
+
+- [baseline_tables](../../../src/roboframework/backtest/baselines.py#baseline_tables)`(data, days, *, horizon_days) -> dict[str, PredictionTable]`: 키가 위의 이름([BASELINE_NAMES](../../../src/roboframework/backtest/baselines.py#BASELINE_NAMES)의 차례)이고, 표의 `prediction_name`은 후보와 같은 정책이 읽도록 `horizon_days`의 예측 대상 이름(`risk_premium_name`)이다. 이른 날부터인 거래일 `days`(빈 것, 늘지 않는 것, 거래일이 아닌 날은 `ValueError`)마다 [기본 종목군](#69-기본-종목군과-겹치는-비율)(`BASE_UNIVERSE`, `BASE_FEATURES`)의 통계량의 순위로 다섯 표를 만든다. 시세는 `days`의 마지막 날까지만 읽고, 그날의 값은 그날까지의 시세로만 정한다(앞날을 보지 않음). 기본 종목군이 빈 날은 빈 매핑이다. 같은 시세와 같은 날이면 늘 같은 표다.
+- 기간을 가리지 않는다. 고르기 구간(열린 구간), 확인 구간(2016~2019), 잠근 시험에 똑같이 쓴다. 날을 고르는 것과 그 날의 시세를 여는 것은 부르는 쪽이 한다. 확인과 잠근 시험에서 돌리는 일은 확인 명령(Experiments.md 9.9의 단계 5)과 잠근 시험(단계 6)이 한다.
+- [run_baselines](../../../src/roboframework/backtest/baselines.py#run_baselines)`(*, data, as_of, start, horizon_days, settings) -> dict[str, PredictionRun]`: 고르기 구간에서 `start`부터 열린 구간의 끝까지의 모든 거래일에, 워크포워드의 첫 구간처럼 `start`에 물려받을 몫마다의 고르는 날을 앞에 더해 다섯 표를 만들어 [run_predictions](#63-run_walk_forward)로 돌린다. 열린 구간 밖의 시세는 읽지 않는다.
+- 2020-01-02 앞의 날의 성적은 가짜 시세로만 시험한다. 실제 자료로 확인 구간의 성적을 내는 것은 확인 명령뿐이다(Experiments.md 9.2).
+
+### 6.17 관문의 값을 재는 실행
+
+1층의 확인(Experiments.md 9.13)과 잠근 시험의 관문 판정(7.4)이 함께 쓰는 실행이다(M10-T3 단계 5·6). 판정은 하지 않고 값만 낸다. [roboframework.backtest.gate_measure](../../../src/roboframework/backtest/gate_measure.py)에 있다. **만드는 중이다(시험이 아직 없다).**
+
+- [predict_table](../../../src/roboframework/backtest/gate_measure.py#predict_table)`(model, data, days)`: 저장 모델로 날을 이른 날부터 예측한 [표](#64-predictiontable). 값은 모델의 예측 그대로라 음수면 그날 현금이다(후보와 시도 33은 현금을 들 수 있다. 견줄 대상과 다른 점은 6.16).
+- [period_days](../../../src/roboframework/backtest/gate_measure.py#period_days)`(data, start, end, *, horizon_days, settings)`: 표에 적을 날. 워크포워드의 첫 구간처럼 첫날에 물려받을 고르는 날을 앞에 더한다.
+- [future_returns](../../../src/roboframework/backtest/gate_measure.py#future_returns)`(data, experiment, table, *, start, end, answer_end)`: 정답이 `answer_end` 안에서 나오는 날의 정답. 잠근 시험은 홀드아웃의 마지막 날, 견딤은 학습 첫날의 앞날을 준다.
+- [daily_ic](../../../src/roboframework/backtest/gate_measure.py#daily_ic), [estimate_null_scale](../../../src/roboframework/backtest/gate_measure.py#estimate_null_scale)`(table, returns, *, lag, count=NULL_SCALE_COUNT, seed=0)`: 날마다의 IC와, 알파 검사와 같은 방법의 가짜 예측 배율(예측의 이웃한 날의 닮음 ρ로 만든 가짜 예측 [NULL_SCALE_COUNT](../../../src/roboframework/backtest/gate_measure.py#NULL_SCALE_COUNT)개의 깎은 t값의 제곱평균의 제곱근).
+- [measure_table](../../../src/roboframework/backtest/gate_measure.py#measure_table)`(data, table, *, horizon_days, settings, start, end, returns=None, null_scale=None) -> GateMeasure`: 연구 설정의 체결 씨앗마다 몫으로 나눠 돈다. [GateMeasure](../../../src/roboframework/backtest/gate_measure.py#GateMeasure)는 씨앗마다의 날마다 수익, 기준 바구니의 날마다 수익, 씨앗마다의 한 해 비용, 날마다의 IC, 배율, 첫 씨앗의 결과다. `returns_document()`가 날마다의 수익 파일의 값이다.
+- [market_adjusted](../../../src/roboframework/backtest/gate_measure.py#market_adjusted): 바구니로 회귀한 시장 몫을 뺀 날마다의 수익(시도 33과 견주는 날마다 차이에 쓴다).
+- [check_delistings](../../../src/roboframework/backtest/gate_measure.py#check_delistings)` -> DelistingCheck`: Experiments.md 9.6의 표. 폐지는 시세의 마지막 날 앞에서 행이 끝나고 다시 나오지 않은 것이고, 이것은 평가에만 쓴다.
+  - 정리매매 안의 매수: 폐지 전 마지막 [LIQUIDATION_BARS](../../../src/roboframework/backtest/gate_measure.py#LIQUIDATION_BARS)(7)봉 안에 산 것. 손익은 `수량 × (마지막 거래 종가 − 산 날 종가)`로 어림한다(R71이 0으로 센 것은 마지막 값 0). 전체 손익은 `마지막 총자산 − 처음 총자산 + 총비용`이다.
+  - 다음 가격이 없는 정답: 마지막 거래 뒤 40거래일을 넘게 정지된 채 끝난 종목의 정답 가운데, 정답의 날이 마지막 거래와 행의 끝 사이에 든 줄을 −100%로 바꾼 날마다의 IC와 바꾼 줄의 수.
+  - 수정주가가 없는 종목의 몫: 시세의 `missing_adjusted`가 구간 안에 가진 (종목, 날)의 수 ÷ (200 × 날 수). 거래대금 상위 200에 들었을지 보지 않고 모두 세므로 실제보다 크게 잰다(보수적).
+  - 버린 마지막 봉의 몫: `unpriced_day`가 있는 폐지 보유의 값 ÷ 그날 총자산의 가장 큰 값. 자른 뜀의 수.
+- 시간과 메모리: 표 하나를 4년(약 1,000거래일)에서 씨앗 다섯으로 돌리면 백테스트 다섯 번이다. 예측은 모델마다 지금 워크포워드의 예측과 비슷하게 15~20분이다.
+
 ## 7. 홀드아웃 잠금
 
 [roboframework.backtest.holdout](../../../src/roboframework/backtest/holdout.py)에 있다. 평가는 사용자가 고른 것만 하고, 분기마다 모두 합쳐 3번까지다(E310).
@@ -1117,6 +1156,14 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 - 사용자가 멈추면(`KeyboardInterrupt`) 새 프로세스를 끝내고, 7.2처럼 메시지 없는 `KeyboardInterrupt`를 낸다. 장부에는 끝나지 않은 시도로 남는다. 부른 쪽이 다른 까닭으로 끝나면 새 프로세스도 스스로 끝난다.
 - 실제 시세 폴더와 학습 라이브러리로 새 프로세스를 띄워야 하므로 테스트는 실험 실행기의 테스트 폴더에 둔다: [experiments/test_holdout_process](../../../tests/unit/roboframework/experiments/test_holdout_process.py)(같은 결과, 오류, 죽음, 넘길 수 없는 시세 함수).
 
+### 7.4 관문의 값으로 판정하기
+
+1층 관문 4(Experiments.md 9.3)를 위해 `HoldoutEvaluator`에 `judge_measure`를 더했다(M10-T3 단계 6). 주지 않으면 지금과 똑같다(장부의 쓰기도 바이트까지 같다).
+
+- `judge_measure: Callable[[GateMeasure], tuple[bool, Mapping]]`: 주면 실행이 첫 씨앗 하나가 아니라 [6.17](#617-관문의-값을-재는-실행)의 `measure_table`로 씨앗마다 돌고, 정답(홀드아웃의 마지막 날 안에서 나오는 것만)으로 날마다의 IC와 가짜 예측 배율을 잰다. 합격은 `judge_measure`가 돌려준 첫 값이고 `judge`는 부르지 않는다. 둘째 값(관문의 값)은 시도의 `measures`로 장부에 적는다. 1층은 Experiments.md 9.13의 `holdout_gate_judge`를 준다. `metrics`는 지금처럼 첫 씨앗의 지표다.
+- **날마다의 수익 파일.** 판정한 뒤, 장부에 결과를 적기 **전에** [write_returns](../../../src/roboframework/backtest/holdout.py#write_returns)로 `<폴더>/<분기>/`[RETURNS_FOLDER](../../../src/roboframework/backtest/holdout.py#RETURNS_FOLDER)`/<실험 ID>.json`을 원자적으로 쓴다(`returns_path(attempt)`). 장부의 시도를 세는 곳(`<분기>/*.json`) 밖이라 횟수에 들지 않는다. 그 사이에 죽으면 시도는 끝나지 않은 채 남아 한 번으로 세고 다시 평가할 수 없다. 파일이 있으면 관문 5는 그 파일로 재고, 없으면 관문 5를 잴 수 없어 지나지 못한다. 이미 있는 파일은 덮어쓰지 않는다. [read_returns](../../../src/roboframework/backtest/holdout.py#read_returns)가 읽는다(없으면 `None`, 깨졌으면 `StorageError`).
+- **옛 기록.** `HoldoutAttempt.measures`(JSON 매핑이나 `None`)가 늘었다. 판 2의 옛 파일은 `measures` 키가 없어 `None`으로 그대로 읽는다. `measures`가 없는 시도는 키를 쓰지 않는다.
+
 ## 8. 계산 정밀도
 
 금액은 정밀도 60자리의 `Decimal` 문맥에서 계산한다. [자금 배분](Allocation.md#43-계산-순서)과 같다. 묶인 보유 때문에 비중을 다시 계산할 때만 비중을 소수 20자리로 내린다. 합을 정확히 1로 맞추기 위해서다.
@@ -1169,5 +1216,6 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 | [backtest/test_allocation_run](../../../tests/unit/roboframework/backtest/test_allocation_run.py) | [6.15 여러 포트폴리오를 함께 굴리기](#615-여러-포트폴리오를-함께-굴리기): 반대 매매를 지우고 아낀 비용, 포트폴리오 하나에 모두 맡기면 그 백테스트와 같음, 사이의 날에 움직이는 비중과 5일마다의 결정과 규칙이 받는 입력, 20일에 한 번만 바뀌는 하이퍼파라미터와 `settings_locked_days`, 틀린 규칙과 결정과 하이퍼파라미터, 배우지 않은 날의 줄만 쓰는 명세 역사, 같은 결정을 다시 돌리면 같은 보상이고 원래 결과는 그대로, 단순한 규칙 둘로 예측 상위·저변동성·시장 전체를 함께 굴리고 입력에 시장 상태와 놀람이 듦, 시간 재기, 체결 모델이 모든 계좌와 다시 돌리기에 닿음, 한국투자증권 비용 모델이 계좌와 모든 포트폴리오에 날마다 닿음, 결정하는 날의 목표가 `run_allocation`의 결정·줄과 같고 다음 날 시세 없이 나옴(결정 시점인 날과 아닌 날) |
 | [backtest/test_portfolio_cache](../../../tests/unit/roboframework/backtest/test_portfolio_cache.py) | [8. 계산 정밀도](#8-계산-정밀도)의 모의 계좌의 평가 캐시: 매매, 배율, 가격 표시, 현금, 사전을 통째로 바꿈 뒤에 캐시가 없을 때와 28자리·60자리 문맥마다 `as_tuple()`까지 같음, 같은 상태에서는 다시 세지 않음, 돌려준 비중을 고쳐도 캐시가 그대로 |
 | [backtest/test_allocation_state](../../../tests/unit/roboframework/backtest/test_allocation_state.py) | [6.15.1 시장 상태와 놀람](#6151-시장-상태와-놀람): 손으로 계산한 지수 변동성과 추세, 두 종목의 평균 상관이 두 종목의 상관과 같음, 분할을 건넌 수익률, 그날 뒤를 바꿔도 같음, 모르면 None, 손으로 계산한 놀람 |
-| [backtest/test_splits](../../../tests/unit/roboframework/backtest/test_splits.py) | [6. 검증 구간](#6-검증-구간): 20%와 간격, 분기마다 바뀌는 경계, 워크포워드, 짧은 기간 |
+| [backtest/test_baselines](../../../tests/unit/roboframework/backtest/test_baselines.py) | [6.16 1층의 견줄 대상](#616-1층의-견줄-대상): 규칙 넷이 기본 종목군의 통계량과 같음, 늘 같은 순위가 처음 순위를 끝까지 씀, 같은 입력이면 같은 표, 뒤의 시세를 바꿔도 앞의 표가 같음, 가짜 2016년 시세, 고르기 구간을 run_predictions로 돌리고 열린 구간 밖을 읽지 않음, 틀린 날 |
+| [backtest/test_splits](../../../tests/unit/roboframework/backtest/test_splits.py) | [6. 검증 구간](#6-검증-구간): 2020-01-02 앞의 날이 경계를 옮기지 않음, 20%와 간격, 분기마다 바뀌는 경계, 워크포워드, 짧은 기간 |
 | [backtest/test_holdout](../../../tests/unit/roboframework/backtest/test_holdout.py) | [7. 홀드아웃 잠금](#7-홀드아웃-잠금): 잠긴 시세 요청, 결과에 담기는 것, 같은 실험의 두 번째 평가 거부, 분기마다의 상한, 쓸 수 없는 모델, 실패한 시도, 함께 시작하기, 깨진 장부 |

@@ -25,6 +25,13 @@ from roboframework.market import Market, require_aware
 from roboframework.models import ExperimentModel, load_experiment_model
 from roboframework.storage.files import StorageError, write_atomically
 
+from .gate_measure import (
+    NULL_SCALE_COUNT,
+    GateMeasure,
+    estimate_null_scale,
+    future_returns,
+    measure_table,
+)
 from .market_data import DailyMarketData, PastMarketData
 from .metrics import PerformanceMetrics
 from .predictions import PredictionTable, predict_days
@@ -34,6 +41,11 @@ from .splits import HoldoutSplit, quarter_of, require_length, split_holdout
 from .validation import make_schedule, make_strategies, require_fitting_gap
 
 _VERSION = 2
+# 날마다의 수익 파일을 두는, 장부 폴더 안의 폴더 이름.
+# @doc: knowledge/semantic/design/Backtest.md#74-관문의-값으로-판정하기
+RETURNS_FOLDER = "returns"
+# 날마다의 수익 파일의 형식 판.
+_RETURNS_VERSION = 1
 # 결과의 읽기 전용 매핑을 프로세스 사이로 넘기려면 dict로 바꿔 보내고 되돌려야 한다.
 
 
@@ -82,6 +94,7 @@ class HoldoutAttempt:
     passed: bool | None = None
     metrics: PerformanceMetrics | None = None
     error: str | None = None
+    measures: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         for name in ("experiment_id", "model_name", "model_version"):
@@ -98,6 +111,12 @@ class HoldoutAttempt:
             raise ValueError("passed and metrics must be given together")
         if self.passed is not None and self.error is not None:
             raise ValueError("error must not be given with a result")
+        if self.measures is not None:
+            if self.passed is None:
+                raise ValueError("measures must be given with a result")
+            if not isinstance(self.measures, Mapping):
+                raise TypeError(f"measures must be a mapping, got {type(self.measures).__name__}")
+            json.dumps(dict(self.measures), allow_nan=False)
 
     @property
     def quarter(self) -> str:
@@ -196,6 +215,13 @@ class HoldoutLedger:
     def _files(self) -> list[Path]:
         return sorted(self._directory.glob("*/*.json"))
 
+    def returns_path(self, attempt: HoldoutAttempt) -> Path:
+        """그 시도의 날마다의 수익 파일. 분기 폴더 안의 returns 폴더라 시도의 수에 들지 않는다.
+
+        @doc: knowledge/semantic/design/Backtest.md#74-관문의-값으로-판정하기
+        """
+        return self._directory / attempt.quarter / RETURNS_FOLDER / f"{attempt.experiment_id}.json"
+
     def _path(self, attempt: HoldoutAttempt) -> Path:
         return self._directory / attempt.quarter / f"{attempt.experiment_id}.json"
 
@@ -233,6 +259,7 @@ class HoldoutEvaluator:
         report: Callable[[HoldoutAttempt, BacktestResult], None],
         clock: Callable[[], datetime] | None = None,
         load_data: Callable[[], DailyMarketData] | None = None,
+        judge_measure: Callable[[GateMeasure], tuple[bool, Mapping[str, object]]] | None = None,
     ) -> None:
         if not isinstance(settings, ResearchSettings):
             raise TypeError(f"settings must be ResearchSettings, got {type(settings).__name__}")
@@ -240,6 +267,9 @@ class HoldoutEvaluator:
             raise TypeError("judge must be callable")
         if not callable(report):
             raise TypeError("report must be callable")
+        if judge_measure is not None and not callable(judge_measure):
+            raise TypeError("judge_measure must be callable")
+        self._judge_measure = judge_measure
         if load_data is not None:
             if not callable(load_data):
                 raise TypeError("load_data must be callable")
@@ -288,14 +318,23 @@ class HoldoutEvaluator:
         # 실행하다 멈춰도 다시 평가하지 못하게 시도를 먼저 적는다.
         self._ledger.begin(started)
         outcome: tuple[BacktestResult, bool] | None = None
+        values: Mapping[str, object] | None = None
         interrupted = False
+        measuring = self._judge_measure is not None
         try:
-            result = (
-                self._backtest_in_process(folder)
+            found = (
+                self._backtest_in_process(folder, measuring)
                 if self._load_data is not None
-                else _backtest(self._data, self._settings, self._split, model)
+                else _backtest(self._data, self._settings, self._split, model, measuring)
             )
-            outcome = result, self._decide(result)
+            if isinstance(found, GateMeasure):
+                values = self._decide_measure(found)
+                # 판정의 값을 장부에 적기 전에 날마다의 수익을 남긴다. 그 사이에 죽으면 장부의 시도는
+                # 끝나지 않은 채 남고(한 번으로 센다), 관문 5는 이 파일로만 잰다.
+                write_returns(self._ledger.returns_path(started), found)
+                outcome = found.backtest, bool(values["passed"])
+            else:
+                outcome = found, self._decide(found)
         except KeyboardInterrupt:
             interrupted = True
         except _ProcessFailure as error:
@@ -312,7 +351,8 @@ class HoldoutEvaluator:
                 f"holdout evaluation of {started.experiment_id} failed; see the ledger"
             )
         result, passed = outcome
-        finished = dataclasses.replace(started, passed=passed, metrics=result.metrics)
+        measures = None if values is None else values["measures"]
+        finished = dataclasses.replace(started, passed=passed, metrics=result.metrics, measures=measures)
         self._ledger.finish(finished)
         self._report(finished, result)
         return HoldoutVerdict(
@@ -335,19 +375,29 @@ class HoldoutEvaluator:
                 f"ends on {self._split.open_end}"
             )
 
+    def _decide_measure(self, measure: GateMeasure) -> dict[str, object]:
+        judge = self._judge_measure
+        assert judge is not None
+        passed, measures = judge(measure)
+        if not isinstance(passed, bool):
+            raise TypeError(f"judge_measure must return bool first, got {type(passed).__name__}")
+        if not isinstance(measures, Mapping):
+            raise TypeError("judge_measure must return a mapping of values second")
+        return {"passed": passed, "measures": dict(measures)}
+
     def _decide(self, result: BacktestResult) -> bool:
         passed = self._judge(result.metrics)
         if not isinstance(passed, bool):
             raise TypeError(f"judge must return bool, got {type(passed).__name__}")
         return passed
 
-    def _backtest_in_process(self, folder: str | os.PathLike[str]) -> BacktestResult:
+    def _backtest_in_process(self, folder: str | os.PathLike[str], measuring: bool) -> BacktestResult | GateMeasure:
         """새 프로세스에서 시세와 모델을 읽어 백테스트한다. 오류나 죽음은 _ProcessFailure다."""
         context = multiprocessing.get_context("spawn")
         receiver, sender = context.Pipe(duplex=False)
         process = context.Process(
             target=_evaluate_in_process,
-            args=(sender, self._load_data, self._settings.to_json(), self._split, os.fspath(folder)),
+            args=(sender, self._load_data, self._settings.to_json(), self._split, os.fspath(folder), measuring),
         )
         try:
             process.start()
@@ -385,12 +435,13 @@ def _evaluate_in_process(
     settings: str,
     split: HoldoutSplit,
     folder: str,
+    measuring: bool = False,
 ) -> None:
     """새 프로세스에서 시세와 모델을 읽어 홀드아웃을 백테스트하고 결과나 오류의 글을 보낸다."""
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     try:
         model = load_experiment_model(folder)
-        result = _backtest(load_data(), ResearchSettings.from_json(settings), split, model)
+        result = _backtest(load_data(), ResearchSettings.from_json(settings), split, model, measuring)
         message: tuple[str, object] = ("result", result)
     except BaseException as error:
         # 모델은 SystemExit 같은 예외에도 잠긴 시세를 담아 낼 수 있어 글로만 보낸다.
@@ -407,9 +458,13 @@ def _exit_with_parent() -> None:
 
 
 def _backtest(
-    data: DailyMarketData, settings: ResearchSettings, split: HoldoutSplit, model: ExperimentModel
-) -> BacktestResult:
-    """홀드아웃의 날을 다 예측해 표에 적은 뒤 그 표로 백테스트한다."""
+    data: DailyMarketData,
+    settings: ResearchSettings,
+    split: HoldoutSplit,
+    model: ExperimentModel,
+    measuring: bool = False,
+) -> BacktestResult | GateMeasure:
+    """홀드아웃의 날을 다 예측해 표에 적은 뒤 그 표로 백테스트한다. measuring이면 관문의 값을 잰다."""
     experiment = model.experiment
     visible = PastMarketData(data, split.holdout_end)
     trading_days = visible.trading_days()
@@ -427,6 +482,21 @@ def _backtest(
             for day, item in predict_days(model, visible, days).items()
         },
     )
+    if measuring:
+        # 정답도 홀드아웃의 마지막 날 안에서만 잰다. 그 뒤(이번 분기)는 아무도 보지 않은 날이다.
+        returns = future_returns(
+            visible, experiment, table, start=split.holdout_start, end=split.holdout_end, answer_end=split.holdout_end
+        )
+        return measure_table(
+            visible,
+            table,
+            horizon_days=experiment.horizon_days,
+            settings=settings,
+            start=split.holdout_start,
+            end=split.holdout_end,
+            returns=returns,
+            null_scale=estimate_null_scale(table, returns, lag=2 * experiment.answer_days, count=NULL_SCALE_COUNT),
+        )
     return run_tranches(
         data=visible,
         strategies=make_strategies(table, experiment.horizon_days, settings),
@@ -470,6 +540,9 @@ def _to_json(attempt: HoldoutAttempt) -> str:
         "metrics": None if attempt.metrics is None else dataclasses.asdict(attempt.metrics),
         "error": attempt.error,
     }
+    # 관문의 값이 없는 시도는 앞과 바이트까지 같게 쓴다.
+    if attempt.measures is not None:
+        content["measures"] = dict(attempt.measures)
     return json.dumps(content, ensure_ascii=False, indent=1)
 
 
@@ -488,8 +561,9 @@ def _read(path: Path) -> HoldoutAttempt:
             passed=content["passed"],
             metrics=None if metrics is None else PerformanceMetrics(**metrics),
             error=content["error"],
+            measures=content.get("measures"),
         )
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         raise StorageError(f"cannot read {path}: {error!r}") from error
 
 
@@ -500,3 +574,45 @@ def _split_from_json(item: Mapping[str, object]) -> HoldoutSplit:
             for name, value in item.items()
         }
     )
+
+
+def write_returns(path: Path, measure: GateMeasure) -> None:
+    """관문의 값을 잰 실행의 날마다의 수익을 원자적으로 적는다. 있으면 거부한다(다시 쓰지 않음).
+
+    @doc: knowledge/semantic/design/Backtest.md#74-관문의-값으로-판정하기
+    """
+    if path.exists():
+        raise ValueError(f"{path} already exists")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"version": _RETURNS_VERSION, **measure.returns_document()}, allow_nan=False)
+    write_atomically(path, lambda temporary: temporary.write_text(text, encoding="utf-8"))
+
+
+def read_returns(path: Path) -> dict[str, object] | None:
+    """write_returns의 파일을 읽는다. 없으면 None, 깨졌으면 StorageError다.
+
+    @doc: knowledge/semantic/design/Backtest.md#74-관문의-값으로-판정하기
+    """
+    try:
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError) as error:
+        raise StorageError(f"cannot read {path}: {error!r}") from error
+    try:
+        if content["version"] != _RETURNS_VERSION:
+            raise ValueError(f"unknown version {content['version']}")
+        seeds = [{date.fromisoformat(day): float(value) for day, value in seed.items()} for seed in content["seed_returns"]]
+        benchmark = {date.fromisoformat(day): float(value) for day, value in content["benchmark"].items()}
+        costs = [float(value) for value in content["annual_costs"]]
+        if not seeds or len(costs) != len(seeds) or any(seed.keys() != benchmark.keys() for seed in seeds):
+            raise ValueError("seeds, costs and benchmark do not match")
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise StorageError(f"cannot read {path}: {error!r}") from error
+    return {
+        "start": content["start"],
+        "end": content["end"],
+        "seed_returns": seeds,
+        "benchmark": benchmark,
+        "annual_costs": costs,
+    }
