@@ -45,6 +45,7 @@ from roboframework.trading.results import (
     write_result,
 )
 from roboframework.trading.runner import OrderRunner, RunResult, record_transfer
+from roboframework.trading.adjust import AdjustError, file_sha256, load_adjust_file
 from roboframework.trading.preview import preview_record, write_preview
 from roboframework.trading.targets import TargetsError, load_target_file
 
@@ -86,6 +87,10 @@ def main(
     try:
         if args.command == "run" and args.preview_out is not None and not args.dry_run:
             raise _UsageError("--preview-out needs --dry-run")
+        if args.command == "run" and args.adjust_sha256 is not None and args.adjust is None:
+            raise _UsageError("--adjust-sha256 needs --adjust")
+        if args.command == "run" and args.adjust is not None and args.adjust_sha256 is None and not args.dry_run:
+            raise _UsageError("--adjust needs --adjust-sha256 of the approved file unless --dry-run")
         paths = AccountPaths.from_env(env)
         if args.command == "transfer":
             record_transfer(OrderJournal(paths.folder), _amount(args.amount, "--amount"), at=now(), note=args.note)
@@ -112,7 +117,7 @@ def main(
         if args.command == "adopt":
             return _adopt(runner, paths, market, args)
         return _run(runner, paths, market, args, now, cost_model)
-    except (_UsageError, TargetsError, RiskSettingsError, ValueError, TypeError) as error:
+    except (_UsageError, TargetsError, AdjustError, RiskSettingsError, ValueError, TypeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
     except (StalePricesError, BrokerError, JournalError, JournalLockedError) as error:
@@ -134,6 +139,8 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--name", default="daily")
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--preview-out", help="with --dry-run, write the order preview JSON here")
+    run.add_argument("--adjust", help="order adjust file that only lowers buys (roboframework.order-adjust)")
+    run.add_argument("--adjust-sha256", help="SHA-256 of the approved adjust file (needed with --adjust unless --dry-run)")
     commands.add_parser("status", help="show the journal state without calling the broker")
     fills = commands.add_parser("fills", help="add the broker's fills of a day to the journal")
     fills.add_argument("--date", help="exchange date YYYY-MM-DD (default: today in Seoul)")
@@ -214,11 +221,22 @@ def _run(
 ) -> int:
     day = now().astimezone(_SEOUL).date()
     target = load_target_file(Path(args.targets), market, day=day)
+    adjust = None
+    if args.adjust is not None:
+        # 조정 파일은 그날의 것이고 이 목표 파일로 만든 미리 보기에서 나온 것이어야 한다.
+        adjust = load_adjust_file(
+            Path(args.adjust),
+            day=day,
+            targets_sha256=file_sha256(Path(args.targets)),
+            expected_sha256=args.adjust_sha256,
+        )
     preview = None if args.preview_out is None else Path(args.preview_out)
     if preview is not None:
         # 남은 파일이 이번 시험 회차의 것으로 읽히지 않게 먼저 지운다.
         preview.unlink(missing_ok=True)
-    result = runner.run_once(target=target.target, prices=market.prices, run_name=args.name, dry_run=args.dry_run)
+    result = runner.run_once(
+        target=target.target, prices=market.prices, run_name=args.name, dry_run=args.dry_run, adjust=adjust
+    )
     code = exit_code_for(result)
     if not result.dry_run:
         write_result(paths, result_record(result, at=now(), exit_code=code))
@@ -260,6 +278,9 @@ def _print_result(result: RunResult, code: int, market: MarketView) -> None:
             print(f"  {rejection.detail}")
     for order in result.orders:
         print(f"placed {order.request.client_order_id} as {order.order_id}: {order.status.value}")
+    if result.adjusted is not None:
+        for change in result.adjusted.changes:
+            print(f"adjusted buy {change.symbol}: {change.before} -> {change.after}")
 
 
 def _status(paths: AccountPaths, env: Mapping[str, str], now: datetime) -> int:

@@ -303,12 +303,13 @@ LLM은 받을 수 없는 요구를 `refused[]`에 `kind`와 사용자 글의 인
 
 ### 5.1 조정 파일
 
-엔진의 몫이다. 매매 서비스가 3.3을 지난 변경과 **원래 미리 보기**(`previews/<날짜>-<원래 요청>.json`)로 계좌 폴더의 `service/adjust/<request_id>.json`(권한 600)을 쓴다(`roboframework.order-adjust` 판 1).
+엔진의 몫이고 정본은 [주문 구성 요소 설계 9.10](EngineTrading.md#910-주문-조정-파일)이다(F1에서 옮김). 매매 서비스가 3.3을 지난 변경과 **원래 미리 보기**(`previews/<날짜>-<원래 요청>.json`)로 `adjust_record`를 불러 계좌 폴더의 `service/adjust/<request_id>.json`(권한 600)을 쓴다(`roboframework.order-adjust` 판 1). `targets_sha256`은 원래 미리 보기를 만든 목표 사본의 SHA-256이고, 주문 명령은 `--targets` 파일과 다르면 주문하지 않는다. 이것은 **다른 목표**에서 만든 파일만 가린다. 같은 목표에서 나온 다른 안(`-r1`과 `-r2`)은 가리지 못하므로, 매매 서비스는 사용자가 승인한 안의 조정 파일 SHA-256(2.4의 `adjust_sha256`)을 주문 명령에 `--adjust-sha256`으로 넘기고, 주문 명령은 읽은 파일과 다르면 주문하지 않고 2로 끝난다.
 
 ```json
 {
   "format": "roboframework.order-adjust", "format_version": 1,
   "day": "2026-12-28",
+  "targets_sha256": "<목표 사본의 SHA-256>",
   "buys": [
     {"symbol": "005930", "max_quantity": 5, "max_amount": "359000"},
     {"symbol": "000660", "max_quantity": 2, "max_amount": "350000"}

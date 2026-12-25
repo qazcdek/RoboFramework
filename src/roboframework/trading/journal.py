@@ -282,7 +282,7 @@ class _ViewBuilder:
         self._ignore(record)
         self.errors[record["run"]] = str(record["error"])
 
-    _on_reconciled = _on_allocation = _on_decision = _ignore
+    _on_reconciled = _on_allocation = _on_adjusted = _on_decision = _ignore
     _on_placed = _on_place_failed = _ignore
 
     def build(self) -> JournalView:

@@ -29,8 +29,8 @@ evaluator_model = ""
 slots = 6
 
 [team.roles.engine]
-description = "엔진 패키지 루트와 Python 프로젝트 설정, 엔진 설계 문서, Rust 확장 모듈(rust/)과 그 빌드, 위험 관리(안전장치)·주문 구성 요소·키 보관(M3), 화면이 부르는 엔진 API(M4)"
-paths = ["src/roboframework/__init__.py", "tests/unit/roboframework/test_package.py", "tests/conftest.py", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine*.md", "rust/**", "src/roboframework/_native*", "tests/unit/roboframework/native/**", "knowledge/semantic/design/Native*.md", "src/roboframework/risk/**", "src/roboframework/trading/**", "src/roboframework/secrets/**", "src/roboframework/api/**", "tests/unit/roboframework/api/**", "tests/unit/roboframework/risk/**", "tests/unit/roboframework/trading/**", "tests/unit/roboframework/secrets/**"]
+description = "엔진 패키지 루트와 Python 프로젝트 설정, 엔진 설계 문서, Rust 확장 모듈(rust/)과 그 빌드, 위험 관리(안전장치)·주문 구성 요소·키 보관(M3), 화면이 부르는 엔진 API(M4), 텔레그램 피드백의 해석(M5)"
+paths = ["src/roboframework/__init__.py", "tests/unit/roboframework/test_package.py", "tests/conftest.py", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine*.md", "rust/**", "src/roboframework/_native*", "tests/unit/roboframework/native/**", "knowledge/semantic/design/Native*.md", "src/roboframework/risk/**", "src/roboframework/trading/**", "src/roboframework/secrets/**", "src/roboframework/api/**", "tests/unit/roboframework/api/**", "tests/unit/roboframework/risk/**", "tests/unit/roboframework/trading/**", "tests/unit/roboframework/secrets/**", "src/roboframework/feedback/**", "tests/unit/roboframework/feedback/**"]
 read = ["knowledge/semantic/design/*.md", "src/roboframework/**", "tests/unit/roboframework/**", "reference/api/**", "reference/research/**"]
 model = ""
 slot = "worker-1"

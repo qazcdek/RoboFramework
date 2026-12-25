@@ -25,6 +25,7 @@ src/roboframework/trading/
 ├── targets.py     # 목표 비중 파일 읽기
 ├── results.py     # 회차 결과 파일과 종료 코드
 ├── preview.py     # 시험 회차의 주문 미리 보기 파일
+├── adjust.py      # 매수를 줄이기만 하는 주문 조정 파일(9.10)
 ├── history.py     # Supabase 투자 이력 표에 올리기
 ├── fills.py       # 증권사의 그날 체결을 기록에 더하기
 ├── auto_switch.py # 자동 투자 스위치(6.3)
@@ -65,6 +66,7 @@ src/roboframework/trading/
 | `reconciled` | 맞춰 보기 | `run`, `issues`(문제마다 `kind`, `symbol`, `detail`) |
 | `account_state` | 위험 관리에 넘긴 계좌 상태 | `run`, `state`(`AccountState`의 모든 필드) |
 | `allocation` | 자금 배분 결과 | `run`, `trades`(종목과 매매 수량의 목록, 양수는 매수), `total_cost`, `unpaid` |
+| `adjusted` | [주문 조정 파일](#910-주문-조정-파일)로 돈 회차에서 자금 배분 뒤 | `run`, `file_sha256`(조정 파일의 SHA-256), `changes`(바뀐 매수마다 `symbol`, `before`, `after`, 정수) |
 | `decision` | 위험 관리 판정, 주문마다 | `run`, `request`, `approved`, `rejections`(`reason`, `detail`), `value`(주문 금액) |
 | `submitting` | `place_order`를 부르기 직전 | `run`, `request`, `value` |
 | `placed` | 증권사가 주문을 받음 | `run`, `client_order_id`, `order` |
@@ -141,7 +143,7 @@ src/roboframework/trading/
 
 [OrderRunner](../../../src/roboframework/trading/runner.py#OrderRunner)`(*, broker: BrokerClient, gate: RiskGate, journal: OrderJournal, cost_model: CostModel, clock: Callable[[], datetime] = 지금 UTC, skip_threshold: Decimal = Decimal("0.005"), auto_switch: Callable[[], AutoSwitch] | None = None)`는 계좌 하나의 주문 구성 요소다. `auto_switch`는 [자동 투자 스위치](#63-자동-투자-스위치)를 읽는 함수이고, 없으면 늘 켜짐으로 본다(명령은 계좌 폴더의 스위치를 읽는 함수를 넘긴다). 비용 모델은 `KisCostModel`을 넘기면 된다. 회차마다 그날로 `cost_model.on(day)`를 불러 쓴다.
 
-[OrderRunner.run_once](../../../src/roboframework/trading/runner.py#OrderRunner.run_once)`(*, target: TargetWeights, prices: Mapping[Instrument, Decimal], run_name: str = "daily", dry_run: bool = False) -> `[RunResult](../../../src/roboframework/trading/runner.py#RunResult)는 한 회차를 돈다. 순서는 이렇다. 어느 단계에서 멈추든 `run_finished`를 쓴다(1, 2에서 멈추면 회차 줄을 쓰지 않는다).
+[OrderRunner.run_once](../../../src/roboframework/trading/runner.py#OrderRunner.run_once)`(*, target: TargetWeights, prices: Mapping[Instrument, Decimal], run_name: str = "daily", dry_run: bool = False, adjust: OrderAdjust | None = None) -> `[RunResult](../../../src/roboframework/trading/runner.py#RunResult)는 한 회차를 돈다. 순서는 이렇다. 어느 단계에서 멈추든 `run_finished`를 쓴다(1, 2에서 멈추면 회차 줄을 쓰지 않는다).
 
 1. 잠금을 건다. 이미 잠겨 있으면 `LOCKED`.
 2. 기록을 읽는다. 망가졌으면 `JOURNAL_ERROR`. 회차 ID는 `<서울 날짜>-<run_name>`이다(`run_name`은 `[a-z0-9-]+`, 아니면 `ValueError`). 같은 회차가 이미 시작됐으면 **주문을 내지 않고** `ALREADY_RAN`이다. 끝나지 않은 다른 회차가 있으면(받아들이기 뒤의 것) `INTERRUPTED`. 계좌를 받아들인 적이 없으면 `NOT_ADOPTED`.
@@ -151,6 +153,7 @@ src/roboframework/trading/
 5. [맞춰 보기](#42-규칙)를 하고 `reconciled`를 쓴다. 문제가 있으면 `RECONCILE_STOPPED`.
 6. 평가액을 세고 [AccountState](EngineRisk.md#41-accountstate)를 만들어 `account_state`를 쓴다. 현금은 원화 `available`, 하루 시작·기준 평가액은 [5.1](#51-기준-평가액과-하루-시작-평가액), 오늘 낸 금액과 수는 기록의 `ordered_today`, 최근가는 `prices`다. 가격이 없거나 값이 맞지 않으면 `ACCOUNT_ERROR`.
 7. `allocate`로 매매 수량을 정하고 `allocation`을 쓴다. 보유는 원화 종목의 정수 수량, 현금은 통화별 `available`이다. `ValueError`·`TypeError`면 `ALLOCATION_ERROR`.
+   - `adjust`가 있으면 [주문 조정 파일](#910-주문-조정-파일)대로 매수 수량만 줄이고 `adjusted`를 쓴다. 0이 된 매수는 주문을 만들지 않는다. 그 뒤의 8~12는 그대로다. `adjust.day`가 그날이 아니면 회차를 시작하기 전에 `ValueError`다.
 8. 매매 수량을 시장가 주문으로 바꾼다. **매도 먼저, 매수 나중**이고 같은 방향 안에서는 종목 코드 순서다. `client_order_id`는 `<YYYYMMDD>-<run_name>-<순번 3자리>`다.
 9. `RiskGate.review`로 판정하고 주문마다 `decision`을 쓴다. 판정 뒤 `RiskGate.is_halted()`가 참이면(긴급 정지, 망가진 설정) 아무 주문도 내지 않고 `HALTED`다.
 10. 통과한 주문을 차례로 낸다. 주문마다 `RiskGate.is_halted()`와 자동 투자 스위치를 다시 본다. 긴급 정지가 켜졌으면 남은 주문을 내지 않는다(`HALTED`). 스위치가 꺼졌으면 남은 주문을 내지 않는다(`AUTO_OFF`, 메시지 `auto trading turned off while placing`). 이미 낸 주문은 그대로 두고 11의 조회를 한다. `submitting`을 쓴 뒤 `place_order`를 부르고 `placed`를 쓴다. `BrokerError`면 `place_failed`를 쓰고 남은 주문을 내지 않는다(`PLACE_FAILED`). 매도가 실패했는데 매수만 나가는 일을 막기 위해서다.
@@ -163,7 +166,7 @@ src/roboframework/trading/
 
 ### 6.1 결과
 
-[RunResult](../../../src/roboframework/trading/runner.py#RunResult)는 `status: `[RunStatus](../../../src/roboframework/trading/runner.py#RunStatus), `run_id: str | None`, `issues: tuple[ReconcileIssue, ...]`, `decisions: tuple[RiskDecision, ...]`, `orders: tuple[Order, ...]`(증권사가 받은 주문), `message: str`, `dry_run: bool`, `account: AccountState | None`(6에서 만든 계좌 상태), `allocation: Allocation | None`(7의 자금 배분 결과)이다. `account`와 `allocation`은 그 단계까지 갔을 때만 있고 [주문 미리 보기 파일](#98-주문-미리-보기-파일)이 쓴다. 판정과 주문에는 쓰지 않는다. 알림(텔레그램 등)은 부르는 쪽이 이 결과로 보낸다. `DONE`이 아닌 상태는 모두 사람이 볼 일이다. 다만 `ALREADY_RAN`은 정상인 다시 부르기다.
+[RunResult](../../../src/roboframework/trading/runner.py#RunResult)는 `status: `[RunStatus](../../../src/roboframework/trading/runner.py#RunStatus), `run_id: str | None`, `issues: tuple[ReconcileIssue, ...]`, `decisions: tuple[RiskDecision, ...]`, `orders: tuple[Order, ...]`(증권사가 받은 주문), `message: str`, `dry_run: bool`, `account: AccountState | None`(6에서 만든 계좌 상태), `allocation: Allocation | None`(7의 자금 배분 결과, 조정 전), `adjusted: `[AdjustedTrades](../../../src/roboframework/trading/adjust.py#AdjustedTrades)` | None`(조정 파일로 돈 회차의 조정 결과)이다. `account`와 `allocation`은 그 단계까지 갔을 때만 있고 [주문 미리 보기 파일](#98-주문-미리-보기-파일)이 쓴다. 판정과 주문에는 쓰지 않는다. 알림(텔레그램 등)은 부르는 쪽이 이 결과로 보낸다. `DONE`이 아닌 상태는 모두 사람이 볼 일이다. 다만 `ALREADY_RAN`은 정상인 다시 부르기다.
 
 | 상태 | 뜻 |
 | --- | --- |
@@ -299,7 +302,7 @@ src/roboframework/trading/
 | --- | --- |
 | `adopt [--baseline N] [--note TEXT]` | [계좌 받아들이기](#43-계좌-받아들이기). 보유 종목 수, 원화 현금, 기준 평가액을 출력한다. |
 | `transfer --amount N [--note TEXT]` | [입출금 기록](#52-입출금). `N`은 부호가 있는 원 금액이다. |
-| `run --targets FILE [--name NAME] [--dry-run] [--preview-out PATH]` | 하루 회차([6](#6-하루-주문-한-회)). `FILE`은 그날의 [목표 파일](#93-목표-파일)이다. `--preview-out`은 시험 회차가 [주문 미리 보기 파일](#98-주문-미리-보기-파일)을 `PATH`에 쓰게 한다. `--dry-run` 없이 주면 아무것도 하지 않고 2로 끝난다. `--name`의 기본은 `daily`. `--dry-run`은 [시험 회차](#62-시험-회차)다. 상태, 맞춰 보기 문제, 판정(주문마다 통과·거부와 이유), 증권사가 받은 주문을 출력한다. |
+| `run --targets FILE [--name NAME] [--dry-run] [--preview-out PATH] [--adjust ADJUST [--adjust-sha256 HEX]]` | 하루 회차([6](#6-하루-주문-한-회)). `FILE`은 그날의 [목표 파일](#93-목표-파일)이다. `ADJUST`는 [주문 조정 파일](#910-주문-조정-파일)이고 시험 회차와 진짜 회차 모두에 쓸 수 있다. 진짜 회차는 `--adjust-sha256`(승인받은 조정 파일의 SHA-256)이 꼭 있어야 하고, 없거나 `--adjust` 없이 주면 아무것도 하지 않고 2로 끝난다. `--preview-out`은 시험 회차가 [주문 미리 보기 파일](#98-주문-미리-보기-파일)을 `PATH`에 쓰게 한다. `--dry-run` 없이 주면 아무것도 하지 않고 2로 끝난다. `--name`의 기본은 `daily`. `--dry-run`은 [시험 회차](#62-시험-회차)다. 상태, 맞춰 보기 문제, 판정(주문마다 통과·거부와 이유), 증권사가 받은 주문을 출력한다. |
 | `sync --alias NAME` | 주문 기록을 Supabase 투자 이력 표에 올린다([9.7](#97-투자-이력-올리기)). 올린 행과 이미 있던 행의 수, 건너뛴 회차를 출력한다. |
 | `fills [--date YYYY-MM-DD]` | 그날 체결을 주문 기록에 `fill` 줄로 더한다([9.9](#99-체결-내역)). 적은 줄, 바뀌지 않은 주문 수, 문제를 출력한다. |
 | `sign-in --email EMAIL` | 회원 계정에 로그인해 세션 파일을 쓴다. 비밀번호는 터미널에서 묻는다(인자와 환경 변수로 받지 않는다). 계좌 폴더의 회원 확인과 임시 파일 방식은 엔진 API와 같다([9.7.7](#977-계좌-폴더의-회원)). 다른 회원이면 1, 틀린 이메일 모양이면 2다. |
@@ -314,7 +317,7 @@ src/roboframework/trading/
 | --- | --- |
 | 0 | 성공. 회차가 `DONE`이고 거부된 주문이 없음, `ALREADY_RAN`(다시 부른 것), `adopt`·`transfer`·`status`·`sign-in`·`sign-out` 성공, `check-session`의 `ok`·`renewed`·`signed_in_again`, `sync`가 건너뛴 회차 없이 끝남 |
 | 1 | 멈춤. `DONE`·`ALREADY_RAN`·`AUTO_OFF`가 아닌 회차 상태, 받아들이기 거부(미체결 주문, 실전 계좌, 가격 없음), 오래된 가격, 증권사 오류, 망가진 기록, `sync`의 로그인 안 됨·네트워크·서버 오류·실전 계좌·건너뛴 회차, 로그인 실패, `check-session`의 다른 상태(`not_configured` 포함), `fills`의 문제·조회 실패 |
-| 2 | 설정·입력 오류. 환경 변수가 없거나 틀림, 목표 파일 오류, 잘못된 인자(`fills`의 날짜 포함) |
+| 2 | 설정·입력 오류. 환경 변수가 없거나 틀림, 목표 파일 오류, 주문 조정 파일 오류(없음, 모양, 다른 날, 다른 목표 파일), 잘못된 인자(`fills`의 날짜 포함) |
 | 3 | 거부. 회차는 `DONE`이지만 위험 관리가 거부한 주문이 하나 이상 있음 |
 | 4 | 자동 투자 꺼짐. 회차가 `AUTO_OFF`(시험 회차 포함). 고장이 아니므로 1과 나눈다 |
 
@@ -340,6 +343,7 @@ src/roboframework/trading/
 ```
 
 - 키 값과 계좌 번호는 넣지 않는다. 금액·수량은 문자열이다.
+- [주문 조정 파일](#910-주문-조정-파일)로 돈 회차에만 `adjust`(`{"file_sha256", "changes": [{"symbol", "before", "after"}]}`, 수량은 문자열)가 붙는다. 조정 없이 돈 회차의 모양은 그대로다.
 
 ### 9.7 투자 이력 올리기
 
@@ -506,6 +510,7 @@ src/roboframework/trading/
 | `unfilled` | 목표 비중이 0보다 큰데 주문 뒤 주식 수가 0인 종목: 종목 코드, 목표 비중, 기준가, 배정 금액(목표 비중 × 배분 평가 금액 `V`, [자금 배분 4.3](Allocation.md#43-계산-순서)), 까닭 |
 | `issues` | 맞춰 보기 문제(`kind`, `symbol`, `detail`). 파일을 쓰는 회차에서는 늘 비었다(아래). |
 
+- [주문 조정 파일](#910-주문-조정-파일)을 준 시험 회차는 `orders[]`마다 선택 필드 `original_quantity`(조정 전 자금 배분의 수량)를 더한다. 판은 1 그대로이고, 조정으로 0이 된 매수는 `orders`에 없다. 조정 없이 돈 시험 회차의 모양은 그대로다.
 - `unfilled`의 까닭: 목표 비중이 건너뛰기 기준보다 작으면 `below_skip_threshold`, 1주 값이 배정 금액보다 크면 `below_one_share`, 그 밖(매수 예산이 모자라 줄어 0주)은 `budget_short`다.
 - 금액·비중·수량은 `Decimal`의 글이고 꼬리 0을 뗀다(`10000.0000`은 `"10000"`). 계좌번호와 키는 넣지 않는다.
 - 시험 회차가 판정까지 가지 못하면(맞춰 보기 문제, 증권사 오류, 계좌를 받아들이지 않음 등, `account`나 `allocation`이 없음) 파일을 쓰지 않는다. 회차를 돌기 전에 `PATH`에 있던 파일은 지운다. 그래서 파일이 있으면 이번 시험 회차의 것이다. 매매 서비스는 파일이 없으면 승인을 요청하지 않는다.
@@ -533,6 +538,33 @@ src/roboframework/trading/
 | 2 | 날짜가 틀림, 환경 변수가 없음 |
 
 [FillReport](../../../src/roboframework/trading/fills.py#FillReport): 새로 적은 줄(`written`), 바뀌지 않은 주문 수(`unchanged`), 문제(`issues`, 문제마다 [FillIssue](../../../src/roboframework/trading/fills.py#FillIssue)의 `kind`, `order_id`, `symbol`, `detail`)다.
+
+### 9.10 주문 조정 파일
+
+피드백으로 바꾼 안([텔레그램 피드백 설계 5절](EngineFeedback.md#5-주문-명령의-조정))을 주문하는 데 쓰는, **매수를 줄이기만 하는** 조정이다. 피드백과 LLM을 모르는 모양이고, 주문 구성 요소는 `roboframework.llm`을 가져오지 않는다. 매매 서비스가 원래 미리 보기로 만들어 계좌 폴더에 둔다.
+
+```json
+{
+  "format": "roboframework.order-adjust", "format_version": 1,
+  "day": "2026-12-28",
+  "targets_sha256": "<원래 미리 보기를 만든 목표 파일의 SHA-256>",
+  "buys": [
+    {"symbol": "005930", "max_quantity": 5, "max_amount": "359000"}
+  ]
+}
+```
+
+- [load_adjust_file](../../../src/roboframework/trading/adjust.py#load_adjust_file)`(path, *, day, targets_sha256, expected_sha256=None) -> `[OrderAdjust](../../../src/roboframework/trading/adjust.py#OrderAdjust)가 읽는다. `OrderAdjust`는 `day`, `targets_sha256`, `buys: Mapping[str, `[BuyCap](../../../src/roboframework/trading/adjust.py#BuyCap)`]`(`max_quantity: int`, `max_amount: Decimal`), `file_sha256`(읽은 바이트의 SHA-256)이다. `BuyCap`과 `OrderAdjust`는 만들 때 값을 검사해(수량 0~[ADJUST_MAX_QUANTITY](../../../src/roboframework/trading/adjust.py#ADJUST_MAX_QUANTITY) 10¹²의 `int`, 금액 0~[ADJUST_MAX_AMOUNT](../../../src/roboframework/trading/adjust.py#ADJUST_MAX_AMOUNT) 10¹⁵원의 유한한 `Decimal`, 종목 코드, SHA-256) 틀리면 `AdjustError`다.
+- **어느 파일인가.** `targets_sha256`은 **다른 목표 파일**(다른 날, 바뀐 목표)에서 만든 파일만 가린다. 같은 목표에서 나온 다른 안(바뀐 안 `-r1`과 `-r2`)은 `targets_sha256`이 같으므로 이것으로 가리지 못한다. 그래서 진짜 회차는 사용자가 승인한 그 파일의 SHA-256을 `--adjust-sha256`으로 받고, 읽은 바이트의 SHA-256과 다르면 2로 끝낸다(`expected_sha256`). 매매 서비스는 바뀐 안을 보낼 때 그 파일의 SHA-256을 상태 파일에 남기고(피드백 설계 2.4의 `adjust_sha256`) 주문 때 그 값을 넘긴다. 시험 회차는 승인 전이므로 없어도 된다(주면 검사한다).
+- 아래면 [AdjustError](../../../src/roboframework/trading/adjust.py#AdjustError)(`ValueError`의 하위 예외)이고 명령은 주문하지 않고 2로 끝난다: 파일이 없거나 읽지 못함, [ADJUST_MAX_BYTES](../../../src/roboframework/trading/adjust.py#ADJUST_MAX_BYTES)(1,000,000바이트)를 넘음, UTF-8 JSON이 아님, JSON 실수·`NaN`, 키가 정확히 위의 다섯이 아님, [ADJUST_FORMAT](../../../src/roboframework/trading/adjust.py#ADJUST_FORMAT)·[ADJUST_FORMAT_VERSION](../../../src/roboframework/trading/adjust.py#ADJUST_FORMAT_VERSION)이 다름, `day`가 회차의 서울 날짜가 아님, `targets_sha256`이 소문자 16진수 64자가 아니거나 `--targets` 파일 내용의 SHA-256([file_sha256](../../../src/roboframework/trading/adjust.py#file_sha256))과 다름(다른 목표 파일), `buys`의 항목이 정확히 세 키가 아님, 종목 코드가 영숫자 대문자 1~12자가 아님, 같은 종목이 두 번, `max_quantity`가 0~10¹²의 정수가 아님(`bool` 포함), `max_amount`가 0~10¹⁵의 수를 쓴 글(정수 16자리, 소수 4자리까지)이 아님, `--adjust-sha256`과 다름. 정수가 아주 길어 JSON을 읽지 못하는 것도 같다.
+- **회차를 시작하기 전에 모든 검사를 끝낸다.** 위의 검사는 모두 `run_started`를 쓰기 전(명령이 파일을 읽을 때, `OrderAdjust`를 만들 때)에 한다. 그래서 틀린 파일로 불러 2로 끝나도 그날의 회차가 남지 않아, 바른 파일로 다시 부르면 그대로 돈다(`ALREADY_RAN`이 되지 않는다). 회차 안의 적용은 예외를 내지 않는다: 크기를 묶었고, 수량 상한 안의 금액이면 나누지 않으며, 그래도 셈이 실패하거나 가격이 없으면 그 매수는 0이다.
+- **적용**([adjust_trades](../../../src/roboframework/trading/adjust.py#adjust_trades)`(adjust, trades, prices) -> AdjustedTrades`): 자금 배분의 매수 수량 `q`마다 `min(q, max_quantity, floor(max_amount ÷ (최근가 × 승수)))`. **`buys`에 없는 종목의 매수는 0이다**(원래 막혔던 매수, 원래 목록에 없던 매수, 이번에 새로 생긴 매수). 매도는 그대로다. 결과는 조정한 매매 수량, 바뀐 매수([AdjustChange](../../../src/roboframework/trading/adjust.py#AdjustChange): `symbol`, `before`, `after`), 파일의 SHA-256을 담은 [AdjustedTrades](../../../src/roboframework/trading/adjust.py#AdjustedTrades)다.
+- **만들기**([adjust_record](../../../src/roboframework/trading/adjust.py#adjust_record)`(preview, *, max_quantities, targets_sha256) -> dict`): 원래 미리 보기([9.8](#98-주문-미리-보기-파일))에서 위험 관리를 통과한 매수만 `buys`에 넣는다. 종목마다 `max_quantity`는 `max_quantities`의 값(없으면 통과한 수량 그대로)이고, `max_amount`는 `floor(통과한 금액 × max_quantity ÷ 통과한 수량)`(원 단위)다. `max_quantities`에 통과한 매수가 아닌 종목(막힌 매수, 매도, 없는 종목)이 있거나 값이 음수·통과한 수량보다 크면 `AdjustError`다. 매매 서비스(피드백 설계의 F6)가 쓴다.
+- 그래서 조정 뒤 통과한 매수는 종목마다 수량이 `max_quantity` 이하, 금액이 `max_amount` 이하이고, 둘 다 원래 통과한 매수 이하다. 합도 원래 통과한 매수 금액의 합 이하다. 최근가가 아침보다 올라도 금액은 늘지 않는다.
+- 조정은 회차의 7과 8 사이에서만 한다([6](#6-하루-주문-한-회)). 위험 관리 판정, 긴급 정지, 자동 투자 스위치, 멱등은 조정한 주문에 그대로 걸린다.
+- **매수가 모두 0이 된 날**: 매도만 내고(매도도 없으면 아무 주문도 내지 않고) 회차는 `DONE`, 종료 코드 0이다(막힌 주문이 없으면). `adjusted` 줄과 결과 파일의 `adjust`에 0이 된 매수가 남고, `run_finished`의 `placed`는 낸 매도의 수다. 그날의 회차가 남으므로 같은 날 다시 불러도 `ALREADY_RAN`이다.
+- 주문 기록의 `adjusted` 줄은 진짜 회차에만 쓴다. 이 줄을 모르는 옛 판의 기록 읽기는 기록이 망가졌다고 보므로, 조정을 쓰는 매매 서비스와 같은 판의 엔진(기록을 읽는 엔진 API 포함)을 함께 배포한다.
+- **되돌릴 수 없다.** 조정으로 진짜 회차를 한 번이라도 돌아 주문 기록에 `adjusted` 줄이 생기면, 그 줄을 모르는 앞 이미지(이 절 전의 판)로 되돌릴 수 없다. 앞 판은 회차와 상태 보기처럼 기록 전체를 읽는 곳에서 기록을 망가진 것으로 보고 멈춘다(모르면 주문하지 않음). 되돌려야 하면 이 판 이후의 이미지 가운데서 고른다. 조정 파일을 한 번도 쓰지 않았으면 기록이 앞 판과 같으므로 되돌릴 수 있다.
 
 ## 10. 잠정 결정과 남은 것
 
@@ -566,5 +598,6 @@ src/roboframework/trading/
 | [trading/test_session_keeper](../../../tests/unit/roboframework/trading/test_session_keeper.py) | [9.7.8 저절로 다시 로그인하기](#978-저절로-다시-로그인하기): 가짜 Supabase Auth로 상태마다(`ok`, `renewed`, `signed_in_again`, `signed_out_by_user`, `needs_password`, `wrong_password`, `other_user`, `unreachable`, `not_configured`), 갱신 거부 뒤 다시 로그인하고 `sync`가 이어 올림, 사람이 로그아웃한 뒤에는 하지 않고 사람이 로그인하면 다시 함, 틀린 비밀번호를 한 번만 보내고 저장된 비밀번호가 바뀌면 다시 함, 주인이 다르면 세션을 바꾸지 않음, 두 프로세스가 함께 갱신해도 세션이 깨지지 않음, `--json`의 모양과 종료 코드, 비밀번호·토큰·이메일이 출력·로그·기록 파일에 없음 |
 | [trading/test_history](../../../tests/unit/roboframework/trading/test_history.py) | [9.7 투자 이력 올리기](#97-투자-이력-올리기): 표가 `auto_off`를 받기 전후(꺼진 날과 주문 도중 꺼진 날의 회차·주문·체결만 미루고 경고, SQL 적용 뒤 채움, 다른 상태의 제약 위반은 멈춤), `RunStatus`의 값이 모두 SQL 파일들에 있음, 가짜 PostgREST(겹침 409, 1,000행 나눔)에 표마다 올린 행의 열, 두 번 돌려도 중복 없음, 끝나지 않은 회차와 실패한 주문, 승인 상태, 메시지와 별칭의 긴 숫자, 실전·받아들이지 않은 계좌, 다른 모드의 같은 별칭, 그 사이 들어온 행(409), 로그인 안 됨, 네트워크·서버 오류와 다시 돌리면 이어 감, 토큰이 로그·예외·출력에 없음, 체결(새 체결, 다시 올리기, 일부 체결 뒤 더 체결, 정정 주문, 비용 모름은 `null`, 숫자로 온 수량, 옛 표면 체결만 건너뛰고 성공, 새 표 적용 뒤 밀린 체결, 주문이 아직 올라가지 않은 체결), `sync`·`sign-in`·`sign-out` 명령과 종료 코드, 계좌 폴더의 회원(처음 올린 회원으로 정함, 다른 회원이면 아무것도 보내지 않고 1, 깨진 회원 파일, 주인 없이 로그아웃하면 그 회원을 주인으로 정함, 주인 파일을 못 쓰면 로그아웃하지 않음, 명령줄 로그인의 다른 회원 거부와 임시 파일, 남은 임시 파일 지우기, 틀린 이메일 모양) |
 | [trading/test_preview](../../../tests/unit/roboframework/trading/test_preview.py) | [9.8 주문 미리 보기 파일](#98-주문-미리-보기-파일): 매수·매도가 섞인 날의 주문과 현금 어림(비용 포함), 1주 값이 배정 금액보다 비싼 종목과 건너뛰기 기준보다 작은 종목의 `unfilled`, 위험 관리가 막은 주문(현금 어림에서 빠짐), 긴급 정지, 판정까지 못 가면 파일 없음과 앞 파일 지움, 권한 600, `--dry-run` 없이 주면 2이고 아무것도 하지 않음, 표준 출력이 같음 |
+| [trading/test_adjust](../../../tests/unit/roboframework/trading/test_adjust.py) | [9.10 주문 조정 파일](#910-주문-조정-파일): 속성 시험(임의의 계좌·목표·한도·상한·가격 변화 300가지에서 조정 뒤 통과한 매수의 수량과 금액이 종목마다, 합으로도 원래 통과한 매수 이하이고 수량이 설계의 식과 같으며 매도는 그대로), 비중 한도에 막힌 매수가 "전부 절반"으로 풀리지 않음, 하루 한도에서 한 매수를 빼도 막혔던 매수가 사지지 않음, 오른 최근가는 금액 상한으로 줄어듦, 없던 매수는 0, 조정 뒤에도 한도와 긴급 정지가 걸림, `adjusted` 줄·결과 파일의 `adjust`·미리 보기의 `original_quantity`, 시험 회차는 기록을 안 씀, 같은 회차는 한 번, 틀린 모양·다른 날·다른 목표 파일·없는 파일·JSON 실수·큰 파일·너무 큰 수량과 금액·아주 긴 정수는 `AdjustError`와 종료 코드 2, 같은 목표의 다른 안(`-r1`·`-r2`)은 `--adjust-sha256`으로 가리고 진짜 회차는 그 값이 꼭 있어야 함, 2로 끝난 뒤 바른 명령이 그대로 돎(`run_started`를 쓰지 않음), 아주 작은 가격과 큰 상한에서도 적용이 예외를 내지 않음, 매수가 모두 0인 날은 `DONE`·0, `adjust_record`의 규칙 |
 | [trading/test_fills](../../../tests/unit/roboframework/trading/test_fills.py) | [9.9 체결 내역](#99-체결-내역): 모두 체결, 일부 체결 뒤 더 체결(새 줄, 옛 줄 그대로), 체결 없음, 모르는 주문, 정정 주문, 다른 날 같은 주문 번호, 두 번 돌림, 조회 실패(아무것도 적지 않음), 어림한 비용과 증권사 비용의 구별, 맞지 않음·줄어듦·넘침, `fill` 줄이 든 기록과 옛 기록을 회차와 `sync`가 그대로 읽음, `fills` 명령과 종료 코드 |
 | [trading/test_runner](../../../tests/unit/roboframework/trading/test_runner.py) | [4.3](#43-계좌-받아들이기)·[5](#5-평가액)·[6](#6-하루-주문-한-회): 정상 흐름(매도 먼저, 기록 내용), 위험 관리 거부, 긴급 정지(시작 전·주문 중), 같은 회차 두 번, 끝나지 않은 회차, 받아들이지 않음, 맞춰 보기 문제로 멈춤, 첫 조회·주문의 증권사 오류, 실전 계좌, 잠금, 입출금과 기준 평가액, 하루 시작 평가액의 재사용, `KisCostModel` 사용, 시험 회차(기록을 쓰지 않음), LLM 패키지를 가져오지 않음 |

@@ -26,6 +26,7 @@ from roboframework.broker import (
 from roboframework.market import AssetClass, Currency, Instrument, require_decimal
 from roboframework.models import TargetWeights
 from roboframework.risk import AccountState, RiskDecision, RiskGate
+from roboframework.trading.adjust import AdjustedTrades, OrderAdjust, adjust_trades
 from roboframework.trading.auto_switch import AutoSwitch
 from roboframework.trading.journal import JournalError, JournalLockedError, JournalView, OrderJournal
 from roboframework.trading.reconcile import ReconcileIssue, reconcile
@@ -82,6 +83,7 @@ class RunResult:
     dry_run: bool = False
     account: AccountState | None = None
     allocation: Allocation | None = None
+    adjusted: AdjustedTrades | None = None
 
 
 class _Stop(Exception):
@@ -221,8 +223,11 @@ class OrderRunner:
         prices: Mapping[Instrument, Decimal],
         run_name: str = "daily",
         dry_run: bool = False,
+        adjust: OrderAdjust | None = None,
     ) -> RunResult:
         """한 회차를 돈다. 모르면 주문하지 않는다. dry_run이면 판정까지만 하고 쓰지 않는다.
+
+        adjust가 있으면 자금 배분 뒤, 주문을 만들기 전에 매수를 줄이기만 한다(9.10).
 
         @doc: knowledge/semantic/design/EngineTrading.md#6-하루-주문-한-회
         """
@@ -233,12 +238,16 @@ class OrderRunner:
             raise ValueError(f"run_name must match [a-z0-9-]+, got {run_name!r}")
         if not isinstance(dry_run, bool):
             raise TypeError(f"dry_run must be bool, got {type(dry_run).__name__}")
+        if adjust is not None and not isinstance(adjust, OrderAdjust):
+            raise TypeError(f"adjust must be OrderAdjust, got {type(adjust).__name__}")
         day = self._now().astimezone(_SEOUL).date()
         run_id = f"{day.isoformat()}-{run_name}"
+        if adjust is not None and adjust.day != day:
+            raise ValueError(f"adjust file is for {adjust.day.isoformat()}, not {day.isoformat()}")
         try:
             with self._journal.lock():
                 self._dry_run = dry_run
-                result = self._locked_run(target, checked, run_name, run_id, day)
+                result = self._locked_run(target, checked, run_name, run_id, day, adjust)
         except JournalLockedError as error:
             result = RunResult(status=RunStatus.LOCKED, message=str(error))
         finally:
@@ -252,6 +261,7 @@ class OrderRunner:
         run_name: str,
         run_id: str,
         day: date,
+        adjust: OrderAdjust | None,
     ) -> RunResult:
         try:
             view = self._journal.view()
@@ -269,7 +279,7 @@ class OrderRunner:
         self._write("run_started", run=run_id, day=day.isoformat())
         progress = _Progress(run_id)
         try:
-            self._steps(progress, view, target, prices, run_name, day)
+            self._steps(progress, view, target, prices, run_name, day, adjust)
         except _Stop as stop:
             progress.status, progress.message = stop.status, stop.message
             self._write("error", run=run_id, error=stop.message)
@@ -288,6 +298,7 @@ class OrderRunner:
         prices: dict[Instrument, Decimal],
         run_name: str,
         day: date,
+        adjust: OrderAdjust | None,
     ) -> None:
         run_id = progress.run_id
         switch = None if self._auto_switch is None else self._auto_switch()
@@ -321,7 +332,7 @@ class OrderRunner:
         state = self._account_state(view, snapshot, prices, day)
         self._write("account_state", run=run_id, state=encode_state(state))
         progress.account = state
-        orders = self._orders(progress, snapshot, target, prices, run_name, day, run_id)
+        orders = self._orders(progress, snapshot, target, prices, run_name, day, run_id, adjust)
         decisions = self._gate.review(state, orders)
         progress.decisions = decisions
         if self._gate.is_halted():
@@ -388,6 +399,7 @@ class OrderRunner:
         run_name: str,
         day: date,
         run_id: str,
+        adjust: OrderAdjust | None,
     ) -> list[OrderRequest]:
         holdings = {
             p.instrument: int(p.quantity)
@@ -418,11 +430,26 @@ class OrderRunner:
             total_cost=str(allocation.total_cost),
             unpaid=str(allocation.unpaid),
         )
-        sells = sorted((i for i, q in allocation.trades.items() if q < 0), key=lambda i: i.symbol)
-        buys = sorted((i for i, q in allocation.trades.items() if q > 0), key=lambda i: i.symbol)
+        trades: Mapping[Instrument, int] = allocation.trades
+        if adjust is not None:
+            # 매수를 줄이기만 한다. 그 뒤의 판정, 긴급 정지, 스위치 확인은 그대로다.
+            adjusted = adjust_trades(adjust, trades, prices)
+            progress.adjusted = adjusted
+            trades = adjusted.trades
+            self._write(
+                "adjusted",
+                run=run_id,
+                file_sha256=adjusted.file_sha256,
+                changes=[
+                    {"symbol": change.symbol, "before": change.before, "after": change.after}
+                    for change in adjusted.changes
+                ],
+            )
+        sells = sorted((i for i, q in trades.items() if q < 0), key=lambda i: i.symbol)
+        buys = sorted((i for i, q in trades.items() if q > 0), key=lambda i: i.symbol)
         requests = []
         for number, instrument in enumerate([*sells, *buys], start=1):
-            quantity = allocation.trades[instrument]
+            quantity = trades[instrument]
             requests.append(
                 OrderRequest(
                     instrument=instrument,
@@ -496,6 +523,7 @@ class _Progress:
         self.orders: list[Order] = []
         self.account: AccountState | None = None
         self.allocation: Allocation | None = None
+        self.adjusted: AdjustedTrades | None = None
 
     def result(self) -> RunResult:
         return RunResult(
@@ -507,4 +535,5 @@ class _Progress:
             message=self.message,
             account=self.account,
             allocation=self.allocation,
+            adjusted=self.adjusted,
         )

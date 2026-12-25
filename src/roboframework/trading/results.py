@@ -43,7 +43,7 @@ def result_record(result: RunResult, *, at: datetime, exit_code: int) -> dict[st
 
     @doc: knowledge/semantic/design/EngineTrading.md#96-회차-결과-파일
     """
-    return {
+    record: dict[str, Any] = {
         "version": _RESULT_VERSION,
         "at": require_aware(at, "at").isoformat(),
         "run_id": result.run_id,
@@ -83,6 +83,16 @@ def result_record(result: RunResult, *, at: datetime, exit_code: int) -> dict[st
             for o in result.orders
         ],
     }
+    if result.adjusted is not None:
+        # 조정 파일로 돈 회차에만 붙인다. 없으면 지금까지의 모양 그대로다.
+        record["adjust"] = {
+            "file_sha256": result.adjusted.file_sha256,
+            "changes": [
+                {"symbol": c.symbol, "before": str(c.before), "after": str(c.after)}
+                for c in result.adjusted.changes
+            ],
+        }
+    return record
 
 
 def _write_private(path: Path, text: str) -> None:

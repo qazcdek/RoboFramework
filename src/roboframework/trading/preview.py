@@ -44,6 +44,8 @@ def preview_record(
     weights = target.target.weights
     cash_after = state.cash
     orders = []
+    # 조정 파일로 돈 회차면 주문마다 조정 전 수량을 붙인다(9.10).
+    original = None if result.adjusted is None else allocation.trades
     for decision in result.decisions:
         request = decision.request
         instrument = request.instrument
@@ -58,19 +60,20 @@ def preview_record(
                 price=price,
             )
             cash_after += amount - cost if selling else -(amount + cost)
-        orders.append(
-            {
-                "symbol": instrument.symbol,
-                "side": request.side.value,
-                "quantity": _text(request.quantity),
-                "price": _text(price),
-                "amount": _text(amount),
-                "held_before": _text(state.holdings.get(instrument, _ZERO)),
-                "target_weight": _text(weights.get(instrument, _ZERO)),
-                "approved": decision.approved,
-                "reasons": [rejection.reason.value for rejection in decision.rejections],
-            }
-        )
+        entry: dict[str, Any] = {
+            "symbol": instrument.symbol,
+            "side": request.side.value,
+            "quantity": _text(request.quantity),
+            "price": _text(price),
+            "amount": _text(amount),
+            "held_before": _text(state.holdings.get(instrument, _ZERO)),
+            "target_weight": _text(weights.get(instrument, _ZERO)),
+            "approved": decision.approved,
+            "reasons": [rejection.reason.value for rejection in decision.rejections],
+        }
+        if original is not None:
+            entry["original_quantity"] = _text(abs(original.get(instrument, 0)))
+        orders.append(entry)
     value = state.cash + sum(
         (
             quantity * prices[instrument]
