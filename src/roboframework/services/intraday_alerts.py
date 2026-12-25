@@ -147,8 +147,10 @@ def _rejected(event: WatchEvent, names: Mapping[str, str]) -> str:
     if event.key == "index":
         what = ", ".join(event.symbols) or "?"
         return (
+            # 같은 날 뒤늦게 거부된 지수는 그 이름만 담아 다시 온다. 다른 지수를 계속 본다고는 쓰지 않는다
+            # (앞서 거부되었을 수 있다).
             f"{what} 지수의 실시간 시세 등록이{when} 거부되었다. 오늘은 다시 받지 않으므로 "
-            f"오늘 지수 급락 알림은 오지 않는다. {_REJECTED_TODO}"
+            f"오늘 {what} 지수의 급락 알림은 오지 않는다. {_REJECTED_TODO}"
         )
     shown = [_who(symbol, names) for symbol in event.symbols[:REJECTED_SHOWN]]
     rest = len(event.symbols) - len(shown)

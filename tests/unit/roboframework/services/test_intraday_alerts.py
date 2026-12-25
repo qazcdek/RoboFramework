@@ -82,7 +82,7 @@ def _event(kind: WatchKind, key: str = "005930", **values: object) -> WatchEvent
         (
             _event(WatchKind.SUBSCRIPTION_REJECTED, "index", since=_kst(8, 31), symbols=("KOSPI", "KOSPI200")),
             "KOSPI, KOSPI200 지수의 실시간 시세 등록이 08:31에 거부되었다. 오늘은 다시 받지 않으므로 "
-            "오늘 지수 급락 알림은 오지 않는다. 고칠 것은 없고 다음 거래일에 다시 등록한다. 오늘은 증권사 앱에서 직접 보길 권한다.",
+            "오늘 KOSPI, KOSPI200 지수의 급락 알림은 오지 않는다. 고칠 것은 없고 다음 거래일에 다시 등록한다. 오늘은 증권사 앱에서 직접 보길 권한다.",
         ),
         (
             _event(WatchKind.SYMBOL_STALE, "000660"),
@@ -560,7 +560,12 @@ _REJECTED_TODO = "고칠 것은 없고 다음 거래일에 다시 등록한다. 
         (
             _event(WatchKind.SUBSCRIPTION_REJECTED, "index", symbols=("KOSPI",)),
             "KOSPI 지수의 실시간 시세 등록이 거부되었다. 오늘은 다시 받지 않으므로 "
-            f"오늘 지수 급락 알림은 오지 않는다. {_REJECTED_TODO}",
+            f"오늘 KOSPI 지수의 급락 알림은 오지 않는다. {_REJECTED_TODO}",
+        ),
+        (
+            _event(WatchKind.SUBSCRIPTION_REJECTED, "index", since=_kst(11, 5), symbols=("KOSPI200",)),
+            "KOSPI200 지수의 실시간 시세 등록이 11:05에 거부되었다. 오늘은 다시 받지 않으므로 "
+            f"오늘 KOSPI200 지수의 급락 알림은 오지 않는다. {_REJECTED_TODO}",
         ),
         (
             _event(WatchKind.SUBSCRIPTION_REJECTED, "other", since=_kst(10), symbols=("A", "B")),
@@ -568,7 +573,7 @@ _REJECTED_TODO = "고칠 것은 없고 다음 거래일에 다시 등록한다. 
             f"이 등록의 급락 알림은 오늘 오지 않는다. {_REJECTED_TODO}",
         ),
     ],
-    ids=["one-holding", "many-holdings", "index-no-since", "unknown-group"],
+    ids=["one-holding", "many-holdings", "index-no-since", "late-second-index", "unknown-group"],
 )
 def test_rejected_subscriptions_say_which_alerts_will_not_come(event: WatchEvent, body: str) -> None:
     """등록 거부의 글은 오늘 오지 않을 알림과 할 일을 적고, 종목은 이름(코드)로 셋까지 적고 나머지는 수로 줄인다.
@@ -579,3 +584,5 @@ def test_rejected_subscriptions_say_which_alerts_will_not_come(event: WatchEvent
     text = alert_text(event, tag="[모의매매]", names=names, rules=RULES)
     assert text == f"[모의매매] 장중 알림 10:32\n{body}\n{NO_ORDER}"
     assert "holdings" not in text and "index" not in text and "None" not in text
+    # 거부되지 않은 지수를 계속 본다고 단정하지 않는다(앞서 거부되었을 수 있다).
+    assert "그대로" not in text and "계속" not in text
