@@ -9,9 +9,9 @@ import io
 import logging
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
@@ -26,6 +26,7 @@ from roboframework.storage.files import (
     market_folder,
     read_json,
     require_day,
+    write_atomically,
     write_json,
 )
 from roboframework.storage.reference_data import IndexCloseStore, SecurityGroupStore
@@ -37,12 +38,14 @@ BACKFILL_FIRST_DAY = date(2016, 1, 4)
 
 _DELISTED_KIND = "delisted"
 _DELISTED_FILE = "delisted.csv"
+_COVERAGE_FILE = "delisted.json"
 _BACKFILL_KIND = "backfill"
 _STATUS_FILE = "status.json"
 _PROGRESS_FILE = "progress.json"
 _VERSION = 1
 _SYMBOL = re.compile(r"[0-9]{6}")
 _REQUIRED = ("symbol", "delisted_on")
+_NOTE_COLUMNS = ("market", "reason")
 _ASSET_CLASSES = {"stock": AssetClass.STOCK, "etf": AssetClass.ETF}
 _MERGED_SERIES = ("KOSPI", "KOSPI200", "CD91")
 # 수정 기준을 견줄 2020년 앞부분. 거래정지가 길어도 대개 이 안에 거래가 있다.
@@ -72,14 +75,38 @@ class DelistedEntry:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class DelistedCoverage:
+    """폐지 종목 목록이 덮은 기간과, 2016~2019년을 다 덮지 못했을 수 있는지.
+
+    @doc: knowledge/semantic/design/Data.md#165-폐지-종목-목록
+    """
+
+    first_delisted_on: date | None
+    last_delisted_on: date | None
+    partial: bool
+    reasons: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in ("first_delisted_on", "last_delisted_on"):
+            value = getattr(self, name)
+            if value is not None:
+                require_day(value, name)
+        if not isinstance(self.partial, bool):
+            raise TypeError("partial must be bool")
+        if self.partial != bool(self.reasons):
+            raise ValueError("partial must be true exactly when reasons are given")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class DelistedFile:
-    """사람이 넣은 폐지 종목 목록과 그 내용의 해시.
+    """사람이 넣은 폐지 종목 목록과 그 내용의 해시, 덮은 기간.
 
     @doc: knowledge/semantic/design/Data.md#165-폐지-종목-목록
     """
 
     entries: tuple[DelistedEntry, ...]
     sha256: str
+    coverage: DelistedCoverage
 
 
 class DelistedList:
@@ -108,7 +135,117 @@ class DelistedList:
             entries = _parse_delisted(content.decode("utf-8-sig"))
         except (UnicodeDecodeError, ValueError, TypeError) as error:
             raise StorageError(f"{path}: {error}") from error
-        return DelistedFile(entries=entries, sha256=hashlib.sha256(content).hexdigest())
+        sha256 = hashlib.sha256(content).hexdigest()
+        days = [entry.delisted_on for entry in entries]
+        first, last = (min(days), max(days)) if days else (None, None)
+        record = read_json(self._coverage_path(market), _VERSION, _parse_coverage, None)
+        if record is None:
+            # 손으로 쓴 목록은 덮은 기간을 모른다.
+            coverage = DelistedCoverage(
+                first_delisted_on=first,
+                last_delisted_on=last,
+                partial=True,
+                reasons=("no_coverage_record",),
+            )
+        elif record[0] != sha256:
+            coverage = DelistedCoverage(
+                first_delisted_on=first,
+                last_delisted_on=last,
+                partial=True,
+                reasons=("list_changed_after_import",),
+            )
+        else:
+            coverage = record[1]
+        return DelistedFile(entries=entries, sha256=sha256, coverage=coverage)
+
+    def write(
+        self,
+        market: Market,
+        entries: Sequence[DelistedEntry],
+        notes: Mapping[str, Mapping[str, str]] | None = None,
+        *,
+        coverage: DelistedCoverage,
+        replace: bool = False,
+        now: datetime,
+    ) -> Path | None:
+        """목록과 덮은 기간을 쓴다. 있던 목록은 replace일 때만 바꾸고, 남긴 앞의 목록의 경로를 돌려준다."""
+        if not isinstance(coverage, DelistedCoverage):
+            raise TypeError(f"coverage must be DelistedCoverage, got {type(coverage).__name__}")
+        path = self.path(market)
+        notes = notes or {}
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, lineterminator="\n")
+        writer.writerow(("symbol", "delisted_on", "name", "asset_class", *_NOTE_COLUMNS))
+        for entry in sorted(entries, key=lambda item: item.symbol):
+            note = notes.get(entry.symbol, {})
+            kind = next(key for key, value in _ASSET_CLASSES.items() if value == entry.asset_class)
+            writer.writerow(
+                (
+                    entry.symbol,
+                    entry.delisted_on.isoformat(),
+                    entry.name,
+                    kind,
+                    *(note.get(column, "") for column in _NOTE_COLUMNS),
+                )
+            )
+        text = buffer.getvalue()
+        try:
+            _parse_delisted(text)
+        except (ValueError, TypeError) as error:
+            raise StorageError(f"{path}: {error}") from error
+        previous: Path | None = None
+        coverage_path = self._coverage_path(market)
+        if path.exists():
+            if not replace:
+                raise StorageError(f"{path} already exists")
+            stamp = now.strftime("%Y%m%dT%H%M%S")
+            previous = path.with_name(f"delisted.{stamp}.csv")
+            old = path.read_bytes()
+            write_atomically(previous, lambda temporary: temporary.write_bytes(old))
+            if coverage_path.exists():
+                old_coverage = coverage_path.read_bytes()
+                write_atomically(
+                    coverage_path.with_name(f"delisted.{stamp}.json"),
+                    lambda temporary: temporary.write_bytes(old_coverage),
+                )
+        content = text.encode("utf-8")
+        # 목록을 먼저 쓴다. 기간 기록을 쓰기 전에 멈추면 해시가 달라 부분 목록으로 읽힌다.
+        write_atomically(path, lambda temporary: temporary.write_bytes(content))
+        write_json(
+            coverage_path,
+            _VERSION,
+            {
+                "sha256": hashlib.sha256(content).hexdigest(),
+                "first_delisted_on": _iso(coverage.first_delisted_on),
+                "last_delisted_on": _iso(coverage.last_delisted_on),
+                "partial": coverage.partial,
+                "reasons": list(coverage.reasons),
+            },
+        )
+        return previous
+
+    def _coverage_path(self, market: Market) -> Path:
+        return market_folder(self._data_dir, _DELISTED_KIND, market) / _COVERAGE_FILE
+
+
+def _iso(day: date | None) -> str | None:
+    return None if day is None else day.isoformat()
+
+
+def _day_or_none(value: object) -> date | None:
+    return None if value is None else date.fromisoformat(str(value))
+
+
+def _parse_coverage(content: dict[str, object]) -> tuple[str, DelistedCoverage]:
+    reasons = content["reasons"]
+    if not isinstance(reasons, list):
+        raise ValueError("reasons must be a list")
+    return str(content["sha256"]), DelistedCoverage(
+        first_delisted_on=_day_or_none(content["first_delisted_on"]),
+        last_delisted_on=_day_or_none(content["last_delisted_on"]),
+        partial=content["partial"],  # type: ignore[arg-type]
+        reasons=tuple(str(item) for item in reasons),
+    )
 
 
 def _parse_delisted(text: str) -> tuple[DelistedEntry, ...]:
@@ -152,9 +289,18 @@ class BackfillStatus:
     delisted_count: int = 0
     delisted_sha256: str | None = None
     listed_shares_from: int = LISTED_SHARES_FROM_YEAR
+    first_delisted_on: date | None = None
+    last_delisted_on: date | None = None
+    delisted_partial: bool = False
 
     def __post_init__(self) -> None:
         require_day(self.first_day, "first_day")
+        for name in ("first_delisted_on", "last_delisted_on"):
+            value = getattr(self, name)
+            if value is not None:
+                require_day(value, name)
+        if not isinstance(self.delisted_partial, bool):
+            raise TypeError("delisted_partial must be bool")
         if not isinstance(self.survivors_only, bool):
             raise TypeError("survivors_only must be bool")
         for name in ("delisted_count", "listed_shares_from"):
@@ -191,6 +337,9 @@ class BackfillStatusLog:
                 "delisted_count": status.delisted_count,
                 "delisted_sha256": status.delisted_sha256,
                 "listed_shares_from": status.listed_shares_from,
+                "first_delisted_on": _iso(status.first_delisted_on),
+                "last_delisted_on": _iso(status.last_delisted_on),
+                "delisted_partial": status.delisted_partial,
             },
         )
 
@@ -214,6 +363,10 @@ def _parse_status(content: dict[str, object]) -> BackfillStatus:
         delisted_count=content["delisted_count"],  # type: ignore[arg-type]
         delisted_sha256=None if sha is None else str(sha),
         listed_shares_from=content["listed_shares_from"],  # type: ignore[arg-type]
+        # 덮은 기간을 적기 전의 표시 파일에는 이 키들이 없다.
+        first_delisted_on=_day_or_none(content.get("first_delisted_on")),
+        last_delisted_on=_day_or_none(content.get("last_delisted_on")),
+        delisted_partial=content.get("delisted_partial", False),  # type: ignore[arg-type]
     )
 
 

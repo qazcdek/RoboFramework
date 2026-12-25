@@ -30,6 +30,7 @@ from roboframework.storage.backfill import (
     BACKFILL_FIRST_DAY,
     BackfillProgressLog,
     BackfillState,
+    DelistedCoverage,
     DelistedList,
     merge_backfill,
     read_backfill_status,
@@ -350,22 +351,48 @@ def test_mismatched_overlap_keeps_raw_but_not_adjusted(tmp_path: Path) -> None:
     assert {name for name in history.names()} == {"raw:000001", "adjusted:000001"}
 
 
+def put_delisted(folder: Path, text: str, reasons: tuple[str, ...] = ()) -> None:
+    """목록을 쓰고 덮은 기간을 적는다. reasons가 있으면 부분 목록이다.
+
+    @doc: knowledge/semantic/design/Data.md#165-폐지-종목-목록
+    """
+    listed = DelistedList(folder)
+    path = listed.path(KR)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    read = listed.read(KR)
+    assert read is not None
+    days = [entry.delisted_on for entry in read.entries]
+    coverage = DelistedCoverage(
+        first_delisted_on=min(days),
+        last_delisted_on=max(days),
+        partial=bool(reasons),
+        reasons=reasons,
+    )
+    listed.write(KR, read.entries, coverage=coverage, replace=True, now=SATURDAY)
+
+
+DELISTED_TEXT = (
+    "symbol,delisted_on,name\n051170,2019-11-15,old\n000002,2019-12-01,reused\n"
+    "000900,2015-06-01,too old\n"
+)
+
+
 def test_delisted_list_adds_instruments_and_clears_the_marker(tmp_path: Path) -> None:
     """@doc: knowledge/semantic/design/Data.md#165-폐지-종목-목록"""
     seed_2020(tmp_path)
-    path = DelistedList(tmp_path).path(KR)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        "symbol,delisted_on,name\n051170,2019-11-15,old\n000002,2019-12-01,reused\n"
-        "000900,2015-06-01,too old\n",
-        encoding="utf-8",
-    )
+    put_delisted(tmp_path, DELISTED_TEXT)
     history = FakeHistory()
     result = backfiller(tmp_path).backfill_stocks(history)
     assert result.done == (A, B, C)
     assert not result.survivors_only
     status = read_backfill_status(tmp_path, KR)
     assert status is not None and not status.survivors_only and status.delisted_count == 3
+    assert (status.first_delisted_on, status.last_delisted_on) == (
+        date(2015, 6, 1),
+        date(2019, 12, 1),
+    )
+    assert not status.delisted_partial
     bars = RawDailyBarStore(tmp_path).read_bars(KR, FIRST, LAST)
     assert bars[C][-1].start.date() == date(2019, 11, 15)
     assert history.group_calls == ["051170"]
@@ -373,12 +400,32 @@ def test_delisted_list_adds_instruments_and_clears_the_marker(tmp_path: Path) ->
     assert not any(name.endswith("000900") for name in history.names())
 
 
+@pytest.mark.parametrize("reasons", [("no_delisting_in:2017",), None])
+def test_partial_or_hand_written_list_keeps_the_marker(
+    tmp_path: Path, reasons: tuple[str, ...] | None
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#166-표시와-진행"""
+    seed_2020(tmp_path)
+    if reasons is None:
+        # 손으로 쓴 목록에는 덮은 기간의 기록이 없다.
+        path = DelistedList(tmp_path).path(KR)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(DELISTED_TEXT, encoding="utf-8")
+    else:
+        put_delisted(tmp_path, DELISTED_TEXT, reasons)
+    history = FakeHistory()
+    result = backfiller(tmp_path).backfill_stocks(history)
+    # 폐지 종목은 받지만 표시는 지우지 않는다.
+    assert result.done == (A, B, C) and result.finished and result.survivors_only
+    status = read_backfill_status(tmp_path, KR)
+    assert status is not None and status.survivors_only and status.delisted_partial
+    assert status.delisted_count == 3 and status.last_delisted_on == date(2019, 12, 1)
+
+
 def test_failed_instrument_keeps_the_survivor_marker_and_resumes(tmp_path: Path) -> None:
     """@doc: knowledge/semantic/design/Data.md#166-표시와-진행"""
     seed_2020(tmp_path)
-    path = DelistedList(tmp_path).path(KR)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("symbol,delisted_on\n051170,2019-11-15\n", encoding="utf-8")
+    put_delisted(tmp_path, "symbol,delisted_on\n051170,2019-11-15\n")
     history = FakeHistory()
     history.errors[("051170", FIRST)] = MarketDataError(
         "no such", kind=FailureKind.INSTRUMENT, code="X"

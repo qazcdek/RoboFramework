@@ -30,11 +30,14 @@ const reason = ref("");
 const busy = ref(false);
 const outcome = ref<ResultLine | null>(null);
 let seq = 0;
+// 바꾸는 요청의 차례. 끄기·켜기를 새로 누르면 늘어, 앞 요청의 늦은 답이 새 결과 글을 덮지 못한다.
+let turn = 0;
 let lateTimer: ReturnType<typeof setTimeout> | undefined;
 
 const view = computed(() => autoTradingView(result.value, props.halted));
 
-async function load(): Promise<AutoTradingResult> {
+// 읽은 결과와, 그 결과가 화면에 쓰였는지(더 새 읽기가 없었는지).
+async function read(): Promise<{ next: AutoTradingResult; applied: boolean }> {
   const mine = ++seq;
   let next: AutoTradingResult;
   try {
@@ -51,7 +54,11 @@ async function load(): Promise<AutoTradingResult> {
       outcome.value = null;
     }
   }
-  return next;
+  return { next, applied: mine === seq };
+}
+
+async function load(): Promise<AutoTradingResult> {
+  return (await read()).next;
 }
 
 function stopLate(): void {
@@ -63,6 +70,7 @@ function stopLate(): void {
 
 function ask(kind: "on" | "off"): void {
   stopLate();
+  turn += 1;
   asking.value = kind;
   reason.value = "";
   outcome.value = null;
@@ -78,6 +86,7 @@ async function confirm(): Promise<void> {
     return;
   }
   stopLate();
+  const mine = ++turn;
   const wanted = asking.value === "on";
   const before = result.value?.state?.enabled ?? null;
   busy.value = true;
@@ -98,8 +107,11 @@ async function confirm(): Promise<void> {
       // 엔진이 늦게 바꿀 수 있다. 몇 초 뒤 한 번 더 읽어 결과 글을 고친다.
       lateTimer = setTimeout(() => {
         lateTimer = undefined;
-        void load().then((late) => {
-          outcome.value = afterUnknownLine(late, wanted, true);
+        void read().then(({ next: late, applied }) => {
+          // 기다리는 동안 새 요청이 있었거나 더 새 읽기가 화면을 고쳤으면 이 늦은 답은 글을 바꾸지 않는다.
+          if (mine === turn && applied) {
+            outcome.value = afterUnknownLine(late, wanted, true);
+          }
         });
       }, props.lateMs ?? 3000);
     }

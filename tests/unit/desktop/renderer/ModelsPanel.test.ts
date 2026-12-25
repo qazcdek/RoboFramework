@@ -185,4 +185,46 @@ describe("메뉴의 모델", () => {
     await flushPromises();
     expect(wrapper.find("[data-test=menu-models]").exists()).toBe(false);
   });
+
+  it("옛 자료 경고가 목록, 자세히, 지금 쓰는 모델에 보이고 표시 없는 시도에는 없다", async () => {
+    const wrapper = await panel(createSampleSource());
+    // 예시 자료의 예측 31번에 표시가 있다(살아남은 종목뿐).
+    const early = wrapper.findAll("[data-test=models-row-early-31]").map((line) => line.text());
+    expect(early[0]).toContain("2020년 앞의 자료를 썼다(2016-01-04부터)");
+    expect(early[1]).toContain("상장폐지된 종목이 빠져 있어");
+    expect(wrapper.find("[data-test=models-row-early-33]").exists()).toBe(false);
+    expect(wrapper.find("[data-test=models-current-prediction-early]").exists()).toBe(false);
+    await wrapper.get("[data-test=models-row-31]").trigger("click");
+    await flushPromises();
+    const detail = wrapper.findAll("[data-test=models-detail-early]").map((line) => line.text());
+    expect(detail).toHaveLength(2);
+    await wrapper.get("[data-test=models-row-33]").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-test=models-detail-early]").exists()).toBe(false);
+  });
+
+  it("지금 쓰는 모델의 표시와 모양이 틀린 표시도 보인다", async () => {
+    const mark = { start: "2016-01-04", backfill_first_day: "2016-01-04", survivors_only: false, accepted_survivors_only: false, delisted_count: 12 };
+    const models: ModelSource = {
+      loadCurrentModels: vi.fn(async () => ({
+        data: {
+          targets_day: "2026-12-28",
+          prediction: { number: 5, chosen_by: "user", attempt: { number: 5, status: "succeeded", kind: "experiment", early_data: mark } },
+          allocation: { trial: 2, attempt: { number: 2, status: "succeeded", kind: "allocation", early_data: { start: "옛날" } as never } },
+        },
+        failure: null,
+      })),
+      listAttempts: vi.fn(async () => ({
+        data: { kind: "prediction" as const, attempt_count: 1, broken_count: 0, attempts: [{ number: 5, status: "succeeded", kind: "experiment", early_data: "yes" as never }] },
+        failure: null,
+      })),
+      showAttempt: vi.fn(async () => ({ data: null, failure: { code: "attempt_not_found", message: "x" } })),
+    };
+    const wrapper = await panel(models);
+    expect(wrapper.get("[data-test=models-current-prediction-early]").text()).toBe(
+      "2020년 앞의 자료를 썼다(2016-01-04부터). 다른 시도와 성적을 견줄 수 없고 매매에 쓰지 않는다.",
+    );
+    expect(wrapper.get("[data-test=models-current-allocation-early]").text()).toContain("모양이 틀려 읽지 못했다");
+    expect(wrapper.get("[data-test=models-row-early-5]").text()).toContain("모양이 틀려 읽지 못했다");
+  });
 });

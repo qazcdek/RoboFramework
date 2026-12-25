@@ -27,6 +27,7 @@ from roboframework.storage.backfill import (
     BackfillState,
     BackfillStatus,
     BackfillStatusLog,
+    DelistedCoverage,
     DelistedEntry,
     DelistedList,
     SeriesProgress,
@@ -289,3 +290,86 @@ def test_update_matching_skips_changed_overlaps(tmp_path: Path) -> None:
     }
     assert store.update_matching(KR, days, expected) == {B}
     assert store.first_days(KR) == {A: OLD, B: NEW}
+
+
+def test_delisted_list_write(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#165-폐지-종목-목록"""
+    listed = DelistedList(tmp_path)
+    now = datetime(2026, 12, 25, 9, 30, tzinfo=KR.timezone)
+    entries = [
+        DelistedEntry(symbol="051170", delisted_on=date(2018, 6, 29), name="예시, 회사"),
+        DelistedEntry(symbol="000660", delisted_on=date(2017, 1, 2)),
+    ]
+    notes = {"051170": {"market": "KOSPI", "reason": "감사의견 거절"}}
+    full = DelistedCoverage(
+        first_delisted_on=date(2016, 1, 5), last_delisted_on=date(2019, 12, 30), partial=False
+    )
+    assert listed.write(KR, entries, notes, coverage=full, now=now) is None
+    read = listed.read(KR)
+    assert read is not None
+    assert [entry.symbol for entry in read.entries] == ["000660", "051170"]
+    assert read.entries[1].name == "예시, 회사"
+    assert read.coverage == full
+    first = listed.path(KR).read_bytes()
+    with pytest.raises(StorageError, match="already exists"):
+        listed.write(KR, entries[:1], coverage=full, now=now)
+    assert listed.path(KR).read_bytes() == first
+    part = DelistedCoverage(
+        first_delisted_on=date(2018, 6, 29),
+        last_delisted_on=date(2018, 6, 29),
+        partial=True,
+        reasons=("no_delisting_in:2016",),
+    )
+    previous = listed.write(KR, entries[:1], coverage=part, replace=True, now=now)
+    assert previous == listed.path(KR).with_name("delisted.20261225T093000.csv")
+    assert previous.read_bytes() == first
+    assert previous.with_suffix(".json").exists()
+    read = listed.read(KR)
+    assert read is not None and [entry.symbol for entry in read.entries] == ["051170"]
+    assert read.coverage == part
+
+
+def test_hand_written_or_edited_list_is_partial(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#165-폐지-종목-목록"""
+    write_delisted(tmp_path, "symbol,delisted_on\n051170,2018-06-29\n000300,2016-02-01\n")
+    read = DelistedList(tmp_path).read(KR)
+    assert read is not None
+    assert read.coverage == DelistedCoverage(
+        first_delisted_on=date(2016, 2, 1),
+        last_delisted_on=date(2018, 6, 29),
+        partial=True,
+        reasons=("no_coverage_record",),
+    )
+    full = DelistedCoverage(
+        first_delisted_on=date(2016, 2, 1), last_delisted_on=date(2018, 6, 29), partial=False
+    )
+    DelistedList(tmp_path).write(
+        KR, read.entries, coverage=full, replace=True, now=datetime(2026, 12, 25)
+    )
+    # 넣은 뒤에 손으로 고치면 해시가 달라 부분 목록으로 읽는다.
+    path = DelistedList(tmp_path).path(KR)
+    path.write_text(path.read_text(encoding="utf-8") + "005930,2019-01-02,,stock,,\n")
+    read = DelistedList(tmp_path).read(KR)
+    assert read is not None and read.coverage.reasons == ("list_changed_after_import",)
+
+
+def test_status_without_coverage_keys_is_read(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#166-표시와-진행"""
+    path = tmp_path / "marketdata" / "backfill" / "KR" / "status.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        '{"version": 1, "first_day": "2016-01-04", "survivors_only": false, '
+        '"delisted_count": 3, "delisted_sha256": "ab", "listed_shares_from": 2020}',
+        encoding="utf-8",
+    )
+    status = read_backfill_status(tmp_path, KR)
+    assert status is not None and not status.survivors_only
+    assert status.first_delisted_on is None and not status.delisted_partial
+    full = BackfillStatus(
+        first_day=BACKFILL_FIRST_DAY,
+        survivors_only=False,
+        first_delisted_on=date(2016, 1, 5),
+        last_delisted_on=date(2019, 12, 30),
+    )
+    BackfillStatusLog(tmp_path).write(KR, full)
+    assert read_backfill_status(tmp_path, KR) == full

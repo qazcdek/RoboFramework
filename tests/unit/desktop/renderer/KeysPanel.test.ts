@@ -129,6 +129,7 @@ describe("KeysPanel", () => {
   it.each([
     ["bad_value", "값의 모양이 틀렸다"],
     ["trading_running", "매매 회차가 도는 중이라"],
+    ["trading_interrupted", "roboframework.trading adopt"],
     ["account_in_use", "이미 계좌를 받아들여서"],
     ["store_broken", "키 보관소 파일을 읽지 못했다"],
     ["key_file_problem", "열쇠 파일이"],

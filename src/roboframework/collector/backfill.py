@@ -16,6 +16,7 @@ from itertools import batched
 from pathlib import Path
 from typing import Protocol
 
+from roboframework.collector.delisted_import import DelistedImportError, read_delisted_download
 from roboframework.collector.failures import CollectionStopped, FailureGuard
 from roboframework.market import AssetClass, Bar, Instrument, Market
 from roboframework.marketdata import FailureKind, MarketDataError
@@ -39,6 +40,7 @@ from roboframework.storage.backfill import (
     BackfillState,
     BackfillStatus,
     BackfillStatusLog,
+    DelistedCoverage,
     DelistedFile,
     DelistedList,
     SeriesProgress,
@@ -321,7 +323,8 @@ class Backfiller:
                 break
         finished = finished and not failed
         survivors_only = True
-        if finished and listed is not None:
+        # 2016~2019년을 다 덮지 못했을 수 있는 목록으로는 표시를 지우지 않는다.
+        if finished and listed is not None and not listed.coverage.partial:
             records = guard.storage(lambda: self._progress.read_symbols(_MARKET))
             survivors_only = not all(
                 symbol in records
@@ -335,6 +338,9 @@ class Backfiller:
                 survivors_only=survivors_only,
                 delisted_count=len(listed.entries),
                 delisted_sha256=listed.sha256,
+                first_delisted_on=listed.coverage.first_delisted_on,
+                last_delisted_on=listed.coverage.last_delisted_on,
+                delisted_partial=listed.coverage.partial,
             )
         else:
             status = BackfillStatus(first_day=self._first_day, survivors_only=True)
@@ -648,7 +654,8 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m roboframework.collector.backfill",
         description="2016년부터 2019년 끝까지의 국내 시세를 채운다(Data.md 16절).",
     )
-    parser.add_argument("target", choices=("indexes", "stocks", "merge"))
+    parser.add_argument("target", choices=("indexes", "stocks", "merge", "import-delisted"))
+    parser.add_argument("files", nargs="*", type=Path)
     parser.add_argument("--data-dir", required=True, type=Path)
     parser.add_argument("--token-path", type=Path)
     parser.add_argument("--source-dir", type=Path)
@@ -656,6 +663,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--window", type=_parse_window, default=(time(23), time(7)))
     parser.add_argument("--no-weekends", action="store_true")
     parser.add_argument("--call-interval", type=float, default=0.06)
+    parser.add_argument("--replace", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--partial", action="store_true")
+    parser.add_argument("--no-market-column", action="store_true")
     return parser
 
 
@@ -690,6 +701,101 @@ def _live_source(
         environment=KisEnvironment.LIVE,
         call_interval=timedelta(seconds=call_interval),
     )
+
+
+def _import_delisted(args: argparse.Namespace, now: datetime) -> int:
+    """내려받은 폐지 목록을 읽어 목록 파일로 쓰고 요약을 한 줄 JSON으로 낸다."""
+    data_dir: Path = args.data_dir
+    replace: bool = args.replace
+    dry_run: bool = args.dry_run
+    try:
+        imported = read_delisted_download(args.files, no_market_column=args.no_market_column)
+    except DelistedImportError as error:
+        print(json.dumps({"error": str(error)}, ensure_ascii=False))
+        return _EXIT_STOPPED
+    summary: dict[str, object] = {
+        "files": [
+            {
+                "name": item.name,
+                "format": item.format,
+                "encoding": item.encoding,
+                "columns": item.columns,
+                "read_rows": item.read_rows,
+            }
+            for item in imported.files
+        ],
+        "read_rows": imported.read_rows,
+        "kept": len(imported.entries),
+        "dropped": imported.dropped,
+        "per_year": {str(year): count for year, count in imported.per_year.items()},
+        "duplicates": [
+            {"symbol": item.symbol, "kept": item.kept, "dropped": item.dropped, "reason": item.reason}
+            for item in imported.duplicates
+        ],
+        "warnings": list(imported.warnings),
+        "first_delisted_on": None
+        if imported.first_delisted_on is None
+        else imported.first_delisted_on.isoformat(),
+        "last_delisted_on": None
+        if imported.last_delisted_on is None
+        else imported.last_delisted_on.isoformat(),
+        "partial": bool(imported.partial_reasons),
+        "partial_reasons": list(imported.partial_reasons),
+        "dry_run": dry_run,
+        "written": None,
+        "previous": None,
+    }
+    code = _EXIT_FINISHED
+    if not dry_run:
+        delisted = DelistedList(data_dir)
+        if not imported.entries:
+            summary["error"] = "남길 줄이 없어 쓰지 않았다"
+            code = _EXIT_STOPPED
+        elif _blocking(imported.partial_reasons, args.no_market_column) and not args.partial:
+            summary["error"] = (
+                "2016~2019년을 다 덮지 못했을 수 있는 목록이다(partial_reasons). "
+                "기간과 시장을 고쳐 다시 받거나, 알고도 넣으려면 --partial을 더한다. "
+                "그러면 살아남은 종목만이라는 표시가 남는다"
+            )
+            code = _EXIT_STOPPED
+        elif delisted.path(_MARKET).exists() and not replace:
+            summary["error"] = (
+                f"{delisted.path(_MARKET)}가 이미 있다. 바꾸려면 --replace를 더한다(앞의 것은 남긴다)"
+            )
+            code = _EXIT_STOPPED
+        else:
+            try:
+                coverage = DelistedCoverage(
+                    first_delisted_on=imported.first_delisted_on,
+                    last_delisted_on=imported.last_delisted_on,
+                    partial=bool(imported.partial_reasons),
+                    reasons=imported.partial_reasons,
+                )
+                previous = delisted.write(
+                    _MARKET,
+                    imported.entries,
+                    imported.notes,
+                    coverage=coverage,
+                    replace=replace,
+                    now=now,
+                )
+            except (StorageError, OSError) as error:
+                summary["error"] = str(error)
+                code = _EXIT_STOPPED
+            else:
+                summary["written"] = str(delisted.path(_MARKET))
+                summary["previous"] = None if previous is None else str(previous)
+    print(json.dumps(summary, ensure_ascii=False))
+    return code
+
+
+def _blocking(reasons: Sequence[str], no_market_column: bool) -> list[str]:
+    """--partial 없이는 넣지 않을 까닭. 시장 열 없음은 --no-market-column으로 이미 받았다."""
+    return [
+        reason
+        for reason in reasons
+        if not (no_market_column and reason.startswith("no_market_column:"))
+    ]
 
 
 def _merge(source_dir: Path, data_dir: Path) -> int:
@@ -727,6 +833,13 @@ def main(
     """
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.target == "import-delisted":
+        if not args.files:
+            parser.error("import-delisted needs the downloaded files")
+        now = (clock if clock is not None else lambda: datetime.now(_MARKET.timezone))()
+        return _import_delisted(args, now)
+    if args.files:
+        parser.error(f"{args.target} takes no files")
     if args.target == "merge":
         if args.source_dir is None:
             parser.error("merge needs --source-dir")

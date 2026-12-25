@@ -5,6 +5,7 @@ import { computed, onMounted, ref } from "vue";
 import type { AttemptDetail, AttemptItem, AttemptList, CurrentModels, ModelKind, ModelResult, ModelSource } from "../main/contract";
 import {
   currentView,
+  earlyDataLines,
   foldRows,
   holdoutDetail,
   holdoutLabel,
@@ -115,9 +116,15 @@ onMounted(() => {
         <p v-if="now.configuredNote" class="warn small" data-test="models-configured-note">{{ now.configuredNote }}</p>
         <dl class="models-current__grid">
           <dt>예측 모델</dt>
-          <dd data-test="models-current-prediction">{{ now.prediction }}<span v-if="now.predictionWhy" class="small muted"> — {{ now.predictionWhy }}</span></dd>
+          <dd data-test="models-current-prediction">
+            {{ now.prediction }}<span v-if="now.predictionWhy" class="small muted"> — {{ now.predictionWhy }}</span>
+            <span v-for="line in now.predictionEarly" :key="line" class="models-early" data-test="models-current-prediction-early">{{ line }}</span>
+          </dd>
           <dt>운용 모델</dt>
-          <dd data-test="models-current-allocation">{{ now.allocation }}<span v-if="now.allocationWhy" class="small muted"> — {{ now.allocationWhy }}</span></dd>
+          <dd data-test="models-current-allocation">
+            {{ now.allocation }}<span v-if="now.allocationWhy" class="small muted"> — {{ now.allocationWhy }}</span>
+            <span v-for="line in now.allocationEarly" :key="line" class="models-early" data-test="models-current-allocation-early">{{ line }}</span>
+          </dd>
         </dl>
         <p v-if="now.day" class="small muted">{{ now.day }}</p>
       </template>
@@ -159,7 +166,10 @@ onMounted(() => {
           >
             <td class="num">{{ item.number }}</td>
             <td>{{ kindLabel(item.kind) }}</td>
-            <td>{{ item.status === "broken" ? "—" : modelLabel(item) }}</td>
+            <td>
+              {{ item.status === "broken" ? "—" : modelLabel(item) }}
+              <span v-for="line in earlyDataLines(item)" :key="line" class="models-early" :data-test="`models-row-early-${item.number}`">{{ line }}</span>
+            </td>
             <td>{{ formatKst(item.created_at ?? null) }}</td>
             <td>{{ statusLabel(item.status) }}</td>
             <td>{{ item.status === "broken" || item.status === "failed" ? item.error ?? "—" : scoreLine(item) }}</td>
@@ -180,6 +190,7 @@ onMounted(() => {
         </template>
         <template v-else>
           <p>{{ kindLabel(detail.data.kind) }} · {{ modelLabel(detail.data) }} · {{ statusLabel(detail.data.status) }}</p>
+          <p v-for="line in earlyDataLines(detail.data)" :key="line" class="models-early" data-test="models-detail-early">{{ line }}</p>
           <p v-if="detail.data.reason" class="small muted">{{ detail.data.reason }}</p>
           <p v-if="detail.data.error" class="warn">{{ detail.data.error }}</p>
           <p class="small models-warning">{{ SELECTION_WARNING }}</p>
@@ -282,6 +293,12 @@ onMounted(() => {
 }
 .models-row {
   cursor: pointer;
+}
+.models-early {
+  display: block;
+  color: #8a4b00;
+  font-size: 13px;
+  font-weight: 700;
 }
 .models-row--selected {
   background: #eef3fb;

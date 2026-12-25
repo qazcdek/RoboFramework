@@ -104,7 +104,8 @@ export function autoTradingLabel(result: AutoTradingResult | null): string {
 
 const MESSAGES: Record<string, string> = {
   live_account: "실계좌에서는 앱이 자동 투자를 켜지 않는다. 상태는 그대로다.",
-  auto_trading_unwritable: "엔진이 자동 투자 파일을 쓰지 못했다. 상태는 그대로다.",
+  auto_trading_unwritable:
+    "엔진이 자동 투자 파일을 쓰지 못했거나, 실계좌인지 보려고 읽은 주문 기록이 깨져 켜지 않았다. 상태는 그대로다.",
   not_configured: "엔진에 자동 투자 설정(계좌 폴더)이 없다.",
   bad_request: "요청이 틀렸다(까닭은 200자 이하).",
   unauthorized: "엔진이 토큰을 받지 않았다. 엔진을 다시 켰다면 잠시 뒤 다시 한다.",

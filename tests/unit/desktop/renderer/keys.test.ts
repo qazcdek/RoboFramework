@@ -31,8 +31,8 @@ function row(list: KeyRow[], name: string): KeyRow {
 }
 
 describe("keyMessage", () => {
-  it("엔진 API 2.16의 일곱 code와 연결 실패를 모두 쉬운 글로 바꾼다", () => {
-    const engine = ["bad_value", "unknown_key", "trading_running", "account_in_use", "store_broken", "key_file_problem", "journal_broken"];
+  it("엔진 API 2.16의 여덟 code와 연결 실패를 모두 쉬운 글로 바꾼다", () => {
+    const engine = ["bad_value", "unknown_key", "trading_running", "trading_interrupted", "account_in_use", "store_broken", "key_file_problem", "journal_broken"];
     const connection = ["not_configured", "unreachable", "timeout", "unauthorized", "bad_response"];
     expect([...KNOWN_KEY_CODES].sort()).toEqual([...engine, ...connection].sort());
     for (const code of KNOWN_KEY_CODES) {
@@ -40,6 +40,13 @@ describe("keyMessage", () => {
     }
     expect(keyMessage("new_code")).toBe("키 요청이 실패했다(new_code).");
     expect(keyMessage(null)).toBe("");
+    // 끊긴 회차는 기다리는 것과 다르다: 증권사에서 확인한 뒤 받아들이는 명령을 보인다.
+    expect(keyMessage("trading_interrupted")).toContain("python -m roboframework.trading adopt");
+    expect(keyMessage("trading_interrupted")).toContain("기다려도 풀리지 않는다");
+    // 옛 키가 만료되어 받아들이기가 증권사에 닿지 못할 때 먼저 키를 바꾸는 길(EngineApi 2.16).
+    expect(keyMessage("trading_interrupted")).toContain("python -m roboframework.secrets set KIS_PAPER_APP_KEY");
+    expect(keyMessage("trading_interrupted")).toContain("KIS_PAPER_APP_SECRET");
+    expect(keyMessage("trading_running")).not.toContain("adopt");
   });
 });
 

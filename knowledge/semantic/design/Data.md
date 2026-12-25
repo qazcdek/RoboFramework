@@ -43,6 +43,7 @@ src/roboframework/
     ├── disclosures.py     # DART 공시 목록 수집기
     ├── intraday_watch.py  # 장중 감시 규칙과 감시기
     ├── backfill.py        # 2016년부터 채우기와 그 명령
+    ├── delisted_import.py # 내려받은 상장폐지 목록 읽기(16.5.1)
     └── etf_components.py  # ETF 구성 수집기
 ```
 
@@ -75,7 +76,7 @@ src/roboframework/
 | API 호출 수 | `marketdata/api_calls/<시장>/<공급원>.json` |
 | 수정주가의 진행 | `marketdata/daily_adjusted_progress/<시장>/progress.json` |
 | 2016년부터 채우기의 표시와 진행 | `marketdata/backfill/<시장>/status.json`, `progress.json`([16.6](#166-표시와-진행)) |
-| 2016~2019년 폐지 종목 목록(사람이 넣음) | `marketdata/delisted/<시장>/delisted.csv`([16.5](#165-폐지-종목-목록)) |
+| 2016~2019년 폐지 종목 목록(사람이 넣음) | `marketdata/delisted/<시장>/delisted.csv`와 덮은 기간 `delisted.json`([16.5](#165-폐지-종목-목록)). 바꾸기 전의 것은 같은 폴더의 `delisted.<YYYYMMDDTHHMMSS>.csv`, `.json` |
 
 - `<시장>`은 `Market` 값(`KR`)이고, 날짜는 시장 시간대의 날짜다. 분봉은 하루치 전종목이, 일봉은 한 해치 전종목이 파일 하나다.
 - [market_folder](../../../src/roboframework/storage/files.py#market_folder)`(data_dir, kind, market) -> Path`가 시장 하나의 폴더를 만든다. `market`이 `Market`이 아니면 `TypeError`다.
@@ -626,8 +627,9 @@ src/roboframework/
 | [test_disclosure_collector](../../../tests/unit/roboframework/collector/test_disclosure_collector.py) | 14.5~14.6절: 첫 실행의 시작일, 빈 날 기록, 이어 받기, 다시 받아도 중복 없음, 90일 이하로 나누기, 한도에서 멈추고 다음 날 이어 받기, 인증 오류, 건수가 바뀌는 구간, 일시 오류, 고유번호 목록의 간격, 호출 수 기록 |
 | [test_intraday_alerts](../../../tests/unit/roboframework/storage/test_intraday_alerts.py) | 15.4절: 사건 적기와 확인, 보내지 않은 사건, 같은 번호 막기, 틀린 값, 깨진 기록 |
 | [test_intraday_watch](../../../tests/unit/roboframework/collector/test_intraday_watch.py) | 15절: 규칙마다 걸리는 경우와 걸리지 않는 경우, 단계가 깊어짐, 체결의 기준가, 전날 종가 없음, 5분 창, 지수, 하한가 어림, 거래정지, 다시 켬(적은 뒤 죽음, 돌려준 뒤 죽음, 확인 뒤 다시 켬, 전날의 확인 안 된 사건), 살아 있는 동안 다시 내기와 확인하면 멈춤, 날이 바뀐 뒤 전날 사건, `Trade.halted`의 `True`와 `None`, 보유 종목이 바뀜, 날이 바뀌면 전날 값 비우기, 체결이 아주 많은 종목의 5분 창, 시세 전체와 종목의 끊김, 실시간 사건 듣기, 저장소에서 전날 종가 읽기, 규칙 검사 |
-| [test_backfill](../../../tests/unit/roboframework/storage/test_backfill.py) | 1, 16.5, 16.6, 16.8절: 다른 쪽이 잠금을 잡은 동안 지수·수정주가·원주가 쓰기가 기다림과 두 쓰기의 값이 모두 남음, 폐지 목록의 읽기와 틀린 목록, 잠금을 기다리다 포기함과 쓰기 권한이 없을 때의 까닭, 겹친 날이 바뀐 종목은 쓰지 않음(`update_matching`), 표시와 진행의 쓰고 읽기, 깨진 파일, 상장주식수가 빈 연도 파일의 쓰고 읽기, 2020년부터의 파일을 건드리지 않음 |
-| [test_backfill_collector](../../../tests/unit/roboframework/collector/test_backfill_collector.py) | 16절: 지수만 채우기(원주가 없는 폴더), 지수의 빈 창을 받음으로 적지 않고 멈춤, 짧은 휴장과 금리의 빈 창은 정상, 두 지수의 다른 날 알림, 키가 없으면 키 이름만 담은 JSON과 2, 받는 사이의 `replace`를 잠금 안에서 알아챔, 짧은 마지막 지수 창 넓히기, 원주가·수정주가 기록의 종류 검사, 사본에서 합치기(2020년 파일을 그대로 둠, 기준이 다른 종목의 수정주가는 옮기지 않음, 빠진 지수 날만, 다시 돌려도 같음), 2020년부터의 자료를 그대로 둠, 창마다 이어 받기, 도는 때가 끝나면 멈추고 잇기, 종목의 원주가·수정주가 채우기와 빈 상장주식수, 겹친 날이 다르면 수정주가를 쓰지 않음, 폐지 목록 없음의 표시와 목록이 있을 때 지우기, 지워진 수정주가 다시 받기, 일봉 수집기가 앞쪽 자료를 보지 않음, 명령의 종료 코드 |
+| [test_backfill](../../../tests/unit/roboframework/storage/test_backfill.py) | 1, 16.5, 16.6, 16.8절: 다른 쪽이 잠금을 잡은 동안 지수·수정주가·원주가 쓰기가 기다림과 두 쓰기의 값이 모두 남음, 폐지 목록의 읽기와 틀린 목록, 목록 쓰기와 `replace`일 때만 바꾸고 앞의 것을 남김, 덮은 기간의 쓰고 읽기와 손으로 쓰거나 고친 목록은 부분 목록, 덮은 기간 키가 없는 옛 표시 파일, 잠금을 기다리다 포기함과 쓰기 권한이 없을 때의 까닭, 겹친 날이 바뀐 종목은 쓰지 않음(`update_matching`), 표시와 진행의 쓰고 읽기, 깨진 파일, 상장주식수가 빈 연도 파일의 쓰고 읽기, 2020년부터의 파일을 건드리지 않음 |
+| [test_delisted_import](../../../tests/unit/roboframework/collector/test_delisted_import.py) | 16.5.1: KRX CSV(EUC-KR, UTF-8)와 KIND의 HTML 표 `.xls`, 다 덮지 못한 목록(빠진 해, 한 시장, 3,000줄)은 `--partial`이 있어야 넣고 부분으로 적음, 시장 열 없는 파일은 `--no-market-column`이 있어야 받음, 깨진 CSV, 모르는 시장 이름의 경고, 사라진 앞자리 0과 코드의 여러 모양, 날짜의 여러 모양과 읽지 못하는 날짜, 코넥스·증권 구분·이전상장·2016년 앞 빼기, 겹친 코드, 열 없음과 본 열, 진짜 엑셀 거부, 명령의 쓰기·`--replace`·`--dry-run`·오류 |
+| [test_backfill_collector](../../../tests/unit/roboframework/collector/test_backfill_collector.py) | 16절: 지수만 채우기(원주가 없는 폴더), 지수의 빈 창을 받음으로 적지 않고 멈춤, 짧은 휴장과 금리의 빈 창은 정상, 두 지수의 다른 날 알림, 키가 없으면 키 이름만 담은 JSON과 2, 받는 사이의 `replace`를 잠금 안에서 알아챔, 짧은 마지막 지수 창 넓히기, 원주가·수정주가 기록의 종류 검사, 사본에서 합치기(2020년 파일을 그대로 둠, 기준이 다른 종목의 수정주가는 옮기지 않음, 빠진 지수 날만, 다시 돌려도 같음), 2020년부터의 자료를 그대로 둠, 창마다 이어 받기, 도는 때가 끝나면 멈추고 잇기, 종목의 원주가·수정주가 채우기와 빈 상장주식수, 겹친 날이 다르면 수정주가를 쓰지 않음, 폐지 목록 없음의 표시와 목록이 있을 때 지우기, 부분 목록이나 손으로 쓴 목록으로는 지우지 않음, 지워진 수정주가 다시 받기, 일봉 수집기가 앞쪽 자료를 보지 않음, 명령의 종료 코드 |
 | [test_etf_collector](../../../tests/unit/roboframework/collector/test_etf_collector.py) | 12.3절: 하루 한 번 모두 받기, 이어 받기, 이상한 응답과 서버 오류 하나, 형식 변경, 자정, 깨진 기록, 줄어든 목록 |
 
 ## 11. 테마·업종 원본
@@ -1377,10 +1379,10 @@ marketdata/master_file/KR/2026/2026-12-17/
 
 ### 16.5 폐지 종목 목록
 
-2016~2019년에 폐지된 종목 목록은 API로 받을 곳이 없다. 사람이 KRX 정보데이터시스템의 상장폐지현황이나 KIND에서 2016-01-01~2019-12-31로 한 번 내려받아, 아래 모양으로 옮겨 넣는다. 화면에서 사람이 내려받는 것만 약관에 맞다([과거 시세 출처](../../../reference/research/과거시세출처.md#1-출처별-표)).
+2016~2019년에 폐지된 종목 목록은 API로 받을 곳이 없다. 사람이 KRX 정보데이터시스템의 상장폐지현황이나 KIND에서 한 번 내려받는다. 화면에서 사람이 내려받는 것만 약관에 맞다([과거 시세 출처](../../../reference/research/과거시세출처.md#1-출처별-표)). 받은 파일은 손대지 않고 `import-delisted` 명령(16.5.1)으로 넣는다. 아래 모양으로 직접 써 넣어도 된다.
 
 - 자리: `marketdata/delisted/<시장>/delisted.csv`(데이터 폴더 기준).
-- 모양: UTF-8 CSV, 첫 줄이 머리글. 열 순서는 상관없다.
+- 모양: UTF-8 CSV, 첫 줄이 머리글. 열 순서는 상관없다. 아래에 없는 열은 읽지 않는다.
 
 | 열 | 꼭 | 뜻 |
 | --- | --- | --- |
@@ -1388,16 +1390,128 @@ marketdata/master_file/KR/2026/2026-12-17/
 | `delisted_on` | 예 | 폐지일 `YYYY-MM-DD` |
 | `name` | 아니오 | 회사 이름 |
 | `asset_class` | 아니오 | `stock`(기본) 또는 `etf` |
+| `market`, `reason` | 아니오 | 시장과 폐지 사유. `import-delisted`가 사람이 보라고 적고, 읽지 않는다 |
 
 ```text
 symbol,delisted_on,name
 051170,2018-06-29,예시회사
 ```
 
-- [DelistedList](../../../src/roboframework/storage/backfill.py#DelistedList)`(data_dir).read(market) -> DelistedFile | None`. 파일이 없으면 `None`이다. [DelistedFile](../../../src/roboframework/storage/backfill.py#DelistedFile): `entries`([DelistedEntry](../../../src/roboframework/storage/backfill.py#DelistedEntry)의 튜플, 종목 코드 순서: `symbol`, `delisted_on`, `name`, `asset_class`), `sha256`(파일 내용의 해시).
+- [DelistedList](../../../src/roboframework/storage/backfill.py#DelistedList)`(data_dir).read(market) -> DelistedFile | None`. 파일이 없으면 `None`이다. [DelistedFile](../../../src/roboframework/storage/backfill.py#DelistedFile): `entries`([DelistedEntry](../../../src/roboframework/storage/backfill.py#DelistedEntry)의 튜플, 종목 코드 순서: `symbol`, `delisted_on`, `name`, `asset_class`), `sha256`(파일 내용의 해시), `coverage`.
+- **덮은 기간.** [DelistedCoverage](../../../src/roboframework/storage/backfill.py#DelistedCoverage): `first_delisted_on`, `last_delisted_on`(목록의 첫·마지막 폐지일), `partial`(2016-01-01~2019-12-31을 다 덮지 못했을 수 있음), `reasons`(그렇게 본 까닭. `partial`이 참일 때만 있다). 같은 폴더의 `delisted.json`에 목록의 해시와 함께 둔다.
+  - `delisted.json`이 없으면(손으로 쓴 목록) 첫·마지막 폐지일은 목록에서 구하고 `partial`은 참, 까닭은 `no_coverage_record`다. 사람이 쓴 목록이 그 기간을 다 덮는지 알 수 없기 때문이다.
+  - 기록의 해시가 지금 목록과 다르면(넣은 뒤 손으로 고침, 또는 기간 기록을 쓰기 전에 멈춤) `partial`은 참, 까닭은 `list_changed_after_import`다.
+  - `partial`이 참인 목록으로는 살아남은 종목만이라는 표시를 지우지 않는다(16.6). 목록의 종목은 그대로 받는다.
+- `DelistedList(data_dir).write(market, entries, notes=None, *, coverage, replace=False, now) -> Path | None`: 목록을 위 모양으로 쓰고 `coverage`를 `delisted.json`에 적는다. `notes`는 종목 코드별 `market`, `reason` 값이다. 쓰기 전에 쓸 내용을 `read`와 같은 검사로 읽어 본다. 파일이 이미 있으면 `replace`가 참일 때만 바꾸고, 앞의 것을 `delisted.<now의 YYYYMMDDTHHMMSS>.csv`(와 `.json`)로 옮겨 남긴 뒤 그 CSV의 경로를 돌려준다. 거짓이면 `StorageError`다. 바꿔치기 쓰기(3절)로 목록을 먼저, 기간 기록을 나중에 쓴다. 그 사이에 멈추면 해시가 달라 부분 목록으로 읽힌다.
 - 머리글에 꼭 있는 열이 없거나, 종목 코드가 숫자 6자리가 아니거나, 날짜가 틀리거나, 같은 종목이 두 번 있거나, `asset_class`가 다르면 줄 번호를 넣어 `StorageError`다. 틀린 목록으로 일부만 채우지 않기 위해서다.
-- 목록은 그 기간의 **모든** 폐지 종목이라고 본다. 그래서 목록이 있으면 모두 받은 뒤 살아남은 종목만이라는 표시를 지운다(16.6). 일부만 넣지 않는다.
+- 목록은 `partial`이 거짓이면 그 기간의 **모든** 폐지 종목이라고 본다. 그래서 그런 목록이 있으면 모두 받은 뒤 살아남은 종목만이라는 표시를 지운다(16.6).
 - 6자리 코드는 다시 쓰일 수 있다. 목록의 종목이 2020-01-02 원주가에도 있으면 그 종목으로 보고 목록의 줄은 쓰지 않는다. 경고를 로그에 남긴다.
+- 종목 채우기를 돌린 뒤 목록을 바꾸면, 다음 `stocks` 실행이 새 목록으로 계획을 다시 세우고 표시의 `delisted_count`, `delisted_sha256`을 새 목록의 것으로 바꾼다(16.6).
+
+#### 16.5.1 받은 파일 그대로 넣기
+
+[read_delisted_download](../../../src/roboframework/collector/delisted_import.py#read_delisted_download)`(paths) -> DelistedImport`가 내려받은 파일 하나 이상을 읽어 한 목록으로 합치고, 명령이 그 결과를 `DelistedList.write`로 쓴다. 화면이 한 번에 조회하는 기간을 줄이면(KRX 정보데이터시스템을 부르는 공개 코드는 2년씩 나눠 부른다) 나눠 받은 파일을 함께 준다.
+
+```text
+uv run python -m roboframework.collector.backfill import-delisted <받은 파일> [<받은 파일> …] --data-dir <데이터 폴더> [--replace] [--dry-run]
+```
+
+받는 파일:
+
+- KRX 정보데이터시스템의 CSV. 인코딩은 UTF-8(BOM 있어도 됨)을 먼저 보고, 안 되면 EUC-KR(CP949)로 읽는다.
+- KIND의 `.xls`. 이름만 엑셀이고 내용은 HTML 표다. 시장 열이 없을 수 있다(아래). 표 가운데 종목 코드 열과 폐지일 열이 있는 첫 표를 읽는다. 인코딩은 CSV와 같다.
+- 파일마다 모양과 열을 따로 찾는다. 줄 번호는 `<파일 이름>:<줄>`로 적는다.
+- 진짜 엑셀 파일(`.xlsx`의 ZIP, 옛 `.xls`의 OLE)은 읽지 않는다. "CSV로 내려받아라"라는 까닭과 함께 멈춘다. 새 패키지를 더하지 않기 위해서다.
+
+열 찾기: 머리글의 빈칸과 괄호 안의 글을 지운 이름으로 뜻을 찾는다. 앞쪽 10줄 가운데 종목 코드와 폐지일 열이 모두 있는 첫 줄을 머리글로 본다.
+
+| 뜻 | 받는 이름 | 꼭 |
+| --- | --- | --- |
+| 종목 코드 | `단축코드`, `종목코드`, `코드`(그 밖에 `종목코드`·`단축코드`를 품은 이름. `이전`이 든 이름은 아니다) | 예 |
+| 폐지일 | `폐지일`, `폐지일자`, `상장폐지일`, `상장폐지일자`(그 밖에 `폐지일`을 품은 이름) | 예 |
+| 이름 | `종목명`, `회사명`, `기업명`, `한글종목명`, `종목약명`, `한글종목약명` | 아니오 |
+| 시장 | `시장구분`, `시장`, `시장명` | 아니오 |
+| 폐지 사유 | `폐지사유`, `상장폐지사유`, `사유` | 아니오 |
+| 증권 구분 | `증권구분`, `증권그룹` | 아니오 |
+| 비고 | `비고` | 아니오 |
+
+- 꼭 있는 열을 못 찾으면 못 찾은 뜻과 **본 열 이름**을 모두 적고 멈춘다. 파일은 쓰지 않는다.
+- CSV로 읽지 못하면(`csv.Error`, 예: 칸 하나가 너무 김) 파일 이름과 줄, 까닭을 적고 멈춘다.
+- 시장 열이 없는 파일은 `--no-market-column`을 줄 때만 받는다. 코넥스를 가리지 못하므로 그 파일은 덮지 못한 까닭 `no_market_column:<파일>`이 되어 표시가 남는다(아래). 이 까닭 하나만은 `--partial` 없이도 받는다.
+
+값 읽기:
+
+- 종목 코드: 엑셀이 숫자로 바꿔 앞자리 0이 사라진 값(`5930`, `5930.0`)은 6자리로 0을 채운다. `A005930`의 `A`를 뗀다. 12자리 표준코드(`KR7005930003`)는 가운데 6자리를 쓴다. 그래도 숫자 6자리가 아니면(신주인수권, 수익증권의 8자리 코드 등) 뺀다.
+- 폐지일: `2018-06-29`, `2018/06/29`, `2018.06.29`, `2018. 6. 29`, `2018년 6월 29일`, `20180629`, 뒤에 붙은 시각(`00:00:00`), 엑셀의 날짜 일련번호(2000~2099년 범위의 5자리 수)를 읽는다. 그 밖의 모양은 줄 번호와 값을 적고 멈춘다. 월과 일의 차례가 모호한 모양(`6/29/2018`)은 짐작하지 않는다.
+
+남기는 종목: 지금 데이터의 종목 범위와 같게 한다. 원주가는 KOSPI·KOSDAQ 주식시세(KONEX 뺌)와 ETF다([Connectors 6.2](Connectors.md#62-공공데이터포털-일봉원주가)). 주식시세에는 보통주, 우선주, 스팩, 리츠, 선박투자회사·인프라펀드 같은 투자회사, 외국주권이 모두 있으므로 이것들은 남긴다(백테스트는 증권그룹으로 주권만 고른다, 7.1). 아래 차례로 처음 맞는 까닭 하나로 센다.
+
+| 까닭(요약의 이름) | 뺄 줄 |
+| --- | --- |
+| `before_2016` | 폐지일이 2016-01-01 앞. 2016-01-01부터는 2020년 뒤의 것도 모두 둔다 |
+| `konex` | 시장이 코넥스 |
+| `other_market` | 시장 값이 KOSPI(유가증권)·KOSDAQ(코스닥)·KONEX(코넥스)가 아님 |
+| `security_type` | 증권 구분이 신주인수권증서·신주인수권증권·수익증권·ETF·ETN·ELW. 주식시세에 없다 |
+| `moved_market` | 폐지 사유나 비고에 `이전상장`이 있음. 시장을 옮긴 것은 폐지가 아니다 |
+| `not_six_digits` | 종목 코드를 되살려도 숫자 6자리가 아님 |
+| `duplicate` | 같은 종목 코드의 줄이 또 있음(아래) |
+
+- 시장 열이 없는 파일(KIND의 표는 시장을 그림으로만 보여 줄 수 있다)은 코넥스를 가리지 못한다. `--no-market-column`이 있을 때만 모두 남기고 `warnings`에 적는다. KRX 정보데이터시스템의 CSV는 시장 열이 있어 가린다.
+- 모르는 시장 이름(빈 값 포함)은 파일과 값마다 몇 줄을 뺐는지 `warnings`에도 적는다.
+
+**다 덮었는지.** 일부 기간만 받았거나 잘린 목록으로 표시를 지우지 않기 위해, 남긴 줄로 아래를 본다. 하나라도 맞으면 그 까닭을 `partial_reasons`에 적는다.
+
+| 까닭 | 뜻 |
+| --- | --- |
+| `no_delisting_in:<해>` | 2016~2019년 가운데 남긴 폐지가 한 건도 없는 해. 해마다 수십 건이 있으므로 그해를 받지 않은 것으로 본다 |
+| `no_market:<시장>` | 시장 열이 있는데 남긴 줄의 시장에 KOSPI나 KOSDAQ이 없음. 한 시장만 골라 받은 것으로 본다 |
+| `row_limit:<파일>` | 파일 하나의 줄이 정확히 3,000줄(`KIND_ROW_LIMIT`, KIND가 한 번에 내려주는 상한). 잘렸을 수 있다 |
+| `no_market_column:<파일>` | 시장 열이 없어 코넥스를 가리지 못함(`--no-market-column`) |
+
+- 까닭이 있으면 `--partial` 없이는 쓰지 않고 1을 돌려준다(`no_market_column`만 있으면 `--no-market-column`으로 받는다). `--partial`을 주면 쓰되 `delisted.json`에 `partial: true`와 까닭을 적어, 종목 채우기가 표시를 지우지 않게 한다(16.6).
+- 첫·마지막 폐지일(`first_delisted_on`, `last_delisted_on`)은 남긴 줄의 것이다. 요약과 `delisted.json`, 표시(16.6)에 적는다.
+- 같은 종목 코드가 두 번 나오면 요약의 `duplicates`에 코드, 두 줄의 줄 번호·이름·폐지일과 까닭을 적는다. 폐지일이 같으면 같은 줄이 두 번 든 것이고(나눠 받은 기간이 겹친 때도 그렇다), 다르면 코드가 다시 쓰였거나 다시 상장된 뒤 또 폐지된 것이다. 늦은 폐지일의 줄을 남긴다. 그날까지 받으면 앞 기간도 함께 받기 때문이다.
+
+요약: 한 줄 JSON으로 낸다.
+
+| 키 | 뜻 |
+| --- | --- |
+| `files` | 파일마다 `name`, `format`(`csv` 또는 `html`), `encoding`, `columns`(찾은 뜻별 열 이름), `read_rows` |
+| `read_rows` | 모든 파일의 머리글 뒤의 빈 줄이 아닌 줄 수 |
+| `kept` | 남긴 줄 수 |
+| `dropped` | 까닭별 뺀 줄 수 |
+| `per_year` | 폐지 연도별 남긴 종목 수 |
+| `duplicates` | 겹친 코드(위) |
+| `warnings` | 시장 열 없음, 모르는 시장 이름 |
+| `first_delisted_on`, `last_delisted_on` | 남긴 줄의 첫·마지막 폐지일 |
+| `partial`, `partial_reasons` | 다 덮지 못했을 수 있는지와 그 까닭(위) |
+| `dry_run` | `--dry-run`이면 참 |
+| `written` | 쓴 파일의 경로. 쓰지 않았으면 `null` |
+| `previous` | `--replace`로 옮겨 남긴 앞의 목록. 없으면 `null` |
+
+- 목록이 이미 있는데 `--replace`가 없으면 요약과 함께 까닭을 `error`에 적고 1을 돌려준다. 파일은 그대로다. `--replace`가 있으면 앞의 목록을 `delisted.<시각>.csv`로 남기고 바꾼다.
+- `--dry-run`은 읽고 요약만 내며 아무것도 쓰지 않는다. 목록이 이미 있거나 덮지 못한 까닭이 있어도 0이다.
+- 남긴 줄이 없으면 쓰지 않고 1이다. 읽지 못하거나 열을 못 찾거나 날짜가 틀려도 `{"error": …}`와 1이다. 끝까지 쓰면 0이다.
+- 모든 줄은 `asset_class`가 `stock`이다. 두 화면 모두 ETF를 싣지 않는다.
+- [DelistedImport](../../../src/roboframework/collector/delisted_import.py#DelistedImport): `entries`, `notes`, `files`([DownloadedFile](../../../src/roboframework/collector/delisted_import.py#DownloadedFile): `name`, `format`, `encoding`, `columns`, `read_rows`), `read_rows`, `dropped`, `per_year`, `duplicates`([DuplicateCode](../../../src/roboframework/collector/delisted_import.py#DuplicateCode): `symbol`, `kept`, `dropped`, `reason`), `warnings`, `first_delisted_on`, `last_delisted_on`, `partial_reasons`. `read_delisted_download(paths, *, no_market_column=False)`이다. [KIND_ROW_LIMIT](../../../src/roboframework/collector/delisted_import.py#KIND_ROW_LIMIT)은 3,000이다. 읽을 수 없으면 [DelistedImportError](../../../src/roboframework/collector/delisted_import.py#DelistedImportError)(`ValueError`)다.
+
+#### 16.5.2 사용자가 따라 할 순서
+
+사이트를 자동으로 긁지 않는다(약관). 사람이 화면에서 한 번 내려받는다. 아래 메뉴 이름은 2026-12-25에 화면을 열어 확인하지 못했다. 사이트 개편으로 다를 수 있으니 화면에서 "상장폐지"로 찾는다.
+
+1. 둘 가운데 하나를 고른다. 시장 열이 있어 코넥스를 가릴 수 있는 KRX 정보데이터시스템을 먼저 권한다.
+   - KRX 정보데이터시스템 <https://data.krx.co.kr> → 기본 통계 → 주식 → 세부안내 → **상장폐지현황**(확인하지 못함). 같은 화면을 부르는 공개 코드가 쓰는 화면 번호는 `MDCSTAT238`이다.
+   - KIND <https://kind.krx.co.kr> → 투자유의사항 → 기타사항 → **상장폐지현황**(확인하지 못함. 안내 글에 적힌 경로다). 한 번에 3,000줄까지 내려받힌다고 한다.
+2. 시장은 **전체**, 기간은 **2016-01-01 ~ 오늘**로 고르고 조회한다. 기간이 길어 조회가 막히면 2년씩 나눠 받는다. 나눠 받은 파일은 붙이지 않고 명령에 함께 준다.
+3. 표의 오른쪽 위 내려받기 버튼에서 **CSV**를 고른다(KRX). KIND는 **엑셀** 버튼으로 받은 `.xls`를 그대로 쓴다. 엑셀로 열어 저장하지 않는다(코드의 앞자리 0이 사라지거나 진짜 엑셀로 바뀐다. 사라진 0은 명령이 되살리지만 진짜 엑셀은 읽지 않는다).
+4. 먼저 써 보지 않고 요약을 본다.
+
+   ```text
+   uv run python -m roboframework.collector.backfill import-delisted ~/Downloads/상장폐지현황.csv [~/Downloads/상장폐지현황2.csv …] --data-dir <데이터 폴더> --dry-run
+   ```
+
+5. 요약의 `per_year`(해마다 수십~백 남짓 종목), `partial_reasons`, `dropped`, `duplicates`, `warnings`를 본다. `partial_reasons`가 있으면 빠진 해나 시장을 다시 받거나, 3,000줄에서 잘렸으면 기간을 나눠 받는다. 괜찮으면 `--dry-run`을 빼고 다시 돌린다. 목록이 이미 있으면 `--replace`를 더한다. KIND 파일처럼 시장 열이 없으면 `--no-market-column`이 있어야 받고, 그때는 살아남은 종목만이라는 표시가 남는다.
+6. 그 뒤 종목 채우기(`stocks`, 16.10)를 돌리면 폐지 종목도 받고, 모두 받으면 살아남은 종목만이라는 표시를 지운다(16.6).
 
 ### 16.6 표시와 진행
 
@@ -1410,13 +1524,16 @@ symbol,delisted_on,name
 | `delisted_count` | 받은 폐지 종목 목록의 줄 수. 목록이 없으면 0 |
 | `delisted_sha256` | 그 목록의 해시. 없으면 `None` |
 | `listed_shares_from` | 상장주식수가 있는 첫해(2020) |
+| `first_delisted_on`, `last_delisted_on` | 목록이 덮은 첫·마지막 폐지일(16.5). 목록이 없으면 `None` |
+| `delisted_partial` | 목록이 2016~2019년을 다 덮지 못했을 수 있으면 참(16.5) |
 
 ```json
-{"version": 1, "first_day": "2016-01-04", "survivors_only": true, "delisted_count": 0, "delisted_sha256": null, "listed_shares_from": 2020}
+{"version": 1, "first_day": "2016-01-04", "survivors_only": true, "delisted_count": 0, "delisted_sha256": null, "listed_shares_from": 2020, "first_delisted_on": null, "last_delisted_on": null, "delisted_partial": false}
 ```
 
 - 종목 채우기는 원주가나 수정주가를 한 줄이라도 쓰기 **전에** 이 파일을 `survivors_only: true`로 쓴다. 그래서 표시 없이 앞쪽 종목 자료만 있는 때가 없다.
-- 끝까지 마쳤고, 목록이 있고, 목록의 종목이 모두 `DONE`이나 `EMPTY`이면 `survivors_only: false`로 쓴다. 아니면 참으로 둔다.
+- 끝까지 마쳤고, 목록이 있고, 목록의 `partial`이 거짓이고(16.5), 목록의 종목이 모두 `DONE`이나 `EMPTY`이면 `survivors_only: false`로 쓴다. 아니면 참으로 둔다.
+- 덮은 기간의 세 키가 없는 옛 표시 파일은 `None`, `None`, 거짓으로 읽는다.
 - 읽는 쪽: [read_backfill_status](../../../src/roboframework/storage/backfill.py#read_backfill_status)`(data_dir, market) -> BackfillStatus | None`. 백테스트와 실험이 2020-01-02 앞의 종목 시세를 쓸 때는 이것을 읽어 `survivors_only`가 참이면 멈추거나, 살아남은 종목만이라는 것을 결과에 적어야 한다. 그 검사는 백테스트 쪽 몫이다(이 문서는 표시만 둔다). 지수 종가와 금리는 폐지와 상관없으므로 표시가 없다.
 
 **진행.** [BackfillProgressLog](../../../src/roboframework/storage/backfill.py#BackfillProgressLog)`(data_dir)`가 `marketdata/backfill/<시장>/progress.json`에 둔다.
@@ -1460,7 +1577,9 @@ uv run python -m roboframework.collector.backfill stocks  --data-dir <데이터 
 
 | 인자 | 기본 | 뜻 |
 | --- | --- | --- |
-| `indexes` / `stocks` / `merge` | | 지수와 CD 91일만, 종목, 또는 사본에서 합치기([16.12](#1612-사본에서-합치기)) |
+| `indexes` / `stocks` / `merge` / `import-delisted` | | 지수와 CD 91일만, 종목, 사본에서 합치기([16.12](#1612-사본에서-합치기)), 또는 내려받은 폐지 목록 넣기([16.5.1](#1651-받은-파일-그대로-넣기)) |
+| `<받은 파일> …` | `import-delisted`는 꼭 | 내려받은 상장폐지 목록 파일 하나 이상. 다른 대상에는 주지 않는다 |
+| `--replace`, `--dry-run`, `--partial`, `--no-market-column` | | `import-delisted`만. 16.5.1 |
 | `--data-dir` | 꼭 | 데이터 폴더(`merge`는 합쳐 넣을 운영 폴더) |
 | `--token-path` | `indexes`, `stocks`는 꼭 | 한국투자증권 토큰을 둘 파일. 수집 서비스의 토큰 파일과 따로 둔다 |
 | `--source-dir` | `merge`는 꼭 | 채우기를 돌린 사본 폴더 |

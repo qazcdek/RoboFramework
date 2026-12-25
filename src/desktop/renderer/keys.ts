@@ -8,6 +8,8 @@ const KEY_MESSAGES: Record<string, string> = {
   bad_value: "값의 모양이 틀렸다. 앞뒤 빈칸과 줄바꿈 없이 넣는다. 모의 계좌번호는 50123456-01 모양이고, 회원 이메일은 이메일 모양이다.",
   unknown_key: "엔진이 모르는 키 이름이다.",
   trading_running: "매매 회차가 도는 중이라 모의 키를 바꾸거나 지우지 않았다. 회차가 끝난 뒤 다시 한다.",
+  trading_interrupted:
+    "매매 회차가 도중에 끊긴 채 남아 모의 키를 바꾸거나 지우지 않았다. 기다려도 풀리지 않는다. 증권사 앱에서 계좌와 미체결 주문을 확인한 뒤 매매 서비스 쪽에서 `python -m roboframework.trading adopt`로 계좌를 다시 받아들이고, 그 뒤 키를 다시 바꾼다. 옛 키가 만료되어 받아들이기가 증권사에 닿지 못하면, 먼저 명령줄에서 `python -m roboframework.secrets set KIS_PAPER_APP_KEY`(와 `KIS_PAPER_APP_SECRET`)로 키를 바꾼 뒤 받아들인다.",
   account_in_use:
     "이 계좌 폴더는 이미 계좌를 받아들여서 계좌번호를 바꾸거나 모의 앱 키를 지울 수 없다. 다른 계좌는 새 계좌 폴더에서 받아들인다.",
   store_broken: "키 보관소 파일을 읽지 못했다. 바꾸지 않았다.",

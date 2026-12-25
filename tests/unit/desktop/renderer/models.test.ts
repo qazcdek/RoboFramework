@@ -7,6 +7,10 @@ import type { AttemptDetail, AttemptItem, HoldoutInfo } from "../../../../src/de
 import {
   chosenWhy,
   currentView,
+  EARLY_DATA_UNREADABLE,
+  EARLY_DATA_WARNING,
+  earlyDataLines,
+  SURVIVORS_WARNING,
   foldRows,
   formatRate,
   holdoutDetail,
@@ -476,5 +480,64 @@ describe("modelFailure와 formatRate", () => {
     expect(modelFailure("models_timeout")).toContain("60초");
     expect(formatRate("abc")).toBe("—");
     expect(formatRate(0)).toBe("0.0%");
+  });
+});
+
+describe("옛 자료 경고(early_data)", () => {
+  const base: AttemptItem = { number: 7, status: "succeeded", kind: "experiment" };
+  const mark = { start: "2016-01-04", backfill_first_day: "2016-01-04", survivors_only: true, accepted_survivors_only: true, delisted_count: 0 };
+
+  it("키가 없거나 null이면 아무것도 보이지 않는다(옛 엔진)", () => {
+    expect(earlyDataLines(base)).toEqual([]);
+    expect(earlyDataLines({ ...base, early_data: null })).toEqual([]);
+    expect(earlyDataLines(null)).toEqual([]);
+  });
+
+  it("표시가 있으면 시작일을 넣은 경고, 살아남은 종목뿐이면 한 줄 더", () => {
+    expect(EARLY_DATA_WARNING).toContain("다른 시도와 성적을 견줄 수 없고 매매에 쓰지 않는다");
+    expect(earlyDataLines({ ...base, early_data: mark })).toEqual([
+      "2020년 앞의 자료를 썼다(2016-01-04부터). 다른 시도와 성적을 견줄 수 없고 매매에 쓰지 않는다.",
+      SURVIVORS_WARNING,
+    ]);
+    expect(SURVIVORS_WARNING).toBe("상장폐지된 종목이 빠져 있어 성적이 실제보다 좋게 보일 수 있다.");
+    const full = earlyDataLines({ ...base, early_data: { ...mark, start: "2018-01-02", survivors_only: false, accepted_survivors_only: false, delisted_count: 41 } });
+    expect(full).toEqual(["2020년 앞의 자료를 썼다(2018-01-02부터). 다른 시도와 성적을 견줄 수 없고 매매에 쓰지 않는다."]);
+  });
+
+  it("모양이 틀리면 숨기지 않고 읽지 못했다고 보인다", () => {
+    const wrong: unknown[] = [
+      true,
+      "2016-01-04",
+      [],
+      {},
+      { ...mark, start: "2016/01/04" },
+      { ...mark, start: null },
+      { ...mark, backfill_first_day: 20160104 },
+      { ...mark, survivors_only: "true" },
+      { ...mark, accepted_survivors_only: null },
+      { ...mark, delisted_count: -1 },
+      { ...mark, delisted_count: 1.5 },
+      { ...mark, delisted_count: "0" },
+    ];
+    for (const early of wrong) {
+      expect(earlyDataLines({ ...base, early_data: early } as unknown as AttemptItem)).toEqual([EARLY_DATA_UNREADABLE]);
+    }
+  });
+
+  it("깨진 기록에는 보이지 않는다", () => {
+    expect(earlyDataLines({ number: 8, status: "broken", early_data: mark })).toEqual([]);
+  });
+
+  it("지금 쓰는 모델의 예측·운용 줄에도 보인다", () => {
+    const view = currentView({
+      targets_day: "2026-12-28",
+      prediction: { number: 7, chosen_by: "user", attempt: { ...base, early_data: mark } },
+      allocation: { trial: 2, attempt: { number: 2, status: "succeeded", kind: "allocation", early_data: { ...mark, survivors_only: false } } },
+    });
+    expect(view.predictionEarly).toHaveLength(2);
+    expect(view.allocationEarly).toEqual(["2020년 앞의 자료를 썼다(2016-01-04부터). 다른 시도와 성적을 견줄 수 없고 매매에 쓰지 않는다."]);
+    const plain = currentView({ targets_day: "2026-12-28", prediction: { number: 7, attempt: base }, allocation: null });
+    expect(plain.predictionEarly).toEqual([]);
+    expect(plain.allocationEarly).toEqual([]);
   });
 });

@@ -390,6 +390,18 @@ export interface AttemptItem {
   error?: string | null;
   validation?: Record<string, unknown> | null;
   holdout_seen?: boolean | null;
+  // 2020년 앞의 자료를 쓴 표시(I65). 옛 엔진은 주지 않는다. 모양은 화면이 검사한다(earlyDataLines).
+  early_data?: EarlyData | null;
+}
+
+// 시도 항목의 early_data. 날짜는 ISO 날짜 글자, delisted_count는 0 이상의 정수.
+// @doc: knowledge/semantic/design/Desktop.md#48-모델-관리
+export interface EarlyData {
+  start: string;
+  backfill_first_day: string;
+  survivors_only: boolean;
+  accepted_survivors_only: boolean;
+  delisted_count: number;
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#48-모델-관리

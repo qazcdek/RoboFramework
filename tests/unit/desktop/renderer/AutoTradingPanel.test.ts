@@ -116,6 +116,57 @@ describe("AutoTradingPanel", () => {
     expect(other.get("[data-test=auto-result]").text()).toBe("다시 읽어 보니 바뀌지 않았다.");
   });
 
+  it("늦은 읽기를 기다리는 동안 새 요청이나 새 읽기가 있으면 늦은 답이 결과 글을 덮지 않는다", async () => {
+    const off = { ...ON, enabled: false };
+    // 세 번째 읽기(늦은 읽기)의 답을 손으로 늦춘다.
+    function gated() {
+      let release: (value: AutoTradingResult) => void = () => undefined;
+      const gate = new Promise<AutoTradingResult>((resolve) => {
+        release = resolve;
+      });
+      let i = 0;
+      const source = {
+        loadAutoTrading: vi.fn(async () => {
+          i += 1;
+          return i === 3 ? gate : { state: ON, failure: null };
+        }),
+        setAutoTrading: vi.fn(async (): Promise<AutoTradingChange> => ({ outcome: "unknown", state: null, code: "timeout", message: "x" })),
+      };
+      return { source, release: (value: AutoTradingResult) => release(value) };
+    }
+
+    // 새 요청: 늦은 읽기가 나간 뒤 끄기를 다시 눌러 확인 글을 연다.
+    const first = gated();
+    const wrapper = await panel(first.source as unknown as ReturnType<typeof fake>);
+    await wrapper.get("[data-test=auto-off]").trigger("click");
+    await wrapper.get("[data-test=auto-confirm-button]").trigger("click");
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(first.source.loadAutoTrading).toHaveBeenCalledTimes(3);
+    await wrapper.get("[data-test=auto-off]").trigger("click");
+    expect(wrapper.find("[data-test=auto-result]").exists()).toBe(false);
+    first.release({ state: off, failure: null });
+    await flushPromises();
+    expect(wrapper.find("[data-test=auto-result]").exists()).toBe(false);
+    expect(wrapper.find("[data-test=auto-confirm]").exists()).toBe(true);
+
+    // 새 읽기: 늦은 읽기가 나간 뒤 다시 읽기 단추가 더 새 상태를 읽었다.
+    const second = gated();
+    const other = await panel(second.source as unknown as ReturnType<typeof fake>);
+    await other.get("[data-test=auto-off]").trigger("click");
+    await other.get("[data-test=auto-confirm-button]").trigger("click");
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(second.source.loadAutoTrading).toHaveBeenCalledTimes(3);
+    await other.get("[data-test=auto-reload]").trigger("click");
+    await flushPromises();
+    expect(other.get("[data-test=auto-result]").text()).toBe("엔진이 늦게 바꿀 수 있어 잠시 뒤 다시 읽는다.");
+    second.release({ state: off, failure: null });
+    await flushPromises();
+    expect(other.get("[data-test=auto-headline]").text()).toBe("자동 투자: 켜짐");
+    expect(other.get("[data-test=auto-result]").text()).toBe("엔진이 늦게 바꿀 수 있어 잠시 뒤 다시 읽는다.");
+  });
+
   it("나중에 읽은 상태가 결과 글과 다르면 결과 글을 지운다", async () => {
     const off = { ...ON, enabled: false };
     const source = fake(

@@ -53,6 +53,8 @@ const PREDICTION: AttemptItem[] = [
     error: null,
     validation: experimentValidation(0.41, 0.061, 0.094, 0.07),
     holdout_seen: true,
+    // 2020년 앞의 자료(살아남은 종목뿐)를 알고 쓴 시도(Desktop.md 5.7의 옛 자료 경고).
+    early_data: { start: "2016-01-04", backfill_first_day: "2016-01-04", survivors_only: true, accepted_survivors_only: true, delisted_count: 0 },
   },
   {
     number: 32,

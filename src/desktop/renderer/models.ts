@@ -585,12 +585,64 @@ export function referenceLines(references: unknown): string[] {
 export type AllocationState = "used" | "unused" | "unknown" | "configured_only";
 
 // @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
+export const EARLY_DATA_WARNING = "2020년 앞의 자료를 썼다(<start>부터). 다른 시도와 성적을 견줄 수 없고 매매에 쓰지 않는다.";
+
+// @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
+export const SURVIVORS_WARNING = "상장폐지된 종목이 빠져 있어 성적이 실제보다 좋게 보일 수 있다.";
+
+// @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
+export const EARLY_DATA_UNREADABLE =
+  "2020년 앞의 자료를 썼다는 표시가 있지만 모양이 틀려 읽지 못했다. 다른 시도와 성적을 견줄 수 있는지 모르니 매매에 쓰는 모델로 고르지 않는다.";
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function isIsoDay(value: unknown): value is string {
+  return typeof value === "string" && ISO_DAY.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
+export function earlyDataLines(item: AttemptItem | null | undefined): string[] {
+  // 키가 없거나 null이면 표시가 없다(옛 엔진도 이렇다). 깨진 기록은 항목을 읽지 못했으므로 보이지 않는다.
+  if (item === null || item === undefined || item.status === "broken") {
+    return [];
+  }
+  const early: unknown = (item as { early_data?: unknown }).early_data;
+  if (early === null || early === undefined) {
+    return [];
+  }
+  if (typeof early !== "object" || Array.isArray(early)) {
+    return [EARLY_DATA_UNREADABLE];
+  }
+  const mark = early as Record<string, unknown>;
+  const count = mark.delisted_count;
+  const readable =
+    isIsoDay(mark.start) &&
+    isIsoDay(mark.backfill_first_day) &&
+    typeof mark.survivors_only === "boolean" &&
+    typeof mark.accepted_survivors_only === "boolean" &&
+    typeof count === "number" &&
+    Number.isInteger(count) &&
+    count >= 0;
+  if (!readable) {
+    return [EARLY_DATA_UNREADABLE];
+  }
+  const lines = [EARLY_DATA_WARNING.replace("<start>", mark.start as string)];
+  if (mark.survivors_only === true) {
+    lines.push(SURVIVORS_WARNING);
+  }
+  return lines;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#57-모델-관리-화면
 export interface CurrentView {
   prediction: string;
   predictionWhy: string | null;
   allocation: string;
   allocationWhy: string | null;
   allocationState: AllocationState;
+  // 지금 쓰는 예측·운용 시도의 옛 자료 경고(earlyDataLines). 없으면 빈 목록.
+  predictionEarly: string[];
+  allocationEarly: string[];
   // 설정한 운용 시도 번호를 모르면(엔진에 ROBOFRAMEWORK_ALLOCATION_TRIAL이 없음) 그 말.
   configuredNote: string | null;
   day: string | null;
@@ -673,6 +725,8 @@ export function currentView(current: CurrentModels): CurrentView {
     allocation: allocationText,
     allocationWhy: allocationState === "used" ? "매매 서비스 설정의 운용 시도" : null,
     allocationState,
+    predictionEarly: earlyDataLines(prediction?.attempt),
+    allocationEarly: earlyDataLines(allocation?.attempt),
     configuredNote,
     day: current.targets_day ? `${current.targets_day} 목표 파일(종가 ${current.close_day ?? "?"})` : null,
     mismatch,
