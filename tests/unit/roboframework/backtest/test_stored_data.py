@@ -15,6 +15,7 @@ import pytest
 
 from roboframework.allocation import ZeroCostModel
 from roboframework.backtest import (
+    MissingAdjustedError,
     MissingMarketDataError,
     PastMarketData,
     StoredDailyMarketData,
@@ -231,6 +232,8 @@ class TestRates:
         with pytest.raises(MissingMarketDataError) as caught:
             StoredDailyMarketData(tmp_path, end=END)
         assert caught.value.days == missing
+        # 금리가 빠진 것은 수정주가가 빠진 것과 다른 예외다.
+        assert not isinstance(caught.value, MissingAdjustedError)
 
 
 class TestInstruments:
@@ -275,6 +278,7 @@ class TestMissingData:
         with pytest.raises(MissingMarketDataError, match="2021-04-13") as caught:
             StoredDailyMarketData(tmp_path, end=END)
         assert caught.value.days == (DAYS[2],)
+        assert not isinstance(caught.value, MissingAdjustedError)
 
     def test_index_day_without_raw_prices(self, tmp_path: Path) -> None:
         # 2021-04-14의 원주가를 받지 못했다. 04-16은 아직 올라오지 않았을 뿐이다.
@@ -295,9 +299,10 @@ class TestMissingData:
         rows = [*FLAT[:3], (1000, None, 5000)]
         _store(tmp_path, {OTHER: rows, KAKAO: rows})
 
-        with pytest.raises(MissingMarketDataError) as caught:
+        with pytest.raises(MissingAdjustedError) as caught:
             StoredDailyMarketData(tmp_path, end=END)
         assert caught.value.days == (END,)
+        assert isinstance(caught.value, MissingMarketDataError)
 
     def test_split_on_a_day_without_adjusted_price_is_found_later(self, tmp_path: Path) -> None:
         rows = [(5000, 1000, 100), (1000, None, 500), (1000, 1000, 500), (1000, 1000, 500)]

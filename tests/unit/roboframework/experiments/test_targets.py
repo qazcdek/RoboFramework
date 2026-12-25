@@ -16,7 +16,14 @@ from pathlib import Path
 import pytest
 
 from roboframework.backtest import DailyMarketData, DailyQuote, ResearchSettings
-from roboframework.experiments import Combination, ExperimentJournal, Proposal
+from roboframework.experiments import (
+    AllocationSetting,
+    Combination,
+    ExperimentJournal,
+    PortfolioChoice,
+    Proposal,
+    targets,
+)
 from roboframework.experiments.cli import _stored_quotes, main
 from roboframework.experiments.targets import (
     RefusalReason,
@@ -31,7 +38,12 @@ from roboframework.experiments.targets import (
 from roboframework.experiments.trading_days import MarketHolidays
 from roboframework.features import PartChoice
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
-from roboframework.storage import AdjustedDailyBarStore, RawDailyBarStore
+from roboframework.models import experiment_to_json
+from roboframework.storage import (
+    AdjustedDailyBarStore,
+    IndexCloseStore,
+    RawDailyBarStore,
+)
 
 LAST = date(2024, 1, 2) + timedelta(days=279)
 DAY = date(2024, 9, 2)
@@ -354,9 +366,13 @@ class _Coverage(DailyMarketData):
 
 
 def _copy_without_adjusted(
-    source: Path, target: Path, symbols: range, untraded: range = range(0)
+    source: Path,
+    target: Path,
+    symbols: range,
+    untraded: range = range(0),
+    days: tuple[date, ...] = (LAST,),
 ) -> Path:
-    """시험 시세를 베끼고, 마지막 날에 symbols의 수정주가를 지우고 untraded를 거래정지로 바꾼다."""
+    """시험 시세를 베끼고, days(기본은 마지막 날)에 symbols의 수정주가를 지우고 마지막 날 untraded를 거래정지로 바꾼다."""
     shutil.copytree(source, target)
     items = [
         Instrument(
@@ -383,7 +399,7 @@ def _copy_without_adjusted(
     adjusted.replace(
         Market.KR,
         {
-            item: [day for day in stored[item] if day.day != LAST]
+            item: [day for day in stored[item] if day.day not in days]
             for index, item in enumerate(items)
             if index in symbols or index in untraded
         },
@@ -425,10 +441,81 @@ class TestStaleAdjusted:
             stale.value
         )
 
-    def test_without_the_mark_nothing_is_missing(self) -> None:
+    def test_without_the_mark_the_check_does_not_turn_off(self) -> None:
         data = _Coverage(3, 0, 5)
         del data.missing_adjusted
-        check_adjusted_coverage(data, data.day)
+        with pytest.raises(TargetsRefused) as unknown:
+            check_adjusted_coverage(data, data.day)
+        assert unknown.value.reason is RefusalReason.FAILED
+        assert "does not tell which adjusted prices are missing" in str(unknown.value)
+
+    def test_a_stale_rate_is_not_blamed_on_adjusted_prices(
+        self, tmp_path: Path, data_dir: Path, settings: ResearchSettings, experiment: Callable
+    ) -> None:
+        folder = _copy_without_adjusted(data_dir, tmp_path / "data", range(0))
+        # CD 금리가 마지막 날보다 40일 앞에서 멈췄다(30일 규칙에 걸린다).
+        rates = IndexCloseStore(folder)
+        kept = rates.read(Market.KR, "CD91", date(2024, 1, 2), LAST - timedelta(days=40))
+        rates._path(Market.KR, "CD91").unlink()
+        rates.update(Market.KR, "CD91", kept)
+        refused = self._refusal(tmp_path, folder, settings, experiment)
+        assert refused.reason is RefusalReason.FAILED
+        assert "CD91" in str(refused) and "adjusted" not in str(refused)
+
+    def test_earlier_empty_days_are_named(
+        self, tmp_path: Path, data_dir: Path, settings: ResearchSettings, experiment: Callable
+    ) -> None:
+        before = LAST - timedelta(days=1)
+        folder = _copy_without_adjusted(data_dir, tmp_path / "data", range(10), days=(before, LAST))
+        refused = self._refusal(tmp_path, folder, settings, experiment)
+        assert refused.reason is RefusalReason.STALE_ADJUSTED
+        assert f"for 0 traded stocks; no adjusted price is stored on the earlier days {before}" in str(refused)
+        # 결정하는 날은 차 있고 앞날만 통째로 비었으면 기다려도 풀리지 않으므로 실패다.
+        older = _copy_without_adjusted(data_dir, tmp_path / "older", range(10), days=(before,))
+        assert self._refusal(tmp_path / "o", older, settings, experiment).reason is RefusalReason.FAILED
+
+    @pytest.mark.parametrize(("symbols", "message"), [(range(1), "for 9 of the 10"), (range(10), "for 0 traded")])
+    def test_the_policy_path_refuses_too(
+        self,
+        tmp_path: Path,
+        data_dir: Path,
+        settings: ResearchSettings,
+        experiment: Callable,
+        monkeypatch: pytest.MonkeyPatch,
+        symbols: range,
+        message: str,
+    ) -> None:
+        folder = _copy_without_adjusted(data_dir, tmp_path / "data", symbols)
+
+        def never(**options: object) -> object:
+            raise AssertionError("allocation_parts must not run on a refused day")
+
+        monkeypatch.setattr(targets, "load_policy", lambda files, chosen: object())
+        monkeypatch.setattr(targets, "allocation_parts", never)
+        setting = AllocationSetting(
+            rule="grpo", portfolios={"market_wide": PortfolioChoice(strategy="market_wide")}, values={}
+        )
+        found = targets._allocate_in_process(
+            functools.partial(_stored_quotes, folder), LAST + timedelta(days=1), LAST,
+            experiment_to_json(experiment()), settings.to_json(), json.dumps(setting.to_document()), {},
+            experiment_id="e", roll_start=date(2024, 6, 1), retrain_days=20, trial_count=1, models_dir=None,
+        )  # fmt: skip
+        assert isinstance(found, TargetsRefused) and found.reason is RefusalReason.STALE_ADJUSTED
+        assert message in str(found)
+
+    def _refusal(
+        self, tmp_path: Path, folder: Path, settings: ResearchSettings, experiment: Callable
+    ) -> TargetsRefused:
+        journal = ExperimentJournal(tmp_path / "journal")
+        _add(journal, settings, experiment(), 0.3)
+        with pytest.raises(TargetsRefused) as refused:
+            make_daily_targets(
+                journal=journal, settings=settings, book=TargetsBook(tmp_path / "targets"),
+                day=LAST + timedelta(days=1), load_data=functools.partial(_stored_quotes, folder),
+                index_days=lambda found: _days(LAST - timedelta(days=5), LAST), calendar=_EveryDay(),
+            )  # fmt: skip
+        assert not (tmp_path / "targets").exists()
+        return refused.value
 
     @pytest.mark.parametrize(
         ("symbols", "message"),

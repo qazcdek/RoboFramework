@@ -17,7 +17,7 @@ from pathlib import Path
 from roboframework.backtest import (
     DailyMarketData,
     LiveTargets,
-    MissingMarketDataError,
+    MissingAdjustedError,
     PredictionTable,
     ResearchSettings,
     make_live_targets,
@@ -252,9 +252,14 @@ def check_adjusted_coverage(data: DailyMarketData, close_day: date) -> None:
 
     @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
     """
+    # 수정주가가 없는 날은 거래가 없던 날로 보이므로 시세 묶음의 표시로 센다. 표시가 없으면 모른다.
+    missing = getattr(data, "missing_adjusted", None)
+    if missing is None:
+        raise TargetsRefused(
+            RefusalReason.FAILED,
+            f"the market data ({type(data).__name__}) does not tell which adjusted prices are missing",
+        )
     present = sum(1 for quote in data.quotes(close_day).values() if quote.bar is not None)
-    # 수정주가가 없는 날은 거래가 없던 날로 보이므로 시세 묶음의 표시로 센다.
-    missing = getattr(data, "missing_adjusted", None) or {}
     absent = sum(1 for days in missing.values() if close_day in days)
     expected = present + absent
     if present < ADJUSTED_COVERAGE * expected:
@@ -269,12 +274,16 @@ def _open_quotes(load_data: LoadQuotes, close_day: date) -> DailyMarketData:
     """결정하는 날까지의 시세. 그날의 수정주가가 통째로 없으면 TargetsRefused."""
     try:
         return load_data(close_day)
-    except MissingMarketDataError as missing:
+    except MissingAdjustedError as missing:
+        # 지수 종가나 금리가 빠진 것(MissingMarketDataError)은 잡지 않고 실패로 둔다.
         if close_day not in missing.days:
             raise
+        earlier = [day.isoformat() for day in missing.days if day != close_day]
+        shown = ", ".join(earlier[-5:]) + (f" and {len(earlier) - 5} more" if len(earlier) > 5 else "")
+        also = f"; no adjusted price is stored on the earlier days {shown} either" if earlier else ""
         raise TargetsRefused(
             RefusalReason.STALE_ADJUSTED,
-            f"the adjusted prices of {close_day} are stored for 0 traded stocks; "
+            f"the adjusted prices of {close_day} are stored for 0 traded stocks{also}; "
             "collect adjusted prices",
         ) from None
 

@@ -60,6 +60,13 @@ class MissingMarketDataError(Exception):
         super().__init__(f"{message}: {listed}{more}" if listed else message)
 
 
+class MissingAdjustedError(MissingMarketDataError):
+    """거래된 종목이 있는데 어느 종목에도 수정주가가 없는 날이 있다. 지수 종가나 금리가 빠진 것과 가른다.
+
+    @doc: knowledge/semantic/design/Backtest.md#44-storeddailymarketdata
+    """
+
+
 class EarlyDataError(Exception):
     """2020년 앞의 날을 켰는데 채우기 표시가 없거나, 살아남은 종목뿐인데 알고 쓰겠다고 정하지 않았다.
 
@@ -316,7 +323,7 @@ class StoredDailyMarketData(DailyMarketData):
                     missing[instrument] = skipped
         absent = {day for days in missing.values() for day in days} - covered
         if absent:
-            raise MissingMarketDataError("no adjusted price is stored on", absent)
+            raise MissingAdjustedError("no adjusted price is stored on", absent)
         return MappingProxyType(missing)
 
     def _fill(

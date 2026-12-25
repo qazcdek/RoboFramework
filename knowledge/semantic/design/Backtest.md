@@ -256,7 +256,7 @@ src/roboframework/backtest/
 | 기간에 원주가가 하루도 없음 | `MissingMarketDataError` |
 | 원주가는 있는데 지수 종가가 없는 날 | `MissingMarketDataError`. 초과수익을 잴 수 없고, 그날을 빼면 매매일이 사라지기 때문이다. |
 | 저장된 원주가의 첫날과 마지막 날 사이에 지수 종가만 있는 날 | `MissingMarketDataError`. 원주가를 받지 못한 거래일이다. 마지막 날 뒤는 원주가가 다음 영업일에 올라오므로 빠진 것으로 보지 않고, 거래일에 넣지도 않는다. |
-| 거래된 종목이 있는데 어느 종목에도 수정주가가 없는 날 | `MissingMarketDataError`. 그날 수정주가를 통째로 받지 않은 것이다. |
+| 거래된 종목이 있는데 어느 종목에도 수정주가가 없는 날 | [MissingAdjustedError](../../../src/roboframework/backtest/stored_data.py#MissingAdjustedError)(`MissingMarketDataError`의 하위 예외). 그날 수정주가를 통째로 받지 않은 것이다. 이 경우만 하위 예외로 내어, 부르는 쪽이 지수 종가나 금리가 빠진 것과 가려 잡을 수 있게 한다([실험 설계 5.6](Experiments.md#56-그날의-목표-비중)의 `stale_adjusted`). |
 | 일부 종목만 수정주가가 없는 날 | 그 종목의 그날을 `bar=None`으로 주고 `missing_adjusted: Mapping[Instrument, tuple[date, ...]]`로 드러낸다. |
 | 저장된 금리가 하나도 없음 | `MissingMarketDataError`. 메시지가 일봉 수집기의 `DailyBarCollector.collect_interest_rates()`(또는 `collect()`)를 실행하라고 알려 준다. |
 | 그날까지 나온 금리가 없거나 30일(달력)보다 오래된 거래일 | `MissingMarketDataError`. 하루 이틀 빠진 것은 앞의 값을 쓰지만, 금리 수집이 멈춘 것을 모르고 옛 금리로 계속 도는 것은 막는다. 30일은 긴 연휴보다 넉넉히 길게 정한 값이다. |

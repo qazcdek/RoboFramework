@@ -152,6 +152,7 @@ from .splits import (
 from .stored_data import (
     EarlyData,
     EarlyDataError,
+    MissingAdjustedError,
     MissingMarketDataError,
     StoredDailyMarketData,
     check_early_days,
@@ -231,6 +232,7 @@ __all__ = [
     "KellyReference",
     "LockedDataError",
     "MissingIndexError",
+    "MissingAdjustedError",
     "MissingMarketDataError",
     "ModelStrategy",
     "PairAgreement",
