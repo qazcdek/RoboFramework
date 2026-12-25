@@ -17,6 +17,7 @@ from pathlib import Path
 from roboframework.backtest import (
     DailyMarketData,
     LiveTargets,
+    MissingMarketDataError,
     PredictionTable,
     ResearchSettings,
     make_live_targets,
@@ -53,6 +54,8 @@ _FORMAT = "roboframework.daily-targets"
 _FORMAT_VERSION = 1
 # 운용 정책의 목표에서 버리는 자리. make_live_targets와 같다.
 _STEP = Decimal("1E-12")
+# @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
+ADJUSTED_COVERAGE = Decimal("0.99")
 
 
 class RefusalReason(enum.StrEnum):
@@ -63,6 +66,7 @@ class RefusalReason(enum.StrEnum):
 
     STALE_CALENDAR = "stale_calendar"
     STALE_QUOTES = "stale_quotes"
+    STALE_ADJUSTED = "stale_adjusted"
     UNKNOWN_CALENDAR = "unknown_calendar"
     NO_ATTEMPT = "no_attempt"
     CANNOT_RERUN = "cannot_rerun"
@@ -73,7 +77,11 @@ class RefusalReason(enum.StrEnum):
     @property
     def is_stale(self) -> bool:
         """시세가 갱신되지 않아 낸 것이면 참."""
-        return self in (RefusalReason.STALE_CALENDAR, RefusalReason.STALE_QUOTES)
+        return self in (
+            RefusalReason.STALE_CALENDAR,
+            RefusalReason.STALE_QUOTES,
+            RefusalReason.STALE_ADJUSTED,
+        )
 
 
 class TargetsRefused(Exception):
@@ -237,6 +245,38 @@ def find_close_day(
             f"the prices of {found} are not stored yet (last stored day: {last})",
         )
     return found
+
+
+def check_adjusted_coverage(data: DailyMarketData, close_day: date) -> None:
+    """결정하는 날에 거래된 종목 가운데 수정주가가 있는 것이 99%보다 적으면 TargetsRefused.
+
+    @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
+    """
+    present = sum(1 for quote in data.quotes(close_day).values() if quote.bar is not None)
+    # 수정주가가 없는 날은 거래가 없던 날로 보이므로 시세 묶음의 표시로 센다.
+    missing = getattr(data, "missing_adjusted", None) or {}
+    absent = sum(1 for days in missing.values() if close_day in days)
+    expected = present + absent
+    if present < ADJUSTED_COVERAGE * expected:
+        raise TargetsRefused(
+            RefusalReason.STALE_ADJUSTED,
+            f"the adjusted prices of {close_day} are stored for {present} of the {expected} "
+            f"traded stocks, fewer than {ADJUSTED_COVERAGE:%}; collect adjusted prices",
+        )
+
+
+def _open_quotes(load_data: LoadQuotes, close_day: date) -> DailyMarketData:
+    """결정하는 날까지의 시세. 그날의 수정주가가 통째로 없으면 TargetsRefused."""
+    try:
+        return load_data(close_day)
+    except MissingMarketDataError as missing:
+        if close_day not in missing.days:
+            raise
+        raise TargetsRefused(
+            RefusalReason.STALE_ADJUSTED,
+            f"the adjusted prices of {close_day} are stored for 0 traded stocks; "
+            "collect adjusted prices",
+        ) from None
 
 
 def _previous_trading_day(day: date, calendar: TradingCalendar | None) -> date:
@@ -426,9 +466,10 @@ def _make_in_process(
     load_data: LoadQuotes, day: date, close_day: date, experiment: str, settings: str
 ) -> dict[str, object] | TargetsRefused:
     """시세를 열어 그날 원주가가 있는지 보고 목표를 낸다. 읽기 전용 매핑은 넘길 수 없어 글로 바꾼다."""
-    data = load_data(close_day)
     try:
+        data = _open_quotes(load_data, close_day)
         find_close_day(day, [close_day], data.trading_days(), close_day)
+        check_adjusted_coverage(data, close_day)
     except TargetsRefused as refused:
         return refused
     return _live_parts(
@@ -462,9 +503,10 @@ def _allocate_in_process(
         rule = load_policy(files, chosen)
     except PolicyUnusable as unusable:
         return TargetsRefused(RefusalReason.NO_POLICY, str(unusable))
-    data = load_data(close_day)
     try:
+        data = _open_quotes(load_data, close_day)
         find_close_day(day, [close_day], data.trading_days(), close_day)
+        check_adjusted_coverage(data, close_day)
         found = allocation_parts(
             data=data,
             close_day=close_day,

@@ -7,14 +7,15 @@ import dataclasses
 import functools
 import json
 import os
+import shutil
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from roboframework.backtest import ResearchSettings
+from roboframework.backtest import DailyMarketData, DailyQuote, ResearchSettings
 from roboframework.experiments import Combination, ExperimentJournal, Proposal
 from roboframework.experiments.cli import _stored_quotes, main
 from roboframework.experiments.targets import (
@@ -22,12 +23,15 @@ from roboframework.experiments.targets import (
     TargetsBook,
     TargetsRefused,
     _run_process,
+    check_adjusted_coverage,
     choose_attempt,
     find_close_day,
     make_daily_targets,
 )
 from roboframework.experiments.trading_days import MarketHolidays
 from roboframework.features import PartChoice
+from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
+from roboframework.storage import AdjustedDailyBarStore, RawDailyBarStore
 
 LAST = date(2024, 1, 2) + timedelta(days=279)
 DAY = date(2024, 9, 2)
@@ -303,3 +307,192 @@ class TestTargetsCommand:
         monkeypatch.setenv("ROBOFRAMEWORK_MARKET_HOLIDAYS", str(holidays))
         assert main(["targets", *bare, "--date", "2024-09-05"]) == 0
         capsys.readouterr()
+
+
+class _Coverage(DailyMarketData):
+    """하루의 거래된 종목, 수정주가가 없는 종목, 거래가 없던 종목만 주는 시세.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+
+    def __init__(self, present: int, absent: int, untraded: int = 0) -> None:
+        self.day = date(2024, 9, 2)
+        stocks = [
+            Instrument(
+                market=Market.KR, symbol=f"{number:06d}", asset_class=AssetClass.STOCK
+            )
+            for number in range(present + absent + untraded)
+        ]
+        start = datetime.combine(self.day, time(0), tzinfo=Market.KR.timezone)
+        price = Decimal(1000)
+        self._quotes = {
+            item: DailyQuote(
+                bar=Bar(
+                    instrument=item, interval=BarInterval.DAY, start=start,
+                    open=price, high=price, low=price, close=price, volume=Decimal(10),
+                )
+            )
+            for item in stocks[:present]
+        }  # fmt: skip
+        # 수정주가가 없는 종목과 거래정지 종목은 모두 거래가 없던 날로 보인다.
+        self._quotes |= {item: DailyQuote(bar=None) for item in stocks[present:]}
+        self.missing_adjusted = {
+            item: (self.day,) for item in stocks[present : present + absent]
+        }
+
+    def trading_days(self) -> list[date]:
+        return [self.day]
+
+    def quotes(self, day: date) -> dict[Instrument, DailyQuote]:
+        return self._quotes
+
+    def index_close(self, day: date) -> Decimal:
+        return Decimal(100)
+
+    def risk_free_rate(self, day: date) -> Decimal:
+        return Decimal("3.5")
+
+
+def _copy_without_adjusted(
+    source: Path, target: Path, symbols: range, untraded: range = range(0)
+) -> Path:
+    """시험 시세를 베끼고, 마지막 날에 symbols의 수정주가를 지우고 untraded를 거래정지로 바꾼다."""
+    shutil.copytree(source, target)
+    items = [
+        Instrument(
+            market=Market.KR, symbol=f"{number:06d}", asset_class=AssetClass.STOCK
+        )
+        for number in range(10)
+    ]
+    raw = RawDailyBarStore(target)
+    bars = raw.read_bars(Market.KR, LAST, LAST)
+    if untraded:
+        raw.replace_day(
+            Market.KR,
+            LAST,
+            [
+                bars[item][0]
+                for index, item in enumerate(items)
+                if index not in untraded
+            ],
+            [item for index, item in enumerate(items) if index in untraded],
+            listed_shares=dict.fromkeys(items, 1000),
+        )
+    adjusted = AdjustedDailyBarStore(target)
+    stored = adjusted.read_days(Market.KR, LAST - timedelta(days=400), LAST)
+    adjusted.replace(
+        Market.KR,
+        {
+            item: [day for day in stored[item] if day.day != LAST]
+            for index, item in enumerate(items)
+            if index in symbols or index in untraded
+        },
+    )
+    return target
+
+
+class TestStaleAdjusted:
+    """결정하는 날의 수정주가가 모자라면 stale_adjusted로 거부한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
+    """
+
+    @pytest.mark.parametrize(
+        ("present", "absent", "untraded", "refused"),
+        [
+            (990, 10, 0, False),  # 기준 그대로
+            (991, 9, 0, False),  # 기준 바로 위
+            (989, 11, 0, True),  # 기준 바로 아래
+            (900, 100, 0, True),  # 끝 번호 쪽 한 묶음(100개)이 빠짐
+            (0, 10, 0, True),
+            (9, 1, 0, True),  # 100개보다 적으면 하나도 빠지면 안 된다
+            (10, 0, 90, False),  # 거래정지 종목이 많은 날
+            (10, 0, 0, False),
+        ],
+    )
+    def test_the_threshold(
+        self, present: int, absent: int, untraded: int, refused: bool
+    ) -> None:
+        data = _Coverage(present, absent, untraded)
+        if not refused:
+            check_adjusted_coverage(data, data.day)
+            return
+        with pytest.raises(TargetsRefused) as stale:
+            check_adjusted_coverage(data, data.day)
+        assert stale.value.reason is RefusalReason.STALE_ADJUSTED
+        assert stale.value.reason.is_stale
+        assert f"for {present} of the {present + absent} traded stocks" in str(
+            stale.value
+        )
+
+    def test_without_the_mark_nothing_is_missing(self) -> None:
+        data = _Coverage(3, 0, 5)
+        del data.missing_adjusted
+        check_adjusted_coverage(data, data.day)
+
+    @pytest.mark.parametrize(
+        ("symbols", "message"),
+        [(range(1), "for 9 of the 10"), (range(10), "for 0 traded")],
+    )
+    def test_stored_prices_with_missing_adjusted_prices(
+        self,
+        tmp_path: Path,
+        data_dir: Path,
+        settings: ResearchSettings,
+        experiment: Callable,
+        symbols: range,
+        message: str,
+    ) -> None:
+        folder = _copy_without_adjusted(data_dir, tmp_path / "data", symbols)
+        journal = ExperimentJournal(tmp_path / "journal")
+        _add(journal, settings, experiment(), 0.3)
+        book = TargetsBook(tmp_path / "targets")
+        day = LAST + timedelta(days=1)
+        with pytest.raises(TargetsRefused) as stale:
+            make_daily_targets(
+                journal=journal,
+                settings=settings,
+                book=book,
+                day=day,
+                load_data=functools.partial(_stored_quotes, folder),
+                index_days=lambda found: _days(LAST - timedelta(days=5), LAST),
+                calendar=_EveryDay(),
+            )
+        assert stale.value.reason is RefusalReason.STALE_ADJUSTED
+        assert message in str(stale.value)
+        assert not book.path(day).exists()
+
+    def test_halted_stocks_are_not_missing(
+        self,
+        tmp_path: Path,
+        data_dir: Path,
+        settings: ResearchSettings,
+        experiment: Callable,
+        capsys: pytest.CaptureFixture,
+    ) -> None:
+        settings_file = tmp_path / "settings.json"
+        settings_file.write_text(settings.to_json(), encoding="utf-8")
+        holidays = tmp_path / "holidays.json"
+        holidays.write_text('{"2024": []}', encoding="utf-8")
+        halted = _copy_without_adjusted(
+            data_dir, tmp_path / "halted", range(0), range(4)
+        )
+        partial = _copy_without_adjusted(data_dir, tmp_path / "partial", range(1))
+        journal_dir = tmp_path / "journal"
+        _add(ExperimentJournal(journal_dir), settings, experiment(), 0.3)
+        # 시험 시세의 마지막 날 다음 날은 평일이어야 평일 달력의 직전 거래일이 마지막 날이다.
+        day = LAST + timedelta(days=1)
+        assert day.weekday() < 5 and LAST.weekday() < 5
+
+        def run(folder: Path, targets: str) -> tuple[int, dict]:
+            code = main([
+                "targets", "--journal-dir", str(journal_dir), "--settings", str(settings_file),
+                "--data-dir", str(folder), "--market-holidays", str(holidays),
+                "--targets-dir", str(tmp_path / targets), "--date", day.isoformat(),
+            ])  # fmt: skip
+            return code, json.loads(capsys.readouterr().out)
+
+        code, stale = run(partial, "partial_targets")
+        assert (code, stale["reason"]) == (3, "stale_adjusted")
+        code, made = run(halted, "halted_targets")
+        assert (code, made["close_day"]) == (0, LAST.isoformat())
