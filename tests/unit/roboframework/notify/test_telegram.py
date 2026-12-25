@@ -6,6 +6,8 @@
 import json
 import logging
 import stat
+import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,6 +27,8 @@ from roboframework.notify import (
     MessageContent,
     TelegramBot,
     TelegramError,
+    TelegramMaybeSent,
+    TelegramNotSent,
     escape_markdown,
 )
 from roboframework.notify.telegram import main
@@ -795,6 +799,8 @@ def test_rate_limit_waits_retry_after_then_fails(
     with pytest.raises(TelegramError) as raised:
         make_bot(max_rate_limit_retries=1).send_text("알림")
     assert (raised.value.kind, raised.value.code) == (FailureKind.RATE_LIMIT, 429)
+    # 기본 동작은 그대로이고, 다 기다린 뒤의 실패는 보내지 못한 실패이며 자르지 않은 retry_after를 담는다.
+    assert isinstance(raised.value, TelegramNotSent) and raised.value.retry_after == 999
     assert 60 in sleeps
 
 
@@ -1064,3 +1070,115 @@ def test_halt_after_any_weird_update_still_arrives(
     assert [(event.name, event.update_id) for event in halts] == [(CommandName.HALT, 6)]
     assert bot.poll() == ()
     assert fake.calls("getUpdates")[-1]["offset"] == 7
+
+
+
+def test_quick_send_does_not_wait_on_rate_limit(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, sleeps: list[float]
+) -> None:
+    """quick이면 429에서 자지 않고 다시 보내지 않으며 retry_after를 담은 TelegramNotSent를 바로 낸다.
+
+    @doc: knowledge/semantic/design/Connectors.md#82-보내기
+    """
+    bot = make_bot()
+    fake.responses["sendMessage"] = [_fail(429, "Too Many Requests", parameters={"retry_after": 120})]
+    with pytest.raises(TelegramNotSent) as raised:
+        bot.send_text("알림", quick=True)
+    assert (raised.value.kind, raised.value.retry_after) == (FailureKind.RATE_LIMIT, 120)
+    # 호출 간격(1초)만 지키고 429의 기다림(120초)은 없다.
+    assert all(seconds <= 1 for seconds in sleeps) and len(fake.calls("sendMessage")) == 1
+    with pytest.raises(TelegramNotSent):
+        bot.send_markdown("*굵게*", quick=True)
+    with pytest.raises(TelegramNotSent):
+        bot.send_confirmation("q-1", "살까요?", expires_at=NOW + timedelta(minutes=5), quick=True)
+    fake.responses["editMessageText"] = [_fail(429, "Too Many Requests")]
+    with pytest.raises(TelegramNotSent) as edited:
+        bot.edit_message(51, "고침", quick=True)
+    assert edited.value.retry_after == 1
+    assert all(seconds <= 1 for seconds in sleeps) and len(fake.calls("sendMessage")) == 3
+
+
+def test_timeout_covers_the_whole_call_and_may_have_sent(make_bot: Callable[..., TelegramBot], tmp_path: Path) -> None:
+    """시간 한도는 호출 하나 전체에 걸리고, 넘으면 보냈는지 모르는 TelegramMaybeSent를 바로 낸다.
+
+    @doc: knowledge/semantic/design/Connectors.md#82-보내기
+    """
+    release = threading.Event()
+    calls: list[str] = []
+
+    def hanging(request: HttpRequest) -> HttpResponse:
+        # 주소 찾기나 연결에서 멈춘 것처럼 돌아오지 않는다.
+        calls.append(request.url.rsplit("/", 1)[-1])
+        release.wait(5)
+        return _ok({"message_id": 1, "chat": {"id": CHAT}, "date": 0})
+
+    bot = make_bot(http=hanging)
+    started = time.monotonic()
+    with pytest.raises(TelegramMaybeSent) as raised:
+        bot.send_text("알림", timeout_seconds=0.05)
+    release.set()
+    assert time.monotonic() - started < 2
+    assert raised.value.kind is FailureKind.TRANSIENT and "timed out after 0.05 s" in str(raised.value)
+    assert TOKEN not in str(raised.value) and calls == ["sendMessage"]
+    for bad in (0, -1, 301, float("nan")):
+        with pytest.raises(ValueError):
+            bot.send_text("알림", timeout_seconds=bad)
+    with pytest.raises(TypeError):
+        bot.send_text("알림", quick="yes")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        bot.send_text("알림", timeout_seconds=True)
+
+
+@pytest.mark.parametrize(
+    ("response", "kind"),
+    [
+        (_fail(429, "Too Many Requests"), TelegramNotSent),
+        (_fail(400, "Bad Request: can't parse entities"), TelegramNotSent),
+        (_fail(403, "Forbidden"), TelegramNotSent),
+        (_fail(409, "Conflict"), TelegramNotSent),
+        (_fail(502, "Bad Gateway"), TelegramMaybeSent),
+        (HttpResponse(status=200, body=b"not json"), TelegramMaybeSent),
+        (_ok({"chat": {"id": CHAT}}), TelegramMaybeSent),
+        (ConnectionResetError("reset"), TelegramMaybeSent),
+        (TimeoutError("timed out"), TelegramMaybeSent),
+    ],
+)
+def test_failures_say_whether_the_message_may_have_gone(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, response: object, kind: type
+) -> None:
+    """보내지 못한 실패(429, 4xx)와 보냈는지 모르는 실패(시간 초과, 연결, 5xx, 모양 틀림)를 예외 타입으로 나눈다.
+
+    @doc: knowledge/semantic/design/Connectors.md#85-실패와-다시-보내기
+    """
+    fake.responses["sendMessage"] = [response]  # type: ignore[list-item]
+    with pytest.raises(kind) as raised:
+        make_bot().send_text("알림", quick=True)
+    assert isinstance(raised.value, TelegramError)
+    other = TelegramMaybeSent if kind is TelegramNotSent else TelegramNotSent
+    assert not isinstance(raised.value, other)
+
+
+def test_poll_can_answer_buttons_without_waiting(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    sleeps: list[float],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """버튼 응답에 대한 답(answerCallbackQuery, 메시지 고치기)도 quick이면 429에서 기다리지 않고 경고만 남긴다.
+
+    @doc: knowledge/semantic/design/Connectors.md#82-보내기
+    """
+    bot = _started(make_bot, fake)
+    bot.send_confirmation("q-2", "살까요?", expires_at=NOW + timedelta(minutes=5))
+    limited = _fail(429, "Too Many Requests", parameters={"retry_after": 60})
+    fake.responses["answerCallbackQuery"] = [limited]
+    fake.responses["editMessageText"] = [limited]
+    fake.responses["getUpdates"] = [_ok([_button_update(5, "a:q-2")])]
+    with caplog.at_level(logging.WARNING):
+        (answer,) = bot.poll(quick=True, send_timeout_seconds=1)
+    assert isinstance(answer, ConfirmationAnswer) and answer.decision is Decision.APPROVED
+    assert all(seconds <= 1 for seconds in sleeps)
+    assert len(fake.calls("answerCallbackQuery")) == 1 and len(fake.calls("editMessageText")) == 1
+    assert "cannot answer a callback query" in caplog.text and "cannot close confirmation" in caplog.text
+    with pytest.raises(ValueError):
+        bot.poll(send_timeout_seconds=0)

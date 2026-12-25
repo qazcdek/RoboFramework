@@ -1292,7 +1292,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다., 302(error1.html)는 빈 날이 아닌 실패이고 한 번만 부름 |
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |
 | [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
-| [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 명령이 아닌 메시지(글, 종류, 보낸 사람, 1:1, 전달, 고침, 글이 repr과 로그에 없음), 받기 위치를 나중에 저장하기, 429 다시 보내기, 실패 종류, 시험 명령(글 대신 길이). 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패 |
+| [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 명령이 아닌 메시지(글, 종류, 보낸 사람, 1:1, 전달, 고침, 글이 repr과 로그에 없음), 받기 위치를 나중에 저장하기, 429 다시 보내기, 기다리지 않고 보내기(quick, 전체 시간 한도, 보내지 못함과 보냈는지 모름의 구분, 버튼 응답의 답), 실패 종류, 시험 명령(글 대신 길이). 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패 |
 
 ## 8. 텔레그램 봇
 
@@ -1318,6 +1318,14 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
 - [from_env](../../../src/roboframework/notify/telegram.py#TelegramBot.from_env)`(*, state_path, lookup=None, environ=None, **options)`: 토큰은 `lookup("TELEGRAM_BOT_TOKEN")`으로 읽고(`None`이면 [키 보관 설계](EngineSecrets.md)의 `get_secret`), 대화 id는 `environ`(기본 `os.environ`)의 `TELEGRAM_CHAT_ID`를 정수로 읽는다. 없거나 비었거나 정수가 아니거나 `lookup`이 예외를 내면 이름만 담은 [TelegramError](../../../src/roboframework/notify/telegram.py#TelegramError)다.
 
 ### 8.2 보내기
+
+- **기다리지 않고 보내기**(M5-T7, E1564): `send_text`, `send_markdown`, `send_confirmation`, `edit_message`는 키워드 인자 `quick: bool = False`와 `timeout_seconds: float | None = None`을 받는다. 봇이 429에서 60초씩 세 번 기다리는 동안 같은 고리의 `/halt`가 551초 늦은 일이 있었기 때문이다.
+  - `quick=True`면 429에서 자지 않고 다시 보내지도 않는다. 바로 [TelegramNotSent](../../../src/roboframework/notify/telegram.py#TelegramNotSent)(`kind=RATE_LIMIT`, `retry_after`)를 낸다. `retry_after`는 응답의 `parameters.retry_after`초(없거나 틀리면 1)이고, 위쪽 끝(60초)으로 자르지 않은 값이다. 호출 간격([8.1](#81-만들기)의 `call_interval`, 기본 1초)은 `quick`에서도 지킨다.
+  - `timeout_seconds`는 한 번의 호출 전체(주소 찾기, 연결, 보내기, 읽기를 합친 것)의 벽시계 한도다(0보다 크고 300 이하). `http` 함수를 따로 띄운 스레드에서 부르고 그 시간 안에 끝나지 않으면 기다리지 않고 [TelegramMaybeSent](../../../src/roboframework/notify/telegram.py#TelegramMaybeSent)(`kind=TRANSIENT`, "timed out after <초> s")를 낸다. 그 스레드는 버린다(`daemon`, 소켓의 시간 초과로 끝난다). `quick`과 따로 쓸 수 있다.
+  - 기본값(`quick=False`, `timeout_seconds=None`)이면 이 일 전과 같다(429면 기다렸다 다시 보내고, 시간 한도는 `http` 함수의 것뿐이다). 예외의 타입만 아래 [8.5](#85-실패와-다시-보내기)의 두 하위 타입으로 더 나뉜다(둘 다 `TelegramError`다).
+  - `send_text`가 글을 여러 조각으로 나눠 보낼 때 시간 한도는 조각마다 걸린다. 앞 조각을 보낸 뒤 뒤 조각이 실패하면 예외만 나고 보낸 조각은 돌려주지 않는다(지금과 같다).
+  - 버튼 응답에 대한 답(`answerCallbackQuery`와 결과를 남기는 메시지 고치기, [8.3](#83-받기))도 `poll(..., quick=True, send_timeout_seconds=<초>)`로 같은 선택을 쓴다. 이 둘의 실패는 지금처럼 경고 로그만 남는다.
+  - `send_confirmation`이 `TelegramMaybeSent`로 끝나면 상태 파일에 적지 않는다. 메시지가 늦게 닿았다면 그 버튼은 모르는 요청이라 눌러도 승인으로 다루지 않는다. 같은 `request_id`로 다시 보내면 메시지가 둘이 될 수 있고, 어느 쪽을 눌러도 같은 요청의 답이지만 앞 메시지의 버튼은 지워지지 않고 남는다.
 
 - [escape_markdown](../../../src/roboframework/notify/telegram.py#escape_markdown)`(text: str) -> str`: MarkdownV2에서 글자 그대로 보이게 `\`, `_`, `*`, `[`, `]`, `(`, `)`, `~`, `` ` ``, `>`, `#`, `+`, `-`, `=`, `|`, `{`, `}`, `.`, `!` 앞에 `\`를 붙인다([공식 문서의 MarkdownV2](https://core.telegram.org/bots/api#markdownv2-style)). 강조 등을 쓰는 쪽은 바뀌는 값에만 이 함수를 쓰고 `send_markdown`으로 보낸다.
 - `send_text(text: str) -> tuple[SentMessage, ...]`: 글을 그대로 보이게 보낸다. 이스케이프해 `parse_mode=MarkdownV2`로 보낸다. 글이 한 메시지 한도(4,096자, UTF-16 단위로 센다)보다 길면 줄바꿈에서 나누고, 한 줄이 한도보다 길면 한도에서 자른다. 나눈 조각을 차례로 보내고 보낸 메시지들을 돌려준다. 빈 글(공백뿐 포함)은 `ValueError`다.
@@ -1371,7 +1379,10 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
 
 ### 8.5 실패와 다시 보내기
 
-- 실패는 `TelegramError`다. 읽기 속성 `kind: FailureKind`([6.3](#63-에러-종류)), `code: int | None`(응답의 `error_code`나 HTTP 상태)를 갖는다. 메시지에는 메서드 이름, 상태, 응답의 `description`만 넣고 토큰은 가린다. 원인 예외는 잇지 않는다.
+- 실패는 `TelegramError`다. 읽기 속성 `kind: FailureKind`([6.3](#63-에러-종류)), `code: int | None`(응답의 `error_code`나 HTTP 상태), `retry_after: int | None`(429일 때만)을 갖는다. 보냈는지로 두 하위 타입이 있다(M5-T7):
+  - [TelegramNotSent](../../../src/roboframework/notify/telegram.py#TelegramNotSent): 텔레그램이 받지 않았다. 429와 4xx(401, 403, 404, 400, 409 등) 응답이다. 다시 보내도 두 번 가지 않는다.
+  - [TelegramMaybeSent](../../../src/roboframework/notify/telegram.py#TelegramMaybeSent): 보냈는지 알 수 없다. 연결 실패, 시간 초과(우리 벽시계 한도 포함), 5xx, 상태 200인데 본문의 모양이 틀린 것이다. 다시 보내면 두 번 갈 수 있다.
+  - 상태 파일의 실패(`STORAGE`)와 그 밖은 하위 타입이 없는 `TelegramError`다. 메시지에는 메서드 이름, 상태, 응답의 `description`만 넣고 토큰은 가린다. 원인 예외는 잇지 않는다.
 - 응답 본문은 `{"ok": true, "result": …}`여야 한다. 종류는 다음과 같다.
 
 | 경우 | 종류 |

@@ -14,6 +14,8 @@ from roboframework.notify.telegram import (
     TelegramBot,
     TelegramError,
     TelegramEvent,
+    TelegramMaybeSent,
+    TelegramNotSent,
     escape_markdown,
 )
 
@@ -28,5 +30,7 @@ __all__ = [
     "TelegramBot",
     "TelegramError",
     "TelegramEvent",
+    "TelegramMaybeSent",
+    "TelegramNotSent",
     "escape_markdown",
 ]

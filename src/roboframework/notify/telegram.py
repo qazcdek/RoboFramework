@@ -9,9 +9,11 @@ import argparse
 import enum
 import json
 import logging
+import math
 import os
 import re
 import sys
+import threading
 import time as _time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -37,6 +39,7 @@ _API = "https://api.telegram.org"
 _MESSAGE_LIMIT = 4096
 _MAX_POLL_TIMEOUT = 25
 _MAX_RETRY_AFTER = 60
+_MAX_SEND_TIMEOUT = 300
 _KEEP_ANSWERED = timedelta(days=7)
 _ALLOWED_UPDATES = ["message", "edited_message", "callback_query"]
 _TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
@@ -53,11 +56,22 @@ class TelegramError(Exception):
     """
 
     def __init__(
-        self, message: str, *, kind: FailureKind = FailureKind.UNKNOWN, code: int | None = None
+        self,
+        message: str,
+        *,
+        kind: FailureKind = FailureKind.UNKNOWN,
+        code: int | None = None,
+        retry_after: int | None = None,
     ) -> None:
         super().__init__(message)
         self._kind = kind
         self._code = code
+        self._retry_after = retry_after
+
+    @property
+    def retry_after(self) -> int | None:
+        """429면 다시 보내도 되기까지의 초(응답의 parameters.retry_after). 그 밖은 None."""
+        return self._retry_after
 
     @property
     def kind(self) -> FailureKind:
@@ -68,6 +82,20 @@ class TelegramError(Exception):
     def code(self) -> int | None:
         """응답의 error_code나 HTTP 상태. 없으면 None."""
         return self._code
+
+
+class TelegramNotSent(TelegramError):
+    """텔레그램이 받지 않은 실패(429, 4xx). 다시 보내도 두 번 가지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#85-실패와-다시-보내기
+    """
+
+
+class TelegramMaybeSent(TelegramError):
+    """보냈는지 알 수 없는 실패(연결 실패, 시간 초과, 5xx, 모양이 틀린 답). 다시 보내면 두 번 갈 수 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#85-실패와-다시-보내기
+    """
 
 
 class CommandName(enum.StrEnum):
@@ -358,27 +386,50 @@ class TelegramBot:
         """알림을 보내고 명령을 받는 대화."""
         return self._chat_id
 
-    def send_text(self, text: str) -> tuple[SentMessage, ...]:
-        """글을 그대로 보이게 보낸다. 한도보다 길면 줄바꿈에서 나눠 차례로 보낸다."""
+    def send_text(
+        self, text: str, *, quick: bool = False, timeout_seconds: float | None = None
+    ) -> tuple[SentMessage, ...]:
+        """글을 그대로 보이게 보낸다. 한도보다 길면 줄바꿈에서 나눠 차례로 보낸다.
+
+        quick이면 429에서 기다리지 않고 TelegramNotSent를 낸다. timeout_seconds는 호출 하나의 전체 한도다.
+
+        @doc: knowledge/semantic/design/Connectors.md#82-보내기
+        """
+        options = _send_options(quick, timeout_seconds)
         if not isinstance(text, str):
             raise TypeError(f"text must be str, got {type(text).__name__}")
         chunks = _split_text(text, _MESSAGE_LIMIT)
         if not chunks:
             raise ValueError("text must not be empty")
-        return tuple(self._send(escape_markdown(chunk)) for chunk in chunks)
+        return tuple(self._send(escape_markdown(chunk), **options) for chunk in chunks)
 
-    def send_markdown(self, markdown: str) -> SentMessage:
+    def send_markdown(
+        self, markdown: str, *, quick: bool = False, timeout_seconds: float | None = None
+    ) -> SentMessage:
         """MarkdownV2로 쓴 글을 그대로 보낸다. 나누지 않으므로 한도보다 길면 ValueError다."""
+        options = _send_options(quick, timeout_seconds)
         if not isinstance(markdown, str):
             raise TypeError(f"markdown must be str, got {type(markdown).__name__}")
         if not markdown.strip():
             raise ValueError("markdown must not be empty")
         if _utf16_length(markdown) > _MESSAGE_LIMIT:
             raise ValueError(f"markdown must fit in {_MESSAGE_LIMIT} characters")
-        return self._send(markdown)
+        return self._send(markdown, **options)
 
-    def send_confirmation(self, request_id: str, text: str, *, expires_at: datetime) -> SentMessage:
-        """승인·거절 버튼이 달린 확인 요청을 보내고 상태 파일에 남긴다."""
+    def send_confirmation(
+        self,
+        request_id: str,
+        text: str,
+        *,
+        expires_at: datetime,
+        quick: bool = False,
+        timeout_seconds: float | None = None,
+    ) -> SentMessage:
+        """승인·거절 버튼이 달린 확인 요청을 보내고 상태 파일에 남긴다. quick과 timeout_seconds는 send_text와 같다.
+
+        @doc: knowledge/semantic/design/Connectors.md#82-보내기
+        """
+        options = _send_options(quick, timeout_seconds)
         if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
             raise ValueError("request_id must be 1-60 letters, digits, '_', '.' or '-'")
         if not isinstance(text, str):
@@ -404,14 +455,20 @@ class TelegramBot:
                 ]
             ]
         }
-        sent = self._send(escape_markdown(full), reply_markup=keyboard)
+        sent = self._send(escape_markdown(full), reply_markup=keyboard, **options)
         pending = _Pending(expires_at=expires_at, message_id=sent.message_id, text=full)
         updated = replace(state, confirmations={**state.confirmations, request_id: pending})
         self._save_state(updated, now)
         return sent
 
-    def edit_message(self, message_id: int, text: str) -> None:
-        """보낸 메시지의 글을 바꾸고 빈 키보드를 보내 버튼을 없앤다. 글이 같으면 성공으로 본다."""
+    def edit_message(
+        self, message_id: int, text: str, *, quick: bool = False, timeout_seconds: float | None = None
+    ) -> None:
+        """보낸 메시지의 글을 바꾸고 빈 키보드를 보내 버튼을 없앤다. 글이 같으면 성공으로 본다.
+
+        @doc: knowledge/semantic/design/Connectors.md#82-보내기
+        """
+        options = _send_options(quick, timeout_seconds)
         if isinstance(message_id, bool) or not isinstance(message_id, int):
             raise TypeError(f"message_id must be int, got {type(message_id).__name__}")
         if not isinstance(text, str):
@@ -428,13 +485,21 @@ class TelegramBot:
                     "parse_mode": "MarkdownV2",
                     "reply_markup": {"inline_keyboard": []},
                 },
+                **options,
             )
         except TelegramError as error:
             if error.code == 400 and _NOT_MODIFIED in str(error):
                 return
             raise
 
-    def poll(self, timeout: int = _MAX_POLL_TIMEOUT, *, save_offset: bool = True) -> tuple[TelegramEvent, ...]:
+    def poll(
+        self,
+        timeout: int = _MAX_POLL_TIMEOUT,
+        *,
+        save_offset: bool = True,
+        quick: bool = False,
+        send_timeout_seconds: float | None = None,
+    ) -> tuple[TelegramEvent, ...]:
         """getUpdates를 한 번 불러 이 대화의 명령, 버튼 응답, 명령이 아닌 메시지를 돌려준다.
 
         save_offset이 참이면 받기 위치를 먼저 남긴다. 거짓이면 위치는 메모리에만 두고 save_offset()이 남긴다.
@@ -447,6 +512,8 @@ class TelegramBot:
             raise ValueError(f"timeout must be 0-{_MAX_POLL_TIMEOUT} seconds")
         if not isinstance(save_offset, bool):
             raise TypeError("save_offset must be bool")
+        # 버튼 응답에 대한 답(answerCallbackQuery, 메시지 고치기)에 쓴다.
+        answer_options = _send_options(quick, send_timeout_seconds)
         if self._unsaved_offset is not None:
             # 더 큰 offset으로 받으면 텔레그램이 앞의 업데이트를 지우므로 저장하기 전에는 받지 않는다.
             raise RuntimeError("call save_offset() before the next poll")
@@ -496,11 +563,15 @@ class TelegramBot:
             self._unsaved_offset = offset
         for callback_id, text in notices:
             try:
-                self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
+                self._call(
+                    "answerCallbackQuery",
+                    {"callback_query_id": callback_id, "text": text},
+                    **answer_options,
+                )
             except TelegramError as error:
                 _LOG.warning("cannot answer a callback query: %s", error.kind)
         for request_id, pending, line in edits:
-            self._close_message(request_id, pending, line)
+            self._close_message(request_id, pending, line, answer_options)
         return tuple(events)
 
     def save_offset(self) -> None:
@@ -514,13 +585,15 @@ class TelegramBot:
         self._save_state(replace(state, offset=self._unsaved_offset), self._now())
         self._unsaved_offset = None
 
-    def _close_message(self, request_id: str, pending: _Pending, line: str) -> None:
+    def _close_message(
+        self, request_id: str, pending: _Pending, line: str, options: Mapping[str, object]
+    ) -> None:
         """확인 요청 메시지의 버튼을 없애고 결과 줄을 붙인다. 실패하면 경고만 남긴다."""
         suffix = f"\n\n{line}"
         original = pending.text if pending.text is not None else f"확인 요청 {request_id}"
         room = _MESSAGE_LIMIT - _utf16_length(suffix)
         try:
-            self.edit_message(pending.message_id, _cut(original, room) + suffix)
+            self.edit_message(pending.message_id, _cut(original, room) + suffix, **options)  # type: ignore[arg-type]
         except TelegramError as error:
             _LOG.warning("cannot close confirmation %s: %s", request_id, error.kind)
 
@@ -613,7 +686,14 @@ class TelegramBot:
             updates.append((update_id, update))
         return sorted(updates, key=lambda item: item[0])
 
-    def _send(self, text: str, *, reply_markup: object = None) -> SentMessage:
+    def _send(
+        self,
+        text: str,
+        *,
+        reply_markup: object = None,
+        quick: bool = False,
+        timeout_seconds: float | None = None,
+    ) -> SentMessage:
         payload: dict[str, object] = {
             "chat_id": self._chat_id,
             "text": text,
@@ -621,15 +701,25 @@ class TelegramBot:
         }
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
-        result = self._call("sendMessage", payload)
+        result = self._call("sendMessage", payload, quick=quick, timeout_seconds=timeout_seconds)
         message_id = result.get("message_id") if isinstance(result, dict) else None
         chat = result.get("chat") if isinstance(result, dict) else None
         chat_id = chat.get("id") if isinstance(chat, dict) else None
         if not _is_int(message_id) or not _is_int(chat_id):
-            raise _malformed("sendMessage result has no message id or chat id")
+            # 텔레그램은 받았을 수 있다.
+            raise TelegramMaybeSent(
+                "sendMessage result has no message id or chat id", kind=FailureKind.MALFORMED
+            )
         return SentMessage(message_id=message_id, chat_id=chat_id)
 
-    def _call(self, method: str, payload: Mapping[str, object]) -> object:
+    def _call(
+        self,
+        method: str,
+        payload: Mapping[str, object],
+        *,
+        quick: bool = False,
+        timeout_seconds: float | None = None,
+    ) -> object:
         request = HttpRequest(
             method="POST",
             url=f"{_API}/bot{self._token}/{method}",
@@ -640,9 +730,13 @@ class TelegramBot:
         while True:
             self._pacer.wait()
             try:
-                response = send_request(self._http, request, label=method, hide=self._hide)
+                if timeout_seconds is None:
+                    response = send_request(self._http, request, label=method, hide=self._hide)
+                else:
+                    response = self._send_within(request, method, timeout_seconds)
             except MarketDataError as error:
-                raise TelegramError(self._hide(str(error)), kind=error.kind) from None
+                # 요청이 닿았는지 모른다.
+                raise TelegramMaybeSent(self._hide(str(error)), kind=error.kind) from None
             try:
                 data: object = json.loads(response.body.decode("utf-8"))
             except (UnicodeDecodeError, ValueError):
@@ -653,7 +747,7 @@ class TelegramBot:
             details = data if isinstance(data, dict) else {}
             error_code = details.get("error_code")
             code = error_code if _is_int(error_code) else status
-            if code == 429 and retries < self._max_rate_limit_retries:
+            if code == 429 and not quick and retries < self._max_rate_limit_retries:
                 retries += 1
                 wait = _retry_after(details)
                 _LOG.warning(
@@ -667,8 +761,38 @@ class TelegramBot:
                 continue
             description = details.get("description")
             text = self._hide(description) if isinstance(description, str) else ""
-            kind = FailureKind.MALFORMED if status == 200 and code == 200 else _failure_kind(code)
-            raise TelegramError(f"{method} failed: HTTP {status} {text}".rstrip(), kind=kind, code=code)
+            message = f"{method} failed: HTTP {status} {text}".rstrip()
+            if status == 200 and code == 200:
+                raise TelegramMaybeSent(message, kind=FailureKind.MALFORMED, code=code)
+            kind = _failure_kind(code)
+            if code == 429:
+                raise TelegramNotSent(message, kind=kind, code=code, retry_after=_raw_retry_after(details))
+            if 400 <= code < 500:
+                raise TelegramNotSent(message, kind=kind, code=code)
+            if code >= 500:
+                raise TelegramMaybeSent(message, kind=kind, code=code)
+            raise TelegramError(message, kind=kind, code=code)
+
+    def _send_within(self, request: HttpRequest, method: str, seconds: float) -> HttpResponse:
+        # 주소 찾기, 연결, 읽기를 합친 전체에 벽시계 한도를 건다. 넘으면 그 스레드는 버린다.
+        box: list[HttpResponse | MarketDataError] = []
+
+        def run() -> None:
+            try:
+                box.append(send_request(self._http, request, label=method, hide=self._hide))
+            except MarketDataError as error:
+                box.append(error)
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(seconds)
+        if not box:
+            raise TelegramMaybeSent(
+                f"{method} failed: timed out after {seconds:g} s", kind=FailureKind.TRANSIENT
+            )
+        if isinstance(box[0], MarketDataError):
+            raise box[0]
+        return box[0]
 
     def _load_state(self) -> _State:
         if self._state is not None:
@@ -749,6 +873,25 @@ def _chat_message(
 
 def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _send_options(quick: object, timeout_seconds: object) -> dict[str, object]:
+    if not isinstance(quick, bool):
+        raise TypeError("quick must be bool")
+    if timeout_seconds is not None:
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+            raise TypeError("timeout_seconds must be a number of seconds")
+        if not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= _MAX_SEND_TIMEOUT:
+            raise ValueError(f"timeout_seconds must be more than 0 and at most {_MAX_SEND_TIMEOUT} seconds")
+        timeout_seconds = float(timeout_seconds)
+    return {"quick": quick, "timeout_seconds": timeout_seconds}
+
+
+def _raw_retry_after(details: Mapping[str, object]) -> int:
+    # 위쪽 끝으로 자르지 않은 값. 없거나 틀리면 1.
+    parameters = details.get("parameters")
+    seconds = parameters.get("retry_after") if isinstance(parameters, dict) else None
+    return seconds if _is_int(seconds) and seconds >= 1 else 1
 
 
 def _retry_after(details: Mapping[str, object]) -> int:
