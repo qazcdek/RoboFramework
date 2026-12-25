@@ -4,6 +4,7 @@
 """
 
 import datetime
+import hashlib
 import json
 import math
 from collections.abc import Sequence
@@ -231,6 +232,17 @@ class TestScores:
         assert diebold_mariano([0.1], [0.2], 1) == DieboldMariano(statistic=None, p_value=None)
         assert diebold_mariano([0.1, 0.1], [0.1, 0.1], 1).statistic is None
 
+    def test_sampling_share_by_hand(self) -> None:
+        actuals = [0.01, -0.02, 0.03, 0.0]
+        model = [IndexForecast(mean=0.0, std=s) for s in (0.01, 0.02, 0.01, 0.02)]
+        references = {name: self._flat([0.0] * 4) for name in ("zero", "recent_mean_5", "history_mean")}
+        score = score_horizon("m", 1, model, actuals, references, samples=4)
+        sampling = (0.0001 + 0.0004 + 0.0001 + 0.0004) / 4 / 4
+        assert score.sampling_mse == pytest.approx(sampling)
+        assert score.sampling_share == pytest.approx(sampling / ((0.0001 + 0.0004 + 0.0009) / 4))
+        plain = score_horizon("m", 1, model, actuals, references)
+        assert plain.sampling_mse is None and plain.sampling_share is None
+
     def test_student_t_by_hand(self) -> None:
         # 자유도 1은 코시 분포: P(T > 1) = 1/4.
         assert student_t_upper(1.0, 1) == pytest.approx(0.25)
@@ -348,11 +360,58 @@ class BatchPeeker(IndexForecaster):
         ]
 
 
+class Remembering(IndexForecaster):
+    """앞 호출의 마지막 날 수가 예측에 섞이는 잘못을, 날마다 기억한 값이 가리는 가짜.
+
+    @doc: knowledge/semantic/design/Models.md#164-테스트
+    """
+
+    name = "remembering"
+
+    def __init__(self, remember: bool = True) -> None:
+        self.remember = remember
+        self.state = 0
+        self.memo: dict[int, dict[int, IndexForecast]] = {}
+
+    def _forecast_many(self, histories, horizons):  # type: ignore[no-untyped-def]
+        results = []
+        for history in histories:
+            key = len(history)
+            if not (self.remember and key in self.memo):
+                self.memo[key] = {h: IndexForecast(mean=1e-3 * h + 1e-6 * self.state, std=0.01) for h in horizons}
+            self.state = key
+            results.append(self.memo[key])
+        return results
+
+
+class ForgetfulRemembering(Remembering):
+    """기억을 끈 사본을 낼 수 있는 Remembering.
+
+    @doc: knowledge/semantic/design/Models.md#164-테스트
+    """
+
+    def without_memory(self) -> "ForgetfulRemembering":
+        return ForgetfulRemembering(remember=False)
+
+
 class TestPeeking:
     """묶음을 엿보는 모델을 엿보기 검사가 잡는다.
 
     @doc: knowledge/semantic/design/Models.md#164-테스트
     """
+
+    def test_state_from_earlier_calls_is_caught_without_memory(self) -> None:
+        days, closes = series(400)
+        chosen = list(range(252, 400))
+        # 기억이 미리 차 있으면 앞 호출의 상태가 섞이는 잘못이 가려진다.
+        hidden = Remembering()
+        hidden.forecast_many([closes[: index + 1] for index in range(252, 400)])
+        assert check_no_peeking(hidden, closes, chosen)
+        # 그래서 엿보기 검사는 기억을 끈 사본으로 본다.
+        warmed = ForgetfulRemembering()
+        warmed.forecast_many([closes[: index + 1] for index in range(252, 400)])
+        with pytest.raises(PeekingError, match="remembering"):
+            check_no_peeking(warmed, closes, chosen)
 
     def test_peeker_is_caught(self) -> None:
         days, closes = series(400)
@@ -432,7 +491,12 @@ class TestCommand:
         days, closes = series(320)
         path = write_closes(tmp_path / "c.parquet", days, closes)
         output = tmp_path / "out.json"
-        assert main(["--closes", str(path), "--end", "2025-05-22", "--every", "2", "--output", str(output)]) == 0
+        holidays = tmp_path / "holidays.txt"
+        holidays.write_text("2024-05-06\n2024-04-10\n")
+        assert main([
+            "--closes", str(path), "--end", "2025-05-22", "--every", "2", "--output", str(output),
+            "--holidays", str(holidays), "--samples", "50",
+        ]) == 0
         table = capsys.readouterr().out.splitlines()
         assert table[0].startswith("model\th\tn")
         assert len(table) == 1 + 3 * 3 + 1
@@ -441,6 +505,12 @@ class TestCommand:
         assert document["end"] == "2025-05-22" and document["every"] == 2
         assert [item["model"] for item in document["models"]] == ["zero", "recent_mean_5", "history_mean"]
         assert document["models"][0]["horizons"][0]["passes"] is False
+        # 입력: 파일의 이름과 해시, 쓴 휴장일 목록, 뽑는 수.
+        inputs = document["inputs"]
+        assert inputs["closes"] == {"name": "c.parquet", "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        assert inputs["holidays_file"]["sha256"] == hashlib.sha256(holidays.read_bytes()).hexdigest()
+        assert inputs["holidays"] == ["2024-04-10", "2024-05-06"]
+        assert inputs["bars"] is None and inputs["samples"] == 50
 
     def test_refuses(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         days, closes = series(320)
@@ -451,5 +521,8 @@ class TestCommand:
         assert "unknown model" in capsys.readouterr().err
         assert main(["--closes", str(path), "--end", "2025-05-01", "--models", "chronos-2"]) == 2
         assert "--models-dir" in capsys.readouterr().err
+        # Kronos는 봉이 없으면 종가로 채우지 않고 멈춘다.
+        assert main(["--closes", str(path), "--end", "2025-05-01", "--models", "kronos-small", "--models-dir", str(tmp_path)]) == 2
+        assert "--bars" in capsys.readouterr().err
         with pytest.raises(SystemExit):
             main(["--closes", str(path)])

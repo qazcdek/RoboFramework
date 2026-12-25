@@ -8,6 +8,7 @@
 
 import argparse
 import datetime
+import hashlib
 import json
 import math
 import sys
@@ -323,6 +324,8 @@ class HorizonScore:
     dm_vs_zero: DieboldMariano
     dm_vs_recent_mean_5: DieboldMariano
     holm_p: float | None = None
+    sampling_mse: float | None = None
+    sampling_share: float | None = None
 
     @property
     def pair_p(self) -> float | None:
@@ -362,6 +365,8 @@ class HorizonScore:
                 "p_value": self.dm_vs_recent_mean_5.p_value,
             },
             "holm_p": self.holm_p,
+            "sampling_mse": self.sampling_mse,
+            "sampling_share": self.sampling_share,
             "passes": self.passes,
         }
 
@@ -381,10 +386,12 @@ def score_horizon(
     references: Mapping[str, Sequence[IndexForecast]],
     *,
     every: int = 1,
+    samples: int | None = None,
 ) -> HorizonScore:
     """한 기간의 예측과 정답으로 성적을 낸다. references는 견줄 대상 셋의 같은 날 예측이다.
 
     every는 예측하는 날의 간격이고 검정의 겹침 q = ⌈h ÷ every⌉를 정한다. holm_p는 비워 둔다.
+    samples는 여러 경로의 평균을 내는 모델의 경로 수이고, 그 흔들림이 MSE에 더한 몫 평균(표준편차²) ÷ S를 잰다.
 
     @doc: knowledge/semantic/design/Models.md#163-재는-명령
     """
@@ -403,6 +410,10 @@ def score_horizon(
     ]
     z = [error / forecast.std for error, forecast in zip(errors, forecasts, strict=True)]
     q = overlap(horizon, every)
+    mse = math.fsum(e * e for e in errors) / count if count else None
+    sampling = (
+        math.fsum(forecast.std**2 for forecast in forecasts) / count / samples if samples and count else None
+    )
     return HorizonScore(
         model=model,
         horizon=horizon,
@@ -416,6 +427,8 @@ def score_horizon(
         z_rms=math.sqrt(math.fsum(value * value for value in z) / count) if count else None,
         dm_vs_zero=diebold_mariano(errors, other["zero"], q),
         dm_vs_recent_mean_5=diebold_mariano(errors, other["recent_mean_5"], q),
+        sampling_mse=sampling,
+        sampling_share=None if sampling is None or not mse else sampling / mse,
     )
 
 
@@ -531,6 +544,9 @@ def check_no_peeking(
 ) -> tuple[int, ...]:
     """고른 날 셋마다 하나만 넣은 예측과, 미래를 바꾼 뒤 날 일곱과 함께 넣은 예측(앞과 뒤)을 견준다.
 
+    모델에 future_changed(자리, 배수)가 있으면 그날 뒤의 따로 든 자료를 바꾼 사본의 예측도 견준다.
+    without_memory()가 있으면 기억을 끈 사본으로 본다.
+
     다르면 PeekingError. 검사한 날의 자리를 돌려준다.
 
     @doc: knowledge/semantic/design/Models.md#162-공개-모델
@@ -538,6 +554,10 @@ def check_no_peeking(
     if not chosen:
         return ()
     wanted = _require_horizons(horizons)
+    # 기억한 값을 쓰는 모델(예: Kronos의 경로)은 기억을 끈 사본으로 본다. 앞 호출의 상태가 섞이면 드러난다.
+    forgetful = getattr(forecaster, "without_memory", None)
+    if callable(forgetful):
+        forecaster = forgetful()
     last = len(chosen) - 1
     targets = sorted({chosen[0], chosen[last // 2], chosen[max(0, last - _PEEK_OTHERS)]})
     checked = []
@@ -550,7 +570,14 @@ def check_no_peeking(
         (alone,) = forecaster.forecast_many([own], wanted)
         first = forecaster.forecast_many([own, *others], wanted)[0]
         final = forecaster.forecast_many([*others, own], wanted)[-1]
-        for together in (first, final):
+        compared = [first, final]
+        # 모델이 따로 든 자료(예: Kronos의 봉)가 있으면 그날 뒤의 것을 바꾼 사본으로도 본다.
+        changer = getattr(forecaster, "future_changed", None)
+        if callable(changer):
+            copy = changer(index, _PEEK_FACTOR)
+            if copy is not None:
+                compared.append(copy.forecast_many([own], wanted)[0])
+        for together in compared:
             for horizon in wanted:
                 one, two = alone[horizon], together[horizon]
                 if abs(one.mean - two.mean) > tolerance or abs(one.std - two.std) > tolerance:
@@ -630,14 +657,16 @@ def evaluate_forecasters(
     for forecaster in everyone:
         name = forecaster.name
         cut = training_ends.get(name)
+        samples = getattr(forecaster, "samples", None)
+        samples = samples if isinstance(samples, int) and not isinstance(samples, bool) else None
         results.append(
             ModelResult(
                 model=name,
                 spec=None if specs is None else specs.get(name),
-                scores=_scores(name, chosen, all_days, values, predicted, wanted, None, every),
+                scores=_scores(name, chosen, all_days, values, predicted, wanted, None, every, samples),
                 after_training=None
                 if cut is None
-                else _scores(name, chosen, all_days, values, predicted, wanted, cut, every),
+                else _scores(name, chosen, all_days, values, predicted, wanted, cut, every, samples),
             )
         )
     results, comparisons = _with_holm(results, after=False)
@@ -690,6 +719,7 @@ def _scores(
     horizons: tuple[int, ...],
     after: datetime.date | None,
     every: int,
+    samples: int | None = None,
 ) -> tuple[HorizonScore, ...]:
     scores = []
     for horizon in horizons:
@@ -710,6 +740,7 @@ def _scores(
                     for reference in BASELINES
                 },
                 every=every,
+                samples=samples,
             )
         )
     return tuple(scores)
@@ -755,7 +786,7 @@ def format_table(evaluation: Evaluation) -> str:
     """
     header = (
         "model", "h", "n", "rmse", "r2_zero", "r2_recent5", "r2_hist", "hit", "cov80", "z_rms",
-        "p_zero", "p_recent5", "holm_p", "pass", "verdict", "judged",
+        "p_zero", "p_recent5", "holm_p", "sampling", "pass", "verdict", "judged",
     )
     lines = ["\t".join(header)]
     for result in evaluation.results:
@@ -782,6 +813,7 @@ def format_table(evaluation: Evaluation) -> str:
                             _plain(score.dm_vs_zero.p_value, 4),
                             _plain(score.dm_vs_recent_mean_5.p_value, 4),
                             _plain(score.holm_p, 4),
+                            _percent(score.sampling_share),
                             "yes" if score.passes else "no",
                             verdict.verdict or "-",
                             str(verdict.judged_days),
@@ -812,6 +844,9 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=1, help="days per call; checked for peeking")
     parser.add_argument("--models-dir", type=Path, default=None)
     parser.add_argument("--kronos-source", type=Path, default=None)
+    parser.add_argument("--bars", type=Path, default=None, help="raw daily bars of ETF 069500 for Kronos")
+    parser.add_argument("--holidays", type=Path, default=None, help="announced market holidays, one date per line")
+    parser.add_argument("--samples", type=int, default=100)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--output", type=Path, default=None)
     return parser.parse_args(arguments)
@@ -832,6 +867,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
         specs: dict[str, Mapping[str, Any]] = {}
         training_ends: dict[str, datetime.date] = {}
         known = {item.name: item for item in baselines()}
+        days, closes = read_closes(options.closes)
+        bars = index_foundation.read_bars(options.bars) if options.bars is not None else None
+        holidays = index_foundation.read_holidays(options.holidays) if options.holidays is not None else frozenset()
         for name in names:
             if name in known:
                 forecasters.append(known[name])
@@ -846,12 +884,15 @@ def main(arguments: Sequence[str] | None = None) -> int:
                     kronos_source=options.kronos_source,
                     device=options.device,
                     batch_size=options.batch_size,
+                    bars=bars,
+                    index_days=days,
+                    holidays=holidays,
+                    samples=options.samples,
                 )
             )
             specs[name] = spec.to_json()
             if spec.training_end is not None:
                 training_ends[name] = spec.training_end
-        days, closes = read_closes(options.closes)
         evaluation = evaluate_forecasters(
             days,
             closes,
@@ -871,8 +912,28 @@ def main(arguments: Sequence[str] | None = None) -> int:
         return 2
     print(format_table(evaluation))
     if options.output is not None:
-        options.output.write_text(json.dumps(evaluation.to_json(), ensure_ascii=False, indent=2) + "\n")
+        document = evaluation.to_json()
+        document["inputs"] = _inputs(options, holidays)
+        options.output.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n")
     return 0
+
+
+def _file_record(path: Path | None) -> dict[str, str] | None:
+    """파일의 이름과 SHA-256. 없으면 None."""
+    if path is None:
+        return None
+    return {"name": Path(path).name, "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest()}
+
+
+def _inputs(options: argparse.Namespace, holidays: frozenset[datetime.date]) -> dict[str, Any]:
+    """JSON에 남기는 입력: 종가·봉·휴장일 파일의 이름과 해시, 휴장일 목록, 뽑는 수."""
+    return {
+        "closes": _file_record(options.closes),
+        "bars": _file_record(options.bars),
+        "holidays_file": _file_record(options.holidays),
+        "holidays": sorted(day.isoformat() for day in holidays),
+        "samples": options.samples,
+    }
 
 
 if __name__ == "__main__":
