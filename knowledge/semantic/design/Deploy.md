@@ -70,12 +70,16 @@
 
 - 기반 이미지는 `python:3.12-slim`이다. `.python-version`의 개발 버전 `3.12`와 같다.
 - uv는 Astral이 Docker Hub에 내는 `astral/uv` 이미지에서 실행 파일 `/uv`만 복사한다. 버전은 `0.11.32`로 고정한다. `pyproject.toml`의 빌드 백엔드가 `uv_build>=0.11.0,<0.12`이고, uv는 버전이 맞는 `uv_build`를 내장 백엔드로 직접 빌드하므로 빌드 백엔드를 따로 내려받지 않는다.
-- 빌드 단계는 `pyproject.toml`, `uv.lock`, `.python-version`, `rust/`를 먼저 복사해 `uv sync --locked --no-dev --no-install-project --extra native`로 의존성(확장 모듈 포함)만 설치하고, 그다음 `src/`를 복사해 `uv sync --locked --no-dev --no-editable --extra native`로 엔진 패키지를 설치한다. GPU 이미지는 두 명령에 `--extra cnn --extra trees`를 더한다. 의존성 층을 소스 층과 나눠 소스만 바뀌면 의존성 층을 다시 만들지 않게 하기 위해서다.
+- 빌드 단계는 이미지마다 둘이다. 의존성 단계(`collection-deps`, `gpu-deps`)는 `pyproject.toml`, `uv.lock`, `.python-version`, `rust/`를 먼저 복사해 `uv sync --locked --no-dev --no-install-project --extra native`로 의존성(확장 모듈 포함)만 설치한다. 패키지 단계(`collection-build`, `gpu-build`)는 그 위에 `src/`를 복사해 `uv sync --locked --no-dev --no-editable --extra native`로 엔진 패키지를 설치하고, 설치된 엔진 패키지(`site-packages`의 `roboframework/`와 `roboframework-<판>.dist-info/`)만 같은 경로로 `/opt/project` 아래에 옮겨 둔다(빌드 단계의 `/build/project-files.sh`). GPU 이미지는 두 `uv sync`에 `--extra cnn --extra trees`를 더한다.
+  - **의존성 층과 우리 코드 층을 나눈다**(I81): 실행 단계는 의존성 단계의 `/opt/venv`를 한 층으로, 패키지 단계의 `/opt/project/`를 `/`에 다른 층으로 복사한다. 그래서 `src/`만 바꿔 다시 만들면 의존성 단계와 그 복사 층(GPU 약 6GB)은 빌드 캐시의 것을 그대로 쓰고, 새로 쌓이는 것은 엔진 패키지 층(수 MB)뿐이다. 전에는 패키지 단계의 `/opt/venv` 전체를 한 층으로 복사해, 코드만 바뀌어도 GPU 이미지마다 6.07GB 층이 새로 생겼다(E1520). 두 번째 `uv sync`가 바꾸는 것은 엔진 패키지의 두 폴더뿐이므로(재어 확인함, 아래) 설치된 파일은 전과 같다.
+  - **uv의 캐시는 층에 남기지 않는다**: 두 `uv sync`는 uv의 캐시(`/root/.cache/uv`, 내려받은 휠과 푼 파일, GPU 묶음이면 약 12GB)를 빌드 캐시 마운트(`--mount=type=cache,id=roboframework-uv`)에 둔다. 전에는 캐시가 의존성 층 안에 남아 빌드마다 12.11GB 층이 쌓였다. 마운트는 두 이미지가 함께 쓰는 한 벌이고, 의존성이 바뀌어 다시 설치할 때 내려받기를 줄인다. 마운트는 빌드 캐시에 들므로 `docker builder prune`이나 정리 도구의 빌드 캐시 지우기(16절)가 지운다. 지우면 다음 의존성 설치가 다시 내려받을 뿐이다.
+  - 측정(2026-12-25, 빌드 캐시를 모두 지운 뒤): 첫 빌드(두 이미지, 5분)는 이미지 6.28GB와 빌드 캐시 19.52GB(uv 캐시 마운트 5.94GB 한 벌, GPU 의존성 설치 층 6.07GB, 그 복사 층 6.07GB 등)를 쌓았다. `src/`의 한 줄만 바꾼 둘째 빌드(두 이미지, 5초)는 의존성 단계와 `/opt/venv` 복사 층을 모두 캐시에서 쓰고(`CACHED`), 이미지마다 다른 층은 엔진 패키지 층 하나(7.57MB)였다. `docker system df`로 늘어난 것은 이미지 약 10MB와 빌드 캐시 약 60MB, 합쳐 약 70MB다(전에는 GPU 이미지 하나에 6.07GB 층과 12.11GB 설치 층). 설치된 파일: 실행 이미지의 `/opt/venv`가 옛 방식 그대로 설치한 패키지 단계의 `/opt/venv`와 경로, 종류, 권한, 소유자, 크기, sha256이 모두 같았다(수집 3,510줄 같음, GPU 62,174줄에서 다른 것은 폴더 하나의 디렉터리 크기 값뿐). 두 이미지에서 `roboframework._native.NATIVE`가 참이고 GPU 이미지에서 `torch.cuda.is_available()`이 참이었다.
+  - 시험: [test_dockerfile](../../../tests/unit/roboframework/services/test_dockerfile.py)이 두 이미지 모두 의존성 층과 우리 코드 층이 따로이고, 의존성 단계가 `src/`를 복사하지 않으며, `uv sync`가 모두 캐시 마운트를 쓰는지 본다.
   - `--locked`: `uv.lock`이 `pyproject.toml`과 맞지 않으면 빌드가 실패한다. 이미지는 잠금 파일대로만 설치한다.
   - `--no-dev`: 개발 의존성(pytest)을 넣지 않는다.
   - `--no-editable`: 엔진 패키지를 가상 환경 안에 복사해 설치한다. 실행 단계에 소스 트리가 없기 때문이다.
   - 가상 환경 위치는 `UV_PROJECT_ENVIRONMENT=/opt/venv`, Python은 기반 이미지의 것을 쓴다(`UV_PYTHON_DOWNLOADS=never`).
-- 실행 단계는 같은 기반 이미지에 `/opt/venv`만 복사하고 `PATH` 앞에 `/opt/venv/bin`을 둔다. `PYTHONUNBUFFERED=1`로 로그가 바로 나가게 한다.
+- 실행 단계는 같은 기반 이미지에 `/opt/venv`(의존성 층과 엔진 패키지 층)만 복사하고 `PATH` 앞에 `/opt/venv/bin`을 둔다. `PYTHONUNBUFFERED=1`로 로그가 바로 나가게 한다.
 - 실행 단계에 라벨 `org.roboframework.project=roboframework`를 단다. 다시 빌드해 이름을 잃은 옛 이미지를 정리 도구가 이 프로젝트의 것으로 알아보게 하기 위해서다(16절).
 - 실행 사용자는 root가 아닌 시스템 사용자 `roboframework`(UID·GID `10001`)다. 홈 디렉터리와 로그인 셸이 없다.
 - `ENTRYPOINT`는 `python -m roboframework.services`이고 기본 `CMD`는 없다. 어느 서비스를 돌릴지는 Compose가 인자로 준다(6절).

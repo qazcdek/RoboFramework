@@ -16,11 +16,12 @@ from roboframework.llm.settings import LLMTier
 CONNECTION_TEST_CALLER = "llm.connection-test"
 # 보내는 글은 이것뿐이다. 계좌, 주문, 사용자 글을 보내는 길이 없다.
 _PROMPT = "Reply with the single word OK."
-_MAX_OUTPUT_TOKENS = 16
+# 생각하는 모델은 생각 토큰도 이 안에서 쓴다. 작으면 늘 잘린다(gemini-3.8-flash는 생각에 45~81토큰).
+_MAX_OUTPUT_TOKENS = 512
 
 
 def main(argv: Sequence[str] | None = None, **testing: object) -> int:
-    """python -m roboframework.llm check [--tier paid|free] [--model <모델>].
+    """python -m roboframework.llm check [--tier paid|free] [--model <모델>] [--no-fallback].
 
     testing(environ, lookup, http, clock)은 테스트만 쓴다.
 
@@ -31,6 +32,7 @@ def main(argv: Sequence[str] | None = None, **testing: object) -> int:
     check = commands.add_parser("check", help="send one fixed prompt to test the LLM connection")
     check.add_argument("--tier", choices=[str(tier) for tier in LLMTier], default=str(LLMTier.PAID))
     check.add_argument("--model")
+    check.add_argument("--no-fallback", action="store_true", help="free tier: do not try other free models")
     arguments = parser.parse_args(argv)
     unknown = set(testing) - {"environ", "lookup", "http", "clock"}
     if unknown:
@@ -40,6 +42,7 @@ def main(argv: Sequence[str] | None = None, **testing: object) -> int:
             CONNECTION_TEST_CALLER,
             tier=arguments.tier,
             model=arguments.model,
+            fallback=not arguments.no_fallback,
             **testing,  # type: ignore[arg-type]
         )
         result = llm.complete(

@@ -28,17 +28,37 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /build
 COPY pyproject.toml uv.lock .python-version ./
 COPY rust ./rust
+# 설치한 우리 패키지(roboframework와 그 dist-info)만 /opt/project 아래에 같은 경로로 옮겨 둔다.
+COPY --chmod=755 <<'EOF' /build/project-files.sh
+#!/bin/sh
+set -eu
+site=$(/opt/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+mkdir -p "/opt/project$site"
+cp -a "$site/roboframework" "$site"/roboframework-*.dist-info "/opt/project$site/"
+EOF
 
-# 의존성 층을 소스 층과 나눠, 소스만 바뀌면 의존성 층을 캐시에서 쓴다.
-FROM build-base AS collection-build
-RUN uv sync --locked --no-dev --no-install-project --extra native
-COPY src ./src
-RUN uv sync --locked --no-dev --no-editable --extra native
+# 의존성만 든 가상 환경(*-deps)과 우리 패키지(*-build의 /opt/project)를 나눈다. 실행 이미지는 둘을
+# 다른 층으로 복사하므로 src/만 바뀌면 큰 의존성 층(GPU 약 6GB)을 캐시에서 그대로 쓴다(Deploy.md 3절).
+# uv의 내려받기·풀기 캐시는 층에 남기지 않고 빌드 캐시 마운트에 둔다. 두 이미지가 함께 쓴다.
+FROM build-base AS collection-deps
+RUN --mount=type=cache,id=roboframework-uv,target=/root/.cache/uv,sharing=locked \
+    uv sync --locked --no-dev --no-install-project --extra native
 
-FROM build-base AS gpu-build
-RUN uv sync --locked --no-dev --no-install-project --extra native --extra cnn --extra trees
+FROM collection-deps AS collection-build
 COPY src ./src
-RUN uv sync --locked --no-dev --no-editable --extra native --extra cnn --extra trees
+RUN --mount=type=cache,id=roboframework-uv,target=/root/.cache/uv,sharing=locked \
+    uv sync --locked --no-dev --no-editable --extra native \
+    && /build/project-files.sh
+
+FROM build-base AS gpu-deps
+RUN --mount=type=cache,id=roboframework-uv,target=/root/.cache/uv,sharing=locked \
+    uv sync --locked --no-dev --no-install-project --extra native --extra cnn --extra trees
+
+FROM gpu-deps AS gpu-build
+COPY src ./src
+RUN --mount=type=cache,id=roboframework-uv,target=/root/.cache/uv,sharing=locked \
+    uv sync --locked --no-dev --no-editable --extra native --extra cnn --extra trees \
+    && /build/project-files.sh
 
 FROM ${PYTHON_IMAGE} AS runtime
 # 정리 도구가 이름을 잃은 옛 이미지를 이 프로젝트의 것으로 알아보게 한다(Deploy.md 16절).
@@ -52,7 +72,8 @@ USER 10001:10001
 ENTRYPOINT ["python", "-m", "roboframework.services"]
 
 FROM runtime AS gpu
-COPY --from=gpu-build /opt/venv /opt/venv
+COPY --from=gpu-deps /opt/venv /opt/venv
+COPY --from=gpu-build /opt/project/ /
 # NVIDIA Container Toolkit이 드라이버의 계산 라이브러리와 nvidia-smi를 넣게 한다.
 # 루트 파일 시스템이 읽기 전용이라 CUDA의 커널 캐시는 /tmp에 둔다.
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility \
@@ -60,4 +81,5 @@ ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility \
 
 # 마지막 단계라 --target을 주지 않으면 수집 이미지가 된다.
 FROM runtime AS collection
-COPY --from=collection-build /opt/venv /opt/venv
+COPY --from=collection-deps /opt/venv /opt/venv
+COPY --from=collection-build /opt/project/ /

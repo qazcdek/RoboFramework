@@ -187,7 +187,9 @@ def test_error_status(status: int, kind: LLMFailure, retryable: bool, lost: bool
         client(FakeHttp(ok(body, status))).complete(HELLO, max_output_tokens=8)
     error = caught.value
     assert (error.kind, error.retryable, error.lost) == (kind, retryable, lost)
-    assert str(error) == f"Gemini HTTP {status} RESOURCE_EXHAUSTED"
+    # 503은 원인 낱말(붐빔)을 덧붙인다(Connectors.md 4.2). 종류, 다시 부를 수 있음, lost는 그대로다.
+    busy = " 붐빔(busy)" if status == 503 else ""
+    assert str(error) == f"Gemini HTTP {status} RESOURCE_EXHAUSTED{busy}"
     new_shape = {"error": {"code": "rate_limit_exceeded", "message": "x"}}
     with pytest.raises(LLMError, match="rate_limit_exceeded"):
         client(FakeHttp(ok(new_shape, status))).complete(HELLO, max_output_tokens=8)

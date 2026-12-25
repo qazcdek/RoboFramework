@@ -17,6 +17,19 @@ _MODEL_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
 _CALLER_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
+class ThinkingLevel(enum.StrEnum):
+    """생각의 깊이. 모델마다 받는 값이 다르다(Connectors.md 4.1의 표).
+
+    @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+    """
+
+    MINIMAL = "minimal"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    XHIGH = "xhigh"
+
+
 class LLMTier(enum.StrEnum):
     """Gemini의 등급. 유료(PAID)가 기본이고 무료(FREE)는 부르는 쪽이 명시한 때만 쓴다.
 
@@ -154,8 +167,27 @@ class LLMSettings:
     free_models: tuple[str, ...] = _DEFAULT_FREE_MODELS
     # 무료 키가 사실은 결제가 이어진 프로젝트의 것이면 돈이 들 수 있어, 유료였다면 들었을 값의 하루 합을 묶는다.
     free_shadow_daily_limit_krw: Decimal = Decimal("300")
-    free_requests_per_minute: int = 5
-    free_requests_per_day: int = 100
+    # 숫자를 모르는 무료 모델의 분(지난 60초)과 하루(태평양 날짜) 호출 수의 한도. 모델마다 따로 센다.
+    free_default_requests_per_minute: int = 5
+    free_default_requests_per_day: int = 20
+    # 부르는 쪽이 주지 않을 때의 생각 수준(S66). 받지 않는 모델에는 보내지 않는다. 빈 글이면 보내지 않는다.
+    thinking_level: str | None = "low"
+    # 무료의 다시 부르기와 모델 넘기기(Connectors.md 4.8.1).
+    free_attempt_timeout_seconds: float = 45.0
+    free_total_timeout_seconds: float = 180.0
+    free_max_retries: int = 3
+    # 무료 모델마다 분과 하루의 호출 수 한도. gemini-3.8-flash의 하루 20은 공급자의 429 원문(quotaValue),
+    # gemini-3.5-flash-lite는 AI Studio 화면의 1분 15번, 하루 500번에 여유를 둔 값이다.
+    free_model_requests_per_minute: Mapping[str, int] = field(
+        default_factory=lambda: types.MappingProxyType({"gemini-3.5-flash-lite": 12})
+    )
+    free_model_requests_per_day: Mapping[str, int] = field(
+        default_factory=lambda: types.MappingProxyType({"gemini-3.5-flash-lite": 450, "gemini-3.8-flash": 20})
+    )
+    # 무료 모델마다 다시 부르는 최대 횟수. 503과 시간 초과도 공급자의 하루 수에 들어 다시 부르기가 그것을 쓴다.
+    free_model_max_retries: Mapping[str, int] = field(
+        default_factory=lambda: types.MappingProxyType({"gemini-3.8-flash": 2})
+    )
     # caller마다 하루(KST) 부르는 수의 한도. 없는 caller는 수의 한도가 없다(Connectors.md 4.3).
     caller_daily_limits: Mapping[str, int] = field(
         default_factory=lambda: types.MappingProxyType({"feedback": 6})
@@ -172,8 +204,45 @@ class LLMSettings:
         object.__setattr__(self, "free_models", free_models)
         shadow = _money(self.free_shadow_daily_limit_krw, "free_shadow_daily_limit_krw", positive=True)
         object.__setattr__(self, "free_shadow_daily_limit_krw", shadow)
-        _count(self.free_requests_per_minute, "free_requests_per_minute", minimum=1)
-        _count(self.free_requests_per_day, "free_requests_per_day", minimum=1)
+        _count(self.free_default_requests_per_minute, "free_default_requests_per_minute", minimum=1)
+        _count(self.free_default_requests_per_day, "free_default_requests_per_day", minimum=1)
+        if self.thinking_level in (None, ""):
+            object.__setattr__(self, "thinking_level", None)
+        else:
+            try:
+                object.__setattr__(self, "thinking_level", ThinkingLevel(self.thinking_level))
+            except ValueError:
+                raise ValueError(
+                    f"thinking_level must be one of {', '.join(level.value for level in ThinkingLevel)} or empty"
+                ) from None
+        for name in ("free_attempt_timeout_seconds", "free_total_timeout_seconds"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{name} must be a number of seconds")
+            if not 0 < value <= 3600:
+                raise ValueError(f"{name} must be more than 0 and at most 3600 seconds")
+            object.__setattr__(self, name, float(value))
+        _count(self.free_max_retries, "free_max_retries")
+        if self.free_max_retries > 10:
+            raise ValueError("free_max_retries must be at most 10")
+        for name in ("free_model_requests_per_minute", "free_model_requests_per_day"):
+            table = getattr(self, name)
+            if not isinstance(table, Mapping):
+                raise TypeError(f"{name} must be a table of model = count")
+            per_model = {}
+            for model, limit in table.items():
+                require_model_name(model, name)
+                per_model[model] = _count(limit, f"{name}.{model}", minimum=1)
+            object.__setattr__(self, name, types.MappingProxyType(per_model))
+        if not isinstance(self.free_model_max_retries, Mapping):
+            raise TypeError("free_model_max_retries must be a table of model = count")
+        retries = {}
+        for model, count in self.free_model_max_retries.items():
+            require_model_name(model, "free_model_max_retries")
+            retries[model] = _count(count, f"free_model_max_retries.{model}")
+            if retries[model] > 10:
+                raise ValueError(f"free_model_max_retries.{model} must be at most 10")
+        object.__setattr__(self, "free_model_max_retries", types.MappingProxyType(retries))
         if not isinstance(self.caller_daily_limits, Mapping):
             raise TypeError("caller_daily_limits must be a table of caller = count")
         limits = {}
@@ -221,9 +290,16 @@ _KEYS = {
     "free_model",
     "free_models",
     "free_shadow_daily_limit_krw",
-    "free_requests_per_minute",
-    "free_requests_per_day",
+    "free_default_requests_per_minute",
+    "free_default_requests_per_day",
     "caller_daily_limits",
+    "free_attempt_timeout_seconds",
+    "thinking_level",
+    "free_total_timeout_seconds",
+    "free_max_retries",
+    "free_model_requests_per_minute",
+    "free_model_requests_per_day",
+    "free_model_max_retries",
 }
 _PRICE_REQUIRED = {"model", "since", "input", "cached_input", "output"}
 _PRICE_KEYS = _PRICE_REQUIRED | {"thinking_reserve_tokens"}

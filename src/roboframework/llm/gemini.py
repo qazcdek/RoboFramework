@@ -19,6 +19,7 @@ from roboframework.llm.client import (
     _FREE_PASS,
     CallOptions,
     Completion,
+    LLMCause,
     LLMClient,
     LLMError,
     LLMFailure,
@@ -26,6 +27,7 @@ from roboframework.llm.client import (
     Role,
     ThinkingLevel,
     Usage,
+    cause_label,
 )
 from roboframework.llm.settings import LLMTier, require_model_name, require_tier
 from roboframework.marketdata.http import open_without_redirects
@@ -47,6 +49,7 @@ THINKING_LEVELS: dict[str, frozenset[ThinkingLevel]] = {
 }
 _CODE = re.compile(r"[A-Za-z0-9_]{1,64}")
 _TRUNCATED = {"MAX_TOKENS", "CONTINUATION"}
+_TIMED_OUT = "timed out"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -140,7 +143,7 @@ def _error_code(body: bytes) -> str | None:
     # 공급자의 오류 글은 요청을 되풀이할 수 있어 넣지 않고, 코드만 꺼낸다.
     try:
         data = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return None
     error = data.get("error") if isinstance(data, dict) else None
     if not isinstance(error, dict):
@@ -150,6 +153,60 @@ def _error_code(body: bytes) -> str | None:
         if isinstance(value, str) and _CODE.fullmatch(value):
             return value
     return None
+
+
+_QUOTA_FAILURE = "type.googleapis.com/google.rpc.QuotaFailure"
+_RETRY_INFO = "type.googleapis.com/google.rpc.RetryInfo"
+# 하루 한도의 수는 0~9로만 된 짧은 숫자(9자리까지)일 때만 읽는다("²"나 아주 긴 숫자는 버린다).
+_QUOTA_VALUE = re.compile(r"[0-9]{1,9}")
+_DELAY = re.compile(r"(\d+(?:\.\d+)?)s")
+
+
+def error_cause(status: int, body: bytes) -> tuple[LLMCause | None, float | None, int | None]:
+    """오류 응답의 정해진 칸으로 원인, 다시 불러도 되는 때까지의 초, 하루 한도의 수를 꺼낸다.
+
+    503은 붐빔이다. 429는 QuotaFailure의 quotaId로 하루 한도와 분 한도를 나누고, RetryInfo의
+    retryDelay를 읽는다. 공급자의 글(message)은 보지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+    """
+    if status == 503:
+        return LLMCause.BUSY, None, None
+    if status != 429:
+        return None, None, None
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None, None, None
+    error = data.get("error") if isinstance(data, dict) else None
+    details = error.get("details") if isinstance(error, dict) else None
+    cause = None
+    delay = None
+    limit = None
+    for detail in details if isinstance(details, list) else []:
+        if not isinstance(detail, dict):
+            continue
+        if detail.get("@type") == _QUOTA_FAILURE:
+            violations = detail.get("violations")
+            for violation in violations if isinstance(violations, list) else []:
+                if not isinstance(violation, dict):
+                    continue
+                quota = violation.get("quotaId")
+                if not isinstance(quota, str):
+                    continue
+                if "PerDay" in quota:
+                    cause = LLMCause.DAILY_QUOTA
+                    value = violation.get("quotaValue")
+                    if isinstance(value, str) and _QUOTA_VALUE.fullmatch(value):
+                        limit = int(value)
+                elif "PerMinute" in quota and cause is None:
+                    cause = LLMCause.MINUTE_QUOTA
+        elif detail.get("@type") == _RETRY_INFO:
+            text = detail.get("retryDelay")
+            match = _DELAY.fullmatch(text) if isinstance(text, str) else None
+            if match:
+                delay = float(match.group(1))
+    return cause, delay, limit
 
 
 class GeminiClient(LLMClient):
@@ -280,13 +337,7 @@ class GeminiClient(LLMClient):
                 "a free tier GeminiClient sends only through create_llm; not calling the LLM",
                 kind=LLMFailure.NOT_ALLOWED,
             )
-        level = options.thinking_level
-        supported = THINKING_LEVELS.get(self.model)
-        if level is not None and supported is not None and level not in supported:
-            raise LLMError(
-                f"model {self.model} does not accept thinking level {level}; not calling the LLM",
-                kind=LLMFailure.BAD_REQUEST,
-            )
+        self.check_options(options)
         body = json.dumps(self.request_body(messages, max_output_tokens, options)).encode("utf-8")
         timeout = options.timeout_seconds or self._timeout
         wall = options.attempt_timeout
@@ -305,15 +356,58 @@ class GeminiClient(LLMClient):
         if failure is not None or not isinstance(response, HttpResponse):
             # 요청이 닿았는지 모르므로 다시 부르지 않고, 사용량을 모른다(lost).
             what = failure or f"http returned {type(response).__name__}"
+            timed_out = failure is not None and failure.startswith(_TIMED_OUT)
+            cause = LLMCause.TIMEOUT if timed_out else None
+            suffix = f" {cause_label(cause)}" if cause else ""
             raise LLMError(
-                f"Gemini request failed: {what}", kind=LLMFailure.NETWORK, lost=True
+                f"Gemini request failed: {what}{suffix}",
+                kind=LLMFailure.NETWORK,
+                lost=True,
+                cause=cause,
             )
         return self._read(response)
+
+    def check_options(self, options: CallOptions) -> None:
+        """보내기 전에 알 수 있는 틀린 인자를 거절한다. 모델 표가 받지 않는 생각 값은 bad_request.
+
+        @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+        """
+        level = options.thinking_level
+        supported = THINKING_LEVELS.get(self.model)
+        if level is not None and supported is not None and level not in supported:
+            raise LLMError(
+                f"model {self.model} does not accept thinking level {level}; not calling the LLM",
+                kind=LLMFailure.BAD_REQUEST,
+            )
+
+    def accepts_thinking_level(self, level: ThinkingLevel) -> bool:
+        """모델 표(THINKING_LEVELS)에 있고 그 수준을 받으면 True. 표에 없는 모델은 False.
+
+        @doc: knowledge/semantic/design/Connectors.md#44-설정
+        """
+        supported = THINKING_LEVELS.get(self.model)
+        return supported is not None and level in supported
+
+    def with_model(self, model: str) -> "GeminiClient":
+        """같은 키, 등급, http, 시간으로 다른 모델을 부르는 클라이언트. 무료 모델 넘기기에 쓴다.
+
+        @doc: knowledge/semantic/design/Connectors.md#481-무료의-다시-부르기와-모델-넘기기
+        """
+        return GeminiClient(
+            api_key=self._api_key,
+            model=model,
+            tier=self._tier,
+            http=self._http,
+            timeout_seconds=self._timeout,
+            base_url=self._base_url,
+        )
 
     def _send(self, request: HttpRequest) -> tuple[object, str | None]:
         try:
             return self._http(request), None
         except (OSError, http.client.HTTPException) as error:
+            if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
+                return None, _TIMED_OUT
             return None, type(error).__name__
         except Exception as error:
             return None, type(error).__name__
@@ -326,18 +420,30 @@ class GeminiClient(LLMClient):
         worker.start()
         worker.join(seconds)
         if not box:
-            return None, f"timed out after {seconds:g} s"
+            return None, f"{_TIMED_OUT} after {seconds:g} s"
         return box[0]
 
     def _read(self, response: HttpResponse) -> Completion:
         status = response.status
         if status != 200:
             code = _error_code(response.body)
+            cause, delay, limit = error_cause(status, response.body)
             label = f"Gemini HTTP {status}" + (f" {code}" if code else "")
+            if cause is not None:
+                label += f" {cause_label(cause)}" + (f" limit {limit}" if limit is not None else "")
             if status == 429:
-                raise LLMError(label, kind=LLMFailure.RATE_LIMIT, retryable=True)
+                # 하루 한도는 다시 불러도 안 된다.
+                raise LLMError(
+                    label,
+                    kind=LLMFailure.RATE_LIMIT,
+                    retryable=cause is not LLMCause.DAILY_QUOTA,
+                    cause=cause,
+                    retry_after_seconds=delay,
+                )
             if status >= 500:
-                raise LLMError(label, kind=LLMFailure.SERVER, retryable=True, lost=True)
+                raise LLMError(
+                    label, kind=LLMFailure.SERVER, retryable=True, lost=True, cause=cause
+                )
             if status in (401, 403):
                 raise LLMError(label, kind=LLMFailure.AUTH)
             if 300 <= status < 400:
@@ -352,7 +458,7 @@ class GeminiClient(LLMClient):
             if usage is not None and usage.total_tokens == 0:
                 # {}이거나 모두 0인 사용량은 셈이 아니다. 모르는 것으로 두어 잡아 둔 만큼 센다.
                 usage = None
-        except (ValueError, UnicodeDecodeError, TypeError):
+        except (ValueError, UnicodeDecodeError, TypeError, RecursionError):
             raise LLMError(
                 "Gemini response is malformed", kind=LLMFailure.MALFORMED, lost=True
             ) from None

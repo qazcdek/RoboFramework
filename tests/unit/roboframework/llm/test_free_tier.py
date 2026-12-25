@@ -201,10 +201,10 @@ def test_free_failures_never_switch_to_paid(env: Env, status: int, kind: LLMFail
 
     @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
     """
-    _settings_file(env, 'max_retries = 2\nretry_base_seconds = "0"\n')
+    _settings_file(env, 'free_max_retries = 2\nretry_base_seconds = "0"\n')
     error_body = json.dumps({"error": {"code": "RESOURCE_EXHAUSTED", "message": FREE_KEY}}).encode()
     env.responses = [HttpResponse(status=status, body=error_body) for _ in range(5)]
-    llm = env.create(tier="free")
+    llm = env.create(tier="free", fallback=False)
     with pytest.raises(LLMError) as caught:
         llm.complete(HELLO, max_output_tokens=10)
     assert caught.value.kind is kind
@@ -242,27 +242,33 @@ def test_shadow_daily_limit_refuses_before_calling(env: Env) -> None:
 
 
 def test_request_limits_per_minute_and_pacific_day(env: Env) -> None:
-    """무료 호출 수가 분 한도나 태평양 시각 하루 한도에 닿으면 부르지 않는다.
+    """무료 호출 수가 그 모델의 분 한도나 태평양 시각 하루 한도에 닿으면 부르지 않는다.
 
     @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
     """
-    _settings_file(env, "free_requests_per_minute = 2\nfree_requests_per_day = 4\n")
+    _settings_file(
+        env,
+        '[free_model_requests_per_minute]\n"gemini-3.5-flash-lite" = 2\n'
+        '[free_model_requests_per_day]\n"gemini-3.5-flash-lite" = 4\n',
+    )
     # 태평양 시각 12-25의 자정은 KST 12-25 17:00이다(PST, UTC-8).
     env.now = dt.datetime(2026, 12, 25, 16, 0, tzinfo=KST)
-    llm = env.create(tier="free")
+    llm = env.create(tier="free", fallback=False)
     llm.complete(HELLO, max_output_tokens=10)
     llm.complete(HELLO, max_output_tokens=10)
-    with pytest.raises(LLMBudgetError) as minute:
+    with pytest.raises(LLMError) as minute:
         llm.complete(HELLO, max_output_tokens=10)
-    assert "per minute" in str(minute.value) and len(env.sent) == 2
+    assert minute.value.kind is LLMFailure.BUDGET and "분 한도(minute_quota)" in str(minute.value)
+    assert len(env.sent) == 2
     env.now += dt.timedelta(seconds=61)
     llm.complete(HELLO, max_output_tokens=10)
     env.now += dt.timedelta(seconds=61)
     llm.complete(HELLO, max_output_tokens=10)
     env.now += dt.timedelta(seconds=61)
-    with pytest.raises(LLMBudgetError) as day:
+    with pytest.raises(LLMError) as day:
         llm.complete(HELLO, max_output_tokens=10)
-    assert "per day" in str(day.value) and len(env.sent) == 4
+    assert day.value.kind is LLMFailure.BUDGET and "하루 한도(daily_quota)" in str(day.value)
+    assert len(env.sent) == 4
     env.now = dt.datetime(2026, 12, 25, 17, 1, tzinfo=KST)
     llm.complete(HELLO, max_output_tokens=10)
     assert len(env.sent) == 5
@@ -317,7 +323,9 @@ def test_settings_free_table_and_limits() -> None:
     with pytest.raises(ValueError):
         LLMSettings(free_model="gemini-3.1-pro-preview")
     with pytest.raises(ValueError):
-        LLMSettings(free_requests_per_minute=0)
+        LLMSettings(free_default_requests_per_minute=0)
+    with pytest.raises(ValueError):
+        LLMSettings(free_model_requests_per_day={"gemini-3.8-flash": 0})
     with pytest.raises(ValueError):
         LLMSettings(free_shadow_daily_limit_krw="0")
     with pytest.raises(TypeError):

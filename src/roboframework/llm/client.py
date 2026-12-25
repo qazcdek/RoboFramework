@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from roboframework.llm.settings import LLMTier
+from roboframework.llm.settings import LLMTier, ThinkingLevel
 from roboframework.market import require_text
 
 # 무료 등급의 클라이언트가 보내도 되는 때의 표시. BudgetedLLM이 허락 목록과 기록을 지난 한 시도 동안만
@@ -138,6 +138,34 @@ class LLMFailure(enum.StrEnum):
     UNKNOWN = "unknown"
 
 
+class LLMCause(enum.StrEnum):
+    """실패의 원인을 우리가 고른 낱말로 나눈 것. 공급자의 글을 옮기지 않고 이것으로 알린다.
+
+    @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+    """
+
+    BUSY = "busy"
+    DAILY_QUOTA = "daily_quota"
+    MINUTE_QUOTA = "minute_quota"
+    TIMEOUT = "timeout"
+
+
+_CAUSE_WORDS = {
+    LLMCause.BUSY: "붐빔",
+    LLMCause.DAILY_QUOTA: "하루 한도",
+    LLMCause.MINUTE_QUOTA: "분 한도",
+    LLMCause.TIMEOUT: "시간 초과",
+}
+
+
+def cause_label(cause: LLMCause | None) -> str:
+    """원인을 글에 넣는 꼴("붐빔(busy)"). 원인이 없으면 빈 글.
+
+    @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+    """
+    return "" if cause is None else f"{_CAUSE_WORDS[cause]}({cause.value})"
+
+
 class LLMError(Exception):
     """LLM 호출 실패. 실패한 호출에서도 센 사용량과 종류, 다시 불러도 되는지, 답을 잃었는지를 담는다.
 
@@ -152,6 +180,8 @@ class LLMError(Exception):
         kind: LLMFailure | str = LLMFailure.UNKNOWN,
         retryable: bool = False,
         lost: bool = False,
+        cause: LLMCause | str | None = None,
+        retry_after_seconds: float | None = None,
     ) -> None:
         super().__init__(message)
         if usage is not None and not isinstance(usage, Usage):
@@ -160,6 +190,8 @@ class LLMError(Exception):
         self.kind = LLMFailure(kind)
         self.retryable = bool(retryable)
         self.lost = bool(lost)
+        self.cause = None if cause is None else LLMCause(cause)
+        self.retry_after_seconds = retry_after_seconds
 
 
 class LLMBudgetError(LLMError):
@@ -169,17 +201,9 @@ class LLMBudgetError(LLMError):
     """
 
 
-class ThinkingLevel(enum.StrEnum):
-    """생각의 깊이. 모델마다 받는 값이 다르다(Connectors.md 4.1의 표).
-
-    @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
-    """
-
-    MINIMAL = "minimal"
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-    XHIGH = "xhigh"
+# 시간 한도의 위쪽 끝(초). 이보다 긴 한도는 실수로 보고 받지 않는다.
+# @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+MAX_TIMEOUT_SECONDS = 3600.0
 
 
 def _seconds(value: object, name: str) -> float | None:
@@ -187,8 +211,8 @@ def _seconds(value: object, name: str) -> float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{name} must be a number of seconds, got {type(value).__name__}")
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{name} must be a positive finite number of seconds")
+    if not math.isfinite(value) or value <= 0 or value > MAX_TIMEOUT_SECONDS:
+        raise ValueError(f"{name} must be more than 0 and at most {MAX_TIMEOUT_SECONDS:g} seconds")
     return float(value)
 
 
@@ -220,7 +244,8 @@ class CallOptions:
             if not isinstance(response_schema, Mapping):
                 raise TypeError("response_schema must be a mapping")
             try:
-                schema = json.dumps(response_schema, ensure_ascii=False, sort_keys=True, allow_nan=False)
+                # 칸의 차례를 준 대로 둔다(까닭을 먼저 쓰게 하는 스키마처럼 차례가 뜻을 가질 수 있다).
+                schema = json.dumps(response_schema, ensure_ascii=False, allow_nan=False)
             except (TypeError, ValueError):
                 raise TypeError("response_schema must hold JSON values only") from None
         level = None
@@ -272,6 +297,19 @@ class LLMClient(ABC):
         @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
         """
         return None
+
+    def accepts_thinking_level(self, level: "ThinkingLevel") -> bool:
+        """이 모델이 그 생각 수준을 받는다고 알고 있는가. 모르면 False(기본 생각 수준을 보내지 않는다).
+
+        @doc: knowledge/semantic/design/Connectors.md#44-설정
+        """
+        return False
+
+    def check_options(self, options: "CallOptions") -> None:
+        """보내기 전에 알 수 있는 틀린 인자를 거절한다. 기본은 아무것도 하지 않는다.
+
+        @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+        """
 
     def complete(
         self,
