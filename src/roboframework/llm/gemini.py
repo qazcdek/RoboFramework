@@ -24,6 +24,7 @@ from roboframework.llm.client import (
     Usage,
 )
 from roboframework.llm.settings import require_model_name
+from roboframework.marketdata.http import open_without_redirects
 
 KEY_NAME = "GEMINI_API_KEY"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/"
@@ -56,15 +57,6 @@ class HttpResponse:
     body: bytes = field(repr=False)
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    # urllib은 3xx를 따라가며 머리(키 포함)를 다른 호스트에도 그대로 보낸다. 따라가지 않고 3xx를 응답으로 돌려준다.
-    def redirect_request(self, *args: object, **kwargs: object) -> None:
-        return None
-
-
-_OPENER = urllib.request.build_opener(_NoRedirect)
-
-
 def urllib_http(request: HttpRequest) -> HttpResponse:
     """urllib로 요청을 보낸다. 3xx를 따라가지 않고, HTTP 오류 상태와 3xx도 응답으로 돌려준다.
 
@@ -76,7 +68,8 @@ def urllib_http(request: HttpRequest) -> HttpResponse:
         request.url, data=request.body, headers=dict(request.headers), method=request.method
     )
     try:
-        with _OPENER.open(outgoing, timeout=request.timeout_seconds) as response:
+        # redirect를 따라가지 않는 처리기는 연결들이 함께 쓴다(marketdata.http).
+        with open_without_redirects(outgoing, request.timeout_seconds) as response:
             return HttpResponse(status=response.status, body=response.read())
     except urllib.error.HTTPError as error:
         with error:
@@ -275,6 +268,9 @@ class GeminiClient(LLMClient):
             if not isinstance(data, dict):
                 raise ValueError("response is not an object")
             usage = usage_from(data.get("usageMetadata"))
+            if usage is not None and usage.total_tokens == 0:
+                # {}이거나 모두 0인 사용량은 셈이 아니다. 모르는 것으로 두어 잡아 둔 만큼 센다.
+                usage = None
         except (ValueError, UnicodeDecodeError, TypeError):
             raise LLMError(
                 "Gemini response is malformed", kind=LLMFailure.MALFORMED, lost=True

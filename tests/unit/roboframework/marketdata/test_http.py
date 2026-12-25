@@ -10,6 +10,7 @@ import urllib.request
 
 import pytest
 
+import roboframework.marketdata.http as http_module
 from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.http import (
     HttpRequest,
@@ -33,7 +34,7 @@ def test_urllib_http_returns_error_status(monkeypatch: pytest.MonkeyPatch) -> No
             request.full_url, 500, "error", None, io.BytesIO(b'{"rt_cd":"1"}')
         )  # type: ignore[arg-type]
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(http_module, "open_without_redirects", urlopen)
     response = urllib_http(HttpRequest(method="GET", url="https://example.invalid/a"))
     assert response == HttpResponse(status=500, body=b'{"rt_cd":"1"}')
 
@@ -53,14 +54,14 @@ def test_urllib_http_returns_lowercase_headers(monkeypatch: pytest.MonkeyPatch) 
             super().__init__(b"{}")
             self.headers = headers
 
-    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: Response())
+    monkeypatch.setattr(http_module, "open_without_redirects", lambda request, timeout: Response())
     response = urllib_http(HttpRequest(method="GET", url="https://example.invalid/a"))
     assert response.headers == {"tr_cont": "M"}
 
     def failing(request: urllib.request.Request, timeout: float) -> object:
         raise urllib.error.HTTPError(request.full_url, 500, "error", headers, io.BytesIO(b"{}"))
 
-    monkeypatch.setattr(urllib.request, "urlopen", failing)
+    monkeypatch.setattr(http_module, "open_without_redirects", failing)
     response = urllib_http(HttpRequest(method="GET", url="https://example.invalid/a"))
     assert (response.status, response.headers) == (500, {"tr_cont": "M"})
 
@@ -84,7 +85,7 @@ def test_urllib_http_wraps_network_failure(
     def urlopen(request: urllib.request.Request, timeout: float) -> object:
         raise failure
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(http_module, "open_without_redirects", urlopen)
     with pytest.raises(MarketDataError) as caught:
         urllib_http(HttpRequest(method="GET", url="https://example.invalid/a"))
     assert caught.value.kind is FailureKind.TRANSIENT
@@ -107,7 +108,7 @@ def test_urllib_http_wraps_failure_while_reading_error_body(
             request.full_url, 500, "error", None, Broken()
         )  # type: ignore[arg-type]
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(http_module, "open_without_redirects", urlopen)
     with pytest.raises(MarketDataError) as caught:
         urllib_http(HttpRequest(method="GET", url="https://example.invalid/a"))
     assert caught.value.kind is FailureKind.TRANSIENT
@@ -219,3 +220,91 @@ def test_require_callable() -> None:
     assert require_callable(len, "http") is len
     with pytest.raises(TypeError):
         require_callable("len", "http")
+
+
+REDIRECTS = (301, 302, 303, 307, 308)
+_SECRET = "SECRET-KEY-must-not-travel-0001"
+
+
+def test_urllib_http_does_not_follow_redirects_to_another_server() -> None:
+    """301·302·303·307·308을 GET과 POST로 받아도 따라가지 않고, 둘째 서버는 요청을 하나도 받지 않는다.
+
+    로컬 서버 둘(127.0.0.1)만 쓴다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    import http.server
+    import threading
+
+    seen: list[str] = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("appkey") or "")
+            self.send_response(200)
+            self.send_header("content-length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_POST = do_GET
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+    location = f"http://localhost:{target.server_port}/stolen?crtfc_key={_SECRET}"
+    status_box = [302]
+
+    class Redirector(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(status_box[0])
+            self.send_header("Location", location)
+            self.send_header("content-length", "0")
+            self.end_headers()
+
+        do_POST = do_GET
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    redirector = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
+    for server in (target, redirector):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for status in REDIRECTS:
+            status_box[0] = status
+            for method, body in (("GET", None), ("POST", b"{}")):
+                response = urllib_http(
+                    HttpRequest(
+                        method=method,
+                        url=f"http://127.0.0.1:{redirector.server_port}/api",
+                        headers={"appkey": _SECRET, "content-type": "application/json"},
+                        body=body,
+                    )
+                )
+                assert response.status == status
+                assert response.headers["location"] == location
+        assert seen == []
+    finally:
+        for server in (target, redirector):
+            server.shutdown()
+            server.server_close()
+
+
+@pytest.mark.parametrize("status", REDIRECTS)
+def test_send_request_fails_on_redirect_without_location(
+    status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """send_request는 3xx를 성공으로 돌려주지 않고 UNKNOWN으로 낸다. Location의 주소는 글과 로그에 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    response = HttpResponse(
+        status=status, body=b"", headers={"location": f"https://elsewhere.example/x?k={_SECRET}"}
+    )
+    with pytest.raises(MarketDataError) as raised:
+        send_request(lambda request: response, HttpRequest(method="GET", url="https://a/b"), label="list", hide=lambda t: t)
+    assert raised.value.kind is FailureKind.UNKNOWN
+    assert str(raised.value) == f"list request was redirected (HTTP {status}); not followed"
+    assert "elsewhere" not in caplog.text and _SECRET not in caplog.text

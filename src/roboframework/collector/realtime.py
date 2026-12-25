@@ -14,7 +14,7 @@ from typing import Protocol
 
 from roboframework.collector.intraday_watch import IntradayWatcher, WatchEvent
 from roboframework.market import Market, require_aware
-from roboframework.marketdata import FailureKind, MarketDataError
+from roboframework.marketdata import MarketDataError
 from roboframework.marketdata.kis import KisEnvironment, KisIndexSeries
 from roboframework.marketdata.kis_realtime import (
     IndexTick,
@@ -45,8 +45,6 @@ _SLOW_ALERTS = timedelta(seconds=1)
 # 동시호가가 시작하는 때에 붙고, 장이 끝나고 10분 뒤에 끊는다.
 _CONNECT_AT = time(8, 30)
 _DISCONNECT_AT = time(15, 40)
-# 빈 구간을 여는 실패 종류. 나머지는 세고 넘긴다.
-_GAP_KINDS = frozenset({FailureKind.TRANSIENT, FailureKind.AUTH, FailureKind.RATE_LIMIT})
 _CHANNEL_NAMES = {
     RealtimeChannel.ORDER_BOOK: "order_book",
     RealtimeChannel.TRADE: "trade",
@@ -56,10 +54,14 @@ _CHANNELS_BY_NAME = {name: channel for channel, name in _CHANNEL_NAMES.items()}
 _INDEXES = (KisIndexSeries.KOSPI, KisIndexSeries.KOSPI200)
 
 Entry = tuple[RealtimeChannel, str]
+# retry_at 속성이 없는 세션(옛 연결, 시험의 가짜)을 가린다.
+_NO_RETRY_AT = object()
 
 
 class RealtimeClient(Protocol):
     """실시간 세션 하나. KisRealtimeClient가 이 모양이다.
+
+    다음 시도 때를 정하는 세션은 retry_at 속성(datetime | None)도 내놓는다(13.4).
 
     @doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기
     """
@@ -109,6 +111,7 @@ class RealtimeSessions:
         clock: Callable[[], datetime] | None = None,
         sleep: Callable[[float], None] | None = None,
         error_wait: timedelta = timedelta(seconds=5),
+        alert_after: timedelta = timedelta(minutes=10),
         slots: int = _SLOTS,
     ) -> None:
         environments = tuple(environments)
@@ -119,9 +122,18 @@ class RealtimeSessions:
                 raise TypeError(f"environment must be KisEnvironment, got {environment!r}")
         if not isinstance(error_wait, timedelta) or error_wait < timedelta(0):
             raise ValueError("error_wait must be a non-negative timedelta")
+        if not isinstance(alert_after, timedelta) or alert_after <= timedelta(0):
+            raise ValueError("alert_after must be a positive timedelta")
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
         self._sleep = sleep if sleep is not None else _time.sleep
         self._error_wait = error_wait
+        self._alert_after = alert_after
+        # 세션마다 이어진 실패 수, 이어짐이 시작된 때, 알렸는지와
+        # 연결이 retry_at을 내놓지 않을 때 다시 부를 때.
+        self._failures: Counter[KisEnvironment] = Counter()
+        self._failing_since: dict[KisEnvironment, datetime] = {}
+        self._retry_at: dict[KisEnvironment, datetime] = {}
+        self._alerted: set[KisEnvironment] = set()
         self._slots = slots
         make = make_client if make_client is not None else _default_client
         inner = connect if connect is not None else _default_connect
@@ -193,17 +205,25 @@ class RealtimeSessions:
     def poll(self, timeout: float = 0.5) -> int:
         """등록이 있는 세션마다 사건을 받아 나눠 주고 받은 수를 돌려준다."""
         received = 0
+        polled = False
+        waits: list[datetime] = []
         for environment, client in self._clients.items():
             if not self._active(environment):
                 continue
             if self.started_at is None:
                 self.started_at = self._clock()
+            retry_at = self._next_try(environment, client)
+            if retry_at is not None and self._clock() < retry_at:
+                # 실패가 이어진 세션만 쉰다. 다른 세션은 그대로 받는다.
+                waits.append(retry_at)
+                continue
+            polled = True
             try:
                 events = client.receive(timeout)
             except MarketDataError as error:
                 self._failed(environment, error)
                 continue
-            self._alive[environment] = self._clock()
+            self._succeeded(environment)
             for event in events:
                 received += 1
                 for listener in list(self._listeners):
@@ -211,6 +231,10 @@ class RealtimeSessions:
                         listener(environment, event)
                     except Exception as error:  # 듣는 쪽 하나가 다른 쪽을 막지 않게 한다.
                         _LOG.error("realtime listener failed: %s", type(error).__name__)
+        if not polled and waits:
+            # 모두 쉬는 중이면 바쁘게 돌지 않되, 부르는 쪽의 감시 확인이 돌 만큼만 잔다.
+            rest = (min(waits) - self._clock()).total_seconds()
+            self._sleep(max(0.0, min(timeout, rest)))
         return received
 
     def gaps(self) -> tuple[RealtimeGap, ...]:
@@ -218,7 +242,7 @@ class RealtimeSessions:
         return (*self._gaps, *self._open_gaps.values())
 
     def errors(self) -> dict[str, int]:
-        """빈 구간을 열지 않은 실패의 종류별 횟수."""
+        """실패의 종류별 횟수."""
         return dict(self._errors)
 
     def close(self) -> None:
@@ -270,16 +294,50 @@ class RealtimeSessions:
         return connect
 
     def _failed(self, environment: KisEnvironment, error: MarketDataError) -> None:
+        """어떤 실패든 빈 구간을 열고 세며, 오래 이어지면 한 번 알린다."""
+        now = self._clock()
         _LOG.warning("realtime %s failed: %s %s", environment, error.kind, error.code)
-        if error.kind not in _GAP_KINDS:
-            self._errors[error.kind.value] += 1
-            return
+        self._errors[error.kind.value] += 1
         if environment not in self._open_gaps:
-            start = self._alive.get(environment, self._clock())
+            # 그날 한 번도 받지 못했으면 처음 부른 때부터 빈 구간이다.
+            start = self._alive.get(environment, self.started_at or now)
             self._open_gaps[environment] = RealtimeGap(
-                session=environment.value, start=start, end=None, reason=error.kind.value
+                session=environment.value, start=min(start, now), end=None, reason=error.kind.value
             )
-        self._sleep(self._error_wait.total_seconds())
+        self._failures[environment] += 1
+        since = self._failing_since.setdefault(environment, now)
+        # 기다림은 연결이 정한다(retry_at). 내놓지 않는 연결에만 늘리지 않는 error_wait를 쓴다.
+        self._retry_at[environment] = now + self._error_wait
+        if now - since >= self._alert_after and environment not in self._alerted:
+            self._alerted.add(environment)
+            _LOG.error(
+                "realtime %s has failed %d times since %s (last %s)",
+                environment,
+                self._failures[environment],
+                since.isoformat(),
+                error.kind,
+            )
+
+    def _next_try(self, environment: KisEnvironment, client: RealtimeClient) -> datetime | None:
+        """그 세션을 다시 부를 수 있는 때. 연결이 retry_at을 내놓으면 그것만 쓴다."""
+        retry_at = getattr(client, "retry_at", _NO_RETRY_AT)
+        if retry_at is _NO_RETRY_AT:
+            return self._retry_at.get(environment)
+        if retry_at is None:
+            return None
+        return require_aware(retry_at, "retry_at")
+
+    def _succeeded(self, environment: KisEnvironment) -> None:
+        """무사히 받았다. 열린 빈 구간을 닫고 쉬기를 처음으로 돌린다."""
+        now = self._clock()
+        self._alive[environment] = now
+        gap = self._open_gaps.pop(environment, None)
+        if gap is not None:
+            self._gaps.append(replace(gap, end=max(now, gap.start)))
+        self._failures.pop(environment, None)
+        self._failing_since.pop(environment, None)
+        self._retry_at.pop(environment, None)
+        self._alerted.discard(environment)
 
 
 def choose_realtime(

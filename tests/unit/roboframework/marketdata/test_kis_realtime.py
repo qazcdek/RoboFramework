@@ -201,6 +201,8 @@ def _connected(make_client: Callable[..., KisRealtimeClient], **overrides: objec
         ({"max_subscriptions": 0}, ValueError),
         ({"max_subscriptions": 1.0}, TypeError),
         ({"reconnect_wait": timedelta(seconds=-1)}, ValueError),
+        ({"max_reconnect_wait": 60}, TypeError),
+        ({"reconnect_wait": timedelta(seconds=61)}, ValueError),
         ({"connect": "ws"}, TypeError),
     ],
 )
@@ -473,21 +475,71 @@ def test_malformed_feeds(
     assert raised.value.kind is FailureKind.MALFORMED
 
 
+def _ticking(
+    make_client: Callable[..., KisRealtimeClient],
+    sleeps: list[float],
+    clock: list[datetime],
+    **overrides: object,
+) -> KisRealtimeClient:
+    """가짜 sleep이 시계를 그만큼 흘려보내고, 접속키 발급 간격 기다림은 섞이지 않는 클라이언트."""
+    ticks = iter(range(0, 10**9, 1000))
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock[0] += timedelta(seconds=seconds)
+
+    client = make_client(monotonic=lambda: float(next(ticks)), sleep=sleep, **overrides)
+    client.subscribe(RealtimeChannel.ORDER_BOOK, "005930")
+    return client
+
+
+def _drive(client: KisRealtimeClient, calls: int) -> list[str]:
+    """receive를 정한 번 부르고 결과(ok 또는 예외 종류)를 모은다."""
+    results = []
+    for _ in range(calls):
+        try:
+            client.receive(timeout=1000)
+        except MarketDataError as error:
+            results.append(str(error.kind))
+        else:
+            results.append("ok")
+    return results
+
+
 def test_reconnects_and_resubscribes_after_drop(
-    make_client: Callable[..., KisRealtimeClient], server: FakeServer, sleeps: list[float]
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
 ) -> None:
-    """끊기면 기다렸다 다시 붙어 목록을 다시 등록하고, 접속키는 다시 쓴다.
+    """끊기면 그 받기가 실패를 내고, 다음 시도 때까지는 외부를 부르지 않으며, 그 뒤 다시 붙어 다시 등록한다.
 
     @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
     """
     first, second = FakeWebSocket(), FakeWebSocket()
     server.sockets = [first, second]
-    client = _connected(make_client)
+    client = _ticking(make_client, sleeps, clock)
+    assert client.receive() == () and client.retry_at is None
     client.subscribe(RealtimeChannel.TRADE, "005930")
     first.incoming = [MarketDataError("closed", kind=FailureKind.TRANSIENT)]
+    with pytest.raises(MarketDataError) as raised:
+        client.receive()
+    assert raised.value.kind is FailureKind.TRANSIENT
+    assert "connection lost" in str(raised.value)
+    assert first.closed and sleeps == []
+    assert client.retry_at == clock[0] + timedelta(seconds=5)
+    with pytest.raises(MarketDataError) as again:
+        client.receive(timeout=1.0)
+    assert again.value is raised.value
+    assert sleeps == [1.0] and len(server.urls) == 1
+    with pytest.raises(MarketDataError):
+        client.receive(timeout=0)
+    assert sleeps == [1.0, 0.0] and len(server.urls) == 1
+    with pytest.raises(MarketDataError):
+        client.receive(timeout=30)
+    assert sleeps == [1.0, 0.0, 4.0]
     assert client.receive() == ()
-    assert first.closed
-    assert 5.0 in sleeps
+    assert client.retry_at is None
     assert second.registrations() == [("1", "H0STASP0", "005930"), ("1", "H0STCNT0", "005930")]
     assert len(server.http_requests) == 1
     second.incoming = [f"0|H0STCNT0|001|{TRADE}"]
@@ -495,22 +547,176 @@ def test_reconnects_and_resubscribes_after_drop(
 
 
 def test_failed_reconnect_raises_then_retries(
-    make_client: Callable[..., KisRealtimeClient], server: FakeServer
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
 ) -> None:
-    """다시 붙기가 실패하면 TRANSIENT 오류이고 다음 받기가 다시 붙는다.
+    """다시 붙기가 실패하면 TRANSIENT 오류이고, 더 긴 기다림 뒤의 받기가 다시 붙는다.
 
     @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
     """
     first, second = FakeWebSocket(), FakeWebSocket()
     server.sockets = [first, second]
-    client = _connected(make_client)
+    client = _ticking(make_client, sleeps, clock)
+    assert client.receive() == ()
     first.incoming = [MarketDataError("closed", kind=FailureKind.TRANSIENT)]
     server.connect_failures = 1
-    with pytest.raises(MarketDataError) as raised:
-        client.receive()
-    assert raised.value.kind is FailureKind.TRANSIENT
-    assert client.receive() == ()
+    assert _drive(client, 5) == ["TRANSIENT", "TRANSIENT", "TRANSIENT", "TRANSIENT", "ok"]
+    assert sleeps == [5.0, 10.0]
     assert second.registrations() == [("1", "H0STASP0", "005930")]
+
+
+_REFUSALS = {
+    "302": HttpResponse(status=302, body=b"", headers={"Location": "https://example.invalid/x"}),
+    "307": HttpResponse(status=307, body=b'{"approval_key": "redirected"}'),
+    "403": HttpResponse(status=403, body=b'{"error_code": "EGW00103", "error_description": "bad"}'),
+    "400": HttpResponse(status=400, body=b"not json"),
+    "200": HttpResponse(status=200, body=b'{"rt_cd": "1"}'),
+    "500": HttpResponse(status=500, body=b""),
+}
+
+
+@pytest.mark.parametrize("refusal", sorted(_REFUSALS))
+def test_refused_approval_waits_longer_each_time(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
+    refusal: str,
+) -> None:
+    """접속키 발급이 어떤 까닭으로든 거부되면 다음 시도 때를 정하고, 이어지면 두 배씩 늘려 한계에서 멈춘다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    server.approvals = [_REFUSALS[refusal]]
+    client = _ticking(make_client, sleeps, clock)
+    results = _drive(client, 16)
+    assert "ok" not in results
+    assert len(server.http_requests) == 8
+    assert server.urls == []
+    assert sleeps == [5.0, 10.0, 20.0, 40.0, 60.0, 60.0, 60.0, 60.0]
+    assert client.retry_at == clock[0]
+
+
+def test_wait_never_blocks_longer_than_timeout(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
+) -> None:
+    """다음 시도 때까지 60초가 남아도 받기 한 번은 timeout만 쉬고 외부를 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    server.approvals = [_REFUSALS["403"]]
+    client = _ticking(make_client, sleeps, clock, reconnect_wait=timedelta(seconds=60))
+    with pytest.raises(KisApiError) as first:
+        client.receive(timeout=1.0)
+    retry_at = client.retry_at
+    assert retry_at == clock[0] + timedelta(seconds=60)
+    for _ in range(59):
+        with pytest.raises(KisApiError) as again:
+            client.receive(timeout=1.0)
+        assert again.value is first.value
+    assert sleeps == [1.0] * 59 and len(server.http_requests) == 1
+    assert client.retry_at == retry_at
+    with pytest.raises(KisApiError):
+        client.receive(timeout=1.0)
+    assert len(server.http_requests) == 1
+    with pytest.raises(KisApiError):
+        client.receive(timeout=1.0)
+    assert len(server.http_requests) == 2
+
+
+def test_failed_connect_backs_off_and_long_session_resets(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
+) -> None:
+    """접속이 이어서 실패하면 기다림이 늘고, 성공 답 뒤 1분 넘게 이어진 연결이 끊기면 처음 기다림부터 센다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    first, second = FakeWebSocket(), FakeWebSocket()
+    server.sockets = [first, second]
+    server.connect_failures = 3
+    client = _ticking(make_client, sleeps, clock, max_reconnect_wait=timedelta(seconds=15))
+    assert _drive(client, 7) == ["TRANSIENT"] * 6 + ["ok"]
+    assert sleeps == [5.0, 10.0, 15.0]
+    assert first.registrations() == [("1", "H0STASP0", "005930")]
+    assert len(server.urls) == 4 and len(server.http_requests) == 1
+    first.incoming = [_ack("H0STASP0", "005930")]
+    assert client.receive() == ()
+    clock[0] += timedelta(seconds=61)
+    first.incoming = [MarketDataError("closed", kind=FailureKind.TRANSIENT)]
+    with pytest.raises(MarketDataError):
+        client.receive()
+    assert client.retry_at == clock[0] + timedelta(seconds=5)
+
+
+def test_flapping_connection_keeps_backing_off(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
+) -> None:
+    """붙어서 등록 성공 답까지 받고 곧 끊기는 일이 되풀이되면 기다림이 계속 는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    closed = MarketDataError("closed", kind=FailureKind.TRANSIENT)
+    server.sockets = [FakeWebSocket([_ack("H0STASP0", "005930"), closed]) for _ in range(7)]
+    client = _ticking(make_client, sleeps, clock)
+    results = _drive(client, 4 * 6)
+    assert results[:4] == ["ok", "ok", "TRANSIENT", "TRANSIENT"]
+    assert sleeps == [5.0, 10.0, 20.0, 40.0, 60.0, 60.0]
+    assert len(server.urls) == 6 and len(server.http_requests) == 1
+
+
+def test_drop_then_refused_approval_keeps_backing_off(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
+) -> None:
+    """끊긴 뒤 접속키 다시 받기가 거부되어도 매번 기다리며, 기다림이 이어서 는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    first = FakeWebSocket()
+    server.sockets = [first]
+    client = _ticking(make_client, sleeps, clock)
+    assert client.receive() == ()
+    clock[0] += timedelta(hours=24)
+    server.approvals = [_REFUSALS["302"]]
+    first.incoming = [MarketDataError("closed", kind=FailureKind.TRANSIENT)]
+    assert "ok" not in _drive(client, 5)
+    assert sleeps == [5.0, 10.0]
+    assert len(server.http_requests) == 3
+
+
+def test_failed_subscription_send_schedules_retry(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
+) -> None:
+    """붙은 뒤 등록 요청을 보내다 끊기면 예외 없이 닫고 다음 시도 때를 정한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    first = FakeWebSocket()
+    server.sockets = [first]
+    client = _ticking(make_client, sleeps, clock)
+    assert client.receive() == ()
+    first.fail_send = True
+    client.subscribe(RealtimeChannel.TRADE, "005930")
+    assert first.closed and client.retry_at == clock[0] + timedelta(seconds=5)
+    with pytest.raises(MarketDataError):
+        client.receive(timeout=1.0)
+    assert len(server.urls) == 1
 
 
 def test_approval_key_is_renewed_after_23_hours(
@@ -559,7 +765,9 @@ def test_logs_hide_secrets(
     caplog.set_level(logging.DEBUG)
     client = _connected(make_client)
     server.sockets[0].incoming = [PING, f"0|H0STASP0|001|{BOOK}", MarketDataError("x", kind=FailureKind.TRANSIENT)]
-    for _ in range(3):
+    for _ in range(2):
+        client.receive()
+    with pytest.raises(MarketDataError):
         client.receive()
     assert "H0STASP0" in caplog.text
     for secret in SECRETS:

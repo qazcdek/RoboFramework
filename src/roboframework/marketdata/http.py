@@ -41,8 +41,27 @@ class HttpResponse:
     headers: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # urllib은 3xx를 따라가며 머리(키와 토큰 포함)를 다른 호스트에도 그대로 보낸다. 따라가지 않는다.
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def open_without_redirects(request: urllib.request.Request, timeout: float) -> http.client.HTTPResponse:
+    """redirect를 따라가지 않고 요청을 연다. 3xx와 4xx·5xx는 urllib.error.HTTPError로 낸다.
+
+    모든 연결(llm 포함)이 이 함수로만 urllib 요청을 연다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    return _OPENER.open(request, timeout=timeout)  # type: ignore[no-any-return]
+
+
 def urllib_http(request: HttpRequest) -> HttpResponse:
-    """urllib로 요청을 보낸다. HTTP 오류 상태도 응답으로 돌려준다.
+    """urllib로 요청을 보낸다. 3xx를 따라가지 않고, 3xx와 HTTP 오류 상태도 응답으로 돌려준다.
 
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
@@ -51,7 +70,7 @@ def urllib_http(request: HttpRequest) -> HttpResponse:
     )
     try:
         try:
-            with urllib.request.urlopen(outgoing, timeout=_HTTP_TIMEOUT_SECONDS) as response:
+            with open_without_redirects(outgoing, _HTTP_TIMEOUT_SECONDS) as response:
                 return HttpResponse(
                     status=response.status,
                     body=response.read(),
@@ -102,9 +121,16 @@ def send_request(
         kind = FailureKind.UNKNOWN
         problem = type(error).__name__
     else:
-        if isinstance(response, HttpResponse):
-            return response
-        raise malformed_error(f"http returned {type(response).__name__}, not HttpResponse")
+        if not isinstance(response, HttpResponse):
+            raise malformed_error(f"http returned {type(response).__name__}, not HttpResponse")
+        if 300 <= response.status < 400:
+            # 따라가지 않은 redirect. Location에는 키가 들어 있을 수 있어 글에 넣지 않는다.
+            # 성공도 일시적 실패도 아니므로 UNKNOWN이다(주문이면 결과를 모르는 실패로 다뤄진다).
+            raise MarketDataError(
+                f"{label} request was redirected (HTTP {response.status}); not followed",
+                kind=FailureKind.UNKNOWN,
+            )
+        return response
     # 원인 예외의 글에 키가 있을 수 있다. except 안에서 내면 __context__로 남는다.
     raise MarketDataError(f"{label} request failed: {problem}", kind=kind, code=code)
 

@@ -51,7 +51,7 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
 
 - [roboframework.market](../../../src/roboframework/market.py)은 세 연결과 투자 모델 명세(M1-T3)가 함께 쓰는 타입을 둔다. 세 연결 패키지를 가져오지 않는다.
 - 연결마다 하위 패키지를 둔다. 추상 클래스는 [llm.client](../../../src/roboframework/llm/client.py), [broker.client](../../../src/roboframework/broker/client.py), [marketdata.source](../../../src/roboframework/marketdata/source.py)에 있고, 나중에 더할 구현(예: `llm/gemini.py`)도 같은 패키지 안의 모듈로 둔다. 패키지 루트 [llm](../../../src/roboframework/llm/__init__.py), [broker](../../../src/roboframework/broker/__init__.py), [marketdata](../../../src/roboframework/marketdata/__init__.py)는 추상 모듈의 공개 심볼을 다시 내보내므로 `from roboframework.broker import BrokerClient`처럼 가져온다.
-- `roboframework.llm`은 `roboframework.broker`를 가져오지 않는다. LLM이 주문 경로와 이어지지 않게 하기 위해서다([4. LLM 연결](#4-llm-연결)).
+- `roboframework.llm`은 `roboframework.broker`(와 `trading`, `risk`)를 가져오지 않는다. redirect를 따라가지 않는 처리기를 함께 쓰려고 `roboframework.marketdata.http`만 가져온다(표준 라이브러리와 `market`, `marketdata.source`만 따라 올라온다). LLM이 주문 경로와 이어지지 않게 하기 위해서다([4. LLM 연결](#4-llm-연결)).
 
 ## 3. 공통 시장 타입
 
@@ -157,7 +157,7 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
 
 [roboframework.llm.gemini](../../../src/roboframework/llm/gemini.py)의 [GeminiClient](../../../src/roboframework/llm/gemini.py#GeminiClient)다. 표준 라이브러리(`urllib`)만 쓴다.
 
-- **3xx를 따라가지 않는다.** urllib은 301·302·303(POST)과 301~308(GET)을 따라가며 머리(`x-goog-api-key` 포함)를 다른 호스트에도 그대로 보낸다. 그래서 [urllib_http](../../../src/roboframework/llm/gemini.py#urllib_http)는 따라가지 않는 처리기로 열고 3xx를 응답으로 돌려준다. 3xx는 `bad_request`이고 값이 들지 않는다.
+- **3xx를 따라가지 않는다.** urllib은 301·302·303(POST)과 301~308(GET)을 따라가며 머리(`x-goog-api-key` 포함)를 다른 호스트에도 그대로 보낸다. 그래서 [urllib_http](../../../src/roboframework/llm/gemini.py#urllib_http)는 연결들이 함께 쓰는 [open_without_redirects](../../../src/roboframework/marketdata/http.py#open_without_redirects)로 열고 3xx를 응답으로 돌려준다. 3xx는 `bad_request`이고 값이 들지 않는다.
 - 만들기: `GeminiClient(*, api_key: str, model: str, http=None, timeout_seconds=120, base_url="https://generativelanguage.googleapis.com/v1beta/")`. `http`는 [HttpRequest](../../../src/roboframework/llm/gemini.py#HttpRequest)를 받아 [HttpResponse](../../../src/roboframework/llm/gemini.py#HttpResponse)를 돌려주는 함수이고 테스트가 바꾼다. 기본은 [urllib_http](../../../src/roboframework/llm/gemini.py#urllib_http)다(HTTP 오류 상태도 응답으로 돌려준다). 모델 이름은 영숫자와 `.`, `-`, `_`만 된다([require_model_name](../../../src/roboframework/llm/settings.py#require_model_name)). `repr`은 `GeminiClient(model='…')`이고 키를 넣지 않는다.
 - [from_env](../../../src/roboframework/llm/gemini.py#GeminiClient.from_env)`(model, *, lookup=None, **options)`: 키를 `get_secret("GEMINI_API_KEY")`로만 읽는다. 없거나 읽지 못하면 `LLMError(kind="auth")`이고 글에 값이나 원인 예외의 글을 넣지 않는다.
 - 요청: `SYSTEM` 메시지들은 줄바꿈으로 이어 `systemInstruction.parts[0].text`에, 나머지는 차례대로 `contents[]`(`USER`는 `user`, `ASSISTANT`는 `model`)에 넣는다. `SYSTEM` 메시지뿐이면 `ValueError`다. `generationConfig.maxOutputTokens`는 `max_output_tokens`다. 키는 머리 `x-goog-api-key`로만 보내고 주소에 넣지 않는다.
@@ -166,6 +166,7 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
   - 첫 후보에 글(생각 부분을 뺀 글, 공백만은 아님)이 있는데 `usageMetadata`의 `promptTokenCount`나 `candidatesTokenCount`가 없거나 0이면, 끝난 까닭(`STOP`, 잘림, 막힘)과 상관없이 성공이 아니라 `malformed`이고 `lost=True`다(사용량은 담지 않고 잡아 둔 만큼 센다). `usageMetadata`가 `{}`이거나 한 칸만 있는 때도 같다. 글이 없고 생각만 한 답과 입력이 막힌 답은 받은 사용량으로 센다.
   - 첫 후보의 `finishReason`이 `STOP`이 아니면: `MAX_TOKENS`·`CONTINUATION`은 `truncated`, 그 밖은 `blocked`(모르는 값 포함).
   - 글은 첫 후보의 `parts[].text`를 잇되 `thought: true`인 부분은 뺀다. 빈 글(공백만 포함)이면 `empty`.
+  - `usageMetadata`가 `{}`이거나 토큰이 모두 0이면 사용량이 없는 것으로 본다(글도 생각도 없는 빈 답이어도 0원이 아니라 잡아 둔 만큼 센다).
   - 모두 `usageMetadata`가 있으면 그 사용량을 `LLMError.usage`에 담는다. 200인데 `usageMetadata`가 없으면 공급자가 처리해 값이 들었을 수 있으므로 막힘·잘림·빈 응답도 `lost=True`다(0원으로 세지 않고 잡아 둔 만큼 센다). 성공이면 `Completion(model=modelVersion 또는 부른 모델)`. 글은 있는데 `usageMetadata`가 없으면 셀 수 없으므로 성공으로 돌려주지 않고 `malformed`(`lost=True`)다.
   - JSON이 아니거나 모양이 틀린 200은 `malformed`이고 `lost=True`(사용량을 모름).
 - 사용량([usage_from](../../../src/roboframework/llm/gemini.py#usage_from)): `input_tokens = promptTokenCount + toolUsePromptTokenCount`, `cached_input_tokens = cachedContentTokenCount`(입력보다 크면 입력으로 자름), `output_tokens = candidatesTokenCount + thoughtsTokenCount`에 `totalTokenCount`가 이 합들보다 크면 그 차이를 더함, `thought_tokens = thoughtsTokenCount`. 빠진 칸은 0으로 읽는다(다만 글이 있는 답은 위의 규칙대로 입력과 후보 칸이 0보다 커야 한다). 수가 아닌 칸은 `malformed`.
@@ -235,6 +236,7 @@ thinking_reserve_tokens = 0       # 최대 출력 밖의 여유. 생각 토큰�
 - **폴더가 다른 프로세스는 한도를 따로 센다. 모든 서비스와 컨테이너에 같은 폴더를 준다.** 컨테이너면 같은 호스트 폴더를 같은 자리에 붙인다.
 - `GeminiClient`는 `llm` 안에서만 쓴다. `llm` 밖의 `src` 모듈이 `GeminiClient`나 `llm.gemini`를 가져오면 테스트가 실패한다(한도를 거치지 않는 길을 막는다).
 - 설정은 `llm.toml`을 읽고(없으면 기본값), 틀리면 `LLMBudgetError(kind="budget")`다. 모델은 `model` 인자가 없으면 설정의 `model`이다.
+- `create_llm`의 `environ`, `lookup`, `http`, `clock`은 테스트만 쓴다. 에이전트와 서비스는 `create_llm(caller)`나 `create_llm(caller, model=...)`만 부른다. `llm` 밖의 `src`가 이 인자를 주거나 `BudgetedLLM`, `CostLedger`를 쓰면 테스트가 실패한다.
 - 키는 [GeminiClient.from_env](../../../src/roboframework/llm/gemini.py#GeminiClient.from_env)로 읽는다. 돌려주는 것은 `BudgetedLLM(GeminiClient)`다.
 
 ## 5. 증권사 연결
@@ -497,11 +499,16 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
   - [require_secret](../../../src/roboframework/marketdata/http.py#require_secret)`(value: object, name: str) -> str`: 문자열이 아니면 `TypeError`, 비었거나 앞뒤에 공백이 있으면 `ValueError`. `require_text`와 달리 메시지에 값을 넣지 않는다.
   - [require_callable](../../../src/roboframework/marketdata/http.py#require_callable)`(value, name: str)`: `None`도 아니고 부를 수도 없으면 `TypeError`.
 - [HttpRequest](../../../src/roboframework/marketdata/http.py#HttpRequest)는 보낼 요청이다. `method`, `url`, `headers`, `body: bytes | None`. 헤더와 본문에는 키와 토큰이 있으므로 `repr`에 넣지 않는다. [HttpResponse](../../../src/roboframework/marketdata/http.py#HttpResponse)는 받은 응답이다. `status: int`, `body: bytes`, `headers: Mapping[str, str]`(이름은 소문자, 기본값 빈 사전). 헤더는 한국투자증권 계좌 조회의 연속 조회 표시(`tr_cont`)를 읽는 데 쓴다([5.5.3](#553-조회)). `urllib_http`는 오류 상태의 응답에도 헤더를 채운다.
-- [urllib_http](../../../src/roboframework/marketdata/http.py#urllib_http)`(request: HttpRequest) -> HttpResponse`는 표준 라이브러리 `urllib.request`로 보내는 기본 구현이다. 제한 시간은 30초다. HTTP 오류 상태(4xx, 5xx)도 예외 없이 응답으로 돌려준다. 한국투자증권은 오류 내용을 본문 JSON에 담기 때문이다. 연결 실패, 제한 시간 초과(`OSError`), 응답을 받다가 끊김(`http.client.HTTPException`)은 종류가 `TRANSIENT`인 `MarketDataError`로 감싼다.
+- [urllib_http](../../../src/roboframework/marketdata/http.py#urllib_http)`(request: HttpRequest) -> HttpResponse`는 표준 라이브러리 `urllib.request`로 보내는 기본 구현이다. 제한 시간은 30초다. **redirect를 따라가지 않는다**([open_without_redirects](../../../src/roboframework/marketdata/http.py#open_without_redirects)). urllib은 기본으로 3xx를 따라가며 머리(키, 토큰)를 다른 호스트에도 그대로 보내기 때문이다. 3xx와 HTTP 오류 상태(4xx, 5xx)도 예외 없이 응답으로 돌려준다. 한국투자증권은 오류 내용을 본문 JSON에 담기 때문이다. 연결 실패, 제한 시간 초과(`OSError`), 응답을 받다가 끊김(`http.client.HTTPException`)은 종류가 `TRANSIENT`인 `MarketDataError`로 감싼다.
 - [send_request](../../../src/roboframework/marketdata/http.py#send_request)`(http, request, *, label: str, hide: Callable[[str], str]) -> HttpResponse`는 두 구현이 HTTP 함수를 부르는 유일한 길이다. HTTP 함수가 낸 예외를 모두 `MarketDataError`로 바꾼다.
   - 종류: `MarketDataError`면 그 `kind`와 `code`, `OSError`와 `HTTPException`이면 `TRANSIENT`, 그 밖은 `UNKNOWN`이다. `HttpResponse`가 아닌 값을 돌려주면 `MALFORMED`다.
+  - 3xx 응답은 돌려주지 않고 `UNKNOWN`인 `MarketDataError`("<label> request was redirected (HTTP <상태>); not followed")를 낸다. 본문이 성공 모양이어도 성공이 아니다. `Location`의 주소(키가 들어 있을 수 있다)는 글과 로그에 넣지 않는다. 모든 연결이 이 함수를 거치므로 연결마다 3xx는 실패가 된다. 연결은 그 요청을 한 번만 보내고 스스로 다시 부르지 않는다(다시 부를지, 얼마나 쉴지는 아래 "다시 부르기와 기다림"을 따른다): 한국투자증권 시세·조회·토큰은 `MarketDataError`·`KisBrokerError`(`UNKNOWN`), **주문은 결과를 모르는 실패**(`KisBrokerError`, 다시 보내지 않고 주문 기록에 쓰지 않는다. 매매 실행기는 `place_failed`로 남기고 맞춰 보기에서 미체결일 수 있는 주문으로 센다), 공공데이터·DART는 빈 날이 아닌 실패(DART는 잘못된 요청에 `error1.html`로 302를 준다), 텔레그램은 `TelegramError`, Supabase는 `AccountError`(`UNKNOWN`, 세션을 쓰지 않음), 투자 이력 올리기는 `SyncError`다.
   - 키 숨기기: 예외의 글은 `hide`로 키를 가린 뒤 넣고, 원인 예외를 잇지 않는다. 종류가 `UNKNOWN`인 다른 예외는 글 없이 이름만 넣는다. 헤더 값이 틀렸다는 예외처럼 키가 가릴 수 없는 모양으로 바뀌어 들어 있을 수 있기 때문이다.
 - [http_failure_kind](../../../src/roboframework/marketdata/http.py#http_failure_kind)`(status: int) -> FailureKind`는 응답 코드가 없는 실패의 종류를 HTTP 상태로 정한다([6.3](#63-에러-종류)).
+- 다시 부르기와 기다림(누가 얼마나 쉬는가):
+  - 연결(`send_request`를 부르는 함수)은 실패한 요청을 한 번만 보내고 그 실패를 낸다. 스스로 다시 부르는 것은 정한 예외뿐이다: 한국투자증권의 초당 거래건수 초과(`EGW00201`, `rate_limit_wait`만큼 쉬고 `max_rate_limit_retries`번까지), LLM의 `retryable` 실패([4.3](#43-비용-한도)의 `max_retries`).
+  - 수집기(일봉·공시 등 정해진 날을 받는 쪽)는 실패한 날을 정한 횟수만큼 다시 받고, 그 사이에 쉬는 시간도 수집기가 정한다. 연결은 이 횟수를 세지 않는다.
+  - 실시간([6.4.3](#643-접속-등록-받기))은 접속키 발급, 접속, 받기·보내기가 어떤 까닭으로든(3xx, 4xx, 5xx, 모양이 틀린 200, 네트워크, 끊김) 실패하면 연결이 다음 시도 때 `retry_at`을 정해 기억한다. 기다림은 `reconnect_wait`에서 시작해 실패가 이어질 때마다 두 배로 늘고 `max_reconnect_wait`에서 멈춘다(기본 5, 10, 20, 40, 60초). 그때가 되기 전의 `receive(timeout)`은 외부를 부르지 않고 길어야 `timeout`초만 쉰 뒤 앞의 실패를 다시 낸다. 연결은 한 번에 `timeout`을 넘게 막지 않는다. 수집기는 `retry_at`까지 그 세션만 건너뛰고 다른 세션은 쉬지 않고 받으며, 자기 기다림을 따로 늘리지 않는다.
 - 호출 간격: 토큰 발급과 시세 조회 사이를 `call_interval` 이상 띄운다. 앞 호출을 보낸 뒤 그만큼 지나지 않았으면 남은 시간만큼 기다린다. 마스터 파일은 다른 서버에서 받으므로 간격을 두지 않는다.
   - 기본값은 공식 한도([호출 유량 안내](../../../reference/api/kis/호출유량안내.md#rest-api))인 실전 초당 18건, 모의 초당 1건을 넘지 않게 정한다. 실전 0.06초는 초당 약 16.7건, 모의 1.1초는 초당 약 0.9건이다.
   - 새로 받은 실전 앱키는 처음 3영업일 동안 한도가 3건이다. 공지에 단위가 없어 초당 3건으로 본다. 이 구현은 앱키를 언제 받았는지 모르므로, 그동안은 부르는 쪽이 `call_interval`을 0.4초(초당 2.5건)로 주어야 한다.
@@ -869,6 +876,7 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 | 401, 403 | `AUTH` | 인증 거부. 접속이 막힌 IP도 코드 없이 403일 수 있다(추정). |
 | 429 | `RATE_LIMIT` | 호출 과다. 하루 한도인지 알 수 없으므로 초당 한도로 본다(추정). |
 | 200 | `MALFORMED` | 성공 상태인데 약속한 형식이 아니다. |
+| 300~399 | `UNKNOWN` | 따라가지 않은 redirect. 코드표를 보기 전에 [send_request](#612-http와-호출-간격)가 낸다. |
 | 그 밖 | `UNKNOWN` | |
 
 응답을 받지 못한 실패는 [send_request](#612-http와-호출-간격)가 정한다. 종목 마스터 파일은 키를 쓰지 않으므로 받지 못했을 때 상태가 500 이상이면 `TRANSIENT`, 아니면 `UNKNOWN`이고, 압축을 풀지 못하거나(깨짐, 암호, 모르는 압축 방식), 안의 파일이 없거나 비었거나, 줄 형식이 틀리면 `MALFORMED`다.
@@ -967,7 +975,8 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
 | `app_key`, `app_secret` | `str` | 없음 | 앱키와 앱시크릿 |
 | `environment` | `KisEnvironment` | `LIVE` | 실전은 웹소켓 `ws://ops.koreainvestment.com:21000`, 모의는 `ws://ops.koreainvestment.com:31000`. 접속키는 그 환경의 REST 주소([6.1.1](#611-만들기))에서 받는다. |
 | `max_subscriptions` | `int` | 41 | 한 번에 등록해 둘 수 있는 최대 건수. 1~41이다. |
-| `reconnect_wait` | `timedelta` | 5초 | 끊긴 뒤 다시 붙기 전에 기다리는 시간 |
+| `reconnect_wait` | `timedelta` | 5초 | 끊기거나 접속키 발급·접속이 실패한 뒤 다시 붙기 전에 처음 기다리는 시간 |
+| `max_reconnect_wait` | `timedelta` | 60초 | 실패가 이어질 때 늘어나는 기다림의 한계. `reconnect_wait`보다 작으면 `ValueError`다. |
 | `http` | | `None` | 접속키 발급에 쓰는 HTTP 함수([6.1.2](#612-http와-호출-간격)) |
 | `connect` | `Callable[[str], WebSocketConnection] \| None` | `None` | 웹소켓 주소를 받아 연결을 여는 함수. `None`이면 [open_websocket](#644-웹소켓)이다. 테스트는 가짜를 넣는다. |
 | `clock`, `monotonic`, `sleep` | | `None` | 지금 시각, 접속키 발급 간격, 기다리기 |
@@ -987,7 +996,12 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
   - `PINGPONG`: JSON의 `header.tr_id`가 `PINGPONG`이면 받은 글을 그대로 돌려보낸다. 돌려보내지 않으면 서버가 연결을 끊는다고 알려져 있다.
   - 등록 응답: JSON의 `body.rt_cd`가 `"0"`이면 성공이다(`msg1` 예: `SUBSCRIBE SUCCESS`). 아니면 그 등록을 목록에서 빼고 `KisApiError`(코드 `msg_cd`, 종류 `UNKNOWN`. 웹소켓 등록 응답 코드는 아직 확인한 것이 없다)를 낸다. 연결은 그대로다.
   - 시세: `<암호화 0|1>|<TR_ID>|<건수 3자리>|<값^값^…>`이다. 한 메시지에 여러 건이 오면 값들이 `^`로 이어져 온다. 값의 개수를 건수로 나눈 것이 한 건의 칸 수이고, 나누어떨어지지 않거나 칸 수가 아래 표의 쓰는 칸보다 적으면 `MALFORMED`다. 한 건의 칸이 문서보다 많아도(뒤에 칸이 더해져도) 앞의 칸만 쓴다.
-  - 끊김: 연결이 끊기거나 받기·보내기가 실패하면 연결을 닫고 `reconnect_wait`만큼 기다린 뒤 다시 붙어 목록을 모두 다시 등록하고 빈 튜플을 돌려준다. 다시 붙기도 실패하면 종류 `TRANSIENT`인 `MarketDataError`를 내고, 다음 `receive`가 다시 붙기를 시도한다. 몇 번까지 다시 부를지는 부르는 쪽이 정한다.
+  - 끊김: 연결이 끊기거나 받기·보내기가 실패하면 연결을 닫고 다음 시도 때를 정한 뒤, 그 `receive`는 종류가 원래 실패와 같은 `MarketDataError`("realtime connection lost: …")를 낸다. 쉬지 않고 바로 다시 붙지 않는다. 다음 시도 때가 지난 뒤의 `receive`가 접속키를 준비해 다시 붙어 목록을 모두 다시 등록하고 빈 튜플을 돌려준다. 다시 붙기가 실패하면 그 실패를 낸다(접속이면 종류 `TRANSIENT`인 `MarketDataError`, 접속키 발급이면 그 `MarketDataError`·`KisApiError`). 등록 요청을 보내다 끊기면(`subscribe`·`unsubscribe` 중) 예외 없이 닫고 다음 시도 때를 정한다. 몇 번까지 다시 부를지, 언제 그만둘지는 부르는 쪽이 정한다.
+  - 다시 붙기 전 기다림: 접속키 발급, 접속, 붙은 뒤의 등록, 받기·보내기가 어떤 까닭으로든(3xx, 4xx, 5xx, 모양이 틀린 200, 네트워크, 끊김) 실패하면 연이은 실패 횟수 n을 하나 늘리고 다음 시도 때 `retry_at`을 지금(`clock()`) + `min(reconnect_wait × 2^(n-1), max_reconnect_wait)`로 정한다(기본 5, 10, 20, 40, 60, 60, …초). 처음 붙을 때(n = 0)는 쉬지 않는다.
+  - n을 0으로 되돌리는 때: 붙은 뒤 시세나 등록 성공 답(`rt_cd` `"0"`)을 받고, 그로부터 1분 이상 연결이 이어진 뒤에 끊기거나 실패한 때다. 붙어서 등록까지 되었어도 1분 안에 끊기는 일이 되풀이되면 기다림은 계속 는다. 그래서 거부나 끊김이 이어져도 접속키 요청과 접속은 한계 간격(기본 60초)마다 하나보다 많지 않다.
+  - `retry_at`이 지나기 전의 `receive(timeout)`: 외부(접속키 발급, 접속)를 부르지 않고, `min(timeout, retry_at까지 남은 초)`만 쉰 뒤 앞의 실패(같은 예외 객체)를 다시 낸다. 빈 튜플을 돌려주지 않는다. 끊긴 직후도 같다. 한 번의 `receive`는 이 기다림으로 `timeout`을 넘게 막지 않는다.
+  - [retry_at](../../../src/roboframework/marketdata/kis_realtime.py#KisRealtimeClient.retry_at) 속성: 다음 시도 때다. 연결의 `clock`(기본은 UTC 지금 시각, `datetime.now(UTC)`)으로 잰 시간대가 있는 `datetime`이고, 연결되어 있거나 아직 실패가 없으면 `None`이다. 수집기는 같은 시계로 견주어 그때까지 그 세션의 `receive`를 건너뛴다. 그 시간이 지난 뒤의 첫 `receive`가 다시 붙기를 시도하고, 성공하면 `None`이 된다.
+  - 기다림은 연결이 정하고 수집기는 따른다([6.1.2](#612-http와-호출-간격)의 다시 부르기와 기다림).
 - `close()`: 연결을 닫는다. 등록 목록은 남아 다음 `receive`가 다시 붙으면 다시 등록한다.
 
 #### 6.4.4 웹소켓
@@ -1020,7 +1034,7 @@ python -m roboframework.marketdata.kis_realtime watch --symbol 005930 [--seconds
 ```
 
 - [main](../../../src/roboframework/marketdata/kis_realtime.py#main)`(argv=None, *, lookup=None, http=None, connect=None) -> int`이 이 명령이다. `from_env`로 만들어 종목 하나의 호가와 체결(그리고 `--index`를 주면 그 지수)을 등록하고 `--seconds`초 동안 받은 사건을 한 줄씩 찍는다. `--paper`는 모의 키와 모의 주소를 쓴다.
-- 성공하면 종료 코드 0, `MarketDataError`면 종류와 글을 표준 오류에 찍고 1이다.
+- 성공하면 종료 코드 0, `MarketDataError`면(끊김 포함) 종류와 글을 표준 오류에 찍고 1이다. 다시 붙지 않는다.
 
 #### 6.4.7 확인하지 못한 것
 
@@ -1151,21 +1165,21 @@ python -m roboframework.marketdata.dart corp-codes
 | [test_market](../../../tests/unit/roboframework/test_market.py) | [3. 공통 시장 타입](#3-공통-시장-타입): 검사 함수, 시장의 시간대와 통화, 종목의 자산 종류별 필드 규칙, 종목 해시를 세어 두기(같은 값이면 같은 해시, pickle·복사·`dataclasses.replace` 뒤 해시, 바꿀 수 없음), 종목 설명, 봉의 가격 관계와 일봉 시각 |
 | [llm/test_client](../../../tests/unit/roboframework/llm/test_client.py) | [4. LLM 연결](#4-llm-연결): 메시지와 사용량 검사(캐시·생각 토큰 포함), 사용량 더하기, `complete`의 입력 검사와 결과 검사, 실패 사용량과 종류, 증권사·주문 패키지를 가져오지 않음 |
 | [llm/test_gemini](../../../tests/unit/roboframework/llm/test_gemini.py) | [4.2 Gemini 구현](#42-gemini-구현)·[4.7](#47-만드는-함수): 글이 있는데 토큰 칸이 없거나 0인 답(`STOP`·잘림·막힘)은 `malformed`이고 lost, 생각만 한 답과 입력이 막힌 답의 사용량, `llm` 밖에서 `GeminiClient`를 가져오지 않음, 다른 호스트로의 3xx를 따라가지 않고 키를 보내지 않음(로컬 서버 둘), 사용량 없는 200의 실패는 답을 잃은 것, 요청의 주소·머리·본문(키는 머리에만), 시스템 메시지와 역할, 사용량 칸(캐시, 생각, 도구 입력, 남는 합), 생각 부분 빼기, 막힘·잘림·빈 응답과 그 사용량, 오류 상태의 종류와 다시 부를 수 있음, 끊긴 답, 모양이 틀린 200, 키가 repr·예외·로그에 없음, `from_env`. 가짜 HTTP만 쓴다. |
-| [llm/test_budget](../../../tests/unit/roboframework/llm/test_budget.py) | [4.3 비용 한도](#43-비용-한도)·[4.5 비용 기록](#45-비용-기록)·[4.7 만드는 함수](#47-만드는-함수): 경로를 한곳에서 정함과 없는 폴더(만들지 않음), 글이 있는데 셈을 믿을 수 없는 200을 겉싸개까지 이어 잡아 둔 만큼 셈, 줄바꿈만 빠진 마지막 줄을 살림, 최악의 비용, 한도를 넘으면 부르지 않음, 실제 사용량으로 바꿈, 끊긴 답은 잡아 둔 만큼, 실패 사용량, 다시 부르기의 횟수·기다림·비용, 값 표에 없는 모델, 날과 달이 바뀌는 때(KST), 여러 프로세스가 함께 불러도 한도를 넘지 않음, 끊긴 마지막 줄, 깨진 기록과 권한, 기록에 글과 키가 없음. 가짜 안 클라이언트만 쓴다. |
+| [llm/test_budget](../../../tests/unit/roboframework/llm/test_budget.py) | [4.3 비용 한도](#43-비용-한도)·[4.5 비용 기록](#45-비용-기록)·[4.7 만드는 함수](#47-만드는-함수): 경로를 한곳에서 정함과 없는 폴더(만들지 않음), 글이 있는데 셈을 믿을 수 없는 200을 겉싸개까지 이어 잡아 둔 만큼 셈, 줄바꿈만 빠진 마지막 줄을 살림, 최악의 비용, 한도를 넘으면 부르지 않음, 실제 사용량으로 바꿈, 끊긴 답은 잡아 둔 만큼, 실패 사용량, 다시 부르기의 횟수·기다림·비용, 값 표에 없는 모델, 날과 달이 바뀌는 때(KST), 여러 프로세스가 함께 불러도 한도를 넘지 않음, 끊긴 마지막 줄, 깨진 기록과 권한, 기록에 글과 키가 없음. 가짜 안 클라이언트만 쓴다., `llm` 밖에서 테스트용 인자와 `BudgetedLLM`·`CostLedger`를 쓰면 잡음, 글도 생각도 없고 사용량이 `{}`인 200은 잡아 둔 만큼 |
 | [llm/test_settings](../../../tests/unit/roboframework/llm/test_settings.py) | [4.4 설정](#44-설정): 기본값, TOML 읽기, 틀린 값, 날짜별 값 고르기 |
 | [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호, 합친 체결의 값 검사와 체결 조회의 결과 검사·기본 미지원 |
-| [broker/test_kis](../../../tests/unit/roboframework/broker/test_kis.py) | [5.5 한국투자증권 모의투자 계좌](#55-한국투자증권-모의투자-계좌): 하루 체결 내역(체결 여럿·일부 체결·체결 없음·여러 쪽·날짜 범위·오류 응답과 빠진 값·수수료 `None`, 정정 주문의 원주문 번호), 만들기의 검사와 키·계좌 번호 숨기기, `from_env`의 이름과 계좌 번호 모양, 모의 주소와 모의 거래 코드만 부름(소스 검사 포함), 잔고·보유·미체결의 필드 대응과 연속 조회, 주문 상태 정하기, 주문 본문과 주문 기록, 같은 `client_order_id` 막기, 주문 전 검사, 취소, `EGW00201`과 거부된 토큰의 다시 부르기, 연결 실패를 다시 보내지 않음, 토큰 파일 다시 쓰기, 확인 명령. 고정 응답과 가짜 HTTP만 쓴다. |
+| [broker/test_kis](../../../tests/unit/roboframework/broker/test_kis.py) | [5.5 한국투자증권 모의투자 계좌](#55-한국투자증권-모의투자-계좌): 하루 체결 내역(체결 여럿·일부 체결·체결 없음·여러 쪽·날짜 범위·오류 응답과 빠진 값·수수료 `None`, 정정 주문의 원주문 번호), 만들기의 검사와 키·계좌 번호 숨기기, `from_env`의 이름과 계좌 번호 모양, 모의 주소와 모의 거래 코드만 부름(소스 검사 포함), 잔고·보유·미체결의 필드 대응과 연속 조회, 주문 상태 정하기, 주문 본문과 주문 기록, 같은 `client_order_id` 막기, 주문 전 검사, 취소, `EGW00201`과 거부된 토큰의 다시 부르기, 연결 실패를 다시 보내지 않음, 토큰 파일 다시 쓰기, 확인 명령. 고정 응답과 가짜 HTTP만 쓴다., 주문의 3xx는 결과를 모르는 실패로 다시 보내지 않고 기록하지 않음, 조회의 3xx는 성공이 아님 |
 | [marketdata/test_source](../../../tests/unit/roboframework/marketdata/test_source.py) | [6. 시장 데이터 연결](#6-시장-데이터-연결): 종목 조회, 봉 조회의 입력 검사와 결과 검사, 예외의 종류와 코드([6.3](#63-에러-종류)) |
 | [marketdata/test_kis](../../../tests/unit/roboframework/marketdata/test_kis.py) | [6.1 한국투자증권 시장 데이터](#61-한국투자증권-시장-데이터): 만들기의 검사와 키 숨기기, 토큰 발급·보관·다시 쓰기와 파일 권한, 거부된 토큰을 한 번만 새로 받기, 호출 간격과 초당 거래건수 초과 뒤 다시 부르기, 오류 감싸기, 1분봉·수정주가 일봉의 요청 인자와 나눠 부르기, 봉 시각과 범위·순서, 모의 분봉 거부, 마스터 파일의 원본과 종목 목록, 지수 구성, 일봉과 락 구분·분할 비율, 거래량이 0인 날, 증권그룹, KOSPI·KOSPI200 종가와 CD 91일 금리의 나눠 부르기, 지수별 업종 코드, ETF 구성 종목과 목록이 비거나 덜 온 때, 실패마다의 종류와 코드표. 가짜 HTTP만 쓴다., 거래정지와 가격 제한폭(값마다, 빈 값, 모의 거부, 조회 오류) |
-| [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, `send_request`의 종류와 키 숨기기, 키 검사 |
+| [marketdata/test_http](../../../tests/unit/roboframework/marketdata/test_http.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): `urllib_http`의 오류 상태와 연결 실패, `send_request`의 종류와 키 숨기기, 키 검사, redirect를 따라가지 않음(로컬 서버 둘, 다섯 코드를 GET과 POST로, 둘째 서버가 요청을 받지 않음), 3xx는 `UNKNOWN`이고 Location이 글과 로그에 없음 |
 | [marketdata/test_pacing](../../../tests/unit/roboframework/marketdata/test_pacing.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 기간 검사, 호출 사이 기다리기 |
 | [marketdata/test_files](../../../tests/unit/roboframework/marketdata/test_files.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 주인만 읽는 파일 쓰기(폴더·파일 권한, 바꿔 쓰기, 임시 파일이 남지 않음, 실패는 `OSError`) |
-| [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분과 종류. 가짜 HTTP만 쓴다. |
-| [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다., 체결의 전일 대비 부호와 거래정지 여부(값마다, 모르는 값, 빈 값, 칸이 짧은 옛 모양, 옛 자료로 만들기) |
-| [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다. |
-| [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다. |
+| [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분과 종류. 가짜 HTTP만 쓴다., 3xx는 빈 날이 아닌 실패 |
+| [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 접속키 발급(3xx·4xx·5xx·틀린 200)과 접속이 되풀이 실패할 때의 호출 수, `retry_at`, 그 전의 `receive`가 외부를 부르지 않고 `timeout`까지만 쉬고 앞의 실패를 다시 냄, 늘어나는 기다림과 한계, 붙자마자 끊기는 되풀이에서도 느는 기다림, 1분 이어진 뒤의 되돌림, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다., 체결의 전일 대비 부호와 거래정지 여부(값마다, 모르는 값, 빈 값, 칸이 짧은 옛 모양, 옛 자료로 만들기) |
+| [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다., 302(error1.html)는 빈 날이 아닌 실패이고 한 번만 부름 |
+| [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |
 | [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
-| [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 429 다시 보내기, 실패 종류, 시험 명령. 가짜 HTTP만 쓴다. |
+| [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 429 다시 보내기, 실패 종류, 시험 명령. 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패 |
 
 ## 8. 텔레그램 봇
 

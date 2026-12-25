@@ -544,3 +544,66 @@ def test_create_llm_refuses_missing_folder(tmp_path: Path) -> None:
     with pytest.raises(LLMBudgetError) as caught:
         create_llm("agent.a", environ={"ROBOFRAMEWORK_LLM_DIR": str(missing)}, lookup=lambda name: "k")
     assert caught.value.kind is LLMFailure.LEDGER and not missing.exists()
+
+
+_TEST_ONLY = {"environ", "lookup", "http", "clock"}
+
+
+def _misuses(root: Path) -> list[str]:
+    """llm 밖의 src에서 create_llm에 테스트용 인자를 주거나 BudgetedLLM·CostLedger를 쓰는 곳.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    import ast
+
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        if root / "llm" in path.parents:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "BudgetedLLM" in text or "CostLedger" in text:
+            found.append(f"{path}: BudgetedLLM/CostLedger")
+        for node in ast.walk(ast.parse(text)):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if name == "create_llm" and {kw.arg for kw in node.keywords} & _TEST_ONLY:
+                found.append(f"{path}:{node.lineno}: create_llm test-only argument")
+    return found
+
+
+def test_test_only_arguments_and_internals_are_not_used_outside_llm(tmp_path: Path) -> None:
+    """llm 밖에서는 create_llm(caller, model=...)만 쓴다. 테스트용 인자와 BudgetedLLM·CostLedger는 잡는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#47-만드는-함수
+    """
+    src = Path(__file__).resolve().parents[4] / "src" / "roboframework"
+    assert _misuses(src) == []
+    fake_root = tmp_path / "roboframework"
+    (fake_root / "agents").mkdir(parents=True)
+    (fake_root / "agents" / "ok.py").write_text('llm = create_llm("agent.a", model="m")\n')
+    assert _misuses(fake_root) == []
+    (fake_root / "agents" / "bad.py").write_text(
+        'llm = create_llm("agent.a", environ={})\nfrom roboframework.llm import CostLedger\n'
+    )
+    assert len(_misuses(fake_root)) == 2
+
+
+def test_empty_200_without_text_or_thought_counts_reserved(tmp_path: Path) -> None:
+    """글도 생각도 없고 사용량이 {}인 200은 0원이 아니라 잡아 둔 만큼 센다.
+
+    @doc: knowledge/semantic/design/Connectors.md#43-비용-한도
+    """
+    from roboframework.llm import GeminiClient
+    from roboframework.llm.gemini import HttpResponse
+
+    def http(request: object) -> HttpResponse:
+        body = {"candidates": [{"content": {"parts": []}, "finishReason": "STOP"}], "usageMetadata": {}}
+        return HttpResponse(status=200, body=json.dumps(body).encode())
+
+    path = tmp_path / "cost.jsonl"
+    llm, _ = budgeted(GeminiClient(api_key="k", model=MODEL, http=http), path)
+    with pytest.raises(LLMError) as caught:
+        llm.complete(HELLO, max_output_tokens=100)
+    assert caught.value.kind is LLMFailure.EMPTY and caught.value.lost
+    assert Decimal(str(rows(path)[-1]["cost_krw"])) == worst_krw(100)

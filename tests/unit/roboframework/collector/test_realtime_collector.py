@@ -7,6 +7,7 @@ from collections import deque
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -14,18 +15,20 @@ import pytest
 
 from roboframework.collector import (
     IntradayWatcher,
-    WatchEvent,
-    WatchKind,
     RealtimeQuoteCollector,
     RealtimeSessions,
+    WatchEvent,
+    WatchKind,
     choose_realtime,
     turnover_ranking,
 )
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
 from roboframework.marketdata import FailureKind, MarketDataError
+from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.marketdata.kis import KisEnvironment, KisIndexSeries
 from roboframework.marketdata.kis_realtime import (
     IndexTick,
+    KisRealtimeClient,
     OrderBook,
     OrderBookLevel,
     RealtimeChannel,
@@ -129,8 +132,11 @@ class Setup:
     @doc: knowledge/semantic/design/Data.md#10-테스트
     """
 
-    def __init__(self, root: Path, now: datetime = at(8, 30)) -> None:
+    def __init__(
+        self, root: Path, now: datetime = at(8, 30), retrying: tuple[KisEnvironment, ...] = ()
+    ) -> None:
         self.root = root
+        self.retrying = retrying
         self.clock = Clock(now)
         self.clients: dict[KisEnvironment, FakeClient] = {}
         self.connects: list[str] = []
@@ -145,7 +151,8 @@ class Setup:
         )
 
     def make(self, *, environment: KisEnvironment, connect: Callable[[str], object]) -> FakeClient:
-        client = FakeClient(environment, connect, self.clock)
+        kind = RetryingClient if environment in self.retrying else FakeClient
+        client = kind(environment, connect, self.clock)
         self.clients[environment] = client
         return client
 
@@ -314,15 +321,25 @@ def test_sessions_hand_events_to_listeners_and_record_gaps(setup: Setup) -> None
         RealtimeGap(session="LIVE", start=alive, end=setup.clock.now, reason="disconnected"),
     )
     failed_from = setup.clock.now
-    sessions.poll()  # TRANSIENT로 빈 구간을 열고 기다린다.
-    assert setup.clock.sleeps == [5.0]
+    sessions.poll()  # TRANSIENT로 빈 구간을 열고 그 세션은 5초 쉰다.
+    assert setup.clock.sleeps == []
     assert sessions.gaps()[-1] == RealtimeGap(
         session="LIVE", start=failed_from, end=None, reason="TRANSIENT"
     )
+    for _ in range(10):
+        sessions.poll()  # 쉬는 동안은 부르지 않고 조금씩 잔다.
+    assert setup.clock.sleeps == [0.5] * 10 and len(setup.connects) == 2
     sessions.poll()  # 다시 붙어 빈 구간을 닫는다.
     assert sessions.gaps()[-1].end == setup.clock.now
-    sessions.poll()
-    assert sessions.errors() == {"MALFORMED": 1}
+    alive = setup.clock.now
+    sessions.poll()  # 형식 오류도 빈 구간을 연다.
+    assert sessions.gaps()[-1] == RealtimeGap(
+        session="LIVE", start=alive, end=None, reason="MALFORMED"
+    )
+    assert sessions.errors() == {"TRANSIENT": 1, "MALFORMED": 1}
+    for _ in range(11):
+        sessions.poll()
+    assert sessions.gaps()[-1].end == setup.clock.now  # 다음에 무사히 받아 닫았다.
 
     live.script.append(MarketDataError("down", kind=FailureKind.TRANSIENT))
     sessions.poll()
@@ -589,3 +606,308 @@ def test_slow_on_alerts_is_logged(setup: Setup, caplog: pytest.LogCaptureFixture
     assert len(calls) >= 2
     assert IntradayAlertLog(setup.root).unsent(KR, DAY) == ()  # 늦어도 확인은 한다.
     assert record.rows["trade"] == 1
+
+
+
+class RetryingClient(FakeClient):
+    """I76의 계약대로 다음 시도 때를 정해 retry_at으로 내놓는 세션. rejecting이면 붙기를 거부한다.
+
+    @doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기
+    """
+
+    WAITS = (5, 10, 20, 40, 60)
+
+    def __init__(self, environment: KisEnvironment, connect: Callable[[str], object], clock: Clock):
+        super().__init__(environment, connect, clock)
+        self.retry_at: datetime | None = None
+        self.rejecting = False
+        self.attempts = 0  # 바깥을 부른 수
+        self.received = 0  # receive를 부른 수
+        self._failures = 0
+        self._last: MarketDataError | None = None
+
+    def receive(self, timeout: float = 1.0) -> tuple[object, ...]:
+        self.received += 1
+        now = self.clock.now
+        if self.retry_at is not None and now < self.retry_at and self._last is not None:
+            self.clock.sleep(min(timeout, (self.retry_at - now).total_seconds()))
+            raise self._last
+        if self.rejecting:
+            self.attempts += 1
+            wait = self.WAITS[min(self._failures, len(self.WAITS) - 1)]
+            self._failures += 1
+            self.retry_at = now + timedelta(seconds=wait)
+            self._last = MarketDataError("rejected", kind=FailureKind.UNKNOWN)
+            raise self._last
+        self.retry_at, self._failures, self._last = None, 0, None
+        return super().receive(timeout)
+
+
+def failing(setup: Setup, kind: FailureKind, count: int) -> FakeClient:
+    """처음 접속부터 count번 kind로 실패하는, retry_at이 없는 실전 세션.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    live = setup.clients[LIVE]
+    live.connected = True  # 접속키 요청에서 바로 실패하는 것처럼 붙기 전에 실패한다.
+    live.step = timedelta(0)
+    live.script.extend(MarketDataError("no", kind=kind) for _ in range(count))
+    return live
+
+
+@pytest.mark.parametrize(
+    "kind", [FailureKind.UNKNOWN, FailureKind.MALFORMED, FailureKind.AUTH, FailureKind.INSTRUMENT]
+)
+def test_any_failure_from_the_first_call_leaves_a_gap(setup: Setup, kind: FailureKind) -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    sessions = setup.sessions
+    live = failing(setup, kind, 100)
+    sessions.assign("quotes", LIVE, [(TRADE, "005930")])
+    start = setup.clock.now
+    while setup.clock.now < start + timedelta(minutes=3):
+        sessions.poll()
+    # retry_at이 없는 세션은 늘리지 않는 error_wait(5초)마다 한 번만 부른다.
+    assert 100 - len(live.script) == 36
+    assert sessions.errors() == {kind.value: 36}
+    assert sessions.gaps() == (
+        RealtimeGap(session="LIVE", start=start, end=None, reason=kind.value),
+    )
+    assert max(setup.clock.sleeps) <= 0.5
+    live.script.clear()
+    recovered = setup.clock.now
+    while sessions.gaps()[-1].end is None:
+        sessions.poll()
+    assert setup.clock.now - recovered <= timedelta(seconds=5)
+
+
+@pytest.fixture
+def retrying(tmp_path: Path) -> Setup:
+    """모의 세션이 계약대로 기다림을 정하는 두 세션.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    return Setup(tmp_path, retrying=(PAPER,))
+
+
+def test_sessions_follow_the_connection_retry_time(retrying: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    sessions, paper = retrying.sessions, retrying.clients[PAPER]
+    assert isinstance(paper, RetryingClient)
+    paper.rejecting = True
+    sessions.assign("quotes", PAPER, [(TRADE, "000660")])
+    start = retrying.clock.now
+    while retrying.clock.now < start + timedelta(minutes=3):
+        sessions.poll()
+    # 연결이 정한 5, 10, 20, 40, 60초만 따르고 수집기는 따로 늘리지 않는다.
+    assert paper.attempts == 6
+    # retry_at 앞에는 부르지도 않는다.
+    assert paper.received == paper.attempts
+    assert sessions.gaps() == (
+        RealtimeGap(session="PAPER", start=start, end=None, reason="UNKNOWN"),
+    )
+    assert max(retrying.clock.sleeps) <= 0.5
+    paper.rejecting = False
+    recovered = retrying.clock.now
+    while sessions.gaps()[-1].end is None:
+        sessions.poll()
+    assert retrying.clock.now - recovered <= timedelta(seconds=60)
+
+
+def test_rejected_paper_does_not_slow_live_watch_or_saving(retrying: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    put_raw(retrying.root, date(2026, 12, 23), {"000003": ("10", 10), "000004": ("100", 10)})
+    watcher = IntradayWatcher(data_dir=retrying.root, clock=retrying.clock)
+    watcher.set_holdings(["000001"])
+    alerts: list[tuple[WatchEvent, ...]] = []
+    watching(retrying, watcher, alerts, flush_every=timedelta(seconds=30))
+    saved: list[datetime] = []
+    store = retrying.collector._store
+    append = store.append
+
+    def counting(market: Market, day: date, items: object) -> None:
+        saved.append(retrying.clock.now)
+        append(market, day, items)  # type: ignore[arg-type]
+
+    store.append = counting  # type: ignore[method-assign]
+    retrying.clock.now = at(15, 0)
+    live, paper = retrying.clients[LIVE], retrying.clients[PAPER]
+    assert isinstance(paper, RetryingClient)
+    paper.rejecting = True
+    live.step = timedelta(seconds=1)
+    live.script.extend((trade("000001", at(15, 0, n)),) for n in range(1, 50))
+    live.script.append((falling_trade("000001", at(15, 1)),))
+    live.script.extend((trade("000001", at(15, 1, n)),) for n in range(1, 59))
+    # 실전에는 지수와 보유만, 거래대금 상위는 모의 세션에 간다.
+    record = retrying.collector.collect_day(
+        holdings=["000001"], live_reserved=37, end_at=time(15, 3)
+    )
+    assert any(item.session == "PAPER" for item in record.selections)
+    # 실전은 쉬지 않고 받았다: 받기마다 1초씩만 흘렀고 잠든 적이 없다.
+    assert retrying.clock.sleeps == []
+    assert record.rows["trade"] == 1 + 49 + 58
+    found = {(event.kind, event.key) for batch in alerts for event in batch}
+    assert (WatchKind.STOCK_DAY_DROP, "000001") in found
+    # 30초마다 저장했다.
+    gaps_between = [later - earlier for earlier, later in pairwise(saved)]
+    assert gaps_between and max(gaps_between) <= timedelta(seconds=32)
+    assert {gap.session for gap in record.gaps} == {"PAPER"}
+    assert paper.attempts <= 6
+
+
+def test_resting_sessions_end_on_time(retrying: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#136-수집기"""
+    retrying.clock.now = at(15, 38)
+    paper = retrying.clients[PAPER]
+    assert isinstance(paper, RetryingClient)
+    paper.rejecting = True
+    failing(retrying, FailureKind.UNKNOWN, 100000)
+    record = retrying.collector.collect_day()
+    # 모두 쉬는 중에도 0.5초씩만 자서 15:40에 곧 끝난다.
+    assert max(retrying.clock.sleeps) <= 0.5
+    assert record.finished_at is not None
+    assert record.finished_at - at(15, 40) <= timedelta(seconds=2)
+
+
+def test_long_failure_is_logged_once(setup: Setup, caplog: pytest.LogCaptureFixture) -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    sessions = setup.sessions
+    failing(setup, FailureKind.UNKNOWN, 1000)
+    sessions.assign("quotes", LIVE, [(TRADE, "005930")])
+    with caplog.at_level("ERROR"):
+        while setup.clock.now < at(8, 50):
+            sessions.poll()
+    errors = [item for item in caplog.records if item.levelname == "ERROR"]
+    assert len(errors) == 1 and "has failed" in errors[0].getMessage()
+
+
+def test_day_without_any_connection_records_the_gap(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#136-수집기"""
+    failing(setup, FailureKind.UNKNOWN, 100000)
+    record = setup.collector.collect_day(end_at=time(8, 45))
+    # 거래대금 순위가 없어 지수만 실전 세션에 등록한다.
+    assert {gap.session for gap in record.gaps} == {"LIVE"}
+    assert all(gap.start == at(8, 30) for gap in record.gaps)
+    assert record.errors["UNKNOWN"] > 0
+
+
+def test_repeated_drop_right_after_connecting_leaves_gaps(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    sessions, live = setup.sessions, setup.clients[LIVE]
+    sessions.assign("quotes", LIVE, [(TRADE, "005930")])
+    sessions.poll()  # 처음 붙는다.
+    live.script.extend(["drop", "drop", "drop"])
+    marks = [setup.clock.now]
+    for _ in range(3):
+        sessions.poll()
+        marks.append(setup.clock.now)
+    # 붙자마자 끊기는 동안이 빈틈 없이 빈 구간으로 이어진다.
+    spans = list(pairwise(marks))
+    assert [(gap.start, gap.end) for gap in sessions.gaps()] == spans
+    assert {gap.reason for gap in sessions.gaps()} == {"disconnected"}
+
+
+class FakeSocket:
+    """실전 웹소켓. 받을 때마다 1초가 흐르고 체결을 하나씩 준다. fail_at에 끊긴다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
+        self.sent: list[str] = []
+        self.fail_at: datetime | None = None
+        self.closed = False
+
+    def send_text(self, text: str) -> None:
+        self.sent.append(text)
+
+    def receive_text(self, timeout: float) -> str | None:
+        self.clock.now += timedelta(seconds=1)
+        if self.fail_at is not None and self.clock.now >= self.fail_at:
+            self.fail_at = None
+            raise MarketDataError("socket closed", kind=FailureKind.TRANSIENT)
+        local = self.clock.now.astimezone(KR.timezone)
+        values = ["0"] * 34
+        values[0], values[1], values[2], values[3] = "000001", f"{local:%H%M%S}", "100", "2"
+        values[21], values[33] = "1", f"{local:%Y%m%d}"
+        return "0|H0STCNT0|001|" + "^".join(values)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def real_sessions(clock: Clock, paper_status: int) -> tuple[RealtimeSessions, list[str], FakeSocket]:
+    """진짜 KisRealtimeClient 둘(가짜 HTTP와 웹소켓). 모의의 접속키 요청은 paper_status로 거부한다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    calls: list[str] = []
+    socket = FakeSocket(clock)
+
+    def http_for(environment: KisEnvironment) -> Callable[[HttpRequest], HttpResponse]:
+        def http(request: HttpRequest) -> HttpResponse:
+            calls.append(environment.value)
+            if environment is PAPER:
+                return HttpResponse(
+                    status=paper_status, body=b"", headers={"Location": "https://elsewhere"}
+                )
+            return HttpResponse(status=200, body=b'{"approval_key": "approval-1234"}')
+
+        return http
+
+    def make(*, environment: KisEnvironment, connect: Callable[[str], Any]) -> KisRealtimeClient:
+        return KisRealtimeClient(
+            app_key="app-key-1234",
+            app_secret="app-secret-1234",
+            environment=environment,
+            http=http_for(environment),
+            connect=connect,
+            clock=clock,
+            monotonic=lambda: clock.now.timestamp(),
+            sleep=clock.sleep,
+        )
+
+    sessions = RealtimeSessions(
+        make_client=make, connect=lambda url: socket, clock=clock, sleep=clock.sleep
+    )
+    return sessions, calls, socket
+
+
+@pytest.mark.parametrize("status", [302, 403, 500])
+def test_real_clients_live_keeps_receiving_while_paper_is_refused(status: int) -> None:
+    """@doc: knowledge/semantic/design/Data.md#134-세션-나눠-쓰기"""
+    clock = Clock(at(9, 0))
+    sessions, calls, socket = real_sessions(clock, status)
+    got: list[object] = []
+    sessions.add_listener(lambda environment, event: got.append(event))
+    sessions.assign("quotes", LIVE, [(TRADE, "000001")])
+    sessions.assign("quotes", PAPER, [(TRADE, "000660")])
+    start = clock.now
+    while clock.now < start + timedelta(minutes=3):
+        sessions.poll()
+    # 모의는 연결이 정한 5, 10, 20, 40, 60초를 따라 3분에 여섯 번만 접속키를 청한다.
+    assert calls.count("PAPER") == 6
+    assert calls.count("LIVE") == 1
+    # 실전은 잠들지 않고 1초마다 체결을 받았다.
+    assert clock.sleeps == []
+    assert len(got) >= 175
+    assert [gap.session for gap in sessions.gaps()] == ["PAPER"]
+    assert sessions.gaps()[0].start <= start + timedelta(seconds=1)
+    assert sessions.gaps()[0].end is None
+
+    # 실전이 끊기면 끊긴 receive가 실패를 내고, 그 앞에 받은 때부터 빈 구간이 열린다.
+    socket.fail_at = clock.now + timedelta(seconds=1)
+    alive = clock.now
+    while not any(gap.session == "LIVE" for gap in sessions.gaps()):
+        sessions.poll()
+    live_gap = next(gap for gap in sessions.gaps() if gap.session == "LIVE")
+    assert live_gap.start == alive and live_gap.reason == "TRANSIENT"
+    lost = clock.now
+    while next(gap for gap in sessions.gaps() if gap.session == "LIVE").end is None:
+        sessions.poll()
+    # 둘 다 쉬는 동안은 0.5초씩만 자고, 연결이 정한 5초 뒤에 다시 붙어 구간을 닫는다.
+    assert max(clock.sleeps) <= 0.5
+    reopened = next(gap for gap in sessions.gaps() if gap.session == "LIVE").end
+    assert reopened is not None
+    assert timedelta(seconds=5) <= reopened - lost <= timedelta(seconds=7)
+    assert calls.count("LIVE") == 1  # 접속키는 다시 청하지 않았다.

@@ -580,3 +580,17 @@ def test_daily_prices_reject_inconsistent_values(source: DataGoKrDailyPriceSourc
     ):
         with pytest.raises(error):
             DataGoKrDailyPrices(**(good | overrides))  # type: ignore[arg-type]
+
+
+def test_redirect_is_a_failure_not_an_empty_day(source: DataGoKrDailyPriceSource, fake: FakePortal) -> None:
+    """3xx는 빈 날이 아니라 실패이고, Location과 키는 글에 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#62-공공데이터포털-일봉원주가
+    """
+    redirect = HttpResponse(status=302, body=b"", headers={"location": f"https://x.example/?serviceKey={KEY}"})
+    fake.pages[STOCK] = [redirect]
+    with pytest.raises(MarketDataError) as raised:
+        source.get_daily_prices(DAY)
+    assert raised.value.kind is FailureKind.UNKNOWN
+    assert "x.example" not in str(raised.value) and KEY not in str(raised.value)
+    assert len(fake.requests) == 1

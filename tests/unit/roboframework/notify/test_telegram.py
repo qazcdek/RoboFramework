@@ -870,3 +870,24 @@ def test_test_command_sends_and_polls(
     assert main(["send-test", *state], http=fake, **keys) == 1  # type: ignore[arg-type]
     error = capsys.readouterr().err
     assert "AUTH" in error and TOKEN not in error
+
+
+def test_redirect_is_a_failure_even_with_ok_body(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram
+) -> None:
+    """3xx는 본문이 ok여도 성공이 아니고 다시 보내지 않는다. 토큰과 Location은 글에 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#85-실패와-다시-보내기
+    """
+    fake.responses["sendMessage"] = [
+        HttpResponse(
+            status=302,
+            body=json.dumps({"ok": True, "result": {"message_id": 1, "chat": {"id": CHAT}, "date": 0}}).encode(),
+            headers={"location": f"https://x.example/bot{TOKEN}/sendMessage"},
+        )
+    ]
+    with pytest.raises(TelegramError) as raised:
+        make_bot().send_text("안녕")
+    assert raised.value.kind is FailureKind.UNKNOWN
+    assert TOKEN not in str(raised.value) and "x.example" not in str(raised.value)
+    assert len(fake.calls("sendMessage")) == 1

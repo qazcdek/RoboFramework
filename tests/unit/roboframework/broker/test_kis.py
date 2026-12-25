@@ -1079,3 +1079,36 @@ def test_fill_summaries_are_blocked_for_a_live_account() -> None:
     broker._allow_live = False  # noqa: SLF001
     with pytest.raises(LiveTradingDisabledError):
         broker.get_fill_summaries(DAY)
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_redirect_on_order_is_unknown_and_not_resent(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis, tmp_path: Path, status: int
+) -> None:
+    """주문이 3xx로 답을 받으면 따라가지 않고 결과를 모르는 실패로 알린다. 다시 보내지 않고 주문 기록에도 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#552-모의만-부르기
+    """
+    fake.responses["VTTC0012U"] = [
+        HttpResponse(status=status, body=b"", headers={"location": f"https://elsewhere.example/?k={APP_KEY}"})
+    ]
+    with pytest.raises(KisBrokerError) as raised:
+        make_broker().place_order(_limit_buy())
+    assert raised.value.kind is FailureKind.UNKNOWN
+    assert "elsewhere" not in str(raised.value) and APP_KEY not in str(raised.value)
+    assert len(fake.calls("VTTC0012U")) == 1
+    assert not (tmp_path / "kis" / "paper_orders.json").exists()
+
+
+def test_redirect_on_query_is_not_success(
+    make_broker: Callable[..., KisPaperBroker], fake: FakeKis
+) -> None:
+    """조회가 3xx를 받으면 성공으로 보지 않고 한 번만 부른다.
+
+    @doc: knowledge/semantic/design/Connectors.md#553-조회
+    """
+    fake.responses["VTTC8434R"] = [HttpResponse(status=302, body=b'{"rt_cd": "0"}')]
+    with pytest.raises(KisBrokerError) as raised:
+        make_broker().get_balances()
+    assert raised.value.kind is FailureKind.UNKNOWN
+    assert len(fake.calls("VTTC8434R")) == 1

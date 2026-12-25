@@ -61,6 +61,8 @@ _WEBSOCKET_URLS = {
 _APPROVAL_PATH = "/oauth2/Approval"
 _APPROVAL_INTERVAL = timedelta(milliseconds=1100)
 _APPROVAL_REUSE = timedelta(hours=23)
+# 성공 답 뒤 이만큼 이어진 연결이 끊겨야 연이은 실패 횟수를 0으로 되돌린다.
+_ALIVE_RESET = timedelta(minutes=1)
 _MAX_SUBSCRIPTIONS = 41
 _PINGPONG = "PINGPONG"
 _SYMBOL = re.compile(r"[0-9A-Z]{6}")
@@ -198,6 +200,7 @@ class KisRealtimeClient:
         environment: KisEnvironment = KisEnvironment.LIVE,
         max_subscriptions: int = _MAX_SUBSCRIPTIONS,
         reconnect_wait: timedelta = timedelta(seconds=5),
+        max_reconnect_wait: timedelta = timedelta(seconds=60),
         http: Callable[[HttpRequest], HttpResponse] | None = None,
         connect: Callable[[str], WebSocketConnection] | None = None,
         clock: Callable[[], datetime] | None = None,
@@ -217,6 +220,9 @@ class KisRealtimeClient:
         self._environment = environment
         self._max_subscriptions = max_subscriptions
         self._reconnect_wait = require_duration(reconnect_wait, "reconnect_wait")
+        self._max_reconnect_wait = require_duration(max_reconnect_wait, "max_reconnect_wait")
+        if self._max_reconnect_wait < self._reconnect_wait:
+            raise ValueError("max_reconnect_wait must not be shorter than reconnect_wait")
         self._http = require_callable(http, "http") or urllib_http
         self._connect = require_callable(connect, "connect") or open_websocket
         self._clock = require_callable(clock, "clock") or _utc_now
@@ -225,7 +231,12 @@ class KisRealtimeClient:
         self._approval_key: str | None = None
         self._approval_at: datetime | None = None
         self._connection: WebSocketConnection | None = None
-        self._dropped = False
+        # 연이은 실패 횟수와 다음 시도 때, 그때까지 다시 낼 앞의 실패.
+        self._failures = 0
+        self._retry_at: datetime | None = None
+        self._last_error: MarketDataError | None = None
+        # 붙은 뒤 처음 성공 답(시세나 등록 성공)을 받은 때.
+        self._alive_since: datetime | None = None
         self._subscriptions: dict[tuple[RealtimeChannel, str], None] = {}
 
     @classmethod
@@ -262,6 +273,14 @@ class KisRealtimeClient:
         return self._environment
 
     @property
+    def retry_at(self) -> datetime | None:
+        """다음 시도 때. 연결의 clock으로 잰 시간대가 있는 시각이고, 기다릴 것이 없으면 None이다.
+
+        @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+        """
+        return self._retry_at
+
+    @property
     def subscriptions(self) -> tuple[tuple[RealtimeChannel, str], ...]:
         """등록 목록(채널과 등록 키)."""
         return tuple(self._subscriptions)
@@ -276,8 +295,7 @@ class KisRealtimeClient:
                 f"cannot subscribe more than {self._max_subscriptions} realtime feeds"
             )
         self._subscriptions[entry] = None
-        if self._connection is not None:
-            self._send_registration(entry, register=True)
+        self._register_now(entry, register=True)
 
     def unsubscribe(self, channel: RealtimeChannel, key: str | KisIndexSeries) -> None:
         """등록 목록에서 빼고, 연결되어 있으면 해제 요청을 보낸다."""
@@ -285,21 +303,27 @@ class KisRealtimeClient:
         if entry not in self._subscriptions:
             return
         del self._subscriptions[entry]
-        if self._connection is not None:
-            self._send_registration(entry, register=False)
+        self._register_now(entry, register=False)
 
     def receive(self, timeout: float = 1.0) -> tuple[RealtimeEvent, ...]:
-        """메시지 하나를 기다려 사건으로 바꾼다. 연결이 없거나 끊겼으면 다시 붙어 다시 등록한다."""
+        """메시지 하나를 기다려 사건으로 바꾼다. 연결이 없으면 다시 붙어 다시 등록한다.
+
+        다음 시도 때가 되기 전이면 외부를 부르지 않고 길어야 timeout만 쉰 뒤 앞의 실패를 다시 낸다.
+        """
         if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout < 0:
             raise ValueError("timeout must be a non-negative number of seconds")
         if self._connection is None:
+            if self._retry_at is not None and self._last_error is not None:
+                remaining = (self._retry_at - self._now()).total_seconds()
+                if remaining > 0:
+                    self._sleep(min(float(timeout), remaining))
+                    raise self._last_error.with_traceback(None)
             self._open()
             return ()
         try:
             text = self._connection.receive_text(timeout)
         except MarketDataError as error:
-            self._drop(error)
-            return ()
+            raise self._lost(error) from None
         if text is None:
             return ()
         return self._handle(text)
@@ -331,54 +355,95 @@ class KisRealtimeClient:
         return channel, key
 
     def _open(self) -> None:
-        """접속키를 준비해 붙고 목록을 모두 등록한다. 끊긴 뒤라면 먼저 기다린다."""
-        if self._dropped:
-            self._sleep(self._reconnect_wait.total_seconds())
-        self._approval()
-        url = _WEBSOCKET_URLS[self._environment]
+        """접속키를 준비해 붙고 목록을 모두 등록한다. 실패하면 다음 시도 때를 정하고 그 실패를 낸다."""
         try:
-            connection = self._connect(url)
-        except MarketDataError as error:
-            self._dropped = True
-            raise MarketDataError(
-                f"realtime connection failed: {self._hide(str(error))}", kind=FailureKind.TRANSIENT
-            ) from None
-        self._connection = connection
-        self._dropped = False
-        _LOG.info("connected to the %s realtime feed", self._environment)
-        for entry in list(self._subscriptions):
-            self._send_registration(entry, register=True)
-            if self._connection is None:
+            self._approval()
+            url = _WEBSOCKET_URLS[self._environment]
+            try:
+                connection = self._connect(url)
+            except MarketDataError as error:
                 raise MarketDataError(
-                    "realtime connection dropped while subscribing", kind=FailureKind.TRANSIENT
-                )
+                    f"realtime connection failed: {self._hide(str(error))}",
+                    kind=FailureKind.TRANSIENT,
+                ) from None
+            self._connection = connection
+            self._alive_since = None
+            _LOG.info("connected to the %s realtime feed", self._environment)
+            for entry in list(self._subscriptions):
+                try:
+                    self._send_registration(entry, register=True)
+                except MarketDataError as error:
+                    raise MarketDataError(
+                        f"realtime connection dropped while subscribing: {self._hide(str(error))}",
+                        kind=FailureKind.TRANSIENT,
+                    ) from None
+        except MarketDataError as error:
+            self._fail(error)
+            raise
+        self._retry_at, self._last_error = None, None
 
-    def _drop(self, error: MarketDataError) -> None:
-        _LOG.warning("realtime connection lost (%s), reconnecting", error.kind)
+    def _now(self) -> datetime:
+        return require_aware(self._clock(), "clock()")
+
+    def _backoff(self) -> timedelta:
+        """연이은 실패 n번 뒤의 기다림 min(reconnect_wait × 2^(n-1), max_reconnect_wait)."""
+        wait = self._reconnect_wait
+        for _ in range(min(self._failures, 32) - 1):
+            wait *= 2
+            if wait >= self._max_reconnect_wait:
+                return self._max_reconnect_wait
+        return min(wait, self._max_reconnect_wait)
+
+    def _fail(self, error: MarketDataError) -> None:
+        """연결을 닫고 연이은 실패를 세어 다음 시도 때를 정한다."""
         self.close()
-        self._dropped = True
-        self._open()
+        now = self._now()
+        if self._alive_since is not None and now - self._alive_since >= _ALIVE_RESET:
+            self._failures = 0
+        self._alive_since = None
+        self._failures += 1
+        wait = self._backoff()
+        self._retry_at, self._last_error = now + wait, error
+        _LOG.warning(
+            "realtime connection failed (%s); next attempt in %.0f s",
+            error.kind,
+            wait.total_seconds(),
+        )
+
+    def _lost(self, error: MarketDataError) -> MarketDataError:
+        lost = MarketDataError(
+            f"realtime connection lost: {self._hide(str(error))}", kind=error.kind
+        )
+        self._fail(lost)
+        return lost
+
+    def _mark_alive(self) -> None:
+        if self._alive_since is None:
+            self._alive_since = self._now()
+
+    def _register_now(self, entry: tuple[RealtimeChannel, str], *, register: bool) -> None:
+        if self._connection is None:
+            return
+        try:
+            self._send_registration(entry, register=register)
+        except MarketDataError as error:
+            self._lost(error)
 
     def _send_registration(self, entry: tuple[RealtimeChannel, str], *, register: bool) -> None:
         channel, key = entry
+        if self._connection is None or self._approval_key is None:
+            return
         message = {
             "header": {
-                "approval_key": self._approval(),
+                # 붙을 때 받은 접속키다. 붙은 뒤에는 새로 받지 않는다.
+                "approval_key": self._approval_key,
                 "custtype": "P",
                 "tr_type": "1" if register else "2",
                 "content-type": "utf-8",
             },
             "body": {"input": {"tr_id": str(channel), "tr_key": key}},
         }
-        if self._connection is None:
-            return
-        try:
-            self._connection.send_text(json.dumps(message))
-        except MarketDataError as error:
-            _LOG.warning("realtime send failed (%s)", error.kind)
-            self.close()
-            self._dropped = True
-            return
+        self._connection.send_text(json.dumps(message))
         _LOG.debug("%s %s %s", "subscribe" if register else "unsubscribe", channel, key)
 
     def _handle(self, text: str) -> tuple[RealtimeEvent, ...]:
@@ -396,7 +461,7 @@ class KisRealtimeClient:
             try:
                 self._connection.send_text(text)
             except MarketDataError as error:
-                self._drop(error)
+                raise self._lost(error) from None
             return ()
         self._acknowledge(tr_id, header, message.get("body"))
         return ()
@@ -406,6 +471,7 @@ class KisRealtimeClient:
             raise malformed_error("realtime response has no body")
         if body.get("rt_cd") == "0":
             _LOG.debug("%s %s", tr_id, body.get("msg1"))
+            self._mark_alive()
             return
         key = header.get("tr_key") if isinstance(header, dict) else None
         if isinstance(tr_id, str) and tr_id in RealtimeChannel._value2member_map_:
@@ -440,7 +506,9 @@ class KisRealtimeClient:
             raise malformed_error(f"{tr_id} has {len(values)} values for {count} records")
         today = require_aware(self._clock(), "clock()").astimezone(_KST).date()
         parse = _PARSERS[channel]
-        return tuple(parse(values[i * width : (i + 1) * width], today) for i in range(count))
+        events = tuple(parse(values[i * width : (i + 1) * width], today) for i in range(count))
+        self._mark_alive()
+        return events
 
     def _approval(self) -> str:
         now = require_aware(self._clock(), "clock()")

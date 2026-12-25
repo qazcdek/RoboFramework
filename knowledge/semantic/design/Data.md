@@ -625,7 +625,7 @@ src/roboframework/
 | [test_theme_taxonomy](../../../tests/unit/roboframework/storage/test_theme_taxonomy.py) | 12.4, 12.5절: 그날 유효한 줄, 앞뒤가 맞지 않는 표의 거부, 새 ETF 찾기, 저장소에 든 분류표가 맞는지 |
 | [test_theme_membership](../../../tests/unit/roboframework/storage/test_theme_membership.py) | 12.6~12.8절: 비율과 평균 비중, 비중을 쓸 수 있는지, 그 시각까지 받은 것만 쓰기, 실패와 안 온 목록, 지금의 분류를 과거에 쓰기, 겹치는 정도 |
 | [test_realtime](../../../tests/unit/roboframework/storage/test_realtime.py) | 13.1~13.3절: 조각 쓰기와 합치기, 합치다 멈춘 뒤 다시 합치기, 합치지 않은 조각까지 읽기, 저장할 수 없는 값, 깨진 파일, 그날 기록 |
-| [test_realtime_collector](../../../tests/unit/roboframework/collector/test_realtime_collector.py) | 13.4~13.6절: 등록 나눠 쓰기와 한도, 끊김과 빈 구간, 종목 고르기와 거래대금 순위, 장 시작 전 기다리기와 15:40 끊기, 간격마다 쓰기, 다시 뜬 실행, 감시기에 넘기고 확인하기, 감시기가 실패해도 받기와 저장이 이어짐, 넘기다 실패하면 확인하지 않음, 느린 `on_alerts`의 경고 로그 |
+| [test_realtime_collector](../../../tests/unit/roboframework/collector/test_realtime_collector.py) | 13.4~13.6절: 등록 나눠 쓰기와 한도, 끊김과 빈 구간, 어떤 실패든 처음 접속부터 빈 구간을 남김, 연결의 `retry_at`까지 그 세션만 건너뛰고 따로 늘리지 않음(`retry_at`이 없으면 `error_wait`마다), 진짜 `KisRealtimeClient`로 실전 정상 + 모의 거부(302, 403, 500)에서 실전이 잠들지 않고 받음과 끊긴 receive의 실패로 여는 빈 구간, 모의 거부 중에도 급락 알림과 30초마다의 저장이 늦지 않음, 모두 쉬어도 0.5초씩만 자서 15:40에 곧 끝남, 오래 이어진 실패를 한 번 로그로 알림, 한 번도 붙지 못한 날과 붙자마자 끊기는 날의 빈 구간, 종목 고르기와 거래대금 순위, 장 시작 전 기다리기와 15:40 끊기, 간격마다 쓰기, 다시 뜬 실행, 감시기에 넘기고 확인하기, 감시기가 실패해도 받기와 저장이 이어짐, 넘기다 실패하면 확인하지 않음, 느린 `on_alerts`의 경고 로그 |
 | [test_disclosures](../../../tests/unit/roboframework/storage/test_disclosures.py) | 14.2~14.3절: 쓰고 읽기, 같은 접수번호는 한 번만(처음 받은 행을 둠), 접수일별 파일, `available_at`과 종목으로 거르기, 깨진 파일, 날짜별 받은 기록, 고유번호 목록의 받은 날별 저장 |
 | [test_disclosure_collector](../../../tests/unit/roboframework/collector/test_disclosure_collector.py) | 14.5~14.6절: 첫 실행의 시작일, 빈 날 기록, 이어 받기, 다시 받아도 중복 없음, 90일 이하로 나누기, 한도에서 멈추고 다음 날 이어 받기, 인증 오류, 건수가 바뀌는 구간, 일시 오류, 고유번호 목록의 간격, 호출 수 기록 |
 | [test_intraday_alerts](../../../tests/unit/roboframework/storage/test_intraday_alerts.py) | 15.4절: 사건 적기와 확인, 보내지 않은 사건, 같은 번호 막기, 틀린 값, 깨진 기록 |
@@ -1051,15 +1051,17 @@ marketdata/master_file/KR/2026/2026-12-17/
 
 [RealtimeSessions](../../../src/roboframework/collector/realtime.py#RealtimeSessions)는 한 프로세스가 앱키별 세션(실전·모의 각 하나)을 맡고, 여러 쓰는 쪽(이 절의 수집기, 장중 감시 M3-T9)에게 등록을 나눠 준다. 앱키 하나에 세션 하나라(호출 유량 안내) 실전 키 세션을 두 프로세스가 따로 열 수 없기 때문이다.
 
-- 만들기: `RealtimeSessions(*, environments=(LIVE, PAPER), make_client=None, connect=None, clock=None, sleep=None, error_wait=timedelta(seconds=5), slots=41)`. `environments`가 비었거나 겹치면 `ValueError`다. `environments` 속성이 맡은 세션의 환경이다. `make_client(environment=…, connect=…)`가 세션 하나를 만든다(기본은 `KisRealtimeClient.from_env`). 세션은 `subscribe`, `unsubscribe`, `receive`, `close`를 가진 [RealtimeClient](../../../src/roboframework/collector/realtime.py#RealtimeClient) 모양이면 된다. `connect`는 웹소켓을 여는 함수(기본 `open_websocket`)이고, 세션은 이것을 감싼 함수로 붙는다. 감싼 함수가 붙은 때를 세어 끊김을 안다.
+- 만들기: `RealtimeSessions(*, environments=(LIVE, PAPER), make_client=None, connect=None, clock=None, sleep=None, error_wait=timedelta(seconds=5), alert_after=timedelta(minutes=10), slots=41)`. `environments`가 비었거나 겹치면 `ValueError`다. `environments` 속성이 맡은 세션의 환경이다. `make_client(environment=…, connect=…)`가 세션 하나를 만든다(기본은 `KisRealtimeClient.from_env`). 세션은 `subscribe`, `unsubscribe`, `receive`, `close`를 가진 [RealtimeClient](../../../src/roboframework/collector/realtime.py#RealtimeClient) 모양이면 된다. `connect`는 웹소켓을 여는 함수(기본 `open_websocket`)이고, 세션은 이것을 감싼 함수로 붙는다. 감싼 함수가 붙은 때를 세어 끊김을 안다.
 - `assign(owner: str, environment, entries: Iterable[tuple[RealtimeChannel, str | KisIndexSeries]]) -> None`: `owner`의 그 세션 등록을 `entries`로 바꾼다. 여러 쓰는 쪽이 같은 등록을 원하면 한 번만 등록한다. 아무도 원하지 않게 된 등록은 해제한다. 한도를 넘으면 세션의 `RealtimeLimitError`를 그대로 내고, 그때까지 바꾼 것은 되돌린다.
 - `capacity(environment) -> int`: 그 세션에 더 등록할 수 있는 건수.
 - `add_listener(listener: Callable[[KisEnvironment, RealtimeEvent], None])`, `remove_listener(listener)`: 받은 사건을 모든 듣는 쪽에 준다. 듣는 쪽의 예외는 로그만 남기고 다른 쪽에 계속 준다.
 - 맡지 않은 환경을 `assign`이나 `capacity`에 주면 `ValueError`다.
 - `poll(timeout: float = 0.5) -> int`: 등록이 있는 세션마다 차례로 `receive`를 부르고 받은 사건 수를 돌려준다.
-  - 끊김: 세션이 처음이 아닌 연결을 열면, 그 세션에서 마지막으로 `receive`가 무사히 끝난 때부터 다시 붙은 때까지를 빈 구간으로 적는다. `receive`가 `TRANSIENT`, `AUTH`, `RATE_LIMIT`인 `MarketDataError`를 내면 빈 구간을 열고(이미 열렸으면 그대로) `error_wait`만큼 기다린다. 다음 연결이 그 구간을 닫는다.
-  - 그 밖의 `MarketDataError`(형식 오류, 등록 실패)는 종류별로 세고 계속한다.
-- `gaps() -> tuple[RealtimeGap, ...]`, `errors() -> dict[str, int]`, `started_at`.
+  - 끊김: 세션이 처음이 아닌 연결을 열면, 그 세션에서 마지막으로 `receive`가 무사히 끝난 때부터 다시 붙은 때까지를 빈 구간으로 적는다.
+  - 실패: `receive`가 종류와 상관없이(`TRANSIENT`, `AUTH`, `RATE_LIMIT`, `MALFORMED`, `UNKNOWN`, `INSTRUMENT` 등 모든 `FailureKind`) `MarketDataError`를 내면 그 세션의 빈 구간을 연다(이미 열렸으면 그대로). 시작은 그 세션에서 마지막으로 `receive`가 무사히 끝난 때이고, 그날 한 번도 무사히 끝난 적이 없으면 처음 `receive`를 부른 때(`started_at`)다. 그래서 처음 접속부터 한 번도 되지 않은 날도 빈 구간이 남는다. 다음 연결이나 다음에 무사히 끝난 `receive`가 그 구간을 닫는다. 종류별 횟수는 `errors()`에 센다. 접속키 요청이 302·307처럼 틀린 모양으로 답해 바로 실패해도 쉬지 않고 다시 부르지 않게 하기 위해서다(평가자의 가짜 HTTP 3초: 기다림 없이 4번).
+  - 쉬기(I76과 함께 지키는 계약): 다음 시도 때는 연결(`KisRealtimeClient`)이 정하고(5, 10, 20, 40, 60초, 한계 60초) `retry_at` 속성(`datetime | None`)으로 내놓는다. 그때가 되기 전의 `receive(timeout)`은 외부를 부르지 않고 길어야 `timeout`만 쉰 뒤 앞의 실패를 다시 낸다. `poll`은 `retry_at`이 지금보다 뒤인 세션은 `receive`를 부르지 않고 건너뛰고, 다른 세션은 그대로 받는다. 수집기는 자기 기다림을 따로 늘리지 않는다. `retry_at` 속성이 없는 세션(옛 연결, 시험의 가짜)만 실패 뒤 늘리지 않는 `error_wait`만큼 건너뛴다. 세션 하나의 실패가 다른 세션의 체결(급락 알림, S58)과 저장을 늦추지 않게 `sleep`으로 막지 않는다. 받을 세션이 모두 쉬는 중일 때만 `min(timeout, 가장 먼저 끝나는 쉬기까지)`를 잔다. 그래서 한 번에 `timeout`(기본 0.5초)보다 오래 막지 않아, 부르는 쪽의 감시 확인, 장의 끝(15:40), 멈춤 신호가 1초 안에 닿는다.
+  - 알림: 한 세션의 실패가 `alert_after` 넘게 이어지면 그 이어짐마다 한 번 `ERROR` 로그를 남긴다. 사람에게 닿는 길은 감시기(15절)의 `FEED_STALE`(15.2)이다. 장중(9:00+유예~15:30)에 사건이 끊기면 알림으로 간다. 8:30~9:00의 실패는 빈 구간과 로그로만 남는다.
+- `gaps() -> tuple[RealtimeGap, ...]`, `errors() -> dict[str, int]`(실패의 종류별 횟수), `started_at`.
 - `close() -> None`: 세션을 모두 닫고, 열린 빈 구간을 닫은 때로 끝낸다(`end`는 그대로 `None`이 아니라 닫은 시각이고 `reason` 뒤에 `, closed`가 붙는다).
 
 ### 13.5 종목 고르기

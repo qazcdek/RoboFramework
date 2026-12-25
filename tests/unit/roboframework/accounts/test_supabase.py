@@ -522,3 +522,18 @@ def test_email_echoed_by_the_server_is_hidden(
     for error in errors:
         assert email not in str(error) and "***" in str(error)
     assert email not in caplog.text
+
+
+def test_redirect_is_not_a_sign_in(make_auth: Callable[..., SupabaseAuth], fake: FakeSupabase, session_path: Path) -> None:
+    """3xx는 로그인 성공이 아니고 세션 파일을 쓰지 않는다. 키와 Location은 글에 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#93-오류
+    """
+    fake.responses.append(
+        HttpResponse(status=307, body=b"{}", headers={"location": f"https://x.example/?apikey={KEY}"})
+    )
+    with pytest.raises(AccountError) as raised:
+        make_auth().sign_in("me@example.org", PASSWORD)
+    assert raised.value.kind is AccountFailure.UNKNOWN
+    assert KEY not in str(raised.value) and "x.example" not in str(raised.value)
+    assert not session_path.exists() and len(fake.requests) == 1

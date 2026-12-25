@@ -523,3 +523,28 @@ def test_check_command_prints_counts_without_the_key(
     assert main(["list", "--date", "2026-12-23"], lookup=lookup, http=fake) == 1
     err = capsys.readouterr().err
     assert "DartLimitError DAILY_LIMIT" in err and KEY not in err
+
+
+def test_redirect_to_error_page_is_a_clear_failure(
+    make_source: Callable[..., tuple[DartDisclosureSource, FakeDart]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """잘못된 요청에 DART가 302(error1.html)로 답하면 빈 날이나 성공이 아니라 실패다. 다시 부르지 않는다.
+
+    부르는 쪽(수집기)이 그날을 받지 못한 것으로 두고 다음에 다시 받게 하기 위해서다.
+
+    @doc: knowledge/semantic/design/Connectors.md#654-오류와-한도
+    """
+    caplog.set_level(logging.DEBUG)
+    redirect = HttpResponse(
+        status=302,
+        body=b"",
+        headers={"location": f"https://opendart.fss.or.kr/error1.html?crtfc_key={KEY}"},
+    )
+    source, fake = make_source(redirect)
+    with pytest.raises(MarketDataError) as raised:
+        source.list_disclosures(DAY, DAY)
+    assert raised.value.kind is FailureKind.UNKNOWN
+    assert "302" in str(raised.value) and "error1" not in str(raised.value)
+    assert KEY not in str(raised.value) and KEY not in caplog.text and "error1" not in caplog.text
+    assert len(fake.requests) == 1
