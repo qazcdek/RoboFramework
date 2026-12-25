@@ -45,7 +45,7 @@ slot = "worker-3"
 [team.roles.infra]
 description = "컨테이너 구성(Docker Compose)과 서비스 실행기, 그 단위·통합 테스트와 설계 문서"
 paths = ["deploy/**", ".dockerignore", "src/roboframework/isolation/**", "tests/unit/roboframework/isolation/**", "knowledge/semantic/design/Isolation.md", "src/roboframework/services/**", "tests/unit/roboframework/services/**", "tests/integration/**", "knowledge/semantic/design/Deploy.md"]
-read = ["src/roboframework/**", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Data*.md", "knowledge/semantic/design/Experiments*.md"]
+read = ["knowledge/semantic/design/EngineFeedback.md", "src/roboframework/**", "pyproject.toml", "uv.lock", ".python-version", "knowledge/semantic/design/Engine.md", "knowledge/semantic/design/Data*.md", "knowledge/semantic/design/Experiments*.md"]
 model = ""
 slot = "worker-5"
 

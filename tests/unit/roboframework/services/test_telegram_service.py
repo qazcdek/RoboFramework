@@ -1204,3 +1204,90 @@ def test_real_bot_outage_does_not_lose_the_confirmation_or_alert(tmp_path: Path,
     assert not (folder.folder / "failed").exists() or list((folder.folder / "failed").iterdir()) == []
     if not only_sending:
         assert len(sent) == 2 and t[0] < down_until + 60  # 다시 되자마자 한 번씩
+
+
+def _slowed(tmp_path: Path, posted: datetime, monkeypatch: pytest.MonkeyPatch):
+    """둔 때가 `posted`인 알림 하나를 받기가 되는 동안 10번 실패시켜 한 시간마다로 늦춘 고리."""
+    from types import SimpleNamespace
+
+    from roboframework.services import telegram_folder
+
+    monkeypatch.setattr(telegram_folder, "time", SimpleNamespace(time_ns=lambda: int(posted.timestamp()) * 10**9))
+    bot, folder = FakeBot(), TelegramFolder(tmp_path)
+    clock = [posted]
+    loop = BotLoop(bot, folder, FakeCommands(), threading.Event(), clock=lambda: clock[0], monotonic=bot.monotonic)
+    folder.post_text("stuck")
+    tried = _failing_for(bot, {"stuck": TelegramMaybeSent("sendMessage failed: HTTP 502", code=502)})
+
+    def advance(seconds: float) -> None:
+        bot.now += seconds
+        clock[0] += timedelta(seconds=seconds)
+
+    while tried.count("stuck") < MAYBE_SENT_LIMIT:
+        loop.step()
+        advance(300)
+    return loop, bot, folder, tried, clock, advance
+
+
+def test_reconnecting_does_not_clear_the_wait_of_a_slowed_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """받기가 끊겼다 이어져도 한 시간마다로 늦춘 파일의 기다림은 지우지 않는다(자주 끊겨도 같은 글이 수백 번 가지 않음).
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    loop, bot, folder, tried, _, advance = _slowed(tmp_path, NOW, monkeypatch)
+    for _ in range(20):  # 끊김과 이어짐을 되풀이한다
+        bot.poll_error = TelegramError("down", kind=FailureKind.TRANSIENT, code=None)
+        loop.step()
+        bot.poll_error = None
+        loop.step()
+        loop.step()
+        advance(60)
+    assert tried.count("stuck") <= MAYBE_SENT_LIMIT + 1 and len(list(folder.outbox())) == 1
+
+
+def test_reconnecting_clears_waits_and_sends_in_the_next_round(setup) -> None:
+    """다시 이어진 고리에서는 기다림만 지우고, 보내기는 다음 고리에서 한 번 한다(보낼 함을 잇달아 두 번 보내지 않음).
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    loop, bot, folder, _ = setup
+    folder.post_text("alert")
+    bot.send_error = TelegramMaybeSent("sendMessage failed: network is unreachable", kind=FailureKind.TRANSIENT)
+    bot.poll_error = TelegramError("down", kind=FailureKind.TRANSIENT, code=None)
+    loop.step()
+    assert len(bot.options) == 1
+    bot.send_error = bot.poll_error = None
+    loop.step()  # 받기가 다시 됨: 기다림만 지운다
+    assert len(bot.options) == 1 and bot.sent == []
+    loop.step()
+    assert bot.sent == ["alert"] and len(bot.options) == 2
+
+
+@pytest.mark.parametrize(
+    ("posted_kst", "kept_until_kst"),
+    [((9, 0), (24, 0)), ((23, 0), (35, 0))],  # 둔 날의 끝, 또는 둔 뒤 12시간(늦은 쪽)
+)
+def test_slowed_alert_is_dropped_at_the_later_of_day_end_and_twelve_hours(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, posted_kst: tuple[int, int], kept_until_kst: tuple[int, int]
+) -> None:
+    """늦춘 알림은 둔 날(KST)의 끝과 둔 뒤 12시간 가운데 늦은 때가 지나야 failed/로 옮긴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    from roboframework.market import Market
+
+    kst = Market.KR.timezone
+    posted = datetime(2027, 1, 4, *posted_kst, tzinfo=kst).astimezone(UTC)
+    keep = datetime(2027, 1, 4, tzinfo=kst) + timedelta(hours=kept_until_kst[0])
+    loop, bot, folder, tried, clock, advance = _slowed(tmp_path, posted, monkeypatch)
+    clock[0] = keep - timedelta(minutes=1)
+    bot.now += SLOW_WAIT_SECONDS
+    loop.step()
+    assert len(list(folder.outbox())) == 1
+    clock[0] = keep
+    bot.now += SLOW_WAIT_SECONDS
+    loop.step()
+    assert list(folder.outbox()) == [] and len(list((folder.folder / "failed").iterdir())) == 1
+
+
+SLOW_WAIT_SECONDS = 3600.0

@@ -62,8 +62,9 @@ ROTATE_AFTER = 3
 ROTATED_WAITS = (60.0, 120.0, 300.0)
 # 승인 요청이 아닌 파일의 보냈는지 모르는 실패(받기가 되는 동안 센 것)가 이만큼이면 한 시간마다로 늦춘다(14.2).
 MAYBE_SENT_LIMIT = 10
-# 늦춘 파일의 기다림. 둔 날(KST)이 지나면 failed/로 옮긴다.
+# 늦춘 파일의 기다림. 둔 날(KST)의 끝과 둔 뒤 KEEP_AT_LEAST 가운데 늦은 때가 지나면 failed/로 옮긴다.
 SLOW_WAIT = 3600.0
+KEEP_AT_LEAST = timedelta(hours=12)
 # 둔 뒤 이만큼 지나 보내는 글에는 만든 때를 붙인다(14.2).
 LATE_AFTER = timedelta(minutes=5)
 # 긴 글을 봇이 나누는 조각의 길이(UTF-16 단위). 연결의 한도(4096)보다 작게 둔다.
@@ -224,7 +225,7 @@ class BotLoop:
         self._send_after: float | None = None
         self._send_backoff = FIRST_BACKOFF
         self._tries: dict[str, _Tries] = {}
-        # 받기가 성공한 수와 받기가 끊겨 있는지(14.2: 끊긴 동안의 실패는 세지 않고, 다시 되면 바로 보낸다).
+        # 받기가 성공한 수와 받기가 끊겨 있는지(14.2: 끊긴 동안의 실패는 세지 않고, 다시 되면 다음 고리에서 보낸다).
         self._polls_ok = 0
         self._receiving_down = False
         self._hold_is_rate_limit = False
@@ -274,14 +275,15 @@ class BotLoop:
         for chat in chats:
             self.answer_chat(chat)
         if reconnected:
-            # 끊겼던 받기가 다시 되었다. 모든 파일의 기다림을 지우고 바로 보낸다(14.2).
+            # 끊겼던 받기가 다시 되었다. 기다림만 지우고 보내기는 다음 고리에 맡긴다(14.2).
+            # 한 시간마다로 늦춘 파일은 지우지 않는다(자주 끊겼다 이어져도 같은 글이 수백 번 가지 않게).
             for tries in self._tries.values():
-                tries.not_before = None
+                if tries.maybe_sent < MAYBE_SENT_LIMIT:
+                    tries.not_before = None
             if not self._hold_is_rate_limit:
                 self._send_after = None
                 self._send_backoff = FIRST_BACKOFF
-            _LOG.info("receiving works again; sending the outbox now")
-            self.send_outbox()
+            _LOG.info("receiving works again; sending the outbox in the next round")
         return 0.0
 
     def send_outbox(self) -> None:
@@ -290,7 +292,8 @@ class BotLoop:
         보내기가 실패하면 그 파일과 뒤의 것을 남기고 다음에 보낼 시각을 적는다. 그 전에는 보내지 않는다.
         텔레그램이 받지 않은 `429`는 `retry_after`(길어야 5분) 뒤에, 그 밖은 5초부터 두 배씩 길어야 60초 뒤에 다시 보낸다.
         같은 파일이 잇달아 3번 실패하면 맨 뒤로 돌려 따로 기다리게 한다. 받기가 되는 동안의 보냈는지 모르는 실패가
-        10번이면 승인 요청이 아닌 알림은 한 시간마다로 늦추고 둔 날이 지나면 failed/로 옮긴다(승인 요청은 만료까지).
+        10번이면 승인 요청이 아닌 알림은 한 시간마다로 늦추고 둔 날의 끝과 둔 뒤 12시간 가운데
+        늦은 때가 지나면 failed/로 옮긴다(승인 요청은 만료까지).
         """
         from roboframework.notify.telegram import TelegramError, TelegramMaybeSent
 
@@ -365,14 +368,16 @@ class BotLoop:
             self._send_backoff = FIRST_BACKOFF
 
     def _past_its_day(self, item: OutboxItem, tries: _Tries) -> bool:
-        """늦춘 알림(승인 요청이 아님)이 둔 날(KST)을 넘겼는가."""
+        """늦춘 알림(승인 요청이 아님)이 둔 날(KST)의 끝과 둔 뒤 12시간 가운데 늦은 때를 넘겼는가."""
         if tries.maybe_sent < MAYBE_SENT_LIMIT or _kind(item) == "confirmation":
             return False
         posted = _posted_at(item)
         if posted is None:
             return False
-        today = require_aware(self._clock(), "clock()").astimezone(_KST).date()
-        return posted.astimezone(_KST).date() < today
+        now = require_aware(self._clock(), "clock()")
+        local = posted.astimezone(_KST)
+        day_end = datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), tzinfo=_KST)
+        return now >= max(day_end, posted + KEEP_AT_LEAST)
 
     def _tries_of(self, item: OutboxItem) -> _Tries:
         return self._tries.setdefault(item.path.name, _Tries())
