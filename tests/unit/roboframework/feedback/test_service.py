@@ -572,11 +572,34 @@ def test_failure_text_covers_every_kind() -> None:
     from roboframework.feedback.files import FAILURE_KINDS
     from roboframework.feedback.message import FAILURE_TEXT
 
-    assert set(FAILURE_TEXT) == set(FAILURE_KINDS) | {"no_service", "dry_run_failed", "recheck_failed"}
-    for kind in ("too_long", "call_limit", "too_many"):
+    assert set(FAILURE_TEXT) == set(FAILURE_KINDS) | {
+        "no_service", "dry_run_failed", "recheck_failed", "revision_limit", "not_read"}
+    for kind in ("too_long", "call_limit", "too_many", "revision_limit"):
         assert "오늘은 글로 더 바꿀 수 없어요" in FAILURE_TEXT[kind]
     for kind in FAILURE_TEXT:
         message = confirm_original_message(header="h", texts=[MaskedText("빼")], deadline="09:00", failure=kind)
         assert FAILURE_TEXT[kind] in message
     with pytest.raises(ValueError):
         confirm_original_message(header="h", texts=[MaskedText("빼")], deadline="09:00", failure="nope")
+
+
+def test_text_after_two_hundred_interpreted_is_not_buried(paths: FeedbackPaths, monkeypatch) -> None:
+    """앞의 글을 모두 해석한 뒤 한도를 넘는 글이 오면 covered 검사에 묻히지 않고 too_many를 한 번 쓴다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#134-실패의-종류
+    """
+    from roboframework.feedback import files
+
+    monkeypatch.setattr(files, "INBOX_MAX_FILES", 3)
+    _context(paths)
+    for n in range(3):
+        _text(paths, 9 + n, "빼")
+    llm = FakeLLM([_answer()])
+    service = _service(paths, llm)
+    (first,) = service.run_once()
+    assert first.status == "ok" and len(llm.calls) == 1
+    _text(paths, 20, "또 빼")
+    (late,) = service.run_once()
+    assert late.kind == "too_many" and late.seq == 2 and len(llm.calls) == 1
+    _text(paths, 21, "또또")
+    assert service.run_once() == () and _service(paths, llm).run_once() == () and len(llm.calls) == 1

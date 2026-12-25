@@ -163,11 +163,13 @@ class FeedbackService:
             texts = scan.texts
             covered = {update_id for entry in entries for update_id in entry.update_ids}
             ids = tuple(text.update_id for text in texts)
-            if not ids or set(ids) <= covered:
-                break
             if scan.over_limit:
-                # 하루 글이 너무 많다. 말없이 묻지 않고 실패로 남기며 그날은 더 부르지 않는다.
-                written.append(self._finish(day, entries, ids, "too_many", called=False))
+                # 하루 글이 너무 많다. 앞의 글을 이미 해석했어도 말없이 묻지 않고 too_many를 한 번 쓰며,
+                # 그날은 더 부르지 않는다(covered 검사보다 먼저 본다).
+                if ids and not any(item.kind == "too_many" for item in read_interpreted(self.paths, day)):
+                    written.append(self._finish(day, entries, ids, "too_many", called=False))
+                break
+            if not ids or set(ids) <= covered:
                 break
             try:
                 context = read_context(self.paths, day)

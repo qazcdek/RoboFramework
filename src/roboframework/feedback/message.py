@@ -30,7 +30,7 @@ REFUSED_TEXT = {
     "other": "이 요구는 글로 바꿀 수 없어요.",
 }
 # 읽지 못한 까닭마다 원래 안 확인(예 5)의 첫 줄에서 머리말 뒤에 오는 글. 해석 결과의 실패 종류(FAILURE_KINDS)와
-# 매매 서비스의 까닭(no_service, dry_run_failed, recheck_failed)을 모두 담는다.
+# 매매 서비스의 까닭(no_service, dry_run_failed, recheck_failed, revision_limit, not_read)을 모두 담는다.
 # @doc: knowledge/semantic/design/EngineFeedback.md#127-버튼-메시지
 FAILURE_TEXT = {
     "budget": "글을 읽지 못했어요(오늘 쓸 수 있는 LLM 비용을 다 씀).",
@@ -49,6 +49,9 @@ FAILURE_TEXT = {
     "no_service": "글을 읽지 못했어요(피드백 서비스가 응답하지 않음).",
     "dry_run_failed": "글을 읽지 못했어요(바꾼 안을 확인하지 못함).",
     "recheck_failed": "글을 읽지 못했어요(해석을 다시 확인하지 못함).",
+    "revision_limit": "오늘 보낼 수 있는 바뀐 안을 다 보냈어요. 오늘은 글로 더 바꿀 수 없어요.",
+    "not_read": "보낸 글을 읽지 않았어요(바꿀 수 있는 시각이 지났거나, 글이 길었거나, 오늘 더 바꿀 수 없거나, "
+                "오늘 주문의 상태를 읽지 못함).",
 }
 # 메시지에 넣는 사용자 글 하나의 최대 길이.
 # @doc: knowledge/semantic/design/EngineFeedback.md#127-버튼-메시지
@@ -148,11 +151,42 @@ def confirm_original_message(
     else:
         if failure not in FAILURE_TEXT:
             raise ValueError(f"unknown failure {failure!r}")
-        out = [f"{header} {FAILURE_TEXT[failure]}", *_read(texts)]
+        # not_read는 받은 글이 없을 수 있다(2.6의 차례 2·7·8·9).
+        out = [f"{header} {FAILURE_TEXT[failure]}", *(_read(texts) if texts or failure != "not_read" else [])]
     out += ["바꾼 것 없음. 보낸 글은 반영되지 않았어요.", NOT_REFLECTED, TODAY_ONLY,
             f"원래대로 주문할까요? 승인하면 원래 안대로 주문해요. 거절하거나 {deadline}까지 답이 없으면 "
             "오늘은 주문하지 않아요."]
     return "\n".join(out)
+
+
+def bot_confirm_message(*, header: str, deadline: str, revised: bool = False) -> str:
+    """봇이 보내는 다시 확인 `-k<n>`(2.6). 받은 글을 처리하는 동안 누른 승인을 다시 묻는다.
+    revised면 바뀐 안 `-r<n>`의 승인을 다시 묻는 것이고, 승인하면 그 바뀐 안대로 주문한다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#127-버튼-메시지
+    """
+    plan = "앞의 바뀐 안대로" if revised else "원래대로"
+    return "\n".join([
+        f"{header} 보낸 글은 아직 반영되지 않았어요. {plan} 주문할까요?",
+        f"승인하면 {plan} 주문해요. 거절하거나 {deadline}까지 답이 없으면 오늘은 주문하지 않아요.",
+        "글을 반영한 안을 기다리려면 답하지 않아도 돼요. 새 안이 오면 이 확인을 대신해요.",
+    ])
+
+
+def too_late_notice(*, header: str, list_day: bool, has_button: bool) -> str:
+    """REVISION_SEND_LIMIT가 지나 반영하지 못한 글이 있을 때 한 번 보내는 알림(7절). 버튼이 없는 알림이다.
+    has_button은 글 뒤에 넣은 버튼 메시지가 있는지다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#127-버튼-메시지
+    """
+    if has_button:
+        tail = "오늘은 앞에 보낸 버튼으로 고른 안만 주문해요. 버튼을 누르지 않으면 오늘은 주문하지 않아요."
+        return f"{header} 시간이 모자라 마지막에 보낸 글을 반영하지 못했어요. {tail}"
+    if list_day:
+        tail = "오늘은 버튼으로 고른 안만 주문하는데, 고를 버튼이 없어 주문하지 않아요."
+    else:
+        tail = "오늘은 버튼으로 고른 안만 주문해요. 원래 요청의 버튼으로 답할 수 있어요."
+    return f"{header} 시간이 모자라 글을 반영하지 못했어요. {tail}"
 
 
 def skip_message(*, header: str, texts: Sequence[MaskedText]) -> str:

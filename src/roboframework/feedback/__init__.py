@@ -39,12 +39,14 @@ from roboframework.feedback.files import (
 from roboframework.feedback.mask import MASK, MaskedText, clean_text, mask_text, mask_texts
 from roboframework.feedback.message import (
     ChangeLine,
+    bot_confirm_message,
     change_lines,
     confirm_original_message,
     display_text,
     no_answer_notice,
     revision_message,
     skip_message,
+    too_late_notice,
 )
 from roboframework.feedback.recheck import recheck_interpreted
 from roboframework.feedback.prompt import SYSTEM_PROMPT, build_messages, masked_for, masked_joined
@@ -67,6 +69,7 @@ __all__ = [
     "PlanOrder",
     "Refusal",
     "approved_buys",
+    "bot_confirm_message",
     "build_messages",
     "buy_caps",
     "change_lines",
@@ -90,6 +93,7 @@ __all__ = [
     "revision_message",
     "scan_inbox",
     "skip_message",
+    "too_late_notice",
     "write_context",
     "write_inbox",
     "write_interpreted",

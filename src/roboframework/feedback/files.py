@@ -870,3 +870,439 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _no_constant(text: str) -> Any:
     raise ValueError(f"{text} is not allowed")
+
+
+# ---- 봇과 매매 서비스가 주고받는 표시: held, closed, sent, done(2.4~2.6)
+
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+HELD_FORMAT = "roboframework.feedback-held"
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+CLOSED_FORMAT = "roboframework.feedback-closed"
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+SENT_FORMAT = "roboframework.feedback-sent"
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+DONE_FORMAT = "roboframework.feedback-done"
+# 네 표시 파일의 판과 크기 한도.
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+MARK_FORMAT_VERSION = 1
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+MARK_MAX_BYTES = 4096
+# 글을 보낸 날로 적은 까닭(2.6의 차례 2·7·8·9와 받은 글).
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+HELD_REASONS = ("text", "cutoff", "too_long", "limit", "unreadable")
+# 그날 sent/에서 훑는 이름의 수 한도. 넘으면 읽지 못한 것으로 본다.
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+SENT_MAX_NAMES = 4000
+# 보냈는지의 값과 보내지 못한 까닭(2.4).
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+SENT_STATUSES = ("sent", "not_sent")
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+NOT_SENT_REASONS = ("answered", "send_failed")
+# 봇의 다시 확인 `-k`가 묻는 안(2.6): 원래 안, 바뀐 안.
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+REASK_PLANS = ("original", "revised")
+# 해석 결과를 어떻게 다 다뤘는지(2.6).
+# @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+DONE_OUTCOMES = ("revision", "confirm_original", "skip", "discarded")
+
+_REQUEST_ID = re.compile(r"(trade|list)-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[rck][1-9][0-9]{0,2})?")
+_BOT_CONFIRM = re.compile(r"-k[1-9][0-9]{0,2}$")
+_REVISION = re.compile(r"-r[1-9][0-9]{0,2}$")
+
+
+@dataclass(frozen=True)
+class HeldMark:
+    """그날을 글을 보낸 날로 적은 표시(봇이 쓰고 매매 서비스가 읽음).
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+
+    day: str
+    held_at: dt.datetime
+    reason: str
+
+    def __post_init__(self) -> None:
+        require_day(self.day)
+        _require_aware(self.held_at, "held_at")
+        if self.reason not in HELD_REASONS:
+            raise ValueError(f"reason must be one of {HELD_REASONS}")
+
+
+@dataclass(frozen=True)
+class ClosedMark:
+    """주문 단계를 시작했다는 표시(매매 서비스가 쓰고 봇이 읽음).
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+
+    day: str
+    closed_at: dt.datetime
+
+    def __post_init__(self) -> None:
+        require_day(self.day)
+        _require_aware(self.closed_at, "closed_at")
+
+
+@dataclass(frozen=True)
+class SentMark:
+    """버튼 메시지나 아침 목록을 보냈는지(봇이 쓰고 매매 서비스가 읽음).
+
+    sent이면 sent_at(과 있으면 message_id), not_sent이면 reason이 있다. 봇의 다시 확인 `-k<n>`이 sent이면
+    다시 묻는 요청의 이름(reasks)과 묻는 안(plan, REASK_PLANS)이 꼭 있고, plan이 revised면 그 `-r`의 조정 해시
+    (adjust_sha256)가, original이면 해시가 없다. 그 밖의 요청에는 이 셋이 없다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+
+    request_id: str
+    status: str
+    sent_at: dt.datetime | None = None
+    message_id: int | None = None
+    reason: str | None = None
+    reasks: str | None = None
+    plan: str | None = None
+    adjust_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        require_request_id(self.request_id)
+        reask = (self.reasks, self.plan, self.adjust_sha256)
+        if _BOT_CONFIRM.search(self.request_id) and self.status == "sent":
+            require_request_id(self.reasks)
+            if _BOT_CONFIRM.search(self.reasks or "") or self.reasks.split("-", 1)[1][:10] != \
+                    self.request_id.split("-", 1)[1][:10]:
+                raise ValueError("reasks must be a request of the same day that is not -k")
+            if self.plan not in REASK_PLANS:
+                raise ValueError(f"plan must be one of {REASK_PLANS}")
+            revised_target = bool(_REVISION.search(self.reasks))
+            if (self.plan == "revised") != revised_target:
+                raise ValueError("plan revised goes with a -r request only")
+            if self.plan == "revised":
+                if not isinstance(self.adjust_sha256, str) or not _SHA256.fullmatch(self.adjust_sha256):
+                    raise ValueError("a revised -k needs the adjust_sha256 of its -r")
+            elif self.adjust_sha256 is not None:
+                raise ValueError("an original -k has no adjust_sha256")
+        elif reask != (None, None, None):
+            raise ValueError("only a sent -k mark has reasks, plan and adjust_sha256")
+        if self.status == "sent":
+            _require_aware(self.sent_at, "sent_at")
+            if self.message_id is not None:
+                _require_id(self.message_id, "message_id")
+            if self.reason is not None:
+                raise ValueError("a sent mark has no reason")
+        elif self.status == "not_sent":
+            if self.reason not in NOT_SENT_REASONS:
+                raise ValueError(f"reason must be one of {NOT_SENT_REASONS}")
+            if self.sent_at is not None or self.message_id is not None:
+                raise ValueError("a not_sent mark has no sent_at or message_id")
+        else:
+            raise ValueError(f"status must be one of {SENT_STATUSES}")
+
+
+@dataclass(frozen=True)
+class DoneMark:
+    """매매 서비스가 해석 결과 하나를 다 다뤘다는 표시(봇이 읽음).
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+
+    day: str
+    seq: int
+    done_at: dt.datetime
+    outcome: str
+
+    def __post_init__(self) -> None:
+        require_day(self.day)
+        _require_seq(self.seq)
+        _require_aware(self.done_at, "done_at")
+        if self.outcome not in DONE_OUTCOMES:
+            raise ValueError(f"outcome must be one of {DONE_OUTCOMES}")
+
+
+def require_request_id(request_id: object) -> str:
+    """요청 이름(`trade-<날짜>`, `list-<날짜>`, 뒤에 `-r<n>`·`-c<n>`·`-k<n>`)인지 보고 그대로 돌려준다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
+        raise ValueError(f"bad request id {request_id!r}")
+    require_day(request_id.split("-", 1)[1][:10])
+    return request_id
+
+
+def held_file(paths: FeedbackPaths, day: str) -> Path:
+    """`held/<날짜>.json`.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    return paths.root / "held" / f"{require_day(day)}.json"
+
+
+def closed_file(paths: FeedbackPaths, day: str) -> Path:
+    """`closed/<날짜>.json`.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    return paths.root / "closed" / f"{require_day(day)}.json"
+
+
+def sent_file(paths: FeedbackPaths, request_id: str) -> Path:
+    """`sent/<request_id>.json`.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    return paths.root / "sent" / f"{require_request_id(request_id)}.json"
+
+
+def done_file(paths: FeedbackPaths, day: str, seq: int) -> Path:
+    """`done/<날짜>-<차례>.json`.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    return paths.root / "done" / f"{require_day(day)}-{_require_seq(seq)}.json"
+
+
+def write_held(paths: FeedbackPaths, mark: HeldMark) -> Path:
+    """글을 보낸 날로 적는다(봇). fsync까지 한 뒤 돌아오므로 그다음에 closed를 읽는다(2.5의 겹침).
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    path = held_file(paths, mark.day)
+    write_json_file(
+        path,
+        {"format": HELD_FORMAT, "format_version": MARK_FORMAT_VERSION, "day": mark.day,
+         "held_at": mark.held_at.isoformat(), "reason": mark.reason},
+    )
+    return path
+
+
+def read_held(paths: FeedbackPaths, day: str) -> HeldMark | None:
+    """그날의 held. 없으면 None, 쓸 수 없으면 FeedbackFileError.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    data = read_json_file(held_file(paths, day), MARK_MAX_BYTES)
+    if data is None:
+        return None
+    try:
+        _require_keys(data, {"format", "format_version", "day", "held_at", "reason"})
+        _require_format(data, HELD_FORMAT, MARK_FORMAT_VERSION)
+        mark = HeldMark(data["day"], _parse_time(data["held_at"]), data["reason"])
+    except (ValueError, TypeError, KeyError) as error:
+        raise FeedbackFileError(f"held for {day} is malformed: {type(error).__name__}") from None
+    if mark.day != day:
+        raise FeedbackFileError(f"held for {day} is for another day")
+    return mark
+
+
+def write_closed(paths: FeedbackPaths, mark: ClosedMark) -> Path:
+    """주문 단계를 시작했다고 적는다(매매 서비스). fsync까지 한 뒤 돌아오므로 그다음에 held를 읽는다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    path = closed_file(paths, mark.day)
+    write_json_file(
+        path,
+        {"format": CLOSED_FORMAT, "format_version": MARK_FORMAT_VERSION, "day": mark.day,
+         "closed_at": mark.closed_at.isoformat()},
+    )
+    return path
+
+
+def read_closed(paths: FeedbackPaths, day: str) -> ClosedMark | None:
+    """그날의 closed. 없으면 None, 쓸 수 없으면 FeedbackFileError.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    data = read_json_file(closed_file(paths, day), MARK_MAX_BYTES)
+    if data is None:
+        return None
+    try:
+        _require_keys(data, {"format", "format_version", "day", "closed_at"})
+        _require_format(data, CLOSED_FORMAT, MARK_FORMAT_VERSION)
+        mark = ClosedMark(data["day"], _parse_time(data["closed_at"]))
+    except (ValueError, TypeError, KeyError) as error:
+        raise FeedbackFileError(f"closed for {day} is malformed: {type(error).__name__}") from None
+    if mark.day != day:
+        raise FeedbackFileError(f"closed for {day} is for another day")
+    return mark
+
+
+def write_sent(paths: FeedbackPaths, mark: SentMark) -> Path:
+    """보냈는지를 적는다(봇).
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    record: dict[str, Any] = {
+        "format": SENT_FORMAT,
+        "format_version": MARK_FORMAT_VERSION,
+        "request_id": mark.request_id,
+        "status": mark.status,
+    }
+    if mark.status == "sent":
+        record["sent_at"] = mark.sent_at.isoformat() if mark.sent_at else None
+        if mark.message_id is not None:
+            record["message_id"] = mark.message_id
+        if mark.reasks is not None:
+            record["reasks"] = mark.reasks
+            record["plan"] = mark.plan
+            record["adjust_sha256"] = mark.adjust_sha256
+    else:
+        record["reason"] = mark.reason
+    path = sent_file(paths, mark.request_id)
+    write_json_file(path, record)
+    return path
+
+
+def read_sent(paths: FeedbackPaths, request_id: str) -> SentMark | None:
+    """그 요청의 sent. 없으면 None, 쓸 수 없으면 FeedbackFileError.
+
+    F0의 아침 목록 표시(`{"request_id", "sent_at"}`, 판 없음)는 sent로 읽는다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    data = read_json_file(sent_file(paths, request_id), MARK_MAX_BYTES)
+    if data is None:
+        return None
+    try:
+        if isinstance(data, dict) and "format" not in data:
+            _require_keys(data, {"request_id", "sent_at"})
+            mark = SentMark(data["request_id"], "sent", sent_at=_parse_time(data["sent_at"]))
+        elif isinstance(data, dict) and data.get("status") == "sent":
+            _require_keys(data, {"format", "format_version", "request_id", "status", "sent_at"},
+                          optional={"message_id", "reasks", "plan", "adjust_sha256"})
+            _require_format(data, SENT_FORMAT, MARK_FORMAT_VERSION)
+            mark = SentMark(data["request_id"], "sent", sent_at=_parse_time(data["sent_at"]),
+                            message_id=data.get("message_id"), reasks=data.get("reasks"), plan=data.get("plan"),
+                            adjust_sha256=data.get("adjust_sha256"))
+        else:
+            _require_keys(data, {"format", "format_version", "request_id", "status", "reason"})
+            _require_format(data, SENT_FORMAT, MARK_FORMAT_VERSION)
+            mark = SentMark(data["request_id"], data["status"], reason=data["reason"])
+    except (ValueError, TypeError, KeyError) as error:
+        raise FeedbackFileError(f"sent for {request_id} is malformed: {type(error).__name__}") from None
+    if mark.request_id != request_id:
+        raise FeedbackFileError(f"sent for {request_id} is for another request")
+    return mark
+
+
+@dataclass(frozen=True)
+class SentScan:
+    """그날 sent/를 훑은 결과: 요청 이름마다의 표시, 읽지 못한 파일(이름이 틀림, 모양이 틀림, 링크)의 수,
+    이름이 너무 많아 다 읽지 못했는지. unreadable이나 over_limit이 있으면 부르는 쪽은 읽지 못한 것으로 본다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+
+    marks: Mapping[str, SentMark]
+    unreadable: int = 0
+    over_limit: bool = False
+
+    @property
+    def readable(self) -> bool:
+        """모두 읽었는지."""
+        return self.unreadable == 0 and not self.over_limit
+
+
+def scan_sent(paths: FeedbackPaths, day: str) -> SentScan:
+    """그날의 요청(`trade-<날짜>…`, `list-<날짜>…`)의 sent 파일을 모두 읽는다. 봇이 `-k<n>`을 찾고 새 번호를
+    정할 때, 매매 서비스가 상태 파일에 없는 요청(봇이 보낸 `-k`)을 찾을 때 쓴다(14.7).
+
+    폴더가 없으면 빈 것이다. 폴더를 읽을 수 없으면 FeedbackFileError다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    require_day(day)
+    folder = paths.root / "sent"
+    names: list[str] = []
+    over = False
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name.startswith((f"trade-{day}", f"list-{day}")):
+                    if len(names) >= SENT_MAX_NAMES:
+                        over = True
+                        break
+                    names.append(entry.name)
+    except FileNotFoundError:
+        return SentScan({})
+    except OSError as error:
+        raise FeedbackFileError(f"cannot list sent: {type(error).__name__}") from None
+    marks: dict[str, SentMark] = {}
+    unreadable = 0
+    for name in sorted(names):
+        request_id = name[:-5] if name.endswith(".json") else ""
+        try:
+            require_request_id(request_id)
+            if request_id.split("-", 1)[1][:10] != day:
+                raise ValueError("other day")
+            mark = read_sent(paths, request_id)
+        except (ValueError, FeedbackFileError):
+            unreadable += 1
+            continue
+        if mark is None:
+            continue
+        marks[request_id] = mark
+    return SentScan(marks, unreadable=unreadable, over_limit=over)
+
+
+def write_done(paths: FeedbackPaths, mark: DoneMark) -> Path:
+    """해석 결과 하나를 다 다뤘다고 적는다(매매 서비스).
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    path = done_file(paths, mark.day, mark.seq)
+    write_json_file(
+        path,
+        {"format": DONE_FORMAT, "format_version": MARK_FORMAT_VERSION, "day": mark.day, "seq": mark.seq,
+         "done_at": mark.done_at.isoformat(), "outcome": mark.outcome},
+    )
+    return path
+
+
+def read_done(paths: FeedbackPaths, day: str, seq: int) -> DoneMark | None:
+    """그 해석 결과의 done. 없으면 None, 쓸 수 없으면 FeedbackFileError.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    data = read_json_file(done_file(paths, day, seq), MARK_MAX_BYTES)
+    if data is None:
+        return None
+    try:
+        _require_keys(data, {"format", "format_version", "day", "seq", "done_at", "outcome"})
+        _require_format(data, DONE_FORMAT, MARK_FORMAT_VERSION)
+        mark = DoneMark(data["day"], data["seq"], _parse_time(data["done_at"]), data["outcome"])
+    except (ValueError, TypeError, KeyError) as error:
+        raise FeedbackFileError(f"done for {day}-{seq} is malformed: {type(error).__name__}") from None
+    if (mark.day, mark.seq) != (day, seq):
+        raise FeedbackFileError(f"done for {day}-{seq} does not match its name")
+    return mark
+
+
+def read_calls_used(paths: FeedbackPaths, day: str) -> int | None:
+    """그날 피드백 서비스가 LLM을 부른 수(상태 파일의 called). 없으면 0, 쓸 수 없으면 None(봇은 다 쓴 것으로 본다).
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
+    """
+    try:
+        data = read_json_file(paths.state_file(day), STATE_MAX_BYTES)
+    except FeedbackFileError:
+        return None
+    if data is None:
+        return 0
+    try:
+        if data["format"] != STATE_FORMAT or data["format_version"] != STATE_FORMAT_VERSION or data["day"] != day:
+            return None
+        return sum(1 for entry in data["entries"] if entry["called"] is True)
+    except (TypeError, KeyError):
+        return None
+
+
+def _require_aware(value: object, name: str) -> None:
+    if not isinstance(value, dt.datetime) or value.utcoffset() is None:
+        raise ValueError(f"{name} must be a timezone-aware datetime")
+
+
+def _parse_time(value: object) -> dt.datetime:
+    if not isinstance(value, str):
+        raise TypeError("time must be str")
+    return dt.datetime.fromisoformat(value)

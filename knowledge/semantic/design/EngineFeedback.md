@@ -56,7 +56,7 @@
 | 1 | 매매 서비스 | 2.2의 아침 메시지를 보낸다. |
 | 2 | 사용자 → 봇 | 등록된 사용자의 `/`로 시작하지 않는 글(8.1)을 받는다. 2.6의 차례로 받을지를 정한다. 받으면 `feedback/inbox/<날짜>-<update_id>.json`(`{"format", "format_version", "day", "text", "sent_at", "message_id", "update_id"}`, 13.1의 `write_inbox`)을 쓰고, 그날을 **글을 보낸 날**로 적는다(`feedback/held/<날짜>.json`, 2.5). 그리고 `피드백을 받았어요. 바꾼 안을 만들고 있어요. 오늘은 버튼으로 고른 안만 주문해요.`라고 답한다. 봇은 LLM을 부르지 않는다. |
 | 3 | 피드백 서비스 | 그날 받은 글을 **모두** 이어(8.2), 4.2의 최소한의 자료만 LLM에 보내고, 답을 3절의 모양으로 검사해 `feedback/interpreted/<날짜>-<차례>.json`에 쓴다. 실패하면 실패의 종류를 쓴다(7절). 텔레그램에는 아무것도 보내지 않는다. |
-| 4 | 매매 서비스 | tick마다(길어야 30초) 해석 결과를 본다. 원래 미리 보기와 대어 다시 검사하고(3.3), 조정 파일(5.1)을 쓰고, 그 조정으로 시험 회차를 다시 돈다(`--adjust`, 미리 보기는 `previews/<날짜>-trade-<날짜>-r<n>.json`). 성공하면 바뀐 안의 버튼 메시지 `trade-<날짜>-r<n>`(4.4)을 보낼 함에 넣는다(`supersedes`에 지금 유효한 요청). 바꾼 것이 없거나, 해석이 실패했거나, 시험 회차가 실패하면 **원래 안 확인** 메시지 `trade-<날짜>-c<n>`(4.4의 예 3·5)을 넣는다. |
+| 4 | 매매 서비스 | tick마다(길어야 30초) 해석 결과를 본다. 원래 미리 보기와 대어 다시 검사하고(3.3), 조정 파일(5.1)을 쓰고, 그 조정으로 시험 회차를 다시 돈다(`--adjust`, 미리 보기는 `previews/<날짜>-<아침 요청>-r<n>.json`). 성공하면 바뀐 안의 버튼 메시지 `<아침 요청>-r<n>`(4.4)을 보낼 함에 넣는다(`supersedes`에 지금 유효한 요청). 바꾼 것이 없거나, 해석이 실패했거나, 시험 회차가 실패하면 **원래 안 확인** 메시지 `<아침 요청>-c<n>`(4.4의 예 3·5)을 넣는다. 이름은 `next_request_id`가 만든다(14.3): 승인하는 날은 `trade-<날짜>-r<n>`·`trade-<날짜>-c<n>`, 목록 날은 `list-<날짜>-r<n>`·`list-<날짜>-c<n>`이다. |
 | 5 | 봇 | 버튼 메시지를 보내기 직전에 2.4의 검사를 하고, 보냈으면 `feedback/sent/<request_id>.json`을 쓴다. |
 | 6 | 사용자 → 봇 | 버튼을 누른다. 봇은 지금처럼 `answers/<request_id>.json`을 쓴다(대체된 요청은 쓰지 않음, 2.4). |
 | 7 | 매매 서비스 | 개장 1분 뒤 2.5의 표로 무엇을 주문할지 정한다. 바뀐 안이면 그 요청에 묶인 목표 사본과 조정 파일로 진짜 회차를 돈다. 목표 사본처럼 조정 파일의 SHA-256도 미리 보기 전, 미리 보기 뒤, 주문 바로 전에 본다. 다르면 주문하지 않는다. |
@@ -67,12 +67,12 @@
 하루에 버튼 메시지가 여럿일 수 있으므로, **답을 보는 요청은 언제나 하나**("유효한 요청")로 정한다. 대체는 봇 한 프로세스 안에서 차례대로 해, 버튼 응답과 겹치지 않게 한다.
 
 - 보낼 함의 버튼 메시지는 `{"kind": "confirmation", "request_id", "text", "expires_at", "supersedes": <앞 요청 id 또는 null>}`이다.
-- 봇은 보내기 **직전에** 상태 파일에서 `supersedes`의 요청에 답이 있는지 본다. 있으면 보내지 않고 `failed/`로 옮긴 뒤 `feedback/sent/<request_id>.json`에 `{"status": "not_sent", "reason": "answered"}`를 쓴다.
-- 보내는 데 성공하면 같은 상태 파일 쓰기에서 앞 요청을 `superseded`로 적고, 앞 메시지의 버튼을 없애며 `다른 안을 아래에 보냈어요.`를 붙이고, `feedback/sent/<request_id>.json`에 `{"status": "sent", "message_id", "sent_at"}`를 쓴다.
+- 봇은 보내기 **직전에** 답 파일에서 그날 살아 있는 요청(`supersedes`의 요청 포함)에 답이 있는지 본다. 있으면 보내지 않고 `failed/`로 옮긴 뒤 `feedback/sent/<request_id>.json`에 `{"status": "not_sent", "reason": "answered"}`를 쓴다.
+- 보내는 데 성공하면 앞 메시지들의 버튼을 없애며 `다른 안을 아래에 보냈어요.`를 붙이고, `feedback/sent/<request_id>.json`에 `{"status": "sent", "message_id", "sent_at"}`를 쓴다. **봇은 매매 서비스의 상태 파일에 쓰지 않는다**(읽기만 한다). 어느 요청이 대체되었는지는 따로 적지 않고 `sent` 표시의 보낸 시각으로 정한다(`valid_request`, 14.3).
 - 보내지 못하면(텔레그램 실패가 이어져 만료가 지남, 400 거절) 앞 요청은 **닫지 않는다.** `{"status": "not_sent", "reason": "send_failed"}`를 쓴다. 매매 서비스는 그 파일을 보고 사용자에게 다시 알리지 않는다(텔레그램이 안 되므로). 앞 요청이 그대로 유효하다.
 - 대체된 요청에 늦게 온 버튼 응답은 봇이 `이 안은 아래의 다른 안으로 바뀌었어요`라고 띄우고 답 파일을 쓰지 않는다.
 - 매매 서비스는 `sent` 파일이 `sent`인 요청만 유효한 요청으로 본다. 파일이 없는 동안은 앞 요청이 유효하다.
-- 상태 파일(13.4)에 새 필드 `requests[]`(`{"request_id", "kind": "trade"|"list"|"revision"|"confirm_original", "adjust_sha256", "status": "queued"|"sent"|"not_sent"|"superseded"}`)를 둔다. `confirmation`은 지금 유효한 요청을 가리킨다.
+- 매매 서비스의 상태 파일(13.4)에 새 필드 `requests[]`(`{"request_id", "kind": "trade"|"list"|"revision"|"confirm_original", "adjust_sha256", "status": "queued"|"put"|"discarded"}`, `put`은 보낼 함에 넣음)를 둔다. **매매 서비스만 쓴다.** `adjust_sha256`은 바뀐 안에만 있다. 봇의 다시 확인 `-k`는 여기에 없고 봇의 `sent` 표시에만 있다(2.6). 보냈는지는 `sent` 표시로 본다. 새 이름의 번호는 이 목록과 `feedback/sent/`의 이름 가운데 같은 글자의 가장 큰 번호 + 1이고, 보내지 못한 번호도 다시 쓰지 않는다(14.7).
 
 ### 2.5 주문 때 읽는 답
 
@@ -82,8 +82,9 @@
 | --- | --- | --- |
 | 상태 파일, `feedback/held/`, `feedback/sent/`, 답 파일 가운데 읽지 못하는 것이 있음, 또는 대체된 요청에 답 파일이 있음(옛 봇) | 하지 않음 | 아니오 |
 | `skip_day`로 쉬기로 함(3.4) | 하지 않음 | 아니오 |
-| 유효한 요청이 바뀐 안 `-r<n>`이고 답이 승인 | 그 안의 조정으로 주문 | 예 |
-| 유효한 요청이 원래 안 확인 `-c<n>`(매매 서비스가 보냄)이나 `-k<n>`(봇이 보냄, 2.6)이고 답이 승인 | 원래 안대로 주문 | 예 |
+| 유효한 요청이 다시 확인 `-k<n>`이고 답이 승인인데, `sent` 표시에 다시 묻는 요청이나 묻는 안이 없음, 그 요청이 그날의 요청에 없음, 바뀐 안을 묻는데 해시가 없거나 그 `-r`의 해시와 다름, 원래 안을 묻는데 해시가 있거나 대상이 `-r`임 | **하지 않음** | 아니오 |
+| 유효한 요청이 바뀐 안 `-r<n>`이고 답이 승인, 또는 그 바뀐 안을 다시 묻는다고 `sent` 표시에 적힌 `-k<n>`(2.6, 그 `-r`의 조정 해시를 가짐)이고 답이 승인 | 그 안의 조정으로 주문 | 예 |
+| 유효한 요청이 원래 안 확인 `-c<n>`(매매 서비스가 보냄)이나, `trade-<날짜>`·`-c<n>`의 원래 안을 다시 묻는다고 `sent` 표시에 적힌 `-k<n>`(봇이 보냄, 2.6)이고 답이 승인 | 원래 안대로 주문 | 예 |
 | 유효한 요청이 `trade-<날짜>`이고 답이 승인(글을 보내지 않았거나, 2.6의 다시 확인으로 승인) | 원래 안대로 주문 | 예 |
 | 유효한 요청의 답이 거절 | 하지 않음 | 아니오 |
 | 글을 보낸 날(`held`가 있음)이고 유효한 요청에 답이 없음 | **하지 않음** | 아니오 |
@@ -100,16 +101,19 @@
 | 차례 | 조건 | 답 |
 | --- | --- | --- |
 | 1 | 보낸 사람이 등록된 사용자가 아님, 전달한 글(8.1) | 답하지 않음 |
-| 2 | 유효한 요청에 승인이 있음 | `이미 승인해서 오늘 주문은 바꿀 수 없어요.` + 막는 길 |
-| 3 | 유효한 요청에 거절이 있음, 또는 쉬기로 함 | `오늘은 주문하지 않기로 해서 바꿀 것이 없어요.` |
-| 4 | `closed`가 있음(주문 단계를 시작함) | `오늘 주문을 이미 시작해서 바꿀 수 없어요.` + 막는 길 |
-| 5 | 그날의 아침 메시지가 없음(거래일이 아님, 08:00 전, 멈춘 날, 자동 투자가 꺼진 날) | `지금 바꿀 오늘 주문이 없어요.` + 막는 길 |
-| 6 | `FEEDBACK_CUTOFF`가 지남 | 그날을 글을 보낸 날로 적고(`held`), `개장이 가까워 글로는 바꿀 수 없어요. 오늘은 버튼으로 고른 안만 주문해요.`라고 답한다. 매매 서비스가 원래 안 확인 메시지를 곧 보낸다(`REVISION_SEND_LIMIT` 전이면). + 막는 길 |
-| 7 | 그날 바뀐 안을 `FEEDBACK_REVISIONS_LIMIT`만큼 보냄, 또는 `FEEDBACK_CALLS_LIMIT`를 다 씀 | `오늘은 더 바꿀 수 없어요. 지금 안에 버튼으로 답해 주세요.` + 막는 길 |
-| 8 | 글이 `FEEDBACK_TEXT_LIMIT`를 넘음 | `held`를 적고 `글이 길어(500자 넘음) 읽지 않았어요. 짧게 다시 보내 주세요. 오늘은 버튼으로 고른 안만 주문해요.` |
-| 9 | 그 밖 | 받는다(2.3의 2) |
+| 2 | 상태 파일, `sent`, 답 파일, 쉬기, `closed` 가운데 읽지 못하는 것이 있음(차례 3~5를 가릴 수 없음) | `held`를 적고 `지금 오늘 주문의 상태를 읽지 못해 글을 반영할 수 없어요. 오늘은 버튼으로 고른 안만 주문해요. 버튼을 누르지 않으면 오늘은 주문하지 않아요.` + 막는 길 |
+| 3 | 유효한 요청에 승인이 있음 | `이미 승인해서 오늘 주문은 바꿀 수 없어요.` + 막는 길 |
+| 4 | 유효한 요청에 거절이 있음, 또는 쉬기로 함 | `오늘은 주문하지 않기로 해서 바꿀 것이 없어요.` |
+| 5 | `closed`가 있음(주문 단계를 시작함) | `오늘 주문을 이미 시작해서 바꿀 수 없어요.` + 막는 길 |
+| 6 | 그날의 아침 메시지가 없음(거래일이 아님, 08:00 전, 멈춘 날, 자동 투자가 꺼진 날) | `지금 바꿀 오늘 주문이 없어요.` + 막는 길 |
+| 7 | `FEEDBACK_CUTOFF`가 지남 | 그날을 글을 보낸 날로 적고(`held`), `개장이 가까워 글로는 바꿀 수 없어요. 오늘은 버튼으로 고른 안만 주문해요.`라고 답한다. 매매 서비스가 원래 안 확인 메시지를 곧 보낸다(`REVISION_SEND_LIMIT` 전이면). + 막는 길 |
+| 8 | 그날 바뀐 안을 `FEEDBACK_REVISIONS_LIMIT`만큼 보냄, `FEEDBACK_CALLS_LIMIT`를 다 씀, 또는 부른 수나 목록(`cutoff_at`)을 읽지 못함 | `held`를 적고 승인하는 날은 `오늘은 더 바꿀 수 없어요. 지금 안에 버튼으로 답해 주세요.`, 목록 날은 `오늘은 더 바꿀 수 없어요. 오늘은 버튼으로 고른 안만 주문해요. 버튼을 누르지 않으면 오늘은 주문하지 않아요.`(목록에는 버튼이 없으므로 버튼으로 답하라고 하지 않는다. 매매 서비스가 원래 안 확인을 보낸다) + 막는 길 |
+| 9 | 글이 `FEEDBACK_TEXT_LIMIT`를 넘음 | `held`를 적고 `글이 길어(500자 넘음) 읽지 않았어요. 짧게 다시 보내 주세요. 오늘은 버튼으로 고른 안만 주문해요.` |
+| 10 | 그 밖 | 받는다(2.3의 2) |
 
-- **글을 처리하는 동안 원래 안의 승인**(승인하는 날): 받은 글이 아직 처리 중이면(`inbox`에 있고 그 차례의 `feedback/done/` 표시가 없음) 원래 요청의 승인 버튼은 답 파일을 바로 쓰지 않는다. 봇은 `원래 안 확인` 메시지 `trade-<날짜>-k<n>`(`supersedes`: 원래 요청, 매매 서비스의 `-c<n>`과 이름이 겹치지 않게 `k`)을 스스로 보내고 `feedback/sent/`에 적는다: `보낸 글은 아직 반영되지 않았어요. 원래대로 주문할까요?` 그 버튼의 승인이 원래 안의 승인이다. **거절은 바로 받는다**(답 파일을 쓴다). 그 확인 메시지가 유효한 동안에는 매매 서비스가 바뀐 안을 보내지 않고 기다린다(사용자가 원래 안을 고르려는 중이므로). 확인에서 거절하면 그날은 주문하지 않는다.
+- **아침 메시지를 보낸 날에 답도 `closed`도 쉬기도 없으면, 글을 받지 못해도 늘 `held`를 적는다**(차례 7·8·9). 그래서 목록 날에 "사지 마"를 보냈는데 피드백 서비스의 파일이 깨져 목록이나 부른 수를 읽지 못해도 그대로 주문하지 않는다. 상태를 읽지 못한 차례 2도 같다. `held`는 주문을 줄이기만 한다(승인된 안은 2.5의 표에서 `held`보다 먼저 본다).
+
+- **글을 처리하는 동안의 승인**: 받은 글이 아직 처리 중이면(`inbox`에 있고 그 차례의 `feedback/done/` 표시가 없음) 원래 요청 `trade-<날짜>`, 바뀐 안 `-r<n>`, 원래 안 확인 `-c<n>`의 승인 버튼은 답 파일을 바로 쓰지 않는다(`-r`·`-c`는 리드의 잠정 결정, 사용자에게 묻는 중). 봇은 다시 확인 메시지 `<아침 요청>-k<n>`(`supersedes`: 누른 요청, 매매 서비스의 `-c<n>`과 이름이 겹치지 않게 `k`)을 스스로 보내고 `feedback/sent/`에 적는다: `보낸 글은 아직 반영되지 않았어요. 원래대로 주문할까요?`(`-r`을 다시 물을 때는 `앞의 바뀐 안대로 주문할까요?`, 12.7의 `bot_confirm_message`). 봇은 `-k`의 `sent` 표시에 다시 묻는 요청의 이름(`reasks`)과 묻는 안(`plan`: `original`이나 `revised`)을 꼭 적고, `revised`면 그 `-r`의 `adjust_sha256`도 적는다(14.1, `reask_fields`). 그 승인은 적힌 안의 승인이다. 적힌 것이 없거나 맞지 않으면 그 승인으로는 주문하지 않는다(2.5). **거절과 `-k`의 승인은 바로 받는다**(답 파일을 쓴다). 그 확인 메시지가 유효한 동안 새 글의 해석이 바뀐 안이 되면 매매 서비스는 기다리지 않고 바뀐 안을 보내 `-k`를 대신한다(9.1의 F6. 봇이 그날 살아 있는 요청을 모두 닫는다). 바뀐 안이 되지 않으면(바꾼 것 없음, 실패) 원래 안 확인 `-c`가 `-k`를 대신한다. 확인에서 거절하면 그날은 주문하지 않는다.
 - `feedback/done/<날짜>-<차례>.json`은 매매 서비스가 해석 결과를 다 다룬 뒤(바뀐 안이나 원래 안 확인을 보낼 함에 넣었거나, 버렸거나) 쓴다.
 
 ## 3. 할 수 있는 변경
@@ -362,7 +366,7 @@ LLM은 받을 수 없는 요구를 `refused[]`에 `kind`와 사용자 글의 인
 - 글을 보낸 날이므로 답이 없으면 주문하지 않는다(2.5). 목록 날도 같다. 예 5의 메시지가 이것을 적는다.
 - 피드백 서비스가 꺼져 있거나 죽어 있어도 같다. 받은 글에 대한 해석이 `REVISION_SEND_LIMIT`의 2분 전까지 오지 않으면, 매매 서비스는 원래 안 확인(까닭 `피드백 서비스가 응답하지 않음`)을 보낸다.
 - 바뀐 안의 시험 회차가 실패하면(종료 코드가 `0`·`3`·`4`가 아님, 시간 초과, 미리 보기 파일을 읽지 못함) 원래 안 확인(까닭 `바꾼 안을 확인하지 못함`)을 보낸다. `4`(`AUTO_OFF`)이면 [13.10](Deploy.md#1310-자동-투자-스위치)대로 그날을 끝낸다.
-- `REVISION_SEND_LIMIT`가 지나 아무 버튼 메시지도 보내지 못하면, 글을 보낸 날은 유효한 요청의 버튼만 남는다(목록 날은 버튼이 없으므로 주문하지 않는다). 매매 서비스는 `시간이 모자라 글을 반영하지 못했어요. 오늘은 버튼으로 고른 안만 주문하는데, 고를 버튼이 없어 주문하지 않아요.`(목록 날) 또는 `… 원래 요청의 버튼으로 답할 수 있어요.`(승인하는 날)를 알린다.
+- `REVISION_SEND_LIMIT`가 지나 반영하지 못한 글이 있으면(다루지 못한 해석 결과, 아직 해석되지 않은 글, 글 뒤에 아무 버튼도 넣지 못함) 매매 서비스는 **앞에 보낸 버튼이 있어도** 한 번 알린다(`too_late_notice`, 12.7). 그 결과의 `done`은 쓰지 않는다. 글을 보낸 날은 유효한 요청의 버튼만 남는다(목록 날에 글 뒤의 버튼이 없으면 주문하지 않는다). 글은 `시간이 모자라 글을 반영하지 못했어요. 오늘은 버튼으로 고른 안만 주문하는데, 고를 버튼이 없어 주문하지 않아요.`(목록 날, 버튼 없음), `… 원래 요청의 버튼으로 답할 수 있어요.`(승인하는 날, 버튼 없음), `시간이 모자라 마지막에 보낸 글을 반영하지 못했어요. 오늘은 앞에 보낸 버튼으로 고른 안만 주문해요. …`(글 뒤의 버튼이 있음)다.
 
 ## 8. 다루기 어려운 경우
 
@@ -376,7 +380,7 @@ LLM은 받을 수 없는 요구를 `refused[]`에 `kind`와 사용자 글의 인
 
 - 같은 글이 두 번 오면(텔레그램이 다시 보냄) `update_id`로 하나만 처리한다.
 - **LLM에는 늘 그날 받은 글 모두를 함께 보내고, 원래 안에 대한 새 전체 목록을 받는다**(3.1). 앞의 해석 결과는 보내지 않는다. 그래서 "삼성전자 빼" 다음에 "카카오도 빼"면 두 글을 함께 읽어 둘 다 뺀 목록이 되고, "삼성전자는 다시 넣어"면 삼성전자를 빼지 않은 목록이 된다. 원래 안을 넘지 않으므로 늘리는 것이 아니다.
-- 해석하는 동안 새 글이 오면, 그 해석이 버튼 메시지가 되기 전이면 버리고 모든 글로 다시 해석한다. 이미 보낸 뒤면 다음 해석이 그 안을 대체한다.
+- 해석하는 동안 새 글이 오면, 그 해석이 버튼 메시지가 되기 전이면 버리고 모든 글로 다시 해석한다. 바뀐 안의 시험 회차가 도는 동안 그 결과가 담지 않은 새 글이 온 것도 같다: 시험 회차가 끝나면 그 안을 넣지 않고 버린다(`after_dry_run`의 `discard_new_text`, `done`은 `discarded`, 14.5). 이미 보낸 뒤면 다음 해석이 그 안을 대체한다.
 - 바뀐 안의 수는 `FEEDBACK_REVISIONS_LIMIT`, 부르는 수는 `FEEDBACK_CALLS_LIMIT`로 묶는다.
 
 ### 8.3 승인 뒤의 피드백
@@ -539,7 +543,7 @@ src/roboframework/feedback/
 
 [message](../../../src/roboframework/feedback/message.py)의 함수가 4.4의 글을 만든다. 머리말(`[모의매매] 2026-12-28`)과 마감 시각(`09:00`)은 부르는 쪽이 준다. 바뀐 안의 주문 목록·요약(13.5.1)은 부르는 쪽이 뒤에 붙인다.
 
-- [revision_message](../../../src/roboframework/feedback/message.py#revision_message)(예 1·2), [confirm_original_message](../../../src/roboframework/feedback/message.py#confirm_original_message)(예 3, `failure`를 주면 예 5. 첫 줄의 글은 [FAILURE_TEXT](../../../src/roboframework/feedback/message.py#FAILURE_TEXT)에 실패 종류(13.4)와 매매 서비스의 까닭 `no_service`·`dry_run_failed`·`recheck_failed`마다 한곳으로 있고, 모르는 까닭은 `ValueError`), [skip_message](../../../src/roboframework/feedback/message.py#skip_message)(예 4), [no_answer_notice](../../../src/roboframework/feedback/message.py#no_answer_notice)(예 6).
+- [revision_message](../../../src/roboframework/feedback/message.py#revision_message)(예 1·2), [confirm_original_message](../../../src/roboframework/feedback/message.py#confirm_original_message)(예 3, `failure`를 주면 예 5. 첫 줄의 글은 [FAILURE_TEXT](../../../src/roboframework/feedback/message.py#FAILURE_TEXT)에 실패 종류(13.4)와 매매 서비스의 까닭 `no_service`·`dry_run_failed`·`recheck_failed`·`revision_limit`·`not_read`마다 한곳으로 있고, 모르는 까닭은 `ValueError`. `not_read`는 받은 글 없이도 만든다), [skip_message](../../../src/roboframework/feedback/message.py#skip_message)(예 4), [no_answer_notice](../../../src/roboframework/feedback/message.py#no_answer_notice)(예 6), [bot_confirm_message](../../../src/roboframework/feedback/message.py#bot_confirm_message)(봇의 다시 확인 `-k<n>`, 2.6. `revised`면 앞의 바뀐 안을 다시 묻는다), [too_late_notice](../../../src/roboframework/feedback/message.py#too_late_notice)(7절의 시간이 모자란다는 알림, 버튼 없음).
 - 버튼 메시지에는 늘 읽은 글, 바꾼 것(없으면 `바꾼 것 없음`), [NOT_REFLECTED](../../../src/roboframework/feedback/message.py#NOT_REFLECTED), [TODAY_ONLY](../../../src/roboframework/feedback/message.py#TODAY_ONLY)가 든다.
 - 바꾼 줄은 [change_lines](../../../src/roboframework/feedback/message.py#change_lines)`(orders, approved, caps)`의 [ChangeLine](../../../src/roboframework/feedback/message.py#ChangeLine)마다 `- 카카오(035720) 매수: 12주 → 사지 않음`, `- 삼성전자(005930) 매수: 10주 → 5주까지`처럼 종목마다 적는다. 상한은 진짜 회차에서 더 줄 수 있으므로(가격, 배분) "5주"가 아니라 "5주까지"다. 전체를 줄인 것도 종목마다 적는다.
 - 할 수 없는 것은 인용과 [REFUSED_TEXT](../../../src/roboframework/feedback/message.py#REFUSED_TEXT)의 글, 인용을 버린 것은 `일부를 이해하지 못했어요`로 적는다.
@@ -588,7 +592,7 @@ src/roboframework/feedback/
 
 1. 그날의 상태를 읽고 다시 켜진 것을 정리한다(13.5).
 2. `inbox/`에서 **그날의** 글만 읽는다. 그날이 지난 글은 부르지 않는다. 글이 없거나, 모든 `update_id`가 이미 그날 앞의 해석에 들었으면 끝낸다. 그래서 같은 `update_id`는 한 번만 다룬다.
-3. 그날 글이 200개를 넘으면(`InboxScan.over_limit`) 부르지 않고 `too_many` 실패를 쓴다. 그 뒤의 글은 읽지 않으므로 그날은 더 부르지 않는다. 읽지 못해 건너뛴 파일의 수가 바뀌면 그 수를 로그에 남긴다.
+3. 그날 글이 200개를 넘으면(`InboxScan.over_limit`) 부르지 않고 `too_many` 실패를 쓴다. 이것은 "이미 해석에 들었는지"보다 먼저 본다. 그래서 앞의 200개를 해석한 뒤 201번째 글이 와도 말없이 묻히지 않는다. `too_many`는 그날 한 번만 쓰고, 그 뒤의 글은 읽지 않으므로 그날은 더 부르지 않는다. 읽지 못해 건너뛴 파일의 수가 바뀌면 그 수를 로그에 남긴다.
 4. 그날의 목록이 없으면 다음 바퀴에 본다(매매 서비스가 아직 쓰지 않음). 목록을 쓸 수 없으면 부르지 않고 `context` 실패를 쓴다.
 5. **모아서 부른다.** 짧은 글을 이어 보내면 하루 6번을 금세 쓰므로, 아직 해석하지 않은 새 글 가운데 마지막 글이 온 지 [FEEDBACK_QUIET_SECONDS](../../../src/roboframework/feedback/service.py#FEEDBACK_QUIET_SECONDS)(10초)가 지나거나, 첫 글에서 [FEEDBACK_GATHER_SECONDS](../../../src/roboframework/feedback/service.py#FEEDBACK_GATHER_SECONDS)(60초)가 지나야 부른다. 목록에 `cutoff_at`이 있으면 그 시각에 이르면 기다리지 않는다(끝 시각 가까이에서 기다리다 늦지 않게). 글이 온 때는 `sent_at`과 이 서비스가 그 글을 처음 본 때 가운데 이른 것이다(보낸 시각이 앞서 있어도 끝없이 기다리지 않게). 8개를 3초마다 보내면 마지막 글 10초 뒤에 한 번 부른다.
 6. 글 모두를 받은 차례대로 `masked_for(orders, texts)`로 가린다. LLM에 가는 메시지(`build_messages`)와 `parse_answer`의 `masked_text`(`masked_joined`)는 늘 이 결과다. 원문 글을 이은 길이가 [FEEDBACK_JOINED_LIMIT](../../../src/roboframework/feedback/service.py#FEEDBACK_JOINED_LIMIT)(1,000자)를 넘으면 `too_long`, 그날 부른 수가 [FEEDBACK_CALLS_LIMIT](../../../src/roboframework/feedback/service.py#FEEDBACK_CALLS_LIMIT)(6)에 이르렀으면 `call_limit`를 부르지 않고 쓴다.
@@ -662,3 +666,143 @@ src/roboframework/feedback/
 5. `masked`는 다시 가린 글에 `[가림]`이 있는지로 스스로 셈해 결과와 같아야 한다.
 
 하나라도 어긋나면 `ChangeError`이고, 매매 서비스는 원래 안 확인(까닭 `recheck_failed`)을 보낸다. 맞으면 스스로 셈한 `masked`와 결과의 `dropped_quotes`를 담은 `Interpretation`을 돌려주며, 이것을 `buy_caps`와 메시지 함수에 넘긴다.
+
+## 14. 봇과 매매 서비스의 판단
+
+F5(봇)와 F6(매매 서비스)이 쓸 판단을 파일, 시계, 텔레그램 없이 값만 받아 정하는 순수 함수로 둔다([decide.py](../../../src/roboframework/feedback/decide.py)). 봇과 매매 서비스는 파일을 읽어 값을 만들고, 이 함수를 부르고, 결과대로 쓰기만 한다(14.7). `broker`·`trading`·`risk`를 가져오지 않는다.
+
+### 14.1 표시 파일
+
+[files.py](../../../src/roboframework/feedback/files.py)에 더한다. 모두 판 [MARK_FORMAT_VERSION](../../../src/roboframework/feedback/files.py#MARK_FORMAT_VERSION)(1), [MARK_MAX_BYTES](../../../src/roboframework/feedback/files.py#MARK_MAX_BYTES)(4 KiB)이고, 13.1과 같이 안전하게 읽고(없으면 `None`, 쓸 수 없으면 `FeedbackFileError`) 임시 파일에 써서 fsync한 뒤 이름을 바꾼다.
+
+| 파일 | 모양 | 값 / 쓰는 함수 / 읽는 함수 |
+| --- | --- | --- |
+| `held/<날짜>.json` | [HELD_FORMAT](../../../src/roboframework/feedback/files.py#HELD_FORMAT) `{"format", "format_version", "day", "held_at", "reason"}`, `reason`은 [HELD_REASONS](../../../src/roboframework/feedback/files.py#HELD_REASONS)(`text`, `cutoff`, `too_long`, `limit`, `unreadable`, 2.6의 차례 10·7·9·8·2) | [HeldMark](../../../src/roboframework/feedback/files.py#HeldMark) / [write_held](../../../src/roboframework/feedback/files.py#write_held) / [read_held](../../../src/roboframework/feedback/files.py#read_held) |
+| `closed/<날짜>.json` | [CLOSED_FORMAT](../../../src/roboframework/feedback/files.py#CLOSED_FORMAT) `{"format", "format_version", "day", "closed_at"}` | [ClosedMark](../../../src/roboframework/feedback/files.py#ClosedMark) / [write_closed](../../../src/roboframework/feedback/files.py#write_closed) / [read_closed](../../../src/roboframework/feedback/files.py#read_closed) |
+| `sent/<request_id>.json` | [SENT_FORMAT](../../../src/roboframework/feedback/files.py#SENT_FORMAT) `{"format", "format_version", "request_id", "status": "sent", "sent_at", "message_id"(있으면)}` 또는 `{..., "status": "not_sent", "reason"}`([SENT_STATUSES](../../../src/roboframework/feedback/files.py#SENT_STATUSES), [NOT_SENT_REASONS](../../../src/roboframework/feedback/files.py#NOT_SENT_REASONS): `answered`, `send_failed`). 봇의 `-k`가 `sent`이면 `"reasks"`(다시 묻는 같은 날의 요청, `-k`가 아님), `"plan"`([REASK_PLANS](../../../src/roboframework/feedback/files.py#REASK_PLANS): `original`, `revised`), `"adjust_sha256"`(`revised`면 그 `-r`의 해시, `original`이면 `null`)이 꼭 있고, `revised`는 `-r`에만 붙는다. 다른 요청에는 이 셋이 없다. 어기면 만들 때 `ValueError`, 읽을 때 `FeedbackFileError`다. F0의 아침 목록 표시(`{"request_id", "sent_at"}`, 판 없음)는 `sent`로 읽는다 | [SentMark](../../../src/roboframework/feedback/files.py#SentMark) / [write_sent](../../../src/roboframework/feedback/files.py#write_sent) / [read_sent](../../../src/roboframework/feedback/files.py#read_sent) |
+| `done/<날짜>-<차례>.json` | [DONE_FORMAT](../../../src/roboframework/feedback/files.py#DONE_FORMAT) `{"format", "format_version", "day", "seq", "done_at", "outcome"}`, `outcome`은 [DONE_OUTCOMES](../../../src/roboframework/feedback/files.py#DONE_OUTCOMES)(`revision`, `confirm_original`, `skip`, `discarded`) | [DoneMark](../../../src/roboframework/feedback/files.py#DoneMark) / [write_done](../../../src/roboframework/feedback/files.py#write_done) / [read_done](../../../src/roboframework/feedback/files.py#read_done) |
+
+- 요청 이름은 [require_request_id](../../../src/roboframework/feedback/files.py#require_request_id)로 본다(`trade-<날짜>`, `list-<날짜>`, 뒤에 `-r<n>`·`-c<n>`·`-k<n>`). 자리는 [held_file](../../../src/roboframework/feedback/files.py#held_file), [closed_file](../../../src/roboframework/feedback/files.py#closed_file), [sent_file](../../../src/roboframework/feedback/files.py#sent_file), [done_file](../../../src/roboframework/feedback/files.py#done_file)이 정한다.
+- [read_calls_used](../../../src/roboframework/feedback/files.py#read_calls_used): 피드백 서비스의 상태 파일에서 그날 LLM을 부른 수. 없으면 0, 읽지 못하면 `None`(봇은 다 쓴 것으로 보고 `held`를 쓴다, 2.6의 차례 8).
+- [scan_sent](../../../src/roboframework/feedback/files.py#scan_sent)`(paths, day) -> SentScan`: 그날의 요청(`trade-<날짜>…`, `list-<날짜>…`)의 `sent` 파일을 모두 읽는다. [SentScan](../../../src/roboframework/feedback/files.py#SentScan)은 요청 이름마다의 표시(`marks`), 읽지 못한 파일의 수(이름이 틀림, 모양이 틀림, 링크), 이름이 [SENT_MAX_NAMES](../../../src/roboframework/feedback/files.py#SENT_MAX_NAMES)(4,000)를 넘었는지이고, `readable`이 거짓이면 부르는 쪽은 읽지 못한 것으로 본다. 다른 날의 이름은 넣지 않는다. 폴더가 없으면 빈 것, 폴더를 읽을 수 없으면 `FeedbackFileError`다. 봇이 보낸 `-k`는 매매 서비스의 상태 파일에 없을 수 있으므로 이것으로 찾는다(14.7).
+
+### 14.2 시각
+
+[FeedbackSchedule](../../../src/roboframework/feedback/decide.py#FeedbackSchedule)`(open_at)`이 그날 개장 시각에서 2.1의 시각을 낸다. 늦게 여는 날도 개장 시각만 주면 맞는다.
+
+| 속성 | 보통 날(09:00) | 늦게 여는 날(2027-01-04, 10:00) | 상수 |
+| --- | --- | --- | --- |
+| `cutoff_at` | 08:45 | 09:45 | [FEEDBACK_CUTOFF_BEFORE_OPEN](../../../src/roboframework/feedback/decide.py#FEEDBACK_CUTOFF_BEFORE_OPEN) |
+| `no_service_at` | 08:53 | 09:53 | [NO_SERVICE_BEFORE_SEND_LIMIT](../../../src/roboframework/feedback/decide.py#NO_SERVICE_BEFORE_SEND_LIMIT) |
+| `revision_send_limit` | 08:55 | 09:55 | [REVISION_SEND_LIMIT_BEFORE_OPEN](../../../src/roboframework/feedback/decide.py#REVISION_SEND_LIMIT_BEFORE_OPEN) |
+| `expires_at` | 09:00 | 10:00 | |
+| `order_at` | 09:01 | 10:01 | [ORDER_AFTER_OPEN](../../../src/roboframework/feedback/decide.py#ORDER_AFTER_OPEN) |
+
+- 그 밖: [REVISION_DRY_RUN_TIMEOUT](../../../src/roboframework/feedback/decide.py#REVISION_DRY_RUN_TIMEOUT)(3분), [FEEDBACK_REVISIONS_LIMIT](../../../src/roboframework/feedback/decide.py#FEEDBACK_REVISIONS_LIMIT)(3), [FEEDBACK_CALLS_LIMIT](../../../src/roboframework/feedback/decide.py#FEEDBACK_CALLS_LIMIT)(6), [FEEDBACK_TEXT_LIMIT](../../../src/roboframework/feedback/decide.py#FEEDBACK_TEXT_LIMIT)(500자).
+
+### 14.3 유효한 요청과 주문 때 읽는 답
+
+- 값: [DayKind](../../../src/roboframework/feedback/decide.py#DayKind)(승인하는 날, 목록 날), [RequestKind](../../../src/roboframework/feedback/decide.py#RequestKind)([request_kind](../../../src/roboframework/feedback/decide.py#request_kind)가 이름에서 읽음), [Answer](../../../src/roboframework/feedback/decide.py#Answer), [RequestState](../../../src/roboframework/feedback/decide.py#RequestState)(이름, `sent` 파일의 값과 보낸 시각, 답, 조정 파일의 해시(`-r`은 매매 서비스의 상태 파일, `-k`는 봇의 `sent` 표시에서), `-k`가 다시 묻는 요청과 안(`reasks`, `reask_plan`, 봇의 `sent` 표시에서)). 아침 요청 이름은 [base_request_id](../../../src/roboframework/feedback/decide.py#base_request_id)다.
+- **유효한 요청**([valid_request](../../../src/roboframework/feedback/decide.py#valid_request), 2.4): 아침 요청 뒤에 보낸(`sent`) 버튼 메시지 가운데 **가장 늦게 보낸 것**, 없으면 아침 요청이다. 봇은 버튼 메시지를 보낼 때마다 그날 살아 있는 요청을 모두 닫으므로(9.1의 F6) 가장 늦게 보낸 것만 살아 있다. 아침 요청이 없거나 둘, 이름이 겹침, 보낸 시각이 같은 둘, **날짜가 다른 요청이 섞임**([request_day](../../../src/roboframework/feedback/decide.py#request_day)가 아침 요청과 다름)이면 `None`(확실하지 않음)이다.
+- 새 버튼 메시지의 이름은 [next_request_id](../../../src/roboframework/feedback/decide.py#next_request_id)`(base_id, letter, used_ids)`가 정한다(14.7).
+- **주문 때 읽는 답**([decide_order](../../../src/roboframework/feedback/decide.py#decide_order)`(DayState) -> OrderDecision`, 2.5): [DayState](../../../src/roboframework/feedback/decide.py#DayState)(날짜, 날의 종류, 요청들, `held`, 쉬기, 읽지 못한 파일)를 받아 [OrderDecision](../../../src/roboframework/feedback/decide.py#OrderDecision)([Plan](../../../src/roboframework/feedback/decide.py#Plan) `original`·`revised`·`none`, 까닭, 요청 이름, 조정 파일 해시, 승인한 날로 세는지)을 낸다. 위에서부터 처음 맞는 줄을 따르고 까닭은 [ORDER_REASONS](../../../src/roboframework/feedback/decide.py#ORDER_REASONS)의 하나다.
+
+| 차례 | 상태 | 주문 | 까닭 |
+| --- | --- | --- | --- |
+| 1 | 읽지 못한 파일이 있음 | 하지 않음 | `unreadable` |
+| 1 | 유효한 요청을 정할 수 없음 | 하지 않음 | `uncertain_requests` |
+| 1 | 유효한 요청이 아닌 요청에 답이 있음(대체된 요청의 답, 옛 봇), 버튼 없는 목록에 답이 있음 | 하지 않음 | `stray_answer` |
+| 2 | 쉬기로 함 | 하지 않음 | `skipped` |
+| 3 | 유효한 요청에 조정 해시가 있는데 바뀐 안 `-r`도 다시 확인 `-k`도 아님 | 하지 않음 | `uncertain_requests` |
+| 3 | 유효한 요청이 `-k`이고 승인인데, 다시 묻는 요청(`reasks`)이나 묻는 안(`reask_plan`)이 없음, 그 요청이 그날의 요청에 없음, `revised`인데 대상이 `-r`이 아니거나 해시가 없거나 그 `-r`의 해시와 다름, `original`인데 대상이 `trade-<날짜>`·`-c`가 아니거나 해시가 있음 | 하지 않음 | `uncertain_requests` |
+| 3 | 유효한 요청이 바뀐 안이고 승인, 조정 파일 해시가 있음(없으면 `uncertain_requests`), 또는 `revised`로 그 `-r`을 다시 묻는 `-k`이고 승인 | 그 조정으로 | `approved_revision` |
+| 4·5 | 유효한 요청이 `-c`·`trade-<날짜>`이거나 `original`로 다시 묻는 `-k`이고 승인 | 원래 안 | `approved_original` |
+| 6 | 유효한 요청에 거절 | 하지 않음 | `rejected` |
+| 7 | `held`가 있음, 또는 유효한 요청이 아침 요청이 아님(버튼 메시지를 보낸 날)이고 답 없음 | 하지 않음 | `held_no_answer` |
+| 8 | 승인하는 날, 답 없음 | 하지 않음 | `no_answer` |
+| 9 | 목록 날, 글 없음 | 원래 안 | `list_as_is`(목록을 보냄) 또는 `list_not_sent`(결과 알림 첫 줄에 `아침 목록을 보내지 못한 채 주문했어요.`) |
+
+- 승인한 날로 세는지는 승인하는 날에만 `True`·`False`이고, 목록 날은 `None`이다.
+
+### 14.4 봇이 글을 받을지
+
+- [decide_text](../../../src/roboframework/feedback/decide.py#decide_text)`(BotTextState) -> BotTextDecision`이 2.6의 차례대로 본다. [BotTextState](../../../src/roboframework/feedback/decide.py#BotTextState)는 등록된 사용자의 1:1 대화이고 전달한 글이 아닌지, 지금 시각, 아침 메시지를 보냈는지, 그날의 종류(답의 글이 다르다), 읽지 못한 파일이 있는지(상태 파일, `sent`, 답 파일, 쉬기, `closed`), 유효한 요청의 답, 쉬기, `closed`, 목록의 `cutoff_at`(목록이 없거나 읽지 못하면 `None`), 보낸 바뀐 안의 수, LLM을 부른 수(`read_calls_used`), 글의 길이다. [BotTextDecision](../../../src/roboframework/feedback/decide.py#BotTextDecision)은 받는지(`inbox`에 씀), `held`를 쓰는지와 그 까닭(`held_reason`, `HELD_REASONS`의 하나), 답의 키와 글(`reply_text`), 맞은 차례다.
+- 답의 글은 [BOT_REPLIES](../../../src/roboframework/feedback/decide.py#BOT_REPLIES)에 한곳으로 두고, 바꿀 수 없다는 답(차례 2·3·5·6·7·8)에는 [BLOCK_PATH](../../../src/roboframework/feedback/decide.py#BLOCK_PATH)(`/halt`, `/auto off`)를 붙인다. 받았다는 답(`accepted`)에는 9.1의 F5대로 "버튼을 누르지 않으면 오늘은 주문하지 않아요. 짧은 인사도 글로 봐요"와 "받았다는 답이 없으면 전달되지 않은 것이에요"를 넣는다. 차례 8의 답은 승인하는 날 `limit`, 목록 날 `limit_list`(버튼으로 답하라고 하지 않음)이고, 읽지 못한 상태의 답은 `unreadable`이다. 아침 메시지를 보냈는데 목록의 `cutoff_at`을 모르면 차례 8이다(받지 않고 `held`를 씀). 겹침의 답은 `overlap`이다(2.5).
+- 버튼([decide_button](../../../src/roboframework/feedback/decide.py#decide_button) → [ButtonAction](../../../src/roboframework/feedback/decide.py#ButtonAction)): 유효한 요청이 아닌 버튼은 `superseded`(답 파일을 쓰지 않고 "이 안은 아래의 다른 안으로 바뀌었어요"). `trade-<날짜>`, `-r<n>`, `-c<n>`의 승인은 받은 글을 처리 중이면(`inbox`에 있고 그 차례의 `done`이 없음) `send_bot_confirm`(`-k<n>`을 보냄, 2.6), 거절과 `-k`의 승인과 그 밖은 `write_answer`다. `-k`의 `sent` 표시에 적을 값은 [reask_fields](../../../src/roboframework/feedback/decide.py#reask_fields)`(누른 요청)`이 낸다: `-r`이면 `(이름, "revised", 그 해시)`, `trade-<날짜>`·`-c`면 `(이름, "original", None)`, 해시가 없는 `-r`이나 그 밖은 `ValueError`(다시 묻지 않고 답 파일도 쓰지 않으며, 사용자에게 다시 누르라고 답한다).
+
+### 14.5 매매 서비스의 다음 할 일
+
+- [check_result](../../../src/roboframework/feedback/decide.py#check_result)`(item, *, context, texts, preview) -> CheckedResult`: 해석 결과를 `recheck_interpreted`로 다시 보고 원래 미리 보기로 상한(`buy_caps`)을 셈해 [ResultCheck](../../../src/roboframework/feedback/decide.py#ResultCheck)를 정한다: `failed`(실패 결과), `invalid`(다시 검사에서 어긋남), `unchanged`(줄어든 매수 없음), `changed`(상한이 있음, [CheckedResult](../../../src/roboframework/feedback/decide.py#CheckedResult)의 `caps`), `skip`, `ask_skip`(가려진 글의 쉬기).
+- [next_action](../../../src/roboframework/feedback/decide.py#next_action)`(FeedbackTick) -> TickDecision`: [FeedbackTick](../../../src/roboframework/feedback/decide.py#FeedbackTick)(지금, 시각, `held`, `done`이 없는 결과들, 그날 받은 글의 `update_id`, `done`이 있는 결과의 `update_id`, 가장 늦은 결과의 `check_result`, 보낸 바뀐 안의 수, 글 뒤에 넣은 버튼 메시지의 수, 해석 없이 원래 안 확인을 `not_read`로 넣었는지(`not_read_sent`)와 `no_service`로 넣었는지(`no_service_sent`), 시간이 모자란다는 알림을 했는지, 시험 회차가 도는 중인지, `closed`, 쉬기, 글이 너무 많은지)에서 [NextAction](../../../src/roboframework/feedback/decide.py#NextAction) 하나를 정한다. [TickDecision](../../../src/roboframework/feedback/decide.py#TickDecision)은 할 일, 다룰 결과의 차례, `discarded`로 적을 더 앞의 결과들, 원래 안 확인의 까닭(`FAILURE_TEXT`의 키), 쉬기를 묻는지, 시험 회차의 시간 한도다. 가장 늦은 결과는 [pending_result](../../../src/roboframework/feedback/decide.py#pending_result)다.
+
+| 차례 | 상태 | 할 일 |
+| --- | --- | --- |
+| 1 | `closed`, 쉬기, 또는 `held`가 없음 | `nothing` |
+| 2 | 시험 회차가 도는 중 | `wait` |
+| 3 | `revision_send_limit`가 지남 | 반영하지 못한 글이 있으면(`done`이 없는 결과가 있음, `no_service`로 알리지 않은 채 해석을 기다리는 글이 있음, 글 뒤에 아무 버튼도 해석 없는 원래 안 확인도 넣지 않음) **앞의 버튼이 있어도** 한 번 `notify_too_late`(까닭 `too_late_buttons`는 글 뒤에 넣은 버튼이 있음, `too_late`는 없음. 7절). `done`은 쓰지 않는다. 아니면 `nothing` |
+| 4 | 글이 너무 많고(`inbox_over_limit`) 결과가 있음 | 결과가 `ok`여도 쓰지 않고 `confirm_original`(`too_many`) |
+| 5 | 가장 늦은 결과가 그날 받은 글을 모두 담음 | 실패 결과면 `confirm_original`(그 종류). `changed`이면 `start_dry_run`(시간 한도는 3분과 `revision_send_limit`까지 남은 시간 가운데 짧은 것). 이미 바뀐 안을 3번 보냈으면 `confirm_original`(`revision_limit`). `skip`이면 `skip_day`(3.4). `ask_skip`이면 `confirm_original`(쉬기를 물음). `unchanged`이면 `confirm_original`(까닭 없음, 예 3). `invalid`이면 `confirm_original`(`recheck_failed`) |
+| 6 | 해석을 기다리는 글이 있음(결과가 없거나, **해석 뒤 새 글이 와** 결과가 그날 글 전체를 담지 않음), 또는 글이 너무 많은데 결과가 아직 없음 | `no_service_at`까지 `wait`, 그 뒤 `no_service`를 아직 넣지 않았으면 `confirm_original`(`no_service`). **`not_read` 확인을 보낸 뒤에 받은 글도 같다**(그 글의 해석이 오지 않으면 `no_service`를 보낸다). 새 글이 온 결과는 다시 검사하지 않는다(`recheck_failed`가 아니라 그날 글 전체를 담은 결과를 기다림) |
+| 7 | 읽을 글 없이 `held`(2.6의 차례 2·7·8·9)이고 아직 아무 버튼도, 해석 없는 원래 안 확인도 넣지 않음 | `confirm_original`(`not_read`) |
+| 8 | 그 밖 | `nothing` |
+
+- [after_dry_run](../../../src/roboframework/feedback/decide.py#after_dry_run)`(*, exit_code, timed_out, preview_ok, now, schedule, new_text)` → [DryRunOutcome](../../../src/roboframework/feedback/decide.py#DryRunOutcome): 종료 코드 `4`는 `end_day_auto_off`(13.10). `revision_send_limit`가 지났으면 `too_late`(넣지 않고 `done`도 쓰지 않음. 다음 tick이 차례 3으로 한 번 알린다). **시험 회차 중에 그 결과의 `update_ids`에 없는 새 글이 왔으면(`new_text`, 끝난 뒤 `scan_inbox`로 봄) `discard_new_text`**: 그 안을 넣지 않고 `done`을 `discarded`로 쓴다(8.2). 바뀐 안의 수에 들지 않고, 다음 tick은 그날 글 전체를 담은 결과를 기다린다(차례 6). `0`·`3`이고 미리 보기를 읽었으면 `queue_revision`. 그 밖, 시간 초과, 미리 보기를 읽지 못함은 `confirm_original`(`dry_run_failed`)이다.
+
+### 14.6 테스트
+
+[feedback/test_decide](../../../tests/unit/roboframework/feedback/test_decide.py): 2.1의 시각(보통 날, 늦게 여는 2027-01-04 10:00), 요청 이름과 유효한 요청, 2.5의 줄마다, **무작위 상태 20,000개의 속성 시험**(승인 없는 바뀐 안은 주문되지 않음, 글을 보낸 날 답이 없으면 주문하지 않음, 거절이 있으면 주문하지 않음, 대체된 요청의 승인은 쓰이지 않음, 읽지 못한 파일이 있으면 주문하지 않음, 쉬면 주문하지 않음), 날짜가 다른 요청이 섞이면 `None`과 주문하지 않음, 새 요청 번호(한 번 쓴 번호를 다시 쓰지 않음), `-r`을 다시 묻는 `-k`의 승인은 바뀐 안, **앞 판의 재현(해시가 빠진 `-k`)과 대상·안이 없거나 맞지 않는 `-k`는 주문하지 않음**, 무작위 상태에서 `-k`의 승인은 대상과 안이 분명할 때만 쓰임, `-k`의 `sent` 표시의 검사와 `reask_fields`, `revision_send_limit` 뒤에 앞의 버튼이 있어도 한 번 알림과 `too_late_notice`, 2.6의 줄마다(막는 길 포함, 목록 날의 차례 8은 버튼으로 답하라고 하지 않음)와 답이 시각보다 먼저임, **무작위 상태 5,000개에서 아침 메시지를 보냈고 답도 `closed`도 없으면 받지 않아도 늘 `held`를 씀**, 버튼(처리 중의 `-r`·`-c` 승인도 다시 물음, `-k`의 승인은 바로 씀)과 `bot_confirm_message`, `check_result`의 종류(`cutoff_at`이 다른 목록은 `invalid`), 다음 할 일의 경우마다와 새 글 뒤의 기다림·`too_many`, `not_read` 뒤에 받은 글의 해석이 오지 않으면 `no_service`(한 번), 무작위 tick 5,000개의 속성 시험(`revision_send_limit` 뒤에는 넣지 않음, 시험 회차는 한도 안에 끝남), 시험 회차의 끝(시험 회차 중의 새 글은 그 안을 버림), 표시 파일의 왕복과 틀린 모양·심볼릭 링크·옛 목록 표시, `scan_sent`(다른 날을 넣지 않음, 틀린 이름·모양·링크를 셈), 부른 수 읽기, 주문 경로를 가져오지 않음. [feedback/test_service](../../../tests/unit/roboframework/feedback/test_service.py)에 200개를 해석한 뒤의 글이 묻히지 않음을 더했다.
+
+### 14.7 서비스가 부르는 차례
+
+infra가 `roboframework.services`에 그대로 옮길 차례다. 시각은 모두 `FeedbackSchedule(그날 개장 시각)`에서 얻는다.
+
+**매매 서비스, 아침(08:00의 시험 회차 뒤)**
+
+1. 미리 보기에서 `plan_orders(preview, names)`로 주문 목록을 만들고, `write_context(paths, FeedbackContext(day, orders, cutoff_at=schedule.cutoff_at))`를 쓴다. `cutoff_at`을 늘 넣는다(봇의 차례 8과 피드백 서비스의 모으기가 이 값을 본다).
+2. **그날의 `context`는 아침 메시지를 보낸 뒤 다시 쓰지 않는다.** 목록 해시(`context_sha256`)에 주문과 `cutoff_at`이 모두 들어가므로, 다시 쓰면 그 전의 해석 결과가 모두 `invalid`가 된다. 시험 회차를 다시 돌려야 하면 그날의 피드백은 원래 목록으로 둔다.
+3. 아침 메시지(승인 요청이나 목록)를 보낼 함에 넣는다.
+
+**봇, 글을 받을 때**
+
+1. **요청 모으기**: 매매 서비스의 상태 파일(읽기만)의 `requests[]`(`-r`·`-c`와 `-r`의 해시)와 `scan_sent(paths, day)`의 이름을 합쳐 그날의 요청들을 만든다. 봇이 보낸 `-k`는 `scan_sent`로만 찾고, 그 `reasks`·`plan`·`adjust_sha256`도 `sent` 표시에서 읽는다. 요청마다 `sent` 표시와 답 파일로 `RequestState`를 만들고 `valid_request`와 그 답을 정한다. 상태 파일, `scan_sent`(`readable`이 거짓), 답 파일, 쉬기, `read_closed` 가운데 하나라도 읽지 못하면 `unreadable=True`다.
+2. `read_context`의 `cutoff_at`(없거나 `FeedbackFileError`면 `None`), `read_calls_used`, 보낸 바뀐 안의 수(`sent`가 `sent`인 `-r`의 수), 아침 메시지를 보냈는지, 그날의 종류로 `BotTextState`를 만들어 `decide_text`를 부른다.
+3. **`write_held`이면 `write_held(HeldMark(day, now, decision.held_reason))`를 먼저 쓴다**(fsync까지). `accept`이면 그다음에 `write_inbox`를 쓴다. 차례가 이렇기 때문에 봇이 둘 사이에서 죽어도 `held` 없이 `inbox`만 남는 일이 없다(그런 날은 목록 날에 글이 있는데 그대로 주문된다). `held`를 쓴 **뒤에** `read_closed`를 읽어 `closed`가 있거나 읽지 못하면 `overlap`으로 답하고, 아니면 `reply_text`로 답한다. 받기 위치는 이 둘을 쓴 **뒤에** 저장한다(9.1의 F5).
+4. 버튼을 받으면 `decide_button`대로 한다. `send_bot_confirm`이면 `next_request_id(base_id, "k", used_ids)`(1의 모든 이름)로 이름을 정하고 `reask_fields(누른 요청)`으로 `(reasks, plan, adjust_sha256)`을 얻는다(`ValueError`면 다시 묻지 않는다). `bot_confirm_message(..., revised=plan == "revised")`로 보내고, 보냈으면 `write_sent(SentMark(id, "sent", sent_at=…, message_id=…, reasks=…, plan=…, adjust_sha256=…))`를 쓴다. 봇은 매매 서비스의 상태 파일에 아무것도 쓰지 않는다. 보내지 못한 `-k`의 이름은 `sent/`의 `not_sent` 표시로 남아 다시 쓰지 않는다.
+5. 버튼 메시지를 보내기 **직전에** 그날 살아 있는 요청에 답이 있는지 답 파일로 본다. 있으면 보내지 않고 `write_sent(SentMark(id, "not_sent", reason="answered"))`. 보냈으면 텔레그램에서 앞 메시지들의 버튼을 없애고 `write_sent(SentMark(id, "sent", sent_at=…, message_id=…))`. 보내지 못하면 `not_sent`/`send_failed`이고 앞 메시지의 버튼은 그대로 둔다. 대체는 `sent`의 보낸 시각으로 정해지므로(`valid_request`) 따로 적지 않는다.
+
+**매매 서비스, tick마다(길어야 30초)**
+
+1. `read_held`가 없으면 피드백 일은 없다. 있으면 `scan_inbox`, `read_interpreted`, `read_done`으로 `done`이 없는 결과와 `handled_ids`를 모은다.
+2. `latest = pending_result(results)`가 `ok`이면 `check_result(latest, context=read_context(...), texts=그 update_ids의 받은 글, preview=원래 미리 보기)`를 셈해 `FeedbackTick`에 넣고 `next_action`을 부른다.
+3. `discard`의 결과마다 `write_done(..., outcome="discarded")`. 할 일에 따라:
+   - `start_dry_run`: **먼저** `next_request_id(base_id, "r", used_ids)`(`used_ids`는 상태 파일의 `requests[]`와 `scan_sent`의 이름을 모두 합친 것)로 `-r<n>`을 정하고, `caps`로 `adjust_record`를 써서 조정 파일을 쓴 뒤 그 해시와 함께 상태 파일의 `requests[]`에 `{"request_id": "-r<n>", "kind": "revision", "adjust_sha256", "status": "queued"}`를 적는다(fsync). 그다음에 `--adjust`로 시험 회차를 `dry_run_timeout` 안에 돈다(미리 보기는 `previews/<날짜>-<-r<n>>.json`). **한 번 적은 번호는 시험 회차가 실패하거나 안을 버려도 다시 쓰지 않는다**(다음 안은 새 번호다). 그래서 다시 켜진 뒤에도 같은 이름에 다른 조정 해시가 묶이지 않는다. 끝나면 `scan_inbox`로 그 결과의 `update_ids`에 없는 새 글이 있는지(`new_text`)를 보고 `after_dry_run`을 부른다. `queue_revision`이면 바뀐 안(`revision_message`, `supersedes`는 유효한 요청)을 넣고 `write_done(..., "revision")`, `confirm_original`이면 원래 안 확인(`dry_run_failed`)을 넣고 `write_done(..., "confirm_original")`, `discard_new_text`면 아무것도 넣지 않고 `write_done(..., "discarded")`, `too_late`면 아무것도 넣지 않고 **`done`도 쓰지 않는다**(다음 tick의 `notify_too_late`가 한 번 알린다), `end_day_auto_off`면 13.10대로 그날을 끝낸다. 상태 파일의 그 `-r` 줄은 넣지 않았으면 `discarded`로 적는다.
+   - `confirm_original`: `next_request_id(base_id, "c", used_ids)`로 이름을 정해 상태 파일에 먼저 적고, `confirm_original_message(..., failure=reason, skip_asked=...)`로 `-c<n>`을 넣고 `write_done(..., "confirm_original")`(결과가 없으면 `done`은 쓰지 않는다). 해석 없이 넣은 것이면 그 까닭(`not_read`, `no_service`)을 상태 파일에 적어 다음 tick의 `not_read_sent`·`no_service_sent`로 쓴다.
+   - `skip_day`: 3.4대로 쉬기를 적고 알린 뒤 `write_done(..., "skip")`.
+   - `notify_too_late`: `too_late_notice(header=…, list_day=…, has_button=reason == "too_late_buttons")`로 7절의 알림을 넣고, 알렸다고 상태 파일에 적어 다음 tick의 `too_late_notified`로 쓴다.
+4. 메시지의 읽은 글은 늘 `masked_for(orders, texts)`로 가린 것이다.
+
+**매매 서비스, 주문 단계(`order_at`)**
+
+1. **`write_closed`(fsync까지)를 먼저 쓰고 그다음에** `read_held`를 읽는다(2.5의 겹침. 봇은 반대 차례다).
+2. 상태 파일의 `requests[]`와 `scan_sent`(봇의 `-k`와 그 `reasks`·`plan`·`adjust_sha256`), `held`, 답 파일을 읽어 `DayState`를 만든다. 하나라도 읽지 못하면(`scan_sent`의 `readable`이 거짓 포함) `unreadable=True`다.
+3. `decide_order`의 `plan`대로 주문한다. `revised`이면 `--adjust-sha256 <adjust_sha256>`을 넘긴다. `counts_as_approved`로 승인한 날을 세고, `reason`으로 알린다(`held_no_answer`이면 2.5의 알림, `list_not_sent`이면 결과 알림의 첫 줄).
+
+**파일마다 쓰는 쪽과 읽는 쪽**
+
+| 파일 | 쓰는 쪽(하나뿐) | 읽는 쪽 |
+| --- | --- | --- |
+| `feedback/context/<날짜>.json` | 매매 서비스(아침에 한 번) | 봇, 피드백 서비스, 매매 서비스 |
+| `feedback/inbox/<날짜>-<update_id>.json` | 봇 | 피드백 서비스, 매매 서비스, 봇(처리 중인지) |
+| `feedback/held/<날짜>.json` | 봇 | 매매 서비스 |
+| `feedback/state/<날짜>.json`(피드백 서비스의 상태) | 피드백 서비스 | 봇(`read_calls_used`) |
+| `feedback/interpreted/<날짜>-<차례>.json` | 피드백 서비스 | 매매 서비스 |
+| `feedback/done/<날짜>-<차례>.json` | 매매 서비스 | 봇(처리 중인지) |
+| `feedback/closed/<날짜>.json` | 매매 서비스 | 봇 |
+| `feedback/sent/<request_id>.json`(`-k`의 `reasks`·`plan`·`adjust_sha256` 포함) | 봇 | 매매 서비스, 봇 |
+| `answers/<request_id>.json` | 봇 | 매매 서비스, 봇(보내기 직전의 검사) |
+| 보낼 함의 메시지 | 매매 서비스가 만든다. 봇은 보낸 뒤 자기 폴더(`sent/`, `failed/`)로 옮기기만 하고 내용을 고치지 않는다(지금과 같음) | 봇 |
+| `<계좌 폴더>/service/days/<날짜>.json`(`TradingDayState`, `requests[]`, 알림 표시) | 매매 서비스 | 봇(읽기만, 붙이는 방법은 infra가 정함. 읽지 못하면 2.6의 차례 2) |
+| `<계좌 폴더>/service/previews/…`, 조정 파일 | 매매 서비스 | 매매 서비스, 주문 명령 |
+
+- **대어 본 것**: 위 표에서 같은 파일을 두 서비스가 쓰는 곳은 없다. 두 쪽이 서로의 파일을 보는 곳은 `held`(봇이 씀)와 `closed`(매매 서비스가 씀)의 겹침뿐이고, 둘 다 자기 파일을 먼저 쓰고 상대의 파일을 읽는다(2.5). 앞 판에서 봇이 매매 서비스의 상태 파일에 `-k`를 적던 길은 없앴다. `-k`의 이름, 대상, 안, 해시는 봇의 `sent` 표시에만 있다. 새 요청 이름의 번호는 두 쪽 모두 상태 파일의 `requests[]`와 `sent/`의 이름을 합쳐 정하지만, 글자가 다르다(매매 서비스는 `r`·`c`, 봇은 `k`). 그래서 같은 이름을 두 쪽이 만들지 않는다.
+
