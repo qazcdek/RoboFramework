@@ -269,6 +269,9 @@ def test_response_schema_goes_straight_to_the_llm() -> None:
     assert variants["scale_all_buys"]["required"] == ["op", "keep"] and "ref" not in variants["scale_all_buys"]["properties"]
     assert variants["skip_day"]["required"] == ["op"]
     assert variants["drop"]["properties"]["ref"]["enum"] == ["o2", "o3"]
+    # maxItems는 두지 않는다(Gemini가 매수 40종목의 큰 값을 400으로 거절하고, 작은 값이면 답을 자름).
+    assert "maxItems" not in json.dumps(schema) and "maxItems" not in json.dumps(RESPONSE_SCHEMA)
+    assert "뒤의 글이 앞의 글을 이긴다" in SYSTEM_PROMPT and "카카오는 다시 넣어" in SYSTEM_PROMPT
 
 
 def test_many_buys_raise_the_change_limit() -> None:

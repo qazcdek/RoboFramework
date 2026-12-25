@@ -59,7 +59,8 @@ def response_schema(orders: Sequence["PlanOrder"] = ()) -> dict[str, Any]:
     """답의 JSON 스키마. create_llm으로 만든 LLM의 complete(response_schema=...)에 그대로 넘긴다.
 
     변경마다 op에 맞는 칸을 anyOf로 정한다(scale_all_buys에는 ref가 없고, scale에는 keep이 있어야 한다).
-    맞는지는 parse_answer가 다시 본다.
+    maxItems는 쓰지 않는다(Gemini가 큰 값을 400으로 거절하고, 작은 값이면 답을 말없이 자른다).
+    항목의 수와 맞는지는 parse_answer가 다시 본다.
 
     @doc: knowledge/semantic/design/EngineFeedback.md#124-답의-json-스키마
     """
@@ -81,7 +82,6 @@ def response_schema(orders: Sequence["PlanOrder"] = ()) -> dict[str, Any]:
             "format_version": {"type": "integer", "enum": [CHANGE_FORMAT_VERSION]},
             "changes": {
                 "type": "array",
-                "maxItems": max_changes(orders),
                 "items": {
                     "anyOf": [
                         variant("drop", ref=ref),
@@ -92,10 +92,9 @@ def response_schema(orders: Sequence["PlanOrder"] = ()) -> dict[str, Any]:
                     ]
                 },
             },
-            "not_understood": {"type": "array", "maxItems": MAX_NOTES, "items": {"type": "string"}},
+            "not_understood": {"type": "array", "items": {"type": "string"}},
             "refused": {
                 "type": "array",
-                "maxItems": MAX_NOTES,
                 "items": {
                     "type": "object",
                     "properties": {

@@ -29,15 +29,26 @@ REFUSED_TEXT = {
     "price": "가격은 정할 수 없어요. 주문은 시장가예요.",
     "other": "이 요구는 글로 바꿀 수 없어요.",
 }
-# 읽지 못한 까닭의 글.
+# 읽지 못한 까닭마다 원래 안 확인(예 5)의 첫 줄에서 머리말 뒤에 오는 글. 해석 결과의 실패 종류(FAILURE_KINDS)와
+# 매매 서비스의 까닭(no_service, dry_run_failed, recheck_failed)을 모두 담는다.
 # @doc: knowledge/semantic/design/EngineFeedback.md#127-버튼-메시지
 FAILURE_TEXT = {
-    "budget": "오늘 쓸 수 있는 LLM 비용을 다 씀",
-    "network": "LLM에 닿지 못함",
-    "malformed": "답의 모양이 틀림",
-    "timeout": "시간이 모자람",
-    "no_service": "피드백 서비스가 응답하지 않음",
-    "dry_run_failed": "바꾼 안을 확인하지 못함",
+    "budget": "글을 읽지 못했어요(오늘 쓸 수 있는 LLM 비용을 다 씀).",
+    "ledger": "글을 읽지 못했어요(LLM 비용 기록을 읽지 못함).",
+    "network": "글을 읽지 못했어요(LLM에 닿지 못함).",
+    "timeout": "글을 읽지 못했어요(시간이 모자람).",
+    "blocked": "글을 읽지 못했어요(LLM이 답하지 않음).",
+    "bad_request": "글을 읽지 못했어요(LLM이 요청을 받지 않음).",
+    "malformed": "글을 읽지 못했어요(답의 모양이 틀림).",
+    "call_limit": "오늘 글을 읽는 수를 다 써서 읽지 못했어요. 오늘은 글로 더 바꿀 수 없어요.",
+    "too_long": "보낸 글을 모두 합치면 너무 길어(1,000자 넘음) 읽지 못했어요. 오늘은 글로 더 바꿀 수 없어요.",
+    "too_many": "오늘 보낸 글이 너무 많아 읽지 못했어요. 오늘은 글로 더 바꿀 수 없어요.",
+    "context": "글을 읽지 못했어요(오늘 주문 목록을 읽지 못함).",
+    "interrupted": "글을 읽지 못했어요(피드백 서비스가 읽는 중에 멈춤).",
+    "error": "글을 읽지 못했어요(알 수 없는 까닭).",
+    "no_service": "글을 읽지 못했어요(피드백 서비스가 응답하지 않음).",
+    "dry_run_failed": "글을 읽지 못했어요(바꾼 안을 확인하지 못함).",
+    "recheck_failed": "글을 읽지 못했어요(해석을 다시 확인하지 못함).",
 }
 # 메시지에 넣는 사용자 글 하나의 최대 길이.
 # @doc: knowledge/semantic/design/EngineFeedback.md#127-버튼-메시지
@@ -135,7 +146,9 @@ def confirm_original_message(
         out = [f"{header} 보내 주신 글로 바꾼 것이 없어요.", *_read(texts)]
         out += _notes(not_understood, refused, dropped_quotes)
     else:
-        out = [f"{header} 글을 읽지 못했어요({FAILURE_TEXT.get(failure, '알 수 없는 까닭')}).", *_read(texts)]
+        if failure not in FAILURE_TEXT:
+            raise ValueError(f"unknown failure {failure!r}")
+        out = [f"{header} {FAILURE_TEXT[failure]}", *_read(texts)]
     out += ["바꾼 것 없음. 보낸 글은 반영되지 않았어요.", NOT_REFLECTED, TODAY_ONLY,
             f"원래대로 주문할까요? 승인하면 원래 안대로 주문해요. 거절하거나 {deadline}까지 답이 없으면 "
             "오늘은 주문하지 않아요."]
