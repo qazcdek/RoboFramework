@@ -197,16 +197,22 @@ class World:
         return _forward(span, lambda number: self.days[self.days.index(span[number]) - 5])
 
     def early(self) -> ForwardPredictions:
-        """2019년 10월에 끝난 학습 하나로 낸 앞 시험의 예측."""
-        assert self.periods.early_run is not None
-        first = self.periods.early_run[0]
+        """2019년 10월에 끝난 학습 하나로 낸 앞 시험의 예측. 굴리기의 첫날보다 5거래일 앞(앞당긴 예측일)부터다."""
+        early_span, _ = prediction_spans(self.days, self.periods, 5)
+        assert early_span is not None
+        first = early_span[0]
         trained = self.days[self.days.index(first) - 5]
-        return _forward([day for day in self.days if first <= day <= self.periods.early_run[1]], lambda n: trained)
+        return _forward([day for day in self.days if first <= day <= early_span[1]], lambda n: trained)
+
+    def later(self) -> ForwardPredictions:
+        """학습과 뒤 시험의 예측. 학습 구간 첫날보다 5거래일 앞부터다."""
+        _, later_span = prediction_spans(self.days, self.periods, 5)
+        return self.walk(*later_span)
 
     def test(self, **changes: Any) -> dict[str, Any]:
         options = {
             "data": self.data, "periods": self.periods, "split": self.split, "early_predictions": self.early(),
-            "predictions": self.walk(self.periods.training[0], self.periods.late_test[1]), "answer_days": 5,
+            "predictions": self.later(), "answer_days": 5, "horizon_days": 5,
             "request": PolicyTestRequest(setting=SETTING, seed_count=2), "research": self.research,
             "make_specs": _specs, "benchmark": {}, "folder": self.root / "tests" / "one", "ledger": self.ledger,
             "test_id": "a" * 64, "selection_trials": 17, "train": self.trainer, "clock": lambda: NOW,
@@ -283,13 +289,36 @@ class TestTwoPeriods:
             world.test(early_predictions=broken)
         assert world.trainer.calls == [] and world.ledger.count() == 0
         # 학습과 뒤 시험의 예측이 그날의 자료로 배웠어도 멈춘다.
-        later = world.walk(world.periods.training[0], world.periods.late_test[1])
+        later = world.later()
         day = world.periods.training[0]
         peeked = ForwardPredictions(predictions=later.predictions, model_days={**later.model_days, day: day})
         with pytest.raises(LearnedTooLate, match="before that day"):
             world.test(predictions=peeked)
         with pytest.raises(ValueError, match="needs predictions for 2020"):
             world.test(early_predictions=None)
+
+    def test_the_lead_prediction_days_are_checked_too(self, world: World) -> None:
+        # 첫 결정은 굴리기의 첫날 앞의 고르는 날의 예측을 쓰므로, 그 앞당긴 날의 예측도 검사한다.
+        later = world.later()
+        lead = min(later.model_days)
+        assert lead < world.periods.training[0]
+        peeked = ForwardPredictions(predictions=later.predictions, model_days={**later.model_days, lead: lead})
+        with pytest.raises(LearnedTooLate, match=f"prediction for {lead}"):
+            world.test(predictions=peeked)
+        missing = ForwardPredictions(
+            predictions=later.predictions, model_days={d: m for d, m in later.model_days.items() if d != lead}
+        )
+        with pytest.raises(LearnedTooLate, match=f"no prediction for {lead}"):
+            world.test(predictions=missing)
+        early = world.early()
+        early_lead = min(early.model_days)
+        assert world.periods.early_run is not None and early_lead < world.periods.early_run[0]
+        late_model = ForwardPredictions(
+            predictions=early.predictions, model_days={**early.model_days, early_lead: date(2020, 1, 6)}
+        )
+        with pytest.raises(LearnedTooLate, match="after 2019-12-31"):
+            world.test(early_predictions=late_model)
+        assert world.trainer.calls == [] and world.ledger.count() == 0
 
     def test_without_an_early_test_nothing_is_trained_and_the_holdout_is_kept(self, world: World) -> None:
         periods = dataclasses.replace(
@@ -311,7 +340,7 @@ class TestTwoPeriods:
         # 앞 시험만: 홀드아웃의 예측 없이도 되고, 장부를 쓰지 않으며 뒤 시험을 하지 않는다.
         found = world.test(
             early_data=SURVIVORS, early_only=True,
-            predictions=world.walk(world.periods.training[0], world.periods.validation[1]),
+            predictions=world.walk(min(world.later().model_days), world.periods.validation[1]),
         )  # fmt: skip
         assert found["early_only"] is True and found["passed"] is None and "late" not in found
         assert found["early_data"] == SURVIVORS and found["early"]["looks"] == 1
@@ -396,11 +425,11 @@ class TestDeploy:
         assert divergence["seeds"] == [7, 8] and divergence["max_weight_gap"] == 0
         assert (world.root / "tests" / "one" / "deploy" / DEPLOY_FILE).exists()
         # 모든 구간이라도 그날의 자료로 배운 예측이 있으면 만들지 않는다.
-        walked = world.walk(date(2020, 1, 2), world.days[-1])
-        day = world.days[-3]
-        peeked = ForwardPredictions(predictions=walked.predictions, model_days={**walked.model_days, day: day})
-        with pytest.raises(LearnedTooLate):
-            self.deploy(world, predictions=peeked, folder=world.root / "other")
+        walked = world.walk(world.days[world.days.index(date(2020, 1, 2)) - 5], world.days[-1])
+        for day in (world.days[-3], min(walked.model_days)):
+            peeked = ForwardPredictions(predictions=walked.predictions, model_days={**walked.model_days, day: day})
+            with pytest.raises(LearnedTooLate, match=f"prediction for {day}"):
+                self.deploy(world, predictions=peeked, folder=world.root / "other")
         assert not (world.root / "other").exists()
 
 

@@ -133,6 +133,7 @@
 - 2026-12-25: 작업을 시작했다.
 - 포인터 확인: knowledge/semantic/design/Portfolio.md → tests/unit/roboframework/models/test_allocation_policy.py#TestGroups: 11.11의 어드밴티지 방식 셋을 손으로 계산한 값과 같은 값 빼기로 시험하는 묶음이다
 - 2026-12-25: 포인터 확인: knowledge/semantic/design/Experiments.md → src/roboframework/experiments/policy_test.py#prediction_spans: 예측 검사가 검사하는 날(앞당긴 예측일 포함)을 이 함수가 정한다는 것을 5.5.1의 1에 더했고, 함수의 동작은 그대로다
+- 포인터 확인: knowledge/semantic/design/Experiments.md → src/roboframework/experiments/policy_test.py#prediction_spans: 예측 검사가 검사하는 날(앞당긴 예측일 포함)을 이 함수가 정한다는 것을 5.5.1의 1에 더했고, 함수의 동작은 그대로다
 
 ### 결정 사항
 - 폐지 셈(R71)을 넣으면서 실행기의 판을 올리지 않는다. 견주는 기준인 200종목 바구니는 2020-01-03~2024-07-08에서 폐지 3개(041140, 000060, 091990)만큼 바뀌며, 연 Sharpe 차이 0.0001, 하루 수익률의 상관 0.99998로 잡음보다 작다

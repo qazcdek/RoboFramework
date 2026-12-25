@@ -251,6 +251,7 @@ def run_policy_test(
     test_id: str,
     selection_trials: int,
     early_data: Mapping[str, Any] | None,
+    horizon_days: int,
     early_only: bool = False,
     train: Train = train_policy,
     clock: Callable[[], datetime] | None = None,
@@ -268,19 +269,17 @@ def run_policy_test(
         return json.loads(result_file.read_text(encoding="utf-8"))
     require_early_test(periods, early_data, early_only)
     trading = list(data.trading_days())
-    # 학습과 뒤 시험에 넣는 예측은 날마다 그날 앞의 자료로만 배운 것이어야 한다.
+    # 학습과 뒤 시험에 넣는 예측은 날마다 그날 앞의 자료로만 배운 것이어야 한다. 첫 결정이 앞의 고르는 날의
+    # 예측을 쓰므로 굴리기의 첫날보다 horizon_days거래일 앞(앞당긴 예측일)부터 본다.
     last_used = periods.validation[1] if early_only else periods.late_test[1]
-    later_days = [day for day in trading if periods.training[0] <= day <= last_used]
+    early_span, later_span = prediction_spans(trading, periods, horizon_days, last_used)
+    later_days = [day for day in trading if later_span[0] <= day <= later_span[1]]
     require_walk_forward(predictions.model_days, trading, answer_days, later_days)
     if periods.early_test is not None:
         if early_predictions is None:
             raise ValueError("the early test needs predictions for 2020")
-        assert periods.early_run is not None and periods.early_cutoff is not None
-        early_days = [
-            day
-            for day in trading
-            if periods.early_run[0] <= day <= periods.early_run[1]
-        ]
+        assert early_span is not None and periods.early_cutoff is not None
+        early_days = [day for day in trading if early_span[0] <= day <= early_span[1]]
         require_learned_before(
             early_predictions.model_days, early_days, periods.early_cutoff
         )
@@ -436,8 +435,9 @@ def build_deploy_policy(
     days = [day for day in trading if day >= first]
     if len(days) < 2:
         raise ValueError(f"no trading days to learn from {first}")
-    # 모든 구간이라도 날마다 그날 앞의 자료로만 배운 예측이어야 한다.
-    require_walk_forward(predictions.model_days, trading, answer_days, days)
+    # 모든 구간이라도 날마다 그날 앞의 자료로만 배운 예측이어야 한다. 앞당긴 예측일(첫날 앞 horizon_days거래일)도 본다.
+    lead = max(0, bisect_left(trading, first) - horizon_days)
+    require_walk_forward(predictions.model_days, trading, answer_days, trading[lead:])
     specs = make_specs(predictions.predictions, predictions.model_days)
     place = Path(folder)
     trained: dict[int, TrainedPolicy] = {}
@@ -659,7 +659,7 @@ def run_policy_command(
         data=data, periods=periods, split=split, early_predictions=early, predictions=later,
         answer_days=source.answer_days, request=request, research=settings, make_specs=make_specs,
         benchmark=benchmark, folder=place, ledger=ledger, test_id=test_id, selection_trials=journal.count(),
-        early_data=early_data, early_only=early_only, train=train, clock=clock,
+        early_data=early_data, horizon_days=source.horizon_days, early_only=early_only, train=train, clock=clock,
     )  # fmt: skip
 
 
