@@ -495,6 +495,107 @@
 | 500 | `auto_trading_unwritable` | 스위치 파일을 쓰지 못함(권한, 디스크), 또는 실계좌인지 보려고 읽은 주문 기록이 깨져 켜지 않음 |
 | 503 | `not_configured` | 계좌 폴더(`ROBOFRAMEWORK_TRADING_DIR`)가 없음. GET도 같다 |
 
+### 2.21 GET /v1/docker-cleanup
+
+[Docker 정리 도구](Deploy.md#16-docker-정리)의 상태다(M4-T8). [DockerCleanupRoutes](../../../src/roboframework/api/docker_cleanup.py#DockerCleanupRoutes)가 단다. docker와 systemctl을 부르지 않고 파일만 읽으므로 docker가 없거나 멈춰 있어도 답한다. 설정 파일은 도구의 `load_settings`, 기록은 `CleanupLog.last`로 읽고, 예약은 도구의 두 단위 파일이 있는지로 본다([컨테이너 배치 설계 16.5](Deploy.md#165-상태와-설정-json)와 같은 값).
+
+```json
+{
+  "settings": {"enabled": true, "schedule": "weekly", "weekday": "sun", "time": "04:30",
+               "build_cache": {"enabled": false, "older_than_days": 14}},
+  "settings_error": null,
+  "schedule": {"kind": "systemd-user", "installed": true, "unit": "roboframework-docker-cleanup.timer"},
+  "last": {"at": "2027-01-10T04:30:02+09:00", "status": "done", "images": [{"id": "sha256:…", "size": 6200000000}],
+           "image_bytes": 6200000000, "build_cache": {"enabled": false, "older_than_days": 14, "reclaimed": null},
+           "failures": []},
+  "running": false,
+  "run_started_at": null,
+  "last_request": null,
+  "settings_file": "/home/me/.config/roboframework/docker-cleanup.json",
+  "log_file": "/home/me/.local/state/roboframework/docker-cleanup.jsonl"
+}
+```
+
+- 설정 파일이 없으면 `settings`는 기본값이다. 깨졌으면(읽지 못함, JSON이 아님, 모르는 키, 틀린 값) `settings`가 `null`이고 `settings_error`에 도구의 까닭이 있다. 이것은 오류가 아니라 200이다.
+- `last`: 기록 파일의 마지막 줄(정리 한 번, [16.4](Deploy.md#164-정리한-기록)의 모양)이거나 `null`. 예약(timer)이 돌린 정리와 2.24로 돌린 정리가 같은 파일에 쌓인다.
+- `running`, `run_started_at`: 이 API가 2.24로 시작한 정리가 지금 도는지와 시작한 때. timer가 돌리는 정리는 여기 보이지 않는다.
+- `last_request`: 이 API가 2.24로 시작한 정리가 기록을 남기지 못하고 끝났으면(도구가 설정 오류로 멈춤, 도구를 부를 수 없음, 시간 넘김) `{"action": "run", "at": "<시각>", "error": "<까닭>"}`, 아니면 `null`. 프로세스를 다시 켜면 비워진다.
+
+### 2.22 GET /v1/docker-cleanup/preview
+
+지금 정리하면 지울 것이다. `docker-cleanup preview --json`을 새 프로세스로 부른다(셸 없이, 120초 넘으면 끝냄). 도구의 출력을 그대로 준다([16.5](Deploy.md#165-상태와-설정-json)).
+
+```json
+{
+  "enabled": true,
+  "images": [{"id": "sha256:…", "size": 6200000000}],
+  "image_bytes": 6200000000,
+  "skipped_in_use": 2,
+  "build_cache": {"enabled": false, "older_than_days": 14, "total": "15.2GB", "reclaimable": "12.3GB"}
+}
+```
+
+- `images`·`image_bytes`: 지울 이미지(RoboFramework 라벨이 있고, 이름이 없고, 어느 컨테이너도 쓰지 않음)와 그 크기의 합(층을 함께 쓰면 실제보다 클 수 있는 어림). `skipped_in_use`: 쓰는 중이라 뺀 수. `build_cache.total`·`reclaimable`: 날수로 가리기 전의 전체 빌드 캐시와 되찾을 수 있는 크기(docker의 표기 그대로).
+- docker가 없거나 멈춰 있으면 503 `docker_unavailable`이고 글에 도구의 까닭을 담는다. 설정이 깨졌으면 409 `cleanup_settings_broken`이다.
+
+### 2.23 PUT /v1/docker-cleanup/settings
+
+설정을 바꾼다. 본문은 [16.2](Deploy.md#162-설정-파일)의 키 가운데 바꿀 것만 담은 JSON 객체다(`build_cache`도 그 안의 바꿀 키만). 지금 설정에 덮어 검사하고, 답은 2.21과 같은 모양이다.
+
+```json
+{"enabled": true, "schedule": "daily", "time": "03:00", "build_cache": {"enabled": true, "older_than_days": 7}}
+```
+
+1. 모르는 키나 틀린 값은 400 `bad_request`이고 글에 그 키 이름을 담는다(검사는 도구의 `CleanupSettings.from_mapping` 그대로). 아무것도 바꾸지 않는다.
+2. 새 설정을 `enabled: false`로 먼저 쓴다(도구의 `save_settings`, 주인만 읽고 씀, 임시 파일에 써서 바꿈).
+3. 켜는 요청이면 `docker-cleanup enable --json`을 부른다. 예약을 걸고 그 뒤에 `enabled`를 켜는 것은 도구가 한다. 어떤 까닭으로든 실패하면(예약 실패 502 `schedule_failed`, 120초 넘김 504 `cleanup_timeout`, 답 없이 죽음 500 `cleanup_failed`, 설정을 쓰지 못함 500 `cleanup_settings_unwritable`) 같은 뒷정리를 하고 **켜졌다고 답하지 않는다**.
+   - 바꾸기 전에 켜져 있었으면 앞 설정을 다시 쓰고 `enable`을 한 번 더 불러 앞 예약으로 되돌려 본다. 되면 `outcome: "restored"`(정리는 앞 설정대로 켜져 있다).
+   - 되돌리지 못했거나 앞에 꺼져 있었으면 `docker-cleanup disable --json`으로 남은 단위 파일을 치운다. 앞에 켜져 있었으면 `outcome: "turned_off"`(켜져 있던 정리가 꺼졌다), 아니면 `outcome: "stayed_off"`.
+   - 뒷정리까지 실패해 단위 파일이 남으면 글에 그렇게 적고 `schedule_installed`가 참이다. 설정이 꺼져 있으므로 남은 timer가 돌아도 도구의 `run`은 아무것도 지우지 않는다. 다시 끄는 요청이 파일을 치운다.
+   - 이 실패들의 오류 본문에는 `code`·`message`에 더해 `state`가 붙는다(3.2의 모양에 필드 하나를 더한 것):
+
+```json
+{"error": {"code": "cleanup_timeout", "message": "cleanup that was on is now off: docker-cleanup enable took more than 120 seconds",
+           "state": {"outcome": "turned_off", "enabled": false, "schedule_installed": false}}}
+```
+4. 끄는 요청이면(또는 `enabled`를 주지 않았고 지금 꺼져 있으면) `docker-cleanup disable --json`을 불러 예약을 지운다. 실패하면 설정은 꺼져 있고(2에서 씀) 오류에 `state`가 붙는다(단위 파일이 남았는지). 주지 않았고 지금 켜져 있으면 3을 한다(새 주기·시각으로 예약을 다시 건다).
+
+- **바꾸는 도중 엔진이 꺼지면**: 2에서 설정을 꺼진 채로 먼저 쓰므로, 엔진이 3이나 4의 도중에 꺼져도 설정은 꺼져 있다. 앞에서 걸어 둔 timer가 남아 있을 수 있지만 도구의 `run`이 꺼진 설정을 보고 아무것도 지우지 않는다. 2.21에는 `settings.enabled: false`와 `schedule.installed`가 그대로 보이고, 다시 바꾸는 요청이 맞춘다. 3·4에서 띄운 도구 자식은 엔진과 함께 끝나지 않고 제 일을 마칠 수 있다(그때 `enable`이 끝까지 되면 정리가 켜진다).
+
+- **설정이 깨져 있으면**: 본문이 `{"enabled": false}`뿐이면 `docker-cleanup disable --json`을 불러 예약만 지우고(깨진 파일은 고쳐 쓰지 않는다, 16.2) 200으로 2.21을 준다(`settings: null`, `settings_error`). 본문이 다섯 키(`enabled`, `schedule`, `weekday`, `time`, `build_cache`의 두 키)를 모두 담으면 그것으로 파일을 새로 쓰고 위 차례를 따른다. 그 밖은 409 `cleanup_settings_broken`이다.
+- 설정을 쓰지 못하면 500 `cleanup_settings_unwritable`. 정리(2.24)나 다른 설정 바꾸기가 도는 중이면 409 `cleanup_busy`.
+
+### 2.24 POST /v1/docker-cleanup/run
+
+지금 정리한다. 본문이 없다. `docker-cleanup run --json`을 새 프로세스로 띄우고 **기다리지 않고** 202로 답한다. 정리는 30분까지 걸릴 수 있어서다. 도는 동안 다른 경로는 막히지 않는다(자식 프로세스는 asyncio로 기다린다). 끝난 결과는 2.21의 `last`(도구가 기록에 남김)나 `last_request`(기록을 남기지 못함)로 본다.
+
+```json
+{"started": true, "started_at": "2027-01-10T13:00:00+09:00"}
+```
+
+- 지우는 것은 도구가 고르는 것뿐이다: RoboFramework 라벨이 있고 이름이 없고 어느 컨테이너도(멈춘 것 포함) 쓰지 않는 이미지, 설정에서 켰을 때만 오래된 빌드 캐시([16.1](Deploy.md#161-지우는-것과-지우지-않는-것)). 매매 컨테이너가 도는 중이어도 그 이미지는 쓰는 중이라 지우지 않는다. 엔진 API는 docker를 직접 부르지 않는다.
+- 이미 이 API가 시작한 정리가 돌면 409 `cleanup_busy`(글에 시작한 때). 한 번에 하나만 돈다.
+- 정리가 꺼져 있으면 409 `cleanup_disabled`다. 도구의 `run`은 꺼져 있으면 아무것도 지우지 않기 때문이다(먼저 2.23으로 켠다). 설정이 깨졌으면 409 `cleanup_settings_broken`.
+- 자식에게 넘기는 환경 변수는 `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR`, `PYTHONPATH`, `VIRTUAL_ENV`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`(systemctl `--user`), `DOCKER_HOST`, `DOCKER_CONFIG`, `DOCKER_CONTEXT`, `ROBOFRAMEWORK_DOCKER_CLEANUP_SETTINGS`, `ROBOFRAMEWORK_DOCKER_CLEANUP_LOG`뿐이다. 키와 토큰은 넘기지 않는다. 명령의 작업 폴더는 API의 작업 폴더(저장소 루트)이고, `enable`은 그 폴더와 API의 파이썬을 단위 파일에 적는다(16.3).
+- API가 꺼져도 도는 정리 자식은 끝까지 돌고 기록을 남긴다(지우다 멈추게 하지 않는다).
+
+### 2.25 Docker 정리 오류
+
+| HTTP | `code` | 때 |
+| --- | --- | --- |
+| 400 | `bad_request` | 본문이 JSON 객체가 아님, 모르는 키, 틀린 값(글에 키 이름) |
+| 401 | `unauthorized` | 토큰이 없거나 틀림 |
+| 409 | `cleanup_busy` | 정리나 설정 바꾸기가 이미 도는 중 |
+| 409 | `cleanup_disabled` | 꺼진 채로 지금 정리하기 |
+| 409 | `cleanup_settings_broken` | 설정이 깨졌는데 미리 보기, 정리, 일부만 바꾸기 |
+| 500 | `cleanup_settings_unwritable` | 설정 파일을 쓰지 못함 |
+| 500 | `cleanup_failed` | 도구가 JSON으로 답하지 않고 끝남(2.23에서는 `state`가 붙음) |
+| 502 | `schedule_failed` | 예약을 걸거나 지우지 못함. 2.23에서는 `state`(`outcome`: `restored` 앞 설정으로 켜져 있음, `turned_off` 켜져 있던 정리가 꺼짐, `stayed_off` 꺼진 채, `enabled`, `schedule_installed`)가 붙음 |
+| 503 | `docker_unavailable` | 미리 보기에서 docker가 없거나 멈춤 |
+| 504 | `cleanup_timeout` | 미리 보기나 설정 명령이 120초 안에 끝나지 않음(2.23에서는 `state`가 붙음) |
+
+2.23의 실패에서 `500 cleanup_settings_unwritable`도 3의 뒷정리를 거친 뒤면 `state`가 붙는다. 2에서 쓰지 못한 때는 아무것도 바꾸지 않았으므로 붙지 않는다.
+
 ## 3. 공통 규칙
 
 ### 3.1 인증
@@ -521,6 +622,7 @@
 | 400~500 | 2.16의 코드 | 키 경로의 실패(2.16) |
 | 400~504 | 2.18의 코드 | 모델 관리 경로의 실패(2.18) |
 | 400~503 | 2.20의 코드 | 자동 투자 스위치 경로의 실패(2.20) |
+| 400~504 | 2.25의 코드 | Docker 정리 경로의 실패(2.25) |
 | 400 | `bad_request` | `from`·`to`가 정확히 `YYYY-MM-DD`가 아니거나(`20261224`, `2026-W52-1`, 시각이 붙은 글도 거부) 2000-01-01~2100-12-31 밖임(`0001-01-01` 포함), `from`이 `to`보다 늦음, 기간이 400일을 넘음, `reason`이 글이 아니거나 200자를 넘음, 본문이 JSON이 아님 |
 | 401 | `unauthorized` | 토큰이 없거나 틀림 |
 | 404 | `not_found` | 없는 경로 |
@@ -545,7 +647,7 @@
 
 ## 4. 켜기
 
-[roboframework.api](../../../src/roboframework/api/__init__.py)에 있다. [create_app](../../../src/roboframework/api/app.py#create_app)`(settings: ApiSettings, *, token: str, clock=None, accounts_http=None, lookup=None, models=None) -> FastAPI`가 앱을 만들고(`accounts_http`·`lookup`은 회원 계정 연결의 HTTP 함수와 키 읽기, `models`는 미리 만든 `ModelRoutes`. 테스트가 가짜를 넣는 자리), [main](../../../src/roboframework/api/cli.py#main)`(argv=None, *, environ=None) -> int`가 `python -m roboframework.api`([진입점](../../../src/roboframework/api/__main__.py))를 실행한다.
+[roboframework.api](../../../src/roboframework/api/__init__.py)에 있다. [create_app](../../../src/roboframework/api/app.py#create_app)`(settings: ApiSettings, *, token: str, clock=None, accounts_http=None, lookup=None, models=None, docker_cleanup=None) -> FastAPI`가 앱을 만들고(`docker_cleanup`은 테스트가 가짜 도구 명령을 넣는 자리, 2.21)(`accounts_http`·`lookup`은 회원 계정 연결의 HTTP 함수와 키 읽기, `models`는 미리 만든 `ModelRoutes`. 테스트가 가짜를 넣는 자리), [main](../../../src/roboframework/api/cli.py#main)`(argv=None, *, environ=None) -> int`가 `python -m roboframework.api`([진입점](../../../src/roboframework/api/__main__.py))를 실행한다.
 
 ```sh
 uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--host 127.0.0.1] [--token-file PATH]
@@ -592,6 +694,7 @@ src/roboframework/api/
 ├── models.py      # 모델 관리 경로(2.17~2.18)
 ├── models_worker.py # 모델 관리 자료를 읽는 자식 프로세스(2.17)
 ├── auto_trading.py # 자동 투자 스위치 경로(2.19~2.20)
+├── docker_cleanup.py # Docker 정리 경로(2.21~2.25)
 ├── cli.py         # python -m roboframework.api
 └── __main__.py    # 진입점
 ```
@@ -600,6 +703,7 @@ src/roboframework/api/
 - 토큰 파일은 [write_token](../../../src/roboframework/api/cli.py#write_token)이 쓴다(3.1).
 - 의존성: `fastapi`, `uvicorn`(R67). 테스트는 FastAPI의 `TestClient`(`httpx`)를 쓴다.
 - 모델 관리 경로는 [models](../../../src/roboframework/api/models.py)와 자식 프로세스 [models_worker](../../../src/roboframework/api/models_worker.py)에 있다(2.17).
+- Docker 정리 경로는 [docker_cleanup](../../../src/roboframework/api/docker_cleanup.py)에 있다. [DockerCleanupRoutes](../../../src/roboframework/api/docker_cleanup.py#DockerCleanupRoutes)가 2.21~2.24를 단다. 설정·기록 파일은 `roboframework.services.docker_cleanup`의 `CleanupPaths`, `CleanupSettings`, `load_settings`, `save_settings`, `CleanupLog`로 읽고 쓰고, docker와 systemctl이 드는 일(미리 보기, 정리, 예약)은 `python -m roboframework.services docker-cleanup <action> --json`을 새 프로세스로 부른다. 그 도구는 고치지 않는다.
 - 자동 투자 스위치 경로는 [auto_trading](../../../src/roboframework/api/auto_trading.py)에 있다. [AutoTradingRoutes](../../../src/roboframework/api/auto_trading.py#AutoTradingRoutes)가 2.19~2.20을 달고, 저장과 읽기는 `roboframework.trading.auto_switch`를 그대로 쓴다.
 - 키 경로는 [keys](../../../src/roboframework/api/keys.py)에 있다. [KeyRoutes](../../../src/roboframework/api/keys.py#KeyRoutes)가 2.13~2.15를 달고, [KEYS](../../../src/roboframework/api/keys.py#KEYS)가 정한 이름과 쓰임, [SPLIT_FILES](../../../src/roboframework/api/keys.py#SPLIT_FILES)가 서비스마다 나눈 파일과 이름이다. 보관소는 `roboframework.secrets`의 `SecretStore`를 그대로 쓴다.
 - 로그인 경로는 [auth](../../../src/roboframework/api/auth.py)에 있다. [AuthRoutes](../../../src/roboframework/api/auth.py#AuthRoutes)가 2.8~2.11을 앱에 달고, [mask_email](../../../src/roboframework/api/auth.py#mask_email)이 이메일을 가린다. 회원 계정 연결은 [SupabaseAuth](Connectors.md#91-만들기)를 그대로 쓰고 계좌 폴더의 회원은 [주문 구성 요소의 owner](EngineTrading.md#977-계좌-폴더의-회원)를 쓴다.
@@ -616,4 +720,5 @@ src/roboframework/api/
 | [api/test_models](../../../tests/unit/roboframework/api/test_models.py) | [2.17 모델 관리](#217-모델-관리읽기만): 목록(예측, 운용), 상세, 지금 쓰는 모델, 없는 번호, 깨진 기록, 설정 없음과 틀린 운용 시도 번호, 틀린 `kind`·번호, 시간 넘김, 느린 자식이 도는 동안 긴급 정지가 바로 답함, API 프로세스가 `roboframework.experiments`와 PyTorch를 올리지 않음 |
 | [api/test_keys](../../../tests/unit/roboframework/api/test_keys.py) | [2.13~2.16 키](#213-get-v1keys): 목록과 쓰임·모의·실전, 넣기·바꾸기·지우기, 보관소와 열쇠 파일 권한 600, 바꾼 때와 명령줄로 바꾼 뒤의 모름, 모르는 이름 거부, 틀린 값(제어 문자, 짝 없는 서로게이트, 너무 깊은 JSON, 아주 긴 숫자), 도는 회차와 죽은 회차의 구분, 깨진 보관소와 맞지 않는 열쇠, 매매 중과 받아들인 계좌의 거부, 값이 응답·오류·로그에 없음 |
 | [api/test_auto_trading](../../../tests/unit/roboframework/api/test_auto_trading.py) | [2.19~2.20 자동 투자 스위치](#219-get-v1auto-trading): 파일 없음의 켜짐, 망가진 파일의 꺼짐과 까닭, 끄고 켜기와 바꾼 곳 `app`, 같은 상태의 200과 그대로인 `changed_at`, 켜도 긴급 정지가 남음, 실계좌에서 켜기의 409, 토큰 없음의 401(파일 그대로), 틀린 본문의 400, 쓰지 못함의 500, 계좌 폴더 없음의 503 |
+| [api/test_docker_cleanup](../../../tests/unit/roboframework/api/test_docker_cleanup.py) | [2.21~2.25 Docker 정리](#221-get-v1docker-cleanup): 상태(기본값, 깨진 설정, 기록), docker가 없을 때의 상태와 미리 보기 503, 설정 바꾸기(모르는 키·틀린 값 400과 그대로인 파일, 켜기, 예약 실패면 꺼진 채 502, 깨진 설정의 끄기, 일부만 바꾸기 409), 지금 정리하기(202, 겹치면 409, 꺼져 있으면 409, 도는 동안 다른 경로가 바로 답함, 넘기는 환경 변수), 토큰. 도구는 가짜 명령이고 진짜 docker·systemctl과 진짜 설정 폴더를 쓰지 않는다 |
 | [api/test_cli](../../../tests/unit/roboframework/api/test_cli.py) | [4. 켜기](#4-켜기): 토큰 파일의 권한 600과 끝낼 때 지움, 밖 주소 거부, 환경 변수 없음, 두 번째 API(같은 포트·다른 포트)가 먼저 켠 토큰을 건드리지 않음, 자기 토큰일 때만 지움, 포트 충돌의 4 |
