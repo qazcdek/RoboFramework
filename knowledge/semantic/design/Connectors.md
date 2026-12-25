@@ -1254,6 +1254,7 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 
 - [supabase/migrations/20261225000000_trading_history.sql](../../../supabase/migrations/20261225000000_trading_history.sql): 표, 색인, 권한, 정책을 만드는 SQL 하나. 한 트랜잭션(`begin`…`commit`)이라 중간에 실패하면 아무것도 바뀌지 않는다.
 - [supabase/migrations/20261226000000_order_fill_summaries.sql](../../../supabase/migrations/20261226000000_order_fill_summaries.sql): `trading_fills`를 주문마다 합친 체결에 맞춘다(E986, E1026). 옛 열 넷을 지우고(표에 자료가 없을 때만 된다) 새 열과 겹침 막기를 더한다. 행 수준 보안은 그대로다. 앞 파일 뒤에 실행한다.
+- [supabase/migrations/20261227000000_trading_runs_auto_off.sql](../../../supabase/migrations/20261227000000_trading_runs_auto_off.sql): `trading_runs.status`의 검사에 `auto_off`(자동 투자를 꺼서 그날 새 매매를 하지 않은 회차, 엔진의 `RunStatus.AUTO_OFF`)를 더한다(M4-T6). 이름이 `trading_runs_status_check`인 상태 검사 하나만 `drop constraint if exists`로 지우고 같은 이름으로 다시 만든다(반복문으로 검사를 찾아 지우지 않는다). 다른 검사(status와 다른 열을 함께 보는 검사 등), 있는 행, 권한, 행 수준 보안은 건드리지 않고 다시 실행해도 된다. 실행하지 않으면 그 회차만 올라가지 못해 엔진이 나중에 다시 올린다. 앞 두 파일 뒤에 실행한다.
 - [supabase/README.md](../../../supabase/README.md): 사용자가 대시보드의 SQL Editor에 붙여 넣어 실행하는 순서와 확인 방법.
 - 다시 실행해도 깨지지 않는다. 표와 색인은 `if not exists`로 만들고, 권한은 거둔 뒤 다시 주고, 정책은 `drop policy if exists` 뒤 다시 만든다. 이미 있는 표의 열을 바꾸는 일은 이 파일이 하지 않는다. 표를 바꿀 때는 번호가 더 큰 새 파일을 더한다.
 - 파일 이름은 Supabase CLI의 마이그레이션 이름(`<UTC 시각>_<이름>.sql`)을 따른다. 나중에 CLI로 옮겨도 그대로 쓸 수 있게 하기 위해서다.
@@ -1363,4 +1364,5 @@ API는 Supabase Auth(GoTrue)의 REST를 표준 라이브러리 HTTP로 부른다
 
 - Supabase의 `auth` 스키마를 흉내 낸다: `auth.users(id)`, `request.jwt.claims`의 `sub`를 읽는 `auth.uid()`, `anon`·`authenticated` 역할, 그리고 Supabase처럼 `public`의 새 표에 두 역할의 권한을 모두 여는 기본 권한.
 - 마이그레이션을 두 번 적용한 뒤: 사용자 A가 표마다 한 행씩 쓰고 읽는다. B와 `anon`은 A의 행을 읽지 못한다. B는 A의 `user_id`로 쓰지 못하고, 자기 `user_id`로 A의 계좌·주문에 행을 붙이지도 못한다. update·delete·truncate는 A에게도 막힌다. 같은 엔진 ID는 한 번만 쌓인다. 체결 행은 새 열을 담고 수수료·세금을 비울 수 있으며, 같은 날 같은 주문의 같은 누적 수량은 한 번만 들어가되 다른 날의 같은 번호·수량은 들어가고, 날짜 없는 옛 제약을 미리 만들어 두고 다시 돌려도 새 제약이 되며, 더한 수량이 누적을 넘지 못하며 옛 열이 없다. 정책 식이 `(select auth.uid()) = user_id`이고 `user_id` 색인과 권한이 맞다. 회원을 지우면 행이 지워진다.
+- 회차 상태 `auto_off`: 넣을 수 있고, 목록에 없는 상태는 거부된다. 행이 있는 채로 그 마이그레이션을 다시 적용해도 행이 그대로이고 검사는 하나뿐이며, 정책과 권한은 위와 같다. status와 다른 열을 함께 보는 검사는 다시 적용해도 지워지지 않는다.
 - [Database](../../../tests/integration/test_supabase_schema.py#Database)와 [PostgresError](../../../tests/integration/test_supabase_schema.py#PostgresError)는 이 테스트가 `docker exec psql`로 SQL을 보내는 도구다. 새 Python 의존성을 더하지 않기 위해서다.

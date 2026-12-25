@@ -541,3 +541,52 @@ def test_old_cumulative_key_becomes_the_new_one_on_rerun(database: Database) -> 
     fills = next(m for m in MIGRATIONS if m.name.endswith("_order_fill_summaries.sql"))
     _apply_migration(database.container, fills)
     assert database.run(definition) == new
+
+
+def test_auto_off_run_status(database: Database, rows: dict[str, str]) -> None:
+    """회차 상태에 auto_off를 넣을 수 있고 모르는 상태는 거부된다. 다시 적용해도 행, 정책, 다른 검사가 그대로다.
+
+    @doc: knowledge/semantic/design/Connectors.md#106-검증
+    """
+    account = rows["trading_accounts"]
+    run = database.as_user(
+        USER_A,
+        "insert into public.trading_runs (account_id, run_id, day, status) "
+        f"values ('{account}', 'auto-off-2026-12-28', '2026-12-28', 'auto_off') returning id;",
+    )
+    assert run
+    with pytest.raises(PostgresError, match="trading_runs_status_check"):
+        database.as_user(
+            USER_A,
+            "insert into public.trading_runs (account_id, run_id, day, status) "
+            f"values ('{account}', 'weird-2026-12-28', '2026-12-28', 'paused');",
+        )
+    count = "select count(*) from public.trading_runs;"
+    before = database.run(count)
+    policies = "select count(*) from pg_policies where schemaname = 'public';"
+    policies_before = database.run(policies)
+    # status와 다른 열을 함께 보는 검사는 이 마이그레이션이 지우지 않는다(이름이 같은 검사 하나만 지움).
+    database.run(
+        "alter table public.trading_runs add constraint trading_runs_status_day_check "
+        "check (status <> 'auto_off' or day is not null);"
+    )
+    migration = next(m for m in MIGRATIONS if m.name.endswith("_trading_runs_auto_off.sql"))
+    _apply_migration(database.container, migration)
+    kept = database.run(
+        "select count(*) from pg_constraint where conrelid = 'public.trading_runs'::regclass "
+        "and conname = 'trading_runs_status_day_check';"
+    )
+    database.run("alter table public.trading_runs drop constraint trading_runs_status_day_check;")
+    assert kept == "1"
+    assert database.run(count) == before
+    assert database.run(policies) == policies_before
+    checks = database.run(
+        "select count(*) from pg_constraint where conrelid = 'public.trading_runs'::regclass "
+        "and contype = 'c' and pg_get_constraintdef(oid) like '%auto_off%';"
+    )
+    assert checks == "1"
+    assert database.run(
+        "select string_agg(grantee || ':' || privilege_type, ',' order by grantee, privilege_type) "
+        "from information_schema.role_table_grants where table_name = 'trading_runs' "
+        "and grantee in ('anon', 'authenticated', 'PUBLIC');"
+    ) == "authenticated:INSERT,authenticated:SELECT"
