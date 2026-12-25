@@ -29,6 +29,17 @@ _REJECTED_HOLDINGS = "holdings"
 _LOOKBACK = timedelta(days=14)
 _RESEND_LOOKBACK = 7
 _LIMIT_RATIO = Decimal("0.7")
+# 날마다 따로 두는 감시기의 상태(종목의 그날 값은 따로 남긴다).
+_DAY_FIELDS = (
+    "_last_event",
+    "_feed_back",
+    "_watch_start",
+    "_session_last",
+    "_session_back",
+    "_trade_sessions",
+    "_rejected",
+    "_rejected_alerted",
+)
 # 2023-01-25부터의 주식 호가 단위: (이 가격 미만, 단위).
 _TICKS = (
     (Decimal(2_000), Decimal(1)),
@@ -179,8 +190,23 @@ class IntradayWatcher:
         # 사건이 와야 할 세션과 세션마다 그날 마지막으로 받은 사건의 때.
         self._sessions: tuple[KisEnvironment, ...] = ()
         self._session_last: dict[KisEnvironment, datetime] = {}
-        # 묶음(index, holdings)마다 거부된 지수 이름이나 종목 코드와 처음 거부된 때.
+        # 묶음(index, holdings)마다 거부된 지수 이름이나 종목 코드와 처음 거부된 때, 알린 이름.
         self._rejected: dict[str, dict[str, datetime]] = {}
+        self._rejected_alerted: dict[str, set[str]] = {}
+        # 종목의 체결을 받는 세션(부르는 쪽이 준 것과 마지막 체결이 온 것).
+        self._symbol_sessions: dict[str, KisEnvironment] = {}
+        self._trade_sessions: dict[str, KisEnvironment] = {}
+        # SESSION_STALE과 FEED_STALE이 났다가 풀린 때(다시 온 때).
+        self._session_back: dict[KisEnvironment, datetime] = {}
+        self._feed_back: datetime | None = None
+        # 떠난 날의 상태. 시계가 앞으로 갔다 돌아오면 그날의 감시를 잇는다.
+        self._days: dict[date, dict[str, object]] = {}
+        self._other_day = 0
+
+    @property
+    def other_day(self) -> int:
+        """감시기의 날(clock의 날)과 날짜가 달라 넘긴 관측의 수."""
+        return self._other_day
 
     @property
     def rules(self) -> WatchRules:
@@ -216,14 +242,24 @@ class IntradayWatcher:
                 self._holdings[symbol] = stock
             self._drop_stale_values()
 
-    def set_sessions(self, environments: Iterable[KisEnvironment]) -> None:
-        """사건이 와야 할 실시간 세션. 둘 이상이면 한 세션만 조용할 때 SESSION_STALE을 낸다."""
+    def set_sessions(
+        self,
+        environments: Iterable[KisEnvironment],
+        *,
+        symbols: Mapping[str, KisEnvironment] | None = None,
+    ) -> None:
+        """사건이 와야 할 실시간 세션과 종목별 체결의 세션.
+
+        세션이 둘 이상이면 한 세션만 조용할 때 SESSION_STALE을 낸다.
+        """
         sessions = tuple(dict.fromkeys(environments))
-        for environment in sessions:
+        by_symbol = dict(symbols or {})
+        for environment in (*sessions, *by_symbol.values()):
             if not isinstance(environment, KisEnvironment):
                 raise TypeError(f"environment must be KisEnvironment, got {environment!r}")
         with self._lock:
             self._sessions = sessions
+            self._symbol_sessions = by_symbol
 
     def observe_rejection(
         self, environment: KisEnvironment, channel: RealtimeChannel, key: str, at: datetime
@@ -235,7 +271,8 @@ class IntradayWatcher:
         if not isinstance(channel, RealtimeChannel):
             raise TypeError(f"channel must be RealtimeChannel, got {channel!r}")
         with self._lock:
-            self._switch_day(at)
+            if not self._on_day(at):
+                return
             if channel is RealtimeChannel.INDEX:
                 group = _REJECTED_INDEX
             elif channel is RealtimeChannel.TRADE and key in self._holdings:
@@ -275,7 +312,11 @@ class IntradayWatcher:
     def listen(self, environment: KisEnvironment, event: RealtimeEvent) -> None:
         """RealtimeSessions의 듣는 쪽. 사건은 check()가 돌려준다."""
         with self._lock:
-            self._session_seen(environment, require_aware(event.at, "at"))
+            if not self._on_day(require_aware(event.at, "at")):
+                return  # 감시기의 날이 아닌 관측은 한 번만 세고 넘긴다.
+            self._session_seen(environment, event.at)
+            if isinstance(event, Trade):
+                self._trade_sessions[event.symbol] = environment
         if isinstance(event, Trade):
             self.observe_trade(event.symbol, event.at, event.price, event.change)
             # None(모름)은 정상으로 보지 않지만 알리지도 않는다. 체결이 끊기면 SYMBOL_STALE이 알린다.
@@ -294,7 +335,8 @@ class IntradayWatcher:
         at = require_aware(at, "at")
         _require_price(price, "price")
         with self._lock:
-            self._seen(at)
+            if not self._seen(at):
+                return
             stock = self._holdings.get(symbol)
             if stock is None:
                 return
@@ -346,7 +388,8 @@ class IntradayWatcher:
         at = require_aware(at, "at")
         _require_price(value, "value")
         with self._lock:
-            self._seen(at)
+            if not self._seen(at):
+                return
             close = self._index_closes.get(index) if self._index_day == self._day else None
             if close is None:
                 self._once(WatchKind.NO_REFERENCE, index, at, value=value)
@@ -367,7 +410,8 @@ class IntradayWatcher:
         if not isinstance(halted, bool):
             raise TypeError("halted must be bool")
         with self._lock:
-            self._switch_day(at)
+            if not self._on_day(at):
+                return
             if halted and self._rules.halted and symbol in self._holdings:
                 self._once(WatchKind.HALTED, symbol, at)
 
@@ -375,11 +419,13 @@ class IntradayWatcher:
         """시세 끊김을 보고, 그때까지 생긴 사건을 모두 돌려준다."""
         now = require_aware(now, "now")
         with self._lock:
-            self._switch_day(now)
-            if self._watch_start is None:
-                self._watch_start = now
-            self._check_stale(now)
-            self._check_rejected(now)
+            # now가 감시기의 날이 아니면 끊김을 보지 않고 쌓인 사건만 돌려준다.
+            self._sync_day()
+            if now.astimezone(_KST).date() == self._day:
+                if self._watch_start is None:
+                    self._watch_start = now
+                self._check_stale(now)
+                self._check_rejected(now)
             fresh, self._pending = self._pending, []
             events: dict[str, WatchEvent] = {}
             for event in fresh:
@@ -419,30 +465,65 @@ class IntradayWatcher:
             self._check_sessions(now, baseline)
         for symbol, stock in self._holdings.items():
             seen = max(stock.last_trade or baseline, baseline)
-            if now - seen >= rules.symbol_stale_after:
+            if now - seen < rules.symbol_stale_after:
+                continue
+            if self._alerted.get(_key(WatchKind.SYMBOL_STALE, symbol), 0) >= 1:
+                continue
+            if self._symbol_stale(symbol, stock, now, seen):
                 self._once(WatchKind.SYMBOL_STALE, symbol, now, since=stock.last_trade)
 
+    def _symbol_stale(self, symbol: str, stock: _Stock, now: datetime, seen: datetime) -> bool:
+        """그 종목만의 조용함인가.
+
+        같은 까닭의 알림(거부, FEED_STALE, SESSION_STALE)이 났거나 곧 날 때만 아니다(15.5).
+        """
+        rules = self._rules
+        rejected_at = self._rejected.get(_REJECTED_HOLDINGS, {}).get(symbol)
+        if rejected_at is not None and (stock.last_trade is None or stock.last_trade < rejected_at):
+            return False  # 거부 알림이 그 종목을 알린다(정규장 시작에 난다).
+        if self._is_open(WatchKind.FEED_STALE, WatchKind.FEED_RESUMED, _FEED):
+            return False
+        back = self._feed_back
+        environment = self._symbol_sessions.get(symbol) or self._trade_sessions.get(symbol)
+        if environment is not None and len(self._sessions) > 1:
+            key = environment.value
+            if self._is_open(WatchKind.SESSION_STALE, WatchKind.SESSION_RESUMED, key):
+                return False
+            # 세션이 지금 조용하고 그 종목과 거의 함께 조용해졌으면 SESSION_STALE이 곧 난다.
+            last = max(self._session_last.get(environment) or seen, seen)
+            if now - last >= rules.feed_stale_after and last - seen <= rules.feed_stale_after:
+                return False
+            session_back = self._session_back.get(environment)
+            if session_back is not None and (back is None or session_back > back):
+                back = session_back
+        # 같은 까닭의 알림이 풀린 뒤로 재고, 그 뒤에도 그 종목만 조용하면 알린다.
+        return back is None or now - max(seen, back) >= rules.symbol_stale_after
+
+    def _is_open(self, stale: WatchKind, resumed: WatchKind, key: str) -> bool:
+        return self._alerted.get(_key(stale, key), 0) > self._alerted.get(_key(resumed, key), 0)
+
     def _check_rejected(self, now: datetime) -> None:
-        """정규장이 시작된 뒤 묶음마다 하루에 한 번, 그때까지 거부된 것을 모아 알린다."""
+        """정규장이 시작된 뒤 묶음마다 아직 알리지 않은 거부 이름만 모아 알린다."""
         if not self._rejected:
             return
         local = now.astimezone(_KST)
         if local < datetime.combine(local.date(), self._rules.session_open, _KST):
             return
         for group, found in self._rejected.items():
-            if not found:
+            done = self._rejected_alerted.setdefault(group, set())
+            new = {key: at for key, at in found.items() if key not in done}
+            if not new:
                 continue
             name = _key(WatchKind.SUBSCRIPTION_REJECTED, group)
-            if self._alerted.get(name, 0) >= 1:
-                continue
             event = WatchEvent(
                 kind=WatchKind.SUBSCRIPTION_REJECTED,
                 key=group,
                 at=now,
-                since=min(found.values()),
-                symbols=tuple(sorted(found)),
+                since=min(new.values()),
+                symbols=tuple(sorted(new)),
             )
-            self._emit(name, 1, event)
+            self._emit(name, self._alerted.get(name, 0) + 1, event)
+            done.update(new)
 
     def _check_sessions(self, now: datetime, baseline: datetime) -> None:
         """다른 세션은 받는데 한 세션만 오래 조용하면 그 끊김마다 한 번 알린다.
@@ -466,7 +547,8 @@ class IntradayWatcher:
             self._emit(stale_key, stale_count + 1, event)
 
     def _session_seen(self, environment: KisEnvironment, at: datetime) -> None:
-        self._switch_day(at)
+        if not self._on_day(at):
+            return
         last = self._session_last.get(environment)
         if last is None or at > last:
             self._session_last[environment] = at
@@ -477,10 +559,14 @@ class IntradayWatcher:
         if stale_count > resumed:
             event = WatchEvent(kind=WatchKind.SESSION_RESUMED, key=key, at=at)
             self._emit(resumed_key, resumed + 1, event)
+            self._session_back[environment] = at
 
-    def _seen(self, at: datetime) -> None:
-        self._switch_day(at)
-        if self._last_event is None or at > self._last_event:
+    def _seen(self, at: datetime) -> bool:
+        """사건 하나를 본다. 앞선 날짜의 것이면 아무것도 바꾸지 않고 False다."""
+        if not self._on_day(at):
+            return False
+        last = self._last_event
+        if last is None or at > last:
             self._last_event = at
         stale_key = _key(WatchKind.FEED_STALE, _FEED)
         resumed_key = _key(WatchKind.FEED_RESUMED, _FEED)
@@ -489,23 +575,67 @@ class IntradayWatcher:
         if stale_count > resumed:
             resumed_event = WatchEvent(kind=WatchKind.FEED_RESUMED, key=_FEED, at=at)
             self._emit(resumed_key, resumed + 1, resumed_event)
+            self._feed_back = at
+        return True
 
-    def _switch_day(self, at: datetime) -> None:
-        day = at.astimezone(_KST).date()
-        if day == self._day:
-            return
-        self._resend_unsent(day)
+    def _on_day(self, at: datetime) -> bool:
+        """관측이 감시기의 날(clock의 날)의 것인가. 아니면 세고 False다. 날을 넘기지 않는다."""
+        self._sync_day()
+        if at.astimezone(_KST).date() != self._day:
+            self._other_day += 1
+            return False
+        return True
+
+    def _sync_day(self) -> None:
+        """감시기의 날을 clock의 날로 맞춘다. 날은 clock으로만 정한다."""
+        day = require_aware(self._clock(), "clock()").astimezone(_KST).date()
+        if day != self._day:
+            self._enter_day(day)
+
+    def _enter_day(self, day: date) -> None:
+        """지금 날의 상태를 남기고 day의 상태로 바꾼다. 다녀간 날이면 그 상태를 잇는다."""
+        if self._day is not None:
+            saved: dict[str, object] = {name: getattr(self, name) for name in _DAY_FIELDS}
+            saved["stocks"] = {
+                symbol: (stock.highs, stock.reference, stock.last_trade)
+                for symbol, stock in self._stocks.items()
+            }
+            self._days[self._day] = saved
+        restored = self._days.pop(day, None)
+        if restored is None:
+            self._resend_unsent(day)
         self._day = day
+        self._days = {
+            d: v for d, v in self._days.items() if abs((d - day).days) <= _RESEND_LOOKBACK
+        }
         self._alerted = self._log.read(_MARKET, day)
+        if restored is not None:
+            stocks = restored.pop("stocks")
+            assert isinstance(stocks, dict)
+            for name, value in restored.items():
+                setattr(self, name, value)
+            for symbol, stock in self._stocks.items():
+                stock.highs, stock.reference, stock.last_trade = stocks.get(
+                    symbol, (deque(), None, None)
+                )
+            return
         self._last_event = None
+        self._feed_back = None
         self._watch_start = None
         self._session_last = {}
+        self._session_back = {}
+        self._trade_sessions = {}
         self._rejected = {}
+        self._rejected_alerted = {}
+        for record in self._log.events(_MARKET, day):
+            content = record.content
+            if content.get("kind") == WatchKind.SUBSCRIPTION_REJECTED.value:
+                names = self._rejected_alerted.setdefault(str(content.get("key")), set())
+                names.update(_symbols(content.get("symbols")))
         for stock in self._stocks.values():
-            stock.highs.clear()
+            stock.highs = deque()
             stock.reference = None
             stock.last_trade = None
-        self._drop_stale_values()
 
     def _stepped(
         self,

@@ -85,6 +85,10 @@ class IntradayAlertLog:
             self._write(market, day, _Day(alerts=current.alerts, events=events))
         return changed
 
+    def events(self, market: Market, day: date) -> tuple[AlertRecord, ...]:
+        """그날 적은 사건 모두(보냄 포함)를 적은 차례로."""
+        return tuple(self._read(market, day).events)
+
     def unsent(self, market: Market, day: date) -> tuple[AlertRecord, ...]:
         """아직 보냄이 되지 않은 사건을 적은 차례로."""
         return tuple(item for item in self._read(market, day).events if not item.sent)

@@ -27,6 +27,12 @@ def test_record_acknowledge_and_unsent(tmp_path: Path) -> None:
     assert log.acknowledge(KR, DAY, ["a", "c", "unknown"]) == 2
     assert log.acknowledge(KR, DAY, ["a"]) == 0
     assert log.unsent(KR, DAY) == (AlertRecord(event_id="b", content={"kind": "y"}),)
+    # 보낸 것까지 모두 적은 차례로.
+    assert [(item.event_id, item.sent) for item in log.events(KR, DAY)] == [
+        ("a", True),
+        ("b", False),
+        ("c", True),
+    ]
     assert log.read(KR, date(2026, 12, 23)) == {}
     assert (tmp_path / "marketdata/intraday_alert/KR/2026/2026-12-24.json").exists()
 

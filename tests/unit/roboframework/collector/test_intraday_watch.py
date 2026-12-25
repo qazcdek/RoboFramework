@@ -4,6 +4,7 @@
 """
 
 import random
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -45,8 +46,25 @@ def kinds(events: tuple[WatchEvent, ...]) -> list[tuple[WatchKind, str]]:
     return [(event.kind, event.key) for event in events]
 
 
-def watcher(root: Path, **rules: object) -> IntradayWatcher:
+class Moving:
+    """옮길 수 있는 시계. 감시기의 날은 이 시계로만 정해진다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def watcher(
+    root: Path, clock: Callable[[], datetime] | None = None, **rules: object
+) -> IntradayWatcher:
     """보유 종목 000001(전날 종가 10,000)과 KOSPI(전날 2,500)를 지켜보는 감시기.
+
+    clock을 주지 않으면 DAY 08:00에 멈춘 시계다.
 
     @doc: knowledge/semantic/design/Data.md#10-테스트
     """
@@ -55,7 +73,7 @@ def watcher(root: Path, **rules: object) -> IntradayWatcher:
     made = IntradayWatcher(
         data_dir=root,
         rules=WatchRules(**rules),  # type: ignore[arg-type]
-        clock=lambda: at(8, 0),
+        clock=clock if clock is not None else lambda: at(8, 0),
     )
     made.set_holdings(["000001"], previous_closes={"000001": D(10_000)})
     made.set_index_closes({"KOSPI": D(2_500)})
@@ -169,12 +187,13 @@ def test_halted_symbol(tmp_path: Path) -> None:
 
 def test_restart_does_not_repeat_alerts(tmp_path: Path) -> None:
     """@doc: knowledge/semantic/design/Data.md#154-중복-막기"""
-    first = watcher(tmp_path, stock_fast_steps=())
+    clock = Moving(at(8, 0))
+    first = watcher(tmp_path, clock, stock_fast_steps=())
     first.observe_trade("000001", at(9, 1), D(9_200))
     sent = first.check(at(9, 1))
     assert len(sent) == 1
     first.acknowledge(sent)
-    again = watcher(tmp_path, stock_fast_steps=())
+    again = watcher(tmp_path, clock, stock_fast_steps=())
     again.observe_trade("000001", at(9, 30), D(9_250))
     assert again.check(at(9, 30)) == ()
     again.observe_trade("000001", at(9, 31), D(8_400))
@@ -183,6 +202,7 @@ def test_restart_does_not_repeat_alerts(tmp_path: Path) -> None:
     # 다음 날은 그날의 전날 종가를 받아 새로 알린다.
     nxt = DAY + timedelta(days=1)
     again.set_holdings(["000001"], previous_closes={"000001": D(9_000)}, day=nxt)
+    clock.now = at(9, 1, day=nxt)
     again.observe_trade("000001", at(9, 1, day=nxt), D(8_300))
     assert kinds(again.check(at(9, 1, day=nxt))) == [(WatchKind.STOCK_DAY_DROP, "000001")]
 
@@ -357,7 +377,7 @@ def test_single_session_is_left_to_feed_stale(tmp_path: Path) -> None:
         w.set_sessions(["LIVE"])  # type: ignore[list-item]
 
 
-def test_rejected_registrations_are_grouped_once_a_day(tmp_path: Path) -> None:
+def test_rejected_registrations_are_grouped_and_late_names_alerted_alone(tmp_path: Path) -> None:
     """@doc: knowledge/semantic/design/Data.md#152-규칙과-처음-값"""
     rules = {"feed_stale_after": timedelta(hours=9), "symbol_stale_after": timedelta(hours=9)}
     w = watcher(tmp_path, **rules)
@@ -374,15 +394,203 @@ def test_rejected_registrations_are_grouped_once_a_day(tmp_path: Path) -> None:
         (WatchKind.SUBSCRIPTION_REJECTED, "holdings", ("000001",), at(8, 30, 3)),
     ]
     assert "KOSPI, KOSPI200" in events[0].text and "보유 종목" in events[1].text
-    # 같은 날 나중의 거부는 그 묶음이 이미 났으면 다시 내지 않는다.
+    # 이미 알린 이름의 거부는 다시 알리지 않는다.
     w.observe_rejection(live, RealtimeChannel.INDEX, "KOSPI", at(10, 0))
     assert w.check(at(10, 0)) == ()
     # 확인하지 않고 다시 켜면 같은 사건(종목들 포함)을 다시 낸다.
     restarted = watcher(tmp_path, **rules)
     again = restarted.check(at(10, 1))
     assert [(e.event_id, e.symbols) for e in again] == [(e.event_id, e.symbols) for e in events]
+    restarted.acknowledge(again)
+    # 다시 켠 뒤 같은 이름이 또 거부되어도 알리지 않고, 뒤늦게 새로 거부된 이름만 담아 알린다.
+    restarted.set_holdings(["000001", "000002"])
+    restarted.observe_rejection(live, RealtimeChannel.INDEX, "KOSPI", at(10, 2))
+    restarted.observe_rejection(live, RealtimeChannel.TRADE, "000001", at(10, 2))
+    assert restarted.check(at(10, 2)) == ()
+    restarted.observe_rejection(live, RealtimeChannel.TRADE, "000002", at(10, 3))
+    (late,) = restarted.check(at(10, 3))
+    assert (late.key, late.symbols, late.since) == ("holdings", ("000002",), at(10, 3))
+    assert late.event_id.endswith("|subscription_rejected|holdings|2")
     with pytest.raises(TypeError):
         w.observe_rejection(live, "H0UPCNT0", "KOSPI", at(9))  # type: ignore[arg-type]
+
+
+def index_tick(moment: datetime, index: KisIndexSeries = KisIndexSeries.KOSPI) -> IndexTick:
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
+    return IndexTick(
+        index=index,
+        at=moment,
+        value=D(2_500),
+        change=D(0),
+        cumulative_volume=D(1),
+        cumulative_amount=D(1),
+    )
+
+
+def trade_at(symbol: str, moment: datetime, price: str = "10000") -> Trade:
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
+    return Trade(
+        symbol=symbol,
+        at=moment,
+        price=D(price),
+        change=None,
+        volume=D(1),
+        cumulative_volume=D(1),
+        best_ask=D(price),
+        best_bid=D(price),
+        side="1",
+    )
+
+
+def drive(
+    w: IntradayWatcher, start: datetime, end: datetime, feed: list[tuple[KisEnvironment, object]]
+) -> list[WatchEvent]:
+    """start부터 end까지 30초마다 feed의 사건을 그 시각으로 넣고 check한 사건을 모은다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    sent: list[WatchEvent] = []
+    moment = start
+    while moment < end:
+        for environment, make in feed:
+            w.listen(environment, make(moment))  # type: ignore[operator]
+        events = w.check(moment)
+        w.acknowledge(events)
+        sent.extend(events)
+        moment += timedelta(seconds=30)
+    return sent
+
+
+def test_earlier_day_events_do_not_reset_the_day(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#151-들어오는-것"""
+    w = watcher(tmp_path, symbol_stale_after=timedelta(hours=9))
+    live = KisEnvironment.LIVE
+    w.set_sessions([live])
+    yesterday = DAY - timedelta(days=1)
+    w.observe_rejection(live, RealtimeChannel.INDEX, "KOSPI", at(8, 30))
+    w.listen(live, index_tick(at(8, 31)))
+    # 앞선 날짜의 체결, 지수, 거래정지, 거부, check가 섞여도 그날의 상태는 그대로다.
+    w.listen(live, trade_at("000001", at(15, 0, day=yesterday), "5000"))
+    w.listen(live, index_tick(at(15, 0, day=yesterday)))
+    w.observe_halt("000001", at(15, 0, day=yesterday), True)
+    w.observe_rejection(live, RealtimeChannel.INDEX, "KOSPI200", at(15, 0, day=yesterday))
+    assert w.check(at(15, 1, day=yesterday)) == ()
+    events = w.check(at(9, 0))
+    assert [(e.kind, e.key, e.symbols) for e in events] == [
+        (WatchKind.SUBSCRIPTION_REJECTED, "index", ("KOSPI",)),
+    ]
+    w.acknowledge(events)
+    # 급락 알림은 그대로 나고, 앞선 날짜가 섞인 뒤에도 같은 단계를 다시 내지 않는다.
+    w.listen(live, trade_at("000001", at(9, 1), "9200"))
+    assert kinds(w.check(at(9, 1))) == [(WatchKind.STOCK_DAY_DROP, "000001")]
+    w.listen(live, trade_at("000001", at(9, 2, day=yesterday), "9000"))
+    w.listen(live, trade_at("000001", at(9, 3), "9200"))
+    assert w.check(at(9, 3)) == ()
+
+
+def test_symbol_stale_is_not_repeated_for_a_rejected_holding(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#155-자료가-끊겼을-때"""
+    w = watcher(tmp_path)
+    live = KisEnvironment.LIVE
+    w.set_sessions([live], symbols={"000001": live})
+    w.observe_rejection(live, RealtimeChannel.TRADE, "000001", at(8, 30))
+    sent = drive(w, at(9, 0), at(9, 20), [(live, index_tick)])
+    assert kinds(tuple(sent)) == [(WatchKind.SUBSCRIPTION_REJECTED, "holdings")]
+    # 거부 뒤 체결이 다시 오면 그 체결부터 재어 조용함을 알린다.
+    w.listen(live, trade_at("000001", at(9, 20)))
+    later = drive(w, at(9, 20), at(9, 31), [(live, index_tick)])
+    assert [(e.kind, e.key, e.since) for e in later] == [
+        (WatchKind.SYMBOL_STALE, "000001", at(9, 20)),
+    ]
+    assert later[0].at == at(9, 30)
+
+
+def test_symbol_stale_is_left_to_session_and_feed_alerts(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#155-자료가-끊겼을-때"""
+    w = watcher(tmp_path)
+    live, paper = KisEnvironment.LIVE, KisEnvironment.PAPER
+    w.set_holdings(["000001", "000002"], previous_closes={"000001": D(10_000)})
+    w.set_sessions([live, paper], symbols={"000001": live, "000002": paper})
+
+    def live_trade(moment: datetime) -> Trade:
+        return trade_at("000001", moment)
+
+    def paper_book(moment: datetime) -> OrderBook:
+        return OrderBook(
+            symbol="000009",
+            at=moment,
+            asks=tuple(OrderBookLevel(price=D(10), quantity=D(1)) for _ in range(10)),
+            bids=tuple(OrderBookLevel(price=D(9), quantity=D(1)) for _ in range(10)),
+            total_ask_quantity=D(10),
+            total_bid_quantity=D(10),
+            hour_class="0",
+        )
+
+    # 모의가 조용한 동안 그 세션의 보유 000002는 SESSION_STALE 하나로만 알린다.
+    sent = drive(w, at(9, 0), at(9, 40), [(live, live_trade), (live, index_tick)])
+    assert kinds(tuple(sent)) == [(WatchKind.SESSION_STALE, "PAPER")]
+    # 모의가 다시 오고 그 뒤에도 000002의 체결만 없으면 다시 온 때부터 10분 뒤 알린다.
+    feed = [(live, live_trade), (live, index_tick), (paper, paper_book)]
+    back = drive(w, at(9, 40), at(9, 51), feed)
+    assert [(e.kind, e.key, e.at) for e in back] == [
+        (WatchKind.SESSION_RESUMED, "PAPER", at(9, 40)),
+        (WatchKind.SYMBOL_STALE, "000002", at(9, 50)),
+    ]
+    # 모두 조용하면 FEED_STALE 하나뿐이고 보유마다 내지 않는다.
+    quiet = drive(w, at(9, 51), at(10, 30), [])
+    assert kinds(tuple(quiet)) == [(WatchKind.FEED_STALE, "feed")]
+
+
+def test_day_comes_only_from_the_clock(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#151-들어오는-것"""
+    clock = Moving(at(9, 0))
+    w = watcher(tmp_path, clock, stock_fast_steps=(), feed_stale_after=timedelta(hours=9))
+    live = KisEnvironment.LIVE
+    w.set_sessions([live])
+    w.observe_rejection(live, RealtimeChannel.INDEX, "KOSPI", at(8, 59))
+    # 09:10에 다음 날 날짜의 체결 하나가 섞여도 날은 넘어가지 않는다.
+    clock.now = at(9, 10)
+    w.listen(live, trade_at("000001", at(9, 10, day=DAY + timedelta(days=1)), "5000"))
+    assert w.other_day == 1
+    w.listen(live, trade_at("000001", at(9, 11), "9200"))  # 8% 떨어짐
+    first = w.check(at(9, 11))
+    assert kinds(first) == [
+        (WatchKind.STOCK_DAY_DROP, "000001"),
+        (WatchKind.SUBSCRIPTION_REJECTED, "index"),
+    ]
+    w.acknowledge(first)
+    # 시계가 다음 날로 갔다가 돌아오면 그날의 감시가 이어진다(모아 둔 것과 알린 것).
+    clock.now = at(9, 12, day=DAY + timedelta(days=1))
+    assert w.check(clock.now) == ()
+    clock.now = at(9, 13)
+    w.observe_rejection(live, RealtimeChannel.INDEX, "KOSPI", at(9, 13))
+    w.listen(live, trade_at("000001", at(9, 13), "9200"))
+    assert w.check(at(9, 13)) == ()  # 같은 단계와 같은 거부 이름은 다시 내지 않는다.
+    w.listen(live, trade_at("000001", at(9, 14), "8400"))
+    assert [e.level for e in w.check(at(9, 14))] == [D("-0.15")]
+
+
+def test_symbol_stale_when_its_session_is_sparse_but_alive(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#155-자료가-끊겼을-때"""
+    w = watcher(tmp_path)
+    live, paper = KisEnvironment.LIVE, KisEnvironment.PAPER
+    w.set_holdings(["000002"])
+    w.set_sessions([live, paper], symbols={"000002": paper})
+    # 모의의 사건이 2~9분마다만 오고 보유 000002의 체결은 없다.
+    paper_at = {at(9, m) for m in (2, 9, 13, 20, 24, 33, 35, 44)}
+    sent: list[WatchEvent] = []
+    moment = at(9, 0)
+    while moment < at(9, 50):
+        w.listen(live, index_tick(moment))
+        if moment in paper_at:
+            w.listen(paper, trade_at("000009", moment))
+        events = w.check(moment)
+        w.acknowledge(events)
+        sent.extend(events)
+        moment += timedelta(seconds=30)
+    assert [(e.kind, e.key, e.at) for e in sent] == [
+        (WatchKind.SYMBOL_STALE, "000002", at(9, 15)),
+    ]
 
 
 def test_symbol_stale(tmp_path: Path) -> None:
@@ -441,13 +649,15 @@ def test_listen_takes_realtime_events(tmp_path: Path) -> None:
 
 def test_previous_day_values_are_dropped_when_the_day_changes(tmp_path: Path) -> None:
     """@doc: knowledge/semantic/design/Data.md#151-들어오는-것"""
-    w = watcher(tmp_path, stock_fast_steps=(), feed_stale_after=timedelta(hours=9))
+    clock = Moving(at(8, 0))
+    w = watcher(tmp_path, clock, stock_fast_steps=(), feed_stale_after=timedelta(hours=9))
     closes, limits = {"000001": D(10_000)}, {"000001": D(7_000)}
     w.set_holdings(["000001"], previous_closes=closes, limit_downs=limits)
     w.observe_trade("000001", at(9, 1), D(9_500))
     w.observe_index("KOSPI", at(9, 1), D(2_500))
     assert w.check(at(9, 1)) == ()
     nxt = DAY + timedelta(days=1)
+    clock.now = at(9, 1, day=nxt)
     # 다음 날 그날 값을 받기 전에는 어제의 전날 종가·하한가·지수 종가로 판정하지 않는다.
     w.observe_trade("000001", at(9, 1, day=nxt), D(6_900))
     w.observe_index("KOSPI", at(9, 1, day=nxt), D(2_000))
@@ -461,6 +671,7 @@ def test_previous_day_values_are_dropped_when_the_day_changes(tmp_path: Path) ->
     w.set_index_closes({"KOSPI": D(2_000)}, day=later)
     w.observe_trade("000001", at(9, 2, day=nxt), D(6_000))
     assert w.check(at(9, 2, day=nxt)) == ()
+    clock.now = at(9, 1, day=later)
     w.observe_trade("000001", at(9, 1, day=later), D(6_500))
     w.observe_index("KOSPI", at(9, 1, day=later), D(1_950))
     assert kinds(w.check(at(9, 1, day=later))) == [

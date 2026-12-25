@@ -767,7 +767,14 @@ class RealtimeQuoteCollector:
         )
         if self._watcher is not None:
             # 한 세션만 오래 조용하면 감시기가 SESSION_STALE로 알린다.
-            self._watcher.set_sessions(KisEnvironment(item.session) for item in selections)
+            self._watcher.set_sessions(
+                (KisEnvironment(item.session) for item in selections),
+                symbols={
+                    item.key: KisEnvironment(item.session)
+                    for item in selections
+                    if item.channel == "trade"
+                },
+            )
             traded = {item.key for item in selections if item.channel == "trade"}
             unwatched = [symbol for symbol in holdings if symbol not in traded]
             if unwatched:
