@@ -102,6 +102,8 @@ AUTO_OFF_UNWRITTEN = "auto_off_unwritten"
 AUTO_REQUEST_UNREADABLE = "auto_request_unreadable"
 AUTO_REQUEST_UNREADABLE_TEXT = "자동 투자 요청을 읽지 못해"
 AUTO_OFF_TEXT = "자동 투자가 꺼져 있어 주문하지 않았다. 켜려면 /auto on 또는 앱에서 켠다."
+# 목록 날의 꺼짐 알림에 더하는 줄(13.5.2). 그날을 끝냈으므로 다시 켜도 진짜 회차를 부르지 않는다.
+AUTO_OFF_LIST_DAY_TEXT = "오늘은 다시 켜도 주문하지 않아요."
 # 이보다 오래된 텔레그램 켜기는 적용하지 않는다(서비스나 봇이 꺼져 있던 동안의 것). 끄기는 늦어도 적용한다.
 AUTO_REQUEST_LIMIT = timedelta(minutes=10)
 # 이보다 더 미래 시각의 켜기는 거른다(시계가 조금 어긋나는 것만 받아 준다).
@@ -499,10 +501,12 @@ class TradingLoop:
                 if state.is_over:
                     return
             elif not _order_started(state):
-                # 아침 목록(13.5.2). 이 tick에서는 주문하지 않고, 다음 tick이 끄기와 늦음을 다시 본 뒤 주문한다.
+                # 아침 목록(13.5.2). 시험 회차를 부른 tick에서는 주문하지 않고, 다음 tick이 끄기와 늦음을 다시 본 뒤
+                # 주문한다. 부르지 않은 tick(늦음 등)은 시간이 흐르지 않았으므로 같은 tick에서 주문 단계로 간다.
                 # 시작만 적힌 주문이 있으면(다시 켬) 목록 없이 그 주문을 다시 부른다.
-                self._send_list(state)
-                return
+                state, waited = self._send_list(state)
+                if waited or state.is_over:
+                    return
         if self._now() >= self._order_at:
             self._order(state)
 
@@ -629,19 +633,27 @@ class TradingLoop:
         self._days.write(state)
         return state
 
-    def _send_list(self, state: TradingDayState) -> TradingDayState:
-        """아침 목록을 만들어 버튼 없이 보낸다(13.5.2). 만들지 못해도 그날을 멈추지 않고 주문 단계로 간다."""
-        day = state.day
+    def _send_list(self, state: TradingDayState) -> tuple[TradingDayState, bool]:
+        """아침 목록을 만들어 버튼 없이 보낸다(13.5.2). 만들지 못해도 그날을 멈추지 않고 주문 단계로 간다.
+
+        시험 회차를 불렀는지도 돌려준다. 부른 tick에서는 주문하지 않는다.
+        """
         expires_at = self._expires_at
         if self._now() >= expires_at:
             state = replace(state, confirmation={"status": "skipped", "detail": LIST_TOO_LATE})
             self._days.write(state)
-            return state
+            return state, False
         path = str((state.targets or {}).get("copy", ""))
         tag = account_tag(self._settings.trading_dir)
         problem = "계좌 종류를 알 수 없음" if tag == UNKNOWN_TAG else self._copy_problem(state)
         if problem is not None:
-            return self._list_failed(state, problem)
+            return self._list_failed(state, problem), False
+        return self._make_list(state, path, tag), True
+
+    def _make_list(self, state: TradingDayState, path: str, tag: str) -> TradingDayState:
+        """시험 회차를 불러 목록을 만들고 보낼 함에 둔다."""
+        day = state.day
+        expires_at = self._expires_at
         preview_file = self._preview_file(day, state.list_id)
         # 멈춘 시험 회차가 매매 고리를 개장 뒤까지 붙잡지 않게 짧게 끊는다(13.5.2).
         timeout = min(LIST_DRY_RUN_TIMEOUT, (expires_at - self._now()).total_seconds())
@@ -651,7 +663,7 @@ class TradingLoop:
         if result.code is None:
             return self._list_failed(state, LIST_DRY_RUN_STALLED)
         if result.code == AUTO_OFF_EXIT:
-            return self._end_auto_off(state)
+            return self._end_auto_off(state, list_day=True)
         if result.code not in _DRY_RUN_OK:
             return self._list_failed(state, f"주문 미리 보기가 실패함: {_command_failure(result)}")
         try:
@@ -714,14 +726,14 @@ class TradingLoop:
             True,
         )
 
-    def _end_auto_off(self, state: TradingDayState) -> TradingDayState:
+    def _end_auto_off(self, state: TradingDayState, *, list_day: bool = False) -> TradingDayState:
         """시험 회차가 자동 투자 꺼짐이다(13.10). 묻거나 알리지 않고 그날을 끝낸다. 다시 켜도 진짜 회차를 부르지 않는다."""
         state = replace(
             state,
             confirmation={"status": AUTO_OFF},
             order={"status": "skipped", "detail": AUTO_OFF, "at": self._now().isoformat()},
         )
-        state = self._tell_auto_off(state)
+        state = self._tell_auto_off(state, list_day=list_day)
         self._days.write(state)
         return state
 
@@ -776,10 +788,11 @@ class TradingLoop:
                 text = self._result_text(day, result, started)
                 note = self._list_note(state)
                 head = f"[매매] {day} {note}\n" if note else f"[매매] {day} "
-                self._post(f"{head}자동 투자가 꺼져 남은 주문을 내지 않았다.\n{text}")
+                today = "" if state.needs_approval else f"\n{AUTO_OFF_LIST_DAY_TEXT}"
+                self._post(f"{head}자동 투자가 꺼져 남은 주문을 내지 않았다.{today}\n{text}")
                 state = replace(state, notices=(*state.notices, AUTO_OFF_TOLD))
             else:
-                state = self._tell_auto_off(state)
+                state = self._tell_auto_off(state, list_day=not state.needs_approval)
             self._days.write(state)
         else:
             text = self._result_text(day, result, started)
@@ -792,7 +805,7 @@ class TradingLoop:
             self._days.write(replace(state, order=order))
         _LOG.info("order round of %s ended with exit code %s", day, result.code)
 
-    def _tell_auto_off(self, state: TradingDayState) -> TradingDayState:
+    def _tell_auto_off(self, state: TradingDayState, *, list_day: bool = False) -> TradingDayState:
         """자동 투자 꺼짐을 끈 첫날과 그 뒤 7일마다 한 번 알린다. 알렸으면 notices에 남긴 상태를 돌려준다."""
         if AUTO_OFF_TOLD in state.notices:
             return state
@@ -800,7 +813,8 @@ class TradingLoop:
         if last is not None and state.day - last < AUTO_OFF_REPEAT:
             _LOG.info("auto trading is off on %s; told on %s, not again", state.day, last)
             return state
-        self._post(f"[매매] {state.day} {AUTO_OFF_TEXT}")
+        tail = f"\n{AUTO_OFF_LIST_DAY_TEXT}" if list_day else ""
+        self._post(f"[매매] {state.day} {AUTO_OFF_TEXT}{tail}")
         return replace(state, notices=(*state.notices, AUTO_OFF_TOLD))
 
     def _auto_request(self) -> str | None:

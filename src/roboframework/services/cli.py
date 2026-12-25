@@ -290,7 +290,10 @@ def _run_telegram(
 
     try:
         folder = TelegramFolder(TelegramServiceSettings.from_env(environ).telegram_dir)
-        bot = TelegramBot.from_env(state_path=folder.state_file, environ=environ, lookup=_lookup(environ))
+        # 받기의 429에서도 잠들지 않는다(14.2). 보내기는 모두 기다리지 않는 보내기(quick)다.
+        bot = TelegramBot.from_env(
+            state_path=folder.state_file, environ=environ, lookup=_lookup(environ), max_rate_limit_retries=0
+        )
         with TelegramLock(folder):
             loop = BotLoop(
                 bot,

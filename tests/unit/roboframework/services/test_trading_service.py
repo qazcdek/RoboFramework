@@ -774,10 +774,9 @@ NETWORK_DOWN = CommandResult(1, "", "stopped: NETWORK: cannot reach supabase\n")
 
 
 def _ordered_day(world: World, day: date = DAY) -> None:
-    """승인이 필요 없는 날의 목표와 주문까지 돌린다. 개장 뒤의 첫 tick은 목록 단계(늦음)이고 주문은 다음 tick이다."""
+    """승인이 필요 없는 날의 목표와 주문까지 돌린다(개장 뒤의 tick은 늦음만 적고 같은 tick에서 주문한다)."""
     world.at(kst(day, 7, 30))
     world.at(kst(day, 9, 1))
-    world.at(kst(day, 9, 1) + NEXT_TICK)
 
 
 def _after_close_calls(world: World) -> list[tuple[str, ...]]:
@@ -1385,7 +1384,7 @@ def test_auto_off_order_round_is_not_a_failure(tmp_path: Path) -> None:
         world.at(moment)
 
     assert world.commands.names() == ["targets", "run"]
-    assert world.texts() == [f"[모의매매] 2027-01-04 {AUTO_OFF_NOTICE}"]
+    assert world.texts() == [f"[모의매매] 2027-01-04 {AUTO_OFF_NOTICE}\n오늘은 다시 켜도 주문하지 않아요."]
     order = world.days.read(DAY).order
     assert (order["status"], order["exit_code"], order["detail"]) == ("done", 4, "auto_off")
 
@@ -1459,7 +1458,7 @@ def test_auto_off_is_told_again_after_it_was_on(tmp_path: Path) -> None:
     before = len(world.texts())
     _run_day(world, again)
 
-    assert world.texts()[before:] == [f"[모의매매] {again} {AUTO_OFF_NOTICE}"]
+    assert world.texts()[before:] == [f"[모의매매] {again} {AUTO_OFF_NOTICE}\n오늘은 다시 켜도 주문하지 않아요."]
     assert world.days.last_auto_off_notice(again) is None
     assert world.days.last_auto_off_notice(on_day) == first
 
@@ -1891,8 +1890,8 @@ def test_list_too_late_is_not_sent(tmp_path: Path) -> None:
     world.trading_at(kst(DAY, 9, 1))
     assert world.lists() == []
     assert world.days.read(DAY).confirmation == {"status": "skipped", "detail": "too late"}
-    assert world.commands.names() == ["targets"]  # 목록 단계를 마친 tick에서는 주문하지 않는다
-    world.trading_at(kst(DAY, 9, 1) + NEXT_TICK)
+    # 시험 회차를 부르지 않고 늦음만 적은 tick이므로 같은 tick에서 주문한다.
+    assert world.commands.names() == ["targets", "run"]
     assert world.texts()[-1].splitlines()[:2] == [
         "[모의매매] 2027-01-04 아침 목록을 보내지 못한 채 주문했어요.",
         "까닭: 개장이 지나 만들지 않음",
@@ -2078,3 +2077,82 @@ def test_unknown_approval_needed_is_an_approval_day(tmp_path: Path, value: str) 
     world.at(kst(DAY, 9, 1))
     assert "run" not in world.commands.names()
     assert world.texts()[-1] == "[매매] 2027-01-04 승인이 없어(만료) 오늘은 주문하지 않았다.".replace("[매매]", "[모의매매]")
+
+
+def test_start_29_minutes_30_seconds_after_opening_still_orders(tmp_path: Path) -> None:
+    """개장 29분 30초 뒤에 켜져도 늦음만 적은 그 tick에서 주문하므로, 다음 tick(개장 30분 뒤)의 늦음에 걸려 빠지지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.targets_at(kst(DAY, 7, 30))
+    world.trading_at(kst(DAY, 9, 29) + NEXT_TICK)
+    assert world.commands.names() == ["targets", "run"]
+    assert world.days.read(DAY).order["status"] == "done"
+    world.trading_at(kst(DAY, 9, 30))
+    assert world.commands.names() == ["targets", "run"]
+    assert not any("늦게 켜져" in text for text in world.texts())
+
+
+def test_auto_off_notice_on_a_list_day_says_turning_on_does_not_order_today(tmp_path: Path) -> None:
+    """목록 날의 꺼짐 알림에는 "오늘은 다시 켜도 주문하지 않아요."를 더하고, 승인하는 날의 알림은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.commands.dry_run = CommandResult(4, "", "stopped: AUTO_OFF\n")
+    for moment in (kst(DAY, 7, 30), kst(DAY, 8)):
+        world.at(moment)
+    assert world.texts()[-1] == (
+        "[모의매매] 2027-01-04 자동 투자가 꺼져 있어 주문하지 않았다. 켜려면 /auto on 또는 앱에서 켠다.\n"
+        "오늘은 다시 켜도 주문하지 않아요."
+    )
+    (tmp_path / "approval").mkdir()
+    asking = World(tmp_path / "approval")
+    asking.commands.dry_run = CommandResult(4, "", "stopped: AUTO_OFF\n")
+    for moment in (kst(DAY, 7, 30), kst(DAY, 8)):
+        asking.at(moment)
+    assert asking.texts()[-1] == (
+        "[모의매매] 2027-01-04 자동 투자가 꺼져 있어 주문하지 않았다. 켜려면 /auto on 또는 앱에서 켠다."
+    )
+
+
+@pytest.mark.parametrize("orders", [False, True])
+def test_order_round_auto_off_on_a_list_day_says_turning_on_does_not_order_today(tmp_path: Path, orders: bool) -> None:
+    """목록 날 주문 회차가 `4`로 끝난 꺼짐 알림(낸 주문 없음)과 일부만 주문하고 꺼진 알림에도 "오늘은 다시 켜도 주문하지 않아요."가 붙는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.commands.order_code = 4
+    if not orders:
+        world.commands.orders = []
+    for moment in (kst(DAY, 7, 30), kst(DAY, 8), kst(DAY, 9, 1)):
+        world.at(moment)
+    lines = world.texts()[-1].splitlines()
+    if orders:
+        assert lines[0] == "[모의매매] 2027-01-04 아침 목록을 보내지 못한 채 주문했어요."
+        assert lines[1] == "자동 투자가 꺼져 남은 주문을 내지 않았다."
+        assert lines[2] == "오늘은 다시 켜도 주문하지 않아요."
+        assert "주문 결과: auto_off" in lines[3]
+    else:
+        assert lines == [
+            "[모의매매] 2027-01-04 자동 투자가 꺼져 있어 주문하지 않았다. 켜려면 /auto on 또는 앱에서 켠다.",
+            "오늘은 다시 켜도 주문하지 않아요.",
+        ]
+    assert world.days.read(DAY).auto_off
+
+
+def test_order_round_auto_off_on_an_approval_day_is_unchanged(tmp_path: Path) -> None:
+    """승인하는 날 주문 회차가 `4`로 끝난 알림에는 그 줄을 붙이지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path)
+    world.commands.order_code = 4
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    world.answer("approved")
+    world.at(kst(DAY, 9, 1))
+    assert "오늘은 다시 켜도" not in world.texts()[-1]
+    assert world.texts()[-1].startswith("[모의매매] 2027-01-04 자동 투자가 꺼져 남은 주문을 내지 않았다.\n")

@@ -9,15 +9,18 @@ import fcntl
 import logging
 import os
 import threading
+import time
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import TracebackType
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from roboframework.market import Market, require_aware
 from roboframework.services.commands import CommandResult, RunModule
+from roboframework.services.order_preview import LIST_LAST_LINES
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.services.telegram_folder import (
     TELEGRAM_DIR_ENV,
@@ -26,6 +29,9 @@ from roboframework.services.telegram_folder import (
     StoredAnswer,
     TelegramFolder,
 )
+
+if TYPE_CHECKING:
+    from roboframework.notify.telegram import ChatMessage, TelegramError
 
 _LOG = logging.getLogger(LOGGER_NAME)
 _KST = Market.KR.timezone
@@ -37,6 +43,13 @@ MAX_BACKOFF = 60.0
 _CONFLICT = 409
 _BAD_REQUEST = 400
 _REPLY_LIMIT = 3900
+_RATE_LIMITED = 429
+# 보내기 하나의 전체 시간 한도. 넘으면 보냈는지 모르는 실패다(14.2).
+SEND_TIMEOUT = 10.0
+# 명령이 아닌 글에 하는 안내 답의 시간 한도(14.5).
+CHAT_SEND_TIMEOUT = 5.0
+# 한 바퀴에서 보낼 함을 보내는 데 쓰는 시간. 넘으면 남은 것은 다음 바퀴에 보낸다(14.2).
+OUTBOX_BUDGET = 15.0
 HELP_TEXT = (
     "쓸 수 있는 명령:\n"
     "/status 주문 기록과 위험 관리 상태\n"
@@ -51,6 +64,13 @@ AUTO_OFF_HANDED = (
 )
 AUTO_ON_HELD = "[자동 투자] 끄기 요청이 아직 처리되지 않아 켜기를 넘기지 않았다. 30초 뒤에 다시 보낸다."
 _BY_TEXT = {"app": "앱", "telegram": "텔레그램", "command": "명령"}
+# 명령이 아닌 글에 하는 답(14.5). 아침 목록 요약의 끝 두 줄과 같다.
+CHAT_REPLY_TEXT = "\n".join(LIST_LAST_LINES)
+# 이 시간 안에 이만큼까지만 답한다(14.5).
+CHAT_REPLY_LIMIT = 3
+CHAT_REPLY_WINDOW = timedelta(minutes=10)
+# 답한 메시지를 기억하는 수(두 번 답하지 않게).
+_CHAT_REMEMBERED = 1000
 
 
 class TelegramInUseError(Exception):
@@ -66,11 +86,21 @@ class Bot(Protocol):
     @doc: knowledge/semantic/design/Deploy.md#14-텔레그램-봇-서비스
     """
 
-    def send_text(self, text: str) -> object: ...
+    def send_text(self, text: str, *, quick: bool = ..., timeout_seconds: float | None = ...) -> object: ...
 
-    def send_confirmation(self, request_id: str, text: str, *, expires_at: datetime) -> object: ...
+    def send_confirmation(
+        self,
+        request_id: str,
+        text: str,
+        *,
+        expires_at: datetime,
+        quick: bool = ...,
+        timeout_seconds: float | None = ...,
+    ) -> object: ...
 
-    def poll(self, timeout: int = ...) -> tuple[object, ...]: ...
+    def poll(
+        self, timeout: int = ..., *, quick: bool = ..., send_timeout_seconds: float | None = ...
+    ) -> tuple[object, ...]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +173,7 @@ class BotLoop:
         *,
         clock: Callable[[], datetime] | None = None,
         trading_dir: Path | None = None,
+        monotonic: Callable[[], float] | None = None,
     ) -> None:
         self._bot = bot
         # 계좌 폴더(읽기 전용). 있으면 /status에 회원 로그인 확인의 상태를 붙인다(13.9).
@@ -152,6 +183,13 @@ class BotLoop:
         self._stop = stop
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
         self._backoff = FIRST_BACKOFF
+        # 보내기(14.2): 이 시각(monotonic) 전에는 보낼 함을 보내지 않는다. 보내기가 실패한 뒤의 기다림이다.
+        self._monotonic = monotonic if monotonic is not None else time.monotonic
+        self._send_after: float | None = None
+        self._send_backoff = FIRST_BACKOFF
+        # 명령이 아닌 글(14.5): 답한 메시지와 최근 답한 시각.
+        self._chat_seen: deque[tuple[int, int]] = deque(maxlen=_CHAT_REMEMBERED)
+        self._chat_replies: deque[datetime] = deque()
 
     def run(self) -> None:
         """종료할 때까지 돈다."""
@@ -161,12 +199,16 @@ class BotLoop:
                 self._stop.wait(wait)
 
     def step(self) -> float:
-        """한 바퀴를 돈다. 다음 바퀴 전에 기다릴 초를 돌려준다."""
-        from roboframework.notify.telegram import TelegramError
+        """한 바퀴를 돈다. 다음 바퀴 전에 기다릴 초를 돌려준다.
 
+        보내기는 기다리지 않는다: 보낼 함이 막히면 다음에 보낼 시각만 적고 받기로 간다. 받은 한 묶음에서는
+        버튼 응답과 명령을 모두 다룬 뒤에 명령의 답을, 맨 뒤에 명령이 아닌 글의 안내 답을 보낸다(14.2, 14.5).
+        """
+        from roboframework.notify.telegram import ChatMessage, TelegramError
+
+        self.send_outbox()
         try:
-            self.send_outbox()
-            events = self._bot.poll(POLL_TIMEOUT)
+            events = self._bot.poll(POLL_TIMEOUT, quick=True, send_timeout_seconds=SEND_TIMEOUT)
         except TelegramError as error:
             if error.code == _CONFLICT:
                 _LOG.error("another process is polling this bot (409); trying again in a minute")
@@ -175,15 +217,31 @@ class BotLoop:
             _LOG.warning("telegram failed: %s (code %s); trying again in %.0fs", error.kind, error.code, wait)
             return wait
         self._backoff = FIRST_BACKOFF
-        for event in events:
-            self.handle(event)
+        chats = [event for event in events if isinstance(event, ChatMessage)]
+        replies = [self._act(event) for event in events if not isinstance(event, ChatMessage)]
+        for reply in replies:
+            if reply is not None:
+                self._reply(reply)
+        for chat in chats:
+            self.answer_chat(chat)
         return 0.0
 
     def send_outbox(self) -> None:
-        """보낼 함을 둔 순서로 보낸다. 연결이 실패하면 남은 것을 두고 TelegramError를 낸다."""
+        """보낼 함을 둔 순서로 보낸다. 기다리지 않는다(14.2).
+
+        보내기가 실패하면 그 파일과 뒤의 것을 남기고 다음에 보낼 시각을 적는다. 그 전에는 보내지 않는다.
+        텔레그램이 받지 않은 `429`는 `retry_after` 뒤에, 그 밖은 5초부터 두 배씩 길어야 60초 뒤에 다시 보낸다.
+        보냈는지 모르는 실패(시간 초과, 5xx)도 남겨 다시 보낸다(두 번 갈 수 있으나 놓치지 않음).
+        """
         from roboframework.notify.telegram import TelegramError
 
+        if self._sending_blocked():
+            return
+        started = self._monotonic()
         for item in self._folder.outbox():
+            if self._monotonic() - started >= OUTBOX_BUDGET:
+                _LOG.info("outbox time budget used; the rest is sent in the next round")
+                return
             try:
                 self._send(item)
             except (ValueError, TypeError, KeyError) as error:
@@ -195,11 +253,24 @@ class BotLoop:
                     _LOG.error("telegram refused %s (400); moved to failed", item.path.name)
                     self._folder.move_to_failed(item)
                     continue
-                raise
+                self._hold_sending(error, item.path.name)
+                return
             self._folder.remove(item)
+            self._send_backoff = FIRST_BACKOFF
 
     def handle(self, event: object) -> None:
-        """명령에 답하고 버튼 응답을 답 파일에 쓴다."""
+        """명령에 답하고 버튼 응답을 답 파일에 쓰고, 명령이 아닌 글에 안내로 답한다."""
+        from roboframework.notify.telegram import ChatMessage
+
+        if isinstance(event, ChatMessage):
+            self.answer_chat(event)
+            return
+        reply = self._act(event)
+        if reply is not None:
+            self._reply(reply)
+
+    def _act(self, event: object) -> str | None:
+        """버튼 응답을 답 파일에 쓰거나 명령을 실행한다. 보내지 않고 명령의 답 글을 돌려준다."""
         from roboframework.notify.telegram import Command, ConfirmationAnswer
 
         if isinstance(event, ConfirmationAnswer):
@@ -213,7 +284,47 @@ class BotLoop:
             )
             _LOG.info("answer %s for %s", event.decision, event.request_id)
         elif isinstance(event, Command):
-            self._reply(self.answer_command(str(event.name), event.args, sent_at=event.sent_at))
+            return self.answer_command(str(event.name), event.args, sent_at=event.sent_at)
+        return None
+
+    def answer_chat(self, message: "ChatMessage") -> None:
+        """명령이 아닌 글에 안내로 답한다. 1:1이고 전달·고친 글이 아닐 때만, 같은 글에 한 번, 10분에 3번까지.
+
+        글의 내용은 로그와 파일에 남기지 않는다. 보내지 못해도 예외를 내지 않는다.
+
+        @doc: knowledge/semantic/design/Deploy.md#145-명령이-아닌-글
+        """
+        update_id = message.update_id
+        if not message.private or message.forwarded:
+            _LOG.info("chat message %s is not a private message of the user; not answered", update_id)
+            return
+        if message.edited:
+            _LOG.info("chat message %s is an edit; not answered", update_id)
+            return
+        key = (update_id, message.message_id)
+        if any(seen_update == key[0] or seen_message == key[1] for seen_update, seen_message in self._chat_seen):
+            _LOG.info("chat message %s was answered already", update_id)
+            return
+        now = require_aware(self._clock(), "clock()")
+        while self._chat_replies and now - self._chat_replies[0] >= CHAT_REPLY_WINDOW:
+            self._chat_replies.popleft()
+        if len(self._chat_replies) >= CHAT_REPLY_LIMIT:
+            _LOG.info("chat message %s not answered: %s replies in 10 minutes", update_id, CHAT_REPLY_LIMIT)
+            return
+        # 보내기 전에 적어, 보내지 못해도 같은 글에 다시 답하지 않는다.
+        self._chat_seen.append(key)
+        if self._sending_blocked():
+            _LOG.info("chat message %s not answered: sending is on hold", update_id)
+            return
+        self._chat_replies.append(now)
+        try:
+            # 429에서 기다리지도 다시 보내지도 않고 한 번만 보낸다(14.5).
+            self._bot.send_text(CHAT_REPLY_TEXT, quick=True, timeout_seconds=CHAT_SEND_TIMEOUT)
+        except Exception as error:  # noqa: BLE001 - 답을 못 보내도 버튼과 명령은 그대로 돈다(14.5).
+            self._note_rate_limit(error)
+            _LOG.warning("cannot answer chat message %s: %s", update_id, type(error).__name__)
+            return
+        _LOG.info("answered chat message %s", update_id)
 
     def answer_command(self, name: str, args: tuple[str, ...], *, sent_at: datetime | None = None) -> str:
         """명령 하나의 답 글. sent_at은 메시지의 보낸 시각이다(없으면 지금)."""
@@ -302,7 +413,7 @@ class BotLoop:
         if content is None:
             raise ValueError("malformed outbox file")
         if content["kind"] == "text":
-            self._bot.send_text(content["text"])
+            self._bot.send_text(content["text"], quick=True, timeout_seconds=SEND_TIMEOUT)
             return
         if content["kind"] == "order_list":
             self._send_order_list(content)
@@ -312,7 +423,9 @@ class BotLoop:
         expires_at = require_aware(datetime.fromisoformat(content["expires_at"]), "expires_at")
         if expires_at <= require_aware(self._clock(), "clock()"):
             raise ValueError("the confirmation expired before it was sent")
-        self._bot.send_confirmation(content["request_id"], content["text"], expires_at=expires_at)
+        self._bot.send_confirmation(
+            content["request_id"], content["text"], expires_at=expires_at, quick=True, timeout_seconds=SEND_TIMEOUT
+        )
 
     def _send_order_list(self, content: Mapping[str, object]) -> None:
         """아침 목록을 버튼 없이 차례로 보내고, 다 보내면 보낸 표시를 쓴다(13.5.2). 만료가 지났으면 보내지 않는다."""
@@ -321,11 +434,15 @@ class BotLoop:
             raise ValueError("malformed order list")
         if not all(isinstance(text, str) and text.strip() for text in texts):
             raise ValueError("malformed order list")
+        if self._folder.list_sent(request_id):
+            # 이미 보냈다(표시를 쓴 뒤 지우기 전에 꺼졌거나 같은 목록을 다시 둠). 두 번 보내지 않는다(14.3).
+            _LOG.info("the morning order list %s was sent already; not sent again", request_id)
+            return
         expires_at = require_aware(datetime.fromisoformat(str(content["expires_at"])), "expires_at")
         if expires_at <= require_aware(self._clock(), "clock()"):
             raise ValueError("the order list expired before it was sent")
         for text in texts:
-            self._bot.send_text(text)
+            self._bot.send_text(text, quick=True, timeout_seconds=SEND_TIMEOUT)
         try:
             self._folder.write_list_sent(request_id, sent_at=require_aware(self._clock(), "clock()"))
         except OSError as error:
@@ -335,12 +452,55 @@ class BotLoop:
         _LOG.info("sent the morning order list %s", request_id)
 
     def _reply(self, text: str) -> None:
-        from roboframework.notify.telegram import TelegramError
+        """명령의 답을 기다리지 않고 보낸다. 텔레그램이 받지 않았으면(429) 보낼 함에 두어 뒤에 보낸다(14.2).
 
+        보냈는지 모르는 실패는 다시 보내지 않는다(명령은 이미 실행되었고 답만 잃는다).
+        """
+        from roboframework.notify.telegram import TelegramError, TelegramNotSent
+
+        text = text[:_REPLY_LIMIT]
+        if not self._sending_blocked():
+            try:
+                self._bot.send_text(text, quick=True, timeout_seconds=SEND_TIMEOUT)
+                return
+            except TelegramError as error:
+                _LOG.warning("cannot reply: %s (code %s)", error.kind, error.code)
+                self._note_rate_limit(error)
+                if not (isinstance(error, TelegramNotSent) and error.code == _RATE_LIMITED):
+                    return
         try:
-            self._bot.send_text(text[:_REPLY_LIMIT])
-        except TelegramError as error:
-            _LOG.warning("cannot reply: %s (code %s)", error.kind, error.code)
+            self._folder.post_text(text)
+        except OSError as error:
+            _LOG.error("cannot keep the reply for later: %s", type(error).__name__)
+            return
+        _LOG.info("the reply is kept in the outbox and sent later")
+
+    def _sending_blocked(self) -> bool:
+        return self._send_after is not None and self._monotonic() < self._send_after
+
+    def _hold_sending(self, error: "TelegramError", name: str) -> None:
+        """보내기가 실패했다. 다음에 보낼 시각만 적고 돌아간다(기다리지 않는다)."""
+        if not self._note_rate_limit(error):
+            wait, self._send_backoff = self._send_backoff, min(self._send_backoff * 2, MAX_BACKOFF)
+            self._send_after = self._monotonic() + wait
+        _LOG.warning(
+            "cannot send %s: %s %s (code %s); trying again in %.0fs",
+            name,
+            type(error).__name__,
+            error.kind,
+            error.code,
+            max(0.0, (self._send_after or 0.0) - self._monotonic()),
+        )
+
+    def _note_rate_limit(self, error: BaseException) -> bool:
+        """텔레그램이 받지 않은 429면 `retry_after`(없으면 5초) 뒤까지 보내기를 멈춘다."""
+        from roboframework.notify.telegram import TelegramNotSent
+
+        if not isinstance(error, TelegramNotSent) or error.code != _RATE_LIMITED:
+            return False
+        seconds = error.retry_after if error.retry_after is not None else FIRST_BACKOFF
+        self._send_after = self._monotonic() + max(1.0, float(seconds))
+        return True
 
 
 def _shown(result: CommandResult) -> str:
