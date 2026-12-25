@@ -1678,19 +1678,58 @@ def test_order_goes_on_once_the_off_is_written(tmp_path: Path, monkeypatch: pyte
 
 
 def test_request_that_cannot_be_taken_blocks_the_tick(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """요청 파일을 가져오지 못한 tick에도 확인 요청을 부르지 않는다.
+    """요청 파일을 가져오지 못한 tick에는 확인 요청을 부르지 않고, 처음 막혔을 때 한 번만 사실대로 알린다.
 
     @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
     """
     world = World(tmp_path)
 
-    def broken() -> None:
+    def broken(self: object) -> None:
         raise PermissionError("telegram folder")
 
     world.at(kst(DAY, 7, 30))
-    monkeypatch.setattr(world.folder.__class__, "take_auto_request", lambda self: broken())
+    monkeypatch.setattr(TelegramFolder, "take_auto_request", broken)
+    world.at(kst(DAY, 7, 40))
     world.at(kst(DAY, 8))
-    assert world.commands.names() == ["targets"]
-    monkeypatch.undo()
     world.at(kst(DAY, 8, 1))
+    assert world.commands.names() == ["targets"]
+    told = [text for text in world.texts() if "자동 투자 요청을 읽지 못해" in text]
+    assert told == [
+        "[모의매매] 자동 투자 요청을 읽지 못해 풀릴 때까지 확인 요청과 주문을 부르지 않는다. "
+        "텔레그램 폴더의 권한을 본다: 요청 파일을 가져오지 못함(PermissionError)"
+    ]
+    assert not any("끄기" in text for text in world.texts())
+
+    monkeypatch.undo()
+    world.at(kst(DAY, 8, 2))
     assert world.commands.names() == ["targets", "dry-run"]
+
+
+def test_unreadable_request_until_the_deadline_skips_the_day_with_the_true_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """요청 파일을 끝내 가져오지 못하면 개장 30분 뒤에 건너뛰고, 끄기를 받았다고 말하지 않는다. 다시 막히면 또 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path, approval_days=0)
+
+    def broken(self: object) -> None:
+        raise PermissionError("telegram folder")
+
+    monkeypatch.setattr(TelegramFolder, "take_auto_request", broken)
+    for moment in (kst(DAY, 7, 30), kst(DAY, 9, 1), kst(DAY, 9, 30)):
+        world.at(moment)
+    assert world.commands.names() == ["targets"]
+    assert world.days.read(DAY).order == {"status": "skipped", "detail": "auto_request_unreadable"}
+    last = world.texts()[-1]
+    assert last.startswith("[모의매매] 2027-01-04 자동 투자 요청을 읽지 못해 개장 30분 뒤가 지나")
+    assert "끄기" not in last
+
+    monkeypatch.undo()
+    world.trading_at(kst(DAY, 10))
+    monkeypatch.setattr(TelegramFolder, "take_auto_request", broken)
+    before = len(world.texts())
+    world.trading_at(kst(DAY, 10, 1))
+    world.trading_at(kst(DAY, 10, 2))
+    assert len([t for t in world.texts()[before:] if "자동 투자 요청을 읽지 못해" in t]) == 1

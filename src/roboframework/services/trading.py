@@ -97,6 +97,9 @@ AUTO_OFF_TOLD = "auto_off_told"
 AUTO_OFF_REPEAT = timedelta(days=7)
 # 받은 끄기를 개장 30분 뒤까지 스위치에 쓰지 못해 건너뛴 날(상태 파일의 order.detail).
 AUTO_OFF_UNWRITTEN = "auto_off_unwritten"
+# 자동 투자 요청 파일을 가져오지 못해 막힘(끄기를 받았는지 모름, 13.10).
+AUTO_REQUEST_UNREADABLE = "auto_request_unreadable"
+AUTO_REQUEST_UNREADABLE_TEXT = "자동 투자 요청을 읽지 못해"
 AUTO_OFF_TEXT = "자동 투자가 꺼져 있어 주문하지 않았다. 켜려면 /auto on 또는 앱에서 켠다."
 # 이보다 오래된 텔레그램 켜기는 적용하지 않는다(서비스나 봇이 꺼져 있던 동안의 것). 끄기는 늦어도 적용한다.
 AUTO_REQUEST_LIMIT = timedelta(minutes=10)
@@ -365,6 +368,9 @@ class TradingLoop:
         self._checking = threading.Event()
         # 받은 끄기를 아직 스위치에 쓰지 못함(13.10). 그동안 확인 요청과 주문을 부르지 않는다.
         self._blocked: str | None = None
+        # 요청 파일을 가져오지 못해 막힘(끄기를 받았는지 모름). 막힌 동안 한 번만 알린다.
+        self._unreadable = False
+        self._unreadable_told = False
 
     def run(self) -> None:
         """종료할 때까지 돈다."""
@@ -443,6 +449,12 @@ class TradingLoop:
                 )
                 detail = "not arrived"
                 self._days.write(replace(state, targets={"status": "failed", "detail": detail}))
+            elif self._blocked is not None and self._unreadable:
+                self._post(
+                    f"[매매] {day} {AUTO_REQUEST_UNREADABLE_TEXT} 개장 30분 뒤가 지나 "
+                    f"오늘은 주문하지 않았다: {self._blocked}"
+                )
+                self._days.write(replace(state, order={"status": "skipped", "detail": AUTO_REQUEST_UNREADABLE}))
             elif self._blocked is not None:
                 self._post(
                     f"[매매] {day} 받은 자동 투자 끄기를 스위치에 쓰지 못한 채 개장 30분 뒤가 지나 "
@@ -673,7 +685,17 @@ class TradingLoop:
             return None
         except OSError as error:
             _LOG.error("cannot take the auto trading request: %s", type(error).__name__)
-            return f"요청 파일을 가져오지 못함({type(error).__name__})"
+            reason = f"요청 파일을 가져오지 못함({type(error).__name__})"
+            self._unreadable = True
+            if not self._unreadable_told:
+                # 처음 막혔을 때 한 번 알려 개장 전에 고칠 수 있게 한다.
+                self._unreadable_told = True
+                self._post(
+                    f"[매매] {AUTO_REQUEST_UNREADABLE_TEXT} 풀릴 때까지 확인 요청과 주문을 부르지 않는다. "
+                    f"텔레그램 폴더의 권한을 본다: {reason}"
+                )
+            return reason
+        self._unreadable = self._unreadable_told = False
         if request is None:
             return None
         text = self._turn_off(request) if not request.enabled else self._turn_on(request)
