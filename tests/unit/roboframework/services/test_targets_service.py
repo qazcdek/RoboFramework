@@ -5,6 +5,7 @@
 
 import json
 import threading
+from decimal import Decimal
 from collections.abc import Sequence
 from datetime import date, datetime, time
 from pathlib import Path
@@ -15,6 +16,7 @@ from roboframework.market import Market
 from roboframework.services.cli import main
 from roboframework.services.commands import CommandResult
 from roboframework.services.targets import (
+    RETRYABLE_REASONS,
     TargetsLoop,
     TargetsServiceSettings,
     read_result,
@@ -271,3 +273,158 @@ def _allocated_without_folder(tmp_path: Path, setup: Setup) -> dict[str, str]:
         "ROBOFRAMEWORK_ALLOCATION_TRIAL": "3",
         "ROBOFRAMEWORK_TARGETS_MODELS_DIR": str(tmp_path / "models"),
     }
+
+
+# ---- 13.7.2 묵은 종가로 거부된 날 다시 만들기 ----
+
+STALE = CommandResult(
+    5,
+    json.dumps({"targets": None, "reason": "stale_calendar", "message": "2026-12-31 종가가 없음"}),
+    "",
+)
+
+
+def _close(setup: Setup, day: date) -> None:
+    from roboframework.storage import IndexCloseStore
+
+    IndexCloseStore(setup.settings.data_dir).update(Market.KR, "KOSPI", {day: Decimal("2500")})
+
+
+def _raw(setup: Setup) -> dict:
+    return json.loads(result_path(setup.settings.targets_dir, DAY).read_text())
+
+
+def _refused_at_7_30(tmp_path: Path) -> Setup:
+    setup = Setup(tmp_path)
+    _close(setup, date(2026, 12, 30))
+    setup.result, setup.writes_file = STALE, False
+    setup.at(_kst(DAY, 7, 30))
+    return setup
+
+
+def test_stale_calendar_waits_and_is_made_again_when_the_close_arrives(tmp_path: Path) -> None:
+    """07:30에 묵은 종가로 거부되면 기다리고, 새 종가가 저장된 것을 본 뒤에만 다시 불러 목표를 만든다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    assert RETRYABLE_REASONS == {"stale_calendar"}
+    setup = _refused_at_7_30(tmp_path)
+    record = _raw(setup)
+    assert record["status"] == "waiting" and record["reason"] == "stale_calendar"
+    assert record["attempts"] == 1 and record["last_close"] == "2026-12-30"
+    assert record["retry_until"] == _kst(DAY, 9, 30).isoformat()  # 10시에 여는 날
+    assert read_result(setup.settings.targets_dir, DAY)["status"] == "waiting"  # type: ignore[index]
+    setup.at(_kst(DAY, 7, 31))
+    setup.at(_kst(DAY, 8))
+    assert len(setup.calls) == 1  # 새 종가가 없으면 부르지 않는다
+
+    _close(setup, date(2026, 12, 31))
+    setup.result, setup.writes_file = CommandResult(0, "{}", ""), True
+    setup.at(_kst(DAY, 8, 10))
+    assert len(setup.calls) == 2
+    assert read_result(setup.settings.targets_dir, DAY) == {
+        "day": "2027-01-04", "status": "done", "file": "2027-01-04.json", "at": _kst(DAY, 8, 10).isoformat()
+    }
+    setup.at(_kst(DAY, 8, 20))
+    assert len(setup.calls) == 2
+
+
+def test_stale_calendar_that_never_resolves_fails_at_the_last_time(tmp_path: Path) -> None:
+    """마지막 시각(개장 30분 전)까지 종가가 오지 않으면 실패로 바꾸고 더 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    setup = _refused_at_7_30(tmp_path)
+    setup.at(_kst(DAY, 9, 29))
+    assert _raw(setup)["status"] == "waiting"
+    setup.at(_kst(DAY, 9, 30))
+    result = read_result(setup.settings.targets_dir, DAY)
+    assert result is not None and result["status"] == "failed"
+    assert result["detail"].startswith("stale_calendar: 2026-12-31 종가가 없음")
+    assert "09:30까지 직전 거래일의 종가가 오지 않음, 1번 시도" in result["detail"]
+    _close(setup, date(2026, 12, 31))
+    setup.at(_kst(DAY, 9, 31))
+    assert len(setup.calls) == 1
+
+
+def test_close_just_before_the_last_time_still_makes_the_targets(tmp_path: Path) -> None:
+    """마지막 시각 바로 전에 종가가 오면 다시 만들고, 다시 거부되면 남은 시간에 따라 기다리거나 실패한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    setup = _refused_at_7_30(tmp_path)
+    _close(setup, date(2026, 12, 31))
+    setup.at(_kst(DAY, 9, 29))
+    assert len(setup.calls) == 2 and _raw(setup)["attempts"] == 2
+    _close(setup, date(2027, 1, 1))
+    setup.now = _kst(DAY, 9, 29)
+
+    def late_refusal(module, args, timeout, interruptible):  # type: ignore[no-untyped-def]
+        setup.calls.append((tuple(args), timeout))
+        setup.now = _kst(DAY, 9, 31)  # 명령이 마지막 시각을 넘겨 끝남
+        return STALE
+
+    setup.loop._run_module = late_refusal  # type: ignore[assignment]
+    setup.loop.tick()
+    result = read_result(setup.settings.targets_dir, DAY)
+    assert result is not None and result["status"] == "failed" and "3번 시도" in result["detail"]
+
+
+@pytest.mark.parametrize("reason", ["stale_quotes", "unknown_calendar", "no_attempt", "no_policy"])
+def test_other_refusals_are_not_retried(tmp_path: Path, reason: str) -> None:
+    """묵은 종가가 아닌 까닭의 거부는 지금처럼 실패로 끝나고 새 종가가 와도 다시 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    setup = Setup(tmp_path)
+    _close(setup, date(2026, 12, 30))
+    setup.result = CommandResult(4, json.dumps({"targets": None, "reason": reason, "message": "x"}), "")
+    setup.writes_file = False
+    setup.at(_kst(DAY, 7, 30))
+    _close(setup, date(2026, 12, 31))
+    setup.at(_kst(DAY, 8))
+    assert len(setup.calls) == 1
+    assert read_result(setup.settings.targets_dir, DAY) == {"status": "failed", "detail": f"{reason}: x"}
+
+
+def test_waiting_survives_a_restart_and_a_stop(tmp_path: Path) -> None:
+    """다시 켜도 기다림을 이어 가고, 멈춤 신호에 끊긴 다시 하기는 결과 파일을 바꾸지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    setup = _refused_at_7_30(tmp_path)
+    setup.loop = TargetsLoop(setup.settings, setup._run, setup.stop, clock=lambda: setup.now)
+    setup.at(_kst(DAY, 7, 40))
+    assert len(setup.calls) == 1
+    _close(setup, date(2026, 12, 31))
+    setup.result = CommandResult(None, "", "")
+    setup.stop.set()
+    setup.at(_kst(DAY, 7, 50))
+    assert len(setup.calls) == 2 and _raw(setup)["status"] == "waiting" and _raw(setup)["attempts"] == 1
+    setup.stop.clear()
+    setup.result, setup.writes_file = CommandResult(0, "{}", ""), True
+    setup.at(_kst(DAY, 8))
+    assert read_result(setup.settings.targets_dir, DAY)["status"] == "done"  # type: ignore[index]
+
+
+def test_close_arriving_during_the_run_is_not_missed(tmp_path: Path) -> None:
+    """명령이 도는 동안 종가가 와서 거부되었어도, 부르기 전의 종가 날을 적어 다음 차례에 다시 만든다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    setup = Setup(tmp_path)
+    _close(setup, date(2026, 12, 30))
+
+    def refused_while_close_arrives(module, args, timeout, interruptible):  # type: ignore[no-untyped-def]
+        setup.calls.append((tuple(args), timeout))
+        _close(setup, date(2026, 12, 31))
+        return STALE
+
+    setup.loop._run_module = refused_while_close_arrives  # type: ignore[assignment]
+    setup.at(_kst(DAY, 7, 30))
+    assert _raw(setup)["last_close"] == "2026-12-30"
+    setup.loop._run_module = setup._run  # type: ignore[assignment]
+    setup.result, setup.writes_file = CommandResult(0, "{}", ""), True
+    setup.at(_kst(DAY, 7, 31))
+    assert len(setup.calls) == 2
+    assert read_result(setup.settings.targets_dir, DAY)["status"] == "done"  # type: ignore[index]

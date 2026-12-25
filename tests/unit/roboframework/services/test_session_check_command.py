@@ -24,6 +24,7 @@ STRANGER = "member-2"
 EMAIL = "owner@example.com"
 PASSWORD = "right-password"
 NOW = datetime(2027, 1, 4, 7, 40, tzinfo=UTC)
+SRC = Path(__file__).resolve().parents[4] / "src"
 
 
 class FakeSupabase(ThreadingHTTPServer):
@@ -124,6 +125,8 @@ class Account:
             "ROBOFRAMEWORK_SECRETS_KEY_FILE": str(root / "no-store.key"),
             "SUPABASE_URL": url,
             "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_test",
+            # 자식이 설치된 판이 아니라 지금 시험하는 코드를 읽게 한다.
+            "PYTHONPATH": str(SRC),
         }
         self.posts: list[str] = []
 

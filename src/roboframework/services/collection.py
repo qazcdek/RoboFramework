@@ -11,6 +11,7 @@ from datetime import UTC, datetime, time, timedelta
 
 from roboframework.collector import CollectionStopped
 from roboframework.market import Market, require_aware
+from roboframework.marketdata import FailureKind
 from roboframework.services.collection_settings import CollectionJob
 from roboframework.services.collection_state import CollectionState
 from roboframework.services.runner import LOGGER_NAME, error_place
@@ -42,6 +43,13 @@ _WEEKDAY_TIMES = {
     CollectionJob.DAILY_RAW_KIS: time(20, 30),
     CollectionJob.MINUTE_BARS: time(20, 30),
 }
+
+# 저녁 일봉이 밤새 실패했을 때 개장 전에 자주 다시 해 보는 때(I75). 목표 서비스의 마지막 다시 만들기와 맞춘다.
+MORNING_RETRY_START = time(6, 30)
+MORNING_RETRY_END = time(8, 30)
+MORNING_RETRY_INTERVAL = timedelta(minutes=10)
+# 사람이 고치거나 한도가 풀려야 하는 멈춤은 아침에도 당기지 않는다.
+_NO_MORNING_RETRY = frozenset({FailureKind.AUTH, FailureKind.DAILY_LIMIT, FailureKind.STORAGE})
 
 JOB_LABELS = {
     CollectionJob.MASTER_FILES: "테마·업종 파일",
@@ -185,6 +193,7 @@ class CollectionLoop:
         self._break_point.must_yield = self._yield_rule(job, slot)
         _LOG.info("%s 수집을 시작한다.", label)
         interval = RETRY_INTERVAL
+        kind: str | None = None
         try:
             problem = self._jobs[job]()
         except CollectionInterrupted:
@@ -194,6 +203,7 @@ class CollectionLoop:
             problem, interval = soon.problem, SOON_RETRY_INTERVAL
         except CollectionStopped as stopped:
             problem = f"{stopped.record.collector} {stopped.reason}"
+            kind = stopped.record.kind
         except Exception as error:
             # 예외의 글에는 키가 있을 수 있다.
             problem = f"{type(error).__name__} ({error_place(error)})"
@@ -209,7 +219,7 @@ class CollectionLoop:
             self._state.put(job, done)
             _LOG.info("%s 수집을 마쳤다.", label)
             return
-        retry_at = _retry_at(job, now, interval)
+        retry_at = _retry_at(job, now, interval, kind)
         self._waiting[job] = (slot, retry_at)
         self._state.put(job, replace(state, problem=problem, retry_at=retry_at))
         _LOG.warning(
@@ -220,10 +230,23 @@ class CollectionLoop:
         )
 
 
-def _retry_at(job: CollectionJob, now: datetime, interval: timedelta) -> datetime:
+def _retry_at(job: CollectionJob, now: datetime, interval: timedelta, kind: str | None = None) -> datetime:
     retry_at = now + interval
+    if job is CollectionJob.DAILY_RAW_KIS and kind not in _NO_MORNING_RETRY:
+        return _morning_retry(now, retry_at)
     if job not in _SAME_DAY_TIMES:
         return retry_at
     # 그날이 지나면 되살릴 수 없으므로 자정 전에 한 번 더 해 본다.
     last_try = datetime.combine(now.astimezone(_KST).date(), SAME_DAY_LAST_TRY, _KST)
     return min(retry_at, last_try) if now < last_try else retry_at
+
+
+def _morning_retry(now: datetime, retry_at: datetime) -> datetime:
+    """평일 06:30~08:30에는 저녁 일봉의 다음 시도를 10분 뒤로 당긴다(06:30 전이면 06:30으로)."""
+    local = now.astimezone(_KST)
+    if local.weekday() >= 5:
+        return retry_at
+    start = datetime.combine(local.date(), MORNING_RETRY_START, _KST)
+    end = datetime.combine(local.date(), MORNING_RETRY_END, _KST)
+    sooner = max(start, now + MORNING_RETRY_INTERVAL)
+    return min(retry_at, sooner) if sooner <= end else retry_at

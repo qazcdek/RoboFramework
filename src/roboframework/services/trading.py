@@ -38,7 +38,7 @@ from roboframework.services.session_check import (
     morning_due,
 )
 from roboframework.services.session_check import HUMAN as SESSION_HUMAN
-from roboframework.services.targets import TARGETS_DIR_ENV, existing_path, read_result
+from roboframework.services.targets import TARGETS_DIR_ENV, WAITING, existing_path, read_result
 from roboframework.services.telegram_folder import TELEGRAM_DIR_ENV, TelegramFolder
 
 _LOG = logging.getLogger(LOGGER_NAME)
@@ -50,6 +50,8 @@ APPROVAL_DAYS_ENV = "ROBOFRAMEWORK_APPROVAL_DAYS"
 DEFAULT_APPROVAL_DAYS = 3
 
 TARGETS_TIME = time(7, 30)
+# 목표 서비스가 새 종가를 기다린다고 알린 것(상태 파일의 notices, 13.3).
+WAITING_NOTICE = "waiting_close"
 CONFIRM_TIME = time(8, 0)
 # 승인 만료는 개장 시각(보통 09:00), 주문은 개장 1분 뒤다. 늦게 여는 날은 휴장일 파일이 개장 시각을 준다.
 ORDER_DELAY = timedelta(minutes=1)
@@ -405,6 +407,17 @@ class TradingLoop:
         result = read_result(settings.targets_dir, day)
         if result is None:
             return state
+        if result["status"] == WAITING:
+            # 목표 서비스가 새 종가를 기다려 다시 만든다(13.7.2). 그날을 끝내지 않고 한 번만 알린다.
+            if WAITING_NOTICE not in state.notices:
+                until = _clock_text(result.get("retry_until"))
+                self._post(
+                    f"[매매] {day} 직전 거래일의 종가를 기다리는 중이다. "
+                    f"{until}까지 오면 목표를 다시 만든다: {result['detail']}"
+                )
+                state = replace(state, notices=(*state.notices, WAITING_NOTICE))
+                self._days.write(state)
+            return state
         now = self._now().isoformat()
         name = result.get("file")
         if result["status"] == "done" and not _is_plain_file_name(name):
@@ -730,6 +743,14 @@ class TradingLoop:
 
     def _seconds_until_deadline(self) -> float:
         return (self._deadline - self._now()).total_seconds()
+
+
+def _clock_text(value: object) -> str:
+    """ISO 시각을 한국 시각의 `HH:MM`으로. 읽지 못하면 "마지막 시각"이다."""
+    try:
+        return datetime.fromisoformat(str(value)).astimezone(_KST).strftime("%H:%M")
+    except (TypeError, ValueError):
+        return "마지막 시각"
 
 
 def _run_in_thread(work: Callable[[], None]) -> None:

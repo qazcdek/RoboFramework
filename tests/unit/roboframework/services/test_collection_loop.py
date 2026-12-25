@@ -425,3 +425,68 @@ def test_long_first_disclosures_run_yields_to_every_other_job(tmp_path: Path) ->
     assert world.calls == [(DISCLOSURES, kst(17, 12, 30)), (DAILY, kst(17, 13)), (DISCLOSURES, kst(17, 13))]
     assert len(requests) == 30 + 120
     assert CollectionState(tmp_path).job(DISCLOSURES).completed_slot == kst(17, 6)
+
+
+def _evening_stop(kind: str) -> Callable[[], str | None]:
+    def stop() -> str | None:
+        raise CollectionStopped(
+            StopRecord(collector="daily_raw_kis", kind=kind, action="확인한다.", stopped_at=kst(14, 20, 30))
+        )
+
+    return stop
+
+
+def test_failed_evening_bars_are_retried_overnight_and_often_before_the_open(tmp_path: Path) -> None:
+    """저녁 일봉이 밤새 실패하면 2시간마다 다시 하고, 평일 06:30~08:30에는 10분마다 당겨 개장 전에 종가를 받는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+    world = World(tmp_path, kst(14, 20, 30))
+    failures = iter(range(9))
+
+    def evening() -> str | None:
+        if next(failures, None) is not None:
+            return _evening_stop("TRANSIENT")()
+        return None
+
+    world.actions[EVENING] = evening
+    world.run(until=kst(15, 9), jobs=(EVENING,))
+    times = world.times(EVENING)
+    assert times[:5] == [kst(14, 20, 30), kst(14, 22, 30), kst(15, 0, 30), kst(15, 2, 30), kst(15, 4, 30)]
+    assert times[5:10] == [kst(15, 6, 30), kst(15, 6, 40), kst(15, 6, 50), kst(15, 7), kst(15, 7, 10)]
+    assert len(times) == 10  # 아홉 번 실패한 뒤 07:10에 받았다
+    assert CollectionState(tmp_path).job(EVENING).completed_slot == kst(14, 20, 30)
+
+
+def test_morning_retries_stop_at_8_30(tmp_path: Path) -> None:
+    """08:30을 넘는 시도는 당기지 않고 2시간 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+    world = World(tmp_path, kst(15, 8, 15))
+    world.actions[EVENING] = _evening_stop("TRANSIENT")
+    world.run(until=kst(15, 11), jobs=(EVENING,))
+    assert world.times(EVENING) == [kst(15, 8, 15), kst(15, 8, 25), kst(15, 10, 25)]
+
+
+@pytest.mark.parametrize("kind", ["AUTH", "DAILY_LIMIT", "STORAGE"])
+def test_morning_retries_are_not_pulled_for_stops_people_must_fix(tmp_path: Path, kind: str) -> None:
+    """인증 오류, 하루 한도, 저장 오류로 멈췄으면 아침에도 당기지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+    world = World(tmp_path, kst(15, 6, 30))
+    world.actions[EVENING] = _evening_stop(kind)
+    world.run(until=kst(15, 9), jobs=(EVENING,))
+    assert world.times(EVENING) == [kst(15, 6, 30), kst(15, 8, 30)]
+
+
+def test_no_morning_retry_on_weekends(tmp_path: Path) -> None:
+    """주말 아침에는 당기지 않는다(다음 평일 아침에 당긴다).
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+    world = World(tmp_path, kst(19, 6, 30))
+    world.actions[EVENING] = _evening_stop("TRANSIENT")
+    world.run(until=kst(19, 9), jobs=(EVENING,))
+    assert world.times(EVENING) == [kst(19, 6, 30), kst(19, 8, 30)]

@@ -38,18 +38,25 @@ RISK_NAME = "ROBOFRAMEWORK_RISK_SETTINGS_NAME"
 RISK_SETTINGS = "ROBOFRAMEWORK_RISK_SETTINGS"
 DATA_DIR = "ROBOFRAMEWORK_DATA_DIR"
 # 경로가 아닌 값과 키 저장소의 경로. 키의 값은 넘기지 않는다.
-# 모델 관리 화면이 실험 기록을 읽는 데 쓰는 값도 넘긴다(M4-T4, EngineApi.md 2.17). 없으면 넘기지 않는다.
-# 목표 폴더(ROBOFRAMEWORK_TARGETS_DIR)는 매매 컨테이너와 견주는 값으로 따로 넘긴다.
-JOURNAL_DIR = "ROBOFRAMEWORK_JOURNAL_DIR"
-PASSED_TEXT = ("SUPABASE_URL", "ROBOFRAMEWORK_ALLOCATION_TRIAL")
+PASSED_TEXT = ("SUPABASE_URL",)
 PASSED_PATHS = (
     "ROBOFRAMEWORK_SECRETS_FILE",
     "ROBOFRAMEWORK_SECRETS_KEY_FILE",
     "ROBOFRAMEWORK_SUPABASE_SESSION",
-    JOURNAL_DIR,
-    "ROBOFRAMEWORK_ALLOCATION_DIR",
-    "ROBOFRAMEWORK_HOLDOUT_DIR",
 )
+# 모델 관리 화면만 쓰는 값(M4-T4, EngineApi.md 2.17). 없으면 넘기지 않는다. 틀리거나 셸과 다르면
+# 엔진 API를 막지 않고 그 값만 빼고 경고한다. 막으면 앱의 긴급 정지까지 못 쓴다(17.2).
+# 목표 폴더(ROBOFRAMEWORK_TARGETS_DIR)는 매매 컨테이너와 견주는 값으로 따로 넘긴다.
+JOURNAL_DIR = "ROBOFRAMEWORK_JOURNAL_DIR"
+ALLOCATION_TRIAL = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
+MODEL_FOLDERS = (JOURNAL_DIR, "ROBOFRAMEWORK_ALLOCATION_DIR", "ROBOFRAMEWORK_HOLDOUT_DIR")
+MODEL_NAMES = (*MODEL_FOLDERS, ALLOCATION_TRIAL)
+# 서비스마다 나눈 키 저장 파일의 경로(4.1.2). 비밀 값이 아니다. 키 화면의 split-secrets가 서비스가 읽는
+# 자리에 파일을 만들게 넘긴다. 아직 없어도 되고, 틀리면 모델 화면 값처럼 빼고 경고만 한다.
+SERVICE_SECRET_FILES = tuple(
+    f"ROBOFRAMEWORK_{service}_SECRETS_FILE" for service in ("COLLECTION", "TRADING", "TELEGRAM", "REALTIME")
+)
+OPTIONAL_NAMES = (*MODEL_NAMES, *SERVICE_SECRET_FILES)
 COMPARED = (TRADING_DIR, TARGETS_DIR, RISK_DIR, RISK_NAME, DATA_DIR)
 DAEMON_OFF_MARKS = ("Cannot connect to the Docker daemon", "Is the docker daemon running")
 
@@ -200,6 +207,7 @@ def plan_api(
     for name in PASSED_PATHS:
         if (found := path(name)) is not None:
             plan.passed[name] = str(found)
+    _plan_model_values(plan, file_values, shell, home)
     shell_risk = shell.get(RISK_SETTINGS, "").strip()
     if shell_risk and (plan.risk_settings is None or Path(shell_risk) != plan.risk_settings):
         plan.problems.append(
@@ -211,9 +219,42 @@ def plan_api(
             f"{RISK_DIR}가 없어 엔진 API의 긴급 정지가 매매 서비스에 닿지 않는다."
         )
     if JOURNAL_DIR not in plan.passed:
-        plan.warnings.append(f"{JOURNAL_DIR}가 없어 모델 관리 화면이 실험 기록을 읽지 못한다.")
+        plan.warnings.append(f"{JOURNAL_DIR}를 넘기지 않아 모델 관리 화면이 실험 기록을 읽지 못한다.")
     _compare_container(plan, docker)
     return plan
+
+
+def _plan_model_values(
+    plan: ApiPlan, file_values: Mapping[str, str], shell: Mapping[str, str], home: Path
+) -> None:
+    """모델 화면만 쓰는 값과 나눈 키 파일의 경로를 넘길지 정한다. 틀린 값은 빼고 경고만 한다."""
+    for name in OPTIONAL_NAMES:
+        from_shell = shell.get(name, "").strip()
+        from_file = file_values.get(name, "").strip()
+        if from_shell and from_file and from_shell != from_file:
+            plan.warnings.append(
+                f"셸의 {name}({from_shell})와 환경 변수 파일의 값({from_file})이 달라 넘기지 않는다. "
+                "엔진 API는 그대로 띄운다."
+            )
+            continue
+        text = from_shell or from_file
+        if not text:
+            continue
+        if name == ALLOCATION_TRIAL:
+            if text.isascii() and text.isdigit() and int(text) > 0:
+                plan.passed[name] = text
+            else:
+                plan.warnings.append(f"{name}={text!r}가 양의 정수가 아니어서 넘기지 않는다.")
+            continue
+        found = home if text == "~" else Path(home / text[2:]) if text.startswith("~/") else Path(text)
+        if not found.is_absolute():
+            plan.warnings.append(f"{name}={text!r}가 절대 경로가 아니어서 넘기지 않는다.")
+        elif name in SERVICE_SECRET_FILES:
+            plan.passed[name] = str(found)  # 아직 없어도 된다. split-secrets가 만든다.
+        elif not found.is_dir():
+            plan.warnings.append(f"{name}의 폴더 {found}가 없어 넘기지 않는다.")
+        else:
+            plan.passed[name] = str(found)
 
 
 def _compare_container(plan: ApiPlan, docker: Runner) -> None:
@@ -420,7 +461,9 @@ def run_cli(
     if action == "check":
         return EXIT_OK
     stream.flush()
-    environment = {**environ, **plan.api_environment()}
+    # 셸의 모델 화면 값과 나눈 키 파일 경로는 확인한 것(api_environment)만 넘긴다.
+    inherited = {name: text for name, text in environ.items() if name not in OPTIONAL_NAMES}
+    environment = {**inherited, **plan.api_environment()}
     argv = [python, "-m", "roboframework.api", "--host", HOST, "--port", str(port)]
     execute(argv, environment)
     return EXIT_OK

@@ -38,6 +38,12 @@ TARGETS_TIME = time(7, 30)
 # 개장 뒤 이만큼 지나면 그날은 더 하지 않는다. 매매 서비스의 건너뛰기 기준과 같다.
 DEADLINE_AFTER_OPEN = timedelta(minutes=30)
 CHECK_INTERVAL = timedelta(seconds=30)
+# 묵은 종가로 거부된 날을 다시 만드는 까닭과 마지막 시각(13.7.2). 개장 전에 승인에 답할 시간을 남긴다.
+RETRYABLE_REASONS = frozenset({"stale_calendar"})
+RETRY_STOP_BEFORE_OPEN = timedelta(minutes=30)
+WAITING = "waiting"
+# 그날 앞의 가장 늦은 KOSPI 종가를 찾을 때 보는 기간.
+_CLOSE_LOOKBACK = timedelta(days=60)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -175,6 +181,12 @@ def read_result(targets_dir: Path, day: date) -> dict[str, Any] | None:
     ok = isinstance(data, dict) and data.get("day") == day.isoformat()
     if ok and data.get("status") == "done" and isinstance(data.get("file"), str):
         return data
+    if ok and data.get("status") == WAITING:
+        return {
+            "status": WAITING,
+            "detail": str(data.get("detail") or "까닭 없음"),
+            "retry_until": str(data.get("retry_until") or ""),
+        }
     if ok and data.get("status") == "failed":
         return {"status": "failed", "detail": str(data.get("detail") or "까닭 없음")}
     return {"status": "failed", "detail": f"결과 파일 {path}의 모양이 틀림"}
@@ -224,11 +236,41 @@ class TargetsLoop:
                 _LOG.error("cannot tell whether %s is a trading day: %s", day, error)
             return
         deadline = opening + DEADLINE_AFTER_OPEN
-        if now >= deadline or result_path(self._settings.targets_dir, day).exists():
+        if now >= deadline:
             return
-        self._make(day, deadline)
+        path = result_path(self._settings.targets_dir, day)
+        if not path.exists():
+            self._make(day, deadline, opening, attempts=0)
+            return
+        waiting = _read_waiting(path, day)
+        if waiting is not None:
+            self._retry(day, deadline, opening, waiting)
 
-    def _make(self, day: date, deadline: datetime) -> None:
+    def _retry(self, day: date, deadline: datetime, opening: datetime, waiting: dict[str, Any]) -> None:
+        """기다리는 날: 마지막 시각이 지나면 실패로 끝내고, 새 종가가 왔으면 다시 만든다(13.7.2)."""
+        retry_until = opening - RETRY_STOP_BEFORE_OPEN
+        attempts = int(waiting.get("attempts") or 0)
+        if self._now() >= retry_until:
+            record = {
+                "day": day.isoformat(),
+                "at": self._now().isoformat(),
+                "status": "failed",
+                "detail": _gave_up(str(waiting.get("detail") or "stale_calendar"), retry_until, attempts),
+            }
+            _LOG.error("targets of %s failed: %s", day, record["detail"])
+            _write(result_path(self._settings.targets_dir, day), record)
+            return
+        try:
+            latest = latest_close(self._settings.data_dir, day)
+        except Exception as error:  # noqa: BLE001 - 읽지 못하면 이번 차례만 건너뛴다.
+            _LOG.warning("cannot read the KOSPI closes: %s", type(error).__name__)
+            return
+        if _day_text(latest) == waiting.get("last_close"):
+            return
+        _LOG.info("a new close arrived; making the targets of %s again", day)
+        self._make(day, deadline, opening, attempts=attempts)
+
+    def _make(self, day: date, deadline: datetime, opening: datetime, *, attempts: int) -> None:
         settings = self._settings
         args = [
             "targets",
@@ -242,22 +284,89 @@ class TargetsLoop:
         if settings.allocation is not None:
             args += settings.allocation.args()
         _LOG.info("making the targets of %s", day)
+        # 명령이 도는 동안 종가가 와도 놓치지 않게 부르기 전에 읽는다.
+        try:
+            before = _day_text(latest_close(settings.data_dir, day))
+        except Exception as error:  # noqa: BLE001 - 다시 하기의 기준만 잃는다.
+            _LOG.warning("cannot read the KOSPI closes: %s", type(error).__name__)
+            before = None
         timeout = (deadline - self._now()).total_seconds()
         result = self._run_module("roboframework.experiments", args, timeout, True)
         if self._stop.is_set() and result.code is None:
             return
+        attempts += 1
         name = f"{day.isoformat()}.json"
-        record: dict[str, Any] = {"day": day.isoformat(), "at": self._now().isoformat()}
+        now = self._now()
+        record: dict[str, Any] = {"day": day.isoformat(), "at": now.isoformat()}
+        retry_until = opening - RETRY_STOP_BEFORE_OPEN
         if result.code == 0 and (settings.targets_dir / name).is_file():
             record |= {"status": "done", "file": name}
             _LOG.info("targets of %s are %s", day, name)
+        elif refusal_reason(result) in RETRYABLE_REASONS and now < retry_until:
+            record |= {
+                "status": WAITING,
+                "reason": refusal_reason(result),
+                "detail": targets_failure(result),
+                "attempts": attempts,
+                "last_close": before,
+                "retry_until": retry_until.isoformat(),
+            }
+            _LOG.warning("targets of %s wait for a new close: %s", day, record["detail"])
         else:
-            record |= {"status": "failed", "detail": targets_failure(result)}
+            detail = targets_failure(result)
+            if refusal_reason(result) in RETRYABLE_REASONS:
+                # 다시 할 수 있는 거부였지만 마지막 시각이 지났다.
+                detail = _gave_up(detail, retry_until, attempts)
+            record |= {"status": "failed", "detail": detail}
             _LOG.error("targets of %s failed: %s", day, record["detail"])
         _write(result_path(settings.targets_dir, day), record)
 
     def _now(self) -> datetime:
         return require_aware(self._clock(), "clock()")
+
+
+def refusal_reason(result: CommandResult) -> str | None:
+    """목표 명령이 거부한 까닭(출력 JSON의 reason). 없으면 None이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        return None
+    reason = data.get("reason") if isinstance(data, dict) else None
+    return reason if isinstance(reason, str) and reason else None
+
+
+def latest_close(data_dir: Path, day: date) -> date | None:
+    """day 앞의 가장 늦은 KOSPI 종가의 날. 없으면 None이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    from roboframework.storage import IndexCloseStore
+
+    closes = IndexCloseStore(data_dir).read(Market.KR, "KOSPI", day - _CLOSE_LOOKBACK, day - timedelta(days=1))
+    return max(closes) if closes else None
+
+
+def _day_text(day: date | None) -> str | None:
+    return None if day is None else day.isoformat()
+
+
+def _gave_up(detail: str, retry_until: datetime, attempts: int) -> str:
+    when = retry_until.astimezone(_KST).strftime("%H:%M")
+    return f"{detail} ({when}까지 직전 거래일의 종가가 오지 않음, {attempts}번 시도)"
+
+
+def _read_waiting(path: Path, day: date) -> dict[str, Any] | None:
+    """기다리는 결과 파일이면 그 내용, 아니면 None이다."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if isinstance(data, dict) and data.get("day") == day.isoformat() and data.get("status") == WAITING:
+        return data
+    return None
 
 
 def targets_failure(result: CommandResult) -> str:

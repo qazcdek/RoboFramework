@@ -73,6 +73,7 @@ class FakeCommands:
         self.clock = clock
         self.calls: list[tuple[str, tuple[str, ...]]] = []
         self.targets_code = 0
+        self.targets_reason = "stale"
         self.dry_run = CommandResult(0, "order c1 buy 005930 3: approved\n", "")
         self.writes_preview = True
         self.order_code = 0
@@ -93,7 +94,7 @@ class FakeCommands:
             if self.targets_code == 0:
                 (self.settings.targets_dir / f"{day}.json").write_text("{}")
                 return CommandResult(0, "{}", "")
-            reason = {"targets": None, "reason": "stale", "message": "prices are old"}
+            reason = {"targets": None, "reason": self.targets_reason, "message": "prices are old"}
             return CommandResult(self.targets_code, json.dumps(reason), "error: prices are old\n")
         if args[0] == "check-session":
             assert interruptible and list(args) == ["check-session", "--json"]
@@ -1167,3 +1168,116 @@ def test_stopped_session_checks_are_done_again(tmp_path: Path) -> None:
     assert [args[0] for _, args in world.commands.calls] == ["fills", "check-session", "fills", "check-session", "sync"]
     step = world.days.read(DAY).after_close
     assert step["status"] == "done" and step["attempts"] == 1 and step["session"] == "ok"
+
+
+
+# ---- I75 묵은 종가로 거부된 날 ----
+
+
+def _close(world: World, day: date) -> None:
+    from decimal import Decimal
+
+    from roboframework.storage import IndexCloseStore
+
+    IndexCloseStore(world.targets_settings.data_dir).update(Market.KR, "KOSPI", {day: Decimal("2500")})
+
+
+def _stale_morning(world: World) -> None:
+    _close(world, date(2026, 12, 30))
+    world.commands.targets_code, world.commands.targets_reason = 5, "stale_calendar"
+    world.at(kst(DAY, 7, 30))
+
+
+def _waiting_texts(world: World) -> list[str]:
+    return [text for text in world.texts() if "종가를 기다리는 중" in text]
+
+
+def test_close_arriving_after_the_refusal_still_trades_once(tmp_path: Path) -> None:
+    """07:30에 거부된 뒤 종가가 오면 그날 목표를 받아 한 번 묻고 한 번 주문한다. 기다림은 한 번만 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    world = World(tmp_path)
+    _stale_morning(world)
+    world.at(kst(DAY, 7, 31))
+    world.at(kst(DAY, 8))
+    assert len(_waiting_texts(world)) == 1
+    assert "08:30까지 오면 목표를 다시 만든다" in _waiting_texts(world)[0]
+    assert world.days.read(DAY).targets is None and world.outbox()[-1]["kind"] == "text"
+    again = TradingLoop(world.settings, world.commands, world.stop, clock=lambda: world.now,
+                        background=lambda work: work())
+    world.loop = again
+    world.at(kst(DAY, 8, 5))
+    assert len(_waiting_texts(world)) == 1  # 다시 켜도 되풀이하지 않는다
+
+    _close(world, date(2026, 12, 31))
+    world.commands.targets_code = 0
+    world.at(kst(DAY, 8, 10))
+    assert world.commands.names().count("targets") == 2
+    assert world.commands.names().count("dry-run") == 1
+    world.answer("approved")
+    world.at(kst(DAY, 8, 11))
+    world.at(kst(DAY, 9, 1))
+    world.at(kst(DAY, 9, 2))
+    assert world.commands.names().count("dry-run") == 1 and world.commands.names().count("run") == 1
+    assert [item["kind"] for item in world.outbox()].count("confirmation") == 1
+    assert world.days.read(DAY).order["status"] == "done"
+
+
+def test_close_that_never_arrives_skips_the_day_with_the_reason(tmp_path: Path) -> None:
+    """마지막 시각까지 종가가 오지 않으면 목표 서비스가 실패로 바꾸고, 매매 서비스는 까닭을 알리고 그날을 건너뛴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    world = World(tmp_path)
+    _stale_morning(world)
+    world.at(kst(DAY, 8, 29))
+    world.at(kst(DAY, 8, 30))
+    world.at(kst(DAY, 9, 1))
+    state = world.days.read(DAY)
+    assert state.targets["status"] == "failed" and "08:30까지 직전 거래일의 종가가 오지 않음" in state.targets["detail"]
+    assert any("목표를 만들지 못해 오늘은 주문하지 않는다" in text for text in world.texts())
+    assert "dry-run" not in world.commands.names() and "run" not in world.commands.names()
+
+
+def test_close_near_the_approval_deadline_is_asked_before_the_open(tmp_path: Path) -> None:
+    """마지막 시각 바로 전에 오면 확인 요청을 보내고, 만료(개장)는 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    world = World(tmp_path)
+    _stale_morning(world)
+    _close(world, date(2026, 12, 31))
+    world.commands.targets_code = 0
+    world.at(kst(DAY, 8, 29))
+    confirmation = [item for item in world.outbox() if item["kind"] == "confirmation"]
+    assert len(confirmation) == 1 and confirmation[0]["expires_at"] == kst(DAY, 9).isoformat()
+
+
+def test_other_target_failures_still_stop_the_day(tmp_path: Path) -> None:
+    """묵은 종가가 아닌 실패는 지금처럼 그날을 멈추고 기다린다고 알리지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    world = World(tmp_path)
+    _close(world, date(2026, 12, 30))
+    world.commands.targets_code, world.commands.targets_reason = 4, "stale_quotes"
+    world.at(kst(DAY, 7, 30))
+    assert world.days.read(DAY).targets["status"] == "failed"
+    assert _waiting_texts(world) == []
+
+
+def test_waiting_without_a_deadline_text_is_still_safe(tmp_path: Path) -> None:
+    """마지막 시각을 읽을 수 없는 기다림도 주문하지 않고, 건너뛰기 기준에 그날을 멈춘다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    world = World(tmp_path)
+    path = result_path(world.settings.targets_dir, DAY)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"day": DAY.isoformat(), "status": "waiting", "detail": "stale_calendar: x"}))
+    world.trading_at(kst(DAY, 7, 31))
+    assert "마지막 시각까지 오면" in _waiting_texts(world)[0]
+    world.trading_at(kst(DAY, 9, 30))
+    assert world.days.read(DAY).targets == {"status": "failed", "detail": "not arrived"}
+    assert "run" not in world.commands.names()

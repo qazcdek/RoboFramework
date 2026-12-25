@@ -450,6 +450,8 @@ def test_experiment_values_are_passed_when_set(world: World, tmp_path: Path) -> 
 
     @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
     """
+    for folder in (tmp_path / "experiments" / "journal", tmp_path / "home" / "allocations", tmp_path / "holdout"):
+        folder.mkdir(parents=True)
     world.values |= {
         "ROBOFRAMEWORK_JOURNAL_DIR": str(tmp_path / "experiments" / "journal"),
         "ROBOFRAMEWORK_ALLOCATION_DIR": "~/allocations",
@@ -485,3 +487,54 @@ def test_missing_experiment_values_are_not_passed(world: World) -> None:
         "ROBOFRAMEWORK_ALLOCATION_TRIAL",
     ):
         assert name not in env
+
+
+@pytest.mark.parametrize(
+    ("values", "shell", "word"),
+    [
+        ({"ROBOFRAMEWORK_JOURNAL_DIR": "relative/journal"}, {}, "절대 경로가 아니어서"),
+        ({"ROBOFRAMEWORK_JOURNAL_DIR": "/no/such/journal"}, {}, "폴더 /no/such/journal가 없어"),
+        ({"ROBOFRAMEWORK_ALLOCATION_TRIAL": "abc"}, {}, "양의 정수가 아니어서"),
+        ({"ROBOFRAMEWORK_ALLOCATION_TRIAL": "0"}, {}, "양의 정수가 아니어서"),
+        ({"ROBOFRAMEWORK_HOLDOUT_DIR": "/a"}, {"ROBOFRAMEWORK_HOLDOUT_DIR": "/b"}, "달라 넘기지 않는다"),
+        ({}, {"ROBOFRAMEWORK_ALLOCATION_DIR": "/no/such/allocations"}, "없어 넘기지 않는다"),
+    ],
+)
+def test_bad_model_values_are_dropped_with_a_warning(
+    world: World, values: dict[str, str], shell: dict[str, str], word: str
+) -> None:
+    """모델 화면만 쓰는 값이 틀리거나 셸과 다르거나 폴더가 없으면 엔진 API를 막지 않고 그 값만 빼고 경고한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
+    """
+    world.values |= values
+    world.write()
+    world.shell |= shell
+    code, body = world.run("run")
+    assert code == EXIT_OK and body["state"] == "ready"
+    assert any(word in warning for warning in body["warnings"]), body["warnings"]
+    (_, env), = world.started
+    for name in (*values, *shell):
+        assert name not in env
+
+
+def test_service_secret_file_paths_are_passed(world: World, tmp_path: Path) -> None:
+    """서비스마다 나눈 키 파일의 경로(값이 아님)를 넘긴다. 아직 없어도 넘기고, 틀리면 빼고 경고한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
+    """
+    world.values |= {
+        "ROBOFRAMEWORK_COLLECTION_SECRETS_FILE": str(tmp_path / "secrets-collection.json"),
+        "ROBOFRAMEWORK_TRADING_SECRETS_FILE": "~/secrets-trading.json",
+        "ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE": "relative.json",
+    }
+    world.write()
+    world.shell |= {"ROBOFRAMEWORK_REALTIME_SECRETS_FILE": str(tmp_path / "secrets-realtime.json")}
+    code, body = world.run("run")
+    assert code == EXIT_OK and body["state"] == "ready"
+    (_, env), = world.started
+    assert env["ROBOFRAMEWORK_COLLECTION_SECRETS_FILE"] == str(tmp_path / "secrets-collection.json")
+    assert env["ROBOFRAMEWORK_TRADING_SECRETS_FILE"] == str(tmp_path / "home" / "secrets-trading.json")
+    assert env["ROBOFRAMEWORK_REALTIME_SECRETS_FILE"] == str(tmp_path / "secrets-realtime.json")
+    assert "ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE" not in env
+    assert any("ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE" in warning for warning in body["warnings"])
