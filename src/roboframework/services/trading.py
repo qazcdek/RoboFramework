@@ -22,6 +22,7 @@ from roboframework.services.commands import CommandResult, RunModule
 from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
 from roboframework.services.order_preview import (
     PreviewError,
+    list_summary_message,
     order_list_messages,
     read_names,
     read_preview,
@@ -106,6 +107,19 @@ AUTO_REQUEST_LIMIT = timedelta(minutes=10)
 # 이보다 더 미래 시각의 켜기는 거른다(시계가 조금 어긋나는 것만 받아 준다).
 AUTO_REQUEST_SKEW = timedelta(minutes=1)
 _BY_TEXT = {"app": "앱", "telegram": "텔레그램", "command": "명령"}
+# 아침 목록(13.5.2). 승인이 필요 없는 거래일에 버튼 없이 보내고 그대로 주문한다.
+ORDER_LIST = "order_list"
+LIST_FAILED = "list_failed"
+LIST_NOT_SENT_TEXT = "아침 목록을 보내지 못한 채 주문했어요."
+# 낸 주문이 없는 날의 첫 줄(13.5.2).
+LIST_NOT_SENT_NO_ORDER_TEXT = "아침 목록을 보내지 못했어요."
+# 목록 날의 시험 회차 시간 한도(초). 개장까지 남은 시간이 더 짧으면 그것을 쓴다(13.5.2).
+LIST_DRY_RUN_TIMEOUT = 300.0
+LIST_TOO_LATE = "too late"
+LIST_TOO_LATE_TO_SEND = "too late to send"
+LIST_DRY_RUN_STALLED = "시험 회차가 시간 한도 안에 끝나지 않음"
+# 결과 알림에 적는 늦음의 까닭.
+_LIST_DETAIL_TEXT = {LIST_TOO_LATE: "개장이 지나 만들지 않음", LIST_TOO_LATE_TO_SEND: "개장이 지나 보내지 않음"}
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -193,6 +207,16 @@ class TradingDayState:
         return f"trade-{self.day.isoformat()}"
 
     @property
+    def list_id(self) -> str:
+        """아침 목록의 요청 이름(13.5.2)."""
+        return f"list-{self.day.isoformat()}"
+
+    @property
+    def needs_approval(self) -> bool:
+        """승인이 필요한 날인지. 모르면(`null`, 읽을 수 없음) 필요한 날로 본다(13.4)."""
+        return self.approval_needed is not False
+
+    @property
     def auto_off(self) -> bool:
         """자동 투자가 꺼져 있어 그날 주문하지 않았는지(그날을 끝낸 까닭, 13.10)."""
         return (self.order or {}).get("detail") == AUTO_OFF
@@ -221,8 +245,8 @@ class TradingDayState:
         if data.get("approval") not in (None, "approved", "rejected", "expired"):
             raise ValueError("approval is unknown")
         needed = data.get("approval_needed")
-        if needed is not None and not isinstance(needed, bool):
-            raise ValueError("approval_needed must be a boolean")
+        if not isinstance(needed, bool):
+            needed = None  # 읽을 수 없으면 승인이 필요한 날로 본다(13.4)
         notices = data.get("notices", [])
         if not isinstance(notices, list) or not all(isinstance(item, str) for item in notices):
             raise ValueError("notices must be a list of names")
@@ -467,11 +491,17 @@ class TradingLoop:
             return
         if state.targets is None or self._blocked is not None:
             return
-        if state.approval_needed and state.confirmation is None:
+        if state.confirmation is None:
             if self._local().time() < CONFIRM_TIME:
                 return
-            state = self._confirm(state)
-            if state.is_over:
+            if state.needs_approval:
+                state = self._confirm(state)
+                if state.is_over:
+                    return
+            elif not _order_started(state):
+                # 아침 목록(13.5.2). 이 tick에서는 주문하지 않고, 다음 tick이 끄기와 늦음을 다시 본 뒤 주문한다.
+                # 시작만 적힌 주문이 있으면(다시 켬) 목록 없이 그 주문을 다시 부른다.
+                self._send_list(state)
                 return
         if self._now() >= self._order_at:
             self._order(state)
@@ -543,31 +573,12 @@ class TradingLoop:
             state = replace(state, confirmation={"status": "failed", "detail": refusal})
             self._days.write(state)
             return state
-        preview_file = self._preview_file(day)
-        try:
-            preview_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            # 지난 회차의 파일로 메시지를 만들지 않게 먼저 지운다.
-            preview_file.unlink(missing_ok=True)
-        except OSError as error:
-            _LOG.error("cannot clear the preview file: %s", type(error).__name__)
-        result = self._run_module(
-            "roboframework.trading",
-            ["run", "--targets", path, "--dry-run", "--preview-out", str(preview_file)],
-            self._seconds_until_deadline(),
-            True,
-        )
+        preview_file = self._preview_file(day, state.request_id)
+        result = self._dry_run(path, preview_file, self._seconds_until_deadline())
         if self._stop.is_set() and result.code is None:
             return state
         if result.code == AUTO_OFF_EXIT:
-            # 자동 투자가 꺼짐(13.10). 승인을 묻지 않고 그날을 끝낸다. 도중에 다시 켜도 진짜 회차를 부르지 않는다.
-            state = replace(
-                state,
-                confirmation={"status": AUTO_OFF},
-                order={"status": "skipped", "detail": AUTO_OFF, "at": self._now().isoformat()},
-            )
-            state = self._tell_auto_off(state)
-            self._days.write(state)
-            return state
+            return self._end_auto_off(state)
         if result.code not in _DRY_RUN_OK:
             detail = _command_failure(result)
             self._post(f"[매매] {day} 주문 미리 보기가 실패해 오늘은 주문하지 않는다: {detail}")
@@ -618,12 +629,123 @@ class TradingLoop:
         self._days.write(state)
         return state
 
+    def _send_list(self, state: TradingDayState) -> TradingDayState:
+        """아침 목록을 만들어 버튼 없이 보낸다(13.5.2). 만들지 못해도 그날을 멈추지 않고 주문 단계로 간다."""
+        day = state.day
+        expires_at = self._expires_at
+        if self._now() >= expires_at:
+            state = replace(state, confirmation={"status": "skipped", "detail": LIST_TOO_LATE})
+            self._days.write(state)
+            return state
+        path = str((state.targets or {}).get("copy", ""))
+        tag = account_tag(self._settings.trading_dir)
+        problem = "계좌 종류를 알 수 없음" if tag == UNKNOWN_TAG else self._copy_problem(state)
+        if problem is not None:
+            return self._list_failed(state, problem)
+        preview_file = self._preview_file(day, state.list_id)
+        # 멈춘 시험 회차가 매매 고리를 개장 뒤까지 붙잡지 않게 짧게 끊는다(13.5.2).
+        timeout = min(LIST_DRY_RUN_TIMEOUT, (expires_at - self._now()).total_seconds())
+        result = self._dry_run(path, preview_file, timeout)
+        if self._stop.is_set() and result.code is None:
+            return state
+        if result.code is None:
+            return self._list_failed(state, LIST_DRY_RUN_STALLED)
+        if result.code == AUTO_OFF_EXIT:
+            return self._end_auto_off(state)
+        if result.code not in _DRY_RUN_OK:
+            return self._list_failed(state, f"주문 미리 보기가 실패함: {_command_failure(result)}")
+        try:
+            if not self._targets_unchanged(state):
+                raise PreviewError("목표 파일이 목표를 받은 뒤 바뀜")
+            preview = read_preview(preview_file, day)
+            names = read_names(self._settings.data_dir, day)
+            listing = order_list_messages(preview, names, tag=tag)
+            summary = list_summary_message(
+                preview,
+                names,
+                order_at=self._order_at,
+                method=target_method(Path(path)),
+                listed=len(listing),
+                tag=tag,
+                previous=read_previous_day(self._settings.trading_dir / JOURNAL_FILE_NAME, day),
+            )
+        except (PreviewError, ArithmeticError, ValueError, TypeError) as error:
+            detail = str(error) if isinstance(error, PreviewError) else f"메시지를 만들 수 없음: {error!r}"
+            return self._list_failed(state, detail)
+        if self._now() >= expires_at:
+            state = replace(state, confirmation={"status": "skipped", "detail": LIST_TOO_LATE_TO_SEND})
+            self._days.write(state)
+            return state
+        try:
+            self._folder.post_order_list(state.list_id, [*listing, summary], expires_at=expires_at)
+        except (OSError, ValueError) as error:
+            return self._list_failed(state, f"보낼 함에 두지 못함: {type(error).__name__}")
+        state = replace(
+            state,
+            confirmation={
+                "kind": ORDER_LIST,
+                "request_id": state.list_id,
+                "sent_at": self._now().isoformat(),
+                "expires_at": expires_at.isoformat(),
+            },
+        )
+        self._days.write(state)
+        _LOG.info("left the morning order list of %s in the outbox", day)
+        return state
+
+    def _list_failed(self, state: TradingDayState, detail: str) -> TradingDayState:
+        """아침 목록을 만들지 못했다. 알리지 않고 적기만 한다(주문 결과 알림이 함께 알린다)."""
+        _LOG.warning("cannot make the morning order list of %s: %s", state.day, detail)
+        state = replace(state, confirmation={"status": LIST_FAILED, "detail": detail})
+        self._days.write(state)
+        return state
+
+    def _dry_run(self, path: str, preview_file: Path, timeout: float) -> CommandResult:
+        """시험 회차를 불러 미리 보기 파일을 쓰게 한다. 지난 회차의 파일로 메시지를 만들지 않게 먼저 지운다."""
+        try:
+            preview_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            preview_file.unlink(missing_ok=True)
+        except OSError as error:
+            _LOG.error("cannot clear the preview file: %s", type(error).__name__)
+        return self._run_module(
+            "roboframework.trading",
+            ["run", "--targets", path, "--dry-run", "--preview-out", str(preview_file)],
+            timeout,
+            True,
+        )
+
+    def _end_auto_off(self, state: TradingDayState) -> TradingDayState:
+        """시험 회차가 자동 투자 꺼짐이다(13.10). 묻거나 알리지 않고 그날을 끝낸다. 다시 켜도 진짜 회차를 부르지 않는다."""
+        state = replace(
+            state,
+            confirmation={"status": AUTO_OFF},
+            order={"status": "skipped", "detail": AUTO_OFF, "at": self._now().isoformat()},
+        )
+        state = self._tell_auto_off(state)
+        self._days.write(state)
+        return state
+
+    def _list_note(self, state: TradingDayState, *, ordered: bool = True) -> str | None:
+        """아침 목록의 날인데 봇이 보낸 표시가 없으면 결과 알림의 첫 줄에 붙일 글. 아니면 None이다.
+
+        낸 주문이 없으면(`ordered`가 거짓) "보내지 못했어요"로 쓴다(13.5.2).
+        """
+        if state.needs_approval:
+            return None
+        if self._folder.list_sent(state.list_id):
+            return None
+        confirmation = state.confirmation or {}
+        detail = confirmation.get("detail") if confirmation.get("status") in (LIST_FAILED, "skipped") else None
+        detail = _LIST_DETAIL_TEXT.get(str(detail), detail) if detail else None
+        head = LIST_NOT_SENT_TEXT if ordered else LIST_NOT_SENT_NO_ORDER_TEXT
+        return head + (f"\n까닭: {detail}" if detail else "")
+
     def _order(self, state: TradingDayState) -> None:
         day = state.day
-        if state.approval_needed and state.approval is None:
+        if state.needs_approval and state.approval is None:
             state = replace(state, approval=self._approval(state))
             self._days.write(state)
-        if state.approval_needed and state.approval != "approved":
+        if state.needs_approval and state.approval != "approved":
             why = "거절" if state.approval == "rejected" else "만료"
             self._post(f"[매매] {day} 승인이 없어({why}) 오늘은 주문하지 않았다.")
             self._days.write(replace(state, order={"status": "skipped", "detail": state.approval}))
@@ -652,13 +774,21 @@ class TradingLoop:
             record = _read_result(self._settings.trading_dir / "last_result.json", started)
             if record is not None and record.get("orders"):
                 text = self._result_text(day, result, started)
-                self._post(f"[매매] {day} 자동 투자가 꺼져 남은 주문을 내지 않았다.\n{text}")
+                note = self._list_note(state)
+                head = f"[매매] {day} {note}\n" if note else f"[매매] {day} "
+                self._post(f"{head}자동 투자가 꺼져 남은 주문을 내지 않았다.\n{text}")
                 state = replace(state, notices=(*state.notices, AUTO_OFF_TOLD))
             else:
                 state = self._tell_auto_off(state)
             self._days.write(state)
         else:
-            self._post(self._result_text(day, result, started))
+            text = self._result_text(day, result, started)
+            record = _read_result(self._settings.trading_dir / "last_result.json", started)
+            note = self._list_note(state, ordered=bool(record and record.get("orders")))
+            if note is not None:
+                # 첫 줄을 바꾸고, 원래 첫 줄은 머리말 없이 둘째 줄로 둔다(13.5.2).
+                text = f"[매매] {day} {note}\n" + text.removeprefix(f"[매매] {day} ")
+            self._post(text)
             self._days.write(replace(state, order=order))
         _LOG.info("order round of %s ended with exit code %s", day, result.code)
 
@@ -871,8 +1001,9 @@ class TradingLoop:
     def _copy_file(self, day: date) -> Path:
         return self._settings.trading_dir / "service" / "targets" / f"{day}.json"
 
-    def _preview_file(self, day: date) -> Path:
-        return self._settings.trading_dir / "service" / "previews" / f"{day}.json"
+    def _preview_file(self, day: date, request_id: str) -> Path:
+        """요청마다 따로 된 미리 보기 파일(13.4)."""
+        return self._settings.trading_dir / "service" / "previews" / f"{day}-{request_id}.json"
 
     def _approval(self, state: TradingDayState) -> str:
         if not state.confirmation or "request_id" not in state.confirmation:

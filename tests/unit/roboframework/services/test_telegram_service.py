@@ -454,3 +454,59 @@ def test_commands_from_another_chat_are_not_heard(tmp_path: Path) -> None:
     assert request is not None and (request.enabled, request.reason) == (False, "휴가")
     assert request.requested_at == datetime.fromtimestamp(1798934400, UTC)
     assert len(sent) == 2
+
+
+def test_order_list_is_sent_without_buttons_and_marked(setup) -> None:
+    """아침 목록은 글을 차례로 버튼 없이 보내고, 다 보낸 뒤 보낸 표시를 쓰고 지운다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    loop, bot, folder, _ = setup
+    folder.post_order_list("list-2027-01-04", ["목록", "요약"], expires_at=NOW + timedelta(hours=1))
+    assert not folder.list_sent("list-2027-01-04")
+
+    assert loop.step() == 0.0
+
+    assert bot.sent == ["목록", "요약"] and bot.confirmations == []
+    assert folder.list_sent("list-2027-01-04") and not folder.list_sent("list-2027-01-05")
+    assert list(folder.outbox()) == []
+
+
+def test_order_list_after_the_open_is_not_sent(setup, tmp_path: Path) -> None:
+    """만료(개장 시각)가 지난 목록은 보내지 않고 failed/로 옮기며 보낸 표시를 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    loop, bot, folder, _ = setup
+    folder.post_order_list("list-2027-01-04", ["목록"], expires_at=NOW)
+    loop.step()
+    assert bot.sent == [] and not folder.list_sent("list-2027-01-04")
+    assert len(list((tmp_path / "failed").iterdir())) == 1
+
+
+def test_order_list_cut_off_is_sent_again_without_mark(setup) -> None:
+    """보내다 끊기면 표시 없이 남기고 다음에 처음부터 다시 보낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#143-텔레그램-폴더
+    """
+    loop, bot, folder, _ = setup
+    folder.post_order_list("list-2027-01-04", ["목록", "요약"], expires_at=NOW + timedelta(hours=1))
+    bot.send_error = TelegramError("down", kind=FailureKind.TRANSIENT, code=502)
+    assert loop.step() == FIRST_BACKOFF
+    assert not folder.list_sent("list-2027-01-04") and len(list(folder.outbox())) == 1
+    bot.send_error = None
+    loop.step()
+    assert bot.sent == ["목록", "요약"] and folder.list_sent("list-2027-01-04")
+
+
+def test_order_list_request_id_cannot_escape(setup) -> None:
+    """보낸 표시의 이름은 폴더 밖을 가리키지 못한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#143-텔레그램-폴더
+    """
+    _, _, folder, _ = setup
+    for bad in ("../x", "", ".hidden", "a/b"):
+        with pytest.raises(ValueError):
+            folder.post_order_list(bad, ["x"], expires_at=NOW + timedelta(hours=1))
+        with pytest.raises(ValueError):
+            folder.list_sent(bad)

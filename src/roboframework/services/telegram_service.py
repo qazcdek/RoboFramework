@@ -304,12 +304,35 @@ class BotLoop:
         if content["kind"] == "text":
             self._bot.send_text(content["text"])
             return
+        if content["kind"] == "order_list":
+            self._send_order_list(content)
+            return
         if content["kind"] != "confirmation":
             raise ValueError("unknown kind")
         expires_at = require_aware(datetime.fromisoformat(content["expires_at"]), "expires_at")
         if expires_at <= require_aware(self._clock(), "clock()"):
             raise ValueError("the confirmation expired before it was sent")
         self._bot.send_confirmation(content["request_id"], content["text"], expires_at=expires_at)
+
+    def _send_order_list(self, content: Mapping[str, object]) -> None:
+        """아침 목록을 버튼 없이 차례로 보내고, 다 보내면 보낸 표시를 쓴다(13.5.2). 만료가 지났으면 보내지 않는다."""
+        request_id, texts = content["request_id"], content["texts"]
+        if not isinstance(request_id, str) or not isinstance(texts, list) or not texts:
+            raise ValueError("malformed order list")
+        if not all(isinstance(text, str) and text.strip() for text in texts):
+            raise ValueError("malformed order list")
+        expires_at = require_aware(datetime.fromisoformat(str(content["expires_at"])), "expires_at")
+        if expires_at <= require_aware(self._clock(), "clock()"):
+            raise ValueError("the order list expired before it was sent")
+        for text in texts:
+            self._bot.send_text(text)
+        try:
+            self._folder.write_list_sent(request_id, sent_at=require_aware(self._clock(), "clock()"))
+        except OSError as error:
+            # 표시가 없으면 매매 서비스는 그래도 주문하고 결과 알림에 적는다. 다시 보내지는 않는다.
+            _LOG.error("sent %s but cannot mark it sent: %s", request_id, type(error).__name__)
+            return
+        _LOG.info("sent the morning order list %s", request_id)
 
     def _reply(self, text: str) -> None:
         from roboframework.notify.telegram import TelegramError

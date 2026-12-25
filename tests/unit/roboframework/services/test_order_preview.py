@@ -18,6 +18,7 @@ from roboframework.services.order_preview import (
     RULE_NOTE,
     PreviewError,
     PreviousDay,
+    list_summary_message,
     order_list_messages,
     read_names,
     read_preview,
@@ -487,3 +488,25 @@ def test_broken_previous_records_leave_only_those_lines_out(tmp_path: Path, brok
     loaded = read_preview(_written(tmp_path, preview([order("005930", "buy", "1", "1000")])), DAY)
     summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES, previous=previous)
     assert "전날" not in summary and "주문 뒤 현금" in summary
+
+
+def test_list_summary_has_the_same_body_with_its_own_head_and_tail(tmp_path: Path) -> None:
+    """아침 목록의 요약은 승인 요청의 요약과 몸통이 같고, 머리는 그대로 주문한다는 말과 주문 시각, 끝은 글로 바꿀 수 없다는 말과 멈추는 법이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    loaded = read_preview(_written(tmp_path, preview([order("005930", "buy", "100", "72000")])), DAY)
+    approval = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES, tag="[모의매매]").splitlines()
+    order_at = datetime.combine(DAY, time(9, 1), KST)
+    listed = list_summary_message(loaded, {}, order_at=order_at, tag="[모의매매]").splitlines()
+    assert listed[0] == "[모의매매] 2026-12-24 오늘은 이렇게 주문해요. 답이 없으면 개장 1분 뒤에 이대로 주문해요."
+    assert listed[1] == "주문 시각: 09:01"
+    assert listed[2:-3] == approval[2:]
+    assert listed[-3:] == [
+        "",
+        "아직 글로는 바꿀 수 없어요.",
+        "지금 막으려면 /halt(/resume까지 이어져요). "
+        "자동 투자를 멈추려면 /auto off(주문 전에 닿으면 오늘 주문도 멈추고, 다시 켤 때까지 이어져요).",
+    ]
+    with pytest.raises(PreviewError, match="길이 한도"):
+        list_summary_message(loaded, {}, order_at=order_at, method="목표: " + "가" * 4000)

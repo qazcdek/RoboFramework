@@ -54,6 +54,10 @@ def preview_of(day: date) -> dict:
     }
 
 
+# 매매 고리의 다음 tick(CHECK_INTERVAL). 목록 단계를 마친 tick에서는 주문하지 않는다(13.5.2).
+NEXT_TICK = timedelta(seconds=30)
+
+
 def kst(day: date, hour: int, minute: int = 0) -> datetime:
     """한국 시각.
 
@@ -109,7 +113,7 @@ class FakeCommands:
             return queue.pop(0) if len(queue) > 1 else queue[0]
         if "--dry-run" in args:
             out = Path(args[args.index("--preview-out") + 1])
-            day = date.fromisoformat(out.stem)
+            day = date.fromisoformat(out.stem[:10])  # <날짜>-<request_id>.json
             if self.writes_preview and self.dry_run.code in (0, 3):
                 out.write_text(json.dumps(preview_of(day)))
             return self.dry_run
@@ -211,7 +215,11 @@ class World:
         return [item.content for item in self.folder.outbox()]
 
     def texts(self) -> list[str]:
-        return [item["text"] for item in self.outbox()]
+        """보낼 함의 글. 아침 목록(order_list)은 빼고 본다(그것은 lists()가 본다)."""
+        return [item["text"] for item in self.outbox() if item["kind"] != "order_list"]
+
+    def lists(self) -> list[dict]:
+        return [item for item in self.outbox() if item["kind"] == "order_list"]
 
     def answer(self, decision: str, *, expired: bool = False, day: date = DAY) -> None:
         self.folder.write_answer(
@@ -244,7 +252,7 @@ def test_approved_day_makes_targets_asks_and_orders(tmp_path: Path) -> None:
     assert confirmation["expires_at"] == kst(DAY, 9).isoformat()
     assert "승인 1/3번째 날" in confirmation["text"]
     assert "목표: 1층 예측과 고정 규칙으로 정했다." in confirmation["text"]
-    preview_file = world.settings.trading_dir / "service" / "previews" / "2027-01-04.json"
+    preview_file = world.settings.trading_dir / "service" / "previews" / "2027-01-04-trade-2027-01-04.json"
     assert world.commands.calls[1] == (
         "roboframework.trading",
         ("run", "--targets", str(world.settings.trading_dir / "service" / "targets" / "2027-01-04.json"), "--dry-run", "--preview-out", str(preview_file)),
@@ -303,8 +311,9 @@ def test_approvals_are_counted_from_past_days(tmp_path: Path) -> None:
     world.at(kst(nxt, 7, 30))
     world.at(kst(nxt, 8))
     world.at(kst(nxt, 9, 1))
-    assert world.commands.names()[-2:] == ["targets", "run"]
+    assert world.commands.names()[-3:] == ["targets", "dry-run", "run"]
     assert world.days.read(nxt).approval_needed is False
+    assert [item["request_id"] for item in world.lists()] == [f"list-{nxt}"]
 
 
 def test_zero_approval_days_never_asks(tmp_path: Path) -> None:
@@ -315,7 +324,8 @@ def test_zero_approval_days_never_asks(tmp_path: Path) -> None:
     world = World(tmp_path, approval_days=0)
     for moment in (kst(DAY, 7, 30), kst(DAY, 8), kst(DAY, 9, 1)):
         world.at(moment)
-    assert world.commands.names() == ["targets", "run"]
+    assert world.commands.names() == ["targets", "dry-run", "run"]
+    assert not any(item["kind"] == "confirmation" for item in world.outbox())
 
 
 def test_failed_targets_stop_the_day(tmp_path: Path) -> None:
@@ -361,7 +371,7 @@ def test_missing_or_broken_preview_sends_no_confirmation(tmp_path: Path, content
     world = World(tmp_path)
     previews = world.settings.trading_dir / "service" / "previews"
     previews.mkdir(parents=True)
-    (previews / "2027-01-04.json").write_text(json.dumps(preview_of(DAY)))
+    (previews / "2027-01-04-trade-2027-01-04.json").write_text(json.dumps(preview_of(DAY)))
     world.commands.writes_preview = False
     if content is not None:
         world.commands.dry_run = CommandResult(0, "", "")
@@ -669,10 +679,13 @@ def test_order_failure_without_result_file_is_reported(tmp_path: Path) -> None:
         json.dumps({"at": kst(DAY - timedelta(days=3), 9, 1).isoformat(), "status": "done"})
     )
 
-    for moment in (kst(DAY, 7, 30), kst(DAY, 9, 1)):
+    for moment in (kst(DAY, 7, 30), kst(DAY, 9, 1), kst(DAY, 9, 1) + NEXT_TICK):
         world.at(moment)
 
-    assert world.texts()[-1] == "[모의매매] 2027-01-04 주문 결과: 끝나지 못함 (종료 코드 1)\nstopped: BrokerError: down"
+    assert world.texts()[-1] == (
+        "[모의매매] 2027-01-04 아침 목록을 보내지 못했어요.\n까닭: 개장이 지나 만들지 않음\n"
+        "주문 결과: 끝나지 못함 (종료 코드 1)\nstopped: BrokerError: down"
+    )
 
 
 def test_broken_state_file_stops_the_day_once(tmp_path: Path) -> None:
@@ -761,9 +774,10 @@ NETWORK_DOWN = CommandResult(1, "", "stopped: NETWORK: cannot reach supabase\n")
 
 
 def _ordered_day(world: World, day: date = DAY) -> None:
-    """승인이 필요 없는 날의 목표와 주문까지 돌린다."""
+    """승인이 필요 없는 날의 목표와 주문까지 돌린다. 개장 뒤의 첫 tick은 목록 단계(늦음)이고 주문은 다음 tick이다."""
     world.at(kst(day, 7, 30))
     world.at(kst(day, 9, 1))
+    world.at(kst(day, 9, 1) + NEXT_TICK)
 
 
 def _after_close_calls(world: World) -> list[tuple[str, ...]]:
@@ -942,7 +956,7 @@ def test_failed_upload_leaves_orders_and_the_next_day_alone(tmp_path: Path) -> N
     world.commands.sync_error = RuntimeError("boom")
     _ordered_day(world, NEXT_DAY)
     assert world.days.read(NEXT_DAY).order["status"] == "done"
-    assert "2027-01-06 주문 결과: done" in world.texts()[-1]
+    assert "주문 결과: done" in world.texts()[-1] and "2027-01-06" in world.texts()[-1]
     world.at(kst(NEXT_DAY, 16))  # 예외를 내지 않는다.
     assert world.days.read(NEXT_DAY).after_close is None
     world.commands.sync_error = None
@@ -1063,6 +1077,7 @@ def test_slow_session_check_does_not_delay_the_order(tmp_path: Path) -> None:
         world.at(kst(DAY, 7, 40))
         assert started.wait(5)
         world.at(kst(DAY, 9, 1))
+        world.at(kst(DAY, 9, 1) + NEXT_TICK)
         assert world.days.read(DAY).order["status"] == "done"
         world.at(kst(DAY, 9, 2))  # 아직 도는 확인을 다시 띄우지 않는다
     finally:
@@ -1139,6 +1154,7 @@ def test_morning_check_that_cannot_start_a_thread_keeps_the_loop(tmp_path: Path)
     world.at(kst(DAY, 7, 41))
     assert tries == [1] and not world.loop._checking.is_set()
     world.at(kst(DAY, 9, 1))
+    world.at(kst(DAY, 9, 1) + NEXT_TICK)
     assert world.days.read(DAY).order["status"] == "done"
     world.at(kst(DAY, 16))
     assert _session_calls(world) == [("check-session", "--json")]
@@ -1513,6 +1529,7 @@ def test_late_off_is_applied_before_the_order(tmp_path: Path) -> None:
 
     world.loop._run_module = run_module
     world.at(kst(DAY, 9, 1))
+    world.at(kst(DAY, 9, 1) + NEXT_TICK)
     assert seen == [False]
 
     assert _switch(world)["enabled"] is False
@@ -1672,6 +1689,7 @@ def test_order_goes_on_once_the_off_is_written(tmp_path: Path, monkeypatch: pyte
     monkeypatch.undo()
     world.commands.order_code, world.commands.orders = 4, []
     world.at(kst(DAY, 9, 2))
+    world.at(kst(DAY, 9, 2) + NEXT_TICK)
     assert _switch(world)["enabled"] is False
     assert world.commands.names() == ["targets", "run"]
     assert world.days.read(DAY).auto_off
@@ -1733,3 +1751,330 @@ def test_unreadable_request_until_the_deadline_skips_the_day_with_the_true_reaso
     world.trading_at(kst(DAY, 10, 1))
     world.trading_at(kst(DAY, 10, 2))
     assert len([t for t in world.texts()[before:] if "자동 투자 요청을 읽지 못해" in t]) == 1
+
+
+# ---- 13.5.2 아침 목록 ----
+
+
+def _bot_sends_lists(world: World) -> None:
+    """봇처럼 보낼 함의 아침 목록을 보냈다고 표시하고 지운다."""
+    for item in world.folder.outbox():
+        if item.content and item.content["kind"] == "order_list":
+            world.folder.write_list_sent(item.content["request_id"], sent_at=world.now)
+            world.folder.remove(item)
+
+
+def test_list_day_sends_the_list_without_buttons_and_orders(tmp_path: Path) -> None:
+    """승인이 필요 없는 날 08:00에 버튼 없는 목록(주문 목록과 요약)을 두고, 답을 기다리지 않고 09:01에 그대로 주문한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 7, 59))
+    assert world.commands.names() == ["targets"]
+    world.at(kst(DAY, 8))
+    (item,) = world.lists()
+    assert item["request_id"] == "list-2027-01-04" and item["expires_at"] == kst(DAY, 9).isoformat()
+    listing, summary = item["texts"]
+    assert listing.startswith("[모의매매] 2027-01-04 주문 목록 (매도 0, 매수 1)")
+    lines = summary.splitlines()
+    assert lines[0] == "[모의매매] 2027-01-04 오늘은 이렇게 주문해요. 답이 없으면 개장 1분 뒤에 이대로 주문해요."
+    assert lines[1] == "주문 시각: 09:01"
+    assert lines[-2] == "아직 글로는 바꿀 수 없어요."
+    assert "/halt(/resume까지 이어져요)" in lines[-1] and "/auto off(주문 전에 닿으면 오늘 주문도 멈추고" in lines[-1]
+    assert "승인" not in summary and "글로 적어" not in summary and "계좌번호" not in summary
+    preview = world.settings.trading_dir / "service" / "previews" / "2027-01-04-list-2027-01-04.json"
+    assert world.commands.calls[1][1][-1] == str(preview)
+    assert world.days.read(DAY).confirmation["kind"] == "order_list"
+    assert not any(content["kind"] == "confirmation" for content in world.outbox())
+
+    _bot_sends_lists(world)
+    world.at(kst(DAY, 9, 1))
+    assert world.commands.names() == ["targets", "dry-run", "run"]
+    result = world.texts()[-1]
+    assert result.startswith("[모의매매] 2027-01-04 주문 결과: done") and "아침 목록" not in result
+    assert world.days.read(DAY).approval is None
+
+
+def test_restart_does_not_send_the_list_twice(tmp_path: Path) -> None:
+    """같은 날 다시 켜도 목록이 두 번 가지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    restarted = TradingLoop(world.settings, world.commands, world.stop, clock=lambda: world.now)
+    world.now = kst(DAY, 8, 5)
+    restarted.tick()
+    assert len(world.lists()) == 1 and world.commands.names() == ["targets", "dry-run"]
+
+
+def test_unsent_list_still_orders_and_says_so(tmp_path: Path) -> None:
+    """봇이 개장까지 목록을 보내지 못했으면(보낸 표시 없음) 그대로 주문하고 결과 알림의 첫 줄에 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    for moment in (kst(DAY, 7, 30), kst(DAY, 8), kst(DAY, 9, 1)):
+        world.at(moment)
+    assert world.commands.names() == ["targets", "dry-run", "run"]
+    lines = world.texts()[-1].splitlines()
+    assert lines[0] == "[모의매매] 2027-01-04 아침 목록을 보내지 못한 채 주문했어요."
+    assert lines[1].startswith("주문 결과: done (종료 코드 0)")
+
+
+@pytest.mark.parametrize("problem", ["dry_run", "preview", "unknown_mode"])
+def test_list_that_cannot_be_made_still_orders(tmp_path: Path, problem: str) -> None:
+    """시험 회차 실패, 읽을 수 없는 미리 보기, 모르는 계좌 종류면 목록 없이 그대로 주문하고 까닭을 결과 알림에 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0, mode=None if problem == "unknown_mode" else "paper")
+    if problem == "dry_run":
+        world.commands.dry_run = CommandResult(1, "", "stopped: BrokerError: down\n")
+    if problem == "preview":
+        world.commands.writes_preview = False
+    for moment in (kst(DAY, 7, 30), kst(DAY, 8)):
+        world.at(moment)
+    assert world.lists() == [] and world.texts() == []
+    state = world.days.read(DAY)
+    assert state.confirmation["status"] == "list_failed" and not state.is_over
+    world.at(kst(DAY, 9, 1))
+    assert world.commands.names()[-1] == "run"
+    lines = world.texts()[-1].splitlines()
+    assert lines[0].endswith("2027-01-04 아침 목록을 보내지 못한 채 주문했어요.")
+    assert lines[1].startswith("까닭: ") and lines[2].startswith("주문 결과: done")
+
+
+def test_auto_off_list_day_sends_no_list_and_no_order(tmp_path: Path) -> None:
+    """자동 투자가 꺼진 날은 목록을 보내지 않고 승인하는 날과 같이 그날을 끝낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.commands.dry_run = CommandResult(4, "", "stopped: AUTO_OFF\n")
+    for moment in (kst(DAY, 7, 30), kst(DAY, 8), kst(DAY, 9, 1)):
+        world.at(moment)
+    assert world.lists() == [] and world.commands.names() == ["targets", "dry-run"]
+    assert world.days.read(DAY).order["detail"] == "auto_off"
+    assert "자동 투자가 꺼져 있어" in world.texts()[-1]
+
+
+def test_list_on_a_late_opening_day(tmp_path: Path) -> None:
+    """늦게 여는 날(10:00)에도 목록은 08:00에 가고, 만료는 10:00, 주문 시각은 10:01이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    late = {"2027": {"holidays": [], "late_open": {"2027-01-04": "10:00"}}}
+    world = World(tmp_path, approval_days=0, holidays=late)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    (item,) = world.lists()
+    assert item["expires_at"] == kst(DAY, 10).isoformat()
+    assert item["texts"][-1].splitlines()[1] == "주문 시각: 10:01"
+    _bot_sends_lists(world)
+    world.at(kst(DAY, 9, 1))
+    assert world.commands.names() == ["targets", "dry-run"]
+    world.at(kst(DAY, 10, 1))
+    assert world.commands.names() == ["targets", "dry-run", "run"]
+
+
+def test_list_too_late_is_not_sent(tmp_path: Path) -> None:
+    """개장 뒤에 켜져 목록을 만들면 보내지 않고 주문하며 그렇다고 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+    world.trading_at(kst(DAY, 9, 1))
+    assert world.lists() == []
+    assert world.days.read(DAY).confirmation == {"status": "skipped", "detail": "too late"}
+    assert world.commands.names() == ["targets"]  # 목록 단계를 마친 tick에서는 주문하지 않는다
+    world.trading_at(kst(DAY, 9, 1) + NEXT_TICK)
+    assert world.texts()[-1].splitlines()[:2] == [
+        "[모의매매] 2027-01-04 아침 목록을 보내지 못한 채 주문했어요.",
+        "까닭: 개장이 지나 만들지 않음",
+    ]
+
+
+def test_approval_day_is_unchanged_by_the_list(tmp_path: Path) -> None:
+    """승인하는 날은 버튼 있는 확인 요청만 가고 목록은 가지 않으며, 결과 알림에 목록의 줄이 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    assert world.lists() == [] and world.outbox()[-1]["kind"] == "confirmation"
+    world.answer("approved")
+    world.at(kst(DAY, 9, 1))
+    assert world.texts()[-1].startswith("[모의매매] 2027-01-04 주문 결과: done")
+
+
+def _slow_dry_run(world: World, *, until: datetime | None, code: int | None, during=None) -> list[float]:
+    """시험 회차가 시간이 흐르게 한다. `until`이 없으면 받은 한도만큼 흐른다. 받은 한도를 돌려줄 목록에 적는다."""
+    timeouts: list[float] = []
+    inner = world.loop._run_module
+
+    def run_module(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        if "--dry-run" not in args:
+            return inner(module, args, timeout, interruptible)
+        timeouts.append(timeout)
+        if during is not None:
+            during()
+        world.now = until if until is not None else world.now + timedelta(seconds=timeout)
+        if code is None:
+            return CommandResult(None, "", "")
+        return inner(module, args, timeout, interruptible)
+
+    world.loop._run_module = run_module
+    return timeouts
+
+
+def test_stalled_list_dry_run_is_cut_at_five_minutes_and_orders_on_time(tmp_path: Path) -> None:
+    """목록 날의 시험 회차가 멈추면 5분에 끊고 목록 없이 적은 뒤, 그 tick에서는 주문하지 않고 09:01에 주문한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+    timeouts = _slow_dry_run(world, until=None, code=None)
+    world.at(kst(DAY, 8))
+    assert timeouts == [300.0] and world.now == kst(DAY, 8, 5)
+    state = world.days.read(DAY)
+    assert state.confirmation == {"status": "list_failed", "detail": "시험 회차가 시간 한도 안에 끝나지 않음"}
+    assert world.lists() == [] and world.commands.names() == ["targets"] and state.order is None
+    world.at(kst(DAY, 8, 5) + NEXT_TICK)
+    assert world.commands.names() == ["targets"]
+    world.at(kst(DAY, 9, 1))
+    assert world.commands.names() == ["targets", "run"]
+    lines = world.texts()[-1].splitlines()
+    assert lines[:2] == [
+        "[모의매매] 2027-01-04 아침 목록을 보내지 못한 채 주문했어요.",
+        "까닭: 시험 회차가 시간 한도 안에 끝나지 않음",
+    ]
+
+
+def test_list_dry_run_never_runs_past_the_opening(tmp_path: Path) -> None:
+    """개장 2분 전에 시작한 목록의 시험 회차는 한도가 2분이다(개장을 넘지 않는다).
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+    timeouts = _slow_dry_run(world, until=None, code=None)
+    world.trading_at(kst(DAY, 8, 58))
+    assert timeouts == [120.0] and world.now == kst(DAY, 9)
+    assert world.commands.names() == ["targets"]
+    world.trading_at(kst(DAY, 9, 1))
+    assert world.commands.names() == ["targets", "run"]
+
+
+def test_list_dry_run_that_ends_after_the_opening_is_not_sent(tmp_path: Path) -> None:
+    """시험 회차가 개장을 넘겨 끝나면 목록을 보내지 않고, 같은 tick에서 주문하지 않으며 다음 tick에 주문하고 까닭을 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+    _slow_dry_run(world, until=kst(DAY, 9, 5), code=0)
+    world.at(kst(DAY, 8))
+    assert world.lists() == [] and world.commands.names() == ["targets", "dry-run"]
+    assert world.days.read(DAY).confirmation == {"status": "skipped", "detail": "too late to send"}
+    world.at(kst(DAY, 9, 5) + NEXT_TICK)
+    assert world.commands.names() == ["targets", "dry-run", "run"]
+    assert world.texts()[-1].splitlines()[:2] == [
+        "[모의매매] 2027-01-04 아침 목록을 보내지 못한 채 주문했어요.",
+        "까닭: 개장이 지나 보내지 않음",
+    ]
+
+
+def test_auto_off_sent_during_the_list_dry_run_stops_the_order(tmp_path: Path) -> None:
+    """시험 회차가 도는 동안(08:30) 보낸 `/auto off`는 다음 tick에 스위치에 닿고, 주문 회차는 꺼진 스위치를 본다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+
+    def send_off() -> None:
+        world.folder.write_auto_request(AutoRequest(enabled=False, reason=None, requested_at=kst(DAY, 8, 30)))
+
+    timeouts = _slow_dry_run(world, until=kst(DAY, 9), code=None, during=send_off)
+    world.commands.order_code, world.commands.orders = 4, []
+    seen: list[bool] = []
+    slow = world.loop._run_module
+
+    def run_module(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        if args[0] == "run" and "--dry-run" not in args:
+            seen.append(_switch(world)["enabled"])
+        return slow(module, args, timeout, interruptible)
+
+    world.loop._run_module = run_module
+    world.at(kst(DAY, 8, 0))
+    assert timeouts == [300.0] and seen == []  # 개장에 끝나도 같은 tick에서 주문하지 않는다
+    world.at(kst(DAY, 9) + NEXT_TICK)
+    assert _switch(world)["enabled"] is False and seen == []
+    world.at(kst(DAY, 9, 1))
+    assert seen == [False] and world.days.read(DAY).auto_off
+    assert not any("주문했어요" in text for text in world.texts())
+
+
+def test_stalled_list_dry_run_on_a_late_opening_day(tmp_path: Path) -> None:
+    """늦게 여는 날(10:00)에도 목록의 시험 회차는 5분이고, 개장 2분 전이면 2분이며, 주문은 10:01이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    late = {"2027": {"holidays": [], "late_open": {"2027-01-04": "10:00"}}}
+    world = World(tmp_path, approval_days=0, holidays=late)
+    world.at(kst(DAY, 7, 30))
+    timeouts = _slow_dry_run(world, until=None, code=None)
+    world.trading_at(kst(DAY, 9, 58))
+    assert timeouts == [120.0]
+    world.trading_at(kst(DAY, 10) + NEXT_TICK)
+    assert world.commands.names() == ["targets"]
+    world.trading_at(kst(DAY, 10, 1))
+    assert world.commands.names() == ["targets", "run"]
+
+    (tmp_path / "early").mkdir()
+    other = World(tmp_path / "early", approval_days=0, holidays=late)
+    other.at(kst(DAY, 7, 30))
+    early = _slow_dry_run(other, until=None, code=None)
+    other.at(kst(DAY, 8))
+    assert early == [300.0] and other.commands.names() == ["targets"]
+
+
+def test_day_without_orders_says_the_list_was_not_sent(tmp_path: Path) -> None:
+    """목록을 보내지 못한 날에 낸 주문이 없으면 첫 줄은 "아침 목록을 보내지 못했어요."다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    world = World(tmp_path, approval_days=0)
+    world.commands.orders = []
+    for moment in (kst(DAY, 7, 30), kst(DAY, 8), kst(DAY, 9, 1)):
+        world.at(moment)
+    lines = world.texts()[-1].splitlines()
+    assert lines[0] == "[모의매매] 2027-01-04 아침 목록을 보내지 못했어요."
+    assert lines[1].startswith("주문 결과: done")
+
+
+@pytest.mark.parametrize("value", ["null", '"yes"'])
+def test_unknown_approval_needed_is_an_approval_day(tmp_path: Path, value: str) -> None:
+    """상태 파일의 `approval_needed`가 `null`이거나 읽을 수 없으면 승인이 필요한 날로 보아 버튼 있는 확인 요청을 보내고, 답이 없으면 주문하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#134-상태-파일
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+    path = world.days.path(DAY)
+    data = json.loads(path.read_text())
+    assert data["approval_needed"] is False
+    path.write_text(path.read_text().replace('"approval_needed": false', f'"approval_needed": {value}'))
+    assert world.days.read(DAY).needs_approval
+    world.at(kst(DAY, 8))
+    assert world.lists() == [] and world.outbox()[-1]["kind"] == "confirmation"
+    world.at(kst(DAY, 9, 1))
+    assert "run" not in world.commands.names()
+    assert world.texts()[-1] == "[매매] 2027-01-04 승인이 없어(만료) 오늘은 주문하지 않았다.".replace("[매매]", "[모의매매]")

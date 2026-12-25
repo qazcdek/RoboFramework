@@ -31,6 +31,13 @@ DEFAULT_TAG = "[매매]"
 LEFTOVER_WARNING = Decimal("0.05")
 STALE_PRICE_DAYS = 5
 RULE_NOTE = "목표: 1층 예측과 고정 규칙으로 정했다."
+# 아침 목록(13.5.2)의 첫 줄과 끝 줄.
+LIST_FIRST_LINE = "오늘은 이렇게 주문해요. 답이 없으면 개장 1분 뒤에 이대로 주문해요."
+LIST_LAST_LINES = (
+    "아직 글로는 바꿀 수 없어요.",
+    "지금 막으려면 /halt(/resume까지 이어져요). "
+    "자동 투자를 멈추려면 /auto off(주문 전에 닿으면 오늘 주문도 멈추고, 다시 켤 때까지 이어져요).",
+)
 
 _SIDES = {"buy": "매수", "sell": "매도"}
 # 주문 명령이 적는 못 사는 까닭(EngineTrading.md 9.8).
@@ -304,6 +311,47 @@ def summary_message(
 
     @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
     """
+    head = [
+        f"{tag} {preview.day} 오늘 주문을 승인할까요? (승인 {nth}/{total}번째 날)",
+        f"답할 수 있는 마지막 시각: {expires_at.astimezone(Market.KR.timezone):%H:%M}",
+    ]
+    return _summary(preview, names, head=head, tail=(), method=method, listed=listed, previous=previous)
+
+
+def list_summary_message(
+    preview: OrderPreview,
+    names: Mapping[str, str],
+    *,
+    order_at: datetime,
+    method: str = RULE_NOTE,
+    listed: int = 1,
+    tag: str = DEFAULT_TAG,
+    previous: PreviousDay | None = None,
+) -> str:
+    """아침 목록(승인이 필요 없는 날)의 버튼 없는 요약. 몸통은 승인 요청의 요약과 같다.
+
+    자르지 않고, 한도를 넘으면 PreviewError다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+    """
+    head = [
+        f"{tag} {preview.day} {LIST_FIRST_LINE}",
+        f"주문 시각: {order_at.astimezone(Market.KR.timezone):%H:%M}",
+    ]
+    tail = ("", *LIST_LAST_LINES)
+    return _summary(preview, names, head=head, tail=tail, method=method, listed=listed, previous=previous)
+
+
+def _summary(
+    preview: OrderPreview,
+    names: Mapping[str, str],
+    *,
+    head: Sequence[str],
+    tail: Sequence[str],
+    method: str,
+    listed: int,
+    previous: PreviousDay | None,
+) -> str:
     # 주문 뒤 현금처럼 위험 관리를 통과한 주문만 센다. 막힌 주문은 위험 관리 줄에 따로 적는다.
     passed = [order for order in preview.orders if order.approved]
     buys = [order for order in passed if order.side != "sell"]
@@ -316,8 +364,7 @@ def summary_message(
     # 원 단위로 적은 줄들의 합이 적은 주문 뒤 현금과 꼭 같도록 그 밖을 반올림한 값들로 셈한다.
     other = _rounded(preview.cash_after) - _rounded(model_cash) - _rounded(leftover) + _rounded(kept)
     lines = [
-        f"{tag} {preview.day} 오늘 주문을 승인할까요? (승인 {nth}/{total}번째 날)",
-        f"답할 수 있는 마지막 시각: {expires_at.astimezone(Market.KR.timezone):%H:%M}",
+        *head,
         f"앞서 보낸 주문 목록 메시지: {listed}개",
         *_previous_lines(preview, previous, passed, names),
         "",
@@ -371,6 +418,7 @@ def summary_message(
         lines.append(f"- {_name(order.symbol, names)} {side}: {reasons}")
     if len(blocked) > LISTED_BLOCKED:
         lines.append(f"- 외 {len(blocked) - LISTED_BLOCKED}건")
+    lines += list(tail)
     text = "\n".join(lines)
     if len(text) > MESSAGE_LIMIT:
         # 잘린 요약으로 승인받지 않게 보내지 않는다.

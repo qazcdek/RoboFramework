@@ -8,7 +8,7 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +25,8 @@ _AUTO_TAKING = ".auto_request.taking"
 _OUTBOX = "outbox"
 _ANSWERS = "answers"
 _FAILED = "failed"
+# 아침 목록을 다 보냈다는 표시(13.5.2). 봇이 쓰고 매매 서비스가 있는지만 본다.
+_SENT = ("feedback", "sent")
 _counter = itertools.count()
 
 
@@ -106,6 +108,41 @@ class TelegramFolder:
         return self._post(
             {"kind": "confirmation", "request_id": request_id, "text": text, "expires_at": expiry}
         )
+
+    def post_order_list(self, request_id: str, texts: Sequence[str], *, expires_at: datetime) -> Path:
+        """아침 목록 하나(버튼 없는 글 여럿)를 보낼 함에 둔다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+        """
+        _require_request_id(request_id)
+        if not texts or not all(isinstance(text, str) and text.strip() for text in texts):
+            raise ValueError("texts must be non-empty strs")
+        expiry = require_aware(expires_at, "expires_at").isoformat()
+        return self._post(
+            {"kind": "order_list", "request_id": request_id, "texts": list(texts), "expires_at": expiry}
+        )
+
+    def write_list_sent(self, request_id: str, *, sent_at: datetime) -> None:
+        """아침 목록을 다 보냈다고 적는다(봇).
+
+        @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+        """
+        _write_private(
+            self._sent_path(request_id),
+            {"request_id": request_id, "sent_at": require_aware(sent_at, "sent_at").isoformat()},
+        )
+
+    def list_sent(self, request_id: str) -> bool:
+        """아침 목록을 보낸 표시가 있는지. 읽지 못하면 없는 것으로 본다(그래도 주문은 한다).
+
+        @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
+        """
+        path = self._sent_path(request_id)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+            return False
+        return isinstance(data, dict) and data.get("request_id") == request_id
 
     def outbox(self) -> Iterator[OutboxItem]:
         """보낼 함의 파일을 이름 순(둔 순)으로 준다."""
@@ -223,15 +260,23 @@ class TelegramFolder:
         sync_folder(self._folder)
 
     def _answer_path(self, request_id: str) -> Path:
-        if not isinstance(request_id, str) or not request_id or "/" in request_id:
-            raise ValueError(f"bad request id {request_id!r}")
+        _require_request_id(request_id)
         return self._folder / _ANSWERS / f"{request_id}.json"
+
+    def _sent_path(self, request_id: str) -> Path:
+        _require_request_id(request_id)
+        return self._folder.joinpath(*_SENT, f"{request_id}.json")
 
     def _post(self, content: dict[str, Any]) -> Path:
         name = f"{time.time_ns():020d}-{os.getpid()}-{next(_counter):06d}.json"
         path = self._folder / _OUTBOX / name
         _write_private(path, content)
         return path
+
+
+def _require_request_id(request_id: object) -> None:
+    if not isinstance(request_id, str) or not request_id or "/" in request_id or request_id.startswith("."):
+        raise ValueError(f"bad request id {request_id!r}")
 
 
 def _auto_request(path: Path) -> AutoRequest | None:
