@@ -1939,3 +1939,24 @@ def test_bad_close_retry_fields_are_a_storage_error(
     with pytest.raises(TelegramError) as raised:
         make_bot().confirmations()
     assert raised.value.kind is FailureKind.STORAGE
+
+
+def test_close_retry_far_in_the_future_after_a_clock_jump_is_due(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """시계가 앞으로 튀었을 때 적은 다음 시각이 5분보다 먼 앞날이면, 시계가 돌아온 뒤 때가 된 것으로 보고 고친다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    start = clock[0]
+    fake.responses["editMessageText"] = [_fail(429, "Too Many Requests"), _ok(True)]
+    # 시계가 하루 앞으로 튄 채 실패해 다음 시각이 하루 뒤로 적힌다.
+    clock[0] = start + timedelta(days=1)
+    bot.close_confirmation("d-1", "닫음", quick=True)
+    fake.queue = []
+    # 시계가 돌아왔다. 5분 안의 앞날이면 기다리지만, 하루 뒤는 때가 된 것이다.
+    clock[0] = start
+    bot.poll(quick=True)
+    assert len(fake.calls("editMessageText")) == 2
+    assert _state(tmp_path)["confirmations"]["d-1"]["closed"] is True

@@ -2,7 +2,7 @@
 
 이 문서는 M5의 에이전트 넷(전략 수집 M5-T3, 통계량 툴 변환 M5-T4, 예측 모델 개발 M5-T5, 강화학습 트레이딩 M5-T6)이 함께 쓰는 틀과, 그 첫째인 **전략 수집 에이전트**의 상세 설계다(M5-T3). 격리 실행은 [격리 실행 설계](Isolation.md)에, LLM 연결과 비용 한도는 [외부 연결 설계 4절](Connectors.md#4-llm-연결)에, 실험 파일과 시도 기록은 [투자 모델 설계 11절](Models.md#11-실험과-자기-개선)과 [실험 실행기 설계](Experiments.md)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
-상태: 10절의 1단계(공통 틀)를 [roboframework.agents](../../../src/roboframework/agents/__init__.py)로 만들었다([13절](#13-공통-틀의-코드1단계)). 3단계(공개 알파 목록의 수집)를 만들었다([14절](#14-전략-수집의-코드3단계)). 4단계의 engine 몫(수집이 arXiv를 부름)과 5단계(보기와 손대기)를 만들었다([15절](#15-받기와-보기의-코드45단계)). 나머지 단계는 아직이다. 구현 단계는 [10절](#10-구현-단계)에 있다.
+상태: 10절의 1단계(공통 틀)를 [roboframework.agents](../../../src/roboframework/agents/__init__.py)로 만들었다([13절](#13-공통-틀의-코드1단계)). 3단계(공개 알파 목록의 수집)를 만들었다([14절](#14-전략-수집의-코드3단계)). 4단계의 engine 몫(수집이 arXiv를 부름)과 5단계(보기와 손대기)를 만들었다([15절](#15-받기와-보기의-코드45단계)). 9단계 가운데 변환(M5-T4, 식이 있는 카드만)과 제안 실행기를 만들었다([16절](#16-변환과-제안-실행기의-코드9단계)). 켜지 않았다. 예측 모델 개발 에이전트(M5-T5)는 설계만 정했다. 강화학습 트레이딩 에이전트(M5-T6)도 설계만 정했다. 나머지 단계는 아직이다. 구현 단계는 [10절](#10-구현-단계)에 있다.
 
 ## 1. 범위와 원칙
 
@@ -84,6 +84,7 @@
 ├── proposals/<에이전트>/<번호>.json  # 검사·실험·운용 시도의 제안(3.4)
 ├── views/                       # 믿는 코드가 만든 평가 보기(3.5)
 ├── collect/                     # 수집의 출처 목록, 받은 글(지우지 않음, 결정 3)
+├── convert/base_experiment.json # 사람이 두는 바탕 실험(16.4). 없으면 실험을 제안하지 않음
 └── runs/<에이전트>/<여섯 자리 번호>/  # 실행 기록(2.4)
 ```
 
@@ -122,22 +123,27 @@
 
 세 겹이다. 앞의 둘은 이미 있다.
 
-1. **돈의 한도**(R73): 유료 하루 1,000원, 한 달 20,000원, 무료의 그림자 값 하루 300원([외부 연결 설계 4.3](Connectors.md#43-비용-한도), [4.8](Connectors.md#48-무료-등급)). 모든 서비스와 함께 센다. 무료 300원도 모든 무료 호출(지금은 `llm.connection-test`뿐)의 합이다.
+1. **돈의 한도**(R73): 유료 하루 1,000원, 한 달 20,000원, 무료의 그림자 값 하루 800원([외부 연결 설계 4.3](Connectors.md#43-비용-한도), [4.8](Connectors.md#48-무료-등급)). 모든 서비스와 함께 센다. 무료 800원도 모든 무료 호출(에이전트와 `llm.connection-test`)의 합이다. 처음에는 300원이었으나, 돈이 들지 않는 무료 호출인데 수집이 하루 50~90편에서 막혀 리드가 800원으로 올렸다.
 2. **`caller`마다 하루 부르는 수**(`caller_daily_limits`, [외부 연결 설계 4.4](Connectors.md#44-설정)). 에이전트의 `caller`(6절)마다 처음 값을 둔다. 다시 부르기도 한 번씩 센다.
-3. **`caller` 무리의 몫**(새로): 유료 한도는 피드백과 함께 쓰므로 에이전트가 다 쓰면 피드백이 막힌다. 무료 300원도 수집이 다 쓰면 변환이 막힌다. 그래서 `caller`의 앞부분(무리)마다 몫을 둔다.
+3. **`caller` 무리의 몫**(새로): 유료 한도는 피드백과 함께 쓰므로 에이전트가 다 쓰면 피드백이 막힌다. 무료 800원도 수집이 다 쓰면 변환이 막힌다. 그래서 `caller`의 앞부분(무리)마다 몫을 둔다.
 
 | 무리(`caller`의 앞부분) | 유료 하루 | 유료 한 달 | 무료 그림자 하루 |
 | --- | --- | --- | --- |
-| `agent.` | 500원 | 10,000원 | 300원(모두, 아래 둘의 합) |
-| `agent.collect.` | 몫 없음(유료를 쓰지 않음) | 몫 없음 | **200원** |
+| `agent.` | 500원 | 10,000원 | 몫 없음(무료 전체 800원이 막음. 아래 둘의 합 700원) |
+| `agent.collect.` | `agent.`의 몫 안(무료 한도에서 이을 때만, S73) | 같음 | **600원**(처음 200원에서 올림) |
 | `agent.convert.` | 유료는 `agent.`의 몫 안 | 같음 | **100원** |
 
 - **세는 법.** `spent()`는 모든 서비스의 합이라 에이전트 몫과 견줄 수 없다. 비용 기록에 `spent_by_prefix(now, prefix) -> Spent`를 더한다. 기록의 `reserve`·`settle` 줄 가운데 `caller`가 그 앞부분으로 시작하는 것만 지금의 `spent()`와 같은 규칙(잡아 둔 줄은 정산 전까지 최악 값, KST의 오늘과 이번 달, 무료는 그림자 값)으로 더한다. 앞부분은 `.`로 끝나야 한다(`agent.`가 `agentx`를 잡지 않게).
 - **막는 곳은 잡아 두기 안이다.** 몫의 검사는 실행기가 아니라 비용 기록의 `reserve`가 한다. `reserve`는 이미 기록의 잠금(`flock`)을 쥔 채 합을 세고 줄을 덧붙이므로, 그 안에서 무리마다 `무리의 합 + 이번 호출의 최악 값(유료는 cost, 무료는 shadow_cost) > 몫`이면 `LLMBudgetError`(`budget`)를 낸다. 그래서 두 에이전트(또는 같은 에이전트의 두 프로세스)가 함께 돌아도, 둘째는 첫째가 잡아 둔 줄을 보고 막힌다. 실행기가 `spent_by_prefix`로 먼저 보고 부르는 것만으로는 둘 사이에 다른 호출이 끼어 함께 넘을 수 있으므로, 실행기의 먼저 보기는 일찍 멈추는 데만 쓴다(2.5의 `budget`).
 - 몫은 LLM 설정의 새 칸 `caller_group_limits`(앞부분 → 세 값)에 두고 사람만 고친다. 피드백은 `agent.`이 아니므로 남은 유료 500원과 한 달 10,000원을 늘 쓸 수 있다(하루 6번, 7절). 무리의 몫이 전체 한도보다 커도 설정은 받아들이고, 그때는 전체 한도가 먼저 막는다(전체 한도만 낮춘 설정이 읽히지 않는 일을 막기 위해서다). 이 칸과 `spent_by_prefix`는 [외부 연결 설계 4.3](Connectors.md#43-비용-한도)와 코드를 함께 고치는 connectors의 일이다(10절의 단계 2).
-- **수집이 제 몫을 다 쓴 날**: 수집의 호출만 `budget`으로 막히고 그 실행은 멈춘다(2.5). 변환은 제 몫 100원으로 그대로 돈다. 남은 몫을 서로 빌려 쓰지 않는다(어느 쪽이 막힐지 미리 알 수 있게). 수집이 멈춘 날 변환은 앞날까지 쌓인 카드(`new`)를 오래된 차례로 집는다. 반대로 변환이 막혀도 수집은 돈다. 카드가 쌓이면 상태 보기(8절)에 밀린 수가 보인다. 무료 300원을 다른 무료 호출이 먼저 쓰면 전체 한도가 먼저 막는다.
+- **수집이 제 몫을 다 쓴 날**: 수집의 호출만 `budget`으로 막히고 그 실행은 멈춘다(2.5). 변환은 제 몫 100원으로 그대로 돈다. 남은 몫을 서로 빌려 쓰지 않는다(어느 쪽이 막힐지 미리 알 수 있게). 수집이 멈춘 날 변환은 앞날까지 쌓인 카드(`new`)를 오래된 차례로 집는다. 반대로 변환이 막혀도 수집은 돈다. 카드가 쌓이면 상태 보기(8절)에 밀린 수가 보인다. 무료 800원을 다른 무료 호출이 먼저 쓰면 전체 한도가 먼저 막는다(에이전트 둘의 몫을 합쳐도 700원이라 100원이 남는다).
 
-실행 하나에도 한도가 있다: 할 일 수(수집은 처음 40개, 하루 한 번 도므로 **하루 40개**), 벽시계(30분), LLM 호출 수(할 일 수 × 2). 넘으면 끝낸다(`limit`).
+- **무료 한도에서 유료로 잇기**(사용자 결정 S73, [외부 연결 설계 4.8.1](Connectors.md#481-무료의-다시-부르기와-모델-넘기기)). 수집의 읽기와 변환은 무료면 `create_llm(caller, tier="free", wait_for_minute_limit=True, paid_backup=True)`로 연다([free_options](../../../src/roboframework/agents/settings.py#free_options)). 무료의 분 한도면 llm이 기다렸다 부르고, 무료의 분·하루 한도에서는 같은 모델의 유료로 한 번 잇는다. 이름마다 하루에 유료 수는 무료로 답을 받은 수를 넘지 않는다.
+  - **하루에 읽는 수의 셈.** 하루에 읽는 수는 실행의 할 일 수(수집 하루 150편)가 정한다. 무료가 하루 수에 막혀도 그만큼까지 유료로 이으니, 무료로 75편 이상 받은 날은 150편을 다 읽는다.
+  - 유료로 이은 몫은 한 편에 약 2원이라 많아야 하루 약 150원이다. 이 몫은 `agent.`의 500원 안이다.
+  - 한도로 멈추면 실행 기록에 그 종류(`minute`, `day`, `money`)를 남긴다(13.8). 무료와 유료로 답을 받은 수도 남긴다.
+
+실행 하나에도 한도가 있다: 할 일 수(수집은 처음 **75개**, 하루 **두 번** 돌므로 **하루 150개**, 7절), 벽시계(30분), LLM 호출 수(할 일 수 × 2). 넘으면 끝낸다(`limit`).
 
 ### 2.7 멈추기
 
@@ -230,7 +236,7 @@
 
 ### 3.3 통계량 툴
 
-변환(M5-T4)이 카드에서 만든다. 상세는 M5-T4의 일이고 여기서는 모양과 자리만 정한다.
+변환(M5-T4)이 카드에서 만든다. 여기서는 모양과 자리만 정하고, 식 툴의 칸은 [16.4](#164-툴과-제안의-모양)에 있다.
 
 - **먼저 식으로.** 카드가 식으로 되면 툴은 `formula` 부품의 설정값 하나다(`{"name": "formula", "params": {"text": …}}`). 코드를 실행하지 않으므로 격리가 필요 없고, 지금의 검사와 실험이 바로 받는다.
 - **식으로 안 되면 코드로.** `tools/<툴 ID>/part.py`(부품 하나, [통계량 설계 8.1](Features.md#81-통계량)의 추상 클래스를 채움)와 `tool.json`(`format`, `tool_id`(= `part.py`의 SHA-256), `card_ids`, `kind`, `name`, 설정값의 모양과 검사에 쓸 예 `examples`, `window`, `data`, 설명 400자). 판은 파일의 SHA-256이다([투자 모델 설계 11.4](Models.md#114-부품의-판과-코드)). 자동 검사([통계량 설계 8.4](Features.md#84-자동-검사))를 **격리 안에서** 돌려 지난 것만 `registered`가 된다(10절의 단계 8). 매매에 쓰는 것은 사람이 코드를 검토한 뒤다([통계량 설계 8.3](Features.md#83-예측-대상)).
@@ -255,7 +261,7 @@
 ```
 
 - `kind`는 `screening`(검사 파일), `experiment`(실험 파일), `allocation`(운용 설정 파일)이다. `file`은 지금의 파일 모양 그대로이고, 제안 실행기는 지금의 읽기 함수(`read_request`, `Experiment`의 읽기, 운용 설정의 읽기)로 다시 검사한다. 틀리면 실행하지 않고 처리 표시에 까닭을 적는다.
-- **제안 실행기**는 LLM이 없는 믿는 명령(`python -m roboframework.agents execute`)이다. 제안을 하나씩 집어(검사 제안은 3.4.2의 차례, 실험·운용 제안은 번호 차례) 지금의 명령(`screen`, `run`, `allocate`)과 같은 함수를 새 프로세스로 돌리고, `proposed_by`에 에이전트 이름을 넘긴다. 그래서 숙제처럼 모두 시도 수와 후보 수 M에 들고([자기개선 숙제 설계 1절](ExperimentsHomework.md#1-원칙)), 같은 실험은 앞 결과를 돌려준다.
+- **제안 실행기**는 LLM이 없는 믿는 명령(`python -m roboframework.agents.execute`, [16.5](#165-제안-실행기))이다. 제안을 하나씩 집어(검사 제안은 3.4.2의 차례, 실험·운용 제안은 번호 차례) 지금의 명령(`screen`, `run`, `allocate`)과 같은 함수를 새 프로세스로 돌리고, `proposed_by`에 에이전트 이름을 넘긴다. 그래서 숙제처럼 모두 시도 수와 후보 수 M에 들고([자기개선 숙제 설계 1절](ExperimentsHomework.md#1-원칙)), 같은 실험은 앞 결과를 돌려준다.
 - **부를 수 있는 것은 `screen`·`run`·`allocate`뿐이다.** `kind`는 위의 셋만 받는다. 확인(관문 2, [실험 실행기 설계 9.3](Experiments.md#93-관문))과 견딤, `policy-test`, `deploy-policy`, 홀드아웃의 평가(`judge`)를 부르는 `kind`는 없고, 제안 실행기에는 그 명령의 코드 길과 장부 폴더가 없다(2.2). **확인에 올릴 후보는 사람이 고른다**(확인은 모두 10번, 분기마다 3번, 9.4). 에이전트는 후보를 추천하는 칸도 쓰지 않는다. 사람은 8절의 보기에서 열린 구간의 결과를 보고 고른다.
 - 하루에 돌리는 제안의 수와 시간은 숙제와 함께 쓰는 계산 시간 안이다(7절, 11절의 결정 7). 에이전트 코드를 쓰는 실험은 격리 실행의 순서([격리 실행 설계 5절](Isolation.md#5-미래-자료-막기와-잠긴-구간))로 돈다.
 
@@ -280,7 +286,7 @@
 
 ### 3.4.2 밀림 막기와 검사의 차례
 
-모으고 바꾸는 양(수집 하루 40개 → 카드 약 20개 → 변환 하루 약 20개, 한 주 약 140개)이 검사의 한 주 상한(30)보다 훨씬 많다. 막지 않으면 검사를 기다리는 툴이 한 주 약 110개씩 끝없이 쌓인다. 그래서 뒤 단계가 앞 단계를 멈춘다.
+모으고 바꾸는 양(수집 하루 150개 → 카드 수십 개 → 변환 하루 약 20개, 한 주 약 140개)이 검사의 한 주 상한(30)보다 훨씬 많다. 막지 않으면 검사를 기다리는 툴이 한 주 약 110개씩 끝없이 쌓인다. 그래서 뒤 단계가 앞 단계를 멈춘다.
 
 | 규칙(처음 값, `agents.toml`, 사람만 고침) | 하는 일 |
 | --- | --- |
@@ -409,7 +415,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 
 | `caller` | 에이전트 | 보내는 것 | 등급 | 까닭 | 하루 수(처음) |
 | --- | --- | --- | --- | --- | --- |
-| `agent.collect.read` | 수집 | 공개 글 하나(목록의 절, 논문 요약)와 시스템 글 | **무료** | 공개된 글의 요약이다. 우리 것이 들지 않는다 | 60(몫 200원) |
+| `agent.collect.read` | 수집 | 공개 글 하나(목록의 절, 논문 요약)와 시스템 글 | **무료** | 공개된 글의 요약이다. 우리 것이 들지 않는다 | 200(몫 600원) |
 | `agent.convert.formula` | 변환 | 카드 하나의 글(공개 글의 요약)과 식의 문법 | **무료** | 카드는 공개 글에서 나왔고 결과가 없다 | 20(변환 몫 100원) |
 | `agent.convert.repair` | 변환 | 위 + 우리 검사기의 오류 글 | 무료 | 오류 글은 문법의 것뿐이다. 검사 결과(예측력 등)가 들면 유료로 바꾼다 | 15(변환 몫 100원) |
 | `agent.convert.code` | 변환 | 카드 + 부품의 추상 클래스와 예 | **유료** | 우리 틀의 코드와, 매매에 쓸 수 있는 우리 툴이 된다 | 10 |
@@ -426,18 +432,18 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 
 값은 [외부 연결 설계 4.1](Connectors.md#41-공식-문서에서-확인한-것)의 가격(100만 토큰당 달러)과 환율 1,600원이다. 실제 토큰 수는 재 보지 않은 **추정**이다.
 
-**수집과 변환(무료).** 막는 것은 그림자 값(무료 호출이 유료였다면 들었을 값)의 몫이다. 하루 300원을 수집 200원, 변환 100원으로 나눈다(2.6).
+**수집과 변환(무료).** 막는 것은 그림자 값(무료 호출이 유료였다면 들었을 값)의 몫이다. 무료 전체는 하루 800원이고, 수집 600원과 변환 100원의 몫을 둔다(2.6). 100원은 다른 무료 호출에 남긴다.
 
 | | 입력 | 출력 | `gemini-3.5-flash-lite`(입력 0.30, 출력 2.50) |
 | --- | --- | --- | --- |
 | 잡아 두는 최악 | 시스템 글 약 4,500바이트 + 항목 12,000바이트 ≈ 16,500 토큰(바이트 수로 셈) | 1,024 | 약 12원 |
 | 실제(추정) | 약 3,000 토큰(요약 하나) | 약 400 | 약 3원 |
 
-- 수집의 몫으로는 하루 약 (200 − 12) ÷ 3 ≈ 62번(마지막 한 번은 최악 값으로 잡아 두므로 12원을 남긴다), 다시 부르기를 1.3번으로 보면 약 48개까지 된다. 그러나 수집은 하루 한 번 돌고 실행 하나가 40개까지라(2.6) **하루 40개**가 먼저 막는다. 그때 호출은 약 52번, 그림자 값은 약 156원이다. `agent.collect.read`의 하루 수는 **60**이다.
+- **리드의 실제 수집**에서는 논문 한 편에 약 2~4초, 그림자 값 약 **2원**이었다(위의 추정 3원보다 적다). 수집의 몫으로는 하루 약 (600 − 12) ÷ 2 ≈ 294번(마지막 한 번은 최악 값으로 잡아 두므로 12원을 남긴다)이다. 리드가 정한 대로 **하루 200번 부르기까지** 쓰도록 실행 하나를 **75개**(`items_per_run.collect`)로, 하루에 **두 번**(무료의 하루 수가 새로 세는 17시 뒤에 한 번, 두 시간쯤 뒤에 한 번, 7단계의 타이머) 돌린다. 다시 부르기를 1.3번으로 보면 하루 150개에 약 195번, 그림자 값 약 390원(최악으로 잡아 두는 값을 더해도 몫 안)이다. 실행 하나는 75개 × 약 4초 × 1.3 ≈ 7분이라 벽시계 30분 안이다. `agent.collect.read`의 하루 수는 **200**이다(LLM 설정의 `caller_daily_limits`에 두는 것은 connectors의 일이다. 그 전에는 실행의 한도와 몫이 막는다).
 - 변환의 식 만들기는 한 번에 입력 약 3,500 토큰(카드 하나와 식의 문법), 출력 약 300으로 **약 3원**, 최악(입력 8,000, 출력 1,024)은 약 8원이다. 하루 약 (100 − 8) ÷ 3 ≈ **30번**이다. 고치기(`repair`)를 식 하나에 평균 0.5번으로 보면 **하루 약 20개 카드**다. 하루 수는 `agent.convert.formula` 20, `agent.convert.repair` 15로 낮춘다.
-- 둘을 합치면 하루 40개 항목을 읽어 카드가 되는 것(절반쯤으로 추정, 4.5·4.6에서 걸러짐) 약 20개를 변환이 하루 약 20개 식으로 바꾼다(한 주 약 140개). 검사에 올리는 것은 한 주 30개까지이므로(3.4.1) **실제로 막는 것은 검사의 한 주 상한**이고, 3.4.2의 규칙이 수집과 변환을 멈춰 그 빠르기에 맞춘다. 모델의 하루 수(450번)와 분 수(12번)는 막지 않는다(두 무리를 합쳐 하루 약 82번).
+- 둘을 합치면 하루 150개 항목을 읽어 카드가 되는 것(arXiv는 대부분 4.5·4.6에서 걸러짐) 가운데 약 20개를 변환이 하루 약 20개 식으로 바꾼다(한 주 약 140개). 검사에 올리는 것은 한 주 30개까지이므로(3.4.1) **실제로 막는 것은 검사의 한 주 상한**이고, 3.4.2의 규칙이 수집과 변환을 멈춰 그 빠르기에 맞춘다. 모델의 하루 수(450번)와 분 수(12번)는 막지 않는다(두 무리를 합쳐 하루 약 230번). 실행 하나가 한 편에 2~4초씩 차례로 부르므로 분 수도 넘지 않는다.
 - 다음 무료 모델 `gemini-3.8-flash`(2027년 값 입력 1.50, 출력 7.50)로 넘어가면 수집 한 번에 약 12원(최악 약 52원)이고 그 모델의 하루 수가 20번이라 수집과 변환을 합쳐 **하루 약 20번**으로 준다. 그때는 수집 12번, 변환 8번쯤으로 나뉜다.
-- 공개 알파 목록은 약 40절이라 하루에 끝난다. arXiv의 세 분야의 새 논문은 하루에 많아야 수십 편으로 보인다(추정). 그래서 하루 40개로 넉넉하다.
+- 공개 알파 목록은 약 40절이라 하루에 끝난다. arXiv의 세 분야의 새 논문은 하루에 많아야 수십 편으로 보인다(추정). 하루 150개면 새 논문을 읽고 남는 몫으로 밀린 옛 논문(수천 편)을 한 달 남짓에 읽는다.
 
 **유료(변환의 코드, 모델 개발, 트레이딩).** 에이전트의 몫은 하루 500원, 한 달 10,000원(2.6)이고, 한 달 몫을 30일로 나누면 하루 약 330원이다. 피드백은 하루 6번 × 많아야 약 7원(입력 10,000바이트, 출력 512로 어림) ≈ 40원이라 남은 몫으로 넉넉하다.
 
@@ -467,7 +473,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 
 - 휴장일은 매매가 쓰는 휴장일 파일로 안다(13.3의 `compute_hours`). 그해의 휴장일을 모르면 개장일로 본다(짧은 쪽).
 - 하루의 몫(4시간이나 12시간)은 그날 창에서 쓴 시간이고 다음 날로 넘기지 않는다. 쓰지 않은 시간은 그대로 둔다.
-- **아직 정하지 않은 것(7·9단계).** 1단계의 `compute_hours`는 그날의 몫만 돌려준다. 쓴 시간을 어디에 어떻게 쌓는지(처리 표시의 걸린 시간을 더하는지, 계산 잠금이 따로 적는지), 개장일 밤의 창처럼 자정을 넘는 창의 시간을 어느 날의 몫으로 세는지(창이 시작한 날로 볼 것을 추천)는 제안 실행기가 실험을 실제로 돌리는 7단계와 9단계에서 정한다. 그때까지 제안 실행기는 계산 시간을 세지 않고 한 주 상한만 본다.
+- **쓴 시간(9단계에서 정함).** 쓴 시간을 따로 쌓지 않는다. 한 번에 계산 하나이고 창의 길이가 곧 그날의 몫이라, 창 안에서만 시작하고 끝날 어림을 지키면 몫을 넘지 않는다. 자정을 넘는 창은 창이 시작한 날의 몫이다. 개장일의 08:00~18:00에는 어떤 창도 시작하지 않고, 주말 창이 숙제가 도는지를 무엇으로 보는지(숙제의 계산 잠금 파일)는 [16.6](#166-계산-창)에 있다.
 
 ## 8. 사람이 볼 것
 
@@ -521,9 +527,9 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 | 4 | 받기: arXiv(OpenAlex는 결정 2로 끔)의 질의, 호스트 목록, 간격, 크기·형식 검사, 받은 글의 보관(지우지 않음, 결정 3) | connectors(받기 함수), engine(수집이 부름) | 가짜 HTTP: 다른 호스트로 넘겨주기, 2 MiB 넘음, `DOCTYPE`, 틀린 `Content-Type`, 깨진 UTF-8, 간격 지킴, 받은 글을 지우지 않음, 같은 자리에서 두 번 빈 묶음이면 그침(15.1) | 1, 결정 2 |
 | 5 | 보기와 손대기(8절): 카드의 일지(`card_journal`, 결정의 이력. 이력의 `reason`은 9단계로 미룸, 15.3), 명령줄(`cards list·show·raw·reject·hold·approve`, `runs`, `status`, `stop`·`resume`), 엔진 API의 읽기 경로와 결정·`STOP` 경로 | engine | 목록·자세히·없는 ID·깨진 파일, 결정이 상태보다 먼저 | 1 |
 | 6 | 데스크톱 앱의 카드 목록·일지·거절 버튼·멈춤, 주 1회 텔레그램 요약과 그 버튼(`STOP`, 다시 돎, 거절) | desktop, infra, engine(봇의 명령) | 예시 자료로 목록이 보임, 알림의 글이 코드가 만든 것뿐 | 5, 결정 6 |
-| 7 | 실행 예약: 사용자 systemd 타이머(수집은 저녁, 무료의 하루 수가 태평양 자정인 17시(겨울)에 새로 세지므로 그 뒤), 제안 실행기는 숙제와 겹치지 않는 시각 | infra | 타이머 파일의 시험, 두 번 겹쳐 떠도 잠금으로 하나만 돎 | 3, 4 |
+| 7 | 실행 예약: 사용자 systemd 타이머(수집은 저녁에 하루 두 번, 무료의 하루 수가 태평양 자정인 17시(겨울)에 새로 세지므로 그 뒤에 한 번과 두 시간쯤 뒤에 한 번, 7절), 제안 실행기는 숙제와 겹치지 않는 시각 | infra | 타이머 파일의 시험, 두 번 겹쳐 떠도 잠금으로 하나만 돎 | 3, 4 |
 | 8 | 에이전트 코드를 격리에서: `check_part`를 샌드박스 이미지 안에서 돌리고 결과를 JSON으로 받기 | engine, infra | 미래를 보는 부품, 금지 모듈, 멈추지 않는 부품이 격리 안에서 걸러짐 | 격리 실행의 7단계(샌드박스 이미지) |
-| 9 | 변환(M5-T4), 모델 개발(M5-T5), 트레이딩(M5-T6)의 상세와 제안 실행기 | 각 작업에서 정함 | 각 작업에서 정함 | 1, 3, 5. 코드 툴은 8. 격리 실행의 5단계(세션, `open_session`: 모델과 운용 규칙을 하루치씩 묻기)와 6단계(남은 것 치우기, `reap_sandboxes`: 실행기가 죽어도 컨테이너가 남지 않게)([격리 실행 설계 7절](Isolation.md#7-구현-단계와-시험)). 사용자의 결정 7 |
+| 9 | 변환(M5-T4), 모델 개발(M5-T5), 트레이딩(M5-T6)의 상세와 제안 실행기. 변환(식 카드)과 제안 실행기는 만들었다(16절) | engine(변환과 제안 실행기), 나머지는 각 작업에서 정함 | 16.7. 나머지는 각 작업에서 정함 | 1, 3, 5. 코드 툴은 8. 격리 실행의 5단계(세션, `open_session`: 모델과 운용 규칙을 하루치씩 묻기)와 6단계(남은 것 치우기, `reap_sandboxes`: 실행기가 죽어도 컨테이너가 남지 않게)([격리 실행 설계 7절](Isolation.md#7-구현-단계와-시험)). 사용자의 결정 7 |
 
 - 5a: 비용을 카드에 잇기 위해 llm이 호출마다 그 호출의 원화(`total_cost_krw`)를 돌려주는 일(connectors). 들어왔고, 일지는 `calls.jsonl`의 그 값을 더한다(15.3).
 - 1과 2는 함께 할 수 있다. 3은 1·2 뒤, 4는 1 뒤(3과 함께), 5는 1 뒤, 6은 5 뒤, 7은 3·4 뒤다.
@@ -579,7 +585,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 | --- | --- |
 | `[weekly]` | `new_candidates`(30), `runs`(35), `allocations`(15), `per_source`(10). `runs`와 `allocations`는 3.4.1의 제안을 리드가 받아들인 값이다 |
 | `[backlog]` | `tools_stop`(60), `tools_resume`(30), `cards_stop`(40), `cards_resume`(20), `tool_expire_days`(56), `card_expire_days`(28) |
-| `[run]` | `items`(실행기마다 할 일 수: `collect` 40, `convert` 20, `model` 4, `trade` 2, `execute` 40), `wall_seconds`(1800), `calls_per_item`(2) |
+| `[run]` | `items`(실행기마다 할 일 수: `collect` 75(처음 40에서 올림, 7절), `convert` 20, `model` 4, `trade` 2, `execute` 40), `wall_seconds`(1800), `calls_per_item`(2) |
 | `[choices]`(11절, 처음 값은 사용자의 답 S69) | `reading_tier`(결정 1: `free`·`paid`·`paid_first_month`, 처음 `free`), `sources`(결정 2: `alpha_list`·`arxiv`·`openalex`·`pdf`, 처음 앞의 둘), `raw_keep_days`(결정 3: 일 수, `0`은 남기지 않음, `"forever"`는 계속, 처음 `"forever"`), `human_approval`·`human_approval_weeks`(결정 5: `first_weeks`·`always`·`never`, 처음 `never`와 4), `notify`(결정 6: `weekly`·`none`·`each`, 처음 `weekly`), `compute_hours_trading_night`·`compute_hours_holiday`(결정 7: 개장일 밤 4, 휴장일 12) |
 
 - [approval_needed](../../../src/roboframework/agents/settings.py#AgentSettings.approval_needed)`(started_at, now)`가 결정 5를 쓴다: `never`(처음 값)면 변환이 사람의 승인 없이 집고, `always`면 늘, `first_weeks`면 처음 돌린 때부터 그 주 수 동안 승인이 필요하다. 사람의 거절과 보류는 이것과 상관없이 늘 듣는다(13.4).
@@ -639,7 +645,13 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 3. 앞 실행들의 `items.jsonl`에서 끝난 할 일(상태가 `failed`나 `skipped`가 아닌 것)을 빼고, `failed`가 [ITEM_FAILURES_TO_GIVE_UP](../../../src/roboframework/agents/runner.py#ITEM_FAILURES_TO_GIVE_UP)(3)번인 것은 `given_up`으로 적고 넘어간다. 줄이 없는 할 일(멈추거나 죽음)은 다시 고른다. 쓴 자료는 ID가 내용에서 나오므로(카드는 `create`, 제안은 처리 표시) 다시 해도 겹치지 않는다.
 4. 할 일마다 `STOP`, 할 일 수, 벽시계를 본다. [WorkItem](../../../src/roboframework/agents/runner.py#WorkItem)을 `task.handle`에 넘기고 [ItemResult](../../../src/roboframework/agents/runner.py#ItemResult)를 `items.jsonl`에 적는다.
 5. 실패([FailureKind](../../../src/roboframework/agents/runner.py#FailureKind), 2.5): 할 일이 낸 [ItemFailure](../../../src/roboframework/agents/runner.py#ItemFailure)는 그 할 일만 `failed`(검사 거절이면 그 까닭이 상태), 같은 출처의 `source` 실패가 [SOURCE_FAILURES_TO_SKIP](../../../src/roboframework/agents/runner.py#SOURCE_FAILURES_TO_SKIP)(3)번 이어지면 그 출처의 나머지를 `skipped`, 다시 부른 뒤에도 남은 `LLMError`는 `failed`이고 [LLM_FAILURES_TO_STOP](../../../src/roboframework/agents/runner.py#LLM_FAILURES_TO_STOP)(5)번 이어지면 `llm`으로 멈춤, `SandboxUnavailable`은 `sandbox`로 멈춤, 그 밖의 `SandboxError`는 그 할 일만 `failed`. 몫이 찼거나 `budget`·`ledger`이면 그 할 일은 줄 없이 남기고 멈춘다. 예상하지 못한 예외는 `error`를 적고 다시 낸다.
-6. `result.json`에 까닭([EndReason](../../../src/roboframework/agents/runner.py#EndReason)), 상태마다의 수, `agent.` 무리가 쓴 원화, 걸린 시간을 쓴다.
+6. `result.json`에 까닭([EndReason](../../../src/roboframework/agents/runner.py#EndReason)), 상태마다의 수, `agent.` 무리가 쓴 원화, 걸린 시간을 쓴다. 실행을 끝낸 한도의 종류 `limit`과, 답을 받은 호출의 무료·유료 수 `calls`(`{"free": n, "paid": m}`)도 쓴다.
+
+- **한도는 LLM의 실패가 아니다**(M5-T4 (마)). `LLMError.limit`이 있는 실패는 연속 `llm` 실패로 세지 않고, 그 할 일도 `failed`로 적지 않는다. 그래서 다음 실행이 그 할 일을 다시 고른다.
+  - `minute`: [MINUTE_LIMIT_PAUSE_SECONDS](../../../src/roboframework/agents/runner.py#MINUTE_LIMIT_PAUSE_SECONDS)(60초) 쉬고 같은 호출을 이어 한다. [MINUTE_LIMIT_PAUSES](../../../src/roboframework/agents/runner.py#MINUTE_LIMIT_PAUSES)(3)번 쉬어도 걸리면 실행을 `minute_limit`으로 끝내고, 다음 실행이 이어 한다.
+  - `day`, `money`: 실행을 `budget`으로 끝낸다. 무리의 몫이 찬 거절도 `money`로 적는다. 그날(KST)은 다시 시작하지 않는다: 앞 실행이 오늘 이 한도로 끝났으면 실행 기록 없이 `budget`이다. 사람이 한도를 올렸으면 다음 날부터 돈다.
+  - 무료·유료의 셈([answered_tier](../../../src/roboframework/agents/runner.py#answered_tier)): 유료 클라이언트의 답은 유료다. 무료 클라이언트의 답은 답한 줄의 원화가 0보다 클 때만 유료다(무료 줄은 늘 0원이다). `calls.jsonl`의 줄마다 `answered_tier`로도 남는다.
+  - 상태 보기(15.3의 `status`)의 실행마다 요약에 `limit`과 `calls`가 실린다. 그래서 화면이 하루 한도와 돈의 한도를 나눠 보일 수 있다.
 
 - LLM은 [RunContext.complete](../../../src/roboframework/agents/runner.py#RunContext.complete)로만 부른다([RunContext](../../../src/roboframework/agents/runner.py#RunContext)). `caller`는 `agent.<에이전트>.`로 시작해야 한다. 부르기 전마다 [check_shares](../../../src/roboframework/agents/runner.py#check_shares)로 그 `caller`가 드는 모든 무리의 몫을 [SpendSource](../../../src/roboframework/agents/runner.py#SpendSource)`.spent_by_prefix(now, prefix)`(비용 기록의 `spent_by_prefix`([외부 연결 설계 4.3절](Connectors.md#43-비용-한도))와 같은 이름과 모양, 돌려주는 것은 `Spent`)로 보고, 실행의 호출 수 한도(할 일 수 × `calls_per_item`)를 보며, 다시 부를 수 있는 실패는 [LLM_RETRIES](../../../src/roboframework/agents/runner.py#LLM_RETRIES)(2)번까지 다시 부른다. 호출마다(부르지 않은 것도) `calls.jsonl`에 적는다. 줄에는 원문 없이 때, `caller`, 등급, 모델, 할 일 ID, 보낸 글의 해시와 바이트, 결과, 토큰, 걸린 초(`seconds`), 원화 비용(`cost_krw`)이 든다. `cost_krw`는 그 호출이 쓴 모든 비용 기록 줄의 합인 llm의 `total_cost_krw`다(llm 안에서 다시 부른 시도 포함). 성공하면 `Completion`의, 실패하면 `LLMError`의 값을 적고(기록 전에 거절되면 0), 그 값이 없는 클라이언트면 답을 낸 줄 하나의 `Completion.cost_krw`를 적는다. `items.jsonl`의 줄에도 할 일이 걸린 초(`seconds`)를 적는다.
 - 명령줄 [main](../../../src/roboframework/agents/cli.py#main)은 `stop`(`STOP`을 만듦)과 `resume`(지움), 그리고 5단계의 보기와 결정(15.5)이다([진입점](../../../src/roboframework/agents/__main__.py)). 종료 코드는 [EXIT_OK](../../../src/roboframework/agents/cli.py#EXIT_OK) 0, 폴더가 틀리면 [EXIT_REFUSED](../../../src/roboframework/agents/cli.py#EXIT_REFUSED) 2.
@@ -666,7 +678,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 ### 14.2 시스템 글과 답의 검사
 
 - [build_messages](../../../src/roboframework/agents/collect.py#build_messages)는 [SYSTEM_TEXT](../../../src/roboframework/agents/collect.py#SYSTEM_TEXT)와, 무작위 경계 글(호출마다 새 16바이트, 글에 있으면 다시 고름) 사이에 넣은 항목 글 둘뿐이다. 카드 목록, 결과, 키, 다른 항목은 넣지 않는다. 해시는 [PROMPT_SHA256](../../../src/roboframework/agents/collect.py#PROMPT_SHA256)(시스템 글과 다시 묻는 고정한 글), [SCHEMA_SHA256](../../../src/roboframework/agents/collect.py#SCHEMA_SHA256)이다.
-- **식의 문법 글은 한곳이다.** [FORMULA_GRAMMAR](../../../src/roboframework/agents/grammar.py#FORMULA_GRAMMAR)([grammar](../../../src/roboframework/agents/grammar.py))를 수집의 시스템 글과 변환의 시스템 글이 함께 넣는다. 담는 것: 입력과 줄임말, 연산자(새 `ema` 포함, [통계량 설계 9.8](Features.md#98-지수-평균과-공개-지표)), 비교와 조건을 적는 법, `ema(x, d)`의 뜻(오늘에 1, k일 전에 (1-2/(d+1))^k의 무게, 3d거래일에서 자름, 창은 안쪽 창 + 3d - 1, 가격 그대로는 안 되고 비율로), Wilder의 n일 평균은 `ema(x, 2n-1)`, 맨 바깥의 숫자는 떨어짐, 마디 수 64는 서로 다른 마디로 셈, 그리고 이름난 지표를 푸는 법(RSI(14)·RSI(2), MACD는 PPO와 신호선·막대, ADX(14), MFI(14), 볼린저 %b와 띠의 폭). 줄임말(PDM, TP 따위)은 변수가 없으므로 식 안에 풀어 적게 한다.
+- **식의 문법 글은 한곳이다.** [FORMULA_GRAMMAR](../../../src/roboframework/agents/grammar.py#FORMULA_GRAMMAR)([grammar](../../../src/roboframework/agents/grammar.py))를 수집의 시스템 글([SYSTEM_TEXT](../../../src/roboframework/agents/collect.py#SYSTEM_TEXT)의 규칙 6)과 변환의 시스템 글([convert의 SYSTEM_TEXT](../../../src/roboframework/agents/convert.py#SYSTEM_TEXT)의 규칙 3, [16.2](#162-llm에게-보내는-글과-받는-스키마))이 같은 글 그대로 넣는다(변환은 9단계에서 만들었고, 그 전에는 수집만 넣었다). 담는 것: 입력과 줄임말, 연산자(새 `ema` 포함, [통계량 설계 9.8](Features.md#98-지수-평균과-공개-지표)), 비교와 조건을 적는 법, `ema(x, d)`의 뜻(오늘에 1, k일 전에 (1-2/(d+1))^k의 무게, 3d거래일에서 자름, 창은 안쪽 창 + 3d - 1, 가격 그대로는 안 되고 비율로), Wilder의 n일 평균은 `ema(x, 2n-1)`, 맨 바깥의 숫자는 떨어짐, 마디 수 64는 서로 다른 마디로 셈, 그리고 이름난 지표를 푸는 법(RSI(14)·RSI(2), MACD는 PPO와 신호선·막대, ADX(14), MFI(14), 볼린저 %b와 띠의 폭). 줄임말(PDM, TP 따위)은 변수가 없으므로 식 안에 풀어 적게 한다.
 - 시스템 글의 식 규칙(리드가 실제 무료 모델로 시험해 찾은 것을 고침): 자료에 식이 적혀 있으면 그 식을 그대로 옮기고 이름만 문법에 맞춘다. **이름난 지표라도 "별도 지표라 적을 수 없다"며 비우지 않고, 정의가 연산자로 풀리면 풀어 적는다**(실제 시험에서 볼린저 %b와 BandWidth, 10일 고점 대비 하락처럼 정의가 짧은 것을 비웠다). 정의를 비슷한 다른 연산자로 바꾸지는 않는다. 정말로 적을 수 없는 것(보유 가격 같은 보유 상태, 장중 값, 회귀 계수, 재무 자료)만 `not_formula_reason`에 이름과 계산을 적는다. 평균은 `mean`이고 `decay_linear`는 선형 가중 평균일 때만, `ema`는 지수 평균일 때만 쓴다. 늘 참이거나 늘 같은 값인 부분을 만들지 않는다. 가격의 차이는 `(close - open) / open` 같은 비나 `rank(...)`로 쓰고, 0으로 나눔을 막는 작은 수를 더하지 않는다. `direction`은 적은 식의 값이 클수록 좋으면 `higher_better`다.
 - **한 번 더 묻기.** 답의 카드 가운데 식이 14.3의 식 검사(`formula_grammar`, `formula_scale`, `formula_mixed`, `constant_part`, `no_value`)에 걸린 것이 있고 `calls_per_item`이 2 이상이면, [feedback_messages](../../../src/roboframework/agents/collect.py#feedback_messages)로 **한 번만** 다시 묻는다. 메시지는 앞의 둘, 앞의 답을 검사해 정리한 값으로 다시 쓴 JSON([answer_text](../../../src/roboframework/agents/collect.py#answer_text): 스키마의 열 칸, 범주 C를 지운 글, 주소처럼 보이는 것은 `[주소]`), 그리고 걸린 카드의 번호와 문제마다 고정한 글([FEEDBACK_TEXTS](../../../src/roboframework/agents/collect.py#FEEDBACK_TEXTS))뿐이다. 받은 답의 글을 그대로 넣지 않는다(방향 바꾸기 문자와 흉내 주소가 가지 않게). 오류 글에는 답의 글이 섞이므로 넣지 않는다. 다시 받은 답이 검사를 지나면 그것으로 카드를 쓰고(`created_by.asked_again`), 틀리면 앞의 답을 쓴다. 다시 받은 답의 식도 걸리면 그대로 `needs_operator`다.
 - 부르는 것은 [COLLECT_CALLER](../../../src/roboframework/agents/collect.py#COLLECT_CALLER)(`agent.collect.read`), 스키마 [ANSWER_SCHEMA](../../../src/roboframework/agents/collect.py#ANSWER_SCHEMA), [MAX_OUTPUT_TOKENS](../../../src/roboframework/agents/collect.py#MAX_OUTPUT_TOKENS)(1,024), 생각 깊이 `minimal`이다. 시간 한도는 클라이언트의 처음 값이다.
@@ -725,16 +737,16 @@ python -m roboframework.agents.collect_trial --out /tmp/collect-trial --sections
 받기 함수는 connectors의 `roboframework.papers.ArxivClient`이다([외부 연결 설계 11절](Connectors.md#11-논문-받기arxiv)). 수집은 그것을 부르는 쪽이며, 부르는 쪽이 받기 객체를 넘긴다([PaperClient](../../../src/roboframework/agents/fetch.py#PaperClient), 시험은 가짜).
 
 - [fetch_arxiv](../../../src/roboframework/agents/fetch.py#fetch_arxiv)`(client, paths, *, now, categories, stopped)`가 세 분류([CATEGORIES](../../../src/roboframework/agents/fetch.py#CATEGORIES))를 차례로 받는다. `locks/collect-fetch.lock`을 기다리지 않고 쥐고(못 쥐면 거절), 폴더가 심볼릭 링크면 거절한다.
-  - **어디까지 받았는지**는 [state_file](../../../src/roboframework/agents/fetch.py#state_file)(`collect/arxiv/state.json`)에 분류마다 `since`(다음 기준)와 `resume`(다 받지 못한 묶음의 `since`, `next_start`, `newest_updated`), `stalls`, `restarts`로, 다음 실행이 먼저 받을 분류를 `start_with`로 적는다([read_state](../../../src/roboframework/agents/fetch.py#read_state)). `resume`이 있으면 그 값으로 `PaperBatch`를 다시 만들어 `fetch(category, resume=…)`로 이어 받고, 없으면 `fetch(category, since=…)`다. 다 받은 묶음이면 그 `next_since`를 다음 `since`로 적고 `resume`을 지운다.
+  - **어디까지 받았는지**는 [state_file](../../../src/roboframework/agents/fetch.py#state_file)(`collect/arxiv/state.json`)에 분류마다 `since`(다음 기준)와 `resume`(다 받지 못한 묶음의 `since`, `next_start`, `newest_updated`), `stalls`, `restarts`, `repeat_at`과 `repeats`(같은 자리에서 이어 다시 받은 자리와 수), `skipped`(건너뛴 자리)로, 다음 실행이 먼저 받을 분류를 `start_with`로 적는다([read_state](../../../src/roboframework/agents/fetch.py#read_state)). `resume`이 있으면 그 값으로 `PaperBatch`를 다시 만들어 `fetch(category, resume=…)`로 이어 받고, 없으면 `fetch(category, since=…)`다. 다 받은 묶음이면 그 `next_since`를 다음 `since`로 적고 `resume`을 지운다.
   - **받은 원문**은 묶음마다 먼저 [paper_file](../../../src/roboframework/agents/fetch.py#paper_file)(`collect/raw/arxiv/<ID>v<판>.json`, [raw_dir](../../../src/roboframework/agents/fetch.py#raw_dir))에 없을 때만 쓰고(같은 ID와 판은 다시 쓰지 않음, 겹침 14일로 다시 온 것), 그다음 상태를 적는다. 그래서 죽어도 받은 것을 잃지 않는다. 지우는 기능은 없다(결정 3).
   - **분류 사이에 쉬기**: 한 분류를 받은 뒤 다음 분류를 부르기 전에 [CATEGORY_PAUSE_SECONDS](../../../src/roboframework/agents/fetch.py#CATEGORY_PAUSE_SECONDS)(60초)를 쉰다. 요청마다의 3초 간격과 따로다. 처음 받기(기준 없음)에서 q-fin.TR 한 분류가 1997년부터 2,541편을 한꺼번에 받은 뒤, 이어 부른 PM과 ST를 arXiv가 `RATE_LIMIT`로 막았다(리드의 실제 시험).
-  - **그치기**: 같은 `next_start`에서 새 논문 없이 [EMPTY_RESUMES_TO_STOP](../../../src/roboframework/agents/fetch.py#EMPTY_RESUMES_TO_STOP)(2)번 돌아오면 **그 분류만** 그치고(`stalled`) 남은 분류를 받는다. 남긴 자리는 다음 실행이 다시 쓴다. 분류마다 이어 그친 실행의 수(`stalls`, 새 논문을 받으면 0)를 상태 파일에 적고, [STALLS_TO_RESTART](../../../src/roboframework/agents/fetch.py#STALLS_TO_RESTART)(3)번이면 이어 받을 자리를 버리고 그 묶음의 `since`부터 다시 받는다(`restarted`, 버린 수 `restarts`). 상태 보기(15.3)에 둘이 보인다. 분류마다 fetch는 [ROUNDS_PER_CATEGORY](../../../src/roboframework/agents/fetch.py#ROUNDS_PER_CATEGORY)(10)번까지다. `STOP`이면 다음 fetch 앞에서 그친다.
+  - **그치기**: 같은 `next_start`에서 새 논문 없이 [EMPTY_RESUMES_TO_STOP](../../../src/roboframework/agents/fetch.py#EMPTY_RESUMES_TO_STOP)(2)번 돌아오면 **그 분류만** 그치고(`stalled`) 남은 분류를 받는다. 남긴 자리는 다음 실행이 다시 쓴다. 분류마다 이어 그친 실행의 수(`stalls`, 새 논문을 받으면 0)를 상태 파일에 적고, [STALLS_TO_RESTART](../../../src/roboframework/agents/fetch.py#STALLS_TO_RESTART)(3)번이면 이어 받을 자리를 버리고 그 묶음의 `since`부터 다시 받는다(`restarted`, 버린 수 `restarts`). 다시 받아도 **같은 자리**에서 그쳐 다시 받기가 [RESTARTS_TO_SKIP](../../../src/roboframework/agents/fetch.py#RESTARTS_TO_SKIP)(3)번 이어 되풀이되면, 다시 받지 않고 그 자리의 한 쪽([SKIP_PAPERS](../../../src/roboframework/agents/fetch.py#SKIP_PAPERS), 100편)을 건너뛰어 `next_start`를 100 뒤로 옮기고 받는다(`skipped`). 건너뛴 분류와 자리(`next_start`, 묶음의 `since`, 때)는 상태 파일의 `skipped`에 남고, 상태 보기(15.3)의 `arxiv.needs_person`에 **사람이 볼 것**으로 보인다(그 쪽의 논문은 받지 못했을 수 있다). 상태 보기에 그친 수, 버린 수, 되풀이 수도 보인다. 분류마다 fetch는 [ROUNDS_PER_CATEGORY](../../../src/roboframework/agents/fetch.py#ROUNDS_PER_CATEGORY)(10)번까지다. `STOP`이면 다음 fetch 앞에서 그친다.
   - **실패**: 종류가 있는 실패(`ArxivError`)면 그 분류의 상태를 그대로 두고(다음 실행이 같은 기준으로) 다음 분류로 간다. arXiv가 막거나(`RATE_LIMIT`, `rate_limit`) 실행의 요청 한도(`DAILY_LIMIT`, `request_limit`)면 **그 실행의 받기를 그친다**(같은 실행에서 거듭 두드리지 않음). 그 분류를 상태 파일의 `start_with`에 적어 다음 실행은 그 분류부터 받고([read_start](../../../src/roboframework/agents/fetch.py#read_start), [fetch_order](../../../src/roboframework/agents/fetch.py#fetch_order): 그 분류부터 돌려 세운 차례), 그 분류를 받고 나면 지운다. 상태 파일이 깨졌으면 받지 않는다(`AgentFileError`, 사람이 본다). 그 밖의 예외는 프로그램의 잘못이라 그대로 낸다.
   - 받기 전에 `collect/arxiv/`와 `collect/raw/arxiv/`에 쓰다 죽어 남은 임시 파일을 지운다(`remove_temporaries`).
   - 결과는 [FetchResult](../../../src/roboframework/agents/fetch.py#FetchResult)(새로 남긴 수, 이미 있던 수, 분류마다 끝난 까닭, 그친 까닭)다.
 - [stored_items](../../../src/roboframework/agents/fetch.py#stored_items)는 남긴 논문 모두를 `item_from_paper`로 항목으로 만든다([paper_record](../../../src/roboframework/agents/fetch.py#paper_record)). 받은 때는 남긴 때다. 끝난 할 일은 실행기의 할 일 기록이 거른다(13.8의 3). 그래서 받고 읽기 전에 죽은 논문도 다음 실행이 읽는다.
-- **읽는 차례.** 세 분류를 모으면 수천 편이라 하루 40개(2.6)로는 몇 달이 걸린다. 그래서 수집 한 번(15.2)은 [reading_order](../../../src/roboframework/agents/fetch.py#reading_order)`(paths, now)`의 차례로 읽는다. 버리는 것은 없고 차례만 정한다: (1) 낸 지 [NEW_PAPER_DAYS](../../../src/roboframework/agents/fetch.py#NEW_PAPER_DAYS)(30일) 안의 새 논문, (2) [is_relevant](../../../src/roboframework/agents/fetch.py#is_relevant)가 참인 것, (3) 늦게 낸 것, (4) 파일 이름(ID와 판). 같은 목록과 같은 `now`면 늘 같은 차례다.
-  - [READING_WORDS](../../../src/roboframework/agents/fetch.py#READING_WORDS)는 제목과 초록을 소문자로 바꾸고 글자·숫자 밖을 빈칸으로 바꾼 글에서 낱말의 앞부분으로 찾는다: `cross section(al)`, `stock return(s)`, `equity return`, `return predictab…`, `predicting return`·`predicting stock`, `return prediction`, `stock prediction`, `anomal…`, `momentum`, `reversal`, `mean reversion`, `factor zoo`, `factor model`, `alpha factor`, `formulaic alpha`, `trading rule`, `trading strateg…`, `technical analysis`, `technical indicator`, `stock selection`, `portfolio sort`, `long short`.
+- **읽는 차례.** 세 분류를 모으면 수천 편이라 하루 150개(2.6)로도 한 달 넘게 걸린다. 그래서 수집 한 번(15.2)은 [reading_order](../../../src/roboframework/agents/fetch.py#reading_order)`(paths, now)`의 차례로 읽는다. 버리는 것은 없고 차례만 정한다: (1) 낸 지 [NEW_PAPER_DAYS](../../../src/roboframework/agents/fetch.py#NEW_PAPER_DAYS)(30일) 안의 새 논문, (2) [is_relevant](../../../src/roboframework/agents/fetch.py#is_relevant)가 참인 것, (3) 늦게 낸 것, (4) 파일 이름(ID와 판). 같은 목록과 같은 `now`면 늘 같은 차례다.
+  - [READING_WORDS](../../../src/roboframework/agents/fetch.py#READING_WORDS)는 제목과 초록을 소문자로 바꾸고 글자·숫자 밖을 빈칸으로 바꾼 글에서 낱말의 앞부분으로 찾는다: `cross section(al)`, `stock return(s)`, `equity return`, `return predictab…`, `predicting return`·`predicting stock`, `return prediction`, `stock prediction`, `anomal…`, `momentum`, `reversal`, `mean reversion`, `factor zoo`, `factor model`, `alpha factor`, `formulaic alpha`, `trading rule`, `trading strateg…`, `technical analysis`, `technical indicator`, `stock selection`, `portfolio sort`, `long short`. 찾기 전에 [NOT_READING_PHRASES](../../../src/roboframework/agents/fetch.py#NOT_READING_PHRASES)(`long short term`)를 지운다. LSTM의 `long short-term memory`가 롱숏 포트폴리오로 읽히지 않게 하려는 것이다.
   - 까닭: 우리가 시험할 수 있는 것은 일봉으로 만든 종목의 단면 순위(알파), 수익률 예측, 일봉의 매매 규칙이다. q-fin의 세 분류에는 옵션 가격, 위험 측도, 암호화폐, 시장 미시 구조처럼 우리 자료로 할 수 없는 논문이 많고(4.5에서 거의 다 걸러짐), 이것을 먼저 읽으면 하루 몫을 카드가 되지 않는 데 쓴다. 새 논문을 먼저 읽는 것은 날마다 오는 수십 편이 밀린 옛 논문 뒤로 가지 않게 하기 위해서다. 낱말이 없는 논문도 뒤에서 읽는다.
 - 간격 파일은 [pace_file](../../../src/roboframework/agents/fetch.py#pace_file)(`collect/arxiv/pace`)이고 `ArxivClient(pace_file=…)`에 넘긴다.
 
@@ -752,18 +764,18 @@ python -m roboframework.agents.collect_trial --out /tmp/collect-trial --sections
 [journal](../../../src/roboframework/agents/journal.py)은 8.1의 보기를 이미 있는 기록에서 모은다. **아무것도 바꾸지 않는다**: 파일을 쓰지 않고 폴더도 만들지 않는다(없는 폴더는 빈 것으로 본다). 돌려주는 것은 JSON으로 쓸 수 있는 dict이고 명령줄과 엔진 API가 같은 것을 쓴다.
 
 - [list_cards](../../../src/roboframework/agents/journal.py#list_cards)`(paths, *, status, since)`: 카드마다 사람의 결정을 반영한 상태(`status`)와 파일의 상태(`stored_status`), 제목, 분류, 출처(종류, ID, 주소), 판정, 지금 상태가 된 때. 깨진 카드 파일과 깨진 결정은 이름만 따로 담는다.
-- [card_journal](../../../src/roboframework/agents/journal.py#card_journal)`(paths, card_id)`: 8.1의 칸. 출처, 식(`calculation`, 부호), 방향, 판정, 겹침, 상태의 흐름(줄마다 `reason`, 15절 머리의 판 2 전까지는 첫 줄에 판정의 까닭), 결정과 그 이력(`decisions/<카드 ID>.log.jsonl`, [DECISION_LOG_SUFFIX](../../../src/roboframework/agents/journal.py#DECISION_LOG_SUFFIX)), 그 카드를 적은 제안과 처리 표시, 그 카드를 만든 수집 할 일과 호출(호출 수, 토큰, 원화), 쓴 원화의 합(할 일 하나가 카드 여럿을 낳았으면 카드 수로 나누고 `shared`를 참으로), 원문의 자리.
+- [card_journal](../../../src/roboframework/agents/journal.py#card_journal)`(paths, card_id)`: 8.1의 칸. 출처, 식(`calculation`, 부호), 방향, 판정, 겹침, 상태의 흐름(줄마다 `reason`, 15절 머리의 판 2 전까지는 첫 줄에 판정의 까닭), 결정과 그 이력(`decisions/<카드 ID>.log.jsonl`, [DECISION_LOG_SUFFIX](../../../src/roboframework/agents/journal.py#DECISION_LOG_SUFFIX)), 그 카드를 적은 제안과 처리 표시(검사·실험의 허락한 칸의 결과 `result`, 16.5), 그 카드를 만든 수집 할 일과 바꾼 변환 할 일과 호출(호출 수, 토큰, 원화), 쓴 원화의 합(할 일 하나가 카드 여럿을 낳았으면 카드 수로 나누고 `shared`를 참으로), 원문의 자리.
 - [card_raw](../../../src/roboframework/agents/journal.py#card_raw): arXiv 카드는 남긴 논문 파일의 제목과 요약을, 공개 알파 목록의 카드는 원문이 저장소의 목록이라 자리만 준다. 원문에는 지시 흉내가 섞일 수 있으므로 **명령줄만** 쓰고 엔진 API와 화면, 텔레그램에는 내보내지 않는다.
 - [list_runs](../../../src/roboframework/agents/journal.py#list_runs)와 [show_run](../../../src/roboframework/agents/journal.py#show_run): 실행의 요약(시작, 끝난 까닭, 상태마다의 수, 걸린 초, 쓴 원화), 할 일과 호출의 줄(원문 없음).
-- [agent_status](../../../src/roboframework/agents/journal.py#agent_status)`(paths, settings, *, now, spent)`: `STOP`인지, 실행기마다 마지막 실행, 기다리는 카드(식이 있는 것과 코드가 필요한 것을 따로, 13.6)와 밀림의 문턱, 이번 주 상한을 쓴 양과 상한, arXiv 받기(`arxiv`: 분류마다 다음 기준, 이어 받을 자리, `stalls`, `restarts`, 그리고 `start_with`. 상태 파일이 깨졌으면 `broken`), (주면) `agent.` 무리가 쓴 원화.
+- [agent_status](../../../src/roboframework/agents/journal.py#agent_status)`(paths, settings, *, now, spent)`: `STOP`인지, 실행기마다 마지막 실행, 기다리는 카드(식이 있는 것과 코드가 필요한 것을 따로, 13.6)와 밀림의 문턱, 이번 주 상한을 쓴 양과 상한, arXiv 받기(`arxiv`: 분류마다 다음 기준, 이어 받을 자리, `stalls`, `restarts`, `repeats`, `skipped`, 그리고 `start_with`와 건너뛴 자리를 모은 `needs_person`(사람이 볼 것). 상태 파일이 깨졌으면 `broken`), (주면) `agent.` 무리가 쓴 원화.
 - [agent_spent](../../../src/roboframework/agents/journal.py#agent_spent)`(now, environ)`: llm의 `open_spend_source(environ)`로 비용 기록을 읽기만 해서 `agent.` 무리가 오늘과 이번 달(KST)에 쓴 원화와 무료의 그림자 값(`today_krw`, `month_krw`, `free_shadow_today_krw`, 글로 쓴 십진수)을 준다. 비용 기록을 열 수 없으면(`ROBOFRAMEWORK_LLM_DIR`가 없음 등) `{"error": 종류}`이고 상태는 그대로 보인다. 명령줄과 엔진 API의 `status`가 이것을 `spent`에 넣는다.
-- 결정의 이력(`decision_log`)의 마지막 줄에는 `applied`(그 줄이 지금의 결정 파일과 같은지)를 붙인다. 이력을 결정 파일보다 먼저 쓰므로(15.4), 거짓이면 결정 파일을 쓰다 죽어 들지 않은 결정이다.
+- 결정의 이력(`decision_log`)의 마지막 줄에는 `applied`(그 줄이 지금의 결정 파일과 같은지)를 붙인다. 이력을 결정 파일보다 먼저 쓰므로(15.4), 거짓이면 결정 파일을 쓰다 죽어 들지 않은 결정이다. 다음 `decide`가 그 줄을 들지 않은 것으로 표시해 두므로(15.4의 `unapplied` 표시 줄) 마지막 줄이 아니게 되어도 그 줄에 `applied` 거짓이 붙는다. 표시 줄 자체는 보이지 않는다.
 
 ### 15.4 손대기
 
 [actions](../../../src/roboframework/agents/actions.py)가 8.2의 손대기다. **쓰는 것은 결정 파일과 `STOP`뿐**이고 카드의 상태는 바꾸지 않는다(결정이 상태보다 먼저다, 13.4).
 
-- [decide](../../../src/roboframework/agents/actions.py#decide)`(paths, card_id, choice, *, at, by, note)`: `approve`, `hold`, `reject`. `locks/cards.lock`을 쥔 채 이력 파일에 한 줄(때, 결정, 메모, 낸 길)을 **먼저** 더하고 `decisions/<카드 ID>.json`을 쓴다. 그 사이에 죽으면 이력에만 줄이 남아 일지가 "들지 않음"(`applied` 거짓)으로 보이고, 결정 파일만 바뀌고 이력이 빠지는 일은 없다. 낸 길은 [DECIDED_BY](../../../src/roboframework/agents/actions.py#DECIDED_BY)(`cli`, `api`, `telegram`)다. 카드 파일이 없으면 `LookupError`다. 카드 파일이 깨졌어도 결정은 쓴다(거절과 보류는 언제든 듣는다).
+- [decide](../../../src/roboframework/agents/actions.py#decide)`(paths, card_id, choice, *, at, by, note)`: `approve`, `hold`, `reject`. `locks/cards.lock`을 쥔 채 이력 파일에 한 줄(때, 결정, 메모, 낸 길)을 **먼저** 더하고 `decisions/<카드 ID>.json`을 쓴다. 그 사이에 죽으면 이력에만 줄이 남아 일지가 "들지 않음"(`applied` 거짓)으로 보이고, 결정 파일만 바뀌고 이력이 빠지는 일은 없다. 줄을 더하기 전에 이력의 마지막 줄이 지금의 결정 파일과 다르면(앞 `decide`가 이력만 쓰고 죽음) `{"unapplied": true, "at", "choice"}` 표시 줄을 먼저 덧붙인다. 그러지 않으면 다시 정한 뒤에는 들지 않은 거절이 보통 결정처럼 보인다. 이력은 덧붙이기만 한다. 읽는 크기는 [DECISION_LOG_MAX_BYTES](../../../src/roboframework/agents/actions.py#DECISION_LOG_MAX_BYTES)까지다. 낸 길은 [DECIDED_BY](../../../src/roboframework/agents/actions.py#DECIDED_BY)(`cli`, `api`, `telegram`)다. 카드 파일이 없으면 `LookupError`다. 카드 파일이 깨졌어도 결정은 쓴다(거절과 보류는 언제든 듣는다).
 - [stop](../../../src/roboframework/agents/actions.py#stop)과 [resume](../../../src/roboframework/agents/actions.py#resume): `STOP`을 만들고(600) 지운다. 폴더나 `STOP`이 심볼릭 링크면 거절한다.
 
 ### 15.5 명령줄
@@ -783,3 +795,125 @@ python -m roboframework.agents stop|resume
 
 [agents/test_views](../../../tests/unit/roboframework/agents/test_views.py)는 가짜 받기와 가짜 LLM만 쓴다: 받은 논문을 없을 때만 남기고 다음 기준을 적음, 이어 받기와 같은 자리에서 두 번 빈 묶음이면 그침(남긴 자리를 다음 실행이 씀), 받기 실패와 요청 한도와 깨진 상태 파일, **고친 점(다섯째 판)**: `RATE_LIMIT`면 그 실행의 받기를 그치고 분류 사이에 쉬며 다음 실행이 막힌 분류부터 받음, 한 분류가 그쳐도 남은 분류를 받고 여러 번 이어 그치면 자리를 버리고 다시 받음(상태 보기에 보임), 받는 자리의 임시 파일을 지움, 읽는 차례(새 논문, 낱말, 늘 같은 차례), 결정의 이력을 먼저 씀(결정 파일을 쓰다 죽으면 `applied` 거짓), `status`에 `agent.`이 쓴 원화, 수집 한 번(받고 읽음, 다시 읽지 않음, `STOP`이면 받지 않음), 일지(출처, 식, 흐름, 결정의 이력, 원화, 원문), 없는 카드·깨진 카드·틀린 ID, **보기가 파일과 폴더를 바꾸지 않음**, 손대기가 결정 파일·이력·`STOP`만 씀, 명령줄의 보기와 결정과 종료 코드. 엔진 API의 시험은 [엔진 API 설계 6절](EngineApi.md#6-테스트)이다.
 
+
+## 16. 변환과 제안 실행기의 코드(9단계)
+
+10절의 9단계 가운데 변환(M5-T4)과 제안 실행기를 [convert](../../../src/roboframework/agents/convert.py), [execute](../../../src/roboframework/agents/execute.py), [schedule](../../../src/roboframework/agents/schedule.py)로 만들었다. **식이 있는 카드만** 다룬다. 코드가 필요한 카드(`code_needed`)는 집지 않고 기다린다(8단계, 격리 안의 검사 뒤). 둘 다 **켜지 않은 채**다. 타이머는 7단계(infra)다.
+
+흐름은 이렇다. 변환이 카드를 집어 식을 정하고 툴과 **검사 제안**을 쓴다(카드 `converted`). 제안 실행기가 계산 창 안에서 지금의 `screen` 명령을 자식으로 부르고, 허락한 칸의 결과를 처리 표시에 적고 카드를 `screened`로 바꾼다. 검사가 쓸 만하다고 본 툴만 다음 변환이 바탕 실험에 더해 **실험 제안**을 쓴다(카드 `in_experiment`). 제안 실행기가 그것을 `run`으로 돌리면 그 결과도 처리 표시에 남고, 카드의 일지(15.3)에 함께 보인다.
+
+### 16.1 고르는 차례
+
+[ConvertTask](../../../src/roboframework/agents/convert.py#ConvertTask)는 13.8의 실행기 위에서 돈다(카드 하나가 할 일 하나, 실행 하나에 `items_per_run.convert` 20개까지).
+
+1. **앞 실행이 집고 끝내지 못한 카드**(`taken`)를 먼저 잇는다. 이미 그 카드의 검사 제안이 있으면 LLM을 부르지 않고 `converted`로 바꾸기만 한다(제안을 쓴 뒤 상태를 바꾸기 전에 죽은 것).
+2. 그다음 **집을 수 있는 식 카드**(13.6의 `takeable_cards`: `ready`이고 `calculation.kind`가 `formula`이며 사람이 거절·보류하지 않음)를 지금 상태가 된 때가 이른 차례로(같으면 ID 차례) 고른다. 할 일 ID는 카드 ID에 카드 내용의 지문을 붙인 것이라, 사람이 다시 연 카드는 끝난 할 일로 걸러지지 않는다.
+3. **밀림 막기.** 검사를 기다리는 툴(변환의 검사 제안 가운데 표시가 없거나 `started`인 것, [waiting_tools](../../../src/roboframework/agents/convert.py#waiting_tools))이 `tools_stop`(60)에 이르면 새 카드를 집지 않고 `tools_resume`(30) 아래로 내려가면 다시 집는다(3.4.2, 13.6의 `convert_paused`).
+4. 카드를 집는 것은 `CardStore.take`(`ready` → `taken`, 잠금 안에서 사람의 결정을 다시 봄)다. 결정 5의 `first_weeks`면 변환의 첫 실행(`runs/convert/000001/run.json`)부터 센다.
+5. 식의 열쇠([formula_key](../../../src/roboframework/agents/collect.py#formula_key), 검사 기록의 `feature_key`와 같은 글)가 이미 검사 기록에 있으면 제안하지 않고 카드를 `failed`로 둔다(할 일의 상태 `already_screened`). 다른 카드가 같은 툴을 이미 냈으면 같은 까닭으로 `failed`다(`same_tool`). 수집의 겹침 거르기(4.6)가 대부분 먼저 거른다.
+
+### 16.2 LLM에게 보내는 글과 받는 스키마
+
+- **부르는 이름**은 `agent.convert.formula`(무료, 결정 1)이다. 고치기는 `agent.convert.repair`(16.3)이고 하루 수를 따로 세도록 명령줄은 클라이언트를 둘 연다. 생각은 `minimal`, 출력은 [MAX_OUTPUT_TOKENS](../../../src/roboframework/agents/convert.py#MAX_OUTPUT_TOKENS)(512)까지다.
+- **시스템 글**([SYSTEM_TEXT](../../../src/roboframework/agents/convert.py#SYSTEM_TEXT))은 고정한 글이다. 할 일(카드 하나를 식 하나로), 경계 글 안은 자료라는 규칙(5절), 카드에 이미 있는 식이 요약과 맞으면 그대로 내고 맞지 않을 때만 요약대로 고친다는 규칙, 그리고 **수집과 같은 한 곳의 식 문법**([FORMULA_GRAMMAR](../../../src/roboframework/agents/grammar.py#FORMULA_GRAMMAR), 14.2)을 담는다.
+- **사용자 메시지**는 무작위 경계 글 사이에 넣은 카드의 칸뿐이다([card_text](../../../src/roboframework/agents/convert.py#card_text)): 제목, 요약, 적힌 식(`written`), 맞춘 식(`canonical`), 예측 기간, 방향. 글은 다시 정리하고 주소처럼 보이는 것은 `[주소]`로 바꾸며 칸마다 500자까지다. **출처의 원문, 주소, 다른 카드, 결과, 키는 넣지 않는다.**
+- **받는 스키마**([ANSWER_SCHEMA](../../../src/roboframework/agents/convert.py#ANSWER_SCHEMA)): `{"formula": 글(300자까지), "horizon_days": 1~60이나 null, "direction": "higher_better"|"lower_better"|"unknown"}`, 칸은 셋 그대로. [check_conversion](../../../src/roboframework/agents/convert.py#check_conversion)이 8 KiB, 엄격한 JSON(같은 키 두 번, `NaN` 거절), 칸, 길이, 범위를 다시 본다. 공급자가 길이 낱말을 지우기 때문이다.
+- 해시([PROMPT_SHA256](../../../src/roboframework/agents/convert.py#PROMPT_SHA256), [SCHEMA_SHA256](../../../src/roboframework/agents/convert.py#SCHEMA_SHA256))를 `run.json`에 적는다.
+- **결과는 LLM에게 다시 보내지 않는다.** 변환이 LLM에게 보내는 칸은 위의 카드 칸뿐이다(정한 목록이 비어 있음). 검사와 실험의 값(16.5의 넣는 목록)은 처리 표시와 일지에만 남고, 실험 제안은 LLM 없이 코드가 쓴다(16.4). 결과를 LLM에게 보내는 일은 모델 개발(M5-T5)이 평가 보기(3.5)로 할 일이다.
+
+### 16.3 다시 묻기와 카드의 식
+
+1. 답의 식을 코드로 본다([judge_formula](../../../src/roboframework/agents/convert.py#judge_formula)): 수집과 같은 `check_formula`(14.3)와, 창과 예측 기간의 합이 210거래일 이하인지(`over_window`).
+2. 걸리면(`formula_grammar`, `formula_scale`, `formula_mixed`, `constant_part`, `no_value`, `over_window`) `calls_per_item`이 2 이상일 때 **한 번만** 다시 묻는다(`agent.convert.repair`). 다시 묻는 메시지([repair_messages](../../../src/roboframework/agents/convert.py#repair_messages))는 앞의 메시지, **검사를 지나 정리한 값으로 다시 쓴 답의 JSON**, 문제마다 고정한 글([REPAIR_TEXTS](../../../src/roboframework/agents/convert.py#REPAIR_TEXTS))이다. 답의 원문과 오류 글은 넣지 않는다.
+3. 답이 스키마에 맞지 않거나 다시 물어도 걸리면 **카드의 식**([card_conversion](../../../src/roboframework/agents/convert.py#card_conversion), 수집이 맞추고 검사한 것)을 쓴다. 카드의 식도 쓸 수 없으면 카드를 `failed`로 두고 할 일은 `check` 실패(`no_usable_formula`)다.
+4. **방향**([final_direction](../../../src/roboframework/agents/convert.py#final_direction)): 카드에 방향이 있으면(`unknown`이 아니면) **답이 다른 방향을 내도 늘 카드의 것을 따른다**(리드의 결정). 카드가 `unknown`이면 답의 방향을 맞춘 식에 맞춘다(앞 부호를 뗐으면 뒤집고, 모르면 `unknown`).
+5. 툴에는 어디서 왔는지(`origin`: `llm`, `repair`, `card`)와 카드의 식에서 바뀌었는지(`changed`)를 적는다.
+
+### 16.4 툴과 제안의 모양
+
+- **툴**은 `tools/<툴 ID>/tool.json` 하나다(없을 때만 만듦). 툴 ID는 열쇠의 SHA-256이라([tool_id_for](../../../src/roboframework/agents/convert.py#tool_id_for)) 같은 식과 기간은 같은 툴이다. 칸: `format`([TOOL_FORMAT](../../../src/roboframework/agents/convert.py#TOOL_FORMAT)), `format_version` 1, `tool_id`, `kind` `formula`, `part`(`{"name": "formula", "params": {"text": 적힌 식}}`), `canonical`, `window`, `horizon_days`, `direction`, `card_ids`, `card_formula`, `changed`, `origin`, `created_by`(에이전트, 실행 번호, 시스템 글의 해시), `created_at`.
+- **검사 제안**([screening_file](../../../src/roboframework/agents/convert.py#screening_file)): 3.4의 모양에 지금의 검사 파일 그대로(알파 하나, 예측 대상 [TARGET_PART](../../../src/roboframework/agents/convert.py#TARGET_PART) `forward_return`과 그 기간, `make_pairs` 거짓), `card_ids`와 `tool_ids`에 그 카드와 툴, `reason` "카드 <ID>의 식을 검사한다", `proposed_by` `agent.convert`. 정답과 수익률에 **배당은 넣지 않는다**(S71, 지금의 `forward_return` 그대로).
+- **실험 제안은 거르기 뒤에만**([follow_up](../../../src/roboframework/agents/convert.py#follow_up), LLM 없음, 변환이 돌 때마다 먼저 함). 검사 제안의 처리 표시가 `done`이고 결과의 `promising`(16.5: 강한 알파, 약한 알파 풀, 탐색 가운데 하나)이 참인 툴마다, **사람이 둔 바탕 실험**(`<에이전트 폴더>/convert/base_experiment.json`, [BASE_EXPERIMENT_NAME](../../../src/roboframework/agents/convert.py#BASE_EXPERIMENT_NAME), 지금의 실험 파일)의 `features`에 그 식 부품을 더한 실험 파일([experiment_file](../../../src/roboframework/agents/convert.py#experiment_file), [base_experiment](../../../src/roboframework/agents/convert.py#base_experiment))로 실험 제안을 **한 번만** 쓰고 카드를 `screened` → `in_experiment`로 바꾼다. 바탕의 예측 기간이 다르거나 이미 같은 부품이 있으면 내지 않는다. **바탕 실험이 없으면 실험을 제안하지 않는다**(결과의 `base_experiment` 거짓). 바탕을 무엇으로 할지는 사람이 정한다(지금의 매매 모델의 실험 파일을 두는 것을 추천).
+- 변환의 제안은 [convert_proposals](../../../src/roboframework/agents/convert.py#convert_proposals)로 읽는다(깨진 것은 건너뜀, 제안 실행기가 사람에게 남김).
+- 운용 시도 제안(`allocation`)은 쓰지 않는다(M5-T6).
+- **툴을 쓰고 제안을 내기 전에 죽은 카드**는 다음 실행이 이어 한다. 그 카드가 `card_ids`의 첫째인 식 툴이 있고 그 카드의 제안이 없으면, LLM을 다시 부르지 않고 그 툴의 식과 기간으로 검사 제안을 내고 `converted`로 바꾼다. `same_tool`(카드 `failed`)은 **다른** 카드가 같은 툴을 이미 낸 때뿐이다.
+
+### 16.5 제안 실행기
+
+[execute_once](../../../src/roboframework/agents/execute.py#execute_once)는 LLM이 없는 믿는 코드다(`python -m roboframework.agents.execute`). 한 번에 이렇게 한다.
+
+1. `locks/execute.lock`을 기다리지 않고 쥔다(못 쥐면 `busy`). `STOP`이면 `stopped`. 계산 창(16.6) 밖이면 `outside_window`. 이 셋은 실행 기록을 만들지 않는다.
+2. 실행 기록 `runs/execute/<번호>/`(`run.json`: 창, 메모리 한도, `nice`)를 만들고, 오래 밀린 검사 제안을 닫고(13.5의 `expire`), 처리 표시를 카드에 잇는다([sync_cards](../../../src/roboframework/agents/convert.py#sync_cards): `done` → `screened`, `failed`·`refused` → `failed`, `expired` → `expired`. 사람의 거절로 닫힌 것은 건드리지 않음).
+3. 바퀴마다 제안을 **하나만** 돌린다(`ProposalRunner.run_once`의 `limit` 1, 13.5). 바퀴 앞마다 `STOP`과 창, 끝날 어림을 다시 본다. 또 `run_once`가 제안마다(앞 실행이 남긴 것을 다시 돌리는 것도) 자식을 부르기 **바로 앞에** 지금 시각으로 창과 **그 종류의** 끝날 어림을 다시 본다(`can_start`). 들지 않으면 표시를 쓰지 않고 `window_end`로 끝낸다. 다시 돌린 제안이 길어 창이 닫힌 뒤에 새 제안을 시작하지 않기 위해서다. `run_once`가 제안마다 사람의 거절·보류와 `STOP`을 **시작 바로 앞에** 다시 보며, 한 주 상한(새 후보 30, `run` 35)과 출처마다 상한은 started 표시를 쓰기 전에 본다. 새 후보 수([new_keys_counter](../../../src/roboframework/agents/execute.py#new_keys_counter))는 검사 기록에 없는 열쇠의 수, 출처([sources_counter](../../../src/roboframework/agents/execute.py#sources_counter))는 카드의 출처(종류와 ID)다. 차례([proposal_order](../../../src/roboframework/agents/execute.py#proposal_order))는 검사 제안을 3.4.2의 차례로, 그다음 실험 제안을 번호 차례로 하고, 끝날 어림이 창 안에 들지 않는 종류와 운용 시도는 이번에 빼둔다(표시 없음). 바퀴에서 자식을 하나도 부르지 않았으면 끝낸다.
+4. 끝나면 `items.jsonl`(제안마다 다룬 것)과 `result.json`(끝난 까닭, 부른 자식 수, 카드에 이은 것)을 쓴다([ExecuteReport](../../../src/roboframework/agents/execute.py#ExecuteReport)).
+
+**부르는 것**([command_for](../../../src/roboframework/agents/execute.py#command_for)): `sys.executable -m roboframework.experiments screen|run <임시 파일> --data-dir --journal-dir --settings --screening-dir --reason --proposed-by`뿐이다. 인자는 코드가 정하고 제안은 파일의 내용만 정한다. **홀드아웃·확인 구간·`--early-start`·장치를 넘길 길이 없다.** 환경은 2.2의 허락 목록(`child_environment("execute")`, 금지한 변수가 있으면 시작하지 않음)에 [CHILD_FIXED_ENV](../../../src/roboframework/agents/execute.py#CHILD_FIXED_ENV)(`ROBOFRAMEWORK_DEVICE=cpu`, `CUDA_VISIBLE_DEVICES` 빔)를 얹은 것이다. 자리는 `ROBOFRAMEWORK_DATA_DIR`, `ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_SCREENING_DIR`, `ROBOFRAMEWORK_RESEARCH_SETTINGS`의 절대 경로다([ExecutePlaces](../../../src/roboframework/agents/execute.py#ExecutePlaces)). 시도는 지금의 명령이 적으므로 **시도마다 시도 수와 M에 든다**.
+
+**같은 시도를 두 번 돌리지 않는다**([SubprocessExecutor](../../../src/roboframework/agents/execute.py#SubprocessExecutor)).
+
+- 이유 글에 제안의 지문을 넣는다([reason_for](../../../src/roboframework/agents/execute.py#reason_for): `<이유> [agent-proposal <제안 파일 내용의 SHA-256 앞 16자>]`, [proposal_tag](../../../src/roboframework/agents/execute.py#proposal_tag)).
+- 자식을 부르기 **전에** 기록 폴더에서 그 지문을 찾는다([find_attempt](../../../src/roboframework/agents/execute.py#find_attempt), 파일만 읽음). 성공한 시도가 있으면 다시 돌리지 않고 그 결과로 `done`을 쓴다(돌았는데 표시를 쓰기 전에 죽은 것). 실패로 적힌 시도면 [ProposalFailed](../../../src/roboframework/agents/proposals.py#ProposalFailed)로 바로 `failed`다. 결과가 없는 시도(끊김)면 [ProposalLeftForPerson](../../../src/roboframework/agents/proposals.py#ProposalLeftForPerson)으로 표시를 `started`로 둔 채(한 주의 셈에 듦) **사람에게 남기고 다시 부르지 않는다**.
+- **같은 실험이 이미 성공해 새 기록이 없을 때.** 같은 분기와 연구 설정에서 같은 실험이 이미 성공했으면 `run`은 새 기록 없이 그 시도를 찍고 0으로 끝난다(Experiments.md 5.1의 2). 이때 [find_same_success](../../../src/roboframework/agents/execute.py#find_same_success)를 쓴다.
+  - 자식이 찍은 시도(JSON)에서 실험 ID, 연구 설정 ID, 분기를 읽는다.
+  - 기록 폴더에서 그 셋이 같고 `succeeded`인 시도를 다시 찾는다. 찍은 번호는 믿지 않는다.
+  - 찾으면 그 결과로 `done`을 쓴다.
+- 자식이 끝난 뒤에도 기록이 없으면(종료 코드 2, 시도로 세지 않음) 다시 할 수 있는 실패다(13.5의 `EXECUTE_ATTEMPTS`번째에 `failed`). 위의 같은 성공을 찾지 못한 0도 같다.
+- **사람에게 남긴 제안**은 표시를 `started`로 둔 채 그 까닭(`left_for_person: …`)을 표시의 `reason`에 적는다. 그래서 카드의 일지(제안 목록)에 남긴 까닭이 보인다.
+- **검사의 판정이 없으면** 사람에게 남긴다. 검사가 성공했는데 `explorations.json`이 없거나 비었으면 '쓸 만하지 않음'으로 닫지 않는다. 판정을 쓰기 전에 죽었을 수 있기 때문이다.
+
+**메모리와 우선순위**([run_child](../../../src/roboframework/agents/execute.py#run_child), [ChildResult](../../../src/roboframework/agents/execute.py#ChildResult)). 자식은 새 세션으로 띄우고 바로 `nice` [NICE](../../../src/roboframework/agents/execute.py#NICE)(10)로 낮춘다(그 아래 일꾼이 물려받음). 2초마다 그 세션의 모든 프로세스의 RSS 합([session_memory](../../../src/roboframework/agents/execute.py#session_memory))을 보아 [MEMORY_LIMIT_BYTES](../../../src/roboframework/agents/execute.py#MEMORY_LIMIT_BYTES)(20 GiB)를 넘으면 세션 전체를 끝낸다. 31GB 기계에서 하루 매매·수집 컨테이너와 데스크톱의 몫(약 6GB)과 여유(약 5GB)를 뺀 값이다. 창의 끝에서 [OVERRUN_SECONDS](../../../src/roboframework/agents/execute.py#OVERRUN_SECONDS)(30분)를 넘겨도 돌면 끝낸다(끝날 어림이 빗나감). 실행 잠금과 (주말이면) 숙제의 계산 잠금을 자식에 물려주므로 실행기가 죽어도 자식이 끝날 때까지 다음 실행이 시작하지 않는다.
+
+- **표준 출력.** 앞 4 MiB까지 받는다. 같은 성공을 찾는 데만 쓴다. 결과는 기록에서 읽는다.
+- **세션을 늘 정리한다**([end_session](../../../src/roboframework/agents/execute.py#end_session)). 자식이 끝났든, 끊었든, 신호를 받았든 그 세션 전체를 `SIGKILL`로 끝내고 거둔다. 자식만 끝나고 그 일꾼이 잠금 없이 남는 일을 막는다.
+- **SIGTERM.** 실행기가 신호를 받으면 [Terminated](../../../src/roboframework/agents/execute.py#Terminated)로 물러난다.
+  - `Terminated`는 `BaseException`이라 제안 하나의 실패로 삼켜지지 않는다.
+  - 물러나는 길에 자식의 세션을 끝내고 잠금을 푼다. 종료 코드는 143이다.
+  - 그 제안은 `started`로 남는다. 다음 실행은 기록에서 지문을 먼저 찾는다.
+- **임시 폴더.** 제안 파일은 `runs/execute/<번호>/scratch/` 아래에 쓰고 끝나면 지운다. 실행기가 죽어 남은 것은 다음 실행이 잠금을 쥔 뒤 지운다([clean_scratch](../../../src/roboframework/agents/execute.py#clean_scratch)).
+
+**결과의 넣는 목록.** 처리 표시의 `result`에는 아래 칸만 옮긴다. 홀드아웃·확인의 칸은 없다. 이 칸들은 처리 표시와 카드의 일지(15.3의 제안 목록)에만 보이고 **LLM에게 다시 보내는 칸은 없다**(16.2).
+
+- 검사([SCREENING_RESULT_FIELDS](../../../src/roboframework/agents/execute.py#SCREENING_RESULT_FIELDS), [screening_result](../../../src/roboframework/agents/execute.py#screening_result)): `kind`, `screening`(검사 번호), `status`, `quarter`, `candidate`(이 제안의 알파의 열 이름, 열쇠로 찾음), `power_t`, `adjusted_t`(기본 지표를 뺀 예측력의 t값), `strong`, `pool`, `explored`(검사의 처음 판정), `promising`(셋의 하나라도 참), `tested_count`(판정한 때의 M), `summary`.
+- 실험([EXPERIMENT_RESULT_FIELDS](../../../src/roboframework/agents/execute.py#EXPERIMENT_RESULT_FIELDS), [experiment_result](../../../src/roboframework/agents/execute.py#experiment_result)): `kind`, `attempt`(시도 번호), `status`, `quarter`, `experiment_id`, `adjusted_sharpe`(비교 기간, 열린 구간), `summary`.
+
+카드의 일지는 처리 표시의 `result`를 그대로 보이고, 그 카드를 바꾼 변환 할 일과 호출(`items.jsonl`의 `outputs`에 카드 ID가 있음)도 수집 할 일과 함께 비용에 넣는다(15.3). 이력 줄에 `reason`을 더하는 카드 판 2는 아직이다(카드 파일이 평가 중). 까닭은 처리 표시와 변환 실행의 `items.jsonl`에서 본다.
+
+### 16.6 계산 창
+
+[compute_window](../../../src/roboframework/agents/schedule.py#compute_window)가 7절의 창을 그대로 코드로 옮긴다([Window](../../../src/roboframework/agents/schedule.py#Window)).
+
+- 개장일 D: D 21:00부터 `compute_hours_trading_night`시간, 늦어도 D+1 01:00까지. 평일 휴장일: 10:00부터 `compute_hours_holiday`시간, 늦어도 22:00까지. 그해의 휴장일을 모르는 평일은 개장일로 본다.
+- **어떤 창도 시작하지 않는 때**([quiet_hours](../../../src/roboframework/agents/schedule.py#quiet_hours)): 개장일의 08:00~18:00. 시장이 열리는 시간과 08:00~16:00을 넉넉히 덮는다(늦게 여는 날, 시간 외 거래, 하루 매매의 일). 휴장일과 주말은 시장이 열리지 않으므로 창(10:00~22:00)이 정한다. 사용자가 휴장일에 12시간까지 쓰라고 했기 때문이다(결정 7).
+- **끝날 어림**([fits](../../../src/roboframework/agents/schedule.py#fits), [ESTIMATE_SECONDS](../../../src/roboframework/agents/schedule.py#ESTIMATE_SECONDS)): 검사 15분, 실험 25분(2026-12에 잰 약 16분에 넉넉히 더함). 지금 시작하면 끝날 어림이 창의 끝을 넘는 종류는 시작하지 않는다. `started`로 남은 제안도 같다.
+- **주말(토·일) 창은 숙제가 돌지 않을 때만 연다.** 숙제가 도는지는 숙제의 **계산 잠금 파일** `<ROBOFRAMEWORK_JOURNAL_DIR>/../homework/compute.lock`([HOMEWORK_LOCK_NAME](../../../src/roboframework/agents/schedule.py#HOMEWORK_LOCK_NAME), 숙제의 폴더 안)으로 본다. 숙제는 돌고 있거나 할 일이 남았는 동안 그 파일에 배타 `flock`을 쥐어야 한다(infra와 숙제의 몫). 제안 실행기는 주말이면 그 잠금을 기다리지 않고 배타로 쥐어 보고, 쥐면 창을 열고 자식이 끝날 때까지 쥔다(숙제가 그 사이에 시작하지 않음). **파일이 없으면 주말 창은 닫힘**이고, 숙제가 잠금을 쓰기 시작하면 바로 열린다.
+- **쓴 시간을 따로 쌓지 않는다**(7절의 열린 점을 이렇게 정함). 한 번에 계산 하나이고 창의 길이가 곧 그날의 몫이라, 창 안에서만 시작하고 끝날 어림을 지키면 몫을 넘지 않는다. 자정을 넘는 개장일 밤의 창은 창이 시작한 날의 몫이다.
+
+### 16.7 명령줄과 시험
+
+```text
+python -m roboframework.agents.convert    # 변환 한 번(뒷일 follow_up, 그다음 카드 바꾸기)
+python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이면 바로 끝남)
+```
+
+- [convert.main](../../../src/roboframework/agents/convert.py#main)과 [convert_once](../../../src/roboframework/agents/convert.py#convert_once): 에이전트 폴더의 설정, LLM 둘, 비용 기록, 검사 기록(읽기만)을 연다.
+- [execute.main](../../../src/roboframework/agents/execute.py#main): 휴장일 파일(`ROBOFRAMEWORK_MARKET_HOLIDAYS`, 없으면 평일은 개장일)을 읽는다.
+- 둘 다 결과를 JSON으로 찍고 0, 거절이면 2다. 타이머(7단계)가 아직 없으므로 켜지 않은 채다.
+
+[agents/test_convert](../../../tests/unit/roboframework/agents/test_convert.py)는 가짜 LLM과 가짜 실험 명령(기록 폴더에 시도를 적는 자식)만 쓴다. 시험하는 것:
+
+- 끝에서 끝으로: 카드 → 툴과 검사 제안 → `screen` → 처리 표시의 결과와 `screened` → 바탕 실험에 더한 실험 제안과 `in_experiment` → `run` → 카드의 일지. 정해진 인자, GPU 없음, 다른 방향을 내도 카드의 방향을 따름도 본다.
+- 쓸 만하지 않은 툴에는 실험을 내지 않음.
+- 한 번만 다시 묻고 카드의 식으로 돌아감, 같은 툴.
+- 코드 카드와 거절한 카드를 집지 않음.
+- 끊긴 시도와 실패한 시도를 다시 돌리지 않음, 죽은 뒤 기록의 결과로 닫음.
+- 창 밖·`STOP`·한 주 상한·늦은 거절.
+- 창의 경계와 끝날 어림, 주말의 숙제 잠금.
+- 자식의 메모리·시간 한도와 `nice`.
+- 고칠 점(M5-T4 평가):
+  - 다시 돌린 제안 뒤에 창을 다시 봄.
+  - 이미 성공한 같은 실험을 그 결과로 닫음.
+  - 툴만 남은 카드를 이어 함.
+  - 세션 정리와 출력, 임시 폴더 치우기.
+  - SIGTERM이 삼켜지지 않고 잠금을 풂.
+  - 판정이 없는 검사를 사람에게 남기고 일지에 까닭을 보임.
+- 한도와 무료·유료의 셈은 [agents/test_framework](../../../tests/unit/roboframework/agents/test_framework.py)의 `test_limits_are_not_llm_failures`가 본다.

@@ -43,6 +43,13 @@ CATEGORY_PAUSE_SECONDS = 60
 # 한 분류가 여러 실행에 걸쳐 이만큼 이어 `stalled`로 그치면 이어 받을 자리를 버리고 `resume.since`부터 다시 받는다.
 # @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
 STALLS_TO_RESTART = 3
+# 같은 자리에서 그쳐 다시 받기(`restarted`)가 이만큼 이어 되풀이되면 그 자리의 한 쪽(SKIP_PAPERS편)을 건너뛰고
+# 받는다. 건너뛴 자리는 상태 파일의 `skipped`에 남고 `status`에 사람이 볼 것으로 보인다.
+# @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
+RESTARTS_TO_SKIP = 3
+# 건너뛰는 한 쪽의 논문 수(arXiv 받기의 한 번에 받는 수).
+# @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
+SKIP_PAPERS = 100
 # 읽는 차례에서 먼저 읽는 새 논문(낸 지 이 날 수 안).
 # @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
 NEW_PAPER_DAYS = 30
@@ -56,6 +63,10 @@ READING_WORDS = (
     "trading rule", "trading strateg", "technical analysis", "technical indicator", "stock selection",
     "portfolio sort", "long short",
 )
+# 낱말을 보기 전에 지우는 말: READING_WORDS의 낱말을 담지만 뜻이 다른 것(LSTM의 `long short-term memory`가
+# `long short` 포트폴리오로 읽히지 않게).
+# @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
+NOT_READING_PHRASES = ("long short term",)
 # 상태 파일과 남긴 논문 파일의 판 이름.
 # @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
 STATE_FORMAT = "roboframework.agents.arxiv_state"
@@ -118,7 +129,8 @@ def pace_file(paths: AgentPaths) -> Path:
 
 def read_state(paths: AgentPaths) -> dict[str, dict[str, Any]]:
     """분류마다 `{"since": 시각|None, "resume": {"since", "next_start", "newest_updated"}|None, "stalls": 이어 그친
-    실행의 수, "restarts": 이어 받을 자리를 버린 수}`. 파일이 없으면 모두 처음이다. 깨졌으면 AgentFileError(받지 않고
+    실행의 수, "restarts": 이어 받을 자리를 버린 수, "repeat_at"과 "repeats": 같은 자리에서 이어 다시 받은 자리와 수,
+    "skipped": 건너뛴 자리의 목록}`. 파일이 없으면 모두 처음이다. 깨졌으면 AgentFileError(받지 않고
     사람이 본다). 다음 실행이 먼저 받을 분류(막혀 그친 분류)는 read_start다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
@@ -140,10 +152,16 @@ def read_state(paths: AgentPaths) -> dict[str, dict[str, Any]]:
                     raise ValueError("next_start must be a whole number")
                 resume = {"since": _time_or_none(resume.get("since")), "next_start": start,
                           "newest_updated": _time_or_none(resume.get("newest_updated"))}
-            counts = {name: entry.get(name, 0) for name in ("stalls", "restarts")}
+            counts = {name: entry.get(name, 0) for name in ("stalls", "restarts", "repeats")}
             if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in counts.values()):
                 raise ValueError("stalls and restarts must be whole numbers")
-            state[category] = {"since": _time_or_none(entry.get("since")), "resume": resume, **counts}
+            repeat_at = entry.get("repeat_at")
+            if repeat_at is not None and (isinstance(repeat_at, bool) or not isinstance(repeat_at, int)):
+                raise ValueError("repeat_at must be a whole number")
+            skipped = [{"next_start": int(item["next_start"]), "since": item.get("since"), "at": str(item["at"])}
+                       for item in entry.get("skipped") or []]
+            state[category] = {"since": _time_or_none(entry.get("since")), "resume": resume, **counts,
+                               "repeat_at": repeat_at, "skipped": skipped}
         start = content.get("start_with")
         if start is not None and start not in CATEGORIES:
             raise ValueError("unknown start_with")
@@ -181,7 +199,8 @@ def fetch_arxiv(client: PaperClient, paths: AgentPaths, *, now: Callable[[], dt.
     `next_since`를 다음 기준으로 적는다. 묶음마다 논문을 먼저 남기고 그다음 기준을 적으므로 죽어도 잃지 않는다.
     같은 이어 받을 자리에서 새 논문 없이 EMPTY_RESUMES_TO_STOP번 돌아오면 그 분류를 그치고(`stalled`) 남은 분류를
     받는다. 여러 실행에 걸쳐 STALLS_TO_RESTART번 이어 그치면 이어 받을 자리를 버리고 `resume.since`부터 다시 받는다
-    (`restarted`). 받기가 실패하면 기준을 그대로 두고(다음 실행에 같은 기준으로) 다음 분류로 간다. arXiv가 막거나
+    (`restarted`). 같은 자리에서 다시 받기가 RESTARTS_TO_SKIP번 이어 되풀이되면 그 자리의 한 쪽을 건너뛰고(`skipped`)
+    그 자리를 상태에 남긴다. 받기가 실패하면 기준을 그대로 두고(다음 실행에 같은 기준으로) 다음 분류로 간다. arXiv가 막거나
     (`RATE_LIMIT`) 실행의 요청 한도(`DAILY_LIMIT`)면 그 실행의 받기를 그치고, 다음 실행은 그 분류부터 받는다(같은
     실행에서 거듭 두드리지 않음). 분류 사이에는 CATEGORY_PAUSE_SECONDS를 쉰다. `locks/collect-fetch.lock`을 기다리지
     않고 쥐며, 못 쥐면 AgentRefused다.
@@ -234,7 +253,8 @@ def fetch_arxiv(client: PaperClient, paths: AgentPaths, *, now: Callable[[], dt.
                 stored, known = stored + new, known + old
                 if batch.complete:
                     state[category] = {**_fresh(), "since": batch.next_since,
-                                       "restarts": state[category].get("restarts", 0)}
+                                       "restarts": state[category].get("restarts", 0),
+                                       "skipped": state[category].get("skipped", [])}
                     _write_state(paths, state, start)
                     ended[category] = "complete"
                     break
@@ -250,9 +270,9 @@ def fetch_arxiv(client: PaperClient, paths: AgentPaths, *, now: Callable[[], dt.
                     state[category]["stalls"] = 0
                 ended[category] = "partial"
                 if empty_count >= EMPTY_RESUMES_TO_STOP:
-                    ended[category] = _stalled(state, category)
+                    ended[category] = _stalled(state, category, now())
                 _write_state(paths, state, start)
-                if ended[category] in ("stalled", "restarted"):
+                if ended[category] in ("stalled", "restarted", "skipped"):
                     break
             if start == category and halted is None:
                 start = None
@@ -264,21 +284,32 @@ def fetch_arxiv(client: PaperClient, paths: AgentPaths, *, now: Callable[[], dt.
 _HALTING = {"DAILY_LIMIT": "request_limit", "RATE_LIMIT": "rate_limit"}
 
 
-def _stalled(state: dict[str, dict[str, Any]], category: str) -> str:
+def _stalled(state: dict[str, dict[str, Any]], category: str, moment: dt.datetime) -> str:
     # 이어 그친 실행을 세고, STALLS_TO_RESTART번이면 이어 받을 자리를 버리고 그 묶음의 since부터 다시 받게 한다.
+    # 같은 자리에서 다시 받기가 RESTARTS_TO_SKIP번째면 다시 받지 않고 그 자리의 한 쪽을 건너뛴다.
     entry = state[category]
     stalls = int(entry.get("stalls", 0)) + 1
     if stalls < STALLS_TO_RESTART:
         state[category] = {**entry, "stalls": stalls}
         return "stalled"
     resume = entry["resume"] or {}
+    position = resume.get("next_start")
+    repeats = int(entry.get("repeats", 0)) + 1 if position == entry.get("repeat_at") else 1
+    if repeats >= RESTARTS_TO_SKIP:
+        skipped = [*entry.get("skipped", []), {"next_start": position, "since": _iso(resume.get("since")),
+                                               "at": moment.isoformat()}]
+        state[category] = {**entry, "resume": {**resume, "next_start": position + SKIP_PAPERS}, "stalls": 0,
+                           "repeat_at": None, "repeats": 0, "skipped": skipped}
+        return "skipped"
     state[category] = {"since": resume.get("since", entry["since"]), "resume": None, "stalls": 0,
-                       "restarts": int(entry.get("restarts", 0)) + 1}
+                       "restarts": int(entry.get("restarts", 0)) + 1, "repeat_at": position, "repeats": repeats,
+                       "skipped": entry.get("skipped", [])}
     return "restarted"
 
 
 def _fresh() -> dict[str, Any]:
-    return {"since": None, "resume": None, "stalls": 0, "restarts": 0}
+    return {"since": None, "resume": None, "stalls": 0, "restarts": 0, "repeat_at": None, "repeats": 0,
+            "skipped": []}
 
 
 def stored_items(paths: AgentPaths) -> tuple[SourceItem, ...]:
@@ -304,10 +335,13 @@ def stored_items(paths: AgentPaths) -> tuple[SourceItem, ...]:
 
 def is_relevant(title: str, summary: str) -> bool:
     """제목이나 초록에 READING_WORDS의 낱말(주식의 단면, 수익률 예측, 매매 규칙)이 있는지. 대소문자와 하이픈을 가리지 않는다.
+    NOT_READING_PHRASES(LSTM의 `long short-term memory` 따위)는 먼저 지우고 본다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
     """
     text = " " + re.sub(r"[^a-z0-9]+", " ", f"{title} {summary}".lower()) + " "
+    for phrase in NOT_READING_PHRASES:
+        text = text.replace(f" {phrase} ", " ")
     return any(f" {word}" in text for word in READING_WORDS)
 
 
@@ -404,7 +438,9 @@ def _write_state(paths: AgentPaths, state: Mapping[str, Mapping[str, Any]], star
         categories[category] = {"since": _iso(entry["since"]), "resume": None if resume is None else {
             "since": _iso(resume["since"]), "next_start": resume["next_start"],
             "newest_updated": _iso(resume["newest_updated"])},
-            "stalls": int(entry.get("stalls", 0)), "restarts": int(entry.get("restarts", 0))}
+            "stalls": int(entry.get("stalls", 0)), "restarts": int(entry.get("restarts", 0)),
+            "repeat_at": entry.get("repeat_at"), "repeats": int(entry.get("repeats", 0)),
+            "skipped": list(entry.get("skipped", []))}
     write_json(state_file(paths), {"format": STATE_FORMAT, "format_version": 1, "categories": categories,
                                    "start_with": start})
 

@@ -9,8 +9,8 @@ import re
 from typing import Any
 
 from roboframework.agents.cards import CardStore, Choice, Decision
-from roboframework.agents.errors import AgentRefused
-from roboframework.agents.files import append_line, file_lock
+from roboframework.agents.errors import AgentFileError, AgentRefused
+from roboframework.agents.files import append_line, file_lock, read_lines
 from roboframework.agents.journal import DECISION_LOG_SUFFIX
 from roboframework.agents.paths import AgentPaths, check_folders
 
@@ -18,6 +18,11 @@ from roboframework.agents.paths import AgentPaths, check_folders
 # @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
 DECIDED_BY = ("cli", "api", "telegram")
 _CARD_ID = re.compile(r"c-[0-9a-f]{16}")
+
+
+# 결정 이력을 읽는 크기 한도(일지와 같음).
+# @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
+DECISION_LOG_MAX_BYTES = 4 * 1024 * 1024
 
 
 def decide(paths: AgentPaths, card_id: str, choice: str, *, at: dt.datetime, by: str, note: str = "") -> dict[str, Any]:
@@ -38,12 +43,33 @@ def decide(paths: AgentPaths, card_id: str, choice: str, *, at: dt.datetime, by:
     paths.decisions_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     store = CardStore(paths)
     with file_lock(paths.lock_file("cards")):
+        _mark_unapplied(paths, store, card_id)
         # 이력을 먼저 쓴다. 그 사이에 죽으면 이력의 마지막 줄이 결정 파일과 달라 일지가 "들지 않음"으로 보인다
         # (결정 파일만 바뀌고 이력이 빠지는 일은 없다).
         append_line(paths.decisions_dir / f"{card_id}{DECISION_LOG_SUFFIX}",
                     {"at": at.isoformat(), "choice": str(decision.choice), "note": note, "by": by})
         store.write_decision(decision)
     return {"card_id": card_id, "choice": str(decision.choice), "at": at.isoformat(), "note": note, "by": by}
+
+
+def _mark_unapplied(paths: AgentPaths, store: CardStore, card_id: str) -> None:
+    # 이력의 마지막 줄이 지금의 결정 파일과 다르면(앞 decide가 이력만 쓰고 죽음) 그 줄이 들지 않았다는 표시 줄을
+    # 덧붙인다. 그러지 않으면 다음 결정 뒤에는 그 줄이 마지막이 아니어서 들었던 결정처럼 보인다.
+    log = paths.decisions_dir / f"{card_id}{DECISION_LOG_SUFFIX}"
+    try:
+        lines = read_lines(log, DECISION_LOG_MAX_BYTES)
+    except AgentFileError:
+        return
+    if not lines or lines[-1].get("unapplied") is True:
+        return
+    try:
+        current = store.decision(card_id)
+    except AgentFileError:
+        current = None
+    last = lines[-1]
+    if current is not None and (last.get("at"), last.get("choice")) == (current.at.isoformat(), str(current.choice)):
+        return
+    append_line(log, {"unapplied": True, "at": last.get("at"), "choice": last.get("choice")})
 
 
 def stop(paths: AgentPaths) -> dict[str, Any]:

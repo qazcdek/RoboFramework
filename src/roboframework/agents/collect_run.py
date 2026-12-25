@@ -28,7 +28,7 @@ from roboframework.agents.fetch import (
 )
 from roboframework.agents.paths import AgentPaths, agents_root, prepare_folders
 from roboframework.agents.runner import AgentRunner, RunResult, SpendSource
-from roboframework.agents.settings import AgentSettings, load_settings
+from roboframework.agents.settings import AgentSettings, free_options, load_settings
 from roboframework.agents.sources import SourceItem, split_alpha_list
 from roboframework.llm.client import LLMClient
 
@@ -90,7 +90,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
         paths = AgentPaths(agents_root(env))
         settings = load_settings(paths.settings_file)
         tier = "paid" if settings.reading_tier == "paid" else "free"
-        client = create_llm("agent.collect.read", tier=tier)
+        client = create_llm("agent.collect.read", tier=tier, **free_options(tier))
         spend = open_spend_source()
         prepare_folders(paths)
         pace_file(paths).parent.mkdir(mode=0o700, parents=True, exist_ok=True)

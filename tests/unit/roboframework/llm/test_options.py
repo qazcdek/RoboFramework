@@ -334,13 +334,14 @@ def test_options_are_checked_before_calling(arguments: dict[str, object], error:
 
 
 def test_feedback_is_paid_only_with_six_calls_a_day() -> None:
-    """피드백의 caller는 무료의 허락 목록에 없고, 기본 하루 한도는 피드백 6번, 제안하는 에이전트 12번과 6번이다.
+    """피드백의 caller는 무료의 허락 목록에 없고, 기본 하루 한도는 피드백 6번, 수집 200번, 제안하는 에이전트 12번과 6번이다.
 
     @doc: knowledge/semantic/design/Connectors.md#44-설정
     """
     assert "feedback" not in FREE_TIER_CALLERS
     assert dict(DEFAULT_SETTINGS.caller_daily_limits) == {
         "feedback": 6,
+        "agent.collect.read": 200,
         "agent.model.propose": 12,
         "agent.trade.propose": 6,
     }

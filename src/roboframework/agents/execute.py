@@ -1,0 +1,718 @@
+"""제안 실행기(3.4, 16.5): 제안을 계산 창 안에서 하나씩 지금의 `experiments` 명령을 자식으로 불러 돌린다.
+
+LLM이 없는 믿는 코드다. 부르는 명령과 인자는 코드가 정하고(제안은 파일의 내용만 정함), 홀드아웃·확인 구간·
+`--early-start`·GPU를 넘길 길이 없다. 같은 시도를 두 번 돌리지 않으려고 이유 글에 제안의 지문을 넣고, 다시 할 때
+기록에서 그 지문을 먼저 찾는다. 자식은 `nice`로 낮추고 메모리의 합을 보며, 실행 잠금을 물려받는다.
+
+    python -m roboframework.agents.execute
+
+@doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+"""
+
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from roboframework.agents.backlog import (
+    ScreeningCandidate,
+    formula_symbols,
+    screening_order,
+)
+from roboframework.agents.cards import EVIDENCE_LEVELS, CardStore
+from roboframework.agents.collect import formula_key, known_from_screenings
+from roboframework.agents.convert import sync_cards
+from roboframework.agents.errors import AgentFileError, AgentRefused
+from roboframework.agents.files import append_line, read_json, write_json
+from roboframework.agents.formula_check import check_formula
+from roboframework.agents.paths import AgentPaths, check_folders
+from roboframework.agents.proposals import (
+    ExecuteOutcome,
+    PendingProposal,
+    Proposal,
+    ProposalFailed,
+    ProposalKind,
+    ProposalLeftForPerson,
+    ProposalQueue,
+    ProposalRunner,
+)
+from roboframework.agents.schedule import (
+    HOMEWORK_LOCK_NAME,
+    Window,
+    compute_window,
+    fits,
+)
+from roboframework.agents.settings import AgentSettings
+
+# 자식(실험 명령과 그 아래 프로세스들)의 메모리 합의 상한. 31GB 기계에서 하루 매매·수집 컨테이너와 데스크톱의 몫
+# (약 6GB)과 여유(약 5GB)를 빼고 정했다. 넘으면 자식의 무리 전체를 끝낸다.
+# @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+MEMORY_LIMIT_BYTES = 20 * 1024**3
+# 자식의 우선순위(`nice`). 매매·수집이 먼저다.
+# @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+NICE = 10
+# 창이 끝난 뒤에도 돌고 있으면 이만큼 더 기다린 뒤 끝낸다(끝날 어림이 빗나간 것).
+# @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+OVERRUN_SECONDS = 30 * 60
+# 자식에 늘 넘기는 변수: GPU를 쓰지 않는다.
+# @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+CHILD_FIXED_ENV: Mapping[str, str] = {"ROBOFRAMEWORK_DEVICE": "cpu", "CUDA_VISIBLE_DEVICES": ""}
+# 처리 표시의 결과에 옮기는 칸(넣는 목록). 홀드아웃·확인의 칸은 없다. LLM에게 다시 보내는 칸은 없다(16.5).
+# @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+SCREENING_RESULT_FIELDS = ("kind", "screening", "status", "quarter", "candidate", "power_t", "adjusted_t",
+                           "strong", "pool", "explored", "promising", "tested_count", "summary")
+# @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+EXPERIMENT_RESULT_FIELDS = ("kind", "attempt", "status", "quarter", "experiment_id", "adjusted_sharpe", "summary")
+_TAG = re.compile(r"\[agent-proposal ([0-9a-f]{16})\]")
+_NUMBER = re.compile(r"[0-9]{6}")
+_RECORD_MAX_BYTES = 64 * 1024 * 1024
+_POLL_SECONDS = 2.0
+_OUTPUT_MAX_BYTES = 4 * 1024 * 1024
+_SCRATCH = "scratch"
+
+
+class Terminated(BaseException):
+    """실행기가 SIGTERM을 받았다. 자식의 세션을 끝내고 잠금을 풀며 물러난다. 제안 하나의 실패로 삼켜지지 않게
+    `BaseException`이다(그 제안은 started로 남아 다음에 기록에서 지문을 먼저 찾는다).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+
+
+@dataclass(frozen=True)
+class ExecutePlaces:
+    """제안 실행기가 쓰는 자리: 시세, 시도 기록, 검사 기록, 연구 설정 파일(모두 절대 경로).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+
+    data_dir: Path
+    journal_dir: Path
+    screening_dir: Path
+    settings_file: Path
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> "ExecutePlaces":
+        """2.2의 변수에서. 없거나 상대 경로면 AgentRefused."""
+        values = {}
+        for name, variable in (("data_dir", "ROBOFRAMEWORK_DATA_DIR"), ("journal_dir", "ROBOFRAMEWORK_JOURNAL_DIR"),
+                               ("screening_dir", "ROBOFRAMEWORK_SCREENING_DIR"),
+                               ("settings_file", "ROBOFRAMEWORK_RESEARCH_SETTINGS")):
+            text = environ.get(variable, "").strip()
+            if not text or not Path(text).is_absolute():
+                raise AgentRefused(f"{variable} must be an absolute path")
+            values[name] = Path(text)
+        return cls(**values)
+
+    @property
+    def homework_lock(self) -> Path:
+        """숙제의 계산 잠금(`<기록 폴더>/../homework/compute.lock`, 16.6)."""
+        return self.journal_dir.parent / "homework" / HOMEWORK_LOCK_NAME
+
+
+@dataclass(frozen=True)
+class ChildResult:
+    """자식 하나의 끝: 종료 코드, 끊었으면 그 까닭(`memory`, `overrun`), 가장 컸던 메모리 합, 표준 출력(앞
+    `_OUTPUT_MAX_BYTES`까지. 이미 성공한 같은 시도를 찾는 데만 씀).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+
+    returncode: int | None
+    killed: str | None = None
+    peak_bytes: int = 0
+    output: str = ""
+
+
+ChildRunner = Callable[[Sequence[str], Mapping[str, str], Sequence[int], dt.datetime], ChildResult]
+
+
+def proposal_tag(proposal: Proposal) -> str:
+    """제안의 지문: 제안 파일의 내용(키 순서를 맞춘 JSON)의 SHA-256 앞 16자.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    text = json.dumps(proposal.to_record(), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def reason_for(proposal: Proposal) -> str:
+    """시도 기록에 남길 이유: 제안의 이유와 `[agent-proposal <지문>]`.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    return f"{proposal.reason} [agent-proposal {proposal_tag(proposal)}]"
+
+
+def find_attempt(folder: Path, tag: str) -> tuple[int, str] | None:
+    """기록 폴더(`<번호>/proposal.json`의 `reason`)에서 그 지문의 시도를 찾는다. (번호, 상태). 상태는 result.json의
+    `status`(`succeeded`, `failed`)이거나 결과가 없으면 `unfinished`다. 실험 모듈을 가져오지 않고 파일만 읽는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    if not folder.is_dir():
+        return None
+    for entry in sorted(folder.iterdir(), reverse=True):
+        if not _NUMBER.fullmatch(entry.name):
+            continue
+        try:
+            proposal = read_json(entry / "proposal.json", _RECORD_MAX_BYTES)
+        except AgentFileError:
+            continue
+        match = _TAG.search(str((proposal or {}).get("reason", "")))
+        if match is None or match.group(1) != tag:
+            continue
+        try:
+            result = read_json(entry / "result.json", _RECORD_MAX_BYTES)
+        except AgentFileError:
+            result = None
+        status = str(result.get("status")) if isinstance(result, dict) else "unfinished"
+        return int(entry.name), status
+    return None
+
+
+def screening_result(folder: Path, number: int, proposal: Proposal) -> dict[str, Any]:
+    """검사 기록 하나에서 허락한 칸만(SCREENING_RESULT_FIELDS): 번호, 상태, 분기, 이 제안의 알파의 열 이름, 예측력과
+    기본 지표를 뺀 예측력의 t값, 강한 알파인지, 약한 알파 풀에 들었는지, 탐색으로 골랐는지(검사의 처음 판정),
+    그 셋의 하나라도 참인지(`promising`), 판정한 때의 M.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    entry = folder / f"{number:06d}"
+    record = read_json(entry / "proposal.json", _RECORD_MAX_BYTES) or {}
+    result = read_json(entry / "result.json", _RECORD_MAX_BYTES) or {}
+    explorations = read_json(entry / "explorations.json", _RECORD_MAX_BYTES)
+    if not isinstance(explorations, dict) or not explorations.get("explorations"):
+        # 판정이 없으면 '쓸 만하지 않음'으로 닫지 않는다. 검사가 판정을 쓰기 전에 죽었을 수 있다.
+        raise ProposalLeftForPerson(f"screening {number} has no explorations.json")
+    keys = set()
+    target = proposal.file["target"]["params"]["horizon_days"]
+    for alpha in proposal.file["alphas"]:
+        check = check_formula(str(alpha["params"]["text"]))
+        if check.canonical is not None:
+            keys.add(formula_key(check.canonical, target))
+    name = next((candidate.get("name") for candidate in record.get("candidates") or []
+                 if isinstance(candidate, dict) and candidate.get("key") in keys), None)
+    measured = next((candidate for candidate in ((result.get("result") or {}).get("candidates") or [])
+                     if isinstance(candidate, dict) and candidate.get("name") == name), {})
+    first = explorations["explorations"][0] if isinstance(explorations["explorations"][0], dict) else {}
+    strong = name in (first.get("strong") or [])
+    pool = name in (first.get("pool") or [])
+    explored = name in (first.get("explored") or [])
+    details = {
+        "kind": "screening", "screening": number, "status": result.get("status", "unfinished"),
+        "quarter": record.get("quarter"), "candidate": name,
+        "power_t": _t(measured.get("power")), "adjusted_t": _t(measured.get("adjusted_power")),
+        "strong": strong, "pool": pool, "explored": explored, "promising": strong or pool or explored,
+        "tested_count": first.get("tested_count"),
+        "summary": f"screening {number} {'promising' if strong or pool or explored else 'not promising'}",
+    }
+    return {key: details[key] for key in SCREENING_RESULT_FIELDS}
+
+
+def experiment_result(folder: Path, number: int) -> dict[str, Any]:
+    """시도 기록 하나에서 허락한 칸만(EXPERIMENT_RESULT_FIELDS): 번호, 상태, 분기, 실험 ID, 비교 기간의 시장 영향을 뺀
+    성과(`adjusted_sharpe`, 열린 구간).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    entry = folder / f"{number:06d}"
+    record = read_json(entry / "proposal.json", _RECORD_MAX_BYTES) or {}
+    result = read_json(entry / "result.json", _RECORD_MAX_BYTES) or {}
+    comparison = (result.get("result") or {}).get("comparison") or {}
+    details = {"kind": "experiment", "attempt": number, "status": result.get("status", "unfinished"),
+               "quarter": record.get("quarter"), "experiment_id": record.get("experiment_id"),
+               "adjusted_sharpe": comparison.get("adjusted_sharpe"), "summary": f"attempt {number}"}
+    return {key: details[key] for key in EXPERIMENT_RESULT_FIELDS}
+
+
+def find_same_success(folder: Path, output: str) -> int | None:
+    """`run`이 새 기록 없이 0으로 끝났을 때(같은 분기·연구 설정에서 같은 실험이 이미 성공함, Experiments.md 5.1의
+    2): 자식이 찍은 시도(JSON)의 실험 ID·연구 설정 ID·분기와 같고 결과가 `succeeded`인 기록을 폴더에서 찾아 번호를
+    낸다. 찍은 것이 없거나 맞는 기록이 없으면 None이다. 찍은 번호를 믿지 않고 기록에서 다시 찾는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    try:
+        printed = json.loads(output)
+    except ValueError:
+        return None
+    if not isinstance(printed, dict) or printed.get("status") != "succeeded":
+        return None
+    wanted = tuple(printed.get(name) for name in ("experiment_id", "settings_id", "quarter"))
+    if not all(isinstance(value, str) and value for value in wanted) or not folder.is_dir():
+        return None
+    for entry in sorted(folder.iterdir(), reverse=True):
+        if not _NUMBER.fullmatch(entry.name):
+            continue
+        try:
+            record = read_json(entry / "proposal.json", _RECORD_MAX_BYTES) or {}
+            result = read_json(entry / "result.json", _RECORD_MAX_BYTES) or {}
+        except AgentFileError:
+            continue
+        if not isinstance(record, dict) or not isinstance(result, dict):
+            continue
+        if tuple(record.get(name) for name in ("experiment_id", "settings_id", "quarter")) == wanted \
+                and result.get("status") == "succeeded":
+            return int(entry.name)
+    return None
+
+
+def command_for(proposal: Proposal, file: Path, places: ExecutePlaces) -> list[str]:
+    """부를 명령. `screen`과 `run`뿐이고 인자는 코드가 정한다(`--early-start`, 홀드아웃·확인의 폴더, 장치는 없다).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    commands = {ProposalKind.SCREENING: "screen", ProposalKind.EXPERIMENT: "run"}
+    if proposal.kind not in commands:
+        raise ValueError(f"{proposal.kind} proposals are not run yet")
+    return [sys.executable, "-m", "roboframework.experiments", commands[proposal.kind], str(file),
+            "--data-dir", str(places.data_dir), "--journal-dir", str(places.journal_dir),
+            "--settings", str(places.settings_file), "--screening-dir", str(places.screening_dir),
+            "--reason", reason_for(proposal), "--proposed-by", proposal.proposed_by]
+
+
+def run_child(argv: Sequence[str], env: Mapping[str, str], keep_fds: Sequence[int], deadline: dt.datetime, *,
+              memory_limit: int = MEMORY_LIMIT_BYTES, now: Callable[[], dt.datetime] | None = None) -> ChildResult:
+    """자식을 새 세션으로, `nice` NICE로, 넘긴 환경만으로 띄운다. keep_fds(실행 잠금 등)는 물려줘 자식이 살아 있는
+    동안 잠금이 풀리지 않게 한다. 세션의 프로세스들의 메모리(RSS) 합이 memory_limit를 넘거나 deadline을 넘으면 세션
+    전체를 끝낸다. 출력은 버린다(결과는 기록에서 읽는다).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    clock = now or (lambda: dt.datetime.now(dt.UTC))
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(
+            list(argv), env=dict(env), stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+            start_new_session=True, pass_fds=tuple(keep_fds), close_fds=True)
+        try:
+            try:
+                # 실험 명령이 일꾼을 띄우기 전에 낮춘다. 그 아래 프로세스는 이 값을 물려받는다.
+                os.setpriority(os.PRIO_PROCESS, process.pid, NICE)
+            except OSError:
+                pass
+            peak = 0
+            killed = None
+            while True:
+                try:
+                    process.wait(timeout=_POLL_SECONDS)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                used = session_memory(process.pid)
+                peak = max(peak, used)
+                killed = "memory" if used > memory_limit else "overrun" if clock() > deadline else None
+                if killed is not None:
+                    break
+        finally:
+            # 끝났든 끊었든 신호를 받았든 세션에 남은 일꾼까지 늘 끝낸다(잠금 없이 남지 않게).
+            end_session(process)
+        output.seek(0)
+        text = output.read(_OUTPUT_MAX_BYTES).decode("utf-8", errors="replace")
+    return ChildResult(process.returncode, killed, peak, text)
+
+
+def end_session(process: subprocess.Popen[bytes]) -> None:
+    """자식의 세션(프로세스 무리) 전체를 SIGKILL로 끝내고 자식을 거둔다. 이미 없으면 그냥 지나간다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    process.wait()
+
+
+def clean_scratch(paths: AgentPaths) -> int:
+    """앞 실행기가 죽어 남긴 임시 폴더(`runs/execute/<번호>/scratch`)를 지운다. 실행 잠금을 쥔 뒤에만 부른다.
+    지운 수.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    removed = 0
+    runs = paths.runs_dir("execute")
+    if not runs.is_dir():
+        return 0
+    for entry in runs.iterdir():
+        scratch = entry / _SCRATCH
+        if _NUMBER.fullmatch(entry.name) and scratch.is_dir() and not scratch.is_symlink():
+            shutil.rmtree(scratch, ignore_errors=True)
+            removed += 1
+    return removed
+
+
+def session_memory(session: int) -> int:
+    """그 세션 ID의 모든 프로세스의 RSS 합(바이트, `/proc`).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    total = 0
+    page = os.sysconf("SC_PAGE_SIZE")
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", encoding="ascii", errors="replace") as handle:
+                fields = handle.read().rsplit(")", 1)[1].split()
+            if int(fields[3]) != session:  # 세션 ID(stat의 여섯째 칸)
+                continue
+            with open(f"/proc/{name}/statm", encoding="ascii") as handle:
+                total += int(handle.read().split()[1]) * page
+        except (OSError, IndexError, ValueError):
+            continue
+    return total
+
+
+class SubprocessExecutor:
+    """ProposalRunner의 executor. 먼저 기록에서 이 제안의 지문을 찾아(성공이면 앞 결과, 실패면 ProposalFailed,
+    끝나지 않았으면 ProposalLeftForPerson) 같은 시도를 두 번 돌리지 않는다. 없으면 파일을 임시 폴더에 쓰고 명령을
+    자식으로 부른 뒤 기록에서 결과를 읽는다. 종료 코드 2(시도로 세지 않음)는 다시 할 수 있는 실패다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+
+    def __init__(self, places: ExecutePlaces, env: Mapping[str, str], *, keep_fds: Sequence[int] = (),
+                 deadline: Callable[[], dt.datetime], runner: ChildRunner | None = None,
+                 scratch: Path | None = None) -> None:
+        self._places = places
+        self._scratch = scratch
+        self._env = {**dict(env), **CHILD_FIXED_ENV}
+        self._keep = tuple(keep_fds)
+        self._deadline = deadline
+        self._runner = runner or (lambda argv, env, fds, until: run_child(argv, env, fds, until))
+        self.children = 0
+
+    def __call__(self, proposal: Proposal) -> dict[str, Any]:
+        folder = self._folder(proposal)
+        tag = proposal_tag(proposal)
+        found = find_attempt(folder, tag)
+        if found is None:
+            if self._scratch is not None:
+                self._scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="roboframework-proposal-", dir=self._scratch) as scratch:
+                file = Path(scratch) / "proposal.json"
+                file.write_text(json.dumps(dict(proposal.file), ensure_ascii=False), encoding="utf-8")
+                self.children += 1
+                child = self._runner(command_for(proposal, file, self._places), self._env, self._keep,
+                                     self._deadline())
+            found = find_attempt(folder, tag)
+            if found is None and child.killed is None and child.returncode == 0 \
+                    and proposal.kind is ProposalKind.EXPERIMENT:
+                same = find_same_success(folder, child.output)
+                if same is not None:  # 같은 실험이 이미 성공해 새 기록이 없다. 그 결과로 끝낸다.
+                    return experiment_result(folder, same)
+            if found is None:
+                if child.killed is not None:
+                    raise RuntimeError(f"killed:{child.killed}")
+                raise RuntimeError(f"exit:{child.returncode}")  # 2: 시도로 세지 않음, 다시 할 수 있다.
+            if child.killed is not None and found[1] == "unfinished":
+                raise ProposalLeftForPerson(f"killed:{child.killed} attempt {found[0]}")
+        number, status = found
+        if status == "unfinished":
+            raise ProposalLeftForPerson(f"attempt {number} unfinished")
+        if status != "succeeded":
+            raise ProposalFailed(f"attempt {number} {status}")
+        if proposal.kind is ProposalKind.SCREENING:
+            return screening_result(folder, number, proposal)
+        return experiment_result(folder, number)
+
+    def _folder(self, proposal: Proposal) -> Path:
+        if proposal.kind is ProposalKind.SCREENING:
+            return self._places.screening_dir
+        if proposal.kind is ProposalKind.EXPERIMENT:
+            return self._places.journal_dir
+        raise ValueError(f"{proposal.kind} proposals are not run yet")
+
+
+@dataclass
+class ExecuteReport:
+    """제안 실행기 한 번의 결과: 실행 번호, 끝난 까닭, 제안마다 다룬 것, 카드에 이은 것.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+
+    run: int | None
+    reason: str
+    outcomes: list[ExecuteOutcome] = field(default_factory=list)
+    synced: list[tuple[str, str]] = field(default_factory=list)
+
+
+def new_keys_counter(screening_dir: Path) -> Callable[[Proposal], int]:
+    """검사 제안의 후보 가운데 검사 기록에 없는 열쇠의 수(3.4.1의 셈)를 세는 함수.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    def count(proposal: Proposal) -> int:
+        known = known_from_screenings(screening_dir).keys
+        return len(_keys(proposal) - set(known))
+
+    return count
+
+
+def sources_counter(paths: AgentPaths, screening_dir: Path) -> Callable[[Proposal], Mapping[str, int]]:
+    """검사 제안의 출처(카드의 출처 종류와 ID)마다 새 후보 수.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    count = new_keys_counter(screening_dir)
+
+    def sources(proposal: Proposal) -> Mapping[str, int]:
+        return {_card_source(paths, proposal): count(proposal)}
+
+    return sources
+
+
+def proposal_order(paths: AgentPaths, screening_dir: Path, settings: AgentSettings, usage_per_source: Mapping[str, int],
+                   *, window: Window | None, moment: dt.datetime) -> Callable[[Sequence[PendingProposal]],
+                                                                             Sequence[PendingProposal]]:
+    """돌릴 차례: 검사 제안은 3.4.2의 차례(screening_order), 그다음 실험 제안은 번호 차례. 끝날 어림이 창 안에 들지
+    않는 종류와 아직 돌리지 않는 운용 시도 제안은 이번에 빼둔다(표시 없음).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    def order(items: Sequence[PendingProposal]) -> Sequence[PendingProposal]:
+        screened = [formula_symbols(json.loads(key)["feature"]["params"]["text"])
+                    for key in known_from_screenings(screening_dir).keys if '"formula"' in key]
+        screenings = [item for item in items if item.proposal is not None
+                      and item.proposal.kind is ProposalKind.SCREENING and fits(window, moment, "screening")]
+        experiments = [item for item in items if item.proposal is not None
+                       and item.proposal.kind is ProposalKind.EXPERIMENT and fits(window, moment, "experiment")]
+        by_place = {(item.agent, item.number): item for item in screenings}
+        candidates = []
+        for item in screenings:
+            assert item.proposal is not None
+            check = check_formula(str(item.proposal.file["alphas"][0]["params"]["text"]))
+            candidates.append(ScreeningCandidate(
+                item.agent, item.number, (item.proposal.tool_ids or ("0" * 64,))[0], _evidence(paths, item.proposal),
+                check.canonical or "close", _card_source(paths, item.proposal), item.proposal.submitted_at,
+                max(1, len(item.proposal.file["alphas"]))))
+        picks = screening_order(candidates, screened, per_source=settings.weekly_per_source,
+                                source_used=usage_per_source)
+        ordered = [by_place[(pick.candidate.agent, pick.candidate.number)] for pick in picks]
+        return [*ordered, *experiments]
+
+    return order
+
+
+def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlaces, *,
+                 executor_env: Mapping[str, str], now: Callable[[], dt.datetime],
+                 holidays: Mapping[int, frozenset[dt.date]], runner: ChildRunner | None = None) -> ExecuteReport:
+    """제안 실행기 한 번. `locks/execute.lock`을 기다리지 않고 쥐고(못 쥐면 `busy`), `STOP`이면 `stopped`, 계산 창
+    밖이면 `outside_window`로 실행 기록 없이 끝낸다. 주말이면 숙제의 계산 잠금을 쥘 수 있을 때만 연다(잠금 파일이
+    없으면 닫힘). 창 안이면 실행 기록을 만들고, 오래 밀린 검사 제안을 닫고, 제안을 하나씩(ProposalRunner의
+    limit 1) 끝날 어림이 창 안에 드는 동안 돌리며, 바퀴마다 결과를 카드에 잇는다(sync_cards).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    check_folders(paths)
+    lock_path = paths.lock_file("execute")
+    lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    homework = None
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return ExecuteReport(None, "busy")
+        if paths.stop_file.exists():
+            return ExecuteReport(None, "stopped")
+        homework = _hold_homework(places.homework_lock, now(), holidays)
+        window = compute_window(now(), holidays, settings, homework_idle=lambda: homework is not None)
+        if window is None:
+            return ExecuteReport(None, "outside_window")
+        clean_scratch(paths)
+        number, run_dir = _new_run(paths)
+        write_json(run_dir / "run.json", {"agent": "execute", "started_at": now().isoformat(),
+                                          "window": {"start": window.start.isoformat(), "end": window.end.isoformat(),
+                                                     "kind": window.kind},
+                                          "memory_limit_bytes": MEMORY_LIMIT_BYTES, "nice": NICE})
+        report = ExecuteReport(number, "idle")
+        queue = ProposalQueue(paths)
+        proposals = ProposalRunner(queue, settings)
+        keep = [lock] + ([homework] if homework is not None else [])
+        executor = SubprocessExecutor(places, executor_env, keep_fds=keep, runner=runner, scratch=run_dir / _SCRATCH,
+                                      deadline=lambda: window.end + dt.timedelta(seconds=OVERRUN_SECONDS))
+        closed = [False]
+
+        def can_start(proposal: Proposal, moment: dt.datetime) -> bool:
+            # 새 제안(이어 하는 것도)을 시작하기 바로 앞에 지금 시각으로 창과 그 종류의 끝날 어림을 다시 본다.
+            here = compute_window(moment, holidays, settings, homework_idle=lambda: homework is not None)
+            if here is None or not fits(here, moment, str(proposal.kind)):
+                closed[0] = True
+                return False
+            return True
+
+        for outcome in proposals.expire(now=now()):
+            report.outcomes.append(outcome)
+        report.synced.extend(sync_cards(paths, now()))
+        for _ in range(settings.items_per_run["execute"]):
+            if paths.stop_file.exists():
+                report.reason = "stopped"
+                break
+            moment = now()
+            current = compute_window(moment, holidays, settings, homework_idle=lambda: homework is not None)
+            if current is None or not fits(current, moment, "screening"):
+                report.reason = "window_end"
+                break
+            if _resumed_kind_too_long(queue, current, moment):
+                report.reason = "window_end"
+                break
+            before = executor.children
+            usage = queue.week_usage(moment)
+            outcomes = proposals.run_once(
+                executor, now=now, new_keys=new_keys_counter(places.screening_dir),
+                sources=sources_counter(paths, places.screening_dir),
+                order=proposal_order(paths, places.screening_dir, settings, usage.per_source, window=current,
+                                     moment=moment), limit=1, can_start=can_start)
+            report.outcomes.extend(outcomes)
+            if closed[0]:
+                report.reason = "window_end"
+                break
+            report.synced.extend(sync_cards(paths, now()))
+            if executor.children == before:
+                break
+        for outcome in report.outcomes:
+            append_line(run_dir / "items.jsonl", {"agent": outcome.agent, "number": outcome.number,
+                                                  "state": str(outcome.state), "reason": outcome.reason})
+        write_json(run_dir / "result.json", {"reason": report.reason, "finished_at": now().isoformat(),
+                                             "children": executor.children, "synced": report.synced})
+        shutil.rmtree(run_dir / _SCRATCH, ignore_errors=True)
+        return report
+    finally:
+        if homework is not None:
+            os.close(homework)
+        os.close(lock)
+
+
+def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None = None) -> int:
+    """명령줄 `python -m roboframework.agents.execute`. 금지한 변수가 있으면 시작하지 않고, 자식에게는 2.2의 허락
+    목록(`child_environment("execute")`)과 CHILD_FIXED_ENV만 넘긴다. 휴장일 파일은 `ROBOFRAMEWORK_MARKET_HOLIDAYS`
+    (없으면 그해를 모르는 것으로 보아 평일은 개장일). 결과를 JSON으로 찍고 0, 거절이면 2.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#167-명령줄과-시험
+    """
+    argparse.ArgumentParser(prog="python -m roboframework.agents.execute").parse_args(argv)
+    env = dict(os.environ if environ is None else environ)
+    from roboframework.agents.compute import MARKET_HOLIDAYS_ENV, read_holidays
+    from roboframework.agents.env import child_environment
+    from roboframework.agents.paths import agents_root, prepare_folders
+    from roboframework.agents.settings import load_settings
+
+    try:
+        child = child_environment("execute", env)
+        paths = AgentPaths(agents_root(env))
+        settings = load_settings(paths.settings_file)
+        prepare_folders(paths)
+        places = ExecutePlaces.from_env(env)
+        holidays_file = env.get(MARKET_HOLIDAYS_ENV, "").strip()
+        holidays = read_holidays(Path(holidays_file)) if holidays_file else {}
+        signal.signal(signal.SIGTERM, _terminate)
+        report = execute_once(paths, settings, places, executor_env=child,
+                              now=lambda: dt.datetime.now(dt.UTC), holidays=holidays)
+    except Terminated:
+        print("terminated", file=sys.stderr)
+        return 143
+    except (AgentRefused, AgentFileError, OSError, ValueError) as error:
+        print(f"refused: {type(error).__name__}: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps({"run": report.run, "reason": report.reason, "synced": report.synced,
+                      "outcomes": [{"agent": item.agent, "number": item.number, "state": str(item.state),
+                                    "reason": item.reason} for item in report.outcomes]}, ensure_ascii=False))
+    return 0
+
+
+def _terminate(signum: int, frame: object) -> None:
+    # SIGTERM: 예외로 바꿔 run_child의 finally(세션 끝내기)와 execute_once의 finally(잠금 풀기)를 지나게 한다.
+    raise Terminated(f"signal {signum}")
+
+
+def _hold_homework(path: Path, moment: dt.datetime, holidays: Mapping[int, frozenset[dt.date]]) -> int | None:
+    # 주말이면 숙제의 계산 잠금을 기다리지 않고 쥔다. 파일이 없으면(숙제가 아직 잠금을 쓰지 않음) 닫힘이다.
+    if moment.astimezone(dt.timezone(dt.timedelta(hours=9))).weekday() < 5:
+        return None
+    try:
+        descriptor = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        return None
+    return descriptor
+
+
+def _resumed_kind_too_long(queue: ProposalQueue, window: Window, moment: dt.datetime) -> bool:
+    # started로 남은 제안은 run_once가 먼저 다시 부르므로, 그 끝날 어림이 창 안에 드는지 먼저 본다.
+    for item in queue.pending(moment):
+        if item.mark is not None and item.proposal is not None and not fits(window, moment, str(item.proposal.kind)):
+            return True
+    return False
+
+
+def _keys(proposal: Proposal) -> set[str]:
+    horizon = proposal.file["target"]["params"]["horizon_days"]
+    keys = set()
+    for alpha in proposal.file["alphas"]:
+        check = check_formula(str(alpha["params"]["text"]))
+        if check.canonical is not None:
+            keys.add(formula_key(check.canonical, horizon))
+    return keys
+
+
+def _card_source(paths: AgentPaths, proposal: Proposal) -> str:
+    for card_id in proposal.card_ids:
+        try:
+            card = CardStore(paths).read(card_id)
+        except AgentFileError:
+            continue
+        if card is not None:
+            source = card.record.get("source") or {}
+            return f"{source.get('kind')}:{source.get('id')}"
+    return "unknown"
+
+
+def _evidence(paths: AgentPaths, proposal: Proposal) -> str:
+    for card_id in proposal.card_ids:
+        try:
+            card = CardStore(paths).read(card_id)
+        except AgentFileError:
+            continue
+        if card is not None and card.evidence in EVIDENCE_LEVELS:
+            return str(card.evidence)
+    return "none_stated"
+
+
+def _t(bundle: object) -> float | None:
+    return bundle.get("t") if isinstance(bundle, dict) and isinstance(bundle.get("t"), (int, float)) else None
+
+
+def _new_run(paths: AgentPaths) -> tuple[int, Path]:
+    runs = paths.runs_dir("execute")
+    runs.mkdir(mode=0o700, parents=True, exist_ok=True)
+    numbers = [int(name) for name in os.listdir(runs) if _NUMBER.fullmatch(name)]
+    number = max(numbers, default=0) + 1
+    while True:
+        folder = runs / f"{number:06d}"
+        try:
+            folder.mkdir(mode=0o700)
+            return number, folder
+        except FileExistsError:
+            number += 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

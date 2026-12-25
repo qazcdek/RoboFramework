@@ -51,7 +51,7 @@ class AgentSettings:
     card_expire_days: int = 28
     # [run]: 실행 하나의 한도.
     items_per_run: Mapping[str, int] = field(
-        default_factory=lambda: {"collect": 40, "convert": 20, "model": 4, "trade": 2, "execute": 40}
+        default_factory=lambda: {"collect": 75, "convert": 20, "model": 4, "trade": 2, "execute": 40}
     )
     wall_seconds: int = 1800
     calls_per_item: int = 2
@@ -182,3 +182,12 @@ def _count(value: object, name: str) -> int:
 def _choice(value: object, allowed: tuple[str, ...], name: str) -> None:
     if value not in allowed:
         raise ValueError(f"{name} must be one of {allowed}")
+
+
+def free_options(tier: str) -> dict[str, bool]:
+    """공개 글을 무료로 읽는 쪽(수집의 읽기, 변환)이 `create_llm`에 더 넘길 값. 무료면 분 한도에서 기다리기와 무료
+    한도에서 같은 모델의 유료로 잇기(사용자 결정 S73, Connectors.md 4.8.1)를 켜고, 유료면 아무것도 넘기지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#26-비용과-부르는-수의-한도
+    """
+    return {"wait_for_minute_limit": True, "paid_backup": True} if tier == "free" else {}

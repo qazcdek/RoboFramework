@@ -29,6 +29,7 @@ from roboframework.llm.client import (
     LLMClient,
     LLMError,
     LLMFailure,
+    LLMLimit,
     Message,
     Usage,
     cause_label,
@@ -106,10 +107,18 @@ class Spent:
 class _Tally:
     spent: Spent
     caller_today: dict[str, int]
+    # caller마다 오늘(KST) 무료 reserve 수(보냈든 못 보냈든). 무료로 부르는 쪽의 하루 횟수 한도에 쓴다.
+    free_caller_today: dict[str, int]
     # 무료 모델마다 오늘(태평양 날짜)의 reserve 수와, 하루 한도의 429를 받은 모델.
     free_model_today: dict[str, int]
     free_model_minute: dict[str, int]
     free_exhausted: frozenset[str]
+    # 무료 모델마다 지난 60초 안의 가장 이른 reserve 시각과 센 때.
+    free_model_minute_oldest: dict[str, dt.datetime]
+    now: dt.datetime
+    # caller마다 오늘(KST) 토큰이 셈된 무료 호출 수와 모든 유료 reserve 수(무료 한도에서 유료로 잇기, 4.8.1).
+    free_answered_today: dict[str, int]
+    paid_today: dict[str, int]
 
 
 class _ModelSkipped(LLMBudgetError):
@@ -205,6 +214,7 @@ class CostLedger:
     def _tally(rows: list[dict[str, object]], now: dt.datetime) -> _Tally:
         reserved: dict[str, tuple[dt.datetime, str, Decimal, Decimal]] = {}
         settled: dict[str, tuple[Decimal, Decimal]] = {}
+        used_tokens: set[str] = set()
         for row in rows:
             ident = str(row["id"])
             cost = Decimal(str(row["cost_krw"]))
@@ -214,7 +224,15 @@ class CostLedger:
                 reserved[ident] = (at, str(row.get("tier", LLMTier.PAID)), cost, shadow)
             else:
                 settled[ident] = (cost, shadow)
+                tokens = int(row.get("input_tokens", 0) or 0) + int(row.get("output_tokens", 0) or 0)
+                # 답을 받아 쓴 양을 안다는 표시(answered)가 있는 줄만 센다. 표시가 없는 옛 줄과
+                # 연결 거절, 이름을 찾지 못함, 시간 초과, 503 같은 실패는 세지 않는다(넘지 않는 쪽).
+                if row.get("answered") is True and tokens > 0:
+                    used_tokens.add(ident)
         day = month = free_shadow = Decimal(0)
+        answered: dict[str, int] = {}
+        paid: dict[str, int] = {}
+        free_callers: dict[str, int] = {}
         callers: dict[str, int] = {}
         caller_of = {str(row["id"]): str(row["caller"]) for row in rows if row["kind"] == "reserve"}
         model_of = {str(row["id"]): str(row["model"]) for row in rows if row["kind"] == "reserve"}
@@ -222,6 +240,7 @@ class CostLedger:
         pacific_today = now.astimezone(_PACIFIC).date()
         models: dict[str, int] = {}
         per_minute: dict[str, int] = {}
+        oldest: dict[str, dt.datetime] = {}
         # 하루 한도 표시는 그 시도의 reserve 시각(보낸 때)의 태평양 날짜로 본다.
         reserve_at = {
             str(row["id"]): dt.datetime.fromisoformat(str(row["at"]))
@@ -239,6 +258,13 @@ class CostLedger:
             actual, actual_shadow = settled.get(ident, (cost, shadow))
             if at.date() == today:
                 callers[caller_of[ident]] = callers.get(caller_of[ident], 0) + 1
+                who = caller_of[ident]
+                if tier == LLMTier.FREE:
+                    free_callers[who] = free_callers.get(who, 0) + 1
+                if tier == LLMTier.FREE and ident in used_tokens:
+                    answered[who] = answered.get(who, 0) + 1
+                elif tier != LLMTier.FREE:
+                    paid[who] = paid.get(who, 0) + 1
             if (at.year, at.month) == (today.year, today.month):
                 month += actual
                 if at.date() == today:
@@ -248,15 +274,22 @@ class CostLedger:
                     free_shadow += actual_shadow
                 if now - _MINUTE < at <= now:
                     per_minute[model_of[ident]] = per_minute.get(model_of[ident], 0) + 1
+                    first = oldest.get(model_of[ident])
+                    oldest[model_of[ident]] = at if first is None or at < first else first
                 if at.astimezone(_PACIFIC).date() == pacific_today:
                     models[model_of[ident]] = models.get(model_of[ident], 0) + 1
         spent = Spent(day_krw=day, month_krw=month, free_shadow_day_krw=free_shadow)
         return _Tally(
             spent=spent,
             caller_today=callers,
+            free_caller_today=free_callers,
             free_model_today=models,
             free_model_minute=per_minute,
             free_exhausted=frozenset(exhausted),
+            free_model_minute_oldest=oldest,
+            now=now,
+            free_answered_today=answered,
+            paid_today=paid,
         )
 
     def spent(self, now: dt.datetime) -> Spent:
@@ -284,8 +317,11 @@ class CostLedger:
         settings: LLMSettings,
         tier: LLMTier = LLMTier.PAID,
         shadow_cost: Decimal = Decimal(0),
+        backup: bool = False,
     ) -> str:
         """한도 안이면 잡아 두고 id를 돌려준다. 넘으면 LLMBudgetError(kind=budget).
+
+        backup이면 무료 한도에서 잇는 유료다: 오늘 그 caller의 유료 수가 무료 수를 넘지 않을 때만 잡는다.
 
         유료는 하루·한 달 한도를, 무료는 그림자 값의 하루 한도와 분·하루의 호출 수 한도를 본다.
         """
@@ -296,11 +332,36 @@ class CostLedger:
             tally = self._tally(rows, now)
             spent = tally.spent
             limit = settings.caller_daily_limits.get(caller)
-            if limit is not None and tally.caller_today.get(caller, 0) >= limit:
+            # 무료로 부르는 쪽은 무료 호출만 센다. 그 쪽의 유료(잇기)는 S73의 셈과 돈의 한도가 막는다.
+            if caller in FREE_TIER_CALLERS:
+                made = tally.free_caller_today.get(caller, 0)
+                counted = tier is LLMTier.FREE
+            else:
+                made = tally.caller_today.get(caller, 0)
+                counted = True
+            if limit is not None and counted and made >= limit and caller in FREE_TIER_CALLERS:
+                # 무료 몫이 찼다: 무료 한도이므로 켠 쪽은 같은 모델의 유료로 잇는다(S73).
+                raise _ModelSkipped(
+                    f"caller {caller} already made {limit} free LLM calls today (KST limit {limit})",
+                    kind=LLMFailure.BUDGET,
+                    cause=LLMCause.DAILY_QUOTA,
+                )
+            if limit is not None and counted and made >= limit:
                 raise LLMBudgetError(
                     f"caller {caller} already made {limit} LLM calls today (KST limit {limit})",
                     kind=LLMFailure.BUDGET,
+                    limit=LLMLimit.DAY,
                 )
+            if backup:
+                answered = tally.free_answered_today.get(caller, 0)
+                used = tally.paid_today.get(caller, 0)
+                if tier is LLMTier.FREE or used >= answered:
+                    raise LLMBudgetError(
+                        f"paid backup for caller {caller} would exceed its free calls today "
+                        f"(paid {used}, free {answered}, KST)",
+                        kind=LLMFailure.BUDGET,
+                        limit=LLMLimit.DAY,
+                    )
             _check_groups(rows, now, caller, tier, cost, shadow_cost, settings)
             if tier is LLMTier.FREE:
                 # 무료는 유료 한도가 찼는지 보지 않는다(비용 0). 무료 한도만 본다.
@@ -311,12 +372,14 @@ class CostLedger:
                     f"LLM daily limit {settings.daily_limit_krw} KRW would be exceeded "
                     f"(spent {spent.day_krw:.2f}, this call up to {cost:.2f})",
                     kind=LLMFailure.BUDGET,
+                    limit=LLMLimit.MONEY,
                 )
             if tier is not LLMTier.FREE and spent.month_krw + cost > settings.monthly_limit_krw:
                 raise LLMBudgetError(
                     f"LLM monthly limit {settings.monthly_limit_krw} KRW would be exceeded "
                     f"(spent {spent.month_krw:.2f}, this call up to {cost:.2f})",
                     kind=LLMFailure.BUDGET,
+                    limit=LLMLimit.MONEY,
                 )
             ident = uuid.uuid4().hex
             self._append(
@@ -337,8 +400,9 @@ class CostLedger:
         tier: LLMTier = LLMTier.PAID,
         shadow_cost: Decimal = Decimal(0),
         cause: LLMCause | None = None,
+        answered: bool = False,
     ) -> None:
-        """잡아 둔 것을 실제 비용으로 바꾼다. 무료의 하루 한도면 cause를 남긴다."""
+        """잡아 둔 것을 실제 비용으로 바꾼다. 무료의 하루 한도면 cause를, 답을 받아 쓴 양을 알면 answered를 남긴다."""
         tier = require_tier(tier)
         row = _row(
             "settle", ident, now, caller, model, usage, cost,
@@ -346,6 +410,8 @@ class CostLedger:
         )
         if cause is LLMCause.DAILY_QUOTA:
             row["cause"] = str(cause)
+        if answered:
+            row["answered"] = True
         with self._locked():
             self._read_lines()
             self._append(row)
@@ -383,6 +449,7 @@ def _check_groups(
                     f"caller group {prefix} {name} limit {ceiling} KRW would be exceeded "
                     f"(spent {used:.2f}, this call up to {this:.2f})",
                     kind=LLMFailure.BUDGET,
+                    limit=LLMLimit.MONEY,
                 )
 
 
@@ -403,11 +470,15 @@ def _check_free_model(tally: _Tally, model: str, settings: LLMSettings) -> None:
         )
     minute = settings.free_model_requests_per_minute.get(model, settings.free_default_requests_per_minute)
     if tally.free_model_minute.get(model, 0) >= minute:
+        # 지난 60초의 가장 이른 줄이 60초를 넘길 때까지와 1초를 기다리면 한 자리가 빈다.
+        oldest = tally.free_model_minute_oldest.get(model)
+        free_in = None if oldest is None else max((oldest + _MINUTE - tally.now).total_seconds(), 0.0) + 1.0
         raise _ModelSkipped(
             f"free tier model {model} allows {minute} requests per minute "
             f"({cause_label(LLMCause.MINUTE_QUOTA)}); not falling back to the paid tier",
             kind=LLMFailure.BUDGET,
             cause=LLMCause.MINUTE_QUOTA,
+            retry_after_seconds=free_in,
         )
 
 
@@ -435,6 +506,7 @@ def _check_free(tally: _Tally, shadow_cost: Decimal, settings: LLMSettings) -> N
             f"exceeded (paid-equivalent {shadow_day:.2f}, this call up to {shadow_cost:.2f}); "
             "not falling back to the paid tier",
             kind=LLMFailure.BUDGET,
+            limit=LLMLimit.MONEY,
         )
 
 
@@ -537,6 +609,9 @@ class BudgetedLLM(LLMClient):
         tier: LLMTier | str = LLMTier.PAID,
         monotonic: Callable[[], float] = time.monotonic,
         fallbacks: Sequence[LLMClient] = (),
+        minute_wait_seconds: float | None = None,
+        paid_backup: LLMClient | None = None,
+        paid_backup_missing: str | None = None,
     ) -> None:
         if not isinstance(inner, LLMClient):
             raise TypeError(f"inner must be LLMClient, got {type(inner).__name__}")
@@ -571,6 +646,25 @@ class BudgetedLLM(LLMClient):
         self._clock = clock or (lambda: dt.datetime.now(KST))
         self._jitter = jitter
         self._monotonic = monotonic
+        # 무료의 분 한도에서 기다릴 합의 최대(초). None이면 기다리지 않는다(지금과 같다).
+        if minute_wait_seconds is not None and (
+            isinstance(minute_wait_seconds, bool)
+            or not isinstance(minute_wait_seconds, (int, float))
+            or not 0 < minute_wait_seconds <= 3600
+        ):
+            raise ValueError("minute_wait_seconds must be more than 0 and at most 3600 seconds")
+        self._minute_wait = None if minute_wait_seconds is None else float(minute_wait_seconds)
+        # 무료 한도에서 잇는 같은 모델의 유료 클라이언트(4.8.1). 무료 등급에만, 다른 무료 모델로 넘기기와 함께 쓰지 않는다.
+        if paid_backup is not None:
+            if self._tier is not LLMTier.FREE or others:
+                raise ValueError("paid_backup is only for the free tier without fallback models")
+            if not isinstance(paid_backup, LLMClient) or require_tier(paid_backup.tier) is not LLMTier.PAID:
+                raise LLMError("paid_backup must be a paid LLMClient", kind=LLMFailure.NOT_ALLOWED)
+            if require_model_name(paid_backup.model) != self.model:
+                raise ValueError("paid_backup must use the same model")
+        self._paid_backup = paid_backup
+        # 유료로 잇기를 켰지만 유료 클라이언트를 만들지 못한 까닭(키 없음 등). 무료 한도에 걸릴 때 적는다.
+        self._paid_backup_missing = paid_backup_missing
         # 넘어갈 모델은 값이 없으면 부를 때 건너뛴다(4.8.1). 고른 모델은 값이 있어야 한다.
         self._price(self._now())
 
@@ -675,6 +769,43 @@ class BudgetedLLM(LLMClient):
         notes: list[str] = []
         last: LLMError | None = None
         timed_out = False
+        # 분 한도에서 이 호출이 기다린 합.
+        waited = 0.0
+        # 끝의 실패가 모두 한도(분·하루) 때문인지. 그러면 연결 실패가 아니라 budget이다.
+        only_limits = True
+
+        def minute_wait(error: LLMError) -> float | None:
+            # 분 한도면 기다릴 초. 기다리지 않을 때는 None.
+            if self._minute_wait is None or error.cause is not LLMCause.MINUTE_QUOTA:
+                return None
+            wait = error.retry_after_seconds
+            if wait is None:
+                wait = float(settings.retry_base_seconds) * (1 + self._jitter())
+            # 가장 짧은 기다림은 1초다(0초로 곧바로 되풀이하지 않는다).
+            wait = max(float(wait), 1.0)
+            return wait if waited + wait <= self._minute_wait else None
+
+        paid_notes: list[str] = []
+
+        def try_paid(attempt_options: CallOptions) -> Completion | None:
+            # 무료 한도에 걸렸다: 같은 모델의 유료를 한 번 부른다(4.8.1). 안 되면 None이고 까닭을 적는다.
+            paid = self._paid_backup
+            if paid is None:
+                if self._paid_backup_missing is not None:
+                    paid_notes.append(f"{self.model} (paid) skipped: {self._paid_backup_missing}")
+                return None
+            try:
+                return self._attempt(
+                    paid, messages, max_output_tokens, attempt_options, deadline, total, rows, tier=LLMTier.PAID
+                )
+            except _OutOfTime:
+                paid_notes.append(f"{paid.model} (paid) no time left")
+            except LLMBudgetError as refused:
+                paid_notes.append(f"{paid.model} (paid) refused: {refused}")
+            except LLMError as failed:
+                word = cause_label(failed.cause) or str(failed.kind)
+                paid_notes.append(f"{paid.model} (paid) {word}")
+            return None
         for index, client in enumerate(self._clients):
             if index == 0:
                 client.check_options(options)
@@ -701,6 +832,16 @@ class BudgetedLLM(LLMClient):
                         client, messages, max_output_tokens, attempt_options, deadline, total, rows
                     )
                 except _ModelSkipped as error:
+                    answer = try_paid(attempt_options)
+                    if answer is not None:
+                        return answer
+                    wait = minute_wait(error)
+                    if wait is not None:
+                        # 잠금은 잡기를 거절할 때 이미 놓았다. 기다린 만큼 전체 시간을 늘린다.
+                        self._sleep(wait)
+                        waited += wait
+                        deadline += wait
+                        continue
                     last = error
                     failures.append(error.cause)
                     break
@@ -710,7 +851,10 @@ class BudgetedLLM(LLMClient):
                     if not earlier:
                         raise
                     raise LLMBudgetError(
-                        f"{error}; before that: {'; '.join(earlier)}", kind=error.kind, cause=error.cause
+                        f"{error}; before that: {'; '.join(earlier)}",
+                        kind=error.kind,
+                        cause=error.cause,
+                        limit=error.limit,
                     ) from None
                 except _OutOfTime:
                     timed_out = True
@@ -719,6 +863,19 @@ class BudgetedLLM(LLMClient):
                     transient = error.retryable or error.cause is LLMCause.TIMEOUT
                     if not transient and error.cause is not LLMCause.DAILY_QUOTA:
                         raise
+                    if error.cause in (LLMCause.MINUTE_QUOTA, LLMCause.DAILY_QUOTA):
+                        answer = try_paid(attempt_options)
+                        if answer is not None:
+                            return answer
+                    wait = minute_wait(error)
+                    if wait is not None:
+                        # 공급자의 분 한도: 다시 부르기에 세지 않고 기다렸다 같은 모델을 부른다.
+                        self._sleep(wait)
+                        waited += wait
+                        deadline += wait
+                        continue
+                    if error.cause not in (LLMCause.MINUTE_QUOTA, LLMCause.DAILY_QUOTA):
+                        only_limits = False
                     last = error
                     failures.append(error.cause)
                     # 늦은 503(10초를 넘겨 온 붐빔)도 시간 초과처럼 센다.
@@ -738,8 +895,11 @@ class BudgetedLLM(LLMClient):
                         break
                     self._sleep(wait)
             if failures:
-                note = _free_note(client.model, failures)
+                backup_on = self._paid_backup is not None or self._paid_backup_missing is not None
+                note = _free_note(f"{client.model} (free)" if backup_on else client.model, failures)
                 notes.append(f"{note} (no time left to wait)" if next_model else note)
+            notes.extend(dict.fromkeys(paid_notes))
+            paid_notes.clear()
             if timed_out:
                 break
         if last is None:
@@ -747,6 +907,15 @@ class BudgetedLLM(LLMClient):
         summary = "; ".join(notes)
         if timed_out:
             summary += f"; total time limit {total:g} s reached"
+        if only_limits and not timed_out and last.limit is not None:
+            # 모든 모델이 한도(분·하루)로 넘어갔다. 연결 실패가 아니라 한도이므로 budget으로 낸다.
+            raise LLMBudgetError(
+                f"free tier gave no answer: {summary}",
+                kind=LLMFailure.BUDGET,
+                cause=last.cause,
+                retry_after_seconds=last.retry_after_seconds,
+                limit=last.limit,
+            )
         raise LLMError(
             f"free tier gave no answer: {summary}",
             kind=last.kind,
@@ -772,7 +941,11 @@ class BudgetedLLM(LLMClient):
         deadline: float | None,
         total: float | None,
         rows: "_CallRows",
+        tier: LLMTier | None = None,
     ) -> Completion:
+        # tier를 주면 그 등급으로 잡고 센다(무료 한도에서 잇는 유료). 주지 않으면 이 겉싸개의 등급이다.
+        backup = tier is not None and tier is not self._tier
+        tier = self._tier if tier is None else tier
         # 기록에 잡기 전에 알 수 있는 틀린 인자는 거절한다(잡을 것도 셀 것도 없다).
         client.check_options(options)
         default_level = self._settings.thinking_level
@@ -790,7 +963,7 @@ class BudgetedLLM(LLMClient):
             output_tokens=max_output_tokens + price.thinking_reserve_tokens,
         )
         reserved = cost_krw(worst, price, self._settings.krw_per_usd)
-        free = self._tier is LLMTier.FREE
+        free = tier is LLMTier.FREE
         if deadline is not None and deadline - self._monotonic() <= 0:
             raise _out_of_time(total)
         ident = self._ledger.reserve(
@@ -800,8 +973,9 @@ class BudgetedLLM(LLMClient):
             usage=worst,
             cost=Decimal(0) if free else reserved,
             settings=self._settings,
-            tier=self._tier,
+            tier=tier,
             shadow_cost=reserved if free else Decimal(0),
+            backup=backup,
         )
         # 확정하기 전에는 잡아 둔 원화로 센다(무료는 0).
         rows.add(ident, Decimal(0) if free else reserved)
@@ -810,7 +984,7 @@ class BudgetedLLM(LLMClient):
             # 잠금을 기다리느라 시간이 갔을 수 있어 잡은 뒤에 남은 시간을 다시 본다.
             remaining = deadline - self._monotonic()
             if remaining <= 0:
-                rows.costs[ident] = self._settle(ident, client.model, Usage(input_tokens=0, output_tokens=0), price, reserved)
+                rows.costs[ident] = self._settle(ident, client.model, Usage(input_tokens=0, output_tokens=0), price, reserved, tier=tier)
                 raise _out_of_time(total)
             per = options.timeout_seconds or client.default_timeout_seconds
             limit = remaining if per is None else min(per, remaining)
@@ -829,20 +1003,23 @@ class BudgetedLLM(LLMClient):
         except LLMError as error:
             cause = error.cause if free else None
             if error.usage is not None:
-                rows.costs[ident] = self._settle(ident, client.model, error.usage, price, reserved, cause=cause)
+                # 공급자가 쓴 양을 알려 준 실패(막힘, 잘림 등)는 답을 받은 것이다.
+                rows.costs[ident] = self._settle(
+                    ident, client.model, error.usage, price, reserved, cause=cause, tier=tier, answered=True
+                )
             elif error.lost:
-                rows.costs[ident] = self._settle(ident, client.model, worst, price, reserved, keep=True, cause=cause)
+                rows.costs[ident] = self._settle(ident, client.model, worst, price, reserved, keep=True, cause=cause, tier=tier)
             else:
                 zero = Usage(input_tokens=0, output_tokens=0)
-                rows.costs[ident] = self._settle(ident, client.model, zero, price, reserved, cause=cause)
+                rows.costs[ident] = self._settle(ident, client.model, zero, price, reserved, cause=cause, tier=tier)
             raise
         except BaseException:
             # 구현의 버그 등: 쓴 것을 모르므로 잡아 둔 만큼 남긴다.
-            rows.costs[ident] = self._settle(ident, client.model, worst, price, reserved, keep=True)
+            rows.costs[ident] = self._settle(ident, client.model, worst, price, reserved, keep=True, tier=tier)
             raise
         finally:
             _FREE_PASS.reset(token)
-        settled = self._settle(ident, client.model, result.usage, price, reserved)
+        settled = self._settle(ident, client.model, result.usage, price, reserved, tier=tier, answered=True)
         rows.costs[ident] = settled
         if result.ledger_id is not None:
             # 안 클라이언트가 이미 채운 값이 있으면 그것을 쓴다.
@@ -859,10 +1036,13 @@ class BudgetedLLM(LLMClient):
         *,
         keep: bool = False,
         cause: LLMCause | None = None,
+        tier: LLMTier | None = None,
+        answered: bool = False,
     ) -> Decimal:
         """그 줄을 확정하고 기록에 남은 원화(무료는 0)를 돌려준다."""
+        tier = self._tier if tier is None else tier
         cost = reserved if keep else cost_krw(usage, price, self._settings.krw_per_usd)
-        free = self._tier is LLMTier.FREE
+        free = tier is LLMTier.FREE
         # 결과를 쓰지 못하면 잡아 둔 것이 쓴 것으로 남는다. 부른 결과는 그대로 돌려준다.
         # 무료는 비용 0이고, 유료였다면 들었을 값을 그림자 값으로 적는다.
         try:
@@ -874,9 +1054,11 @@ class BudgetedLLM(LLMClient):
                 usage=usage,
                 cost=Decimal(0) if free else cost,
                 over_reserve=cost > reserved,
-                tier=self._tier,
+                tier=tier,
                 shadow_cost=cost if free else Decimal(0),
                 cause=cause,
+                # 표시는 무료 줄에만 둔다(무료 수를 세는 데만 쓴다. 유료 줄은 전과 같다).
+                answered=answered and free,
             )
         except LLMBudgetError:
             return Decimal(0) if free else reserved
@@ -1017,6 +1199,8 @@ def create_llm(
     lookup: Callable[[str], str | None] | None = None,
     http: "Callable[..., object] | None" = None,
     clock: Callable[[], dt.datetime] | None = None,
+    wait_for_minute_limit: bool = False,
+    paid_backup: bool = False,
 ) -> BudgetedLLM:
     """에이전트가 LLM을 얻는 단 하나의 길. 경로, 설정, 키를 한곳에서 정해 Gemini를 비용 한도로 감싼다.
 
@@ -1027,7 +1211,11 @@ def create_llm(
     """
     from roboframework.llm.gemini import GeminiClient
 
+    if not isinstance(wait_for_minute_limit, bool) or not isinstance(paid_backup, bool):
+        raise TypeError("wait_for_minute_limit and paid_backup must be bool")
     chosen = require_tier(tier)
+    if paid_backup and chosen is not LLMTier.FREE:
+        raise ValueError("paid_backup is only for the free tier")
     if chosen is LLMTier.FREE and caller not in FREE_TIER_CALLERS:
         # 경로와 키를 보기 전에 막는다.
         raise LLMError(
@@ -1052,7 +1240,15 @@ def create_llm(
         name = model or settings.model
     inner = GeminiClient.from_env(name, tier=chosen, lookup=lookup, **options)
     fallbacks: tuple[GeminiClient, ...] = ()
-    if chosen is LLMTier.FREE and fallback:
+    backup: GeminiClient | None = None
+    missing: str | None = None
+    if paid_backup:
+        # 무료 한도에서 같은 모델의 유료로 잇는다(S73). 다른 무료 모델로 넘기기는 끈다. 유료 키가 없으면 잇지 않고 적는다.
+        try:
+            backup = GeminiClient.from_env(name, tier=LLMTier.PAID, lookup=lookup, **options)
+        except LLMError as error:
+            missing = str(error)
+    elif chosen is LLMTier.FREE and fallback:
         # 같은 무료 키로 무료 모델 표의 나머지를 차례대로 둔다. 유료로는 넘어가지 않는다.
         fallbacks = tuple(inner.with_model(other) for other in settings.free_models if other != name)
     return BudgetedLLM(
@@ -1063,4 +1259,7 @@ def create_llm(
         clock=clock,
         tier=chosen,
         fallbacks=fallbacks,
+        minute_wait_seconds=settings.free_minute_wait_seconds if wait_for_minute_limit else None,
+        paid_backup=backup,
+        paid_backup_missing=missing,
     )

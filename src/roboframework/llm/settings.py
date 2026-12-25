@@ -149,7 +149,7 @@ def _default_group_limits() -> Mapping[str, GroupLimit]:
     return types.MappingProxyType(
         {
             "agent.": GroupLimit(daily_limit_krw=Decimal(500), monthly_limit_krw=Decimal(10000)),
-            "agent.collect.": GroupLimit(free_shadow_daily_limit_krw=Decimal(200)),
+            "agent.collect.": GroupLimit(free_shadow_daily_limit_krw=Decimal(600)),
             "agent.convert.": GroupLimit(free_shadow_daily_limit_krw=Decimal(100)),
         }
     )
@@ -207,7 +207,7 @@ class LLMSettings:
     free_model: str = "gemini-3.5-flash-lite"
     free_models: tuple[str, ...] = _DEFAULT_FREE_MODELS
     # 무료 키가 사실은 결제가 이어진 프로젝트의 것이면 돈이 들 수 있어, 유료였다면 들었을 값의 하루 합을 묶는다.
-    free_shadow_daily_limit_krw: Decimal = Decimal("300")
+    free_shadow_daily_limit_krw: Decimal = Decimal("800")
     # 숫자를 모르는 무료 모델의 분(지난 60초)과 하루(태평양 날짜) 호출 수의 한도. 모델마다 따로 센다.
     free_default_requests_per_minute: int = 5
     free_default_requests_per_day: int = 20
@@ -216,6 +216,8 @@ class LLMSettings:
     # 무료의 다시 부르기와 모델 넘기기(Connectors.md 4.8.1).
     free_attempt_timeout_seconds: float = 45.0
     free_total_timeout_seconds: float = 180.0
+    # 분 한도면 기다리기를 켠 부르는 쪽이 한 호출에서 기다리는 합의 최대(초, Connectors.md 4.8.1).
+    free_minute_wait_seconds: float = 65.0
     free_max_retries: int = 3
     # 무료 모델마다 분과 하루의 호출 수 한도. gemini-3.8-flash의 하루 20은 공급자의 429 원문(quotaValue),
     # gemini-3.5-flash-lite는 AI Studio 화면의 1분 15번, 하루 500번에 여유를 둔 값이다.
@@ -235,8 +237,8 @@ class LLMSettings:
     caller_daily_limits: Mapping[str, int] = field(
         default_factory=lambda: types.MappingProxyType(
             # 제안하는 에이전트는 하루에 이만큼만 부른다(EngineAgents.md 10절). 다시 부른 시도도 한 번씩
-            # 세므로 하루 제안 6번과 3번에 시도마다 한 번의 다시 부름을 감안해 두 배로 둔다.
-            {"feedback": 6, "agent.model.propose": 12, "agent.trade.propose": 6}
+            # 세므로 하루 제안 6번과 3번에 시도마다 한 번의 다시 부름을 감안해 두 배로 둔다. 수집은 하루 200번이다.
+            {"feedback": 6, "agent.collect.read": 200, "agent.model.propose": 12, "agent.trade.propose": 6}
         )
     )
 
@@ -262,7 +264,7 @@ class LLMSettings:
                 raise ValueError(
                     f"thinking_level must be one of {', '.join(level.value for level in ThinkingLevel)} or empty"
                 ) from None
-        for name in ("free_attempt_timeout_seconds", "free_total_timeout_seconds"):
+        for name in ("free_attempt_timeout_seconds", "free_total_timeout_seconds", "free_minute_wait_seconds"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise TypeError(f"{name} must be a number of seconds")
@@ -358,6 +360,7 @@ _KEYS = {
     "free_attempt_timeout_seconds",
     "thinking_level",
     "free_total_timeout_seconds",
+    "free_minute_wait_seconds",
     "free_max_retries",
     "free_model_requests_per_minute",
     "free_model_requests_per_day",

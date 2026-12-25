@@ -166,6 +166,17 @@ class LLMCause(enum.StrEnum):
     TIMEOUT = "timeout"
 
 
+class LLMLimit(enum.StrEnum):
+    """한도에 걸려 부르지 않은 실패의 한도 종류. 부르는 쪽이 분, 하루, 돈의 한도를 나눈다.
+
+    @doc: knowledge/semantic/design/Connectors.md#481-무료의-다시-부르기와-모델-넘기기
+    """
+
+    MINUTE = "minute"
+    DAY = "day"
+    MONEY = "money"
+
+
 _CAUSE_WORDS = {
     LLMCause.BUSY: "붐빔",
     LLMCause.DAILY_QUOTA: "하루 한도",
@@ -198,6 +209,7 @@ class LLMError(Exception):
         lost: bool = False,
         cause: LLMCause | str | None = None,
         retry_after_seconds: float | None = None,
+        limit: LLMLimit | str | None = None,
     ) -> None:
         super().__init__(message)
         if usage is not None and not isinstance(usage, Usage):
@@ -208,6 +220,12 @@ class LLMError(Exception):
         self.lost = bool(lost)
         self.cause = None if cause is None else LLMCause(cause)
         self.retry_after_seconds = retry_after_seconds
+        # 한도의 종류. 주지 않으면 원인에서 정한다(분 한도는 minute, 하루 한도는 day). 한도가 아니면 None.
+        if limit is None and self.cause is LLMCause.MINUTE_QUOTA:
+            limit = LLMLimit.MINUTE
+        elif limit is None and self.cause is LLMCause.DAILY_QUOTA:
+            limit = LLMLimit.DAY
+        self.limit = None if limit is None else LLMLimit(limit)
         # 비용 한도 겉싸개가 채운다: 이 호출이 쓴 비용 기록 줄의 ID(쓴 차례대로)와 마지막 줄의 ID.
         # 기록에 잡기 전에 거절되었으면 비어 있다.
         self.ledger_ids: tuple[str, ...] = ()

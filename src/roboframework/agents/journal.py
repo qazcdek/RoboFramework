@@ -199,8 +199,12 @@ def _arxiv_status(paths: AgentPaths) -> dict[str, Any]:
         categories[category] = {
             "since": None if entry["since"] is None else entry["since"].isoformat(),
             "resume_start": None if resume is None else resume["next_start"],
-            "stalls": entry.get("stalls", 0), "restarts": entry.get("restarts", 0)}
-    return {"broken": False, "start_with": start, "categories": categories}
+            "stalls": entry.get("stalls", 0), "restarts": entry.get("restarts", 0),
+            "repeats": entry.get("repeats", 0), "skipped": list(entry.get("skipped", []))}
+    # 건너뛴 자리(같은 자리에서 다시 받기가 되풀이됨)는 사람이 볼 것이다(15.1).
+    needs_person = [{"category": category, **item} for category, entry in state.items()
+                    for item in entry.get("skipped", [])]
+    return {"broken": False, "start_with": start, "categories": categories, "needs_person": needs_person}
 
 
 def _source_short(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -229,7 +233,14 @@ def _decision_log(paths: AgentPaths, card_id: str, current: Mapping[str, Any] | 
                                                    _RECORD_MAX_BYTES)]
     except AgentFileError:
         return [{"broken": True}]
-    if lines:
+    # 다음 decide가 덧붙인 표시 줄(`unapplied`)은 그 앞의 들지 않은 줄을 가리킨다(15.4). 표시 줄은 보이지 않고
+    # 가리킨 줄에 `applied` 거짓을 붙인다.
+    unapplied = {(line.get("at"), line.get("choice")) for line in lines if line.get("unapplied") is True}
+    lines = [line for line in lines if line.get("unapplied") is not True]
+    for line in lines:
+        if (line.get("at"), line.get("choice")) in unapplied:
+            line["applied"] = False
+    if lines and "applied" not in lines[-1]:
         last = lines[-1]
         applied = current is not None and (last.get("at"), last.get("choice")) == (current["at"], current["choice"])
         last["applied"] = applied
@@ -259,7 +270,7 @@ def _card_proposals(paths: AgentPaths, card_id: str) -> list[dict[str, Any]]:
             try:
                 mark = queue.mark(agent, number)
                 state = None if mark is None else {"state": mark["state"], "reason": mark.get("reason"),
-                                                   "at": mark.get("at")}
+                                                   "at": mark.get("at"), "result": mark.get("result")}
             except AgentFileError:
                 state = {"state": "broken_mark", "reason": None, "at": None}
             found.append({"agent": agent, "number": number, "kind": str(proposal.kind),
@@ -269,12 +280,13 @@ def _card_proposals(paths: AgentPaths, card_id: str) -> list[dict[str, Any]]:
 
 
 def _card_runs(paths: AgentPaths, card: Card) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """그 카드를 낳은 수집 할 일과 그 호출들. 한 할 일이 카드 여럿을 낳았으면 원화를 카드 수로 나눈다."""
+    """그 카드를 낳은 수집 할 일과 바꾼 변환 할 일(할 일의 `outputs`에 카드 ID가 있음), 그 호출들. 한 할 일이 카드
+    여럿을 낳았으면 원화를 카드 수로 나눈다."""
     runs = []
     total = Decimal(0)
     shared = False
-    for number in _run_numbers(paths, "collect"):
-        folder = paths.runs_dir("collect") / f"{number:06d}"
+    for agent, number in [(name, value) for name in ("collect", "convert") for value in _run_numbers(paths, name)]:
+        folder = paths.runs_dir(agent) / f"{number:06d}"
         try:
             items = read_lines(folder / "items.jsonl", _RECORD_MAX_BYTES)
         except AgentFileError:
@@ -292,7 +304,7 @@ def _card_runs(paths: AgentPaths, card: Card) -> tuple[list[dict[str, Any]], dic
             share = cost / len(outputs)
             shared = shared or len(outputs) > 1
             total += share
-            runs.append({"agent": "collect", "run": number, "item_id": item.get("item_id"),
+            runs.append({"agent": agent, "run": number, "item_id": item.get("item_id"),
                          "status": item.get("status"), "at": item.get("at"), "calls": len(calls),
                          "input_tokens": sum(int(call.get("input_tokens") or 0) for call in calls),
                          "output_tokens": sum(int(call.get("output_tokens") or 0) for call in calls),
@@ -336,7 +348,9 @@ def _run_summary(paths: AgentPaths, agent: str, number: int) -> dict[str, Any]:
             "finished_at": None if finished is None else finished.get("finished_at"),
             "counts": None if finished is None else finished.get("counts"),
             "seconds": None if finished is None else finished.get("seconds"),
-            "spent": None if finished is None else finished.get("spent")}
+            "spent": None if finished is None else finished.get("spent"),
+            "limit": None if finished is None else finished.get("limit"),
+            "calls": None if finished is None else finished.get("calls")}
 
 
 def _decimal(value: object) -> Decimal:

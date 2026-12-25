@@ -227,7 +227,7 @@ def week_of(moment: dt.datetime) -> str:
 def over_weekly_cap(proposal: Proposal, new_keys: int, usage: WeekUsage, settings: AgentSettings,
                     sources: Mapping[str, int] | None = None) -> str | None:
     """이 제안을 돌리면 넘는 이번 주 상한의 이름. 넘지 않으면 None. 새 후보 30(`weekly_cap`), 출처마다 새 후보
-    10(`per_source_cap`, sources는 이 제안의 출처마다 새 후보 수), `run` 25, `allocate` 10(`weekly_cap`).
+    10(`per_source_cap`, sources는 이 제안의 출처마다 새 후보 수), `run` 35, `allocate` 15(`weekly_cap`, 값은 설정의 것).
 
     @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
     """
@@ -377,6 +377,7 @@ class ProposalQueue:
                 or not isinstance(content.get("new_keys", 0), int) or not isinstance(content.get("attempts", 0), int) \
                 or not isinstance(content.get("sources") or {}, dict) \
                 or not isinstance(content.get("was_started", False), bool) \
+                or not isinstance(content.get("result") or {}, dict) \
                 or not all(isinstance(value, int) for value in (content.get("sources") or {}).values()):
             raise AgentFileError(f"mark {agent}/{number:06d} is broken")
         return content
@@ -384,8 +385,9 @@ class ProposalQueue:
     def write_mark(self, agent: str, number: int, state: MarkState, *, at: dt.datetime,
                    reason: str | None = None, kind: str | None = None, new_keys: int = 0,
                    sources: Mapping[str, int] | None = None, attempts: int = 0, week: str | None = None,
-                   was_started: bool = False) -> None:
+                   was_started: bool = False, result: Mapping[str, Any] | None = None) -> None:
         """처리 표시를 쓴다(덮어씀). was_started는 started 뒤에 닫았다는 뜻이다(돌았을 수 있어 한 주의 셈에 남음).
+        result는 executor가 돌려준 허락한 칸의 결과다(16.5, 없으면 null).
 
         @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
         """
@@ -393,7 +395,7 @@ class ProposalQueue:
             "format": MARK_FORMAT, "format_version": 1, "agent": agent, "number": number,
             "state": str(state), "at": at.isoformat(), "reason": reason, "kind": kind, "new_keys": new_keys,
             "sources": dict(sources or {}), "attempts": attempts, "week": week or week_of(at),
-            "was_started": was_started,
+            "was_started": was_started, "result": None if result is None else dict(result),
         })
 
     def week_usage(self, now: dt.datetime) -> WeekUsage:
@@ -480,9 +482,24 @@ class ProposalQueue:
         return self._paths.proposals_dir(agent) / f"{number:06d}.mark.json"
 
 
-# executor: 제안 하나를 지금의 명령으로 돌리고 짧은 결과(시도 번호 등)를 돌려준다. 같은 제안을 다시 불러도
-# 앞 결과를 돌려줘야 한다(같은 실험은 앞 결과를 돌려준다, 3.4).
-Executor = Callable[[Proposal], str]
+# executor: 제안 하나를 지금의 명령으로 돌리고 짧은 결과(시도 번호 등)나 허락한 칸의 결과(dict, `summary`가 짧은
+# 까닭이 됨)를 돌려준다. 같은 제안을 다시 불러도 앞 결과를 돌려줘야 한다(같은 실험은 앞 결과를 돌려준다, 3.4).
+Executor = Callable[[Proposal], "str | Mapping[str, Any] | None"]
+
+
+class ProposalLeftForPerson(Exception):
+    """executor가 내는 예외: 돌렸을 수 있는데 결과를 적지 못했다(기록에 끝나지 않은 시도가 있음 따위). 표시를
+    바꾸지 않고(started로 남아 한 주의 셈에 듦) 사람에게 남긴다. 다시 부르지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+
+
+class ProposalFailed(Exception):
+    """executor가 내는 예외: 시도가 돌았고 실패로 적혔다. 같은 시도를 다시 돌리지 않도록 바로 failed로 닫는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
 
 
 class ProposalRunner:
@@ -504,6 +521,7 @@ class ProposalRunner:
         sources: Callable[[Proposal], Mapping[str, int]] = lambda proposal: {},
         order: Callable[[Sequence[PendingProposal]], Sequence[PendingProposal]] | None = None,
         limit: int | None = None,
+        can_start: Callable[[Proposal, dt.datetime], bool] | None = None,
     ) -> tuple[ExecuteOutcome, ...]:
         """한 바퀴. 제안마다(이어서 하는 것도) 그 앞에서 `STOP`을 보고 있으면 거기서 끝낸다. 표시가 깨졌거나 하루 넘게
         앞선 제안은 돌리지 않고 `broken_mark`로 알린다. 시각은 본 가장 늦은 시각보다 앞으로 가지 않는다. 제안마다
@@ -513,7 +531,9 @@ class ProposalRunner:
         (2) 깨진 제안과 `make_pairs`는 refused 표시만 쓰고 돌리지 않는다. (3) 나머지를 order의 차례
         (없으면 번호 차례)로, 한 주 상한을 넘는 것은 건너뛰고(표시 없음, 다음 주에 다시) 돌린다. 돌리기 전에
         started 표시(새 후보 수, 출처, 주)를 쓰고, 끝나면 done을 쓴다. executor가 실패하면 started로 두고
-        EXECUTE_ATTEMPTS번째에 failed로 닫는다. limit은 이번 바퀴에 돌릴 수.
+        EXECUTE_ATTEMPTS번째에 failed로 닫는다. limit은 이번 바퀴에 돌릴 수. can_start(제안, 지금 시각)가 있으면
+        (1)과 (3)의 제안마다 executor를 부르기 바로 앞에 묻고, 거짓이면 표시를 쓰지 않고 이 바퀴를 끝낸다(계산 창과
+        끝날 어림을 지금 시각으로 다시 봄, 16.5). executor가 사람에게 남긴 제안은 started 표시에 그 까닭을 적는다.
 
         @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
         """
@@ -533,7 +553,10 @@ class ProposalRunner:
             if person is not None:
                 outcomes.append(person)
                 continue
-            outcomes.append(self._execute(item, executor, clock(), item.mark))
+            moment = clock()
+            if can_start is not None and item.proposal is not None and not can_start(item.proposal, moment):
+                return tuple(outcomes)
+            outcomes.append(self._execute(item, executor, moment, item.mark))
         runnable = []
         for item in fresh:
             if self._stopped():
@@ -555,6 +578,8 @@ class ProposalRunner:
                 break
             assert item.proposal is not None
             moment = clock()
+            if can_start is not None and not can_start(item.proposal, moment):
+                break
             screening = item.proposal.kind is ProposalKind.SCREENING
             keys = new_keys(item.proposal) if screening else 0
             counts = {str(name): int(count) for name, count in sources(item.proposal).items()} if screening else {}
@@ -642,15 +667,32 @@ class ProposalRunner:
             return ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, item.problem)
         try:
             result = executor(item.proposal)
+        except ProposalLeftForPerson as error:
+            reason = str(error)[:200] or "unrecorded"
+            # started로 두되 까닭을 표시에 적어 일지(제안의 보기)에 보이게 한다. 다음 바퀴에 다시 부르지만 같은 시도를
+            # 다시 돌리지는 않는다(executor가 기록에서 지문을 먼저 찾음).
+            self._queue.write_mark(item.agent, item.number, MarkState.STARTED, at=moment,
+                                   reason=f"left_for_person: {reason}"[:200],
+                                   attempts=int(mark.get("attempts", 0)), **keep)
+            return ExecuteOutcome(item.agent, item.number, "left_for_person", reason)
+        except ProposalFailed as error:
+            self._queue.write_mark(item.agent, item.number, MarkState.FAILED, at=moment,
+                                   reason=str(error)[:200] or "failed",
+                                   attempts=int(mark.get("attempts", 0)) + 1, **keep)
+            return ExecuteOutcome(item.agent, item.number, MarkState.FAILED, str(error)[:200])
         except Exception as error:  # executor의 실패는 그 제안만의 실패다(다음 바퀴에 다시).
             attempts = int(mark.get("attempts", 0)) + 1
             state = MarkState.FAILED if attempts >= EXECUTE_ATTEMPTS else MarkState.STARTED
             self._queue.write_mark(item.agent, item.number, state, at=moment, reason=type(error).__name__,
                                    attempts=attempts, **keep)
             return ExecuteOutcome(item.agent, item.number, state, type(error).__name__)
-        reason = str(result)[:200] if result is not None else None
+        details = dict(result) if isinstance(result, Mapping) else None
+        if details is not None:
+            reason = str(details.get("summary", ""))[:200] or None
+        else:
+            reason = str(result)[:200] if result is not None else None
         self._queue.write_mark(item.agent, item.number, MarkState.DONE, at=moment, reason=reason,
-                               attempts=int(mark.get("attempts", 0)) + 1, **keep)
+                               attempts=int(mark.get("attempts", 0)) + 1, result=details, **keep)
         return ExecuteOutcome(item.agent, item.number, MarkState.DONE, reason)
 
     def expire(self, *, now: dt.datetime, days: int | None = None) -> tuple[ExecuteOutcome, ...]:

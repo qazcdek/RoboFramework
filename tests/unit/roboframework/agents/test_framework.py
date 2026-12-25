@@ -35,7 +35,16 @@ from roboframework.agents.cli import EXIT_OK, EXIT_REFUSED, main
 from roboframework.agents.runner import RunContext
 from roboframework.isolation.errors import SandboxTimeout, SandboxUnavailable
 from roboframework.llm.budget import Spent
-from roboframework.llm.client import Completion, LLMBudgetError, LLMClient, LLMError, LLMFailure, Message, Role, Usage
+from roboframework.llm.client import (
+    Completion,
+    LLMBudgetError,
+    LLMClient,
+    LLMError,
+    LLMFailure,
+    Message,
+    Role,
+    Usage,
+)
 from roboframework.llm.settings import LLMTier
 
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -178,13 +187,14 @@ def test_paid_share_used_up_stops_without_calling(paths: AgentPaths) -> None:
 
 
 def test_free_shares_are_separate(paths: AgentPaths) -> None:
-    """수집이 제 무료 몫(200원)을 다 써도 변환은 제 몫(100원)으로 부른다. 무료는 유료 몫을 보지 않는다.
+    """수집이 제 무료 몫(600원)을 다 써도 변환은 제 몫(100원)으로 부른다(무료 전체 800원 안). 무료는 유료 몫을
+    보지 않는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#139-시험
     """
-    full = Spent(day_krw=Decimal(500), month_krw=Decimal(10000), free_shadow_day_krw=Decimal(200))
+    full = Spent(day_krw=Decimal(500), month_krw=Decimal(10000), free_shadow_day_krw=Decimal(600))
     spend = FakeSpend({"agent.collect.": Spent(day_krw=Decimal(0), month_krw=Decimal(0),
-                                               free_shadow_day_krw=Decimal(200)), "agent.": full})
+                                               free_shadow_day_krw=Decimal(600)), "agent.": full})
     collect = FakeTask("collect", FakeClient(), _items(1))
     assert _runner(paths, spend).run(collect).reason is EndReason.BUDGET
     convert_client = FakeClient()
@@ -394,7 +404,7 @@ def test_records_hold_no_raw_text(paths: AgentPaths) -> None:
     call = _lines(paths, "collect", 1, "calls.jsonl")[0]
     assert len(call["sent_sha256"]) == 64 and call["sent_bytes"] > 0 and call["item_id"] == "item-0"
     run = json.loads((folder / "run.json").read_text())
-    assert run["agent"] == "collect" and run["limits"]["calls"] == 80
+    assert run["agent"] == "collect" and run["limits"]["calls"] == 150
     assert _result(paths, "collect", 1)["spent"]["day_krw"] == "0"
     assert (folder / "run.json").stat().st_mode & 0o777 == 0o600
 
@@ -427,6 +437,62 @@ def test_calls_record_seconds_and_the_whole_cost(paths: AgentPaths) -> None:
     assert all(call["seconds"] == 1.0 for call in calls)
     items = _lines(paths, "collect", 1, "items.jsonl")
     assert [item["seconds"] for item in items] == [5.0, 3.0]
+
+
+def test_limits_are_not_llm_failures(paths: AgentPaths, tmp_path: Path) -> None:
+    """한도의 실패(`LLMError.limit`)는 LLM의 실패로 세지 않는다. `minute`은 쉬고 같은 할 일을 이어 하며, 쉬어도
+    걸리면 `minute_limit`으로 끝내 다음 실행이 이어 한다. `day`와 `money`는 `budget`으로 끝내고 한도를 result.json에
+    적으며, 그날은 다시 시작하지 않는다. 무료와 유료(무료 한도에서 유료로 이음)로 답을 받은 수를 적고 상태에 싣는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    from roboframework.agents.journal import agent_status
+    from roboframework.agents.settings import free_options
+
+    assert free_options("free") == {"wait_for_minute_limit": True, "paid_backup": True}
+    assert free_options("paid") == {}
+    minute = LLMBudgetError("minute", kind=LLMFailure.BUDGET, limit="minute")
+    paid = Completion(text="{}", usage=Usage(input_tokens=1, output_tokens=1), model="m", cost_krw=Decimal("0.3"))
+    free = Completion(text="{}", usage=Usage(input_tokens=1, output_tokens=1), model="m", cost_krw=Decimal(0))
+
+    class Scripted(FakeClient):
+        def _complete(self, messages, max_output_tokens, options):
+            self.calls += 1
+            step = self.script.pop(0)
+            if isinstance(step, Exception):
+                raise step
+            return step
+
+    slept: list[float] = []
+    runner = AgentRunner(paths, AgentSettings(), FakeSpend(), clock=lambda: NOW, sleep=slept.append)
+    result = runner.run(FakeTask("collect", Scripted(script=[minute, free, paid]), _items(2)))
+    assert result.reason is EndReason.IDLE and result.counts == {"done": 2} and slept == [60]
+    finished = _result(paths, "collect", 1)
+    assert finished["calls"] == {"free": 1, "paid": 1} and finished["limit"] is None
+    assert [line["answered_tier"] for line in _lines(paths, "collect", 1, "calls.jsonl")] == [None, "free", "paid"]
+    status = agent_status(paths, AgentSettings(), now=NOW)
+    assert status["last_runs"]["collect"]["calls"] == {"free": 1, "paid": 1}
+
+    other = AgentPaths(tmp_path / "minute")
+    prepare_folders(other)
+    stuck = AgentRunner(other, AgentSettings(), FakeSpend(), clock=lambda: NOW, sleep=slept.append)
+    task = FakeTask("collect", Scripted(script=[minute] * 4 + [free]), _items(1))
+    assert stuck.run(task).reason is EndReason.MINUTE_LIMIT
+    assert _result(other, "collect", 1)["limit"] == "minute" and not _lines(other, "collect", 1, "items.jsonl")
+    assert stuck.run(task).counts == {"done": 1}  # 다음 실행이 이어 한다
+
+    for limit in ("day", "money"):
+        folder = AgentPaths(tmp_path / limit)
+        prepare_folders(folder)
+        error = LLMBudgetError(limit, kind=LLMFailure.BUDGET, limit=limit)
+        task = FakeTask("convert", Scripted(script=[error] * 10), _items(3), caller="agent.convert.formula")
+        ended = _runner(folder).run(task)
+        assert ended.reason is EndReason.BUDGET and ended.counts == {}
+        assert _result(folder, "convert", 1)["limit"] == limit
+        again = _runner(folder).run(task)
+        assert again.run is None and again.reason is EndReason.BUDGET and task.client.calls == 1
+        tomorrow = AgentRunner(folder, AgentSettings(), FakeSpend(), clock=lambda: NOW + dt.timedelta(days=1))
+        assert tomorrow.run(task).run == 2
 
 
 # ---- 환경과 키 보관소
@@ -550,7 +616,7 @@ def test_settings_defaults_are_recommendations(tmp_path: Path) -> None:
     settings = load_settings(tmp_path / "agents.toml")
     assert (settings.weekly_new_candidates, settings.weekly_runs, settings.weekly_allocations) == (30, 35, 15)
     assert (settings.tools_stop, settings.tools_resume, settings.cards_stop, settings.cards_resume) == (60, 30, 40, 20)
-    assert settings.items_per_run["collect"] == 40 and settings.reading_tier == "free"
+    assert settings.items_per_run["collect"] == 75 and settings.reading_tier == "free"
     assert settings.sources == ("alpha_list", "arxiv") and settings.raw_keep_days is None
     assert settings.human_approval == "never" and settings.notify == "weekly"
     assert (settings.compute_hours_trading_night, settings.compute_hours_holiday) == (4.0, 12.0)

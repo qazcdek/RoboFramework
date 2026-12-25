@@ -12,16 +12,24 @@ from pathlib import Path
 
 import pytest
 
-from roboframework.agents import AgentPaths, AgentSettings, CardStatus, CardStore, prepare_folders
+from roboframework.agents import (
+    AgentPaths,
+    AgentSettings,
+    CardStatus,
+    CardStore,
+    prepare_folders,
+)
 from roboframework.agents.actions import decide, resume, stop
 from roboframework.agents.cli import EXIT_NOT_FOUND, EXIT_OK, EXIT_REFUSED, main
 from roboframework.agents.collect_run import collect_once
 from roboframework.agents.errors import AgentFileError
 from roboframework.agents.fetch import (
-    EMPTY_RESUMES_TO_STOP,
-    fetch_arxiv,
     CATEGORY_PAUSE_SECONDS,
+    EMPTY_RESUMES_TO_STOP,
+    RESTARTS_TO_SKIP,
+    SKIP_PAPERS,
     STALLS_TO_RESTART,
+    fetch_arxiv,
     is_relevant,
     paper_file,
     raw_dir,
@@ -31,7 +39,15 @@ from roboframework.agents.fetch import (
     state_file,
     stored_items,
 )
-from roboframework.agents.journal import agent_spent, agent_status, card_journal, card_raw, list_cards, list_runs, show_run
+from roboframework.agents.journal import (
+    agent_spent,
+    agent_status,
+    card_journal,
+    card_raw,
+    list_cards,
+    list_runs,
+    show_run,
+)
 from roboframework.llm.budget import Spent
 from roboframework.llm.client import Completion, LLMClient, Usage
 from roboframework.llm.settings import LLMTier
@@ -148,7 +164,8 @@ def test_fetch_stores_papers_and_the_next_since(paths: AgentPaths) -> None:
     assert (result.stored, result.known) == (2, 1) and result.stopped is None
     assert dict(result.categories) == {"q-fin.TR": "complete", "q-fin.PM": "complete", "q-fin.ST": "complete"}
     assert sorted(path.name for path in raw_dir(paths).iterdir()) == ["2701.00001v1.json", "2701.00002v1.json"]
-    assert read_state(paths)["q-fin.TR"] == {"since": since, "resume": None, "stalls": 0, "restarts": 0}
+    assert read_state(paths)["q-fin.TR"] == {"since": since, "resume": None, "stalls": 0, "restarts": 0,
+                                             "repeat_at": None, "repeats": 0, "skipped": []}
     again = FakePapers({})
     fetch_arxiv(again, paths, now=lambda: NOW, sleep=_NO_SLEEP)
     assert again.asked[0] == ("q-fin.TR", since, None)
@@ -241,10 +258,37 @@ def test_fetch_restarts_a_category_that_keeps_stalling(paths: AgentPaths) -> Non
     entry = read_state(paths)["q-fin.TR"]
     assert entry["resume"] is None and entry["since"] == since and entry["restarts"] == 1 and entry["stalls"] == 0
     shown = agent_status(paths, AgentSettings(), now=NOW)["arxiv"]["categories"]["q-fin.TR"]
-    assert shown == {"since": since.isoformat(), "resume_start": None, "stalls": 0, "restarts": 1}
+    assert shown == {"since": since.isoformat(), "resume_start": None, "stalls": 0, "restarts": 1, "repeats": 1,
+                     "skipped": []}
     again = FakePapers({})
     fetch_arxiv(again, paths, now=lambda: NOW, sleep=_NO_SLEEP, categories=("q-fin.TR",))
     assert again.asked[0] == ("q-fin.TR", since, None)
+
+
+def test_fetch_skips_a_page_after_repeated_restarts(paths: AgentPaths) -> None:
+    """같은 자리에서 다시 받기가 RESTARTS_TO_SKIP번 이어 되풀이되면 그 자리의 한 쪽을 건너뛰고 받으며, 건너뛴
+    분류와 자리가 상태 파일에 남고 `status`에 사람이 볼 것으로 보인다(M5-T4 (나)).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#156-시험
+    """
+    since = dt.datetime(2026, 12, 1, tzinfo=UTC)
+    stuck = _batch("q-fin.TR", [], complete=False, since=since, next_start=100)
+    ends = []
+    for _ in range(STALLS_TO_RESTART * RESTARTS_TO_SKIP + 2):
+        ends.append(fetch_arxiv(FakePapers({"q-fin.TR": [stuck] * 12}), paths, now=lambda: NOW, sleep=_NO_SLEEP,
+                                categories=("q-fin.TR",)).categories["q-fin.TR"])
+        if ends[-1] == "skipped":
+            break
+    assert ends.count("restarted") == RESTARTS_TO_SKIP - 1 and ends[-1] == "skipped"
+    entry = read_state(paths)["q-fin.TR"]
+    assert entry["resume"]["next_start"] == 100 + SKIP_PAPERS and entry["repeats"] == 0
+    assert entry["skipped"] == [{"next_start": 100, "since": since.isoformat(), "at": NOW.isoformat()}]
+    later = FakePapers({})
+    fetch_arxiv(later, paths, now=lambda: NOW, sleep=_NO_SLEEP, categories=("q-fin.TR",))
+    assert later.asked[0] == ("q-fin.TR", None, 100 + SKIP_PAPERS)
+    status = agent_status(paths, AgentSettings(), now=NOW)["arxiv"]
+    assert status["needs_person"] == [{"category": "q-fin.TR", "next_start": 100, "since": since.isoformat(),
+                                       "at": NOW.isoformat()}]
 
 
 def test_fetch_removes_temporaries(paths: AgentPaths) -> None:
@@ -283,6 +327,9 @@ def test_reading_order_puts_new_and_relevant_papers_first(paths: AgentPaths) -> 
     assert order == ["2701.00004", "2701.00003", "2701.00005", "2701.00002", "2701.00001"]
     assert order == [item.source_id for item in reading_order(paths, NOW)]
     assert is_relevant("Mean-reversion of Stock Returns", "") and not is_relevant("Option pricing", "volatility")
+    # LSTM의 long short-term memory는 long short 포트폴리오가 아니다(M5-T4 (다)).
+    assert not is_relevant("Bitcoin price with Long Short-Term Memory networks", "")
+    assert is_relevant("A long-short portfolio", "") and is_relevant("LSTM (long short-term memory) for long short", "")
 
 
 def test_collect_once_reads_alpha_list_and_papers(paths: AgentPaths) -> None:
@@ -443,6 +490,13 @@ def test_decision_log_is_written_first(paths: AgentPaths, monkeypatch) -> None:
     log = card_journal(paths, card_id)["decision_log"]
     assert [line["choice"] for line in log] == ["hold", "reject"] and log[-1]["applied"] is False
     assert card_journal(paths, card_id)["decision"]["choice"] == "hold"
+    monkeypatch.undo()
+    decide(paths, card_id, "approve", at=NOW + dt.timedelta(minutes=2), by="cli")
+    decide(paths, card_id, "hold", at=NOW + dt.timedelta(minutes=3), by="cli")
+    log = card_journal(paths, card_id)["decision_log"]
+    # 다음 decide가 들지 않은 거절을 표시해 두므로, 마지막 줄이 아니게 되어도 들지 않은 것으로 보인다(M5-T4 (가)).
+    assert [(line["choice"], line.get("applied")) for line in log] == [
+        ("hold", None), ("reject", False), ("approve", None), ("hold", True)]
 
 
 def test_status_shows_agent_spending(paths: AgentPaths, tmp_path: Path, capsys) -> None:

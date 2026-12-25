@@ -635,7 +635,7 @@ class TelegramBot:
             for request_id, pending in confirmations.items()
             if request_id not in undecided
             and _close_owed(pending)
-            and (pending.close_retry_at is None or now >= pending.close_retry_at)
+            and _close_due(pending, now)
         ]
         for request_id, pending in confirmations.items():
             if request_id in undecided or pending.note is not None:
@@ -1134,6 +1134,15 @@ class TelegramBot:
 
     def _now(self) -> datetime:
         return require_aware(self._clock(), "clock()")
+
+
+def _close_due(pending: "_Pending", now: datetime) -> bool:
+    """다시 고칠 때가 되었는지. 다음 시각이 간격의 최대(5분)보다 먼 앞날이면 시계가 튀었던 것이라 때가 된 것으로 본다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    at = pending.close_retry_at
+    return at is None or now >= at or at - now > _CLOSE_RETRY_MAX
 
 
 def _close_owed(pending: _Pending) -> bool:

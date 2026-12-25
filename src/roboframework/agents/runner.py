@@ -22,7 +22,15 @@ from roboframework.agents.paths import AgentPaths, check_folders, require_agent
 from roboframework.agents.settings import AgentSettings
 from roboframework.isolation.errors import SandboxError, SandboxUnavailable
 from roboframework.llm.budget import Spent
-from roboframework.llm.client import Completion, LLMBudgetError, LLMClient, LLMError, LLMFailure, Message
+from roboframework.llm.client import (
+    Completion,
+    LLMBudgetError,
+    LLMClient,
+    LLMError,
+    LLMFailure,
+    LLMLimit,
+    Message,
+)
 from roboframework.llm.settings import GroupLimit, LLMSettings, LLMTier
 
 # 실행기의 판(run.json에 적음).
@@ -40,9 +48,16 @@ ITEM_FAILURES_TO_GIVE_UP = 3
 # 다시 부를 수 있는 LLM 실패를 다시 부르는 수.
 # @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
 LLM_RETRIES = 2
+# 무료의 분 한도(`LLMError.limit`이 `minute`)에 걸리면 이만큼 쉬고 같은 호출을 이어 한다. 이만큼 쉬어도 걸리면 실행을
+# `minute_limit`으로 끝내고 다음 실행이 이어 한다. llm이 이미 한 번 기다린 뒤의 일이다(Connectors.md 4.8.1).
+# @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
+MINUTE_LIMIT_PAUSE_SECONDS = 60
+# @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
+MINUTE_LIMIT_PAUSES = 3
 _RECORD_MAX_BYTES = 32 * 1024 * 1024
 _ITEM_ID = re.compile(r"[A-Za-z0-9._:-]{1,120}")
 _RUN = re.compile(r"[0-9]{6}")
+_KST = dt.timezone(dt.timedelta(hours=9))
 
 
 class FailureKind(enum.StrEnum):
@@ -74,6 +89,7 @@ class EndReason(enum.StrEnum):
     LLM = "llm"
     SANDBOX = "sandbox"
     LIMIT = "limit"
+    MINUTE_LIMIT = "minute_limit"
     BACKLOG = "backlog"
     BUSY = "busy"
     ERROR = "error"
@@ -181,6 +197,11 @@ class RunContext:
     calls: int = 0
     item_id: str | None = None
     monotonic: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+    # 실행을 끝낸 한도의 종류(`minute`, `day`, `money`)와, 답을 받은 호출의 무료·유료 수(result.json에 적음).
+    limit: str | None = None
+    free_calls: int = 0
+    paid_calls: int = 0
 
     def complete(
         self,
@@ -194,7 +215,11 @@ class RunContext:
     ) -> Completion:
         """LLM을 한 번 부른다(다시 부를 수 있는 실패는 LLM_RETRIES번까지 다시). 부르기 전마다 check_shares로 무리의
         몫을 보고, 실행의 호출 수 한도를 보며, 호출마다 `calls.jsonl`에 원문 없이 적는다.
-        몫이 찼거나 `budget`이면 실행을 멈추고, `ledger`도 멈춘다. 그 밖의 실패는 LLMError로 낸다. 줄에는 걸린 초와
+        몫이 찼거나 `budget`이면 실행을 멈추고, `ledger`도 멈춘다. 한도의 실패(`LLMError.limit`)는 LLM의 실패로 세지
+        않는다: `minute`이면 MINUTE_LIMIT_PAUSE_SECONDS 쉬고 이어 하며(MINUTE_LIMIT_PAUSES번까지, 넘으면 실행을
+        `minute_limit`으로 끝냄), `day`와 `money`면 실행을 `budget`으로 끝내고 그날은 다시 시작하지 않는다. 끝낸 한도를
+        `limit`에 남긴다. 답을 받으면 무료로 받았는지 유료로 받았는지(무료 등급인데 답한 줄의 원화가 0보다 크면 유료로
+        이은 것) 세고 줄에 적는다. 그 밖의 실패는 LLMError로 낸다. 줄에는 걸린 초와
         (클라이언트가 주면) 원화 비용도 적는다. 비용은 그 호출의 모든 비용 기록 줄의 합(`total_cost_krw`, 다시 부른
         시도와 실패 포함)이고, 그것이 없는 클라이언트면 답을 낸 줄의 `cost_krw`다.
         thinking_level은 그대로 클라이언트에 넘긴다(주지 않으면 클라이언트의 처음 값).
@@ -206,6 +231,7 @@ class RunContext:
         sent = "\n".join(f"{message.role}:{message.content}" for message in messages).encode("utf-8")
         digest = hashlib.sha256(sent).hexdigest()
         attempt = 0
+        pauses = 0
         while True:
             if self.calls >= self.call_limit:
                 raise _StopRun(EndReason.LIMIT)
@@ -214,31 +240,48 @@ class RunContext:
                 check_shares(self.spend, self.group_limits, caller=caller, tier=client.tier, now=now)
             except LLMBudgetError as error:
                 self._record(now, caller, client, digest, len(sent), f"refused:{error.kind}", None)
+                if error.kind is not LLMFailure.LEDGER:
+                    self.limit = str(LLMLimit.MONEY)  # 우리 무리의 원화 몫이 찼다.
                 raise _StopRun(EndReason.LEDGER if error.kind is LLMFailure.LEDGER else EndReason.BUDGET) from None
             self.calls += 1
             began = self.monotonic()
             try:
                 completion = client.complete(messages, max_output_tokens=max_output_tokens,
                                              response_schema=response_schema, thinking_level=thinking_level)
-            except LLMBudgetError as error:
-                self._record(now, caller, client, digest, len(sent), f"llm:{error.kind}", error.usage,
-                             seconds=self.monotonic() - began, cost_krw=getattr(error, "total_cost_krw", None))
-                raise _StopRun(EndReason.LEDGER if error.kind is LLMFailure.LEDGER else EndReason.BUDGET) from None
             except LLMError as error:
-                self._record(now, caller, client, digest, len(sent), f"llm:{error.kind}", error.usage,
+                limit = getattr(error, "limit", None)
+                outcome = f"limit:{limit}" if limit is not None else f"llm:{error.kind}"
+                self._record(now, caller, client, digest, len(sent), outcome, error.usage,
                              seconds=self.monotonic() - began, cost_krw=getattr(error, "total_cost_krw", None))
+                if limit is not None:
+                    if LLMLimit(limit) is LLMLimit.MINUTE and pauses < MINUTE_LIMIT_PAUSES:
+                        pauses += 1
+                        self.sleep(MINUTE_LIMIT_PAUSE_SECONDS)
+                        continue
+                    self.limit = str(LLMLimit(limit))
+                    raise _StopRun(EndReason.MINUTE_LIMIT if LLMLimit(limit) is LLMLimit.MINUTE
+                                   else EndReason.BUDGET) from None
+                if isinstance(error, LLMBudgetError):
+                    raise _StopRun(EndReason.LEDGER if error.kind is LLMFailure.LEDGER else EndReason.BUDGET) \
+                        from None
                 if error.retryable and attempt < LLM_RETRIES:
                     attempt += 1
                     continue
                 raise
+            answered = answered_tier(client, completion)
+            if answered is LLMTier.FREE:
+                self.free_calls += 1
+            else:
+                self.paid_calls += 1
             self._record(now, caller, client, digest, len(sent), "ok", completion.usage, completion.model,
-                         seconds=self.monotonic() - began, cost_krw=_call_cost(completion))
+                         seconds=self.monotonic() - began, cost_krw=_call_cost(completion), answered=answered)
             return completion
 
     def _record(self, now: dt.datetime, caller: str, client: LLMClient, digest: str, size: int, outcome: str,
                 usage: Any, model: str | None = None, *, seconds: float | None = None,
-                cost_krw: Any = None) -> None:
+                cost_krw: Any = None, answered: LLMTier | None = None) -> None:
         append_line(self.run_dir / "calls.jsonl", {
+            "answered_tier": None if answered is None else str(answered),
             "at": now.isoformat(), "caller": caller, "tier": str(client.tier), "model": model or client.model,
             "item_id": self.item_id, "sent_sha256": digest, "sent_bytes": size, "outcome": outcome,
             "input_tokens": getattr(usage, "input_tokens", None),
@@ -246,6 +289,18 @@ class RunContext:
             "seconds": None if seconds is None else round(seconds, 3),
             "cost_krw": None if cost_krw is None else str(cost_krw),
         })
+
+
+def answered_tier(client: LLMClient, completion: Completion) -> LLMTier:
+    """답을 받은 등급. 유료 클라이언트면 유료, 무료 클라이언트면 답한 줄의 원화(`cost_krw`)가 0보다 클 때만 유료다
+    (무료 한도에서 같은 모델의 유료로 이은 것, Connectors.md 4.8.1. 무료 줄의 원화는 늘 0이다).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
+    """
+    if client.tier is not LLMTier.FREE:
+        return LLMTier.PAID
+    cost = completion.cost_krw
+    return LLMTier.PAID if cost is not None and cost > 0 else LLMTier.FREE
 
 
 def _call_cost(completion: Completion) -> Any:
@@ -310,8 +365,10 @@ class AgentRunner:
         clock: Callable[[], dt.datetime],
         monotonic: Callable[[], float] = time.monotonic,
         group_limits: Mapping[str, GroupLimit] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._paths = paths
+        self._sleep = sleep
         self._settings = settings
         self._spend = spend
         self._clock = clock
@@ -339,13 +396,16 @@ class AgentRunner:
     def _run_locked(self, agent: str, task: AgentTask) -> RunResult:
         runs = self._paths.runs_dir(agent)
         remove_temporaries(runs)
+        if self._ended_today(runs):
+            return RunResult(None, EndReason.BUDGET)
         history = self._history(runs)
         paused = self._last_reason(runs) == EndReason.BACKLOG
         number, run_dir = self._new_run(runs)
         started = self._monotonic()
         items_limit = self._settings.items_per_run[agent]
         context = RunContext(agent, self._paths, self._settings, run_dir, self._spend, self._limits, self._clock,
-                             call_limit=items_limit * self._settings.calls_per_item, monotonic=self._monotonic)
+                             call_limit=items_limit * self._settings.calls_per_item, monotonic=self._monotonic,
+                             sleep=self._sleep)
         write_json(run_dir / "run.json", {
             "agent": agent, "runner_version": RUNNER_VERSION, "prompt_sha256": task.prompt_sha256,
             "schema_sha256": task.schema_sha256, "started_at": self._clock().isoformat(),
@@ -356,9 +416,9 @@ class AgentRunner:
         try:
             reason = self._work(task, context, history, paused, items_limit, started, counts, run_dir)
         except Exception:
-            self._finish(run_dir, EndReason.ERROR, counts, started)
+            self._finish(run_dir, EndReason.ERROR, counts, started, context)
             raise
-        self._finish(run_dir, reason, counts, started)
+        self._finish(run_dir, reason, counts, started, context)
         return RunResult(number, reason, counts)
 
     def _work(self, task: AgentTask, context: RunContext, history: _History, paused: bool, items_limit: int,
@@ -426,7 +486,8 @@ class AgentRunner:
         })
         counts[status] = counts.get(status, 0) + 1
 
-    def _finish(self, run_dir: Path, reason: EndReason, counts: Mapping[str, int], started: float) -> None:
+    def _finish(self, run_dir: Path, reason: EndReason, counts: Mapping[str, int], started: float,
+                context: RunContext) -> None:
         now = self._clock()
         try:
             spent = self._spend.spent_by_prefix(now, "agent.")
@@ -436,8 +497,26 @@ class AgentRunner:
             money = None
         write_json(run_dir / "result.json", {
             "reason": str(reason), "counts": dict(counts), "spent": money, "finished_at": now.isoformat(),
-            "seconds": round(self._monotonic() - started, 3),
+            "seconds": round(self._monotonic() - started, 3), "limit": context.limit,
+            "calls": {"free": context.free_calls, "paid": context.paid_calls},
         })
+
+    def _ended_today(self, runs: Path) -> bool:
+        # 오늘(KST) 앞 실행이 하루나 돈의 한도로 끝났으면 그날은 다시 시작하지 않는다(실행 기록도 만들지 않음).
+        today = self._clock().astimezone(_KST).date()
+        for run_dir in reversed(self._run_dirs(runs)):
+            try:
+                result = read_json(run_dir / "result.json", 1024 * 1024)
+            except AgentFileError:
+                continue
+            if not isinstance(result, dict):
+                continue
+            try:
+                finished = dt.datetime.fromisoformat(str(result.get("finished_at"))).astimezone(_KST).date()
+            except ValueError:
+                return False
+            return finished == today and result.get("limit") in (LLMLimit.DAY, LLMLimit.MONEY)
+        return False
 
     def _history(self, runs: Path) -> _History:
         history = _History()

@@ -49,14 +49,14 @@ def _reserve(
 
 
 def test_default_groups_and_the_free_list_is_unchanged() -> None:
-    """기본 무리 한도는 agent. 유료 500원/10,000원, agent.collect. 무료 200원, agent.convert. 무료 100원이다.
+    """기본 무리 한도는 agent. 유료 500원/10,000원, agent.collect. 무료 600원, agent.convert. 무료 100원이다.
 
     @doc: knowledge/semantic/design/Connectors.md#44-설정
     """
     groups = dict(DEFAULT_SETTINGS.caller_group_limits)
     assert groups == {
         "agent.": GroupLimit(daily_limit_krw=Decimal(500), monthly_limit_krw=Decimal(10000)),
-        "agent.collect.": GroupLimit(free_shadow_daily_limit_krw=Decimal(200)),
+        "agent.collect.": GroupLimit(free_shadow_daily_limit_krw=Decimal(600)),
         "agent.convert.": GroupLimit(free_shadow_daily_limit_krw=Decimal(100)),
     }
     # 무료 허락 목록은 연결 시험과 공개 글을 읽는 에이전트 셋이다(S69). 셋은 무리 한도에 든다.
@@ -116,8 +116,8 @@ def test_free_group_shadow_limit_and_every_group_is_kept(tmp_path: Path) -> None
     @doc: knowledge/semantic/design/Connectors.md#43-비용-한도
     """
     ledger = CostLedger(tmp_path / "c.jsonl")
-    _reserve(ledger, "agent.collect.news", "150", tier="free")
-    with pytest.raises(LLMBudgetError, match="agent.collect. free shadow daily limit 200"):
+    _reserve(ledger, "agent.collect.news", "550", tier="free")
+    with pytest.raises(LLMBudgetError, match="agent.collect. free shadow daily limit 600"):
         _reserve(ledger, "agent.collect.news", "60", tier="free")
     _reserve(ledger, "agent.convert.x", "90", tier="free")
     with pytest.raises(LLMBudgetError, match="agent.convert."):
