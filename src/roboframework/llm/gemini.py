@@ -1,0 +1,334 @@
+"""Gemini API(generateContent)로 LLMClient를 구현한다. 표준 라이브러리만 쓴다.
+
+키는 머리 x-goog-api-key로만 보내고 주소, 오류 글, 로그, repr에 넣지 않는다.
+
+@doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+"""
+
+import http.client
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+
+from roboframework.llm.client import (
+    Completion,
+    LLMClient,
+    LLMError,
+    LLMFailure,
+    Message,
+    Role,
+    Usage,
+)
+from roboframework.llm.settings import require_model_name
+
+KEY_NAME = "GEMINI_API_KEY"
+DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/"
+_CODE = re.compile(r"[A-Za-z0-9_]{1,64}")
+_TRUNCATED = {"MAX_TOKENS", "CONTINUATION"}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HttpRequest:
+    """보낼 HTTP 요청. 머리에 키가 있으므로 repr에 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+    """
+
+    method: str
+    url: str
+    headers: Mapping[str, str] = field(default_factory=dict, repr=False)
+    body: bytes | None = field(default=None, repr=False)
+    timeout_seconds: float = 120
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HttpResponse:
+    """받은 HTTP 응답.
+
+    @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+    """
+
+    status: int
+    body: bytes = field(repr=False)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # urllib은 3xx를 따라가며 머리(키 포함)를 다른 호스트에도 그대로 보낸다. 따라가지 않고 3xx를 응답으로 돌려준다.
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def urllib_http(request: HttpRequest) -> HttpResponse:
+    """urllib로 요청을 보낸다. 3xx를 따라가지 않고, HTTP 오류 상태와 3xx도 응답으로 돌려준다.
+
+    연결 실패는 OSError 등을 그대로 낸다.
+
+    @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+    """
+    outgoing = urllib.request.Request(
+        request.url, data=request.body, headers=dict(request.headers), method=request.method
+    )
+    try:
+        with _OPENER.open(outgoing, timeout=request.timeout_seconds) as response:
+            return HttpResponse(status=response.status, body=response.read())
+    except urllib.error.HTTPError as error:
+        with error:
+            return HttpResponse(status=error.code, body=error.read())
+
+
+def _int(value: object, name: str) -> int:
+    if value is None:
+        return 0
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"usageMetadata.{name} is not a count")
+    return value
+
+
+def usage_from(metadata: object) -> Usage | None:
+    """usageMetadata를 Usage로 바꾼다. 없으면 None, 모양이 틀리면 ValueError.
+
+    @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+    """
+    if metadata is None:
+        return None
+    if not isinstance(metadata, dict):
+        raise ValueError("usageMetadata is not an object")
+    prompt = _int(metadata.get("promptTokenCount"), "promptTokenCount")
+    cached = _int(metadata.get("cachedContentTokenCount"), "cachedContentTokenCount")
+    tool = _int(metadata.get("toolUsePromptTokenCount"), "toolUsePromptTokenCount")
+    candidates = _int(metadata.get("candidatesTokenCount"), "candidatesTokenCount")
+    thoughts = _int(metadata.get("thoughtsTokenCount"), "thoughtsTokenCount")
+    total = _int(metadata.get("totalTokenCount"), "totalTokenCount")
+    input_tokens = prompt + tool
+    output_tokens = candidates + thoughts
+    # 합이 모자라면 남는 것을 출력 값으로 넉넉히 센다.
+    output_tokens += max(0, total - input_tokens - output_tokens)
+    return Usage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_input_tokens=min(cached, input_tokens),
+        thought_tokens=thoughts,
+    )
+
+
+def _counted(metadata: object) -> bool:
+    # 글이 있는 답의 셈을 믿을 수 있는지: 입력과 출력(후보) 토큰 칸이 있고 둘 다 0보다 크다.
+    if not isinstance(metadata, dict):
+        return False
+    counts = (metadata.get("promptTokenCount"), metadata.get("candidatesTokenCount"))
+    return all(isinstance(value, int) and not isinstance(value, bool) and value > 0 for value in counts)
+
+
+def _error_code(body: bytes) -> str | None:
+    # 공급자의 오류 글은 요청을 되풀이할 수 있어 넣지 않고, 코드만 꺼낸다.
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    error = data.get("error") if isinstance(data, dict) else None
+    if not isinstance(error, dict):
+        return None
+    for name in ("status", "code"):
+        value = error.get(name)
+        if isinstance(value, str) and _CODE.fullmatch(value):
+            return value
+    return None
+
+
+class GeminiClient(LLMClient):
+    """Gemini의 generateContent를 부르는 LLMClient.
+
+    @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+    """
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        http: Callable[[HttpRequest], HttpResponse] | None = None,
+        timeout_seconds: float = 120,
+        base_url: str = DEFAULT_BASE_URL,
+    ) -> None:
+        if not isinstance(api_key, str):
+            raise TypeError(f"api_key must be str, got {type(api_key).__name__}")
+        if not api_key or api_key != api_key.strip():
+            raise ValueError("api_key must be non-empty without surrounding spaces")
+        if http is not None and not callable(http):
+            raise TypeError(f"http must be callable, got {type(http).__name__}")
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+            raise TypeError("timeout_seconds must be a number")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        if not isinstance(base_url, str) or not base_url.startswith("https://"):
+            raise ValueError("base_url must start with https://")
+        self.model = require_model_name(model)
+        self._api_key = api_key
+        self._http = http or urllib_http
+        self._timeout = float(timeout_seconds)
+        self._base_url = base_url if base_url.endswith("/") else base_url + "/"
+
+    @classmethod
+    def from_env(
+        cls,
+        model: str,
+        *,
+        lookup: Callable[[str], str | None] | None = None,
+        **options: object,
+    ) -> "GeminiClient":
+        """키를 get_secret("GEMINI_API_KEY")로 읽어 만든다.
+
+        @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+        """
+        if lookup is None:
+            from roboframework.secrets import get_secret
+
+            lookup = get_secret
+        if not callable(lookup):
+            raise TypeError("lookup must be callable")
+        failure = None
+        try:
+            key = lookup(KEY_NAME)
+        except Exception as error:
+            failure = type(error).__name__
+        # 원인 예외의 글에 값이 있을 수 있으므로 이름만 넣고 except 밖에서 낸다.
+        if failure is not None:
+            raise LLMError(f"cannot read {KEY_NAME}: {failure}", kind=LLMFailure.AUTH)
+        if not isinstance(key, str) or not key.strip():
+            raise LLMError(f"{KEY_NAME} is not set", kind=LLMFailure.AUTH)
+        return cls(api_key=key.strip(), model=model, **options)  # type: ignore[arg-type]
+
+    def __repr__(self) -> str:
+        return f"GeminiClient(model={self.model!r})"
+
+    def request_body(self, messages: tuple[Message, ...], max_output_tokens: int) -> dict[str, object]:
+        """보낼 JSON 본문을 만든다."""
+        system = [message.content for message in messages if message.role is Role.SYSTEM]
+        contents = [
+            {
+                "role": "model" if message.role is Role.ASSISTANT else "user",
+                "parts": [{"text": message.content}],
+            }
+            for message in messages
+            if message.role is not Role.SYSTEM
+        ]
+        if not contents:
+            raise ValueError("messages must hold a user or assistant message")
+        body: dict[str, object] = {
+            "contents": contents,
+            "generationConfig": {"maxOutputTokens": max_output_tokens},
+        }
+        if system:
+            body["systemInstruction"] = {"parts": [{"text": "\n".join(system)}]}
+        return body
+
+    def _complete(self, messages: tuple[Message, ...], max_output_tokens: int) -> Completion:
+        body = json.dumps(self.request_body(messages, max_output_tokens)).encode("utf-8")
+        model_path = urllib.parse.quote(self.model, safe="")
+        request = HttpRequest(
+            method="POST",
+            url=f"{self._base_url}models/{model_path}:generateContent",
+            headers={"Content-Type": "application/json", "x-goog-api-key": self._api_key},
+            body=body,
+            timeout_seconds=self._timeout,
+        )
+        failure = None
+        response = None
+        try:
+            response = self._http(request)
+        except (OSError, http.client.HTTPException) as error:
+            failure = type(error).__name__
+        except Exception as error:
+            failure = type(error).__name__
+        if failure is not None or not isinstance(response, HttpResponse):
+            # 요청이 닿았는지 모르므로 다시 부르지 않고, 사용량을 모른다(lost).
+            what = failure or f"http returned {type(response).__name__}"
+            raise LLMError(
+                f"Gemini request failed: {what}", kind=LLMFailure.NETWORK, lost=True
+            )
+        return self._read(response)
+
+    def _read(self, response: HttpResponse) -> Completion:
+        status = response.status
+        if status != 200:
+            code = _error_code(response.body)
+            label = f"Gemini HTTP {status}" + (f" {code}" if code else "")
+            if status == 429:
+                raise LLMError(label, kind=LLMFailure.RATE_LIMIT, retryable=True)
+            if status >= 500:
+                raise LLMError(label, kind=LLMFailure.SERVER, retryable=True, lost=True)
+            if status in (401, 403):
+                raise LLMError(label, kind=LLMFailure.AUTH)
+            if 300 <= status < 400:
+                # 따라가지 않은 3xx. 공급자가 처리하지 않았으므로 값이 들지 않는다.
+                raise LLMError(f"{label} redirect not followed", kind=LLMFailure.BAD_REQUEST)
+            raise LLMError(label, kind=LLMFailure.BAD_REQUEST)
+        try:
+            data = json.loads(response.body)
+            if not isinstance(data, dict):
+                raise ValueError("response is not an object")
+            usage = usage_from(data.get("usageMetadata"))
+        except (ValueError, UnicodeDecodeError, TypeError):
+            raise LLMError(
+                "Gemini response is malformed", kind=LLMFailure.MALFORMED, lost=True
+            ) from None
+        return self._result(data, usage, _counted(data.get("usageMetadata")))
+
+    def _result(self, data: dict[str, object], usage: Usage | None, counted: bool) -> Completion:
+        # 200은 공급자가 처리한 답이라 값이 들었을 수 있다. 사용량이 없으면 모르는 것이므로 lost로 둔다.
+        lost = usage is None
+        feedback = data.get("promptFeedback")
+        if isinstance(feedback, dict) and feedback.get("blockReason"):
+            reason = feedback.get("blockReason")
+            label = reason if isinstance(reason, str) and _CODE.fullmatch(reason) else "unknown"
+            raise LLMError(
+                f"Gemini blocked the prompt: {label}", kind=LLMFailure.BLOCKED, usage=usage, lost=lost
+            )
+        candidates = data.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            raise LLMError(
+                "Gemini returned no candidates", kind=LLMFailure.EMPTY, usage=usage, lost=lost
+            )
+        first = candidates[0]
+        if not isinstance(first, dict):
+            raise LLMError(
+                "Gemini response is malformed", kind=LLMFailure.MALFORMED, usage=usage, lost=lost
+            )
+        content = first.get("content")
+        parts = content.get("parts") if isinstance(content, dict) else None
+        texts = []
+        if isinstance(parts, list):
+            for part in parts:
+                if isinstance(part, dict) and part.get("thought") is not True:
+                    text = part.get("text")
+                    if isinstance(text, str):
+                        texts.append(text)
+        text = "".join(texts)
+        if text.strip() and not counted:
+            # 글이 있는데 입력이나 출력 토큰이 0이거나 칸이 없으면 셈을 믿을 수 없다. 끝난 까닭과 상관없이
+            # 성공이 아니고, 사용량을 모르는 것(잡아 둔 만큼)으로 센다.
+            raise LLMError(
+                "Gemini response has text but no usable token counts",
+                kind=LLMFailure.MALFORMED,
+                lost=True,
+            )
+        reason = first.get("finishReason")
+        label = reason if isinstance(reason, str) and _CODE.fullmatch(reason) else "unknown"
+        if reason != "STOP":
+            kind = LLMFailure.TRUNCATED if reason in _TRUNCATED else LLMFailure.BLOCKED
+            raise LLMError(f"Gemini stopped: {label}", kind=kind, usage=usage, lost=lost)
+        if not text.strip():
+            raise LLMError("Gemini returned no text", kind=LLMFailure.EMPTY, usage=usage, lost=lost)
+        if usage is None:
+            # 성공한 답에 사용량이 없으면 셀 수 없으므로 성공으로 돌려주지 않는다.
+            raise LLMError("Gemini response has no usageMetadata", kind=LLMFailure.MALFORMED, lost=True)
+        version = data.get("modelVersion")
+        model = version if isinstance(version, str) and version.strip() else self.model
+        return Completion(text=text, usage=usage, model=model)

@@ -1,6 +1,6 @@
 """LLM 공급자에 대한 추상 클래스와 메시지·사용량 타입.
 
-주문 경로와 이어지지 않도록 이 모듈은 증권사 연결을 가져오지 않는다.
+주문 경로와 이어지지 않도록 이 모듈은 증권사 연결과 주문 코드를 가져오지 않는다.
 
 @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
 """
@@ -59,11 +59,18 @@ class Usage:
 
     input_tokens: int
     output_tokens: int
+    # input_tokens 가운데 캐시에서 읽은 것, output_tokens 가운데 생각 토큰.
+    cached_input_tokens: int = 0
+    thought_tokens: int = 0
 
     def __post_init__(self) -> None:
-        for name in ("input_tokens", "output_tokens"):
+        for name in ("input_tokens", "output_tokens", "cached_input_tokens", "thought_tokens"):
             if _require_count(getattr(self, name), name) < 0:
                 raise ValueError(f"{name} must not be negative")
+        if self.cached_input_tokens > self.input_tokens:
+            raise ValueError("cached_input_tokens must not exceed input_tokens")
+        if self.thought_tokens > self.output_tokens:
+            raise ValueError("thought_tokens must not exceed output_tokens")
 
     @property
     def total_tokens(self) -> int:
@@ -76,6 +83,8 @@ class Usage:
         return Usage(
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
+            cached_input_tokens=self.cached_input_tokens + other.cached_input_tokens,
+            thought_tokens=self.thought_tokens + other.thought_tokens,
         )
 
 
@@ -98,15 +107,55 @@ class Completion:
         require_text(self.model, "model")
 
 
-class LLMError(Exception):
-    """LLM 호출 실패. 실패한 호출에서도 센 사용량을 담는다.
+class LLMFailure(enum.StrEnum):
+    """LLM 호출 실패의 종류.
 
     @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
     """
 
-    def __init__(self, message: str, *, usage: Usage | None = None) -> None:
+    BLOCKED = "blocked"
+    TRUNCATED = "truncated"
+    EMPTY = "empty"
+    RATE_LIMIT = "rate_limit"
+    SERVER = "server"
+    AUTH = "auth"
+    BAD_REQUEST = "bad_request"
+    NETWORK = "network"
+    MALFORMED = "malformed"
+    BUDGET = "budget"
+    LEDGER = "ledger"
+    UNKNOWN = "unknown"
+
+
+class LLMError(Exception):
+    """LLM 호출 실패. 실패한 호출에서도 센 사용량과 종류, 다시 불러도 되는지, 답을 잃었는지를 담는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        usage: Usage | None = None,
+        kind: LLMFailure | str = LLMFailure.UNKNOWN,
+        retryable: bool = False,
+        lost: bool = False,
+    ) -> None:
         super().__init__(message)
+        if usage is not None and not isinstance(usage, Usage):
+            raise TypeError(f"usage must be Usage, got {type(usage).__name__}")
         self.usage = usage
+        self.kind = LLMFailure(kind)
+        self.retryable = bool(retryable)
+        self.lost = bool(lost)
+
+
+class LLMBudgetError(LLMError):
+    """비용 한도를 넘거나 비용 기록을 읽고 쓰지 못해 부르지 않은 실패.
+
+    @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
+    """
 
 
 class LLMClient(ABC):
@@ -114,6 +163,9 @@ class LLMClient(ABC):
 
     @doc: knowledge/semantic/design/Connectors.md#4-llm-연결
     """
+
+    # 부를 모델 이름. 비용 한도가 값 표에서 찾는다. 구현이 정한다.
+    model: str = "unknown"
 
     def complete(self, messages: Sequence[Message], *, max_output_tokens: int) -> Completion:
         """메시지를 보내 응답 하나와 사용량을 받는다."""

@@ -19,8 +19,11 @@
 src/roboframework/
 ├── market.py              # 공통 시장 타입
 ├── llm/
-│   ├── __init__.py        # client의 공개 심볼을 다시 내보냄
-│   └── client.py          # LLMClient와 메시지·사용량 타입
+│   ├── __init__.py        # client·gemini·budget·settings의 공개 심볼을 다시 내보냄
+│   ├── client.py          # LLMClient와 메시지·사용량·오류 타입
+│   ├── gemini.py          # Gemini 구현(GeminiClient)
+│   ├── budget.py          # 비용 한도 겉싸개(BudgetedLLM)와 비용 기록(CostLedger)
+│   └── settings.py        # 한도·모델·값 표 설정(LLMSettings)
 ├── broker/
 │   ├── __init__.py
 │   ├── client.py          # BrokerClient와 주문·잔고 타입
@@ -110,22 +113,129 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
 
 ## 4. LLM 연결
 
-[roboframework.llm.client](../../../src/roboframework/llm/client.py)에 있다. LLM은 전략과 모델을 만드는 데만 쓰고 실시간 주문을 정하지 않는다. 그래서 이 패키지는 증권사 연결을 가져오지 않고, `LLMClient`는 주문과 이어지는 인자나 결과를 갖지 않는다.
+[roboframework.llm.client](../../../src/roboframework/llm/client.py)에 있다. LLM은 전략과 모델을 만드는 데만 쓰고 실시간 주문을 정하지 않는다. 그래서 이 패키지는 증권사 연결과 주문 코드(`broker`, `trading`, `risk`)를 가져오지 않고, `LLMClient`는 주문과 이어지는 인자나 결과를 갖지 않는다. M5의 에이전트는 모두 [4.3 비용 한도](#43-비용-한도)의 `BudgetedLLM`으로만 LLM을 부른다.
 
 - [Role](../../../src/roboframework/llm/client.py#Role)은 메시지를 쓴 쪽이다. `SYSTEM`, `USER`, `ASSISTANT`.
 - [Message](../../../src/roboframework/llm/client.py#Message)는 대화 메시지 하나다. `role: Role`, `content: str`(빈 문자열이면 `ValueError`).
 - [Usage](../../../src/roboframework/llm/client.py#Usage)는 호출 하나가 쓴 토큰 수다. 비용 한도는 이 값으로 센다.
-  - `input_tokens: int`, `output_tokens: int`. 0 이상의 `int`여야 한다(`bool`은 `TypeError`).
-  - `total_tokens` 속성은 두 값의 합이다.
-  - `+`로 두 사용량을 더한 새 `Usage`를 만든다. 하루·한 달 사용량을 모으는 데 쓴다.
+  - `input_tokens: int`는 값을 매기는 입력 토큰 모두(캐시에서 읽은 것 포함), `output_tokens: int`는 값을 매기는 출력 토큰 모두(생각 토큰 포함)다.
+  - `cached_input_tokens: int = 0`은 `input_tokens` 가운데 캐시에서 읽은 것, `thought_tokens: int = 0`은 `output_tokens` 가운데 생각 토큰이다. 각각 그 전체를 넘으면 `ValueError`다.
+  - 모두 0 이상의 `int`여야 한다(`bool`은 `TypeError`).
+  - `total_tokens` 속성은 `input_tokens + output_tokens`다.
+  - `+`로 두 사용량을 더한 새 `Usage`를 만든다.
 - [Completion](../../../src/roboframework/llm/client.py#Completion)은 호출 결과다. `text: str`, `usage: Usage`, `model: str`(실제로 응답한 모델 이름, `require_text`로 검사).
-- [LLMError](../../../src/roboframework/llm/client.py#LLMError)는 LLM 호출 실패다. `usage: Usage | None` 속성에 실패한 호출에서도 공급자가 센 사용량을 담는다. 실패한 호출도 비용이 들 수 있으므로 한도 계산에서 빠지지 않게 하기 위해서다.
+- [LLMError](../../../src/roboframework/llm/client.py#LLMError)는 LLM 호출 실패다.
+  - `usage: Usage | None`: 실패한 호출에서도 공급자가 센 사용량. 실패한 호출도 비용이 들 수 있으므로 한도 계산에서 빠지지 않게 하기 위해서다.
+  - `kind: str`: 실패의 종류([LLMFailure](../../../src/roboframework/llm/client.py#LLMFailure)의 값, `StrEnum`). `blocked`(안전 차단 등으로 막힘), `truncated`(길이 끝 등으로 잘림), `empty`(글이 없는 응답), `rate_limit`(429), `server`(5xx), `auth`(401·403), `bad_request`(그 밖의 4xx), `network`(연결 실패·시간 초과), `malformed`(응답 모양이 틀림), `budget`(비용 한도), `ledger`(비용 기록을 읽거나 쓰지 못함), `unknown`.
+  - `retryable: bool`: 다시 불러도 되는 실패인지. 429와 5xx만 참이다.
+  - `lost: bool`: 요청이 공급자에 닿았을 수 있는데 답을 잃어 사용량을 모르는지(연결이 끊김, 시간 초과, 5xx, 읽을 수 없는 200 응답). 비용 한도는 이때 잡아 둔 만큼 쓴 것으로 센다.
+  - [LLMBudgetError](../../../src/roboframework/llm/client.py#LLMBudgetError)는 `LLMError`의 하위 예외다. 한도를 넘어서(`kind="budget"`)나 기록을 읽거나 쓰지 못해서(`kind="ledger"`) 부르지 않았을 때 낸다. 이때는 공급자를 부르지 않았다.
 - [LLMClient](../../../src/roboframework/llm/client.py#LLMClient)는 LLM 공급자 하나에 대한 추상 클래스다.
+  - `model: str` 속성은 부를 모델 이름이다. 비용 한도가 값 표에서 이 이름을 찾는다.
   - `complete(messages: Sequence[Message], *, max_output_tokens: int) -> Completion`은 메시지를 보내 응답 하나를 받는다.
     - `messages`가 비면 `ValueError`, `Message`가 아닌 항목이 있으면 `TypeError`를 낸다.
     - `max_output_tokens`가 `int`가 아니면(`bool` 포함) `TypeError`, 0 이하면 `ValueError`를 낸다.
     - 검사를 통과하면 `_complete(messages: tuple[Message, ...], max_output_tokens: int) -> Completion`을 부른다. 구현이 `Completion`이 아닌 값을 돌려주면 `LLMError`를 낸다. 그래서 성공한 호출은 반드시 사용량을 돌려준다.
-  - 구현은 `_complete`만 채운다. 비용 한도를 넘었는지 판단하고 에이전트를 멈추는 것은 이 클래스가 아니라 에이전트 구성 요소의 일이다. 이 클래스는 그 판단에 필요한 사용량을 빠짐없이 돌려주는 것까지 맡는다.
+  - 구현은 `_complete`만 채운다. 막히거나 잘린 응답은 성공으로 돌려주지 않고 `LLMError`(쓴 토큰은 `usage`)를 낸다. 다시 부르기는 구현이 하지 않고 [4.3](#43-비용-한도)의 겉싸개가 한다. 다시 부를 때마다 비용을 따로 잡고 세기 위해서다.
+
+### 4.1 공식 문서에서 확인한 것
+
+본 날짜: 2026-12-25. 출처는 Google AI Studio의 Gemini API 문서다(`ai.google.dev`의 문서 주소가 `aistudio.google.com/docs`로 옮겨졌다).
+
+- [generateContent 참조](https://aistudio.google.com/api-reference/generate-content): 경로 `POST /v1beta/models/{model}:generateContent`. 요청 `contents[]`(각 `Content`는 `role`이 `user`나 `model`, `parts[].text`), `generationConfig.maxOutputTokens`(후보 하나의 최대 토큰), `generationConfig.thinkingConfig`(`includeThoughts`, `thinkingBudget`, `thinkingLevel`). 응답 `candidates[].content.parts[]`, `candidates[].finishReason`(`STOP`은 정상 끝, `MAX_TOKENS`는 길이 끝, `SAFETY`·`RECITATION`·`BLOCKLIST`·`PROHIBITED_CONTENT`·`SPII`·`LANGUAGE`·`OTHER` 등은 막힘, `CONTINUATION`은 요청 한도에서 멈춤), `promptFeedback.blockReason`(`SAFETY`, `OTHER`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `IMAGE_SAFETY`), `modelVersion`, `responseId`.
+- 같은 문서의 `usageMetadata`: `promptTokenCount`(입력, 캐시 포함), `cachedContentTokenCount`(입력 가운데 캐시), `candidatesTokenCount`(후보 출력), `toolUsePromptTokenCount`(도구 쓰기 입력), `thoughtsTokenCount`(생각 토큰), `totalTokenCount`(입력, 도구 쓰기 입력, 생각, 후보의 합).
+- [API 키](https://aistudio.google.com/docs/api-key): 키는 머리 `x-goog-api-key`로 보낸다. 기본 주소 `https://generativelanguage.googleapis.com/v1beta/`.
+- [API 오류](https://aistudio.google.com/docs/api-errors)와 [문제 해결](https://aistudio.google.com/docs/troubleshooting): 400·401·402·403·404는 그대로 다시 부르지 말 것, 429와 500·503은 지수적으로 늘리는 간격으로 다시 부를 것, 504는 기한을 늘릴 것. 오류 본문은 `{"error": {"code": <글>, "message": <글>}}`이다. 옛 모양 `{"error": {"code": <수>, "message", "status": "RESOURCE_EXHAUSTED"}}`도 읽는다(추정: 옛 v1beta의 모양).
+- [가격](https://aistudio.google.com/docs/pricing)(유료, Standard, 100만 토큰당 달러, 출력은 생각 토큰 포함): `gemini-3.5-flash-lite` 입력 0.30, 출력 2.50, 캐시 0.03. `gemini-3.1-flash-lite` 입력 0.25, 출력 1.50, 캐시 0.025. `gemini-3.6-flash`와 `gemini-3.8-flash` 입력 0.75, 출력 3.75, 캐시 0.075(2026-12-31까지), 2027-01-01부터 입력 1.50, 출력 7.50, 캐시 0.15. `gemini-2.5-flash`와 `gemini-2.5-pro`는 지금 가격 표에 없다.
+- [생각](https://aistudio.google.com/docs/thinking): 최대 출력 토큰은 "생각 토큰을 포함해 응답이 만들 수 있는 최대 토큰 수"이고, 생각 토큰은 출력 값으로 매긴다. 그래서 최악의 출력은 `maxOutputTokens`이고 생각 여유의 기본은 0이다.
+- 추정(문서에서 확인하지 못함):
+  - 토큰 수가 UTF-8 바이트 수를 넘지 않는다는 것. 입력 어림에 쓴다.
+  - 실패한 요청(4xx, 429)은 값을 매기지 않는다는 것. 5xx와 끊긴 답은 넉넉히 잡아 둔 만큼 쓴 것으로 센다.
+  - `toolUsePromptTokenCount`는 입력 값으로, `totalTokenCount`가 나머지의 합보다 크면 그 차이는 출력 값으로 센다(넉넉히).
+
+### 4.2 Gemini 구현
+
+[roboframework.llm.gemini](../../../src/roboframework/llm/gemini.py)의 [GeminiClient](../../../src/roboframework/llm/gemini.py#GeminiClient)다. 표준 라이브러리(`urllib`)만 쓴다.
+
+- **3xx를 따라가지 않는다.** urllib은 301·302·303(POST)과 301~308(GET)을 따라가며 머리(`x-goog-api-key` 포함)를 다른 호스트에도 그대로 보낸다. 그래서 [urllib_http](../../../src/roboframework/llm/gemini.py#urllib_http)는 따라가지 않는 처리기로 열고 3xx를 응답으로 돌려준다. 3xx는 `bad_request`이고 값이 들지 않는다.
+- 만들기: `GeminiClient(*, api_key: str, model: str, http=None, timeout_seconds=120, base_url="https://generativelanguage.googleapis.com/v1beta/")`. `http`는 [HttpRequest](../../../src/roboframework/llm/gemini.py#HttpRequest)를 받아 [HttpResponse](../../../src/roboframework/llm/gemini.py#HttpResponse)를 돌려주는 함수이고 테스트가 바꾼다. 기본은 [urllib_http](../../../src/roboframework/llm/gemini.py#urllib_http)다(HTTP 오류 상태도 응답으로 돌려준다). 모델 이름은 영숫자와 `.`, `-`, `_`만 된다([require_model_name](../../../src/roboframework/llm/settings.py#require_model_name)). `repr`은 `GeminiClient(model='…')`이고 키를 넣지 않는다.
+- [from_env](../../../src/roboframework/llm/gemini.py#GeminiClient.from_env)`(model, *, lookup=None, **options)`: 키를 `get_secret("GEMINI_API_KEY")`로만 읽는다. 없거나 읽지 못하면 `LLMError(kind="auth")`이고 글에 값이나 원인 예외의 글을 넣지 않는다.
+- 요청: `SYSTEM` 메시지들은 줄바꿈으로 이어 `systemInstruction.parts[0].text`에, 나머지는 차례대로 `contents[]`(`USER`는 `user`, `ASSISTANT`는 `model`)에 넣는다. `SYSTEM` 메시지뿐이면 `ValueError`다. `generationConfig.maxOutputTokens`는 `max_output_tokens`다. 키는 머리 `x-goog-api-key`로만 보내고 주소에 넣지 않는다.
+- 응답:
+  - 200이고 `promptFeedback.blockReason`이 있으면 `blocked`. 후보가 없으면 `empty`.
+  - 첫 후보에 글(생각 부분을 뺀 글, 공백만은 아님)이 있는데 `usageMetadata`의 `promptTokenCount`나 `candidatesTokenCount`가 없거나 0이면, 끝난 까닭(`STOP`, 잘림, 막힘)과 상관없이 성공이 아니라 `malformed`이고 `lost=True`다(사용량은 담지 않고 잡아 둔 만큼 센다). `usageMetadata`가 `{}`이거나 한 칸만 있는 때도 같다. 글이 없고 생각만 한 답과 입력이 막힌 답은 받은 사용량으로 센다.
+  - 첫 후보의 `finishReason`이 `STOP`이 아니면: `MAX_TOKENS`·`CONTINUATION`은 `truncated`, 그 밖은 `blocked`(모르는 값 포함).
+  - 글은 첫 후보의 `parts[].text`를 잇되 `thought: true`인 부분은 뺀다. 빈 글(공백만 포함)이면 `empty`.
+  - 모두 `usageMetadata`가 있으면 그 사용량을 `LLMError.usage`에 담는다. 200인데 `usageMetadata`가 없으면 공급자가 처리해 값이 들었을 수 있으므로 막힘·잘림·빈 응답도 `lost=True`다(0원으로 세지 않고 잡아 둔 만큼 센다). 성공이면 `Completion(model=modelVersion 또는 부른 모델)`. 글은 있는데 `usageMetadata`가 없으면 셀 수 없으므로 성공으로 돌려주지 않고 `malformed`(`lost=True`)다.
+  - JSON이 아니거나 모양이 틀린 200은 `malformed`이고 `lost=True`(사용량을 모름).
+- 사용량([usage_from](../../../src/roboframework/llm/gemini.py#usage_from)): `input_tokens = promptTokenCount + toolUsePromptTokenCount`, `cached_input_tokens = cachedContentTokenCount`(입력보다 크면 입력으로 자름), `output_tokens = candidatesTokenCount + thoughtsTokenCount`에 `totalTokenCount`가 이 합들보다 크면 그 차이를 더함, `thought_tokens = thoughtsTokenCount`. 빠진 칸은 0으로 읽는다(다만 글이 있는 답은 위의 규칙대로 입력과 후보 칸이 0보다 커야 한다). 수가 아닌 칸은 `malformed`.
+- 오류 응답: 429는 `rate_limit`, 5xx는 `server`(`lost=True`), 401·403은 `auth`, 그 밖은 `bad_request`. 둘 다 다시 부를 수 있는 것은 429와 5xx뿐이다. 글에는 상태 번호와 오류 코드(영숫자와 `_`만, 64자까지)만 넣고 공급자의 오류 글은 넣지 않는다(요청을 되풀이해 담을 수 있다).
+- 연결 실패와 시간 초과는 `network`이고 `retryable=False`, `lost=True`다. 요청이 닿았는지 모르므로 다시 부르지 않는다. 글에는 예외의 이름만 넣고, 원인 예외를 잇지 않는다(`from None`).
+
+### 4.3 비용 한도
+
+[roboframework.llm.budget](../../../src/roboframework/llm/budget.py)의 [BudgetedLLM](../../../src/roboframework/llm/budget.py#BudgetedLLM)이다. `LLMClient`를 상속한 겉싸개로, 안의 클라이언트를 부르기 전에 비용을 잡아 두고 부른 뒤 실제 사용량으로 바꾼다.
+
+- 만들기: `BudgetedLLM(inner: LLMClient, *, settings: LLMSettings, ledger: CostLedger, caller: str, sleep=time.sleep, clock=None)`. `caller`는 부른 쪽의 이름(영숫자와 `.`, `-`, `_`, 64자까지)이다. `inner.model`이 값 표에 없으면 만들 때 `LLMBudgetError(kind="budget")`를 낸다.
+- 한 번의 시도(`_complete`가 시도마다 되풀이):
+  1. 최악의 비용을 셈한다. 입력 어림([estimate_input_tokens](../../../src/roboframework/llm/budget.py#estimate_input_tokens))은 메시지 글의 UTF-8 바이트 수에 메시지마다 16을 더한 것, 출력은 `max_output_tokens + thinking_reserve_tokens`다. 값은 부르는 때(KST)의 값 표, 캐시 할인 없이 센다. 비용은 [cost_krw](../../../src/roboframework/llm/budget.py#cost_krw)로 `(입력 − 캐시 입력) × 입력 값 + 캐시 입력 × 캐시 값 + 출력 × 출력 값`을 100만으로 나누고 환율을 곱한다.
+  2. 기록을 잠그고, 오늘(KST)과 이번 달(KST)에 이미 쓴 것(잡아 둔 것 포함)에 최악의 비용을 더해 하루 한도나 한 달 한도를 넘으면 잡지 않고 `LLMBudgetError(kind="budget")`를 낸다. 넘지 않으면 잡아 둔 것을 기록에 쓰고(디스크까지) 잠금을 푼다. 기록을 읽거나 쓰지 못하면 `LLMBudgetError(kind="ledger")`이고 부르지 않는다.
+  3. 안의 클라이언트를 부른다.
+  4. 결과를 기록에 쓴다(잡아 둔 것을 바꿈). 성공이면 `Completion.usage`, `LLMError`이면 `usage`가 있으면 그것, 없고 `lost`면 잡아 둔 만큼, 없고 `lost`가 아니면 0이다. 그 밖의 예외(구현의 버그 등)도 잡아 둔 만큼이다. 실제 비용이 잡아 둔 것보다 크면 실제 비용을 쓰고 `over_reserve`를 표시한다(다음 부르기부터 한도가 막는다).
+  5. 결과를 쓰지 못하면 잡아 둔 것이 그대로 남아(쓴 것으로 센다) 한도를 넘지 않는다.
+- 다시 부르기: `retryable`인 `LLMError`(429, 5xx)만 `max_retries`번(0~10)까지 다시 부른다. 다시 부르는 도중 한도가 차면 거기서 `LLMBudgetError`다. 기다림은 `retry_base_seconds × 2^(n-1)`에 0~1배의 흔들림을 더한다. 다시 부를 때마다 1~4를 새로 한다. 다 써도 실패하면 마지막 `LLMError`를 낸다.
+- 날과 달은 잡아 둔 때의 KST로 정한다. 23:59에 잡고 00:01에 끝난 호출은 앞날에 센다.
+- 이 겉싸개도 `complete`의 입력 검사를 지나므로 에이전트는 겉싸개의 `complete`만 부른다. [spent](../../../src/roboframework/llm/budget.py#BudgetedLLM.spent)`()`는 오늘과 이번 달에 쓴 원화([Spent](../../../src/roboframework/llm/budget.py#Spent), 잡아 둔 것 포함)를 돌려준다.
+
+### 4.4 설정
+
+[LLMSettings](../../../src/roboframework/llm/settings.py#LLMSettings)와 [load_settings](../../../src/roboframework/llm/settings.py#load_settings)`(path)`(TOML)에 있다. 파일이 없으면 기본값([DEFAULT_SETTINGS](../../../src/roboframework/llm/settings.py#DEFAULT_SETTINGS))을 쓴다. 틀린 값은 `ValueError`이고 부르지 않는다.
+
+```toml
+model = "gemini-3.5-flash-lite"   # 기본 모델
+daily_limit_krw = "1000"          # 하루 한도(R73)
+monthly_limit_krw = "20000"       # 한 달 한도(R73)
+krw_per_usd = "1600"              # 원·달러 환율의 고정값. 넉넉히 잡는다
+max_retries = 2
+retry_base_seconds = "2"
+
+[[prices]]                        # 100만 토큰당 달러. since(KST 날짜)부터의 값
+model = "gemini-3.6-flash"
+since = "2027-01-01"
+input = "1.50"
+cached_input = "0.15"
+output = "7.50"
+thinking_reserve_tokens = 0       # 최대 출력 밖의 여유. 생각 토큰은 최대 출력 안에 든다
+```
+
+- 값 표의 줄 하나는 [ModelPrice](../../../src/roboframework/llm/settings.py#ModelPrice)다. 값 표를 적으면 기본 값 표를 통째로 바꾼다. 같은 모델과 `since`의 줄이 둘이면 `ValueError`다.
+- 금액은 `Decimal`로 읽는다(글이나 정수만, 실수는 `TypeError`). 한도는 0보다 커야 하고, 값은 0 이상이다.
+- 값 표에 없는 모델과, 오늘(KST)보다 늦은 `since`만 있는 모델은 부르지 않는다(`LLMBudgetError(kind="budget")`).
+- 기본 값 표는 [4.1](#41-공식-문서에서-확인한-것)의 네 모델(3.6과 3.8 flash는 날짜별 두 줄)이고 생각 여유는 모두 0이다. 환율 1,600원은 2026-12의 환율보다 넉넉하다(추정).
+
+### 4.5 비용 기록
+
+[CostLedger](../../../src/roboframework/llm/budget.py#CostLedger)`(path)`다. 한 줄에 JSON 하나인 파일에 덧붙여 쓴다. 파일은 주인만 읽고 쓴다(0600, 폴더 0700).
+
+- 줄의 모양: `{"v": 1, "id": <글>, "kind": "reserve" | "settle", "at": <KST ISO 시각>, "caller", "model", "input_tokens", "cached_input_tokens", "output_tokens", "thought_tokens", "cost_krw": <글>, "over_reserve": <참·거짓>}`. 메시지 글, 응답 글, 키, 오류 글은 두지 않는다.
+- 쓴 것의 셈: 같은 `id`에 `settle`이 있으면 그 비용, 없으면 `reserve`의 비용이다. 날과 달은 `reserve`의 `at`으로 정한다.
+- 잠금: 같은 폴더의 `<이름>.lock`을 `fcntl.flock`으로 잠근 채 읽고 셈하고 쓴다. 그래서 여러 프로세스가 함께 써도 잡은 것의 합이 한도를 넘지 않는다. `fcntl`을 쓰므로 POSIX(리눅스, macOS, 컨테이너)에서만 돈다. 같은 기록을 네트워크 파일 시스템에 두지 않는다(추정: 그곳의 `flock`은 믿을 수 없다).
+- 꺼져도 깨지지 않음: 한 줄을 `O_APPEND`로 한 번에 쓰고 `fsync`한다. 마지막 줄이 줄바꿈 없이 끝나면 잠근 채 고친다. 그 줄이 온전한 기록이면(줄바꿈만 빠짐) 버리지 않고 줄바꿈을 채운다(잡아 둔 것을 잃으면 덜 세게 된다). 온전하지 않으면(쓰다 끊김) 쓰지 못한 것이므로 잘라 낸다. 잡아 두기가 끊겼으면 부르기 전이라 비용이 없다. 결과 쓰기가 끊겼으면 잡아 둔 것이 남는다.
+- 읽을 수 없는 기록(가운데의 깨진 줄, 모르는 판, 틀린 값, 권한)은 `LLMBudgetError(kind="ledger")`이고 부르지 않는다. 기록을 손으로 고치거나 옮기는 것은 사용자의 일이다.
+
+### 4.6 테스트
+
+[llm/test_gemini](../../../tests/unit/roboframework/llm/test_gemini.py), [llm/test_budget](../../../tests/unit/roboframework/llm/test_budget.py), [llm/test_settings](../../../tests/unit/roboframework/llm/test_settings.py)는 가짜 HTTP와 가짜 안 클라이언트만 쓴다. 실제 Gemini는 부르지 않는다.
+
+### 4.7 만드는 함수
+
+에이전트는 [create_llm](../../../src/roboframework/llm/budget.py#create_llm)`(caller, *, model=None)`으로만 LLM을 얻는다. 경로와 설정과 키를 이 한곳에서 정해, 에이전트마다 다른 기록이나 한도를 쓰는 일이 없게 하기 위해서다.
+
+- 경로([llm_paths](../../../src/roboframework/llm/budget.py#llm_paths)): 환경 변수 [ROBOFRAMEWORK_LLM_DIR](../../../src/roboframework/llm/budget.py#LLM_DIR_ENV)의 절대 경로 폴더에 설정 `llm.toml`과 비용 기록 `cost-ledger.jsonl`을 둔다. 변수가 없거나, 상대 경로거나, 폴더가 없으면 `LLMBudgetError(kind="ledger")`이고 부르지 않는다. 폴더는 만들지 않는다(잘못 적은 경로에 새 기록이 생기면 한도가 따로 세어진다).
+- **폴더가 다른 프로세스는 한도를 따로 센다. 모든 서비스와 컨테이너에 같은 폴더를 준다.** 컨테이너면 같은 호스트 폴더를 같은 자리에 붙인다.
+- `GeminiClient`는 `llm` 안에서만 쓴다. `llm` 밖의 `src` 모듈이 `GeminiClient`나 `llm.gemini`를 가져오면 테스트가 실패한다(한도를 거치지 않는 길을 막는다).
+- 설정은 `llm.toml`을 읽고(없으면 기본값), 틀리면 `LLMBudgetError(kind="budget")`다. 모델은 `model` 인자가 없으면 설정의 `model`이다.
+- 키는 [GeminiClient.from_env](../../../src/roboframework/llm/gemini.py#GeminiClient.from_env)로 읽는다. 돌려주는 것은 `BudgetedLLM(GeminiClient)`다.
 
 ## 5. 증권사 연결
 
@@ -1039,7 +1149,10 @@ python -m roboframework.marketdata.dart corp-codes
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
 | [test_market](../../../tests/unit/roboframework/test_market.py) | [3. 공통 시장 타입](#3-공통-시장-타입): 검사 함수, 시장의 시간대와 통화, 종목의 자산 종류별 필드 규칙, 종목 해시를 세어 두기(같은 값이면 같은 해시, pickle·복사·`dataclasses.replace` 뒤 해시, 바꿀 수 없음), 종목 설명, 봉의 가격 관계와 일봉 시각 |
-| [llm/test_client](../../../tests/unit/roboframework/llm/test_client.py) | [4. LLM 연결](#4-llm-연결): 메시지와 사용량 검사, 사용량 더하기, `complete`의 입력 검사와 결과 검사, 실패 사용량, 증권사 패키지를 가져오지 않음 |
+| [llm/test_client](../../../tests/unit/roboframework/llm/test_client.py) | [4. LLM 연결](#4-llm-연결): 메시지와 사용량 검사(캐시·생각 토큰 포함), 사용량 더하기, `complete`의 입력 검사와 결과 검사, 실패 사용량과 종류, 증권사·주문 패키지를 가져오지 않음 |
+| [llm/test_gemini](../../../tests/unit/roboframework/llm/test_gemini.py) | [4.2 Gemini 구현](#42-gemini-구현)·[4.7](#47-만드는-함수): 글이 있는데 토큰 칸이 없거나 0인 답(`STOP`·잘림·막힘)은 `malformed`이고 lost, 생각만 한 답과 입력이 막힌 답의 사용량, `llm` 밖에서 `GeminiClient`를 가져오지 않음, 다른 호스트로의 3xx를 따라가지 않고 키를 보내지 않음(로컬 서버 둘), 사용량 없는 200의 실패는 답을 잃은 것, 요청의 주소·머리·본문(키는 머리에만), 시스템 메시지와 역할, 사용량 칸(캐시, 생각, 도구 입력, 남는 합), 생각 부분 빼기, 막힘·잘림·빈 응답과 그 사용량, 오류 상태의 종류와 다시 부를 수 있음, 끊긴 답, 모양이 틀린 200, 키가 repr·예외·로그에 없음, `from_env`. 가짜 HTTP만 쓴다. |
+| [llm/test_budget](../../../tests/unit/roboframework/llm/test_budget.py) | [4.3 비용 한도](#43-비용-한도)·[4.5 비용 기록](#45-비용-기록)·[4.7 만드는 함수](#47-만드는-함수): 경로를 한곳에서 정함과 없는 폴더(만들지 않음), 글이 있는데 셈을 믿을 수 없는 200을 겉싸개까지 이어 잡아 둔 만큼 셈, 줄바꿈만 빠진 마지막 줄을 살림, 최악의 비용, 한도를 넘으면 부르지 않음, 실제 사용량으로 바꿈, 끊긴 답은 잡아 둔 만큼, 실패 사용량, 다시 부르기의 횟수·기다림·비용, 값 표에 없는 모델, 날과 달이 바뀌는 때(KST), 여러 프로세스가 함께 불러도 한도를 넘지 않음, 끊긴 마지막 줄, 깨진 기록과 권한, 기록에 글과 키가 없음. 가짜 안 클라이언트만 쓴다. |
+| [llm/test_settings](../../../tests/unit/roboframework/llm/test_settings.py) | [4.4 설정](#44-설정): 기본값, TOML 읽기, 틀린 값, 날짜별 값 고르기 |
 | [broker/test_client](../../../tests/unit/roboframework/broker/test_client.py) | [5. 증권사 연결](#5-증권사-연결): 주문 요청과 주문 상태 규칙, 계좌 상태 검사, 조회와 주문, 실전 계좌 보호, 합친 체결의 값 검사와 체결 조회의 결과 검사·기본 미지원 |
 | [broker/test_kis](../../../tests/unit/roboframework/broker/test_kis.py) | [5.5 한국투자증권 모의투자 계좌](#55-한국투자증권-모의투자-계좌): 하루 체결 내역(체결 여럿·일부 체결·체결 없음·여러 쪽·날짜 범위·오류 응답과 빠진 값·수수료 `None`, 정정 주문의 원주문 번호), 만들기의 검사와 키·계좌 번호 숨기기, `from_env`의 이름과 계좌 번호 모양, 모의 주소와 모의 거래 코드만 부름(소스 검사 포함), 잔고·보유·미체결의 필드 대응과 연속 조회, 주문 상태 정하기, 주문 본문과 주문 기록, 같은 `client_order_id` 막기, 주문 전 검사, 취소, `EGW00201`과 거부된 토큰의 다시 부르기, 연결 실패를 다시 보내지 않음, 토큰 파일 다시 쓰기, 확인 명령. 고정 응답과 가짜 HTTP만 쓴다. |
 | [marketdata/test_source](../../../tests/unit/roboframework/marketdata/test_source.py) | [6. 시장 데이터 연결](#6-시장-데이터-연결): 종목 조회, 봉 조회의 입력 검사와 결과 검사, 예외의 종류와 코드([6.3](#63-에러-종류)) |
