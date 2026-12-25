@@ -824,9 +824,9 @@ def test_other_lines_are_kept_and_values_are_not_shown(ubuntu: Computer) -> None
         "# 주석",
         "KIS_APP_KEY=app-key-value",
         "",
-        "export ROBOFRAMEWORK_DATA_DIR=/old/first",
+        "# ROBOFRAMEWORK_DATA_DIR=/old/first",
         "KIS_APP_SECRET='app-secret-value'\r",
-        "  ROBOFRAMEWORK_DATA_DIR=  # 나중에",
+        "  export ROBOFRAMEWORK_DATA_DIR=  # 나중에",
         "DATA_GO_KR_API_KEY=portal-key-value",
         *(f"{name}={value}" for name, value in {**ubuntu.folder_values(), **_owner(ubuntu)}.items()),
     ]
@@ -1124,7 +1124,7 @@ def test_install_consent_ignores_case(ubuntu: Computer) -> None:
 
 
 def test_json_gives_the_lines_to_write_as_fields(ubuntu: Computer) -> None:
-    """JSON의 fill에 적을 줄마다 이름, 값, 줄, 지금 상태, 폴더 만들기를 따로 준다.
+    """JSON의 fill에 적을 줄마다 이름, 값, 줄, 지금 상태, 폴더 만들기, 있는 줄을 바꾸는지를 따로 주고 키 값은 내보내지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#93-json-출력
     """
@@ -1142,6 +1142,7 @@ def test_json_gives_the_lines_to_write_as_fields(ubuntu: Computer) -> None:
             "line": f"ROBOFRAMEWORK_DATA_DIR={private / 'data'}",
             "now": "비었음",
             "make_dir": True,
+            "replace": True,
         },
         {
             "name": "ROBOFRAMEWORK_EXPERIMENTS_DIR",
@@ -1149,6 +1150,7 @@ def test_json_gives_the_lines_to_write_as_fields(ubuntu: Computer) -> None:
             "line": f"ROBOFRAMEWORK_EXPERIMENTS_DIR={private / 'experiments'}",
             "now": "비었음",
             "make_dir": True,
+            "replace": False,
         },
         {
             "name": "ROBOFRAMEWORK_JOURNAL_DIR",
@@ -1156,6 +1158,7 @@ def test_json_gives_the_lines_to_write_as_fields(ubuntu: Computer) -> None:
             "line": f"ROBOFRAMEWORK_JOURNAL_DIR={private / 'experiments' / 'journal'}",
             "now": "비었음",
             "make_dir": True,
+            "replace": False,
         },
         {
             "name": "ROBOFRAMEWORK_COLLECTION_USER",
@@ -1163,9 +1166,12 @@ def test_json_gives_the_lines_to_write_as_fields(ubuntu: Computer) -> None:
             "line": f"ROBOFRAMEWORK_COLLECTION_USER={UID}:1001",
             "now": "비었음",
             "make_dir": False,
+            "replace": False,
         },
     ]
     assert ubuntu.env_file.read_bytes() == before and not private.exists()
+    output = ubuntu.run("--json").stdout
+    assert not any(secret in output for secret in SECRETS.values())
 
 
 def test_json_fill_is_empty_when_nothing_is_offered(ubuntu: Computer) -> None:
@@ -1181,7 +1187,7 @@ def test_json_fill_is_empty_when_nothing_is_offered(ubuntu: Computer) -> None:
 
 
 def test_other_folders_and_user_are_filled(ubuntu: Computer) -> None:
-    """실험 폴더, 시도 기록 폴더, 수집 컨테이너의 사용자도 채우고, 있는 값은 건드리지 않는다.
+    """실험 폴더, 시도 기록 폴더, 수집 컨테이너의 사용자는 비었을 때만 채우고, 값이 있는 줄은 폴더가 없어도 그대로 둔다.
 
     @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
     """
@@ -1191,27 +1197,61 @@ def test_other_folders_and_user_are_filled(ubuntu: Computer) -> None:
         {
             "ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir),
             "ROBOFRAMEWORK_EXPERIMENTS_DIR": "/old/place/experiments",
+            "ROBOFRAMEWORK_JOURNAL_DIR": "",
             **SECRETS,
         },
         folders=False,
     )
+    lines = [line["name"] for line in ubuntu.check()["fill"]["lines"]]
+    assert lines == ["ROBOFRAMEWORK_JOURNAL_DIR", "ROBOFRAMEWORK_COLLECTION_USER"]
 
     screen = ubuntu.run_on_terminal("y")
 
     text = ubuntu.env_file.read_text()
-    assert "/old/place/experiments 폴더가 없음" in screen
-    assert f"ROBOFRAMEWORK_EXPERIMENTS_DIR={private / 'experiments'}\n" in text
-    assert f"ROBOFRAMEWORK_JOURNAL_DIR={private / 'experiments' / 'journal'}\n" in text
-    assert f"ROBOFRAMEWORK_COLLECTION_USER={UID}:1001\n" in text
-    assert f"ROBOFRAMEWORK_DATA_DIR={ubuntu.data_dir}\n" in text
+    assert "/old/place/experiments" not in screen.split("[y/N]")[0]
+    assert text == (
+        f"ROBOFRAMEWORK_DATA_DIR={ubuntu.data_dir}\n"
+        "ROBOFRAMEWORK_EXPERIMENTS_DIR=/old/place/experiments\n"
+        f"ROBOFRAMEWORK_JOURNAL_DIR={private / 'experiments' / 'journal'}\n"
+        + "".join(f"{name}={value}\n" for name, value in SECRETS.items())
+        + f"ROBOFRAMEWORK_COLLECTION_USER={UID}:1001\n"
+    )
     assert (private / "experiments" / "journal").is_dir()
-    assert "ROBOFRAMEWORK_COLLECTION_USER" not in [
-        line["name"] for line in ubuntu.check()["fill"]["lines"]
-    ]
+    assert ubuntu.env_file.stat().st_mode & 0o777 == 0o600
+    assert ubuntu.check()["fill"]["lines"] == []
 
     ubuntu.write_env({"ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir),
                       "ROBOFRAMEWORK_COLLECTION_USER": "4242:4242", **SECRETS})
     assert ubuntu.check()["fill"]["lines"] == []
+
+
+def test_replace_field_follows_the_example_when_the_file_is_made(tmp_path: Path) -> None:
+    """파일을 새로 만들 때 replace는 복사할 .env.example에 그 줄이 있는지를 따른다.
+
+    @doc: knowledge/semantic/design/Deploy.md#93-json-출력
+    """
+    mac = _mac(tmp_path)
+    mac.env_file.unlink()
+    (mac.repo / ".env.example").write_text(EXAMPLE)
+    lines = {line["name"]: line["replace"] for line in mac.check()["fill"]["lines"]}
+    assert lines == {
+        "ROBOFRAMEWORK_DATA_DIR": "ROBOFRAMEWORK_DATA_DIR=" in EXAMPLE,
+        "ROBOFRAMEWORK_EXPERIMENTS_DIR": "ROBOFRAMEWORK_EXPERIMENTS_DIR=" in EXAMPLE,
+        "ROBOFRAMEWORK_JOURNAL_DIR": "ROBOFRAMEWORK_JOURNAL_DIR=" in EXAMPLE,
+    }
+    assert not mac.env_file.exists()
+
+
+@pytest.mark.parametrize("answer", ["Y", "Yes", "YES", "yEs"])
+def test_any_case_of_yes_agrees(ubuntu: Computer, answer: str) -> None:
+    """9.4의 동의 답: 대소문자를 가리지 않고 y나 yes면 바꾼다(I53).
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    ubuntu.write_env({**_owner(ubuntu), "ROBOFRAMEWORK_DATA_DIR": "", **SECRETS})
+    screen = ubuntu.run_on_terminal(answer)
+    assert "바꾸었다." in screen
+    assert f"ROBOFRAMEWORK_DATA_DIR={ubuntu.repo / 'private' / 'data'}\n" in ubuntu.env_file.read_text()
 
 
 def test_user_is_offered_only_when_the_data_folder_is_mine(ubuntu: Computer) -> None:
@@ -1344,3 +1384,84 @@ def test_electron_sandbox_on_mac_needs_nothing(tmp_path: Path) -> None:
     """
     mac = _mac(tmp_path)
     assert mac.check()["status"]["electron_sandbox"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["ROBOFRAMEWORK_DATA_DIR = /somewhere"],
+        ["ROBOFRAMEWORK_DATA_DIR: /somewhere"],
+        ["ROBOFRAMEWORK_DATA_DIR=/somewhere", "ROBOFRAMEWORK_DATA_DIR="],
+        ["ROBOFRAMEWORK_DATA_DIR=", "ROBOFRAMEWORK_DATA_DIR="],
+    ],
+    ids=["spaced", "colon", "value-then-empty", "two-empty"],
+)
+def test_ambiguous_lines_are_not_filled_and_named(ubuntu: Computer, lines: list[str]) -> None:
+    """채울 이름의 줄이 여럿이거나 '이름=값'이 아니면 제안하지 않고, 값을 보이지 않은 채 한 줄로 고치라고 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    other = [f"{name}={value}" for name, value in {**ubuntu.folder_values(), **SECRETS}.items()]
+    ubuntu.env_file.write_text("\n".join([*lines, *other]) + "\n")
+    ubuntu.env_file.chmod(0o600)
+    before = ubuntu.env_file.read_bytes()
+
+    found = ubuntu.check()
+    assert found["fill"]["lines"] == []  # 데이터 폴더를 믿을 수 없으니 사용자도 제안하지 않는다
+    assert found["fill"]["blocked"] == ["ROBOFRAMEWORK_DATA_DIR"]
+    assert found["status"]["env_file"] == "action"
+    assert "ROBOFRAMEWORK_DATA_DIR" in found["checks"]["env_file"]["detail"]
+    assert "한 줄로 고친다" in found["checks"]["env_file"]["action"]
+    assert "/somewhere" not in found["checks"]["env_file"]["detail"]
+
+    screen = ubuntu.run_on_terminal("y")
+    assert "[y/N]" not in screen
+    assert ubuntu.env_file.read_bytes() == before
+    assert not (ubuntu.repo / "private").exists()
+
+
+@pytest.mark.parametrize("name", ["ROBOFRAMEWORK_JOURNAL_DIR", "ROBOFRAMEWORK_COLLECTION_USER"])
+def test_ambiguous_other_names_block_only_themselves(ubuntu: Computer, name: str) -> None:
+    """다른 이름의 줄이 여럿이면 그 이름만 막고 나머지는 그대로 제안한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    values = {"ROBOFRAMEWORK_DATA_DIR": str(ubuntu.data_dir), **SECRETS}
+    if name == "ROBOFRAMEWORK_JOURNAL_DIR":
+        values["ROBOFRAMEWORK_EXPERIMENTS_DIR"] = str(ubuntu.experiments_dir)
+    ubuntu.write_env(values, folders=False)
+    with ubuntu.env_file.open("a") as stream:
+        stream.write(f"{name}=\n{name}=\n")
+
+    fill = ubuntu.check()["fill"]
+    assert fill["blocked"] == [name]
+    assert name not in [line["name"] for line in fill["lines"]]
+
+
+def test_symlinked_env_file_is_not_filled(ubuntu: Computer) -> None:
+    """환경 변수 파일이 심볼릭 링크면 아무것도 제안하지 않고 까닭을 알린다. 링크와 가리키는 파일은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    ubuntu.write_env({"ROBOFRAMEWORK_DATA_DIR": "", **SECRETS})
+    real = ubuntu.repo / "real.env"
+    ubuntu.env_file.rename(real)
+    ubuntu.env_file.symlink_to(real)
+    before = real.read_bytes()
+
+    found = ubuntu.check()
+    assert found["fill"]["lines"] == [] and found["fill"]["refused"].startswith("환경 변수 파일이 심볼릭 링크")
+    assert "심볼릭 링크" in found["checks"]["env_file"]["detail"]
+    screen = ubuntu.run_on_terminal("y")
+    assert "[y/N]" not in screen
+    assert ubuntu.env_file.is_symlink() and real.read_bytes() == before
+
+
+def test_json_blocked_and_refused_are_empty_normally(ubuntu: Computer) -> None:
+    """보통은 fill.blocked가 빈 목록이고 fill.refused가 빈 글이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#93-json-출력
+    """
+    ubuntu.write_env({**_owner(ubuntu), "ROBOFRAMEWORK_DATA_DIR": "", **SECRETS})
+    fill = ubuntu.check()["fill"]
+    assert fill["blocked"] == [] and fill["refused"] == ""

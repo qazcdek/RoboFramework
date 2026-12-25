@@ -505,8 +505,14 @@ check_env() {
     [ -n "$(env_value "$name")" ] || is_stored "$name" || optional="$optional $name"
   done
   mode=$(mode_of "$ENV_FILE")
-  if [ -n "$empty" ]; then
-    put env_file action "비었거나 없음:$empty" "$ENV_FILE 에 적는다."
+  if [ ${#F_BAD[@]} -gt 0 ]; then
+    # 같은 이름이 여러 줄이거나 읽지 못하는 모양이면 uv(첫 줄)와 Compose(마지막 줄)가 다른 값을 읽는다(9.4절).
+    put env_file action "${empty:+비었거나 없음:$empty. }같은 이름의 줄이 여럿이거나 '이름=값'이 아닌 모양: ${F_BAD[*]}" \
+      "$ENV_FILE 에서 그 이름의 줄을 '이름=값' 한 줄로 고친다. 고칠 때까지 그 이름은 채우기를 제안하지 않는다."
+  elif [ -n "$empty" ]; then
+    put env_file action "비었거나 없음:$empty${FILL_REFUSED:+. $FILL_REFUSED}" "$ENV_FILE 에 적는다."
+  elif [ -n "$FILL_REFUSED" ]; then
+    put env_file warning "필요한 이름이 모두 채워짐. $FILL_REFUSED" "가리키는 파일을 직접 고친다."
   elif [ "${mode#"${mode%??}"}" != 00 ]; then
     put env_file warning "필요한 이름이 모두 채워짐${optional:+(선택 키 없음:$optional)}. 다른 사용자가 읽을 수 있음($mode)" \
       "'chmod 600 $ENV_FILE'로 막는다."
@@ -637,28 +643,71 @@ check_data_dir() {
 # 채울 것을 정한다(9.4절). F_* 배열의 같은 자리가 한 줄이다. 비면 제안할 것이 없다.
 # FILL_VALUE, FILL_MAKE, FILL_NOW는 그 가운데 데이터 폴더의 것이다(data_dir의 할 일에 쓴다).
 plan_fill() {
-  F_NAME=() F_VALUE=() F_NOW=() F_MAKE=()
-  FILL_VALUE= FILL_COPY=0 FILL_MAKE=0 FILL_NOW=
+  F_NAME=() F_VALUE=() F_NOW=() F_MAKE=() F_REPLACE=() F_BAD=()
+  FILL_VALUE= FILL_COPY=0 FILL_MAKE=0 FILL_NOW= FILL_REFUSED=
   [ -n "$REPO" ] || return 0
   case $REPO in *"'"*) return 0 ;; esac
+  if [ -L "$ENV_FILE" ]; then
+    # 임시 파일에 써서 옮기면 링크가 보통 파일로 바뀌므로 채우지 않는다(9.4절).
+    FILL_REFUSED="환경 변수 파일이 심볼릭 링크라 채우기를 제안하지 않음"
+    return 0
+  fi
   if [ ! -e "$ENV_FILE" ]; then
     FILL_COPY=1
   elif [ ! -r "$ENV_FILE" ]; then
     return 0
   fi
   plan_folder ROBOFRAMEWORK_DATA_DIR "$REPO/private/data"
-  plan_folder ROBOFRAMEWORK_EXPERIMENTS_DIR "$REPO/private/experiments"
-  plan_folder ROBOFRAMEWORK_JOURNAL_DIR "$REPO/private/experiments/journal"
+  # 다른 이름은 비었을 때만 채운다. 값이 있는 줄은 폴더가 없어도 바꾸지 않는다(I55).
+  plan_folder ROBOFRAMEWORK_EXPERIMENTS_DIR "$REPO/private/experiments" empty
+  plan_folder ROBOFRAMEWORK_JOURNAL_DIR "$REPO/private/experiments/journal" empty
   plan_user
 }
 
 # 파일의 값. 파일이 없으면 빈 글이다.
 file_value() { [ -r "$ENV_FILE" ] && env_value "$1"; }
 
-# plan_folder <이름> <저장소의 폴더>: 비었으면 채우고, 옛 경로인데 저장소의 폴더가 있으면 바꾼다.
+# line_problem <이름>: 그 이름의 줄이 둘 이상이거나 '이름=값'이 아닌 모양('이름 = 값', '이름: 값')이면 참.
+line_problem() {
+  [ -r "$ENV_FILE" ] && NAME=$1 awk '
+    { sub(/\r$/, ""); sub(/^[ \t]*/, ""); sub(/^export[ \t]+/, "") }
+    index($0, ENVIRON["NAME"]) == 1 {
+      rest = substr($0, length(ENVIRON["NAME"]) + 1)
+      if (rest ~ /^=/) good++
+      else if (rest ~ /^[ \t]*[=:]/) odd++
+    }
+    END { exit !(odd > 0 || good > 1) }
+  ' "$ENV_FILE"
+}
+
+# has_line <이름> <파일>: 그 이름의 줄이 파일에 있는지(값이 비어도). 있으면 그 줄을 바꾸고, 없으면 끝에 더한다.
+has_line() {
+  [ -r "$2" ] && NAME=$1 awk '
+    { sub(/\r$/, ""); sub(/^[ \t]*/, ""); sub(/^export[ \t]+/, "") }
+    index($0, ENVIRON["NAME"] "=") == 1 { found = 1 }
+    END { exit !found }
+  ' "$2"
+}
+
+# plan_one <이름> <값> <지금> <폴더를 만드는지>: 제안 하나를 더한다.
+plan_one() {
+  local replace=0 file=$ENV_FILE
+  # 파일을 새로 만들면 복사할 .env.example에 그 줄이 있는지 본다.
+  [ "$FILL_COPY" = 0 ] || file=$REPO/.env.example
+  ! has_line "$1" "$file" || replace=1
+  F_NAME+=("$1") F_VALUE+=("$2") F_NOW+=("$3") F_MAKE+=("$4") F_REPLACE+=("$replace")
+}
+
+# plan_folder <이름> <저장소의 폴더> [empty]: 비었으면 채우고, 옛 경로인데 저장소의 폴더가 있으면 바꾼다.
+# empty를 주면 비었을 때만 채운다.
 plan_folder() {
   local value folder now make=0
+  if line_problem "$1"; then
+    F_BAD+=("$1")
+    return 0
+  fi
   value=$(file_value "$1")
+  [ -z "$value" ] || [ "$3" != empty ] || return 0
   folder=$value
   case $folder in "~" | "~/"*) folder=$HOME${folder#"~"} ;; esac
   case $folder in /*) [ ! -d "$folder" ] || return 0 ;; esac
@@ -671,7 +720,7 @@ plan_folder() {
   else
     return 0
   fi
-  F_NAME+=("$1") F_VALUE+=("$2") F_NOW+=("$now") F_MAKE+=("$make")
+  plan_one "$1" "$2" "$now" "$make"
   if [ "$1" = ROBOFRAMEWORK_DATA_DIR ]; then
     FILL_VALUE=$2 FILL_MAKE=$make FILL_NOW=$now
   fi
@@ -681,7 +730,14 @@ plan_folder() {
 # 지금 사용자의 번호로 채운다. 이 제안으로 데이터 폴더를 새로 만들 때도 주인이 같다.
 plan_user() {
   local uid gid folder owner now="비었음"
-  [ "$PLATFORM" = ubuntu ] && [ -z "$(file_value ROBOFRAMEWORK_COLLECTION_USER)" ] || return 0
+  [ "$PLATFORM" = ubuntu ] || return 0
+  if line_problem ROBOFRAMEWORK_COLLECTION_USER; then
+    F_BAD+=(ROBOFRAMEWORK_COLLECTION_USER)
+    return 0
+  fi
+  [ -z "$(file_value ROBOFRAMEWORK_COLLECTION_USER)" ] || return 0
+  # 데이터 폴더의 줄을 믿을 수 없으면 주인을 견줄 수 없다.
+  case " ${F_BAD[*]} " in *" ROBOFRAMEWORK_DATA_DIR "*) return 0 ;; esac
   uid=$(id -u 2>/dev/null) gid=$(id -g 2>/dev/null)
   case "$uid:$gid" in *[!0-9:]* | :* | *:) return 0 ;; esac
   if [ -n "$FILL_VALUE" ] && [ "$FILL_MAKE" = 1 ]; then
@@ -694,7 +750,7 @@ plan_user() {
     [ "$owner" = "$uid" ] || return 0
   fi
   [ -e "$ENV_FILE" ] || now="파일이 없음"
-  F_NAME+=(ROBOFRAMEWORK_COLLECTION_USER) F_VALUE+=("$uid:$gid") F_NOW+=("$now") F_MAKE+=(0)
+  plan_one ROBOFRAMEWORK_COLLECTION_USER "$uid:$gid" "$now" 0
 }
 
 # fill_line <이름> <값>: 환경 변수 파일에 적을 한 줄.
@@ -1262,20 +1318,27 @@ print_json() {
     "$([ "$FILL_COPY" = 1 ] && [ ${#F_NAME[@]} -gt 0 ] && echo true || echo false)"
   comma=
   for ((index = 0; index < ${#F_NAME[@]}; index++)); do
-    printf '%s\n  {"name": "%s", "value": %s, "line": %s, "now": %s, "make_dir": %s}' "$comma" \
+    printf '%s\n  {"name": "%s", "value": %s, "line": %s, "now": %s, "make_dir": %s, "replace": %s}' "$comma" \
       "${F_NAME[index]}" "$(quote "${F_VALUE[index]}")" \
       "$(quote "$(fill_line "${F_NAME[index]}" "${F_VALUE[index]}")")" \
-      "$(quote "${F_NOW[index]}")" "$([ "${F_MAKE[index]}" = 1 ] && echo true || echo false)"
+      "$(quote "${F_NOW[index]}")" "$([ "${F_MAKE[index]}" = 1 ] && echo true || echo false)" \
+      "$([ "${F_REPLACE[index]}" = 1 ] && echo true || echo false)"
     comma=,
   done
-  printf ']}}\n'
+  printf '],\n  "blocked": ['
+  comma=
+  for ((index = 0; index < ${#F_BAD[@]}; index++)); do
+    printf '%s"%s"' "$comma" "${F_BAD[index]}"
+    comma=", "
+  done
+  printf '], "refused": %s}}\n' "$(quote "$FILL_REFUSED")"
 }
 
 # ---- 시작 ----
 
 PLATFORM=other RESTART=none GPU_USABLE=0 RECOMMENDED= PLAN=() NEW_FOLDER=
 FILL_VALUE= FILL_COPY=0 FILL_MAKE=0 FILL_NOW= INSTALL_FAILED=0
-F_NAME=() F_VALUE=() F_NOW=() F_MAKE=() M_ID=() M_TITLE=() M_WARNING=() M_COMMANDS=()
+F_NAME=() F_VALUE=() F_NOW=() F_MAKE=() F_REPLACE=() F_BAD=() FILL_REFUSED= M_ID=() M_TITLE=() M_WARNING=() M_COMMANDS=()
 if [ "$MODE" = install ] && { [ "$JSON" = 1 ] || [ ! -t 0 ] || [ ! -t 1 ]; }; then
   echo "설치는 사람이 터미널에서 동의해야 한다. 터미널에서 --json 없이 'bash deploy/setup.sh install'을 한다." >&2
   exit 2
