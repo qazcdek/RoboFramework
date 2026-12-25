@@ -827,3 +827,26 @@ def test_unopenable_lock_file_cleans_nothing(env, docker) -> None:
     code, body = _cli("run", env, docker)
     assert code == 1 and "lock file" in body["error"]
     assert docker.calls == []
+
+
+def test_non_utf8_units_are_restored_byte_for_byte(env, docker) -> None:
+    """단위 파일이 UTF-8이 아니어도 enable과 apply가 JSON으로 답하고, 실패하면 바이트 그대로 되돌린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#163-예약-사용자-권한의-systemd-timer
+    """
+    _existing_schedule(env, docker)
+    paths = _paths(env)
+    service = b"[Service]\nDescription=\xff\xfe broken\n"
+    timer = b"[Timer]\nOnCalendar=\xc3\x28\n"
+    paths.service_file.write_bytes(service)
+    paths.timer_file.write_bytes(timer)
+    docker.fail["systemctl --user enable"] = CommandResult(1, "", "Unit file is masked\n")
+    for action in ("apply", "enable"):
+        code, body = _cli(action, env, docker)
+        assert code == 1 and "masked" in body["error"]
+        assert paths.service_file.read_bytes() == service
+        assert paths.timer_file.read_bytes() == timer
+    del docker.fail["systemctl --user enable"]
+    code, body = _cli("apply", env, docker)
+    assert code == 0 and body["schedule"]["installed"] is True
+    assert "OnCalendar=*-*-* 03:15:00" in paths.timer_file.read_text()

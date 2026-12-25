@@ -19,13 +19,6 @@
 - 참고: EngineApi.md 2.21~2.25, Deploy.md 16.1, Desktop.md 4.10·5.2·5.3·5.9
 - 고칠 점: (1) 기록의 `status`는 `done`(실패 없음), `partial`(일부 실패), `failed`(docker가 없거나 목록을 못 받음, 또는 겹침의 `lock`), `disabled`(꺼져 있어 하지 않음) 넷이다(Deploy.md 16.4). 지금은 `partial`과 `disabled`가 "결과: partial"처럼 영어로 보인다. `partial`은 "일부 실패", `disabled`는 "꺼져 있어 정리하지 않았다"로 보이고, 예시의 일부 실패 장면은 `partial`로 고친다. `failures`의 모양은 `{"what": "image <ID>"|"build cache"|"docker"|"lock", "detail": <글>}`이고 다른 칸은 없다. `build_cache.reclaimed`는 `"12.3GB"` 같은 글이다. (2) 꺼진 상태의 "지금 정리하기" 단추가 켜진 때와 똑같은 파란색이라 누를 수 있어 보인다. "저장"처럼 흐리게 한다. 확인할 것: 도는 중, 깨짐, 모름에서도. (3) 실패가 있는 마지막 정리(`failed` 장면)의 실패 줄이 다른 줄과 같은 회색이라 눈에 띄지 않는다. 주황이나 붉은 글로 보인다(`lock`은 회색 그대로).
 
-### M4-T8 → infra
-
-- 목표: 깨진 단위 파일에서도 정리 도구가 까닭을 말하며 동작한다.
-- 범위: `src/roboframework/services/docker_cleanup.py`와 그 테스트
-- 완료 조건: (1) 단위 파일이 UTF-8이 아니어도 `enable`과 `apply`가 JSON 없이 죽지 않는다(되돌릴 내용을 바이트로 읽고 쓴다). (2) 그 테스트. (3) test_docker_cleanup을 지난다.
-- 참고: 앞 판은 커밋되었다.
-
 ## 공유 요약
 
 ### 실험 시간 재기(3차)

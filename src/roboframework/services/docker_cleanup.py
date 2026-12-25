@@ -237,12 +237,13 @@ def save_settings(paths: CleanupPaths, settings: CleanupSettings) -> None:
     _write_private(paths.settings_file, json.dumps(settings.to_mapping(), indent=2) + "\n")
 
 
-def _write_private(path: Path, text: str) -> None:
+def _write_private(path: Path, text: str | bytes) -> None:
+    data = text.encode("utf-8") if isinstance(text, str) else text
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as file:
-            file.write(text)
+        with os.fdopen(handle, "wb") as file:
+            file.write(data)
             file.flush()
             os.fsync(file.fileno())
         os.chmod(name, 0o600)
@@ -560,13 +561,15 @@ class ScheduleFiles:
 
 @dataclass(frozen=True)
 class UnitFiles:
-    """예약을 바꾸기 전 두 단위 파일의 내용(없으면 `None`). 실패했을 때 되돌리는 데 쓴다.
+    """예약을 바꾸기 전 두 단위 파일의 바이트(없으면 `None`). 실패했을 때 되돌리는 데 쓴다.
+
+    UTF-8이 아닌 파일도 그대로 되돌리도록 글로 풀지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#163-예약-사용자-권한의-systemd-timer
     """
 
-    service: str | None
-    timer: str | None
+    service: bytes | None
+    timer: bytes | None
 
     @property
     def empty(self) -> bool:
@@ -671,9 +674,9 @@ class Scheduler:
             raise CleanupError(f"systemctl --user {' '.join(args)}: {_last_line(result.stderr)}")
 
 
-def _read_or_none(path: Path) -> str | None:
+def _read_or_none(path: Path) -> bytes | None:
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_bytes()
     except FileNotFoundError:
         return None
 
