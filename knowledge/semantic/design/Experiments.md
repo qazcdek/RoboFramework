@@ -98,6 +98,8 @@ src/roboframework/experiments/
 
 **체결 씨앗**(E799, [체결 모델](Backtest.md#521-체결-모델)). 연구 설정의 `fill_model`이 `open`이 아니면 백테스트를 체결 씨앗마다(`fill_seeds`, 기본 5) 돌린다. `comparison`과 `whole`의 `fills`는 `{"kind", "seeds", "adjusted_sharpe": {"values", "mean", "spread"}, "total_return": {…}}`(`values`는 씨앗 순, `spread`는 표본 표준편차)이고, `open`이면 `null`이다. **`adjusted_sharpe`는 씨앗마다의 값의 평균이고, 순위와 우연의 기준(`ranking`, `chance_threshold`)이 이 값을 쓴다.** 나머지 값은 첫 씨앗(0)의 실행의 것이다([PeriodResult](Backtest.md#63-run_walk_forward)). 체결 모델을 바꾸면 연구 설정의 `id`가 달라지므로 다른 기록의 순위이고, 모든 시도를 새로 센다.
 
+**상장폐지된 보유**([Backtest 5.2.2](Backtest.md#522-상장폐지된-보유)). `comparison`과 `whole`(전략 시도의 `policy`와 `strategy`도)에는 그 기간의 백테스트에 있을 때만 `delisted`(현금이나 0이 된 보유마다 `instrument`, `day`, `last_traded`, `halted_days`, `quantity`, `price`, `value`, `is_zeroed`, `unpriced_day`), `capped`(긴 정지 뒤 가격을 자른 보유), `reappeared_count`(행이 다시 나와 폐지로 보지 않은 종목 수)가 더 든다. 없으면 키가 없어 그 전의 기록과 바이트까지 같다.
+
 날마다의 예측은 [따로 파일](#31-예측-파일)로 둔다. 날마다의 매매는 적지 않는다. 예측과 시세로 다시 만들 수 있다.
 
 [예측을 합친 것](#52-예측-합치기)의 결과는 [summarize_predictions](../../../src/roboframework/experiments/summary.py#summarize_predictions)`(run, predictions, returns)`가 같은 키로 줄이되 `folds`를 비우고, [실행기](#52-예측-합치기)가 아래 두 키를 더한다. `agreement`의 견준 값은 [summarize_agreement](../../../src/roboframework/experiments/summary.py#summarize_agreement)가 시도 번호를 붙여 옮기고, 합친 예측의 순위 상관은 실행기가 잰다.

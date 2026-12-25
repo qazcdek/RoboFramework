@@ -97,6 +97,23 @@ class DailyMarketData(abc.ABC):
         """지수 name의 날짜별 종가(양 끝 포함). 기본은 어느 지수도 없어 MissingIndexError."""
         raise MissingIndexError(name)
 
+    def next_listed_day(self, instrument: Instrument, day: date) -> date | None:
+        """day 뒤의 거래일 가운데 그 종목에 행이 있는 첫날. 없으면 None. 기본은 뒤의 날의 시세를 차례로 본다."""
+        days = self.trading_days()
+        for later in days[bisect_right(days, day) :]:
+            if instrument in self.quotes(later):
+                return later
+        return None
+
+    def last_traded_day(self, instrument: Instrument, day: date) -> date | None:
+        """day나 그 앞의 거래일 가운데 원주가로 마지막 거래된 날. 없으면 None. 기본은 봉이 있는 날을 찾는다."""
+        days = self.trading_days()
+        for earlier in reversed(days[: bisect_right(days, day)]):
+            quote = self.quotes(earlier).get(instrument)
+            if quote is not None and quote.bar is not None:
+                return earlier
+        return None
+
 
 class PastMarketData(DailyMarketData):
     """정한 날까지만 보여 주고 원본이 준 값을 검사하는 시세.
@@ -168,6 +185,21 @@ class PastMarketData(DailyMarketData):
         for instrument, quote in copied.items():
             _require_quote(instrument, quote, day)
         return MappingProxyType(copied)
+
+    def next_listed_day(self, instrument: Instrument, day: date) -> date | None:
+        """원본이 준 날이 마지막 날보다 늦으면 None. 마지막 날 뒤에 행이 다시 나오는지는 알려 주지 않는다."""
+        found = self._source.next_listed_day(instrument, day)
+        if found is None or found > self._last_day:
+            return None
+        return require_day(found, "listed day")
+
+    def last_traded_day(self, instrument: Instrument, day: date) -> date | None:
+        """원주가로 마지막 거래된 날. day가 마지막 날보다 늦으면 LockedDataError."""
+        self._require_visible(day)
+        found = self._source.last_traded_day(instrument, day)
+        if found is not None and require_day(found, "traded day") > day:
+            raise ValueError(f"the last traded day {found} is after {day}")
+        return found
 
     def risk_free_rate(self, day: date) -> Decimal:
         """그날까지 나온 가장 최근의 연이율(%). 마지막 날보다 늦으면 LockedDataError."""

@@ -151,6 +151,8 @@ src/roboframework/backtest/
 - `index_close(day: date) -> Decimal`: 비교 지수(KOSPI)의 종가.
 - `risk_free_rate(day: date) -> Decimal`: 그날까지 나온 가장 최근의 무위험 수익률. CD 91일 금리의 연이율(%)이라 3.42면 1년에 3.42%다. 0이나 음수일 수 있다. 그 뒤에 나온 값으로 채우지 않는다.
 - `named_index_closes(name: str, start: date, end: date) -> Mapping[date, Decimal]`: 지수 `name`(예: `KOSPI200`)의 날짜별 종가(양 끝 포함). [장세 지표](Features.md#10-장세-지표)처럼 지수 종가를 쓰는 통계량에 넘긴다. 값이 없는 날은 넣지 않는다. 추상 메서드가 아니고, 기본 구현은 어느 지수도 없어 [MissingIndexError](../../../src/roboframework/backtest/market_data.py#MissingIndexError)(`name` 속성에 지수 이름)를 낸다. 그래서 지수를 쓰지 않는 시세 구현은 고칠 것이 없다.
+- `next_listed_day(instrument: Instrument, day: date) -> date | None`: `day` 뒤의 거래일 가운데 그 종목에 행이 있는(`quotes`에 든) 첫날. 없으면 `None`. [상장폐지된 보유](#522-상장폐지된-보유)를 가리는 데 실행기만 쓴다. 기본 구현은 뒤의 날의 `quotes`를 차례로 본다.
+- `last_traded_day(instrument: Instrument, day: date) -> date | None`: `day`나 그 앞의 거래일 가운데 그 종목이 **원주가로** 마지막으로 거래된 날. 수정주가가 없어 `bar=None`으로 준 날도 거래된 날이다. 없으면 `None`. 기본 구현은 앞의 날의 `quotes`에서 봉이 있는 날을 찾는다(수정주가를 모르는 시세는 버린 봉이 없다).
 
 ### 4.2 DailyQuote와 주식 수 배율
 
@@ -223,6 +225,7 @@ src/roboframework/backtest/
   - **맞춘 결과가 쓰이는 조건.** `DailySeries`는 맞춘 결과를 그 구간의 거래일 목록(`거래일[first:stop]`)과 함께 든다. 통계량 계산(`align_all`)은 받은 `trading_days`가 그 목록과 같을 때만 맞춘 결과를 그대로 쓰고, 다르면 지금처럼 다시 맞춘다. 그래서 `daily_series(count)`를 넘기는 곳은 `trading_days()[-count:]`처럼 같은 구간을 함께 넘긴다. 지금 학습, 예측, 정답, 기본 종목군, 알파 검사가 모두 그렇다. 같은 튜플 객체면 날짜 비교도 건너뛰지만, 지금은 값으로 견준다.
   - 결과는 날마다 `Decimal`로 옮겨 `DailySeries`를 새로 만들고 통계량 계산이 다시 맞추던 때와 한 자리까지 같다. `float`를 `Decimal`로 옮겼다가 되돌리는 것은 값이 바뀌지 않기 때문이다. 틀린 값(0 이하, 고가·저가가 맞지 않음)은 `window`가 `ValueError`로 거부한다.
   - 원본은 같은 날에 늘 같은 값을 줘야 한다. 시세를 전략이 아니라 여기에 보관하므로, 전략을 다른 시세에 다시 써도 앞 시세의 값이 섞이지 않는다.
+- `next_listed_day(instrument, day)`: 원본이 준 날이 `last_day`보다 늦으면 `None`이다. `last_day` 뒤에 행이 다시 나오는지는 알려 주지 않는다. `last_traded_day(instrument, day)`: `day`가 `last_day`보다 늦으면 `LockedDataError`다. 둘 다 그날까지의 사실만 주므로 전략에 넘어가도 미래 정보가 아니다.
 - `named_index_closes(name, start, end)`: `end`가 `last_day`보다 늦으면 원본을 부르지 않고 `LockedDataError`다. 원본이 준 값도 검사한다(날짜가 범위 밖이거나 종가가 0 이하이면 `ValueError`, 타입이 틀리면 `TypeError`).
 - `index_closes(names: Collection[str], count: int | None = None) -> Mapping[str, Mapping[date, Decimal]]`: 지수마다 `last_day`까지의 마지막 `count`거래일(주지 않으면 모든 날)의 종가. **그날까지의 값만 준다.** `count`의 검사는 `daily_series`와 같고, 이름 하나를 문자열로 주면 `TypeError`다.
 - `risk_free_rates(count: int | None = None) -> Mapping[date, Decimal]`: `last_day`까지의 마지막 `count`거래일(주지 않으면 모든 날)의 거래일별 금리. 모든 거래일에 값이 있고 날짜 순서다. `count`의 검사는 `daily_series`와 같다.
@@ -241,6 +244,8 @@ src/roboframework/backtest/
 | `index_close` | 지수 종가 저장소의 `KOSPI` |
 | `risk_free_rate` | 지수 종가 저장소의 `CD91`([금리 저장](Data.md#95-cd-91일-금리)). 그날 값이 없으면 그 앞의 가장 최근 값이다. |
 | `named_index_closes` | 지수 종가 저장소의 그 이름(`KOSPI200` 등). 처음 부를 때 첫 거래일부터 마지막 거래일까지를 읽어 두고, 그 뒤에는 파일을 읽지 않는다. 다른 값과 달리 만들 때 읽지 않는 것은 어느 지수가 필요한지 실험이 정하기 때문이다. 거래일에 값이 없는 날은 빼고 주며 채우지 않는다(통계량은 빈값으로 다룬다). 그 기간에 하루도 없으면 `MissingIndexError`다. |
+| `next_listed_day` | 그 종목의 행(원주가 행이나 2020년 앞의 거래 없음 행)이 있는 다음 날. 만들 때 든 배열에서 찾는다. |
+| `last_traded_day` | 원주가로 거래된 마지막 날. 수정주가가 없어 `bar=None`으로 준 날(`missing_adjusted`)도 넣는다. |
 
 **넣는 종목**
 
@@ -345,7 +350,7 @@ src/roboframework/backtest/
 기간의 거래일 t마다 다음을 차례로 한다.
 
 1. **결정**: t−1일까지의 `PastMarketData`를 전략에 주고 목표 비중을 받는다. 전략의 `trades_after`가 거짓이면 결정을 부르지 않고 t일에는 3 대신 [하한가로 못 판 주문](#52-run_backtest)이 남았을 때 그것만 판다. 다만 기간의 첫 거래일에는 `trades_after`를 묻지 않고 늘 결정하고 체결한다. 그러지 않으면 다음에 매매하는 날까지 현금만 들고 있게 된다. `trades_after`의 결과가 `bool`이 아니면 `TypeError`다.
-2. **주식 수 배율**: t일 시세의 `share_factor`를 보유 수량에 곱한다. 정수로 내리고, 1주가 안 되는 몫은 마지막 평가 가격을 배율로 나눈 값으로 현금에 더한다(단주 대금). 거래가 없는 날에도 한다.
+2. **주식 수 배율**: t일 시세의 `share_factor`를 보유 수량에 곱한다. 정수로 내리고, 1주가 안 되는 몫은 마지막 평가 가격을 배율로 나눈 값으로 현금에 더한다(단주 대금). 거래가 없는 날에도 한다. 그다음 [상장폐지된 보유](#522-상장폐지된-보유)를 현금이나 0으로 바꾸고, 긴 정지 뒤 크게 뛴 보유의 가격을 자른다.
 3. **체결**: t일 **시가**로 [allocate](Allocation.md#42-allocate)를 불러 주식 수를 정하고, [체결 모델](#521-체결-모델)이 정한 가격에 전량 체결한다(`open`이면 시가). 비중은 전날까지의 정보로 정하고, 시가는 그 비중을 주문 수량으로 바꿀 때 쓴다. 전날 종가로 수량을 정하면 시가가 뛴 날 현금이 모자라기 때문이다.
 4. **평가**: t일 종가로 보유를 평가해 `DailyRecord`를 만든다. 거래 금액은 체결한 가격으로 잰 금액이다.
 
@@ -365,7 +370,7 @@ src/roboframework/backtest/
 - 사려던 종목이면 그 몫을 현금으로 둔다.
 - 매매하는 날에 봉이 없어 사고팔지 못한 종목은(아래의 하한가로 못 판 종목과 달리) 기억했다가 거래가 다시 시작된 날 따로 사고팔지 않는다. 날마다 매매하는 전략은 바로 다음 날의 결정으로 다시 맞추고, 정한 날에만 매매하는 전략은 다음에 매매하는 날까지 그대로 둔다(팔려던 종목은 보유, 사려던 몫은 현금). 매매하는 날이 아닌 날에 매매가 생기지 않고, 며칠 지난 결정으로 거래하지 않기 위해서다. 그 대신 정지됐던 종목을 많게는 한 주기 더 들고 있을 수 있다.
 - 묶인 보유가 있으면 총자산 `E`에서 묶인 평가액을 뺀 `V`만 배분한다. 비중의 기준은 그대로 `E`이므로 나머지 비중에 `E ÷ V`를 곱해 넘기고, 합이 1을 넘으면 1이 되게 같은 비율로 줄인다. 건너뛰기 기준에도 `E ÷ V`를 곱한다(1을 넘지 않게).
-- 상장폐지로 봉이 영영 없으면 마지막 가격으로 계속 평가한다. 자산을 실제보다 크게 볼 수 있으므로 결과의 `halted`로 드러낸다.
+- 행(봉이 없는 날의 행 포함)이 끝나 다시 나오지 않으면 [상장폐지된 보유](#522-상장폐지된-보유)로 셈한다. 행이 남아 있는 정지는 위처럼 마지막 가격으로 평가하고 결과의 `halted`로 드러낸다.
 
 **상한가·하한가로 잠긴 날**: 하루 내내 한 가격으로만 거래되어 한쪽 주문이 체결되지 않는 날이다. 상한가로 잠긴 종목은 **사지 못하고** 팔 수는 있으며, 하한가로 잠긴 종목은 **팔지 못하고** 살 수는 있다.
 
@@ -405,6 +410,40 @@ src/roboframework/backtest/
 
 **씨앗 여럿의 값.** [measure_spread](../../../src/roboframework/backtest/fills.py#measure_spread)`(fills, values: Mapping[str, Sequence[float]]) -> FillSpread | None`은 체결 모델마다 잰 값(이름마다 모델 순의 값)을 [FillSpread](../../../src/roboframework/backtest/fills.py#FillSpread)(`kind`, `seeds`, 이름마다 [FillValues](../../../src/roboframework/backtest/fills.py#FillValues): `values`(씨앗 순), `mean`, `spread`(표본 표준편차, 씨앗이 하나면 0))로 묶는다. 모델이 `open` 하나면 `None`이다. 값의 수가 모델의 수와 다르면 `ValueError`다. `to_document()`로 결과 파일에 적는다.
 
+#### 5.2.2 상장폐지된 보유
+
+보유 종목이 원주가 행에서 사라져 다시 나오지 않으면 상장폐지로 보고 현금으로 바꾼다(R71, I74, [조사 2.1](../../../reference/research/상장폐지손실조사.md#21-우리-원주가에서-확인한-것)). 그 전에는 마지막 가격으로 계속 평가해, 폐지된 주식의 돈을 다시 쓰지 못하고 긴 정지 뒤 폐지된 것을 실제보다 크게 보았다. 백테스트([run_backtest](#52-run_backtest), [run_tranches](#56-몫으로-나눈-매매))와 운용 층의 굴리기와 정책 학습([6.15](#615-여러-포트폴리오를-함께-굴리기))이 같은 실행기를 쓰므로 모두 같다.
+
+**폐지로 보는 때.** 거래일 t에 보유 종목의 행이 없으면(그날 `quotes`에 없으면), 실행기가 받은 **시세 전체**에서 t 뒤에 그 종목의 행이 다시 나오는지 본다(`data.next_listed_day`).
+
+- 다시 나오면(이전상장, 재상장, 하루 이틀 빠진 행) 폐지가 아니다. 지금처럼 마지막 가격으로 평가하고 `halted`에 든다. 그런 종목을 결과의 `reappeared`에 모은다.
+- 다시 나오지 않으면 t가 **현금이 되는 날**이다. 행이 끝난 다음 거래일이다. 행이 끝난 날에 바꾸면 그날 폐지를 미리 알아 그 돈으로 그날 다른 종목을 사는 셈이 되기 때문이다.
+- 시세의 마지막 날에 행이 끝난 것은 다음 거래일이 없으므로 폐지로 보지 않는다(보유 그대로). "시세 전체"는 실행기가 받은 `data`다. 열린 구간만 보이는 [PastMarketData](#43-pastmarketdata)면 그 `last_day`까지이고, 그 뒤에 행이 다시 나와도 폐지로 본다. 실행 기간의 끝(`end`)에는 매이지 않는다.
+
+**값.** 현금이 되는 날 장이 열리기 전에(배율을 적용한 뒤, 체결 앞에) 바꾼다. 그날의 결정(전날 장 마감)은 이 일을 모르고 정해졌고, 바뀐 현금은 그날의 체결에 쓰인다. 비용은 매기지 않고 매매로 세지 않는다(`trades`, 매매 금액, 회전율에 들지 않음).
+
+- **마지막 가격.** 값은 `수량 × 마지막 평가 가격`이다. 마지막 평가 가격은 마지막으로 봉이 있던 날의 종가에 그 뒤의 배율을 나눈 값이다(위 2). 수량과 가격은 지금의 권리 처리(수정주가와 상장주식수로 추정한 배율)를 그대로 따르므로, 정지 중의 감자·병합이 수정주가에 들어 있으면 정리매매의 큰 오름으로 세지 않는다. 정리매매의 하락은 마지막 봉까지의 가격에 이미 들어 있다.
+- **긴 정지 뒤의 폐지는 0이다.** 원주가로 마지막 거래된 날(`data.last_traded_day`, 수정주가가 없어 버린 봉의 날도 넣음) 다음 날부터 현금이 되는 날 앞날까지의 거래일 수가 [DELISTED_HALT_DAYS](../../../src/roboframework/backtest/runner.py#DELISTED_HALT_DAYS)(40)를 넘으면 값을 0으로 둔다(−100%). 40은 2020년 뒤 정지된 채 끝난 129개에서 짧은 정지(합병·교환으로 보이는 것, 11~40거래일)와 긴 정지(62거래일 이상)를 가르는 자리다. 정확히 40이면 마지막 가격이다.
+- **버린 마지막 봉.** 마지막 거래된 날의 봉이 수정주가가 없어 버려졌으면([4.4](#44-storeddailymarketdata)의 `missing_adjusted`), 그날의 종가가 아니라 그 앞의 가격으로 바꾼 것이다. 이것을 조용히 쓰지 않고 그 기록의 `unpriced_day`에 버린 봉의 날을 적는다. 정리매매 끝에서 수정주가가 빠지면 하락이 빠진 값이라 결과를 믿기 전에 확인한다.
+- 까닭(폐지 목록의 `reason`)은 셈에 쓰지 않는다. 합병·교환으로 받는 주식은 마지막 종가로 판 것으로 본다.
+
+**긴 정지 뒤 크게 뛴 보유는 자른다.** 원주가와 수정주가 모두에 정지 중의 병합이 빠진 종목(실제 자료의 052670: 620거래일 정지 뒤 +15,285%)은 위의 권리 처리로도 이익으로 세어진다. 그래서 보유 종목이 봉 없이 지내다 봉이 다시 생긴 날, 원주가로 마지막 거래된 날 다음 날부터 그날 앞날까지의 거래일 수가 40을 넘고 그날의 시가나 종가가 마지막 평가 가격의 [JUMP_LIMIT](../../../src/roboframework/backtest/runner.py#JUMP_LIMIT)(5)배를 넘으면, 그 계좌에서 그 종목의 가격을 **마지막 평가 가격(정지 앞의 값)으로 자른다.**
+
+- 자른 가격은 그 계좌가 그 종목을 다 팔거나 폐지로 바꿀 때까지 시가(체결), 뽑은 체결 가격, 종가(평가) 모두에 쓴다(그보다 낮으면 낮은 쪽). 배율이 생기면 평가 가격처럼 나눈다. 자르는 동안 더 사는 것도 자른 가격으로 산다. 그 종목을 다 판 뒤 새로 사면 자르지 않는다.
+- 결과의 `capped`에 종목, 날, 정지한 거래일 수, 정지 앞의 가격, 그날의 원주가 시가와 종가를 적는다.
+- 같은 시세를 보는 다른 계좌(몫)도 저마다 같은 규칙으로 자른다. 그날 처음 사는 계좌는 보유가 없으므로 자르지 않는다.
+
+**전략에 보이지 않는다.** 폐지되리라는 것과 폐지일은 셈에만 쓴다. 전략과 운용 규칙이 받는 시세([PastMarketData](#43-pastmarketdata))의 두 메서드는 그날까지의 사실만 주고, 특징값은 그것을 쓰지 않는다. 그래서 행이 끝난 날까지의 결정은 그 뒤의 자료와 관계없이 같다. 한계: 현금이 되는 날 장 마감의 계좌에는 그 종목이 현금으로 보인다. 행이 그날 없다는 것은 그날 알 수 있지만, 다시 나오지 않는다는 것은 시세 전체를 본 것이다. 다시 나오는 종목은 드물고 결과의 `reappeared`로 수를 센다.
+
+**결과.** 결과의 `delisted`에 [Delisting](../../../src/roboframework/backtest/runner.py#Delisting)마다 종목(`instrument`), 현금이 된 날(`day`), 원주가로 마지막 거래된 날(`last_traded`, 모르면 `None`), 그 뒤 정지한 거래일 수(`halted_days`), 수량(`quantity`), 한 주의 마지막 평가 가격(`price`), 현금이 된 값(`value`, 긴 정지면 0), 0으로 두었는지(`is_zeroed`), 버린 마지막 봉의 날(`unpriced_day`, 없으면 `None`)을 적는다. 자른 것은 [CappedJump](../../../src/roboframework/backtest/runner.py#CappedJump)(`instrument`, `day`, `halted_days`, `before`, `open`, `close`)다. 둘 다 `to_document()`가 JSON 값이다. 실험 결과의 요약에는 [delisting_document](../../../src/roboframework/backtest/runner.py#delisting_document)`(result) -> dict`가 있는 것만 넣는다(`delisted`, `capped`, `reappeared_count`, [실험 설계 4절](Experiments.md#4-결과의-요약)).
+
+**바이트까지 같은 결과.** 보유 종목의 행이 끝나지도 다시 나오지도 않고 자른 것도 없으면 실행기는 이 절이 생기기 전과 같은 계산을 하고, 요약에도 키를 더하지 않는다. 그래서 그런 백테스트의 결과와 기록은 바이트까지 같다.
+
+**옛 기록을 보는 법.** 실행기의 판 번호를 따로 두지 않고, 시도의 ID에도 넣지 않는다. 바뀌는 것이 2층 전략의 결정이 아니라([규칙의 판](Portfolio.md#36-2층-규칙의-판)을 올리는 때가 아님) 폐지된 보유의 셈뿐이고, 값은 마지막 가격 그대로라 긴 정지 뒤의 폐지(2020년 뒤 셋)와 자른 것(052670)을 빼면 평가액이 같기 때문이다. 다른 것은 그 현금을 다시 쓸 수 있게 된 것이다.
+
+- 이 절이 생기기 전(2026-12-25 앞)에 끝난 시도의 결과는 다시 세지 않고 그대로 둔다. 같은 설정을 다시 부르면 ID가 같아 이미 있는 시도로 본다.
+- 옛 결과와 새 결과는 폐지된 종목을 들었던 시도에서만 다르다. 새 결과에서 그런 시도는 요약에 `delisted`가 있다. 옛 결과에는 이 키가 없으므로, 견주기 전에 그 시도가 폐지 종목을 들었는지 알고 싶으면 새로 돌린다. 2020년 앞의 날을 쓴 시도는 폐지 종목을 사는 일이 잦아 차이가 크다.
+
 ### 5.3 BacktestResult
 
 [BacktestResult](../../../src/roboframework/backtest/runner.py#BacktestResult)는 사용자에게 보여 줄 자세한 결과다. 매핑은 읽기 전용이다.
@@ -421,6 +460,9 @@ src/roboframework/backtest/
 | `blocked_buys`, `blocked_sells` | [상한가·하한가로 잠겨](#52-run_backtest) 막힌 주문 수. 날짜별 종목별이고 없던 날은 넣지 않는다. 몫마다 다른 주문으로 세어 더한다. |
 | `blocked_buy_count`, `blocked_sell_count` | 위를 모두 더한 횟수 |
 | `holdings` | 마지막 날의 보유 주식 수 |
+| `delisted` | [상장폐지로](#522-상장폐지된-보유) 현금이나 0이 된 보유(`Delisting`)의 튜플. 몫마다 따로 적고 몫의 순서다. 없으면 빈 튜플. |
+| `capped` | 긴 정지 뒤 크게 뛰어 가격을 자른 보유(`CappedJump`)의 튜플. 없으면 빈 튜플. |
+| `reappeared` | 행이 끊겼다 다시 나와 폐지로 보지 않은 보유 종목. 없으면 빈 집합. `reappeared_count`가 그 수다. |
 | `moving` | 계좌(몫)마다, 날짜별로 그날 체결 뒤의 옮기는 중인 종목. 표시가 없던 날은 넣지 않는다. 몫의 순서이고, `Strategy`로 돌렸으면 계좌마다 빈 매핑이다. |
 
 ### 5.4 작은 종목군 검사
@@ -820,7 +862,7 @@ src/roboframework/backtest/
 
 ### 6.15 여러 포트폴리오를 함께 굴리기
 
-[운용 층](Portfolio.md#11-운용-층)의 만드는 순서 2(`Portfolio.md` 11.9)다. 여러 포트폴리오를 한 계좌에서 맡긴 비중으로 함께 굴리고, 포트폴리오마다 명세 역사를 남기며, 결정 시점에서 여러 배분안을 다시 돌린다. [roboframework.backtest.allocation_run](../../../src/roboframework/backtest/allocation_run.py)에 있다. 운용 규칙의 입출력은 models의 모양([AllocationInputs, AllocationDecision, AllocationRule](Portfolio.md#111-받는-것))을 그대로 쓴다(E726, E744). 이 모듈에 따로 배분안의 모양을 두지 않는다.
+[운용 층](Portfolio.md#11-운용-층)의 만드는 순서 2(`Portfolio.md` 11.9)다. 여러 포트폴리오를 한 계좌에서 맡긴 비중으로 함께 굴리고, 포트폴리오마다 명세 역사를 남기며, 결정 시점에서 여러 배분안을 다시 돌린다. [roboframework.backtest.allocation_run](../../../src/roboframework/backtest/allocation_run.py)에 있다. 운용 규칙의 입출력은 models의 모양([AllocationInputs, AllocationDecision, AllocationRule](Portfolio.md#111-받는-것))을 그대로 쓴다(E726, E744). 이 모듈에 따로 배분안의 모양을 두지 않는다. 계좌와 포트폴리오의 모의 계좌는 백테스트와 같은 실행기로 굴리므로 [상장폐지된 보유](#522-상장폐지된-보유)도 같게 셈한다.
 
 **입력**
 
@@ -1097,9 +1139,10 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 | --- | --- |
 | [backtest/test_metrics](../../../tests/unit/roboframework/backtest/test_metrics.py) | [3. 성과 지표](#3-성과-지표): 손으로 계산한 지표 값, CAGR·Sharpe·최대 하락률의 empyrical-reloaded 검산, 거래 없음·변동 없음·하루뿐인 경우, 연도별 표의 시작 값, 초과수익과 상관, 비용을 빼기 전 수익과 한 해 비용, 잘못된 입력 |
 | [backtest/test_market_data](../../../tests/unit/roboframework/backtest/test_market_data.py) | [4. 시세 입력](#4-시세-입력): 거래가 없는 봉 거부, 배율 추정, 늦은 날 막기, 원본 값 검사, 한 번만 읽기와 보관한 값이 미래를 보여 주지 않음, 시가·고가·저가를 달라고 할 때만 넣기, 금리의 잠금 |
-| [backtest/test_stored_data](../../../tests/unit/roboframework/backtest/test_stored_data.py) | [4.4 StoredDailyMarketData](#44-storeddailymarketdata): 저장소에서 채운 값, 거래정지를 건넌 분할, 종목 고르기, 빠진 지수·원주가·수정주가, 빠지거나 오래된 금리, 고가가 종가보다 낮게 바뀐 파일, 실행기와 잇기 |
+| [backtest/test_stored_data](../../../tests/unit/roboframework/backtest/test_stored_data.py) | [4.4 StoredDailyMarketData](#44-storeddailymarketdata): 저장소에서 채운 값, 거래정지를 건넌 분할, 종목 고르기, 빠진 지수·원주가·수정주가, 빠지거나 오래된 금리, 고가가 종가보다 낮게 바뀐 파일, 실행기와 잇기, `next_listed_day`와 `last_traded_day`(행이 끝난 종목, 다시 나온 종목, 수정주가가 없어 버린 봉의 날을 넣음) |
 | [backtest/test_early_days](../../../tests/unit/roboframework/backtest/test_early_days.py) | [4.4.1 2020년 앞의 날](#441-2020년-앞의-날): 기본은 2020-01-02 앞을 주지 않고 `early_days` 없이 이른 `start`는 `ValueError`, 2020-01-02부터면 켜도 표시가 없음, 채우기 표시가 없으면 알고 쓰겠다고 해도 멈춤, 살아남은 종목뿐이면 멈추고 알고 쓰면 표시를 남김, 다 채웠으면 살아남은 종목뿐이 아니라는 표시, 앞쪽은 원주가의 행으로 상장을 보고 폐지 종목은 그 뒤로 없음, 앞쪽 분할을 가격 비율로 찾음, 채운 첫날보다 이른 `start`는 멈춤; [4.4](#44-storeddailymarketdata): 지수(KOSPI, KOSPI200)와 금리를 2016년부터 채워도 기본 시세의 거래일·지수·금리와 지수를 쓰는 특징값·목표가 같음 |
 | [backtest/test_runner](../../../tests/unit/roboframework/backtest/test_runner.py) | [5. 일 단위 실행기](#5-일-단위-실행기): 다음 날 시가 체결과 비용, 미래 시세가 앞 결과를 바꾸지 않음, 분할·병합, 거래정지, 정한 날에만 매매하기, 작은 종목군, 잘못된 입력, 날마다의 비용 모델(`on(day)`)과 비율 모델의 결과가 종류가 생기기 전과 같음, 한국투자증권 모델에서 해가 바뀌는 날 매도 세율이 바뀜·시장 정보 없는 주식·ETF 매도세 0 |
+| [backtest/test_delisting](../../../tests/unit/roboframework/backtest/test_delisting.py) | [5.2.2 상장폐지된 보유](#522-상장폐지된-보유): 정리매매로 끝남, 짧은 정지 뒤 끝남, 긴 정지 뒤 0(40과 41의 경계, 버린 봉의 날부터 셈), 감자 뒤 정리매매가 이익이 되지 않음, 시세의 끝(실행 끝이 아니라 받은 시세의 끝), 다시 나타남과 그 수, 앞날을 바꿔도 행이 끝난 날까지의 결정과 기록이 같음, 버린 마지막 봉을 드러냄, 긴 정지 뒤 다섯 배 넘게 뛴 보유를 자름(파는 값과 평가 모두, 다섯 배 이하는 그대로), 몫 여럿과 운용 층의 굴리기에서도 같음, 폐지 종목이 없으면 요약에 키가 없음, 기본 구현과 `PastMarketData`의 두 메서드 |
 | [backtest/test_price_limits](../../../tests/unit/roboframework/backtest/test_price_limits.py) | [5.2의 잠긴 날](#52-run_backtest): 예측 대상과 같은 판단(경계와 분할), 상한가에 못 사고 팔 수는 있음, 하한가에 못 팔고 팔 수 있는 첫날 팖, 일부만 줄이는 주문과 분할, 새 결정이 이김, 거래정지가 이어진 경우, 묶인 종목이 있을 때의 나머지, 줄이느라 생긴 매도는 남기지 않음, 몫과 견줄 기준과 바구니, 막힌 횟수 |
 | [backtest/test_fills](../../../tests/unit/roboframework/backtest/test_fills.py) | [5.2.1 체결 모델](#521-체결-모델): 뽑은 가격이 저가~고가 안의 원 단위이고 같은 씨앗이면 같음, 삼각·균등 분포의 평균, 잠긴 날과 저가·고가가 없는 봉은 시가, 씨앗 여럿의 평균과 표본 표준편차, `open`은 지금 결과와 같음, 같은 씨앗이면 같은 실행이고 거래 금액이 저가~고가 안, 돈이 모자라면 사는 수량을 줄이고 현금이 음수가 되지 않음, 몫으로 나눠도 같은 모델, [연구 설정](#65-researchsettings)의 체결 값(`open`이면 앞의 글과 같음, 다른 모델은 `id`에 듦) |
 | [backtest/test_model_strategy](../../../tests/unit/roboframework/backtest/test_model_strategy.py) | [5.5 ModelStrategy](#55-modelstrategy), [6.4 PredictionTable](#64-predictiontable): 고르는 날의 예측 전체를 넘김, 고르는 날과 매매하는 날, 빈 날과 빠진 날, 지문, 잘못된 입력 |

@@ -227,6 +227,30 @@ class StoredDailyMarketData(DailyMarketData):
             self._named[name] = _read_named_index(self._data_dir, name, self._days)
         return {day: close for day, close in self._named[name].items() if start <= day <= end}
 
+    def next_listed_day(self, instrument: Instrument, day: date) -> date | None:
+        """그 종목의 행이 있는 day 뒤의 첫 거래일. 만들 때 든 배열에서 찾는다."""
+        series = self._series.get(instrument)
+        if series is None:
+            return None
+        found = series.listed.find(1, bisect_right(self._days, day))
+        return None if found < 0 else self._days[found]
+
+    def last_traded_day(self, instrument: Instrument, day: date) -> date | None:
+        """원주가로 거래된 day까지의 마지막 날. 수정주가가 없어 버린 봉의 날(missing_adjusted)도 넣는다."""
+        stop = bisect_right(self._days, day)
+        found: date | None = None
+        series = self._series.get(instrument)
+        if series is not None:
+            volumes = series.volumes
+            for position in range(stop - 1, -1, -1):
+                if volumes[position]:
+                    found = self._days[position]
+                    break
+        dropped = [skipped for skipped in self._missing_adjusted.get(instrument, ()) if skipped <= day]
+        if dropped and (found is None or max(dropped) > found):
+            found = max(dropped)
+        return found
+
     def _position(self, day: date) -> int:
         if day not in self._positions:
             raise ValueError(f"{day} is not a trading day")

@@ -50,6 +50,7 @@ from .runner import (
     BacktestResult,
     _days_with_previous,
     _Decided,
+    _Listings,
     _merge,
     _OpenMarket,
     _Portfolio,
@@ -526,6 +527,8 @@ class _Engine:
         self.account_state: bool = _wants_account_state(self.rule)
         self.account_target = Decimal(0)
         self.markets: dict[date, _OpenMarket] = {}
+        # 상장폐지된 보유를 가리는 시세 전체(받은 시세의 마지막 날까지). 다시 돌리는 일과 함께 쓴다.
+        self.listings = _Listings(self.data)
         self.indexes: dict[date, Decimal] = {}
         self.settings = {spec.name: dict(spec.settings) for spec in self.specs}
         self.changed_on: dict[str, int] = {}
@@ -703,6 +706,7 @@ class _Engine:
                 {i: bar.open for i, bar in bars.items()},
                 {i: bar.close for i, bar in bars.items()},
                 find_locked(quotes, before),
+                self.listings,
             )
             self.indexes[day] = self.data.index_close(day)
         return self.markets[day]
@@ -926,8 +930,10 @@ def _copy_run(run: _Run) -> _Run:
     copied.total_cost = portfolio.total_cost
     copied._marks = dict(portfolio._marks)
     copied._unsold = dict(portfolio._unsold)
+    copied._caps = dict(portfolio._caps)
     clone = _Run(run._strategy, copied, run._allowed)
     clone._moving = run._moving
+    clone._unpriced = run._unpriced
     clone._initial_equity = run._initial_equity
     clone._records = list(run._records[-1:])
     return clone

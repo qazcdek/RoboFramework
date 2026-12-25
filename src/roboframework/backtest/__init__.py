@@ -132,12 +132,17 @@ from .predictions import (
 from .references import ReferencePerformance, References
 from .research import ResearchSettings
 from .runner import (
+    DELISTED_HALT_DAYS,
+    JUMP_LIMIT,
     Account,
     BacktestResult,
+    CappedJump,
+    Delisting,
     HoldingStrategy,
     Strategy,
     UniverseCheck,
     check_universe,
+    delisting_document,
     run_backtest,
     run_tranches,
 )
@@ -214,6 +219,11 @@ __all__ = [
     "AllocationResult",
     "DecisionRecord",
     "BacktestResult",
+    "CappedJump",
+    "DELISTED_HALT_DAYS",
+    "Delisting",
+    "JUMP_LIMIT",
+    "delisting_document",
     "ComparedPeriod",
     "CostEffect",
     "DailyMarketData",
