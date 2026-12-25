@@ -12,7 +12,8 @@
 - M4-T7이 **엔진 띄우기**와 **첫 실행 화면**을 더한다. 앱을 켜면 주 프로세스가 엔진 API를 [Deploy.md 17절](Deploy.md#17-엔진-api-띄우기)의 `engine-api run`으로 띄우고 끌 때 끈다([4.9](#49-엔진-띄우기)). 띄우지 못하면 까닭과 할 일을, 컴퓨터 준비는 [`setup.sh --json`](Deploy.md#93-json-출력)으로 확인해 보인다([5.8](#58-시작-화면)). 사람이 할 명령은 복사만 하게 하고 앱이 돌리지 않는다.
 - M4-T6이 **자동 투자 켜기·끄기**를 더한다. 계좌 화면에서 자동 투자의 상태(켜짐, 꺼짐, 모름)와 바꾼 시각·곳·까닭을 보이고, 확인을 거쳐 끄고 켠다([엔진 API 2.19](EngineApi.md#219-get-v1auto-trading)·[2.20](EngineApi.md#220-put-v1auto-trading)의 `GET`·`PUT /v1/auto-trading`, [4.10](#410-자동-투자), [5.9](#59-자동-투자-칸)). 긴급 정지와는 다른 것이다. 끄면 다음 회차부터 새 주문만 쉬고, 실계좌에서는 켜지 않는다(엔진이 거부한다).
 - M4-T8이 **Docker 정리 화면**을 더한다. 쓰지 않는 RoboFramework 이미지(와 켰을 때만 오래된 빌드 캐시)를 정리하는 도구의 상태를 보고, 켜고 끄고, 주기를 바꾸고, 미리 보고, 지금 정리한다([엔진 API 2.21~2.25](EngineApi.md#221-get-v1docker-cleanup), [4.11](#411-docker-정리), [5.10](#510-docker-정리-화면)). 앱은 docker를 부르지 않고 엔진 API만 부른다.
-- 화면은 보기, 긴급 정지, 자동 투자 켜기·끄기, Docker 정리, 회원 계정, 키 관리, 모델 보기, 준비 확인만 한다. 주문, 승인, 정지 해제는 하지 않는다(엔진 API에 그 길이 없다).
+- M5-T3이 **전략 카드 화면**을 더한다. 에이전트가 모은 전략 카드의 목록과 카드마다의 일지, 에이전트의 상태와 쓴 돈을 보고, 카드를 거절·보류·허락하고, 에이전트를 모두 멈추고 다시 돌린다([엔진 API 2.26·2.27](EngineApi.md#226-에이전트), [4.12](#412-에이전트), [5.11](#511-전략-카드-화면)). 에이전트는 늘 자동으로 돌고, 사람은 언제든 기록을 보고 손댄다(S69).
+- 화면은 보기, 긴급 정지, 자동 투자 켜기·끄기, Docker 정리, 회원 계정, 키 관리, 모델 보기, 준비 확인, 전략 카드의 결정과 에이전트 멈춤만 한다. 주문, 승인, 정지 해제는 하지 않는다(엔진 API에 그 길이 없다).
 
 ## 2. 폴더 구조
 
@@ -37,7 +38,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | 구분 | 실행 환경 | 맡는 일 |
 | --- | --- | --- |
 | 주 프로세스 | Node.js와 Electron API | 앱 수명(시작, 창이 모두 닫힘, 다시 활성화), 창 만들기, 화면 파일 읽어 들이기, **엔진 API 부르기와 토큰 읽기**, 예시 자료, 화면 그림 남기기 |
-| preload | 화면이 뜨기 전에 도는 격리된 스크립트 | `contextBridge`로 계좌 화면의 함수 둘(`loadDashboard`, `stopTrading`)과 회원 계정의 함수 넷(`loadSession`, `signIn`, `signUp`, `signOut`), 키 관리의 함수 셋(`loadKeys`, `setKey`, `deleteKey`), 모델 관리의 함수 셋(`loadCurrentModels`, `listAttempts`, `showAttempt`), 시작 화면의 함수 넷(`engineStatus`, `startEngine`, `recheckEngine`, `checkSetup`), 자동 투자의 함수 둘(`loadAutoTrading`, `setAutoTrading`), Docker 정리의 함수 넷(`loadDockerCleanup`, `previewDockerCleanup`, `setDockerCleanup`, `runDockerCleanup`)만 화면에 내놓는다 |
+| preload | 화면이 뜨기 전에 도는 격리된 스크립트 | `contextBridge`로 계좌 화면의 함수 둘(`loadDashboard`, `stopTrading`)과 회원 계정의 함수 넷(`loadSession`, `signIn`, `signUp`, `signOut`), 키 관리의 함수 셋(`loadKeys`, `setKey`, `deleteKey`), 모델 관리의 함수 셋(`loadCurrentModels`, `listAttempts`, `showAttempt`), 시작 화면의 함수 넷(`engineStatus`, `startEngine`, `recheckEngine`, `checkSetup`), 자동 투자의 함수 둘(`loadAutoTrading`, `setAutoTrading`), Docker 정리의 함수 넷(`loadDockerCleanup`, `previewDockerCleanup`, `setDockerCleanup`, `runDockerCleanup`), 에이전트의 함수 일곱(`loadAgentStatus`, `listAgentCards`, `showAgentCard`, `decideAgentCard`, `stopAgents`, `resumeAgents`, `openAgentLink`)만 화면에 내놓는다 |
 | 화면(renderer) | 창 안의 웹 페이지. Node.js API를 쓰지 못한다 | Vue로 그리는 사용자 화면. 값의 셈과 글 만들기 |
 
 - **토큰은 주 프로세스만 안다.** 주 프로세스가 엔진의 토큰 파일을 읽어 요청 헤더에 넣고, 화면에는 응답의 자료만 넘긴다. 화면이 받는 값(4.2의 `DashboardResult`, `StopResult`)에는 토큰도 토큰 파일 경로도 없다. 화면은 엔진 주소를 모르고 HTTP를 직접 부르지 않는다(콘텐츠 보안 정책도 막는다).
@@ -216,6 +217,20 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.dockerCleanup`이 있으면 네 채널도 등록한다. `main.ts`는 계좌 화면과 같은 쪽을 준다.
 - 예시 자료([sampleDockerCleanup](../../../src/desktop/main/sampleCleanup.ts#sampleDockerCleanup)): 메모리에만 두고 docker를 부르지 않는다. 처음은 매주 일요일 04:30에 켜짐, 빌드 캐시 꺼짐(14일), 예약 있음, 마지막 정리는 이미지 둘(6.2GB)을 지우고 끝남이다. 지금 정리하면 1.5초 동안 `running`이고 그 뒤 기록이 하나 쌓인다. 주소의 `&cleanup=<장면>`으로 고른다([SAMPLE_CLEANUP_SCENES](../../../src/desktop/main/sampleCleanup.ts#SAMPLE_CLEANUP_SCENES)): `off`(꺼짐, 정리한 적 없음), `never`(켜짐, 정리한 적 없음), `broken`(설정이 깨짐), `nodocker`(미리 보기가 `docker_unavailable`), `running`(정리가 도는 중, 지금 정리는 `cleanup_busy`), `failed`(마지막 정리가 일부 실패 `partial`이고 앞 요청이 기록 없이 끝남), `lock`(마지막 기록이 다른 정리와 겹쳐 하지 않음), `disabled`(꺼진 뒤 남은 예약이 돌아 "꺼져 있어 하지 않음"을 남김), `turnoff`(설정 바꾸기가 `schedule_failed`와 `state.outcome: turned_off`), `unknownstate`(설정 바꾸기가 `cleanup_failed`와 `state.enabled: null`), `slow`(설정 바꾸기의 답이 오지 않음, 상태는 바뀜), `down`(엔진에 닿지 못함).
 
+### 4.12 에이전트
+
+엔진 API의 에이전트 경로([EngineApi.md 2.26](EngineApi.md#226-에이전트)·[2.27](EngineApi.md#227-에이전트-오류))를 잇는 쪽이다. 앱은 에이전트 폴더를 직접 읽거나 쓰지 않고 이 경로만 부른다. 다른 화면(4.2~4.11)과 따로 두어 그 동작을 바꾸지 않는다.
+
+- 계약: `GET /v1/agents/status`, `GET /v1/agents/cards`(거를 상태가 있으면 `?status=<상태>`), `GET /v1/agents/cards/{card_id}`, `POST /v1/agents/cards/{card_id}/decision`(본문 `{"choice", "note"}`), `POST /v1/agents/stop`, `POST /v1/agents/resume`(본문 없음). 응답의 모양은 2.26 그대로다. 비용 칸(`status`의 `spent`의 `today_krw`, `month_krw`)은 없거나 `null`일 수 있다.
+- 타입: [AgentStatus](../../../src/desktop/main/contract.ts#AgentStatus), [AgentCardItem](../../../src/desktop/main/contract.ts#AgentCardItem), [AgentCardList](../../../src/desktop/main/contract.ts#AgentCardList), [AgentJournal](../../../src/desktop/main/contract.ts#AgentJournal), [AgentChoice](../../../src/desktop/main/contract.ts#AgentChoice)(`approve`, `hold`, `reject`), [AgentFailure](../../../src/desktop/main/contract.ts#AgentFailure)`{code, message, from}`, [AgentResult](../../../src/desktop/main/contract.ts#AgentResult)`{data, failure}`(읽기), [AgentChange](../../../src/desktop/main/contract.ts#AgentChange)`{outcome, data, failure}`(결정, 멈춤, 다시 돎), [AgentSource](../../../src/desktop/main/contract.ts#AgentSource), 채널 [AGENT_CHANNELS](../../../src/desktop/main/contract.ts#AGENT_CHANNELS)(`agents:status`, `agents:cards`, `agents:card`, `agents:decide`, `agents:stop`, `agents:resume`, `agents:open-link`).
+- `AgentFailure.from`은 `engine`(엔진이 3.2 모양의 오류로 답함, `code`는 2.27의 것)이나 `app`(엔진에 닿지 못함, 시간 초과, 토큰 거절, 읽을 수 없는 답, 보내기 전의 실패, `code`는 [LoadFailureKind](../../../src/desktop/main/contract.ts#LoadFailureKind))이다. 엔진의 503 `not_configured`(에이전트를 켜지 않음)와 앱의 `not_configured`(엔진의 토큰 설정이 없음)는 이름이 같아 `from`으로 가린다.
+- `AgentChange.outcome`: `done`(엔진이 200으로 답함, `data`는 그 본문), `refused`(확실히 바뀌지 않은 때만: 보내기 전에 실패함, 토큰 거절, 엔진의 `bad_request`·`card_not_found`·`not_configured`·`agents_refused`. 엔진이 일을 시작하기 전에 거절하는 코드다), `unknown`(그 밖의 모두: 보낸 뒤 답을 받지 못함, 3.2 모양이 아닌 HTTP 오류, 엔진의 `agents_failed`·`agents_timeout`·`agents_unreadable`·`shutting_down`·`internal`과 모르는 코드. 자식 프로세스가 도중에 썼을 수 있어 바뀌었는지 모른다). 멈춤은 답의 `stopped`가 참일 때만, 다시 돎은 거짓일 때만 `done`이고, 아니면 `unknown`이다. 화면은 무엇이든 상태와 목록을 다시 읽는다. 다시 보내지 않는다.
+- 엔진 쪽([createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)): 여섯 경로를 토큰과 함께 부른다. 제한 시간은 엔진의 30초보다 긴 40초다(`deps.agentTimeoutMs`). 200인데 모양이 틀리면(상태의 `stopped`가 참·거짓이 아님, 목록의 `cards`가 배열이 아님, 일지의 `card_id`가 글이 아니거나 `history`·`decision_log`·`proposals`·`runs`가 있는데 배열이 아니거나 `source`·`calculation`·`cost`·`decision`·`raw`가 있는데 객체가 아님, 멈춤의 `stopped`가 참이 아님, 다시 돎의 `stopped`가 거짓이 아님) 읽기는 `bad_response`, 바꾸기는 `unknown`이다. 목록의 줄 가운데 객체가 아니거나 `card_id`가 글이 아닌 줄은 빼고 그 수를 `dropped`로 센다(화면이 "읽을 수 없는 줄"로 알린다).
+- IPC([registerAgentHandlers](../../../src/desktop/main/ipc.ts#registerAgentHandlers)`(ipcMain, source, appUrl, openExternal)`): 일곱 채널을 등록하고 앱의 화면 주소에서 온 요청만 받는다. 엔진을 부르기 전에 인자를 본다: 거를 상태는 `null`이거나 [AGENT_STATUSES](../../../src/desktop/main/contract.ts#AGENT_STATUSES)의 하나, 카드 ID는 `c-`와 16진수 16자([isAgentCardId](../../../src/desktop/main/ipc.ts#isAgentCardId)), 결정은 셋 가운데 하나, 메모는 400자 이하의 글([MAX_AGENT_NOTE_LENGTH](../../../src/desktop/main/contract.ts#MAX_AGENT_NOTE_LENGTH)). 틀리면 엔진을 부르지 않고 `from: "app"`, `code: "bad_request"`로 답한다. 예외는 잡아 읽기는 `bad_response`, 바꾸기는 `unknown`으로 바꾼다.
+- **링크 열기**(`agents:open-link`): 카드의 주소는 밖(논문, 목록)에서 온 것이다. [isAllowedLink](../../../src/desktop/main/contract.ts#isAllowedLink)가 참인 주소만 `shell.openExternal`로 바깥 브라우저에서 연다: `http:`나 `https:`이고, 사용자 이름·비밀번호·포트가 없고, 이름이 [ALLOWED_LINK_HOSTS](../../../src/desktop/main/contract.ts#ALLOWED_LINK_HOSTS)(`arxiv.org`, `www.arxiv.org`, `export.arxiv.org`, `doi.org`, `github.com`) 가운데 하나다. 아니면 열지 않고 거짓을 돌려준다. 앱 창 안에서는 열지 않는다(창은 앱의 화면에 묶여 있다, 4.1).
+- [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.agents`가 있으면 일곱 채널도 등록한다(링크는 Electron의 `shell.openExternal`). `main.ts`는 계좌 화면과 같은 쪽을 준다.
+- 예시 자료([sampleAgents](../../../src/desktop/main/sampleAgents.ts#sampleAgents)): 메모리에만 둔다. 카드 여섯(arXiv의 바로 쓸 수 있는 카드, 보류한 공개 목록 카드, 거절한 카드, 자료가 없어 못 쓰는 카드, 3주 넘게 기다린 카드, 아주 긴 제목과 글의 카드)과 읽을 수 없는 카드 파일 하나, 결정 파일이 깨진 카드 하나, 실행기 둘의 마지막 실행, 오늘·이번 달에 쓴 돈을 준다. 결정과 멈춤은 메모리에서 바뀐다. 주소의 `&agents=<장면>`으로 고른다([SAMPLE_AGENT_SCENES](../../../src/desktop/main/sampleAgents.ts#SAMPLE_AGENT_SCENES)): `off`(503 `not_configured`), `refused`(500 `agents_refused`), `empty`(카드 없음), `stopped`(멈춘 채), `nocost`(쓴 돈 칸 없음), `down`(엔진에 닿지 못함).
+
 ## 5. 화면
 
 - `src/desktop/renderer/index.html`: 화면의 HTML. `#app` 요소와 진입 스크립트 `main.ts`를 둔다.
@@ -276,6 +291,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 설정은 읽히는데 응답이 `broken`이면(주문 기록만 깨짐) 위 3~5의 정지 여부를 그대로 보이고 설명에 "주문 기록을 읽을 수 없음: <problem>"을 덧붙인다. 사용액은 모르므로 비운다.
 | [applyResult](../../../src/desktop/renderer/dashboard.ts#applyResult) | 화면 상태에 새 `DashboardResult`를 넣는다. 성공이면 자료를 바꾸고, 실패면 마지막 자료를 두고 실패와 그 자료의 시각을 둔다 |
+| [repeatedFailure](../../../src/desktop/renderer/dashboard.ts#repeatedFailure) | 같은 오류 글을 두 번 보이지 않는다(M5-T7). 화면 칸의 실패 글이 이미 보이는 글(위의 연결 실패 알림, 같은 화면의 윗칸) 가운데 하나와 같으면 "위와 같은 까닭으로 읽지 못했다."로 바꾸고, 다르면 그대로 둔다. 모델, 전략 카드, Docker 정리 화면이 쓴다 |
 
 ### 5.3 상태마다의 모습
 
@@ -374,14 +390,16 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 ### 5.6 메뉴
 
-[App.vue](../../../src/desktop/renderer/App.vue)의 위에 붙은 칸(계좌 띠와 긴급 정지 확인 칸) 바로 아래에 메뉴 `계좌`, `회원 계정`, `키`, `모델`, `Docker 정리`, `시작`을 탭 모양으로 둔다. 회원 계정, 키, 모델, Docker 정리, 시작은 자료를 주는 쪽이 그 함수를 가질 때만 있고([pickModels](../../../src/desktop/renderer/bridge.ts#pickModels) 등), 메뉴가 하나뿐이면 메뉴를 그리지 않는다. 처음은 `계좌`이고, 엔진이 `failed`나 `exited`로 처음 읽히면 한 번만 `시작`으로 옮긴다. 주소에 `#auth`, `#keys`, `#models`, `#cleanup`, `#setup`이 있으면 그 화면으로 시작한다(그림 남기기용, 예: `index.html?sample=1#keys`).
+[App.vue](../../../src/desktop/renderer/App.vue)의 위에 붙은 칸(계좌 띠와 긴급 정지 확인 칸) 바로 아래에 메뉴 `계좌`, `회원 계정`, `키`, `모델`, `전략 카드`, `Docker 정리`, `시작`을 탭 모양으로 둔다. 회원 계정, 키, 모델, 전략 카드, Docker 정리, 시작은 자료를 주는 쪽이 그 함수를 가질 때만 있고([pickModels](../../../src/desktop/renderer/bridge.ts#pickModels) 등), 메뉴가 하나뿐이면 메뉴를 그리지 않는다. 처음은 `계좌`이고, 엔진이 `failed`나 `exited`로 처음 읽히면 한 번만 `시작`으로 옮긴다. 주소에 `#auth`, `#keys`, `#models`, `#agents`, `#cleanup`, `#setup`이 있으면 그 화면으로 시작한다(그림 남기기용, 예: `index.html?sample=1#keys`).
 
 - 계좌 띠(모의·실전 표시), 읽은 시각, 새로 고침, **긴급 정지 단추와 확인 칸, 정지 결과**는 메뉴 위의 붙은 칸에 있어 어느 화면에서나 보이고 쓸 수 있다. 연결 실패 알림도 화면과 상관없이 보인다.
+- 같은 오류 글은 한 번만 보인다(M5-T7, [repeatedFailure](../../../src/desktop/renderer/dashboard.ts#repeatedFailure)). 엔진에 닿지 못하면 위의 연결 실패 알림과 모델·전략 카드·Docker 정리 화면의 칸이 모두 같은 글을 내던 것을, 알림만 그 글을 쓰고 칸들은 "위와 같은 까닭으로 읽지 못했다."로 쓴다. 한 화면 안의 두 칸(모델 화면의 지금 모델과 시도 목록, 전략 카드 화면의 상태와 카드 목록)도 같다.
 - 계좌 자료는 어느 화면에 있든 30초마다 읽는다. 긴급 정지 표시가 늘 지금 상태이게 하기 위해서다.
 - 모델 화면은 메뉴로 열 때마다 새로 그리고 상태를 다시 읽는다(바꾸는 단추가 없어 잃을 결과가 없다).
 - 계좌 화면의 자동 투자 칸(5.9)은 한 번 그린 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다. 켜기·끄기 요청 중에 다른 화면으로 옮겨도 결과 줄이 남게 하기 위해서다. 숨겨진 동안에는 계좌 자료를 새로 읽어도 자동 투자를 다시 읽지 않고(쓸데없는 주기 읽기를 하지 않는다), 다시 보일 때 한 번 읽는다(요청 중이면 끝난 뒤에 읽는다). 나머지 계좌 화면(요약 칸, 그래프, 표)은 예전처럼 보일 때만 그린다.
 - 회원 계정 화면(5.4)도 한 번 연 뒤로 지우지 않고 숨기기만 한다. 로그인·가입·로그아웃 요청 중에 옮겨도 결과 줄이 남게 하기 위해서다. 다시 보일 때 로그인 상태를 다시 읽는다(요청 중이면 끝난 뒤에 읽는다). **화면을 떠나면 비밀번호 칸을 비운다.** 숨은 화면에 비밀번호가 남지 않게 하기 위해서다(보낼 때는 이미 비웠다). 이메일과 결과 줄은 남긴다. 이 화면은 주기로 읽지 않는다.
 - Docker 정리 화면은 키 화면처럼 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다. 설정 바꾸기가 6분까지 걸려, 그 사이 다른 화면으로 옮겼다 와도 결과 줄과 붉은 띠가 남게 하기 위해서다. 다시 보일 때 상태를 다시 읽는다(요청 중이면 끝난 뒤에 읽는다). 숨겨진 동안에도 도는 정리의 다시 읽기는 계속된다.
+- 전략 카드 화면은 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다. 거절·멈춤 요청 중에 옮겨도 결과 줄이 남게 하기 위해서다. 다시 보일 때 상태와 목록을 다시 읽는다(요청 중이면 끝난 뒤에 읽는다). 보이는 동안 30초마다 에이전트의 상태를 다시 읽고, 숨겨진 동안에는 읽지 않는다.
 - 키 화면은 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다. 넣기·지우기 요청 중에 다른 화면으로 옮겨도 돌아오면 결과 줄과 돌릴 명령이 남아 있게 하기 위해서다. 다시 보일 때 목록을 새로 읽는다(요청 중이면 끝난 뒤에 읽는다). 화면을 떠나면 보내지 않은 키 값과 입력 단계(확인·입력·지우기 확인)는 지우고, 결과 줄과 돌릴 명령만 남긴다. 값이 다른 화면에 있는 동안 남지 않게 하기 위해서다(요청 중이면 값은 이미 비었고, 끝나면 단계가 닫힌다).
 
 ### 5.7 모델 관리 화면
@@ -580,6 +598,72 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 - 이 화면에도 위의 붙은 칸의 계좌 띠와 긴급 정지는 그대로 있다(5.6). Docker 정리는 매매와 상관이 없고, 정리는 쓰는 중인 매매 컨테이너의 이미지를 지우지 않는다.
 
+### 5.11 전략 카드 화면
+
+메뉴의 `전략 카드`([AgentsPanel.vue](../../../src/desktop/renderer/AgentsPanel.vue))다. 자료를 주는 쪽이 에이전트의 함수 여섯을 가질 때만 있다([pickAgents](../../../src/desktop/renderer/bridge.ts#pickAgents)). 글과 셈은 [agents.ts](../../../src/desktop/renderer/agents.ts)에 있다. 사용자는 개발자가 아니다. 쉬운 우리말로 쓰고, 카드 ID, 상태의 영어 이름, 실행기 이름, 파일 자리 같은 것은 "자세히 보기"(접힌 칸)에만 둔다. 칸은 위에 에이전트의 상태, 그 아래 왼쪽에 카드 목록, 오른쪽에 고른 카드의 일지다. 제목 아래에 [AGENTS_NOTE](../../../src/desktop/renderer/agents.ts#AGENTS_NOTE) "에이전트는 늘 스스로 전략을 모으고 시험한다. 여기서 언제든 무엇을 했는지 보고, 마음에 들지 않는 카드를 거절하거나 에이전트를 멈출 수 있다."를 둔다.
+
+**(1) 에이전트의 상태**([statusView](../../../src/desktop/renderer/agents.ts#statusView)):
+
+- 큰 글 "에이전트: 도는 중", "에이전트: 멈춤", "에이전트: 모름"(읽지 못함, 까닭은 [failureText](../../../src/desktop/renderer/agents.ts#failureText)).
+- 실행기마다 마지막 실행 한 줄: 이름([RUNNER_LABELS](../../../src/desktop/renderer/agents.ts#RUNNER_LABELS): 모으기는 "전략 모으기", 바꾸기는 "식으로 바꾸기", 모르는 이름은 "다른 일"), 시작한 때(한국 시각), 끝났는지("끝남", "도는 중이거나 멈춤")와 끝난 까닭의 짧은 이름(`idle` 할 일이 없어 쉼, `limit` 한 번의 양을 채움, `stopped` 멈춤으로 그만둠, `budget` AI 쓰기 한도로 그만둠(한도의 종류 `limit`이 있으면 `money` 돈의 한도로, `day` 하루 횟수의 한도로, `minute` 분당 횟수의 한도로 그만둠), `ledger` 비용 기록 오류로 그만둠, `llm` AI의 답을 받지 못해 그만둠, `sandbox` 격리 도구 오류로 그만둠, `backlog` 밀려서 쉼, `error` 오류로 그만둠, 모르는 까닭은 "알 수 없는 까닭"). 실행이 없으면 "아직 돈 적 없음". 실행 기록을 읽지 못했으면(`broken`) 그 줄은 "<이름>: 마지막 실행의 기록을 읽지 못했다(파일이 깨졌을 수 있다)."이고 붉게 드러낸다. 오류로 그만둔 실행(`ledger`, `llm`, `sandbox`, `error`)의 까닭 줄도 붉게 드러낸다.
+- 멈춘 까닭과 다시 돌리는 방법(M5-T7, [stopNotes](../../../src/desktop/renderer/agents.ts#stopNotes)): 쉬운 말로 한 줄씩 쓴다. 정상으로 끝난 실행(할 일이 없음 `idle`, 한 번의 양을 채움 `limit`)과 도는 중인 실행에는 쓰지 않는다.
+  - 모두 멈춤(`stopped`가 참): "누군가 모두 멈춤을 눌렀다(이 앱, 명령줄, 텔레그램 가운데 하나). 아래 '다시 돌리기'를 누르면 다음 차례부터 다시 돈다."
+  - 실행기의 마지막 실행이 끝난 까닭(`last_runs.<실행기>.reason`)마다 "<이름>: <까닭>. <다시 도는 방법>":
+    - `stopped`: "모두 멈춤 때문에 멈췄다." 지금 멈춤이 풀렸으면 "다음 차례에 하던 것을 이어서 한다."
+    - `budget`: 돈, 부르는 횟수, 하루, 한 달, 무료 몫이 모두 `budget`으로 오므로 단정하지 않는다(M5-T3 고칠 점 둘째 (2)·(3)). 엔진이 실행 기록에 한도의 종류 `limit`([LIMIT_REASONS](../../../src/desktop/renderer/agents.ts#LIMIT_REASONS), [endOf](../../../src/desktop/renderer/agents.ts#endOf), [Connectors.md 4.8.1의 한도의 까닭](Connectors.md#481-무료의-다시-부르기와-모델-넘기기))을 실으면 그대로 고른다:
+      - `limit`이 없거나 모름: "정해 둔 AI 쓰기 한도(돈, 부르는 횟수, 무료 몫 가운데 하나)에 닿아 멈췄다. 한도가 다시 차면 다음 차례에 저절로 다시 돈다."
+      - `money`: "AI에 쓸 수 있는 돈의 한도에 닿아 멈췄다. 하루 한도면 한국 시각 자정이, 한 달 한도면 다음 달이 되어야 다음 차례에 다시 돈다."
+      - `day`: "오늘 AI를 부를 수 있는 횟수(무료 몫 포함)를 다 써서 멈췄다. 날이 바뀌면 다음 차례에 저절로 다시 돈다."
+      - `minute`: "무료 AI의 분당 횟수가 차서 멈췄다. 잠시 뒤 다음 차례에 저절로 다시 돈다."
+    - `ledger`: "쓴 돈의 기록을 읽지 못해 멈췄다. 기록 파일을 고쳐야 다시 돈다."
+    - `llm`: "AI의 답을 잇달아 받지 못해 멈췄다(연결 실패나 붐빔). 다음 차례에 저절로 다시 해 본다." 실행 기록에 `limit`이 있으면 한도 때문이므로 `budget`과 같이 쓰고 붉게 드러내지 않는다(무료 몫이 찬 것을 연결 실패로 말하지 않는다).
+    - `sandbox`: "시험을 돌릴 격리된 자리를 쓸 수 없어 멈췄다. 격리 도구(Docker)가 돌아가야 다시 돈다."
+    - `backlog`: 모으기면 "다음 단계가 밀려 쉬는 중이다(식으로 바꾸기를 기다리는 카드 N개). M개 아래로 줄면 저절로 다시 돈다."(`cards.waiting`, `cards.resume_at`. 없으면 수를 빼고 "기다리는 카드가 줄면"), 그 밖이면 "다음 단계가 밀려 쉬는 중이다. 기다리는 일이 줄면 저절로 다시 돈다."
+    - `error`: "뜻밖의 오류로 멈췄다. 다음 차례에 다시 해 본다. 되풀이되면 엔진의 기록을 본다."
+    - 모르는 까닭: "알 수 없는 까닭으로 멈췄다. 다음 차례에 다시 해 본다." 원래 까닭은 자세히 보기에 있다.
+- 쓴 돈: "오늘 쓴 돈: 1,234원 · 이번 달: 5,678원". 비용 칸이 없거나 `null`이면 "쓴 돈: 아직 볼 수 없음"이다(엔진이 더하는 중). 엔진이 비용 기록을 열지 못해 `{"error": …}`를 주면 주황 "쓴 돈의 기록을 읽지 못했다."다.
+- 카드: "기다리는 카드 N개(코드가 필요한 것 M개)", 읽을 수 없는 카드가 있으면 주황 "읽을 수 없는 카드 파일 N개".
+- 단추: 도는 중이면 **"모두 멈춤"**(한 번에 보낸다. 멈춤은 언제든 안전한 쪽이다), 멈춤이면 **"다시 돌리기"**(한 번 더 묻는다: [RESUME_CONFIRM](../../../src/desktop/renderer/agents.ts#RESUME_CONFIRM) "에이전트가 다시 스스로 전략을 모으고 시험하며, 정해 둔 한도 안에서 돈을 쓴다. 다시 돌릴까요?"). 상태를 모르면 "모두 멈춤"만 보인다(멈춤은 두 번 보내도 된다). 이미 돌던 일은 끊지 않고 다음 일 앞에서 멈춘다는 것을 결과 줄에 적는다: "멈췄다. 하던 일 하나는 마저 끝내고, 그 뒤로는 새 일을 시작하지 않는다."
+- 결과 줄([changeText](../../../src/desktop/renderer/agents.ts#changeText)): 결과 줄에는 차례가 있다. 답이 온 뒤의 다시 읽기는 늘 한다. 카드를 여는 것은 이미 보인 결과 줄만 지운다(지운 줄은 뒤의 덧붙임으로 되살아나지 않는다). 답을 기다리던 '모두 멈춤'과 '다시 돌리기'의 결과는 그사이 다른 카드를 열었어도 반드시 보인다. 카드의 결정은 그사이 다른 카드를 열었으면 실패나 모름일 때만 보이고, 실패와 모름의 글 앞에는 카드 제목을 붙인다("<제목>: 바뀌지 않았다. …"). 늦게 끝난 앞 일의 덧붙임은 뒤 일의 결과 줄을 덮지 않는다. `done`이면 바뀐 것, `refused`면 "바뀌지 않았다."와 까닭, `unknown`이면 "엔진의 답을 받지 못해 바뀌었는지 모른다." 그 뒤 상태를 다시 읽어, 읽었으면 " 상태를 다시 읽었다.", 읽지 못했으면 " 상태도 다시 읽지 못했다."를 붙인다(읽지 못했는데 읽었다고 쓰지 않는다).
+
+**(2) 카드 목록**([cardRows](../../../src/desktop/renderer/agents.ts#cardRows)):
+
+- 거르기: 상태(전체와 [STATUS_LABELS](../../../src/desktop/renderer/agents.ts#STATUS_LABELS)의 이름, 고르면 엔진에 `status`로 묻는다), 출처(전체, arXiv 논문, 공개 알파 목록, 그 밖), 제목의 글(대소문자 무관, 화면 안에서 거른다).
+- 줄마다: 제목(80자에서 자르고 "…", 비었으면 "(제목 없음)"), 상태의 쉬운 이름, 출처의 이름, 지금 상태가 된 날(한국 날짜). 지금 상태가 된 지 14일이 넘었고 아직 닫히지 않은 카드(기다림, 허락, 보류, 못 씀)는 주황 "14일 넘게 그대로"를 붙인다([staleDays](../../../src/desktop/renderer/agents.ts#staleDays)). 줄을 누르면 일지가 열린다.
+- 상태의 쉬운 이름: `ready` 차례를 기다림, `approved` 허락함, `held` 보류함, `rejected_by_human` 거절함, `needs_data` 자료가 없어 못 씀, `needs_operator` 계산법이 없어 못 씀, `not_daily` 하루 단위가 아니라 못 씀, `over_window` 너무 긴 기간이 필요해 못 씀, `duplicate` 이미 있는 것과 같음, `variant` 이미 있는 것의 변형, `taken` 식으로 바꾸는 중, `converted` 식으로 바꿈, `screened` 시험을 마침, `in_experiment` 실험에 들어감, `failed` 실패함, `given_up` 그만둠, `expired` 오래 밀려 닫힘. 모르는 상태는 "알 수 없는 상태"이고 원래 이름은 자세히 보기에 있다.
+- 비었으면 "아직 모은 카드가 없다."(거르기를 했으면 "고른 조건에 맞는 카드가 없다.") 읽을 수 없는 카드 파일과 결정 파일이 깨진 카드는 목록 아래에 수를 알린다: "읽을 수 없는 카드 파일이 N개 있다.", "결정 파일이 깨진 카드 N개는 보류한 것으로 친다." 이름은 자세히 보기에 있다. 엔진이 준 줄 가운데 모양이 틀려 뺀 줄도 "읽을 수 없는 줄 N개를 뺐다."로 알린다.
+
+**(3) 카드의 일지**([journalView](../../../src/desktop/renderer/agents.ts#journalView)):
+
+- 제목, 생각(`idea`), 출처(종류, 출처의 제목, 링크), 식(`calculation.written`이 있으면 그것, 없고 `formula`가 있으면 그것, 코드가 필요한 카드면 "식이 아직 없다. 코드로 만들어야 한다."), 예측 기간("20거래일 뒤를 본다"), 상태의 흐름(때, 쉬운 이름, 바꾼 쪽: 모으기·바꾸기·시험·사람, 까닭), 결정의 이력(때, 허락·보류·거절, 메모, 낸 곳: 앱·명령줄·텔레그램, 지금 쓰이는 결정인지), 시험의 결과(그 카드를 쓴 제안마다 처리 상태와 까닭), 쓴 돈("이 카드를 만드는 데 쓴 돈: 120원", 여러 카드가 나눴으면 "(한 번의 호출로 카드 여럿을 만들어 나눈 값)").
+- 결정이 깨졌으면 주황 "결정 파일이 깨져 보류한 것으로 친다. 다시 결정하면 고쳐진다."
+- 긴 글: 글은 줄을 바꿔 다 보이되 생각과 식은 2,000자에서 자르고 "(길어서 줄임)"을 붙인다. 한 낱말이 길어도 칸 밖으로 나가지 않게 줄을 바꾼다.
+- 자세히 보기(접힌 칸): 카드 ID, 파일의 상태와 상태의 원래 이름, 분류, 근거, 판정과 겹침의 원래 값, 만든 실행, 받은 글의 SHA-256과 파일 자리.
+- 일지를 읽지 못하면 그 까닭(깨진 카드면 `agents_unreadable`의 글, (6))을 보이고 목록은 그대로 둔다. 모양이 틀린 일지(4.12의 모양 검사에 걸림)는 "엔진의 답을 읽을 수 없다."다. 배열 안의 줄 가운데 객체가 아닌 것은 빼고 주황 "이 카드의 기록 가운데 읽지 못한 줄이 있다."를 붙인다.
+
+**(4) 거절, 보류, 허락**: 단추와 메모 칸(400자까지, 없어도 됨)은 일지에 있다. 목록의 줄을 누르면 그 카드의 일지가 열린다.
+
+- **거절**은 한 번 더 묻는다([REJECT_CONFIRM](../../../src/desktop/renderer/agents.ts#REJECT_CONFIRM) "이 카드를 거절한다. 에이전트는 이 카드로 새 시험을 하지 않는다. 이미 끝난 시험과 실험은 되돌리지 않는다. 거절할까요?"). **보류**("잠시 쓰지 않음")는 바로 보낸다. **허락**은 보류하거나 거절한 카드에만 "되돌리기(허락)"로 보이고 바로 보낸다(다시 쓰이게 하는 것이 아니라 막은 것을 푸는 것이라는 뜻으로, 결과 줄에 "막은 것을 풀었다."를 쓴다).
+- 결정은 에이전트가 다음 일 앞에서 듣는다. 결과 줄은 카드의 제목(80자에서 자름)을 넣어 "거절했다: <제목>. 에이전트가 다음 일 앞에서 이 결정을 본다."처럼 쓴다. 보낸 뒤 목록과 일지를 다시 읽는다.
+- 요청 중에는 결정과 멈춤의 단추를 모두 막는다.
+
+**(5) 밖에서 온 글과 링크**: 카드의 제목, 생각, 식, 출처의 제목과 주소는 LLM과 밖의 글에서 왔다. 화면은 글로만 넣고(Vue의 글 넣기, `v-html`을 쓰지 않음) HTML로 풀지 않는다. 링크는 `<a>`로 두지 않고 "브라우저로 열기" 단추로, 주 프로세스의 `openAgentLink`를 부른다. 열 주소는 `new URL(url).href`로 다듬은 것이다(화면과 주 프로세스 모두). 정해진 곳([isAllowedLink](../../../src/desktop/main/contract.ts#isAllowedLink))이 아니면 단추 없이 주소를 글로만 보이고 "정해진 곳이 아니라 열지 않는다."를 붙인다. `openAgentLink`가 없으면(브라우저의 예시) 주소를 글로 보인다.
+
+**(6) 실패의 글**([failureText](../../../src/desktop/renderer/agents.ts#failureText), 원래 `code`는 자세히 보기에):
+
+| 때 | 글 |
+| --- | --- |
+| 엔진 503 `not_configured` | 에이전트를 아직 켜지 않았다. 에이전트가 쓸 폴더를 정하고 엔진을 다시 켜면 여기에 보인다. |
+| 엔진 500 `agents_refused` | 에이전트 폴더가 지켜야 할 곳(저장소, 계좌·데이터 폴더, 키)과 겹쳐 엔진이 읽기를 거절했다. 폴더 설정을 고쳐야 한다. |
+| 엔진 500 `agents_unreadable` | 카드나 기록 파일을 읽지 못했다. 파일이 깨졌을 수 있다. |
+| 엔진 500 `agents_failed` | 엔진이 에이전트 기록을 읽다가 실패했다. 잠시 뒤 다시 읽어 본다. |
+| 엔진 504 `agents_timeout` | 엔진이 30초 안에 답하지 않았다. 잠시 뒤 다시 읽어 본다. |
+| 엔진 404 `card_not_found` | 이 카드를 찾을 수 없다. 목록을 다시 읽는다. |
+| 엔진 400 `bad_request`, 앱의 `bad_request` | 요청의 모양이 틀려 보내지 않았다. |
+| 엔진 503 `shutting_down` | 엔진이 꺼지는 중이다. |
+| 앱의 실패(닿지 못함, 시간 초과, 토큰 거절, 읽을 수 없는 답, 설정 없음) | 주 프로세스가 준 글(4.2) |
+| 그 밖의 엔진 `code` | 엔진이 요청을 처리하지 못했다. |
+
 ## 6. 빌드와 실행
 
 루트에서 npm 스크립트로 실행한다.
@@ -615,6 +699,9 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | [main/dockerCleanup.test.ts](../../../tests/unit/desktop/main/dockerCleanup.test.ts) | [4.11](#411-docker-정리): 네 경로를 토큰과 함께 부름(GET·GET·PUT 본문·POST 본문 없음), 경로마다의 제한 시간(설정 바꾸기 6분 40초를 견딤, 미리 보기 130초), 모양이 틀린 답, 오류 code, `state`의 `enabled` 참·거짓·`null`과 틀린 `state`, 보낸 뒤 시간 초과·끊김은 모름, 보내기 전 실패는 거부, 202의 `started_at`; IPC 네 채널, 앱 밖 거절, 틀린 패치는 엔진을 부르지 않음, 예외를 바꿈, preload의 네 함수 |
 | [renderer/dockerCleanup.test.ts](../../../tests/unit/desktop/renderer/dockerCleanup.test.ts) | [5.10](#510-docker-정리-화면): 크기 쓰기, 주기 이름, 상태의 큰 글(켜짐·꺼짐·깨짐·모름), 예약이 맞지 않음, 빌드 캐시 줄, 마지막 정리(없음, 끝남, 읽지 못함, 실패 목록, 모르는 결과), 앞 요청의 실패, 미리 보기의 글(지울 것 없음, 쓰는 중, 빌드 캐시 켜짐·꺼짐, 꺼진 정리), 설정 바꾸기 결과가 `state.enabled`로 켜짐·꺼짐·확인하지 못함을 정함(모르는 `outcome`, 글과 다른 `outcome`), 켜져 있던 정리가 꺼지면 붉은 띠, 남은 예약, 모름 뒤 다시 읽음, code의 글, 지금 정리를 막는 까닭, 시각과 날수 검사 |
 | [renderer/DockerCleanupPanel.test.ts](../../../tests/unit/desktop/renderer/DockerCleanupPanel.test.ts) | [5.10](#510-docker-정리-화면)·[5.6](#56-메뉴): 예시 자료의 장면마다의 모습, 켜기·끄기·빌드 캐시·지금 정리는 확인 뒤에만 보냄, 바뀐 칸만 저장, 깨진 설정은 끄기와 새로 쓰기(다섯 키), 실패 뒤 `state.enabled`로 보이고 붉은 띠, 모름 뒤 다시 읽음, 정리 중 다시 읽기와 끝난 결과, 꺼짐이면 지금 정리를 누를 수 없음, Docker 없음, 엔진 꺼짐, 메뉴의 `Docker 정리`와 `#cleanup`, 설정 바꾸는 중에 메뉴를 옮겼다 와도 결과와 붉은 띠가 남고 다시 보이면 실제 상태를 읽음, 시작의 답을 잃고 흔적이 없으면 끝났다고 하지 않음, 도는 중 읽기 실패에도 다시 읽음과 겹침으로 끝남 |
+| [main/agents.test.ts](../../../tests/unit/desktop/main/agents.test.ts) | [4.12](#412-에이전트): 여섯 경로를 토큰과 함께 부름(거를 상태, 결정의 본문, 멈춤·다시 돎의 본문 없음), 모양이 틀린 답, 목록의 틀린 줄 빼기, 엔진의 오류 `code`와 `from`(엔진의 `not_configured`와 앱의 `not_configured`), 보낸 뒤 끊김의 `unknown`, 보내기 전 실패의 `refused`, IPC의 인자 검사와 예외, 링크의 허락 목록과 `openExternal`, 예시 자료의 장면과 결정·멈춤, 확실히 바뀌지 않은 코드만 `refused`(꺼지는 중·내부 오류·모르는 코드는 `unknown`), 멈춤은 `stopped` 참·다시 돎은 거짓일 때만 `done`, 모양이 틀린 일지, 다듬은 링크 |
+| [renderer/agents.test.ts](../../../tests/unit/desktop/renderer/agents.test.ts) | [5.11](#511-전략-카드-화면): 상태의 쉬운 이름(모든 상태와 모르는 상태), 출처의 이름, 제목 자르기와 빈 제목, 14일 넘게 그대로, 거르기(상태·출처·제목), 에이전트 상태의 글(도는 중·멈춤·모름, 마지막 실행, 쓴 돈과 없는 칸), 일지의 글(식이 없음, 긴 글 줄임, 결정의 이력, 시험의 결과, 나눈 돈, 깨진 결정), 실패의 글 모두, 결과 줄, 끝난 까닭의 짧은 이름과 멈춘 까닭·다시 도는 방법(붉게 드러낼 것), 결과 줄의 카드 제목, 다시 읽었는지의 사실, 다듬은 링크, 같은 오류 글을 짧게 바꿈 |
+| [renderer/AgentsPanel.test.ts](../../../tests/unit/desktop/renderer/AgentsPanel.test.ts) | [5.11](#511-전략-카드-화면)·[5.6](#56-메뉴): 예시 자료의 장면마다의 모습, 멈춤은 한 번에, 다시 돌리기와 거절은 확인 뒤에만 보내고 취소하면 보내지 않음, 보류·허락, 결과 줄과 다시 읽기, 일지와 링크(정해진 곳만 열기 단추, 아닌 곳은 글), 글을 HTML로 풀지 않음(`v-html` 없음, 꺾쇠 글이 그대로 보임), 빈 목록·거른 빈 목록·깨진 카드, 메뉴를 옮겨도 결과가 남고 숨은 동안 읽지 않음, 다른 화면의 동작이 그대로, 멈춘 까닭과 붉은 줄(오류, 읽지 못한 실행 기록, 쓴 돈의 기록), 다시 읽지 못했을 때의 결과 줄, 모양이 틀린 줄, 같은 오류 글은 한 번만(모델·Docker 정리 화면 포함) |
 | [main/sample.test.ts](../../../tests/unit/desktop/main/sample.test.ts) | [4.4](#44-예시-자료): 예시 자료의 모양과 합(총액 = 현금 + 보유), 정지를 누르면 켜짐, 예시 회원 계정의 로그인·로그아웃과 실패 흉내, 이메일 가리기, 예시 키 관리의 열두 개 키와 넣기·지우기, 실패 흉내, 예시 모델 자료가 실제 `catalog` 모양(견줄 기준의 `metrics`, 전략 시도, 수 `predictions`, 운용 구간의 `number`·`training`), 예시 자동 투자(처음 켜짐, 끄고 켬, 이미 그 상태면 기록 그대로, 장면 넷) |
 | [main/ipc.test.ts](../../../tests/unit/desktop/main/ipc.test.ts) | [4.5](#45-ipc와-그림-남기기): 채널 등록, 앱 밖에서 보낸 요청 거절(다른 `file:` HTML과 프레임 없음 포함, `isAppPage`의 쿼리·경로, 설치 경로의 특수 글자), 정지 예외는 `maybe`, 까닭 검사, 예외를 실패로 바꿈, preload가 내놓는 함수와 채널 이름이 같고 토큰을 다루지 않음; [4.6](#46-회원-계정): 네 채널 등록, 앱 밖 거절, 이메일·비밀번호 검사, 예외를 비밀번호 없이 실패로 바꿈, preload가 아홉 함수만 내놓고 콘솔·저장소를 쓰지 않음; [4.7](#47-키-관리): 세 채널 등록, 앱 밖 거절, 모르는 이름·틀린 값은 엔진을 부르지 않음, 예외를 값 없이 실패로 바꿈; [4.8](#48-모델-관리): 세 채널 등록, 앱 밖 거절, 틀린 종류·번호는 엔진을 부르지 않음, 예외를 `bad_response`로, preload가 열여섯 함수만 내놓고 시작 화면의 채널은 인자가 없음; [4.9](#49-엔진-띄우기): 네 채널 등록, 화면이 보낸 인자(명령 글)를 넘기지 않음, 앱 밖 거절, 예외, 자동 투자의 두 채널과 앱 화면만 받음, 틀린 인자는 엔진을 부르지 않음, 예외를 바꿈, preload의 두 함수 |
 | [renderer/dashboard.test.ts](../../../tests/unit/desktop/renderer/dashboard.test.ts) | [5.2](#52-표시-규칙): 금액과 비율의 표시, 모르는 값, 계좌 종류의 띠, 현금 비중, 오늘 바뀐 금액과 입출금, 오늘이 아닌 계좌 조회의 제목, 비중 차이, 그래프, 주문 줄(증권사 거부·취소는 접수가 아님), 안전 요약(설정 오류, 주문 기록만 깨짐, `halted` 없음은 모름), 정지 결과의 글, 연결 실패에 마지막 자료 남기기 |

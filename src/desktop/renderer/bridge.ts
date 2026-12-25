@@ -1,7 +1,17 @@
 // 화면이 자료를 받는 쪽을 고른다: preload가 내놓은 window.roboframework, 브라우저의 ?sample=1, 없음.
 // @doc: knowledge/semantic/design/Desktop.md#5-화면
 
-import type { AuthSource, AutoTradingSource, DashboardSource, DockerCleanupSource, KeySource, LauncherSource, ModelSource } from "../main/contract";
+import type {
+  AgentLinkOpener,
+  AgentSource,
+  AuthSource,
+  AutoTradingSource,
+  DashboardSource,
+  DockerCleanupSource,
+  KeySource,
+  LauncherSource,
+  ModelSource,
+} from "../main/contract";
 import { createSampleSource } from "../main/sample";
 
 declare global {
@@ -12,7 +22,9 @@ declare global {
       Partial<ModelSource> &
       Partial<LauncherSource> &
       Partial<AutoTradingSource> &
-      Partial<DockerCleanupSource>;
+      Partial<DockerCleanupSource> &
+      Partial<AgentSource> &
+      Partial<AgentLinkOpener>;
   }
 }
 
@@ -26,15 +38,18 @@ export function pickBridge(
       Partial<ModelSource> &
       Partial<LauncherSource> &
       Partial<AutoTradingSource> &
-      Partial<DockerCleanupSource>)
+      Partial<DockerCleanupSource> &
+      Partial<AgentSource> &
+      Partial<AgentLinkOpener>)
   | null {
   if (target.roboframework !== undefined) {
     return target.roboframework;
   }
   const params = new URLSearchParams(target.location.search);
   if (params.get("sample") === "1") {
-    // `&engine=<장면>`으로 시작 화면의, `&auto=<장면>`으로 자동 투자의, `&cleanup=<장면>`으로 Docker 정리의 예시 장면을 고른다(4.9~4.11).
-    return createSampleSource(undefined, params.get("engine"), params.get("auto"), params.get("cleanup"));
+    // `&engine=<장면>`으로 시작 화면의, `&auto=<장면>`으로 자동 투자의, `&cleanup=<장면>`으로 Docker 정리의,
+    // `&agents=<장면>`으로 전략 카드의 예시 장면을 고른다(4.9~4.12).
+    return createSampleSource(undefined, params.get("engine"), params.get("auto"), params.get("cleanup"), params.get("agents"));
   }
   return null;
 }
@@ -119,4 +134,27 @@ export function pickDockerCleanup(bridge: (DashboardSource & Partial<DockerClean
     return null;
   }
   return bridge as DockerCleanupSource;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export function pickAgents(bridge: (DashboardSource & Partial<AgentSource>) | null): AgentSource | null {
+  // 에이전트의 함수 여섯이 모두 있을 때만 쓴다. 없으면 메뉴에 전략 카드가 없다. 링크 열기는 따로 고른다.
+  if (
+    bridge === null ||
+    typeof bridge.loadAgentStatus !== "function" ||
+    typeof bridge.listAgentCards !== "function" ||
+    typeof bridge.showAgentCard !== "function" ||
+    typeof bridge.decideAgentCard !== "function" ||
+    typeof bridge.stopAgents !== "function" ||
+    typeof bridge.resumeAgents !== "function"
+  ) {
+    return null;
+  }
+  return bridge as AgentSource;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export function pickLinkOpener(bridge: Partial<AgentLinkOpener> | null): AgentLinkOpener | null {
+  // 주 프로세스만 링크를 연다. 브라우저의 예시에는 없고, 그때 화면은 주소를 글로만 보인다.
+  return bridge !== null && typeof bridge.openAgentLink === "function" ? (bridge as AgentLinkOpener) : null;
 }

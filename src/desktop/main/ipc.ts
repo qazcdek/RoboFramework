@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 
 import {
+  AGENT_CHANNELS,
+  AGENT_STATUSES,
   AUTO_TRADING_CHANNELS,
   AUTH_CHANNELS,
   CHANNELS,
@@ -17,9 +19,17 @@ import {
   LAUNCH_CHANNELS,
   MAX_CREDENTIAL_LENGTH,
   MAX_KEY_VALUE_LENGTH,
+  MAX_AGENT_NOTE_LENGTH,
   MAX_REASON_LENGTH,
+  isAllowedLink,
 } from "./contract.js";
 import type {
+  AgentCardList,
+  AgentChange,
+  AgentJournal,
+  AgentResult,
+  AgentSource,
+  AgentStatus,
   AutoTradingChange,
   AutoTradingResult,
   AutoTradingSource,
@@ -416,6 +426,120 @@ export function registerDockerCleanupHandlers(ipcMain: Pick<IpcMain, "handle">, 
       return await source.runDockerCleanup();
     } catch {
       return { outcome: "unknown", startedAt: null, code: "bad_response", message: "Docker 정리를 시작하다가 앱 안에서 오류가 났다." };
+    }
+  });
+}
+
+// 카드 ID의 모양(EngineApi.md 2.27): c-와 16진수 16자.
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export function isAgentCardId(value: unknown): value is string {
+  return typeof value === "string" && /^c-[0-9a-f]{16}$/.test(value);
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export function registerAgentHandlers(
+  ipcMain: Pick<IpcMain, "handle">,
+  source: AgentSource,
+  appUrl: string,
+  openExternal: (url: string) => Promise<void>,
+): void {
+  const guard = (event: IpcMainInvokeEvent): void => {
+    if (!isAppPage(event.senderFrame?.url ?? "", appUrl)) {
+      throw new Error("refused: not the app page");
+    }
+  };
+  const badRequest = { code: "bad_request", message: "요청의 모양이 틀려 보내지 않았다.", from: "app" as const };
+  const readFailed = <T>(): AgentResult<T> => ({
+    data: null,
+    failure: { code: "bad_response", message: "에이전트 기록을 읽다가 앱 안에서 오류가 났다.", from: "app" },
+  });
+  const changeFailed = (): AgentChange => ({
+    outcome: "unknown",
+    data: null,
+    failure: { code: "bad_response", message: "요청을 보내다가 앱 안에서 오류가 났다.", from: "app" },
+  });
+  const statuses: readonly string[] = AGENT_STATUSES;
+
+  ipcMain.handle(AGENT_CHANNELS.status, async (event): Promise<AgentResult<AgentStatus>> => {
+    guard(event);
+    try {
+      return await source.loadAgentStatus();
+    } catch {
+      return readFailed();
+    }
+  });
+
+  ipcMain.handle(AGENT_CHANNELS.cards, async (event, status: unknown): Promise<AgentResult<AgentCardList>> => {
+    guard(event);
+    if (status !== null && (typeof status !== "string" || !statuses.includes(status))) {
+      return { data: null, failure: badRequest };
+    }
+    try {
+      return await source.listAgentCards(status);
+    } catch {
+      return readFailed();
+    }
+  });
+
+  ipcMain.handle(AGENT_CHANNELS.card, async (event, cardId: unknown): Promise<AgentResult<AgentJournal>> => {
+    guard(event);
+    if (!isAgentCardId(cardId)) {
+      return { data: null, failure: badRequest };
+    }
+    try {
+      return await source.showAgentCard(cardId);
+    } catch {
+      return readFailed();
+    }
+  });
+
+  ipcMain.handle(AGENT_CHANNELS.decide, async (event, cardId: unknown, choice: unknown, note: unknown): Promise<AgentChange> => {
+    guard(event);
+    if (
+      !isAgentCardId(cardId) ||
+      (choice !== "approve" && choice !== "hold" && choice !== "reject") ||
+      typeof note !== "string" ||
+      note.length > MAX_AGENT_NOTE_LENGTH
+    ) {
+      return { outcome: "refused", data: null, failure: badRequest };
+    }
+    try {
+      return await source.decideAgentCard(cardId, choice, note);
+    } catch {
+      return changeFailed();
+    }
+  });
+
+  ipcMain.handle(AGENT_CHANNELS.stop, async (event): Promise<AgentChange> => {
+    guard(event);
+    try {
+      return await source.stopAgents();
+    } catch {
+      return changeFailed();
+    }
+  });
+
+  ipcMain.handle(AGENT_CHANNELS.resume, async (event): Promise<AgentChange> => {
+    guard(event);
+    try {
+      return await source.resumeAgents();
+    } catch {
+      return changeFailed();
+    }
+  });
+
+  ipcMain.handle(AGENT_CHANNELS.openLink, async (event, url: unknown): Promise<boolean> => {
+    guard(event);
+    // 카드의 주소는 밖에서 왔다. 정해진 곳의 http·https만 바깥 브라우저로 연다.
+    if (!isAllowedLink(url)) {
+      return false;
+    }
+    try {
+      // 다듬은 주소를 연다(isAllowedLink가 이미 URL로 읽었다).
+      await openExternal(new URL(url).href);
+      return true;
+    } catch {
+      return false;
     }
   });
 }

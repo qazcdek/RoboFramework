@@ -518,6 +518,18 @@ export interface ViewState {
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#52-표시-규칙
+export const SAME_FAILURE = "위와 같은 까닭으로 읽지 못했다.";
+
+// 같은 오류 글을 두 번 보이지 않는다. 이미 보이는 글과 같으면 짧은 글로 바꾼다.
+// @doc: knowledge/semantic/design/Desktop.md#52-표시-규칙
+export function repeatedFailure(text: string | null, shown: ReadonlyArray<string | null | undefined>): string | null {
+  if (text === null || text === "") {
+    return text;
+  }
+  return shown.some((item) => item === text) ? SAME_FAILURE : text;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#52-표시-규칙
 export function initialState(): ViewState {
   return { loading: true, source: null, data: null, dataFetchedAt: null, lastAttemptAt: null, failure: null };
 }

@@ -730,3 +730,182 @@ export const DOCKER_CLEANUP_CHANNELS = {
   set: "docker-cleanup:set",
   run: "docker-cleanup:run",
 } as const;
+
+// 에이전트의 전략 카드와 멈춤(M5-T3). 계약은 EngineApi.md 2.26·2.27이다. 앱은 에이전트 폴더를 직접 읽거나 쓰지 않는다.
+
+// 엔진이 아는 카드의 상태(EngineAgents.md 3.2). 목록을 거를 때 이 가운데 하나만 보낸다.
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export const AGENT_STATUSES = [
+  "ready",
+  "approved",
+  "held",
+  "rejected_by_human",
+  "needs_data",
+  "needs_operator",
+  "not_daily",
+  "over_window",
+  "duplicate",
+  "variant",
+  "taken",
+  "converted",
+  "screened",
+  "in_experiment",
+  "failed",
+  "given_up",
+  "expired",
+] as const;
+
+// 결정의 메모 길이 한도(EngineApi.md 2.26).
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export const MAX_AGENT_NOTE_LENGTH = 400;
+
+// 카드의 링크를 바깥 브라우저로 열어도 되는 곳.
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export const ALLOWED_LINK_HOSTS: readonly string[] = ["arxiv.org", "www.arxiv.org", "export.arxiv.org", "doi.org", "github.com"];
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export type AgentChoice = "approve" | "hold" | "reject";
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export interface AgentCardSourceRef {
+  kind?: string | null;
+  id?: string | null;
+  url?: string | null;
+  title?: string | null;
+  [key: string]: unknown;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export interface AgentCardItem {
+  card_id: string;
+  status?: string | null;
+  stored_status?: string | null;
+  title?: string | null;
+  category?: string | null;
+  source?: AgentCardSourceRef | null;
+  since?: string | null;
+  created_at?: string | null;
+  feasibility?: string | null;
+  overlap?: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export interface AgentCardList {
+  count: number;
+  cards: AgentCardItem[];
+  broken: string[];
+  broken_decisions: string[];
+  // 모양이 틀려 앱이 뺀 줄의 수.
+  dropped: number;
+}
+
+// 카드의 일지(EngineApi.md 2.26). 엔진의 칸을 그대로 두고 화면이 쓰는 것만 이름 짓는다.
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export interface AgentJournal {
+  card_id: string;
+  status?: string | null;
+  stored_status?: string | null;
+  title?: string | null;
+  idea?: string | null;
+  category?: string | null;
+  source?: AgentCardSourceRef | null;
+  calculation?: { kind?: string; formula?: string | null; written?: string | null; notes?: string | null; [key: string]: unknown } | null;
+  horizon_days?: number | null;
+  evidence?: string | null;
+  feasibility?: unknown;
+  overlap?: unknown;
+  created_by?: unknown;
+  history?: Array<{ at?: string; status?: string; by?: string; reason?: string | null }> | null;
+  decision?: { choice?: string; at?: string; note?: string | null } | null;
+  decision_broken?: boolean;
+  decision_log?: Array<{ at?: string; choice?: string; note?: string | null; by?: string; applied?: boolean; broken?: boolean }> | null;
+  proposals?: Array<{ agent?: string; number?: number; kind?: string; submitted_at?: string; mark?: { state?: string; reason?: string | null; at?: string | null } | null }> | null;
+  runs?: unknown[] | null;
+  cost?: { cost_krw?: string | null; shared?: boolean } | null;
+  raw?: { kind?: string | null; id?: string | null; text_sha256?: string | null; file?: string | null } | null;
+  [key: string]: unknown;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export interface AgentStatus {
+  stopped: boolean;
+  now?: string | null;
+  last_runs?: Record<
+    string,
+    { run?: number; started_at?: string | null; reason?: string | null; finished_at?: string | null; spent?: unknown; broken?: boolean; limit?: string | null } | null
+  > | null;
+  cards?: { count?: number; waiting?: number; waiting_code?: number; broken?: number; stop_at?: number; resume_at?: number } | null;
+  week?: unknown;
+  // 엔진이 더하는 중. 없거나 null이면 화면은 비워 보인다.
+  spent?: { today_krw?: string | null; month_krw?: string | null; error?: string } | null;
+}
+
+// from: engine은 엔진이 3.2 모양의 오류로 답함(code는 2.27의 것), app은 앱 쪽의 실패(code는 LoadFailureKind 등).
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export interface AgentFailure {
+  code: string;
+  message: string;
+  from: "engine" | "app";
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export interface AgentResult<T> {
+  data: T | null;
+  failure: AgentFailure | null;
+}
+
+// done: 엔진이 200으로 답함. refused: 바뀌지 않음이 확실함. unknown: 보낸 뒤 답을 받지 못해 모름.
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export interface AgentChange {
+  outcome: "done" | "refused" | "unknown";
+  data: Record<string, unknown> | null;
+  failure: AgentFailure | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export interface AgentSource {
+  loadAgentStatus(): Promise<AgentResult<AgentStatus>>;
+  listAgentCards(status: string | null): Promise<AgentResult<AgentCardList>>;
+  showAgentCard(cardId: string): Promise<AgentResult<AgentJournal>>;
+  decideAgentCard(cardId: string, choice: AgentChoice, note: string): Promise<AgentChange>;
+  stopAgents(): Promise<AgentChange>;
+  resumeAgents(): Promise<AgentChange>;
+}
+
+// 카드의 링크를 바깥 브라우저로 여는 함수. 주 프로세스만 가진다(정해진 곳이 아니면 거짓).
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export interface AgentLinkOpener {
+  openAgentLink(url: string): Promise<boolean>;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export const AGENT_CHANNELS = {
+  status: "agents:status",
+  cards: "agents:cards",
+  card: "agents:card",
+  decide: "agents:decide",
+  stop: "agents:stop",
+  resume: "agents:resume",
+  openLink: "agents:open-link",
+} as const;
+
+// 카드의 주소를 바깥 브라우저로 열어도 되는지. http·https이고 사용자·비밀번호·포트가 없고 정해진 이름일 때만 참이다.
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export function isAllowedLink(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 2000) {
+    return false;
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    return false;
+  }
+  if (url.username !== "" || url.password !== "" || url.port !== "") {
+    return false;
+  }
+  return ALLOWED_LINK_HOSTS.includes(url.hostname.toLowerCase());
+}

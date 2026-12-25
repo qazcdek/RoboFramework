@@ -123,7 +123,7 @@ describe("ModelsPanel", () => {
     expect(wrapper.get("[data-test=models-mismatch]").text()).toContain("설정의 운용 시도(2번)와 목표 파일의 운용 시도(3번)가 다르다");
   });
 
-  it("실험 기록 폴더 설정이 없으면 까닭을 보인다", async () => {
+  it("실험 기록 폴더 설정이 없으면 까닭을 한 번만 보인다", async () => {
     const failure = { data: null, failure: { code: "not_configured", message: "not set" } };
     const wrapper = await panel({
       loadCurrentModels: async () => failure,
@@ -131,7 +131,8 @@ describe("ModelsPanel", () => {
       showAttempt: async () => failure,
     });
     expect(wrapper.get("[data-test=models-current-failure]").text()).toContain("실험 기록 폴더 설정이 없다");
-    expect(wrapper.get("[data-test=models-list-failure]").text()).toContain("실험 기록 폴더 설정이 없다");
+    // 같은 까닭은 아래 칸에서 다시 쓰지 않는다(Desktop.md 5.6).
+    expect(wrapper.get("[data-test=models-list-failure]").text()).toBe("위와 같은 까닭으로 읽지 못했다.");
     expect(wrapper.find("[data-test=models-list]").exists()).toBe(false);
   });
 

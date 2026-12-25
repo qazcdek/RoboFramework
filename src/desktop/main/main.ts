@@ -13,7 +13,7 @@ const options = parseLaunchOptions(process.argv, process.env);
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 // 예시 자료는 명령을 돌리지 않는다. 엔진은 앱이 띄운다(4.9).
 const launcher = options.sample ? null : createLauncher({ repoRoot, env: process.env });
-// 계좌 화면, 회원 계정, 키 관리, 모델 관리, 자동 투자, Docker 정리, 시작 화면은 같은 쪽(엔진이나 예시 자료)이 맡는다.
+// 계좌 화면, 회원 계정, 키 관리, 모델 관리, 자동 투자, Docker 정리, 전략 카드, 시작 화면은 같은 쪽(엔진이나 예시 자료)이 맡는다.
 const sample = options.sample ? createSampleSource() : null;
 const engine =
   launcher === null ? null : watchDashboard(createEngineSource(process.env, { tokenFile: () => launcher.tokenFile() }), launcher);
@@ -28,6 +28,7 @@ if (source !== null) {
     models: source,
     autoTrading: source,
     dockerCleanup: source,
+    agents: source,
     launcher: sample ?? launcher ?? undefined,
     ...(options.screenshotPath === null ? {} : { screenshotPath: options.screenshotPath }),
   });

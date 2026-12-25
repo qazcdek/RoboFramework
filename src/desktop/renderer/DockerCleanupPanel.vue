@@ -29,11 +29,13 @@ import {
   timeProblem,
   type ChangeLines,
 } from "./dockerCleanup";
+import { repeatedFailure } from "./dashboard";
 
 const props = withDefaults(
   // active: 메뉴에서 이 화면이 보이는지. 숨겨졌다 다시 보이면 상태를 다시 읽는다(App이 화면을 지우지 않고 숨긴다).
-  defineProps<{ source: DockerCleanupSource; pollMs?: number; active?: boolean }>(),
-  { pollMs: 3000, active: true },
+  // shownFailure: 위의 연결 실패 알림에 이미 보이는 글. 같은 글은 다시 쓰지 않는다(5.6).
+  defineProps<{ source: DockerCleanupSource; pollMs?: number; active?: boolean; shownFailure?: string | null }>(),
+  { pollMs: 3000, active: true, shownFailure: null },
 );
 
 const status = ref<DockerCleanupResult<DockerCleanupStatus> | null>(null);
@@ -235,7 +237,7 @@ onUnmounted(() => {
 
     <div class="cleanup__box" data-test="cleanup-status">
       <p class="cleanup__headline" data-test="cleanup-headline">{{ view.headline }}</p>
-      <p v-if="view.failure" class="warn" data-test="cleanup-failure">{{ view.failure }}</p>
+      <p v-if="view.failure" class="warn" data-test="cleanup-failure">{{ repeatedFailure(view.failure, [props.shownFailure]) }}</p>
       <p v-for="line in view.lines" :key="line" class="small" data-test="cleanup-line">{{ line }}</p>
       <p v-for="line in view.warnings" :key="line" class="small cleanup__warn" data-test="cleanup-warning">{{ line }}</p>
       <p v-if="status?.data?.settings_file" class="small muted" data-test="cleanup-files">

@@ -25,9 +25,11 @@ import {
   unreadNote,
   statusLabel,
 } from "./models";
+import { repeatedFailure } from "./dashboard";
 import { formatKst } from "./dashboard";
 
-const props = defineProps<{ models: ModelSource }>();
+// shownFailure: 위의 연결 실패 알림에 이미 보이는 글. 같은 글은 다시 쓰지 않는다(5.6).
+const props = withDefaults(defineProps<{ models: ModelSource; shownFailure?: string | null }>(), { shownFailure: null });
 
 const current = ref<ModelResult<CurrentModels> | null>(null);
 const kind = ref<ModelKind>("prediction");
@@ -109,7 +111,7 @@ onMounted(() => {
     <div class="models-current" data-test="models-current">
       <h3>지금 매매에 쓰는 모델</h3>
       <p v-if="current === null" class="muted">읽는 중</p>
-      <p v-else-if="current.failure" class="warn" data-test="models-current-failure">{{ modelFailure(current.failure.code) }}</p>
+      <p v-else-if="current.failure" class="warn" data-test="models-current-failure">{{ repeatedFailure(modelFailure(current.failure.code), [props.shownFailure]) }}</p>
       <template v-else-if="now">
         <p v-if="now.mismatch" class="models-mismatch" data-test="models-mismatch">{{ now.mismatch }}</p>
         <p v-if="now.note" class="warn" data-test="models-current-note">{{ now.note }}</p>
@@ -145,7 +147,7 @@ onMounted(() => {
 
     <p class="small models-warning" data-test="models-warning">{{ SELECTION_WARNING }}</p>
     <p v-if="list === null" class="muted">시도 목록을 읽는 중</p>
-    <p v-else-if="list.failure" class="warn" data-test="models-list-failure">{{ modelFailure(list.failure.code) }}</p>
+    <p v-else-if="list.failure" class="warn" data-test="models-list-failure">{{ repeatedFailure(modelFailure(list.failure.code), [props.shownFailure, current?.failure ? modelFailure(current.failure.code) : null]) }}</p>
     <template v-else-if="list.data">
       <p class="small" data-test="models-count">
         시도 {{ list.data.attempt_count }}번<span v-if="list.data.broken_count > 0" class="warn"> · 깨진 기록 {{ list.data.broken_count }}개(보기만 하고 건너뜀)</span>

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { captureWindow, createMainWindow, parseLaunchOptions, startApp } from "../../../../src/desktop/main/app";
 import type { BrowserWindow } from "electron";
-import { AUTH_CHANNELS, CHANNELS, KEY_CHANNELS, LAUNCH_CHANNELS, MODEL_CHANNELS } from "../../../../src/desktop/main/contract";
+import { AGENT_CHANNELS, AUTH_CHANNELS, CHANNELS, KEY_CHANNELS, LAUNCH_CHANNELS, MODEL_CHANNELS } from "../../../../src/desktop/main/contract";
 import { createSampleSource } from "../../../../src/desktop/main/sample";
 
 const electron = vi.hoisted(() => {
@@ -38,14 +38,15 @@ const electron = vi.hoisted(() => {
     quit: vi.fn(),
     exit: vi.fn(),
   };
-  return { app, BrowserWindow, handlers, windows, state, ipcMain, ipcHandlers, capturePage };
+  const shell = { openExternal: vi.fn(async (_url: string) => undefined) };
+  return { app, BrowserWindow, handlers, windows, state, ipcMain, ipcHandlers, capturePage, shell };
 });
 
 const fsMock = vi.hoisted(() => ({ writeFile: vi.fn(async (_path: string, _data: unknown) => undefined) }));
 vi.mock("node:fs/promises", () => ({ writeFile: fsMock.writeFile, readFile: vi.fn() }));
 
 // vi.mock은 파일 맨 위로 끌어올려져 위의 import보다 먼저 적용된다.
-vi.mock("electron", () => ({ app: electron.app, BrowserWindow: electron.BrowserWindow, ipcMain: electron.ipcMain }));
+vi.mock("electron", () => ({ app: electron.app, BrowserWindow: electron.BrowserWindow, ipcMain: electron.ipcMain, shell: electron.shell }));
 
 const originalPlatform = process.platform;
 
@@ -205,6 +206,19 @@ describe("preload와 IPC, 그림 남기기", () => {
     startApp("/app/renderer/index.html", { source, auth: source });
     await flushPromises();
     expect([...electron.ipcHandlers.keys()].sort()).toEqual([CHANNELS.load, CHANNELS.stop, ...Object.values(AUTH_CHANNELS)].sort());
+  });
+
+  it("에이전트를 주면 그 채널 일곱을 등록하고 정해진 곳의 링크만 바깥 브라우저로 연다", async () => {
+    const source = createSampleSource();
+    startApp("/app/renderer/index.html", { source, agents: source });
+    await flushPromises();
+    expect([...electron.ipcHandlers.keys()].sort()).toEqual([CHANNELS.load, CHANNELS.stop, ...Object.values(AGENT_CHANNELS)].sort());
+    const open = electron.ipcHandlers.get(AGENT_CHANNELS.openLink) as (event: unknown, url: unknown) => Promise<boolean>;
+    const app = { senderFrame: { url: "file:///app/renderer/index.html" } };
+    expect(await open(app, "https://arxiv.org/abs/2701.00001")).toBe(true);
+    expect(electron.shell.openExternal).toHaveBeenCalledWith("https://arxiv.org/abs/2701.00001");
+    expect(await open(app, "https://evil.example.com/")).toBe(false);
+    expect(electron.shell.openExternal).toHaveBeenCalledTimes(1);
   });
 
   it("그림 경로를 주면 창을 연 뒤 PNG를 쓰고 끝낸다", async () => {

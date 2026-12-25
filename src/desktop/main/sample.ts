@@ -21,6 +21,7 @@ import type {
   DashboardResult,
   DashboardSource,
   DockerCleanupSource,
+  AgentSource,
   HistoryDay,
   HistoryResponse,
   OrdersResponse,
@@ -28,6 +29,7 @@ import type {
   StopResult,
   TargetsResponse,
 } from "./contract.js";
+import { sampleAgents } from "./sampleAgents.js";
 import { sampleDockerCleanup } from "./sampleCleanup.js";
 import { sampleLauncher } from "./sampleLauncher.js";
 import { sampleModels } from "./sampleModels.js";
@@ -281,7 +283,8 @@ export function createSampleSource(
   engineScene: string | null = null,
   autoScene: string | null = null,
   cleanupScene: string | null = null,
-): DashboardSource & AuthSource & KeySource & ModelSource & LauncherSource & AutoTradingSource & DockerCleanupSource {
+  agentScene: string | null = null,
+): DashboardSource & AuthSource & KeySource & ModelSource & LauncherSource & AutoTradingSource & DockerCleanupSource & AgentSource {
   let halt: { halted_at: string; reason: string } | null = null;
   // 예시 회원 계정: 메모리에만 두고 비밀번호는 견주기만 하고 남기지 않는다.
   let signedInEmail: string | null = null;
@@ -299,6 +302,7 @@ export function createSampleSource(
     ...sampleLauncher(engineScene, now),
     ...sampleAutoTrading(autoScene, now),
     ...sampleDockerCleanup(cleanupScene, now),
+    ...sampleAgents(agentScene, now),
     async loadDashboard(): Promise<DashboardResult> {
       return { source: "sample", fetchedAt: now().toISOString(), data: sampleDashboard(halt), failure: null };
     },

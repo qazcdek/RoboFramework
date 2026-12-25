@@ -5,6 +5,14 @@ import { readFile as readFileAsync } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 
 import type {
+  AgentCardItem,
+  AgentCardList,
+  AgentChange,
+  AgentChoice,
+  AgentJournal,
+  AgentResult,
+  AgentSource,
+  AgentStatus,
   AutoTradingChange,
   AutoTradingResponse,
   AutoTradingResult,
@@ -84,6 +92,8 @@ export interface EngineDeps {
   cleanupPreviewTimeoutMs: number;
   // Docker 정리 설정 바꾸기의 제한 시간. 엔진이 도구 명령을 셋까지(각 120초) 차례로 부를 수 있어 6분을 견딘다.
   cleanupSettingsTimeoutMs: number;
+  // 에이전트 경로의 제한 시간. 엔진이 자식 프로세스를 30초까지 기다리므로 그보다 길다.
+  agentTimeoutMs: number;
   // 오래 걸리는 요청(Docker 정리 설정 바꾸기)에 쓰는 fetch. Node의 fetch는 응답 머리를 300초까지만 기다리므로
   // 기본은 node:http로 부르는 localHttpFetch다(제한 시간은 call의 것만 쓴다). fetch를 주고 이것을 주지 않으면 그 fetch를 쓴다.
   longFetch: typeof fetch;
@@ -127,7 +137,7 @@ function stopFailure(outcome: "not_stopped" | "maybe", detail: string | null): S
 export function createEngineSource(
   env: Record<string, string | undefined>,
   deps: Partial<EngineDeps> = {},
-): DashboardSource & AuthSource & KeySource & ModelSource & AutoTradingSource & DockerCleanupSource {
+): DashboardSource & AuthSource & KeySource & ModelSource & AutoTradingSource & DockerCleanupSource & AgentSource {
   const fetchImpl = deps.fetch ?? fetch;
   const longFetchImpl = deps.longFetch ?? deps.fetch ?? (localHttpFetch as unknown as typeof fetch);
   const readFile = deps.readFile ?? ((path: string) => readFileAsync(path, "utf8"));
@@ -140,6 +150,7 @@ export function createEngineSource(
   const modelTimeoutMs = deps.modelTimeoutMs ?? 75000;
   const cleanupPreviewTimeoutMs = deps.cleanupPreviewTimeoutMs ?? 130000;
   const cleanupSettingsTimeoutMs = deps.cleanupSettingsTimeoutMs ?? 400000;
+  const agentTimeoutMs = deps.agentTimeoutMs ?? 40000;
   const fixedTokenFile = env.ROBOFRAMEWORK_ENGINE_TOKEN_FILE?.trim() || null;
   const base = parseBase(env.ROBOFRAMEWORK_ENGINE_URL?.trim() || DEFAULT_URL);
 
@@ -328,7 +339,93 @@ export function createEngineSource(
     return { data: null, failure: engineError(body, status) };
   }
 
+  async function agentRead<T>(path: string, shape: (body: unknown) => T | null): Promise<AgentResult<T>> {
+    let status: number;
+    let body: unknown;
+    try {
+      ({ status, body } = await call(path, {}, agentTimeoutMs));
+    } catch (error) {
+      const failure = toFailure(error);
+      return { data: null, failure: { code: failure.kind, message: cleanupFailureText(failure), from: "app" } };
+    }
+    if (status === 200) {
+      const data = shape(body);
+      return data === null
+        ? { data: null, failure: { code: "bad_response", message: MESSAGES.bad_response, from: "app" } }
+        : { data, failure: null };
+    }
+    const { code, message } = engineError(body, status);
+    return { data: null, failure: { code, message, from: code.startsWith("http_") ? "app" : "engine" } };
+  }
+
+  async function agentChange(path: string, body: unknown, shape: (value: unknown) => boolean): Promise<AgentChange> {
+    let status: number;
+    let reply: unknown;
+    try {
+      ({ status, body: reply } = await call(
+        path,
+        body === undefined
+          ? { method: "POST" }
+          : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+        agentTimeoutMs,
+      ));
+    } catch (error) {
+      const failure = toFailure(error);
+      // 보내기 전에 실패했거나 토큰을 거절당했으면 바뀌지 않은 것이 확실하다. 보낸 뒤의 실패는 모른다.
+      const certain = error instanceof Failure && (!error.sent || error.kind === "unauthorized");
+      return {
+        outcome: certain ? "refused" : "unknown",
+        data: null,
+        failure: { code: failure.kind, message: cleanupFailureText(failure), from: "app" },
+      };
+    }
+    if (status === 200) {
+      return isRecord(reply) && shape(reply)
+        ? { outcome: "done", data: reply, failure: null }
+        : { outcome: "unknown", data: null, failure: { code: "bad_response", message: MESSAGES.bad_response, from: "app" } };
+    }
+    const { code, message } = engineError(reply, status);
+    // 3.2 모양이 아닌 HTTP 오류는 엔진이 무엇을 했는지 모른다.
+    if (code.startsWith("http_")) {
+      return { outcome: "unknown", data: null, failure: { code, message, from: "app" } };
+    }
+    // 엔진이 일을 시작하기 전에 거절하는 코드만 바뀌지 않은 것이 확실하다. 그 밖(자식 프로세스가 도중에 끝남, 30초를
+    // 넘김, 꺼지는 중, 내부 오류, 모르는 코드)은 그 사이에 썼을 수 있다.
+    return {
+      outcome: AGENT_CERTAIN_REFUSALS.has(code) ? "refused" : "unknown",
+      data: null,
+      failure: { code, message, from: "engine" },
+    };
+  }
+
   return {
+    loadAgentStatus(): Promise<AgentResult<AgentStatus>> {
+      return agentRead("/v1/agents/status", agentStatus);
+    },
+
+    listAgentCards(status: string | null): Promise<AgentResult<AgentCardList>> {
+      const query = status === null ? "" : `?status=${encodeURIComponent(status)}`;
+      return agentRead(`/v1/agents/cards${query}`, agentCardList);
+    },
+
+    showAgentCard(cardId: string): Promise<AgentResult<AgentJournal>> {
+      return agentRead(`/v1/agents/cards/${encodeURIComponent(cardId)}`, agentJournal);
+    },
+
+    decideAgentCard(cardId: string, choice: AgentChoice, note: string): Promise<AgentChange> {
+      return agentChange(`/v1/agents/cards/${encodeURIComponent(cardId)}/decision`, { choice, note }, (reply) => isRecord(reply) && reply.choice === choice);
+    },
+
+    stopAgents(): Promise<AgentChange> {
+      // 멈춤은 stopped가 참일 때만 된 것이다.
+      return agentChange("/v1/agents/stop", undefined, (reply) => isRecord(reply) && reply.stopped === true);
+    },
+
+    resumeAgents(): Promise<AgentChange> {
+      // 다시 돎은 stopped가 거짓일 때만 된 것이다.
+      return agentChange("/v1/agents/resume", undefined, (reply) => isRecord(reply) && reply.stopped === false);
+    },
+
     loadCurrentModels(): Promise<ModelResult<CurrentModels>> {
       return modelCall<CurrentModels>("/v1/models/current");
     },
@@ -719,6 +816,54 @@ export function cleanupPreview(body: unknown): DockerCleanupPreview | null {
     build_cache: isRecord(body.build_cache) ? (body.build_cache as DockerCleanupPreview["build_cache"]) : null,
   };
 }
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export function agentStatus(body: unknown): AgentStatus | null {
+  // stopped가 참·거짓이 아니면 읽을 수 없는 답이다. 나머지 칸은 화면이 모양을 보며 쓴다.
+  if (!isRecord(body) || typeof body.stopped !== "boolean") {
+    return null;
+  }
+  return body as unknown as AgentStatus;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export function agentCardList(body: unknown): AgentCardList | null {
+  // cards가 배열이 아니면 읽을 수 없는 답이다. 객체가 아니거나 card_id가 글이 아닌 줄은 빼고 센다.
+  if (!isRecord(body) || !Array.isArray(body.cards)) {
+    return null;
+  }
+  const cards = body.cards.filter((row): row is AgentCardItem => isRecord(row) && typeof row.card_id === "string");
+  const names = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
+  return {
+    count: cards.length,
+    cards,
+    broken: names(body.broken),
+    broken_decisions: names(body.broken_decisions),
+    dropped: body.cards.length - cards.length,
+  };
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#412-에이전트
+export function agentJournal(body: unknown): AgentJournal | null {
+  if (!isRecord(body) || typeof body.card_id !== "string") {
+    return null;
+  }
+  // 있으면 배열이어야 하는 칸과 객체여야 하는 칸. 모양이 틀리면 읽지 못한 것으로 본다.
+  for (const key of ["history", "decision_log", "proposals", "runs"]) {
+    if (body[key] !== undefined && body[key] !== null && !Array.isArray(body[key])) {
+      return null;
+    }
+  }
+  for (const key of ["source", "calculation", "cost", "decision", "raw"]) {
+    if (body[key] !== undefined && body[key] !== null && !isRecord(body[key])) {
+      return null;
+    }
+  }
+  return body as AgentJournal;
+}
+
+// 바꾸기에서 바뀌지 않은 것이 확실한 엔진의 오류 코드(EngineApi.md 2.27). 일을 시작하기 전에 거절한다.
+const AGENT_CERTAIN_REFUSALS = new Set(["bad_request", "card_not_found", "not_configured", "agents_refused"]);
 
 // @doc: knowledge/semantic/design/Desktop.md#411-docker-정리
 export function cleanupState(body: unknown): DockerCleanupState | null {

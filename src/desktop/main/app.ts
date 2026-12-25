@@ -4,11 +4,12 @@
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, shell } from "electron";
 
-import type { AuthSource, AutoTradingSource, DashboardSource, DockerCleanupSource, KeySource, LauncherSource, ModelSource } from "./contract.js";
+import type { AgentSource, AuthSource, AutoTradingSource, DashboardSource, DockerCleanupSource, KeySource, LauncherSource, ModelSource } from "./contract.js";
 import {
   isAppPage,
+  registerAgentHandlers,
   registerAuthHandlers,
   registerAutoTradingHandlers,
   registerDockerCleanupHandlers,
@@ -32,6 +33,8 @@ export interface StartOptions {
   autoTrading?: AutoTradingSource;
   // Docker 정리(4.11). 주면 그 채널 넷을 등록한다.
   dockerCleanup?: DockerCleanupSource;
+  // 에이전트의 전략 카드와 멈춤(4.12). 주면 그 채널 일곱을 등록한다(링크는 shell.openExternal).
+  agents?: AgentSource;
   // 엔진 띄우기와 시작 화면(4.9). 주면 준비되었을 때 엔진을 띄우고 끝낼 때 끈다.
   launcher?: LauncherSource & { stop?: () => void };
   screenshotPath?: string;
@@ -154,6 +157,9 @@ export function startApp(indexHtmlPath: string, options: StartOptions = {}): voi
     }
     if (options.dockerCleanup !== undefined) {
       registerDockerCleanupHandlers(ipcMain, options.dockerCleanup, pathToFileURL(indexHtmlPath).href);
+    }
+    if (options.agents !== undefined) {
+      registerAgentHandlers(ipcMain, options.agents, pathToFileURL(indexHtmlPath).href, (url) => shell.openExternal(url));
     }
     if (options.launcher !== undefined) {
       registerLaunchHandlers(ipcMain, options.launcher, pathToFileURL(indexHtmlPath).href);
