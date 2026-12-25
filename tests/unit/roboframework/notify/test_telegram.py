@@ -474,6 +474,41 @@ def test_poll_parses_commands_and_drops_other_chats(
     assert fake.calls("getUpdates")[-1]["offset"] == 12
 
 
+def test_poll_parses_auto_with_its_words_and_drops_other_chats(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """/auto는 뒤의 글까지 인자로 그대로 넘기고, 허락하지 않은 대화의 /auto는 듣지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _started(make_bot, fake)
+    fake.responses["getUpdates"] = [
+        _ok(
+            [
+                _text_update(5, "/auto"),
+                _text_update(6, "/auto off 휴가 중"),
+                _text_update(7, "/auto off", chat_id=OTHER_CHAT),
+                _text_update(8, "/auto@RoboBot on"),
+                _text_update(9, "/auto on", chat_id=OTHER_CHAT),
+            ]
+        ),
+        _ok([]),
+    ]
+    with caplog.at_level(logging.WARNING):
+        events = bot.poll()
+    sent = datetime.fromtimestamp(1_798_092_000, UTC)
+    assert events == (
+        Command(name=CommandName.AUTO, args=(), message_id=105, sent_at=sent),
+        Command(name=CommandName.AUTO, args=("off", "휴가", "중"), message_id=106, sent_at=sent),
+        Command(name=CommandName.AUTO, args=("on",), message_id=108, sent_at=sent),
+    )
+    assert f"another chat {OTHER_CHAT}" in caplog.text
+    bot.poll()
+    assert fake.calls("getUpdates")[-1]["offset"] == 10
+
+
 def test_button_answers_approve_reject_expire_unknown_and_repeat(
     make_bot: Callable[..., TelegramBot],
     fake: FakeTelegram,
