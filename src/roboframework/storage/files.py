@@ -3,9 +3,11 @@
 @doc: knowledge/semantic/design/Data.md#3-파일
 """
 
+import fcntl
 import json
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
@@ -67,6 +69,25 @@ def write_atomically(path: Path, write: Callable[[Path], None]) -> None:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+_LOCK_FILE = ".lock"
+
+
+@contextmanager
+def write_lock(folder: Path) -> Iterator[None]:
+    """폴더의 잠금 파일에 배타 잠금을 잡는다. 다른 프로세스가 잡고 있으면 풀릴 때까지 기다린다.
+
+    @doc: knowledge/semantic/design/Data.md#1-원칙
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(folder / _LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        # 닫으면 잠금도 풀린다.
+        os.close(descriptor)
 
 
 def read_json[T](

@@ -1103,3 +1103,84 @@ def test_provisional_shares_are_not_a_signal_until_final(setup: Setup) -> None:
     setup.market.record_calls.clear()
     assert setup.collector.collect_adjusted() == AdjustedResult(replaced=(A,))
     assert {item.shares_through for item in setup.progress.read(KR).values()} == {WED}
+
+
+# 50일 창 셋: 01-02~02-20, 02-21~04-10, 04-11~05-29.
+WINDOW_2, WINDOW_3, LAST_SETTLED = date(2020, 2, 21), date(2020, 4, 11), date(2020, 5, 29)
+INDEX_WINDOWS = [
+    (THU, WINDOW_2 - timedelta(days=1)),
+    (WINDOW_2, WINDOW_3 - timedelta(days=1)),
+    (WINDOW_3, LAST_SETTLED),
+]
+
+
+def long_index(setup: Setup) -> list[date]:
+    """원주가와 지수가 2020-05-29까지 있는 시장. 저장할 날을 돌려준다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    days = weekdays_until(LAST_SETTLED)
+    setup.market.trading_days = days
+    setup.market.listed = {A: days}
+    setup.market.now = at(LAST_SETTLED, 21)
+    setup.collector.collect_raw()
+    return days
+
+
+def stored_kospi(setup: Setup) -> list[date]:
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
+    return list(IndexCloseStore(setup.root).read(KR, "KOSPI", THU, LAST_SETTLED))
+
+
+def test_index_closes_are_asked_in_50_day_windows(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#93-지수-종가와-증권그룹"""
+    days = long_index(setup)
+    assert setup.collector.collect_index_closes() == tuple(days)
+    # 공급원도 50일씩 부르므로 실제 호출 수는 전과 같다.
+    assert setup.market.index_calls == INDEX_WINDOWS
+    assert stored_kospi(setup) == days
+    assert setup.waits == []
+    # 창마다 저장해도 파일은 한 번에 쓴 것과 같다.
+    once = setup.root / "once"
+    IndexCloseStore(once).update(KR, "KOSPI", {day: Decimal("2175.17") for day in days})
+    name = Path("marketdata/index_daily/KR/KOSPI.parquet")
+    assert (setup.root / name).read_bytes() == (once / name).read_bytes()
+
+
+def test_rejected_middle_window_is_asked_again_alone(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#87-창마다-다시-부르기"""
+    days = long_index(setup)
+    setup.market.errors_once[("index", WINDOW_2)] = failure(FailureKind.RATE_LIMIT, "EGW00201")
+    assert setup.collector.collect_index_closes() == tuple(days)
+    starts = [start for start, _ in setup.market.index_calls]
+    assert starts == [THU, WINDOW_2, WINDOW_2, WINDOW_3]
+    assert setup.waits == [2]
+    assert stored_kospi(setup) == days
+
+
+def test_window_failing_three_times_keeps_the_others_and_resumes(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#87-창마다-다시-부르기"""
+    days = long_index(setup)
+    setup.market.errors[("index", WINDOW_2)] = failure(FailureKind.TRANSIENT, "500")
+    with pytest.raises(CollectionStopped):
+        setup.collector.collect_index_closes()
+    assert [start for start, _ in setup.market.index_calls] == [THU, WINDOW_2, WINDOW_2, WINDOW_2]
+    assert stored_kospi(setup) == [day for day in days if day < WINDOW_2]
+    failures = FailureLog(setup.root).read(KR, "index_close")
+    assert list(failures) == [WINDOW_2.isoformat()]
+
+    # 다음 회차: 실패한 창을 뒤로 미뤄 뒤 창을 먼저 저장하고, 그 창만 남긴다.
+    setup.market.index_calls.clear()
+    with pytest.raises(CollectionStopped):
+        setup.build().collect_index_closes()
+    assert [start for start, _ in setup.market.index_calls] == [WINDOW_3, *[WINDOW_2] * 3]
+    assert stored_kospi(setup) == [day for day in days if not WINDOW_2 <= day < WINDOW_3]
+
+    # 그다음 회차가 남은 창만 이어 받는다.
+    setup.market.errors.clear()
+    setup.market.index_calls.clear()
+    added = setup.build().collect_index_closes()
+    assert setup.market.index_calls == [INDEX_WINDOWS[1]]
+    assert added == tuple(day for day in days if WINDOW_2 <= day < WINDOW_3)
+    assert stored_kospi(setup) == days
+    assert FailureLog(setup.root).read(KR, "index_close") == {}

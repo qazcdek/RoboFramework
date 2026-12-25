@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Data.md#2-패키지-구조
 """
 
+from roboframework.storage.backfill import BackfillStatus, read_backfill_status
 from roboframework.storage.collection_log import (
     CollectionLog,
     CollectionRecord,
@@ -76,6 +77,8 @@ from roboframework.storage.theme_taxonomy import (
 )
 
 __all__ = [
+    "BackfillStatus",
+    "read_backfill_status",
     "AlertRecord",
     "IntradayAlertLog",
     "CorpCodeRow",

@@ -18,6 +18,7 @@ from roboframework.collector.failures import (
     storage_failure,
 )
 from roboframework.collector.minute_bars import is_session_settled
+from roboframework.collector.windows import call_by_window, split_windows
 from roboframework.market import AssetClass, Bar, Instrument, Market, require_aware
 from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.datagokr import DataGoKrDailyPrices
@@ -62,6 +63,8 @@ _PRICE_FIELDS = ("open", "high", "low", "close", "volume")
 _CALLS_PER_RAW_DAY = 2
 # 수정주가를 나눠 부를 달력 날 수. 공급원이 한 번에 부르는 창과 같다.
 _ADJUSTED_WINDOW_DAYS = 100
+# 지수 종가를 나눠 부를 달력 날 수. 공급원이 한 번에 부르는 창과 같다(Connectors 6.1.11).
+_INDEX_WINDOW_DAYS = 50
 # 같은 공급원의 다른 조회도 막히는 종류.
 _SOURCE_WIDE = frozenset(
     {
@@ -488,15 +491,21 @@ class DailyBarCollector:
             if day not in stored and (day in raw_days or day > last)
         ]
         added: list[date] = []
-        for start, end in guard.in_turn(_runs(missing, stored), lambda run: run[0].isoformat()):
+        windows = [
+            window
+            for first, last in _runs(missing, stored)
+            for window in split_windows(first, last, _INDEX_WINDOW_DAYS)
+        ]
+        windows = guard.in_turn(windows, lambda window: window[0].isoformat())
+
+        def call(one: Callable[[], dict[date, Decimal]], start: date, _: date) -> dict[date, Decimal]:
             try:
-                closes = guard.call(
-                    lambda first=start, until=end: fetch(first, until),
-                    day=start,
-                    key=start.isoformat(),
-                )
+                return guard.call(one, day=start, key=start.isoformat())
             except MarketDataError:
-                continue
+                return {}
+
+        # 창마다 저장해, 뒤 창이 실패해도 받은 창은 다시 부르지 않는다.
+        for start, _, closes in call_by_window(windows, fetch, call):
             guard.storage(
                 lambda found=closes: self._index_closes.update(_MARKET, index, found),
                 day=start,
@@ -547,7 +556,7 @@ class DailyBarCollector:
         guard = self._group_guard
         guard.start()
         known = guard.storage(lambda: self._groups.read(_MARKET))
-        ranges = guard.storage(lambda: self._raw_bars.listed_ranges(_MARKET))
+        ranges = guard.storage(lambda: self._raw_bars.listed_ranges(_MARKET, start=_FIRST_DAY))
         unknown = [item for item in ranges if item.symbol not in known]
         unknown.sort(key=lambda item: item.symbol)
         unknown = guard.in_turn(unknown, lambda item: item.symbol)
@@ -697,7 +706,7 @@ class DailyBarCollector:
 
     def _plan_adjusted(self) -> list[_Plan]:
         """더 받을 것이 있는 종목을 찾는다."""
-        ranges = self._raw_bars.listed_ranges(_MARKET)
+        ranges = self._raw_bars.listed_ranges(_MARKET, start=_FIRST_DAY)
         settled = self._last_settled_day()
         if not ranges or settled < _FIRST_DAY:
             return []
@@ -814,12 +823,13 @@ class DailyBarCollector:
         self, instrument: Instrument, start: date, end: date, call: _Call
     ) -> tuple[AdjustedDay, ...]:
         """양 끝을 포함한 기간을 창마다 따로 불러 이어 붙인다. 실패한 창만 다시 부른다."""
-        days: list[AdjustedDay] = []
-        for first, last in _windows(start, end, _ADJUSTED_WINDOW_DAYS):
-            days += call(
-                lambda since=first, until=last: self._adjusted_window(instrument, since, until)
-            )
-        return tuple(days)
+        windows = split_windows(start, end, _ADJUSTED_WINDOW_DAYS)
+        results = call_by_window(
+            windows,
+            lambda since, until: self._adjusted_window(instrument, since, until),
+            lambda one, _first, _last: call(one),
+        )
+        return tuple(item for _, _, days in results for item in days)
 
     def _adjusted_window(
         self, instrument: Instrument, start: date, end: date
@@ -909,17 +919,6 @@ def _raw_diff(
         only_final=tuple(sorted(new - old)),
         differences=tuple(differences),
     )
-
-
-def _windows(first: date, last: date, days: int) -> list[tuple[date, date]]:
-    """first부터 last까지(양 끝 포함)를 days일씩 나눈 구간을 오랜 것부터 돌려준다."""
-    windows: list[tuple[date, date]] = []
-    start = first
-    while start <= last:
-        end = min(start + timedelta(days=days - 1), last)
-        windows.append((start, end))
-        start = end + timedelta(days=1)
-    return windows
 
 
 def _only_new(

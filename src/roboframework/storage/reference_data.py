@@ -20,6 +20,7 @@ from roboframework.storage.files import (
     require_day,
     write_atomically,
     write_json,
+    write_lock,
 )
 from roboframework.storage.tables import PRICE_TYPE, price_problem, read_table
 
@@ -90,13 +91,15 @@ class IndexCloseStore:
                 raise ValueError(f"{index} on {day}: {problem}")
         if not closes:
             return
-        merged = sorted({**self._read_all(path), **closes}.items())
-        table = pa.Table.from_pylist(
-            [{"day": day, "close": close} for day, close in merged], schema=_INDEX_SCHEMA
-        )
-        write_atomically(
-            path, lambda temporary: pq.write_table(table, temporary, compression="zstd")
-        )
+        # 수집기와 2016년 채우기가 같은 파일을 읽고 합쳐 쓰므로, 그동안 다른 쪽이 쓰지 못하게 한다.
+        with write_lock(path.parent):
+            merged = sorted({**self._read_all(path), **closes}.items())
+            table = pa.Table.from_pylist(
+                [{"day": day, "close": close} for day, close in merged], schema=_INDEX_SCHEMA
+            )
+            write_atomically(
+                path, lambda temporary: pq.write_table(table, temporary, compression="zstd")
+            )
 
     def _read_all(self, path: Path) -> dict[date, Decimal]:
         if not path.exists():

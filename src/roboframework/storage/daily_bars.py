@@ -6,7 +6,7 @@
 import json
 import os
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -31,6 +31,7 @@ from roboframework.storage.files import (
     require_day,
     write_atomically,
     write_json,
+    write_lock,
 )
 from roboframework.storage.tables import (
     PRICE_FIELDS,
@@ -52,6 +53,8 @@ _SPLIT_RATE_STEP = Decimal("1E-10")
 _SPLIT_RATE_LIMIT = Decimal(10) ** 10
 
 _SHARES_LIMIT = 2**63
+# @doc: knowledge/semantic/design/Data.md#63-원주가
+LISTED_SHARES_FROM_YEAR = 2020
 
 _BAR_FIELDS = [
     pa.field("symbol", pa.string(), nullable=False),
@@ -61,6 +64,8 @@ _BAR_FIELDS = [
     pa.field("volume", pa.int64()),
 ]
 _RAW_SCHEMA = pa.schema([*_BAR_FIELDS, pa.field("listed_shares", pa.int64(), nullable=False)])
+# 2020년 앞의 상장주식수는 받을 곳이 없어 비운다.
+_RAW_BACKFILL_SCHEMA = pa.schema([*_BAR_FIELDS, pa.field("listed_shares", pa.int64())])
 _ADJUSTED_SCHEMA = pa.schema(
     [
         *_BAR_FIELDS,
@@ -160,29 +165,30 @@ class RawDailyBarStore:
                 {**_bar_row(instrument, day, bar), "listed_shares": listed_shares[instrument]}
                 for instrument, bar in entries
             ],
-            schema=_RAW_SCHEMA,
+            schema=_raw_schema(day.year),
         )
-        provisional = _read_provisional(folder)
-        midnight = pa.scalar(_midnight(market, day), START_TYPE)
-        stored = read_table(path, _RAW_SCHEMA) if path.exists() else None
-        if provisional_source is not None:
-            is_stored = stored is not None and pc.any(pc.equal(stored["start"], midnight)).as_py()
-            if is_stored and day not in provisional:
-                raise DailyBarError(f"{day} has final values, they are not replaced provisionally")
-            # 표시를 먼저 적어, 멈춰도 임시 값이 확정으로 남지 않게 한다.
-            _write_provisional(folder, {**provisional, day: provisional_source})
-        if stored is not None:
-            table = pa.concat_tables([stored.filter(pc.not_equal(stored["start"], midnight)), table])
-        write_table(path, table)
-        if provisional_source is None and day in provisional:
-            # 확정 값을 쓴 뒤에 지워, 멈춰도 확정 값이 임시로만 남는다.
-            _write_provisional(folder, {key: v for key, v in provisional.items() if key != day})
+        with write_lock(folder):
+            provisional = _read_provisional(folder)
+            midnight = pa.scalar(_midnight(market, day), START_TYPE)
+            stored = read_table(path, _raw_schema(day.year)) if path.exists() else None
+            if provisional_source is not None:
+                is_stored = stored is not None and pc.any(pc.equal(stored["start"], midnight)).as_py()
+                if is_stored and day not in provisional:
+                    raise DailyBarError(f"{day} has final values, they are not replaced provisionally")
+                # 표시를 먼저 적어, 멈춰도 임시 값이 확정으로 남지 않게 한다.
+                _write_provisional(folder, {**provisional, day: provisional_source})
+            if stored is not None:
+                table = pa.concat_tables([stored.filter(pc.not_equal(stored["start"], midnight)), table])
+            write_table(path, table)
+            if provisional_source is None and day in provisional:
+                # 확정 값을 쓴 뒤에 지워, 멈춰도 확정 값이 임시로만 남는다.
+                _write_provisional(folder, {key: v for key, v in provisional.items() if key != day})
 
     def stored_days(self, market: Market, start: date, end: date) -> frozenset[date]:
         """start부터 end까지 저장된 날을 돌려준다."""
         days: set[date] = set()
         for _, table in _read_years(
-            self._folder(market), _RAW_SCHEMA, market, start, end, None, ["start"]
+            self._folder(market), _raw_schema, market, start, end, None, ["start"]
         ):
             starts = pc.unique(table["start"]).to_pylist()
             days.update(item.astimezone(market.timezone).date() for item in starts)
@@ -222,17 +228,55 @@ class RawDailyBarStore:
         shares = _group(
             (instrument, (day, row["listed_shares"]))
             for instrument, day, _, row in self._rows(market, start, end, symbols)
+            if row["listed_shares"] is not None
         )
         return {instrument: dict(items) for instrument, items in shares.items()}
 
-    def listed_ranges(self, market: Market) -> dict[Instrument, tuple[date, date]]:
-        """종목별로 저장된 첫날과 마지막 날을 돌려준다. 거래가 없던 날도 센다."""
-        return _day_ranges(self._folder(market), _RAW_SCHEMA, market)
+    def listed_ranges(
+        self, market: Market, start: date | None = None
+    ) -> dict[Instrument, tuple[date, date]]:
+        """종목별로 저장된 첫날과 마지막 날을 돌려준다. start를 주면 그날부터의 행만 센다."""
+        if start is None:
+            return _day_ranges(self._folder(market), _raw_schema, market)
+        first = pa.scalar(_midnight(market, require_day(start, "start")), START_TYPE)
+        return _day_ranges(
+            self._folder(market), _raw_schema, market, pc.field("start") >= first, start.year
+        )
+
+    def update_backfill(
+        self, market: Market, days: Mapping[Instrument, Mapping[date, Bar | None]]
+    ) -> None:
+        """2020년 앞의 준 종목의 준 날만 바꾼다. 상장주식수는 비운다. None은 거래가 없던 날이다."""
+        _check_instruments(market, list(days))
+        rows: dict[int, list[dict[str, object]]] = {}
+        for instrument, instrument_days in days.items():
+            if not instrument_days:
+                raise DailyBarError(f"{instrument.symbol} has no days")
+            for day in sorted(instrument_days):
+                if require_day(day, "day").year >= LISTED_SHARES_FROM_YEAR:
+                    raise DailyBarError(
+                        f"{instrument.symbol}: {day} is not before {LISTED_SHARES_FROM_YEAR}"
+                    )
+                bar = instrument_days[day]
+                _check_bar(instrument, day, bar)
+                row = {**_bar_row(instrument, day, bar), "listed_shares": None}
+                rows.setdefault(day.year, []).append(row)
+        folder = self._folder(market)
+        with write_lock(folder):
+            for year, year_rows in sorted(rows.items()):
+                table = pa.Table.from_pylist(year_rows, schema=_RAW_BACKFILL_SCHEMA)
+                path = _year_path(folder, year)
+                if path.exists():
+                    stored = read_table(path, _RAW_BACKFILL_SCHEMA)
+                    keys = table.select(["symbol", "start"])
+                    kept = stored.join(keys, ["symbol", "start"], join_type="left anti")
+                    table = pa.concat_tables([kept.cast(_RAW_BACKFILL_SCHEMA), table])
+                write_table(path, table)
 
     def _rows(
         self, market: Market, start: date, end: date, symbols: Iterable[str] | None
     ) -> Iterator["_Row"]:
-        return _read_rows(self._folder(market), _RAW_SCHEMA, market, start, end, symbols)
+        return _read_rows(self._folder(market), _raw_schema, market, start, end, symbols)
 
     def _folder(self, market: Market) -> Path:
         return market_folder(self._data_dir, _RAW_KIND, market)
@@ -254,33 +298,41 @@ class AdjustedDailyBarStore:
         if not days:
             return
         symbols = {instrument.symbol for instrument in days}
-        state = _read_state(folder)
-        generation = state.generation + 1
-        _write_state(folder, _State(generation, state.incomplete | symbols))
-        for year in sorted(new_years.keys() | _stored_years(folder)):
-            self._rewrite_year(folder, year, symbols, new_years.get(year))
-        _write_state(folder, _State(generation, state.incomplete - symbols))
+        with write_lock(folder):
+            state = _read_state(folder)
+            generation = state.generation + 1
+            _write_state(folder, _State(generation, state.incomplete | symbols))
+            for year in sorted(new_years.keys() | _stored_years(folder)):
+                self._rewrite_year(folder, year, symbols, new_years.get(year))
+            _write_state(folder, _State(generation, state.incomplete - symbols))
 
     def update(self, market: Market, days: Mapping[Instrument, Sequence[AdjustedDay]]) -> None:
         """준 종목의 준 날만 바꾼다. 저장된 값과 수정 기준이 같아야 한다."""
         folder = self._folder(market)
-        for year, table in sorted(_adjusted_tables(market, days).items()):
-            path = _year_path(folder, year)
-            if path.exists():
-                stored = read_table(path, _ADJUSTED_SCHEMA)
-                keys = table.select(["symbol", "start"])
-                kept = stored.join(keys, ["symbol", "start"], join_type="left anti")
-                table = pa.concat_tables([kept.cast(_ADJUSTED_SCHEMA), table])
-            write_table(path, table)
+        tables = _adjusted_tables(market, days)
+        with write_lock(folder):
+            for year, table in sorted(tables.items()):
+                path = _year_path(folder, year)
+                if path.exists():
+                    stored = read_table(path, _ADJUSTED_SCHEMA)
+                    keys = table.select(["symbol", "start"])
+                    kept = stored.join(keys, ["symbol", "start"], join_type="left anti")
+                    table = pa.concat_tables([kept.cast(_ADJUSTED_SCHEMA), table])
+                write_table(path, table)
 
     def last_days(self, market: Market) -> dict[Instrument, tuple[date, date | None]]:
         """종목별로 저장된 마지막 날과 거래가 있던 마지막 날을 돌려준다."""
         folder = self._folder(market)
-        traded = _day_ranges(folder, _ADJUSTED_SCHEMA, market, pc.field("volume").is_valid())
+        traded = _day_ranges(folder, _adjusted_schema, market, pc.field("volume").is_valid())
         return {
             instrument: (last, traded[instrument][1] if instrument in traded else None)
-            for instrument, (_, last) in _day_ranges(folder, _ADJUSTED_SCHEMA, market).items()
+            for instrument, (_, last) in _day_ranges(folder, _adjusted_schema, market).items()
         }
+
+    def first_days(self, market: Market) -> dict[Instrument, date]:
+        """종목별로 저장된 첫날을 돌려준다."""
+        ranges = _day_ranges(self._folder(market), _adjusted_schema, market)
+        return {instrument: first for instrument, (first, _) in ranges.items()}
 
     def incomplete_symbols(self, market: Market) -> frozenset[str]:
         """바꿔 쓰다가 멈춰 전체 기간을 다시 받아야 하는 종목 코드를 돌려준다."""
@@ -317,7 +369,7 @@ class AdjustedDailyBarStore:
         mixed = before.incomplete if wanted is None else before.incomplete & wanted
         if mixed:
             raise StorageError(f"{folder}: replace again, it was interrupted for {sorted(mixed)}")
-        rows = list(_read_rows(folder, _ADJUSTED_SCHEMA, market, start, end, wanted))
+        rows = list(_read_rows(folder, _adjusted_schema, market, start, end, wanted))
         if _read_state(folder).generation != before.generation:
             raise StorageError(f"{folder} was replaced while reading, read again")
         return rows
@@ -392,6 +444,14 @@ def _parse_provisional(content: dict[str, object]) -> dict[date, str]:
 def _write_provisional(folder: Path, days: Mapping[date, str]) -> None:
     content = {day.isoformat(): days[day] for day in sorted(days)}
     write_json(folder / _PROVISIONAL_FILE, _PROVISIONAL_VERSION, {"days": content})
+
+
+def _raw_schema(year: int) -> pa.Schema:
+    return _RAW_BACKFILL_SCHEMA if year < LISTED_SHARES_FROM_YEAR else _RAW_SCHEMA
+
+
+def _adjusted_schema(_: int) -> pa.Schema:
+    return _ADJUSTED_SCHEMA
 
 
 def _year_path(folder: Path, year: int) -> Path:
@@ -475,7 +535,7 @@ def _adjusted_tables(
 
 def _read_years(
     folder: Path,
-    schema: pa.Schema,
+    schema: Callable[[int], pa.Schema],
     market: Market,
     start: date,
     end: date,
@@ -495,18 +555,24 @@ def _read_years(
     for year in sorted(_stored_years(folder)):
         if start.year <= year <= end.year:
             path = _year_path(folder, year)
-            yield path, read_table(path, schema, columns=columns, filters=filters)
+            yield path, read_table(path, schema(year), columns=columns, filters=filters)
 
 
 def _day_ranges(
-    folder: Path, schema: pa.Schema, market: Market, filters: pc.Expression | None = None
+    folder: Path,
+    schema: Callable[[int], pa.Schema],
+    market: Market,
+    filters: pc.Expression | None = None,
+    first_year: int | None = None,
 ) -> dict[Instrument, tuple[date, date]]:
     """종목별 첫날과 마지막 날. 전체 기간이 수백만 줄이라 행을 파이썬 값으로 바꾸지 않는다."""
     ranges: dict[Instrument, tuple[date, date]] = {}
     for year in sorted(_stored_years(folder)):
+        if first_year is not None and year < first_year:
+            continue
         path = _year_path(folder, year)
         table = read_table(
-            path, schema, columns=["symbol", "asset_class", "start"], filters=filters
+            path, schema(year), columns=["symbol", "asset_class", "start"], filters=filters
         )
         days = table.group_by(["symbol", "asset_class"]).aggregate(
             [("start", "min"), ("start", "max")]
@@ -528,7 +594,7 @@ def _day_ranges(
 
 def _read_rows(
     folder: Path,
-    schema: pa.Schema,
+    schema: Callable[[int], pa.Schema],
     market: Market,
     start: date,
     end: date,
