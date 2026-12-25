@@ -897,7 +897,7 @@ SENT_MAX_NAMES = 4000
 # @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
 SENT_STATUSES = ("sent", "not_sent")
 # @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
-NOT_SENT_REASONS = ("answered", "send_failed")
+NOT_SENT_REASONS = ("answered", "send_failed", "unrecorded")
 # 봇의 다시 확인 `-k`가 묻는 안(2.6): 원래 안, 바뀐 안.
 # @doc: knowledge/semantic/design/EngineFeedback.md#141-표시-파일
 REASK_PLANS = ("original", "revised")

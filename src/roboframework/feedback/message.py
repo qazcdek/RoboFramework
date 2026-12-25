@@ -173,12 +173,21 @@ def bot_confirm_message(*, header: str, deadline: str, revised: bool = False) ->
     ])
 
 
-def too_late_notice(*, header: str, list_day: bool, has_button: bool) -> str:
+def too_late_notice(*, header: str, list_day: bool, has_button: bool, answered: str | None = None) -> str:
     """REVISION_SEND_LIMIT가 지나 반영하지 못한 글이 있을 때 한 번 보내는 알림(7절). 버튼이 없는 알림이다.
-    has_button은 글 뒤에 넣은 버튼 메시지가 있는지다.
+    has_button은 글 뒤에 넣은 버튼 메시지가 있는지, answered는 그때 유효한 요청에 이미 온 답(`approved`,
+    `rejected`, 없으면 None)이다. 답이 있으면 has_button과 list_day를 보지 않고 그 답에 맞는 글이다.
 
     @doc: knowledge/semantic/design/EngineFeedback.md#127-버튼-메시지
     """
+    if answered == "approved":
+        tail = "이미 승인한 안으로 주문해요. 막으려면 /halt."
+        return f"{header} 시간이 모자라 마지막에 보낸 글을 반영하지 못했어요. {tail}"
+    if answered == "rejected":
+        tail = "이미 거절했으므로 오늘은 주문하지 않아요."
+        return f"{header} 시간이 모자라 마지막에 보낸 글을 반영하지 못했어요. {tail}"
+    if answered is not None:
+        raise ValueError("answered must be approved, rejected or None")
     if has_button:
         tail = "오늘은 앞에 보낸 버튼으로 고른 안만 주문해요. 버튼을 누르지 않으면 오늘은 주문하지 않아요."
         return f"{header} 시간이 모자라 마지막에 보낸 글을 반영하지 못했어요. {tail}"

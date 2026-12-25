@@ -21,6 +21,7 @@ from roboframework.feedback import (
     too_late_notice,
 )
 from roboframework.feedback.decide import (
+    BUTTON_UNREADABLE_REPLY,
     Answer,
     BotTextState,
     ButtonAction,
@@ -43,8 +44,10 @@ from roboframework.feedback.decide import (
     next_action,
     next_request_id,
     reask_fields,
+    recover_sent,
     request_day,
     request_kind,
+    texts_processing,
     valid_request,
 )
 from roboframework.feedback.files import (
@@ -758,3 +761,94 @@ def test_decide_does_not_import_order_path() -> None:
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_next_request_id_avoids_bot_state_names() -> None:
+    """봇이 보낸 뒤 sent 표시를 쓰기 전에 죽어 텔레그램 연결의 상태 파일에만 남은 이름도 피한다. 날짜가 다르거나
+    요청 이름이 아닌 것은 건너뛴다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#147-서비스가-부르는-차례
+    """
+    bot = {f"{TRADE}-r2", f"{TRADE}-k4", "trade-2026-12-27-r9", "rebalance-2026-12-28", f"{TRADE}-rx"}
+    assert next_request_id(TRADE, "r", (f"{TRADE}-r1",), bot_ids=bot) == f"{TRADE}-r3"
+    assert next_request_id(TRADE, "k", (), bot_ids=bot) == f"{TRADE}-k5"
+    assert next_request_id(TRADE, "c", (), bot_ids=bot) == f"{TRADE}-c1"
+
+
+def test_recover_sent_from_bot_state() -> None:
+    """sent 표시가 없는 그날의 이름은 남은 메시지 번호로 sent를 다시 쓰고(보낸 시각은 다시 켠 시각), `-k`는 무엇을
+    묻는지 모르므로 not_sent(unrecorded)다. 메운 `-r`이 유효한 요청이 된다. 시계가 뒤로 가도 앞의 표시보다 늦다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#147-서비스가-부르는-차례
+    """
+    now = OPEN - dt.timedelta(minutes=20)
+    old = SentMark(f"{TRADE}-r1", "sent", sent_at=now - dt.timedelta(minutes=5), message_id=10)
+    bot = {TRADE: 9, f"{TRADE}-r1": 10, f"{TRADE}-r2": 11, f"{TRADE}-k1": 12, "trade-2026-12-27": 3, "x": 1}
+    first = SentMark(TRADE, "sent", sent_at=now - dt.timedelta(minutes=10))
+    sent = {TRADE: first, f"{TRADE}-r1": old}
+    marks = recover_sent(day=DAY, bot_messages=bot, sent=sent, now=now)
+    assert marks == (SentMark(f"{TRADE}-k1", "not_sent", reason="unrecorded"),
+                     SentMark(f"{TRADE}-r2", "sent", sent_at=now, message_id=11))
+    assert recover_sent(day=DAY, bot_messages={}, sent={}, now=now) == ()
+    back = recover_sent(day=DAY, bot_messages=bot, sent=sent, now=now - dt.timedelta(hours=1))
+    assert back[1].sent_at == old.sent_at + dt.timedelta(seconds=1)
+    requests = (_req(TRADE), _req(f"{TRADE}-r1", 35), _req(f"{TRADE}-r2", 40), _req(f"{TRADE}-k1"))
+    assert valid_request(requests, TRADE).request_id == f"{TRADE}-r2"
+
+
+def test_text_processing_until_its_button_is_sent() -> None:
+    """새 글의 결과로 만든 `-r`·`-c`를 아직 보내지 않았거나 보내지 못했으면 그 글은 처리 중이고, 앞 안의 승인은
+    다시 묻는다. REVISION_SEND_LIMIT 뒤에도 같다(시각을 받지 않는다).
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#144-봇이-글을-받을지
+    """
+    now = OPEN - dt.timedelta(minutes=10)
+    r1, c2 = f"{TRADE}-r1", f"{TRADE}-c2"
+    done = dict(inbox_ids=frozenset({1}), handled_ids=frozenset({1}))
+    assert texts_processing(**done, text_requests=(), sent={}) is False
+    assert texts_processing(inbox_ids=frozenset({1, 2}), handled_ids=frozenset({1}), text_requests=(), sent={})
+    assert texts_processing(**done, text_requests=(r1,), sent={}) is True
+    failed = {c2: SentMark(c2, "not_sent", reason="send_failed")}
+    assert texts_processing(**done, text_requests=(c2,), sent=failed) is True
+    assert texts_processing(**done, text_requests=(r1,), sent={r1: SentMark(r1, "sent", sent_at=now)}) is False
+    answered = {c2: SentMark(c2, "not_sent", reason="answered")}
+    assert texts_processing(**done, text_requests=(c2,), sent=answered) is False
+    with pytest.raises(ValueError):
+        texts_processing(**done, text_requests=(f"{TRADE}-k1",), sent={})
+    processing = texts_processing(**done, text_requests=(c2,), sent=failed)
+    assert decide_button(request_id=TRADE, valid_id=TRADE, answer=Answer.APPROVED,
+                         processing=processing) is ButtonAction.SEND_BOT_CONFIRM
+
+
+def test_button_when_state_unreadable() -> None:
+    """상태를 읽지 못하면 승인은 받지 않고(답 파일을 쓰지 않음) 그렇다고 답하며, 거절은 쓴다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#144-봇이-글을-받을지
+    """
+    for request_id in (TRADE, f"{TRADE}-r1", f"{TRADE}-c1", f"{TRADE}-k1"):
+        assert decide_button(request_id=request_id, valid_id=None, answer=Answer.APPROVED, processing=False,
+                             unreadable=True) is ButtonAction.UNREADABLE
+        assert decide_button(request_id=request_id, valid_id=request_id, answer=Answer.REJECTED, processing=True,
+                             unreadable=True) is ButtonAction.WRITE_ANSWER
+    assert "받지 못했어요" in BUTTON_UNREADABLE_REPLY and "/halt" in BUTTON_UNREADABLE_REPLY
+
+
+def test_too_late_after_an_answer_says_that_answer() -> None:
+    """이미 승인하거나 거절한 뒤의 너무 늦은 알림은 그 답에 맞는 글이다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#145-매매-서비스의-다음-할-일
+    """
+    limit = SCHEDULE.revision_send_limit
+    waiting = dict(now=limit, inbox_ids=frozenset({3}), handled_ids=frozenset(), buttons_queued=1)
+    for answered in ("approved", "rejected"):
+        got = next_action(_tick(**waiting, answered=answered))
+        assert (got.action, got.reason) == (NextAction.NOTIFY_TOO_LATE, f"too_late_{answered}")
+    assert next_action(_tick(**waiting)).reason == "too_late_buttons"
+    with pytest.raises(ValueError):
+        _tick(answered="expired")
+    approved = too_late_notice(header="[매매]", list_day=False, has_button=True, answered="approved")
+    rejected = too_late_notice(header="[매매]", list_day=True, has_button=False, answered="rejected")
+    assert "이미 승인한 안으로 주문해요" in approved and "버튼을 누르지 않으면" not in approved
+    assert "이미 거절했으므로 오늘은 주문하지 않아요" in rejected
+    with pytest.raises(ValueError):
+        too_late_notice(header="[매매]", list_day=True, has_button=False, answered="maybe")

@@ -6,12 +6,12 @@
 
 import datetime as dt
 import enum
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence, Set
 from dataclasses import dataclass
 
 from roboframework.feedback.caps import approved_buys, buy_caps
 from roboframework.feedback.change import ChangeError, Interpretation, PlanOrder
-from roboframework.feedback.files import FeedbackContext, InboxText, Interpreted, require_request_id
+from roboframework.feedback.files import FeedbackContext, InboxText, Interpreted, SentMark, require_request_id
 from roboframework.feedback.recheck import recheck_interpreted
 
 # 2.1의 시각: 개장에서 뺀 만큼.
@@ -169,11 +169,16 @@ def request_day(request_id: str) -> str:
     return require_request_id(request_id).split("-", 1)[1][:10]
 
 
-def next_request_id(base_id: str, letter: str, used_ids: Sequence[str]) -> str:
-    """그날 새 버튼 메시지의 이름 `<아침 요청>-<letter><n>`. n은 used_ids에 있는 같은 글자의 가장 큰 번호 + 1이다.
+def next_request_id(
+    base_id: str, letter: str, used_ids: Sequence[str], *, bot_ids: Collection[str] = ()
+) -> str:
+    """그날 새 버튼 메시지의 이름 `<아침 요청>-<letter><n>`. n은 used_ids와 bot_ids에 있는 같은 글자의 가장 큰
+    번호 + 1이다.
 
-    used_ids에는 상태 파일의 requests[]와 sent/에 있는 이름을 모두 넣는다. 한 번 쓴 번호는 보내지 못했어도
-    다시 쓰지 않는다(14.7). 999를 넘으면 ValueError다.
+    used_ids에는 상태 파일의 requests[]와 sent/에 있는 이름을 모두 넣는다. bot_ids는 텔레그램 연결의 상태 파일
+    (`bot_state.json`)의 확인 요청 이름이다. 그 파일에 있는 이름을 다시 보내면 연결이 ValueError를 내므로, sent
+    표시를 쓰기 전에 봇이 죽어 sent/에 없는 이름도 피한다. 날짜가 다르거나 요청 이름이 아닌 것은 건너뛴다.
+    한 번 쓴 번호는 보내지 못했어도 다시 쓰지 않는다(14.7). 999를 넘으면 ValueError다.
 
     @doc: knowledge/semantic/design/EngineFeedback.md#147-서비스가-부르는-차례
     """
@@ -183,8 +188,17 @@ def next_request_id(base_id: str, letter: str, used_ids: Sequence[str]) -> str:
         raise ValueError("letter must be r, c or k")
     prefix = f"{base_id}-{letter}"
     used = [int(require_request_id(x)[len(prefix):]) for x in used_ids if x.startswith(prefix)]
+    used += [int(x[len(prefix):]) for x in bot_ids if x.startswith(prefix) and _is_request_id(x)]
     number = max(used, default=0) + 1
     return require_request_id(f"{prefix}{number}")
+
+
+def _is_request_id(value: str) -> bool:
+    try:
+        require_request_id(value)
+    except ValueError:
+        return False
+    return True
 
 
 def base_request_id(day_kind: DayKind, day: str) -> str:
@@ -502,17 +516,34 @@ class ButtonAction(enum.StrEnum):
     WRITE_ANSWER = "write_answer"
     SEND_BOT_CONFIRM = "send_bot_confirm"
     SUPERSEDED = "superseded"
+    UNREADABLE = "unreadable"
 
 
-def decide_button(*, request_id: str, valid_id: str | None, answer: Answer, processing: bool) -> ButtonAction:
+# 상태를 읽지 못해 승인 버튼을 받지 못했을 때의 답(14.4). 텔레그램 연결의 상태 파일에는 이미 답이 남아 그 버튼을
+# 다시 누를 수 없으므로, 받지 못했다는 것과 막는 길을 알린다.
+# @doc: knowledge/semantic/design/EngineFeedback.md#144-봇이-글을-받을지
+BUTTON_UNREADABLE_REPLY = (
+    "지금 오늘 주문의 상태를 읽지 못해 이 승인을 받지 못했어요. 이 승인으로는 주문하지 않아요. " + BLOCK_PATH
+)
+
+
+def decide_button(
+    *, request_id: str, valid_id: str | None, answer: Answer, processing: bool, unreadable: bool = False
+) -> ButtonAction:
     """유효한 요청이 아닌 버튼은 SUPERSEDED(답 파일을 쓰지 않고 "다른 안으로 바뀌었어요")다.
 
     `trade-<날짜>`, 바뀐 안 `-r<n>`, 원래 안 확인 `-c<n>`의 승인은 받은 글을 아직 처리 중이면(inbox에 있고
     done이 없음) 답 파일 대신 `-k<n>` 확인을 보낸다. `-r`을 다시 묻는 `-k`는 그 `-r`의 조정 해시를 갖고,
-    그 승인은 그 바뀐 안의 승인이다. `-k`의 승인과 거절은 언제나 바로 쓴다.
+    그 승인은 그 바뀐 안의 승인이다. `-k`의 승인과 거절은 언제나 바로 쓴다. processing은 texts_processing으로 정한다.
+
+    unreadable(상태 파일, sent/, 답 파일, inbox·done 가운데 하나를 읽지 못해 유효한 요청이나 처리 중인지를 모름)이면
+    승인은 UNREADABLE(답 파일을 쓰지 않고 BUTTON_UNREADABLE_REPLY로 답함)이고, 거절은 WRITE_ANSWER다. 거절은
+    주문을 줄이기만 하고, 유효한 요청이 아닌 곳의 답 파일은 주문 때 읽지 않는다(2.4).
 
     @doc: knowledge/semantic/design/EngineFeedback.md#144-봇이-글을-받을지
     """
+    if unreadable:
+        return ButtonAction.WRITE_ANSWER if answer is Answer.REJECTED else ButtonAction.UNREADABLE
     if valid_id is None or request_id != valid_id:
         return ButtonAction.SUPERSEDED
     if answer is Answer.APPROVED and processing and request_kind(request_id) in _REASKED:
@@ -521,6 +552,60 @@ def decide_button(*, request_id: str, valid_id: str | None, answer: Answer, proc
 
 
 _REASKED = (RequestKind.TRADE, RequestKind.REVISION, RequestKind.CONFIRM_ORIGINAL)
+
+
+def texts_processing(
+    *,
+    inbox_ids: Set[int],
+    handled_ids: Set[int],
+    text_requests: Collection[str],
+    sent: Mapping[str, SentMark],
+) -> bool:
+    """받은 글을 아직 처리 중인지(decide_button의 processing, 2.6).
+
+    done이 다루지 않은 받은 글(inbox_ids - handled_ids)이 있거나, 글의 결과로 매매 서비스가 만든 `-r`·`-c`
+    (text_requests: 상태 파일의 requests[]에서 `queued`·`put`인 것) 가운데 아직 보내지 않았거나(sent 표시가 없음)
+    보내지 못한(`send_failed`) 것이 있으면 처리 중이다. REVISION_SEND_LIMIT 뒤에도 같다(그 `-r`·`-c`는 더 보내지
+    않지만, 앞선 안의 승인은 글을 반영하지 않은 안이므로 다시 묻는다).
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#144-봇이-글을-받을지
+    """
+    if inbox_ids - handled_ids:
+        return True
+    for request_id in text_requests:
+        if request_kind(request_id) not in (RequestKind.REVISION, RequestKind.CONFIRM_ORIGINAL):
+            raise ValueError("text_requests must be -r or -c requests")
+        mark = sent.get(request_id)
+        if mark is None or (mark.status == "not_sent" and mark.reason == "send_failed"):
+            return True
+    return False
+
+
+def recover_sent(
+    *, day: str, bot_messages: Mapping[str, int], sent: Mapping[str, SentMark], now: dt.datetime
+) -> tuple[SentMark, ...]:
+    """봇이 메시지를 보낸 뒤 sent 표시를 쓰기 전에 죽었을 때, 다시 켜서 쓸 sent 표시(14.7).
+
+    bot_messages는 텔레그램 연결의 상태 파일(`bot_state.json`)에 남은 확인 요청 이름과 메시지 번호다. 그날의 요청
+    이름인데 sent 표시가 없는 것마다 하나씩 낸다. `-k`가 아니면 보낸 시각을 now로 한 `sent`(남은 메시지 번호),
+    `-k`면 무엇을 다시 묻는지 알 수 없으므로 `not_sent`(`unrecorded`)다. 그 `-k`의 버튼은 유효한 요청이 아니게
+    되어 주문하지 않는 쪽이다. now는 다시 켠 뒤 아무것도 보내기 전의 시각이어야 한다. 그래야 메운 요청이 그때까지
+    가장 늦게 보낸 것이 된다. 시계가 뒤로 가 now가 이미 있는 표시보다 이르면 그 가장 늦은 시각의 1초 뒤로 쓴다
+    (옛 요청이 유효해지지 않게). 날짜가 다르거나 요청 이름이 아닌 것은 건너뛴다.
+
+    @doc: knowledge/semantic/design/EngineFeedback.md#147-서비스가-부르는-차례
+    """
+    marks = []
+    times = [mark.sent_at for mark in sent.values() if mark.sent_at is not None]
+    sent_at = max([now, *(time + dt.timedelta(seconds=1) for time in times)])
+    for request_id, message_id in sorted(bot_messages.items()):
+        if not _is_request_id(request_id) or request_day(request_id) != day or request_id in sent:
+            continue
+        if request_kind(request_id) is RequestKind.BOT_CONFIRM:
+            marks.append(SentMark(request_id, "not_sent", reason="unrecorded"))
+        else:
+            marks.append(SentMark(request_id, "sent", sent_at=sent_at, message_id=message_id))
+    return tuple(marks)
 
 
 # ---- 매매 서비스의 다음 할 일(2.3의 4, 7절)
@@ -602,6 +687,7 @@ class FeedbackTick:
     buttons_queued는 그날 글 뒤에 보낼 함에 넣은 버튼 메시지(바뀐 안, 원래 안 확인)의 수,
     not_read_sent와 no_service_sent는 해석 없이 원래 안 확인을 그 까닭으로 넣었는지,
     inbox_over_limit은 scan_inbox가 그날 글이 INBOX_MAX_FILES를 넘었다고 본 것이다.
+    answered는 그때 유효한 요청에 온 답(`approved`, `rejected`, 없으면 None)이다(너무 늦은 알림의 글을 고른다).
 
     @doc: knowledge/semantic/design/EngineFeedback.md#145-매매-서비스의-다음-할-일
     """
@@ -622,6 +708,11 @@ class FeedbackTick:
     closed: bool = False
     skipped: bool = False
     inbox_over_limit: bool = False
+    answered: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.answered not in (None, "approved", "rejected"):
+            raise ValueError("answered must be approved, rejected or None")
 
 
 @dataclass(frozen=True)
@@ -629,7 +720,7 @@ class TickDecision:
     """다음 할 일. seq는 다룰 결과, discard는 done(discarded)으로 적을 더 앞의 결과들이다.
 
     reason은 원래 안 확인의 까닭(message.FAILURE_TEXT의 키, 바꾼 것이 없으면 None)이거나, notify_too_late이면
-    글 뒤에 넣은 버튼이 있는지(too_late_buttons, too_late),
+    이미 온 답(too_late_approved, too_late_rejected)이나 글 뒤에 넣은 버튼이 있는지(too_late_buttons, too_late),
     skip_asked는 가려진 글의 쉬기를 묻는지, dry_run_timeout은 시험 회차의 시간 한도다.
 
     @doc: knowledge/semantic/design/EngineFeedback.md#145-매매-서비스의-다음-할-일
@@ -670,6 +761,8 @@ def next_action(tick: FeedbackTick) -> TickDecision:
         unreflected = latest is not None or waiting or (
             tick.buttons_queued == 0 and not tick.not_read_sent and not tick.no_service_sent)
         if unreflected and not tick.too_late_notified:
+            if tick.answered is not None:
+                return TickDecision(NextAction.NOTIFY_TOO_LATE, reason=f"too_late_{tick.answered}")
             has_button = tick.buttons_queued > 0 or tick.not_read_sent or tick.no_service_sent
             return TickDecision(NextAction.NOTIFY_TOO_LATE, reason="too_late_buttons" if has_button else "too_late")
         return TickDecision(NextAction.NOTHING)
