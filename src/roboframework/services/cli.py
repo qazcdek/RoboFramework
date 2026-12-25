@@ -289,12 +289,18 @@ def _run_telegram(
     )
 
     try:
-        folder = TelegramFolder(TelegramServiceSettings.from_env(environ).telegram_dir)
+        telegram_settings = TelegramServiceSettings.from_env(environ)
+        folder = TelegramFolder(telegram_settings.telegram_dir)
         # 받기의 429에서도 잠들지 않는다(14.2). 보내기는 모두 기다리지 않는 보내기(quick)다.
         bot = TelegramBot.from_env(
             state_path=folder.state_file, environ=environ, lookup=_lookup(environ), max_rate_limit_retries=0
         )
         with TelegramLock(folder):
+            desk = None
+            if telegram_settings.feedback:
+                desk = _feedback_desk(bot, folder, environ)
+                if desk is None:
+                    return EXIT_BAD_SETTINGS
             loop = BotLoop(
                 bot,
                 folder,
@@ -302,6 +308,7 @@ def _run_telegram(
                 stop,
                 clock=_utc_now,
                 trading_dir=_trading_dir(environ),
+                feedback=desk,
             )
             _logger.info("telegram folder %s", folder.folder)
             return run_service(ServiceRole.TELEGRAM, settings, stop, work=loop.run)
@@ -311,6 +318,33 @@ def _run_telegram(
     except TelegramInUseError as error:
         _logger.error("%s", error)
         return EXIT_DATA_FOLDER_IN_USE
+
+
+def _feedback_desk(bot: object, folder: object, environ: Mapping[str, str]) -> object | None:
+    """글 받기(Deploy.md 14.6)를 만들고 켤 때의 일을 한다. 켜지 않으면 None(그 까닭은 알리고 로그에 남겼다)."""
+    import time
+
+    from roboframework.services.telegram_feedback import FeedbackDesk, FeedbackStartRefused
+
+    trading_dir = _trading_dir(environ)
+    if trading_dir is None:
+        _logger.error("feedback needs ROBOFRAMEWORK_TRADING_DIR")
+        return None
+    desk = FeedbackDesk(
+        bot,  # type: ignore[arg-type]
+        folder,  # type: ignore[arg-type]
+        trading_dir,
+        chat_id=bot.chat_id,  # type: ignore[attr-defined]
+        clock=_utc_now,
+        monotonic=time.monotonic,
+    )
+    try:
+        desk.start()
+    except FeedbackStartRefused as error:
+        _logger.error("feedback did not start: %s", error)
+        return None
+    _logger.info("feedback (taking texts) is on")
+    return desk
 
 
 def _run_realtime(

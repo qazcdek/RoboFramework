@@ -73,6 +73,13 @@ class AutoRequestError(Exception):
     """
 
 
+class AnswerFileError(Exception):
+    """답 파일이 있는데 읽지 못했다(모양이 틀림, 읽기 실패). 글 받기(14.6)는 읽지 못한 것으로 본다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1466-파일이-깨지거나-디스크가-가득-찰-때
+    """
+
+
 class TelegramFolder:
     """텔레그램 폴더 하나. 파일은 주인만 읽고 쓰며 임시 파일에 써서 이름을 바꾼다.
 
@@ -201,6 +208,19 @@ class TelegramFolder:
             return None
         if answer.request_id != request_id or answer.decision not in ("approved", "rejected"):
             return None
+        return answer
+
+    def read_answer_checked(self, request_id: str) -> StoredAnswer | None:
+        """답 파일을 읽는다. 없으면 None, 있는데 읽지 못하면 AnswerFileError다(글 받기, 14.6).
+
+        @doc: knowledge/semantic/design/Deploy.md#1466-파일이-깨지거나-디스크가-가득-찰-때
+        """
+        path = self._answer_path(request_id)
+        if not path.exists() and not path.is_symlink():
+            return None
+        answer = self.read_answer(request_id)
+        if answer is None:
+            raise AnswerFileError(f"answer {request_id} cannot be read")
         return answer
 
     def write_auto_request(self, request: AutoRequest) -> None:

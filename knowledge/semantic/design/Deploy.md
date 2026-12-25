@@ -343,6 +343,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_market_days](../../../tests/unit/roboframework/services/test_market_days.py) | 13.2 거래일(평일과 목록, 모르는 해, 틀린 파일, 없는 파일, 늦게 여는 날의 개장 시각과 틀린 개장, 저장소의 잠정 파일) |
 | [test_commands](../../../tests/unit/roboframework/services/test_commands.py) | 새 프로세스로 부르기(출력과 종료 코드, 시간 한도, 멈춤 신호는 끊을 수 있는 명령만, 표준 오류의 마지막 줄). 표준 라이브러리 모듈만 부른다. |
 | [test_telegram_service](../../../tests/unit/roboframework/services/test_telegram_service.py) | 14절 봇 서비스를 가짜 연결과 가짜 명령으로 돌림(보낼 함의 차례와 지우기, 보낼 수 없는 것은 failed/, 연결 실패의 기다림, 409, 답 파일은 처음 답만, 명령 넷과 도움말, 실패한 명령의 종료 코드, 폴더 잠금, 설정, `run trading`·`run telegram`의 `2`와 `3`) `/auto`: 상태는 읽기만 함, 끄기·켜기는 요청 파일만 둠, 틀린 까닭과 말, 도움말의 긴급 정지와의 차이, 다른 대화의 명령은 듣지 않음(진짜 연결과 가짜 HTTP), 요청 시각은 메시지의 보낸 시각, 처리되지 않은 끄기를 켜기가 덮지 않음. 13.5.2 아침 목록 보내기(버튼 없이 차례로, 다 보낸 뒤 보낸 표시, 만료 뒤엔 failed/, 끊기면 표시 없이 다시, 폴더 밖 이름 거부, 보낸 표시가 있으면 다시 켜도 또 보내지 않음). 14.5 명령이 아닌 글(1:1의 글과 사진에 안내, 그룹·전달·고친 글은 답 없음, 같은 글에 한 번, 10분에 3번까지, 답을 못 보내도 버튼과 명령은 그대로, 글이 로그와 파일에 없음). 14.2 기다리지 않는 보내기(한 묶음의 명령을 모두 실행한 뒤 답, 안내 답은 맨 뒤에 5초 한도로 한 번, 안내 답의 429는 `retry_after` 동안 보내기를 멈추고 명령의 답은 보낼 함에 둠, 보낼 함의 429는 `retry_after` 뒤에·시간 초과는 5초 뒤에 다시 보냄, 보낼 함의 시간 몫, 진짜 `TelegramBot`과 가짜 HTTP로 429·시간 초과·끊김에서 잠들지 않고 같은 바퀴의 `/halt`를 실행). 드문 통신 장애: 잇달아 3번 실패한 파일은 뒤로 돌리고 뒤의 파일이 감, 받기가 되는 동안의 보냈는지 모르는 실패 10번이면 한 시간마다로 늦추고 그날이 지나면 failed/, 끊김 32분·55분·3시간과 보내기만 503인 32분에도 승인 요청과 급락 알림이 감(진짜 연결, 늦은 알림에 만든 때), 다시 이어져도 늦춘 파일의 기다림은 그대로, 다시 이어진 고리에서는 기다림만 지우고 다음 고리에 보냄, 늦춘 알림은 둔 날의 끝과 둔 뒤 12시간 가운데 늦은 때에 failed/, 받지 않은 실패는 한도 없음, 다시 시도는 25초 한도, 429의 긴 `retry_after`도 5분 뒤 다시, 받기의 429는 `retry_after`만큼, 긴 글의 조각 사이에서 시간 몫, 보낼 함에 남은 승인 요청의 `expired` 버튼은 쓰지 않고 둘째 메시지의 승인이 남음(진짜 연결), 정말 만료된 답은 씀, 평가의 두 재현(429 한 번에 3600초, 답이 늘 12초)에서 승인 요청이 개장 전에 적힘, 버튼 알림이 걸려도 3초 한도로 `/halt`를 같은 바퀴에 실행(진짜 연결). |
+| [test_telegram_feedback](../../../tests/unit/roboframework/services/test_telegram_feedback.py) | 14.6 글 받기(켤 때만): 끈 때 받기의 인자·안내 답·답 파일이 앞과 같고 피드백 폴더를 만들지 않음, 켜는 설정의 값, 2.6의 차례마다의 답과 `held`·`inbox`(막는 길 포함, 목록 날의 차례 8은 버튼으로 답하라고 하지 않음, 답이 시각보다 먼저), `held` 뒤의 `closed`는 겹침, 사진은 받지 않고 `held`, 글이 로그에 없음, 처리 중 `trade`·`-r`의 승인은 `-k`로 다시 묻고(표시를 쓴 뒤 `RETRY`, 그 뒤 받기 위치) 거절과 `-k`의 승인은 바로 씀, `done` 뒤의 승인은 씀, 대체된 버튼, 읽지 못한 상태의 버튼, `/halt`가 버튼보다 먼저, `resolve`의 저장 실패는 받기 전에 다시, 답·`held`·`sent` 표시를 쓰지 못할 때(승인으로 적지 않음, 알리고 다시 씀), `-k`의 429, 보내기 직전에 답이 있으면 보내지 않음, 보낸 뒤 그날의 다른 버튼을 닫음, 보내지 못하면 앞 요청이 유효함, 켤 때 메우기와 켜지 않음(그날 한 번 알림), **죽을 수 있는 곳마다와 무작위 씨앗 40개에서 죽이고 다시 켜도** 처리 중의 승인이 승인으로 적히지 않고 사용자가 누른 `-k`로만 주문하며 목록 날의 글은 `held`가 남음, 진짜 `TelegramBot`과 가짜 HTTP로 아침 요청을 보내고 글과 곧 누른 승인을 한 묶음으로 받아 글을 남기고 `-k`로 다시 물은 뒤 그 승인을 씀, 진짜 연결로 새 버튼 메시지를 보내면 앞 요청의 버튼을 닫고 그 늦은 승인(`withdrawn`)은 쓰지 않음 |
 | [test_collection_status](../../../tests/unit/roboframework/services/test_collection_status.py) | 8.6 상태 보기(마지막 성공, 멈춤, 일봉의 코스피200 종가 단계의 멈춤, 빠진 날, 깨진 파일) |
 
 ### 7.2 컨테이너 통합 테스트
@@ -1392,6 +1393,7 @@ uv run --env-file .env python -m roboframework.services run telegram
 | `TELEGRAM_BOT_TOKEN` | 없음(꼭 필요) | 키 저장소나 환경 변수. 연결이 읽는다. |
 | `TELEGRAM_CHAT_ID` | 없음(꼭 필요) | 등록된 대화. 이 대화의 명령과 버튼만 받는다(연결이 거른다). |
 | `ROBOFRAMEWORK_TRADING_DIR`, `ROBOFRAMEWORK_RISK_SETTINGS` | 없음 | `/status`, `/halt`, `/resume`이 부르는 명령에 그대로 넘긴다. 없으면 그 명령이 오류를 내고 그 글을 답한다. |
+| `ROBOFRAMEWORK_TELEGRAM_FEEDBACK` | 없음(끔) | `on`이면 글 받기(피드백, 14.6)를 켠다. 비었거나 `off`면 끈다. 그 밖의 값은 설정 오류다. 켜면 `ROBOFRAMEWORK_TRADING_DIR`이 꼭 필요하다(그날의 상태를 읽는다). |
 
 ### 14.2 하나만 받기
 
@@ -1419,6 +1421,7 @@ uv run --env-file .env python -m roboframework.services run telegram
 | `feedback/sent/<request_id>.json` | 봇 | 아침 목록을 다 보냈다는 표시 `{"request_id", "sent_at"}`. 매매 서비스가 주문 단계에서 있는지만 본다(13.5.2). |
 | `answers/<request_id>.json` | 봇 | 버튼 응답. `{"request_id", "decision": "approved"\|"rejected", "expired", "answered_at"}`. 처음 답만 남는다(연결이 두 번째 답을 무시한다). |
 | `failed/` | 봇 | 보낼 수 없는 것(틀린 모양, 만료, 텔레그램이 `400`으로 거절)을 옮겨 둔다. |
+| `feedback/held/`, `feedback/inbox/`, `feedback/sent/`(버튼 메시지), `feedback/bot_polled.json` | 봇 | 글 받기를 켰을 때만(14.6). 모양은 [텔레그램 피드백 설계 14.1](EngineFeedback.md#141-표시-파일)과 14.6 |
 | `bot_state.json` | 봇 | 연결의 상태 파일(받기 위치와 보낸 확인 요청) |
 | `bot.lock` | 봇 | 14.2의 잠금 |
 | `auto_request.json` | 봇 | `/auto off`·`/auto on`의 요청 하나(13.10). `{"enabled", "reason", "requested_at"}`(`requested_at`은 메시지의 보낸 시각). 끄기는 앞의 요청을 덮는다. 켜기는 처리되지 않은 끄기가 있으면 덮지 않고 넘기지 않는다. |
@@ -1449,7 +1452,7 @@ uv run --env-file .env python -m roboframework.services run telegram
 
 ### 14.5 명령이 아닌 글
 
-텔레그램 연결은 허락한 대화의 명령이 아닌 메시지를 `ChatMessage`로 넘긴다([Connectors 8.3](Connectors.md#83-받기)). 글로 주문을 바꾸는 기능(피드백 F1~)은 아직 없으므로 봇은 안내만 답한다(S65).
+텔레그램 연결은 허락한 대화의 명령이 아닌 메시지를 `ChatMessage`로 넘긴다([Connectors 8.3](Connectors.md#83-받기)). 글 받기(14.6)를 끈 동안(기본) 봇은 안내만 답한다(S65). 켜면 14.6이 이 절을 대신한다.
 
 - **답하는 것**: 1:1 대화(`private`)이고 전달한 글(`forwarded`)이 아니고 고친 글(`edited`)이 아닌 메시지에만 답한다. 사진, 스티커처럼 글이 없는 메시지도 같다. 답은 두 줄이다: `아직 글로는 바꿀 수 없어요.`와 `지금 막으려면 /halt(/resume까지 이어져요). 자동 투자를 멈추려면 /auto off(주문 전에 닿으면 오늘 주문도 멈추고, 다시 켤 때까지 이어져요).`(아침 목록 요약의 끝 두 줄과 같다, 13.5.2).
 - **두 번 답하지 않는다**: 답한 메시지의 `update_id`와 `message_id`를 메모리에 기억해(최근 1,000개) 같은 것이 다시 와도 답하지 않는다. 지금의 봇은 받기 위치를 먼저 저장하는 기본 방식(`save_offset=True`)이라 다시 켜도 같은 업데이트가 다시 오지 않는다.
@@ -1457,6 +1460,73 @@ uv run --env-file .env python -m roboframework.services run telegram
 - **답은 한 묶음의 맨 뒤에 보낸다**: `poll`이 준 한 묶음에서 버튼 응답과 명령을 모두 다룬 뒤에 안내 답을 보낸다. 그래서 안내 답이 막혀도 같은 묶음의 `/halt`와 버튼은 먼저 다뤄진다. 보낼 함이 막혀 다음에 보낼 시각을 기다리는 동안에는 안내 답을 보내지 않는다(답한 것으로 적는다).
 - **답을 보내지 못해도 이어 간다**: 보내기 전에 답한 것으로 적고(다시 보내지 않는다), 보내기의 어떤 실패도 경고 로그만 남긴다. 안내 답은 기다리지 않는 보내기(`quick=True`, 시간 한도 `CHAT_SEND_TIMEOUT` 5초)로 한 번만 보내고, `429`에서 기다리거나 다시 보내지 않는다. `429`면 `retry_after` 동안 보내기를 멈춘다(14.2). 버튼 응답과 명령은 그대로 다룬다.
 - **글을 남기지 않는다**: 글의 내용은 로그와 파일에 남기지 않는다. 로그에는 `update_id`와 답했는지(또는 왜 답하지 않았는지)만 적는다.
+
+### 14.6 글 받기(피드백 F5, 켤 때만)
+
+`ROBOFRAMEWORK_TELEGRAM_FEEDBACK=on`일 때만 봇이 사용자의 글을 받아 남기고([텔레그램 피드백 설계 2.3의 2](EngineFeedback.md#23-처음부터-끝까지), 2.6), 그날의 승인과 어긋나지 않게 버튼을 다룬다(2.4, 2.6). 판단은 모두 `roboframework.feedback.decide`의 함수를, 파일은 `roboframework.feedback.files`의 함수를 그대로 부르고([텔레그램 피드백 설계 14절](EngineFeedback.md#14-봇과-매매-서비스의-판단)), 봇은 파일을 읽어 값을 만들고 결과대로 쓰기만 한다(EngineFeedback.md 14.7). 이 일은 [FeedbackDesk](../../../src/roboframework/services/telegram_feedback.py#FeedbackDesk)가 하고, 봇의 고리(`BotLoop`)는 켰을 때만 그것을 부른다. 텔레그램 연결에서 쓰는 부분은 [FeedbackBot](../../../src/roboframework/services/telegram_feedback.py#FeedbackBot)이고, 글과 버튼 하나의 결과는 [TextResult](../../../src/roboframework/services/telegram_feedback.py#TextResult)와 [ButtonResult](../../../src/roboframework/services/telegram_feedback.py#ButtonResult)다.
+
+- **끈 때는 지금과 같다**: 끄면(기본) `FeedbackDesk`를 만들지 않는다. 받기(`poll(10, quick=True, send_timeout_seconds=3)`), 보낼 함, 답 파일, 명령, 안내 답(14.5), `/halt`의 지연은 이 기능 전과 바이트까지 같다. 다음 배포(2027-01-04 전)는 끈 채로 나간다.
+- **피드백 폴더**는 텔레그램 폴더의 `feedback/`(`FeedbackPaths`)다. 켜는 설정은 [feedback_enabled](../../../src/roboframework/services/telegram_feedback.py#feedback_enabled)가 읽는다. 그날은 한국 시각의 오늘이다.
+- **연결에 바라는 것**: 확인 요청의 이름과 메시지 번호(`confirmations()`, 상태 파일이 없으면 `None`, 읽지 못하면 `STORAGE`)와 요청 이름으로 버튼을 닫기(`close_confirmation(request_id, note)`, 답은 적지 않음)다([Connectors 8.3](Connectors.md#83-받기)). 미뤄 둔 버튼 응답(`poll(save_offset=False, defer_answers=True)`, `resolve`, `save_offset`)은 이미 있다.
+
+#### 14.6.1 켤 때
+
+받기 전에 한 번 한다(EngineFeedback.md 14.7의 "봇, 켤 때").
+
+1. `confirmations()`를 부른다. 읽지 못하면(`STORAGE`) 켜지 않는다.
+2. `None`(상태 파일이 아예 없음)인데 그날의 `sent/`에 표시가 있으면 켜지 않는다. 이름을 다시 써 옛 메시지의 버튼이 새 요청의 답이 되지 않게 하기 위해서다.
+3. 그날의 `scan_sent`와 `recover_sent(day=, bot_messages=, sent=, now=)`가 낸 표시를 모두 `write_sent`로 쓴다(보낸 뒤 표시를 쓰기 전에 죽은 것 메우기). `scan_sent`를 다 읽지 못했으면 메우지 않는다(읽지 못한 파일을 `sent`로 덮어 쓰면 주문이 될 수 있다). 그날은 상태를 읽지 못한 날이 되어 주문하지 않는 쪽이다.
+4. 켜지 않을 때(1, 2, [FeedbackStartRefused](../../../src/roboframework/services/telegram_feedback.py#FeedbackStartRefused))는 그 까닭을 텔레그램에 그날 한 번 보내고(`feedback/start_refused.json`에 날짜를 적어 다시 켜질 때마다 보내지 않음) `run telegram`이 `2`로 끝난다.
+- `unrecorded`로 메운 `-k`(무엇을 다시 묻는지 모름)는 유효한 요청이 되지 않아 눌러도 대체된 버튼이다. 그 `-k`를 보낸 버튼 응답은 받기 위치를 남기기 전이었으므로 다시 오고, 봇은 새 번호의 `-k`를 다시 보낸다(승인할 길이 남는다).
+
+#### 14.6.2 한 묶음의 차례
+
+켜면 받기는 `poll(10, save_offset=False, defer_answers=True, quick=True, send_timeout_seconds=3)`이다. 한 묶음에서:
+
+1. `/halt`를 가장 먼저 실행한다.
+2. 그 밖(글, 버튼 응답, 명령)은 온 차례로 다룬다. 버튼마다 답 파일 쓰기(또는 `-k` 보내고 표시 쓰기) → `resolve`, 글마다 `held` → `inbox`(14.6.3)의 차례다. 버튼 앞에 온 글을 먼저 남기므로, 글을 보내고 곧 누른 승인은 처리 중의 승인으로 다시 묻는다(S70).
+3. `save_offset()`으로 받기 위치를 남긴다. 그다음에 명령의 답과 글의 답을 보낸다.
+- 그래서 어디서 죽어도 받기 위치를 남기기 전이면 같은 업데이트가 다시 오고, 남긴 뒤면 파일이 이미 있다. 같은 글이 다시 오면 같은 `inbox` 파일을 다시 쓰고 답을 한 번 더 할 수 있다(놓치지 않는 쪽).
+- `resolve`가 상태 파일을 쓰지 못하거나(`STORAGE`) `save_offset`이 실패하면 그 고리를 거기서 멈추고, 다음 고리는 받기 전에 남은 `resolve`와 `save_offset`부터 다시 한다(5초부터 두 배씩 길어야 60초). 남은 것이 있는 동안은 받지 않는다(연결이 받기를 막는다). 보낼 함은 그동안에도 보낸다.
+- 받기에 성공하면 그 때를 `feedback/bot_polled.json`(`{"format": "roboframework.feedback-bot-polled", "format_version": 1, "polled_at"}`)에 길어야 60초마다 남긴다(9.1의 F5, 글을 받지 못한 날의 주문을 정하는 매매 서비스 F6이 읽는다). 못 쓰면 경고만 남긴다.
+
+#### 14.6.3 글
+
+- **받는 글**: 등록된 사용자(`sender_id`가 `TELEGRAM_CHAT_ID`)의 1:1 대화이고 전달하거나 고친 글이 아닌 것만 판단에 넣는다(8.1). 그 밖은 답하지 않는다.
+- **그날의 상태 모으기**(14.7의 1): 계좌 폴더의 상태 파일(`service/days/<날짜>.json`, 읽기만)의 `requests[]`(없으면 빈 목록)와 `scan_sent`의 이름을 합쳐 요청마다 `RequestState`(`sent` 표시, 답 파일, `-r`의 해시는 상태 파일에서, `-k`의 `reasks`·`plan`·해시는 `sent` 표시에서)를 만든다. 아침 요청은 `trade-<날짜>`나 `list-<날짜>` 가운데 `sent` 표시가 있는 것이고, 있으면 아침 메시지를 보낸 날이다. 상태 파일, `scan_sent`(`readable`이 거짓), 답 파일(있는데 모양이 틀림), `closed`, 유효한 요청을 정할 수 없음 가운데 하나라도 있으면 읽지 못한 것이다. 쉬기는 상태 파일의 `order.detail`이 `feedback_skip`(EngineFeedback.md 3.4)인 것이다.
+- `read_context`의 `cutoff_at`(없거나 읽지 못하면 `None`), `read_calls_used`, 보낸 `-r`의 수, 글의 길이로 `decide_text`를 부른다.
+- `held`를 쓰면 먼저 쓰고(fsync), 받으면 그다음에 `inbox`를 쓴다. `held`를 쓴 **뒤에** `read_closed`를 읽어 있거나 읽지 못하면 `overlap`으로, 아니면 `reply_text`로 답한다.
+- **글이 아닌 메시지**(사진, 스티커)나 빈 글은 받지 않는다. `decide_text`가 `held`를 쓰는 경우면 `held`(까닭 `unreadable`)를 쓰고 `NOT_TEXT_REPLY`(`글만 읽어요. 사진이나 스티커 같은 것은 읽지 않았어요. 오늘은 버튼으로 고른 안만 주문해요. 버튼을 누르지 않으면 오늘은 주문하지 않아요.`)로 답한다. 그 밖은 그 차례의 답이다.
+- **답의 수**: 받았다는 답(`accepted`)은 늘 보낸다("받았다는 답이 없으면 전달되지 않은 것"이므로). 그 밖의 답은 14.5처럼 10분에 3번까지다. 답은 명령의 답처럼 보내고, `429`면 보낼 함에 둔다.
+- 글의 내용은 로그에 남기지 않는다(`update_id`와 맞은 차례만).
+
+#### 14.6.4 버튼
+
+- `trade-`·`list-`로 시작하는 요청 이름(EngineFeedback.md 14.1)의 버튼만 아래대로 한다. 그 밖의 버튼은 지금처럼 답 파일을 쓰고 그 답으로 `resolve`한다.
+- 그날의 상태(14.6.3)와 `texts_processing`(`scan_inbox`, `read_interpreted`와 `read_done`으로 `done`이 있는 결과의 `update_ids`, 상태 파일의 `requests[]`에서 `queued`·`put`인 `-r`·`-c`, `sent` 표시)으로 `decide_button`을 부른다. 처리 중인지를 정하는 파일을 읽지 못해도 `unreadable`이다. 연결이 만료로 거절한 버튼(`expired`)은 거절로 본다. 그 요청의 확인 요청이 아직 보낼 함에 있고 만료 전이면 지금처럼 쓰지 않는다(14.2).
+- `write_answer`: 답 파일이 이미 있으면 그 답을 따른다(`approved`면 `APPROVED`와 `already_recorded=True`, `rejected`면 `REJECTED`). 없으면 쓰고 그 답으로 `resolve`한다.
+- `superseded`: 답 파일을 쓰지 않고 `RETRY`와 `note` `이 안은 아래의 다른 안으로 바뀌었어요`.
+- **닫힌 요청의 늦은 버튼**(연결의 `ConfirmationAnswer.withdrawn`, 또는 같은 묶음에서 이 봇이 `-k`를 보내며 막 닫은 요청): 보통의 거절로 다루지 않는다. 판단 없이 답 파일을 쓰지 않고(그날의 요청을 거절한 것으로 적히지 않게) `RETRY`와 같은 `note`다. 닫은 요청을 `resolve`할 때는 늘 `note`를 준다(주지 않으면 연결이 닫은 글을 기본 글로 바꾼다). 연결이 결과를 받지 않아(`ValueError`) 버튼이 남는 `UNAVAILABLE`로 다시 정할 때도 `note`를 준다. 보낼 함에 남은 확인 요청의 만료된 버튼(14.2)도 `RETRY`와 `note` `이 요청은 다시 보내는 중이에요. 새로 온 메시지에서 답해 주세요.`다.
+- `unreadable`: 답 파일을 쓰지 않고 `UNAVAILABLE`(버튼이 남음), 새 메시지로 `BUTTON_UNREADABLE_REPLY`.
+- `send_bot_confirm`: 보내기를 멈춘 동안(14.2)이거나, `confirmations()`·목록(`cutoff_at`)을 읽지 못하거나, `reask_fields`가 `ValueError`면 `-k`를 보내지 않고 `UNAVAILABLE`과 `지금 다시 묻는 메시지를 보내지 못했어요. 잠시 뒤 다시 눌러 주세요.` + 막는 길로 답한다. 아니면 `next_request_id(<아침 요청>, "k", <그날 모든 이름>, bot_ids=<confirmations()의 이름>)`로 이름을 정하고 `bot_confirm_message`(머리말은 계좌 종류와 날짜, 마감은 `cutoff_at` + 15분인 개장 시각)를 `send_confirmation`(만료는 개장 시각)으로 보낸다. 보냈으면 `write_sent`(`sent`, 메시지 번호, `reasks`·`plan`·`adjust_sha256`)를 쓰고 **그 뒤에** 누른 요청을 `RETRY`와 `note` `보낸 글이 아직 반영되지 않아 아래에서 다시 물어요`로 정한다. 보내지 못하면 `-k`를 `not_sent`/`send_failed`로 적어(그 번호를 다시 쓰지 않음) `UNAVAILABLE`이다.
+- 답 파일이나 `sent` 표시를 쓰지 못하면(디스크가 가득 참 등) 승인으로 적지 않고 `UNAVAILABLE`과 `지금 답을 저장하지 못해 이 버튼을 받지 못했어요. 이 버튼으로는 주문하지 않아요.` + 막는 길로 알린다. 답이 없는 날은 주문하지 않으므로 주문을 줄이는 쪽이다.
+
+#### 14.6.5 보낼 함의 버튼 메시지
+
+- `trade-`·`list-`로 시작하는 이름의 `confirmation`을 보내기 **직전에** 그날의 유효한 요청과 `supersedes`(있으면)의 요청에 답 파일이 있는지 본다. 있으면 보내지 않고 `failed/`로 옮긴 뒤 `not_sent`/`answered`를 쓴다.
+- 보냈으면 `write_sent`(`sent`, 보낸 시각, 메시지 번호)를 쓰고, **그 뒤에** 그날의 다른 확인 요청(`confirmations()`의 그날 이름 가운데 답 파일이 없는 것) 모두를 `close_confirmation(<이름>, "다른 안을 아래에 보냈어요.")`로 닫는다(9.1의 F6). 표시를 먼저 쓰는 까닭은 유효한 요청이 `sent` 표시의 보낸 시각으로만 정해지기 때문이다(EngineFeedback.md 14.3). 닫기가 실패해도 그 버튼은 대체된 버튼이라 답 파일을 쓰지 않는다. 연결이 닫은 것을 이어서 고친다.
+- 만료나 `400`으로 `failed/`로 옮기면, 그 이름의 표시가 없을 때만 `not_sent`/`send_failed`를 쓴다(앞 요청이 그대로 유효하다). 이미 보낸 이름이라 연결이 거절한 것(켤 때 메운 것)은 표시가 있으므로 그대로 둔다.
+- `sent` 표시를 쓰지 못하면 메모리에 두고 고리마다 다시 쓴다. 그동안 그 요청은 유효한 요청이 아니어서 그 버튼으로는 주문하지 않는다.
+
+#### 14.6.6 파일이 깨지거나 디스크가 가득 찰 때
+
+- 읽지 못한 파일은 모두 `unreadable`이다. 글이면 `held`를 쓰고, 승인 버튼은 받지 않고, 거절은 쓴다.
+- `held`를 쓰지 못하면 글을 받지 못한 것이다. `inbox`도 쓰지 않고 `글을 저장하지 못해 오늘 주문에 반영할 수 없어요. 저장 공간을 확인해 주세요.` + 막는 길로 답하고, 그 날의 `held`(까닭 `unreadable`)를 고리마다 다시 쓴다. `inbox`만 쓰지 못하면 `held`가 있으므로 그날은 버튼으로 고른 안만 주문한다. `글을 저장하지 못해 읽지 못했어요. 오늘은 버튼으로 고른 안만 주문해요. 버튼을 누르지 않으면 오늘은 주문하지 않아요.` + 막는 길로 답한다.
+- 봇은 매매 서비스의 상태 파일과 계좌 폴더에 아무것도 쓰지 않는다.
+
+#### 14.6.7 시험
+
+[test_telegram_feedback](../../../tests/unit/roboframework/services/test_telegram_feedback.py)이 연결의 두 함수를 가진 가짜 봇(받기 위치·미뤄 둔 응답·확인 요청을 프로세스 밖에 둠)과 진짜 연결(가짜 HTTP)로 돌린다: 끈 때 `poll`의 인자와 보낸 것이 지금과 같음, 2.6의 차례마다의 답과 `held`·`inbox`, `held` 뒤에 `closed`를 보면 겹침의 답, 답이 시각보다 먼저임, 처리 중 `trade`·`-r`·`-c`의 승인은 `-k`로 다시 묻고 거절과 `-k`의 승인은 바로 씀, 대체된 버튼, 읽지 못한 상태의 버튼, 보내기 직전에 답이 있으면 보내지 않음, 보내지 못하면 앞 요청이 유효함, 보낸 뒤 그날의 다른 버튼을 닫음, 켤 때 메우기와 켜지 않음, 닫힌 요청의 늦은 버튼(`withdrawn`과 같은 묶음에서 막 닫은 요청, 거절로 쓰지 않고 늘 `note`를 줌), 디스크가 가득 참, `/halt`가 버튼보다 먼저임, **무작위로 죽이는 시험**(죽을 수 있는 곳마다와 무작위 씨앗에서 죽이고 다시 켠 뒤, 사용자가 승인하지 않은 안으로는 `decide_order`가 주문하지 않고, 목록 날에 받은 글은 `held`가 남음).
 
 ## 15. 실시간 호가 서비스
 

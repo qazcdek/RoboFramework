@@ -31,7 +31,8 @@ from roboframework.services.telegram_folder import (
 )
 
 if TYPE_CHECKING:
-    from roboframework.notify.telegram import ChatMessage, TelegramError
+    from roboframework.notify.telegram import ChatMessage, ConfirmationAnswer, TelegramError
+    from roboframework.services.telegram_feedback import FeedbackDesk
 
 _LOG = logging.getLogger(LOGGER_NAME)
 _KST = Market.KR.timezone
@@ -88,6 +89,8 @@ CHAT_REPLY_TEXT = "\n".join(LIST_LAST_LINES)
 # 이 시간 안에 이만큼까지만 답한다(14.5).
 CHAT_REPLY_LIMIT = 3
 CHAT_REPLY_WINDOW = timedelta(minutes=10)
+# 글 받기(14.6.4): 연결이 결과를 받지 않아 버튼이 남는 결과로 정할 때의 note.
+SUPERSEDED_NOTE_FALLBACK = "이 버튼은 지금 받을 수 없어요"
 # 답한 메시지를 기억하는 수(두 번 답하지 않게).
 _CHAT_REMEMBERED = 1000
 
@@ -140,6 +143,10 @@ class _BudgetUsed(Exception):
     """보낼 함의 시간 몫을 다 써 조각 사이에서 멈춘다."""
 
 
+class _NotSending(Exception):
+    """글 받기(14.6.5): 그날 살아 있는 요청에 답이 있어 버튼 메시지를 보내지 않는다."""
+
+
 @dataclass(frozen=True, slots=True)
 class TelegramServiceSettings:
     """텔레그램 봇 서비스의 설정. 토큰과 대화는 연결이 읽는다.
@@ -148,6 +155,8 @@ class TelegramServiceSettings:
     """
 
     telegram_dir: Path
+    # 글 받기(14.6). 켜면 계좌 폴더가 꼭 있다.
+    feedback: bool = False
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TelegramServiceSettings":
@@ -155,13 +164,20 @@ class TelegramServiceSettings:
 
         @doc: knowledge/semantic/design/Deploy.md#141-설정
         """
+        from roboframework.services.telegram_feedback import FEEDBACK_ENV, feedback_enabled
+
         raw = environ.get(TELEGRAM_DIR_ENV, "").strip()
         if not raw:
             raise ValueError(f"{TELEGRAM_DIR_ENV} is required")
         path = Path(raw).expanduser()
         if not path.is_absolute() or not path.is_dir():
             raise ValueError(f"{TELEGRAM_DIR_ENV}={raw!r} must be an existing absolute folder")
-        return cls(path)
+        feedback = feedback_enabled(environ)
+        if feedback:
+            trading = environ.get("ROBOFRAMEWORK_TRADING_DIR", "").strip()
+            if not trading or not Path(trading).is_absolute() or not Path(trading).is_dir():
+                raise ValueError(f"{FEEDBACK_ENV}=on needs ROBOFRAMEWORK_TRADING_DIR (an existing absolute folder)")
+        return cls(path, feedback)
 
 
 class TelegramLock:
@@ -211,8 +227,13 @@ class BotLoop:
         clock: Callable[[], datetime] | None = None,
         trading_dir: Path | None = None,
         monotonic: Callable[[], float] | None = None,
+        feedback: "FeedbackDesk | None" = None,
     ) -> None:
         self._bot = bot
+        # 글 받기(14.6). None이면(끈 때) 이 기능 전과 같다.
+        self._desk = feedback
+        # 글 받기: 상태 파일에 남기지 못한 resolve와 받기 위치(다음 고리에 받기 전에 다시 한다).
+        self._unresolved: "list[tuple[ConfirmationAnswer, object, str | None, bool]]" = []
         # 계좌 폴더(읽기 전용). 있으면 /status에 회원 로그인 확인의 상태를 붙인다(13.9).
         self._trading_dir = trading_dir
         self._folder = folder
@@ -248,25 +269,14 @@ class BotLoop:
         """
         from roboframework.notify.telegram import ChatMessage, TelegramError
 
+        if self._desk is not None:
+            return self._feedback_step()
         self.send_outbox()
         try:
             events = self._bot.poll(POLL_TIMEOUT, quick=True, send_timeout_seconds=BUTTON_TIMEOUT)
         except TelegramError as error:
-            retry_after = getattr(error, "retry_after", None)
-            if error.code == _RATE_LIMITED and isinstance(retry_after, int) and retry_after > 0:
-                wait = min(float(retry_after), HOLD_LIMIT)
-                _LOG.warning("receiving is rate limited (429); trying again in %.0fs", wait)
-                return wait
-            if error.code == _CONFLICT:
-                _LOG.error("another process is polling this bot (409); trying again in a minute")
-                return CONFLICT_WAIT
-            self._receiving_down = True
-            wait, self._backoff = self._backoff, min(self._backoff * 2, MAX_BACKOFF)
-            _LOG.warning("telegram failed: %s (code %s); trying again in %.0fs", error.kind, error.code, wait)
-            return wait
-        self._backoff = FIRST_BACKOFF
-        self._polls_ok += 1
-        reconnected, self._receiving_down = self._receiving_down, False
+            return self._poll_failed(error)
+        reconnected = self._polled()
         chats = [event for event in events if isinstance(event, ChatMessage)]
         replies = [self._act(event) for event in events if not isinstance(event, ChatMessage)]
         for reply in replies:
@@ -275,16 +285,154 @@ class BotLoop:
         for chat in chats:
             self.answer_chat(chat)
         if reconnected:
-            # 끊겼던 받기가 다시 되었다. 기다림만 지우고 보내기는 다음 고리에 맡긴다(14.2).
-            # 한 시간마다로 늦춘 파일은 지우지 않는다(자주 끊겼다 이어져도 같은 글이 수백 번 가지 않게).
-            for tries in self._tries.values():
-                if tries.maybe_sent < MAYBE_SENT_LIMIT:
-                    tries.not_before = None
-            if not self._hold_is_rate_limit:
-                self._send_after = None
-                self._send_backoff = FIRST_BACKOFF
-            _LOG.info("receiving works again; sending the outbox in the next round")
+            self._reconnected()
         return 0.0
+
+    def _feedback_step(self) -> float:
+        """글 받기를 켰을 때의 한 바퀴(14.6.2).
+
+        받기 위치를 남기지 않고 받고 버튼 응답을 미룬다. `/halt`를 먼저 실행하고, 그 밖은 온 차례대로 버튼마다 답 파일
+        (또는 `-k`와 그 표시)을 쓴 뒤 `resolve`하고, 글마다 `held` → `inbox`를 쓴다. 그 뒤에 받기 위치를 남기고 답을 보낸다.
+        """
+        from roboframework.notify.telegram import ChatMessage, Command, ConfirmationAnswer, TelegramError
+
+        assert self._desk is not None
+        self._desk.retry_unwritten()
+        self.send_outbox()
+        if not self._finish_batch():
+            wait, self._backoff = self._backoff, min(self._backoff * 2, MAX_BACKOFF)
+            _LOG.warning("the last batch is not finished; receiving again in %.0fs", wait)
+            return wait
+        try:
+            events = self._bot.poll(
+                POLL_TIMEOUT, save_offset=False, defer_answers=True, quick=True, send_timeout_seconds=BUTTON_TIMEOUT
+            )
+        except TelegramError as error:
+            return self._poll_failed(error)
+        reconnected = self._polled()
+        self._desk.polled()
+        halts = [event for event in events if isinstance(event, Command) and str(event.name) == "halt"]
+        replies = [self._act(event) for event in halts]
+        texts = []
+        # 그 밖은 온 차례대로 한다. 버튼 앞에 온 글은 그 버튼보다 먼저 남는다(처리 중인지가 맞게, S70).
+        for event in events:
+            if any(event is halt for halt in halts):
+                continue
+            if isinstance(event, ChatMessage):
+                texts.append((event, self._desk.handle_text(event)))
+            elif isinstance(event, ConfirmationAnswer):
+                replies.append(self._feedback_button(event))
+            else:
+                replies.append(self._act(event))
+        finished = self._finish_batch()
+        for reply in replies:
+            if reply is not None:
+                self._reply(reply)
+        for message, result in texts:
+            if result.reply is not None:
+                self._feedback_chat_reply(message, result.reply, important=result.important)
+        if reconnected:
+            self._reconnected()
+        if not finished:
+            wait, self._backoff = self._backoff, min(self._backoff * 2, MAX_BACKOFF)
+            return wait
+        return 0.0
+
+    def _feedback_button(self, answer: "ConfirmationAnswer") -> str | None:
+        """버튼 하나: 글 받기가 정한 대로 쓴 뒤 `resolve`한다. 새 메시지로 보낼 답을 돌려준다(14.6.4)."""
+        assert self._desk is not None
+        waiting = answer.expired and self._confirmation_waiting(answer.request_id)
+        result = self._desk.handle_button(answer, waiting_in_outbox=waiting)
+        if result.error is not None:
+            self._note_rate_limit(result.error)
+        self._resolve(answer, result.outcome, result.note, result.already_recorded)
+        return result.reply
+
+    def _resolve(self, answer: "ConfirmationAnswer", outcome: object, note: str | None, already: bool) -> None:
+        """미뤄 둔 버튼 응답을 정한다. 상태 파일을 쓰지 못하면 남겨 두고 받기 전에 다시 한다."""
+        from roboframework.notify.telegram import AnswerOutcome, TelegramError
+
+        try:
+            self._bot.resolve(  # type: ignore[attr-defined]
+                answer, outcome, note=note, quick=True, timeout_seconds=BUTTON_TIMEOUT, already_recorded=already
+            )
+        except TelegramError as error:
+            _LOG.error("cannot resolve the answer for %s: %s; trying again", answer.request_id, error.kind)
+            self._unresolved.append((answer, outcome, note, already))
+        except ValueError as error:
+            # 연결이 그 결과를 받지 않는다(만료되었거나 모르는 요청의 승인). 버튼이 남는 결과로 정한다.
+            _LOG.warning("cannot resolve %s as %s: %s", answer.request_id, outcome, error)
+            if outcome != AnswerOutcome.UNAVAILABLE:
+                # 닫힌 요청이면 연결이 메시지를 고친다. 닫은 글이 기본 글로 바뀌지 않게 note를 그대로 준다.
+                self._resolve(answer, AnswerOutcome.UNAVAILABLE, note or SUPERSEDED_NOTE_FALLBACK, False)
+
+    def _finish_batch(self) -> bool:
+        """남은 `resolve`와 받기 위치 남기기를 한다. 다 했으면 참이다(14.6.2)."""
+        from roboframework.notify.telegram import TelegramError
+
+        pending, self._unresolved = self._unresolved, []
+        for answer, outcome, note, already in pending:
+            self._resolve(answer, outcome, note, already)
+        if self._unresolved:
+            return False
+        try:
+            self._bot.save_offset()  # type: ignore[attr-defined]
+        except (TelegramError, RuntimeError) as error:
+            _LOG.error("cannot save the receiving position: %s", type(error).__name__)
+            return False
+        return True
+
+    def _feedback_chat_reply(self, message: "ChatMessage", text: str, *, important: bool) -> None:
+        """글의 답. 같은 글에 한 번, 받았다는 답이 아니면 10분에 3번까지(14.6.3)."""
+        key = (message.update_id, message.message_id)
+        if any(seen_update == key[0] or seen_message == key[1] for seen_update, seen_message in self._chat_seen):
+            _LOG.info("chat message %s was answered already", message.update_id)
+            return
+        now = require_aware(self._clock(), "clock()")
+        if not important:
+            while self._chat_replies and now - self._chat_replies[0] >= CHAT_REPLY_WINDOW:
+                self._chat_replies.popleft()
+            if len(self._chat_replies) >= CHAT_REPLY_LIMIT:
+                _LOG.info("chat message %s not answered: %s replies in 10 minutes", message.update_id, CHAT_REPLY_LIMIT)
+                return
+            self._chat_replies.append(now)
+        self._chat_seen.append(key)
+        self._reply(text)
+
+    def _poll_failed(self, error: "TelegramError") -> float:
+        """받기의 실패. 다음 바퀴 전에 기다릴 초(14.2)."""
+        retry_after = getattr(error, "retry_after", None)
+        if error.code == _RATE_LIMITED and isinstance(retry_after, int) and retry_after > 0:
+            wait = min(float(retry_after), HOLD_LIMIT)
+            _LOG.warning("receiving is rate limited (429); trying again in %.0fs", wait)
+            return wait
+        if error.code == _CONFLICT:
+            _LOG.error("another process is polling this bot (409); trying again in a minute")
+            return CONFLICT_WAIT
+        self._receiving_down = True
+        wait, self._backoff = self._backoff, min(self._backoff * 2, MAX_BACKOFF)
+        _LOG.warning("telegram failed: %s (code %s); trying again in %.0fs", error.kind, error.code, wait)
+        return wait
+
+    def _polled(self) -> bool:
+        """받기가 성공했다. 끊겼다가 다시 이어졌는지 돌려준다."""
+        self._backoff = FIRST_BACKOFF
+        self._polls_ok += 1
+        reconnected, self._receiving_down = self._receiving_down, False
+        return reconnected
+
+    def _reconnected(self) -> None:
+        """끊겼던 받기가 다시 되었다. 기다림만 지우고 보내기는 다음 고리에 맡긴다(14.2).
+
+        한 시간마다로 늦춘 파일은 지우지 않는다(자주 끊겼다 이어져도 같은 글이 수백 번 가지 않게).
+        """
+        for tries in self._tries.values():
+            if tries.maybe_sent < MAYBE_SENT_LIMIT:
+                tries.not_before = None
+        if not self._hold_is_rate_limit:
+            self._send_after = None
+            self._send_backoff = FIRST_BACKOFF
+        _LOG.info("receiving works again; sending the outbox in the next round")
 
     def send_outbox(self) -> None:
         """보낼 함을 둔 순서로 보낸다. 기다리지 않는다(14.2).
@@ -322,10 +470,14 @@ class BotLoop:
                 continue
             counted_before, tries.polls_at_attempt = tries.polls_at_attempt, self._polls_ok
             try:
-                self._send(item, tries, started)
+                result = self._send(item, tries, started)
             except _BudgetUsed:
                 _LOG.info("outbox time budget used inside %s; the rest is sent in the next round", item.path.name)
                 return
+            except _NotSending:
+                self._tries.pop(item.path.name, None)
+                self._folder.move_to_failed(item)
+                continue
             except (ValueError, TypeError, KeyError) as error:
                 _LOG.error("cannot send %s: %s; moved to failed", item.path.name, type(error).__name__)
                 self._drop(item)
@@ -364,6 +516,8 @@ class BotLoop:
                     continue
                 self._hold_sending(error, item.path.name)
                 return
+            if self._desk is not None and _kind(item) == "confirmation" and item.content is not None:
+                self._desk.sent(item.content, result)
             self._drop(item, sent=True)
             self._send_backoff = FIRST_BACKOFF
 
@@ -388,6 +542,8 @@ class BotLoop:
             self._folder.remove(item)
         else:
             self._folder.move_to_failed(item)
+            if self._desk is not None:
+                self._desk.dropped(item.content)
 
     def handle(self, event: object) -> None:
         """명령에 답하고 버튼 응답을 답 파일에 쓰고, 명령이 아닌 글에 안내로 답한다."""
@@ -561,7 +717,7 @@ class BotLoop:
             text += f"\n처리를 기다리는 요청: {'켜기' if pending.enabled else '끄기'}"
         return text
 
-    def _send(self, item: OutboxItem, tries: _Tries, started: float) -> None:
+    def _send(self, item: OutboxItem, tries: _Tries, started: float) -> object:
         content = item.content
         if content is None:
             raise ValueError("malformed outbox file")
@@ -573,16 +729,18 @@ class BotLoop:
             if tries.pieces is None or tries.pieces_done == 0:  # 첫 조각을 보낼 때의 늦음으로 정한다
                 tries.pieces = _pieces([text + self._late_note(item)])
             self._send_pieces(tries.pieces, tries, started, timeout)
-            return
+            return None
         if content["kind"] == "order_list":
             self._send_order_list(content, tries, started, timeout)
-            return
+            return None
         if content["kind"] != "confirmation":
             raise ValueError("unknown kind")
         expires_at = require_aware(datetime.fromisoformat(content["expires_at"]), "expires_at")
         if expires_at <= require_aware(self._clock(), "clock()"):
             raise ValueError("the confirmation expired before it was sent")
-        self._bot.send_confirmation(
+        if self._desk is not None and not self._desk.may_send(content):
+            raise _NotSending
+        return self._bot.send_confirmation(
             content["request_id"], content["text"], expires_at=expires_at, quick=True, timeout_seconds=timeout
         )
 

@@ -15,10 +15,10 @@
 
 ### M5-T7 → infra
 
-- 목표: 텔레그램으로 보낸 글을 봇이 받아 남기고, 그날의 승인과 어긋나지 않게 다룬다(EngineFeedback.md 9절의 F5).
-- 범위: `src/roboframework/services/`의 봇과 그 시험, Deploy.md 14절. `roboframework.feedback`의 판단 함수와 파일 함수를 그대로 부르고 다시 만들지 않는다. `notify/`에 필요한 것(보낸 사람, 대화 종류, 전달 여부)이 없으면 막힘으로 보고한다.
-- 완료 조건: (1) EngineFeedback.md 9절 F5 칸의 시험 전부와 14.7의 부르는 차례(시작할 때 `recover_sent`, `inbox` 앞에 `held`, 답 파일 → `resolve` → 받기 위치 저장, `/halt` 먼저). (2) 새 글이 처리 중일 때 앞의 안(원래 안, `-r`, `-c`)의 승인은 `-k`로 한 번 더 묻는다(S70). (3) 피드백은 켜는 설정이 있을 때만 돈다. 끄면 보내는 글, 답 파일, 명령, `/halt`의 지연이 지금 판과 바이트까지 같다. 다음 배포(2027-01-04 전)는 끈 채로 나간다. (4) 아무 때나 죽여도(글을 남기고 위치를 저장하기 전, `-k`를 보낸 직후) 사용자가 원하지 않은 주문이 나가지 않는다. 무작위로 죽이는 시험을 둔다. (5) 파일이 깨지거나 디스크가 가득 차면 주문을 줄이는 쪽으로만 움직이고 사용자에게 알린다. (6) services 시험 전부, `check_docs`, `check_pointers` 통과. [리드의 정함] `notify/telegram.py`에 없는 두 함수 `confirmations()`와 `close_confirmation()`은 connectors가 만든다(모양은 `M5-T7 → connectors` 절). 그동안 나머지를 그 모양의 가짜 봇으로 먼저 만들고, 두 함수가 오면 진짜 연결의 가짜 HTTP로 다시 시험한 뒤 완료로 보고한다. 매매 서비스의 상태에 `requests[]`가 없으면 빈 목록으로 본다(F6의 몫). 서비스가 `close_confirmation`을 부르기 전에, 닫힌 요청의 늦은 버튼(`ConfirmationAnswer.withdrawn`)을 보통의 거절로 다루지 않게 한다. 닫은 요청을 `resolve`할 때는 `note`를 늘 넘긴다(넘기지 않으면 남긴 글이 기본 글로 바뀐다).
-- 참고: EngineFeedback.md 2절, 8.1, 9절, 9.1, 14절, S58, S65, S70, Deploy.md 14절
+- 목표: 피드백의 F6(매매 서비스)를 만든다. 봇이 받은 글(F5, 커밋됨)을 피드백 서비스(F4)가 읽어 낸 결과로 그날의 주문안을 바꾸고 다시 승인받는다. M5-T2의 6단계 다음에 한다.
+- 범위: `src/roboframework/services/**`의 매매 서비스, Deploy.md 14절. 켜는 값이 없으면 지금과 같다.
+- 완료 조건: (1) EngineFeedback.md 9절 F6 칸의 시험을 모두 채운다(2.5의 표의 줄마다, 늦게 여는 날, 글을 보낸 날 답이 없으면 주문 안 함, 피드백 서비스가 죽으면 원래 안 확인, 시험 회차가 늦으면 끊기, 세 번의 해시). (2) 9.1의 F6 줄. `TradingDayState.from_json`이 새 값을 읽게 먼저 고치고, 옛 판이 새 상태 파일을 만났을 때와 되돌릴 때를 적는다. (3) 봇이 마지막으로 받은 때(`feedback/bot_polled.json`)를 읽어 봇이 죽은 날을 다룬다. (4) 끄면 매매 서비스의 상태 파일, 보내는 글, 주문이 지금과 바이트까지 같다. (5) 아무 때나 죽어도 승인하지 않은 안으로 주문하지 않고, 같은 주문을 두 번 내지 않으며, 바뀐 안도 위험 검사와 한도를 그대로 지난다. (6) F5의 다듬을 것 셋: 켤 때 디스크가 가득 차도 봇이 꺼졌다 켜지기를 되풀이하지 않고 `/halt`가 듣게 하기, `sent` 표시를 아직 쓰지 못한 새 요청의 버튼을 눌러도 그 버튼을 남기기(`UNAVAILABLE`), 다시 켜서 표시를 메운 뒤 앞 버튼을 닫기. (7) 시험, `check_docs`, `check_pointers`.
+- 참고: EngineFeedback.md 2, 9, 9.1, 14절, EngineTrading.md, S58, S65, S70. F5의 코드는 `services/telegram_feedback.py`.
 
 ### M5-T2 → infra
 
