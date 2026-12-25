@@ -4,6 +4,7 @@
 """
 
 from roboframework.notify.telegram import (
+    AnswerOutcome,
     ChatMessage,
     Command,
     CommandName,
@@ -20,6 +21,7 @@ from roboframework.notify.telegram import (
 )
 
 __all__ = [
+    "AnswerOutcome",
     "ChatMessage",
     "Command",
     "CommandName",

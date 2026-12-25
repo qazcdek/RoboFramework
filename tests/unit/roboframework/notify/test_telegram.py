@@ -19,6 +19,7 @@ from roboframework.market import Market
 from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.marketdata.source import FailureKind, MarketDataError
 from roboframework.notify import (
+    AnswerOutcome,
     ChatMessage,
     Command,
     CommandName,
@@ -1182,3 +1183,270 @@ def test_poll_can_answer_buttons_without_waiting(
     assert "cannot answer a callback query" in caplog.text and "cannot close confirmation" in caplog.text
     with pytest.raises(ValueError):
         bot.poll(send_timeout_seconds=0)
+
+
+
+def _deferred_bot(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime]
+) -> TelegramBot:
+    """확인 요청 "d-1"(5분 뒤 만료)을 보낸, 처음 받기를 마친 봇."""
+    bot = _started(make_bot, fake)
+    bot.send_confirmation("d-1", "살까요?", expires_at=NOW + timedelta(minutes=5))
+    clock[0] = NOW + timedelta(minutes=1)
+    return bot
+
+
+def test_deferred_answer_shows_nothing_until_the_bot_resolves(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """미루면 poll은 알림도 고치기도 답 남기기도 하지 않고, resolve가 정한 결과를 남기고 띄운다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    fake.queue = [_button_update(5, "a:d-1")]
+    (answer,) = bot.poll(save_offset=False, defer_answers=True)
+    assert isinstance(answer, ConfirmationAnswer) and answer.decision is Decision.APPROVED
+    assert fake.calls("answerCallbackQuery") == [] and fake.calls("editMessageText") == []
+    state_file = tmp_path / "bot" / "state.json"
+    assert json.loads(state_file.read_text())["confirmations"]["d-1"]["decision"] is None
+    with pytest.raises(RuntimeError):
+        bot.save_offset()
+    bot.resolve(answer, AnswerOutcome.APPROVED)
+    saved = json.loads(state_file.read_text())["confirmations"]["d-1"]
+    assert (saved["decision"], saved["closed"]) == ("approved", True)
+    assert [c["text"] for c in fake.calls("answerCallbackQuery")] == ["승인함"]
+    (edit,) = fake.calls("editMessageText")
+    assert edit["text"].endswith("✅ 승인함 15:01") and edit["reply_markup"] == {"inline_keyboard": []}
+    bot.save_offset()
+    with pytest.raises(ValueError):
+        bot.resolve(answer, AnswerOutcome.APPROVED)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "note", "notice", "line"),
+    [
+        (AnswerOutcome.REJECTED, None, "거절함", "❌ 거절함 15:01"),
+        (AnswerOutcome.RETRY, None, "다시 확인 필요", "🔁 다시 확인 필요"),
+        (AnswerOutcome.RETRY, "값이 바뀌어 다시 묻습니다.", "다시 확인 필요", "값이 바뀌어 다시 묻습니다\\."),
+    ],
+)
+def test_bot_chooses_what_the_screen_shows_and_the_request_closes(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    clock: list[datetime],
+    tmp_path: Path,
+    outcome: AnswerOutcome,
+    note: str | None,
+    notice: str,
+    line: str,
+) -> None:
+    """봇이 고른 결과와 글이 알림과 메시지에 보이고, 거절과 다시 확인은 요청을 닫아 다시 눌러도 답이 하나다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    fake.queue = [_button_update(5, "a:d-1")]
+    (answer,) = bot.poll(save_offset=False, defer_answers=True)
+    bot.resolve(answer, outcome, note=note)  # type: ignore[arg-type]
+    bot.save_offset()
+    assert [c["text"] for c in fake.calls("answerCallbackQuery")] == [notice]
+    assert fake.calls("editMessageText")[-1]["text"].endswith(line)
+    saved = json.loads((tmp_path / "bot" / "state.json").read_text())["confirmations"]["d-1"]
+    assert (saved["decision"], saved["closed"]) == ("rejected", True)
+    fake.queue = [_button_update(6, "a:d-1")]
+    assert bot.poll(save_offset=False, defer_answers=True) == ()
+    assert fake.calls("answerCallbackQuery")[-1]["text"] == "이미 응답함"
+
+
+def test_crash_before_resolving_leaves_no_false_result_and_redelivers(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime]
+) -> None:
+    """정하기 전에 죽으면 화면에 결과가 없고, 다시 켜면 같은 응답을 다시 받는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    fake.queue = [_button_update(5, "a:d-1")]
+    (first,) = bot.poll(save_offset=False, defer_answers=True)
+    # 여기서 죽었다고 본다: 새 봇을 같은 상태 파일로 켠다.
+    restarted = make_bot()
+    (again,) = restarted.poll(save_offset=False, defer_answers=True)
+    assert again == first
+    assert fake.calls("answerCallbackQuery") == [] and fake.calls("editMessageText") == []
+    restarted.resolve(again, AnswerOutcome.APPROVED)
+    restarted.save_offset()
+    assert [c["text"] for c in fake.calls("answerCallbackQuery")] == ["승인함"]
+
+
+def test_double_press_gives_one_answer(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime]
+) -> None:
+    """한 poll에 같은 요청의 응답이 둘이면 첫 것만 사건이 되고 뒤 것은 정할 때 "이미 응답함"이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    fake.queue = [_button_update(5, "a:d-1"), _button_update(6, "r:d-1")]
+    (answer,) = bot.poll(save_offset=False, defer_answers=True)
+    assert answer.update_id == 5 and answer.decision is Decision.APPROVED  # type: ignore[union-attr]
+    bot.resolve(answer, AnswerOutcome.APPROVED)  # type: ignore[arg-type]
+    notices = [(c["callback_query_id"], c["text"]) for c in fake.calls("answerCallbackQuery")]
+    assert notices == [("cb-5", "승인함"), ("cb-6", "이미 응답함")]
+    assert len(fake.calls("editMessageText")) == 1
+
+
+def test_deferred_answers_guard_their_rules(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], sleeps: list[float]
+) -> None:
+    """미루기는 save_offset=False와만 쓰고, 만료나 모르는 요청은 승인할 수 없으며, quick이면 기다리지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    with pytest.raises(ValueError):
+        bot.poll(defer_answers=True)
+    fake.queue = [_button_update(5, "a:ghost")]
+    (ghost,) = bot.poll(save_offset=False, defer_answers=True)
+    with pytest.raises(ValueError):
+        bot.resolve(ghost, AnswerOutcome.APPROVED)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        bot.resolve(ghost, AnswerOutcome.RETRY, note=" ")  # type: ignore[arg-type]
+    other = ConfirmationAnswer(request_id="x", decision=Decision.APPROVED, expired=False, answered_at=NOW, update_id=99)
+    with pytest.raises(ValueError):
+        bot.resolve(other, AnswerOutcome.REJECTED)
+    limited = _fail(429, "Too Many Requests", parameters={"retry_after": 60})
+    fake.responses["answerCallbackQuery"] = [limited]
+    bot.resolve(ghost, AnswerOutcome.REJECTED, quick=True, timeout_seconds=1)  # type: ignore[arg-type]
+    assert all(seconds <= 1 for seconds in sleeps) and fake.calls("editMessageText") == []
+    bot.save_offset()
+    # 만료 뒤의 응답은 승인으로 정할 수 없다. 정하지 않은 동안 "만료됨"으로 닫지도 않는다.
+    clock[0] = NOW + timedelta(minutes=10)
+    fake.queue = [_button_update(6, "a:d-1")]
+    (late,) = bot.poll(save_offset=False, defer_answers=True)
+    assert late.expired  # type: ignore[union-attr]
+    assert fake.calls("editMessageText") == []
+    with pytest.raises(ValueError):
+        bot.resolve(late, AnswerOutcome.APPROVED)  # type: ignore[arg-type]
+    bot.resolve(late, AnswerOutcome.REJECTED, note="만료되어 거절함")  # type: ignore[arg-type]
+    assert fake.calls("editMessageText")[-1]["text"].endswith("만료되어 거절함")
+
+
+def test_resolve_saves_before_showing(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """답을 남기지 못하면 STORAGE 오류이고 화면에는 아무것도 띄우지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    import roboframework.notify.telegram as telegram
+
+    bot = _deferred_bot(make_bot, fake, clock)
+    fake.queue = [_button_update(5, "a:d-1")]
+    (answer,) = bot.poll(save_offset=False, defer_answers=True)
+
+    def fail(path: Path, text: str) -> None:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(telegram, "write_private_file", fail)
+    with pytest.raises(TelegramError) as raised:
+        bot.resolve(answer, AnswerOutcome.APPROVED)  # type: ignore[arg-type]
+    assert raised.value.kind is FailureKind.STORAGE
+    assert fake.calls("answerCallbackQuery") == [] and fake.calls("editMessageText") == []
+
+
+
+def test_unavailable_keeps_the_request_open_until_it_expires(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """만료 전의 UNAVAILABLE은 알림만 띄우고 답과 버튼을 남겨, 다시 누른 것이 새 사건이 된다. 만료 뒤면 닫는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    fake.queue = [_button_update(5, "a:d-1"), _button_update(6, "a:d-1")]
+    (answer,) = bot.poll(save_offset=False, defer_answers=True)
+    bot.resolve(answer, AnswerOutcome.UNAVAILABLE)  # type: ignore[arg-type]
+    bot.save_offset()
+    notices = [(c["callback_query_id"], c["text"]) for c in fake.calls("answerCallbackQuery")]
+    assert notices == [("cb-5", "지금 받을 수 없음"), ("cb-6", "지금 받을 수 없음")]
+    assert fake.calls("editMessageText") == []
+    saved = json.loads((tmp_path / "bot" / "state.json").read_text())["confirmations"]["d-1"]
+    assert (saved["decision"], saved["closed"]) == (None, False)
+    # 다시 누르면 새 사건이 되고 이번에는 승인할 수 있다.
+    fake.queue = [_button_update(7, "a:d-1")]
+    (again,) = bot.poll(save_offset=False, defer_answers=True)
+    assert again.update_id == 7  # type: ignore[union-attr]
+    bot.resolve(again, AnswerOutcome.APPROVED)  # type: ignore[arg-type]
+    bot.save_offset()
+    assert fake.calls("editMessageText")[-1]["text"].endswith("✅ 승인함 15:01")
+    # 만료 뒤의 UNAVAILABLE은 닫는다.
+    bot.send_confirmation("d-2", "팔까요?", expires_at=clock[0] + timedelta(minutes=1))
+    clock[0] += timedelta(minutes=2)
+    fake.queue = [_button_update(8, "a:d-2")]
+    (late,) = bot.poll(save_offset=False, defer_answers=True)
+    bot.resolve(late, AnswerOutcome.UNAVAILABLE)  # type: ignore[arg-type]
+    bot.save_offset()
+    assert fake.calls("editMessageText")[-1]["text"].endswith("⚠️ 지금 받을 수 없음")
+    saved = json.loads((tmp_path / "bot" / "state.json").read_text())["confirmations"]["d-2"]
+    assert (saved["decision"], saved["closed"]) == ("rejected", True)
+
+
+def test_failed_state_write_does_not_block_the_next_poll(
+    make_bot: Callable[..., TelegramBot],
+    fake: FakeTelegram,
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """poll이 상태를 쓰지 못해도 미룬 응답이 남아 다음 poll을 막지 않고, 버튼 응답과 /halt가 다시 온다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    import roboframework.notify.telegram as telegram
+
+    bot = _deferred_bot(make_bot, fake, clock)
+    fake.queue = [_button_update(5, "a:d-1"), _text_update(6, "/halt")]
+    original = telegram.write_private_file
+
+    def fail(path: Path, text: str) -> None:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(telegram, "write_private_file", fail)
+    with pytest.raises(TelegramError):
+        bot.poll(save_offset=False, defer_answers=True)
+    monkeypatch.setattr(telegram, "write_private_file", original)
+    events = bot.poll(save_offset=False, defer_answers=True)
+    assert [type(event) for event in events] == [ConfirmationAnswer, Command]
+    assert events[1].name is CommandName.HALT  # type: ignore[union-attr]
+    bot.resolve(events[0], AnswerOutcome.APPROVED)  # type: ignore[arg-type]
+    bot.save_offset()
+
+
+def test_already_recorded_approval_can_be_shown_after_expiry(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """봇이 이미 기록한 승인이라고 밝히면 만료 뒤에 다시 받은 응답도 "승인함"으로 맞추고, 밝히지 않으면 거절한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    fake.queue = [_button_update(5, "a:d-1")]
+    bot.poll(save_offset=False, defer_answers=True)
+    # 봇이 승인을 기록하고 화면을 고치기 전에 죽은 뒤 만료 뒤에 다시 켰다.
+    clock[0] = NOW + timedelta(minutes=10)
+    restarted = make_bot()
+    (late,) = restarted.poll(save_offset=False, defer_answers=True)
+    assert late.expired  # type: ignore[union-attr]
+    with pytest.raises(ValueError):
+        restarted.resolve(late, AnswerOutcome.APPROVED)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        restarted.resolve(late, AnswerOutcome.REJECTED, already_recorded=True)  # type: ignore[arg-type]
+    restarted.resolve(late, AnswerOutcome.APPROVED, already_recorded=True)  # type: ignore[arg-type]
+    restarted.save_offset()
+    assert fake.calls("answerCallbackQuery")[-1]["text"] == "승인함"
+    assert fake.calls("editMessageText")[-1]["text"].endswith("✅ 승인함 15:10")
+    saved = json.loads((tmp_path / "bot" / "state.json").read_text())["confirmations"]["d-1"]
+    assert saved["decision"] == "approved"

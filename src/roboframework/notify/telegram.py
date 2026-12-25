@@ -132,6 +132,35 @@ class Decision(enum.StrEnum):
     REJECTED = "rejected"
 
 
+class AnswerOutcome(enum.StrEnum):
+    """봇이 정한 버튼 응답의 결과. 알림과 메시지에 보일 것을 정한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    RETRY = "retry"
+    UNAVAILABLE = "unavailable"
+
+
+_OUTCOME_NOTICES = {
+    AnswerOutcome.APPROVED: "승인함",
+    AnswerOutcome.REJECTED: "거절함",
+    AnswerOutcome.RETRY: "다시 확인 필요",
+    AnswerOutcome.UNAVAILABLE: "지금 받을 수 없음",
+}
+_NOTE_LIMIT = 200
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Deferred:
+    # 미뤄 둔 버튼 응답 하나. 같은 요청의 뒤 응답들의 콜백 id도 함께 둔다.
+    callback_id: str
+    request_id: str
+    extra_callbacks: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SentMessage:
     """보낸 메시지 하나.
@@ -338,6 +367,8 @@ class TelegramBot:
         self._state: _State | None = None
         # poll(save_offset=False)로 받았으나 아직 상태 파일에 남기지 않은 위치.
         self._unsaved_offset: int | None = None
+        # defer_answers로 미뤄 둔, 아직 정하지 않은 버튼 응답(update_id로 찾는다).
+        self._deferred: dict[int, _Deferred] = {}
 
     @classmethod
     def from_env(
@@ -499,6 +530,7 @@ class TelegramBot:
         save_offset: bool = True,
         quick: bool = False,
         send_timeout_seconds: float | None = None,
+        defer_answers: bool = False,
     ) -> tuple[TelegramEvent, ...]:
         """getUpdates를 한 번 불러 이 대화의 명령, 버튼 응답, 명령이 아닌 메시지를 돌려준다.
 
@@ -512,11 +544,18 @@ class TelegramBot:
             raise ValueError(f"timeout must be 0-{_MAX_POLL_TIMEOUT} seconds")
         if not isinstance(save_offset, bool):
             raise TypeError("save_offset must be bool")
+        if not isinstance(defer_answers, bool):
+            raise TypeError("defer_answers must be bool")
+        if defer_answers and save_offset:
+            # 정하기 전에 죽었을 때 응답을 잃지 않으려면 위치를 정한 뒤에 남겨야 한다.
+            raise ValueError("defer_answers needs save_offset=False")
         # 버튼 응답에 대한 답(answerCallbackQuery, 메시지 고치기)에 쓴다.
         answer_options = _send_options(quick, send_timeout_seconds)
         if self._unsaved_offset is not None:
             # 더 큰 offset으로 받으면 텔레그램이 앞의 업데이트를 지우므로 저장하기 전에는 받지 않는다.
             raise RuntimeError("call save_offset() before the next poll")
+        # 남은 미룬 응답은 앞 poll이 상태를 쓰지 못한 것이다. 같은 업데이트로 다시 오므로 버린다.
+        self._deferred.clear()
         state = self._load_state()
         if state.offset is None:
             return self._skip_backlog(state)
@@ -539,6 +578,10 @@ class TelegramBot:
                 event = self._message(update_id, message, edited=edited)
                 if event is not None:
                     events.append(event)
+            elif "callback_query" in update and defer_answers:
+                deferred = self._defer(update_id, update["callback_query"], confirmations, now, notices)
+                if deferred is not None:
+                    events.append(deferred)
             elif "callback_query" in update:
                 handled = self._answer(update_id, update["callback_query"], confirmations, now)
                 if handled is not None:
@@ -549,7 +592,10 @@ class TelegramBot:
                         pending = confirmations.get(event.request_id)
                         if pending is not None:
                             edits.append((event.request_id, pending, _result_line(event)))
+        undecided = {deferred.request_id for deferred in self._deferred.values()}
         for request_id, pending in confirmations.items():
+            if request_id in undecided:
+                continue
             if pending.decision is None and not pending.closed and now >= pending.expires_at:
                 closed = replace(pending, closed=True)
                 confirmations[request_id] = closed
@@ -579,6 +625,8 @@ class TelegramBot:
 
         @doc: knowledge/semantic/design/Connectors.md#83-받기
         """
+        if self._deferred:
+            raise RuntimeError("resolve() every deferred answer before save_offset()")
         if self._unsaved_offset is None:
             return
         state = self._load_state()
@@ -665,6 +713,95 @@ class TelegramBot:
             request_id=request_id, decision=decision, expired=expired, answered_at=now, update_id=update_id
         )
         return answer, (callback_id, notice)
+
+    def _defer(
+        self,
+        update_id: int,
+        query: object,
+        confirmations: Mapping[str, _Pending],
+        now: datetime,
+        notices: list[tuple[str, str]],
+    ) -> ConfirmationAnswer | None:
+        """버튼 응답 하나를 미룬다. 알림도 고치기도 답 남기기도 하지 않고 사건만 만든다."""
+        scratch = dict(confirmations)
+        handled = self._answer(update_id, query, scratch, now)
+        if handled is None:
+            return None
+        answer, (callback_id, notice) = handled
+        if answer is None:
+            # 이미 답이 남은 요청: 지금처럼 바로 "이미 응답함".
+            notices.append((callback_id, notice))
+            return None
+        for key, deferred in self._deferred.items():
+            if deferred.request_id == answer.request_id:
+                # 같은 요청의 뒤 응답은 첫 응답을 정할 때 "이미 응답함"으로 답한다.
+                self._deferred[key] = replace(
+                    deferred, extra_callbacks=(*deferred.extra_callbacks, callback_id)
+                )
+                return None
+        self._deferred[update_id] = _Deferred(callback_id=callback_id, request_id=answer.request_id)
+        return answer
+
+    def resolve(
+        self,
+        answer: ConfirmationAnswer,
+        outcome: AnswerOutcome,
+        *,
+        note: str | None = None,
+        quick: bool = False,
+        timeout_seconds: float | None = None,
+        already_recorded: bool = False,
+    ) -> None:
+        """미뤄 둔 버튼 응답의 결과를 정한다. 답을 남기고, 알림을 띄우고, 메시지를 고쳐 버튼을 없앤다.
+
+        UNAVAILABLE은 만료 전이면 알림만 띄우고 요청을 열어 둔다. already_recorded는 봇이 이미 기록한 승인을
+        만료 뒤에도 화면에 맞추는 데 쓴다.
+
+        @doc: knowledge/semantic/design/Connectors.md#83-받기
+        """
+        options = _send_options(quick, timeout_seconds)
+        if not isinstance(answer, ConfirmationAnswer):
+            raise TypeError("answer must be ConfirmationAnswer")
+        outcome = AnswerOutcome(outcome)
+        if not isinstance(already_recorded, bool):
+            raise TypeError("already_recorded must be bool")
+        if already_recorded and outcome is not AnswerOutcome.APPROVED:
+            raise ValueError("already_recorded is only for APPROVED")
+        if note is not None and (not isinstance(note, str) or not 1 <= len(note.strip()) <= _NOTE_LIMIT):
+            raise ValueError(f"note must be 1-{_NOTE_LIMIT} characters")
+        deferred = self._deferred.get(answer.update_id) if answer.update_id is not None else None
+        if deferred is None or deferred.request_id != answer.request_id:
+            raise ValueError("this answer is not waiting to be resolved")
+        state = self._load_state()
+        pending = state.confirmations.get(answer.request_id)
+        if outcome is AnswerOutcome.APPROVED and (pending is None or (answer.expired and not already_recorded)):
+            raise ValueError("an expired or unknown confirmation cannot be approved")
+        now = self._now()
+        keep_open = (
+            outcome is AnswerOutcome.UNAVAILABLE
+            and pending is not None
+            and not answer.expired
+            and now < pending.expires_at
+        )
+        if pending is not None and not keep_open:
+            decision = Decision.APPROVED if outcome is AnswerOutcome.APPROVED else Decision.REJECTED
+            closed = replace(pending, decision=decision, closed=True)
+            confirmations = {**state.confirmations, answer.request_id: closed}
+            # 화면에 띄우기 전에 답을 남긴다. 못 남기면 아무것도 띄우지 않는다.
+            self._save_state(replace(state, confirmations=confirmations), now)
+        del self._deferred[answer.update_id]
+        notices = [(deferred.callback_id, _OUTCOME_NOTICES[outcome])]
+        # 열어 둔 요청이면 같은 묶음의 뒤 응답에도 같은 알림을 띄운다.
+        extra_notice = _OUTCOME_NOTICES[outcome] if keep_open else "이미 응답함"
+        notices += [(extra, extra_notice) for extra in deferred.extra_callbacks]
+        for callback_id, text in notices:
+            try:
+                self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text}, **options)
+            except TelegramError as error:
+                _LOG.warning("cannot answer a callback query: %s", error.kind)
+        if pending is not None and not keep_open:
+            line = note.strip() if note is not None else _outcome_line(outcome, now)
+            self._close_message(answer.request_id, pending, line, options)
 
     def _from_our_chat(self, update_id: int, message: Mapping[str, object]) -> bool:
         chat = message.get("chat")
@@ -956,6 +1093,16 @@ def _result_line(answer: ConfirmationAnswer) -> str:
     if answer.decision is Decision.APPROVED:
         return f"✅ 승인함 {at}"
     return f"❌ 거절함 {at}"
+
+
+def _outcome_line(outcome: AnswerOutcome, now: datetime) -> str:
+    at = now.astimezone(_KST).strftime("%H:%M")
+    return {
+        AnswerOutcome.APPROVED: f"✅ 승인함 {at}",
+        AnswerOutcome.REJECTED: f"❌ 거절함 {at}",
+        AnswerOutcome.RETRY: "🔁 다시 확인 필요",
+        AnswerOutcome.UNAVAILABLE: "⚠️ 지금 받을 수 없음",
+    }[outcome]
 
 
 def _utc_now() -> datetime:

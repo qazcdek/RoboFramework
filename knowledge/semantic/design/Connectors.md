@@ -1292,7 +1292,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다., 302(error1.html)는 빈 날이 아닌 실패이고 한 번만 부름 |
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |
 | [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
-| [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 명령이 아닌 메시지(글, 종류, 보낸 사람, 1:1, 전달, 고침, 글이 repr과 로그에 없음), 받기 위치를 나중에 저장하기, 429 다시 보내기, 기다리지 않고 보내기(quick, 전체 시간 한도, 보내지 못함과 보냈는지 모름의 구분, 버튼 응답의 답), 실패 종류, 시험 명령(글 대신 길이). 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패 |
+| [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 명령이 아닌 메시지(글, 종류, 보낸 사람, 1:1, 전달, 고침, 글이 repr과 로그에 없음), 받기 위치를 나중에 저장하기, 429 다시 보내기, 기다리지 않고 보내기(quick, 전체 시간 한도, 보내지 못함과 보냈는지 모름의 구분, 버튼 응답의 답), 봇이 버튼의 결과를 정하기(미루기, 네 결과, 두 번 누름, 죽은 뒤 다시 받음), 실패 종류, 시험 명령(글 대신 길이). 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패 |
 
 ## 8. 텔레그램 봇
 
@@ -1368,6 +1368,25 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
   - `edited: bool`: 고친 글(`edited_message` 업데이트)인지. 고친 글은 `/`로 시작해도 명령으로 보지 않고 버린다. 명령은 처음 보낸 글로만 정한다(지금과 같다).
   - 글은 `repr`에 넣지 않는다(`text` 칸은 `repr=False`). 이 모듈은 글을 로그에 남기지 않는다. 시험 명령의 `poll`도 글 대신 길이만 찍는다.
   - 이 사건을 모르는 옛 봇 코드는 사건의 타입을 보고 다루므로(`Command`, `ConfirmationAnswer`) 새 사건에는 아무 일도 하지 않는다. 그래서 옛 봇 코드와 함께 돌아도 깨지지 않는다.
+- **봇이 결과를 정하기**(M5-T7): `poll(..., save_offset=False, defer_answers=True)`이면 버튼 응답에 연결이 답하지 않는다. 위의 알림 띄우기, 메시지 고치기, 상태 파일에 답 남기기를 모두 미루고 `ConfirmationAnswer` 사건만 돌려준다. 부르는 쪽(봇)이 응답마다 [resolve](../../../src/roboframework/notify/telegram.py#TelegramBot.resolve)`(answer, outcome, *, note=None, quick=False, timeout_seconds=None)`로 화면에 보일 결과를 정한다. 기본(`defer_answers=False`)은 위와 같다(요청과 화면, 상태 파일이 바이트까지 같다).
+  - 고른 방법과 까닭: 사건을 돌려준 뒤 따로 정하는 함수를 두었다. 봇이 결과를 정하는 데 위험 관리, 주문, LLM 같은 오래 걸리고 실패할 수 있는 일이 끼므로, `poll` 안에서 부르는 되부름(callback)보다 봇의 고리에서 차례대로 부르는 편이 다루기 쉽고, 받기 위치의 저장(`save_offset`)과 차례를 맞추기 쉽다.
+  - `outcome:` [AnswerOutcome](../../../src/roboframework/notify/telegram.py#AnswerOutcome). 알림(`answerCallbackQuery`)에 띄우는 글과 메시지에 붙이는 기본 줄은 다음과 같다. `note`를 주면 기본 줄 대신 그 글을 붙인다(1~200자, 이스케이프해 보낸다).
+
+    | `outcome` | 알림 | 메시지의 기본 줄 | 상태 파일의 답 |
+    | --- | --- | --- | --- |
+    | `APPROVED` | 승인함 | ✅ 승인함 HH:MM(정한 시각, KST) | `approved` |
+    | `REJECTED` | 거절함 | ❌ 거절함 HH:MM | `rejected` |
+    | `RETRY` | 다시 확인 필요 | 🔁 다시 확인 필요 | `rejected` |
+    | `UNAVAILABLE` | 지금 받을 수 없음 | 만료 전이면 고치지 않음(버튼이 남음). 만료 뒤면 ⚠️ 지금 받을 수 없음 | 만료 전이면 남기지 않음(비어 있음). 만료 뒤면 `rejected` |
+
+  - 정하는 차례: 상태 파일에 답(과 닫은 표시)을 먼저 쓰고, 알림을 띄우고, 메시지를 고쳐 버튼을 없앤다. 상태 파일을 쓰지 못하면 `STORAGE` 오류이고 화면에는 아무것도 띄우지 않는다. 알림과 고치기의 실패는 지금처럼 경고 로그만 남긴다. `quick`과 `timeout_seconds`는 이 둘에 [8.2](#82-보내기)대로 걸린다. 모르는 요청이면 알림만 띄우고 고치지 않는다.
+  - `RETRY`(다시 확인 필요)는 그 요청을 닫는다. 버튼을 없애고 답을 `rejected`로 남기므로 같은 버튼은 다시 누를 수 없다(뒤에 오면 "이미 응답함"). 다시 받으려면 봇이 새 요청 id로 `send_confirmation`을 보낸다. 까닭: 내용이 바뀌어 다시 묻는 것이므로 옛 메시지의 승인이 나중에 통하지 않게 하기 위해서다.
+  - `UNAVAILABLE`(지금 받을 수 없음)은 그 요청이 만료 전이면 닫지 않는다. 알림만 띄우고, 상태 파일의 답은 비워 두며, 메시지와 버튼을 그대로 둔다. 같은 묶음(한 `poll`)의 뒤 응답에도 같은 알림을 띄운다. 그 뒤에 사용자가 다시 누른 것만 새 사건이 된다. 다만 `save_offset` 앞에서 죽으면 같은 누름이 다시 올 수 있고, 그것도 실제로 누른 승인이므로 새 사건으로 다룬다. 까닭: 봇이 잠깐 받을 수 없던 것(예: 다른 일을 처리 중)이면 그날 같은 요청으로 다시 승인할 길이 있어야 한다. 만료된 요청(사건의 `expired`가 참이거나 정할 때 만료 시각이 지남)이면 `RETRY`처럼 닫는다.
+  - 만료된 응답(`expired` 참)이나 모르는 요청에 `APPROVED`를 정하면 `ValueError`다(만료 뒤의 승인을 받지 않는 지금의 규칙). 다만 `resolve(..., already_recorded=True)`로 봇이 그 승인을 이미 제 기록에 남겼다고 분명히 밝히면, 만료된 응답이라도 알려진 요청이면 `APPROVED`로 정해 화면과 알림을 "승인함"으로 맞춘다. 봇이 승인을 기록한 뒤 화면을 고치기 전에 죽고 만료 뒤에 다시 켜 같은 응답을 다시 받은 경우를 위한 것이다. `already_recorded`는 `APPROVED`에만 쓴다(다른 결과와 함께면 `ValueError`). 같은 사건을 두 번 정하거나 이 봇이 미뤄 둔 적 없는 사건을 정해도 `ValueError`다.
+  - 같은 버튼을 두 번 누르면: 한 `poll`에서 같은 요청의 응답이 여럿 오면 첫 응답만 사건이 되고, 나머지는 그 응답을 정할 때 "이미 응답함" 알림으로 답한다. 이미 답이 남은 요청의 응답은 지금처럼 바로 "이미 응답함"이다.
+  - 죽어도 거짓이 남지 않고 잃지 않음: `defer_answers=True`는 `save_offset=False`와 함께만 쓴다(아니면 `ValueError`). 정하지 않은 응답이 있으면 `save_offset()`은 `RuntimeError`다. 그래서 봇이 정하기 전에 죽으면 화면에는 아무 결과도 없고(버튼과 텔레그램의 기다림 표시만 남는다), 상태 파일에 답도 위치도 남지 않아 다시 켤 때 같은 응답을 다시 받는다. 순서는 `poll(save_offset=False, defer_answers=True)` → 응답마다 `resolve` → `save_offset()`이다.
+  - 정하지 않은 응답이 있는 요청은 `poll`의 "⌛ 만료됨" 닫기에서 뺀다.
+  - 정하지 않은 응답은 다음 `poll`이 시작할 때 버린다(저장하지 않은 위치가 없을 때만 `poll`이 불리므로, 그것은 앞 `poll`이 상태 파일을 쓰지 못해 위치가 올라가지 않은 경우다). 그 응답은 같은 업데이트로 다시 오므로 다시 사건이 된다. 그래서 쓰기가 한 번 실패해도 다음 `poll`이 버튼 응답과 `/halt`를 받는다.
 - `TelegramEvent`는 `Command | ConfirmationAnswer | ChatMessage`다. 돌려주는 순서는 업데이트 순서다.
 
 ### 8.4 상태 파일
