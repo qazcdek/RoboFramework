@@ -58,6 +58,7 @@
 | [투자 모델 설계](semantic/design/Models.md) | `PredictionModel`, `TradingPolicy` 추상 클래스와 투자 모델 설명서, 설명서 파일 | M1-T3 |
 | [통계량 설계](semantic/design/Features.md) | 첫 전략(중기 모멘텀)의 종목군, 통계량, 예측 대상의 계산 | M2-T5 |
 | [배포 설계](semantic/design/Deploy.md) | 학습·추론 컨테이너 구성과 자동 되살리기, 서비스 실행기 | M1-T4 |
+| [격리 실행 설계](semantic/design/Isolation.md) | 에이전트가 쓴 코드를 파일, 네트워크, 키, 시간, 메모리를 막고 돌리는 구성 도구 | M5-T2 |
 | [자금 배분 설계](semantic/design/Allocation.md) | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델 | M2-T6 |
 | [백테스트 설계](semantic/design/Backtest.md) | 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금 | M2-T4 |
 | [포트폴리오 설계](semantic/design/Portfolio.md) | 예측을 종목과 비중으로 바꾸는 전략, 비용을 보는 매매, 강화학습이 읽을 포트폴리오 명세 | M2-T8 |
