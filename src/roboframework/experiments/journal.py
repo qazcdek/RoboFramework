@@ -106,6 +106,12 @@ class Attempt:
         return None if comparison is None else comparison["adjusted_sharpe"]
 
     @property
+    def early_data(self) -> Mapping[str, object] | None:
+        """2020년 앞의 날을 쓴 시도의 표시(Backtest.md 4.4.1). 없으면 None."""
+        found = None if self.result is None else self.result.get("early_data")
+        return found or None
+
+    @property
     def is_calibrated(self) -> bool | None:
         """예측의 크기를 맞춘 실험이면 참. 예측을 합친 시도, 전략 시도, 운용 시도면 None."""
         if self.members or self.is_portfolio_trial or self.is_allocation_trial:
@@ -323,6 +329,8 @@ class ExperimentJournal:
             for attempt in self.attempts()
             if attempt.status is AttemptStatus.SUCCEEDED
             and (attempt.settings_id, attempt.quarter) == (settings_id, quarter)
+            # 2020년 앞의 날을 쓴 시도는 자료가 달라 견줄 수 없다.
+            and attempt.early_data is None
         ]
 
     def _numbers(self) -> list[int]:
@@ -355,6 +363,26 @@ class ExperimentJournal:
             except FileExistsError:
                 # 다른 프로세스가 같은 번호를 먼저 만들었다.
                 number += 1
+
+
+def refuse_early_data(attempt: Attempt, use: str) -> None:
+    """2020년 앞의 날을 쓴 표시가 있는 시도면 ValueError. 표시가 다른 시도로 옮겨 가 사라지지 않게 한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
+    """
+    if attempt.early_data is not None:
+        raise ValueError(early_data_message(attempt, use))
+
+
+def early_data_message(attempt: Attempt, use: str) -> str:
+    """표시된 시도를 쓰지 않는 까닭.
+
+    @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
+    """
+    return (
+        f"attempt {attempt.number} used days before 2020-01-02 (early_data); its data differs from the "
+        f"standard data, so it cannot be used {use}; run the experiment again without --early-start"
+    )
 
 
 def quarter_at(moment: datetime) -> str:

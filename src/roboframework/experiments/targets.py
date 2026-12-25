@@ -9,7 +9,7 @@ import multiprocessing
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from decimal import ROUND_FLOOR, Decimal
 from functools import partial
 from pathlib import Path
@@ -32,7 +32,7 @@ from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE
 
 from .allocation import AllocationSetting, is_allocation_document
 from .grpo import POLICY_FOLDER, fold_folder
-from .journal import Attempt, AttemptStatus, ExperimentJournal, quarter_at
+from .journal import Attempt, AttemptStatus, ExperimentJournal, early_data_message, quarter_at
 from .live_allocation import (
     DEFAULT_RETRAIN_DAYS,
     DEFAULT_ROLL_START,
@@ -44,6 +44,7 @@ from .live_allocation import (
     policy_fingerprint,
 )
 from .runner import _describe, _work
+from .trading_days import MARKET_HOLIDAYS_VARIABLE, CalendarUnknown, TradingCalendar
 
 type LoadQuotes = Callable[[date], DailyMarketData]
 type ReadIndexDays = Callable[[date], Sequence[date]]
@@ -52,8 +53,6 @@ _FORMAT = "roboframework.daily-targets"
 _FORMAT_VERSION = 1
 # 운용 정책의 목표에서 버리는 자리. make_live_targets와 같다.
 _STEP = Decimal("1E-12")
-# 이 안에 KOSPI 종가가 없으면 지수 수집이 멈춘 것으로 본다. 가장 긴 연휴보다 넉넉하다.
-_CALENDAR_DAYS = 10
 
 
 class RefusalReason(enum.StrEnum):
@@ -64,6 +63,7 @@ class RefusalReason(enum.StrEnum):
 
     STALE_CALENDAR = "stale_calendar"
     STALE_QUOTES = "stale_quotes"
+    UNKNOWN_CALENDAR = "unknown_calendar"
     NO_ATTEMPT = "no_attempt"
     CANNOT_RERUN = "cannot_rerun"
     NO_POLICY = "no_policy"
@@ -202,8 +202,10 @@ def find_close_day(
     index_days: Sequence[date],
     quote_days: Sequence[date],
     close: date | None = None,
+    *,
+    calendar: TradingCalendar | None = None,
 ) -> date:
-    """결정하는 날. KOSPI 종가나 시세가 갱신되지 않았으면 TargetsRefused.
+    """결정하는 날. 직전 거래일의 KOSPI 종가나 시세가 없거나 달력이 모르면 TargetsRefused.
 
     @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
     """
@@ -211,11 +213,22 @@ def find_close_day(
     if close is not None:
         if close >= day or close not in before:
             raise ValueError(f"--close {close} must be a day with a KOSPI close before {day}")
-    elif not before or before[-1] < day - timedelta(days=_CALENDAR_DAYS):
-        raise TargetsRefused(
-            RefusalReason.STALE_CALENDAR,
-            f"no KOSPI close in the {_CALENDAR_DAYS} days before {day}; collect index closes",
-        )
+    else:
+        expected = _previous_trading_day(day, calendar)
+        if before and before[-1] > expected:
+            # 휴장일 파일에 쉬는 날로 적힌 날에 장이 열렸다. 종가를 더 모을 일이 아니다.
+            raise TargetsRefused(
+                RefusalReason.STALE_CALENDAR,
+                f"KOSPI has a close on {before[-1]}, but the market holidays file makes {expected} "
+                f"the trading day before {day}; fix {before[-1]} in the market holidays file",
+            )
+        if not before or before[-1] != expected:
+            last = before[-1] if before else None
+            raise TargetsRefused(
+                RefusalReason.STALE_CALENDAR,
+                f"no KOSPI close on {expected}, the trading day before {day} "
+                f"(last KOSPI close: {last}); collect index closes",
+            )
     found = close or before[-1]
     last = max((item for item in quote_days if item <= found), default=None)
     if last != found:
@@ -224,6 +237,22 @@ def find_close_day(
             f"the prices of {found} are not stored yet (last stored day: {last})",
         )
     return found
+
+
+def _previous_trading_day(day: date, calendar: TradingCalendar | None) -> date:
+    """주문할 날의 직전 거래일. 달력이 없거나 그해를 모르면 짐작하지 않고 거부한다."""
+    if calendar is None:
+        raise TargetsRefused(
+            RefusalReason.UNKNOWN_CALENDAR,
+            f"no trading calendar is given, so the trading day before {day} is unknown; "
+            f"give the market holidays file ({MARKET_HOLIDAYS_VARIABLE})",
+        )
+    try:
+        return calendar.previous_trading_day(day)
+    except CalendarUnknown as unknown:
+        raise TargetsRefused(
+            RefusalReason.UNKNOWN_CALENDAR, f"the trading day before {day} is unknown: {unknown}"
+        ) from None
 
 
 class TargetsBook:
@@ -282,6 +311,7 @@ def make_daily_targets(
     roll_start: date = DEFAULT_ROLL_START,
     retrain_days: int = DEFAULT_RETRAIN_DAYS,
     models_dir: str | os.PathLike[str] | None = None,
+    calendar: TradingCalendar | None = None,
 ) -> dict[str, object]:
     """그날 목표를 만들어 파일로 두고 내용을 돌려준다. 이미 있으면 그것을 돌려준다.
 
@@ -317,7 +347,7 @@ def make_daily_targets(
         policy = choose_policy(allocations, allocation)
         _require_after_holdout(chosen.attempt, roll_start)
     # 시세는 새 프로세스에서 연다. 여기서는 KOSPI 종가로 결정하는 날만 정한다.
-    close_day = _calendar_close(day, list(index_days(day)), close)
+    close_day = _calendar_close(day, list(index_days(day)), close, calendar)
     if policy is None:
         work = partial(
             _make_in_process,
@@ -382,12 +412,14 @@ def _require_after_holdout(attempt: Attempt, roll_start: date) -> None:
         )
 
 
-def _calendar_close(day: date, index_days: Sequence[date], close: date | None) -> date:
-    """KOSPI 종가만으로 결정하는 날을 정한다. 시세는 아직 보지 않는다."""
+def _calendar_close(
+    day: date, index_days: Sequence[date], close: date | None, calendar: TradingCalendar | None
+) -> date:
+    """KOSPI 종가와 거래일 달력으로 결정하는 날을 정한다. 시세는 아직 보지 않는다."""
     before = sorted(item for item in index_days if item < day)
     found = close or (before[-1] if before else None)
     # 시세의 거래일을 결정하는 날 하나로 두어 달력만 검사한다.
-    return find_close_day(day, index_days, [found] if found else [], close)
+    return find_close_day(day, index_days, [found] if found else [], close, calendar=calendar)
 
 
 def _make_in_process(
@@ -567,6 +599,8 @@ def _numbered_attempt(
         raise TargetsRefused(
             RefusalReason.NO_ATTEMPT, f"attempt {number} was run with other research settings"
         )
+    if attempt.early_data is not None:
+        raise TargetsRefused(RefusalReason.NO_ATTEMPT, early_data_message(attempt, "for the day's targets"))
     return attempt
 
 

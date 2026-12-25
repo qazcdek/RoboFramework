@@ -139,8 +139,11 @@ from .splits import (
     walk_forward,
 )
 from .stored_data import (
+    EarlyData,
+    EarlyDataError,
     MissingMarketDataError,
     StoredDailyMarketData,
+    check_early_days,
     require_stored_indexes,
 )
 from .strategy_comparison import (
@@ -238,6 +241,9 @@ __all__ = [
     "SelectionScore",
     "Snapshot",
     "StoredDailyMarketData",
+    "EarlyData",
+    "EarlyDataError",
+    "check_early_days",
     "Strategy",
     "StrategyComparison",
     "StrategyRun",

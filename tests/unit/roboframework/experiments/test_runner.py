@@ -6,27 +6,51 @@
 import functools
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from roboframework.backtest import ResearchSettings, StoredDailyMarketData, run_walk_forward
+from roboframework.backtest import (
+    MissingIndexError,
+    ResearchSettings,
+    StoredDailyMarketData,
+    make_live_targets,
+    run_walk_forward,
+)
 from roboframework.experiments import (
+    AllocationSetting,
     AttemptStatus,
     ExperimentJournal,
     ExperimentRunner,
+    PortfolioChoice,
     Proposal,
     summarize,
 )
 from roboframework.experiments.cli import main
+from roboframework.experiments.targets import (
+    RefusalReason,
+    TargetsRefused,
+    choose_attempt,
+)
 from roboframework.features import PartChoice
+from roboframework.market import Market
 from roboframework.models import Experiment, compare_errors, write_experiment
+from roboframework.storage import (
+    AdjustedDailyBarStore,
+    AdjustedDay,
+    IndexCloseStore,
+    RawDailyBarStore,
+)
+from roboframework.storage.backfill import BackfillStatus, BackfillStatusLog
+from tests.unit.roboframework.backtest.test_stored_data import _bar
 
 NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
 MOMENTUM = PartChoice("momentum", {"days": 4, "skip_days": 1})
@@ -530,3 +554,189 @@ class TestCommand:
         assert captured.out == ""
         assert captured.err.startswith("error: ") and device in captured.err
         assert ExperimentJournal(tmp_path / "journal").count() == 0
+
+
+class TestEarlyData:
+    """2020년 앞의 날을 쓴 시도: 결과에 표시, 이전 결과를 다시 쓰지 않음, 순위에 들지 않음, 표시 없이는 세지 않음.
+
+    @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
+    """
+
+    def test_marked_and_kept_out_of_the_ranking(
+        self, experiment: Callable, settings: ResearchSettings, data_dir: Path, tmp_path: Path
+    ) -> None:
+        journal = ExperimentJournal(tmp_path / "journal")
+        load = functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10))
+        plain = ExperimentRunner(journal=journal, settings=settings, load_data=load, clock=lambda: NOW)
+        normal = plain.run(_propose(experiment()))
+        mark = {"start": "2019-12-02", "survivors_only": True, "accepted_survivors_only": True}
+        early = ExperimentRunner(
+            journal=journal, settings=settings, load_data=load, clock=lambda: NOW, early_data=mark
+        )
+        marked = early.run(_propose(experiment()))
+        assert marked.number != normal.number and marked.result["early_data"] == mark
+        assert "early_data" not in normal.result
+        ranking = journal.ranking(settings.id, normal.quarter)
+        assert [item.number for item in ranking.attempts] == [normal.number]
+        assert ranking.trial_count == 2
+        assert journal.find_result(normal.experiment_id, settings.id, normal.quarter) == normal
+        with pytest.raises(ValueError, match="only run"):
+            early.combine([normal.number], reason="x", proposed_by="user")
+        # 표시된 시도를 다른 길로 넘기면 표시가 사라지므로, 길마다 까닭을 말하며 거부하고 세지 않는다.
+        count = journal.count()
+        with pytest.raises(ValueError, match="early_data"):
+            plain.combine([normal.number, marked.number], reason="합치기", proposed_by="user")
+        choice = PortfolioChoice(strategy="cost_aware_top_equal", parameters={"slots": 3})
+        with pytest.raises(ValueError, match="early_data"):
+            plain.compare_strategies(marked.number, [choice], reason="전략", proposed_by="user")
+        allocations = ExperimentRunner(
+            journal=journal, settings=settings, load_data=load, clock=lambda: NOW,
+            allocations=ExperimentJournal(tmp_path / "allocations"),
+        )  # fmt: skip
+        setting = AllocationSetting(rule="equal_weight", portfolios={"top": choice})
+        with pytest.raises(ValueError, match="early_data"):
+            allocations.allocate(marked.number, setting, reason="운용", proposed_by="user")
+        assert journal.count() == count
+        assert ExperimentJournal(tmp_path / "allocations").count() == 0
+        with pytest.raises(TargetsRefused, match="early_data") as refused:
+            choose_attempt(journal, settings, date(2025, 1, 13), marked.number)
+        assert refused.value.reason is RefusalReason.NO_ATTEMPT
+        assert choose_attempt(journal, settings, date(2025, 1, 13), normal.number).attempt == normal
+        assert marked.early_data == mark and normal.early_data is None
+
+    def test_index_check_starts_on_the_early_start(
+        self, settings: ResearchSettings, data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture,
+    ) -> None:  # fmt: skip
+        """run --early-start면 지수 검사도 그 첫날부터 본다(기본은 2020-01-02부터)."""
+        from roboframework.experiments import cli
+
+        seen: list[dict] = []
+
+        def require(data_dir: Path, names: object, **options: object) -> None:
+            seen.append(options)
+            raise MissingIndexError("KOSPI200", "stop here")
+
+        monkeypatch.setattr(cli, "require_stored_indexes", require)
+        folder = tmp_path / "data"
+        shutil.copytree(data_dir, folder)
+        BackfillStatusLog(folder).write(
+            Market.KR, BackfillStatus(first_day=date(2019, 12, 2), survivors_only=False, delisted_count=3)
+        )
+        (tmp_path / "settings.json").write_text(settings.to_json(), encoding="utf-8")
+        path = tmp_path / "experiment.json"
+        trend = PartChoice("market_trend", {"days": 5, "volatility_days": 10, "index": "KOSPI200"})
+        write_experiment(
+            Experiment(
+                training_days=30, validation_days=30,
+                universe=PartChoice("top_trading_value", {"days": 5, "size": 4}),
+                features=(PartChoice("momentum", {"days": 9, "skip_days": 1}), trend),
+                target=PartChoice("forward_return", {"horizon_days": 5}),
+                architecture=PartChoice("rank_linear_with_average", {"uses_market_trend": True}),
+            ),
+            path,
+        )  # fmt: skip
+        common = [
+            "run", str(path), "--journal-dir", str(tmp_path / "journal"), "--settings",
+            str(tmp_path / "settings.json"), "--data-dir", str(folder), "--reason", "지수",
+        ]  # fmt: skip
+        assert main([*common, "--early-start", "2019-12-02"]) == 2
+        assert main(common) == 2
+        assert seen[0]["start"] == date(2019, 12, 2) and "start" not in seen[1]
+        assert "stop here" in capsys.readouterr().err
+        assert ExperimentJournal(tmp_path / "journal").count() == 0
+
+    def test_homework_does_not_count_marked_attempts_as_tried(
+        self, experiment: Callable, settings: ResearchSettings, tmp_path: Path
+    ) -> None:
+        from roboframework.experiments.homework import _tried
+
+        journal = ExperimentJournal(tmp_path / "journal")
+        mark = {"start": "2016-01-04", "survivors_only": False, "accepted_survivors_only": False}
+        numbers = []
+        plain = {"comparison": None, "whole": None, "folds": []}
+        for days, result in ((30, plain), (31, plain | {"early_data": mark})):
+            number = journal.begin(_propose(experiment(training_days=days)), settings, NOW)
+            journal.finish(number, finished_at=NOW, seconds=1.0, result=result)
+            numbers.append(number)
+        assert _tried(journal) == {journal.read(numbers[0]).experiment_id}
+
+    def test_command_stops_before_counting_without_a_backfill_status(
+        self, settings: ResearchSettings, experiment: Callable, data_dir: Path, tmp_path: Path,
+        capsys: pytest.CaptureFixture,
+    ) -> None:  # fmt: skip
+        (tmp_path / "settings.json").write_text(settings.to_json(), encoding="utf-8")
+        path = tmp_path / "experiment.json"
+        write_experiment(experiment(), path)
+        run = [
+            "run", str(path), "--journal-dir", str(tmp_path / "journal"), "--settings",
+            str(tmp_path / "settings.json"), "--data-dir", str(data_dir), "--reason", "앞쪽",
+            "--early-start", "2019-12-02", "--accept-survivors-only",
+        ]  # fmt: skip
+        assert main(run) == 2
+        assert "no backfill status" in capsys.readouterr().err
+        assert ExperimentJournal(tmp_path / "journal").count() == 0
+
+    def test_index_backfill_keeps_the_training_result(
+        self, experiment: Callable, settings: ResearchSettings, data_dir: Path, tmp_path: Path
+    ) -> None:
+        """지수와 금리만 2016년부터 채워도 기본 시세로 학습한 결과(예측과 성과)가 같다."""
+        filled = tmp_path / "filled"
+        shutil.copytree(data_dir, filled)
+        calendar = (date(2016, 1, 4) + timedelta(days=n) for n in range(1458))
+        old = [day for day in calendar if day.weekday() < 5 and day < date(2020, 1, 1)]
+        store = IndexCloseStore(filled)
+        for name, base in (("KOSPI", 1900), ("KOSPI200", 250), ("CD91", 1)):
+            store.update(Market.KR, name, {day: Decimal(base) + Decimal(n % 7) for n, day in enumerate(old)})
+
+        def result(folder: Path) -> dict:
+            return summarize(
+                run_walk_forward(
+                    data=StoredDailyMarketData(folder, end=date(2025, 1, 10)),
+                    as_of=date(2025, 1, 10),
+                    experiment=experiment(),
+                    settings=settings,
+                )
+            )
+
+        assert result(data_dir) == result(filled)
+
+    def test_stock_backfill_keeps_the_default_path(
+        self, experiment: Callable, settings: ResearchSettings, data_dir: Path, tmp_path: Path
+    ) -> None:
+        """종목의 원주가·수정주가까지 2019년에 채우고 표시를 남겨도, 기본 길의 시세, 학습 결과, 목표가 같다."""
+        filled = tmp_path / "filled"
+        shutil.copytree(data_dir, filled)
+        end = date(2025, 1, 10)
+        plain = StoredDailyMarketData(data_dir, end=end)
+        first = plain.trading_days()[0]
+        old = [date(2019, 12, 2) + timedelta(days=n) for n in range(30)]
+        old = [day for day in old if day.weekday() < 5 and day < first]
+        stocks = sorted(plain.quotes(first), key=lambda item: item.symbol)
+        RawDailyBarStore(filled).update_backfill(
+            Market.KR, {item: {day: _bar(item, day, 1000 + n) for n, day in enumerate(old)} for item in stocks}
+        )
+        AdjustedDailyBarStore(filled).update(
+            Market.KR,
+            {item: [AdjustedDay(day=day, bar=_bar(item, day, 900 + n)) for n, day in enumerate(old)] for item in stocks},
+        )
+        IndexCloseStore(filled).update(Market.KR, "KOSPI", {day: Decimal(2100) for day in old})
+        IndexCloseStore(filled).update(Market.KR, "CD91", {day: Decimal("1.2") for day in old})
+        BackfillStatusLog(filled).write(
+            Market.KR, BackfillStatus(first_day=old[0], survivors_only=True, delisted_count=0)
+        )
+        early = StoredDailyMarketData(filled, start=old[0], end=end, early_days=True, accept_survivors_only=True)
+        assert early.trading_days()[0] == old[0] and early.quotes(old[0]).keys() == set(stocks)
+        refilled = StoredDailyMarketData(filled, end=end)
+        assert refilled.trading_days() == plain.trading_days() and refilled.early_data is None
+        for day in plain.trading_days()[:3] + plain.trading_days()[-3:]:
+            assert refilled.quotes(day) == plain.quotes(day)
+            assert refilled.risk_free_rate(day) == plain.risk_free_rate(day)
+
+        def result(folder: Path) -> tuple:
+            data = StoredDailyMarketData(folder, end=end)
+            summary = summarize(run_walk_forward(data=data, as_of=end, experiment=experiment(), settings=settings))
+            live = make_live_targets(data=data, close_day=data.trading_days()[-1], experiment=experiment(), settings=settings)
+            return summary, dict(live.target.weights), live.predictions.fingerprint
+
+        assert result(data_dir) == result(filled)

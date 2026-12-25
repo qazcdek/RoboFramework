@@ -8,10 +8,10 @@ import multiprocessing
 import os
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import partial
 from datetime import UTC, date, datetime
+from functools import partial
 from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import cast
@@ -28,13 +28,13 @@ from roboframework.backtest import (
     make_recipe,
     open_prediction_period,
     portfolio_id,
+    required_indexes,
     run_allocation,
     run_benchmark,
     run_predictions,
-    required_indexes,
     run_screening,
-    strategy_feature_choices,
     run_walk_forward,
+    strategy_feature_choices,
 )
 from roboframework.features import PartKind, find_part
 from roboframework.market import Market, require_aware
@@ -59,7 +59,7 @@ from .allocation import (
 )
 from .combination import load_members
 from .grpo import check_resumable, run_grpo_trial
-from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
+from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at, refuse_early_data
 from .portfolio_choice import PortfolioChoice, PortfolioTrial
 from .prediction_file import DailyValues
 from .screening import (
@@ -146,7 +146,10 @@ class ExperimentRunner:
         screenings: ScreeningJournal | None = None,
         require_indexes: Callable[[Sequence[str]], None] | None = None,
         allocations: ExperimentJournal | None = None,
+        early_data: Mapping[str, object] | None = None,
     ) -> None:
+        if early_data is not None and not isinstance(early_data, Mapping):
+            raise TypeError(f"early_data must be a mapping, got {type(early_data).__name__}")
         if not isinstance(journal, ExperimentJournal):
             raise TypeError(f"journal must be ExperimentJournal, got {type(journal).__name__}")
         if not isinstance(settings, ResearchSettings):
@@ -161,6 +164,7 @@ class ExperimentRunner:
             raise TypeError(
                 f"allocations must be ExperimentJournal, got {type(allocations).__name__}"
             )
+        self._early_data = None if early_data is None else dict(early_data)
         self._allocations = allocations
         self._screenings = screenings
         self._require_indexes = require_indexes
@@ -178,7 +182,8 @@ class ExperimentRunner:
         _require_experiment(proposal)
         self._settings.require_calibration_choice(proposal.experiment)
         started_at = require_aware(self._clock(), "clock")
-        done = self._find_result(proposal, started_at)
+        # 2020년 앞의 날로 도는 시도는 기본 시세의 결과를 다시 쓰지 않는다.
+        done = None if self._early_data else self._find_result(proposal, started_at)
         if done is not None:
             return done
         _require_device(proposal.experiment)
@@ -191,6 +196,7 @@ class ExperimentRunner:
         같은 실험들을 같은 조건으로 이미 합쳤으면 그 시도를 준다. 합칠 수 없는 시도면 시도를
         적지 않고 ValueError를 낸다.
         """
+        self._require_standard_data("combine")
         started_at = require_aware(self._clock(), "clock")
         members = load_members(self._journal, numbers, self._settings, quarter_at(started_at))
         proposal = Proposal(
@@ -243,6 +249,7 @@ class ExperimentRunner:
 
         같은 요청을 같은 연구 설정과 분기에서 이미 검사했으면 그 검사를 준다.
         """
+        self._require_standard_data("screen")
         if self._screenings is None:
             raise ValueError("the runner has no screening journal")
         if not isinstance(request, ScreeningRequest):
@@ -296,6 +303,7 @@ class ExperimentRunner:
         같은 예측과 전략을 같은 조건으로 이미 견줬으면 그 시도를 준다. 쓸 수 없는 시도나
         전략이면 시도를 적지 않고 ValueError를 낸다.
         """
+        self._require_standard_data("compare_strategies")
         started_at = require_aware(self._clock(), "clock")
         source = _load_source(self._journal, number, self._settings, quarter_at(started_at))
         trials = _make_trials(source, choices)
@@ -379,6 +387,7 @@ class ExperimentRunner:
         같은 예측과 설정을 같은 조건으로 이미 돌렸으면 그 시도를 준다. 쓸 수 없는 시도나
         설정이면 시도를 적지 않고 ValueError를 낸다.
         """
+        self._require_standard_data("allocate")
         if self._allocations is None:
             raise ValueError("the runner has no allocation journal")
         if not isinstance(setting, AllocationSetting):
@@ -453,6 +462,7 @@ class ExperimentRunner:
 
         이미 성공한 시도는 새로 세지 않고 예측만 다시 얻는다.
         """
+        self._require_standard_data("compare_calibration")
         _require_experiment(proposal)
         started_at = require_aware(self._clock(), "clock")
         plain = replace(proposal, experiment=replace(proposal.experiment, calibration=None))
@@ -507,6 +517,11 @@ class ExperimentRunner:
             raise RuntimeError(f"cannot repeat attempt {done.number}: {outcome.error}")
         return done, outcome
 
+    def _require_standard_data(self, name: str) -> None:
+        """2020년 앞의 날을 준 실행기는 실험 하나 돌리기만 한다."""
+        if self._early_data:
+            raise ValueError(f"{name} does not take the days before 2020; only run does")
+
     def _find_result(self, proposal: Proposal, started_at: datetime) -> Attempt | None:
         return self._journal.find_result(
             proposal.experiment.id, self._settings.id, quarter_at(started_at)
@@ -530,11 +545,14 @@ class ExperimentRunner:
         seconds = round(time.monotonic() - began, 3)
         if outcome.error is None:
             self._journal.save_predictions(number, outcome.predictions, outcome.returns)
+        result = outcome.summary
+        if result is not None and self._early_data:
+            result = {**result, "early_data": self._early_data}
         self._journal.finish(
             number,
             finished_at=self._clock(),
             seconds=seconds,
-            result=outcome.summary,
+            result=result,
             error=outcome.error,
         )
         return self._journal.read(number), outcome
@@ -592,7 +610,10 @@ def _load_source(
         )
     if attempt.is_portfolio_trial:
         raise ValueError(f"attempt {number} is a portfolio trial, not an experiment")
+    refuse_early_data(attempt, "for strategy or allocation trials")
     makers = [journal.read(item) for item in attempt.members] or [attempt]
+    for maker in makers:
+        refuse_early_data(maker, "for strategy or allocation trials")
     experiments = [experiment_from_json(json.dumps(item.experiment)) for item in makers]
     if not experiments[0].is_tradable:
         raise ValueError(f"attempt {number} predicts something that cannot be traded")

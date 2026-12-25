@@ -236,6 +236,8 @@ class _Reader:
             "error": attempt.error,
             "validation": validation,
             "holdout_seen": self.holdout(attempt)["seen"],
+            # 2020년 앞의 날을 쓴 시도는 순위에 서지 않는다(Backtest.md 4.4.1).
+            "early_data": None if attempt.early_data is None else dict(attempt.early_data),
         }
 
     def multiple_testing(self, attempt: Attempt) -> dict[str, Any]:

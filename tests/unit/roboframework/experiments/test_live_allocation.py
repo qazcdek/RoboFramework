@@ -15,8 +15,20 @@ from pathlib import Path
 
 import pytest
 
-from roboframework.backtest import PastMarketData, ResearchSettings, StoredDailyMarketData, run_allocation, run_benchmark
-from roboframework.experiments import AllocationSetting, AllocationTrial, ExperimentJournal, PortfolioChoice, Proposal
+from roboframework.backtest import (
+    PastMarketData,
+    ResearchSettings,
+    StoredDailyMarketData,
+    run_allocation,
+    run_benchmark,
+)
+from roboframework.experiments import (
+    AllocationSetting,
+    AllocationTrial,
+    ExperimentJournal,
+    PortfolioChoice,
+    Proposal,
+)
 from roboframework.experiments.cli import _stored_quotes, main
 from roboframework.experiments.live_allocation import (
     PolicyUnusable,
@@ -36,6 +48,13 @@ from roboframework.experiments.targets import (
 pytestmark = pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
 
 DAYS = [date(2024, 1, 2) + timedelta(days=offset) for offset in range(280)]
+
+
+class _EveryDay:
+    """시험 시세처럼 날마다 장이 열리는 달력."""
+
+    def previous_trading_day(self, day: date) -> date:
+        return day - timedelta(days=1)
 STARTED = datetime(2024, 8, 15, 3, tzinfo=UTC)
 ROLL = date(2024, 8, 1)
 HOLDOUT_END = date(2024, 7, 31)
@@ -69,7 +88,10 @@ class World:
 
     def trial(self, setting: AllocationSetting, *, policy_seed: int = 0, policy_hidden: int | None = None) -> int:
         """정책을 학습한 것처럼 저장한 성공한 GRPO 운용 시도를 적는다."""
-        from roboframework.models.allocation_policy import AllocationPolicy, GrpoSettings
+        from roboframework.models.allocation_policy import (
+            AllocationPolicy,
+            GrpoSettings,
+        )
 
         source = self.journal.read(self.attempt)
         trial = AllocationTrial(number=self.attempt, experiment_id=source.experiment_id, setting=setting)
@@ -103,6 +125,8 @@ class World:
             "load_data": functools.partial(_stored_quotes, self.data_dir),
             "index_days": lambda _: DAYS,
             "clock": lambda: STARTED,
+            # 시험 시세는 날마다 있다.
+            "calendar": _EveryDay(),
         }
         if allocation is not None:
             arguments |= {

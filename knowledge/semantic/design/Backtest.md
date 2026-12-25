@@ -231,7 +231,7 @@ src/roboframework/backtest/
 
 ### 4.4 StoredDailyMarketData
 
-[StoredDailyMarketData](../../../src/roboframework/backtest/stored_data.py#StoredDailyMarketData)`(data_dir, *, end: date, start: date = 2020-01-02, include_etf: bool = False)`는 [시세 저장소](Data.md)의 국내 일봉으로 채운 `DailyMarketData`다. [roboframework.backtest.stored_data](../../../src/roboframework/backtest/stored_data.py)에 있다. 만들 때 `start`부터 `end`까지(양 끝 포함)를 모두 읽고, 그 뒤에는 파일을 읽지 않는다.
+[StoredDailyMarketData](../../../src/roboframework/backtest/stored_data.py#StoredDailyMarketData)`(data_dir, *, end: date, start: date = 2020-01-02, include_etf: bool = False, early_days: bool = False, accept_survivors_only: bool = False)`는 [시세 저장소](Data.md)의 국내 일봉으로 채운 `DailyMarketData`다. [roboframework.backtest.stored_data](../../../src/roboframework/backtest/stored_data.py)에 있다. 만들 때 `start`부터 `end`까지(양 끝 포함)를 모두 읽고, 그 뒤에는 파일을 읽지 않는다.
 
 | 값 | 출처 |
 | --- | --- |
@@ -263,13 +263,26 @@ src/roboframework/backtest/
 | 바꿔 쓰다가 멈춘 수정주가 | 저장소의 `StorageError`를 그대로 낸다. |
 | 실험이 쓰는 지수의 종가가 기간에 하루도 없음 | `MissingIndexError`. 메시지가 지수 종가를 먼저 수집하라고 알려 준다. |
 
-- [require_stored_indexes](../../../src/roboframework/backtest/stored_data.py#require_stored_indexes)`(data_dir, names, *, end, start=2020-01-02) -> None`: 지수마다 기간에 저장된 종가가 하루라도 있는지 본다. 없으면 `MissingIndexError`다. 시세 전체를 읽지 않으므로 [실험 실행기](Experiments.md#51-실험-하나-돌리기)가 시도로 세기 전에 부른다.
+- [require_stored_indexes](../../../src/roboframework/backtest/stored_data.py#require_stored_indexes)`(data_dir, names, *, end, start=2020-01-02) -> None`: 지수마다 기간 안의 **종목 원주가가 저장된 모든 날**에 종가가 있는지 본다(M3-T12). 빠진 날이 있으면 `MissingIndexError`이고 메시지에 빠진 날의 수와 첫날, 마지막 날을 적는다. 하루라도 있으면 통과하던 예전 검사로는 50일 공백 뒤 일부만 채워진 지수나 가운데가 빈 KOSPI200을 놓쳤다. 원주가의 날만 읽고(`stored_days`) 시세 전체는 읽지 않으므로 [실험 실행기](Experiments.md#51-실험-하나-돌리기)가 시도로 세기 전에 부른다. 기간에 원주가가 하루도 없으면 견줄 날이 없어 지수가 하루라도 있는지만 본다.
 
 - 수정주가가 없으면 그날 분할이 있었는지 알 수 없다. 배율을 1로 두면 분할이 큰 손실로 보이므로 그날은 사고팔지 못하게 한다. 다음에 두 가격이 다 있는 날을 마지막으로 둘 다 있던 날과 견주므로 그 사이의 분할도 놓치지 않는다. 수정주가 종가가 0이어도 없는 것으로 본다.
 - `missing_adjusted`가 크면 결과를 믿지 않는다. 특히 상장폐지된 종목의 수정주가가 통째로 없으면 살아남은 종목만 사는 치우침이 생긴다. 부르는 쪽이 확인한다.
 - 원주가에 그날 행이 없는 종목은 상장되지 않은 것으로 보고 넣지 않는다. 수정주가만 있는 날은 쓰지 않는다.
 - [MissingMarketDataError](../../../src/roboframework/backtest/stored_data.py#MissingMarketDataError)는 빠진 날 `days: tuple[date, ...]`를 담는다.
-- `start`가 2020-01-02보다 이르거나 `end`보다 늦으면 `ValueError`다. 그 전에는 상장주식수가 없다. `start`를 늦추면 첫날 앞의 분할은 보지 않는다. 그때는 보유가 없으므로 주식 수가 틀리지 않는다.
+- `start`가 `end`보다 늦으면 `ValueError`다. `early_days`가 거짓(기본)이면 2020-01-02보다 이른 `start`도 `ValueError`다. 그 전에는 상장주식수가 없고, 앞쪽 종목 자료가 살아남은 종목뿐일 수 있다([4.4.1](#441-2020년-앞의-날)). `start`를 늦추면 첫날 앞의 분할은 보지 않는다. 그때는 보유가 없으므로 주식 수가 틀리지 않는다.
+- 기본으로 만든 시세는 2020-01-02 앞의 날을 주지 않으므로, 지수 종가와 금리를 2016년부터 채워도([Data.md 16](Data.md#16-2016년부터-채우기)) 거래일, 지수 종가, 금리, 종목 시세, 그것으로 만드는 특징값과 목표가 그대로다. 금리는 2020-01-02부터 읽고, 지수 종가는 거래일의 첫날부터 읽는다.
+
+#### 4.4.1 2020년 앞의 날
+
+2020년 앞의 종목 자료([Data.md 16.4](Data.md#164-원주가와-수정주가))는 그때 폐지된 종목이 빠진, 살아남은 종목뿐일 수 있다. 모르고 백테스트에 쓰면 성과가 부풀므로 기본으로는 주지 않고, 켤 때 표시를 확인한다(I65).
+
+- **켜기.** `early_days=True`이고 `start`가 2020-01-02보다 이를 때만 앞쪽 날을 준다. `start`가 2020-01-02 뒤이면 `early_days`는 아무것도 바꾸지 않는다.
+- **확인.** 켤 때 [check_early_days](../../../src/roboframework/backtest/stored_data.py#check_early_days)`(data_dir, start, *, accept_survivors_only=False) -> EarlyData`가 [read_backfill_status](Data.md#166-표시와-진행)`(data_dir, Market.KR)`를 읽는다.
+  - 상태 파일이 없으면 [EarlyDataError](../../../src/roboframework/backtest/stored_data.py#EarlyDataError)로 멈춘다. 앞쪽 종목 자료가 어떤 것인지 모르기 때문이다. `accept_survivors_only`로도 넘기지 못한다.
+  - 상태의 `first_day`보다 `start`가 이르면 `EarlyDataError`다. 채우지 않은 날이다.
+  - `survivors_only`가 참이면 `EarlyDataError`로 멈춘다. `accept_survivors_only=True`(알고도 쓰겠다는 결정)이면 멈추지 않고 표시를 남긴다.
+- **표시.** [EarlyData](../../../src/roboframework/backtest/stored_data.py#EarlyData)(`start`, `backfill_first_day`, `survivors_only`, `accepted_survivors_only`, `delisted_count`)를 시세의 `early_data`로 드러낸다. 앞쪽 날을 쓰지 않으면 `None`이다. `to_document()`가 JSON 값이다. 실험 기록에는 결과의 `early_data`로 남는다([Experiments.md 3절](Experiments.md#3-시도-기록)).
+- **앞쪽 날의 종목과 배율.** 2020년 앞은 상장주식수가 비어 있으므로([Data.md 16.8](Data.md#168-상장주식수가-빈-연도)), 그날 원주가에 행(봉이든 거래 없음이든)이 있으면 상장된 것으로 본다. 주식 수 배율은 상장주식수 없이 가격 비율로만 정한다. 앞뒤 어느 한쪽의 상장주식수를 모르면 둘을 같다고 놓고 [estimate_share_factor](#421-배율-추정)에 넣는다. 금리는 `start`부터 읽는다.
 
 **읽는 방법**
 
@@ -1053,6 +1066,7 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 | [backtest/test_metrics](../../../tests/unit/roboframework/backtest/test_metrics.py) | [3. 성과 지표](#3-성과-지표): 손으로 계산한 지표 값, CAGR·Sharpe·최대 하락률의 empyrical-reloaded 검산, 거래 없음·변동 없음·하루뿐인 경우, 연도별 표의 시작 값, 초과수익과 상관, 비용을 빼기 전 수익과 한 해 비용, 잘못된 입력 |
 | [backtest/test_market_data](../../../tests/unit/roboframework/backtest/test_market_data.py) | [4. 시세 입력](#4-시세-입력): 거래가 없는 봉 거부, 배율 추정, 늦은 날 막기, 원본 값 검사, 한 번만 읽기와 보관한 값이 미래를 보여 주지 않음, 시가·고가·저가를 달라고 할 때만 넣기, 금리의 잠금 |
 | [backtest/test_stored_data](../../../tests/unit/roboframework/backtest/test_stored_data.py) | [4.4 StoredDailyMarketData](#44-storeddailymarketdata): 저장소에서 채운 값, 거래정지를 건넌 분할, 종목 고르기, 빠진 지수·원주가·수정주가, 빠지거나 오래된 금리, 고가가 종가보다 낮게 바뀐 파일, 실행기와 잇기 |
+| [backtest/test_early_days](../../../tests/unit/roboframework/backtest/test_early_days.py) | [4.4.1 2020년 앞의 날](#441-2020년-앞의-날): 기본은 2020-01-02 앞을 주지 않고 `early_days` 없이 이른 `start`는 `ValueError`, 2020-01-02부터면 켜도 표시가 없음, 채우기 표시가 없으면 알고 쓰겠다고 해도 멈춤, 살아남은 종목뿐이면 멈추고 알고 쓰면 표시를 남김, 다 채웠으면 살아남은 종목뿐이 아니라는 표시, 앞쪽은 원주가의 행으로 상장을 보고 폐지 종목은 그 뒤로 없음, 앞쪽 분할을 가격 비율로 찾음, 채운 첫날보다 이른 `start`는 멈춤; [4.4](#44-storeddailymarketdata): 지수(KOSPI, KOSPI200)와 금리를 2016년부터 채워도 기본 시세의 거래일·지수·금리와 지수를 쓰는 특징값·목표가 같음 |
 | [backtest/test_runner](../../../tests/unit/roboframework/backtest/test_runner.py) | [5. 일 단위 실행기](#5-일-단위-실행기): 다음 날 시가 체결과 비용, 미래 시세가 앞 결과를 바꾸지 않음, 분할·병합, 거래정지, 정한 날에만 매매하기, 작은 종목군, 잘못된 입력, 날마다의 비용 모델(`on(day)`)과 비율 모델의 결과가 종류가 생기기 전과 같음, 한국투자증권 모델에서 해가 바뀌는 날 매도 세율이 바뀜·시장 정보 없는 주식·ETF 매도세 0 |
 | [backtest/test_price_limits](../../../tests/unit/roboframework/backtest/test_price_limits.py) | [5.2의 잠긴 날](#52-run_backtest): 예측 대상과 같은 판단(경계와 분할), 상한가에 못 사고 팔 수는 있음, 하한가에 못 팔고 팔 수 있는 첫날 팖, 일부만 줄이는 주문과 분할, 새 결정이 이김, 거래정지가 이어진 경우, 묶인 종목이 있을 때의 나머지, 줄이느라 생긴 매도는 남기지 않음, 몫과 견줄 기준과 바구니, 막힌 횟수 |
 | [backtest/test_fills](../../../tests/unit/roboframework/backtest/test_fills.py) | [5.2.1 체결 모델](#521-체결-모델): 뽑은 가격이 저가~고가 안의 원 단위이고 같은 씨앗이면 같음, 삼각·균등 분포의 평균, 잠긴 날과 저가·고가가 없는 봉은 시가, 씨앗 여럿의 평균과 표본 표준편차, `open`은 지금 결과와 같음, 같은 씨앗이면 같은 실행이고 거래 금액이 저가~고가 안, 돈이 모자라면 사는 수량을 줄이고 현금이 음수가 되지 않음, 몫으로 나눠도 같은 모델, [연구 설정](#65-researchsettings)의 체결 값(`open`이면 앞의 글과 같음, 다른 모델은 `id`에 듦) |

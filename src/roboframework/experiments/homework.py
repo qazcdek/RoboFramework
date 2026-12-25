@@ -504,7 +504,7 @@ def plan_week(
                 "seed": alphas_seed,
             }
         )
-    known = {attempt.experiment_id for attempt in journal.attempts()}
+    known = _tried(journal)
     for slot in range(1, plan.weekly["variants"] + 1):
         if slot <= plan.weekly["alpha_slots"]:
             tasks.append(
@@ -731,7 +731,7 @@ def _decide_experiment(
         why = f"{task['variant_kind']} ({task['width']}): {json.dumps(task['change'], ensure_ascii=False, sort_keys=True)}"
         return experiment_from_json(json.dumps(task["experiment"])), why, {}
     base = experiment_from_json(json.dumps(recorded.tasks["base"]["experiment"]))
-    known = {attempt.experiment_id for attempt in journal.attempts()}
+    known = _tried(journal)
     pooled, explored = alpha_candidates(book, week, screenings, base=base)
     batch = plan.screening["pool_batch"]
     for source, candidates in (("pool", pooled), ("explored", explored)):
@@ -1425,3 +1425,7 @@ def _read(path: Path) -> Document:
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise StorageError(f"cannot read {path}: {error!r}") from error
 
+
+def _tried(journal: ExperimentJournal) -> set[str]:
+    """이미 해 본 실험의 ID. 2020년 앞의 날을 쓴 표시가 있는 시도는 기본 자료로 해 본 것이 아니라 뺀다."""
+    return {attempt.experiment_id for attempt in journal.attempts() if attempt.early_data is None}

@@ -8,6 +8,7 @@ from array import array
 from bisect import bisect_right
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -20,6 +21,7 @@ from roboframework.storage import (
     IndexCloseStore,
     RawDailyBarStore,
     SecurityGroupStore,
+    read_backfill_status,
 )
 
 from .market_data import (
@@ -58,6 +60,71 @@ class MissingMarketDataError(Exception):
         super().__init__(f"{message}: {listed}{more}" if listed else message)
 
 
+class EarlyDataError(Exception):
+    """2020년 앞의 날을 켰는데 채우기 표시가 없거나, 살아남은 종목뿐인데 알고 쓰겠다고 정하지 않았다.
+
+    @doc: knowledge/semantic/design/Backtest.md#441-2020년-앞의-날
+    """
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EarlyData:
+    """2020년 앞의 날을 쓴 시세의 표시.
+
+    @doc: knowledge/semantic/design/Backtest.md#441-2020년-앞의-날
+    """
+
+    start: date
+    backfill_first_day: date
+    survivors_only: bool
+    accepted_survivors_only: bool
+    delisted_count: int
+
+    def to_document(self) -> dict[str, object]:
+        """결과와 실험 기록에 적을 JSON 값."""
+        return {
+            "start": self.start.isoformat(),
+            "backfill_first_day": self.backfill_first_day.isoformat(),
+            "survivors_only": self.survivors_only,
+            "accepted_survivors_only": self.accepted_survivors_only,
+            "delisted_count": self.delisted_count,
+        }
+
+
+def check_early_days(
+    data_dir: str | os.PathLike[str], start: date, *, accept_survivors_only: bool = False
+) -> EarlyData:
+    """2020년 앞의 start부터 쓸 수 있는지 채우기 표시를 보고 표시를 돌려준다. 못 쓰면 EarlyDataError.
+
+    @doc: knowledge/semantic/design/Backtest.md#441-2020년-앞의-날
+    @doc: knowledge/semantic/design/Experiments.md#6-명령줄
+    """
+    if require_day(start, "start") >= _FIRST_DAY:
+        raise ValueError(f"start {start} is not before {_FIRST_DAY}")
+    if not isinstance(accept_survivors_only, bool):
+        raise TypeError(f"accept_survivors_only must be bool, got {type(accept_survivors_only).__name__}")
+    status = read_backfill_status(data_dir, _MARKET)
+    if status is None:
+        raise EarlyDataError(
+            f"no backfill status is stored, so the stock data before {_FIRST_DAY} is unknown; "
+            "run the backfill first (Data.md 16)"
+        )
+    if start < status.first_day:
+        raise EarlyDataError(f"start {start} is before the first backfilled day {status.first_day}")
+    if status.survivors_only and not accept_survivors_only:
+        raise EarlyDataError(
+            f"the stock data before {_FIRST_DAY} has only the survivors (delisted stocks are missing); "
+            "accept it explicitly to use it anyway"
+        )
+    return EarlyData(
+        start=start,
+        backfill_first_day=status.first_day,
+        survivors_only=status.survivors_only,
+        accepted_survivors_only=accept_survivors_only and status.survivors_only,
+        delisted_count=status.delisted_count,
+    )
+
+
 class StoredDailyMarketData(DailyMarketData):
     """저장소의 국내 일봉을 만들 때 모두 읽어 날마다 주는 시세.
 
@@ -71,9 +138,18 @@ class StoredDailyMarketData(DailyMarketData):
         end: date,
         start: date = _FIRST_DAY,
         include_etf: bool = False,
+        early_days: bool = False,
+        accept_survivors_only: bool = False,
     ) -> None:
+        if not isinstance(early_days, bool):
+            raise TypeError(f"early_days must be bool, got {type(early_days).__name__}")
+        self._early: EarlyData | None = None
         if require_day(start, "start") < _FIRST_DAY:
-            raise ValueError(f"start must not be before {_FIRST_DAY}, got {start}")
+            if not early_days:
+                raise ValueError(
+                    f"start must not be before {_FIRST_DAY} unless early_days is set, got {start}"
+                )
+            self._early = check_early_days(data_dir, start, accept_survivors_only=accept_survivors_only)
         if start > require_day(end, "end"):
             raise ValueError(f"start {start} must not be after end {end}")
         if not isinstance(include_etf, bool):
@@ -83,12 +159,17 @@ class StoredDailyMarketData(DailyMarketData):
         self._named: dict[str, Mapping[date, Decimal]] = {}
         self._days = tuple(sorted(raw.stored_days(_MARKET, start, end)))
         self._index = _read_index(data_dir, self._days, start, end)
-        self._rates = _read_rates(data_dir, self._days)
+        self._rates = _read_rates(data_dir, self._days, min(start, _FIRST_DAY))
         self._positions = {day: position for position, day in enumerate(self._days)}
         groups = SecurityGroupStore(data_dir).read(_MARKET)
         self._series, self._unknown_groups = self._read_listed(raw, groups, include_etf)
         self._missing_adjusted = self._read_prices(raw, AdjustedDailyBarStore(data_dir))
         self._cache: OrderedDict[date, Mapping[Instrument, DailyQuote]] = OrderedDict()
+
+    @property
+    def early_data(self) -> EarlyData | None:
+        """2020년 앞의 날을 썼으면 그 표시. 아니면 None."""
+        return self._early
 
     @property
     def unknown_groups(self) -> frozenset[Instrument]:
@@ -165,12 +246,50 @@ class StoredDailyMarketData(DailyMarketData):
                     found[instrument] = _Series(len(self._days))
                 series = found[instrument]
                 for day, count in shares.items():
-                    series.shares[self._positions[day]] = count
+                    position = self._positions[day]
+                    series.shares[position] = count
+                    series.listed[position] = count > 0
+        if self._early is not None:
+            self._read_early_rows(raw, groups, include_etf, found, unknown)
         if not found:
             raise ValueError(
                 f"no instrument is left; {len(unknown)} stocks have no stored security group"
             )
         return found, frozenset(unknown)
+
+    def _read_early_rows(
+        self,
+        raw: RawDailyBarStore,
+        groups: Mapping[str, str],
+        include_etf: bool,
+        found: dict[Instrument, "_Series"],
+        unknown: set[Instrument],
+    ) -> None:
+        """2020년 앞은 상장주식수가 비어 있으므로 원주가에 행이 있는 날을 상장된 날로 본다."""
+        early = [day for day in self._days if day < _FIRST_DAY]
+        if not early:
+            return
+        first, last = early[0], early[-1]
+        rows = {
+            instrument: [bar.start.date() for bar in bars]
+            for instrument, bars in raw.read_bars(_MARKET, first, last).items()
+        }
+        for instrument, days in raw.read_untraded(_MARKET, first, last).items():
+            rows.setdefault(instrument, []).extend(days)
+        for instrument, days in rows.items():
+            if instrument.asset_class is AssetClass.ETF:
+                is_wanted = include_etf
+            else:
+                group = groups.get(instrument.symbol)
+                is_wanted = group == _COMMON_STOCK
+                if group is None:
+                    unknown.add(instrument)
+            if not is_wanted:
+                continue
+            if instrument not in found:
+                found[instrument] = _Series(len(self._days))
+            for day in days:
+                found[instrument].listed[self._positions[day]] = 1
 
     def _read_prices(
         self, raw: RawDailyBarStore, adjusted: AdjustedDailyBarStore
@@ -227,10 +346,12 @@ class StoredDailyMarketData(DailyMarketData):
 class _Series:
     """한 종목의 모든 거래일 값. 행이 없는 날은 상장주식수가, 거래가 없던 날은 거래량이 0이다."""
 
-    __slots__ = ("factors", "prices", "shares", "volumes")
+    __slots__ = ("factors", "listed", "prices", "shares", "volumes")
 
     def __init__(self, count: int) -> None:
         empty = array("q", [0]) * count
+        # 2020년 앞은 상장주식수가 비어(0) 있어도 원주가에 행이 있으면 상장된 날이다.
+        self.listed = bytearray(count)
         self.shares = empty[:]
         self.volumes = empty[:]
         self.prices = tuple(empty[:] for _ in _PRICE_NAMES)
@@ -244,7 +365,7 @@ class _Series:
             self.factors[position] = factor
 
     def is_listed(self, position: int) -> bool:
-        return self.shares[position] > 0
+        return bool(self.listed[position])
 
     def quote(self, instrument: Instrument, position: int, start: datetime) -> DailyQuote:
         if not self.volumes[position]:
@@ -272,13 +393,17 @@ def _factor(
     # 두 날의 가격 비율이 같으면 사건이 없다. 거의 모든 날이 이 경우라 분수 계산을 건너뛴다.
     if previous[0] * current[1] == previous[1] * current[0]:
         return _ONE
+    previous_shares, shares = previous[2], current[2]
+    if not previous_shares or not shares:
+        # 2020년 앞은 상장주식수를 모르므로 같다고 놓아 가격 비율로만 정한다.
+        previous_shares = shares = 1
     return estimate_share_factor(
         previous_raw=previous[0],
         previous_adjusted=previous[1],
-        previous_shares=previous[2],
+        previous_shares=previous_shares,
         raw=current[0],
         adjusted=current[1],
-        shares=current[2],
+        shares=shares,
     )
 
 
@@ -314,14 +439,24 @@ def require_stored_indexes(
     end: date,
     start: date = _FIRST_DAY,
 ) -> None:
-    """지수마다 기간에 저장된 종가가 하루라도 있는지 본다. 없으면 MissingIndexError.
+    """지수마다 기간 안의 원주가가 저장된 모든 날에 종가가 있는지 본다. 빠진 날이 있으면 MissingIndexError.
 
     @doc: knowledge/semantic/design/Backtest.md#44-storeddailymarketdata
     """
     store = IndexCloseStore(data_dir)
+    days = sorted(RawDailyBarStore(data_dir).stored_days(_MARKET, start, end))
     for name in names:
-        if not store.read(_MARKET, name, start, end):
+        closes = store.read(_MARKET, name, start, end)
+        if not closes:
             raise MissingIndexError(name, _missing_index_message(name, start, end))
+        missing = [day for day in days if day not in closes]
+        if missing:
+            raise MissingIndexError(
+                name,
+                f"the index {name} has no close on {len(missing)} of the {len(days)} days with stock prices "
+                f"from {start} to {end} (first {missing[0]}, last {missing[-1]}); "
+                "collect the index closes into the data folder first",
+            )
 
 
 def _missing_index_message(name: str, start: date, end: date) -> str:
@@ -332,11 +467,11 @@ def _missing_index_message(name: str, start: date, end: date) -> str:
 
 
 def _read_rates(
-    data_dir: str | os.PathLike[str], days: Sequence[date]
+    data_dir: str | os.PathLike[str], days: Sequence[date], since: date
 ) -> dict[date, Decimal]:
-    """거래일마다 그날까지 나온 가장 최근 금리를 찾는다."""
-    # 첫 거래일보다 먼저 나온 값도 쓸 수 있으므로 저장된 첫날부터 읽는다.
-    stored = IndexCloseStore(data_dir).read(_MARKET, _RATE, _FIRST_DAY, days[-1])
+    """거래일마다 그날까지 나온 가장 최근 금리를 찾는다. since 앞의 금리는 읽지 않는다."""
+    # 첫 거래일보다 먼저 나온 값도 쓸 수 있으므로 since(기본은 2020-01-02)부터 읽는다.
+    stored = IndexCloseStore(data_dir).read(_MARKET, _RATE, since, days[-1])
     if not stored:
         raise MissingMarketDataError(
             f"no {_RATE} interest rate is stored; "

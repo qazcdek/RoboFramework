@@ -26,6 +26,7 @@ from roboframework.experiments.targets import (
     find_close_day,
     make_daily_targets,
 )
+from roboframework.experiments.trading_days import MarketHolidays
 from roboframework.features import PartChoice
 
 LAST = date(2024, 1, 2) + timedelta(days=279)
@@ -57,6 +58,13 @@ def _add(
 
 def _days(start: date, end: date) -> list[date]:
     return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+
+
+class _EveryDay:
+    """시험 시세처럼 날마다 장이 열리는 달력."""
+
+    def previous_trading_day(self, day: date) -> date:
+        return day - timedelta(days=1)
 
 
 class TestChooseAttempt:
@@ -138,14 +146,15 @@ class TestFindCloseDay:
     def test_close_days(self) -> None:
         friday, monday = date(2026, 3, 6), date(2026, 3, 9)
         index = [date(2026, 3, 5), friday, monday]
-        assert find_close_day(monday, index, [date(2026, 3, 5), friday]) == friday
-        assert find_close_day(date(2026, 3, 10), index, [friday, monday]) == monday
+        week = MarketHolidays({2026: frozenset()})
+        assert find_close_day(monday, index, [date(2026, 3, 5), friday], calendar=week) == friday
+        assert find_close_day(date(2026, 3, 10), index, [friday, monday], calendar=week) == monday
         assert find_close_day(date(2026, 3, 10), index, [date(2026, 3, 5), friday], close=friday) == friday
         with pytest.raises(TargetsRefused) as quotes:
-            find_close_day(date(2026, 3, 10), index, [date(2026, 3, 5), friday])
+            find_close_day(date(2026, 3, 10), index, [date(2026, 3, 5), friday], calendar=week)
         assert quotes.value.reason is RefusalReason.STALE_QUOTES
         with pytest.raises(TargetsRefused) as calendar:
-            find_close_day(date(2026, 3, 20), index, index)
+            find_close_day(date(2026, 3, 20), index, index, calendar=week)
         assert calendar.value.reason is RefusalReason.STALE_CALENDAR
         for close in (date(2026, 3, 7), monday):
             with pytest.raises(ValueError):
@@ -173,6 +182,7 @@ class TestMakeDailyTargets:
             "load_data": functools.partial(_stored_quotes, data_dir),
             "index_days": lambda day: _days(date(2024, 8, 1), date(2024, 9, 1)),
             "clock": lambda: next(clock),
+            "calendar": _EveryDay(),
         }
         document = make_daily_targets(**arguments)
         assert (document["day"], document["close_day"], document["attempt"]) == (
@@ -221,6 +231,7 @@ class TestMakeDailyTargets:
             "load_data": functools.partial(_stored_quotes, data_dir),
             # KOSPI 종가는 원주가의 마지막 날 다음 날까지 있다.
             "index_days": lambda found: _days(LAST - timedelta(days=5), LAST + timedelta(days=1)),
+            "calendar": _EveryDay(),
         }
         with pytest.raises(TargetsRefused) as quotes:
             make_daily_targets(**arguments)
@@ -254,26 +265,41 @@ class TestTargetsCommand:
         settings: ResearchSettings,
         experiment: Callable,
         capsys: pytest.CaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         settings_file = tmp_path / "settings.json"
         settings_file.write_text(settings.to_json(), encoding="utf-8")
         journal_dir = tmp_path / "journal"
-        common = ["--journal-dir", str(journal_dir), "--settings", str(settings_file), "--data-dir", str(data_dir)]
+        # 시험 시세는 날마다 있으므로 평일만 거래일인 달력에 맞는 화요일을 주문할 날로 쓴다.
+        holidays = tmp_path / "holidays.json"
+        holidays.write_text('{"2024": []}', encoding="utf-8")
+        common = [
+            "--journal-dir", str(journal_dir), "--settings", str(settings_file), "--data-dir", str(data_dir),
+            "--market-holidays", str(holidays),
+        ]  # fmt: skip
 
         def run(*extra: str) -> tuple[int, dict]:
             code = main(["targets", *common, *extra])
             return code, json.loads(capsys.readouterr().out)
 
-        code, empty = run("--date", "2024-09-02")
+        code, empty = run("--date", "2024-09-03")
         assert (code, empty["targets"], empty["reason"]) == (4, None, "no_attempt")
         number = _add(ExperimentJournal(journal_dir), settings, experiment(), 0.3)
-        code, made = run("--date", "2024-09-02")
-        assert (code, made["attempt"], made["close_day"]) == (0, number, "2024-09-01")
-        assert (tmp_path / "targets" / "2024-09-02.json").exists()
-        assert run("--date", "2024-09-02") == (0, made)
-        assert main(["targets", *common, "--date", "2024-09-02", "--attempt", str(number + 1)]) == 2
+        code, made = run("--date", "2024-09-03")
+        assert (code, made["attempt"], made["close_day"]) == (0, number, "2024-09-02")
+        assert (tmp_path / "targets" / "2024-09-03.json").exists()
+        assert run("--date", "2024-09-03") == (0, made)
+        assert main(["targets", *common, "--date", "2024-09-03", "--attempt", str(number + 1)]) == 2
         capsys.readouterr()
         code, stale = run("--date", (LAST + timedelta(days=20)).isoformat())
         assert (code, stale["reason"]) == (3, "stale_calendar")
-        code, chosen = run("--date", "2024-09-03", "--close", "2024-08-30", "--attempt", str(number))
+        code, chosen = run("--date", "2024-09-04", "--close", "2024-08-30", "--attempt", str(number))
         assert (code, chosen["close_day"], chosen["chosen_by"]) == (0, "2024-08-30", "user")
+        # 휴장일 파일이 없으면 짐작하지 않고 목표를 내지 않는다. --close로 정하면 달력을 보지 않는다.
+        monkeypatch.delenv("ROBOFRAMEWORK_MARKET_HOLIDAYS", raising=False)
+        bare = common[:-2]
+        assert main(["targets", *bare, "--date", "2024-09-05"]) == 4
+        assert json.loads(capsys.readouterr().out)["reason"] == "unknown_calendar"
+        monkeypatch.setenv("ROBOFRAMEWORK_MARKET_HOLIDAYS", str(holidays))
+        assert main(["targets", *bare, "--date", "2024-09-05"]) == 0
+        capsys.readouterr()

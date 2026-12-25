@@ -17,9 +17,11 @@ from pathlib import Path
 from roboframework.backtest import (
     DEFAULT_HORIZONS,
     DEFAULT_PREMIUM_PER_DAY,
+    EarlyDataError,
     MissingIndexError,
     ResearchSettings,
     StoredDailyMarketData,
+    check_early_days,
     compare_predictions,
     require_stored_indexes,
 )
@@ -56,7 +58,8 @@ from .screening import (
     read_request,
 )
 from .summary import summarize_agreement
-from .targets import TargetsBook, TargetsRefused, make_daily_targets
+from .targets import RefusalReason, TargetsBook, TargetsRefused, make_daily_targets
+from .trading_days import MARKET_HOLIDAYS_VARIABLE, MarketHolidays, read_market_holidays
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
@@ -126,12 +129,27 @@ def main(arguments: Sequence[str] | None = None) -> int:
     except (OSError, StorageError, ValueError) as error:
         return _fail(error)
     today = datetime.now(Market.KR.timezone).date()
+    early_start = getattr(options, "early_start", None)
+    load_options: dict[str, object] = {}
+    early_data = None
+    if early_start is not None:
+        accept = options.accept_survivors_only
+        try:
+            # 시도로 세기 전에 채우기 표시를 본다.
+            early_data = check_early_days(options.data_dir, early_start, accept_survivors_only=accept).to_document()
+        except (EarlyDataError, ValueError, StorageError) as error:
+            return _fail(error)
+        load_options = {"start": early_start, "early_days": True, "accept_survivors_only": accept}
     runner = ExperimentRunner(
         journal=journal,
         settings=settings,
-        load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
+        early_data=early_data,
+        load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today, **load_options),
         screenings=screenings,
-        require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
+        # 앞쪽 날을 켜면 지수도 그 첫날부터 본다.
+        require_indexes=functools.partial(
+            require_stored_indexes, options.data_dir, end=today, **({} if early_start is None else {"start": early_start})
+        ),
         allocations=allocations,
     )
     try:
@@ -227,7 +245,15 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     proposal.add_argument("--parent")
     numbers = argparse.ArgumentParser(add_help=False)
     numbers.add_argument("numbers", type=int, nargs="+", metavar="number")
-    commands.add_parser("run", parents=[common, proposal], help="run one experiment file")
+    run = commands.add_parser("run", parents=[common, proposal], help="run one experiment file")
+    run.add_argument(
+        "--early-start", type=date.fromisoformat, help="open the market data from this day before 2020-01-02"
+    )
+    run.add_argument(
+        "--accept-survivors-only",
+        action="store_true",
+        help="use the days before 2020 even if their stocks are only the survivors (marked in the result)",
+    )
     commands.add_parser(
         "compare-calibration",
         parents=[common, proposal],
@@ -328,6 +354,9 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     targets.add_argument("--roll-start", type=date.fromisoformat)
     targets.add_argument("--retrain-days", type=int, default=DEFAULT_RETRAIN_DAYS)
     targets.add_argument("--models-dir", type=Path)
+    targets.add_argument(
+        "--market-holidays", type=Path, help=f"the market holidays file (default: ${MARKET_HOLIDAYS_VARIABLE})"
+    )
     return parser.parse_args(arguments)
 
 
@@ -441,6 +470,7 @@ def _targets(
         models_dir = options.models_dir or _environment(MODELS_DIR_VARIABLE, Path)
         if options.retrain_days < 1:
             raise ValueError(f"--retrain-days must be a positive integer, got {options.retrain_days}")
+        calendar = None if options.close is not None else _market_holidays(options.market_holidays)
         document = make_daily_targets(
             journal=journal,
             settings=settings,
@@ -455,6 +485,7 @@ def _targets(
             roll_start=roll_start or DEFAULT_ROLL_START,
             retrain_days=options.retrain_days,
             models_dir=models_dir,
+            calendar=calendar,
         )
     except TargetsRefused as refused:
         print(f"error: {refused}", file=sys.stderr)
@@ -464,6 +495,20 @@ def _targets(
         return _fail(error)
     _print(document)
     return 0
+
+
+def _market_holidays(path: Path | None) -> MarketHolidays:
+    """목표의 직전 거래일을 구할 휴장일 파일. 없거나 읽을 수 없으면 짐작하지 않고 거부한다."""
+    path = path or _environment(MARKET_HOLIDAYS_VARIABLE, Path)
+    if path is None:
+        raise TargetsRefused(
+            RefusalReason.UNKNOWN_CALENDAR,
+            f"no market holidays file is given (--market-holidays or {MARKET_HOLIDAYS_VARIABLE})",
+        )
+    try:
+        return read_market_holidays(path)
+    except ValueError as error:
+        raise TargetsRefused(RefusalReason.UNKNOWN_CALENDAR, str(error)) from None
 
 
 def _environment[T](name: str, convert: Callable[[str], T]) -> T | None:

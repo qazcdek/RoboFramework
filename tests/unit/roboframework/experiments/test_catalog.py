@@ -258,6 +258,18 @@ class TestCatalog:
         assert detail["whole"]["policy"]["total_return"]["benchmark"] == {"name": "KOSPI", "value": 0.04}
 
 
+    def test_early_data_is_shown_everywhere(self, world: World) -> None:
+        mark = {"start": "2016-01-04", "survivors_only": True, "accepted_survivors_only": True}
+        plain = world.attempt(1, result=_result(0.5))
+        marked = world.attempt(2, result=_result(0.9) | {"early_data": mark})
+        listed = {item["number"]: item for item in list_attempts(world.sources())["attempts"]}
+        assert listed[marked]["early_data"] == mark and listed[plain]["early_data"] is None
+        assert show_attempt(world.sources(), marked)["early_data"] == mark
+        world.targets("2026-12-29", {"day": "2026-12-29", "close_day": "2026-12-28", "attempt": marked,
+                                     "experiment_id": "x", "chosen_by": "user", "ranking_quarter": None})  # fmt: skip
+        assert current_models(world.sources())["prediction"]["attempt"]["early_data"] == mark
+
+
 class TestCurrentModels:
     """지금 매매에 쓰는 것: 가장 늦은 목표 파일의 예측 시도와 운용 정책, 고른 까닭, 설정한 운용 시도와 다름.
 
