@@ -42,6 +42,9 @@ _MAX_POLL_TIMEOUT = 25
 _MAX_RETRY_AFTER = 60
 _MAX_SEND_TIMEOUT = 300
 _KEEP_ANSWERED = timedelta(days=7)
+# close_confirmation의 고치기가 실패했을 때 다시 해 보는 간격(Connectors.md 8.3): 5초부터 두 배씩, 많아야 5분.
+_CLOSE_RETRY_FIRST = timedelta(seconds=5)
+_CLOSE_RETRY_MAX = timedelta(minutes=5)
 _ALLOWED_UPDATES = ["message", "edited_message", "callback_query"]
 _TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
 _CHAT_NAME = "TELEGRAM_CHAT_ID"
@@ -258,6 +261,9 @@ class _Pending:
     closed: bool = False
     # close_confirmation의 닫은 글. 있으면 답 없이 닫은 요청이다.
     note: str | None = None
+    # 닫기의 고치기가 실패한 수와 다음에 해 볼 시각. 실패한 적이 없으면 0과 None이다.
+    close_retries: int = 0
+    close_retry_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -303,6 +309,13 @@ class _State:
             note = item.get("note")
             if note is not None and not isinstance(note, str):
                 raise ValueError("note must be a string")
+            retries = item.get("close_retries", 0)
+            if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+                raise ValueError("close_retries must be a non-negative integer")
+            raw_retry_at = item.get("close_retry_at")
+            retry_at = None if raw_retry_at is None else datetime.fromisoformat(raw_retry_at)
+            if retry_at is not None and retry_at.utcoffset() is None:
+                raise ValueError("close_retry_at has no time zone")
             confirmations[request_id] = _Pending(
                 expires_at=expires_at,
                 message_id=message_id,
@@ -310,6 +323,8 @@ class _State:
                 text=text,
                 closed=closed,
                 note=note,
+                close_retries=retries,
+                close_retry_at=retry_at,
             )
         return cls(offset=offset, confirmations=confirmations)
 
@@ -325,6 +340,10 @@ def _pending_json(pending: _Pending) -> dict[str, object]:
     if pending.note is not None:
         # 닫은 요청에만 쓴다. 닫지 않으면 파일이 이 칸 전과 바이트까지 같다.
         item["note"] = pending.note
+    if pending.close_retry_at is not None:
+        # 닫기의 고치기가 실패했을 때만 쓴다.
+        item["close_retries"] = pending.close_retries
+        item["close_retry_at"] = pending.close_retry_at.isoformat()
     return item
 
 
@@ -614,7 +633,9 @@ class TelegramBot:
         owed = [
             request_id
             for request_id, pending in confirmations.items()
-            if request_id not in undecided and _close_owed(pending)
+            if request_id not in undecided
+            and _close_owed(pending)
+            and (pending.close_retry_at is None or now >= pending.close_retry_at)
         ]
         for request_id, pending in confirmations.items():
             if request_id in undecided or pending.note is not None:
@@ -742,17 +763,35 @@ class TelegramBot:
         if pending is None or pending.note is None:
             return
         if self._close_message(request_id, pending, pending.note, options) is False:
+            self._delay_close(request_id)
             return
         state = self._load_state()
         current = state.confirmations.get(request_id)
         if current is None or not _close_owed(current):
             return
-        confirmations = {**state.confirmations, request_id: replace(current, closed=True)}
+        done = replace(current, closed=True, close_retries=0, close_retry_at=None)
+        confirmations = {**state.confirmations, request_id: done}
         try:
             self._save_state(replace(state, confirmations=confirmations), self._now())
         except TelegramError as error:
             # 고치기는 되었다. 표시를 못 남기면 다음에 같은 글로 다시 고친다(글이 같아 성공으로 본다).
             _LOG.warning("cannot record that confirmation %s is closed: %s", request_id, error.kind)
+
+    def _delay_close(self, request_id: str) -> None:
+        """닫기의 고치기가 실패했다. 실패 수를 하나 올리고 다음 시각을 늦춰 상태 파일에 남긴다."""
+        state = self._load_state()
+        current = state.confirmations.get(request_id)
+        if current is None or not _close_owed(current):
+            return
+        retries = current.close_retries + 1
+        wait = min(_CLOSE_RETRY_FIRST * 2 ** min(retries - 1, 16), _CLOSE_RETRY_MAX)
+        now = self._now()
+        later = replace(current, close_retries=retries, close_retry_at=now + wait)
+        try:
+            self._save_state(replace(state, confirmations={**state.confirmations, request_id: later}), now)
+        except TelegramError as error:
+            # 다음 시각을 못 남기면 다음 poll이 다시 해 본다.
+            _LOG.warning("cannot record the next try for confirmation %s: %s", request_id, error.kind)
 
     def _skip_backlog(self, state: _State) -> tuple[TelegramEvent, ...]:
         """처음 켤 때 쌓인 업데이트를 버리고 받기 위치만 정한다."""
@@ -909,7 +948,7 @@ class TelegramBot:
         )
         if pending is not None and not keep_open:
             decision = Decision.APPROVED if outcome is AnswerOutcome.APPROVED else Decision.REJECTED
-            closed = replace(pending, decision=decision, closed=True)
+            closed = replace(pending, decision=decision, closed=True, close_retries=0, close_retry_at=None)
             confirmations = {**state.confirmations, answer.request_id: closed}
             # 화면에 띄우기 전에 답을 남긴다. 못 남기면 아무것도 띄우지 않는다.
             self._save_state(replace(state, confirmations=confirmations), now)
@@ -924,7 +963,13 @@ class TelegramBot:
             except TelegramError as error:
                 _LOG.warning("cannot answer a callback query: %s", error.kind)
         if pending is not None and not keep_open:
-            line = note.strip() if note is not None else _outcome_line(outcome, now)
+            if note is not None:
+                line = note.strip()
+            elif pending.note is not None:
+                # 답 없이 닫은 요청: 닫을 때 남긴 글을 다시 쓴다(다시 켠 뒤에도 상태 파일에 있다).
+                line = pending.note
+            else:
+                line = _outcome_line(outcome, now)
             self._close_message(answer.request_id, pending, line, options)
 
     def _from_our_chat(self, update_id: int, message: Mapping[str, object]) -> bool:

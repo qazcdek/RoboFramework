@@ -1691,24 +1691,92 @@ def test_close_resumes_after_telegram_fails(
 def test_close_poll_retries_until_telegram_answers(
     make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
 ) -> None:
-    """끊긴 동안은 poll마다 다시 해 보고, 되면 그친다.
+    """끊긴 동안은 간격을 늘려 가며(5초, 10초 …) 다시 해 보고, 그 시각 전의 poll은 고치지 않으며, 되면 그친다.
 
     @doc: knowledge/semantic/design/Connectors.md#83-받기
     """
     bot = _deferred_bot(make_bot, fake, clock)
+    start = clock[0]
     fake.responses["editMessageText"] = [
         _fail(429, "Too Many Requests"),
         _fail(429, "Too Many Requests"),
         _ok(True),
     ]
     bot.close_confirmation("d-1", "닫음", quick=True)
+    saved = _state(tmp_path)["confirmations"]["d-1"]
+    assert (saved["close_retries"], saved["close_retry_at"]) == (1, (start + timedelta(seconds=5)).isoformat())
     fake.queue = []
     bot.poll(quick=True)
-    assert _state(tmp_path)["confirmations"]["d-1"]["closed"] is False
     bot.poll(quick=True)
-    assert _state(tmp_path)["confirmations"]["d-1"]["closed"] is True
+    assert len(fake.calls("editMessageText")) == 1
+    clock[0] = start + timedelta(seconds=5)
+    bot.poll(quick=True)
+    assert len(fake.calls("editMessageText")) == 2
+    saved = _state(tmp_path)["confirmations"]["d-1"]
+    assert (saved["closed"], saved["close_retries"]) == (False, 2)
+    assert saved["close_retry_at"] == (clock[0] + timedelta(seconds=10)).isoformat()
+    clock[0] += timedelta(seconds=9)
+    bot.poll(quick=True)
+    assert len(fake.calls("editMessageText")) == 2
+    clock[0] += timedelta(seconds=1)
+    bot.poll(quick=True)
+    saved = _state(tmp_path)["confirmations"]["d-1"]
+    assert saved["closed"] is True
+    assert "close_retries" not in saved and "close_retry_at" not in saved
     bot.poll(quick=True)
     assert len(fake.calls("editMessageText")) == 3
+
+
+def test_close_retry_waits_at_most_five_minutes_and_survives_a_restart(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """간격은 많아야 5분이고, 실패 수와 다음 시각은 상태 파일에 남아 다시 켠 봇도 잇는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    fake.responses["editMessageText"] = [_fail(429, "Too Many Requests")]
+    bot.close_confirmation("d-1", "닫음", quick=True)
+    fake.queue = []
+    waits = []
+    for _ in range(9):
+        saved = _state(tmp_path)["confirmations"]["d-1"]
+        due = datetime.fromisoformat(saved["close_retry_at"])
+        waits.append((due - clock[0]).total_seconds())
+        clock[0] = due
+        bot.poll(quick=True)
+    assert waits == [5, 10, 20, 40, 80, 160, 300, 300, 300]
+    # 다시 켠 봇: 다음 시각 전에는 고치지 않고, 그 뒤에는 남은 글로 고친다.
+    count = len(fake.calls("editMessageText"))
+    due = datetime.fromisoformat(_state(tmp_path)["confirmations"]["d-1"]["close_retry_at"])
+    fake.responses["editMessageText"] = [_ok(True)]
+    again = make_bot()
+    clock[0] = due - timedelta(seconds=1)
+    again.poll(quick=True)
+    assert len(fake.calls("editMessageText")) == count
+    clock[0] = due
+    again.poll(quick=True)
+    assert fake.calls("editMessageText")[-1]["text"].endswith(escape_markdown("닫음"))
+    assert _state(tmp_path)["confirmations"]["d-1"]["closed"] is True
+
+
+def test_resolve_on_a_closed_request_reuses_the_close_note(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, clock: list[datetime], tmp_path: Path
+) -> None:
+    """닫은 요청에 늦게 온 응답을 note 없이 정하면, 다시 켠 뒤에도 닫을 때 남긴 글로 고친다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _deferred_bot(make_bot, fake, clock)
+    bot.close_confirmation("d-1", "다른 안을 아래에 보냈어요.")
+    again = make_bot()
+    fake.queue = [_button_update(5, "a:d-1")]
+    (answer,) = again.poll(save_offset=False, defer_answers=True)
+    again.resolve(answer, AnswerOutcome.RETRY)
+    assert fake.calls("editMessageText")[-1]["text"].endswith(escape_markdown("다른 안을 아래에 보냈어요."))
+    saved = _state(tmp_path)["confirmations"]["d-1"]
+    assert (saved["decision"], saved["closed"], saved["note"]) == ("rejected", True, "다른 안을 아래에 보냈어요.")
+    again.save_offset()
 
 
 def test_close_gives_up_on_a_400(
@@ -1844,5 +1912,30 @@ def test_old_state_files_still_read_and_unused_functions_change_nothing(
     fake.queue = []
     bot.poll()
     assert "note" not in path.read_text()
+    assert "close_retr" not in path.read_text()
     assert bot.close_confirmation("o-1", "닫음") is True
 
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"close_retries": -1, "close_retry_at": NOW.isoformat()},
+        {"close_retries": True, "close_retry_at": NOW.isoformat()},
+        {"close_retries": 1, "close_retry_at": "2027-01-12T10:00:00"},
+    ],
+)
+def test_bad_close_retry_fields_are_a_storage_error(
+    make_bot: Callable[..., TelegramBot], tmp_path: Path, extra: dict[str, object]
+) -> None:
+    """다시 고칠 칸의 모양이 틀리면(음수, 참·거짓, 시간대 없음) 상태 파일을 믿지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#84-상태-파일
+    """
+    path = tmp_path / "bot" / "state.json"
+    path.parent.mkdir()
+    item = {"expires_at": NOW.isoformat(), "message_id": 7, "decision": None, "note": "닫음", **extra}
+    path.write_text(json.dumps({"offset": 5, "confirmations": {"o-1": item}}))
+    with pytest.raises(TelegramError) as raised:
+        make_bot().confirmations()
+    assert raised.value.kind is FailureKind.STORAGE
