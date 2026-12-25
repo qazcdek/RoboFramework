@@ -38,6 +38,7 @@ from roboframework.llm.settings import (
     LLMTier,
     ModelPrice,
     load_settings,
+    require_group_prefix,
     require_model_name,
     require_tier,
 )
@@ -255,6 +256,15 @@ class CostLedger:
         with self._locked():
             return self._tally(self._read_lines(), now).spent
 
+    def spent_by_prefix(self, now: dt.datetime, prefix: str) -> Spent:
+        """caller가 그 앞부분('.'로 끝남)으로 시작하는 호출만 더한 원화.
+
+        @doc: knowledge/semantic/design/Connectors.md#43-비용-한도
+        """
+        require_group_prefix(prefix)
+        with self._locked():
+            return _group_spent(self._read_lines(), now, prefix)
+
     def reserve(
         self,
         *,
@@ -271,8 +281,11 @@ class CostLedger:
 
         유료는 하루·한 달 한도를, 무료는 그림자 값의 하루 한도와 분·하루의 호출 수 한도를 본다.
         """
+        # 글("free")로 주어도 등급으로 바꿔 센다.
+        tier = require_tier(tier)
         with self._locked():
-            tally = self._tally(self._read_lines(), now)
+            rows = self._read_lines()
+            tally = self._tally(rows, now)
             spent = tally.spent
             limit = settings.caller_daily_limits.get(caller)
             if limit is not None and tally.caller_today.get(caller, 0) >= limit:
@@ -280,6 +293,7 @@ class CostLedger:
                     f"caller {caller} already made {limit} LLM calls today (KST limit {limit})",
                     kind=LLMFailure.BUDGET,
                 )
+            _check_groups(rows, now, caller, tier, cost, shadow_cost, settings)
             if tier is LLMTier.FREE:
                 # 무료는 유료 한도가 찼는지 보지 않는다(비용 0). 무료 한도만 본다.
                 _check_free(tally, shadow_cost, settings)
@@ -317,6 +331,7 @@ class CostLedger:
         cause: LLMCause | None = None,
     ) -> None:
         """잡아 둔 것을 실제 비용으로 바꾼다. 무료의 하루 한도면 cause를 남긴다."""
+        tier = require_tier(tier)
         row = _row(
             "settle", ident, now, caller, model, usage, cost,
             over=over_reserve, tier=tier, shadow=shadow_cost,
@@ -326,6 +341,41 @@ class CostLedger:
         with self._locked():
             self._read_lines()
             self._append(row)
+
+
+def _group_spent(rows: list[dict[str, object]], now: dt.datetime, prefix: str) -> Spent:
+    return CostLedger._tally([row for row in rows if str(row["caller"]).startswith(prefix)], now).spent
+
+
+def _check_groups(
+    rows: list[dict[str, object]],
+    now: dt.datetime,
+    caller: str,
+    tier: LLMTier,
+    cost: Decimal,
+    shadow_cost: Decimal,
+    settings: LLMSettings,
+) -> None:
+    # caller가 든 모든 무리의 한도를 지킨다. 잠금 안에서 불린다.
+    for prefix, limit in settings.caller_group_limits.items():
+        if not caller.startswith(prefix):
+            continue
+        spent = _group_spent(rows, now, prefix)
+        checks = (
+            [("free shadow daily", limit.free_shadow_daily_limit_krw, spent.free_shadow_day_krw, shadow_cost)]
+            if tier is LLMTier.FREE
+            else [
+                ("daily", limit.daily_limit_krw, spent.day_krw, cost),
+                ("monthly", limit.monthly_limit_krw, spent.month_krw, cost),
+            ]
+        )
+        for name, ceiling, used, this in checks:
+            if ceiling is not None and used + this > ceiling:
+                raise LLMBudgetError(
+                    f"caller group {prefix} {name} limit {ceiling} KRW would be exceeded "
+                    f"(spent {used:.2f}, this call up to {this:.2f})",
+                    kind=LLMFailure.BUDGET,
+                )
 
 
 def _check_free_model(tally: _Tally, model: str, settings: LLMSettings) -> None:

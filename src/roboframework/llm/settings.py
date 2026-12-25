@@ -114,6 +114,47 @@ class ModelPrice:
         _count(self.thinking_reserve_tokens, "thinking_reserve_tokens")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GroupLimit:
+    """부르는 곳 무리(caller의 앞부분) 하나의 원화 한도. None인 칸은 한도 없음.
+
+    @doc: knowledge/semantic/design/Connectors.md#44-설정
+    """
+
+    daily_limit_krw: Decimal | None = None
+    monthly_limit_krw: Decimal | None = None
+    free_shadow_daily_limit_krw: Decimal | None = None
+
+    def __post_init__(self) -> None:
+        values = (self.daily_limit_krw, self.monthly_limit_krw, self.free_shadow_daily_limit_krw)
+        if all(value is None for value in values):
+            raise ValueError("a caller group limit needs at least one amount")
+        for name in ("daily_limit_krw", "monthly_limit_krw", "free_shadow_daily_limit_krw"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _money(value, name, positive=True))
+
+
+def require_group_prefix(value: object) -> str:
+    """무리의 앞부분: caller의 모양이고 '.'로 끝난다. 아니면 ValueError.
+
+    @doc: knowledge/semantic/design/Connectors.md#44-설정
+    """
+    if not isinstance(value, str) or _CALLER_NAME.fullmatch(value) is None or not value.endswith("."):
+        raise ValueError("a caller group prefix must use letters, digits, '.', '-', '_' and end with '.'")
+    return value
+
+
+def _default_group_limits() -> Mapping[str, GroupLimit]:
+    return types.MappingProxyType(
+        {
+            "agent.": GroupLimit(daily_limit_krw=Decimal(500), monthly_limit_krw=Decimal(10000)),
+            "agent.collect.": GroupLimit(free_shadow_daily_limit_krw=Decimal(200)),
+            "agent.convert.": GroupLimit(free_shadow_daily_limit_krw=Decimal(100)),
+        }
+    )
+
+
 def _default_prices() -> tuple[ModelPrice, ...]:
     # 가격 표(2026-12-25에 봄): https://aistudio.google.com/docs/pricing
     start = dt.date(2026, 1, 1)
@@ -189,6 +230,8 @@ class LLMSettings:
         default_factory=lambda: types.MappingProxyType({"gemini-3.8-flash": 2})
     )
     # caller마다 하루(KST) 부르는 수의 한도. 없는 caller는 수의 한도가 없다(Connectors.md 4.3).
+    # 부르는 곳 무리마다의 원화 한도(M5-T3). 앞부분은 '.'로 끝난다.
+    caller_group_limits: Mapping[str, GroupLimit] = field(default_factory=_default_group_limits)
     caller_daily_limits: Mapping[str, int] = field(
         default_factory=lambda: types.MappingProxyType({"feedback": 6})
     )
@@ -251,6 +294,20 @@ class LLMSettings:
                 raise ValueError("caller_daily_limits names must use letters, digits, '.', '-', '_' (up to 64)")
             limits[caller] = _count(limit, f"caller_daily_limits.{caller}", minimum=1)
         object.__setattr__(self, "caller_daily_limits", types.MappingProxyType(limits))
+        if not isinstance(self.caller_group_limits, Mapping):
+            raise TypeError("caller_group_limits must be a table of prefix = limits")
+        groups = {}
+        for prefix, limit in self.caller_group_limits.items():
+            require_group_prefix(prefix)
+            if isinstance(limit, Mapping):
+                unknown = set(limit) - {"daily_limit_krw", "monthly_limit_krw", "free_shadow_daily_limit_krw"}
+                if unknown:
+                    raise ValueError(f"unknown caller group limit: {', '.join(sorted(unknown))}")
+                limit = GroupLimit(**limit)
+            if not isinstance(limit, GroupLimit):
+                raise TypeError(f"caller_group_limits.{prefix} must be a table of limits")
+            groups[prefix] = limit
+        object.__setattr__(self, "caller_group_limits", types.MappingProxyType(groups))
         for name in ("daily_limit_krw", "monthly_limit_krw", "krw_per_usd"):
             object.__setattr__(self, name, _money(getattr(self, name), name, positive=True))
         retry = _money(self.retry_base_seconds, "retry_base_seconds")
@@ -293,6 +350,7 @@ _KEYS = {
     "free_default_requests_per_minute",
     "free_default_requests_per_day",
     "caller_daily_limits",
+    "caller_group_limits",
     "free_attempt_timeout_seconds",
     "thinking_level",
     "free_total_timeout_seconds",

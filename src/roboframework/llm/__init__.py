@@ -25,6 +25,7 @@ from roboframework.llm.client import (
 from roboframework.llm.gemini import GeminiClient
 from roboframework.llm.settings import (
     DEFAULT_SETTINGS,
+    GroupLimit,
     LLMSettings,
     LLMTier,
     ModelPrice,
@@ -39,6 +40,7 @@ __all__ = [
     "Completion",
     "CostLedger",
     "GeminiClient",
+    "GroupLimit",
     "LLMBudgetError",
     "LLMClient",
     "LLMError",

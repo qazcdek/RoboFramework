@@ -1,0 +1,187 @@
+"""부르는 곳 무리(caller의 앞부분)의 원화 한도와 무리의 합을 검증한다. 실제 Gemini는 부르지 않는다.
+
+@doc: knowledge/semantic/design/Connectors.md#7-테스트
+"""
+
+import datetime as dt
+import multiprocessing
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from roboframework.llm import (
+    DEFAULT_SETTINGS,
+    CostLedger,
+    GroupLimit,
+    LLMBudgetError,
+    LLMSettings,
+    Usage,
+)
+from roboframework.llm.budget import FREE_TIER_CALLERS, KST
+from roboframework.llm.settings import load_settings
+
+NOON = dt.datetime(2026, 12, 25, 12, 0, tzinfo=KST)
+MODEL = "gemini-3.5-flash-lite"
+USAGE = Usage(input_tokens=1, output_tokens=1)
+
+
+def _reserve(
+    ledger: CostLedger,
+    caller: str,
+    cost: str,
+    *,
+    tier: str = "paid",
+    settings: LLMSettings = DEFAULT_SETTINGS,
+    now: dt.datetime = NOON,
+) -> str:
+    free = tier == "free"
+    return ledger.reserve(
+        now=now,
+        caller=caller,
+        model=MODEL,
+        usage=USAGE,
+        cost=Decimal(0) if free else Decimal(cost),
+        settings=settings,
+        tier=tier,  # type: ignore[arg-type]
+        shadow_cost=Decimal(cost) if free else Decimal(0),
+    )
+
+
+def test_default_groups_and_the_free_list_is_unchanged() -> None:
+    """기본 무리 한도는 agent. 유료 500원/10,000원, agent.collect. 무료 200원, agent.convert. 무료 100원이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#44-설정
+    """
+    groups = dict(DEFAULT_SETTINGS.caller_group_limits)
+    assert groups == {
+        "agent.": GroupLimit(daily_limit_krw=Decimal(500), monthly_limit_krw=Decimal(10000)),
+        "agent.collect.": GroupLimit(free_shadow_daily_limit_krw=Decimal(200)),
+        "agent.convert.": GroupLimit(free_shadow_daily_limit_krw=Decimal(100)),
+    }
+    # 무료 허락 목록은 이 일에서 바꾸지 않는다(사용자의 답을 기다림).
+    assert frozenset({"llm.connection-test"}) == FREE_TIER_CALLERS
+
+
+def test_spent_by_prefix_adds_only_that_group(tmp_path: Path) -> None:
+    """spent_by_prefix는 caller가 그 앞부분으로 시작하는 줄만 더하고, 앞부분은 '.'로 끝나야 한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#43-비용-한도
+    """
+    ledger = CostLedger(tmp_path / "c.jsonl")
+    _reserve(ledger, "agent.collect.news", "100")
+    _reserve(ledger, "agent.convert.x", "50")
+    _reserve(ledger, "agentx", "7")
+    _reserve(ledger, "feedback", "30")
+    _reserve(ledger, "agent.collect.news", "40", tier="free")
+    assert ledger.spent_by_prefix(NOON, "agent.").day_krw == Decimal(150)
+    collect = ledger.spent_by_prefix(NOON, "agent.collect.")
+    assert (collect.day_krw, collect.month_krw, collect.free_shadow_day_krw) == (Decimal(100), Decimal(100), Decimal(40))
+    assert ledger.spent(NOON).day_krw == Decimal(187)
+    for bad in ("agent", "", "agent .", 5):
+        with pytest.raises(ValueError):
+            ledger.spent_by_prefix(NOON, bad)  # type: ignore[arg-type]
+
+
+def test_paid_group_daily_and_monthly_limits(tmp_path: Path) -> None:
+    """유료는 무리의 오늘과 이번 달 합에 이번 최악 값을 더해 견주고, 넘으면 잡지 않는다. 무리 밖 caller는 전과 같다.
+
+    @doc: knowledge/semantic/design/Connectors.md#43-비용-한도
+    """
+    path = tmp_path / "c.jsonl"
+    ledger = CostLedger(path)
+    _reserve(ledger, "agent.a", "300")
+    with pytest.raises(LLMBudgetError) as caught:
+        _reserve(ledger, "agent.b", "250")
+    assert caught.value.kind == "budget" and "caller group agent. daily limit 500" in str(caught.value)
+    _reserve(ledger, "agent.b", "200")
+    _reserve(ledger, "feedback", "250")
+    rows = path.read_text().splitlines()
+    assert len(rows) == 3
+    # 한 달 한도: 다른 날에 쓴 것도 센다.
+    settings = LLMSettings(caller_group_limits={"agent.": {"monthly_limit_krw": "600"}})
+    month = CostLedger(tmp_path / "m.jsonl")
+    _reserve(month, "agent.a", "400", settings=settings, now=NOON - dt.timedelta(days=3))
+    with pytest.raises(LLMBudgetError, match="monthly limit 600"):
+        _reserve(month, "agent.a", "250", settings=settings)
+    _reserve(month, "agent.a", "250", settings=settings, now=NOON + dt.timedelta(days=7))
+
+
+def test_free_group_shadow_limit_and_every_group_is_kept(tmp_path: Path) -> None:
+    """무료는 무리의 그림자 값 하루 합을 지키고, 여러 무리에 드는 caller는 모든 무리의 한도를 지킨다.
+
+    @doc: knowledge/semantic/design/Connectors.md#43-비용-한도
+    """
+    ledger = CostLedger(tmp_path / "c.jsonl")
+    _reserve(ledger, "agent.collect.news", "150", tier="free")
+    with pytest.raises(LLMBudgetError, match="agent.collect. free shadow daily limit 200"):
+        _reserve(ledger, "agent.collect.news", "60", tier="free")
+    _reserve(ledger, "agent.convert.x", "90", tier="free")
+    with pytest.raises(LLMBudgetError, match="agent.convert."):
+        _reserve(ledger, "agent.convert.x", "20", tier="free")
+    # 유료는 agent.의 한도를 함께 쓴다: agent.collect.의 유료 호출도 agent.에 든다.
+    _reserve(ledger, "agent.collect.news", "400")
+    with pytest.raises(LLMBudgetError, match="caller group agent. daily"):
+        _reserve(ledger, "agent.other", "200")
+    # 위 무리의 한도가 더 좁으면 아래 무리 안에서도 그것이 막는다.
+    settings = LLMSettings(
+        caller_group_limits={
+            "agent.": {"free_shadow_daily_limit_krw": "100"},
+            "agent.collect.": {"free_shadow_daily_limit_krw": "200"},
+        }
+    )
+    tight = CostLedger(tmp_path / "t.jsonl")
+    with pytest.raises(LLMBudgetError, match="caller group agent. free shadow"):
+        _reserve(tight, "agent.collect.news", "120", tier="free", settings=settings)
+
+
+def _process_reserve(path: str, results: "multiprocessing.Queue[str]") -> None:
+    try:
+        _reserve(CostLedger(Path(path)), "agent.race", "100")
+        results.put("ok")
+    except LLMBudgetError:
+        results.put("budget")
+
+
+def test_two_processes_never_pass_the_group_limit(tmp_path: Path) -> None:
+    """잠금 안에서 세고 잡으므로 여러 프로세스가 함께 불러도 무리의 한도를 넘지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#43-비용-한도
+    """
+    path = tmp_path / "c.jsonl"
+    context = multiprocessing.get_context("fork")
+    results: multiprocessing.Queue[str] = context.Queue()
+    processes = [context.Process(target=_process_reserve, args=(str(path), results)) for _ in range(8)]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(30)
+    outcomes = sorted(results.get(timeout=5) for _ in processes)
+    assert outcomes.count("ok") == 5 and outcomes.count("budget") == 3
+    assert CostLedger(path).spent_by_prefix(NOON, "agent.").day_krw == Decimal(500)
+
+
+def test_group_settings_from_toml_and_old_files(tmp_path: Path) -> None:
+    """TOML의 무리 표를 읽고, 이 키가 없는 옛 설정은 기본 무리를 쓰며, 틀린 무리는 거절한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#44-설정
+    """
+    path = tmp_path / "llm.toml"
+    path.write_text('[caller_group_limits."agent.collect."]\nfree_shadow_daily_limit_krw = "50"\n')
+    assert dict(load_settings(path).caller_group_limits) == {
+        "agent.collect.": GroupLimit(free_shadow_daily_limit_krw=Decimal(50))
+    }
+    path.write_text("caller_group_limits = {}\n")
+    assert dict(load_settings(path).caller_group_limits) == {}
+    path.write_text('daily_limit_krw = "900"\n')
+    assert load_settings(path).caller_group_limits == DEFAULT_SETTINGS.caller_group_limits
+    assert load_settings(tmp_path / "none.toml") is DEFAULT_SETTINGS
+    for bad in (
+        {"agent": {"daily_limit_krw": "1"}},
+        {"agent.": {}},
+        {"agent.": {"daily_limit_krw": "0"}},
+        {"agent.": {"weekly_limit_krw": "1"}},
+        {"agent.": {"daily_limit_krw": 1.5}},
+    ):
+        with pytest.raises((ValueError, TypeError)):
+            LLMSettings(caller_group_limits=bad)  # type: ignore[arg-type]
