@@ -1184,3 +1184,46 @@ def test_window_failing_three_times_keeps_the_others_and_resumes(setup: Setup) -
     assert added == tuple(day for day in days if WINDOW_2 <= day < WINDOW_3)
     assert stored_kospi(setup) == days
     assert FailureLog(setup.root).read(KR, "index_close") == {}
+
+
+def test_failed_window_is_named_by_its_first_missing_day(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#93-지수-종가와-증권그룹"""
+    days = long_index(setup)
+    # 셋째 창은 토요일(04-11)에 시작한다. 이름은 첫 빠진 날인 월요일이다.
+    setup.market.errors[("index", WINDOW_3)] = failure(FailureKind.TRANSIENT, "500")
+    with pytest.raises(CollectionStopped):
+        setup.collector.collect_index_closes()
+    monday = date(2020, 4, 13)
+    assert list(FailureLog(setup.root).read(KR, "index_close")) == [monday.isoformat()]
+
+    # 다음 회차는 그 창을 월요일부터 다시 나누고, 같은 이름의 기록을 지운다.
+    setup.market.errors.clear()
+    setup.market.index_calls.clear()
+    setup.build().collect_index_closes()
+    assert setup.market.index_calls == [(monday, LAST_SETTLED)]
+    assert FailureLog(setup.root).read(KR, "index_close") == {}
+    assert stored_kospi(setup) == days
+
+
+def test_old_failure_named_by_a_weekday_holiday_is_cleared(setup: Setup) -> None:
+    """@doc: knowledge/semantic/design/Data.md#93-지수-종가와-증권그룹"""
+    holiday = WINDOW_2
+    days = [day for day in weekdays_until(LAST_SETTLED) if day != holiday]
+    setup.market.trading_days = days
+    setup.market.listed = {A: days}
+    setup.market.now = at(LAST_SETTLED, 21)
+    setup.collector.collect_raw()
+    # 둘째 창의 첫 빠진 날은 평일 휴장일(02-21)이다. 두 회차 내리 실패한다.
+    setup.market.errors[("index", WINDOW_2)] = failure(FailureKind.TRANSIENT, "500")
+    for _ in range(2):
+        with pytest.raises(CollectionStopped):
+            setup.build().collect_index_closes()
+    assert list(FailureLog(setup.root).read(KR, "index_close")) == [holiday.isoformat()]
+
+    # 셋째 창이 저장되어 휴장일은 더는 빠진 날이 아니다. 창은 다음 거래일부터고 이름도 바뀐다.
+    setup.market.errors.clear()
+    setup.market.index_calls.clear()
+    setup.build().collect_index_closes()
+    assert setup.market.index_calls == [(date(2020, 2, 24), WINDOW_3 - timedelta(days=1))]
+    assert FailureLog(setup.root).read(KR, "index_close") == {}
+    assert stored_kospi(setup) == days

@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Data.md#16-2016년부터-채우기
 """
 
+import os
 import threading
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
@@ -239,3 +240,52 @@ def test_adjusted_and_raw_writes_wait_for_the_other_writer(tmp_path: Path) -> No
         lambda: raw.update_backfill(KR, {A: {OLD: make_bar(A, OLD, "1")}}),
     )
     assert raw.stored_days(KR, OLD, OLD) == {OLD}
+
+
+def test_lock_gives_up_after_the_timeout(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#1-원칙"""
+    with write_lock(tmp_path):
+        with pytest.raises(StorageError, match="locked by another writer"):
+            with write_lock(tmp_path, timeout=0.3):
+                pass
+    assert "could not lock" in caplog.text
+    with write_lock(tmp_path, timeout=0.3):
+        pass
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_lock_without_write_permission_says_why(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#1-원칙"""
+    lock = tmp_path / ".lock"
+    lock.touch()
+    lock.chmod(0o444)
+    try:
+        with pytest.raises(StorageError, match="must be writable by this user"):
+            with write_lock(tmp_path):
+                pass
+    finally:
+        lock.chmod(0o644)
+
+
+def test_update_matching_skips_changed_overlaps(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#64-수정주가"""
+    store = AdjustedDailyBarStore(tmp_path)
+    store.replace(
+        KR,
+        {
+            A: [AdjustedDay(day=NEW, bar=make_bar(A, NEW, "1"))],
+            B: [AdjustedDay(day=NEW, bar=make_bar(B, NEW, "2"))],
+        },
+    )
+    days = {
+        A: [AdjustedDay(day=OLD, bar=make_bar(A, OLD, "1"))],
+        B: [AdjustedDay(day=OLD, bar=make_bar(B, OLD, "2"))],
+    }
+    expected = {
+        A: AdjustedDay(day=NEW, bar=make_bar(A, NEW, "1")),
+        B: AdjustedDay(day=NEW, bar=make_bar(B, NEW, "9")),
+    }
+    assert store.update_matching(KR, days, expected) == {B}
+    assert store.first_days(KR) == {A: OLD, B: NEW}

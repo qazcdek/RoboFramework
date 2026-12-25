@@ -265,6 +265,15 @@ class FailureGuard:
 
         return in_turn(items, failed_at)
 
+    def forget_except(self, keys: Iterable[str]) -> None:
+        """in_turn() 뒤에 부른다. keys에 없는 실패 기록을 지운다.
+
+        받을 것의 이름이 회차마다 다시 정해질 때, 더는 받을 것이 아닌 옛 이름의 기록이 남지 않게 한다.
+        """
+        keep = set(keys)
+        for key in [key for key in self._failed if key not in keep]:
+            self._forget(key)
+
     def in_turn_anyway[T](
         self, items: Iterable[T], key: Callable[[T], str]
     ) -> tuple[list[T], CollectionStopped | None]:

@@ -496,20 +496,31 @@ class DailyBarCollector:
             for first, last in _runs(missing, stored)
             for window in split_windows(first, last, _INDEX_WINDOW_DAYS)
         ]
-        windows = guard.in_turn(windows, lambda window: window[0].isoformat())
+        # 실패 기록의 이름은 창의 첫 빠진 날이다. 창의 첫날은 주말일 수 있어, 다음 회차에
+        # 창을 다시 나누면 바뀌지만 첫 빠진 날은 그대로다.
+        names = {
+            (first, last): min((d for d in missing if first <= d <= last), default=first)
+            for first, last in windows
+        }
+        windows = guard.in_turn(windows, lambda window: names[window].isoformat())
+        # 첫 빠진 날이 평일 휴장일이면 뒤 창을 받은 다음 회차에 빠진 날에서 빠져 이름이 바뀐다.
+        # 지금의 창 이름이 아닌 옛 기록은 받을 것이 없으니 지운다.
+        guard.forget_except(day.isoformat() for day in names.values())
 
-        def call(one: Callable[[], dict[date, Decimal]], start: date, _: date) -> dict[date, Decimal]:
+        def call(one: Callable[[], dict[date, Decimal]], start: date, end: date) -> dict[date, Decimal]:
+            name = names[(start, end)]
             try:
-                return guard.call(one, day=start, key=start.isoformat())
+                return guard.call(one, day=name, key=name.isoformat())
             except MarketDataError:
                 return {}
 
         # 창마다 저장해, 뒤 창이 실패해도 받은 창은 다시 부르지 않는다.
-        for start, _, closes in call_by_window(windows, fetch, call):
+        for start, end, closes in call_by_window(windows, fetch, call):
+            name = names[(start, end)]
             guard.storage(
                 lambda found=closes: self._index_closes.update(_MARKET, index, found),
-                day=start,
-                key=start.isoformat(),
+                day=name,
+                key=name.isoformat(),
             )
             added += closes
         absent = sorted(raw_days - stored.keys() - set(added))

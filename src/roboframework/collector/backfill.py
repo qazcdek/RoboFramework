@@ -30,6 +30,7 @@ from roboframework.storage import (
     SecurityGroupStore,
     StopLog,
     StopRecord,
+    StorageError,
     check_adjusted_days,
 )
 from roboframework.storage.backfill import (
@@ -42,6 +43,7 @@ from roboframework.storage.backfill import (
     DelistedList,
     SeriesProgress,
     SymbolProgress,
+    merge_backfill,
 )
 from roboframework.storage.daily_bars import LISTED_SHARES_FROM_YEAR
 
@@ -169,6 +171,8 @@ class _Plan:
 class _Batch:
     raw: dict[Instrument, dict[date, Bar | None]] = field(default_factory=dict)
     adjusted: dict[Instrument, tuple[AdjustedDay, ...]] = field(default_factory=dict)
+    # 쓰기 직전에 잠금 안에서 다시 견줄 2020년의 겹친 날.
+    overlaps: dict[Instrument, AdjustedDay] = field(default_factory=dict)
     groups: dict[str, str] = field(default_factory=dict)
     progress: dict[str, SymbolProgress] = field(default_factory=dict)
 
@@ -309,7 +313,10 @@ class Backfiller:
                         BackfillState.UNCHECKED: unchecked,
                     }[state].append(plan.instrument)
             finally:
-                self._flush(guard, batch)
+                changed = self._flush(guard, batch)
+            for instrument in sorted(changed, key=lambda item: item.symbol):
+                done.remove(instrument)
+                unchecked.append(instrument)
             if not finished:
                 break
         finished = finished and not failed
@@ -367,7 +374,13 @@ class Backfiller:
             begin = stored.through + timedelta(days=1)
         first_day = self._first_day if stored is None else min(stored.first_day, self._first_day)
         added: list[date] = []
-        for start, end in _windows(begin, _LAST_DAY, window_days):
+        windows = _windows(begin, _LAST_DAY, window_days)
+        if name in _INDEXES and windows and _weekdays(*windows[-1]) <= _MAX_CLOSED_WEEKDAYS:
+            # 짧은 마지막 창은 빈 답을 가려낼 수 없으므로, 받은 날과 겹치게 앞으로 넓힌다.
+            last_start, last_end = windows[-1]
+            wide = max(first_day, last_end - timedelta(days=window_days - 1))
+            windows[-1] = (min(last_start, wide), last_end)
+        for start, end in windows:
             if not self._window.allows(self._clock()):
                 _LOG.info("backfill_index reached the end of the window at %s %s", name, start)
                 return tuple(added), False
@@ -383,7 +396,8 @@ class Backfiller:
                 self._progress.update_series(_MARKET, name, record)
 
             guard.storage(write, day=start, key=f"{name}:{start.isoformat()}")
-            added += sorted(inside)
+            # 넓힌 마지막 창이 다시 준 날은 새로 저장한 날로 세지 않는다.
+            added += sorted(day for day in inside if day >= begin and day not in added)
         return tuple(added), True
 
     def _plan_stocks(
@@ -454,10 +468,10 @@ class Backfiller:
                 skippable=True,
             )
 
-        raw = self._fetch(call, source.get_raw_daily_records, instrument, plan.last)
+        raw = self._fetch(call, source.get_raw_daily_records, instrument, plan.last, False)
         overlap = overlaps.get(instrument)
         adjusted_last = overlap.day if overlap is not None else plan.last
-        adjusted = self._fetch(call, source.get_daily_records, instrument, adjusted_last)
+        adjusted = self._fetch(call, source.get_daily_records, instrument, adjusted_last, True)
         raw_days = {item.day: item.bar for item in raw if item.day <= plan.last}
         before = tuple(item for item in adjusted if item.day <= plan.last)
         if plan.is_delisted:
@@ -490,6 +504,8 @@ class Backfiller:
         wrote_adjusted = is_checked and bool(before)
         if wrote_adjusted:
             batch.adjusted[instrument] = before
+            if overlap is not None and not plan.is_delisted:
+                batch.overlaps[instrument] = overlap
         batch.progress[instrument.symbol] = SymbolProgress(
             first_day=self._first_day, state=state, wrote_adjusted=wrote_adjusted
         )
@@ -501,26 +517,44 @@ class Backfiller:
         fetch: Callable[[Instrument, datetime, datetime], Sequence[KisDailyRecord]],
         instrument: Instrument,
         last: date,
+        adjusted: bool,
     ) -> tuple[AdjustedDay, ...]:
         """첫날부터 last까지를 100일 창마다 따로 불러 검사하고 이어 붙인다."""
         days: list[AdjustedDay] = []
         for first, until in _windows(self._first_day, last, _STOCK_WINDOW_DAYS):
             days += call(
-                lambda since=first, end=until: _window_days(fetch, instrument, since, end)
+                lambda since=first, end=until: _window_days(
+                    fetch, instrument, since, end, adjusted
+                )
             )
         return tuple(days)
 
-    def _flush(self, guard: FailureGuard, batch: _Batch) -> None:
+    def _flush(self, guard: FailureGuard, batch: _Batch) -> frozenset[Instrument]:
+        """batch를 쓰고, 받는 사이에 2020년 수정주가가 바뀌어 쓰지 않은 종목을 돌려준다."""
+
         # 진행을 나중에 써야, 사이에 멈춰도 받지 않은 것을 받았다고 남기지 않는다.
-        def write() -> None:
+        def write() -> frozenset[Instrument]:
             if batch.raw:
                 self._raw_bars.update_backfill(_MARKET, batch.raw)
+            changed: frozenset[Instrument] = frozenset()
             if batch.adjusted:
-                self._adjusted_bars.update(_MARKET, batch.adjusted)
+                # 매일 수집기가 그사이 replace했으면 겹친 날이 달라져 있다.
+                changed = self._adjusted_bars.update_matching(
+                    _MARKET, batch.adjusted, batch.overlaps
+                )
+            for instrument in changed:
+                _LOG.warning(
+                    "backfill_stock %s changed while fetching, adjusted is not written",
+                    instrument.symbol,
+                )
+                batch.progress[instrument.symbol] = SymbolProgress(
+                    first_day=self._first_day, state=BackfillState.UNCHECKED
+                )
             self._groups.update(_MARKET, batch.groups)
             self._progress.update_symbols(_MARKET, batch.progress)
+            return changed
 
-        guard.storage(write)
+        return guard.storage(write)
 
     def _survivors_only_now(self, guard: FailureGuard) -> bool:
         status = guard.storage(lambda: self._status.read(_MARKET))
@@ -533,18 +567,18 @@ def _closes_in(
     """창 안의 값만 돌려준다. 지수 창이 평일을 많이 담는데 비었으면 받음으로 보지 않는다."""
     values = fetch(start, end)
     inside = {day: value for day, value in values.items() if start <= day <= end}
-    weekdays = sum(
-        1
-        for offset in range((end - start).days + 1)
-        if (start + timedelta(days=offset)).weekday() < 5
-    )
-    if name in _INDEXES and not inside and weekdays > _MAX_CLOSED_WEEKDAYS:
+    if name in _INDEXES and not inside and _weekdays(start, end) > _MAX_CLOSED_WEEKDAYS:
         raise MarketDataError(
             f"{name} has no close from {start} to {end}",
             kind=FailureKind.MALFORMED,
             code="EMPTY_WINDOW",
         )
     return inside
+
+
+def _weekdays(start: date, end: date) -> int:
+    days = (start + timedelta(days=offset) for offset in range((end - start).days + 1))
+    return sum(1 for day in days if day.weekday() < 5)
 
 
 def _needs_backfill(
@@ -564,8 +598,18 @@ def _window_days(
     instrument: Instrument,
     start: date,
     end: date,
+    adjusted: bool,
 ) -> tuple[AdjustedDay, ...]:
     records = fetch(instrument, _midnight(start), _midnight(end + timedelta(days=1)))
+    # 원주가 자리에 수정주가가 오거나 그 반대면 이어 붙여도 값이 틀린다.
+    wrong = [item.day for item in records if item.adjusted is not adjusted]
+    if wrong:
+        kind = "adjusted" if adjusted else "raw"
+        raise MarketDataError(
+            f"{instrument.symbol}: {kind} prices were expected on {wrong[0]}",
+            kind=FailureKind.MALFORMED,
+            code="WRONG_PRICE_KIND",
+        )
     days = tuple(
         AdjustedDay(day=item.day, bar=item.bar, ex_code=item.ex_code, split_rate=item.split_rate)
         for item in records
@@ -604,9 +648,10 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m roboframework.collector.backfill",
         description="2016년부터 2019년 끝까지의 국내 시세를 채운다(Data.md 16절).",
     )
-    parser.add_argument("target", choices=("indexes", "stocks"))
+    parser.add_argument("target", choices=("indexes", "stocks", "merge"))
     parser.add_argument("--data-dir", required=True, type=Path)
-    parser.add_argument("--token-path", required=True, type=Path)
+    parser.add_argument("--token-path", type=Path)
+    parser.add_argument("--source-dir", type=Path)
     parser.add_argument("--first-day", type=date.fromisoformat, default=BACKFILL_FIRST_DAY)
     parser.add_argument("--window", type=_parse_window, default=(time(23), time(7)))
     parser.add_argument("--no-weekends", action="store_true")
@@ -647,6 +692,29 @@ def _live_source(
     )
 
 
+def _merge(source_dir: Path, data_dir: Path) -> int:
+    """사본 폴더의 앞쪽 자료를 운영 폴더로 합치고 결과를 한 줄 JSON으로 낸다."""
+    try:
+        merged = merge_backfill(source_dir, data_dir)
+    except (StorageError, ValueError, OSError) as error:
+        print(json.dumps({"error": str(error)}, ensure_ascii=False))
+        return _EXIT_STOPPED
+    print(
+        json.dumps(
+            {
+                "raw_years": list(merged.raw_years),
+                "adjusted_years": list(merged.adjusted_years),
+                "adjusted_symbols": len(merged.adjusted_symbols),
+                "mismatched_symbols": list(merged.mismatched_symbols),
+                "index_added": merged.index_added,
+                "groups_added": list(merged.groups_added),
+            },
+            ensure_ascii=False,
+        )
+    )
+    return _EXIT_FINISHED
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -657,7 +725,14 @@ def main(
 
     @doc: knowledge/semantic/design/Data.md#1610-명령
     """
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.target == "merge":
+        if args.source_dir is None:
+            parser.error("merge needs --source-dir")
+        return _merge(args.source_dir, args.data_dir)
+    if args.token_path is None:
+        parser.error(f"{args.target} needs --token-path")
     start, end = args.window
     backfiller = Backfiller(
         data_dir=args.data_dir,

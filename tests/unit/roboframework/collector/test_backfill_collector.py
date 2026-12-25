@@ -4,7 +4,8 @@
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -24,11 +25,13 @@ from roboframework.storage import (
     RawDailyBarStore,
     SecurityGroupStore,
 )
+from roboframework.storage import daily_bars
 from roboframework.storage.backfill import (
     BACKFILL_FIRST_DAY,
     BackfillProgressLog,
     BackfillState,
     DelistedList,
+    merge_backfill,
     read_backfill_status,
 )
 
@@ -87,6 +90,8 @@ class FakeHistory:
         }
         self.group_calls: list[str] = []
         self.closed: set[tuple[str, date]] = set()
+        self.on_call: dict[str, Callable[[], None]] = {}
+        self.raw_is_adjusted = False
 
     def _closes(self, name: str, start: date, end: date) -> dict[date, Decimal]:
         self.calls.append((name, start, end))
@@ -119,7 +124,10 @@ class FakeHistory:
         end: datetime,
     ) -> Sequence[KisDailyRecord]:
         first, last = start.date(), end.date() - timedelta(days=1)
-        self.calls.append((f"{name}:{instrument.symbol}", first, last))
+        key = f"{name}:{instrument.symbol}"
+        self.calls.append((key, first, last))
+        if key in self.on_call:
+            self.on_call.pop(key)()
         if (instrument.symbol, first) in self.errors:
             raise self.errors[(instrument.symbol, first)]
         listed_from, listed_until = self.listed[instrument]
@@ -129,6 +137,7 @@ class FakeHistory:
                 bar=make_bar(instrument, day, prices[instrument]),
                 ex_code=None,
                 split_rate=None,
+                adjusted=name == "adjusted" or self.raw_is_adjusted,
             )
             for day in weekdays(max(first, listed_from), min(last, listed_until))
         )
@@ -500,3 +509,148 @@ def test_short_closures_and_empty_rates_are_normal(tmp_path: Path) -> None:
     assert result.finished
     # 두 지수의 날이 다르면 알린다.
     assert result.mismatched_days == tuple(weekdays(date(2019, 12, 23), LAST))
+
+
+def test_replace_during_the_fetch_is_seen_under_the_lock(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#164-원주가와-수정주가"""
+    seed_2020(tmp_path)
+    history = FakeHistory()
+    store = AdjustedDailyBarStore(tmp_path)
+    # A를 받은 뒤, 쓰기 전에 매일 수집기가 A의 수정 기준을 바꿔 replace한다.
+    history.on_call["raw:000002"] = lambda: store.replace(
+        KR, {A: [AdjustedDay(day=NEW, bar=make_bar(A, NEW, "110"))]}
+    )
+    result = backfiller(tmp_path).backfill_stocks(history)
+    assert result.done == (B,) and result.unchecked == (A,)
+    assert A not in store.read_bars(KR, FIRST, LAST)
+    record = BackfillProgressLog(tmp_path).read_symbols(KR)["000001"]
+    assert record.state is BackfillState.UNCHECKED and not record.wrote_adjusted
+
+
+def test_short_last_index_window_is_widened(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#163-지수와-cd-91일"""
+    history = FakeHistory()
+    first = date(2019, 11, 7)
+    # 마지막 창(12-27~12-31)은 평일 3일뿐이다. 넓힌 창이 통째로 비면 멈춘다.
+    history.closed |= {("KOSPI", day) for day in weekdays(date(2019, 11, 12), LAST)}
+    with pytest.raises(CollectionStopped) as caught:
+        backfiller(tmp_path, first_day=first).backfill_indexes(history)
+    assert caught.value.record.code == "EMPTY_WINDOW"
+    assert history.calls[-1] == ("KOSPI", date(2019, 11, 12), LAST)
+    history.closed.clear()
+    history.calls.clear()
+    result = backfiller(tmp_path, first_day=first).backfill_indexes(history)
+    assert result.finished
+    assert history.calls[0] == ("KOSPI", date(2019, 11, 12), LAST)
+    assert result.added["KOSPI"] == tuple(weekdays(date(2019, 12, 27), LAST))
+
+
+def test_wrong_price_kind_stops(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#164-원주가와-수정주가"""
+    seed_2020(tmp_path)
+    history = FakeHistory()
+    history.raw_is_adjusted = True
+    with pytest.raises(CollectionStopped) as caught:
+        backfiller(tmp_path).backfill_stocks(history)
+    assert caught.value.record.code == "WRONG_PRICE_KIND"
+    assert RawDailyBarStore(tmp_path).read_bars(KR, FIRST, LAST) == {}
+
+
+def files_under(folder: Path) -> dict[str, bytes]:
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
+    return {
+        str(path.relative_to(folder)): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file() and path.name != ".lock"
+    }
+
+
+def test_merge_copy_into_operating_folder(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#1612-사본에서-합치기"""
+    copy, operating = tmp_path / "copy", tmp_path / "operating"
+    seed_2020(copy)
+    seed_2020(operating)
+    path = DelistedList(copy).path(KR)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("symbol,delisted_on\n051170,2019-11-15\n", encoding="utf-8")
+    history = FakeHistory()
+    backfiller(copy).backfill_stocks(history)
+    backfiller(copy).backfill_indexes(history)
+    # 운영 폴더의 A는 그사이 수정 기준이 바뀌었고, 지수 하루가 이미 있다.
+    AdjustedDailyBarStore(operating).replace(
+        KR, {A: [AdjustedDay(day=NEW, bar=make_bar(A, NEW, "110"))]}
+    )
+    IndexCloseStore(operating).update(KR, "KOSPI", {LAST: Decimal("1999")})
+    before = snapshot(operating)
+
+    with pytest.raises(SystemExit):
+        main(["merge", "--data-dir", str(operating)])
+    code = main(["merge", "--source-dir", str(copy), "--data-dir", str(operating)])
+    assert code == 0
+    assert snapshot(operating) == before
+    raw = RawDailyBarStore(operating).read_bars(KR, FIRST, LAST)
+    assert set(raw) == {A, B, C}
+    adjusted = AdjustedDailyBarStore(operating).read_bars(KR, FIRST, LAST)
+    assert set(adjusted) == {B, C}
+    closes = IndexCloseStore(operating).read(KR, "KOSPI", FIRST, LAST)
+    assert closes[LAST] == Decimal("1999") and len(closes) == len(weekdays(FIRST, LAST))
+    assert SecurityGroupStore(operating).read(KR)["051170"] == "ST"
+    assert read_backfill_status(operating, KR) == read_backfill_status(copy, KR)
+    records = BackfillProgressLog(operating).read_symbols(KR)
+    assert records["000001"].state is BackfillState.UNCHECKED
+    assert records["000002"].state is BackfillState.DONE
+
+    files = files_under(operating)
+    again = merge_backfill(copy, operating)
+    assert files_under(operating) == files
+    assert again.mismatched_symbols == ("000001",)
+    assert again.index_added == {"KOSPI": 0, "KOSPI200": 0, "CD91": 0}
+
+
+def test_merge_checks_the_basis_under_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#1612-사본에서-합치기"""
+    copy, operating = tmp_path / "copy", tmp_path / "operating"
+    seed_2020(copy)
+    seed_2020(operating)
+    backfiller(copy).backfill_stocks(FakeHistory())
+    # 견준 뒤 쓰기 전의 틈: 운영 폴더의 수정주가 잠금을 잡기 바로 앞에 저녁 수집이 B를 바꾼다.
+    original = daily_bars.write_lock
+    adjusted_folder = operating / "marketdata" / "daily_adjusted"
+    fired: list[Path] = []
+
+    @contextmanager
+    def racing_lock(folder: Path, timeout: float | None = None) -> Iterator[None]:
+        if not fired and Path(folder).is_relative_to(adjusted_folder):
+            fired.append(folder)
+            AdjustedDailyBarStore(operating).replace(
+                KR, {B: [AdjustedDay(day=NEW, bar=make_bar(B, NEW, "120"))]}
+            )
+        with original(folder, timeout):
+            yield
+
+    monkeypatch.setattr(daily_bars, "write_lock", racing_lock)
+    result = merge_backfill(copy, operating)
+    assert fired
+    assert result.mismatched_symbols == ("000002",)
+    assert result.adjusted_symbols == ("000001",)
+    adjusted = AdjustedDailyBarStore(operating).read_bars(KR, FIRST, LAST)
+    assert set(adjusted) == {A}
+    records = BackfillProgressLog(operating).read_symbols(KR)
+    assert records["000002"].state is BackfillState.UNCHECKED
+    assert records["000001"].state is BackfillState.DONE
+
+
+def test_merge_refuses_a_copy_without_backfilled_data(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#1612-사본에서-합치기"""
+    copy, operating = tmp_path / "copy", tmp_path / "operating"
+    seed_2020(copy)
+    seed_2020(operating)
+    files = files_under(operating)
+    code = main(["merge", "--source-dir", str(copy), "--data-dir", str(operating)])
+    assert code == 1
+    assert files_under(operating) == files
+    code = main(["merge", "--source-dir", str(tmp_path / "typo"), "--data-dir", str(operating)])
+    assert code == 1
+    assert files_under(operating) == files

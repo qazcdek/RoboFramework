@@ -8,7 +8,7 @@
 - `pyarrow`는 `roboframework.storage` 안에서만 가져온다([엔진 설계 1절](Engine.md#1-프로젝트-구성)). 공개 인터페이스에 `pyarrow` 타입을 내지 않는다.
 - 저장소는 공급원을 모르고, 수집기는 시세 공급원과 저장소의 공개 인터페이스만 안다. 실패는 공급원마다 다른 코드가 아니라 종류(`FailureKind`)로 처리한다([8절](#8-실패-처리)).
 - 서버는 분봉을 최근 1년치만 보관한다. 빠뜨린 날은 1년 뒤에 되살릴 수 없으므로, 확실하지 않은 것을 "받았다"나 "거래 없음"으로 적지 않는다. 테마·업종 파일과 ETF 구성은 지나간 날의 것을 아예 받을 수 없다([11절](#11-테마업종-원본), [12절](#12-etf-구성과-테마-분류표)).
-- 한 데이터 폴더에는 수집기 하나만 쓴다(분봉과 일봉을 동시에 돌리지 않는다). 예외는 2016년부터 채우기([16절](#16-2016년부터-채우기))다. 매일 수집기와 같은 지수 종가 파일, 수정주가·원주가 연도 파일을 읽고 합쳐 쓰므로, 그 저장소는 읽고 합쳐 쓰는 동안 폴더의 잠금 파일 `.lock`에 배타 잠금([write_lock](../../../src/roboframework/storage/files.py#write_lock)`(folder)`, `fcntl.flock`)을 잡는다. 다른 쪽이 잡고 있으면 풀릴 때까지 기다린다. 잠금을 잡는 곳: [IndexCloseStore](#72-지수-종가)의 `update`, [AdjustedDailyBarStore](#64-수정주가)의 `replace`와 `update`, [RawDailyBarStore](#63-원주가)의 `replace_day`와 `update_backfill`. 이 잠금이 없는 옛 수집 이미지는 잠금을 모르므로, 채우기를 돌리기 전에 수집 이미지를 새 판으로 바꿔야 한다(16.7). 그 밖에는 여러 프로세스가 함께 쓰는 경우를 다루지 않는다. 읽기는 언제든 된다. 다만 수정주가를 바꿔 쓰는 동안의 읽기는 오류가 날 수 있다([6.5](#65-바꿔-쓰다가-멈췄을-때)).
+- 한 데이터 폴더에는 수집기 하나만 쓴다(분봉과 일봉을 동시에 돌리지 않는다). 예외는 2016년부터 채우기([16절](#16-2016년부터-채우기))다. 매일 수집기와 같은 지수 종가 파일, 수정주가·원주가 연도 파일을 읽고 합쳐 쓰므로, 그 저장소는 읽고 합쳐 쓰는 동안 폴더의 잠금 파일 `.lock`에 배타 잠금([write_lock](../../../src/roboframework/storage/files.py#write_lock)`(folder)`, `fcntl.flock`)을 잡는다. 다른 쪽이 잡고 있으면 기다리되, [LOCK_TIMEOUT_SECONDS](../../../src/roboframework/storage/files.py#LOCK_TIMEOUT_SECONDS)(300초)를 넘으면 로그를 남기고 `StorageError`를 낸다(`write_lock(folder, timeout)`으로 바꿀 수 있다). 다른 쪽의 쓰기는 수정주가를 모두 바꿔 써도 1분 안이라, 그보다 길면 멈춘 프로세스로 본다. 폴더나 `.lock`에 쓰기 권한이 없으면(다른 사용자로 도는 옛 이미지가 만든 경우) 그 까닭을 담은 `StorageError`를 낸다. 잠금을 잡는 곳: [IndexCloseStore](#72-지수-종가)의 `update`, [AdjustedDailyBarStore](#64-수정주가)의 `replace`와 `update`, [RawDailyBarStore](#63-원주가)의 `replace_day`와 `update_backfill`. 이 잠금이 없는 옛 수집 이미지는 잠금을 모르므로, 채우기를 돌리기 전에 수집 이미지를 새 판으로 바꿔야 한다(16.7). 그 밖에는 여러 프로세스가 함께 쓰는 경우를 다루지 않는다. 읽기는 언제든 된다. 다만 수정주가를 바꿔 쓰는 동안의 읽기는 오류가 날 수 있다([6.5](#65-바꿔-쓰다가-멈췄을-때)).
 
 ## 2. 패키지 구조
 
@@ -256,6 +256,7 @@ src/roboframework/
 - `read_untraded(market, start, end, symbols=None) -> dict[Instrument, tuple[date, ...]]`: 거래가 없던 날.
 - `read_listed_shares(market, start, end, symbols=None) -> dict[Instrument, dict[date, int]]`: 종목별로 날짜 순서의 상장주식수. 거래가 없던 날도 들어 있다. 상장주식수가 빈 날(2019년까지)은 넣지 않는다.
 - `listed_ranges(market, start: date | None = None) -> dict[Instrument, tuple[date, date]]`: 종목별로 저장된 첫날과 마지막 날. 거래가 없던 날도 센다. 봉을 만들지 않고 열만 훑으므로 전체 기간이어도 빠르다. `start`를 주면 그날부터의 행만 센다. 일봉 수집기는 2020-01-02를 주어 앞쪽 채우기를 보지 않는다([16.1](#161-흐름)).
+- `merge_backfill(market, source: RawDailyBarStore) -> tuple[int, ...]`: 다른 폴더의 저장소 `source`에서 `LISTED_SHARES_FROM_YEAR` 앞 해 파일의 행을 모두 가져와 (종목, 날)마다 바꾸거나 더하고, 합친 해를 돌려준다. 2020년부터의 파일은 건드리지 않는다. 사본에서 합치기([16.12](#1612-사본에서-합치기))가 쓴다.
 - `update_backfill(market, days: Mapping[Instrument, Mapping[date, Bar | None]]) -> None`: 앞쪽 채우기([16.4](#164-원주가와-수정주가))가 쓴다. 준 종목의 준 날만 바꾸고(값이 `None`이면 거래가 없던 날) 상장주식수는 비운다. 모든 날이 `LISTED_SHARES_FROM_YEAR`보다 앞 해여야 하고 아니면 쓰기 전에 `DailyBarError`다. 그래서 2020년부터의 파일은 건드리지 않는다. 날이 빈 종목, 봉의 날이 틀림, 저장할 수 없는 봉도 `DailyBarError`다. 여러 종목을 함께 주면 연도 파일을 한 번씩만 다시 쓴다. 임시 표시와 상관없다.
 
 ### 6.4 수정주가
@@ -270,6 +271,8 @@ src/roboframework/
   - `read_bars(market, start, end, symbols=None)`: 원주가의 `read_bars`와 같은 모양으로 봉만 돌려준다. 그래서 통계량과 백테스트는 두 저장소를 바꿔 쓸 수 있다.
   - `last_days(market) -> dict[Instrument, tuple[date, date | None]]`: 종목별로 저장된 마지막 날과, 그 가운데 거래가 있던 마지막 날(없으면 `None`). 봉을 만들지 않고 열만 훑는다. 값을 이어 쓰는 것이 아니므로 `incomplete`인 종목이 있어도 읽는다.
   - `incomplete_symbols(market) -> frozenset[str]`: 바꿔 쓰다가 멈춘 종목([6.5](#65-바꿔-쓰다가-멈췄을-때)).
+  - `update_matching(market, days, expected: Mapping[Instrument, AdjustedDay]) -> frozenset[Instrument]`: `update`와 같되, 잠금 안에서 `expected`의 날에 저장된 봉이 `expected`의 봉과 다른 종목은 쓰지 않고 돌려준다. `expected`에 없는 종목은 견주지 않는다. 앞쪽 채우기가 받는 사이에 일봉 수집기가 그 종목을 `replace`했는지 쓰기 직전에 다시 보는 데 쓴다([16.4](#164-원주가와-수정주가)).
+  - `merge_backfill(market, source: AdjustedDailyBarStore, symbols, basis: tuple[date, date]) -> tuple[tuple[int, ...], tuple[str, ...]]`: `source`의 `LISTED_SHARES_FROM_YEAR` 앞 해 파일에서 `symbols`의 행만 가져와 더한다. 잠금 안에서 `basis` 기간의 봉을 두 폴더에서 견주어 수정 기준이 같은 종목만 쓰고, 합친 해와 기준이 달라 쓰지 않은 종목을 돌려준다([16.12](#1612-사본에서-합치기)). 견주기와 쓰기 사이에 수집기의 `replace`가 끼지 못한다.
   - `first_days(market) -> dict[Instrument, date]`: 종목별로 저장된 첫날. 열만 훑는다. 앞쪽 채우기가 일봉 수집기의 `replace`로 지워진 2020년 앞의 값을 알아내는 데 쓴다([16.6](#166-표시와-진행)).
 
 ### 6.5 바꿔 쓰다가 멈췄을 때
@@ -417,6 +420,7 @@ src/roboframework/
   - `call(fetch, *, day=None, symbol=None, key=None, skippable=False)`: `fetch()`를 부르고 `MarketDataError`를 표대로 처리한다. `skippable`이면 `INSTRUMENT`를 세고 그 예외를 그대로 내므로, 부르는 쪽이 실패로 적고 다음 종목으로 간다. 아니면 `INSTRUMENT`도 바로 멈춘다. `NOT_READY`는 늘 세지 않고 그대로 낸다. `key`를 주면 실패를 그 이름으로 적고 성공하면 지운다.
   - `storage(action, *, day=None, symbol=None, key=None)`: 저장소를 읽거나 쓰는 `action()`을 부르고 실패하면 멈춘다. 저장할 수 없는 값(`MALFORMED`)이면 `key`로 적는다.
   - `in_turn(items, key)`: 받을 것을 8.6의 차례로 늘어놓는다. `key(item)`이 적을 때의 이름이다.
+  - `forget_except(keys)`: `in_turn` 뒤에 부른다. `keys`에 없는 실패 기록을 지운다. 받을 것의 이름을 회차마다 다시 정하는 지수 종가의 창(9.3)이 쓴다. 더는 받을 것이 아닌 옛 이름의 기록이 남지 않게 한다.
   - `in_turn_anyway(items, key)`: `in_turn`과 같되, 실패 기록이 깨졌으면 빈 기록으로 바꾸고 원래 순서와 그 멈춤을 돌려준다. 바꾸지도 못하면 그 수집기는 실패를 적지 않고 계속한다. ETF 구성만 쓴다. 일봉은 나중에 다시 받을 수 있으므로 `in_turn`을 쓰고, 깨진 기록에서 멈춘다.
   - `finish()`: 할 일을 끝까지 마쳤을 때 부른다. 이번 실행에서 성공한 호출이 있으면 멈춤을 푼다. `STORAGE`는 호출이 없어도 푼다.
 - [failure_reason](../../../src/roboframework/collector/failures.py#failure_reason)`(error: MarketDataError) -> str`: `INSTRUMENT EGW00123`처럼 종류와 코드만 담은 글. 수집 기록의 `error`에 쓴다.
@@ -498,7 +502,7 @@ src/roboframework/
 `collect_index_closes() -> tuple[date, ...]`는 KOSPI 종가의 빠진 날을 받아 [7.2](#72-지수-종가)에 쌓고, 새로 저장한 날을 돌려준다.
 
 - 빠진 날: 원주가가 있는데 종가가 없는 날과, 저장된 마지막 종가 뒤의 평일 가운데 장이 끝난 날([5.1](#51-장이-끝난-날)). 처음에는 2020-01-02부터 모두다. 사이에 저장된 날이 없는 빠진 날끼리 묶고, 묶음을 공급원과 같은 달력 50일 창으로 나눠 창마다 따로 묻는다([8.7](#87-창마다-다시-부르기)).
-  - 창 하나를 받으면 바로 저장한다. 거부된 창은 그 창만 다시 부른다. 끝내 실패한 창은 그 창의 첫날을 이름으로 실패 기록([8.6](#86-실패한-것의-차례))에 남기고, 다음 실행은 다른 창을 먼저 받은 뒤 그 창을 다시 묻는다. 뒤 창이 먼저 저장되어도 그 창의 날은 원주가가 있는 거래일이라 빠진 날로 다시 잡힌다.
+  - 창 하나를 받으면 바로 저장한다. 거부된 창은 그 창만 다시 부른다. 끝내 실패한 창은 그 창의 첫 빠진 날을 이름으로 실패 기록([8.6](#86-실패한-것의-차례))에 남기고(창의 첫날은 주말일 수 있어 다음 회차에 창을 다시 나누면 바뀌지만, 첫 빠진 날은 그대로다). 다만 첫 빠진 날이 마지막 저장일 뒤의 평일 휴장일이면, 뒤 창을 받은 다음 회차에는 원주가가 없는 그날이 빠진 날에서 빠져 이름이 바뀐다. 그래서 차례를 정한 뒤 지금의 창 이름이 아닌 옛 기록을 `forget_except`로 지운다, 다음 실행은 다른 창을 먼저 받은 뒤 그 창을 다시 묻는다. 뒤 창이 먼저 저장되어도 그 창의 날은 원주가가 있는 거래일이라 빠진 날로 다시 잡힌다.
 - 원주가가 있는 날의 종가가 오지 않으면 경고를 로그에 남기고 다음 실행에서 다시 묻는다.
 
 `collect_kospi200_closes() -> tuple[date, ...]`는 코스피200 종가의 빠진 날을 받아 [7.2](#72-지수-종가)의 이름 `"KOSPI200"`에 쌓고, 새로 저장한 날을 돌려준다. 공급원의 `get_kospi200_closes(start, end)`([Connectors 6.1.11](Connectors.md#6111-지수-일별-종가))를 부른다.
@@ -622,8 +626,8 @@ src/roboframework/
 | [test_disclosure_collector](../../../tests/unit/roboframework/collector/test_disclosure_collector.py) | 14.5~14.6절: 첫 실행의 시작일, 빈 날 기록, 이어 받기, 다시 받아도 중복 없음, 90일 이하로 나누기, 한도에서 멈추고 다음 날 이어 받기, 인증 오류, 건수가 바뀌는 구간, 일시 오류, 고유번호 목록의 간격, 호출 수 기록 |
 | [test_intraday_alerts](../../../tests/unit/roboframework/storage/test_intraday_alerts.py) | 15.4절: 사건 적기와 확인, 보내지 않은 사건, 같은 번호 막기, 틀린 값, 깨진 기록 |
 | [test_intraday_watch](../../../tests/unit/roboframework/collector/test_intraday_watch.py) | 15절: 규칙마다 걸리는 경우와 걸리지 않는 경우, 단계가 깊어짐, 체결의 기준가, 전날 종가 없음, 5분 창, 지수, 하한가 어림, 거래정지, 다시 켬(적은 뒤 죽음, 돌려준 뒤 죽음, 확인 뒤 다시 켬, 전날의 확인 안 된 사건), 살아 있는 동안 다시 내기와 확인하면 멈춤, 날이 바뀐 뒤 전날 사건, `Trade.halted`의 `True`와 `None`, 보유 종목이 바뀜, 날이 바뀌면 전날 값 비우기, 체결이 아주 많은 종목의 5분 창, 시세 전체와 종목의 끊김, 실시간 사건 듣기, 저장소에서 전날 종가 읽기, 규칙 검사 |
-| [test_backfill](../../../tests/unit/roboframework/storage/test_backfill.py) | 1, 16.5, 16.6, 16.8절: 다른 쪽이 잠금을 잡은 동안 지수·수정주가·원주가 쓰기가 기다림과 두 쓰기의 값이 모두 남음, 폐지 목록의 읽기와 틀린 목록, 표시와 진행의 쓰고 읽기, 깨진 파일, 상장주식수가 빈 연도 파일의 쓰고 읽기, 2020년부터의 파일을 건드리지 않음 |
-| [test_backfill_collector](../../../tests/unit/roboframework/collector/test_backfill_collector.py) | 16절: 지수만 채우기(원주가 없는 폴더), 지수의 빈 창을 받음으로 적지 않고 멈춤, 짧은 휴장과 금리의 빈 창은 정상, 두 지수의 다른 날 알림, 키가 없으면 키 이름만 담은 JSON과 2, 2020년부터의 자료를 그대로 둠, 창마다 이어 받기, 도는 때가 끝나면 멈추고 잇기, 종목의 원주가·수정주가 채우기와 빈 상장주식수, 겹친 날이 다르면 수정주가를 쓰지 않음, 폐지 목록 없음의 표시와 목록이 있을 때 지우기, 지워진 수정주가 다시 받기, 일봉 수집기가 앞쪽 자료를 보지 않음, 명령의 종료 코드 |
+| [test_backfill](../../../tests/unit/roboframework/storage/test_backfill.py) | 1, 16.5, 16.6, 16.8절: 다른 쪽이 잠금을 잡은 동안 지수·수정주가·원주가 쓰기가 기다림과 두 쓰기의 값이 모두 남음, 폐지 목록의 읽기와 틀린 목록, 잠금을 기다리다 포기함과 쓰기 권한이 없을 때의 까닭, 겹친 날이 바뀐 종목은 쓰지 않음(`update_matching`), 표시와 진행의 쓰고 읽기, 깨진 파일, 상장주식수가 빈 연도 파일의 쓰고 읽기, 2020년부터의 파일을 건드리지 않음 |
+| [test_backfill_collector](../../../tests/unit/roboframework/collector/test_backfill_collector.py) | 16절: 지수만 채우기(원주가 없는 폴더), 지수의 빈 창을 받음으로 적지 않고 멈춤, 짧은 휴장과 금리의 빈 창은 정상, 두 지수의 다른 날 알림, 키가 없으면 키 이름만 담은 JSON과 2, 받는 사이의 `replace`를 잠금 안에서 알아챔, 짧은 마지막 지수 창 넓히기, 원주가·수정주가 기록의 종류 검사, 사본에서 합치기(2020년 파일을 그대로 둠, 기준이 다른 종목의 수정주가는 옮기지 않음, 빠진 지수 날만, 다시 돌려도 같음), 2020년부터의 자료를 그대로 둠, 창마다 이어 받기, 도는 때가 끝나면 멈추고 잇기, 종목의 원주가·수정주가 채우기와 빈 상장주식수, 겹친 날이 다르면 수정주가를 쓰지 않음, 폐지 목록 없음의 표시와 목록이 있을 때 지우기, 지워진 수정주가 다시 받기, 일봉 수집기가 앞쪽 자료를 보지 않음, 명령의 종료 코드 |
 | [test_etf_collector](../../../tests/unit/roboframework/collector/test_etf_collector.py) | 12.3절: 하루 한 번 모두 받기, 이어 받기, 이상한 응답과 서버 오류 하나, 형식 변경, 자정, 깨진 기록, 줄어든 목록 |
 
 ## 11. 테마·업종 원본
@@ -1341,6 +1345,7 @@ marketdata/master_file/KR/2026/2026-12-17/
 
 - 공급원이 나눠 부르는 창(지수 달력 50일, 금리 60일, [Connectors 6.1.11](Connectors.md#6111-지수-일별-종가))과 같은 크기로 기간을 나눠 오랜 창부터 부르고, 창 하나를 받으면 바로 저장하고 진행을 적는다. 그래서 끊겨도 받은 창은 다시 부르지 않는다.
 - 실패는 [FailureGuard](#85-failureguard)가 수집 단계 `backfill_index`로 처리한다. 창 하나가 실패로 끝나면 `CollectionStopped`를 내고, 다음 실행이 그 창부터 잇는다.
+- KOSPI·KOSPI200의 마지막 창이 평일 7일 이하로 짧으면, 받은 날과 겹치게 앞으로 넓혀(창 크기만큼, 첫날 앞으로는 넓히지 않음) 묻는다. 짧은 창은 빈 답이 휴장인지 가려낼 수 없기 때문이다. 겹친 날은 같은 값을 다시 쓰고 새로 저장한 날로 세지 않는다. 호출 수는 그대로다.
 - KOSPI·KOSPI200의 창이 평일을 7일보다 많이 담는데 값이 하나도 없으면 받음으로 적지 않는다. 코드 `EMPTY_WINDOW`인 `MALFORMED`로 멈추고 진행은 그 앞 창에 둔다. 2016~2019년의 가장 긴 휴장(2017-10-02~10-09)이 평일 6일이라, 그보다 긴 빈 창은 공급원의 빈 답이다. 다음 실행은 그 창부터 다시 묻는다.
 - 금리는 값이 없는 날이 있어도 실패가 아니다([9.5](#95-cd-91일-금리)). 빈 창도 받음으로 적는다.
 - 끝까지 마치면 첫날부터 2019-12-31까지 KOSPI와 KOSPI200 가운데 한쪽에만 있는 날을 경고 로그와 결과의 `mismatched_days`로 알린다. 두 지수는 같은 날 열리므로 그런 날은 공급원이 하루를 빠뜨린 것이다. 고치지 않고 알리기만 한다.
@@ -1363,6 +1368,8 @@ marketdata/master_file/KR/2026/2026-12-17/
 4. 원주가와 수정주가가 모두 비었으면 `EMPTY`로 적고 아무것도 쓰지 않는다.
 5. 폐지 종목은 증권그룹을 모르면 받아 [7.1](#71-증권그룹)에 더한다. 백테스트가 그 종목이 주권인지 가리게 하기 위해서다. 2020-01-02에 있던 종목은 일봉 수집기가 이미 받았다.
 
+- 원주가 조회의 기록은 `adjusted`가 거짓, 수정주가 조회의 기록은 참이어야 한다([Connectors 6.1.9](Connectors.md#619-일봉과-락-구분분할-비율)). 아니면 코드 `WRONG_PRICE_KIND`인 `MALFORMED`로 멈춘다. 다른 가격을 이어 붙이지 않기 위해서다.
+- 쓰기 직전에 수정주가 저장소의 잠금 안에서 2020년의 겹친 날을 다시 견준다(`update_matching`). 받는 사이에 매일 수집기가 그 종목을 `replace`했으면 겹친 날의 봉이 달라져 있으므로, 그 종목의 수정주가는 쓰지 않고 `UNCHECKED`로 적는다. 다음 실행이 새 기준으로 다시 받는다.
 - 받은 값은 창마다 [check_adjusted_days](#64-수정주가)로 검사한다. 저장할 수 없으면 [9.4](#94-수정주가)처럼 그 종목을 `INSTRUMENT` 실패로 보고 쓰지 않는다.
 - `flush_every` 종목마다 원주가([update_backfill](#63-원주가)), 수정주가, 증권그룹, 진행의 순서로 쓴다. 진행을 나중에 써야 멈춰도 받지 않은 것을 받았다고 남기지 않는다.
 - 일봉 수집기가 그 종목의 수정 기준이 바뀐 것을 알아 전체 기간을 `replace`하면([9.4](#94-수정주가)) 2020년 앞의 수정주가도 지워진다(원주가는 남는다). 다음 채우기 실행이 이것을 알아 그 종목을 다시 받는다(16.6의 `wrote_adjusted`).
@@ -1453,9 +1460,10 @@ uv run python -m roboframework.collector.backfill stocks  --data-dir <데이터 
 
 | 인자 | 기본 | 뜻 |
 | --- | --- | --- |
-| `indexes` / `stocks` | | 지수와 CD 91일만, 또는 종목 |
-| `--data-dir` | 꼭 | 데이터 폴더 |
-| `--token-path` | 꼭 | 한국투자증권 토큰을 둘 파일. 수집 서비스의 토큰 파일과 따로 둔다 |
+| `indexes` / `stocks` / `merge` | | 지수와 CD 91일만, 종목, 또는 사본에서 합치기([16.12](#1612-사본에서-합치기)) |
+| `--data-dir` | 꼭 | 데이터 폴더(`merge`는 합쳐 넣을 운영 폴더) |
+| `--token-path` | `indexes`, `stocks`는 꼭 | 한국투자증권 토큰을 둘 파일. 수집 서비스의 토큰 파일과 따로 둔다 |
+| `--source-dir` | `merge`는 꼭 | 채우기를 돌린 사본 폴더 |
 | `--first-day` | `2016-01-04` | 시작일(16.2) |
 | `--window` | `23:00-07:00` | 도는 때(16.7). `00:00-23:59`처럼 넓히면 낮에도 돈다 |
 | `--no-weekends` | | 토·일 낮에는 돌지 않는다 |
@@ -1475,3 +1483,21 @@ uv run python -m roboframework.collector.backfill stocks  --data-dir <데이터 
 
 - 한 밤(23~07시, 8시간)에 다 받는다. 도는 때가 끝나면 멈췄다가 다음 밤에 잇는다.
 - 받는 동안 2019년 연도 파일을 `flush_every`(100종목)마다 다시 쓴다. 파일이 커질수록 한 번에 1~2초다.
+
+### 16.12 사본에서 합치기
+
+운영 폴더 대신 사본 폴더에서 채운 뒤, 받은 2016~2019년 자료를 운영 폴더로 옮긴다. [merge_backfill](../../../src/roboframework/storage/backfill.py#merge_backfill)`(source_dir, target_dir, market=Market.KR) -> BackfillMerge`, 명령은 `uv run python -m roboframework.collector.backfill merge --source-dir <사본> --data-dir <운영>`(키를 쓰지 않는다)이다.
+
+1. 사본에 2019년까지의 원주가, 수정주가, 지수와 금리가 하나도 없으면 `StorageError`로 멈춘다(경로를 잘못 주었거나 채우기를 돌리지 않았다. 0으로 끝내면 합친 줄 안다). 사본에 2020년 앞의 종목 자료가 있는데 표시(16.6)가 없으면 `StorageError`로 멈춘다. 있으면 표시를 **먼저** 운영 폴더로 옮긴다. 표시 없는 앞쪽 종목 자료가 운영 폴더에 생기지 않게 하기 위해서다.
+2. 원주가: 2019년까지의 해 파일의 행을 모두 합친다(`RawDailyBarStore.merge_backfill`). 원주가는 수정 기준이 없다.
+3. 수정주가: 사본에서 첫날이 2020년 앞인 종목마다, 2020-01-01부터 31일 안의 수정주가를 두 폴더에서 견준다. 두 폴더에 모두 있는 거래일이 하나 이상이고 그날들의 봉이 모두 같으면 옮긴다. 두 폴더 모두 그 기간의 값이 없으면(2020년 앞에 폐지) 옮긴다. 그 밖에는 기준이 다르거나 견줄 수 없으므로 그 종목의 수정주가는 옮기지 않고, 경고 로그와 결과의 `mismatched_symbols`로 알린다. 옮기는 것은 2019년까지의 해 파일의 행뿐이다(`AdjustedDailyBarStore.merge_backfill`). 운영 폴더의 값은 수정주가 잠금 안에서 읽고 같은 잠금 안에서 쓴다. 견준 뒤 쓰기 전에 매일 수집기가 배당락 등으로 그 종목을 `replace`하면 옛 기준의 앞쪽 값이 새 기준 옆에 남고 진행은 `DONE`이 되기 때문이다. 잠금 안에서 견주므로 `replace`는 견주기 앞이거나(그러면 다르다고 보고 옮기지 않는다) 쓰기 뒤다(그러면 `replace`가 앞쪽 값을 지우고, 다음 종목 채우기가 첫날을 보고 다시 받는다).
+4. 지수와 금리(`KOSPI`, `KOSPI200`, `CD91`): 2019-12-31까지 사본에 있고 운영에 없는 날만 더한다. 운영에 이미 있는 날은 값이 달라도 그대로 둔다.
+5. 증권그룹: 운영에 없는 종목의 것만 더한다(폐지 종목).
+6. 진행(16.6): 사본의 것을 옮기되, `mismatched_symbols`의 종목은 `UNCHECKED`로 적어 운영 폴더에서 종목 채우기를 다시 돌리면 그 종목만 운영의 기준으로 다시 받게 한다.
+
+- 2020년부터의 파일은 바꾸지 않는다. 모든 쓰기는 저장소의 잠금(1절)을 잡으므로 매일 수집기가 도는 중에도 돌릴 수 있다.
+- 돌리기 전에 수집 서비스의 이미지를 잠금을 아는 판으로 먼저 바꾼다. 옛 이미지는 잠금을 모르므로 합치기와 겹쳐 쓰면 한쪽의 값이 사라진다.
+- 수집 컨테이너와 같은 사용자 번호로 돌린다(예: `docker compose run --rm` 으로 수집 이미지 안에서, 또는 `sudo -u` 로 그 사용자로). 다른 사용자로 돌리면 만든 `.lock`과 해 파일을 수집기가 열지 못해 `StorageError`로 멈춘다(1절).
+- 다시 돌려도 결과가 같다. 같은 (종목, 날)의 행을 같은 값으로 바꾸고, 지수는 빠진 날만, 증권그룹은 없는 것만 더하기 때문이다.
+- [BackfillMerge](../../../src/roboframework/storage/backfill.py#BackfillMerge): `raw_years`, `adjusted_years`(합친 해), `adjusted_symbols`(수정주가를 옮긴 종목), `mismatched_symbols`, `index_added`(이름별 더한 날 수), `groups_added`. 명령은 이것을 한 줄 JSON으로 내고 0을, 실패하면 `{"error": …}`와 1을 돌려준다.
+

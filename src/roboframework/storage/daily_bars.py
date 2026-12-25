@@ -262,16 +262,24 @@ class RawDailyBarStore:
                 row = {**_bar_row(instrument, day, bar), "listed_shares": None}
                 rows.setdefault(day.year, []).append(row)
         folder = self._folder(market)
+        tables = {
+            year: pa.Table.from_pylist(year_rows, schema=_RAW_BACKFILL_SCHEMA)
+            for year, year_rows in rows.items()
+        }
         with write_lock(folder):
-            for year, year_rows in sorted(rows.items()):
-                table = pa.Table.from_pylist(year_rows, schema=_RAW_BACKFILL_SCHEMA)
-                path = _year_path(folder, year)
-                if path.exists():
-                    stored = read_table(path, _RAW_BACKFILL_SCHEMA)
-                    keys = table.select(["symbol", "start"])
-                    kept = stored.join(keys, ["symbol", "start"], join_type="left anti")
-                    table = pa.concat_tables([kept.cast(_RAW_BACKFILL_SCHEMA), table])
-                write_table(path, table)
+            _merge_years(folder, tables, _raw_schema)
+
+    def merge_backfill(self, market: Market, source: "RawDailyBarStore") -> tuple[int, ...]:
+        """source의 LISTED_SHARES_FROM_YEAR 앞 해 파일의 행을 모두 가져와 더한다."""
+        source_folder = source._folder(market)
+        tables = {
+            year: read_table(_year_path(source_folder, year), _RAW_BACKFILL_SCHEMA)
+            for year in sorted(_stored_years(source_folder))
+            if year < LISTED_SHARES_FROM_YEAR
+        }
+        with write_lock(self._folder(market)):
+            _merge_years(self._folder(market), tables, _raw_schema)
+        return tuple(sorted(tables))
 
     def _rows(
         self, market: Market, start: date, end: date, symbols: Iterable[str] | None
@@ -311,14 +319,85 @@ class AdjustedDailyBarStore:
         folder = self._folder(market)
         tables = _adjusted_tables(market, days)
         with write_lock(folder):
-            for year, table in sorted(tables.items()):
-                path = _year_path(folder, year)
-                if path.exists():
-                    stored = read_table(path, _ADJUSTED_SCHEMA)
-                    keys = table.select(["symbol", "start"])
-                    kept = stored.join(keys, ["symbol", "start"], join_type="left anti")
-                    table = pa.concat_tables([kept.cast(_ADJUSTED_SCHEMA), table])
-                write_table(path, table)
+            _merge_years(folder, tables, _adjusted_schema)
+
+    def update_matching(
+        self,
+        market: Market,
+        days: Mapping[Instrument, Sequence[AdjustedDay]],
+        expected: Mapping[Instrument, AdjustedDay],
+    ) -> frozenset[Instrument]:
+        """update와 같되, 잠금 안에서 expected의 날의 봉이 저장된 봉과 다른 종목은 쓰지 않는다.
+
+        expected에 없는 종목은 견주지 않고 쓴다. 쓰지 않은 종목을 돌려준다.
+        """
+        folder = self._folder(market)
+        _adjusted_tables(market, days)
+        with write_lock(folder):
+            skipped = frozenset(
+                instrument
+                for instrument, item in expected.items()
+                if instrument in days
+                and _bar_of(self._stored_day(folder, market, instrument, item.day)) != item.bar
+            )
+            kept = {key: value for key, value in days.items() if key not in skipped}
+            _merge_years(folder, _adjusted_tables(market, kept), _adjusted_schema)
+        return skipped
+
+    def merge_backfill(
+        self,
+        market: Market,
+        source: "AdjustedDailyBarStore",
+        symbols: Iterable[str],
+        basis: tuple[date, date],
+    ) -> tuple[tuple[int, ...], tuple[str, ...]]:
+        """source의 LISTED_SHARES_FROM_YEAR 앞 해 파일에서 symbols의 행을 가져와 더한다.
+
+        잠금 안에서 basis 기간의 봉을 두 폴더에서 견주어, 수정 기준이 같은 종목만 쓴다.
+        합친 해와, 기준이 달라 쓰지 않은 종목을 돌려준다.
+        """
+        wanted = sorted(set(symbols))
+        if not wanted:
+            return (), ()
+        source_folder = source._folder(market)
+        start, end = basis
+        ours = _basis_bars(source.read_days(market, start, end, wanted))
+        tables: dict[int, pa.Table] = {}
+        for year in sorted(_stored_years(source_folder)):
+            if year >= LISTED_SHARES_FROM_YEAR:
+                continue
+            tables[year] = read_table(
+                _year_path(source_folder, year),
+                _ADJUSTED_SCHEMA,
+                filters=pc.field("symbol").isin(wanted),
+            )
+        folder = self._folder(market)
+        with write_lock(folder):
+            # 견주기와 쓰기를 한 잠금 안에서 해, 그 사이에 수집기의 replace가 끼지 못하게 한다.
+            theirs = _basis_bars(self.read_days(market, start, end, wanted))
+            mismatched = tuple(
+                symbol
+                for symbol in wanted
+                if not _same_basis(ours.get(symbol, {}), theirs.get(symbol, {}))
+            )
+            if mismatched:
+                drop = pc.field("symbol").isin(list(mismatched))
+                tables = {year: table.filter(~drop) for year, table in tables.items()}
+            tables = {year: table for year, table in tables.items() if table.num_rows}
+            _merge_years(folder, tables, _adjusted_schema)
+        return tuple(sorted(tables)), mismatched
+
+    def _stored_day(
+        self, folder: Path, market: Market, instrument: Instrument, day: date
+    ) -> AdjustedDay | None:
+        for found, stored_day, bar, row in _read_rows(
+            folder, _adjusted_schema, market, day, day, [instrument.symbol]
+        ):
+            if found == instrument and stored_day == day:
+                return AdjustedDay(
+                    day=day, bar=bar, ex_code=row["ex_code"], split_rate=row["split_rate"]
+                )
+        return None
 
     def last_days(self, market: Market) -> dict[Instrument, tuple[date, date | None]]:
         """종목별로 저장된 마지막 날과 거래가 있던 마지막 날을 돌려준다."""
@@ -444,6 +523,44 @@ def _parse_provisional(content: dict[str, object]) -> dict[date, str]:
 def _write_provisional(folder: Path, days: Mapping[date, str]) -> None:
     content = {day.isoformat(): days[day] for day in sorted(days)}
     write_json(folder / _PROVISIONAL_FILE, _PROVISIONAL_VERSION, {"days": content})
+
+
+def _basis_bars(
+    days: Mapping[Instrument, Sequence[AdjustedDay]],
+) -> dict[str, dict[date, Bar]]:
+    return {
+        instrument.symbol: {item.day: item.bar for item in items if item.bar is not None}
+        for instrument, items in days.items()
+    }
+
+
+def _same_basis(ours: Mapping[date, Bar], theirs: Mapping[date, Bar]) -> bool:
+    """두 폴더의 같은 기간 봉으로 수정 기준이 같은지 본다."""
+    if not ours and not theirs:
+        # 그 기간 앞에 폐지되어 견줄 값이 없다.
+        return True
+    common = ours.keys() & theirs.keys()
+    return bool(common) and all(ours[day] == theirs[day] for day in common)
+
+
+def _bar_of(item: AdjustedDay | None) -> Bar | None:
+    return None if item is None else item.bar
+
+
+def _merge_years(
+    folder: Path, tables: Mapping[int, pa.Table], schema: Callable[[int], pa.Schema]
+) -> None:
+    """해마다 표의 (종목, 시각) 행을 바꾸거나 더한다. 잠금은 부르는 쪽이 잡는다."""
+    for year, table in sorted(tables.items()):
+        year_schema = schema(year)
+        path = _year_path(folder, year)
+        table = table.cast(year_schema)
+        if path.exists():
+            stored = read_table(path, year_schema)
+            keys = table.select(["symbol", "start"])
+            kept = stored.join(keys, ["symbol", "start"], join_type="left anti")
+            table = pa.concat_tables([kept.cast(year_schema), table])
+        write_table(path, table)
 
 
 def _raw_schema(year: int) -> pa.Schema:

@@ -6,16 +6,21 @@
 import csv
 import hashlib
 import io
+import logging
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field
+from datetime import date, timedelta
 from enum import StrEnum
 from pathlib import Path
 
 from roboframework.market import AssetClass, Market
-from roboframework.storage.daily_bars import LISTED_SHARES_FROM_YEAR
+from roboframework.storage.daily_bars import (
+    LISTED_SHARES_FROM_YEAR,
+    AdjustedDailyBarStore,
+    RawDailyBarStore,
+)
 from roboframework.storage.files import (
     StorageError,
     market_folder,
@@ -23,6 +28,9 @@ from roboframework.storage.files import (
     require_day,
     write_json,
 )
+from roboframework.storage.reference_data import IndexCloseStore, SecurityGroupStore
+
+_LOG = logging.getLogger(__name__)
 
 # @doc: knowledge/semantic/design/Data.md#162-시작일
 BACKFILL_FIRST_DAY = date(2016, 1, 4)
@@ -36,6 +44,9 @@ _VERSION = 1
 _SYMBOL = re.compile(r"[0-9]{6}")
 _REQUIRED = ("symbol", "delisted_on")
 _ASSET_CLASSES = {"stock": AssetClass.STOCK, "etf": AssetClass.ETF}
+_MERGED_SERIES = ("KOSPI", "KOSPI200", "CD91")
+# 수정 기준을 견줄 2020년 앞부분. 거래정지가 길어도 대개 이 안에 거래가 있다.
+_BASIS_SPAN = timedelta(days=31)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -330,3 +341,104 @@ def _parse_progress(content: dict[str, object]) -> _Progress:
         for symbol, item in dict(content["symbols"]).items()  # type: ignore[call-overload]
     }
     return _Progress(series, symbols)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BackfillMerge:
+    """사본 폴더의 앞쪽 자료를 운영 폴더로 합친 결과.
+
+    @doc: knowledge/semantic/design/Data.md#1612-사본에서-합치기
+    """
+
+    raw_years: tuple[int, ...] = ()
+    adjusted_years: tuple[int, ...] = ()
+    adjusted_symbols: tuple[str, ...] = ()
+    mismatched_symbols: tuple[str, ...] = ()
+    index_added: dict[str, int] = field(default_factory=dict)
+    groups_added: tuple[str, ...] = ()
+
+
+def merge_backfill(
+    source_dir: str | os.PathLike[str],
+    target_dir: str | os.PathLike[str],
+    market: Market = Market.KR,
+) -> BackfillMerge:
+    """사본 폴더(source_dir)에서 받은 2019년까지의 자료를 운영 폴더(target_dir)로 합친다.
+
+    @doc: knowledge/semantic/design/Data.md#1612-사본에서-합치기
+    """
+    if Path(source_dir).resolve() == Path(target_dir).resolve():
+        raise ValueError("source_dir and target_dir must differ")
+    source_status = BackfillStatusLog(source_dir).read(market)
+    source_raw, target_raw = RawDailyBarStore(source_dir), RawDailyBarStore(target_dir)
+    has_stocks = any(
+        year < LISTED_SHARES_FROM_YEAR
+        for year in (first.year for first, _ in source_raw.listed_ranges(market).values())
+    )
+    if has_stocks and source_status is None:
+        raise StorageError(f"{source_dir} has stock data before 2020 without the backfill status")
+    source_adjusted = AdjustedDailyBarStore(source_dir)
+    target_adjusted = AdjustedDailyBarStore(target_dir)
+    candidates = sorted(
+        instrument.symbol
+        for instrument, first in source_adjusted.first_days(market).items()
+        if first.year < LISTED_SHARES_FROM_YEAR
+    )
+    source_closes, target_closes = IndexCloseStore(source_dir), IndexCloseStore(target_dir)
+    last = date(LISTED_SHARES_FROM_YEAR - 1, 12, 31)
+    source_series = {
+        name: source_closes.read(market, name, date.min, last) for name in _MERGED_SERIES
+    }
+    if not has_stocks and not candidates and not any(source_series.values()):
+        # 경로를 잘못 주었거나 채우기를 아직 돌리지 않았다. 0으로 끝내면 합친 줄 안다.
+        raise StorageError(f"{source_dir} has no backfilled data before 2020")
+    # 표시를 자료보다 먼저 옮겨, 운영 폴더에 표시 없는 앞쪽 종목 자료가 생기지 않게 한다.
+    if source_status is not None:
+        BackfillStatusLog(target_dir).write(market, source_status)
+    raw_years = target_raw.merge_backfill(market, source_raw)
+
+    start = date(LISTED_SHARES_FROM_YEAR, 1, 1)
+    adjusted_years, mismatched = target_adjusted.merge_backfill(
+        market, source_adjusted, candidates, (start, start + _BASIS_SPAN)
+    )
+    for symbol in mismatched:
+        _LOG.warning("adjusted basis of %s differs in 2020, it is not merged", symbol)
+    movable = [symbol for symbol in candidates if symbol not in mismatched]
+
+    index_added: dict[str, int] = {}
+    for name in _MERGED_SERIES:
+        stored = target_closes.read(market, name, date.min, last)
+        missing = {day: value for day, value in source_series[name].items() if day not in stored}
+        target_closes.update(market, name, missing)
+        index_added[name] = len(missing)
+
+    target_groups = SecurityGroupStore(target_dir)
+    known = target_groups.read(market)
+    new_groups = {
+        symbol: group
+        for symbol, group in SecurityGroupStore(source_dir).read(market).items()
+        if symbol not in known
+    }
+    target_groups.update(market, new_groups)
+
+    source_progress = BackfillProgressLog(source_dir)
+    target_progress = BackfillProgressLog(target_dir)
+    for name, item in source_progress.read_series(market).items():
+        target_progress.update_series(market, name, item)
+    records = dict(source_progress.read_symbols(market))
+    for symbol in mismatched:
+        if symbol in records:
+            # 운영 폴더에서 다시 받게 한다.
+            records[symbol] = SymbolProgress(
+                first_day=records[symbol].first_day, state=BackfillState.UNCHECKED
+            )
+    target_progress.update_symbols(market, records)
+    return BackfillMerge(
+        raw_years=raw_years,
+        adjusted_years=adjusted_years,
+        adjusted_symbols=tuple(movable),
+        mismatched_symbols=tuple(mismatched),
+        index_added=index_added,
+        groups_added=tuple(sorted(new_groups)),
+    )
+
