@@ -24,6 +24,7 @@ from roboframework.api.auth import AuthRoutes
 from roboframework.api.auto_trading import AutoTradingRoutes
 from roboframework.api.docker_cleanup import DockerCleanupRoutes
 from roboframework.api.keys import KeyRoutes
+from roboframework.api.agents import AgentRoutes
 from roboframework.api.models import ModelRoutes
 from roboframework.api.settings import ApiSettings
 from roboframework.risk import RiskSettingsError, load_settings
@@ -98,6 +99,7 @@ def create_app(
     lookup: Callable[[str], str | None] | None = None,
     models: ModelRoutes | None = None,
     docker_cleanup: DockerCleanupRoutes | None = None,
+    agents: AgentRoutes | None = None,
 ) -> FastAPI:
     """경로와 토큰 확인을 단 앱을 만든다.
 
@@ -229,8 +231,15 @@ def create_app(
     (docker_cleanup or DockerCleanupRoutes(now)).attach(app)
     workers = models or ModelRoutes(settings)
     workers.attach(app)
+    agent_workers = agents or AgentRoutes(settings)
+    agent_workers.attach(app)
+
+    def stop_workers() -> None:
+        workers.stop()
+        agent_workers.stop()
+
     # 꺼질 때 도는 자식을 바로 끝내도록 신호 처리가 부른다(cli._serve).
-    app.state.stop_workers = workers.stop
+    app.state.stop_workers = stop_workers
     return app
 
 

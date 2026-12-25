@@ -1,0 +1,604 @@
+"""에이전트 공통 틀의 실행기, 몫, 멈추기, 환경과 키 보관소, 폴더, 설정, 명령줄(10절의 1단계).
+
+진짜 LLM과 비용 기록 대신 가짜를 쓴다.
+
+@doc: knowledge/semantic/design/EngineAgents.md#139-시험
+"""
+
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from roboframework.agents import (
+    AgentPaths,
+    AgentRefused,
+    AgentRunner,
+    AgentSettings,
+    EndReason,
+    FailureKind,
+    ItemFailure,
+    ItemResult,
+    WorkItem,
+    check_agent_key_store,
+    check_agents_root,
+    child_environment,
+    load_settings,
+    prepare_folders,
+)
+from roboframework.agents.cli import EXIT_OK, EXIT_REFUSED, main
+from roboframework.agents.runner import RunContext
+from roboframework.isolation.errors import SandboxTimeout, SandboxUnavailable
+from roboframework.llm.budget import Spent
+from roboframework.llm.client import Completion, LLMBudgetError, LLMClient, LLMError, LLMFailure, Message, Role, Usage
+from roboframework.llm.settings import LLMTier
+
+KST = dt.timezone(dt.timedelta(hours=9))
+NOW = dt.datetime(2027, 1, 6, 19, 0, tzinfo=KST)
+MESSAGES = (Message(role=Role.USER, content="공개 글 요약을 부탁한다"),)
+KEYS = ("GEMINI_FREE_API_KEY", "GEMINI_API_KEY")
+
+
+class FakeClient(LLMClient):
+    """정해 둔 답이나 실패를 차례로 돌려주는 가짜 LLM.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+
+    model = "fake-model"
+
+    def __init__(self, tier: LLMTier = LLMTier.FREE, script: list[object] | None = None) -> None:
+        self._tier = tier
+        self.script = list(script or [])
+        self.calls = 0
+
+    @property
+    def tier(self) -> LLMTier:
+        return self._tier
+
+    def _complete(self, messages, max_output_tokens, options):
+        self.calls += 1
+        step = self.script.pop(0) if self.script else "{}"
+        if isinstance(step, Exception):
+            raise step
+        return Completion(text=str(step), usage=Usage(input_tokens=10, output_tokens=5), model=self.model)
+
+
+class FakeSpend:
+    """무리마다 쓴 원화를 정해 두는 가짜 비용 기록.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+
+    def __init__(self, amounts: dict[str, Spent] | None = None, error: Exception | None = None) -> None:
+        self.amounts = amounts or {}
+        self.error = error
+        self.asked: list[str] = []
+
+    def spent_by_prefix(self, now: dt.datetime, prefix: str) -> Spent:
+        self.asked.append(prefix)
+        if self.error is not None:
+            raise self.error
+        return self.amounts.get(prefix, Spent(day_krw=Decimal(0), month_krw=Decimal(0)))
+
+
+class FakeTask:
+    """할 일마다 LLM을 한 번 부르거나 정해 둔 실패를 내는 가짜 에이전트.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+
+    prompt_sha256 = "p" * 64
+    schema_sha256 = "s" * 64
+
+    def __init__(self, agent: str, client: FakeClient, items: list[WorkItem], *, failures=None,
+                 backlog: bool = False, caller: str | None = None, on_handle=None) -> None:
+        self.agent = agent
+        self.client = client
+        self._items = items
+        self.failures = failures or {}
+        self._backlog = backlog
+        self.caller = caller or f"agent.{agent}.read"
+        self.handled: list[str] = []
+        self.paused_seen: list[bool] = []
+        self.on_handle = on_handle
+
+    def backlog(self, context: RunContext, *, paused: bool) -> bool:
+        self.paused_seen.append(paused)
+        return self._backlog
+
+    def items(self, context: RunContext):
+        return self._items
+
+    def handle(self, item: WorkItem, context: RunContext) -> ItemResult:
+        self.handled.append(item.item_id)
+        if self.on_handle is not None:
+            self.on_handle(item)
+        failure = self.failures.get(item.item_id)
+        if failure is not None:
+            raise failure
+        context.complete(self.caller, self.client, MESSAGES, max_output_tokens=64)
+        return ItemResult("done", (f"c-{item.item_id}",))
+
+
+def _items(count: int, source: str | None = None) -> list[WorkItem]:
+    return [WorkItem(f"item-{n}", f"f{n}", source) for n in range(count)]
+
+
+@pytest.fixture
+def paths(tmp_path: Path) -> AgentPaths:
+    """시험에 쓰는 것.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    result = AgentPaths(tmp_path / "agents")
+    prepare_folders(result)
+    return result
+
+
+def _runner(paths: AgentPaths, spend: FakeSpend | None = None, settings: AgentSettings | None = None,
+            monotonic=None) -> AgentRunner:
+    extra = {"monotonic": monotonic} if monotonic else {}
+    return AgentRunner(paths, settings or AgentSettings(), spend or FakeSpend(), clock=lambda: NOW, **extra)
+
+
+def _lines(paths: AgentPaths, agent: str, run: int, name: str) -> list[dict]:
+    path = paths.runs_dir(agent) / f"{run:06d}" / name
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def _result(paths: AgentPaths, agent: str, run: int) -> dict:
+    return json.loads((paths.runs_dir(agent) / f"{run:06d}" / "result.json").read_text())
+
+
+# ---- 몫과 비용 기록
+
+
+def test_paid_share_used_up_stops_without_calling(paths: AgentPaths) -> None:
+    """`agent.`의 유료 하루 몫이 찼으면 부르지 않고 budget으로 멈추고, 그 할 일은 줄 없이 남는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    spend = FakeSpend({"agent.": Spent(day_krw=Decimal(500), month_krw=Decimal(600))})
+    client = FakeClient(LLMTier.PAID)
+    task = FakeTask("model", client, _items(2), caller="agent.model.propose")
+    result = _runner(paths, spend).run(task)
+    assert result.reason is EndReason.BUDGET
+    assert client.calls == 0
+    assert _lines(paths, "model", 1, "items.jsonl") == []
+    assert _lines(paths, "model", 1, "calls.jsonl")[0]["outcome"] == "refused:budget"
+    monthly = FakeSpend({"agent.": Spent(day_krw=Decimal(0), month_krw=Decimal(10000))})
+    again = FakeTask("model", FakeClient(LLMTier.PAID), _items(1), caller="agent.model.propose")
+    assert _runner(paths, monthly).run(again).reason is EndReason.BUDGET
+
+
+def test_free_shares_are_separate(paths: AgentPaths) -> None:
+    """수집이 제 무료 몫(200원)을 다 써도 변환은 제 몫(100원)으로 부른다. 무료는 유료 몫을 보지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    full = Spent(day_krw=Decimal(500), month_krw=Decimal(10000), free_shadow_day_krw=Decimal(200))
+    spend = FakeSpend({"agent.collect.": Spent(day_krw=Decimal(0), month_krw=Decimal(0),
+                                               free_shadow_day_krw=Decimal(200)), "agent.": full})
+    collect = FakeTask("collect", FakeClient(), _items(1))
+    assert _runner(paths, spend).run(collect).reason is EndReason.BUDGET
+    convert_client = FakeClient()
+    convert = FakeTask("convert", convert_client, _items(1), caller="agent.convert.formula")
+    assert _runner(paths, spend).run(convert).reason is EndReason.IDLE
+    assert convert_client.calls == 1
+    assert "agent.convert." in spend.asked and "agent." in spend.asked
+
+
+def test_ledger_error_stops(paths: AgentPaths) -> None:
+    """비용 기록을 읽지 못하면(ledger) 멈춘다. 호출 중의 budget도 멈춘다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    spend = FakeSpend(error=LLMBudgetError("ledger broken", kind=LLMFailure.LEDGER))
+    result = _runner(paths, spend).run(FakeTask("collect", FakeClient(), _items(1)))
+    assert result.reason is EndReason.LEDGER
+    assert _result(paths, "collect", 1)["spent"] is None
+    client = FakeClient(script=[LLMBudgetError("over", kind=LLMFailure.BUDGET)])
+    assert _runner(paths).run(FakeTask("collect", client, _items(1))).reason is EndReason.BUDGET
+
+
+def test_caller_must_belong_to_the_agent(paths: AgentPaths) -> None:
+    """`caller`가 `agent.<에이전트>.`로 시작하지 않으면 부르지 않는다(예상 못 한 예외는 error를 적고 다시 냄).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    task = FakeTask("collect", FakeClient(), _items(1), caller="feedback")
+    with pytest.raises(ValueError):
+        _runner(paths).run(task)
+    assert _result(paths, "collect", 1)["reason"] == "error"
+
+
+# ---- 멈추기와 이어 하기
+
+
+def test_stop_file_stops_before_next_item_and_run_resumes(paths: AgentPaths) -> None:
+    """STOP이 생기면 다음 할 일 전에 멈추고, 지운 뒤 다음 실행은 끝나지 않은 할 일만 이어서 한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    def stop_after_first(item: WorkItem) -> None:
+        if item.item_id == "item-0":
+            paths.stop_file.touch()
+
+    task = FakeTask("collect", FakeClient(), _items(3), on_handle=stop_after_first)
+    first = _runner(paths).run(task)
+    assert first.reason is EndReason.STOPPED and task.handled == ["item-0"]
+    assert _runner(paths).run(task).reason is EndReason.STOPPED  # 시작 전 STOP: 기록을 만들지 않음
+    assert not (paths.runs_dir("collect") / "000002").exists()
+    paths.stop_file.unlink()
+    task.on_handle = None
+    second = _runner(paths).run(task)
+    assert second.reason is EndReason.IDLE and second.run == 2
+    assert task.handled == ["item-0", "item-1", "item-2"]
+    assert _runner(paths).run(task).reason is EndReason.IDLE and task.handled[-1] == "item-2"
+
+
+def test_crash_mid_item_redoes_only_that_item(paths: AgentPaths) -> None:
+    """할 일 도중에 죽으면(줄 없음) 다음 실행이 그 할 일부터 다시 한다. 반쯤 쓴 마지막 줄은 버린다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    class Crash(BaseException):
+        pass
+
+    def crash(item: WorkItem) -> None:
+        if item.item_id == "item-1":
+            raise Crash
+
+    task = FakeTask("collect", FakeClient(), _items(3), on_handle=crash)
+    with pytest.raises(Crash):
+        _runner(paths).run(task)
+    with (paths.runs_dir("collect") / "000001" / "items.jsonl").open("a") as stream:
+        stream.write('{"item_id": "item-2", "sta')  # 쓰다가 죽은 줄
+    task.on_handle = None
+    task.handled.clear()
+    assert _runner(paths).run(task).reason is EndReason.IDLE
+    assert task.handled == ["item-1", "item-2"]
+
+
+def test_same_agent_runs_once_at_a_time(paths: AgentPaths) -> None:
+    """같은 에이전트의 다른 프로세스가 잠금을 쥐고 있으면 시작하지 않는다(busy, 기록 없음).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import fcntl, os, sys, time; d = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); "
+         "fcntl.flock(d, fcntl.LOCK_EX); print('locked', flush=True); time.sleep(30)",
+         str(paths.lock_file("collect"))],
+        stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "locked"
+        result = _runner(paths).run(FakeTask("collect", FakeClient(), _items(1)))
+        assert result.reason is EndReason.BUSY and result.run is None
+    finally:
+        holder.kill()
+        holder.wait()
+    assert _runner(paths).run(FakeTask("collect", FakeClient(), _items(1))).reason is EndReason.IDLE
+
+
+def test_backlog_ends_run_and_next_run_sees_paused(paths: AgentPaths) -> None:
+    """밀렸으면 backlog로 끝나고, 다음 실행은 앞 실행이 backlog였다는 것을 받는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    task = FakeTask("convert", FakeClient(), _items(1), backlog=True, caller="agent.convert.formula")
+    assert _runner(paths).run(task).reason is EndReason.BACKLOG
+    _runner(paths).run(task)
+    assert task.paused_seen == [False, True]
+    assert task.handled == []
+
+
+def test_run_limits(paths: AgentPaths, tmp_path: Path) -> None:
+    """할 일 수와 벽시계의 한도에서 limit으로 끝난다. 호출 수 한도도 limit이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    settings = AgentSettings(items_per_run={"collect": 2, "convert": 20, "model": 4, "trade": 2, "execute": 40})
+    task = FakeTask("collect", FakeClient(), _items(5))
+    assert _runner(paths, settings=settings).run(task).reason is EndReason.LIMIT
+    assert task.handled == ["item-0", "item-1"]
+    ticks = iter([0.0, 0.0, 2000.0] + [2000.0] * 10)
+    slow = FakeTask("collect", FakeClient(), _items(5))
+    assert _runner(AgentPaths(tmp_path / "other"), monotonic=lambda: next(ticks)).run(slow).reason is EndReason.LIMIT
+    assert slow.handled == ["item-0"]
+    retry = FakeClient(script=[LLMError("busy", kind=LLMFailure.SERVER, retryable=True)] * 3)
+    one = FakeTask("collect", retry, _items(1))
+    assert _runner(AgentPaths(tmp_path / "third"), settings=AgentSettings(
+        calls_per_item=1, items_per_run={"collect": 1, "convert": 20, "model": 4, "trade": 2, "execute": 40})).run(one).reason \
+        is EndReason.LIMIT
+
+
+# ---- 실패의 종류
+
+
+def test_failure_kinds(paths: AgentPaths, tmp_path: Path) -> None:
+    """schema·input은 그 할 일만 failed, check는 거절의 까닭이 상태, 같은 출처 source 세 번이면 나머지를 skipped,
+    sandbox는 그 할 일만 failed이고 SandboxUnavailable은 멈춘다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    items = [WorkItem("a", "fa"), WorkItem("b", "fb"), WorkItem("c", "fc"), WorkItem("d", "fd")]
+    failures = {"a": ItemFailure(FailureKind.SCHEMA, "not json"), "b": ItemFailure(FailureKind.CHECK, "duplicate"),
+                "c": ItemFailure(FailureKind.INPUT, "card broken"), "d": SandboxTimeout("slow")}
+    _runner(paths).run(FakeTask("collect", FakeClient(), items, failures=failures))
+    statuses = {line["item_id"]: (line["status"], line["kind"]) for line in _lines(paths, "collect", 1, "items.jsonl")}
+    assert statuses == {"a": ("failed", "schema"), "b": ("duplicate", "check"), "c": ("failed", "input"),
+                        "d": ("failed", "sandbox")}
+    host = _items(5, "arxiv.org")
+    source = {item.item_id: ItemFailure(FailureKind.SOURCE, "too big") for item in host}
+    second = AgentPaths(tmp_path / "second")
+    _runner(second).run(FakeTask("collect", FakeClient(), host, failures=source))
+    assert [line["status"] for line in _lines(second, "collect", 1, "items.jsonl")] == \
+        ["failed", "failed", "failed", "skipped", "skipped"]
+    gone = FakeTask("collect", FakeClient(), _items(2), failures={"item-0": SandboxUnavailable("no docker")})
+    assert _runner(AgentPaths(tmp_path / "third")).run(gone).reason is EndReason.SANDBOX
+    with pytest.raises(ValueError):
+        ItemFailure(FailureKind.BUDGET, "x")
+
+
+def test_llm_failures_retry_then_fail_then_stop(paths: AgentPaths, tmp_path: Path) -> None:
+    """다시 부를 수 있는 실패는 두 번까지 다시 부르고, 그래도 실패하면 그 할 일만 failed, 다섯 번 이어지면 멈춘다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    busy = LLMError("busy", kind=LLMFailure.SERVER, retryable=True)
+    client = FakeClient(script=[busy, busy, "{}"])
+    _runner(paths).run(FakeTask("collect", client, _items(1)))
+    assert client.calls == 3
+    outcomes = [line["outcome"] for line in _lines(paths, "collect", 1, "calls.jsonl")]
+    assert outcomes == ["llm:server", "llm:server", "ok"]
+    blocked = LLMError("blocked", kind=LLMFailure.BLOCKED)
+    result = _runner(AgentPaths(tmp_path / "second")).run(
+        FakeTask("collect", FakeClient(script=[blocked] * 10), _items(7)))
+    assert result.reason is EndReason.LLM and result.counts == {"failed": 5}
+
+
+def test_three_failures_give_up(paths: AgentPaths) -> None:
+    """같은 할 일이 세 번(실행 셋에 걸쳐) 실패하면 다시 고르지 않고 given_up을 적는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    task = FakeTask("collect", FakeClient(), _items(1), failures={"item-0": ItemFailure(FailureKind.SCHEMA, "bad")})
+    for _ in range(3):
+        _runner(paths).run(task)
+    assert len(task.handled) == 3
+    _runner(paths).run(task)
+    assert len(task.handled) == 3
+    assert _lines(paths, "collect", 4, "items.jsonl")[0]["status"] == "given_up"
+    _runner(paths).run(task)
+    assert _result(paths, "collect", 5)["reason"] == "idle"
+
+
+def test_records_hold_no_raw_text(paths: AgentPaths) -> None:
+    """calls.jsonl에는 보낸 글의 SHA-256과 바이트 수만 있고 글과 답은 없다. run.json과 result.json이 있다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    client = FakeClient(script=["비밀스러운 답"])
+    _runner(paths).run(FakeTask("collect", client, _items(1)))
+    folder = paths.runs_dir("collect") / "000001"
+    text = "".join(path.read_text() for path in folder.iterdir())
+    assert "공개 글 요약" not in text and "비밀스러운 답" not in text
+    call = _lines(paths, "collect", 1, "calls.jsonl")[0]
+    assert len(call["sent_sha256"]) == 64 and call["sent_bytes"] > 0 and call["item_id"] == "item-0"
+    run = json.loads((folder / "run.json").read_text())
+    assert run["agent"] == "collect" and run["limits"]["calls"] == 80
+    assert _result(paths, "collect", 1)["spent"]["day_krw"] == "0"
+    assert (folder / "run.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_calls_record_seconds_and_the_whole_cost(paths: AgentPaths) -> None:
+    """calls.jsonl의 줄마다 걸린 초와 그 호출의 모든 비용 기록 줄의 합(total_cost_krw)을 적는다. 실패한 호출도
+    LLMError의 합을 적고, 합이 없는 답이면 답을 낸 줄의 원화를 적는다. items.jsonl에는 할 일의 초가 든다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    ticks = iter(float(n) for n in range(1000))
+    busy = LLMError("busy", kind=LLMFailure.SERVER, retryable=True)
+    busy.total_cost_krw = Decimal("0.4")
+    answered = Completion(text="{}", usage=Usage(input_tokens=1, output_tokens=1), model="m",
+                          cost_krw=Decimal("1.0"), total_cost_krw=Decimal("1.7"))
+    single = Completion(text="{}", usage=Usage(input_tokens=1, output_tokens=1), model="m", cost_krw=Decimal("2"))
+
+    class Scripted(FakeClient):
+        def _complete(self, messages, max_output_tokens, options):
+            step = self.script.pop(0)
+            if isinstance(step, Exception):
+                raise step
+            return step
+
+    client = Scripted(script=[busy, answered, single])
+    _runner(paths, monotonic=lambda: next(ticks)).run(FakeTask("collect", client, _items(2)))
+    calls = _lines(paths, "collect", 1, "calls.jsonl")
+    assert [(call["outcome"], call["cost_krw"]) for call in calls] == [("llm:server", "0.4"), ("ok", "1.7"),
+                                                                     ("ok", "2")]
+    assert all(call["seconds"] == 1.0 for call in calls)
+    items = _lines(paths, "collect", 1, "items.jsonl")
+    assert [item["seconds"] for item in items] == [5.0, 3.0]
+
+
+# ---- 환경과 키 보관소
+
+
+def _store(path: Path, names: list[str], key_id: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "key_id": key_id,
+                                "entries": {name: {"nonce": "n", "ciphertext": "c"} for name in names}}))
+    path.chmod(0o600)
+    return path
+
+
+@pytest.fixture
+def key_env(tmp_path: Path) -> dict[str, str]:
+    """시험에 쓰는 것.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    home = tmp_path / "home"
+    key = home / ".config" / "roboframework" / "agents.key"
+    key.parent.mkdir(parents=True)
+    key.write_text("k")
+    key.chmod(0o600)
+    _store(home / ".local" / "share" / "roboframework" / "secrets.json", ["KIS_APP_KEY"], "main")
+    store = _store(home / ".local" / "share" / "roboframework" / "secrets-agents.json", [KEYS[0]], "own")
+    return {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"), "PATH": "/usr/bin", "ROBOFRAMEWORK_AGENTS_SECRETS_KEY_FILE": str(key),
+            "ROBOFRAMEWORK_AGENTS_SECRETS_FILE": str(store), "ROBOFRAMEWORK_AGENTS_DIR": str(tmp_path / "agents"),
+            "ROBOFRAMEWORK_LLM_DIR": str(tmp_path / "llm"), "KIS_APP_KEY": "secret",
+            "TELEGRAM_BOT_TOKEN": "t", "ROBOFRAMEWORK_DATA_DIR": str(tmp_path / "data")}
+
+
+def test_child_environment_passes_only_allowed(key_env: dict[str, str]) -> None:
+    """허락 목록의 이름과 에이전트 키 보관소(원래 이름으로 바꿈)만 넘긴다. 제안 실행기에는 키가 없다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    child = child_environment("collect", key_env, key_names=KEYS)
+    assert set(child) == {"HOME", "PATH", "ROBOFRAMEWORK_AGENTS_DIR", "ROBOFRAMEWORK_LLM_DIR",
+                          "ROBOFRAMEWORK_SECRETS_KEY_FILE", "ROBOFRAMEWORK_SECRETS_FILE"}
+    assert child["ROBOFRAMEWORK_SECRETS_FILE"].endswith("secrets-agents.json")
+    execute = child_environment("execute", key_env)
+    assert "ROBOFRAMEWORK_SECRETS_FILE" not in execute and execute["ROBOFRAMEWORK_DATA_DIR"]
+    with pytest.raises(AgentRefused, match="not given"):
+        child_environment("collect", key_env, key_names=())
+    from roboframework.llm import agent_key_names
+
+    assert child_environment("collect", key_env) == child_environment("collect", key_env, key_names=agent_key_names())
+
+
+@pytest.mark.parametrize("name", ["ROBOFRAMEWORK_ALLOCATION_TRIAL", "ROBOFRAMEWORK_HOLDOUT_DIR",
+                                  "ROBOFRAMEWORK_CONFIRMATION_DIR", "ROBOFRAMEWORK_TRADING_DIR",
+                                  "ROBOFRAMEWORK_TELEGRAM_DIR", "ROBOFRAMEWORK_FEEDBACK_DIR",
+                                  "ROBOFRAMEWORK_TARGETS_DIR"])
+def test_forbidden_variable_refuses(key_env: dict[str, str], name: str) -> None:
+    """금지한 변수가 있으면 어느 실행기도 시작하지 않는다(메시지에 값이 없음).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    for agent in ("collect", "execute"):
+        with pytest.raises(AgentRefused) as caught:
+            child_environment(agent, {**key_env, name: "/secret/place"}, key_names=KEYS)
+        assert name in str(caught.value) and "/secret/place" not in str(caught.value)
+
+
+def test_key_store_checks(key_env: dict[str, str], tmp_path: Path) -> None:
+    """원래 보관소와 같은 경로, 원래 열쇠를 쓰는 나눈 파일, 다른 이름, 넓은 권한, 빠진 변수를 거부한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    assert check_agent_key_store(key_env, allowed_names=KEYS).store_file.name == "secrets-agents.json"
+    main_store = str(tmp_path / "home" / ".local" / "share" / "roboframework" / "secrets.json")
+    with pytest.raises(AgentRefused):
+        check_agent_key_store({**key_env, "ROBOFRAMEWORK_AGENTS_SECRETS_FILE": main_store}, allowed_names=KEYS)
+    split = _store(tmp_path / "split" / "secrets-trading.json", [KEYS[1]], "main")
+    with pytest.raises(AgentRefused, match="own key file"):
+        check_agent_key_store({**key_env, "ROBOFRAMEWORK_AGENTS_SECRETS_FILE": str(split)}, allowed_names=KEYS)
+    extra = _store(tmp_path / "extra" / "s.json", [KEYS[1], "KIS_APP_KEY"], "own")
+    with pytest.raises(AgentRefused, match="only"):
+        check_agent_key_store({**key_env, "ROBOFRAMEWORK_AGENTS_SECRETS_FILE": str(extra)}, allowed_names=KEYS)
+    empty = _store(tmp_path / "empty" / "s.json", [], "own")
+    with pytest.raises(AgentRefused):
+        check_agent_key_store({**key_env, "ROBOFRAMEWORK_AGENTS_SECRETS_FILE": str(empty)}, allowed_names=KEYS)
+    Path(key_env["ROBOFRAMEWORK_AGENTS_SECRETS_FILE"]).chmod(0o644)
+    with pytest.raises(AgentRefused, match="600"):
+        check_agent_key_store(key_env, allowed_names=KEYS)
+    Path(key_env["ROBOFRAMEWORK_AGENTS_SECRETS_FILE"]).chmod(0o600)
+    other_main = {**key_env, "ROBOFRAMEWORK_SECRETS_FILE": key_env["ROBOFRAMEWORK_AGENTS_SECRETS_FILE"]}
+    with pytest.raises(AgentRefused):
+        check_agent_key_store(other_main, allowed_names=KEYS)
+    missing = {name: value for name, value in key_env.items() if name != "ROBOFRAMEWORK_AGENTS_SECRETS_KEY_FILE"}
+    with pytest.raises(AgentRefused, match="not set"):
+        child_environment("model", missing, key_names=KEYS)
+
+
+def test_agents_root_must_not_overlap(tmp_path: Path) -> None:
+    """에이전트 폴더가 저장소나 데이터 폴더와 겹치거나, 상대 경로거나, 홈 자신이면 거부한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    environ = {"HOME": str(tmp_path / "home"), "ROBOFRAMEWORK_DATA_DIR": str(tmp_path / "data")}
+    assert check_agents_root(tmp_path / "agents", environ) == Path(os.path.realpath(tmp_path / "agents"))
+    repo = Path(__file__).resolve().parents[4]
+    for bad in (repo / "agents", repo / "private" / "agents", tmp_path / "data" / "agents", tmp_path,
+                tmp_path / "home"):
+        with pytest.raises(AgentRefused):
+            check_agents_root(bad, environ)
+    with pytest.raises(AgentRefused):
+        check_agents_root(Path("agents"), environ)
+
+
+# ---- 설정과 명령줄
+
+
+def test_settings_defaults_are_recommendations(tmp_path: Path) -> None:
+    """파일이 없으면 처음 값(S69의 답과 11절의 추천, 3.4.1·3.4.2·2.6의 수)이다. 답에 따라 칸만 바꾸면 된다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    settings = load_settings(tmp_path / "agents.toml")
+    assert (settings.weekly_new_candidates, settings.weekly_runs, settings.weekly_allocations) == (30, 35, 15)
+    assert (settings.tools_stop, settings.tools_resume, settings.cards_stop, settings.cards_resume) == (60, 30, 40, 20)
+    assert settings.items_per_run["collect"] == 40 and settings.reading_tier == "free"
+    assert settings.sources == ("alpha_list", "arxiv") and settings.raw_keep_days is None
+    assert settings.human_approval == "never" and settings.notify == "weekly"
+    assert (settings.compute_hours_trading_night, settings.compute_hours_holiday) == (4.0, 12.0)
+    path = tmp_path / "answered.toml"
+    path.write_text('[choices]\nreading_tier = "paid"\nraw_keep_days = 30\nhuman_approval = "first_weeks"\n'
+                    '[run.items]\ncollect = 10\n')
+    changed = load_settings(path)
+    assert changed.reading_tier == "paid" and changed.raw_keep_days == 30 and changed.human_approval == "first_weeks"
+    assert changed.items_per_run["collect"] == 10
+    assert changed.items_per_run["convert"] == 20
+
+
+@pytest.mark.parametrize("text", ["[unknown]\nx = 1\n", "[weekly]\nrunz = 3\n", "[choices]\nnotify = \"loud\"\n",
+                                  "[backlog]\ntools_stop = 10\ntools_resume = 20\n", "[weekly]\nruns = -1\n",
+                                  "[choices]\ncompute_hours_holiday = 0\n", "[choices]\ncompute_hours_per_day = 2\n", "not toml [", "[run.items]\nx = 1\n"])
+def test_bad_settings_refuse(tmp_path: Path, text: str) -> None:
+    """모르는 절이나 칸, 틀린 값, TOML이 아닌 파일은 시작하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    path = tmp_path / "agents.toml"
+    path.write_text(text)
+    with pytest.raises(AgentRefused):
+        load_settings(path)
+
+
+def test_stop_and_resume_commands(tmp_path: Path, capsys) -> None:
+    """`stop`은 STOP을 만들고 `resume`은 지운다. 폴더가 틀리면 2로 끝난다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    environ = {"HOME": str(tmp_path / "home"), "ROBOFRAMEWORK_AGENTS_DIR": str(tmp_path / "agents")}
+    assert main(["stop"], environ=environ) == EXIT_OK
+    assert (tmp_path / "agents" / "STOP").exists()
+    assert main(["resume"], environ=environ) == EXIT_OK
+    assert not (tmp_path / "agents" / "STOP").exists()
+    assert main(["stop"], environ={"HOME": str(tmp_path)}) == EXIT_REFUSED
+    assert "not set" in capsys.readouterr().err
+
+
+def test_does_not_import_forbidden_modules() -> None:
+    """에이전트 패키지는 홀드아웃·확인 장부·계좌·매매·텔레그램·피드백·주문 모듈을 가져오지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    code = ("import sys, roboframework.agents, roboframework.agents.cli; "
+            "print('\\n'.join(sorted(m for m in sys.modules if m.startswith('roboframework'))))")
+    loaded = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    forbidden = ("holdout", "confirmation", "accounts", "trading", "telegram", "feedback", "broker", "risk",
+                 "policy_test", "catalog", "notify", "services")
+    assert [name for name in loaded if any(part in name for part in forbidden)] == []

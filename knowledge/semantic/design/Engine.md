@@ -144,6 +144,7 @@ src/roboframework/
 
 - `llm`, `broker`, `marketdata`의 패키지 루트는 추상 모듈의 공개 심볼을 다시 내보낸다([외부 연결 설계 2절](Connectors.md#2-패키지-구조)).
 - 텔레그램 승인 요청에 자유 글로 준 피드백으로 그날 주문을 줄이는 변경안을 만들어 다시 승인받는 흐름은 [텔레그램 피드백 설계](EngineFeedback.md)에 있다. 그 순수 함수(변경의 검사, 가리기, 시스템 글, 메시지)는 `roboframework.feedback`이고, `roboframework.llm`의 메시지 타입만 가져오며 `broker`·`risk`·`trading`을 가져오지 않는다([피드백 설계 12절](EngineFeedback.md#12-피드백-패키지)).
+- M5의 에이전트 넷(전략 수집, 통계량 툴 변환, 예측 모델 개발, 강화학습 트레이딩)이 함께 쓰는 틀과 전략 수집 에이전트는 [에이전트 설계](EngineAgents.md)에 있다(설계만, 새 패키지 `roboframework.agents`). 에이전트는 `broker`·`risk`·`trading`을 가져오지 않는다.
 
 ## 3. 버전 조회
 

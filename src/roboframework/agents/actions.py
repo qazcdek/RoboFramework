@@ -1,0 +1,72 @@
+"""손대기(5단계, 8.2): 사람의 결정과 `STOP`. 쓰는 것은 결정 파일(`decisions/<카드 ID>.json`과 그 이력
+`decisions/<카드 ID>.log.jsonl`)과 `STOP`뿐이고 카드의 상태는 바꾸지 않는다(결정이 상태보다 먼저다, 13.4).
+
+@doc: knowledge/semantic/design/EngineAgents.md#154-손대기
+"""
+
+import datetime as dt
+import re
+from typing import Any
+
+from roboframework.agents.cards import CardStore, Choice, Decision
+from roboframework.agents.errors import AgentRefused
+from roboframework.agents.files import append_line, file_lock
+from roboframework.agents.journal import DECISION_LOG_SUFFIX
+from roboframework.agents.paths import AgentPaths, check_folders
+
+# 결정을 낸 길(이력에 남김).
+# @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
+DECIDED_BY = ("cli", "api", "telegram")
+_CARD_ID = re.compile(r"c-[0-9a-f]{16}")
+
+
+def decide(paths: AgentPaths, card_id: str, choice: str, *, at: dt.datetime, by: str, note: str = "") -> dict[str, Any]:
+    """카드에 사람의 결정을 쓴다(뒤의 결정이 앞의 것을 바꾼다). 없는 카드면 LookupError, 틀린 값이면 ValueError,
+    폴더가 심볼릭 링크면 AgentRefused다. `locks/cards.lock`을 쥔 채 결정 파일을 쓰고 이력에 한 줄을 더한다.
+    카드 파일은 읽기만 한다(깨졌어도 결정은 쓴다, 거절과 보류는 언제든 듣는다).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
+    """
+    if not isinstance(card_id, str) or not _CARD_ID.fullmatch(card_id):
+        raise ValueError("card_id must be c- and 16 hex digits")
+    if by not in DECIDED_BY:
+        raise ValueError(f"by must be one of {DECIDED_BY}")
+    decision = Decision(card_id, Choice(choice), at, note)
+    check_folders(paths)
+    if not (paths.cards_dir / f"{card_id}.json").exists():
+        raise LookupError(f"no card {card_id}")
+    paths.decisions_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    store = CardStore(paths)
+    with file_lock(paths.lock_file("cards")):
+        store.write_decision(decision)
+        append_line(paths.decisions_dir / f"{card_id}{DECISION_LOG_SUFFIX}",
+                    {"at": at.isoformat(), "choice": str(decision.choice), "note": note, "by": by})
+    return {"card_id": card_id, "choice": str(decision.choice), "at": at.isoformat(), "note": note, "by": by}
+
+
+def stop(paths: AgentPaths) -> dict[str, Any]:
+    """`STOP`을 만든다(있으면 그대로). 모든 에이전트가 다음 할 일과 다음 제안 앞에서 멈춘다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
+    """
+    _check_root(paths)
+    paths.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    paths.stop_file.touch(mode=0o600, exist_ok=True)
+    return {"stopped": True}
+
+
+def resume(paths: AgentPaths) -> dict[str, Any]:
+    """`STOP`을 지운다(없으면 그대로).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
+    """
+    _check_root(paths)
+    paths.stop_file.unlink(missing_ok=True)
+    return {"stopped": False}
+
+
+def _check_root(paths: AgentPaths) -> None:
+    if paths.root.is_symlink():
+        raise AgentRefused("the agents folder must not be a symbolic link")
+    if paths.stop_file.is_symlink():
+        raise AgentRefused("STOP must not be a symbolic link")

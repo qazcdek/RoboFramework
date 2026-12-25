@@ -1,0 +1,184 @@
+"""에이전트 설정 `agents.toml`(사람만 고침): 한 주 상한, 밀림 규칙, 실행 하나의 한도, 사용자가 정할 것.
+
+무리의 몫(2.6, 결정 4)은 여기 두지 않고 LLM 설정의 `caller_group_limits` 한곳에 둔다.
+
+파일이 없으면 처음 값이다. 처음 값은 11절의 추천이고, 사용자의 답에 따라 이 파일만 바꾼다.
+
+@doc: knowledge/semantic/design/EngineAgents.md#133-설정
+"""
+
+import datetime as dt
+import math
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from roboframework.agents.errors import AgentRefused
+from roboframework.agents.paths import AGENT_NAMES
+
+_MAX_BYTES = 64 * 1024
+# 11절의 선택지 값.
+# @doc: knowledge/semantic/design/EngineAgents.md#133-설정
+READING_TIERS = ("free", "paid", "paid_first_month")
+# @doc: knowledge/semantic/design/EngineAgents.md#133-설정
+SOURCES = ("alpha_list", "arxiv", "openalex", "pdf")
+# @doc: knowledge/semantic/design/EngineAgents.md#133-설정
+APPROVALS = ("first_weeks", "always", "never")
+# @doc: knowledge/semantic/design/EngineAgents.md#133-설정
+NOTIFY = ("weekly", "none", "each")
+
+
+@dataclass(frozen=True)
+class AgentSettings:
+    """`agents.toml`의 값. 처음 값은 3.4.1, 3.4.2, 2.6의 것과 11절의 추천이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#133-설정
+    """
+
+    # [weekly]: 에이전트 제안의 한 주(KST 월~일) 상한.
+    weekly_new_candidates: int = 30
+    weekly_runs: int = 35
+    weekly_allocations: int = 15
+    weekly_per_source: int = 10
+    # [backlog]: 밀림 막기.
+    tools_stop: int = 60
+    tools_resume: int = 30
+    cards_stop: int = 40
+    cards_resume: int = 20
+    tool_expire_days: int = 56
+    card_expire_days: int = 28
+    # [run]: 실행 하나의 한도.
+    items_per_run: Mapping[str, int] = field(
+        default_factory=lambda: {"collect": 40, "convert": 20, "model": 4, "trade": 2, "execute": 40}
+    )
+    wall_seconds: int = 1800
+    calls_per_item: int = 2
+    # [choices]: 11절의 사용자 결정(S69의 답이 처음 값).
+    reading_tier: str = "free"
+    sources: tuple[str, ...] = ("alpha_list", "arxiv")
+    raw_keep_days: int | None = None
+    human_approval: str = "never"
+    human_approval_weeks: int = 4
+    notify: str = "weekly"
+    compute_hours_trading_night: float = 4.0
+    compute_hours_holiday: float = 12.0
+
+    def __post_init__(self) -> None:
+        for name in ("weekly_new_candidates", "weekly_runs", "weekly_allocations", "weekly_per_source",
+                     "tools_stop", "tools_resume", "cards_stop", "cards_resume", "tool_expire_days",
+                     "card_expire_days", "wall_seconds", "calls_per_item", "human_approval_weeks"):
+            _count(getattr(self, name), name)
+        if self.tools_resume > self.tools_stop or self.cards_resume > self.cards_stop:
+            raise ValueError("a resume level must not be above its stop level")
+        if set(self.items_per_run) != set(AGENT_NAMES):
+            raise ValueError(f"items_per_run must name {AGENT_NAMES}")
+        for name, value in self.items_per_run.items():
+            if _count(value, f"items_per_run.{name}") == 0:
+                raise ValueError(f"items_per_run.{name} must be positive")
+        _choice(self.reading_tier, READING_TIERS, "reading_tier")
+        if not self.sources or len(set(self.sources)) != len(self.sources):
+            raise ValueError("sources must be a non-empty list without repeats")
+        for source in self.sources:
+            _choice(source, SOURCES, "sources")
+        if self.raw_keep_days is not None:
+            _count(self.raw_keep_days, "raw_keep_days")
+        _choice(self.human_approval, APPROVALS, "human_approval")
+        _choice(self.notify, NOTIFY, "notify")
+        for name in ("compute_hours_trading_night", "compute_hours_holiday"):
+            hours = getattr(self, name)
+            if isinstance(hours, bool) or not isinstance(hours, (int, float)) or not math.isfinite(hours) \
+                    or not 0 < hours <= 24:
+                raise ValueError(f"{name} must be above 0 and at most 24")
+
+    def approval_needed(self, started_at: dt.datetime, now: dt.datetime) -> bool:
+        """변환이 카드를 집기 전에 사람의 approve가 필요한가(결정 5): never면 아니고(처음 값, S69), always면 늘,
+        first_weeks면 에이전트를 처음 돌린 때(started_at)부터 human_approval_weeks주 동안. 사람의 거절과 보류는
+        이것과 상관없이 늘 듣는다(check_transition).
+
+        @doc: knowledge/semantic/design/EngineAgents.md#133-설정
+        """
+        if self.human_approval == "never":
+            return False
+        if self.human_approval == "always":
+            return True
+        return now - started_at < dt.timedelta(weeks=self.human_approval_weeks)
+
+
+# 파일의 [절] → 칸 이름 → AgentSettings의 칸.
+_SECTIONS: Mapping[str, Mapping[str, str]] = {
+    "weekly": {"new_candidates": "weekly_new_candidates", "runs": "weekly_runs",
+               "allocations": "weekly_allocations", "per_source": "weekly_per_source"},
+    "backlog": {name: name for name in ("tools_stop", "tools_resume", "cards_stop", "cards_resume",
+                                        "tool_expire_days", "card_expire_days")},
+    "run": {"items": "items_per_run", "wall_seconds": "wall_seconds", "calls_per_item": "calls_per_item"},
+    "choices": {name: name for name in ("reading_tier", "sources", "raw_keep_days", "human_approval", "human_approval_weeks",
+                                        "notify", "compute_hours_trading_night", "compute_hours_holiday")},
+}
+
+
+def load_settings(path: Path) -> AgentSettings:
+    """`agents.toml`을 읽는다. 없으면 처음 값. 모르는 절이나 칸, 틀린 값, 64 KiB 초과, TOML이 아니면 AgentRefused.
+
+    `raw_keep_days = "forever"`는 계속 남김(11절 결정 3의 (다))이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#133-설정
+    """
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return AgentSettings()
+    except OSError as error:
+        raise AgentRefused(f"{path.name} cannot be read: {type(error).__name__}") from None
+    if len(raw) > _MAX_BYTES:
+        raise AgentRefused(f"{path.name} is larger than {_MAX_BYTES} bytes")
+    try:
+        document = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise AgentRefused(f"{path.name} is not TOML: {type(error).__name__}") from None
+    try:
+        return AgentSettings(**_values(document))
+    except (TypeError, ValueError) as error:
+        raise AgentRefused(f"{path.name}: {error}") from None
+
+
+def _values(document: Mapping[str, Any]) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    for section, table in document.items():
+        names = _SECTIONS.get(section)
+        if names is None or not isinstance(table, dict):
+            raise ValueError(f"unknown section [{section}]")
+        for key, value in table.items():
+            if key not in names:
+                raise ValueError(f"unknown key {section}.{key}")
+            target = names[key]
+            values[target] = _convert(target, value)
+    if "items_per_run" in values:
+        values["items_per_run"] = {**AgentSettings().items_per_run, **values["items_per_run"]}
+    return values
+
+
+def _convert(target: str, value: Any) -> Any:
+    if target == "sources":
+        if not isinstance(value, list):
+            raise ValueError("sources must be a list")
+        return tuple(value)
+    if target == "raw_keep_days" and value == "forever":
+        return None
+    if target == "items_per_run":
+        if not isinstance(value, dict):
+            raise ValueError("run.items must be a table")
+        return dict(value)
+    return value
+
+
+def _count(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+    return value
+
+
+def _choice(value: object, allowed: tuple[str, ...], name: str) -> None:
+    if value not in allowed:
+        raise ValueError(f"{name} must be one of {allowed}")

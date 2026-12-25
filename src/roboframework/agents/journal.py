@@ -1,0 +1,301 @@
+"""보기(5단계, 8.1): 카드의 목록과 일지, 원문, 실행 기록, 에이전트의 상태. 이미 있는 기록에서 모으고 아무것도
+바꾸지 않는다(폴더도 만들지 않는다). 돌려주는 것은 JSON으로 쓸 수 있는 dict이고 명령줄과 엔진 API가 같은 것을 쓴다.
+
+@doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
+"""
+
+import datetime as dt
+import re
+from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from roboframework.agents.backlog import code_waiting_cards, formula_waiting_cards
+from roboframework.agents.cards import Card, CardStatus, CardStore
+from roboframework.agents.errors import AgentFileError
+from roboframework.agents.fetch import paper_file, paper_record
+from roboframework.agents.files import read_json, read_lines
+from roboframework.agents.paths import AGENT_NAMES, AgentPaths
+from roboframework.agents.proposals import PROPOSAL_MAX_BYTES, PROPOSING_AGENTS, ProposalQueue, proposal_from_record
+from roboframework.agents.settings import AgentSettings
+
+# 결정의 이력 파일의 끝(`decisions/<카드 ID>.log.jsonl`).
+# @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
+DECISION_LOG_SUFFIX = ".log.jsonl"
+_RECORD_MAX_BYTES = 4 * 1024 * 1024
+_RUN = re.compile(r"[0-9]{6}")
+_PROPOSAL = re.compile(r"([0-9]{6})\.json")
+
+
+def list_cards(paths: AgentPaths, *, status: str | None = None, since: dt.datetime | None = None) -> dict[str, Any]:
+    """카드의 목록: 사람의 결정을 반영한 상태(`status`)와 파일의 상태(`stored_status`), 제목, 분류, 출처, 판정,
+    지금 상태가 된 때. status를 주면 그 상태(결정을 반영한 것)만, since를 주면 그 뒤에 지금 상태가 된 것만이다.
+    깨진 카드 파일은 `broken`에 이름만 담는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
+    """
+    if status is not None:
+        CardStatus(status)
+    scan = CardStore(paths).scan()
+    rows = []
+    for card in scan.cards:
+        effective = scan.status_of(card)
+        if status is not None and effective != status:
+            continue
+        if since is not None and card.since < since:
+            continue
+        record = card.record
+        rows.append({"card_id": card.card_id, "status": str(effective), "stored_status": str(card.status),
+                     "title": record.get("title"), "category": record.get("category"),
+                     "source": _source_short(record), "since": card.since.isoformat(),
+                     "created_at": card.history[0].at.isoformat(),
+                     "feasibility": (record.get("feasibility") or {}).get("verdict"),
+                     "overlap": (record.get("overlap") or {}).get("verdict")})
+    return {"count": len(rows), "cards": rows, "broken": list(scan.broken),
+            "broken_decisions": list(scan.broken_decisions)}
+
+
+def card_journal(paths: AgentPaths, card_id: str) -> dict[str, Any] | None:
+    """카드 하나의 일지(8.1): 출처, 식, 상태의 흐름, 사람의 결정과 그 이력, 그 카드를 적은 제안과 처리 상태,
+    그 카드를 만든 실행과 쓴 비용. 없으면 None, 카드 파일이 깨졌으면 AgentFileError, ID가 틀리면 ValueError다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
+    """
+    store = CardStore(paths)
+    card = store.read(card_id)
+    if card is None:
+        return None
+    record = card.record
+    try:
+        decision = store.decision(card_id)
+        decision_view: Any = None if decision is None else {
+            "choice": str(decision.choice), "at": decision.at.isoformat(), "note": decision.note}
+        broken_decision = False
+    except AgentFileError:
+        decision, decision_view, broken_decision = None, None, True
+    from roboframework.agents.cards import effective_status
+
+    status = CardStatus.HELD if broken_decision else effective_status(card.status, decision)
+    runs, cost = _card_runs(paths, card)
+    return {
+        "card_id": card.card_id, "status": str(status), "stored_status": str(card.status),
+        "title": record.get("title"), "idea": record.get("idea"), "category": record.get("category"),
+        "data_needed": record.get("data_needed"), "source": record.get("source"),
+        "calculation": record.get("calculation"), "horizon_days": record.get("horizon_days"),
+        "direction": record.get("direction"), "direction_written": record.get("direction_written"),
+        "evidence": record.get("evidence"), "feasibility": record.get("feasibility"),
+        "overlap": record.get("overlap"), "created_by": record.get("created_by"),
+        "history": [{"at": entry.at.isoformat(), "status": str(entry.status), "by": entry.by,
+                     "reason": _history_reason(card, index)} for index, entry in enumerate(card.history)],
+        "decision": decision_view, "decision_broken": broken_decision,
+        "decision_log": _decision_log(paths, card_id),
+        "proposals": _card_proposals(paths, card_id),
+        "runs": runs, "cost": cost, "raw": _raw_place(paths, card),
+    }
+
+
+def card_raw(paths: AgentPaths, card_id: str) -> dict[str, Any] | None:
+    """카드의 받은 원문. arXiv 카드는 남긴 논문 파일의 제목과 요약, 공개 알파 목록의 카드는 원문이 저장소의 목록이라
+    글 없이 그 자리만 준다. 원문에는 지시 흉내가 섞일 수 있으므로 화면과 텔레그램에 내보내지 않는다(명령줄만).
+    카드가 없으면 None.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
+    """
+    card = CardStore(paths).read(card_id)
+    if card is None:
+        return None
+    place = _raw_place(paths, card)
+    text = None
+    if place["kind"] == "arxiv" and place["file"] is not None:
+        try:
+            record = paper_record(paths.root / place["file"])
+            text = f"{record['title']}\n\n{record['summary']}"
+        except (AgentFileError, KeyError, ValueError):
+            text = None
+    return {**place, "text": text}
+
+
+def list_runs(paths: AgentPaths, agent: str) -> dict[str, Any]:
+    """그 실행기의 실행 목록(번호 차례): 번호, 시작한 때, 끝난 까닭(없으면 멈춘 실행), 상태마다의 수, 걸린 초.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
+    """
+    rows = [_run_summary(paths, agent, number) for number in _run_numbers(paths, agent)]
+    return {"agent": agent, "count": len(rows), "runs": rows}
+
+
+def show_run(paths: AgentPaths, agent: str, number: int) -> dict[str, Any] | None:
+    """실행 하나: 요약, 할 일마다의 줄(`items.jsonl`), 호출마다의 줄(`calls.jsonl`, 원문 없음). 없으면 None.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
+    """
+    if number not in _run_numbers(paths, agent):
+        return None
+    folder = paths.runs_dir(agent) / f"{number:06d}"
+    return {**_run_summary(paths, agent, number),
+            "items": list(read_lines(folder / "items.jsonl", _RECORD_MAX_BYTES)),
+            "calls": list(read_lines(folder / "calls.jsonl", _RECORD_MAX_BYTES))}
+
+
+def agent_status(paths: AgentPaths, settings: AgentSettings, *, now: dt.datetime,
+                 spent: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """에이전트의 상태: `STOP`인지, 실행기마다 마지막 실행, 기다리는 카드의 수(식이 있는 것과 코드가 필요한 것을
+    따로)와 밀림의 문턱, 이번 주 상한을
+    쓴 양과 상한, (spent를 주면) `agent.` 무리가 쓴 원화.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
+    """
+    scan = CardStore(paths).scan()
+    usage = ProposalQueue(paths).week_usage(now)
+    last = {}
+    for agent in AGENT_NAMES:
+        numbers = _run_numbers(paths, agent)
+        last[agent] = _run_summary(paths, agent, numbers[-1]) if numbers else None
+    return {
+        "stopped": paths.stop_file.exists(), "now": now.isoformat(), "last_runs": last,
+        "cards": {"count": len(scan.cards), "waiting": len(formula_waiting_cards(scan)),
+                  "waiting_code": len(code_waiting_cards(scan)), "broken": len(scan.broken),
+                  "stop_at": settings.cards_stop, "resume_at": settings.cards_resume},
+        "week": {"new_candidates": usage.new_candidates, "runs": usage.runs, "allocations": usage.allocations,
+                 "per_source": dict(usage.per_source),
+                 "caps": {"new_candidates": settings.weekly_new_candidates, "runs": settings.weekly_runs,
+                          "allocations": settings.weekly_allocations, "per_source": settings.weekly_per_source}},
+        "spent": None if spent is None else dict(spent),
+    }
+
+
+def _source_short(record: Mapping[str, Any]) -> dict[str, Any]:
+    source = record.get("source") or {}
+    return {"kind": source.get("kind"), "id": source.get("id"), "url": source.get("url")}
+
+
+def _history_reason(card: Card, index: int) -> str | None:
+    # 이력 줄의 까닭(카드 판 2, 9단계). 판 1의 카드는 첫 줄에만 판정의 까닭을 보인다.
+    entry = card.record["history"][index]
+    if isinstance(entry, Mapping) and isinstance(entry.get("reason"), str):
+        return entry["reason"]
+    if index == 0:
+        reasons = list((card.record.get("feasibility") or {}).get("reasons") or [])
+        overlap = (card.record.get("overlap") or {}).get("verdict")
+        if overlap in ("duplicate", "variant"):
+            reasons.insert(0, f"overlap:{overlap}")
+        return ",".join(reasons) or None
+    return None
+
+
+def _decision_log(paths: AgentPaths, card_id: str) -> list[dict[str, Any]]:
+    try:
+        return list(read_lines(paths.decisions_dir / f"{card_id}{DECISION_LOG_SUFFIX}", _RECORD_MAX_BYTES))
+    except AgentFileError:
+        return [{"broken": True}]
+
+
+def _card_proposals(paths: AgentPaths, card_id: str) -> list[dict[str, Any]]:
+    queue = ProposalQueue(paths)
+    found = []
+    for agent in PROPOSING_AGENTS:
+        folder = paths.proposals_dir(agent)
+        try:
+            names = sorted(path.name for path in folder.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        for name in names:
+            match = _PROPOSAL.fullmatch(name)
+            if match is None:
+                continue
+            number = int(match.group(1))
+            try:
+                proposal = proposal_from_record(read_json(folder / name, PROPOSAL_MAX_BYTES))
+            except (AgentFileError, ValueError, TypeError, AttributeError):
+                continue
+            if card_id not in proposal.card_ids:
+                continue
+            try:
+                mark = queue.mark(agent, number)
+                state = None if mark is None else {"state": mark["state"], "reason": mark.get("reason"),
+                                                   "at": mark.get("at")}
+            except AgentFileError:
+                state = {"state": "broken_mark", "reason": None, "at": None}
+            found.append({"agent": agent, "number": number, "kind": str(proposal.kind),
+                          "submitted_at": proposal.submitted_at.isoformat(), "tool_ids": list(proposal.tool_ids),
+                          "mark": state})
+    return found
+
+
+def _card_runs(paths: AgentPaths, card: Card) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """그 카드를 낳은 수집 할 일과 그 호출들. 한 할 일이 카드 여럿을 낳았으면 원화를 카드 수로 나눈다."""
+    runs = []
+    total = Decimal(0)
+    shared = False
+    for number in _run_numbers(paths, "collect"):
+        folder = paths.runs_dir("collect") / f"{number:06d}"
+        try:
+            items = read_lines(folder / "items.jsonl", _RECORD_MAX_BYTES)
+        except AgentFileError:
+            continue
+        for item in items:
+            outputs = item.get("outputs") or []
+            if card.card_id not in outputs:
+                continue
+            try:
+                calls = [call for call in read_lines(folder / "calls.jsonl", _RECORD_MAX_BYTES)
+                         if call.get("item_id") == item.get("item_id")]
+            except AgentFileError:
+                calls = []
+            cost = sum((_decimal(call.get("cost_krw")) for call in calls), Decimal(0))
+            share = cost / len(outputs)
+            shared = shared or len(outputs) > 1
+            total += share
+            runs.append({"agent": "collect", "run": number, "item_id": item.get("item_id"),
+                         "status": item.get("status"), "at": item.get("at"), "calls": len(calls),
+                         "input_tokens": sum(int(call.get("input_tokens") or 0) for call in calls),
+                         "output_tokens": sum(int(call.get("output_tokens") or 0) for call in calls),
+                         "cost_krw": str(cost), "cards_from_item": len(outputs), "share_krw": str(share)})
+    return runs, {"cost_krw": str(total), "shared": shared}
+
+
+def _raw_place(paths: AgentPaths, card: Card) -> dict[str, Any]:
+    source = card.record.get("source") or {}
+    kind, source_id = source.get("kind"), source.get("id")
+    place: dict[str, Any] = {"kind": kind, "id": source_id, "text_sha256": source.get("text_sha256"), "file": None}
+    url = source.get("url") or ""
+    match = re.fullmatch(r"https://arxiv\.org/abs/(.+)v([0-9]{1,4})", url)
+    if kind == "arxiv" and match is not None:
+        try:
+            file = paper_file(paths, match.group(1), int(match.group(2)))
+        except ValueError:
+            return place
+        if file.is_file() and not file.is_symlink():
+            place["file"] = str(file.relative_to(paths.root))
+    return place
+
+
+def _run_numbers(paths: AgentPaths, agent: str) -> list[int]:
+    folder = paths.runs_dir(agent)
+    try:
+        return sorted(int(path.name) for path in folder.iterdir() if _RUN.fullmatch(path.name) and path.is_dir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def _run_summary(paths: AgentPaths, agent: str, number: int) -> dict[str, Any]:
+    folder: Path = paths.runs_dir(agent) / f"{number:06d}"
+    try:
+        started = read_json(folder / "run.json", _RECORD_MAX_BYTES) or {}
+        finished = read_json(folder / "result.json", _RECORD_MAX_BYTES)
+    except AgentFileError:
+        return {"run": number, "broken": True}
+    return {"run": number, "started_at": started.get("started_at"),
+            "reason": None if finished is None else finished.get("reason"),
+            "finished_at": None if finished is None else finished.get("finished_at"),
+            "counts": None if finished is None else finished.get("counts"),
+            "seconds": None if finished is None else finished.get("seconds"),
+            "spent": None if finished is None else finished.get("spent")}
+
+
+def _decimal(value: object) -> Decimal:
+    try:
+        return Decimal(str(value)) if value is not None else Decimal(0)
+    except InvalidOperation:
+        return Decimal(0)

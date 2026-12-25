@@ -1,0 +1,138 @@
+"""엔진 API 에이전트 경로의 단위 테스트. 카드는 pytest 임시 폴더에 만들고, 일은 진짜 자식 프로세스가 한다.
+
+@doc: knowledge/semantic/design/EngineApi.md#6-테스트
+"""
+
+import datetime as dt
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from roboframework.api.agents import AgentRoutes
+from roboframework.api.app import create_app
+from roboframework.api.settings import ApiSettings
+
+TOKEN = "test-token-0123456789abcdef"
+BASE = "http://127.0.0.1:8731"
+CARD = "c-0123456789abcdef"
+
+
+def _card_file(root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "cards").mkdir(exist_ok=True)
+    record = {"format": "roboframework.strategy-card", "format_version": 1, "card_id": CARD, "status": "ready",
+              "title": "지어낸 카드", "source": {"kind": "alpha_list", "id": "C1", "url": None},
+              "history": [{"at": "2027-01-06T19:00:00+09:00", "status": "ready", "by": "collect"}]}
+    (root / "cards" / f"{CARD}.json").write_text(json.dumps(record, ensure_ascii=False))
+
+
+@pytest.fixture
+def client(tmp_path: Path):
+    """에이전트 폴더에 카드 하나가 있는 앱.
+
+    @doc: knowledge/semantic/design/EngineApi.md#6-테스트
+    """
+    root = tmp_path / "agents"
+    _card_file(root)
+    trading = tmp_path / "trading"
+    trading.mkdir()
+    settings = ApiSettings(trading_dir=trading, agents_dir=root, agents_check=(("HOME", str(tmp_path / "home")),))
+    app = create_app(settings, token=TOKEN)
+    with TestClient(app, base_url=BASE, headers={"authorization": f"Bearer {TOKEN}"}) as test:
+        test.root = root
+        yield test
+
+
+def test_read_cards_card_and_status(client) -> None:
+    """목록, 일지, 상태를 자식 프로세스가 읽어 그대로 돌려준다. 읽기는 아무 파일도 만들지 않는다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#6-테스트
+    """
+    before = sorted(str(path) for path in client.root.rglob("*"))
+    listing = client.get("/v1/agents/cards")
+    assert listing.status_code == 200 and listing.json()["cards"][0]["card_id"] == CARD
+    assert client.get("/v1/agents/cards", params={"status": "ready"}).json()["count"] == 1
+    card = client.get(f"/v1/agents/cards/{CARD}")
+    assert card.status_code == 200 and card.json()["title"] == "지어낸 카드"
+    status = client.get("/v1/agents/status")
+    assert status.status_code == 200 and status.json()["stopped"] is False
+    assert sorted(str(path) for path in client.root.rglob("*")) == before
+    missing = client.get("/v1/agents/cards/c-" + "f" * 16)
+    assert missing.status_code == 404 and missing.json()["error"]["code"] == "card_not_found"
+    assert client.get("/v1/agents/cards/nope").status_code == 400
+    assert client.get("/v1/agents/cards", params={"status": "nonsense"}).status_code == 400
+    assert client.get("/v1/agents/cards", params={"since": "2027-01-01"}).status_code == 400
+
+
+def test_decision_and_stop_write_only_their_files(client) -> None:
+    """결정은 결정 파일과 이력만, 멈춤은 STOP만 쓴다. 카드 파일은 그대로다. 틀린 본문은 400.
+
+    @doc: knowledge/semantic/design/EngineApi.md#6-테스트
+    """
+    card_bytes = (client.root / "cards" / f"{CARD}.json").read_bytes()
+    answer = client.post(f"/v1/agents/cards/{CARD}/decision", json={"choice": "reject", "note": "아니다"})
+    assert answer.status_code == 200 and answer.json()["choice"] == "reject" and answer.json()["by"] == "api"
+    assert json.loads((client.root / "decisions" / f"{CARD}.json").read_text())["choice"] == "reject"
+    assert (client.root / "cards" / f"{CARD}.json").read_bytes() == card_bytes
+    assert client.get(f"/v1/agents/cards/{CARD}").json()["status"] == "rejected_by_human"
+    for body in ({"choice": "delete"}, {"choice": "hold", "status": "approved"}, {"choice": "hold", "note": 3},
+                 {"choice": "hold", "note": "x" * 401}):
+        assert client.post(f"/v1/agents/cards/{CARD}/decision", json=body).status_code == 400
+    assert client.post(f"/v1/agents/cards/{CARD}/decision", content=b"{").status_code == 400
+    missing = client.post("/v1/agents/cards/c-" + "f" * 16 + "/decision", json={"choice": "hold"})
+    assert missing.status_code == 404
+    assert client.post("/v1/agents/stop").json() == {"stopped": True} and (client.root / "STOP").exists()
+    assert client.post("/v1/agents/resume").json() == {"stopped": False} and not (client.root / "STOP").exists()
+
+
+def test_not_configured_refused_and_token(tmp_path: Path) -> None:
+    """에이전트 폴더를 정하지 않으면 503, 보호할 자리와 겹치거나 링크면 500 agents_refused, 토큰이 없으면 401.
+
+    @doc: knowledge/semantic/design/EngineApi.md#6-테스트
+    """
+    trading = tmp_path / "trading"
+    trading.mkdir()
+    bare = TestClient(create_app(ApiSettings(trading_dir=trading), token=TOKEN), base_url=BASE,
+                      headers={"authorization": f"Bearer {TOKEN}"})
+    assert bare.get("/v1/agents/status").json()["error"]["code"] == "not_configured"
+    inside = trading / "agents"
+    _card_file(inside)
+    overlapping = ApiSettings(trading_dir=trading, agents_dir=inside,
+                              agents_check=(("HOME", str(tmp_path / "home")), ("ROBOFRAMEWORK_TRADING_DIR", str(trading))))
+    refused = TestClient(create_app(overlapping, token=TOKEN), base_url=BASE,
+                         headers={"authorization": f"Bearer {TOKEN}"})
+    answer = refused.post("/v1/agents/stop")
+    assert answer.status_code == 500 and answer.json()["error"]["code"] == "agents_refused"
+    assert not (inside / "STOP").exists()
+    anonymous = TestClient(create_app(overlapping, token=TOKEN), base_url=BASE)
+    assert anonymous.get("/v1/agents/status").status_code == 401
+
+
+def test_slow_worker_times_out(tmp_path: Path) -> None:
+    """자식이 시간 안에 끝나지 않으면 504 agents_timeout이다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#6-테스트
+    """
+    trading = tmp_path / "trading"
+    trading.mkdir()
+    settings = ApiSettings(trading_dir=trading, agents_dir=tmp_path / "agents")
+    slow = AgentRoutes(settings, timeout=0.5, worker=(sys.executable, "-c", "import time; time.sleep(30)"))
+    client = TestClient(create_app(settings, token=TOKEN, agents=slow), base_url=BASE,
+                        headers={"authorization": f"Bearer {TOKEN}"})
+    answer = client.get("/v1/agents/status")
+    assert answer.status_code == 504 and answer.json()["error"]["code"] == "agents_timeout"
+
+
+def test_api_process_does_not_load_agents() -> None:
+    """API 프로세스는 roboframework.agents와 roboframework.llm을 올리지 않는다(자식만 올림).
+
+    @doc: knowledge/semantic/design/EngineApi.md#6-테스트
+    """
+    code = ("import sys, roboframework.api.app; "
+            "print(any(m.startswith(('roboframework.agents', 'roboframework.llm')) for m in sys.modules))")
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.strip() == "False"
+    assert dt.datetime  # 쓰는 모듈

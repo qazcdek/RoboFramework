@@ -1,0 +1,684 @@
+"""제안 파일과 처리 표시, 제안 실행기의 한 바퀴(부를 수 있는 것, 한 주 상한, 죽은 뒤 이어 하기).
+
+제안 실행기는 LLM이 없는 믿는 코드다. 실제로 `screen`·`run`·`allocate`를 부르는 것은 넘겨받은 executor이고(10절의 단계 9),
+여기서는 무엇을 언제 한 번만 부르는지를 정한다.
+
+@doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+"""
+
+import datetime as dt
+import enum
+import os
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from roboframework.agents.cards import CardStore, Choice
+from roboframework.agents.errors import AgentFileError
+from roboframework.agents.files import create_json, read_json, write_json
+from roboframework.agents.paths import AgentPaths, check_folders
+from roboframework.agents.settings import AgentSettings
+
+# @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+PROPOSAL_FORMAT = "roboframework.agent-proposal"
+# @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+MARK_FORMAT = "roboframework.agent-proposal-mark"
+# 제안 하나와 표시 하나의 크기 한도.
+# @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+PROPOSAL_MAX_BYTES = 1024 * 1024
+# 제안을 쓰는 에이전트.
+# @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+PROPOSING_AGENTS = ("convert", "model", "trade")
+# executor가 같은 제안에서 이만큼 실패하면 failed로 닫는다.
+# @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+EXECUTE_ATTEMPTS = 3
+_KST = dt.timezone(dt.timedelta(hours=9))
+_NAME = re.compile(r"([0-9]{6})\.json")
+_PARENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+_CARD_ID = re.compile(r"c-[0-9a-f]{16}")
+_TOOL_ID = re.compile(r"[0-9a-f]{64}")
+# 제안의 파일에 있으면 거절하는 칸 이름. 이름을 `_`·`-`·빈칸·대문자 앞에서 낱말로 나누어 본다(`direction`은 막지 않음).
+_FORBIDDEN_WORDS = frozenset({"dir", "dirs", "directory", "path", "paths", "file", "files", "folder", "folders",
+                              "journal", "journals", "ledger", "ledgers", "deploy", "deployment", "holdout",
+                              "confirm", "confirmation"})
+# 낱말을 붙여 쓴 이름에서 찾는 조각.
+_FORBIDDEN_JOINED = ("earlystart", "holdout", "confirm", "policytest", "allocationtrial")
+# 낱말을 붙여 쓴 이름의 끝(`datapath`, `outdir`).
+_FORBIDDEN_ENDINGS = ("dir", "dirs", "path", "paths", "file", "files", "folder", "folders", "journal", "ledger")
+# 검사 제안의 파일에 둘 수 있는 맨 위 칸(experiments.screening의 칸과 같음). 실험과 운용 시도는 지금의 읽기 함수가
+# 9단계에서 칸을 본다.
+_SCREENING_KEYS = frozenset({"format", "format_version", "alphas", "target", "make_pairs"})
+# 경로로 보이는 값(절대 경로, 홈, 위 폴더, 윈도 경로).
+_PATH_VALUE = re.compile(r"^\s*(/|~|\.\.?(/|\\|$)|[A-Za-z]:[\\/]|\\\\)|(^|[/\\])\.\.([/\\]|$)")
+# 표시의 시각이 지금보다 이만큼 넘게 앞서면 믿지 않는다(사람에게 남김).
+# @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+FUTURE_TOLERANCE = dt.timedelta(days=1)
+_TEXT_LIMIT = 400
+
+
+class ProposalKind(enum.StrEnum):
+    """제안의 종류. 이 셋뿐이다(확인, 견딤, `policy-test`, `deploy-policy`, 홀드아웃을 부르는 종류는 없다).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+
+    SCREENING = "screening"
+    EXPERIMENT = "experiment"
+    ALLOCATION = "allocation"
+
+
+# 종류마다 부르는 지금의 명령.
+# @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+COMMANDS: Mapping[ProposalKind, str] = {
+    ProposalKind.SCREENING: "screen",
+    ProposalKind.EXPERIMENT: "run",
+    ProposalKind.ALLOCATION: "allocate",
+}
+
+
+class MarkState(enum.StrEnum):
+    """처리 표시의 상태. started는 executor를 부르기 직전에 쓰고, 나머지는 끝난 것이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+
+    STARTED = "started"
+    DONE = "done"
+    REFUSED = "refused"
+    FAILED = "failed"
+    EXPIRED = "expired"
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """제안 하나(3.4). file은 지금의 파일 모양 그대로이고 실제 검사는 지금의 읽기 함수가 한다(단계 9).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+
+    kind: ProposalKind
+    file: Mapping[str, Any]
+    reason: str
+    proposed_by: str
+    submitted_at: dt.datetime
+    parent: str | None = None
+    card_ids: tuple[str, ...] = ()
+    tool_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        ProposalKind(self.kind)
+        if not isinstance(self.file, Mapping):
+            raise ValueError("file must be an object")
+        if self.kind is ProposalKind.SCREENING and self.file.get("format") != "roboframework.screening":
+            raise ValueError("a screening proposal must hold a screening file")
+        if not isinstance(self.reason, str) or not self.reason.strip() or len(self.reason) > _TEXT_LIMIT:
+            raise ValueError(f"reason must be text of 1 to {_TEXT_LIMIT} characters")
+        if self.proposed_by not in {f"agent.{name}" for name in PROPOSING_AGENTS}:
+            raise ValueError("proposed_by must be agent.convert, agent.model or agent.trade")
+        if not isinstance(self.submitted_at, dt.datetime) or self.submitted_at.utcoffset() is None:
+            raise ValueError("submitted_at must be an aware datetime")
+        if self.parent is not None and (not isinstance(self.parent, str) or not _PARENT.fullmatch(self.parent)
+                                        or ".." in self.parent):
+            raise ValueError("parent must be a short ID that does not start with '-' or hold '..'")
+        if any(not isinstance(value, str) or not _CARD_ID.fullmatch(value) for value in self.card_ids):
+            raise ValueError("card_ids must be c- and 16 hex digits")
+        if any(not isinstance(value, str) or not _TOOL_ID.fullmatch(value) for value in self.tool_ids):
+            raise ValueError("tool_ids must be SHA-256 hex digests")
+
+    def to_record(self) -> dict[str, Any]:
+        """파일에 쓸 내용.
+
+        @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+        """
+        return {
+            "format": PROPOSAL_FORMAT, "format_version": 1, "kind": str(self.kind), "file": dict(self.file),
+            "reason": self.reason, "parent": self.parent, "card_ids": list(self.card_ids),
+            "tool_ids": list(self.tool_ids), "proposed_by": self.proposed_by,
+            "submitted_at": self.submitted_at.isoformat(),
+        }
+
+
+def proposal_from_record(record: Any) -> Proposal:
+    """파일의 내용을 검사해 Proposal로. 판, 모르는 칸, 종류, 모양이 틀리면 ValueError.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+    keys = {"format", "format_version", "kind", "file", "reason", "parent", "card_ids", "tool_ids",
+            "proposed_by", "submitted_at"}
+    if not isinstance(record, dict) or record.get("format") != PROPOSAL_FORMAT or record.get("format_version") != 1:
+        raise ValueError("not an agent proposal of version 1")
+    if set(record) - keys:
+        raise ValueError(f"unknown keys {sorted(set(record) - keys)}")
+    try:
+        return Proposal(
+            kind=ProposalKind(record["kind"]), file=record["file"], reason=record["reason"],
+            proposed_by=record["proposed_by"], submitted_at=dt.datetime.fromisoformat(record["submitted_at"]),
+            parent=record.get("parent"), card_ids=tuple(_list(record.get("card_ids", []))),
+            tool_ids=tuple(_list(record.get("tool_ids", []))),
+        )
+    except (KeyError, TypeError) as error:
+        raise ValueError(f"a proposal is missing or has a wrong field: {type(error).__name__}") from None
+
+
+def refusal(proposal: Proposal) -> str | None:
+    """한 주 상한과 상관없이 돌리지 않는 까닭. 에이전트 제안의 검사 파일은 `make_pairs`가 거짓이어야 한다(3.4.1).
+    검사 파일의 맨 위 칸은 지금의 검사 파일의 다섯 칸뿐이다. 파일의 어느 깊이에든 이름의 낱말(`_`·`-`·대문자로
+    나눔)이 `dir`, `path`, `file`, `folder`, `journal`, `ledger`, `deploy`, `holdout`, `confirm` 따위이거나, 붙여 쓴
+    이름에 `earlystart`, `holdout`, `confirm`, `policytest`, `allocationtrial`이 들거나 `dir`, `path`, `file`,
+    `folder`, `journal`, `ledger`로 끝나는 칸이 있거나, 어떤 이름 아래든 경로로 보이는 값(절대 경로, `~`, `..`,
+    윈도 경로)이 있으면 `forbidden_field`다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+    if proposal.kind is ProposalKind.SCREENING and proposal.file.get("make_pairs") is not False:
+        return "make_pairs"
+    if proposal.kind is ProposalKind.SCREENING and not set(proposal.file) <= _SCREENING_KEYS:
+        return "forbidden_field"
+    if _has_forbidden_key(proposal.file):
+        return "forbidden_field"
+    return None
+
+
+def _forbidden_name(key: object) -> bool:
+    if not isinstance(key, str):
+        return True
+    words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", key).lower()
+    if any(word in _FORBIDDEN_WORDS for word in re.split(r"[-_\s./\\]+", words) if word):
+        return True
+    squeezed = re.sub(r"[^a-z0-9]", "", key.lower())
+    return any(part in squeezed for part in _FORBIDDEN_JOINED) or squeezed.endswith(_FORBIDDEN_ENDINGS)
+
+
+def _has_forbidden_key(value: object, depth: int = 0) -> bool:
+    if depth > 32:
+        return True
+    if isinstance(value, Mapping):
+        return any(_forbidden_name(key) or _has_forbidden_key(item, depth + 1) for key, item in value.items())
+    if isinstance(value, list):
+        return any(_has_forbidden_key(item, depth + 1) for item in value)
+    if isinstance(value, str):
+        return _PATH_VALUE.search(value) is not None
+    return False
+
+
+@dataclass(frozen=True)
+class WeekUsage:
+    """이번 주(KST 월~일)에 에이전트 제안이 쓴 것: 새 후보 수, `run` 수, `allocate` 수, 출처마다 새 후보 수.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+
+    new_candidates: int = 0
+    runs: int = 0
+    allocations: int = 0
+    per_source: Mapping[str, int] = field(default_factory=dict)
+
+
+def week_of(moment: dt.datetime) -> str:
+    """KST로 그 시각이 든 주의 이름(ISO 주, `2027-W02`).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+    year, week, _ = moment.astimezone(_KST).isocalendar()
+    return f"{year}-W{week:02d}"
+
+
+def over_weekly_cap(proposal: Proposal, new_keys: int, usage: WeekUsage, settings: AgentSettings,
+                    sources: Mapping[str, int] | None = None) -> str | None:
+    """이 제안을 돌리면 넘는 이번 주 상한의 이름. 넘지 않으면 None. 새 후보 30(`weekly_cap`), 출처마다 새 후보
+    10(`per_source_cap`, sources는 이 제안의 출처마다 새 후보 수), `run` 25, `allocate` 10(`weekly_cap`).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+    if isinstance(new_keys, bool) or not isinstance(new_keys, int) or new_keys < 0:
+        raise ValueError("new_keys must be a non-negative integer")
+    if proposal.kind is ProposalKind.SCREENING:
+        if usage.new_candidates + new_keys > settings.weekly_new_candidates:
+            return "weekly_cap"
+        for source, count in (sources or {}).items():
+            if usage.per_source.get(source, 0) + int(count) > settings.weekly_per_source:
+                return "per_source_cap"
+        return None
+    if proposal.kind is ProposalKind.EXPERIMENT:
+        return "weekly_cap" if usage.runs + 1 > settings.weekly_runs else None
+    return "weekly_cap" if usage.allocations + 1 > settings.weekly_allocations else None
+
+
+@dataclass(frozen=True)
+class PendingProposal:
+    """아직 끝나지 않은 제안: 쓴 에이전트, 번호, 읽은 제안(깨졌으면 None과 까닭), 지금의 표시.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+
+    agent: str
+    number: int
+    proposal: Proposal | None
+    problem: str | None = None
+    mark: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class ExecuteOutcome:
+    """제안 하나를 어떻게 다뤘는지(실행 기록의 `items.jsonl`에 적음).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+
+    agent: str
+    number: int
+    state: str
+    reason: str | None = None
+
+
+class ProposalQueue:
+    """제안 폴더(`proposals/<에이전트>/<여섯 자리 번호>.json`)와 처리 표시(`<번호>.mark.json`).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+
+    def __init__(self, paths: AgentPaths) -> None:
+        self._paths = paths
+
+    @property
+    def paths(self) -> AgentPaths:
+        """에이전트 폴더의 자리."""
+        return self._paths
+
+    def submit(self, agent: str, proposal: Proposal) -> int:
+        """제안을 다음 번호로 없을 때만 쓴다. 쓴 번호. 두 프로세스가 함께 써도 번호가 겹치지 않는다.
+
+        @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+        """
+        if agent not in PROPOSING_AGENTS or proposal.proposed_by != f"agent.{agent}":
+            raise ValueError("a proposal is written by the agent named in proposed_by")
+        folder = self._paths.proposals_dir(agent)
+        number = max(self._numbers(agent), default=0) + 1
+        while not create_json(folder / f"{number:06d}.json", proposal.to_record()):
+            number += 1
+        return number
+
+    def pending(self, now: dt.datetime | None = None) -> tuple[PendingProposal, ...]:
+        """표시가 없거나 started인 제안. 에이전트 이름, 번호 차례. 깨진 제안은 problem에 까닭을 담는다.
+        표시가 깨졌거나 now보다 FUTURE_TOLERANCE 넘게 앞선 제안은 넣지 않는다(돌리지 않고 사람이 본다, broken_marks).
+
+        @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+        """
+        found = []
+        for agent in PROPOSING_AGENTS:
+            for number in self._numbers(agent):
+                try:
+                    mark = self.mark(agent, number)
+                except AgentFileError:
+                    continue
+                if mark is not None and now is not None and _from_future(mark, now):
+                    continue
+                if mark is not None and mark["state"] != MarkState.STARTED:
+                    continue
+                try:
+                    proposal = proposal_from_record(read_json(self._file(agent, number), PROPOSAL_MAX_BYTES))
+                    if proposal.proposed_by != f"agent.{agent}":
+                        raise ValueError("proposed_by names another agent")
+                except (AgentFileError, ValueError) as error:
+                    found.append(PendingProposal(agent, number, None, f"broken: {error}"[:200], mark))
+                    continue
+                found.append(PendingProposal(agent, number, proposal, None, mark))
+        return tuple(found)
+
+    def broken_marks(self, now: dt.datetime | None = None) -> tuple[tuple[str, int], ...]:
+        """표시가 깨진 제안(에이전트, 번호). now를 주면 표시의 시각이 now보다 FUTURE_TOLERANCE 넘게 앞서거나
+        읽을 수 없는 것도 든다(시계가 잠깐 앞으로 튀었을 때 쓴 것). 그 제안은 닫힌 것으로 보고 돌리지 않으며 사람이 본다.
+
+        @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+        """
+        found = []
+        for agent in PROPOSING_AGENTS:
+            for number in self._numbers(agent):
+                try:
+                    mark = self.mark(agent, number)
+                except AgentFileError:
+                    found.append((agent, number))
+                    continue
+                if mark is not None and now is not None and _from_future(mark, now):
+                    found.append((agent, number))
+        return tuple(found)
+
+    def latest_at(self, now: dt.datetime | None = None) -> dt.datetime | None:
+        """읽을 수 있는 표시 가운데 가장 늦은 시각. 시계가 뒤로 가도 한 주를 이것보다 앞으로 세지 않는다.
+        now를 주면 now보다 FUTURE_TOLERANCE 넘게 앞선 표시는 넣지 않는다(앞으로 튄 시계가 제안을 멈추지 않게).
+
+        @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+        """
+        latest = None
+        for agent in PROPOSING_AGENTS:
+            for number in self._numbers(agent):
+                try:
+                    mark = self.mark(agent, number)
+                    at = dt.datetime.fromisoformat(mark["at"]) if mark is not None else None
+                except (AgentFileError, TypeError, ValueError, KeyError):
+                    continue
+                if at is None or at.utcoffset() is None or (now is not None and at > now + FUTURE_TOLERANCE):
+                    continue
+                if latest is None or at > latest:
+                    latest = at
+        return latest
+
+    def mark(self, agent: str, number: int) -> dict[str, Any] | None:
+        """처리 표시. 없으면 None. 깨졌으면 AgentFileError(그 제안은 돌리지 않고 사람이 본다).
+
+        @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+        """
+        content = read_json(self._mark_file(agent, number), PROPOSAL_MAX_BYTES)
+        if content is None:
+            return None
+        if not isinstance(content, dict) or content.get("format") != MARK_FORMAT \
+                or content.get("state") not in set(MarkState) or content.get("number") != number \
+                or not isinstance(content.get("new_keys", 0), int) or not isinstance(content.get("attempts", 0), int) \
+                or not isinstance(content.get("sources") or {}, dict) \
+                or not isinstance(content.get("was_started", False), bool) \
+                or not all(isinstance(value, int) for value in (content.get("sources") or {}).values()):
+            raise AgentFileError(f"mark {agent}/{number:06d} is broken")
+        return content
+
+    def write_mark(self, agent: str, number: int, state: MarkState, *, at: dt.datetime,
+                   reason: str | None = None, kind: str | None = None, new_keys: int = 0,
+                   sources: Mapping[str, int] | None = None, attempts: int = 0, week: str | None = None,
+                   was_started: bool = False) -> None:
+        """처리 표시를 쓴다(덮어씀). was_started는 started 뒤에 닫았다는 뜻이다(돌았을 수 있어 한 주의 셈에 남음).
+
+        @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+        """
+        write_json(self._mark_file(agent, number), {
+            "format": MARK_FORMAT, "format_version": 1, "agent": agent, "number": number,
+            "state": str(state), "at": at.isoformat(), "reason": reason, "kind": kind, "new_keys": new_keys,
+            "sources": dict(sources or {}), "attempts": attempts, "week": week or week_of(at),
+            "was_started": was_started,
+        })
+
+    def week_usage(self, now: dt.datetime) -> WeekUsage:
+        """이번 주의 started·done 표시(그리고 started 뒤에 닫은 것, `was_started`)를 더한 것. 앞으로 튄 표시(시각이
+        now보다 FUTURE_TOLERANCE 넘게 앞섬)는 돌았을 수 있으므로 표시의 셈대로 지금의 주에 센다. 깨진 표시는 돌았을 수
+        있으므로 그 제안 파일의 종류로 넉넉히 센다:
+        검사는 알파의 수(모르면 한 주 상한 전부)를 새 후보로, 실험과 운용 시도는 하나로. 주는 표시 파일을 고친 때의
+        주다. 제안 파일까지 깨졌으면 세지 않는다(돌 수 없었다).
+
+        @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+        """
+        week = week_of(now)
+        broken = set(self.broken_marks(now))
+        new = runs = allocations = 0
+        per_source: dict[str, int] = {}
+        for agent in PROPOSING_AGENTS:
+            for number in self._numbers(agent):
+                if (agent, number) in broken:
+                    future = self._future_mark(agent, number)
+                    if future is not None:
+                        # 앞으로 튄 표시는 돌았을 수 있으므로 지금의 주에 그 표시의 셈대로 센다.
+                        new_keys, kind_name, counts = future
+                        new += new_keys if kind_name == ProposalKind.SCREENING else 0
+                        runs += kind_name == ProposalKind.EXPERIMENT
+                        allocations += kind_name == ProposalKind.ALLOCATION
+                        for source, count in counts.items():
+                            per_source[source] = per_source.get(source, 0) + count
+                        continue
+                    counted = self._broken_mark_usage(agent, number, week)
+                    if counted is not None:
+                        kind, keys = counted
+                        new += keys if kind is ProposalKind.SCREENING else 0
+                        runs += kind is ProposalKind.EXPERIMENT
+                        allocations += kind is ProposalKind.ALLOCATION
+                    continue
+                mark = self.mark(agent, number)
+                counted_states = (MarkState.STARTED, MarkState.DONE)
+                if mark is None or mark.get("week") != week or (
+                        mark["state"] not in counted_states and not mark.get("was_started")):
+                    continue
+                kind = mark.get("kind")
+                if kind == ProposalKind.SCREENING:
+                    new += int(mark.get("new_keys", 0))
+                    for source, count in dict(mark.get("sources") or {}).items():
+                        per_source[source] = per_source.get(source, 0) + int(count)
+                elif kind == ProposalKind.EXPERIMENT:
+                    runs += 1
+                elif kind == ProposalKind.ALLOCATION:
+                    allocations += 1
+        return WeekUsage(new, runs, allocations, per_source)
+
+    def _future_mark(self, agent: str, number: int) -> tuple[int, str, dict[str, int]] | None:
+        try:
+            mark = self.mark(agent, number)
+        except AgentFileError:
+            return None
+        if mark is None or (mark["state"] not in (MarkState.STARTED, MarkState.DONE) and not mark.get("was_started")):
+            return None
+        counts = {str(name): int(count) for name, count in dict(mark.get("sources") or {}).items()}
+        return int(mark.get("new_keys", 0)), str(mark.get("kind")), counts
+
+    def _broken_mark_usage(self, agent: str, number: int, week: str) -> tuple[ProposalKind, int] | None:
+        try:
+            changed = dt.datetime.fromtimestamp(os.lstat(self._mark_file(agent, number)).st_mtime, dt.UTC)
+            proposal = proposal_from_record(read_json(self._file(agent, number), PROPOSAL_MAX_BYTES))
+        except (OSError, AgentFileError, ValueError):
+            return None
+        if week_of(changed) != week:
+            return None
+        alphas = proposal.file.get("alphas")
+        return proposal.kind, len(alphas) if isinstance(alphas, list) else 10**6
+
+    def _numbers(self, agent: str) -> list[int]:
+        try:
+            names = os.listdir(self._paths.proposals_dir(agent))
+        except FileNotFoundError:
+            return []
+        return sorted(int(match.group(1)) for name in names if (match := _NAME.fullmatch(name)))
+
+    def _file(self, agent: str, number: int):
+        return self._paths.proposals_dir(agent) / f"{number:06d}.json"
+
+    def _mark_file(self, agent: str, number: int):
+        return self._paths.proposals_dir(agent) / f"{number:06d}.mark.json"
+
+
+# executor: 제안 하나를 지금의 명령으로 돌리고 짧은 결과(시도 번호 등)를 돌려준다. 같은 제안을 다시 불러도
+# 앞 결과를 돌려줘야 한다(같은 실험은 앞 결과를 돌려준다, 3.4).
+Executor = Callable[[Proposal], str]
+
+
+class ProposalRunner:
+    """제안 실행기의 한 바퀴. 부르는 쪽이 `locks/execute.lock`을 쥔 채 부른다(두 실행기가 함께 돌지 않음).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+
+    def __init__(self, queue: ProposalQueue, settings: AgentSettings) -> None:
+        self._queue = queue
+        self._settings = settings
+
+    def run_once(
+        self,
+        executor: Executor,
+        *,
+        now: Callable[[], dt.datetime],
+        new_keys: Callable[[Proposal], int],
+        sources: Callable[[Proposal], Mapping[str, int]] = lambda proposal: {},
+        order: Callable[[Sequence[PendingProposal]], Sequence[PendingProposal]] | None = None,
+        limit: int | None = None,
+    ) -> tuple[ExecuteOutcome, ...]:
+        """한 바퀴. 제안마다(이어서 하는 것도) 그 앞에서 `STOP`을 보고 있으면 거기서 끝낸다. 표시가 깨졌거나 하루 넘게
+        앞선 제안은 돌리지 않고 `broken_mark`로 알린다. 시각은 본 가장 늦은 시각보다 앞으로 가지 않는다. 제안마다
+        `card_ids`에 대한 사람의 결정을 보아, 거절이면 `refused`(`rejected_by_human`)로 닫고 보류면 표시 없이 미룬다
+        (started로 이어 하는 것도 같다). 없는 카드나 깨진 카드를 적은 제안은 표시 없이 `left_for_person`으로 남긴다.
+        (1) started로 남은 것(앞 실행이 죽음)을 먼저 다시 부른다(셈은 표시의 것을 그대로 씀).
+        (2) 깨진 제안과 `make_pairs`는 refused 표시만 쓰고 돌리지 않는다. (3) 나머지를 order의 차례
+        (없으면 번호 차례)로, 한 주 상한을 넘는 것은 건너뛰고(표시 없음, 다음 주에 다시) 돌린다. 돌리기 전에
+        started 표시(새 후보 수, 출처, 주)를 쓰고, 끝나면 done을 쓴다. executor가 실패하면 started로 두고
+        EXECUTE_ATTEMPTS번째에 failed로 닫는다. limit은 이번 바퀴에 돌릴 수.
+
+        @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+        """
+        outcomes: list[ExecuteOutcome] = []
+        check_folders(self._queue.paths)
+        started = now()
+        outcomes.extend(ExecuteOutcome(agent, number, "broken_mark", "left for a person")
+                        for agent, number in self._queue.broken_marks(started))
+        pending = self._queue.pending(started)
+        resumed = [item for item in pending if item.mark is not None]
+        fresh = [item for item in pending if item.mark is None]
+        clock = self._clock(now, started)
+        for item in resumed:
+            if self._stopped():
+                return tuple(outcomes)
+            person = self._person(item, clock(), item.mark)
+            if person is not None:
+                outcomes.append(person)
+                continue
+            outcomes.append(self._execute(item, executor, clock(), item.mark))
+        runnable = []
+        for item in fresh:
+            if self._stopped():
+                return tuple(outcomes)
+            closed = self._close_early(item, clock())
+            if closed is None:
+                closed = self._person(item, clock(), None)
+            if closed is not None:
+                outcomes.append(closed)
+            else:
+                runnable.append(item)
+        if order is not None:
+            runnable = list(order(runnable))
+        ran = 0
+        for item in runnable:
+            if limit is not None and ran >= limit:
+                break
+            if self._stopped():
+                break
+            assert item.proposal is not None
+            moment = clock()
+            screening = item.proposal.kind is ProposalKind.SCREENING
+            keys = new_keys(item.proposal) if screening else 0
+            counts = {str(name): int(count) for name, count in sources(item.proposal).items()} if screening else {}
+            usage = self._queue.week_usage(moment)
+            cap = over_weekly_cap(item.proposal, keys, usage, self._settings, counts)
+            if cap is not None:
+                outcomes.append(ExecuteOutcome(item.agent, item.number, "skipped", cap))
+                continue
+            mark = {"kind": str(item.proposal.kind), "new_keys": keys, "sources": counts,
+                    "attempts": 0, "week": week_of(moment)}
+            self._queue.write_mark(item.agent, item.number, MarkState.STARTED, at=moment, **mark)
+            outcomes.append(self._execute(item, executor, moment, mark))
+            ran += 1
+        return tuple(outcomes)
+
+    def _stopped(self) -> bool:
+        return self._queue.paths.stop_file.exists()
+
+    def _person(self, item: PendingProposal, moment: dt.datetime,
+                mark: Mapping[str, Any] | None) -> ExecuteOutcome | None:
+        # 제안의 카드에 대한 사람의 결정: 거절이면 닫고(started였으면 was_started로 셈에 남김), 보류나 깨진 결정이면
+        # 표시를 바꾸지 않고 미룬다.
+        if item.proposal is None or not item.proposal.card_ids:
+            return None
+        store = CardStore(self._queue.paths)
+        held = False
+        for card_id in item.proposal.card_ids:
+            # 없는 카드나 깨진 카드를 적은 제안은 돌리지 않고 표시 없이 사람에게 남긴다.
+            try:
+                if store.read(card_id) is None:
+                    return ExecuteOutcome(item.agent, item.number, "left_for_person", "unknown_card")
+            except AgentFileError:
+                return ExecuteOutcome(item.agent, item.number, "left_for_person", "broken_card")
+            try:
+                decision = store.decision(card_id)
+            except AgentFileError:
+                held = True
+                continue
+            if decision is not None and decision.choice is Choice.REJECT:
+                keep = {} if mark is None else {
+                    "new_keys": int(mark.get("new_keys", 0)), "sources": dict(mark.get("sources") or {}),
+                    "week": mark.get("week"), "attempts": int(mark.get("attempts", 0)), "was_started": True}
+                self._queue.write_mark(item.agent, item.number, MarkState.REFUSED, at=moment,
+                                       reason="rejected_by_human", kind=str(item.proposal.kind), **keep)
+                return ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, "rejected_by_human")
+            if decision is not None and decision.choice is Choice.HOLD:
+                held = True
+        if held:
+            return ExecuteOutcome(item.agent, item.number, "skipped", "held_by_human")
+        return None
+
+    def _clock(self, now: Callable[[], dt.datetime], started: dt.datetime) -> Callable[[], dt.datetime]:
+        # 시계가 뒤로 가도 본 가장 늦은 시각(표시와 앞서 읽은 시각)보다 앞으로 세지 않는다. 지금보다 하루 넘게 앞선
+        # 표시의 시각은 믿지 않는다(broken_marks).
+        latest = [self._queue.latest_at(started)]
+
+        def read() -> dt.datetime:
+            moment = now()
+            if latest[0] is not None and moment < latest[0]:
+                moment = latest[0]
+            latest[0] = moment
+            return moment
+
+        return read
+
+    def _close_early(self, item: PendingProposal, moment: dt.datetime) -> ExecuteOutcome | None:
+        if item.proposal is None:
+            reason = item.problem or "broken"
+            self._queue.write_mark(item.agent, item.number, MarkState.REFUSED, at=moment, reason=reason)
+            return ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, reason)
+        reason = refusal(item.proposal)
+        if reason is not None:
+            self._queue.write_mark(item.agent, item.number, MarkState.REFUSED, at=moment, reason=reason,
+                                   kind=str(item.proposal.kind))
+            return ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, reason)
+        return None
+
+    def _execute(self, item: PendingProposal, executor: Executor, moment: dt.datetime,
+                 mark: Mapping[str, Any]) -> ExecuteOutcome:
+        keep = {"kind": mark.get("kind"), "new_keys": int(mark.get("new_keys", 0)),
+                "sources": dict(mark.get("sources") or {}), "week": mark.get("week")}
+        if item.proposal is None:
+            self._queue.write_mark(item.agent, item.number, MarkState.REFUSED, at=moment,
+                                   reason=item.problem or "broken")
+            return ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, item.problem)
+        try:
+            result = executor(item.proposal)
+        except Exception as error:  # executor의 실패는 그 제안만의 실패다(다음 바퀴에 다시).
+            attempts = int(mark.get("attempts", 0)) + 1
+            state = MarkState.FAILED if attempts >= EXECUTE_ATTEMPTS else MarkState.STARTED
+            self._queue.write_mark(item.agent, item.number, state, at=moment, reason=type(error).__name__,
+                                   attempts=attempts, **keep)
+            return ExecuteOutcome(item.agent, item.number, state, type(error).__name__)
+        reason = str(result)[:200] if result is not None else None
+        self._queue.write_mark(item.agent, item.number, MarkState.DONE, at=moment, reason=reason,
+                               attempts=int(mark.get("attempts", 0)) + 1, **keep)
+        return ExecuteOutcome(item.agent, item.number, MarkState.DONE, reason)
+
+    def expire(self, *, now: dt.datetime, days: int | None = None) -> tuple[ExecuteOutcome, ...]:
+        """표시가 없는 검사 제안 가운데 낸 지 days(처음 값 tool_expire_days, 8주)가 지난 것을 expired로 닫는다(3.4.2).
+
+        @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+        """
+        limit = dt.timedelta(days=self._settings.tool_expire_days if days is None else days)
+        closed = []
+        for item in self._queue.pending():
+            if item.mark is not None or item.proposal is None or item.proposal.kind is not ProposalKind.SCREENING:
+                continue
+            if now - item.proposal.submitted_at > limit:
+                self._queue.write_mark(item.agent, item.number, MarkState.EXPIRED, at=now, reason="backlog",
+                                       kind=str(item.proposal.kind))
+                closed.append(ExecuteOutcome(item.agent, item.number, MarkState.EXPIRED, "backlog"))
+        return tuple(closed)
+
+
+def _from_future(mark: Mapping[str, Any], now: dt.datetime) -> bool:
+    try:
+        at = dt.datetime.fromisoformat(mark["at"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return at.utcoffset() is None or at > now + FUTURE_TOLERANCE
+
+
+def _list(value: object) -> list[Any]:
+    if not isinstance(value, list):
+        raise TypeError("expected a list")
+    return value

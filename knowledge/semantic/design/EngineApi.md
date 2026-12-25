@@ -598,6 +598,47 @@
 
 2.23의 실패에서 `500 cleanup_settings_unwritable`도 3의 뒷정리를 거친 뒤면 `state`가 붙는다. 2에서 쓰지 못한 때는 아무것도 바꾸지 않았으므로 붙지 않는다.
 
+### 2.26 에이전트
+
+데스크톱의 카드 목록·일지·거절 버튼·멈춤(EngineAgents.md 10절의 6단계)이 부르는 경로다. 응답은 [에이전트 설계 15.3](EngineAgents.md#153-카드의-일지와-보기)의 보기 함수(`list_cards`, `card_journal`, `agent_status`)가 낸 JSON을 **그대로** 돌려준다. 받은 원문(`card_raw`)은 지시 흉내가 섞일 수 있어 내보내지 않는다. 쓰는 것은 결정 파일과 `STOP`뿐이고([15.4](EngineAgents.md#154-손대기)) 카드의 상태는 바꾸지 않는다.
+
+| 경로 | 부르는 것 | 응답 |
+| --- | --- | --- |
+| `GET /v1/agents/status` | `agent_status` | `{"stopped", "now", "last_runs": {<실행기>: {"run", "started_at", "reason", "finished_at", "counts", "seconds", "spent"} \| null}, "cards": {"count", "waiting", "waiting_code", "broken", "stop_at", "resume_at"}, "week": {"new_candidates", "runs", "allocations", "per_source", "caps"}, "spent": null}` |
+| `GET /v1/agents/cards?status=<상태>&since=<시각>` | `list_cards`. `since`는 시간대가 있는 ISO 시각 | `{"count", "cards": [{"card_id", "status", "stored_status", "title", "category", "source": {"kind", "id", "url"}, "since", "created_at", "feasibility", "overlap"}], "broken", "broken_decisions"}` |
+| `GET /v1/agents/cards/{card_id}` | `card_journal` | 카드의 일지: `card_id`, `status`, `stored_status`, `title`, `idea`, `category`, `data_needed`, `source`, `calculation`, `horizon_days`, `direction`, `direction_written`, `evidence`, `feasibility`, `overlap`, `created_by`, `history`(줄마다 `at`, `status`, `by`, `reason`), `decision`, `decision_broken`, `decision_log`, `proposals`, `runs`, `cost`(`cost_krw`, `shared`), `raw`(종류, ID, 글의 SHA-256, 파일 자리. 글은 없음) |
+| `POST /v1/agents/cards/{card_id}/decision` | `decide(..., by="api")`. 본문 `{"choice": "approve"\|"hold"\|"reject", "note": "<글, 400자까지>"}`(4 KiB까지) | `{"card_id", "choice", "at", "note", "by": "api"}` |
+| `POST /v1/agents/stop` | `stop` | `{"stopped": true}` |
+| `POST /v1/agents/resume` | `resume` | `{"stopped": false}` |
+
+```json
+{"count": 1, "cards": [{"card_id": "c-0123456789abcdef", "status": "ready", "stored_status": "ready",
+  "title": "하루 크게 뛴 종목", "category": "rank",
+  "source": {"kind": "arxiv", "id": "2701.00001", "url": "https://arxiv.org/abs/2701.00001v1"},
+  "since": "2027-01-06T19:00:00+09:00", "created_at": "2027-01-06T19:00:00+09:00",
+  "feasibility": "ready", "overlap": "new"}], "broken": [], "broken_decisions": []}
+```
+
+- 금액은 원화의 글(`"1.5"`)이다. 쓴 원화는 실행 기록 `calls.jsonl`의 호출마다의 원화(llm의 `total_cost_krw`)를 더한 것이고, 무료는 llm이 적는 값을 따른다. `status`의 `spent`는 비용 기록을 열지 않으므로 `null`이다.
+- **읽는 곳**: 에이전트 폴더 `ROBOFRAMEWORK_AGENTS_DIR`(없으면 503 `not_configured`). 자식은 그 폴더가 보호할 자리(저장소, 데이터·계좌 폴더, 키의 자리)와 겹치는지 다시 본다. 그래서 API는 겹침 검사에 드는 경로 변수(`HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `ROBOFRAMEWORK_DATA_DIR`, `ROBOFRAMEWORK_TRADING_DIR`, `ROBOFRAMEWORK_SUPABASE_SESSION`, `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE`의 값, 경로뿐)를 요청에 담아 넘긴다([ApiSettings](../../../src/roboframework/api/settings.py#ApiSettings)의 `agents_dir`, `agents_check`).
+- **따로 도는 일**: 일은 자식 프로세스 [agents_worker](../../../src/roboframework/api/agents_worker.py)(`python -m roboframework.api.agents_worker`)가 한다. API 프로세스는 `roboframework.agents`(LLM 연결과 격리를 함께 올림)와 `roboframework.llm`을 올리지 않는다. 띄우기, 한 번에 둘, 끊긴 요청, 꺼질 때, 넘기는 환경 변수는 2.17과 같고([AgentRoutes](../../../src/roboframework/api/agents.py#AgentRoutes)가 [ModelRoutes](../../../src/roboframework/api/models.py#ModelRoutes)를 이어 씀), 시간 한도는 30초다. [run_worker](../../../src/roboframework/api/agents_worker.py#run_worker)`(request) -> dict`가 요청 `{"view": "cards"|"card"|"status"|"decide"|"stop"|"resume", "root", "check_env", …}`을 처리하고 [main](../../../src/roboframework/api/agents_worker.py#main)이 그 진입점이다.
+- 데스크톱은 목록을 `status`로 거르고, 일지에서 거절·보류를 `decision`으로, 화면 위의 멈춤·다시 돎을 `stop`·`resume`으로 부른다. 결정은 다음 할 일과 다음 제안 앞에서 듣는다(EngineAgents.md 8.2).
+
+### 2.27 에이전트 오류
+
+| HTTP | `code` | 때 |
+| --- | --- | --- |
+| 400 | `bad_request` | 카드 ID가 `c-`와 16진수 16자가 아님, 모르는 `status`, 시간대가 없거나 틀린 `since`, 본문이 JSON 객체가 아님·모르는 키·틀린 `choice`·400자 넘는 메모 |
+| 404 | `card_not_found` | 없는 카드 |
+| 500 | `agents_refused` | 에이전트 폴더가 보호할 자리와 겹치거나 심볼릭 링크 |
+| 500 | `agents_unreadable` | 카드나 결정·실행 기록을 읽지 못함(깨진 카드의 일지 따위) |
+| 500 | `agents_failed` | 자식 프로세스가 결과를 내지 못하고 끝남 |
+| 503 | `not_configured` | `ROBOFRAMEWORK_AGENTS_DIR`이 없음 |
+| 503 | `shutting_down` | API가 꺼지는 중 |
+| 504 | `agents_timeout` | 30초 안에 끝나지 않음 |
+
+깨진 카드 파일과 깨진 결정은 목록에서 오류가 아니다(`broken`, `broken_decisions`).
+
 ## 3. 공통 규칙
 
 ### 3.1 인증
@@ -625,6 +666,7 @@
 | 400~504 | 2.18의 코드 | 모델 관리 경로의 실패(2.18) |
 | 400~503 | 2.20의 코드 | 자동 투자 스위치 경로의 실패(2.20) |
 | 400~504 | 2.25의 코드 | Docker 정리 경로의 실패(2.25) |
+| 400~504 | 2.27의 코드 | 에이전트 경로의 실패(2.27) |
 | 400 | `bad_request` | `from`·`to`가 정확히 `YYYY-MM-DD`가 아니거나(`20261224`, `2026-W52-1`, 시각이 붙은 글도 거부) 2000-01-01~2100-12-31 밖임(`0001-01-01` 포함), `from`이 `to`보다 늦음, 기간이 400일을 넘음, `reason`이 글이 아니거나 200자를 넘음, 본문이 JSON이 아님 |
 | 401 | `unauthorized` | 토큰이 없거나 틀림 |
 | 404 | `not_found` | 없는 경로 |
@@ -649,7 +691,7 @@
 
 ## 4. 켜기
 
-[roboframework.api](../../../src/roboframework/api/__init__.py)에 있다. [create_app](../../../src/roboframework/api/app.py#create_app)`(settings: ApiSettings, *, token: str, clock=None, accounts_http=None, lookup=None, models=None, docker_cleanup=None) -> FastAPI`가 앱을 만들고(`docker_cleanup`은 테스트가 가짜 도구 명령을 넣는 자리, 2.21)(`accounts_http`·`lookup`은 회원 계정 연결의 HTTP 함수와 키 읽기, `models`는 미리 만든 `ModelRoutes`. 테스트가 가짜를 넣는 자리), [main](../../../src/roboframework/api/cli.py#main)`(argv=None, *, environ=None) -> int`가 `python -m roboframework.api`([진입점](../../../src/roboframework/api/__main__.py))를 실행한다.
+[roboframework.api](../../../src/roboframework/api/__init__.py)에 있다. [create_app](../../../src/roboframework/api/app.py#create_app)`(settings: ApiSettings, *, token: str, clock=None, accounts_http=None, lookup=None, models=None, docker_cleanup=None, agents=None) -> FastAPI`가 앱을 만들고(`docker_cleanup`은 테스트가 가짜 도구 명령을 넣는 자리, 2.21, `agents`는 미리 만든 `AgentRoutes`, 2.26)(`accounts_http`·`lookup`은 회원 계정 연결의 HTTP 함수와 키 읽기, `models`는 미리 만든 `ModelRoutes`. 테스트가 가짜를 넣는 자리), [main](../../../src/roboframework/api/cli.py#main)`(argv=None, *, environ=None) -> int`가 `python -m roboframework.api`([진입점](../../../src/roboframework/api/__main__.py))를 실행한다.
 
 ```sh
 uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--host 127.0.0.1] [--token-file PATH]
@@ -667,6 +709,7 @@ uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--
 | `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE` | 없으면 XDG 기본 경로 | 키 보관소와 열쇠 파일([키 보관 설계 3.1](EngineSecrets.md#31-경로)). 2.13~2.15가 쓴다. |
 | `ROBOFRAMEWORK_JOURNAL_DIR` | 없으면 2.17이 `not_configured` | 예측 시도 기록 폴더([실험 설계 5.7](Experiments.md#57-모델-관리-화면이-읽을-자료)) |
 | `ROBOFRAMEWORK_ALLOCATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`, `ROBOFRAMEWORK_ALLOCATION_TRIAL` | 없으면 2.17의 기본값 | 운용 시도 기록 폴더, 홀드아웃 장부 폴더, 매매 서비스에 설정한 운용 시도 번호 |
+| `ROBOFRAMEWORK_AGENTS_DIR` | 없으면 2.26이 `not_configured` | 에이전트 폴더(EngineAgents.md 2.3) |
 | `ROBOFRAMEWORK_SUPABASE_SESSION` | 없으면 계좌 폴더의 `supabase_session.json` | 세션 파일(매매 서비스와 같은 규칙, [AccountPaths.session_file](EngineTrading.md#8-계좌-폴더)) |
 
 - **매매 컨테이너와 같은 것을 가리킨다.** 계좌 폴더, 위험 관리 설정, 목표 폴더는 매매 서비스([컨테이너 배치 설계](Deploy.md))가 쓰는 바로 그 폴더와 파일이어야 한다(컨테이너 안의 경로가 아니라 같은 곳을 가리키는 이 컴퓨터의 경로). 다르면 화면이 엉뚱한 계좌와 목표를 보여 주고, 무엇보다 긴급 정지(2.7)가 매매 서비스가 보지 않는 정지 파일을 만들어 **정지가 걸리지 않는다**. 정지 파일은 설정 파일의 `halt_file`(없으면 설정 파일 옆 `HALT`, [위험 관리 설계 5절](EngineRisk.md#5-긴급-정지))이므로 같은 설정 파일을 써야 같은 정지 파일이 된다.
@@ -697,6 +740,8 @@ src/roboframework/api/
 ├── models_worker.py # 모델 관리 자료를 읽는 자식 프로세스(2.17)
 ├── auto_trading.py # 자동 투자 스위치 경로(2.19~2.20)
 ├── docker_cleanup.py # Docker 정리 경로(2.21~2.25)
+├── agents.py      # 에이전트 경로(2.26~2.27)
+├── agents_worker.py # 에이전트 폴더를 읽고 결정·STOP을 쓰는 자식 프로세스(2.26)
 ├── cli.py         # python -m roboframework.api
 └── __main__.py    # 진입점
 ```
@@ -723,4 +768,5 @@ src/roboframework/api/
 | [api/test_keys](../../../tests/unit/roboframework/api/test_keys.py) | [2.13~2.16 키](#213-get-v1keys): 목록과 쓰임·모의·실전, 넣기·바꾸기·지우기, 보관소와 열쇠 파일 권한 600, 바꾼 때와 명령줄로 바꾼 뒤의 모름, 모르는 이름 거부, 틀린 값(제어 문자, 짝 없는 서로게이트, 너무 깊은 JSON, 아주 긴 숫자), 도는 회차와 죽은 회차의 구분, 깨진 보관소와 맞지 않는 열쇠, 매매 중과 받아들인 계좌의 거부, 값이 응답·오류·로그에 없음 |
 | [api/test_auto_trading](../../../tests/unit/roboframework/api/test_auto_trading.py) | [2.19~2.20 자동 투자 스위치](#219-get-v1auto-trading): 파일 없음의 켜짐, 망가진 파일의 꺼짐과 까닭, 끄고 켜기와 바꾼 곳 `app`, 같은 상태의 200과 그대로인 `changed_at`, 켜도 긴급 정지가 남음, 실계좌에서 켜기의 409, 토큰 없음의 401(파일 그대로), 틀린 본문의 400, 쓰지 못함의 500, 계좌 폴더 없음의 503 |
 | [api/test_docker_cleanup](../../../tests/unit/roboframework/api/test_docker_cleanup.py) | [2.21~2.25 Docker 정리](#221-get-v1docker-cleanup): 상태(기본값, 깨진 설정, 기록), docker가 없을 때의 상태와 미리 보기 503, 설정 바꾸기(모르는 키·틀린 값 400과 그대로인 파일, 켜기, 예약 실패면 꺼진 채 502, 깨진 설정의 끄기, 일부만 바꾸기 409), 지금 정리하기(202, 겹치면 409, 꺼져 있으면 409, 도는 동안 다른 경로가 바로 답함, 넘기는 환경 변수), 토큰. 도구는 가짜 명령이고 진짜 docker·systemctl과 진짜 설정 폴더를 쓰지 않는다 |
+| [api/test_agents](../../../tests/unit/roboframework/api/test_agents.py) | [2.26 에이전트](#226-에이전트): 목록·일지·상태가 자식에서 읽혀 오고 읽기가 아무것도 만들지 않음, 없는 카드 404와 틀린 ID·`status`·`since`의 400, 결정은 결정 파일만 쓰고 카드 파일은 그대로, 틀린 본문 400, 멈춤과 다시 돎, 폴더를 정하지 않음 503, 보호할 자리와 겹침 500 `agents_refused`(쓰지 않음), 토큰 없음 401, 시간 넘김 504, API 프로세스가 `roboframework.agents`와 `roboframework.llm`을 올리지 않음 |
 | [api/test_cli](../../../tests/unit/roboframework/api/test_cli.py) | [4. 켜기](#4-켜기): 토큰 파일의 권한 600과 끝낼 때 지움, 밖 주소 거부, 환경 변수 없음, 두 번째 API(같은 포트·다른 포트)가 먼저 켠 토큰을 건드리지 않음, 자기 토큰일 때만 지움, 포트 충돌의 4 |

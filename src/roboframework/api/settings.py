@@ -19,11 +19,16 @@ JOURNAL_DIR_ENV = "ROBOFRAMEWORK_JOURNAL_DIR"
 ALLOCATION_DIR_ENV = "ROBOFRAMEWORK_ALLOCATION_DIR"
 HOLDOUT_DIR_ENV = "ROBOFRAMEWORK_HOLDOUT_DIR"
 ALLOCATION_TRIAL_ENV = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
+AGENTS_DIR_ENV = "ROBOFRAMEWORK_AGENTS_DIR"
+# 에이전트 폴더가 보호할 자리와 겹치지 않는지 자식 프로세스가 볼 때 넘기는 경로의 변수(값은 경로뿐이다).
+AGENTS_CHECK_ENV = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", DATA_DIR_ENV, TRADING_DIR_ENV,
+                    "ROBOFRAMEWORK_SUPABASE_SESSION", "ROBOFRAMEWORK_SECRETS_FILE", "ROBOFRAMEWORK_SECRETS_KEY_FILE")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApiSettings:
-    """계좌 폴더(꼭 필요), 위험 관리 설정, 목표 폴더, 데이터 폴더, Supabase 주소와 세션 파일, 키 보관소, 모델 관리가 읽는 기록 폴더들.
+    """계좌 폴더(꼭 필요), 위험 관리 설정, 목표 폴더, 데이터 폴더, Supabase 주소와 세션 파일, 키 보관소, 모델 관리가 읽는 기록 폴더들,
+    에이전트 폴더와 그 겹침 검사에 넘길 경로 변수.
 
     @doc: knowledge/semantic/design/EngineApi.md#4-켜기
     """
@@ -39,6 +44,8 @@ class ApiSettings:
     allocation_dir: Path | None = None
     holdout_dir: Path | None = None
     allocation_trial: str | None = None
+    agents_dir: Path | None = None
+    agents_check: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "ApiSettings":
@@ -61,6 +68,8 @@ class ApiSettings:
             allocation_dir=_path(environ, ALLOCATION_DIR_ENV),
             holdout_dir=_path(environ, HOLDOUT_DIR_ENV),
             allocation_trial=environ.get(ALLOCATION_TRIAL_ENV, "").strip() or None,
+            agents_dir=_path(environ, AGENTS_DIR_ENV),
+            agents_check=tuple((name, environ[name]) for name in AGENTS_CHECK_ENV if environ.get(name, "").strip()),
         )
 
     @property
