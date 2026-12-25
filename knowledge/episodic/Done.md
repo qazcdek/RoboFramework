@@ -3,6 +3,36 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## M5-T1 Gemini 연결과 LLM 비용 한도
+
+- 시작일: 2026-12-25
+- 완료일: 2026-12-25
+- 근거 문서: 없음
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 아직 없음
+
+### 진행 기록
+- 2026-12-25: 작업을 시작했다.
+- 2026-12-25: 완료 절차의 `facts` 절차: 올리지 않음: 한도의 기본값은 검토 대기 R73에 있다
+- 2026-12-25: 완료 절차의 정본 병합: Connectors.md 4절
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `"reference/research/\352\262\251\353\246\254\353\260\251\353\262\225\354\241\260\354\202\254.md"`, `knowledge/episodic/Board.md`, `knowledge/index.md`, `knowledge/prospective/ReviewQueue.md`, `knowledge/semantic/Reference.md`, `knowledge/semantic/design/Backtest.md`, `knowledge/semantic/design/Connectors.md`, `knowledge/semantic/design/Data.md`, `knowledge/semantic/design/Deploy.md`, `knowledge/semantic/design/Experiments.md`, `knowledge/semantic/design/Features.md`, `knowledge/semantic/design/Isolation.md`, `projinit.toml`, `src/roboframework/backtest/__init__.py`, `src/roboframework/backtest/allocation_run.py`, `src/roboframework/backtest/market_data.py`, `src/roboframework/backtest/runner.py`, `src/roboframework/backtest/stored_data.py`, `src/roboframework/collector/intraday_watch.py`, `src/roboframework/collector/realtime.py`, `src/roboframework/experiments/policy_test.py`, `src/roboframework/experiments/summary.py`, `src/roboframework/llm/__init__.py`, `src/roboframework/llm/budget.py`, `src/roboframework/llm/client.py`, `src/roboframework/llm/gemini.py`, `src/roboframework/llm/settings.py`, `src/roboframework/marketdata/http.py`, `src/roboframework/marketdata/kis_realtime.py`, `src/roboframework/services/intraday_alerts.py`, `src/roboframework/storage/intraday_alerts.py`, `tests/unit/roboframework/accounts/test_supabase.py`, `tests/unit/roboframework/backtest/test_delisting.py`, `tests/unit/roboframework/backtest/test_stored_data.py`, `tests/unit/roboframework/broker/test_kis.py`, `tests/unit/roboframework/collector/test_intraday_watch.py`, `tests/unit/roboframework/collector/test_realtime_collector.py`, `tests/unit/roboframework/experiments/test_policy_test.py`, `tests/unit/roboframework/llm/test_budget.py`, `tests/unit/roboframework/llm/test_client.py`, `tests/unit/roboframework/llm/test_gemini.py`, `tests/unit/roboframework/llm/test_settings.py`, `tests/unit/roboframework/marketdata/test_dart.py`, `tests/unit/roboframework/marketdata/test_datagokr.py`, `tests/unit/roboframework/marketdata/test_http.py`, `tests/unit/roboframework/marketdata/test_kis_realtime.py`, `tests/unit/roboframework/notify/test_telegram.py`, `tests/unit/roboframework/services/test_intraday_alerts.py`, `tests/unit/roboframework/storage/test_intraday_alerts.py`
+
+### 결과
+- Gemini를 비용 한도 안에서만 부르는 연결이 실제 호출까지 된다
+- 다시 볼 문서 절: knowledge/semantic/design/Backtest.md#41-dailymarketdata ↔ src/roboframework/backtest/market_data.py#DailyMarketData: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Backtest.md#43-pastmarketdata ↔ src/roboframework/backtest/market_data.py#PastMarketData: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Backtest.md#44-storeddailymarketdata ↔ src/roboframework/backtest/stored_data.py#StoredDailyMarketData: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Backtest.md#52-run_backtest ↔ src/roboframework/backtest/runner.py#run_backtest: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Backtest.md#53-backtestresult ↔ src/roboframework/backtest/runner.py#BacktestResult: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Backtest.md#56-몫으로-나눈-매매 ↔ src/roboframework/backtest/runner.py#run_tranches: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#4-llm-연결 ↔ src/roboframework/llm/client.py#LLMClient: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#4-llm-연결 ↔ src/roboframework/llm/client.py#Usage: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#611-만들기 ↔ src/roboframework/marketdata/http.py#urllib_http: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#612-http와-호출-간격 ↔ src/roboframework/marketdata/http.py#send_request: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Connectors.md#642-만들기 ↔ src/roboframework/marketdata/kis_realtime.py#KisRealtimeClient: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Data.md#13-실시간-호가체결지수 ↔ src/roboframework/marketdata/kis_realtime.py#KisRealtimeClient: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Data.md#134-세션-나눠-쓰기 ↔ src/roboframework/collector/realtime.py#RealtimeSessions: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Data.md#136-수집기 ↔ src/roboframework/collector/realtime.py#RealtimeQuoteCollector: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Data.md#151-들어오는-것 ↔ src/roboframework/collector/intraday_watch.py#IntradayWatcher: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Data.md#152-규칙과-처음-값 ↔ src/roboframework/collector/intraday_watch.py#WatchRules: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Data.md#154-중복-막기 ↔ src/roboframework/storage/intraday_alerts.py#IntradayAlertLog: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책 ↔ src/roboframework/experiments/policy_test.py#build_deploy_policy: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책 ↔ src/roboframework/experiments/policy_test.py#predict_all_periods: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책 ↔ src/roboframework/experiments/policy_test.py#prediction_spans: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; … 외 4개
+
+### 검증
+- 실제 호출 1회 성공(E1463), projinit check 전체 통과(2026-12-25)와 평가자의 수락 권고
+
+
 ## I78 실시간 등록 거부와 세션 끊김의 알림이 빠지거나 겹치는 것 다듬기(뒤늦은 지수 거부, 전날 시세가 섞일 때, 종목마다 겹치는 알림)
 
 - 시작일: 2026-12-25
