@@ -68,6 +68,13 @@ class CollectionInterrupted(BaseException):
     """
 
 
+class EveningRatesStopped(CollectionStopped):
+    """저녁 일봉에서 임시 원주가, 지수 종가, 수정주가는 받고 CD 금리만 멈췄다. 아침에 당기지 않는다(8.4).
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+
+
 class RetrySoon(Exception):
     """수집이 멈췄지만 아직 묻지 않은 것이 남아 곧 다시 한다. problem은 끝내지 못한 까닭이다.
 
@@ -194,6 +201,7 @@ class CollectionLoop:
         _LOG.info("%s 수집을 시작한다.", label)
         interval = RETRY_INTERVAL
         kind: str | None = None
+        morning = True
         try:
             problem = self._jobs[job]()
         except CollectionInterrupted:
@@ -204,6 +212,8 @@ class CollectionLoop:
         except CollectionStopped as stopped:
             problem = f"{stopped.record.collector} {stopped.reason}"
             kind = stopped.record.kind
+            # 목표에 필요한 것은 받았으면 아침에 당기지 않는다(8.4).
+            morning = not isinstance(stopped, EveningRatesStopped)
         except Exception as error:
             # 예외의 글에는 키가 있을 수 있다.
             problem = f"{type(error).__name__} ({error_place(error)})"
@@ -219,7 +229,7 @@ class CollectionLoop:
             self._state.put(job, done)
             _LOG.info("%s 수집을 마쳤다.", label)
             return
-        retry_at = _retry_at(job, now, interval, kind)
+        retry_at = _retry_at(job, now, interval, kind, morning=morning)
         self._waiting[job] = (slot, retry_at)
         self._state.put(job, replace(state, problem=problem, retry_at=retry_at))
         _LOG.warning(
@@ -230,9 +240,11 @@ class CollectionLoop:
         )
 
 
-def _retry_at(job: CollectionJob, now: datetime, interval: timedelta, kind: str | None = None) -> datetime:
+def _retry_at(
+    job: CollectionJob, now: datetime, interval: timedelta, kind: str | None = None, *, morning: bool = True
+) -> datetime:
     retry_at = now + interval
-    if job is CollectionJob.DAILY_RAW_KIS and kind not in _NO_MORNING_RETRY:
+    if job is CollectionJob.DAILY_RAW_KIS and morning and kind not in _NO_MORNING_RETRY:
         return _morning_retry(now, retry_at)
     if job not in _SAME_DAY_TIMES:
         return retry_at

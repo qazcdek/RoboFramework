@@ -17,7 +17,7 @@ import pytest
 from roboframework.market import Market
 from roboframework.services.commands import CommandResult
 from roboframework.services.targets import TargetsLoop, TargetsServiceSettings, result_path
-from roboframework.services.telegram_folder import StoredAnswer, TelegramFolder
+from roboframework.services.telegram_folder import AutoRequest, StoredAnswer, TelegramFolder
 from roboframework.services.trading import (
     TradingDays,
     TradingDayState,
@@ -78,6 +78,8 @@ class FakeCommands:
         self.writes_preview = True
         self.order_code = 0
         self.writes_result = True
+        # 주문 회차가 결과 파일에 적을 낸 주문.
+        self.orders = [{"symbol": "005930", "side": "buy", "quantity": "3", "status": "filled"}]
         # 장 마감 뒤의 체결 적기와 올리기가 차례로 낼 결과. 마지막 것을 되풀이한다.
         self.fills = [CommandResult(0, "fills of the day: 1 written, 0 unchanged, 0 issues\n", "")]
         self.syncs = [CommandResult(0, "trading_runs: added 1, already there 0\n", "")]
@@ -115,10 +117,10 @@ class FakeCommands:
         if self.writes_result:
             record = {
                 "at": self.clock().isoformat(),
-                "status": "done",
+                "status": "auto_off" if self.order_code == 4 else "done",
                 "exit_code": self.order_code,
                 "message": None,
-                "orders": [{"symbol": "005930", "side": "buy", "quantity": "3", "status": "filled"}],
+                "orders": self.orders,
                 "decisions": [
                     {"symbol": "000660", "side": "buy", "quantity": "1", "approved": False, "reasons": ["max_order_value"]}
                 ],
@@ -1281,3 +1283,414 @@ def test_waiting_without_a_deadline_text_is_still_safe(tmp_path: Path) -> None:
     world.trading_at(kst(DAY, 9, 30))
     assert world.days.read(DAY).targets == {"status": "failed", "detail": "not arrived"}
     assert "run" not in world.commands.names()
+
+
+def test_waiting_for_adjusted_prices_names_them(tmp_path: Path) -> None:
+    """목표 서비스가 수정주가를 기다리면(`stale_adjusted`) 알림이 그것을 말한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    world = World(tmp_path)
+    path = result_path(world.settings.targets_dir, DAY)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "day": DAY.isoformat(), "status": "waiting", "reason": "stale_adjusted", "detail": "stale_adjusted: x",
+        "retry_until": kst(DAY, 8, 30).isoformat(),
+    }))  # fmt: skip
+    world.trading_at(kst(DAY, 7, 31))
+    assert world.texts() == ["[모의매매] 2027-01-04 마지막 날의 수정주가를 기다리는 중이다. 08:30까지 오면 목표를 다시 만든다: stale_adjusted: x"]
+
+
+# ---- 자동 투자 스위치(13.10) ----
+
+AUTO_OFF_NOTICE = "자동 투자가 꺼져 있어 주문하지 않았다. 켜려면 /auto on 또는 앱에서 켠다."
+
+
+def _auto_off_dry_run() -> CommandResult:
+    return CommandResult(4, "auto trading: off\n", "auto trading is off; no orders today\n")
+
+
+def test_auto_off_dry_run_ends_the_day_without_asking(tmp_path: Path) -> None:
+    """시험 회차가 4이면 확인 요청 없이 그날을 끝내고 한 번 알린다. 목표와 장 마감 뒤 단계는 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path)
+    world.commands.dry_run = _auto_off_dry_run()
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+
+    assert world.commands.names() == ["targets", "dry-run"]
+    assert world.outbox() == [{"kind": "text", "text": f"[모의매매] 2027-01-04 {AUTO_OFF_NOTICE}"}]
+    state = world.days.read(DAY)
+    assert state.confirmation == {"status": "auto_off"}
+    assert (state.order["status"], state.order["detail"]) == ("skipped", "auto_off")
+    assert state.auto_off and state.is_over
+    assert "auto_off_told" in state.notices
+
+    world.at(kst(DAY, 8, 30))
+    world.at(kst(DAY, 9, 1))
+    assert world.commands.names() == ["targets", "dry-run"]
+    assert len(world.outbox()) == 1
+
+    world.at(kst(DAY, 16))
+    assert world.commands.names() == ["targets", "dry-run", "fills"]
+
+
+def test_turning_on_after_an_auto_off_dry_run_does_not_order(tmp_path: Path) -> None:
+    """시험 회차가 4였던 날은 도중에 다시 켜도(스위치가 켜짐, 시험 회차가 성공할 상태) 진짜 회차를 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path)
+    world.commands.dry_run = _auto_off_dry_run()
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+
+    world.commands.dry_run = CommandResult(0, "", "")
+    world.folder.write_auto_request(AutoRequest(enabled=True, reason=None, requested_at=world.now))
+    world.answer("approved")
+    for moment in (kst(DAY, 8, 1), kst(DAY, 9), kst(DAY, 9, 1), kst(DAY, 9, 10)):
+        world.at(moment)
+
+    assert "run" not in world.commands.names()
+    assert world.days.read(DAY).order["detail"] == "auto_off"
+
+
+def test_auto_off_order_round_is_not_a_failure(tmp_path: Path) -> None:
+    """승인이 필요 없는 날 진짜 회차가 4이고 낸 주문이 없으면, 주문 결과 대신 꺼짐 알림 하나만 보낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path, approval_days=0)
+    world.commands.order_code = 4
+    world.commands.orders = []
+    for moment in (kst(DAY, 7, 30), kst(DAY, 9, 1), kst(DAY, 9, 5)):
+        world.at(moment)
+
+    assert world.commands.names() == ["targets", "run"]
+    assert world.texts() == [f"[모의매매] 2027-01-04 {AUTO_OFF_NOTICE}"]
+    order = world.days.read(DAY).order
+    assert (order["status"], order["exit_code"], order["detail"]) == ("done", 4, "auto_off")
+
+
+def test_auto_off_after_approval_reports_the_orders_already_placed(tmp_path: Path) -> None:
+    """승인 뒤 진짜 회차 도중에 꺼져(4) 낸 주문이 있으면, 꺼져 남은 주문을 내지 않았다는 말과 함께 낸 주문을 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path)
+    world.commands.order_code = 4
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    world.answer("approved")
+    world.at(kst(DAY, 9, 1))
+
+    text = world.texts()[-1]
+    assert text.startswith("[모의매매] 2027-01-04 자동 투자가 꺼져 남은 주문을 내지 않았다.\n")
+    assert "주문 결과: auto_off (종료 코드 4)" in text
+    assert "주문 005930 buy 3: filled" in text
+    state = world.days.read(DAY)
+    assert state.order["detail"] == "auto_off" and "auto_off_told" in state.notices
+
+
+def _trading_days(start: date, count: int) -> list[date]:
+    days, day = [], start
+    while len(days) < count:
+        if day.weekday() < 5 and day != HOLIDAY:
+            days.append(day)
+        day += timedelta(days=1)
+    return days
+
+
+def _run_day(world: World, day: date) -> None:
+    for moment in (kst(day, 7, 30), kst(day, 9, 1), kst(day, 9, 5)):
+        world.at(moment)
+
+
+def test_auto_off_is_told_on_the_first_day_and_then_weekly(tmp_path: Path) -> None:
+    """꺼진 채로 며칠이 지나면 끈 첫날과 그 뒤 7일마다 한 번만 알린다. 목표가 실패한 날은 건너뛰고 센다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path, approval_days=0)
+    world.commands.order_code = 4
+    world.commands.orders = []
+    told: list[date] = []
+    for day in _trading_days(DAY, 12):
+        world.commands.targets_code = 3 if day == date(2027, 1, 7) else 0
+        before = len(world.texts())
+        _run_day(world, day)
+        if any(AUTO_OFF_NOTICE in text for text in world.texts()[before:]):
+            told.append(day)
+
+    assert told == [date(2027, 1, 4), date(2027, 1, 11), date(2027, 1, 18)]
+
+
+def test_auto_off_is_told_again_after_it_was_on(tmp_path: Path) -> None:
+    """켜진 날(주문한 날)이 끼면 다시 끈 첫날로 보아 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path, approval_days=0)
+    first, on_day, again = _trading_days(DAY, 3)
+    world.commands.order_code = 4
+    world.commands.orders = []
+    _run_day(world, first)
+    world.commands.order_code = 0
+    _run_day(world, on_day)
+    world.commands.order_code = 4
+    before = len(world.texts())
+    _run_day(world, again)
+
+    assert world.texts()[before:] == [f"[모의매매] {again} {AUTO_OFF_NOTICE}"]
+    assert world.days.last_auto_off_notice(again) is None
+    assert world.days.last_auto_off_notice(on_day) == first
+
+
+def _switch(world: World) -> dict:
+    return json.loads((world.settings.trading_dir / "auto_trading.json").read_text())
+
+
+def test_telegram_request_turns_the_switch_off_and_on(tmp_path: Path) -> None:
+    """텔레그램 폴더의 요청을 tick마다 스위치에 옮기고(쉬는 날, 07:30 전에도) 결과를 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path)
+    world.now = kst(HOLIDAY, 6)
+    world.folder.write_auto_request(AutoRequest(enabled=False, reason="연말 휴가", requested_at=world.now))
+    world.trading_at(kst(HOLIDAY, 6) + timedelta(seconds=30))
+
+    switch = _switch(world)
+    assert (switch["enabled"], switch["changed_by"], switch["reason"]) == (False, "telegram", "연말 휴가")
+    assert world.texts() == ["[자동 투자] 껐다(까닭: 연말 휴가)."]
+    assert world.folder.peek_auto_request() is None
+    assert not (world.settings.telegram_dir / "auto_request.json").exists()
+
+    world.folder.write_auto_request(AutoRequest(enabled=False, reason=None, requested_at=world.now))
+    world.trading_at(kst(HOLIDAY, 6, 1))
+    world.folder.write_auto_request(AutoRequest(enabled=True, reason=None, requested_at=world.now))
+    world.trading_at(kst(HOLIDAY, 6, 2))
+    world.trading_at(kst(HOLIDAY, 6, 3))
+
+    assert world.texts()[1:] == ["[자동 투자] 이미 꺼져 있다.", "[자동 투자] 켰다."]
+    assert _switch(world)["enabled"] is True
+
+
+def test_broken_telegram_request_is_removed_and_told(tmp_path: Path) -> None:
+    """읽지 못하는 요청은 바꾸지 않고 지우며 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path)
+    (world.settings.telegram_dir / "auto_request.json").write_text("{broken")
+    world.trading_at(kst(DAY, 6, 12))
+
+    assert not (world.settings.trading_dir / "auto_trading.json").exists()
+    assert world.texts()[0].startswith("[자동 투자] 요청 파일을 읽지 못해 지웠다.")
+    assert not (world.settings.telegram_dir / "auto_request.json").exists()
+    assert not (world.settings.telegram_dir / ".auto_request.taking").exists()
+
+
+def test_late_off_is_applied_before_the_order(tmp_path: Path) -> None:
+    """서비스가 꺼져 있던 동안 둔 오래된 끄기도 버리지 않고, 같은 tick에 회차를 부르기 앞에 적용한 뒤 늦었다고 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+    world.folder.write_auto_request(AutoRequest(enabled=False, reason="휴가", requested_at=kst(DAY, 6)))
+    world.commands.order_code = 4  # 주문 명령은 꺼진 스위치를 보고 4를 낸다
+    world.commands.orders = []
+    seen: list[bool] = []
+    inner = world.loop._run_module
+
+    def run_module(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        if args[0] == "run":
+            seen.append(_switch(world)["enabled"])
+        return inner(module, args, timeout, interruptible)
+
+    world.loop._run_module = run_module
+    world.at(kst(DAY, 9, 1))
+    assert seen == [False]
+
+    assert _switch(world)["enabled"] is False
+    texts = world.texts()
+    assert texts[0] == "[자동 투자] 요청이 늦게 닿았지만(01-04 06:00) 껐다(까닭: 휴가)."
+    # 회차보다 스위치가 먼저 바뀌었다.
+    assert world.commands.names() == ["targets", "run"]
+    assert world.days.read(DAY).auto_off
+
+
+def test_old_on_does_not_undo_an_app_off(tmp_path: Path) -> None:
+    """앱에서 끈 뒤에 닿은, 그보다 앞서 보낸 켜기는 적용하지 않고 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path)
+    (world.settings.trading_dir / "auto_trading.json").write_text(
+        json.dumps({"enabled": False, "changed_at": kst(DAY, 6, 5).isoformat(), "changed_by": "app", "reason": None})
+    )
+    world.folder.write_auto_request(AutoRequest(enabled=True, reason=None, requested_at=kst(DAY, 6, 4)))
+    world.trading_at(kst(DAY, 6, 6))
+
+    assert _switch(world)["enabled"] is False
+    assert world.texts() == ["[자동 투자] 켜기 요청(01-04 06:04)보다 뒤에 앱에서 바꿔 켜지 않았다."]
+    assert not (world.settings.telegram_dir / ".auto_request.taking").exists()
+
+
+@pytest.mark.parametrize(
+    ("sent", "text"),
+    [
+        (kst(DAY, 5, 0), "[자동 투자] 켜기 요청이 늦게 닿아(01-04 05:00) 켜지 않았다. 다시 보낸다."),
+        (kst(DAY, 6, 3), "[자동 투자] 켜기 요청의 시각이 미래라 켜지 않았다."),
+    ],
+)
+def test_on_sent_while_the_bot_was_down_or_from_the_future_is_skipped(tmp_path: Path, sent: datetime, text: str) -> None:
+    """봇이 꺼진 동안 보낸 켜기(보낸 시각이 10분보다 오래됨)와 미래 시각의 켜기는 적용하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path)
+    (world.settings.trading_dir / "auto_trading.json").write_text(
+        json.dumps({"enabled": False, "changed_at": kst(DAY, 4).isoformat(), "changed_by": "telegram", "reason": None})
+    )
+    world.folder.write_auto_request(AutoRequest(enabled=True, reason=None, requested_at=sent))
+    world.trading_at(kst(DAY, 6, 1))
+
+    assert _switch(world)["enabled"] is False
+    assert world.texts() == [text]
+
+
+def test_off_left_after_a_crash_is_applied_next_tick(tmp_path: Path) -> None:
+    """옮긴 뒤 죽어 남은 `.auto_request.taking`의 끄기는 다음 tick에 먼저 적용하고, 새 요청은 그다음 tick이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path)
+    world.folder.write_auto_request(AutoRequest(enabled=False, reason="먼저", requested_at=kst(DAY, 6)))
+    assert world.folder.take_auto_request() is not None  # 옮겼고, 여기서 죽었다
+    world.folder.write_auto_request(AutoRequest(enabled=False, reason="나중", requested_at=kst(DAY, 6, 1)))
+
+    world.trading_at(kst(DAY, 6, 2))
+    assert _switch(world)["reason"] == "먼저"
+    assert (world.settings.telegram_dir / "auto_request.json").exists()
+    world.trading_at(kst(DAY, 6, 3))
+    assert world.texts() == ["[자동 투자] 껐다(까닭: 먼저).", "[자동 투자] 이미 꺼져 있다."]
+    assert not (world.settings.telegram_dir / ".auto_request.taking").exists()
+
+
+def test_unwritable_off_is_kept_and_told_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """스위치를 쓰지 못한 끄기는 지우지 않고 다시 하며, 한 번만 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    import roboframework.services.trading as trading
+    from roboframework.trading.auto_switch import AutoSwitchError
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AutoSwitchError("unwritable", "auto_trading.json cannot be written: PermissionError")
+
+    world = World(tmp_path)
+    monkeypatch.setattr(trading, "set_auto_switch", refuse)
+    world.folder.write_auto_request(AutoRequest(enabled=False, reason=None, requested_at=kst(DAY, 6)))
+    world.trading_at(kst(DAY, 6, 1))
+    world.trading_at(kst(DAY, 6, 2))
+    assert len(world.texts()) == 1 and world.texts()[0].startswith("[자동 투자] 끄지 못했다.")
+    assert (world.settings.telegram_dir / ".auto_request.taking").exists()
+
+    monkeypatch.undo()
+    world.trading_at(kst(DAY, 6, 3))
+    assert _switch(world)["enabled"] is False
+    assert not (world.settings.telegram_dir / ".auto_request.taking").exists()
+
+
+def test_telegram_cannot_turn_on_a_live_account(tmp_path: Path) -> None:
+    """실전 계좌에서 켜는 요청은 바꾸지 않고 까닭을 알린다(S43).
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path, mode="live")
+    (world.settings.trading_dir / "auto_trading.json").write_text(
+        json.dumps({"enabled": False, "changed_at": "2027-01-01T00:00:00+00:00", "changed_by": "app", "reason": None})
+    )
+    world.now = kst(DAY, 6)
+    world.folder.write_auto_request(AutoRequest(enabled=True, reason=None, requested_at=world.now))
+    world.trading_at(kst(DAY, 6, 1))
+
+    assert world.texts()[0].startswith("[자동 투자] 바꾸지 못했다: ")
+    assert _switch(world)["enabled"] is False
+
+
+def _refuse_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    import roboframework.services.trading as trading
+    from roboframework.trading.auto_switch import AutoSwitchError
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AutoSwitchError("unwritable", "auto_trading.json cannot be written: PermissionError")
+
+    monkeypatch.setattr(trading, "set_auto_switch", refuse)
+
+
+@pytest.mark.parametrize("approval_days", [3, 0])
+def test_unwritten_off_blocks_asking_and_ordering_then_skips_the_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, approval_days: int
+) -> None:
+    """받은 끄기를 스위치에 쓰지 못하는 동안 확인 요청과 주문을 부르지 않고, 개장 30분 뒤에 그날을 건너뛰며 알린다. 장 마감 뒤 단계는 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path, approval_days=approval_days)
+    _refuse_switch(monkeypatch)
+    world.folder.write_auto_request(AutoRequest(enabled=False, reason=None, requested_at=kst(DAY, 7)))
+    for moment in (kst(DAY, 7, 30), kst(DAY, 8), kst(DAY, 8, 30), kst(DAY, 9, 1), kst(DAY, 9, 10)):
+        world.at(moment)
+    assert world.commands.names() == ["targets"]
+    assert world.outbox() and all(item["kind"] == "text" for item in world.outbox())
+
+    world.at(kst(DAY, 9, 30))
+    state = world.days.read(DAY)
+    assert state.order == {"status": "skipped", "detail": "auto_off_unwritten"}
+    assert world.texts()[-1].startswith("[모의매매] 2027-01-04 받은 자동 투자 끄기를 스위치에 쓰지 못한 채")
+    world.at(kst(DAY, 16))
+    assert world.commands.names() == ["targets", "fills"]
+
+
+def test_order_goes_on_once_the_off_is_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """쓰지 못하던 끄기가 풀려 스위치에 쓰이면 평소대로 잇는다(회차는 꺼진 스위치를 보고 4로 끝난다).
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path, approval_days=0)
+    _refuse_switch(monkeypatch)
+    world.folder.write_auto_request(AutoRequest(enabled=False, reason=None, requested_at=kst(DAY, 7)))
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 9, 1))
+    assert world.commands.names() == ["targets"]
+
+    monkeypatch.undo()
+    world.commands.order_code, world.commands.orders = 4, []
+    world.at(kst(DAY, 9, 2))
+    assert _switch(world)["enabled"] is False
+    assert world.commands.names() == ["targets", "run"]
+    assert world.days.read(DAY).auto_off
+
+
+def test_request_that_cannot_be_taken_blocks_the_tick(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """요청 파일을 가져오지 못한 tick에도 확인 요청을 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+    world = World(tmp_path)
+
+    def broken() -> None:
+        raise PermissionError("telegram folder")
+
+    world.at(kst(DAY, 7, 30))
+    monkeypatch.setattr(world.folder.__class__, "take_auto_request", lambda self: broken())
+    world.at(kst(DAY, 8))
+    assert world.commands.names() == ["targets"]
+    monkeypatch.undo()
+    world.at(kst(DAY, 8, 1))
+    assert world.commands.names() == ["targets", "dry-run"]

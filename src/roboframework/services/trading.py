@@ -38,8 +38,15 @@ from roboframework.services.session_check import (
     morning_due,
 )
 from roboframework.services.session_check import HUMAN as SESSION_HUMAN
-from roboframework.services.targets import TARGETS_DIR_ENV, WAITING, existing_path, read_result
-from roboframework.services.telegram_folder import TELEGRAM_DIR_ENV, TelegramFolder
+from roboframework.services.targets import TARGETS_DIR_ENV, WAITED_FOR, WAITING, existing_path, read_result
+from roboframework.services.telegram_folder import (
+    TELEGRAM_DIR_ENV,
+    AutoRequest,
+    AutoRequestError,
+    TelegramFolder,
+)
+from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.auto_switch import AutoSwitchError, read_auto_switch, set_auto_switch
 
 _LOG = logging.getLogger(LOGGER_NAME)
 _KST = Market.KR.timezone
@@ -82,6 +89,20 @@ LIVE_TAG = "[매매]"
 UNKNOWN_TAG = "[매매: 계좌 종류 모름]"
 _TAGS = {"paper": PAPER_TAG, "live": LIVE_TAG}
 _DRY_RUN_OK = (0, 3)
+# 자동 투자 스위치(13.10). 주문 명령의 종료 코드 4(EngineTrading.md 9.5의 EXIT_AUTO_OFF)로 안다.
+AUTO_OFF_EXIT = 4
+AUTO_OFF = "auto_off"
+# 자동 투자 꺼짐을 알린 날(상태 파일의 notices). 끈 첫날과 그 뒤 이만큼마다 한 번 알린다.
+AUTO_OFF_TOLD = "auto_off_told"
+AUTO_OFF_REPEAT = timedelta(days=7)
+# 받은 끄기를 개장 30분 뒤까지 스위치에 쓰지 못해 건너뛴 날(상태 파일의 order.detail).
+AUTO_OFF_UNWRITTEN = "auto_off_unwritten"
+AUTO_OFF_TEXT = "자동 투자가 꺼져 있어 주문하지 않았다. 켜려면 /auto on 또는 앱에서 켠다."
+# 이보다 오래된 텔레그램 켜기는 적용하지 않는다(서비스나 봇이 꺼져 있던 동안의 것). 끄기는 늦어도 적용한다.
+AUTO_REQUEST_LIMIT = timedelta(minutes=10)
+# 이보다 더 미래 시각의 켜기는 거른다(시계가 조금 어긋나는 것만 받아 준다).
+AUTO_REQUEST_SKEW = timedelta(minutes=1)
+_BY_TEXT = {"app": "앱", "telegram": "텔레그램", "command": "명령"}
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -167,6 +188,11 @@ class TradingDayState:
     @property
     def request_id(self) -> str:
         return f"trade-{self.day.isoformat()}"
+
+    @property
+    def auto_off(self) -> bool:
+        """자동 투자가 꺼져 있어 그날 주문하지 않았는지(그날을 끝낸 까닭, 13.10)."""
+        return (self.order or {}).get("detail") == AUTO_OFF
 
     @property
     def is_over(self) -> bool:
@@ -272,6 +298,36 @@ class TradingDays:
                 _LOG.warning("trading state %s is unreadable and not counted", name)
         return count
 
+    def last_auto_off_notice(self, day: date) -> date | None:
+        """day 앞으로 이어진 자동 투자 꺼짐의 날들 가운데 마지막으로 알린 날. 이어지지 않으면 None이다.
+
+        주문 단계가 정해지지 않은 날(목표 실패 등)과 깨진 파일은 건너뛴다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+        """
+        try:
+            names = sorted(os.listdir(self._folder), reverse=True)
+        except FileNotFoundError:
+            return None
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            try:
+                past = date.fromisoformat(name.removesuffix(".json"))
+                if past >= day:
+                    continue
+                state = self.read(past)
+            except (ValueError, TradingStateError):
+                _LOG.warning("trading state %s is unreadable and skipped", name)
+                continue
+            if state.auto_off:
+                if AUTO_OFF_TOLD in state.notices:
+                    return past
+                continue
+            if (state.order or {}).get("status") in ("done", "skipped"):
+                return None
+        return None
+
 
 class TradingLoop:
     """거래일마다 목표, 확인 요청, 주문을 차례로 한다.
@@ -307,6 +363,8 @@ class TradingLoop:
         )
         self._background = background if background is not None else _run_in_thread
         self._checking = threading.Event()
+        # 받은 끄기를 아직 스위치에 쓰지 못함(13.10). 그동안 확인 요청과 주문을 부르지 않는다.
+        self._blocked: str | None = None
 
     def run(self) -> None:
         """종료할 때까지 돈다."""
@@ -318,6 +376,8 @@ class TradingLoop:
         """지금 할 때가 된 단계를 한다."""
         local = self._local()
         day = local.date()
+        # 끄기를 스위치에 쓰지 못했거나 요청을 가져오지 못한 tick에는 확인 요청과 주문을 부르지 않는다(13.10).
+        self._blocked = self._auto_request()
         self._morning_session_check(local)
         if local.time() < TARGETS_TIME:
             return
@@ -383,11 +443,17 @@ class TradingLoop:
                 )
                 detail = "not arrived"
                 self._days.write(replace(state, targets={"status": "failed", "detail": detail}))
+            elif self._blocked is not None:
+                self._post(
+                    f"[매매] {day} 받은 자동 투자 끄기를 스위치에 쓰지 못한 채 개장 30분 뒤가 지나 "
+                    f"오늘은 주문하지 않았다: {self._blocked}"
+                )
+                self._days.write(replace(state, order={"status": "skipped", "detail": AUTO_OFF_UNWRITTEN}))
             elif "late" not in state.notices:
                 self._post(f"[매매] {day} 늦게 켜져 오늘은 하지 않았다.")
                 self._days.write(replace(state, notices=(*state.notices, "late")))
             return
-        if state.targets is None:
+        if state.targets is None or self._blocked is not None:
             return
         if state.approval_needed and state.confirmation is None:
             if self._local().time() < CONFIRM_TIME:
@@ -411,8 +477,9 @@ class TradingLoop:
             # 목표 서비스가 새 종가를 기다려 다시 만든다(13.7.2). 그날을 끝내지 않고 한 번만 알린다.
             if WAITING_NOTICE not in state.notices:
                 until = _clock_text(result.get("retry_until"))
+                waited = WAITED_FOR.get(str(result.get("reason")), WAITED_FOR["stale_calendar"])
                 self._post(
-                    f"[매매] {day} 직전 거래일의 종가를 기다리는 중이다. "
+                    f"[매매] {day} {waited}를 기다리는 중이다. "
                     f"{until}까지 오면 목표를 다시 만든다: {result['detail']}"
                 )
                 state = replace(state, notices=(*state.notices, WAITING_NOTICE))
@@ -478,6 +545,16 @@ class TradingLoop:
             True,
         )
         if self._stop.is_set() and result.code is None:
+            return state
+        if result.code == AUTO_OFF_EXIT:
+            # 자동 투자가 꺼짐(13.10). 승인을 묻지 않고 그날을 끝낸다. 도중에 다시 켜도 진짜 회차를 부르지 않는다.
+            state = replace(
+                state,
+                confirmation={"status": AUTO_OFF},
+                order={"status": "skipped", "detail": AUTO_OFF, "at": self._now().isoformat()},
+            )
+            state = self._tell_auto_off(state)
+            self._days.write(state)
             return state
         if result.code not in _DRY_RUN_OK:
             detail = _command_failure(result)
@@ -555,14 +632,106 @@ class TradingLoop:
         result = self._run_module(
             "roboframework.trading", ["run", "--targets", path], ORDER_TIMEOUT, False
         )
-        self._post(self._result_text(day, result, started))
-        self._days.write(
-            replace(
-                state,
-                order={"status": "done", "exit_code": result.code, "at": self._now().isoformat()},
-            )
-        )
+        order: dict[str, Any] = {"status": "done", "exit_code": result.code, "at": self._now().isoformat()}
+        if result.code == AUTO_OFF_EXIT:
+            # 자동 투자가 꺼짐(13.10). 고장으로 알리지 않는다.
+            order["detail"] = AUTO_OFF
+            state = replace(state, order=order)
+            record = _read_result(self._settings.trading_dir / "last_result.json", started)
+            if record is not None and record.get("orders"):
+                text = self._result_text(day, result, started)
+                self._post(f"[매매] {day} 자동 투자가 꺼져 남은 주문을 내지 않았다.\n{text}")
+                state = replace(state, notices=(*state.notices, AUTO_OFF_TOLD))
+            else:
+                state = self._tell_auto_off(state)
+            self._days.write(state)
+        else:
+            self._post(self._result_text(day, result, started))
+            self._days.write(replace(state, order=order))
         _LOG.info("order round of %s ended with exit code %s", day, result.code)
+
+    def _tell_auto_off(self, state: TradingDayState) -> TradingDayState:
+        """자동 투자 꺼짐을 끈 첫날과 그 뒤 7일마다 한 번 알린다. 알렸으면 notices에 남긴 상태를 돌려준다."""
+        if AUTO_OFF_TOLD in state.notices:
+            return state
+        last = self._days.last_auto_off_notice(state.day)
+        if last is not None and state.day - last < AUTO_OFF_REPEAT:
+            _LOG.info("auto trading is off on %s; told on %s, not again", state.day, last)
+            return state
+        self._post(f"[매매] {state.day} {AUTO_OFF_TEXT}")
+        return replace(state, notices=(*state.notices, AUTO_OFF_TOLD))
+
+    def _auto_request(self) -> str | None:
+        """텔레그램의 `/auto off`·`/auto on` 요청을 스위치에 옮긴다. 그날의 단계보다 먼저 부른다(13.10).
+
+        받은 끄기를 쓰지 못했거나 요청을 가져오지 못했으면 그 까닭을 돌려준다(그 tick은 주문하지 않는다).
+        """
+        try:
+            request = self._folder.take_auto_request()
+        except AutoRequestError as error:
+            self._post(f"[자동 투자] 요청 파일을 읽지 못해 지웠다. 다시 보낸다: {error}")
+            return None
+        except OSError as error:
+            _LOG.error("cannot take the auto trading request: %s", type(error).__name__)
+            return f"요청 파일을 가져오지 못함({type(error).__name__})"
+        if request is None:
+            return None
+        text = self._turn_off(request) if not request.enabled else self._turn_on(request)
+        if text is None:
+            # 끄기를 쓰지 못했다. 요청을 남겨 다음 tick에 다시 한다.
+            return "끄기를 스위치에 쓰지 못함"
+        self._post(text)
+        try:
+            self._folder.finish_auto_request()
+        except OSError as error:
+            _LOG.error("cannot remove the auto trading request: %s", type(error).__name__)
+        return None
+
+    def _turn_off(self, request: AutoRequest) -> str | None:
+        """끄기는 오래되어도 적용한다. 스위치를 쓰지 못하면 한 번 알리고 None(다시 함)이다."""
+        now = self._now()
+        late = now - request.requested_at > AUTO_REQUEST_LIMIT
+        try:
+            paths = AccountPaths(self._settings.trading_dir)
+            current = read_auto_switch(paths)
+            if current.problem is None and not current.enabled:
+                return "[자동 투자] 이미 꺼져 있다."
+            set_auto_switch(paths, enabled=False, by="telegram", reason=request.reason, at=now)
+        except AutoSwitchError as error:
+            key = (now.date(), f"auto-off-{request.requested_at.isoformat()}")
+            if key not in self._told:
+                self._told.add(key)
+                self._post(f"[자동 투자] 끄지 못했다. 30초마다 다시 한다. 지금 막으려면 /halt를 쓴다: {error}")
+            return None
+        except (ValueError, TypeError) as error:
+            return f"[자동 투자] 바꾸지 못했다: {error}"
+        _LOG.info("auto trading turned off from telegram")
+        why = f"(까닭: {request.reason})." if request.reason else "."
+        if late:
+            return f"[자동 투자] 요청이 늦게 닿았지만({_moment(request.requested_at)}) 껐다{why}"
+        return f"[자동 투자] 껐다{why}"
+
+    def _turn_on(self, request: AutoRequest) -> str:
+        """켜기는 늦은 것, 스위치가 그 뒤에 바뀐 것, 미래 시각의 것을 거른다."""
+        now = self._now()
+        at = _moment(request.requested_at)
+        if now - request.requested_at > AUTO_REQUEST_LIMIT:
+            return f"[자동 투자] 켜기 요청이 늦게 닿아({at}) 켜지 않았다. 다시 보낸다."
+        if request.requested_at - now > AUTO_REQUEST_SKEW:
+            return "[자동 투자] 켜기 요청의 시각이 미래라 켜지 않았다."
+        try:
+            paths = AccountPaths(self._settings.trading_dir)
+            current = read_auto_switch(paths)
+            if current.problem is None and current.enabled:
+                return "[자동 투자] 이미 켜져 있다."
+            if current.changed_at is not None and request.requested_at < current.changed_at:
+                by = _BY_TEXT.get(current.changed_by or "", current.changed_by or "다른 곳")
+                return f"[자동 투자] 켜기 요청({at})보다 뒤에 {by}에서 바꿔 켜지 않았다."
+            set_auto_switch(paths, enabled=True, by="telegram", reason=None, at=now)
+        except (AutoSwitchError, ValueError, TypeError) as error:
+            return f"[자동 투자] 바꾸지 못했다: {error}"
+        _LOG.info("auto trading turned on from telegram")
+        return "[자동 투자] 켰다."
 
     def _after_close(self, day: date) -> None:
         """장 마감 뒤 체결을 적고 투자 이력을 올린다. 실패하면 정한 간격으로 다시 하고 끝내 안 되면 한 번 알린다.
@@ -814,6 +983,10 @@ def _is_plain_file_name(name: object) -> bool:
         and "\\" not in name
         and "\0" not in name
     )
+
+
+def _moment(at: datetime) -> str:
+    return at.astimezone(_KST).strftime("%m-%d %H:%M")
 
 
 def _order_started(state: TradingDayState) -> bool:

@@ -19,6 +19,9 @@ from roboframework.market import require_aware
 TELEGRAM_DIR_ENV = "ROBOFRAMEWORK_TELEGRAM_DIR"
 STATE_FILE_NAME = "bot_state.json"
 LOCK_FILE_NAME = "bot.lock"
+# /auto off·on의 요청(14.3, 13.10). 봇이 쓰고 매매 서비스가 읽어 지운다.
+AUTO_REQUEST_NAME = "auto_request.json"
+_AUTO_TAKING = ".auto_request.taking"
 _OUTBOX = "outbox"
 _ANSWERS = "answers"
 _FAILED = "failed"
@@ -47,6 +50,25 @@ class StoredAnswer:
     decision: str
     expired: bool
     answered_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AutoRequest:
+    """`/auto off`·`/auto on`의 요청 하나.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
+
+    enabled: bool
+    reason: str | None
+    requested_at: datetime
+
+
+class AutoRequestError(Exception):
+    """요청 파일을 읽지 못했다. 파일은 이미 치웠다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+    """
 
 
 class TelegramFolder:
@@ -144,6 +166,62 @@ class TelegramFolder:
             return None
         return answer
 
+    def write_auto_request(self, request: AutoRequest) -> None:
+        """자동 투자 요청을 둔다. 앞의 요청이 남아 있으면 덮는다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+        """
+        if not isinstance(request.enabled, bool):
+            raise TypeError("enabled must be bool")
+        _write_private(
+            self._folder / AUTO_REQUEST_NAME,
+            {
+                "enabled": request.enabled,
+                "reason": request.reason,
+                "requested_at": require_aware(request.requested_at, "requested_at").isoformat(),
+            },
+        )
+
+    def peek_auto_request(self) -> AutoRequest | None:
+        """아직 처리되지 않은 요청을 지우지 않고 읽는다. 없거나 모양이 틀리면 None이다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+        """
+        try:
+            return _auto_request(self._folder / AUTO_REQUEST_NAME)
+        except AutoRequestError:
+            return None
+
+    def take_auto_request(self) -> AutoRequest | None:
+        """처리할 요청을 가져온다. 없으면 None이다. 지우지 않으므로 다 처리한 뒤 finish_auto_request를 부른다.
+
+        처리하던 요청(`.auto_request.taking`)이 남아 있으면 그것부터 준다(옮긴 뒤 죽었을 때). 아니면
+        `auto_request.json`을 그 이름으로 옮긴 뒤 읽는다. 읽는 사이에 봇이 둔 새 요청은 다음에 준다.
+        읽지 못하면 지우고 AutoRequestError다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+        """
+        taking = self._folder / _AUTO_TAKING
+        if not taking.exists():
+            try:
+                os.replace(self._folder / AUTO_REQUEST_NAME, taking)
+            except FileNotFoundError:
+                return None
+            sync_folder(self._folder)
+        try:
+            return _auto_request(taking)
+        except AutoRequestError:
+            self.finish_auto_request()
+            raise
+
+    def finish_auto_request(self) -> None:
+        """처리한 요청을 지운다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1310-자동-투자-스위치
+        """
+        (self._folder / _AUTO_TAKING).unlink(missing_ok=True)
+        sync_folder(self._folder)
+
     def _answer_path(self, request_id: str) -> Path:
         if not isinstance(request_id, str) or not request_id or "/" in request_id:
             raise ValueError(f"bad request id {request_id!r}")
@@ -154,6 +232,24 @@ class TelegramFolder:
         path = self._folder / _OUTBOX / name
         _write_private(path, content)
         return path
+
+
+def _auto_request(path: Path) -> AutoRequest | None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as error:
+        raise AutoRequestError(f"{path.name} cannot be read: {type(error).__name__}") from None
+    try:
+        data = json.loads(text)
+        enabled, reason = data["enabled"], data.get("reason")
+        if not isinstance(enabled, bool) or not (reason is None or isinstance(reason, str)):
+            raise TypeError("wrong field types")
+        at = require_aware(datetime.fromisoformat(data["requested_at"]), "requested_at")
+    except (ValueError, KeyError, TypeError, RecursionError) as error:
+        raise AutoRequestError(f"{path.name} is malformed: {type(error).__name__}") from None
+    return AutoRequest(enabled=enabled, reason=reason, requested_at=at)
 
 
 def _write_private(path: Path, content: dict[str, Any]) -> None:

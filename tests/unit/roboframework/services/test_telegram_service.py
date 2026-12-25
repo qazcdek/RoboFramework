@@ -289,3 +289,168 @@ def test_status_shows_the_member_session(tmp_path: Path) -> None:
     )
     text = loop.answer_command("status", ())
     assert text.endswith("[이력 올리기]\n이력 올리기: 다시 로그인함 (2027-01-04 07:40 확인)")
+
+
+# ---- 자동 투자 스위치(14.4, 13.10) ----
+
+
+def _auto_loop(tmp_path: Path) -> tuple[BotLoop, FakeBot, TelegramFolder, FakeCommands, Path]:
+    trading, telegram = tmp_path / "trading", tmp_path / "telegram"
+    trading.mkdir()
+    telegram.mkdir()
+    bot, folder, commands = FakeBot(), TelegramFolder(telegram), FakeCommands()
+    loop = BotLoop(bot, folder, commands, threading.Event(), clock=lambda: NOW, trading_dir=trading)
+    return loop, bot, folder, commands, trading
+
+
+def test_auto_shows_the_switch_without_writing(tmp_path: Path) -> None:
+    """/auto는 계좌 폴더의 스위치를 읽기만 한다. 없으면 켜짐, 꺼졌으면 바꾼 곳과 시각과 까닭, 망가졌으면 꺼짐과 까닭.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    import json
+
+    loop, _, _, commands, trading = _auto_loop(tmp_path)
+    assert loop.answer_command("auto", ()) == "[자동 투자] 켜짐"
+    switch = trading / "auto_trading.json"
+    switch.write_text(
+        json.dumps({"enabled": False, "changed_at": "2027-01-04T00:00:00+00:00", "changed_by": "app", "reason": "연말 휴가"})
+    )
+    assert loop.answer_command("auto", ("status",)) == "[자동 투자] 꺼짐 (앱, 2027-01-04 09:00, 까닭: 연말 휴가)"
+    switch.write_text("{broken")
+    assert loop.answer_command("auto", ()).startswith("[자동 투자] 꺼짐 (스위치 파일이 망가짐: auto_trading.json")
+    assert commands.calls == []
+    assert sorted(path.name for path in trading.iterdir()) == ["auto_trading.json"]
+
+
+def test_auto_off_and_on_hand_a_request_to_the_trading_service(tmp_path: Path) -> None:
+    """/auto off [까닭]과 /auto on은 텔레그램 폴더에 요청 하나를 두고(요청 시각은 메시지의 보낸 시각), 스위치 파일은 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    from roboframework.services.telegram_service import AUTO_HANDED, AUTO_OFF_HANDED
+
+    loop, _, folder, commands, trading = _auto_loop(tmp_path)
+    sent = NOW - timedelta(minutes=3)
+    reply = loop.answer_command("auto", ("off", "연말", "휴가"), sent_at=sent)
+    assert reply == AUTO_OFF_HANDED
+    assert "도는 중이면 끝난 뒤에 바뀐다" in reply and "/halt" in reply
+    request = folder.peek_auto_request()
+    assert (request.enabled, request.reason, request.requested_at) == (False, "연말 휴가", sent)
+    assert loop.answer_command("auto", ()).endswith("\n처리를 기다리는 요청: 끄기")
+
+    assert folder.take_auto_request() == request
+    folder.finish_auto_request()
+    assert loop.answer_command("auto", ("ON", "ignored"), sent_at=NOW) == AUTO_HANDED
+    request = folder.peek_auto_request()
+    assert (request.enabled, request.reason, request.requested_at) == (True, None, NOW)
+    assert not (trading / "auto_trading.json").exists()
+    assert commands.calls == []
+
+
+def test_on_does_not_overwrite_a_pending_off(tmp_path: Path) -> None:
+    """처리되지 않은 끄기가 있으면 켜기는 그것을 덮지 않고 넘기지 않는다. 끄기는 켜기를 덮는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    from roboframework.services.telegram_service import AUTO_ON_HELD
+
+    loop, _, folder, _, _ = _auto_loop(tmp_path)
+    loop.answer_command("auto", ("off",), sent_at=NOW)
+    assert loop.answer_command("auto", ("on",), sent_at=NOW) == AUTO_ON_HELD
+    assert folder.peek_auto_request().enabled is False
+
+    folder.take_auto_request()
+    folder.finish_auto_request()
+    loop.answer_command("auto", ("on",), sent_at=NOW)
+    loop.answer_command("auto", ("off",), sent_at=NOW)
+    assert folder.peek_auto_request().enabled is False
+
+
+def test_handle_passes_the_message_time(setup) -> None:
+    """받은 명령은 메시지의 보낸 시각을 요청 시각으로 넘긴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    loop, bot, folder, _ = setup
+    sent = NOW - timedelta(minutes=20)
+    seen: list[object] = []
+    loop.answer_command = lambda name, args, sent_at=None: seen.append(sent_at) or "ok"  # type: ignore[method-assign]
+    bot.events = [Command(name=CommandName.HELP, args=(), message_id=1, sent_at=sent)]
+    loop.step()
+    assert seen == [sent]
+
+
+def test_auto_refuses_bad_reasons_and_words(tmp_path: Path) -> None:
+    """200자를 넘는 까닭과 모르는 말은 요청을 두지 않고 까닭을 답한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    loop, _, folder, _, _ = _auto_loop(tmp_path)
+    assert loop.answer_command("auto", ("off", "x" * 201)).startswith("[자동 투자] 까닭이 틀려 넘기지 않았다")
+    assert loop.answer_command("auto", ("maybe",)).startswith("[자동 투자] /auto, /auto off")
+    assert folder.peek_auto_request() is None
+
+
+def test_help_tells_auto_from_halt() -> None:
+    """도움말에 /auto와 긴급 정지와의 차이가 한 줄 있다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    assert "/auto" in HELP_TEXT
+    assert "긴급 정지는 지금 모든 주문을 바로 막고, 자동 투자 끄기는 앞으로 매일의 새 매매를 하지 않는" in HELP_TEXT
+
+
+def test_commands_from_another_chat_are_not_heard(tmp_path: Path) -> None:
+    """진짜 연결(가짜 HTTP)로 받으면 정한 대화가 아닌 곳의 /halt, /auto off는 듣지 않고, 정한 대화의 /auto off는 보낸 시각과 함께 요청이 된다.
+
+    @doc: knowledge/semantic/design/Deploy.md#144-명령
+    """
+    import json
+
+    from roboframework.marketdata.http import HttpResponse
+    from roboframework.notify.telegram import TelegramBot
+
+    ours, other = 1001, 2002
+    batches: list[list[dict]] = [
+        [],
+        [
+            {"update_id": 1, "message": {"message_id": 1, "date": 0, "chat": {"id": other}, "text": "/halt stop"}},
+            {"update_id": 2, "message": {"message_id": 2, "date": 0, "chat": {"id": other}, "text": "/auto off"}},
+            {"update_id": 3, "message": {"message_id": 3, "date": 0, "chat": {"id": ours}, "text": "/status"}},
+            {"update_id": 4, "message": {"message_id": 4, "date": 1798934400, "chat": {"id": ours}, "text": "/auto off 휴가"}},
+        ],
+    ]
+    sent: list[str] = []
+
+    def http(request):
+        method = request.url.rsplit("/", 1)[1]
+        payload = json.loads(request.body)
+        if method == "getUpdates":
+            result: object = batches.pop(0) if batches else []
+        elif method == "sendMessage":
+            assert payload["chat_id"] == ours
+            sent.append(payload["text"])
+            result = {"message_id": 10 + len(sent), "chat": {"id": ours}, "date": 0}
+        else:
+            result = True
+        return HttpResponse(status=200, body=json.dumps({"ok": True, "result": result}).encode())
+
+    telegram, trading = tmp_path / "telegram", tmp_path / "trading"
+    telegram.mkdir()
+    trading.mkdir()
+    folder = TelegramFolder(telegram)
+    bot = TelegramBot(
+        token="123456:test-token-not-real", chat_id=ours, state_path=folder.state_file,
+        call_interval=timedelta(0), http=http, clock=lambda: NOW,
+    )
+    commands = FakeCommands()
+    loop = BotLoop(bot, folder, commands, threading.Event(), clock=lambda: NOW, trading_dir=trading)
+    loop.step()
+    loop.step()
+
+    assert commands.calls == [("roboframework.trading", ("status",)), ("roboframework.risk", ("status",))]
+    request = folder.peek_auto_request()  # 정한 대화의 /auto off만 닿았다
+    assert request is not None and (request.enabled, request.reason) == (False, "휴가")
+    assert request.requested_at == datetime.fromtimestamp(1798934400, UTC)
+    assert len(sent) == 2

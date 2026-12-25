@@ -1,6 +1,6 @@
 """텔레그램 봇 서비스: 연결을 쥐는 유일한 프로세스. 보낼 함을 보내고 명령과 버튼 응답을 받는다.
 
-봇은 긴급 정지를 켜고 끄며 상태를 보일 뿐이고, 한도·실전 사용·주문을 바꾸는 명령은 없다.
+봇은 긴급 정지를 켜고 끄며 상태를 보이고 자동 투자를 끄고 켜는 요청을 넘길 뿐이고, 한도·실전 사용·주문을 바꾸는 명령은 없다.
 
 @doc: knowledge/semantic/design/Deploy.md#14-텔레그램-봇-서비스
 """
@@ -16,17 +16,19 @@ from pathlib import Path
 from types import TracebackType
 from typing import Protocol
 
-from roboframework.market import require_aware
+from roboframework.market import Market, require_aware
 from roboframework.services.commands import CommandResult, RunModule
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.services.telegram_folder import (
     TELEGRAM_DIR_ENV,
+    AutoRequest,
     OutboxItem,
     StoredAnswer,
     TelegramFolder,
 )
 
 _LOG = logging.getLogger(LOGGER_NAME)
+_KST = Market.KR.timezone
 POLL_TIMEOUT = 10
 COMMAND_TIMEOUT = 30.0
 CONFLICT_WAIT = 60.0
@@ -39,8 +41,16 @@ HELP_TEXT = (
     "쓸 수 있는 명령:\n"
     "/status 주문 기록과 위험 관리 상태\n"
     "/halt [까닭] 긴급 정지를 켠다\n"
-    "/resume 긴급 정지를 끈다"
+    "/resume 긴급 정지를 끈다\n"
+    "/auto 자동 투자 상태, /auto off [까닭], /auto on 끄고 켠다\n"
+    "긴급 정지는 지금 모든 주문을 바로 막고, 자동 투자 끄기는 앞으로 매일의 새 매매를 하지 않는 평소의 설정이다."
 )
+AUTO_HANDED = "[자동 투자] 요청을 매매 서비스에 넘겼다. 30초 안에 바꾸고 알린다."
+AUTO_OFF_HANDED = (
+    AUTO_HANDED + " 주문이나 시험 회차가 도는 중이면 끝난 뒤에 바뀐다. 지금 막으려면 /halt를 쓴다."
+)
+AUTO_ON_HELD = "[자동 투자] 끄기 요청이 아직 처리되지 않아 켜기를 넘기지 않았다. 30초 뒤에 다시 보낸다."
+_BY_TEXT = {"app": "앱", "telegram": "텔레그램", "command": "명령"}
 
 
 class TelegramInUseError(Exception):
@@ -203,10 +213,10 @@ class BotLoop:
             )
             _LOG.info("answer %s for %s", event.decision, event.request_id)
         elif isinstance(event, Command):
-            self._reply(self.answer_command(str(event.name), event.args))
+            self._reply(self.answer_command(str(event.name), event.args, sent_at=event.sent_at))
 
-    def answer_command(self, name: str, args: tuple[str, ...]) -> str:
-        """명령 하나의 답 글."""
+    def answer_command(self, name: str, args: tuple[str, ...], *, sent_at: datetime | None = None) -> str:
+        """명령 하나의 답 글. sent_at은 메시지의 보낸 시각이다(없으면 지금)."""
         if name == "status":
             trading = self._run_module("roboframework.trading", ["status"], COMMAND_TIMEOUT, True)
             risk = self._run_module("roboframework.risk", ["status"], COMMAND_TIMEOUT, True)
@@ -225,7 +235,67 @@ class BotLoop:
         if name == "resume":
             result = self._run_module("roboframework.risk", ["resume"], COMMAND_TIMEOUT, True)
             return f"[긴급 정지 끄기]\n{_shown(result)}"
+        if name == "auto":
+            return self.answer_auto(args, sent_at=sent_at)
         return HELP_TEXT
+
+    def answer_auto(self, args: tuple[str, ...], *, sent_at: datetime | None = None) -> str:
+        """`/auto`의 답. 상태는 스위치 파일을 읽기만 하고, 끄고 켜기는 텔레그램 폴더에 요청을 둔다.
+
+        요청 시각은 메시지의 보낸 시각이다. 처리되지 않은 끄기가 있으면 켜기로 덮지 않는다.
+
+        @doc: knowledge/semantic/design/Deploy.md#144-명령
+        """
+        from roboframework.trading.auto_switch import require_reason
+
+        action = args[0].lower() if args else "status"
+        if action not in ("on", "off", "status"):
+            return "[자동 투자] /auto, /auto off [까닭], /auto on 가운데 하나를 쓴다."
+        if action == "status":
+            return self._auto_status()
+        reason = " ".join(args[1:]) or None
+        if action == "on":
+            reason = None
+        try:
+            require_reason(reason)
+        except (TypeError, ValueError) as error:
+            return f"[자동 투자] 까닭이 틀려 넘기지 않았다: {error}"
+        at = require_aware(sent_at if sent_at is not None else self._clock(), "sent_at")
+        if action == "on":
+            pending = self._folder.peek_auto_request()
+            if pending is not None and not pending.enabled:
+                return AUTO_ON_HELD
+        try:
+            self._folder.write_auto_request(AutoRequest(enabled=action == "on", reason=reason, requested_at=at))
+        except OSError as error:
+            return f"[자동 투자] 요청을 두지 못했다: {type(error).__name__}"
+        return AUTO_HANDED if action == "on" else AUTO_OFF_HANDED
+
+    def _auto_status(self) -> str:
+        from roboframework.trading.accounts import AccountPaths
+        from roboframework.trading.auto_switch import read_auto_switch
+
+        if self._trading_dir is None:
+            return "[자동 투자] 계좌 폴더가 설정되지 않아 상태를 알 수 없다."
+        try:
+            switch = read_auto_switch(AccountPaths(self._trading_dir))
+        except ValueError as error:
+            return f"[자동 투자] 상태를 읽지 못했다: {error}"
+        if switch.problem is not None:
+            text = f"[자동 투자] 꺼짐 (스위치 파일이 망가짐: {switch.problem})"
+        elif switch.enabled:
+            text = "[자동 투자] 켜짐"
+        else:
+            parts = [_BY_TEXT.get(switch.changed_by or "", switch.changed_by or "-")]
+            if switch.changed_at is not None:
+                parts.append(switch.changed_at.astimezone(_KST).strftime("%Y-%m-%d %H:%M"))
+            if switch.reason:
+                parts.append(f"까닭: {switch.reason}")
+            text = f"[자동 투자] 꺼짐 ({', '.join(parts)})"
+        pending = self._folder.peek_auto_request()
+        if pending is not None:
+            text += f"\n처리를 기다리는 요청: {'켜기' if pending.enabled else '끄기'}"
+        return text
 
     def _send(self, item: OutboxItem) -> None:
         content = item.content

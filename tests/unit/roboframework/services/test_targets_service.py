@@ -307,7 +307,7 @@ def test_stale_calendar_waits_and_is_made_again_when_the_close_arrives(tmp_path:
 
     @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
     """
-    assert RETRYABLE_REASONS == {"stale_calendar"}
+    assert RETRYABLE_REASONS == {"stale_calendar", "stale_adjusted"}
     setup = _refused_at_7_30(tmp_path)
     record = _raw(setup)
     assert record["status"] == "waiting" and record["reason"] == "stale_calendar"
@@ -428,3 +428,150 @@ def test_close_arriving_during_the_run_is_not_missed(tmp_path: Path) -> None:
     setup.at(_kst(DAY, 7, 31))
     assert len(setup.calls) == 2
     assert read_result(setup.settings.targets_dir, DAY)["status"] == "done"  # type: ignore[index]
+
+
+_HOLIDAYS_WITH_2026 = {
+    "2026": {"holidays": ["2026-12-31"], "late_open": {}},
+    "2027": {"holidays": ["2027-01-01"], "late_open": {DAY.isoformat(): "10:00"}},
+}
+
+
+def test_wrong_calendar_fails_at_once_without_waiting(tmp_path: Path) -> None:
+    """휴장이라는 날(12-31)에 KOSPI 종가가 있으면 기다려도 낫지 않으므로 기다리지 않고 바로 실패한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    from roboframework.services.targets import CALENDAR_WRONG
+
+    setup = Setup(tmp_path, holidays=_HOLIDAYS_WITH_2026)
+    _close(setup, date(2026, 12, 31))
+    setup.result, setup.writes_file = STALE, False
+    setup.at(_kst(DAY, 7, 30))
+
+    result = read_result(setup.settings.targets_dir, DAY)
+    assert result is not None and result["status"] == "failed"
+    assert result["detail"].startswith(f"{CALENDAR_WRONG}: stale_calendar")
+    setup.at(_kst(DAY, 8))
+    assert len(setup.calls) == 1
+
+
+def test_calendar_that_turns_out_wrong_while_waiting_fails_then(tmp_path: Path) -> None:
+    """기다리다 휴장이라는 날의 종가가 저장되면, 다시 부른 명령이 거부한 그때 바로 실패한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    holidays = {
+        "2026": {"holidays": [], "late_open": {}},
+        "2027": {"holidays": ["2027-01-01"], "late_open": {DAY.isoformat(): "10:00"}},
+    }
+    setup = Setup(tmp_path, holidays=holidays)
+    _close(setup, date(2026, 12, 30))
+    setup.result, setup.writes_file = STALE, False
+    setup.at(_kst(DAY, 7, 30))
+    assert _raw(setup)["status"] == "waiting"  # 직전 거래일(12-31)의 종가가 아직 없다
+
+    _close(setup, date(2027, 1, 1))
+    setup.at(_kst(DAY, 8))
+    assert len(setup.calls) == 2
+    assert _raw(setup)["status"] == "failed"
+    setup.at(_kst(DAY, 8, 30))
+    assert len(setup.calls) == 2
+
+
+def test_calendar_is_wrong_only_when_the_close_is_after_the_previous_trading_day(tmp_path: Path) -> None:
+    """종가가 없거나 휴장일 파일이 그 해를 모르면 틀렸다고 보지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    from roboframework.services.market_days import MarketCalendar
+    from roboframework.services.targets import calendar_is_wrong
+
+    known = tmp_path / "known.json"
+    known.write_text(json.dumps(_HOLIDAYS_WITH_2026))
+    unknown = tmp_path / "unknown.json"
+    unknown.write_text(json.dumps({"2027": {"holidays": [], "late_open": {}}}))
+    calendar = MarketCalendar(known)
+    assert calendar_is_wrong(calendar, DAY, date(2026, 12, 31)) is True
+    assert calendar_is_wrong(calendar, DAY, date(2026, 12, 30)) is False
+    assert calendar_is_wrong(calendar, DAY, date(2026, 12, 29)) is False
+    assert calendar_is_wrong(calendar, DAY, None) is False
+    assert calendar_is_wrong(MarketCalendar(unknown), DAY, date(2026, 12, 31)) is False
+
+
+STALE_ADJUSTED = CommandResult(
+    3,
+    json.dumps({"targets": None, "reason": "stale_adjusted", "message": "2026-12-31 수정주가 1200/2400"}),
+    "error\n",
+)
+
+
+def _touch_adjusted(setup: Setup, content: bytes) -> None:
+    from roboframework.storage.files import market_folder
+
+    folder = market_folder(setup.settings.data_dir, "daily_adjusted", Market.KR)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "2026.parquet").write_bytes(content)
+
+
+def test_stale_adjusted_waits_and_is_made_again_when_adjusted_prices_change(tmp_path: Path) -> None:
+    """수정주가가 모자라 거부되면 기다리고, 마지막 날이 그대로여도 수정주가 파일이 바뀌면 다시 만든다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    setup = Setup(tmp_path)
+    _close(setup, date(2026, 12, 31))
+    _touch_adjusted(setup, b"half")
+    setup.result, setup.writes_file = STALE_ADJUSTED, False
+    setup.at(_kst(DAY, 7, 30))
+
+    record = _raw(setup)
+    assert record["status"] == "waiting" and record["reason"] == "stale_adjusted"
+    assert record["last_data"]["index"] == "2026-12-31" and record["last_data"]["adjusted"] is not None
+    assert record["last_close"] == "2026-12-31"
+    assert read_result(setup.settings.targets_dir, DAY)["reason"] == "stale_adjusted"  # type: ignore[index]
+    setup.at(_kst(DAY, 7, 40))
+    assert len(setup.calls) == 1
+
+    _touch_adjusted(setup, b"all of it")
+    setup.result, setup.writes_file = CommandResult(0, "{}", ""), True
+    setup.at(_kst(DAY, 7, 50))
+    assert len(setup.calls) == 2
+    assert read_result(setup.settings.targets_dir, DAY)["status"] == "done"  # type: ignore[index]
+
+
+def test_stale_adjusted_that_never_resolves_names_the_adjusted_prices(tmp_path: Path) -> None:
+    """마지막 시각까지 수정주가가 오지 않으면 그것을 적고 실패한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    setup = Setup(tmp_path)
+    _close(setup, date(2026, 12, 31))
+    setup.result, setup.writes_file = STALE_ADJUSTED, False
+    setup.at(_kst(DAY, 7, 30))
+    setup.at(_kst(DAY, 9, 30))
+    result = read_result(setup.settings.targets_dir, DAY)
+    assert result is not None and result["status"] == "failed"
+    assert "09:30까지 마지막 날의 수정주가가 오지 않음, 1번 시도" in result["detail"]
+
+
+def test_waiting_written_by_the_old_version_compares_the_close_only(tmp_path: Path) -> None:
+    """옛 판의 기다림(`last_data` 없음)은 KOSPI 종가의 날만 견준다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1372-묵은-종가로-거부된-날-다시-만들기
+    """
+    setup = Setup(tmp_path)
+    _close(setup, date(2026, 12, 30))
+    old = {
+        "day": DAY.isoformat(), "status": "waiting", "reason": "stale_calendar", "detail": "stale_calendar: x",
+        "attempts": 1, "last_close": "2026-12-30", "retry_until": _kst(DAY, 9, 30).isoformat(),
+        "at": _kst(DAY, 7, 30).isoformat(),
+    }  # fmt: skip
+    path = result_path(setup.settings.targets_dir, DAY)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(old))
+    _touch_adjusted(setup, b"changed")
+    setup.at(_kst(DAY, 7, 40))
+    assert setup.calls == []
+    _close(setup, date(2026, 12, 31))
+    setup.at(_kst(DAY, 7, 50))
+    assert len(setup.calls) == 1

@@ -25,7 +25,12 @@ from roboframework.marketdata.kis import (
     KisMarketDataSource,
     KisMasterFile,
 )
-from roboframework.services.collection import BreakPoint, CollectionInterrupted, RetrySoon
+from roboframework.services.collection import (
+    BreakPoint,
+    CollectionInterrupted,
+    EveningRatesStopped,
+    RetrySoon,
+)
 from roboframework.services.collection_settings import CollectionJob, CollectionSettings
 from roboframework.services.collection_state import CollectionState, service_folder
 from roboframework.services.runner import LOGGER_NAME
@@ -243,22 +248,27 @@ def collect_evening(collector: DailyBarCollector) -> str | None:
     """
     collector.collect_provisional_raw()
     first_stop: CollectionStopped | None = None
+    needed_stopped = False
+    # 목표에 필요한 것(지수 종가, 수정주가)이 참, 없어도 목표가 그대로인 것(CD 금리)이 거짓이다.
     steps = (
-        collector.collect_index_closes,
-        collector.collect_kospi200_closes,
-        collector.collect_adjusted,
-        collector.collect_interest_rates,
+        (collector.collect_index_closes, True),
+        (collector.collect_kospi200_closes, True),
+        (collector.collect_adjusted, True),
+        (collector.collect_interest_rates, False),
     )
-    for step in steps:
+    for step, needed in steps:
         try:
             step()
         except CollectionStopped as stop:
             first_stop = first_stop or stop
+            needed_stopped = needed_stopped or needed
             # 공급원 전체가 막혔으면 뒤의 단계도 같은 오류를 낸다.
             if stop.record.kind in _WAIT_LONG_KINDS:
                 break
     if first_stop is not None:
-        raise first_stop
+        if needed_stopped:
+            raise first_stop
+        raise EveningRatesStopped(first_stop.record) from first_stop
     return None
 
 

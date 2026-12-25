@@ -490,3 +490,67 @@ def test_no_morning_retry_on_weekends(tmp_path: Path) -> None:
     world.actions[EVENING] = _evening_stop("TRANSIENT")
     world.run(until=kst(19, 9), jobs=(EVENING,))
     assert world.times(EVENING) == [kst(19, 6, 30), kst(19, 8, 30)]
+
+
+def test_morning_retries_are_not_pulled_when_only_rates_failed(tmp_path: Path) -> None:
+    """원주가, 지수 종가, 수정주가는 받고 CD 금리만 멈췄으면(EveningRatesStopped) 아침에도 2시간 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+    from roboframework.services.collection import EveningRatesStopped
+
+    def extras() -> str | None:
+        raise EveningRatesStopped(
+            StopRecord(collector="daily_rates", kind="TRANSIENT", action="확인한다.", stopped_at=kst(15, 6, 30))
+        )
+
+    world = World(tmp_path, kst(15, 6, 30))
+    world.actions[EVENING] = extras
+    world.run(until=kst(15, 9), jobs=(EVENING,))
+    assert world.times(EVENING) == [kst(15, 6, 30), kst(15, 8, 30)]
+
+
+@pytest.mark.parametrize(
+    ("failing", "extras_only"),
+    [
+        ({"collect_adjusted"}, False),
+        ({"collect_interest_rates"}, True),
+        ({"collect_adjusted", "collect_interest_rates"}, False),
+        ({"collect_index_closes"}, False),
+        ({"collect_kospi200_closes", "collect_interest_rates"}, False),
+    ],
+)
+def test_evening_marks_stops_that_left_the_target_inputs_whole(failing: set[str], extras_only: bool) -> None:
+    """저녁 일봉은 지수 종가나 수정주가가 멈췄으면 멈춤을 그대로, CD 금리만 멈췄으면 EveningRatesStopped로 낸다. 단계는 모두 해 본다.
+
+    @doc: knowledge/semantic/design/Deploy.md#84-순서와-실패
+    """
+    from roboframework.services.collection import EveningRatesStopped
+    from roboframework.services.collection_jobs import collect_evening
+
+    called: list[str] = []
+
+    class Collector:
+        def __getattr__(self, name: str):
+            def step() -> None:
+                called.append(name)
+                if name in failing:
+                    raise CollectionStopped(
+                        StopRecord(collector=name, kind="TRANSIENT", action="확인한다.", stopped_at=kst(14, 21))
+                    )
+
+            return step
+
+    with pytest.raises(CollectionStopped) as raised:
+        collect_evening(Collector())  # type: ignore[arg-type]
+
+    assert isinstance(raised.value, EveningRatesStopped) is extras_only
+    first = next(name for name in called if name in failing)
+    assert raised.value.record.collector == first
+    assert called == [
+        "collect_provisional_raw",
+        "collect_index_closes",
+        "collect_kospi200_closes",
+        "collect_adjusted",
+        "collect_interest_rates",
+    ]
