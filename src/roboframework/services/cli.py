@@ -1,5 +1,5 @@
 """서비스 실행기의 명령줄: `run <서비스>`, `book homework`, `healthcheck`, `status`, `split-secrets`,
-`docker-cleanup`, `gpu-check`.
+`docker-cleanup`, `engine-api`, `gpu-check`.
 
 @doc: knowledge/semantic/design/Deploy.md#6-명령줄
 """
@@ -12,6 +12,7 @@ import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from types import FrameType
 
 from roboframework.services.runner import (
@@ -57,6 +58,8 @@ def main(
         from roboframework.services.docker_cleanup import run_cli
 
         return run_cli(args.action, as_json=args.json, environ=env)
+    if args.command == "engine-api":
+        return _engine_api(args, env)
     return _healthcheck(env)
 
 
@@ -97,11 +100,33 @@ def _build_parser() -> argparse.ArgumentParser:
         "action", choices=["preview", "run", "status", "enable", "disable", "apply"]
     )
     cleanup.add_argument("--json", action="store_true", help="write one JSON object")
+    api = commands.add_parser(
+        "engine-api", help="check or start the engine api with the trading container's folders"
+    )
+    api.add_argument("action", choices=["check", "run"])
+    api.add_argument("--env-file", help="env file to read (default: .env in this folder)")
+    api.add_argument("--port", type=int, default=8731)
+    api.add_argument("--json", action="store_true", help="write one JSON object")
     gpu = commands.add_parser(
         "gpu-check", help="exit 0 if PyTorch and XGBoost both compute on an NVIDIA GPU"
     )
     gpu.add_argument("--json", action="store_true", help="write one JSON object")
     return parser
+
+
+def _engine_api(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    from pathlib import Path
+
+    from roboframework.services.engine_api import run_cli
+
+    if args.env_file:
+        env_file: Path | None = Path(args.env_file).expanduser()
+    else:
+        default = Path.cwd() / ".env"
+        env_file = default if default.exists() else None
+    return run_cli(
+        args.action, env_file=env_file, port=args.port, as_json=args.json, environ=environ
+    )
 
 
 def _run(role: ServiceRole, environ: Mapping[str, str], stop: threading.Event | None) -> int:
@@ -267,7 +292,14 @@ def _run_telegram(
         folder = TelegramFolder(TelegramServiceSettings.from_env(environ).telegram_dir)
         bot = TelegramBot.from_env(state_path=folder.state_file, environ=environ, lookup=_lookup(environ))
         with TelegramLock(folder):
-            loop = BotLoop(bot, folder, ModuleRunner(environ, stop), stop, clock=_utc_now)
+            loop = BotLoop(
+                bot,
+                folder,
+                ModuleRunner(environ, stop),
+                stop,
+                clock=_utc_now,
+                trading_dir=_trading_dir(environ),
+            )
             _logger.info("telegram folder %s", folder.folder)
             return run_service(ServiceRole.TELEGRAM, settings, stop, work=loop.run)
     except (ValueError, OSError, TelegramError) as error:
@@ -396,7 +428,22 @@ def _status(environ: Mapping[str, str]) -> int:
             text = f"[숙제]\n  숙제 설정이 틀림: {error}"
         print()
         print(text)
+    trading_dir = _trading_dir(environ)
+    if trading_dir is not None:
+        from roboframework.services.session_check import status_line
+
+        print()
+        print(f"[이력 올리기]\n  {status_line(trading_dir)}")
     return 0
+
+
+def _trading_dir(environ: Mapping[str, str]) -> Path | None:
+    """계좌 폴더. 없거나 폴더가 아니면 None(상태 보기에 회원 로그인 확인을 붙이지 않는다)."""
+    raw = environ.get("ROBOFRAMEWORK_TRADING_DIR", "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() and path.is_dir() else None
 
 
 def _book(environ: Mapping[str, str], *, at: str | None, cancel: str | None) -> int:

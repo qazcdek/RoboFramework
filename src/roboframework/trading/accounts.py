@@ -70,6 +70,14 @@ class AccountPaths:
     def supabase_session_file(self) -> Path:
         return self.folder / "supabase_session.json"
 
+    @property
+    def owner_file(self) -> Path:
+        return self.folder / "supabase_owner.json"
+
+    @property
+    def auto_sign_in_file(self) -> Path:
+        return self.folder / "supabase_auto_sign_in.json"
+
     def session_file(self, environ: Mapping[str, str]) -> Path:
         """회원 계정의 세션 파일. ROBOFRAMEWORK_SUPABASE_SESSION(절대 경로)이 있으면 그것이다.
 

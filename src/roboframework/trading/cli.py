@@ -1,10 +1,11 @@
-"""주문 구성 요소 명령줄: adopt, transfer, run, status, sync, sign-in, sign-out.
+"""주문 구성 요소 명령줄: adopt, transfer, run, status, sync, sign-in, sign-out, check-session.
 
 @doc: knowledge/semantic/design/EngineTrading.md#9-명령
 """
 
 import argparse
 import getpass
+import json
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -24,6 +25,15 @@ from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.fills import FillReport, record_fills
 from roboframework.trading.history import PostgrestClient, SyncError, SyncSummary, sync_history
 from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal
+from roboframework.trading.member import require_email, sign_in_member, sign_out_member
+from roboframework.trading.session_keeper import (
+    SessionCheck,
+    SessionStatus,
+    keep_session,
+    password_stamp,
+    stored_credentials,
+)
+from roboframework.trading.owner import OwnerError, check_owner
 from roboframework.trading.prices import MarketView, StalePricesError, read_market
 from roboframework.trading.results import (
     EXIT_OK,
@@ -84,8 +94,8 @@ def main(
             return _status(paths, env, now())
         if args.command == "fills":
             return _fills(paths, env, args, now, broker_factory or _default_broker)
-        if args.command in ("sync", "sign-in", "sign-out"):
-            return _account_command(args, paths, env, http=http, lookup=lookup, prompt=password_prompt)
+        if args.command in ("sync", "sign-in", "sign-out", "check-session"):
+            return _account_command(args, paths, env, http=http, lookup=lookup, prompt=password_prompt, now=now)
         market = read_market(_data_dir(env), now().astimezone(_SEOUL).date())
         cost_model = KisCostModel.bankis()
         runner = OrderRunner(
@@ -128,6 +138,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sign_in = commands.add_parser("sign-in", help="sign in to the member account (asks the password)")
     sign_in.add_argument("--email", required=True)
     commands.add_parser("sign-out", help="sign out of the member account")
+    check = commands.add_parser("check-session", help="check the member session; renew or sign in again if needed")
+    check.add_argument("--json", action="store_true", help='print {"status": ..., "detail": ...}')
     return parser
 
 
@@ -251,6 +263,7 @@ def _account_command(
     http: Callable[[HttpRequest], HttpResponse] | None,
     lookup: Callable[[str], str | None] | None,
     prompt: Callable[[str], str] | None,
+    now: Callable[[], datetime],
 ) -> int:
     seen: dict[str, str | None] = {}
 
@@ -264,15 +277,60 @@ def _account_command(
         return seen[name]
 
     try:
-        auth = SupabaseAuth.from_env(session_path=paths.session_file(env), lookup=capture, environ=env, http=http)
+        target = paths.session_file(env)
+
+        def make_auth(session_path: Path) -> SupabaseAuth:
+            return SupabaseAuth.from_env(session_path=session_path, lookup=capture, environ=env, http=http)
+
+        if args.command in ("check-session", "sync"):
+
+            def secret(name: str) -> str | None:
+                if lookup is not None:
+                    return lookup(name)
+                from roboframework.secrets import get_secret
+
+                return get_secret(name, environ=env)
+
+            check = keep_session(
+                paths,
+                make_auth,
+                target,
+                credentials=lambda: stored_credentials(secret),
+                password_stamp=lambda: password_stamp(env),
+                at=now(),
+                ask_server=args.command == "check-session",
+            )
+            if args.command == "check-session":
+                return _print_session(check, as_json=args.json)
+            if check.status is SessionStatus.NOT_CONFIGURED:
+                print(f"error: {check.detail}", file=sys.stderr)
+                return EXIT_USAGE
+            if not check.status.usable:
+                print(f"stopped: {check.status.value}: {check.detail}", file=sys.stderr)
+                return EXIT_STOPPED
+            if check.status is not SessionStatus.OK:
+                print(f"session: {check.status.value}")
+        auth = make_auth(target)
         if args.command == "sign-in":
-            auth.sign_in(args.email, (prompt or getpass.getpass)("password: "))
+            try:
+                require_email(args.email)
+            except ValueError as error:
+                print(f"error: {error}", file=sys.stderr)
+                return EXIT_USAGE
+            password = (prompt or getpass.getpass)("password: ")
+            signed = sign_in_member(paths, make_auth, target, args.email, password, at=now())
             print("signed in")
+            if signed.owner_newly_bound:
+                print("this member now owns the account folder")
             return EXIT_OK
         if args.command == "sign-out":
-            auth.sign_out()
+            # 세션을 지우기 전에 그 회원을 주인으로 정한다. 정하지 못하면 OwnerError로 로그아웃하지 않는다.
+            sign_out_member(paths, auth, target, at=now())
             print("signed out")
             return EXIT_OK
+        member = auth.session_user()
+        if member is not None:
+            check_owner(paths, member.id, at=now())
         client = PostgrestClient(
             url=env["SUPABASE_URL"].strip(),
             publishable_key=str(seen["SUPABASE_PUBLISHABLE_KEY"]).strip(),
@@ -294,7 +352,18 @@ def _account_command(
     except SyncError as error:
         print(f"stopped: {error} (run sync again to continue)", file=sys.stderr)
         return EXIT_STOPPED
+    except OwnerError as error:
+        print(f"stopped: {error}", file=sys.stderr)
+        return EXIT_STOPPED
     return _print_summary(summary)
+
+
+def _print_session(check: SessionCheck, *, as_json: bool) -> int:
+    if as_json:
+        print(json.dumps({"status": check.status.value, "detail": check.detail}))
+    else:
+        print(f"{check.status.value}: {check.detail}")
+    return EXIT_OK if check.status.usable else EXIT_STOPPED
 
 
 def _print_summary(summary: SyncSummary) -> int:

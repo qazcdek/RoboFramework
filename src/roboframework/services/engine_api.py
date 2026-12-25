@@ -1,0 +1,450 @@
+"""엔진 API를 매매 컨테이너와 같은 폴더로 띄우는 호스트 명령: `engine-api check`와 `engine-api run`.
+
+데스크톱 앱이 자식 프로세스로 부른다. 띄우기 전에 계좌 폴더, 위험 관리 설정, 목표 폴더가
+도는 매매 컨테이너가 붙인 호스트 폴더와 같은지 보고, 다르면 띄우지 않는다. 엔진 API의 코드는
+가져오지 않는다(확인에는 웹 서버 묶음이 필요 없다).
+
+@doc: knowledge/semantic/design/Deploy.md#17-엔진-api-띄우기
+"""
+
+import fcntl
+import json
+import os
+import socket
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, TextIO
+
+DEFAULT_PORT = 8731
+HOST = "127.0.0.1"
+TRADING_PROJECT = "roboframework-trading"
+TRADING_SERVICE = "trading"
+DEFAULT_RISK_NAME = "risk.toml"
+DOCKER_TIMEOUT_SECONDS = 30.0
+
+EXIT_OK = 0
+EXIT_BAD_SETTINGS = 2
+EXIT_RUNNING = 3
+EXIT_PORT_IN_USE = 4
+EXIT_MISMATCH = 5
+
+TRADING_DIR = "ROBOFRAMEWORK_TRADING_DIR"
+TARGETS_DIR = "ROBOFRAMEWORK_TARGETS_DIR"
+RISK_DIR = "ROBOFRAMEWORK_RISK_DIR"
+RISK_NAME = "ROBOFRAMEWORK_RISK_SETTINGS_NAME"
+RISK_SETTINGS = "ROBOFRAMEWORK_RISK_SETTINGS"
+DATA_DIR = "ROBOFRAMEWORK_DATA_DIR"
+# 경로가 아닌 값과 키 저장소의 경로. 키의 값은 넘기지 않는다.
+PASSED_TEXT = ("SUPABASE_URL",)
+PASSED_PATHS = (
+    "ROBOFRAMEWORK_SECRETS_FILE",
+    "ROBOFRAMEWORK_SECRETS_KEY_FILE",
+    "ROBOFRAMEWORK_SUPABASE_SESSION",
+)
+COMPARED = (TRADING_DIR, TARGETS_DIR, RISK_DIR, RISK_NAME, DATA_DIR)
+DAEMON_OFF_MARKS = ("Cannot connect to the Docker daemon", "Is the docker daemon running")
+
+
+class SettingsError(ValueError):
+    """띄울 수 없는 설정(종료 코드 2).
+
+    @doc: knowledge/semantic/design/Deploy.md#173-명령과-종료-코드
+    """
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    """환경 변수 파일을 실행하지 않고 읽는다. setup.sh의 `env_value`와 같은 규칙, 같은 이름은 마지막 줄.
+
+    @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
+    """
+    values: dict[str, str] = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.rstrip("\r").lstrip(" \t")
+        if line.startswith("export ") or line.startswith("export\t"):
+            line = line[len("export") :].lstrip(" \t")
+        name, sep, value = line.partition("=")
+        if not sep or not name or not (name[0].isalpha() or name[0] == "_"):
+            continue
+        if not all(char.isalnum() or char == "_" for char in name):
+            continue
+        if value[:1] in ("'", '"'):
+            mark, rest = value[0], value[1:]
+            end = rest.find(mark)
+            value = rest if end < 0 else rest[:end]
+        else:
+            if value.startswith("#"):
+                value = ""
+            for cut in (" #", "\t#"):
+                index = value.find(cut)
+                if index >= 0:
+                    value = value[:index]
+            value = value.rstrip(" \t")
+        values[name] = value
+    return values
+
+
+@dataclass
+class ApiPlan:
+    """엔진 API에 넘길 값과 확인 결과.
+
+    @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
+    """
+
+    trading_dir: Path | None = None
+    risk_dir: Path | None = None
+    risk_name: str = DEFAULT_RISK_NAME
+    targets_dir: Path | None = None
+    data_dir: Path | None = None
+    passed: dict[str, str] = field(default_factory=dict)
+    container: str = "not_running"
+    problems: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def risk_settings(self) -> Path | None:
+        return None if self.risk_dir is None else self.risk_dir / self.risk_name
+
+    def api_environment(self) -> dict[str, str]:
+        """엔진 API에 더할 환경 변수."""
+        found = dict(self.passed)
+        for name, value in (
+            (TRADING_DIR, self.trading_dir),
+            (RISK_SETTINGS, self.risk_settings),
+            (TARGETS_DIR, self.targets_dir),
+            (DATA_DIR, self.data_dir),
+        ):
+            if value is not None:
+                found[name] = str(value)
+        return found
+
+    def settings_mapping(self) -> dict[str, str | None]:
+        def text(path: Path | None) -> str | None:
+            return None if path is None else str(path)
+
+        return {
+            "trading_dir": text(self.trading_dir),
+            "risk_settings": text(self.risk_settings),
+            "targets_dir": text(self.targets_dir),
+            "data_dir": text(self.data_dir),
+        }
+
+
+Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
+
+
+def run_docker(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    """docker를 셸 없이 부른다. 없으면 FileNotFoundError.
+
+    @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
+    """
+    return subprocess.run(  # 인자 목록으로 부르고 셸을 쓰지 않는다
+        ["docker", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=DOCKER_TIMEOUT_SECONDS,
+    )
+
+
+def plan_api(
+    file_values: Mapping[str, str], shell: Mapping[str, str], *, home: Path, docker: Runner
+) -> ApiPlan:
+    """값을 정하고 도는 매매 컨테이너와 견준다. 설정 오류는 SettingsError다.
+
+    @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
+    """
+    plan = ApiPlan()
+
+    def value(name: str) -> str:
+        from_shell = shell.get(name, "").strip()
+        from_file = file_values.get(name, "").strip()
+        if from_shell and from_file and from_shell != from_file:
+            plan.problems.append(
+                f"셸의 {name}({from_shell})와 환경 변수 파일의 값({from_file})이 다르다. "
+                "매매 컨테이너가 어느 값으로 떴는지 알 수 없으니 한쪽을 지운다."
+            )
+        return from_shell or from_file
+
+    def path(name: str) -> Path | None:
+        text = value(name)
+        if not text:
+            return None
+        found = Path(home / text[2:]) if text.startswith("~/") else Path(text)
+        if text == "~":
+            found = home
+        if not found.is_absolute():
+            raise SettingsError(f"{name} must be an absolute path, got {text}")
+        return found
+
+    plan.trading_dir = path(TRADING_DIR)
+    if plan.trading_dir is None:
+        raise SettingsError(f"{TRADING_DIR} is not set")
+    if not plan.trading_dir.is_dir():
+        raise SettingsError(f"{TRADING_DIR} {plan.trading_dir} is not a folder")
+    plan.targets_dir = path(TARGETS_DIR)
+    plan.risk_dir = path(RISK_DIR)
+    plan.risk_name = value(RISK_NAME) or DEFAULT_RISK_NAME
+    plan.data_dir = path(DATA_DIR)
+    for name in PASSED_TEXT:
+        if text := value(name):
+            plan.passed[name] = text
+    for name in PASSED_PATHS:
+        if (found := path(name)) is not None:
+            plan.passed[name] = str(found)
+    shell_risk = shell.get(RISK_SETTINGS, "").strip()
+    if shell_risk and (plan.risk_settings is None or Path(shell_risk) != plan.risk_settings):
+        plan.problems.append(
+            f"셸의 {RISK_SETTINGS}({shell_risk})가 {RISK_DIR}/{RISK_NAME}의 파일"
+            f"({plan.risk_settings})과 다르다. 셸의 값을 지운다."
+        )
+    if plan.risk_dir is None:
+        plan.warnings.append(
+            f"{RISK_DIR}가 없어 엔진 API의 긴급 정지가 매매 서비스에 닿지 않는다."
+        )
+    _compare_container(plan, docker)
+    return plan
+
+
+def _compare_container(plan: ApiPlan, docker: Runner) -> None:
+    labels = [
+        "--filter",
+        f"label=com.docker.compose.project={TRADING_PROJECT}",
+        "--filter",
+        f"label=com.docker.compose.service={TRADING_SERVICE}",
+    ]
+    try:
+        # 멈췄거나 만들어지기만 한 것도 찾는다. 되살아나면 만들 때의 폴더를 그대로 본다(17.2).
+        listed = docker(["container", "ls", "--all", "--quiet", "--no-trunc", *labels])
+    except FileNotFoundError:
+        plan.container = "no_docker"
+        return
+    except (OSError, subprocess.TimeoutExpired) as error:
+        plan.container = "unreachable"
+        plan.problems.append(f"매매 컨테이너를 볼 수 없다: {error}")
+        return
+    if listed.returncode != 0:
+        if any(mark in listed.stderr for mark in DAEMON_OFF_MARKS):
+            plan.container = "daemon_off"
+            plan.warnings.append(
+                "Docker가 꺼져 있어 매매 컨테이너와 폴더를 견주지 못했다. Docker가 켜지면 옛 폴더로 "
+                "만든 매매 컨테이너가 되살아날 수 있으니 켜진 뒤 다시 확인한다."
+            )
+            return
+        plan.container = "unreachable"
+        plan.problems.append(f"매매 컨테이너를 볼 수 없다: {_last_line(listed.stderr)}")
+        return
+    ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    if not ids:
+        plan.container = "not_running"
+        return
+    running = False
+    for container in ids:
+        state = _compare_one(plan, docker, container)
+        if state is None:
+            return
+        running = running or state == "running"
+    plan.container = "running" if running else "stopped"
+
+
+def _compare_one(plan: ApiPlan, docker: Runner, container: str) -> str | None:
+    """컨테이너 하나의 폴더를 견주고 상태를 돌려준다. 읽지 못했으면 None이다."""
+    # 상태, 붙인 폴더, 위험 관리 설정 한 줄만 읽는다. 다른 환경 변수(키)는 읽지 않는다.
+    template = (
+        "{{.State.Status}}\n{{json .Mounts}}\n{{range .Config.Env}}"
+        f'{{{{if eq (index (split . "=") 0) "{RISK_SETTINGS}"}}}}{{{{.}}}}{{{{end}}}}'
+        "{{end}}"
+    )
+    try:
+        inspected = docker(["container", "inspect", "--format", template, container])
+    except (OSError, subprocess.TimeoutExpired) as error:
+        plan.container = "unreachable"
+        plan.problems.append(f"매매 컨테이너를 볼 수 없다: {error}")
+        return None
+    if inspected.returncode != 0:
+        plan.container = "unreachable"
+        plan.problems.append(f"매매 컨테이너를 볼 수 없다: {_last_line(inspected.stderr)}")
+        return None
+    lines = inspected.stdout.splitlines()
+    state = lines[0].strip() if lines else ""
+    try:
+        mounts = json.loads(lines[1]) if len(lines) > 1 else None
+    except json.JSONDecodeError:
+        mounts = None
+    if not isinstance(mounts, list):
+        plan.container = "unreachable"
+        plan.problems.append("매매 컨테이너가 붙인 폴더를 읽지 못했다.")
+        return None
+    where = "매매 컨테이너" if state == "running" else f"멈춘 매매 컨테이너({state or '상태 모름'})"
+    sources = {
+        mount.get("Destination"): mount.get("Source")
+        for mount in mounts
+        if isinstance(mount, dict)
+    }
+    for target, mine, name in (
+        ("/trading", plan.trading_dir, TRADING_DIR),
+        ("/targets", plan.targets_dir, TARGETS_DIR),
+        ("/risk", plan.risk_dir, RISK_DIR),
+    ):
+        theirs = sources.get(target)
+        if theirs is None:
+            continue
+        if mine is None or not _same(mine, Path(theirs)):
+            plan.problems.append(f"{where}의 {target}는 {theirs}인데 엔진 API의 {name}는 {mine}다.")
+    risk_line = next((line for line in lines[2:] if line.startswith(f"{RISK_SETTINGS}=")), "")
+    their_name = Path(risk_line.partition("=")[2]).name if risk_line else ""
+    if their_name and their_name != plan.risk_name:
+        plan.problems.append(f"{where}의 위험 관리 파일은 {their_name}인데 엔진 API는 {plan.risk_name}다.")
+    data = sources.get("/data")
+    if data is not None and (plan.data_dir is None or not _same(plan.data_dir, Path(data))):
+        plan.warnings.append(f"{where}의 /data는 {data}인데 엔진 API는 {plan.data_dir}다.")
+    return "running" if state == "running" else "stopped"
+
+
+def _same(left: Path, right: Path) -> bool:
+    return os.path.realpath(left) == os.path.realpath(right)
+
+
+def _last_line(text: str) -> str:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1] if lines else "no message"
+
+
+def api_running(token_file: Path) -> bool:
+    """같은 토큰 파일의 엔진 API가 떠 있는지 잠금 파일로 본다. 잠금 파일을 만들지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
+    """
+    lock = token_file.with_name(token_file.name + ".lock")
+    try:
+        handle = open(lock, "rb")  # noqa: SIM115
+    except FileNotFoundError:
+        return False
+    with handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    return False
+
+
+def port_free(port: int, host: str = HOST) -> bool:
+    """그 주소와 포트에 지금 묶을 수 있는지 본다(엔진 API처럼 SO_REUSEADDR).
+
+    @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
+Execute = Callable[[list[str], dict[str, str]], None]
+
+
+def exec_api(argv: list[str], environment: dict[str, str]) -> None:
+    """엔진 API를 이 프로세스에서 실행한다(돌아오지 않는다).
+
+    @doc: knowledge/semantic/design/Deploy.md#173-명령과-종료-코드
+    """
+    os.execve(argv[0], argv, environment)
+
+
+def run_cli(
+    action: str,
+    *,
+    env_file: Path | None,
+    port: int,
+    as_json: bool,
+    environ: Mapping[str, str],
+    docker: Runner = run_docker,
+    execute: Execute = exec_api,
+    is_running: Callable[[Path], bool] = api_running,
+    is_port_free: Callable[[int], bool] = port_free,
+    python: str = sys.executable,
+    out: TextIO | None = None,
+) -> int:
+    """`engine-api check|run`을 돌려 종료 코드를 돌려준다.
+
+    @doc: knowledge/semantic/design/Deploy.md#173-명령과-종료-코드
+    """
+    stream = sys.stdout if out is None else out
+    body: dict[str, Any] = {"state": "bad_settings", "port": port, "token_file": None,
+                            "settings": None, "container": None, "problems": [], "warnings": []}
+    home = Path(environ.get("HOME") or Path.home())
+    try:
+        file_values = read_env_file(env_file) if env_file is not None else {}
+    except (OSError, UnicodeDecodeError) as error:
+        body["problems"] = [f"환경 변수 파일 {env_file}을 읽을 수 없다: {error}"]
+        return _emit(stream, as_json, body, EXIT_BAD_SETTINGS)
+    try:
+        plan = plan_api(file_values, environ, home=home, docker=docker)
+    except SettingsError as error:
+        body["problems"] = [str(error)]
+        return _emit(stream, as_json, body, EXIT_BAD_SETTINGS)
+    assert plan.trading_dir is not None
+    token_file = plan.trading_dir / "api" / "token"
+    body.update(
+        token_file=str(token_file),
+        settings=plan.settings_mapping(),
+        container=plan.container,
+        problems=plan.problems,
+        warnings=plan.warnings,
+    )
+    if plan.problems:
+        body["state"] = "mismatch"
+        return _emit(stream, as_json, body, EXIT_MISMATCH)
+    if is_running(token_file):
+        body["state"] = "running"
+        return _emit(stream, as_json, body, EXIT_OK if action == "check" else EXIT_RUNNING)
+    if not is_port_free(port):
+        body["state"] = "port_in_use"
+        body["problems"] = [f"{HOST}:{port}을 다른 프로그램이 쓴다."]
+        return _emit(stream, as_json, body, EXIT_PORT_IN_USE)
+    body["state"] = "ready"
+    _emit(stream, as_json, body, EXIT_OK)
+    if action == "check":
+        return EXIT_OK
+    stream.flush()
+    environment = {**environ, **plan.api_environment()}
+    argv = [python, "-m", "roboframework.api", "--host", HOST, "--port", str(port)]
+    execute(argv, environment)
+    return EXIT_OK
+
+
+def _emit(stream: TextIO, as_json: bool, body: Mapping[str, Any], code: int) -> int:
+    if as_json:
+        stream.write(json.dumps(body, ensure_ascii=False) + "\n")
+        return code
+    detail, action = _text(body)
+    stream.write(detail + "\n")
+    if action:
+        stream.write(f"-> {action}\n")
+    return code
+
+
+def _text(body: Mapping[str, Any]) -> tuple[str, str]:
+    warnings = " ".join(body["warnings"])
+    state = body["state"]
+    if state == "running":
+        return f"떠 있음 ({HOST}, 토큰 파일 {body['token_file']})", warnings
+    if state == "ready":
+        where = {
+            "running": "매매 컨테이너와 같은 폴더",
+            "stopped": "멈춘 매매 컨테이너와 같은 폴더",
+            "not_running": "매매 컨테이너가 돌지 않음",
+            "no_docker": "docker가 없음",
+            "daemon_off": "Docker가 꺼져 있음",
+        }.get(body["container"], body["container"])
+        return f"떠 있지 않음. 앱이 띄운다({where}, 포트 {body['port']})", warnings
+    if state == "port_in_use":
+        return f"포트 {body['port']}을 다른 프로그램이 씀", "그 프로그램을 끄거나 다른 포트로 띄운다."
+    if state == "mismatch":
+        return "매매 컨테이너와 폴더가 달라 띄우지 않음", " ".join(body["problems"])
+    return "설정이 틀려 띄울 수 없음", " ".join(body["problems"])

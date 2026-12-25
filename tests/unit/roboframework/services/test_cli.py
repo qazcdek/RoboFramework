@@ -237,3 +237,15 @@ def test_status_shows_disclosures_off_without_dart_key(
     assert main(["status"], environ=chosen) == 0
     out = capsys.readouterr().out
     assert "키 없음" not in out and "[공시] 끔" in out
+
+
+def test_status_shows_the_member_session(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """계좌 폴더가 정해져 있으면 status 끝에 회원 로그인 확인의 상태 글을 쓴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#139-회원-로그인-확인
+    """
+    trading = tmp_path / "trading"
+    trading.mkdir()
+    environ = {"ROBOFRAMEWORK_DATA_DIR": str(tmp_path), "ROBOFRAMEWORK_TRADING_DIR": str(trading)}
+    assert main(["status"], environ=environ) == 0
+    assert "[이력 올리기]\n  이력 올리기: 아직 확인하지 않음" in capsys.readouterr().out

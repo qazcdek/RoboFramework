@@ -6,6 +6,7 @@
 import hashlib
 import json
 import threading
+import time as time_module
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
@@ -80,6 +81,8 @@ class FakeCommands:
         self.fills = [CommandResult(0, "fills of the day: 1 written, 0 unchanged, 0 issues\n", "")]
         self.syncs = [CommandResult(0, "trading_runs: added 1, already there 0\n", "")]
         self.sync_error: Exception | None = None
+        # 회원 로그인 확인(13.9)의 결과.
+        self.session = CommandResult(0, '{"status": "ok"}', "")
 
     def __call__(self, module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
         self.calls.append((module, tuple(args)))
@@ -92,6 +95,9 @@ class FakeCommands:
                 return CommandResult(0, "{}", "")
             reason = {"targets": None, "reason": "stale", "message": "prices are old"}
             return CommandResult(self.targets_code, json.dumps(reason), "error: prices are old\n")
+        if args[0] == "check-session":
+            assert interruptible and list(args) == ["check-session", "--json"]
+            return self.session
         if args[0] in ("fills", "sync"):
             assert interruptible
             if args[0] == "sync" and self.sync_error is not None:
@@ -170,7 +176,14 @@ class World:
         self.now = kst(DAY, 7)
         self.commands = FakeCommands(self.settings, lambda: self.now)
         self.stop = threading.Event()
-        self.loop = TradingLoop(self.settings, self.commands, self.stop, clock=lambda: self.now)
+        # 아침 확인은 스레드 대신 그 자리에서 돌려 차례를 정해 둔다.
+        self.loop = TradingLoop(
+            self.settings,
+            self.commands,
+            self.stop,
+            clock=lambda: self.now,
+            background=lambda work: work(),
+        )
         self.targets = TargetsLoop(self.targets_settings, self.commands, self.stop, clock=lambda: self.now)
         self.folder = TelegramFolder(self.settings.telegram_dir)
         self.days = TradingDays(self.settings.trading_dir)
@@ -948,3 +961,209 @@ def test_a_day_without_orders_still_records_and_uploads(tmp_path: Path) -> None:
     world.at(kst(DAY, 16))
     assert [args[0] for args in _after_close_calls(world)] == ["fills", "sync"]
     assert world.days.read(DAY).after_close["status"] == "done"
+
+
+# ---- 13.9 회원 로그인 확인 ----
+
+
+def _session_calls(world: World) -> list[tuple[str, ...]]:
+    return [args for _, args in world.commands.calls if args[0] == "check-session"]
+
+
+def test_morning_session_check_runs_once_a_day_even_on_holidays(tmp_path: Path) -> None:
+    """올리기가 켜졌으면 07:40에 한 번 확인하고, 휴장일에도 한 번 하며, 다시 켜도 되풀이하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#139-회원-로그인-확인
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    world.at(kst(DAY, 7, 30))
+    assert _session_calls(world) == []
+    world.at(kst(DAY, 7, 40))
+    world.at(kst(DAY, 7, 45))
+    assert len(_session_calls(world)) == 1
+    world.at(kst(HOLIDAY, 7, 40))
+    world.at(kst(HOLIDAY, 9, 1))
+    assert len(_session_calls(world)) == 2
+    assert [name for name in world.commands.names() if name != "check-session"] == ["targets"]
+    again = TradingLoop(
+        world.settings, world.commands, world.stop, clock=lambda: world.now,
+        background=lambda work: work(),
+    )
+    again.tick()
+    assert len(_session_calls(world)) == 2
+
+
+def test_no_session_check_when_upload_is_off(tmp_path: Path) -> None:
+    """올리기가 꺼졌으면(별칭 없음) 확인하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#139-회원-로그인-확인
+    """
+    world = World(tmp_path, approval_days=0)
+    _ordered_day(world)
+    world.at(kst(DAY, 16))
+    assert _session_calls(world) == []
+
+
+def test_session_check_runs_before_the_first_upload(tmp_path: Path) -> None:
+    """장 마감 뒤 첫 시도에서 체결 적기 다음, 올리기 앞에 확인한다. 다시 하는 시도에서는 하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#139-회원-로그인-확인
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    _ordered_day(world)
+    world.commands.calls.clear()
+    world.commands.syncs = [CommandResult(1, "", "network down\n"), CommandResult(0, "", "")]
+    world.at(kst(DAY, 16))
+    assert [args[0] for _, args in world.commands.calls] == ["fills", "check-session", "sync"]
+    world.at(kst(DAY, 16, 30))
+    assert [args[0] for _, args in world.commands.calls][3:] == ["sync"]
+    assert world.days.read(DAY).after_close["session"] == "ok"
+
+
+@pytest.mark.parametrize("status", ["needs_password", "wrong_password", "other_user", "signed_out_by_user"])
+def test_human_work_skips_the_upload_without_a_second_notice(tmp_path: Path, status: str) -> None:
+    """사람이 할 일이면 올리기를 부르지 않고 실패로 세지 않으며, 13.8의 로그인 알림을 겹쳐 보내지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#139-회원-로그인-확인
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    _ordered_day(world)
+    world.commands.session = CommandResult(0, json.dumps({"status": status}), "")
+    before = len(world.texts())
+    world.at(kst(DAY, 16))
+    assert _after_close_calls(world) == [("fills", "--date", "2027-01-04")]
+    step = world.days.read(DAY).after_close
+    assert step["status"] == "done" and step["sync"] == f"skipped: {status}"
+    added = world.texts()[before:]
+    assert len(added) == (0 if status == "signed_out_by_user" else 1)
+    assert all("회원 로그인이 풀렸다" not in text for text in added)
+
+
+def test_slow_session_check_does_not_delay_the_order(tmp_path: Path) -> None:
+    """아침 확인이 끝나지 않아도(따로 된 스레드) 승인 요청과 주문은 제때 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#139-회원-로그인-확인
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    release = threading.Event()
+    started = threading.Event()
+    fake = world.commands
+
+    def slow(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        if args[0] == "check-session":
+            started.set()
+            release.wait(10)
+        return fake(module, args, timeout, interruptible)
+
+    world.loop = TradingLoop(world.settings, slow, world.stop, clock=lambda: world.now)
+    try:
+        world.at(kst(DAY, 7, 40))
+        assert started.wait(5)
+        world.at(kst(DAY, 9, 1))
+        assert world.days.read(DAY).order["status"] == "done"
+        world.at(kst(DAY, 9, 2))  # 아직 도는 확인을 다시 띄우지 않는다
+    finally:
+        release.set()
+    for _ in range(100):
+        if _session_calls(world):
+            break
+        time_module.sleep(0.05)
+    assert len(_session_calls(world)) == 1
+
+
+def test_session_check_failure_keeps_trading(tmp_path: Path) -> None:
+    """확인이 시간 한도를 넘거나 깨져도 주문과 올리기는 그대로 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#139-회원-로그인-확인
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    world.commands.session = CommandResult(None, "", "")
+    _ordered_day(world)
+    world.at(kst(DAY, 16))
+    assert world.days.read(DAY).order["status"] == "done"
+    assert world.days.read(DAY).after_close["status"] == "done"
+    assert _after_close_calls(world)[-1] == ("sync", "--alias", "모의1")
+
+
+def _session_notices(world: World) -> list[str]:
+    return [text for text in world.texts() if "투자 이력을 올릴 회원 계정" in text]
+
+
+def test_after_close_waits_for_a_running_morning_check(tmp_path: Path) -> None:
+    """저녁에 처음 켜 아침 확인이 도는 동안에는 장 마감 뒤 단계를 미루고, 같은 알림을 두 번 보내지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#139-회원-로그인-확인
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    _ordered_day(world)
+    (world.settings.trading_dir / "service" / "session.json").unlink()
+    world.commands.calls.clear()
+    world.commands.session = CommandResult(0, json.dumps({"status": "needs_password"}), "")
+    before = len(_session_notices(world))
+    waiting: list[Callable[[], None]] = []
+    world.loop = TradingLoop(
+        world.settings, world.commands, world.stop, clock=lambda: world.now, background=waiting.append
+    )
+    world.at(kst(DAY, 16))
+    assert len(waiting) == 1 and _after_close_calls(world) == [] and _session_calls(world) == []
+    assert world.days.read(DAY).after_close is None
+    waiting.pop()()
+    world.at(kst(DAY, 16) + timedelta(seconds=30))
+    assert [args[0] for _, args in world.commands.calls] == ["check-session", "fills", "check-session"]
+    step = world.days.read(DAY).after_close
+    assert step["attempts"] == 1 and step["sync"] == "skipped: needs_password"
+    assert len(_session_notices(world)) == before + 1
+    world.at(kst(DAY, 16, 1))
+    assert waiting == []
+
+
+def test_morning_check_that_cannot_start_a_thread_keeps_the_loop(tmp_path: Path) -> None:
+    """스레드를 띄우지 못해도 tick 밖으로 예외가 나가지 않고, 그날은 다시 띄우지 않으며 올리기 전 확인은 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#139-회원-로그인-확인
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    tries: list[int] = []
+
+    def cannot_start(work: Callable[[], None]) -> None:
+        tries.append(1)
+        raise RuntimeError("can't start new thread")
+
+    world.loop = TradingLoop(
+        world.settings, world.commands, world.stop, clock=lambda: world.now, background=cannot_start
+    )
+    world.at(kst(DAY, 7, 40))
+    world.at(kst(DAY, 7, 41))
+    assert tries == [1] and not world.loop._checking.is_set()
+    world.at(kst(DAY, 9, 1))
+    assert world.days.read(DAY).order["status"] == "done"
+    world.at(kst(DAY, 16))
+    assert _session_calls(world) == [("check-session", "--json")]
+    assert world.days.read(DAY).after_close["status"] == "done"
+
+
+def test_stopped_session_checks_are_done_again(tmp_path: Path) -> None:
+    """멈춤 신호에 끊긴 아침 확인과 올리기 전 확인은 한 것으로 세지 않고 다음에 다시 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#139-회원-로그인-확인
+    """
+    world = World(tmp_path, approval_days=0, alias="모의1")
+    world.commands.session = CommandResult(None, "", "")
+    world.stop.set()
+    world.at(kst(DAY, 7, 40))
+    world.stop.clear()
+    world.commands.session = CommandResult(0, '{"status": "ok"}', "")
+    world.at(kst(DAY, 7, 41))
+    assert len(_session_calls(world)) == 2
+    _ordered_day(world)
+    world.commands.calls.clear()
+    world.commands.session = CommandResult(None, "", "")
+    world.stop.set()
+    world.at(kst(DAY, 16))
+    assert world.days.read(DAY).after_close is None
+    world.stop.clear()
+    world.commands.session = CommandResult(0, '{"status": "ok"}', "")
+    world.at(kst(DAY, 16) + timedelta(seconds=30))
+    assert [args[0] for _, args in world.commands.calls] == ["fills", "check-session", "fills", "check-session", "sync"]
+    step = world.days.read(DAY).after_close
+    assert step["status"] == "done" and step["attempts"] == 1 and step["session"] == "ok"

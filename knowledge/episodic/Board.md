@@ -28,14 +28,6 @@
 - 참고: I65, E801, S43, S42, Data.md 6.1·6.3. connectors의 시세 연결을 고쳐야 하면 고치지 말고 보고에 적는다.
 - 고칠 점: 앞의 (1)~(8)은 (6)만 빼고 맞다. (1) `merge_backfill`이 수정주가를 쓰는 잠금 안에서 2020년 값을 다시 견주고, 바뀐 종목은 쓰지 않고 `mismatched_symbols`와 `UNCHECKED`로 알린다(견준 뒤 쓰기 전에 수집기의 `replace`가 끼면 틀린 기준이 `DONE`으로 남았다). (2) 그 틈을 흉내 내는 테스트. (3) Data.md 16.12에 수집 이미지를 먼저 바꾼다는 것(옛 이미지는 잠금을 모른다)과 수집 컨테이너와 같은 사용자 번호로 돌린다는 것을 적는다. (4) `--source-dir`에 채운 자료가 없으면 0으로 끝내지 않고 까닭을 알리며 멈춘다. (5) 창의 첫날이 평일 휴장일일 때도 실패 기록의 이름이 바뀌지 않게 하거나, 받은 창의 옛 기록을 지운다.
 
-### M4-T7 → infra
-- 목표: 데스크톱 앱을 처음 켤 때 필요한 것을 확인하고 채우는 명령을 갖추고, 앱이 쓰는 엔진 API를 띄우는 방법을 정한다. 화면은 다음 일이다.
-- 범위: infra의 쓰는 곳 안에서 Deploy.md를 먼저 고친다. (가) 엔진 API를 호스트에서 띄우고 끄는 방법: 사용자 권한의 systemd 서비스와 앱이 직접 띄우는 것을 견주어 하나를 고르고 까닭을 적는다. 계좌, 위험 관리, 목표 폴더는 매매 컨테이너와 같은 값을 쓴다(EngineApi.md 4절). 값이 다르면 긴급 정지가 듣지 않으므로 띄우기 전에 확인해 멈춘다. (나) `setup.sh --json`에 앱이 볼 항목을 더한다: 엔진 API의 상태, Electron이 격리 기능을 켠 채 뜰 수 있는지. 이 컴퓨터(Ubuntu, AppArmor가 사용자 이름공간을 막음)에서는 개발용 Electron이 `--no-sandbox` 없이는 켜지지 않았다. 격리를 끄지 않고 켜는 방법을 공식 문서에서 찾아 적고, 관리자 권한이 필요한 것은 사용자가 할 명령으로만 준다. (다) I53, I54, I55를 함께 고친다(동의 답의 대소문자, `data_dir`에 적을 줄을 따로 된 필드로, 나머지 폴더와 사용자 번호도 제안해 채우기).
-- 완료 조건: (1) Deploy.md에 띄우는 방법, 확인 항목, JSON의 모양이 있다. (2) 테스트: 폴더가 다를 때 멈춤, API가 이미 떠 있음, 항목마다 있음과 없음, I53~I55의 경우. (3) services와 setup 테스트, projinit check 통과(다른 역할의 파일 실패는 이름을 적음). (4) 실제로 설치하거나 서비스를 켜지 않는다. 리드와 사용자가 돌릴 명령을 나누어 보고에 적는다.
-- 참고: I53, I54, I55, E528, E532, E1071, S42, S43, EngineApi.md 4절, Desktop.md 6절.
-- 공유: I53은 Deploy.md 9.4절의 동의 답("`y`나 `yes`만")을 `setup.sh`가 받는 대소문자(`Y`, `Yes`, `YES`도 받음)와 맞추는 것이다. I54는 `setup.sh --json`의 `data_dir`에 적을 줄을 문장이 아닌 따로 된 필드로 주는 것이다. I55는 `ROBOFRAMEWORK_EXPERIMENTS_DIR`, `ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_COLLECTION_USER`도 저장소 위치와 `id -u`·`id -g`로 제안해 채우는 것이다. 엔진 API는 `uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--host 127.0.0.1] [--token-file PATH]`로 뜬다. 환경 변수는 `ROBOFRAMEWORK_TRADING_DIR`(꼭), `ROBOFRAMEWORK_RISK_SETTINGS`(없으면 긴급 정지가 듣지 않음), `ROBOFRAMEWORK_TARGETS_DIR`, `ROBOFRAMEWORK_DATA_DIR`, `SUPABASE_URL`, `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SUPABASE_SESSION`이다. 앞의 셋은 컨테이너 안의 경로가 아니라 매매 컨테이너가 마운트한 바로 그 폴더의 호스트 경로여야 한다. 종료 코드는 0 정상, 2 설정이나 인자 오류, 3 같은 토큰 파일의 API가 이미 떠 있음, 4 포트를 남이 씀이다. 토큰 파일은 뜰 때 쓰고 끝낼 때 지운다.
-- 고칠 점: `M3-T6 → infra`를 보고한 뒤에 한다. (1) 멈췄거나 만들어지기만 한 매매 컨테이너도 `--all`로 찾아 폴더를 견주고, 다르면 5로 멈춘다. `compose start`나 docker 데몬의 재시작은 옛 폴더 그대로 되살린다. (2) docker가 꺼져 견주지 못했으면 `warnings`에 견주지 못했고 docker가 켜지면 옛 폴더의 컨테이너가 되살아날 수 있다고 적는다. (3) Deploy.md 17.2의 "도는 것이 없음" 줄을 고치고(다시 만드는 것은 `compose up`뿐), 확인은 띄울 때만 한다는 것과 앱이 `engine-api check`를 다시 부르는 때를 적는다. (4) 테스트: 멈춘 컨테이너의 폴더가 다름, docker가 꺼짐의 경고. (5) 사용자 번호 채우기는 데이터 폴더의 주인이 같을 때만 제안한다. 설치 테스트의 터미널 읽기에 60초쯤의 끝을 둔다. (6) Deploy.md 17.1의 "앱이 죽으면 엔진 API도 끝난다"는 틀리다. 갑자기 죽으면 엔진이 남고 다음 실행이 붙어 쓴다고 고치고, 사람이 끄는 방법을 적는다.
-
 ### I65 → connectors
 - 목표: 2016~2019년의 종목 원주가를 받을 수 있게 한다.
 - 범위: `M4-T3 → connectors`를 마친 뒤에 한다. `KisMarketDataSource.get_raw_daily_records(instrument, start, end) -> tuple[KisDailyRecord, ...]`를 더한다. FHKST03010100을 `FID_ORG_ADJ_PRC=1`로 부르고 나머지는 `get_daily_records`와 같다. Connectors.md를 먼저 고친다. `get_daily_records`의 동작은 바꾸지 않는다.
@@ -87,6 +79,7 @@
 - 범위: `M4-T7 → infra`를 보고한 뒤에 한다. (가) `engine-api run`이 넘기는 이름에 `ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_EXPERIMENTS_DIR`, `ROBOFRAMEWORK_ALLOCATION_TRIAL`을 더한다. 없으면 넘기지 않고 멈추지도 않는다. 비밀 값은 여전히 넘기지 않는다. (나) Deploy.md 4.1.2의 매매 키 파일 나누기 명령에 `SUPABASE_EMAIL`, `SUPABASE_PASSWORD`를 더하고, 둘이 없으면 `check-session`이 `needs_password`를 낸다고 적는다. (다) `check-session --json`의 실제 모양은 `{"status", "detail"}` 한 줄이고 종료 코드는 0(`ok`, `renewed`, `signed_in_again`), 1(그 밖, `not_configured` 포함), 2(인자 틀림)다(EngineTrading.md 9.7.8). 지금의 `session_check.py`가 이 모양을 그대로 읽는지 진짜 명령(가짜 서버)으로 이어 보고, 맞으면 고치지 않는다.
 - 완료 조건: (1) Deploy.md가 맞다. (2) 테스트: 이름을 넘김, 없을 때, 진짜 `check-session`의 상태마다 읽기. (3) services 테스트 통과.
 - 참고: S43, S61, EngineTrading.md 9.7.8, Experiments.md 5.7, EngineApi.md 4절.
+- 고칠 점: (M4-T7에서 넘어온 다듬기) Deploy.md 17.1의 `pkill -TERM -f` 글은 그 글이 든 셸까지 끈다. `pgrep -af`로 번호를 보고 `kill -TERM <번호>`를 하도록 바꾼다.
 
 ## 공유 요약
 

@@ -28,6 +28,8 @@ src/roboframework/trading/
 ├── history.py     # Supabase 투자 이력 표에 올리기
 ├── fills.py       # 증권사의 그날 체결을 기록에 더하기
 ├── cli.py         # adopt, transfer, run, status, sync, sign-in, sign-out 명령
+├── member.py      # 로그인·가입·로그아웃의 회원 확인(9.7.7)
+├── session_keeper.py # 저절로 다시 로그인하기와 check-session(9.7.8)
 └── __main__.py    # python -m roboframework.trading 진입점
 ```
 
@@ -213,6 +215,8 @@ src/roboframework/trading/
 | `last_result_file` | `last_result.json` | 마지막 회차의 결과 |
 | `service_days_dir` | `service/days/` | 매매 서비스의 하루 상태 파일([컨테이너 배치 설계 13.4](Deploy.md#134-상태-파일)). 이 구성 요소는 읽기만 한다([9.7](#97-투자-이력-올리기)). |
 | `supabase_session_file` | `supabase_session.json` | 회원 계정의 세션 파일([외부 연결 설계 9.4](Connectors.md#94-세션-파일)). `ROBOFRAMEWORK_SUPABASE_SESSION`(절대 경로)이 있으면 그 파일을 쓴다([AccountPaths.session_file](../../../src/roboframework/trading/accounts.py#AccountPaths.session_file)). |
+| `owner_file` | `supabase_owner.json` | 이 계좌 폴더의 투자 이력을 올리는 회원([9.7.7](#977-계좌-폴더의-회원)) |
+| `auto_sign_in_file` | `supabase_auto_sign_in.json` | 저절로 다시 로그인하기를 멈춘 까닭(사람의 로그아웃, 틀린 비밀번호)([9.7.8](#978-저절로-다시-로그인하기)) |
 
 - 계좌 폴더 밖에서 읽는 것은 둘이다. 위험 관리 설정 `ROBOFRAMEWORK_RISK_SETTINGS`(읽기 전용, [7절](#7-위험-관리-설정을-붙이는-계약))와 시세 데이터 폴더 `ROBOFRAMEWORK_DATA_DIR`(읽기만, [9.2](#92-최근가와-종목))다. 키는 [키 보관](EngineSecrets.md)에서 `get_secret`으로 읽는다.
 - 컨테이너에 붙일 때 계좌 폴더는 읽고 쓰게, 나머지 둘은 읽기 전용으로 붙인다.
@@ -275,16 +279,17 @@ src/roboframework/trading/
 | `run --targets FILE [--name NAME] [--dry-run] [--preview-out PATH]` | 하루 회차([6](#6-하루-주문-한-회)). `FILE`은 그날의 [목표 파일](#93-목표-파일)이다. `--preview-out`은 시험 회차가 [주문 미리 보기 파일](#98-주문-미리-보기-파일)을 `PATH`에 쓰게 한다. `--dry-run` 없이 주면 아무것도 하지 않고 2로 끝난다. `--name`의 기본은 `daily`. `--dry-run`은 [시험 회차](#62-시험-회차)다. 상태, 맞춰 보기 문제, 판정(주문마다 통과·거부와 이유), 증권사가 받은 주문을 출력한다. |
 | `sync --alias NAME` | 주문 기록을 Supabase 투자 이력 표에 올린다([9.7](#97-투자-이력-올리기)). 올린 행과 이미 있던 행의 수, 건너뛴 회차를 출력한다. |
 | `fills [--date YYYY-MM-DD]` | 그날 체결을 주문 기록에 `fill` 줄로 더한다([9.9](#99-체결-내역)). 적은 줄, 바뀌지 않은 주문 수, 문제를 출력한다. |
-| `sign-in --email EMAIL` | 회원 계정에 로그인해 세션 파일을 쓴다. 비밀번호는 터미널에서 묻는다(인자와 환경 변수로 받지 않는다). |
-| `sign-out` | 회원 계정에서 로그아웃하고 세션 파일을 지운다. |
+| `sign-in --email EMAIL` | 회원 계정에 로그인해 세션 파일을 쓴다. 비밀번호는 터미널에서 묻는다(인자와 환경 변수로 받지 않는다). 계좌 폴더의 회원 확인과 임시 파일 방식은 엔진 API와 같다([9.7.7](#977-계좌-폴더의-회원)). 다른 회원이면 1, 틀린 이메일 모양이면 2다. |
+| `check-session [--json]` | 회원 계정의 로그인 상태를 확인하고 필요하면 갱신하거나 저절로 다시 로그인한다([9.7.8](#978-저절로-다시-로그인하기)). 상태 이름 하나를 출력한다. `--json`이면 `{"status": "<상태>", "detail": "<고정된 글>"}` 한 줄이다. 종료 코드는 `ok`·`renewed`·`signed_in_again`이 0, 다른 상태(`not_configured` 포함)가 1이다. 이 명령이 없는 옛 판은 argparse의 `invalid choice`로 2다. |
+| `sign-out` | 회원 계정에서 로그아웃하고 세션 파일을 지운다. 사람이 로그아웃했다는 사실을 남겨 저절로 다시 로그인하지 않게 한다([9.7.8](#978-저절로-다시-로그인하기)). 주인 파일이 없으면 먼저 지금 세션의 회원을 주인으로 정하고, 정하지 못하면 로그아웃하지 않고 1이다([9.7.7](#977-계좌-폴더의-회원)). |
 | `status` | 계좌를 받아들였는지, 기준 평가액, 오늘의 하루 시작 평가액과 주문 금액·수, 마지막 회차와 그 상태·멈춘 이유, 긴급 정지 여부(위험 관리 설정이 없으면 `unknown`)를 출력한다. 증권사를 부르지 않는다. |
 
 ### 9.5 종료 코드
 
 | 코드 | 뜻 |
 | --- | --- |
-| 0 | 성공. 회차가 `DONE`이고 거부된 주문이 없음, `ALREADY_RAN`(다시 부른 것), `adopt`·`transfer`·`status`·`sign-in`·`sign-out` 성공, `sync`가 건너뛴 회차 없이 끝남 |
-| 1 | 멈춤. `DONE`·`ALREADY_RAN`이 아닌 회차 상태, 받아들이기 거부(미체결 주문, 실전 계좌, 가격 없음), 오래된 가격, 증권사 오류, 망가진 기록, `sync`의 로그인 안 됨·네트워크·서버 오류·실전 계좌·건너뛴 회차, 로그인 실패, `fills`의 문제·조회 실패 |
+| 0 | 성공. 회차가 `DONE`이고 거부된 주문이 없음, `ALREADY_RAN`(다시 부른 것), `adopt`·`transfer`·`status`·`sign-in`·`sign-out` 성공, `check-session`의 `ok`·`renewed`·`signed_in_again`, `sync`가 건너뛴 회차 없이 끝남 |
+| 1 | 멈춤. `DONE`·`ALREADY_RAN`이 아닌 회차 상태, 받아들이기 거부(미체결 주문, 실전 계좌, 가격 없음), 오래된 가격, 증권사 오류, 망가진 기록, `sync`의 로그인 안 됨·네트워크·서버 오류·실전 계좌·건너뛴 회차, 로그인 실패, `check-session`의 다른 상태(`not_configured` 포함), `fills`의 문제·조회 실패 |
 | 2 | 설정·입력 오류. 환경 변수가 없거나 틀림, 목표 파일 오류, 잘못된 인자(`fills`의 날짜 포함) |
 | 3 | 거부. 회차는 `DONE`이지만 위험 관리가 거부한 주문이 하나 이상 있음 |
 
@@ -364,10 +369,77 @@ src/roboframework/trading/
 #### 9.7.6 로그인과 실패
 
 - 주소는 환경 변수 `SUPABASE_URL`, 공개 키는 `get_secret("SUPABASE_PUBLISHABLE_KEY")`로 읽어 [SupabaseAuth](Connectors.md#91-만들기)를 만들고, 부를 때마다 `access_token()`으로 토큰을 받는다. PostgREST는 [PostgrestClient](../../../src/roboframework/trading/history.py#PostgrestClient)가 `<SUPABASE_URL>/rest/v1/<표>`를 표준 라이브러리 HTTP로 부르며 헤더는 `apikey`, `Authorization: Bearer <접근 토큰>`이다.
-- 세션이 없거나 갱신이 거부되면(`NOT_SIGNED_IN`, `SESSION_EXPIRED`) `sign-in`을 하라는 글과 함께 멈춘다. 주소·키가 없으면(`CONFIG`) 2다.
+- 올리기 전에 [9.7.8](#978-저절로-다시-로그인하기)의 길로 세션을 갖춘다(서버에 회원을 묻지는 않는다). 세션이 없거나 갱신이 거부되면(`NOT_SIGNED_IN`, `SESSION_EXPIRED`) 저장된 이메일·비밀번호로 한 번 다시 로그인하고 이어서 올린다. 그래도 세션이 없으면 상태 이름과 `sign-in`을 하라는 글과 함께 멈춘다(1). 주소·키가 없으면(`CONFIG`) 2다.
 - 네트워크 오류, HTTP 오류(PostgREST의 `code`, `message`를 담음), 모양이 틀린 응답은 [SyncError](../../../src/roboframework/trading/history.py#SyncError)로 멈춘다(종료 코드 1). 다시 부르지 않는다. 그때까지 올린 행은 남고, 다시 돌리면 빠진 것만 올린다. 표를 계좌 → 회차 → 주문 → 평가 → 체결 순서로 올리므로 주문이 가리킬 회차와 체결이 가리킬 주문은 늘 먼저 있다.
 - 그날 상태 파일이 깨졌거나 승인이 필요했는데 답이 없는 회차는 건너뛰고(그 회차의 주문과 평가도), 까닭을 출력하고 1로 끝난다. 다른 회차는 올린다. 결과 파일이 깨졌으면 메시지를 빈 글로 두고 경고한다.
+- 계좌 폴더의 회원과 세션의 회원이 다르면 멈춘다([9.7.7](#977-계좌-폴더의-회원)).
 - [SyncSummary](../../../src/roboframework/trading/history.py#SyncSummary): 표마다 더한 행 수(`added`)와 이미 있던 행 수(`existing`), 건너뛴 회차와 까닭(`skipped`), 올리지 않은 평가의 날(`unvalued`), 주문 행이 없어 기다리는 체결의 주문(`fills_waiting`), 경고(`warnings`, 새 표가 없어 건너뛴 체결 포함)다. 명령은 경고와 기다리는 체결을 출력하되 종료 코드는 바꾸지 않는다.
+
+#### 9.7.7 계좌 폴더의 회원
+
+한 계좌 폴더의 기록은 한 회원의 표에만 올린다. 다른 사람으로 로그인한 채 `sync`하면 같은 계좌의 이력이 그 사람의 표에 통째로 들어가 섞이기 때문이다(S43). 표의 행 수준 보안은 회원끼리 행을 막을 뿐 이 일을 막지 못한다.
+
+- 계좌 폴더의 `supabase_owner.json`(권한 600, `{"user_id", "bound_at"}`)이 그 회원이다. 사용자 ID(Supabase의 `sub`)만 두고 이메일과 토큰은 두지 않는다.
+- [owner_of](../../../src/roboframework/trading/owner.py#owner_of)`(paths) -> str | None`가 읽는다. 없으면 `None`, 읽지 못하거나 모양이 틀리면 [OwnerError](../../../src/roboframework/trading/owner.py#OwnerError)다.
+- [check_owner](../../../src/roboframework/trading/owner.py#check_owner)`(paths, user_id, *, at) -> bool`: 파일이 없으면 그 회원으로 정하고(파일을 씀) 참, 같은 회원이면 참, 다르면 `OwnerError`다.
+- `sync`는 올리기 전에 세션 파일의 사용자(서버를 부르지 않는 `session_user`)로 `check_owner`를 부른다. 처음 올리는 회원이 그 계좌 폴더의 회원이 된다. 다른 회원이면 아무것도 보내지 않고 멈춘다(종료 코드 1, 글에 이메일과 ID를 넣지 않음). 세션이 없으면 지금처럼 `sign-in`을 하라는 글로 멈춘다.
+- 엔진 API의 로그인도 같은 파일로 다른 회원의 로그인을 거부한다([엔진 API 설계 2.9](EngineApi.md)).
+- **로그인·가입·로그아웃의 확인**은 [member](../../../src/roboframework/trading/member.py) 한 곳에 있고 명령줄(`sign-in`, `sign-out`)과 엔진 API(2.9~2.11)가 함께 쓴다. 주인 파일이 없는 채 세션만 바뀌면 다음 회원이 주인으로 굳어 앞 회원의 이력을 통째로 올리기 때문이다.
+  - [bind_signed_in](../../../src/roboframework/trading/member.py#bind_signed_in)`(paths, auth, *, at) -> bool`: 주인 파일이 없고 세션 파일에 회원이 있으면 그 회원을 주인으로 정한다(`check_owner`). 새로 정했으면 참이다. 주인 파일을 쓰지 못하면 `OwnerError`다. 세션 파일을 읽지 못하면(`AccountError`) 정할 회원을 모르므로 아무것도 하지 않고 거짓이다.
+  - **로그아웃**은 세션을 지우기 전에 `bind_signed_in`을 부른다. 주인 파일을 쓰지 못하면 로그아웃하지 않고(세션 파일을 그대로 두고) 까닭을 답한다(명령줄 종료 코드 1). 그래서 로그아웃한 뒤 다른 회원으로 로그인해도 앞 회원이 주인으로 남아 거부된다.
+  - **가입**도 서버를 부르기 전에 `bind_signed_in`을 거치고, 주인이 있으면 서버를 부르지 않고 거부한다.
+  - **로그인**은 [sign_in_member](../../../src/roboframework/trading/member.py#sign_in_member)`(paths, make_auth, target, email, password, *, at) -> SignedIn`이 한다. 기준 회원(주인, 없으면 지금 세션의 회원)을 정하고, 같은 폴더의 임시 세션 파일 `.<세션 파일 이름>.signin-<16진수>`로 로그인한 뒤 기준과 다른 회원이면 받은 세션을 서버에서 끝내고 지운다(`OwnerError(other_user=True)`). 같으면 `check_owner`로 주인을 정하거나 확인하고 임시 파일을 세션 파일로 바꿔 넣는다. [SignedIn](../../../src/roboframework/trading/member.py#SignedIn)은 `user`와 `owner_newly_bound`(이번 로그인으로 주인이 새로 정해졌는지)다.
+  - [remove_stale_sign_ins](../../../src/roboframework/trading/member.py#remove_stale_sign_ins)`(target) -> int`: 로그인 도중 죽어 남은 임시 세션 파일(토큰이 들어 있다)을 지우고 지운 수를 돌려준다. 로그인을 시작할 때마다, 엔진 API를 켤 때 부른다. 그때 다른 프로세스가 로그인하던 중이면 그 로그인이 세션 파일 오류로 실패할 수 있다(다시 하면 된다). 토큰을 디스크에 남기지 않는 쪽을 고른다.
+  - [session_lock](../../../src/roboframework/trading/member.py#session_lock)`(target)`: 세션 파일 옆 `.<이름>.lock`의 `flock` 잠금(문맥 관리자). 로그인, 로그아웃, 저절로 다시 로그인하기가 함께 잡는다([9.7.8](#978-저절로-다시-로그인하기)). `sign_in_member`는 이 잠금을 잡고 하고, 잠금을 이미 잡은 쪽은 `sign_in_member(..., locked=True)`로 부른다.
+  - [sign_out_member](../../../src/roboframework/trading/member.py#sign_out_member)`(paths, auth, target, *, at) -> None`: 잠금을 잡고(`target`은 `auth`의 세션 파일) `bind_signed_in`, 사람이 로그아웃했다는 기록([9.7.8](#978-저절로-다시-로그인하기)), 서버 로그아웃과 세션 파일 지우기를 이 차례로 한다. 명령줄 `sign-out`과 엔진 API의 로그아웃이 쓴다. 사람의 로그인이 성공하면 `sign_in_member`가 이 기록과 틀린 비밀번호 기록을 지운다.
+  - [require_email](../../../src/roboframework/trading/member.py#require_email)`(email) -> str`: 이메일 모양(앞부분 하나, `@` 하나, 빈 칸 없는 점으로 나뉜 도메인)이 아니면 `ValueError`다(`a@@b.c`, `@b.c`, `a@.c`, `a@b.`, `a@b@c.d`). 서버를 부르기 전에 본다. 명령줄은 종료 코드 2, 엔진 API는 400이다.
+- **주인도 세션도 없을 때**: 주문 기록이나 올린 이력이 이미 있어도 주인 파일과 세션이 모두 없으면 **처음 로그인한 회원이 그 계좌 폴더의 주인이 된다**. 엔진은 앞서 누가 올렸는지 알 길이 없기 때문이다(표는 회원끼리 막혀 있어 다른 회원의 행을 볼 수 없다). 그래서 로그인 답에 `owner_newly_bound`(엔진 API 2.9)를 싣고, 명령줄은 `this member now owns the account folder`를 출력해 사람이 알아채게 한다. 예전에 다른 회원으로 올렸던 폴더라면 사람이 로그아웃하고 그 회원으로 다시 들어가야 하는데, 주인 파일이 생겼으므로 `supabase_owner.json`을 손으로 지워야 한다.
+- 회원을 바꾸는 길은 만들지 않는다. 정말 바꿔야 하면 사람이 매매를 멈춘 뒤 `supabase_owner.json`을 지우고 새 회원으로 로그인한다. 앞 회원의 표에 올린 행은 그대로 남는다.
+
+#### 9.7.8 저절로 다시 로그인하기
+
+투자 이력을 올리는 회원 계정의 로그인이 풀려도 사람 손 없이 다시 로그인한다(S61). 매매 서비스가 하루 한 번 `sync`를 돌리므로, 갱신 토큰이 거부되었다는 까닭만으로 이력이 밀리지 않게 하기 위해서다. 주문 길(`adopt`, `run`, `fills`)에는 닿지 않는다.
+
+- **저장된 이메일·비밀번호**: 키 보관소의 `SUPABASE_EMAIL`, `SUPABASE_PASSWORD`를 `get_secret`으로 읽는다([stored_credentials](../../../src/roboframework/trading/session_keeper.py#stored_credentials)`(lookup) -> (email, password)`. 없거나 읽지 못하면 `None`이고 보관소 오류의 글은 버린다)([키 보관 설계 5](EngineSecrets.md#5-키를-읽는-한-곳)). 둘 다 없어도 된다(그때는 `needs_password`). 매매 서비스의 나눈 키 파일에 두 이름을 더해야 컨테이너 안에서 쓴다(infra의 몫).
+- **한 곳**: [keep_session](../../../src/roboframework/trading/session_keeper.py#keep_session)`(paths, make_auth, target, *, credentials, password_stamp, at, ask_server) -> SessionCheck`가 `check-session`과 `sync`가 함께 쓰는 길이다. [SessionCheck](../../../src/roboframework/trading/session_keeper.py#SessionCheck)는 `status`([SessionStatus](../../../src/roboframework/trading/session_keeper.py#SessionStatus). [SessionStatus.usable](../../../src/roboframework/trading/session_keeper.py#SessionStatus.usable)이 `ok`·`renewed`·`signed_in_again`이면 참)와 고정된 글 `detail`이다. 글에 이메일, 비밀번호, 토큰, 사용자 ID를 넣지 않는다.
+- **잠금**: 세션 파일 옆의 `.<세션 파일 이름>.lock`을 `flock`으로 잡고 아래 차례를 한다. `sign-in`·`sign-out` 명령과 엔진 API의 로그인·로그아웃도 같은 잠금을 잡는다([session_lock](../../../src/roboframework/trading/member.py#session_lock)). 갱신 토큰은 한 번만 쓸 수 있어서, 두 프로세스가 함께 갱신하면 늦은 쪽이 거부되고(`refresh_token_already_used`) 먼저 쪽이 저장한 세션까지 지우기 때문이다. 잠금을 기다린 쪽은 세션 파일을 새로 읽어 앞 프로세스가 갱신한 세션을 쓴다.
+
+차례:
+
+1. 주소나 공개 키가 없으면 `not_configured`다.
+2. 회원 파일이 없고 세션 파일에 회원이 있으면 그 회원을 주인으로 정한다([9.7.7](#977-계좌-폴더의-회원)의 로그아웃과 같은 규칙). 그래서 다시 로그인할 때 비교할 회원이 늘 있다.
+3. 세션이 있으면 쓸 수 있게 한다. `ask_server`(`check-session`)이면 서버에 회원을 묻고(`current_user`, 접근 토큰이 거부되면 한 번 갱신), 아니면(`sync`) 만료가 가까울 때만 갱신한다(`access_token`). 세션 파일이 바뀌었으면 `renewed`, 아니면 `ok`다. 서버가 답한 회원이 주인과 다르면 `other_user`다. 연결 실패·요청 제한·알 수 없는 응답은 `unreachable`이고 다음 확인에서 다시 한다.
+4. 세션이 없거나 갱신이 거부되었으면(`NOT_SIGNED_IN`, `SESSION_EXPIRED`. 거부되면 세션 파일은 지워진다) 다시 로그인을 본다.
+   - 사람이 일부러 로그아웃했으면 `signed_out_by_user`. 사람이 다시 로그인할 때까지 하지 않는다.
+   - 주인이 없으면(주인도 세션도 없음) `needs_password`. 누구로 들어갈지 사람이 정해야 하기 때문이다.
+   - 이메일이나 비밀번호가 없으면 `needs_password`.
+   - 앞서 비밀번호가 틀렸고 저장된 비밀번호가 그 뒤 바뀌지 않았으면 서버를 부르지 않고 `wrong_password`.
+   - 아니면 [sign_in_member](../../../src/roboframework/trading/member.py#sign_in_member)로 한 번 로그인한다. 주인과 같은 회원일 때만 세션을 바꿔 넣는다. 성공하면 `signed_in_again`, 다른 회원이면 받은 세션을 끝내고 `other_user`(지금 세션은 그대로), 비밀번호가 틀리면(`INVALID_CREDENTIALS`) 틀린 사실을 남기고 `wrong_password`, 연결 실패·요청 제한이면 `unreachable`(남기지 않으므로 다음에 다시 한다), 이메일 확인이 안 된 계정이면 `needs_password`다.
+5. 세션 파일을 쓰지 못하는 따위의 저장 오류는 `unreachable`이고 `detail`이 까닭(파일 이름만)을 말한다.
+
+| 상태 | 뜻 | `check-session` 종료 코드 | `sync` |
+| --- | --- | --- | --- |
+| `ok` | 세션이 쓸 수 있다 | 0 | 올린다 |
+| `renewed` | 갱신해 새 세션을 저장했다 | 0 | 올린다 |
+| `signed_in_again` | 저장된 이메일·비밀번호로 다시 로그인했다 | 0 | 올린다 |
+| `signed_out_by_user` | 사람이 로그아웃해서 하지 않았다 | 1 | 멈춤(1) |
+| `needs_password` | 이메일·비밀번호가 없거나, 주인이 없어 누구로 들어갈지 모르거나, 이메일 확인이 안 됨 | 1 | 멈춤(1) |
+| `wrong_password` | 저장된 비밀번호가 틀림. 바뀔 때까지 다시 보내지 않는다 | 1 | 멈춤(1) |
+| `other_user` | 저장된 계정이나 세션이 계좌 폴더의 회원과 다르다 | 1 | 멈춤(1) |
+| `unreachable` | Supabase에 닿지 않음, 요청 제한, 알 수 없는 응답, 세션 파일 저장 오류 | 1 | 멈춤(1) |
+| `not_configured` | `SUPABASE_URL`이나 공개 키가 없다 | 1 | 2(지금처럼) |
+
+**남기는 파일** `supabase_auto_sign_in.json`(계좌 폴더, 권한 600, 같은 폴더의 임시 파일에 써서 이름을 바꿈). 비밀번호, 그 해시, 이메일, 토큰을 두지 않는다.
+
+```json
+{"signed_out_by_user": {"at": "2026-12-28T06:00:00+00:00"}, "wrong_password": {"at": "2026-12-28T06:00:00+00:00", "password_stamp": "store:<논스>"}}
+```
+
+- `signed_out_by_user`는 `sign-out` 명령과 엔진 API의 로그아웃이 쓰고([sign_out_member](../../../src/roboframework/trading/member.py#sign_out_member)), 사람의 로그인(명령, 엔진 API)이 지운다. 저절로 로그인한 성공도 이 파일을 지운다.
+- **비밀번호가 바뀐 것을 아는 법**: [password_stamp](../../../src/roboframework/trading/session_keeper.py#password_stamp)`(environ) -> str | None`가 키 보관소(`ROBOFRAMEWORK_SECRETS_FILE`) 저장 파일의 `SUPABASE_PASSWORD` 항목의 논스를 `store:<논스>`로 돌려준다. 논스는 값을 넣을 때마다 새로 뽑는 무작위 값이라(키 보관 설계 3.3) 비밀번호에서 나오지 않고, 바꾸면 반드시 달라진다. 같은 값을 다시 넣거나 나눈 키 파일을 다시 만들어도 달라지므로 그때는 한 번 더 시도한다. 저장 파일에 없으면(환경 변수로 넘김) `None`이고, 그때는 사람이 로그인하기 전까지 다시 하지 않는다.
+- [auto_sign_in_marks](../../../src/roboframework/trading/member.py#auto_sign_in_marks)`(paths) -> dict`가 읽고 [mark_auto_sign_in](../../../src/roboframework/trading/member.py#mark_auto_sign_in)`(paths, name, record | None)`가 하나를 남기거나 지운다(남은 것이 없으면 파일을 지운다).
+- 읽지 못하는 파일은 아무것도 남지 않은 것으로 본다(저절로 로그인이 한 번 더 시도될 뿐이다).
+- 파일이 남은 채 사람이 `supabase_owner.json`을 지워 회원을 바꾸면, 새 회원으로 사람이 로그인할 때 지워진다.
 
 ### 9.8 주문 미리 보기 파일
 
@@ -464,7 +536,8 @@ src/roboframework/trading/
 | [trading/test_journal](../../../tests/unit/roboframework/trading/test_journal.py) | [3. 주문 기록](#3-주문-기록): 줄 쓰기·읽기와 바꾸기, 잠금, 망가진 줄·끊긴 마지막 줄, 아는 계좌·기준 평가액·하루 시작 평가액·오늘 주문 금액의 계산, 경로 검사 |
 | [trading/test_reconcile](../../../tests/unit/roboframework/trading/test_reconcile.py) | [4.2 규칙](#42-규칙): 맞음, 증권사에만 있는 미체결, 기록의 미체결, 증권사에만·기록에만 있는 보유, 범위 안의 부분 체결, 범위 밖 수량, 정수 아닌·음수 보유 |
 | [trading/test_cli](../../../tests/unit/roboframework/trading/test_cli.py) | [8](#8-계좌-폴더)·[9](#9-명령): 계좌 폴더의 경로, 최근가와 종목 읽기(ETF, 오래된 가격), 목표 파일(backtest가 만든 모양 그대로의 파일과 `TargetsBook`이 쓴 파일, ETF, 허용 오차 안의 차이를 현금으로 맞춤, 형식·판·날이 틀림, 실수·없는 종목·종류가 다름·합이 허용 오차보다 더 벗어남), `adopt`·`transfer`·`run`(성공, 거부, 멈춤, 시험 회차)·`status`의 출력과 종료 코드, 결과 파일의 모양, 환경 변수 없음 |
-| [trading/test_history](../../../tests/unit/roboframework/trading/test_history.py) | [9.7 투자 이력 올리기](#97-투자-이력-올리기): 가짜 PostgREST(겹침 409, 1,000행 나눔)에 표마다 올린 행의 열, 두 번 돌려도 중복 없음, 끝나지 않은 회차와 실패한 주문, 승인 상태, 메시지와 별칭의 긴 숫자, 실전·받아들이지 않은 계좌, 다른 모드의 같은 별칭, 그 사이 들어온 행(409), 로그인 안 됨, 네트워크·서버 오류와 다시 돌리면 이어 감, 토큰이 로그·예외·출력에 없음, 체결(새 체결, 다시 올리기, 일부 체결 뒤 더 체결, 정정 주문, 비용 모름은 `null`, 숫자로 온 수량, 옛 표면 체결만 건너뛰고 성공, 새 표 적용 뒤 밀린 체결, 주문이 아직 올라가지 않은 체결), `sync`·`sign-in`·`sign-out` 명령과 종료 코드 |
+| [trading/test_session_keeper](../../../tests/unit/roboframework/trading/test_session_keeper.py) | [9.7.8 저절로 다시 로그인하기](#978-저절로-다시-로그인하기): 가짜 Supabase Auth로 상태마다(`ok`, `renewed`, `signed_in_again`, `signed_out_by_user`, `needs_password`, `wrong_password`, `other_user`, `unreachable`, `not_configured`), 갱신 거부 뒤 다시 로그인하고 `sync`가 이어 올림, 사람이 로그아웃한 뒤에는 하지 않고 사람이 로그인하면 다시 함, 틀린 비밀번호를 한 번만 보내고 저장된 비밀번호가 바뀌면 다시 함, 주인이 다르면 세션을 바꾸지 않음, 두 프로세스가 함께 갱신해도 세션이 깨지지 않음, `--json`의 모양과 종료 코드, 비밀번호·토큰·이메일이 출력·로그·기록 파일에 없음 |
+| [trading/test_history](../../../tests/unit/roboframework/trading/test_history.py) | [9.7 투자 이력 올리기](#97-투자-이력-올리기): 가짜 PostgREST(겹침 409, 1,000행 나눔)에 표마다 올린 행의 열, 두 번 돌려도 중복 없음, 끝나지 않은 회차와 실패한 주문, 승인 상태, 메시지와 별칭의 긴 숫자, 실전·받아들이지 않은 계좌, 다른 모드의 같은 별칭, 그 사이 들어온 행(409), 로그인 안 됨, 네트워크·서버 오류와 다시 돌리면 이어 감, 토큰이 로그·예외·출력에 없음, 체결(새 체결, 다시 올리기, 일부 체결 뒤 더 체결, 정정 주문, 비용 모름은 `null`, 숫자로 온 수량, 옛 표면 체결만 건너뛰고 성공, 새 표 적용 뒤 밀린 체결, 주문이 아직 올라가지 않은 체결), `sync`·`sign-in`·`sign-out` 명령과 종료 코드, 계좌 폴더의 회원(처음 올린 회원으로 정함, 다른 회원이면 아무것도 보내지 않고 1, 깨진 회원 파일, 주인 없이 로그아웃하면 그 회원을 주인으로 정함, 주인 파일을 못 쓰면 로그아웃하지 않음, 명령줄 로그인의 다른 회원 거부와 임시 파일, 남은 임시 파일 지우기, 틀린 이메일 모양) |
 | [trading/test_preview](../../../tests/unit/roboframework/trading/test_preview.py) | [9.8 주문 미리 보기 파일](#98-주문-미리-보기-파일): 매수·매도가 섞인 날의 주문과 현금 어림(비용 포함), 1주 값이 배정 금액보다 비싼 종목과 건너뛰기 기준보다 작은 종목의 `unfilled`, 위험 관리가 막은 주문(현금 어림에서 빠짐), 긴급 정지, 판정까지 못 가면 파일 없음과 앞 파일 지움, 권한 600, `--dry-run` 없이 주면 2이고 아무것도 하지 않음, 표준 출력이 같음 |
 | [trading/test_fills](../../../tests/unit/roboframework/trading/test_fills.py) | [9.9 체결 내역](#99-체결-내역): 모두 체결, 일부 체결 뒤 더 체결(새 줄, 옛 줄 그대로), 체결 없음, 모르는 주문, 정정 주문, 다른 날 같은 주문 번호, 두 번 돌림, 조회 실패(아무것도 적지 않음), 어림한 비용과 증권사 비용의 구별, 맞지 않음·줄어듦·넘침, `fill` 줄이 든 기록과 옛 기록을 회차와 `sync`가 그대로 읽음, `fills` 명령과 종료 코드 |
 | [trading/test_runner](../../../tests/unit/roboframework/trading/test_runner.py) | [4.3](#43-계좌-받아들이기)·[5](#5-평가액)·[6](#6-하루-주문-한-회): 정상 흐름(매도 먼저, 기록 내용), 위험 관리 거부, 긴급 정지(시작 전·주문 중), 같은 회차 두 번, 끝나지 않은 회차, 받아들이지 않음, 맞춰 보기 문제로 멈춤, 첫 조회·주문의 증권사 오류, 실전 계좌, 잠금, 입출금과 기준 평가액, 하루 시작 평가액의 재사용, `KisCostModel` 사용, 시험 회차(기록을 쓰지 않음), LLM 패키지를 가져오지 않음 |

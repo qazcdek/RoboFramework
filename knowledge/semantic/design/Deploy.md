@@ -43,6 +43,8 @@
 | [roboframework.services.commands](../../../src/roboframework/services/commands.py) | 다른 구성 요소의 명령을 새 프로세스로 부름. 13.3절 |
 | [roboframework.services.telegram_service](../../../src/roboframework/services/telegram_service.py) | 텔레그램 봇 서비스. 14절 |
 | [roboframework.services.telegram_folder](../../../src/roboframework/services/telegram_folder.py) | 두 서비스가 주고받는 폴더. 14.3절 |
+| [roboframework.services.session_check](../../../src/roboframework/services/session_check.py) | 매매 서비스의 회원 로그인 확인. 13.9절 |
+| [roboframework.services.engine_api](../../../src/roboframework/services/engine_api.py) | 엔진 API를 매매 컨테이너와 같은 폴더로 띄우기(호스트 명령). 17절 |
 | [roboframework.services.docker_cleanup](../../../src/roboframework/services/docker_cleanup.py) | 쓰지 않는 Docker 이미지와 빌드 캐시 정리(호스트 명령). 16절 |
 
 빌드 컨텍스트는 저장소 루트다. 그래서 `.dockerignore`는 저장소 루트에 둔다.
@@ -177,7 +179,7 @@ docker compose --env-file .env -f deploy/compose.collection.yaml -f deploy/compo
 
 ```sh
 uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-collection.json" KIS_APP_KEY KIS_APP_SECRET DATA_GO_KR_API_KEY DART_API_KEY
-uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-trading.json" KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET KIS_PAPER_ACCOUNT_NO SUPABASE_PUBLISHABLE_KEY
+uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-trading.json" KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET KIS_PAPER_ACCOUNT_NO SUPABASE_PUBLISHABLE_KEY SUPABASE_EMAIL SUPABASE_PASSWORD
 uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-telegram.json" TELEGRAM_BOT_TOKEN
 uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-realtime.json" KIS_APP_KEY KIS_APP_SECRET KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET
 ```
@@ -279,6 +281,7 @@ $E run --journal-dir /journal --settings /experiments/<설정 파일> --data-dir
 | `status` | 수집의 상태를 표준 출력에 적고, 시도 기록 폴더가 정해져 있으면 숙제의 상태를 더한다([8.6절](#86-상태-보기), [12.4절](#124-상태-파일-잠금-상태-보기)). 키가 필요 없고 공급원을 부르지 않으며, 서비스가 도는 중에도 된다. | `0`. 설정이 잘못되면 `2` |
 | `book homework (--at "YYYY-MM-DD HH:MM" \| --cancel <이름>)` | 숙제를 한 번 돌릴 때를 한국 시각으로 예약하고 회차 이름을 표준 출력에 내거나, 예약을 지운다([12.6절](#126-일회성-예약)). 키가 필요 없고, 숙제 서비스가 도는 중에도 된다. | `0`(같은 시각의 예약이 있어도 `0`). 시각이나 설정이 틀리거나, 예약 파일이 깨졌거나, 지울 이름이 없으면 `2` |
 | `split-secrets --to <파일> <이름>…` | 기존 키 저장소에서 적은 이름만 골라 서비스용 저장 파일을 만든다([4.1.2절](#412-서비스마다-나눈-키-저장소)). 값은 출력하지 않는다. | `0`(없는 이름이 있어도). 같은 파일이거나 열쇠·저장소를 쓸 수 없으면 `2` |
+| `engine-api <check\|run> [--env-file <파일>] [--port <번호>] [--json]` | 엔진 API를 띄울 수 있는지 매매 컨테이너와 견주어 보거나(`check`), 확인한 뒤 띄운다(`run`). 데스크톱 앱이 부른다(17절). | 17.3절 |
 | `docker-cleanup <preview\|run\|status\|enable\|disable\|apply> [--json]` | 호스트에서 쓰지 않는 Docker 이미지와 빌드 캐시를 정리하거나 그 예약과 상태를 다룬다(16절). | 됨 `0`, docker나 systemctl이 없거나 실패 `1`, 설정이 틀림 `2` |
 | `gpu-check [--json]` | PyTorch와 XGBoost가 NVIDIA GPU에서 정말 계산하는지 확인해 표준 출력에 적는다([6.1절](#61-gpu-확인)). `--json`이면 JSON 하나를 쓴다. | 둘 다 GPU를 쓰면 `0`, 하나라도 못 쓰면 `1` |
 
@@ -315,8 +318,10 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_runner](../../../tests/unit/roboframework/services/test_runner.py) | 5.1 설정 읽기(기본값·환경 변수 값, 잘못된 간격·빈 경로는 `ValueError`), 5.2 서비스 실행(로그와 heartbeat를 남기고 `0`, heartbeat를 쓰지 못하면 `OSError`이지만 할 일이 있으면 계속함, 할 일이 끝나기를 기다림, 할 일이 죽으면 `1`), 5.3 heartbeat(쓰고 읽기, 없는 파일·깨진 내용·시간대 없음·오래됨·미래는 `False`, 두 함수 모두 시간대 없는 `now`는 `ValueError`) |
 | [test_cli](../../../tests/unit/roboframework/services/test_cli.py) | 6절 `run`(정상 `0`, 잘못된 설정 `2`), `healthcheck`(살아 있음 `0`, 없음 `1`, 잘못된 설정 `2`), 모르는 명령·서비스는 `SystemExit(2)`, 신호 처리기가 `stop`을 설정함, `run collection`의 설정 오류와 겹쳐 켜기, 기본값에서 DART 키가 없으면 공시만 끄고 뜨며 로그를 남김, 직접 켠 공시의 키가 없으면 `2`, `status`(키 없이 꺼진 공시 표시) |
 | [test_docker_cleanup](../../../tests/unit/roboframework/services/test_docker_cleanup.py) | 16절 Docker 정리(가짜 docker와 systemctl): 쓰는 이미지(도는 것과 멈춘 것), 이름 있는 이미지, 라벨 없는 이미지, 다른 라벨의 이미지를 필터가 틀려도 지우지 않음, `--force`와 prune·볼륨 명령을 쓰지 않음, 끔이면 docker를 부르지 않고 `disabled`를 적음, 미리 보기는 지우지 않고 기록하지 않음, 빌드 캐시는 켰을 때만 날수로 지움, docker가 없거나 컨테이너 목록이 실패하면 지우지 않고 `1`, 지우기 거절과 캐시 실패는 `partial`, 틀린 설정은 `2`이고 아무것도 부르지 않음, 켜기·끄기·맞추기가 이 도구의 단위 두 개만 쓰고 지움(같은 폴더의 다른 단위는 그대로), 켜기 실패는 설정을 켜지 않음, Mac은 `1`, 설정이 깨져도 끄기는 예약만 지우고 파일은 그대로, 설정을 읽거나 쓰지 못하면 `2`(쓰지 못하면 예약도 지움), 꺼져 있으면 미리 보기가 지우지 않는다고 밝힘, Dockerfile의 라벨. 가짜는 [env](../../../tests/unit/roboframework/services/test_docker_cleanup.py#env)(임시 홈 폴더)와 [docker](../../../tests/unit/roboframework/services/test_docker_cleanup.py#docker) 픽스처다. |
+| [test_engine_api](../../../tests/unit/roboframework/services/test_engine_api.py) | 17절 엔진 API 띄우기(가짜 docker, 실제로 띄우지 않음): 폴더가 같으면 띄우고 키는 넘기지 않음, 계좌·위험 관리·목표 폴더나 위험 관리 파일 이름이 다르면 `5`, 링크를 거친 같은 폴더는 같음, 데이터 폴더가 다르면 경고, 셸과 환경 변수 파일이 다르면 `5`, 셸에만 있는 값을 씀, 컨테이너가 없거나 docker가 없거나 꺼졌으면 띄움, 권한 없음은 `5`, 이미 떠 있음(check `0`, run `3`)과 잠금 파일, 포트 `4`, 설정 오류 `2`, 위험 관리 폴더 없음은 경고, 환경 변수 파일 읽기 규칙, 명령줄, 멈췄거나 만들어지기만 한 컨테이너의 폴더가 다르면 `5`(같으면 `stopped`), 매매 컨테이너를 모두 견줌, Docker가 꺼지면 견주지 못했다는 경고, 이미 떠 있어도 폴더가 다르면 `5`가 먼저. 가짜는 [FakeDocker](../../../tests/unit/roboframework/services/test_engine_api.py#FakeDocker), [World](../../../tests/unit/roboframework/services/test_engine_api.py#World), [world](../../../tests/unit/roboframework/services/test_engine_api.py#world) 픽스처다. |
+| [test_session_check](../../../tests/unit/roboframework/services/test_session_check.py) | 13.9 회원 로그인 확인(가짜 check-session): 상태마다의 상태 글과 사람이 할 일만 알림, 같은 까닭은 하루 한 번(다시 켜도), 닿지 않음·시간 초과는 둘째 날에 알림, 결과 읽기(시간 초과, 명령이 없는 옛 판, 읽을 수 없는 출력), 옛 판은 알리지 않음, 예외를 밖으로 내지 않음, 상태 파일, 로그에 표준 오류와 예외의 글을 남기지 않음, 상태 파일을 쓰지 못해도 되풀이하지 않음(메모리), 멈춤 신호에 끊긴 확인은 세지 않음, 사람의 일 알림의 `다음 거래일에 함께 올린다`. 가짜는 [Checker](../../../tests/unit/roboframework/services/test_session_check.py#Checker)와 [checker](../../../tests/unit/roboframework/services/test_session_check.py#checker) 픽스처다. 매매 고리 쪽(07:40 하루 한 번·휴장일에도, 올리기가 꺼지면 하지 않음, 올리기 앞의 첫 시도에서만, 사람이 할 일이면 올리기를 건너뛰고 알림을 겹치지 않음, 느린 확인이 주문을 늦추지 않음, 확인 실패에도 매매, 아침 확인이 도는 동안 장 마감 뒤 단계를 미룸, 스레드를 못 띄워도 고리가 그대로, 끊긴 확인을 다시 함)은 test_trading_service, `/status`와 `status`의 상태 글은 test_telegram_service와 test_cli가 본다. |
 | [test_gpu_check](../../../tests/unit/roboframework/services/test_gpu_check.py) | 6.1 GPU 확인(하나가 실패해도 모두 함, PyTorch를 먼저 봄, 글과 JSON이 쓸 수 없는 까닭을 알림, `gpu-check`는 모두 GPU를 쓸 때만 `0`). 이 컴퓨터에 NVIDIA 드라이버와 `cnn`·`trees` 묶음이 있으면 진짜 GPU로 둘 다 계산하는지 보고, 없으면 그 테스트만 건너뛴다. |
-| [test_setup_script](../../../tests/unit/roboframework/services/test_setup_script.py) | 9절 환경 확인(빈 Ubuntu, 다 된 Ubuntu, 낮은 드라이버와 옛 GPU, Secure Boot, GPU 없음, 막힌 서버, 키가 출력에 없음, Mac), 9.4 데이터 폴더 채우기(비었음, 옛 경로, `.env` 없음, 있는 폴더는 묻지 않음, 동의 안 함, 터미널 아님, `--json`, 다른 줄 보존, 권한 600), Rust와 C 링커(없으면 엔진보다 먼저 공식 방법으로 깖, `~/.cargo/bin`의 Rust를 찾음, 낮은 판은 rustup으로만 올림), 9.6 키 저장소(없으면 옮기는 방법, 저장소의 키는 `.env`에 없어도 채워짐, `.env`에도 남은 키는 경고, 열쇠 파일 없음과 넓은 권한, 열쇠 주인과 컨테이너 사용자가 다름, 수집용 저장 파일이 없으면 옮기는 차례와 되돌리기를 경고, 선택 키 `DART_API_KEY`가 없으면 `env_file` 경고, 경로 변수, 값이 출력에 없음, `.env`를 바꾸지 않음), 9.5 설치(동의하면 차례로 하고 적음, Mac은 Xcode Command Line Tools 뒤에 멈춤, 동의 안 하면 아무것도 안 함, 실패하면 멈추고 다음에 지난 일을 보임, docker 그룹 뒤 다시 로그인, 드라이버 뒤 다시 켜기, 터미널 아님과 `--json`은 `2`, 준비된 컴퓨터는 묻지 않음). 명령과 시스템 파일을 가짜로 만들고, 터미널은 의사 터미널(pty)로 만든다. |
+| [test_setup_script](../../../tests/unit/roboframework/services/test_setup_script.py) | 9절 환경 확인(빈 Ubuntu, 다 된 Ubuntu, 낮은 드라이버와 옛 GPU, Secure Boot, GPU 없음, 막힌 서버, 키가 출력에 없음, Mac), 9.4 데이터 폴더 채우기(비었음, 옛 경로, `.env` 없음, 있는 폴더는 묻지 않음, 동의 안 함, 터미널 아님, `--json`, 다른 줄 보존, 권한 600), Rust와 C 링커(없으면 엔진보다 먼저 공식 방법으로 깖, `~/.cargo/bin`의 Rust를 찾음, 낮은 판은 rustup으로만 올림), 9.6 키 저장소(없으면 옮기는 방법, 저장소의 키는 `.env`에 없어도 채워짐, `.env`에도 남은 키는 경고, 열쇠 파일 없음과 넓은 권한, 열쇠 주인과 컨테이너 사용자가 다름, 수집용 저장 파일이 없으면 옮기는 차례와 되돌리기를 경고, 선택 키 `DART_API_KEY`가 없으면 `env_file` 경고, 경로 변수, 값이 출력에 없음, `.env`를 바꾸지 않음), 9.5 설치(동의하면 차례로 하고 적음, Mac은 Xcode Command Line Tools 뒤에 멈춤, 동의 안 하면 아무것도 안 함, 실패하면 멈추고 다음에 지난 일을 보임, docker 그룹 뒤 다시 로그인, 드라이버 뒤 다시 켜기, 터미널 아님과 `--json`은 `2`, 준비된 컴퓨터는 묻지 않음), M4-T7(동의의 대소문자 I53, JSON `fill`의 따로 된 필드 I54, 실험·시도 기록 폴더와 수집 컨테이너 사용자 채우기 I55, `engine_api`의 상태마다, 엔진이 없으면 건너뜀, `electron_sandbox`의 막힘과 `manual_steps`·이름공간·AppArmor 프로필·setuid 도우미·Mac). 명령과 시스템 파일을 가짜로 만들고, 터미널은 의사 터미널(pty)로 만든다. 사용자 번호는 데이터 폴더의 주인이 같을 때만 제안함. 스크립트 한 번에 60초의 끝을 두어 물음이 늘면 멈추지 않고 실패함. |
 | [test_collection_settings](../../../tests/unit/roboframework/services/test_collection_settings.py) | 8.1 설정(기본값, 빈 `ROBOFRAMEWORK_COLLECT`는 기본값, 기본값에서 DART 키가 없으면 공시만 끔, 직접 켠 공시는 키가 없으면 오류, 켤 수집, 없는 키와 폴더, 글에 키가 없음, 키 저장소의 값이 환경 변수보다 먼저, 저장소에 없으면 환경 변수, 환경 변수 없이 저장소만으로 됨, 맞지 않는 열쇠는 이름만 담은 `ValueError`). 키 저장소는 임시 폴더의 가짜이고, [conftest](../../../tests/unit/roboframework/services/conftest.py)가 홈 폴더를 임시 폴더로 바꿔 진짜 키 저장소를 읽지 않게 한다. |
 | [test_collection_loop](../../../tests/unit/roboframework/services/test_collection_loop.py) | 8.2~8.4 때와 차례(날이 바뀌는 때, 주말, 밀린 실행, 다시 켜기, 실패와 다시 시도, 묻지 않은 것이 남은 멈춤은 5분 뒤, 급한 수집에 자리 내주기, 종료, 공시는 날마다 6시에 하루 한 번이고 다른 수집이 할 때가 되면 끊고 뒤에 이음) |
 | [test_collection_jobs](../../../tests/unit/roboframework/services/test_collection_jobs.py) | 8.3 수집 넷을 실제 수집기와 가짜 공급원으로 돌림(휴장일, 막힌 파일 서버와 ETF 목록, 자정을 넘긴 ETF 목록, 늦게 올라온 원주가, 자정을 넘겨 온 테마·업종 파일을 버림, 종목 목록을 받지 못함, 묻지 않은 ETF가 남은 멈춤은 곧 다시 하고 사용자가 고칠 멈춤은 아님, 종료하면 요청을 보내지 않음, 키가 로그와 파일에 없음, 저녁 일봉 뒤에 장이 끝난 날까지 시세를 읽음, 저녁 원주가가 멈추면 지수 종가를 받지 않음, 공시를 가짜 DART 공급원으로 받고 한도 멈춤 뒤 그날은 부르지 않으며 다음 날 이어 받음, 공시 첫 실행이 다른 수집에 자리를 내주고 끊긴 구간부터 이음) |
@@ -574,6 +579,8 @@ bash deploy/setup.sh install  # 확인한 뒤 설치할 명령을 보여 주고,
 | `env_file` | 필요한 변수의 이름이 채워졌는지(키는 `secrets`의 저장 파일에 있어도 채워진 것으로 본다). 다른 사용자가 읽을 수 있거나 선택 키 `DART_API_KEY`가 `.env`에도 저장 파일에도 없으면 경고(없으면 공시만 꺼진다, 8.1절) | 같음 | 없으면 `.env.example`을 복사하기([9.4](#94-데이터-폴더-채우기)) |
 | `data_dir` | 데이터 폴더가 절대 경로이고 있으며 쓸 수 있는지. 수집 컨테이너의 사용자가 주인과 다르면 경고 | 있고 쓸 수 있는지 | 저장소의 `private/data`로 채우기([9.4](#94-데이터-폴더-채우기)) |
 | `secrets` | 키 저장소(9.6)가 있으면 열쇠 파일이 있고 주인만 읽는지, 수집 컨테이너의 사용자가 열쇠 파일의 주인과 다르면 경고, 저장소로 옮긴 키가 아직 `.env`에도 있으면 경고. 없으면 옮기는 방법을 알림 | 같음(주인 비교는 건너뜀) | 없음. 옮기기는 사람이 한다(9.6) |
+| `engine_api` | 엔진 API를 띄울 수 있는지, 이미 떠 있는지(`.venv`의 python으로 `engine-api check`를 부른다. 17절). 띄울 수 있거나 떠 있으면 `ok`, 설정 오류·포트·매매 컨테이너와 다름은 `action`, 확인하지 못하면 `warning`. 엔진이나 환경 변수 파일이 없으면 건너뜀 | 같음 | 없음 |
+| `electron_sandbox` | 개발용 Electron(`node_modules/electron`)이 격리(sandbox)를 켠 채 뜰 수 있는지(9.7). 없으면 건너뜀 | 따로 할 일 없음(`ok`) | 관리자 권한이 필요해 설치 단계에 넣지 않고 `manual_steps`로만 준다(9.7) |
 | `server_kis`, `server_portal`, `server_master` | 한국투자증권, 공공데이터포털, 테마 파일 서버에 닿는지 | 같음 | 없음 |
 
 - **Rust는 개발에 꼭 필요하다**(E611). `dev` 그룹에 Rust 확장 모듈이 있어 `uv sync`가 빌드하기 때문이다([엔진 설계 1절](Engine.md#1-프로젝트-구성)). 그래서 `rust`와 `linker`는 `engine`보다 먼저 설치하는 단계이고, 둘 중 하나라도 되지 않았으면 `engine`의 설명에 그것부터 하라고 적는다. 스크립트는 `~/.cargo/bin`을 `PATH`에 더해, 방금 rustup으로 깐 Rust도 찾는다.
@@ -609,15 +616,20 @@ bash deploy/setup.sh install  # 확인한 뒤 설치할 명령을 보여 주고,
 {"version": 1, "platform": "ubuntu", "ready": false, "restart": "none",
  "checks": [{"id": "uv", "status": "missing", "title": "uv", "detail": "설치되지 않음", "action": ""}],
  "steps": [{"id": "uv", "title": "uv 설치", "warning": "설치한 뒤 터미널을 새로 연다.",
-            "commands": ["curl -LsSf https://astral.sh/uv/install.sh | sh"], "needs_admin": false}]}
+            "commands": ["curl -LsSf https://astral.sh/uv/install.sh | sh"], "needs_admin": false}],
+ "manual_steps": [{"id": "electron_sandbox", "title": "Electron 격리 켜기", "warning": "…",
+                   "commands": ["sudo chown root:root /repo/node_modules/electron/dist/chrome-sandbox", "…"], "needs_admin": true}],
+ "fill": {"env_file": "/repo/.env", "create_file": false,
+          "lines": [{"name": "ROBOFRAMEWORK_DATA_DIR", "value": "/repo/private/data",
+                     "line": "ROBOFRAMEWORK_DATA_DIR=/repo/private/data", "now": "비었음", "make_dir": true}]}}
 ```
 
-- `platform`은 `ubuntu`, `mac`, `other`이고 `restart`는 `none`, `login`, `reboot`이다. `reboot`는 이 스크립트로 드라이버를 깔고 아직 다시 켜지 않았을 때다([9.5](#95-설치)). `steps`는 설치할 차례다.
+- `platform`은 `ubuntu`, `mac`, `other`이고 `restart`는 `none`, `login`, `reboot`이다. `reboot`는 이 스크립트로 드라이버를 깔고 아직 다시 켜지 않았을 때다([9.5](#95-설치)). `steps`는 설치할 차례다. `manual_steps`는 사람이 직접 할 명령(관리자 권한)이고 `install`은 하지 않는다(9.7). `fill`은 9.4의 제안을 따로 된 필드로 준 것이다. `lines`가 비면 제안이 없다(`env_file`은 저장소가 없으면 빈 글). 데스크톱 앱은 이 값을 보여 주고 사람의 동의를 받아 9.4의 채우는 차례대로 한다.
 - 환경 변수의 값은 넣지 않는다. 데이터 폴더와 키 저장소(열쇠 파일, 저장 파일)의 경로와 주인, 저장소에 든 키의 이름만 넣는다.
 
 ### 9.4 데이터 폴더 채우기
 
-저장소를 어느 폴더에 받아도 `bash deploy/setup.sh` 하나로 `.env`의 `ROBOFRAMEWORK_DATA_DIR`을 채워 바로 돌릴 수 있게 한다(사용자 결정 E528). 코드와 Compose는 여전히 절대 경로만 받고, 수집은 데이터 폴더가 없으면 만들지 않고 실패한다([8.1](#81-설정)). 채우는 일은 이 스크립트가 사람에게 묻고 한다.
+저장소를 어느 폴더에 받아도 `bash deploy/setup.sh` 하나로 `.env`의 `ROBOFRAMEWORK_DATA_DIR`과 아래 표의 폴더·사용자를 채워 바로 돌릴 수 있게 한다(사용자 결정 E528, I55). 코드와 Compose는 여전히 절대 경로만 받고, 수집은 데이터 폴더가 없으면 만들지 않고 실패한다([8.1](#81-설정)). 채우는 일은 이 스크립트가 사람에게 묻고 한다.
 
 `env_file`과 `data_dir`을 확인한 뒤, 저장소가 있으면(`<저장소>`는 `setup.sh`의 위 폴더) 아래처럼 제안할 것을 정한다.
 
@@ -629,9 +641,18 @@ bash deploy/setup.sh install  # 확인한 뒤 설치할 명령을 보여 주고,
 | 값이 가리키는 폴더가 있음 | 건드리지 않는다. |
 | 그 밖(저장소 없음, 파일을 읽을 수 없음, 옛 경로인데 `<저장소>/private/data`도 없음) | 제안하지 않는다. `data_dir`의 할 일은 전과 같다. |
 
-- **묻는 때**: 제안할 것이 있고, 표준 입력과 표준 출력이 모두 터미널이며 `--json`이 아닐 때만 확인 목록을 쓰기 전에 한 번 묻는다. 바꿀 것(파일 만들기, 바꿀 줄의 지금 상태와 새 값, 폴더 만들기)을 보이고 `이대로 할까? [y/N]`으로 묻는다. `y`나 `yes`만 동의이고 기본은 하지 않는다. 묻지 않고 바꾸는 선택(`--yes` 같은 것)은 두지 않는다.
-- **묻지 않을 때**(터미널이 아니거나 `--json`): 아무것도 바꾸지 않고, `data_dir`의 할 일(`action`)에 적을 줄(`ROBOFRAMEWORK_DATA_DIR=<경로>`)과, 폴더가 없으면 만든다는 것과, 터미널에서 돌리면 묻고 대신 한다는 것을 적는다. 데스크톱 앱(M4-T7)은 이 값을 보여 주고 사람의 동의를 받아 같은 일을 한다.
-- **채우는 차례**: (1) 파일이 없으면 `.env.example`을 복사한다. (2) 폴더가 없으면 만든다(`mkdir -p`). (3) `ROBOFRAMEWORK_DATA_DIR` 줄 하나만 새 값으로 바꾸고, 줄이 없으면 끝에 더한다. 같은 이름의 줄이 여럿이면 읽을 때 쓰는 마지막 줄을 바꾼다. 다른 줄(키 값, 주석)은 그대로 둔다. 같은 폴더의 임시 파일(권한 600)에 쓰고 옮긴다. (4) 파일의 권한을 `600`으로 둔다. 경로에 영문자, 숫자, `/._~+-` 밖의 글자가 있으면 값을 작은따옴표로 감싼다. 저장소 경로에 작은따옴표가 있으면 제안하지 않는다.
+같은 규칙(비었으면 채우고 없는 폴더는 만들기도 제안, 옛 경로인데 저장소의 폴더가 있으면 바꿈, 있는 폴더는 그대로)을 다른 이름에도 쓴다.
+
+| 이름 | 제안하는 값 |
+| --- | --- |
+| `ROBOFRAMEWORK_DATA_DIR` | `<저장소>/private/data` |
+| `ROBOFRAMEWORK_EXPERIMENTS_DIR` | `<저장소>/private/experiments`(4.2절) |
+| `ROBOFRAMEWORK_JOURNAL_DIR` | `<저장소>/private/experiments/journal`(4.2절) |
+| `ROBOFRAMEWORK_COLLECTION_USER` | Ubuntu에서 비었고 **데이터 폴더의 주인이 지금 사용자일 때만**(`stat -c %u`가 `id -u`와 같음, 또는 이 제안으로 데이터 폴더를 새로 만들 때) `id -u`와 `id -g`를 `:`로 이은 값(예: `1000:1000`). 컨테이너 사용자는 데이터 폴더의 주인이어야 하므로, 주인이 다르거나 데이터 폴더를 알 수 없으면 제안하지 않는다(4.1의 경고가 남는다). 폴더가 아니므로 만들 것이 없고, 값이 있으면 건드리지 않는다. Mac은 제안하지 않는다. |
+
+- **묻는 때**: 제안할 것이 있고, 표준 입력과 표준 출력이 모두 터미널이며 `--json`이 아닐 때만 확인 목록을 쓰기 전에 한 번 묻는다. 바꿀 것(파일 만들기, 바꿀 줄의 지금 상태와 새 값, 폴더 만들기)을 보이고 `이대로 할까? [y/N]`으로 묻는다. 대소문자를 가리지 않고 `y`나 `yes`(`Y`, `Yes`, `YES` 등)만 동의이고 기본은 하지 않는다(I53). 묻지 않고 바꾸는 선택(`--yes` 같은 것)은 두지 않는다.
+- **묻지 않을 때**(터미널이 아니거나 `--json`): 아무것도 바꾸지 않고, JSON의 `fill`(9.3)에 적을 줄마다 이름, 값, 줄, 지금 상태, 폴더 만들기를 따로 된 필드로 준다(I54). 글과 `data_dir`의 할 일(`action`)에도 적을 줄(`ROBOFRAMEWORK_DATA_DIR=<경로>`)과, 폴더가 없으면 만든다는 것과, 터미널에서 돌리면 묻고 대신 한다는 것을 적는다. 데스크톱 앱(M4-T7)은 이 값을 보여 주고 사람의 동의를 받아 같은 일을 한다.
+- **채우는 차례**: (1) 파일이 없으면 `.env.example`을 복사한다. (2) 폴더가 없으면 만든다(`mkdir -p`). (3) 제안한 이름마다 그 줄 하나만 새 값으로 바꾸고, 줄이 없으면 끝에 더한다. 같은 이름의 줄이 여럿이면 읽을 때 쓰는 마지막 줄을 바꾼다. 다른 줄(키 값, 주석)은 그대로 둔다. 같은 폴더의 임시 파일(권한 600)에 쓰고 옮긴다. (4) 파일의 권한을 `600`으로 둔다. 값에 영문자, 숫자, `/._~+-:` 밖의 글자가 있으면 값을 작은따옴표로 감싼다. 저장소 경로에 작은따옴표가 있으면 제안하지 않는다.
 - **출력**: 동의하면 `바꾸었다.`, 새로 만든 빈 폴더면 `<경로> 는 새로 만든 빈 폴더다. 전에 받은 시세가 있으면 이 폴더로 옮긴다.`를 쓰고, 동의하지 않으면 `바꾸지 않았다.`를 쓴다. 바꾸다 실패하면 `바꾸지 못했다.`다. 그다음 `env_file`과 `data_dir`을 다시 확인해 같은 자리의 결과를 바꾼 뒤 확인 목록을 쓴다. 바꾸었으면 `data_dir`은 `ok`다(Ubuntu에서 `ROBOFRAMEWORK_COLLECTION_USER`가 주인과 다르면 지금처럼 `warning`). 새 폴더면 `data_dir`의 할 일에도 옮기라는 말을 남긴다.
 - 키의 값은 묻는 글에도 출력에도 넣지 않는다. 경로만 보인다.
 
@@ -642,7 +663,7 @@ bash deploy/setup.sh install  # 확인한 뒤 설치할 명령을 보여 주고,
 1. **터미널에서만 한다.** 표준 입력과 출력이 모두 터미널이 아니거나 `--json`이면 아무것도 하지 않고 표준 오류에 까닭을 쓰고 `2`로 끝난다. 묻지 않고 설치하는 선택(`--yes` 같은 것)은 두지 않는다. 데스크톱 앱(M4-T7)은 `--json`의 `steps`를 보여 주고 사람의 동의를 받아 같은 명령을 한다.
 2. 지난 설치에서 한 일이 있으면 먼저 보인다(최근 10줄).
 3. 확인 목록을 쓴다. 설치할 단계가 없으면 확인과 같이 끝낸다(묻지 않는다).
-4. 단계마다 이름, 주의, 명령을 보이고, `sudo`가 든 단계에는 `[관리자 권한: sudo가 비밀번호를 물을 수 있다]`를 붙인다. 그다음 `이대로 할까? [y/N]`으로 한 번 묻는다. `y`나 `yes`만 동의이고, 아니면 `설치하지 않았다.`를 쓰고 `1`로 끝난다.
+4. 단계마다 이름, 주의, 명령을 보이고, `sudo`가 든 단계에는 `[관리자 권한: sudo가 비밀번호를 물을 수 있다]`를 붙인다. 그다음 `이대로 할까? [y/N]`으로 한 번 묻는다. 대소문자를 가리지 않고 `y`나 `yes`만 동의이고, 아니면 `설치하지 않았다.`를 쓰고 `1`로 끝난다.
 5. 동의하면 단계를 차례로 한다. 한 줄이 명령 하나이고, 저장소 루트(저장소가 없으면 홈 폴더)에서 `bash -c`로 하며 줄마다 `$ <명령>`을 먼저 쓴다. `sudo`는 터미널에서 비밀번호를 묻는다.
 6. 명령 하나가 실패하면 `실패: <명령>`과 `여기서 멈췄다. ...`를 쓰고 그 뒤 단계를 하지 않으며 `1`로 끝난다.
 7. 모두 마치면 `설치를 마쳤다. 다시 확인한다.`를 쓰고 처음부터 다시 확인해 목록을 쓴다. 다시 로그인(docker 그룹)이나 다시 켜기(드라이버)가 남으면 그 뒤에 `install`을 다시 하면 남은 것부터 한다고 쓰고 `3`으로 끝난다.
@@ -678,6 +699,39 @@ bash deploy/setup.sh install  # 확인한 뒤 설치할 명령을 보여 주고,
 - 저장소에 어떤 이름이 있는지는 저장 파일(JSON)의 항목 이름만 보고 판단한다. 열쇠로 풀지 않으며 키의 값은 읽지도 출력하지도 않는다. 이름은 비밀이 아니다.
 - 여럿에 걸리면 위의 표에서 먼저 나오는 것 하나만 알린다.
 - `DART_API_KEY`는 선택 키다. 없어도 수집은 뜨고 공시만 꺼지므로(8.1절, E941) `secrets`가 아니라 `env_file`이 `warning`으로 알린다(9.1절). 키 셋(`KIS_APP_KEY`, `KIS_APP_SECRET`, `DATA_GO_KR_API_KEY`)이 비면 `action`이다.
+
+### 9.7 Electron의 격리
+
+Electron은 Chromium의 격리(sandbox)로 화면 프로세스를 가둔다. Linux에서 격리는 사용자 이름공간(user namespace)이나 setuid 도우미(`chrome-sandbox`)로 켜진다. Ubuntu 23.10부터는 AppArmor가 프로필 없는 프로그램의 사용자 이름공간을 막으므로(`kernel.apparmor_restrict_unprivileged_userns=1`), 저장소의 개발용 Electron은 `--no-sandbox` 없이는 켜지지 않는다. **격리를 끄지 않는다**(`--no-sandbox`, `ELECTRON_DISABLE_SANDBOX`, 이 커널 설정을 0으로 바꾸기는 권하지 않는다).
+
+`electron_sandbox`는 Linux에서 `<저장소>/node_modules/electron/dist/electron`이 있을 때 아래 차례로 본다.
+
+| 지금 상태 | 상태 |
+| --- | --- |
+| `chrome-sandbox`의 주인이 root이고 권한이 `4755` | `ok`(setuid 도우미로 켜진다) |
+| `apparmor_restrict_unprivileged_userns`가 `1`이 아니고 `unprivileged_userns_clone`이 `0`이 아님 | `ok`(사용자 이름공간으로 켜진다) |
+| `/etc/apparmor.d/`에 이 Electron의 경로와 `userns,`가 든 프로필이 있음 | `ok`(AppArmor 프로필이 허락한다) |
+| 그 밖 | `action`. `manual_steps`에 사람이 할 명령을 준다. |
+
+사람이 할 명령은 둘 중 하나다. 관리자 권한(`sudo`)이 필요하므로 `install`은 하지 않고 보여 주기만 한다.
+
+1. **setuid 도우미(권함).** Chromium 문서가 가장 안전하다고 한 방법이다. Ubuntu의 보안 기능을 끄지 않는다. `npm ci`로 Electron을 다시 깔면 권한이 풀리므로 다시 한다.
+
+   ```sh
+   sudo chown root:root <저장소>/node_modules/electron/dist/chrome-sandbox
+   sudo chmod 4755 <저장소>/node_modules/electron/dist/chrome-sandbox
+   ```
+
+2. **이 Electron만 허락하는 AppArmor 프로필.** 저장소를 옮기면 경로를 고쳐 다시 한다. 그 경로에 `electron`이라는 실행 파일을 만들 수 있는 사람은 이 허락을 쓸 수 있다.
+
+   ```sh
+   printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile roboframework-electron <저장소>/node_modules/electron/dist/electron flags=(unconfined) {\n  userns,\n  include if exists <local/roboframework-electron>\n}\n' | sudo tee /etc/apparmor.d/roboframework-electron
+   sudo apparmor_parser -r /etc/apparmor.d/roboframework-electron
+   ```
+
+- 근거: [AppArmor User Namespace Restrictions vs. Chromium Developer Builds](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)(사용자 이름공간 제한, 프로필의 모양, setuid가 가장 안전함), [Linux SUID Sandbox Development](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/suid_sandbox_development.md)(도우미는 root 소유에 `4755`).
+- 배포용 앱(나중의 설치 파일)은 설치할 때 같은 일을 한다. 이 절은 저장소에서 돌리는 개발용 Electron이다.
+- 경로에 작은따옴표가 있으면 명령을 주지 않고 할 일만 적는다.
 
 ## 10. 다른 컴퓨터로 옮기기
 
@@ -923,7 +977,8 @@ docker compose --env-file .env -f deploy/compose.homework.yaml exec homework pyt
 ```sh
 uv run --env-file .env python -m roboframework.services run targets    # 컨테이너 없이 켠다(목표)
 uv run --env-file .env python -m roboframework.services run trading    # 컨테이너 없이 켠다(매매)
-docker compose --env-file .env -f deploy/compose.trading.yaml up --build --detach --wait   # 13.6절
+docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.trading.secrets.yaml up --build --detach --wait   # 13.6절
+docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.trading.secrets.yaml -f deploy/compose.trading.allocation.yaml up --build --detach --wait   # 강화학습 목표를 켰을 때(13.7.1)
 ```
 
 ### 13.1 설정
@@ -957,7 +1012,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml up --build --detac
 - **저장소의 잠정 파일** [deploy/market-days-kr.json](../../../deploy/market-days-kr.json): 2026년의 남은 휴장일(12-25, 12-31)과 2027년의 휴장일(01-01, 02-08, 02-09, 03-01, 05-03, 05-05, 05-13, 07-19, 08-16, 09-14, 09-15, 09-16, 10-04, 10-11, 12-27, 12-31), 늦은 개장 2027-01-04 10:00을 담는다. 한국거래소의 공식 발표 전이라 [한국천문연구원의 2027년 월력](https://astro.kasi.re.kr/kor/life/post/calendarData?year=2027)으로 정했고, 확실하지 않은 날은 쉬는 쪽(휴장일)으로 넣었다. 새해 첫 개장일의 10시 개장은 [보도](https://biz.sbs.co.kr/amp/article/20000353397)를 따랐다. 공식 발표가 나오면 고치고, 수능일의 늦은 개장은 발표되면 더한다. 매매 컨테이너는 `ROBOFRAMEWORK_MARKET_HOLIDAYS`를 정하지 않으면 이 파일을 붙인다(13.6). 컨테이너 없이 켤 때는 이 파일의 경로를 적는다.
 - **그해가 파일에 없으면 그날을 거래일로 보지 않고 주문하지 않는다.** 그날 한 번 `[매매] <날짜> 휴장일을 알 수 없어 오늘은 주문하지 않는다: <까닭>`을 알린다(서비스가 기억하므로 다시 켜면 한 번 더 알린다). 모르면 주문하지 않는다는 원칙(S43)이다. 해마다 12월에 다음 해를 더한다.
 - 파일을 읽을 수 없거나 모양이 틀리면(날짜가 아님, 다른 해의 날짜, 주말 날짜는 받는다) 같은 방식으로 그날 주문하지 않고 알린다. 파일은 회차마다 다시 읽으므로 고치면 서비스를 다시 띄우지 않아도 된다.
-- 휴장일에는 아무 명령도 부르지 않고 알리지도 않는다.
+- 휴장일에는 아무 명령도 부르지 않고 알리지도 않는다. 올리기가 켜졌으면 아침의 회원 로그인 확인만 한 번 한다(13.9).
 
 ### 13.3 하루의 차례
 
@@ -1185,8 +1240,10 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 
 ```sh
 uv run python -m roboframework.secrets set SUPABASE_PUBLISHABLE_KEY
-uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-trading.json" KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET KIS_PAPER_ACCOUNT_NO SUPABASE_PUBLISHABLE_KEY
+uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-trading.json" KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET KIS_PAPER_ACCOUNT_NO SUPABASE_PUBLISHABLE_KEY SUPABASE_EMAIL SUPABASE_PASSWORD
 docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.trading.secrets.yaml up --build --detach --wait
+# 강화학습 목표(3층 운용 정책, 13.7.1)를 켰으면 덧붙임 구성을 더한다
+docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.trading.secrets.yaml -f deploy/compose.trading.allocation.yaml up --build --detach --wait
 ```
 
 **다시 로그인하는 명령**(세션이 없거나 풀렸을 때. 비밀번호는 숨긴 입력으로 묻는다). 매매 컨테이너와 같은 사용자·폴더로 돌려 세션 파일이 계좌 폴더에 주인만 읽는 파일로 남게 한다.
@@ -1197,6 +1254,54 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 - 실전 계좌의 이력은 올리지 않는다(올리기 명령이 모의 계좌만 올린다. EngineTrading.md 9.7). 증권사에는 체결 조회만 하고 주문하지 않는다.
 - 확인하지 못한 것: 실제 Supabase로 올리는 것과 컨테이너 안의 다시 로그인(리드가 한다). 테스트는 가짜 명령으로 차례와 실패 처리만 본다(7.1).
+
+### 13.9 회원 로그인 확인
+
+투자 이력을 올리는 회원 계정의 로그인을 매매 서비스가 날마다 확인하고, 저절로 고치지 못한 때만 텔레그램으로 알린다(S61). 다시 로그인하는 일은 주문 명령의 `python -m roboframework.trading check-session --json`이 한다([주문 구성 요소 설계 9.7절](EngineTrading.md#9-명령)). 매매 서비스는 그 명령을 새 프로세스로 부르고 결과를 적고 알리기만 한다. 구현은 [session_check](../../../src/roboframework/services/session_check.py)이다. **이 확인이 실패하거나 느려도 주문, 승인 요청, healthcheck는 그대로다.**
+
+**부르는 때.** 올리기가 켜졌을 때(`ROBOFRAMEWORK_SYNC_ALIAS`가 있을 때)만 하루 두 번 부른다. 시간 한도는 60초(`SESSION_CHECK_TIMEOUT`)이고 멈춤 신호에 끊는다.
+
+1. **아침**(`MORNING_CHECK_TIME`, 07:40): 승인 요청(08:00) 전이다. 거래일이 아닌 날(주말, 휴장일)에도 이 때에 한 번 부른다. **따로 된 스레드에서** 불러 매매의 차례(목표, 승인 요청, 주문)가 이 명령을 기다리지 않는다. 그날 이미 했으면(상태 파일의 `morning`) 다시 켜도 다시 부르지 않는다. 멈춤 신호에 끊긴 확인은 한 것으로 세지 않는다(다음에 켤 때 다시 한다). 스레드를 띄우지 못하면 로그에 예외의 종류만 적고 그날은 아침 확인을 건너뛴다(30초마다 되풀이하지 않는다, 올리기 전 확인은 그대로 한다).
+2. **올리기 전**: 장 마감 뒤 단계(13.8)의 그날 첫 시도에서 `fills` 다음, `sync` 앞에 부른다. 이 단계는 주문이 끝난 뒤라 같은 고리에서 부른다. **아침 확인이 아직 도는 중이면** 장 마감 뒤 단계를 다음 tick(30초 뒤)으로 미룬다. 저녁에 처음 켜면 두 확인이 같은 tick에 시작되어 같은 알림이 두 번 나가기 때문이다. 멈춤 신호에 끊긴 확인은 그날 단계에 적지 않고 그 시도를 세지 않는다.
+
+**결과.** 표준 출력의 JSON에서 `status`를 읽는다([classify](../../../src/roboframework/services/session_check.py#classify)).
+
+| 결과 | 상태 글(`이력 올리기: …`) | 텔레그램 |
+| --- | --- | --- |
+| `ok`, `renewed` | 정상 | 알리지 않음 |
+| `signed_in_again` | 다시 로그인함 | 알리지 않음 |
+| `needs_password` | 사람이 할 일: 저장된 비밀번호가 없음 | 하루 한 번. 다시 로그인 명령과 비밀번호를 넣는 명령 |
+| `wrong_password` | 사람이 할 일: 저장된 비밀번호가 틀림 | 하루 한 번. 비밀번호를 고치는 명령 |
+| `other_user` | 사람이 할 일: 다른 회원의 계정 | 하루 한 번. 계좌 주인으로 로그인하라는 말 |
+| `signed_out_by_user` | 사람이 로그아웃함(다시 로그인할 때까지 올리지 않음) | 알리지 않음 |
+| `unreachable` | 서버에 닿지 않음 | 이틀 이어지면(다른 날 두 번) 하루 한 번 |
+| `not_configured` | 회원 설정이 없음 | 알리지 않음 |
+| 시간 한도를 넘음(`timeout`), 읽을 수 없는 출력(`check_failed`) | 확인이 시간 안에 끝나지 않음 / 확인하지 못함 | `unreachable`과 같이 이틀 이어지면 |
+| 명령이 없는 옛 판(표준 오류에 `invalid choice`, `unsupported`) | 확인 명령이 없는 옛 판 | 알리지 않음(로그만) |
+
+- 알림 글은 `[매매] 투자 이력을 올릴 회원 계정: <까닭>. 매매는 그대로 한다.`와 할 일 한 줄이다. 사람의 일(`needs_password`, `wrong_password`, `other_user`)이면 `고친 뒤 다음 거래일에 함께 올린다.` 한 줄을 더한다. 같은 까닭은 하루 한 번만 알리고, 상태 파일에 적으므로 다시 켜도 되풀이하지 않는다. 이메일, 비밀번호, 토큰은 글에도 로그에도 넣지 않는다.
+- **로그**에는 상태 이름, 종료 코드, 예외의 종류만 적는다. 명령의 표준 오류와 예외의 글은 적지 않는다(회원 서버의 응답이나 값이 섞일 수 있다).
+- 그날 아침에 부른 것과 알린 까닭은 **메모리에도** 기억한다. 상태 파일을 쓰지 못해도(로그에 예외의 종류를 적는다) 결과는 그대로 쓰고, 30초마다 다시 부르거나 다시 알리지 않는다.
+- **올리기 전의 결과가 사람의 일이면** `sync`를 부르지 않는다(`sync`도 같은 이유로 실패하고, 13.8의 로그인 알림이 겹치기 때문이다). 그날 단계의 `sync`에 `skipped: <결과>`를 적고 실패로 세지 않는다. 사람의 일은 위 표의 `needs_password`, `wrong_password`, `other_user`, `signed_out_by_user`다. 다음 날의 올리기가 빠진 날도 함께 올린다.
+- 상태 파일: `<계좌 폴더>/service/session.json`(주인만 읽고 씀, 임시 파일에 써서 바꿈, [SessionStore](../../../src/roboframework/services/session_check.py#SessionStore)). `checked_at`, `status`, `slot`(`morning`, `before_sync`), `morning`(아침에 부른 날), `unreachable_since`(닿지 않은 첫날), `told`(까닭마다 알린 날)다. 깨졌으면 빈 것으로 보고 다시 쓴다.
+
+**상태 보기.** [status_line](../../../src/roboframework/services/session_check.py#status_line)이 상태 파일에서 `이력 올리기: <상태 글> (<날짜 시각> 확인)`을 만든다. 상태 파일이 없으면 `이력 올리기: 아직 확인하지 않음`이다.
+
+- 텔레그램 `/status`의 답 끝에 `[이력 올리기]`로 붙인다(봇 컨테이너는 계좌 폴더를 읽기 전용으로 붙인다, 13.6).
+- `python -m roboframework.services status`도 `ROBOFRAMEWORK_TRADING_DIR`이 있으면 끝에 같은 줄을 쓴다.
+
+**저절로 다시 로그인할 비밀번호 넣기**(리드가 저장소 루트에서 한다. 값은 숨긴 입력으로 받는다). 기존 키 저장소에 넣고 매매용 저장 파일을 다시 나눈 뒤 매매 컨테이너를 다시 띄운다.
+
+```sh
+uv run python -m roboframework.secrets set SUPABASE_EMAIL
+uv run python -m roboframework.secrets set SUPABASE_PASSWORD
+uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/secrets-trading.json" KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET KIS_PAPER_ACCOUNT_NO SUPABASE_PUBLISHABLE_KEY SUPABASE_EMAIL SUPABASE_PASSWORD
+docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.trading.secrets.yaml up --build --detach --wait
+# 강화학습 목표(3층 운용 정책, 13.7.1)를 켰으면 덧붙임 구성을 더한다
+docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.trading.secrets.yaml -f deploy/compose.trading.allocation.yaml up --build --detach --wait
+```
+
+- 확인하지 못한 것: 실제 `check-session`(engine이 만드는 중)과 실제 Supabase. 테스트는 가짜 명령으로 상태마다의 글과 알림, 하루 한 번, 시간 초과, 옛 판, 주문이 늦어지지 않음을 본다(7.1).
 
 ## 14. 텔레그램 봇 서비스
 
@@ -1473,3 +1578,90 @@ uv run python -m roboframework.services docker-cleanup apply            # 설정
 2. `docker-cleanup preview`로 지울 것을 본다.
 3. 설정 파일에서 빌드 캐시를 켤지 정하고 `docker-cleanup enable`로 예약을 건다. `systemctl --user list-timers roboframework-docker-cleanup.timer`로 다음 때를 본다.
 4. 옛 crontab 줄(이름 없는 이미지 정리)을 `crontab -e`로 지운다.
+
+## 17. 엔진 API 띄우기
+
+데스크톱 앱이 쓰는 엔진 API(EngineApi.md 4절, `python -m roboframework.api`)를 호스트에서 띄우는 방법이다. **앱이 띄우고 앱이 끈다.** 앱은 엔진 API를 직접 부르지 않고 [engine_api](../../../src/roboframework/services/engine_api.py)의 명령으로 띄운다. 이 명령이 띄우기 전에 엔진 API가 쓸 폴더가 매매 컨테이너의 폴더와 같은지 확인하고, 다르면 띄우지 않는다.
+
+```sh
+uv run --extra api python -m roboframework.services engine-api check [--env-file .env] [--port 8731] [--json]
+uv run --extra api python -m roboframework.services engine-api run   [--env-file .env] [--port 8731] [--json]
+```
+
+### 17.1 사용자 권한의 systemd 서비스와 견주기
+
+| | 앱이 띄움(고름) | 사용자 권한의 systemd 서비스 |
+| --- | --- | --- |
+| 떠 있는 때 | 앱을 켠 동안만. 화면이 없으면 부를 곳도 없다. | 늘. 쓰지 않는 동안에도 127.0.0.1의 포트와 토큰 파일이 열려 있다. |
+| Mac | 같은 방법으로 된다. | systemd가 없어 따로 launchd를 만들어야 한다. |
+| 설정 | 띄울 때마다 `.env`를 다시 읽고 매매 컨테이너와 견준다. | 단위 파일에 값을 박아 두므로 `.env`를 고치면 단위도 고쳐야 하고, 그 사이에 값이 어긋날 수 있다. |
+| 토큰 | 띄울 때마다 새 토큰을 쓰고 끝낼 때 지운다(EngineApi.md 3.1절). | 서비스가 오래 살아 토큰이 오래 남는다. |
+| 앱이 죽으면 | 앱이 정상으로 끝나면 `SIGTERM`으로 끈다. 갑자기 죽으면(강제 종료, 충돌) 엔진 API가 남고, 다음 실행의 `check`가 떠 있음(`0`, `running`)을 보고 새로 띄우지 않고 그것에 붙어 쓴다. | 남아 있다. |
+
+앱을 끈 동안의 긴급 정지는 텔레그램 봇(14절)이 맡으므로, 엔진 API가 늘 떠 있을 까닭이 없다. 그래서 앱이 띄운다. 앱은 `engine-api run`을 자식 프로세스로 띄우고, 끌 때 `SIGTERM`을 보낸다. 엔진 API는 `SIGTERM`에 정상으로 끝나며 자기 토큰 파일을 지운다(EngineApi.md 4절). 이미 떠 있으면(`3`) 새로 띄우지 않고 그 API에 붙는다.
+
+**사람이 끄는 방법.** 앱이 갑자기 죽어 남은 엔진 API는 `SIGTERM`으로 끈다. `engine-api run`이 `exec`하므로 프로세스의 명령줄은 `python -m roboframework.api --host 127.0.0.1 --port <포트>`다. `SIGTERM`을 받으면 정상으로 끝나며 토큰 파일을 지운다. `SIGKILL`(`kill -9`)은 토큰 파일을 지우지 못하고 남기므로 쓰지 않는다.
+
+```sh
+pgrep -af 'roboframework.api --host 127.0.0.1'           # 남은 엔진 API를 본다(Ubuntu, Mac)
+pkill -TERM -f 'roboframework.api --host 127.0.0.1 --port 8731'
+uv run --extra api python -m roboframework.services engine-api check   # 떠 있지 않음(ready)이면 꺼졌다
+```
+
+### 17.2 매매 컨테이너와 같은 폴더인지 확인
+
+엔진 API의 계좌 폴더, 위험 관리 설정, 목표 폴더는 **매매 컨테이너가 붙인 바로 그 호스트 폴더**여야 한다. 다르면 화면의 긴급 정지가 매매 서비스가 보는 파일에 닿지 않는다. [plan_api](../../../src/roboframework/services/engine_api.py#plan_api)가 아래 차례로 정하고 확인한다.
+
+1. **값을 읽는다.** Compose가 `--env-file .env`로 매매 컨테이너를 띄울 때와 같은 차례로, 셸의 환경 변수가 있으면 그것을, 없으면 환경 변수 파일([read_env_file](../../../src/roboframework/services/engine_api.py#read_env_file), 9절과 같은 읽기)의 값을 쓴다.
+
+   | 엔진 API의 환경 변수 | 정하는 값 |
+   | --- | --- |
+   | `ROBOFRAMEWORK_TRADING_DIR`(꼭) | `ROBOFRAMEWORK_TRADING_DIR` |
+   | `ROBOFRAMEWORK_RISK_SETTINGS` | `ROBOFRAMEWORK_RISK_DIR`/`ROBOFRAMEWORK_RISK_SETTINGS_NAME`(기본 `risk.toml`). 매매 컨테이너의 `/risk/<이름>`과 같은 파일 |
+   | `ROBOFRAMEWORK_TARGETS_DIR` | `ROBOFRAMEWORK_TARGETS_DIR` |
+   | `ROBOFRAMEWORK_DATA_DIR` | `ROBOFRAMEWORK_DATA_DIR` |
+   | `SUPABASE_URL`, `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SUPABASE_SESSION` | 같은 이름의 값(있을 때만) |
+
+   - 키의 값은 넘기지 않는다. 엔진 API는 키를 키 저장소에서 읽는다. 위 표 밖의 환경 변수 파일 줄은 읽기만 하고 넘기지 않는다.
+   - 경로는 `~`를 홈 폴더로 바꾸고 절대 경로여야 한다. 계좌 폴더가 없거나 절대 경로가 아니거나 폴더가 없으면 설정 오류(`2`)다.
+   - 셸과 환경 변수 파일에 같은 이름이 둘 다 있고 값이 다르면 멈춘다(`5`). 사람이 셸에서 Compose를 부르면 셸의 값으로 컨테이너가 뜨므로, 어느 쪽이 매매 컨테이너의 값인지 알 수 없다. 셸에 `ROBOFRAMEWORK_RISK_SETTINGS`가 있는데 위에서 정한 파일과 다를 때도 같다.
+   - 위험 관리 폴더를 정하지 않았으면 띄우되 경고한다. 긴급 정지가 듣지 않는다(매매를 돌리지 않는 개발용 컴퓨터).
+2. **매매 컨테이너와 견준다.** 도는 것뿐 아니라 멈췄거나 만들어지기만 한 것도 견준다. `docker compose start`, 컨테이너의 재시작 정책(`unless-stopped`), Docker 데몬의 재시작은 컨테이너를 **만들 때의 폴더 그대로** 되살리기 때문이다. `docker container ls --all --quiet --no-trunc --filter label=com.docker.compose.project=roboframework-trading --filter label=com.docker.compose.service=trading`로 매매 컨테이너를 모두 찾고, 하나씩 `docker container inspect`로 상태(`State.Status`), 붙인 폴더(`Mounts`)와 `ROBOFRAMEWORK_RISK_SETTINGS` 한 줄만 읽는다(다른 환경 변수와 키는 읽지 않는다). 컨테이너의 `/trading`, `/targets`, `/risk`의 호스트 폴더와 위험 관리 파일 이름이 1의 값과 같은지 실제 경로(`realpath`)로 견준다. 하나라도 다르거나 1에 없으면 멈춘다(`5`). `/data`가 다르면 경고만 한다(긴급 정지와 상관없다).
+
+   | docker의 상태 | 처리 |
+   | --- | --- |
+   | 매매 컨테이너가 있고(돌든 멈췄든) 폴더가 같음 | 띄운다(`container`가 `running` 또는 `stopped`). |
+   | 매매 컨테이너가 있는데 폴더가 다름(멈춘 것 포함) | 멈춘다(`5`). 멈춘 컨테이너도 되살아나면 옛 폴더를 본다. `compose up`으로 다시 만들거나 `compose down`으로 지운 뒤 다시 확인한다. |
+   | 매매 컨테이너가 없음 | 띄운다. 컨테이너를 새로 만드는 것은 `compose up`뿐이고, 그때 같은 환경 변수 파일의 값으로 만든다. |
+   | docker가 없음 | 띄운다. 매매 컨테이너가 있을 수 없다. |
+   | Docker 데몬이 꺼짐(`Cannot connect to the Docker daemon`) | 띄우되 `warnings`에 견주지 못했다고 적는다. Docker가 켜지면 옛 폴더로 만든 매매 컨테이너가 재시작 정책으로 되살아날 수 있다. |
+   | 그 밖에 docker가 실패함(권한 없음 등) | 멈춘다(`5`). 매매 컨테이너가 돌고 있을 수 있는데 견줄 수 없다. |
+
+   - **확인은 이 명령을 부를 때만 한다.** 엔진 API가 떠 있는 동안 매매 컨테이너가 다시 만들어지거나 되살아나도 엔진 API는 모른다. 그래서 앱은 띄우기 전과, 엔진 API가 떠 있는 동안 5분마다 `engine-api check`를 다시 부른다(리드의 지시. 앱이 결과를 어떻게 보이는지는 desktop의 몫이다). 폴더를 견주는 것이 3보다 먼저이므로, 이미 떠 있어도 폴더가 다르면 `5`(`mismatch`)를 낸다.
+3. **이미 떠 있는지 본다.** 토큰 파일(기본 `<계좌 폴더>/api/token`, EngineApi.md 4절)의 잠금 파일 `<토큰 파일>.lock`을 잠글 수 없으면 같은 토큰 파일의 엔진 API가 떠 있다. 잠금 파일이 없으면 만들지 않는다.
+4. **포트를 본다.** 떠 있지 않은데 `127.0.0.1:<포트>`에 묶을 수 없으면 남이 쓰는 것이다(`4`).
+
+### 17.3 명령과 종료 코드
+
+[run_cli](../../../src/roboframework/services/engine_api.py#run_cli)가 해석한다.
+
+| 종료 코드 | `check` | `run` |
+| --- | --- | --- |
+| `0` | 띄울 수 있음, 또는 이미 떠 있음 | 엔진 API가 정상으로 끝남(엔진 API의 종료 코드) |
+| `2` | 설정 오류(계좌 폴더 없음, 절대 경로 아님, 환경 변수 파일을 읽을 수 없음) | 같음 |
+| `3` | 쓰지 않음 | 이미 떠 있어 띄우지 않음 |
+| `4` | 포트를 남이 씀 | 같음 |
+| `5` | 매매 컨테이너(멈춘 것 포함)와 다르거나 견줄 수 없음. 이미 떠 있어도 폴더가 다르면 `3`이나 `0`보다 먼저 낸다. | 같음. 띄우지 않는다. |
+
+- `run`은 확인이 되면 1의 환경 변수를 더한 환경으로 `python -m roboframework.api --host 127.0.0.1 --port <포트>`를 같은 프로세스에서 실행한다(`exec`). 그래서 앱이 띄운 프로세스가 곧 엔진 API이고, `SIGTERM`이 바로 닿는다. `--extra api`의 묶음이 없으면 엔진 API가 오류로 끝난다.
+- `--json`이면 띄우기 전에 아래의 JSON 한 줄을 쓴다. 글이면 첫 줄에 상태를, 할 일이 있으면 둘째 줄에 `-> <할 일>`을 쓴다(9절의 `engine_api`가 이 두 줄을 읽는다).
+
+```json
+{"state": "ready", "port": 8731, "token_file": "/home/me/RoboFramework/private/trading/api/token",
+ "settings": {"trading_dir": "…", "risk_settings": "…/risk.toml", "targets_dir": "…", "data_dir": "…"},
+ "container": "running", "problems": [], "warnings": []}
+```
+
+- `state`: `ready`(띄울 수 있음), `running`(이미 떠 있음), `bad_settings`, `mismatch`, `port_in_use`.
+- `container`: `running`(도는 컨테이너와 같음을 확인), `stopped`(멈췄거나 만들어지기만 한 컨테이너와 같음을 확인), `not_running`(컨테이너가 없음), `no_docker`, `daemon_off`, `unreachable`.
+- `problems`는 멈춘 까닭, `warnings`는 띄우되 알릴 것(위험 관리 폴더 없음, 데이터 폴더가 다름, Docker가 꺼져 견주지 못함)이다. 키의 값은 넣지 않는다.

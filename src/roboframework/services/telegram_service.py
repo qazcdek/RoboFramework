@@ -132,8 +132,11 @@ class BotLoop:
         stop: threading.Event,
         *,
         clock: Callable[[], datetime] | None = None,
+        trading_dir: Path | None = None,
     ) -> None:
         self._bot = bot
+        # 계좌 폴더(읽기 전용). 있으면 /status에 회원 로그인 확인의 상태를 붙인다(13.9).
+        self._trading_dir = trading_dir
         self._folder = folder
         self._run_module = run_module
         self._stop = stop
@@ -207,7 +210,12 @@ class BotLoop:
         if name == "status":
             trading = self._run_module("roboframework.trading", ["status"], COMMAND_TIMEOUT, True)
             risk = self._run_module("roboframework.risk", ["status"], COMMAND_TIMEOUT, True)
-            return f"[주문 기록]\n{_shown(trading)}\n\n[위험 관리]\n{_shown(risk)}"
+            text = f"[주문 기록]\n{_shown(trading)}\n\n[위험 관리]\n{_shown(risk)}"
+            if self._trading_dir is not None:
+                from roboframework.services.session_check import status_line
+
+                text += f"\n\n[이력 올리기]\n{status_line(self._trading_dir)}"
+            return text
         if name == "halt":
             reason = "telegram: " + (" ".join(args) or "no reason")
             result = self._run_module(

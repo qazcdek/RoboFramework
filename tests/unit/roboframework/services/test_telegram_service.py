@@ -267,3 +267,25 @@ def test_second_bot_on_the_same_folder_returns_three(tmp_path: Path) -> None:
     }
     with TelegramLock(TelegramFolder(tmp_path)):
         assert main(["run", "telegram"], environ=environ, stop=stop) == 3
+
+
+def test_status_shows_the_member_session(tmp_path: Path) -> None:
+    """계좌 폴더가 있으면 /status 끝에 회원 로그인 확인의 상태 글을 붙인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#139-회원-로그인-확인
+    """
+    from roboframework.services.session_check import SessionStore
+
+    trading = tmp_path / "trading"
+    telegram = tmp_path / "telegram"
+    telegram.mkdir()
+    SessionStore(trading).write(
+        {"status": "signed_in_again", "checked_at": "2027-01-04T07:40:00+09:00"}
+    )
+    bot, commands = FakeBot(), FakeCommands()
+    loop = BotLoop(
+        bot, TelegramFolder(telegram), commands, threading.Event(), clock=lambda: NOW,
+        trading_dir=trading,
+    )
+    text = loop.answer_command("status", ())
+    assert text.endswith("[이력 올리기]\n이력 올리기: 다시 로그인함 (2027-01-04 07:40 확인)")

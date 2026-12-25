@@ -30,6 +30,14 @@ from roboframework.services.order_preview import (
     target_method,
 )
 from roboframework.services.runner import LOGGER_NAME
+from roboframework.services.session_check import (
+    BEFORE_SYNC,
+    MORNING,
+    STOPPED,
+    SessionCheck,
+    morning_due,
+)
+from roboframework.services.session_check import HUMAN as SESSION_HUMAN
 from roboframework.services.targets import TARGETS_DIR_ENV, existing_path, read_result
 from roboframework.services.telegram_folder import TELEGRAM_DIR_ENV, TelegramFolder
 
@@ -276,6 +284,7 @@ class TradingLoop:
         stop: threading.Event,
         *,
         clock: Callable[[], datetime] | None = None,
+        background: Callable[[Callable[[], None]], None] | None = None,
     ) -> None:
         self._settings = settings
         self._run_module = run_module
@@ -288,6 +297,14 @@ class TradingLoop:
         self._told: set[tuple[date, str]] = set()
         # 그날의 만료, 주문, 마감 시각. tick이 휴장일 파일의 개장 시각으로 정한다.
         self._expires_at = self._order_at = self._deadline = datetime.min.replace(tzinfo=UTC)
+        # 회원 로그인 확인(13.9). 올리기가 켜졌을 때만 한다. 아침 확인은 따로 된 스레드에서 한다.
+        self._session = (
+            SessionCheck(settings.trading_dir, run_module, self._post, self._now, stop)
+            if settings.sync_alias is not None
+            else None
+        )
+        self._background = background if background is not None else _run_in_thread
+        self._checking = threading.Event()
 
     def run(self) -> None:
         """종료할 때까지 돈다."""
@@ -299,6 +316,7 @@ class TradingLoop:
         """지금 할 때가 된 단계를 한다."""
         local = self._local()
         day = local.date()
+        self._morning_session_check(local)
         if local.time() < TARGETS_TIME:
             return
         try:
@@ -314,6 +332,30 @@ class TradingLoop:
                 self._after_close(day)
             except Exception:  # noqa: BLE001 - 기록 단계의 실패가 매매 고리를 멈추면 안 된다(13.8).
                 _LOG.exception("the after-close step of %s failed", day)
+
+    def _morning_session_check(self, local: datetime) -> None:
+        """아침의 회원 로그인 확인을 따로 된 스레드에 맡긴다. 쉬는 날에도 한 번 한다(13.9)."""
+        session = self._session
+        if session is None or not morning_due(local) or self._checking.is_set():
+            return
+        day = local.date()
+        if session.morning_done(day):
+            return
+        self._checking.set()
+
+        def work() -> None:
+            try:
+                if session.check(MORNING) != STOPPED:
+                    session.mark_morning(day)
+            finally:
+                self._checking.clear()
+
+        try:
+            self._background(work)
+        except Exception as error:  # noqa: BLE001 - 스레드를 못 띄워도 매매는 그대로다(13.9).
+            self._checking.clear()
+            session.mark_morning(day)
+            _LOG.warning("cannot start the morning session check: %s", type(error).__name__)
 
     def _trade(self, day: date, local: datetime, opening: datetime) -> None:
         """목표, 확인 요청, 주문 가운데 할 때가 된 단계를 한다."""
@@ -530,6 +572,15 @@ class TradingLoop:
                 self._after_close_failed(state, step, attempts)
             # 한 번도 하지 못했으면 알리지 않는다. 다음 거래일의 올리기가 함께 올린다.
             return
+        if (
+            self._session is not None
+            and self._settings.sync_alias is not None
+            and "session" not in step
+            and self._checking.is_set()
+        ):
+            # 아침 확인이 도는 중이면 다음 tick으로 미룬다. 두 확인이 겹치면 같은 알림이 두 번 나간다(13.9).
+            _LOG.info("waiting for the morning session check before the after-close step of %s", day)
+            return
         attempts += 1
         failures: list[str] = []
         if step.get("fills") != 0:
@@ -542,8 +593,17 @@ class TradingLoop:
                 failures.append(f"체결 적기: {_command_failure(fills)}")
         final = False
         alias = self._settings.sync_alias
+        if alias is not None and self._session is not None and "session" not in step:
+            # 그날 첫 시도에서만 올리기 전에 확인한다(13.9).
+            status = self._session.check(BEFORE_SYNC)
+            if status == STOPPED:
+                return  # 멈춤 신호에 끊겼다. 이 시도는 세지 않고 다음에 켤 때 다시 한다.
+            step["session"] = status
         if alias is None:
             step["sync"] = "off"
+        elif step.get("session") in SESSION_HUMAN:
+            # 사람이 할 일이면 sync도 같은 까닭으로 실패하므로 부르지 않는다. 알림은 확인이 한다.
+            step["sync"] = f"skipped: {step['session']}"
         else:
             _LOG.info("uploading the trading history of %s", day)
             sync = self._run_module("roboframework.trading", ["sync", "--alias", alias], SYNC_TIMEOUT, True)
@@ -670,6 +730,10 @@ class TradingLoop:
 
     def _seconds_until_deadline(self) -> float:
         return (self._deadline - self._now()).total_seconds()
+
+
+def _run_in_thread(work: Callable[[], None]) -> None:
+    threading.Thread(target=work, name="session-check", daemon=True).start()
 
 
 def account_tag(trading_dir: Path) -> str:

@@ -162,14 +162,14 @@ def _client(rest: FakeRest) -> PostgrestClient:
     return PostgrestClient(url=URL, publishable_key=KEY, access_token=lambda: TOKEN, http=rest)
 
 
-def _session(paths: AccountPaths) -> None:
+def _session(paths: AccountPaths, user_id: str = "user-1") -> None:
     paths.folder.mkdir(parents=True, exist_ok=True)
     paths.supabase_session_file.write_text(
         json.dumps({
             "access_token": TOKEN,
             "refresh_token": "refresh-abc",
             "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
-            "user": {"id": "user-1", "email": "a@example.com", "email_confirmed_at": None, "created_at": None},
+            "user": {"id": user_id, "email": "a@example.com", "email_confirmed_at": None, "created_at": None},
         }),
         encoding="utf-8",
     )
@@ -644,3 +644,146 @@ def test_fill_whose_order_is_not_uploaded_waits(account, capsys: pytest.CaptureF
     journal.append("run_finished", at=DAY2, run="2026-12-25-daily", status="done", placed=1)
     later = sync_history(paths, alias="paper", client=_client(rest))
     assert later.fills_waiting == () and later.added["trading_fills"] == 1
+
+
+def test_sync_uploads_for_one_member_only(account, capsys: pytest.CaptureFixture[str]) -> None:
+    """처음 올린 회원이 계좌 폴더의 회원이 되고, 다른 회원으로 로그인하면 아무것도 보내지 않고 1이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#977-계좌-폴더의-회원
+    """
+    account["run"](DAY1)
+    paths = account["paths"]
+    rest = FakeRest()
+    env = {"ROBOFRAMEWORK_TRADING_DIR": str(paths.folder), "SUPABASE_URL": URL}
+
+    def run() -> int:
+        return main(["sync", "--alias", "paper"], environ=env, http=rest, lookup=lambda name: KEY)
+
+    _session(paths, "user-1")
+    assert run() == 0
+    owner = json.loads(paths.owner_file.read_text(encoding="utf-8"))
+    assert owner["user_id"] == "user-1" and (paths.owner_file.stat().st_mode & 0o777) == 0o600
+    capsys.readouterr()
+    _session(paths, "user-2")
+    sent = len(rest.requests)
+
+    assert run() == 1
+
+    err = capsys.readouterr().err
+    assert "another member" in err and "user-2" not in err and "a@example.com" not in err
+    assert len(rest.requests) == sent
+    _session(paths, "user-1")
+    assert run() == 0
+    paths.owner_file.write_text("{oops", encoding="utf-8")
+    assert run() == 1
+    assert "cannot be read" in capsys.readouterr().err
+
+
+def test_sign_in_and_sign_out_keep_one_member(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """명령줄도 엔진 API와 같은 회원 확인을 쓴다: 로그아웃 전에 세션의 회원을 정하고, 정하지 못하면 로그아웃하지 않으며,
+    다른 회원의 로그인은 지금 세션을 그대로 두고 1, 틀린 이메일 모양은 2, 남은 임시 파일은 다음 로그인이 지운다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#977-계좌-폴더의-회원
+    """
+    paths = AccountPaths(tmp_path / "account")
+    env = {"ROBOFRAMEWORK_TRADING_DIR": str(paths.folder), "SUPABASE_URL": URL}
+    seen: list[HttpRequest] = []
+
+    def auth(request: HttpRequest) -> HttpResponse:
+        seen.append(request)
+        if "grant_type=password" in request.url:
+            email = json.loads(request.body)["email"]
+            user = "user-1" if email == "a@example.com" else "user-2"
+            body = {"access_token": f"{TOKEN}-{user}", "refresh_token": "r1", "expires_in": 3600,
+                    "user": {"id": user, "email": email}}
+            return HttpResponse(status=200, body=json.dumps(body).encode())
+        return HttpResponse(status=204, body=b"")
+
+    def run(*argv: str) -> int:
+        return main(list(argv), environ=env, http=auth, lookup=lambda name: KEY,
+                    password_prompt=lambda text: "pw-secret")
+
+    _session(paths, "user-1")  # 세션은 있고 회원 파일은 없음
+    paths.folder.chmod(0o500)
+    try:
+        assert run("sign-out") == 1
+    finally:
+        paths.folder.chmod(0o700)
+    assert paths.supabase_session_file.exists() and not paths.owner_file.exists()
+    assert not any("logout" in request.url for request in seen)
+    assert run("sign-out") == 0
+    assert json.loads(paths.owner_file.read_text(encoding="utf-8"))["user_id"] == "user-1"
+    assert not paths.supabase_session_file.exists()
+    capsys.readouterr()
+
+    assert run("sign-in", "--email", "b@example.com") == 1
+    assert "another member" in capsys.readouterr().err
+    assert not paths.supabase_session_file.exists()
+    assert seen[-1].url.endswith("/logout?scope=local")
+    for shape in ("a@@b.c", "@b.c", "a@.c", "a@b.", "a@b@c.d"):
+        assert run("sign-in", "--email", shape) == 2
+    stale = paths.folder / ".supabase_session.json.signin-0123456789abcdef"
+    stale.write_text("{}", encoding="utf-8")
+    assert run("sign-in", "--email", "a@example.com") == 0
+    out = capsys.readouterr().out
+    assert "signed in" in out and "now owns" not in out
+    assert list(paths.folder.glob(".supabase_session.json.signin-*")) == []
+    paths.owner_file.unlink()
+    paths.supabase_session_file.unlink()
+    assert run("sign-in", "--email", "b@example.com") == 0
+    assert "this member now owns the account folder" in capsys.readouterr().out
+
+
+def test_sync_signs_in_again_and_keeps_secrets_out_of_errors(
+    account, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """갱신이 거부되면 sync가 저장된 이메일·비밀번호로 다시 로그인해 이어 올리고, 멈출 때 표준 오류에 이메일·비밀번호·토큰이 없다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#978-저절로-다시-로그인하기
+    """
+    caplog.set_level(logging.DEBUG)
+    account["run"](DAY1)
+    paths = account["paths"]
+    rest = FakeRest()
+    secrets = {"SUPABASE_PUBLISHABLE_KEY": KEY, "SUPABASE_EMAIL": "stored@example.com",
+               "SUPABASE_PASSWORD": "stored-pw-SECRET"}
+    grants: list[str] = []
+
+    def http(request: HttpRequest) -> HttpResponse:
+        if "/auth/v1/" not in request.url:
+            return rest(request)
+        grants.append(request.url)
+        body = json.loads(request.body) if request.body else {}
+        if "grant_type=refresh_token" in request.url:
+            return HttpResponse(status=400, body=json.dumps({"error_code": "refresh_token_not_found"}).encode())
+        if "grant_type=password" in request.url:
+            if body["password"] != "stored-pw-SECRET":
+                return HttpResponse(status=400, body=json.dumps({"error_code": "invalid_credentials",
+                                                                 "msg": "Invalid login credentials"}).encode())
+            answer = {"access_token": TOKEN, "refresh_token": "refresh-new-SECRET", "expires_in": 3600,
+                      "user": {"id": "user-1", "email": "stored@example.com"}}
+            return HttpResponse(status=200, body=json.dumps(answer).encode())
+        return HttpResponse(status=204, body=b"")
+
+    env = {"ROBOFRAMEWORK_TRADING_DIR": str(paths.folder), "SUPABASE_URL": URL}
+
+    def run() -> int:
+        return main(["sync", "--alias", "paper"], environ=env, http=http, lookup=lambda name: secrets.get(name))
+
+    _session(paths, "user-1")
+    session = json.loads(paths.supabase_session_file.read_text(encoding="utf-8"))
+    session["expires_at"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    paths.supabase_session_file.write_text(json.dumps(session), encoding="utf-8")
+
+    assert run() == 0
+    assert "session: signed_in_again" in capsys.readouterr().out
+    assert len(rest.tables["trading_runs"]) == 1
+    paths.supabase_session_file.unlink()
+    secrets["SUPABASE_PASSWORD"] = "bad-pw-SECRET"
+    assert run() == 1
+    err = capsys.readouterr().err
+    last = err.strip().splitlines()[-1]
+    assert last.startswith("stopped: wrong_password: ")
+    for text in (err, caplog.text):
+        for secret in ("stored@example.com", "stored-pw-SECRET", "bad-pw-SECRET", "SECRET", TOKEN, "user-1"):
+            assert secret not in text, secret
