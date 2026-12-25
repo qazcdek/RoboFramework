@@ -1631,6 +1631,8 @@ uv run python -m roboframework.collector.backfill stocks  --data-dir <데이터 
 - 돌리기 전에 수집 서비스의 이미지를 잠금을 아는 판으로 먼저 바꾼다. 옛 이미지는 잠금을 모르므로 합치기와 겹쳐 쓰면 한쪽의 값이 사라진다.
 - 수집 컨테이너와 같은 사용자 번호로 돌린다(예: `docker compose run --rm` 으로 수집 이미지 안에서, 또는 `sudo -u` 로 그 사용자로). 다른 사용자로 돌리면 만든 `.lock`과 해 파일을 수집기가 열지 못해 `StorageError`로 멈춘다(1절).
 - 다시 돌려도 결과가 같다. 같은 (종목, 날)의 행을 같은 값으로 바꾸고, 지수는 빠진 날만, 증권그룹은 없는 것만 더하기 때문이다.
+- 합치는 동안에는 2020년 앞의 자료를 쓰는 실험(백테스트, 정책 시험)을 돌리지 않는다. 실험은 표시(16.6)를 처음에 한 번 읽으므로, 그 뒤에 합치기가 시작되면 합치기 앞의 자료와 뒤의 자료가 섞여 읽히고, 그 섞임이 결과에 드러나지 않는다.
+- 도중에 끊기면(프로세스가 죽거나 `StorageError`) 표시가 "살아남은 종목만"(`survivors_only: true`)으로 남는다. 자료가 일부만 옮겨졌어도 "다 있음"으로 읽히지는 않는다. 같은 `merge` 명령을 한 번 더 돌리면 끝까지 옮기고 마지막에 사본의 표시를 쓴다.
 - [BackfillMerge](../../../src/roboframework/storage/backfill.py#BackfillMerge): `raw_years`, `adjusted_years`(합친 해), `adjusted_symbols`(수정주가를 옮긴 종목), `mismatched_symbols`, `excluded_symbols`(이음매가 어긋나 2020년 앞을 옮기지 않은 종목), `dropped_symbols`(그 가운데 운영 폴더에 앞서 옮긴 2020년 앞의 행을 지운 종목), `delisted_copied`(폐지 목록을 바꿨으면 참), `index_added`(이름별 더한 날 수), `groups_added`. 명령은 이것을 한 줄 JSON으로 내고 0을, 실패하면 `{"error": …}`와 1을 돌려준다.
 
 ### 16.13 합치기 전 점검
