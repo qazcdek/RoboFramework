@@ -70,7 +70,55 @@ def test_creates_private_files(environ: dict[str, str]) -> None:
     assert document["version"] == 1
     assert set(document["entries"]) == {"TELEGRAM_BOT_TOKEN"}
     assert len(load_key(paths.key_file)) == 32
-    assert [p.name for p in paths.store_file.parent.iterdir()] == ["secrets.json"]
+    # 임시 파일이 남지 않는다. 쓰기 잠금 파일만 옆에 있다(600).
+    assert sorted(p.name for p in paths.store_file.parent.iterdir()) == ["secrets.json", "secrets.json.lock"]
+    assert _mode(paths.store_file.with_name("secrets.json.lock")) == 0o600
+
+
+def test_writes_from_two_processes_keep_both(environ: dict[str, str]) -> None:
+    """명령줄과 엔진 API처럼 두 프로세스가 겹쳐 넣어도 앞서 넣은 이름이 사라지지 않는다.
+
+    @doc: knowledge/semantic/design/EngineSecrets.md#4-저장소
+    """
+    import multiprocessing
+
+    store = _store(environ)
+    store.set("FIRST_KEY", VALUE)
+    context = multiprocessing.get_context("fork")
+    workers = [context.Process(target=_put_many, args=(store.paths, f"WORKER_{n}_")) for n in range(4)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(60)
+        assert worker.exitcode == 0
+    assert set(store.names()) == {"FIRST_KEY"} | {f"WORKER_{n}_{i}" for n in range(4) for i in range(15)}
+
+
+def test_busy_lock_gives_up(environ: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """잠금을 얻지 못하면 SecretStoreError이고 저장 파일은 그대로다.
+
+    @doc: knowledge/semantic/design/EngineSecrets.md#4-저장소
+    """
+    import fcntl
+
+    import roboframework.secrets.store as module
+
+    store = _store(environ)
+    store.set("FIRST_KEY", VALUE)
+    monkeypatch.setattr(module, "_LOCK_SECONDS", 0.2)
+    with open(store.paths.store_file.with_name("secrets.json.lock"), "a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with pytest.raises(SecretStoreError, match="busy"):
+            store.set("SECOND_KEY", VALUE)
+        with pytest.raises(SecretStoreError, match="busy"):
+            store.delete("FIRST_KEY")
+    assert store.names() == ("FIRST_KEY",)
+
+
+def _put_many(paths, prefix: str) -> None:
+    store = SecretStore(paths)
+    for i in range(15):
+        store.set(f"{prefix}{i}", VALUE)
 
 
 def test_create_key_never_overwrites(tmp_path: Path) -> None:

@@ -383,3 +383,21 @@ def test_missing_folder_broken_attempt_and_child_environment(records, monkeypatc
     environment = _child_environment()
     assert "TELEGRAM_BOT_TOKEN" not in environment and "ROBOFRAMEWORK_SECRETS_FILE" not in environment
     assert environment["TZ"] == "Asia/Seoul" and "PATH" in environment
+
+
+def test_default_allocation_folder_that_does_not_exist(records, tmp_path: Path) -> None:
+    """운용 폴더를 정하지 않았고 기본 폴더가 없으면 빈 목록이고, 정한 폴더가 없으면 500이다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#218-모델-관리-오류
+    """
+    import shutil
+
+    shutil.rmtree(records["root"] / "allocations")
+    client = records["client"](allocation_trial=None)
+    listing = client.get("/v1/models/attempts", params={"kind": "allocation"})
+    assert listing.status_code == 200
+    assert listing.json() == _same(list_attempts(records["sources"], kind="allocation"))
+    assert client.get("/v1/models/attempts/allocation/1").json()["error"]["code"] == "attempt_not_found"
+    named = records["client"](allocation_dir=tmp_path / "no-allocations")
+    response = named.get("/v1/models/attempts", params={"kind": "allocation"})
+    assert response.status_code == 500 and response.json()["error"]["code"] == "models_unreadable"

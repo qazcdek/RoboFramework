@@ -5,6 +5,8 @@
 """
 
 import base64
+import contextlib
+import fcntl
 import binascii
 import hashlib
 import json
@@ -12,7 +14,8 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Mapping
+import time
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +28,7 @@ KEY_FILE_ENV = "ROBOFRAMEWORK_SECRETS_KEY_FILE"
 STORE_FILE_ENV = "ROBOFRAMEWORK_SECRETS_FILE"
 _KEY_BYTES = 32
 _NONCE_BYTES = 12
+_LOCK_SECONDS = 30.0
 _VERSION = 1
 _KEY_ID_LABEL = b"roboframework-secrets-key-id"
 _NAME = re.compile(r"[A-Z][A-Z0-9_]*")
@@ -237,6 +241,10 @@ class SecretStore:
         """
         require_name(name)
         _require_value(value)
+        with self._write_lock():
+            self._set_locked(name, value)
+
+    def _set_locked(self, name: str, value: str) -> None:
         document = self._read()
         if document is None:
             if not self._paths.key_file.exists():
@@ -256,12 +264,36 @@ class SecretStore:
         @doc: knowledge/semantic/design/EngineSecrets.md#4-저장소
         """
         require_name(name)
-        document = self._read()
-        if document is None or name not in document["entries"]:
-            return False
-        del document["entries"][name]
-        self._write(document)
-        return True
+        with self._write_lock():
+            document = self._read()
+            if document is None or name not in document["entries"]:
+                return False
+            del document["entries"][name]
+            self._write(document)
+            return True
+
+    @contextlib.contextmanager
+    def _write_lock(self) -> Iterator[None]:
+        # 명령줄과 엔진 API가 겹쳐 읽고 고쳐 써도 한쪽이 사라지지 않게 한다.
+        path = self._paths.store_file.with_name(self._paths.store_file.name + ".lock")
+        try:
+            _make_private_folder(path.parent)
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as error:
+            raise SecretStoreError(f"cannot open the lock {path.name}: {type(error).__name__}") from None
+        try:
+            deadline = time.monotonic() + _LOCK_SECONDS
+            while True:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise SecretStoreError(f"the secret store is busy: {path.name} is held") from None
+                    time.sleep(0.05)
+            yield
+        finally:
+            os.close(descriptor)
 
     def _matching_key(self, document: dict, name: str) -> bytes:
         try:

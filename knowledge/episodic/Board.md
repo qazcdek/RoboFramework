@@ -11,19 +11,12 @@
 - 참고: I74, I65, S42, S62, S63, E796, E809, Data.md 16절.
 - 고칠 점: I65에서 넘어온 다듬기를 함께 한다. (1) `catalog`의 `multiple_testing`에서 `early_data`가 있는 시도의 성적을 빼고(시도 횟수에는 둠) 순위의 기준과 같은지 시험한다. (2) 앞쪽 날을 쓴다는 표시를 시도를 시작할 때도 적어, 실패하거나 끊긴 시도에도 남게 하고 숙제에서 뺀다.
 
-### M4-T6 → engine
-- 목표: 사용자가 자동 투자를 끄고 켜는 스위치를 만든다. 긴급 정지와는 다른 것이다. 긴급 정지는 모든 주문을 바로 막는 비상 장치이고, 이 스위치는 "앞으로 매일의 새 매매를 하지 않는다"는 평소의 설정이다.
-- 범위: 문서(EngineTrading.md, EngineApi.md, 필요하면 EngineRisk.md)를 먼저 고친다. (가) 스위치의 저장: 켜짐·꺼짐, 바꾼 시각, 바꾼 곳(app, telegram, command), 까닭. 매매 컨테이너와 엔진 API가 함께 보는 폴더에 원자적으로 쓴다. 파일이 없으면 켜짐(지금의 동작 그대로), 읽지 못하거나 모양이 틀리면 꺼짐으로 보고 까닭을 낸다. (나) 매매 단계의 확인: 그날의 회차를 시작할 때(승인을 묻기 전)와 주문을 내기 바로 앞에서 본다. 꺼져 있으면 새 주문을 내지 않고 그날을 "자동 투자가 꺼져 있어 주문하지 않았다"로 남긴다. 이미 낸 주문의 체결 확인, 기록, 올리기는 그대로 한다. 도중에 꺼지면 남은 주문을 내지 않는다. (다) 명령: `python -m roboframework.trading auto on|off|status`. (라) API: 스위치를 읽는 GET과 바꾸는 PUT. 켜기는 긴급 정지를 풀지 않고 승인과 한도 규칙도 바꾸지 않는다. 실계좌에서 켜는 요청은 거부한다(S43). 토큰 없이는 바꾸지 못한다. 서비스(`services/`)와 텔레그램은 고치지 말고, infra가 이을 함수와 결과 값을 보고에 적는다. 리드가 정한 계약(EngineApi.md 2.19에 engine이 그대로 적는다): `GET /v1/auto-trading` → 200 `{"enabled": true|false, "changed_at": "<ISO 시각>"|null, "changed_by": "app"|"telegram"|"command"|null, "reason": "<글>"|null, "problem": "<글>"|null}`. 파일이 없으면 `enabled: true`이고 나머지는 `null`이다. 파일이 망가졌으면 `enabled: false`와 `problem`이다. `PUT /v1/auto-trading` `{"enabled": bool, "reason": "<200자 이하>"|없음}` → 바뀐 상태를 같은 모양으로 준다. 이미 그 상태여도 200이고 `changed_at`은 그대로다. 오류: 400 `bad_request`, 401, 409 `live_account`(실계좌에서 켜기), 500 `auto_trading_unwritable`, 503 `not_configured`.
-- 완료 조건: (1) 문서가 먼저 맞다. (2) 테스트: 파일 없음, 망가짐, 꺼짐에서 승인도 묻지 않고 주문도 없음, 승인 뒤 주문 전에 꺼짐, 주문 도중에 꺼짐, 켜도 긴급 정지가 남음, 체결 확인은 됨, 실계좌에서 켜기 거부, API의 인증과 오류. 외부 API는 부르지 않는다. (3) api, trading, risk 테스트 통과.
-- 참고: S43, S44, S49, S51, R70(잠정 결정), EngineApi.md 2.6·2.7. 전체 projinit check는 돌리지 않아도 된다.
-- 고칠 점: (1) `sync`가 `auto_off` 회차 때문에 다른 회차, 주문, 평가, 체결까지 막지 않게 한다. 표가 아직 `auto_off`를 받지 않으면 그 회차와 딸린 것만 미루고 경고하며, SQL을 실행한 뒤의 올리기에서 채운다. 다른 상태로 바꿔 올리지 않는다. 미룬 것은 지금의 `not migrated yet`처럼 매매 서비스가 고장으로 되풀이해 알리지 않게 한다. (2) 테스트: 가짜 PostgREST에 SQL의 상태 제약을 넣고, 꺼진 날과 주문 도중 꺼진 날 뒤의 올리기, SQL 실행 앞뒤를 본다. `RunStatus`의 값이 모두 SQL 파일들의 목록에 있는지도 본다. (3) 스위치 파일이 망가져 멈춘 회차의 메시지에 `problem`을 넣는다. (4) `trading_interrupted`의 글에, 옛 키가 만료되어 `adopt`를 못 하면 `python -m roboframework.secrets`로 키를 먼저 바꾸는 길을 적는다.
-
 ### M4-T6 → connectors
 - 목표: 계좌 화면에서 자동 투자를 끄고 켠다.
 - 범위: `M4-T4 → connectors`의 고칠 점을 보고한 뒤에 한다. Desktop.md를 먼저 고친다. (가) 계좌 화면의 안전 칸에 "자동 투자: 켜짐/꺼짐"과 바꾼 시각, 바꾼 곳, 까닭. (나) 끄기는 한 번 확인한다. 가진 주식은 그대로이고 새 주문만 쉰다고 알린다. 이미 낸 주문은 취소되지 않는다고도 적는다. (다) 켜기도 확인한다. 긴급 정지가 켜져 있으면 켜도 주문이 나가지 않는다고 알리고, 푸는 방법(텔레그램 `/resume`)과 풀어도 그날 주문은 다시 나가지 않는다는 것을 적는다. (라) 긴급 정지와 헷갈리지 않게 색과 자리를 나눈다. (마) 읽지 못했으면 켜짐이나 꺼짐으로 보이지 않고 "모름"이다. 바꾸는 요청의 답을 받지 못하면 다시 읽어 확인한다. (바) 예시 자료로도 보인다. 리드가 정한 계약(EngineApi.md 2.19에 engine이 그대로 적는다): `GET /v1/auto-trading` → 200 `{"enabled": true|false, "changed_at": "<ISO 시각>"|null, "changed_by": "app"|"telegram"|"command"|null, "reason": "<글>"|null, "problem": "<글>"|null}`. 파일이 없으면 `enabled: true`이고 나머지는 `null`이다. 파일이 망가졌으면 `enabled: false`와 `problem`이다. `PUT /v1/auto-trading` `{"enabled": bool, "reason": "<200자 이하>"|없음}` → 바뀐 상태를 같은 모양으로 준다. 이미 그 상태여도 200이고 `changed_at`은 그대로다. 오류: 400 `bad_request`, 401, 409 `live_account`(실계좌에서 켜기), 500 `auto_trading_unwritable`, 503 `not_configured`.
 - 완료 조건: (1) Desktop.md가 먼저 맞다. (2) 테스트: 상태마다, 확인 뒤에만 바꿈, 요청 실패와 시간 초과, 긴급 정지와 함께 켜진 때, 실계좌에서 거부된 때. (3) npm test, typecheck, build 통과. (4) 화면 그림.
 - 참고: S43, R70(잠정 결정), Desktop.md 5.1, `M4-T6 → engine`.
-- 고칠 점: 모두 냈고 (6) `early_data` 경고만 평가 중이다.
+- 고칠 점: (6) `early_data` 경고는 평가 중이다. (10) `src/roboframework/notify/telegram.py`의 `CommandName`에 `AUTO = "auto"`를, `_COMMANDS`에 `"auto"`를 더해 `/auto`, `/auto off [까닭]`, `/auto on`이 뒤의 글까지 그대로 서비스에 닿게 한다. 봇의 명령 목록을 텔레그램에 올리는 곳이 있으면 거기에도 더한다. Connectors.md 8을 먼저 고친다. 동작의 뜻은 Deploy.md 14.4에 있고 그 절만 읽어도 된다. 허락하지 않은 대화의 `/auto`를 듣지 않는 테스트를 더한다.
 
 ### I74 → data
 - 목표: 사용자가 사이트에서 내려받은 상장폐지 목록 파일을 손대지 않고 그대로 넣을 수 있게 한다.

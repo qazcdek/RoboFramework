@@ -27,6 +27,11 @@ def run_worker(request: dict[str, Any]) -> dict[str, Any]:
         sources = CatalogSources(**request["sources"])
         place = sources.journal if kind == "prediction" else sources.allocations
         folder = Path(place) if place is not None else None
+        if kind == "allocation" and request.get("allocations_optional") is True and folder is not None and not folder.exists():
+            # 정하지 않은 기본 운용 폴더가 없으면 운용 시도가 없는 것이다.
+            if view == "show":
+                return {"ok": False, "error": "not_found", "message": f"no {kind} attempt with the number {number}"}
+            return {"ok": True, "result": list_attempts(sources, kind=kind)}
         if folder is None or not folder.is_dir():
             # 없는 기록 폴더를 빈 목록으로 보이면 설정이 틀린 것을 감춘다.
             return {"ok": False, "error": "unreadable", "message": f"the {kind} attempts folder is not a folder"}

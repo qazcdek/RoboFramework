@@ -21,6 +21,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from roboframework import get_version
 from roboframework.api import reading
 from roboframework.api.auth import AuthRoutes
+from roboframework.api.auto_trading import AutoTradingRoutes
 from roboframework.api.keys import KeyRoutes
 from roboframework.api.models import ModelRoutes
 from roboframework.api.settings import ApiSettings
@@ -222,6 +223,7 @@ def create_app(
 
     AuthRoutes(settings, now, http=accounts_http, lookup=lookup).attach(app)
     KeyRoutes(settings, now).attach(app)
+    AutoTradingRoutes(settings, now).attach(app)
     workers = models or ModelRoutes(settings)
     workers.attach(app)
     # 꺼질 때 도는 자식을 바로 끝내도록 신호 처리가 부른다(cli._serve).

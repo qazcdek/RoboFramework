@@ -27,7 +27,8 @@ src/roboframework/trading/
 ├── preview.py     # 시험 회차의 주문 미리 보기 파일
 ├── history.py     # Supabase 투자 이력 표에 올리기
 ├── fills.py       # 증권사의 그날 체결을 기록에 더하기
-├── cli.py         # adopt, transfer, run, status, sync, sign-in, sign-out 명령
+├── auto_switch.py # 자동 투자 스위치(6.3)
+├── cli.py         # adopt, transfer, run, status, sync, sign-in, sign-out, auto 명령
 ├── member.py      # 로그인·가입·로그아웃의 회원 확인(9.7.7)
 ├── session_keeper.py # 저절로 다시 로그인하기와 check-session(9.7.8)
 └── __main__.py    # python -m roboframework.trading 진입점
@@ -138,20 +139,21 @@ src/roboframework/trading/
 
 ## 6. 하루 주문 한 회
 
-[OrderRunner](../../../src/roboframework/trading/runner.py#OrderRunner)`(*, broker: BrokerClient, gate: RiskGate, journal: OrderJournal, cost_model: CostModel, clock: Callable[[], datetime] = 지금 UTC, skip_threshold: Decimal = Decimal("0.005"))`는 계좌 하나의 주문 구성 요소다. 비용 모델은 `KisCostModel`을 넘기면 된다. 회차마다 그날로 `cost_model.on(day)`를 불러 쓴다.
+[OrderRunner](../../../src/roboframework/trading/runner.py#OrderRunner)`(*, broker: BrokerClient, gate: RiskGate, journal: OrderJournal, cost_model: CostModel, clock: Callable[[], datetime] = 지금 UTC, skip_threshold: Decimal = Decimal("0.005"), auto_switch: Callable[[], AutoSwitch] | None = None)`는 계좌 하나의 주문 구성 요소다. `auto_switch`는 [자동 투자 스위치](#63-자동-투자-스위치)를 읽는 함수이고, 없으면 늘 켜짐으로 본다(명령은 계좌 폴더의 스위치를 읽는 함수를 넘긴다). 비용 모델은 `KisCostModel`을 넘기면 된다. 회차마다 그날로 `cost_model.on(day)`를 불러 쓴다.
 
 [OrderRunner.run_once](../../../src/roboframework/trading/runner.py#OrderRunner.run_once)`(*, target: TargetWeights, prices: Mapping[Instrument, Decimal], run_name: str = "daily", dry_run: bool = False) -> `[RunResult](../../../src/roboframework/trading/runner.py#RunResult)는 한 회차를 돈다. 순서는 이렇다. 어느 단계에서 멈추든 `run_finished`를 쓴다(1, 2에서 멈추면 회차 줄을 쓰지 않는다).
 
 1. 잠금을 건다. 이미 잠겨 있으면 `LOCKED`.
 2. 기록을 읽는다. 망가졌으면 `JOURNAL_ERROR`. 회차 ID는 `<서울 날짜>-<run_name>`이다(`run_name`은 `[a-z0-9-]+`, 아니면 `ValueError`). 같은 회차가 이미 시작됐으면 **주문을 내지 않고** `ALREADY_RAN`이다. 끝나지 않은 다른 회차가 있으면(받아들이기 뒤의 것) `INTERRUPTED`. 계좌를 받아들인 적이 없으면 `NOT_ADOPTED`.
 3. `run_started`를 쓴다. 이 줄이 멱등의 기준이다. 같은 날 같은 회차를 다시 돌리면 2에서 멈춘다.
+   - 이어서 [자동 투자 스위치](#63-자동-투자-스위치)를 본다. 꺼져 있으면(읽지 못해 꺼짐으로 본 것 포함) 계좌 조회도 주문도 하지 않고 `AUTO_OFF`로 그날을 끝낸다(`run_finished`, 메시지 `auto trading is off; no orders today`). 그날의 회차가 남으므로 그날 다시 켜도 같은 회차는 `ALREADY_RAN`이다. 긴급 정지보다 먼저 본다.
 4. `snapshot()`으로 조회해 `snapshot`(`before`)을 쓴다. `BrokerError`면 `BROKER_ERROR`. 실전 계좌면 `LIVE_ACCOUNT`.
 5. [맞춰 보기](#42-규칙)를 하고 `reconciled`를 쓴다. 문제가 있으면 `RECONCILE_STOPPED`.
 6. 평가액을 세고 [AccountState](EngineRisk.md#41-accountstate)를 만들어 `account_state`를 쓴다. 현금은 원화 `available`, 하루 시작·기준 평가액은 [5.1](#51-기준-평가액과-하루-시작-평가액), 오늘 낸 금액과 수는 기록의 `ordered_today`, 최근가는 `prices`다. 가격이 없거나 값이 맞지 않으면 `ACCOUNT_ERROR`.
 7. `allocate`로 매매 수량을 정하고 `allocation`을 쓴다. 보유는 원화 종목의 정수 수량, 현금은 통화별 `available`이다. `ValueError`·`TypeError`면 `ALLOCATION_ERROR`.
 8. 매매 수량을 시장가 주문으로 바꾼다. **매도 먼저, 매수 나중**이고 같은 방향 안에서는 종목 코드 순서다. `client_order_id`는 `<YYYYMMDD>-<run_name>-<순번 3자리>`다.
 9. `RiskGate.review`로 판정하고 주문마다 `decision`을 쓴다. 판정 뒤 `RiskGate.is_halted()`가 참이면(긴급 정지, 망가진 설정) 아무 주문도 내지 않고 `HALTED`다.
-10. 통과한 주문을 차례로 낸다. 주문마다 `RiskGate.is_halted()`를 다시 보고, 켜졌으면 남은 주문을 내지 않는다(`HALTED`). `submitting`을 쓴 뒤 `place_order`를 부르고 `placed`를 쓴다. `BrokerError`면 `place_failed`를 쓰고 남은 주문을 내지 않는다(`PLACE_FAILED`). 매도가 실패했는데 매수만 나가는 일을 막기 위해서다.
+10. 통과한 주문을 차례로 낸다. 주문마다 `RiskGate.is_halted()`와 자동 투자 스위치를 다시 본다. 긴급 정지가 켜졌으면 남은 주문을 내지 않는다(`HALTED`). 스위치가 꺼졌으면 남은 주문을 내지 않는다(`AUTO_OFF`, 메시지 `auto trading turned off while placing`). 이미 낸 주문은 그대로 두고 11의 조회를 한다. `submitting`을 쓴 뒤 `place_order`를 부르고 `placed`를 쓴다. `BrokerError`면 `place_failed`를 쓰고 남은 주문을 내지 않는다(`PLACE_FAILED`). 매도가 실패했는데 매수만 나가는 일을 막기 위해서다.
 11. `snapshot()`으로 다시 조회해 `snapshot`(`after`)을 쓴다. 실패해도 회차의 상태는 바꾸지 않는다. 다음 회차는 앞선 조회와 `submitting` 줄로 맞춰 본다.
 12. `run_finished`를 쓴다. 다 냈으면(낼 주문이 없었거나 모두 거부돼도) `DONE`이다.
 
@@ -177,6 +179,7 @@ src/roboframework/trading/
 | `ACCOUNT_ERROR` | 평가액이나 계좌 상태를 셀 수 없다 |
 | `ALLOCATION_ERROR` | 자금 배분이 실패했다 |
 | `HALTED` | 긴급 정지가 켜져 있거나(망가진 위험 관리 설정 포함) 주문을 내는 중에 켜졌다 |
+| `AUTO_OFF` | 자동 투자 스위치가 꺼져 있어 그날 주문하지 않았거나, 주문을 내는 중에 꺼져 남은 주문을 내지 않았다. 사람이 고른 설정이므로 고장이 아니다 |
 | `PLACE_FAILED` | 주문 하나가 실패해 남은 주문을 내지 않았다 |
 | `CRASHED` | 프로그램 오류 |
 
@@ -184,9 +187,28 @@ src/roboframework/trading/
 
 `dry_run=True`는 위험 관리 판정까지만 하고 주문하지 않는다. 사람이 목표 파일과 한도를 미리 볼 때 쓴다.
 
-- 1~9를 그대로 한다(잠금, 기록 읽기와 멈춤 검사, 계좌 조회, 맞춰 보기, 계좌 상태, 자금 배분, 판정). 10과 11은 하지 않는다.
+- 1~9를 그대로 한다(잠금, 기록 읽기와 멈춤 검사, 자동 투자 스위치, 계좌 조회, 맞춰 보기, 계좌 상태, 자금 배분, 판정). 10과 11은 하지 않는다. 스위치가 꺼져 있으면 `AUTO_OFF`이고 계좌를 조회하지 않는다. 매매 서비스는 승인을 묻기 전에 시험 회차를 도므로, 꺼져 있으면 승인도 묻지 않게 된다.
 - 기록에 아무 줄도 쓰지 않는다. 그래서 같은 날 진짜 회차를 막지 않고, 하루 주문 금액·수와 하루 시작 평가액에도 들지 않는다.
-- 결과의 `dry_run`이 참이고 `orders`는 비었다. 판정 뒤 긴급 정지가 켜져 있으면 `HALTED`, 아니면 `DONE`이다.
+- 결과의 `dry_run`이 참이고 `orders`는 비었다. 스위치가 꺼져 있으면 `AUTO_OFF`, 판정 뒤 긴급 정지가 켜져 있으면 `HALTED`, 아니면 `DONE`이다.
+
+### 6.3 자동 투자 스위치
+
+사용자가 자동 투자를 끄고 켜는 평소의 설정이다(M4-T6). 긴급 정지([위험 관리 설계 5](EngineRisk.md#5-긴급-정지))와 다르다. 긴급 정지는 모든 주문을 바로 막는 비상 장치이고, 이 스위치는 "앞으로 매일의 새 매매를 하지 않는다"는 뜻이다. 둘은 서로를 바꾸지 않는다. 스위치를 켜도 긴급 정지는 그대로이고, 승인과 한도 규칙도 바뀌지 않는다.
+
+- **파일**: 계좌 폴더의 `auto_trading.json`(권한 600, 같은 폴더의 임시 파일에 써서 이름을 바꿈). 매매 컨테이너와 엔진 API가 같은 계좌 폴더를 본다.
+
+```json
+{"enabled": false, "changed_at": "2026-12-28T00:00:00+00:00", "changed_by": "app", "reason": "연말 휴가"}
+```
+
+- [AutoSwitch](../../../src/roboframework/trading/auto_switch.py#AutoSwitch)는 `enabled: bool`, `changed_at: datetime | None`, `changed_by: str | None`([CHANGED_BY](../../../src/roboframework/trading/auto_switch.py#CHANGED_BY): `app`, `telegram`, `command`), `reason: str | None`, `problem: str | None`이다. [AutoSwitch.as_json](../../../src/roboframework/trading/auto_switch.py#AutoSwitch.as_json)`() -> dict`가 엔진 API의 응답 모양([엔진 API 설계 2.19](EngineApi.md#219-get-v1auto-trading))을 만든다.
+- [read_auto_switch](../../../src/roboframework/trading/auto_switch.py#read_auto_switch)`(paths: AccountPaths) -> AutoSwitch`: 파일이 없으면 **켜짐**(지금까지의 동작 그대로, 나머지는 `None`). 읽지 못하거나 JSON이 아니거나 모양이 틀리면(`enabled`가 참·거짓이 아님, `changed_at`이 시간대 있는 ISO 시각이 아님, `changed_by`가 세 값 밖, `reason`이 글이나 `null`이 아님) **꺼짐**으로 보고 `problem`에 파일 이름과 까닭을 담는다(나머지는 `None`). 모르면 주문하지 않는다는 원칙이다.
+- [set_auto_switch](../../../src/roboframework/trading/auto_switch.py#set_auto_switch)`(paths, *, enabled: bool, by: str, reason: str | None, at: datetime) -> AutoSwitch`: 파일을 원자적으로 쓰고 쓴 상태를 돌려준다. 이미 그 상태(망가지지 않은 파일, 또는 없는 파일에서 켜기)이면 쓰지 않고 지금 상태를 그대로 돌려준다(`changed_at` 그대로). `by`가 세 값 밖이거나, `reason`이 [REASON_LIMIT](../../../src/roboframework/trading/auto_switch.py#REASON_LIMIT)(200)자를 넘거나 제어 문자가 들었으면 `ValueError`(까닭의 검사는 [require_reason](../../../src/roboframework/trading/auto_switch.py#require_reason)`(reason) -> str | None`이고 엔진 API도 쓴다), `enabled`가 참·거짓이 아니면 `TypeError`다. 쓰지 못하면 [AutoSwitchError](../../../src/roboframework/trading/auto_switch.py#AutoSwitchError)(`code="unwritable"`)다.
+  - 켜는 요청은 계좌가 실전이면 거부한다(`AutoSwitchError`, `code="live_account"`, S43). 실전인지는 주문 기록의 마지막 `adopted` 줄의 계좌 모드로 본다([account_mode](../../../src/roboframework/trading/auto_switch.py#account_mode)`(paths) -> str | None`, 받아들이지 않았으면 `None`이고 켤 수 있다. 받아들이기가 실전 계좌를 거부하므로 보통은 `paper`다). 주문 기록이 망가져 모드를 모르면 켜지 않는다(`code="unwritable"`). 끄는 것은 언제나 받는다.
+- **매매 단계의 확인**: 회차를 시작할 때(6의 3, 시험 회차 포함)와 주문마다 내기 바로 앞(6의 10)에서 본다. 꺼져 있으면 새 주문을 내지 않고 `AUTO_OFF`로 남긴다. 파일이 망가져 꺼짐으로 본 것이면 회차의 메시지에 `problem`을 붙인다(`auto trading is off; no orders today: auto_trading.json is not JSON`)(진짜 회차는 주문 기록의 `run_finished`와 [회차 결과 파일](#96-회차-결과-파일)의 `"status": "auto_off"`). 이미 낸 주문의 체결 확인(`fills`), 기록, 올리기(`sync`)는 스위치와 상관없이 그대로 한다.
+- **명령**: `auto on|off|status [--reason TEXT]`([9.4](#94-명령)). `changed_by`는 `command`다.
+- **엔진 API**: `GET`·`PUT /v1/auto-trading`([엔진 API 설계 2.19](EngineApi.md#219-get-v1auto-trading)). `changed_by`는 `app`이다.
+- **텔레그램과 매매 서비스(infra의 몫)**: 텔레그램은 `set_auto_switch(paths, enabled=…, by="telegram", reason=…, at=…)`와 `read_auto_switch(paths)`로 잇는다. 매매 서비스는 시험 회차의 종료 코드 4(`AUTO_OFF`, [9.5](#95-종료-코드))를 보면 승인을 묻지 않고 그날을 "자동 투자가 꺼져 있어 주문하지 않았다"로 남긴다. 시험 회차는 결과 파일을 쓰지 않으므로 그날의 기록은 서비스의 하루 상태 파일에 남긴다. 시험 회차 뒤에 다시 켜졌더라도 승인 없이 진짜 회차를 부르지 않는다.
 
 ## 7. 위험 관리 설정을 붙이는 계약
 
@@ -216,6 +238,7 @@ src/roboframework/trading/
 | `service_days_dir` | `service/days/` | 매매 서비스의 하루 상태 파일([컨테이너 배치 설계 13.4](Deploy.md#134-상태-파일)). 이 구성 요소는 읽기만 한다([9.7](#97-투자-이력-올리기)). |
 | `supabase_session_file` | `supabase_session.json` | 회원 계정의 세션 파일([외부 연결 설계 9.4](Connectors.md#94-세션-파일)). `ROBOFRAMEWORK_SUPABASE_SESSION`(절대 경로)이 있으면 그 파일을 쓴다([AccountPaths.session_file](../../../src/roboframework/trading/accounts.py#AccountPaths.session_file)). |
 | `owner_file` | `supabase_owner.json` | 이 계좌 폴더의 투자 이력을 올리는 회원([9.7.7](#977-계좌-폴더의-회원)) |
+| `auto_trading_file` | `auto_trading.json` | 자동 투자 스위치([6.3](#63-자동-투자-스위치)). 엔진 API도 쓴다. |
 | `auto_sign_in_file` | `supabase_auto_sign_in.json` | 저절로 다시 로그인하기를 멈춘 까닭(사람의 로그아웃, 틀린 비밀번호)([9.7.8](#978-저절로-다시-로그인하기)) |
 
 - 계좌 폴더 밖에서 읽는 것은 둘이다. 위험 관리 설정 `ROBOFRAMEWORK_RISK_SETTINGS`(읽기 전용, [7절](#7-위험-관리-설정을-붙이는-계약))와 시세 데이터 폴더 `ROBOFRAMEWORK_DATA_DIR`(읽기만, [9.2](#92-최근가와-종목))다. 키는 [키 보관](EngineSecrets.md)에서 `get_secret`으로 읽는다.
@@ -282,16 +305,18 @@ src/roboframework/trading/
 | `sign-in --email EMAIL` | 회원 계정에 로그인해 세션 파일을 쓴다. 비밀번호는 터미널에서 묻는다(인자와 환경 변수로 받지 않는다). 계좌 폴더의 회원 확인과 임시 파일 방식은 엔진 API와 같다([9.7.7](#977-계좌-폴더의-회원)). 다른 회원이면 1, 틀린 이메일 모양이면 2다. |
 | `check-session [--json]` | 회원 계정의 로그인 상태를 확인하고 필요하면 갱신하거나 저절로 다시 로그인한다([9.7.8](#978-저절로-다시-로그인하기)). 상태 이름 하나를 출력한다. `--json`이면 `{"status": "<상태>", "detail": "<고정된 글>"}` 한 줄이다. 종료 코드는 `ok`·`renewed`·`signed_in_again`이 0, 다른 상태(`not_configured` 포함)가 1이다. 이 명령이 없는 옛 판은 argparse의 `invalid choice`로 2다. |
 | `sign-out` | 회원 계정에서 로그아웃하고 세션 파일을 지운다. 사람이 로그아웃했다는 사실을 남겨 저절로 다시 로그인하지 않게 한다([9.7.8](#978-저절로-다시-로그인하기)). 주인 파일이 없으면 먼저 지금 세션의 회원을 주인으로 정하고, 정하지 못하면 로그아웃하지 않고 1이다([9.7.7](#977-계좌-폴더의-회원)). |
-| `status` | 계좌를 받아들였는지, 기준 평가액, 오늘의 하루 시작 평가액과 주문 금액·수, 마지막 회차와 그 상태·멈춘 이유, 긴급 정지 여부(위험 관리 설정이 없으면 `unknown`)를 출력한다. 증권사를 부르지 않는다. |
+| `auto on\|off\|status [--reason TEXT]` | [자동 투자 스위치](#63-자동-투자-스위치)를 켜고 끄고 본다. 상태(`on`·`off`), 바꾼 시각과 곳, 까닭, 문제(망가진 파일)를 출력한다. `on`은 실전 계좌면 거부하고 1, 쓰지 못하면 1, 틀린 까닭(200자 넘음, 제어 문자)은 2다. 긴급 정지는 바꾸지 않는다. `status`는 망가진 파일이면 꺼짐과 문제를 출력하고 0이다. |
+| `status` | 계좌를 받아들였는지, 기준 평가액, 오늘의 하루 시작 평가액과 주문 금액·수, 마지막 회차와 그 상태·멈춘 이유, 긴급 정지 여부(위험 관리 설정이 없으면 `unknown`), 자동 투자 스위치(`on`·`off`, 망가진 파일이면 까닭)를 출력한다. 증권사를 부르지 않는다. |
 
 ### 9.5 종료 코드
 
 | 코드 | 뜻 |
 | --- | --- |
 | 0 | 성공. 회차가 `DONE`이고 거부된 주문이 없음, `ALREADY_RAN`(다시 부른 것), `adopt`·`transfer`·`status`·`sign-in`·`sign-out` 성공, `check-session`의 `ok`·`renewed`·`signed_in_again`, `sync`가 건너뛴 회차 없이 끝남 |
-| 1 | 멈춤. `DONE`·`ALREADY_RAN`이 아닌 회차 상태, 받아들이기 거부(미체결 주문, 실전 계좌, 가격 없음), 오래된 가격, 증권사 오류, 망가진 기록, `sync`의 로그인 안 됨·네트워크·서버 오류·실전 계좌·건너뛴 회차, 로그인 실패, `check-session`의 다른 상태(`not_configured` 포함), `fills`의 문제·조회 실패 |
+| 1 | 멈춤. `DONE`·`ALREADY_RAN`·`AUTO_OFF`가 아닌 회차 상태, 받아들이기 거부(미체결 주문, 실전 계좌, 가격 없음), 오래된 가격, 증권사 오류, 망가진 기록, `sync`의 로그인 안 됨·네트워크·서버 오류·실전 계좌·건너뛴 회차, 로그인 실패, `check-session`의 다른 상태(`not_configured` 포함), `fills`의 문제·조회 실패 |
 | 2 | 설정·입력 오류. 환경 변수가 없거나 틀림, 목표 파일 오류, 잘못된 인자(`fills`의 날짜 포함) |
 | 3 | 거부. 회차는 `DONE`이지만 위험 관리가 거부한 주문이 하나 이상 있음 |
+| 4 | 자동 투자 꺼짐. 회차가 `AUTO_OFF`(시험 회차 포함). 고장이 아니므로 1과 나눈다 |
 
 [exit_code_for](../../../src/roboframework/trading/results.py#exit_code_for)`(result: RunResult) -> int`가 회차 결과의 코드를 정한다.
 
@@ -348,6 +373,7 @@ src/roboframework/trading/
 - 회차 뒤 계좌 조회는 주문을 낸 직후라 시장가 주문이 아직 체결되지 않았을 수 있다. 그래서 평가는 "회차를 마친 때의 계좌"이고 그날 종가의 평가가 아니다. `after` 조회가 없거나(조회 실패, 주문 전에 멈춘 회차) 보유 종목의 가격이 `last_prices`에 없으면 그날 평가를 올리지 않는다. 그날 뒤에 끝난 회차가 생기면 다음 `sync`에서 그 회차로 올린다. 이미 올린 날의 평가는 바꾸지 않는다.
 - **체결(`trading_fills`)** 은 `fill` 줄 하나가 한 행이다([9.9](#99-체결-내역)). 주문마다 누적이 늘 때마다, 정정 주문이면 정정 주문 번호로 줄이 생기므로 일부 체결 뒤 더 체결된 주문은 행이 여럿이다. 체결 행은 주문 행을 가리키므로, 주문 행이 아직 없는 체결(주문의 회차가 끝나지 않았거나 건너뛴 회차)은 이번에 보내지 않고 [SyncSummary](#976-로그인과-실패)의 `fills_waiting`에 그 `client_order_id`를 적는다. 주문이 올라간 다음 `sync`에서 함께 올라간다.
 - **새 표가 없을 때**: 체결 표가 아직 옛 모양이면(사용자가 [두 번째 마이그레이션](Connectors.md#101-파일과-실행-순서)을 적용하지 않음) PostgREST가 없는 열이나 표로 답한다(PostgreSQL `42703`·`42P01`, PostgREST `PGRST204`·`PGRST205`, [PostgREST 오류 표](https://docs.postgrest.org/en/stable/references/errors.html)). 그때는 체결만 건너뛰고 경고(`trading_fills is not migrated yet …`)를 남기며, 계좌·회차·주문·평가의 올리기는 성공으로 끝난다(종료 코드 0). 체결은 기록에 남아 있고 매번 처음부터 다시 견주므로, 새 표를 적용한 뒤 설정을 바꾸지 않아도 다음 `sync`가 밀린 체결을 모두 올린다. 다른 표에서 같은 오류가 나면 지금처럼 멈춘다.
+- **표가 아직 받지 않는 회차 상태**: `trading_runs.status`의 SQL 제약은 처음에 `auto_off`([6.3](#63-자동-투자-스위치))를 몰랐다. 그래서 `auto_off` 회차는 다른 회차와 따로, 다른 회차·주문을 올린 뒤에 올린다. 그 묶음이 제약 위반(PostgreSQL `23514`)으로 거절되면 `auto_off` 회차와 그 회차의 주문만 미루고(체결은 주문 행을 기다리는 것으로 남는다) 경고(`trading_runs does not accept auto_off yet …`)를 남기며 올리기는 성공으로 끝난다(종료 코드 0, 매매 서비스가 고장으로 되풀이해 알리지 않음). 다른 상태로 바꿔 올리지 않는다. 상태를 더하는 마이그레이션(connectors가 만든다)을 적용하면 설정을 바꾸지 않아도 다음 `sync`가 미룬 회차, 주문, 체결을 채운다. `auto_off`가 아닌 회차에서 같은 오류가 나면 지금처럼 멈춘다. 평가는 회차와 따로 올린다.
 
 #### 9.7.3 중복 없음
 
@@ -536,8 +562,9 @@ src/roboframework/trading/
 | [trading/test_journal](../../../tests/unit/roboframework/trading/test_journal.py) | [3. 주문 기록](#3-주문-기록): 줄 쓰기·읽기와 바꾸기, 잠금, 망가진 줄·끊긴 마지막 줄, 아는 계좌·기준 평가액·하루 시작 평가액·오늘 주문 금액의 계산, 경로 검사 |
 | [trading/test_reconcile](../../../tests/unit/roboframework/trading/test_reconcile.py) | [4.2 규칙](#42-규칙): 맞음, 증권사에만 있는 미체결, 기록의 미체결, 증권사에만·기록에만 있는 보유, 범위 안의 부분 체결, 범위 밖 수량, 정수 아닌·음수 보유 |
 | [trading/test_cli](../../../tests/unit/roboframework/trading/test_cli.py) | [8](#8-계좌-폴더)·[9](#9-명령): 계좌 폴더의 경로, 최근가와 종목 읽기(ETF, 오래된 가격), 목표 파일(backtest가 만든 모양 그대로의 파일과 `TargetsBook`이 쓴 파일, ETF, 허용 오차 안의 차이를 현금으로 맞춤, 형식·판·날이 틀림, 실수·없는 종목·종류가 다름·합이 허용 오차보다 더 벗어남), `adopt`·`transfer`·`run`(성공, 거부, 멈춤, 시험 회차)·`status`의 출력과 종료 코드, 결과 파일의 모양, 환경 변수 없음 |
+| [trading/test_auto_switch](../../../tests/unit/roboframework/trading/test_auto_switch.py) | [6.3 자동 투자 스위치](#63-자동-투자-스위치): 파일 없음의 켜짐, 망가진 파일(JSON 아님, 모양 틀림, UTF-8 아님)의 꺼짐과 까닭, 원자적 600 쓰기와 같은 상태의 그대로, 망가진 파일로 멈춘 회차의 메시지에 까닭, 꺼짐에서 시험 회차(승인 전)도 계좌 조회 없이 `AUTO_OFF`(종료 코드 4)이고 진짜 회차는 그날을 남김, 승인 뒤 주문 전에 꺼짐, 주문 도중에 꺼짐(낸 주문과 뒤의 조회는 그대로), 켜도 긴급 정지가 남음, 꺼져도 체결 확인은 됨, 실전 계좌에서 켜기 거부, `auto` 명령 |
 | [trading/test_session_keeper](../../../tests/unit/roboframework/trading/test_session_keeper.py) | [9.7.8 저절로 다시 로그인하기](#978-저절로-다시-로그인하기): 가짜 Supabase Auth로 상태마다(`ok`, `renewed`, `signed_in_again`, `signed_out_by_user`, `needs_password`, `wrong_password`, `other_user`, `unreachable`, `not_configured`), 갱신 거부 뒤 다시 로그인하고 `sync`가 이어 올림, 사람이 로그아웃한 뒤에는 하지 않고 사람이 로그인하면 다시 함, 틀린 비밀번호를 한 번만 보내고 저장된 비밀번호가 바뀌면 다시 함, 주인이 다르면 세션을 바꾸지 않음, 두 프로세스가 함께 갱신해도 세션이 깨지지 않음, `--json`의 모양과 종료 코드, 비밀번호·토큰·이메일이 출력·로그·기록 파일에 없음 |
-| [trading/test_history](../../../tests/unit/roboframework/trading/test_history.py) | [9.7 투자 이력 올리기](#97-투자-이력-올리기): 가짜 PostgREST(겹침 409, 1,000행 나눔)에 표마다 올린 행의 열, 두 번 돌려도 중복 없음, 끝나지 않은 회차와 실패한 주문, 승인 상태, 메시지와 별칭의 긴 숫자, 실전·받아들이지 않은 계좌, 다른 모드의 같은 별칭, 그 사이 들어온 행(409), 로그인 안 됨, 네트워크·서버 오류와 다시 돌리면 이어 감, 토큰이 로그·예외·출력에 없음, 체결(새 체결, 다시 올리기, 일부 체결 뒤 더 체결, 정정 주문, 비용 모름은 `null`, 숫자로 온 수량, 옛 표면 체결만 건너뛰고 성공, 새 표 적용 뒤 밀린 체결, 주문이 아직 올라가지 않은 체결), `sync`·`sign-in`·`sign-out` 명령과 종료 코드, 계좌 폴더의 회원(처음 올린 회원으로 정함, 다른 회원이면 아무것도 보내지 않고 1, 깨진 회원 파일, 주인 없이 로그아웃하면 그 회원을 주인으로 정함, 주인 파일을 못 쓰면 로그아웃하지 않음, 명령줄 로그인의 다른 회원 거부와 임시 파일, 남은 임시 파일 지우기, 틀린 이메일 모양) |
+| [trading/test_history](../../../tests/unit/roboframework/trading/test_history.py) | [9.7 투자 이력 올리기](#97-투자-이력-올리기): 표가 `auto_off`를 받기 전후(꺼진 날과 주문 도중 꺼진 날의 회차·주문·체결만 미루고 경고, SQL 적용 뒤 채움, 다른 상태의 제약 위반은 멈춤), `RunStatus`의 값이 모두 SQL 파일들에 있음, 가짜 PostgREST(겹침 409, 1,000행 나눔)에 표마다 올린 행의 열, 두 번 돌려도 중복 없음, 끝나지 않은 회차와 실패한 주문, 승인 상태, 메시지와 별칭의 긴 숫자, 실전·받아들이지 않은 계좌, 다른 모드의 같은 별칭, 그 사이 들어온 행(409), 로그인 안 됨, 네트워크·서버 오류와 다시 돌리면 이어 감, 토큰이 로그·예외·출력에 없음, 체결(새 체결, 다시 올리기, 일부 체결 뒤 더 체결, 정정 주문, 비용 모름은 `null`, 숫자로 온 수량, 옛 표면 체결만 건너뛰고 성공, 새 표 적용 뒤 밀린 체결, 주문이 아직 올라가지 않은 체결), `sync`·`sign-in`·`sign-out` 명령과 종료 코드, 계좌 폴더의 회원(처음 올린 회원으로 정함, 다른 회원이면 아무것도 보내지 않고 1, 깨진 회원 파일, 주인 없이 로그아웃하면 그 회원을 주인으로 정함, 주인 파일을 못 쓰면 로그아웃하지 않음, 명령줄 로그인의 다른 회원 거부와 임시 파일, 남은 임시 파일 지우기, 틀린 이메일 모양) |
 | [trading/test_preview](../../../tests/unit/roboframework/trading/test_preview.py) | [9.8 주문 미리 보기 파일](#98-주문-미리-보기-파일): 매수·매도가 섞인 날의 주문과 현금 어림(비용 포함), 1주 값이 배정 금액보다 비싼 종목과 건너뛰기 기준보다 작은 종목의 `unfilled`, 위험 관리가 막은 주문(현금 어림에서 빠짐), 긴급 정지, 판정까지 못 가면 파일 없음과 앞 파일 지움, 권한 600, `--dry-run` 없이 주면 2이고 아무것도 하지 않음, 표준 출력이 같음 |
 | [trading/test_fills](../../../tests/unit/roboframework/trading/test_fills.py) | [9.9 체결 내역](#99-체결-내역): 모두 체결, 일부 체결 뒤 더 체결(새 줄, 옛 줄 그대로), 체결 없음, 모르는 주문, 정정 주문, 다른 날 같은 주문 번호, 두 번 돌림, 조회 실패(아무것도 적지 않음), 어림한 비용과 증권사 비용의 구별, 맞지 않음·줄어듦·넘침, `fill` 줄이 든 기록과 옛 기록을 회차와 `sync`가 그대로 읽음, `fills` 명령과 종료 코드 |
 | [trading/test_runner](../../../tests/unit/roboframework/trading/test_runner.py) | [4.3](#43-계좌-받아들이기)·[5](#5-평가액)·[6](#6-하루-주문-한-회): 정상 흐름(매도 먼저, 기록 내용), 위험 관리 거부, 긴급 정지(시작 전·주문 중), 같은 회차 두 번, 끝나지 않은 회차, 받아들이지 않음, 맞춰 보기 문제로 멈춤, 첫 조회·주문의 증권사 오류, 실전 계좌, 잠금, 입출금과 기준 평가액, 하루 시작 평가액의 재사용, `KisCostModel` 사용, 시험 회차(기록을 쓰지 않음), LLM 패키지를 가져오지 않음 |

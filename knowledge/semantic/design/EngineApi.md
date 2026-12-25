@@ -388,20 +388,23 @@
   "updated_at": "2026-12-28T00:10:00+00:00",
   "reaches": [
     {"service": "trading", "key_file": "secrets-trading.json", "when": "after_split_and_restart",
-     "command": "uv run python -m roboframework.services split-secrets --to \"$HOME/.local/share/roboframework/secrets-trading.json\" KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET KIS_PAPER_ACCOUNT_NO SUPABASE_PUBLISHABLE_KEY SUPABASE_EMAIL SUPABASE_PASSWORD"},
+     "command": "uv run python -m roboframework.services split-secrets --to /home/me/.local/share/roboframework/secrets-trading.json KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET KIS_PAPER_ACCOUNT_NO SUPABASE_PUBLISHABLE_KEY SUPABASE_EMAIL SUPABASE_PASSWORD"},
     {"service": "realtime", "key_file": "secrets-realtime.json", "when": "after_split_and_restart",
-     "command": "uv run python -m roboframework.services split-secrets --to \"$HOME/.local/share/roboframework/secrets-realtime.json\" KIS_APP_KEY KIS_APP_SECRET KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET"}
+     "command": "uv run python -m roboframework.services split-secrets --to /home/me/.local/share/roboframework/secrets-realtime.json KIS_APP_KEY KIS_APP_SECRET KIS_PAPER_APP_KEY KIS_PAPER_APP_SECRET"}
   ]
 }
 ```
 
-- 값: 비지 않은 글, 4,096자 이하, 앞뒤 공백과 줄바꿈이 없음. `KIS_PAPER_ACCOUNT_NO`는 증권사 연결이 받는 모양과 같이 숫자 8자리 뒤에 `-`와 숫자 2자리가 붙거나 붙지 않아야 한다(`50123456-01`, `5012345601`, `50123456`. 뒤 두 자리가 없으면 `01`). 틀리면 400 `bad_value`이고 글에 값을 넣지 않는다.
+- 본문: UTF-8 JSON 객체여야 한다. JSON이 아니거나, 너무 깊거나(파이썬이 다 읽지 못함), 아주 긴 숫자(파이썬의 정수 자릿수 한도를 넘음)가 들었거나, 짝 없는 서로게이트(`\ud800` 따위, UTF-8로 쓸 수 없음)가 든 본문은 모두 400 `bad_value`다(500이 아니다).
+- 값: 비지 않은 글, 4,096자 이하, 앞뒤 공백과 줄바꿈이 없음, 제어 문자(유니코드 분류 `Cc`, 탭·NUL·DEL 포함)가 없음, 짝 없는 서로게이트가 없음. `KIS_PAPER_ACCOUNT_NO`는 증권사 연결이 받는 모양과 같이 숫자 8자리 뒤에 `-`와 숫자 2자리가 붙거나 붙지 않아야 한다(`50123456-01`, `5012345601`, `50123456`. 뒤 두 자리가 없으면 `01`). 틀리면 400 `bad_value`이고 글에 값을 넣지 않는다.
 - `SUPABASE_EMAIL`은 이메일 모양이어야 한다(2.9와 같은 검사). 틀리면 400 `bad_value`다.
 - **비밀번호를 바꾸면**: 저장된 비밀번호가 틀려 저절로 로그인이 멈춘 상태(`wrong_password`, 9.7.8)는 `SUPABASE_PASSWORD`를 넣거나 바꾸면 풀린다. 보관소 항목의 논스가 새로 뽑혀 멈출 때 남긴 표지와 달라지기 때문이다. 매매 서비스는 나눈 파일을 다시 만들고 다시 띄운 뒤의 다음 확인에서 한 번 다시 로그인한다.
 - **언제 닿는가**: 엔진 API는 기존 보관소(`ROBOFRAMEWORK_SECRETS_FILE`)만 바꾼다. 서비스는 나눈 키 파일을 읽으므로 바꾼 키는 **그 서비스의 나눈 파일을 다시 만들고(`split-secrets`) 컨테이너를 다시 띄운 뒤**에 닿는다(`when: "after_split_and_restart"`). 나눈 파일은 컨테이너에 파일 하나로 붙어 있어 파일을 바꿔 넣어도 다시 띄우기 전에는 옛 파일을 본다. `reaches`의 `command`는 [컨테이너 배치 설계 4.1.2](Deploy.md#412-서비스마다-나눈-키-저장소)의 명령에 `SUPABASE_EMAIL`, `SUPABASE_PASSWORD`를 더한 것이다(매매용 파일). 명령은 엔진 API가 쓰는 보관소에서 나눈다. 그 명령이 다른 보관소(기본 위치)를 읽으면 `split-secrets`가 그 보관소에 없는 이름을 나눈 파일에서 지워 서비스의 키를 잃기 때문이다. 그래서 (1) 엔진 API의 보관소나 열쇠 파일이 기본 위치(`ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE`가 없을 때의 XDG 경로)가 아니면 명령 앞에 `ROBOFRAMEWORK_SECRETS_FILE=<경로> ROBOFRAMEWORK_SECRETS_KEY_FILE=<경로>`를 붙이고, (2) `--to`는 늘 절대 경로다. 서비스의 나눈 파일 위치는 엔진 API의 환경에 `ROBOFRAMEWORK_<서비스>_SECRETS_FILE`(예: `ROBOFRAMEWORK_TRADING_SECRETS_FILE`, 절대 경로)이 있으면 그것, 없으면 기본 보관소 폴더의 `secrets-<서비스>.json`이다. 경로는 모두 셸에 안전하게 따옴표를 친다(`shlex.quote`). 명령은 저장소 루트에서 돌린다. 엔진 API는 나눈 파일을 만들거나 컨테이너를 다시 띄우지 않는다(정한 길: 화면이 명령을 보여 주고 사람이 돌린다. 매매가 도는 중에 키가 바뀌는 일을 사람이 고르게 하기 위해서다). 쓰는 서비스가 없는 키(`GEMINI_API_KEY`)는 `reaches`가 비고, 엔진을 컨테이너 없이 돌릴 때는 바로 닿는다(`get_secret`은 부를 때마다 보관소를 읽는다). `SUPABASE_PUBLISHABLE_KEY`는 엔진 API의 로그인에 바로 닿는다.
 - **매매 중의 거부**(2.16의 `trading_running`, `account_in_use`):
   - 아래 거부는 이미 든 모의 키를 다른 값으로 바꾸거나 지울 때만 본다. 처음 넣는 것과 같은 값으로 다시 넣는 것은 바꾸는 것이 아니므로 받는다(든 값을 풀어 견준다. 계좌번호는 `50123456`과 `50123456-01`을 같다고 본다).
-  - 매매 회차가 끝나지 않았으면(주문 기록에 끝나지 않은 회차가 있음, 잠그지 않고 읽음) 모의 키 셋(`KIS_PAPER_*`)을 바꾸거나 지우는 요청은 409 `trading_running`이다. 나눈 파일을 바로 다시 만들지는 않더라도 회차가 끝난 뒤 바꾸게 한다.
+  - 매매 회차가 끝나지 않았으면(주문 기록에 끝나지 않은 회차가 있음, 잠그지 않고 읽음) 모의 키 셋(`KIS_PAPER_*`)을 바꾸거나 지우는 요청은 409다. 나눈 파일을 바로 다시 만들지는 않더라도 회차가 끝난 뒤 바꾸게 한다. 코드는 둘이다.
+    - 주문 기록의 잠금(`lock`)을 누가 잡고 있으면 회차가 도는 중이므로 `trading_running`이다. 끝나기를 기다리면 된다.
+    - 아무도 잡고 있지 않으면 회차 도중 프로세스가 죽어 `run_finished`가 남지 않은 것이므로 `trading_interrupted`다. 기다려도 풀리지 않는다. 글에 회차 ID와 푸는 방법을 담는다: 증권사에서 계좌(미체결 주문 포함)를 확인한 뒤 `python -m roboframework.trading adopt`로 계좌를 다시 받아들이면 끝나지 않은 회차를 더는 문제 삼지 않는다([주문 구성 요소 설계 4.3](EngineTrading.md#43-계좌-받아들이기)). 옛 키가 만료되어 `adopt`가 증권사에 닿지 못하면, 먼저 명령줄에서 `python -m roboframework.secrets set KIS_PAPER_APP_KEY`(·`KIS_PAPER_APP_SECRET`)로 키를 바꾼 뒤(명령줄은 이 거부를 거치지 않는다) `adopt`를 한다. 글에 이 길도 담는다. 잠금 파일은 열기만 하고(없으면 아무도 잡지 않은 것) 만들지 않으며, 비차단 공유 잠금을 잠깐 잡아 본다. 끝나지 않은 회차가 있을 때만 보므로, 그 순간 새로 시작하는 회차는 어차피 `INTERRUPTED`로 멈춰 주문이 달라지지 않는다.
   - 계좌를 받아들인 계좌 폴더(주문 기록에 `adopted`가 있음)에서 `KIS_PAPER_ACCOUNT_NO`를 바꾸거나 지우는 요청은 409 `account_in_use`다. 다른 계좌번호로 바꾸면 다음 회차가 이 계좌 폴더의 기록과 다른 계좌를 맞춰 보게 되어 받아들인 상태가 깨진다. 다른 계좌를 쓰려면 새 계좌 폴더에서 받아들인다.
   - 같은 계좌 폴더에서 모의 앱 키·시크릿을 지우는 요청도 409 `account_in_use`다. 지우고 다시 띄우면 다음 회차가 증권사에 닿지 못해 멈춘다. 바꾸는 것(새 키로 갈아 끼움)은 받는다.
 
@@ -419,9 +422,10 @@
 
 | HTTP | `code` | 때 |
 | --- | --- | --- |
-| 400 | `bad_value` | 본문이 `{"value": <글>}`이 아님, 값의 모양이 틀림(2.14) |
+| 400 | `bad_value` | 본문이 `{"value": <글>}`이 아님(너무 깊은 JSON, 아주 긴 숫자, 짝 없는 서로게이트 포함), 값의 모양이 틀림, 제어 문자가 듦(2.14) |
 | 404 | `unknown_key` | 2.13의 표에 없는 이름 |
-| 409 | `trading_running` | 끝나지 않은 매매 회차가 있는데 모의 키를 바꾸거나 지움 |
+| 409 | `trading_running` | 매매 회차가 도는 중(기록 잠금이 잡혀 있음)인데 모의 키를 바꾸거나 지움 |
+| 409 | `trading_interrupted` | 끝나지 않은 회차가 있지만 아무도 돌리지 않음(프로세스가 죽음). 글에 회차 ID와 `adopt`로 푸는 방법(2.14) |
 | 409 | `account_in_use` | 받아들인 계좌 폴더의 계좌번호를 바꾸거나 지움, 모의 앱 키·시크릿을 지움 |
 | 500 | `store_broken` | 보관소 파일을 읽지 못함(JSON이 아님, 모양이 틀림) |
 | 500 | `key_file_problem` | 열쇠 파일이 없거나 권한이 넓거나 보관소와 맞지 않음 |
@@ -442,7 +446,7 @@
 - **읽는 곳**(`CatalogSources`): 예측 시도 기록 `ROBOFRAMEWORK_JOURNAL_DIR`(꼭 필요), 운용 시도 기록 `ROBOFRAMEWORK_ALLOCATION_DIR`(없으면 `<기록 폴더>/../allocations`), 목표 폴더 `ROBOFRAMEWORK_TARGETS_DIR`(없으면 `<기록 폴더>/../targets`), 홀드아웃 장부 `ROBOFRAMEWORK_HOLDOUT_DIR`(없으면 `null`이고 `seen`이 `null`), 설정한 운용 시도 번호 `ROBOFRAMEWORK_ALLOCATION_TRIAL`(양의 정수, 없으면 `null`). 기본값은 `python -m roboframework.experiments catalog`와 같다.
 - **따로 도는 일**: 기록을 읽는 일은 API 프로세스 밖의 자식 프로세스 [models_worker](../../../src/roboframework/api/models_worker.py)(`python -m roboframework.api.models_worker`)가 한다. API는 비동기로 기다리므로 기록이 많거나 느려도 계좌(2.2~2.6)와 긴급 정지(2.7)의 응답을 막지 않는다. 한 번에 둘까지 돌리고, 60초가 넘으면 자식을 끝내고 504 `models_timeout`이다.
   - **끊긴 요청**: 부른 쪽이 연결을 끊으면(0.2초마다 본다) 도는 자식을 바로 끝낸다. 자리를 기다리던 요청은 자식을 띄우지 않는다.
-  - **꺼질 때**: API가 `SIGTERM`(또는 `SIGINT`)을 받으면 도는 자식을 모두 바로 끝내고 새 자식을 띄우지 않는다. 그 요청은 503 `shutting_down`으로 끝나고 엔진은 곧 꺼진다([ModelRoutes.stop](../../../src/roboframework/api/models.py#ModelRoutes.stop)을 `python -m roboframework.api`의 신호 처리가 부른다). 남은 요청을 기다리는 시간은 5초까지다.
+  - **꺼질 때**: API가 `SIGTERM`(또는 `SIGINT`)을 받으면 도는 자식을 모두 바로 끝내고 새 자식을 띄우지 않는다. 그 요청은 503 `shutting_down`으로 끝나고 엔진은 곧 꺼진다([ModelRoutes.stop](../../../src/roboframework/api/models.py#ModelRoutes.stop)을 `python -m roboframework.api`의 신호 처리가 부른다). 남은 요청을 기다리는 시간은 5초까지다. 5초가 넘는 요청은 연결이 끊겨 부른 쪽이 오류(500이나 끊김)를 받지만, 이미 시작한 처리(키 바꾸기, 정지 켜기 따위)는 끝까지 되었을 수 있다. 화면은 다시 켠 뒤 그 상태를 다시 읽어 확인한다.
   - **넘기는 환경 변수**: 자식에게는 `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR`, `PYTHONPATH`, `VIRTUAL_ENV`만 넘긴다. 읽는 곳은 요청에 담겨 가므로 키, 토큰, Supabase 설정 같은 다른 환경 변수는 자식에 없다. API 프로세스는 `roboframework.experiments`를 올리지 않는다. 그래서 그 패키지가 무거운 라이브러리(PyTorch 따위)를 올리게 되어도 API에는 닿지 않는다.
 - 자식은 결과를 표준 출력에 JSON 한 줄(`{"ok": true, "result": ...}` 또는 `{"ok": false, "error": "<종류>", "message": "<까닭>"}`)로 낸다. [run_worker](../../../src/roboframework/api/models_worker.py#run_worker)`(request: dict) -> dict`가 이 일을 하고 [main](../../../src/roboframework/api/models_worker.py#main)`(argv=None) -> int`가 그 진입점이다. 요청은 `{"view": "list"|"show"|"current", "kind", "number", "sources": {...}}`이다.
 - [ModelRoutes](../../../src/roboframework/api/models.py#ModelRoutes)`(settings, *, timeout=60.0, worker=None)`(`worker`는 자식 프로세스의 명령, 테스트가 바꾸는 자리)가 경로를 달고([ModelRoutes.attach](../../../src/roboframework/api/models.py#ModelRoutes.attach)), [catalog_sources](../../../src/roboframework/api/models.py#catalog_sources)`(settings) -> dict | None`이 위의 읽는 곳을 정한다(기록 폴더가 없으면 `None`).
@@ -453,13 +457,43 @@
 | --- | --- | --- |
 | 400 | `bad_request` | `kind`가 `prediction`·`allocation`이 아님, 번호가 1 이상의 정수가 아님 |
 | 404 | `attempt_not_found` | 그 기록에 없는 번호(번호 폴더가 없음). 있는 시도의 내용이 틀려 난 오류는 이것이 아니라 `models_unreadable`이다 |
-| 500 | `models_unreadable` | 기록 폴더를 읽지 못함(없는 폴더, 폴더가 아님, 권한), 있는 시도를 읽다 난 오류. `kind=allocation`이면 운용 시도 기록 폴더가 없어도 이것이다. 글은 예외의 종류와 까닭만 |
+| 500 | `models_unreadable` | 기록 폴더를 읽지 못함(없는 폴더, 폴더가 아님, 권한), 있는 시도를 읽다 난 오류. `kind=allocation`이면 `ROBOFRAMEWORK_ALLOCATION_DIR`로 정한 운용 폴더가 없을 때도 이것이다. 정하지 않았고 기본 운용 폴더(예측 기록 폴더 옆의 `allocations`)가 없으면 오류가 아니라 빈 목록이다(상세는 404 `attempt_not_found`). 글은 예외의 종류와 까닭만 |
 | 500 | `models_failed` | 자식 프로세스가 결과를 내지 못하고 끝남(글은 종료 코드만) |
 | 503 | `not_configured` | `ROBOFRAMEWORK_JOURNAL_DIR`이 없음, `ROBOFRAMEWORK_ALLOCATION_TRIAL`이 양의 정수가 아님 |
 | 503 | `shutting_down` | API가 꺼지는 중이라 자식을 끝냄 |
 | 504 | `models_timeout` | 60초 안에 끝나지 않음 |
 
 깨진 시도 폴더는 오류가 아니다. 목록은 `broken` 항목과 `broken_count`로, 상세는 `broken` 항목으로 답한다(Experiments.md 5.7).
+
+### 2.19 GET /v1/auto-trading
+
+[자동 투자 스위치](EngineTrading.md#63-자동-투자-스위치)를 읽는다. 긴급 정지(2.6)와 다르다. 긴급 정지는 모든 주문을 바로 막는 비상 장치이고, 이 스위치는 "앞으로 매일의 새 매매를 하지 않는다"는 평소의 설정이다. [AutoTradingRoutes](../../../src/roboframework/api/auto_trading.py#AutoTradingRoutes)가 단다. 계좌 폴더의 `auto_trading.json`을 [read_auto_switch](EngineTrading.md#63-자동-투자-스위치)로 읽는다(매매 컨테이너와 같은 파일).
+
+```json
+{"enabled": false, "changed_at": "2026-12-28T00:10:00+00:00", "changed_by": "app", "reason": "연말 휴가", "problem": null}
+```
+
+- 파일이 없으면 `{"enabled": true, "changed_at": null, "changed_by": null, "reason": null, "problem": null}`이다(지금까지의 동작 그대로).
+- 파일이 망가졌으면(읽지 못함, JSON이 아님, 모양이 틀림) `enabled: false`이고 `problem`에 까닭이 있다. 매매도 꺼짐으로 본다. 나머지는 `null`이다.
+- `changed_by`는 `app`(엔진 API), `telegram`, `command`(`python -m roboframework.trading auto`) 가운데 하나다.
+- 이 응답은 `status`·`as_of`를 갖지 않는다(리드가 정한 계약). 모양은 [AutoSwitch.as_json](../../../src/roboframework/trading/auto_switch.py#AutoSwitch.as_json)이 만든다.
+
+### 2.20 PUT /v1/auto-trading
+
+본문 `{"enabled": true|false, "reason": "<200자 이하>"}`이고 `reason`은 생략하거나 `null`일 수 있다. 바꾼 상태를 2.19와 같은 모양으로 준다. `changed_by`는 `app`이다. [set_auto_switch](EngineTrading.md#63-자동-투자-스위치)를 그대로 부른다.
+
+- 이미 그 상태이면 파일을 쓰지 않고 200이며 `changed_at`(과 `reason`, `changed_by`)은 그대로다. 망가진 파일은 "그 상태"가 아니므로 끄는 요청도 새로 써서 고친다.
+- 켜기는 긴급 정지를 풀지 않고, 승인과 한도 규칙도 바꾸지 않는다. 켜도 긴급 정지가 걸려 있으면 매매는 `HALTED`로 멈춘다.
+- 실계좌에서 켜는 요청은 409 `live_account`다(S43). 실계좌인지는 주문 기록의 마지막 `adopted` 줄의 계좌 모드로 본다. 끄는 요청은 늘 받는다.
+- 토큰이 없으면 401(3.1). 토큰 없이는 바꾸지 못한다.
+
+| HTTP | `code` | 때 |
+| --- | --- | --- |
+| 400 | `bad_request` | 본문이 JSON 객체가 아님, `enabled`가 참·거짓이 아님, `reason`이 글이 아니거나 200자를 넘거나 제어 문자가 듦, 모르는 필드 |
+| 401 | `unauthorized` | 토큰이 없거나 틀림 |
+| 409 | `live_account` | 실계좌에서 켜기 |
+| 500 | `auto_trading_unwritable` | 스위치 파일을 쓰지 못함(권한, 디스크), 또는 실계좌인지 보려고 읽은 주문 기록이 깨져 켜지 않음 |
+| 503 | `not_configured` | 계좌 폴더(`ROBOFRAMEWORK_TRADING_DIR`)가 없음. GET도 같다 |
 
 ## 3. 공통 규칙
 
@@ -486,6 +520,7 @@
 | 400~503 | 2.12의 코드 | 로그인 경로의 실패(2.12) |
 | 400~500 | 2.16의 코드 | 키 경로의 실패(2.16) |
 | 400~504 | 2.18의 코드 | 모델 관리 경로의 실패(2.18) |
+| 400~503 | 2.20의 코드 | 자동 투자 스위치 경로의 실패(2.20) |
 | 400 | `bad_request` | `from`·`to`가 정확히 `YYYY-MM-DD`가 아니거나(`20261224`, `2026-W52-1`, 시각이 붙은 글도 거부) 2000-01-01~2100-12-31 밖임(`0001-01-01` 포함), `from`이 `to`보다 늦음, 기간이 400일을 넘음, `reason`이 글이 아니거나 200자를 넘음, 본문이 JSON이 아님 |
 | 401 | `unauthorized` | 토큰이 없거나 틀림 |
 | 404 | `not_found` | 없는 경로 |
@@ -556,6 +591,7 @@ src/roboframework/api/
 ├── keys.py        # 키 관리 경로(2.13~2.16)
 ├── models.py      # 모델 관리 경로(2.17~2.18)
 ├── models_worker.py # 모델 관리 자료를 읽는 자식 프로세스(2.17)
+├── auto_trading.py # 자동 투자 스위치 경로(2.19~2.20)
 ├── cli.py         # python -m roboframework.api
 └── __main__.py    # 진입점
 ```
@@ -564,6 +600,7 @@ src/roboframework/api/
 - 토큰 파일은 [write_token](../../../src/roboframework/api/cli.py#write_token)이 쓴다(3.1).
 - 의존성: `fastapi`, `uvicorn`(R67). 테스트는 FastAPI의 `TestClient`(`httpx`)를 쓴다.
 - 모델 관리 경로는 [models](../../../src/roboframework/api/models.py)와 자식 프로세스 [models_worker](../../../src/roboframework/api/models_worker.py)에 있다(2.17).
+- 자동 투자 스위치 경로는 [auto_trading](../../../src/roboframework/api/auto_trading.py)에 있다. [AutoTradingRoutes](../../../src/roboframework/api/auto_trading.py#AutoTradingRoutes)가 2.19~2.20을 달고, 저장과 읽기는 `roboframework.trading.auto_switch`를 그대로 쓴다.
 - 키 경로는 [keys](../../../src/roboframework/api/keys.py)에 있다. [KeyRoutes](../../../src/roboframework/api/keys.py#KeyRoutes)가 2.13~2.15를 달고, [KEYS](../../../src/roboframework/api/keys.py#KEYS)가 정한 이름과 쓰임, [SPLIT_FILES](../../../src/roboframework/api/keys.py#SPLIT_FILES)가 서비스마다 나눈 파일과 이름이다. 보관소는 `roboframework.secrets`의 `SecretStore`를 그대로 쓴다.
 - 로그인 경로는 [auth](../../../src/roboframework/api/auth.py)에 있다. [AuthRoutes](../../../src/roboframework/api/auth.py#AuthRoutes)가 2.8~2.11을 앱에 달고, [mask_email](../../../src/roboframework/api/auth.py#mask_email)이 이메일을 가린다. 회원 계정 연결은 [SupabaseAuth](Connectors.md#91-만들기)를 그대로 쓰고 계좌 폴더의 회원은 [주문 구성 요소의 owner](EngineTrading.md#977-계좌-폴더의-회원)를 쓴다.
 - `roboframework.api`는 `roboframework.accounts`(회원 계정), `roboframework.trading`의 기록 읽기, `roboframework.risk`의 설정·긴급 정지, 종목 이름을 읽는 `roboframework.services.order_preview.read_names`(승인 메시지와 같은 길)를 가져온다. 증권사 연결(`roboframework.broker.kis`)과 `roboframework.llm`은 가져오지 않는다.
@@ -577,5 +614,6 @@ src/roboframework/api/
 | [api/test_app](../../../tests/unit/roboframework/api/test_app.py) | [2. 응답 예시](#2-응답-예시)·[3. 공통 규칙](#3-공통-규칙): 경로마다 정상·빈 자료·깨진 자료의 응답, 토큰 없음과 틀림, 응답에 토큰·키·계좌번호가 없음, 기간 인자 오류, 정지가 실제로 정지 파일을 만들고 두 번 눌러도 됨, 설정이 없을 때의 정지 실패, 회차가 기록을 잠그고 쓰는 중에도 읽고 끊긴 마지막 줄을 뺌, 모양이 틀린 줄이면 account·orders·history가 broken, 한글 중간에서 끊긴 마지막 줄, 형식·범위 밖 날짜의 400, 로컬이 아닌 Host의 거부, 종목 마스터의 이름과 없을 때 null과 날이 바뀌면 다시 읽음 |
 | [api/test_auth](../../../tests/unit/roboframework/api/test_auth.py) | [2.8~2.12 로그인](#28-get-v1authsession): 가짜 Supabase Auth로 로그인 상태, 가입(바로 로그인, 확인 메일), 로그인 성공, 틀린 비밀번호, 이미 있는 이메일, 연결 안 됨, 설정 없음, 다른 회원으로 로그인과 가입(세션 그대로), 로그아웃(회원 파일 그대로), 로그와 응답과 오류에 비밀번호·토큰·이메일 원문이 없음 |
 | [api/test_models](../../../tests/unit/roboframework/api/test_models.py) | [2.17 모델 관리](#217-모델-관리읽기만): 목록(예측, 운용), 상세, 지금 쓰는 모델, 없는 번호, 깨진 기록, 설정 없음과 틀린 운용 시도 번호, 틀린 `kind`·번호, 시간 넘김, 느린 자식이 도는 동안 긴급 정지가 바로 답함, API 프로세스가 `roboframework.experiments`와 PyTorch를 올리지 않음 |
-| [api/test_keys](../../../tests/unit/roboframework/api/test_keys.py) | [2.13~2.16 키](#213-get-v1keys): 목록과 쓰임·모의·실전, 넣기·바꾸기·지우기, 보관소와 열쇠 파일 권한 600, 바꾼 때와 명령줄로 바꾼 뒤의 모름, 모르는 이름 거부, 틀린 값, 깨진 보관소와 맞지 않는 열쇠, 매매 중과 받아들인 계좌의 거부, 값이 응답·오류·로그에 없음 |
+| [api/test_keys](../../../tests/unit/roboframework/api/test_keys.py) | [2.13~2.16 키](#213-get-v1keys): 목록과 쓰임·모의·실전, 넣기·바꾸기·지우기, 보관소와 열쇠 파일 권한 600, 바꾼 때와 명령줄로 바꾼 뒤의 모름, 모르는 이름 거부, 틀린 값(제어 문자, 짝 없는 서로게이트, 너무 깊은 JSON, 아주 긴 숫자), 도는 회차와 죽은 회차의 구분, 깨진 보관소와 맞지 않는 열쇠, 매매 중과 받아들인 계좌의 거부, 값이 응답·오류·로그에 없음 |
+| [api/test_auto_trading](../../../tests/unit/roboframework/api/test_auto_trading.py) | [2.19~2.20 자동 투자 스위치](#219-get-v1auto-trading): 파일 없음의 켜짐, 망가진 파일의 꺼짐과 까닭, 끄고 켜기와 바꾼 곳 `app`, 같은 상태의 200과 그대로인 `changed_at`, 켜도 긴급 정지가 남음, 실계좌에서 켜기의 409, 토큰 없음의 401(파일 그대로), 틀린 본문의 400, 쓰지 못함의 500, 계좌 폴더 없음의 503 |
 | [api/test_cli](../../../tests/unit/roboframework/api/test_cli.py) | [4. 켜기](#4-켜기): 토큰 파일의 권한 600과 끝낼 때 지움, 밖 주소 거부, 환경 변수 없음, 두 번째 API(같은 포트·다른 포트)가 먼저 켠 토큰을 건드리지 않음, 자기 토큰일 때만 지움, 포트 충돌의 4 |

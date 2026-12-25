@@ -26,6 +26,9 @@ _BROKER = "kis"
 _SELECT_PAGE = 1000
 _INSERT_BATCH = 500
 _UNIQUE_VIOLATION = "23505"
+_CHECK_VIOLATION = "23514"
+# 표의 상태 제약이 늦게 받아들인 회차 상태. 거절되면 그 회차만 미룬다.
+_LATE_STATUSES = frozenset({"auto_off"})
 # 없는 열이나 표: PostgreSQL 42703·42P01, PostgREST PGRST204·PGRST205.
 _MISSING_SCHEMA = frozenset({"42703", "42P01", "PGRST204", "PGRST205"})
 _APPROVALS = frozenset({"approved", "rejected", "expired"})
@@ -62,6 +65,10 @@ class _Conflict(SyncError):
 
 
 class _MissingSchema(SyncError):
+    pass
+
+
+class _CheckViolation(SyncError):
     pass
 
 
@@ -170,6 +177,8 @@ class PostgrestClient:
                 error_class = _Conflict
             elif code in _MISSING_SCHEMA:
                 error_class = _MissingSchema
+            elif code == _CHECK_VIOLATION:
+                error_class = _CheckViolation
             raise error_class(f"{label} failed: HTTP {response.status} {text}".rstrip())
         if not isinstance(payload, list) or not all(isinstance(row, dict) for row in payload):
             raise SyncError(f"{label} answered with an unexpected body")
@@ -223,18 +232,36 @@ def sync_history(paths: AccountPaths, *, alias: str, client: PostgrestClient) ->
     added: dict[str, int] = {}
     existing: dict[str, int] = {}
     account_id = _account(client, alias, local.mode, added, existing)
+    runs = [{"account_id": account_id, **row} for row in local.runs]
     run_ids = _upload(
         client,
         RUNS_TABLE,
         "id,run_id",
         "run_id",
         account_id,
-        [{"account_id": account_id, **row} for row in local.runs],
+        [row for row in runs if row["status"] not in _LATE_STATUSES],
         added,
         existing,
     )
+    late = [row for row in runs if row["status"] in _LATE_STATUSES]
+    if late:
+        late_added: dict[str, int] = {}
+        late_existing: dict[str, int] = {}
+        try:
+            run_ids = _upload(client, RUNS_TABLE, "id,run_id", "run_id", account_id, late, late_added, late_existing)
+        except _CheckViolation:
+            # 상태를 더하는 SQL을 아직 적용하지 않았다. 다른 상태로 바꾸지 않고 다음 sync까지 미룬다.
+            statuses = ", ".join(sorted({row["status"] for row in late}))
+            local.warnings.append(
+                f"{RUNS_TABLE} does not accept {statuses} yet (apply the migration that adds it); "
+                f"{len(late)} runs and their orders are kept in the journal and will be uploaded by a later sync"
+            )
+        else:
+            added[RUNS_TABLE] += late_added[RUNS_TABLE]
+            # 둘째 조회는 앞의 회차까지 다 보므로 이미 있던 수는 그것으로 다시 센다.
+            existing[RUNS_TABLE] = len({row["run_id"] for row in runs} & run_ids.keys()) - added[RUNS_TABLE]
     orders = [
-        {"account_id": account_id, "run_id": run_ids[run], **row} for run, row in local.orders
+        {"account_id": account_id, "run_id": run_ids[run], **row} for run, row in local.orders if run in run_ids
     ]
     order_ids = _upload(
         client, ORDERS_TABLE, "id,client_order_id", "client_order_id", account_id, orders, added, existing

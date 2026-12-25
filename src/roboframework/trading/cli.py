@@ -1,4 +1,4 @@
-"""주문 구성 요소 명령줄: adopt, transfer, run, status, sync, sign-in, sign-out, check-session.
+"""주문 구성 요소 명령줄: adopt, transfer, run, status, sync, sign-in, sign-out, check-session, auto.
 
 @doc: knowledge/semantic/design/EngineTrading.md#9-명령
 """
@@ -22,6 +22,7 @@ from roboframework.risk import RiskGate, RiskSettingsError
 from roboframework.services.collection_settings import data_dir_from_env
 from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.auto_switch import AutoSwitchError, read_auto_switch, set_auto_switch
 from roboframework.trading.fills import FillReport, record_fills
 from roboframework.trading.history import PostgrestClient, SyncError, SyncSummary, sync_history
 from roboframework.trading.journal import JournalError, JournalLockedError, OrderJournal
@@ -92,6 +93,8 @@ def main(
             return EXIT_OK
         if args.command == "status":
             return _status(paths, env, now())
+        if args.command == "auto":
+            return _auto(paths, args, now())
         if args.command == "fills":
             return _fills(paths, env, args, now, broker_factory or _default_broker)
         if args.command in ("sync", "sign-in", "sign-out", "check-session"):
@@ -104,6 +107,7 @@ def main(
             journal=OrderJournal(paths.folder),
             cost_model=cost_model,
             clock=now,
+            auto_switch=lambda: read_auto_switch(paths),
         )
         if args.command == "adopt":
             return _adopt(runner, paths, market, args)
@@ -140,7 +144,33 @@ def _build_parser() -> argparse.ArgumentParser:
     commands.add_parser("sign-out", help="sign out of the member account")
     check = commands.add_parser("check-session", help="check the member session; renew or sign in again if needed")
     check.add_argument("--json", action="store_true", help='print {"status": ..., "detail": ...}')
+    auto = commands.add_parser("auto", help="turn the daily auto trading on or off, or show it")
+    auto.add_argument("action", choices=("on", "off", "status"))
+    auto.add_argument("--reason", help="why (up to 200 characters)")
     return parser
+
+
+def _auto(paths: AccountPaths, args: argparse.Namespace, now: datetime) -> int:
+    if args.action == "status":
+        if args.reason is not None:
+            raise _UsageError("--reason is only for on and off")
+        switch = read_auto_switch(paths)
+    else:
+        try:
+            switch = set_auto_switch(
+                paths, enabled=args.action == "on", by="command", reason=args.reason, at=now
+            )
+        except AutoSwitchError as error:
+            print(f"stopped: {error.code}: {error}", file=sys.stderr)
+            return EXIT_STOPPED
+    print(f"auto trading: {'on' if switch.enabled else 'off'}")
+    print(f"changed at: {'-' if switch.changed_at is None else switch.changed_at.isoformat()}")
+    print(f"changed by: {switch.changed_by or '-'}")
+    print(f"reason: {switch.reason or '-'}")
+    if switch.problem is not None:
+        print(f"problem: {switch.problem}")
+    print("emergency halt is separate and was not changed")
+    return EXIT_OK
 
 
 def _amount(text: str, name: str) -> Decimal:
@@ -252,6 +282,8 @@ def _status(paths: AccountPaths, env: Mapping[str, str], now: datetime) -> int:
     if view.unfinished:
         print(f"unfinished runs: {', '.join(view.unfinished)}")
     print(f"emergency halt: {halted}")
+    switch = read_auto_switch(paths)
+    print(f"auto trading: {'on' if switch.enabled else 'off'}" + (f" ({switch.problem})" if switch.problem else ""))
     return EXIT_OK
 
 

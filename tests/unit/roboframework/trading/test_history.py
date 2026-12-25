@@ -12,14 +12,18 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from zoneinfo import ZoneInfo
 
 from roboframework.allocation import ZeroCostModel
+from roboframework.broker import OrderFillSummary
 from roboframework.market import AssetClass, Currency, Instrument, Market
 from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.models import TargetWeights
 from roboframework.risk import RiskGate
-from roboframework.trading import OrderJournal, OrderRunner
+from roboframework.trading import OrderJournal, OrderRunner, RunStatus
 from roboframework.trading.accounts import AccountPaths
+from roboframework.trading.auto_switch import read_auto_switch, set_auto_switch
+from roboframework.trading.fills import record_fills
 from roboframework.trading.cli import main
 from roboframework.trading.history import (
     PostgrestClient,
@@ -29,6 +33,7 @@ from roboframework.trading.history import (
 )
 from roboframework.trading.results import result_record, write_result
 
+SEOUL = ZoneInfo("Asia/Seoul")
 URL = "https://example.supabase.co"
 KEY = "sb_publishable_testkey123"
 TOKEN = "header.payload-token-xyz.signature"
@@ -59,6 +64,8 @@ class FakeRest:
         self.before_post = None
         self.page = 1000
         self.old_fills = False
+        # trading_runs.status의 SQL 제약. None이면 검사하지 않는다.
+        self.run_statuses: set[str] | None = None
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         self.requests.append(request)
@@ -95,6 +102,11 @@ class FakeRest:
         return _ok([{c: row.get(c) for c in columns} for row in page])
 
     def _post(self, table: str, rows: list[dict]) -> HttpResponse:
+        if table == "trading_runs" and self.run_statuses is not None:
+            if any(row["status"] not in self.run_statuses for row in rows):
+                # 한 행이라도 제약을 어기면 묶음 전체가 거절된다.
+                body = {"code": "23514", "message": 'new row violates check constraint "trading_runs_status_check"'}
+                return HttpResponse(status=400, body=json.dumps(body).encode())
         added = []
         for row in rows:
             assert "user_id" not in row
@@ -138,6 +150,7 @@ def account(tmp_path: Path, broker_class):
             journal=OrderJournal(paths.folder),
             cost_model=ZeroCostModel(),
             clock=lambda: now["at"],
+            auto_switch=lambda: read_auto_switch(paths),
         )
 
     runner().adopt(prices=PRICES)
@@ -155,7 +168,7 @@ def account(tmp_path: Path, broker_class):
         broker.fill_all()
         return result
 
-    return {"paths": paths, "broker": broker, "run": run}
+    return {"paths": paths, "broker": broker, "run": run, "now": now}
 
 
 def _client(rest: FakeRest) -> PostgrestClient:
@@ -787,3 +800,89 @@ def test_sync_signs_in_again_and_keeps_secrets_out_of_errors(
     for text in (err, caplog.text):
         for secret in ("stored@example.com", "stored-pw-SECRET", "bad-pw-SECRET", "SECRET", TOKEN, "user-1"):
             assert secret not in text, secret
+
+
+# 처음 SQL(20261225000000_trading_history.sql)이 받은 상태들. auto_off가 없다.
+FIRST_STATUSES = {status.value for status in RunStatus} - {"auto_off"}
+
+
+def _switch(paths: AccountPaths, enabled: bool, at: datetime) -> None:
+    set_auto_switch(paths, enabled=enabled, by="command", reason=None, at=at)
+
+
+def test_auto_off_runs_wait_for_the_migration(account) -> None:
+    """표가 auto_off를 받기 전에는 꺼진 날과 주문 도중 꺼진 날의 회차와 그 주문만 미루고 경고한다(0).
+    다른 회차·주문·평가·체결은 올리고, SQL을 적용한 뒤의 올리기에서 미룬 것을 채운다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#976-로그인과-실패
+    """
+    paths, broker = account["paths"], account["broker"]
+    _switch(paths, False, DAY1)
+    assert account["run"](DAY1).status is RunStatus.AUTO_OFF  # 꺼진 날
+    day2 = DAY1 + timedelta(days=1)
+    _switch(paths, True, day2)
+    broker.on_place = lambda request: _switch(paths, False, day2)
+    mid = account["run"](day2)  # 주문 도중 꺼진 날: 매도만 나감
+    assert mid.status is RunStatus.AUTO_OFF and len(mid.orders) == 1
+    broker.on_place = None
+    day3 = DAY1 + timedelta(days=2)
+    _switch(paths, True, day3)
+    assert account["run"](day3).status is RunStatus.DONE  # 정상 회차(매수)
+    # 두 날의 체결(꺼진 날의 매도 B1, 정상 회차의 매수 B2)을 기록에 더한다.
+    journal = OrderJournal(paths.folder)
+    for day, order_id, request in ((day2, "B1", broker.placed[0]), (day3, "B2", broker.placed[1])):
+        broker.fill_summaries = [OrderFillSummary(
+            order_id=order_id, instrument=request.instrument, side=request.side, filled_quantity=request.quantity,
+            average_price=Decimal(10_000), filled_amount=request.quantity * 10_000, ordered_at=day)]  # fmt: skip
+        record_fills(journal, broker, day=day.astimezone(SEOUL).date(), cost_model=ZeroCostModel(), at=day)
+    rest = FakeRest()
+    rest.run_statuses = set(FIRST_STATUSES)
+
+    before = sync_history(paths, alias="paper", client=_client(rest))
+    assert len(rest.tables["trading_fills"]) == 1 and len(before.fills_waiting) == 1  # 미룬 주문의 체결은 기다림
+
+    assert [r["run_id"] for r in rest.tables["trading_runs"]] == ["2026-12-26-daily"]
+    assert len(rest.tables["trading_orders"]) == 1 and before.skipped == ()
+    assert [w for w in before.warnings if "does not accept auto_off yet" in w and "2 runs" in w]
+    assert before.added["trading_runs"] == 1 and before.added["account_valuations"] >= 1
+    again = sync_history(paths, alias="paper", client=_client(rest))  # 되풀이해도 같은 경고, 멈춤 아님
+    assert again.skipped == () and again.added["trading_runs"] == 0
+
+    rest.run_statuses.add("auto_off")  # SQL을 적용함
+    after = sync_history(paths, alias="paper", client=_client(rest))
+
+    runs = {r["run_id"]: r["status"] for r in rest.tables["trading_runs"]}
+    assert runs == {"2026-12-24-daily": "auto_off", "2026-12-25-daily": "auto_off", "2026-12-26-daily": "done"}
+    assert len(rest.tables["trading_orders"]) == 2 and after.warnings == () and after.fills_waiting == ()
+    assert len(rest.tables["trading_fills"]) == 2
+    assert after.added["trading_runs"] == 2 and after.existing["trading_runs"] == 1
+    assert after.added["trading_orders"] == 1
+    third = sync_history(paths, alias="paper", client=_client(rest))
+    assert third.added["trading_runs"] == 0 and third.existing["trading_runs"] == 3
+
+
+def test_a_wrong_status_that_is_not_late_still_stops(account) -> None:
+    """auto_off가 아닌 회차가 제약에 걸리면 지금처럼 멈춘다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#976-로그인과-실패
+    """
+    account["run"](DAY1)
+    rest = FakeRest()
+    rest.run_statuses = {"halted"}
+    with pytest.raises(SyncError, match="23514"):
+        sync_history(account["paths"], alias="paper", client=_client(rest))
+
+
+def test_every_run_status_is_in_the_sql_files() -> None:
+    """RunStatus의 값이 모두 Supabase SQL 파일들의 trading_runs 상태 목록에 있다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#972-표와-열의-대응
+    """
+    import re
+
+    root = Path(__file__).resolve().parents[4]
+    texts = [path.read_text(encoding="utf-8") for path in sorted((root / "supabase" / "migrations").glob("*.sql"))]
+    assert texts
+    literals = set(re.findall(r"'([a-z_]+)'", "\n".join(texts)))
+    missing = sorted(status.value for status in RunStatus if status.value not in literals)
+    assert missing == []

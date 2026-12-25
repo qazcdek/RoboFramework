@@ -117,7 +117,9 @@ class ModelRoutes:
                 raise _Refused(503, "not_configured", str(error)) from None
             if sources is None:
                 raise _Refused(503, "not_configured", "ROBOFRAMEWORK_JOURNAL_DIR is not set")
-            answer = await self._run({**request, "sources": sources}, http)
+            # 운용 폴더를 정하지 않았으면 기본 폴더가 없어도 오류가 아니다(빈 목록).
+            optional = self._settings.allocation_dir is None
+            answer = await self._run({**request, "sources": sources, "allocations_optional": optional}, http)
         except _Refused as refused:
             return _refusal(refused)
         if answer.get("ok") is True:

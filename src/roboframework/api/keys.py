@@ -8,8 +8,10 @@ import contextlib
 import json
 import logging
 import os
+import fcntl
 import re
 import shlex
+import unicodedata
 import tempfile
 import threading
 from collections.abc import Callable, Mapping
@@ -26,7 +28,7 @@ from roboframework.api import reading
 from roboframework.api.settings import ApiSettings
 from roboframework.secrets import SecretKeyError, SecretPaths, SecretStore, SecretStoreError
 from roboframework.secrets.store import KEY_FILE_ENV, STORE_FILE_ENV
-from roboframework.trading.journal import JournalError, view_records
+from roboframework.trading.journal import LOCK_FILE_NAME, JournalError, view_records
 from roboframework.trading.member import require_email
 
 _LOG = logging.getLogger(__name__)
@@ -271,7 +273,16 @@ class KeyRoutes:
         except (reading.BrokenData, JournalError):
             raise _Refused(500, "journal_broken", "the order journal cannot be read, so nothing was changed") from None
         if view.unfinished:
-            raise _Refused(409, "trading_running", "a trading run is not finished; change paper keys after it ends")
+            if _run_in_progress(self._settings.trading_dir):
+                raise _Refused(409, "trading_running", "a trading run is not finished; change paper keys after it ends")
+            raise _Refused(
+                409,
+                "trading_interrupted",
+                f"the run {', '.join(view.unfinished)} was cut off and nobody is running it; check the account "
+                "at the broker, then run `python -m roboframework.trading adopt` to clear it, then change the key; "
+                "if adopt cannot reach the broker because the old key expired, first change the key with "
+                "`python -m roboframework.secrets set KIS_PAPER_APP_KEY` (and KIS_PAPER_APP_SECRET), then adopt",
+            )
         if not view.adopted:
             return
         if name == _ACCOUNT_KEY:
@@ -327,14 +338,42 @@ def _refusal(refused: _Refused) -> JSONResponse:
 def _value(body: bytes) -> str:
     try:
         content = json.loads(body) if body.strip() else None
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
+        # JSON이 아님, UTF-8이 아님, 너무 깊음, 정수 자릿수 한도를 넘는 숫자.
         raise _Refused(400, "bad_value", "body must be JSON") from None
     value = content.get("value") if isinstance(content, dict) else None
     if not isinstance(value, str) or not value or len(value) > _VALUE_LIMIT:
         raise _Refused(400, "bad_value", f"value must be text of 1 to {_VALUE_LIMIT} characters")
     if value != value.strip() or any(c in value for c in "\r\n"):
         raise _Refused(400, "bad_value", "value must not have surrounding spaces or line breaks")
+    if any(unicodedata.category(c) == "Cc" for c in value):
+        raise _Refused(400, "bad_value", "value must not have control characters")
+    if any(unicodedata.category(c) == "Cs" for c in value):
+        raise _Refused(400, "bad_value", "value must not have unpaired surrogates")
     return value
+
+
+def _run_in_progress(folder: Path) -> bool:
+    """주문 기록의 잠금을 누가 잡고 있는지. 잠금 파일을 만들지 않는다.
+
+    끝나지 않은 회차가 있을 때만 부른다. 그때 새로 시작하는 회차는 어차피 INTERRUPTED로 멈추므로,
+    잠깐 잡는 공유 잠금이 회차를 LOCKED로 만들어도 주문이 달라지지 않는다.
+    """
+    try:
+        descriptor = os.open(folder / LOCK_FILE_NAME, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # 모르면 도는 중으로 본다(기다리라는 쪽이 안전하다)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return True
+    finally:
+        os.close(descriptor)
+    return False
 
 
 def _same(name: str, old: str | None, new: str) -> bool:

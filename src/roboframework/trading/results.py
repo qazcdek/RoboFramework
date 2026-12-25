@@ -18,16 +18,19 @@ EXIT_OK = 0
 EXIT_STOPPED = 1
 EXIT_USAGE = 2
 EXIT_REJECTED = 3
+EXIT_AUTO_OFF = 4
 _RESULT_VERSION = 1
 
 
 def exit_code_for(result: RunResult) -> int:
-    """회차 결과의 종료 코드: 성공 0, 멈춤 1, 거부 3.
+    """회차 결과의 종료 코드: 성공 0, 멈춤 1, 거부 3, 자동 투자 꺼짐 4.
 
     @doc: knowledge/semantic/design/EngineTrading.md#95-종료-코드
     """
     if result.status is RunStatus.ALREADY_RAN:
         return EXIT_OK
+    if result.status is RunStatus.AUTO_OFF:
+        return EXIT_AUTO_OFF
     if result.status is not RunStatus.DONE:
         return EXIT_STOPPED
     if any(not decision.approved for decision in result.decisions):

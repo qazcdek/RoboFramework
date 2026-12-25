@@ -26,6 +26,7 @@ from roboframework.broker import (
 from roboframework.market import AssetClass, Currency, Instrument, require_decimal
 from roboframework.models import TargetWeights
 from roboframework.risk import AccountState, RiskDecision, RiskGate
+from roboframework.trading.auto_switch import AutoSwitch
 from roboframework.trading.journal import JournalError, JournalLockedError, JournalView, OrderJournal
 from roboframework.trading.reconcile import ReconcileIssue, reconcile
 from roboframework.trading.records import (
@@ -60,6 +61,7 @@ class RunStatus(enum.StrEnum):
     ACCOUNT_ERROR = "account_error"
     ALLOCATION_ERROR = "allocation_error"
     HALTED = "halted"
+    AUTO_OFF = "auto_off"
     PLACE_FAILED = "place_failed"
     CRASHED = "crashed"
 
@@ -135,6 +137,7 @@ class OrderRunner:
         cost_model: CostModel,
         clock: Callable[[], datetime] = _default_clock,
         skip_threshold: Decimal = Decimal("0.005"),
+        auto_switch: Callable[[], AutoSwitch] | None = None,
     ) -> None:
         for value, expected, name in (
             (broker, BrokerClient, "broker"),
@@ -151,6 +154,13 @@ class OrderRunner:
         self._clock = clock
         self._skip_threshold = require_decimal(skip_threshold, "skip_threshold")
         self._dry_run = False
+        # 자동 투자 스위치를 읽는 함수. 없으면 늘 켜짐이다.
+        self._auto_switch = auto_switch
+
+    def _auto_off(self) -> bool:
+        if self._auto_switch is None:
+            return False
+        return not self._auto_switch().enabled
 
     def _now(self) -> datetime:
         return self._clock()
@@ -280,6 +290,14 @@ class OrderRunner:
         day: date,
     ) -> None:
         run_id = progress.run_id
+        switch = None if self._auto_switch is None else self._auto_switch()
+        if switch is not None and not switch.enabled:
+            # 계좌 조회도 하지 않고 그날을 끝낸다. 긴급 정지보다 먼저 본다.
+            message = "auto trading is off; no orders today"
+            if switch.problem:
+                message += f": {switch.problem}"
+            progress.status, progress.message = RunStatus.AUTO_OFF, message
+            return
         snapshot = self._snapshot(run_id, "before", fail=True)
         if snapshot is None:
             raise _Stop(RunStatus.BROKER_ERROR, "snapshot failed")
@@ -423,6 +441,9 @@ class OrderRunner:
             return
         if self._gate.is_halted():
             progress.status, progress.message = RunStatus.HALTED, "emergency halt turned on while placing"
+            return
+        if self._auto_off():
+            progress.status, progress.message = RunStatus.AUTO_OFF, "auto trading turned off while placing"
             return
         run_id = progress.run_id
         self._write(

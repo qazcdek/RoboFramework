@@ -75,6 +75,10 @@ class AccountPaths:
         return self.folder / "supabase_owner.json"
 
     @property
+    def auto_trading_file(self) -> Path:
+        return self.folder / "auto_trading.json"
+
+    @property
     def auto_sign_in_file(self) -> Path:
         return self.folder / "supabase_auto_sign_in.json"
 

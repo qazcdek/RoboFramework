@@ -163,11 +163,18 @@ def test_refusals_while_trading(keys) -> None:
     assert client.put("/v1/keys/KIS_PAPER_APP_KEY", json={"value": VALUE + "-rotated"}).status_code == 200
     assert store.get("KIS_PAPER_ACCOUNT_NO") == "50123456"
 
-    OrderJournal(engine["folder"]).append("run_started", at=NOW, run="2026-12-28-daily", day="2026-12-28")
+    journal = OrderJournal(engine["folder"])
+    journal.append("run_started", at=NOW, run="2026-12-28-daily", day="2026-12-28")
     running = client.put("/v1/keys/KIS_PAPER_APP_SECRET", json={"value": "first-secret"})
     assert running.status_code == 200  # 처음 넣는 것은 바꾸는 것이 아니다.
-    changed = client.put("/v1/keys/KIS_PAPER_APP_SECRET", json={"value": "second-secret"})
+    with journal.lock():  # 회차가 도는 중
+        changed = client.put("/v1/keys/KIS_PAPER_APP_SECRET", json={"value": "second-secret"})
     assert changed.status_code == 409 and changed.json()["error"]["code"] == "trading_running"
+    # 아무도 잠금을 잡지 않았으면 프로세스가 죽어 끊긴 회차이고, 푸는 방법을 알린다.
+    cut = client.put("/v1/keys/KIS_PAPER_APP_SECRET", json={"value": "second-secret"}).json()["error"]
+    assert cut["code"] == "trading_interrupted"
+    assert "2026-12-28-daily" in cut["message"] and "roboframework.trading adopt" in cut["message"]
+    assert "python -m roboframework.secrets set KIS_PAPER_APP_KEY" in cut["message"]  # 옛 키가 만료되었을 때
     assert store.get("KIS_PAPER_APP_SECRET") == "first-secret"
     assert client.put("/v1/keys/DART_API_KEY", json={"value": "dart"}).status_code == 200  # 모의 키가 아님
 
@@ -301,3 +308,25 @@ def test_change_record_that_cannot_be_written(keys) -> None:
     assert _entry(client.get("/v1/keys").json(), "DART_API_KEY")["updated_at"] is None
     gone = client.delete("/v1/keys/DART_API_KEY")
     assert gone.status_code == 200 and gone.json()["existed"] is True
+
+
+def test_values_that_cannot_be_stored_are_400(keys) -> None:
+    """짝 없는 서로게이트, 너무 깊은 JSON, 아주 긴 숫자는 500이 아니라 400 bad_value이고, 제어 문자가 든 값은 거절한다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#214-put-v1keysname
+    """
+    client = keys["client"]
+    bodies = [
+        b'{"value": "abc\\ud800def"}',
+        b"[" * 100_000 + b"]" * 100_000,
+        b'{"value": "x", "n": ' + b"9" * 5000 + b"}",
+        b'{"value": "a\\u0000b"}',
+        b'{"value": "a\\tb"}',
+        b'{"value": "a\\u007fb"}',
+        b"\xff\xfe",
+    ]
+    for body in bodies:
+        response = client.put("/v1/keys/DART_API_KEY", content=body, headers={"content-type": "application/json"})
+        assert response.status_code == 400 and response.json()["error"]["code"] == "bad_value", body[:30]
+    assert keys["store"].get("DART_API_KEY") is None
+    assert client.put("/v1/keys/DART_API_KEY", json={"value": "한글-값"}).status_code == 200
