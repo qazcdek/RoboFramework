@@ -24,6 +24,8 @@ DEFAULT_OUTPUTS = ("result.json", "*.safetensors", "*.npy")
 _IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@+-]*")
 _PREFIX = re.compile(r"[a-z][a-z0-9-]{0,30}")
 _INPUT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+# 출력 이름의 무늬: 출력 이름의 글자(4.6)와 `*`, `?`만.
+_OUTPUT_PATTERN = re.compile(r"[A-Za-z0-9._*?-]{1,255}")
 # --mount의 값은 쉼표로, -v는 쌍점으로 나뉘므로 붙일 경로에 이런 글자를 두지 않는다.
 _MOUNT_UNSAFE = re.compile(r"[,:\x00-\x1f\x7f]")
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -106,8 +108,10 @@ class SandboxSpec:
         for name in (self.inputs or {}):
             if not isinstance(name, str) or not _INPUT_NAME.fullmatch(name):
                 raise SandboxRefused(f"bad input name {name!r}")
-        if not self.outputs or not all(isinstance(item, str) and "/" not in item for item in self.outputs):
-            raise SandboxRefused("outputs must be file name patterns without '/'")
+        if not isinstance(self.outputs, tuple) or not self.outputs or not all(
+            isinstance(item, str) and _OUTPUT_PATTERN.fullmatch(item) for item in self.outputs
+        ):
+            raise SandboxRefused("outputs must be name patterns of letters, digits, '._-', '*' and '?'")
 
 
 def default_work_root(environ: Mapping[str, str]) -> Path:

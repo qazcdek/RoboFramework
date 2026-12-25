@@ -1,4 +1,4 @@
-"""격리 실행을 진짜 docker로 본다(7절 2~4단계). `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다.
+"""격리 실행을 진짜 docker로 본다(7절 2~5단계). `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다.
 
 이미 있는 이미지를 진입점만 바꿔 쓰고, 컨테이너 이름에 `iso-test`를 붙이며 자기 것만 지운다.
 
@@ -19,9 +19,12 @@ from roboframework.isolation import (
     SandboxLimits,
     SandboxMemoryExceeded,
     SandboxOutputTooLarge,
+    SandboxProtocolError,
     SandboxSpec,
     SandboxTimeout,
+    open_session,
     run_once,
+    session_command,
 )
 
 IMAGE = os.environ.get("ROBOFRAMEWORK_SANDBOX_TEST_IMAGE", "roboframework-collection:local")
@@ -217,6 +220,11 @@ def sandbox(tmp_path):
         return run_once(spec, {"action": action, **(request or {})}, environ=env)
 
     yield run
+    _check_nothing_left(work)
+
+
+def _check_nothing_left(work: Path) -> None:
+    """`iso-test` 컨테이너, 타이머, 볼륨, 실행 폴더가 남지 않았는지 보고, 남은 자기 것만 지운다."""
     left = _own_containers()
     timers = _own_timers()
     for container in left:  # 자기 것만 지운다
@@ -228,6 +236,57 @@ def sandbox(tmp_path):
         subprocess.run(["docker", "volume", "rm", "--force", volume], capture_output=True, check=False)
     assert left == [] and timers == [] and volumes == [], f"left behind: {left} {timers} {volumes}"
     assert sorted(p.name for p in work.iterdir()) == [".roboframework-sandbox"]
+
+
+AGENT = r'''
+import os, sys, time
+seen = []
+def predict(message):
+    action = message.get("action", "echo")
+    print("noise from print")
+    os.write(1, b"raw write to fd 1\n")
+    if action == "sleep":
+        time.sleep(120)
+    if action == "spoof":
+        os.write(3, b'{"v": 1, "id": 1, "x": NaN}\n')
+    if action == "crash":
+        raise RuntimeError("agent broke")
+    seen.append(message["day"])
+    return {"days": list(seen), "input": open("/in/data.txt").read(), "uid": os.getuid()}
+'''
+
+
+@pytest.fixture
+def agent_session(tmp_path):
+    """세션 도우미로 에이전트 코드를 여는 함수. 끝나면 `iso-test`의 것이 남지 않았는지 본다.
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+    code = tmp_path / "agent"
+    code.mkdir()
+    (code / "agent.py").write_text(AGENT)
+    data = tmp_path / "data.txt"
+    data.write_text("hello")
+    work = tmp_path / "home" / ".local" / "state" / "roboframework" / "sandbox"
+    env = {"HOME": str(tmp_path / "home")}
+
+    def start(source: str | None = None, **limits):
+        if source is not None:
+            (code / "agent.py").write_text(source)
+        values = {"wall_seconds": 120, "answer_seconds": 30, "memory_mb": 512, "tmp_mb": 16, "output_mb": 64, "file_mb": 32} | limits
+        spec = SandboxSpec(
+            image=IMAGE,
+            command=session_command("agent", "predict"),
+            code_source=code,
+            inputs={"data.txt": data},
+            work_root=work,
+            limits=SandboxLimits(**values),
+            name_prefix=PREFIX,
+        )
+        return open_session(spec, environ=env)
+
+    yield start
+    _check_nothing_left(work)
 
 
 def test_lockdown_is_enforced(sandbox) -> None:
@@ -358,3 +417,176 @@ def test_stderr_tail_has_no_control_characters(sandbox) -> None:
         sandbox("noise")
     tail = caught.value.stderr_tail
     assert "\x1b" not in tail and "\x07" not in tail and "\u202e" not in tail and "red" in tail
+
+
+def test_session_answers_day_by_day_despite_prints(agent_session) -> None:
+    """세션은 하루치씩 답하고, 에이전트의 `print`와 1번 기술자 쓰기가 답 줄을 깨지 않는다. 65534로 입력을 읽는다.
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+    with agent_session() as session:
+        first = session.ask({"day": "2027-01-04"})
+        second = session.ask({"day": "2027-01-05"})
+    assert first == {"days": ["2027-01-04"], "input": "hello", "uid": 65534}
+    assert second["days"] == ["2027-01-04", "2027-01-05"]
+
+
+def test_session_answer_limit_kills_and_leaves_nothing(agent_session) -> None:
+    """답이 `answer_seconds` 안에 오지 않으면 죽이고 `SandboxTimeout`, 컨테이너와 타이머가 남지 않는다(고정물이 본다).
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+    with agent_session(answer_seconds=2) as session:
+        with pytest.raises(SandboxTimeout):
+            session.ask({"day": "2027-01-04", "action": "sleep"})
+
+
+def test_session_spoofed_answer_and_crash(agent_session) -> None:
+    """에이전트가 답 기술자에 NaN 줄을 쓰면 `SandboxProtocolError`, 함수가 예외를 내면 표준 오류의 끝을 담은 `SandboxCrashed`.
+
+    @doc: knowledge/semantic/design/Isolation.md#45-실패의-종류
+    """
+    with agent_session() as session:
+        with pytest.raises(SandboxProtocolError):
+            session.ask({"day": "2027-01-04", "action": "spoof"})
+    with agent_session() as session:
+        with pytest.raises(SandboxCrashed) as caught:
+            session.ask({"day": "2027-01-04", "action": "crash"})
+    assert "agent broke" in caught.value.stderr_tail
+
+
+def test_session_exception_inside_with_removes_the_container(agent_session) -> None:
+    """`with` 안에서 부르는 쪽의 예외가 나도 컨테이너를 지운다(고정물이 본다).
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+    with pytest.raises(KeyError):
+        with agent_session() as session:
+            session.ask({"day": "2027-01-04"})
+            raise KeyError("caller bug")
+
+
+
+def _rss_mb() -> float:
+    for line in Path("/proc/self/status").read_text().splitlines():
+        if line.startswith("VmRSS:"):
+            return int(line.split()[1]) / 1024
+    return 0.0
+
+
+FLOOD = r"""
+import os, threading
+def _flood():
+    line = b'{"v": 1, "id": 1}\n' * 4096
+    while True:
+        os.write(3, line)
+threading.Thread(target=_flood, daemon=True).start()
+def predict(message):
+    return {}
+"""
+
+
+def test_session_flood_of_unasked_lines_is_killed_without_growing_memory(agent_session) -> None:
+    """안쪽이 묻지 않은 답 줄을 쏟아 내면 쌓지 않고 곧바로 죽인다. 부르는 쪽의 메모리가 늘지 않고 다음 `ask`는 `SandboxProtocolError`.
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+    before = _rss_mb()
+    with agent_session(FLOOD) as session:
+        time.sleep(3)
+        grown = _rss_mb() - before
+        started = time.monotonic()
+        with pytest.raises(SandboxProtocolError, match="not asked"):
+            session.ask({"day": "2027-01-04"})
+        assert time.monotonic() - started < 5
+    assert grown < 100, f"caller memory grew {grown:.0f}MB"
+
+
+ENDLESS = r"""
+import os
+def predict(message):
+    chunk = b"x" * 65536
+    while True:
+        os.write(3, chunk)
+"""
+
+
+def test_session_endless_line_does_not_block_the_kill(agent_session) -> None:
+    """끝나지 않는 한 줄은 2MB에서 `SandboxProtocolError`이고, 그 뒤의 출력도 읽어 버려 `docker kill`과 거두기가 막히지 않는다.
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+    before = _rss_mb()
+    started = time.monotonic()
+    with agent_session(ENDLESS) as session:
+        with pytest.raises(SandboxProtocolError, match="exceeds"):
+            session.ask({"day": "2027-01-04"})
+    assert time.monotonic() - started < 30 and _rss_mb() - before < 100
+
+
+DEAF = r"""
+import time
+time.sleep(600)  # 표준 입력을 읽지 않는다
+def predict(message):
+    return {}
+"""
+
+
+def test_session_request_write_into_a_full_pipe_times_out(agent_session) -> None:
+    """안쪽이 표준 입력을 읽지 않아 큰 요청의 쓰기가 막히면 `answer_seconds`에 죽이고 `SandboxTimeout`.
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+    started = time.monotonic()
+    with agent_session(DEAF, answer_seconds=3) as session:
+        with pytest.raises(SandboxTimeout):
+            session.ask({"day": "2027-01-04", "pad": "x" * (4 * 1024 * 1024)})
+    assert time.monotonic() - started < 30
+
+
+CALLER = r"""
+import json, sys
+from pathlib import Path
+from roboframework.isolation import SandboxLimits, SandboxSpec, open_session, session_command
+args = json.loads(sys.argv[1])
+spec = SandboxSpec(
+    image=args["image"], command=session_command("agent", "predict"), code_source=Path(args["code"]),
+    work_root=Path(args["work"]), name_prefix=args["prefix"],
+    limits=SandboxLimits(wall_seconds=3600, answer_seconds=3600, memory_mb=512, tmp_mb=16, output_mb=64, file_mb=32),
+)
+with open_session(spec, environ={"HOME": args["home"]}) as session:
+    print("asking", flush=True)
+    session.ask({"day": "2027-01-04", "pad": "x" * (4 * 1024 * 1024)})
+"""
+
+
+def test_session_ctrl_c_while_writing_a_big_request_kills_at_once(tmp_path) -> None:
+    """표준 입력을 읽지 않는 안쪽에 4MB를 쓰는 중에 부르는 파이썬 프로세스만 Ctrl-C(SIGINT)를 받아도, 한도(1시간)를 기다리지 않고 곧바로 죽이고 거둔다.
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+    import signal
+    import sys
+
+    code = tmp_path / "agent"
+    code.mkdir()
+    (code / "agent.py").write_text(DEAF)
+    home = tmp_path / "home"
+    work = home / ".local" / "state" / "roboframework" / "sandbox"
+    settings = {"image": IMAGE, "code": str(code), "work": str(work), "home": str(home), "prefix": PREFIX}
+    caller = subprocess.Popen(
+        [sys.executable, "-c", CALLER, json.dumps(settings)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "HOME": str(home)},
+    )
+    try:
+        assert caller.stdout is not None and caller.stdout.readline() == b"asking\n"
+        time.sleep(2)  # 쓰기가 파이프에서 막히게 둔다
+        started = time.monotonic()
+        os.kill(caller.pid, signal.SIGINT)  # 파이썬 프로세스에만 보낸다(docker CLI는 받지 않음)
+        caller.wait(timeout=60)
+        assert time.monotonic() - started < 30
+    finally:
+        if caller.poll() is None:
+            caller.kill()
+            caller.wait()
+    _check_nothing_left(work)

@@ -239,3 +239,51 @@ def test_claim_work_root_only_accepts_folders_it_made(tmp_path) -> None:
     with pytest.raises(SandboxRefused):
         claim_work_root(made)
     assert _mode(made) == 0o750
+
+
+def test_output_names_are_limited_on_both_sides(tmp_path) -> None:
+    """출력 이름은 영문자, 숫자, `._-`만이다. 도우미는 다른 이름을 꺼내지도 적지도 않고 수만 세며, 호스트는 그런 이름을 받지 않는다.
+
+    @doc: knowledge/semantic/design/Isolation.md#46-자료를-넘기고-받는-형식
+    """
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "result.json").write_text("{}")
+    for name in ("bad\nname.npy", "a b.npy", "가.npy", "x\x1b[31m.npy", "tab\t.txt"):
+        (out / name).write_text("x")
+    (out / "notes.txt").write_text("skip")
+    stream = io.BytesIO()
+    pack_outputs(str(out), NAMES, 16, 1 << 20, 1 << 20, stream)
+    stream.seek(0)
+    archive = unpack_outputs(stream, names=NAMES, max_files=16, max_bytes=1 << 20, file_bytes=1 << 20)
+    assert archive.outputs == {"result.json": b"{}"} and archive.skipped == ("notes.txt",)
+    with tarfile.open(fileobj=io.BytesIO(stream.getvalue())) as tar:
+        meta = json.loads(tar.extractfile("meta/volume.json").read())
+    assert meta["unnamed"] == 5
+
+    def archive_with(name: str | None = None, skipped: list | None = None, unnamed: object = 0) -> bytes:
+        data_stream = io.BytesIO()
+        with tarfile.open(fileobj=data_stream, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            if name is not None:
+                info = tarfile.TarInfo(name)
+                info.size = 1
+                tar.addfile(info, io.BytesIO(b"x"))
+            body = {"skipped": skipped or [], "unnamed": unnamed, "free_bytes": 1 << 20, "free_inodes": 5}
+            data = json.dumps(body).encode()
+            info = tarfile.TarInfo("meta/volume.json")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        return data_stream.getvalue()
+
+    for bad in (
+        archive_with("a\nb.npy"),
+        archive_with("가.npy"),
+        archive_with(".."),
+        archive_with(skipped=["evil\x1b]0;x\x07"]),
+        archive_with(skipped=["a b"]),
+        archive_with(unnamed=-1),
+        archive_with(unnamed=True),
+    ):
+        with pytest.raises(SandboxProtocolError):
+            _unpack(bad)
+    assert _unpack(archive_with("w-1.npy", skipped=["notes.txt"], unnamed=2)).outputs == {"w-1.npy": b"x"}

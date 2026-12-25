@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from .errors import SandboxOutputTooLarge, SandboxProtocolError, SandboxRefused
-from .holder import META_NAME
+from .holder import META_NAME, OUTPUT_NAME
 
 OWNER_FILE = "owner.json"
 WORK_ROOT_MARKER = ".roboframework-sandbox"
@@ -120,7 +120,7 @@ def unpack_outputs(
 ) -> OutputArchive:
     """도우미가 보낸 tar를 읽는다. 풀어 쓰지 않고, 정한 이름의 일반 파일만 메모리로 받는다.
 
-    도우미도 한도를 지키지만 믿지 않고 다시 본다. 모양이 틀리면 `SandboxProtocolError`,
+    도우미도 한도를 지키지만 믿지 않고 다시 본다. 이름은 `OUTPUT_NAME` 꼴만 받는다. 모양이 틀리면 `SandboxProtocolError`,
     항목 수나 크기가 한도를 넘으면 `SandboxOutputTooLarge`.
 
     @doc: knowledge/semantic/design/Isolation.md#46-자료를-넘기고-받는-형식
@@ -136,7 +136,8 @@ def unpack_outputs(
                         raise SandboxProtocolError("output metadata too large")
                     meta = json.loads(_read_member(archive, member))
                     continue
-                if meta is not None or not member.isreg() or "/" in member.name or member.name in taken:
+                bad_name = not OUTPUT_NAME.match(member.name)
+                if meta is not None or not member.isreg() or bad_name or member.name in taken:
                     raise SandboxProtocolError(f"unexpected archive member {member.name!r}")
                 if not any(fnmatch.fnmatchcase(member.name, pattern) for pattern in names):
                     raise SandboxProtocolError(f"unexpected archive member {member.name!r}")
@@ -149,8 +150,11 @@ def unpack_outputs(
     if not isinstance(meta, dict):
         raise SandboxProtocolError("output archive has no metadata")
     skipped = meta.get("skipped", [])
-    if not isinstance(skipped, list) or not all(isinstance(item, str) for item in skipped):
+    if not isinstance(skipped, list) or not all(isinstance(item, str) and OUTPUT_NAME.match(item) for item in skipped):
         raise SandboxProtocolError("bad skipped list in output metadata")
+    unnamed = meta.get("unnamed", 0)
+    if isinstance(unnamed, bool) or not isinstance(unnamed, int) or unnamed < 0:
+        raise SandboxProtocolError("bad unnamed count in output metadata")
     full = (
         bool(meta.get("too_many"))
         or bool(meta.get("too_large"))

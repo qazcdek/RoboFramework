@@ -238,7 +238,7 @@ def test_success_reads_outputs_and_cleans_up(tmp_path, host) -> None:
     assert host.names_called() == [
         "docker volume create", "docker create", "docker create", "systemd-run",
         "docker start", "docker start", "docker inspect",
-        "docker rm", "docker rm", "systemctl --user", "docker volume rm",
+        "docker rm", "docker rm", "docker volume rm", "systemctl --user",
     ]
     assert _left(tmp_path) == []
 
@@ -436,3 +436,16 @@ def test_cleanup_failure_does_not_hide_the_result(tmp_path, host) -> None:
     host.fail["docker volume rm"] = CommandResult(1, "", "volume is in use\n")
     result = _run(tmp_path, host)
     assert result.status == "done" and _left(tmp_path) == []
+
+
+def test_failed_container_removal_leaves_the_timer_and_folder(tmp_path, host) -> None:
+    """`docker rm`이 실패하면 타이머를 멈추지 않고 실행 폴더(`owner.json`)를 남겨 정리가 치우게 한다. 결과는 그대로다.
+
+    @doc: knowledge/semantic/design/Isolation.md#42-한-번-돌리기
+    """
+    host.fail["docker rm"] = CommandResult(1, "", "Error response from daemon: removal in progress\n")
+    result = _run(tmp_path, host)
+    assert result.status == "done"
+    assert "systemctl --user" not in host.names_called()
+    left = _left(tmp_path)
+    assert len(left) == 1 and (_work(tmp_path) / left[0] / "owner.json").is_file()

@@ -41,6 +41,7 @@ GRACE_SECONDS = 30
 COMMAND_SECONDS = 120.0
 HOLDER_SECONDS = 120.0
 HOLDER_MEMORY_MB = 256
+HOLDER_CPUS = 1.0
 TAIL_BYTES = 4096
 _MiB = 1024 * 1024
 _VOLUME_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,127}")
@@ -184,9 +185,11 @@ def volume_create_args(volume: str, limits: SandboxLimits, labels: Mapping[str, 
 
 
 def docker_create_args(
-    spec: SandboxSpec, folder: RunFolder, labels: Mapping[str, str], volume: str
+    spec: SandboxSpec, folder: RunFolder, labels: Mapping[str, str], volume: str | None
 ) -> list[str]:
     """샌드박스 컨테이너의 `docker create` 인자(3.2). 붙임은 `in`, `code`(읽기 전용)와 출력 볼륨뿐이다.
+
+    `volume`이 `None`이면(세션, 4.3) 출력 볼륨을 붙이지 않는다.
 
     @doc: knowledge/semantic/design/Isolation.md#32-막을-것과-막는-법
     """
@@ -217,7 +220,8 @@ def docker_create_args(
     for key, value in labels.items():
         args += ["--label", f"{key}={value}"]
     args += _binds(folder, (("in", folder.input_dir), ("code", folder.code_dir)))
-    args += ["--mount", _volume_mount(volume, read_only=False)]
+    if volume is not None:
+        args += ["--mount", _volume_mount(volume, read_only=False)]
     if limits.gpu:
         args += ["--gpus", "device=0", "--env", "NVIDIA_DRIVER_CAPABILITIES=compute"]
     args += ["--entrypoint", spec.command[0], spec.image, *spec.command[1:]]
@@ -253,7 +257,9 @@ def holder_create_args(
         "--pids-limit", "16",
         "--memory", f"{HOLDER_MEMORY_MB}m",
         "--memory-swap", f"{HOLDER_MEMORY_MB}m",
+        "--cpus", f"{min(HOLDER_CPUS, limits.cpus):g}",
         "--log-driver", "none",
+        "--runtime", spec.runtime,
         "--workdir", "/",
     ]
     for key, value in labels.items():
@@ -352,19 +358,29 @@ class _Run:
         }
 
     def discard(self) -> None:
-        """컨테이너(ID로), 타이머, 볼륨, 실행 폴더를 거둔다. 실패해도 예외를 내지 않는다."""
+        """컨테이너(ID로), 볼륨을 거두고, 컨테이너가 모두 지워졌을 때만 타이머와 실행 폴더를 거둔다(4.2의 9단계).
+
+        `docker rm`이 실패하면 타이머(마감에 ID로 죽임)와 실행 폴더(`owner.json`)를 남겨 정리(4.4)가 치우게 한다.
+        실패해도 예외를 내지 않는다.
+        """
         try:
+            removed_all = True
             for container in (self.sandbox_id, self.holder_id):
                 if container is not None:
-                    _quiet(self.host, ["docker", "rm", "--force", container])
+                    removed = _quiet(self.host, ["docker", "rm", "--force", container])
+                    if removed is None or removed.returncode != 0:
+                        removed_all = False
             for process in self.processes:  # 컨테이너가 지워졌으므로 docker CLI도 곧 끝난다
                 _stop(process)
-            if self.timer is not None:
-                _quiet(self.host, ["systemctl", "--user", "stop", f"{self.timer}.timer"])
             if self.volume_made:
                 removed = _quiet(self.host, ["docker", "volume", "rm", "--force", self.volume])
                 if removed is None or removed.returncode != 0:
                     _LOG.warning("sandbox volume %s was not removed; leaving it for the reaper", self.volume)
+            if not removed_all:
+                _LOG.warning("sandbox %s was not removed; leaving its timer and folder for the reaper", self.name)
+                return
+            if self.timer is not None:
+                _quiet(self.host, ["systemctl", "--user", "stop", f"{self.timer}.timer"])
             if self.folder is not None:
                 shutil.rmtree(self.folder.root)
         except Exception:  # 정리 실패가 원래의 결과나 예외를 가리지 않게 한다

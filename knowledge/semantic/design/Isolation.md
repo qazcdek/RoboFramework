@@ -2,7 +2,7 @@
 
 이 문서는 에이전트가 쓴 코드(전략을 바꾼 통계량 툴, 예측 모델, 강화학습 운용)를 파일, 네트워크, 키, 시간, 메모리를 막은 채 돌리는 구성 도구의 설계다(M5-T2). 방법을 견준 자료는 [격리 방법 조사](../../../reference/research/격리방법조사.md)에, 컨테이너의 공통 규칙은 [배포 설계](Deploy.md)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
-상태: 7절의 1~4단계(한도와 경로 검사, 작업 폴더와 출력 볼륨, docker 인자, 한 번 돌리기와 출력 꺼내기)를 구현했다. 코드의 자리는 [4.7](#47-코드와-시험의-자리)에 있다. 세션(4.3), 남은 것 치우기(4.4), 샌드박스 이미지는 아직 설계이고, 그 이름은 초안이다.
+상태: 7절의 1~5단계(한도와 경로 검사, 작업 폴더와 출력 볼륨, docker 인자, 한 번 돌리기와 출력 꺼내기, 하루치씩 묻는 세션)를 구현했다. 코드의 자리는 [4.7](#47-코드와-시험의-자리)에 있다. 6단계(메모리 자리 잡기(3.4), 남은 것 치우기(3.5, 4.4), 정리 타이머의 설치 방법([3.6](#36-정리-타이머의-설치사용자가-할-일)))는 설계를 마쳤고 다음에 구현한다. 샌드박스 이미지(7단계)와 GPU(8단계)는 아직 설계다.
 
 ## 1. 범위와 원칙
 
@@ -67,7 +67,7 @@
 | `pids` | 256 | torch와 BLAS의 스레드 |
 | `tmp_mb` | 1,024 | 메모리 한도에 든다 |
 | `output_mb` | 2,048, 파일 하나(`file_mb`) 1,024, 파일 수(`max_files`) 16 | 모델 가중치. 볼륨의 크기와 inode 수가 되고, 메모리 한도에 든다(`tmp_mb + output_mb < memory_mb`) |
-| `stdout_kb` | 1,024(세션은 답 한 줄 16MB) | |
+| `stdout_kb` | 1,024 | 한 번 돌리기의 표준 출력과 표준 오류, 세션의 표준 오류(세션 전체에서 센다). 세션의 답 한 줄은 따로 2MB(`ANSWER_BYTES`) |
 | `gpu` | `False` | |
 
 ### 3.4 작업 폴더와 출력 폴더의 권한
@@ -88,9 +88,9 @@
 - **작업 폴더는 이 도구가 만든 것만 받는다**(`claim_work_root`). 없으면 0700으로 만들고 표시 파일을 둔다. 있으면 링크가 아닌 이 사용자의 폴더이고, 이 사용자의 표시 파일이 있으며, 다른 사용자에게 열려 있지 않아야 한다(아니면 `SandboxRefused`). 이미 있는 남의 폴더의 권한을 바꾸지 않는다.
 - 위 두 폴더가 0700이라 호스트의 다른 사용자는 `in`, `code`에 닿지 못한다. 컨테이너 안의 65534는 붙인 폴더 자체의 권한만 보므로(위 폴더는 보지 않는다) `in`·`code`를 읽을 수 있다.
 - **출력 볼륨**: 실행마다 `docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=<output_mb>m,nr_inodes=<max_files+1>,uid=65534,gid=65534,mode=0700`과 3.5의 라벨로 만든다. 관리자 권한이 들지 않는다(`docker` 그룹이면 된다, 확인함). 크기와 파일·폴더 수를 커널이 막고, 쪽은 쓴 컨테이너의 메모리 cgroup에 든다(메모리 64MB인 컨테이너가 볼륨에 58MB를 쓰고 OOM으로 죽음, 확인함). 호스트 디스크에는 아무것도 남지 않는다.
-- **도우미가 붙잡고 꺼낸다**: tmpfs 볼륨은 붙인 컨테이너가 모두 끝나면 내용이 사라진다(확인함). 그래서 샌드박스보다 **먼저** 도우미 컨테이너 `<실행 이름>-hold`를 시작해 볼륨을 읽기 전용으로 붙잡게 하고, 도우미가 준비 바이트를 쓴 뒤에야 샌드박스를 시작한다. 샌드박스가 끝나면 도우미의 표준 입력을 닫고, 도우미가 4.6의 방법으로 정한 일반 파일만 tar로 표준 출력에 쓴다. 도우미는 같은 샌드박스 이미지에서 `--user 65534:65534 --network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 16 --memory 256m --log-driver none --workdir /`, 3.5의 라벨, `--mount type=volume,source=<볼륨>,target=/out,readonly`로 `python -I -c <holder.py의 글>`을 돈다. 도우미의 코드는 우리가 쓴 것이고 볼륨의 내용은 자료로만 읽는다. 지금은 시험용 이미지의 파이썬을 쓰고, 7단계의 샌드박스 이미지에 도우미 파일을 넣는다.
+- **도우미가 붙잡고 꺼낸다**: tmpfs 볼륨은 붙인 컨테이너가 모두 끝나면 내용이 사라진다(확인함). 그래서 샌드박스보다 **먼저** 도우미 컨테이너 `<실행 이름>-hold`를 시작해 볼륨을 읽기 전용으로 붙잡게 하고, 도우미가 준비 바이트를 쓴 뒤에야 샌드박스를 시작한다. 샌드박스가 끝나면 도우미의 표준 입력을 닫고, 도우미가 4.6의 방법으로 정한 일반 파일만 tar로 표준 출력에 쓴다. 도우미는 같은 샌드박스 이미지에서 `--user 65534:65534 --network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 16 --memory 256m --cpus <1과 cpus 가운데 작은 것> --log-driver none --runtime <샌드박스와 같은 runtime> --workdir /`, 3.5의 라벨, `--mount type=volume,source=<볼륨>,target=/out,readonly`로 `python -I -c <holder.py의 글>`을 돈다. 도우미의 코드는 우리가 쓴 것이고 볼륨의 내용은 자료로만 읽는다. 지금은 시험용 이미지의 파이썬을 쓰고, 7단계의 샌드박스 이미지에 도우미 파일을 넣는다.
 - **치우기**: 성공이든 실패든 두 컨테이너를 ID로 `docker rm --force`하고, 타이머를 거두고, `docker volume rm --force <볼륨>`, 실행 폴더를 지운다. 실행 폴더에는 호스트 사용자의 파일만 있으므로 청소 컨테이너가 필요 없다. 볼륨을 지우지 못하면 남기고 3.5의 정리가 다시 한다(컨테이너가 없으면 tmpfs가 풀려 메모리를 쓰지 않는다).
-- **메모리의 여유**: 시작하기 전에 호스트의 `MemAvailable`이 `memory_mb`와 도우미의 256MB를 합친 것보다 작으면 `SandboxUnavailable`이다.
+- **메모리의 자리 잡기**(6단계에서 구현, 그때까지는 이 실행 하나의 몫만 `MemAvailable`과 견준다): 동시에 시작한 실행들이 함께 호스트의 메모리를 넘지 않게, 실행마다 쓸 메모리(`memory_mb`, 한 번 돌리기는 도우미의 256MB를 더함)를 **자리로 잡는다**(`reserve_run`). `<work_root>/.lock`(0600)을 `flock`으로 잡은 채 ① 작업 폴더 안의 실행 폴더마다 `owner.json`의 `memory_mb`를 읽어, 마감 전이고 주인이 살아 있는(3.5) 실행의 몫을 더하고 ② 호스트의 `MemAvailable`에서 그 합을 뺀 것이 이번 몫보다 작으면 `SandboxUnavailable`이며 ③ 넉넉하면 실행 폴더를 만들고 몫을 적은 `owner.json`을 쓴 뒤 잠금을 푼다. 코드와 입력의 복사는 잠금 밖에서 한다. 자리는 실행 폴더를 지우면(정상의 치우기나 3.5의 정리) 풀린다. 이미 돌고 있는 실행이 쓴 메모리는 `MemAvailable`에도 빠져 있으므로 두 번 빼는 셈이고, 넘치지 않는 쪽으로 틀린다(이 컴퓨터는 32GB, 처음 값 8GB). 자리는 같은 `work_root`를 쓰는 실행끼리 센다. 에이전트 실행기는 모두 기본 작업 폴더(`default_work_root`)를 쓴다. `MemAvailable`을 읽지 못하면 검사하지 않는다.
 
 ### 3.5 남은 컨테이너를 치우기
 
@@ -99,9 +99,42 @@
 - **라벨**: 샌드박스, 도우미, 출력 볼륨에 `org.roboframework.sandbox=1`, `org.roboframework.sandbox.deadline=<마감 시각, 유닉스 초>`, `org.roboframework.sandbox.owner=<부른 프로세스의 pid>:<부팅 ID>:<그 프로세스의 시작 시각(/proc/<pid>/stat의 22번째)>`을 단다. 주인은 pid만이 아니라 부팅 ID와 시작 시각으로 가른다(pid가 다시 쓰여도 틀리지 않게). 마감은 `wall_seconds`, 여유 30초, 꺼내기 120초를 더한 시각이다.
 - **바깥의 시간 한도**: `docker create`로 두 ID를 얻은 뒤, 시작하기 전에 `systemd-run --user --quiet --collect --unit sandbox-kill-<이름> --on-active=<wall_seconds+여유 30초+꺼내기 120초, 올림>s --timer-property=AccuracySec=1s <docker의 절대 경로> kill <샌드박스 ID> <도우미 ID>`로 일회 타이머를 건다. 걸지 못하면 시작하지 않고 만든 컨테이너와 볼륨을 지운 뒤 `SandboxUnavailable`이다. 이 타이머는 사용자 systemd가 갖고 있으므로 부른 쪽이 죽어도 듣고, 컨테이너 안의 코드는 닿지 못한다. 정상으로 끝나면 격리 도구가 `systemctl --user stop sandbox-kill-<이름>.timer`로 거둔다. `AccuracySec`을 주지 않으면 systemd가 몰아서 늦게 부른다(6초로 건 것이 10초에 들었다, 조사 2.6). systemd 사용자 단위를 쓸 수 없으면(Linux가 아님 등) `SandboxUnavailable`이다.
 - **정리**(`reap_sandboxes`): 격리 도구가 `run_once`와 `open_session`을 시작할 때마다, 그리고 systemd 사용자 타이머(`roboframework-sandbox-reap.timer`, 15분마다와 로그인 뒤 1분)가 부른다. `docker ps -a --filter label=org.roboframework.sandbox=1`로 **우리 라벨이 있는 것만** 보고, 마감이 지났거나 주인이 없으면(부팅 ID가 다르거나, 그 pid가 없거나 시작 시각이 다름) ID로 `docker kill`, `docker rm`한 뒤 그 실행의 볼륨(`docker volume ls --filter label=org.roboframework.sandbox=1`)과 실행 폴더를 지운다. 실행 폴더나 볼륨만 남은 것(컨테이너가 없음)도 주인이 없거나 마감이 지났으면 지운다.
+- **정리가 고르는 것**: 컨테이너는 `docker ps --all --quiet --no-trunc --filter label=org.roboframework.sandbox=1`로 ID를 얻고, ID마다 `docker inspect --type container`로 이름과 라벨을 다시 읽어 우리 라벨(`=1`)이 맞을 때만 다룬다(그 사이에 사라진 것은 건너뜀). 볼륨은 `docker volume ls --quiet --filter label=…`와 `docker volume inspect`로 같게 하고, 이름이 4.2의 볼륨 이름 꼴이 아니면 건너뛴다. 지울 것: 마감 라벨이 없거나 정수가 아니거나 지났음, 또는 주인이 없음. 주인은 `pid:부팅 ID:시작 시각`의 세 칸이 모두 있고, 부팅 ID가 지금과 같고, 그 pid의 `/proc/<pid>/stat` 22번째 칸이 시작 시각과 같을 때만 살아 있다(`owner_alive`). 컨테이너는 ID로 `docker rm --force`(멈춘 것과 도는 것 모두)하고, 이름이 실행 이름 꼴이면 그 실행의 일회 타이머도 `systemctl --user stop`으로 거둔다. 볼륨은 `--force` 없이 `docker volume rm`이라 아직 붙은 볼륨은 지우지 않는다. 실행 폴더는 작업 폴더가 이 도구의 것(3.4의 표시 파일, 이 사용자, 링크가 아님)일 때만 보고, 자리 잡기와 같은 잠금을 잡은 채 이름이 실행 이름 꼴(`<앞말>-<32자리 16진수>`)인 링크가 아닌 폴더만 `owner.json`으로 가른다. `owner.json`을 읽지 못하는 폴더는 1시간이 지났을 때만 지운다. 작업 폴더가 없으면 만들지 않는다.
+- **앞말로 좁히기**: `reap_sandboxes(prefix=…)`를 주면 이름이 그 앞말로 시작하는 것만 다룬다. 통합 시험은 `iso-test`로 좁혀 자기 것만 지운다.
+- **부르는 때의 실패**: `run_once`와 `open_session`이 시작할 때 부르는 정리는 실패해도(docker가 응답하지 않음 등) 경고 로그만 남기고 실행을 이어 간다. 실행 자신의 실패는 뒤의 docker 명령에서 드러난다.
 - **로그아웃**: 이 컴퓨터는 linger가 꺼져 있다(`loginctl show-user $USER -p Linger`가 `no`). 그러면 로그아웃할 때 사용자 systemd가 멈춰 일회 타이머도 사라지고, 컨테이너는 마감 없이 남을 수 있다. 다음 로그인 뒤 1분의 정리가 지우지만 그 사이는 막지 못한다. 그래서 에이전트 실행기는 시작할 때 linger를 보고, 꺼져 있으면 경고를 남기고 `wall_seconds`를 짧게(처음 600초) 쓴다. 사용자가 `loginctl enable-linger $USER`를 한 번 하면 이 문제가 없다. Docker 정리 도구와 같은 안내다(Deploy.md 16.3).
 - 껐다 켜면 일회 타이머는 사라지지만, 샌드박스 컨테이너에는 재시작 정책을 두지 않으므로 다시 돌지 않고 멈춘 채 남는다. 로그인 뒤 1분의 정리가 그것을 지운다.
 - **이미지 라벨 주의**: 지금의 `roboframework-collection:local`로 띄운 시험 컨테이너에 `com.docker.compose.project=roboframework-trading`, `com.docker.compose.service=telegram` 라벨이 붙어 있었다(이미지의 라벨을 물려받음, 조사 2.6). 그러면 Compose가 그 컨테이너를 매매 프로젝트의 것으로 볼 수 있다. 샌드박스 이미지에는 Compose 라벨을 두지 않고(선택 C), 정리는 Compose 라벨이 아니라 우리 라벨로만 고른다.
+
+### 3.6 정리 타이머의 설치(사용자가 할 일)
+
+격리 도구는 정리 타이머를 **설치하지 않는다**(사용자의 systemd 설정을 바꾸지 않는다). 쓰려면 사용자가 아래 두 파일을 한 번 만든다. 파이썬은 저장소의 가상 환경(`uv sync`가 만든 `<저장소>/.venv/bin/python`)의 **절대 경로**를 쓴다. 시스템 파이썬에는 우리 패키지가 없다.
+
+```ini
+# ~/.config/systemd/user/roboframework-sandbox-reap.service
+[Unit]
+Description=Remove leftover RoboFramework sandbox containers, volumes and run folders
+
+[Service]
+Type=oneshot
+ExecStart=<저장소>/.venv/bin/python -m roboframework.isolation reap
+```
+
+```ini
+# ~/.config/systemd/user/roboframework-sandbox-reap.timer
+[Unit]
+Description=Run the RoboFramework sandbox reaper every 15 minutes
+
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+```
+
+그다음 `systemctl --user daemon-reload`와 `systemctl --user enable --now roboframework-sandbox-reap.timer`를 한다. 확인은 `systemctl --user list-timers roboframework-sandbox-reap.timer`, 결과는 `journalctl --user -u roboframework-sandbox-reap.service`(지운 이름이 한 줄씩 나온다). 끄려면 `systemctl --user disable --now roboframework-sandbox-reap.timer`. 정리는 작업 폴더로 기본 자리(`${XDG_STATE_HOME:-~/.local/state}/roboframework/sandbox`)를 본다. 타이머가 없어도 `run_once`와 `open_session`이 시작할 때마다 정리하므로, 타이머는 한동안 격리 실행을 부르지 않을 때 남은 것을 거두는 몫이다.
 
 ## 4. 공개 인터페이스(초안)
 
@@ -128,23 +161,26 @@
 6. 도우미를 `docker start --attach --interactive <도우미 ID>`로 띄우고 준비 바이트를 60초 안에 받지 못하면 `SandboxUnavailable`.
 7. 샌드박스를 `docker start --attach --interactive <ID>`로 띄워 요청 줄을 쓰고 표준 입력을 닫는다. 표준 출력과 표준 오류는 따로 읽으며 세고 끝의 4KB만 남긴다. `poll_seconds`마다 벽시계와 두 줄기의 크기를 보고, 넘으면 ID로 `docker kill`한다. 출력의 크기는 볼륨이 막으므로 재지 않는다.
 8. 끝나면: 시간 → `SandboxTimeout`, 표준 출력 → `SandboxOutputTooLarge`. 아니면 `docker inspect`의 `State`에서 `OOMKilled` → `SandboxMemoryExceeded`. 그다음 도우미의 표준 입력을 닫고 tar를 읽는다(`unpack_outputs`, 120초가 넘으면 도우미를 죽임). 볼륨이 찼으면 `SandboxOutputTooLarge`, 0이 아닌 `ExitCode` → `SandboxCrashed`, 0이면 결과.
-9. 성공이든 실패든: 두 컨테이너를 ID로 `docker rm --force`, `systemctl --user stop sandbox-kill-<이름>.timer`, `docker volume rm --force`, 실행 폴더 지우기. 정리의 실패는 경고 로그만 남기고 원래의 결과나 예외를 바꾸지 않는다(남은 것은 6단계의 정리가 지운다).
+9. 성공이든 실패든: 두 컨테이너를 ID로 `docker rm --force`, `docker volume rm --force`. 컨테이너가 모두 지워졌을 때만 `systemctl --user stop sandbox-kill-<이름>.timer`로 타이머를 멈추고 실행 폴더를 지운다. `docker rm`이 하나라도 실패하면 타이머(마감에 ID로 죽임)와 실행 폴더(`owner.json`)를 남겨 6단계의 정리가 치우게 한다. 정리의 실패는 경고 로그만 남기고 원래의 결과나 예외를 바꾸지 않는다(남은 것은 6단계의 정리가 지운다).
 
 어떤 실패도 `SandboxError`의 하위 예외로 나간다. 호스트 쪽의 `OSError`는 `SandboxUnavailable`, 원본을 복사하지 못하면 `SandboxRefused`, 도우미의 tar가 틀리면 `SandboxProtocolError`다.
 
-docker 인자는 순수 함수가 만든다: `volume_create_args(volume, limits, labels)`, `docker_create_args(spec, folder, labels, volume)`(3.2의 표 그대로, `--interactive --init --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534`, 한도, `--tmpfs /tmp:rw,nosuid,nodev,size=<tmp_mb>m,mode=1777`, `--log-driver none`, `--runtime`, `--workdir /code`, `--env HOME=/tmp`, 라벨, `in`·`code`의 읽기 전용 붙임과 `--mount type=volume,source=<볼륨>,target=/out`, GPU를 요청했을 때만 `--gpus device=0 --env NVIDIA_DRIVER_CAPABILITIES=compute`, `--entrypoint <command[0]> <image> <command[1:]…>`), `holder_create_args(spec, name, volume, labels)`(3.4). 볼륨 이름은 소문자, 숫자, `_.-`만 받는다. 실행 폴더는 `RunFolder`(`create`, `write_owner`, `input_dir`, `code_dir`, `owner_file`)가 다룬다.
+docker 인자는 순수 함수가 만든다: `volume_create_args(volume, limits, labels)`, `docker_create_args(spec, folder, labels, volume)`(`volume`이 `None`이면 `/out`을 붙이지 않음(세션), 3.2의 표 그대로, `--interactive --init --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534`, 한도, `--tmpfs /tmp:rw,nosuid,nodev,size=<tmp_mb>m,mode=1777`, `--log-driver none`, `--runtime`, `--workdir /code`, `--env HOME=/tmp`, 라벨, `in`·`code`의 읽기 전용 붙임과 `--mount type=volume,source=<볼륨>,target=/out`, GPU를 요청했을 때만 `--gpus device=0 --env NVIDIA_DRIVER_CAPABILITIES=compute`, `--entrypoint <command[0]> <image> <command[1:]…>`), `holder_create_args(spec, name, volume, labels)`(3.4). 볼륨 이름은 소문자, 숫자, `_.-`만 받는다. 실행 폴더는 `RunFolder`(`create`, `write_owner`, `input_dir`, `code_dir`, `owner_file`)가 다룬다.
 
 ### 4.3 하루치씩 묻는 세션
 
-`open_session(spec) -> SandboxSession`(context manager). 컨테이너를 한 번 띄우고 표준 입출력으로 JSON 줄을 주고받는다.
+`open_session(spec, *, environ=None, host=None, clock=time.monotonic, poll_seconds=0.2) -> SandboxSession`(context manager). 컨테이너를 한 번 띄우고 표준 입출력으로 JSON 줄을 주고받는다. 인자의 뜻은 `run_once`와 같다.
 
-- `session.ask(message: Mapping[str, JsonValue]) -> dict[str, JsonValue]`: 한 줄을 보내고 **답 한 줄을 받은 뒤에야** 돌아온다. 앞의 `ask`가 끝나기 전에 다음 `ask`를 부를 수 없다(잠금, 부르면 `RuntimeError`). 답이 `answer_seconds` 안에 오지 않으면 죽이고 `SandboxTimeout`.
-- `session.close()`: 표준 입력을 닫고 `answer_seconds` 기다린 뒤 이름으로 `docker kill`, `docker rm`. `with`를 나갈 때 늘 부른다. 예외가 나도 컨테이너를 남기지 않는다.
-- 안의 세션 도우미(이미지에 든 한 파일)가 줄을 읽어 에이전트 코드의 정한 함수(예: `predict(as_of, features) -> dict`)를 부르고 답을 한 줄로 쓴다. 에이전트 코드가 표준 출력에 다른 것을 쓰면 줄의 형식이 깨져 `SandboxProtocolError`가 된다. 그래서 도우미는 시작할 때 `sys.stdout`을 표준 오류로 돌리고, 답은 처음에 열어 둔 파일 기술자로만 쓴다.
+- **여는 차례**: `run_once`의 1~5단계와 같되 출력 볼륨과 도우미가 없다(세션은 파일을 내지 않고 답 줄만 낸다. 학습이 낸 모델은 호스트가 검사한 뒤 `inputs`로 넘긴다, 5절). 메모리 자리는 `memory_mb`만 잡는다. 샌드박스는 `docker_create_args(spec, folder, labels, None)`(`/out`을 붙이지 않음, 쓸 곳은 `/tmp`뿐)로 만들고, 마감은 `wall_seconds`와 여유 30초, 일회 타이머도 그만큼이다. 그다음 `docker start --attach --interactive <ID>`로 띄워 둔다. 여는 도중의 어떤 실패도 만든 것을 거두고 `SandboxError`로 나간다.
+- `session.ask(message: Mapping[str, JsonValue]) -> dict[str, JsonValue]`: `{"v": 1, "id": <1부터 하나씩>, **message}`를 JSON 한 줄(`allow_nan=False`)로 보내고 **답 한 줄을 받은 뒤에야** 돌아온다. `message`에 `v`나 `id`가 있거나 JSON이 아니거나 UTF-8로 쓸 수 없으면(짝 없는 서로게이트) 보내기 전에 `SandboxRefused`(세션은 그대로). 앞의 `ask`가 끝나기 전에 다음 `ask`를 부르면(다른 스레드에서) 기다리지 않고 `RuntimeError`. 요청 쓰기는 따로 된 스레드에서 하고(안쪽이 표준 입력을 읽지 않아 파이프가 차도 막히지 않음), 쓰기와 답을 합쳐 `answer_seconds` 안에 끝나지 않거나 세션을 연 뒤 `wall_seconds`가 지나면 ID로 `docker kill`하고 `SandboxTimeout`. 표준 오류가 `stdout_kb`를 넘으면 `SandboxOutputTooLarge`. 답 줄이 2MB를 넘거나, 줄바꿈 없이 끝나거나, UTF-8 JSON 객체가 아니거나, NaN·무한대(`1e999` 포함)가 있거나, `v`가 1이 아니거나, `id`가 보낸 것과 다르면 `SandboxProtocolError`. 컨테이너가 답 없이 끝나면 `OOMKilled` → `SandboxMemoryExceeded`, 0이 아닌 종료 → `SandboxCrashed`, 0 → `SandboxProtocolError`. 돌려주는 값은 답에서 `v`와 `id`를 뺀 객체이고, 그 안의 모양(예: `predictions`)은 부르는 쪽이 검사한다. 답은 `id`와 모양이 맞아도 도우미가 아니라 에이전트 코드가 답 기술자에 직접 쓴 것일 수 있다(같은 프로세스). 그래서 부르는 쪽은 답을 늘 에이전트의 주장으로 다루고, 도우미가 썼다고 믿을 근거로 쓰지 않는다. 한 번 실패한 세션은 컨테이너를 죽이고 닫힌 것으로 보아, 다음 `ask`는 `RuntimeError`다(줄의 차례를 더는 믿을 수 없다).
+- **묻지 않은 줄**: 표준 출력은 읽는 스레드 하나가 늘 끝까지 읽는다. 답을 기다리는 때에 온 첫 줄만 답으로 받고(많아야 한 줄을 쥠), 기다리지 않는 때에 온 줄이나 답 뒤의 둘째 줄은 규약 어김으로 적고 쌓지 않는다. 어김을 보면 읽는 스레드가 곧바로 ID로 `docker kill`하고(다음 `ask`를 기다리지 않음), 다음 `ask`는 `SandboxProtocolError`다. 한도를 넘은 줄이나 어김 뒤의 출력도 계속 읽어 버린다. 표준 오류도 한도를 넘은 뒤 계속 읽어 버리고 끝 4KB만 쥔다. 그래서 안쪽이 줄을 쏟아 내도 부르는 쪽의 메모리는 답 한 줄(2MB)과 표준 오류의 끝만큼이고, 파이프가 차서 docker CLI와 `docker kill`이 막히는 일이 없다.
+- **예외로 나갈 때**: `ask`가 답을 기다리는 동안 `SandboxError`가 아닌 예외(Ctrl-C의 `KeyboardInterrupt` 포함)가 나도 컨테이너를 죽이고 닫는다. `with` 안에서 예외로 나가도 기다리지 않고 곧바로 죽이고 거둔다. 죽이는 차례는 언제나 ① ID로 `docker kill` ② 표준 입력 닫기 ③ 거두기(4.2의 9단계)다. 쓰는 스레드가 큰 요청을 쓰다 막혀 있으면 표준 입력의 `close`가 그 스레드를 기다리므로, 그때는 따로 된 스레드에서 닫는다(죽인 뒤 파이프가 끊겨 곧 풀림). 그래서 큰 요청을 쓰는 중의 Ctrl-C도 안전 타이머를 기다리지 않는다. `close()`도 쓰는 스레드가 막혀 있으면 표준 입력을 닫고 기다리는 대신 바로 이 차례로 죽이고 거둔다.
+- `session.close()`: (쓰는 스레드가 막혀 있지 않으면) 표준 입력을 닫고 컨테이너가 끝나기를 `answer_seconds`까지 기다린 뒤 ID로 `docker rm --force`, 타이머 거두기, 실행 폴더 지우기(메모리 자리도 풀림). 거두기는 4.2의 9단계와 같다(`docker rm`이 실패하면 타이머와 실행 폴더를 남긴다). 몇 번 불러도 되고, `with`를 나갈 때 늘 부른다. 예외가 나도 컨테이너를 남기지 않는다.
+- **세션 도우미**([session_helper](../../../src/roboframework/isolation/session_helper.py), 표준 라이브러리만): `session_command(module, function, python="python")`가 `(python, "-I", "-c", <도우미의 글>, <설정 JSON>)`을 만들고, 부르는 쪽이 이것을 `SandboxSpec.command`로 준다(7단계에서 이미지에 도우미 파일을 넣으면 그 경로로 바꾼다). 도우미는 시작할 때 표준 출력의 파일 기술자를 복제해 답 전용으로 쥐고, 1번 기술자를 표준 오류로 돌리고(`dup2`, C 확장과 자식 프로세스의 출력도 표준 오류로 감), `sys.stdout`도 표준 오류로 바꾼다. 그다음 `/code`를 `sys.path`에 넣고 정한 모듈의 함수를 가져와, 줄마다 `v`와 `id`를 뺀 객체로 함수를 부르고 답 객체에 `v`와 `id`를 붙여 한 줄로 쓴다. 함수가 예외를 내면 도우미가 끝나 호스트에서는 `SandboxCrashed`가 된다. 에이전트 코드는 같은 프로세스에 있으므로 답 기술자에 쓸 수도 있다. 그래서 호스트는 도우미가 쓴 것도 위처럼 다시 검사한다.
 
 ### 4.4 남은 것 치우기
 
-`reap_sandboxes(*, now: datetime | None = None) -> tuple[str, ...]`: 3.5의 정리. 지운 컨테이너 이름을 돌려준다. `run_once`와 `open_session`이 시작할 때 부르고, 명령줄 `python -m roboframework.isolation reap`을 3.5의 타이머가 부른다.
+`reap_sandboxes(*, now: float | None = None, host=None, environ=None, work_root=None, prefix=None, alive=owner_alive) -> ReapResult`: 3.5의 정리. `now`는 유닉스 초(기본 지금), `work_root`의 기본은 `default_work_root(environ)`, `alive`는 주인이 살아 있는지 가르는 함수(테스트가 가짜를 넘김)다. `ReapResult(containers, volumes, folders)`는 지운 컨테이너, 볼륨, 실행 폴더의 이름이다. docker를 부르지 못하면 실행 폴더는 그래도 정리한 뒤 `SandboxUnavailable`. `run_once`와 `open_session`이 시작할 때 부르고, 명령줄 `python -m roboframework.isolation reap`(지운 이름을 한 줄씩 쓰고, 실패하면 종료 코드 1)을 3.6의 타이머가 부른다. 주인 표시는 `owner_mark(pid=None)`이 만들고 `owner_alive(mark, *, boot=None, start_of=None)`가 가른다.
 
 ### 4.5 실패의 종류
 
@@ -171,7 +207,7 @@ pickle은 어느 쪽으로도 쓰지 않는다. 받는 쪽이 실행할 수 있�
 | 학습한 가중치 | 출력 폴더의 `safetensors`(이미 의존성) 또는 `.npy`. 호스트는 `torch.load`를 쓰지 않는다 |
 | 설명과 수치 | 출력 폴더의 `result.json`(정한 스키마, 크기 한도) |
 
-**출력을 꺼내는 법.** 도우미([holder](../../../src/roboframework/isolation/holder.py)의 `pack_outputs`)가 볼륨(`/out`) **바로 아래의 일반 파일만** 꺼낸다.
+**출력을 꺼내는 법.** 도우미([holder](../../../src/roboframework/isolation/holder.py)의 `pack_outputs`)가 볼륨(`/out`) **바로 아래의 일반 파일만** 꺼낸다. 출력 이름은 영문자, 숫자, `._-`만(1~255자, `.`과 `..`은 아님, `OUTPUT_NAME`) 받는다. 이 꼴이 아닌 이름(제어 문자, 공백, 다른 글자)은 꺼내지도 건너뛴 목록에 적지도 않고 메타의 `unnamed`에 수만 적는다. `outputs`의 무늬도 같은 글자와 `*`, `?`만 받는다(`SandboxSpec`).
 
 1. `/out`을 `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`로 연다. 항목 수가 `max_files`를 넘으면 아무것도 꺼내지 않고 넘었다고 적는다.
 2. 이름이 정한 목록(`outputs`, 처음 `result.json`, `*.safetensors`, `*.npy`)에 없으면 꺼내지 않는다.
@@ -180,7 +216,7 @@ pickle은 어느 쪽으로도 쓰지 않는다. 받는 쪽이 실행할 수 있�
 5. 파일 하나가 `file_mb`를, 합이 `output_mb`를 넘으면 멈추고 넘었다고 적는다.
 6. 꺼낸 파일을 tar(PAX)로 쓰고, 맨 끝에 `meta/volume.json`(항목 수, 건너뛴 이름, 넘음, 볼륨의 남은 바이트와 inode)을 쓴다.
 
-호스트는 `unpack_outputs`로 tar를 **풀어 쓰지 않고** 읽는다. 도우미도 믿지 않으므로 다시 본다: 일반 파일이 아니거나, 이름에 `/`가 있거나, 목록 밖이거나, 겹치거나, 메타가 없거나, 메타 뒤에 항목이 오면 `SandboxProtocolError`. 항목 수, 파일 하나, 합계의 한도를 넘으면 `SandboxOutputTooLarge`. 결과는 `OutputArchive(outputs, skipped, full)`이다. 읽은 것은 4.6의 형식으로만 푼다. 실행하거나 import하지 않고, 경로를 다른 프로그램에 넘기지 않는다.
+호스트는 `unpack_outputs`로 tar를 **풀어 쓰지 않고** 읽는다. 도우미도 믿지 않으므로 다시 본다: 일반 파일이 아니거나, 이름이 `OUTPUT_NAME` 꼴이 아니거나(`/` 포함), 건너뛴 목록에 그 꼴이 아닌 이름이 있거나, 목록 밖이거나, 겹치거나, 메타가 없거나, 메타 뒤에 항목이 오면 `SandboxProtocolError`. 항목 수, 파일 하나, 합계의 한도를 넘으면 `SandboxOutputTooLarge`. 결과는 `OutputArchive(outputs, skipped, full)`이다. 읽은 것은 4.6의 형식으로만 푼다. 실행하거나 import하지 않고, 경로를 다른 프로그램에 넘기지 않는다.
 
 ### 4.7 코드와 시험의 자리
 
@@ -189,17 +225,20 @@ pickle은 어느 쪽으로도 쓰지 않는다. 받는 쪽이 실행할 수 있�
 | [errors](../../../src/roboframework/isolation/errors.py) | 4.5의 예외 |
 | [limits](../../../src/roboframework/isolation/limits.py) | `SandboxLimits`, `SandboxSpec`, `default_work_root`, `protected_paths`, `check_work_root`, `require_host` |
 | [folders](../../../src/roboframework/isolation/folders.py) | `RunFolder`, `claim_work_root`, `OutputArchive`, `unpack_outputs` |
-| [holder](../../../src/roboframework/isolation/holder.py) | 도우미: `pack_outputs`, `main`(샌드박스 이미지 안에서 표준 라이브러리만으로 돎) |
+| [holder](../../../src/roboframework/isolation/holder.py) | 도우미: `OUTPUT_NAME`, `pack_outputs`, `main`(샌드박스 이미지 안에서 표준 라이브러리만으로 돎) |
+| [session](../../../src/roboframework/isolation/session.py) | 4.3: `SandboxSession`, `open_session`, `session_command`, `ANSWER_BYTES` |
+| [session_helper](../../../src/roboframework/isolation/session_helper.py) | 세션 도우미: `main`(샌드박스 안에서 표준 라이브러리만으로 돎) |
 | [docker](../../../src/roboframework/isolation/docker.py) | `CommandResult`, `SandboxProcess`, `CommandHost`, `SandboxResult`, `sandbox_labels`, `owner_mark`, `clean_text`, `volume_create_args`, `docker_create_args`, `holder_create_args`, `run_once` |
 | [패키지](../../../src/roboframework/isolation/__init__.py) | 위의 공개 이름을 다시 내보냄 |
 
 | 시험 | 보는 것 |
 | --- | --- |
 | [test_limits](../../../tests/unit/roboframework/isolation/test_limits.py) | 7절 1단계: 0·음수·NaN·서로 맞지 않는 한도(`/tmp`와 출력이 메모리 한도를 넘음 포함), 처음 값, 옵션처럼 보이는 이미지·명령·런타임·앞말·입력 이름, 기본 작업 폴더, 홈·`/`·상대 경로, 저장소·`private/`·데이터·계좌·키와 겹침(링크로 가리킨 것 포함), 붙일 수 없는 글자, 컨테이너 안 거부 |
-| [test_folders](../../../tests/unit/roboframework/isolation/test_folders.py) | 7절 2단계와 4.6: 실행 폴더의 권한, 코드 사본이 링크와 FIFO를 빼고 실행마다 새것, 링크 입력 거부, 작업 폴더는 도구가 만든 것만(남의 폴더의 권한을 바꾸지 않음), 도우미의 꺼내기(FIFO에서 막히지 않음, 링크·하위 폴더·목록 밖 이름 건너뜀, 긴 이름, 수·하나·합계 한도), 호스트가 tar를 믿지 않음(링크, 하위 경로, 목록 밖, 겹침, 메타 없음, 깨진 tar), 찬 볼륨 |
-| [test_docker_args](../../../tests/unit/roboframework/isolation/test_docker_args.py) | 7절 3단계: 늘 담는 잠금, GPU는 요청할 때만 `compute`, 볼륨 인자(tmpfs, 크기, inode, 라벨, 이름 검사), 도우미 인자(볼륨만 읽기 전용, `python -I`), 제어 문자 지우기, 실행 폴더 밖 붙임 거부, 무작위 입력 500개의 속성 시험(특권, Docker 소켓, 호스트 네트워크·PID, `-v`, 저장소와 `private/`의 붙임이 나오지 않음) |
-| [test_run_once](../../../tests/unit/roboframework/isolation/test_run_once.py) | 7절 4단계를 가짜([FakeHost](../../../tests/unit/roboframework/isolation/test_run_once.py#FakeHost), [FakeProcess](../../../tests/unit/roboframework/isolation/test_run_once.py#FakeProcess))로: 차례(도우미가 먼저), 이름·라벨·ID로 죽이기, 도우미가 준비되지 않음, 시간·표준 출력 한도, 찬 볼륨, OOM과 종료 코드(제어 문자를 지운 끝), 깨진 tar, docker나 이미지 없음, 타이머 실패, docker 앞의 거부(남의 작업 폴더, 메모리, JSON 아닌 요청), 모든 실패가 `SandboxError`, 정리 실패 |
-| [test_isolation](../../../tests/integration/test_isolation.py) | 진짜 docker(`ROBOFRAMEWORK_DOCKER_TESTS=1`, docker·`systemd-run`·이미지가 없으면 건너뜀). 이미 있는 이미지(`roboframework-collection:local`, `ROBOFRAMEWORK_SANDBOX_TEST_IMAGE`로 바꿈)를 진입점만 바꿔 쓴다. 네트워크·루트·코드 쓰기·소켓·사용자·보이는 프로세스·입력, OOM, fork, tmpfs, 시간 한도, FIFO·링크·0000 폴더, 종료 코드, `fsize`. 평가자의 적대 코드: `fallocate(KEEP_SIZE)`가 볼륨을 넘게 잡지 못함, 빈 폴더·많은 파일·큰 파일로 채우면 `SandboxOutputTooLarge`, 깊고 긴 경로, 숨긴 폴더와 호스트의 40MB 쓰기에도 죽이지 않음, 표준 오류의 제어 문자. 고정물 [sandbox](../../../tests/integration/test_isolation.py#sandbox)가 `iso-test` 컨테이너, 볼륨, 타이머가 남지 않았는지 보고 남은 자기 것만 지운다 |
+| [test_folders](../../../tests/unit/roboframework/isolation/test_folders.py) | 7절 2단계와 4.6: 실행 폴더의 권한, 코드 사본이 링크와 FIFO를 빼고 실행마다 새것, 링크 입력 거부, 작업 폴더는 도구가 만든 것만(남의 폴더의 권한을 바꾸지 않음), 도우미의 꺼내기(FIFO에서 막히지 않음, 링크·하위 폴더·목록 밖 이름 건너뜀, 긴 이름, 수·하나·합계 한도), 호스트가 tar를 믿지 않음(링크, 하위 경로, 목록 밖, 겹침, 메타 없음, 깨진 tar), 찬 볼륨, 출력 이름의 글자를 양쪽에서 막음(도우미는 이름을 옮기지 않고 수만 셈, 호스트는 그런 항목과 건너뛴 이름을 거부) |
+| [test_docker_args](../../../tests/unit/roboframework/isolation/test_docker_args.py) | 7절 3단계: 늘 담는 잠금, GPU는 요청할 때만 `compute`, 볼륨 인자(tmpfs, 크기, inode, 라벨, 이름 검사), 도우미 인자(볼륨만 읽기 전용, `python -I`, 샌드박스와 같은 `--runtime`, `--cpus`는 1과 `cpus` 가운데 작은 것), 세션은 출력 볼륨을 붙이지 않음, 제어 문자 지우기, 실행 폴더 밖 붙임 거부, 무작위 입력 500개의 속성 시험(특권, Docker 소켓, 호스트 네트워크·PID, `-v`, 저장소와 `private/`의 붙임이 나오지 않음) |
+| [test_run_once](../../../tests/unit/roboframework/isolation/test_run_once.py) | 7절 4단계를 가짜([FakeHost](../../../tests/unit/roboframework/isolation/test_run_once.py#FakeHost), [FakeProcess](../../../tests/unit/roboframework/isolation/test_run_once.py#FakeProcess))로: 차례(도우미가 먼저), 이름·라벨·ID로 죽이기, 도우미가 준비되지 않음, 시간·표준 출력 한도, 찬 볼륨, OOM과 종료 코드(제어 문자를 지운 끝), 깨진 tar, docker나 이미지 없음, 타이머 실패, docker 앞의 거부(남의 작업 폴더, 메모리, JSON 아닌 요청), 모든 실패가 `SandboxError`, 정리 실패, `docker rm`이 실패하면 타이머를 멈추지 않고 실행 폴더(`owner.json`)를 남김 |
+| [test_session](../../../tests/unit/roboframework/isolation/test_session.py) | 7절 5단계를 가짜 세션 컨테이너([FakeSessionHost](../../../tests/unit/roboframework/isolation/test_session.py#FakeSessionHost), [FakeSession](../../../tests/unit/roboframework/isolation/test_session.py#FakeSession))로: 답 전에 다음 줄을 보내지 않음(받은 차례를 적음), 볼륨과 도우미 없이 ID로 만들고 닫으면 거둠, 겹친 `ask`는 `RuntimeError`, 답 한도와 벽시계 한도에서 ID로 죽임, 깨진 줄·NaN·무한대·`1e999`·다른 `id`·틀린 `v`·깊은 중첩·큰 줄·줄바꿈 없는 끝 거부, 답 없이 끝남(OOM, 종료 코드, 0), 표준 오류 한도, `v`·`id`가 든 요청 거부, `with`에서 예외가 나도 거둠, 여는 도중의 실패, 도우미 명령의 이름 검사, 묻지 않은 때에 쏟아진 줄을 쥐지 않고 곧바로 죽임, 답 뒤의 둘째 줄, 막힌 요청 쓰기의 시간 한도, 기다리는 중의 Ctrl-C, `with`의 예외에서 기다리지 않고 죽임, 짝 없는 서로게이트 거부와 2MB 한도, `docker rm`이 실패하면 타이머와 실행 폴더를 남김, 쓰다 막힌 동안의 Ctrl-C는 `docker kill`을 먼저 하고 표준 입력을 막히지 않게 닫음, 쓰는 스레드가 막혀 있으면 `close()`가 기다리지 않고 죽임. 세션 도우미를 호스트의 파이썬으로 돌려 `print`, `os.write(1, …)`, 자식 프로세스의 출력이 답 줄을 깨지 않음을 봄 |
+| [test_isolation](../../../tests/integration/test_isolation.py) | 진짜 docker(`ROBOFRAMEWORK_DOCKER_TESTS=1`, docker·`systemd-run`·이미지가 없으면 건너뜀). 이미 있는 이미지(`roboframework-collection:local`, `ROBOFRAMEWORK_SANDBOX_TEST_IMAGE`로 바꿈)를 진입점만 바꿔 쓴다. 네트워크·루트·코드 쓰기·소켓·사용자·보이는 프로세스·입력, OOM, fork, tmpfs, 시간 한도, FIFO·링크·0000 폴더, 종료 코드, `fsize`. 평가자의 적대 코드: `fallocate(KEEP_SIZE)`가 볼륨을 넘게 잡지 못함, 빈 폴더·많은 파일·큰 파일로 채우면 `SandboxOutputTooLarge`, 깊고 긴 경로, 숨긴 폴더와 호스트의 40MB 쓰기에도 죽이지 않음, 표준 오류의 제어 문자. 세션: 하루치씩 답하고 `print`가 답 줄을 깨지 않음, 답 한도에서 죽이고 남지 않음, 답 기술자에 쓴 NaN 줄과 함수의 예외, `with`의 예외, 묻지 않은 줄을 쏟아 내도 부르는 쪽의 메모리가 늘지 않고 곧바로 죽임, 끝나지 않는 줄이 2MB에서 멈추고 `docker kill`이 막히지 않음, 표준 입력을 읽지 않는 안쪽에 큰 요청을 쓰면 시간 한도에서 죽임, 그렇게 4MB를 쓰는 중에 부르는 파이썬 프로세스만 Ctrl-C를 받아도 곧바로 죽이고 거둠. 고정물 [sandbox](../../../tests/integration/test_isolation.py#sandbox)가 `iso-test` 컨테이너, 볼륨, 타이머가 남지 않았는지 보고 남은 자기 것만 지운다 |
 
 ## 5. 미래 자료 막기와 잠긴 구간
 
@@ -235,7 +274,7 @@ pickle은 어느 쪽으로도 쓰지 않는다. 받는 쪽이 실행할 수 있�
 2. **작업 폴더와 출력 볼륨**(3.4). 시험(임시 폴더): 실행 폴더가 0700, `in`·`code`가 0755와 0644, 코드 사본이 실행마다 새것(앞 실행이 남긴 파일이 없음, 원본의 링크는 따르지 않음), 작업 폴더는 도구가 만든 것만. 통합 시험: 65534가 볼륨에 FIFO, `/etc/passwd`로의 링크, 0000 하위 폴더를 만들어도 정한 일반 파일만 꺼내고 볼륨과 함께 모두 사라짐, `fallocate`·빈 폴더·많은 파일이 볼륨의 한도에서 멈춤.
 3. **docker 인자 만들기**(순수 함수). 시험: 만든 인자 목록이 `--network none`, `--read-only`, `--cap-drop ALL`, `no-new-privileges`, `--init`, `--log-driver none`, 한도, 사용자 65534를 늘 담고, 붙임(`--mount`)은 `in`·`code`·`out` 셋뿐이며(위 폴더를 붙이지 않음) `--privileged`, `--pid host`, `--network host`, `docker.sock`이 어떤 입력에서도 나오지 않음(속성 시험). GPU는 `gpu=True`일 때만이고 그때 `NVIDIA_DRIVER_CAPABILITIES=compute`. 라벨 셋이 늘 붙음.
 4. **한 번 돌리기와 출력 읽기**(`run_once`, 4.6). 가짜 `CommandHost`로 시험: 시간 한도에서 ID로 `docker kill`을 부름, OOM 가르기, 출력 크기에서 죽임, 실패해도 `docker rm`, docker 없음은 `SandboxUnavailable`. 통합 시험(진짜 docker): 조사 2.1의 확인(네트워크, 루트 쓰기, 소켓, 프로세스, 메모리, fork, tmpfs, fsize, 시간 한도 뒤 컨테이너가 남지 않음)을 그대로 테스트로 옮긴다. 출력 읽기는 임시 폴더에 일반 파일, FIFO, 링크, 하위 폴더, 너무 많은 파일, 너무 큰 파일을 만들어 일반 파일만 읽고 FIFO에서 막히지 않음을 본다.
-5. **세션과 줄 형식**(`open_session`, `ask`). 시험: 답 전에 다음 날을 보내지 않음(가짜 도우미가 받은 차례를 적음), 겹친 `ask` 거부, 답 한도, 깨진 줄·NaN·큰 줄 거부, 에이전트 코드의 `print`가 답 줄을 깨지 않음, `with`에서 예외가 나도 컨테이너가 지워짐.
+5. **세션과 줄 형식**(`open_session`, `ask`, 구현함). 시험: 답 전에 다음 날을 보내지 않음(가짜 도우미가 받은 차례를 적음), 겹친 `ask` 거부, 답 한도, 깨진 줄·NaN·큰 줄 거부, 에이전트 코드의 `print`가 답 줄을 깨지 않음, `with`에서 예외가 나도 컨테이너가 지워짐.
 6. **남은 것 치우기**(3.5, `reap_sandboxes`). 가짜 runner로 시험: 우리 라벨이 없는 컨테이너는 보지도 지우지도 않음, 마감이 지난 것과 주인이 없는 것(다른 부팅 ID, 없는 pid, 같은 pid에 다른 시작 시각)만 지움, 주인이 살아 있고 마감 전이면 둠, 작업 폴더만 남은 것. 통합 시험: 부른 프로세스(docker CLI)를 SIGKILL해도 일회 타이머가 마감에 컨테이너를 죽임(조사 2.6의 확인을 옮김), 정상으로 끝나면 타이머를 거둠.
 7. **샌드박스 이미지와 도우미**(선택 C). 시험: 이미지에 `ENV`의 키 이름이 없음, Compose 라벨이 없음, 우리 패키지가 없음, 도우미 한 파일과 정한 꾸러미만 있음, 사용자 65534로 돎.
 8. **GPU**(선택 B). 통합 시험: `gpu=True`이면 `torch.cuda.is_available()`이 참, `False`면 장치가 없음, 두 GPU 샌드박스가 겹치지 않음(잠금).

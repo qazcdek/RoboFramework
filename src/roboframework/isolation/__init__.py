@@ -29,7 +29,7 @@ from .errors import (
     SandboxUnavailable,
 )
 from .folders import OutputArchive, RunFolder, claim_work_root, unpack_outputs
-from .holder import pack_outputs
+from .holder import OUTPUT_NAME, pack_outputs
 from .limits import (
     SandboxLimits,
     SandboxSpec,
@@ -38,8 +38,11 @@ from .limits import (
     protected_paths,
     require_host,
 )
+from .session import ANSWER_BYTES, SandboxSession, open_session, session_command
 
 __all__ = [
+    "ANSWER_BYTES",
+    "OUTPUT_NAME",
     "CommandHost",
     "CommandResult",
     "OutputArchive",
@@ -53,6 +56,7 @@ __all__ = [
     "SandboxProtocolError",
     "SandboxRefused",
     "SandboxResult",
+    "SandboxSession",
     "SandboxSpec",
     "SandboxTimeout",
     "SandboxUnavailable",
@@ -62,12 +66,14 @@ __all__ = [
     "default_work_root",
     "docker_create_args",
     "holder_create_args",
+    "open_session",
     "owner_mark",
     "pack_outputs",
     "protected_paths",
     "require_host",
     "run_once",
     "sandbox_labels",
+    "session_command",
     "unpack_outputs",
     "volume_create_args",
 ]

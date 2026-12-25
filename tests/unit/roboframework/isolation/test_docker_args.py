@@ -118,6 +118,11 @@ def test_holder_mounts_the_volume_read_only(tmp_path) -> None:
     assert _option(args, "--mount") == [f"type=volume,source={VOLUME},target=/out,readonly"]
     assert _option(args, "--user") == ["65534:65534"] and _option(args, "--network") == ["none"]
     assert _option(args, "--workdir") == ["/"] and "--read-only" in args and "--interactive" in args
+    assert _option(args, "--runtime") == ["runc"] and _option(args, "--cpus") == ["1"]
+    small = holder_create_args(
+        _spec(tmp_path, runtime="runsc", limits=SandboxLimits(cpus=0.5)), "rf-sandbox-abc-hold", VOLUME, LABELS
+    )
+    assert _option(small, "--runtime") == ["runsc"] and _option(small, "--cpus") == ["0.5"]
     assert _option(args, "--label") == [f"{k}={v}" for k, v in LABELS.items()]
     image_at = args.index("roboframework-collection:local")
     assert args[image_at - 2 :image_at] == ["--entrypoint", "python"]
@@ -195,3 +200,14 @@ def test_no_input_produces_forbidden_arguments(tmp_path) -> None:
             source = mount.split("source=", 1)[1].split(",", 1)[0]
             assert os.path.dirname(source) == real_root
             assert not source.startswith(str(REPO))
+
+
+def test_session_create_args_have_no_output_volume(tmp_path) -> None:
+    """볼륨을 주지 않으면(세션, 4.3) `/out`을 붙이지 않고 `in`과 `code`만 읽기 전용으로 붙인다.
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+    args = docker_create_args(_spec(tmp_path), _folder(tmp_path), LABELS, None)
+    mounts = _option(args, "--mount")
+    assert len(mounts) == 2 and all(mount.endswith(",readonly") for mount in mounts)
+    assert not any("target=/out" in mount for mount in mounts)

@@ -89,6 +89,11 @@ def test_default_limits_match_the_document() -> None:
         {"inputs": {"../escape": Path("/etc/passwd")}},
         {"inputs": {".hidden": Path("/etc/passwd")}},
         {"outputs": ("sub/result.json",)},
+        {"outputs": ("result\n.json",)},
+        {"outputs": ("[ab].npy",)},
+        {"outputs": ("re sult.json",)},
+        {"outputs": ()},
+        {"outputs": ["result.json"]},
     ],
 )
 def test_spec_refuses_values_that_could_become_docker_options(tmp_path, change) -> None:
