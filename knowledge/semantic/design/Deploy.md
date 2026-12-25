@@ -1585,11 +1585,11 @@ uv run python -m roboframework.services docker-cleanup apply            # 설정
 | `enabled` | `false` | 정리를 켤지. 끄면 `run`은 docker를 부르지 않고 `꺼져 있어 정리하지 않았다`만 적고 `0`으로 끝난다. |
 | `schedule` | `weekly` | `daily`나 `weekly` |
 | `weekday` | `sun` | `weekly`일 때 요일(`mon`~`sun`) |
-| `time` | `04:30` | 시각 `HH:MM`(컴퓨터의 시간대). 수집과 매매가 쉬는 새벽이다. |
+| `time` | `04:30` | 시각 `HH:MM`(컴퓨터의 시간대, 00:00~23:59). 숫자는 ASCII `0`~`9`만 받는다(`０５:３０`처럼 전각이나 다른 문자의 숫자는 systemd의 `OnCalendar`가 읽지 못하므로 틀린 값 `2`다). 수집과 매매가 쉬는 새벽이다. |
 | `build_cache.enabled` | `false` | 빌드 캐시를 지울지(16.1) |
 | `build_cache.older_than_days` | `14` | 이보다 오래 쓰지 않은 캐시만 지운다. 1 이상의 정수 |
 
-- 모르는 키나 틀린 값은 그 키 이름을 담은 설정 오류(`2`)이고, 그때 예약을 바꾸지 않는다. 파일을 읽을 수 없거나(권한, 폴더) `enable`·`disable`이 쓰지 못해도 `2`다. `enable`이 설정을 쓰지 못하면 방금 건 예약을 지운다.
+- 모르는 키나 틀린 값은 그 키 이름을 담은 설정 오류(`2`)이고, 그때 예약을 바꾸지 않는다. 파일을 읽을 수 없거나(권한, 폴더) `enable`·`disable`이 쓰지 못해도 `2`다. `enable`이 설정을 쓰지 못하면 예약을 걸기 전으로 되돌린다(16.3).
 - **설정이 깨져도 `disable`은 된다.** 깨진 파일은 고쳐 쓰지 않고(사람이 고친다) 예약만 지우며 `0`으로 끝난다. 출력의 `settings`는 `null`이고 `settings_error`에 까닭을 적는다. 설정이 깨져 있는 동안 `run`은 `2`로 끝나 정리하지 않는다.
 
 ### 16.3 예약: 사용자 권한의 systemd timer
@@ -1597,7 +1597,11 @@ uv run python -m roboframework.services docker-cleanup apply            # 설정
 예약은 **사용자 권한의 systemd timer**로 건다. crontab을 고르지 않은 까닭은, crontab은 한 파일에 모든 항목이 들어 있어 켜고 끌 때 남의 줄을 읽고 다시 써야 하기 때문이다. timer는 이 도구의 파일 두 개(`roboframework-docker-cleanup.service`, `roboframework-docker-cleanup.timer`)만 만들고 지우므로 남의 항목을 건드릴 일이 없다. 또 `Persistent=true`로 꺼져 있던 동안 놓친 정리를 켜질 때 한 번 하고, 출력이 사용자 저널(`journalctl --user -u roboframework-docker-cleanup`)에 남는다.
 
 - 파일은 `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`에 쓴다([ScheduleFiles](../../../src/roboframework/services/docker_cleanup.py#ScheduleFiles)). 서비스는 `Type=oneshot`, `WorkingDirectory=<명령을 부른 폴더(저장소 루트)>`, `ExecStart=<이 가상 환경의 python> -m roboframework.services docker-cleanup run`이고, 켤 때의 설정 파일과 기록 파일 자리를 `Environment=`로 넘긴다(셸의 덮어쓰기 환경 변수가 timer에서도 같게). 타이머는 `OnCalendar=*-*-* HH:MM:00`(매일)이나 `OnCalendar=Sun *-*-* HH:MM:00`(매주)와 `Persistent=true`다.
-- `enable`: 설정의 `enabled`를 켜고 두 파일을 쓴 뒤 `systemctl --user daemon-reload`, `systemctl --user enable --now roboframework-docker-cleanup.timer`를 부른다. 그 가운데 하나가 실패하면 설정을 켜지 않고 `1`로 끝난다(`disable`로 파일을 치운다). `apply`는 설정이 켜져 있으면 같은 일(설정은 그대로)을, 꺼져 있으면 `disable`의 예약 지우기를 한다.
+- `enable`: 설정의 `enabled`를 켜고 두 파일을 쓴 뒤 `systemctl --user daemon-reload`, `systemctl --user enable --now roboframework-docker-cleanup.timer`를 부른다. 그 가운데 하나가 실패하면 아래처럼 예약을 되돌리고, 설정을 켜지 않고 `1`로 끝난다. `apply`는 설정이 켜져 있으면 같은 일(설정은 그대로)을, 꺼져 있으면 `disable`의 예약 지우기를 한다.
+- **예약을 걸다 실패하면 되돌린다.** 쓰기 전에 두 파일의 내용을 읽어 두고([UnitFiles](../../../src/roboframework/services/docker_cleanup.py#UnitFiles)), 파일 쓰기, `daemon-reload`, `enable --now` 가운데 하나가 실패하면 [Scheduler.restore](../../../src/roboframework/services/docker_cleanup.py#Scheduler.restore)로 그 전으로 돌린다. 종료 코드는 처음 실패의 것이다(systemctl이면 `1`, 파일을 쓰지 못한 `OSError`면 `2`). `enable`이 예약을 건 뒤 설정 파일을 쓰지 못했을 때(`2`)도 같이 돌린다.
+  - 전에 예약이 없었으면: 이번에 쓴 두 파일을 지운다. 타이머 파일이 있으면 먼저 `systemctl --user disable --now roboframework-docker-cleanup.timer`를 부르고(`enable`은 되고 시작만 실패해 켜짐 링크가 남은 때를 치운다), 지운 뒤 `daemon-reload`를 부른다. 이 둘의 실패는 무시한다. 남는 것은 없다.
+  - 전에 예약이 있었으면(`apply`로 시각을 바꾸거나 켜진 채 다시 `enable`): 두 파일을 전의 내용으로 다시 쓰고(전에 없던 쪽은 지운다) `daemon-reload`를 부른다. 켜짐 상태(`timers.target.wants`의 링크)는 건드리지 않으므로 전에 켜져 돌던 타이머는 전의 시각으로 계속 돈다. `apply`였으면 설정 파일은 이미 새 값이므로 설정과 예약이 다르고(`enable`이면 설정은 쓰지 않았으므로 전과 같다), `status`의 `installed`는 `true`다. 고친 뒤 `apply`를 다시 하면 맞는다.
+  - 되돌리기도 실패하면(파일을 다시 쓰지 못함, `daemon-reload` 실패) 오류 글 끝에 `; rollback: <까닭>`을 붙인다. 그때 파일은 새 것이거나 반쯤 바뀌었을 수 있고, `daemon-reload`가 실패했으면 systemd는 마지막으로 읽은 정의를 쥐고 있다(다음 `daemon-reload`나 로그인 때 파일대로 읽는다). `disable`로 둘 다 치우고 다시 `enable`한다.
 - `disable`: 설정의 `enabled`를 끄고, 타이머 파일이 있으면 `systemctl --user disable --now roboframework-docker-cleanup.timer`, 두 파일을 지우고 `systemctl --user daemon-reload`를 부른다.
 - systemctl은 이 이름의 단위에만 부르고, 그 폴더의 다른 파일은 읽거나 바꾸지 않는다([Scheduler](../../../src/roboframework/services/docker_cleanup.py#Scheduler)).
 - 로그아웃한 뒤에도 돌게 하려면 사용자가 한 번 `loginctl enable-linger $USER`를 한다(이 도구는 하지 않는다). Mac은 systemd가 없어 `enable`과 `apply`가 `1`로 끝난다(손으로 `run`을 부른다).
@@ -1610,9 +1614,10 @@ uv run python -m roboframework.services docker-cleanup apply            # 설정
 {"at": "2027-01-10T04:30:02+09:00", "status": "done", "images": [{"id": "sha256:…", "size": 6200000000}], "image_bytes": 6200000000, "build_cache": {"enabled": true, "older_than_days": 14, "reclaimed": "12.3GB"}, "failures": []}
 ```
 
-- `status`: `done`(실패 없음), `partial`(일부 실패), `failed`(docker가 없거나 목록을 못 받음), `disabled`(꺼져 있어 하지 않음).
-- `failures`: `{"what": "image <ID>"|"build cache"|"docker", "detail": <표준 오류의 마지막 줄>}`의 목록.
+- `status`: `done`(실패 없음), `partial`(일부 실패), `failed`(docker가 없거나 목록을 못 받음, 또는 다른 `run`이 돌고 있어 하지 않음), `disabled`(꺼져 있어 하지 않음).
+- `failures`: `{"what": "image <ID>"|"build cache"|"docker"|"lock", "detail": <표준 오류의 마지막 줄>}`의 목록.
 - 미리 보기는 기록하지 않는다. `status`는 마지막 줄을 함께 보인다.
+- **`run`은 한 번에 하나만 돈다.** timer와 앱(엔진 API)이 같은 기록 파일로 `run`을 부르면 기록 파일 옆의 잠금 파일(`docker-cleanup.jsonl.lock`, 주인만 읽고 씀)에 `flock`을 건다([RunLock](../../../src/roboframework/services/docker_cleanup.py#RunLock)). 잠금은 기다리지 않는다. 이미 다른 `run`이 쥐고 있으면 docker를 부르지 않고(아무것도 지우지 않고) `status: "failed"`, `failures: [{"what": "lock", "detail": "another docker-cleanup run is in progress"}]`인 줄을 기록에 덧붙이고, 같은 줄을 출력하고 `1`로 끝난다(필드와 종료 코드의 뜻은 그대로다). 잠금은 커널이 프로세스와 함께 풀므로 쥔 프로세스가 죽어도 다음 `run`이 막히지 않고, 잠금 파일은 지우지 않고 다시 쓴다. 잠금 파일을 열 수 없으면 정리하지 않고 `{"error": <까닭>}`과 `1`이다. 꺼진 설정의 `run`도 잠금을 거친다. 설정이 깨져 `2`로 끝나는 `run`은 잠금 전에 끝난다.
 
 ### 16.5 상태와 설정 JSON
 

@@ -7,6 +7,7 @@
 @doc: knowledge/semantic/design/Deploy.md#16-docker-정리
 """
 
+import fcntl
 import json
 import os
 import subprocess
@@ -33,6 +34,7 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_BAD_SETTINGS = 2
 
+LOCK_BUSY_DETAIL = "another docker-cleanup run is in progress"
 OFF_PREVIEW_LINE = "정리가 꺼져 있어 run은 아무것도 지우지 않는다(아래는 켰을 때 지울 것)."
 ACTIONS = ("preview", "run", "status", "enable", "disable", "apply")
 
@@ -167,8 +169,9 @@ def _invalid(message: str) -> ValueError:
 
 
 def _is_clock(text: str) -> bool:
+    # systemd의 OnCalendar는 ASCII 숫자만 읽는다. `isdigit`은 전각(０)이나 아랍(٠) 숫자도 받으므로 직접 본다.
     parts = text.split(":")
-    if len(parts) != 2 or not all(len(part) == 2 and part.isdigit() for part in parts):
+    if len(parts) != 2 or not all(len(part) == 2 and all(c in "0123456789" for c in part) for part in parts):
         return False
     return int(parts[0]) < 24 and int(parts[1]) < 60
 
@@ -201,6 +204,11 @@ class CleanupPaths:
     @property
     def timer_file(self) -> Path:
         return self.unit_dir / TIMER_UNIT
+
+    @property
+    def lock_file(self) -> Path:
+        """`run`끼리 겹치지 않게 거는 잠금 파일. 기록 파일 옆에 둔다."""
+        return self.log_file.with_name(self.log_file.name + ".lock")
 
 
 def load_settings(paths: CleanupPaths) -> CleanupSettings:
@@ -414,6 +422,48 @@ class CleanupLog:
         return None
 
 
+class RunLock:
+    """`run` 하나만 돌게 하는 잠금(`flock`, 기다리지 않음). 쥔 프로세스가 죽으면 커널이 푼다.
+
+    @doc: knowledge/semantic/design/Deploy.md#164-정리한-기록
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._handle: int | None = None
+
+    def acquire(self) -> bool:
+        """잠금을 쥐면 `True`, 다른 프로세스가 쥐고 있으면 `False`. 열 수 없으면 `OSError`."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(handle)
+            return False
+        except BaseException:
+            os.close(handle)
+            raise
+        self._handle = handle
+        return True
+
+    def release(self) -> None:
+        if self._handle is not None:
+            os.close(self._handle)  # 닫으면 잠금이 풀린다. 파일은 지우지 않는다.
+            self._handle = None
+
+
+def busy_record(settings: CleanupSettings, log: CleanupLog, *, now: datetime) -> CleanupRecord:
+    """다른 `run`이 잠금을 쥐고 있어 하지 않은 것을 기록 한 줄로 남긴다. docker는 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#164-정리한-기록
+    """
+    at = now.isoformat(timespec="seconds")
+    record = CleanupRecord(at, "failed", settings, failures=[_failure("lock", LOCK_BUSY_DETAIL)])
+    log.append(record.to_mapping())
+    return record
+
+
 def run_cleanup(
     settings: CleanupSettings, runner: Runner, log: CleanupLog, *, now: datetime
 ) -> CleanupRecord:
@@ -508,6 +558,21 @@ class ScheduleFiles:
         return cls(service, timer)
 
 
+@dataclass(frozen=True)
+class UnitFiles:
+    """예약을 바꾸기 전 두 단위 파일의 내용(없으면 `None`). 실패했을 때 되돌리는 데 쓴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#163-예약-사용자-권한의-systemd-timer
+    """
+
+    service: str | None
+    timer: str | None
+
+    @property
+    def empty(self) -> bool:
+        return self.service is None and self.timer is None
+
+
 @dataclass
 class Scheduler:
     """이 도구의 단위 두 개만 만들고 지운다. 그 폴더의 다른 파일은 건드리지 않는다.
@@ -522,14 +587,67 @@ class Scheduler:
     def installed(self) -> bool:
         return self.paths.service_file.exists() and self.paths.timer_file.exists()
 
-    def install(self, files: ScheduleFiles) -> None:
+    def current(self) -> UnitFiles:
+        """지금 두 단위 파일의 내용. 읽을 수 없으면 `OSError`."""
+        return UnitFiles(_read_or_none(self.paths.service_file), _read_or_none(self.paths.timer_file))
+
+    def install(self, files: ScheduleFiles) -> UnitFiles:
+        """두 파일을 쓰고 타이머를 켠다. 실패하면 전으로 되돌리고 같은 종류의 오류를 낸다.
+
+        돌려주는 것은 바꾸기 전의 내용이다(뒤에 설정을 쓰지 못하면 `restore`에 넘긴다).
+        """
         if not self.platform.startswith("linux"):
             raise CleanupError("systemd user timers need Linux; run the cleanup by hand")
-        self.paths.unit_dir.mkdir(parents=True, exist_ok=True)
-        _write_private(self.paths.service_file, files.service)
-        _write_private(self.paths.timer_file, files.timer)
-        self._systemctl("daemon-reload")
-        self._systemctl("enable", "--now", TIMER_UNIT)
+        before = self.current()
+        try:
+            self.paths.unit_dir.mkdir(parents=True, exist_ok=True)
+            _write_private(self.paths.service_file, files.service)
+            _write_private(self.paths.timer_file, files.timer)
+            self._systemctl("daemon-reload")
+            self._systemctl("enable", "--now", TIMER_UNIT)
+        except (CleanupError, OSError) as error:
+            problems = self.restore(before)
+            if problems:
+                raise _with_rollback(error, problems) from error
+            raise
+        return before
+
+    def restore(self, before: UnitFiles) -> list[str]:
+        """두 단위 파일을 `before`로 돌린다. 되돌리지 못한 까닭의 목록을 돌려준다(비면 됨).
+
+        @doc: knowledge/semantic/design/Deploy.md#163-예약-사용자-권한의-systemd-timer
+        """
+        problems: list[str] = []
+        if before.empty:
+            if self.paths.timer_file.exists():
+                try:
+                    self._systemctl("disable", "--now", TIMER_UNIT)
+                except CleanupError:
+                    pass  # 켜짐 링크가 없거나 systemd가 없어도 파일은 지운다.
+            for path in (self.paths.timer_file, self.paths.service_file):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as error:
+                    problems.append(f"cannot remove {path.name}: {error}")
+            try:
+                self._systemctl("daemon-reload")
+            except CleanupError:
+                pass
+            return problems
+        pairs = ((self.paths.service_file, before.service), (self.paths.timer_file, before.timer))
+        for path, text in pairs:
+            try:
+                if text is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    _write_private(path, text)
+            except OSError as error:
+                problems.append(f"cannot restore {path.name}: {error}")
+        try:
+            self._systemctl("daemon-reload")
+        except CleanupError as error:
+            problems.append(str(error))
+        return problems
 
     def remove(self) -> None:
         had_files = self.paths.timer_file.exists() or self.paths.service_file.exists()
@@ -551,6 +669,18 @@ class Scheduler:
         result = _call(self.runner, ["systemctl", "--user", *args])
         if result.returncode != 0:
             raise CleanupError(f"systemctl --user {' '.join(args)}: {_last_line(result.stderr)}")
+
+
+def _read_or_none(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def _with_rollback(error: Exception, problems: list[str]) -> Exception:
+    message = f"{error}; rollback: {'; '.join(problems)}"
+    return CleanupError(message) if isinstance(error, CleanupError) else OSError(message)
 
 
 def _docker(runner: Runner, *args: str) -> str:
@@ -632,20 +762,21 @@ def run_cli(
     if action == "preview":
         return _preview(stream, as_json, settings, runner)
     if action == "run":
-        record = run_cleanup(settings, runner, CleanupLog(paths.log_file), now=clock())
-        code = EXIT_OK if record.status in ("done", "disabled") else EXIT_FAILED
-        return _emit(stream, as_json, record.to_mapping(), code)
+        return _run(stream, as_json, settings, paths, runner, clock)
     files = ScheduleFiles.build(
         settings, paths, python=python, working_dir=working_dir or Path.cwd()
     )
     try:
         if action == "enable":
-            scheduler.install(files)
+            before = scheduler.install(files)
             settings = _with_enabled(settings, True)
             try:
                 save_settings(paths, settings)
-            except OSError:
-                scheduler.remove()  # 설정을 켜지 못했으면 예약도 남기지 않는다.
+            except OSError as error:
+                # 설정을 켜지 못했으면 예약도 걸기 전으로 돌린다.
+                problems = scheduler.restore(before)
+                if problems:
+                    raise _with_rollback(error, problems) from error
                 raise
         elif action == "disable":
             settings = _with_enabled(settings, False)
@@ -664,6 +795,31 @@ def run_cli(
         message = f"cannot write the settings file: {error}"
         return _emit(stream, as_json, {"error": message}, EXIT_BAD_SETTINGS)
     return _emit(stream, as_json, _status(settings, paths, scheduler), EXIT_OK)
+
+
+def _run(
+    stream: TextIO,
+    as_json: bool,
+    settings: CleanupSettings,
+    paths: CleanupPaths,
+    runner: Runner,
+    clock: Callable[[], datetime],
+) -> int:
+    log = CleanupLog(paths.log_file)
+    lock = RunLock(paths.lock_file)
+    try:
+        held = lock.acquire()
+    except OSError as error:
+        return _emit(stream, as_json, {"error": f"cannot open the lock file: {error}"}, EXIT_FAILED)
+    if not held:
+        record = busy_record(settings, log, now=clock())
+        return _emit(stream, as_json, record.to_mapping(), EXIT_FAILED)
+    try:
+        record = run_cleanup(settings, runner, log, now=clock())
+    finally:
+        lock.release()
+    code = EXIT_OK if record.status in ("done", "disabled") else EXIT_FAILED
+    return _emit(stream, as_json, record.to_mapping(), code)
 
 
 def _disable_with_bad_settings(

@@ -20,10 +20,10 @@
 
 ### M4-T8 → infra
 
-- 목표: Docker 정리 도구가 실패하거나 겹칠 때도 설정, 예약, 기록이 맞게 한다. 엔진 API를 만들며 engine이 찾은 것이다.
-- 범위: `src/roboframework/services/docker_cleanup.py`와 그 테스트, Deploy.md 16
-- 완료 조건: (1) `enable`과 `apply`에서 예약을 거는 도중에 실패하면 이번에 쓴 단위 파일을 치운다(전에 걸려 있던 예약을 바꾸다 실패한 때 무엇이 남는지도 문서에 적는다). 문서(16.3)와 코드가 맞는다. (2) `run`이 겹치면(timer와 앱) 하나만 돌고, 다른 하나는 아무것도 지우지 않고 까닭을 기록하거나 알린 뒤 정한 종료 코드로 끝난다. 잠근 프로세스가 죽으면 다음 정리가 막히지 않는다. (3) 테스트는 진짜 docker와 systemctl, 사용자의 설정 폴더를 건드리지 않는다. (4) JSON의 있는 필드와 종료 코드의 뜻은 그대로 둔다(엔진 API가 쓴다). (5) 시각은 ASCII 숫자 0~9만 받는다(`０５:３０`이 지금 통과해 systemd가 읽지 못한다). (6) services의 pytest를 지난다.
-- 참고: Deploy.md 16.2~16.5, EngineApi.md 2.21~2.25(engine이 만든 판, 평가 중)
+- 목표: 깨진 단위 파일에서도 정리 도구가 까닭을 말하며 동작한다.
+- 범위: `src/roboframework/services/docker_cleanup.py`와 그 테스트
+- 완료 조건: (1) 단위 파일이 UTF-8이 아니어도 `enable`과 `apply`가 JSON 없이 죽지 않는다(되돌릴 내용을 바이트로 읽고 쓴다). (2) 그 테스트. (3) test_docker_cleanup을 지난다.
+- 참고: 앞 판은 커밋되었다.
 
 ## 공유 요약
 

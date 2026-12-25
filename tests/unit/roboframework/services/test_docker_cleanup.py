@@ -5,6 +5,8 @@
 
 import io
 import json
+import subprocess
+import sys
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,6 +21,7 @@ from roboframework.services.docker_cleanup import (
     SETTINGS_ENV,
     CleanupPaths,
     CleanupSettings,
+    RunLock,
     CommandMissingError,
     CommandResult,
     run_cli,
@@ -334,6 +337,9 @@ def test_status_reports_settings_schedule_and_last(env, docker) -> None:
         ({"schedule": "hourly"}, "schedule"),
         ({"weekday": "sunday"}, "weekday"),
         ({"time": "25:00"}, "time"),
+        ({"time": "０５:３０"}, "time"),
+        ({"time": "05:3\u0660"}, "time"),
+        ({"time": "\u00b25:30"}, "time"),
         ({"build_cache": {"older_than_days": 0}}, "older_than_days"),
         ({"build_cache": {"keep": 1}}, "build_cache.keep"),
     ],
@@ -591,3 +597,233 @@ def test_preview_says_nothing_is_removed_while_off(env, docker) -> None:
     out = io.StringIO()
     run_cli("preview", as_json=False, environ=env, runner=docker, out=out)
     assert "꺼져 있어" not in out.getvalue()
+
+
+def test_clock_takes_only_ascii_digits() -> None:
+    """시각은 ASCII 숫자만 받는다. 전각, 아랍, 위 첨자 숫자는 OnCalendar에 적히지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#162-설정-파일
+    """
+    base = CleanupSettings().to_mapping()
+    for bad in ("０５:３０", "05:3\u0660", "\u00b25:30", "05:30 ", "5:30"):
+        with pytest.raises(ValueError, match="time"):
+            CleanupSettings.from_mapping({**base, "time": bad})
+    settings = CleanupSettings.from_mapping({**base, "time": "05:30"})
+    assert settings.on_calendar() == "Sun *-*-* 05:30:00"
+
+
+def _existing_schedule(env, docker) -> tuple[str, str]:
+    _settings(env, enabled=True, schedule="daily", time="03:15")
+    code, _ = _cli("enable", env, docker)
+    assert code == 0
+    paths = _paths(env)
+    docker.calls.clear()
+    return paths.service_file.read_text(), paths.timer_file.read_text()
+
+
+@pytest.mark.parametrize("step", ["daemon-reload", "enable"])
+def test_failed_enable_removes_the_units_it_wrote(env, docker, step) -> None:
+    """예약이 없을 때 거는 도중 실패하면 이번에 쓴 두 파일을 치우고 다른 단위는 그대로 둔다.
+
+    @doc: knowledge/semantic/design/Deploy.md#163-예약-사용자-권한의-systemd-timer
+    """
+    others = _other_units(env)
+    docker.fail[f"systemctl --user {step}"] = CommandResult(1, "", "Failed to connect to bus\n")
+    for action in ("enable", "apply"):
+        if action == "apply":
+            _settings(env, enabled=True)
+        docker.calls.clear()
+        code, body = _cli(action, env, docker)
+        paths = _paths(env)
+        assert code == 1 and "Failed to connect to bus" in body["error"]
+        assert "rollback" not in body["error"]
+        assert not paths.timer_file.exists() and not paths.service_file.exists()
+        assert {path: path.read_text() for path in others} == others
+        # 타이머 파일이 있었으니 켜짐 링크를 먼저 치우고, 지운 뒤 다시 읽힌다.
+        assert ["systemctl", "--user", "disable", "--now", "roboframework-docker-cleanup.timer"] in (
+            docker.systemctl()
+        )
+        assert docker.systemctl()[-1] == ["systemctl", "--user", "daemon-reload"]
+    assert json.loads(_paths(env).settings_file.read_text())["enabled"] is True  # apply는 설정을 안 바꿈
+
+
+def test_failed_unit_write_cleans_up_and_keeps_exit_2(env, docker, monkeypatch) -> None:
+    """타이머 파일을 쓰지 못하면(OSError) 먼저 쓴 서비스 파일도 치우고 종료 코드는 그대로 2다.
+
+    @doc: knowledge/semantic/design/Deploy.md#163-예약-사용자-권한의-systemd-timer
+    """
+    from roboframework.services import docker_cleanup
+
+    real = docker_cleanup._write_private
+
+    def refuse_timer(path, text):
+        if path.name.endswith(".timer"):
+            raise PermissionError("read-only")
+        real(path, text)
+
+    monkeypatch.setattr(docker_cleanup, "_write_private", refuse_timer)
+    code, body = _cli("enable", env, docker)
+    paths = _paths(env)
+    assert code == 2
+    assert not paths.service_file.exists() and not paths.timer_file.exists()
+    assert not paths.settings_file.exists()
+
+
+def test_failed_change_of_an_existing_schedule_restores_it(env, docker) -> None:
+    """걸려 있던 예약을 바꾸다 실패하면 전의 두 파일로 되돌리고 켜짐은 건드리지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#163-예약-사용자-권한의-systemd-timer
+    """
+    service, timer = _existing_schedule(env, docker)
+    _settings(env, enabled=True, schedule="weekly", weekday="mon", time="05:00")
+    docker.fail["systemctl --user enable"] = CommandResult(1, "", "Unit file is masked\n")
+    code, body = _cli("apply", env, docker)
+    paths = _paths(env)
+    assert code == 1 and "masked" in body["error"]
+    assert paths.service_file.read_text() == service and paths.timer_file.read_text() == timer
+    assert "OnCalendar=*-*-* 03:15:00" in paths.timer_file.read_text()
+    assert ["systemctl", "--user", "disable", "--now", "roboframework-docker-cleanup.timer"] not in (
+        docker.systemctl()
+    )
+    assert docker.systemctl()[-1] == ["systemctl", "--user", "daemon-reload"]
+    _, status = _cli("status", env, docker)
+    assert status["schedule"]["installed"] is True
+
+
+def test_failed_settings_write_restores_the_previous_schedule(env, docker, monkeypatch) -> None:
+    """켜진 채 다시 켜다 설정을 쓰지 못하면 전의 예약을 지우지 않고 되돌린다(2).
+
+    @doc: knowledge/semantic/design/Deploy.md#163-예약-사용자-권한의-systemd-timer
+    """
+    service, timer = _existing_schedule(env, docker)
+    settings_before = _paths(env).settings_file.read_text()
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr("roboframework.services.docker_cleanup.save_settings", refuse)
+    code, body = _cli("enable", env, docker)
+    paths = _paths(env)
+    assert code == 2 and "cannot write" in body["error"]
+    assert paths.service_file.read_text() == service and paths.timer_file.read_text() == timer
+    assert paths.settings_file.read_text() == settings_before
+
+
+def test_failed_rollback_is_told(env, docker, monkeypatch) -> None:
+    """되돌리기도 실패하면 오류 글에 rollback 까닭을 붙이고 종료 코드는 처음 실패의 것이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#163-예약-사용자-권한의-systemd-timer
+    """
+    _existing_schedule(env, docker)
+    _settings(env, enabled=True, time="06:00")
+    docker.fail["systemctl --user daemon-reload"] = CommandResult(1, "", "bus gone\n")
+    code, body = _cli("apply", env, docker)
+    assert code == 1
+    assert body["error"].startswith("systemctl --user daemon-reload: bus gone; rollback:")
+
+
+def test_overlapping_run_removes_nothing_and_is_logged(env, docker) -> None:
+    """다른 run이 잠금을 쥐고 있으면 docker를 부르지 않고 까닭을 기록하고 1로 끝난다.
+
+    @doc: knowledge/semantic/design/Deploy.md#164-정리한-기록
+    """
+    _settings(env, enabled=True)
+    _mixed(docker)
+    paths = _paths(env)
+    other = RunLock(paths.lock_file)
+    assert other.acquire()
+    try:
+        code, body = _cli("run", env, docker)
+    finally:
+        other.release()
+    assert code == 1
+    assert docker.calls == []
+    assert body["status"] == "failed" and body["images"] == []
+    assert body["failures"] == [
+        {"what": "lock", "detail": "another docker-cleanup run is in progress"}
+    ]
+    assert set(body) == {"at", "status", "images", "image_bytes", "build_cache", "failures"}
+    _, status = _cli("status", env, docker)
+    assert status["last"] == body
+    assert paths.lock_file.stat().st_mode & 0o777 == 0o600
+
+    code, body = _cli("run", env, docker)  # 잠금이 풀리면 정리한다
+    assert code == 0 and body["status"] == "done" and docker.removed()
+
+
+def test_run_holds_the_lock_while_cleaning(env, docker) -> None:
+    """정리하는 동안 잠금을 쥐고, 끝나면 푼다.
+
+    @doc: knowledge/semantic/design/Deploy.md#164-정리한-기록
+    """
+    _settings(env, enabled=True)
+    _mixed(docker)
+    paths = _paths(env)
+    seen: list[bool] = []
+    inner = docker.__call__
+
+    def runner(args):
+        probe = RunLock(paths.lock_file)
+        got = probe.acquire()
+        probe.release()
+        seen.append(got)
+        return inner(args)
+
+    out = io.StringIO()
+    code = run_cli(
+        "run", as_json=True, environ=env, runner=runner, now=lambda: NOW, platform="linux", out=out
+    )
+    assert code == 0 and seen and not any(seen)
+    probe = RunLock(paths.lock_file)
+    assert probe.acquire()
+    probe.release()
+
+
+def test_lock_of_a_killed_holder_does_not_block(env, docker, tmp_path) -> None:
+    """잠금을 쥔 프로세스가 죽으면 다음 run이 막히지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#164-정리한-기록
+    """
+    _settings(env, enabled=True)
+    _mixed(docker)
+    lock_file = _paths(env).lock_file
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import fcntl, os, sys, time\n"
+            "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+            "print('held', flush=True)\n"
+            "time.sleep(60)\n",
+            str(lock_file),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        code, body = _cli("run", env, docker)
+        assert code == 1 and body["failures"][0]["what"] == "lock"
+    finally:
+        holder.kill()
+        holder.wait(timeout=10)
+        holder.stdout.close()
+    code, body = _cli("run", env, docker)
+    assert code == 0 and body["status"] == "done"
+    assert lock_file.exists()
+
+
+def test_unopenable_lock_file_cleans_nothing(env, docker) -> None:
+    """잠금 파일을 열 수 없으면 정리하지 않고 1이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#164-정리한-기록
+    """
+    _settings(env, enabled=True)
+    _mixed(docker)
+    _paths(env).lock_file.mkdir(parents=True)  # 파일 자리에 폴더가 있다
+    code, body = _cli("run", env, docker)
+    assert code == 1 and "lock file" in body["error"]
+    assert docker.calls == []
