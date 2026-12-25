@@ -50,8 +50,16 @@ _MINUTE = dt.timedelta(seconds=60)
 
 # 무료 등급을 쓸 수 있는 caller. 코드에만 두고 설정으로 늘리지 않는다.
 # 계좌, 주문, 보유 종목, 사용자가 쓴 글, 키, 이메일을 다루는 caller는 넣지 않는다.
+# 연결 시험과, 공개 글만 읽는 에이전트 셋(S69: 공개 글은 무료 LLM으로 읽음)이다.
 # @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
-FREE_TIER_CALLERS: frozenset[str] = frozenset({"llm.connection-test"})
+FREE_TIER_CALLERS: frozenset[str] = frozenset(
+    {
+        "llm.connection-test",
+        "agent.collect.read",
+        "agent.convert.formula",
+        "agent.convert.repair",
+    }
+)
 _CALLER = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _MILLION = Decimal(1_000_000)
 # 메시지마다 더하는 입력 토큰의 여유(역할 표시 등).

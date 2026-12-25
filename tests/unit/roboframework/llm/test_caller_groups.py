@@ -59,8 +59,11 @@ def test_default_groups_and_the_free_list_is_unchanged() -> None:
         "agent.collect.": GroupLimit(free_shadow_daily_limit_krw=Decimal(200)),
         "agent.convert.": GroupLimit(free_shadow_daily_limit_krw=Decimal(100)),
     }
-    # 무료 허락 목록은 이 일에서 바꾸지 않는다(사용자의 답을 기다림).
-    assert frozenset({"llm.connection-test"}) == FREE_TIER_CALLERS
+    # 무료 허락 목록은 연결 시험과 공개 글을 읽는 에이전트 셋이다(S69). 셋은 무리 한도에 든다.
+    assert frozenset(
+        {"llm.connection-test", "agent.collect.read", "agent.convert.formula", "agent.convert.repair"}
+    ) == FREE_TIER_CALLERS
+    assert all(any(name.startswith(prefix) for prefix in groups) for name in FREE_TIER_CALLERS if name.startswith("agent."))
 
 
 def test_spent_by_prefix_adds_only_that_group(tmp_path: Path) -> None:

@@ -515,8 +515,17 @@ class _FakeConnection:
     """
 
     def __init__(
-        self, chunks: list[bytes], *, slow_head: bool = False, slow_body: bool = False
+        self,
+        chunks: list[bytes],
+        *,
+        slow_head: bool = False,
+        slow_body: bool = False,
+        connect_seconds: float = 0.0,
+        length: int | None = None,
     ) -> None:
+        self.connect_seconds = connect_seconds
+        self.length = length
+        self.connected = False
         self.sock, self._peer = socket.socketpair()
         # 타이머가 끊지 못하면 멈추지 않고 실패하게 한다.
         self.sock.settimeout(5)
@@ -526,7 +535,13 @@ class _FakeConnection:
         self.sent: list[tuple[str, str, dict[str, str]]] = []
         self.closed = False
 
+    def connect(self) -> None:
+        # 이름 찾기와 연결은 타이머가 끊지 못한다(소켓이 아직 없다).
+        time.sleep(self.connect_seconds)
+        self.connected = True
+
     def request(self, method: str, target: str, headers: dict[str, str]) -> None:
+        assert self.connected
         self.sent.append((method, target, headers))
 
     def getresponse(self) -> "_FakeConnection":
@@ -537,7 +552,8 @@ class _FakeConnection:
     status = 200
 
     def getheaders(self) -> list[tuple[str, str]]:
-        return [("Content-Type", ATOM)]
+        extra = [] if self.length is None else [("Content-Length", str(self.length))]
+        return [("Content-Type", ATOM), *extra]
 
     def read1(self, size: int) -> bytes:
         if self.chunks:
@@ -835,3 +851,79 @@ def test_read_limited_uses_read1_and_stops_at_the_deadline() -> None:
             monotonic=lambda: float(next(ticks)),
         )
     assert raised.value.kind is FailureKind.TRANSIENT and stream.calls == 5
+
+
+def _send_with(made: _FakeConnection, deadline_seconds: float = 60.0) -> HttpResponse:
+    return arxiv.https_limited_http(
+        HttpRequest(method="GET", url=f"{arxiv.ARXIV_QUERY_URL}?x=1"),
+        1000,
+        deadline_seconds=deadline_seconds,
+        connect=lambda host, timeout: made,  # type: ignore[arg-type,return-value]
+    )
+
+
+def test_slow_connect_is_checked_against_the_deadline_before_sending() -> None:
+    """연결을 먼저 하고, 그사이 한도가 지났으면 보내지 않고 TRANSIENT다.
+
+    @doc: knowledge/semantic/design/Connectors.md#113-요청의-규칙
+    """
+    made = _FakeConnection([b"x"], connect_seconds=0.3)
+    with pytest.raises(ArxivError) as raised:
+        _send_with(made, deadline_seconds=0.1)
+    assert raised.value.kind is FailureKind.TRANSIENT and "too long" in str(
+        raised.value
+    )
+    assert made.sent == [] and made.closed
+
+
+def test_body_shorter_than_content_length_is_transient_and_retried(
+    tmp_path: Path,
+) -> None:
+    """Content-Length보다 짧게 끝난 본문은 TRANSIENT이고 ArxivClient가 다시 한다. 길이가 맞으면 받는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#113-요청의-규칙
+    """
+    assert _send_with(_FakeConnection([b"abc"], length=3)).body == b"abc"
+    with pytest.raises(ArxivError) as raised:
+        _send_with(_FakeConnection([b"abc"], length=10))
+    assert raised.value.kind is FailureKind.TRANSIENT and "Content-Length" in str(
+        raised.value
+    )
+    body = _feed([_entry(1)])
+    made = [
+        _FakeConnection([body[:20]], length=len(body)),
+        _FakeConnection([body], length=len(body)),
+    ]
+    clock = Clock()
+
+    def http(request: HttpRequest, max_bytes: int) -> HttpResponse:
+        return arxiv.https_limited_http(
+            request,
+            max_bytes,
+            connect=lambda host, timeout: made.pop(0),  # type: ignore[arg-type,return-value]
+        )
+
+    client = ArxivClient(
+        pace_file=tmp_path / "pace", http=http, clock=clock.time, sleep=clock.sleep
+    )
+    assert len(client.fetch(ArxivCategory.TRADING).papers) == 1
+    assert client.requests_sent == 2
+
+
+def test_default_connection_ignores_proxy_variables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """기본 연결은 프록시 환경 변수를 따르지 않고 export.arxiv.org에 바로 붙는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#113-요청의-규칙
+    """
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "HTTP_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.invalid:3128")
+    connection = arxiv._https_connection("export.arxiv.org", 30.0)
+    assert isinstance(connection, http.client.HTTPSConnection)
+    assert (connection.host, connection.port, connection.timeout) == (
+        "export.arxiv.org",
+        443,
+        30.0,
+    )
+    assert connection._tunnel_host is None  # type: ignore[attr-defined]

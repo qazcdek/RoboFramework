@@ -548,6 +548,14 @@ def test_create_llm_refuses_missing_folder(tmp_path: Path) -> None:
 
 
 _TEST_ONLY = {"environ", "lookup", "http", "clock"}
+# agents/ 밖의 src에 나오면 안 되는 것: 무료 허락 목록의 에이전트 이름 셋과 에이전트용 공개 함수 둘.
+_AGENTS_ONLY = (
+    "agent.collect.read",
+    "agent.convert.formula",
+    "agent.convert.repair",
+    "agent_key_names",
+    "open_spend_source",
+)
 
 
 def _misuses(root: Path) -> list[str]:
@@ -571,6 +579,9 @@ def _misuses(root: Path) -> list[str]:
         # 무료 등급의 허락 목록에 있는 이름은 llm 안의 연결 시험만 쓴다.
         if any(name in text for name in ("llm.connection-test", "CONNECTION_TEST_CALLER", "FREE_TIER_CALLERS")):
             found.append(f"{path}: free tier caller name")
+        # 무료 허락 목록의 에이전트 이름 셋과 에이전트용 공개 함수 둘은 agents/만 쓴다.
+        if root / "agents" not in path.parents and any(name in text for name in _AGENTS_ONLY):
+            found.append(f"{path}: agent-only name")
         for node in ast.walk(ast.parse(text)):
             if not isinstance(node, ast.Call):
                 continue
@@ -606,6 +617,25 @@ def test_test_only_arguments_and_internals_are_not_used_outside_llm(tmp_path: Pa
         'from roboframework.llm.gemini import GeminiClient\nkey = "GEMINI_FREE_API_KEY"\n'
     )
     assert len(_misuses(fake_root)) == 4
+    # 에이전트 셋의 이름과 공개 함수 둘은 agents/ 안에서는 되고 밖에서는 잡는다.
+    (fake_root / "agents" / "reader.py").write_text(
+        "from roboframework.llm import agent_key_names, open_spend_source\n"
+        'llm = create_llm("agent.collect.read", tier="free")\n'
+        'other = create_llm("agent.convert.formula", tier="free")\n'
+        'fix = create_llm("agent.convert.repair", tier="free")\n'
+    )
+    assert len(_misuses(fake_root)) == 4
+    (fake_root / "services").mkdir()
+    borrowers = (
+        'create_llm("agent.collect.read", tier="free")\n',
+        'create_llm("agent.convert.formula", tier="free")\n',
+        'create_llm("agent.convert.repair", tier="free")\n',
+        "from roboframework.llm import agent_key_names\n",
+        "from roboframework.llm import open_spend_source\n",
+    )
+    for number, text in enumerate(borrowers, start=1):
+        (fake_root / "services" / f"borrow{number}.py").write_text(text)
+        assert len(_misuses(fake_root)) == 4 + number
 
 
 def test_empty_200_without_text_or_thought_counts_reserved(tmp_path: Path) -> None:

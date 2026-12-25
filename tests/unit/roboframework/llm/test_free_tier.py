@@ -162,12 +162,22 @@ def test_callers_outside_the_allow_list_never_reach_the_free_tier(env: Env, call
     assert direct.value.kind is LLMFailure.NOT_ALLOWED and env.sent == []
 
 
-def test_allow_list_starts_with_the_connection_test_only() -> None:
-    """처음 허락 목록은 연결 시험 하나다.
+def test_allow_list_is_the_connection_test_and_three_public_text_agents() -> None:
+    """허락 목록은 연결 시험과 공개 글만 읽는 에이전트 셋(S69)이다.
 
     @doc: knowledge/semantic/design/Connectors.md#48-무료-등급
     """
-    assert frozenset({CONNECTION_TEST_CALLER}) == FREE_TIER_CALLERS
+    assert (
+        frozenset(
+            {
+                CONNECTION_TEST_CALLER,
+                "agent.collect.read",
+                "agent.convert.formula",
+                "agent.convert.repair",
+            }
+        )
+        == FREE_TIER_CALLERS
+    )
 
 
 @pytest.mark.parametrize("model", ["gemini-3.1-pro-preview", "gemini-4-carbon", "test-model"])

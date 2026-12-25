@@ -229,6 +229,13 @@ def https_limited_http(
     timer.daemon = True
     timer.start()
     try:
+        # 이름 찾기와 연결은 타이머가 끊을 소켓이 아직 없으므로 먼저 하고, 그 뒤에 한도를 본다.
+        connection.connect()
+        if expired.is_set() or time.monotonic() >= deadline:
+            expired.set()
+            raise ArxivError(
+                "arXiv connection took too long", kind=FailureKind.TRANSIENT
+            )
         connection.request(
             request.method, f"{parts.path}?{parts.query}", headers=dict(request.headers)
         )
@@ -238,6 +245,13 @@ def https_limited_http(
         if expired.is_set():
             # 끊긴 뒤에 끝난 것처럼 보이는 본문은 잘린 것일 수 있다.
             raise ArxivError("arXiv answer took too long", kind=FailureKind.TRANSIENT)
+        declared = headers.get("content-length", "").strip()
+        if declared.isascii() and declared.isdigit() and len(body) < int(declared[:12]):
+            # 연결이 일찍 닫혀 Content-Length보다 짧게 끝났다. 잘린 답이므로 다시 하게 한다.
+            raise ArxivError(
+                "arXiv answer is shorter than its Content-Length",
+                kind=FailureKind.TRANSIENT,
+            )
         return HttpResponse(status=response.status, body=body, headers=headers)
     except (OSError, ValueError, http.client.HTTPException) as error:
         reason = (
