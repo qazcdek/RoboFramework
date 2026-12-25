@@ -138,7 +138,7 @@ class TestParseFormula:
             ("returns*99999999999999", "too large"),
             ("(" * 41 + "close" + ")" * 41, "nested"),
             ("returns" + "+close/open" * 100, "1000 characters"),
-            ("*".join(f"mean(low/open,{d})" for d in range(2, 26)), "at most 64 parts"),
+            ("*".join(f"mean(delay(low,{d})/open,{d})" for d in range(2, 26)), "at most 64 parts"),
         ],
     )
     def test_rejects_meaningless_or_huge(self, text: str, message: str) -> None:

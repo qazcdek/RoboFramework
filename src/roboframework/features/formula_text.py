@@ -21,6 +21,8 @@ _MAX_NESTING = 40
 _MAX_PARTS_WHILE_READING = 8 * MAX_NODES
 _MAX_DAYS = 1_000
 _MAX_NUMBER = 10**12
+# 지수 평균 ema(x, d)는 앞의 값이 끝없이 이어지므로 3d일에서 자른다. 남는 무게는 1% 아래다.
+EMA_WINDOW_MULTIPLE = 3
 
 # 주식 하나가 둘로 나뉠 때 값이 몇 제곱으로 바뀌는지. 가격은 반이 되고 거래량은 두 배가 된다.
 _INPUTS = {"close": -1, "high": -1, "low": -1, "open": -1, "volume": 1}
@@ -31,6 +33,7 @@ _PERIOD_OPERATORS = {
     "covariance": (2, 3),
     "decay_linear": (1, 1),
     "delay": (1, 1),
+    "ema": (1, 1),
     "mean": (1, 1),
     "stddev": (1, 2),
     "sum": (1, 1),
@@ -38,7 +41,7 @@ _PERIOD_OPERATORS = {
     "ts_min": (1, 1),
     "ts_rank": (1, 2),
 }
-_SAME_FOR_ONE_DAY = frozenset({"decay_linear", "mean", "sum", "ts_max", "ts_min"})
+_SAME_FOR_ONE_DAY = frozenset({"decay_linear", "ema", "mean", "sum", "ts_max", "ts_min"})
 _SYMMETRIC = frozenset({"correlation", "covariance"})
 _CHOOSERS = frozenset({"max", "min"})
 _SINGLE = frozenset({"abs", "log", "rank", "sign"})
@@ -132,7 +135,7 @@ def parse_formula(text: str) -> Formula:
     if not isinstance(text, str):
         raise FormulaError(f"a formula must be text, got {type(text).__name__}")
     term = _without_outer_numbers(_Reader(text).read())
-    count, depth = term.count, _depth(term)
+    count, depth = _distinct_parts(term), _depth(term)
     if count > MAX_NODES or depth > MAX_DEPTH:
         raise FormulaError(
             f"a formula must have at most {MAX_NODES} parts and {MAX_DEPTH} levels, "
@@ -467,6 +470,18 @@ def _has_input(term: _Term) -> bool:
     return any(name in _INPUTS for name in _names(term))
 
 
+def _distinct_parts(term: _Term) -> int:
+    """서로 다른 마디의 수. 같은 가지를 여러 번 적어도 한 번 센다."""
+    seen: set[_Term] = set()
+    waiting = [term]
+    while waiting:
+        part = waiting.pop()
+        if part not in seen:
+            seen.add(part)
+            waiting.extend(part.children)
+    return len(seen)
+
+
 def _depth(term: _Term) -> int:
     return 1 + max(map(_depth, term.children), default=0)
 
@@ -480,6 +495,8 @@ def _days_back(term: _Term) -> int:
     if term.operator == "rank":
         # 순위를 매길 종목을 고르는 데 필요한 날이다.
         return max(inner, RANK_DAYS - 1)
+    if term.operator == "ema":
+        return inner + EMA_WINDOW_MULTIPLE * term.days - 1
     return inner + max(term.days - 1, 0)
 
 

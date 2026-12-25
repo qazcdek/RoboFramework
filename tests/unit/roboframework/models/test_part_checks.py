@@ -267,6 +267,10 @@ class TestCheckPart:
             "min(rank(decay_linear(rank(open)+rank(low)-(rank(high)+rank(close)), 8)),"
             " ts_rank(decay_linear(correlation(ts_rank(close,8), ts_rank(mean(value,60),20), 8),"
             " 6), 2))",
+            # 지수 평균(Features.md 9.8): RSI(14), MACD의 신호선, 순위 안의 지수 평균.
+            "ema(max(delta(close,1),0),27)/ema(abs(delta(close,1)),27)",
+            "ema(ema(close,12)/ema(close,26),9)",
+            "-rank(ema(open/delay(close,1),5))",
         ]
         check_part(find_part(PartKind.FEATURE, "formula"), [{"text": text} for text in texts])
 

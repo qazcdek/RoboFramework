@@ -6,8 +6,9 @@
 import math
 from array import array
 from collections.abc import Callable, Sequence
+from functools import lru_cache
 
-from .formula_text import Formula, Node
+from .formula_text import EMA_WINDOW_MULTIPLE, Formula, Node
 from .series import AlignedSeries
 from .windows import MAX_STALE_DAYS
 
@@ -75,6 +76,8 @@ class FormulaValues:
         return self._at(node.children[0], traded)
 
     def _over_period(self, node: Node, position: int) -> float | None:
+        if node.operator == "ema":
+            return self._ema(node, position)
         days = range(max(position - node.days + 1, 0), position + 1)
         if node.operator in _PAIRED:
             one, other = node.children
@@ -99,6 +102,18 @@ class FormulaValues:
             today = self._at(child, position)
             return None if today is None else _rank(values, today)
         return _PERIOD[node.operator](values)
+
+    def _ema(self, node: Node, position: int) -> float | None:
+        """지수 평균: 오늘에 1, k일 전에 (1 - 2/(d+1))^k의 무게를 주는 평균을 3d일에서 자른 것."""
+        length = EMA_WINDOW_MULTIPLE * node.days
+        weights = _ema_weights(node.days)
+        child = node.children[0]
+        weighted = [
+            (weights[position - day], value)
+            for day in range(max(position - length + 1, 0), position + 1)
+            if (value := self._at(child, day)) is not None
+        ]
+        return _weighted_mean(weighted) if _is_enough(len(weighted), length) else None
 
     def _input(self, name: str) -> list[float | None]:
         if name not in self._inputs:
@@ -132,6 +147,13 @@ class FormulaValues:
             None if value is None else value * scale
             for value, scale in zip(raw, scales, strict=True)
         ]
+
+
+@lru_cache(maxsize=256)
+def _ema_weights(days: int) -> tuple[float, ...]:
+    """k일 전의 무게. 오늘이 1이다."""
+    keep = 1 - 2 / (days + 1)
+    return tuple(keep**age for age in range(EMA_WINDOW_MULTIPLE * days))
 
 
 def _is_enough(count: int, days: int) -> bool:
@@ -191,7 +213,7 @@ def _rank(values: Sequence[float], today: float) -> float | None:
     return (lower + same / 2) / (len(values) - 1)
 
 
-def _weighted_mean(weighted: Sequence[tuple[int, float]]) -> float:
+def _weighted_mean(weighted: Sequence[tuple[float, float]]) -> float:
     return math.fsum(weight * value for weight, value in weighted) / sum(
         weight for weight, _ in weighted
     )
