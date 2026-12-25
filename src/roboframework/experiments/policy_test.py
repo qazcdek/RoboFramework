@@ -8,6 +8,7 @@ import hashlib
 import json
 import multiprocessing
 import statistics
+from bisect import bisect_left
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -82,6 +83,11 @@ _FORMAT_VERSION = 1
 _POLICY_FOLDER = "policy"
 _SEEDS_FOLDER = "seeds"
 _ROUNDS_FILE = "rounds.jsonl"
+_SURVIVORS_MESSAGE = (
+    "the data before 2020 has only the survivors (delisted stocks are missing), so the test "
+    "cannot pass; fill the delisted stocks and test again, or run only the early test "
+    "(--early-only); the holdout was not used"
+)
 
 
 class PolicyMismatch(ValueError):
@@ -282,10 +288,7 @@ def run_policy_test(
             early_predictions.model_days, trading, answer_days, early_days
         )
     setting = request.setting
-    attempt = HoldoutAttempt(
-        experiment_id=test_id, model_name="allocation-policy", model_version=setting.id[:12], split=split,
-        started_at=require_aware(now(), "clock"),
-    )  # fmt: skip
+    attempt = _holdout_attempt(test_id, setting, split, now())
     # 오래 배우기 전에 장부가 받을지 본다(이미 쓴 시험이거나 분기의 상한이면 여기서 멈춘다).
     if not early_only:
         ledger.require_open(attempt)
@@ -393,11 +396,7 @@ def require_early_test(
     if early_data is None:
         raise ValueError("the early test needs the mark of the data before 2020 (EarlyData)")
     if early_data.get("survivors_only") and not early_only:
-        raise EarlyTestUnavailable(
-            "the data before 2020 has only the survivors (delisted stocks are missing), so the test "
-            "cannot pass; fill the delisted stocks and test again, or run only the early test "
-            "(--early-only); the holdout was not used"
-        )
+        raise EarlyTestUnavailable(_SURVIVORS_MESSAGE)
 
 
 def build_deploy_policy(
@@ -408,6 +407,7 @@ def build_deploy_policy(
     rounds: int,
     predictions: ForwardPredictions,
     answer_days: int,
+    horizon_days: int,
     research: ResearchSettings,
     make_specs: MakeSpecs,
     benchmark: Mapping[date, float],
@@ -428,7 +428,11 @@ def build_deploy_policy(
     if problems:
         raise PolicyMismatch("the deployed policy is not built: " + "; ".join(problems))
     trading = list(data.trading_days())
-    first = max(EARLY_TEST_START, min(predictions.model_days))
+    # 첫 결정이 앞의 고르는 날의 예측을 쓰므로, 예측의 첫날에서 horizon_days거래일 뒤부터 굴린다.
+    predicted = bisect_left(trading, min(predictions.model_days))
+    if predicted + horizon_days >= len(trading):
+        raise ValueError(f"no trading day to learn from {horizon_days} days after the first prediction")
+    first = max(EARLY_TEST_START, trading[predicted + horizon_days])
     days = [day for day in trading if day >= first]
     if len(days) < 2:
         raise ValueError(f"no trading days to learn from {first}")
@@ -487,28 +491,42 @@ def make_policy_predictions(
 
     @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
     """
+    trading = list(data.trading_days())
+    early_span, later_span = prediction_spans(trading, periods, experiment.horizon_days, last)
     early = None
-    if periods.early_run is not None:
-        span = [
-            day
-            for day in data.trading_days()
-            if periods.early_run[0] <= day <= periods.early_run[1]
-        ]
+    if early_span is not None:
+        count = sum(1 for day in trading if early_span[0] <= day <= early_span[1])
         early = predict_forward(
-            data=data, experiment=experiment, first=span[0], last=span[-1], retrain_days=len(span),
+            data=data, experiment=experiment, first=early_span[0], last=early_span[1], retrain_days=count,
             models_dir=models_dir,
         )  # fmt: skip
     later = predict_forward(
-        data=data, experiment=experiment, first=periods.training[0],
-        last=periods.late_test[1] if last is None else last, retrain_days=_RETRAIN_DAYS, models_dir=models_dir,
+        data=data, experiment=experiment, first=later_span[0], last=later_span[1], retrain_days=_RETRAIN_DAYS,
+        models_dir=models_dir,
     )  # fmt: skip
     return early, later
+
+
+def prediction_spans(
+    trading: Sequence[date], periods: PolicyPeriods, horizon_days: int, last: date | None = None
+) -> tuple[tuple[date, date] | None, tuple[date, date]]:
+    """앞 시험과, 학습과 뒤 시험(또는 last까지)의 예측을 낼 기간. 굴리기의 첫날보다 horizon_days거래일 앞에서 시작한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    days = list(trading)
+
+    def lead(day: date) -> date:
+        return days[max(0, days.index(day) - horizon_days)]
+
+    early = None if periods.early_run is None else (lead(periods.early_run[0]), periods.early_run[1])
+    return early, (lead(periods.training[0]), periods.late_test[1] if last is None else last)
 
 
 def predict_all_periods(
     *, data: DailyMarketData, experiment: Any, models_dir: str | Path | None = None
 ) -> ForwardPredictions:
-    """2020-01-02(배울 날이 모자라면 처음 가능한 날)부터 마지막 날까지 20거래일마다 다시 배운 모델로 예측한다.
+    """2020-01-02의 horizon_days거래일 앞(배울 날이 모자라면 처음 가능한 날)부터 마지막 날까지 20거래일마다 다시 배운 모델로 예측한다.
 
     @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
     """
@@ -516,11 +534,11 @@ def predict_all_periods(
     needed = (
         experiment.training_days + experiment.window - 1 + experiment.answer_days - 1
     )
-    first = next(
-        day
-        for number, day in enumerate(trading)
-        if day >= EARLY_TEST_START and number >= needed
-    )
+    # 2020-01-02부터 굴릴 수 있게 그 앞 horizon_days거래일부터 낸다.
+    start = max(needed, bisect_left(trading, EARLY_TEST_START) - experiment.horizon_days)
+    if start >= len(trading):
+        raise ValueError(f"no trading day to predict from; {needed} trading days are needed first")
+    first = trading[start]
     return predict_forward(
         data=data, experiment=experiment, first=first, last=trading[-1], retrain_days=_RETRAIN_DAYS,
         models_dir=models_dir,
@@ -544,6 +562,8 @@ def run_policy_command(
     deploy: bool = False,
     rounds: int | None = None,
     clock: Callable[[], datetime] | None = None,
+    train: Train = train_policy,
+    run_in_process: Callable[[Callable[[], Any]], Any] | None = None,
 ) -> dict[str, Any]:
     """명령의 몸통: 운용 시도 하나의 예측과 설정으로 두 구간 시험을 하거나(deploy가 거짓) 운용할 정책을 만든다.
 
@@ -579,6 +599,9 @@ def run_policy_command(
             f"attempt {source.attempt.number} combines predictions and cannot be predicted again"
         )
     experiment_text = json.dumps(source.attempt.experiment)
+    if not deploy:
+        # 시세를 다 읽기 전에 알 수 있는 멈춤을 먼저 본다.
+        _require_early_inputs(early_reason, early_data, early_only)
     data = load_data()
     trading = list(data.trading_days())
     today = require_aware(now(), "clock").astimezone(Market.KR.timezone).date()
@@ -596,23 +619,37 @@ def run_policy_command(
         _specs, make_allocation_specs, request.setting, source.horizon_days, settings, source.is_calibrated,
         source.attempt.experiment_id, journal.count(), source.answer_days,
     )  # fmt: skip
-    benchmark = run_benchmark(data, trading[0], trading[-1])
+    in_process = run_in_process or _in_process
     if deploy:
         if rounds is None:
             raise ValueError(
                 "deploying needs the number of rounds chosen by the two-period test"
             )
-        everything = _in_process(
+        # 운용할 정책은 2020-01-02 뒤의 첫 거래일(둘째 거래일보다 이르면 둘째 거래일)부터 배운다.
+        start = max(trading[1], trading[min(bisect_left(trading, EARLY_TEST_START), len(trading) - 1)])
+        benchmark = run_benchmark(data, start, trading[-1])
+        everything = in_process(
             partial(_predict_all, load_data, experiment_text, models_dir)
         )
         return build_deploy_policy(
             data=data, test_folder=root / test_id[:12], request=request, rounds=rounds, predictions=everything,
-            answer_days=source.answer_days, research=settings, make_specs=make_specs, benchmark=benchmark,
-            folder=root / test_id[:12] / "deploy", clock=clock,
+            answer_days=source.answer_days, horizon_days=source.horizon_days, research=settings,
+            make_specs=make_specs, benchmark=benchmark, folder=root / test_id[:12] / "deploy", train=train,
+            clock=clock,
         )  # fmt: skip
     # 앞 시험을 할 수 없으면 예측을 내기 전에 멈춘다(장부와 학습 앞).
     require_early_test(periods, early_data, early_only)
-    early, later = _in_process(
+    place = root / test_id[:12]
+    done = place / (EARLY_ONLY_FILE if early_only else TEST_FILE)
+    if done.exists():
+        return json.loads(done.read_text(encoding="utf-8"))
+    ledger = HoldoutLedger(holdout_dir, limit=settings.holdout_limit)
+    if not early_only:
+        ledger.require_open(_holdout_attempt(test_id, request.setting, split, now()))
+    benchmark = run_benchmark(
+        data, _first_run_day(trading, periods), periods.validation[1] if early_only else trading[-1]
+    )
+    early, later = in_process(
         partial(
             _predict_periods, load_data, experiment_text, periods, models_dir,
             periods.validation[1] if early_only else None,
@@ -621,8 +658,41 @@ def run_policy_command(
     return run_policy_test(
         data=data, periods=periods, split=split, early_predictions=early, predictions=later,
         answer_days=source.answer_days, request=request, research=settings, make_specs=make_specs,
-        benchmark=benchmark, folder=root / test_id[:12], ledger=HoldoutLedger(holdout_dir, limit=settings.holdout_limit),
-        test_id=test_id, selection_trials=journal.count(), early_data=early_data, early_only=early_only, clock=clock,
+        benchmark=benchmark, folder=place, ledger=ledger, test_id=test_id, selection_trials=journal.count(),
+        early_data=early_data, early_only=early_only, train=train, clock=clock,
+    )  # fmt: skip
+
+
+def _require_early_inputs(
+    early_reason: str | None, early_data: Mapping[str, Any] | None, early_only: bool
+) -> None:
+    """시세를 읽기 전에 알 수 있는, 앞 시험을 할 수 없거나 통과할 수 없는 까닭이면 멈춘다."""
+    if early_reason is not None:
+        raise EarlyTestUnavailable(
+            f"the early test cannot be run ({early_reason}); a test without it cannot pass, "
+            "so nothing was trained and the holdout was not used"
+        )
+    if early_data is not None and early_data.get("survivors_only") and not early_only:
+        raise EarlyTestUnavailable(_SURVIVORS_MESSAGE)
+
+
+def _first_run_day(trading: Sequence[date], periods: PolicyPeriods) -> date:
+    """시험이 굴리는 가장 앞 날. 첫 결정에 앞 거래일이 있어야 하므로 둘째 거래일보다 이르면 멈춘다."""
+    first = periods.training[0] if periods.early_run is None else min(periods.training[0], periods.early_run[0])
+    if first < trading[1]:
+        raise ValueError(
+            f"the test runs from {first}, the first stored trading day, but its first decision needs "
+            "the trading day before it; store one more trading day before it"
+        )
+    return first
+
+
+def _holdout_attempt(
+    test_id: str, setting: AllocationSetting, split: HoldoutSplit, started_at: datetime
+) -> HoldoutAttempt:
+    return HoldoutAttempt(
+        experiment_id=test_id, model_name="allocation-policy", model_version=setting.id[:12], split=split,
+        started_at=require_aware(started_at, "clock"),
     )  # fmt: skip
 
 

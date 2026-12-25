@@ -26,7 +26,14 @@ from roboframework.backtest import (
     plan_policy_periods,
     split_holdout,
 )
-from roboframework.experiments import AllocationSetting, PortfolioChoice
+from roboframework.experiments import (
+    AllocationSetting,
+    AllocationTrial,
+    ExperimentJournal,
+    PortfolioChoice,
+    Proposal,
+    policy_test,
+)
 from roboframework.experiments.policy_test import (
     DEPLOY_FILE,
     EARLY_ONLY_FILE,
@@ -38,10 +45,17 @@ from roboframework.experiments.policy_test import (
     PolicyTestRequest,
     TrainedPolicy,
     build_deploy_policy,
+    prediction_spans,
+    run_policy_command,
     run_policy_test,
 )
 from roboframework.market import AssetClass, Instrument, Market
-from roboframework.models import AllocationDecision, AllocationInputs, AllocationRule
+from roboframework.models import (
+    AllocationDecision,
+    AllocationInputs,
+    AllocationRule,
+    experiment_from_json,
+)
 from tests.unit.roboframework.backtest.conftest import FakeMarketData, FakeStrategy
 
 UP = Instrument(market=Market.KR, symbol="000001", asset_class=AssetClass.STOCK)
@@ -58,6 +72,13 @@ FULL = {
     "start": "2019-08-01", "backfill_first_day": "2019-08-01", "survivors_only": False,
     "accepted_survivors_only": False, "delisted_count": 12,
 }  # fmt: skip
+# 명령의 몸통은 진짜 포트폴리오 명세(make_allocation_specs)로 굴린다.
+REAL = AllocationSetting(
+    rule="grpo",
+    values={"rounds": "5", "validation_days": "40"},
+    portfolios={"market_wide": PortfolioChoice(strategy="market_wide")},
+    seed=7,
+)
 SURVIVORS = FULL | {"survivors_only": True, "accepted_survivors_only": True, "delisted_count": 0}
 
 
@@ -73,8 +94,8 @@ def _weekdays(first: date, last: date) -> list[date]:
 class _Data(FakeMarketData):
     """2019년 8월부터 2024년 6월까지의 평일에, 오르는 종목과 내리는 종목. KOSPI200은 흔들린다."""
 
-    def __init__(self, first: date = date(2019, 8, 1)) -> None:
-        days = _weekdays(first, date(2024, 6, 28))
+    def __init__(self, first: date = date(2019, 8, 1), closed: tuple[date, ...] = ()) -> None:
+        days = [day for day in _weekdays(first, date(2024, 6, 28)) if day not in closed]
         rising, falling, high, low = [], [], 10_000.0, 10_000.0
         for _ in days:
             rising.append((round(high), round(high * 1.001)))
@@ -83,6 +104,19 @@ class _Data(FakeMarketData):
         kospi = [round(300 * (1.01 if number % 3 else 0.985) ** (number % 40)) for number in range(len(days))]
         super().__init__({UP: rising, DOWN: falling}, named={"KOSPI200": kospi})
         self.days = tuple(days)
+
+
+class _Whole(AllocationRule):
+    """첫 포트폴리오에 모두 맡기는 규칙(진짜 명세로 굴리는 명령의 몸통에서 배운 정책 대신)."""
+
+    @property
+    def name(self) -> str:
+        return "whole"
+
+    def _decide(self, inputs: AllocationInputs) -> AllocationDecision:
+        first = min(inputs.portfolios)
+        weights = {name: Decimal(1 if name == first else 0) for name in inputs.portfolios}
+        return AllocationDecision(weights=weights, cash=Decimal(0), settings={})
 
 
 class _Favorite(AllocationRule):
@@ -108,8 +142,9 @@ def _round(number: int, *, start: date, end: date, seed: int, is_best: bool) -> 
 class _Trainer:
     """train_policy 대신: 받은 인자를 기록하고, 씨앗마다 최선 바퀴(7은 2번, 8은 3번)를 낸다."""
 
-    def __init__(self) -> None:
+    def __init__(self, rule: AllocationRule | None = None) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.rule = rule or _Favorite()
 
     def __call__(self, **options: Any) -> TrainedPolicy:
         self.calls.append(options)
@@ -120,7 +155,7 @@ class _Trainer:
                    is_best=number == best or options["validation"] is None)
             for number in range(1, count + 1)
         )  # fmt: skip
-        return TrainedPolicy(rounds=rounds, files={"policy.json": b"{}"}, rule=_Favorite())
+        return TrainedPolicy(rounds=rounds, files={"policy.json": b"{}"}, rule=self.rule)
 
 
 def _specs(table: PredictionTable, model_days: Any) -> list[PortfolioSpec]:
@@ -303,8 +338,8 @@ class TestDeploy:
         options = {
             "data": world.data, "test_folder": world.root / "tests" / "one",
             "request": PolicyTestRequest(setting=SETTING, seed_count=2), "rounds": 2,
-            "predictions": world.walk(date(2020, 1, 2), world.days[-1]), "answer_days": 5,
-            "research": world.research, "make_specs": _specs, "benchmark": {},
+            "predictions": world.walk(world.days[world.days.index(date(2020, 1, 2)) - 5], world.days[-1]),
+            "answer_days": 5, "horizon_days": 5, "research": world.research, "make_specs": _specs, "benchmark": {},
             "folder": world.root / "tests" / "one" / "deploy", "train": world.trainer, "clock": lambda: NOW,
         } | changes  # fmt: skip
         return build_deploy_policy(**options)
@@ -391,3 +426,156 @@ def test_commands_refuse_an_unusable_trial(
     with pytest.raises(SystemExit):
         main(["deploy-policy", "1", "--rounds", "2", "--early-only", *common])
     assert not (tmp_path / "holdout").exists()
+
+
+class Command:
+    """run_policy_command를 처음부터 끝까지 돌리는 기록, 시세, 가짜 예측과 학습.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+
+    def __init__(
+        self, root: Path, research: ResearchSettings, experiment: Any, first: date = date(2019, 8, 1),
+        closed: tuple[date, ...] = (),
+    ) -> None:  # fmt: skip
+        self.root = root
+        self.closed = closed
+        self.research = dataclasses.replace(research, gap_days=210, fill_model="triangular", fill_seeds=2)
+        self.first = first
+        made = experiment()
+        self.answer_days = made.answer_days
+        self.journal = ExperimentJournal(root / "journal")
+        source = self.journal.begin(Proposal(experiment=made, reason="test", proposed_by="test"), self.research, NOW)
+        days = list(_Data(first, closed).days)
+        table = PredictionTable(prediction_name="p", days={day: {UP: 0.01, DOWN: -0.01} for day in days[-30:]})
+        self.journal.save_predictions(source, table, {day: {UP: 0.001, DOWN: -0.001} for day in days[-30:]})
+        self.journal.finish(
+            source, finished_at=NOW, seconds=1.0,
+            result={
+                "comparison": {"adjusted_sharpe": 0.5}, "whole": {"start": days[-30].isoformat()},
+                "folds": [{"validation_start": days[-30].isoformat(), "validation_end": days[-1].isoformat(),
+                           "training_end": days[-40].isoformat()}],
+                "prediction_fingerprint": table.fingerprint,
+            },
+        )  # fmt: skip
+        self.allocations = ExperimentJournal(root / "allocations")
+        trial = AllocationTrial(number=source, experiment_id=self.journal.read(source).experiment_id, setting=REAL)
+        self.trial = self.allocations.begin(Proposal(experiment=trial, reason="test", proposed_by="test"), self.research, NOW)
+        self.allocations.finish(
+            self.trial, finished_at=NOW, seconds=1.0,
+            result={"comparison": None, "whole": None, "folds": [], "allocation": {"rule": "grpo", "folds": []}},
+        )  # fmt: skip
+        self.trainer = _Trainer(_Whole())
+        self.works: list[Any] = []
+        self.loads = 0
+
+    def load(self) -> _Data:
+        self.loads += 1
+        return _Data(self.first, self.closed)
+
+    def run_in_process(self, work: Any) -> Any:
+        """새 프로세스 대신: 예측의 일을 받아 그날보다 앞의 자료로 배운 것처럼 꾸민 예측을 낸다."""
+        self.works.append(work)
+        days = list(_Data(self.first, self.closed).days)
+        lag = self.answer_days
+
+        def walk(first: date, last: date) -> ForwardPredictions:
+            span = [day for day in days if first <= day <= last]
+            return _forward(span, lambda number: days[days.index(span[number]) - lag])
+
+        horizon = experiment_from_json(work.args[1]).horizon_days
+        if work.func is policy_test._predict_all:
+            return walk(days[days.index(date(2020, 1, 2)) - horizon], days[-1])
+        periods, last = work.args[2], work.args[4]
+        # 진짜 예측과 같은 기간: 굴리기의 첫날보다 예측 기간만큼 앞에서 시작한다.
+        early_span, later_span = prediction_spans(days, periods, horizon, last)
+        trained = days[days.index(early_span[0]) - lag]
+        early = _forward([day for day in days if early_span[0] <= day <= early_span[1]], lambda number: trained)
+        return early, walk(*later_span)
+
+    def run(self, **changes: Any) -> dict[str, Any]:
+        options = {
+            "allocations": self.allocations, "journal": self.journal, "settings": self.research,
+            "load_data": self.load, "trial": self.trial, "seed_count": 2, "holdout_dir": self.root / "holdout",
+            "folder": self.root / "policy_tests", "early_reason": None, "early_data": FULL,
+            "clock": lambda: NOW, "train": self.trainer, "run_in_process": self.run_in_process,
+        } | changes  # fmt: skip
+        return run_policy_command(**options)
+
+
+class TestCommand:
+    """명령의 몸통(policy-test, --early-only, deploy-policy)을 가짜 시세로 처음부터 끝까지 돌린다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+
+    @pytest.fixture
+    def benchmarks(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[date, date]]:
+        """run_benchmark를 부른 기간을 적는다(진짜 바구니를 그대로 굴린다)."""
+        calls: list[tuple[date, date]] = []
+        real = policy_test.run_benchmark
+
+        def recorded(data: Any, start: date, end: date) -> Any:
+            calls.append((start, end))
+            return real(data, start, end)
+
+        monkeypatch.setattr(policy_test, "run_benchmark", recorded)
+        return calls
+
+    def test_policy_test_and_deploy_policy_run_to_the_end(
+        self, tmp_path: Path, settings: ResearchSettings, experiment: Any, benchmarks: list
+    ) -> None:
+        command = Command(tmp_path, settings, experiment)
+        days = list(_Data().days)
+        found = command.run()
+        assert set(found) >= {"early", "late", "rounds", "early_data"} and found["early_data"] == FULL
+        # 바구니는 둘째 거래일 뒤의, 앞 시험을 굴리는 첫날부터 잰다.
+        early_run_start = date.fromisoformat(found["periods"]["early_run"]["start"])
+        assert benchmarks == [(early_run_start, days[-1])] and early_run_start > days[1]
+        assert found["late"]["holdout_attempt_count"] == 1 and len(command.works) == 1
+        # 끝난 시험은 예측하지 않고 그 결과를 낸다.
+        assert command.run() == found and len(command.works) == 1
+        # 장부가 받지 않을 시험은 예측하기 전에 멈춘다.
+        test_file = tmp_path / "policy_tests" / found["id"][:12] / TEST_FILE
+        saved = json.loads(test_file.read_text(encoding="utf-8"))
+        test_file.unlink()
+        with pytest.raises(HoldoutAlreadyUsedError):
+            command.run()
+        assert len(command.works) == 1
+        # 운용할 정책: 시험이 통과한 것으로 두고(가짜 규칙의 성적과 상관없이) 끝까지 만든다.
+        test_file.write_text(json.dumps(saved | {"passed": True, "why": None}), encoding="utf-8")
+        deployed = command.run(deploy=True, rounds=saved["rounds"]["chosen"])
+        assert deployed["based_on"]["early_data"] == FULL and deployed["performance"] is None
+        first_2020 = next(day for day in days if day >= date(2020, 1, 2))
+        assert benchmarks[-1] == (first_2020, days[-1])
+        assert command.works[-1].func is policy_test._predict_all
+
+    def test_early_only_runs_to_the_end(
+        self, tmp_path: Path, settings: ResearchSettings, experiment: Any, benchmarks: list
+    ) -> None:
+        command = Command(tmp_path, settings, experiment)
+        found = command.run(early_data=SURVIVORS, early_only=True)
+        assert found["early_only"] is True and found["passed"] is None and "late" not in found
+        validation_end = date.fromisoformat(found["periods"]["validation"]["end"])
+        assert benchmarks[0][1] == validation_end and command.works[0].args[4] == validation_end
+        assert not (tmp_path / "holdout").exists()
+
+    def test_stops_before_predicting(
+        self, tmp_path: Path, settings: ResearchSettings, experiment: Any, benchmarks: list
+    ) -> None:
+        command = Command(tmp_path, settings, experiment)
+        # 시세를 읽기 전에 알 수 있는 것: 앞 시험을 할 수 없음, 살아남은 종목뿐인 자료의 시험.
+        with pytest.raises(EarlyTestUnavailable, match="no --early-start was given"):
+            command.run(early_reason="no --early-start was given", early_data=None)
+        with pytest.raises(EarlyTestUnavailable, match="only the survivors"):
+            command.run(early_data=SURVIVORS)
+        assert command.loads == 0 and command.works == []
+        # 1월 1일이 쉬는 날이고 2020년 앞의 거래일이 워밍업만큼(60일)만 있으면 앞 시험이 시세의 첫날부터
+        # 굴러야 해 첫 결정의 앞 거래일이 없다. 예측 앞에서 멈춘다.
+        weekdays = _weekdays(date(2019, 1, 1), date(2019, 12, 31))
+        short = Command(
+            tmp_path / "short", settings, experiment, first=weekdays[-60], closed=(date(2020, 1, 1),)
+        )
+        with pytest.raises(ValueError, match="store one more trading day before it"):
+            short.run()
+        assert short.works == [] and benchmarks == [] and short.trainer.calls == []
