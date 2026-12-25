@@ -10,7 +10,7 @@ import logging
 import os
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -223,6 +223,45 @@ class DelistedList:
             },
         )
         return previous
+
+    def copy_from(
+        self, source_dir: str | os.PathLike[str], market: Market, *, now: datetime
+    ) -> bool:
+        """다른 폴더의 목록과 기간 기록을 바이트 그대로 옮긴다. 바꿨으면 참이다."""
+        source = DelistedList(source_dir)
+        try:
+            content = source.path(market).read_bytes()
+        except FileNotFoundError:
+            return False
+        except OSError as error:
+            raise StorageError(f"cannot read {source.path(market)}: {error}") from error
+        coverage_source = source._coverage_path(market)
+        coverage = coverage_source.read_bytes() if coverage_source.exists() else None
+        path, coverage_path = self.path(market), self._coverage_path(market)
+        ours = path.read_bytes() if path.exists() else None
+        our_coverage = coverage_path.read_bytes() if coverage_path.exists() else None
+        if ours == content and our_coverage == coverage:
+            return False
+        stamp = now.strftime("%Y%m%dT%H%M%S")
+        if ours is not None:
+            old = ours
+            write_atomically(
+                path.with_name(f"delisted.{stamp}.csv"), lambda temporary: temporary.write_bytes(old)
+            )
+        if our_coverage is not None:
+            old_coverage = our_coverage
+            write_atomically(
+                coverage_path.with_name(f"delisted.{stamp}.json"),
+                lambda temporary: temporary.write_bytes(old_coverage),
+            )
+        # 목록을 먼저 쓴다. 기간 기록을 쓰기 전에 멈추면 해시가 달라 부분 목록으로 읽힌다.
+        write_atomically(path, lambda temporary: temporary.write_bytes(content))
+        if coverage is None:
+            coverage_path.unlink(missing_ok=True)
+        else:
+            record = coverage
+            write_atomically(coverage_path, lambda temporary: temporary.write_bytes(record))
+        return True
 
     def _coverage_path(self, market: Market) -> Path:
         return market_folder(self._data_dir, _DELISTED_KIND, market) / _COVERAGE_FILE
@@ -516,16 +555,38 @@ class BackfillMerge:
     adjusted_symbols: tuple[str, ...] = ()
     mismatched_symbols: tuple[str, ...] = ()
     excluded_symbols: tuple[str, ...] = ()
+    dropped_symbols: tuple[str, ...] = ()
+    delisted_copied: bool = False
     index_added: dict[str, int] = field(default_factory=dict)
     groups_added: tuple[str, ...] = ()
+
+
+def adjusted_basis_differences(
+    source_dir: str | os.PathLike[str],
+    target_dir: str | os.PathLike[str],
+    symbols: Sequence[str],
+    market: Market = Market.KR,
+) -> tuple[str, ...]:
+    """합치기가 수정주가 기준이 달라 옮기지 않을 종목을 쓰지 않고 미리 돌려준다.
+
+    @doc: knowledge/semantic/design/Data.md#1613-합치기-전-점검
+    """
+    start = date(LISTED_SHARES_FROM_YEAR, 1, 1)
+    return AdjustedDailyBarStore(target_dir).basis_differences(
+        market, AdjustedDailyBarStore(source_dir), symbols, (start, start + _BASIS_SPAN)
+    )
 
 
 def merge_backfill(
     source_dir: str | os.PathLike[str],
     target_dir: str | os.PathLike[str],
     market: Market = Market.KR,
+    *,
+    now: datetime | None = None,
 ) -> BackfillMerge:
     """사본 폴더(source_dir)에서 받은 2019년까지의 자료를 운영 폴더(target_dir)로 합친다.
+
+    now는 바꾼 폐지 목록을 남기는 이름에 쓴다.
 
     @doc: knowledge/semantic/design/Data.md#1612-사본에서-합치기
     """
@@ -542,12 +603,11 @@ def merge_backfill(
     source_adjusted = AdjustedDailyBarStore(source_dir)
     target_adjusted = AdjustedDailyBarStore(target_dir)
     # 순환 가져오기를 피한다(점검 모듈이 이 모듈의 기록 형식을 쓴다).
-    from roboframework.storage.backfill_check import seam_mismatches
+    from roboframework.storage.backfill_check import seam_result
 
     # 이음매가 어긋난 종목은 2020년 앞을 옮기면 이음매에서 가짜 수익이 생긴다.
-    excluded = seam_mismatches(source_dir, market)
-    for symbol in excluded:
-        _LOG.warning("adjusted factor of %s breaks at 2020-01-02, it is not merged", symbol)
+    seams = seam_result(source_dir, market)
+    excluded = seams.mismatched
     candidates = sorted(
         instrument.symbol
         for instrument, first in source_adjusted.first_days(market).items()
@@ -558,13 +618,35 @@ def merge_backfill(
     source_series = {
         name: source_closes.read(market, name, date.min, last) for name in _MERGED_SERIES
     }
-    if not has_stocks and not candidates and not any(source_series.values()):
+    if not has_stocks and not candidates and not excluded and not any(source_series.values()):
         # 경로를 잘못 주었거나 채우기를 아직 돌리지 않았다. 0으로 끝내면 합친 줄 안다.
         raise StorageError(f"{source_dir} has no backfilled data before 2020")
+    if seams.blocks:
+        raise StorageError(
+            f"adjusted factors of {len(excluded)} of {seams.checked} instruments break at "
+            f"2020-01-02 in {source_dir}; run `backfill check` and fix the copy first"
+        )
+    for symbol in excluded:
+        _LOG.warning("adjusted factor of %s breaks at 2020-01-02, it is not merged", symbol)
+    status_log = BackfillStatusLog(target_dir)
     # 표시를 자료보다 먼저 옮겨, 운영 폴더에 표시 없는 앞쪽 종목 자료가 생기지 않게 한다.
+    # 도중에 끊겨도 "다 있음"으로 읽히지 않게 살아남은 종목만으로 먼저 쓰고, 마지막에 바꾼다.
     if source_status is not None:
-        BackfillStatusLog(target_dir).write(market, source_status)
+        status_log.write(market, replace(source_status, survivors_only=True))
     raw_years = target_raw.merge_backfill(market, source_raw, excluded)
+    # 앞선 합치기로 옮긴 그 종목의 2020년 앞 행도 지운다.
+    dropped_raw = {
+        instrument.symbol
+        for instrument, (first, _) in target_raw.listed_ranges(market).items()
+        if instrument.symbol in excluded and first.year < LISTED_SHARES_FROM_YEAR
+    }
+    dropped_adjusted = {
+        instrument.symbol
+        for instrument, first in target_adjusted.first_days(market).items()
+        if instrument.symbol in excluded and first.year < LISTED_SHARES_FROM_YEAR
+    }
+    target_raw.drop_backfill(market, dropped_raw)
+    target_adjusted.drop_backfill(market, dropped_adjusted)
 
     start = date(LISTED_SHARES_FROM_YEAR, 1, 1)
     adjusted_years, mismatched = target_adjusted.merge_backfill(
@@ -607,12 +689,18 @@ def merge_backfill(
                 first_day=records[symbol].first_day, state=BackfillState.UNCHECKED
             )
     target_progress.update_symbols(market, records)
+    copied = DelistedList(target_dir).copy_from(source_dir, market, now=now or datetime.now())
+    # 모든 자료를 쓴 뒤에야 사본의 표시(살아남은 종목만이 아님일 수 있음)를 쓴다.
+    if source_status is not None:
+        status_log.write(market, source_status)
     return BackfillMerge(
         raw_years=raw_years,
         adjusted_years=adjusted_years,
         adjusted_symbols=tuple(movable),
         mismatched_symbols=tuple(mismatched),
         excluded_symbols=excluded,
+        dropped_symbols=tuple(sorted(dropped_raw | dropped_adjusted)),
+        delisted_copied=copied,
         index_added=index_added,
         groups_added=tuple(sorted(new_groups)),
     )

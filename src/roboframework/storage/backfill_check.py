@@ -21,6 +21,7 @@ from roboframework.storage.backfill import (
     BackfillStatusLog,
     DelistedList,
     SymbolProgress,
+    adjusted_basis_differences,
 )
 from roboframework.storage.daily_bars import LISTED_SHARES_FROM_YEAR
 from roboframework.storage.files import StorageError, market_folder
@@ -46,7 +47,9 @@ SEAM_TOLERANCE = 0.005
 # @doc: knowledge/semantic/design/Data.md#1613-합치기-전-점검
 PROBLEM_LIMIT = 50
 # 이음매가 어긋난 종목이 견준 종목의 이 몫을 넘을 때만 합치기를 막는다.
-_SEAM_BLOCKING_SHARE = 0.01
+# 합치기(16.12)도 같은 상수로 쓰기 전에 멈춘다.
+# @doc: knowledge/semantic/design/Data.md#1612-사본에서-합치기
+SEAM_BLOCKING_SHARE = 0.01
 _SHARE_CHANGE = 5
 _EMPTY_SHARE = 0.5
 _EMPTY_MIN_ROWS = 20
@@ -164,6 +167,10 @@ def check_backfill(
 
     status = BackfillStatusLog(source).read(market)
     has_stocks = bool(raw.days or adjusted.days)
+    calendar = set(IndexCloseStore(source).read(market, _INDEX, date(1990, 1, 1), _LAST_BACKFILL_DAY))
+    if not has_stocks and not calendar:
+        # 경로를 잘못 주었거나 채우기를 돌리지 않았다. 합치기도 거부한다.
+        raise StorageError(f"{source} has no backfilled data before {LISTED_SHARES_FROM_YEAR}")
     if has_stocks and status is None:
         problems.add("no_status", "status.json is missing")
     first_day = status.first_day if status is not None else _first_of(raw)
@@ -173,7 +180,6 @@ def check_backfill(
     delisted = {entry.symbol: entry.delisted_on for entry in listed.entries} if listed else {}
     _check_progress(problems, raw_2020, records, delisted, first_day)
 
-    calendar = set(IndexCloseStore(source).read(market, _INDEX, date(1990, 1, 1), _LAST_BACKFILL_DAY))
     if has_stocks and not calendar:
         problems.add(
             "no_calendar",
@@ -200,12 +206,17 @@ def check_backfill(
         problems.add("seam_mismatch", seam.describe())
     for symbol in sorted(unchecked):
         problems.add("unchecked", symbol)
+    # 합치기가 기준이 달라 옮기지 않고 UNCHECKED로 적을 종목(16.12의 3).
+    skipped = {seam.symbol for seam in mismatched}
+    candidates = [symbol for symbol in adjusted_by_symbol if symbol not in skipped]
+    for symbol in adjusted_basis_differences(source, target, candidates, market):
+        problems.add("adjusted_basis_differs", symbol)
     later = _later_files(source, target, market)
     for name in later["different"] + later["only_source"] + later["only_target"]:
         problems.add("later_files_differ", name)
 
     # 이음매는 몇 종목뿐이면 알리기만 한다. 합치기가 그 종목의 2020년 앞을 옮기지 않는다.
-    seam_blocks = len(mismatched) > checked * _SEAM_BLOCKING_SHARE
+    seam_blocks = _seam_blocks(checked, len(mismatched))
     return BackfillCheck(
         blocking=tuple(
             name
@@ -505,10 +516,28 @@ def _tolerance(*points: _Point) -> float:
     return max([SEAM_TOLERANCE, *steps])
 
 
-def seam_mismatches(
-    source_dir: str | os.PathLike[str], market: Market = Market.KR
-) -> tuple[str, ...]:
-    """사본 폴더에서 2020-01-02를 잇는 곳의 수정주가 비율이 어긋난 종목을 돌려준다.
+@dataclass(frozen=True, slots=True)
+class SeamResult:
+    """사본의 2020-01-02 이음매를 견준 결과.
+
+    @doc: knowledge/semantic/design/Data.md#1613-합치기-전-점검
+    """
+
+    checked: int
+    mismatched: tuple[str, ...]
+
+    @property
+    def blocks(self) -> bool:
+        """어긋난 종목이 견준 종목의 SEAM_BLOCKING_SHARE를 넘으면 참이다."""
+        return _seam_blocks(self.checked, len(self.mismatched))
+
+
+def _seam_blocks(checked: int, mismatched: int) -> bool:
+    return mismatched > checked * SEAM_BLOCKING_SHARE
+
+
+def seam_result(source_dir: str | os.PathLike[str], market: Market = Market.KR) -> SeamResult:
+    """사본 폴더에서 2020-01-02를 잇는 곳의 수정주가 비율을 견준다.
 
     @doc: knowledge/semantic/design/Data.md#1613-합치기-전-점검
     """
@@ -516,7 +545,7 @@ def seam_mismatches(
     raw_groups = {symbol: (begin, end) for symbol, begin, end in raw.groups()}
     adjusted_groups = {symbol: (begin, end) for symbol, begin, end in adjusted.groups()}
     seams = _seams(raw, adjusted, raw_groups, adjusted_groups, raw_2020, adjusted_2020)
-    return tuple(seam.symbol for seam in seams if seam.mismatched)
+    return SeamResult(len(seams), tuple(seam.symbol for seam in seams if seam.mismatched))
 
 
 def _seams(

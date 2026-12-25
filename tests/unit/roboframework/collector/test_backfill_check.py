@@ -33,8 +33,9 @@ from roboframework.storage.backfill import (
 from roboframework.storage.backfill_check import (
     BLOCKING,
     check_backfill,
-    seam_mismatches,
+    seam_result,
 )
+from roboframework.storage.files import StorageError
 
 KR = Market.KR
 NEW = date(2020, 1, 2)
@@ -451,7 +452,7 @@ def test_few_seam_mismatches_do_not_block(tmp_path: Path) -> None:
     source, target = tmp_path / "copy", tmp_path / "real"
     put_seams(source, SEAMS)
     seed_2020(target)
-    assert seam_mismatches(source) == ("002380",)
+    assert seam_result(source).mismatched == ("002380",) and not seam_result(source).blocks
     result = check_backfill(source, target)
     assert result.seam_checked == len(SEAMS)
     assert result.problems["seam_mismatch"] == ("002380 2019-12-30->2020-01-02 factor 0.878->1",)
@@ -574,3 +575,68 @@ def test_share_changes_are_listed_by_size(tmp_path: Path) -> None:
     )
     listed = check_backfill(None, tmp_path).problems["unadjusted_share_change"]
     assert [item.split()[0] for item in listed] == ["000009", "000001"]
+
+
+def files_under(folder: Path) -> dict[str, bytes]:
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
+    return {
+        str(path.relative_to(folder)): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file() and path.name != ".lock"
+    }
+
+
+def test_merge_stops_before_writing_when_many_seams_break(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#1612-사본에서-합치기"""
+
+    def rebase(raw: Prices, adjusted: Prices, calendar: set[date]) -> None:
+        adjusted[A] = {day: Decimal(150) for day in adjusted[A]}
+
+    source, target = build(tmp_path, rebase)
+    before = files_under(target)
+    # 견준 두 종목 가운데 하나(1%를 넘음)가 어긋났다.
+    with pytest.raises(StorageError, match="break at 2020-01-02"):
+        merge_backfill(source, target)
+    assert files_under(target) == before
+
+
+def test_merge_drops_rows_moved_before_an_exclusion(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#1612-사본에서-합치기"""
+    source, target = tmp_path / "copy", tmp_path / "real"
+    put_seams(source, SEAMS)
+    # 앞선 합치기가 002380의 2020년 앞을 이미 옮겼다.
+    put_seams(target, {symbol: SEAMS[symbol] for symbol in ("002380", "096300")})
+    BackfillStatusLog(source).write(KR, BackfillStatus(first_day=FIRST, survivors_only=True))
+    merged = merge_backfill(source, target)
+    assert merged.excluded_symbols == ("002380",) and merged.dropped_symbols == ("002380",)
+    ranges = {item.symbol: first for item, (first, _) in RawDailyBarStore(target).listed_ranges(KR).items()}
+    assert ranges["002380"] == NEW and ranges["096300"] == date(2019, 12, 30)
+    firsts = {item.symbol: first for item, first in AdjustedDailyBarStore(target).first_days(KR).items()}
+    assert firsts["002380"] == NEW and firsts["096300"] == date(2019, 12, 30)
+    assert merge_backfill(source, target).dropped_symbols == ()
+
+
+def test_basis_changed_in_the_real_folder_is_counted(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#1613-합치기-전-점검"""
+    source, target = build(tmp_path)
+    # 진짜 폴더의 A는 그사이 배당락으로 수정 기준이 바뀌었다.
+    AdjustedDailyBarStore(target).replace(
+        KR, {A: [AdjustedDay(day=NEW, bar=bar(A, NEW, Decimal(110)))]}
+    )
+    result = check_backfill(source, target)
+    assert result.problems["adjusted_basis_differs"] == ("000001",)
+    assert result.blocking == ()
+    assert merge_backfill(source, target).mismatched_symbols == ("000001",)
+
+
+def test_check_fails_on_a_copy_without_backfilled_data(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#1613-합치기-전-점검"""
+    source, target = tmp_path / "copy", tmp_path / "real"
+    seed_2020(source)
+    seed_2020(target)
+    with pytest.raises(StorageError, match="no backfilled data"):
+        check_backfill(source, target)
+    code, summary = run(["check", "--source-dir", str(source), "--data-dir", str(target)], capsys)
+    assert code == 2 and "no backfilled data" in str(summary["error"])

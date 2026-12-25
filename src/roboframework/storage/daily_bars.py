@@ -288,6 +288,12 @@ class RawDailyBarStore:
             _merge_years(self._folder(market), tables, _raw_schema)
         return tuple(sorted(tables))
 
+    def drop_backfill(self, market: Market, symbols: Iterable[str]) -> tuple[int, ...]:
+        """LISTED_SHARES_FROM_YEAR 앞 해 파일에서 symbols의 행을 지우고 바뀐 해를 돌려준다."""
+        folder = self._folder(market)
+        with write_lock(folder):
+            return _drop_years(folder, symbols, _raw_schema)
+
     def _rows(
         self, market: Market, start: date, end: date, symbols: Iterable[str] | None
     ) -> Iterator["_Row"]:
@@ -393,6 +399,32 @@ class AdjustedDailyBarStore:
             tables = {year: table for year, table in tables.items() if table.num_rows}
             _merge_years(folder, tables, _adjusted_schema)
         return tuple(sorted(tables)), mismatched
+
+    def basis_differences(
+        self,
+        market: Market,
+        source: "AdjustedDailyBarStore",
+        symbols: Iterable[str],
+        basis: tuple[date, date],
+    ) -> tuple[str, ...]:
+        """쓰지 않고 merge_backfill과 같은 견주기만 해 수정 기준이 다른 종목을 돌려준다."""
+        wanted = sorted(set(symbols))
+        if not wanted:
+            return ()
+        start, end = basis
+        ours = _basis_bars(source.read_days(market, start, end, wanted))
+        theirs = _basis_bars(self.read_days(market, start, end, wanted))
+        return tuple(
+            symbol
+            for symbol in wanted
+            if not _same_basis(ours.get(symbol, {}), theirs.get(symbol, {}))
+        )
+
+    def drop_backfill(self, market: Market, symbols: Iterable[str]) -> tuple[int, ...]:
+        """LISTED_SHARES_FROM_YEAR 앞 해 파일에서 symbols의 행을 지우고 바뀐 해를 돌려준다."""
+        folder = self._folder(market)
+        with write_lock(folder):
+            return _drop_years(folder, symbols, _adjusted_schema)
 
     def _stored_day(
         self, folder: Path, market: Market, instrument: Instrument, day: date
@@ -568,6 +600,26 @@ def _merge_years(
             kept = stored.join(keys, ["symbol", "start"], join_type="left anti")
             table = pa.concat_tables([kept.cast(year_schema), table])
         write_table(path, table)
+
+
+def _drop_years(
+    folder: Path, symbols: Iterable[str], schema: Callable[[int], pa.Schema]
+) -> tuple[int, ...]:
+    """LISTED_SHARES_FROM_YEAR 앞 해 파일에서 symbols의 행을 지운다. 잠금은 부르는 쪽이 잡는다."""
+    dropped = sorted(set(symbols))
+    if not dropped:
+        return ()
+    changed = []
+    for year in sorted(_stored_years(folder)):
+        if year >= LISTED_SHARES_FROM_YEAR:
+            continue
+        path = _year_path(folder, year)
+        stored = read_table(path, schema(year))
+        kept = stored.filter(~pc.field("symbol").isin(dropped))
+        if kept.num_rows != stored.num_rows:
+            write_table(path, kept)
+            changed.append(year)
+    return tuple(changed)
 
 
 def _raw_schema(year: int) -> pa.Schema:

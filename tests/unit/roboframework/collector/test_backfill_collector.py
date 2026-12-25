@@ -4,6 +4,8 @@
 """
 
 import json
+import shutil
+import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
@@ -13,7 +15,12 @@ from pathlib import Path
 import pytest
 
 from roboframework.collector import CollectionStopped, DailyBarCollector
-from roboframework.collector.backfill import Backfiller, BackfillWindow, _live_source, main
+from roboframework.collector.backfill import (
+    Backfiller,
+    BackfillWindow,
+    _live_source,
+    main,
+)
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
 from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.kis import KisDailyRecord
@@ -24,8 +31,9 @@ from roboframework.storage import (
     IndexCloseStore,
     RawDailyBarStore,
     SecurityGroupStore,
+    daily_bars,
+    files,
 )
-from roboframework.storage import daily_bars
 from roboframework.storage.backfill import (
     BACKFILL_FIRST_DAY,
     BackfillProgressLog,
@@ -701,3 +709,107 @@ def test_merge_refuses_a_copy_without_backfilled_data(tmp_path: Path) -> None:
     code = main(["merge", "--source-dir", str(tmp_path / "typo"), "--data-dir", str(operating)])
     assert code == 1
     assert files_under(operating) == files
+
+
+class Stopped(Exception):
+    """파일을 바꿔 넣는 자리에서 일부러 멈춘다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+
+
+def stop_at(monkeypatch: pytest.MonkeyPatch, count: int) -> None:
+    """count번째 바꿔치기 쓰기에서 멈추게 한다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    original = files.write_atomically
+    calls = [0]
+
+    def write(path: Path, writer: Callable[[Path], None]) -> None:
+        calls[0] += 1
+        if calls[0] == count:
+            raise Stopped(str(path))
+        original(path, writer)
+
+    for name, module in list(sys.modules.items()):
+        if name.startswith("roboframework.") and getattr(module, "write_atomically", None) is original:
+            monkeypatch.setattr(module, "write_atomically", write)
+
+
+def claims_all_without_delisted(folder: Path) -> bool:
+    """표시가 "다 있음"인데 폐지 종목의 자료나 목록이 없거나 일부이면 참이다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    status = read_backfill_status(folder, KR)
+    if status is None or status.survivors_only:
+        return False
+    listed = DelistedList(folder).read(KR)
+    if listed is None or listed.coverage.partial:
+        return True
+    raw = RawDailyBarStore(folder).read_bars(KR, FIRST, LAST)
+    adjusted = AdjustedDailyBarStore(folder).read_bars(KR, FIRST, LAST)
+    records = BackfillProgressLog(folder).read_symbols(KR)
+    return not (C in raw and C in adjusted and C.symbol in records)
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["first", "again"])
+def test_merge_stopped_anywhere_never_claims_all_delisted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#1612-사본에서-합치기"""
+    copy, operating = tmp_path / "copy", tmp_path / "operating"
+    seed_2020(copy)
+    seed_2020(operating)
+    put_delisted(copy, DELISTED_TEXT)
+    history = FakeHistory()
+    backfiller(copy).backfill_stocks(history)
+    backfiller(copy).backfill_indexes(history)
+    assert not read_backfill_status(copy, KR).survivors_only  # type: ignore[union-attr]
+    if again:
+        # 이미 "다 있음"인 폴더에 다시 합친다.
+        merge_backfill(copy, operating, now=SATURDAY)
+    count = 0
+    while True:
+        count += 1
+        folder = tmp_path / f"run{count}"
+        shutil.copytree(operating, folder)
+        with monkeypatch.context() as patch:
+            stop_at(patch, count)
+            try:
+                merge_backfill(copy, folder, now=SATURDAY)
+            except Stopped:
+                assert not claims_all_without_delisted(folder), count
+                status = read_backfill_status(folder, KR)
+                assert again or status is None or status.survivors_only, count
+                continue
+        break
+    assert count > (5 if again else 10)
+    assert read_backfill_status(folder, KR) == read_backfill_status(copy, KR)
+    assert not claims_all_without_delisted(folder)
+
+
+def test_merge_moves_the_delisted_list_so_stocks_keep_the_marker(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#1612-사본에서-합치기"""
+    copy, operating = tmp_path / "copy", tmp_path / "operating"
+    seed_2020(copy)
+    seed_2020(operating)
+    put_delisted(copy, DELISTED_TEXT)
+    history = FakeHistory()
+    backfiller(copy).backfill_stocks(history)
+    backfiller(copy).backfill_indexes(history)
+    result = merge_backfill(copy, operating, now=SATURDAY)
+    assert result.delisted_copied
+    ours, theirs = DelistedList(operating).read(KR), DelistedList(copy).read(KR)
+    assert ours == theirs and ours is not None and not ours.coverage.partial
+    # 진짜 폴더에서 종목 채우기를 돌려도 표시가 되돌아가지 않는다.
+    again = backfiller(operating).backfill_stocks(FakeHistory())
+    assert again.finished and not again.survivors_only
+    assert not read_backfill_status(operating, KR).survivors_only  # type: ignore[union-attr]
+    # 운영 폴더의 목록이 다르면 앞의 것을 남기고 바꾼다.
+    put_delisted(operating, "symbol,delisted_on\n051170,2019-11-15\n")
+    assert merge_backfill(copy, operating, now=WEEKDAY_NOON).delisted_copied
+    assert DelistedList(operating).read(KR) == theirs
+    assert DelistedList(operating).path(KR).with_name("delisted.20261228T120000.csv").exists()
+    assert not merge_backfill(copy, operating, now=WEEKDAY_NOON).delisted_copied

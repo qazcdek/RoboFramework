@@ -844,10 +844,10 @@ def _check(source_dir: Path | None, data_dir: Path) -> int:
     return _EXIT_STOPPED if checked.blocking else _EXIT_FINISHED
 
 
-def _merge(source_dir: Path, data_dir: Path) -> int:
+def _merge(source_dir: Path, data_dir: Path, now: datetime) -> int:
     """사본 폴더의 앞쪽 자료를 운영 폴더로 합치고 결과를 한 줄 JSON으로 낸다."""
     try:
-        merged = merge_backfill(source_dir, data_dir)
+        merged = merge_backfill(source_dir, data_dir, now=now)
     except (StorageError, ValueError, OSError) as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False))
         return _EXIT_STOPPED
@@ -859,6 +859,8 @@ def _merge(source_dir: Path, data_dir: Path) -> int:
                 "adjusted_symbols": len(merged.adjusted_symbols),
                 "mismatched_symbols": list(merged.mismatched_symbols),
                 "excluded_symbols": list(merged.excluded_symbols),
+                "dropped_symbols": list(merged.dropped_symbols),
+                "delisted_copied": merged.delisted_copied,
                 "index_added": merged.index_added,
                 "groups_added": list(merged.groups_added),
             },
@@ -880,17 +882,17 @@ def main(
     """
     parser = _parser()
     args = parser.parse_args(argv)
+    now = (clock if clock is not None else lambda: datetime.now(_MARKET.timezone))()
     if args.target == "import-delisted":
         if not args.files:
             parser.error("import-delisted needs the downloaded files")
-        now = (clock if clock is not None else lambda: datetime.now(_MARKET.timezone))()
         return _import_delisted(args, now)
     if args.files:
         parser.error(f"{args.target} takes no files")
     if args.target == "merge":
         if args.source_dir is None:
             parser.error("merge needs --source-dir")
-        return _merge(args.source_dir, args.data_dir)
+        return _merge(args.source_dir, args.data_dir, now)
     if args.target == "check":
         return _check(args.source_dir, args.data_dir)
     if args.token_path is None:
