@@ -48,7 +48,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
         print(f"error: {error}", file=sys.stderr)
         return EXIT_REFUSED
     try:
-        answer = _run(args, paths)
+        answer = _run(args, paths, env)
     except (AgentRefused, AgentFileError, ValueError) as error:
         print(f"error: {type(error).__name__}: {error}", file=sys.stderr)
         return EXIT_REFUSED
@@ -88,7 +88,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run(args: argparse.Namespace, paths: AgentPaths) -> Any:
+def _run(args: argparse.Namespace, paths: AgentPaths, env: Mapping[str, str]) -> Any:
     from roboframework.agents import actions, journal
 
     now = dt.datetime.now(dt.UTC)
@@ -99,7 +99,8 @@ def _run(args: argparse.Namespace, paths: AgentPaths) -> Any:
     if args.command == "status":
         from roboframework.agents.settings import load_settings
 
-        return journal.agent_status(paths, load_settings(paths.settings_file), now=now)
+        return journal.agent_status(paths, load_settings(paths.settings_file), now=now,
+                                    spent=journal.agent_spent(now, env))
     if args.command == "runs":
         if args.action == "list":
             return journal.list_runs(paths, args.agent)

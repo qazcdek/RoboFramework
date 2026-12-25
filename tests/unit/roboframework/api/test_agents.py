@@ -47,11 +47,25 @@ def client(tmp_path: Path):
         yield test
 
 
-def test_read_cards_card_and_status(client) -> None:
+def test_status_shows_agent_spending(client, tmp_path: Path, monkeypatch) -> None:
+    """상태는 API 프로세스의 `ROBOFRAMEWORK_LLM_DIR`(자리만 자식에게 넘김)의 비용 기록에서 `agent.` 무리가 오늘과
+    이번 달에 쓴 원화를 보인다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#6-테스트
+    """
+    llm_dir = tmp_path / "llm"
+    llm_dir.mkdir()
+    monkeypatch.setenv("ROBOFRAMEWORK_LLM_DIR", str(llm_dir))
+    status = client.get("/v1/agents/status").json()
+    assert status["spent"] == {"today_krw": "0", "month_krw": "0", "free_shadow_today_krw": "0"}
+
+
+def test_read_cards_card_and_status(client, monkeypatch) -> None:
     """목록, 일지, 상태를 자식 프로세스가 읽어 그대로 돌려준다. 읽기는 아무 파일도 만들지 않는다.
 
     @doc: knowledge/semantic/design/EngineApi.md#6-테스트
     """
+    monkeypatch.delenv("ROBOFRAMEWORK_LLM_DIR", raising=False)
     before = sorted(str(path) for path in client.root.rglob("*"))
     listing = client.get("/v1/agents/cards")
     assert listing.status_code == 200 and listing.json()["cards"][0]["card_id"] == CARD
@@ -60,6 +74,7 @@ def test_read_cards_card_and_status(client) -> None:
     assert card.status_code == 200 and card.json()["title"] == "지어낸 카드"
     status = client.get("/v1/agents/status")
     assert status.status_code == 200 and status.json()["stopped"] is False
+    assert status.json()["spent"] == {"error": "LLMBudgetError"}  # 비용 기록의 자리가 없으면 종류만 보인다
     assert sorted(str(path) for path in client.root.rglob("*")) == before
     missing = client.get("/v1/agents/cards/c-" + "f" * 16)
     assert missing.status_code == 404 and missing.json()["error"]["code"] == "card_not_found"

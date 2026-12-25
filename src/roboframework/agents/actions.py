@@ -22,7 +22,7 @@ _CARD_ID = re.compile(r"c-[0-9a-f]{16}")
 
 def decide(paths: AgentPaths, card_id: str, choice: str, *, at: dt.datetime, by: str, note: str = "") -> dict[str, Any]:
     """카드에 사람의 결정을 쓴다(뒤의 결정이 앞의 것을 바꾼다). 없는 카드면 LookupError, 틀린 값이면 ValueError,
-    폴더가 심볼릭 링크면 AgentRefused다. `locks/cards.lock`을 쥔 채 결정 파일을 쓰고 이력에 한 줄을 더한다.
+    폴더가 심볼릭 링크면 AgentRefused다. `locks/cards.lock`을 쥔 채 이력에 한 줄을 먼저 더하고 결정 파일을 쓴다.
     카드 파일은 읽기만 한다(깨졌어도 결정은 쓴다, 거절과 보류는 언제든 듣는다).
 
     @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
@@ -38,9 +38,11 @@ def decide(paths: AgentPaths, card_id: str, choice: str, *, at: dt.datetime, by:
     paths.decisions_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     store = CardStore(paths)
     with file_lock(paths.lock_file("cards")):
-        store.write_decision(decision)
+        # 이력을 먼저 쓴다. 그 사이에 죽으면 이력의 마지막 줄이 결정 파일과 달라 일지가 "들지 않음"으로 보인다
+        # (결정 파일만 바뀌고 이력이 빠지는 일은 없다).
         append_line(paths.decisions_dir / f"{card_id}{DECISION_LOG_SUFFIX}",
                     {"at": at.isoformat(), "choice": str(decision.choice), "note": note, "by": by})
+        store.write_decision(decision)
     return {"card_id": card_id, "choice": str(decision.choice), "at": at.isoformat(), "note": note, "by": by}
 
 

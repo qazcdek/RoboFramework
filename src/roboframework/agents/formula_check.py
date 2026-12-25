@@ -23,6 +23,8 @@ _SEED = 20270106
 _LIMIT = 0.3
 _LIMIT_DAYS = 4
 _HALT_DAYS = 3
+# 종목마다 앞날과 시가·고가·저가·종가가 모두 같은 날의 수(값이 그대로인 날, MFI의 UP+DN이 0이 되는 날).
+_FLAT_DAYS = 3
 # 지수 평균 ema(x, d)를 자르는 길이의 배수(features의 EMA_WINDOW_MULTIPLE과 같음).
 _EMA_MULTIPLE = 3
 # 맨 바깥 부호를 지키려고 적힌 식을 감싸는 아주 작은 수(값에 닿지 않음).
@@ -141,12 +143,16 @@ def _market() -> dict[str, Series]:
     chooser = random.Random(_SEED)
     names = ("open", "high", "low", "close", "volume")
     market: dict[str, Series] = {name: [] for name in names}
-    for _ in range(_STOCKS):
+    for stock in range(_STOCKS):
         close = 1000 * math.exp(chooser.uniform(0, 4))
         volume = 1e5 * math.exp(chooser.uniform(0, 3))
         rows: dict[str, list[float | None]] = {name: [] for name in names}
         limits = {day: chooser.choice((1, -1)) for day in chooser.sample(range(30, _DAYS), _LIMIT_DAYS)}
         halts = set(chooser.sample([day for day in range(30, _DAYS) if day not in limits], _HALT_DAYS))
+        # 값이 그대로인 날은 따로 된 난수로 고른다(앞의 난수의 차례를 바꾸지 않게).
+        flats = set(random.Random(_SEED + 1 + stock).sample(
+            [day for day in range(30, _DAYS) if day not in limits and day not in halts and day - 1 not in halts],
+            _FLAT_DAYS))
         for day in range(_DAYS):
             if day in halts:
                 # 거래가 멈춘 날은 시세가 없다(features와 같이 값이 빔).
@@ -154,6 +160,12 @@ def _market() -> dict[str, Series]:
                     rows[name].append(None)
                 continue
             previous = close
+            if day in flats:
+                # 값이 그대로인 날: 앞날의 시가·고가·저가·종가를 그대로 둔다(거래량은 있음).
+                for name in ("open", "high", "low", "close"):
+                    rows[name].append(rows[name][-1])
+                rows["volume"].append(volume * math.exp(chooser.gauss(0, 0.5)))
+                continue
             if day in limits:
                 # 제한폭까지 움직인 날: 시가부터 그 값에 붙어 고가·저가·종가가 같다.
                 close = previous * (1 + _LIMIT * limits[day])

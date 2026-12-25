@@ -25,6 +25,7 @@ from roboframework.agents.runner import FailureKind, ItemFailure, ItemResult, Ru
 from roboframework.agents.settings import AgentSettings
 from roboframework.agents.sources import ITEM_MAX_BYTES, SourceItem, clean_text
 from roboframework.agents.formula_check import FormulaCheck, check_formula
+from roboframework.agents.grammar import FORMULA_GRAMMAR
 from roboframework.llm.client import LLMClient, Message, Role
 from roboframework.llm.settings import LLMTier
 
@@ -86,14 +87,12 @@ SYSTEM_TEXT = """\
 5. data_needed는 daily_bars(일봉: 시가·고가·저가·종가·거래량), cd91_rate, index_closes, intraday(분봉·호가),
    fundamental(재무·시총·업종), holdings(내 보유 상태), other 가운데 고른다.
 6. formula는 아래 문법의 식 하나다. 식 하나로 쓸 수 없으면 formula를 ""로 두고 not_formula_reason에 까닭을 적는다.
-   입력: open, high, low, close, volume. 줄임말: returns, value, delta(x, d).
-   연산자: abs, log, sign, max(x, y, ...), min(x, y, ...), delay(x, d), rank(x), mean, sum, stddev, ts_max,
-   ts_min, ts_rank, decay_linear (x, d), correlation, covariance (x, y, d). 사칙연산과 괄호. d는 정수.
-   비교는 max(sign(y-x), 0)처럼, 조건은 c*a + (1-c)*b처럼 적는다.
-   - 자료에 식이 적혀 있으면 그 식을 그대로 옮긴다. 이름만 위 문법에 맞추고 계산을 바꾸지 않는다.
-   - 위 문법으로 그대로 쓸 수 없는 지표(RSI, MACD, 볼린저 밴드 따위)는 비슷한 연산자로 바꾸지 않는다.
-     formula를 ""로 두고 not_formula_reason에 그 지표의 이름과 계산을 적는다.
-   - 평균은 mean, 합은 sum이다. decay_linear는 자료가 선형 가중 평균이라고 할 때만 쓴다.
+""" + FORMULA_GRAMMAR + """   - 자료에 식이 적혀 있으면 그 식을 그대로 옮긴다. 이름만 위 문법에 맞추고 계산을 바꾸지 않는다.
+   - 이름난 지표라도 "별도 지표라 적을 수 없다"며 비우지 않는다. 정의가 위 연산자로 풀리면 풀어 적는다.
+     정의를 비슷한 다른 연산자로 바꾸지는 않는다.
+   - 정말로 적을 수 없는 것(내가 산 가격 같은 보유 상태, 장중 값, 회귀 계수, 재무 자료)만 formula를 ""로 두고
+     not_formula_reason에 그 지표의 이름과 계산을 적는다.
+   - 평균은 mean, 합은 sum이다. decay_linear는 자료가 선형 가중 평균이라고 할 때만, ema는 지수 평균일 때만 쓴다.
    - 늘 참이거나 늘 같은 값이 되는 부분을 만들지 않는다.
    - 가격과 거래량의 크기를 그대로 쓰지 않는다. 가격의 차이는 (close - open) / open처럼 비로 쓰거나
      rank(...)로 감싼다. 0으로 나눔을 막는 작은 수(+0.001 따위)는 더하지 않는다. 코드가 0으로 나눔을 처리한다.

@@ -14,10 +14,15 @@ from typing import Any
 from roboframework.agents.backlog import code_waiting_cards, formula_waiting_cards
 from roboframework.agents.cards import Card, CardStatus, CardStore
 from roboframework.agents.errors import AgentFileError
-from roboframework.agents.fetch import paper_file, paper_record
+from roboframework.agents.fetch import paper_file, paper_record, read_start, read_state
 from roboframework.agents.files import read_json, read_lines
 from roboframework.agents.paths import AGENT_NAMES, AgentPaths
-from roboframework.agents.proposals import PROPOSAL_MAX_BYTES, PROPOSING_AGENTS, ProposalQueue, proposal_from_record
+from roboframework.agents.proposals import (
+    PROPOSAL_MAX_BYTES,
+    PROPOSING_AGENTS,
+    ProposalQueue,
+    proposal_from_record,
+)
 from roboframework.agents.settings import AgentSettings
 
 # 결정의 이력 파일의 끝(`decisions/<카드 ID>.log.jsonl`).
@@ -89,7 +94,7 @@ def card_journal(paths: AgentPaths, card_id: str) -> dict[str, Any] | None:
         "history": [{"at": entry.at.isoformat(), "status": str(entry.status), "by": entry.by,
                      "reason": _history_reason(card, index)} for index, entry in enumerate(card.history)],
         "decision": decision_view, "decision_broken": broken_decision,
-        "decision_log": _decision_log(paths, card_id),
+        "decision_log": _decision_log(paths, card_id, decision_view),
         "proposals": _card_proposals(paths, card_id),
         "runs": runs, "cost": cost, "raw": _raw_place(paths, card),
     }
@@ -142,7 +147,8 @@ def agent_status(paths: AgentPaths, settings: AgentSettings, *, now: dt.datetime
                  spent: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """에이전트의 상태: `STOP`인지, 실행기마다 마지막 실행, 기다리는 카드의 수(식이 있는 것과 코드가 필요한 것을
     따로)와 밀림의 문턱, 이번 주 상한을
-    쓴 양과 상한, (spent를 주면) `agent.` 무리가 쓴 원화.
+    쓴 양과 상한, arXiv 받기의 분류마다 상태(다음 기준, 이어 받을 자리, 이어 그친 수, 자리를 버린 수, 다음에 먼저
+    받을 분류), (spent를 주면) `agent.` 무리가 쓴 오늘과 이번 달의 원화(agent_spent).
 
     @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
     """
@@ -161,8 +167,40 @@ def agent_status(paths: AgentPaths, settings: AgentSettings, *, now: dt.datetime
                  "per_source": dict(usage.per_source),
                  "caps": {"new_candidates": settings.weekly_new_candidates, "runs": settings.weekly_runs,
                           "allocations": settings.weekly_allocations, "per_source": settings.weekly_per_source}},
+        "arxiv": _arxiv_status(paths),
         "spent": None if spent is None else dict(spent),
     }
+
+
+def agent_spent(now: dt.datetime, environ: Mapping[str, str]) -> dict[str, Any]:
+    """`agent.` 무리가 오늘과 이번 달(KST)에 쓴 원화와 무료의 그림자 값(llm의 `open_spend_source`로 읽기만 함).
+    비용 기록을 열 수 없으면 `{"error": 종류}`다(보기는 멈추지 않는다).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
+    """
+    from roboframework.llm import LLMError, open_spend_source
+
+    try:
+        spent = open_spend_source(environ).spent_by_prefix(now, "agent.")
+    except (LLMError, OSError, ValueError) as error:  # 비용 기록을 못 읽어도 상태는 보인다.
+        return {"error": type(error).__name__}
+    return {"today_krw": str(spent.day_krw), "month_krw": str(spent.month_krw),
+            "free_shadow_today_krw": str(spent.free_shadow_day_krw)}
+
+
+def _arxiv_status(paths: AgentPaths) -> dict[str, Any]:
+    try:
+        state, start = read_state(paths), read_start(paths)
+    except AgentFileError:
+        return {"broken": True}
+    categories = {}
+    for category, entry in state.items():
+        resume = entry["resume"]
+        categories[category] = {
+            "since": None if entry["since"] is None else entry["since"].isoformat(),
+            "resume_start": None if resume is None else resume["next_start"],
+            "stalls": entry.get("stalls", 0), "restarts": entry.get("restarts", 0)}
+    return {"broken": False, "start_with": start, "categories": categories}
 
 
 def _source_short(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -184,11 +222,18 @@ def _history_reason(card: Card, index: int) -> str | None:
     return None
 
 
-def _decision_log(paths: AgentPaths, card_id: str) -> list[dict[str, Any]]:
+def _decision_log(paths: AgentPaths, card_id: str, current: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    # 이력은 결정 파일보다 먼저 쓴다(15.4). 그래서 마지막 줄이 결정 파일과 다르면 쓰다 죽어 들지 않은 결정이다.
     try:
-        return list(read_lines(paths.decisions_dir / f"{card_id}{DECISION_LOG_SUFFIX}", _RECORD_MAX_BYTES))
+        lines = [dict(line) for line in read_lines(paths.decisions_dir / f"{card_id}{DECISION_LOG_SUFFIX}",
+                                                   _RECORD_MAX_BYTES)]
     except AgentFileError:
         return [{"broken": True}]
+    if lines:
+        last = lines[-1]
+        applied = current is not None and (last.get("at"), last.get("choice")) == (current["at"], current["choice"])
+        last["applied"] = applied
+    return lines
 
 
 def _card_proposals(paths: AgentPaths, card_id: str) -> list[dict[str, Any]]:

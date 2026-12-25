@@ -675,3 +675,35 @@ def test_formula_check_knows_ema() -> None:
     assert check_formula("ema(returns, 10) - mean(returns, 10)").problem is None
     assert check_formula("sign(ema(volume, 5)) * returns").problem == "constant_part"
     assert check_formula("max(sign(5 - ema(ts_rank(close, 5), 3)), 0)").problem == "constant_part"
+
+
+def test_grammar_writes_known_indicators_as_formulas() -> None:
+    """식의 문법 글(한곳, 수집과 변환이 함께 씀)은 `ema`와 이름난 지표를 푸는 법을 담고, 그 예의 식은 모두 코드의
+    식 검사를 지난다(값이 그대로인 날이 있어 MFI의 UP+DN이 늘 1이 아니다). 정말로 적을 수 없는 것만 비우라고 한다
+    (평가 다섯째 판 (7)).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#147-시험
+    """
+    from roboframework.agents.grammar import FORMULA_GRAMMAR
+
+    assert FORMULA_GRAMMAR in SYSTEM_TEXT and "ema (x, d)" in FORMULA_GRAMMAR
+    assert "별도 지표라 적을 수 없다" in SYSTEM_TEXT and "%b" in FORMULA_GRAMMAR
+    assert "RSI, MACD, 볼린저 밴드 따위" not in SYSTEM_TEXT
+    pdm = "max(sign((high-delay(high,1))-(delay(low,1)-low)),0)*max(high-delay(high,1),0)"
+    mdm = "max(sign((delay(low,1)-low)-(high-delay(high,1))),0)*max(delay(low,1)-low,0)"
+    tp = "(high+low+close)"
+    up = f"max(sign({tp}-delay({tp},1)),0)"
+    down = f"max(sign(delay({tp},1)-{tp}),0)"
+    texts = {
+        "ema(max(delta(close,1),0),27)/ema(abs(delta(close,1)),27)": 102,
+        "ema(close,12)/ema(close,26)-1": 78,
+        "ema(ema(close,12)/ema(close,26)-1,9)": 104,
+        f"ema(abs(ema({pdm},27)-ema({mdm},27))/(ema({pdm},27)+ema({mdm},27)),27)": 182,
+        f"sum({tp}*volume*{up},14)/sum({tp}*volume*({up}+{down}),14)": 35,
+        "(close-mean(close,20))/stddev(close,20)": 20,
+        "stddev(close,20)/mean(close,20)": 20,
+        "close/ts_max(close,10)-1": 10,
+    }
+    for text, window in texts.items():
+        check = check_formula(text)
+        assert check.problem is None and check.window == window, text

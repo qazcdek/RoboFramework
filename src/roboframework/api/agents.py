@@ -8,6 +8,7 @@
 """
 
 import json
+import os
 import re
 import sys
 from collections.abc import Sequence
@@ -16,7 +17,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from roboframework.api.models import ModelRoutes, _Refused, _refusal
+from roboframework.api.models import ModelRoutes, _refusal, _Refused
 from roboframework.api.settings import ApiSettings
 
 _CARD_ID = re.compile(r"c-[0-9a-f]{16}")
@@ -51,7 +52,9 @@ class AgentRoutes(ModelRoutes):
 
         @app.get("/v1/agents/status")
         async def status(request: Request) -> Any:
-            return await self._agents({"view": "status"}, request)
+            # 비용 기록의 자리만 넘긴다(자식의 환경에는 키·폴더 변수를 넘기지 않는다). 없으면 쓴 원화가 오류로 보인다.
+            return await self._agents({"view": "status", "llm_dir": os.environ.get("ROBOFRAMEWORK_LLM_DIR", "")},
+                                      request)
 
         @app.get("/v1/agents/cards")
         async def cards(request: Request) -> Any:

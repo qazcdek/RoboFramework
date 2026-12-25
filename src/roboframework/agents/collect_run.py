@@ -12,13 +12,20 @@ import datetime as dt
 import json
 import os
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from roboframework.agents.collect import CollectTask, KnownKeys, known_from_catalog
 from roboframework.agents.errors import AgentFileError, AgentRefused
-from roboframework.agents.fetch import FetchResult, PaperClient, fetch_arxiv, pace_file, stored_items
+from roboframework.agents.fetch import (
+    FetchResult,
+    PaperClient,
+    fetch_arxiv,
+    pace_file,
+    reading_order,
+)
 from roboframework.agents.paths import AgentPaths, agents_root, prepare_folders
 from roboframework.agents.runner import AgentRunner, RunResult, SpendSource
 from roboframework.agents.settings import AgentSettings, load_settings
@@ -40,10 +47,12 @@ class CollectOutcome:
 
 def collect_once(client: LLMClient, spend: SpendSource, paths: AgentPaths, settings: AgentSettings, *,
                  papers: PaperClient | None = None, alpha_list: str | None = None,
-                 known: KnownKeys | None = None, now: Callable[[], dt.datetime] | None = None) -> CollectOutcome:
+                 known: KnownKeys | None = None, now: Callable[[], dt.datetime] | None = None,
+                 sleep: Callable[[float], None] = time.sleep) -> CollectOutcome:
     """설정의 `sources`에 `arxiv`가 있고 papers를 주었으면 먼저 받는다(`STOP`이면 받지 않음). 받기가 거절되거나
     상태 파일이 깨졌으면 받지 않고 까닭을 남긴 채 이미 남긴 것으로 읽는다. 할 일은 공개 알파 목록의 절(글을 주었고
-    `alpha_list`가 켜졌을 때)과 남긴 논문 모두이고, 끝난 할 일은 실행기가 거른다.
+    `alpha_list`가 켜졌을 때)과 남긴 논문 모두이고(논문은 reading_order의 차례), 끝난 할 일은 실행기가 거른다.
+    sleep은 받기의 분류 사이에 쉬는 함수다(시험은 쉬지 않게 넘긴다).
 
     @doc: knowledge/semantic/design/EngineAgents.md#152-수집-한-번
     """
@@ -52,14 +61,14 @@ def collect_once(client: LLMClient, spend: SpendSource, paths: AgentPaths, setti
     fetched, problem = None, None
     if "arxiv" in settings.sources and papers is not None and not paths.stop_file.exists():
         try:
-            fetched = fetch_arxiv(papers, paths, now=clock, stopped=paths.stop_file.exists)
+            fetched = fetch_arxiv(papers, paths, now=clock, stopped=paths.stop_file.exists, sleep=sleep)
         except (AgentRefused, AgentFileError) as error:
             problem = f"{type(error).__name__}: {error}"[:200]
     items: list[SourceItem] = []
     if "alpha_list" in settings.sources and alpha_list is not None:
         items.extend(split_alpha_list(alpha_list, clock()))
     if "arxiv" in settings.sources:
-        items.extend(stored_items(paths))
+        items.extend(reading_order(paths, clock()))
     task = CollectTask(client, items, settings, known)
     return CollectOutcome(fetched, problem, AgentRunner(paths, settings, spend, clock=clock).run(task))
 

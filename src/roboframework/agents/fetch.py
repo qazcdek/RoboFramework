@@ -10,13 +10,20 @@
 import datetime as dt
 import hashlib
 import re
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from roboframework.agents.errors import AgentFileError, AgentRefused
-from roboframework.agents.files import create_json, file_lock, read_json, write_json
+from roboframework.agents.files import (
+    create_json,
+    file_lock,
+    read_json,
+    remove_temporaries,
+    write_json,
+)
 from roboframework.agents.paths import AgentPaths
 from roboframework.agents.sources import SourceItem, item_from_paper
 
@@ -29,6 +36,26 @@ EMPTY_RESUMES_TO_STOP = 2
 # 한 실행에 분류마다 부르는 fetch의 수 한도(이어 받기 포함).
 # @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
 ROUNDS_PER_CATEGORY = 10
+# 한 분류를 받은 뒤 다음 분류를 부르기 전에 쉬는 초. 요청마다의 3초 간격(`ArxivClient`)과 따로, 큰 묶음을 받은
+# 뒤 arXiv가 `RATE_LIMIT`로 막지 않게 넉넉히 쉰다(처음 받기에서 한 분류가 2,541편을 받은 뒤 다음 둘이 막혔다).
+# @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
+CATEGORY_PAUSE_SECONDS = 60
+# 한 분류가 여러 실행에 걸쳐 이만큼 이어 `stalled`로 그치면 이어 받을 자리를 버리고 `resume.since`부터 다시 받는다.
+# @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
+STALLS_TO_RESTART = 3
+# 읽는 차례에서 먼저 읽는 새 논문(낸 지 이 날 수 안).
+# @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
+NEW_PAPER_DAYS = 30
+# 읽는 차례에서 먼저 읽는 낱말(제목과 초록, 소문자로 낱말의 앞부분이 맞으면). 우리가 시험할 수 있는 것(종목의
+# 단면 순위, 수익률 예측, 일봉의 매매 규칙)에 관한 낱말이고, 옵션 가격·암호화폐·위험 측도만 다룬 논문은 뒤로 간다.
+# @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
+READING_WORDS = (
+    "cross section", "cross sectional", "stock return", "stock returns", "equity return", "return predictab",
+    "predicting return", "predicting stock", "return prediction", "stock prediction", "anomal", "momentum",
+    "reversal", "mean reversion", "factor zoo", "factor model", "alpha factor", "formulaic alpha",
+    "trading rule", "trading strateg", "technical analysis", "technical indicator", "stock selection",
+    "portfolio sort", "long short",
+)
 # 상태 파일과 남긴 논문 파일의 판 이름.
 # @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
 STATE_FORMAT = "roboframework.agents.arxiv_state"
@@ -53,7 +80,8 @@ class PaperClient(Protocol):
 @dataclass(frozen=True)
 class FetchResult:
     """한 번 받은 것: 새로 남긴 논문 수, 이미 있던 논문 수, 분류마다 끝난 까닭(`complete`, `partial`,
-    `stalled`, `rounds`, `error:<종류>`, `stopped`), 실행을 그친 까닭(없으면 None).
+    `stalled`, `restarted`, `rounds`, `error:<종류>`, `rate_limit`, `stopped`, 그친 실행에서 부르지 않은 분류는 그친 까닭),
+    실행을 그친 까닭(`request_limit`, `rate_limit`, `stopped`, 없으면 None).
 
     @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
     """
@@ -89,13 +117,14 @@ def pace_file(paths: AgentPaths) -> Path:
 
 
 def read_state(paths: AgentPaths) -> dict[str, dict[str, Any]]:
-    """분류마다 `{"since": 시각|None, "resume": {"since", "next_start", "newest_updated"}|None}`. 파일이 없으면
-    모두 처음이다. 깨졌으면 AgentFileError(받지 않고 사람이 본다).
+    """분류마다 `{"since": 시각|None, "resume": {"since", "next_start", "newest_updated"}|None, "stalls": 이어 그친
+    실행의 수, "restarts": 이어 받을 자리를 버린 수}`. 파일이 없으면 모두 처음이다. 깨졌으면 AgentFileError(받지 않고
+    사람이 본다). 다음 실행이 먼저 받을 분류(막혀 그친 분류)는 read_start다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
     """
     content = read_json(state_file(paths), _STATE_MAX_BYTES)
-    state: dict[str, dict[str, Any]] = {category: {"since": None, "resume": None} for category in CATEGORIES}
+    state: dict[str, dict[str, Any]] = {category: _fresh() for category in CATEGORIES}
     if content is None:
         return state
     try:
@@ -111,19 +140,51 @@ def read_state(paths: AgentPaths) -> dict[str, dict[str, Any]]:
                     raise ValueError("next_start must be a whole number")
                 resume = {"since": _time_or_none(resume.get("since")), "next_start": start,
                           "newest_updated": _time_or_none(resume.get("newest_updated"))}
-            state[category] = {"since": _time_or_none(entry.get("since")), "resume": resume}
+            counts = {name: entry.get(name, 0) for name in ("stalls", "restarts")}
+            if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in counts.values()):
+                raise ValueError("stalls and restarts must be whole numbers")
+            state[category] = {"since": _time_or_none(entry.get("since")), "resume": resume, **counts}
+        start = content.get("start_with")
+        if start is not None and start not in CATEGORIES:
+            raise ValueError("unknown start_with")
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise AgentFileError(f"arXiv state is broken: {type(error).__name__}") from None
     return state
 
 
+def read_start(paths: AgentPaths) -> str | None:
+    """다음 실행이 먼저 받을 분류(앞 실행이 `RATE_LIMIT`나 요청 한도로 그친 분류). 없으면 None. 깨졌으면 AgentFileError.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
+    """
+    read_state(paths)
+    content = read_json(state_file(paths), _STATE_MAX_BYTES)
+    return None if content is None else content.get("start_with")
+
+
+def fetch_order(categories: Sequence[str], start: str | None) -> tuple[str, ...]:
+    """받는 차례: start(앞 실행이 막혀 그친 분류)부터 돌려 세운 categories.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
+    """
+    ordered = tuple(categories)
+    if start not in ordered:
+        return ordered
+    index = ordered.index(start)
+    return ordered[index:] + ordered[:index]
+
+
 def fetch_arxiv(client: PaperClient, paths: AgentPaths, *, now: Callable[[], dt.datetime],
-                categories: Sequence[str] = CATEGORIES, stopped: Callable[[], bool] | None = None) -> FetchResult:
+                categories: Sequence[str] = CATEGORIES, stopped: Callable[[], bool] | None = None,
+                sleep: Callable[[float], None] = time.sleep) -> FetchResult:
     """분류마다 남긴 기준으로 받는다. 다 받지 못한 묶음이 남았으면 그 자리부터 이어 받고, 다 받았으면 묶음의
     `next_since`를 다음 기준으로 적는다. 묶음마다 논문을 먼저 남기고 그다음 기준을 적으므로 죽어도 잃지 않는다.
-    같은 이어 받을 자리에서 새 논문 없이 EMPTY_RESUMES_TO_STOP번 돌아오면 실행의 받기를 그친다(`stalled`).
-    받기가 실패하면 기준을 그대로 두고(다음 실행에 같은 기준으로) 다음 분류로 간다. 실행의 요청 한도
-    (`DAILY_LIMIT`)면 그친다. `locks/collect-fetch.lock`을 기다리지 않고 쥐며, 못 쥐면 AgentRefused다.
+    같은 이어 받을 자리에서 새 논문 없이 EMPTY_RESUMES_TO_STOP번 돌아오면 그 분류를 그치고(`stalled`) 남은 분류를
+    받는다. 여러 실행에 걸쳐 STALLS_TO_RESTART번 이어 그치면 이어 받을 자리를 버리고 `resume.since`부터 다시 받는다
+    (`restarted`). 받기가 실패하면 기준을 그대로 두고(다음 실행에 같은 기준으로) 다음 분류로 간다. arXiv가 막거나
+    (`RATE_LIMIT`) 실행의 요청 한도(`DAILY_LIMIT`)면 그 실행의 받기를 그치고, 다음 실행은 그 분류부터 받는다(같은
+    실행에서 거듭 두드리지 않음). 분류 사이에는 CATEGORY_PAUSE_SECONDS를 쉰다. `locks/collect-fetch.lock`을 기다리지
+    않고 쥐며, 못 쥐면 AgentRefused다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
     """
@@ -134,13 +195,20 @@ def fetch_arxiv(client: PaperClient, paths: AgentPaths, *, now: Callable[[], dt.
     with file_lock(paths.lock_file("collect-fetch"), wait=False) as held:
         if not held:
             raise AgentRefused("another arXiv fetch is running")
+        for folder in (state_file(paths).parent, raw_dir(paths)):
+            remove_temporaries(folder)
         state = read_state(paths)
-        for category in categories:
-            if category not in CATEGORIES:
-                raise ValueError(f"category must be one of {CATEGORIES}")
+        if any(category not in CATEGORIES for category in categories):
+            raise ValueError(f"category must be one of {CATEGORIES}")
+        start = read_start(paths)
+        called = False
+        for category in fetch_order(categories, start):
             if halted is not None:
                 ended[category] = halted
                 continue
+            if called:
+                sleep(CATEGORY_PAUSE_SECONDS)
+            called = True
             empty_at: int | None = None
             empty_count = 0
             ended[category] = "rounds"
@@ -157,14 +225,17 @@ def fetch_arxiv(client: PaperClient, paths: AgentPaths, *, now: Callable[[], dt.
                     if kind is None:
                         raise
                     ended[category] = f"error:{kind}"
-                    if str(kind) == "DAILY_LIMIT":
-                        halted = "request_limit"
+                    if str(kind) in _HALTING:
+                        halted = _HALTING[str(kind)]
+                        start = category
+                        _write_state(paths, state, start)
                     break
                 new, old = _store(paths, batch.papers, now())
                 stored, known = stored + new, known + old
                 if batch.complete:
-                    state[category] = {"since": batch.next_since, "resume": None}
-                    _write_state(paths, state)
+                    state[category] = {**_fresh(), "since": batch.next_since,
+                                       "restarts": state[category].get("restarts", 0)}
+                    _write_state(paths, state, start)
                     ended[category] = "complete"
                     break
                 position = batch.next_start
@@ -173,14 +244,41 @@ def fetch_arxiv(client: PaperClient, paths: AgentPaths, *, now: Callable[[], dt.
                     empty_at = position
                 else:
                     empty_count, empty_at = 0, None
-                state[category] = {"since": entry["since"], "resume": {
+                state[category] = {**entry, "resume": {
                     "since": batch.since, "next_start": position, "newest_updated": batch.newest_updated}}
-                _write_state(paths, state)
+                if new > 0:
+                    state[category]["stalls"] = 0
                 ended[category] = "partial"
                 if empty_count >= EMPTY_RESUMES_TO_STOP:
-                    halted = ended[category] = "stalled"
+                    ended[category] = _stalled(state, category)
+                _write_state(paths, state, start)
+                if ended[category] in ("stalled", "restarted"):
                     break
+            if start == category and halted is None:
+                start = None
+                _write_state(paths, state, start)
     return FetchResult(stored, known, ended, halted)
+
+
+# 실행의 받기를 그치는 받기 실패의 종류와 그 까닭.
+_HALTING = {"DAILY_LIMIT": "request_limit", "RATE_LIMIT": "rate_limit"}
+
+
+def _stalled(state: dict[str, dict[str, Any]], category: str) -> str:
+    # 이어 그친 실행을 세고, STALLS_TO_RESTART번이면 이어 받을 자리를 버리고 그 묶음의 since부터 다시 받게 한다.
+    entry = state[category]
+    stalls = int(entry.get("stalls", 0)) + 1
+    if stalls < STALLS_TO_RESTART:
+        state[category] = {**entry, "stalls": stalls}
+        return "stalled"
+    resume = entry["resume"] or {}
+    state[category] = {"since": resume.get("since", entry["since"]), "resume": None, "stalls": 0,
+                       "restarts": int(entry.get("restarts", 0)) + 1}
+    return "restarted"
+
+
+def _fresh() -> dict[str, Any]:
+    return {"since": None, "resume": None, "stalls": 0, "restarts": 0}
 
 
 def stored_items(paths: AgentPaths) -> tuple[SourceItem, ...]:
@@ -202,6 +300,41 @@ def stored_items(paths: AgentPaths) -> tuple[SourceItem, ...]:
         except (AgentFileError, KeyError, TypeError, ValueError):
             continue
     return tuple(items)
+
+
+def is_relevant(title: str, summary: str) -> bool:
+    """제목이나 초록에 READING_WORDS의 낱말(주식의 단면, 수익률 예측, 매매 규칙)이 있는지. 대소문자와 하이픈을 가리지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
+    """
+    text = " " + re.sub(r"[^a-z0-9]+", " ", f"{title} {summary}".lower()) + " "
+    return any(f" {word}" in text for word in READING_WORDS)
+
+
+def reading_order(paths: AgentPaths, now: dt.datetime) -> tuple[SourceItem, ...]:
+    """남긴 논문을 읽을 차례로(버리지 않음): (1) 낸 지 NEW_PAPER_DAYS 안의 새 논문, (2) 그 안에서도 밖에서도
+    is_relevant가 참인 것, (3) 낸 때가 늦은 것, (4) arXiv ID와 판의 차례. 같은 목록과 같은 now면 늘 같은 차례다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#151-arxiv-받기
+    """
+    folder = raw_dir(paths)
+    if folder.is_symlink() or not folder.is_dir():
+        return ()
+    keyed = []
+    for path in sorted(folder.iterdir()):
+        if not path.name.endswith(".json") or not _FILE_ID.fullmatch(path.name[:-5]):
+            continue
+        try:
+            record = paper_record(path)
+            published = dt.datetime.fromisoformat(record["published"])
+            item = item_from_paper(_Stored(record), dt.datetime.fromisoformat(record["retrieved_at"]))
+            fresh = now - published <= dt.timedelta(days=NEW_PAPER_DAYS)
+            relevant = is_relevant(str(record["title"]), str(record["summary"]))
+        except (AgentFileError, KeyError, TypeError, ValueError):
+            continue
+        keyed.append(((not fresh, not relevant, -published.timestamp(), path.name), item))
+    keyed.sort(key=lambda pair: pair[0])
+    return tuple(item for _, item in keyed)
 
 
 def paper_record(path: Path) -> dict[str, Any]:
@@ -264,14 +397,16 @@ def _store(paths: AgentPaths, papers: Iterable[Any], retrieved_at: dt.datetime) 
     return new, old
 
 
-def _write_state(paths: AgentPaths, state: Mapping[str, Mapping[str, Any]]) -> None:
+def _write_state(paths: AgentPaths, state: Mapping[str, Mapping[str, Any]], start: str | None = None) -> None:
     categories = {}
     for category, entry in state.items():
         resume = entry["resume"]
         categories[category] = {"since": _iso(entry["since"]), "resume": None if resume is None else {
             "since": _iso(resume["since"]), "next_start": resume["next_start"],
-            "newest_updated": _iso(resume["newest_updated"])}}
-    write_json(state_file(paths), {"format": STATE_FORMAT, "format_version": 1, "categories": categories})
+            "newest_updated": _iso(resume["newest_updated"])},
+            "stalls": int(entry.get("stalls", 0)), "restarts": int(entry.get("restarts", 0))}
+    write_json(state_file(paths), {"format": STATE_FORMAT, "format_version": 1, "categories": categories,
+                                   "start_with": start})
 
 
 def _check_place(paths: AgentPaths) -> None:

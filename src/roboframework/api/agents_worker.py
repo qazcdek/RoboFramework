@@ -41,7 +41,10 @@ def run_worker(request: dict[str, Any]) -> dict[str, Any]:
                 return {"ok": False, "error": "not_found", "message": "no such card"}
             return {"ok": True, "result": found}
         if view == "status":
-            return {"ok": True, "result": journal.agent_status(paths, load_settings(paths.settings_file), now=now)}
+            llm_dir = request.get("llm_dir")
+            spent = journal.agent_spent(now, {"ROBOFRAMEWORK_LLM_DIR": llm_dir} if isinstance(llm_dir, str) else {})
+            return {"ok": True, "result": journal.agent_status(paths, load_settings(paths.settings_file), now=now,
+                                                               spent=spent)}
         if view == "decide":
             note = request.get("note", "")
             if not isinstance(note, str):
