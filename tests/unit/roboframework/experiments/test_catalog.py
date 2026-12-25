@@ -268,6 +268,11 @@ class TestCatalog:
         world.targets("2026-12-29", {"day": "2026-12-29", "close_day": "2026-12-28", "attempt": marked,
                                      "experiment_id": "x", "chosen_by": "user", "ranking_quarter": None})  # fmt: skip
         assert current_models(world.sources())["prediction"]["attempt"]["early_data"] == mark
+        # 우연의 기준은 순위와 같이 표시된 시도의 성적을 빼고, 횟수에는 넣는다.
+        ranking = world.journal.ranking(world.settings.id, world.journal.read(plain).quarter)
+        testing = show_attempt(world.sources(), plain)["multiple_testing"]
+        assert testing["trial_count"] == ranking.trial_count == 2
+        assert testing["chance_threshold"] == ranking.chance_threshold
 
 
 class TestCurrentModels:

@@ -1,0 +1,928 @@
+"""두 구간 시험과 운용할 정책: GRPO 운용 정책 하나를 2020년(앞)과 홀드아웃(뒤)에서 따로 시험하고,
+두 시험을 통과한 설정 그대로 모든 구간으로 다시 배운다.
+
+@doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+"""
+
+import hashlib
+import json
+import multiprocessing
+import statistics
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+from roboframework.backtest import (
+    EARLY_TEST_START,
+    AccountLine,
+    AllocationResult,
+    DailyMarketData,
+    FillModel,
+    ForwardPredictions,
+    HoldoutAttempt,
+    HoldoutLedger,
+    HoldoutSplit,
+    PastMarketData,
+    PolicyPeriods,
+    PortfolioSpec,
+    PredictionTable,
+    ResearchSettings,
+    TrainingRound,
+    best_round,
+    period_performance,
+    plan_policy_periods,
+    predict_forward,
+    require_learned_before,
+    require_walk_forward,
+    run_allocation,
+    run_benchmark,
+    split_holdout,
+    train_allocation,
+)
+from roboframework.market import Market, require_aware
+from roboframework.models import (
+    AllocationPolicy,
+    AllocationRule,
+    EqualWeightRule,
+    GrpoRule,
+    experiment_from_json,
+)
+from roboframework.storage.files import write_atomically
+
+from .allocation import AllocationSetting, _metrics_since
+from .journal import ExperimentJournal
+
+# @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+TEST_FILE = "policy_test.json"
+# @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+DEPLOY_FILE = "deploy.json"
+# @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+LOOKS_FILE = "early_looks.jsonl"
+# @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+EARLY_ONLY_FILE = "early_only.json"
+# @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+CASH_AMOUNTS = (Decimal(10_000_000), Decimal(100_000_000))
+# @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+DEFAULT_SEED_COUNT = 3
+# @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+DIVERGENCE_DAYS = 60
+# @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+UNTOUCHED_NOTE = "not an untouched test: the alphas and the prediction model were chosen on periods that include 2020"
+# @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+PAST_NOTE = "the past results of this policy are scores on problems already seen, not its performance"
+_FILL_KIND = "triangular"
+_RETRAIN_DAYS = 20
+_TEST_FORMAT = "roboframework.policy-test"
+_DEPLOY_FORMAT = "roboframework.deploy-policy"
+_FORMAT_VERSION = 1
+_POLICY_FOLDER = "policy"
+_SEEDS_FOLDER = "seeds"
+_ROUNDS_FILE = "rounds.jsonl"
+
+
+class PolicyMismatch(ValueError):
+    """운용할 정책을 만들 설정이 통과한 두 구간 시험의 설정과 다르거나, 시험이 통과하지 않았다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+
+
+class EarlyTestUnavailable(ValueError):
+    """앞 시험을 할 수 없거나 살아남은 종목뿐인 자료라 시험이 통과할 수 없다. 배우거나 장부에 적기 전에 낸다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class TrainedPolicy:
+    """배운 정책 하나: 바퀴들, 정책 파일, 결정을 내는 규칙.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+
+    rounds: tuple[TrainingRound, ...]
+    files: Mapping[str, bytes]
+    rule: AllocationRule
+
+
+type Train = Callable[..., TrainedPolicy]
+type MakeSpecs = Callable[[PredictionTable, Mapping[date, date]], list[PortfolioSpec]]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PolicyTestRequest:
+    """두 구간 시험의 요청: GRPO 운용 설정과 씨앗의 수.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+
+    setting: AllocationSetting
+    seed_count: int = DEFAULT_SEED_COUNT
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.setting, AllocationSetting):
+            raise TypeError(
+                f"setting must be AllocationSetting, got {type(self.setting).__name__}"
+            )
+        if self.setting.rule != "grpo":
+            raise ValueError(
+                f"the two-period test needs a grpo setting, got {self.setting.rule!r}"
+            )
+        if (
+            isinstance(self.seed_count, bool)
+            or not isinstance(self.seed_count, int)
+            or self.seed_count < 1
+        ):
+            raise ValueError(
+                f"seed_count must be a positive integer, got {self.seed_count!r}"
+            )
+
+    @property
+    def seeds(self) -> tuple[int, ...]:
+        """배울 씨앗들: 설정의 씨앗(null이면 0)부터 seed_count개."""
+        first = 0 if self.setting.seed is None else self.setting.seed
+        return tuple(range(first, first + self.seed_count))
+
+    def id(self, experiment_id: str, settings_id: str) -> str:
+        """설정, 씨앗들, 예측을 낸 실험, 연구 설정으로 정한 시험의 ID."""
+        text = json.dumps(
+            {
+                "format": _TEST_FORMAT, "format_version": _FORMAT_VERSION, "setting": self.setting.id,
+                "seeds": list(self.seeds), "experiment_id": experiment_id, "settings_id": settings_id,
+            },
+            sort_keys=True,
+        )  # fmt: skip
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def policy_fills(research: ResearchSettings) -> tuple[FillModel, ...]:
+    """시험의 체결: 삼각 분포, 씨앗 0부터 연구 설정의 fill_seeds개.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    return tuple(
+        FillModel(kind=_FILL_KIND, seed=seed) for seed in range(research.fill_seeds)
+    )
+
+
+def train_policy(
+    *,
+    data: PastMarketData,
+    portfolios: Sequence[PortfolioSpec],
+    start: date,
+    end: date,
+    validation: tuple[date, date] | None,
+    rounds: int,
+    seed: int,
+    setting: AllocationSetting,
+    research: ResearchSettings,
+    benchmark: Mapping[date, float],
+) -> TrainedPolicy:
+    """GRPO 정책 하나를 train_allocation으로 배운다. 검증하면 최선 바퀴의, 아니면 마지막 바퀴의 정책을 낸다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    counts = setting.training_counts()
+    settings = setting.grpo_settings()
+    policy = AllocationPolicy(settings, seed=seed)
+    kept: dict[str, Mapping[str, bytes]] = {}
+
+    def keep(found: TrainingRound, trained: AllocationPolicy) -> None:
+        if found.is_best:
+            kept["files"] = trained.to_files()
+
+    found = train_allocation(
+        data=data,
+        portfolios=portfolios,
+        policy=policy,
+        start=start,
+        end=end,
+        validation_start=None if validation is None else validation[0],
+        validation_end=None if validation is None else validation[1],
+        rounds=rounds,
+        seed=seed,
+        episode_days=counts["episode_days"],
+        validation_starts=counts["validation_starts"],
+        patience=counts["patience"],
+        on_round=keep,
+        fill=policy_fills(research)[0],
+        initial_cash=research.initial_cash,
+        cost_model=research.cost_model,
+        costs=research.trade_costs,
+        skip_threshold=research.skip_threshold,
+        annualization=research.annualization,
+        rebalance_days=setting.rebalance_days,
+        settings_days=setting.settings_days,
+        risk_aversion=setting.risk_aversion,
+        benchmark=benchmark,
+        **setting.long_reward(),
+    )
+    files = kept["files"]
+    return TrainedPolicy(
+        rounds=found, files=files, rule=GrpoRule(AllocationPolicy.from_files(files))
+    )
+
+
+def run_policy_test(
+    *,
+    data: DailyMarketData,
+    periods: PolicyPeriods,
+    split: HoldoutSplit,
+    early_predictions: ForwardPredictions | None,
+    predictions: ForwardPredictions,
+    answer_days: int,
+    request: PolicyTestRequest,
+    research: ResearchSettings,
+    make_specs: MakeSpecs,
+    benchmark: Mapping[date, float],
+    folder: str | Path,
+    ledger: HoldoutLedger,
+    test_id: str,
+    selection_trials: int,
+    early_data: Mapping[str, Any] | None,
+    early_only: bool = False,
+    train: Train = train_policy,
+    clock: Callable[[], datetime] | None = None,
+) -> dict[str, Any]:
+    """씨앗마다 정책을 배우고 앞 시험과 뒤 시험을 따로 굴려 결과를 쓰고 낸다. 이미 끝난 시험이면 그 결과를 낸다.
+
+    early_only이면 장부를 쓰지 않고 앞 시험만 굴린다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    now = clock or (lambda: datetime.now(UTC))
+    place = Path(folder)
+    result_file = place / (EARLY_ONLY_FILE if early_only else TEST_FILE)
+    if result_file.exists():
+        return json.loads(result_file.read_text(encoding="utf-8"))
+    require_early_test(periods, early_data, early_only)
+    trading = list(data.trading_days())
+    # 학습과 뒤 시험에 넣는 예측은 날마다 그날 앞의 자료로만 배운 것이어야 한다.
+    last_used = periods.validation[1] if early_only else periods.late_test[1]
+    later_days = [day for day in trading if periods.training[0] <= day <= last_used]
+    require_walk_forward(predictions.model_days, trading, answer_days, later_days)
+    if periods.early_test is not None:
+        if early_predictions is None:
+            raise ValueError("the early test needs predictions for 2020")
+        assert periods.early_run is not None and periods.early_cutoff is not None
+        early_days = [
+            day
+            for day in trading
+            if periods.early_run[0] <= day <= periods.early_run[1]
+        ]
+        require_learned_before(
+            early_predictions.model_days, early_days, periods.early_cutoff
+        )
+        require_walk_forward(
+            early_predictions.model_days, trading, answer_days, early_days
+        )
+    setting = request.setting
+    attempt = HoldoutAttempt(
+        experiment_id=test_id, model_name="allocation-policy", model_version=setting.id[:12], split=split,
+        started_at=require_aware(now(), "clock"),
+    )  # fmt: skip
+    # 오래 배우기 전에 장부가 받을지 본다(이미 쓴 시험이거나 분기의 상한이면 여기서 멈춘다).
+    if not early_only:
+        ledger.require_open(attempt)
+    rounds_limit = setting.training_counts()["rounds"]
+    seen = PastMarketData(data, periods.validation[1])
+    training_specs = make_specs(
+        _until(predictions.predictions, periods.validation[1]), predictions.model_days
+    )
+    trained: dict[int, TrainedPolicy] = {}
+    for seed in request.seeds:
+        found = train(
+            data=seen, portfolios=training_specs, start=periods.training[0], end=periods.training[1],
+            validation=periods.validation, rounds=rounds_limit, seed=seed, setting=setting, research=research,
+            benchmark=benchmark,
+        )  # fmt: skip
+        _save_policy(place / _SEEDS_FOLDER / str(seed), found)
+        trained[seed] = found
+    best = {seed: _best_number(found.rounds) for seed, found in trained.items()}
+    rules = {seed: found.rule for seed, found in trained.items()}
+    common = {
+        "research": research,
+        "setting": setting,
+        "benchmark": benchmark,
+        "rules": rules,
+    }
+    def early_test() -> dict[str, Any]:
+        assert early_predictions is not None and periods.early_run is not None
+        assert periods.early_test is not None
+        looks = _add_look(place.parent / LOOKS_FILE, test_id, now())
+        found = _test_period(
+            data=PastMarketData(data, periods.early_run[1]), run=periods.early_run, test=periods.early_test,
+            specs=make_specs(early_predictions.predictions, early_predictions.model_days), **common,
+        )  # fmt: skip
+        return found | {"untouched": False, "note": UNTOUCHED_NOTE, "looks": looks, "selection_trials": selection_trials}
+
+    head = {
+        "format": _TEST_FORMAT,
+        "format_version": _FORMAT_VERSION,
+        "id": test_id,
+        "setting": setting.to_document(),
+        "setting_id": setting.id,
+        "seeds": list(request.seeds),
+        "seed_count": request.seed_count,
+        "settings_id": research.id,
+        "periods": periods.to_document(),
+        "rounds": {
+            "limit": rounds_limit,
+            "best": {str(seed): number for seed, number in best.items()},
+            "chosen": statistics.median_low(best.values()),
+        },  # fmt: skip
+        "fills": {
+            "kind": _FILL_KIND,
+            "seeds": [fill.seed for fill in policy_fills(research)],
+        },
+        "cash_amounts": [str(cash) for cash in CASH_AMOUNTS],
+        "early_data": None if early_data is None else dict(early_data),
+    }
+    if early_only:
+        document = head | {
+            "early_only": True,
+            "early": early_test(),
+            "passed": None,
+            "why": "only the early test was run; the holdout was not used",
+            "finished_at": require_aware(now(), "clock").isoformat(),
+        }
+        _write(result_file, document)
+        return document
+    # 2020년이나 홀드아웃을 굴리기 전에 장부에 먼저 적는다. 그 뒤로 실패해도 한 번으로 센다.
+    ledger.begin(attempt)
+    try:
+        early = early_test()
+        late, metrics = _test_period(
+            data=PastMarketData(data, periods.late_run[1]), run=periods.late_run, test=periods.late_test,
+            specs=make_specs(predictions.predictions, predictions.model_days), with_metrics=True, **common,
+        )  # fmt: skip
+    except BaseException as error:
+        ledger.finish(_with_error(attempt, error))
+        raise
+    ledger.finish(_finished(attempt, passed=bool(late["passed"]), metrics=metrics))
+    late["holdout_attempt_count"] = ledger.count()
+    passed = early.get("passed") is True and late["passed"] is True
+    document = head | {
+        "early": early,
+        "late": late,
+        "passed": passed,
+        "why": None if passed else _why_not(early, late),
+        "finished_at": require_aware(now(), "clock").isoformat(),
+    }
+    _write(place / TEST_FILE, document)
+    return document
+
+
+def require_early_test(
+    periods: PolicyPeriods, early_data: Mapping[str, Any] | None, early_only: bool
+) -> None:
+    """앞 시험을 할 수 없거나, 살아남은 종목뿐인 자료로 홀드아웃까지 시험하려 하면 EarlyTestUnavailable.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    if periods.early_test is None:
+        raise EarlyTestUnavailable(
+            f"the early test cannot be run ({periods.early_reason}); a test without it cannot pass, "
+            "so nothing was trained and the holdout was not used"
+        )
+    if early_data is None:
+        raise ValueError("the early test needs the mark of the data before 2020 (EarlyData)")
+    if early_data.get("survivors_only") and not early_only:
+        raise EarlyTestUnavailable(
+            "the data before 2020 has only the survivors (delisted stocks are missing), so the test "
+            "cannot pass; fill the delisted stocks and test again, or run only the early test "
+            "(--early-only); the holdout was not used"
+        )
+
+
+def build_deploy_policy(
+    *,
+    data: DailyMarketData,
+    test_folder: str | Path,
+    request: PolicyTestRequest,
+    rounds: int,
+    predictions: ForwardPredictions,
+    answer_days: int,
+    research: ResearchSettings,
+    make_specs: MakeSpecs,
+    benchmark: Mapping[date, float],
+    folder: str | Path,
+    train: Train = train_policy,
+    clock: Callable[[], datetime] | None = None,
+) -> dict[str, Any]:
+    """통과한 두 구간 시험의 설정 그대로, 2020년부터 마지막 날까지의 모든 구간으로 씨앗마다 다시 배운다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    now = clock or (lambda: datetime.now(UTC))
+    path = Path(test_folder) / TEST_FILE
+    if not path.exists():
+        raise PolicyMismatch(f"no two-period test in {test_folder}")
+    test = json.loads(path.read_text(encoding="utf-8"))
+    problems = _mismatches(test, request, rounds, research)
+    if problems:
+        raise PolicyMismatch("the deployed policy is not built: " + "; ".join(problems))
+    trading = list(data.trading_days())
+    first = max(EARLY_TEST_START, min(predictions.model_days))
+    days = [day for day in trading if day >= first]
+    if len(days) < 2:
+        raise ValueError(f"no trading days to learn from {first}")
+    # 모든 구간이라도 날마다 그날 앞의 자료로만 배운 예측이어야 한다.
+    require_walk_forward(predictions.model_days, trading, answer_days, days)
+    specs = make_specs(predictions.predictions, predictions.model_days)
+    place = Path(folder)
+    trained: dict[int, TrainedPolicy] = {}
+    for seed in request.seeds:
+        found = train(
+            data=PastMarketData(data, days[-1]), portfolios=specs, start=days[0], end=days[-1], validation=None,
+            rounds=rounds, seed=seed, setting=request.setting, research=research, benchmark=benchmark,
+        )  # fmt: skip
+        _save_policy(place / _SEEDS_FOLDER / str(seed), found)
+        trained[seed] = found
+    divergence = _divergence(
+        PastMarketData(data, days[-1]), days, specs, {seed: found.rule for seed, found in trained.items()},
+        research, request.setting, benchmark,
+    )  # fmt: skip
+    chosen = request.seeds[0]
+    document = {
+        "format": _DEPLOY_FORMAT,
+        "format_version": _FORMAT_VERSION,
+        "based_on": {
+            "test_id": test["id"],
+            "test_folder": str(Path(test_folder)),
+            "early_passed": test["early"]["passed"],
+            "late_passed": test["late"]["passed"],
+            "holdout_attempt_count": test["late"].get("holdout_attempt_count"),
+            "early_data": test["early_data"],
+        },  # fmt: skip
+        "setting": request.setting.to_document(),
+        "setting_id": request.setting.id,
+        "seeds": list(request.seeds),
+        "rounds": rounds,
+        "training": {"start": days[0].isoformat(), "end": days[-1].isoformat()},
+        "policy": f"{_SEEDS_FOLDER}/{chosen}/{_POLICY_FOLDER}",
+        "performance": None,
+        "note": PAST_NOTE,
+        "divergence": divergence,
+        "finished_at": require_aware(now(), "clock").isoformat(),
+    }
+    _write(place / DEPLOY_FILE, document)
+    return document
+
+
+def make_policy_predictions(
+    *,
+    data: DailyMarketData,
+    experiment: Any,
+    periods: PolicyPeriods,
+    last: date | None = None,
+    models_dir: str | Path | None = None,
+) -> tuple[ForwardPredictions | None, ForwardPredictions]:
+    """앞 시험은 2019년까지 배운 모델 하나로, 학습과 뒤 시험(또는 last까지)은 20거래일마다 다시 배운 모델로 예측한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    early = None
+    if periods.early_run is not None:
+        span = [
+            day
+            for day in data.trading_days()
+            if periods.early_run[0] <= day <= periods.early_run[1]
+        ]
+        early = predict_forward(
+            data=data, experiment=experiment, first=span[0], last=span[-1], retrain_days=len(span),
+            models_dir=models_dir,
+        )  # fmt: skip
+    later = predict_forward(
+        data=data, experiment=experiment, first=periods.training[0],
+        last=periods.late_test[1] if last is None else last, retrain_days=_RETRAIN_DAYS, models_dir=models_dir,
+    )  # fmt: skip
+    return early, later
+
+
+def predict_all_periods(
+    *, data: DailyMarketData, experiment: Any, models_dir: str | Path | None = None
+) -> ForwardPredictions:
+    """2020-01-02(배울 날이 모자라면 처음 가능한 날)부터 마지막 날까지 20거래일마다 다시 배운 모델로 예측한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    trading = list(data.trading_days())
+    needed = (
+        experiment.training_days + experiment.window - 1 + experiment.answer_days - 1
+    )
+    first = next(
+        day
+        for number, day in enumerate(trading)
+        if day >= EARLY_TEST_START and number >= needed
+    )
+    return predict_forward(
+        data=data, experiment=experiment, first=first, last=trading[-1], retrain_days=_RETRAIN_DAYS,
+        models_dir=models_dir,
+    )  # fmt: skip
+
+
+def run_policy_command(
+    *,
+    allocations: ExperimentJournal,
+    journal: ExperimentJournal,
+    settings: ResearchSettings,
+    load_data: Callable[[], DailyMarketData],
+    trial: int,
+    seed_count: int,
+    holdout_dir: str | Path,
+    folder: str | Path,
+    early_reason: str | None,
+    early_data: Mapping[str, Any] | None = None,
+    early_only: bool = False,
+    models_dir: str | Path | None = None,
+    deploy: bool = False,
+    rounds: int | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> dict[str, Any]:
+    """명령의 몸통: 운용 시도 하나의 예측과 설정으로 두 구간 시험을 하거나(deploy가 거짓) 운용할 정책을 만든다.
+
+    예측은 새 프로세스에서 낸다(예측 모델과 PyTorch를 한 프로세스에 함께 들지 않게).
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    from .runner import (  # runner가 무거워 여기서 가져온다.
+        _load_source,
+        make_allocation_specs,
+    )
+
+    now = clock or (lambda: datetime.now(UTC))
+    attempt = allocations.read(trial)
+    if not attempt.is_allocation_trial or attempt.result is None:
+        raise ValueError(f"allocation attempt {trial} did not succeed")
+    if attempt.settings_id != settings.id:
+        raise ValueError(
+            f"allocation attempt {trial} was run with other research settings ({attempt.settings_id})"
+        )
+    request = PolicyTestRequest(
+        setting=AllocationSetting.from_document(attempt.experiment["setting"]),
+        seed_count=seed_count,
+    )
+    source = _load_source(
+        journal,
+        int(attempt.experiment["predictions"]["number"]),
+        settings,
+        attempt.quarter,
+    )
+    if source.attempt.members:
+        raise ValueError(
+            f"attempt {source.attempt.number} combines predictions and cannot be predicted again"
+        )
+    experiment_text = json.dumps(source.attempt.experiment)
+    data = load_data()
+    trading = list(data.trading_days())
+    today = require_aware(now(), "clock").astimezone(Market.KR.timezone).date()
+    split = split_holdout(trading, as_of=today, gap_days=settings.gap_days)
+    counts = request.setting.training_counts()
+    periods = plan_policy_periods(
+        trading, split=split, horizon_days=source.horizon_days,
+        reward_days=int(request.setting.long_reward()["reward_days"] or 0),
+        validation_days=counts["validation_days"], least_training_days=2 * request.setting.rebalance_days,
+        early_reason=early_reason,
+    )  # fmt: skip
+    test_id = request.id(source.attempt.experiment_id, settings.id)
+    root = Path(folder)
+    make_specs = partial(
+        _specs, make_allocation_specs, request.setting, source.horizon_days, settings, source.is_calibrated,
+        source.attempt.experiment_id, journal.count(), source.answer_days,
+    )  # fmt: skip
+    benchmark = run_benchmark(data, trading[0], trading[-1])
+    if deploy:
+        if rounds is None:
+            raise ValueError(
+                "deploying needs the number of rounds chosen by the two-period test"
+            )
+        everything = _in_process(
+            partial(_predict_all, load_data, experiment_text, models_dir)
+        )
+        return build_deploy_policy(
+            data=data, test_folder=root / test_id[:12], request=request, rounds=rounds, predictions=everything,
+            answer_days=source.answer_days, research=settings, make_specs=make_specs, benchmark=benchmark,
+            folder=root / test_id[:12] / "deploy", clock=clock,
+        )  # fmt: skip
+    # 앞 시험을 할 수 없으면 예측을 내기 전에 멈춘다(장부와 학습 앞).
+    require_early_test(periods, early_data, early_only)
+    early, later = _in_process(
+        partial(
+            _predict_periods, load_data, experiment_text, periods, models_dir,
+            periods.validation[1] if early_only else None,
+        )
+    )  # fmt: skip
+    return run_policy_test(
+        data=data, periods=periods, split=split, early_predictions=early, predictions=later,
+        answer_days=source.answer_days, request=request, research=settings, make_specs=make_specs,
+        benchmark=benchmark, folder=root / test_id[:12], ledger=HoldoutLedger(holdout_dir, limit=settings.holdout_limit),
+        test_id=test_id, selection_trials=journal.count(), early_data=early_data, early_only=early_only, clock=clock,
+    )  # fmt: skip
+
+
+def _specs(make: Callable[..., list[PortfolioSpec]], setting: AllocationSetting, horizon_days: int,
+           research: ResearchSettings, is_calibrated: bool, experiment_id: str, trial_count: int, answer_days: int,
+           table: PredictionTable, model_days: Mapping[date, date]) -> list[PortfolioSpec]:  # fmt: skip
+    return make(
+        setting, predictions=table, horizon_days=horizon_days, research=research, is_calibrated=is_calibrated,
+        experiment_id=experiment_id, trial_count=trial_count, model_days=dict(model_days), answer_days=answer_days,
+    )  # fmt: skip
+
+
+def _predict_periods(
+    load_data: Callable[[], DailyMarketData],
+    experiment: str,
+    periods: PolicyPeriods,
+    models_dir: Any,
+    last: date | None = None,
+) -> tuple[ForwardPredictions | None, ForwardPredictions]:
+    return make_policy_predictions(
+        data=load_data(),
+        experiment=experiment_from_json(experiment),
+        periods=periods,
+        last=last,
+        models_dir=models_dir,
+    )
+
+
+def _predict_all(
+    load_data: Callable[[], DailyMarketData], experiment: str, models_dir: Any
+) -> ForwardPredictions:
+    return predict_all_periods(
+        data=load_data(),
+        experiment=experiment_from_json(experiment),
+        models_dir=models_dir,
+    )
+
+
+def _in_process(work: Callable[[], Any]) -> Any:
+    """새 프로세스(spawn)에서 일을 하고 결과를 받는다. 오류는 글로 받아 ValueError로 낸다."""
+    from .runner import _Outcome, _work
+
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=_work, args=(sender, work))
+    try:
+        process.start()
+        sender.close()
+        try:
+            outcome = receiver.recv()
+        except EOFError:
+            process.join()
+            raise ValueError(
+                f"the prediction process ended without a result, exit code {process.exitcode}"
+            ) from None
+        process.join()
+    except KeyboardInterrupt:
+        process.terminate()
+        raise
+    finally:
+        receiver.close()
+    if isinstance(outcome, _Outcome):
+        raise ValueError(f"the prediction process failed: {outcome.error}")
+    return outcome
+
+
+def _test_period(
+    *,
+    data: PastMarketData,
+    run: tuple[date, date],
+    test: tuple[date, date],
+    specs: list[PortfolioSpec],
+    research: ResearchSettings,
+    setting: AllocationSetting,
+    benchmark: Mapping[date, float],
+    rules: Mapping[int, AllocationRule],
+    with_metrics: bool = False,
+) -> Any:
+    """시작 금액과 체결 씨앗마다 GRPO(씨앗마다)와 똑같이 나누기를 굴리고 시험 구간의 성적을 따로 낸다."""
+    closes = {
+        day: float(value)
+        for day, value in data.named_index_closes("KOSPI200", run[0], test[1]).items()
+    }
+    fills = policy_fills(research)
+    by_cash, metrics = {}, None
+    for cash in CASH_AMOUNTS:
+
+        def roll(
+            rule: AllocationRule, fill: FillModel, cash: Decimal = cash
+        ) -> AllocationResult:
+            return run_allocation(
+                data=data, portfolios=specs, rule=rule, start=run[0], end=run[1], initial_cash=cash,
+                cost_model=research.cost_model, costs=research.trade_costs, skip_threshold=research.skip_threshold,
+                annualization=research.annualization, rebalance_days=setting.rebalance_days,
+                settings_days=setting.settings_days, risk_aversion=setting.risk_aversion, benchmark=benchmark,
+                keep_history=False, fill=fill,
+            )  # fmt: skip
+
+        equal = [roll(EqualWeightRule(), fill) for fill in fills]
+        grpo = {
+            seed: [roll(rule, fill) for fill in fills] for seed, rule in rules.items()
+        }
+        first_seed = next(iter(grpo))
+        if with_metrics and metrics is None:
+            metrics = _metrics_since(
+                grpo[first_seed][0].account, test[0], research.annualization
+            )
+
+        def measured(results: Sequence[AllocationResult]) -> list[dict[str, Any]]:
+            return [
+                period_performance(
+                    {"x": result.lines}, index_closes=closes, start=test[0], end=test[1]
+                )["results"]["x"]
+                for result in results
+            ]
+
+        def mean(items: Sequence[dict[str, Any]]) -> dict[str, float]:
+            return {name: statistics.fmean(item[name] for item in items)
+                    for name in ("total_return", "mean_daily_return", "max_drawdown")}  # fmt: skip
+
+        seeds = {seed: mean(measured(results)) for seed, results in grpo.items()}
+        everything = [item for results in grpo.values() for item in measured(results)]
+        detail = period_performance(
+            {"grpo": _lines(grpo[first_seed][0]), "equal_weight": _lines(equal[0])}, index_closes=closes,
+            start=test[0], end=test[1],
+        )  # fmt: skip
+        summary = {"grpo": mean(everything), "equal_weight": mean(measured(equal))}
+        by_cash[str(cash)] = {
+            **summary,
+            "by_seed": {str(seed): value for seed, value in seeds.items()},
+            "detail": detail,
+            "passed": summary["grpo"]["mean_daily_return"]
+            > summary["equal_weight"]["mean_daily_return"],
+        }
+    found = {
+        "start": test[0].isoformat(), "end": test[1].isoformat(), "run_start": run[0].isoformat(),
+        "by_cash": by_cash, "passed": all(item["passed"] for item in by_cash.values()),
+    }  # fmt: skip
+    return (found, metrics) if with_metrics else found
+
+
+def _lines(result: AllocationResult) -> tuple[AccountLine, ...]:
+    return result.lines
+
+
+def _divergence(
+    data: PastMarketData,
+    days: Sequence[date],
+    specs: list[PortfolioSpec],
+    rules: Mapping[int, AllocationRule],
+    research: ResearchSettings,
+    setting: AllocationSetting,
+    benchmark: Mapping[date, float],
+) -> dict[str, Any]:
+    """마지막 DIVERGENCE_DAYS거래일을 씨앗마다의 정책으로 굴려, 같은 결정 시점의 비중이 얼마나 갈리는지 잰다."""
+    start = days[max(0, len(days) - DIVERGENCE_DAYS)]
+    decided: dict[int, dict[date, Mapping[str, Decimal]]] = {}
+    for seed, rule in rules.items():
+        result = run_allocation(
+            data=data, portfolios=specs, rule=rule, start=start, end=days[-1], initial_cash=CASH_AMOUNTS[0],
+            cost_model=research.cost_model, costs=research.trade_costs, skip_threshold=research.skip_threshold,
+            annualization=research.annualization, rebalance_days=setting.rebalance_days,
+            settings_days=setting.settings_days, risk_aversion=setting.risk_aversion, benchmark=benchmark,
+            keep_history=False, fill=policy_fills(research)[0],
+        )  # fmt: skip
+        decided[seed] = {
+            item.day: {**item.decision.weights, "cash": item.decision.cash}
+            for item in result.decisions
+        }
+    common = sorted(set.intersection(*(set(found) for found in decided.values())))
+    gaps = []
+    for day in common:
+        names = set().union(*(decided[seed][day] for seed in decided))
+        gaps.append(max(
+            float(max(decided[seed][day].get(name, Decimal(0)) for seed in decided)
+                  - min(decided[seed][day].get(name, Decimal(0)) for seed in decided))
+            for name in names
+        ))  # fmt: skip
+    return {
+        "start": start.isoformat(), "end": days[-1].isoformat(), "seeds": sorted(decided),
+        "decision_count": len(common), "max_weight_gap": max(gaps) if gaps else None,
+        "mean_weight_gap": statistics.fmean(gaps) if gaps else None,
+    }  # fmt: skip
+
+
+def _mismatches(
+    test: Mapping[str, Any],
+    request: PolicyTestRequest,
+    rounds: int,
+    research: ResearchSettings,
+) -> list[str]:
+    found = []
+    if test.get("format") != _TEST_FORMAT:
+        found.append("the test file is not a two-period test")
+        return found
+    if not test.get("passed"):
+        found.append(f"the two-period test did not pass ({test.get('why')})")
+    early_data = test.get("early_data")
+    if early_data is None:
+        found.append("the test does not record the data before 2020 (EarlyData); test again")
+    elif early_data.get("survivors_only"):
+        found.append(
+            "the test used data before 2020 with only the survivors (delisted stocks are missing); "
+            "fill the delisted stocks and test again"
+        )
+    if test["setting_id"] != request.setting.id:
+        found.append(
+            f"the setting {request.setting.id[:12]} differs from the tested {test['setting_id'][:12]}"
+        )
+    if test["seeds"] != list(request.seeds):
+        found.append(
+            f"the seeds {list(request.seeds)} differ from the tested {test['seeds']}"
+        )
+    if test["rounds"]["chosen"] != rounds:
+        found.append(
+            f"the rounds {rounds} differ from the {test['rounds']['chosen']} chosen by the test"
+        )
+    if test["settings_id"] != research.id:
+        found.append("the research settings differ from the tested ones")
+    return found
+
+
+def _why_not(early: Mapping[str, Any], late: Mapping[str, Any]) -> str:
+    reasons = []
+    if not early.get("passed"):
+        reasons.append("the early test did not beat equal weight")
+    if not late.get("passed"):
+        reasons.append("the late test did not beat equal weight")
+    return "; ".join(reasons)
+
+
+def _best_number(rounds: Sequence[TrainingRound]) -> int:
+    best = best_round(rounds)
+    if best is None:
+        raise ValueError("the training has no best round")
+    return best.number
+
+
+def _add_look(path: Path, test_id: str, moment: datetime) -> int:
+    """2020년을 본 기록에 한 줄을 더하고, 이 폴더에서 2020년을 본 횟수를 낸다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(
+        {"test_id": test_id, "at": require_aware(moment, "clock").isoformat()},
+        sort_keys=True,
+    )
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(line + "\n")
+    return sum(
+        1 for text in path.read_text(encoding="utf-8").splitlines() if text.strip()
+    )
+
+
+def _save_policy(place: Path, found: TrainedPolicy) -> None:
+    folder = place / _POLICY_FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, content in found.files.items():
+        write_atomically(
+            folder / name,
+            lambda temporary, content=content: temporary.write_bytes(content),
+        )
+    text = "".join(
+        json.dumps(
+            item.to_document(), ensure_ascii=False, sort_keys=True, allow_nan=False
+        )
+        + "\n"
+        for item in found.rounds
+    )
+    write_atomically(
+        place / _ROUNDS_FILE,
+        lambda temporary: temporary.write_text(text, encoding="utf-8"),
+    )
+
+
+def _until(table: PredictionTable, last: date) -> PredictionTable:
+    return PredictionTable(
+        prediction_name=table.prediction_name,
+        days={day: values for day, values in table.days.items() if day <= last},
+    )
+
+
+def _finished(attempt: HoldoutAttempt, *, passed: bool, metrics: Any) -> HoldoutAttempt:
+    from dataclasses import replace
+
+    return replace(attempt, passed=passed, metrics=metrics)
+
+
+def _with_error(attempt: HoldoutAttempt, error: BaseException) -> HoldoutAttempt:
+    from dataclasses import replace
+
+    return replace(attempt, error=f"{type(error).__name__}: {error}")
+
+
+def _write(path: Path, document: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = (
+        json.dumps(
+            document, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False
+        )
+        + "\n"
+    )
+    write_atomically(
+        path, lambda temporary: temporary.write_text(text, encoding="utf-8")
+    )

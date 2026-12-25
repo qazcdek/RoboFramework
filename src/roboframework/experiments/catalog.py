@@ -249,6 +249,8 @@ class _Reader:
             and item.status is AttemptStatus.SUCCEEDED
             and (item.settings_id, item.quarter) == (attempt.settings_id, attempt.quarter)
             and item.adjusted_sharpe is not None
+            # 순위와 같이, 2020년 앞의 날을 쓴 시도의 성적은 기준에 넣지 않는다(횟수에는 든다).
+            and item.early_data is None
         ]
         count = len(self.numbers)
         threshold = chance_threshold(count, scores) if count and scores else None

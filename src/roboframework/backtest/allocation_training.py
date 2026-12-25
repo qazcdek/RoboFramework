@@ -143,8 +143,8 @@ def train_allocation(
     policy: AllocationPolicy,
     start: date,
     end: date,
-    validation_start: date,
-    validation_end: date,
+    validation_start: date | None,
+    validation_end: date | None,
     rounds: int,
     seed: int,
     initial_cash: Decimal,
@@ -200,15 +200,23 @@ def train_allocation(
         raise TypeError("data must be PastMarketData that ends before the holdout")
     if not isinstance(fill, FillModel):
         raise TypeError(f"fill must be FillModel, got {type(fill).__name__}")
-    if not end < validation_start <= validation_end:
+    # 둘 다 None이면 검증하지 않고 rounds바퀴를 그대로 돈다(6.15.4의 모든 구간으로 다시 배우기).
+    validating = validation_start is not None or validation_end is not None
+    if validating and (
+        validation_start is None or validation_end is None or not end < validation_start <= validation_end
+    ):
         raise ValueError(
             f"need training end {end} < validation start {validation_start} <= validation end {validation_end}"
         )
     days = [day for day in data.trading_days() if start <= day <= end]
     if len(days) < 2:
         raise ValueError(f"need at least two trading days from {start} to {end}")
-    checks = [day for day in data.trading_days() if validation_start <= day <= validation_end]
-    if len(checks) < 2:
+    checks = (
+        [day for day in data.trading_days() if validation_start <= day <= validation_end]  # type: ignore[operator]
+        if validating
+        else []
+    )
+    if validating and len(checks) < 2:
         raise ValueError(f"need at least two validation days from {validation_start} to {validation_end}")
     common: dict[str, Any] = {
         "initial_cash": initial_cash,
@@ -236,11 +244,11 @@ def train_allocation(
         if not (isinstance(low, Decimal) and isinstance(high, Decimal) and 0 < low <= high):
             raise ValueError(f"cash_range must be two Decimals with 0 < low <= high, got {cash_range!r}")
     seen = PastMarketData(data, end)
-    checked = PastMarketData(data, validation_end)
+    checked = PastMarketData(data, validation_end) if validating else seen
     floors = market_floors(seen, start, end) if baseline == "B6" else None
-    starts = _validation_starts(checks, rebalance_days, validation_starts)
+    starts = _validation_starts(checks, rebalance_days, validation_starts) if validating else []
     done = list(history)
-    while len(done) < rounds and not should_stop(done, patience):
+    while len(done) < rounds and (not validating or not should_stop(done, patience)):
         number = len(done) + 1
         chance = random.Random(_seed(seed, "round", number))
         length = min(episode_days, len(days))
@@ -277,7 +285,9 @@ def train_allocation(
         # 에피소드의 날만 굴리며 이어 굴리기가 학습 구간 끝까지 갈 수 있다(6.15.3).
         last = len(engine.days) - 1 if reward_days is None else engine.days.index(episode[-1])
         lines = engine.run_days(0, last)
-        mean, error = _validate(checked, portfolios, policy, starts, validation_end, common)
+        mean, error = (
+            _validate(checked, portfolios, policy, starts, validation_end, common) if validating else (0.0, 0.0)
+        )
         best = best_round(done)
         found = TrainingRound(
             number=number,
@@ -296,7 +306,8 @@ def train_allocation(
             validation_reward=mean,
             validation_error=error,
             # 우연히 조금 나은 것으로 바꾸지 않도록 최선의 오차만큼 넘어야 최선이 된다.
-            is_best=best is None or mean > best.validation_reward + best.validation_error,
+            # 검증하지 않으면 마지막 바퀴의 정책이 결과다.
+            is_best=not validating or best is None or mean > best.validation_reward + best.validation_error,
             seconds=round(time.monotonic() - began, 3),
         )
         done.append(found)

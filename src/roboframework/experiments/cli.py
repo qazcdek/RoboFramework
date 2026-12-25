@@ -18,6 +18,8 @@ from roboframework.backtest import (
     DEFAULT_HORIZONS,
     DEFAULT_PREMIUM_PER_DAY,
     EarlyDataError,
+    HoldoutAlreadyUsedError,
+    HoldoutLimitError,
     MissingIndexError,
     ResearchSettings,
     StoredDailyMarketData,
@@ -47,6 +49,7 @@ from .homework import (
 )
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .live_allocation import DEFAULT_RETRAIN_DAYS, DEFAULT_ROLL_START, PolicyUnusable
+from .policy_test import DEFAULT_SEED_COUNT, run_policy_command
 from .portfolio_choice import read_choice, rules_version_of
 from .runner import ExperimentRunner
 from .screening import (
@@ -96,6 +99,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
             return 0
         if options.command == "diagnose-allocation":
             return _diagnose(options, settings, journal, allocations)
+        if options.command in ("policy-test", "deploy-policy"):
+            return _policy(options, settings, journal, allocations)
         if options.command == "homework":
             return _homework(options, settings, journal, screenings)
         if options.command == "targets":
@@ -329,6 +334,25 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     diagnose.add_argument("--seed", type=int, default=0)
     diagnose.add_argument("--workers", type=int, default=1)
     diagnose.add_argument("--rebalance-days", type=int, help="decision period (default: the setting's)")
+    for name, help_text in (
+        ("policy-test", "test one GRPO allocation attempt's policy in 2020 and in the holdout, apart"),
+        ("deploy-policy", "learn the policy to trade from 2020 to the last day with the tested setting"),
+    ):
+        tested = commands.add_parser(name, parents=[common, allocation], help=help_text)
+        tested.add_argument("number", type=int)
+        tested.add_argument("--data-dir", type=Path, required=True)
+        tested.add_argument("--holdout-dir", type=Path, required=True)
+        tested.add_argument("--policy-dir", type=Path)
+        tested.add_argument("--seed-count", type=int, default=DEFAULT_SEED_COUNT)
+        tested.add_argument("--early-start", type=date.fromisoformat)
+        tested.add_argument("--accept-survivors-only", action="store_true")
+        tested.add_argument("--models-dir", type=Path)
+        if name == "deploy-policy":
+            tested.add_argument("--rounds", type=int, required=True)
+        else:
+            tested.add_argument(
+                "--early-only", action="store_true", help="run only the early test (the holdout is not used)"
+            )
     catalog = commands.add_parser("catalog", help="read the attempts for the model management screen (read only)")
     catalog.add_argument("view", choices=("list", "show", "current"))
     catalog.add_argument("number", type=int, nargs="?")
@@ -416,6 +440,52 @@ def _diagnose(
     except (ArithmeticError, ValueError) as error:
         return _fail(error)
     _print(summary)
+    return 0
+
+
+def _policy(
+    options: argparse.Namespace,
+    settings: ResearchSettings,
+    journal: ExperimentJournal,
+    allocations: ExperimentJournal,
+) -> int:
+    """두 구간 시험을 하거나 운용할 정책을 만들고 그 기록을 출력한다."""
+    today = datetime.now(Market.KR.timezone).date()
+    load_options: dict[str, object] = {}
+    early_reason = "no --early-start was given"
+    early_data = None
+    if options.early_start is not None:
+        accept = options.accept_survivors_only
+        try:
+            early_data = check_early_days(
+                options.data_dir, options.early_start, accept_survivors_only=accept
+            ).to_document()
+        except (EarlyDataError, ValueError, StorageError) as error:
+            # 앞쪽 자료를 쓸 수 없으면 시험이 학습과 장부 앞에서 이 까닭으로 멈춘다.
+            early_reason = str(error)
+        else:
+            early_reason = None
+            load_options = {"start": options.early_start, "early_days": True, "accept_survivors_only": accept}
+    try:
+        found = run_policy_command(
+            allocations=allocations,
+            journal=journal,
+            settings=settings,
+            load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today, **load_options),
+            trial=options.number,
+            seed_count=options.seed_count,
+            holdout_dir=options.holdout_dir,
+            folder=options.policy_dir or options.journal_dir.parent / "policy_tests",
+            early_reason=early_reason,
+            early_data=early_data,
+            early_only=getattr(options, "early_only", False),
+            models_dir=options.models_dir,
+            deploy=options.command == "deploy-policy",
+            rounds=getattr(options, "rounds", None),
+        )
+    except (HoldoutAlreadyUsedError, HoldoutLimitError, StorageError, ValueError) as error:
+        return _fail(error)
+    _print(found)
     return 0
 
 

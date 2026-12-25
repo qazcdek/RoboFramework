@@ -128,18 +128,30 @@ class HoldoutLedger:
         path = self._path(attempt)
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._lock():
-            if path.exists():
-                raise HoldoutAlreadyUsedError(
-                    f"experiment {attempt.experiment_id} was already evaluated "
-                    f"on the holdout in {attempt.quarter}"
-                )
-            used = len(list(path.parent.glob("*.json")))
-            if used >= self._limit:
-                raise HoldoutLimitError(
-                    f"{used} holdout evaluations were already made in {attempt.quarter}, "
-                    f"the limit is {self._limit}"
-                )
+            self._require_room(path, attempt)
             self._write(path, attempt)
+
+    def require_open(self, attempt: HoldoutAttempt) -> None:
+        """적지 않고, 지금 begin하면 거부될지만 본다. 오래 걸리는 준비 앞에서 쓴다.
+
+        @doc: knowledge/semantic/design/Backtest.md#71-시도-장부
+        """
+        path = self._path(attempt)
+        if path.parent.is_dir():
+            self._require_room(path, attempt)
+
+    def _require_room(self, path: Path, attempt: HoldoutAttempt) -> None:
+        if path.exists():
+            raise HoldoutAlreadyUsedError(
+                f"experiment {attempt.experiment_id} was already evaluated "
+                f"on the holdout in {attempt.quarter}"
+            )
+        used = len(list(path.parent.glob("*.json")))
+        if used >= self._limit:
+            raise HoldoutLimitError(
+                f"{used} holdout evaluations were already made in {attempt.quarter}, "
+                f"the limit is {self._limit}"
+            )
 
     def finish(self, attempt: HoldoutAttempt) -> None:
         """시작한 시도에 결과를 적는다."""

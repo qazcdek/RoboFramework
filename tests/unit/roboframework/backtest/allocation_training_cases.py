@@ -142,6 +142,19 @@ class TestTraining:
         with pytest.raises(ValueError, match="validation"):
             _train(data, specs, _policy(), validation_start=data.days[TRAINING_END])
 
+    def test_without_validation_runs_the_fixed_rounds(self, market_data: Callable, strategy: Callable) -> None:
+        """검증 구간을 주지 않으면 patience로 멈추지 않고 정한 바퀴를 다 돌며, 마지막 바퀴가 결과다(6.15.4)."""
+        data, specs = _world(market_data, strategy)
+        rounds = _train(
+            data, specs, _policy(), validation_start=None, validation_end=None, rounds=4, patience=1,
+            episode_days=20,
+        )  # fmt: skip
+        assert [item.number for item in rounds] == [1, 2, 3, 4]
+        assert all(item.is_best and item.validation_reward == 0.0 == item.validation_error for item in rounds)
+        assert best_round(rounds) == rounds[-1]
+        with pytest.raises(ValueError, match="validation"):
+            _train(data, specs, _policy(), validation_start=None)
+
     def test_training_resumes_from_the_saved_round(self, market_data: Callable, strategy: Callable) -> None:
         data, specs = _world(market_data, strategy)
         saved = {}

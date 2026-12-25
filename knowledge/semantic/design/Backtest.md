@@ -913,6 +913,8 @@ src/roboframework/backtest/
 
 학습 구간은 `start`부터 `end`까지, 검증 구간은 `validation_start`부터 `validation_end`까지다(E796). 둘 사이의 간격은 부르는 쪽이 둔다(`end < validation_start`가 아니면 `ValueError`). `data`는 `validation_end`까지 보이게 감싸 넘기고, 학습은 `end`까지만 본다. 바퀴 하나는 다음과 같다. 바퀴의 번호는 `history`(앞서 끝낸 바퀴들)의 다음부터다.
 
+**검증 없이 정한 바퀴만큼 배우기**(I74, [6.15.4](#6154-두-구간-시험의-기간과-성적)). `validation_start`와 `validation_end`를 둘 다 `None`으로 주면 검증하지 않는다. 바퀴를 `rounds`번 그대로 돌고(`patience`로 멈추지 않음), 바퀴마다 `validation_reward`와 `validation_error`는 0, `is_best`는 참이라 마지막 바퀴의 정책이 결과다. `data`는 `end`까지 보이게 감싸 넘긴다. 하나만 `None`이면 `ValueError`다. 운용할 정책을 모든 구간으로 다시 배울 때 쓴다. 바퀴 수는 그 방법을 검증할 때 고른 값이다.
+
 1. **에피소드.** 바퀴의 난수는 `seed`와 바퀴 번호로 정한다. 학습 구간 안에서 길이 `episode_days`(120)거래일의 연속한 기간을 고르게 무작위로 뽑는다(학습 구간이 그보다 짧으면 전체). 포트폴리오는 `max(2, ⌈n ÷ 2⌉)`개 이상 `n`개 이하(`n`이 1이면 1개)를 뽑아 순서를 섞는다(`Portfolio.md` 7절, 11.5의 6, E770). 하나만 뽑으면 "현금 대 그 하나"만 배워 학습이 흔들리기 때문이다(E768).
 2. `policy.begin_round()`로 지금 정책을 KL의 기준 정책으로 삼는다.
 3. 뽑은 포트폴리오들을 [run_allocation](#615-여러-포트폴리오를-함께-굴리기)과 같은 계좌로 에피소드의 첫날부터 끝날까지 굴린다. **결정 시점마다**:
@@ -985,6 +987,35 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
   - `episode_version`, `rebalance_days`(에피소드들의 결정 주기 목록), `decision_count`, `day_count`도 낸다.
 - 같은 씨앗과 계획이면 같은 결과다. 에피소드는 서로 따로이므로 어느 프로세스에서 돌려도 같다(나누기와 이어 가기는 [Experiments.md 5.5](Experiments.md#55-운용-시도)).
 
+#### 6.15.4 두 구간 시험의 기간과 성적
+
+강화학습 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근 최근 구간) 두 곳에서 시험할 때의 기간, 예측이 배운 날의 검사, 구간마다의 성적이다(I74). [roboframework.backtest.policy_periods](../../../src/roboframework/backtest/policy_periods.py)에 있다. 시험과 운용할 정책을 만드는 순서는 [Experiments.md 5.5.1](Experiments.md#551-두-구간-시험과-운용할-정책)이다.
+
+**기간** [plan_policy_periods](../../../src/roboframework/backtest/policy_periods.py#plan_policy_periods)`(trading_days, *, split, horizon_days, reward_days, validation_days, least_training_days, early_reason=None) -> PolicyPeriods`
+
+- **앞 시험 구간**은 [EARLY_TEST_START](../../../src/roboframework/backtest/policy_periods.py#EARLY_TEST_START)(2020-01-02)부터 [EARLY_TEST_END](../../../src/roboframework/backtest/policy_periods.py#EARLY_TEST_END)(2020-12-30)까지의 거래일이다.
+- **간격** `g = max(20, horizon_days + reward_days)`거래일이다. 예측 기간과 보상 기간을 합친 것 이상이라, 2020년의 결정이 낳은 수익과 정답이 학습 구간의 날에 걸치지 않는다(`reward_days`가 0이면 보상은 다음 결정까지라 `horizon_days`만 본다).
+- **학습 구간**은 앞 시험 구간의 마지막 날에서 `g`일을 띄운 다음 날부터, 검증 구간 앞에 다시 `g`일을 띄운 날까지다. **검증 구간**은 열린 구간의 끝(`split.open_end`, 2026Q4에는 2024-07-08)에서 끝나는 `validation_days`일이다. 그래서 정책의 학습, 검증, 고르기는 모두 2021년 이후 열린 구간 안이고 2020년의 계좌 결과와 간격의 날을 보지 않는다. 학습과 검증은 [train_allocation](#6152-grpo-학습-고리)이 계좌를 에피소드와 검증의 시작 날부터 굴리므로, 그 앞의 날은 시장의 통계량(그날 이미 알던 값)으로만 쓰인다.
+- **뒤 시험 구간**은 홀드아웃(`split.holdout_start`부터 `split.holdout_end`까지)이다. 지금의 [잠금](#7-홀드아웃-잠금)을 그대로 쓴다.
+- 시험마다 계좌는 시험 구간 첫날보다 [WARMUP_DAYS](../../../src/roboframework/backtest/policy_periods.py#WARMUP_DAYS)(60)거래일 앞에서 굴리기 시작해 명세 역사를 쌓고, 성적은 시험 구간의 줄로만 잰다. `PolicyPeriods.early_run`과 `late_run`이 그 굴리는 기간이다.
+- **앞쪽 자료가 없을 때.** `early_reason`(예: [check_early_days](#441-2020년-앞의-날)가 멈춘 까닭)을 주거나, 2020-01-02 앞에 `WARMUP_DAYS`일의 거래일이 없으면 앞 시험은 하지 않는다. `early_test`와 `early_run`은 `None`이고 `early_reason`에 까닭을 적는다. 학습 구간은 앞 시험이 있을 때와 같다(뒤 시험의 결과가 같은 정책의 것이 되게).
+- 2020년의 거래일이 없거나, 학습 구간이 `least_training_days`일보다 짧거나, 홀드아웃의 날이 거래일에 없으면 무엇이 모자란지 적은 `ValueError`다.
+- [PolicyPeriods](../../../src/roboframework/backtest/policy_periods.py#PolicyPeriods): `early_test`, `early_run`, `early_reason`, `early_cutoff`(2019년의 마지막 거래일. 앞 시험이 없으면 `None`), `gap_days`, `training`, `validation`, `late_test`, `late_run`(모두 양 끝 포함 `(date, date)`). `to_document()`는 날짜를 ISO 글로 적은 `dict`다.
+
+**예측이 배운 날의 검사.** 둘 다 어기면 [LearnedTooLate](../../../src/roboframework/backtest/policy_periods.py#LearnedTooLate)(`ValueError`)이고 처음 어긴 날과 그 모델의 학습 마지막 날을 적는다. `model_days`는 [ForwardPredictions](#63-run_walk_forward)의 것(예측한 날마다 그 예측을 낸 모델의 학습 마지막 날)이다.
+
+- [require_learned_before](../../../src/roboframework/backtest/policy_periods.py#require_learned_before)`(model_days, days, cutoff)`: `days`의 모든 날에 예측이 있고, 그 모델의 학습 마지막 날이 `cutoff` 이하여야 한다. 앞 시험의 예측은 `cutoff`가 `early_cutoff`라, 2019년까지의 자료로만 배운 모델이어야 한다. 학습 함수는 학습 마지막 날까지의 시세만 받고 정답이 그날까지 나온 날만 배우므로([6.3](#63-run_walk_forward)), 학습 마지막 날이 2019년이면 2020년의 시세는 보지 않았다.
+- [require_walk_forward](../../../src/roboframework/backtest/policy_periods.py#require_walk_forward)`(model_days, trading_days, answer_days, days=None)`: `days`(없으면 `model_days`의 모든 날)의 날마다 예측이 있고, 학습 마지막 날의 번호 + `answer_days` ≤ 그날의 번호여야 한다. 그날 앞의 자료로만 배운 워크포워드 예측이고 [명세 역사](#615-여러-포트폴리오를-함께-굴리기)의 배우지 않은 줄의 조건과 같다. 학습에 넣는 예측과 모든 구간으로 다시 배울 때의 예측이 이것을 지난다.
+
+**구간의 성적** [period_performance](../../../src/roboframework/backtest/policy_periods.py#period_performance)`(lines, *, index_closes, start, end, regime_days=20) -> dict`
+
+- `lines`는 이름마다 계좌의 줄([AccountLine](#615-여러-포트폴리오를-함께-굴리기))이다. `start`부터 `end`까지의 줄만 쓴다. 이름마다 `total_return`(곱한 수익률 − 1), `mean_daily_return`, `max_drawdown`(가장 큰 하락, 0 이하), `calm`과 `turbulent`(그 날들의 `mean_daily_return`과 `days`)를 낸다.
+- 견줄 것을 함께 낸다. `kospi200`은 `index_closes`(KOSPI200 종가)의 날마다의 수익률이고, `cash`는 첫 이름의 줄의 무위험 수익률(`risk_free`)이다. 똑같이 나누기는 부르는 쪽이 `EqualWeightRule`의 줄을 `lines`에 넣는다.
+- **평온한 때와 거친 때.** 날마다 그 전날까지의 `regime_days`일 KOSPI200 로그 수익률의 표준편차를 재고, 구간 안의 그 값의 가운데값보다 크면 거친 때, 아니면 평온한 때다. 그날 이미 알던 값으로만 나눈다. 앞의 종가가 모자라 잴 수 없는 날은 어느 쪽에도 넣지 않고 `regimes.unknown_days`로 센다. `regimes`에는 `threshold`, `calm_days`, `turbulent_days`, `unknown_days`가 있다.
+- 줄이 없거나 날이 어긋나면(이름마다 날이 다름) `ValueError`다.
+
+**지수 예측은 쓰지 않는다.** 공개된 지수 예측 모델이 모두 기준(5거래일 평균과 늘 0%)을 넘지 못했으므로(M10-T2) 정책 입력과 기준값에 지수 예측을 넣지 않는다. 지수의 예측이 필요한 자리는 늘 0%로 두므로, max(지수 예측, 무위험)처럼 쓰는 자리는 무위험 수익률이 된다. 지금 기준값 후보([6.15.3](#6153-장기-보상-기준값-후보와-진단))는 지나간 실제 값만 쓰므로 바뀌는 것이 없다.
+
 ## 7. 홀드아웃 잠금
 
 [roboframework.backtest.holdout](../../../src/roboframework/backtest/holdout.py)에 있다. 평가는 사용자가 고른 것만 하고, 분기마다 모두 합쳐 3번까지다(E310).
@@ -995,6 +1026,7 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 
 - 시도 하나가 `<폴더>/<분기>/<실험 ID>.json` 파일 하나다(분기의 예: `2026Q4`. 시작한 한국 날짜로 정한다). 같은 실험은 한 분기에 한 번만 평가한다. 경계의 날짜 대신 분기를 쓰므로, 시세의 첫날을 바꾸거나 마지막 며칠을 빼 경계를 조금 옮겨도 다시 평가할 수 없다. 모델의 이름, 버전, 씨앗은 보지 않는다(I33).
 - `begin(attempt: HoldoutAttempt) -> None`: 시도를 적는다. 이미 있으면 [HoldoutAlreadyUsedError](../../../src/roboframework/backtest/holdout.py#HoldoutAlreadyUsedError), 그 분기의 시도가 `limit`만큼 있으면 [HoldoutLimitError](../../../src/roboframework/backtest/holdout.py#HoldoutLimitError)다. 세기와 적기 사이에 다른 프로세스가 끼어들지 못하게 폴더의 잠금 파일(`flock`)을 쥐고 한다.
+- `require_open(attempt) -> None`: 적지 않고, 지금 `begin`하면 거부될지(같은 실험이 있거나 상한)만 보고 같은 오류를 낸다. 오래 걸리는 준비(예: [두 구간 시험](Experiments.md#551-두-구간-시험과-운용할-정책)의 학습) 앞에서 쓴다. 보는 것과 적는 것 사이에 다른 프로세스가 끼어들 수 있으므로 `begin`이 다시 본다.
 - `finish(attempt) -> None`: 시작한 시도에 결과를 적는다. 시작하지 않았거나 이미 끝났으면 `ValueError`다. 쓰기는 [write_atomically](Data.md#3-파일)를 쓴다.
 - `count() -> int`: 전체 시도 횟수. 실패하거나 멈춘 시도, 읽을 수 없는 파일도 센다. 프로그램을 다시 켜도 남는다.
 - `attempts() -> tuple[HoldoutAttempt, ...]`: 모든 기록을 시작한 순서로 준다. 읽을 수 없는 파일이 있으면 `StorageError`다.
@@ -1087,7 +1119,8 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 | [backtest/test_history](../../../tests/unit/roboframework/backtest/test_history.py) | [4.3](#43-pastmarketdata)의 `QuoteHistory`: Rust 확장 모듈과 대체 구현에서 거래정지·분할·상장 전과 폐지 뒤가 섞인 시세의 어느 구간이든 날마다 `Decimal`로 다시 만든 자료와 같음, 날마다 한 번만 읽음, 같은 구간의 거래일이면 맞춘 결과를 다시 계산하지 않고 그 값이 같음, 워크포워드에서 다시 맞추는 일이 없음 |
 | [backtest/test_allocation_training](../../../tests/unit/roboframework/backtest/test_allocation_training.py) | [6.15.2 GRPO 학습 고리](#6152-grpo-학습-고리): 검증으로 멈춤과 최선 바퀴, 바퀴의 기록 읽고 쓰기(씨앗이 없는 기록은 거부), 틀린 인자. PyTorch가 있으면 [allocation_training_cases](../../../tests/unit/roboframework/backtest/allocation_training_cases.py)를 새 프로세스에서 돌린다 |
 | [backtest/test_allocation_baselines](../../../tests/unit/roboframework/backtest/test_allocation_baselines.py) | [6.15.3](#6153-장기-보상-기준값-후보와-진단)의 이어 굴리기와 기준값 후보: 할인 합이 날마다 보상으로 손으로 계산한 것과 같음, 보상 기간이 없으면 `replay`와 같음, 계좌의 마지막 날에서 멈춤, 다음 결정 시점부터 `follow`가 정함, 날마다의 종목 비중·지수 수익률·무위험, B0·B1·B2와 B3·B4·B5·B6·B6_0을 손으로 계산한 값, 지수 상수를 모두에게서 뺀 B5가 B0과 같음, `c_t`가 그날 뒤의 지수를 보지 않음, 내리는 지수에 하루 1.5%의 초과수익을 심은 가짜 시세에서 B4(λ=1)가 그 초과수익을 찾고 B0은 지수에 끌림, `w_t`가 시가의 매매 뒤 비중(첫날 0.5, 그 뒤는 전날 장 마감의 비중), `+B1` 짝이 바꾼 보상의 B1과 같음, 겹친 보상 기간의 신호 없는 난수에서 `snr`이 결정 주기 1·5와 보상 기간 5·20·60에 관계없이 약 0.7, 심은 신호는 큼, 같은 날을 두 번 넣어도 같음, 묶음이 모자라면 `None`, 묶음이 4·10·30개일 때 신호 없는 기준값의 가운데값이 줄고(약 0.87·0.78·0.68) 95% 자리가 그보다 크며 같은 씨앗이면 같은 값이고 묶음 수를 셈, 상태 판 2의 정책일 때만 계좌 금액·실제 현금 비중·못 산 비중을 채우고(판 1과 단순 규칙은 `None`) 돈이 모자라 못 산 몫이 `unbought`에 듦, 스냅숏이 결정 시점의 값을 그대로 냄 |
-| [backtest/allocation_training_cases](../../../tests/unit/roboframework/backtest/allocation_training_cases.py) | [6.15.2 GRPO 학습 고리](#6152-grpo-학습-고리)(PyTorch, 새 프로세스): [6.15.3](#6153-장기-보상-기준값-후보와-진단)의 기본값이면 옛 학습과 같은 바퀴와 정책, 지금 방식이 에피소드의 첫날부터 학습 구간 끝까지 굴림, 장기 보상·할인·기준값·시작 금액이 있어도 같은 씨앗이면 같고 에피소드의 날만 굴림, 시작 금액의 로그 균등 뽑기, `group_mean`·`leave_one_out`에서 `reward_scale`이 학습을 바꿈, 상태 판 2의 정책이 같은 씨앗이면 같게 배움, 틀린 값 거부, 진단의 에피소드 계획과 같은 씨앗이면 같은 기록, 에피소드 기록의 판과 결정 주기(날마다 결정 포함), 판이 다른 에피소드를 섞으면 거부, 얼린 정책이 바뀌지 않음, 이어 굴리기가 학습 구간 끝을 넘지 않음, 요약에서 B5가 B0과 같음, 자리마다 묶음 수와 후보끼리 같은 신호 없는 기준값, 판 번호가 없는 옛 에피소드로 요약만 다시 냄; 바퀴가 돌고 바퀴마다 부름을 받음, 같은 씨앗이면 같은 결과, 저장한 정책과 바퀴로 이어 감, 다른 씨앗의 바퀴는 이어 가지 않음, 에피소드가 학습 구간 안의 `episode_days`일이고 같은 씨앗이면 같음, 검증이 나빠지는 바퀴에서 최선이 그대로 남음, 셋으로 배운 정책을 다섯으로 굴림, 포트폴리오가 둘이면 모든 바퀴에 둘 다 들고 셋이면 둘 이상·하나면 그 하나, 오르는·내리는·현금만 두는 포트폴리오 셋의 가짜 시세에서 학습 구간 뒤의 보상이 처음 정책보다 큼(셋을 쓰는 까닭: 둘이면 바퀴의 절반쯤 하나만 뽑혀 배우는 것이 흔들림), 바퀴 수가 1보다 작으면 거부 |
+| [backtest/allocation_training_cases](../../../tests/unit/roboframework/backtest/allocation_training_cases.py) | [6.15.2 GRPO 학습 고리](#6152-grpo-학습-고리)(PyTorch, 새 프로세스): [6.15.3](#6153-장기-보상-기준값-후보와-진단)의 기본값이면 옛 학습과 같은 바퀴와 정책, 지금 방식이 에피소드의 첫날부터 학습 구간 끝까지 굴림, 장기 보상·할인·기준값·시작 금액이 있어도 같은 씨앗이면 같고 에피소드의 날만 굴림, 시작 금액의 로그 균등 뽑기, `group_mean`·`leave_one_out`에서 `reward_scale`이 학습을 바꿈, 상태 판 2의 정책이 같은 씨앗이면 같게 배움, 틀린 값 거부, 진단의 에피소드 계획과 같은 씨앗이면 같은 기록, 에피소드 기록의 판과 결정 주기(날마다 결정 포함), 판이 다른 에피소드를 섞으면 거부, 얼린 정책이 바뀌지 않음, 이어 굴리기가 학습 구간 끝을 넘지 않음, 요약에서 B5가 B0과 같음, 자리마다 묶음 수와 후보끼리 같은 신호 없는 기준값, 판 번호가 없는 옛 에피소드로 요약만 다시 냄; 바퀴가 돌고 바퀴마다 부름을 받음, 같은 씨앗이면 같은 결과, 저장한 정책과 바퀴로 이어 감, 다른 씨앗의 바퀴는 이어 가지 않음, 에피소드가 학습 구간 안의 `episode_days`일이고 같은 씨앗이면 같음, 검증이 나빠지는 바퀴에서 최선이 그대로 남음, 셋으로 배운 정책을 다섯으로 굴림, 포트폴리오가 둘이면 모든 바퀴에 둘 다 들고 셋이면 둘 이상·하나면 그 하나, 오르는·내리는·현금만 두는 포트폴리오 셋의 가짜 시세에서 학습 구간 뒤의 보상이 처음 정책보다 큼(셋을 쓰는 까닭: 둘이면 바퀴의 절반쯤 하나만 뽑혀 배우는 것이 흔들림), 바퀴 수가 1보다 작으면 거부, 검증 구간을 주지 않으면 patience로 멈추지 않고 정한 바퀴를 다 돌고 마지막 바퀴가 결과(하나만 주면 `ValueError`) |
+| [backtest/test_policy_periods](../../../tests/unit/roboframework/backtest/test_policy_periods.py) | [6.15.4 두 구간 시험의 기간과 성적](#6154-두-구간-시험의-기간과-성적): 학습이 2020년과 간격(예측 기간 + 보상 기간, 최소 20일) 뒤에서 시작해 검증 앞의 간격까지이고 검증은 열린 구간 끝, 뒤 시험은 홀드아웃, 미리 굴리는 60일, `early_cutoff`는 2019년의 마지막 거래일, 앞쪽 자료가 없으면 까닭을 적고 학습 구간은 같음, 틀린 입력; 2019년 뒤로 배운 예측과 그날의 자료로 배운 예측의 거부; 이름마다와 KOSPI200·현금의 성적, 가장 큰 하락, 평온한 때·거친 때 |
 | [backtest/test_allocation_run](../../../tests/unit/roboframework/backtest/test_allocation_run.py) | [6.15 여러 포트폴리오를 함께 굴리기](#615-여러-포트폴리오를-함께-굴리기): 반대 매매를 지우고 아낀 비용, 포트폴리오 하나에 모두 맡기면 그 백테스트와 같음, 사이의 날에 움직이는 비중과 5일마다의 결정과 규칙이 받는 입력, 20일에 한 번만 바뀌는 하이퍼파라미터와 `settings_locked_days`, 틀린 규칙과 결정과 하이퍼파라미터, 배우지 않은 날의 줄만 쓰는 명세 역사, 같은 결정을 다시 돌리면 같은 보상이고 원래 결과는 그대로, 단순한 규칙 둘로 예측 상위·저변동성·시장 전체를 함께 굴리고 입력에 시장 상태와 놀람이 듦, 시간 재기, 체결 모델이 모든 계좌와 다시 돌리기에 닿음, 한국투자증권 비용 모델이 계좌와 모든 포트폴리오에 날마다 닿음, 결정하는 날의 목표가 `run_allocation`의 결정·줄과 같고 다음 날 시세 없이 나옴(결정 시점인 날과 아닌 날) |
 | [backtest/test_portfolio_cache](../../../tests/unit/roboframework/backtest/test_portfolio_cache.py) | [8. 계산 정밀도](#8-계산-정밀도)의 모의 계좌의 평가 캐시: 매매, 배율, 가격 표시, 현금, 사전을 통째로 바꿈 뒤에 캐시가 없을 때와 28자리·60자리 문맥마다 `as_tuple()`까지 같음, 같은 상태에서는 다시 세지 않음, 돌려준 비중을 고쳐도 캐시가 그대로 |
 | [backtest/test_allocation_state](../../../tests/unit/roboframework/backtest/test_allocation_state.py) | [6.15.1 시장 상태와 놀람](#6151-시장-상태와-놀람): 손으로 계산한 지수 변동성과 추세, 두 종목의 평균 상관이 두 종목의 상관과 같음, 분할을 건넌 수익률, 그날 뒤를 바꿔도 같음, 모르면 None, 손으로 계산한 놀람 |

@@ -539,6 +539,9 @@ class ExperimentRunner:
     def _record(
         self, proposal: Proposal, started_at: datetime, work: "_Work"
     ) -> tuple[Attempt, _Outcome]:
+        if self._early_data:
+            # 시작할 때 표시를 적어, 실패하거나 끊긴 시도에도 남긴다.
+            proposal = replace(proposal, early_data=self._early_data)
         number = self._journal.begin(proposal, self._settings, started_at)
         began = time.monotonic()
         outcome = self._run_process(work)

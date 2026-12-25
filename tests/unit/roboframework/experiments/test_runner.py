@@ -661,6 +661,31 @@ class TestEarlyData:
             numbers.append(number)
         assert _tried(journal) == {journal.read(numbers[0]).experiment_id}
 
+    def test_the_mark_is_written_when_the_attempt_starts(
+        self, experiment: Callable, settings: ResearchSettings, tmp_path: Path
+    ) -> None:
+        """끊긴 시도와 실패한 시도에도 표시가 남고, 숙제의 이미 해 본 실험에서 빠진다."""
+        from roboframework.experiments.homework import _tried
+
+        journal = ExperimentJournal(tmp_path / "journal")
+        mark = {"start": "2016-01-04", "survivors_only": True, "accepted_survivors_only": True}
+        stopped = journal.begin(_propose(experiment(training_days=30)), settings, NOW)
+        marked = journal.begin(
+            Proposal(experiment=experiment(training_days=31), reason="앞쪽", proposed_by="user", early_data=mark),
+            settings, NOW,
+        )  # fmt: skip
+        assert journal.read(marked).early_data == mark and journal.read(stopped).early_data is None
+        assert "early_data" not in json.loads((tmp_path / "journal" / f"{stopped:06d}" / "proposal.json").read_text())
+
+        def broken() -> None:
+            raise OSError("no data")
+
+        failed = ExperimentRunner(
+            journal=journal, settings=settings, load_data=broken, clock=lambda: NOW, early_data=mark
+        ).run(_propose(experiment(training_days=32)))
+        assert failed.status is AttemptStatus.FAILED and failed.early_data == mark
+        assert _tried(journal) == {journal.read(stopped).experiment_id}
+
     def test_command_stops_before_counting_without_a_backfill_status(
         self, settings: ResearchSettings, experiment: Callable, data_dir: Path, tmp_path: Path,
         capsys: pytest.CaptureFixture,

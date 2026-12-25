@@ -58,8 +58,12 @@ class Proposal:
     reason: str
     proposed_by: str
     parent: str | None = None
+    # 2020년 앞의 날을 쓰는 시도의 표시(Backtest.md 4.4.1). 시작할 때 적어 끊긴 시도에도 남긴다.
+    early_data: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
+        if self.early_data is not None and not isinstance(self.early_data, Mapping):
+            raise TypeError(f"early_data must be a mapping, got {type(self.early_data).__name__}")
         if not isinstance(self.experiment, Experiment | Combination | PortfolioTrial | AllocationTrial):
             raise TypeError(
                 "experiment must be Experiment, Combination, PortfolioTrial or AllocationTrial, "
@@ -98,6 +102,7 @@ class Attempt:
     seconds: float | None = None
     result: Mapping[str, object] | None = None
     error: str | None = None
+    proposal_early_data: Mapping[str, object] | None = None
 
     @property
     def adjusted_sharpe(self) -> float | None:
@@ -107,9 +112,9 @@ class Attempt:
 
     @property
     def early_data(self) -> Mapping[str, object] | None:
-        """2020년 앞의 날을 쓴 시도의 표시(Backtest.md 4.4.1). 없으면 None."""
+        """2020년 앞의 날을 쓴 시도의 표시(Backtest.md 4.4.1). 시작할 때나 결과에 적은 것이고, 없으면 None."""
         found = None if self.result is None else self.result.get("early_data")
-        return found or None
+        return found or self.proposal_early_data or None
 
     @property
     def is_calibrated(self) -> bool | None:
@@ -187,6 +192,9 @@ class ExperimentJournal:
             "settings": json.loads(settings.to_json()),
             "quarter": quarter_at(started_at),
         }
+        if proposal.early_data is not None:
+            # 표시가 없는 시도의 파일은 전과 같다.
+            content["early_data"] = dict(proposal.early_data)
         number = self._make_folder()
         _write(self._folder(number) / _PROPOSAL, content)
         return number
@@ -416,6 +424,7 @@ def _parse_proposal(content: Mapping[str, object]) -> dict[str, object]:
             )
         },
         "started_at": datetime.fromisoformat(content["started_at"]),
+        "proposal_early_data": content.get("early_data"),
     }
 
 
