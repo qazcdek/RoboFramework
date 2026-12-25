@@ -15,11 +15,15 @@ RISK_SETTINGS_ENV = "ROBOFRAMEWORK_RISK_SETTINGS"
 TARGETS_DIR_ENV = "ROBOFRAMEWORK_TARGETS_DIR"
 DATA_DIR_ENV = "ROBOFRAMEWORK_DATA_DIR"
 SUPABASE_URL_ENV = "SUPABASE_URL"
+JOURNAL_DIR_ENV = "ROBOFRAMEWORK_JOURNAL_DIR"
+ALLOCATION_DIR_ENV = "ROBOFRAMEWORK_ALLOCATION_DIR"
+HOLDOUT_DIR_ENV = "ROBOFRAMEWORK_HOLDOUT_DIR"
+ALLOCATION_TRIAL_ENV = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApiSettings:
-    """계좌 폴더(꼭 필요), 위험 관리 설정, 목표 폴더, 데이터 폴더, Supabase 주소와 세션 파일, 키 보관소.
+    """계좌 폴더(꼭 필요), 위험 관리 설정, 목표 폴더, 데이터 폴더, Supabase 주소와 세션 파일, 키 보관소, 모델 관리가 읽는 기록 폴더들.
 
     @doc: knowledge/semantic/design/EngineApi.md#4-켜기
     """
@@ -31,6 +35,10 @@ class ApiSettings:
     supabase_url: str | None = None
     session_file: Path | None = None
     secret_paths: SecretPaths | None = None
+    journal_dir: Path | None = None
+    allocation_dir: Path | None = None
+    holdout_dir: Path | None = None
+    allocation_trial: str | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "ApiSettings":
@@ -49,6 +57,10 @@ class ApiSettings:
             supabase_url=environ.get(SUPABASE_URL_ENV, "").strip() or None,
             session_file=AccountPaths(trading).session_file(environ),
             secret_paths=SecretPaths.from_env(environ),
+            journal_dir=_path(environ, JOURNAL_DIR_ENV),
+            allocation_dir=_path(environ, ALLOCATION_DIR_ENV),
+            holdout_dir=_path(environ, HOLDOUT_DIR_ENV),
+            allocation_trial=environ.get(ALLOCATION_TRIAL_ENV, "").strip() or None,
         )
 
     @property

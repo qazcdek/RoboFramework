@@ -9,9 +9,10 @@ import json
 import logging
 import os
 import re
+import shlex
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -24,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 from roboframework.api import reading
 from roboframework.api.settings import ApiSettings
 from roboframework.secrets import SecretKeyError, SecretPaths, SecretStore, SecretStoreError
+from roboframework.secrets.store import KEY_FILE_ENV, STORE_FILE_ENV
 from roboframework.trading.journal import JournalError, view_records
 from roboframework.trading.member import require_email
 
@@ -33,7 +35,7 @@ _VALUE_LIMIT = 4096
 _ACCOUNT_NO = re.compile(r"([0-9]{8})-?([0-9]{2})?")
 _PAPER_KEYS = frozenset({"KIS_PAPER_APP_KEY", "KIS_PAPER_APP_SECRET", "KIS_PAPER_ACCOUNT_NO"})
 _ACCOUNT_KEY = "KIS_PAPER_ACCOUNT_NO"
-_SPLIT_COMMAND = 'uv run python -m roboframework.services split-secrets --to "$HOME/.local/share/roboframework/{file}" {names}'
+_SPLIT_COMMAND = "uv run python -m roboframework.services split-secrets --to {target} {names}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,9 +123,13 @@ class KeyRoutes:
     @doc: knowledge/semantic/design/EngineApi.md#5-패키지-구조
     """
 
-    def __init__(self, settings: ApiSettings, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self, settings: ApiSettings, clock: Callable[[], datetime], *, environ: Mapping[str, str] | None = None
+    ) -> None:
         self._settings = settings
         self._clock = clock
+        # 나눈 파일의 위치와 기본 보관소를 정하는 환경. 테스트가 바꾸는 자리다.
+        self._environ = os.environ if environ is None else environ
         self._lock = threading.Lock()
 
     def attach(self, app: FastAPI) -> None:
@@ -221,15 +227,21 @@ class KeyRoutes:
             self._check_trading(name, deleting=False)
         store.set(name, value)
         at = self._clock()
-        _record_change(paths, name, at)
+        try:
+            _record_change(paths, name, at)
+            updated_at: str | None = at.isoformat()
+        except (OSError, SecretStoreError):
+            # 보관소에는 썼다. 바꾼 때만 모른다.
+            _LOG.warning("key %s stored, but the change record cannot be written", name)
+            updated_at = None
         _LOG.info("key %s %s through the engine api", name, "changed" if existed else "stored")
         return {
             "status": "ok",
             "name": name,
             "created": not existed,
             "stored": True,
-            "updated_at": at.isoformat(),
-            "reaches": _reaches(name),
+            "updated_at": updated_at,
+            "reaches": self._reaches(name, paths),
         }
 
     def delete(self, name: str) -> dict[str, Any]:
@@ -243,10 +255,14 @@ class KeyRoutes:
         if name in _PAPER_KEYS and name in store.names():
             self._check_trading(name, deleting=True)
         existed = store.delete(name)
-        _forget_change(paths, name)
+        try:
+            _forget_change(paths, name)
+        except OSError:
+            # 남은 기록은 논스가 맞지 않아 쓰이지 않는다.
+            _LOG.warning("key %s deleted, but the change record cannot be written", name)
         if existed:
             _LOG.info("key %s deleted through the engine api", name)
-        return {"status": "ok", "name": name, "existed": existed, "stored": False, "reaches": _reaches(name)}
+        return {"status": "ok", "name": name, "existed": existed, "stored": False, "reaches": self._reaches(name, paths)}
 
     def _check_trading(self, name: str, *, deleting: bool) -> None:
         try:
@@ -268,6 +284,31 @@ class KeyRoutes:
             raise _Refused(
                 409, "account_in_use", "this account folder trades with this key; replace it instead of deleting it"
             )
+
+    def _reaches(self, name: str, paths: SecretPaths) -> list[dict[str, str]]:
+        environ = self._environ
+        defaults = SecretPaths.from_env({k: v for k, v in environ.items() if k not in (KEY_FILE_ENV, STORE_FILE_ENV)})
+        prefix = ""
+        if paths != defaults:
+            # 기본 보관소를 읽으면 split-secrets가 서비스의 키를 지우므로 이 보관소를 가리킨다.
+            prefix = (
+                f"{STORE_FILE_ENV}={shlex.quote(str(paths.store_file))} "
+                f"{KEY_FILE_ENV}={shlex.quote(str(paths.key_file))} "
+            )
+        reaches = []
+        for service in KEYS[name].services:
+            file, names = SPLIT_FILES[service]
+            override = environ.get(f"ROBOFRAMEWORK_{service.upper()}_SECRETS_FILE", "").strip()
+            target = Path(override) if override and Path(override).is_absolute() else defaults.store_file.parent / file
+            reaches.append(
+                {
+                    "service": service,
+                    "key_file": file,
+                    "when": "after_split_and_restart",
+                    "command": prefix + _SPLIT_COMMAND.format(target=shlex.quote(str(target)), names=" ".join(names)),
+                }
+            )
+        return reaches
 
     def _known(self, name: str) -> None:
         if name not in KEYS:
@@ -303,21 +344,6 @@ def _same(name: str, old: str | None, new: str) -> bool:
     if before is None or after is None:
         return old == new
     return (before.group(1), before.group(2) or "01") == (after.group(1), after.group(2) or "01")
-
-
-def _reaches(name: str) -> list[dict[str, str]]:
-    reaches = []
-    for service in KEYS[name].services:
-        file, names = SPLIT_FILES[service]
-        reaches.append(
-            {
-                "service": service,
-                "key_file": file,
-                "when": "after_split_and_restart",
-                "command": _SPLIT_COMMAND.format(file=file, names=" ".join(names)),
-            }
-        )
-    return reaches
 
 
 def _changes_file(paths: SecretPaths) -> Path:

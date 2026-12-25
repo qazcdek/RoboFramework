@@ -133,7 +133,10 @@ def test_port_in_use_exits_4(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ca
         assert (tmp_path / "api" / "token").exists()
         raise SystemExit(1)
 
-    monkeypatch.setattr(uvicorn, "run", refuse)
+    monkeypatch.setattr(uvicorn.Server, "run", refuse)
     monkeypatch.setattr("signal.signal", lambda *args: None)
     assert main(["--port", "0"], environ=environ) == 4
     assert not (tmp_path / "api" / "token").exists()
+    # 묶지 못하면 uvicorn은 시작하지 않은 채 돌아오기도 한다.
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self, sockets=None: None)
+    assert main(["--port", "0"], environ=environ) == 4

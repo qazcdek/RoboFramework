@@ -250,3 +250,54 @@ def test_changing_the_password_releases_wrong_password(keys, capsys: pytest.Capt
     assert "SUPABASE_PASSWORD" in answer["reaches"][0]["command"]
     assert check() == "signed_in_again"
     assert sent == ["wrong-pw-SECRET", "right-pw-SECRET"]
+
+
+def test_split_command_points_at_the_store_the_api_uses(keys, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """보관소가 기본 위치가 아니면 명령이 그 보관소와 열쇠 파일을 셸에 안전하게 가리키고, --to는 늘 절대 경로다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#214-put-v1keysname
+    """
+    import shlex
+
+    data, config = tmp_path / "xdg data", tmp_path / "xdg config"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.delenv("ROBOFRAMEWORK_SECRETS_FILE", raising=False)
+    monkeypatch.delenv("ROBOFRAMEWORK_SECRETS_KEY_FILE", raising=False)
+    monkeypatch.setenv("ROBOFRAMEWORK_REALTIME_SECRETS_FILE", str(tmp_path / "rt keys" / "rt.json"))
+
+    command = keys["client"].put("/v1/keys/KIS_PAPER_APP_KEY", json={"value": VALUE}).json()["reaches"][0]["command"]
+    words = shlex.split(command)
+    assert words[0] == f"ROBOFRAMEWORK_SECRETS_FILE={keys['paths'].store_file}"
+    assert words[1] == f"ROBOFRAMEWORK_SECRETS_KEY_FILE={keys['paths'].key_file}"
+    assert words[words.index("--to") + 1] == str(data / "roboframework" / "secrets-trading.json")
+    realtime = keys["client"].put("/v1/keys/KIS_PAPER_APP_KEY", json={"value": VALUE}).json()["reaches"][1]["command"]
+    assert shlex.split(realtime)[shlex.split(realtime).index("--to") + 1] == str(tmp_path / "rt keys" / "rt.json")
+
+    default = SecretPaths(key_file=config / "roboframework" / "secrets.key",
+                          store_file=data / "roboframework" / "secrets.json")
+    app = create_app(ApiSettings(trading_dir=keys["engine"]["folder"], secret_paths=default), token=TOKEN)
+    client = TestClient(app, base_url="http://127.0.0.1:8731", headers={"authorization": f"Bearer {TOKEN}"})
+    plain = client.put("/v1/keys/DART_API_KEY", json={"value": "dart"}).json()["reaches"][0]["command"]
+    assert shlex.split(plain)[:3] == ["uv", "run", "python"]
+    assert shlex.split(plain)[shlex.split(plain).index("--to") + 1] == str(data / "roboframework" / "secrets-collection.json")
+
+
+def test_change_record_that_cannot_be_written(keys) -> None:
+    """보관소에 쓴 뒤 바꾼 때의 기록을 쓰지 못해도 넣기·지우기는 성공이고 updated_at은 null이다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#213-get-v1keys
+    """
+    client, paths = keys["client"], keys["paths"]
+    client.put("/v1/keys/DART_API_KEY", json={"value": "dart-1"})
+    record = paths.store_file.with_name("secrets.json.changes.json")
+    record.unlink()
+    record.mkdir()  # 이 자리에 파일을 쓸 수 없다
+
+    changed = client.put("/v1/keys/DART_API_KEY", json={"value": "dart-2"})
+
+    assert changed.status_code == 200 and changed.json()["updated_at"] is None
+    assert keys["store"].get("DART_API_KEY") == "dart-2"
+    assert _entry(client.get("/v1/keys").json(), "DART_API_KEY")["updated_at"] is None
+    gone = client.delete("/v1/keys/DART_API_KEY")
+    assert gone.status_code == 200 and gone.json()["existed"] is True

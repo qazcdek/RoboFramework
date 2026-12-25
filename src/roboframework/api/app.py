@@ -22,6 +22,7 @@ from roboframework import get_version
 from roboframework.api import reading
 from roboframework.api.auth import AuthRoutes
 from roboframework.api.keys import KeyRoutes
+from roboframework.api.models import ModelRoutes
 from roboframework.api.settings import ApiSettings
 from roboframework.risk import RiskSettingsError, load_settings
 from roboframework.marketdata.http import HttpRequest, HttpResponse
@@ -50,6 +51,42 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
 
 
+class _TokenCheck:
+    """Host와 토큰을 확인하고, 경로에서 새어 나온 예외를 500 internal로 바꾼다."""
+
+    def __init__(self, app: Any, *, expected: bytes) -> None:
+        self._app, self._expected = app, expected
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        request = Request(scope)
+        # 다른 사이트가 이름을 127.0.0.1로 돌려 부르는 일(DNS rebinding)을 막는다.
+        if not _local_host(request.headers.get("host", "")):
+            await _error(400, "bad_host", "the Host header must be a loopback address")(scope, receive, send)
+            return
+        given = request.headers.get("authorization", "").encode()
+        if not hmac.compare_digest(given, self._expected):
+            await _error(401, "unauthorized", "missing or wrong token")(scope, receive, send)
+            return
+        started = False
+
+        async def watch(message: Any) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self._app(scope, receive, watch)
+        except Exception as error:
+            # 글에 값이 섞일 수 있으므로 예외의 종류만 남긴다.
+            _LOG.error("%s %s failed: %s", request.method, request.url.path, type(error).__name__)
+            if not started:
+                await _error(500, "internal", type(error).__name__)(scope, receive, send)
+
+
 def create_app(
     settings: ApiSettings,
     *,
@@ -57,6 +94,7 @@ def create_app(
     clock: Callable[[], datetime] | None = None,
     accounts_http: Callable[[HttpRequest], HttpResponse] | None = None,
     lookup: Callable[[str], str | None] | None = None,
+    models: ModelRoutes | None = None,
 ) -> FastAPI:
     """경로와 토큰 확인을 단 앱을 만든다.
 
@@ -68,20 +106,8 @@ def create_app(
     expected = f"Bearer {token}".encode()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-    @app.middleware("http")
-    async def check_token(request: Request, call_next):  # type: ignore[no-untyped-def]
-        # 다른 사이트가 이름을 127.0.0.1로 돌려 부르는 일(DNS rebinding)을 막는다.
-        if not _local_host(request.headers.get("host", "")):
-            return _error(400, "bad_host", "the Host header must be a loopback address")
-        given = request.headers.get("authorization", "").encode()
-        if not hmac.compare_digest(given, expected):
-            return _error(401, "unauthorized", "missing or wrong token")
-        try:
-            return await call_next(request)
-        except Exception as error:
-            # 글에 값이 섞일 수 있으므로 예외의 종류만 남긴다.
-            _LOG.error("%s %s failed: %s", request.method, request.url.path, type(error).__name__)
-            return _error(500, "internal", type(error).__name__)
+    # 순수 ASGI 미들웨어다. BaseHTTPMiddleware는 경로가 연결이 끊긴 것을 알 수 없게 만든다(모델 관리의 자식 끝내기).
+    app.add_middleware(_TokenCheck, expected=expected)
 
     @app.exception_handler(_ApiError)
     async def api_error(request: Request, error: _ApiError) -> JSONResponse:
@@ -196,6 +222,10 @@ def create_app(
 
     AuthRoutes(settings, now, http=accounts_http, lookup=lookup).attach(app)
     KeyRoutes(settings, now).attach(app)
+    workers = models or ModelRoutes(settings)
+    workers.attach(app)
+    # 꺼질 때 도는 자식을 바로 끝내도록 신호 처리가 부른다(cli._serve).
+    app.state.stop_workers = workers.stop
     return app
 
 

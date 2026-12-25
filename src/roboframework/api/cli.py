@@ -33,13 +33,30 @@ def _serve(app: Any, host: str, port: int) -> None:
     # 토큰 파일을 지우지 못하므로, 다시 일으킨 SIGTERM을 정상 종료로 바꾼다.
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, _exit_on_term)
+    stop_workers = getattr(getattr(app, "state", None), "stop_workers", None)
+
+    class _Server(uvicorn.Server):
+        def handle_exit(self, sig: int, frame: Any) -> None:
+            # 남은 요청을 기다리기 전에 모델 자료를 읽는 자식을 끝내 곧 꺼지게 한다.
+            if callable(stop_workers):
+                stop_workers()
+            super().handle_exit(sig, frame)
+
+    config = uvicorn.Config(
+        app, host=host, port=port, log_level="warning", access_log=False, timeout_graceful_shutdown=5
+    )
+    server = _Server(config)
     try:
-        uvicorn.run(app, host=host, port=port, log_level="warning", access_log=False)
+        server.run()
     except SystemExit as error:
         # uvicorn은 주소에 묶지 못하면 sys.exit(1)로 끝낸다(앞의 검사와 묶기 사이에 남이 잡은 때).
         if error.code not in (None, 0):
             raise _PortInUse(port) from None
         raise
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        raise _PortInUse(port)
 
 
 class _PortInUse(Exception):

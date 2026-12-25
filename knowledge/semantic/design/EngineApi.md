@@ -371,7 +371,7 @@
 
 - **모의 키와 실전 키**: `mode`가 `live`인 키는 실전 계좌의 키이고 `use`가 늘 `market_data_only`다. 응답의 `live_keys`도 늘 `"market_data_only"`다. 실전 주문을 켜는 길은 엔진 API에도 엔진에도 없다(S43). 화면은 두 묶음을 나눠 보이고 실전 키 옆에 "시세에만 씀"을 적는다.
 - `stored`: 보관소에 그 이름이 있는지. 환경 변수(`.env`)로 넘기는 값은 보지 않는다(API가 매매 컨테이너의 환경 변수를 모르기 때문이다).
-- `updated_at`: 엔진 API로 넣거나 바꾼 때. 보관소 옆의 기록 파일 `<저장 파일>.changes.json`(권한 600, 이름마다 시각과 그때의 논스, 값 없음)에서 읽는다. 명령줄(`python -m roboframework.secrets set`, `import-env`)로 바꾼 뒤에는 보관소의 논스가 기록과 달라지므로 `null`(모름)이다. 보관소 파일의 형식은 바꾸지 않는다. 나눈 키 파일도 같은 형식을 쓰고 돌고 있는 컨테이너가 그것을 읽기 때문이다.
+- `updated_at`: 엔진 API로 넣거나 바꾼 때. 보관소에 쓴 뒤 기록 파일을 쓰지 못하면 넣기·바꾸기·지우기는 그대로 성공으로 답하고 `updated_at`은 `null`(모름)이다(지우기에서 남은 기록은 논스가 맞지 않아 쓰이지 않는다). 보관소 옆의 기록 파일 `<저장 파일>.changes.json`(권한 600, 이름마다 시각과 그때의 논스, 값 없음)에서 읽는다. 명령줄(`python -m roboframework.secrets set`, `import-env`)로 바꾼 뒤에는 보관소의 논스가 기록과 달라지므로 `null`(모름)이다. 보관소 파일의 형식은 바꾸지 않는다. 나눈 키 파일도 같은 형식을 쓰고 돌고 있는 컨테이너가 그것을 읽기 때문이다.
 - `services`: 그 키를 쓰는 서비스([컨테이너 배치 설계 4.1.2](Deploy.md#412-서비스마다-나눈-키-저장소)). 각 서비스는 자기 몫만 든 나눈 키 파일을 읽는다.
 - 보관소 파일이 깨졌으면 `"status": "broken"`, `problem`에 까닭(파일 이름과 까닭만), `keys`의 `stored`·`updated_at`은 `null`이다. 보관소가 없으면 `store_exists: false`이고 모두 `stored: false`다.
 
@@ -398,7 +398,7 @@
 - 값: 비지 않은 글, 4,096자 이하, 앞뒤 공백과 줄바꿈이 없음. `KIS_PAPER_ACCOUNT_NO`는 증권사 연결이 받는 모양과 같이 숫자 8자리 뒤에 `-`와 숫자 2자리가 붙거나 붙지 않아야 한다(`50123456-01`, `5012345601`, `50123456`. 뒤 두 자리가 없으면 `01`). 틀리면 400 `bad_value`이고 글에 값을 넣지 않는다.
 - `SUPABASE_EMAIL`은 이메일 모양이어야 한다(2.9와 같은 검사). 틀리면 400 `bad_value`다.
 - **비밀번호를 바꾸면**: 저장된 비밀번호가 틀려 저절로 로그인이 멈춘 상태(`wrong_password`, 9.7.8)는 `SUPABASE_PASSWORD`를 넣거나 바꾸면 풀린다. 보관소 항목의 논스가 새로 뽑혀 멈출 때 남긴 표지와 달라지기 때문이다. 매매 서비스는 나눈 파일을 다시 만들고 다시 띄운 뒤의 다음 확인에서 한 번 다시 로그인한다.
-- **언제 닿는가**: 엔진 API는 기존 보관소(`ROBOFRAMEWORK_SECRETS_FILE`)만 바꾼다. 서비스는 나눈 키 파일을 읽으므로 바꾼 키는 **그 서비스의 나눈 파일을 다시 만들고(`split-secrets`) 컨테이너를 다시 띄운 뒤**에 닿는다(`when: "after_split_and_restart"`). 나눈 파일은 컨테이너에 파일 하나로 붙어 있어 파일을 바꿔 넣어도 다시 띄우기 전에는 옛 파일을 본다. `reaches`의 `command`는 [컨테이너 배치 설계 4.1.2](Deploy.md#412-서비스마다-나눈-키-저장소)의 명령에 `SUPABASE_EMAIL`, `SUPABASE_PASSWORD`를 더한 것이다(매매용 파일. 그 문서에 더하는 일은 infra의 몫이다). 엔진 API는 나눈 파일을 만들거나 컨테이너를 다시 띄우지 않는다(정한 길: 화면이 명령을 보여 주고 사람이 돌린다. 매매가 도는 중에 키가 바뀌는 일을 사람이 고르게 하기 위해서다). 쓰는 서비스가 없는 키(`GEMINI_API_KEY`)는 `reaches`가 비고, 엔진을 컨테이너 없이 돌릴 때는 바로 닿는다(`get_secret`은 부를 때마다 보관소를 읽는다). `SUPABASE_PUBLISHABLE_KEY`는 엔진 API의 로그인에 바로 닿는다.
+- **언제 닿는가**: 엔진 API는 기존 보관소(`ROBOFRAMEWORK_SECRETS_FILE`)만 바꾼다. 서비스는 나눈 키 파일을 읽으므로 바꾼 키는 **그 서비스의 나눈 파일을 다시 만들고(`split-secrets`) 컨테이너를 다시 띄운 뒤**에 닿는다(`when: "after_split_and_restart"`). 나눈 파일은 컨테이너에 파일 하나로 붙어 있어 파일을 바꿔 넣어도 다시 띄우기 전에는 옛 파일을 본다. `reaches`의 `command`는 [컨테이너 배치 설계 4.1.2](Deploy.md#412-서비스마다-나눈-키-저장소)의 명령에 `SUPABASE_EMAIL`, `SUPABASE_PASSWORD`를 더한 것이다(매매용 파일). 명령은 엔진 API가 쓰는 보관소에서 나눈다. 그 명령이 다른 보관소(기본 위치)를 읽으면 `split-secrets`가 그 보관소에 없는 이름을 나눈 파일에서 지워 서비스의 키를 잃기 때문이다. 그래서 (1) 엔진 API의 보관소나 열쇠 파일이 기본 위치(`ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE`가 없을 때의 XDG 경로)가 아니면 명령 앞에 `ROBOFRAMEWORK_SECRETS_FILE=<경로> ROBOFRAMEWORK_SECRETS_KEY_FILE=<경로>`를 붙이고, (2) `--to`는 늘 절대 경로다. 서비스의 나눈 파일 위치는 엔진 API의 환경에 `ROBOFRAMEWORK_<서비스>_SECRETS_FILE`(예: `ROBOFRAMEWORK_TRADING_SECRETS_FILE`, 절대 경로)이 있으면 그것, 없으면 기본 보관소 폴더의 `secrets-<서비스>.json`이다. 경로는 모두 셸에 안전하게 따옴표를 친다(`shlex.quote`). 명령은 저장소 루트에서 돌린다. 엔진 API는 나눈 파일을 만들거나 컨테이너를 다시 띄우지 않는다(정한 길: 화면이 명령을 보여 주고 사람이 돌린다. 매매가 도는 중에 키가 바뀌는 일을 사람이 고르게 하기 위해서다). 쓰는 서비스가 없는 키(`GEMINI_API_KEY`)는 `reaches`가 비고, 엔진을 컨테이너 없이 돌릴 때는 바로 닿는다(`get_secret`은 부를 때마다 보관소를 읽는다). `SUPABASE_PUBLISHABLE_KEY`는 엔진 API의 로그인에 바로 닿는다.
 - **매매 중의 거부**(2.16의 `trading_running`, `account_in_use`):
   - 아래 거부는 이미 든 모의 키를 다른 값으로 바꾸거나 지울 때만 본다. 처음 넣는 것과 같은 값으로 다시 넣는 것은 바꾸는 것이 아니므로 받는다(든 값을 풀어 견준다. 계좌번호는 `50123456`과 `50123456-01`을 같다고 본다).
   - 매매 회차가 끝나지 않았으면(주문 기록에 끝나지 않은 회차가 있음, 잠그지 않고 읽음) 모의 키 셋(`KIS_PAPER_*`)을 바꾸거나 지우는 요청은 409 `trading_running`이다. 나눈 파일을 바로 다시 만들지는 않더라도 회차가 끝난 뒤 바꾸게 한다.
@@ -429,11 +429,44 @@
 
 글에는 이름과 파일 이름, 까닭만 넣는다. 값, 열쇠, 계좌번호는 넣지 않는다.
 
+### 2.17 모델 관리(읽기만)
+
+모델 관리 화면(M4-T4)이 부르는 세 경로다. 실험 쪽의 [roboframework.experiments.catalog](Experiments.md#57-모델-관리-화면이-읽을-자료)(`list_attempts`, `show_attempt`, `current_models`)가 낸 JSON을 **그대로** 돌려준다(감싸지 않는다). 모양과 숫자를 싣는 법은 그 절이 정한다. 모델이나 매매 설정을 바꾸는 길은 없다(S42, S43).
+
+| 경로 | 부르는 것 | 응답 |
+| --- | --- | --- |
+| `GET /v1/models/attempts?kind=prediction\|allocation` | `list_attempts(sources, kind=kind)`. `kind`의 기본은 `prediction` | `{"kind", "attempt_count", "broken_count", "attempts": [...]}` |
+| `GET /v1/models/attempts/{kind}/{number}` | `show_attempt(sources, number, kind=kind)` | 목록 항목에 `experiment`, `parent`, `seconds`, `whole`, `folds`, `references`, `multiple_testing`, `holdout`을 더한 것. 깨진 시도는 HTTP 200에 `{"number", "status": "broken", "error"}` |
+| `GET /v1/models/current` | `current_models(sources)` | `{"targets_day", "close_day", "created_at", "prediction", "allocation", "configured_allocation", "allocation_mismatch", "reason"}` |
+
+- **읽는 곳**(`CatalogSources`): 예측 시도 기록 `ROBOFRAMEWORK_JOURNAL_DIR`(꼭 필요), 운용 시도 기록 `ROBOFRAMEWORK_ALLOCATION_DIR`(없으면 `<기록 폴더>/../allocations`), 목표 폴더 `ROBOFRAMEWORK_TARGETS_DIR`(없으면 `<기록 폴더>/../targets`), 홀드아웃 장부 `ROBOFRAMEWORK_HOLDOUT_DIR`(없으면 `null`이고 `seen`이 `null`), 설정한 운용 시도 번호 `ROBOFRAMEWORK_ALLOCATION_TRIAL`(양의 정수, 없으면 `null`). 기본값은 `python -m roboframework.experiments catalog`와 같다.
+- **따로 도는 일**: 기록을 읽는 일은 API 프로세스 밖의 자식 프로세스 [models_worker](../../../src/roboframework/api/models_worker.py)(`python -m roboframework.api.models_worker`)가 한다. API는 비동기로 기다리므로 기록이 많거나 느려도 계좌(2.2~2.6)와 긴급 정지(2.7)의 응답을 막지 않는다. 한 번에 둘까지 돌리고, 60초가 넘으면 자식을 끝내고 504 `models_timeout`이다.
+  - **끊긴 요청**: 부른 쪽이 연결을 끊으면(0.2초마다 본다) 도는 자식을 바로 끝낸다. 자리를 기다리던 요청은 자식을 띄우지 않는다.
+  - **꺼질 때**: API가 `SIGTERM`(또는 `SIGINT`)을 받으면 도는 자식을 모두 바로 끝내고 새 자식을 띄우지 않는다. 그 요청은 503 `shutting_down`으로 끝나고 엔진은 곧 꺼진다([ModelRoutes.stop](../../../src/roboframework/api/models.py#ModelRoutes.stop)을 `python -m roboframework.api`의 신호 처리가 부른다). 남은 요청을 기다리는 시간은 5초까지다.
+  - **넘기는 환경 변수**: 자식에게는 `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR`, `PYTHONPATH`, `VIRTUAL_ENV`만 넘긴다. 읽는 곳은 요청에 담겨 가므로 키, 토큰, Supabase 설정 같은 다른 환경 변수는 자식에 없다. API 프로세스는 `roboframework.experiments`를 올리지 않는다. 그래서 그 패키지가 무거운 라이브러리(PyTorch 따위)를 올리게 되어도 API에는 닿지 않는다.
+- 자식은 결과를 표준 출력에 JSON 한 줄(`{"ok": true, "result": ...}` 또는 `{"ok": false, "error": "<종류>", "message": "<까닭>"}`)로 낸다. [run_worker](../../../src/roboframework/api/models_worker.py#run_worker)`(request: dict) -> dict`가 이 일을 하고 [main](../../../src/roboframework/api/models_worker.py#main)`(argv=None) -> int`가 그 진입점이다. 요청은 `{"view": "list"|"show"|"current", "kind", "number", "sources": {...}}`이다.
+- [ModelRoutes](../../../src/roboframework/api/models.py#ModelRoutes)`(settings, *, timeout=60.0, worker=None)`(`worker`는 자식 프로세스의 명령, 테스트가 바꾸는 자리)가 경로를 달고([ModelRoutes.attach](../../../src/roboframework/api/models.py#ModelRoutes.attach)), [catalog_sources](../../../src/roboframework/api/models.py#catalog_sources)`(settings) -> dict | None`이 위의 읽는 곳을 정한다(기록 폴더가 없으면 `None`).
+
+### 2.18 모델 관리 오류
+
+| HTTP | `code` | 때 |
+| --- | --- | --- |
+| 400 | `bad_request` | `kind`가 `prediction`·`allocation`이 아님, 번호가 1 이상의 정수가 아님 |
+| 404 | `attempt_not_found` | 그 기록에 없는 번호(번호 폴더가 없음). 있는 시도의 내용이 틀려 난 오류는 이것이 아니라 `models_unreadable`이다 |
+| 500 | `models_unreadable` | 기록 폴더를 읽지 못함(없는 폴더, 폴더가 아님, 권한), 있는 시도를 읽다 난 오류. `kind=allocation`이면 운용 시도 기록 폴더가 없어도 이것이다. 글은 예외의 종류와 까닭만 |
+| 500 | `models_failed` | 자식 프로세스가 결과를 내지 못하고 끝남(글은 종료 코드만) |
+| 503 | `not_configured` | `ROBOFRAMEWORK_JOURNAL_DIR`이 없음, `ROBOFRAMEWORK_ALLOCATION_TRIAL`이 양의 정수가 아님 |
+| 503 | `shutting_down` | API가 꺼지는 중이라 자식을 끝냄 |
+| 504 | `models_timeout` | 60초 안에 끝나지 않음 |
+
+깨진 시도 폴더는 오류가 아니다. 목록은 `broken` 항목과 `broken_count`로, 상세는 `broken` 항목으로 답한다(Experiments.md 5.7).
+
 ## 3. 공통 규칙
 
 ### 3.1 인증
 
 - 모든 요청의 `Host` 헤더는 로컬 주소(`127.0.0.1`, `localhost`, `[::1]`, 포트는 붙어도 됨, 대소문자 무관)여야 한다. 아니면 토큰을 보기 전에 HTTP 400 `bad_host`다. 다른 사이트가 자기 이름을 127.0.0.1로 돌려 브라우저로 부르는 일(DNS rebinding)을 한 번 더 막는다.
+- Host와 토큰의 확인은 순수 ASGI 미들웨어로 한다. Starlette의 `BaseHTTPMiddleware`(`@app.middleware("http")`)는 경로가 연결이 끊긴 것을 알 수 없게 만들어 2.17의 자식 끝내기를 막는다. 경로에서 새어 나온 예외는 응답을 시작하기 전이면 500 `internal`(예외의 종류만)이다.
 - 모든 경로가 `Authorization: Bearer <토큰>` 헤더를 요구한다. 토큰은 엔진 API가 켤 때 새로 만들어 토큰 파일에 쓴다(권한 600, 같은 폴더의 임시 파일에 써서 이름을 바꿈). 데스크톱의 주 프로세스가 이 파일을 읽는다. 다시 켜면 토큰이 바뀐다.
 - 토큰 파일은 기본 `<계좌 폴더>/api/token`이고 `--token-file`로 바꾼다. 토큰은 32바이트 난수의 URL 안전 글(`secrets.token_urlsafe(32)`)이다.
 - 헤더가 없거나 틀리면 HTTP 401 `unauthorized`다. 견줄 때 `hmac.compare_digest`로 견준다.
@@ -452,6 +485,7 @@
 | 400 | `bad_host` | `Host`가 로컬 주소가 아님(3.1) |
 | 400~503 | 2.12의 코드 | 로그인 경로의 실패(2.12) |
 | 400~500 | 2.16의 코드 | 키 경로의 실패(2.16) |
+| 400~504 | 2.18의 코드 | 모델 관리 경로의 실패(2.18) |
 | 400 | `bad_request` | `from`·`to`가 정확히 `YYYY-MM-DD`가 아니거나(`20261224`, `2026-W52-1`, 시각이 붙은 글도 거부) 2000-01-01~2100-12-31 밖임(`0001-01-01` 포함), `from`이 `to`보다 늦음, 기간이 400일을 넘음, `reason`이 글이 아니거나 200자를 넘음, 본문이 JSON이 아님 |
 | 401 | `unauthorized` | 토큰이 없거나 틀림 |
 | 404 | `not_found` | 없는 경로 |
@@ -476,7 +510,7 @@
 
 ## 4. 켜기
 
-[roboframework.api](../../../src/roboframework/api/__init__.py)에 있다. [create_app](../../../src/roboframework/api/app.py#create_app)`(settings: ApiSettings, *, token: str, clock=None, accounts_http=None, lookup=None) -> FastAPI`가 앱을 만들고(`accounts_http`·`lookup`은 회원 계정 연결의 HTTP 함수와 키 읽기, 테스트가 가짜를 넣는 자리), [main](../../../src/roboframework/api/cli.py#main)`(argv=None, *, environ=None) -> int`가 `python -m roboframework.api`([진입점](../../../src/roboframework/api/__main__.py))를 실행한다.
+[roboframework.api](../../../src/roboframework/api/__init__.py)에 있다. [create_app](../../../src/roboframework/api/app.py#create_app)`(settings: ApiSettings, *, token: str, clock=None, accounts_http=None, lookup=None, models=None) -> FastAPI`가 앱을 만들고(`accounts_http`·`lookup`은 회원 계정 연결의 HTTP 함수와 키 읽기, `models`는 미리 만든 `ModelRoutes`. 테스트가 가짜를 넣는 자리), [main](../../../src/roboframework/api/cli.py#main)`(argv=None, *, environ=None) -> int`가 `python -m roboframework.api`([진입점](../../../src/roboframework/api/__main__.py))를 실행한다.
 
 ```sh
 uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--host 127.0.0.1] [--token-file PATH]
@@ -492,6 +526,8 @@ uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--
 | `ROBOFRAMEWORK_DATA_DIR` | 없으면 현재가는 회차의 가격, 종목 이름은 `null` | 데이터 폴더(저장 일봉, 종목 마스터) |
 | `SUPABASE_URL` | 없으면 2.8이 `not_configured`, 2.9~2.11이 `not_configured` | Supabase 프로젝트 주소. 공개 키는 키 보관소의 `SUPABASE_PUBLISHABLE_KEY`([키 보관 설계](EngineSecrets.md))다. |
 | `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE` | 없으면 XDG 기본 경로 | 키 보관소와 열쇠 파일([키 보관 설계 3.1](EngineSecrets.md#31-경로)). 2.13~2.15가 쓴다. |
+| `ROBOFRAMEWORK_JOURNAL_DIR` | 없으면 2.17이 `not_configured` | 예측 시도 기록 폴더([실험 설계 5.7](Experiments.md#57-모델-관리-화면이-읽을-자료)) |
+| `ROBOFRAMEWORK_ALLOCATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`, `ROBOFRAMEWORK_ALLOCATION_TRIAL` | 없으면 2.17의 기본값 | 운용 시도 기록 폴더, 홀드아웃 장부 폴더, 매매 서비스에 설정한 운용 시도 번호 |
 | `ROBOFRAMEWORK_SUPABASE_SESSION` | 없으면 계좌 폴더의 `supabase_session.json` | 세션 파일(매매 서비스와 같은 규칙, [AccountPaths.session_file](EngineTrading.md#8-계좌-폴더)) |
 
 - **매매 컨테이너와 같은 것을 가리킨다.** 계좌 폴더, 위험 관리 설정, 목표 폴더는 매매 서비스([컨테이너 배치 설계](Deploy.md))가 쓰는 바로 그 폴더와 파일이어야 한다(컨테이너 안의 경로가 아니라 같은 곳을 가리키는 이 컴퓨터의 경로). 다르면 화면이 엉뚱한 계좌와 목표를 보여 주고, 무엇보다 긴급 정지(2.7)가 매매 서비스가 보지 않는 정지 파일을 만들어 **정지가 걸리지 않는다**. 정지 파일은 설정 파일의 `halt_file`(없으면 설정 파일 옆 `HALT`, [위험 관리 설계 5절](EngineRisk.md#5-긴급-정지))이므로 같은 설정 파일을 써야 같은 정지 파일이 된다.
@@ -518,6 +554,8 @@ src/roboframework/api/
 ├── app.py         # FastAPI 앱, 인증, 오류 모양
 ├── auth.py        # 회원 로그인 경로(2.8~2.12)
 ├── keys.py        # 키 관리 경로(2.13~2.16)
+├── models.py      # 모델 관리 경로(2.17~2.18)
+├── models_worker.py # 모델 관리 자료를 읽는 자식 프로세스(2.17)
 ├── cli.py         # python -m roboframework.api
 └── __main__.py    # 진입점
 ```
@@ -525,6 +563,7 @@ src/roboframework/api/
 - [reading](../../../src/roboframework/api/reading.py)이 응답의 값을 만든다: [read_journal](../../../src/roboframework/api/reading.py#read_journal)(잠그지 않고 읽고 끊긴 마지막 줄을 뺌), [account](../../../src/roboframework/api/reading.py#account)와 [empty_account](../../../src/roboframework/api/reading.py#empty_account)(2.2), [targets_latest](../../../src/roboframework/api/reading.py#targets_latest)와 [empty_targets](../../../src/roboframework/api/reading.py#empty_targets)(2.3), [orders](../../../src/roboframework/api/reading.py#orders)(2.4), [history](../../../src/roboframework/api/reading.py#history)(2.5), [safety](../../../src/roboframework/api/reading.py#safety)와 [halt_info](../../../src/roboframework/api/reading.py#halt_info)(2.6, 2.7). 깨진 자료는 [BrokenData](../../../src/roboframework/api/reading.py#BrokenData)로 알리고 앱이 `broken`으로 바꾼다. 금액은 [plain](../../../src/roboframework/api/reading.py#plain)이 꼬리 0 없는 글로 바꾼다.
 - 토큰 파일은 [write_token](../../../src/roboframework/api/cli.py#write_token)이 쓴다(3.1).
 - 의존성: `fastapi`, `uvicorn`(R67). 테스트는 FastAPI의 `TestClient`(`httpx`)를 쓴다.
+- 모델 관리 경로는 [models](../../../src/roboframework/api/models.py)와 자식 프로세스 [models_worker](../../../src/roboframework/api/models_worker.py)에 있다(2.17).
 - 키 경로는 [keys](../../../src/roboframework/api/keys.py)에 있다. [KeyRoutes](../../../src/roboframework/api/keys.py#KeyRoutes)가 2.13~2.15를 달고, [KEYS](../../../src/roboframework/api/keys.py#KEYS)가 정한 이름과 쓰임, [SPLIT_FILES](../../../src/roboframework/api/keys.py#SPLIT_FILES)가 서비스마다 나눈 파일과 이름이다. 보관소는 `roboframework.secrets`의 `SecretStore`를 그대로 쓴다.
 - 로그인 경로는 [auth](../../../src/roboframework/api/auth.py)에 있다. [AuthRoutes](../../../src/roboframework/api/auth.py#AuthRoutes)가 2.8~2.11을 앱에 달고, [mask_email](../../../src/roboframework/api/auth.py#mask_email)이 이메일을 가린다. 회원 계정 연결은 [SupabaseAuth](Connectors.md#91-만들기)를 그대로 쓰고 계좌 폴더의 회원은 [주문 구성 요소의 owner](EngineTrading.md#977-계좌-폴더의-회원)를 쓴다.
 - `roboframework.api`는 `roboframework.accounts`(회원 계정), `roboframework.trading`의 기록 읽기, `roboframework.risk`의 설정·긴급 정지, 종목 이름을 읽는 `roboframework.services.order_preview.read_names`(승인 메시지와 같은 길)를 가져온다. 증권사 연결(`roboframework.broker.kis`)과 `roboframework.llm`은 가져오지 않는다.
@@ -537,5 +576,6 @@ src/roboframework/api/
 | --- | --- |
 | [api/test_app](../../../tests/unit/roboframework/api/test_app.py) | [2. 응답 예시](#2-응답-예시)·[3. 공통 규칙](#3-공통-규칙): 경로마다 정상·빈 자료·깨진 자료의 응답, 토큰 없음과 틀림, 응답에 토큰·키·계좌번호가 없음, 기간 인자 오류, 정지가 실제로 정지 파일을 만들고 두 번 눌러도 됨, 설정이 없을 때의 정지 실패, 회차가 기록을 잠그고 쓰는 중에도 읽고 끊긴 마지막 줄을 뺌, 모양이 틀린 줄이면 account·orders·history가 broken, 한글 중간에서 끊긴 마지막 줄, 형식·범위 밖 날짜의 400, 로컬이 아닌 Host의 거부, 종목 마스터의 이름과 없을 때 null과 날이 바뀌면 다시 읽음 |
 | [api/test_auth](../../../tests/unit/roboframework/api/test_auth.py) | [2.8~2.12 로그인](#28-get-v1authsession): 가짜 Supabase Auth로 로그인 상태, 가입(바로 로그인, 확인 메일), 로그인 성공, 틀린 비밀번호, 이미 있는 이메일, 연결 안 됨, 설정 없음, 다른 회원으로 로그인과 가입(세션 그대로), 로그아웃(회원 파일 그대로), 로그와 응답과 오류에 비밀번호·토큰·이메일 원문이 없음 |
+| [api/test_models](../../../tests/unit/roboframework/api/test_models.py) | [2.17 모델 관리](#217-모델-관리읽기만): 목록(예측, 운용), 상세, 지금 쓰는 모델, 없는 번호, 깨진 기록, 설정 없음과 틀린 운용 시도 번호, 틀린 `kind`·번호, 시간 넘김, 느린 자식이 도는 동안 긴급 정지가 바로 답함, API 프로세스가 `roboframework.experiments`와 PyTorch를 올리지 않음 |
 | [api/test_keys](../../../tests/unit/roboframework/api/test_keys.py) | [2.13~2.16 키](#213-get-v1keys): 목록과 쓰임·모의·실전, 넣기·바꾸기·지우기, 보관소와 열쇠 파일 권한 600, 바꾼 때와 명령줄로 바꾼 뒤의 모름, 모르는 이름 거부, 틀린 값, 깨진 보관소와 맞지 않는 열쇠, 매매 중과 받아들인 계좌의 거부, 값이 응답·오류·로그에 없음 |
 | [api/test_cli](../../../tests/unit/roboframework/api/test_cli.py) | [4. 켜기](#4-켜기): 토큰 파일의 권한 600과 끝낼 때 지움, 밖 주소 거부, 환경 변수 없음, 두 번째 API(같은 포트·다른 포트)가 먼저 켠 토큰을 건드리지 않음, 자기 토큰일 때만 지움, 포트 충돌의 4 |
