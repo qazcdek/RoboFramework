@@ -31,6 +31,8 @@ from roboframework.services.telegram_service import (
     HELP_TEXT,
     CHAT_REPLY_TEXT,
     BotLoop,
+    HOLD_LIMIT,
+    MAYBE_SENT_LIMIT,
     OUTBOX_BUDGET,
     TelegramInUseError,
     TelegramLock,
@@ -76,7 +78,7 @@ class FakeBot:
         return None
 
     def poll(self, timeout: int = 25, *, quick: bool = False, send_timeout_seconds: float | None = None) -> tuple[object, ...]:
-        assert timeout == 10 and quick and send_timeout_seconds == 10.0
+        assert timeout == 10 and quick and send_timeout_seconds == 3.0
         if self.poll_error is not None:
             raise self.poll_error
         events, self.events = tuple(self.events), []
@@ -95,6 +97,16 @@ class FakeCommands:
     def __call__(self, module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
         self.calls.append((module, tuple(args)))
         return CommandResult(0, f"{module} {' '.join(args)} ok\n", "")
+
+
+@pytest.fixture(autouse=True)
+def _posted_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    """보낼 함 파일 이름의 시각을 시험의 `NOW`로 맞춘다(늦게 보낸 글의 만든 때 줄은 그것을 보는 시험에서만 나온다)."""
+    from types import SimpleNamespace
+
+    from roboframework.services import telegram_folder
+
+    monkeypatch.setattr(telegram_folder, "time", SimpleNamespace(time_ns=lambda: int(NOW.timestamp()) * 10**9))
 
 
 @pytest.fixture
@@ -170,6 +182,7 @@ def test_connection_failure_keeps_the_outbox_and_backs_off(setup) -> None:
     assert tries == [1, 1, 1] and len(list(folder.outbox())) == 1
 
     bot.send_error = None
+    bot.now += 60  # 셋째 실패 뒤에는 그 파일만 1분 기다린다(뒤로 돌림)
     assert loop.step() == 0.0
     assert bot.sent == ["later"]
     bot.poll_error = TelegramError("down", code=502)
@@ -852,3 +865,342 @@ def test_real_bot_send_failures_do_not_delay_halt(tmp_path: Path, monkeypatch: p
     assert sent[0] == "alert" and list(folder.outbox()) == []
     if failure == "429":
         assert "긴급 정지" in sent[1]  # 받지 않은 답은 보낼 함에 두었다가 보냈다
+
+
+
+def _failing_for(bot: FakeBot, errors: dict[str, Exception]) -> list[str]:
+    """정한 글에만 오류를 내는 보내기로 바꾼다. 시도한 글의 차례를 돌려준다."""
+    tried: list[str] = []
+    real = bot.send_text
+
+    def send(text: str, **options: object) -> object:
+        head = text.split("\n", 1)[0]  # 늦게 보낸 글에 붙는 만든 때 줄은 빼고 본다
+        tried.append(head)
+        bot.options.append((bool(options.get("quick")), options.get("timeout_seconds")))  # type: ignore[arg-type]
+        if head in errors:
+            raise errors[head]
+        bot.sent.append(head)
+        return ()
+
+    bot.send_text = send  # type: ignore[method-assign]
+    del real
+    return tried
+
+
+def test_a_file_failing_three_times_moves_behind_and_slows_after_the_limit(tmp_path: Path) -> None:
+    """같은 파일이 잇달아 3번 실패하면 뒤로 돌려 뒤의 파일이 간다. 받기가 되는 동안의 보냈는지 모르는 실패가 10번이면
+    한 시간마다로 늦추고, 둔 날(KST)이 지나면 failed/로 옮긴다. 다시 시도는 25초 한도다.
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    bot, folder = FakeBot(), TelegramFolder(tmp_path)
+    clock = [NOW]
+    loop = BotLoop(bot, folder, FakeCommands(), threading.Event(), clock=lambda: clock[0], monotonic=bot.monotonic)
+    folder.post_text("stuck")
+    folder.post_text("next")
+    tried = _failing_for(bot, {"stuck": TelegramMaybeSent("sendMessage failed: HTTP 502", code=502)})
+
+    def advance(seconds: float) -> None:
+        bot.now += seconds
+        clock[0] += timedelta(seconds=seconds)
+
+    for wait in (FIRST_BACKOFF, FIRST_BACKOFF * 2):
+        loop.step()
+        assert bot.sent == []
+        advance(wait)
+    loop.step()  # 셋째 실패: 뒤로 돌리고 같은 바퀴에 뒤의 파일을 보낸다
+    assert tried == ["stuck", "stuck", "stuck", "next"] and bot.sent == ["next"]
+    assert bot.options[0] == (True, 10.0) and bot.options[1] == (True, 25.0)
+    folder.post_text("newer")
+    advance(1)
+    loop.step()  # 뒤로 돌린 파일은 기다리고 새 파일은 간다
+    assert bot.sent == ["next", "newer"]
+    while tried.count("stuck") < MAYBE_SENT_LIMIT:
+        advance(300)
+        loop.step()
+    assert len(list(folder.outbox())) == 1  # 버리지 않고 늦춘다
+    advance(3599)
+    loop.step()
+    assert tried.count("stuck") == MAYBE_SENT_LIMIT
+    advance(1)
+    loop.step()
+    assert tried.count("stuck") == MAYBE_SENT_LIMIT + 1 and len(list(folder.outbox())) == 1
+    clock[0] = datetime(2027, 1, 4, 15, 1, tzinfo=UTC)  # KST 다음 날 00:01
+    advance(3600)
+    loop.step()
+    assert list(folder.outbox()) == [] and len(list((folder.folder / "failed").iterdir())) == 1
+
+
+def test_not_sent_failures_are_not_limited(setup) -> None:
+    """텔레그램이 받지 않은 실패(400이 아닌 4xx)는 두 번 가지 않으므로 한도 없이 남겨 다시 보낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    loop, bot, folder, _ = setup
+    folder.post_text("alert")
+    tried = _failing_for(bot, {"alert": TelegramNotSent("sendMessage failed: HTTP 403", code=403)})
+    for _ in range(30):
+        loop.step()
+        bot.now += 300
+    assert tried.count("alert") > MAYBE_SENT_LIMIT and len(list(folder.outbox())) == 1
+
+
+def test_long_retry_after_is_capped_so_the_confirmation_is_tried_again(setup) -> None:
+    """429의 `retry_after`가 한 시간이어도 5분 뒤에 승인 요청을 다시 보낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    loop, bot, folder, _ = setup
+    folder.post_confirmation("trade-2027-01-04", "approve?", expires_at=NOW + timedelta(hours=1))
+    bot.send_error = TelegramNotSent("sendMessage failed: HTTP 429", code=429, retry_after=3600)
+    loop.step()
+    bot.send_error = None
+    bot.now += HOLD_LIMIT - 1
+    loop.step()
+    assert bot.confirmations == []
+    bot.now += 1
+    loop.step()
+    assert [c[0] for c in bot.confirmations] == ["trade-2027-01-04"] and HOLD_LIMIT == 300
+
+
+@pytest.mark.parametrize(("retry_after", "wait"), [(17, 17.0), (3600, 300.0), (None, FIRST_BACKOFF)])
+def test_receiving_429_waits_only_retry_after(setup, retry_after, wait) -> None:
+    """받기의 429는 `retry_after`만큼만(길어야 5분) 기다리고, 없으면 지금처럼 5초부터 늘린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    loop, bot, _, _ = setup
+    bot.poll_error = TelegramNotSent("getUpdates failed: HTTP 429", code=429, retry_after=retry_after)
+    assert loop.step() == wait
+
+
+def test_outbox_budget_is_checked_between_pieces_of_a_long_text(setup) -> None:
+    """긴 글은 조각(3500자까지)으로 나눠 보내고, 조각 사이에서 시간 몫이 다 되면 멈췄다가 다음 바퀴에 남은 조각부터 보낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    from roboframework.services.telegram_service import PIECE_LIMIT, _pieces
+
+    loop, bot, folder, _ = setup
+    lines = [f"{index:04d} " + "가" * 1000 for index in range(15)]
+    text = "\n".join(lines)
+    pieces = _pieces([text])
+    assert len(pieces) == 5 and all(len(piece.encode("utf-16-le")) // 2 <= PIECE_LIMIT for piece in pieces)
+    assert "\n".join(pieces) == text
+    real = bot.send_text
+
+    def slow(piece: str, **options: object) -> object:
+        bot.now += 6
+        return real(piece, **options)  # type: ignore[arg-type]
+
+    bot.send_text = slow  # type: ignore[method-assign]
+    folder.post_text(text)
+    loop.step()
+    assert bot.sent == pieces[:3] and len(list(folder.outbox())) == 1
+    loop.step()
+    assert bot.sent == pieces and list(folder.outbox()) == []
+    long_line = "😀" * 4000
+    assert [len(p.encode("utf-16-le")) // 2 for p in _pieces([long_line])] == [3500, 3500, 1000]
+
+
+def test_unrecorded_confirmation_tap_is_not_written_and_the_second_message_approves(tmp_path: Path) -> None:
+    """진짜 `TelegramBot`과 가짜 HTTP·시계로: 승인 요청이 닿았지만 502로 실패해 그 버튼이 `expired`로 오면, 보낼 함에 아직 있고 만료 전이므로 답 파일을 쓰지 않는다. 다시 보낸 둘째 메시지의 승인은 승인으로 남는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    import json
+
+    from roboframework.marketdata.http import HttpResponse
+
+    updates: list[list[dict]] = []
+    delivered: list[int] = []
+    sends = {"n": 0}
+
+    def http(request):
+        method = request.url.rsplit("/", 1)[1]
+        if method == "getUpdates":
+            result: object = updates.pop(0) if updates else []
+        elif method == "sendMessage":
+            sends["n"] += 1
+            delivered.append(sends["n"])
+            if sends["n"] == 1:  # 닿았으나 답이 깨짐
+                return HttpResponse(status=502, body=b'{"ok": false, "error_code": 502, "description": "Bad Gateway"}')
+            result = {"message_id": 100 + sends["n"], "chat": {"id": 1001}, "date": 0}
+        else:
+            result = True
+        return HttpResponse(status=200, body=json.dumps({"ok": True, "result": result}).encode())
+
+    def tap(update_id: int, message_id: int) -> dict:
+        return {"update_id": update_id, "callback_query": {
+            "id": f"cb{update_id}", "data": "a:trade-2027-01-04",
+            "message": {"message_id": message_id, "date": 0, "chat": {"id": 1001}}}}
+
+    bot, folder = _real_bot(tmp_path, http, [])
+    folder.post_confirmation("trade-2027-01-04", "approve?", expires_at=NOW + timedelta(hours=1))
+    now = [0.0]
+    loop = BotLoop(bot, folder, FakeCommands(), threading.Event(), clock=lambda: NOW, monotonic=lambda: now[0])
+    updates.append([tap(1, 101)])
+    loop.step()
+    assert folder.read_answer("trade-2027-01-04") is None and len(list(folder.outbox())) == 1
+    now[0] += FIRST_BACKOFF
+    updates.append([tap(2, 102)])
+    loop.step()
+    answer = folder.read_answer("trade-2027-01-04")
+    assert answer is not None and answer.decision == "approved" and not answer.expired
+    assert delivered == [1, 2] and list(folder.outbox()) == []
+
+
+def test_really_expired_answer_is_still_written(setup) -> None:
+    """보낼 함에 그 요청이 없거나 만료가 지났으면 `expired` 답을 지금처럼 쓴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    loop, bot, folder, _ = setup
+    folder.post_confirmation("trade-2027-01-05", "approve?", expires_at=NOW - timedelta(minutes=1))
+    bot.events = [ConfirmationAnswer(request_id="trade-2027-01-05", decision=Decision.REJECTED, expired=True, answered_at=NOW)]
+    loop.step()
+    answer = folder.read_answer("trade-2027-01-05")
+    assert answer is not None and answer.expired
+
+
+@pytest.mark.parametrize("case", ["429-3600", "slow-12s"])
+def test_real_bot_confirmation_reaches_before_opening(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """평가의 두 재현을 진짜 `TelegramBot`과 가짜 HTTP·시계로: 429 한 번(`retry_after` 3600)이나 답이 늘 12초여도 승인 요청이 개장 전에 연결의 상태에 적힌다.
+
+    12초는 시간 한도를 줄여(10초 → 0.12초, 25초 → 0.3초, 답 0.15초) 같은 비율로 본다.
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    import json
+    import time
+
+    from roboframework.marketdata.http import HttpResponse
+    from roboframework.services import telegram_service
+
+    monkeypatch.setattr(telegram_service, "SEND_TIMEOUT", 0.12)
+    monkeypatch.setattr(telegram_service, "LONG_SEND_TIMEOUT", 0.3)
+    sends = {"n": 0}
+
+    def http(request):
+        method = request.url.rsplit("/", 1)[1]
+        if method == "getUpdates":
+            return HttpResponse(status=200, body=b'{"ok": true, "result": []}')
+        sends["n"] += 1
+        if case == "429-3600" and sends["n"] == 1:
+            body = {"ok": False, "error_code": 429, "description": "Too Many Requests", "parameters": {"retry_after": 3600}}
+            return HttpResponse(status=429, body=json.dumps(body).encode())
+        if case == "slow-12s":
+            time.sleep(0.15)
+        result = {"message_id": 100 + sends["n"], "chat": {"id": 1001}, "date": 0}
+        return HttpResponse(status=200, body=json.dumps({"ok": True, "result": result}).encode())
+
+    bot, folder = _real_bot(tmp_path, http, [])
+    opening = 90 * 60.0  # 07:30에 두고 09:00 개장
+    folder.post_confirmation("trade-2027-01-04", "approve?", expires_at=NOW + timedelta(seconds=opening))
+    now = [0.0]
+    loop = BotLoop(bot, folder, FakeCommands(), threading.Event(), clock=lambda: NOW, monotonic=lambda: now[0])
+    while list(folder.outbox()) and now[0] < opening:
+        loop.step()
+        now[0] += 10
+    state = json.loads(folder.state_file.read_text())
+    assert "trade-2027-01-04" in state["confirmations"] and now[0] <= HOLD_LIMIT + 20
+
+
+def test_real_bot_slow_button_answers_do_not_delay_halt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """진짜 `TelegramBot`과 가짜 HTTP로: 버튼 알림이 늘 걸려도 3초 한도(줄여 0.1초)로 끊고, 버튼 5번 뒤의 `/halt`를 같은 바퀴에 실행한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    import json
+    import time
+
+    from roboframework.marketdata.http import HttpResponse
+    from roboframework.services import telegram_service
+
+    monkeypatch.setattr(telegram_service, "BUTTON_TIMEOUT", 0.1)
+    hang = threading.Event()
+    batch = [
+        {"update_id": index, "callback_query": {"id": f"cb{index}", "data": f"a:trade-{index}",
+                                                "message": {"message_id": index, "date": 0, "chat": {"id": 1001}}}}
+        for index in range(1, 6)
+    ] + [{"update_id": 6, "message": {"message_id": 6, "date": 0, "chat": {"id": 1001, "type": "private"},
+                                      "from": {"id": 7}, "text": "/halt stop"}}]
+    batches = [batch]
+
+    def http(request):
+        method = request.url.rsplit("/", 1)[1]
+        if method == "getUpdates":
+            result: object = batches.pop(0) if batches else []
+            return HttpResponse(status=200, body=json.dumps({"ok": True, "result": result}).encode())
+        if method == "answerCallbackQuery":
+            hang.wait(5)
+            return HttpResponse(status=200, body=b'{"ok": true, "result": true}')
+        result = {"message_id": 50, "chat": {"id": 1001}, "date": 0}
+        return HttpResponse(status=200, body=json.dumps({"ok": True, "result": result}).encode())
+
+    bot, folder = _real_bot(tmp_path, http, [])
+    commands = FakeCommands()
+    loop = BotLoop(bot, folder, commands, threading.Event(), clock=lambda: NOW, monotonic=lambda: 0.0)
+    started = time.monotonic()
+    loop.step()
+    took = time.monotonic() - started
+    hang.set()
+    assert commands.calls == [("roboframework.risk", ("halt", "--reason", "telegram: stop"))]
+    assert took < 3 and telegram_service.BUTTON_TIMEOUT == 0.1
+
+
+@pytest.mark.parametrize(
+    ("down_minutes", "only_sending"), [(32, False), (55, False), (180, False), (32, True)]
+)
+def test_real_bot_outage_does_not_lose_the_confirmation_or_alert(tmp_path: Path, down_minutes: int, only_sending: bool) -> None:
+    """진짜 `TelegramBot`과 가짜 HTTP·시계로: 인터넷이 32분·55분·3시간 끊기거나, 받기는 되고 보내기만 32분 503이어도
+    승인 요청과 급락 알림을 잃지 않는다. 끊긴 동안의 실패는 세지 않고, 받기가 다시 되면 바로 보낸다. 늦은 알림에는 만든 때가 붙는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#142-하나만-받기
+    """
+    import json
+
+    from roboframework.marketdata import MarketDataError
+    from roboframework.marketdata.http import HttpResponse
+    from roboframework.notify.telegram import TelegramBot
+
+    t = [0.0]
+    down_until = down_minutes * 60.0
+    sent: list[str] = []
+
+    def http(request):
+        method = request.url.rsplit("/", 1)[1]
+        down = t[0] < down_until
+        if down and not only_sending:
+            raise MarketDataError(f"POST /{method} failed: network is unreachable", kind=FailureKind.TRANSIENT)
+        if method == "getUpdates":
+            return HttpResponse(status=200, body=b'{"ok": true, "result": []}')
+        if down:
+            return HttpResponse(status=503, body=b'{"ok": false, "error_code": 503, "description": "Service Unavailable"}')
+        sent.append(json.loads(request.body)["text"])
+        result = {"message_id": 100 + len(sent), "chat": {"id": 1001}, "date": 0}
+        return HttpResponse(status=200, body=json.dumps({"ok": True, "result": result}).encode())
+
+    telegram = tmp_path / "telegram"
+    telegram.mkdir()
+    folder = TelegramFolder(telegram)
+    folder.state_file.write_text('{"offset": 1, "confirmations": {}}')
+    now = lambda: NOW + timedelta(seconds=t[0])  # noqa: E731
+    bot = TelegramBot(
+        token="123456:test-token-not-real", chat_id=1001, state_path=folder.state_file,
+        call_interval=timedelta(0), http=http, clock=now, sleep=lambda _: None, max_rate_limit_retries=0,
+    )
+    folder.post_confirmation("trade-2027-01-04", "approve?", expires_at=NOW + timedelta(hours=4))
+    folder.post_text("[모의매매] 장중 알림 09:00\n005930 최근 급락 -5%")
+    loop = BotLoop(bot, folder, FakeCommands(), threading.Event(), clock=now, monotonic=lambda: t[0])
+    end = down_until + 2 * 3600
+    while t[0] < end and list(folder.outbox()):
+        wait = loop.step()
+        t[0] += wait if wait else 10.0  # 성공한 받기는 긴 폴링으로 10초쯤 걸린다
+    state = json.loads(folder.state_file.read_text())
+    assert "trade-2027-01-04" in state["confirmations"]
+    alerts = [text for text in sent if "급락" in text]
+    assert alerts and "늦게 보냄" in alerts[0] and list(folder.outbox()) == []
+    assert not (folder.folder / "failed").exists() or list((folder.folder / "failed").iterdir()) == []
+    if not only_sending:
+        assert len(sent) == 2 and t[0] < down_until + 60  # 다시 되자마자 한 번씩

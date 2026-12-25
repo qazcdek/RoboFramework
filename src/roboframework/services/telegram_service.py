@@ -50,6 +50,24 @@ SEND_TIMEOUT = 10.0
 CHAT_SEND_TIMEOUT = 5.0
 # 한 바퀴에서 보낼 함을 보내는 데 쓰는 시간. 넘으면 남은 것은 다음 바퀴에 보낸다(14.2).
 OUTBOX_BUDGET = 15.0
+# 같은 파일이 보냈는지 모르는 실패를 낸 뒤의 시도의 시간 한도(14.2).
+LONG_SEND_TIMEOUT = 25.0
+# 버튼 응답의 답(알림, 메시지 고치기)의 시간 한도(14.2).
+BUTTON_TIMEOUT = 3.0
+# 보내기를 멈추는 가장 긴 때. 429의 retry_after가 길어도 이만큼 뒤에 다시 해 본다(14.2).
+HOLD_LIMIT = 300.0
+# 같은 파일이 잇달아 이만큼 실패하면 맨 뒤로 돌리고 따로 기다리게 한다(14.2).
+ROTATE_AFTER = 3
+# 뒤로 돌린 파일의 기다림: 1분, 2분, 그 뒤 5분마다.
+ROTATED_WAITS = (60.0, 120.0, 300.0)
+# 승인 요청이 아닌 파일의 보냈는지 모르는 실패(받기가 되는 동안 센 것)가 이만큼이면 한 시간마다로 늦춘다(14.2).
+MAYBE_SENT_LIMIT = 10
+# 늦춘 파일의 기다림. 둔 날(KST)이 지나면 failed/로 옮긴다.
+SLOW_WAIT = 3600.0
+# 둔 뒤 이만큼 지나 보내는 글에는 만든 때를 붙인다(14.2).
+LATE_AFTER = timedelta(minutes=5)
+# 긴 글을 봇이 나누는 조각의 길이(UTF-16 단위). 연결의 한도(4096)보다 작게 둔다.
+PIECE_LIMIT = 3500
 HELP_TEXT = (
     "쓸 수 있는 명령:\n"
     "/status 주문 기록과 위험 관리 상태\n"
@@ -101,6 +119,24 @@ class Bot(Protocol):
     def poll(
         self, timeout: int = ..., *, quick: bool = ..., send_timeout_seconds: float | None = ...
     ) -> tuple[object, ...]: ...
+
+
+@dataclass(slots=True)
+class _Tries:
+    """보낼 함의 파일 하나를 보내 본 기록(메모리에만 둔다, 14.2)."""
+
+    failures: int = 0  # 429와 400이 아닌 실패가 잇달아 난 수
+    maybe_sent: int = 0  # 보냈는지 모르는 실패 가운데 앞 시도 뒤로 받기가 된 것의 수
+    long_timeout: bool = False  # 보냈는지 모르는 실패를 낸 뒤의 시도는 25초 한도
+    polls_at_attempt: int | None = None  # 앞 시도 때까지 받기가 성공한 수
+    pieces: list[str] | None = None  # 나눈 조각(처음 보낼 때 정한다)
+    pieces_done: int = 0  # 보낸 조각의 수
+    rotated: bool = False
+    not_before: float | None = None
+
+
+class _BudgetUsed(Exception):
+    """보낼 함의 시간 몫을 다 써 조각 사이에서 멈춘다."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +223,11 @@ class BotLoop:
         self._monotonic = monotonic if monotonic is not None else time.monotonic
         self._send_after: float | None = None
         self._send_backoff = FIRST_BACKOFF
+        self._tries: dict[str, _Tries] = {}
+        # 받기가 성공한 수와 받기가 끊겨 있는지(14.2: 끊긴 동안의 실패는 세지 않고, 다시 되면 바로 보낸다).
+        self._polls_ok = 0
+        self._receiving_down = False
+        self._hold_is_rate_limit = False
         # 명령이 아닌 글(14.5): 답한 메시지와 최근 답한 시각.
         self._chat_seen: deque[tuple[int, int]] = deque(maxlen=_CHAT_REMEMBERED)
         self._chat_replies: deque[datetime] = deque()
@@ -208,15 +249,23 @@ class BotLoop:
 
         self.send_outbox()
         try:
-            events = self._bot.poll(POLL_TIMEOUT, quick=True, send_timeout_seconds=SEND_TIMEOUT)
+            events = self._bot.poll(POLL_TIMEOUT, quick=True, send_timeout_seconds=BUTTON_TIMEOUT)
         except TelegramError as error:
+            retry_after = getattr(error, "retry_after", None)
+            if error.code == _RATE_LIMITED and isinstance(retry_after, int) and retry_after > 0:
+                wait = min(float(retry_after), HOLD_LIMIT)
+                _LOG.warning("receiving is rate limited (429); trying again in %.0fs", wait)
+                return wait
             if error.code == _CONFLICT:
                 _LOG.error("another process is polling this bot (409); trying again in a minute")
                 return CONFLICT_WAIT
+            self._receiving_down = True
             wait, self._backoff = self._backoff, min(self._backoff * 2, MAX_BACKOFF)
             _LOG.warning("telegram failed: %s (code %s); trying again in %.0fs", error.kind, error.code, wait)
             return wait
         self._backoff = FIRST_BACKOFF
+        self._polls_ok += 1
+        reconnected, self._receiving_down = self._receiving_down, False
         chats = [event for event in events if isinstance(event, ChatMessage)]
         replies = [self._act(event) for event in events if not isinstance(event, ChatMessage)]
         for reply in replies:
@@ -224,39 +273,116 @@ class BotLoop:
                 self._reply(reply)
         for chat in chats:
             self.answer_chat(chat)
+        if reconnected:
+            # 끊겼던 받기가 다시 되었다. 모든 파일의 기다림을 지우고 바로 보낸다(14.2).
+            for tries in self._tries.values():
+                tries.not_before = None
+            if not self._hold_is_rate_limit:
+                self._send_after = None
+                self._send_backoff = FIRST_BACKOFF
+            _LOG.info("receiving works again; sending the outbox now")
+            self.send_outbox()
         return 0.0
 
     def send_outbox(self) -> None:
         """보낼 함을 둔 순서로 보낸다. 기다리지 않는다(14.2).
 
         보내기가 실패하면 그 파일과 뒤의 것을 남기고 다음에 보낼 시각을 적는다. 그 전에는 보내지 않는다.
-        텔레그램이 받지 않은 `429`는 `retry_after` 뒤에, 그 밖은 5초부터 두 배씩 길어야 60초 뒤에 다시 보낸다.
-        보냈는지 모르는 실패(시간 초과, 5xx)도 남겨 다시 보낸다(두 번 갈 수 있으나 놓치지 않음).
+        텔레그램이 받지 않은 `429`는 `retry_after`(길어야 5분) 뒤에, 그 밖은 5초부터 두 배씩 길어야 60초 뒤에 다시 보낸다.
+        같은 파일이 잇달아 3번 실패하면 맨 뒤로 돌려 따로 기다리게 한다. 받기가 되는 동안의 보냈는지 모르는 실패가
+        10번이면 승인 요청이 아닌 알림은 한 시간마다로 늦추고 둔 날이 지나면 failed/로 옮긴다(승인 요청은 만료까지).
         """
-        from roboframework.notify.telegram import TelegramError
+        from roboframework.notify.telegram import TelegramError, TelegramMaybeSent
 
         if self._sending_blocked():
             return
         started = self._monotonic()
-        for item in self._folder.outbox():
+        items = list(self._folder.outbox())
+        present = {item.path.name for item in items}
+        for name in [name for name in self._tries if name not in present]:
+            del self._tries[name]
+        rotated = [item for item in items if self._tries_of(item).rotated]
+        for item in [item for item in items if not self._tries_of(item).rotated] + rotated:
             if self._monotonic() - started >= OUTBOX_BUDGET:
                 _LOG.info("outbox time budget used; the rest is sent in the next round")
                 return
+            tries = self._tries_of(item)
+            if tries.not_before is not None and self._monotonic() < tries.not_before:
+                continue
+            if self._past_its_day(item, tries):
+                _LOG.error(
+                    "gave up %s: %d failures that may have been sent and its day is over; moved to failed",
+                    item.path.name,
+                    tries.maybe_sent,
+                )
+                self._drop(item)
+                continue
+            counted_before, tries.polls_at_attempt = tries.polls_at_attempt, self._polls_ok
             try:
-                self._send(item)
+                self._send(item, tries, started)
+            except _BudgetUsed:
+                _LOG.info("outbox time budget used inside %s; the rest is sent in the next round", item.path.name)
+                return
             except (ValueError, TypeError, KeyError) as error:
                 _LOG.error("cannot send %s: %s; moved to failed", item.path.name, type(error).__name__)
-                self._folder.move_to_failed(item)
+                self._drop(item)
                 continue
             except TelegramError as error:
                 if error.code == _BAD_REQUEST:
                     _LOG.error("telegram refused %s (400); moved to failed", item.path.name)
-                    self._folder.move_to_failed(item)
+                    self._drop(item)
+                    continue
+                if self._note_rate_limit(error):
+                    self._log_hold(error, item.path.name)
+                    return
+                tries.failures += 1
+                if isinstance(error, TelegramMaybeSent):
+                    tries.long_timeout = True
+                    # 앞 시도 뒤로 받기가 한 번이라도 되었을 때만 센다. 인터넷이 끊긴 동안은 세지 않는다.
+                    since = counted_before if counted_before is not None else self._polls_ok - 1
+                    if self._polls_ok > since and not self._receiving_down:
+                        tries.maybe_sent += 1
+                if tries.failures >= ROTATE_AFTER:
+                    # 뒤로 돌려 이 파일만 기다리게 하고 뒤의 파일은 보낸다.
+                    tries.rotated = True
+                    wait = ROTATED_WAITS[min(tries.failures - ROTATE_AFTER, len(ROTATED_WAITS) - 1)]
+                    if tries.maybe_sent >= MAYBE_SENT_LIMIT and _kind(item) != "confirmation":
+                        # 닿았을 수 있는 알림이 수십 번 가지 않게 한 시간마다로 늦춘다. 승인 요청은 만료까지 5분마다.
+                        wait = SLOW_WAIT
+                    tries.not_before = self._monotonic() + wait
+                    _LOG.warning(
+                        "cannot send %s %d times in a row (%s, code %s); moved behind, trying again in %.0fs",
+                        item.path.name,
+                        tries.failures,
+                        type(error).__name__,
+                        error.code,
+                        wait,
+                    )
                     continue
                 self._hold_sending(error, item.path.name)
                 return
-            self._folder.remove(item)
+            self._drop(item, sent=True)
             self._send_backoff = FIRST_BACKOFF
+
+    def _past_its_day(self, item: OutboxItem, tries: _Tries) -> bool:
+        """늦춘 알림(승인 요청이 아님)이 둔 날(KST)을 넘겼는가."""
+        if tries.maybe_sent < MAYBE_SENT_LIMIT or _kind(item) == "confirmation":
+            return False
+        posted = _posted_at(item)
+        if posted is None:
+            return False
+        today = require_aware(self._clock(), "clock()").astimezone(_KST).date()
+        return posted.astimezone(_KST).date() < today
+
+    def _tries_of(self, item: OutboxItem) -> _Tries:
+        return self._tries.setdefault(item.path.name, _Tries())
+
+    def _drop(self, item: OutboxItem, *, sent: bool = False) -> None:
+        self._tries.pop(item.path.name, None)
+        if sent:
+            self._folder.remove(item)
+        else:
+            self._folder.move_to_failed(item)
 
     def handle(self, event: object) -> None:
         """명령에 답하고 버튼 응답을 답 파일에 쓰고, 명령이 아닌 글에 안내로 답한다."""
@@ -274,6 +400,13 @@ class BotLoop:
         from roboframework.notify.telegram import Command, ConfirmationAnswer
 
         if isinstance(event, ConfirmationAnswer):
+            if event.expired and self._confirmation_waiting(event.request_id):
+                # 보냈는지 모르게 실패한 승인 요청의 버튼이다. 다시 보낼 메시지의 답을 잃지 않게 쓰지 않는다(14.2).
+                _LOG.warning(
+                    "expired answer for %s while its confirmation is still waiting in the outbox; not written",
+                    event.request_id,
+                )
+                return None
             self._folder.write_answer(
                 StoredAnswer(
                     request_id=event.request_id,
@@ -286,6 +419,21 @@ class BotLoop:
         elif isinstance(event, Command):
             return self.answer_command(str(event.name), event.args, sent_at=event.sent_at)
         return None
+
+    def _confirmation_waiting(self, request_id: str) -> bool:
+        """그 `request_id`의 확인 요청이 보낼 함에 있고 만료 전인가."""
+        now = require_aware(self._clock(), "clock()")
+        for item in self._folder.outbox():
+            content = item.content
+            if content is None or content.get("kind") != "confirmation" or content.get("request_id") != request_id:
+                continue
+            try:
+                expires_at = require_aware(datetime.fromisoformat(str(content["expires_at"])), "expires_at")
+            except (KeyError, TypeError, ValueError):
+                continue
+            if expires_at > now:
+                return True
+        return False
 
     def answer_chat(self, message: "ChatMessage") -> None:
         """명령이 아닌 글에 안내로 답한다. 1:1이고 전달·고친 글이 아닐 때만, 같은 글에 한 번, 10분에 3번까지.
@@ -408,15 +556,21 @@ class BotLoop:
             text += f"\n처리를 기다리는 요청: {'켜기' if pending.enabled else '끄기'}"
         return text
 
-    def _send(self, item: OutboxItem) -> None:
+    def _send(self, item: OutboxItem, tries: _Tries, started: float) -> None:
         content = item.content
         if content is None:
             raise ValueError("malformed outbox file")
+        timeout = LONG_SEND_TIMEOUT if tries.long_timeout else SEND_TIMEOUT
         if content["kind"] == "text":
-            self._bot.send_text(content["text"], quick=True, timeout_seconds=SEND_TIMEOUT)
+            text = content["text"]
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("malformed text")
+            if tries.pieces is None or tries.pieces_done == 0:  # 첫 조각을 보낼 때의 늦음으로 정한다
+                tries.pieces = _pieces([text + self._late_note(item)])
+            self._send_pieces(tries.pieces, tries, started, timeout)
             return
         if content["kind"] == "order_list":
-            self._send_order_list(content)
+            self._send_order_list(content, tries, started, timeout)
             return
         if content["kind"] != "confirmation":
             raise ValueError("unknown kind")
@@ -424,10 +578,25 @@ class BotLoop:
         if expires_at <= require_aware(self._clock(), "clock()"):
             raise ValueError("the confirmation expired before it was sent")
         self._bot.send_confirmation(
-            content["request_id"], content["text"], expires_at=expires_at, quick=True, timeout_seconds=SEND_TIMEOUT
+            content["request_id"], content["text"], expires_at=expires_at, quick=True, timeout_seconds=timeout
         )
 
-    def _send_order_list(self, content: Mapping[str, object]) -> None:
+    def _late_note(self, item: OutboxItem) -> str:
+        """둔 뒤 5분이 지나 보내는 글에 붙일 만든 때의 줄. 늦은 급락 알림이 언제의 것인지 알게 한다(14.2)."""
+        posted = _posted_at(item)
+        if posted is None or require_aware(self._clock(), "clock()") - posted < LATE_AFTER:
+            return ""
+        return f"\n(만든 때 {posted.astimezone(_KST):%Y-%m-%d %H:%M} KST, 늦게 보냄)"
+
+    def _send_pieces(self, pieces: list[str], tries: _Tries, started: float, timeout: float) -> None:
+        """조각을 남은 것부터 하나씩 보낸다. 조각 사이에서 시간 몫을 보고, 다 쓰면 `_BudgetUsed`."""
+        while tries.pieces_done < len(pieces):
+            if tries.pieces_done and self._monotonic() - started >= OUTBOX_BUDGET:
+                raise _BudgetUsed
+            self._bot.send_text(pieces[tries.pieces_done], quick=True, timeout_seconds=timeout)
+            tries.pieces_done += 1
+
+    def _send_order_list(self, content: Mapping[str, object], tries: _Tries, started: float, timeout: float) -> None:
         """아침 목록을 버튼 없이 차례로 보내고, 다 보내면 보낸 표시를 쓴다(13.5.2). 만료가 지났으면 보내지 않는다."""
         request_id, texts = content["request_id"], content["texts"]
         if not isinstance(request_id, str) or not isinstance(texts, list) or not texts:
@@ -441,8 +610,7 @@ class BotLoop:
         expires_at = require_aware(datetime.fromisoformat(str(content["expires_at"])), "expires_at")
         if expires_at <= require_aware(self._clock(), "clock()"):
             raise ValueError("the order list expired before it was sent")
-        for text in texts:
-            self._bot.send_text(text, quick=True, timeout_seconds=SEND_TIMEOUT)
+        self._send_pieces(_pieces(texts), tries, started, timeout)
         try:
             self._folder.write_list_sent(request_id, sent_at=require_aware(self._clock(), "clock()"))
         except OSError as error:
@@ -480,9 +648,12 @@ class BotLoop:
 
     def _hold_sending(self, error: "TelegramError", name: str) -> None:
         """보내기가 실패했다. 다음에 보낼 시각만 적고 돌아간다(기다리지 않는다)."""
-        if not self._note_rate_limit(error):
-            wait, self._send_backoff = self._send_backoff, min(self._send_backoff * 2, MAX_BACKOFF)
-            self._send_after = self._monotonic() + wait
+        wait, self._send_backoff = self._send_backoff, min(self._send_backoff * 2, MAX_BACKOFF)
+        self._send_after = self._monotonic() + wait
+        self._hold_is_rate_limit = False
+        self._log_hold(error, name)
+
+    def _log_hold(self, error: "TelegramError", name: str) -> None:
         _LOG.warning(
             "cannot send %s: %s %s (code %s); trying again in %.0fs",
             name,
@@ -499,7 +670,8 @@ class BotLoop:
         if not isinstance(error, TelegramNotSent) or error.code != _RATE_LIMITED:
             return False
         seconds = error.retry_after if error.retry_after is not None else FIRST_BACKOFF
-        self._send_after = self._monotonic() + max(1.0, float(seconds))
+        self._send_after = self._monotonic() + min(max(1.0, float(seconds)), HOLD_LIMIT)
+        self._hold_is_rate_limit = True
         return True
 
 
@@ -510,3 +682,50 @@ def _shown(result: CommandResult) -> str:
     if result.code != 0:
         return (text + "\n" if text else "") + f"(종료 코드 {result.code})"
     return text or "(출력 없음)"
+
+
+def _utf16_length(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _pieces(texts: list[str]) -> list[str]:
+    """글들을 줄바꿈에서 `PIECE_LIMIT`까지의 조각으로 나눈다. 한도보다 긴 줄은 한도에서 자른다(14.2)."""
+    pieces: list[str] = []
+    for text in texts:
+        current = ""
+        for line in text.splitlines(keepends=True):
+            while _utf16_length(line) > PIECE_LIMIT:
+                cut = _cut_at(line, PIECE_LIMIT)
+                if current.strip():
+                    pieces.append(current.rstrip("\n"))
+                pieces.append(line[:cut])
+                current, line = "", line[cut:]
+            if current and _utf16_length(current) + _utf16_length(line) > PIECE_LIMIT:
+                pieces.append(current.rstrip("\n"))
+                current = ""
+            current += line
+        if current.strip():
+            pieces.append(current.rstrip("\n"))
+    return [piece for piece in pieces if piece.strip()]
+
+
+def _cut_at(line: str, limit: int) -> int:
+    """`line[:k]`가 UTF-16으로 `limit`을 넘지 않는 가장 큰 k(적어도 1)."""
+    size = 0
+    for index, character in enumerate(line):
+        size += _utf16_length(character)
+        if size > limit:
+            return max(index, 1)
+    return len(line)
+
+
+def _kind(item: OutboxItem) -> object:
+    return item.content.get("kind") if item.content is not None else None
+
+
+def _posted_at(item: OutboxItem) -> datetime | None:
+    """보낼 함 파일을 둔 때(이름의 앞 20자리가 나노초다, 14.3). 읽을 수 없으면 None."""
+    head = item.path.name.split("-", 1)[0]
+    if len(head) != 20 or not head.isdigit():
+        return None
+    return datetime.fromtimestamp(int(head) / 1e9, UTC)
