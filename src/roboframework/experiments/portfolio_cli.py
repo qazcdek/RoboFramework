@@ -87,6 +87,7 @@ def add_portfolio_commands(commands: Any) -> None:
     confirm.add_argument("--data-dir", type=Path, required=True)
     confirm.add_argument("--confirmation-dir", type=Path, required=True, help="the layer 2 confirmation folder")
     confirm.add_argument("--layer1-dir", type=Path, required=True, help="the layer 1 confirmation folder")
+    confirm.add_argument("--holdout-dir", type=Path, required=True, help="the holdout ledger of all layers (read for the mark)")
     confirm.add_argument("--new-ledger", action="store_true", help="create the confirmation folder if it is missing")
     confirm.add_argument("--review", action="store_true", help="look again with new predictions (not counted)")
     add_window_arguments(confirm)
@@ -138,19 +139,26 @@ def run_portfolio_command(options: argparse.Namespace) -> int:
         HoldoutAlreadyUsedError,
         HoldoutLimitError,
     ) as error:
+        if options.command != "exploration":
+            # 적은 뒤 표시를 새로 하기 앞에 죽었거나, 장부가 깨져 거절한 것일 수 있다.
+            refresh_mark(options.layer1_dir, options.confirmation_dir, options.holdout_dir)
         return fail(error)
 
 
-def refresh_mark(layer1: Path, layer2: Path) -> bool | None:
-    """두 장부로 강화학습의 표시를 새로 한다. 못 하면 까닭을 표준 오류로 알리고 None이다. 확인의 결과는 바꾸지 않는다.
+def refresh_mark(layer1: Path, layer2: Path, holdout: Path) -> bool | None:
+    """세 장부로 강화학습의 표시를 새로 한다. 못 하면 까닭을 표준 오류로 알리고 None이다. 확인이나 시험의 결과는 바꾸지 않는다.
 
     @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
     """
-    if not layer2.is_dir():
-        # 없는 폴더는 빈 장부와 같아 표시가 지워진다. 잘못 친 경로를 알아채게 한다.
-        print(f"warning: the layer 2 confirmation folder {layer2} does not exist, so layer 2 has no pass", file=sys.stderr)
+    for folder, name, result in (
+        (layer2, "layer 2 confirmation", "layer 2 has no pass"),
+        (holdout, "holdout", "no layer has passed gate 5"),
+    ):
+        if not folder.is_dir():
+            # 없는 폴더는 빈 장부와 같아 표시가 지워진다. 잘못 친 경로를 알아채게 한다.
+            print(f"warning: the {name} folder {folder} does not exist, so {result}", file=sys.stderr)
     try:
-        return refresh_from_ledgers(layer1, layer2, checked_at=datetime.now(UTC))
+        return refresh_from_ledgers(layer1, layer2, holdout, checked_at=datetime.now(UTC))
     except (OSError, StorageError, ValueError) as error:
         print(f"warning: the mark for reinforcement learning was not refreshed: {error}", file=sys.stderr)
         return None
@@ -178,7 +186,7 @@ def _confirm(options: argparse.Namespace) -> int:
     try:
         require_not_confirmed(options.confirmation_dir, candidate, record=PortfolioConfirmationAttempt)
     except ConfirmationAlreadyUsedError:
-        # 적은 뒤 표시와 줄 세우기 앞에 죽었을 수 있어, 그 둘만 다시 한다. 다시 재지 않는다.
+        # 적은 뒤 줄 세우기 앞에 죽었을 수 있어 다시 한다. 다시 재지 않는다. 표시는 거절할 때 늘 새로 한다.
         _after_confirmation(options, candidate, today)
         raise
     require_outside_window(options)
@@ -223,28 +231,28 @@ def _confirm(options: argparse.Namespace) -> int:
         # 실패한 확인도 장부에 적혔다.
         report_leaks(options.layer1_dir, options.confirmation_dir)
         raise
-    document = verdict.to_document() | _after_confirmation(options, candidate, today)
+    mark = refresh_mark(options.layer1_dir, options.confirmation_dir, options.holdout_dir)
+    document = verdict.to_document() | {"trade_gate": mark, "queued": _after_confirmation(options, candidate, today)}
     print_json(document)
     return 0 if verdict.outcome == "passed" else 1
 
 
-def _after_confirmation(options: argparse.Namespace, candidate: str, today: date) -> dict[str, object]:
-    """강화학습의 표시를 새로 하고, 통과한 확인이면 줄에 세운다. 실패는 알리기만 한다."""
-    done: dict[str, object] = {"trade_gate": refresh_mark(options.layer1_dir, options.confirmation_dir), "queued": False}
+def _after_confirmation(options: argparse.Namespace, candidate: str, today: date) -> bool | None:
+    """새어 나간 횟수를 적고, 통과한 확인이면 줄에 세워 참을 돌려준다. 실패는 알리기만 하고 None이다."""
     report_leaks(options.layer1_dir, options.confirmation_dir)
     try:
         ledger = ConfirmationLedger(options.confirmation_dir, record=PortfolioConfirmationAttempt)
         record = next(item for item in ledger.attempts() if item.candidate_id == candidate)
         if record.passed and record.is_counted:
             allocations, number, _ = _places(options)
-            done["queued"] = queue_passed(allocations, number, options.confirmation_dir, candidate, today=today)
+            return queue_passed(allocations, number, options.confirmation_dir, candidate, today=today)
     except (OSError, StorageError, ValueError) as error:
-        done["queued"] = None
         print(
             f"warning: {candidate} was not queued, run the same command again or exploration add: {error}",
             file=sys.stderr,
         )
-    return done
+        return None
+    return False
 
 
 def _holdout(options: argparse.Namespace) -> int:
@@ -270,7 +278,8 @@ def _holdout(options: argparse.Namespace) -> int:
         # 적은 뒤 줄을 고치기 앞에 죽었거나 실패했다. 다시 재지 않고 줄만 고친다.
         _after_holdout(options, name, allocations, number)
         raise
-    print_json(verdict.to_document() | {"slot": _after_holdout(options, name, allocations, number)})
+    mark = refresh_mark(options.layer1_dir, options.confirmation_dir, options.holdout_dir)
+    print_json(verdict.to_document() | {"trade_gate": mark, "slot": _after_holdout(options, name, allocations, number)})
     return 0 if verdict.is_accepted else 1
 
 

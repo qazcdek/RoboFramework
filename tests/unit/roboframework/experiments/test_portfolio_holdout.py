@@ -415,7 +415,8 @@ class TestResultToSlot:
             self._enter(ready)
         assert self._run(ready) == 0
         shown = json.loads(capsys.readouterr().out)
-        assert set(shown) == _SHOWN | {"slot"} and (shown["outcome"], shown["slot"]) == ("passed", "waiting")
+        assert set(shown) == _SHOWN | {"slot", "trade_gate"}
+        assert (shown["outcome"], shown["slot"], shown["trade_gate"]) == ("passed", "waiting", False)
         path = ready.allocations.directory / "exploration.json"
         kept = path.read_bytes()
         (waiting,) = open_slot(ready.allocations, ready.number).queue
@@ -426,6 +427,42 @@ class TestResultToSlot:
         # 줄에 서 있기만 하면 목표는 바이트까지 같다.
         assert ready.make(date(2022, 2, 10), "queued") == before
         assert self._enter(ready).running.trial == "new"
+
+    def test_every_command_leaves_the_same_mark(
+        self, ready: World, quick: Callable, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """2층이 합격해도 1층이 관문 5까지 지나야 표시가 생기고, 어느 명령을 다시 불러도 같다."""
+        self._here(monkeypatch)
+        mark, one = ready.root / "layer1" / "trade_gate.json", "d" * 64
+        commands = (ready.confirm, functools.partial(self._run, ready))
+        _layer1_pass(ready.root, one)
+        # 확인만 보고 쓴 옛 표시가 남아 있다.
+        mark.write_text("{}", encoding="utf-8")
+        assert self._run(ready) == 0 and json.loads(capsys.readouterr().out)["trade_gate"] is False
+        assert not mark.exists()
+        for command in commands:
+            mark.write_text("{}", encoding="utf-8")
+            assert command() == 2 and not mark.exists()
+        # 1층에 잠근 시험의 명령이 생긴 뒤를 흉내 낸다: 2층의 합격 기록을 1층의 것으로 옮긴다.
+        (path,) = (ready.root / "holdout").glob("*/*.json")
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["experiment_id"] = one
+        document["measures"] |= {"layer": 1, "criteria_version": CRITERIA.version}
+        path.with_name(f"{one}.json").write_text(json.dumps(document), encoding="utf-8")
+        for command in commands:
+            assert command() == 2
+            written = json.loads(mark.read_text(encoding="utf-8"))
+            assert (written["layer1"]["evidence"], written["layer2"]["evidence"]) == (one, ID)
+            mark.unlink()
+        # 장부가 깨져 거절하는 길에서도 닫힌다.
+        for folder in ("layer1", "layer2", path.parent.relative_to(ready.root)):
+            broken = ready.root / folder / f"{'9' * 64}.json"
+            for command in commands:
+                assert command() == 2 and mark.exists()
+                broken.write_text("{", encoding="utf-8")
+                assert command() == 2 and not mark.exists()
+                broken.unlink()
+        assert _ledger(ready.root).count() == 2
 
     def test_a_failed_candidate_leaves_the_queue(
         self, ready: World, quick: Callable, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture

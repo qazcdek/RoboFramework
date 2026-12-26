@@ -290,7 +290,7 @@ def _trade_gate_argument(command: argparse.ArgumentParser) -> None:
         "--trade-gate-dir",
         type=Path,
         help="the folder of trade_gate.json (the confirmation ledger); reinforcement learning is refused without a "
-        f"pass of both layers in it (default: {TRADE_GATE_DIR_VARIABLE})",
+        f"pass of both layers up to gate 5 in it (default: {TRADE_GATE_DIR_VARIABLE})",
     )
 
 
@@ -478,7 +478,10 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     confirm.add_argument(
         "--portfolio-confirmation-dir",
         type=Path,
-        help="the layer 2 confirmation folder: refresh the reinforcement learning mark from both ledgers afterwards",
+        help="the layer 2 confirmation folder: refresh the reinforcement learning mark afterwards (with --holdout-dir)",
+    )
+    confirm.add_argument(
+        "--holdout-dir", type=Path, help="the holdout ledger of all layers (with --portfolio-confirmation-dir)"
     )
     add_window_arguments(confirm)
     leaks = commands.add_parser(
@@ -717,15 +720,14 @@ def _leak_ledger(options: argparse.Namespace) -> int:
 
 def _confirm(options: argparse.Namespace) -> int:
     today = datetime.now(Market.KR.timezone).date()
+    if (options.portfolio_confirmation_dir is None) != (options.holdout_dir is None):
+        return _fail(ValueError("--portfolio-confirmation-dir and --holdout-dir must be given together"))
     try:
         # 이미 확인한 후보면 설정과 자료가 틀려도 먼저 그렇다고 답한다.
         experiment = load_experiment_model(options.model).experiment
         try:
             require_not_confirmed(options.confirmation_dir, confirmation_candidate([experiment.id]))
         except ConfirmationAlreadyUsedError:
-            # 적은 뒤 표시를 새로 하기 앞에 죽었을 수 있다.
-            if options.portfolio_confirmation_dir is not None:
-                refresh_mark(options.confirmation_dir, options.portfolio_confirmation_dir)
             report_leaks(options.confirmation_dir, options.portfolio_confirmation_dir)
             raise
         require_outside_window(options)
@@ -775,11 +777,16 @@ def _confirm(options: argparse.Namespace) -> int:
         if isinstance(error, ConfirmationRunError):
             # 실패한 확인도 장부에 적혔다.
             report_leaks(options.confirmation_dir, options.portfolio_confirmation_dir)
+        if options.portfolio_confirmation_dir is not None:
+            # 적은 뒤 표시를 새로 하기 앞에 죽었거나, 장부가 깨져 거절한 것일 수 있다.
+            refresh_mark(options.confirmation_dir, options.portfolio_confirmation_dir, options.holdout_dir)
         return _fail(error)
     report_leaks(options.confirmation_dir, options.portfolio_confirmation_dir)
     document = verdict.to_document()
     if options.portfolio_confirmation_dir is not None:
-        document["trade_gate"] = refresh_mark(options.confirmation_dir, options.portfolio_confirmation_dir)
+        document["trade_gate"] = refresh_mark(
+            options.confirmation_dir, options.portfolio_confirmation_dir, options.holdout_dir
+        )
     _print(document)
     return 0 if verdict.outcome == "passed" else 1
 

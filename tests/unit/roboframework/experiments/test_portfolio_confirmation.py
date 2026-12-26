@@ -58,7 +58,7 @@ from roboframework.experiments.portfolio_confirmation import (
 )
 from roboframework.experiments.runner import ExperimentRunner
 from roboframework.experiments.targets import TargetsBook, make_daily_targets
-from roboframework.experiments.trade_gate import require_trade_gate
+from roboframework.experiments.trade_gate import TrainingNotAllowed, require_trade_gate
 from roboframework.experiments.trading_days import MarketHolidays
 from roboframework.features import PartChoice
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
@@ -442,16 +442,21 @@ class TestConfirm:
 
 
 def test_a_missing_layer_2_folder_is_told(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    """없는 2층 폴더로 강화학습의 표시를 새로 하면 결과는 그대로 거짓이고, 표준 오류에 한 줄로 알린다.
+    """없는 2층이나 홀드아웃의 폴더로 강화학습의 표시를 새로 하면 결과는 그대로 거짓이고, 표준 오류에 한 줄씩 알린다.
 
     @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
     """
     _layer1_pass(tmp_path, "d" * 64)
-    assert portfolio_cli.refresh_mark(tmp_path / "layer1", tmp_path / "layer2") is False
-    said = capsys.readouterr().err
-    assert "layer2 does not exist" in said and said.count("\n") == 1
-    (tmp_path / "layer2").mkdir()
-    assert portfolio_cli.refresh_mark(tmp_path / "layer1", tmp_path / "layer2") is False
+    refresh = functools.partial(
+        portfolio_cli.refresh_mark, tmp_path / "layer1", tmp_path / "layer2", tmp_path / "holdout"
+    )
+    for name in ("layer2", "holdout"):
+        assert refresh() is False
+        said = capsys.readouterr().err
+        assert f"{name} does not exist" in said
+        assert said.count("\n") == (2 if name == "layer2" else 1)
+        (tmp_path / name).mkdir()
+    assert refresh() is False
     assert capsys.readouterr().err == ""
 
 
@@ -523,7 +528,9 @@ class TestSlotToTargets:
         # 이미 확인한 후보로 다시 부르면 뒤의 일만 다시 하고 2로 끝난다. 줄에 두 번 서지 않는다.
         _layer1_pass(root, "d" * 64)
         assert world.confirm() == 2
-        require_trade_gate(root / "layer1")
+        # 두 층의 확인만 지난 때에는 강화학습이 닫혀 있다.
+        with pytest.raises(TrainingNotAllowed, match="does not exist"):
+            require_trade_gate(root / "layer1")
         assert _ledger(root).count() == 1
         # 줄에 서 있기만 하면 목표 파일은 바이트까지 같다.
         assert world.make(date(2022, 2, 10), "queued") == before
@@ -773,7 +780,7 @@ class World:
             [
                 "confirm-portfolio", str(self.early.model), str(path), "--name", "new", "--chosen-on", "2022-01-05",
                 "--confirmation-dir", str(self.root / "layer2"), "--layer1-dir", str(self.root / "layer1"),
-                "--new-ledger", *self._files(),
+                "--holdout-dir", str(self.root / "holdout"), "--new-ledger", *self._files(),
             ]
         )  # fmt: skip
 

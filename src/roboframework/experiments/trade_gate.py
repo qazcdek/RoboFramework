@@ -1,4 +1,4 @@
-"""강화학습을 시작해도 되는지의 표시: 1층과 2층의 확인에 모두 통과한 것이 있을 때만 확인 장부의 폴더에 둔다.
+"""강화학습을 시작해도 되는지의 표시: 1층과 2층에 모두 관문 5까지 합격한 후보가 있을 때만 1층 확인 장부의 폴더에 둔다.
 
 @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
 """
@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from roboframework.backtest import HoldoutAttempt, HoldoutLedger
 from roboframework.market import require_aware
 from roboframework.storage.files import write_atomically
 
@@ -27,7 +28,7 @@ TRADE_GATE_DIR_VARIABLE = "ROBOFRAMEWORK_TRADE_GATE_DIR"
 
 
 class TrainingNotAllowed(ValueError):
-    """두 층의 확인을 모두 통과한 표시가 없어 강화학습을 시작하지 않는다(S64).
+    """두 층이 모두 관문 5까지 합격한 표시가 없어 강화학습을 시작하지 않는다(S64).
 
     @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
     """
@@ -83,42 +84,47 @@ def _is_pass(value: object) -> bool:
 
 def _refused(reason: str) -> TrainingNotAllowed:
     return TrainingNotAllowed(
-        f"reinforcement learning does not start before both layers pass their confirmation (S64): {reason}"
+        f"reinforcement learning does not start before both layers pass up to gate 5 (S64): {reason}"
     )
 
 
-def refresh_trade_gate(
-    ledger: ConfirmationLedger,
-    layer2_passed: Sequence[str],
+def refresh_from_ledgers(
+    layer1: str | os.PathLike[str],
+    layer2: str | os.PathLike[str],
+    holdout: str | os.PathLike[str],
     *,
     checked_at: datetime,
     criteria: AcceptanceCriteria = CRITERIA,
+    portfolio_criteria: AcceptanceCriteria = PORTFOLIO_CRITERIA,
 ) -> bool:
-    """두 층에 모두 통과가 있으면 표시를 새로 쓰고 참을, 아니면 있던 표시를 지우고 거짓을 돌려준다.
+    """두 층에 모두 관문 5까지 합격한 후보가 있으면 표시를 새로 쓰고 참을, 아니면 있던 표시를 지우고 거짓을 돌려준다.
 
-    ledger는 1층의 확인 장부이고 지금 기준의 판(criteria.version)으로 통과한 것만 센다. layer2_passed는 2층의 확인 장부에서 통과한 기록의 이름들이다. 장부가 깨졌으면
-    표시를 지우고 그 StorageError를 낸다.
+    합격은 지금 기준의 판으로 확인을 통과하고(2층의 다시 보기는 빼고) 홀드아웃 장부에서 잠근 시험과 비용 견딤을 지난
+    것이다. 세 장부 가운데 하나라도 읽을 수 없으면 표시를 지우고 그 오류를 낸다. 표시는 1층 장부의 폴더에 있다.
 
     @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
     """
     require_aware(checked_at, "checked_at")
-    if isinstance(layer2_passed, str) or any(not isinstance(item, str) or not item.strip() for item in layer2_passed):
-        raise ValueError("layer2_passed must be a sequence of non-empty record names")
-    path = ledger.directory / TRADE_GATE_FILE
+    path = Path(layer1) / TRADE_GATE_FILE
     try:
-        layer1 = sorted(item.candidate_id for item in ledger.attempts() if item.passed and item.criteria_version == criteria.version)
+        tests = HoldoutLedger(holdout, limit=1).attempts()
+        accepted = {
+            name: _accepted(ledger, tests, layer=layer, version=version)
+            for name, ledger, layer, version in (
+                ("layer1", ConfirmationLedger(layer1), 1, criteria.version),
+                ("layer2", ConfirmationLedger(layer2, record=PortfolioConfirmationAttempt), 2, portfolio_criteria.version),
+            )
+        }
     except BaseException:
         path.unlink(missing_ok=True)
         raise
-    layer2 = sorted(set(layer2_passed))
-    if not layer1 or not layer2:
+    if not all(accepted.values()):
         path.unlink(missing_ok=True)
         return False
     document = {
         "format": _FORMAT,
         "format_version": _FORMAT_VERSION,
-        "layer1": {"passed": True, "evidence": ", ".join(layer1)},
-        "layer2": {"passed": True, "evidence": ", ".join(layer2)},
+        **{name: {"passed": True, "evidence": ", ".join(found)} for name, found in accepted.items()},
         "checked_at": checked_at.isoformat(),
     }
     text = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
@@ -126,28 +132,31 @@ def refresh_trade_gate(
     return True
 
 
-def refresh_from_ledgers(
-    layer1: str | os.PathLike[str],
-    layer2: str | os.PathLike[str],
-    *,
-    checked_at: datetime,
-    criteria: AcceptanceCriteria = CRITERIA,
-    portfolio_criteria: AcceptanceCriteria = PORTFOLIO_CRITERIA,
-) -> bool:
-    """두 층의 확인 장부를 읽어 1층 장부의 폴더에 있는 표시를 새로 하고, 두 층에 모두 통과가 있는지 돌려준다.
+def _accepted(
+    ledger: ConfirmationLedger, tests: Sequence[HoldoutAttempt], *, layer: int, version: int
+) -> list[str]:
+    """이 층에서 지금 판의 확인을 지나고 관문 5까지 합격한 후보 ID."""
+    confirmed = {
+        item.candidate_id
+        for item in ledger.attempts()
+        if item.passed is True and item.is_counted and item.criteria_version == version
+    }
+    found: dict[str, bool] = {}
+    for item in tests:
+        # 한 후보의 기록이 여럿이면 모두 합격이어야 한다. 지날 때까지 되풀이한 것을 받지 않는다.
+        found[item.experiment_id] = found.get(item.experiment_id, True) and _is_accepted(item, layer, version)
+    return sorted(name for name in confirmed if found.get(name, False))
 
-    두 층 모두 지금 기준의 판으로 통과한 확인만 센다. 2층의 다시 보기는 세지 않는다. 어느 장부든 읽을 수 없으면
-    표시를 지우고 그 오류를 낸다.
 
-    @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
-    """
-    try:
-        passed = [
-            item.candidate_id
-            for item in ConfirmationLedger(layer2, record=PortfolioConfirmationAttempt).attempts()
-            if item.passed and item.is_counted and item.criteria_version == portfolio_criteria.version
-        ]
-    except BaseException:
-        (Path(layer1) / TRADE_GATE_FILE).unlink(missing_ok=True)
-        raise
-    return refresh_trade_gate(ConfirmationLedger(layer1), passed, checked_at=checked_at, criteria=criteria)
+def _is_accepted(test: HoldoutAttempt, layer: int, version: int) -> bool:
+    measures = test.measures or {}
+    cost = measures.get("cost")
+    numbers = (measures.get("layer"), measures.get("criteria_version"))
+    return (
+        test.passed is True
+        and all(type(item) is int for item in numbers)
+        and numbers == (layer, version)
+        and isinstance(cost, Mapping)
+        and cost.get("passed") is True
+        and measures.get("failed_conditions") == []
+    )

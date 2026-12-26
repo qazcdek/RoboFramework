@@ -426,6 +426,9 @@ class TestConfirm:
             os.fspath(early_dir), "--confirmation-dir", os.fspath(tmp_path / "layer1"), "--new-ledger",
             "--portfolio-confirmation-dir", os.fspath(tmp_path / "layer2"),
         ]  # fmt: skip
+        # 홀드아웃의 폴더 없이는 표시를 정할 수 없어 시작하지 않는다.
+        assert main(arguments) == 2 and "given together" in capsys.readouterr().err
+        arguments += ["--holdout-dir", os.fspath(tmp_path / "holdout")]
         mark = tmp_path / "layer1" / "trade_gate.json"
 
         # 모델 에이전트의 계산 창에는 시작하지 않고 세지 않는다.
