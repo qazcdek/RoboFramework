@@ -64,6 +64,7 @@ halt_file = "HALT"
 
 - 만들 때 값을 검사한다. 금액·비율 필드가 `Decimal`이 아니면(`float`, `int` 포함) `TypeError`, 유한하지 않거나 범위 밖이면 `ValueError`. `max_daily_order_count`가 `int`가 아니면(`bool` 포함) `TypeError`, 1보다 작으면 `ValueError`.
 - 손실 한도와 비중 한도는 매수만 막는다. 매도는 보유를 줄여 손실과 쏠림을 줄이는 쪽이라, 한도에 걸린 계좌에서도 팔 수 있어야 하기 때문이다. 주문 금액·주문 수·가격 이탈 한도는 고장 난 모델이 사고팔기를 되풀이하거나 터무니없는 가격을 내는 것을 막으므로 매도에도 적용한다.
+- 주문 금액 한도는 주문 하나마다 건다. 이 한도를 넘는 매도는 주문 구성 요소가 [하루 한도 안에서 나눠 낸다](EngineTrading.md#64-한도를-넘는-매도-나누기). 나눈 조각도 하나하나 이 표의 한도를 모두 지나야 하고, 하루 금액과 주문 수에 그대로 든다. 매수는 나누지 않는다.
 - 경계는 이렇다. 손실은 한도에 **닿으면** 막고(같으면 거부), 금액·비중·주문 수·가격 이탈은 한도를 **넘어야** 막는다(같으면 통과).
 
 한도 말고도 판정은 늘 다음을 확인한다. 설정으로 끌 수 없다.
@@ -177,6 +178,7 @@ halt_file = "HALT"
 - `RiskGate(settings_path: Path)`: `Path`가 아니면 `TypeError`. 만들 때 파일을 읽지 않는다.
 - [RiskGate.from_env](../../../src/roboframework/risk/gate.py#RiskGate.from_env)`(environ: Mapping[str, str]) -> RiskGate`: `ROBOFRAMEWORK_RISK_SETTINGS`에서 경로를 읽는다. 없거나 비었으면 `RiskSettingsError`다. 주문 구성 요소는 이때 시작하지 않는다.
 - [RiskGate.review](../../../src/roboframework/risk/gate.py#RiskGate.review)`(state: AccountState, orders: Iterable[OrderRequest]) -> tuple[RiskDecision, ...]`: 판정할 때마다 설정을 새로 읽는다. 설정이 망가졌으면 모든 주문을 `BAD_SETTINGS`로 거부하고(`reject_all`), 아니면 긴급 정지 파일을 확인해 `review_orders`를 부른다. 판정을 [7. 기록](#7-기록)대로 로그에 남긴다.
+- [RiskGate.limits](../../../src/roboframework/risk/gate.py#RiskGate.limits)`() -> RiskLimits | None`: 지금 설정의 한도를 읽는다. 설정이 망가졌으면 `None`이다. 주문 구성 요소가 [한도를 넘는 매도를 나눌](EngineTrading.md#64-한도를-넘는-매도-나누기) 크기를 정하는 데만 쓴다. 통과 여부는 늘 `review`가 설정을 새로 읽어 정한다.
 - [RiskGate.is_halted](../../../src/roboframework/risk/gate.py#RiskGate.is_halted)`() -> bool`: 긴급 정지가 켜져 있으면 참이다. 설정이 망가졌으면 참이다. 주문 구성 요소는 판정과 실제 주문 사이에 시간이 걸리면 주문을 내기 직전에 이것을 다시 확인한다.
 
 ## 7. 기록

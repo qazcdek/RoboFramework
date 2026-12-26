@@ -9,7 +9,7 @@ from pathlib import Path
 
 from roboframework.broker import OrderRequest
 from roboframework.risk.emergency import is_halted
-from roboframework.risk.limits import SETTINGS_ENV, RiskSettingsError, load_settings
+from roboframework.risk.limits import SETTINGS_ENV, RiskLimits, RiskSettingsError, load_settings
 from roboframework.risk.review import (
     AccountState,
     RejectReason,
@@ -68,6 +68,16 @@ class RiskGate:
             )
         _log(decisions)
         return decisions
+
+    def limits(self) -> RiskLimits | None:
+        """지금 설정의 한도. 설정이 망가졌으면 None이다. 통과 여부는 review가 정한다.
+
+        @doc: knowledge/semantic/design/EngineRisk.md#6-riskgate
+        """
+        try:
+            return load_settings(self._settings_path).limits
+        except RiskSettingsError:
+            return None
 
     def is_halted(self) -> bool:
         """긴급 정지가 켜져 있거나 설정이 망가졌으면 참.

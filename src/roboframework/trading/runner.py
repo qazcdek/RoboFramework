@@ -38,6 +38,7 @@ from roboframework.trading.records import (
     encode_snapshot,
     encode_state,
 )
+from roboframework.trading.split import split_sells
 
 _SEOUL = ZoneInfo("Asia/Seoul")
 _RUN_NAME = re.compile(r"[a-z0-9-]+")
@@ -333,6 +334,9 @@ class OrderRunner:
         self._write("account_state", run=run_id, state=encode_state(state))
         progress.account = state
         orders = self._orders(progress, snapshot, target, prices, run_name, day, run_id, adjust)
+        limits = self._gate.limits()
+        if limits is not None:
+            orders = split_sells(orders, state, limits)
         decisions = self._gate.review(state, orders)
         progress.decisions = decisions
         if self._gate.is_halted():

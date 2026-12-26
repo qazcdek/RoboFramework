@@ -16,6 +16,7 @@ from roboframework.allocation import CostModel, TradeSide
 from roboframework.broker import OrderSide
 from roboframework.market import AssetClass, Currency, Instrument
 from roboframework.trading.runner import RunResult
+from roboframework.trading.split import parent_order_id
 from roboframework.trading.targets import TargetFile
 
 _FORMAT = "roboframework.order-preview"
@@ -43,7 +44,9 @@ def preview_record(
     costs = cost_model.on(day)
     weights = target.target.weights
     cash_after = state.cash
-    orders = []
+    orders: list[dict[str, Any]] = []
+    # 나눈 매도는 (나누기 앞의 이름, 통과)마다 한 항목으로 합친다(6.4).
+    merged: dict[tuple[str, bool], dict[str, Any]] = {}
     # 조정 파일로 돈 회차면 주문마다 조정 전 수량을 붙인다(9.10).
     original = None if result.adjusted is None else allocation.trades
     for decision in result.decisions:
@@ -72,7 +75,17 @@ def preview_record(
             "reasons": [rejection.reason.value for rejection in decision.rejections],
         }
         if original is not None:
-            entry["original_quantity"] = _text(abs(original.get(instrument, 0)))
+            # 조정은 매수만 바꾼다. 나눈 매도의 항목은 그 항목의 수량이다.
+            entry["original_quantity"] = (
+                entry["quantity"] if request.side is OrderSide.SELL else _text(abs(original.get(instrument, 0)))
+            )
+        parent = parent_order_id(request.client_order_id)
+        if parent != request.client_order_id:
+            whole = merged.setdefault((parent, decision.approved), entry)
+            if whole is not entry:
+                _merge_piece(whole, entry)
+                continue
+            entry["pieces"] = 1
         orders.append(entry)
     value = state.cash + sum(
         (
@@ -141,6 +154,14 @@ def write_preview(path: Path, record: Mapping[str, Any]) -> None:
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+
+
+def _merge_piece(whole: dict[str, Any], piece: Mapping[str, Any]) -> None:
+    for name in ("quantity", "amount", "original_quantity"):
+        if name in whole:
+            whole[name] = _text(Decimal(whole[name]) + Decimal(piece[name]))
+    whole["reasons"] += [reason for reason in piece["reasons"] if reason not in whole["reasons"]]
+    whole["pieces"] += 1
 
 
 def _allocated(instrument: Instrument) -> bool:

@@ -19,6 +19,7 @@ from roboframework.allocation import CostModel
 from roboframework.allocation.costs import TradeSide
 from roboframework.market import Bar, Market
 from roboframework.trading.records import decode_request
+from roboframework.trading.split import parent_order_id
 
 # 견줌 줄의 판(결과에 적음).
 # @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
@@ -254,6 +255,8 @@ def summarize(days: Sequence[DayComparison]) -> MonthSummary:
     - `quantile`: 삼각 분포의 자리(나쁜 쪽이 1). 맞으면 0.5다.
     - `shortfall`: 백테스트라면 다 체결됐을 주문 가운데 다 체결되지 않은 몫(1 − 체결된 몫). 백테스트는 0이다.
 
+    나눠 판 매도의 조각은 수량으로 가중 평균해 주문 하나로 센다(6.4). `statuses`는 조각마다다.
+
     판단: 체결된 주문이 MIN_FILLED_ORDERS, 날이 MIN_DAYS 이상일 때만 권한다. 차이가 오차의 Z_TO_RECOMMEND배를
     넘고, 미끄러짐이면 MATERIAL_BP도 넘어야 한다. 자동으로 바꾸지 않는다.
 
@@ -265,12 +268,14 @@ def summarize(days: Sequence[DayComparison]) -> MonthSummary:
               if row.status in ("filled", "partial") and row.missing is None and row.slippage is not None]
     fillable = [row for comparison in days for row in comparison.rows
                 if row.backtest_fills and row.status in ("filled", "partial", "unfilled") and row.missing is None]
-    slippage = _clustered(filled, lambda row: row.slippage)
+    slippage = _clustered(filled, lambda row: row.slippage, _filled)
     excess = _clustered([row for row in filled if row.model_slippage is not None],
-                        lambda row: row.slippage - row.model_slippage)  # type: ignore[operator]
-    quantile = _clustered([row for row in filled if row.quantile is not None], lambda row: row.quantile)
-    shortfall = _clustered(fillable, lambda row: 1.0 - row.filled_quantity / row.ordered_quantity)
-    quantiles = [row.quantile for row in filled if row.quantile is not None]
+                        lambda row: row.slippage - row.model_slippage, _filled)  # type: ignore[operator]
+    quantile = _clustered([row for row in filled if row.quantile is not None], lambda row: row.quantile, _filled)
+    shortfall = _clustered(fillable, lambda row: 1.0 - row.filled_quantity / row.ordered_quantity,
+                           lambda row: row.ordered_quantity)
+    quantiles = [_pooled(group, lambda row: row.quantile, _filled)
+                 for group in _by_order([row for row in filled if row.quantile is not None])]
     spread = statistics.pstdev(quantiles) if len(quantiles) >= 2 else None
     statuses: dict[str, int] = {}
     for comparison in days:
@@ -278,8 +283,8 @@ def summarize(days: Sequence[DayComparison]) -> MonthSummary:
             statuses[row.status] = statuses.get(row.status, 0) + 1
     no_fills = sum(1 for comparison in days if comparison.missing == "no_fills")
     reasons: list[str] = []
-    if len(filled) < MIN_FILLED_ORDERS:
-        reasons.append(f"filled orders {len(filled)} < {MIN_FILLED_ORDERS}")
+    if slippage.orders < MIN_FILLED_ORDERS:
+        reasons.append(f"filled orders {slippage.orders} < {MIN_FILLED_ORDERS}")
     if slippage.days < MIN_DAYS:
         reasons.append(f"days {slippage.days} < {MIN_DAYS}")
     recommend: list[str] = []
@@ -325,15 +330,37 @@ def _beyond(estimate: Estimate, material: float) -> bool:
     return abs(estimate.mean) > Z_TO_RECOMMEND * estimate.error and abs(estimate.mean) > material
 
 
-def _clustered(rows: Sequence[CompareRow], value: Any) -> Estimate:
+def _filled(row: CompareRow) -> int:
+    return row.filled_quantity
+
+
+def _by_order(rows: Sequence[CompareRow]) -> list[list[CompareRow]]:
+    """나눠 판 매도의 조각을 주문 하나로 묶는다. 조각이 아닌 줄은 저마다 하나다."""
+    groups: dict[tuple[Any, ...], list[CompareRow]] = {}
+    for index, row in enumerate(rows):
+        parent = parent_order_id(row.client_order_id)
+        key = (index,) if parent == row.client_order_id else (row.day, parent)
+        groups.setdefault(key, []).append(row)
+    return list(groups.values())
+
+
+def _pooled(rows: Sequence[CompareRow], value: Any, weight: Any) -> float:
+    total = sum(weight(row) for row in rows)
+    if len(rows) == 1 or total <= 0:
+        return statistics.fmean(float(value(row)) for row in rows)
+    return math.fsum(float(value(row)) * weight(row) for row in rows) / total
+
+
+def _clustered(rows: Sequence[CompareRow], value: Any, weight: Any) -> Estimate:
     by_day: dict[date, list[float]] = {}
-    for row in rows:
-        by_day.setdefault(row.day, []).append(float(value(row)))
+    orders = _by_order(rows)
+    for group in orders:
+        by_day.setdefault(group[0].day, []).append(_pooled(group, value, weight))
     means = [statistics.fmean(values) for values in by_day.values()]
     if not means:
         return Estimate(None, None, 0, 0)
     error = statistics.stdev(means) / math.sqrt(len(means)) if len(means) >= 2 else None
-    return Estimate(statistics.fmean(means), error, len(rows), len(means))
+    return Estimate(statistics.fmean(means), error, len(orders), len(means))
 
 
 def _row(decision: Mapping[str, Any], day: date, bars: Mapping[str, Sequence[Bar]], submitted: Mapping[str, datetime],
