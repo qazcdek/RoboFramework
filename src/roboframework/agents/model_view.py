@@ -105,6 +105,7 @@ class ModelAttempt:
     early_data: bool
     gate1: Mapping[str, Any] | None = None
     fold_count: int = 0
+    quarter: str | None = None
 
     @property
     def is_single_experiment(self) -> bool:
@@ -122,32 +123,36 @@ def read_attempts(journal_dir: Path) -> list[ModelAttempt]:
         names = sorted(os.listdir(journal_dir))
     except FileNotFoundError:
         return []
-    found = []
-    for name in names:
-        if not _NUMBER.fullmatch(name):
-            continue
-        folder = journal_dir / name
-        try:
-            proposal = read_json(folder / "proposal.json", _MAX_BYTES)
-            result = read_json(folder / "result.json", _MAX_BYTES)
-            gate1 = read_json(folder / GATE1_FILE, _MAX_BYTES)
-        except AgentFileError:
-            continue
-        if not isinstance(proposal, dict) or not isinstance(proposal.get("experiment"), dict) or \
-                not isinstance(proposal.get("experiment_id"), str):
-            continue
-        result = result if isinstance(result, dict) else {}
-        inner = result.get("result") if isinstance(result.get("result"), dict) else {}
-        early = proposal.get("early_data") is not None or inner.get("early_data") is not None
-        found.append(ModelAttempt(
-            number=int(name), experiment_id=proposal["experiment_id"], experiment=proposal["experiment"],
-            proposed_by=proposal.get("proposed_by") if isinstance(proposal.get("proposed_by"), str) else None,
-            status=str(result.get("status", "unfinished")),
-            first_validation_day=_first_validation_day(result.get("result")),
-            early_data=early,
-            gate1=_gate1(gate1),
-            fold_count=len(inner.get("folds") or []) if isinstance(inner.get("folds"), list) else 0))
-    return found
+    found = (read_attempt(journal_dir, int(name)) for name in names if _NUMBER.fullmatch(name))
+    return [item for item in found if item is not None]
+
+
+def read_attempt(journal_dir: Path, number: int) -> ModelAttempt | None:
+    """시도 하나만 읽는다. 없거나 깨졌거나 모양이 틀리면 None.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
+    """
+    folder = journal_dir / f"{number:06d}"
+    try:
+        proposal = read_json(folder / "proposal.json", _MAX_BYTES)
+        result = read_json(folder / "result.json", _MAX_BYTES)
+        gate1 = read_json(folder / GATE1_FILE, _MAX_BYTES)
+    except AgentFileError:
+        return None
+    if not isinstance(proposal, dict) or not isinstance(proposal.get("experiment"), dict) or \
+            not isinstance(proposal.get("experiment_id"), str):
+        return None
+    result = result if isinstance(result, dict) else {}
+    inner = result.get("result") if isinstance(result.get("result"), dict) else {}
+    return ModelAttempt(
+        number=number, experiment_id=proposal["experiment_id"], experiment=proposal["experiment"],
+        proposed_by=proposal.get("proposed_by") if isinstance(proposal.get("proposed_by"), str) else None,
+        status=str(result.get("status", "unfinished")),
+        first_validation_day=_first_validation_day(result.get("result")),
+        early_data=proposal.get("early_data") is not None or inner.get("early_data") is not None,
+        gate1=_gate1(gate1),
+        fold_count=len(inner.get("folds") or []) if isinstance(inner.get("folds"), list) else 0,
+        quarter=proposal.get("quarter") if isinstance(proposal.get("quarter"), str) else None)
 
 
 class ConfirmationNamesError(AgentFileError):

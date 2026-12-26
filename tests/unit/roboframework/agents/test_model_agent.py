@@ -573,7 +573,8 @@ def test_remeasuring_gives_way_and_one_failure_is_only_its_own(paths: AgentPaths
     (paths.proposals_dir("convert") / f"{broken:06d}.mark.json").write_text("{broken")
     sunday = dt.datetime(2027, 1, 10, 11, 0, tzinfo=KST)
     calls: list = []
-    outputs = iter(['{"probability": 0.4}', OSError("no memory"), '{"probability": NaN}', '{"probability": 1e999}', "{}"])
+    outputs = iter(['{"probability": 0.4}', OSError("no memory"), '{"probability": NaN}', '{"probability": 1e999}',
+                    '{"probability": "\\ud800"}'])
     file = paths.runs_dir("execute") / "000001" / "holiday.json"
 
     def child(argv, env, fds, deadline) -> ChildResult:
@@ -615,6 +616,16 @@ def test_remeasuring_gives_way_and_one_failure_is_only_its_own(paths: AgentPaths
     assert len(report.holiday) == 2 and again[-2:] == ["remeasure"] * 2
     # 깨진 표시의 알림은 제안을 돌린 바퀴마다 한 번이고, 다시 재는 일마다 늘지 않는다.
     assert sum(item.state == "broken_mark" for item in report.outcomes) == again.count("run") + 1
+    # 사람에게 남긴 제안의 알림도 그렇다.
+    from roboframework.agents.convert import screening_file
+
+    queue.submit("convert", Proposal(
+        kind=ProposalKind.SCREENING, file=screening_file("rank(volume)", 20), reason="r", proposed_by="agent.convert",
+        submitted_at=sunday, card_ids=("c-0123456789abcdef",)))
+    monkeypatch.setattr("roboframework.agents.execute.HOLIDAY_JOBS", ("third",))
+    report = _execute(paths, places, fine, sunday)
+    assert len(report.holiday) == 2
+    assert sum(item.state == "left_for_person" for item in report.outcomes) == 1
 
 
 def test_allowed_choices_come_from_the_real_parts_and_answers_are_cleaned(paths: AgentPaths, tmp_path: Path) -> None:

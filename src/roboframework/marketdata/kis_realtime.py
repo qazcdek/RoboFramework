@@ -862,10 +862,16 @@ def open_websocket(url: str) -> WebSocketConnection:
         f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
     )
     try:
+        # 한 바이트씩 천천히 오는 답에 붙들리지 않게 전체로 센다.
+        deadline = _time.monotonic() + _HANDSHAKE_TIMEOUT
         sock.settimeout(_HANDSHAKE_TIMEOUT)
         sock.sendall(request.encode())
         response = b""
         while b"\r\n\r\n" not in response:
+            left = deadline - _time.monotonic()
+            if left <= 0:
+                raise TimeoutError("handshake took too long")
+            sock.settimeout(left)
             chunk = sock.recv(4096)
             if not chunk or len(response) > 65536:
                 raise malformed_error("websocket handshake response is incomplete")

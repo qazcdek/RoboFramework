@@ -92,6 +92,8 @@ _LONG_DEFAULTS = {
     "reward_scale": "1",
     "advantage": "group_std",
     "state_version": "1",
+    "equity_low": "0",
+    "equity_high": "0",
 }
 # 글로 적는 장기 보상 값과 받는 값. models의 AdvantageMode와 같은 이름이다.
 _WORD_VALUES = {
@@ -244,6 +246,7 @@ class AllocationSetting:
             raise ValueError(f"{self.rule} has no GRPO settings")
         values = self.values
         try:
+            low, high = (_integer(values.get(name, "0"), name) for name in ("equity_low", "equity_high"))
             return GrpoSettings(
                 group_size=_integer(values["group_size"], "group_size"),
                 clip=float(values["clip"]),
@@ -255,6 +258,8 @@ class AllocationSetting:
                 choose_settings=values["choose_settings"] == "true",
                 advantage=values.get("advantage", _LONG_DEFAULTS["advantage"]),
                 state_version=_integer(values.get("state_version", _LONG_DEFAULTS["state_version"]), "state_version"),
+                # 하나만 준 것과 순서가 틀린 것은 GrpoSettings가 거부한다.
+                starting_equity=None if low == high == 0 else (low, high),
             )
         except (TypeError, ValueError) as error:
             raise ValueError(f"grpo: {error}") from error
@@ -279,7 +284,8 @@ class AllocationSetting:
 
     def long_reward(self) -> dict[str, Any]:
         """grpo의 장기 보상과 학습 자료 늘리기: reward_scale, reward_days(0이면 None), discount, baseline,
-        premium_per_day, cash_range(없으면 None). advantage와 state_version은 grpo_settings()가 넘긴다. grpo가 아니거나 값이 틀리면 ValueError.
+        premium_per_day, cash_range(없으면 None). advantage, state_version, equity_low, equity_high는 grpo_settings()가
+        넘긴다. grpo가 아니거나 값이 틀리면 ValueError.
 
         @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
         """
@@ -295,6 +301,8 @@ class AllocationSetting:
         low, high = Decimal(values["cash_low"]), Decimal(values["cash_high"])
         if (low == 0) != (high == 0) or (low != 0 and not 0 < low <= high):
             raise ValueError(f"cash_low and cash_high must both be 0 or 0 < low <= high, got {low}, {high}")
+        if low != 0 and self.grpo_settings().starting_equity is not None:
+            raise ValueError("cash_low and equity_low both draw the starting cash; give one of the two ranges")
         scale = float(values["reward_scale"])
         if not scale > 0:
             raise ValueError(f"reward_scale must be positive, got {values['reward_scale']}")

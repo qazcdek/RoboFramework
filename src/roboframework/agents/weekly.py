@@ -9,7 +9,6 @@
 
 import datetime as dt
 import hashlib
-import os
 import re
 import unicodedata
 from collections import Counter
@@ -86,7 +85,9 @@ _DECISION_WORDS = {"passed": "무작위보다 나음", "not_passed": "지나지 
                    "undecided": "판정 없이 닫음"}
 _REASON_WORDS = {"few": "모자람", "failures_differ": "실패가 다름"}
 _SKIP_WORDS = {"off": "꺼짐", "weekend": "주말", "view_failed": "보기를 못 씀", "gate_missing": "관문 표시 없음",
-               "gate_broken": "관문 표시 깨짐", "weekly_calls": "이번 주 몫 다 씀", "version_broken": "프롬프트의 판을 읽지 못함", "not_due": "부를 때가 아님"}
+               "gate_broken": "관문 표시 깨짐", "weekly_calls": "이번 주 몫 다 씀", "no_share": "이번 주 몫 다 씀",
+               "lists_missing": "고정한 목록이 없음", "lists_broken": "고정한 목록이 깨짐",
+               "no_predictions": "이번 분기에 빌릴 예측이 없음", "version_broken": "프롬프트의 판을 읽지 못함", "not_due": "부를 때가 아님"}
 
 
 def clean_title(text: object) -> str:

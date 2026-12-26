@@ -10,6 +10,7 @@ import logging
 import socket
 import struct
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -1335,3 +1336,34 @@ def test_a_day_with_late_open_drop_and_close(
     # 15:30 마감 뒤에는 시세가 오지 않아도 실패가 아니다.
     clock[0] = kst(15, 40)
     assert client.receive() == () and client.retry_at is None
+
+
+def test_open_websocket_gives_up_on_a_dripping_handshake(monkeypatch: pytest.MonkeyPatch) -> None:
+    """핸드셰이크의 답이 한 바이트씩 끝없이 와도 정한 시간에 TRANSIENT로 끝난다.
+
+    @doc: knowledge/semantic/design/Connectors.md#644-웹소켓
+    """
+    client_end, server_end = socket.socketpair()
+    monkeypatch.setattr(realtime.socket, "create_connection", lambda address, timeout: client_end)
+    monkeypatch.setattr(realtime, "_HANDSHAKE_TIMEOUT", 0.3)
+    stop = threading.Event()
+
+    def drip() -> None:
+        while not stop.wait(0.02):
+            try:
+                server_end.sendall(b"H")
+            except OSError:
+                return
+
+    thread = threading.Thread(target=drip)
+    thread.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(MarketDataError) as raised:
+            open_websocket("ws://ops.example.test:21000")
+        assert time.monotonic() - started < 3
+    finally:
+        stop.set()
+        thread.join(5)
+        server_end.close()
+    assert raised.value.kind is FailureKind.TRANSIENT

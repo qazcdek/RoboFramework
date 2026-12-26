@@ -26,6 +26,8 @@ from roboframework.backtest import (
     summarize_diagnosis,
     train_allocation,
 )
+from roboframework.backtest.allocation_run import Snapshot
+from roboframework.backtest.allocation_training import _seed
 from roboframework.market import AssetClass, Instrument, Market
 from roboframework.models import AllocationPolicy, GrpoRule, GrpoSettings
 
@@ -329,8 +331,62 @@ class TestLongReward:
         with pytest.raises(ValueError, match="reward_scale"):
             _train(data, specs, _policy(), reward_scale=0)
 
+    def test_the_account_starts_with_the_drawn_equity(
+        self, market_data: Callable, strategy: Callable, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """바퀴마다 정책의 starting_equity에서 뽑은 금액으로 시작하고, 그룹은 모두 결정 시점의 계좌에서 다시 돈다."""
+        data, specs = _world(market_data, strategy)
+        options = {"episode_days": 10, "rounds": 3, "validation_start": None, "validation_end": None}
+        # 다시 돌리기마다: 결정 시점, 입력, 다시 도는 계좌의 (총자산, 현금, 보유).
+        replays: list[tuple] = []
+        real = Snapshot.rollout
+
+        def rollout(snapshot: Snapshot, *arguments: object, **given: object) -> object:
+            started = snapshot._account._portfolio
+            before = (started.equity(), started.cash, dict(started.holdings))
+            found = real(snapshot, *arguments, **given)
+            # 다시 돌려도 저장한 계좌는 그대로여서 다음 조합도 같은 데서 시작한다.
+            assert (started.equity(), started.cash, dict(started.holdings)) == before
+            replays.append((snapshot.position, snapshot.inputs, before))
+            return found
+
+        monkeypatch.setattr(Snapshot, "rollout", rollout)
+
+        def learn(starting: tuple[int, int] | None, **changes: object) -> tuple:
+            replays.clear()
+            policy = _policy(state_version=2, starting_equity=starting)
+            rounds = _train(data, specs, policy, **(options | changes))
+            starts = [inputs.equity for position, inputs, _ in replays if position == 0][:: 4 + 2]
+            return policy, rounds, starts
+
+        low, high = 40_000, 300_000
+        policy, rounds, starts = learn((low, high))
+        assert starts == [policy.settings.draw_starting_equity(_seed(7, "equity", item)) for item in (1, 2, 3)]
+        assert len(set(starts)) == 3 and all(low <= item <= high for item in starts)
+        # 결정마다 정책이 뽑은 넷과 규칙 둘이 같은 계좌에서 돈다.
+        assert len(replays) == 6 * sum(item.decision_count for item in rounds)
+        for first in range(0, len(replays), 6):
+            position, inputs, (equity, cash, holdings) = replays[first]
+            assert all(item == replays[first] for item in replays[first : first + 6])
+            assert inputs.equity == equity and inputs.held_cash == cash / equity
+            assert bool(holdings) or position == 0 or inputs.held_cash == 1
+            assert (inputs.held_cash, inputs.unbought) == (1, 0) or position > 0
+        # 한 주가 1만 원쯤이라 작은 계좌는 다 사지 못한다.
+        assert any(inputs.unbought > 0 for _, inputs, _ in replays)
+        # 이어 간 바퀴도 같은 금액이다.
+        assert learn((low, high), history=rounds[:2])[2] == starts[2:]
+        # 뽑지 않으면 받은 시작 금액이고, 그 금액 하나만 주면 배운 것까지 같다.
+        plain, plain_rounds, given = learn(None, rounds=2)
+        assert given == [10**8, 10**8]
+        same, same_rounds, _ = learn((10**8, 10**8), rounds=2)
+        assert _without_time(same_rounds) == _without_time(plain_rounds)
+        assert same.to_files()["weights.safetensors"] == plain.to_files()["weights.safetensors"]
+        with pytest.raises(ValueError, match="give one"):
+            learn((low, high), cash_range=(Decimal(5), Decimal(6)))
+        assert not replays
+
     def test_starting_cash_is_drawn_log_uniformly(self) -> None:
-        from roboframework.backtest.allocation_training import _draw_cash, _seed
+        from roboframework.backtest.allocation_training import _draw_cash
 
         low, high = Decimal(5_000_000), Decimal(100_000_000)
         drawn = [_draw_cash((low, high), _seed(7, "cash", number)) for number in range(1, 201)]

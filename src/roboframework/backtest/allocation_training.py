@@ -174,7 +174,7 @@ def train_allocation(
 
     history는 앞서 끝낸 바퀴들이고 그 다음 바퀴부터 돈다. 끝낸 바퀴를 모두(history 포함) 낸다.
     reward_days, discount, baseline, premium_per_day, cash_range는 6.15.3의 장기 보상과 학습 자료 늘리기이고,
-    기본값이면 그 전과 같다.
+    기본값이면 그 전과 같다. 정책의 설정에 starting_equity가 있으면 바퀴마다 뽑은 그 금액으로 계좌를 시작한다.
 
     @doc: knowledge/semantic/design/Backtest.md#6152-grpo-학습-고리
     """
@@ -243,6 +243,8 @@ def train_allocation(
         low, high = cash_range
         if not (isinstance(low, Decimal) and isinstance(high, Decimal) and 0 < low <= high):
             raise ValueError(f"cash_range must be two Decimals with 0 < low <= high, got {cash_range!r}")
+        if policy.settings.starting_equity is not None:
+            raise ValueError("cash_range and the policy's starting_equity both draw the starting cash; give one")
     seen = PastMarketData(data, end)
     checked = PastMarketData(data, validation_end) if validating else seen
     floors = market_floors(seen, start, end) if baseline == "B6" else None
@@ -271,6 +273,9 @@ def train_allocation(
         }
         if cash_range is not None:
             changed["initial_cash"] = _draw_cash(cash_range, _seed(seed, "cash", number))
+        equity = policy.settings.draw_starting_equity(_seed(seed, "equity", number))
+        if equity is not None:
+            changed["initial_cash"] = Decimal(equity)
         engine = _make_engine(
             data=seen,
             portfolios=chosen,

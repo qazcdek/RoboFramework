@@ -47,6 +47,7 @@ from roboframework.storage import (
 )
 
 if TYPE_CHECKING:
+    from roboframework.services.collection_financials import DailyFinancials
     from roboframework.services.collection_flows import DailyFlows
 
 _LOG = logging.getLogger(LOGGER_NAME)
@@ -92,7 +93,14 @@ STAGE_LABELS = {
         "dart_corp_code": "고유번호 목록",
     },
 }
-_LABELS = {name: label for stages in STAGE_LABELS.values() for name, label in stages.items()}
+# 멈춘 곳(`symbol`)이 종목이 아니라 DART의 접수번호인 단계(Data.md 20.7).
+_RECEIPT_STAGE = "dart_xbrl"
+_LABELS = {name: label for stages in STAGE_LABELS.values() for name, label in stages.items()} | {
+    # 분기 재무(8.10)의 단계.
+    "dart_financial": "분기 재무",
+    "dart_company": "기업개황",
+    _RECEIPT_STAGE: "정정 앞의 분기 재무",
+}
 _FILE_SERVER_STAGES = frozenset(
     {*STAGE_LABELS[CollectionJob.MASTER_FILES], MEMBERS_STAGE, ETF_LIST_STAGE}
 )
@@ -111,7 +119,8 @@ def describe_stop(record: StopRecord) -> str:
     """
     reason = record.kind if record.code is None else f"{record.kind} {record.code}"
     place = [f"날짜 {record.day}"] if record.day is not None else []
-    place += [f"종목 {record.symbol}"] if record.symbol is not None else []
+    kind = "접수번호" if record.collector == _RECEIPT_STAGE else "종목"
+    place += [f"{kind} {record.symbol}"] if record.symbol is not None else []
     where = f" ({', '.join(place)})" if place else ""
     label = _LABELS.get(record.collector, record.collector)
     is_blocked = record.collector in _FILE_SERVER_STAGES and record.kind == FailureKind.TRANSIENT
@@ -283,6 +292,46 @@ def build_daily_flows(
 
     return DailyFlows(settings.data_dir, datasets, run_flows, state, settings.jobs, telegram_dir=telegram_dir,
                       clock=now)
+
+
+def build_daily_financials(
+    settings: CollectionSettings,
+    break_point: BreakPoint,
+    state: CollectionState,
+    *,
+    http: Callable[[HttpRequest], HttpResponse] | None = None,
+    telegram_dir: Path | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> "DailyFinancials":
+    """분기 재무의 날마다 수집(8.10). 키는 공시 수집이 읽은 것을 쓰고, 요청마다 끊는 곳을 거친다.
+
+    @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+    """
+    from roboframework.collector.financials import run_daily_financials
+    from roboframework.marketdata.dart import DartDisclosureSource
+    from roboframework.services.collection_financials import DailyFinancials
+
+    if settings.dart_key is None:
+        raise ValueError("the daily financials need the disclosures collection and its DART key")
+    key = settings.dart_key
+    send = http if http is not None else urllib_http
+    now = clock if clock is not None else lambda: datetime.now(UTC)
+
+    def guarded_http(request: HttpRequest) -> HttpResponse:
+        break_point.check()
+        return send(request)
+
+    def collect() -> dict[str, object]:
+        source = DartDisclosureSource(api_key=key, http=guarded_http, sleep=break_point.sleep)
+        return run_daily_financials(
+            data_dir=settings.data_dir, enabled=True, source=source, clock=now, sleep=break_point.sleep,
+            on_stop=_log_stop,
+        )
+
+    return DailyFinancials(
+        settings.data_dir, collect, state, settings.jobs, telegram_dir=telegram_dir, clock=now,
+        stopping=break_point.stop.is_set,
+    )
 
 
 def collect_disclosures_today(source: object, data_dir: object, day: date, **options: object) -> str | None:

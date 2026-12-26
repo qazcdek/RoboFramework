@@ -27,6 +27,7 @@
 | [deploy/compose.trading.yaml](../../../deploy/compose.trading.yaml) | 목표·매매·텔레그램 봇 서비스의 Compose 구성. 13.6절 |
 | [deploy/compose.trading.feedback.yaml](../../../deploy/compose.trading.feedback.yaml) | 매매 구성에 피드백 서비스 컨테이너(F7)를 더하는 덧붙임 구성. 처음은 주지 않음(끔). 13.12절 |
 | [deploy/compose.trading.agents.yaml](../../../deploy/compose.trading.agents.yaml) | 봇에 에이전트 창구를 켜는 덧붙임 구성. 처음은 주지 않음(끔). 14.7절 |
+| [deploy/compose.trading.confirmations.yaml](../../../deploy/compose.trading.confirmations.yaml) | 창구를 켠 봇에 1층 확인 장부의 폴더를 읽기 전용으로 붙이는 덧붙임 구성. 처음은 주지 않음. 14.7.1절 |
 | [deploy/compose.trading.secrets.yaml](../../../deploy/compose.trading.secrets.yaml) | 매매와 봇에 서비스마다 나눈 키 저장소를 붙이는 덧붙임 구성. 4.1.2절, 13.6절 |
 | [deploy/compose.realtime.yaml](../../../deploy/compose.realtime.yaml) | 실시간 호가 서비스의 Compose 구성. 15.6절 |
 | [deploy/compose.realtime.secrets.yaml](../../../deploy/compose.realtime.secrets.yaml) | 실시간 호가 서비스에 실시간용 키 저장소를 붙이는 덧붙임 구성. 4.1.2절, 15.6절 |
@@ -340,6 +341,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_collection_settings](../../../tests/unit/roboframework/services/test_collection_settings.py) | 8.1 설정(기본값, 빈 `ROBOFRAMEWORK_COLLECT`는 기본값, 기본값에서 DART 키가 없으면 공시만 끔, 직접 켠 공시는 키가 없으면 오류, 켤 수집, 없는 키와 폴더, 글에 키가 없음, 키 저장소의 값이 환경 변수보다 먼저, 저장소에 없으면 환경 변수, 환경 변수 없이 저장소만으로 됨, 맞지 않는 열쇠는 이름만 담은 `ValueError`. 가짜 값을 경로와 오류의 글에 나오지 않는 글자로만 만들어, 값의 일부만 새도 떨어진다). 키 저장소는 임시 폴더의 가짜이고, [conftest](../../../tests/unit/roboframework/services/conftest.py)가 홈 폴더를 임시 폴더로 바꿔 진짜 키 저장소를 읽지 않게 한다. |
 | [test_collection_loop](../../../tests/unit/roboframework/services/test_collection_loop.py) | 8.2~8.4 때와 차례(날이 바뀌는 때, 주말, 밀린 실행, 다시 켜기, 실패와 다시 시도, 묻지 않은 것이 남은 멈춤은 5분 뒤, 급한 수집에 자리 내주기, 종료, 공시는 날마다 6시에 하루 한 번이고 다른 수집이 할 때가 되면 끊고 뒤에 이음) 저녁 일봉의 아침 다시 하기(밤새 2시간, 평일 06:30~08:30에는 10분), 08:30 뒤는 당기지 않음, 사람이 고칠 멈춤과 주말은 당기지 않음, CD 금리만 멈춘 것은 당기지 않음(수정주가가 멈추면 당김)과 저녁 일봉이 그것을 가림. |
 | [test_collection_flows](../../../tests/unit/roboframework/services/test_collection_flows.py) | 8.8 시세 밖 자료의 날마다 갱신(가짜 시계와 가짜 수집): 켜는 값의 읽기(비면 꺼짐, 모르는 이름), **끄면 부르는 차례와 `state.json`이 앞과 바이트까지 같고 `flows.json`이 없음**, 저녁 일봉을 마친 뒤 예정 시각마다 한 번(주말 없음, 다시 켜도 한 번), 저녁 일봉이 아침에야 끝나면 06:30~09:00을 비켜 09:00에, 06:30이 오면 끊고 09:00 뒤에 다시, 다른 수집이 할 때가 되면 끊고 그것을 먼저, 끝나지 못하면 2시간 뒤에 다시 하고 이어서 두 번째부터 하루에 한 번 알림, 실패한 종목이 5% 이하면 마침과 `status`의 줄, 넘으면 끝나지 못함, 새벽의 알림은 07시까지 미룸(그사이 마치면 보내지 않음), `status`의 저녁 일봉을 기다림, 깨진 `flows.json`과 쓰지 못함. `test_cli`: 켜도 수집이 뜨고 `status`에 줄이 붙음, 모르는 이름이면 수집은 뜨고 이 기능만 끄고 알리며 `status`에 적음 |
+| [test_collection_financials](../../../tests/unit/roboframework/services/test_collection_financials.py) | 8.10 분기 재무의 날마다 수집(가짜 시계와 가짜 공급원, 진짜 채우기 수집기): 켜는 값(공시 수집이 있어야 함), **끄면 부르는 차례와 `state.json`이 앞과 바이트까지 같고 `financials.json`이 없음**, 저녁 일봉·시세 밖 자료·분기 재무의 차례로 한 번, 막힘·끊김·오류·하루 몫을 다 쓴 날은 다시 켜도 그날 더 부르지 않고 일봉과 시세 밖 자료의 성공은 그대로, 다른 수집에 끊긴 것은 다시 함, 진짜 연결에 302를 주면 요청 한 번뿐, DART의 어느 단계든 쉬는 중이면 부르지 않음, 채우기의 단계마다 남은 것의 이름, 채우기를 확인한 뒤 멈춰도 덜 채운 것으로 보지 않음, 마친 적이 있어도 지우고 다시 채우는 중이면 하지 않음, 도중에 죽거나 꺼진 뒤 되풀이해 켜도 예정 시각마다 세 번까지만 시작하고 자리를 내준 것은 세지 않음, 시작한 수를 적지 못하면 부르지 않음, 끝없이 도는 고장은 호출과 시계 읽기의 한도로 바로 떨어짐, 접수번호를 종목으로 적지 않음, DART 키를 말하는 compose 파일은 수집의 것뿐. `test_cli`: 켜도 수집이 뜨고 `status`에 줄이 붙음, 글이 틀리거나 DART 키가 없으면 이 기능만 끄고 알림 |
 | [test_collection_jobs](../../../tests/unit/roboframework/services/test_collection_jobs.py) | 8.3 수집 넷을 실제 수집기와 가짜 공급원으로 돌림(휴장일, 막힌 파일 서버와 ETF 목록, 자정을 넘긴 ETF 목록, 늦게 올라온 원주가, 자정을 넘겨 온 테마·업종 파일을 버림, 종목 목록을 받지 못함, 묻지 않은 ETF가 남은 멈춤은 곧 다시 하고 사용자가 고칠 멈춤은 아님, 종료하면 요청을 보내지 않음, 키가 로그와 파일에 없음, 저녁 일봉 뒤에 장이 끝난 날까지 시세를 읽음, 저녁 원주가가 멈추면 지수 종가를 받지 않음, 공시를 가짜 DART 공급원으로 받고 한도 멈춤 뒤 그날은 부르지 않으며 다음 날 이어 받음, 공시 첫 실행이 다른 수집에 자리를 내주고 끊긴 구간부터 이음) |
 | [test_collection_state](../../../tests/unit/roboframework/services/test_collection_state.py) | 8.5 상태 파일과 잠금 |
 | [test_homework](../../../tests/unit/roboframework/services/test_homework.py) | 12절 숙제 서비스를 가짜 시계와 가짜 `run_week`, 진짜 숙제 폴더로 돌림(창, 12시의 쉼, 돌던 할 일은 끊지 않음, 끝 시각 앞 6시간의 어림, 꺼진 뒤 이어 하기, 종료 신호, 지난 주 닫기, 계획 없음, 설정, 잠금이 데이터 폴더에 없음, 상태 보기, 예약 적기·같은 시각·지우기·틀린 시각은 `2`, 지난 예약을 바로 돌림, 예약이 주 회차보다 먼저, 창 밖에서도 돌고 12시에는 쉼, 끝난 예약을 다시 돌리지 않음, 끝이 지나면 건너뜀, 계산 잠금 파일은 없을 때만 만듦, 할 일이 남으면 점심에도 쥐고 창이 끝나면 풂, 금 23:30의 예약이 토 00:05에도 쥠, 돌 수 있을 때만 `compute.wanted`를 새로 고치고 얻으면 지움, 휴장일 10:00에 `plan`이 한 번 실패한 예약은 다음 `plan`의 성공 뒤 실행기를 비키게 하고 곧 시작함, `run`이 늘 실패하면 `plan`이 다시 성공해도 비키게 하지 않음, 실행기와 겹치지 않음, 열 수 없는 잠금 파일은 한 번만 알리고 상태에 보임) |
@@ -382,7 +384,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | [test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot](../../../tests/integration/test_compose.py#test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot) | 필요 없음 | 8.7절 덧붙임 구성이 텔레그램 폴더를 쓰기로 붙이고 한도를 넘기며, 기본 구성에는 텔레그램 폴더가 없음 |
 | [test_trading_config_connects_the_account_risk_and_telegram_folders](../../../tests/integration/test_compose.py#test_trading_config_connects_the_account_risk_and_telegram_folders) | 필요 없음 | 13.6절 구성의 세 서비스가 정한 이미지·사용자·명령으로 GPU와 Docker 소켓 없이 돌고, 목표는 목표 폴더에만 쓰며 위험 관리·계좌·텔레그램·키가 없고, 매매는 데이터 폴더(`ROBOFRAMEWORK_DATA_DIR=/data`)와 목표 폴더를 읽기만 하며, 위험 관리 설정은 읽기 전용, 긴급 정지 폴더는 봇만 쓰고, 키 저장소는 덧붙임 구성으로 매매와 봇에 서로 다른 저장 파일을 붙임. 올리기의 별칭·Supabase 주소·공개 키는 매매에만 넘김(13.8) |
 | [test_trading_allocation_overlay_mounts_the_allocation_and_model_folders](../../../tests/integration/test_compose.py#test_trading_allocation_overlay_mounts_the_allocation_and_model_folders) | 필요 없음 | 13.6절·13.7.1절: 기본 구성은 운용 번호와 첫날만 넘기고(비면 빈 값) 목표 컨테이너의 메모리 한도가 있으며, 덧붙임 구성이 목표 컨테이너에만 운용 시도 기록 폴더(기본 `<기록 폴더>/../allocations`, 바꿀 수 있음)를 읽기 전용으로, 모델 폴더를 쓰기로 붙이고 위험 관리·계좌·키는 붙이지 않음 |
-| [test_agents_overlay_mounts_the_agents_folder_on_the_bot_only](../../../tests/integration/test_compose.py#test_agents_overlay_mounts_the_agents_folder_on_the_bot_only) | 필요 없음 | 14.7.1 기본 구성의 봇에는 `.env`에 값이 있어도 에이전트 폴더와 켜는 값이 없고, 덧붙임 구성이 봇에만 에이전트 폴더를 쓰기로 붙이고 켜는 값을 넘기며, 목표·매매 컨테이너와 봇의 다른 붙임과 변수는 그대로임 |
+| [test_agents_overlay_mounts_the_agents_folder_on_the_bot_only](../../../tests/integration/test_compose.py#test_agents_overlay_mounts_the_agents_folder_on_the_bot_only) | 필요 없음 | 14.7.1 기본 구성의 봇에는 `.env`에 값이 있어도 에이전트 폴더와 켜는 값이 없고, 덧붙임 구성이 봇에만 에이전트 폴더를 쓰기로 붙이고 켜는 값을 넘기며, 목표·매매 컨테이너와 봇의 다른 붙임과 변수는 그대로임. 확인 장부의 덧붙임 구성은 봇에만 그 폴더를 읽기 전용으로 붙이고 다른 것은 그대로임 |
 | [test_feedback_overlay_mounts_only_the_feedback_folders_and_its_key](../../../tests/integration/test_compose.py#test_feedback_overlay_mounts_only_the_feedback_folders_and_its_key) | 13.12(F7) 피드백 컨테이너는 덧붙임 구성을 줄 때만 있고, `context`·`inbox`는 읽기 전용, `interpreted`와 LLM 폴더만 쓰기, 키는 피드백용 저장 파일뿐이며, 텔레그램 폴더 전체·계좌·위험 관리·목표·데이터 폴더와 증권사·텔레그램 변수가 없다. 다른 세 서비스는 덧붙여도 그대로 |
 | [test_feedback_container_sees_only_its_folders_and_no_broker_or_bot_keys](../../../tests/integration/test_compose.py#test_feedback_container_sees_only_its_folders_and_no_broker_or_bot_keys) | 13.12(F7) 시험용 이미지의 진짜 컨테이너 안에서 `/feedback`에 세 폴더만 보이고 보낼 함·답 파일·계좌·위험 관리·목표 폴더가 없으며, `context`·`inbox`에는 쓸 수 없고 `interpreted`에만 쓰고, 환경에 `KIS_`·`TELEGRAM_` 변수가 없다(셸에 가짜 토큰과 키를 두어도). LLM은 부르지 않는다 |
 | [test_realtime_config_writes_only_the_data_folder_with_its_own_keys](../../../tests/integration/test_compose.py#test_realtime_config_writes_only_the_data_folder_with_its_own_keys) | 필요 없음 | 15.6절 구성이 수집 이미지로 GPU 없이 돌고, 데이터 폴더와 텔레그램 폴더만 쓰기, 목표·계좌·휴장일은 읽기 전용, 위험 관리 폴더가 없으며, 덧붙임 구성이 실시간용 저장 파일을 붙임. 장중 감시 설정은 기본 `on`이고 끌 수 있으며 계좌 키·Supabase 값이 없음(15.7) |
@@ -422,6 +424,7 @@ uv run --env-file .env python -m roboframework.services status           # 상�
 | `DART_API_KEY` | 없음(공시를 직접 켜면 필요) | DART 오픈API 인증키. 수집용 키 저장 파일에 있다(4.1.2, S51). 기본값으로 켠 공시는 키가 없으면 그 수집만 끄고, 시작 로그와 `status`에 `공시: 키 없음, 꺼짐`을 남긴다(E941). `ROBOFRAMEWORK_COLLECT`에 `disclosures`를 직접 적었으면 키가 없을 때 설정 오류 `2`다. |
 | `ROBOFRAMEWORK_KIS_CALL_INTERVAL` | `0.06` | 한국투자증권 호출 간격(초). 0.05 이상이다. 새로 만든 실전 앱키는 처음 3영업일 동안 `0.4`로 둔다. |
 | `ROBOFRAMEWORK_DAILY_FLOWS` | 없음(꺼짐) | 시세 밖의 자료 넷을 날마다 더 받는다(8.8). 글의 뜻은 [시세 저장과 수집 설계 19.7절](Data.md#197-날마다의-수집)의 켜는 값과 같다(`investor,credit`, `all` 등). 비었으면 그 코드를 가져오지도 않고 지금과 같다. 모르는 이름이면 시세 수집은 그대로 뜨고 이 기능만 끄고 알린다(8.8). |
+| `ROBOFRAMEWORK_DAILY_FINANCIALS` | 없음(꺼짐) | 새로 접수된 분기 재무를 날마다 받는다(8.10). `on`, `1`, `true`, `yes`는 켬, `off`, `0`, `false`, `no`는 끔이다. 채우기를 마친 뒤에 켠다. 글이 틀리거나 공시 수집(과 `DART_API_KEY`)이 없으면 시세 수집은 그대로 뜨고 이 기능만 끄고 알린다. |
 
 - 데이터 폴더가 없으면 만들지 않고 오류를 낸다. 경로를 잘못 적으면 빈 폴더에 7년치를 처음부터 다시 받게 되기 때문이다. 전에 받은 시세가 있으면 그 폴더를 준다. 그러면 빠진 날만 받는다.
 - 테마·업종 파일은 기본으로 켜고 날마다 받는다(사용자 결정 E459). 테마 파일은 자주 바뀌지 않지만, 시장 참여자가 인식하는 묶음이 언제 바뀌는지 알아내는 것도 목적이므로 주기를 줄이지 않는다.
@@ -605,6 +608,52 @@ docker compose --env-file .env -f deploy/compose.collection.yaml -f deploy/compo
 
 - 종료 코드가 `3`이면 다음 창에 같은 명령을 부른다. `0`이면 그 자료를 마쳤다. `1`(멈춤이나 실패한 종목)이나 `2`(키나 함수가 없음)면 다음 실행 전에 결과 줄을 본다. 수집 서비스를 컨테이너 없이 켰으면 `uv run --env-file .env python -m roboframework.collector.flows backfill --data-dir <데이터 폴더> …`로 같은 값을 준다.
 - 되풀이하려면 사용자의 타이머(systemd 사용자 타이머, cron, launchd)로 창이 열릴 때(평일 23:05, 주말·휴장일은 쉬는 때가 끝난 뒤) 위 명령을 부르게 한다. 타이머를 만드는 것은 사용자가 한다.
+
+### 8.10 분기 재무의 날마다 수집
+
+`ROBOFRAMEWORK_DAILY_FINANCIALS`(8.1)를 켜면 수집 서비스가 새로 접수된 정기보고서의 분기 재무를 `roboframework.collector.financials`의 `run_daily_financials`([시세 저장과 수집 설계 20.7절](Data.md#207-채우기와-날마다의-수집))로 받는다(I82). 처음 값은 꺼짐이다. [DailyFinancials](../../../src/roboframework/services/collection_financials.py#DailyFinancials)가 8.8의 `DailyFlows`를 이어받아 하며, 예정 시각, 목표 만들기와 겹치지 않음, 자리 내주기, 알림, 상태를 읽지 못하거나 쓰지 못할 때는 8.8과 같다. 아래는 다른 것이다.
+
+- **끈 때는 지금과 같다**: 비었으면 그 코드를 가져오지도 않는다. 상태는 따로 `services/collection/financials.json`에 둔다.
+- **때**: 저녁 일봉을 마친 뒤, 켰으면 시세 밖 자료(8.8)도 할 것이 없을 때 한다. 평일 20시 30분의 예정 시각마다 한 번이다. 아침 06시의 공시 수집이 받은 목록에서 새 보고서를 찾는다.
+- **막히면 다음 예정 시각으로 넘긴다**: 멈춤(HTTP 302, 하루 한도, 연결 끊김), 오류, 하루에 부를 만큼(5,000번) 부른 때는 그 예정 시각을 다시 하지 않는다(8.8의 2시간 뒤 다시 하기와 다르다). 막힌 DART를 되풀이해 두드리면 더 오래 막히고, 못 본 날은 `daily_through`에서 이어 받아 잃는 것이 없기 때문이다. `completed_slot`에 적으므로 서비스를 다시 켜도 그날은 하지 않는다. 금요일에 멈추면 월요일 저녁에 한다. 연결 끊김은 한 번의 실행 안에서 수집기가 정한 만큼(세 번) 해 본 뒤 멈춘다. 다른 수집에 자리를 내주려고 끊은 것은 실패가 아니므로 다시 한다.
+- **도중에 죽어도 되풀이해 두드리지 않는다**: 시작한 수를 저장소를 보거나 DART를 부르기 **앞에** `financials.json`의 `results.tries`(`slot`, `started`, `yielded`)에 적는다. 예정 시각마다 [TRIES_PER_SLOT](../../../src/roboframework/services/collection_financials.py#TRIES_PER_SLOT)(3)번 시작하고도 끝내지 못하면(서비스가 죽거나 꺼짐) 부르지 않고 까닭을 남긴 뒤 다음 예정 시각으로 넘긴다. 다른 수집이나 목표 만들기에 자리를 내준 것은 `yielded`에 따로 세어 한도에서 뺀다. 새 예정 시각이면 0부터 센다. 시작한 수를 파일에 적지 못하면(디스크가 가득 참) 부르지 않는다. 적지 못한 채 되풀이해 켜면 끝없이 부르게 되기 때문이다.
+- **같은 키의 다른 단계가 쉬는 중이면 부르지 않는다**: 공시, 고유번호, 분기 재무, 기업개황, XBRL([DART_STAGES](../../../src/roboframework/services/collection_financials.py#DART_STAGES)) 가운데 하나라도 다시 할 때가 정해진 멈춤이 남아 있으면 [dart_rest](../../../src/roboframework/services/collection_financials.py#dart_rest)가 까닭을 돌려주고 다음 예정 시각으로 넘긴다.
+- **다른 수집을 막지 않는다**: 결과를 `state.json`에 적지 않으므로 일봉과 시세 밖 자료의 성공 기록은 그대로다.
+- **채우기를 마친 저장소에서만 한다**: [fill_gap](../../../src/roboframework/services/collection_financials.py#fill_gap)이 2020년 앞의 정기공시 목록, 주요계정, 기업개황, 정정 보고서의 앞 판(XBRL)을 차례로 본다. 남은 것이 있으면 DART를 부르지 않고 `채우기가 끝나지 않아 하지 않음(<남은 것>이 남음)`을 남긴다. 읽기만 한다. 주요계정은 첫 기간(2015년 1분기)에 물은 회사들이, 채우기를 처음 돈 날보다 앞서 끝난 모든 기간에도 물었는지를 본다. 채운 뒤 새로 상장된 회사는 덜 채운 것으로 보지 않는다. 한 번 다 채운 것을 확인하면 `financials.json`의 `results.filled`에 그 채우기의 처음 돈 날(`accounts_asked_since`)을 적고, 그 뒤로는 채우기의 표시만 본다. 날마다의 수집이 정정판을 받고 앞 판을 받기 전에 멈추면 저장소가 덜 채운 것처럼 보여, 그대로 두면 다시는 하지 않게 되기 때문이다. 표시에 남은 것이 보이면 `filled`를 지우고, 표시의 처음 돈 날이 `filled`와 다르면(지우고 다시 채우는 중) 처음부터 다 본다. 전에 성공한 적이 있는지(`last_success_at`)는 여기서 보지 않는다.
+- **DART 키**: 공시 수집과 같은 키를 쓴다. 수집용 키 저장 파일(`secrets-collection.json`, [4.1.2절](#412-서비스마다-나눈-키-저장소))에만 두고 `.env`에는 적지 않는다. 다른 서비스의 저장 파일과 compose 파일에는 넣지 않는다. 키의 새 통로를 만들지 않으며, 기본 구성의 `DART_API_KEY`는 키 저장 파일을 쓰지 않는 컴퓨터의 공시 수집을 위해 있던 줄이다.
+- **설정이 틀리면**: 모르는 글이거나, 켰는데 공시 수집이 꺼져 있거나 DART 키가 없으면 이 기능만 끄고 로그와 텔레그램 보낼 함에 `[수집] 분기 재무의 설정이 틀려 그것만 껐다. …`를, `status`에 `[분기 재무] 설정이 틀려 꺼짐: <까닭>`을 남긴다.
+- `status`는 켰을 때만 `[분기 재무] 켬`과 마지막 성공, 저녁 일봉을 기다림, 끝나지 못한 이유, 받은 것 한 줄을 끝에 더한다([financials_status_lines](../../../src/roboframework/services/collection_financials.py#financials_status_lines)).
+- 코드의 자리: 켜는 값은 [financials_from_env](../../../src/roboframework/services/collection_financials.py#financials_from_env), 진짜 연결로 만드는 것은 [build_daily_financials](../../../src/roboframework/services/collection_jobs.py#build_daily_financials)다. 상태를 읽는 것과 `status`의 글은 8.8의 `read_flows_state`, [waiting_for_evening](../../../src/roboframework/services/collection_flows.py#waiting_for_evening), [moment_text](../../../src/roboframework/services/collection_flows.py#moment_text)를 함께 쓴다.
+
+**켜는 차례**(사람이 한다). DART가 이 컴퓨터를 막고 있으면(302) 풀린 뒤에 한다.
+
+1. 수집용 키 저장 파일에 `DART_API_KEY`가 있는지 4.1.2의 `split-secrets` 출력(`copied`)으로 본다. `status`에 `공시: 키 없음, 꺼짐`이 없어야 한다.
+2. 이 기능이 든 코드로 **새 이미지를 먼저 만든다**. `run`은 이미 있는 이미지를 그대로 쓰므로, 만들지 않으면 옛 코드가 채운다(명령이 없거나, 고치기 전의 방법으로 채운다). 만들기만 하는 것이라 도는 수집 컨테이너는 옛 이미지로 그대로 돈다.
+
+```sh
+docker compose --env-file .env -f deploy/compose.collection.yaml -f deploy/compose.collection.secrets.yaml build collection
+```
+
+3. 채운다. 도는 수집 컨테이너는 켜 둔다. 공시 수집이 도는 아침 06시 무렵은 피한다. 종료 코드가 `0`이 될 때까지 아래 표대로 되풀이한다. 도중에 코드를 새로 받았으면 2부터 한다.
+
+```sh
+docker compose --env-file .env -f deploy/compose.collection.yaml -f deploy/compose.collection.secrets.yaml \
+  run --rm --no-deps --entrypoint python collection \
+  -m roboframework.collector.financials all --data-dir /data
+```
+
+| 종료 코드 | 뜻 | 할 일 |
+| --- | --- | --- |
+| `0` | 다 채웠다 | 4로 간다 |
+| `3` | 이번 실행의 호출 한도에 닿았다 | 같은 명령을 이어서 부른다 |
+| `1` | 멈췄다. 까닭은 마지막 줄 JSON의 `stopped` | `DAILY_LIMIT`(하루 한도, 302 막힘)일 때만 다음 날로 넘긴다. 그 밖은 기다린다고 풀리지 않을 수 있으므로 로그의 `action`을 보고 고친 뒤 다시 부른다: `AUTH`는 키, `STORAGE`는 디스크와 권한, `TRANSIENT`는 네트워크(이어지면 바로, 되풀이해 두드리지 않음), 나머지는 까닭을 찾는다 |
+| `2` | 키나 고유번호 목록(공시 수집이 받는다)이 없다 | 갖춘 뒤 다시 부른다 |
+
+4. 같은 명령에서 `all`을 `check`로 바꿔 점검한다([Data.md 20.8절](Data.md#208-명령)). `amended_without_first`가 비어 있어야 한다. 날을 바꿔도 늘 막히는 접수번호가 남아 있을 수는 있고, `fill_gap`도 그것은 물은 것으로 본다.
+5. `.env`에 `ROBOFRAMEWORK_DAILY_FINANCIALS=on`을 적고, 2의 이미지로 수집 컨테이너를 다시 띄운다(8.7의 명령). 텔레그램 덧붙임 구성을 함께 주어야 알림이 온다.
+6. `status`에서 `[분기 재무] 켬`을 본다. 다음 평일 저녁 뒤에 `마지막 성공`과 `받은 것`을 본다. `채우기가 끝나지 않아 하지 않음`이면 3으로 돌아간다. 다음 예정 시각에 다시 본다.
+
+끄려면 `.env`의 그 줄을 지우고 수집 컨테이너를 다시 띄운다. 받은 자료는 그대로다.
 
 ## 9. 환경 확인
 
@@ -1716,7 +1765,11 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 - 남는 위험: 봇 컨테이너가 뚫리면 에이전트 폴더 전체를 쓸 수 있다(카드와 툴까지). 자식은 봇과 같은 사용자라 운영체제가 둘을 가르지는 않는다. **그래서 자식은 부모(봇)의 환경을 읽을 수 있다**(`/proc/<봇의 번호>/environ`에 텔레그램 토큰과 키 저장소의 자리가 있음). 넘기는 변수를 줄인 것은 실수로 새는 길을 막을 뿐, 자식에서 도는 코드가 나쁜 마음을 먹으면 막지 못한다. 자식은 저장소의 엔진 코드만 돌리고 에이전트가 쓴 코드(툴)는 실행하지 않는다는 것에 기댄다. 막으려면 자식을 다른 사용자 번호나 다른 컨테이너로 돌려야 한다. 엔진이 봇이 쓰는 파일(`STOP`, 보낸 기록, 결정)을 폴더 하나에 모으면 나머지를 읽기 전용으로 붙일 수 있다(엔진의 일이다).
 - 쓴 돈은 요약에 넣지 않는다. 봇 컨테이너에 LLM의 비용 기록을 붙이지 않기 때문이다(`weekly_round`에 `spent`를 주지 않는다).
-- 에이전트 설정(`agents.toml`)의 `notify`가 `none`이면 자식이 요약을 만들지 않는다. 버튼과 명령은 받는다. 자식은 설정을 직접 읽지 않고 엔진의 [weekly_wanted](../../../src/roboframework/agents/weekly.py#weekly_wanted)에 묻는다. 설정이 없거나, 틀리거나, 읽을 권한이 없으면 요약을 보낸다. 설정 하나가 틀렸다고 멈춤 버튼이 든 글이 오지 않으면 사람이 멈출 길을 잃기 때문이다([EngineAgents.md 15.7](EngineAgents.md#157-주-1회-텔레그램-요약)).
+- 에이전트 설정(`agents.toml`)의 `notify`가 `none`이면 자식이 요약을 만들지 않는다. 버튼과 명령은 받는다. 자식은 설정을 직접 읽지 않고 엔진의 [weekly_wanted](../../../src/roboframework/agents/weekly.py#weekly_wanted)에 묻는다. 설정이 없거나, 틀리거나, 읽을 권한이 없으면 요약을 보낸다. 설정 하나가 틀렸다고 멈춤 버튼이 든 글이 오지 않으면 사람이 멈출 길을 잃기 때문이다([EngineAgents.md 15.7](EngineAgents.md#157-주-1회-텔레그램-요약)). `none`을 `weekly`로 바꾸면 다음 주부터 간다. 창구가 그 주를 이미 마친 것으로 기억하기 때문이다. 그 주에 받으려면 봇을 다시 켠다.
+- **확인을 돌린 횟수**(R78). 확인을 돌린 횟수가 문턱(10번)에 이르면 주간 요약에 한 줄로 알리도록, 자식이 [CONFIRMATIONS_ENV](../../../src/roboframework/services/telegram_agents.py#CONFIRMATIONS_ENV)(`ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`)의 폴더를 엔진의 `weekly_round`에 `confirmation_dir`로 넘긴다. 엔진은 그 폴더의 `leaks_summary.json`(수만 있음, [Experiments.md 9.19](Experiments.md#919-새어-나간-횟수의-장부와-확인-명령의-시간))만 읽는다([EngineAgents.md 15.7](EngineAgents.md#157-주-1회-텔레그램-요약)). 값이나 폴더가 없으면 그 줄이 없고, 읽지 못하거나 깨졌으면 요약의 `읽지 못한 기록`에 적힌다. 어느 때나 요약은 멈춤 버튼과 함께 간다. 값이 있는데 이미 있는 절대 경로의 폴더가 아니면 엔진이 아무 말도 하지 않을 수 있으므로 봇의 로그에 경고를 남긴다(경로는 적지 않는다).
+  - 컨테이너에서는 [deploy/compose.trading.confirmations.yaml](../../../deploy/compose.trading.confirmations.yaml)을 위의 명령에서 `compose.trading.agents.yaml` 뒤에 `-f`로 더할 때만 붙는다. 창구를 켜는 구성에 넣지 않은 것은 그 폴더가 없는 컴퓨터에서도 봇(긴급 정지를 받는 곳)이 뜨게 하기 위해서다. 그런 컴퓨터에서는 이 파일을 주지 않는다. 폴더를 옮기거나 지울 때는 먼저 이 파일을 빼고 봇을 다시 띄운다. 붙일 폴더가 없으면 봇이 뜨지 못한다.
+  - `.env`의 `ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`은 모델 회차(18.4)와 같은 값이다. 주인은 봇 컨테이너의 사용자와 같아야 한다.
+  - 봇 컨테이너에만 읽기 전용으로 붙인다. 파일 하나가 아니라 폴더를 붙이는 것은 요약 파일을 바꿔치기로 새로 쓰므로 파일만 붙이면 옛것이 계속 보이기 때문이다. 그래서 후보의 기록도 컨테이너 안에 보이지만 봇도 자식도 열지 않는다.
 
 #### 14.7.2 받기
 
@@ -1797,7 +1850,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 - 빠르기: **호출 간격 1초인 진짜 연결**(가짜 시계)로 `ag:stop` 10번, 승인 버튼, `/halt`를 한 묶음에 받아 정지와 승인의 때, 답, 호출이 끈 봇과 같고 알림은 그 뒤 하나뿐임(알림의 답이 2.9초 늦어도), 늦은 알림은 버림. 글 받기(14.6)와 창구를 함께 켠 고리.
 - 보내기: 주간 요약을 만드는 때(월요일 06:00부터, 아침은 건너뜀, 주에 한 번, 실패 뒤 다시, 실패의 알림은 다시 켜도 주에 한 번), 같은 id는 겹친 파일·다시 켠 봇·표시 뒤에 죽은 것 모두 한 번(보내다 죽은 것은 `agents/failed/`와 오류 로그), `429`는 표시를 지우고 다시, 닿았는지 모르는 실패와 `400`은 다시 보내지 않음, 틀린 모양(승인 버튼의 `data` 포함)은 보내지 않음, 아침에는 요약을 미루고 답은 보냄, 오래된 것, 긴 글, 매매의 보낼 함이 비고 받기와 보내기가 멀쩡할 때만 하나씩, 창구의 예외와 `429`.
 - 연결: 등록한 1:1 대화의 사용자 것만 사건이 됨(다른 대화, 1:1이 아닌 대화, 다른 사람, 긴 `data`), 승인 버튼의 사건·상태 파일·호출이 원래 연결과 같음(미루는 받기 포함), 버튼 글이 `parse_mode` 없이 감.
-- 자식: 넘기는 환경에 토큰과 키와 키 저장소의 자리가 없음, 한도를 넘기면 자식이 띄운 것까지 끝남, 긴 출력은 끝쪽을 읽음, 진짜 엔진으로 `STOP`을 만들고 지움, 주간 요약 한 통을 한 번만 둠(`already_sent`), 그 글의 버튼이 엔진에 닿음, 계좌 폴더와 겹치는 에이전트 폴더는 거부하고 오류는 이름만, `notify = "none"`이면 만들지 않고, `agents.toml`이 없거나 틀리거나(값, TOML, UTF-8) 권한이 없으면 멈춤 버튼이 든 요약을 둠.
+- 자식: 넘기는 환경에 토큰과 키와 키 저장소의 자리가 없음, 한도를 넘기면 자식이 띄운 것까지 끝남, 긴 출력은 끝쪽을 읽음, 진짜 엔진으로 `STOP`을 만들고 지움, 주간 요약 한 통을 한 번만 둠(`already_sent`), 그 글의 버튼이 엔진에 닿음, 계좌 폴더와 겹치는 에이전트 폴더는 거부하고 오류는 이름만, `notify = "none"`이면 만들지 않고, `agents.toml`이 없거나 틀리거나(값, TOML, UTF-8) 권한이 없으면 멈춤 버튼이 든 요약을 둠. 확인 장부의 폴더는 문턱에 이르면 그 줄이 있고, 값이나 폴더가 없음·상대 경로·폴더가 아님·읽을 권한 없음·요약 파일이 없거나 깨졌거나 링크임에도 멈춤 버튼이 든 요약을 두며, 장부의 후보 이름·값·합격이 글과 자식의 답과 로그에 없음.
 - 구성: 7.2의 [test_agents_overlay_mounts_the_agents_folder_on_the_bot_only](../../../tests/integration/test_compose.py#test_agents_overlay_mounts_the_agents_folder_on_the_bot_only).
 
 ## 15. 실시간 호가 서비스

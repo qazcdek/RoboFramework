@@ -274,3 +274,32 @@ def test_daily_flows_setting_in_run_and_status(tmp_path: Path, capsys: pytest.Ca
     assert "시세 밖 자료" not in capsys.readouterr().out
     assert main(["status"], environ=wrong) == 0
     assert "[시세 밖 자료] 설정이 틀려 꺼짐: ROBOFRAMEWORK_DAILY_FLOWS='x'" in capsys.readouterr().out
+
+
+def test_daily_financials_setting_in_run_and_status(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """분기 재무(8.10): 켜면 수집이 뜨고 status에 그 줄이 붙는다. 글이 틀리거나 DART 키가 없으면 수집은 그대로 뜨고
+    이 기능만 끄고 알린다. 끄면 그 줄이 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#810-분기-재무의-날마다-수집
+    """
+    from roboframework.services.telegram_folder import TelegramFolder
+
+    environ = _collection_environ(tmp_path)
+    telegram = tmp_path / "telegram"
+    telegram.mkdir()
+    name = "ROBOFRAMEWORK_DAILY_FINANCIALS"
+    on = {**environ, name: "on"}
+    both = {**on, "ROBOFRAMEWORK_DAILY_FLOWS": "investor"}
+    wrong = {**environ, name: "x", "ROBOFRAMEWORK_TELEGRAM_DIR": str(telegram)}
+    keyless = {key: value for key, value in on.items() if key != "DART_API_KEY"}
+    for item in (on, both, wrong, keyless):
+        assert main(["run", "collection"], environ=item, stop=_stopped()) == 0
+    (notice,) = [item.content["text"] for item in TelegramFolder(telegram).outbox()]
+    assert notice.startswith("[수집] 분기 재무의 설정이 틀려 그것만 껐다. 시세 수집은 그대로 돈다:")
+    capsys.readouterr()
+    for item, line in ((on, "[분기 재무] 켬"), (wrong, "[분기 재무] 설정이 틀려 꺼짐: ROBOFRAMEWORK_DAILY_FINANCIALS='x'"),
+                       (keyless, "[분기 재무] 설정이 틀려 꺼짐: ROBOFRAMEWORK_DAILY_FINANCIALS needs the disclosures")):
+        assert main(["status"], environ=item) == 0
+        assert line in capsys.readouterr().out
+    assert main(["status"], environ=environ) == 0
+    assert "분기 재무" not in capsys.readouterr().out

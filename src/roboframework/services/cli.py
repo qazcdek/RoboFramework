@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
+from typing import TYPE_CHECKING
 
 from roboframework.services.runner import (
     LOGGER_NAME,
@@ -22,6 +23,9 @@ from roboframework.services.runner import (
     is_heartbeat_fresh,
     run_service,
 )
+
+if TYPE_CHECKING:
+    from roboframework.services.collection_settings import CollectionJob
 
 EXIT_UNHEALTHY = 1
 EXIT_BAD_SETTINGS = 2
@@ -194,13 +198,25 @@ def _run_collection(
         except ValueError as error:
             # 이 기능의 설정이 틀려도 시세 수집은 그대로 돈다. 이것만 끄고 알린다(8.8).
             flows_datasets = ()
-            _tell_flows_setting(telegram_dir, str(error))
+            _tell_extra_setting(telegram_dir, "시세 밖 자료", str(error))
+        try:
+            with_financials = _daily_financials(environ, collection.jobs)
+        except ValueError as error:
+            # 분기 재무(8.10)도 같다. 이것만 끄고 알린다.
+            with_financials = False
+            _tell_extra_setting(telegram_dir, "분기 재무", str(error))
         with DataFolderLock(collection.data_dir):
             break_point = BreakPoint(stop)
             state = CollectionState(collection.data_dir)
+            financials = None
+            if with_financials:
+                from roboframework.services.collection_jobs import build_daily_financials
+
+                financials = build_daily_financials(collection, break_point, state, telegram_dir=telegram_dir)
+                _logger.info("daily financials on")
             if not flows_datasets:
                 jobs = build_jobs(collection, break_point, state)
-                work: Callable[[], None] = CollectionLoop(jobs, state, break_point).run
+                work: Callable[[], None] = CollectionLoop(jobs, state, break_point, financials=financials).run
             else:
                 # 시세 밖 자료의 날마다 갱신(8.8)은 수집과 시세 객체 하나를 나눠 쓴다.
                 from roboframework.services.collection_jobs import build_daily_flows, kis_source
@@ -209,7 +225,7 @@ def _run_collection(
                 jobs = build_jobs(collection, break_point, state, kis=kis)
                 flows = build_daily_flows(collection, break_point, state, kis, flows_datasets,
                                           telegram_dir=telegram_dir)
-                work = CollectionLoop(jobs, state, break_point, flows=flows).run
+                work = CollectionLoop(jobs, state, break_point, flows=flows, financials=financials).run
                 _logger.info("daily flows on: %s", ", ".join(flows_datasets))
             watch = DiskWatch(collection.data_dir, telegram_dir, limit_gb=limit_gb)
             # 몇 시간 걸리는 수집 중에도 보도록 따로 돈다. 서비스가 끝나면 함께 끝난다.
@@ -226,8 +242,8 @@ def _run_collection(
         return EXIT_DATA_FOLDER_IN_USE
 
 
-def _tell_flows_setting(telegram_dir: Path | None, problem: str) -> None:
-    text = f"[수집] 시세 밖 자료의 설정이 틀려 그것만 껐다. 시세 수집은 그대로 돈다: {problem}"
+def _tell_extra_setting(telegram_dir: Path | None, label: str, problem: str) -> None:
+    text = f"[수집] {label}의 설정이 틀려 그것만 껐다. 시세 수집은 그대로 돈다: {problem}"
     _logger.error("%s", text)
     if telegram_dir is None:
         return
@@ -236,7 +252,7 @@ def _tell_flows_setting(telegram_dir: Path | None, problem: str) -> None:
     try:
         TelegramFolder(telegram_dir).post_text(text)
     except OSError as error:
-        _logger.error("cannot leave the daily flows setting notice: %s", type(error).__name__)
+        _logger.error("cannot leave the daily collection setting notice: %s", type(error).__name__)
 
 
 def _flows_datasets(environ: Mapping[str, str]) -> tuple[str, ...]:
@@ -246,6 +262,15 @@ def _flows_datasets(environ: Mapping[str, str]) -> tuple[str, ...]:
     from roboframework.services.collection_flows import flows_from_env
 
     return flows_from_env(environ)
+
+
+def _daily_financials(environ: Mapping[str, str], jobs: "Sequence[CollectionJob]") -> bool:
+    """분기 재무의 켜는 값(8.10). 비었으면 그 모듈을 가져오지 않는다."""
+    if not environ.get("ROBOFRAMEWORK_DAILY_FINANCIALS", "").strip():
+        return False
+    from roboframework.services.collection_financials import financials_from_env
+
+    return financials_from_env(environ, jobs)
 
 
 def _run_homework(
@@ -539,6 +564,17 @@ def _status(environ: Mapping[str, str]) -> int:
         from roboframework.services.collection_flows import flows_status_lines
 
         lines = flows_status_lines(data_dir, flows_datasets, enabled_jobs=jobs, now=now, problem=flows_problem)
+        text = "\n".join([text, *lines])
+    financials_problem: str | None = None
+    try:
+        absent = keyless_jobs(environ)
+        with_financials = _daily_financials(environ, tuple(job for job in jobs if job not in absent))
+    except ValueError as error:
+        with_financials, financials_problem = False, str(error)
+    if with_financials or financials_problem is not None:
+        from roboframework.services.collection_financials import financials_status_lines
+
+        lines = financials_status_lines(data_dir, enabled_jobs=jobs, now=now, problem=financials_problem)
         text = "\n".join([text, *lines])
     print(text)
     from roboframework.services.homework import (

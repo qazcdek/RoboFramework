@@ -38,12 +38,17 @@ AGENTS_ENV = "ROBOFRAMEWORK_TELEGRAM_AGENTS"
 # 에이전트 폴더(엔진의 `roboframework.agents.paths.AGENTS_DIR_ENV`와 같은 이름). 봇 프로세스가 에이전트 패키지를
 # 싣지 않게 여기 따로 적는다.
 AGENTS_DIR_ENV = "ROBOFRAMEWORK_AGENTS_DIR"
+# 1층 확인 장부의 폴더(엔진의 `roboframework.agents.model_round.CONFIRMATION_NAMES_ENV`와 같은 이름). 주간 요약이
+# 확인을 돌린 횟수를 세는 데 쓴다. 없어도 된다.
+# @doc: knowledge/semantic/design/Deploy.md#1471-켜기와-넘기는-길
+CONFIRMATIONS_ENV = "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR"
 # 자식 프로세스에 넘기는 변수. 텔레그램 토큰과 대화방, 증권사 키, 키 저장소의 자리는 없다. 데이터 폴더와 계좌
 # 폴더의 자리는 에이전트 폴더가 그것들과 겹치지 않는지 보는 데만 쓴다.
 # @doc: knowledge/semantic/design/Deploy.md#1471-켜기와-넘기는-길
 CHILD_ENV = (
     "PATH", "HOME", "LANG", "LC_ALL", "TZ", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "XDG_CONFIG_HOME",
     "XDG_DATA_HOME", AGENTS_DIR_ENV, TELEGRAM_DIR_ENV, DATA_DIR_ENV, TRADING_DIR_ENV,
+    CONFIRMATIONS_ENV,
 )
 # 버튼과 명령 하나, 주간 요약 하나를 만드는 자식의 시간 한도(초).
 ACTION_TIMEOUT = 20.0
@@ -336,6 +341,9 @@ class AgentsDesk:
             _LOG.error("cannot start the weekly agents summary: %s", type(error).__name__)
         answer = _child_answer(out)
         result = answer.get("result")
+        if answer.get("confirmations") == "no_folder":
+            _LOG.warning("%s is not an existing absolute folder; the weekly summary cannot count confirmations",
+                         CONFIRMATIONS_ENV)
         if code == 0 and result in _WEEKLY_RESULTS and result != "record_broken":
             self._weekly_done = week
             _LOG.info("weekly agents summary: %s", result)
@@ -603,11 +611,19 @@ def _run(args: argparse.Namespace, environ: Mapping[str, str]) -> dict[str, Any]
     telegram = Path(environ.get(TELEGRAM_DIR_ENV, "").strip() or "/nonexistent")
     if not telegram.is_absolute() or not telegram.is_dir():
         raise ValueError(f"{TELEGRAM_DIR_ENV} must be an existing absolute folder")
+    named = environ.get(CONFIRMATIONS_ENV, "").strip()
+    # 상대 경로는 어디를 가리키는지 알 수 없어 쓰지 않는다. 읽지 못하는 폴더는 엔진이 요약에 읽지 못했다고 적는다.
+    confirmations = Path(named) if os.path.isabs(named) else None
     result = weekly_round(
-        paths, now=now, deliver=lambda message: post(telegram / "agents", {"kind": "weekly", **message})
+        paths, now=now, deliver=lambda message: post(telegram / "agents", {"kind": "weekly", **message}),
+        confirmation_dir=confirmations,
     )
     skipped = result.get("skipped")
-    return {"week": result.get("week"), "result": skipped if isinstance(skipped, str) else "sent"}
+    answer = {"week": result.get("week"), "result": skipped if isinstance(skipped, str) else "sent"}
+    # 폴더가 없으면 엔진은 아무 말도 하지 않는다. 자리를 잘못 적어 알림이 영영 오지 않는 것을 봇의 로그로 알게 한다.
+    if named and (confirmations is None or not os.path.isdir(confirmations)):
+        answer["confirmations"] = "no_folder"
+    return answer
 
 
 if __name__ == "__main__":

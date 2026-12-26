@@ -893,7 +893,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                             and guard.can_pick(proposal))),
                     limit=1, can_start=can_start)
                 report.outcomes.extend(item for item in outcomes if not (
-                    again and item.state in ("skipped", "broken_mark") and item in report.outcomes))
+                    again and item.state in ("skipped", "broken_mark", "left_for_person") and item in report.outcomes))
                 score()
                 if wanted[0]:
                     report.reason = "homework_wanted"
@@ -1038,14 +1038,14 @@ def run_holiday_jobs(paths: AgentPaths, run_dir: Path, runner: Callable[[Mapping
 
 
 def _remeasured(child: ChildResult) -> tuple[str, Any]:
-    # 자식이 찍은 값. 끊겼거나 0이 아니거나 JSON 객체가 아니거나 NaN·끝없는 수가 들었으면 그 일만의 실패다.
+    # 자식이 찍은 값. 끊겼거나 0이 아니거나 JSON 객체가 아니거나 NaN·끝없는 수·짝 없는 서로게이트가 들었으면 그 일만의 실패다.
     if child.killed is not None or child.returncode != 0:
         return "failed", {"error": f"killed:{child.killed}" if child.killed else f"exit:{child.returncode}"}
     try:
         found = json.loads(child.output)
         if not isinstance(found, dict) or not found:
             raise ValueError("no values")
-        json.dumps(found, allow_nan=False)
+        json.dumps(found, ensure_ascii=False, allow_nan=False).encode("utf-8")
         return "done", clean_value(found)
     except (ValueError, RecursionError):
         return "failed", {"error": "unreadable_output"}

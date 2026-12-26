@@ -6,11 +6,19 @@
 import json
 import logging
 import socket
+import threading
+import time
+from collections.abc import Iterator
+from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 from roboframework.llm import GeminiClient, LLMError, LLMFailure, Message, Role, Usage
+from roboframework.llm.budget import BudgetedLLM, CostLedger
+from roboframework.llm.client import LLMCause
 from roboframework.llm.gemini import HttpRequest, HttpResponse, usage_from
+from roboframework.llm.settings import LLMSettings
 
 KEY = "AIzaSECRET-key-never-shown-123"
 HELLO = [Message(role=Role.USER, content="안녕")]
@@ -426,3 +434,159 @@ def test_gemini_client_is_not_imported_outside_llm() -> None:
             ):
                 offenders.append(str(path))
     assert offenders == []
+
+
+class DripServer:
+    """정한 조각들을 간격을 두고 보내는 로컬 서버(127.0.0.1). 받은 요청과 끊긴 것을 적는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+
+    def __init__(self) -> None:
+        self.pieces: list[bytes] = []
+        self.wait = 0.0
+        self.gap = 0.0
+        self.received: list[bytes] = []
+        self.cut_off = threading.Event()
+        self._closing = threading.Event()
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self._listener.getsockname()[1]}/v1beta/"
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                peer, _ = self._listener.accept()
+            except OSError:
+                return
+            with peer:
+                try:
+                    data = peer.recv(65536)
+                    if not data:
+                        continue
+                    self.received.append(data)
+                    self._closing.wait(self.wait)
+                    for piece in self.pieces:
+                        peer.sendall(piece)
+                        if self._closing.wait(self.gap):
+                            return
+                except OSError:
+                    self.cut_off.set()
+
+    def close(self) -> None:
+        self._closing.set()
+        self._listener.shutdown(socket.SHUT_RDWR)
+        self._listener.close()
+        self._thread.join(5)
+
+
+@pytest.fixture
+def server() -> Iterator[DripServer]:
+    """느리게 답하는 로컬 서버.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    drip = DripServer()
+    yield drip
+    drip.close()
+
+
+def _local(server: DripServer, timeout_seconds: float) -> GeminiClient:
+    made = GeminiClient(api_key=KEY, model="gemini-3.6-flash", timeout_seconds=timeout_seconds)
+    # 만들기는 https만 받으므로 시험에서만 로컬 주소로 바꾼다.
+    made._base_url = server.url
+    return made
+
+
+def _no_workers() -> bool:
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        if not [thread for thread in threading.enumerate() if thread.name == "gemini-http"]:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        [b"HTTP/1.1 200 OK\r\nX-Slow: ", *[b"a"] * 1000],
+        [b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n", *[b"a"] * 1000],
+    ],
+    ids=["slow header", "slow body"],
+)
+@pytest.mark.parametrize("wall", [None, 0.3])
+def test_total_limit_ends_a_dripping_answer_and_counts_it_as_lost(
+    server: DripServer,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    pieces: list[bytes],
+    wall: float | None,
+) -> None:
+    """조금씩 끝없이 와도 전체 한도에서 시간 초과로 끝난다. 다시 부르지 않고 잡아 둔 비용이 남으며, 스레드도 끝난다.
+
+    @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+    """
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr("roboframework.llm.gemini.BODY_SECONDS", 0.1)
+    server.pieces, server.gap = pieces, 0.02
+    ledger = CostLedger(tmp_path / "cost-ledger.jsonl")
+    llm = BudgetedLLM(_local(server, 0.2), settings=LLMSettings(), ledger=ledger, caller="test.drip")
+    started = time.monotonic()
+    with pytest.raises(LLMError) as caught:
+        llm.complete(HELLO, max_output_tokens=8, timeout_seconds=wall)
+    assert time.monotonic() - started < 3
+    error = caught.value
+    assert (error.kind, error.cause, error.retryable, error.lost) == (
+        LLMFailure.NETWORK,
+        LLMCause.TIMEOUT,
+        False,
+        True,
+    )
+    assert _no_workers() and server.cut_off.wait(5)
+    assert len(server.received) == 1
+    lines = [json.loads(line) for line in (tmp_path / "cost-ledger.jsonl").read_text().splitlines()]
+    reserve, settle = lines
+    assert Decimal(settle["cost_krw"]) == Decimal(reserve["cost_krw"]) > 0
+    assert KEY not in str(error) + caplog.text
+
+
+def test_long_thinking_before_the_first_byte_is_not_cut(server: DripServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """첫 바이트까지 timeout_seconds 안에서 오래 기다린 뒤 본문이 나뉘어 와도 끝까지 받는다. 기본 전체 한도는 180초다.
+
+    @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+    """
+    from roboframework.llm import gemini
+
+    assert HttpRequest(method="POST", url="https://x/").timeout_seconds + gemini.BODY_SECONDS == 180
+    monkeypatch.setattr(gemini, "BODY_SECONDS", 2.0)
+    body = json.dumps(
+        {
+            "candidates": [{"content": {"parts": [{"text": "답"}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1, "totalTokenCount": 4},
+        }
+    ).encode()
+    head = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+    server.wait, server.gap = 0.7, 0.2
+    server.pieces = [head, body[:20], body[20:]]
+    assert _local(server, 1.0).complete(HELLO, max_output_tokens=8).text == "답"
+
+
+def test_connection_after_the_limit_sends_nothing(server: DripServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """버린 뒤에 이어진 연결로는 요청을 보내지 않는다(모르게 값이 들지 않게).
+
+    @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+    """
+    real = socket.create_connection
+
+    def late(*args: object, **kwargs: object) -> socket.socket:
+        time.sleep(0.3)
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(socket, "create_connection", late)
+    with pytest.raises(LLMError) as caught:
+        _local(server, 5).complete(HELLO, max_output_tokens=8, timeout_seconds=0.1)
+    assert caught.value.cause is LLMCause.TIMEOUT and caught.value.lost
+    assert _no_workers() and server.received == []

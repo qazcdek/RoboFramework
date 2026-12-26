@@ -708,12 +708,15 @@ def test_grpo_tests_every_fill_seed(
     assert base.status is AttemptStatus.SUCCEEDED, base.error
     values = {
         "group_size": "2", "rounds": "1", "episode_days": "10", "validation_days": "5", "validation_starts": "1",
-        "folds": "1",
+        "folds": "1", "state_version": "2", "equity_low": "7000000", "equity_high": "30000000",
     }  # fmt: skip
     setting = _setting("grpo", values=values, rebalance_days=10)
     attempt = runner.allocate(base.number, setting, reason="GRPO", proposed_by="user")
     assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
     result = attempt.result["allocation"]
+    # 계좌 크기의 범위는 배운 정책에 남고, 그 정책으로 시험까지 간다.
+    (saved,) = (tmp_path / "allocations").rglob("policy/policy.json")
+    assert json.loads(saved.read_text(encoding="utf-8"))["settings"]["starting_equity"] == [7_000_000, 30_000_000]
     (fold,) = result["folds"]
     assert len(PORTFOLIOS) == 3
     assert set(fold["portfolios"]) == set(result["weights"]) == set(PORTFOLIOS)

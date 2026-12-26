@@ -1205,6 +1205,80 @@ def test_weekly_with_the_stop_button_goes_out_with_a_bad_settings_file(tmp_path:
     assert ("agents.toml" in content["text"]) == (settings != "missing")
 
 
+@pytest.mark.parametrize("ledger", [
+    "reached", "below", "unset", "blank", "relative", "missing", "no_summary", "not_a_folder", "unreadable",
+    "inside_unreadable", "not_json", "wrong_shape", "link",
+])
+def test_weekly_counts_confirmations_and_goes_out_without_them(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, ledger: str
+) -> None:
+    """확인 장부의 폴더: 문턱에 이르면 요약에 그 줄이 있다. 값이나 폴더가 없거나 읽지 못하거나 요약 파일이 깨져도 멈춤
+    버튼이 든 요약이 간다. 장부에 있는 후보의 이름, 값, 합격은 글에도 자식의 답에도 로그에도 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1475-시험
+    """
+    environ, _, telegram = _child_env(tmp_path)
+    parent, secret = tmp_path / "ledgers", "ab12" * 16
+    folder = parent / "layer1"
+    parent.mkdir()
+    count = {"format": "roboframework.leaks-summary", "format_version": 1, "threshold": 10, "after_review": 2,
+             "confirmations": 9 if ledger == "below" else 11}
+    if ledger == "not_a_folder":
+        folder.write_text(secret, encoding="utf-8")
+    elif ledger != "missing":
+        folder.mkdir()
+        record, summary = folder / f"{secret}.json", folder / "leaks_summary.json"
+        record.write_text(json.dumps({"name": "비밀후보", "passed": True, "ir": 0.98765}), encoding="utf-8")
+        broken_body = {"not_json": f"{secret} 비밀후보 0.98765", "wrong_shape": json.dumps({**count, "threshold": secret})}
+        if ledger == "link":
+            summary.symlink_to(record)
+        elif ledger != "no_summary":
+            summary.write_text(broken_body.get(ledger, json.dumps(count)), encoding="utf-8")
+    if ledger != "unset":
+        environ[telegram_agents.CONFIRMATIONS_ENV] = {"blank": " ", "relative": "ledgers"}.get(ledger, str(folder))
+    closed = {"unreadable": folder, "inside_unreadable": parent}.get(ledger)
+    if closed is not None:
+        closed.chmod(0)
+        if os.access(closed, os.R_OK):
+            pytest.skip("this user (root) reads folders of any mode")
+    outs = []
+
+    def run(args: Sequence[str], _: float) -> tuple[int | None, str]:
+        code, out = ChildRunner(environ)(args, 60.0)
+        outs.append(out)
+        return code, out
+
+    with caplog.at_level(logging.INFO):
+        AgentsDesk(telegram, run, threading.Event(), clock=lambda: NOON)._weekly_if_due()
+    if closed is not None:
+        closed.chmod(0o700)
+
+    (name,) = _names(telegram / "agents" / "outbox")
+    content = json.loads((telegram / "agents" / "outbox" / name).read_text(encoding="utf-8"))
+    assert json.loads(outs[0])["result"] == "sent" and content["buttons"][0][0]["text"] == "모두 멈춤"
+    assert ("확인을 11번 돌려" in content["text"]) == (ledger == "reached")
+    assert ("확인을 돌린 횟수" in content["text"]) == (
+        ledger in ("unreadable", "inside_unreadable", "not_json", "wrong_shape", "link", "not_a_folder"))
+    assert ("cannot count confirmations" in caplog.text) == (
+        ledger in ("relative", "missing", "not_a_folder", "inside_unreadable"))
+    for text in (json.dumps(content, ensure_ascii=False), *outs, caplog.text):
+        assert not any(word in text for word in (secret, "비밀후보", "0.98765", "passed", str(parent)))
+
+
+def test_confirmations_overlay_is_read_only_and_on_the_bot_only() -> None:
+    """확인 장부의 폴더는 덧붙임 구성 하나가 봇에만 읽기 전용으로 붙인다. 창구를 켜는 구성은 그 값을 요구하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1471-켜기와-넘기는-길
+    """
+    deploy = Path(__file__).parents[4] / "deploy"
+    files = {path.name: path.read_text(encoding="utf-8") for path in deploy.glob("*.yaml")}
+    assert [name for name, text in files.items() if telegram_agents.CONFIRMATIONS_ENV in text] == [
+        "compose.trading.confirmations.yaml"]
+    text = files["compose.trading.confirmations.yaml"]
+    assert [line for line in text.splitlines() if line.startswith("  ") and not line.startswith("   ")] == ["  telegram:"]
+    assert text.count("type: bind") == text.count("read_only: true") == text.count("create_host_path: false") == 1
+
+
 def test_bot_with_the_real_connection_answers_agents_after_halt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

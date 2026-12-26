@@ -33,6 +33,7 @@ from roboframework.market import (
 )
 from roboframework.marketdata.files import write_private_file
 from roboframework.marketdata.http import (
+    LARGE_TOTAL_SECONDS,
     HttpRequest,
     HttpResponse,
     http_failure_kind,
@@ -1237,7 +1238,9 @@ class KisMarketDataSource(MarketDataSource):
 
     def _fetch_master(self, file: KisMasterFile) -> tuple[bytes, bytes]:
         """받은 압축 파일의 바이트와, 그 안에 든 파일의 내용."""
-        request = HttpRequest(method="GET", url=f"{_MASTER_BASE_URL}{file}.zip")
+        request = HttpRequest(
+            method="GET", url=f"{_MASTER_BASE_URL}{file}.zip", total_seconds=LARGE_TOTAL_SECONDS
+        )
         response = send_request(
             self._session.http, request, label=file, hide=self._session.hide
         )

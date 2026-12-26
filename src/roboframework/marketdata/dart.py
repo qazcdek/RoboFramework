@@ -37,6 +37,8 @@ from roboframework.marketdata.dart_xbrl import (
     xbrl_files,
 )
 from roboframework.marketdata.http import (
+    LARGE_TOTAL_SECONDS,
+    TOTAL_SECONDS,
     HttpRequest,
     HttpResponse,
     http_failure_kind,
@@ -59,6 +61,9 @@ _DEFAULT_CALL_INTERVAL = timedelta(seconds=1)
 # 막혔거나 장애일 때(잘못된 요청에도) DART가 302로 넘기는 쪽.
 # @doc: knowledge/semantic/design/Connectors.md#654-오류와-한도
 _ERROR_PAGE = "error1.html"
+# 답이 커서 더 오래 기다리는 기능.
+# @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+_LARGE_ANSWERS = frozenset({"corpCode.xml", "fnlttXbrl.xml", "fnlttMultiAcnt.json"})
 _HOST = "opendart.fss.or.kr"
 
 _OK = "000"
@@ -546,7 +551,11 @@ class DartDisclosureSource:
 
     def _get(self, name: str, query: Mapping[str, object]) -> HttpResponse:
         encoded = urllib.parse.urlencode({"crtfc_key": self._api_key, **query})
-        request = _KeyedRequest(method="GET", url=f"{_BASE_URL}/{name}?{encoded}")
+        request = _KeyedRequest(
+            method="GET",
+            url=f"{_BASE_URL}/{name}?{encoded}",
+            total_seconds=LARGE_TOTAL_SECONDS if name in _LARGE_ANSWERS else TOTAL_SECONDS,
+        )
         self._pacer.wait()
         self._calls += 1
         return send_request(self._send, request, label=name, hide=self._hide)

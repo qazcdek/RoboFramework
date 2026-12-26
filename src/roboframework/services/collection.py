@@ -157,10 +157,13 @@ class CollectionLoop:
         *,
         clock: Callable[[], datetime] | None = None,
         flows: "DailyFlowsLike | None" = None,
+        financials: "DailyFlowsLike | None" = None,
     ) -> None:
         self._jobs = {job: jobs[job] for job in CollectionJob if job in jobs}
         # 시세 밖 자료의 날마다 갱신(8.8). 켰을 때만 있고, 할 수집이 없을 때만 부른다.
         self._flows = flows
+        # 분기 재무의 날마다 수집(8.10). 켰을 때만 있고, 할 수집도 받을 시세 밖 자료도 없을 때만 부른다.
+        self._financials = financials
         self._state = state
         self._break_point = break_point
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
@@ -174,24 +177,31 @@ class CollectionLoop:
             due = ((job, self._due_slot(job)) for job in self._jobs)
             job, slot = next(((job, slot) for job, slot in due if slot is not None), (None, None))
             flows_slot = self._flows.due() if job is None and self._flows is not None else None
+            idle = job is None and flows_slot is None
+            financials_slot = self._financials.due() if idle and self._financials is not None else None
             if flows_slot is not None:
-                self._run_flows(flows_slot)
+                self._run_extra(self._flows, flows_slot, "시세 밖 자료")
+            elif financials_slot is not None:
+                self._run_extra(self._financials, financials_slot, "분기 재무", before=self._flows)
             elif job is None:
                 stop.wait(MAX_WAIT.total_seconds())
             else:
                 self._run_job(job, slot)
 
-    def _run_flows(self, slot: datetime) -> None:
-        """시세 밖 자료를 받는다. 다른 수집이 할 때가 되거나 목표 만들기의 때가 오면 끊는다(8.8)."""
-        flows = self._flows
-        assert flows is not None
-        self._break_point.must_yield = lambda: flows.quiet(self._clock()) or any(
-            self._due_slot(item) is not None for item in self._jobs
+    def _run_extra(
+        self, extra: "DailyFlowsLike | None", slot: datetime, label: str, *, before: "DailyFlowsLike | None" = None
+    ) -> None:
+        """시세 밖 자료(8.8)나 분기 재무(8.10)를 받는다. 다른 수집이나 before가 할 때가 되거나 목표 만들기의 때가 오면 끊는다."""
+        assert extra is not None
+        self._break_point.must_yield = lambda: (
+            extra.quiet(self._clock())
+            or any(self._due_slot(item) is not None for item in self._jobs)
+            or (before is not None and before.due() is not None)
         )
         try:
-            flows.run(slot)
+            extra.run(slot)
         except CollectionInterrupted:
-            _LOG.info("시세 밖 자료 수집을 끊었다. 다음에 다시 받는다.")
+            _LOG.info("%s 수집을 끊었다. 다음에 다시 받는다.", label)
         finally:
             self._break_point.must_yield = lambda: False
 

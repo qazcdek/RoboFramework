@@ -72,21 +72,21 @@ class FlowsState:
     pending_alert: str | None = None
 
 
-def flows_state_file(data_dir: Path) -> Path:
-    """`services/collection/flows.json`.
+def flows_state_file(data_dir: Path, name: str = "flows.json") -> Path:
+    """`services/collection/flows.json`. name을 주면 같은 모양의 다른 상태 파일이다(8.10).
 
     @doc: knowledge/semantic/design/Deploy.md#88-시세-밖-자료의-날마다-갱신
     """
-    return service_folder(data_dir) / "flows.json"
+    return service_folder(data_dir) / name
 
 
-def read_flows_state(data_dir: Path) -> FlowsState:
+def read_flows_state(data_dir: Path, name: str = "flows.json") -> FlowsState:
     """읽지 못하면 경고를 남기고 빈 상태다.
 
     @doc: knowledge/semantic/design/Deploy.md#88-시세-밖-자료의-날마다-갱신
     """
     try:
-        return read_json(flows_state_file(data_dir), _VERSION, _parse, FlowsState())
+        return read_json(flows_state_file(data_dir, name), _VERSION, _parse, FlowsState())
     except StorageError as error:
         _LOG.warning("starting the daily flows with an empty state: %s", error)
         return FlowsState()
@@ -96,9 +96,13 @@ class DailyFlows:
     """할 때가 되면 시세 밖 자료를 한 번 받고 결과를 남긴다. CollectionLoop가 할 수집이 없을 때만 부른다.
 
     run_flows는 run_daily_flows를 부르는 함수다(시험에서 바꾼다). 끊으라는 CollectionInterrupted는 그대로 낸다.
+    분기 재무(8.10)가 이 클래스를 이어받아 이름, 상태 파일, 실패 뒤에 할 일만 바꾼다.
 
     @doc: knowledge/semantic/design/Deploy.md#88-시세-밖-자료의-날마다-갱신
     """
+
+    label = FLOWS_LABEL
+    file_name = "flows.json"
 
     def __init__(
         self,
@@ -118,7 +122,7 @@ class DailyFlows:
         self._needs_evening = CollectionJob.DAILY_RAW_KIS in enabled_jobs
         self._telegram_dir = telegram_dir
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
-        self.state = read_flows_state(self._data_dir)
+        self.state = read_flows_state(self._data_dir, self.file_name)
         # 다시 켜면 바로 해 보도록 기다림은 기억만 한다(8.4와 같다).
         self._waiting: tuple[datetime, datetime] | None = None
 
@@ -160,7 +164,7 @@ class DailyFlows:
         @doc: knowledge/semantic/design/Deploy.md#88-시세-밖-자료의-날마다-갱신
         """
         self._put(replace(self.state, last_attempt_at=self._clock()))
-        _LOG.info("%s 수집을 시작한다(%s).", FLOWS_LABEL, ", ".join(self.datasets))
+        _LOG.info("%s 수집을 시작한다(%s).", self.label, ", ".join(self.datasets))
         try:
             report = dict(self._run_flows())
         except Exception as error:  # noqa: BLE001 - 이 자료의 실패가 다른 수집을 막지 않는다.
@@ -172,15 +176,24 @@ class DailyFlows:
             self._waiting = None
             self._put(replace(self.state, last_success_at=now, completed_slot=slot, problem=None, retry_at=None,
                               failures=0, results=results, pending_alert=None))
-            _LOG.info("%s 수집을 마쳤다: %s", FLOWS_LABEL, _summary(results))
+            _LOG.info("%s 수집을 마쳤다: %s", self.label, self._describe(results))
             return
+        state = replace(self.state, problem=problem, failures=self.state.failures + 1,
+                        results=results or self.state.results)
+        state = self._postpone(state, slot, now)
+        when = "다음 예정 시각에" if state.retry_at is None else (
+            state.retry_at.astimezone(_KST).strftime("%Y-%m-%d %H:%M") + " 뒤에")
+        _LOG.warning("%s 수집을 끝내지 못했다: %s. %s 다시 한다.", self.label, problem, when)
+        self._put(self._alert(state, now))
+
+    def _postpone(self, state: FlowsState, slot: datetime, now: datetime) -> FlowsState:
+        """끝내지 못한 예정 시각을 언제 다시 할지 적는다. 여기서는 RETRY_INTERVAL 뒤다."""
         retry_at = now + RETRY_INTERVAL
         self._waiting = (slot, retry_at)
-        state = replace(self.state, problem=problem, retry_at=retry_at, failures=self.state.failures + 1,
-                        results=results or self.state.results)
-        _LOG.warning("%s 수집을 끝내지 못했다: %s. %s 뒤에 다시 한다.", FLOWS_LABEL, problem,
-                     retry_at.astimezone(_KST).strftime("%Y-%m-%d %H:%M"))
-        self._put(self._alert(state, now))
+        return replace(state, retry_at=retry_at)
+
+    def _describe(self, results: Mapping[str, Any]) -> str:
+        return _summary(results)
 
     def _alert(self, state: FlowsState, now: datetime) -> FlowsState:
         """이어서 ALERT_AFTER번 이상 끝나지 못했으면 하루에 한 번 보낼 함에 둔다. 07시 앞이면 07시까지 미룬다."""
@@ -188,7 +201,7 @@ class DailyFlows:
         today = local.date()
         if state.failures < ALERT_AFTER or state.alerted_on == today:
             return state
-        text = f"[수집] {FLOWS_LABEL}를 {state.failures}번 이어서 받지 못했다: {state.problem}"
+        text = f"[수집] {self.label}를 {state.failures}번 이어서 받지 못했다: {state.problem}"
         if local.time() < ALERT_NOT_BEFORE:
             # 같은 날 안에서는 마지막 글로 바꿔 한 번만 보낸다.
             return replace(state, pending_alert=text)
@@ -230,7 +243,7 @@ class DailyFlows:
         self.state = state
         content = {item.name: _to_json(getattr(state, item.name)) for item in fields(state)}
         try:
-            write_json(flows_state_file(self._data_dir), _VERSION, content)
+            write_json(flows_state_file(self._data_dir, self.file_name), _VERSION, content)
         except OSError as error:
             # 상태는 잃어도 그날 한 번 더 받을 뿐이다. 디스크가 가득 찼다고 서비스가 죽으면 안 된다.
             _LOG.error("cannot write the daily flows state: %s", type(error).__name__)
@@ -252,23 +265,26 @@ def flows_status_lines(
         return ["", f"[{FLOWS_LABEL}] 설정이 틀려 꺼짐: {problem}"]
     state = read_flows_state(Path(data_dir))
     names = ", ".join(_DATASET_LABELS.get(name, name) for name in datasets)
-    lines = ["", f"[{FLOWS_LABEL}] 켬 ({names})", f"  마지막 성공: {_moment(state.last_success_at)}"]
-    waiting = _waiting_for_evening(Path(data_dir), state, enabled_jobs, now)
+    lines = ["", f"[{FLOWS_LABEL}] 켬 ({names})", f"  마지막 성공: {moment_text(state.last_success_at)}"]
+    waiting = waiting_for_evening(Path(data_dir), state, enabled_jobs, now)
     if waiting is not None:
-        lines.append(f"  저녁 일봉을 기다림({_moment(waiting)} 예정분)")
+        lines.append(f"  저녁 일봉을 기다림({moment_text(waiting)} 예정분)")
     if state.problem is not None:
-        lines.append(f"  마지막 시도: {_moment(state.last_attempt_at)}, {state.problem} ({state.failures}번 이어서)")
-        lines.append(f"  다시 할 시각: {_moment(state.retry_at)}")
+        lines.append(f"  마지막 시도: {moment_text(state.last_attempt_at)}, {state.problem} ({state.failures}번 이어서)")
+        lines.append(f"  다시 할 시각: {moment_text(state.retry_at)}")
     for name, result in state.results.items():
         if isinstance(result, dict):
             lines.append(f"  {_DATASET_LABELS.get(name, name)}: {_one(result)}")
     return lines
 
 
-def _waiting_for_evening(
+def waiting_for_evening(
     data_dir: Path, state: FlowsState, enabled_jobs: Collection[CollectionJob], now: datetime | None
 ) -> datetime | None:
-    """받을 예정 시각이 왔는데 그 저녁 일봉을 아직 마치지 않았으면 그 예정 시각."""
+    """받을 예정 시각이 왔는데 그 저녁 일봉을 아직 마치지 않았으면 그 예정 시각.
+
+    @doc: knowledge/semantic/design/Deploy.md#88-시세-밖-자료의-날마다-갱신
+    """
     if now is None or CollectionJob.DAILY_RAW_KIS not in enabled_jobs:
         return None
     slot = latest_slot(CollectionJob.DAILY_RAW_KIS, now)
@@ -307,7 +323,11 @@ def _summary(results: Mapping[str, Any]) -> str:
     return "; ".join(f"{name} {_one(result)}" for name, result in results.items() if isinstance(result, dict))
 
 
-def _moment(value: datetime | None) -> str:
+def moment_text(value: datetime | None) -> str:
+    """`status`에 쓰는 한국 시각. 없으면 `없음`.
+
+    @doc: knowledge/semantic/design/Deploy.md#88-시세-밖-자료의-날마다-갱신
+    """
     return "없음" if value is None else value.astimezone(_KST).strftime("%Y-%m-%d %H:%M KST")
 
 

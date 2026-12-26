@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from roboframework.market import Market
+from roboframework.marketdata.dart_financials import DartReport
 from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.marketdata.source import FailureKind, MarketDataError
 from roboframework.marketdata.dart import (
@@ -619,3 +620,22 @@ def test_default_interval_is_one_second() -> None:
     source.list_disclosures(DAY, DAY)
     source.list_disclosures(DAY, DAY)
     assert slept == [1.0]
+
+
+def test_large_answers_get_the_longer_total_limit(
+    make_source: Callable[..., tuple[DartDisclosureSource, FakeDart]],
+) -> None:
+    """고유번호, XBRL, 다중회사 주요계정은 답이 커서 전체 한도가 길고, 공시 목록과 기업개황은 처음 값이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    empty = HttpResponse(status=200, body=b'{"status": "013", "message": "x"}')
+    missing = HttpResponse(status=200, body=b'{"status": "014", "message": "x"}')
+    source, fake = make_source(empty, empty, empty, missing, empty)
+    source.list_disclosures(DAY, DAY)
+    source.get_company("00126380")
+    source.get_multi_accounts(["00126380"], 2025, DartReport.ANNUAL)
+    source.get_xbrl_file("20260310002820", DartReport.ANNUAL)
+    with pytest.raises(MarketDataError):
+        source.get_corp_codes()
+    assert [request.total_seconds for request in fake.requests] == [60.0, 60.0, 300.0, 300.0, 300.0]

@@ -30,7 +30,7 @@ from roboframework.llm.client import (
     cause_label,
 )
 from roboframework.llm.settings import LLMTier, require_model_name, require_tier
-from roboframework.marketdata.http import open_without_redirects
+from roboframework.marketdata.http import _HeldRequest, _Lifeline, open_without_redirects
 
 # 유료 키와 무료 등급 키의 이름. 한 등급은 다른 등급의 이름을 읽지 않는다.
 # @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
@@ -60,6 +60,9 @@ THINKING_LEVELS: dict[str, frozenset[ThinkingLevel]] = {
 _CODE = re.compile(r"[A-Za-z0-9_]{1,64}")
 _TRUNCATED = {"MAX_TOKENS", "CONTINUATION"}
 _TIMED_OUT = "timed out"
+# 첫 바이트를 기다리는 timeout_seconds에 더해, 본문을 다 받는 데 주는 시간.
+# @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
+BODY_SECONDS = 60.0
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -74,6 +77,8 @@ class HttpRequest:
     headers: Mapping[str, str] = field(default_factory=dict, repr=False)
     body: bytes | None = field(default=None, repr=False)
     timeout_seconds: float = 120
+    # 이름 찾기부터 본문을 다 받을 때까지의 한도. None이면 timeout_seconds + BODY_SECONDS.
+    total_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -90,13 +95,45 @@ class HttpResponse:
 def urllib_http(request: HttpRequest) -> HttpResponse:
     """urllib로 요청을 보낸다. 3xx를 따라가지 않고, HTTP 오류 상태와 3xx도 응답으로 돌려준다.
 
-    연결 실패는 OSError 등을 그대로 낸다.
+    연결 실패는 OSError 등을 그대로 낸다. 전체 한도(total_seconds)를 넘으면 연결을 끊고 TimeoutError다.
 
     @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
     """
-    outgoing = urllib.request.Request(
+    total = request.total_seconds
+    if total is None:
+        total = request.timeout_seconds + BODY_SECONDS
+    lifeline = _Lifeline()
+    box: list[HttpResponse | BaseException] = []
+
+    def run() -> None:
+        try:
+            box.append(_exchange(request, lifeline))
+        except BaseException as error:  # 부른 쪽 스레드에서 그대로 다시 낸다.
+            box.append(error)
+
+    worker = threading.Thread(target=run, name="gemini-http", daemon=True)
+    worker.start()
+    done: list[HttpResponse | BaseException] = []
+    try:
+        worker.join(total)
+        # 한 번만 정한다. 끊은 뒤에 온 본문은 잘린 것일 수 있어 쓰지 않는다.
+        done = box[:]
+    finally:
+        if not done:
+            lifeline.cut()
+    if not done:
+        raise TimeoutError(f"no complete answer within {total:g} s")
+    result = done[0]
+    if isinstance(result, BaseException):
+        raise result
+    return result
+
+
+def _exchange(request: HttpRequest, lifeline: _Lifeline) -> HttpResponse:
+    outgoing = _HeldRequest(
         request.url, data=request.body, headers=dict(request.headers), method=request.method
     )
+    outgoing.lifeline = lifeline
     try:
         # redirect를 따라가지 않는 처리기는 연결들이 함께 쓴다(marketdata.http).
         with open_without_redirects(outgoing, request.timeout_seconds) as response:
@@ -358,6 +395,7 @@ class GeminiClient(LLMClient):
             headers={"Content-Type": "application/json", "x-goog-api-key": self._api_key},
             body=body,
             timeout_seconds=min(timeout, wall) if wall is not None else timeout,
+            total_seconds=wall,
         )
         if wall is None:
             response, failure = self._send(request)

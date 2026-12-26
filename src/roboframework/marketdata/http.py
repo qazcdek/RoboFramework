@@ -3,7 +3,10 @@
 @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
 """
 
+import contextlib
 import http.client
+import socket
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -12,7 +15,13 @@ from dataclasses import dataclass, field
 
 from roboframework.marketdata.source import FailureKind, MarketDataError, malformed_error
 
+# 연결과 읽기 한 번의 제한 시간. 1바이트만 와도 다시 세므로 전체 한도가 따로 있다.
 _HTTP_TIMEOUT_SECONDS = 30
+# 요청 하나(이름 찾기부터 본문을 다 받을 때까지)의 전체 한도와, 큰 파일이나 큰 목록을 받는 요청의 한도.
+# @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+TOTAL_SECONDS = 60.0
+# @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+LARGE_TOTAL_SECONDS = 300.0
 _NETWORK_ERRORS = (OSError, http.client.HTTPException)
 
 
@@ -27,6 +36,7 @@ class HttpRequest:
     url: str
     headers: Mapping[str, str] = field(default_factory=dict, repr=False)
     body: bytes | None = field(default=None, repr=False)
+    total_seconds: float = field(default=TOTAL_SECONDS, repr=False)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -47,7 +57,63 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+class _Lifeline:
+    """요청 하나가 연 소켓. 한도가 지나면 끊고, 그 뒤에 이어진 연결은 쓰지 못하게 한다."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cut = False
+        self._sockets: list[socket.socket] = []
+
+    def hold(self, sock: socket.socket) -> None:
+        with self._lock:
+            if self._cut:
+                raise TimeoutError("connected after the request was given up")
+            self._sockets.append(sock)
+
+    def cut(self) -> None:
+        with self._lock:
+            self._cut = True
+            for sock in self._sockets:
+                # SSLSocket.shutdown은 읽는 중인 다른 스레드의 TLS 상태를 지우므로 바탕 소켓만 끊는다.
+                with contextlib.suppress(OSError):
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+class _HeldRequest(urllib.request.Request):
+    lifeline: _Lifeline
+
+
+class _HoldConnections:
+    # 요청에 lifeline이 있으면 연결된 소켓을 알려, 다른 스레드가 끊을 수 있게 한다.
+    def do_open(self, http_class: Callable[..., http.client.HTTPConnection], req: object, **options: object) -> object:
+        lifeline = getattr(req, "lifeline", None)
+        if lifeline is None:
+            return super().do_open(http_class, req, **options)  # type: ignore[misc]
+
+        def make(*args: object, **kwargs: object) -> http.client.HTTPConnection:
+            connection = http_class(*args, **kwargs)
+            connect = connection.connect
+
+            def connect_and_hold() -> None:
+                connect()
+                lifeline.hold(connection.sock)
+
+            connection.connect = connect_and_hold  # type: ignore[method-assign]
+            return connection
+
+        return super().do_open(make, req, **options)  # type: ignore[misc]
+
+
+class _HTTPHandler(_HoldConnections, urllib.request.HTTPHandler):
+    pass
+
+
+class _HTTPSHandler(_HoldConnections, urllib.request.HTTPSHandler):
+    pass
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect, _HTTPHandler, _HTTPSHandler)
 
 
 def open_without_redirects(request: urllib.request.Request, timeout: float) -> http.client.HTTPResponse:
@@ -63,29 +129,67 @@ def open_without_redirects(request: urllib.request.Request, timeout: float) -> h
 def urllib_http(request: HttpRequest) -> HttpResponse:
     """urllib로 요청을 보낸다. 3xx를 따라가지 않고, 3xx와 HTTP 오류 상태도 응답으로 돌려준다.
 
+    이름 찾기부터 본문을 다 받을 때까지가 request.total_seconds를 넘으면 연결 실패와 같은 TRANSIENT다.
+
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
-    outgoing = urllib.request.Request(
-        request.url, data=request.body, headers=dict(request.headers), method=request.method
-    )
     try:
-        try:
-            with open_without_redirects(outgoing, _HTTP_TIMEOUT_SECONDS) as response:
-                return HttpResponse(
-                    status=response.status,
-                    body=response.read(),
-                    headers=_lower_headers(response.headers),
-                )
-        except urllib.error.HTTPError as error:
-            with error:
-                return HttpResponse(
-                    status=error.code, body=error.read(), headers=_lower_headers(error.headers)
-                )
+        return _within_total(request)
     except _NETWORK_ERRORS as error:
         path = urllib.parse.urlsplit(request.url).path
         raise MarketDataError(
             f"{request.method} {path} failed: {error}", kind=FailureKind.TRANSIENT
         ) from error
+
+
+def _within_total(request: HttpRequest) -> HttpResponse:
+    """따로 도는 스레드에서 요청하고 한도까지만 기다린다. 넘으면 연결을 끊고 TimeoutError다."""
+    lifeline = _Lifeline()
+    box: list[HttpResponse | BaseException] = []
+
+    def run() -> None:
+        try:
+            box.append(_exchange(request, lifeline))
+        except BaseException as error:  # 부른 쪽 스레드에서 그대로 다시 낸다.
+            box.append(error)
+
+    worker = threading.Thread(target=run, name="urllib-http", daemon=True)
+    worker.start()
+    done: list[HttpResponse | BaseException] = []
+    try:
+        worker.join(request.total_seconds)
+        # 한 번만 정한다. 끊은 뒤에 끝난 것처럼 온 본문은 잘린 것일 수 있어 쓰지 않는다.
+        done = box[:]
+    finally:
+        # 한도를 넘었거나 기다리다 멈춤(KeyboardInterrupt 등)이 왔다.
+        if not done:
+            lifeline.cut()
+    if not done:
+        raise TimeoutError(f"no complete answer within {request.total_seconds:g} s")
+    result = done[0]
+    if isinstance(result, BaseException):
+        raise result
+    return result
+
+
+def _exchange(request: HttpRequest, lifeline: _Lifeline) -> HttpResponse:
+    outgoing = _HeldRequest(
+        request.url, data=request.body, headers=dict(request.headers), method=request.method
+    )
+    outgoing.lifeline = lifeline
+    timeout = min(_HTTP_TIMEOUT_SECONDS, request.total_seconds)
+    try:
+        with open_without_redirects(outgoing, timeout) as response:
+            return HttpResponse(
+                status=response.status,
+                body=response.read(),
+                headers=_lower_headers(response.headers),
+            )
+    except urllib.error.HTTPError as error:
+        with error:
+            return HttpResponse(
+                status=error.code, body=error.read(), headers=_lower_headers(error.headers)
+            )
 
 
 def _lower_headers(headers: object) -> dict[str, str]:

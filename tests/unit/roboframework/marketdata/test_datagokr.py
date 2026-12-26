@@ -217,6 +217,8 @@ def test_all_pages_are_read_and_konex_is_dropped(
     prices = source.get_daily_prices(DAY)
     assert [b.instrument.symbol for b in prices.bars] == ["000001", "000003", "0000D0"]
     assert len(fake.requests) == 3
+    # 한 쪽이 커서 전체 한도를 길게 준다.
+    assert {request.total_seconds for request in fake.requests} == {300.0}
 
 
 def test_numbers_are_read_exactly_from_text_or_json_numbers(

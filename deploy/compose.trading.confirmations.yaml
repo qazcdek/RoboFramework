@@ -1,0 +1,15 @@
+# 에이전트의 주간 요약에 "확인을 돌린 횟수가 문턱에 이르렀다"는 줄을 더하려고 1층 확인 장부의 폴더를 봇에 붙이는 덧붙임 구성.
+# compose.trading.agents.yaml과 함께, 그 뒤에 준다. 그 폴더가 없는 컴퓨터는 이 파일을 주지 않는다. 봇은 그대로 뜨고 그 줄만 없다.
+# 봇 컨테이너에만 읽기 전용으로 붙인다. 요약 파일은 바꿔치기로 새로 쓰므로 파일 하나가 아니라 폴더를 붙여야 새 것이 보인다.
+# 설계: knowledge/semantic/design/Deploy.md 14.7.1절
+services:
+  telegram:
+    volumes:
+      - type: bind
+        source: ${ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR:?set the layer 1 confirmation folder, or leave this overlay out}
+        target: /confirmations
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR: /confirmations

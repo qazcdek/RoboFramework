@@ -3,10 +3,16 @@
 @doc: knowledge/semantic/design/Connectors.md#7-테스트
 """
 
+import gzip
 import http.client
 import io
+import logging
+import socket
+import threading
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterator
 
 import pytest
 
@@ -308,3 +314,172 @@ def test_send_request_fails_on_redirect_without_location(
     assert raised.value.kind is FailureKind.UNKNOWN
     assert str(raised.value) == f"list request was redirected (HTTP {status}); not followed"
     assert "elsewhere" not in caplog.text and _SECRET not in caplog.text
+
+
+class DripServer:
+    """정한 조각들을 간격을 두고 보내는 로컬 서버(127.0.0.1). 받은 요청과 끊긴 것을 적는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+
+    def __init__(self) -> None:
+        self.pieces: list[bytes] = []
+        self.gap = 0.0
+        self.received: list[bytes] = []
+        self.cut_off = threading.Event()
+        self._closing = threading.Event()
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self._listener.getsockname()[1]}"
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                client, _ = self._listener.accept()
+            except OSError:
+                return
+            with client:
+                try:
+                    data = client.recv(65536)
+                    if not data:
+                        continue
+                    self.received.append(data)
+                    for piece in self.pieces:
+                        client.sendall(piece)
+                        if self._closing.wait(self.gap):
+                            return
+                except OSError:
+                    self.cut_off.set()
+
+    def close(self) -> None:
+        self._closing.set()
+        # accept를 깨운다.
+        self._listener.shutdown(socket.SHUT_RDWR)
+        self._listener.close()
+        self._thread.join(5)
+
+
+@pytest.fixture
+def server() -> Iterator[DripServer]:
+    """느리게 답하는 로컬 서버.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+    drip = DripServer()
+    yield drip
+    drip.close()
+
+
+def _workers() -> list[threading.Thread]:
+    return [thread for thread in threading.enumerate() if thread.name == "urllib-http"]
+
+
+def _wait(done: Callable[[], bool]) -> bool:
+    end = time.monotonic() + 5
+    while not done() and time.monotonic() < end:
+        time.sleep(0.01)
+    return done()
+
+
+_HEAD = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        [b"HTTP/1.1 200 OK\r\nX-Slow: ", *[b"a"] * 1000],
+        [_HEAD, *[b"a"] * 1000],
+        [b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n", *[b"\x1f"] * 1000],
+        [b"HTTP/1.1 500 Oops\r\nContent-Length: 1000\r\n\r\n", *[b"a"] * 1000],
+        [b""] * 1000,
+    ],
+    ids=["slow header", "slow body", "slow gzip body", "slow error body", "silent"],
+)
+def test_total_limit_ends_an_answer_that_keeps_dripping(
+    server: DripServer, pieces: list[bytes], caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """조금씩 계속 와도 전체 한도에서 TRANSIENT로 끝나고, 연결을 끊어 스레드가 남지 않으며, 키가 나오지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    caplog.set_level(logging.DEBUG)
+    server.pieces, server.gap = pieces, 0.02
+    request = HttpRequest(
+        method="GET", url=f"{server.url}/api/list.json?crtfc_key={_SECRET}", total_seconds=0.3
+    )
+    started = time.monotonic()
+    with pytest.raises(MarketDataError) as caught:
+        send_request(urllib_http, request, label="list.json", hide=lambda text: text)
+    assert time.monotonic() - started < 3
+    error = caught.value
+    assert error.kind is FailureKind.TRANSIENT and error.code is None
+    assert "within 0.3 s" in str(error)
+    assert _wait(lambda: not _workers())
+    if any(pieces):
+        assert _wait(server.cut_off.is_set)
+    output = capfd.readouterr()
+    assert _SECRET not in str(error) + caplog.text + output.out + output.err
+
+
+def test_slow_but_finishing_and_compressed_answers_are_whole(server: DripServer) -> None:
+    """한도 안에 끝나는 느린 답은 끊기지 않고, 압축된 본문은 받은 바이트 그대로다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    body = gzip.compress(b"x" * 100_000)
+    head = (
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n"
+        f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+    ).encode()
+    half = len(body) // 2
+    server.pieces, server.gap = [head[:20], head[20:], body[:half], body[half:]], 0.05
+    response = urllib_http(HttpRequest(method="GET", url=f"{server.url}/a", total_seconds=20))
+    assert (response.status, response.headers["content-encoding"]) == (200, "gzip")
+    assert response.body == body
+    # 끝난 요청의 스레드는 남지 않는다.
+    assert _wait(lambda: not _workers())
+
+
+def test_connection_made_after_the_limit_sends_nothing(
+    server: DripServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """이름 찾기나 연결이 한도를 넘기면, 뒤늦게 이어져도 요청(주문 등)을 보내지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    real = socket.create_connection
+    connected = threading.Event()
+
+    def late(*args: object, **kwargs: object) -> socket.socket:
+        time.sleep(0.4)
+        sock = real(*args, **kwargs)  # type: ignore[arg-type]
+        connected.set()
+        return sock
+
+    monkeypatch.setattr(socket, "create_connection", late)
+    server.pieces = [_HEAD]
+    request = HttpRequest(method="POST", url=f"{server.url}/order", body=b"buy", total_seconds=0.1)
+    started = time.monotonic()
+    with pytest.raises(MarketDataError) as caught:
+        urllib_http(request)
+    assert time.monotonic() - started < 0.35
+    assert caught.value.kind is FailureKind.TRANSIENT
+    assert connected.wait(5) and _wait(lambda: not _workers())
+    assert server.received == []
+
+
+def test_other_failures_come_back_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """스레드 안의 다른 예외는 그대로 부른 쪽에 온다. 요청의 처음 한도는 60초다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+
+    def broken(request: urllib.request.Request, timeout: float) -> object:
+        raise ValueError("bad header")
+
+    monkeypatch.setattr(http_module, "open_without_redirects", broken)
+    request = HttpRequest(method="GET", url="https://example.invalid/a")
+    assert request.total_seconds == 60
+    with pytest.raises(ValueError, match="bad header"):
+        urllib_http(request)

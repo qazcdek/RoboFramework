@@ -82,9 +82,10 @@ class TestLongRewardSetting:
             rule="grpo", portfolios=PORTFOLIOS,
             values={"reward_days": "0", "discount": "1.0", "baseline": "B0", "premium_per_day": "0.00020",
                     "cash_low": "0", "cash_high": "0", "reward_scale": "1.0", "advantage": "group_std",
-                    "state_version": "1"},
+                    "state_version": "1", "equity_low": "0", "equity_high": "0.0"},
         )  # fmt: skip
         assert explicit == plain and explicit.id == plain.id
+        assert plain.grpo_settings().starting_equity is None
         assert plain.grpo_settings() == AllocationSetting(rule="grpo", portfolios=PORTFOLIOS).grpo_settings()
         assert (plain.grpo_settings().advantage, plain.grpo_settings().state_version) == ("group_std", 1)
         assert plain.long_reward() == {
@@ -107,6 +108,11 @@ class TestLongRewardSetting:
         assert (policy.grpo_settings().advantage, policy.grpo_settings().state_version) == ("leave_one_out", 2)
         assert policy.long_reward()["reward_scale"] == 1000.0
         assert policy.id != plain.id and AllocationSetting.from_document(policy.to_document()) == policy
+        sized = replace(policy, values={**policy.values, "equity_low": "7000000", "equity_high": "30000000"})
+        assert sized.grpo_settings() == replace(policy.grpo_settings(), starting_equity=(7_000_000, 30_000_000))
+        assert sized.long_reward() == policy.long_reward()
+        assert sized.id != policy.id and AllocationSetting.from_document(sized.to_document()) == sized
+        two = {"state_version": "2"}
         for names in (("reward_days",), ("discount",), ("baseline",), ("cash_low", "cash_high")):
             fewer = {key: value for key, value in long.values.items() if key not in names}
             assert replace(long, values=fewer).id != long.id
@@ -114,6 +120,9 @@ class TestLongRewardSetting:
             {"reward_days": "-1"}, {"reward_days": "1.5"}, {"discount": "0"}, {"discount": "1.1"},
             {"baseline": "B5"}, {"baseline": "B1"}, {"cash_low": "100"}, {"cash_low": "10", "cash_high": "5"},
             {"advantage": "B1"}, {"state_version": "3"}, {"reward_scale": "0"}, {"reward_scale": "-2"},
+            {"equity_low": "100", "equity_high": "200"}, two | {"equity_low": "100"}, two | {"equity_high": "100"},
+            two | {"equity_low": "200", "equity_high": "100"}, two | {"equity_low": "1.5", "equity_high": "2"},
+            two | {"equity_low": "100", "equity_high": "200", "cash_low": "100", "cash_high": "200"},
         ):  # fmt: skip
             with pytest.raises(ValueError):
                 AllocationSetting(rule="grpo", portfolios=PORTFOLIOS, values=broken)

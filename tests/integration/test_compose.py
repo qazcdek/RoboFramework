@@ -32,6 +32,7 @@ TRADING_ALLOCATION_FILE = DEPLOY / "compose.trading.allocation.yaml"
 TRADING_SECRETS_FILE = DEPLOY / "compose.trading.secrets.yaml"
 TRADING_FEEDBACK_FILE = DEPLOY / "compose.trading.feedback.yaml"
 TRADING_AGENTS_FILE = DEPLOY / "compose.trading.agents.yaml"
+TRADING_CONFIRMATIONS_FILE = DEPLOY / "compose.trading.confirmations.yaml"
 REALTIME_FILE = DEPLOY / "compose.realtime.yaml"
 REALTIME_SECRETS_FILE = DEPLOY / "compose.realtime.secrets.yaml"
 SERVICES = ("training", "inference")
@@ -712,6 +713,17 @@ def test_agents_overlay_mounts_the_agents_folder_on_the_bot_only(tmp_path: Path)
     for name in ("targets", "trading"):
         assert _volumes(services[name]) == _volumes(plain[name])
         assert services[name]["environment"] == plain[name]["environment"]
+
+    # 확인 장부의 폴더는 덧붙임 구성을 더 주었을 때만, 봇에만 읽기 전용으로 붙는다.
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    env["ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR"] = str(ledger)
+    assert compose_config(TRADING_FILE, env, TRADING_AGENTS_FILE) == services
+    joined = compose_config(TRADING_FILE, env, TRADING_AGENTS_FILE, TRADING_CONFIRMATIONS_FILE)
+    assert _volumes(joined["telegram"]) == {**_volumes(telegram), "/confirmations": (str(ledger), True)}
+    assert joined["telegram"]["environment"] == {
+        **telegram["environment"], "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR": "/confirmations"}
+    assert [joined[name] for name in ("targets", "trading")] == [services[name] for name in ("targets", "trading")]
 
 
 def _feedback_env(tmp_path: Path) -> dict[str, str]:
