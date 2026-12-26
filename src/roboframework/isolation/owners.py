@@ -27,13 +27,30 @@ RUN_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}-[0-9a-f]{32}")
 RESERVE_AFTER_DEADLINE = 60
 _MiB = 1024 * 1024
 _OWNER_BYTES = 64 * 1024
+_PROC = Path("/proc")
 
 
-def owner_mark(pid: int | None = None) -> str:
-    """주인 표시 `<pid>:<부팅 ID>:<프로세스 시작 시각>`. 읽지 못한 칸은 비운다.
+def require_owner_facts() -> None:
+    """주인을 가를 수 있는 곳(Linux의 `/proc`가 부팅 ID와 이 프로세스의 시작 시각을 줌)인지. 아니면 `SandboxUnavailable`.
+
+    모르는 것을 "주인이 없음"으로 답하면 정리가 도는 실행의 폴더를 지우고, 그 메모리 몫이 세어지지 않는다.
 
     @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
     """
+    if not _boot_id() or _start_time(os.getpid()) is None:
+        raise SandboxUnavailable(
+            f"cannot tell which sandbox owners are alive: {_PROC} is missing or unreadable; the sandbox needs Linux"
+        )
+
+
+def owner_mark(pid: int | None = None) -> str:
+    """주인 표시 `<pid>:<부팅 ID>:<프로세스 시작 시각>`. 없는 pid면 시작 시각 칸을 비운다.
+
+    주인을 가를 수 없는 곳(`require_owner_facts`)이면 빈 칸의 표시를 만들지 않고 `SandboxUnavailable`이다.
+
+    @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
+    """
+    require_owner_facts()
     pid = os.getpid() if pid is None else pid
     started = _start_time(pid)
     return f"{pid}:{_boot_id()}:{started or ''}"
@@ -48,6 +65,7 @@ def owner_alive(
     """주인이 살아 있는지. 세 칸이 모두 있고, 부팅 ID가 지금과 같고, 그 pid의 시작 시각이 같을 때만 참이다.
 
     `boot`는 지금의 부팅 ID(기본은 읽음), `start_of`는 pid에서 시작 시각을 읽는 함수(기본은 `/proc`)다.
+    기본값을 쓰는데 `/proc`로 가를 수 없는 곳이면 죽었다고 답하지 않고 `SandboxUnavailable`이다.
 
     @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
     """
@@ -59,6 +77,8 @@ def owner_alive(
     pid_text, owner_boot, started = parts
     if not pid_text.isdigit() or int(pid_text) <= 0:
         return False
+    if boot is None or start_of is None:
+        require_owner_facts()
     current = _boot_id() if boot is None else boot
     if not current or owner_boot != current:
         return False
@@ -204,7 +224,7 @@ def run_folders(work_root: Path) -> list[Path]:
 
 def _boot_id() -> str:
     try:
-        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        return (_PROC / "sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
     except OSError:
         return ""
 
@@ -212,7 +232,7 @@ def _boot_id() -> str:
 def _start_time(pid: int) -> str | None:
     """`/proc/<pid>/stat`의 22번째 칸(프로세스 시작 시각). 없으면 `None`."""
     try:
-        fields = Path(f"/proc/{pid}/stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()
+        fields = (_PROC / str(pid) / "stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()
         return fields[19]  # 앞의 두 칸(pid와 이름)을 뺀 20번째
     except (OSError, IndexError, UnicodeDecodeError):
         return None

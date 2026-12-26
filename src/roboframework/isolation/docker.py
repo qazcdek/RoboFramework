@@ -262,7 +262,7 @@ def run_once(
 ) -> SandboxResult:
     """`request`를 JSON 한 줄로 넘겨 한 번 돌리고, 출력 볼륨에서 꺼내고, 컨테이너와 볼륨과 폴더를 치운다.
 
-    차례: 검사 → 실행 폴더 → 출력 볼륨 → 도우미와 샌드박스의 `docker create`(ID) → ID로 죽이는 일회 타이머
+    차례: 검사(주인을 가를 수 있는지 포함) → 실행 폴더 → 출력 볼륨 → 도우미와 샌드박스의 `docker create`(ID) → ID로 죽이는 일회 타이머
     → 도우미 시작(준비 바이트) → 샌드박스 시작 → 끝나면 도우미가 꺼냄. 어떤 실패도 `SandboxError`의
     하위 예외이고, 그때도 컨테이너, 타이머, 볼륨, 실행 폴더를 거둔다.
 
@@ -276,6 +276,7 @@ def run_once(
         raise SandboxRefused(f"request is not plain JSON: {error}") from error
     require_host(env)
     work_root = check_work_root(spec.work_root, env)
+    owner = owner_mark()  # 주인을 가를 수 없는 곳(Linux가 아님)이면 아무것도 만들거나 치우기 전에 멈춘다
     limits = spec.limits
     try:
         claim_work_root(work_root)
@@ -285,7 +286,6 @@ def run_once(
     name = f"{spec.name_prefix}-{uuid.uuid4().hex}"
     run = _Run(host, name, limits.memory_mb + HOLDER_MEMORY_MB)
     deadline = int(time.time() + limits.wall_seconds + GRACE_SECONDS + HOLDER_SECONDS)
-    owner = owner_mark()
     labels = sandbox_labels(deadline, owner)
     folder = _reserve_folder(spec, work_root, run, run.owner(deadline, owner))
     try:

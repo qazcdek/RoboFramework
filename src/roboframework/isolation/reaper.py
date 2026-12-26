@@ -24,6 +24,7 @@ from .owners import (
     is_work_root,
     owner_alive,
     read_owner,
+    require_owner_facts,
     run_folders,
     run_is_live,
 )
@@ -69,11 +70,13 @@ def reap_sandboxes(
 
     차례는 컨테이너, 볼륨, 실행 폴더다. 실행 폴더는 그 실행의 컨테이너가 모두 없어진 것을 확인한 뒤에만 지운다
     (컨테이너 목록을 얻지 못했거나 다시 읽지 못한 ID가 있으면 하나도 지우지 않는다. 메모리 몫이 폴더로 남는다).
-    docker를 부르지 못하면 `SandboxUnavailable`. `prefix`를 주면 실행 이름이 꼭 `<prefix>-<32자리 16진수>`인 것만
+    docker를 부르지 못하거나, 주인을 가를 수 없는 곳(Linux가 아님)이면 하나도 지우지 않고 `SandboxUnavailable`. `prefix`를 주면 실행 이름이 꼭 `<prefix>-<32자리 16진수>`인 것만
     다룬다.
 
     @doc: knowledge/semantic/design/Isolation.md#44-남은-것-치우기
     """
+    if alive is owner_alive:
+        require_owner_facts()  # 가르지 못한 채 지우다 만 것이 남지 않게 docker를 부르기 전에 본다
     if host is None:
         from .docker import CommandHost  # docker가 이 모듈을 가져오므로 여기서 가져온다
 

@@ -6,6 +6,7 @@
 import io
 import json
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -26,7 +27,13 @@ from roboframework.isolation import (
     pack_outputs,
     run_once,
 )
+from roboframework.isolation import owners
 from roboframework.isolation.docker import DEADLINE_LABEL, LABEL, OWNER_LABEL
+
+# 이 도구는 Linux에서만 돈다. 다른 곳에서는 주인을 가르지 못해 시작하지 않으므로(`SandboxUnavailable`), 아래 시험은 뜻이 없다.
+# Linux에서 /proc를 읽지 못하면 건너뛰지 않고 실패한다.
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the sandbox needs Linux: it reads owners from /proc")
 
 SANDBOX_ID = "5a" * 32
 HOLDER_ID = "40" * 32
@@ -484,3 +491,14 @@ def test_run_reaps_first_and_reserves_memory_with_the_holder(tmp_path, host) -> 
     with pytest.raises(SandboxUnavailable, match="memory"):
         _run(tmp_path, host)
     assert host.calls == [] and _left(tmp_path) == [other]
+
+
+def test_run_stops_first_where_owners_cannot_be_told(tmp_path, host, monkeypatch) -> None:
+    """`/proc`가 없는 곳(Mac)에서는 docker를 부르거나 작업 폴더를 만들기 전에 `SandboxUnavailable`이다.
+
+    @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
+    """
+    monkeypatch.setattr(owners, "_PROC", tmp_path / "no-proc")
+    with pytest.raises(SandboxUnavailable, match="needs Linux"):
+        _run(tmp_path, host)
+    assert host.calls == [] and host.reaps == [] and not _work(tmp_path).exists()

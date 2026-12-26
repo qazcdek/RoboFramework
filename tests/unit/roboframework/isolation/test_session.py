@@ -28,7 +28,13 @@ from roboframework.isolation import (
     session_command,
 )
 from roboframework.isolation.session import ANSWER_BYTES
+from roboframework.isolation import owners
 from roboframework.isolation import session as session_module
+
+# 이 도구는 Linux에서만 돈다. 다른 곳에서는 주인을 가르지 못해 시작하지 않으므로(`SandboxUnavailable`), 아래 시험은 뜻이 없다.
+# Linux에서 /proc를 읽지 못하면 건너뛰지 않고 실패한다.
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the sandbox needs Linux: it reads owners from /proc")
 
 SANDBOX_ID = "5e" * 32
 
@@ -830,3 +836,14 @@ def test_opening_reaps_first_and_reserves_memory(tmp_path, host) -> None:
     second = _open(tmp_path, host, memory_mb=8192)  # 앞 세션의 자리가 풀렸다
     second.close()
     assert _left(tmp_path) == []
+
+
+def test_opening_stops_first_where_owners_cannot_be_told(tmp_path, host, monkeypatch) -> None:
+    """`/proc`가 없는 곳(Mac)에서는 docker를 부르거나 작업 폴더를 만들기 전에 `SandboxUnavailable`이다.
+
+    @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
+    """
+    monkeypatch.setattr(owners, "_PROC", tmp_path / "no-proc")
+    with pytest.raises(SandboxUnavailable, match="needs Linux"):
+        _open(tmp_path, host)
+    assert host.calls == [] and host.reaps == [] and not _work(tmp_path).exists()

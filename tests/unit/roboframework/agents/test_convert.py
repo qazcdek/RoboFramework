@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -464,6 +465,7 @@ def test_waiting_homework_closes_the_window_after_one_job(paths: AgentPaths, pla
     assert [path.name for path in paths.runs_dir("execute").iterdir() if path.is_dir()] == ["000001"]
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the memory of a session is read from Linux's /proc")
 def test_run_child_limits_memory_and_time(tmp_path: Path) -> None:
     """자식은 새 세션으로 돌고, 세션의 메모리 합이 상한을 넘거나 창의 끝(넘김 포함)을 넘으면 끝낸다.
 
@@ -478,6 +480,29 @@ def test_run_child_limits_memory_and_time(tmp_path: Path) -> None:
     assert run_child(sleepy, {"PATH": os.environ.get("PATH", "")}, (), past).killed == "overrun"
     quick = [sys.executable, "-c", "import os, sys, time; time.sleep(0.5); sys.exit(0 if os.nice(0) >= 10 else 5)"]
     assert run_child(quick, {"PATH": os.environ.get("PATH", "")}, (), future).returncode == 0
+
+
+def test_child_does_not_run_on_without_its_memory_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """메모리를 셀 `/proc`가 없는 곳(Mac)에서는 한도 없이 계속 돌리지 않는다. 오류로 멈추고 자식의 세션을 끝낸다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#167-명령줄과-시험
+    """
+    real = os.listdir
+
+    def listdir(path=".", *args):
+        if str(path) == "/proc":
+            raise FileNotFoundError(2, "No such file or directory", "/proc")
+        return real(path, *args)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    pid_file = tmp_path / "child.pid"
+    code = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    future = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
+    with pytest.raises((OSError, RuntimeError), match="/proc"):
+        run_child([sys.executable, "-c", code], {"PATH": os.environ.get("PATH", "")}, (), future)
+    if pid_file.exists():  # 띄우기 전에 멈추면 파일이 없다
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), 0)
 
 
 def test_rechecks_the_window_before_each_new_proposal(paths: AgentPaths, places: ExecutePlaces) -> None:
@@ -567,13 +592,15 @@ def test_session_is_always_ended_and_scratch_cleaned(tmp_path: Path) -> None:
     worker = int(pid_file.read_text())
     for _ in range(50):
         try:
+            os.kill(worker, 0)  # /proc가 없는 곳에서도 살아 있는지 본다(아래의 읽기만으로는 늘 없다고 나온다)
+            if not Path("/proc").is_dir():
+                time.sleep(0.1)
+                continue
             state = Path(f"/proc/{worker}/stat").read_text().rsplit(")", 1)[1].split()[0]
         except OSError:
             break
         if state == "Z":
             break
-        import time
-
         time.sleep(0.1)
     else:
         pytest.fail("the worker outlived its session")

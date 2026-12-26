@@ -746,8 +746,8 @@ plan_user() {
     folder=${FILL_VALUE:-$(file_value ROBOFRAMEWORK_DATA_DIR)}
     case $folder in "~" | "~/"*) folder=$HOME${folder#"~"} ;; esac
     [ -d "$folder" ] || return 0
-    owner=$(stat -c %u "$folder" 2>/dev/null) || return 0
-    [ "$owner" = "$uid" ] || return 0
+    owner=$(owner_of "$folder" 2>/dev/null) || return 0
+    [ "${owner%%:*}" = "$uid" ] || return 0
   fi
   [ -e "$ENV_FILE" ] || now="파일이 없음"
   plan_one ROBOFRAMEWORK_COLLECTION_USER "$uid:$gid" "$now" 0

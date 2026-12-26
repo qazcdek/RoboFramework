@@ -5,6 +5,7 @@
 
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from roboframework.isolation import (
     read_owner,
     reserve_run,
 )
+from roboframework.isolation import owners
 from roboframework.isolation.owners import reserved_mb
 
 GB = 1024 * 1024 * 1024
@@ -51,6 +53,7 @@ def test_owner_alive_needs_same_boot_pid_and_start() -> None:
     assert not owner_alive("41:boot-a:777", boot="", start_of=starts.get)  # 지금의 부팅 ID를 모름
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="owner marks are read from Linux's /proc")
 def test_owner_mark_of_this_process_is_alive() -> None:
     """이 프로세스의 주인 표시는 살아 있고, 없는 pid의 표시는 죽은 것이다.
 
@@ -60,6 +63,35 @@ def test_owner_mark_of_this_process_is_alive() -> None:
     assert mark.startswith(f"{os.getpid()}:") and owner_alive(mark)
     pid, boot, start = mark.split(":")
     assert not owner_alive(f"{pid}:{boot}:{int(start) + 1}")
+
+
+@pytest.mark.parametrize("present", ["nothing", "boot_only", "stat_only"])
+def test_owners_are_not_guessed_without_proc(tmp_path, monkeypatch, present) -> None:
+    """`/proc`가 없거나 한쪽만 읽히면 죽었다고 답하거나 빈 칸의 표시를 만들지 않고 `SandboxUnavailable`이다.
+
+    꼴이 틀린 표시는 `/proc` 없이도 주인이 없는 것이고, 가짜를 둘 다 넘기면 `/proc`를 보지 않는다.
+
+    @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
+    """
+    proc = tmp_path / "proc"
+    if present == "boot_only":
+        (proc / "sys/kernel/random").mkdir(parents=True)
+        (proc / "sys/kernel/random/boot_id").write_text("boot-a\n")
+    if present == "stat_only":
+        (proc / str(os.getpid())).mkdir(parents=True)
+        (proc / str(os.getpid()) / "stat").write_text(f"{os.getpid()} (py) " + " ".join(map(str, range(3, 53))))
+    monkeypatch.setattr(owners, "_PROC", proc)
+    for ask in (
+        owner_mark,
+        lambda: owner_mark(os.getpid()),
+        lambda: owner_alive(f"{os.getpid()}:boot-a:22"),
+        lambda: owner_alive("41:boot-a:777", boot="boot-a"),
+        lambda: owner_alive("41:boot-a:777", start_of={41: "777"}.get),
+    ):
+        with pytest.raises(SandboxUnavailable, match="needs Linux"):
+            ask()
+    assert not owner_alive("41::") and not owner_alive(None)
+    assert owner_alive("41:boot-a:777", boot="boot-a", start_of={41: "777"}.get)
 
 
 def test_reserve_counts_runs_whose_folder_is_left(tmp_path) -> None:

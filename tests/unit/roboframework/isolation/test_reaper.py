@@ -18,6 +18,7 @@ from roboframework.isolation import (
     claim_work_root,
     reap_sandboxes,
 )
+from roboframework.isolation import owners
 from roboframework.isolation.__main__ import main
 from roboframework.isolation.owners import reserved_mb
 from roboframework.isolation.reaper import reap_quietly
@@ -245,6 +246,24 @@ def test_docker_unavailable_keeps_folders(tmp_path, docker, trouble) -> None:
     assert reap_quietly(docker, {"HOME": str(tmp_path / "home")}, root, "rf-sandbox") is None  # 시작할 때는 경고만
     setattr(docker, trouble, False)
     assert _reap(tmp_path, docker).folders == (_run(1),)
+
+
+def test_nothing_is_removed_where_owners_cannot_be_told(tmp_path, docker, monkeypatch) -> None:
+    """`/proc`가 없는 곳(Mac)의 정리는 docker를 부르기 전에 멈춘다. 마감이 지난 것도, 실행 폴더도 그대로다. 명령줄은 1이다.
+
+    @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
+    """
+    monkeypatch.setattr(owners, "_PROC", tmp_path / "no-proc")
+    docker.add_container("a" * 64, _run(1), _labels(deadline=int(NOW) - 1))
+    root = tmp_path / "work"
+    claim_work_root(root)
+    left = _folder(root, _run(2), {"deadline": int(NOW) + 60, "owner": "41:boot-a:777"})
+    env = {"HOME": str(tmp_path / "home")}
+    with pytest.raises(SandboxUnavailable, match="needs Linux"):
+        reap_sandboxes(now=NOW, host=docker, environ=env, work_root=root)
+    assert docker.calls == [] and left.is_dir()
+    out, err = io.StringIO(), io.StringIO()
+    assert main(["reap"], out=out, err=err) == 1 and "needs Linux" in err.getvalue()
 
 
 def test_command_line_prints_removed_names_and_exit_codes(tmp_path) -> None:

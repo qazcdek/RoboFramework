@@ -1225,6 +1225,29 @@ def test_other_folders_and_user_are_filled(ubuntu: Computer) -> None:
     assert ubuntu.check()["fill"]["lines"] == []
 
 
+def test_owner_is_read_with_the_mac_stat_too(ubuntu: Computer) -> None:
+    """`stat`가 `-c`를 모르는 BSD의 것이어도 데이터 폴더의 주인을 읽어 수집 컨테이너의 사용자를 제안한다.
+
+    시험은 Ubuntu를 흉내 내지만 `stat`는 돌리는 컴퓨터의 것이라, Mac에서 돌리면 BSD의 `stat`다.
+
+    @doc: knowledge/semantic/design/Deploy.md#94-데이터-폴더-채우기
+    """
+    def bsd_stat(uid: int) -> None:
+        (ubuntu.bin / "stat").unlink(missing_ok=True)  # 진짜로 가는 링크를 지우고 가짜를 둔다
+        ubuntu.command(
+            "stat",
+            '[ "$1" = -f ] || { echo "stat: illegal option -- c" >&2; exit 1; }\n'
+            f'case "$2" in %Lp) echo 600 ;; %u:%g) echo {uid}:1001 ;; *) exit 1 ;; esac',
+        )
+
+    bsd_stat(UID)
+    lines = ubuntu.check()["fill"]["lines"]
+    assert [line["line"] for line in lines] == [f"ROBOFRAMEWORK_COLLECTION_USER={UID}:1001"]
+
+    bsd_stat(UID + 1)  # 주인이 다르면 제안하지 않는다
+    assert ubuntu.check()["fill"]["lines"] == []
+
+
 def test_replace_field_follows_the_example_when_the_file_is_made(tmp_path: Path) -> None:
     """파일을 새로 만들 때 replace는 복사할 .env.example에 그 줄이 있는지를 따른다.
 

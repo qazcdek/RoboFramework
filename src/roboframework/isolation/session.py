@@ -281,6 +281,7 @@ def open_session(
     host = host or CommandHost()
     require_host(env)
     work_root = check_work_root(spec.work_root, env)
+    owner = owner_mark()  # 주인을 가를 수 없는 곳(Linux가 아님)이면 아무것도 만들거나 치우기 전에 멈춘다
     limits = spec.limits
     try:
         claim_work_root(work_root)
@@ -290,7 +291,6 @@ def open_session(
     name = f"{spec.name_prefix}-{uuid.uuid4().hex}"
     run = _Run(host, name, limits.memory_mb)
     deadline = int(time.time() + limits.wall_seconds + GRACE_SECONDS)
-    owner = owner_mark()
     labels = sandbox_labels(deadline, owner)
     folder = _reserve_folder(spec, work_root, run, run.owner(deadline, owner))
     try:

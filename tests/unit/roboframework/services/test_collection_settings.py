@@ -17,6 +17,10 @@ from roboframework.secrets import (
 )
 from roboframework.services.collection_settings import CollectionJob, CollectionSettings
 
+# 새는지 볼 가짜 키 값. 오류에는 파일 경로가 들 수 있으므로(Mac의 임시 폴더는 `/private/…` 아래라 흔한 낱말과 겹친다)
+# 경로에도 오류의 글에도 나오지 않는 두 글자로만 만들었다. 그래서 값의 어느 자리가 한 글자만 새도 드러난다.
+HIDDEN = "^|^^||^|^^||^|"
+
 
 def _environ(tmp_path: Path, **changes: str) -> dict[str, str]:
     return {
@@ -110,8 +114,8 @@ def test_jobs_keep_priority_and_portal_key_is_optional_without_daily(tmp_path: P
         ("ROBOFRAMEWORK_KIS_CALL_INTERVAL", "nan"),
         ("ROBOFRAMEWORK_KIS_CALL_INTERVAL", "fast"),
         ("KIS_APP_KEY", ""),
-        ("KIS_APP_SECRET", " private "),
-        ("DATA_GO_KR_API_KEY", "private\n"),
+        ("KIS_APP_SECRET", f" {HIDDEN} "),
+        ("DATA_GO_KR_API_KEY", f"{HIDDEN}\n"),
     ],
 )
 def test_bad_setting_names_the_variable_only(tmp_path: Path, name: str, value: str) -> None:
@@ -121,7 +125,7 @@ def test_bad_setting_names_the_variable_only(tmp_path: Path, name: str, value: s
     """
     with pytest.raises(ValueError, match=name) as raised:
         CollectionSettings.from_env(_environ(tmp_path, **{name: value}))
-    assert "private" not in str(raised.value)
+    assert not set(HIDDEN) & set(str(raised.value))
 
 
 def _store(tmp_path: Path, values: dict[str, str]) -> dict[str, str]:
@@ -189,14 +193,14 @@ def test_unusable_secret_store_is_a_value_error_without_the_value(tmp_path: Path
 
     @doc: knowledge/semantic/design/Deploy.md#81-설정
     """
-    paths = _store(tmp_path, {"KIS_APP_KEY": "stored-private"})
+    paths = _store(tmp_path, {"KIS_APP_KEY": HIDDEN})
     key_file = Path(paths[KEY_FILE_ENV])
     key_file.unlink()
     create_key(key_file)
 
     with pytest.raises(ValueError, match="KIS_APP_KEY") as raised:
         CollectionSettings.from_env({**_environ(tmp_path), **paths})
-    assert "private" not in str(raised.value)
+    assert not set(HIDDEN) & set(str(raised.value))
 
 
 def test_default_store_path_is_under_the_home_folder(tmp_path: Path, fake_home: Path) -> None:
