@@ -66,7 +66,7 @@ export function autoTradingView(result: AutoTradingResult | null, halted: boolea
       return { tone: "unknown", headline: "자동 투자: 모름", lines: [OLD_ENGINE], warnings: [], canTurnOff: false, canTurnOn: false };
     }
     const why = result === null ? "읽는 중" : (result.failure?.message ?? "자동 투자 상태를 읽지 못했다.");
-    return { tone: "unknown", headline: "자동 투자: 모름", lines: [why], warnings: [], canTurnOff: result !== null, canTurnOn: false };
+    return { tone: "unknown", headline: "자동 투자: 모름", lines: [why], warnings: [], canTurnOff: true, canTurnOn: false };
   }
   const lines: string[] = [];
   const warnings: string[] = [];
@@ -154,6 +154,10 @@ export function afterUnknownLine(result: AutoTradingResult, wanted: boolean, lat
   }
   if (result.state.enabled === wanted) {
     return { text: `다시 읽어 보니 ${wanted ? "켜져" : "꺼져"} 있다.`, failed: false, claims: wanted };
+  }
+  if (!wanted) {
+    const stillOn = "자동 투자가 아직 켜져 있다.";
+    return { text: late ? stillOn : `${stillOn} ${LATE_RECHECK}`, failed: true, claims: true };
   }
   if (!late) {
     return { text: LATE_RECHECK, failed: true, claims: null };

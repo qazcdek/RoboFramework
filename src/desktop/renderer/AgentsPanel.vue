@@ -218,7 +218,7 @@ async function change(
   run: () => Promise<AgentChange>,
   title: string | null = null,
 ): Promise<void> {
-  if (busy.value || !engine.connected.value) {
+  if (busy.value || (action !== "stop" && !engine.connected.value)) {
     return;
   }
   busy.value = true;
@@ -405,7 +405,7 @@ onUnmounted(() => {
         <p v-for="[name, reason] in sview.details" :key="name" class="agents__text">{{ name }} · {{ reason }}</p>
       </details>
       <div class="agents__actions">
-        <button v-if="sview.tone !== 'stopped'" type="button" class="danger" data-test="agents-stop" :disabled="busy || !engine.connected.value" @click="stop">모두 멈춤</button>
+        <button v-if="sview.tone !== 'stopped'" type="button" class="danger" data-test="agents-stop" :disabled="busy" @click="stop">모두 멈춤</button>
         <button v-if="sview.tone === 'stopped'" type="button" data-test="agents-resume" :disabled="busy" @click="asking = 'resume'">다시 돌리기</button>
         <button type="button" class="plain" data-test="agents-reload" @click="reloadAll">새로 고침</button>
       </div>

@@ -94,8 +94,8 @@ function disconnect(): void {
   stopLate();
   uncertain = changing ?? uncertain;
   changing = null;
+  if (asking.value !== "off" || busy.value) cancel();
   busy.value = false;
-  cancel();
   result.value = null;
   emit("state", null);
   outcome.value = uncertain === null ? null : afterUnknownLine(offline, uncertain, true);
@@ -104,6 +104,7 @@ function disconnect(): void {
 function ask(kind: "on" | "off"): void {
   stopLate();
   turn += 1;
+  changing = null;
   uncertain = null;
   asking.value = kind;
   reason.value = "";
@@ -116,16 +117,17 @@ function cancel(): void {
 }
 
 async function confirm(): Promise<void> {
-  if (asking.value === null || busy.value || !engine.connected.value) {
+  if (asking.value === null || busy.value) {
     return;
   }
   // "모름"이나 켜짐에서는 켜기를 보내지 않는다.
-  if (asking.value === "on" && result.value?.state?.enabled !== false) {
+  if (asking.value === "on" && (!engine.connected.value || result.value?.state?.enabled !== false)) {
     cancel();
     return;
   }
   stopLate();
   const mine = ++turn;
+  seq += 1;
   const wanted = asking.value === "on";
   const before = result.value?.state?.enabled ?? null;
   changing = wanted;
@@ -137,13 +139,15 @@ async function confirm(): Promise<void> {
     change = { outcome: "unknown", state: null, code: "bad_response", message: null };
   }
   if (mine !== turn) return;
-  outcome.value = changeLine(change, wanted, before);
-  if (change.outcome === "unknown") {
+  const line = changeLine(change, wanted, before);
+  outcome.value = line;
+  if (change.outcome === "unknown" || !wanted) {
     result.value = null;
     emit("state", null);
   }
   asking.value = null;
   reason.value = "";
+  busy.value = false;
   // 답이 무엇이든 다시 읽어 지금 상태를 보인다. 답을 받지 못했으면 다시 읽은 결과로 글을 고친다.
   const { next, applied } = await read();
   if (mine !== turn) return;
@@ -164,9 +168,17 @@ async function confirm(): Promise<void> {
         });
       }, props.lateMs ?? 3000);
     }
+  } else if (!wanted) {
+    if (reread.state === null) {
+      uncertain = wanted;
+    } else if (reread.state.enabled) {
+      const warning = afterUnknownLine(reread, wanted, true);
+      outcome.value = change.outcome === "refused"
+        ? { ...warning, text: `${warning.text} ${line.text}` }
+        : warning;
+    }
   }
   changing = null;
-  busy.value = false;
 }
 
 onUnmounted(() => {
@@ -213,7 +225,7 @@ watch(
     <p v-for="line in view.warnings" :key="line" class="small auto__warn" data-test="auto-warning">{{ line }}</p>
 
     <div v-if="asking === null" class="auto__buttons">
-      <button v-if="view.canTurnOff" type="button" class="auto__button" :disabled="busy || !engine.connected.value" data-test="auto-off" @click="ask('off')">자동 투자 끄기</button>
+      <button v-if="view.canTurnOff" type="button" class="auto__button" :disabled="busy" data-test="auto-off" @click="ask('off')">자동 투자 끄기</button>
       <button v-if="view.canTurnOn" type="button" class="auto__button" :disabled="busy" data-test="auto-on" @click="ask('on')">자동 투자 켜기</button>
       <button type="button" class="plain" :disabled="busy" data-test="auto-reload" @click="load">다시 읽기</button>
     </div>
@@ -231,7 +243,9 @@ watch(
       <button type="button" class="plain" :disabled="busy" data-test="auto-cancel" @click="cancel">취소</button>
     </div>
     <p v-if="busy" class="small muted" data-test="auto-busy">바꾸는 중</p>
-    <p v-if="outcome" class="small" :class="{ auto__warn: outcome.failed }" data-test="auto-result">{{ outcome.text }}</p>
+    <div aria-live="polite">
+      <p v-if="outcome" class="small" :class="{ auto__warn: outcome.failed }" data-test="auto-result">{{ outcome.text }}</p>
+    </div>
   </section>
 </template>
 

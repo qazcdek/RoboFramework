@@ -4,7 +4,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
-import type { AgentChange, AgentSource } from "../../../../src/desktop/main/contract";
+import type { AgentCardList, AgentChange, AgentResult, AgentSource } from "../../../../src/desktop/main/contract";
 import { createSampleSource } from "../../../../src/desktop/main/sample";
 import { sampleAgents } from "../../../../src/desktop/main/sampleAgents";
 import AgentsPanel from "../../../../src/desktop/renderer/AgentsPanel.vue";
@@ -284,6 +284,28 @@ describe("전략 카드 화면의 고친 점(M5-T3 평가, M5-T7)", () => {
     await flushPromises();
     expect(wrapper.get("[data-test=agents-result]").text()).toContain("다시 읽은 상태: 에이전트 도는 중.");
     expect(bridge.stopAgents).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  it("App: 느린 카드 목록이 시간 초과돼도 상태는 표시하고 모두 멈춤을 보낸다", async () => {
+    const base = createSampleSource(NOW);
+    let finishList!: (value: AgentResult<AgentCardList>) => void;
+    const slowList = new Promise<AgentResult<AgentCardList>>((resolve) => { finishList = resolve; });
+    const bridge = { ...base, listAgentCards: vi.fn(base.listAgentCards).mockReturnValueOnce(slowList), stopAgents: vi.fn(base.stopAgents) };
+    const wrapper = mount(App, { props: { bridge, refreshMs: 0, now: NOW } });
+    await flushPromises();
+    await wrapper.get("[data-test=menu-agents]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=agents-stop]").attributes("disabled")).toBeUndefined();
+    finishList({ data: null, failure: { code: "timeout", message: "늦음", from: "app" } });
+    await flushPromises();
+    expect(wrapper.get("[data-test=agents-headline]").text()).toBe("에이전트: 도는 중");
+    expect(wrapper.find("[data-test=agents-list-failure]").exists()).toBe(true);
+    expect(wrapper.find("[data-test=safety-unknown]").exists()).toBe(false);
+    await wrapper.get("[data-test=agents-stop]").trigger("click");
+    await flushPromises();
+    expect(bridge.stopAgents).toHaveBeenCalledOnce();
+    expect(wrapper.get("[data-test=agents-headline]").text()).toBe("에이전트: 멈춤");
     wrapper.unmount();
   });
 

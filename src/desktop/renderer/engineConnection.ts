@@ -13,7 +13,8 @@ export function provideEngineConnection(connected: Ref<boolean>, disconnect: () 
   const connection: EngineConnection = {
     connected: readonly(connected),
     reportFailure(code) {
-      if (code === "unreachable" || code === "dropped" || code === "timeout" || code === "unauthorized") {
+      // 한 조회의 시간 초과는 다른 요청이 엔진에 닿지 못한다는 뜻이 아니다.
+      if (code === "unreachable" || code === "dropped" || code === "unauthorized") {
         disconnect();
       }
     },

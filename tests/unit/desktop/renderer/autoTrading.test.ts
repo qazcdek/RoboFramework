@@ -40,7 +40,7 @@ describe("autoTradingView", () => {
   it("읽지 못했으면 켜짐이나 꺼짐이 아니라 모름이고, 끄기만 쓸 수 있다", () => {
     const view = autoTradingView({ state: null, failure: { code: "unreachable", message: "엔진에 닿지 못했다." } }, false);
     expect(view).toMatchObject({ tone: "unknown", headline: "자동 투자: 모름", lines: ["엔진에 닿지 못했다."], canTurnOff: true, canTurnOn: false });
-    expect(autoTradingView(null, false)).toMatchObject({ headline: "자동 투자: 모름", canTurnOff: false, canTurnOn: false });
+    expect(autoTradingView(null, false)).toMatchObject({ headline: "자동 투자: 모름", canTurnOff: true, canTurnOn: false });
     expect(autoTradingLabel(null)).toBe("자동 투자: 모름 (아래 칸에서 바꾼다)");
     expect(autoTradingLabel({ state: OFF, failure: null })).toBe("자동 투자: 꺼짐 (아래 칸에서 바꾼다)");
   });
@@ -99,8 +99,10 @@ describe("결과 글", () => {
   it("답을 받지 못한 뒤 다시 읽은 결과", () => {
     expect(afterUnknownLine({ state: OFF, failure: null }, false, false)).toEqual({ text: "다시 읽어 보니 꺼져 있다.", failed: false, claims: false });
     // 처음 다시 읽어 그대로면 엔진이 늦게 바꿀 수 있어 한 번 더 읽는다.
-    expect(afterUnknownLine({ state: ON, failure: null }, false, false)).toEqual({ text: LATE_RECHECK, failed: true, claims: null });
-    expect(afterUnknownLine({ state: ON, failure: null }, false, true)).toEqual({ text: "다시 읽어 보니 켜져 있다.", failed: false, claims: true });
+    expect(afterUnknownLine({ state: ON, failure: null }, false, false)).toEqual({
+      text: `자동 투자가 아직 켜져 있다. ${LATE_RECHECK}`, failed: true, claims: true,
+    });
+    expect(afterUnknownLine({ state: ON, failure: null }, false, true)).toEqual({ text: "자동 투자가 아직 켜져 있다.", failed: true, claims: true });
     expect(afterUnknownLine({ state: null, failure: { code: "timeout", message: "" } }, false, true).text).toContain("상태를 모른다");
   });
 });
