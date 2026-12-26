@@ -239,7 +239,15 @@ async function change(
     return;
   }
   const line = changeText(action, out, title);
-  if (out.outcome === "unknown") uncertain = changing;
+  if (out.outcome === "unknown") {
+    uncertain = changing;
+    if (action === "stop" || action === "resume") {
+      status.value = null;
+    } else {
+      list.value = null;
+      journal.value = null;
+    }
+  }
   changing = null;
   busy.value = false;
   // 멈춤과 다시 돎의 결과는 늘 보인다. 카드의 결정은 그사이 다른 카드를 열었으면 실패나 모름일 때만 보인다(글에 카드 제목이 있다).

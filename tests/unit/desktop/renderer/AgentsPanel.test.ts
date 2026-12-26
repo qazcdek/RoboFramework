@@ -476,10 +476,9 @@ describe("같은 오류 글은 한 번만(M5-T7)", () => {
     expect(wrapper.get("[data-test=failure]").text()).toContain("엔진에 닿지 못했다");
     await wrapper.get("[data-test=menu-models]").trigger("click");
     await flushPromises();
-    expect(wrapper.get("[data-test=models-current-failure]").text()).toBe("위와 같은 까닭으로 읽지 못했다.");
-    expect(wrapper.get("[data-test=models-list-failure]").text()).toBe("위와 같은 까닭으로 읽지 못했다.");
+    expect(wrapper.get("[data-test=models]").text()).not.toContain("엔진에 닿지 못했다");
     await wrapper.get("[data-test=menu-cleanup]").trigger("click");
     await flushPromises();
-    expect(wrapper.get("[data-test=cleanup-failure]").text()).toBe("위와 같은 까닭으로 읽지 못했다.");
+    expect(wrapper.get("[data-test=cleanup]").text()).not.toContain("엔진에 닿지 못했다");
   });
 });

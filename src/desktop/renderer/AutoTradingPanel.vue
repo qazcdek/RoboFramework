@@ -138,6 +138,10 @@ async function confirm(): Promise<void> {
   }
   if (mine !== turn) return;
   outcome.value = changeLine(change, wanted, before);
+  if (change.outcome === "unknown") {
+    result.value = null;
+    emit("state", null);
+  }
   asking.value = null;
   reason.value = "";
   // 답이 무엇이든 다시 읽어 지금 상태를 보인다. 답을 받지 못했으면 다시 읽은 결과로 글을 고친다.
