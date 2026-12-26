@@ -166,6 +166,30 @@ def test_unfilled_symbols_and_leftover_cash(tmp_path: Path) -> None:
     assert "- 못 사서 남은 돈이 평가금액의 7.0%다." in summary
 
 
+def test_blocked_sells_are_told_apart_from_the_rest(tmp_path: Path) -> None:
+    """막힌 매도로 그 밖이 음수가 되면 덜 들어오는 돈을 따로 적고, 줄들의 합은 그대로 주문 뒤 현금이다. 그 밖이 음수가
+    아니면 막힌 매도가 있어도 앞과 같은 줄이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+    """
+    orders = [
+        {**order("005930", "sell", "50", "100000", approved=False, reasons=("daily_order_value",)), "held_before": "50"},
+        {**order("000660", "sell", "50", "100000"), "held_before": "50"},
+    ]
+
+    def told(cash_after: str, target_cash: str) -> str:
+        content = preview(orders, cash_before="0", cash_after=cash_after, target_cash=target_cash)
+        loaded = read_preview(_written(tmp_path, content), DAY)
+        return summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES)
+
+    summary = told("4990000", "1")
+    assert "- 위험 관리가 막아 팔지 못하는 만큼 덜 들어오는 돈: -5,000,000원\n" in summary
+    assert "- 그 밖(막힌 매수, 주 단위 나머지, 수수료·세금 등): -10,000원" in summary
+    assert 10_000_000 - 5_000_000 - 10_000 == 4_990_000
+    plain = told("4990000", "0.1")
+    assert "덜 들어오는" not in plain and "- 그 밖(막힌 주문, 주 단위 나머지, 수수료·세금 등): 3,990,000원" in plain
+
+
 def test_symbols_without_names_show_codes_only(tmp_path: Path) -> None:
     """마스터 파일에 없는 종목, 데이터 폴더가 없거나 깨진 마스터 파일이면 코드만 적는다.
 
@@ -405,8 +429,19 @@ def test_rules_and_the_full_history_are_told(tmp_path: Path) -> None:
     assert told(full_history={"used": "full", "problem": None}) == told(full_history=None) == RULE_NOTE
     head, back = told(full_history={"used": "tested", "problem": None}).split("\n")
     assert head == RULE_NOTE and back.startswith("주의: ") and "시험한 길이로 배운 모델로 돌아갔다" in back
-    lines = told(full_history={"used": "full", "problem": "a\nb" + "x" * 5000}).split("\n")
-    assert len(lines) == 2 and lines[1].startswith("주의: ") and "a bx" in lines[1] and len(lines[1]) < 300
+
+    def problem(text: str) -> str:
+        head, line = told(full_history={"used": "full", "problem": text}).split("\n")
+        assert head == RULE_NOTE and line.startswith("주의: ") and len(line) < 300
+        return line.split("(목표는 냈다): ")[1]
+
+    # 경로와 예외의 글은 싣지 않는다.
+    denied = "PermissionError: [Errno 13] Permission denied: '/targets/full_history.json'"
+    assert problem(denied) == "파일이나 연결 문제(PermissionError)"
+    assert problem(f"ValueError: secret\nx; y: z; {denied}") == (
+        "계산이나 자료 문제(ValueError), 파일이나 연결 문제(PermissionError)")
+    assert problem("MemoryError: ") == "메모리 부족(MemoryError)"
+    assert problem("/a/b" + "x" * 5000) == problem("") == "까닭은 목표 서비스의 로그에 있음"
 
 
 def _journal(tmp_path: Path, lines: list[dict]) -> Path:

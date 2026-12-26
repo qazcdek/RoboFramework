@@ -599,9 +599,9 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 | `runs/<이름>/` | 건너뛴 회차, `given_up`, 창을 열지 못한 날, 성적표, 확인 추천, 쓴 돈(`calls.jsonl`, 15.7), 실패로 끝난 단위(`unit_failures.json`) |
 | 1층 확인 장부의 `leaks_summary.json` | 확인을 돌린 횟수. 에이전트 폴더 밖이고 읽기 전용으로 따로 붙는다 |
 
-- 멈췄는지는 [AgentPaths.stopped](../../../src/roboframework/agents/paths.py#AgentPaths.stopped) 한 곳에서만 정한다. 새 자리나 옛 자리에 `STOP`이 있으면(링크나 폴더라도) 멈춘 것이다. `control/`이 폴더가 아니거나 볼 수 없거나, 쓰던 폴더([used](../../../src/roboframework/agents/paths.py#AgentPaths.used): `locks/` 말고 2.3의 하위 폴더가 하나라도 있음)에 없어도 멈춘 것이다. `STOP`이 함께 사라졌을 수 있기 때문이다. 아직 쓴 적이 없는 폴더에 없으면 멈춘 것이 아니다.
+- 멈췄는지는 [AgentPaths.stopped](../../../src/roboframework/agents/paths.py#AgentPaths.stopped) 한 곳에서만 정한다. 새 자리나 옛 자리에 `STOP`이 있으면(링크나 폴더라도) 멈춘 것이다. `control/`이 폴더가 아니거나 볼 수 없거나, 쓰던 폴더([used](../../../src/roboframework/agents/paths.py#AgentPaths.used): `locks/` 말고 2.3의 하위 폴더가 하나라도 있음)에 없어도 멈춘 것이다. `STOP`이 함께 사라졌을 수 있기 때문이다. 아직 쓴 적이 없는 폴더에 없으면 멈춘 것이 아니다. `STOP`이 없다고 보면 `control/`과 `STOP` 둘을 한 번 더 본다. 보는 사이에 지우고 다시 만들어도 놓치지 않게 한다(지운 폴더의 번호(inode)를 새 폴더가 바로 다시 쓸 수 있어 번호만 견주지 않는다).
 - `prepare_folders`는 아직 쓴 적이 없는 폴더에만 `control/`을 만든다. 쓰던 폴더에서 사라졌으면 만들지 않는다. 사람이 `stop`이나 `resume`을 하면 생긴다. 다른 쓰기(결정, 카드, 보낸 기록, 거절로 끝난 회차의 까닭)가 먼저 만들게 되면 [keep_control](../../../src/roboframework/agents/paths.py#keep_control)이 `STOP`과 함께 만들어 멈춘 채로 둔다. 아직 쓴 적이 없는 폴더에는 `STOP` 없이 만들어, 첫 회차의 거절이 `runs/`만 남겨 모두 멈추는 일이 없다.
-- `STOP`이 든 `control/`은 한 번에 나타난다([make_stopped_control](../../../src/roboframework/agents/paths.py#make_stopped_control)). 에이전트 폴더 안의 임시 폴더(`.tmp-control-…`)에 `STOP`을 넣고 fsync한 뒤 `control`로 이름을 바꾼다. 그 사이에도 멈춤이 풀리지 않는다. 쓰기가 실패하면 임시 폴더를 치우고 `control/`은 없는 채라 멈춤이 그대로다. 도중에 죽어 남은 임시 폴더는 아무도 읽지 않는다. `stop`과 `keep_control`이 이것을 쓴다.
+- `STOP`이 든 `control/`은 한 번에 나타난다([make_stopped_control](../../../src/roboframework/agents/paths.py#make_stopped_control)). 에이전트 폴더 안의 임시 폴더(`.tmp-control-…`)에 `STOP`을 넣고 fsync한 뒤 `control`로 이름을 바꾼다. 그 사이에도 멈춤이 풀리지 않는다. 쓰기가 실패하면 임시 폴더를 치우고 `control/`은 없는 채라 멈춤이 그대로다. 도중에 죽어 남은 임시 폴더는 아무도 읽지 않고, 다음에 만들 때 한 시간([STALE_CONTROL_SECONDS](../../../src/roboframework/agents/paths.py#STALE_CONTROL_SECONDS))이 넘은 것만 치운다. 그보다 새것은 다른 프로세스가 만드는 중일 수 있어 두고, 그 프로세스가 한 시간 넘게 멈춰 있다가 이어져 폴더를 잃어도 이름 바꾸기가 실패할 뿐 멈춤은 그대로다. `stop`과 `keep_control`이 이것을 쓴다.
 - 옛 자리의 파일을 옮기는 코드는 없다(에이전트를 켠 적이 없음). 옛 자리에서 듣는 것은 `STOP`뿐이다.
 
 ### 13.3 설정

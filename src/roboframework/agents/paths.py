@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,10 @@ _FOLDER_NAMES = (*AGENT_NAMES, RANDOM_PROPOSER)
 # 사람의 손대기가 쓰는 것만 모은 폴더. 텔레그램 봇에는 이 폴더만 쓰기로 붙인다(나머지는 읽기 전용).
 # @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
 CONTROL_FOLDER = "control"
+_CONTROL_TEMP_PREFIX = ".tmp-control-"
+# 만들다 죽어 남은 임시 control 폴더로 보는 나이(초). 그보다 새것은 다른 프로세스가 만드는 중일 수 있다.
+# @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
+STALE_CONTROL_SECONDS = 3600
 _CONTROL_FOLDERS = (CONTROL_FOLDER, f"{CONTROL_FOLDER}/decisions")
 _FOLDERS = ("locks", "cards", "tools", "proposals", "views", "collect", "runs")
 
@@ -82,6 +87,20 @@ class AgentPaths:
                 return True
         except OSError:
             return True
+        if self._stop_seen():
+            return True
+        if control is None:
+            return False
+        try:  # 보는 사이에 control이 사라지거나 바뀌었으면 STOP이 없다고 본 것을 믿을 수 없다.
+            now = os.lstat(self.control_dir)
+        except OSError:
+            return True
+        if (now.st_dev, now.st_ino) != (control.st_dev, control.st_ino):
+            return True
+        # 지운 폴더의 번호를 새 폴더가 바로 다시 쓸 수 있어, 번호가 같아도 STOP을 한 번 더 본다.
+        return self._stop_seen()
+
+    def _stop_seen(self) -> bool:
         for path in (self.stop_file, self.old_stop_file):
             try:
                 os.lstat(path)
@@ -90,13 +109,7 @@ class AgentPaths:
             except OSError:
                 pass
             return True
-        if control is None:
-            return False
-        try:  # 보는 사이에 control이 사라지거나 바뀌었으면 STOP이 없다고 본 것을 믿을 수 없다.
-            now = os.lstat(self.control_dir)
-        except OSError:
-            return True
-        return (now.st_dev, now.st_ino) != (control.st_dev, control.st_ino)
+        return False
 
     @property
     def settings_file(self) -> Path:
@@ -202,12 +215,13 @@ def keep_control(paths: AgentPaths) -> None:
 def make_stopped_control(paths: AgentPaths) -> None:
     """`STOP`이 든 control 폴더를 한 번에 나타나게 만든다: 임시 폴더에 `STOP`을 넣은 뒤 이름을 바꾼다. 먼저 만들고 나중에
     쓰면 그 사이나 쓰기가 실패한 때 멈춤이 풀린다. 실패하면 임시 폴더를 치우고 예외를 낸다. 그 사이 다른 프로세스가 만든
-    비지 않은 control이 있으면 그것을 그대로 둔다.
+    비지 않은 control이 있으면 그것을 그대로 둔다. 만들다 죽어 STALE_CONTROL_SECONDS 넘게 남은 임시 폴더는 먼저 치운다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
     """
     paths.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temporary = Path(tempfile.mkdtemp(prefix=".tmp-control-", dir=paths.root))
+    _remove_stale_controls(paths.root)
+    temporary = Path(tempfile.mkdtemp(prefix=_CONTROL_TEMP_PREFIX, dir=paths.root))
     try:
         (temporary / paths.stop_file.name).touch(mode=0o600)
         _sync(temporary)
@@ -219,6 +233,16 @@ def make_stopped_control(paths: AgentPaths) -> None:
         _sync(paths.root)
     finally:
         shutil.rmtree(temporary, ignore_errors=True)
+
+
+def _remove_stale_controls(root: Path) -> None:
+    for path in root.glob(f"{_CONTROL_TEMP_PREFIX}*"):
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and time.time() - info.st_mtime > STALE_CONTROL_SECONDS:
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _sync(folder: Path) -> None:

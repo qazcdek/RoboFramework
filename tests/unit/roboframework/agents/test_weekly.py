@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,7 @@ from roboframework.agents.cards import CardStatus, CardStore, new_card_record
 from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.files import append_line
 from roboframework.agents.journal import card_journal
-from roboframework.agents.paths import keep_control
+from roboframework.agents.paths import STALE_CONTROL_SECONDS, keep_control, make_stopped_control
 from roboframework.agents.rounds import note_refusal
 from roboframework.agents.weekly import (
     BUTTON_REJECT_PREFIX,
@@ -696,3 +697,51 @@ def test_control_vanishing_during_the_look_is_a_stop(paths: AgentPaths, monkeypa
         with monkeypatch.context() as patch:
             patch.setattr(os, "lstat", look)
             assert paths.stopped() and moved
+
+
+def test_a_remade_control_with_the_same_inode_is_looked_at_again(paths: AgentPaths, monkeypatch) -> None:
+    """한 번의 부름 안에 control을 지우고 `STOP`과 함께 다시 만들었는데 폴더의 번호(inode)가 같아도 멈춤으로 본다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
+    """
+    real = os.lstat
+    first = real(paths.control_dir)
+    remade: list[bool] = []
+
+    def look(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(path) == paths.control_dir:
+            return first  # 새 폴더가 지운 폴더의 번호를 다시 쓴 것과 같다.
+        if Path(path) == paths.old_stop_file and not remade:  # 새 자리의 STOP이 없다고 본 바로 뒤
+            remade.append(True)
+            shutil.rmtree(paths.control_dir)
+            make_stopped_control(paths)
+        return real(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "lstat", look)
+        assert paths.stopped() and remade
+    resume(paths)
+    assert not paths.stopped()
+
+
+def test_stale_temporary_controls_are_removed_and_fresh_ones_kept(paths: AgentPaths, tmp_path: Path) -> None:
+    """만들다 죽어 남은 옛 임시 폴더는 다음에 만들 때 치운다. 새것(다른 프로세스가 만드는 중), 링크와 그 너머, 다른 이름은 둔다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
+    """
+    old, fresh, other = (paths.root / name for name in (".tmp-control-old", ".tmp-control-new", ".tmp-other"))
+    outside = tmp_path / "outside"
+    for folder in (old, fresh, other, outside):
+        folder.mkdir()
+        (folder / "STOP").touch()
+    now = time.time()
+    for folder, age in ((old, 60), (fresh, -60), (other, 60), (outside, 60)):
+        os.utime(folder, (now, now - STALE_CONTROL_SECONDS - age))
+    link = paths.root / ".tmp-control-link"
+    link.symlink_to(outside)
+    os.utime(link, (now, now - 2 * STALE_CONTROL_SECONDS), follow_symlinks=False)
+    shutil.rmtree(paths.control_dir)
+    keep_control(paths)
+    assert paths.stopped() and paths.stop_file.exists()
+    assert not old.exists() and link.is_symlink()
+    assert all((folder / "STOP").exists() for folder in (fresh, other, outside))

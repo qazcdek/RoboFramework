@@ -421,6 +421,14 @@ def _summary(
     kept = _kept_over_target(preview)
     # 원 단위로 적은 줄들의 합이 적은 주문 뒤 현금과 꼭 같도록 그 밖을 반올림한 값들로 셈한다.
     other = _rounded(preview.cash_after) - _rounded(model_cash) - _rounded(leftover) + _rounded(kept)
+    rest = "막힌 주문"
+    unsold = _rounded(_total([order for order in blocked if order.side == "sell"]))
+    if unsold == 0 or other >= 0:
+        unsold = Decimal(0)
+    else:
+        # 막힌 매도 때문에 그 밖이 음수면 따로 적는다(그 밖만으로는 왜 현금이 적은지 알 수 없다).
+        other += unsold
+        rest = "막힌 매수"
     lines = [
         *head,
         f"앞서 보낸 주문 목록 메시지: {listed}개",
@@ -433,7 +441,8 @@ def _summary(
         f"- {'목표' if method == CASH_NOTE else '모델이 정한'} 현금 {_percent(preview.target_cash)}: {_won(model_cash)}",
         f"- 못 사서 남은 돈: {_won(leftover)}",
         *_kept_lines(kept),
-        f"- 그 밖(막힌 주문, 주 단위 나머지, 수수료·세금 등): {_won(other)}",
+        *([f"- 위험 관리가 막아 팔지 못하는 만큼 덜 들어오는 돈: {_won(-unsold)}"] if unsold else []),
+        f"- 그 밖({rest}, 주 단위 나머지, 수수료·세금 등): {_won(other)}",
     ]
     if preview.unfilled:
         weight = sum((item.target_weight for item in preview.unfilled), Decimal(0))

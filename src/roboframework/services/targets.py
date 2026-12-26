@@ -5,10 +5,12 @@
 @doc: knowledge/semantic/design/Deploy.md#137-목표-서비스
 """
 
+import builtins
 import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 from collections.abc import Callable, Mapping
@@ -60,7 +62,9 @@ WAITING = "waiting"
 CALENDAR_WRONG = "휴장일 목록이 틀려 기다리지 않음"
 _PREVIOUS_DAY_LOOKBACK = 30
 # 승인 글에 적는 견줌의 문제의 길이 한도.
-_PROBLEM_LIMIT = 200
+# full_history.problem에서 갈래로 옮길 예외의 이름. 글의 일부를 이름으로 읽지 않게 아는 끝만 본다.
+_ERROR_NAME = re.compile(r"(?:^|; )([A-Za-z_]\w*(?:Error|Exception|Refused|Stopped|Exit|Interrupt))(?=:|;|$)")
+_PROBLEM_NAMES = 3
 # 그날 앞의 가장 늦은 KOSPI 종가를 찾을 때 보는 기간.
 _CLOSE_LOOKBACK = timedelta(days=60)
 
@@ -416,7 +420,7 @@ class TargetsLoop:
                         "the allocation policy learned on layer 1 attempt %s, but the targets of %s use attempt %s",
                         used.learned_on, day, used.attempt,
                     )
-                for note in full_history_notes(settings.targets_dir / name):
+                for note in full_history_notes(settings.targets_dir / name, whole=True):
                     _LOG.warning("targets of %s: %s", day, note)
         elif refusal_reason(result) == "stale_calendar" and calendar_is_wrong(self._calendar, day, last):
             # 휴장이라는 날에 종가가 있다. 기다려도 낫지 않는다(13.7.2).
@@ -507,8 +511,10 @@ def _content(target: Path | Mapping[str, Any]) -> Mapping[str, Any] | None:
     return target if isinstance(target, Mapping) else None
 
 
-def full_history_notes(target: Path | Mapping[str, Any]) -> list[str]:
+def full_history_notes(target: Path | Mapping[str, Any], *, whole: bool = False) -> list[str]:
     """모든 날로 다시 배운 목표에서 사람에게 알릴 줄: 시험한 길이로 돌아감, 두 길이를 견주지 못함. 없으면 빈 목록이다.
+
+    문제는 갈래와 예외의 이름만 적는다. 온 글에는 경로와 예외의 글이 있어 `whole`일 때만(로그) 싣는다.
 
     @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
     """
@@ -521,11 +527,24 @@ def full_history_notes(target: Path | Mapping[str, Any]) -> list[str]:
         notes.append("모든 날로 배운 모델이 뚜렷이 못해, 시험한 길이로 배운 모델로 돌아갔다.")
     problem = found.get("problem")
     if problem is not None:
-        # 승인 글의 길이 한도를 넘겨 그날을 막지 않게 한 줄로 줄인다.
-        text = " ".join(str(problem).split())
-        text = text if len(text) <= _PROBLEM_LIMIT else text[: _PROBLEM_LIMIT - 1] + "…"
+        text = " ".join(str(problem).split()) if whole else _problem_kinds(str(problem))
         notes.append(f"모든 날로 배운 모델과 시험한 길이의 모델을 견주거나 적지 못했다(목표는 냈다): {text}")
     return notes
+
+
+def _problem_kinds(problem: str) -> str:
+    """`이름: 글; 이름: 글` 꼴의 문제에서 갈래와 예외의 이름만. 이름을 못 찾으면 글을 싣지 않고 로그를 보라고 한다."""
+    names = list(dict.fromkeys(_ERROR_NAME.findall(problem)))[:_PROBLEM_NAMES]
+    return ", ".join(f"{_error_kind(name)}({name})" for name in names) or "까닭은 목표 서비스의 로그에 있음"
+
+
+def _error_kind(name: str) -> str:
+    found = getattr(builtins, name, None)
+    if isinstance(found, type) and issubclass(found, OSError):
+        return "파일이나 연결 문제"
+    if found is MemoryError:
+        return "메모리 부족"
+    return "계산이나 자료 문제"
 
 
 def _follows(settings: TargetsServiceSettings, used: UsedAttempt) -> bool:
@@ -536,7 +555,7 @@ def _follows(settings: TargetsServiceSettings, used: UsedAttempt) -> bool:
         return False
     if settings.attempt is None:
         return True
-    return used.attempt == settings.attempt and (settings.full_history is None or used.has_full_history)
+    return used.attempt == settings.attempt and used.has_full_history == (settings.full_history is not None)
 
 
 def _another_targets(settings: TargetsServiceSettings, used: UsedAttempt) -> str:
@@ -548,6 +567,8 @@ def _another_targets(settings: TargetsServiceSettings, used: UsedAttempt) -> str
         wanted = "순위 1위가" if settings.attempt is None else f"굳힌 1층 시도 {settings.attempt}번이"
         return f"{wanted} 아니라 1층이 없는 현금 목표"
     if used.attempt == settings.attempt:
+        if settings.full_history is None:
+            return "모든 날로 다시 배우기를 껐는데 그 길로 만든 목표"
         return "모든 날로 다시 배우지 않은 모델로 만든 목표"
     return f"굳힌 1층 시도 {settings.attempt}번이 아니라 {used.attempt}번으로 만든 목표"
 
@@ -570,8 +591,11 @@ def made_with_another(settings: TargetsServiceSettings, now: datetime) -> str | 
         wanted = "the top of the ranking" if settings.attempt is None else settings.attempt
         return (
             f"the targets of {day} were already made with layer 1 attempt {NO_LAYER1} (only cash), not {wanted};"
-            " if they are used, every holding is sold"
+            " if they are used, every holding is sold. Send /auto off to stop the orders of the day;"
+            " to make the targets again, follow Deploy.md 13.7.4"
         )
+    if found.attempt == settings.attempt and settings.full_history is None:
+        return f"the targets of {day} were already made with the full history, but {FULL_HISTORY_ENV} is off"
     if found.attempt == settings.attempt:
         return (
             f"the targets of {day} were already made without the full history; {FULL_HISTORY_ENV} does not change them"

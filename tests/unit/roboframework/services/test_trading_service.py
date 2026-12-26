@@ -525,6 +525,33 @@ def test_old_state_without_a_copy_calls_neither_preview_nor_order(tmp_path: Path
         assert world.days.read(DAY).order == {"status": "skipped", "detail": "no approved copy"}
 
 
+def test_making_the_targets_again_needs_the_day_state_removed_too(tmp_path: Path) -> None:
+    """매매 서비스가 목표를 받은 뒤에는 목표 폴더의 파일 둘을 치워도 받은 사본을 쓴다. 그날의 상태 파일도 치우면 새 목표를
+    받는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+    world = World(tmp_path)
+    world.at(kst(DAY, 7, 30))
+    original = world.settings.targets_dir / f"{DAY}.json"
+    copy = world.settings.trading_dir / "service" / "targets" / f"{DAY}.json"
+
+    def make_again(content: str) -> None:
+        original.unlink()
+        (world.settings.targets_dir / "service" / f"{DAY}.json").unlink()
+        world.targets_at(kst(DAY, 7, 40))
+        original.write_text(content)
+        world.trading_at(kst(DAY, 7, 41))
+
+    make_again('{"attempt": 33}')
+    assert copy.read_text() == "{}"
+    (world.settings.trading_dir / "service" / "days" / f"{DAY}.json").unlink()
+    make_again('{"attempt": 34}')
+    assert copy.read_text() == '{"attempt": 34}'
+    world.trading_at(kst(DAY, 8))
+    assert world.outbox()[-1]["request_id"] == f"trade-{DAY}"
+
+
 def test_confirmation_compares_with_the_previous_run(tmp_path: Path) -> None:
     """주문 기록에 전날 회차가 있으면 확인 요청의 요약에 전날 대비 평가금액과 새로 사는 종목을 적는다.
 

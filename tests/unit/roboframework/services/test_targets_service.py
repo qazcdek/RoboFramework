@@ -632,6 +632,8 @@ def test_files_already_made_another_way_are_told(tmp_path: Path) -> None:
     assert "attempt none (only cash), not 33" in str(told(CASH_FILE, attempt=33))
     assert "without the full history" in str(told({"attempt": 33}, attempt=33, full_history=full))
     assert told({"attempt": 33, "full_history": {"used": "tested"}}, attempt=33, full_history=full) is None
+    assert "with the full history, but" in str(told({"attempt": 33, "full_history": {"used": "full"}}, attempt=33))
+    assert "/auto off" in str(told(CASH_FILE)) and "13.7.4" in str(told(CASH_FILE, attempt=33))
 
 
 def test_the_real_command_makes_the_cash_targets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -667,12 +669,15 @@ def test_full_history_is_passed_only_when_on(tmp_path: Path, caplog: pytest.LogC
         assert main(["run", "targets"], environ={**on, **wrong}, stop=_stopped()) == 2
 
     setup.settings = TargetsServiceSettings.from_env(on)
-    args, result = _made(setup, {"attempt": 33, "full_history": {"used": "tested", "problem": "x"}}, DAY)
+    args, result = _made(setup, {"attempt": 33, "full_history": {"used": "tested", "problem": "OSError: /a/b"}}, DAY)
     assert args[args.index("--full-history"):] == [
         "--full-history", "--confirmation-dir", str(tmp_path / "CONFIRMATION"), "--holdout-dir", str(tmp_path / "HOLDOUT")]
-    assert result["status"] == "done" and "돌아갔다" in caplog.text and "견주거나" in caplog.text
+    assert result["status"] == "done" and "돌아갔다" in caplog.text and "OSError: /a/b" in caplog.text
     _, result = _made(setup, {"attempt": 33}, NEXT)
     assert result == {"status": "failed", "detail": "모든 날로 다시 배우지 않은 모델로 만든 목표"}
+    setup.settings = dataclasses.replace(setup.settings, full_history=None)
+    _, result = _made(setup, {"attempt": 33, "full_history": {"used": "tested"}}, date(2027, 1, 6))
+    assert result == {"status": "failed", "detail": "모든 날로 다시 배우기를 껐는데 그 길로 만든 목표"}
 
 
 # ---- 13.7.2 묵은 종가로 거부된 날 다시 만들기 ----
