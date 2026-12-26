@@ -1,5 +1,5 @@
 """서비스 실행기의 명령줄: `run <서비스>`, `book homework`, `healthcheck`, `status`, `split-secrets`,
-`docker-cleanup`, `engine-api`, `gpu-check`.
+`docker-cleanup`, `engine-api`, `gpu-check`, `agents`.
 
 @doc: knowledge/semantic/design/Deploy.md#6-명령줄
 """
@@ -60,6 +60,12 @@ def main(
         return run_cli(args.action, as_json=args.json, environ=env)
     if args.command == "engine-api":
         return _engine_api(args, env)
+    if args.command == "agents":
+        from roboframework.services.agent_schedule import run_cli as run_agents
+
+        return run_agents(
+            args.action, job=args.job, dry_run=args.dry_run, as_json=args.json, environ=env
+        )
     return _healthcheck(env)
 
 
@@ -107,6 +113,17 @@ def _build_parser() -> argparse.ArgumentParser:
     api.add_argument("--env-file", help="env file to read (default: .env in this folder)")
     api.add_argument("--port", type=int, default=8731)
     api.add_argument("--json", action="store_true", help="write one JSON object")
+    agents = commands.add_parser(
+        "agents", help="install, show, stop or remove the agent systemd user timers"
+    )
+    agents.add_argument(
+        "action", choices=["install", "status", "stop", "uninstall", "run", "quiet"]
+    )
+    agents.add_argument("job", nargs="?", help="agent job name for run")
+    agents.add_argument(
+        "--dry-run", action="store_true", help="install: show the files and commands only"
+    )
+    agents.add_argument("--json", action="store_true", help="write one JSON object")
     gpu = commands.add_parser(
         "gpu-check", help="exit 0 if PyTorch and XGBoost both compute on an NVIDIA GPU"
     )
@@ -330,8 +347,15 @@ def _run_telegram(
     try:
         telegram_settings = TelegramServiceSettings.from_env(environ)
         folder = TelegramFolder(telegram_settings.telegram_dir)
+        # 에이전트 창구(Deploy.md 14.7). 끈 때(처음 값)는 None이고 연결도 고리도 이 기능 전과 같다.
+        agents = _agents_desk(telegram_settings.telegram_dir, environ, stop)
+        connection: type[TelegramBot] = TelegramBot
+        if agents is not None:
+            from roboframework.services.telegram_agents_bot import AgentsTelegramBot
+
+            connection = AgentsTelegramBot
         # 받기의 429에서도 잠들지 않는다(14.2). 보내기는 모두 기다리지 않는 보내기(quick)다.
-        bot = TelegramBot.from_env(
+        bot = connection.from_env(
             state_path=folder.state_file, environ=environ, lookup=_lookup(environ), max_rate_limit_retries=0
         )
         with TelegramLock(folder):
@@ -348,7 +372,11 @@ def _run_telegram(
                 clock=_utc_now,
                 trading_dir=_trading_dir(environ),
                 feedback=desk,
+                agents=agents,  # type: ignore[arg-type]
             )
+            if agents is not None:
+                agents.start()  # type: ignore[attr-defined]
+                _logger.info("agents desk (weekly summary, /agents, /card) is on")
             _logger.info("telegram folder %s", folder.folder)
             return run_service(ServiceRole.TELEGRAM, settings, stop, work=loop.run)
     except (ValueError, OSError, TelegramError) as error:
@@ -357,6 +385,17 @@ def _run_telegram(
     except TelegramInUseError as error:
         _logger.error("%s", error)
         return EXIT_DATA_FOLDER_IN_USE
+
+
+def _agents_desk(telegram_dir: Path, environ: Mapping[str, str], stop: threading.Event) -> object | None:
+    """에이전트 창구(Deploy.md 14.7)를 만든다. 켜는 값이 없으면 그 모듈을 가져오지 않고 None이다."""
+    if not environ.get("ROBOFRAMEWORK_TELEGRAM_AGENTS", "").strip():
+        return None
+    from roboframework.services.telegram_agents import AgentsDesk, ChildRunner, agents_dir
+
+    if agents_dir(environ) is None:
+        return None
+    return AgentsDesk(telegram_dir, ChildRunner(environ), stop, clock=_utc_now)
 
 
 def _feedback_desk(bot: object, folder: object, environ: Mapping[str, str]) -> object | None:

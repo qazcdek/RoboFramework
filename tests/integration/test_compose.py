@@ -30,6 +30,8 @@ HOMEWORK_FILE = DEPLOY / "compose.homework.yaml"
 TRADING_FILE = DEPLOY / "compose.trading.yaml"
 TRADING_ALLOCATION_FILE = DEPLOY / "compose.trading.allocation.yaml"
 TRADING_SECRETS_FILE = DEPLOY / "compose.trading.secrets.yaml"
+TRADING_FEEDBACK_FILE = DEPLOY / "compose.trading.feedback.yaml"
+TRADING_AGENTS_FILE = DEPLOY / "compose.trading.agents.yaml"
 REALTIME_FILE = DEPLOY / "compose.realtime.yaml"
 REALTIME_SECRETS_FILE = DEPLOY / "compose.realtime.secrets.yaml"
 SERVICES = ("training", "inference")
@@ -674,3 +676,150 @@ def test_trading_allocation_overlay_mounts_the_allocation_and_model_folders(tmp_
     moved.mkdir()
     relocated = compose_config(TRADING_FILE, {**chosen, "ROBOFRAMEWORK_ALLOCATION_DIR": str(moved)}, TRADING_ALLOCATION_FILE)
     assert _volumes(relocated["targets"])["/allocations"] == (str(moved), True)
+
+
+def test_agents_overlay_mounts_the_agents_folder_on_the_bot_only(tmp_path: Path) -> None:
+    """14.7절: 기본 구성의 봇에는 에이전트 폴더와 켜는 값이 없다. 덧붙임 구성이 봇에만 에이전트 폴더를 쓰기로 붙이고
+    켜는 값을 넘기며, 목표와 매매 컨테이너와 봇의 다른 붙임은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {k: v for k, v in _folders(tmp_path).items() if not k.startswith("KIS_")}
+    for name in ("targets", "trading", "risk", "telegram", "agents"):
+        (tmp_path / name).mkdir()
+        env[f"ROBOFRAMEWORK_{name.upper()}_DIR"] = str(tmp_path / name)
+    (tmp_path / "risk" / "risk.toml").write_text("")
+    for name, file in (("RESEARCH_SETTINGS", "research.json"), ("MARKET_HOLIDAYS", "holidays.json")):
+        (tmp_path / file).write_text("{}")
+        env[f"ROBOFRAMEWORK_{name}"] = str(tmp_path / file)
+    env |= {"TELEGRAM_CHAT_ID": "1", "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""}
+    env["ROBOFRAMEWORK_COLLECTION_USER"] = _host_user()
+
+    # .env에 에이전트 폴더와 켜는 값이 있어도 기본 구성의 봇에는 넘어가지 않는다.
+    plain = compose_config(TRADING_FILE, {**env, "ROBOFRAMEWORK_TELEGRAM_AGENTS": "on"})
+    for service in plain.values():
+        assert "/agents" not in _volumes(service)
+        assert not any("AGENTS" in name for name in service["environment"])
+
+    services = compose_config(TRADING_FILE, env, TRADING_AGENTS_FILE)
+    telegram = services["telegram"]
+    assert _volumes(telegram) == {**_volumes(plain["telegram"]), "/agents": (env["ROBOFRAMEWORK_AGENTS_DIR"], False)}
+    assert telegram["environment"] == {
+        **plain["telegram"]["environment"],
+        "ROBOFRAMEWORK_TELEGRAM_AGENTS": "on",
+        "ROBOFRAMEWORK_AGENTS_DIR": "/agents",
+    }
+    for name in ("targets", "trading"):
+        assert _volumes(services[name]) == _volumes(plain[name])
+        assert services[name]["environment"] == plain[name]["environment"]
+
+
+def _feedback_env(tmp_path: Path) -> dict[str, str]:
+    """매매 구성과 피드백 덧붙임 구성이 요구하는 폴더. 텔레그램 폴더의 보낼 함과 답 파일에는 표시 파일을 둔다."""
+    env = {k: v for k, v in _folders(tmp_path).items() if not k.startswith("KIS_")}
+    for name in ("targets", "trading", "risk", "telegram", "llm"):
+        (tmp_path / name).mkdir()
+        env[f"ROBOFRAMEWORK_{name.upper()}_DIR"] = str(tmp_path / name)
+    (tmp_path / "risk" / "risk.toml").write_text("")
+    for name, file in (("RESEARCH_SETTINGS", "research.json"), ("MARKET_HOLIDAYS", "holidays.json")):
+        (tmp_path / file).write_text("{}")
+        env[f"ROBOFRAMEWORK_{name}"] = str(tmp_path / file)
+    telegram = tmp_path / "telegram"
+    for folder in ("outbox", "answers", "feedback/context", "feedback/inbox", "feedback/interpreted",
+                   "feedback/held", "feedback/closed", "feedback/sent", "feedback/done"):
+        (telegram / folder).mkdir(parents=True)
+        (telegram / folder / "marker.json").write_text("{}")
+    home = tmp_path / "home"
+    (home / ".config/roboframework").mkdir(parents=True)
+    (home / ".local/share/roboframework").mkdir(parents=True)
+    (home / ".config/roboframework/secrets.key").write_text("not a key")
+    (home / ".local/share/roboframework/secrets-feedback.json").write_text("{}")
+    env |= {"TELEGRAM_CHAT_ID": "1", "HOME": str(home), "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": "",
+            "TELEGRAM_BOT_TOKEN": "fake-token", "KIS_PAPER_APP_KEY": "fake-key", "KIS_PAPER_APP_SECRET": "fake",
+            "ROBOFRAMEWORK_COLLECTION_USER": _host_user()}
+    return env
+
+
+def test_feedback_overlay_mounts_only_the_feedback_folders_and_its_key(tmp_path: Path) -> None:
+    """F7(13.12절): 피드백 컨테이너는 덧붙임 구성을 줄 때만 있고(처음은 끔), context·inbox는 읽기 전용, interpreted와
+    LLM 폴더만 쓰기, 키는 피드백용 저장 파일뿐이다. 보낼 함·답 파일·계좌·위험 관리·목표·데이터 폴더, 증권사 키와
+    텔레그램 토큰이 없다. 다른 세 서비스는 덧붙여도 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = _feedback_env(tmp_path)
+    plain = compose_config(TRADING_FILE, env, TRADING_SECRETS_FILE)
+    assert "feedback" not in plain
+    services = compose_config(TRADING_FILE, env, TRADING_SECRETS_FILE, TRADING_FEEDBACK_FILE)
+    assert set(services) == {"targets", "trading", "telegram", "feedback"}
+    for name in ("targets", "trading", "telegram"):
+        assert _volumes(services[name]) == _volumes(plain[name])
+        assert services[name]["environment"] == plain[name]["environment"]
+    feedback = services["feedback"]
+    telegram = env["ROBOFRAMEWORK_TELEGRAM_DIR"]
+    assert _volumes(feedback) == {
+        "/feedback/context": (f"{telegram}/feedback/context", True),
+        "/feedback/inbox": (f"{telegram}/feedback/inbox", True),
+        "/feedback/interpreted": (f"{telegram}/feedback/interpreted", False),
+        "/llm": (env["ROBOFRAMEWORK_LLM_DIR"], False),
+        SECRET_PATHS["ROBOFRAMEWORK_SECRETS_KEY_FILE"]: (str(tmp_path / "home/.config/roboframework/secrets.key"), True),
+        SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]: (
+            str(tmp_path / "home/.local/share/roboframework/secrets-feedback.json"), True),
+    }
+    sources = [item["source"] for item in feedback["volumes"]]
+    for hidden in ("trading", "risk", "targets", "data", "journal"):
+        assert all(not source.startswith(env[f"ROBOFRAMEWORK_{hidden.upper()}_DIR"]) for source in sources)
+    assert telegram not in sources  # 텔레그램 폴더 전체(보낼 함, 답 파일)는 붙이지 않는다
+    assert feedback["environment"] == {
+        "ROBOFRAMEWORK_HEARTBEAT_INTERVAL": "10",
+        "ROBOFRAMEWORK_FEEDBACK_DIR": "/feedback",
+        "ROBOFRAMEWORK_LLM_DIR": "/llm",
+        **SECRET_PATHS,
+    }
+    assert feedback["entrypoint"] == ["python", "-m", "roboframework.feedback"]
+    assert feedback["command"] == ["run"]
+    assert feedback["healthcheck"]["test"] == ["CMD", "python", "-m", "roboframework.feedback", "healthcheck"]
+    assert feedback["image"] == TEST_IMAGES["ROBOFRAMEWORK_COLLECTION_IMAGE"]
+    assert feedback["read_only"] is True and feedback["user"] == _host_user()
+    assert feedback["cap_drop"] == ["ALL"] and "deploy" not in feedback
+    moved = compose_config(TRADING_FILE, {**env, "ROBOFRAMEWORK_FEEDBACK_SECRETS_FILE": str(tmp_path / "f.json")},
+                           TRADING_SECRETS_FILE, TRADING_FEEDBACK_FILE)
+    assert _volumes(moved["feedback"])[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]][0] == str(tmp_path / "f.json")
+
+
+def test_feedback_container_sees_only_its_folders_and_no_broker_or_bot_keys(tmp_path: Path) -> None:
+    """F7(13.12절): 진짜 컨테이너 안에서 보낼 함·답 파일·봇 표시·계좌·위험 관리·목표 폴더가 보이지 않고,
+    context·inbox는 쓸 수 없고 interpreted만 쓸 수 있으며, 환경에 증권사 키와 텔레그램 토큰이 없다. LLM은 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = _feedback_env(tmp_path)
+    files = ["-f", str(TRADING_FILE), "-f", str(TRADING_SECRETS_FILE), "-f", str(TRADING_FEEDBACK_FILE)]
+    name = _project_name()
+    check = (
+        "import os, json, pathlib\n"
+        "def writable(p):\n"
+        "    try:\n"
+        "        (pathlib.Path(p) / 'probe.json').write_text('{}'); return True\n"
+        "    except OSError:\n"
+        "        return False\n"
+        "root = pathlib.Path('/')\n"
+        "print(json.dumps({'root': sorted(x.name for x in root.iterdir()),"
+        " 'feedback': sorted(x.name for x in pathlib.Path('/feedback').iterdir()),"
+        " 'env': sorted(os.environ), 'context': writable('/feedback/context'),"
+        " 'inbox': writable('/feedback/inbox'), 'interpreted': writable('/feedback/interpreted')}))\n"
+    )
+    try:
+        run_docker("compose", *files, "-p", name, "build", "feedback", env=env)
+        done = run_docker("compose", *files, "-p", name, "run", "--rm", "--no-deps", "--entrypoint", "python",
+                          "feedback", "-c", check, env=env)
+    finally:
+        run_docker("compose", *files, "-p", name, "down", "--remove-orphans", "--timeout", "10", env=env,
+                   check=False)
+    seen = json.loads(done.stdout.strip().splitlines()[-1])
+    assert seen["feedback"] == ["context", "inbox", "interpreted"]
+    assert not {"telegram", "trading", "risk", "targets", "data", "journal"} & set(seen["root"])
+    assert not any(name.startswith(("KIS_", "TELEGRAM_")) for name in seen["env"])
+    assert seen["context"] is False and seen["inbox"] is False and seen["interpreted"] is True
+    assert (tmp_path / "telegram/feedback/interpreted/probe.json").exists()
+    assert not (tmp_path / "telegram/outbox/probe.json").exists()

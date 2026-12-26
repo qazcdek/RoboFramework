@@ -329,3 +329,26 @@ def test_status_shows_waiting_for_the_evening_bars(tmp_path: Path) -> None:
     assert "  저녁 일봉을 기다림(2026-12-14 20:30 KST 예정분)" in lines
     assert not any("기다림" in line for line in flows_status_lines(world.data_dir, ("investor",),
                                                                   enabled_jobs=(MASTER,), now=kst(14, 21)))
+
+
+def test_alert_after_seven_clears_the_pending_one(tmp_path: Path) -> None:
+    """06:59에 미뤄 둔 알림이 남은 채 07시 뒤의 실패가 먼저 알리면, 미뤄 둔 글을 비워 그날 두 번 보내지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#88-시세-밖-자료의-날마다-갱신
+    """
+    world = World(tmp_path, kst(15, 7, 1))
+    state = CollectionState(world.data_dir)
+    flows = DailyFlows(world.data_dir, ("investor",), lambda: OK, state, JOBS, telegram_dir=world.telegram_dir,
+                       clock=lambda: world.now)
+    flows._put(FlowsState(problem="RuntimeError", failures=3,
+                          pending_alert="[수집] 시세 밖 자료를 3번 이어서 받지 못했다: RuntimeError"))
+    flows._put(flows._alert(replace(flows.state, failures=4), world.now))
+    assert flows.state.pending_alert is None
+    world.now = kst(15, 7, 2)
+    flows._send_pending(world.now)
+    assert world.notices() == ["[수집] 시세 밖 자료를 4번 이어서 받지 못했다: RuntimeError"]
+
+    # 옛 판이 비우지 않고 남긴 상태(그날 이미 알림)를 만나도 보내지 않고 비운다.
+    flows._put(replace(flows.state, pending_alert="[수집] 남은 글"))
+    flows._send_pending(kst(15, 8))
+    assert len(world.notices()) == 1 and flows.state.pending_alert is None

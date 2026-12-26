@@ -14,6 +14,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -908,11 +909,157 @@ def test_switched_off_does_not_order_a_day_the_on_version_handled(tmp_path: Path
                                            "reason": "approved_revision", "request_id": f"{LIST}-r1",
                                            "adjust_sha256": "a" * 64}))
     other.at(9, 1)
-    assert other.orders() == [] and other.state().order["detail"] == "feedback_switched_off"
+    # 켠 판이 주문 명령을 부른 뒤 죽은 날이다. 나갔을 수 있으므로 "주문하지 않았다"고 말하지 않는다.
+    assert other.orders() == [] and other.state().order["detail"] == "order_unconfirmed"
+    assert other.state().order["previous"]["plan"] == "revised"
+    assert "주문하지 않았다" not in other.texts()[-1]
 
 
 class _Die(BaseException):
     """시험에서 죽는 것을 흉내 낸다."""
+
+
+UNCONFIRMED = ("[모의매매] 2027-01-04 주문 단계를 시작한 기록이 남아 있는데 피드백 설정이 바뀌어 다시 부르지 않았다. "
+               "주문이 나갔는지 확인하지 못했으니 증권사 앱에서 확인한다.")
+
+
+class _DieAfterOrder:
+    """주문 명령(시험 회차가 아닌 `run`)을 부른 바로 뒤에 죽는 명령. 주문은 이미 나갔다."""
+
+    def __init__(self, real: Any) -> None:
+        self.real = real
+
+    def __call__(self, module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        result = self.real(module, args, timeout, interruptible)
+        if module == "roboframework.trading" and args and args[0] == "run" and "--dry-run" not in args:
+            raise _Die
+        return result
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.real, name)
+
+
+def test_on_version_dies_after_ordering_and_off_version_does_not_say_not_ordered(tmp_path: Path) -> None:
+    """켠 판이 바뀐 안을 주문한 직후 죽고 끈 판으로 켜면, 다시 부르지 않고 주문이 나갔는지 모른다고 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13114-옛-판과-되돌리기
+    """
+    world = FeedbackWorld(tmp_path)
+    world.press(_revise(world))
+    real = world.base.commands
+    world.base.commands = _DieAfterOrder(real)
+    with pytest.raises(_Die):
+        world.at(9, 1)
+    world.base.commands = real
+    assert len(world.orders()) == 1 and world.state().order["status"] == "started"
+    world.settings = replace(world.settings, feedback=False)
+    world.restart()
+    world.at(9, 2)
+    assert len(world.orders()) == 1
+    assert world.texts()[-1] == UNCONFIRMED
+    order = world.state().order
+    assert order["status"] == "skipped" and order["detail"] == "order_unconfirmed"
+    world.at(9, 3)
+    assert world.texts().count(UNCONFIRMED) == 1
+
+
+def test_off_version_dies_after_ordering_and_on_version_resumes_the_original(tmp_path: Path) -> None:
+    """끈 판이 목록 날에 주문한 직후 죽고 켠 판으로 켜면, 2.5의 표로 다시 정하지 않고 끈 판이 다시 켜졌을 때와
+    같은 원래 안으로 이어 부른다. 틀린 불안(주문이 나갔는지 모름)도 "주문하지 않았다"도 보내지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13114-옛-판과-되돌리기
+    """
+    world = FeedbackWorld(tmp_path, approval_days=0, feedback=False)
+    world.at(7, 30)
+    world.deliver()
+    real = world.base.commands
+    world.base.commands = _DieAfterOrder(real)
+    with pytest.raises(_Die):
+        for minute in range(31, 60):
+            world.at(7, minute)
+        for minute in range(0, 10):
+            world.at(9, minute)
+    world.base.commands = real
+    assert len(world.orders()) == 1
+    started = world.state().order
+    assert started["status"] == "started" and "plan" not in started
+    world.settings = replace(world.settings, feedback=True)
+    world.restart()
+    world.at(9, 20)
+    orders = world.orders()
+    assert len(orders) == 2 and orders[1] == orders[0]
+    assert UNCONFIRMED not in world.texts()
+    assert all("주문하지 않" not in text for text in world.texts())
+    order = world.state().order
+    assert order["status"] == "done"
+    world.at(9, 21)
+    assert len(world.orders()) == 2
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_off_version_started_on_a_day_with_a_text_is_not_resumed(tmp_path: Path, unreadable: bool) -> None:
+    """목록 날 08:20에 글을 보냈고 끈 판이 주문 명령을 부르기 직전에 죽었다. 켠 판은 고르지 않은 원래 안으로 잇지 않고
+    주문이 나갔는지 모른다고 한 번 알린다(S65). 글의 표시를 읽지 못해도 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13114-옛-판과-되돌리기
+    """
+    world = FeedbackWorld(tmp_path, approval_days=0, feedback=False)
+    world.at(7, 30)
+    world.at(8)
+    world.deliver()
+    world.at(8, 20)
+    world.text("삼성전자 빼줘")
+    if unreadable:
+        (held,) = [path for path in world.paths.root.rglob("*") if path.is_file() and "held" in str(path)]
+        held.write_text("{broken", encoding="utf-8")
+    real = world.base.commands
+
+    class DieBeforeOrder(_DieAfterOrder):
+        def __call__(self, module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+            if module == "roboframework.trading" and args and args[0] == "run" and "--dry-run" not in args:
+                raise _Die
+            return self.real(module, args, timeout, interruptible)
+
+    world.base.commands = DieBeforeOrder(real)
+    with pytest.raises(_Die):
+        for minute in range(0, 10):
+            world.at(9, minute)
+    world.base.commands = real
+    started = world.state().order
+    assert started["status"] == "started" and "plan" not in started and world.orders() == []
+    world.settings = replace(world.settings, feedback=True)
+    world.restart()
+    world.at(9, 20)
+    world.at(9, 21)
+    assert world.orders() == []
+    assert world.texts().count(UNCONFIRMED) == 1 and world.texts()[-1] == UNCONFIRMED
+    order = world.state().order
+    assert order["detail"] == "order_unconfirmed" and order["previous"] == started
+
+
+def test_off_version_started_on_an_unapproved_approval_day_is_not_resumed(tmp_path: Path) -> None:
+    """승인하는 날인데 승인이 적혀 있지 않은 `started`(안이 없음)는 켠 판이 이어 부르지 않고 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13114-옛-판과-되돌리기
+    """
+    world = FeedbackWorld(tmp_path, approval_days=0, feedback=False)
+    world.at(7, 30)
+    world.deliver()
+    real = world.base.commands
+    world.base.commands = _DieAfterOrder(real)
+    with pytest.raises(_Die):
+        for minute in range(31, 60):
+            world.at(7, minute)
+        for minute in range(0, 10):
+            world.at(9, minute)
+    world.base.commands = real
+    world.days.write(replace(world.state(), approval_needed=True, approval=None))
+    world.settings = replace(world.settings, feedback=True)
+    world.restart()
+    world.at(9, 20)
+    assert len(world.orders()) == 1
+    assert world.texts()[-1] == UNCONFIRMED
+    assert world.state().order["detail"] == "order_unconfirmed"
 
 
 def test_skip_told_after_a_restart(world: FeedbackWorld, monkeypatch: pytest.MonkeyPatch) -> None:

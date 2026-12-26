@@ -203,14 +203,18 @@ class DailyFlows:
         if self.state.problem is None:
             self._put(replace(self.state, pending_alert=None))
             return
+        if self.state.alerted_on == local.date():
+            # 그날 이미 알렸다(07시 뒤의 실패가 먼저 알림). 두 번 보내지 않는다.
+            self._put(replace(self.state, pending_alert=None))
+            return
         if local.time() < ALERT_NOT_BEFORE:
             return
-        self._put(replace(self._post_alert(self.state, text, local.date()), pending_alert=None))
+        self._put(self._post_alert(self.state, text, local.date()))
 
     def _post_alert(self, state: FlowsState, text: str, today: date) -> FlowsState:
         if self._telegram_dir is None:
             _LOG.warning("%s. No telegram folder is set, so only this log tells it.", text)
-            return replace(state, alerted_on=today)
+            return replace(state, alerted_on=today, pending_alert=None)
         from roboframework.services.telegram_folder import TelegramFolder
 
         try:
@@ -219,7 +223,8 @@ class DailyFlows:
             _LOG.error("cannot leave the daily flows notice: %s", type(error).__name__)
             return state
         _LOG.warning("%s", text)
-        return replace(state, alerted_on=today)
+        # 알렸으면 미뤄 둔 글도 비운다. 남기면 다음 _send_pending이 같은 날 또 보낸다.
+        return replace(state, alerted_on=today, pending_alert=None)
 
     def _put(self, state: FlowsState) -> None:
         self.state = state

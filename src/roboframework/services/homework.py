@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import stat
 import threading
 from collections.abc import Callable, Mapping
 from collections.abc import Iterator
@@ -43,6 +44,12 @@ UNKNOWN_ESTIMATE = LATE_HOURS
 NOON_BREAK = (time(11, 30), time(12, 30))
 # 할 일이 없을 때 시계를 다시 보는 간격.
 MAX_WAIT = timedelta(seconds=60)
+# 제안 실행기와 함께 쓰는 계산 잠금 파일의 이름(숙제 폴더 안). 에이전트의 `HOMEWORK_LOCK_NAME`과 같다.
+# @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+COMPUTE_LOCK_NAME = "compute.lock"
+# 돌 수 있는 숙제가 계산 잠금을 기다린다는 표시(숙제 폴더 안). 에이전트의 `HOMEWORK_WANTED_NAME`과 같다.
+# @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+COMPUTE_WANTED_NAME = "compute.wanted"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -220,11 +227,15 @@ class HomeworkState:
         self._path = _service_folder(homework_dir) / "state.json"
         self.last_finished_week: str | None = None
         self.finished_bookings: tuple[str, ...] = ()
+        # 있는 잠금 파일을 열지 못해 숙제가 기다리는 까닭(18.3). 기다리지 않으면 None이고 적지 않는다.
+        self.compute_problem: str | None = None
         try:
             content = json.loads(self._path.read_text(encoding="utf-8"))
             content = content if isinstance(content, dict) else {}
             week = content.get("last_finished_week")
             self.last_finished_week = week if isinstance(week, str) else None
+            problem = content.get("compute_problem")
+            self.compute_problem = problem if isinstance(problem, str) else None
             names = content.get("finished_bookings")
             if isinstance(names, list):
                 self.finished_bookings = tuple(name for name in names if isinstance(name, str))
@@ -244,12 +255,20 @@ class HomeworkState:
             self.finished_bookings = (*self.finished_bookings, name)
         self._save(now)
 
+    def set_compute_problem(self, reason: str | None, now: datetime) -> None:
+        """잠금 파일을 열지 못해 기다리는 까닭을 적거나 지운다. 바뀔 때만 쓴다."""
+        if reason != self.compute_problem:
+            self.compute_problem = reason
+            self._save(now)
+
     def _save(self, now: datetime) -> None:
-        content = {
+        content: dict[str, Any] = {
             "last_finished_week": self.last_finished_week,
             "finished_bookings": list(self.finished_bookings),
             "updated_at": now.astimezone(UTC).isoformat(),
         }
+        if self.compute_problem is not None:
+            content["compute_problem"] = self.compute_problem
         temporary = self._path.with_name(self._path.name + ".tmp")
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -298,6 +317,114 @@ class HomeworkLock:
         if self._descriptor is not None:
             os.close(self._descriptor)
             self._descriptor = None
+
+
+class ComputeLock:
+    """숙제 폴더의 계산 잠금(COMPUTE_LOCK_NAME)을 기다리지 않고 쥐고 푼다. 숙제와 제안 실행기가 겹치지 않게 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+
+    def __init__(self, homework_dir: Path) -> None:
+        self.path = Path(homework_dir) / COMPUTE_LOCK_NAME
+        self.wanted_path = Path(homework_dir) / COMPUTE_WANTED_NAME
+        self._descriptor: int | None = None
+
+    @property
+    def held(self) -> bool:
+        """이 프로세스가 쥐고 있으면 참."""
+        return self._descriptor is not None
+
+    def ensure(self) -> None:
+        """잠금 파일이 없을 때만 만든다(주인만 읽고 씀). 있으면 그대로 두고, 지우거나 바꿔치기하지 않는다.
+        링크이거나 열 수 없으면 OSError."""
+        descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.close(descriptor)
+
+    def want(self) -> None:
+        """기다린다는 표시(COMPUTE_WANTED_NAME)를 새로 고친다(없으면 만들고 고친 시각을 지금으로)."""
+        descriptor = os.open(self.wanted_path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.close(descriptor)
+        os.utime(self.wanted_path)
+
+    def unwant(self) -> None:
+        """기다린다는 표시를 지운다(없으면 그대로)."""
+        self.wanted_path.unlink(missing_ok=True)
+
+    def acquire(self) -> bool:
+        """쥐면 참, 남이 쥐고 있으면 거짓. 파일이 없으면 만든다(주인만 읽고 씀). 폴더가 없으면 OSError."""
+        if self._descriptor is not None:
+            return True
+        descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(descriptor)
+            return False
+        self._descriptor = descriptor
+        return True
+
+    def release(self) -> None:
+        """쥐고 있으면 푼다."""
+        if self._descriptor is not None:
+            os.close(self._descriptor)
+            self._descriptor = None
+
+    def held_by_other(self) -> bool | None:
+        """남이 쥐고 있으면 참, 비었으면 거짓, 파일이 없으면 None. 쥐어 보기만 하고 바로 푼다."""
+        try:
+            descriptor = os.open(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError:
+            return None
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(descriptor)
+        return False
+
+
+def executor_cannot_open(path: Path) -> bool:
+    """제안 실행기도 이 잠금 파일을 열 수 없음이 분명한가: 파일이 없거나(실행기는 만들지 않음) 링크다. 그 밖의
+    까닭(권한, 다른 사용자의 파일 등)은 실행기에는 열릴 수 있으므로 거짓이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    try:
+        return stat.S_ISLNK(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def compute_lock_text(homework_dir: Path) -> str:
+    """상태 보기의 계산 잠금 줄: 비었음, 쥐어 있음(누가 쥐었는지는 모름), 파일이 없음, 열 수 없음과 그 까닭.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    path = Path(homework_dir) / COMPUTE_LOCK_NAME
+    try:
+        descriptor = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return "파일이 없음(새 판의 숙제 서비스가 뜨면 만든다. 그때까지 제안 실행기는 창을 열지 않는다)"
+    except OSError as error:
+        reason = f"열 수 없음({type(error).__name__}: {error.strerror or error})"
+        if executor_cannot_open(path):
+            return f"{reason}. 링크라서 제안 실행기도 창을 열지 않고, 숙제는 잠금 없이 돈다"
+        return f"{reason}. 이 사용자로 도는 숙제는 할 일을 시작하지 않고 기다린다. 파일의 주인과 권한을 고친다"
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        held = True
+    else:
+        held = False
+    finally:
+        os.close(descriptor)
+    wanted = (Path(homework_dir) / COMPUTE_WANTED_NAME).exists()
+    text = "쥐어 있음(숙제나 제안 실행기)" if held else "비었음"
+    return text + (", 숙제가 기다림(compute.wanted)" if wanted else "")
 
 
 def is_homework_running(homework_dir: Path) -> bool:
@@ -543,11 +670,30 @@ class HomeworkLoop:
         self._bookings = HomeworkBookings(Path(work.book.directory))
         self._warned_no_plan = False
         self._warned_bookings = False
+        self._compute = ComputeLock(Path(work.book.directory))
+        self._warned_compute = False
+        self._lock_problem: str | None = None
+        # 잠금 파일을 실행기도 열 수 없음이 분명해 잠금 없이 돌아도 되나(18.3).
+        self._lockless = False
+        # 앞에서 예외로 끝났다. 숙제를 한 번 돌릴 때까지 기다린다고 알리지 않고, 돌리기 직전에만 잠금을 쥔다(18.3).
+        self._failing = False
 
     def run(self) -> None:
         """종료할 때까지 돈다."""
         from roboframework.experiments.homework import week_of
 
+        try:
+            # 뜰 때 잠금 파일을 만든다(없을 때만). 실행기는 파일이 없으면 창을 열지 않는다(18.3).
+            self._compute.ensure()
+            self._state.set_compute_problem(None, self._clock())
+        except OSError as error:
+            self._note_lock_problem(error)
+        try:
+            self._loop(week_of)
+        finally:
+            self._let_go()
+
+    def _loop(self, week_of: Callable[[datetime], str]) -> None:
         while not self._stop.is_set():
             try:
                 waited = self._step(week_of)
@@ -557,6 +703,9 @@ class HomeworkLoop:
                     type(error).__name__,
                     error_place(error),
                 )
+                # 아무것도 돌리지 못하는 동안 잠금과 표시를 붙들지 않는다(실행기가 굶지 않게).
+                self._failing = True
+                self._let_go()
                 waited = False
             if not waited:
                 self._wait(MAX_WAIT)
@@ -581,6 +730,7 @@ class HomeworkLoop:
                 self._work.run(old, lambda: False)
                 self._state.finish(old, self._clock())
         booking = self._due_booking(now)
+        self._sync_compute(now, week, booking)
         if booking is not None:
             self._run_booking(booking)
             return False
@@ -592,8 +742,11 @@ class HomeworkLoop:
         if next_task(book.week(week)) is None:
             self._state.finish(week, self._clock())
             return False
+        if not self._may_compute():
+            return False
         _LOG.info("%s 숙제를 시작한다.", week)
         self._work.run(week, lambda: self._should_stop(week))
+        self._failing = False
         if next_task(book.week(week)) is None:
             self._state.finish(week, self._clock())
             _LOG.info("%s 숙제를 마쳤다.", week)
@@ -639,13 +792,93 @@ class HomeworkLoop:
         if next_task(book.week(name)) is None:
             self._state.finish_booking(name, self._clock())
             return
+        if not self._may_compute():
+            return
         _LOG.info("예약 %s 숙제를 시작한다.", name)
         self._work.run(name, lambda: self._should_stop_booking(name, end), ends_at=end)
+        self._failing = False
         if next_task(book.week(name)) is None:
             self._state.finish_booking(name, self._clock())
             _LOG.info("예약 %s 숙제를 마쳤다.", name)
         else:
             _LOG.info("예약 %s 숙제를 멈췄다.", name)
+
+    def _lock_need(self, now: datetime, week: str, booking: "Booking | None") -> tuple[bool, bool]:
+        """(잠금을 쥐어야 하나, 지금 할 일을 시작할 수 있나). 18.3: 할 일이 남은 회차의 시간 안이면 쉬는 때에도
+        쥐고, 시간이 끝나면 할 일이 남아도 푼다."""
+        book = self._work.book
+        if booking is not None:
+            end = booking_end(book, booking)
+            if now < end:
+                return True, not in_noon_break(now)
+        if not book.revisions() or self._state.last_finished_week == week:
+            return False, False
+        start, end = homework_window(book.plan().schedule, now)
+        if not start <= now < end:
+            return False, False
+        if week in book.weeks() and next_task(book.week(week)) is None:
+            return False, False
+        return True, pause_reason(book, week, now) is None
+
+    def _sync_compute(self, now: datetime, week: str, booking: "Booking | None") -> None:
+        """잠금을 쥐거나 푼다. 돌 수 있는 숙제가 잠금을 기다리면 compute.wanted를 새로 고치고, 얻거나 그만두면 지운다."""
+        need, runnable = self._lock_need(now, week, booking)
+        if not need:
+            self._let_go()
+            return
+        if self._failing:
+            # 이번에도 회차를 정하지 못할 수 있다. 정한 뒤 _may_compute가 쥔다.
+            self._unwant()
+            return
+        if self._take() or self._lock_problem is not None or not runnable:
+            # 쉬는 때와 잠금 파일을 열지 못하는 때에는 기다린다고 알리지 않는다(실행기가 굶지 않게).
+            self._unwant()
+            return
+        if not self._warned_compute:
+            _LOG.info("제안 실행기가 계산 잠금을 쥐고 있어 기다린다.")
+            self._warned_compute = True
+        try:
+            self._compute.want()
+        except OSError as error:
+            _LOG.error("compute.wanted를 쓸 수 없다: %s", type(error).__name__)
+
+    def _take(self) -> bool:
+        """잠금을 쥐어 본다. 쥐었으면 참. 파일을 열지 못하면 까닭을 적는다."""
+        try:
+            got = self._compute.acquire()
+        except OSError as error:
+            self._note_lock_problem(error)
+            return False
+        self._lock_problem, self._lockless = None, False
+        self._state.set_compute_problem(None, self._clock())
+        if got:
+            self._warned_compute = False
+        return got
+
+    def _may_compute(self) -> bool:
+        """할 일을 돌려도 되나: 잠금을 쥐었거나, 실행기도 잠금 파일을 열 수 없음이 분명해 잠금 없이 돈다."""
+        if self._failing:
+            self._take()
+        return self._compute.held or self._lockless
+
+    def _note_lock_problem(self, error: OSError) -> None:
+        reason = f"{type(error).__name__}: {error.strerror or error}"
+        self._lockless = executor_cannot_open(self._compute.path)
+        if reason != self._lock_problem:
+            _LOG.error("계산 잠금 파일 %s을 쓸 수 없다: %s. %s 상태 보기에 까닭을 보인다.", self._compute.path, reason,
+                       "실행기도 열 수 없으므로 잠금 없이 돈다." if self._lockless else "숙제를 시작하지 않고 기다린다.")
+        self._lock_problem = reason
+        self._state.set_compute_problem(None if self._lockless else reason, self._clock())
+
+    def _unwant(self) -> None:
+        try:
+            self._compute.unwant()
+        except OSError as error:
+            _LOG.error("compute.wanted를 지울 수 없다: %s", type(error).__name__)
+
+    def _let_go(self) -> None:
+        self._compute.release()
+        self._unwant()
 
     def _should_stop_booking(self, name: str, end: datetime) -> bool:
         if self._stop.is_set():
@@ -694,7 +927,8 @@ def describe_homework(settings: HomeworkSettings, now: datetime) -> str:
     from roboframework.experiments.homework import HomeworkBook, week_of
 
     running = is_homework_running(settings.homework_dir)
-    lines = ["[숙제]", f"  숙제 서비스: {'켜져 있음' if running else '꺼져 있음'}"]
+    lines = ["[숙제]", f"  숙제 서비스: {'켜져 있음' if running else '꺼져 있음'}",
+             f"  계산 잠금: {compute_lock_text(settings.homework_dir)}"]
     book = HomeworkBook(settings.homework_dir)
     try:
         revisions = book.revisions()
@@ -719,6 +953,8 @@ def describe_homework(settings: HomeworkSettings, now: datetime) -> str:
         else:
             lines.append(f"  이번 주 {week}: 아직 정하지 않음")
         state = HomeworkState(settings.homework_dir)
+        if state.compute_problem is not None:
+            lines.append(f"  숙제가 기다림: 계산 잠금 파일을 열지 못함({state.compute_problem}). 주인과 권한을 고친다")
         lines.append(f"  마지막으로 마친 주: {state.last_finished_week or '없음'}")
         lines.extend(_describe_bookings(settings.homework_dir, book, state, now))
         start, end = homework_window(plan.schedule, now)

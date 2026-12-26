@@ -90,6 +90,9 @@ BOT_POLLED_NAME = "bot_polled.json"
 NOT_READ_NOTICE = "feedback_not_read"
 NO_SERVICE_NOTICE = "feedback_no_service"
 TOO_LATE_NOTICE = "feedback_too_late"
+# 끈 판이 남긴 `started`(안이 없음)를 원래 안으로 이어 부를 때(그날 글이 없었을 때만) `order.reason`에 적는 값(13.11.4).
+# @doc: knowledge/semantic/design/Deploy.md#13114-옛-판과-되돌리기
+RESUMED_OFF_VERSION = "resumed_off_version"
 _REASON_NOTICES = {"not_read": NOT_READ_NOTICE, "no_service": NO_SERVICE_NOTICE}
 # order.detail(13.4).
 SKIP_DETAIL = "feedback_skip"
@@ -567,7 +570,16 @@ class TradingFeedback:
         loop = self._loop
         day = state.day
         started = state.order or {}
-        if started.get("status") == "started" and "plan" in started:
+        if started.get("status") == "started" and "plan" not in started:
+            # 끈 판(또는 옛 판)이 주문 명령을 부른 뒤 죽은 날이다. 끈 판은 원래 안만 부르고, 요청을 다루던 날이나
+            # 승인이 없는 날에는 부르지 않으므로 그 안은 원래 안이다. 끈 판이 다시 켜졌을 때와 같게 원래 안으로
+            # 이어 부른다(13.11.4). 승인하는 날인데 승인이 적혀 있지 않으면 알 수 없으므로 부르지 않고 알린다.
+            # 그날 글을 보냈으면(S65) 고르지 않은 원래 안으로 주문하지 않는다. 글이 없던 날만 잇는다.
+            if self._sent_text(day.isoformat()) or (state.needs_approval and state.approval != "approved"):
+                loop.tell_unconfirmed(state)
+                return
+            decision = OrderDecision(Plan.ORIGINAL, RESUMED_OFF_VERSION)
+        elif started.get("status") == "started":
             decision = OrderDecision(
                 Plan(started["plan"]), str(started.get("reason", "")), started.get("request_id"),
                 started.get("adjust_sha256"),
@@ -599,6 +611,15 @@ class TradingFeedback:
             extra = ("--adjust", str(adjust), "--adjust-sha256", str(decision.adjust_sha256))
         note = self._bot_dead_note() if decision.reason == "list_as_is" else None
         loop._place_order(state, extra_args=extra, order_fields=fields, extra_note=note)
+
+    def _sent_text(self, day: str) -> bool:
+        """그날 글을 보냈는가. closed를 먼저 써 이 뒤의 글을 막는다. 쓰거나 읽지 못하면 보낸 날로 본다."""
+        try:
+            feedback_files.write_closed(self.paths, ClosedMark(day, self._now()))
+            return feedback_files.read_held(self.paths, day) is not None
+        except (FeedbackFileError, OSError, ValueError) as error:
+            _LOG.error("cannot tell if a text was sent on %s: %s", day, type(error).__name__)
+            return True
 
     def _decide(self, state: "TradingDayState") -> OrderDecision:
         """closed를 쓴 뒤 그날의 상태로 decide_order를 부른다. closed를 쓰지 못하면 읽지 못한 날이다."""

@@ -32,6 +32,7 @@ from roboframework.services.telegram_folder import (
 
 if TYPE_CHECKING:
     from roboframework.notify.telegram import ChatMessage, ConfirmationAnswer, TelegramError
+    from roboframework.services.telegram_agents import AgentsDesk
     from roboframework.services.telegram_feedback import FeedbackDesk
 
 _LOG = logging.getLogger(LOGGER_NAME)
@@ -228,8 +229,11 @@ class BotLoop:
         trading_dir: Path | None = None,
         monotonic: Callable[[], float] | None = None,
         feedback: "FeedbackDesk | None" = None,
+        agents: "AgentsDesk | None" = None,
     ) -> None:
         self._bot = bot
+        # 에이전트 창구(14.7). None이면(끈 때) 이 기능 전과 같다.
+        self._agents = agents
         # 글 받기(14.6). None이면(끈 때) 이 기능 전과 같다.
         self._desk = feedback
         # 글 받기: 상태 파일에 남기지 못한 resolve와 받기 위치(다음 고리에 받기 전에 다시 한다).
@@ -258,6 +262,8 @@ class BotLoop:
         """종료할 때까지 돈다."""
         while not self._stop.is_set():
             wait = self.step()
+            if self._agents is not None and not wait:
+                self.agents_round()
             if wait:
                 self._stop.wait(wait)
 
@@ -521,6 +527,28 @@ class BotLoop:
             self._drop(item, sent=True)
             self._send_backoff = FIRST_BACKOFF
 
+    def agents_round(self) -> None:
+        """에이전트 창구의 호출을 하나 한다: 버튼의 짧은 알림이나 글 하나. 받기가 되고, 보내기가 멈춰 있지 않고, 매매의 보낼 함이 비었을 때만이다.
+
+        창구의 어떤 실패도 고리를 멈추지 않는다. 텔레그램이 받지 않은 `429`만 모든 보내기의 멈춤으로 적는다(14.2).
+
+        @doc: knowledge/semantic/design/Deploy.md#1473-보내기
+        """
+        if self._agents is None or self._receiving_down or self._sending_blocked() or self._tries or self._unresolved:
+            return
+        try:
+            if next(iter(self._folder.outbox()), None) is not None:
+                return
+            # 이 묶음의 긴급 정지와 승인은 모두 다뤘고 답도 보냈다. 알림을 띄웠으면 글은 다음 바퀴에 보낸다.
+            if self._bot.show_notice(timeout_seconds=BUTTON_TIMEOUT):  # type: ignore[attr-defined]
+                return
+            error = self._agents.send_one(self._bot)  # type: ignore[arg-type]
+        except Exception as failure:  # noqa: BLE001 - 창구가 망가져도 승인과 정지는 그대로 돈다(14.7).
+            _LOG.error("the agents desk failed while sending: %s", type(failure).__name__)
+            return
+        if error is not None:
+            self._note_rate_limit(error)
+
     def _past_its_day(self, item: OutboxItem, tries: _Tries) -> bool:
         """늦춘 알림(승인 요청이 아님)이 둔 날(KST)의 끝과 둔 뒤 12시간 가운데 늦은 때를 넘겼는가."""
         if tries.maybe_sent < MAYBE_SENT_LIMIT or _kind(item) == "confirmation":
@@ -560,6 +588,9 @@ class BotLoop:
         """버튼 응답을 답 파일에 쓰거나 명령을 실행한다. 보내지 않고 명령의 답 글을 돌려준다."""
         from roboframework.notify.telegram import Command, ConfirmationAnswer
 
+        if self._agents is not None and self._agents.take(event):
+            # 에이전트 창구의 버튼과 명령은 줄에 넣기만 한다. 답은 창구가 뒤에 보낸다(14.7.2).
+            return None
         if isinstance(event, ConfirmationAnswer):
             if event.expired and self._confirmation_waiting(event.request_id):
                 # 보냈는지 모르게 실패한 승인 요청의 버튼이다. 다시 보낼 메시지의 답을 잃지 않게 쓰지 않는다(14.2).
@@ -657,6 +688,10 @@ class BotLoop:
             return f"[긴급 정지 끄기]\n{_shown(result)}"
         if name == "auto":
             return self.answer_auto(args, sent_at=sent_at)
+        if self._agents is not None:
+            from roboframework.services.telegram_agents import HELP_LINES
+
+            return f"{HELP_TEXT}\n{HELP_LINES}"
         return HELP_TEXT
 
     def answer_auto(self, args: tuple[str, ...], *, sent_at: datetime | None = None) -> str:

@@ -4,6 +4,8 @@
 """
 
 import json
+import logging
+import os
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -16,7 +18,12 @@ from roboframework.experiments.homework import HomeworkBook, HomeworkPlan, week_
 from roboframework.market import Market
 from roboframework.services.cli import main
 from roboframework.services.collection_state import DataFolderLock
+from roboframework.services.runner import LOGGER_NAME
 from roboframework.services.homework import (
+    COMPUTE_LOCK_NAME,
+    COMPUTE_WANTED_NAME,
+    ComputeLock,
+    compute_lock_text,
     HomeworkBookings,
     HomeworkInUseError,
     HomeworkLock,
@@ -24,6 +31,7 @@ from roboframework.services.homework import (
     HomeworkSettings,
     HomeworkState,
     describe_homework,
+    executor_cannot_open,
     homework_window,
     is_homework_running,
     pause_reason,
@@ -82,6 +90,8 @@ class World:
         self.started: list[tuple[str, datetime]] = []
         self.runs: list[str] = []
         self.kill_at: str | None = None
+        # 서비스가 기다릴 때마다(시계를 옮기기 전에) 부른다. 잠금을 밖에서 보는 시험이 쓴다.
+        self.watch: Callable[[], None] | None = None
 
     def tasks(self, **hours: float) -> None:
         """다음에 정할 주의 할 일과 걸리는 시간."""
@@ -130,6 +140,8 @@ class World:
 
         class Stop(threading.Event):
             def wait(self, timeout: float | None = None) -> bool:
+                if world.watch is not None:
+                    world.watch()
                 world.now += timedelta(seconds=timeout or 0)
                 if world.now >= until:
                     self.set()
@@ -588,3 +600,285 @@ def test_status_shows_the_bookings(tmp_path: Path) -> None:
     assert f"{done}: 2027-01-12 09:00 (한국 시각), 끝남" in text
     assert f"{due}: 2027-01-13 08:00 (한국 시각), 할 차례, 할 일 1/2개 끝남" in text
     assert f"{later}: 2027-01-14 09:00 (한국 시각), 기다림" in text
+
+
+def test_week_waits_while_the_executor_holds_the_compute_lock(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """제안 실행기가 계산 잠금을 쥐고 있으면 할 일을 시작하지 않고 기다리며, 돌리는 동안은 숙제가 쥔다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+    world = World(tmp_path, kst(1, 9, 0, 58))
+    world.tasks(a=1)
+    executor = ComputeLock(tmp_path)
+    assert executor.acquire()
+    world.loop(kst(1, 9, 3))
+    assert world.started == []
+    assert caplog.text.count("제안 실행기가 계산 잠금을 쥐고 있어 기다린다") == 1
+    executor.release()
+
+    held: list[bool | None] = []
+    original = world.run
+
+    def run_and_look(week: str, should_stop: Callable[[], bool], **options: Any) -> Any:
+        held.append(ComputeLock(tmp_path).held_by_other())
+        return original(week, should_stop, **options)
+
+    world.run = run_and_look  # type: ignore[method-assign]
+    world.loop(kst(1, 9, 6))
+    assert world.start_times()["a"] == kst(1, 9, 3)
+    assert held and held[0] is True
+    assert ComputeLock(tmp_path).held_by_other() is False
+
+
+def _seen(world: World, tmp_path: Path) -> list[tuple[datetime, bool | None, bool]]:
+    """기다릴 때마다 (시각, 밖에서 본 잠금이 쥐어 있는지, compute.wanted가 있는지)를 적게 한다."""
+    seen: list[tuple[datetime, bool | None, bool]] = []
+    world.watch = lambda: seen.append(
+        (world.now, ComputeLock(tmp_path).held_by_other(), (tmp_path / COMPUTE_WANTED_NAME).exists()))
+    return seen
+
+
+def test_lock_file_is_made_once_at_start_and_never_replaced(tmp_path: Path) -> None:
+    """뜰 때 잠금 파일이 없으면 만들고(600), 있으면 지우거나 바꿔치기하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    world = World(tmp_path, kst(1, 13, 9))
+    world.loop(kst(1, 13, 9, 2))
+    lock = tmp_path / COMPUTE_LOCK_NAME
+    assert lock.is_file() and lock.stat().st_mode & 0o777 == 0o600
+    inode = lock.stat().st_ino
+    world.loop(kst(1, 13, 9, 4))
+    assert lock.stat().st_ino == inode
+
+
+def test_lock_is_kept_through_the_noon_break_while_tasks_are_left(tmp_path: Path) -> None:
+    """주말 창에서 할 일이 남은 동안은 점심에 쉴 때도 잠금을 쥔다. 12:05의 실행기는 쥐지 못하고, 쉬는 동안
+    compute.wanted는 쓰지 않는다. 주를 마치면 푼다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    world = World(tmp_path, kst(1, 8, 22))
+    world.tasks(a=4, b=4, c=3, d=4)
+    seen = _seen(world, tmp_path)
+    world.loop(kst(1, 9, 18))
+    at_noon = [held for moment, held, _ in seen if moment == kst(1, 9, 12, 5)]
+    assert at_noon == [True]
+    executor = ComputeLock(tmp_path)
+    assert all(not wanted for _, _, wanted in seen)
+    after = [held for moment, held, _ in seen if moment >= kst(1, 9, 16, 31)]
+    assert after and not any(after)
+    assert executor.acquire()
+    executor.release()
+
+
+def test_lock_is_let_go_when_the_window_ends_with_tasks_left(tmp_path: Path) -> None:
+    """창이 끝나면 할 일이 남아도 잠금을 푼다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    world = World(tmp_path, kst(1, 10, 17))
+    world.tasks(a=1, b=1)  # 마지막 6시간이라 어림을 모르는 할 일은 시작하지 않는다(쥐되 기다리지 않음)
+    seen = _seen(world, tmp_path)
+    world.loop(kst(1, 10, 23))
+    before = [held for moment, held, _ in seen if moment < kst(1, 10, 22)]
+    after = [held for moment, held, _ in seen if moment >= kst(1, 10, 22, 1)]
+    assert world.started == []
+    assert before and all(before)
+    assert after and not any(after)
+    assert not any(wanted for _, _, wanted in seen)
+
+
+def test_friday_booking_holds_the_lock_into_saturday(tmp_path: Path) -> None:
+    """금 23:30의 예약 숙제가 도는 동안 토 00:05의 실행기는 잠금을 쥐지 못한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    world = World(tmp_path, kst(1, 8, 23, 29))
+    world.tasks(a=0.5, b=0.5)
+    _book(tmp_path, kst(1, 8, 23, 30))
+    held: list[bool | None] = []
+    original = world.run
+
+    def run_and_look(week: str, should_stop: Callable[[], bool], **options: Any) -> Any:
+        result = original(week, lambda: (held.append(ComputeLock(tmp_path).held_by_other()), should_stop())[1],
+                          **options)
+        return result
+
+    world.run = run_and_look  # type: ignore[method-assign]
+    world.loop(kst(1, 9, 0, 40))
+    assert world.start_times()["b"] == kst(1, 9, 0, 0)
+    assert held and all(held)
+
+
+def test_waiting_runnable_homework_refreshes_wanted_and_clears_it(tmp_path: Path) -> None:
+    """돌 수 있는 숙제가 실행기의 잠금을 기다리면 compute.wanted를 10분보다 자주 새로 고치고, 얻으면 지운다.
+    숙제를 버리지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    world = World(tmp_path, kst(1, 9, 1))
+    world.tasks(a=1)
+    executor = ComputeLock(tmp_path)
+    executor.ensure()
+    assert executor.acquire()
+    stamps: list[float] = []
+
+    def look() -> None:
+        wanted = tmp_path / COMPUTE_WANTED_NAME
+        if wanted.exists():
+            stamps.append(wanted.stat().st_mtime_ns)
+
+    world.watch = look
+    world.loop(kst(1, 9, 1, 25))
+    assert len(stamps) >= 3 and world.started == []
+    executor.release()
+    world.watch = None
+    world.loop(kst(1, 9, 3))
+    assert world.start_times() == {"a": kst(1, 9, 1, 25)}
+    assert not (tmp_path / COMPUTE_WANTED_NAME).exists()
+
+
+def test_unusable_lock_file_is_shown_and_homework_still_runs(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """잠금 파일이 링크라 열 수 없으면 오류를 한 번만 남기고 잠금 없이 돌며(실행기도 창을 열지 않음), 상태에
+    까닭을 보인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+    (tmp_path / "elsewhere").write_text("")
+    (tmp_path / COMPUTE_LOCK_NAME).symlink_to(tmp_path / "elsewhere")
+    world = World(tmp_path, kst(1, 9, 1))
+    world.tasks(a=1, b=1)
+    world.loop(kst(1, 9, 4))
+    assert set(world.start_times()) == {"a", "b"}
+    assert caplog.text.count("계산 잠금 파일") == 1
+    assert compute_lock_text(tmp_path).startswith("열 수 없음")
+    (tmp_path / COMPUTE_LOCK_NAME).unlink()
+    assert compute_lock_text(tmp_path).startswith("파일이 없음")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 권한과 상관없이 연다")
+def test_lock_file_of_another_user_makes_homework_wait(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """잠금 파일이 있는데 열지 못하면(다른 사용자 번호의 600 파일) 실행기는 열 수 있으므로 잠금 없이 돌지 않는다.
+    기다리며 상태에 까닭을 보이고, 고치면 돌고 까닭을 지운다. 권한 0이 다른 사용자의 파일과 같은 오류를 낸다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    environ = _folders(tmp_path)
+    folder = Path(environ["ROBOFRAMEWORK_JOURNAL_DIR"]).parent / "homework"
+    folder.mkdir(exist_ok=True)
+    lock = folder / COMPUTE_LOCK_NAME
+    lock.touch(mode=0o600)
+    lock.chmod(0)
+    world = World(folder, kst(1, 9, 1))
+    world.tasks(a=1)
+    seen_wanted: list[bool] = []
+    world.watch = lambda: seen_wanted.append((folder / COMPUTE_WANTED_NAME).exists())
+
+    world.loop(kst(1, 9, 2))
+
+    settings = HomeworkSettings.from_env(environ)
+    assert world.started == [] and world.runs == [] and not any(seen_wanted)
+    assert caplog.text.count("계산 잠금 파일") == 1 and "시작하지 않고 기다린다" in caplog.text
+    assert "숙제는 할 일을 시작하지 않고 기다린다" in compute_lock_text(folder)
+    text = describe_homework(settings, world.now)
+    assert "숙제가 기다림: 계산 잠금 파일을 열지 못함(PermissionError" in text
+
+    lock.chmod(0o600)
+    # 다른 사용자가 상태를 보아도 서비스가 적은 까닭이 보인다.
+    assert "숙제가 기다림:" in describe_homework(settings, world.now)
+    world.loop(kst(1, 9, 5))
+    assert set(world.start_times()) == {"a"}
+    assert "숙제가 기다림:" not in describe_homework(settings, world.now)
+
+
+def test_lock_file_that_cannot_be_opened_and_the_link_are_told_apart(tmp_path: Path) -> None:
+    """실행기도 열 수 없음이 분명한 것은 없는 파일과 링크뿐이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    lock = tmp_path / COMPUTE_LOCK_NAME
+    assert executor_cannot_open(lock)
+    lock.symlink_to(tmp_path / "elsewhere")
+    assert executor_cannot_open(lock)
+    lock.unlink()
+    lock.touch(mode=0o600)
+    assert not executor_cannot_open(lock)
+
+
+@pytest.mark.parametrize("where", ["plan", "run", "old_week"])
+def test_failing_homework_does_not_starve_the_executor(tmp_path: Path, where: str) -> None:
+    """회차를 정하지 못하거나, 돌리다가, 또는 잠금을 보기 전에 늘 예외로 끝나는 숙제는 잠금을 붙들지 않고 compute.wanted도
+    쓰지 않는다. 고쳐지면 잠금을 쥐고 돈다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    world = World(tmp_path, kst(1, 9, 1))
+    world.tasks(a=1, b=1)
+    if where == "old_week":
+        world.book.begin_week("2026-W53", {"plan_revision": 1, "tasks": [{"id": "z", "kind": "variant"}]})
+    broken = [True]
+    plan, run = world.plan, world.run
+    held_while_running: list[bool | None] = []
+
+    def broken_plan(week: str) -> None:
+        if broken[0] and where == "plan":
+            raise RuntimeError("no data")
+        plan(week)
+
+    def broken_run(week: str, should_stop: Callable[[], bool], **options: Any) -> Any:
+        if broken[0] and where in ("run", "old_week"):
+            raise RuntimeError("no data")
+        if week != "2026-W53":
+            held_while_running.append(ComputeLock(tmp_path).held_by_other())
+        return run(week, should_stop, **options)
+
+    world.plan, world.run = broken_plan, broken_run  # type: ignore[method-assign]
+    seen: list[tuple[datetime, bool | None, bool]] = []
+    executor = ComputeLock(tmp_path)
+    fixed_at = kst(1, 9, 1, 10)
+
+    def look_and_fix() -> None:
+        seen.append((world.now, ComputeLock(tmp_path).held_by_other(), (tmp_path / COMPUTE_WANTED_NAME).exists()))
+        if world.now == kst(1, 9, 1, 3):
+            assert executor.acquire()  # 실행기의 창: 숙제가 늘 실패하는 동안 비키라고 하지 않는다
+        if world.now == kst(1, 9, 1, 7):
+            executor.release()
+        if world.now == fixed_at:
+            broken[0] = False
+
+    world.watch = look_and_fix
+    world.loop(kst(1, 9, 4))
+
+    early = [(held, wanted) for moment, held, wanted in seen if moment <= fixed_at]
+    assert len(early) == 11 and not any(wanted for _, wanted in early)
+    assert [held for held, _ in early] == [False] * 4 + [True] * 4 + [False] * 3  # 실행기가 쥔 때만
+    assert set(world.start_times()) >= {"a", "b"} and all(held_while_running)
+    assert not (tmp_path / COMPUTE_WANTED_NAME).exists()
+
+
+def test_failure_while_the_executor_holds_clears_wanted(tmp_path: Path) -> None:
+    """기다린다고 알린 뒤에 예외로 끝나면 표시를 지우고, 성공할 때까지 다시 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    world = World(tmp_path, kst(1, 9, 1))
+    world.tasks(a=1)
+    executor = ComputeLock(tmp_path)
+    assert executor.acquire()
+    plan = world.plan
+
+    def later_broken(week: str) -> None:
+        if world.now >= kst(1, 9, 1, 5):
+            raise RuntimeError("no data")
+        plan(week)
+
+    world.plan = later_broken  # type: ignore[method-assign]
+    seen = _seen(world, tmp_path)
+    world.loop(kst(1, 9, 1, 30))
+    assert [wanted for moment, _, wanted in seen] == [True] * 5 + [False] * 25
+    executor.release()

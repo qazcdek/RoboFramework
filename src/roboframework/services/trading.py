@@ -127,6 +127,9 @@ _LIST_DETAIL_TEXT = {LIST_TOO_LATE: "개장이 지나 만들지 않음", LIST_TO
 FEEDBACK_ENV = "ROBOFRAMEWORK_TELEGRAM_FEEDBACK"
 # 끈 판이 켠 판의 날을 만났을 때의 order.detail(13.11.4).
 FEEDBACK_SWITCHED_OFF = "feedback_switched_off"
+# 켜거나 끈 판이 다른 판의 `started`를 만나 다시 부르지 않았고, 주문이 나갔는지 모르는 날(13.11.4).
+# @doc: knowledge/semantic/design/Deploy.md#13114-옛-판과-되돌리기
+ORDER_UNCONFIRMED = "order_unconfirmed"
 # 상태 파일의 requests[](13.4). 피드백을 켰을 때만 적는다.
 REQUEST_STATUSES = ("queued", "put", "discarded")
 REQUEST_KINDS = ("revision", "confirm_original")
@@ -860,6 +863,10 @@ class TradingLoop:
         day = state.day
         if (state.order or {}).get("plan") == "revised" or state.requests:
             # 켠 판이 그날의 요청을 다루던 날이다. 끈 판은 원래 안으로 다시 부르지 않는다(13.11.4).
+            if _order_started(state):
+                # 켠 판이 주문 명령을 부른 뒤 죽었다. 나갔을 수 있으므로 "주문하지 않았다"고 말하지 않는다.
+                self.tell_unconfirmed(state)
+                return
             self._post(
                 f"[매매] {day} 피드백을 켠 판이 오늘의 요청을 다루던 날이라 피드백을 끈 지금은 주문하지 않았다. "
                 "확인한 뒤 내일부터 이어 간다."
@@ -875,6 +882,20 @@ class TradingLoop:
             self._days.write(replace(state, order={"status": "skipped", "detail": state.approval}))
             return
         self._place_order(state)
+
+    def tell_unconfirmed(self, state: TradingDayState) -> None:
+        """다른 판이 남긴 `started`를 다시 부르지 않고, 주문이 나갔는지 모른다고 알린 뒤 `order_unconfirmed`로 적는다.
+
+        @doc: knowledge/semantic/design/Deploy.md#13114-옛-판과-되돌리기
+        """
+        self._post(
+            f"[매매] {state.day} 주문 단계를 시작한 기록이 남아 있는데 피드백 설정이 바뀌어 다시 부르지 않았다. "
+            "주문이 나갔는지 확인하지 못했으니 증권사 앱에서 확인한다."
+        )
+        previous = dict(state.order or {})
+        self._days.write(
+            replace(state, order={"status": "skipped", "detail": ORDER_UNCONFIRMED, "previous": previous})
+        )
 
     def _place_order(
         self,
