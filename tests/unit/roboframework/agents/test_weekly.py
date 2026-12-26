@@ -222,9 +222,12 @@ def test_idle_skips_old_given_up_old_buttons_closed_cards_and_broken_record(path
     assert sent[0]["buttons"] == [] and "\n" not in sent[0]["text"]
 
 
-HIDDEN = ("010/1234/5678 끝", "010·1234·5678 끝", "(010)1234-5678 끝", "010,1234,5678 끝", "010[1234]5678 끝",
+HIDDEN = ("010&1234&5678 끝", "010%1234%5678 끝", "010'1234'5678 끝", "010;1234;5678 끝", "010!1234!5678 끝",
+          "010?1234?5678 끝", "010–1234—5678 끝", "010/1234/5678 끝", "010·1234·5678 끝", "(010)1234-5678 끝", "010,1234,5678 끝", "010[1234]5678 끝",
           "010 1234 5678 끝", "evil-.com 끝", "evil[.]com 끝", "1.2.3.4 끝", "a.b 끝")
 KEPT = (("5~10일 동안", "5-10일 동안"), ("3·6·12개월 모멘텀", "3-6-12개월 모멘텀"), ("1/2 비중", "1-2 비중"),
+        ("5/10/20/60/120일 이동평균", "5-10-20-60-120일 이동평균"), ("5·10·20일", "5-10-20일"),
+        ("5–10일 3—6개월 1∼2주", "5-10일 3-6개월 1-2주"),
         ("0.5배 레버리지", "0.5배 레버리지"), ("0.3% 비용", "0.3% 비용"), ("3.1인 가구", "3.1인 가구"),
         ("Alpha 101 2020 연구", "Alpha 101 2020 연구"), ("**굵게** 반전", "굵게 반전"))
 
@@ -265,3 +268,18 @@ def test_unfinished_record_line_is_cut_and_broken_record_buttons_point_to_comman
     record.write_text("{broken\n")
     answer = answer_button(paths, BUTTON_RESUME + ":2027-W01", now=NOW)
     assert answer.startswith("보낸 기록을 읽을 수 없어") and "/agents resume" in answer and paths.stop_file.exists()
+
+
+def test_windows_closed_for_homework_on_several_days_show_one_line(paths: AgentPaths) -> None:
+    """제안 실행기가 숙제 때문에 창을 열지 못한 날(`runs/execute/closed.jsonl`)이 지난주에 이틀 이상이면 까닭마다 한
+    줄에 날 수로 드러낸다. 하루뿐이면 보이지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+    """
+    closed = paths.runs_dir("execute") / "closed.jsonl"
+    for day, reason in ((0, "homework_lock_missing"), (0, "homework_lock_missing"), (1, "homework_lock_missing"),
+                        (2, "homework_wanted")):
+        append_line(closed, {"at": (IN_WEEK + dt.timedelta(days=day)).isoformat(), "reason": reason})
+    summary = weekly_summary(paths, now=NOW)
+    assert summary["closed"] == {"homework_lock_missing": 2}
+    assert "제안 실행기가 창을 열지 못한 날: 숙제 잠금 파일 없음 2일" in summary_message(summary)["text"]

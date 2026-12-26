@@ -10,7 +10,7 @@
 
 import datetime as dt
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -55,9 +55,26 @@ class GateProblem(ValueError):
         self.code = code
 
 
-def gate_file(gate_dir: Path | None, agents_root: Path) -> Path | None:
-    """표시의 자리. 폴더를 주지 않았거나, 폴더나 파일이 심볼릭 링크이거나, 에이전트 폴더 안(또는 에이전트 폴더를
-    품음)이면 None(없는 것으로 봄).
+def child_dirs(environ: Mapping[str, str]) -> tuple[Path, ...]:
+    """자식이 쓸 수 있는 폴더: 어느 실행기의 자식에게든 넘기는 폴더 변수(AGENT_ENV의 `_DIR`)와 `TMPDIR`. 절대
+    경로만. `HOME`은 넣지 않는다(표시의 폴더가 그 아래에 있는 것은 보통이다).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+    """
+    from roboframework.agents.env import AGENT_ENV
+
+    names = sorted({name for names in AGENT_ENV.values() for name in names if name.endswith("_DIR")} | {"TMPDIR"})
+    found = []
+    for name in names:
+        text = environ.get(name, "").strip()
+        if text and Path(text).is_absolute():
+            found.append(Path(text))
+    return tuple(found)
+
+
+def gate_file(gate_dir: Path | None, agents_root: Path, others: Sequence[Path] = ()) -> Path | None:
+    """표시의 자리. 폴더를 주지 않았거나, 폴더나 파일이 심볼릭 링크이거나, 에이전트 폴더나 others(자식이 쓸 수 있는
+    폴더, child_dirs)의 어느 것과 겹치면(그 안이거나 그것을 품음) None(없는 것으로 봄).
 
     @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
     """
@@ -66,9 +83,11 @@ def gate_file(gate_dir: Path | None, agents_root: Path) -> Path | None:
     path = gate_dir / TRADE_GATE_FILE
     if any(item.is_symlink() for item in (gate_dir, path)):
         return None
-    folder, root = gate_dir.resolve(), agents_root.resolve()
-    if folder == root or folder.is_relative_to(root) or root.is_relative_to(folder):
-        return None
+    folder = gate_dir.resolve()
+    for other in (agents_root, *others):
+        place = other.resolve()
+        if folder == place or folder.is_relative_to(place) or place.is_relative_to(folder):
+            return None
     return path
 
 
@@ -154,16 +173,17 @@ def training_allowed(phase: str) -> bool:
 
 
 def trade_round(paths: AgentPaths, *, enabled: bool, gate_dir: Path | None, table_finished_on: dt.date | None,
-                now: dt.datetime, calls_this_week: int, call_agent: Callable[[str], Any]) -> dict[str, Any]:
+                now: dt.datetime, calls_this_week: int, call_agent: Callable[[str], Any],
+                others: Sequence[Path] = ()) -> dict[str, Any]:
     """한 회차: trade_phase로 때를 정하고, 그 때의 한 주 LLM 수(WEEKLY_CALLS)가 남았을 때만 call_agent(때)를 부른다
     (보기를 쓰고 에이전트를 띄우는 일, 단계 2·3이 붙임). gate_dir는 TRADE_GATE_DIR_ENV의 값이다. 때와 까닭은 표시의
     폴더의 TRADE_ROUNDS_FILE(믿는 자리)에, 부르지 않은 회차의 까닭은 SKIPPED_FILE에 적는다. SKIPPED_FILE의 까닭은
     `off`, `gate_missing`, `gate_broken`, `weekly_calls`, `not_due`(표가 돌거나 쉬는 때)뿐이고 때는 적지 않는다.
-    표시가 없거나 깨졌으면 LLM도 학습도 시작하지 않는다.
+    표시가 없거나 깨졌으면 LLM도 학습도 시작하지 않는다. others는 자식이 쓸 수 있는 폴더다(child_dirs).
 
     @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
     """
-    path = gate_file(gate_dir, paths.root)
+    path = gate_file(gate_dir, paths.root, others)
     phase, reason = trade_phase(enabled=enabled, gate_path=path, table_finished_on=table_finished_on, now=now)
     if reason is None and calls_this_week >= WEEKLY_CALLS[phase]:
         reason = "weekly_calls" if phase in ("rules_only", "open") else "not_due"

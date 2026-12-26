@@ -26,6 +26,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from roboframework.agents.allocation_run import (
+    EXIT_PAUSED,
+    AllocationGuard,
+    allocation_command,
+    allocation_fits,
+    allocation_parts,
+    allocation_result,
+    close_refused,
+    is_training,
+)
 from roboframework.agents.backlog import (
     ScreeningCandidate,
     formula_symbols,
@@ -45,6 +55,7 @@ from roboframework.agents.proposals import (
     ProposalFailed,
     ProposalKind,
     ProposalLeftForPerson,
+    ProposalPaused,
     ProposalQueue,
     ProposalRunner,
 )
@@ -82,6 +93,10 @@ _TAG = re.compile(r"\[agent-proposal ([0-9a-f]{16})\]")
 _NUMBER = re.compile(r"[0-9]{6}")
 _RECORD_MAX_BYTES = 64 * 1024 * 1024
 _POLL_SECONDS = 2.0
+# 숙제 때문에 창을 열지 못한 까닭(`homework_lock_missing`, `homework_lock_unusable`, `homework_wanted`)을 적는 파일
+# (`runs/execute/` 안, 시각과 까닭만). 숙제가 쥐고 있는 것(`homework_busy`)은 보통이라 적지 않는다.
+# @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+CLOSED_FILE = "closed.jsonl"
 _OUTPUT_MAX_BYTES = 4 * 1024 * 1024
 _SCRATCH = "scratch"
 # 실험 제안을 돌리는 에이전트의 차례(17.6: 변환의 실험이 먼저).
@@ -116,11 +131,16 @@ class ExecutePlaces:
     journal_dir: Path
     screening_dir: Path
     settings_file: Path
+    trade_gate_dir: Path | None = None
+    child_dirs: tuple[Path, ...] = ()
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "ExecutePlaces":
-        """2.2의 변수에서. 없거나 상대 경로면 AgentRefused."""
-        values = {}
+        """2.2의 변수에서. 없거나 상대 경로면 AgentRefused. 운용 시도의 S64 표시 폴더(`ROBOFRAMEWORK_TRADE_GATE_DIR`,
+        절대 경로일 때만)와 자식이 쓸 수 있는 폴더(child_dirs)도 읽는다(18.11)."""
+        from roboframework.agents.trade_round import TRADE_GATE_DIR_ENV, child_dirs
+
+        values: dict[str, Any] = {}
         for name, variable in (("data_dir", "ROBOFRAMEWORK_DATA_DIR"), ("journal_dir", "ROBOFRAMEWORK_JOURNAL_DIR"),
                                ("screening_dir", "ROBOFRAMEWORK_SCREENING_DIR"),
                                ("settings_file", "ROBOFRAMEWORK_RESEARCH_SETTINGS")):
@@ -128,6 +148,9 @@ class ExecutePlaces:
             if not text or not Path(text).is_absolute():
                 raise AgentRefused(f"{variable} must be an absolute path")
             values[name] = Path(text)
+        gate = environ.get(TRADE_GATE_DIR_ENV, "").strip()
+        values["trade_gate_dir"] = Path(gate) if gate and Path(gate).is_absolute() else None
+        values["child_dirs"] = child_dirs(environ)
         return cls(**values)
 
     @property
@@ -405,8 +428,10 @@ class SubprocessExecutor:
 
     def __init__(self, places: ExecutePlaces, env: Mapping[str, str], *, keep_fds: Sequence[int] = (),
                  deadline: Callable[[], dt.datetime], runner: ChildRunner | None = None,
-                 scratch: Path | None = None) -> None:
+                 scratch: Path | None = None, guard: AllocationGuard | None = None) -> None:
         self._places = places
+        self._guard = guard
+        self._paused: set[str] = set()
         self._scratch = scratch
         self._env = {**dict(env), **CHILD_FIXED_ENV}
         self._keep = tuple(keep_fds)
@@ -415,6 +440,8 @@ class SubprocessExecutor:
         self.children = 0
 
     def __call__(self, proposal: Proposal) -> dict[str, Any]:
+        if proposal.kind is ProposalKind.ALLOCATION:
+            return self._allocate(proposal)
         folder = self._folder(proposal)
         tag = proposal_tag(proposal)
         found = find_attempt(folder, tag)
@@ -447,6 +474,59 @@ class SubprocessExecutor:
         if proposal.kind is ProposalKind.SCREENING:
             return screening_result(folder, number, proposal)
         return experiment_result(folder, number)
+
+    def _allocate(self, proposal: Proposal) -> dict[str, Any]:
+        # 운용 시도(18.11). 설정을 끈 동안에는 실행기가 운용 시도를 보지 않으므로 여기 오는 것은 켜 두었을 때
+        # started가 된 것이다. 그것은 닫는다.
+        guard = self._guard
+        if guard is None:
+            raise ProposalFailed("refused: trade_agent_off")
+        refusal = guard.refusal(proposal)
+        if refusal is not None:
+            raise ProposalFailed(f"refused: {refusal}")
+        if not guard.retrain_free():
+            raise ProposalPaused("retrain_busy", counted=False)
+        tag = proposal_tag(proposal)
+        if tag in self._paused:  # 이 창에서 이미 멈춘 것은 다음 창에 잇는다(같은 창에서 다시 부르지 않음).
+            raise ProposalPaused("window_end", counted=False)
+        prediction, setting = allocation_parts(proposal)
+        training = is_training(proposal)
+        folder = guard.allocation_dir
+        found = find_attempt(folder, tag)
+        if found is not None and found[1] == "unfinished" and not training:
+            raise ProposalLeftForPerson(f"allocation {found[0]} unfinished")
+        if found is None or found[1] == "unfinished":  # 없거나, 멈춘 GRPO 시도면 같은 명령으로 잇는다.
+            if self._scratch is not None:
+                self._scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="roboframework-proposal-", dir=self._scratch) as scratch:
+                file = Path(scratch) / "setting.json"
+                file.write_text(json.dumps(dict(setting), ensure_ascii=False), encoding="utf-8")
+                argv = allocation_command(
+                    proposal, file, prediction=prediction, journal_dir=self._places.journal_dir,
+                    settings_file=self._places.settings_file, data_dir=self._places.data_dir,
+                    allocation_dir=folder, screening_dir=self._places.screening_dir, reason=reason_for(proposal),
+                    stop_at=guard.stop_at() if training else None)
+                self.children += 1
+                child = self._runner(argv, self._env, (*self._keep, *guard.descriptors()), self._deadline())
+            found = find_attempt(folder, tag)
+            if found is None:
+                if child.killed is None and child.returncode == 0:
+                    same = find_same_success(folder, child.output)
+                    if same is not None:
+                        return allocation_result(folder, same)
+                if child.killed is not None:
+                    raise RuntimeError(f"killed:{child.killed}")
+                raise RuntimeError(f"exit:{child.returncode}")
+            if found[1] == "unfinished":
+                if training and (child.returncode == EXIT_PAUSED or child.killed == "overrun"):
+                    self._paused.add(tag)
+                    raise ProposalPaused("window_end")
+                raise ProposalLeftForPerson(f"allocation {found[0]} unfinished"
+                                            + (f" killed:{child.killed}" if child.killed else ""))
+        number, status = found
+        if status != "succeeded":
+            raise ProposalFailed(f"allocation {number} {status}")
+        return allocation_result(folder, number)
 
     def _folder(self, proposal: Proposal) -> Path:
         if proposal.kind is ProposalKind.SCREENING:
@@ -515,11 +595,13 @@ def screened_symbols(keys: Iterable[str]) -> list[frozenset[str]]:
 
 
 def proposal_order(paths: AgentPaths, screening_dir: Path, settings: AgentSettings, usage_per_source: Mapping[str, int],
-                   *, window: Window | None, moment: dt.datetime) -> Callable[[Sequence[PendingProposal]],
-                                                                             Sequence[PendingProposal]]:
+                   *, window: Window | None, moment: dt.datetime,
+                   allocations: Callable[[Proposal], bool] | None = None) -> Callable[[Sequence[PendingProposal]],
+                                                                                    Sequence[PendingProposal]]:
     """돌릴 차례: 검사 제안은 3.4.2의 차례(screening_order), 그다음 실험 제안은 변환·모델·트레이딩의 차례
-    (EXPERIMENT_AGENT_ORDER)로 에이전트마다 번호 차례. 끝날 어림이 창 안에 들지 않는 종류, 아직 돌리지 않는 운용
-    시도 제안, 주말 창의 모델 에이전트 실험(17.6: 주말에는 새 실험을 내지 않음)은 이번에 빼둔다(표시 없음).
+    (EXPERIMENT_AGENT_ORDER)로 에이전트마다 번호 차례, 마지막에 운용 시도 제안을 번호 차례로(allocations가 참인
+    것만, 18.11. 없으면 운용 시도는 빼둠). 끝날 어림이 창 안에 들지 않는 종류, 주말 창의 모델 에이전트 실험(17.6:
+    주말에는 새 실험을 내지 않음)은 이번에 빼둔다(표시 없음).
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
@@ -545,7 +627,10 @@ def proposal_order(paths: AgentPaths, screening_dir: Path, settings: AgentSettin
         picks = screening_order(candidates, screened, per_source=settings.weekly_per_source,
                                 source_used=usage_per_source)
         ordered = [by_place[(pick.candidate.agent, pick.candidate.number)] for pick in picks]
-        return [*ordered, *experiments]
+        allocating = [] if allocations is None else sorted(
+            (item for item in items if item.proposal is not None and item.proposal.kind is ProposalKind.ALLOCATION
+             and allocations(item.proposal)), key=lambda item: (item.agent, item.number))
+        return [*ordered, *experiments, *allocating]
 
     return order
 
@@ -569,6 +654,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
     lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     homework = None
+    guard: AllocationGuard | None = None
     try:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -580,9 +666,12 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
             return ExecuteReport(None, "outside_window")
         held = _hold_homework(places.homework_lock)
         if isinstance(held, str):
+            if held != "homework_busy":
+                _note_closed(paths, now(), held)
             return ExecuteReport(None, held)
         homework = held
         if homework_wanted(places.homework_wanted, now()):
+            _note_closed(paths, now(), "homework_wanted")
             return ExecuteReport(None, "homework_wanted")
         window = compute_window(now(), holidays, settings, homework_idle=lambda: homework is not None)
         if window is None:
@@ -597,8 +686,13 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
         queue = ProposalQueue(paths)
         proposals = ProposalRunner(queue, settings)
         keep = [lock, homework]
+        if settings.trade_agent:
+            guard = AllocationGuard(settings, journal_dir=places.journal_dir, gate_dir=places.trade_gate_dir,
+                                    agents_root=paths.root, stop_at=lambda: window.end, now=now,
+                                    others=places.child_dirs)
         executor = SubprocessExecutor(places, executor_env, keep_fds=keep, runner=runner, scratch=run_dir / _SCRATCH,
-                                      deadline=lambda: window.end + dt.timedelta(seconds=OVERRUN_SECONDS))
+                                      deadline=lambda: window.end + dt.timedelta(seconds=OVERRUN_SECONDS),
+                                      guard=guard)
         closed = [False]
         wanted = [False]
 
@@ -609,13 +703,15 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                 wanted[0] = True
                 return False
             here = compute_window(moment, holidays, settings, homework_idle=lambda: homework is not None)
-            if here is None or not fits(here, moment, str(proposal.kind)):
+            if here is None or not _kind_fits(here, moment, proposal, guard):
                 closed[0] = True
                 return False
             return True
 
         for outcome in proposals.expire(now=now()):
             report.outcomes.append(outcome)
+        if guard is not None:
+            report.outcomes.extend(close_refused(queue, guard, now()))
         report.synced.extend(sync_cards(paths, now()))
         for _ in range(settings.items_per_run["execute"]):
             if paths.stop_file.exists():
@@ -626,7 +722,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
             if current is None or not fits(current, moment, "screening"):
                 report.reason = "window_end"
                 break
-            if _resumed_kind_too_long(queue, current, moment):
+            if _resumed_kind_too_long(queue, current, moment, guard):
                 report.reason = "window_end"
                 break
             before = executor.children
@@ -634,8 +730,12 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
             outcomes = proposals.run_once(
                 executor, now=now, new_keys=new_keys_counter(places.screening_dir),
                 sources=sources_counter(paths, places.screening_dir),
-                order=proposal_order(paths, places.screening_dir, settings, usage.per_source, window=current,
-                                     moment=moment), limit=1, can_start=can_start)
+                order=proposal_order(
+                    paths, places.screening_dir, settings, usage.per_source, window=current, moment=moment,
+                    allocations=None if guard is None else (
+                        lambda proposal, here=current, at=moment: allocation_fits(here, at, proposal)
+                        and guard.retrain_free())),
+                limit=1, can_start=can_start)
             report.outcomes.extend(outcomes)
             if wanted[0]:
                 report.reason = "homework_wanted"
@@ -664,6 +764,8 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
         shutil.rmtree(run_dir / _SCRATCH, ignore_errors=True)
         return report
     finally:
+        if guard is not None:
+            guard.close()
         if homework is not None:
             os.close(homework)
         os.close(lock)
@@ -773,8 +875,10 @@ def _hold_homework(path: Path) -> int | str:
     # 않는다. 파일을 만들지 않는다(숙제 서비스가 뜰 때 만듦).
     try:
         descriptor = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
-    except OSError:  # 없음, 링크(O_NOFOLLOW), 권한
+    except FileNotFoundError:
         return "homework_lock_missing"
+    except OSError:  # 권한, 링크(O_NOFOLLOW), 폴더가 아님
+        return "homework_lock_unusable"
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -783,12 +887,25 @@ def _hold_homework(path: Path) -> int | str:
     return descriptor
 
 
-def _resumed_kind_too_long(queue: ProposalQueue, window: Window, moment: dt.datetime) -> bool:
+def _resumed_kind_too_long(queue: ProposalQueue, window: Window, moment: dt.datetime,
+                           guard: AllocationGuard | None = None) -> bool:
     # started로 남은 제안은 run_once가 먼저 다시 부르므로, 그 끝날 어림이 창 안에 드는지 먼저 본다.
     for item in queue.pending(moment):
-        if item.mark is not None and item.proposal is not None and not fits(window, moment, str(item.proposal.kind)):
+        if item.mark is not None and item.proposal is not None and not _kind_fits(window, moment, item.proposal, guard):
             return True
     return False
+
+
+def _kind_fits(window: Window, moment: dt.datetime, proposal: Proposal, guard: AllocationGuard | None) -> bool:
+    # 운용 시도는 켜 두었으면 한 걸음(allocation_fits)으로, 그 밖은 종류의 끝날 어림(fits)으로 본다.
+    if guard is not None and proposal.kind is ProposalKind.ALLOCATION:
+        return allocation_fits(window, moment, proposal)
+    return fits(window, moment, str(proposal.kind))
+
+
+def _note_closed(paths: AgentPaths, moment: dt.datetime, reason: str) -> None:
+    # 숙제 때문에 창을 열지 못한 까닭을 짧게 남긴다(주간 요약이 여러 날 이어진 것을 한 줄로 드러냄). 시각과 까닭뿐.
+    append_line(paths.runs_dir("execute") / CLOSED_FILE, {"at": moment.isoformat(), "reason": reason})
 
 
 def _keys(proposal: Proposal) -> set[str]:

@@ -11,7 +11,7 @@ import datetime as dt
 import fcntl
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -64,7 +64,7 @@ def is_training(proposal: Proposal) -> bool:
 
 
 def allocation_refusal(proposal: Proposal, settings: AgentSettings, *, gate_dir: Path | None, agents_root: Path,
-                       now: dt.datetime) -> str | None:
+                       now: dt.datetime, others: Sequence[Path] = ()) -> str | None:
     """돌리지 않고 닫는 까닭. 운용 시도 제안이 아니면 None. `trade_agent_off`(설정 `[enable] trade_agent`가 끔. 끈
     동안 실행기는 운용 시도를 보지 않으므로 켜 둔 동안 started였던 것에만 씀), `not_allocation`(파일의 모양), `not_a_setting`(지금의 읽기
     함수가 받지 않음), `too_long`(끝날 어림 40시간 넘음), `before_training`(`grpo`인데 S64의 때가 학습을 허락하지 않음:
@@ -99,7 +99,8 @@ def allocation_refusal(proposal: Proposal, settings: AgentSettings, *, gate_dir:
     if estimate_hours(document) > MAX_HOURS:
         return "too_long"
     if document.get("rule") == "grpo":
-        phase, _ = trade_phase(enabled=True, gate_path=gate_file(gate_dir, agents_root), table_finished_on=None,
+        phase, _ = trade_phase(enabled=True, gate_path=gate_file(gate_dir, agents_root, others),
+                               table_finished_on=None,
                                now=now)
         if not training_allowed(phase):
             return "before_training"
@@ -204,8 +205,10 @@ class AllocationGuard:
     """
 
     def __init__(self, settings: AgentSettings, *, journal_dir: Path, gate_dir: Path | None, agents_root: Path,
-                 stop_at: Callable[[], dt.datetime], now: Callable[[], dt.datetime]) -> None:
+                 stop_at: Callable[[], dt.datetime], now: Callable[[], dt.datetime],
+                 others: Sequence[Path] = ()) -> None:
         self.settings = settings
+        self.others = tuple(others)
         self.journal_dir = journal_dir
         self.gate_dir = gate_dir
         self.agents_root = agents_root
@@ -222,7 +225,7 @@ class AllocationGuard:
     def refusal(self, proposal: Proposal) -> str | None:
         """지금 시각으로 allocation_refusal."""
         return allocation_refusal(proposal, self.settings, gate_dir=self.gate_dir, agents_root=self.agents_root,
-                                  now=self.now())
+                                  now=self.now(), others=self.others)
 
     def retrain_free(self) -> bool:
         """월 재학습의 잠금을 쥐었나(처음 부를 때 한 번 쥐어 봄)."""

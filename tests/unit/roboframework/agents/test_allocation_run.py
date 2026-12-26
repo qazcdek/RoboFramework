@@ -1,0 +1,251 @@
+"""제안 실행기의 운용 시도(18.11) 시험: 가짜 `allocate` 명령만 쓰고 진짜 학습은 돌리지 않는다(S64).
+
+@doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+"""
+
+import datetime as dt
+import fcntl
+import json
+import os
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import pytest
+
+from roboframework.agents import AgentPaths, AgentSettings, prepare_folders
+from roboframework.agents.allocation_run import (
+    ALLOCATION_RESULT_FIELDS,
+    EXIT_PAUSED,
+    RETRAIN_LOCK_NAME,
+    round_seconds,
+)
+from roboframework.agents.execute import ChildResult, ExecutePlaces, execute_once
+from roboframework.agents.proposals import (
+    MAX_PAUSES,
+    MarkState,
+    Proposal,
+    ProposalKind,
+    ProposalQueue,
+)
+from roboframework.agents.trade_round import TRADE_GATE_FILE, child_dirs, gate_file
+
+KST = dt.timezone(dt.timedelta(hours=9))
+NIGHT = dt.datetime(2027, 1, 6, 21, 30, tzinfo=KST)  # 수요일, 개장일 밤의 창(01:00까지)
+WINDOW_END = dt.datetime(2027, 1, 7, 1, 0, tzinfo=KST)
+
+
+def _choice(strategy: str, slots: int | None = 20) -> dict:
+    return {"format": "roboframework.portfolio-choice", "format_version": 1, "strategy": strategy,
+            "parameters": {} if slots is None else {"slots": slots}, "settings": {}}
+
+
+def _setting(rule: str = "inverse_volatility", values: Mapping[str, str] | None = None) -> dict:
+    return {"format": "roboframework.allocation-setting", "format_version": 1, "rule": rule,
+            "values": dict(values or ({"cash_share": "0"} if rule != "grpo" else {})),
+            "portfolios": {"top": _choice("cost_aware_top_equal"), "low_volatility": _choice("low_volatility"),
+                           "market_wide": _choice("market_wide", None)},
+            "rebalance_days": 5, "settings_days": 20, "risk_aversion": 2.0, "seed": None}
+
+
+@pytest.fixture
+def paths(tmp_path: Path) -> AgentPaths:
+    """시험마다 새 에이전트 폴더.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    result = AgentPaths(tmp_path / "agents")
+    prepare_folders(result)
+    return result
+
+
+@pytest.fixture
+def places(tmp_path: Path) -> ExecutePlaces:
+    """시세·기록·검사 기록·연구 설정의 자리와 숙제의 잠금 파일.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    for name in ("data", "research/journal", "research/screenings", "research/homework"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "research/homework/compute.lock").write_text("")
+    (tmp_path / "settings.json").write_text("{}")
+    return ExecutePlaces(tmp_path / "data", tmp_path / "research/journal", tmp_path / "research/screenings",
+                         tmp_path / "settings.json")
+
+
+class FakeAllocate:
+    """`python -m roboframework.experiments allocate`를 흉내 낸다. 받은 인자를 남기고 운용 시도 기록에 적는다.
+    `pause`면 결과 없이 EXIT_PAUSED로 멈추고, 같은 이유의 끝나지 않은 시도가 있으면 그것을 잇는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+
+    def __init__(self, modes: Sequence[str] = ("ok",)) -> None:
+        self.modes = list(modes)
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv, env, fds, deadline) -> ChildResult:
+        argv = list(argv)
+        self.calls.append(argv)
+        assert argv[3] == "allocate"
+        folder = Path(argv[argv.index("--allocation-dir") + 1])
+        reason = argv[argv.index("--reason") + 1]
+        setting = json.loads(Path(argv[5]).read_text())
+        folder.mkdir(parents=True, exist_ok=True)
+        entry = next((path for path in sorted(folder.iterdir())
+                      if json.loads((path / "proposal.json").read_text())["reason"] == reason), None)
+        if entry is None:
+            entry = folder / f"{len(list(folder.iterdir())) + 1:06d}"
+            entry.mkdir()
+            (entry / "proposal.json").write_text(json.dumps({
+                "reason": reason, "quarter": "2027Q1", "experiment_id": "a" * 64,
+                "experiment": {"setting": setting, "predictions": {"number": int(argv[4])}}}))
+        mode = self.modes.pop(0) if self.modes else "ok"
+        if mode == "pause":
+            return ChildResult(EXIT_PAUSED)
+        (entry / "result.json").write_text(json.dumps({"status": "succeeded", "result": {"summary": {}}}))
+        return ChildResult(0)
+
+
+def _submit(paths: AgentPaths, setting: dict, prediction: int = 33) -> int:
+    return ProposalQueue(paths).submit("trade", Proposal(
+        kind=ProposalKind.ALLOCATION, file={"prediction": prediction, "setting": setting}, reason="near grpo",
+        proposed_by="agent.trade", submitted_at=NIGHT - dt.timedelta(hours=1)))
+
+
+def _execute(paths, places, runner, *, moment=NIGHT, on: bool = True, gate: Path | None = None):
+    places = ExecutePlaces(places.data_dir, places.journal_dir, places.screening_dir, places.settings_file,
+                           trade_gate_dir=gate)
+    return execute_once(paths, AgentSettings(trade_agent=on), places, executor_env={"PATH": "/usr/bin"},
+                        now=lambda: moment, holidays={}, runner=runner)
+
+
+def test_off_leaves_allocation_proposals_as_before(paths: AgentPaths, places: ExecutePlaces) -> None:
+    """설정 `[enable] trade_agent`가 꺼져 있으면 운용 시도 제안은 표시도 자식도 없이 그대로 남는다(앞과 같음).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    number = _submit(paths, _setting())
+    fake = FakeAllocate()
+    report = _execute(paths, places, fake, on=False)
+    assert report.reason == "idle" and fake.calls == [] and ProposalQueue(paths).mark("trade", number) is None
+
+
+def test_simple_rule_runs_once_with_fixed_arguments(paths: AgentPaths, places: ExecutePlaces) -> None:
+    """학습이 없는 운용 시도는 정해진 인자의 `allocate <예측 번호> <설정 파일>`로 한 번 돌고(`--stop-at` 없음),
+    허락한 칸만 결과에 옮긴다. 다시 돌려도 자식을 다시 부르지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    number = _submit(paths, _setting())
+    fake = FakeAllocate()
+    _execute(paths, places, fake)
+    argv = fake.calls[0]
+    assert argv[3:5] == ["allocate", "33"] and "--stop-at" not in argv and "--early-start" not in argv
+    assert argv[argv.index("--allocation-dir") + 1] == str(places.journal_dir.parent / "allocations")
+    mark = ProposalQueue(paths).mark("trade", number)
+    assert mark["state"] == MarkState.DONE and set(mark["result"]) == set(ALLOCATION_RESULT_FIELDS)
+    assert mark["result"]["rule"] == "inverse_volatility" and "pauses" not in mark
+    _execute(paths, places, fake)
+    assert len(fake.calls) == 1
+
+
+def test_training_is_refused_before_s64_and_too_long_is_refused(paths: AgentPaths, places: ExecutePlaces,
+                                                               tmp_path: Path) -> None:
+    """`grpo`는 S64의 때가 학습을 허락하지 않으면(표시 없음, 두 층 통과여도 표의 ID 전) 돌지 않고 `before_training`
+    으로 닫힌다. 끝날 어림이 40시간을 넘으면 `too_long`이다. 둘 다 자식을 부르지 않고 한 주의 셈에 들지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    queue = ProposalQueue(paths)
+    first = _submit(paths, _setting("grpo"))
+    long = _submit(paths, _setting("grpo", {"rounds": "500"}))
+    fake = FakeAllocate()
+    _execute(paths, places, fake)
+    gate_dir = tmp_path / "ledgers"
+    gate_dir.mkdir()
+    (gate_dir / TRADE_GATE_FILE).write_text(json.dumps({
+        "format": "roboframework.trade-gate", "format_version": 1, "checked_at": "2027-01-05T09:00:00+09:00",
+        "layer1": {"passed": True, "evidence": "attempt 40"}, "layer2": {"passed": True, "evidence": "attempt 41"}}))
+    third = _submit(paths, _setting("grpo", {"entropy": "0.02"}))
+    _execute(paths, places, fake, gate=gate_dir)
+    assert fake.calls == []
+    assert [queue.mark("trade", n)["reason"] for n in (first, long, third)] == [
+        "before_training", "too_long", "before_training"]
+    assert queue.week_usage(NIGHT).allocations == 0
+
+
+def test_grpo_pauses_at_the_window_end_and_resumes_next_window(paths: AgentPaths, places: ExecutePlaces,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """(학습을 허락한 것으로 바꿔) GRPO 시도는 `--stop-at <창의 끝>`으로 불리고, EXIT_PAUSED로 멈추면 표시가 started로
+    남고 시도 수는 늘지 않으며 멈춘 수가 하나다. 다음 창에 같은 명령으로 이어 끝내고, 기록은 하나뿐이다. 한 걸음의
+    어림은 한 바퀴다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    from roboframework.agents import trade_round
+
+    monkeypatch.setattr(trade_round, "training_allowed", lambda phase: True)
+    number = _submit(paths, _setting("grpo"))
+    proposal = ProposalQueue(paths).pending(NIGHT)[0].proposal
+    assert round_seconds(proposal) == pytest.approx(6.75 * 3600 / 150)
+    fake = FakeAllocate(["pause", "ok"])
+    _execute(paths, places, fake)
+    argv = fake.calls[0]
+    assert argv[argv.index("--stop-at") + 1] == WINDOW_END.isoformat()
+    mark = ProposalQueue(paths).mark("trade", number)
+    assert mark["state"] == MarkState.STARTED and mark["attempts"] == 0 and mark["pauses"] == 1
+    assert mark["reason"].startswith("paused: window_end")
+    _execute(paths, places, fake, moment=NIGHT + dt.timedelta(days=1))
+    mark = ProposalQueue(paths).mark("trade", number)
+    assert mark["state"] == MarkState.DONE and len(fake.calls) == 2 and mark["pauses"] == 1
+    assert len(list((places.journal_dir.parent / "allocations").iterdir())) == 1
+    assert ProposalQueue(paths).week_usage(NIGHT).allocations == 1
+
+
+def test_retrain_lock_and_pause_cap(paths: AgentPaths, places: ExecutePlaces, monkeypatch: pytest.MonkeyPatch) -> None:
+    """월 재학습이 잠금(`<기록 폴더>/../retrain/retrain.lock`)을 쥐고 있으면 새 운용 시도는 시작하지 않고(표시 없음),
+    멈춰 둔 것은 부르지 않은 채 멈춘 수를 늘리지 않는다. 멈춘 수가 MAX_PAUSES를 넘으면 `failed`다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    from roboframework.agents import trade_round
+
+    monkeypatch.setattr(trade_round, "training_allowed", lambda phase: True)
+    lock_path = places.journal_dir.parent / "retrain" / RETRAIN_LOCK_NAME
+    lock_path.parent.mkdir()
+    lock_path.touch()
+    held = os.open(lock_path, os.O_RDWR)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    queue = ProposalQueue(paths)
+    fresh = _submit(paths, _setting())
+    paused = _submit(paths, _setting("grpo"))
+    queue.write_mark("trade", paused, MarkState.STARTED, at=NIGHT, kind="allocation", pauses=MAX_PAUSES)
+    fake = FakeAllocate(["pause"])
+    _execute(paths, places, fake)
+    assert fake.calls == [] and queue.mark("trade", fresh) is None
+    assert queue.mark("trade", paused)["pauses"] == MAX_PAUSES and queue.mark("trade", paused)["state"] == "started"
+    os.close(held)
+    _execute(paths, places, fake)
+    assert queue.mark("trade", paused)["state"] == MarkState.FAILED
+    assert queue.mark("trade", paused)["reason"] == "too_many_pauses"
+
+
+def test_gate_folder_that_children_can_write_is_missing(tmp_path: Path) -> None:
+    """표시의 폴더가 자식에게 준 폴더나 `TMPDIR`과 겹치면(그 안이거나 그것을 품음) 없는 것으로 본다. `HOME` 아래인
+    것만으로는 막지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    agents = tmp_path / "agents"
+    journal = tmp_path / "research" / "journal"
+    temporary = tmp_path / "tmp"
+    for folder in (agents, journal / "gate", temporary / "gate", tmp_path / "ledgers"):
+        folder.mkdir(parents=True)
+    environ = {"ROBOFRAMEWORK_JOURNAL_DIR": str(journal), "TMPDIR": str(temporary), "HOME": str(tmp_path),
+               "ROBOFRAMEWORK_TRADE_GATE_DIR": str(tmp_path / "ledgers")}
+    others = child_dirs(environ)
+    assert journal in others and temporary in others and tmp_path not in others
+    assert gate_file(journal / "gate", agents, others) is None
+    assert gate_file(temporary / "gate", agents, others) is None
+    assert gate_file(tmp_path / "research", agents, others) is None
+    assert gate_file(tmp_path / "ledgers", agents, others) == tmp_path / "ledgers" / TRADE_GATE_FILE

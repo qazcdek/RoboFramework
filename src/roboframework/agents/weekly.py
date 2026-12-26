@@ -50,6 +50,9 @@ SKIPPED_AGENTS = ("model", "trade")
 # 한 일로도, 건너뛴 회차로도 세지 않는 까닭(꺼 두었거나 주말이라 돌지 않음).
 # @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
 IDLE_SKIPS = ("off", "weekend")
+# 숙제 때문에 창을 열지 못한 날이 지난주에 이만큼 이상이면 한 줄로 알린다(execute의 `closed.jsonl`).
+# @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+CLOSED_DAYS_TO_SHOW = 2
 # 제목에 남기는 문장 부호(한글, 영문, 숫자, 빈칸 밖에).
 # @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
 TITLE_PUNCTUATION = " .,:;!?'-%&+"
@@ -61,13 +64,17 @@ _KST = dt.timezone(dt.timedelta(hours=9))
 _CARD_ID = re.compile(r"c-[0-9a-f]{16}")
 # 주소꼴: 점 바로 뒤에 영문 둘 이상(`evil.com`, `evil-.com`), 글자와 점과 글자(`t.me`), 점이 둘 이상인 숫자(주소).
 _DOMAIN = re.compile(r"\.[A-Za-z]{2,}|[A-Za-z가-힣][.][0-9A-Za-z가-힣]|[0-9][.][0-9]+[.][0-9]")
-# 전화번호꼴: 숫자와 사이 글자(빈칸 . - , : / · ( ) ~ +)가 이어진 곳.
-_PHONE = re.compile(r"[+(]?[0-9][0-9 .,:/·()~+\-]{5,}[0-9]")
+# 전화번호꼴: 숫자와 사이 글자(빈칸 . - , : / · ( ) ~ + & % ' ; ! ? 와 긴 줄표)가 이어진 곳.
+_PHONE = re.compile(r"[+(]?[0-9][0-9 .,:/·()~+&%';!?\-–—∼]{5,}[0-9]")
 _PHONE_DIGITS = 9
-_BETWEEN_DIGITS = re.compile(r"(?<=[0-9])\s*[~·/]\s*(?=[0-9])")
+# 1~3자리 숫자만 한 글자로 이어진 기간(`5/10/20/60/120일`)은 전화번호로 보지 않는다(한국 전화번호에는 4자리 묶음이 있음).
+_SHORT_GROUPS = re.compile(r"[0-9]{1,3}(?:[/·~\-–—∼][0-9]{1,3})+")
+_BETWEEN_DIGITS = re.compile(r"(?<=[0-9])\s*[~·/–—∼]\s*(?=[0-9])")
 _STATUS_WORDS = {"ready": "기다림", "taken": "변환 중", "converted": "검사 기다림", "screened": "검사 통과",
                  "in_experiment": "실험 중", "failed": "실패", "given_up": "포기", "expired": "기한 지남",
                  "rejected_by_human": "사람이 거절", "held": "보류", "approved": "승인"}
+_CLOSED_WORDS = {"homework_lock_missing": "숙제 잠금 파일 없음", "homework_lock_unusable": "숙제 잠금 파일을 열 수 없음",
+                 "homework_wanted": "사람이 건 숙제에 비켜 줌"}
 _SKIP_WORDS = {"off": "꺼짐", "weekend": "주말", "view_failed": "보기를 못 씀", "gate_missing": "관문 표시 없음",
                "gate_broken": "관문 표시 깨짐", "weekly_calls": "이번 주 몫 다 씀", "not_due": "부를 때가 아님"}
 
@@ -76,8 +83,9 @@ def clean_title(text: object) -> str:
     """바깥에서 온 글을 텔레그램 한 줄로 다듬는다.
 
     1. 전각을 반각으로 맞추고(NFKC) 제어·빈칸 글자를 빈칸으로 바꾼다.
-    2. 전화번호꼴(숫자와 빈칸 `.` `-` `,` `:` `/` `·` `(` `)` `~` `+`가 이어진 곳에 숫자가 9개 이상)을 지운다.
-    3. 숫자 사이의 `~`, `·`, `/`는 `-` 하나로 바꾼다(`5~10일` → `5-10일`).
+    2. 전화번호꼴(숫자와 빈칸 `.` `-` `,` `:` `/` `·` `(` `)` `~` `+` `&` `%` `'` `;` `!` `?`와 긴 줄표가 이어진 곳에
+       숫자가 9개 이상)을 지운다. 1~3자리 숫자만 한 글자로 이어진 기간(`5/10/20/60/120일`)은 남긴다.
+    3. 숫자 사이의 `~`, `·`, `/`, `–`, `—`, `∼`는 `-` 하나로 바꾼다(`5~10일` → `5-10일`).
     4. 낱말마다 `@`, `://`, 앞의 `/`, 주소꼴(점 바로 뒤의 영문 둘 이상, `글자.글자`, 점이 둘 이상인 숫자)이 든 것을
        지운다. 허락하지 않은 글자를 뺀 꼴(`evil[.]com`)도 본다. `숫자.숫자` 하나뿐인 소수(`0.5배`)는 남는다.
     5. 허락한 글자(한글, 영문, 숫자, TITLE_PUNCTUATION) 밖은 지우지 않고 빈칸으로 바꾼다.
@@ -108,8 +116,13 @@ def _allowed(char: str) -> bool:
 
 
 def _drop_phones(text: str) -> str:
-    return _PHONE.sub(lambda match: " " if sum(char.isdigit() for char in match.group()) >= _PHONE_DIGITS
-                      else match.group(), text)
+    def replace(match: re.Match[str]) -> str:
+        found = match.group()
+        if sum(char.isdigit() for char in found) < _PHONE_DIGITS or _SHORT_GROUPS.fullmatch(found.strip()):
+            return found
+        return " "
+
+    return _PHONE.sub(replace, text)
 
 
 def _drop_words(text: str) -> str:
@@ -147,6 +160,30 @@ def _skipped(paths: AgentPaths, start: dt.datetime, end: dt.datetime) -> dict[st
             if at.utcoffset() is not None and start <= at < end and reason not in IDLE_SKIPS:
                 found.setdefault(agent, {})[reason] = found.get(agent, {}).get(reason, 0) + 1
     return found
+
+
+def closed_days(paths: AgentPaths, start: dt.datetime, end: dt.datetime) -> dict[str, int]:
+    """제안 실행기가 숙제 때문에 창을 열지 못한 까닭마다 [start, end)의 날(KST) 수. CLOSED_DAYS_TO_SHOW 이상인
+    것만. 기록이 깨졌으면 `{"broken": 1}`.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+    """
+    from roboframework.agents.execute import CLOSED_FILE
+
+    try:
+        lines = read_lines(paths.runs_dir("execute") / CLOSED_FILE, 4 * 1024 * 1024)
+    except AgentFileError:
+        return {"broken": 1}
+    days: dict[str, set[dt.date]] = {}
+    for line in lines:
+        try:
+            at = dt.datetime.fromisoformat(str(line.get("at")))
+        except ValueError:
+            continue
+        reason = str(line.get("reason"))
+        if at.utcoffset() is not None and start <= at < end and reason in _CLOSED_WORDS:
+            days.setdefault(reason, set()).add(at.astimezone(_KST).date())
+    return {reason: len(found) for reason, found in sorted(days.items()) if len(found) >= CLOSED_DAYS_TO_SHOW}
 
 
 def new_given_up(paths: AgentPaths, agent: str, start: dt.datetime, end: dt.datetime) -> int:
@@ -219,6 +256,7 @@ def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, A
         "given_up": {agent: count for agent in AGENT_NAMES
                      if (count := new_given_up(paths, agent, start, end))},
         "skipped": _skipped(paths, start, end),
+        "closed": closed_days(paths, start, end),
         "reject": [{"card_id": card_id, "title": title} for _, card_id, title in rejectable[:REJECT_BUTTONS]],
     }
 
@@ -232,7 +270,7 @@ def summary_text(summary: Mapping[str, Any]) -> str:
     head = f"에이전트 주간 요약 {summary['start']}~{summary['end']}"
     stopped = " 지금 멈춰 있습니다." if summary["stopped"] else ""
     busy = cards["new"] or cards["screened"] or cards["in_experiment"] or any(runs.values())
-    if not busy and not summary["given_up"] and not summary["skipped"]:
+    if not busy and not summary["given_up"] and not summary["skipped"] and not summary.get("closed"):
         return f"{head}: 지난주에 한 일이 없습니다.{stopped}"
     lines = [head]
     lines.append(f"새 카드 {cards['new']}장, 검사 통과 {cards['screened']}장, 실험에 든 카드 {cards['in_experiment']}장")
@@ -255,6 +293,9 @@ def summary_text(summary: Mapping[str, Any]) -> str:
     for agent, reasons in summary["skipped"].items():
         lines.append(f"건너뛴 {agent} 회차: " + ", ".join(f"{_SKIP_WORDS.get(reason, '그 밖')} {count}번"
                                                       for reason, count in sorted(reasons.items())))
+    if summary.get("closed"):
+        lines.append("제안 실행기가 창을 열지 못한 날: " + ", ".join(
+            f"{_CLOSED_WORDS.get(reason, '기록을 읽지 못함')} {count}일" for reason, count in summary["closed"].items()))
     if summary["stopped"]:
         lines.append("지금 멈춰 있습니다. 다시 돌리려면 '다시 돎'을 누릅니다.")
     for index, card in enumerate(summary["reject"], start=1):

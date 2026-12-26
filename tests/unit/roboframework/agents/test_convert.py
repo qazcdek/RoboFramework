@@ -37,6 +37,7 @@ from roboframework.agents.convert import (
 )
 from roboframework.agents.execute import (
     CHILD_FIXED_ENV,
+    CLOSED_FILE,
     ChildResult,
     ExecutePlaces,
     SubprocessExecutor,
@@ -420,7 +421,13 @@ def test_every_window_needs_the_homework_lock(paths: AgentPaths, places: Execute
         assert _execute(paths, places, fake, moment).reason == "homework_busy"
         os.close(held)
         assert _execute(paths, places, fake, moment).reason == "idle"
-    assert not paths.runs_dir("execute").exists() or len(list(paths.runs_dir("execute").iterdir())) == 3
+    assert sorted(path.name for path in paths.runs_dir("execute").iterdir() if path.is_dir()) == [
+        "000001", "000002", "000003"]
+    closed = [json.loads(line) for line in (paths.runs_dir("execute") / CLOSED_FILE).read_text().splitlines()]
+    assert [line["reason"] for line in closed] == ["homework_lock_missing"] * 3 and set(closed[0]) == {"at", "reason"}
+    lock.unlink()
+    lock.symlink_to(lock.parent / "elsewhere")
+    assert _execute(paths, places, fake, NIGHT).reason == "homework_lock_unusable"
 
 
 def test_waiting_homework_closes_the_window_after_one_job(paths: AgentPaths, places: ExecutePlaces) -> None:
@@ -454,7 +461,7 @@ def test_waiting_homework_closes_the_window_after_one_job(paths: AgentPaths, pla
     assert states[0] is not None and states[0]["state"] in ("done", "failed", "started")
     assert states[1] is None
     assert _execute(paths, places, FakeExperiments(places), moment).reason == "homework_wanted"
-    assert len(list(paths.runs_dir("execute").iterdir())) == 1
+    assert [path.name for path in paths.runs_dir("execute").iterdir() if path.is_dir()] == ["000001"]
 
 
 def test_run_child_limits_memory_and_time(tmp_path: Path) -> None:
