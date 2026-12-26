@@ -30,7 +30,7 @@ from roboframework.llm.client import (
     cause_label,
 )
 from roboframework.llm.settings import LLMTier, require_model_name, require_tier
-from roboframework.marketdata.http import _HeldRequest, _Lifeline, open_without_redirects
+from roboframework.marketdata.http import Opener, within_total
 
 # 유료 키와 무료 등급 키의 이름. 한 등급은 다른 등급의 이름을 읽지 않는다.
 # @doc: knowledge/semantic/design/Connectors.md#42-gemini-구현
@@ -102,41 +102,16 @@ def urllib_http(request: HttpRequest) -> HttpResponse:
     total = request.total_seconds
     if total is None:
         total = request.timeout_seconds + BODY_SECONDS
-    lifeline = _Lifeline()
-    box: list[HttpResponse | BaseException] = []
-
-    def run() -> None:
-        try:
-            box.append(_exchange(request, lifeline))
-        except BaseException as error:  # 부른 쪽 스레드에서 그대로 다시 낸다.
-            box.append(error)
-
-    worker = threading.Thread(target=run, name="gemini-http", daemon=True)
-    worker.start()
-    done: list[HttpResponse | BaseException] = []
-    try:
-        worker.join(total)
-        # 한 번만 정한다. 끊은 뒤에 온 본문은 잘린 것일 수 있어 쓰지 않는다.
-        done = box[:]
-    finally:
-        if not done:
-            lifeline.cut()
-    if not done:
-        raise TimeoutError(f"no complete answer within {total:g} s")
-    result = done[0]
-    if isinstance(result, BaseException):
-        raise result
-    return result
+    return within_total(lambda open_url: _exchange(request, open_url), total)
 
 
-def _exchange(request: HttpRequest, lifeline: _Lifeline) -> HttpResponse:
-    outgoing = _HeldRequest(
+def _exchange(request: HttpRequest, open_url: Opener) -> HttpResponse:
+    outgoing = urllib.request.Request(
         request.url, data=request.body, headers=dict(request.headers), method=request.method
     )
-    outgoing.lifeline = lifeline
     try:
         # redirect를 따라가지 않는 처리기는 연결들이 함께 쓴다(marketdata.http).
-        with open_without_redirects(outgoing, request.timeout_seconds) as response:
+        with open_url(outgoing, request.timeout_seconds) as response:
             return HttpResponse(status=response.status, body=response.read())
     except urllib.error.HTTPError as error:
         with error:

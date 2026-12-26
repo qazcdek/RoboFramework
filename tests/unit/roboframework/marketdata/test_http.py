@@ -7,7 +7,10 @@ import gzip
 import http.client
 import io
 import logging
+import signal
 import socket
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -25,6 +28,7 @@ from roboframework.marketdata.http import (
     require_callable,
     require_secret,
     send_request,
+    stoppable_http,
     urllib_http,
 )
 
@@ -483,3 +487,79 @@ def test_other_failures_come_back_unchanged(monkeypatch: pytest.MonkeyPatch) -> 
     assert request.total_seconds == 60
     with pytest.raises(ValueError, match="bad header"):
         urllib_http(request)
+
+
+_CHILD = """
+import signal, sys, threading
+from roboframework.marketdata.http import HttpRequest, send_request, stoppable_http
+stop = threading.Event()
+signal.signal(signal.SIGTERM, lambda *_: stop.set())
+print("ready", flush=True)
+request = HttpRequest(method="GET", url=sys.argv[1], total_seconds=300)
+for _ in range(2):  # 멈춤을 모르고 다시 불러도 보내지 않는다.
+    try:
+        send_request(stoppable_http(stop.is_set), request, label="big", hide=lambda text: text)
+    except Exception as error:
+        print(error.kind, error.code, error, flush=True)
+"""
+
+
+def test_sigterm_ends_a_process_receiving_a_slow_body(server: DripServer) -> None:
+    """느린 본문을 받는 중 SIGTERM이 표시만 해도 곧 연결을 끊고 끝난다. 요청은 한 번만 나간다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    server.pieces, server.gap = [_HEAD, *[b"a"] * 900], 0.05
+    child = subprocess.Popen([sys.executable, "-c", _CHILD, f"{server.url}/big?key={_SECRET}"], stdout=subprocess.PIPE, text=True)
+    try:
+        assert _wait(lambda: bool(server.received))
+        time.sleep(0.2)
+        started = time.monotonic()
+        child.send_signal(signal.SIGTERM)
+        output, _ = child.communicate(timeout=20)
+        assert time.monotonic() - started < 5
+    finally:
+        child.kill()
+        child.wait()
+    assert child.returncode == 0
+    ready, first, second = output.splitlines()
+    assert first == "TRANSIENT stopped big request failed: GET /big failed: stopped while waiting for the answer"
+    assert second == "TRANSIENT stopped big request failed: GET /big failed: stopping; the request was not sent"
+    assert server.cut_off.wait(5) and len(server.received) == 1
+
+
+def test_stoppable_http_is_the_same_until_told_to_stop(server: DripServer) -> None:
+    """멈추라고 하지 않으면 답과 전체 한도가 urllib_http와 같다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    http_function = stoppable_http(lambda: False)
+    server.pieces, server.gap = [b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n", b"ab", b"cd"], 0.3
+    request = HttpRequest(method="GET", url=f"{server.url}/a", total_seconds=20)
+    assert http_function(request) == urllib_http(request)
+    server.pieces, server.gap = [_HEAD, *[b"a"] * 900], 0.02
+    slow = HttpRequest(method="GET", url=f"{server.url}/a", total_seconds=0.4)
+    texts = []
+    for function in (http_function, urllib_http):
+        with pytest.raises(MarketDataError) as caught:
+            function(slow)
+        assert caught.value.code is None and caught.value.kind is FailureKind.TRANSIENT
+        texts.append(str(caught.value))
+    assert texts[0] == texts[1] == "GET /a failed: no complete answer within 0.4 s"
+    assert _wait(lambda: not _workers())
+    with pytest.raises(TypeError):
+        stoppable_http(True)  # type: ignore[arg-type]
+
+
+def test_an_order_is_sent_once(server: DripServer) -> None:
+    """답이 끊기거나 한도를 넘어도 요청은 한 번만 나간다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    for pieces, total in (([], 20.0), ([_HEAD, *[b"a"] * 900], 0.3)):
+        server.received.clear()
+        server.pieces, server.gap = pieces, 0.02
+        with pytest.raises(MarketDataError):
+            urllib_http(HttpRequest(method="POST", url=f"{server.url}/order", body=b"buy", total_seconds=total))
+        time.sleep(0.2)
+        assert len(server.received) == 1

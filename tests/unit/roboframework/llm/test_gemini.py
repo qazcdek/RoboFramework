@@ -502,7 +502,7 @@ def _local(server: DripServer, timeout_seconds: float) -> GeminiClient:
 def _no_workers() -> bool:
     end = time.monotonic() + 5
     while time.monotonic() < end:
-        if not [thread for thread in threading.enumerate() if thread.name == "gemini-http"]:
+        if not [thread for thread in threading.enumerate() if thread.name == "urllib-http"]:
             return True
         time.sleep(0.01)
     return False

@@ -7,6 +7,7 @@ import contextlib
 import http.client
 import socket
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -22,6 +23,10 @@ _HTTP_TIMEOUT_SECONDS = 30
 TOTAL_SECONDS = 60.0
 # @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
 LARGE_TOTAL_SECONDS = 300.0
+# 멈추라고 해서 그만둔 요청의 code(stoppable_http).
+# @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+STOPPED_CODE = "stopped"
+_STOP_CHECK_SECONDS = 0.25
 _NETWORK_ERRORS = (OSError, http.client.HTTPException)
 
 
@@ -80,10 +85,6 @@ class _Lifeline:
                     socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
 
-class _HeldRequest(urllib.request.Request):
-    lifeline: _Lifeline
-
-
 class _HoldConnections:
     # 요청에 lifeline이 있으면 연결된 소켓을 알려, 다른 스레드가 끊을 수 있게 한다.
     def do_open(self, http_class: Callable[..., http.client.HTTPConnection], req: object, **options: object) -> object:
@@ -126,6 +127,71 @@ def open_without_redirects(request: urllib.request.Request, timeout: float) -> h
     return _OPENER.open(request, timeout=timeout)  # type: ignore[no-any-return]
 
 
+class RequestStopped(ConnectionError):
+    """멈추라고 해서 요청을 그만두었다. 이미 보낸 요청은 서버에 닿았을 수 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+
+
+# within_total의 work가 받는, 연결을 여는 함수. open_without_redirects와 인자와 결과가 같다.
+Opener = Callable[[urllib.request.Request, float], http.client.HTTPResponse]
+
+
+def within_total[T](
+    work: Callable[[Opener], T], total_seconds: float, *, stopping: Callable[[], bool] | None = None
+) -> T:
+    """work를 따로 도는 스레드에서 한 번 부르고 한도까지만 기다린다. 넘으면 연결을 끊고 TimeoutError다.
+
+    stopping을 주면 기다리는 동안 보아, 참이면 연결을 끊고 RequestStopped다. work는 받은 함수로만 연결을 연다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    if stopping is not None and stopping():
+        raise RequestStopped("stopping; the request was not sent")
+    lifeline = _Lifeline()
+    box: list[tuple[T | None, BaseException | None]] = []
+
+    def held_open(request: urllib.request.Request, timeout: float) -> http.client.HTTPResponse:
+        request.lifeline = lifeline  # type: ignore[attr-defined]
+        return open_without_redirects(request, timeout)
+
+    def run() -> None:
+        try:
+            box.append((work(held_open), None))
+        except BaseException as error:  # 부른 쪽 스레드에서 그대로 다시 낸다.
+            box.append((None, error))
+
+    worker = threading.Thread(target=run, name="urllib-http", daemon=True)
+    worker.start()
+    deadline = time.monotonic() + total_seconds
+    done: list[tuple[T | None, BaseException | None]] = []
+    stopped = False
+    try:
+        if stopping is None:
+            worker.join(total_seconds)
+        else:
+            while worker.is_alive() and (left := deadline - time.monotonic()) > 0:
+                worker.join(min(left, _STOP_CHECK_SECONDS))
+                if worker.is_alive() and stopping():
+                    stopped = True
+                    break
+        # 한 번만 정한다. 끊은 뒤에 끝난 것처럼 온 본문은 잘린 것일 수 있어 쓰지 않는다.
+        done = box[:]
+    finally:
+        # 한도를 넘었거나, 멈추라고 했거나, 기다리다 예외(KeyboardInterrupt 등)가 왔다.
+        if not done:
+            lifeline.cut()
+    if not done:
+        if stopped:
+            raise RequestStopped("stopped while waiting for the answer")
+        raise TimeoutError(f"no complete answer within {total_seconds:g} s")
+    result, failure = done[0]
+    if failure is not None:
+        raise failure
+    return result  # type: ignore[return-value]
+
+
 def urllib_http(request: HttpRequest) -> HttpResponse:
     """urllib로 요청을 보낸다. 3xx를 따라가지 않고, 3xx와 HTTP 오류 상태도 응답으로 돌려준다.
 
@@ -133,53 +199,41 @@ def urllib_http(request: HttpRequest) -> HttpResponse:
 
     @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
     """
+    return _urllib_http(request, None)
+
+
+def stoppable_http(stopping: Callable[[], bool]) -> Callable[[HttpRequest], HttpResponse]:
+    """stopping()이 참이 되면 받는 중에도 연결을 끊는 urllib_http를 만든다. 연결의 http 인자로 준다.
+
+    끊은 요청과 멈추는 중에 부른 요청은 code가 STOPPED_CODE인 TRANSIENT다. 멈추는 중이면 보내지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#612-http와-호출-간격
+    """
+    if not callable(stopping):
+        raise TypeError(f"stopping must be callable, got {type(stopping).__name__}")
+    return lambda request: _urllib_http(request, stopping)
+
+
+def _urllib_http(request: HttpRequest, stopping: Callable[[], bool] | None) -> HttpResponse:
     try:
-        return _within_total(request)
+        return within_total(
+            lambda open_url: _exchange(request, open_url), request.total_seconds, stopping=stopping
+        )
     except _NETWORK_ERRORS as error:
         path = urllib.parse.urlsplit(request.url).path
         raise MarketDataError(
-            f"{request.method} {path} failed: {error}", kind=FailureKind.TRANSIENT
+            f"{request.method} {path} failed: {error}",
+            kind=FailureKind.TRANSIENT,
+            code=STOPPED_CODE if isinstance(error, RequestStopped) else None,
         ) from error
 
 
-def _within_total(request: HttpRequest) -> HttpResponse:
-    """따로 도는 스레드에서 요청하고 한도까지만 기다린다. 넘으면 연결을 끊고 TimeoutError다."""
-    lifeline = _Lifeline()
-    box: list[HttpResponse | BaseException] = []
-
-    def run() -> None:
-        try:
-            box.append(_exchange(request, lifeline))
-        except BaseException as error:  # 부른 쪽 스레드에서 그대로 다시 낸다.
-            box.append(error)
-
-    worker = threading.Thread(target=run, name="urllib-http", daemon=True)
-    worker.start()
-    done: list[HttpResponse | BaseException] = []
-    try:
-        worker.join(request.total_seconds)
-        # 한 번만 정한다. 끊은 뒤에 끝난 것처럼 온 본문은 잘린 것일 수 있어 쓰지 않는다.
-        done = box[:]
-    finally:
-        # 한도를 넘었거나 기다리다 멈춤(KeyboardInterrupt 등)이 왔다.
-        if not done:
-            lifeline.cut()
-    if not done:
-        raise TimeoutError(f"no complete answer within {request.total_seconds:g} s")
-    result = done[0]
-    if isinstance(result, BaseException):
-        raise result
-    return result
-
-
-def _exchange(request: HttpRequest, lifeline: _Lifeline) -> HttpResponse:
-    outgoing = _HeldRequest(
+def _exchange(request: HttpRequest, open_url: Opener) -> HttpResponse:
+    outgoing = urllib.request.Request(
         request.url, data=request.body, headers=dict(request.headers), method=request.method
     )
-    outgoing.lifeline = lifeline
-    timeout = min(_HTTP_TIMEOUT_SECONDS, request.total_seconds)
     try:
-        with open_without_redirects(outgoing, timeout) as response:
+        with open_url(outgoing, min(_HTTP_TIMEOUT_SECONDS, request.total_seconds)) as response:
             return HttpResponse(
                 status=response.status,
                 body=response.read(),
