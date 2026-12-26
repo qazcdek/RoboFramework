@@ -40,6 +40,7 @@ from roboframework.agents.scoreboard import (
 )
 from roboframework.agents.scores import (
     check_contests,
+    choose_version,
     close_contest,
     fill_scores,
     keep_scores,
@@ -441,6 +442,7 @@ def test_two_versions_wait_for_each_other_and_failures_block(paths: AgentPaths, 
     found = check_contests(paths, now=_after(53))
     assert found[1]["reasons"] == {"model:1": None, "model:2": "few"} and found[1]["decision"] == "wait"
     assert found[-1]["decision"] == "judged" and found[-1]["answers"] == {"model:1": "passed", "model:2": "not_passed"}
+    choose_version(paths, "model:1", now=_after(54))
     number = open_contest(paths, [MODEL], now=_after(60))
     _weeks(paths, START + dt.timedelta(weeks=61), 13, gain=0.0, missing=2, start=50_000)
     _weeks(paths, START + dt.timedelta(weeks=74), 13, gain=0.0, missing=2, start=60_000)

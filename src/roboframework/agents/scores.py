@@ -30,7 +30,7 @@ from roboframework.agents.files import (
     read_lines,
     trim_unfinished_line,
 )
-from roboframework.agents.model import PROMPT_VERSION, ProposalProblem, experiment_id_of
+from roboframework.agents.model import PLAN_FILE, ProposalProblem, experiment_id_of
 from roboframework.agents.model_view import (
     ModelAttempt,
     correlation,
@@ -47,6 +47,16 @@ from roboframework.agents.proposals import (
     ProposalQueue,
     proposal_from_record,
     week_of,
+)
+from roboframework.agents import prompts
+from roboframework.agents.prompts import (
+    FIRST_VERSION,
+    asked_days,
+    known_versions,
+    latest_version,
+    load_prompt,
+    model_runs,
+    next_version,
 )
 from roboframework.agents.random_model import RANDOM_VERSION
 from roboframework.agents.scoreboard import (
@@ -72,9 +82,9 @@ CONTEST_FORMAT = "roboframework.agent-contest"
 # 성적표에 드는 제안하는 쪽.
 # @doc: knowledge/semantic/design/EngineEvolution.md#21-성적표
 SCORED_AGENTS = ("model", "random")
-# 지금 돌릴 수 있는 모델 에이전트의 판들(판 파일이 생기는 단계 4까지는 하나)과 무작위 제안기의 판. 겨룸은 이것으로만 연다.
+# 지금 돌릴 수 있는 모델 에이전트의 판들(판 파일이 있는 것)과 무작위 제안기의 판. 겨룸은 이것으로만 연다.
 # @doc: knowledge/semantic/design/EngineEvolution.md#21-성적표
-MODEL_ARMS: tuple[str, ...] = (f"model:{PROMPT_VERSION}",)
+MODEL_ARMS: tuple[str, ...] = tuple(f"model:{version}" for version in known_versions())
 # @doc: knowledge/semantic/design/EngineEvolution.md#21-성적표
 CONTROL_ARM = f"random:{RANDOM_VERSION}"
 # 겨룸의 분기는 시작한 주부터 이만큼의 주다.
@@ -327,13 +337,126 @@ def read_contests(paths: AgentPaths) -> list[dict[str, Any]]:
                     state, ended_at = seen["decision"], seen["at"]
                     break
             person = read_json(folder / f"{contest['number']:06d}-closed.json", _MAX_BYTES)
+            chosen = _chosen(paths, contest["number"])
             if state == "open" and person is not None:
                 state, ended_at = "closed", person["at"]
         except (KeyError, TypeError, ValueError):
             raise AgentFileError(f"the contest record {name} has a wrong shape") from None
         found.append({**contest, "checks": checks, "state": state, "ended_at": ended_at,
-                      "closed_by": "person" if state == "closed" and person is not None else None})
+                      "closed_by": "person" if state == "closed" and person is not None else None,
+                      "versions": _versions(contest), "chosen": chosen})
     return found
+
+
+def _versions(contest: Mapping[str, Any]) -> list[int]:
+    # 그 겨룸 동안 돌리는 판들. 둘이면 앞의 것이 지금 판이다.
+    versions = contest["versions"]
+    if not isinstance(versions, list) or not 1 <= len(versions) <= 2 or \
+            not all(isinstance(item, int) and not isinstance(item, bool) for item in versions):
+        raise ValueError("versions")
+    return versions
+
+
+def _chosen(paths: AgentPaths, number: int) -> int | None:
+    # 겨룸이 끝난 뒤 사람이 고른 판. 아직이면 None.
+    found = read_json(_runs(paths) / CONTESTS_FOLDER / f"{number:06d}-chosen.json", _MAX_BYTES)
+    if found is None:
+        return None
+    if not isinstance(found["version"], int) or isinstance(found["version"], bool):
+        raise ValueError("chosen")
+    return found["version"]
+
+
+def current_versions(paths: AgentPaths) -> tuple[int, tuple[int, ...], str | None]:
+    """(지금 판, 지금 돌리는 판들, 번갈기의 첫 주). 지금 판은 사람이 마지막으로 고른 것(없으면 FIRST_VERSION)의 자리를 잇는
+    판(latest_version)이다. 마지막 겨룸이 두 판의 것이고 **열려 있으면** 둘이다. 판정이 굳거나 닫히면 사람이 고르기 앞에도
+    지금 판 하나다. 겨룸의 기록이 깨졌거나, 열린 겨룸의 판을 다른 판이 이었으면 AgentFileError. 지금까지 판이 하나뿐이면
+    (PROMPT_PINS의 줄이 하나) 기록을 읽지 않는다. 판 파일이 있는지는 보지 않는다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
+    """
+    if len(prompts.PROMPT_PINS) == 1:
+        return FIRST_VERSION, (FIRST_VERSION,), None
+    current, versions, start = FIRST_VERSION, (FIRST_VERSION,), None
+    for contest in read_contests(paths):
+        number, running, chosen = contest["number"], contest["versions"], contest["chosen"]
+        if latest_version(running[0]) != latest_version(current) or (chosen is not None and chosen not in running):
+            raise AgentFileError(f"the version record of contest {number} does not follow the one before it")
+        if contest["state"] == "open" and any(latest_version(version) != version for version in running):
+            raise AgentFileError(f"the prompts of the open contest {number} were replaced; close it")
+        current = running[0] if chosen is None else chosen
+        both = len(running) == 2 and chosen is None and contest["state"] == "open"
+        versions, start = (tuple(running), contest["start_week"]) if both else ((current,), None)
+    current = latest_version(current)
+    return current, versions if start is not None else (current,), start
+
+
+def todays_version(paths: AgentPaths, now: dt.datetime) -> int:
+    """이번 회차에 돌릴 판. 겨룸이 시작하는 주부터 두 판을 하루씩 번갈아 쓴다(next_version). 기록이나, 지금 판과 열린 겨룸의
+    판 가운데 하나라도 그 파일을 읽지 못하거나 지문이 다르면 AgentFileError다. 다른 판으로 바꿔 가지 않는다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
+    """
+    version, versions, start = current_versions(paths)
+    for needed in versions:
+        load_prompt(needed)
+    if start is not None and _today(now) >= _monday(start):
+        version = next_version(versions, asked_days(paths, versions, _monday(start)), _today(now))
+    return version
+
+
+def _frozen_answer(contests: Sequence[Mapping[str, Any]], version: int, control: str) -> str | None:
+    # 그 판이 이 무작위 제안기와 견줘 마지막으로 받은 굳힌 답. 판정한 적이 없으면 None.
+    for contest in reversed(contests):
+        if contest["state"] == "judged" and contest["control"] == control:
+            answer = contest["checks"][-1]["answers"].get(f"model:{version}")
+            if answer in ("passed", "not_passed", "worse"):
+                return answer
+    return None
+
+
+def recommend(contests: Sequence[Mapping[str, Any]]) -> int | None:
+    """마지막 겨룸이 끝났고 사람이 아직 고르지 않았을 때 추천할 판. 굳힌 답만 본다: 지금 판이 지났으면(앞 겨룸의 답도)
+    그대로, 아니고 새 판이 지났으면 새 판, 지난 판이 없으면(판정 없이 닫음도) 지금 판이다. 두 판의 답은 모두 그 겨룸의
+    무작위 제안기와 견준 것만 쓴다. 뒤에 무작위 제안기의 판이 바뀌어도 추천은 같다. 추천할 때가 아니면 None.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
+    """
+    last = contests[-1] if contests else None
+    if last is None or last["state"] == "open" or len(last["versions"]) != 2 or last["chosen"] is not None:
+        return None
+    current, new = last["versions"]
+    answers = last["checks"][-1]["answers"] if last["state"] == "judged" else {}
+    if _frozen_answer(contests, current, last["control"]) != "passed" and answers.get(f"model:{new}") == "passed":
+        return new
+    return current
+
+
+def choose_version(paths: AgentPaths, arm: str, *, now: dt.datetime) -> int:
+    """사람이 끝난 겨룸 뒤 다음 회차부터 돌릴 판을 정한다. 지금 판을 그대로 두는 것은 추천(recommend)과 관계없이 받고, 새 판은
+    추천이고 판 파일이 있을 때만 받는다. 번호를 다시 매겼으면 옛 번호와 새 번호를 모두 받는다. 그 밖의 판, 끝나지 않은 겨룸, 이미 고른 겨룸은 AgentRefused. 겨룸의 번호.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
+    """
+    with file_lock(paths.lock_file("contests")):
+        contests = read_contests(paths)
+        recommended = recommend(contests)
+        if recommended is None:
+            raise AgentRefused("there is no ended contest of two versions to choose from")
+        last = contests[-1]
+        current = last["versions"][0]
+        version = next((item for item in (current, recommended)
+                        if arm in (f"model:{item}", f"model:{latest_version(item)}")), None)
+        if version is None:
+            raise AgentRefused(f"only the current model:{current} or the recommended model:{recommended} can be chosen; "
+                               "another version needs a new contest")
+        if version != current:
+            _require_prompt(latest_version(version))
+        create_json(_runs(paths) / CONTESTS_FOLDER / f"{last['number']:06d}-chosen.json", {
+            "format": CONTEST_FORMAT, "format_version": 1, "number": last["number"], "version": version,
+            "recommended": recommended, "from": current, "answers": last["checks"][-1]["answers"] if last["checks"] else {},
+            "at": now.isoformat()})
+        return last["number"]
 
 
 def _check_file(paths: AgentPaths, number: int, check: int) -> Path:
@@ -348,9 +471,17 @@ def _last_week(contest: Mapping[str, Any]) -> dt.date:
     return max(start, _monday(week_of(dt.datetime.fromisoformat(contest["ended_at"]))))
 
 
+def _require_prompt(version: int) -> None:
+    try:
+        load_prompt(version)
+    except AgentFileError as error:
+        raise AgentRefused(str(error)) from None
+
+
 def open_contest(paths: AgentPaths, arms: Sequence[str], *, now: dt.datetime, control: str = CONTROL_ARM) -> int:
-    """겨룸을 연다. 판은 하나나 둘이고, 시작한 주는 now의 다음 주다(그 앞의 줄은 쓰지 않음). 지금 돌릴 수 없는
-    판이거나, 열린 겨룸이 있거나, 앞 겨룸이 차지한 주와 겹치면 AgentRefused. 연 번호.
+    """겨룸을 연다. 새 판을 주면 그 주부터 지금 판과 하루씩 번갈아 돈다. 그때 지금 판은 판정한 적이 없으면 겨룸에 함께
+    들고, 있으면 들지 않는다(굳힌 답을 씀). 새 판은 하나만이다. 판은 하나나 둘이고, 시작한 주는 now의 다음 주다(그 앞의 줄은 쓰지 않음). 지금 돌릴 수 없는
+    판이거나, 지금 판의 파일이 없거나 지문이 다르거나, 열린 겨룸이 있거나, 앞 겨룸이 차지한 주와 겹치면 AgentRefused. 연 번호.
 
     @doc: knowledge/semantic/design/EngineEvolution.md#21-성적표
     """
@@ -366,9 +497,21 @@ def open_contest(paths: AgentPaths, arms: Sequence[str], *, now: dt.datetime, co
         taken = max((_last_week(contest) for contest in contests), default=None)
         if taken is not None and _monday(start) <= taken:
             raise AgentRefused(f"an earlier contest holds the weeks up to {taken.isoformat()}; open this one later")
+        if recommend(contests) is not None:
+            raise AgentRefused("choose a version from the last contest first")
+        current = current_versions(paths)[0]
+        _require_prompt(current)
+        new = sorted(set(arms) - {f"model:{current}"})
+        if len(new) > 1:
+            raise AgentRefused(f"only one new version can run beside model:{current}")
+        judged = _frozen_answer(contests, current, CONTROL_ARM) is not None
+        if new:
+            arms = new if judged else [f"model:{current}", *new]
+        versions = [current, *(int(arm.partition(":")[2]) for arm in new)]
         number = max((contest["number"] for contest in contests), default=0) + 1
         create_json(_runs(paths) / CONTESTS_FOLDER / f"{number:06d}.json", {
             "format": CONTEST_FORMAT, "format_version": 1, "number": number, "arms": sorted(arms), "control": control,
+            "versions": versions,
             "start_week": start, "opened_at": now.isoformat()})
         return number
 
@@ -443,16 +586,26 @@ def keep_scores(paths: AgentPaths, journal_dir: Path, *, now: dt.datetime) -> st
     return "ok"
 
 
-def _spent_krw(paths: AgentPaths) -> float | None:
-    # 모델 에이전트의 호출 기록에 적힌 원화의 합. 줄에 든 판이 하나일 때만 그 판의 것으로 쓴다.
-    runs = paths.runs_dir("model")
-    try:
-        names = sorted(os.listdir(runs))
-        lines = [line for name in names if name.isdigit() for line in read_lines(runs / name / "calls.jsonl", _MAX_BYTES)]
-        total = sum(float(line["cost_krw"]) for line in lines if line.get("cost_krw") is not None)
-    except (OSError, AgentFileError, ValueError, TypeError):
-        return None
-    return total if math.isfinite(total) else None
+def version_costs(paths: AgentPaths) -> dict[str, dict[str, float]]:
+    """팔(`model:<판>`)마다 쓴 원화(`spent_krw`)와, 코드가 검사한 제안(`checked`), 그 가운데 버린 것(`dropped`)의 수. 다시 물은
+    것도 든다. 판은 실행 기록의 글 지문으로 안다. 기록을 읽지 못한 실행이 있으면 그 판은 뺀다(모자란 합을 보이지 않게).
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
+    """
+    found: dict[str, dict[str, float]] = {}
+    broken = set()
+    for folder, _, version in model_runs(paths):
+        arm = f"model:{version}"
+        total = found.setdefault(arm, {"spent_krw": 0.0, "checked": 0, "dropped": 0})
+        try:
+            for call in read_lines(folder / "calls.jsonl", _MAX_BYTES):
+                total["spent_krw"] += float(call.get("cost_krw") or 0)
+            for line in read_lines(folder / PLAN_FILE, _MAX_BYTES):
+                for name in ("checked", "dropped"):
+                    total[name] += int(line.get(name) or 0)
+        except (OSError, AgentFileError, ValueError, TypeError):
+            broken.add(arm)
+    return {arm: total for arm, total in found.items() if arm not in broken and math.isfinite(total["spent_krw"])}
 
 
 def summarize(paths: AgentPaths) -> dict[str, Any] | None:
@@ -469,6 +622,19 @@ def summarize(paths: AgentPaths) -> dict[str, Any] | None:
         return {"broken": 1}
 
 
+def _novelty(contest: Mapping[str, Any], rows: Sequence[ScoreRow]) -> dict[str, dict[str, Any]]:
+    # 겨룸 동안(판정했으면 그 분기 끝까지) 두 판이 낸 것의 새로움 F_v: 관문 1을 지난 새것 / 돈 것. 두 판의 겨룸에만 있다.
+    if len(contest["versions"]) != 2:
+        return {}
+    used = contest_rows(contest, rows, until=len(contest["checks"]) if contest["checks"] and
+                        contest["closed_by"] is None and contest["state"] != "open" else None)
+    found = {}
+    for version in contest["versions"]:
+        metrics = arm_metrics([row for row in used if row.arm == f"model:{version}"])
+        found[f"model:{version}"] = {"n": metrics.n, "new": metrics.new, "new_share": metrics.new_share}
+    return found
+
+
 def _summarize(paths: AgentPaths) -> dict[str, Any] | None:
     lines, contests = read_scores(paths), read_contests(paths)
     if not lines and not contests:
@@ -476,11 +642,13 @@ def _summarize(paths: AgentPaths) -> dict[str, Any] | None:
     rows = score_rows(lines)
     missing = unscored(paths, {(line["agent"], line["number"]) for line in lines})
     arms = {}
-    models = {line["arm"] for line in lines if line["agent"] == "model"}
-    for arm in sorted({row.arm for row in rows} | set(missing)):
-        metrics = arm_metrics([row for row in rows if row.arm == arm],
-                              spent_krw=_spent_krw(paths) if models == {arm} else None)
-        arms[arm] = {**asdict(metrics), "unscored": missing.get(arm, 0)}
+    costs = version_costs(paths)
+    for arm in sorted({row.arm for row in rows} | set(missing) | set(costs)):
+        cost = costs.get(arm, {})
+        metrics = arm_metrics([row for row in rows if row.arm == arm], spent_krw=cost.get("spent_krw"))
+        arms[arm] = {**asdict(metrics), "unscored": missing.get(arm, 0), "spent_krw": cost.get("spent_krw"),
+                     "checked": cost.get("checked"), "dropped": cost.get("dropped"),
+                     "drop_rate": cost["dropped"] / cost["checked"] if cost.get("checked") else None}
     counts = {state: sum(contest["state"] == state for contest in contests) for state in ("closed", "open")}
     judged = [len(contest["checks"]) for contest in contests if contest["state"] == "judged"]
     counts |= {"judged_early": sum(check < FINAL_CHECK for check in judged),
@@ -489,14 +657,14 @@ def _summarize(paths: AgentPaths) -> dict[str, Any] | None:
     if contests:
         contest = contests[-1]
         used = contest_rows(contest, rows)
-        last = {**contest, "now": {arm: asdict(found) | {"z": found.z} for arm in contest["arms"]
+        last = {**contest, "recommended": recommend(contests), "novelty": _novelty(contest, rows), "now": {arm: asdict(found) | {"z": found.z} for arm in contest["arms"]
                                    for found in (compare(used, arm, contest["control"]),)}}
     return {"arms": arms, "contests": {**counts, "chance_at_most": 1 - 0.95 ** len(contests)}, "last": last}
 
 
 def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None = None) -> int:
-    """명령줄 `python -m roboframework.agents.scores`: `show`(읽기만), `open`(겨룸을 엶), `close`(판정 없이 닫음). 결과를
-    JSON으로 찍고 0, 거절이면 2.
+    """명령줄 `python -m roboframework.agents.scores`: `show`(읽기만), `open`(겨룸을 엶), `close`(판정 없이 닫음),
+    `choose`(끝난 겨룸 뒤 지금 판을 두거나 추천된 새 판으로 바꿈). 결과를 JSON으로 찍고 0, 거절이면 2.
 
     @doc: knowledge/semantic/design/EngineEvolution.md#21-성적표
     """
@@ -504,9 +672,11 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("show", help="show the scoreboard and the last contest; writes nothing")
     opening = commands.add_parser("open", help="open a contest that starts next week")
-    opening.add_argument("--arm", action="append", required=True, help="a prompt version, such as model:1 (at most two)")
+    opening.add_argument("--arm", action="append", required=True, help="a prompt version, such as model:2; a new one runs every other day beside the current one")
     opening.add_argument("--control", default=CONTROL_ARM)
     commands.add_parser("close", help="close the open contest without a decision")
+    choosing = commands.add_parser("choose", help="after a contest: keep the current version, or take the recommended new one")
+    choosing.add_argument("arm", help="the current or the recommended version, such as model:2")
     options = parser.parse_args(argv)
     env = dict(os.environ if environ is None else environ)
     from roboframework.agents.env import refuse_forbidden
@@ -520,7 +690,12 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
         check_folders(paths)
         now = dt.datetime.now(dt.UTC)
         if options.command == "open":
-            shown: Any = {"opened": open_contest(paths, options.arm, now=now, control=options.control)}
+            number = open_contest(paths, options.arm, now=now, control=options.control)
+            opened = read_contests(paths)[-1]
+            shown: Any = {"opened": number, "start_week": opened["start_week"], "judges": opened["arms"],
+                          "runs": [f"model:{version}" for version in opened["versions"]]}
+        elif options.command == "choose":
+            shown = {"chosen": options.arm, "contest": choose_version(paths, options.arm, now=now)}
         elif options.command == "close":
             shown = {"closed": close_contest(paths, now=now)}
         else:

@@ -503,7 +503,8 @@ def write_model_view(paths: AgentPaths, journal_dir: Path, *, confirmation_dir: 
 
 def save_visible_correlations(paths: AgentPaths, journal_dir: Path) -> int:
     """시도 기록의 통계량 상관을, 지난 회차에 보이던 통계량(VISIBLE_FEATURES_NAME)끼리의 짝만 남겨
-    `model/feature_correlations.json`에 굳힌다. 남긴 짝의 수. 읽을 수 없으면 AgentFileError이고 앞의 사본을 둔다.
+    `model/feature_correlations.json`에 굳힌다. 남긴 짝의 수. 표는 한 번만 읽는다(읽는 사이에 바뀌어도 날과 짝이 어긋나지
+    않게). 읽을 수 없거나, 없거나, 모양이 틀리면 AgentFileError이고 앞의 사본을 둔다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
@@ -511,9 +512,10 @@ def save_visible_correlations(paths: AgentPaths, journal_dir: Path) -> int:
     shown = read_json(folder / VISIBLE_FEATURES_NAME, _MAX_BYTES)
     features = shown.get("features") if isinstance(shown, dict) else None
     content = read_json(journal_dir / FEATURE_CORRELATION_FILE, _PAIRS_MAX_BYTES)
-    if not isinstance(features, list) or not isinstance(content, dict):
-        raise AgentFileError("the visible features or the feature correlations are missing")
-    pairs = visible_pairs(read_feature_correlations(journal_dir), {str(item) for item in features})
+    measured = _measured_pairs(content)
+    if not isinstance(features, list) or measured is None:
+        raise AgentFileError("the visible features or the feature correlations are missing or have a wrong shape")
+    pairs = visible_pairs(measured, {str(item) for item in features})
     write_json(folder / FEATURE_CORRELATION_FILE, {
         "format": FEATURE_CORRELATION_FORMAT, "format_version": 1, "first_day": content.get("first_day"),
         "last_day": content.get("last_day"), "pairs": pairs})
@@ -526,17 +528,21 @@ def read_feature_correlations(folder: Path) -> list[dict[str, Any]]:
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
     try:
-        content = read_json(folder / FEATURE_CORRELATION_FILE, _PAIRS_MAX_BYTES)
+        return _measured_pairs(read_json(folder / FEATURE_CORRELATION_FILE, _PAIRS_MAX_BYTES)) or []
     except AgentFileError:
         return []
+
+
+def _measured_pairs(content: Any) -> list[dict[str, Any]] | None:
+    # 읽은 표의 짝들. 모양이 틀리거나 `first_day`가 2021-01-04 앞이면 None.
     if not isinstance(content, dict) or content.get("format") != FEATURE_CORRELATION_FORMAT or \
             content.get("format_version") != 1 or not isinstance(content.get("pairs"), list):
-        return []
+        return None
     try:
         if dt.date.fromisoformat(str(content.get("first_day"))) < FIRST_OPEN_DAY:
-            return []
+            return None
     except ValueError:
-        return []
+        return None
     return [dict(pair) for pair in content["pairs"] if isinstance(pair, dict)
             and isinstance(pair.get("rank_correlation"), (int, float))
             and not isinstance(pair["rank_correlation"], bool)]

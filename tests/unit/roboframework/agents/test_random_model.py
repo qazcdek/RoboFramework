@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+import roboframework.models.experiment  # noqa: F401  (부품을 등록함. 혼자 돌려도 뽑기의 지문이 같게)
 from roboframework.agents import AgentPaths, AgentSettings, prepare_folders
 from roboframework.agents.cli import main as agents_main
 from roboframework.agents.convert import waiting_tools
@@ -23,8 +24,6 @@ from roboframework.agents.errors import AgentRefused
 from roboframework.agents.execute import ChildResult, ExecutePlaces, execute_once, main, next_arm, run_child
 from roboframework.agents.model_view import write_model_view
 from roboframework.agents.model import (
-    PROMPT_SHA256,
-    PROMPT_VERSION,
     SCHEMA_SHA256,
     ProposalProblem,
     RoundState,
@@ -35,6 +34,7 @@ from roboframework.agents.model import (
 from roboframework.agents.model_round import SKIPPED_FILE, model_round
 from roboframework.agents.model_view import reason_parts
 from roboframework.agents.proposals import MarkState, Proposal, ProposalKind, ProposalQueue, week_of
+from roboframework.agents.prompts import PROMPT_PINS, known_versions, load_prompt
 from roboframework.agents.random_model import RANDOM_VERSION, _Draw, draw_item, draw_proposals, draw_value, random_seed
 from roboframework.agents.scores import fill_scores, read_scores
 from roboframework.agents.settings import load_settings
@@ -125,7 +125,7 @@ def test_the_draws_cover_what_the_agent_can_choose(view: dict) -> None:
 
 
 # 판마다의 지문: 프롬프트와 답의 꼴, 무작위 제안기가 정해 둔 씨앗에서 뽑은 것. 있는 줄은 고치지 않는다. 글이나 뽑는 법을
-# 바꾸면 PROMPT_VERSION이나 RANDOM_VERSION을 올리고 줄을 더한다.
+# 바꾸면 새 판 파일과 PROMPT_PINS의 줄을 더하거나 RANDOM_VERSION을 올리고 줄을 더한다.
 PROMPTS = {1: ("965603baab3392fe6a7299d35b23117bcf1afc941cbdf2a60cca5829ee34cc47", "4b49f187ab7840a3eb1bb92fbeb2a6bcaf92b501533919510869dedcf7bc2f34")}
 DRAWS = {1: "23af0897719e53fc1c00a0ace195349f46c28ad4d1729af793e09bea1d7b50d1",
          2: "e20a180ccad2cdf9802f93db5d814e40be41f68f9c3429f9ff38dcbf15f5e100"}
@@ -136,7 +136,9 @@ def test_a_changed_prompt_or_draw_needs_a_new_version() -> None:
 
     @doc: knowledge/semantic/design/EngineEvolution.md#21-성적표
     """
-    assert max(PROMPTS) == PROMPT_VERSION and PROMPTS[PROMPT_VERSION] == (PROMPT_SHA256, SCHEMA_SHA256)
+    assert {version: (load_prompt(version).sha256, SCHEMA_SHA256) for version in known_versions()} == PROMPTS
+    assert dict(PROMPT_PINS) == {version: digest for version, (digest, _) in PROMPTS.items()}
+    assert len(set(PROMPT_PINS.values())) == len(PROMPT_PINS)
     specs = {"depth": ("int", 1, 6), "feature_share": ("float", 0.3, 1), "l2": ("float", 0, 1000),
              "learning_rate": ("float", 0.005, 0.3), "max_trees": ("int", 10, 2000),
              "min_rows_per_leaf": ("int", 20, 20000), "row_share": ("float", 0.3, 1)}
@@ -582,13 +584,13 @@ def test_left_screenings_do_not_stop_the_conversion(tmp_path: Path) -> None:
 
 def test_half_a_year_with_cuts_failures_and_refusals_never_stops(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """반년 동안 개장일마다 회차와 계산 창을 돌린다. 실험의 일부가 끊기고, 실패하고, 기록 없이 죽고, 거절되고, 시계가
+    """반년 동안 주마다 다른 요일에 한 번씩 회차와 계산 창을 돌린다(기록이 느는 만큼 느려져 날마다 돌리지 않는다. 하루 몫이 둘이라 둘만 영영 남아도 멈춘다). 실험의 일부가 끊기고, 실패하고, 기록 없이 죽고, 거절되고, 시계가
     튀어도 마지막 달까지 주마다 두 팔이 제안을 내고 돈다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
     """
     world = World(tmp_path)
-    world.settings = AgentSettings(model_agent=True, weekly_model_runs=6, weekly_random_runs=3)
+    world.settings = AgentSettings(model_agent=True, weekly_model_runs=12, weekly_random_runs=6)
     client, queue, luck = _Client(world), ProposalQueue(world.paths), random.Random(3)
     seen: Counter[str] = Counter()
 
@@ -596,17 +598,17 @@ def test_half_a_year_with_cuts_failures_and_refusals_never_stops(
         if argv[3] != "run":
             return ChildResult(0, output='{"correlation_pairs_written": 0}')
         chance = luck.random()
-        if chance < 0.1:
+        if chance < 0.12:
             seen["no record"] += 1
             return ChildResult(2)
         document, reason = json.loads(Path(argv[4]).read_text()), argv[argv.index("--reason") + 1]
         world.attempt(document, min(2.0, luck.gauss(0, 1)), reason)
         folder = sorted(world.journal.glob("[0-9]*"))[-1]
-        if chance < 0.22:
+        if chance < 0.4:
             seen["cut"] += 1
             (folder / "result.json").unlink()
             return ChildResult(-9, killed="memory")
-        if chance < 0.35:
+        if chance < 0.6:
             seen["failed"] += 1
             (folder / "result.json").write_text(json.dumps({"status": "failed"}))
             return ChildResult(1)
@@ -615,11 +617,11 @@ def test_half_a_year_with_cuts_failures_and_refusals_never_stops(
     weeks: dict[int, Counter[str]] = {}
     for day in range(26 * 7):
         moment = MONDAY + dt.timedelta(days=day)
-        if moment.weekday() >= 5:
+        if moment.weekday() != day // 7 % 5:
             continue
         numbers = _both(world, client, moment)
         weeks.setdefault(day // 7, Counter()).update({"model": numbers[0], "random": numbers[1]})
-        if day % 45 == 1:  # 가끔 표시가 앞날로 튀고, 제안 하나가 거절된다
+        if day // 7 % 5 == 1:  # 가끔 표시가 앞날로 튀고, 제안 하나가 거절된다
             for item in queue.pending(moment):
                 if item.mark is None:
                     state = MarkState.STARTED if seen["jumped"] % 2 else MarkState.REFUSED
@@ -631,11 +633,11 @@ def test_half_a_year_with_cuts_failures_and_refusals_never_stops(
                               now=lambda start=start: start)
         assert report.scores == "ok"
     assert min(seen[name] for name in ("no record", "cut", "failed", "jumped")) >= 4, seen
-    # 앞날로 튄 표시는 그 시각이 올 때까지 몫을 하나씩 쓴다. 그런 주에도 하나는 낸다.
-    assert all(found["model"] >= 1 and found["random"] >= 1 for found in weeks.values()), weeks
+    # 앞날로 튄 표시가 제때가 되어 다시 도는 주 말고는 두 팔이 낸다. 두 주를 이어 쉬는 일은 없다.
+    assert len(weeks) == 26 and all(weeks[week][arm] + weeks[week + 1][arm] > 0 for week in range(25)
+                                    for arm in ("model", "random")), weeks
     late = [weeks[week] for week in range(16, 26)]
-    # 마지막 열 주에도 몫을 다 낸다: 무작위 셋, 모델은 가까이만 내는 가짜라 멀리 하나를 뺀 둘.
-    assert sum(found["model"] for found in late) >= 18 and sum(found["random"] for found in late) >= 27, weeks
+    assert min(sum(found[arm] for found in late) for arm in ("model", "random")) >= 13, weeks
     assert weekly_summary(world.paths, now=moment + dt.timedelta(days=5))["left"]["model"] >= 5
 
 

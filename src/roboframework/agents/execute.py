@@ -925,7 +925,7 @@ def refresh_correlations(paths: AgentPaths, places: ExecutePlaces, window: Windo
     """모델 에이전트가 볼 통계량 상관의 사본을 창마다 한 번 새로 한다. `gate1-common`이 시도 기록의 모든 짝을 채운
     뒤에 거르므로(save_visible_correlations), 사본은 숨긴 시도가 짝을 언제 채웠는지에 따라 달라지지 않는다. 시도로
     세지 않는다. 준 시도의 값을 재지 못해 1로 끝나도 표를 채웠으면 사본을 만든다. 표를 채우지 못하면 앞의 사본을 두고 같은 창에서 다시 하지 않는다. 상태(`done`, `failed`)를 CORRELATIONS_FILE에
-    적고 돌려준다. 보기가 아직 없거나 이 창에 이미 했거나 끝날 어림이 창 밖이면 None.
+    적고 돌려준다(`failed`는 주간 요약에 나온다). 보기가 아직 없거나 이 창에 이미 했거나 끝날 어림이 창 밖이면 None.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
     """
@@ -944,8 +944,8 @@ def refresh_correlations(paths: AgentPaths, places: ExecutePlaces, window: Windo
     if _correlations_filled(child):
         try:
             row = {**row, "state": "done", "pairs": save_visible_correlations(paths, places.journal_dir)}
-        except AgentFileError as error:
-            row["reason"] = str(error)
+        except (AgentFileError, OSError) as error:
+            row["reason"] = str(error) if isinstance(error, AgentFileError) else type(error).__name__
     else:
         row["reason"] = f"killed:{child.killed}" if child.killed else f"exit:{child.returncode}"
     append_line(log, row)

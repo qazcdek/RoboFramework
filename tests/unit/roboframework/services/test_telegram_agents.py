@@ -338,6 +338,7 @@ def test_weekly_summary_is_made_once_a_week_outside_the_morning(tmp_path: Path, 
     desk.work_once()  # 같은 주의 두 번째 실패는 알리지 않는다
     assert desk.send_one(bot) is None and desk.send_one(bot) is None
     assert len(bot.sent) == 1 and "만들지 못했습니다(까닭: 오류 AgentFileError)" in bot.sent[0]
+    assert "/agents stop" in bot.sent[0]  # 멈춤 버튼이 든 요약이 없는 주에도 멈추는 길을 알린다
     restarted, bot2, child2 = _desk(tmp_path, clock)
     child2.weekly = (None, "")
     restarted.work_once()  # 다시 켜도 그 주에는 다시 알리지 않는다
@@ -1086,12 +1087,15 @@ def test_child_is_killed_with_its_group_and_its_last_output_is_read(
     """
     fake, pid_file = tmp_path / "python", tmp_path / "pid"
     monkeypatch.setattr(telegram_agents.sys, "executable", str(fake))
-    fake.write_text(f"#!/bin/sh\nsleep 60 &\necho $! > {pid_file}\nwait\n")
+    fake.write_text(f"#!/bin/sh\nsleep 600 &\necho $! > {pid_file}.part\nmv {pid_file}.part {pid_file}\nwait\n")
     fake.chmod(0o700)
-    code, _ = ChildRunner({"PATH": os.environ["PATH"]})(("weekly",), 1.0)
-
-    assert code is None
-    grandchild, until = int(pid_file.read_text()), time.monotonic() + 5
+    # 컴퓨터가 바쁘면 셸이 한도 안에 손자를 띄우지 못할 수 있다. 그때는 볼 손자가 없으므로 한도를 늘려 다시 한다.
+    for timeout in (1.0, 4.0, 16.0, 64.0):
+        code, _ = ChildRunner({"PATH": os.environ["PATH"]})(("weekly",), timeout)
+        assert code is None
+        if pid_file.exists():
+            break
+    grandchild, until = int(pid_file.read_text()), time.monotonic() + 60
     while _alive(grandchild) and time.monotonic() < until:
         time.sleep(0.05)
     assert not _alive(grandchild)
@@ -1174,6 +1178,31 @@ def test_real_child_refuses_bad_folders_and_names_only_the_error(tmp_path: Path)
     code, out = ChildRunner(environ)(("weekly",), 60.0)
     assert code == 0 and json.loads(out) == {"ok": True, "result": "notify_none"}
     assert not (telegram / "agents").exists() and not (agents / "weekly_sent.jsonl").exists()
+
+
+@pytest.mark.parametrize("settings", ["missing", "wrong_value", "not_toml", "not_utf8", "unreadable"])
+def test_weekly_with_the_stop_button_goes_out_with_a_bad_settings_file(tmp_path: Path, settings: str) -> None:
+    """`agents.toml`이 없거나, 틀리거나, 읽을 권한이 없어도 진짜 자식이 멈춤 버튼이 든 요약을 창구의 보낼 함에 둔다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1475-시험
+    """
+    environ, agents, telegram = _child_env(tmp_path)
+    file = agents / "agents.toml"
+    if settings != "missing":
+        file.write_bytes({"wrong_value": b'[choices]\nnotify = "nobody"\n', "not_toml": b"notify = = none\n",
+                          "not_utf8": b'[choices]\nnotify = "\xff"\n'}.get(settings, b'[choices]\nnotify = "none"\n'))
+    if settings == "unreadable":
+        file.chmod(0)
+        if os.access(file, os.R_OK):
+            pytest.skip("this user (root) reads files of any mode")
+
+    code, out = ChildRunner(environ)(("weekly",), 60.0)
+
+    assert code == 0 and json.loads(out)["result"] == "sent"
+    (name,) = _names(telegram / "agents" / "outbox")
+    content = json.loads((telegram / "agents" / "outbox" / name).read_text(encoding="utf-8"))
+    assert content["buttons"][0][0]["text"] == "모두 멈춤" and content["buttons"][0][0]["data"].startswith("ag:stop:")
+    assert ("agents.toml" in content["text"]) == (settings != "missing")
 
 
 def test_bot_with_the_real_connection_answers_agents_after_halt(

@@ -358,7 +358,7 @@ class AgentsDesk:
             return
         self._post_reply(
             f"[에이전트] 주간 요약을 만들지 못했습니다(까닭: {reason}). 이번 주 안에 30분마다 다시 해 봅니다. "
-            "이 알림은 이번 주에 다시 보내지 않습니다."
+            "이 알림은 이번 주에 다시 보내지 않습니다. 에이전트를 멈추려면 /agents stop을 보내세요."
         )
 
     def _post_reply(self, text: str) -> None:
@@ -566,7 +566,7 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
 
     에이전트 폴더를 엔진의 `check_agents_root`로 검사한 뒤 `roboframework.agents.weekly`의 함수를 부르고 표준 출력에
     JSON 한 줄을 쓴다. 주간 요약은 엔진의 `weekly_round`가 넘기는 한 통을 창구의 보낼 함에 둔다. 에이전트 설정의
-    `notify`가 `none`이면 만들지 않는다. 쓴 돈은 넣지 않는다(봇 컨테이너에는 LLM의 비용 기록이 없다).
+    `notify`가 `none`이면 만들지 않는다. 설정이 틀렸거나 읽지 못하면 만든다(엔진의 `weekly_wanted`가 정함). 쓴 돈은 넣지 않는다(봇 컨테이너에는 LLM의 비용 기록이 없다).
 
     @doc: knowledge/semantic/design/Deploy.md#1471-켜기와-넘기는-길
     """
@@ -590,8 +590,7 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
 
 def _run(args: argparse.Namespace, environ: Mapping[str, str]) -> dict[str, Any]:
     from roboframework.agents.paths import AgentPaths, agents_root
-    from roboframework.agents.settings import load_settings
-    from roboframework.agents.weekly import answer_button, answer_command, weekly_round
+    from roboframework.agents.weekly import answer_button, answer_command, weekly_round, weekly_wanted
 
     paths = AgentPaths(agents_root(environ))
     now = datetime.now(UTC)
@@ -599,7 +598,7 @@ def _run(args: argparse.Namespace, environ: Mapping[str, str]) -> dict[str, Any]
         return {"reply": answer_button(paths, args.data, now=now)}
     if args.verb == "command":
         return {"reply": answer_command(paths, args.name, tuple(args.args), now=now)}
-    if load_settings(paths.settings_file).notify == "none":
+    if not weekly_wanted(paths):
         return {"result": "notify_none"}
     telegram = Path(environ.get(TELEGRAM_DIR_ENV, "").strip() or "/nonexistent")
     if not telegram.is_absolute() or not telegram.is_dir():

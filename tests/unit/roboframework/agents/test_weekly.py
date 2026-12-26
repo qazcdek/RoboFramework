@@ -23,6 +23,7 @@ from roboframework.agents.weekly import (
     last_week,
     summary_message,
     weekly_round,
+    weekly_wanted,
     weekly_summary,
 )
 
@@ -219,6 +220,7 @@ def test_idle_skips_old_given_up_old_buttons_closed_cards_and_broken_record(path
     sent: list[dict] = []
     result = weekly_round(paths, now=later + dt.timedelta(days=7), deliver=sent.append)
     assert result["skipped"] == "record_broken" and sent[0]["id"] == "agents-weekly-2027-W03-record-broken"
+    assert "/agents stop" in sent[0]["text"]
     assert sent[0]["buttons"] == [] and "\n" not in sent[0]["text"]
 
 
@@ -283,3 +285,22 @@ def test_windows_closed_for_homework_on_several_days_show_one_line(paths: AgentP
     summary = weekly_summary(paths, now=NOW)
     assert summary["closed"] == {"homework_lock_missing": 2}
     assert "제안 실행기가 창을 열지 못한 날: 숙제 잠금 파일 없음 2일" in summary_message(summary)["text"]
+
+
+def test_a_wrong_settings_file_does_not_hold_back_the_summary(tmp_path: Path) -> None:
+    """`agents.toml`이 틀려도 멈춤 버튼이 든 요약을 보내고, 읽지 못했다는 줄과 멈추는 명령을 적는다. `notify`가 `none`일
+    때만 보내지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+    """
+    paths = AgentPaths(tmp_path / "agents")
+    prepare_folders(paths)
+    now = dt.datetime(2027, 1, 25, 9, tzinfo=dt.timezone(dt.timedelta(hours=9)))
+    assert weekly_wanted(paths)
+    paths.settings_file.write_text("[enable]\nno_such = true\n")
+    sent: list = []
+    assert weekly_wanted(paths) and "id" in weekly_round(paths, now=now, deliver=sent.append)
+    assert "읽지 못한 기록: 설정(agents.toml)" in sent[0]["text"] and "/agents stop" in sent[0]["text"]
+    assert sent[0]["buttons"][0][0]["text"] == "모두 멈춤"
+    paths.settings_file.write_text('[choices]\nnotify = "none"\n')
+    assert not weekly_wanted(paths)

@@ -19,7 +19,7 @@ from typing import Any
 
 from roboframework.agents.actions import decide, resume, stop
 from roboframework.agents.cards import CardStatus, CardStore, Choice
-from roboframework.agents.errors import AgentFileError
+from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.files import append_line, read_lines, trim_unfinished_line
 from roboframework.agents.paths import AGENT_NAMES, AgentPaths
 from roboframework.agents.proposals import ProposalQueue, WeekUsage, left_proposals, week_of
@@ -30,6 +30,7 @@ from roboframework.agents.runner import (
     given_up_items,
 )
 from roboframework.agents.scores import summarize
+from roboframework.agents.settings import load_settings
 
 # 보낸 기록(에이전트 폴더 맨 위). 줄마다 주, 단계(`handing`, `handed`), 시각, 글의 SHA-256만.
 # @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
@@ -81,7 +82,7 @@ _DECISION_WORDS = {"passed": "무작위보다 나음", "not_passed": "지나지 
                    "undecided": "판정 없이 닫음"}
 _REASON_WORDS = {"few": "모자람", "failures_differ": "실패가 다름"}
 _SKIP_WORDS = {"off": "꺼짐", "weekend": "주말", "view_failed": "보기를 못 씀", "gate_missing": "관문 표시 없음",
-               "gate_broken": "관문 표시 깨짐", "weekly_calls": "이번 주 몫 다 씀", "not_due": "부를 때가 아님"}
+               "gate_broken": "관문 표시 깨짐", "weekly_calls": "이번 주 몫 다 씀", "version_broken": "프롬프트의 판을 읽지 못함", "not_due": "부를 때가 아님"}
 
 
 def clean_title(text: object) -> str:
@@ -225,12 +226,34 @@ def new_given_up(paths: AgentPaths, agent: str, start: dt.datetime, end: dt.date
     return sum(1 for at in became.values() if at is not None and start <= at < end)
 
 
+def weekly_wanted(paths: AgentPaths) -> bool:
+    """요약을 보낼지: 설정의 `notify`가 `none`일 때만 아니다. 설정을 읽지 못하거나 틀리면 보낸다. 무엇이 틀렸는지 모를 때
+    멈춤 버튼이 든 글이 사라지지 않게 한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+    @doc: knowledge/semantic/design/Deploy.md#1471-켜기와-넘기는-길
+    """
+    try:
+        return load_settings(paths.settings_file).notify != "none"
+    except AgentRefused:
+        return True
+
+
+def _correlation_failures(paths: AgentPaths, start: dt.datetime, end: dt.datetime) -> int:
+    # 지난주에 통계량 상관의 사본을 새로 하지 못한 창의 수(execute의 `correlations.jsonl`).
+    from roboframework.agents.execute import CORRELATIONS_FILE
+
+    lines = read_lines(paths.runs_dir("execute") / CORRELATIONS_FILE, 4 * 1024 * 1024)
+    return sum(line.get("state") == "failed" and start <= dt.datetime.fromisoformat(str(line.get("at"))) < end
+               for line in lines)
+
+
 def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, Any] | None = None,
                    month_limit_krw: str | None = None) -> dict[str, Any]:
     """지난주의 숫자: 새 카드, 지금 상태마다의 카드 수, 지난주에 검사를 지난 카드와 실험에 든 카드, 지난주에 돈 검사·
     실험·운용 시도(제안 표시의 셈), 쓴 원화(spent는 `agent_spent`의 값, 보내는 때의 달 `spent_month`)와 한 달 몫,
     `STOP`, 실행기마다 지난주에 새로 생긴 `given_up`의 수(new_given_up), 건너뛴 회차의 까닭마다 수(IDLE_SKIPS 빼고),
-    성적표(`scoreboard`, summarize의 값. 없으면 None), 지금 사람을 기다리는 제안의 수(`left`), 거절 버튼을 붙일 카드(최근 것부터 REJECT_BUTTONS개), 읽지 못한 기록(`unreadable`. 그 칸은 비어 있음). 읽기만 한다.
+    성적표(`scoreboard`, summarize의 값. 없으면 None), 지금 사람을 기다리는 제안의 수(`left`), 통계량 상관의 사본을 만들지 못한 창의 수(`correlations_failed`), 거절 버튼을 붙일 카드(최근 것부터 REJECT_BUTTONS개), 읽지 못한 기록(`unreadable`. 그 칸은 비어 있음). 읽기만 한다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
     """
@@ -262,6 +285,8 @@ def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, A
     left = read("사람을 기다리는 제안", lambda: left_proposals(paths, now), [])
     given_up = read("포기한 할 일", lambda: {agent: count for agent in AGENT_NAMES
                                        if (count := new_given_up(paths, agent, start, end))}, {})
+    correlations = read("통계량 상관의 기록", lambda: _correlation_failures(paths, start, end), 0)
+    read("설정(agents.toml)", lambda: load_settings(paths.settings_file), None)
     rejectable.sort(reverse=True)
     return {
         "week": week, "start": start.date().isoformat(), "end": (end - dt.timedelta(days=1)).date().isoformat(),
@@ -276,6 +301,7 @@ def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, A
         "closed": closed_days(paths, start, end),
         "scoreboard": summarize(paths),
         "left": dict(sorted(Counter(row["agent"] for row in left).items())),
+        "correlations_failed": correlations,
         "unreadable": unreadable,
         "reject": [{"card_id": card_id, "title": title} for _, card_id, title in rejectable[:REJECT_BUTTONS]],
     }
@@ -298,11 +324,11 @@ def summary_text(summary: Mapping[str, Any]) -> str:
     left = summary.get("left") or {}
     unreadable = summary.get("unreadable") or ()
     if not busy and not left and not unreadable and not summary["given_up"] and not summary["skipped"] and not summary.get("closed") \
-            and not board_news:
+            and not summary.get("correlations_failed") and not board_news:
         return f"{head}: 지난주에 한 일이 없습니다.{stopped}"
     lines = [head]
     if unreadable:
-        lines.append("읽지 못한 기록: " + ", ".join(unreadable) + ". 폴더의 권한을 확인해 주세요")
+        lines.append("읽지 못한 기록: " + ", ".join(unreadable) + ". 파일과 폴더의 권한을 확인해 주세요. 모두 멈추려면 /agents stop")
     if "카드" not in unreadable:
         lines.append(f"새 카드 {cards['new']}장, 검사 통과 {cards['screened']}장, 실험에 든 카드 {cards['in_experiment']}장")
     if "제안" not in unreadable:
@@ -328,6 +354,8 @@ def summary_text(summary: Mapping[str, Any]) -> str:
     if summary.get("closed"):
         lines.append("제안 실행기가 창을 열지 못한 날: " + ", ".join(
             f"{_CLOSED_WORDS.get(reason, '기록을 읽지 못함')} {count}일" for reason, count in summary["closed"].items()))
+    if summary.get("correlations_failed"):
+        lines.append(f"통계량 상관의 사본을 만들지 못한 창: {summary['correlations_failed']}번. 모델 에이전트는 앞의 사본을 씁니다")
     if left:
         lines.append("사람을 기다리는 제안(끊겼거나 표시가 깨짐): " + ", ".join(f"{agent} {count}개" for agent, count in left.items())
                      + ". 다른 제안은 계속 돕니다. 명령줄 `python -m roboframework.agents proposals left`로 보고 닫습니다")
@@ -343,9 +371,11 @@ _BROKEN_BOARD = "성적표의 기록을 읽지 못했습니다. 견줌을 멈췄
 
 
 def _board_news(board: Mapping[str, Any] | None, summary: Mapping[str, Any]) -> bool:
-    # 한 일이 없는 주에도 알릴 것: 성적표를 읽지 못함, 지난주에 끝난 겨룸.
+    # 한 일이 없는 주에도 알릴 것: 성적표를 읽지 못함, 사람이 고를 때까지의 판 추천, 지난주에 끝난 겨룸.
     if not board or board.get("broken"):
         return bool(board)
+    if (board.get("last") or {}).get("recommended") is not None:
+        return True
     ended = (board.get("last") or {}).get("ended_at")
     if ended is None:
         return False
@@ -369,6 +399,10 @@ def _board_lines(board: Mapping[str, Any] | None) -> list[str]:
         if item["mean_m"] is not None:
             text += f", 평균 m {item['mean_m']:.2f}" + (
                 "" if item["error_m"] is None else f"(오차 {item['error_m']:.2f})")
+        if item["checked"]:
+            text += f", 버린 제안 {item['dropped']}/{item['checked']}개({item['drop_rate']:.0%})"
+        if item["spent_krw"]:
+            text += f", 쓴 돈 {item['spent_krw']:.0f}원"
         lines.append(text + (f", 줄이 없는 것 {item['unscored']}개" if item["unscored"] else ""))
     last = board["last"]
     if last is None:
@@ -394,7 +428,25 @@ def _board_lines(board: Mapping[str, Any] | None) -> list[str]:
             f"{arm} {_REASON_WORDS.get(reason, '판정할 수 있음')}" for arm, reason in checks[-1]["reasons"].items()))
     else:
         lines.append(head + "아직 첫 분기 끝 앞")
+    if last["recommended"] is not None:
+        current, new = (f"model:{version}" for version in last["versions"])
+        keep, command = f"model:{last['recommended']}" == current, "python -m roboframework.agents.scores choose"
+        lines.append(f"판 추천: {'지금 판을 그대로 둠' if keep else f'{new}로 바꿈'}. "
+                     + ("" if keep else f"바꾸려면 `{command} {new}`, ") + f"그대로 두려면 `{command} {current}`. "
+                     "고를 때까지 지금 판만 돕니다")
+        lines.append(_novelty_line(last["novelty"], current, new))
     return lines
+
+
+def _novelty_line(novelty: Mapping[str, Any], current: str, new: str) -> str:
+    # 두 판의 새로움. 추천에는 들지 않고 사람이 본다.
+    shares = [novelty[arm]["new_share"] for arm in (current, new)]
+    text = "새로움(돈 것 가운데 관문 1을 지난 새것): " + ", ".join(
+        f"{arm} " + ("돈 것 없음" if share is None else f"{share:.0%}({novelty[arm]['new']}/{novelty[arm]['n']})")
+        for arm, share in zip((current, new), shares, strict=True))
+    if None not in shares and shares[1] < shares[0]:
+        text += ". 새 판의 새로움이 더 나쁩니다"
+    return text
 
 
 def summary_message(summary: Mapping[str, Any]) -> dict[str, Any]:
@@ -430,7 +482,7 @@ def weekly_round(paths: AgentPaths, *, now: dt.datetime, deliver: Callable[[Mapp
     except (AgentFileError, OSError):
         deliver({"id": f"agents-weekly-{week}-record-broken", "buttons": [],
                  "text": f"에이전트 주간 요약({week})을 보내지 못했습니다: 보낸 기록 {WEEKLY_SENT_FILE}을 읽을 수 "
-                         "없습니다. 파일을 확인해 주세요."})
+                         "없습니다. 파일을 확인해 주세요. 에이전트를 모두 멈추려면 /agents stop"})
         return {"week": week, "skipped": "record_broken"}
     if any(line.get("week") == week and line.get("step") == "handed" for line in lines):
         return {"week": week, "skipped": "already_sent"}

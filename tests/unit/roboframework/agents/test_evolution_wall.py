@@ -16,6 +16,7 @@ import pytest
 
 from roboframework.agents import AgentPaths, AgentSettings, prepare_folders
 from roboframework.agents.convert import screening_file
+from roboframework.agents.errors import AgentFileError
 from roboframework.agents.execute import ChildResult, ExecutePlaces, execute_once
 from roboframework.agents.files import write_json
 from roboframework.agents.model import (
@@ -29,7 +30,9 @@ from roboframework.agents.model import (
 )
 from roboframework.agents.model_round import SKIPPED_FILE, main, model_round
 from roboframework.agents.model_view import MODEL_VIEW_NAME, save_visible_correlations
+from roboframework.agents.prompts import load_prompt
 from roboframework.agents.proposals import MarkState, Proposal, ProposalKind, ProposalQueue, week_of
+from roboframework.agents.weekly import summary_text, weekly_summary
 from roboframework.llm.budget import Spent
 from roboframework.llm.client import Completion, LLMClient, Usage
 from roboframework.llm.settings import LLMTier
@@ -38,6 +41,7 @@ KST = dt.timezone(dt.timedelta(hours=9))
 NIGHT = dt.datetime(2027, 1, 6, 20, 30, tzinfo=KST)  # 수요일, 계산 창 앞
 LAST_WEEK = NIGHT - dt.timedelta(days=7)
 SAME = [0.01 * ((day * 7) % 5 - 2) for day in range(30)]
+OTHER = [0.01 * ((day * day) % 7 - 2) for day in range(30)]  # SAME과 상관이 낮은 수익
 MOMENTUM = {"name": "momentum", "params": {"days": 20, "skip_days": 0}}
 # 숨긴 시도만 쓴 통계량: `tools`에 있는 식과, 보이는 시도에 없는 설정값.
 FORMULA = {"name": "formula", "params": {"text": "rank(volume)"}}
@@ -404,6 +408,36 @@ def test_each_cell_of_the_view_changes_only_as_the_table_says(tmp_path: Path, au
     assert {name for name in before if before[name] != after[name]} == expected
 
 
+@pytest.mark.parametrize("frozen", [False, True])
+def test_the_top_confirmed_before_an_own_result_freezes_changes_only_the_listed_cells(tmp_path: Path,
+                                                                                      frozen: bool) -> None:
+    """한계: 자기 멀리 제안의 결과가 굳기 앞에 1위가 확인에 오르면, 1위와의 상관이 달라져 `history`와 멀리 몫이 바뀐다.
+    굳은 뒤에 오르면 바뀌지 않는다. 어느 쪽이든 확인의 결과는 어느 칸에도 닿지 않는다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#33-프로세스의-벽과-시험
+    """
+    cells = []
+    for case in ("open", "passed", "failed"):
+        world = World(tmp_path / case)
+        world.visible()
+        top, top_id = world.attempt(_doc(architecture={"name": "rank_linear", "params": {}}), m=9.0)
+        mine = world.attempt(FAR_ONE, m=0.1, by="agent.model")[0]
+        world.own(FAR_ONE, mine)
+        for number in (top, mine):  # 1위와는 같고 바탕과는 다른 수익
+            file = world.journal / f"{number:06d}" / "gate1_common.json"
+            file.write_text(json.dumps({**json.loads(file.read_text()), "excess_returns": OTHER}))
+        if frozen:
+            world.round(NIGHT)
+        if case != "open":
+            (world.ledger / f"{top_id}.json").write_text(json.dumps({"passed": case == "passed", "m": SENTINEL}))
+        cells.append(_cells(world.round(NIGHT)))
+    before, passed, failed = cells
+    assert passed == failed
+    limit = set() if frozen else {"history", "state.remaining", "state.far_refill"}
+    assert {name for name in before if before[name] != passed[name]} == {"bases", "checks.open_ids"} | limit
+    assert before["state.far_refill"] == 1 and passed["state.far_refill"] == int(frozen)
+
+
 def test_a_pair_made_only_by_a_hidden_experiment_stays_out_after_an_own_failure(tmp_path: Path) -> None:
     """실패하거나 끊긴 자기 실험의 통계량은 보이는 것으로 치지 않는다. 그 짝은 숨긴 실험이 만든 것일 수 있다.
 
@@ -501,7 +535,7 @@ def test_only_listed_fields_are_sent_and_closed_states_have_no_reason(tmp_path: 
     view["bases"][0]["new_field"] = view["history"][0]["new_field"] = view["state"]["new_field"] = 1
     view["history"][0]["result"]["reason"] = "rejected_by_human"
     text = view_text(view)
-    assert text in build_messages(view)[-1].content
+    assert text in build_messages(view, load_prompt(1))[-1].content
     for word in ("trial_count", "attempt", "proposed_by", "new_field", "rejected", "refused", "expired", "checks"):
         assert word not in text, word
     sent = json.loads(text)
@@ -592,6 +626,14 @@ def test_correlations_are_copied_once_per_window_and_kept_when_the_fill_fails(tm
     run(tomorrow, code=2)
     run(tomorrow + dt.timedelta(hours=1))
     assert len(calls) == 2 and copy.read_bytes() == kept
+    text = summary_text(weekly_summary(world.paths, now=tomorrow + dt.timedelta(days=7)))
+    assert "통계량 상관의 사본을 만들지 못한 창: 1번" in text
+    table = world.journal / "feature_correlations.json"
+    for broken in ("{}", "{", None):  # 표가 없거나 틀리면 빈 사본으로 바꾸지 않는다
+        table.unlink() if broken is None else table.write_text(broken)
+        with pytest.raises(AgentFileError):
+            save_visible_correlations(world.paths, world.journal)
+        assert copy.read_bytes() == kept
     (world.paths.root / "model" / "feature_correlations.json").unlink()
     run(tomorrow + dt.timedelta(days=1), code=1)
     assert len(calls) == 3 and copy.read_bytes() == kept
