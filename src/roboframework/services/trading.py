@@ -125,6 +125,8 @@ LIST_DRY_RUN_STALLED = "시험 회차가 시간 한도 안에 끝나지 않음"
 _LIST_DETAIL_TEXT = {LIST_TOO_LATE: "개장이 지나 만들지 않음", LIST_TOO_LATE_TO_SEND: "개장이 지나 보내지 않음"}
 # 피드백 반영(13.11)의 켜는 설정. 봇과 같은 변수다(14.1).
 FEEDBACK_ENV = "ROBOFRAMEWORK_TELEGRAM_FEEDBACK"
+# 끈 판이 켠 판의 날을 만났을 때의 order.detail(13.11.4).
+FEEDBACK_SWITCHED_OFF = "feedback_switched_off"
 # 상태 파일의 requests[](13.4). 피드백을 켰을 때만 적는다.
 REQUEST_STATUSES = ("queued", "put", "discarded")
 REQUEST_KINDS = ("revision", "confirm_original")
@@ -537,6 +539,9 @@ class TradingLoop:
             self._tell_once(day, "state", f"[매매] {day} 상태 파일이 깨져 오늘은 멈춘다: {error}")
             return
         if state.is_over:
+            if self._feedback is not None:
+                # 쉬기를 적은 뒤 알리기 전에 죽었으면 마저 한다(13.11.2).
+                self._feedback.finish(state)
             return
         self._expires_at = opening
         self._order_at = opening + ORDER_DELAY
@@ -853,6 +858,14 @@ class TradingLoop:
             self._feedback.order(state)
             return
         day = state.day
+        if (state.order or {}).get("plan") == "revised" or state.requests:
+            # 켠 판이 그날의 요청을 다루던 날이다. 끈 판은 원래 안으로 다시 부르지 않는다(13.11.4).
+            self._post(
+                f"[매매] {day} 피드백을 켠 판이 오늘의 요청을 다루던 날이라 피드백을 끈 지금은 주문하지 않았다. "
+                "확인한 뒤 내일부터 이어 간다."
+            )
+            self._days.write(replace(state, order={"status": "skipped", "detail": FEEDBACK_SWITCHED_OFF}))
+            return
         if state.needs_approval and state.approval is None:
             state = replace(state, approval=self._approval(state))
             self._days.write(state)

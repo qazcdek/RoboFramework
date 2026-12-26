@@ -22,7 +22,7 @@ from roboframework.feedback.decide import (
     valid_request,
 )
 from roboframework.feedback.files import FeedbackFileError, FeedbackPaths, SentMark
-from roboframework.services.telegram_folder import AnswerFileError, TelegramFolder
+from roboframework.services.telegram_folder import AnswerFileError, StoredAnswer, TelegramFolder
 
 # 쉬기로 한 날의 order.detail(EngineFeedback.md 3.4).
 SKIP_DETAIL = "feedback_skip"
@@ -56,6 +56,16 @@ class DayView:
     def state_of(self, request_id: str) -> RequestState | None:
         """그 요청의 RequestState. 없으면 None이다."""
         return next((r for r in self.requests if r.request_id == request_id), None)
+
+
+def answer_of(stored: StoredAnswer | None) -> Answer | None:
+    """답 파일의 답. 만료 뒤의 답(`expired: true`)은 `approved`여도 답이 없는 것이다(끈 판의 승인 읽기와 같다).
+
+    @doc: knowledge/semantic/design/Deploy.md#13113-주문-단계
+    """
+    if stored is None or stored.expired:
+        return None
+    return Answer(stored.decision)
 
 
 def read_day_view(paths: FeedbackPaths, folder: TelegramFolder, trading_dir: Path, day: str) -> DayView:
@@ -99,7 +109,7 @@ def read_day_view(paths: FeedbackPaths, folder: TelegramFolder, trading_dir: Pat
                     request_id,
                     sent=mark.status if mark is not None else None,
                     sent_at=mark.sent_at if mark is not None and mark.status == "sent" else None,
-                    answer=Answer(stored.decision) if stored is not None else None,
+                    answer=answer_of(stored),
                     adjust_sha256=sha,
                     reasks=mark.reasks if mark is not None else None,
                     reask_plan=mark.plan if mark is not None else None,

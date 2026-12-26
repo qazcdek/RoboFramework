@@ -62,7 +62,7 @@ from roboframework.feedback.message import (
 )
 from roboframework.feedback.prompt import masked_for
 from roboframework.market import Market, require_aware
-from roboframework.services.feedback_view import DayView, read_day_view
+from roboframework.services.feedback_view import DayView, answer_of, read_day_view
 from roboframework.services.order_preview import (
     MESSAGE_LIMIT,
     PreviewError,
@@ -97,12 +97,16 @@ NO_ANSWER_DETAIL = "feedback_no_answer"
 UNCLEAR_DETAIL = "feedback_unclear"
 ADJUST_CHANGED = "adjust changed"
 SKIP_NOTE = "오늘은 쉬기로 했어요"
+# 쉬기의 닫기와 알림을 다 했다(notices, 13.11.2).
+SKIP_TOLD = "feedback_skip_told"
 _OUTCOMES = {"revision": "revision", "confirm_original": "confirm_original"}
 _UNCLEAR_TEXT = {
     "unreadable": "읽지 못한 파일이 있음",
     "uncertain_requests": "유효한 요청을 정할 수 없음",
     "stray_answer": "대체된 요청에 답이 있음",
+    "no_put_revision": "승인한 바뀐 안을 넣은 기록이 없음",
 }
+NO_PUT_REVISION = "no_put_revision"
 # 아침 요약의 끝 줄(13.11.1).
 _PRIVACY_LINE = "계좌번호, 이메일, 금액은 적지 마세요. 적어도 가려서 읽어요."
 _BLOCK_LINE = "지금 막으려면 /halt, 내일부터 자동 투자를 멈추려면 /auto off(다시 켤 때까지 이어져요)."
@@ -451,25 +455,63 @@ class TradingFeedback:
         self, state: "TradingDayState", view: DayView, decision: TickDecision, texts: Sequence[InboxText]
     ) -> "TradingDayState":
         """오늘 쉬기(3.4): 주문하지 않는다고 먼저 적고, 버튼을 닫고 알린 뒤 done을 쓴다."""
-        loop = self._loop
-        state = replace(
-            state,
-            approval="rejected" if state.needs_approval else "skipped",
-            order={"status": "skipped", "detail": SKIP_DETAIL, "at": self._now().isoformat()},
-        )
-        loop._days.write(state, durable=True)
         target = view.valid.request_id if view.valid is not None else _morning_id(state)
+        order: dict[str, Any] = {"status": "skipped", "detail": SKIP_DETAIL, "at": self._now().isoformat()}
+        if decision.seq is not None:
+            order["seq"] = decision.seq
+        if target is not None:
+            order["close"] = target
+        state = replace(state, approval="rejected" if state.needs_approval else "skipped", order=order)
+        self._loop._days.write(state, durable=True)
+        return self._tell_skip(state, texts)
+
+    def _tell_skip(self, state: "TradingDayState", texts: Sequence[InboxText]) -> "TradingDayState":
+        """쉬기의 버튼 닫기와 알림, done을 하고 다 했다고 남긴다. 보낼 함에 같은 닫기가 있으면 다시 넣지 않는다."""
+        loop = self._loop
+        order = state.order or {}
+        target = order.get("close")
         try:
-            if target is not None:
+            if isinstance(target, str) and not self._close_waiting(target):
                 loop._folder.post_close_confirmation(target, SKIP_NOTE)
             loop._folder.post_text(skip_message(header=f"{self._tag()} {state.day}",
                                                 texts=masked_for(self._context_orders(state),
                                                                  [text.text for text in texts])))
         except (OSError, ValueError) as error:
             _LOG.error("cannot tell the skipped day %s: %s", state.day, type(error).__name__)
-        if decision.seq is not None:
-            self._done(state.day.isoformat(), decision.seq, "skip")
+            return state
+        seq = order.get("seq")
+        if isinstance(seq, int) and self._done_missing(state.day.isoformat(), seq):
+            self._done(state.day.isoformat(), seq, "skip")
+        state = replace(state, notices=(*state.notices, SKIP_TOLD))
+        loop._days.write(state, durable=True)
         return state
+
+    def _close_waiting(self, request_id: str) -> bool:
+        try:
+            return any(
+                item.content is not None and item.content.get("kind") == "close_confirmation"
+                and item.content.get("request_id") == request_id
+                for item in self._loop._folder.outbox()
+            )
+        except OSError:
+            return False
+
+    def finish(self, state: "TradingDayState") -> None:
+        """끝난 날을 볼 때: 쉬기를 적은 뒤 알리기 전에 죽었으면 닫기와 알림을 마저 한다(13.11.2).
+
+        @doc: knowledge/semantic/design/Deploy.md#13112-tick마다
+        """
+        order = state.order or {}
+        if order.get("detail") != SKIP_DETAIL or SKIP_TOLD in state.notices:
+            return
+        _LOG.warning("the skipped day %s was not told before a restart; telling it now", state.day)
+        texts: tuple[InboxText, ...] = ()
+        seq = order.get("seq")
+        if isinstance(seq, int):
+            day = state.day.isoformat()
+            item = next((i for i in feedback_files.read_interpreted(self.paths, day) if i.seq == seq), None)
+            texts = self._texts_of(item, feedback_files.scan_inbox(self.paths, day))
+        self._tell_skip(state, texts)
 
     def _too_late(self, state: "TradingDayState", decision: TickDecision) -> "TradingDayState":
         answered = {"too_late_approved": "approved", "too_late_rejected": "rejected"}.get(str(decision.reason))
@@ -531,6 +573,8 @@ class TradingFeedback:
                 started.get("adjust_sha256"),
             )
         else:
+            # 넣은 뒤 put으로 적기 전에 죽은 요청을 먼저 정리한다(승인한 바뀐 안을 찾지 못하는 일이 없게).
+            state = self._settle(state)
             decision = self._decide(state)
             state = replace(state, approval=self._approval(state, decision))
             loop._days.write(state)
@@ -542,8 +586,12 @@ class TradingFeedback:
         extra: tuple[str, ...] = ()
         if decision.plan is Plan.REVISED:
             adjust = self._approved_adjust(state, decision.adjust_sha256)
+            if adjust is None:
+                # 넣은 기록이 없다. 조정 파일이 바뀐 것이 아니므로 그렇게 말하지 않는다.
+                self._no_order(state, replace(decision, plan=Plan.NONE, reason=NO_PUT_REVISION))
+                return
             # 셋째 해시 검사: 부르기 바로 전에 사본과 조정 파일을 본다.
-            if adjust is None or not self._unchanged(state, adjust, str(decision.adjust_sha256)):
+            if not self._unchanged(state, adjust, str(decision.adjust_sha256)):
                 loop._post(f"[매매] {day} 승인한 바뀐 안의 조정 파일이 바뀌어 오늘은 주문하지 않았다.")
                 loop._days.write(replace(state, order={"status": "skipped", "detail": ADJUST_CHANGED}))
                 return
@@ -572,7 +620,7 @@ class TradingFeedback:
         if not any(r.request_id == base_id for r in requests):
             try:
                 stored = self._loop._folder.read_answer_checked(base_id)
-                requests.append(RequestState(base_id, answer=Answer(stored.decision) if stored else None))
+                requests.append(RequestState(base_id, answer=answer_of(stored)))
             except (AnswerFileError, ValueError):
                 unreadable = True
                 requests.append(RequestState(base_id))

@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
+from typing import Protocol
 
 from roboframework.collector import CollectionStopped
 from roboframework.market import Market, require_aware
@@ -59,6 +60,19 @@ JOB_LABELS = {
     CollectionJob.MINUTE_BARS: "1분봉",
     CollectionJob.DISCLOSURES: "공시",
 }
+
+
+class DailyFlowsLike(Protocol):
+    """CollectionLoop가 부르는 날마다 갱신(services.collection_flows.DailyFlows)의 모양.
+
+    @doc: knowledge/semantic/design/Deploy.md#88-시세-밖-자료의-날마다-갱신
+    """
+
+    def due(self) -> datetime | None: ...
+
+    def quiet(self, now: datetime) -> bool: ...
+
+    def run(self, slot: datetime) -> None: ...
 
 
 class CollectionInterrupted(BaseException):
@@ -142,8 +156,11 @@ class CollectionLoop:
         break_point: BreakPoint,
         *,
         clock: Callable[[], datetime] | None = None,
+        flows: "DailyFlowsLike | None" = None,
     ) -> None:
         self._jobs = {job: jobs[job] for job in CollectionJob if job in jobs}
+        # 시세 밖 자료의 날마다 갱신(8.8). 켰을 때만 있고, 할 수집이 없을 때만 부른다.
+        self._flows = flows
         self._state = state
         self._break_point = break_point
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
@@ -156,10 +173,27 @@ class CollectionLoop:
         while not stop.is_set():
             due = ((job, self._due_slot(job)) for job in self._jobs)
             job, slot = next(((job, slot) for job, slot in due if slot is not None), (None, None))
-            if job is None:
+            flows_slot = self._flows.due() if job is None and self._flows is not None else None
+            if flows_slot is not None:
+                self._run_flows(flows_slot)
+            elif job is None:
                 stop.wait(MAX_WAIT.total_seconds())
             else:
                 self._run_job(job, slot)
+
+    def _run_flows(self, slot: datetime) -> None:
+        """시세 밖 자료를 받는다. 다른 수집이 할 때가 되거나 목표 만들기의 때가 오면 끊는다(8.8)."""
+        flows = self._flows
+        assert flows is not None
+        self._break_point.must_yield = lambda: flows.quiet(self._clock()) or any(
+            self._due_slot(item) is not None for item in self._jobs
+        )
+        try:
+            flows.run(slot)
+        except CollectionInterrupted:
+            _LOG.info("시세 밖 자료 수집을 끊었다. 다음에 다시 받는다.")
+        finally:
+            self._break_point.must_yield = lambda: False
 
     def _due_slot(self, job: CollectionJob) -> datetime | None:
         """지금 해야 할 예정 시각. 할 때가 아니면 None이다."""

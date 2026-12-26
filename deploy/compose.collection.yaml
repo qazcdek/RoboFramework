@@ -36,6 +36,8 @@ services:
       # 비우면 서비스가 기본값을 쓰고, DART 키가 없으면 공시만 끈다(Deploy.md 8.1절).
       ROBOFRAMEWORK_COLLECT: ${ROBOFRAMEWORK_COLLECT:-}
       ROBOFRAMEWORK_KIS_CALL_INTERVAL: ${ROBOFRAMEWORK_KIS_CALL_INTERVAL:-0.06}
+      # 시세 밖 자료 넷의 날마다 갱신(Deploy.md 8.8). 비면 꺼짐이고 지금과 같다.
+      ROBOFRAMEWORK_DAILY_FLOWS: ${ROBOFRAMEWORK_DAILY_FLOWS:-}
       # 키는 키 저장소에 있으면 비어도 된다. 저장소에도 여기에도 없으면 서비스가 설정 오류로 끝난다.
       KIS_APP_KEY: ${KIS_APP_KEY:-}
       KIS_APP_SECRET: ${KIS_APP_SECRET:-}

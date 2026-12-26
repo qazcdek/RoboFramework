@@ -6,6 +6,8 @@
 import logging
 from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from roboframework.collector import (
     CollectionStopped,
@@ -43,6 +45,9 @@ from roboframework.storage import (
     StopRecord,
     StorageError,
 )
+
+if TYPE_CHECKING:
+    from roboframework.services.collection_flows import DailyFlows
 
 _LOG = logging.getLogger(LOGGER_NAME)
 _MARKET = Market.KR
@@ -121,8 +126,11 @@ def build_jobs(
     *,
     http: Callable[[HttpRequest], HttpResponse] | None = None,
     clock: Callable[[], datetime] | None = None,
+    kis: KisMarketDataSource | None = None,
 ) -> dict[CollectionJob, Callable[[], str | None]]:
     """켠 수집마다 부를 함수를 만든다. 한국투자증권 시세 객체 하나를 함께 쓴다.
+
+    `kis`를 주면 그것을 쓴다(시세 밖 자료의 날마다 갱신과 나눠 쓰려고, 8.8). 주지 않으면 만든다.
 
     @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
     """
@@ -134,14 +142,8 @@ def build_jobs(
         break_point.check()
         return send(request)
 
-    kis = KisMarketDataSource(
-        app_key=settings.kis_app_key,
-        app_secret=settings.kis_app_secret,
-        token_path=service_folder(data_dir) / "kis_token.json",
-        call_interval=settings.kis_call_interval,
-        http=guarded_http,
-        clock=now,
-    )
+    if kis is None:
+        kis = kis_source(settings, break_point, http=send, clock=now)
     common = {"clock": now, "sleep": break_point.sleep, "on_stop": _log_stop}
 
     def today() -> date:
@@ -224,6 +226,63 @@ def build_jobs(
 
         jobs[CollectionJob.DISCLOSURES] = collect_disclosure_list
     return {job: jobs[job] for job in settings.jobs}
+
+
+def kis_source(
+    settings: CollectionSettings,
+    break_point: BreakPoint,
+    *,
+    http: Callable[[HttpRequest], HttpResponse] | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> KisMarketDataSource:
+    """수집 서비스의 한국투자증권 시세 객체. 요청마다 끊는 곳을 거치고, 토큰은 서비스 폴더의 파일에 둔다.
+
+    @doc: knowledge/semantic/design/Deploy.md#83-수집-하나의-실행
+    """
+    send = http if http is not None else urllib_http
+
+    def guarded_http(request: HttpRequest) -> HttpResponse:
+        break_point.check()
+        return send(request)
+
+    return KisMarketDataSource(
+        app_key=settings.kis_app_key,
+        app_secret=settings.kis_app_secret,
+        token_path=service_folder(settings.data_dir) / "kis_token.json",
+        call_interval=settings.kis_call_interval,
+        http=guarded_http,
+        clock=clock if clock is not None else lambda: datetime.now(UTC),
+    )
+
+
+def build_daily_flows(
+    settings: CollectionSettings,
+    break_point: BreakPoint,
+    state: CollectionState,
+    kis: KisMarketDataSource,
+    datasets: tuple[str, ...],
+    *,
+    telegram_dir: Path | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> "DailyFlows":
+    """시세 밖 자료의 날마다 갱신(8.8). 수집과 같은 시세 객체(앱키, 토큰, 호출 간격)를 쓴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#88-시세-밖-자료의-날마다-갱신
+    """
+    from roboframework.collector.flows import FlowDataset, run_daily_flows
+    from roboframework.services.collection_flows import DailyFlows
+
+    now = clock if clock is not None else lambda: datetime.now(UTC)
+    chosen = tuple(FlowDataset(name) for name in datasets)
+
+    def run_flows() -> dict[str, object]:
+        return run_daily_flows(
+            data_dir=settings.data_dir, source=kis, datasets=chosen, clock=now, sleep=break_point.sleep,
+            on_stop=_log_stop,
+        )
+
+    return DailyFlows(settings.data_dir, datasets, run_flows, state, settings.jobs, telegram_dir=telegram_dir,
+                      clock=now)
 
 
 def collect_disclosures_today(source: object, data_dir: object, day: date, **options: object) -> str | None:

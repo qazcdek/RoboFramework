@@ -172,11 +172,28 @@ def _run_collection(
     try:
         collection = CollectionSettings.from_env(environ)
         limit_gb, telegram_dir = disk_alert_from_env(environ)
+        try:
+            flows_datasets = _flows_datasets(environ)
+        except ValueError as error:
+            # 이 기능의 설정이 틀려도 시세 수집은 그대로 돈다. 이것만 끄고 알린다(8.8).
+            flows_datasets = ()
+            _tell_flows_setting(telegram_dir, str(error))
         with DataFolderLock(collection.data_dir):
             break_point = BreakPoint(stop)
             state = CollectionState(collection.data_dir)
-            jobs = build_jobs(collection, break_point, state)
-            work: Callable[[], None] = CollectionLoop(jobs, state, break_point).run
+            if not flows_datasets:
+                jobs = build_jobs(collection, break_point, state)
+                work: Callable[[], None] = CollectionLoop(jobs, state, break_point).run
+            else:
+                # 시세 밖 자료의 날마다 갱신(8.8)은 수집과 시세 객체 하나를 나눠 쓴다.
+                from roboframework.services.collection_jobs import build_daily_flows, kis_source
+
+                kis = kis_source(collection, break_point)
+                jobs = build_jobs(collection, break_point, state, kis=kis)
+                flows = build_daily_flows(collection, break_point, state, kis, flows_datasets,
+                                          telegram_dir=telegram_dir)
+                work = CollectionLoop(jobs, state, break_point, flows=flows).run
+                _logger.info("daily flows on: %s", ", ".join(flows_datasets))
             watch = DiskWatch(collection.data_dir, telegram_dir, limit_gb=limit_gb)
             # 몇 시간 걸리는 수집 중에도 보도록 따로 돈다. 서비스가 끝나면 함께 끝난다.
             threading.Thread(target=watch.run, args=(stop,), name="disk-watch", daemon=True).start()
@@ -190,6 +207,28 @@ def _run_collection(
     except DataFolderInUseError as error:
         _logger.error("%s", error)
         return EXIT_DATA_FOLDER_IN_USE
+
+
+def _tell_flows_setting(telegram_dir: Path | None, problem: str) -> None:
+    text = f"[수집] 시세 밖 자료의 설정이 틀려 그것만 껐다. 시세 수집은 그대로 돈다: {problem}"
+    _logger.error("%s", text)
+    if telegram_dir is None:
+        return
+    from roboframework.services.telegram_folder import TelegramFolder
+
+    try:
+        TelegramFolder(telegram_dir).post_text(text)
+    except OSError as error:
+        _logger.error("cannot leave the daily flows setting notice: %s", type(error).__name__)
+
+
+def _flows_datasets(environ: Mapping[str, str]) -> tuple[str, ...]:
+    """시세 밖 자료의 켜는 값(8.8). 비었으면 그 모듈을 가져오지 않는다."""
+    if not environ.get("ROBOFRAMEWORK_DAILY_FLOWS", "").strip():
+        return ()
+    from roboframework.services.collection_flows import flows_from_env
+
+    return flows_from_env(environ)
 
 
 def _run_homework(
@@ -451,7 +490,18 @@ def _status(environ: Mapping[str, str]) -> int:
         print(f"invalid settings: {error}", file=sys.stderr)
         return EXIT_BAD_SETTINGS
     now = datetime.now(UTC)
-    print(describe_status(data_dir, jobs, now, keyless_jobs(environ)))
+    text = describe_status(data_dir, jobs, now, keyless_jobs(environ))
+    flows_problem: str | None = None
+    try:
+        flows_datasets = _flows_datasets(environ)
+    except ValueError as error:
+        flows_datasets, flows_problem = (), str(error)
+    if flows_datasets or flows_problem is not None:
+        from roboframework.services.collection_flows import flows_status_lines
+
+        lines = flows_status_lines(data_dir, flows_datasets, enabled_jobs=jobs, now=now, problem=flows_problem)
+        text = "\n".join([text, *lines])
+    print(text)
     from roboframework.services.homework import (
         HomeworkSettings,
         describe_homework,

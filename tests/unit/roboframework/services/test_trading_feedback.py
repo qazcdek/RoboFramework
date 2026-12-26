@@ -167,8 +167,8 @@ class FeedbackWorld:
         feedback_files.write_interpreted(self.paths, Interpreted.failed(DAY.isoformat(), seq,
                                                                         [t.update_id for t in texts], kind))
 
-    def press(self, request_id: str, decision: str = "approved") -> None:
-        self.folder.write_answer(StoredAnswer(request_id=request_id, decision=decision, expired=False,
+    def press(self, request_id: str, decision: str = "approved", *, expired: bool = False) -> None:
+        self.folder.write_answer(StoredAnswer(request_id=request_id, decision=decision, expired=expired,
                                               answered_at=self.now))
 
     def polled(self, at: datetime) -> None:
@@ -863,3 +863,153 @@ def _day_with_kills(world: FeedbackWorld, approve: str | None) -> None:
                     world.press(request_id)
                 except _Killed:
                     pass
+
+
+# ---- 켜기 전에 고칠 다섯(M5-T7의 평가에서 재현됨)
+
+
+@pytest.mark.parametrize("which", ["trade", "revision"])
+def test_expired_approval_is_no_answer(world: FeedbackWorld, which: str) -> None:
+    """(1) 답 파일이 approved여도 expired면 답이 없는 것이다: 아침 요청도 바뀐 안도 주문하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13113-주문-단계
+    """
+    if which == "trade":
+        world.morning()
+        world.press(TRADE, expired=True)
+    else:
+        world.press(_revise(world), expired=True)
+    world.at(9, 1)
+    assert world.orders() == []
+    state = world.state()
+    assert state.approval == "expired" and state.order["status"] == "skipped"
+
+
+def test_switched_off_does_not_order_a_day_the_on_version_handled(tmp_path: Path) -> None:
+    """(2) 끈 판은 requests가 있거나 order.plan이 revised인 날에 주문하지 않고 알린다(원래 안으로 다시 부르지 않음).
+
+    @doc: knowledge/semantic/design/Deploy.md#13114-옛-판과-되돌리기
+    """
+    world = FeedbackWorld(tmp_path)
+    world.press(_revise(world))
+    world.settings = replace(world.settings, feedback=False)
+    world.restart()
+    world.at(9, 1)
+    assert world.orders() == []
+    assert world.state().order == {"status": "skipped", "detail": "feedback_switched_off"}
+    assert world.texts()[-1] == ("[모의매매] 2027-01-04 피드백을 켠 판이 오늘의 요청을 다루던 날이라 피드백을 끈 지금은 "
+                                 "주문하지 않았다. 확인한 뒤 내일부터 이어 간다.")
+
+    (tmp_path / "second").mkdir()
+    other = FeedbackWorld(tmp_path / "second", approval_days=0, feedback=False)
+    other.at(7, 30)
+    state = other.state()
+    other.days.write(replace(state, order={"status": "started", "at": other.now.isoformat(), "plan": "revised",
+                                           "reason": "approved_revision", "request_id": f"{LIST}-r1",
+                                           "adjust_sha256": "a" * 64}))
+    other.at(9, 1)
+    assert other.orders() == [] and other.state().order["detail"] == "feedback_switched_off"
+
+
+class _Die(BaseException):
+    """시험에서 죽는 것을 흉내 낸다."""
+
+
+def test_skip_told_after_a_restart(world: FeedbackWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(4) 쉬기를 적은 직후 죽으면, 다시 켤 때 버튼 닫기와 알림, done을 마저 한다. 이미 넣은 닫기는 다시 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13112-tick마다
+    """
+    world.morning()
+    world.at(8, 10)
+    world.text("오늘은 쉬자")
+    world.interpret(1, [{"op": "skip_day"}])
+    real = TradingFeedback._tell_skip
+
+    def die(self, state, texts):
+        raise _Die
+
+    monkeypatch.setattr(TradingFeedback, "_tell_skip", die)
+    with pytest.raises(_Die):
+        world.at(8, 11)
+    assert world.outbox() == [] and world.state().order["detail"] == "feedback_skip"
+    monkeypatch.setattr(TradingFeedback, "_tell_skip", real)
+    world.restart()
+    world.at(8, 11, 30)
+    close, told = world.outbox()
+    assert close == {"kind": "close_confirmation", "request_id": TRADE, "note": "오늘은 쉬기로 했어요"}
+    assert told["text"].startswith("[모의매매] 2027-01-04 오늘은 쉬자는 뜻으로 이해했어요.")
+    assert "feedback_skip_told" in world.state().notices
+    assert feedback_files.read_done(world.paths, DAY.isoformat(), 1).outcome == "skip"
+    world.at(8, 12)
+    assert len(world.outbox()) == 2
+
+
+def test_skip_close_already_in_the_outbox_is_not_put_twice(world: FeedbackWorld,
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """(4) 닫기를 넣은 뒤 알림 전에 죽으면, 다시 켤 때 닫기는 다시 넣지 않고 알림만 넣는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13112-tick마다
+    """
+    world.morning()
+    world.at(8, 10)
+    world.text("오늘은 쉬자")
+    world.interpret(1, [{"op": "skip_day"}])
+    real = TelegramFolder.post_text
+
+    def die(self, text):
+        raise _Die
+
+    monkeypatch.setattr(TelegramFolder, "post_text", die)
+    with pytest.raises(_Die):
+        world.at(8, 11)
+    monkeypatch.setattr(TelegramFolder, "post_text", real)
+    world.restart()
+    world.at(8, 11, 30)
+    kinds = [item["kind"] for item in world.outbox()]
+    assert kinds == ["close_confirmation", "text"]
+
+
+def test_queued_approved_revision_orders_without_a_wrong_reason(world: FeedbackWorld,
+                                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    """(5) 넣은 뒤 put으로 적기 전에 죽은 바뀐 안을 승인하고 주문 시각에 다시 켜면, 정리한 뒤 그 조정으로 주문한다.
+    정리한 뒤에도 넣은 기록이 없으면 "조정 파일이 바뀌었다"가 아니라 기록이 없다고 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13113-주문-단계
+    """
+    world.morning()
+    world.at(8, 10)
+    world.text("삼성전자 빼줘")
+    world.interpret(1, [{"op": "drop", "ref": "o1"}])
+    real = TradingFeedback._finish_put
+
+    def die(self, state, request_id):
+        raise _Die
+
+    monkeypatch.setattr(TradingFeedback, "_finish_put", die)
+    with pytest.raises(_Die):
+        world.at(8, 11)
+    monkeypatch.setattr(TradingFeedback, "_finish_put", real)
+    assert world.state().requests[0]["status"] == "queued"
+    world.deliver()
+    world.press(f"{TRADE}-r1")
+    world.restart()
+    world.at(9, 1)
+    assert world.orders()[0][3] == "--adjust"
+    assert not any("조정 파일" in text for text in world.texts())
+
+
+def test_revision_without_a_put_record_is_unclear(world: FeedbackWorld) -> None:
+    """(5) 승인한 바뀐 안의 넣은 기록(put)이 상태 파일에 없으면 확실히 알 수 없음으로 알리고 주문하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13113-주문-단계
+    """
+    revision = _revise(world)
+    world.press(revision)
+    state = world.state()
+    world.days.write(replace(state, requests=tuple({**r, "status": "discarded"} for r in state.requests)))
+    world.at(9, 1)
+    assert world.orders() == []
+    assert world.state().order["detail"] == "feedback_unclear"
+    assert world.texts()[-1] == ("[모의매매] 2027-01-04 오늘 요청과 답의 상태를 확실히 알 수 없어 주문하지 않았다"
+                                 "(승인한 바뀐 안을 넣은 기록이 없음).")

@@ -249,3 +249,28 @@ def test_status_shows_the_member_session(tmp_path: Path, capsys: pytest.CaptureF
     environ = {"ROBOFRAMEWORK_DATA_DIR": str(tmp_path), "ROBOFRAMEWORK_TRADING_DIR": str(trading)}
     assert main(["status"], environ=environ) == 0
     assert "[이력 올리기]\n  이력 올리기: 아직 확인하지 않음" in capsys.readouterr().out
+
+
+def test_daily_flows_setting_in_run_and_status(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """시세 밖 자료(8.8): 켜면 수집이 그대로 뜨고 status 끝에 그 줄이 붙는다. 모르는 이름이면 수집은 그대로 뜨고
+    이 기능만 끄고 알리며 status에 적는다. 끄면 그 줄이 없다.
+
+    @doc: knowledge/semantic/design/Deploy.md#88-시세-밖-자료의-날마다-갱신
+    """
+    environ = _collection_environ(tmp_path)
+    telegram = tmp_path / "telegram"
+    telegram.mkdir()
+    on = {**environ, "ROBOFRAMEWORK_DAILY_FLOWS": "investor,loan"}
+    wrong = {**environ, "ROBOFRAMEWORK_DAILY_FLOWS": "x", "ROBOFRAMEWORK_TELEGRAM_DIR": str(telegram)}
+    assert main(["run", "collection"], environ=on, stop=_stopped()) == 0
+    assert main(["run", "collection"], environ=wrong, stop=_stopped()) == 0
+    from roboframework.services.telegram_folder import TelegramFolder
+
+    (notice,) = [item.content["text"] for item in TelegramFolder(telegram).outbox()]
+    assert notice.startswith("[수집] 시세 밖 자료의 설정이 틀려 그것만 껐다. 시세 수집은 그대로 돈다:")
+    assert main(["status"], environ=on) == 0
+    assert "[시세 밖 자료] 켬 (투자자별 매매, 대차 거래)" in capsys.readouterr().out
+    assert main(["status"], environ=environ) == 0
+    assert "시세 밖 자료" not in capsys.readouterr().out
+    assert main(["status"], environ=wrong) == 0
+    assert "[시세 밖 자료] 설정이 틀려 꺼짐: ROBOFRAMEWORK_DAILY_FLOWS='x'" in capsys.readouterr().out
