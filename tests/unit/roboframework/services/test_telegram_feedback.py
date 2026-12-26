@@ -54,6 +54,7 @@ from roboframework.services.telegram_feedback import (
     NOT_TEXT_REPLY,
     REASKED_NOTE,
     SUPERSEDED_NOTE,
+    UNWRITTEN_REPLY,
     FeedbackDesk,
     FeedbackStartRefused,
     feedback_enabled,
@@ -881,6 +882,81 @@ def test_sent_mark_write_failure_is_retried_and_not_valid_meanwhile(world: World
     world.step()
     assert world.mark(f"trade-{DAY}-c1").status == "sent"
     assert f"trade-{DAY}" in world.server.closed
+
+
+def test_full_disk_at_start_keeps_the_bot_running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """켤 때 디스크가 가득 차 sent 표시를 메우지 못해도 켜기를 멈추지 않고 /halt를 듣는다. 표시를 쓰지 못한 버튼은
+    UNAVAILABLE로 남기고, 디스크가 돌아와 표시를 메우면 앞 버튼을 닫는다(9.1의 F5 다듬기).
+
+    @doc: knowledge/semantic/design/Deploy.md#1461-켤-때
+    """
+    world = World(tmp_path)
+    world.morning()
+    world.context()
+    request_id = f"trade-{DAY}-c1"
+    world.server.confirmations[request_id] = _Pending(8, OPEN)  # 보낸 뒤 표시를 쓰기 전에 죽음
+    real = feedback_files.write_sent
+    full = [True]
+
+    def write(paths, mark):
+        if full[0]:
+            raise OSError(28, "No space left on device")
+        return real(paths, mark)
+
+    monkeypatch.setattr(feedback_files, "write_sent", write)
+    world.restart()
+    assert world.restarts == 0 and world.mark(request_id) is None
+    world.server.push(("button", request_id, True))
+    world.step()
+    assert world.answer(request_id) is None
+    assert f"resolve {request_id} unavailable" in world.server.log
+    assert UNWRITTEN_REPLY in world.server.texts()
+    assert not world.server.confirmations[request_id].closed  # 버튼을 남긴다
+    world.server.push(("command", "halt", ("멈춰",)))
+    world.step()
+    assert "run roboframework.risk halt --reason telegram: 멈춰" in world.server.log
+    assert world.server.closed == []
+    full[0] = False
+    world.step()
+    assert world.mark(request_id).status == "sent"
+    assert world.server.closed == [f"trade-{DAY}"]
+
+
+def test_start_closes_the_previous_button_after_filling(world: World) -> None:
+    """켤 때 표시를 메운 요청이 있으면 그 밖의 버튼을 닫는다(보낸 뒤 닫기 전에 죽은 판).
+
+    @doc: knowledge/semantic/design/Deploy.md#1461-켤-때
+    """
+    world.morning()
+    world.context()
+    world.server.confirmations[f"trade-{DAY}-c1"] = _Pending(8, OPEN)
+    world.restart()
+    assert world.mark(f"trade-{DAY}-c1").status == "sent"
+    assert world.server.closed == [f"trade-{DAY}"]
+
+
+def test_close_confirmation_runs_only_with_feedback_on(world: World, tmp_path: Path) -> None:
+    """매매 서비스의 쉬기(close_confirmation): 켠 봇은 그날의 버튼을 그 글로 닫고, 끈 봇은 지금처럼 모르는 종류로 옮긴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1465-보낼-함의-버튼-메시지
+    """
+    world.morning()
+    world.context()
+    world.folder.post_close_confirmation(f"trade-{DAY}", "오늘은 쉬기로 했어요")
+    world.step()
+    assert world.server.closed == [f"trade-{DAY}"]
+    assert world.server.confirmations[f"trade-{DAY}"].note == "오늘은 쉬기로 했어요"
+    assert list(world.folder.outbox()) == []
+
+    off_dir = tmp_path / "off"
+    server = FakeServer()
+    folder = TelegramFolder(off_dir)
+    loop = BotLoop(FakeClient(server), folder, FakeCommands(server), threading.Event(), clock=lambda: NOW)
+    server.confirmations[f"trade-{DAY}"] = _Pending(7, OPEN)
+    path = folder.post_close_confirmation(f"trade-{DAY}", "오늘은 쉬기로 했어요")
+    loop.step()
+    assert server.closed == [] and (off_dir / "failed" / path.name).exists()
+    assert not (off_dir / "feedback").exists()
 
 
 def test_late_button_on_a_closed_request_is_not_written(world: World) -> None:

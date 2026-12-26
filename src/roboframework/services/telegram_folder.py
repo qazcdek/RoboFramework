@@ -107,14 +107,28 @@ class TelegramFolder:
             raise ValueError("text must be a non-empty str")
         return self._post({"kind": "text", "text": text})
 
-    def post_confirmation(self, request_id: str, text: str, *, expires_at: datetime) -> Path:
-        """확인 요청 하나를 보낼 함에 둔다."""
+    def post_confirmation(
+        self, request_id: str, text: str, *, expires_at: datetime, supersedes: str | None = None
+    ) -> Path:
+        """확인 요청 하나를 보낼 함에 둔다. `supersedes`(피드백을 켰을 때만, 13.11.2)는 주었을 때만 적는다."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text must be a non-empty str")
         expiry = require_aware(expires_at, "expires_at").isoformat()
-        return self._post(
-            {"kind": "confirmation", "request_id": request_id, "text": text, "expires_at": expiry}
-        )
+        content: dict[str, Any] = {"kind": "confirmation", "request_id": request_id, "text": text, "expires_at": expiry}
+        if supersedes is not None:
+            _require_request_id(supersedes)
+            content["supersedes"] = supersedes
+        return self._post(content)
+
+    def post_close_confirmation(self, request_id: str, note: str) -> Path:
+        """그날의 버튼을 닫으라는 것 하나를 보낼 함에 둔다(피드백의 쉬기, 13.11.2).
+
+        @doc: knowledge/semantic/design/Deploy.md#13112-tick마다
+        """
+        _require_request_id(request_id)
+        if not isinstance(note, str) or not note.strip():
+            raise ValueError("note must be a non-empty str")
+        return self._post({"kind": "close_confirmation", "request_id": request_id, "note": note})
 
     def post_order_list(self, request_id: str, texts: Sequence[str], *, expires_at: datetime) -> Path:
         """아침 목록 하나(버튼 없는 글 여럿)를 보낼 함에 둔다.

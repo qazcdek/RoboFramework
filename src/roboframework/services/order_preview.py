@@ -306,8 +306,11 @@ def summary_message(
     listed: int = 1,
     tag: str = DEFAULT_TAG,
     previous: PreviousDay | None = None,
+    tail: Sequence[str] = (),
 ) -> str:
     """둘째 메시지: 승인 버튼과 함께 보낼 요약. 자르지 않고, 한도를 넘으면 PreviewError다.
+
+    `tail`은 끝에 붙일 줄이다(피드백을 켰을 때만, 13.11.1). 비면 지금과 같다.
 
     @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
     """
@@ -315,7 +318,7 @@ def summary_message(
         f"{tag} {preview.day} 오늘 주문을 승인할까요? (승인 {nth}/{total}번째 날)",
         f"답할 수 있는 마지막 시각: {expires_at.astimezone(Market.KR.timezone):%H:%M}",
     ]
-    return _summary(preview, names, head=head, tail=(), method=method, listed=listed, previous=previous)
+    return _summary(preview, names, head=head, tail=tail, method=method, listed=listed, previous=previous)
 
 
 def list_summary_message(
@@ -327,10 +330,11 @@ def list_summary_message(
     listed: int = 1,
     tag: str = DEFAULT_TAG,
     previous: PreviousDay | None = None,
+    last_lines: Sequence[str] = LIST_LAST_LINES,
 ) -> str:
     """아침 목록(승인이 필요 없는 날)의 버튼 없는 요약. 몸통은 승인 요청의 요약과 같다.
 
-    자르지 않고, 한도를 넘으면 PreviewError다.
+    자르지 않고, 한도를 넘으면 PreviewError다. `last_lines`는 피드백을 켰을 때 바꾼다(13.11.1).
 
     @doc: knowledge/semantic/design/Deploy.md#1352-아침-목록
     """
@@ -338,8 +342,25 @@ def list_summary_message(
         f"{tag} {preview.day} {LIST_FIRST_LINE}",
         f"주문 시각: {order_at.astimezone(Market.KR.timezone):%H:%M}",
     ]
-    tail = ("", *LIST_LAST_LINES)
+    tail = ("", *last_lines)
     return _summary(preview, names, head=head, tail=tail, method=method, listed=listed, previous=previous)
+
+
+def revised_summary_message(
+    preview: OrderPreview,
+    names: Mapping[str, str],
+    *,
+    method: str = RULE_NOTE,
+    listed: int = 1,
+    tag: str = DEFAULT_TAG,
+    previous: PreviousDay | None = None,
+) -> str:
+    """바뀐 안(피드백의 `-r`)의 요약. 몸통은 승인 요청의 요약과 같고 머리만 다르다. 한도를 넘으면 PreviewError다.
+
+    @doc: knowledge/semantic/design/Deploy.md#13112-tick마다
+    """
+    head = [f"{tag} {preview.day} 바꾼 뒤의 주문이에요."]
+    return _summary(preview, names, head=head, tail=(), method=method, listed=listed, previous=previous)
 
 
 def _summary(

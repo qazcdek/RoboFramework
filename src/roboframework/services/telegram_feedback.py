@@ -6,11 +6,10 @@
 @doc: knowledge/semantic/design/Deploy.md#146-글-받기피드백-f5-켤-때만
 """
 
-import json
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
-from datetime import date, datetime
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -23,22 +22,19 @@ from roboframework.feedback.decide import (
     Answer,
     BotTextState,
     ButtonAction,
-    DayKind,
     RequestKind,
-    RequestState,
     decide_button,
     decide_text,
     next_request_id,
     reask_fields,
     recover_sent,
     request_day,
-    request_kind,
     texts_processing,
-    valid_request,
 )
 from roboframework.feedback.files import FeedbackFileError, FeedbackPaths, HeldMark, InboxText, SentMark
 from roboframework.feedback.message import bot_confirm_message
 from roboframework.market import Market, require_aware
+from roboframework.services.feedback_view import DayView, read_day_view
 from roboframework.services.runner import LOGGER_NAME
 from roboframework.services.telegram_folder import AnswerFileError, StoredAnswer, TelegramFolder
 
@@ -59,8 +55,6 @@ POLLED_FORMAT = "roboframework.feedback-bot-polled"
 POLLED_FORMAT_VERSION = 1
 _POLLED_NAME = "bot_polled.json"
 _REFUSED_NAME = "start_refused.json"
-_REQUEST_STATUSES = ("queued", "put", "discarded")
-_SKIP_DETAIL = "feedback_skip"
 
 SUPERSEDED_NOTE = "이 안은 아래의 다른 안으로 바뀌었어요"
 REASKED_NOTE = "보낸 글이 아직 반영되지 않아 아래에서 다시 물어요"
@@ -73,6 +67,9 @@ NOT_TEXT_REPLY = (
 REASK_FAILED_REPLY = f"지금 다시 묻는 메시지를 보내지 못했어요. 잠시 뒤 다시 눌러 주세요. {BLOCK_PATH}"
 ANSWER_FAILED_REPLY = (
     f"지금 답을 저장하지 못해 이 버튼을 받지 못했어요. 이 버튼으로는 주문하지 않아요. {BLOCK_PATH}"
+)
+UNWRITTEN_REPLY = (
+    f"이 안을 보냈다는 표시를 아직 저장하지 못해 이 버튼을 받지 못했어요. 잠시 뒤 다시 눌러 주세요. {BLOCK_PATH}"
 )
 HELD_FAILED_REPLY = f"글을 저장하지 못해 오늘 주문에 반영할 수 없어요. 저장 공간을 확인해 주세요. {BLOCK_PATH}"
 INBOX_FAILED_REPLY = (
@@ -147,27 +144,6 @@ class TextResult:
     important: bool = False
 
 
-@dataclass
-class _DayView:
-    day: str
-    day_kind: DayKind
-    base_id: str | None
-    requests: tuple[RequestState, ...] = ()
-    valid: RequestState | None = None
-    unreadable: bool = False
-    skipped: bool = False
-    closed: bool = False
-    text_requests: tuple[str, ...] = ()
-    marks: Mapping[str, SentMark] = field(default_factory=dict)
-
-    @property
-    def morning_sent(self) -> bool:
-        return self.base_id is not None
-
-    def state_of(self, request_id: str) -> RequestState | None:
-        return next((r for r in self.requests if r.request_id == request_id), None)
-
-
 class FeedbackDesk:
     """봇의 글 받기. BotLoop가 켰을 때만 만들어 부른다.
 
@@ -231,9 +207,22 @@ class FeedbackDesk:
             _LOG.error("some sent marks of %s are unreadable; nothing is filled in", day)
             return
         now = require_aware(self._clock(), "clock()")
+        filled: set[str] = set()
         for mark in recover_sent(day=day, bot_messages=messages, sent=scan.marks, now=now):
-            feedback_files.write_sent(self.paths, mark)
+            try:
+                feedback_files.write_sent(self.paths, mark)
+            except OSError as error:
+                # 디스크가 가득 차도 켜기를 멈추지 않는다(꺼졌다 켜지기를 되풀이하면 /halt를 듣지 못한다).
+                # 메모리에 두고 고리마다 다시 쓴다. 그동안 그 요청은 유효한 요청이 아니다(14.6.1).
+                _LOG.error("cannot fill in the sent mark of %s yet: %s", mark.request_id, type(error).__name__)
+                self._unwritten_sent[mark.request_id] = mark
+                continue
             _LOG.warning("filled in the sent mark of %s as %s", mark.request_id, mark.status)
+            if mark.status == "sent":
+                filled.add(mark.request_id)
+        if filled:
+            # 보낸 뒤 표시를 쓰기 전에 죽었으면 앞 버튼을 아직 닫지 않았다(14.6.1).
+            self._close_others(day, keep=filled)
 
     def _refuse(self, day: str, text: str) -> None:
         marker = self.paths.root / _REFUSED_NAME
@@ -262,7 +251,8 @@ class FeedbackDesk:
             except OSError:
                 continue
             del self._unwritten_sent[request_id]
-            self._close_others(request_day(request_id), keep={request_id})
+            if mark.status == "sent":
+                self._close_others(request_day(request_id), keep={request_id})
         for day, held in list(self._unwritten_held.items()):
             try:
                 feedback_files.write_held(self.paths, held)
@@ -379,6 +369,10 @@ class FeedbackDesk:
             return ButtonResult(AnswerOutcome.RETRY, note=WAITING_NOTE)
         if not _is_feedback_id(request_id):
             return self._write_answer(answer)
+        if request_id in self._unwritten_sent:
+            # 보낸 표시를 아직 쓰지 못한 새 요청이다. 대체된 버튼으로 닫지 않고 남긴다(14.6.4).
+            _LOG.warning("button for %s whose sent mark is not written yet; kept", request_id)
+            return ButtonResult(AnswerOutcome.UNAVAILABLE, reply=UNWRITTEN_REPLY)
         day = request_day(request_id)
         view = self._view(day)
         processing, inbox_unreadable = self._processing(view)
@@ -426,7 +420,7 @@ class FeedbackDesk:
             return ButtonResult(AnswerOutcome.APPROVED)
         return ButtonResult(AnswerOutcome.REJECTED)
 
-    def _reask(self, view: _DayView, request_id: str) -> ButtonResult:
+    def _reask(self, view: DayView, request_id: str) -> ButtonResult:
         """처리 중 누른 승인을 -k로 다시 묻는다. 보내고 표시를 쓴 뒤에 RETRY다."""
         from roboframework.notify.telegram import AnswerOutcome, TelegramError
 
@@ -548,99 +542,10 @@ class FeedbackDesk:
 
     # ---- 그날의 상태(14.6.3)
 
-    def _view(self, day: str) -> _DayView:
-        from roboframework.services.trading import TradingDays, TradingStateError
+    def _view(self, day: str) -> DayView:
+        return read_day_view(self.paths, self._folder, self._trading_dir, day)
 
-        unreadable = False
-        day_kind = DayKind.APPROVAL
-        skipped = False
-        state_requests: list[dict[str, Any]] = []
-        try:
-            state = TradingDays(self._trading_dir).read(date.fromisoformat(day))
-            day_kind = DayKind.APPROVAL if state.needs_approval else DayKind.LIST
-            skipped = (state.order or {}).get("detail") == _SKIP_DETAIL
-            state_requests = self._state_requests(day)
-        except (TradingStateError, ValueError, OSError):
-            unreadable = True
-        try:
-            scan = feedback_files.scan_sent(self.paths, day)
-            marks = dict(scan.marks)
-            unreadable = unreadable or not scan.readable
-        except FeedbackFileError:
-            marks, unreadable = {}, True
-        hashes = {r["request_id"]: r.get("adjust_sha256") for r in state_requests}
-        ids = sorted({*hashes, *marks})
-        requests = []
-        for request_id in ids:
-            mark = marks.get(request_id)
-            try:
-                stored = self._folder.read_answer_checked(request_id)
-            except (AnswerFileError, ValueError):
-                stored, unreadable = None, True
-            sha = hashes.get(request_id) if request_kind(request_id) is RequestKind.REVISION else None
-            if mark is not None and mark.adjust_sha256 is not None:
-                sha = mark.adjust_sha256
-            try:
-                requests.append(
-                    RequestState(
-                        request_id,
-                        sent=mark.status if mark is not None else None,
-                        sent_at=mark.sent_at if mark is not None and mark.status == "sent" else None,
-                        answer=Answer(stored.decision) if stored is not None else None,
-                        adjust_sha256=sha,
-                        reasks=mark.reasks if mark is not None else None,
-                        reask_plan=mark.plan if mark is not None else None,
-                    )
-                )
-            except (ValueError, TypeError):
-                unreadable = True
-        base_id = next(
-            (r.request_id for r in requests if r.kind in (RequestKind.TRADE, RequestKind.LIST) and r.sent == "sent"),
-            None,
-        )
-        valid = None
-        if base_id is not None:
-            day_kind = DayKind.APPROVAL if request_kind(base_id) is RequestKind.TRADE else DayKind.LIST
-            valid = valid_request(requests, base_id)
-            unreadable = unreadable or valid is None
-        try:
-            closed = feedback_files.read_closed(self.paths, day) is not None
-        except FeedbackFileError:
-            closed, unreadable = False, True
-        text_requests = tuple(
-            r["request_id"] for r in state_requests
-            if request_kind(r["request_id"]) in (RequestKind.REVISION, RequestKind.CONFIRM_ORIGINAL)
-            and r["status"] in ("queued", "put")
-        )
-        return _DayView(
-            day=day, day_kind=day_kind, base_id=base_id, requests=tuple(requests), valid=valid,
-            unreadable=unreadable, skipped=skipped, closed=closed, text_requests=text_requests, marks=marks,
-        )
-
-    def _state_requests(self, day: str) -> list[dict[str, Any]]:
-        """매매 서비스의 상태 파일의 requests[](읽기만). 없으면 빈 목록, 모양이 틀리면 ValueError."""
-        path = self._trading_dir / "service" / "days" / f"{day}.json"
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return []
-        raw = data.get("requests", []) if isinstance(data, dict) else None
-        if not isinstance(raw, list):
-            raise ValueError("requests must be a list")
-        out = []
-        for item in raw:
-            if not isinstance(item, dict) or item.get("status") not in _REQUEST_STATUSES:
-                raise ValueError("bad request entry")
-            request_id = feedback_files.require_request_id(item.get("request_id"))
-            if request_day(request_id) != day:
-                raise ValueError("request of another day")
-            sha = item.get("adjust_sha256")
-            if sha is not None and not isinstance(sha, str):
-                raise ValueError("adjust_sha256 must be a str")
-            out.append({"request_id": request_id, "status": item["status"], "adjust_sha256": sha})
-        return out
-
-    def _processing(self, view: _DayView) -> tuple[bool, bool]:
+    def _processing(self, view: DayView) -> tuple[bool, bool]:
         """(처리 중인지, 그것을 정하는 파일을 읽지 못했는지)."""
         scan = feedback_files.scan_inbox(self.paths, view.day)
         unreadable = scan.skipped > 0
@@ -671,7 +576,22 @@ class FeedbackDesk:
             return None
         return context.cutoff_at
 
-    def _close_others(self, day: str, *, keep: set[str]) -> None:
+    def close_day(self, content: Mapping[str, Any]) -> None:
+        """보낼 함의 `close_confirmation`(매매 서비스의 쉬기): 그날의 답 없는 버튼을 그 note로 모두 닫는다.
+
+        모양이 틀리면 ValueError다(보낼 함이 failed/로 옮긴다).
+
+        @doc: knowledge/semantic/design/Deploy.md#1465-보낼-함의-버튼-메시지
+        """
+        request_id, note = content.get("request_id"), content.get("note")
+        if not isinstance(request_id, str) or not _is_feedback_id(request_id):
+            raise ValueError("close_confirmation needs a feedback request_id")
+        if not isinstance(note, str) or not note.strip():
+            raise ValueError("close_confirmation needs a note")
+        self._close_others(request_day(request_id), keep=set(), note=note)
+        _LOG.info("closed the buttons of %s", request_day(request_id))
+
+    def _close_others(self, day: str, *, keep: set[str], note: str = CLOSED_NOTE) -> None:
         """그날의 다른 확인 요청(답 파일이 없는 것)의 버튼을 닫는다. 실패해도 경고만 남긴다."""
         from roboframework.notify.telegram import TelegramError
 
@@ -689,7 +609,7 @@ class FeedbackDesk:
             except (AnswerFileError, ValueError):
                 continue
             try:
-                self._bot.close_confirmation(name, CLOSED_NOTE, quick=True, timeout_seconds=_BUTTON_TIMEOUT)
+                self._bot.close_confirmation(name, note, quick=True, timeout_seconds=_BUTTON_TIMEOUT)
             except (TelegramError, ValueError) as error:
                 _LOG.warning("cannot close %s: %s", name, type(error).__name__)
                 continue

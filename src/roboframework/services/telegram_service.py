@@ -733,6 +733,10 @@ class BotLoop:
         if content["kind"] == "order_list":
             self._send_order_list(content, tries, started, timeout)
             return None
+        if content["kind"] == "close_confirmation" and self._desk is not None:
+            # 매매 서비스의 쉬기(Deploy.md 13.11.2). 글 받기를 켰을 때만 다룬다. 끈 봇은 모르는 종류로 옮긴다.
+            self._desk.close_day(content)
+            return None
         if content["kind"] != "confirmation":
             raise ValueError("unknown kind")
         expires_at = require_aware(datetime.fromisoformat(content["expires_at"]), "expires_at")

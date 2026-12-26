@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 from collections.abc import Callable, Mapping
@@ -122,6 +123,16 @@ LIST_TOO_LATE_TO_SEND = "too late to send"
 LIST_DRY_RUN_STALLED = "시험 회차가 시간 한도 안에 끝나지 않음"
 # 결과 알림에 적는 늦음의 까닭.
 _LIST_DETAIL_TEXT = {LIST_TOO_LATE: "개장이 지나 만들지 않음", LIST_TOO_LATE_TO_SEND: "개장이 지나 보내지 않음"}
+# 피드백 반영(13.11)의 켜는 설정. 봇과 같은 변수다(14.1).
+FEEDBACK_ENV = "ROBOFRAMEWORK_TELEGRAM_FEEDBACK"
+# 상태 파일의 requests[](13.4). 피드백을 켰을 때만 적는다.
+REQUEST_STATUSES = ("queued", "put", "discarded")
+REQUEST_KINDS = ("revision", "confirm_original")
+# 해석 없이 넣은 원래 안 확인의 까닭(13.11.2).
+REQUEST_REASONS = ("not_read", "no_service")
+_APPROVALS = (None, "approved", "rejected", "expired", "skipped")
+_FEEDBACK_REQUEST_ID = re.compile(r"(?:trade|list)-([0-9]{4}-[0-9]{2}-[0-9]{2})-([rc])[1-9][0-9]{0,2}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -141,6 +152,8 @@ class TradingServiceSettings:
     data_dir: Path | None = None
     # 투자 이력을 올릴 계좌 별칭. 없으면 올리기를 끈다(13.8).
     sync_alias: str | None = None
+    # 피드백 반영(13.11). 끄면(기본) 이 기능 전과 같다.
+    feedback: bool = False
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TradingServiceSettings":
@@ -157,7 +170,17 @@ class TradingServiceSettings:
             approval_days=_approval_days(environ),
             data_dir=_data_dir(environ),
             sync_alias=environ.get(SYNC_ALIAS_ENV, "").strip() or None,
+            feedback=_feedback(environ),
         )
+
+
+def _feedback(environ: Mapping[str, str]) -> bool:
+    """켜는 설정(13.1). 비었으면 피드백 모듈을 가져오지도 않고 끈다."""
+    if not environ.get(FEEDBACK_ENV, "").strip():
+        return False
+    from roboframework.services.telegram_feedback import feedback_enabled
+
+    return feedback_enabled(environ)
 
 
 def _data_dir(environ: Mapping[str, str]) -> Path | None:
@@ -203,6 +226,8 @@ class TradingDayState:
     order: dict[str, Any] | None = None
     notices: tuple[str, ...] = field(default=())
     after_close: dict[str, Any] | None = None
+    # 피드백의 버튼 메시지들(13.4, 13.11). 비었으면 파일에 적지 않는다.
+    requests: tuple[dict[str, Any], ...] = field(default=())
 
     @property
     def request_id(self) -> str:
@@ -234,6 +259,10 @@ class TradingDayState:
         data = asdict(self)
         data["day"] = self.day.isoformat()
         data["notices"] = list(self.notices)
+        if self.requests:
+            data["requests"] = [dict(item) for item in self.requests]
+        else:
+            del data["requests"]  # 끈 판과 바이트까지 같게(13.4)
         return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
     @classmethod
@@ -244,7 +273,7 @@ class TradingDayState:
         for name in ("targets", "confirmation", "order", "after_close"):
             if data.get(name) is not None and not isinstance(data[name], dict):
                 raise ValueError(f"{name} must be an object")
-        if data.get("approval") not in (None, "approved", "rejected", "expired"):
+        if data.get("approval") not in _APPROVALS:
             raise ValueError("approval is unknown")
         needed = data.get("approval_needed")
         if not isinstance(needed, bool):
@@ -252,8 +281,9 @@ class TradingDayState:
         notices = data.get("notices", [])
         if not isinstance(notices, list) or not all(isinstance(item, str) for item in notices):
             raise ValueError("notices must be a list of names")
+        day = date.fromisoformat(data["day"])
         return cls(
-            day=date.fromisoformat(data["day"]),
+            day=day,
             targets=data.get("targets"),
             approval_needed=needed,
             confirmation=data.get("confirmation"),
@@ -261,7 +291,45 @@ class TradingDayState:
             order=data.get("order"),
             notices=tuple(notices),
             after_close=data.get("after_close"),
+            requests=_requests(data.get("requests", []), day),
         )
+
+
+def _requests(raw: object, day: date) -> tuple[dict[str, Any], ...]:
+    """상태 파일의 requests[]를 본다(13.4): 그날의 `-r`·`-c` 이름, 겹치지 않음, 상태, 바뀐 안만 해시. 틀리면 ValueError."""
+    if not isinstance(raw, list):
+        raise ValueError("requests must be a list")
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict) or item.get("status") not in REQUEST_STATUSES:
+            raise ValueError("bad request entry")
+        request_id = item.get("request_id")
+        matched = _FEEDBACK_REQUEST_ID.fullmatch(request_id) if isinstance(request_id, str) else None
+        if matched is None or matched.group(1) != day.isoformat() or request_id in seen:
+            raise ValueError("request must be a -r or -c of the day, once")
+        seen.add(request_id)
+        kind = "revision" if matched.group(2) == "r" else "confirm_original"
+        if item.get("kind", kind) != kind:
+            raise ValueError("request kind does not match its name")
+        sha = item.get("adjust_sha256")
+        if (kind == "revision") != isinstance(sha, str) or (sha is not None and not _SHA256.fullmatch(sha)):
+            raise ValueError("adjust_sha256 goes with a revision only")
+        entry: dict[str, Any] = {"request_id": request_id, "kind": kind, "status": item["status"]}
+        if sha is not None:
+            entry["adjust_sha256"] = sha
+        seq = item.get("seq")
+        if seq is not None:
+            if isinstance(seq, bool) or not isinstance(seq, int) or not 1 <= seq <= 999:
+                raise ValueError("seq must be a whole number from 1 to 999")
+            entry["seq"] = seq
+        reason = item.get("reason")
+        if reason is not None:
+            if reason not in REQUEST_REASONS or kind != "confirm_original":
+                raise ValueError("reason goes with a confirm_original without a result only")
+            entry["reason"] = reason
+        out.append(entry)
+    return tuple(out)
 
 
 class TradingDays:
@@ -293,7 +361,8 @@ class TradingDays:
             raise TradingStateError(f"{path} is for {state.day}")
         return state
 
-    def write(self, state: TradingDayState) -> None:
+    def write(self, state: TradingDayState, *, durable: bool = False) -> None:
+        """상태 파일을 임시 파일에 써서 바꾼다. `durable`(피드백의 requests[], 13.11.2)이면 바꾸기 전에 fsync한다."""
         path = self.path(state.day)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".day-")
@@ -301,6 +370,9 @@ class TradingDays:
             os.chmod(temporary, 0o600)
             with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
                 stream.write(state.to_json())
+                if durable:
+                    stream.flush()
+                    os.fsync(stream.fileno())
             os.replace(temporary, path)
         except BaseException:
             Path(temporary).unlink(missing_ok=True)
@@ -397,6 +469,12 @@ class TradingLoop:
         # 요청 파일을 가져오지 못해 막힘(끄기를 받았는지 모름). 막힌 동안 한 번만 알린다.
         self._unreadable = False
         self._unreadable_told = False
+        # 피드백 반영(13.11). 켰을 때만 만들고 가져온다.
+        self._feedback = None
+        if settings.feedback:
+            from roboframework.services.trading_feedback import TradingFeedback
+
+            self._feedback = TradingFeedback(self)
 
     def run(self) -> None:
         """종료할 때까지 돈다."""
@@ -507,6 +585,11 @@ class TradingLoop:
                 state, waited = self._send_list(state)
                 if waited or state.is_over:
                     return
+        if self._feedback is not None and not _order_started(state) and self._now() < self._order_at:
+            # 받은 글의 해석으로 안을 바꾸어 다시 묻는다(13.11.2). 시험 회차를 부른 tick은 거기서 끝낸다.
+            state, waited = self._feedback.tick(state)
+            if waited or state.is_over:
+                return
         if self._now() >= self._order_at:
             self._order(state)
 
@@ -608,6 +691,7 @@ class TradingLoop:
                 listed=len(listing),
                 tag=tag,
                 previous=previous,
+                tail=self._feedback.tail(state) if self._feedback is not None else (),
             )
         except (PreviewError, ArithmeticError, ValueError, TypeError) as error:
             # 내용을 모르는 채 승인받지 않게 확인 요청을 보내지 않는다.
@@ -619,6 +703,8 @@ class TradingLoop:
         if self._now() >= expires_at:
             state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
         else:
+            if self._feedback is not None:
+                self._feedback.write_context(state, preview_file, names)
             for text in listing:
                 self._folder.post_text(text)
             self._folder.post_confirmation(state.request_id, summary, expires_at=expires_at)
@@ -680,6 +766,7 @@ class TradingLoop:
                 listed=len(listing),
                 tag=tag,
                 previous=read_previous_day(self._settings.trading_dir / JOURNAL_FILE_NAME, day),
+                **({"last_lines": self._feedback.tail(state)} if self._feedback is not None else {}),
             )
         except (PreviewError, ArithmeticError, ValueError, TypeError) as error:
             detail = str(error) if isinstance(error, PreviewError) else f"메시지를 만들 수 없음: {error!r}"
@@ -688,6 +775,8 @@ class TradingLoop:
             state = replace(state, confirmation={"status": "skipped", "detail": LIST_TOO_LATE_TO_SEND})
             self._days.write(state)
             return state
+        if self._feedback is not None:
+            self._feedback.write_context(state, preview_file, names)
         try:
             self._folder.post_order_list(state.list_id, [*listing, summary], expires_at=expires_at)
         except (OSError, ValueError) as error:
@@ -712,8 +801,11 @@ class TradingLoop:
         self._days.write(state)
         return state
 
-    def _dry_run(self, path: str, preview_file: Path, timeout: float) -> CommandResult:
-        """시험 회차를 불러 미리 보기 파일을 쓰게 한다. 지난 회차의 파일로 메시지를 만들지 않게 먼저 지운다."""
+    def _dry_run(self, path: str, preview_file: Path, timeout: float, *, adjust: Path | None = None) -> CommandResult:
+        """시험 회차를 불러 미리 보기 파일을 쓰게 한다. 지난 회차의 파일로 메시지를 만들지 않게 먼저 지운다.
+
+        `adjust`는 피드백의 바뀐 안(13.11.2)에만 준다.
+        """
         try:
             preview_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             preview_file.unlink(missing_ok=True)
@@ -721,7 +813,10 @@ class TradingLoop:
             _LOG.error("cannot clear the preview file: %s", type(error).__name__)
         return self._run_module(
             "roboframework.trading",
-            ["run", "--targets", path, "--dry-run", "--preview-out", str(preview_file)],
+            [
+                "run", "--targets", path, "--dry-run", "--preview-out", str(preview_file),
+                *(["--adjust", str(adjust)] if adjust is not None else []),
+            ],
             timeout,
             True,
         )
@@ -753,6 +848,10 @@ class TradingLoop:
         return head + (f"\n까닭: {detail}" if detail else "")
 
     def _order(self, state: TradingDayState) -> None:
+        if self._feedback is not None:
+            # 피드백을 켰으면 2.5의 표(decide_order)로 무엇을 주문할지 정한다(13.11.3).
+            self._feedback.order(state)
+            return
         day = state.day
         if state.needs_approval and state.approval is None:
             state = replace(state, approval=self._approval(state))
@@ -762,6 +861,22 @@ class TradingLoop:
             self._post(f"[매매] {day} 승인이 없어({why}) 오늘은 주문하지 않았다.")
             self._days.write(replace(state, order={"status": "skipped", "detail": state.approval}))
             return
+        self._place_order(state)
+
+    def _place_order(
+        self,
+        state: TradingDayState,
+        *,
+        extra_args: tuple[str, ...] = (),
+        order_fields: Mapping[str, Any] | None = None,
+        extra_note: str | None = None,
+    ) -> None:
+        """사본을 본 뒤 주문 회차를 부르고 결과를 알린다. 셋째 인자들은 피드백을 켰을 때만 준다(13.11.3).
+
+        `extra_args`는 주문 명령에 더할 인자, `order_fields`는 `started`에 더 적을 것, `extra_note`는 결과 알림의
+        첫 줄에 붙일 글이다(아침 목록을 보내지 못한 날의 글이 없을 때만).
+        """
+        day = state.day
         if "copy" not in (state.targets or {}):
             self._post(f"[매매] {day} {OLD_STATE_REASON}이라 오늘은 주문하지 않았다.")
             self._days.write(replace(state, order={"status": "skipped", "detail": "no approved copy"}))
@@ -771,12 +886,12 @@ class TradingLoop:
             self._days.write(replace(state, order={"status": "skipped", "detail": "targets changed"}))
             return
         started = self._now()
-        state = replace(state, order={"status": "started", "at": started.isoformat()})
+        state = replace(state, order={"status": "started", "at": started.isoformat(), **(order_fields or {})})
         self._days.write(state)
         path = str((state.targets or {}).get("copy", ""))
         _LOG.info("running the order round of %s", day)
         result = self._run_module(
-            "roboframework.trading", ["run", "--targets", path], ORDER_TIMEOUT, False
+            "roboframework.trading", ["run", "--targets", path, *extra_args], ORDER_TIMEOUT, False
         )
         order: dict[str, Any] = {"status": "done", "exit_code": result.code, "at": self._now().isoformat()}
         if result.code == AUTO_OFF_EXIT:
@@ -786,7 +901,7 @@ class TradingLoop:
             record = _read_result(self._settings.trading_dir / "last_result.json", started)
             if record is not None and record.get("orders"):
                 text = self._result_text(day, result, started)
-                note = self._list_note(state)
+                note = self._list_note(state) or extra_note
                 head = f"[매매] {day} {note}\n" if note else f"[매매] {day} "
                 today = "" if state.needs_approval else f"\n{AUTO_OFF_LIST_DAY_TEXT}"
                 self._post(f"{head}자동 투자가 꺼져 남은 주문을 내지 않았다.{today}\n{text}")
@@ -797,7 +912,7 @@ class TradingLoop:
         else:
             text = self._result_text(day, result, started)
             record = _read_result(self._settings.trading_dir / "last_result.json", started)
-            note = self._list_note(state, ordered=bool(record and record.get("orders")))
+            note = self._list_note(state, ordered=bool(record and record.get("orders"))) or extra_note
             if note is not None:
                 # 첫 줄을 바꾸고, 원래 첫 줄은 머리말 없이 둘째 줄로 둔다(13.5.2).
                 text = f"[매매] {day} {note}\n" + text.removeprefix(f"[매매] {day} ")
