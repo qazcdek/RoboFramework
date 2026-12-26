@@ -1,4 +1,5 @@
-"""묶음의 한 달: 모의 계좌가 한 묶음으로 온전한 한 달을 돌았는지 기록에서 다시 세고, 사람의 표시 둘만 적는다.
+"""묶음의 한 달: 모의 계좌가 한 묶음으로 온전한 한 달을 돌았는지 기록에서 다시 세고, 사람의 표시 둘과 끝난 달의 굳힌
+결과만 적는다.
 
 @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
 """
@@ -20,6 +21,7 @@ from roboframework.market import require_aware
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.auto_switch import require_reason
 from roboframework.trading.journal import RECORD_KINDS, JournalError, OrderJournal
+from roboframework.trading.results import EXIT_OK, EXIT_REJECTED
 from roboframework.trading.runner import RunStatus
 
 _SEOUL = ZoneInfo("Asia/Seoul")
@@ -50,6 +52,8 @@ _FIRST_YEAR = 2020
 # 조건 하나에 보이는 까닭의 수. 나머지는 `more:<수>`로 줄인다.
 _SHOWN_REASONS = 5
 _CLOSE_REASONS = ("declined", "lost")
+# 굳히는 조건. 뒤에도 바뀔 수 있는 사람의 표시 둘(fills_reviewed, not_closed)은 굳히지 않는다.
+_SETTLED_NAMES = ("one_bundle", "full_history", "qualified", "policy_allowed", "days", "problems", "net_return")
 # 사람이 고르거나 다시 부른 것이라 기록의 문제가 아닌 상태.
 _NOT_PROBLEMS = {RunStatus.DONE.value, RunStatus.AUTO_OFF.value, RunStatus.HALTED.value}
 
@@ -235,6 +239,8 @@ class BundleDay:
 
     day: date
     is_traded: bool | None
+    # 상태 파일은 주문을 마쳤다는데 주문 기록에 끝난 회차가 없는 날. 기록이 잘렸거나 지워졌다.
+    has_gap: bool = False
     # 매매하지 않은 까닭의 이름.
     missed: str | None = None
     rejected_orders: int = 0
@@ -276,7 +282,7 @@ class Condition:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MonthReport:
-    """묶음의 한 달을 다시 센 것.
+    """묶음의 한 달을 센 것. 굳힌 달이면 굳힌 결과이고, 날과 문제는 다시 센 것이다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
     """
@@ -294,6 +300,10 @@ class MonthReport:
     recount_from: str | None
     # 이 달이나 앞의 달에 견줌에서 졌다고 확인된 묶음인지.
     has_lost: bool
+    # 굳힌 줄. 굳히지 않은 달이면 None이다.
+    settled: "SettledMonth | None" = None
+    # 굳힌 것과 지금 다시 센 것이 다른 조건의 이름(묶음이 다르면 bundle, 바뀐 층이 다르면 change).
+    differs: tuple[str, ...] = ()
 
     def to_document(self) -> dict[str, Any]:
         """명령이 내는 JSON 값."""
@@ -328,21 +338,114 @@ class MonthReport:
             ],
             "recount_from": self.recount_from,
             "has_lost": self.has_lost,
+            "settled": None
+            if self.settled is None
+            else {
+                "at": self.settled.at,
+                "outcome": self.settled.outcome.value,
+                "never_qualified": self.settled.never_qualified,
+                "note": self.settled.note,
+                "differs": list(self.differs),
+            },
         }
 
 
-# ---- 사람의 표시 둘 -----------------------------------------------------------------------
+# ---- 사람의 표시 둘과 굳힌 달 ----------------------------------------------------------------
+
+
+class MonthOutcome(enum.StrEnum):
+    """굳힌 달에 그 묶음이 견줌에서 졌는지. UNKNOWN은 사람이 끝내 알 수 없다고 정한 달이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+
+    LOST = "lost"
+    NOT_LOST = "not_lost"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SettledMonth:
+    """굳힌 한 달. 그때의 묶음과 조건이고 뒤에 판이나 문턱이 바뀌어도 그대로다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+
+    month: str
+    at: str
+    bundle: Bundle | None
+    change: BundleChange | None
+    conditions: tuple[Condition, ...]
+    note: str | None = None
+
+    @property
+    def never_qualified(self) -> bool:
+        """이기지 못했고 모자란 것이 자격뿐인데, 사람이 그때도 자격이 없었다고 정해 진 것이 아니게 굳힌 달인지."""
+        return _lacks_only_qualification(self.conditions)
+
+    @property
+    def outcome(self) -> MonthOutcome:
+        """조건에서 낸다. 따로 적은 값을 믿지 않는다."""
+        if not _is_certain(self.conditions):
+            return MonthOutcome.UNKNOWN
+        return MonthOutcome.LOST if _is_lost(self.conditions) else MonthOutcome.NOT_LOST
+
+    def to_document(self) -> dict[str, Any]:
+        """굳힌 줄의 모양(type과 at은 따로 붙는다)."""
+        return {
+            "month": self.month,
+            "outcome": self.outcome.value,
+            "bundle": None if self.bundle is None else self.bundle.to_document(),
+            "change": None if self.change is None else self.change.value,
+            "conditions": [
+                {"name": item.name, "is_met": item.is_met, "reasons": list(item.reasons)} for item in self.conditions
+            ],
+            "note": self.note,
+        }
+
+    @classmethod
+    def from_document(cls, value: Mapping[str, Any]) -> "SettledMonth":
+        """굳힌 줄에서 만든다. 틀리거나, 해시가 내용과 다르거나, 적힌 결과가 조건과 어긋나면 ValueError, KeyError, TypeError."""
+        if value["sha256"] != _digest(value):
+            raise ValueError("a settled line was changed")
+        conditions = []
+        for item in value["conditions"]:
+            if item["is_met"] is not None and not isinstance(item["is_met"], bool):
+                raise ValueError("is_met must be true, false or null")
+            if not isinstance(item["reasons"], list):
+                raise ValueError("reasons must be a list")
+            conditions.append(
+                Condition(name=item["name"], is_met=item["is_met"], reasons=tuple(_text(text) for text in item["reasons"]))
+            )
+        if tuple(item.name for item in conditions) != _SETTLED_NAMES:
+            raise ValueError("a settled month has wrong conditions")
+        found = cls(
+            month=_month_text(value["month"]),
+            at=value["at"],
+            bundle=None if value["bundle"] is None else Bundle.from_document(value["bundle"]),
+            change=None if value["change"] is None else BundleChange(value["change"]),
+            conditions=tuple(conditions),
+            note=require_reason(value["note"]),
+        )
+        if found.outcome != value["outcome"] or (found.bundle is None and found.outcome is MonthOutcome.LOST):
+            raise ValueError("the outcome does not follow from the conditions")
+        return found
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class BundleMarks:
-    """사람이 닫은 묶음들과 체결의 견줌을 본 달들.
+    """사람이 닫은 묶음들, 체결의 견줌을 본 달들, 굳힌 달들.
 
     @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
     """
 
     closed: tuple[Bundle, ...] = ()
     reviewed: frozenset[str] = field(default=frozenset())
+    settled: tuple[SettledMonth, ...] = ()
+
+    def settled_month(self, month: str) -> SettledMonth | None:
+        """굳힌 달. 굳히지 않았으면 None이다."""
+        return next((item for item in self.settled if item.month == month), None)
 
     def is_closed(self, bundle: Bundle) -> bool | None:
         """이 묶음이 닫혔는지. 닫힌 것과 같은지 정할 수 없으면 None이다."""
@@ -366,7 +469,7 @@ def read_marks(paths: AccountPaths) -> BundleMarks:
         raise BundleMonthError(f"{path.name} cannot be read: {type(error).__name__}") from None
     if text and not text.endswith("\n"):
         raise BundleMonthError(f"{path.name} ends with a cut line")
-    closed, reviewed = [], set()
+    closed, reviewed, settled = [], set(), {}
     # 까닭의 글에 든 줄 나눔 글자(U+2028 따위)로 나누지 않도록 "\n"으로만 나눈다.
     for number, line in enumerate(text.split("\n")[:-1], start=1):
         try:
@@ -378,11 +481,16 @@ def read_marks(paths: AccountPaths) -> BundleMarks:
                 closed.append(Bundle.from_document(record["bundle"]))
             elif record["type"] == "fills_reviewed":
                 reviewed.add(_month_text(record["month"]))
+            elif record["type"] == "settled":
+                found = SettledMonth.from_document(record)
+                if found.month in settled:
+                    raise ValueError("a month is settled twice")
+                settled[found.month] = found
             else:
                 raise ValueError("unknown type")
-        except (ValueError, KeyError, TypeError, RecursionError):
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             raise BundleMonthError(f"{path.name} line {number} is broken") from None
-    return BundleMarks(closed=tuple(closed), reviewed=frozenset(reviewed))
+    return BundleMarks(closed=tuple(closed), reviewed=frozenset(reviewed), settled=tuple(settled.values()))
 
 
 def close_bundle(paths: AccountPaths, bundle: Bundle, *, reason: str, note: str | None, at: datetime) -> bool:
@@ -420,6 +528,76 @@ def mark_fills_reviewed(sources: MonthSources, month: str, *, at: datetime) -> b
     return _append(sources.paths, lambda marks: month not in marks.reviewed, record, at)
 
 
+def settle_month(
+    sources: MonthSources,
+    month: str,
+    *,
+    at: datetime,
+    never_qualified: bool = False,
+    give_up: bool = False,
+    note: str | None = None,
+) -> bool:
+    """끝난 달의 결과를 한 줄로 굳힌다. 이미 굳혔으면 다시 세지 않고 False다. 다음 달 첫 거래일이 지나지 않았거나 결과가 아직
+    모름이면 BundleMonthError다. 견줌에서 이기지 못했는데 모자란 것이 자격뿐인 달은 옛 판으로는 자격이 있었을 수 있으므로,
+    사람이 처음부터 자격이 없었음을 확인한 never_qualified가 있어야 한다. give_up은 끝내 알 수 없는 달을 까닭(note)과 함께 모름으로 굳힌다(결과를 아는 달에는 쓰지 못함).
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    today = require_aware(at, "at").astimezone(_SEOUL).date()
+    require_reason(note)
+    if give_up and never_qualified:
+        raise ValueError("a month is settled either as unknown or as never qualified")
+    if (give_up or never_qualified) and not (note and note.strip()):
+        raise ValueError("a reason is needed for what a person decides")
+    if read_marks(sources.paths).settled_month(_month_text(month)) is not None:
+        return False
+    trading_days = _month_days(sources.calendar, month)
+    until = _first_after(sources.calendar, trading_days) if trading_days else None
+    if until is None:
+        raise BundleMonthError("the trading days of the month and after it are not known")
+    if today <= until:
+        raise BundleMonthError(f"{month} can be settled after {until.isoformat()}")
+    journal = _read_journal(sources.paths)
+    if journal is None:
+        raise BundleMonthError("the paper trading record cannot be read")
+    counted = _count_alone(sources, journal, None, month, today)
+    conditions = tuple(
+        replace(item, reasons=_shortened(item.reasons)) for item in counted.conditions if item.name in _SETTLED_NAMES
+    )
+    is_certain = _is_certain(conditions)
+    if not is_certain and not give_up:
+        waiting = ", ".join(item.name for item in conditions if item.is_met is None)
+        raise BundleMonthError(f"the result of {month} is not known yet: {waiting}")
+    if is_certain and give_up:
+        raise BundleMonthError(f"the result of {month} is known; settle it without --unknown")
+    is_doubtful = _lacks_only_qualification(conditions)
+    if is_doubtful and not never_qualified:
+        raise BundleMonthError(
+            f"the bundle of {month} did not win and only lacks qualification, which may have been lost to a newer "
+            "version: close the bundle, or settle with --never-qualified"
+        )
+    if never_qualified and not is_doubtful:
+        raise BundleMonthError(f"{month} does not need --never-qualified")
+    found = SettledMonth(
+        month=month,
+        at=at.isoformat(),
+        bundle=counted.bundle,
+        change=counted.change,
+        conditions=conditions,
+        note=note,
+    )
+    limits = {
+        "min_month_days": MIN_MONTH_DAYS,
+        "min_traded_share": list(MIN_TRADED_SHARE),
+        "compared_changes": sorted(COMPARED_CHANGES),
+        "first_needs_replacement": FIRST_NEEDS_REPLACEMENT,
+        "paper_policy_may_change": PAPER_POLICY_MAY_CHANGE,
+    }
+    record = {"type": "settled", "at": found.at, **found.to_document(), "limits": limits}
+    record["sha256"] = _digest(record)
+    return _append(sources.paths, lambda marks: marks.settled_month(month) is None, record, at)
+
+
 def _append(
     paths: AccountPaths, is_new: Callable[[BundleMarks], bool], record: dict[str, Any], at: datetime
 ) -> bool:
@@ -454,6 +632,8 @@ class _Run:
     has_error: bool = False
     is_adjusted: bool = False
     finished_at: int = 0
+    # 기록의 마지막 줄이 이 회차의 것인지. 아니면 뒤에 기록이 이어졌으므로 여기서 잘린 것이 아니다.
+    is_tail: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -469,7 +649,7 @@ def _read_journal(paths: AccountPaths) -> _Journal | None:
     """매매 기록의 회차들. 없거나 깨졌거나 모의 계좌의 것이 아니면 None(모름)이다."""
     try:
         records = OrderJournal(paths.folder).records()
-        mode, runs, cures, adopted_on = None, {}, [], None
+        mode, runs, cures, adopted_on, record = None, {}, [], None, {}
         for number, record in enumerate(records):
             kind = record["type"]
             if kind not in RECORD_KINDS:
@@ -497,6 +677,8 @@ def _read_journal(paths: AccountPaths) -> _Journal | None:
                 run.status, run.placed, run.finished_at = _text(record["status"]), int(record["placed"]), number
                 if run.status == RunStatus.DONE and not run.has_error:
                     cures.append((number, run.day))
+        if record.get("run") in runs:
+            runs[record["run"]].is_tail = True
     except (JournalError, KeyError, TypeError, ValueError):
         return None
     if mode != "paper" or adopted_on is None or adopted_on.year < _FIRST_YEAR:
@@ -531,12 +713,13 @@ def _read_day(sources: MonthSources, journal: _Journal | None, day: date) -> Bun
     if journal is None:
         is_traded = None
     else:
-        missed = _missed(run, state, failed)
-        is_traded = missed is None
+        missed = None if _has_gap(run, state) else _missed(run, state, failed)
+        is_traded = None if _has_gap(run, state) else missed is None
     copy = sources.paths.service_targets_dir / f"{day.isoformat()}.json"
     common = {
         "day": day,
         "is_traded": is_traded,
+        "has_gap": journal is not None and _has_gap(run, state),
         "missed": missed,
         "rejected_orders": 0 if run is None else run.rejected,
         "is_adjusted": run is not None and run.is_adjusted,
@@ -548,6 +731,16 @@ def _read_day(sources: MonthSources, journal: _Journal | None, day: date) -> Bun
         return _with_targets(sources, common, state, copy)
     # 목표가 없던 날: 만들지 못했거나, 아무 기록도 없고 기록에도 회차가 없다.
     return BundleDay(**common)
+
+
+def _has_gap(run: _Run | None, state: Mapping[str, Any] | None) -> bool:
+    """매매 서비스가 주문 회차가 끝까지 돌았다고(종료 0, 일부 거부의 3) 적었는데 주문 기록에는 그 회차가 없거나, 끝난
+    줄 없이 기록이 그 회차에서 끝나는지. 끝난 줄이 없어도 뒤에 다른 줄이 있으면 주문 가운데 죽었다 다시 켜진 날(already_ran, 종료 0)이다.
+    """
+    order = (state or {}).get("order")
+    if not isinstance(order, dict) or order.get("status") != "done" or order.get("exit_code") not in (EXIT_OK, EXIT_REJECTED):
+        return False
+    return run is None or (run.status is None and run.is_tail)
 
 
 def _missed(run: _Run | None, state: Mapping[str, Any] | None, failed: bool | None) -> str | None:
@@ -615,7 +808,8 @@ def read_bundle(file: Mapping[str, Any], sources: MonthSources) -> Bundle:
 
 
 def count_month(sources: MonthSources, month: str, *, today: date) -> MonthReport:
-    """month(YYYY-MM)를 기록에서 다시 센다. 아무것도 쓰지 않는다.
+    """month(YYYY-MM)를 기록에서 다시 센다. 굳힌 달이면 굳힌 조건을 쓰고 다시 센 것과 다른 곳을 differs에 낸다. 아무것도 쓰지
+    않는다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
     """
@@ -625,15 +819,22 @@ def count_month(sources: MonthSources, month: str, *, today: date) -> MonthRepor
     except BundleMonthError:
         marks = None
     counted = _count_alone(sources, journal, marks, _month_text(month), today)
+    settled = None if marks is None else marks.settled_month(month)
+    differs: tuple[str, ...] = ()
+    if settled is not None:
+        counted, differs = _with_settled(counted, settled, _reviewed(marks, month, True))
     bundle = counted.bundle
     is_closed = None if marks is None or bundle is None else marks.is_closed(bundle)
     lost = _lost_before(sources, journal, marks, month, bundle, today)
-    reasons = (*(("closed",) if is_closed else ()), *(f"lost:{item}" for item, answer in lost if answer))
-    unknown = (*(("unknown",) if is_closed is None else ()), *(f"unknown:{item}" for item, answer in lost if answer is None))
+    if settled is not None and settled.outcome is MonthOutcome.UNKNOWN and bundle is not None:
+        lost.append((f"gave_up:{month}", True))
+    reasons = (*(("closed",) if is_closed else ()), *(reason for reason, answer in lost if answer))
+    unknown = (*(("unknown",) if is_closed is None else ()), *(reason for reason, answer in lost if answer is None))
     is_open = False if reasons else None if unknown else True
+    shown = tuple(reason for reason, answer in lost if answer is False)
     conditions = tuple(
         replace(item, reasons=_shortened(item.reasons))
-        for item in (*counted.conditions, Condition(name="not_closed", is_met=is_open, reasons=reasons or unknown))
+        for item in (*counted.conditions, Condition(name="not_closed", is_met=is_open, reasons=(*(reasons or unknown), *shown)))
     )
     # 달력을 모르면 끝났는지도 모르므로 도는 중으로 보이지 않는다.
     status = _status(conditions, counted.has_ended or counted.trading_days is None)
@@ -647,7 +848,9 @@ def count_month(sources: MonthSources, month: str, *, today: date) -> MonthRepor
         problems=counted.problems,
         conditions=conditions,
         recount_from=_next_month(month) if status is MonthStatus.NOT_MET else None,
-        has_lost=_is_lost(counted.conditions) is True or any(answer for _, answer in lost),
+        has_lost=_is_lost(counted.conditions) is True or any(reason.startswith("lost:") for reason, _ in lost),
+        settled=settled,
+        differs=differs,
     )
 
 
@@ -686,13 +889,22 @@ def _count_alone(
     has_ended = trading_days is not None and _has_ended(trading_days, today, month)
     until = _first_after(sources.calendar, trading_days) if trading_days else None
     problems = () if journal is None or not trading_days else _problems(journal, trading_days, until)
+    gaps = tuple(f"no_record:{item.day.isoformat()}" for item in days if item.has_gap)
+    if until is not None and until <= today and _read_day(sources, journal, until).has_gap:
+        gaps += (f"no_record:{until.isoformat()}",)  # 문제를 푼 회차가 사라졌을 수 있다
+    enough = _days_enough(days, trading_days)
+    if gaps and enough.is_met is False:
+        enough = Condition(name="days", is_met=None, reasons=gaps)  # 회차가 없는 다른 날도 잘린 것일 수 있다
     conditions = (
         _one_bundle(sources, journal, days, _odd_runs(journal, trading_days, month)),
         _all_days(days),
         _qualified(sources, days, change),
         _policy_allowed(bundle),
-        _days_enough(days, trading_days),
-        _problems_resolved(journal, problems, has_ended, until, today),
+        enough,
+        # 기록에 빈틈이 있으면 남은 문제도, 풀린 문제도 믿을 수 없다.
+        Condition(name="problems", is_met=None, reasons=gaps)
+        if gaps
+        else _problems_resolved(journal, problems, has_ended, until, today),
         _reviewed(marks, month, has_ended),
         _compared(sources, live, bundle, change, month, has_ended),
     )
@@ -722,6 +934,57 @@ def _is_lost(conditions: Sequence[Condition]) -> bool | None:
     return _all([others, None if met["net_return"] is None else not met["net_return"]])
 
 
+def _is_certain(conditions: Sequence[Condition]) -> bool:
+    """더 기다려도 결과가 바뀌지 않는지: 견줌이 아닌 조건 하나가 거짓이거나(채우지 못한 달) 모두 안다."""
+    return any(item.is_met is False and item.name != "net_return" for item in conditions) or all(
+        item.is_met is not None for item in conditions
+    )
+
+
+def _lacks_only_qualification(conditions: Sequence[Condition]) -> bool:
+    """견줌에서 이기지 못했거나 견줌을 모르는데 모자란 것이 자격뿐인지. 옛 판으로는 자격이 있어 진 달일 수 있다."""
+    met = {item.name: item.is_met for item in conditions}
+    lacking = {name for name, value in met.items() if value is False and name != "net_return"}
+    return lacking == {"qualified"} and met["net_return"] is not True
+
+
+def _digest(record: Mapping[str, Any]) -> str:
+    """굳힌 줄의 내용의 해시. sha256 칸은 뺀다."""
+    content = {name: value for name, value in record.items() if name != "sha256"}
+    return hashlib.sha256(_canonical(content).encode("utf-8")).hexdigest()
+
+
+def _month_bundle(sources: MonthSources, journal: _Journal, month: str) -> Bundle | None:
+    """그달의 마지막으로 아는 묶음. 자격과 견줌은 묻지 않는다."""
+    for day in reversed(_month_days(sources.calendar, month) or ()):
+        found = _read_day(sources, journal, day).bundle
+        if found is not None:
+            return found
+    return None
+
+
+def _with_settled(counted: _Counted, settled: SettledMonth, reviewed: Condition) -> tuple[_Counted, tuple[str, ...]]:
+    """다시 센 달에 굳힌 조건을 넣은 것과, 둘이 다른 곳의 이름."""
+    kept = {item.name: item for item in settled.conditions} | {reviewed.name: reviewed}
+    differs = [
+        item.name for item in counted.conditions if item.name != reviewed.name and item.is_met is not kept[item.name].is_met
+    ]
+    if counted.bundle != settled.bundle and (
+        counted.bundle is None or settled.bundle is None or same_bundle(counted.bundle, settled.bundle) is not True
+    ):
+        differs.append("bundle")
+    if counted.change is not settled.change:
+        differs.append("change")
+    conditions = tuple(kept[item.name] for item in counted.conditions)
+    return replace(
+        counted, bundle=settled.bundle, change=settled.change, has_ended=True, conditions=conditions
+    ), tuple(differs)
+
+
+def _with_qualified(conditions: Sequence[Condition], is_met: bool | None) -> list[Condition]:
+    return [replace(item, is_met=is_met) if item.name == "qualified" else item for item in conditions]
+
+
 def _lost_before(
     sources: MonthSources,
     journal: _Journal | None,
@@ -730,21 +993,57 @@ def _lost_before(
     bundle: Bundle | None,
     today: date,
 ) -> list[tuple[str, bool | None]]:
-    """month 앞의 달 가운데 이 묶음이 견줌에서 진 달(참)과 졌는지 모르는 달(None). 사람이 닫기를 잊어도 막는다."""
+    """month 앞의 달 가운데 이 묶음이 견줌에서 진 달(참), 졌는지 모르는 달(None), 막지 않고 드러내기만 할 것(거짓)의 까닭. 사람이
+    닫기를 잊어도 막는다.
+
+    굳힌 달은 굳힌 줄로 안다. 굳히지 않은 달은 다시 센다. 그 자격은 지금의 판으로 다시 본 것이라, 거짓이어도 그때도 없었다는
+    뜻이 아니다. 앞달의 자격 없음은 모름으로 센다.
+    """
     if journal is None:
-        return [(month, None)]
+        return [(f"unknown:{month}", None)]
+    found: list[tuple[str, bool | None]] = []
+    settled = {} if marks is None else {item.month: item for item in marks.settled if item.month < month}
+    for item in sorted(settled.values(), key=lambda item: item.month):
+        if item.bundle is None:
+            if item.outcome is MonthOutcome.UNKNOWN:
+                # 어느 묶음의 달이었는지도 모른 채 굳힌 앞달은 아무 묶음도 막지 않는다.
+                found.append((f"gave_up:{item.month}", False))
+            continue
+        # 굳힌 이름이 다시 읽은 이름과 뚜렷이 다르면 줄이나 사본이 바뀌었거나 이름을 읽는 법이 바뀐 것이다.
+        now = _month_bundle(sources, journal, item.month)
+        is_changed = now is not None and same_bundle(now, item.bundle) is False
+        if item.outcome is MonthOutcome.NOT_LOST:
+            if item.never_qualified and bundle is not None and same_bundle(bundle, item.bundle) is not False:
+                found.append((f"never_qualified:{item.month}", False))
+            if is_changed:
+                found.append((f"bundle_differs:{item.month}", False))
+            continue
+        is_same = None if bundle is None else same_bundle(bundle, item.bundle)
+        if item.outcome is MonthOutcome.UNKNOWN and is_same is None and bundle is not None and bundle.choices is not None:
+            is_same = True  # 굳힌 묶음의 모르는 칸은 끝내 모른다. 다르다고 할 수 없으면 막는다.
+        if is_same is not False:
+            kind = "unknown" if is_same is None else "lost" if item.outcome is MonthOutcome.LOST else "gave_up"
+            found.append((f"{kind}:{item.month}", is_same))
+        if is_changed:
+            # 다시 읽은 이름으로는 이 묶음의 달일 수 있으면 졌는지 모른다.
+            may_be_this = is_same is False and (bundle is None or same_bundle(bundle, now) is not False)
+            found.append((f"bundle_differs:{item.month}", None if may_be_this else False))
     earlier = journal.adopted_on.isoformat()[:7]
     # 받아들이기 앞에는 회차가 있을 수 없다. 있으면 언제부터 셀지 모르는 기록이다.
-    found: list[tuple[str, bool | None]] = [
-        (day, None) for day in sorted({run.day.isoformat()[:7] for run in journal.runs.values()}) if day < min(earlier, month)
-    ]
+    started = {run.day.isoformat()[:7] for run in journal.runs.values()}
+    found += [(f"unknown:{day}", None) for day in sorted(started) if day < min(earlier, month) and day not in settled]
     while earlier < month:
-        if _live(sources, earlier) != (True, None):  # 실전 묶음이 없던 달에는 질 수 없다
+        if earlier not in settled and _live(sources, earlier) != (True, None):  # 실전 묶음이 없던 달에는 질 수 없다
             counted = _count_alone(sources, journal, marks, earlier, today)
             is_same = None if bundle is None or counted.bundle is None else same_bundle(bundle, counted.bundle)
-            answer = _all([_is_lost(counted.conditions), is_same])
+            has_qualified = all(item.is_met is True for item in counted.conditions if item.name == "qualified")
+            conditions = counted.conditions if has_qualified else _with_qualified(counted.conditions, None)
+            answer = _all([_is_lost(conditions), is_same])
+            # 자격만 있었으면 진 달이다. 사람이 무엇을 볼지 알도록 다른 모름과 가른다.
+            is_beaten = is_same is True and _is_lost(_with_qualified(counted.conditions, True)) is True
             if answer is not False:
-                found.append((earlier, answer))
+                kind = "lost" if answer else "lost_unqualified" if is_beaten else "unknown"
+                found.append((f"{kind}:{earlier}", answer))
         earlier = _next_month(earlier)
     return found
 

@@ -479,11 +479,13 @@ def test_a_formula_used_by_the_random_arm_does_not_come_back_when_confirmed(tmp_
         assert json.loads(view_text(world.round(NIGHT)))["tools"] == []
 
 
-# 후보의 한눈 보기로 가는 이름: 만드는 모듈, 그것을 부르는 명령과 자식.
-_OVERVIEW = {"candidates", "catalog", "cli", "__main__", "models_worker", "show_candidates", "CandidateSources"}
+# 후보의 한눈 보기와 두 묶음의 순수익 견줌으로 가는 이름: 만드는 모듈, 그것을 부르는 명령과 자식.
+_OVERVIEW = {"candidates", "catalog", "cli", "__main__", "models_worker", "show_candidates", "CandidateSources",
+             "bundle_returns", "compare_bundles"}
 _OVERVIEW_TEXT = re.compile(
     r"models_worker|show_candidates|CandidateSources|\bcatalog\b.*\bcandidates\b|^\s*catalog\s*$|models/candidates"
     r"|\bexperiments[./](candidates|catalog|cli)\b|\bcandidates\.py\b|^\.+([\w.]*\.)?(candidates|catalog|cli)$"
+    r"|\bbundle_returns\b|\bcompare_bundles\b|\bcompare-returns\b"
 )
 # 이름을 글자로 받아 모듈이나 속성을 꺼내는 함수.
 _BY_NAME = {"getattr", "attrgetter", "import_module", "__import__", "find_spec", "resolve_name", "run_module"}
@@ -554,9 +556,17 @@ def _reaches_overview(code: str, module: str) -> list[str]:
     "argv = [python, '-m', 'roboframework.api.models_worker', request]",
     "url = f'{base}/v1/models/candidates'",
     "file = 'src/roboframework/experiments/candidates.py'",
+    "from roboframework.experiments.bundle_returns import x",
+    "from ..experiments import bundle_returns as b",
+    "from roboframework.experiments import compare_bundles",
+    "import importlib\nimportlib.import_module('.bundle_returns', 'roboframework.experiments')",
+    "from .. import experiments\nx = experiments.bundle_returns",
+    "argv = [python, '-m', 'roboframework.experiments', 'compare-returns', '--month', month]",
+    "command = f'python -m roboframework.experiments compare-returns --first {x}'",
+    "file = 'src/roboframework/experiments/bundle_returns.py'",
 ])
 def test_the_wall_check_sees_every_way_to_the_overview(code: str) -> None:
-    """벽을 보는 검사가 한눈 보기를 부르는 길마다(가져오기, 상대 이름, 속성, 글자로 된 이름, 명령, 자식, 주소) 걸리는지 본다.
+    """벽을 보는 검사가 한눈 보기와 두 묶음의 순수익 견줌을 부르는 길마다(가져오기, 상대 이름, 속성, 글자로 된 이름, 명령, 자식, 주소) 걸리는지 본다.
 
     @doc: knowledge/semantic/design/EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽
     """
@@ -567,6 +577,7 @@ def test_the_wall_check_sees_every_way_to_the_overview(code: str) -> None:
     "from roboframework.experiments.journal import quarter_at", "from .cli import main", "from . import cli",
     "from roboframework.agents.cli import main", "view = {'candidates': 3}", "getattr(error, 'kind', None)",
     "'부르지 않는다: catalog candidates'", "argv = [python, '-m', 'roboframework.experiments', 'allocate']",
+    "'부르지 않는다: compare-returns'",
 ])
 def test_the_wall_check_lets_ordinary_code_pass(code: str) -> None:
     """에이전트 자신의 모듈과 다른 실험 모듈, 설명 글은 걸리지 않는다.
@@ -577,7 +588,7 @@ def test_the_wall_check_lets_ordinary_code_pass(code: str) -> None:
 
 
 def test_agents_never_reach_the_candidates_overview() -> None:
-    """에이전트 패키지는 후보의 한눈 보기를 부르지 않는다: 그 모듈, 명령(`catalog`), API의 자식을 가져오거나 이름으로 부르는 곳이
+    """에이전트 패키지는 후보의 한눈 보기와 두 묶음의 순수익 견줌을 부르지 않는다: 그 모듈, 명령(`catalog`, `compare-returns`), API의 자식을 가져오거나 이름으로 부르는 곳이
     없고, 늦게 가져오는 실험 모듈까지 모두 올려도 그 모듈이 올라오지 않는다. 자식 가운데 누구에게도 장부의 자리를 넘기지 않는다.
 
     @doc: knowledge/semantic/design/EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽
@@ -601,9 +612,9 @@ def test_agents_never_reach_the_candidates_overview() -> None:
             names.append(module)
     assert late  # 늦게 가져오는 실험 모듈이 있다
     code = "\n".join(["import sys", *(f"import {name}" for name in names), *sorted(late),
-                      "print('roboframework.experiments.candidates' in sys.modules)"])
+                      "print([name for name in ('candidates', 'bundle_returns') if f'roboframework.experiments.{name}' in sys.modules])"])
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert done.stdout.strip() == "False"
+    assert done.stdout.strip() == "[]"
     passed = {name for names in AGENT_ENV.values() for name in names} | set(BASE_ENV)
     assert not {name for name in passed if "CONFIRMATION" in name or "HOLDOUT" in name}
     assert {"ROBOFRAMEWORK_CONFIRMATION_DIR", "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR", "ROBOFRAMEWORK_HOLDOUT_DIR"} <= {

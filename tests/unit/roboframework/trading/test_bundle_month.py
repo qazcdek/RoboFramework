@@ -9,18 +9,28 @@ import json
 import stat
 import subprocess
 import sys
-from collections.abc import Mapping
+import threading
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from roboframework.experiments.portfolio_choice import PortfolioChoice
+from roboframework.allocation import ZeroCostModel
+from roboframework.market import AssetClass, Currency, Instrument, Market
+from roboframework.models import TargetWeights
+from roboframework.risk import RiskGate
+from roboframework.services.commands import CommandResult
+from roboframework.services.trading import TradingDays, TradingDayState, TradingLoop, TradingServiceSettings
+from roboframework.trading import OrderJournal, OrderRunner, RunStatus
 from roboframework.trading import bundle_month as bm
 from roboframework.trading import bundle_sources
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.cli import main
+from roboframework.trading.results import exit_code_for
 
 MONTH = "2027-03"  # 휴장일을 빼면 22거래일(3월 1일은 휴장)
 EXP1, EXP2 = "1" * 64, "2" * 64
@@ -44,6 +54,7 @@ def _trading_days(month: str) -> list[date]:
 
 
 DAYS = _trading_days(MONTH)
+APRIL = _trading_days("2027-04")
 
 
 class _Account:
@@ -551,6 +562,8 @@ def test_counting_never_reaches_the_broker_or_the_switch() -> None:
         "roboframework.trading.journal.JournalError",
         "roboframework.trading.journal.OrderJournal",
         "roboframework.trading.journal.RECORD_KINDS",
+        "roboframework.trading.results.EXIT_OK",
+        "roboframework.trading.results.EXIT_REJECTED",
         "roboframework.trading.runner.RunStatus",
     }
 
@@ -946,6 +959,484 @@ def test_a_lost_policy_does_not_come_back_under_other_names(
     for day in april:
         account.targets(day, allocation=_learned(("a", "b"), trial=9, rebalance_days=6))
     assert april_status() == (bm.MonthStatus.MET, ())
+
+
+@pytest.mark.parametrize(
+    ("layer", "reason"),
+    [
+        ("portfolio", "rules_changed"),  # 전략의 규칙의 판이 오름
+        ("prediction", "not_accepted"),  # 1층의 기준의 판이 오름
+        ("portfolio", "not_accepted"),  # 2층의 기준의 판이 오름
+        ("portfolio", "unknown"),
+    ],
+)
+def test_a_lost_bundle_does_not_reopen_when_a_version_rises(
+    account: _Account, tmp_path: Path, monkeypatch, layer: str, reason: str
+) -> None:
+    """3월에 자격이 있고 진 묶음은, 판이 올라 3월의 자격이 없어지고 4월 앞에 새 판으로 다시 합격해도 지켰음이 되지 않는다. 3월에
+    이겼거나 다른 조건이 모자랐거나 실전 묶음이 없었거나 다른 묶음이면 막지 않는다. 닫으면 판과 관계없이 닫힌 것이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    from roboframework.experiments import candidates
+
+    has_risen = False
+
+    def judge(_: object, bundles: dict) -> dict:
+        missing = candidates.Shortfall(layer=layer, name="a", reason=reason, source="x" if reason == "unknown" else None)
+        old = candidates.Eligibility(is_qualified=None if reason == "unknown" else False, shortfalls=(missing,))
+        new = candidates.Eligibility(is_qualified=True, shortfalls=())
+        return {day: old if has_risen and day < APRIL[0] else new for day in bundles}
+
+    monkeypatch.setattr(candidates, "judge_bundles", judge)
+    account.fill(DAYS, allocation=_learned(("a", "b")))
+    account.fill(APRIL, allocation=_learned(("a", "b")))
+    joined = _joined(account, tmp_path)
+    file = json.loads((account.paths.service_targets_dir / f"{DAYS[0].isoformat()}.json").read_text())
+    live = replace(bm.read_bundle(file, joined), rule="equal_weight", trial=1, setting=None)
+    late = datetime(2027, 5, 10, 3, 0, tzinfo=UTC)
+    bm.mark_fills_reviewed(joined, "2027-04", at=late)
+
+    def count(march: bool | None = False, month: str = "2027-04", **changes: object) -> bm.MonthReport:
+        given = {"live": lambda _: live, "compare": lambda _live, _bundle, asked: march if asked == MONTH else True, **changes}
+        return bm.count_month(replace(joined, **given), month, today=late.date())
+
+    assert _why(count(), "not_closed") == ("lost:2027-03",)
+    has_risen = True
+    report = count()
+    assert (_met(report, "not_closed"), _why(report, "not_closed")) == (None, ("lost_unqualified:2027-03",))
+    assert report.status is bm.MonthStatus.UNKNOWN and not report.has_lost
+    unknown = count(None)
+    assert unknown.status is bm.MonthStatus.UNKNOWN and _why(unknown, "not_closed") == ("unknown:2027-03",)
+    march = count(month=MONTH)
+    assert march.status is (bm.MonthStatus.UNKNOWN if reason == "unknown" else bm.MonthStatus.NOT_MET)
+    assert count(True).status is bm.MonthStatus.MET
+    assert count(live=lambda month: None if month == MONTH else live).status is bm.MonthStatus.MET
+    account.targets(DAYS[-1], allocation=_learned(("a", "b"), rebalance_days=6))  # 3월은 한 묶음이 아니었다
+    assert count().status is bm.MonthStatus.MET
+    for day in DAYS:
+        account.targets(day, allocation=_learned(("a", "b"), rebalance_days=6))  # 3월에 진 것은 다른 묶음이다
+    assert count().status is bm.MonthStatus.MET
+    for day in DAYS:
+        account.targets(day, allocation=_learned(("a", "b")))
+    assert count().status is bm.MonthStatus.UNKNOWN
+    bm.close_bundle(account.paths, march.bundle, reason="declined", note="lost in march", at=late)
+    assert count().status is bm.MonthStatus.CLOSED
+
+
+LATE = datetime(2027, 5, 10, 3, 0, tzinfo=UTC)
+
+
+def _two_months(account: _Account) -> None:
+    account.fill(DAYS, rule="grpo", fingerprint="f1")
+    account.fill(APRIL, rule="grpo", fingerprint="f2")
+    bm.mark_fills_reviewed(_sources(account), "2027-04", at=LATE)
+
+
+def _given(march: bool | None = False, qualified: bool | None = True, **changes: object) -> dict[str, object]:
+    """실전 묶음이 있고 4월은 이긴 자료. march는 3월의 견줌, qualified는 3월의 자격."""
+    def qualify(files: Mapping[date, object]) -> dict[date, bm.Qualification]:
+        return {day: bm.Qualification(is_qualified=qualified if day < APRIL[0] else True) for day in files}
+
+    return {"live": lambda month: _LIVE, "compare": lambda _live, _bundle, month: march if month == MONTH else True,
+            "qualify": qualify, **changes}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("limits", "march", "lacking"),
+    [
+        ({}, {"qualified": False}, "qualified"),  # 전략의 규칙의 판이나 1층·2층의 기준의 판이 오름
+        ({"MIN_MONTH_DAYS": 22}, {"skip": 1}, "days"),
+        ({"MIN_TRADED_SHARE": (21, 22)}, {"skip": 1}, "days"),
+        ({"COMPARED_CHANGES": frozenset()}, {}, "net_return"),
+        ({"PAPER_POLICY_MAY_CHANGE": False}, {}, None),
+    ],
+)
+def test_a_settled_loss_stays_lost_whatever_changes(
+    account: _Account, monkeypatch, limits: dict, march: dict, lacking: str | None
+) -> None:
+    """진 달을 굳히면 뒤에 판, 날의 문턱, 견주는 바뀜이 바뀌어도 그달은 진 것이고 뒤의 달은 닫힌 것이다. 다시 센 것과 다른 조건은
+    드러난다. 다시 불러도 한 줄이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    _two_months(account)
+    if "skip" in march:
+        for day in (DAYS[3], DAYS[4]):
+            account.state(day, targets=json.loads((account.paths.service_days_dir / f"{day.isoformat()}.json").read_text())["targets"],
+                          approval={"status": "expired"})  # fmt: skip
+            account.write("run_finished", day, run=f"{day.isoformat()}-daily", status="place_failed", placed=0)
+        account.write("adopted", date(2027, 3, 31), snapshot={"mode": "paper"})
+    sources = _sources(account, **_given())
+    assert bm.count_month(sources, MONTH, today=LATE.date()).status is bm.MonthStatus.LOST
+    assert bm.settle_month(sources, MONTH, at=LATE)
+    kept = account.paths.bundle_month_file.read_bytes()
+    for name, value in limits.items():
+        monkeypatch.setattr(bm, name, value)
+    if "MIN_MONTH_DAYS" in limits:
+        monkeypatch.setattr(bm, "MIN_MONTH_DAYS", 23)
+    sources = _sources(account, **_given(qualified=march.get("qualified", True)))
+    assert not bm.settle_month(sources, MONTH, at=LATE)
+    assert account.paths.bundle_month_file.read_bytes() == kept
+    settled = bm.count_month(sources, MONTH, today=LATE.date())
+    assert settled.status is bm.MonthStatus.LOST and settled.has_lost
+    assert settled.differs == (() if lacking is None else (lacking,))
+    assert settled.to_document()["settled"] == {
+        "at": LATE.isoformat(), "outcome": "lost", "never_qualified": False, "note": None, "differs": list(settled.differs)}
+    april = bm.count_month(sources, "2027-04", today=LATE.date())
+    assert april.status is bm.MonthStatus.CLOSED and _why(april, "not_closed") == ("lost:2027-03",) and april.has_lost
+
+
+def test_a_month_that_was_never_qualified_is_settled_as_not_lost(account: _Account) -> None:
+    """자격만 모자라고 견줌에서 이기지 못한 달은 그냥은 굳지 않는다. 사람이 그때도 자격이 없었다고 정해 굳히면 진 것이 아니고 뒤의
+    달이 풀린다. 그래도 사람이 닫으면 닫힌 것이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    _two_months(account)
+    for march in (False, None):
+        with pytest.raises(bm.BundleMonthError, match="never-qualified"):
+            bm.settle_month(_sources(account, **_given(march, qualified=False)), MONTH, at=LATE)
+    sources = _sources(account, **_given(qualified=False))
+    assert _why(bm.count_month(sources, "2027-04", today=LATE.date()), "not_closed") == ("lost_unqualified:2027-03",)
+    with pytest.raises(ValueError, match="reason"):
+        bm.settle_month(sources, MONTH, at=LATE, never_qualified=True)
+    with pytest.raises(bm.BundleMonthError, match="does not need"):
+        bm.settle_month(_sources(account, **_given()), MONTH, at=LATE, never_qualified=True, note="x")
+    assert bm.settle_month(sources, MONTH, at=LATE, never_qualified=True, note="확인한 적이 없음")
+    march = bm.count_month(sources, MONTH, today=LATE.date())
+    assert march.status is bm.MonthStatus.NOT_MET
+    shown = march.to_document()["settled"]
+    assert (shown["outcome"], shown["never_qualified"], shown["note"]) == ("not_lost", True, "확인한 적이 없음")
+    april = bm.count_month(sources, "2027-04", today=LATE.date())
+    assert april.status is bm.MonthStatus.MET and _why(april, "not_closed") == ("never_qualified:2027-03",)
+    # 다시 세면 진 것으로 보여도 굳힌 것을 쓰고, 다른 곳을 드러낸다.
+    again = _sources(account, **_given())
+    assert bm.count_month(again, "2027-04", today=LATE.date()).status is bm.MonthStatus.MET
+    assert bm.count_month(again, MONTH, today=LATE.date()).differs == ("qualified",)
+    bm.close_bundle(account.paths, april.bundle, reason="declined", note=None, at=LATE)
+    assert bm.count_month(sources, "2027-04", today=LATE.date()).status is bm.MonthStatus.CLOSED
+
+
+def test_a_month_is_settled_only_when_its_result_is_known(account: _Account) -> None:
+    """다음 달 첫 거래일이 지나기 앞이거나 결과가 모름이면 아무것도 적지 않고 기다린다. 채우지 못한 달은 견줌을 몰라도 굳는다.
+    굳힌 뒤에는 기록이 사라져도 그달의 답이 남고, 체결의 견줌을 보았다는 표시는 뒤에 와도 든다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    _two_months(account)
+    account.paths.bundle_month_file.unlink()
+    sources = _sources(account, **_given(True))
+    until = APRIL[0]
+    with pytest.raises(bm.BundleMonthError, match="after 2027-04-01"):
+        bm.settle_month(sources, MONTH, at=datetime(until.year, until.month, until.day, 3, tzinfo=UTC))
+    for late in (_given(None), _given(True, qualified=None), _given(True, live=lambda month: 1 / 0)):
+        with pytest.raises(bm.BundleMonthError, match="not known yet"):
+            bm.settle_month(_sources(account, **late), MONTH, at=AT)
+    assert not account.paths.bundle_month_file.exists()
+    assert bm.settle_month(sources, MONTH, at=AT)
+    assert stat.S_IMODE(account.paths.bundle_month_file.stat().st_mode) == 0o600
+    assert bm.count_month(sources, MONTH, today=AFTER).status is bm.MonthStatus.TO_REVIEW
+    _review(account)
+    for day in DAYS:
+        (account.paths.service_targets_dir / f"{day.isoformat()}.json").unlink()
+    report = bm.count_month(sources, MONTH, today=AFTER)
+    assert report.status is bm.MonthStatus.MET and {"one_bundle", "bundle"} <= set(report.differs)
+    for day in APRIL[:8]:
+        (account.paths.service_targets_dir / f"{day.isoformat()}.json").unlink()
+        (account.paths.service_days_dir / f"{day.isoformat()}.json").unlink()
+    account.targets(APRIL[9], experiment_id=EXP2)  # 가운데 바뀐 달
+    assert bm.settle_month(_sources(account, **_given(compare=lambda *_: None)), "2027-04", at=LATE)
+    april = bm.count_month(sources, "2027-04", today=LATE.date())
+    assert april.settled is not None and april.settled.outcome is bm.MonthOutcome.NOT_LOST
+
+
+def test_a_month_that_will_never_be_known_is_given_up_by_a_person(account: _Account) -> None:
+    """끝내 알 수 없는 달은 까닭과 함께 모름으로 굳힌다. 그달의 묶음은 닫힌 것이고 다른 묶음은 막지 않는다. 묶음도 모르면 막지 않고
+    드러내기만 한다. 결과를 아는 달은 모름으로 굳히지 못한다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    _two_months(account)
+    marks = account.paths.bundle_month_file.read_bytes()
+    with pytest.raises(bm.BundleMonthError, match="is known"):
+        bm.settle_month(_sources(account, **_given()), MONTH, at=LATE, give_up=True, note="x")
+    sources = _sources(account, **_given(None))
+    for note in (None, " "):
+        with pytest.raises(ValueError, match="reason"):
+            bm.settle_month(sources, MONTH, at=LATE, give_up=True, note=note)
+    assert bm.settle_month(sources, MONTH, at=LATE, give_up=True, note="견줄 값을 잃음")
+    for month in (MONTH, "2027-04"):
+        report = bm.count_month(sources, month, today=LATE.date())
+        assert report.status is bm.MonthStatus.CLOSED and _why(report, "not_closed") == ("gave_up:2027-03",)
+        assert not report.has_lost
+    for day in APRIL:
+        account.targets(day, rule="grpo", fingerprint="f2", experiment_id=EXP2)
+    assert bm.count_month(sources, "2027-04", today=LATE.date()).status is bm.MonthStatus.MET
+
+    account.paths.bundle_month_file.write_bytes(marks)
+    for day in DAYS:
+        (account.paths.service_targets_dir / f"{day.isoformat()}.json").write_text("{")
+    assert bm.count_month(sources, "2027-04", today=LATE.date()).status is bm.MonthStatus.UNKNOWN
+    assert bm.settle_month(sources, MONTH, at=LATE, give_up=True, note="사본을 잃음")
+    april = bm.count_month(sources, "2027-04", today=LATE.date())
+    assert april.status is bm.MonthStatus.MET and _why(april, "not_closed") == ("gave_up:2027-03",)
+    assert bm.count_month(sources, MONTH, today=LATE.date()).status is bm.MonthStatus.UNKNOWN
+
+
+@pytest.mark.parametrize("change", [
+    {"outcome": "not_lost"}, {"outcome": None}, {"bundle": None}, {"bundle": {}}, {"change": "x"}, {"month": "2027-3"},
+    {"conditions": []}, {"conditions": None}, {"conditions": [1]}, {"at": "2027-05-10"}, {"is_met": 0}, {"is_met": "no"},
+    {"name": "x"}, {"reasons": None}, {"note": 3}, {"sha256": None}, "no_hash", "twice", "cut",
+])  # fmt: skip
+@pytest.mark.parametrize("rehash", [False, True])
+def test_a_broken_settled_line_is_unknown(account: _Account, change: dict | str, rehash: bool) -> None:
+    """굳힌 줄이 하나라도 깨졌거나, 결과가 조건과 어긋나거나, 한 달이 두 줄이거나, 끝이 잘렸으면 모름이고 더 적지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    _two_months(account)
+    sources = _sources(account, **_given())
+    bm.settle_month(sources, MONTH, at=LATE)
+    path = account.paths.bundle_month_file
+    lines = path.read_text().splitlines()
+    record = json.loads(lines[-1])
+    if isinstance(change, dict):
+        inside = {name: value for name, value in change.items() if name in ("is_met", "name", "reasons")}
+        record |= {name: value for name, value in change.items() if name not in inside}
+        if inside:
+            record["conditions"][-1] |= inside
+        if "sha256" not in change and rehash:
+            record["sha256"] = bm._digest(record)
+        lines[-1] = json.dumps(record)
+    elif change == "no_hash":
+        del record["sha256"]
+        lines[-1] = json.dumps(record)
+    elif change == "twice":
+        lines.append(lines[-1])
+    path.write_text("\n".join(lines) + ("" if change == "cut" else "\n"))
+    broken = path.read_bytes()
+    with pytest.raises(bm.BundleMonthError):
+        bm.read_marks(account.paths)
+    for month in (MONTH, "2027-04"):
+        report = bm.count_month(sources, month, today=LATE.date())
+        assert _met(report, "not_closed") is not True and report.status is not bm.MonthStatus.MET and report.settled is None
+    with pytest.raises(bm.BundleMonthError):
+        bm.settle_month(sources, "2027-04", at=datetime(2027, 6, 10, tzinfo=UTC))
+    assert path.read_bytes() == broken
+
+
+@pytest.mark.parametrize("name", ["experiment_id", "choices", "rule"])
+def test_a_changed_name_in_a_settled_line_does_not_open_the_bundle(account: _Account, name: str) -> None:
+    """굳힌 줄의 묶음의 이름을 한 글자 바꾸면 해시가 맞지 않아 모름이다. 해시까지 맞춰 바꿔도(또는 이름을 읽는 법이 바뀌어도) 다시 읽은
+    이름과 달라 진 묶음이 열리지 않고 까닭이 드러난다. 그 이름이 정말 다른 묶음의 것이면 막지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    _two_months(account)
+    sources = _sources(account, **_given())
+    bm.settle_month(sources, MONTH, at=LATE)
+    path = account.paths.bundle_month_file
+    lines = path.read_text().splitlines()
+    record = json.loads(lines[-1])
+    if name == "choices":
+        record["bundle"]["choices"][0]["strategy"] += "x"
+    else:
+        record["bundle"][name] = record["bundle"][name][:-1] + "x"
+
+    def april(sources: bm.MonthSources = sources) -> bm.MonthReport:
+        path.write_text("\n".join([*lines[:-1], json.dumps(record)]) + "\n")
+        return bm.count_month(sources, "2027-04", today=LATE.date())
+
+    assert _why(april(), "not_closed") == ("lost:2027-03",)  # 줄을 쓰지 못하면 다시 센다
+    broken = april(_sources(account, **_given(qualified=False)))  # 판이 올라 다시 세어도 모르는 때
+    assert broken.status is bm.MonthStatus.UNKNOWN and "unknown" in _why(broken, "not_closed")
+    with pytest.raises(bm.BundleMonthError, match="broken"):
+        bm.read_marks(account.paths)
+    for other in ({"note": "다른 글"}, {"limits": {}}):  # 모양이 맞아 해시만이 가르는 것
+        path.write_text(json.dumps({**json.loads(lines[-1]), **other}) + "\n")
+        with pytest.raises(bm.BundleMonthError, match="broken"):
+            bm.read_marks(account.paths)
+    record["sha256"] = bm._digest(record)
+    rehashed = april()
+    assert rehashed.status is bm.MonthStatus.UNKNOWN and _why(rehashed, "not_closed") == ("bundle_differs:2027-03",)
+    assert "bundle" in bm.count_month(sources, MONTH, today=LATE.date()).differs
+    for day in APRIL:
+        account.targets(day, rule="grpo", fingerprint="f2", experiment_id=EXP2)
+    other = april()
+    assert other.status is bm.MonthStatus.MET and _why(other, "not_closed") == ("bundle_differs:2027-03",)
+
+
+@pytest.mark.parametrize("code", [0, 3, 1])
+@pytest.mark.parametrize("cut", ["before", "inside"])
+def test_a_cut_journal_does_not_settle_a_lost_month(account: _Account, code: int, cut: str) -> None:
+    """진 3월의 주문 기록이 14일까지로 잘리면, 상태 파일은 주문을 마쳤다는데 기록에 회차가 없으므로 "채우지 못한 달"이 아니라 모름이고
+    굳지 않는다. 되돌리면 진 달로 굳는다. 회차가 멈췄다고 적힌 날(종료 1)은 기록에 없어도 빠진 날이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    account.fill(DAYS, rule="grpo", fingerprint="f1")
+    whole = account.paths.journal_file.read_text()
+    for day in DAYS:
+        file = account.paths.service_days_dir / f"{day.isoformat()}.json"
+        order = {"status": "done", "exit_code": code, "at": f"{day.isoformat()}T09:02:00+09:00"}
+        file.write_text(json.dumps({**json.loads(file.read_text()), "order": order}))
+    lines = whole.splitlines(keepends=True)
+    kept = [line for line in lines if json.loads(line)["at"][:10] <= "2027-03-14"]
+    if cut == "inside":
+        kept.append(lines[len(kept)])  # 15일의 회차를 시작한 줄까지
+    account.paths.journal_file.write_text("".join(kept))
+    sources = _sources(account, **_given())
+    report = bm.count_month(sources, MONTH, today=AFTER)
+    if code == 1:
+        assert report.status is bm.MonthStatus.NOT_MET
+        return
+    assert report.status is bm.MonthStatus.UNKNOWN and not report.has_lost
+    assert _met(report, "days") is None and _met(report, "problems") is None
+    assert _why(report, "problems")[0] == "no_record:2027-03-15"
+    with pytest.raises(bm.BundleMonthError, match="not known yet: days, problems"):
+        bm.settle_month(sources, MONTH, at=AT)
+    assert not account.paths.bundle_month_file.exists()
+    account.paths.journal_file.write_text(whole)
+    assert bm.settle_month(sources, MONTH, at=AT)
+    assert bm.count_month(sources, MONTH, today=AFTER).status is bm.MonthStatus.LOST
+
+
+class _Killed(BaseException):
+    """프로세스가 그 자리에서 죽은 것. 뒤의 줄은 적히지 않는다."""
+
+
+def test_a_day_killed_while_ordering_is_a_missed_day_not_a_cut_journal(tmp_path: Path, broker_class, monkeypatch) -> None:
+    """진짜 매매 서비스와 진짜 주문 회차로, 첫 주문을 내다 죽었다 다시 켜진 날을 만든다. 상태 파일은 `done`(종료 0, `already_ran`)이고
+    기록에는 끝난 줄이 없다. 죽은 직후에는 모름이고, 사람이 계좌를 받아들이면 `unfinished`인 빠진 날이며 그달은 굳는다. 그 회차까지만
+    남게 기록을 자르면 다시 모름이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    stock = Instrument(market=Market.KR, symbol="000001", asset_class=AssetClass.STOCK)
+    prices = {stock: Decimal(10_000)}
+    account = _Account(tmp_path / "account")
+    account.paths.journal_file.unlink()
+    (tmp_path / "risk.toml").write_text('max_position_weight = "0.5"\n')
+    holidays = tmp_path / "holidays.json"
+    holidays.write_text(json.dumps({"2027": ["2027-03-01"]}))
+    now = [datetime(2027, 2, 26, 3, 0, tzinfo=UTC)]
+    broker = broker_class(cash=Decimal(9_000_000))
+    journal = OrderJournal(account.paths.folder)
+
+    def runner() -> OrderRunner:
+        return OrderRunner(broker=broker, gate=RiskGate(tmp_path / "risk.toml"), journal=journal, cost_model=ZeroCostModel(), clock=lambda: now[0])
+
+    runner().adopt(prices=prices)
+    killed = DAYS[5]
+    account.fill(DAYS[:5], rule="grpo", fingerprint="f1")
+    account.targets(killed, rule="grpo", fingerprint="f1")
+    state = json.loads((account.paths.service_days_dir / f"{killed.isoformat()}.json").read_text())
+    copy = account.paths.service_targets_dir / f"{killed.isoformat()}.json"
+    TradingDays(account.paths.folder).write(TradingDayState(
+        day=killed, targets={**state["targets"], "copy": str(copy)}, confirmation={"request_id": f"trade-{killed}"}, approval="approved"))  # fmt: skip
+    results = []
+
+    def run(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        assert (module, args[0]) == ("roboframework.trading", "run")
+        target = TargetWeights(as_of=now[0], weights={stock: Decimal("0.3")}, cash={Currency.KRW: Decimal("0.7")})
+        results.append(runner().run_once(target=target, prices=prices))
+        return CommandResult(exit_code_for(results[-1]), "", "")
+
+    def service() -> TradingLoop:
+        settings = TradingServiceSettings(
+            trading_dir=account.paths.folder, targets_dir=tmp_path, risk_settings=tmp_path / "risk.toml",
+            telegram_dir=tmp_path / "telegram", holidays_file=holidays, approval_days=3, sync_alias=None)  # fmt: skip
+        return TradingLoop(settings, run, threading.Event(), clock=lambda: now[0], background=lambda work: work())
+
+    def die(*_: object, **__: object) -> None:
+        raise _Killed
+
+    (tmp_path / "telegram").mkdir()
+    now[0] = datetime(killed.year, killed.month, killed.day, 0, 1, tzinfo=UTC)
+    broker.on_place = die
+    with monkeypatch.context() as patch:
+        write = OrderRunner._write
+        patch.setattr(OrderRunner, "_write", lambda self, kind, **values: die() if broker.placed else write(self, kind, **values))
+        with pytest.raises(_Killed):
+            service().tick()
+    broker.on_place = None
+    now[0] += timedelta(minutes=1)
+    service().tick()
+    assert [item.status for item in results] == [RunStatus.ALREADY_RAN] and len(broker.placed) == 1
+    order = TradingDays(account.paths.folder).read(killed).order
+    assert (order["status"], order["exit_code"]) == ("done", 0)
+
+    sources = _sources(account, **_given())
+    report = bm.count_month(sources, MONTH, today=DAYS[6])
+    assert _why(report, "problems") == (f"no_record:{killed.isoformat()}",) and report.days[5].is_traded is None
+    cut = account.paths.journal_file.read_text()
+    now[0] += timedelta(hours=8)
+    runner().adopt(prices=prices, note="죽은 뒤 확인함")
+    account.fill(DAYS[6:], rule="grpo", fingerprint="f1")
+    report = bm.count_month(sources, MONTH, today=AFTER)
+    assert (report.days[5].is_traded, report.days[5].missed) == (False, "unfinished")
+    assert [(item.kind, item.is_resolved) for item in report.problems] == [("unfinished", True)]
+    whole = account.paths.journal_file.read_text()
+    account.paths.journal_file.write_text(cut)
+    with pytest.raises(bm.BundleMonthError, match="not known yet"):
+        bm.settle_month(sources, MONTH, at=AT)
+    account.paths.journal_file.write_text(whole)
+    assert bm.settle_month(sources, MONTH, at=AT)
+    assert bm.count_month(sources, MONTH, today=AFTER).status is bm.MonthStatus.LOST
+
+
+def test_a_cure_cut_from_the_journal_is_not_an_unresolved_problem(account: _Account) -> None:
+    """3월 마지막 날의 문제를 풀어 준 4월 첫 거래일의 회차가 기록에서 잘리면 풀리지 않은 문제가 아니라 모름이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    account.fill(DAYS[:-1], rule="grpo", fingerprint="f1")
+    account.targets(DAYS[-1], rule="grpo", fingerprint="f1")
+    account.run(DAYS[-1], status="place_failed")
+    account.targets(APRIL[0], rule="grpo", fingerprint="f1")
+    file = account.paths.service_days_dir / f"{APRIL[0].isoformat()}.json"
+    file.write_text(json.dumps({**json.loads(file.read_text()), "order": {"status": "done", "exit_code": 0}}))
+    sources = _sources(account, **_given())
+    report = bm.count_month(sources, MONTH, today=AFTER)
+    assert report.status is bm.MonthStatus.UNKNOWN and _why(report, "problems") == ("no_record:2027-04-01",)
+    account.run(APRIL[0])
+    assert bm.count_month(sources, MONTH, today=AFTER).status is bm.MonthStatus.LOST
+
+
+def test_the_settle_command_writes_only_the_marks_file(account: _Account, tmp_path: Path, monkeypatch, capsys) -> None:
+    """`bundle settle`은 증권사를 만들지 않고 표시 파일에만 한 줄을 더한다. 아직 모르는 달은 1, 틀린 인자는 2다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#94-명령
+    """
+    _two_months(account)
+    holidays = tmp_path / "holidays.json"
+    holidays.write_text(json.dumps({"2027": ["2027-03-01"]}))
+    env = {"ROBOFRAMEWORK_TRADING_DIR": str(account.paths.folder), "ROBOFRAMEWORK_MARKET_HOLIDAYS": str(holidays)}
+
+    def files() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in account.paths.folder.rglob("*")
+                if path.is_file() and path != account.paths.bundle_month_file}  # fmt: skip
+
+    def call(given: dict, *argv: str) -> int:
+        def broker(*_: object):
+            raise AssertionError("the broker must not be called")
+
+        monkeypatch.setattr(bundle_sources, "month_sources", lambda *_: _sources(account, **given))
+        return main(["bundle", *argv], environ=env, clock=lambda: LATE, broker_factory=broker)
+
+    before = files()
+    month = ("--month", MONTH)
+    assert call(_given(None), "settle", *month) == 1 and "net_return" in capsys.readouterr().err
+    for argv in (("settle",), ("settle", *month, "--unknown"), ("settle", *month, "--never-qualified"), ("settle", *month, "--reason", "x"),
+                 ("close", *month, "--unknown"), ("settle", *month, "--unknown", "--never-qualified", "--reason", "x")):  # fmt: skip
+        assert call(_given(), *argv) == 2
+    capsys.readouterr()
+    assert call(_given(), "settle", *month) == 0 and capsys.readouterr().out == "settled: 2027-03 as lost\n"
+    assert call(_given(True), "settle", *month) == 0 and capsys.readouterr().out == "already settled: 2027-03 as lost\n"
+    assert call(_given(True), "status", *month) == 0
+    assert json.loads(capsys.readouterr().out)["settled"]["differs"] == ["net_return"]
+    assert files() == before
 
 
 def test_an_impossible_year_of_adoption_is_a_broken_record(account: _Account) -> None:

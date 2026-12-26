@@ -152,10 +152,14 @@ def _build_parser() -> argparse.ArgumentParser:
     period = compare.add_mutually_exclusive_group(required=True)
     period.add_argument("--date", help="exchange date YYYY-MM-DD: one row per order")
     period.add_argument("--month", help="month YYYY-MM: rows of every run day and the calibration summary")
-    bundle = commands.add_parser("bundle", help="count the paper account's month of one bundle, or record the two marks")
-    bundle.add_argument("action", choices=("status", "reviewed", "close"))
+    bundle = commands.add_parser("bundle", help="count the paper account's month of one bundle, settle it, or record the two marks")
+    bundle.add_argument("action", choices=("status", "reviewed", "settle", "close"))
     bundle.add_argument("--month", help="month YYYY-MM (status: default this month in Seoul)")
-    bundle.add_argument("--reason", help="close: why (up to 200 characters)")
+    bundle.add_argument("--reason", help="close, settle --unknown, settle --never-qualified: why (up to 200 characters)")
+    bundle.add_argument("--unknown", action="store_true", help="settle: the result will never be known (needs --reason)")
+    bundle.add_argument(
+        "--never-qualified", action="store_true", help="settle: the losing bundle was not qualified even then (needs --reason)"
+    )
     sync = commands.add_parser("sync", help="upload the journal to the Supabase trading history")
     sync.add_argument("--alias", required=True)
     sign_in = commands.add_parser("sign-in", help="sign in to the member account (asks the password)")
@@ -193,7 +197,8 @@ def _auto(paths: AccountPaths, args: argparse.Namespace, now: datetime) -> int:
 
 
 def _bundle(paths: AccountPaths, env: Mapping[str, str], args: argparse.Namespace, now: datetime) -> int:
-    """`bundle`: 묶음의 한 달을 다시 세어 JSON으로 내거나, 사람의 표시 둘(체결의 견줌을 봄, 묶음을 닫음)을 적는다.
+    """`bundle`: 묶음의 한 달을 다시 세어 JSON으로 내거나, 사람의 표시 둘(체결의 견줌을 봄, 묶음을 닫음)이나
+    끝난 달의 굳힌 결과를 적는다.
     증권사를 부르지 않고 주문도, 실전 계좌를 켜는 일도 하지 않는다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
@@ -204,8 +209,13 @@ def _bundle(paths: AccountPaths, env: Mapping[str, str], args: argparse.Namespac
     today = now.astimezone(_SEOUL).date()
     if args.month is None and args.action != "status":
         raise _UsageError(f"bundle {args.action} needs --month")
-    if args.reason is not None and args.action != "close":
-        raise _UsageError("--reason is only for close")
+    decides = args.unknown or args.never_qualified
+    if decides and args.action != "settle":
+        raise _UsageError("--unknown and --never-qualified are only for settle")
+    if args.reason is not None and args.action != "close" and not decides:
+        raise _UsageError("--reason is only for close, settle --unknown and settle --never-qualified")
+    if decides and not (args.reason or "").strip():
+        raise _UsageError("settle --unknown and settle --never-qualified need --reason")
     month = args.month or today.isoformat()[:7]
     holidays = env.get(HOLIDAYS_ENV, "").strip()
     if not holidays:
@@ -215,6 +225,14 @@ def _bundle(paths: AccountPaths, env: Mapping[str, str], args: argparse.Namespac
         if args.action == "reviewed":
             is_new = bundle_month.mark_fills_reviewed(sources, month, at=now)
             print(f"{'recorded' if is_new else 'already recorded'}: the fills of {month} were reviewed")
+            return EXIT_OK
+        if args.action == "settle":
+            is_new = bundle_month.settle_month(
+                sources, month, at=now, never_qualified=args.never_qualified, give_up=args.unknown, note=args.reason
+            )
+            settled = bundle_month.read_marks(paths).settled_month(month)
+            outcome = "" if settled is None else f" as {settled.outcome.value}"
+            print(f"{'settled' if is_new else 'already settled'}: {month}{outcome}")
             return EXIT_OK
         report = bundle_month.count_month(sources, month, today=today)
         if month > today.isoformat()[:7]:

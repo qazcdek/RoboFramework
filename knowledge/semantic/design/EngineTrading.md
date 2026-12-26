@@ -242,7 +242,7 @@ src/roboframework/trading/
 | `last_result_file` | `last_result.json` | 마지막 회차의 결과 |
 | `service_days_dir` | `service/days/` | 매매 서비스의 하루 상태 파일([컨테이너 배치 설계 13.4](Deploy.md#134-상태-파일)). 이 구성 요소는 읽기만 한다([9.7](#97-투자-이력-올리기)). |
 | `service_targets_dir` | `service/targets/` | 매매 서비스가 주문에 쓴 목표 파일의 사본(같은 문서의 13.3). 이 구성 요소는 읽기만 한다([9.12](#912-묶음의-한-달)). |
-| `bundle_month_file` | `bundle_month.jsonl` | 닫힌 묶음과 체결의 견줌을 본 달([9.12](#912-묶음의-한-달)) |
+| `bundle_month_file` | `bundle_month.jsonl` | 닫힌 묶음, 체결의 견줌을 본 달, 굳힌 달([9.12](#912-묶음의-한-달)) |
 | `supabase_session_file` | `supabase_session.json` | 회원 계정의 세션 파일([외부 연결 설계 9.4](Connectors.md#94-세션-파일)). `ROBOFRAMEWORK_SUPABASE_SESSION`(절대 경로)이 있으면 그 파일을 쓴다([AccountPaths.session_file](../../../src/roboframework/trading/accounts.py#AccountPaths.session_file)). |
 | `owner_file` | `supabase_owner.json` | 이 계좌 폴더의 투자 이력을 올리는 회원([9.7.7](#977-계좌-폴더의-회원)) |
 | `auto_trading_file` | `auto_trading.json` | 자동 투자 스위치([6.3](#63-자동-투자-스위치)). 엔진 API도 쓴다. |
@@ -310,7 +310,7 @@ src/roboframework/trading/
 | `sync --alias NAME` | 주문 기록을 Supabase 투자 이력 표에 올린다([9.7](#97-투자-이력-올리기)). 올린 행과 이미 있던 행의 수, 건너뛴 회차를 출력한다. |
 | `fills [--date YYYY-MM-DD]` | 그날 체결을 주문 기록에 `fill` 줄로 더한다([9.9](#99-체결-내역)). 적은 줄, 바뀌지 않은 주문 수, 문제를 출력한다. |
 | `compare --date YYYY-MM-DD \| --month YYYY-MM` | 주문 기록과 저장된 일봉만 읽어 모의 체결을 백테스트의 체결 모델과 견준다([9.11](#911-모의-체결과-백테스트의-견줌)). 하루의 줄이나 한 달의 요약을 JSON으로 출력한다. 증권사를 부르지 않는다. |
-| `bundle status\|reviewed\|close [--month YYYY-MM] [--reason TEXT]` | [묶음의 한 달](#912-묶음의-한-달). `status`는 그달(기본은 이번 달)을 다시 세어 JSON 한 줄로 낸다. `reviewed`는 끝난 달의 체결 견줌을 보았다고, `close`는 그달의 묶음을 닫는다고(진 묶음이면 `lost`, 아니면 실전에 넣지 않기로 한 `declined`) 적는다(둘은 `--month`가 꼭 있어야 한다). 이미 적은 것이면 그대로 두고 0이다. 끝나지 않은 달의 `reviewed`, 모의 매매 기록이 없는 달의 `reviewed`, 모르는 묶음의 `close`, 깨진 표시 파일은 1이고, `ROBOFRAMEWORK_MARKET_HOLIDAYS`가 없거나 틀린 달은 2다. 증권사를 부르지 않는다. |
+| `bundle status\|reviewed\|settle\|close [--month YYYY-MM] [--unknown\|--never-qualified] [--reason TEXT]` | [묶음의 한 달](#912-묶음의-한-달). `status`는 그달(기본은 이번 달)을 다시 세어 JSON 한 줄로 낸다. `reviewed`는 끝난 달의 체결 견줌을 보았다고, `close`는 그달의 묶음을 닫는다고(진 묶음이면 `lost`, 아니면 실전에 넣지 않기로 한 `declined`) 적고, `settle`은 끝난 달의 결과를 굳힌다(`--unknown`은 끝내 모르는 달, `--never-qualified`는 그때도 자격이 없었음을 확인한 달. 둘은 까닭이 꼭 있어야 함). 셋은 `--month`가 꼭 있어야 한다. 이미 적은 것이면 그대로 두고 0이다. 끝나지 않은 달의 `reviewed`, 모의 매매 기록이 없는 달의 `reviewed`, 모르는 묶음의 `close`, 결과를 아직 모르거나 사람이 정해야 하는 달의 `settle`, 깨진 표시 파일은 1이고, `ROBOFRAMEWORK_MARKET_HOLIDAYS`가 없거나 틀린 달은 2다. 증권사를 부르지 않는다. |
 | `sign-in --email EMAIL` | 회원 계정에 로그인해 세션 파일을 쓴다. 비밀번호는 터미널에서 묻는다(인자와 환경 변수로 받지 않는다). 계좌 폴더의 회원 확인과 임시 파일 방식은 엔진 API와 같다([9.7.7](#977-계좌-폴더의-회원)). 다른 회원이면 1, 틀린 이메일 모양이면 2다. |
 | `check-session [--json]` | 회원 계정의 로그인 상태를 확인하고 필요하면 갱신하거나 저절로 다시 로그인한다([9.7.8](#978-저절로-다시-로그인하기)). 상태 이름 하나를 출력한다. `--json`이면 `{"status": "<상태>", "detail": "<고정된 글>"}` 한 줄이다. 종료 코드는 `ok`·`renewed`·`signed_in_again`이 0, 다른 상태(`not_configured` 포함)가 1이다. 이 명령이 없는 옛 판은 argparse의 `invalid choice`로 2다. |
 | `sign-out` | 회원 계정에서 로그아웃하고 세션 파일을 지운다. 사람이 로그아웃했다는 사실을 남겨 저절로 다시 로그인하지 않게 한다([9.7.8](#978-저절로-다시-로그인하기)). 주인 파일이 없으면 먼저 지금 세션의 회원을 주인으로 정하고, 정하지 못하면 로그아웃하지 않고 1이다([9.7.7](#977-계좌-폴더의-회원)). |
@@ -632,7 +632,7 @@ src/roboframework/trading/
 
 실제 돈에 넣기 앞에 모의 계좌가 한 묶음으로 온전한 한 달을 돌았는지([EngineEvolution.md 7.4](EngineEvolution.md#74-실제-돈까지의-차례))를 센다. 코드는 [roboframework.trading.bundle_month](../../../src/roboframework/trading/bundle_month.py)다. **아직 켜지 않았다.** 매매 서비스도 API도 부르지 않는다. 주문하거나 실전 계좌를 켜는 길은 없고, 증권사를 부르지 않는다.
 
-**다시 셀 수 있는 것은 저장하지 않는다.** [count_month](../../../src/roboframework/trading/bundle_month.py#count_month)`(sources, month, today=) -> `[MonthReport](../../../src/roboframework/trading/bundle_month.py#MonthReport)는 계좌 폴더의 상태 파일(`service/days/`), 주문에 쓴 목표의 사본(`service/targets/`), [주문 기록](#3-주문-기록), 휴장일 파일로 물을 때마다 다시 센다. 저장하는 것은 사람의 표시 둘뿐이다(아래의 파일).
+**다시 셀 수 있는 것은 저장하지 않는다.** [count_month](../../../src/roboframework/trading/bundle_month.py#count_month)`(sources, month, today=) -> `[MonthReport](../../../src/roboframework/trading/bundle_month.py#MonthReport)는 계좌 폴더의 상태 파일(`service/days/`), 주문에 쓴 목표의 사본(`service/targets/`), [주문 기록](#3-주문-기록), 휴장일 파일로 물을 때마다 다시 센다. 저장하는 것은 사람의 표시 둘과 끝난 달의 굳힌 결과뿐이다(아래의 파일). 굳힌 달은 굳힌 것을 쓴다.
 
 **묶음의 이름**([Bundle](../../../src/roboframework/trading/bundle_month.py#Bundle)). 1층의 `experiment_id`, 포트폴리오마다의 전략과 값(`choices`), 3층의 `rule`과 설정(`setting`)이다. 지문, 배운 길이, 포트폴리오의 이름표는 묶음을 가르지 않는다. 목표 파일에서 이름을 얻는 곳은 [read_bundle](../../../src/roboframework/trading/bundle_month.py#read_bundle) 하나다. [same_bundle](../../../src/roboframework/trading/bundle_month.py#same_bundle)`(one, other)`은 참·거짓·모름을 낸다. 포트폴리오를 모르면 모름이고, 3층의 설정은 둘 다 알면 설정으로 견준다(번호는 보지 않음). 하나라도 모르면 운용 시도의 번호가 같을 때만 같은 것이고 아니면 모름이다. 실험 쪽의 `Bundle.is_same`과 뜻이 다른 것은 하나, 배운 길이다. 시험한 길이로 돌아간 것은 묶음의 이름이 아니라 `one_bundle`이 가른다(닫힌 묶음이 길이만 바꿔 돌아오지 않게. 달은 똑같이 새로 센다). 새 칸이 없는 옛 파일에서는 모름과 뚜렷한 답이 갈리는 곳이 둘 있다. `rule_setting`만 없고 운용 시도의 번호가 같으면 여기서는 같은 묶음이고(그쪽은 모름), `choices`가 없는데 포트폴리오의 수가 다르면 여기서는 모름이다(그쪽은 다름). 두 칸은 함께 생겨 첫째는 실제 파일에 없고, 둘째는 어느 쪽이든 지켰음이 되지 않는다.
 
@@ -656,6 +656,7 @@ src/roboframework/trading/
 
 **하루**([BundleDay](../../../src/roboframework/trading/bundle_month.py#BundleDay)). 회차는 `<날짜>-daily`만 본다. 오늘은 회차가 끝난 뒤에만 센다.
 
+- **기록의 빈틈.** 상태 파일은 주문 회차가 끝까지 돌았다는데(`order`가 `done`이고 [종료 코드](#95-종료-코드)가 0이나 일부 거부의 3) 주문 기록에 그 회차가 아예 없거나, 끝난 줄이 없는 그 회차가 기록의 끝이면 기록이 잘렸거나 지워진 것으로 본다. 그날은 빠진 날이 아니라 모름이고, 그달의 `problems`도 모름(`no_record:<날>`)이다. 매매한 날이 모자란 것(`days`)도 다른 날의 회차까지 잘린 것일 수 있어 거짓이 아니라 모름이다. 다음 달의 첫 거래일도 본다(문제를 푼 회차가 사라졌을 수 있다). 잘린 기록 때문에 진 달이 "채우지 못한 달"로 굳지 않게 한다. 기록을 되돌리면 풀린다. **주문 가운데 죽었다가 다시 켜진 날**도 `already_ran`(종료 0)이라 `order`가 `done`이고 끝난 줄이 없다. 끝난 줄이 없는 회차 뒤에 다른 줄(계좌 받아들이기, 다른 회차)이 있으면 잘린 것이 아니라 이 날이고, `unfinished`인 빠진 날이자 문제다. 죽은 직후에는 그 회차가 기록의 끝이라 모름이지만, 받아들이기 앞에는 다음 회차가 돌지 않으므로 사람이 받아들이면 정해진다. 종료 1인 날은 회차가 시작하지 못했을 수 있어 빠진 날이다.
 - **매매한 날**: 회차가 `done`이고, 낸 주문이 있거나 바꿀 것이 없던 날이다.
 - **빠진 날**과 까닭(`missed`): 승인의 `rejected`·`expired`·`skipped`, `no_targets`(목표를 만들지 못함), `no_run`(회차가 없음, 꺼진 컴퓨터도 듦), `all_rejected`(위험 관리가 주문을 모두 거부), `unfinished`, 회차의 다른 끝 상태(`auto_off`, `halted`, `place_failed` 등). 일부만 거부된 날은 매매한 날이고 그 수를 `rejected_orders`로 보인다. [주문 조정 파일](#910-주문-조정-파일)로 매수를 줄인 날도 매매한 날이고 그 수를 `adjusted_days`로 보인다.
 - **목표**(`targets`): `known`, `none`(목표가 없던 날), `cash`(1층이 없음), `no_policy`(3층 없이 낸 목표), `unknown`. 상태 파일이 깨졌거나, 회차나 사본이 있는데 상태 파일이 없거나, 사본이 상태 파일의 해시와 다르거나 읽히지 않거나, 목표를 만들지 못했다는데(`failed`) 회차가 있으면 `unknown`이다. 회차도 사본도 상태 파일도 없는 날은 빠진 날이다.
@@ -673,26 +674,53 @@ src/roboframework/trading/
 | `problems` | 달이 끝났고 문제가 모두 풀림 | 다음 달 첫 거래일이 지나도 안 풀린 것이 있음. (모름: 다음 해의 휴장일을 모르는 12월) |
 | `fills_reviewed` | 사람이 [체결의 견줌](#911-모의-체결과-백테스트의-견줌)을 봄 | (없음. 보기 앞에는 `not_reviewed`) |
 | `net_return` | 견주지 않는 바뀜이거나, 실전 묶음보다 컸음 | 비기거나 짐 |
-| `not_closed` | 닫히지 않음 | 사람이 닫은 묶음(`closed`)이나 앞의 달에 견줌에서 진 묶음(`lost:<달>`) |
+| `not_closed` | 닫히지 않음 | 사람이 닫은 묶음(`closed`)이나 앞의 달에 견줌에서 진 묶음(`lost:<달>`). (모름: 앞의 달에 견줌에서 졌으나 지금 보면 자격이 없거나 모름 `lost_unqualified:<달>`, 그 밖에 졌는지 모르는 달 `unknown:<달>`, 표시 파일을 읽지 못함 `unknown`) |
 
 - **문제**([RecordProblem](../../../src/roboframework/trading/bundle_month.py#RecordProblem))는 `done`, `auto_off`, `halted`가 아닌 회차와, `done`이지만 주문 뒤의 계좌 조회가 실패한 회차(`error`)다. 뒤에 온 탈 없는 회차나 [계좌 받아들이기](#43-계좌-받아들이기)가 풀어 준다. 달의 마지막 날에 난 것도 풀 틈이 있도록 다음 달 첫 거래일까지 본다.
 - 날의 문턱 [enough_days](../../../src/roboframework/trading/bundle_month.py#enough_days)`(traded, days)`는 [다시 배우기의 판정](EngineRetrain.md#53-판정)도 함께 쓴다.
 
 **달의 결과**([MonthStatus](../../../src/roboframework/trading/bundle_month.py#MonthStatus)). `closed`(닫힌 묶음), `lost`(견줌에서만 짐), `not_met`(거짓인 조건이 있음. `recount_from`이 새로 셀 수 있는 가장 이른 달), `running`(도는 중), `to_review`(체결의 견줌만 남음), `unknown`(모름인 조건이 있음), `met`(모두 참). **`met`만 지켰음이다.** 다른 조건이 모자라거나 모르는 달은 견줌에서 졌어도 `lost`가 아니다. 탈이 나 채우지 못한 달은 진 것이 아니기 때문이다. 체결의 견줌을 보지 않은 것은 진 것을 바꾸지 않는다.
 
-**진 묶음은 사람이 닫기를 잊어도 닫힌 것이다.** 달을 셀 때 계좌를 처음 [받아들인](#43-계좌-받아들이기) 달부터 앞의 달들을 다시 세어, 같은 묶음이 견줌에서 진(비긴 것도) 달이 있으면 `closed`다. 앞의 달에 졌는지 알 수 없으면(그달의 실전 묶음, 견줌, 기록을 모르거나, 받아들이기 앞의 회차가 있음) `not_closed`가 모름이다. 실전 묶음이 없던 달과, 거짓인 조건이 있어 채우지 못한 달에는 질 수 없다.
+**진 묶음은 사람이 닫기를 잊어도 닫힌 것이다.** 달을 셀 때 계좌를 처음 [받아들인](#43-계좌-받아들이기) 달부터 앞의 달들을 다시 세어, 같은 묶음이 견줌에서 진(비긴 것도) 달이 있으면 `closed`다. 앞의 달에 졌는지 알 수 없으면(그달의 실전 묶음, 견줌, 기록을 모르거나, 받아들이기 앞의 회차가 있음) `not_closed`가 모름이다. 실전 묶음이 없던 달과, 자격이 아닌 조건이 거짓이라 채우지 못한 달에는 질 수 없다.
+
+**앞달의 자격 없음은 "진 것이 아님"이 아니라 모름이다.** 자격은 늘 지금의 판으로 다시 본다. 전략의 규칙의 판이나 1층·2층의 기준의 판이 오르면, 옛 판으로 합격해 그달에 졌던 묶음도 앞달의 자격이 거짓으로 바뀐다. 그것을 "채우지 못한 달"로 보면 새 판으로 다시 합격한 진 묶음이 열린다. 기준의 판이 올라 없어진 자격과 처음부터 없던 자격은 까닭이 모두 `not_accepted`라 여기서 가르지 못한다. 그래서 다른 조건을 채우고 견줌에서 진(또는 견줌을 모르는) 앞달은 자격이 거짓이어도 모름으로 두고, 뒤의 달은 지켰음이 되지 않는다. 이겼거나 다른 조건이 모자란 앞달은 그대로 막지 않는다. 그달 자신의 결과는 바뀌지 않는다(자격이 거짓이면 `not_met`).
+
+**끝난 달은 결과를 한 줄로 굳힌다**([settle_month](../../../src/roboframework/trading/bundle_month.py#settle_month), 명령 `bundle settle --month <달>`). 위의 "다시 셀 수 있는 것은 저장하지 않는다"의 하나뿐인 예외다. 전략의 규칙의 판, 1층·2층의 기준의 판, 날의 문턱(`MIN_MONTH_DAYS`, `MIN_TRADED_SHARE`), 견주는 바뀜(`COMPARED_CHANGES`)과 R79의 다른 상수가 바뀌면 다시 세어도 그때와 같은 답이 아니기 때문이다. 처음부터 자격이 없던 달과 판이 올라 자격이 없어진 달도 굳혀 둔 줄로만 가른다.
+
+- **언제.** 다음 달의 첫 거래일이 **지난 뒤**(문제가 풀릴 틈이 끝난 뒤)이고 결과가 정해졌을 때다. 정해졌다는 것은 견줌이 아닌 조건 하나가 거짓이거나(채우지 못한 달), 굳힐 조건을 모두 아는 것이다. 그 밖에는 모르는 조건의 이름을 말하고 적지 않는다. **견줌에서 이기지 못했거나 견줌을 모르는데 모자란 것이 자격뿐인 달**도 그냥은 굳히지 않는다. 옛 판으로는 자격이 있어 진 달일 수 있어서다. 사람이 그때도 자격이 없었음을 확인하고 `--never-qualified --reason <까닭>`을 붙여야 `not_lost`로 굳는다. 장부, 견줌, 실전 묶음의 이력이 늦게 오면 온 뒤에 다시 부른다. 저절로 굳히는 것은 아직 없다. **사람이 달마다, 판이나 상수를 올리기 앞에 부른다.** 문턱이나 견주는 바뀜을 먼저 바꾸면 진 달이 "채우지 못한 달"이나 "견주지 않는 달"로 굳고, 코드는 그것을 알지 못한다.
+- **무엇을.** 그달의 묶음, 바뀐 층, 조건 일곱(`one_bundle`, `full_history`, `qualified`, `policy_allowed`, `days`, `problems`, `net_return`)의 답과 까닭, 거기서 나온 `outcome`([MonthOutcome](../../../src/roboframework/trading/bundle_month.py#MonthOutcome): `lost`, `not_lost`, `unknown`), 그때의 상수(`limits`, 사람이 볼 것), 사람이 적은 까닭(`note`), 줄 전체의 해시(`sha256`)다. 뒤에 바뀔 수 있는 사람의 표시(`fills_reviewed`, `not_closed`)는 굳히지 않고 늘 지금의 것을 본다.
+- **한 번만.** 다시 불러도 한 줄이고 다시 세지 않는다. 굳힌 줄은 고치거나 지우지 않는다. 그래서 먼저 `bundle status --month <달>`로 조건을 본다. 잘못 굳힌 진 묶음은 `bundle close`로 닫는다.
+- **굳힌 달을 셀 때**는 굳힌 묶음과 조건을 쓴다. 지금 다시 센 것과 답이 다르면 굳힌 것을 쓰고, 다른 조건의 이름(묶음이 다르면 `bundle`, 바뀐 층이 다르면 `change`)을 `settled.differs`에 보인다. 사람이 자격이 처음부터 없었다고 정해 굳힌 달은 `settled.never_qualified`가 참이고 `settled.note`에 그 까닭이 있다. 굳히지 않은 달은 `settled`가 `null`이다. 굳힌 `met`는 그달의 기록일 뿐 지금도 자격이 있다는 뜻이 아니므로, 실전에 넣는 쪽이 누르는 날의 자격을 지금의 판으로 다시 본다([EngineEvolution.md 7.4](EngineEvolution.md#74-실제-돈까지의-차례)).
+- **앞달의 진 여부**는 굳힌 줄이 있으면 그것으로, 없으면 다시 세어 안다. `lost`면 `lost:<달>`, `not_lost`면 막지 않는다. `--never-qualified`로 굳힌 달은 막지 않고 같은 묶음의 뒤의 달에 `never_qualified:<달>`로 드러낸다. `lost_unqualified`는 굳히지 않은 달에만 나온다. 사람의 닫기 표시는 굳힌 결과보다 앞선다.
+
+- **굳힌 줄이 바뀐 것을 알아챈다.** 줄의 내용이 `sha256`과 맞지 않으면 깨진 줄이고 모름이다. 앞달의 사본에서 다시 읽은 묶음이 굳힌 묶음과 뚜렷이 다르면 뒤의 달에 `bundle_differs:<달>`을 드러낸다(줄이나 사본이 바뀌었거나, 묶음의 이름을 읽는 코드가 바뀐 것이다). 굳힌 달이 `lost`나 `unknown`이고 다시 읽은 이름으로는 지금 묶음의 달일 수 있으면 `not_closed`가 모름이다. 이때는 그 묶음을 `bundle close`로 닫아 정한다. 서명이 아니므로 해시와 사본을 함께 고친 것이나 줄을 통째로 지운 것은 알지 못한다(지우면 굳히지 않은 달로 다시 센다).
+
+**끝내 알 수 없는 달**(목표의 사본이나 그달의 이력을 잃었고 되돌릴 수 없음)은 사람이 `bundle settle --month <달> --unknown --reason <까닭>`으로 모름(`unknown`)으로 굳힌다. 결과를 아는 달과 까닭이 없는 부름은 거절한다. 되돌릴 수 있는 파일(휴장일, 장부)이면 먼저 되돌린다. 주문 기록이나 표시 파일을 읽을 수 없으면 굳힐 수도 없다.
+
+| 그달의 묶음 | 뒤의 달 |
+| --- | --- |
+| 앎 | 그 묶음은 졌을 수 있으므로 **닫힌 것이다**(`gave_up:<달>`). 굳힌 묶음의 모르는 칸 때문에 다르다고 할 수 없는 묶음도 막는다. 다른 묶음은 막지 않는다 |
+| 모름(목표를 하나도 읽지 못함) | 아무 묶음도 막지 않고, `not_closed`가 참이어도 까닭에 `gave_up:<달>`을 보인다. 그달에 진 묶음이 있었다면 여기서 샌다. 그래서 까닭을 꼭 적는다 |
+
+**굳히지 않았는데 `lost_unqualified:<달>`이 나오면 사람이 그달을 본다.** 그달에 자격이 있었는지를 `bundle status --month <달>`의 `qualified`의 까닭과, 장부에서 그달 앞에 옛 판으로 합격한 기록이 있는지로 안다. `portfolio:rules_changed`면 합격한 기록은 있고, 규칙의 판이 올랐거나 그달에 다른 값으로 돌린 것이다(기록의 `rules_version`과 `resolved`로 가른다). `needs_review`는 다시 보기를 옛 판으로 지났던 것일 수 있다. `not_accepted`면 1층은 확인 장부와 홀드아웃 장부, 2층은 그 확인 장부와 홀드아웃 장부의 기록과 끝난 날로 안다.
+
+| 그달의 사실 | 할 일 |
+| --- | --- |
+| 자격이 있었음(진 것) | `bundle close --month <달>`로 닫는다. 까닭은 `declined`로 적히므로 `--reason`에 졌다고 적는다 |
+| 자격이 처음부터 없었음(진 것이 아님) | `bundle settle --month <달> --never-qualified --reason <까닭>`으로 굳힌다. `not_lost`가 되고 뒤의 달이 풀린다 |
 
 **표시 파일** `bundle_month.jsonl`. 한 줄에 하나를 덧붙인다(권한 600, 파일의 잠금). [read_marks](../../../src/roboframework/trading/bundle_month.py#read_marks)가 읽어 [BundleMarks](../../../src/roboframework/trading/bundle_month.py#BundleMarks)를 낸다.
 
 | `type` | 칸 | 쓰는 함수 |
 | --- | --- | --- |
 | `closed` | `at`, `reason`(`declined`: 사람이 누르지 않기로 함, `lost`: 견줌에서 짐), `note`, `bundle` | [close_bundle](../../../src/roboframework/trading/bundle_month.py#close_bundle). 포트폴리오를 모르는 묶음은 닫지 못한다. 명령은 그달이나 앞의 달에 졌으면 `lost`, 아니면 `declined`로 적는다 |
+| `settled` | `at`, `month`, `outcome`, `bundle`(모르면 `null`), `change`, `conditions`, `limits`, `note`, `sha256` | [settle_month](../../../src/roboframework/trading/bundle_month.py#settle_month). 읽을 때 해시가 내용과 다르거나, `outcome`이 조건과 어긋나거나, 한 달이 두 줄이면 깨진 것이다([SettledMonth](../../../src/roboframework/trading/bundle_month.py#SettledMonth)) |
 | `fills_reviewed` | `at`, `month` | [mark_fills_reviewed](../../../src/roboframework/trading/bundle_month.py#mark_fills_reviewed). 달이 끝났고 그달의 모의 매매 기록이 있을 때만 |
 
-- 파일이 없으면 닫힌 묶음이 없는 것이다. 한 줄이라도 깨졌거나 읽히지 않으면 [BundleMonthError](../../../src/roboframework/trading/bundle_month.py#BundleMonthError)이고, 세는 쪽은 `not_closed`와 `fills_reviewed`를 모름으로 둔다. 닫힌 묶음을 열린 것으로 보이지 않는다. 깨진 파일에는 덧붙이지 않는다. 파일이 링크면 읽지도 쓰지도 않고, 없는 계좌 폴더를 만들지 않는다. 파일을 통째로 지운 것은 알 수 없다.
+- 파일이 없으면 닫힌 묶음이 없는 것이다. 한 줄이라도 깨졌거나 읽히지 않으면 [BundleMonthError](../../../src/roboframework/trading/bundle_month.py#BundleMonthError)이고, 세는 쪽은 `not_closed`와 `fills_reviewed`를 모름으로 두고 굳힌 줄도 쓰지 않는다. 닫힌 묶음을 열린 것으로 보이지 않는다. 깨진 파일에는 덧붙이지 않는다. 파일이 링크면 읽지도 쓰지도 않고, 없는 계좌 폴더를 만들지 않는다. 파일을 통째로 지운 것은 알 수 없다.
 - 닫은 것을 다시 여는 명령은 없다.
 
-**명령**([_bundle](../../../src/roboframework/trading/cli.py#_bundle)). `bundle status`, `bundle reviewed`, `bundle close`([9.4](#94-명령)). 자격은 아래의 변수로 읽는다. 엔진 API의 [한눈 보기](EngineApi.md#2171-실전-후보의-한눈-보기)와 같은 이름과 기본값이다.
+**명령**([_bundle](../../../src/roboframework/trading/cli.py#_bundle)). `bundle status`, `bundle reviewed`, `bundle settle`, `bundle close`([9.4](#94-명령)). 자격은 아래의 변수로 읽는다. 엔진 API의 [한눈 보기](EngineApi.md#2171-실전-후보의-한눈-보기)와 같은 이름과 기본값이다.
 
 | 변수 | 자리 | 정하지 않으면 |
 | --- | --- | --- |
@@ -744,6 +772,6 @@ src/roboframework/trading/
 | [trading/test_preview](../../../tests/unit/roboframework/trading/test_preview.py) | [9.8 주문 미리 보기 파일](#98-주문-미리-보기-파일): 매수·매도가 섞인 날의 주문과 현금 어림(비용 포함), 1주 값이 배정 금액보다 비싼 종목과 건너뛰기 기준보다 작은 종목의 `unfilled`, 위험 관리가 막은 주문(현금 어림에서 빠짐), 긴급 정지, 판정까지 못 가면 파일 없음과 앞 파일 지움, 권한 600, `--dry-run` 없이 주면 2이고 아무것도 하지 않음, 표준 출력이 같음 |
 | [trading/test_adjust](../../../tests/unit/roboframework/trading/test_adjust.py) | [9.10 주문 조정 파일](#910-주문-조정-파일): 속성 시험(임의의 계좌·목표·한도·상한·가격 변화 300가지에서 조정 뒤 통과한 매수의 수량과 금액이 종목마다, 합으로도 원래 통과한 매수 이하이고 수량이 설계의 식과 같으며 매도는 그대로), 비중 한도에 막힌 매수가 "전부 절반"으로 풀리지 않음, 하루 한도에서 한 매수를 빼도 막혔던 매수가 사지지 않음, 오른 최근가는 금액 상한으로 줄어듦, 없던 매수는 0, 조정 뒤에도 한도와 긴급 정지가 걸림, `adjusted` 줄·결과 파일의 `adjust`·미리 보기의 `original_quantity`, 시험 회차는 기록을 안 씀, 같은 회차는 한 번, 틀린 모양·다른 날·다른 목표 파일·없는 파일·JSON 실수·큰 파일·너무 큰 수량과 금액·아주 긴 정수는 `AdjustError`와 종료 코드 2, 같은 목표의 다른 안(`-r1`·`-r2`)은 `--adjust-sha256`으로 가리고 진짜 회차는 그 값이 꼭 있어야 함, 2로 끝난 뒤 바른 명령이 그대로 돎(`run_started`를 쓰지 않음), 아주 작은 가격과 큰 상한에서도 적용이 예외를 내지 않음, 매수가 모두 0인 날은 `DONE`·0, `adjust_record`의 규칙 |
 | [trading/test_compare](../../../tests/unit/roboframework/trading/test_compare.py) | [9.11 모의 체결과 백테스트의 견줌](#911-모의-체결과-백테스트의-견줌): 가짜 일지와 가짜 일봉으로 주문마다의 줄(체결, 일부 체결, 정정으로 번호가 둘인 주문의 합침, 체결 줄 없음, 상한가 잠김, 위험 관리 거부, 주문 실패와 내지 않은 주문, 봉 없음, 걸린 시간), 비운 날(`no_run`, `no_bars`, `no_fills`), 삼각 분포의 누적분포, 한 달의 묶음(날로 묶은 오차, 모자란 주문의 권하지 않음, 후한·박한 모델과 맞는 모델의 한 줄 말, 체결 실패의 권함, 거래되지 않은 주문 수와 체결 없는 날 수), 망가진 기록 줄의 종료 코드 1, `compare` 명령(하루, 한 달, 회차 없는 달, 틀린 날짜, 증권사를 만들지 않음) |
-| [trading/test_bundle_month](../../../tests/unit/roboframework/trading/test_bundle_month.py) | [9.12 묶음의 한 달](#912-묶음의-한-달): 온전한 달과 도는 달, 밖의 답이 없을 때의 모름, 15거래일·5분의 4의 경계, 빠진 날의 까닭, 달 가운데 바뀜과 첫 거래일, 모든 날로 배움, 깨지거나 지워진 기록, 문제의 풀림, R79의 상수, 3층만 바뀐 달의 견줌, 닫힌 묶음과 깨진 표시 파일, 사람이 닫지 않은 진 묶음, 아침의 것이 아닌 회차, 실험 쪽과 이은 자격과 같은 묶음의 견줌, 매매 회차가 실험 쪽을 올리지 않음, 명령, 주문하는 길이 없음. |
+| [trading/test_bundle_month](../../../tests/unit/roboframework/trading/test_bundle_month.py) | [9.12 묶음의 한 달](#912-묶음의-한-달): 온전한 달과 도는 달, 밖의 답이 없을 때의 모름, 15거래일·5분의 4의 경계, 빠진 날의 까닭, 달 가운데 바뀜과 첫 거래일, 모든 날로 배움, 깨지거나 지워진 기록, 문제의 풀림, R79의 상수, 3층만 바뀐 달의 견줌, 닫힌 묶음과 깨진 표시 파일, 사람이 닫지 않은 진 묶음, 굳힌 달(판·문턱·견주는 바뀜이 바뀐 뒤, 처음부터 자격이 없던 달, 다시 부름, 늦게 온 자료, 끝내 모름, 깨진 줄, 이름이 바뀐 줄, 닫기가 앞섬), 잘린 주문 기록, 아침의 것이 아닌 회차, 실험 쪽과 이은 자격과 같은 묶음의 견줌, 매매 회차가 실험 쪽을 올리지 않음, 명령, 주문하는 길이 없음. |
 | [trading/test_fills](../../../tests/unit/roboframework/trading/test_fills.py) | [9.9 체결 내역](#99-체결-내역): 모두 체결, 일부 체결 뒤 더 체결(새 줄, 옛 줄 그대로), 체결 없음, 모르는 주문, 정정 주문, 다른 날 같은 주문 번호, 두 번 돌림, 조회 실패(아무것도 적지 않음), 어림한 비용과 증권사 비용의 구별, 맞지 않음·줄어듦·넘침, `fill` 줄이 든 기록과 옛 기록을 회차와 `sync`가 그대로 읽음, `fills` 명령과 종료 코드 |
 | [trading/test_runner](../../../tests/unit/roboframework/trading/test_runner.py) | [4.3](#43-계좌-받아들이기)·[5](#5-평가액)·[6](#6-하루-주문-한-회): 정상 흐름(매도 먼저, 기록 내용), 위험 관리 거부, 긴급 정지(시작 전·주문 중), 같은 회차 두 번, 끝나지 않은 회차, 받아들이지 않음, 맞춰 보기 문제로 멈춤, 첫 조회·주문의 증권사 오류, 실전 계좌, 잠금, 입출금과 기준 평가액, 하루 시작 평가액의 재사용, `KisCostModel` 사용, 시험 회차(기록을 쓰지 않음), LLM 패키지를 가져오지 않음 |
