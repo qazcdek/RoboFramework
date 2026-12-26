@@ -148,7 +148,7 @@ describe("KeysPanel", () => {
     ["journal_broken", "주문 기록이 깨져"],
     ["unknown_key", "엔진이 모르는 키 이름이다"],
     ["unreachable", "엔진에 닿지 못했다"],
-    ["timeout", "바뀌었는지 모르니"],
+    ["timeout", "요청 결과는 모른다. 다시 읽어 보니"],
   ])("실패 %s를 쉬운 글로 알린다", async (code, text) => {
     const wrapper = await panel(failing(code));
     await wrapper.get("[data-test=key-set-GEMINI_API_KEY]").trigger("click");
@@ -159,7 +159,7 @@ describe("KeysPanel", () => {
     await wrapper.get("[data-test=key-form]").trigger("submit");
     await flushPromises();
     expect(wrapper.get("[data-test=key-result]").text()).toContain(text);
-    expect(wrapper.get("[data-test=key-result]").classes()).toContain("key-outcome__fail");
+    expect(wrapper.get("[data-test=key-result]").classes().includes("key-outcome__fail")).toBe(code !== "timeout");
     expect(wrapper.html()).not.toContain(VALUE);
   });
 
@@ -211,7 +211,7 @@ describe("KeysPanel", () => {
     expect(wrapper.find("[data-test=keys-rechecking]").exists()).toBe(false);
   });
 
-  it("호출이 예외를 내도 값 없이 실패로 보인다", async () => {
+  it("호출이 예외를 내면 키 값 없이 다시 읽은 상태를 알린다", async () => {
     const keys = { ...createSampleSource(), setKey: vi.fn(async () => Promise.reject(new Error(`ipc ${VALUE}`))) };
     const wrapper = await panel(keys);
     await wrapper.get("[data-test=key-set-GEMINI_API_KEY]").trigger("click");
@@ -221,7 +221,7 @@ describe("KeysPanel", () => {
     await wrapper.get("[data-test=key-value]").setValue(VALUE);
     await wrapper.get("[data-test=key-form]").trigger("submit");
     await flushPromises();
-    expect(wrapper.get("[data-test=key-result]").text()).toContain("엔진의 답을 읽을 수 없다");
+    expect(wrapper.get("[data-test=key-result]").text()).toContain("요청 결과는 모른다. 다시 읽어 보니 보관소에 없다.");
     expect(wrapper.html()).not.toContain(VALUE);
   });
 

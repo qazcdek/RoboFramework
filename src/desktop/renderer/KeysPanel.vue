@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 키 관리 화면: 키마다 쓰임, 들어 있는지, 바꾼 날, 쓰는 서비스. 값은 보이지 않고 입력 칸과 그 요청에만 있다.
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { useEngineConnection } from "./engineConnection";
 
 import type { KeyChangeResult, KeyReach, KeyRow, KeySource, KeysResult } from "../main/contract";
 import { MAX_KEY_VALUE_LENGTH } from "../main/contract";
@@ -30,9 +31,19 @@ const busy = ref(false);
 // 바뀌었는지 모르는 결과 뒤 목록을 다시 읽는 중인지(옛 목록을 흐리게 둔다).
 const rechecking = ref(false);
 const outcome = ref<{ line: string; failed: boolean; reaches: KeyReach[] } | null>(null);
+type KeyRequest = { name: string; kind: "set" | "delete" };
+let readSeq = 0;
+let changeSeq = 0;
+let changing: KeyRequest | null = null;
+let uncertain: KeyRequest | null = null;
+const engine = useEngineConnection(disconnect, () => {
+  if (props.active) void loadKeys();
+});
 
 const sections = computed(() => keySections(result.value?.keys?.keys ?? []));
-const stateLine = computed(() => keysStateLine(result.value));
+const stateLine = computed(() => engine.connected.value
+  ? keysStateLine(result.value)
+  : { text: "보관된 키를 모른다. 엔진 연결을 기다린다.", warn: true });
 const target = computed<KeyRow | null>(
   () => result.value?.keys?.keys.find((row) => row.name === action.value?.name) ?? null,
 );
@@ -44,14 +55,29 @@ const impact = computed(() => {
 });
 
 async function loadKeys(): Promise<void> {
+  if (!engine.connected.value) return;
+  const seq = ++readSeq;
+  let next: KeysResult;
   try {
-    result.value = await props.keys.loadKeys();
+    next = await props.keys.loadKeys();
   } catch {
-    result.value = { keys: null, failure: { kind: "bad_response", message: "주 프로세스에서 키 목록을 받지 못했다." } };
+    next = { keys: null, failure: { kind: "bad_response", message: "주 프로세스에서 키 목록을 받지 못했다." } };
   }
+  if (seq !== readSeq) return;
+  result.value = next;
+  if (uncertain !== null && next.keys?.status === "ok") {
+    const row = next.keys.keys.find((key) => key.name === uncertain?.name);
+    if (row && typeof row.stored === "boolean") {
+      const detail = row.stored && uncertain.kind === "set" ? "입력한 값으로 바뀌었는지는 확인할 수 없다." : "";
+      outcome.value = { line: `${uncertain.name}: 요청 결과는 모른다. 다시 읽어 보니 보관소에 ${row.stored ? "있다" : "없다"}. ${detail}`.trim(), failed: false, reaches: [] };
+      uncertain = null;
+    }
+  }
+  engine.reportFailure(next.failure?.kind);
 }
 
 function startSet(row: KeyRow): void {
+  uncertain = null;
   value.value = "";
   outcome.value = null;
   // 매매에 닿는 키는 무엇이 일어나는지 먼저 보이고 한 번 더 확인받는다.
@@ -59,6 +85,7 @@ function startSet(row: KeyRow): void {
 }
 
 function startDelete(row: KeyRow): void {
+  uncertain = null;
   value.value = "";
   outcome.value = null;
   action.value = { name: row.name, step: "delete" };
@@ -79,19 +106,39 @@ function failed(name: string): KeyChangeResult {
   return { ok: false, code: "bad_response", name, created: null, existed: null, updatedAt: null, reaches: [] };
 }
 
-async function finish(kind: "set" | "delete", change: KeyChangeResult): Promise<void> {
-  outcome.value = { line: changeResultLine(kind, change), failed: !change.ok, reaches: change.ok ? change.reaches : [] };
+function disconnect(): void {
+  readSeq += 1;
+  changeSeq += 1;
+  uncertain = changing ?? uncertain;
+  changing = null;
+  cancel();
+  busy.value = false;
+  rechecking.value = false;
+  result.value = null;
+  outcome.value = uncertain === null ? null : {
+    line: `${uncertain.name}: 바뀌었는지 모른다. 연결되면 목록을 다시 읽는다.`, failed: true, reaches: [],
+  };
+}
+
+async function finish(request: KeyRequest, change: KeyChangeResult, seq: number): Promise<void> {
+  if (seq !== changeSeq) return;
+  outcome.value = { line: changeResultLine(request.kind, change), failed: !change.ok, reaches: change.ok ? change.reaches : [] };
   action.value = null;
-  rechecking.value = needsRecheck(change);
+  if (needsRecheck(change)) uncertain = request;
+  rechecking.value = uncertain !== null;
   try {
     await loadKeys();
   } finally {
-    rechecking.value = false;
+    if (seq === changeSeq) {
+      changing = null;
+      busy.value = false;
+      rechecking.value = false;
+    }
   }
 }
 
 async function submitValue(): Promise<void> {
-  if (busy.value || action.value?.step !== "input") {
+  if (!engine.connected.value || busy.value || action.value?.step !== "input") {
     return;
   }
   const name = action.value.name;
@@ -99,37 +146,44 @@ async function submitValue(): Promise<void> {
   const secret = value.value;
   value.value = "";
   busy.value = true;
+  const seq = ++changeSeq;
   await nextTick();
+  if (seq !== changeSeq) return;
+  const request = { name, kind: "set" } as const;
+  changing = request;
   let change: KeyChangeResult;
   try {
     change = await props.keys.setKey(name, secret);
   } catch {
     change = failed(name);
-  } finally {
-    busy.value = false;
   }
-  await finish("set", change);
+  await finish(request, change, seq);
 }
 
 async function confirmDelete(): Promise<void> {
-  if (busy.value || action.value?.step !== "delete") {
+  if (!engine.connected.value || busy.value || action.value?.step !== "delete") {
     return;
   }
   const name = action.value.name;
   busy.value = true;
+  const seq = ++changeSeq;
+  const request = { name, kind: "delete" } as const;
+  changing = request;
   let change: KeyChangeResult;
   try {
     change = await props.keys.deleteKey(name);
   } catch {
     change = failed(name);
-  } finally {
-    busy.value = false;
   }
-  await finish("delete", change);
+  await finish(request, change, seq);
 }
 
 onMounted(() => {
   void loadKeys();
+});
+onUnmounted(() => {
+  readSeq += 1;
+  changeSeq += 1;
 });
 
 // 화면을 떠나면 보내지 않은 값과 입력 단계를 지우고 결과와 돌릴 명령만 남긴다(요청 중이면 값은 이미 비었고 끝나면 단계가 닫힌다).
