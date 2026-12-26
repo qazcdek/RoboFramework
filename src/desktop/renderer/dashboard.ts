@@ -428,6 +428,9 @@ export interface SafetyView {
   emergencyHalted: boolean;
 }
 
+const RISK_UNKNOWN =
+  "엔진이 위험 관리 설정을 몰라 긴급 정지가 켜져 있는지 알 수 없다. 이대로는 이 앱의 긴급 정지도 걸리지 않는다. 시작 화면에서 엔진을 다시 띄우거나 엔진에 ROBOFRAMEWORK_RISK_SETTINGS를 정한다.";
+
 // @doc: knowledge/semantic/design/Desktop.md#52-표시-규칙
 export function safetySummary(safety: SafetyResponse | null): SafetyView | null {
   if (safety === null || safety.status === "empty") {
@@ -438,7 +441,7 @@ export function safetySummary(safety: SafetyResponse | null): SafetyView | null 
     return {
       state: "unknown",
       headline: "정지 여부 모름",
-      detail: `엔진이 정지 여부를 알지 못한다. ${safety.problem ?? ""}`.trim(),
+      detail: `${RISK_UNKNOWN}${safety.problem ? ` (엔진의 글: ${safety.problem})` : ""}`,
       usage: null,
       usageLine: null,
       emergencyHalted: false,

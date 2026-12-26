@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AuthSessionResponse } from "../../../../src/desktop/main/contract";
-import { authMessage, authResultLine, KNOWN_AUTH_CODES, sessionView } from "../../../../src/desktop/renderer/auth";
+import { authMessage, authResultLine, KNOWN_AUTH_CODES, notConfiguredDetail, sessionView } from "../../../../src/desktop/renderer/auth";
 
 const SIGNED_IN: AuthSessionResponse = {
   status: "signed_in",
@@ -33,7 +33,7 @@ describe("authMessage", () => {
       "supabase_unreachable",
       "not_configured",
     ];
-    const connection = ["unreachable", "timeout", "unauthorized", "bad_response"];
+    const connection = ["unreachable", "timeout", "unauthorized", "bad_response", "dropped"];
     expect([...KNOWN_AUTH_CODES].sort()).toEqual([...engineCodes, ...connection].sort());
     for (const code of KNOWN_AUTH_CODES) {
       expect(authMessage(code)).not.toContain(code);
@@ -85,7 +85,12 @@ describe("sessionView", () => {
     });
     expect(
       sessionView({ session: { ...SIGNED_IN, status: "not_configured", email: null, problem: "SUPABASE_URL" }, failure: null }),
-    ).toMatchObject({ headline: "회원 서버 설정이 없다", detail: "빠진 설정: SUPABASE_URL", warn: true });
+    ).toMatchObject({ headline: "회원 서버 설정이 없다", detail: "엔진을 띄우는 설정에 SUPABASE_URL(회원 서버 주소)을 정한 뒤 엔진을 다시 띄운다. (엔진의 글: SUPABASE_URL)", warn: true });
+    // 진짜 엔진이 공개 키가 없을 때 주는 글(M4-T4의 live 검사에서 본 것): 키 관리 화면으로 이끈다.
+    expect(notConfiguredDetail("cannot read SUPABASE_PUBLISHABLE_KEY: SecretNotFoundError")).toBe(
+      "키 관리 화면에서 SUPABASE_PUBLISHABLE_KEY(회원 서버의 공개 키)를 넣는다. (엔진의 글: cannot read SUPABASE_PUBLISHABLE_KEY: SecretNotFoundError)",
+    );
+    expect(notConfiguredDetail(null)).toBe("회원 서버 주소(SUPABASE_URL)와 공개 키(SUPABASE_PUBLISHABLE_KEY)를 정한다.");
     expect(sessionView({ session: { ...SIGNED_IN, status: "broken", problem: "세션 파일이 JSON이 아님" }, failure: null })).toMatchObject({
       headline: "로그인 정보를 읽지 못했다",
       warn: true,

@@ -57,7 +57,15 @@ export const SOURCE_LABELS: Record<string, string> = {
 export const RUNNER_LABELS: Record<string, string> = {
   collect: "전략 모으기",
   convert: "식으로 바꾸기",
+  model: "모델 제안",
+  trade: "운용 제안",
+  execute: "제안 시험",
 };
+
+// 실행기의 이름. 모르는 이름도 무엇인지 알 수 있게 이름을 붙인다.
+function runnerLabel(name: string): string {
+  return RUNNER_LABELS[name] ?? `다른 일(${name})`;
+}
 
 const BY_LABELS: Record<string, string> = {
   collect: "모으기",
@@ -312,7 +320,7 @@ export function stopNotes(data: AgentStatus): StopNote[] {
     if (reason === null || NORMAL_ENDS.has(reason)) {
       continue;
     }
-    const label = RUNNER_LABELS[name] ?? "다른 일";
+    const label = runnerLabel(name);
     let text: string;
     if (reason === "stopped") {
       text = data.stopped ? "모두 멈춤 때문에 멈췄다." : "모두 멈춤 때문에 멈췄다. 다음 차례에 하던 것을 이어서 한다.";
@@ -360,7 +368,7 @@ export function statusView(result: AgentResult<AgentStatus> | null): StatusView 
   }
   for (const name of names) {
     const run = runs[name];
-    const label = RUNNER_LABELS[name] ?? "다른 일";
+    const label = runnerLabel(name);
     if (run === null || run === undefined) {
       lines.push(`${label}: 아직 돈 적 없음`);
       continue;

@@ -124,7 +124,7 @@ describe("statusView", () => {
     expect(view.lines).toEqual([
       "전략 모으기: 1월 12일 09:00에 시작 · 끝남",
       "식으로 바꾸기: 아직 돈 적 없음",
-      "다른 일: 1월 12일 10:00에 시작 · 도는 중이거나 멈춤",
+      "다른 일(other): 1월 12일 10:00에 시작 · 도는 중이거나 멈춤",
       "오늘 쓴 돈: 1,234원 · 이번 달: 5,678원",
       "기다리는 카드 2개(코드가 필요한 것 1개)",
     ]);
@@ -235,7 +235,7 @@ describe("끝난 까닭과 멈춘 까닭(M5-T3 평가, M5-T7)", () => {
     expect(endOf({})).toEqual({ reason: null, limit: null });
     expect(Object.keys(LIMIT_REASONS)).toEqual(["money", "day", "minute"]);
     const notes = stopNotes({ stopped: false, last_runs: { a: { started_at: "x", finished_at: "y", reason: "budget", limit: "money" } } });
-    expect(notes).toEqual([{ text: `다른 일: ${LIMIT_REASONS.money.text}`, alarm: false }]);
+    expect(notes).toEqual([{ text: `다른 일(a): ${LIMIT_REASONS.money.text}`, alarm: false }]);
   });
 
   it("까닭마다 다시 도는 방법을 쓰고, 정상으로 끝났거나 도는 중이면 쓰지 않는다", () => {
@@ -248,9 +248,9 @@ describe("끝난 까닭과 멈춘 까닭(M5-T3 평가, M5-T7)", () => {
     expect(notes).toEqual([
       { text: "전략 모으기: 다음 단계가 밀려 쉬는 중이다(식으로 바꾸기를 기다리는 카드 42개). 20개 아래로 줄면 저절로 다시 돈다.", alarm: false },
       { text: "식으로 바꾸기: 모두 멈춤 때문에 멈췄다. 다음 차례에 하던 것을 이어서 한다.", alarm: false },
-      { text: "다른 일: 쓴 돈의 기록을 읽지 못해 멈췄다. 기록 파일을 고쳐야 다시 돈다.", alarm: true },
-      { text: "다른 일: AI의 답을 잇달아 받지 못해 멈췄다(연결 실패나 붐빔). 다음 차례에 저절로 다시 해 본다.", alarm: true },
-      { text: "다른 일: 시험을 돌릴 격리된 자리를 쓸 수 없어 멈췄다. 격리 도구(Docker)가 돌아가야 다시 돈다.", alarm: true },
+      { text: "다른 일(a): 쓴 돈의 기록을 읽지 못해 멈췄다. 기록 파일을 고쳐야 다시 돈다.", alarm: true },
+      { text: "다른 일(b): AI의 답을 잇달아 받지 못해 멈췄다(연결 실패나 붐빔). 다음 차례에 저절로 다시 해 본다.", alarm: true },
+      { text: "다른 일(c): 시험을 돌릴 격리된 자리를 쓸 수 없어 멈췄다. 격리 도구(Docker)가 돌아가야 다시 돈다.", alarm: true },
     ]);
     expect(stopNotes({ stopped: false, last_runs: { collect: run("backlog") } })[0].text).toBe(
       "전략 모으기: 다음 단계가 밀려 쉬는 중이다. 기다리는 카드가 줄면 저절로 다시 돈다.",

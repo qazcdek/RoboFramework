@@ -209,7 +209,7 @@ describe("전략 카드 화면의 고친 점(M5-T3 평가, M5-T7)", () => {
     ]);
     expect(notes[2].classes()).toContain("agents__alarm");
     expect(notes[1].classes()).not.toContain("agents__alarm");
-    expect(wrapper.get("[data-test=agents-status-alarm]").text()).toBe("다른 일: 마지막 실행의 기록을 읽지 못했다(파일이 깨졌을 수 있다).");
+    expect(wrapper.get("[data-test=agents-status-alarm]").text()).toBe("제안 시험: 마지막 실행의 기록을 읽지 못했다(파일이 깨졌을 수 있다).");
     expect(wrapper.text()).toContain("쓴 돈의 기록을 읽지 못했다.");
     expect(wrapper.find("[data-test=agents-resume]").exists()).toBe(true);
   });

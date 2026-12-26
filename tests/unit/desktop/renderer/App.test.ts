@@ -114,6 +114,26 @@ describe("App", () => {
     expect(wrapper.get("[data-test=stop-result]").text()).toContain("정지했다.");
   });
 
+  it("정지 확인을 두 번 눌러도 한 번만 보내고, 답을 기다리는 동안 취소는 꺼진다", async () => {
+    let answer: (value: StopResult) => void = () => undefined;
+    const bridge = bridgeOf([result()]);
+    bridge.stopTrading.mockImplementation(() => new Promise<StopResult>((done) => (answer = done)));
+    const wrapper = await mounted(bridge);
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    const confirm = wrapper.get("[data-test=stop-confirm-button]");
+    void confirm.trigger("click");
+    void confirm.trigger("click");
+    await flushPromises();
+    expect(bridge.stopTrading).toHaveBeenCalledTimes(1);
+    expect(wrapper.get("[data-test=stop-cancel]").attributes("disabled")).toBeDefined();
+    await wrapper.get("[data-test=stop-cancel]").trigger("click");
+    expect(wrapper.find("[data-test=stop-confirm]").exists()).toBe(true);
+    answer({ outcome: "maybe", stopped: false, alreadyHalted: false, haltedAt: null, message: "정지되지 않았을 수 있다. 엔진과의 연결이 답을 받기 전에 끊겼다." });
+    await flushPromises();
+    expect(bridge.stopTrading).toHaveBeenCalledTimes(1);
+    expect(wrapper.get("[data-test=stop-result]").text()).toContain("정지되지 않았을 수 있다");
+  });
+
   it("정지를 못 하면 안내를 보이고, 이미 정지돼 있으면 단추 대신 해제 방법을 보인다", async () => {
     const failed = bridgeOf([result()], {
       outcome: "not_stopped",

@@ -35,7 +35,7 @@ function row(list: KeyRow[], name: string): KeyRow {
 describe("keyMessage", () => {
   it("엔진 API 2.16의 여덟 code와 연결 실패를 모두 쉬운 글로 바꾼다", () => {
     const engine = ["bad_value", "unknown_key", "trading_running", "trading_interrupted", "account_in_use", "store_broken", "key_file_problem", "journal_broken"];
-    const connection = ["not_configured", "unreachable", "timeout", "unauthorized", "bad_response"];
+    const connection = ["not_configured", "unreachable", "timeout", "unauthorized", "bad_response", "dropped"];
     expect([...KNOWN_KEY_CODES].sort()).toEqual([...engine, ...connection].sort());
     for (const code of KNOWN_KEY_CODES) {
       expect(keyMessage(code)).not.toContain(code);

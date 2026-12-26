@@ -265,7 +265,7 @@ export function createEngineSource(
         authTimeoutMs,
       ));
     } catch (error) {
-      return authFailure(toFailure(error).kind);
+      return authFailure(sentCode(error));
     }
     if (status === 200 && isRecord(body) && body.status === "ok") {
       // sign-in은 signed_in이 없다(성공이면 로그인됨). sign-up·sign-out은 signed_in을 준다.
@@ -294,7 +294,7 @@ export function createEngineSource(
         body: value === null ? undefined : JSON.stringify({ value }),
       }));
     } catch (error) {
-      return keyFailure(name, toFailure(error).kind);
+      return keyFailure(name, sentCode(error));
     }
     if (status === 200 && isRecord(body) && body.status === "ok") {
       return {
@@ -709,6 +709,12 @@ export function connectionNotMade(error: unknown): boolean {
 }
 
 const KEY_STATUSES = new Set(["ok", "broken"]);
+
+// 바꾸는 요청의 연결 실패를 code로. 보낸 뒤 끊겼으면(엔진이 받아 바꿨을 수 있음) `dropped`, 그 밖은 실패의 종류다.
+function sentCode(error: unknown): string {
+  const failure = toFailure(error);
+  return failure.kind === "unreachable" && error instanceof Failure && error.sent ? "dropped" : failure.kind;
+}
 
 function keyFailure(name: string, code: string): KeyChangeResult {
   return { ok: false, code, name, created: null, existed: null, updatedAt: null, reaches: [] };

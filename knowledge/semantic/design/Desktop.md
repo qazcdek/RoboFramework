@@ -127,7 +127,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - [AuthSource](../../../src/desktop/main/contract.ts#AuthSource): `loadSession(): Promise<AuthSessionResult>`, `signIn(email, password)`, `signUp(email, password)`, `signOut()`(셋 다 `Promise<AuthResult>`). 엔진(4.3의 `createEngineSource`)과 예시 자료(4.4의 `createSampleSource`)가 `DashboardSource`와 함께 이것도 채운다.
 - [AuthSessionResponse](../../../src/desktop/main/contract.ts#AuthSessionResponse)는 엔진 API 2.8의 모양 그대로다(`status`: `signed_in`, `signed_out`, `not_configured`, `broken`, [AuthStatus](../../../src/desktop/main/contract.ts#AuthStatus)). [AuthSessionResult](../../../src/desktop/main/contract.ts#AuthSessionResult)는 `{session, failure}`이고 읽지 못하면 `session`이 `null`, `failure`는 4.2의 `LoadFailure`다.
 - [AuthResult](../../../src/desktop/main/contract.ts#AuthResult): `ok`, `code`(실패의 까닭, 성공이면 `null`), `signedIn`, `needsConfirmation`, `email`(가린 이메일).
-  - `code`는 엔진 API 2.12의 `code`이거나, 엔진에 닿지 못한 실패면 `LoadFailureKind`(`not_configured`, `unreachable`, `timeout`, `unauthorized`, `bad_response`)다. 3.2 모양이 아닌 HTTP 오류는 `http_<상태>`, JSON이 아닌 답은 `bad_response`다. 글은 화면이 정한다(5.4). 엔진의 글은 쓰지 않는다.
+  - `code`는 엔진 API 2.12의 `code`이거나, 엔진에 닿지 못한 실패면 `LoadFailureKind`(`not_configured`, `unreachable`, `timeout`, `unauthorized`, `bad_response`)다. 요청을 보낸 뒤 연결이 끊긴 것(4.3의 `ECONNRESET` 등, 엔진이 받아 바꿨을 수 있음)은 `unreachable`이 아니라 `dropped`다. 3.2 모양이 아닌 HTTP 오류는 `http_<상태>`, JSON이 아닌 답은 `bad_response`다. 글은 화면이 정한다(5.4). 엔진의 글은 쓰지 않는다.
   - 로그인 성공(2.9)은 `signedIn: true`. 회원가입(2.10)과 로그아웃(2.11)은 응답의 `signed_in`과 `needs_confirmation`을 그대로 옮긴다.
 - 엔진 쪽([createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)): `GET /v1/auth/session`, `POST /v1/auth/sign-in`·`/sign-up`(본문 `{"email", "password"}`), `POST /v1/auth/sign-out`(본문 없음)을 토큰과 함께 부른다. 엔진이 Supabase를 거치므로 로그인·가입·로그아웃의 제한 시간은 40초(`deps.authTimeoutMs`, 엔진이 로그인 때 Supabase를 최대 30초 기다리므로 그보다 길게 해 엔진의 답을 받는다)이고, 상태 읽기는 읽기와 같은 5초다. 실패해도 다시 보내지 않는다.
 - IPC([registerAuthHandlers](../../../src/desktop/main/ipc.ts#registerAuthHandlers)`(ipcMain, source, appUrl)`): 네 채널을 등록한다. 4.5처럼 앱의 화면 주소에서 온 요청만 받는다. 이메일과 비밀번호가 빈 글이 아닌 1,000자 이하의 글이 아니면 엔진을 부르지 않고 `bad_request`로 답한다. `source`가 예외를 내면 잡아서 상태 읽기는 `bad_response` 실패로, 나머지는 `code: "bad_response"`로 바꾼다. 예외의 글은 넘기지 않는다(비밀번호가 섞일 수 있다).
@@ -139,7 +139,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 - [KeySource](../../../src/desktop/main/contract.ts#KeySource): `loadKeys(): Promise<KeysResult>`, `setKey(name, value)`, `deleteKey(name)`(둘 다 `Promise<KeyChangeResult>`). 엔진과 예시 자료가 채운다.
 - [KeysResponse](../../../src/desktop/main/contract.ts#KeysResponse)와 [KeyRow](../../../src/desktop/main/contract.ts#KeyRow)(`group`은 [KeyGroup](../../../src/desktop/main/contract.ts#KeyGroup))는 엔진 API 2.13의 모양 그대로다. [KeysResult](../../../src/desktop/main/contract.ts#KeysResult)는 `{keys, failure}`다. 정한 이름과 차례는 `KEY_NAMES`(2.13의 표)다.
-- [KeyChangeResult](../../../src/desktop/main/contract.ts#KeyChangeResult): `ok`, `code`(엔진 API 2.16의 `code`나 `LoadFailureKind`, 3.2 모양이 아닌 HTTP 오류는 `http_<상태>`), `name`, `created`(넣기), `existed`(지우기), `updatedAt`, `reaches`([KeyReach](../../../src/desktop/main/contract.ts#KeyReach)의 목록, 2.14). 값은 없다.
+- [KeyChangeResult](../../../src/desktop/main/contract.ts#KeyChangeResult): `ok`, `code`(엔진 API 2.16의 `code`나 `LoadFailureKind`, 보낸 뒤 연결이 끊겼으면 `dropped`, 3.2 모양이 아닌 HTTP 오류는 `http_<상태>`), `name`, `created`(넣기), `existed`(지우기), `updatedAt`, `reaches`([KeyReach](../../../src/desktop/main/contract.ts#KeyReach)의 목록, 2.14). 값은 없다.
 - 엔진 쪽([createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)): `GET /v1/keys`, `PUT /v1/keys/{name}`(본문 `{"value"}`), `DELETE /v1/keys/{name}`(본문 없음)을 토큰과 함께 부른다. 이름은 URL 인코딩한다. 제한 시간은 읽기와 같은 5초이고 다시 보내지 않는다. `reaches`의 줄 가운데 모양이 틀린 것은 버린다.
 - IPC([registerKeyHandlers](../../../src/desktop/main/ipc.ts#registerKeyHandlers)`(ipcMain, source, appUrl)`): 세 채널을 등록한다. 앱의 화면 주소에서 온 요청만 받는다. 이름이 `KEY_NAMES`에 없으면 엔진을 부르지 않고 `unknown_key`, 값이 빈 글이 아닌 4,096자 이하의 글이 아니면 `bad_value`로 답한다(모양의 나머지 검사는 엔진이 한다). 예외는 잡아서 목록은 `bad_response` 실패로, 나머지는 `code: "bad_response"`로 바꾼다. 예외의 글은 넘기지 않는다(값이 섞일 수 있다).
 - [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.keys`가 있으면 세 채널도 등록한다. `main.ts`는 계좌 화면과 같은 쪽을 준다.
@@ -276,6 +276,30 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
   - `absent`: 진짜 엔진이 경로를 모르는 때(`not_found`).
   - `down`: 엔진에 닿지 못함(`unreachable`).
 
+### 4.15 엔진과 맞춰 본 표(M4-T4)
+
+앱을 실제로 쓰라고 알리기 전에 [EngineApi.md](EngineApi.md)의 경로와 화면이 부르는 경로, 답의 모양, 오류 코드를 견줬다(2026-12-26). 화면이 받는 답은 진짜 엔진에 붙여 본 검사(7의 [screens.live.ts](../../../tests/unit/desktop/live/screens.live.ts), [engineApi.live.ts](../../../tests/unit/desktop/live/engineApi.live.ts))로 화면의 셈까지 돌려 확인했다.
+
+| 엔진 경로(EngineApi) | 화면 | 부르는 곳 | 답의 모양 | 오류 코드 |
+| --- | --- | --- | --- | --- |
+| `GET /v1/health`(2.1) | 없음 | 부르지 않는다 | — | — |
+| `GET /v1/account`, `/targets/latest`, `/orders`, `/history`, `/safety`(2.2~2.6) | 계좌 | `loadDashboard` | 다섯 칸의 `status`를 본다. 맞음(있음, 비었음, 깨짐) | 4.3의 연결 실패. 읽기는 오류 코드 없이 `status`로 가린다 |
+| `POST /v1/safety/stop`(2.7) | 계좌의 긴급 정지 | `stopTrading` | 맞음(`stopped`, `already_halted`, `halt`) | `stop_not_applied`, `stop_failed_settings_broken`, 그 밖은 `maybe`(4.3) |
+| `/v1/auth/*`(2.8~2.12) | 회원 계정 | `loadSession`, `signIn`, `signUp`, `signOut` | 맞음 | 2.12의 13개 모두 글이 있다(5.4) |
+| `/v1/keys*`(2.13~2.16) | 키 관리 | `loadKeys`, `setKey`, `deleteKey` | 맞음(이름과 차례가 `KEY_NAMES`와 같음) | 2.16의 8개 모두 글이 있다(5.5) |
+| `/v1/models/*`(2.17~2.18) | 모델 관리 | `loadCurrentModels`, `listAttempts`, `showAttempt` | 맞음 | 2.18의 7개 모두 글이 있다 |
+| `/v1/auto-trading`(2.19~2.20) | 계좌의 자동 투자 칸 | `loadAutoTrading`, `setAutoTrading` | 맞음 | `bad_request`, `not_configured`, `live_account`, `auto_trading_unwritable` 모두 글이 있다 |
+| `/v1/docker-cleanup*`(2.21~2.25) | Docker 정리 | `loadDockerCleanup`, `previewDockerCleanup`, `setDockerCleanup`, `runDockerCleanup` | 맞음 | 2.25의 10개 모두 글이 있다 |
+| `/v1/agents/*`(2.26~2.27) | 전략 카드 | `loadAgentStatus`, `listAgentCards`, `showAgentCard`, `decideAgentCard`, `stopAgents`, `resumeAgents` | 맞음 | 2.27의 8개 모두 글이 있다 |
+| `/v1/fill-compare/*`(2.28~2.29) | 체결 견줌 | `loadFillDay`, `loadFillMonth` | 맞음(`missing`의 네 까닭 `no_run`, `no_orders`, `no_bars`, `no_fills`) | 2.29의 7개 모두 글이 있다 |
+
+- **화면에 없는 경로**: `GET /v1/health` 하나다. 엔진이 떴는지는 시작 화면(4.9)의 엔진 띄우기와 계좌 읽기가 본다. 화면에 따로 둘 까닭이 없어 남긴다.
+- **엔진에 없는 칸**(화면이 바라는데 엔진이 주지 않음): 없다. 화면은 모르는 칸을 읽지 않고, 없는 칸은 "모름"이나 "—"로 보인다.
+- **엔진에 있는데 화면이 보이지 않는 칸**: 모두 에이전트 상태(2.26)의 것이다. `spent.free_shadow_today_krw`(무료 호출을 유료로 쳤을 때의 몫), `week`(한 주의 셈과 상한), `arxiv`(분류마다 읽은 자리와 사람이 볼 것), `given_up`, `revived_broken`, 실행마다의 `counts`, `seconds`, `calls`다. 돈이나 매매의 상태를 바꾸지 않고, 보이려면 새 기능이라 이 점검에서는 더하지 않는다(남은 것).
+- **이 점검에서 고친 것**: (1) 키 넣기·지우기와 로그인·가입·로그아웃의 요청을 보낸 뒤 연결이 끊기면 "닿지 못했다"가 아니라 `dropped`("바뀌었을 수 있으니 다시 읽어 확인한다")로 알리고, 화면은 늘 목록과 상태를 다시 읽는다(4.6, 4.7, 5.4, 5.5). (2) 긴급 정지의 확인을 두 번 눌러도 한 번만 보내고, 답을 기다리는 동안 취소를 끈다(5.1의 8). (3) 회원 서버의 공개 키가 없을 때 엔진의 영어 글만 보이지 않고 키 관리 화면에서 넣으라고 먼저 쓴다(5.4). (4) 엔진이 위험 관리 설정을 모를 때 이대로는 긴급 정지도 걸리지 않음을 미리 알린다(5.2). (5) 전략 카드 화면이 실행기 다섯(`model`, `trade`, `execute` 포함)의 이름을 모두 안다(5.11). (6) 체결 견줌의 `no_orders`와 모르는 까닭(5.12).
+- **남은 것(사용자가 할 일)**: 진짜 Supabase 프로젝트의 주소(`SUPABASE_URL`)와 공개 키를 넣고 앱에서 한 번 로그인해 본다(진짜 회원 서버로는 아직 돌리지 않았다). 앱으로 엔진을 띄운 뒤 계좌 화면의 안전 칸이 "정지 여부 모름"이 아닌지 본다(모름이면 이 앱의 긴급 정지가 걸리지 않는다). Docker 정리의 미리 보기로 이 컴퓨터의 Docker가 보이는지 본다.
+- **남은 것(엔진이 할 일)**: 없음. 모델 관리의 시도 목록이 자료가 있을 때의 모습은 진짜 엔진으로는 아직 돌리지 않았다. 시도 기록을 지어내려면 실험 쪽 형식을 따라야 해서, 예시 자료(4.4)와 단위 검사로만 본다.
+
 ## 5. 화면
 
 - `src/desktop/renderer/index.html`: 화면의 HTML. `#app` 요소와 진입 스크립트 `main.ts`를 둔다.
@@ -300,7 +324,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 5. **보유 종목 표**: 종목(`삼성전자 005930`처럼 이름과 코드. 응답에 `name`이 없으면 코드만), 수량, 평균가, 현재가, 평가 금액, 손익(원과 %), 비중. 평가 금액 큰 순. 숫자 칸은 제목과 값 모두 오른쪽에 맞춘다(아래 표들도 같다).
 6. **목표와 실제 비중**: 최근 목표 파일의 종목·현금 비중과 지금 비중, 차이(실제 − 목표, %p). 차이가 큰 순. 제목 옆에 "2026-12-28 목표 · 예측 모델 33번 · 강화학습 운용 3번"처럼 목표의 날짜와 출처를 보인다(운용 번호는 있을 때만).
 7. **주문과 체결**: 최근 주문(날짜, 종목 이름과 코드, 매수·매도, 수량, 결과, 체결 수량·평균가, 막힌 까닭을 쉬운 글로).
-8. **긴급 정지**: 계좌 띠의 붉은 단추 `긴급 정지`. 누르면 바로 정지하지 않고 띠 바로 아래에 확인 칸("정말 정지할까요?", 까닭 입력, `정말 정지한다`, `취소`)이 열린다. 확인을 눌러야 `stopTrading`을 부른다. 결과를 그 칸에 [stopOutcomeLine](../../../src/desktop/renderer/dashboard.ts#stopOutcomeLine)의 글로 보인다: "정지했다.", "이미 정지돼 있다.", 실패면 `not_stopped`의 "정지되지 않았다. 주문이 계속 나갈 수 있다. …"나 `maybe`의 "정지되지 않았을 수 있다. …"를 붉고 굵게. `stopTrading`이 예외를 내도(IPC 끊김 등) `maybe`로 보인다. 정지 뒤 다시 읽은 새 자료에서 정지가 켜져 있지 않으면(`halted`가 참이 아님) "정지했다."를 지운다. 정지되지 않았는데 멈춘 것처럼 보이지 않게 하기 위해서다. 거꾸로 실패 글을 보인 뒤 새 자료에서 긴급 정지가 켜졌으면(정지 파일, 다른 창 등 다른 길) 실패 글을 지운다. 긴급 정지가 켜져 있다고 확인됐을 때(`halted`가 참이고 설정은 읽힘)만 단추 대신 "긴급 정지 중 — 해제는 `python -m roboframework.risk resume`"을 보인다. 위험 관리 설정 오류는 긴급 정지가 아니므로 단추를 남기고 해제 명령을 붙이지 않는다.
+8. **긴급 정지**: 계좌 띠의 붉은 단추 `긴급 정지`. 누르면 바로 정지하지 않고 띠 바로 아래에 확인 칸("정말 정지할까요?", 까닭 입력, `정말 정지한다`, `취소`)이 열린다. 확인을 눌러야 `stopTrading`을 부른다. 답을 기다리는 동안 `정말 정지한다`와 `취소`는 꺼진다. 단추가 꺼지기 전에 두 번 눌러도 정지는 한 번만 보낸다. 보낸 정지는 거둘 수 없어서 요청 중에는 취소가 없다. 결과를 그 칸에 [stopOutcomeLine](../../../src/desktop/renderer/dashboard.ts#stopOutcomeLine)의 글로 보인다: "정지했다.", "이미 정지돼 있다.", 실패면 `not_stopped`의 "정지되지 않았다. 주문이 계속 나갈 수 있다. …"나 `maybe`의 "정지되지 않았을 수 있다. …"를 붉고 굵게. `stopTrading`이 예외를 내도(IPC 끊김 등) `maybe`로 보인다. 정지 뒤 다시 읽은 새 자료에서 정지가 켜져 있지 않으면(`halted`가 참이 아님) "정지했다."를 지운다. 정지되지 않았는데 멈춘 것처럼 보이지 않게 하기 위해서다. 거꾸로 실패 글을 보인 뒤 새 자료에서 긴급 정지가 켜졌으면(정지 파일, 다른 창 등 다른 길) 실패 글을 지운다. 긴급 정지가 켜져 있다고 확인됐을 때(`halted`가 참이고 설정은 읽힘)만 단추 대신 "긴급 정지 중 — 해제는 `python -m roboframework.risk resume`"을 보인다. 위험 관리 설정 오류는 긴급 정지가 아니므로 단추를 남기고 해제 명령을 붙이지 않는다.
 
 각 칸에는 그 자료의 시각(`as_of`, 한국 시각 `12월 28일 09:05`)을 작게 붙인다. 칸의 응답이 `empty`면 "자료 없음", `broken`이면 "자료를 읽을 수 없음: <problem>"을 그 칸에 보인다.
 
@@ -329,7 +353,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 [safetySummary](../../../src/desktop/renderer/dashboard.ts#safetySummary)의 상태:
 
-1. `settings_ok`가 거짓이고 `halted`가 `null`(API에 `ROBOFRAMEWORK_RISK_SETTINGS`가 없어 매매 쪽 설정을 모름, [엔진 API 2.6](EngineApi.md#26-get-v1safety)): `unknown`, `정지 여부 모름`과 `problem`. 주문이 막혀 있다고 하지 않고 정지 단추를 남긴다.
+1. `settings_ok`가 거짓이고 `halted`가 `null`(API에 `ROBOFRAMEWORK_RISK_SETTINGS`가 없어 매매 쪽 설정을 모름, [엔진 API 2.6](EngineApi.md#26-get-v1safety)): `unknown`, `정지 여부 모름`과 "엔진이 위험 관리 설정을 몰라 긴급 정지가 켜져 있는지 알 수 없다. 이대로는 이 앱의 긴급 정지도 걸리지 않는다. 시작 화면에서 엔진을 다시 띄우거나 엔진에 ROBOFRAMEWORK_RISK_SETTINGS를 정한다." 뒤에 "(엔진의 글: <problem>)". 진짜 엔진에서 이때 정지를 보내면 `not_stopped`이므로(7의 live 검사) 그것을 미리 알린다. 주문이 막혀 있다고 하지 않고 정지 단추를 남긴다.
 2. `settings_ok`가 거짓(그 밖): `settings_broken`, 제목 `위험 관리 설정 오류`, "위험 관리 설정을 읽지 못했다. 엔진은 이때 모든 주문을 거부한다고 답했다"와 `problem`([엔진 API 2.6](EngineApi.md#26-get-v1safety)). 엔진이 `halted`를 참으로 주어도 긴급 정지로 보이지 않는다(`emergencyHalted` 거짓). 정지 파일이 없으니 설정을 고치면 주문이 다시 나가므로, 정지 단추를 남긴다.
 3. `halted`가 참: `halted`, `긴급 정지 켜짐`, 까닭과 시각.
 4. `halted`가 거짓: `running`, `정상`, 오늘 주문 수.
@@ -372,7 +396,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | 읽는 중 | 로그인 상태를 읽는 중 | — | 없음 |
 | `signed_in` | 로그인됨: `a***@example.com` | 투자 이력을 올린다/올리지 않는다(`uploads`), 다른 회원이면(`owner_matches` 거짓) 그 말, 이메일 미확인이면 그 말, `problem`이 있으면 "문제: <problem>". `uploads`가 `on`이 아니거나 `problem`이 있으면 경고색 | 로그아웃 단추와 "로그아웃하면 매매 서비스가 투자 이력을 올리지 않는다. 주문과 계좌 화면은 그대로다." |
 | `signed_out` | 로그인하지 않았다 | 투자 이력을 올리지 않는다. | 로그인·회원가입 양식 |
-| `not_configured` | 회원 서버 설정이 없다 | 빠진 설정: `problem` | 양식 |
+| `not_configured` | 회원 서버 설정이 없다 | 할 일을 먼저 쓰고 엔진의 글을 덧붙인다([notConfiguredDetail](../../../src/desktop/renderer/auth.ts#notConfiguredDetail)). `problem`에 `SUPABASE_PUBLISHABLE_KEY`가 들면 "키 관리 화면에서 SUPABASE_PUBLISHABLE_KEY(회원 서버의 공개 키)를 넣는다.", `SUPABASE_URL`이 들면 "엔진을 띄우는 설정에 SUPABASE_URL(회원 서버 주소)을 정한 뒤 엔진을 다시 띄운다.", 그 밖은 "회원 서버 주소(SUPABASE_URL)와 공개 키(SUPABASE_PUBLISHABLE_KEY)를 정한다." 뒤에 "(엔진의 글: <problem>)". 엔진의 영어 글만 보이지 않는다 | 양식 |
 | `broken` | 로그인 정보를 읽지 못했다 | `problem` | 양식 |
 | 읽지 못함 | 로그인 상태를 알 수 없다 | 연결 실패 글 | 양식 |
 
@@ -401,6 +425,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | `bad_request` | 이메일 모양이 틀렸거나 비밀번호가 비었다. |
 | `unreachable` | 엔진에 닿지 못했다. 엔진 API가 켜져 있는지 본다. |
 | `timeout` | 답이 오지 않았다. 로그인됐는지 모르니 로그인 상태를 다시 읽었다. 위의 상태를 본다. (요청이 끝나면 늘 `loadSession`을 다시 부르므로 시간 초과 뒤에도 상태 줄이 지금 상태다) |
+| `dropped` | 답을 받기 전에 엔진과의 연결이 끊겼다. 바뀌었을 수 있으니 로그인 상태를 다시 읽었다. 위의 상태를 본다. |
 | `unauthorized` | 엔진이 토큰을 받지 않았다. 엔진을 다시 켰다면 잠시 뒤 다시 한다. |
 | `bad_response` | 엔진의 답을 읽을 수 없다. |
 | 그 밖 | 계정 요청이 실패했다(`<code>`). |
@@ -430,6 +455,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | `not_configured` | 엔진 연결 설정이 없다. |
 | `unreachable` | 엔진에 닿지 못했다. 엔진 API가 켜져 있는지 본다. |
 | `timeout` | 답이 오지 않았다. 바뀌었는지 모르니 목록을 다시 읽어 확인한다. |
+| `dropped` | 답을 받기 전에 엔진과의 연결이 끊겼다. 바뀌었을 수 있으니 목록을 다시 읽어 확인한다. 목록을 읽지 못하면 엔진을 다시 켠 뒤 확인한다. |
 | `unauthorized` | 엔진이 토큰을 받지 않았다. 엔진을 다시 켰다면 잠시 뒤 다시 한다. |
 | `bad_response` | 엔진의 답을 읽을 수 없다. 바뀌었는지 목록을 다시 읽어 확인한다. |
 | 그 밖 | 키 요청이 실패했다(`<code>`). |
@@ -651,7 +677,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 **(1) 에이전트의 상태**([statusView](../../../src/desktop/renderer/agents.ts#statusView)):
 
 - 큰 글 "에이전트: 도는 중", "에이전트: 멈춤", "에이전트: 모름"(읽지 못함, 까닭은 [failureText](../../../src/desktop/renderer/agents.ts#failureText)).
-- 실행기마다 마지막 실행 한 줄: 이름([RUNNER_LABELS](../../../src/desktop/renderer/agents.ts#RUNNER_LABELS): 모으기는 "전략 모으기", 바꾸기는 "식으로 바꾸기", 모르는 이름은 "다른 일"), 시작한 때(한국 시각), 끝났는지("끝남", "도는 중이거나 멈춤")와 끝난 까닭의 짧은 이름(`idle` 할 일이 없어 쉼, `limit` 한 번의 양을 채움, `stopped` 멈춤으로 그만둠, `budget` AI 쓰기 한도로 그만둠(한도의 종류 `limit`이 있으면 `money` 돈의 한도로, `day` 하루 횟수의 한도로, `minute` 분당 횟수의 한도로 그만둠), `ledger` 비용 기록 오류로 그만둠, `llm` AI의 답을 받지 못해 그만둠, `sandbox` 격리 도구 오류로 그만둠, `backlog` 밀려서 쉼, `error` 오류로 그만둠, 모르는 까닭은 "알 수 없는 까닭"). 실행이 없으면 "아직 돈 적 없음". 실행 기록을 읽지 못했으면(`broken`) 그 줄은 "<이름>: 마지막 실행의 기록을 읽지 못했다(파일이 깨졌을 수 있다)."이고 붉게 드러낸다. 오류로 그만둔 실행(`ledger`, `llm`, `sandbox`, `error`)의 까닭 줄도 붉게 드러낸다.
+- 실행기마다 마지막 실행 한 줄: 이름([RUNNER_LABELS](../../../src/desktop/renderer/agents.ts#RUNNER_LABELS): 모으기는 "전략 모으기", 바꾸기는 "식으로 바꾸기", `model`은 "모델 제안", `trade`는 "운용 제안", `execute`는 "제안 시험", 모르는 이름은 "다른 일(<이름>)". 엔진의 실행기 다섯([AGENT_NAMES](EngineAgents.md))을 모두 안다), 시작한 때(한국 시각), 끝났는지("끝남", "도는 중이거나 멈춤")와 끝난 까닭의 짧은 이름(`idle` 할 일이 없어 쉼, `limit` 한 번의 양을 채움, `stopped` 멈춤으로 그만둠, `budget` AI 쓰기 한도로 그만둠(한도의 종류 `limit`이 있으면 `money` 돈의 한도로, `day` 하루 횟수의 한도로, `minute` 분당 횟수의 한도로 그만둠), `ledger` 비용 기록 오류로 그만둠, `llm` AI의 답을 받지 못해 그만둠, `sandbox` 격리 도구 오류로 그만둠, `backlog` 밀려서 쉼, `error` 오류로 그만둠, 모르는 까닭은 "알 수 없는 까닭"). 실행이 없으면 "아직 돈 적 없음". 실행 기록을 읽지 못했으면(`broken`) 그 줄은 "<이름>: 마지막 실행의 기록을 읽지 못했다(파일이 깨졌을 수 있다)."이고 붉게 드러낸다. 오류로 그만둔 실행(`ledger`, `llm`, `sandbox`, `error`)의 까닭 줄도 붉게 드러낸다.
 - 멈춘 까닭과 다시 돌리는 방법(M5-T7, [stopNotes](../../../src/desktop/renderer/agents.ts#stopNotes)): 쉬운 말로 한 줄씩 쓴다. 정상으로 끝난 실행(할 일이 없음 `idle`, 한 번의 양을 채움 `limit`)과 도는 중인 실행에는 쓰지 않는다.
   - 모두 멈춤(`stopped`가 참): "누군가 모두 멈춤을 눌렀다(이 앱, 명령줄, 텔레그램 가운데 하나). 아래 '다시 돌리기'를 누르면 다음 차례부터 다시 돈다."
   - 실행기의 마지막 실행이 끝난 까닭(`last_runs.<실행기>.reason`)마다 "<이름>: <까닭>. <다시 도는 방법>":
@@ -810,6 +836,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
   - **진짜 엔진**: 임시 폴더(계좌, 예측 기록, 목표, 에이전트 폴더, 키 보관소와 세션의 자리)와 가짜 키 하나(`GEMINI_API_KEY`에 가짜 값, 바깥을 부르지 않는 길만 씀)로 엔진을 띄운다. 앱은 정한 명령(`uv run … engine-api run --json`)으로 엔진을 띄우는데, 이 명령은 저장소의 `.env`(실제 키)를 읽으므로 시험은 PATH 맨 앞에 **시험 전용 `uv`**(임시 폴더의 셸 글)를 둔다. 그 `uv`는 엔진 명령일 때만 앱이 읽는 확인 한 줄(`state: "ready"`, 포트, 토큰 파일)을 쓰고 `python -m roboframework.api --port <빈 포트> --token-file <임시 토큰>`으로 바뀐다(자기 번호를 파일에 남김). 그 밖의 명령이면 실패로 끝난다. 앱이 엔진을 찾아 시작하고(`engineStatus`가 `ready`), 계좌 화면과 에이전트 상태를 읽고, 시험이 임시 에이전트 폴더에 넣은 카드 하나를 전략 카드 화면에서 열어 보류를 누르면 엔진이 그 결정을 적고(카드 일지의 결정이 `hold`), 체결 견줌 화면은 예시 띠 없이 엔진의 답(시험의 엔진은 데이터 폴더가 없어 설정 없음의 글, 경로가 없는 옛 엔진이면 "아직 없는 기능")을 보이고, 앱을 닫으면 앱이 띄운 엔진의 번호가 사라지고 토큰 파일이 지워진다. 실제 계좌, 증권사, Gemini, 텔레그램, `private/`, `.env`는 쓰지 않는다(`SUPABASE_URL`을 주지 않는다).
   - **샌드박스의 글**: [check-sandbox.mjs](../../../src/desktop/scripts/check-sandbox.mjs)를 돌려, 이 컴퓨터처럼 권한이 없으면 종료 코드 1과 두 명령이 든 글을, 권한이 있으면 종료 코드 0을 본다.
   - 끝나면 시험이 띄운 Electron과 엔진을 자기가 띄운 번호로만 끄고 임시 폴더를 지운다.
+- **화면마다 진짜 엔진에 붙여 보는 검사**([screens.live.ts](../../../tests/unit/desktop/live/screens.live.ts), 띄우고 끄는 도움 [liveEngine.ts](../../../tests/unit/desktop/live/liveEngine.ts)의 [launch](../../../tests/unit/desktop/live/liveEngine.ts#launch)·[shutdown](../../../tests/unit/desktop/live/liveEngine.ts#shutdown)(엔진 하나를 [Launched](../../../tests/unit/desktop/live/liveEngine.ts#Launched)로 돌려줌, 빈 포트 [freePort](../../../tests/unit/desktop/live/liveEngine.ts#freePort), 기다림 [waitFor](../../../tests/unit/desktop/live/liveEngine.ts#waitFor)), `npm run test:live`): 4.15의 표를 확인한다. 엔진의 `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, 키 보관소와 열쇠 파일(`ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE`), 세션 파일을 모두 임시 폴더로 옮겨 사용자의 `~/.config/roboframework`와 `~/.local/share/roboframework`에 닿지 않는다. 회원 서버는 127.0.0.1에 띄운 가짜 서버, docker는 늘 실패하는 가짜 명령이고, 증권사와 텔레그램은 부르지 않는다. 주문 기록과 목표 파일은 지어낸다(EngineTrading.md 3.2의 줄 모양). 처음 쓰는 사람의 길을 차례로 따라간다: 공개 키 없음의 안내, 빈 키 보관소와 첫 키 넣기(값이 답에 나오지 않음), 틀린·맞는 로그인과 로그아웃, 빈 계좌와 기록이 생긴 계좌(계좌·주문·목표 비중·평가액·한도 사용), 자동 투자 끄고 켜기와 실계좌의 켜기 거부, 긴급 정지. 그 뒤 화면마다 비었을 때와 실패할 때를 본다: 에이전트(빈 폴더, 틀린 카드 번호), Docker 정리(설정 없음, Docker 없음, 깨진 설정), 체결 견줌(일봉 없음의 날과 달), 깨진 주문 기록(계좌·주문·평가액은 깨짐, 목표는 그대로, 체결 견줌은 쉬운 글), 깨진 키 보관소, 엔진이 죽은 뒤(읽기는 닿지 못함, 긴급 정지는 정지되지 않았다고 확실히 알림).
 - **진짜 엔진에 이어 보는 검사**([engineApi.live.ts](../../../tests/unit/desktop/live/engineApi.live.ts), 설정 [vitest.live.config.ts](../../../src/desktop/vitest.live.config.ts)): 엔진을 띄우느라 느려서 `npm test`에 넣지 않고 `npm run test:live`로 따로 부른다. 임시 폴더(계좌 폴더, 예측 기록 폴더, 목표 폴더, 키 보관소와 세션 파일의 자리)와 빈 환경 변수로 `python -m roboframework.api`(저장소의 `.venv/bin/python`, 없으면 `python3`, `ROBOFRAMEWORK_LIVE_PYTHON`으로 바꿈)를 빈 포트에 띄우고, [createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)로 계좌 화면의 다섯 읽기(화면의 셈까지), 회원 계정(`SUPABASE_URL`이 없어 `not_configured`, 바깥에 나가지 않음), 키 목록(이름이 `KEY_NAMES`와 같음), 모델 읽기 세 경로, 자동 투자 끄기·켜기, 긴급 정지를 부른다. 위험 관리 설정을 주지 않으므로 긴급 정지는 `stop_not_applied`(정지되지 않음이 확실함)를 확인한다. 끝에 엔진을 끄고 토큰 파일이 지워졌는지 본다. 엔진은 토큰 파일을 만든 뒤 주소에 묶으므로, 띄운 뒤 회원 계정 읽기가 닿을 때까지 기다린다. 긴급 정지가 실제로 걸리는 길은 엔진을 하나 더 띄워 본다: 임시 폴더 안에 위험 관리 설정 파일([EngineRisk.md 3.1](EngineRisk.md#31-위치와-형식), 한도 둘과 `halt_file = "HALT"`)을 만들어 `ROBOFRAMEWORK_RISK_SETTINGS`로 주고, 안전 칸이 정지 아님(`settings_ok`, 한도)인 것, 정지를 누르면 `stopped`와 정지 시각이 오고 그 자리에 긴급 정지 파일(까닭 `desktop: <까닭>`)이 생기는 것, 다시 읽은 안전 칸이 정지로 보이는 것, 다시 누르면 파일을 건드리지 않고 `alreadyHalted`인 것을 본다. 실제 계좌 폴더, `.env`, 키 보관소, 바깥 네트워크는 쓰지 않는다.
 
 | 테스트 | 확인하는 동작 |

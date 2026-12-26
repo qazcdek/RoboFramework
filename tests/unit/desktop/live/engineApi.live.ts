@@ -3,16 +3,14 @@
 // 엔진을 띄우느라 느려서 `npm test`와 따로 `npm run test:live`로 부른다.
 // @doc: knowledge/semantic/design/Desktop.md#7-테스트
 
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import type { ChildProcess } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { KEY_NAMES } from "../../../../src/desktop/main/contract";
-import { createEngineSource } from "../../../../src/desktop/main/engine";
+import type { createEngineSource } from "../../../../src/desktop/main/engine";
 import { autoTradingView } from "../../../../src/desktop/renderer/autoTrading";
 import {
   applyResult,
@@ -25,98 +23,7 @@ import {
 } from "../../../../src/desktop/renderer/dashboard";
 import { currentView, foldRows, multipleTestingLine } from "../../../../src/desktop/renderer/models";
 
-const ROOT = resolve(process.cwd());
-const PYTHON = process.env.ROBOFRAMEWORK_LIVE_PYTHON ?? (existsSync(join(ROOT, ".venv/bin/python")) ? join(ROOT, ".venv/bin/python") : "python3");
-
-function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const server = createServer();
-    server.once("error", fail);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      const port = typeof address === "object" && address !== null ? address.port : 0;
-      server.close(() => done(port));
-    });
-  });
-}
-
-async function waitFor(check: () => boolean, ms: number): Promise<void> {
-  const until = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > until) {
-      throw new Error("엔진 API가 시간 안에 뜨지 않았다");
-    }
-    await new Promise((done) => setTimeout(done, 100));
-  }
-}
-
-interface Launched {
-  dir: string;
-  tokenFile: string;
-  child: ChildProcess;
-  engine: ReturnType<typeof createEngineSource>;
-}
-
-// 임시 폴더를 만들고 엔진 API를 빈 포트에 띄운다. 환경을 비우고 필요한 것만 준다.
-// 키 보관소와 세션 파일도 임시 폴더 안이다. extra는 임시 폴더 안의 다른 설정(위험 관리 설정 등)이다.
-async function launch(extra: (dir: string) => Record<string, string> = () => ({})): Promise<Launched> {
-  const dir = mkdtempSync(join(tmpdir(), "rf-desktop-live-"));
-  for (const name of ["home", "config", "data", "account", "journal", "targets"]) {
-    mkdirSync(join(dir, name));
-  }
-  const tokenFile = join(dir, "token");
-  const port = await freePort();
-  const env: Record<string, string> = {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
-    HOME: join(dir, "home"),
-    XDG_CONFIG_HOME: join(dir, "config"),
-    XDG_DATA_HOME: join(dir, "data"),
-    LANG: "C.UTF-8",
-    ROBOFRAMEWORK_TRADING_DIR: join(dir, "account"),
-    ROBOFRAMEWORK_JOURNAL_DIR: join(dir, "journal"),
-    ROBOFRAMEWORK_TARGETS_DIR: join(dir, "targets"),
-    ROBOFRAMEWORK_SUPABASE_SESSION: join(dir, "account", "session.json"),
-    ...extra(dir),
-  };
-  let stderr = "";
-  const child = spawn(PYTHON, ["-m", "roboframework.api", "--port", String(port), "--token-file", tokenFile], {
-    cwd: ROOT,
-    env,
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  child.stderr?.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString();
-  });
-  await waitFor(() => existsSync(tokenFile) || child.exitCode !== null, 20000);
-  if (child.exitCode !== null) {
-    throw new Error(`엔진 API가 바로 끝났다(종료 코드 ${child.exitCode}): ${stderr.slice(0, 500)}`);
-  }
-  const engine = createEngineSource(
-    { ROBOFRAMEWORK_ENGINE_URL: `http://127.0.0.1:${port}`, ROBOFRAMEWORK_ENGINE_TOKEN_FILE: tokenFile },
-    { timeoutMs: 10000, modelTimeoutMs: 75000 },
-  );
-  // 엔진은 토큰 파일을 만든 뒤에 주소에 묶는다. 닿을 때까지 기다린다.
-  const until = Date.now() + 20000;
-  while ((await engine.loadSession()).failure?.kind === "unreachable") {
-    if (Date.now() > until || child.exitCode !== null) {
-      throw new Error(`엔진 API에 시간 안에 닿지 못했다: ${stderr.slice(0, 500)}`);
-    }
-    await new Promise((done) => setTimeout(done, 100));
-  }
-  return { dir, tokenFile, child, engine };
-}
-
-async function shutdown(launched: Launched | null): Promise<void> {
-  if (launched === null) {
-    return;
-  }
-  const { child, dir } = launched;
-  if (child.exitCode === null) {
-    child.kill("SIGTERM");
-    await waitFor(() => child.exitCode !== null, 10000).catch(() => child.kill("SIGKILL"));
-  }
-  rmSync(dir, { recursive: true, force: true });
-}
+import { launch, shutdown, waitFor, type Launched } from "./liveEngine";
 
 let launched: Launched | null = null;
 let tokenFile = "";

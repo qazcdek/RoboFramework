@@ -18,6 +18,7 @@ const KEY_MESSAGES: Record<string, string> = {
   not_configured: "엔진 연결 설정이 없다.",
   unreachable: "엔진에 닿지 못했다. 엔진 API가 켜져 있는지 본다.",
   timeout: "답이 오지 않았다. 바뀌었는지 모르니 목록을 다시 읽어 확인한다.",
+  dropped: "답을 받기 전에 엔진과의 연결이 끊겼다. 바뀌었을 수 있으니 목록을 다시 읽어 확인한다. 목록을 읽지 못하면 엔진을 다시 켠 뒤 확인한다.",
   unauthorized: "엔진이 토큰을 받지 않았다. 엔진을 다시 켰다면 잠시 뒤 다시 한다.",
   bad_response: "엔진의 답을 읽을 수 없다. 바뀌었는지 목록을 다시 읽어 확인한다.",
 };

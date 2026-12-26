@@ -274,7 +274,8 @@ async function load(): Promise<void> {
 }
 
 async function confirmStop(): Promise<void> {
-  if (bridge === null) {
+  // 두 번 눌러도 정지는 한 번만 보낸다(단추가 꺼지기 전의 두 번째 누름).
+  if (bridge === null || stopping.value) {
     return;
   }
   stopping.value = true;
@@ -297,6 +298,10 @@ async function confirmStop(): Promise<void> {
 }
 
 function cancelStop(): void {
+  // 보낸 정지는 거둘 수 없으므로 요청 중에는 취소하지 않는다.
+  if (stopping.value) {
+    return;
+  }
   confirming.value = false;
   reason.value = "";
 }
@@ -344,7 +349,7 @@ onUnmounted(() => {
           <p><strong>정말 정지할까요?</strong> 정지하면 엔진이 새 주문을 내지 않는다. 이미 낸 주문은 증권사 앱에서 확인한다.</p>
           <input v-model="reason" maxlength="200" placeholder="까닭(선택)" data-test="stop-reason" />
           <button type="button" class="danger" data-test="stop-confirm-button" :disabled="stopping" @click="confirmStop">정말 정지한다</button>
-          <button type="button" class="plain" data-test="stop-cancel" @click="cancelStop">취소</button>
+          <button type="button" class="plain" data-test="stop-cancel" :disabled="stopping" @click="cancelStop">취소</button>
         </div>
         <p v-if="stopResult" class="stop-result" :class="{ 'stop-result--fail': stopResult.outcome !== 'stopped' }" data-test="stop-result">
           {{ stopOutcomeLine(stopResult) }}

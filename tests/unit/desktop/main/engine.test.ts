@@ -271,10 +271,16 @@ describe("회원 계정", () => {
   });
 
   it("엔진에 닿지 못하거나 설정이 없으면 그 종류를 code로 준다", async () => {
-    const down = vi.fn(async () => Promise.reject(new Error(`ECONNREFUSED ${PASSWORD}`)));
+    const down = vi.fn(async () =>
+      Promise.reject(new TypeError(`fetch failed ${PASSWORD}`, { cause: Object.assign(new Error(PASSWORD), { code: "ECONNREFUSED" }) })),
+    );
     const offline = await source(down as never).signIn("a@example.com", PASSWORD);
     expect(offline).toMatchObject({ ok: false, code: "unreachable" });
     expect(JSON.stringify(offline)).not.toContain(PASSWORD);
+    // 까닭을 모르는 실패는 엔진이 받았을 수 있어 dropped다.
+    const unknown = await source(vi.fn(async () => Promise.reject(new Error(`ECONNREFUSED ${PASSWORD}`))) as never).signIn("a@example.com", PASSWORD);
+    expect(unknown).toMatchObject({ ok: false, code: "dropped" });
+    expect(JSON.stringify(unknown)).not.toContain(PASSWORD);
     const notConfigured = await source(engineFetch(), {}).signIn("a@example.com", PASSWORD);
     expect(notConfigured.code).toBe("not_configured");
     const odd = await source(engineFetch({ "/v1/auth/sign-in": () => new Response("<html>", { status: 502 }) })).signIn("a@example.com", PASSWORD);
@@ -328,6 +334,17 @@ describe("연결 실패의 확실함", () => {
       expect(result.outcome).toBe("maybe");
       expect(result.message).toContain("정지되지 않았을 수 있다");
     }
+  });
+
+  it("키와 로그인의 바꾸는 요청은 보낸 뒤 끊기면 dropped, 맺지 못했으면 unreachable이다", async () => {
+    const reset = source(vi.fn(async () => Promise.reject(coded("ECONNRESET"))) as never);
+    expect((await reset.deleteKey("GEMINI_API_KEY")).code).toBe("dropped");
+    expect((await reset.setKey("GEMINI_API_KEY", "v")).code).toBe("dropped");
+    expect((await reset.signIn("a@example.com", "pw")).code).toBe("dropped");
+    expect((await reset.signOut()).code).toBe("dropped");
+    const refused = source(vi.fn(async () => Promise.reject(coded("ECONNREFUSED"))) as never);
+    expect((await refused.deleteKey("GEMINI_API_KEY")).code).toBe("unreachable");
+    expect((await refused.signOut()).code).toBe("unreachable");
   });
 
   it("읽기에서는 둘 다 닿지 못함이다", async () => {

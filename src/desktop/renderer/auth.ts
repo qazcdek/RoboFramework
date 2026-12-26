@@ -20,6 +20,7 @@ const AUTH_MESSAGES: Record<string, string> = {
   bad_request: "이메일 모양이 틀렸거나 비밀번호가 비었다.",
   unreachable: "엔진에 닿지 못했다. 엔진 API가 켜져 있는지 본다.",
   timeout: "답이 오지 않았다. 로그인됐는지 모르니 로그인 상태를 다시 읽었다. 위의 상태를 본다.",
+  dropped: "답을 받기 전에 엔진과의 연결이 끊겼다. 바뀌었을 수 있으니 로그인 상태를 다시 읽었다. 위의 상태를 본다.",
   unauthorized: "엔진이 토큰을 받지 않았다. 엔진을 다시 켰다면 잠시 뒤 다시 한다.",
   bad_response: "엔진의 답을 읽을 수 없다.",
 };
@@ -33,6 +34,18 @@ export function authMessage(code: string | null): string {
     return "";
   }
   return AUTH_MESSAGES[code] ?? `계정 요청이 실패했다(${code}).`;
+}
+
+// 회원 서버 설정이 없을 때 할 일을 먼저 쓰고 엔진의 글을 덧붙인다.
+// @doc: knowledge/semantic/design/Desktop.md#54-회원-계정-화면
+export function notConfiguredDetail(problem: string | null): string {
+  const text = problem ?? "";
+  const todo = text.includes("SUPABASE_PUBLISHABLE_KEY")
+    ? "키 관리 화면에서 SUPABASE_PUBLISHABLE_KEY(회원 서버의 공개 키)를 넣는다."
+    : text.includes("SUPABASE_URL")
+      ? "엔진을 띄우는 설정에 SUPABASE_URL(회원 서버 주소)을 정한 뒤 엔진을 다시 띄운다."
+      : "회원 서버 주소(SUPABASE_URL)와 공개 키(SUPABASE_PUBLISHABLE_KEY)를 정한다.";
+  return text === "" ? todo : `${todo} (엔진의 글: ${text})`;
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#54-회원-계정-화면
@@ -98,7 +111,7 @@ export function sessionView(result: AuthSessionResult | null): SessionView {
       return {
         signedIn: false,
         headline: "회원 서버 설정이 없다",
-        detail: session.problem === null ? null : `빠진 설정: ${session.problem}`,
+        detail: notConfiguredDetail(session.problem),
         warn: true,
       };
     default:
