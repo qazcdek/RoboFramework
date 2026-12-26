@@ -131,7 +131,7 @@ describe("App의 엔진 알림과 시작 화면", () => {
       expect(wrapper.find("[data-test=halted-note]").exists()).toBe(true);
       await wrapper.get("[data-test=refresh]").trigger("click");
       await flushPromises();
-      expect(wrapper.find("[data-test=setup]").exists()).toBe(true);
+      expect(wrapper.get("[data-test=menu-account]").attributes("aria-current")).toBe("page");
       expect(wrapper.find("[data-test=halted-note]").exists()).toBe(false);
       expect(wrapper.get("[data-test=safety-unknown]").text()).toBe("정지 여부 모름");
       if (oldReplyTiming === "엔진 종료 중") {
@@ -144,7 +144,7 @@ describe("App의 엔진 알림과 시작 화면", () => {
       await wrapper.get("[data-test=engine-restart]").trigger("click");
       await flushPromises();
       expect(bridge.loadDashboard).toHaveBeenCalledTimes(3);
-      expect(wrapper.find("[data-test=setup-engine-ok]").exists()).toBe(true);
+      expect(wrapper.find("[data-test=engine-restart]").exists()).toBe(false);
       expect(wrapper.find("[data-test=safety-unknown]").exists()).toBe(true);
       if (oldReplyTiming === "새 응답 대기 중") {
         resolveOld(halted);
