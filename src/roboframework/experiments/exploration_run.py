@@ -8,7 +8,7 @@ import os
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -38,6 +38,11 @@ from .locked_run import TestedCandidate
 from .trading_days import CalendarUnknown, MarketHolidays
 
 _TARGETS_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
+# 잠근 시험과 그 결과를 옮기는 데 쓰는, 2층 확인 기록의 신청의 칸.
+_TESTED_KEYS = {
+    "name", "choice", "resolved", "existing", "predictions", "rules_version", "chosen_on", "trial_count", "provisional",
+    "rebalance_days",
+}  # fmt: skip
 
 
 def open_slot(allocations: ExperimentJournal, number: int) -> ExplorationSlot:
@@ -86,7 +91,7 @@ def queue_passed(
     @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
     """
     found = read_passed_portfolio(ledger_directory, candidate, criteria=criteria)
-    name = found.portfolio["name"]
+    name = _name(found)
     book = ExplorationBook(allocations.directory)
     with book.lock():
         slot = open_slot(allocations, number)
@@ -131,25 +136,83 @@ def queue_tested(
     @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
     """
     found = read_passed_portfolio(ledger_directory, candidate, criteria=criteria)
-    name = found.portfolio["name"]
+    name = _name(found)
     book = ExplorationBook(allocations.directory)
     with book.lock():
         slot = open_slot(allocations, number)
         _require_same(slot, name, candidate)
         if slot.last_event(name, "accepted", "rejected") is None:
-            if tested.failure is not None:
-                slot = slot.reject(name, tested.day, tested.failure)
-            else:
-                line = _line(found, tested, predictions_in_use(allocations, number), ledger_directory, criteria)
-                if name not in used_names(slot):
-                    slot = slot.add(
-                        _queued(found, line, queued_on=line.passed_on), tested.day, "passed the layer 2 confirmation"
-                    )
-                slot = slot.accept(name, tested.day, line.provisional)
+            slot = _with_result(slot, found, tested, predictions_in_use(allocations, number), ledger_directory, criteria)
             book.write(slot)
     if name in slot.running.portfolios:
         return "testing" if slot.running.trial == name else "kept"
     return "waiting" if any(item.name == name for item in slot.queue) else "removed"
+
+
+def require_line(
+    allocations: ExperimentJournal,
+    number: int,
+    ledger_directory: str | os.PathLike[str],
+    candidate: str,
+    *,
+    criteria: AcceptanceCriteria = PORTFOLIO_CRITERIA,
+) -> None:
+    """잠근 시험이 어떻게 끝나든 queue_tested가 결과를 옮길 수 있는지 미리 해 본다. 아니면 까닭을 적은 ValueError.
+
+    읽기만 한다. 시험하지 않은 후보에만 부른다.
+
+    @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
+    """
+    found = read_passed_portfolio(ledger_directory, candidate, criteria=criteria)
+    name = _name(found)
+    if missing := sorted(_TESTED_KEYS - found.portfolio.keys()):
+        raise ValueError(f"the layer 2 confirmation record of {candidate} is broken: no {', '.join(missing)}")
+    days = found.portfolio["rebalance_days"]
+    if type(days) is not int or days < 1:
+        raise ValueError(f"the layer 2 confirmation record of {candidate} is broken: rebalance_days is {days!r}")
+    slot, predictions = open_slot(allocations, number), predictions_in_use(allocations, number)
+    _require_same(slot, name, candidate)
+    if (event := slot.last_event(name, "accepted", "rejected")) is not None:
+        raise ValueError(
+            f"the exploration slot already has a locked test of {name} ({event.kind} on {event.day}: {event.reason}), "
+            "but the holdout ledger has none of this candidate"
+        )
+    now = datetime.now(UTC)
+    # 줄의 표시는 가장 새 기록의 것이다. 시계가 어긋나 시험이 가장 새것이 아닌 때도 해 본다.
+    for started_at, failure in ((now, None), (found.started_at, None), (now, "failed gate 4")):
+        tested = TestedCandidate(
+            started_at=started_at, day=now.astimezone(Market.KR.timezone).date(), failure=failure, provisional=None
+        )
+        ExplorationBook.require_writable(_with_result(slot, found, tested, predictions, ledger_directory, criteria))
+    if not all(os.access(path, os.W_OK) for path in ExplorationBook(allocations.directory).written_paths):
+        raise ValueError("the exploration slot cannot be written, so the result could not be moved to it")
+
+
+def _name(found: PortfolioConfirmationAttempt) -> str:
+    """확인 기록에 적힌 이름. 없거나 글이 아니면 ValueError."""
+    name = found.portfolio.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"the layer 2 confirmation record of {found.candidate_id} is broken: its name is {name!r}")
+    return name
+
+
+def _with_result(
+    slot: ExplorationSlot,
+    found: PortfolioConfirmationAttempt,
+    tested: TestedCandidate,
+    predictions: str,
+    directory: str | os.PathLike[str],
+    criteria: AcceptanceCriteria,
+) -> ExplorationSlot:
+    """잠근 시험의 결과를 옮긴 탐색 자리. 적지 않는다."""
+    name = _name(found)
+    if tested.failure is not None:
+        return slot.reject(name, tested.day, tested.failure)
+    line = _line(found, tested, predictions, directory, criteria)
+    queued = _queued(found, line, queued_on=line.passed_on)
+    if name not in used_names(slot):
+        slot = slot.add(queued, tested.day, "passed the layer 2 confirmation")
+    return slot.accept(name, tested.day, line.provisional)
 
 
 def predictions_in_use(allocations: ExperimentJournal, number: int) -> str:
@@ -206,7 +269,25 @@ def _line(
     directory: str | os.PathLike[str],
     criteria: AcceptanceCriteria,
 ) -> PortfolioLine:
-    """확인, 다시 보기, 잠근 시험의 기록으로 만든 후보의 줄. 1층 미합격은 그 가운데 가장 새 기록의 것이다."""
+    """확인, 다시 보기, 잠근 시험의 기록으로 만든 후보의 줄. 1층 미합격은 그 가운데 가장 새 기록의 것이다.
+
+    기록에 칸이 없거나 형식이 틀리면 ValueError다.
+    """
+    try:
+        return _make_line(found, tested, predictions, directory, criteria)
+    except (KeyError, TypeError) as error:
+        raise ValueError(
+            f"a layer 2 confirmation or review record behind candidate {found.candidate_id} is broken: {error!r}"
+        ) from error
+
+
+def _make_line(
+    found: PortfolioConfirmationAttempt,
+    tested: TestedCandidate | None,
+    predictions: str,
+    directory: str | os.PathLike[str],
+    criteria: AcceptanceCriteria,
+) -> PortfolioLine:
     portfolio = found.portfolio
     reviews = _reviews(found, directory, criteria)
     marks = [(item.started_at, item.portfolio["provisional"]) for item in (found, *reviews)]

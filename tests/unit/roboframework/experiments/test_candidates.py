@@ -1115,6 +1115,111 @@ def test_a_huge_result_is_one_broken_record(world: World, rule: str) -> None:
     assert [row["number"] for row in found["layers"]["policy"]["simple_rules"]] == [1]
 
 
+def _edit(path: Path, change: Callable[[dict], object]) -> None:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    change(document)
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_rules_changed_is_only_about_the_candidate(world: World) -> None:
+    """그 후보 자신의 전략을 풀지 못할 때만 rules_changed다. 못 푸는 다시 보기는 없는 것으로 본다.
+
+    @doc: knowledge/semantic/design/Experiments.md#571-후보를-한눈에-보는-자료
+    """
+    number = world.attempt(1.0)
+    world.confirm(world.id(number), returns=False)
+    trial = world.allocation(source=number)
+    choice = PortfolioChoice(strategy="forecast_size").to_document()
+    world.confirm("c" * 64, layer=2, name="size2", choice=choice)
+    world.confirm("d" * 64, layer=2, name="size2", choice=choice, kind="review", predictions=world.id(number))
+
+    def shown() -> list[str]:
+        found = world.show(allocation_trial=trial)
+        return [item["action"] for item in found["next"] if item["layer"] == "portfolio"] + [
+            item["why"] for item in found["blocked"] if item["layer"] == "portfolio"
+        ]
+
+    assert shown() == ["locked_test"]
+    # 명령은 다시 보기를 후보 ID로 찾아 그 전략을 풀지 않는다.
+    review = world.root / "two" / f"{'d' * 64}.json"
+    _edit(review, lambda item: item["portfolio"].update(choice={}))
+    assert shown() == ["locked_test"]
+    _edit(review, lambda item: item["portfolio"].update(resolved=None))
+    assert shown() == ["needs_review"]
+    _edit(world.root / "two" / f"{'c' * 64}.json", lambda item: item["portfolio"].update(choice={}))
+    assert shown() == ["rules_changed"]
+
+
+@pytest.mark.parametrize(("folder", "name", "layer"), [
+    ("one", "prediction_confirmations", "prediction"), ("two", "portfolio_confirmations", "portfolio"),
+])  # fmt: skip
+def test_returns_whose_files_cannot_be_seen(world: World, folder: str, name: str, layer: str) -> None:
+    """이름만 읽을 수 있는 수익 폴더(444)는 그 장부를 읽지 못한 것이고, 나머지는 보인다.
+
+    @doc: knowledge/semantic/design/Experiments.md#571-후보를-한눈에-보는-자료
+    """
+    _full_world(world, "confirmed")
+    returns = world.root / folder / "returns"
+    returns.chmod(0o444)
+    try:
+        found = world.show()
+    finally:
+        returns.chmod(0o755)
+    assert _why(found) == {name: "broken"}
+    assert [key for key, value in found["layers"].items() if value is None] == [layer]
+    assert found["blocked"] == [] or all(item["why"] != "rules_changed" for item in found["blocked"])
+
+
+def test_a_trial_that_is_not_in_the_records_is_unknown(world: World) -> None:
+    """번호가 기록에 없으면 equal_weight여도 모른다. 신청이 깨진 equal_weight는 모자란 것이 없다.
+
+    @doc: knowledge/semantic/design/Experiments.md#571-후보를-한눈에-보는-자료
+    """
+
+    def reasons(**changes: object) -> list[str]:
+        paper = world.show(**changes)["now"]["paper"]
+        return [item["reason"] for item in paper["unqualified"] if item["layer"] == "policy"]
+
+    path = world.root / "targets" / "2027-01-04.json"
+    world.targets("2027-01-04", 33, 1)
+    assert reasons() == [] and reasons(allocation_trial=9) == ["unknown"]
+    _edit(world.root / "allocations" / "000001" / "proposal.json", lambda item: item.update(settings_id=3))
+    assert reasons() == []
+    _edit(path, lambda item: item["allocation"].update(trial=9))
+    assert reasons() == ["unknown"]
+
+
+@pytest.mark.parametrize("bad", ["40", None, -1, True, "\ud800", [], 1.5])
+def test_a_broken_trial_count_is_one_broken_record(world: World, bad: object) -> None:
+    """2층 확인의 시도 수가 틀리면 그 기록만 센다. 자리는 쓴 것이고, 쓰는 전략을 확인한 적 없다고 하지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#571-후보를-한눈에-보는-자료
+    """
+    world.confirm("b" * 64, layer=2)
+    world.confirm("c" * 64, layer=2, name="top")
+    world.targets("2027-01-04", 33, 1)
+    _edit(world.root / "two" / f"{'c' * 64}.json", lambda item: item["portfolio"].update(trial_count=bad))
+    found = world.show()
+    assert found["unreadable"] == [{"name": "portfolio_confirmations", "why": "broken_records", "count": 1}]
+    layer = found["layers"]["portfolio"]
+    assert ([row["name"] for row in layer["candidates"]], layer["broken_count"]) == (["beta", "size", "wide"], 1)
+    assert found["slots"]["portfolio_confirmations"]["used"] == 2
+
+
+@pytest.mark.parametrize("bad", [3, "", "grpo", None, [], True])
+def test_a_broken_harder_rule_is_one_broken_record(world: World, bad: object) -> None:
+    """3층에서 견준 규칙의 이름이 틀리면 그 기록만 센다.
+
+    @doc: knowledge/semantic/design/Experiments.md#571-후보를-한눈에-보는-자료
+    """
+    good, trial = world.allocation("grpo"), world.allocation("grpo", rebalance_days=9)
+    path = world.root / "allocations" / f"{trial:06d}" / "result.json"
+    _edit(path, lambda item: item["result"]["allocation"].update(excess_rule=bad))
+    found = world.show()
+    assert found["unreadable"] == [{"name": "allocations", "why": "broken_records", "count": 1}]
+    assert [row["number"] for row in found["layers"]["policy"]["candidates"]] == [good]
+
+
 def test_a_broken_proposal_in_use_is_unknown(world: World) -> None:
     """쓰는 운용 시도의 신청을 풀지 못하면 3층의 자격을 모르고, 1층은 그대로 보인다.
 

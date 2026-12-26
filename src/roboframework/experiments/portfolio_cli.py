@@ -44,6 +44,7 @@ from .exploration_run import (
     predictions_in_use,
     queue_passed,
     queue_tested,
+    require_line,
     settle_candidate,
     used_names,
     withdraw_candidate,
@@ -277,9 +278,12 @@ def _holdout(options: argparse.Namespace) -> int:
     allocations, number, _ = _places(options)
     # 운용 시도의 번호가 틀리면 재기 앞에 거절한다.
     open_slot(allocations, number)
-    name = read_passed_portfolio(options.confirmation_dir, options.candidate, criteria=PORTFOLIO_CRITERIA).portfolio["name"]
+    found = read_passed_portfolio(options.confirmation_dir, options.candidate, criteria=PORTFOLIO_CRITERIA)
+    name = str(found.portfolio.get("name"))
     try:
         require_not_tested(HoldoutLedger(options.holdout_dir, limit=1), options.candidate)
+        # 끝난 뒤 탐색 자리에 옮기지 못할 것이면 세기 앞에 거절한다.
+        require_line(allocations, number, options.confirmation_dir, options.candidate)
         require_outside_window(options)
         verdict = PortfolioHoldoutRunner(
             data=StoredDailyMarketData(options.data_dir, end=today),
@@ -296,7 +300,11 @@ def _holdout(options: argparse.Namespace) -> int:
         _after_holdout(options, name, allocations, number)
         raise
     mark = refresh_mark(options.layer1_dir, options.confirmation_dir, options.holdout_dir)
-    print_json(verdict.to_document() | {"trade_gate": mark, "slot": _after_holdout(options, name, allocations, number)})
+    place = _after_holdout(options, name, allocations, number)
+    print_json(verdict.to_document() | {"trade_gate": mark, "slot": place})
+    if place is None:
+        # 셌지만 탐색 자리에 옮기지 못했다. 같은 명령을 다시 불러야 한다.
+        return 2
     return 0 if verdict.is_accepted else 1
 
 

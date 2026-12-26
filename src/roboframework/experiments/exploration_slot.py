@@ -516,6 +516,18 @@ class ExplorationBook:
         document = _read(self.slot_path)
         return None if document is None else ExplorationSlot.from_document(document)
 
+    @property
+    def written_paths(self) -> tuple[Path, ...]:
+        """고칠 때 쓸 수 있어야 하는 폴더와, 이미 있으면 잠금 파일."""
+        folder = self.slot_path.parent
+        lock = folder / ".exploration.lock"
+        return (folder, lock) if lock.exists() else (folder,)
+
+    @staticmethod
+    def require_writable(slot: ExplorationSlot) -> None:
+        """이 장부를 쓰고 다시 읽을 수 있는지 본다. 아니면 ValueError(UTF-8로 쓸 수 없는 글 포함). 쓰지 않는다."""
+        ExplorationSlot.from_document(json.loads(_text(slot.to_document()).encode("utf-8")))
+
     def write(self, slot: ExplorationSlot) -> None:
         """장부를 바꿔치기로 쓴다."""
         _write(self.slot_path, slot.to_document())
@@ -576,7 +588,11 @@ def _read(path: Path) -> object | None:
         raise ValueError(f"{path} is not JSON: {error}") from error
 
 
+def _text(document: Mapping[str, object]) -> str:
+    return json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
 def _write(path: Path, document: Mapping[str, object]) -> None:
-    text = json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    text = _text(document)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_atomically(path, lambda temporary: temporary.write_text(text, encoding="utf-8"))

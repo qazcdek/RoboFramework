@@ -65,6 +65,8 @@ _MODEL_PLACE = re.compile(r"MODEL_(\d+)")
 _SEED_COUNTS = range(1, 33)
 # 결과 파일의 씨앗의 수로 받는 가장 큰 값. 이보다 크면 깨진 것이다(씨앗을 모두 늘어놓아 ID를 셈한다).
 _MAX_SEED_COUNT = 1000
+# 강화학습과 견주는 단순한 규칙 둘(5.5의 excess_rule).
+_SIMPLE_RULES = ("equal_weight", "inverse_volatility")
 # 끝나지 않은 2층의 잠근 시험을 죽은 것으로 보고 같은 명령을 권할 때까지의 시간. 도는 중이면 명령이 거절한다.
 _DEAD_AFTER = timedelta(days=1)
 
@@ -113,8 +115,10 @@ class _View:
         self.journal = self._journal("journal", sources.journal, "prediction")
         self.allocations = self._journal("allocations", sources.allocations, "allocation")
         self.trials = self._trials()
+        # 줄에 실을 칸이 깨진 2층 확인의 이름.
+        self.broken2: set[str] = set()
         self.confirmed: tuple[ConfirmationAttempt, ...] | None = self._folder(
-            "prediction_confirmations", sources.prediction_confirmations, lambda path: ConfirmationLedger(path).attempts()
+            "prediction_confirmations", sources.prediction_confirmations, _read_confirmations
         )
         self.confirmed2: tuple[PortfolioConfirmationAttempt, ...] | None = self._folder(
             "portfolio_confirmations",
@@ -348,7 +352,7 @@ class _View:
             if item["status"] == "trying" or (item["status"] == "initial" and item["strategy"] in FIRST_STRATEGIES):
                 continue
             row = rows.get(item["name"])
-            if item["status"] is None or self.confirmed2 is None or self.tests is None:
+            if item["status"] is None or self.confirmed2 is None or self.tests is None or item["name"] in self.broken2:
                 found.append(_reason("portfolio", item["name"], "unknown"))
             elif row is None or not _is_accepted(row["gates"]):
                 found.append(_reason("portfolio", item["name"], "not_accepted"))
@@ -357,9 +361,14 @@ class _View:
     def _unqualified3(self, policy: Mapping[str, Any] | None) -> list[dict[str, Any]]:
         if policy is None:
             return [_reason("policy", None, "none")]
+        name = f"allocation attempt {policy['trial']}"
+        numbers = () if self.allocations is None else self.allocations.numbers
+        configured = self.sources.allocation_trial
+        if policy["trial"] not in numbers or (configured is not None and configured not in numbers):
+            # 기록에 없는 번호다. 시험이 필요 없는 규칙이라고 목표 파일이 적었어도 확인할 수 없다.
+            return [_reason("policy", name, "unknown")]
         if policy["rule"] == "equal_weight":
             return []
-        name = f"allocation attempt {policy['trial']}"
         if policy["trial"] not in self.trials:
             return [_reason("policy", name, "unknown")]
         status = self._policy_gate(policy["trial"])[0]["status"]
@@ -482,12 +491,16 @@ class _View:
     def _portfolios(self) -> dict[str, Any] | None:
         if self.confirmed2 is None:
             return None
-        found = []
+        found, broken = [], 0
         for record in self.confirmed2:
             if not record.is_counted:
                 continue
             candidate, portfolio = record.candidate_id, record.portfolio
             name = str(portfolio.get("name"))
+            if type(portfolio.get("trial_count")) is not int or portfolio["trial_count"] < 0:
+                broken += 1
+                self.broken2.add(name)
+                continue
             gates = [
                 _gate("choosing", "passed"),
                 *_judge_confirmation(record, PORTFOLIO_CRITERIA.version),
@@ -527,13 +540,14 @@ class _View:
         rows = [row for _, row in sorted(found, key=lambda item: item[0])]
         rows += self._unconfirmed_in_use(rows)
         self.rows["portfolio"] = rows
-        return _layer(rows, {row["candidate_id"] for row in rows}, unmeasured=None, broken=0)
+        self._broken_records("portfolio_confirmations", broken)
+        return _layer(rows, {row["candidate_id"] for row in rows}, unmeasured=None, broken=broken)
 
     def _unconfirmed_in_use(self, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         """지금 쓰는데 확인한 기록이 없는 전략(처음의 세 전략)의 줄. 할 일은 없다."""
         allocation = (self.paper_file or {}).get("allocation") or {}
         found = []
-        for name in sorted(allocation.get("weights") or ()):
+        for name in sorted((allocation.get("weights") or {}).keys() - self.broken2):
             status = self._running(name, allocation)["status"]
             stages = [row["stage"] for row in rows if row["name"] == name]
             if "in_use" in stages or "trying" in stages or (stages and status is None):
@@ -813,7 +827,7 @@ class _View:
 
     @staticmethod
     def _has_returns(folder: object, candidate: str) -> bool:
-        """관문 5가 쓸 확인 구간의 날마다의 수익 파일이 있으면 참."""
+        """관문 5가 쓸 확인 구간의 날마다의 수익 파일이 있으면 참. 볼 수 없는 폴더는 장부를 읽을 때 걸러졌다."""
         return returns_file(ConfirmationLedger(folder), candidate).is_file()  # type: ignore[arg-type]
 
     @staticmethod
@@ -879,10 +893,7 @@ class _View:
             if row["next_gate"] != "locked_test":
                 continue
             record = next(item for item in self.confirmed2 or () if item.candidate_id == row["candidate_id"])
-            try:
-                model, why = self._model_for(record)
-            except Exception:  # noqa: BLE001 - 장부의 전략을 지금 규칙으로 풀 수 없다
-                model, why = None, "rules_changed"
+            model, why = self._model_for(record)
             if why is None and not self._has_locked_slot():
                 why = "no_room"
             if model is None or why is not None:
@@ -900,9 +911,13 @@ class _View:
         assert self.journal is not None and self.allocations is not None and self.settings is not None
         if self.sources.allocation_trial not in self.trials:
             return None, "no_attempt"
-        own = PortfolioChoice.from_document(record.portfolio["choice"])
-        choice = own.resolved()
-        if (record.portfolio["rules_version"], record.portfolio["resolved"]) != (PORTFOLIO_RULES_VERSION, choice):
+        portfolio = record.portfolio
+        try:
+            own = PortfolioChoice.from_document(portfolio["choice"])
+            choice, uses_forecast = own.resolved(), own.build(1).uses_forecast
+        except Exception:  # noqa: BLE001 - 이 후보의 전략을 지금 규칙으로 풀 수 없다
+            return None, "rules_changed"
+        if (portfolio.get("rules_version"), portfolio.get("resolved")) != (PORTFOLIO_RULES_VERSION, choice):
             return None, "rules_changed"
         running, wanted, source = self.trials[self.sources.allocation_trial][2], record.portfolio["predictions"], record
         passed = {
@@ -917,11 +932,11 @@ class _View:
                 and item.passed
                 and item.criteria_version == PORTFOLIO_CRITERIA.version
                 and item.portfolio["predictions"] == running
-                and PortfolioChoice.from_document(item.portfolio["choice"]).resolved() == choice
+                and item.portfolio.get("resolved") == choice
             ]
-            if not reviews and own.build(1).uses_forecast:
+            if not reviews and uses_forecast:
                 return None, "needs_review"
-            wanted, source = running, reviews[-1] if own.build(1).uses_forecast else record
+            wanted, source = running, reviews[-1] if uses_forecast else record
         if source.settings_id != self.settings.id or record.settings_id != self.settings.id:
             return None, "other_settings"
         if not self._has_returns(self.sources.portfolio_confirmations, source.candidate_id):
@@ -1024,12 +1039,26 @@ def _is_usable(attempt: Attempt) -> bool:
     return isinstance(attempt.experiment, Mapping)
 
 
+def _require_open_returns(path: Path) -> None:
+    """수익 폴더가 있는데 안의 파일을 볼 수 없으면 OSError. 이름만 읽을 수 있는 권한(444)도 걸러진다."""
+    try:
+        # Path는 끝의 점을 지우므로 글로 잇는다. 점을 찾으려면 폴더에 들어갈 수 있어야 한다.
+        os.stat(f"{path}/returns/.")
+    except FileNotFoundError:
+        pass
+
+
+def _read_confirmations(path: Path) -> tuple[ConfirmationAttempt, ...]:
+    _require_open_returns(path)
+    return ConfirmationLedger(path).attempts()
+
+
 def _read_portfolio_confirmations(path: Path) -> tuple[PortfolioConfirmationAttempt, ...]:
+    _require_open_returns(path)
     records = ConfirmationLedger(path, record=PortfolioConfirmationAttempt).attempts()
     for item in records:
         _require_id(item.portfolio["name"])
         _require_id(item.portfolio["predictions"])
-    _require_sendable([[item.portfolio.get(name) for name in ("name", "trial_count")] for item in records])
     return records
 
 
@@ -1102,7 +1131,10 @@ def _policy_choosing(result: Mapping[str, Any], rule: str, count: int) -> dict[s
     if rule == "grpo":
         # 두 규칙과의 날마다 보상 차이 가운데 t값이 작은 쪽을 저장해 둔다(5.5).
         measured = excess_t(allocation.get("mean_excess"), allocation.get("excess_error"))
-        own: dict[str, Any] = {"rules_t": measured, "harder_rule": allocation.get("excess_rule")}
+        harder = allocation.get("excess_rule")
+        if harder not in _SIMPLE_RULES and not (harder is None and measured is None):
+            raise ValueError("the harder rule must be one of the simple rules")
+        own: dict[str, Any] = {"rules_t": measured, "harder_rule": harder}
     else:
         net = allocation.get("net_return") or {}
         measured = excess_t(net.get("mean"), net.get("error"))

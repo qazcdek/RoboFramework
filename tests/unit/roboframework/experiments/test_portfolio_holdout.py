@@ -433,6 +433,103 @@ class TestResultToSlot:
         assert ready.make(date(2022, 2, 10), "queued") == before
         assert self._enter(ready).running.trial == "new"
 
+    def test_a_broken_review_is_refused_before_the_test_is_counted(
+        self, ready: World, quick: Callable, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """줄에 적을 값을 만들 수 없는 다시 보기가 있으면, 잠근 시험을 세기 앞에 까닭을 밝히고 거절한다."""
+        self._here(monkeypatch)
+        whole = json.loads((ready.root / "layer2" / f"{ID}.json").read_text(encoding="utf-8"))
+        path = ready.root / "layer2" / f"{'7' * 64}.json"
+        whole |= {"candidate_id": "7" * 64, "started_at": (NOW + timedelta(minutes=1)).isoformat()}
+        for name, bad in (("resolved", None), ("provisional", None), ("provisional", 3)):
+            portfolio = whole["portfolio"] | {"kind": "review", name: bad}
+            if bad is None:
+                del portfolio[name]
+            path.write_text(json.dumps(whole | {"portfolio": portfolio}), encoding="utf-8")
+            assert self._run(ready) == 2
+            assert name in capsys.readouterr().err and not (ready.root / "holdout").exists()
+        # 전략을 풀지 못하는 다시 보기는 ID로만 찾으므로 이 후보의 시험을 막지 않는다.
+        portfolio = whole["portfolio"] | {"kind": "review", "choice": {}}
+        path.write_text(json.dumps(whole | {"portfolio": portfolio}), encoding="utf-8")
+        assert self._run(ready) == 0
+        assert json.loads(capsys.readouterr().out)["slot"] == "waiting"
+
+    @pytest.mark.parametrize("is_queued", [True, False])
+    def test_a_result_that_could_not_be_moved_is_not_measured(
+        self, ready: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, is_queued: bool
+    ) -> None:
+        """확인 기록의 칸이 깨져 결과를 탐색 자리에 옮길 수 없으면, 세기 앞에 정리된 글로 거절한다."""
+        self._here(monkeypatch)
+        slot = ready.allocations.directory / "exploration.json"
+        if not is_queued:
+            slot.unlink()
+        before = slot.read_bytes() if is_queued else None
+        path = ready.root / "layer2" / f"{ID}.json"
+        whole = json.loads(path.read_text(encoding="utf-8"))
+        cells = [
+            ("name", 3), ("name", None), ("name", " "), ("name", "\ud800"), ("provisional", "\ud800"),
+            ("chosen_on", "2099-01-01"), ("chosen_on", 3), ("trial_count", "3"), ("rebalance_days", 0), ("choice", {}),
+            *((name, "missing") for name in (
+                "name", "choice", "resolved", "existing", "predictions", "rules_version", "chosen_on", "trial_count",
+                "provisional", "rebalance_days",
+            )),
+        ]  # fmt: skip
+        for name, bad in cells:
+            portfolio = {key: item for key, item in whole["portfolio"].items() if key != name}
+            if bad != "missing":
+                portfolio[name] = bad
+            path.write_text(json.dumps(whole | {"portfolio": portfolio}), encoding="utf-8")
+            assert self._run(ready) == 2, (name, bad)
+            shown = capsys.readouterr()
+            assert shown.err and "Traceback" not in shown.err and shown.out == ""
+            assert not (ready.root / "holdout").exists(), (name, bad)
+            assert (slot.read_bytes() if slot.exists() else None) == before
+
+    def test_another_result_or_candidate_in_the_slot_is_refused(
+        self, ready: World, quick: Callable, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """같은 이름의 다른 후보, 이미 적힌 시험 결과, 쓸 수 없는 폴더도 세기 앞에 안다."""
+        self._here(monkeypatch)
+        book = ExplorationBook(ready.allocations.directory)
+        slot = open_slot(ready.allocations, ready.number)
+        (waiting,) = slot.queue
+        other = dataclasses.replace(waiting, line=dataclasses.replace(waiting.line, review_id="8" * 64))
+        for changed, message in (
+            (dataclasses.replace(slot, queue=(other,)), "another candidate"),
+            (slot.reject("new", NOW.date(), "failed gate 4"), "already has a locked test"),
+            (slot.accept("new", NOW.date(), None), "already has a locked test"),
+        ):
+            book.write(changed)
+            kept = book.slot_path.read_bytes()
+            assert self._run(ready) == 2 and message in capsys.readouterr().err
+            assert not (ready.root / "holdout").exists() and book.slot_path.read_bytes() == kept
+        book.write(slot)
+        ready.allocations.directory.chmod(0o555)
+        try:
+            assert self._run(ready) == 2 and "cannot be written" in capsys.readouterr().err
+        finally:
+            ready.allocations.directory.chmod(0o755)
+        assert not (ready.root / "holdout").exists()
+        assert self._run(ready) == 0
+
+    def test_a_result_that_was_not_moved_is_not_a_success(
+        self, ready: World, quick: Callable, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """재는 사이 탐색 자리를 쓸 수 없게 되면 2로 끝나고, 고친 뒤 같은 명령을 다시 부르면 옮긴다."""
+        self._here(monkeypatch)
+
+        def full(*_: object, **__: object) -> object:
+            raise OSError("no space")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(portfolio_cli, "queue_tested", full)
+            assert self._run(ready) == 2
+        shown = capsys.readouterr()
+        assert json.loads(shown.out)["slot"] is None and "run the same command again" in shown.err
+        assert self._run(ready) == 2 and _ledger(ready.root).count() == 1
+        (waiting,) = open_slot(ready.allocations, ready.number).queue
+        assert not waiting.line.is_before_locked_test
+
     def test_every_command_leaves_the_same_mark(
         self, ready: World, quick: Callable, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
     ) -> None:
