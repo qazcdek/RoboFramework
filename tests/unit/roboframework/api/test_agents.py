@@ -71,6 +71,7 @@ def test_scoreboard_tells_none_off_on_and_broken_apart(client) -> None:
     found = client.get("/v1/agents/scoreboard")
     assert found.status_code == 200
     assert (found.json()["records"], found.json()["enabled"], found.json()["unreadable"]) == ("none", False, [])
+    assert [item["state"] for item in found.json()["costs"]] == ["none"]
     assert sorted(str(path) for path in client.root.rglob("*")) == before
     settings = client.root / "agents.toml"
     settings.write_text("[enable]\nmodel_agent = true\n")

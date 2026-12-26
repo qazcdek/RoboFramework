@@ -758,7 +758,11 @@
 | `arms[].new`, `new_share` | 새것(관문 1을 지났고 앞선 통과 실험과 닮지 않음)의 수와 돈 것 가운데 비율. 앞선 실험은 누가 돌렸든 모두다 |
 | `arms[].bases`, `top_base_share` | 출발점으로 쓴 바탕 실험의 수, 가장 많이 쓴 바탕의 몫 |
 | `arms[].unscored` | 돌았지만 성적표의 줄을 아직 만들지 못한 수. 0이 아니면 알린다 |
-| `arms[].spent_krw`, `checked`, `dropped`, `drop_rate` | 그 판의 LLM에 쓴 원화, 코드가 검사한 제안, 버린 제안, 버린 비율. `random`은 LLM을 쓰지 않아 늘 `null`. `model`도 기록이 없거나 읽지 못하면 `null` |
+| `arms[].spent_krw`, `checked`, `dropped`, `drop_rate` | 그 판의 LLM에 쓴 원화, 코드가 검사한 제안, 버린 제안, 버린 비율. `random`은 LLM을 쓰지 않아 늘 `null`. `model`도 기록이 없거나 읽지 못하면 `null`. 둘을 가르고 성적표가 없어도 보이는 것은 `costs`다. 화면의 비용은 `costs`로 그린다 |
+| `costs[]` | 모델 에이전트의 판마다의 비용. `records`와 따로 읽으므로 `records`가 `none`이나 `broken`이어도 있다. 줄은 지금 돌릴 수 있는 판과 비용 기록이 있는 판이고, `random`은 없다. `arm`과 `version`은 `arms[]`와 같다 |
+| `costs[].state` | `none`: 그 판으로 돈 실행이 없음("아직 없음"). `ok`: 읽음(돌고도 부르지 않았으면 0). `broken`: 읽지 못했거나 빠진 기록이 있음("비용 기록을 읽지 못함") |
+| `costs[].spent_krw`, `checked`, `dropped`, `drop_rate` | 뜻은 `arms[]`와 같다. `ok`가 아니면 모두 `null`이고 모자란 합을 보이지 않는다. `ok`여도 `checked`가 0이면 `drop_rate`는 `null` |
+| `costs[].unknown_calls` | 부르고도 원화를 모르는 호출의 수. `spent_krw`에 들지 않았으므로 0이 아니면 "값을 모르는 호출 n번"을 함께 알린다. `ok`가 아니면 `null` |
 | `weekly.<팔>[]` | `model`의 팔마다, 무작위 제안기와 견줄 수 있는 주의 차이(모든 기간). `week`는 낸 주, `n`과 `n_control`은 그 주의 두 팔의 잰 수, `difference`는 `m`의 차이(양수면 모델이 나음). 한쪽만 돈 주는 없고, 고르기 구간이 바뀐 주는 두 줄일 수 있다 |
 | `contests` | 겨룸의 수: `judged_early`(마감 앞에 판정), `judged_at_end`(마감에 판정), `closed`(판정 없이 닫음), `open`(진행). `chance_at_most`는 나아진 것이 없는데도 하나라도 "지남"이 나올 확률의 위쪽 끝 |
 | `contest` | 마지막 겨룸. 연 적이 없으면 `null` |
@@ -774,13 +778,22 @@
 | `week` | 이번 주(`week`)에 쓴 실험의 몫. `model`, `random`, `all_runs`(두 팔과 변환의 제안을 모두 더한 것)마다 `used`와 `cap` |
 | `left` | 끊긴 채 남아 사람이 닫아야 하는 제안의 수(에이전트마다). 없으면 `{}`. 닫는 법은 [EngineAgents.md 13.5](EngineAgents.md#135-제안과-처리-표시) |
 
+**`costs`를 볼 때.**
+
+- **칸이 없으면 옛 엔진이다.** 오류로 보지 않고, 앞처럼 `arms[]`의 비용을 보인다. 그때의 `null`은 "기록이 없거나 읽지 못함"이다.
+- 어느 판으로 돌았는지 읽지 못한 실행이 있으면 어느 합이 모자란지 모르므로 **모든 판이 `broken`**이다. 이때 `arms[]`의 `spent_krw`에는 그 실행을 뺀 합이 있을 수 있다(그 칸의 뜻은 바꾸지 않았다). `costs`를 따른다.
+- 비용만 깨진 것은 `unreadable`에 적지 않는다. 줄의 `state`로 본다.
+- 판으로 적힌 적이 없는 글로 돈 실행은 어느 줄에도 들지 않는다. 에이전트 전체의 쓴 돈은 `GET /v1/agents/status`의 `spent`다.
+
 **싣지 않는 것.** 실험의 ID와 시도 번호, 확인과 홀드아웃의 값, 확인 장부에 무엇이 있는지, 프롬프트의 글과 바꾼 까닭이다. 확인 추천은 주간 요약에만 나온다.
 
 켜기 앞(기록 없음, 꺼짐):
 
 ```json
 {"now": "2027-01-04T00:00:00+00:00", "enabled": false, "records": "none", "arms": [], "weekly": {}, "contests": null,
-  "contest": null, "versions": {"current": 1, "running": [1], "alternating_from": null},
+  "contest": null, "costs": [{"arm": "model:1", "version": 1, "state": "none", "spent_krw": null, "unknown_calls": null, "checked": null, "dropped": null,
+    "drop_rate": null}],
+  "versions": {"current": 1, "running": [1], "alternating_from": null},
   "week": {"week": "2027-W01", "model": {"used": 0, "cap": 13}, "random": {"used": 0, "cap": 12},
     "all_runs": {"used": 0, "cap": 35}}, "left": {}, "unreadable": []}
 ```
@@ -808,12 +821,14 @@
       "ran_control": 16, "missing": 0.0625, "missing_control": 0.0,
       "by_week": [{"week": "2027-W01", "n": 8, "n_control": 8, "difference": 0.4},
         {"week": "2027-W02", "n": 7, "n_control": 8, "difference": 0.4}]}}},
+  "costs": [{"arm": "model:1", "version": 1, "state": "ok", "spent_krw": 1520.4, "unknown_calls": 0, "checked": 41, "dropped": 9,
+    "drop_rate": 0.2195}],
   "versions": {"current": 1, "running": [1], "alternating_from": null},
   "week": {"week": "2027-W03", "model": {"used": 2, "cap": 13}, "random": {"used": 1, "cap": 12},
     "all_runs": {"used": 4, "cap": 35}}, "left": {"model": 1}, "unreadable": []}
 ```
 
-판정한 겨룸은 `contest`의 이 칸들이 다르다:
+판정한 겨룸은 `contest`의 이 칸들이 다르다(`costs`를 비롯한 바깥의 칸은 위와 같은 꼴):
 
 ```json
 {"state": "judged", "ended_at": "2027-07-12T12:00:00+00:00", "answers": {"model:1": "passed"},
@@ -821,13 +836,22 @@
     {"check": 2, "at": "2027-07-12T12:00:00+00:00", "decision": "judged", "reasons": {"model:1": null}}]}
 ```
 
-깨진 기록:
+깨진 기록(성적표만 깨지고 비용은 읽음):
 
 ```json
 {"now": "2027-01-18T12:00:00+00:00", "enabled": true, "records": "broken", "arms": [], "weekly": {}, "contests": null,
-  "contest": null, "versions": {"current": 1, "running": [1], "alternating_from": null},
+  "contest": null, "costs": [{"arm": "model:1", "version": 1, "state": "ok", "spent_krw": 1520.4, "unknown_calls": 0, "checked": 41, "dropped": 9,
+    "drop_rate": 0.2195}],
+  "versions": {"current": 1, "running": [1], "alternating_from": null},
   "week": {"week": "2027-W03", "model": {"used": 2, "cap": 13}, "random": {"used": 1, "cap": 12},
     "all_runs": {"used": 4, "cap": 35}}, "left": {}, "unreadable": ["records"]}
+```
+
+비용 기록이 깨진 판은 `costs`의 줄이 이렇다(`records`가 무엇이든 같다):
+
+```json
+{"arm": "model:1", "version": 1, "state": "broken", "spent_krw": null, "unknown_calls": null, "checked": null, "dropped": null,
+  "drop_rate": null}
 ```
 
 ### 2.27 에이전트 오류
@@ -1003,6 +1027,6 @@ src/roboframework/api/
 | [api/test_keys](../../../tests/unit/roboframework/api/test_keys.py) | [2.13~2.16 키](#213-get-v1keys): 목록과 쓰임·모의·실전, 넣기·바꾸기·지우기, 보관소와 열쇠 파일 권한 600, 바꾼 때와 명령줄로 바꾼 뒤의 모름, 모르는 이름 거부, 틀린 값(제어 문자, 짝 없는 서로게이트, 너무 깊은 JSON, 아주 긴 숫자), 도는 회차와 죽은 회차의 구분, 깨진 보관소와 맞지 않는 열쇠, 매매 중과 받아들인 계좌의 거부, 값이 응답·오류·로그에 없음 |
 | [api/test_auto_trading](../../../tests/unit/roboframework/api/test_auto_trading.py) | [2.19~2.20 자동 투자 스위치](#219-get-v1auto-trading): 파일 없음의 켜짐, 망가진 파일의 꺼짐과 까닭, 끄고 켜기와 바꾼 곳 `app`, 같은 상태의 200과 그대로인 `changed_at`, 켜도 긴급 정지가 남음, 실계좌에서 켜기의 409, 토큰 없음의 401(파일 그대로), 틀린 본문의 400, 쓰지 못함의 500, 계좌 폴더 없음의 503 |
 | [api/test_docker_cleanup](../../../tests/unit/roboframework/api/test_docker_cleanup.py) | [2.21~2.25 Docker 정리](#221-get-v1docker-cleanup): 상태(기본값, 깨진 설정, 기록), docker가 없을 때의 상태와 미리 보기 503, 설정 바꾸기(모르는 키·틀린 값 400과 그대로인 파일, 켜기, 예약 실패면 꺼진 채 502, 깨진 설정의 끄기, 일부만 바꾸기 409), 지금 정리하기(202, 겹치면 409, 꺼져 있으면 409, 도는 동안 다른 경로가 바로 답함, 넘기는 환경 변수), 토큰. 도구는 가짜 명령이고 진짜 docker·systemctl과 진짜 설정 폴더를 쓰지 않는다 |
-| [api/test_agents](../../../tests/unit/roboframework/api/test_agents.py) | [2.26 에이전트](#226-에이전트): 목록·일지·상태가 자식에서 읽혀 오고 읽기가 아무것도 만들지 않음, 상태의 `spent`(비용 기록의 자리가 있으면 쓴 원화, 없으면 오류의 종류), 성적표가 기록 없음·꺼짐·켜짐·깨짐을 가르고 아무것도 쓰지 않음(칸마다는 [agents/test_scoreboard_view](../../../tests/unit/roboframework/agents/test_scoreboard_view.py)), 없는 카드 404와 틀린 ID·`status`·`since`의 400, 결정은 결정 파일만 쓰고 카드 파일은 그대로, 틀린 본문 400, 멈춤과 다시 돎, 폴더를 정하지 않음 503, 보호할 자리와 겹침 500 `agents_refused`(쓰지 않음), 토큰 없음 401, 시간 넘김 504, API 프로세스가 `roboframework.agents`와 `roboframework.llm`을 올리지 않음 |
+| [api/test_agents](../../../tests/unit/roboframework/api/test_agents.py) | [2.26 에이전트](#226-에이전트): 목록·일지·상태가 자식에서 읽혀 오고 읽기가 아무것도 만들지 않음, 상태의 `spent`(비용 기록의 자리가 있으면 쓴 원화, 없으면 오류의 종류), 성적표가 기록 없음·꺼짐·켜짐·깨짐을 가르고 아무것도 쓰지 않음(칸마다와 비용의 상태는 [agents/test_scoreboard_view](../../../tests/unit/roboframework/agents/test_scoreboard_view.py)), 없는 카드 404와 틀린 ID·`status`·`since`의 400, 결정은 결정 파일만 쓰고 카드 파일은 그대로, 틀린 본문 400, 멈춤과 다시 돎, 폴더를 정하지 않음 503, 보호할 자리와 겹침 500 `agents_refused`(쓰지 않음), 토큰 없음 401, 시간 넘김 504, API 프로세스가 `roboframework.agents`와 `roboframework.llm`을 올리지 않음 |
 | [api/test_fill_compare](../../../tests/unit/roboframework/api/test_fill_compare.py) | [2.28 체결 견줌](#228-체결-견줌): 하루 문서와 줄의 `name`, 기본 날짜(회차가 있는 가장 늦은 날, 회차가 없으면 오늘의 `no_run`)와 기본 달, 한 달의 요약과 회차 없는 달, `no_run`·`no_bars`·`no_fills`가 서로 다른 200의 문서, 깨진 기록 500 `fill_compare_unreadable`, 일봉을 읽지 못함 500 `daily_bars_unreadable`, 종목 이름, 틀린 날짜·달 400, 데이터 폴더 없음 503, 토큰 없음 401, 오래 걸리는 견줌이 긴급 정지와 계좌 경로를 막지 않음, 시간 넘김 504, 답 없는 자식 500, 주문 기록이 바이트까지 그대로 |
 | [api/test_cli](../../../tests/unit/roboframework/api/test_cli.py) | [4. 켜기](#4-켜기): 토큰 파일의 권한 600과 끝낼 때 지움, 밖 주소 거부, 환경 변수 없음, 두 번째 API(같은 포트·다른 포트)가 먼저 켠 토큰을 건드리지 않음, 자기 토큰일 때만 지움, 포트 충돌의 4 |

@@ -10,6 +10,7 @@ import json
 import random
 from collections import Counter
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -30,11 +31,12 @@ from roboframework.agents.scores import (
     recommend,
     summarize,
     todays_version,
+    version_cost_rows,
     version_costs,
 )
 from roboframework.agents.weekly import summary_text, weekly_summary
 from roboframework.llm import Completion, LLMClient, LLMTier, Spent, Usage
-from roboframework.llm.client import LLMError, LLMFailure
+from roboframework.llm.client import LLMError, LLMFailure, LLMLimit
 
 KST = dt.timezone(dt.timedelta(hours=9))
 OPENED = dt.datetime(2026, 12, 30, 12, tzinfo=KST)
@@ -506,6 +508,34 @@ def test_a_version_that_never_gets_an_answer_does_not_starve_the_other(two: Path
     assert "222" not in text and "11" not in text and text.count("1") >= len(ran) // 3, text
 
 
+@pytest.mark.parametrize("ending", ["bad_answer", "network", "limit", "no_answer"])
+def test_a_run_that_ended_normally_has_a_whole_cost_record(paths: AgentPaths, ending: str) -> None:
+    """실행기가 스스로 끝낸 실행의 기록은 어떻게 끝났어도 `ok`다: 답의 모양이 틀림, 다시 묻기가 연결에서 실패함, 다시 묻기가
+    한도에 걸려 실행이 끝남, 답을 하나도 받지 못함.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
+    """
+    class Ending(_LLM):
+        def _complete(self, messages, max_output_tokens, options):
+            found = super()._complete(messages, max_output_tokens, options)
+            if ending == "bad_answer":
+                return replace(found, text="not json")
+            if ending == "no_answer" or (ending == "network" and len(self.sent) > 1):
+                raise LLMError("down", kind=LLMFailure.NETWORK)
+            if ending == "limit" and len(self.sent) > 1:
+                raise LLMError("cap", kind=LLMFailure.BUDGET, limit=LLMLimit.MONEY)
+            return found
+
+    llm = Ending()
+    _round(paths, MONDAY, llm)
+    assert llm.sent
+    result = json.loads((paths.runs_dir("model") / "000001" / "result.json").read_text())
+    row = version_cost_rows(paths)[0]
+    answers = sum(result["calls"].values())
+    assert (row["state"], row["spent_krw"]) == ("ok", 7.0 * answers)
+    assert (answers, row["checked"]) == {"bad_answer": (2, 2), "network": (1, 2), "limit": (1, 2), "no_answer": (0, 0)}[ending]
+
+
 def test_costs_and_dropped_proposals_are_split_by_version(two: Path, paths: AgentPaths) -> None:
     """쓴 돈과 버린 비율을 판마다 나눈다. 다시 물은 것도 든다. 보내는 자료는 두 판이 같고 판정과 고르기의 앞뒤에도 같으며, 판의 번호와 바꾼 까닭, 겨룸과 성적은
     보내는 글에 없다.
@@ -536,5 +566,7 @@ def test_costs_and_dropped_proposals_are_split_by_version(two: Path, paths: Agen
     assert len(data) == 1
     for word in ("SECRETREASON", "model:1", "model:2", "contest", "version", "passed", "worse", "2027-W01", "random"):
         assert word not in json.dumps([llm.sent for llm in llms]), word
+    assert {row["arm"]: row["state"] for row in version_cost_rows(paths)} == {
+        "model:1": "ok", "model:2": "ok", "model:3": "none"}
     (paths.runs_dir("model") / "000001" / "calls.jsonl").write_text("{\n{}\n")
     assert len(version_costs(paths)) == 1  # 읽지 못한 실행이 든 판은 모자란 합을 보이지 않는다

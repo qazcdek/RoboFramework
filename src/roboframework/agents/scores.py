@@ -616,6 +616,94 @@ def version_costs(paths: AgentPaths) -> dict[str, dict[str, float]]:
     return {arm: total for arm, total in found.items() if arm not in broken and math.isfinite(total["spent_krw"])}
 
 
+def version_cost_rows(paths: AgentPaths) -> list[dict[str, Any]]:
+    """판마다의 비용의 상태와 값. 성적표와 겨룸의 기록은 보지 않는다. `state`는 `none`(그 판으로 돈 실행이 없음), `ok`,
+    `broken`(읽지 못했거나 빠진 기록이 있음)이고, `ok`가 아니면 값은 모두 None이다. 어느 판의 것인지 알 수 없는 실행이 하나라도
+    있으면 모든 판이 `broken`이다. 줄은 돌릴 수 있는 판과 기록이 있는 판이다. 읽기만 하고, 기록이 어떻게 깨졌어도 오류를 내지 않는다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
+    """
+    versions = {digest: version for version, digest in prompts.PROMPT_PINS.items()}
+    totals: dict[int, dict[str, Any]] = {}
+    broken: set[int] = set()
+    lost = False  # 폴더를 읽지 못했거나, 어느 판의 것인지 모르는 실행이 있음
+    folder = paths.runs_dir("model")
+    try:
+        names = sorted(name for name in os.listdir(folder) if name.isdigit())
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        names, lost = [], True
+    for name in names:
+        version = None
+        try:
+            try:
+                digest = (read_json(folder / name / "run.json", _MAX_BYTES) or {})["prompt_sha256"]
+                if not re.fullmatch("[0-9a-f]{64}", digest):
+                    raise ValueError("prompt_sha256")
+            except Exception:
+                # 실행 기록을 쓰기 앞에 죽은 폴더에는 부른 것도 없다. 부른 것이 있으면 어느 판의 돈인지 모른다.
+                lost |= any(read_lines(folder / name / file, _MAX_BYTES) for file in ("calls.jsonl", PLAN_FILE))
+                continue
+            version = versions.get(digest)
+            if version is None:
+                continue  # 판으로 적히지 않은 글로 돈 실행이다. 어느 판의 합에도 들지 않는다.
+            total = totals.setdefault(version, {"spent_krw": 0.0, "unknown_calls": 0, "checked": 0, "dropped": 0})
+            for key, value in _run_costs(folder / name).items():
+                total[key] += value
+        except Exception:
+            if version is None:
+                lost = True
+            else:
+                broken.add(version)
+    found = []
+    for version in sorted({*known_versions(), *totals}):
+        total = totals.get(version)
+        bad = lost or version in broken or (total is not None and max(total.values()) > MAX_NUMBER)
+        values: dict[str, Any] = dict.fromkeys(("spent_krw", "unknown_calls", "checked", "dropped", "drop_rate"))
+        if total is not None and not bad:
+            values |= total | {"drop_rate": total["dropped"] / total["checked"] if total["checked"] else None}
+        found.append({"arm": f"model:{version}", "version": version,
+                      "state": "broken" if bad else "none" if total is None else "ok", **values})
+    return found
+
+
+def _run_costs(folder: Path) -> dict[str, float]:
+    # 실행 하나의 비용. 셈할 수 없는 값이 있거나, 끝 기록(result.json)과 견주어 빠진 줄이 있으면 오류다(모자란 합을 내지 않는다).
+    calls = read_lines(folder / "calls.jsonl", _MAX_BYTES)
+    plan = [line for line in read_lines(folder / PLAN_FILE, _MAX_BYTES) if "checked" in line or "dropped" in line]
+    values = [call.get("cost_krw") for call in calls]
+    costs = [float(value) for value in values if value is not None]
+    if any(isinstance(value, bool) for value in values) or not all(0 <= cost <= MAX_NUMBER for cost in costs):
+        raise AgentFileError("a call has a wrong cost")
+    if not all(_is_count(line.get("dropped")) and _is_count(line.get("checked")) and line["dropped"] <= line["checked"]
+               for line in plan):
+        raise AgentFileError("a plan has wrong counts")
+    checked, dropped = (sum(line[name] for line in plan) for name in ("checked", "dropped"))
+    if checked and not calls:
+        raise AgentFileError("the calls of a run are missing")
+    if os.path.lexists(folder / "result.json"):
+        found = read_json(folder / "result.json", _MAX_BYTES)
+        answered = [found["calls"][name] for name in ("free", "paid")]
+        if not all(map(_is_count, answered)) or sum(call.get("outcome") == "ok" for call in calls) < sum(answered):
+            raise AgentFileError("the calls of a run are missing")
+        # 답을 하나라도 받고 끝난 실행은 검사한 수를 적은 줄을 남긴다(EngineEvolution.md 2.3).
+        if sum(answered) and not plan or any(_is_cut(folder / name) for name in ("calls.jsonl", PLAN_FILE)):
+            raise AgentFileError("the last line of a run is missing")
+    return {"spent_krw": sum(costs), "checked": checked, "dropped": dropped,
+            "unknown_calls": sum(call.get("cost_krw") is None and not str(call.get("outcome")).startswith("refused:")
+                                 for call in calls)}
+
+
+def _is_count(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _is_cut(path: Path) -> bool:
+    # 줄바꿈 없이 끝난 파일인지. read_lines는 그런 끝 줄을 버린다.
+    return path.is_file() and not (path.read_bytes() or b"\n").endswith(b"\n")
+
+
 def summarize(paths: AgentPaths) -> dict[str, Any] | None:
     """주간 요약과 `show`에 쓸 것: 팔마다의 지표와 줄이 없는 수, 겨룸의 수(마감 앞과 마감에 판정함, 판정 없이 닫음, 진행
     중)와 마지막 겨룸. 성적표도 겨룸도 없으면 None,

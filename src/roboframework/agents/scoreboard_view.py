@@ -28,7 +28,8 @@ _WEEK_FIELDS = ("week", "n", "n_control", "difference")
 
 def scoreboard_view(paths: AgentPaths, settings: AgentSettings, *, now: dt.datetime) -> dict[str, Any]:
     """성적표의 문서. `records`는 `none`(기록 없음), `ok`, `broken`(깨짐)이고, 꺼져 있는지는 `enabled`다. 읽지 못한 쪽의
-    칸은 비우고 `unreadable`에 이름을 적는다. 아무것도 쓰지 않는다.
+    칸은 비우고 `unreadable`에 이름을 적는다. 판마다의 비용(`costs`)은 `records`와 따로 읽고 줄마다 상태가 있다. 아무것도
+    쓰지 않는다.
 
     @doc: knowledge/semantic/design/EngineApi.md#226-에이전트
     """
@@ -48,7 +49,8 @@ def scoreboard_view(paths: AgentPaths, settings: AgentSettings, *, now: dt.datet
     return {
         "now": now.isoformat(), "enabled": settings.model_agent,
         "records": "broken" if "records" in unreadable else "none" if parts is None else "ok",
-        **(parts or {"arms": [], "weekly": {}, "contests": None, "contest": None}), "versions": versions,
+        **(parts or {"arms": [], "weekly": {}, "contests": None, "contest": None}),
+        "costs": scores.version_cost_rows(paths), "versions": versions,
         "week": None if usage is None else {
             "week": week_of(now), "model": {"used": usage.model_runs, "cap": settings.model_share},
             "random": {"used": usage.random_runs, "cap": settings.weekly_random_runs},

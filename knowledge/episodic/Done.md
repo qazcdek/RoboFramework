@@ -3,6 +3,36 @@
 이 문서는 끝난 작업의 상세 기록이다. 최신 기록이 맨 위에 온다. 기록 형식은 [작업 관리 규칙](../procedural/TaskRule.md#5-기록-형식)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 닫힌 마일스톤의 기록은 [작업 관리 규칙](../procedural/TaskRule.md#47-완료-기록-보관)에 따라 보관 문서로 옮긴다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다. 보관 문서: [완료 보관 M0](Done-M0.md), [완료 보관 M1](Done-M1.md), [완료 보관 M2](Done-M2.md).
 
 
+## I92 성적표 API가 판마다의 비용의 상태를 가르지 않음: 비용 기록이 없음과 읽지 못함이 모두 `null`이고, 성적표나 겨룸 기록이 아직 없으면 쌓인 비용이 응답에 없다. 있던 칸은 그대로 두고 더하기만 한다(EngineApi.md 2.26.1, 앱 담당이 PR #9에서 알림)
+
+- 시작일: 2026-12-27
+- 완료일: 2026-12-27
+- 근거 문서: 없음
+- 참고 자료: 없음
+- 관련 이슈: 없음
+
+### 계획
+- 아직 없음
+
+### 진행 기록
+- 2026-12-27: 작업을 시작했다.
+- 2026-12-27: 완료 절차의 `facts` 절차: 없음
+- 2026-12-27: 완료 절차의 정본 병합: EngineApi.md 2.26.1, EngineEvolution.md 2.3
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `knowledge/episodic/Board.md`, `knowledge/semantic/design/EngineApi.md`, `knowledge/semantic/design/EngineEvolution.md`, `knowledge/semantic/design/EngineTrading.md`, `knowledge/semantic/design/Experiments.md`, `src/roboframework/experiments/allocation.py`, `src/roboframework/experiments/candidates.py`, `src/roboframework/experiments/exploration_run.py`, `src/roboframework/experiments/exploration_slot.py`, `src/roboframework/experiments/portfolio_confirmation.py`, `src/roboframework/experiments/portfolio_holdout.py`, `src/roboframework/experiments/targets.py`, `src/roboframework/trading/bundle_month.py`, `src/roboframework/trading/bundle_sources.py`, `src/roboframework/trading/cli.py`, `tests/unit/roboframework/experiments/test_allocation.py`, `tests/unit/roboframework/experiments/test_candidates.py`, `tests/unit/roboframework/experiments/test_live_allocation.py`, `tests/unit/roboframework/experiments/test_portfolio_holdout.py`, `tests/unit/roboframework/trading/test_bundle_month.py`, `tests/unit/roboframework/trading/test_cli.py`
+
+### 결과
+- 성적표 API에 판마다의 비용과 상태(costs: none, ok, broken)를 더했다. 있던 칸은 그대로다.
+- 다시 볼 문서 절: knowledge/semantic/design/EngineApi.md#226-에이전트 ↔ src/roboframework/agents/scoreboard_view.py#scoreboard_view: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineApi.md#2261-성적표 ↔ src/roboframework/agents/scoreboard_view.py#scoreboard_view: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/bundle_month.py#Bundle: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/bundle_month.py#BundleMarks: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/bundle_month.py#BundleMonthError: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/bundle_month.py#Condition: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/bundle_month.py#MonthSources: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/bundle_month.py#TradingDayCalendar: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/bundle_month.py#read_bundle: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/bundle_month.py#read_marks: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/bundle_month.py#same_bundle: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달 ↔ src/roboframework/trading/journal.py#RECORD_KINDS: 문서 절이 바뀌었다. 구현이 아직 맞는지 다시 본다; knowledge/semantic/design/EngineTrading.md#93-목표-파일 ↔ tests/unit/roboframework/trading/test_cli.py#test_targets_read_daily_targets_file: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Experiments.md#55-운용-시도 ↔ src/roboframework/experiments/allocation.py#AllocationSetting: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Experiments.md#56-그날의-목표-비중 ↔ src/roboframework/experiments/targets.py#make_daily_targets: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Experiments.md#563-1층이-없음인-날의-현금-목표 ↔ src/roboframework/experiments/targets.py#make_daily_targets: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Experiments.md#58-탐색-자리 ↔ src/roboframework/experiments/exploration_slot.py#ExplorationBook: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Experiments.md#58-탐색-자리 ↔ tests/unit/roboframework/experiments/test_live_allocation.py#test_a_candidate_on_trial_gets_its_share: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다; knowledge/semantic/design/Experiments.md#6-명령줄 ↔ src/roboframework/experiments/cli.py#main: 심볼이 바뀌었다. 문서 절이 아직 맞는지 다시 본다
+
+### 검증
+- agents·api 시험 689개 통과, 평가자 재확인 238개 통과
+
+
 ## I50 켈리 참고 범위에 100%에서 자르기 전의 값도 적기. 20종목으로 나누면 분산이 작아 위쪽이 거의 늘 100%로 잘린다(E425)
 
 - 시작일: 2026-12-26
