@@ -101,11 +101,17 @@ class TelegramFolder:
     def lock_file(self) -> Path:
         return self._folder / LOCK_FILE_NAME
 
-    def post_text(self, text: str) -> Path:
-        """글 하나를 보낼 함에 둔다."""
+    def post_text(self, text: str, *, buttons: list[list[list[str]]] | None = None, offer: str | None = None) -> Path:
+        """글 하나를 보낼 함에 둔다. `buttons`(다시 학습의 알림의 버튼)와 `offer`(봇이 보낼 때 달 버튼의 이름, 14.8)는
+        주었을 때만 적고, 다시 학습의 창구를 끈 봇은 보지 않는다."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text must be a non-empty str")
-        return self._post({"kind": "text", "text": text})
+        content: dict[str, Any] = {"kind": "text", "text": text}
+        if buttons:
+            content["buttons"] = buttons
+        if offer is not None:
+            content["offer"] = offer
+        return self._post(content)
 
     def post_confirmation(
         self, request_id: str, text: str, *, expires_at: datetime, supersedes: str | None = None, again: bool = False

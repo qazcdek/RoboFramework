@@ -176,7 +176,7 @@ _RETRAIN_SWAP = "ROBOFRAMEWORK_RETRAIN_SWAP"
 RETRAIN_JOB = AgentJob("retrain", "roboframework.agents.retrain", (dt.time(20, 55),), 5 * 3600 + 300, "retrain",
                        args=("night",))
 # 저녁의 살핌. 밤의 부름과 같은 잠금을 쥐므로 20:55 앞에 꼭 끝나야 한다: 늦어도 18:15에 시작해 한도(2시간 35분)로 20:50,
-# 끝내는 여유 1분까지 20:51이다. 정한 때에 시작하면 한도는 코드가 계산을 그치는 20:40보다 뒤다.
+# 끝내는 여유 1분까지 20:51이다. 정한 때에 시작하면 한도는 코드가 계산을 그치는 20:25보다 뒤다.
 # @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
 RETRAIN_EVENING = AgentJob("retrain-evening", "roboframework.agents.retrain", (dt.time(18, 10),), 2 * 3600 + 35 * 60,
                            "retrain", args=("evening",), grace=dt.timedelta(minutes=5))
@@ -549,9 +549,8 @@ def build_units(environ: Mapping[str, str], *, python: str, working_dir: Path) -
             f"WorkingDirectory={_escape(str(working_dir))}",
             f"ExecStart={exec_start} run {job.name}",
         ]
-        if job not in RETRAIN_JOBS:  # 다시 학습의 실패는 에이전트 폴더에 적지 않는다(18.9).
-            # 끝난 뒤 갈래만 적는다(18.8). 앞의 `-`는 이 명령의 실패가 단위의 결과를 바꾸지 않게 한다.
-            lines.append(f"ExecStopPost=-{exec_start} ended {job.name}")
+        # 끝난 뒤 갈래만 적는다(18.8, 18.9). 앞의 `-`는 이 명령의 실패가 단위의 결과를 바꾸지 않게 한다.
+        lines.append(f"ExecStopPost=-{exec_start} ended {job.name}")
         lines += [f'Environment="{name}={_escape(value)}"' for name, value in unit_environment(job, environ).items()]
         lines += [
             "KillMode=control-group",
@@ -657,8 +656,8 @@ class AgentScheduler:
         return [name for name in names if name not in later or (self.directory / name).exists()]
 
     def has_retrain(self) -> bool:
-        """다시 학습의 타이머가 하나라도 깔려 있는가."""
-        return any((self.directory / job.timer).exists() for job in RETRAIN_JOBS)
+        """다시 학습의 단위 파일이 하나라도 있는가. 까는 도중에 죽어 서비스의 파일만 남은 것도 있는 것이다."""
+        return any((self.directory / name).exists() for job in RETRAIN_JOBS for name in (job.service, job.timer))
 
     def _timers(self) -> list[str]:
         return self.known([*timer_names(), *(job.timer for job in RETRAIN_JOBS)])
@@ -871,13 +870,12 @@ def run_ended(
     @doc: knowledge/semantic/design/Deploy.md#188-실패로-끝난-단위의-기록
     """
     from roboframework.agents.errors import AgentFileError, AgentRefused
-    from roboframework.services.agent_failures import note_ended
+    from roboframework.services.agent_failures import note_ended, note_retrain_ended
 
-    if name in [job.name for job in RETRAIN_JOBS]:
-        say("the retraining is not noted in the agents folder")
-        return EXIT_OK
+    # 다시 학습의 실패는 다시 학습 폴더에만 적는다. 에이전트가 읽는 폴더에 흔적을 남기지 않는다(18.9).
+    note = note_retrain_ended if name in [job.name for job in RETRAIN_JOBS] else note_ended
     try:
-        noted = note_ended(job_named(name).name, environ, now=now)
+        noted = note(job_named(name).name, environ, now=now)
     except (AgentRefused, AgentFileError, OSError, ValueError) as error:
         say(f"cannot note the failed unit: {type(error).__name__}")
         return EXIT_FAILED
@@ -1027,7 +1025,7 @@ def run_cli(
             check_environment(env)
             files = build_units(env, python=python, working_dir=working_dir or Path.cwd())
             if RETRAIN_JOB.timer not in files and scheduler.has_retrain():
-                raise ValueError(f"{_RETRAIN_DIR} is not set but the retrain timer is installed; set it, or run"
+                raise ValueError(f"{_RETRAIN_DIR} is not set but unit files of the retraining are installed; set it, or run"
                                  " agents uninstall first to turn the retraining off")
             ledger = prepare_confirmation_ledger(env, dry_run=True)
             control = prepare_control(env, dry_run=True)

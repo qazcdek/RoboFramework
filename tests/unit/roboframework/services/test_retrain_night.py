@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -20,12 +21,17 @@ from roboframework.agents.env import AGENT_ENV
 from roboframework.agents.execute import OVERRUN_SECONDS
 from roboframework.agents.retrain_change import check_at
 from roboframework.agents.retrain_state import RetrainPlaces, retrain_night
+from roboframework.allocation import KisCostModel
+from roboframework.backtest import ResearchSettings
+from roboframework.backtest.external import EXTERNAL_COLUMNS
 from roboframework.secrets.store import SecretPaths, SecretStore
 from roboframework.services import agent_schedule as schedule
-from roboframework.services import retrain_ready
+from roboframework.services import retrain_notices, retrain_ready
 from roboframework.services.docker_cleanup import CommandResult
 
 KST = dt.timezone(dt.timedelta(hours=9))
+SETTINGS = ResearchSettings(cost_model=KisCostModel.bankis(), initial_cash=Decimal(10_000_000),
+                            calibrated_architectures=()).to_json()
 TIMER, SERVICE = "roboframework-agent-retrain.timer", "roboframework-agent-retrain.service"
 EVENING = ("roboframework-agent-retrain-evening.timer", "roboframework-agent-retrain-evening.service")
 OWN = {"ROBOFRAMEWORK_RETRAIN_DIR", "ROBOFRAMEWORK_RETRAIN_SWAP"}
@@ -56,10 +62,10 @@ def on(tmp_path: Path) -> dict[str, str]:
     @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
     """
     for name in ("home", "agents", "journal", "screenings", "llm", "homework", "trading", "confirmations", "holdouts",
-                 "gate", "allocations", "data/marketdata/daily_raw"):
+                 "gate", "allocations", "data/marketdata/daily_raw/KR"):
         (tmp_path / name).mkdir(parents=True)
     (tmp_path / "homework" / "compute.lock").touch(mode=0o600)
-    (tmp_path / "research.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "research.json").write_text(SETTINGS, encoding="utf-8")
     (tmp_path / "holidays.json").write_text(json.dumps({"2026": [], "2027": []}), encoding="utf-8")
     store = SecretPaths(key_file=tmp_path / "agentkeys" / "secrets.key", store_file=tmp_path / "agentkeys" / "secrets.json")
     SecretStore(store).set("GEMINI_FREE_API_KEY", "not-a-real-key")
@@ -122,7 +128,9 @@ def test_units_appear_only_with_the_folder(on: dict[str, str]) -> None:
     for name, limit in ((SERVICE, 18300), (EVENING[1], 9300)):
         service = more[name].splitlines()
         assert {"KillMode=control-group", "TimeoutStopSec=60s", f"RuntimeMaxSec={limit}"} <= set(service)
-        assert not any(line.startswith(("ExecStopPost", "ExitType", "RemainAfterExit", "SendSIGKILL")) for line in service)
+        assert not any(line.startswith(("ExitType", "RemainAfterExit", "SendSIGKILL")) for line in service)
+        job = name.removeprefix("roboframework-agent-").removesuffix(".service")
+        assert f'ExecStopPost=-"/venv/bin/python" -m roboframework.services agents ended {job}' in service
 
 
 def test_only_its_unit_gets_the_retraining_names(on: dict[str, str]) -> None:
@@ -154,7 +162,7 @@ def test_the_limit_is_after_the_code_cuts_and_before_the_morning() -> None:
 
 
 def test_the_evening_is_over_before_the_night() -> None:
-    """저녁의 살핌은 저녁으로 세는 때에 불리고, 한도는 코드가 계산을 그치는 20:40보다 뒤이며, 가장 늦게 불려 한도와 멈추는
+    """저녁의 살핌은 저녁으로 세는 때에 불리고, 한도는 코드가 계산을 그치는 20:25보다 뒤이며, 가장 늦게 불려 한도와 멈추는
     여유를 다 써도 밤의 20:55 앞에 끝난다(같은 `run.lock`을 쥔다).
 
     @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
@@ -165,7 +173,7 @@ def test_the_evening_is_over_before_the_night() -> None:
     check = check_at(fired)
     assert check is not None and check.slot.endswith("evening")
     limit = dt.timedelta(seconds=job.max_seconds)
-    assert fired + limit > dt.datetime(2027, 1, 4, 20, 40, tzinfo=KST)
+    assert fired + limit > dt.datetime(2027, 1, 4, 20, 25, tzinfo=KST)
     assert fired + job.grace + limit + dt.timedelta(seconds=60) < night
 
 
@@ -261,15 +269,26 @@ def test_a_failed_install_leaves_no_retrain_timer(on: dict[str, str]) -> None:
     assert sorted(path.name for path in schedule.unit_dir(on).iterdir()) == sorted(schedule.unit_names())
 
 
-def test_a_failure_is_not_noted_where_agents_read(on: dict[str, str]) -> None:
-    """다시 학습의 실패는 에이전트 폴더에 적지 않는다.
+def test_a_failure_is_told_once_and_not_where_agents_read(on: dict[str, str]) -> None:
+    """다시 학습의 실패는 다시 학습 폴더에 단위마다 하루 한 번 적혀 봇이 사람에게 알릴 글이 되고, 에이전트 폴더에는 적지
+    않는다. 잘 끝났거나 멈추라는 말을 듣고 끝난 것은 적지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
     """
     failed = {**on, "SERVICE_RESULT": "timeout", "EXIT_STATUS": "TERM"}
-    for name in ("retrain", "retrain-evening"):
-        assert cli("ended", failed, FakeSystemctl(), job=name)[0] == 0
+    root = Path(on["ROBOFRAMEWORK_RETRAIN_DIR"])
+    for result, status in (("success", "0"), ("exit-code", "143")):
+        assert cli("ended", {**on, "SERVICE_RESULT": result, "EXIT_STATUS": status}, FakeSystemctl(), job="retrain")[0] == 0
+    assert not root.exists()
+    for now in (NOW, NOW + dt.timedelta(hours=1), NOW + dt.timedelta(days=1)):
+        for name in ("retrain", "retrain-evening"):
+            assert cli("ended", failed, FakeSystemctl(), job=name, now=now)[0] == 0
+    assert root.stat().st_mode & 0o777 == 0o700
+    texts = [retrain_notices.write_up(notice, root, is_auto=False)[0] for notice in retrain_notices.read_notices(root)]
+    assert len(texts) == 4 and all("시간 한도" in text for text in texts)
+    assert "저녁(18:10)" in texts[1] and "roboframework-agent-retrain-evening" in texts[1]
     assert list(Path(on["ROBOFRAMEWORK_AGENTS_DIR"]).iterdir()) == []
+    assert cli("ended", without(failed), FakeSystemctl(), job="retrain")[0] == 1
 
 
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze is not here")
@@ -331,7 +350,7 @@ def test_the_check_tells_what_to_fix(on: dict[str, str], monkeypatch: pytest.Mon
     (base / "holidays.json").write_text(json.dumps({"2027": []}), encoding="utf-8")
     (base / "allocations").rmdir()
     data = base / "data" / "marketdata"
-    (data / "daily_raw" / "2026.parquet").write_bytes(b"x" * 100)
+    (data / "daily_raw" / "KR" / "2026.parquet").write_bytes(b"x" * 100)
     (data / "minute").mkdir()
     (data / "minute" / "big").write_bytes(b"x" * 10_000)
     usage = shutil.disk_usage(base)
@@ -343,6 +362,70 @@ def test_the_check_tells_what_to_fix(on: dict[str, str], monkeypatch: pytest.Mon
     assert retrain_ready.run_check(on, now=NOW, say=lambda line: None, gpus=lambda: "") == 1
     monkeypatch.setattr(shutil, "disk_usage", lambda path: usage._replace(free=200))
     assert look(on)["남은 디스크"].state == "ok"
+    # 아직 등록하지 않았으면 있을 수 있는 자료를 모두 센다.
+    (data / "flow" / "KR" / "short").mkdir(parents=True)
+    (data / "flow" / "KR" / "short" / "2026.parquet").write_bytes(b"x")
+    flow = look(on)["남은 디스크"]
+    assert (flow.state == "ok") == ("short" not in {column.dataset.value for column in EXTERNAL_COLUMNS.values()})
+    assert "등록된 정책이 없어" in flow.detail
+
+
+def test_the_check_reads_inside(on: dict[str, str]) -> None:
+    """시세 폴더 안의 읽을 수 없는 종류나 파일, 연구 설정이 아닌 파일은 문제다. 배울 때 읽지 않는 분봉은 보지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
+    """
+    data = Path(on["ROBOFRAMEWORK_DATA_DIR"]) / "marketdata"
+    for name in ("minute", "flow", "daily_adjusted/KR"):
+        (data / name).mkdir(parents=True)
+    file = data / "daily_adjusted" / "KR" / "2026.parquet"
+    file.write_bytes(b"x")
+    os.chmod(data / "minute", 0)
+    assert look(on)["시세 폴더"].state == "ok"
+    os.chmod(data / "flow", 0)
+    os.chmod(file, 0)
+    found = look(on)["시세 폴더"]
+    assert found.state == "problem" and str(data / "flow") in found.detail and str(file) in found.detail
+    for name in ("minute", "flow"):
+        os.chmod(data / name, 0o700)
+    for text in ("{", "[]", '{"version": 1}'):
+        Path(on["ROBOFRAMEWORK_RESEARCH_SETTINGS"]).write_text(text, encoding="utf-8")
+        assert look(on)["연구 설정 파일"].state == "problem"
+    assert "GPU가 없어도 된다" in retrain_ready.check_retrain(on, now=NOW, gpus=lambda: "보이지 않음")[-1].detail
+
+
+def test_the_check_looks_at_the_requests_folder(on: dict[str, str], tmp_path: Path) -> None:
+    """봇의 요청 폴더가 없으면 알리기만 하고, 링크나 파일이거나 쓸 수 없으면 문제다.
+
+    @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
+    """
+    root = Path(on["ROBOFRAMEWORK_RETRAIN_DIR"])
+    root.mkdir(mode=0o700)
+    requests = root / "requests"
+    assert look(on)["버튼의 요청 폴더"].state == "note"
+    requests.mkdir(mode=0o700)
+    assert look(on)["버튼의 요청 폴더"].state == "ok"
+    os.chmod(requests, 0o500)
+    assert look(on)["버튼의 요청 폴더"].state == "problem"
+    requests.rmdir()
+    requests.symlink_to(tmp_path / "gone")
+    assert look(on)["버튼의 요청 폴더"].state == "problem"
+    requests.unlink()
+    requests.write_text("")
+    assert look(on)["버튼의 요청 폴더"].state == "problem"
+
+
+def test_install_refuses_a_service_left_by_a_cut_install(on: dict[str, str]) -> None:
+    """까는 도중에 죽어 서비스의 파일만 남았어도 변수 없이 까는 것은 거절하고, 빼면 지워진다.
+
+    @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
+    """
+    folder = schedule.unit_dir(on)
+    folder.mkdir(parents=True)
+    (folder / EVENING[1]).write_text("[Service]", encoding="utf-8")
+    assert cli("install", without(on), FakeSystemctl())[0] == 2
+    assert cli("uninstall", without(on), FakeSystemctl())[0] == 0 and list(folder.iterdir()) == []
+    assert cli("install", without(on), FakeSystemctl())[0] == 0
 
 
 def test_the_check_is_two_when_off_or_misplaced(on: dict[str, str]) -> None:

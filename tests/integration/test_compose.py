@@ -36,6 +36,7 @@ TRADING_POLICY_POINTER_FILE = DEPLOY / "compose.trading.policy-pointer.yaml"
 TRADING_FEEDBACK_FILE = DEPLOY / "compose.trading.feedback.yaml"
 TRADING_AGENTS_FILE = DEPLOY / "compose.trading.agents.yaml"
 TRADING_CONFIRMATIONS_FILE = DEPLOY / "compose.trading.confirmations.yaml"
+TRADING_RETRAIN_FILE = DEPLOY / "compose.trading.retrain.yaml"
 TRADING_BUNDLE_FILE = DEPLOY / "compose.trading.bundle.yaml"
 REALTIME_FILE = DEPLOY / "compose.realtime.yaml"
 REALTIME_SECRETS_FILE = DEPLOY / "compose.realtime.secrets.yaml"
@@ -637,7 +638,7 @@ def test_trading_config_connects_the_account_risk_and_telegram_folders(tmp_path:
 
 
 def test_policy_pointer_overlay_mounts_only_the_live_folder(tmp_path: Path) -> None:
-    """13.7.5절: 덧붙임 구성은 목표 컨테이너에만 live 폴더를 폴더째 읽기 전용으로 붙이고 그 변수만 바꾼다. `.env`에
+    """13.7.5절: 덧붙임 구성은 목표와 매매 컨테이너에만 live 폴더를 폴더째 읽기 전용으로 붙이고 그 변수만 바꾼다. `.env`에
     폴더를 적고 덧붙임 구성을 하나라도 빼먹으면 목표 서비스의 시작 검사가 까닭과 함께 거절한다.
 
     @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
@@ -663,7 +664,12 @@ def test_policy_pointer_overlay_mounts_only_the_live_folder(tmp_path: Path) -> N
     assert _volumes(after["targets"]) == {**_volumes(before["targets"]), "/policy": (str(live), True)}
     assert after["targets"]["environment"] == {
         **before["targets"]["environment"], "ROBOFRAMEWORK_POLICY_POINTER": "/policy"}
-    assert {k: v for k, v in after.items() if k != "targets"} == {k: v for k, v in before.items() if k != "targets"}
+    # 매매 컨테이너는 지난달의 묶음을 굳힐 때 다시 배운 정책의 폴더를 읽는다(13.13).
+    assert _volumes(after["trading"]) == {**_volumes(before["trading"]), "/policy": (str(live), True)}
+    assert after["trading"]["environment"] == {
+        **before["trading"]["environment"], "ROBOFRAMEWORK_POLICY_POINTER": "/policy"}
+    others = [name for name in before if name not in ("targets", "trading")]
+    assert set(after) == set(before) and all(after[name] == before[name] for name in others)
 
     # 컨테이너 안에서 보이는 자리로 바꿔 목표 서비스의 시작 검사를 부른다. 붙지 않은 자리는 없는 폴더다.
     (live / "current.json").write_text("{}")
@@ -801,6 +807,43 @@ def test_bundle_overlay_gives_the_records_to_the_trading_service_read_only(tmp_p
     new = {name: value for name, value in given.items() if name not in before["trading"]["environment"]}
     # 두 구간 시험은 변수 없이 시도 기록의 옆 폴더로 찾는다.
     assert {value for value in new.values() if value != "on"} == set(added) - {"/research/policy_tests"}
+
+
+def test_retrain_overlay_lets_the_bot_write_only_the_requests(tmp_path: Path) -> None:
+    """14.8절: 기본 구성의 봇에는 `.env`에 값이 있어도 다시 학습의 것이 없다. 덧붙임 구성은 봇에만 다시 학습 폴더를 읽기
+    전용으로, 그 안의 `requests/`만 쓰기로 붙인다. 에이전트 창구의 구성과 함께 줄 수 있다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {k: v for k, v in _folders(tmp_path).items() if not k.startswith("KIS_")}
+    for name in ("targets", "trading", "risk", "telegram", "agents", "retrain"):
+        (tmp_path / name).mkdir()
+        env[f"ROBOFRAMEWORK_{name.upper()}_DIR"] = str(tmp_path / name)
+    (tmp_path / "risk" / "risk.toml").write_text("")
+    for name, file in (("RESEARCH_SETTINGS", "research.json"), ("MARKET_HOLIDAYS", "holidays.json")):
+        (tmp_path / file).write_text("{}")
+        env[f"ROBOFRAMEWORK_{name}"] = str(tmp_path / file)
+    env |= {"TELEGRAM_CHAT_ID": "1", "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""}
+    env["ROBOFRAMEWORK_COLLECTION_USER"] = _host_user()
+
+    before = compose_config(TRADING_FILE, env)
+    assert compose_config(TRADING_FILE, {**env, "ROBOFRAMEWORK_TELEGRAM_RETRAIN": "on"}) == before
+    assert not any("RETRAIN" in name for service in before.values() for name in service["environment"])
+    after = compose_config(TRADING_FILE, env, TRADING_RETRAIN_FILE)
+    assert {name: item for name, item in after.items() if name != "telegram"} == {
+        name: item for name, item in before.items() if name != "telegram"}
+    folder = str(tmp_path / "retrain")
+    added = {"/retrain": (folder, True), "/retrain/requests": (f"{folder}/requests", False)}
+    assert _volumes(after["telegram"]) == {**_volumes(before["telegram"]), **added}
+    # 다시 학습의 폴더가 없어도 봇은 뜬다. 봇의 다른 폴더는 앞과 같이 없으면 뜨지 않는다.
+    for volume in after["telegram"]["volumes"]:
+        assert volume.get("bind", {}).get("create_host_path", True) == (volume["target"] in added)
+    assert after["telegram"]["environment"] == {
+        **before["telegram"]["environment"], "ROBOFRAMEWORK_TELEGRAM_RETRAIN": "on",
+        "ROBOFRAMEWORK_RETRAIN_DIR": "/retrain", "ROBOFRAMEWORK_RETRAIN_SWAP": "off"}
+    both = compose_config(TRADING_FILE, {**env, "ROBOFRAMEWORK_RETRAIN_SWAP": "auto"}, TRADING_AGENTS_FILE, TRADING_RETRAIN_FILE)
+    assert added.items() <= _volumes(both["telegram"]).items() and "/agents" in _volumes(both["telegram"])
+    assert both["telegram"]["environment"]["ROBOFRAMEWORK_RETRAIN_SWAP"] == "auto"
 
 
 def test_agents_overlay_mounts_the_agents_folder_on_the_bot_only(tmp_path: Path) -> None:

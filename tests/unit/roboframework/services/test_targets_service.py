@@ -751,6 +751,26 @@ def test_the_policy_pointer_replaces_the_numbers(tmp_path: Path, caplog: pytest.
     assert "layer 1 attempt 33 (the policy pointer, policy of 2027-01)" in caplog.text
 
 
+def test_a_refused_retrained_policy_is_marked(tmp_path: Path) -> None:
+    """가리키는 파일로 만들 때의 `no_policy`에만 까닭의 이름이 결과 파일에 따로 남는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1484-아침의-거부-알림
+    """
+    setup = Setup(tmp_path)
+    _allocated(tmp_path, setup)
+    live = _live(tmp_path / "live")
+    setup.settings = TargetsServiceSettings.from_env({
+        **_environ(tmp_path, setup), "ROBOFRAMEWORK_TARGETS_MODELS_DIR": str(tmp_path / "models"),
+        POLICY_POINTER_ENV: str(live)})
+    for reason, extra in (("no_policy", {"reason": "no_policy"}), ("no_attempt", {})):
+        setup.loop = TargetsLoop(setup.settings, setup._run, setup.stop, clock=lambda: setup.now)
+        setup.result = CommandResult(4, json.dumps({"targets": None, "reason": reason, "message": "x"}), "")
+        setup.writes_file = False
+        setup.at(_kst(DAY, 7, 30))
+        assert read_result(setup.settings.targets_dir, DAY) == {"status": "failed", "detail": f"{reason}: x", **extra}
+        (setup.settings.targets_dir / "service" / f"{DAY}.json").unlink()
+
+
 @pytest.mark.parametrize(("is_on", "content", "changes", "detail"), [
     (True, DEPLOYED, {}, None),
     (True, BY_TRIAL, {}, "가리키는 파일의 정책으로 만들지 않은 목표"),

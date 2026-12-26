@@ -343,6 +343,23 @@ def test_failed_targets_stop_the_day(tmp_path: Path) -> None:
     assert world.texts() == ["[모의매매] 2027-01-04 목표를 만들지 못해 오늘은 주문하지 않는다: stale: prices are old"]
 
 
+def test_only_a_refused_retrained_policy_offers_the_way_back(tmp_path: Path) -> None:
+    """가리키는 파일의 정책이 `no_policy`로 거부된 날의 알림에만 되돌리기의 표시가 붙는다. 글은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1484-아침의-거부-알림
+    """
+    for name, reason, extra in (("plain", None, {}), ("retrained", "no_policy", {"offer": "rollback"})):
+        (tmp_path / name).mkdir()
+        world = World(tmp_path / name)
+        result = {"day": DAY.isoformat(), "status": "failed", "detail": "no_policy: x"} | ({"reason": reason} if reason else {})
+        path = world.settings.targets_dir / "service" / f"{DAY}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result), encoding="utf-8")
+        world.at(kst(DAY, 7, 30))
+        assert world.outbox() == [{
+            "kind": "text", "text": "[모의매매] 2027-01-04 목표를 만들지 못해 오늘은 주문하지 않는다: no_policy: x", **extra}]
+
+
 def test_failed_dry_run_sends_no_confirmation(tmp_path: Path) -> None:
     """미리 보기가 실패하면 확인 요청을 보내지 않고 그날 멈춘다.
 

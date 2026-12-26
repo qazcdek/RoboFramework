@@ -339,6 +339,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_agent_schedule](../../../tests/unit/roboframework/services/test_agent_schedule.py) | 18절 에이전트 예약(임시 홈 폴더와 가짜 systemctl, 진짜 systemd에 설치하지 않음): 단위 파일의 형식(절과 키, `KillMode=control-group`, `Persistent=false`, 시간대, `systemd-analyze calendar`가 있으면 읽힘), 예약표의 때와 `OnCalendar`가 같음, 07:00~09:10과 장중에는 어떤 때도 없음, 늦은 부르기와 막는 때는 건너뜀, 환경에 허락한 이름만 들고 금지한 변수·원래 키 저장소는 빠짐, 틀린 값과 없는 변수는 `2`, 숙제 폴더가 다르면 `2`, 미리 보기는 쓰지도 부르지도 않음, 설치 실패는 되돌림, 멈추기·지우기는 이 도구의 단위만, 부르기는 어느 요일에도 계산 잠금을 쥐지도 만들지도 않음, 모델 회차는 개장일 20:30·휴장일 09:30에만 돎, 운용 회차는 월요일 18:25에 한 번이고 한도까지 돌아도 다른 회차와 저녁 일봉에 걸리지 않으며 매매 관문·확인 장부의 폴더를 받지 않고 진짜 회차가 꺼짐·`lists_missing`에서 `0`으로 끝남, 운용 회차의 단위가 없는 컴퓨터의 멈춤·`quiet`·지우기는 앞과 같고 다시 설치하다 실패하면 새 타이머만 끔, 늦은 `quiet`는 멈추지 않음, 실행기가 숙제 때문에 이어서 쉰 까닭을 상태에 보임, 실행기만 죽어도 묶음 전체가 끝나는 단위 설정, 신호 넘기기, 1층 확인 장부의 폴더(없으면 권한 700의 빈 폴더로 만들고 회차의 점검이 `empty`로 읽음, 있으면 내용·권한을 바꾸지 않고 넓은 권한과 읽지 못함을 알림, 미리 보기는 만들지 않음, 회차가 받는 폴더와 겹침(링크 포함)·폴더 아님·위 폴더 없음은 `2`, 변수가 없으면 출력이 같음, 변수는 `model` 단위에만), 문서의 점검 명령이 금지한 변수를 모두 뺌. |
 | [test_engine_api](../../../tests/unit/roboframework/services/test_engine_api.py) | 17절 엔진 API 띄우기(가짜 docker, 실제로 띄우지 않음): 폴더가 같으면 띄우고 키는 넘기지 않음, 계좌·위험 관리·목표 폴더나 위험 관리 파일 이름이 다르면 `5`, 링크를 거친 같은 폴더는 같음, 데이터 폴더가 다르면 경고, 셸과 환경 변수 파일이 다르면 `5`, 셸에만 있는 값을 씀, 컨테이너가 없거나 docker가 없거나 꺼졌으면 띄움, 권한 없음은 `5`, 이미 떠 있음(check `0`, run `3`)과 잠금 파일, 포트 `4`, 설정 오류 `2`, 위험 관리 폴더 없음은 경고, 환경 변수 파일 읽기 규칙, 명령줄, 멈췄거나 만들어지기만 한 컨테이너의 폴더가 다르면 `5`(같으면 `stopped`), 매매 컨테이너를 모두 견줌, Docker가 꺼지면 견주지 못했다는 경고, 이미 떠 있어도 폴더가 다르면 `5`가 먼저. 시도 기록·운용 시도 기록·시험 구간 폴더와 운용 시도 번호를 있을 때만 넘기고 시도 기록 폴더가 없으면 경고. 모델 화면만 쓰는 값이 틀리거나 셸과 다르거나 폴더가 없으면 막지 않고 빼고 경고. 나눈 키 파일 경로 넷을 넘김(아직 없어도, 틀리면 빼고 경고). 가짜는 [FakeDocker](../../../tests/unit/roboframework/services/test_engine_api.py#FakeDocker), [World](../../../tests/unit/roboframework/services/test_engine_api.py#World), [world](../../../tests/unit/roboframework/services/test_engine_api.py#world) 픽스처다. |
 | [test_bundle_settle](../../../tests/unit/roboframework/services/test_bundle_settle.py) | 13.13 지난달의 묶음 굳히기(가짜 명령과 가짜 시계): 부르는 때와 수, 세는 달이 없으면 알리지 않음, 글마다의 때, 수치와 자리를 싣지 않음, 실패·예외·멈춤·쓰지 못함과 열 번의 한도, 같은 글은 한 번, 빈 폴더를 하나씩 붙인 달은 진짜 명령으로도 굳지 않음, 끄면 앞과 같음 |
+| [test_telegram_retrain](../../../tests/unit/roboframework/services/test_telegram_retrain.py) | 14.8 다시 학습의 알림과 버튼(가짜 HTTP, 다시 학습의 코드가 쓴 파일과 읽은 요청으로 두 쪽의 약속을 봄) |
 | [test_session_check](../../../tests/unit/roboframework/services/test_session_check.py) | 13.9 회원 로그인 확인(가짜 check-session): 상태마다의 상태 글과 사람이 할 일만 알림, 같은 까닭은 하루 한 번(다시 켜도), 닿지 않음·시간 초과는 둘째 날에 알림, 결과 읽기(시간 초과, 명령이 없는 옛 판, 읽을 수 없는 출력), 옛 판은 알리지 않음, 예외를 밖으로 내지 않음, 상태 파일, 로그에 표준 오류와 예외의 글을 남기지 않음, 상태 파일을 쓰지 못해도 되풀이하지 않음(메모리), 멈춤 신호에 끊긴 확인은 세지 않음, 사람의 일 알림의 `다음 거래일에 함께 올린다`. 가짜는 [Checker](../../../tests/unit/roboframework/services/test_session_check.py#Checker)와 [checker](../../../tests/unit/roboframework/services/test_session_check.py#checker) 픽스처다. 매매 고리 쪽(07:40 하루 한 번·휴장일에도, 올리기가 꺼지면 하지 않음, 올리기 앞의 첫 시도에서만, 사람이 할 일이면 올리기를 건너뛰고 알림을 겹치지 않음, 느린 확인이 주문을 늦추지 않음, 확인 실패에도 매매, 아침 확인이 도는 동안 장 마감 뒤 단계를 미룸, 스레드를 못 띄워도 고리가 그대로, 끊긴 확인을 다시 함)은 test_trading_service, `/status`와 `status`의 상태 글은 test_telegram_service와 test_cli가 본다. |
 | [test_session_check_command](../../../tests/unit/roboframework/services/test_session_check_command.py) | 13.9를 진짜 `python -m roboframework.trading check-session --json`과 이어 본다. 매매 서비스처럼 새 프로세스로 부르고, 서버는 127.0.0.1에서만 듣는 가짜 Supabase([FakeSupabase](../../../tests/unit/roboframework/services/test_session_check_command.py#FakeSupabase), [supabase](../../../tests/unit/roboframework/services/test_session_check_command.py#supabase) 픽스처)다. 키 보관소와 홈 폴더는 임시 폴더다([Account](../../../tests/unit/roboframework/services/test_session_check_command.py#Account), [account](../../../tests/unit/roboframework/services/test_session_check_command.py#account) 픽스처). 상태 아홉 가지마다 `{"status", "detail"}` 한 줄과 종료 코드(쓸 수 있으면 0, 그 밖은 1)를 읽고, 사람의 일만 알리며, 출력·알림·상태 파일에 이메일, 비밀번호, 토큰이 없음을 본다. |
 | [test_gpu_check](../../../tests/unit/roboframework/services/test_gpu_check.py) | 6.1 GPU 확인(하나가 실패해도 모두 함, PyTorch를 먼저 봄, 글과 JSON이 쓸 수 없는 까닭을 알림, `gpu-check`는 모두 GPU를 쓸 때만 `0`). 이 컴퓨터에 NVIDIA 드라이버와 `cnn`·`trees` 묶음이 있으면 진짜 GPU로 둘 다 계산하는지 보고, 없으면 그 테스트만 건너뛴다. |
@@ -1512,7 +1513,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 - **넘기는 것**: `--policy-pointer <live 폴더> --allocation-dir … --models-dir …`(`AllocationSettings`). `--attempt`, `--allocation`, `--roll-start`는 넘기지 않는다. 운용 시도 기록 폴더는 정책이 나온 시도를 확인하려고 계속 쓴다. 모델 폴더도 꼭 있어야 한다. 모든 날로 다시 배우기(13.7.4)와 함께 켤 수 있고, 그때는 가리키는 파일의 1층이 굳힌 번호를 대신한다.
 - **함께 설정하면 띄울 때 `2`다**: `ROBOFRAMEWORK_ALLOCATION_TRIAL`, `ROBOFRAMEWORK_ALLOCATION_START`, 번호가 든 `ROBOFRAMEWORK_TARGETS_ATTEMPT`. 어느 쪽을 쓰려는지 알 수 없으므로 고르지 않는다.
 - **`ROBOFRAMEWORK_TARGETS_ATTEMPT=none`만은 이긴다.** 가리키는 파일을 읽지 않고 현금 목표를 낸다. 13.7.4와 같은 까닭으로, 다른 설정이 틀렸다고 보유를 팔지 못하는 일을 막는다. **`none`으로 바꿀 때는 이 덧붙임 구성과 모든 날로 배우는 구성을 함께 뺀다.** 두면 `live` 폴더나 장부가 없을 때 컨테이너가 뜨지 않아 종목을 팔지 못한다. `ROBOFRAMEWORK_POLICY_POINTER`는 남아 있어도 막지 않는다.
-- **띄울 때 보는 것**: 폴더가 있고 그 안의 `current.json`을 읽을 수 있어야 한다. 아니면 `2`다. 빈 자리나 틀린 폴더, 주인이 달라 읽지 못하는 것을 07:30 전에 안다. 내용은 목표 명령이 날마다 본다. 깨졌거나 정책과 맞지 않으면 그날은 `no_policy`로 `failed`이고, 앞의 정책이나 번호로 바꾸지 않는다.
+- **띄울 때 보는 것**: 폴더가 있고 그 안의 `current.json`을 읽을 수 있어야 한다. 아니면 `2`다. 빈 자리나 틀린 폴더, 주인이 달라 읽지 못하는 것을 07:30 전에 안다. 내용은 목표 명령이 날마다 본다. 깨졌거나 정책과 맞지 않으면 그날은 `no_policy`로 `failed`이고, 앞의 정책이나 번호로 바꾸지 않는다. 이때만 결과 파일에 `"reason": "no_policy"`가 더 적혀, 매매 서비스의 알림에 되돌리기 버튼이 달린다(14.8.4).
 - **덧붙임 구성을 빼먹으면 뜨지 않는다.** 기본 구성은 `.env`의 `ROBOFRAMEWORK_POLICY_POINTER`를 호스트의 경로 그대로 넘긴다. 붙이지 않은 컨테이너에는 그 경로가 없으므로 이 변수의 이름과 빠진 구성을 말하고 `2`다. 덧붙임 구성은 같은 변수를 `/policy`로 바꾼다. 운용 시도 구성만 빼먹으면 운용 시도 기록 폴더가 없어 역시 `2`다. 빈칸이면 켜지 않은 것이다.
 - **시작 로그**: `layer 1 and the policy: the policy pointer (attempt 33, policy of 2027-01)`([pointed_text](../../../src/roboframework/services/targets.py#pointed_text)). 내용을 읽을 수 없거나(깊게 겹쳐 읽지 못하는 것도) 달이 없는 달(`2027-13`)이면 `(unreadable)`이다.
 - **결과를 한 번 더 본다.** 켰으면 `allocation.source`가 `"deployed"`인 목표만, 껐으면 그것이 아닌 목표만 `done`이다. 켰을 때는 `full_history` 칸이 있는지도 설정과 맞아야 한다. 아니면 `failed`이고 매매 서비스는 그날 주문하지 않는다. 이 검사는 결과 파일을 쓰는 목표 서비스가 한다. 매매 서비스는 `done`만 받는다.
@@ -1520,7 +1521,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
   - 운용 시도도 가리키는 파일도 쓰지 않는 서비스는 `allocation` 칸이 있는 목표를 받지 않는다. 운용 시도의 번호로 만든 그날 파일이 남아 있어도 목표 명령은 같은 까닭으로 그대로 돌려주기 때문이다. 글은 `운용 시도를 쓰지 않는데 운용 시도로 만든 목표`다. 번호를 준 서비스는 앞과 같다(다른 번호의 파일은 목표 명령이 거절함).
   - 까닭의 글은 `가리키는 파일의 정책으로 만들지 않은 목표`와 `가리키는 파일을 껐는데 그 정책으로 만든 목표`다. 띄울 때 그런 파일이 이미 있으면 시작 로그에도 경고한다.
 - **승인 글**: `목표: 다시 배운 강화학습 정책(2027-01의 것, 운용 시도 7번의 설정)으로 정했다(<포트폴리오> <비중>, …, 현금 <비중>).` 달은 `allocation.deployed.month`다. 있는 달의 `YYYY-MM`이 아니면 `어느 달의 것인지 모름`이라 적는다. 운용 시도의 번호로 만든 목표의 글은 그대로다. 매매 이미지가 만드는 글이라 매매 컨테이너도 새 이미지여야 한다. 옛 이미지는 `강화학습 운용 시도 7번으로 정했다`라 적는다.
-- **컨테이너**: 덧붙임 구성 [deploy/compose.trading.policy-pointer.yaml](../../../deploy/compose.trading.policy-pointer.yaml)이 호스트의 `ROBOFRAMEWORK_POLICY_POINTER`(다시 학습 폴더의 `live`)를 목표 컨테이너에만 `/policy`에 읽기 전용으로 붙인다. **폴더째 붙인다.** 파일 하나를 붙이면 바꿔 넣은 새 파일이 보이지 않는다. 다시 학습 폴더의 다른 것(`work`, `shadow`, `reports`, `requests`)은 붙이지 않는다. `live`의 주인은 `ROBOFRAMEWORK_COLLECTION_USER`와 같아야 읽힌다.
+- **컨테이너**: 덧붙임 구성 [deploy/compose.trading.policy-pointer.yaml](../../../deploy/compose.trading.policy-pointer.yaml)이 호스트의 `ROBOFRAMEWORK_POLICY_POINTER`(다시 학습 폴더의 `live`)를 목표와 매매 컨테이너의 `/policy`에 읽기 전용으로 붙이고 두 컨테이너에 그 변수를 준다. 매매 컨테이너는 지난달의 묶음을 굳힐 때(13.13) 다시 배운 정책의 폴더(`policies/<이름>`)로 견줌의 답을 찾는 데만 쓴다. 이 구성을 주지 않으면 두 컨테이너가 앞과 같다. **폴더째 붙인다.** 파일 하나를 붙이면 바꿔 넣은 새 파일이 보이지 않는다. 다시 학습 폴더의 다른 것(`work`, `shadow`, `reports`, `requests`)은 붙이지 않는다. `live`의 주인은 `ROBOFRAMEWORK_COLLECTION_USER`와 같아야 읽힌다.
 
 **넘어가는 차례**(사람이 한다. 다시 학습 설계 9.2의 1~4로 정책을 등록한 뒤).
 
@@ -1770,6 +1771,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
   3. `bundle`(1층 실험, 규칙), `trading_days`와 `traded_days`, `conditions`의 까닭이 아는 사실과 맞는지 본다. 합격한 1층을 쓰는 달인데 `qualified`의 까닭이 `prediction:not_accepted`이면 장부의 자리가 틀린 것이다. 맞지 않으면 켜지 않고 경로를 고친다.
   4. 맞으면 같은 구성으로 매매 컨테이너를 다시 띄운다.
+- **다시 배운 정책의 달**: 가리키는 파일로 목표를 만들면(13.7.5) 그 덧붙임 구성이 매매 컨테이너에도 `ROBOFRAMEWORK_POLICY_POINTER`를 준다. 빠뜨리면 견줌이 모름(`not_set`)으로 남아 굳지 않는다. 견줌의 답은 다시 배운 정책의 폴더가 남아 있는 동안에만 만들 수 있다(지금 것, 바로 앞 것, 사람이 등록한 것만 남는다).
 - **실전 계좌를 켜기 앞에는 `live`를 먼저 잇는다**([EngineEvolution.md 7.4](EngineEvolution.md#74-실제-돈까지의-차례)). 잇지 않고 켜면 진 달이 진 것이 아니게 저절로 굳는다.
 
 **부르는 때.** 다음 달 **첫 거래일이 지난 뒤의 거래일부터**, 저녁 18:10([SETTLE_TIME](../../../src/roboframework/services/bundle_settle.py#SETTLE_TIME)) 뒤다. 보통 다음 달의 둘째 거래일 저녁이다. 첫 거래일 저녁에는 `bundle settle`이 늘 거절한다(그날 안에 풀리는 문제와 지난달 마지막 날의 원주가를 기다린다). 그날의 장 마감 뒤 단계(13.8)가 끝난 뒤이고, 끝나지 않으면 22:00 뒤다. 지난달 하나만 본다. 서비스가 한 달 내내 꺼져 있어 지나친 달은 사람이 부른다.
@@ -1832,6 +1834,7 @@ uv run --env-file .env python -m roboframework.services run telegram
 | `TELEGRAM_CHAT_ID` | 없음(꼭 필요) | 등록된 대화. 이 대화의 명령과 버튼만 받는다(연결이 거른다). |
 | `ROBOFRAMEWORK_TRADING_DIR`, `ROBOFRAMEWORK_RISK_SETTINGS` | 없음 | `/status`, `/halt`, `/resume`이 부르는 명령에 그대로 넘긴다. 없으면 그 명령이 오류를 내고 그 글을 답한다. |
 | `ROBOFRAMEWORK_TELEGRAM_FEEDBACK` | 없음(끔) | `on`이면 글 받기(피드백, 14.6)를 켠다. 비었거나 `off`면 끈다. 그 밖의 값은 설정 오류다. 켜면 `ROBOFRAMEWORK_TRADING_DIR`이 꼭 필요하다(그날의 상태를 읽는다). |
+| `ROBOFRAMEWORK_TELEGRAM_RETRAIN`, `ROBOFRAMEWORK_RETRAIN_DIR`, `ROBOFRAMEWORK_RETRAIN_SWAP` | 없음(끔) | 다시 학습의 알림과 버튼(14.8). |
 
 ### 14.2 하나만 받기
 
@@ -1855,11 +1858,13 @@ uv run --env-file .env python -m roboframework.services run telegram
 
 | 경로 | 쓰는 쪽 | 내용 |
 | --- | --- | --- |
-| `outbox/<나노초 시각>-<프로세스 번호>-<차례>.json` | 매매 서비스 | 보낼 것 하나. `{"kind": "text", "text"}`, `{"kind": "confirmation", "request_id", "text", "expires_at"}`, `{"kind": "order_list", "request_id", "texts": [글…], "expires_at"}`(아침 목록, 13.5.2. 버튼 없이 글을 차례로 보낸다). 피드백을 켰을 때만 확인 요청에 `"supersedes": <앞 요청>`이 붙고, 목표가 바뀌어 다시 묻는 확인 요청에는 `"again": true`가 붙고(13.5.3), `{"kind": "close_confirmation", "request_id", "note"}`(그날의 버튼을 닫음, 13.11.2)가 온다 |
+| `outbox/<나노초 시각>-<프로세스 번호>-<차례>.json` | 매매 서비스 | 보낼 것 하나. `{"kind": "text", "text"}`, `{"kind": "confirmation", "request_id", "text", "expires_at"}`, `{"kind": "order_list", "request_id", "texts": [글…], "expires_at"}`(아침 목록, 13.5.2. 버튼 없이 글을 차례로 보낸다). 피드백을 켰을 때만 확인 요청에 `"supersedes": <앞 요청>`이 붙고, 목표가 바뀌어 다시 묻는 확인 요청에는 `"again": true`가 붙고(13.5.3), `{"kind": "close_confirmation", "request_id", "note"}`(그날의 버튼을 닫음, 13.11.2)가 온다. 다시 학습을 켰을 때만 글에 `"offer": "rollback"`(매매 서비스, 14.8.4)이나 `"buttons": [[[글, 값], …], …]`(봇 자신이 둠, 14.8.2)이 붙는다. 창구를 끈 봇은 두 칸을 보지 않고 글만 보낸다 |
 | `feedback/sent/<request_id>.json` | 봇 | 아침 목록을 다 보냈다는 표시 `{"request_id", "sent_at"}`. 매매 서비스가 주문 단계에서 있는지만 본다(13.5.2). |
 | `answers/<request_id>.json` | 봇 | 버튼 응답. `{"request_id", "decision": "approved"\|"rejected", "expired", "answered_at"}`. 처음 답만 남는다(연결이 두 번째 답을 무시한다). |
 | `failed/` | 봇 | 보낼 수 없는 것(틀린 모양, 만료, 텔레그램이 `400`으로 거절)을 옮겨 둔다. |
 | `feedback/held/`, `feedback/inbox/`, `feedback/sent/`(버튼 메시지), `feedback/bot_polled.json` | 봇 | 글 받기를 켰을 때만(14.6). 모양은 [텔레그램 피드백 설계 14.1](EngineFeedback.md#141-표시-파일)과 14.6 |
+| `retrain/told.json` | 봇 | 다시 학습의 창구를 켰을 때만(14.8.2). 보낼 함에 옮긴 알릴 일의 표시 |
+| `retrain/trouble.json` | 봇 | 다시 학습의 창구에 탈이 났을 때만(14.8.6). 알린 까닭과 때 |
 | `agents/outbox/`, `agents/sent/<id>.json`, `agents/failed/` | 봇과 그 자식 프로세스 | 에이전트 창구를 켰을 때만(14.7.3). 창구의 보낼 함, 주간 요약을 보낸 표시, 보내지 못한 것 |
 | `bot_state.json` | 봇 | 연결의 상태 파일(받기 위치와 보낸 확인 요청) |
 | `bot.lock` | 봇 | 14.2의 잠금 |
@@ -2127,6 +2132,113 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 - 긴급 정지와 승인은 이 알림과 다른 스레드라 기록이 없거나 깨지거나 자식이 멈춰도 그대로다.
 
 시험은 [test_agent_failures](../../../tests/unit/roboframework/services/test_agent_failures.py)다(18.8의 기록과 함께).
+
+### 14.8 다시 학습의 알림과 버튼(켤 때만)
+
+한 달마다의 다시 학습([다시 학습 설계](EngineRetrain.md))이 적은 알릴 일을 사람에게 보내고, 버튼(`이번에는 바꾸지 않기`, `이전 모델로 되돌리기`)을 믿는 코드가 읽을 요청 파일로 바꾼다(그 설계 [5.4](EngineRetrain.md#54-켜기-알림-버튼), [8.3](EngineRetrain.md#83-한-달을-넘길-때-버튼-두-번째-등록), 9절의 단계 7). 코드는 [telegram_retrain](../../../src/roboframework/services/telegram_retrain.py)의 [RetrainDesk](../../../src/roboframework/services/telegram_retrain.py#RetrainDesk)와 글을 만드는 [retrain_notices](../../../src/roboframework/services/retrain_notices.py)다.
+
+- **봇은 모델을 바꾸지 않는다.** 다시 학습 폴더에 쓰는 것은 `requests/`의 요청뿐이다. 무엇으로 바꿀지는 살핌(18:10, 20:55)의 코드가 자기 상태로 정한다.
+- **수익률은 사람에게만 간다.** 글은 텔레그램 폴더의 보낼 함을 거쳐 사람에게만 가고, 에이전트의 폴더와 그 자식, 글을 해석하는 LLM에는 넘기지 않는다.
+- 실전에 넣기 버튼(`rt:s`)은 없다(다시 학습 설계의 단계 8).
+
+#### 14.8.1 켜기와 붙이는 폴더
+
+처음은 꺼져 있다. [RETRAIN_BOT_ENV](../../../src/roboframework/services/telegram_retrain.py#RETRAIN_BOT_ENV)(`ROBOFRAMEWORK_TELEGRAM_RETRAIN`)가 `on`일 때만 켠다([RetrainBotSettings](../../../src/roboframework/services/telegram_retrain.py#RetrainBotSettings)). 비었으면 이 모듈을 가져오지 않고 연결에 주는 인자, 받기, 보내기가 앞과 같다. 켰는데 값의 모양이 틀리거나 폴더를 쓸 수 없어도 봇은 뜨고, 이 창구만 쉬며 까닭을 한 번 알린다(14.8.6).
+
+컨테이너에서는 덧붙임 구성 [deploy/compose.trading.retrain.yaml](../../../deploy/compose.trading.retrain.yaml)을 줄 때만 켜진다. 기본 구성은 세 변수를 봇에 넘기지 않으므로 `.env`에 있어도 꺼져 있다.
+
+- 봇에만 다시 학습 폴더를 **폴더째 읽기 전용**(`/retrain`)으로, 그 위에 `requests/`만 쓰기로 겹쳐 붙인다. 파일 하나씩 붙이지 않는 까닭은 바꿔 넣은 새 파일이 보이지 않기 때문이다.
+- `ROBOFRAMEWORK_RETRAIN_SWAP`은 판정의 글에서 "바꾼다"와 "켜 두었다면 바꿨을 것"을 가르는 데만 쓴다. 예약(18.9)과 같은 `.env`의 값이다. 바꾸면 예약을 다시 깔고 봇도 다시 띄운다.
+
+**켜는 차례.** 18.9의 예약을 깐 뒤에 한다.
+
+1. `<다시 학습 폴더>/requests`를 만든다: `install -d -m 700 <다시 학습 폴더> <다시 학습 폴더>/requests`. 주인은 봇 컨테이너의 사용자(`ROBOFRAMEWORK_COLLECTION_USER`)와 같아야 한다. `agents check retrain`의 "버튼의 요청 폴더"에 표시가 없는지 본다. 빠뜨려도 봇은 뜨지만 버튼을 듣지 못한다(14.8.6).
+2. 지금 매매 구성을 띄운 덧붙임 구성을 모두 그대로 주고 `-f deploy/compose.trading.retrain.yaml`을 더해 다시 띄운다.
+3. `logs telegram`에서 `retraining desk is on`을 보고, 그 뒤에 `the retraining desk has a trouble`이 없는지 본다.
+
+끄려면 이 파일을 뺀 같은 목록으로 다시 띄운다. 봇이 도는 동안 다시 학습 폴더나 `requests/`를 옮기거나 새로 만들지 않는다. 컨테이너는 붙일 때의 폴더를 계속 본다.
+
+#### 14.8.2 알릴 일을 글로
+
+봇은 고리마다(길어야 10초쯤) 아래 파일이 바뀌었는지([file_marks](../../../src/roboframework/services/retrain_notices.py#file_marks)) 보고, 바뀌었으면 새 줄([Notice](../../../src/roboframework/services/retrain_notices.py#Notice), [read_notices](../../../src/roboframework/services/retrain_notices.py#read_notices))을 글([write_up](../../../src/roboframework/services/retrain_notices.py#write_up))로 만들어 보낼 함(14.3)에 둔다([RetrainDesk](../../../src/roboframework/services/telegram_retrain.py#RetrainDesk)의 `post_new`). 보내기, 다시 보내기, 늦은 글의 만든 때는 다른 알림과 같다(14.2). 버튼은 마지막 조각에 단다.
+
+| 파일 | 쓰는 쪽 |
+| --- | --- |
+| `notices.jsonl`([NOTICES_FILE](../../../src/roboframework/services/retrain_notices.py#NOTICES_FILE)) | 다시 학습의 코드 |
+| `untold.jsonl` | 다시 학습의 코드. `notices.jsonl`이 깨져 적을 수 없을 때의 답([9.5](EngineRetrain.md#95-바꾸기와-되돌리기의-코드)). 뒤에 같은 줄이 `notices.jsonl`로 옮겨져도 표시가 같아 한 번만 간다 |
+| `unit_failures.jsonl` | 예약한 단위가 실패로 끝난 뒤의 `agents ended`(18.9) |
+
+- **잃지 않고, 거듭은 드물게.** 보낼 함에 둔 뒤에 그 줄의 표시를 `<텔레그램 폴더>/retrain/told.json`에 적는다. 표시는 이름, 까닭, 적은 때로 만들므로 관문이 닫혔다 열렸다 해도 저마다 한 번씩 간다.
+  - 두고 나서 적기 앞에 꺼지면 다시 켠 뒤 그 글 하나가 한 번 더 간다. 잃는 것보다 낫다.
+  - 표시를 적지 못하는 동안(디스크가 가득 참)에는 더 옮기지 않는다. 다시 켤 때마다 여럿이 거듭 가지 않게 한다.
+  - 보냈는지 모르는 실패는 14.2대로 다시 보낸다. 10번 뒤에는 한 시간마다로 늦추고, 둔 날이 끝나고 12시간도 지나면 `failed/`로 옮긴다.
+- **처음 켤 때**(표시가 없거나 깨짐)에는 이레([FIRST_BACK](../../../src/roboframework/services/telegram_retrain.py#FIRST_BACK))보다 오래된 줄을 보내지 않고 지난 것으로 친다.
+- **판정의 글**은 보고(`reports/<달>.json`, [read_judged](../../../src/roboframework/services/retrain_notices.py#read_judged))에서 만든다: 할 일, 바꾸는 때, 견줌마다 이겼는지와 두 순수익, 차이, 우연의 폭, 견준 날과 매매한 날, 매매하지 않은 날, 비중 차이의 평균, 씨앗의 갈림, 1층의 번호. 코드는 알릴 일을 보고보다 먼저 적으므로, 보고가 아직이면([is_early](../../../src/roboframework/services/retrain_notices.py#is_early)) [REPORT_WAIT](../../../src/roboframework/services/telegram_retrain.py#REPORT_WAIT)(2분)까지 기다리고, 그래도 없으면 수익 없이 보낸다.
+  - 실제 계좌의 수익과 순위 1위의 번호는 보고에 아직 없어 싣지 못한다(engine의 몫).
+- **까닭**은 이름을 사람의 말로 바꾼다([reason_text](../../../src/roboframework/services/retrain_notices.py#reason_text)). 모르는 이름이나 새로 생긴 알릴 일도 버리지 않고 이름 그대로 보낸다. 깨진 줄은 건너뛴다.
+- 폴더를 읽지 못하거나 창구가 예외를 내도 고리는 돈다(`BotLoop`의 `retrain_round`, 14.8.6).
+
+```
+[다시 학습] 2027-02 모의 계좌의 판정: 새로 배운 모델을 더한다.
+다음 살핌(보통 오늘 20:55)에 바꾸고 그다음 거래일부터 쓴다. 막으려면 그 전에 누른다.
+- 새로 배운 후보: 새 모델이 이겼다. 견준 날 18일.
+  새 모델 +1.9%, 이전 모델 +1.2%, 차이 +0.7%. 두 모델의 실력이 같아도 한 달에 ±1.3%쯤은 우연으로 난다(세 번에 두 번은 이 안).
+- 매매하지 않은 날 2일
+- 1층은 시도 33번
+```
+
+(지어낸 수다.)
+
+#### 14.8.3 버튼과 요청 파일
+
+| 버튼 | 붙는 글 | 값 |
+| --- | --- | --- |
+| 이번에는 바꾸지 않기 | 바꾸려는 판정(저절로 바꾸기가 켜졌고 아직 바꾸지 않았을 때) | `rt:n:<판정한 달>:<판정 뒤에 쓸 모델의 지문 앞 16자>` |
+| 이전 모델로 되돌리기([rollback_row](../../../src/roboframework/services/retrain_notices.py#rollback_row)) | 판정, 바꿨다는 글(등록과 되돌리기도), 꺼져 있어 바꾸지 않은 글, 아침의 거부. 돌아갈 모델이 있을 때만 | `rt:b:<가리키는 파일의 month>:<돌아갈 모델의 지문 앞 16자>` |
+
+- 앞말([PREFIX](../../../src/roboframework/services/retrain_notices.py#PREFIX))과 동작([BUTTON_ACTIONS](../../../src/roboframework/services/retrain_notices.py#BUTTON_ACTIONS))은 여기서 정하고, 연결에는 켰을 때만 `button_prefixes`로 준다(14.7.4의 자리). 받기는 [RetrainReceiver](../../../src/roboframework/services/telegram_retrain.py#RetrainReceiver)가 `rt:` 버튼만 [RetrainPress](../../../src/roboframework/services/telegram_retrain.py#RetrainPress)로 가른다. 에이전트 창구와 함께 켜도 섞이지 않는다.
+- **누른 사람**이 등록한 1:1 대화의 사용자가 아니면 버리고 답하지 않는다.
+- **지난 버튼**은 요청을 쓰지 않고 `지난 버튼이라 듣지 않습니다`를 띄운다([parse_button](../../../src/roboframework/services/retrain_notices.py#parse_button)이 가른 [Button](../../../src/roboframework/services/retrain_notices.py#Button)을 [is_stale](../../../src/roboframework/services/retrain_notices.py#is_stale)이 지금의 가리키는 파일([Pointed](../../../src/roboframework/services/retrain_notices.py#Pointed), [read_pointed](../../../src/roboframework/services/retrain_notices.py#read_pointed))과 보고에 견줌). 바뀐 뒤에 누른 막기는 되돌리기로 다뤄지므로 지난 것이 아니다. 상태나 보고를 읽지 못하면 봇이 버리지 않는다. 믿는 코드가 살핌에서 한 번 더 본다.
+- **요청**은 `requests/tg-<받은 번호 12자리>.json`이고 내용은 [9.5](EngineRetrain.md#95-바꾸기와-되돌리기의-코드)의 `{"action", "month", "fingerprint"}`다. 같은 누름이 다시 와도 이름이 같아 두 번 하지 않는다. 아직 처리되지 않은 같은 요청이 있으면 새로 쓰지 않고 그 파일의 수정 시각만 지금으로 바꾼다. 믿는 코드가 그 시각을 되돌리라고 한 때로 보고, 그보다 앞선 기다리는 등록을 버리기 때문이다. 둘이면 둘째가 "지난 버튼"으로 답해 헷갈린다.
+- 요청을 쓴 뒤에 `받았습니다`를 띄운다. 받은 지 [NOTICE_KEEP](../../../src/roboframework/services/telegram_retrain.py#NOTICE_KEEP)(10초)가 지났으면 띄우지 않는다. 쓰지 못했으면 다시 눌러 달라고 띄운다. 아무 알림도 없었으면 다시 누른다. 한 일은 살핌 뒤에 `request:` 알릴 일로 온다.
+
+#### 14.8.4 아침의 거부 알림
+
+가리키는 파일의 정책이 거부된 아침([NO_POLICY](../../../src/roboframework/services/targets.py#NO_POLICY))에는 매매 서비스의 `목표를 만들지 못해 오늘은 주문하지 않는다` 알림에 되돌리기 버튼을 단다.
+
+- 목표 서비스가 가리키는 파일로 만들 때의 `no_policy`에만 결과 파일에 `reason`을 적고, 매매 서비스는 그때만 보낼 함의 글에 `"offer": "rollback"`을 붙인다. 글은 그대로다.
+- 봇이 보낼 때 지금의 가리키는 파일로 버튼과 그 뜻([refusal_line](../../../src/roboframework/services/retrain_notices.py#refusal_line))을 붙인다. 돌아갈 모델이 없거나 창구를 켜지 않았으면 글만 간다.
+- 누르면 그날 18:10의 살핌에 바뀌고 다음 거래일부터 쓰인다. 그날은 주문하지 않는다([8.2](EngineRetrain.md#82-되돌리기와-아침의-거부)).
+
+#### 14.8.5 시험
+
+[test_telegram_retrain](../../../tests/unit/roboframework/services/test_telegram_retrain.py)이 다시 학습의 코드가 쓰는 함수로 알릴 일, 보고, 가리키는 파일을 만들고, 봇이 쓴 요청을 그 코드로 다시 읽는다. 텔레그램에는 닿지 않는다. 구성은 7.2의 해석 시험이, 매매와 목표 서비스의 표시는 저마다의 시험이 본다.
+
+#### 14.8.6 폴더의 탈이 봇을 막지 않게
+
+봇은 긴급 정지와 승인을 받는 유일한 곳이다. 그래서 다시 학습의 폴더나 설정에 탈이 있어도 봇은 뜨고 돌며, 쉬는 것은 이 창구뿐이다.
+
+- **붙일 때**: 두 폴더는 `create_host_path: true`로 붙인다. 없으면 Docker가 root의 755 빈 폴더로 만들어 봇이 뜬다. 상위 폴더를 붙이지 않으므로 봇이 쓸 수 있는 곳은 여전히 `requests/`뿐이다.
+  - 에이전트의 `control/`(14.7)과 다르게 고른 까닭: 빈 `control/`은 `STOP`이 풀린 것으로 읽히지만, 빈 `requests/`는 요청이 없다는 뜻이라 해가 없다.
+- **켤 때**: 폴더가 있는지는 보지 않는다. 값의 모양이 틀리면(상대 경로, 모르는 `SWAP`) 창구만 끄고 봇은 띄운다.
+- **도는 동안**: 고리마다 [find_trouble](../../../src/roboframework/services/telegram_retrain.py#find_trouble)이 폴더를 본다. 없음, 읽거나 쓸 수 없음, 붙인 뒤 호스트에서 지움(링크 수 0), 가득 참이면 탈이다. 알릴 일을 읽지 못했거나 마지막 요청을 쓰지 못한 것도 탈이다. 봇은 다시 학습 폴더에 빠진 폴더를 만들지 않는다.
+- **알림**: [TroubleTeller](../../../src/roboframework/services/telegram_retrain.py#TroubleTeller)가 까닭을 보낼 함에 한 번 둔다. 알린 때를 `<텔레그램 폴더>/retrain/trouble.json`에 적어 다시 켜도 거듭 알리지 않고, 풀렸다 다시 난 같은 탈은 하루([TROUBLE_AGAIN](../../../src/roboframework/services/telegram_retrain.py#TROUBLE_AGAIN))가 지나야 다시 알린다. 풀린 것은 로그에만 남긴다. 텔레그램 폴더까지 가득 차면 알릴 길이 없어 로그에만 남는다.
+
+**고치는 차례.** 까닭을 받았으면 `agents check retrain`으로 자리를 본다.
+
+| 까닭 | 할 일 |
+| --- | --- |
+| Docker가 만들어 주인이 root다 | `sudo chown "$(id -u):$(id -g)" <폴더> <폴더>/requests`와 `chmod 700`. 봇을 다시 띄우지 않아도 다음 고리에 쓴다. 다시 학습 폴더째 root의 것이면 다시 학습도 쓰지 못하므로 꼭 고친다 |
+| 도는 중에 지우거나 옮겼다 | 폴더를 되살리고 봇을 다시 띄운다. 컨테이너는 붙일 때의 폴더를 계속 본다 |
+| 디스크가 가득 찼다 | 비운다. 저절로 다시 쓴다 |
+| 설정이 틀렸다 | `.env`를 고치고 봇을 다시 띄운다 |
+
+**구성으로 막지 못하는 것.** 다시 학습 폴더가 폴더가 아니라 파일이거나, `requests`가 끊긴 링크면 Docker가 붙이지 못해 봇이 뜨지 않는다(실제 Docker로 확인함). 사람이 일부러 만들어야 생기는 모양이다. 상위 폴더를 붙이면 피할 수 있지만 봇이 보는 곳이 넓어지므로 하지 않고, 두 가지로 막는다.
+
+1. 켜기 앞의 점검이 둘 다 문제로 말한다. `requests`가 다른 곳을 가리키는 링크여도 문제다. 그대로 띄우면 봇이 그곳에 쓸 수 있게 된다.
+2. 그래도 뜨지 않으면 `compose.trading.retrain.yaml`을 뺀 같은 목록으로 먼저 띄우고 고친다.
+
+`ROBOFRAMEWORK_RETRAIN_DIR`이 빈 채 이 구성을 주면 `docker compose`가 아무것도 바꾸기 앞에 거절하므로, 돌던 봇은 그대로 돈다.
 
 ## 15. 실시간 호가 서비스
 
@@ -2597,7 +2709,7 @@ uv run python -m roboframework.services agents uninstall                        
 - 위의 여섯과 다섯은 늘 까는 것의 수다. 다시 학습의 두 살핌(18.9)을 깔았으면 `install`, `stop`, `quiet`, `uninstall`이 그 타이머와 서비스도 같은 길로 다루고, `status`에 `retrain-evening`과 `retrain` 줄이 더해진다.
 - **운용 회차의 단위가 없는 컴퓨터**(이 예약을 더하기 앞에 설치했거나 설치하지 않음)는 앞과 같다. `stop`, `quiet`, `uninstall`은 `trade`의 단위 파일이 단위 폴더에 있을 때만 그 이름을 systemctl에 준다([AgentScheduler.known](../../../src/roboframework/services/agent_schedule.py#AgentScheduler.known)). 없는 단위의 이름이 섞이면 systemctl이 실패하기 때문이다. `status`는 `설치됨`으로 두고 그 줄에 `단위 파일이 없음(agents install을 다시 부른다)`을 붙인다. 새 판의 `install`을 부르기 전에는 이 회차가 돌지 않는다.
 - `run <이름>`: 단위가 부르는 명령이다([run_job](../../../src/roboframework/services/agent_schedule.py#run_job), 사람이 부르지 않는다). 18.2의 늦음, 그 때의 날(18.1의 `model`), 막는 때를 보고, 18.4의 새 환경으로 `python -m <모듈>`을 자식으로 띄워 그 종료 코드로 끝난다. 계산 잠금은 쥐지도 만들지도 않는다(18.3). 건너뛰면 `skipped: <late|day|blocked>`를 한 줄 적고 `0`이다. 환경이 틀리면 `2`다. 손으로 에이전트를 한 번 돌릴 때는 그 모듈을 바로 부른다.
-- `ended <이름>`: 서비스의 `ExecStopPost=`가 부르는 명령이다(사람이 부르지 않는다). 실패로 끝났으면 갈래를 기록에 남긴다(18.8). `0`, 남기지 못하면 `1`이다.
+- `ended <이름>`: 서비스의 `ExecStopPost=`가 부르는 명령이다(사람이 부르지 않는다). 실패로 끝났으면 갈래를 기록에 남긴다(18.8, 다시 학습의 두 단위는 18.9). `0`, 남기지 못하면 `1`이다.
 - `quiet`: `quiet` 서비스가 부르는 명령이다([run_quiet](../../../src/roboframework/services/agent_schedule.py#run_quiet)). 07:00에서 20분 안이면 `systemctl --user stop <서비스 다섯>`([AgentScheduler.stop_services](../../../src/roboframework/services/agent_schedule.py#AgentScheduler.stop_services))을 부르고 `stopped the agents for the morning`을 적고 `0`, 늦었으면 아무것도 멈추지 않고 `skipped: late`와 `0`, systemctl이 없거나 실패하면 `1`이다.
 - 로그는 사용자 저널에 남는다: `journalctl --user -u 'roboframework-agent-*'`. 로그아웃한 뒤에도 돌게 하려면 사용자가 한 번 `loginctl enable-linger $USER`를 한다(이 도구는 하지 않는다). Mac은 systemd가 없어 `install`이 `1`이다.
 
@@ -2711,14 +2823,14 @@ uv run python -m roboframework.services agents uninstall                        
 | --- | --- |
 | 지난달의 묶음 굳히기(13.13, 18:10) | 보통 둘째 거래일부터라 판정이 끝나는 첫 거래일과 날이 다르다. 겹쳐도 둘 다 계좌의 기록과 장부를 읽기만 하고, 굳히기는 `<계좌 폴더>/service/bundle/`과 계좌의 굳힌 줄에, 판정은 다시 학습 폴더에만 쓴다. 견줌의 답 폴더도 서로 다르다. 굳히기는 무거운 계산을 하지 않는다 |
 | 에이전트의 첫 수집(17:10, 한도 18:10), 운용 회차(월 18:25), 둘째 수집(19:10), 변환(19:40), 모델 회차(20:30) | LLM을 부르는 가벼운 일이고 계산 잠금을 쥐지 않는다 |
-| 숙제와 휴장일의 실행기 창 | 판정과 검사는 계산 잠금을 쥔 뒤에만 계산한다. 숙제가 먼저이고, 20:40까지 못 쥐면 다음 살핌에 한다 |
-| 저녁 일봉(20:30) | 보통은 그 앞에 끝난다. 계산 잠금을 오래 기다린 저녁에는 20:40까지 겹칠 수 있다. 그 사이 시세 파일이 바뀔 수 있으므로 코드가 계산을 20:30 앞에 그치는 것이 낫다(engine의 몫) |
+| 숙제와 휴장일의 실행기 창 | 판정과 검사는 계산 잠금을 쥔 뒤에만 계산한다. 숙제가 먼저이고, 20:25까지 못 쥐면 다음 살핌에 한다 |
+| 저녁 일봉(20:30) | 코드가 저녁의 계산을 20:25에 그친다. 시세 파일을 쓰기 앞이다 |
 
 **멈춤과 한도.**
 
 | 때 | 누가 | 무엇 |
 | --- | --- | --- |
-| 20:40 | 코드 | 저녁의 계산을 새로 시작하지 않는다. 판정하는 자식은 이때 끊는다 |
+| 20:25 | 코드 | 저녁의 계산을 새로 시작하지 않는다. 판정하는 자식은 이때 끊는다 |
 | 20:45(늦게 불렸으면 20:50까지) | systemd | 저녁의 `RuntimeMaxSec`(2시간 35분). 멈추는 여유 1분까지 20:51이라 밤의 20:55 앞에 `run.lock`이 풀린다 |
 | 01:00 | 코드 | 창의 끝. 걸음을 새로 시작하지 않는다 |
 | 01:30 | 코드 | 그때까지 도는 자식을 세션째 끊는다 |
@@ -2738,16 +2850,20 @@ uv run python -m roboframework.services agents uninstall                        
 | `ROBOFRAMEWORK_TRADING_DIR`, `ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR` | 달의 판정. 계좌의 기록과, 1층을 모든 날로 배웠을 때 자격을 볼 장부 |
 
 - 마지막 줄의 셋은 에이전트에게 금지한 변수(18.4)다. 믿는 코드인 이 두 단위만 예외로 받는다. 에이전트의 다섯 단위와 그 자식에는 이 셋도, 다시 학습의 두 변수도 들지 않는다. 키 보관소의 변수는 이 둘에도 넣지 않는다.
-- **실패를 에이전트 폴더에 적지 않는다.** 두 서비스에는 `ExecStopPost=`(18.8)가 없고, `agents ended`를 이 이름으로 손으로 불러도 적지 않는다. 적으면 에이전트가 읽는 폴더에 다시 학습이 돌았다는 흔적이 남는다([잠금의 차례 6.2](EngineRetrain.md#62-retrainlock은-정한-길이로-쥔다)와 같은 까닭). 그래서 두 단위의 실패는 아직 봇이 알리지 않고(사람이 아는 길은 다시 학습 설계의 단계 7) `agents status`와 `journalctl --user -u 'roboframework-agent-retrain*'`으로 본다. 코드가 스스로 적는 알릴 일은 다시 학습 폴더의 `notices.jsonl`에 있다.
+- **실패는 다시 학습 폴더에만 적고, 사람은 한 번 안다.** 두 서비스의 `ExecStopPost=`도 `agents ended <이름>`(18.8)을 부르지만, 적는 곳이 다르다. 실패로 끝났으면([note_retrain_ended](../../../src/roboframework/services/agent_failures.py#note_retrain_ended)) 다시 학습 폴더의 `unit_failures.jsonl`([RETRAIN_FAILURES_FILE](../../../src/roboframework/services/agent_failures.py#RETRAIN_FAILURES_FILE))에 `{"key": "unit:<이름>:<한국 날짜>", "code": "<갈래>:<값>", "at"}` 한 줄을 더하고, 봇이 읽어 보낸다(14.8.2, 글은 [retrain_failure_text](../../../src/roboframework/services/agent_failures.py#retrain_failure_text)). 같은 단위는 하루에 한 번만 적는다. 멈추라는 말을 듣고 끝난 것(`143`)과 늦어서 건너뛴 것은 실패가 아니다.
+  - 에이전트 폴더에는 적지 않는다. 에이전트가 읽는 폴더에 다시 학습이 돌았다는 흔적이 남기 때문이다([잠금의 차례 6.2](EngineRetrain.md#62-retrainlock은-정한-길이로-쥔다)와 같은 까닭).
+  - 코드가 쓰는 `notices.jsonl`에 섞지 않는다. 그 파일은 `run.lock`을 쥔 코드만 쓴다.
+  - 디스크가 가득 차거나 자리가 틀려 적지 못하면 봇도 모른다. 저널에만 남는다. 봇의 창구(14.8)를 켜지 않았어도 같다. 그때는 `agents status`와 `journalctl --user -u 'roboframework-agent-retrain*'`으로 본다.
+  - 컴퓨터가 꺼져 있어 타이머가 돌지 않은 것은 실패로 적히지 않는다. 정한 밤을 모두 놓치면 다음에 돈 살핌이 그달을 건너뛰었다고 알린다.
 
 **켜기 앞의 점검.** `agents check retrain`이 부르고 두 살핌에 함께 쓴다(환경과 폴더가 같음)([run_check](../../../src/roboframework/services/retrain_ready.py#run_check)). 단위가 받을 환경과 같은 것으로([check_retrain](../../../src/roboframework/services/retrain_ready.py#check_retrain)) 아래를 본다. 배우지 않고, 파일을 만들거나 고치지 않고, 잠금을 쥐지 않는다. 줄([Found](../../../src/roboframework/services/retrain_ready.py#Found))마다 됨, 알림, 문제이고, 문제가 없으면 `0`, 있으면 `1`, 변수가 없거나 자리가 틀리면 `2`다.
 
-- **폴더와 권한**: 다시 학습 폴더와 잠금의 폴더는 이 사용자의 700이거나, 아직 없으면 만들 수 있어야 한다. 시세, 시도 기록, 운용 시도, 에이전트 폴더와 연구 설정 파일은 읽을 수 있어야 한다. 매매 계좌와 두 장부의 폴더는 주지 않아도 배우지만 판정을 못 하므로 알림이다.
+- **폴더와 권한**: 다시 학습 폴더와 잠금의 폴더는 이 사용자의 700이거나, 아직 없으면 만들 수 있어야 한다. 시세, 시도 기록, 운용 시도, 에이전트 폴더는 읽을 수 있어야 한다. 시세 폴더는 안의 종류와 파일까지 본다(배울 때 읽지 않는 분봉과 실시간 자료는 빼고). 연구 설정 파일은 연구 설정으로 읽어 본다. 매매 계좌와 두 장부의 폴더는 주지 않아도 배우지만 판정을 못 하므로 알림이다. 다시 학습 폴더 안의 `requests/`(14.8.6)는 없으면 알리기만 하고, 링크나 파일이거나 쓸 수 없으면 문제다.
 - **휴장일 파일**: 지난달, 이번 달, 다음 달의 해가 모두 있어야 한다. 모르는 해가 끼면 그 밤에는 배우지 않는다.
 - **관문**: 닫혔으면 알림이다. 켜도 되지만 정한 밤에 잠금만 쥐고 배우지 않는다.
 - **잠금 파일**: `compute.lock`이 있고 읽고 쓰기로 열려야 한다(만드는 것은 숙제 서비스, 18.3). `retrain.lock`은 없으면 첫 밤에 만든다. 쥐어 보지는 않는다. 그 순간의 숙제나 실행기를 막지 않기 위해서다.
-- **남은 디스크**: 코드는 사본의 두 배가 없으면 그달을 건너뛴다. 어느 파일을 뜨는지는 등록된 정책이 정하므로, 점검은 시세 폴더에서 분봉과 실시간 자료를 뺀 전부의 두 배를 넉넉한 위 한도로 쓴다.
-- **GPU**: [seen_gpus](../../../src/roboframework/services/retrain_ready.py#seen_gpus)가 `nvidia-smi -L`로 보이는 것만 적는다. 다시 학습은 CPU로만 배우므로([3.3](EngineRetrain.md#33-학습과-창)) 없어도 켤 수 있다. 정말 계산하는지는 `gpu-check`(6.1)로 본다.
+- **남은 디스크**: 코드는 사본의 두 배가 없으면 그달을 건너뛴다. 셀 파일과 넉넉함의 기준은 사본을 뜨는 코드의 `copy_size`와 `disk_is_enough`([9.4](EngineRetrain.md#94-단계-4의-코드))를 그대로 쓴다. 시세 밖의 자료(투자자별 매매 따위) 가운데 무엇을 뜨는지는 등록된 정책의 1층이 정한다. 아직 등록하지 않았거나 등록을 읽지 못하면 있을 수 있는 모두를 센 위 한도이고, 줄에 그렇다고 적는다.
+- **GPU**: [seen_gpus](../../../src/roboframework/services/retrain_ready.py#seen_gpus)가 `nvidia-smi -L`로 보이는 것만 적는다. 다시 학습은 CPU로만 배우므로([3.3](EngineRetrain.md#33-학습과-창)) 없어도 켤 수 있고, 줄에도 그렇게 적는다. 정말 계산하는지는 `gpu-check`(6.1)로 본다.
 
 **켜는 차례.** 리드가 사용자에게 알린 뒤 한다. 18.7의 1(숙제 서비스를 띄움)과 3(폴더와 휴장일 파일)이 끝난 컴퓨터에서 한다.
 
@@ -2756,6 +2872,6 @@ uv run python -m roboframework.services agents uninstall                        
 3. `agents install --dry-run`에서 `roboframework-agent-retrain-evening`과 `roboframework-agent-retrain`의 네 파일을 보고, 다른 다섯 서비스에 `ROBOFRAMEWORK_RETRAIN_DIR`이 없는지 본다.
 4. `agents install`로 켠다. 로그아웃한 밤에도 돌려면 `loginctl enable-linger`가 있어야 한다(18.5).
 
-**끄기.** `agents uninstall`로 모두 뺀 뒤 `.env`에서 변수를 지우고 `agents install`을 다시 부른다. 타이머가 깔린 채 변수만 지우고 `install`을 부르면 `2`로 거절한다. 옛 환경을 담은 단위가 남아 계속 도는 것을 막기 위해서다. 다시 학습 폴더는 지우지 않는다.
+**끄기.** `agents uninstall`로 모두 뺀 뒤 `.env`에서 변수를 지우고 `agents install`을 다시 부른다. 단위 파일이 하나라도 남은 채(까는 도중에 죽어 서비스의 파일만 있는 것도) 변수만 지우고 `install`을 부르면 `2`로 거절한다. 옛 환경을 담은 단위가 남아 계속 도는 것을 막기 위해서다. 다시 학습 폴더는 지우지 않는다.
 
 시험([test_retrain_night](../../../tests/unit/roboframework/services/test_retrain_night.py))은 가짜 systemctl과 임시 폴더로 하고, `systemd-analyze verify`가 있으면 임시 폴더에 쓴 단위 파일을 읽혀 본다. 진짜 systemd에 깔아 보지는 않았다(설치하지 않는 규칙).

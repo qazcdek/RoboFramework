@@ -42,7 +42,7 @@ from roboframework.services.session_check import (
     morning_due,
 )
 from roboframework.services.session_check import HUMAN as SESSION_HUMAN
-from roboframework.services.targets import TARGETS_DIR_ENV, WAITED_FOR, WAITING, existing_path, read_result
+from roboframework.services.targets import NO_POLICY, TARGETS_DIR_ENV, WAITED_FOR, WAITING, existing_path, read_result
 from roboframework.services.telegram_folder import (
     TELEGRAM_DIR_ENV,
     AutoRequest,
@@ -743,7 +743,9 @@ class TradingLoop:
             _LOG.info("targets of %s are %s", day, path)
             return state
         detail = result["detail"] if result["status"] == "failed" else f"목표 파일 {path}이 없음"
-        self._post(f"[매매] {day} 목표를 만들지 못해 오늘은 주문하지 않는다: {detail}")
+        # 다시 배운 정책이 거부된 날이면 봇이 되돌리기 버튼을 단다(14.8.4). 그 밖의 알림은 앞과 같다.
+        offer = {"offer": "rollback"} if result.get("reason") == NO_POLICY else {}
+        self._post(f"[매매] {day} 목표를 만들지 못해 오늘은 주문하지 않는다: {detail}", **offer)
         state = replace(state, targets={"status": "failed", "detail": detail, "at": now})
         self._days.write(state)
         _LOG.error("targets of %s failed: %s", day, detail)
@@ -1477,12 +1479,12 @@ class TradingLoop:
 
     # ---- 도움 ----
 
-    def _post(self, text: str) -> bool:
-        """알림을 보낼 함에 둔다. 두지 못했으면 거짓이다."""
+    def _post(self, text: str, **offer: str) -> bool:
+        """알림을 보낼 함에 둔다. 두지 못했으면 거짓이다. offer는 봇이 달 버튼의 이름이다(14.8.4)."""
         if text.startswith(f"{LIVE_TAG} "):
             text = account_tag(self._settings.trading_dir) + text[len(LIVE_TAG) :]
         try:
-            self._folder.post_text(text)
+            self._folder.post_text(text, **offer)
         except OSError as error:
             _LOG.error("cannot leave a notice in the telegram folder: %s", type(error).__name__)
             return False

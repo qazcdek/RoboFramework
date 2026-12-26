@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from roboframework.services.telegram_agents import AgentsDesk
     from roboframework.services.telegram_agents_bot import AgentsReceiver
     from roboframework.services.telegram_feedback import FeedbackDesk
+    from roboframework.services.telegram_retrain import RetrainDesk
 
 _LOG = logging.getLogger(LOGGER_NAME)
 _KST = Market.KR.timezone
@@ -231,8 +232,11 @@ class BotLoop:
         monotonic: Callable[[], float] | None = None,
         feedback: "FeedbackDesk | None" = None,
         agents: "AgentsDesk | None" = None,
+        retrain: "RetrainDesk | None" = None,
     ) -> None:
         self._bot = bot
+        # 다시 학습의 창구(14.8). None이면(끈 때) 이 기능 전과 같다. 켰으면 bot은 그 버튼을 가리는 받기(RetrainReceiver)다.
+        self._retrain = retrain
         # 에이전트 창구(14.7). None이면(끈 때) 이 기능 전과 같다.
         self._agents = agents
         self._receiver: "AgentsReceiver | None" = None
@@ -270,6 +274,8 @@ class BotLoop:
             wait = self.step()
             if self._agents is not None and not wait:
                 self.agents_round()
+            if self._retrain is not None:
+                self.retrain_round()
             if wait:
                 self._stop.wait(wait)
 
@@ -555,6 +561,22 @@ class BotLoop:
         if error is not None:
             self._note_rate_limit(error)
 
+    def retrain_round(self) -> None:
+        """다시 학습의 창구의 일: 버튼의 짧은 알림을 띄우고 새 알릴 일을 보낼 함에 옮긴다. 보내기는 다음 고리가 한다.
+
+        창구의 어떤 실패도 고리를 멈추지 않는다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1482-알릴-일을-글로
+        """
+        if self._retrain is None:
+            return
+        try:
+            if not self._receiving_down and not self._sending_blocked():
+                self._retrain.show_notice()
+            self._retrain.post_new()
+        except Exception as failure:  # noqa: BLE001 - 창구가 망가져도 승인과 정지는 그대로 돈다(14.8).
+            _LOG.error("the retraining desk failed: %s", type(failure).__name__)
+
     def _past_its_day(self, item: OutboxItem, tries: _Tries) -> bool:
         """늦춘 알림(승인 요청이 아님)이 둔 날(KST)의 끝과 둔 뒤 12시간 가운데 늦은 때를 넘겼는가."""
         if tries.maybe_sent < MAYBE_SENT_LIMIT or _kind(item) == "confirmation":
@@ -596,6 +618,8 @@ class BotLoop:
 
         if self._agents is not None and self._agents.take(event):
             # 에이전트 창구의 버튼과 명령은 줄에 넣기만 한다. 답은 창구가 뒤에 보낸다(14.7.2).
+            return None
+        if self._retrain is not None and self._retrain.take(event):
             return None
         if isinstance(event, ConfirmationAnswer):
             if event.expired and self._confirmation_waiting(event.request_id):
@@ -767,9 +791,10 @@ class BotLoop:
             text = content["text"]
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("malformed text")
+            line, rows = self._retrain.buttons(content) if self._retrain is not None else ("", [])
             if tries.pieces is None or tries.pieces_done == 0:  # 첫 조각을 보낼 때의 늦음으로 정한다
-                tries.pieces = _pieces([text + self._late_note(item)])
-            self._send_pieces(tries.pieces, tries, started, timeout)
+                tries.pieces = _pieces([text + line + self._late_note(item)])
+            self._send_pieces(tries.pieces, tries, started, timeout, rows)
             return None
         if content["kind"] == "order_list":
             self._send_order_list(content, tries, started, timeout)
@@ -796,12 +821,18 @@ class BotLoop:
             return ""
         return f"\n(만든 때 {posted.astimezone(_KST):%Y-%m-%d %H:%M} KST, 늦게 보냄)"
 
-    def _send_pieces(self, pieces: list[str], tries: _Tries, started: float, timeout: float) -> None:
-        """조각을 남은 것부터 하나씩 보낸다. 조각 사이에서 시간 몫을 보고, 다 쓰면 `_BudgetUsed`."""
+    def _send_pieces(self, pieces: list[str], tries: _Tries, started: float, timeout: float,
+                     rows: list[list[list[str]]] | None = None) -> None:
+        """조각을 남은 것부터 하나씩 보낸다. 조각 사이에서 시간 몫을 보고, 다 쓰면 `_BudgetUsed`. rows는 마지막 조각에 단다."""
         while tries.pieces_done < len(pieces):
             if tries.pieces_done and self._monotonic() - started >= OUTBOX_BUDGET:
                 raise _BudgetUsed
-            self._bot.send_text(pieces[tries.pieces_done], quick=True, timeout_seconds=timeout)
+            piece = pieces[tries.pieces_done]
+            if rows and tries.pieces_done == len(pieces) - 1:
+                buttons = [[(label, data) for label, data in row] for row in rows]
+                self._bot.send_buttons(piece, buttons, quick=True, timeout_seconds=timeout)  # type: ignore[attr-defined]
+            else:
+                self._bot.send_text(piece, quick=True, timeout_seconds=timeout)
             tries.pieces_done += 1
 
     def _send_order_list(self, content: Mapping[str, object], tries: _Tries, started: float, timeout: float) -> None:

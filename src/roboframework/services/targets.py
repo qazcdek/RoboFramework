@@ -315,6 +315,11 @@ def result_path(targets_dir: Path, day: date) -> Path:
     return Path(targets_dir) / "service" / f"{day.isoformat()}.json"
 
 
+# 목표 명령이 운용 정책을 쓸 수 없어 거부한 까닭의 이름(실험 쪽 TargetsRefused의 no_policy).
+# @doc: knowledge/semantic/design/Deploy.md#1484-아침의-거부-알림
+NO_POLICY = "no_policy"
+
+
 def read_result(targets_dir: Path, day: date) -> dict[str, Any] | None:
     """그날 결과. 아직 없으면 None이고, 깨졌으면 `failed`와 까닭이다.
 
@@ -338,7 +343,8 @@ def read_result(targets_dir: Path, day: date) -> dict[str, Any] | None:
             "retry_until": str(data.get("retry_until") or ""),
         }
     if ok and data.get("status") == "failed":
-        return {"status": "failed", "detail": str(data.get("detail") or "까닭 없음")}
+        found = {"status": "failed", "detail": str(data.get("detail") or "까닭 없음")}
+        return {**found, "reason": NO_POLICY} if data.get("reason") == NO_POLICY else found
     return {"status": "failed", "detail": f"결과 파일 {path}의 모양이 틀림"}
 
 
@@ -500,6 +506,9 @@ class TargetsLoop:
                 # 다시 할 수 있는 거부였지만 마지막 시각이 지났다.
                 detail = _gave_up(detail, retry_until, attempts, str(refusal_reason(result)))
             record |= {"status": "failed", "detail": detail}
+            if _pointer(settings) is not None and refusal_reason(result) == NO_POLICY:
+                # 다시 배운 정책의 거부다. 매매 서비스가 알림에 되돌리기 버튼을 달게 한다(14.8.4).
+                record["reason"] = NO_POLICY
             _LOG.error("targets of %s failed: %s", day, record["detail"])
         _write(result_path(settings.targets_dir, day), record)
 

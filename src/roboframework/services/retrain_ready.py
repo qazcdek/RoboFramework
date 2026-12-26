@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from roboframework.agents.retrain_state import RetrainPlaces
 
 _KST = dt.timezone(dt.timedelta(hours=9))
-# 시세 폴더에서 학습이 읽지 않아 사본에 들지 않는 큰 종류. 모르는 종류는 센다(모자라게 어림하지 않게).
+# 시세 폴더에서 학습이 읽지 않아 사본에 들지 않는 큰 종류. 읽을 수 있는지 보지 않는다.
 _NOT_COPIED = frozenset({"minute", "minute_log", "realtime"})
 _GPU_SECONDS = 20
 _MARKS = {"ok": "됨", "note": "알림", "problem": "문제"}
@@ -68,11 +68,13 @@ def check_retrain(environ: Mapping[str, str], *, now: dt.datetime, gpus: Callabl
         raise ValueError(str(error)) from None
     if places is None:
         raise ValueError(f"{RETRAIN_DIR_ENV} is not set, so the retraining is off")
-    found = [_own_folder("다시 학습 폴더", places.root)]
+    found = [_own_folder("다시 학습 폴더", places.root), _requests(places.root / "requests")]
     for name, folder in (("시세 폴더", places.data_dir / "marketdata"), ("시도 기록 폴더", places.journal_dir),
                          ("운용 시도 폴더", places.allocation_dir), ("에이전트 폴더", places.agents_dir)):
         found.append(_readable(name, folder))
-    found.append(_readable("연구 설정 파일", places.settings_file, is_file=True))
+        if name == "시세 폴더" and found[-1].state == "ok":
+            found[-1] = _readable_inside(found[-1], folder)
+    found.append(_settings(places.settings_file))
     found += [_given("매매 계좌 폴더", places.trading_dir, "달의 판정을 하지 못한다"),
               _given("1층 확인 장부 폴더", places.confirmation_dir, "모든 날로 배운 1층이면 달의 판정을 하지 못한다"),
               _given("홀드아웃 장부 폴더", places.holdout_dir, "모든 날로 배운 1층이면 달의 판정을 하지 못한다")]
@@ -85,8 +87,8 @@ def check_retrain(environ: Mapping[str, str], *, now: dt.datetime, gpus: Callabl
         from roboframework.agents.allocation_run import RETRAIN_LOCK_NAME
 
         found.append(_lock_file("다시 학습 잠금", lock_folder / RETRAIN_LOCK_NAME, missing="아직 없음. 첫 밤에 만든다"))
-    found.append(_disk(places))
-    found.append(Found("GPU", "note", f"{gpus()}. 다시 학습은 CPU로만 배워 GPU를 쓰지 않는다"))
+    found.append(_disk(places, now))
+    found.append(Found("GPU", "note", f"{gpus()}. 다시 학습은 CPU로만 배우므로 GPU가 없어도 된다"))
     return found
 
 
@@ -133,12 +135,52 @@ def _own_folder(name: str, folder: Path) -> Found:
     return Found(name, "ok", str(folder))
 
 
+def _requests(folder: Path) -> Found:
+    # 봇이 버튼의 요청을 쓰는 곳. 폴더가 아니거나 링크면 봇의 컨테이너가 뜨지 않을 수 있다(14.8.6).
+    name = "버튼의 요청 폴더"
+    if os.path.lexists(folder):
+        return _own_folder(name, folder)
+    return Found(name, "note", f"{folder}: 아직 없음. 텔레그램 창구를 켜기 앞에 install -d -m 700으로 만든다")
+
+
 def _readable(name: str, path: Path, *, is_file: bool = False) -> Found:
     if not (os.path.isfile(path) if is_file else os.path.isdir(path)):
         return Found(name, "problem", f"{path}가 없다")
     if not os.access(path, os.R_OK if is_file else os.R_OK | os.X_OK):
         return Found(name, "problem", f"{path}를 이 사용자가 읽을 수 없다")
     return Found(name, "ok", str(path))
+
+
+def _readable_inside(found: Found, folder: Path) -> Found:
+    # 아래의 폴더나 파일 하나를 읽지 못하면 사본 뜨기가 그 자리에서 실패한다. 종류마다 처음 하나만 말한다.
+    blocked: dict[str, str] = {}
+
+    def note(path: str) -> None:
+        kind = os.path.relpath(path, folder).split(os.sep, 1)[0]
+        blocked.setdefault(kind, path)
+
+    for base, folders, files in os.walk(folder, onerror=lambda error: note(str(error.filename))):
+        if base == str(folder):
+            folders[:] = [name for name in folders if name not in _NOT_COPIED]
+        for name in files:
+            if not name.startswith(".") and not os.access(os.path.join(base, name), os.R_OK):
+                note(os.path.join(base, name))
+    if not blocked:
+        return found
+    return Found(found.name, "problem", f"이 사용자가 읽을 수 없다: {', '.join(blocked[kind] for kind in sorted(blocked))}")
+
+
+def _settings(path: Path) -> Found:
+    from roboframework.backtest import ResearchSettings
+
+    found = _readable("연구 설정 파일", path, is_file=True)
+    if found.state != "ok":
+        return found
+    try:
+        ResearchSettings.from_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+        return Found(found.name, "problem", f"{path}를 연구 설정으로 읽을 수 없다({type(error).__name__})")
+    return found
 
 
 def _given(name: str, folder: Path | None, without: str) -> Found:
@@ -190,19 +232,38 @@ def _lock_file(name: str, path: Path, *, missing: str | None) -> Found:
     return Found(name, "ok", str(path)) if is_file else Found(name, "problem", f"{path}가 보통 파일이 아니다")
 
 
-def _disk(places: "RetrainPlaces") -> Found:
+def _disk(places: "RetrainPlaces", now: dt.datetime) -> Found:
+    # 세는 파일과 넉넉함의 기준은 밤에 사본을 뜨는 코드의 것이다.
+    from roboframework.agents.retrain_data import copy_size, disk_is_enough
+
     name = "남은 디스크"
-    size = 0
+    datasets, whose = _datasets(places, now)
     try:
-        for kind in (places.data_dir / "marketdata").iterdir():
-            if kind.name in _NOT_COPIED or not kind.is_dir():
-                continue
-            size += sum(path.stat().st_size for path in kind.rglob("*") if path.is_file())
+        size = copy_size(places.data_dir, datasets)
         free = shutil.disk_usage(_existing(places.root)).free
     except OSError as error:
         return Found(name, "problem", f"셀 수 없다({type(error).__name__})")
-    text = f"{_gib(free)} 남음, 사본은 많아야 {_gib(size)}이고 그 두 배가 있어야 한다"
-    return Found(name, "ok" if free >= 2 * size else "problem", text)
+    text = f"{_gib(free)} 남음, 사본은 {_gib(size)}({whose})이고 그 두 배가 있어야 한다"
+    return Found(name, "ok" if disk_is_enough(size, free) else "problem", text)
+
+
+def _datasets(places: "RetrainPlaces", now: dt.datetime) -> tuple[tuple[str, ...], str]:
+    # 등록된 정책의 1층이 읽는 시세 밖의 자료. 아직 등록하지 않았거나 읽지 못하면 있을 수 있는 모두(위 한도)다.
+    from roboframework.agents.retrain_data import external_datasets
+    from roboframework.agents.retrain_state import read_registered
+    from roboframework.backtest.external import EXTERNAL_COLUMNS
+    from roboframework.experiments.journal import ExperimentJournal
+    from roboframework.storage.files import StorageError
+
+    every = tuple(sorted({column.dataset.value for column in EXTERNAL_COLUMNS.values()}))
+    try:
+        registered = read_registered(places, now.astimezone(_KST).date())
+        if registered is None:
+            return every, "등록된 정책이 없어 가장 클 때"
+        experiment = ExperimentJournal(places.journal_dir).read(registered.attempt).experiment
+        return external_datasets(experiment), "등록된 정책이 읽는 것"
+    except (StorageError, OSError, ValueError, TypeError, KeyError):
+        return every, "등록된 정책을 읽지 못해 가장 클 때"
 
 
 def _existing(path: Path) -> Path:

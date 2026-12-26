@@ -400,10 +400,34 @@ def _run_telegram(
             from roboframework.services.telegram_agents_bot import BUTTON_PREFIXES, EXTRA_COMMANDS
 
             extra = {"button_prefixes": BUTTON_PREFIXES, "extra_commands": EXTRA_COMMANDS}
+        # 다시 학습의 창구(Deploy.md 14.8). 켜는 값이 없으면 모듈을 가져오지 않고 앞과 같다.
+        retrain = None
+        if environ.get("ROBOFRAMEWORK_TELEGRAM_RETRAIN", "").strip():
+            from roboframework.services.telegram_retrain import RetrainBotSettings, TroubleTeller
+
+            try:
+                retrain = RetrainBotSettings.from_env(environ)
+            except ValueError as error:
+                # 봇은 긴급 정지도 받으므로 이 창구의 설정이 틀려도 뜬다. 이것만 끄고 한 번 알린다(14.8.6).
+                try:
+                    TroubleTeller(folder, clock=_utc_now).tell(f"설정이 틀려 창구를 껐다: {error}")
+                except OSError as failure:
+                    _logger.error("cannot leave the retraining setting notice: %s", type(failure).__name__)
+        if retrain is not None:
+            from roboframework.services.retrain_notices import PREFIX
+
+            extra["button_prefixes"] = (*extra.get("button_prefixes", ()), PREFIX)  # type: ignore[misc]
         # 받기의 429에서도 잠들지 않는다(14.2). 보내기는 모두 기다리지 않는 보내기(quick)다.
         bot = TelegramBot.from_env(
             state_path=folder.state_file, environ=environ, lookup=_lookup(environ), max_rate_limit_retries=0, **extra
         )
+        retrain_desk = None
+        if retrain is not None:
+            from roboframework.services.telegram_retrain import RetrainDesk, RetrainReceiver
+
+            retrain_desk = RetrainDesk(retrain, folder, bot, clock=_utc_now)
+            bot = RetrainReceiver(bot)  # type: ignore[assignment]
+            _logger.info("retraining desk is on (folder %s)", retrain.root)
         with TelegramLock(folder):
             desk = None
             if telegram_settings.feedback:
@@ -419,6 +443,7 @@ def _run_telegram(
                 trading_dir=_trading_dir(environ),
                 feedback=desk,
                 agents=agents,  # type: ignore[arg-type]
+                retrain=retrain_desk,
             )
             if agents is not None:
                 agents.start()  # type: ignore[attr-defined]

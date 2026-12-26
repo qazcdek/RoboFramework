@@ -19,6 +19,12 @@ FAILURES_FILE = "unit_failures.json"
 # 남기는 줄의 수. 날마다 실패해도 파일이 커지지 않는다.
 KEEP = 200
 _MAX_BYTES = 64 * 1024
+# 다시 학습 폴더의 단위 실패의 기록. 다시 학습의 코드가 쓰는 `notices.jsonl`과 줄의 모양은 같고 파일은 따로다(그 코드의
+# 잠금 밖에서 덧붙이므로).
+# @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
+RETRAIN_FAILURES_FILE = "unit_failures.jsonl"
+_RETRAIN_MAX_BYTES = 16 * 1024 * 1024
+_KST = dt.timezone(dt.timedelta(hours=9))
 _KINDS = {"timeout": "시간 한도", "exit": "종료 코드", "signal": "신호", "memory": "메모리 부족", "other": "그 밖의 실패"}
 _DETAIL = re.compile(r"[A-Z0-9+]{0,12}")
 _JOB = re.compile(r"[a-z]{1,20}")
@@ -81,6 +87,46 @@ def note_ended(name: str, environ: Mapping[str, str], *, now: dt.datetime) -> bo
     row = {"at": now.isoformat(), "kind": failure[0], "detail": failure[1]}
     write_json(path, {"failures": [*rows, row][-KEEP:]})
     return True
+
+
+def note_retrain_ended(name: str, environ: Mapping[str, str], *, now: dt.datetime) -> bool:
+    """끝난 다시 학습의 단위 하나를 본다. 실패면 다시 학습 폴더의 RETRAIN_FAILURES_FILE에 한 줄을 더하고 참을 준다.
+    같은 단위는 하루(한국 날짜)에 한 번만 적는다. 에이전트 폴더에는 흔적을 남기지 않는다.
+
+    자리가 틀렸거나 켜지 않았으면 AgentRefused, 기록이 깨졌으면 AgentFileError, 쓰지 못하면 OSError다.
+
+    @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
+    """
+    failure = failure_kind(environ)
+    if failure is None:
+        return False
+    from roboframework.agents.errors import AgentRefused
+    from roboframework.agents.files import append_line, read_lines, trim_unfinished_line
+    from roboframework.agents.retrain_state import RetrainPlaces
+
+    places = RetrainPlaces.from_env(environ)
+    if places is None:
+        raise AgentRefused("the retraining is off")
+    places.root.mkdir(mode=0o700, exist_ok=True)  # 코드가 폴더를 만들기 앞에 죽었을 수 있다.
+    path = places.root / RETRAIN_FAILURES_FILE
+    trim_unfinished_line(path)
+    key = f"unit:{name}:{now.astimezone(_KST):%Y-%m-%d}"
+    if any(row.get("key") == key for row in read_lines(path, _RETRAIN_MAX_BYTES)):
+        return False
+    append_line(path, {"key": key, "code": ":".join(part for part in failure if part), "at": now.isoformat()})
+    return True
+
+
+def retrain_failure_text(name: str, code: str) -> str:
+    """다시 학습의 단위의 실패를 사람에게 보일 한 줄. name은 예약의 이름, code는 `<갈래>:<자세한 값>`이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
+    """
+    kind, _, detail = code.partition(":")
+    what = f"{_KINDS.get(kind, kind)} {detail}".strip()
+    when = {"retrain": "밤(20:55)", "retrain-evening": "저녁(18:10)"}.get(name, name)
+    return (f"{when}의 살핌이 실패로 끝났다: {what}. 매매는 멈추지 않는다. 까닭은 서버에서 "
+            f"journalctl --user -u roboframework-agent-{name} 로 본다.")
 
 
 def failures_since(
