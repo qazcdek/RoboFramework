@@ -95,8 +95,8 @@ class CompareRow:
 
 @dataclass(frozen=True)
 class DayComparison:
-    """하루의 견줌: 주문마다의 줄. 그날을 견줄 수 없으면 `missing`에 까닭(`no_run`, `no_bars`, `no_fills`)이 있고
-    줄은 비었다.
+    """하루의 견줌: 주문마다의 줄. 그날을 견줄 수 없으면 `missing`에 까닭(`no_run`, `no_orders`, `no_bars`,
+    `no_fills`)이 있고 줄은 비었다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
     """
@@ -135,8 +135,8 @@ def triangular_cdf(price: Decimal, low: Decimal, mode: Decimal, high: Decimal) -
 def compare_day(records: Iterable[Mapping[str, Any]], bars: Mapping[str, Sequence[Bar]], day: date,
                 cost_model: CostModel) -> DayComparison:
     """그날(서울 날짜) 회차의 주문마다 견줌 줄을 만든다. records는 주문 기록의 줄, bars는 종목 코드마다 그날과
-    그 앞 며칠의 원주가 일봉(전날 종가로 잠긴 날을 가림)이다. 회차가 없으면 `no_run`, 그날의 봉이 하나도 없으면
-    `no_bars`, 낸 주문이 있는데 그날의 `fill` 줄이 하나도 없으면(체결 기록을 아직 안 함) `no_fills`로 비운다. 종목의
+    그 앞 며칠의 원주가 일봉(전날 종가로 잠긴 날을 가림)이다. 회차가 없으면 `no_run`, 회차는 있는데 `decision` 줄이
+    하나도 없으면 `no_orders`(낸 주문 없음, 일봉을 보지 않음), 그날의 봉이 하나도 없으면 `no_bars`, 낸 주문이 있는데 그날의 `fill` 줄이 하나도 없으면(체결 기록을 아직 안 함) `no_fills`로 비운다. 종목의
     봉이 없으면 그 줄의 `missing`이 `no_bar`다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
@@ -145,6 +145,9 @@ def compare_day(records: Iterable[Mapping[str, Any]], bars: Mapping[str, Sequenc
     runs = {line["run"] for line in lines if line.get("type") == "run_started" and line.get("day") == day.isoformat()}
     if not runs:
         return DayComparison(day, missing="no_run")
+    if not any(line.get("type") == "decision" and line.get("run") in runs for line in lines):
+        # 회차가 판단 전에 멈춘 날(휴장, 자동 투자 끔, 오류): 일봉과 관계없이 낸 주문이 없다.
+        return DayComparison(day, missing="no_orders")
     today_bars = {symbol: _bar_on(series, day) for symbol, series in bars.items()}
     if not any(bar is not None for bar in today_bars.values()):
         return DayComparison(day, missing="no_bars")

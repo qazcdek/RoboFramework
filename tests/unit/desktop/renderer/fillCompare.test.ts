@@ -138,13 +138,17 @@ describe("fillCompare", () => {
     expect(full.missing).toBeNull();
     expect(full.empty).toBeNull();
     expect(full.skipped).toBe("읽을 수 없는 줄 2개를 뺐다.");
-    for (const [code, word] of [["no_run", "회차가 없었다"], ["no_bars", "일봉이 아직 없어"], ["no_fills", "체결 기록이 아직 없어"]]) {
+    for (const [code, word] of [["no_run", "회차가 없었다"], ["no_bars", "일봉이 아직 없어"], ["no_fills", "체결 기록이 아직 없어"], ["no_orders", "낸 주문이 없었다"]]) {
       const view = dayView({ day: "2026-12-28", missing: code, rows: [] });
       expect(view.missing).toContain(word);
       expect(view.empty).toBeNull();
       expect(view.counts).toBeNull();
     }
-    expect(dayView({ day: "2026-12-28", missing: "new_reason", rows: [] }).missing).toBe("그날은 견줄 수 없다(new_reason).");
+    expect(dayView({ day: "2026-12-28", missing: "no_orders", rows: [] }).missing).toBe("그날 회차는 돌았지만 낸 주문이 없었다.");
+    // 모르는 까닭도 까닭 이름만 두지 않고 알기 쉬운 글로 답한다.
+    expect(dayView({ day: "2026-12-28", missing: "new_reason", rows: [] }).missing).toBe(
+      "그날은 견줄 수 없다. 이 앱이 모르는 까닭(new_reason)이다. 앱을 새 판으로 바꾸면 뜻을 보인다.",
+    );
     const empty = dayView({ day: "2026-12-28", missing: null, rows: [] });
     expect(empty.missing).toBeNull();
     expect(empty.empty).toBe("그날 회차는 돌았지만 낸 주문이 없었다.");
@@ -204,10 +208,18 @@ describe("fillCompare", () => {
         { day: "2026-12-10", missing: "no_fills", rows: [] },
         { day: "2026-12-03", missing: "no_bars", rows: [] },
         { day: "2026-12-04", missing: null, rows: [] },
+        { day: "2026-12-25", missing: "no_orders", rows: [] },
+        { day: "2026-12-26", missing: "new_reason", rows: [] },
       ],
       summary: summary({ missing_days: { "2026-12-01": "no_run", "2026-12-03": "no_bars" } }),
     };
-    expect(missingDays(month)).toEqual(["12월 1일: 회차 없음", "12월 3일: 일봉 없음", "12월 10일: 체결 기록 없음"]);
+    expect(missingDays(month)).toEqual([
+      "12월 1일: 회차 없음",
+      "12월 3일: 일봉 없음",
+      "12월 10일: 체결 기록 없음",
+      "12월 25일: 낸 주문 없음",
+      "12월 26일: 알 수 없는 까닭(new_reason)",
+    ]);
   });
 
   it("한 달의 모습: 회차 없는 달, 요약 없음, 덧붙임", () => {
@@ -258,6 +270,10 @@ describe("fillCompare", () => {
     // 회차 없음과 거부·내지 않음만 있는 달은 그대로 "체결된 주문이 없다".
     const none = summary({ excess_over_triangular: nothing, statuses: { rejected: 2, not_placed: 1 }, missing_days: { "2026-12-01": "no_run" } });
     expect(pendingData(none)).toBe(false);
+    // 낸 주문 없음(no_orders)과 모르는 까닭은 기다릴 자료가 아니다.
+    const noOrders = summary({ excess_over_triangular: nothing, missing_days: { "2026-12-25": "no_orders" } });
+    expect(pendingData(noOrders, [{ day: "2026-12-25", missing: "no_orders", rows: [] }, { day: "2026-12-26", missing: "new_reason", rows: [] }])).toBe(false);
+    expect(monthConclusion(noOrders, [{ day: "2026-12-25", missing: "no_orders", rows: [] }])).not.toContain("아직 없어");
     expect(monthConclusion(none)).toBe("이달은 체결된 주문이 없어 견줄 수 없다.");
     // monthView도 하루 문서를 본다.
     const view = monthView({

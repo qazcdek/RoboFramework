@@ -75,7 +75,7 @@ describe("FillComparePanel", () => {
   });
 
   it("비운 날의 까닭은 0이 아니라 자료 없음이다", async () => {
-    for (const [scene, word] of [["norun", "회차가 없었다"], ["nobars", "일봉이 아직 없어"], ["nofills", "체결 기록이 아직 없어"]]) {
+    for (const [scene, word] of [["norun", "회차가 없었다"], ["nobars", "일봉이 아직 없어"], ["nofills", "체결 기록이 아직 없어"], ["noorders", "낸 주문이 없었다"]]) {
       const wrapper = await panel(sampleFillCompare(scene));
       expect(wrapper.get("[data-test=fills-day-missing]").text()).toContain(word);
       expect(wrapper.find("[data-test=fills-day-table]").exists()).toBe(false);

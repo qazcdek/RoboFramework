@@ -204,7 +204,7 @@ describe("sampleFillCompare", () => {
     ]);
     expect(mixed.day.data?.rows.filter((row) => !row.name)).toHaveLength(2);
     expect(mixed.month.data?.summary?.reasons).toEqual(["filled orders 23 < 200", "days 7 < 15"]);
-    expect(mixed.month.data?.days.filter((day) => day.missing).map((day) => day.missing)).toEqual(["no_bars", "no_fills"]);
+    expect(mixed.month.data?.days.filter((day) => day.missing).map((day) => day.missing)).toEqual(["no_bars", "no_fills", "no_orders"]);
     expect(mixed.month.data?.summary?.excess_over_triangular?.days).toBe(7);
     expect((await load("unknown")).day.data?.rows).toHaveLength(9);
     expect((await load("enough")).month.data?.summary?.recommend).toHaveLength(1);
@@ -212,6 +212,7 @@ describe("sampleFillCompare", () => {
     expect((await load("norun")).month.data).toEqual({ month: "2026-12", days: [], summary: null, missing: "no_run" });
     expect((await load("nobars")).day.data?.missing).toBe("no_bars");
     expect((await load("nofills")).day.data?.missing).toBe("no_fills");
+    expect((await load("noorders")).day.data?.missing).toBe("no_orders");
     const empty = await load("empty");
     expect(empty.day.data?.rows).toEqual([]);
     expect(empty.day.data?.missing).toBeNull();

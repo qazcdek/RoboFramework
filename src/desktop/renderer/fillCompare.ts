@@ -276,9 +276,21 @@ export const DAY_MISSING: Readonly<Record<string, string>> = {
   no_run: "그날은 매매 회차가 없었다(주말, 휴장일, 자동 투자를 돌리지 않은 날). 견줄 것이 없다.",
   no_bars: "그날의 일봉이 아직 없어 견줄 수 없다. 저녁 일봉 수집이 끝난 뒤 다시 본다.",
   no_fills: "그날 낸 주문의 체결 기록이 아직 없어 견줄 수 없다. 체결 확인을 돌린 뒤 다시 본다(모두 체결되지 않은 날과는 아직 가리지 못한다).",
+  // 회차는 돌았는데 주문 판단이 없던 날(휴장, 자동 투자 끔, 바꿀 것이 없음 등). 빈 줄의 날과 같은 글이고 기다릴 것이 없다.
+  no_orders: "그날 회차는 돌았지만 낸 주문이 없었다.",
 };
 
-const MISSING_SHORT: Record<string, string> = { no_run: "회차 없음", no_bars: "일봉 없음", no_fills: "체결 기록 없음" };
+const MISSING_SHORT: Record<string, string> = {
+  no_run: "회차 없음",
+  no_bars: "일봉 없음",
+  no_fills: "체결 기록 없음",
+  no_orders: "낸 주문 없음",
+};
+
+// 이 앱이 모르는 까닭(새 엔진이 더한 것). 까닭 이름만 두지 않는다.
+function unknownMissing(reason: string): string {
+  return `그날은 견줄 수 없다. 이 앱이 모르는 까닭(${reason})이다. 앱을 새 판으로 바꾸면 뜻을 보인다.`;
+}
 
 // @doc: knowledge/semantic/design/Desktop.md#512-체결-견줌-화면
 export interface DayView {
@@ -295,7 +307,7 @@ export interface DayView {
 
 // @doc: knowledge/semantic/design/Desktop.md#512-체결-견줌-화면
 export function dayView(day: FillCompareDay): DayView {
-  const missing = day.missing ? (DAY_MISSING[day.missing] ?? `그날은 견줄 수 없다(${day.missing}).`) : null;
+  const missing = day.missing ? (DAY_MISSING[day.missing] ?? unknownMissing(day.missing)) : null;
   const rows = missing === null ? day.rows : [];
   const skipped = day.skipped ?? 0;
   return {
@@ -342,6 +354,7 @@ export function monthConclusion(summary: FillCompareSummary, days: readonly Fill
 }
 
 // 일봉이나 체결 기록이 아직 없어 못 견준 것인지: 비운 날에 no_bars·no_fills가 있거나, 체결·일부 체결된 주문이 있다.
+// no_orders(낸 주문 없음)와 모르는 까닭은 기다릴 자료가 아니라 들지 않는다.
 // @doc: knowledge/semantic/design/Desktop.md#512-체결-견줌-화면
 export function pendingData(summary: FillCompareSummary, days: readonly FillCompareDay[] = []): boolean {
   const waiting = new Set(["no_bars", "no_fills"]);
@@ -456,7 +469,7 @@ export function missingDays(month: FillCompareMonth): string[] {
   }
   return [...found.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([day, reason]) => `${shortDay(day)}: ${MISSING_SHORT[reason] ?? reason}`);
+    .map(([day, reason]) => `${shortDay(day)}: ${MISSING_SHORT[reason] ?? `알 수 없는 까닭(${reason})`}`);
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#512-체결-견줌-화면

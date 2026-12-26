@@ -942,7 +942,8 @@ export interface FillCompareRow {
   missing?: string | null;
 }
 
-// 하루 문서 `roboframework.fill-compare`. 견줄 수 없는 날은 `missing`(no_run, no_bars, no_fills)이 있고 줄이 비었다.
+// 하루 문서 `roboframework.fill-compare`. 견줄 수 없는 날은 `missing`(no_run 회차 없음, no_orders 낸 주문 없음, no_bars 일봉 없음,
+// no_fills 체결 기록 없음. 엔진이 까닭을 더할 수 있어 글로 받는다)이 있고 줄이 비었다.
 // `skipped`는 앱이 더하는 칸이다: 모양이 틀려 뺀 줄의 수.
 // @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
 export interface FillCompareDay {

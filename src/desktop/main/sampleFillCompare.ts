@@ -14,7 +14,7 @@ import type {
 
 // 주소의 `&fills=<장면>`으로 고른다. 없거나 모르는 값이면 mixed다.
 // @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
-export const SAMPLE_FILL_SCENES = ["mixed", "enough", "norun", "nobars", "nofills", "empty", "pending", "absent", "down"] as const;
+export const SAMPLE_FILL_SCENES = ["mixed", "enough", "norun", "nobars", "nofills", "noorders", "empty", "pending", "absent", "down"] as const;
 
 const DEFAULT_DAY = "2026-12-28";
 const DEFAULT_MONTH = "2026-12";
@@ -126,10 +126,10 @@ function summary(month: string, extra: Partial<FillCompareSummary>): FillCompare
   };
 }
 
-// 7일, 체결된 주문 23개라 아직 판단하기에 모자란 달. 회차 없음·일봉 없음·체결 기록 없음의 날이 섞였다.
+// 7일, 체결된 주문 23개라 아직 판단하기에 모자란 달. 회차 없음·일봉 없음·체결 기록 없음·낸 주문 없음의 날이 섞였다.
 function mixedMonth(month: string): FillCompareMonth {
-  const days = ["02", "03", "04", "07", "08", "10", "11", "28"].map((d) => `${month}-${d}`);
-  const gaps: Record<string, string> = { [`${month}-03`]: "no_bars", [`${month}-10`]: "no_fills" };
+  const days = ["02", "03", "04", "07", "08", "10", "11", "25", "28"].map((d) => `${month}-${d}`);
+  const gaps: Record<string, string> = { [`${month}-03`]: "no_bars", [`${month}-10`]: "no_fills", [`${month}-25`]: "no_orders" };
   const docs = days.map((day, index) =>
     gaps[day] !== undefined
       ? dayDoc(day, [], gaps[day])
@@ -152,7 +152,7 @@ function mixedMonth(month: string): FillCompareMonth {
         "backtest fills match within error: actual minus triangular +9.4bp ± 6.8bp over 7 days, 23 orders; unfilled 3.40% where backtest fills all; not traded: rejected 1, not_placed 1, place_failed 1; days without fills 1 (too few to recommend)",
       recommend: [],
       reasons: ["filled orders 23 < 200", "days 7 < 15"],
-      missing_days: { [`${month}-01`]: "no_run", [`${month}-03`]: "no_bars", [`${month}-10`]: "no_fills" },
+      missing_days: { [`${month}-01`]: "no_run", [`${month}-03`]: "no_bars", [`${month}-10`]: "no_fills", [`${month}-25`]: "no_orders" },
     }),
   };
 }
@@ -229,7 +229,7 @@ export function sampleFillCompare(scene: string | null = null): FillCompareSourc
         return failed;
       }
       const chosenDay = day ?? DEFAULT_DAY;
-      const missing = { norun: "no_run", nobars: "no_bars", nofills: "no_fills", pending: "no_bars" }[chosen as "norun"] ?? null;
+      const missing = { norun: "no_run", nobars: "no_bars", nofills: "no_fills", noorders: "no_orders", pending: "no_bars" }[chosen as "norun"] ?? null;
       const rows = missing !== null || chosen === "empty" ? [] : sampleFillRows(chosenDay);
       return { source: "sample", data: { ...dayDoc(chosenDay, rows, missing), skipped: 0 }, failure: null };
     },

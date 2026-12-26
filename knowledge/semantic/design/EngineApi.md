@@ -648,7 +648,7 @@
 | `GET /v1/fill-compare/day?date=YYYY-MM-DD` | 하루 문서 `{"format": "roboframework.fill-compare", "format_version", "day", "missing", "rows": [{…, "name"}]}`. `date`가 없으면 회차가 있는 가장 늦은 날이고, 회차가 하나도 없으면 오늘(서울)의 `no_run` 문서다 |
 | `GET /v1/fill-compare/month?month=YYYY-MM` | `{"month", "days": [<하루 문서>], "summary": <roboframework.fill-calibration>}`. 그달에 회차가 없으면 `{"month", "days": [], "summary": null, "missing": "no_run"}`. `month`가 없으면 서울의 이번 달이다 |
 
-- **자료가 모자란 것은 오류가 아니다.** 회차 없음(`no_run`), 일봉 없음(`no_bars`), 체결 기록 없음(`no_fills`)은 200의 문서에서 `missing`으로 가린다. 기록이 깨진 것과 일봉을 읽지 못한 것은 오류다(2.29).
+- **자료가 모자란 것은 오류가 아니다.** 회차 없음(`no_run`), 낸 주문 없음(`no_orders`), 일봉 없음(`no_bars`), 체결 기록 없음(`no_fills`)은 200의 문서에서 `missing`으로 가린다. 기록이 깨진 것과 일봉을 읽지 못한 것은 오류다(2.29).
 - **읽기만 한다.** 계좌 폴더의 주문 기록(`journal.jsonl`, 잠그지 않고 읽음, 끊긴 마지막 줄은 버림)과 데이터 폴더의 저장된 원주가 일봉, 종목 마스터만 읽는다. 아무것도 쓰지 않고 증권사와 계좌 API를 부르지 않는다. 데이터 폴더(`ROBOFRAMEWORK_DATA_DIR`)가 없으면 503 `not_configured`다.
 - **따로 도는 일**: 견주는 일은 자식 프로세스 [fill_compare_worker](../../../src/roboframework/api/fill_compare_worker.py)(`python -m roboframework.api.fill_compare_worker`)가 한다. 큰 달을 견주어도 API의 다른 요청(긴급 정지, 자동 투자, 계좌)을 막지 않는다. 띄우기, 한 번에 둘, 끊긴 요청, 꺼질 때, 넘기는 환경 변수는 2.17과 같고([FillCompareRoutes](../../../src/roboframework/api/fill_compare.py#FillCompareRoutes)가 [ModelRoutes](../../../src/roboframework/api/models.py#ModelRoutes)를 이어 씀), 시간 한도는 30초다(데스크톱은 40초 기다림). [run_worker](../../../src/roboframework/api/fill_compare_worker.py#run_worker)`(request) -> dict`가 요청 `{"view": "day"|"month", "date"|"month", "today", "trading_dir", "data_dir"}`을 처리하고 [main](../../../src/roboframework/api/fill_compare_worker.py#main)이 그 진입점이다. 기본 날짜·달은 API의 시각(`clock`)으로 정해 넘긴다.
 - 로그인과 권한은 다른 경로와 같다(3.1의 토큰과 Host 검사).

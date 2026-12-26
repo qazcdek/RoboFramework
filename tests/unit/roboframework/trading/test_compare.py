@@ -350,3 +350,27 @@ def test_compare_command_stops_on_broken_run_days_and_calendar_ends(stored: dict
     stored["journal"].write_text(good + broken + "\n", encoding="utf-8")
     assert run("compare", "--date", "2026-12-28") == 1
     capsys.readouterr()
+
+
+def test_runs_without_decisions_are_no_orders_without_reading_bars(stored: dict, monkeypatch: pytest.MonkeyPatch,
+                                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    """회차는 있는데 `decision` 줄이 없는 날은 일봉과 관계없이 `no_orders`이고, 기록 전체에 `decision`이 없으면 일봉을
+    읽지 않는다(명령과 API가 같은 함수).
+
+    @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
+    """
+    stopped = [line for line in _journal(DAY + timedelta(days=2), []) if line["type"] != "decision"]
+    assert compare_day(stopped, _bars(DAY + timedelta(days=2)), DAY + timedelta(days=2), COSTS).missing == "no_orders"
+    stored["journal"].write_text("".join(json.dumps(line) + "\n" for line in stopped), encoding="utf-8")
+
+    def never(*args, **kwargs):
+        raise AssertionError("daily bars must not be read")
+
+    monkeypatch.setattr(RawDailyBarStore, "read_bars", never)
+    assert main(["compare", "--date", "2026-12-30"], environ=stored["env"],
+                clock=lambda: datetime(2027, 1, 2, tzinfo=UTC), broker_factory=lambda paths, market: None) == 0
+    assert json.loads(capsys.readouterr().out)["missing"] == "no_orders"
+    assert main(["compare", "--month", "2026-12"], environ=stored["env"],
+                clock=lambda: datetime(2027, 1, 2, tzinfo=UTC), broker_factory=lambda paths, market: None) == 0
+    month = json.loads(capsys.readouterr().out)
+    assert month["summary"]["missing_days"] == {"2026-12-30": "no_orders"}

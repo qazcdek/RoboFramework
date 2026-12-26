@@ -268,9 +268,9 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - IPC([registerFillCompareHandlers](../../../src/desktop/main/ipc.ts#registerFillCompareHandlers)`(ipcMain, source, appUrl)`): 두 채널을 등록하고 앱의 화면 주소에서 온 요청만 받는다. 날짜는 `null`이거나 있는 날의 `YYYY-MM-DD`([isFillDay](../../../src/desktop/main/ipc.ts#isFillDay)), 달은 `null`이거나 `YYYY-MM`(01~12, [isFillMonth](../../../src/desktop/main/ipc.ts#isFillMonth))이어야 하고, 아니면 엔진을 부르지 않고 `bad_request`로 답한다. 예외는 잡아 `bad_response`로 바꾼다.
 - [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.fillCompare`가 있으면 두 채널도 등록한다. `main.ts`는 계좌 화면과 같은 쪽을 준다. preload는 `loadFillDay`, `loadFillMonth`를 내놓는다.
 - 예시 자료([sampleFillCompare](../../../src/desktop/main/sampleFillCompare.ts#sampleFillCompare)`(scene)`): 주소의 `&fills=<장면>`으로 고른다([SAMPLE_FILL_SCENES](../../../src/desktop/main/sampleFillCompare.ts#SAMPLE_FILL_SCENES)). 없거나 모르는 값이면 `mixed`다. 고른 날과 달을 그대로 문서의 날과 달로 쓰고, 날을 주지 않으면 2026-12-28, 달을 주지 않으면 2026-12다.
-  - `mixed`: 하루는 줄 아홉([sampleFillRows](../../../src/desktop/main/sampleFillCompare.ts#sampleFillRows), 체결 매수, 시가보다 싸게 판 매도, 시가와 같은 값의 일부 체결, 상한가로 잠긴 매수, 체결 기록 없음, 위험 관리가 막음, 앞 주문의 실패로 내지 않음, 주문 실패, 그날 일봉이 없는 종목. 둘은 이름 없이 코드만). 한 달은 7일, 체결된 주문 23개라 아직 판단하기에 모자라고, 회차가 없거나 일봉이 없거나 체결 기록이 없는 날이 섞였다.
+  - `mixed`: 하루는 줄 아홉([sampleFillRows](../../../src/desktop/main/sampleFillCompare.ts#sampleFillRows), 체결 매수, 시가보다 싸게 판 매도, 시가와 같은 값의 일부 체결, 상한가로 잠긴 매수, 체결 기록 없음, 위험 관리가 막음, 앞 주문의 실패로 내지 않음, 주문 실패, 그날 일봉이 없는 종목. 둘은 이름 없이 코드만). 한 달은 7일, 체결된 주문 23개라 아직 판단하기에 모자라고, 회차가 없거나 일봉이 없거나 체결 기록이 없거나 낸 주문이 없는(25일) 날이 섞였다.
   - `enough`: 한 달이 18일, 체결된 주문 260개이고 실제가 백테스트보다 나빠 바꾸기를 권한다.
-  - `norun`, `nobars`, `nofills`: 하루가 그 까닭으로 비었다(`norun`은 한 달도 `missing: no_run`).
+  - `norun`, `nobars`, `nofills`, `noorders`: 하루가 그 까닭(`no_run`, `no_bars`, `no_fills`, `no_orders`)으로 비었다(`norun`은 한 달도 `missing: no_run`).
   - `empty`: 회차는 있었지만 주문이 없던 날(줄 0개)과, 체결된 주문이 없어 값이 모두 `null`인 달.
   - `pending`: 저녁 일봉 수집 전(12-28 저녁): 하루는 `no_bars`, 한 달은 그날이 `no_bars`라 값이 모두 `null`인 달.
   - `absent`: 진짜 엔진이 경로를 모르는 때(`not_found`).
@@ -732,7 +732,8 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
   - `no_run`: "그날은 매매 회차가 없었다(주말, 휴장일, 자동 투자를 돌리지 않은 날). 견줄 것이 없다."
   - `no_bars`: "그날의 일봉이 아직 없어 견줄 수 없다. 저녁 일봉 수집이 끝난 뒤 다시 본다."
   - `no_fills`: "그날 낸 주문의 체결 기록이 아직 없어 견줄 수 없다. 체결 확인을 돌린 뒤 다시 본다(모두 체결되지 않은 날과는 아직 가리지 못한다)."
-  - 모르는 까닭: "그날은 견줄 수 없다(<까닭>)."
+  - `no_orders`: "그날 회차는 돌았지만 낸 주문이 없었다." 회차는 있는데 주문 판단이 하나도 없는 날이다(휴장, 자동 투자를 끈 날, 정상으로 끝났지만 바꿀 것이 없던 날 등). 줄이 0개인 날과 같은 글이다. 기다릴 자료가 아니므로 한 달의 "일봉이나 체결 기록이 아직 없어" 판정([pendingData](../../../src/desktop/renderer/fillCompare.ts#pendingData))에 들지 않는다.
+  - 모르는 까닭(이 앱보다 새 엔진이 더한 것): "그날은 견줄 수 없다. 이 앱이 모르는 까닭(<까닭>)이다. 앱을 새 판으로 바꾸면 뜻을 보인다." 기다릴 자료로 보지 않는다.
 - 회차는 있었는데 줄이 0개면: "그날 회차는 돌았지만 낸 주문이 없었다." 자료 없음과 다르다.
 - 한 줄 셈([dayCounts](../../../src/desktop/renderer/fillCompare.ts#dayCounts)): "주문 9개: 체결 3, 일부 체결 1, 체결 안 됨 2, 위험 관리가 막음 1, 내지 않음 1, 주문 실패 1". 0인 상태는 뺀다.
 - 표의 줄마다([rowView](../../../src/desktop/renderer/fillCompare.ts#rowView)):
@@ -770,7 +771,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
   - "시가와의 차이"(`slippage`, 가정 0%), "삼각 모델과의 차이"(`excess_over_triangular`, 가정 0%), "저가~고가 안의 자리"(`quantile`, 가정 0.50, 0이 가장 좋고 1이 가장 나쁨), "체결되지 않은 몫"(`shortfall`, 가정 0%).
   - 평균이 `null`이면 "자료 없음"이고, 오차가 `null`이면 "잴 수 없음(날이 하나)"이다. 0은 "0.00%"로 쓴다.
   - 표 아래: 자리의 퍼짐(`quantile_spread`, "고르게 퍼지면 약 0.29"), 상태마다의 수(하루의 셈과 같은 이름), "체결 기록이 없어 뺀 날 N일"(`no_fills_days`가 0보다 클 때).
-- **비운 날**([missingDays](../../../src/desktop/renderer/fillCompare.ts#missingDays)): `missing_days`와 `days`의 `missing`을 날짜 차례로 "12월 3일: 회차 없음", "12월 10일: 일봉 없음", "12월 11일: 체결 기록 없음".
+- **비운 날**([missingDays](../../../src/desktop/renderer/fillCompare.ts#missingDays)): `missing_days`와 `days`의 `missing`을 날짜 차례로 "12월 3일: 회차 없음", "12월 10일: 일봉 없음", "12월 11일: 체결 기록 없음", "12월 25일: 낸 주문 없음". 모르는 까닭은 까닭 이름만 두지 않고 "알 수 없는 까닭(<까닭>)"이다.
 - 자세히 보기: 엔진의 한 줄 말(`verdict`), 권함(`recommend`), 첫날과 끝날.
 
 **모르는 판**([versionNote](../../../src/desktop/renderer/fillCompare.ts#versionNote)). 하루 문서나 한 달 요약의 `format_version`이 1이 아니면 그 칸 위에 주황 "엔진의 자료가 이 앱이 모르는 판(N)이다. 일부 칸이 틀리게 보일 수 있다. 앱을 새 판으로 바꾼다."를 보이고 아는 칸은 그대로 보인다. 한 달은 요약과 하루 문서 가운데 처음 만난 모르는 판을 쓴다.
