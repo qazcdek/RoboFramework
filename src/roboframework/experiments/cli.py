@@ -705,6 +705,12 @@ def _leak_ledger(options: argparse.Namespace) -> int:
         )
     except (OSError, StorageError, ValueError) as error:
         return _fail(error)
+    if options.holdout_dir is None:
+        print(
+            "warning: without --holdout-dir, after_review may be too low: what a person made after a holdout test but "
+            "before the first confirmation is not counted",
+            file=sys.stderr,
+        )
     _print({**summary, "added": added})
     return 0
 

@@ -100,6 +100,14 @@ class TestLedger:
         }  # fmt: skip
         assert not any(_hex(number) in text for number in range(1, 5)) and "pass" not in text
 
+    def test_a_broken_summary_is_made_again(self, layers: tuple[Path, Path]) -> None:
+        update_leaks(*layers)
+        path = layers[0] / "leaks_summary.json"
+        right = path.read_bytes()
+        for wrong in ("", "[]", "{}", "[" * 200_000):
+            path.write_text(wrong)
+            assert update_leaks(*layers)[1] == 0 and path.read_bytes() == right
+
     @pytest.mark.parametrize("dies_at", [0, 1])
     def test_dying_between_the_two_files(
         self, layers: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, dies_at: int
@@ -234,14 +242,18 @@ class TestAfterReview:
         command = ["leak-ledger", "--layer1-dir", str(one), "--layer2-dir", str(two), "--journal-dir", str(journal)]
         full = [*command, "--holdout-dir", str(holdout), "--agents-dir", str(agents)]
         assert main(full) == 0
-        assert json.loads(capsys.readouterr().out)["after_review"] is None
+        first = capsys.readouterr()
+        assert json.loads(first.out)["after_review"] is None and first.err == ""
         # 쓰는 중인 마지막 줄은 건너뛴다.
         (agents / leak_ledger.SHOWN_FILE).write_text(json.dumps(_shown(2, 2)) + "\n" + '{"at"')
         assert main(full) == 0
         found = json.loads(capsys.readouterr().out)
         assert (found["after_review"], found["confirmations"], found["added"]) == (1, 4, 1)
+        # 홀드아웃 장부를 주지 않으면 적게 셀 수 있다고 알린다.
         assert main(command) == 0
-        assert json.loads(capsys.readouterr().out)["after_review"] == 1
+        without = capsys.readouterr()
+        assert json.loads(without.out)["after_review"] == 1
+        assert "--holdout-dir" in without.err and "too low" in without.err and without.err.count("\n") == 1
         (agents / leak_ledger.SHOWN_FILE).write_text("{}\n")
         assert main(full) == 2 and "wrong line" in capsys.readouterr().err
 
@@ -303,6 +315,19 @@ class TestWindow:
         for moment in (_kst(4, 12), _kst(4, 22)):
             with pytest.raises(AgentWindowError):
                 require_outside_window(options, moment)
+
+    def test_holidays_that_cannot_be_read_refuse_outside_the_window_too(self, tmp_path: Path) -> None:
+        options = self._options(tmp_path)
+        for content in ("{", None):
+            if content is None:
+                options.market_holidays.unlink()
+            else:
+                options.market_holidays.write_text(content)
+            with pytest.raises(ValueError, match="cannot read the market holidays"):
+                require_outside_window(options, _kst(4, 12))
+        # 꺼져 있으면 읽지 않는다.
+        (options.agents_dir / "agents.toml").write_text("[enable]\nmodel_agent = false\n")
+        require_outside_window(options, _kst(4, 12))
 
     def test_running_into_the_window_is_told(self, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
         require_outside_window(self._options(tmp_path), _kst(4, 19, 29))

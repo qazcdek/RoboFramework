@@ -219,7 +219,7 @@ def _was_measured(path: Path) -> bool:
     """앞의 요약에 after_review의 수가 있으면 참. 요약은 다시 만들 수 있어 깨졌으면 없는 것으로 본다."""
     try:
         return isinstance(json.loads(path.read_text(encoding="utf-8"))["after_review"], int)
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return False
 
 

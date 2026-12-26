@@ -187,6 +187,7 @@ def test_calibration_is_compared_without_counting_twice(
     assert first.result["folds"][0]["kelly"] is None
     assert fold["kelly"][0]["day"] == on.folds[0].kelly[0].day.isoformat()
     assert fold["kelly"][0]["upper"] == on.folds[0].kelly[0].upper
+    assert [item["raw_upper"] for item in fold["kelly"]] == [item.raw_upper for item in on.folds[0].kelly]
 
     journal = ExperimentJournal(tmp_path / "journal")
     assert journal.count() == 2

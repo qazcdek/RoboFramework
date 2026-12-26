@@ -752,7 +752,7 @@ src/roboframework/backtest/
 
 고르는 날마다 실제 주식 비중 옆에, 켈리의 원칙으로 본 비중의 위아래를 적는다(E375, I46). **참고로 보이기만 하고 매매, 순위, 통과 여부에 쓰지 않는다.** 예측의 크기가 맞아야 뜻이 있으므로 [예측의 크기를 맞추는](Models.md#14-예측의-크기-맞추기) 실험에서만 낸다. 원칙과 출처는 [켈리 원칙 메모](../../../reference/research/켈리원칙.md)에 있다. [roboframework.backtest.kelly](../../../src/roboframework/backtest/kelly.py)의 [measure_kelly](../../../src/roboframework/backtest/kelly.py#measure_kelly)가 계산한다.
 
-`위 = min(1, μ ÷ (σ² + e²))`, `아래 = 위 ÷ 2`. 셋 다 예측 기간 H 동안의 값이다.
+`위 = min(1, μ ÷ (σ² + e²))`, `아래 = 위 ÷ 2`. 셋 다 예측 기간 H 동안의 값이다. 여러 종목으로 나누면 σ²가 작아 위가 거의 늘 1로 잘리므로, **자르기 전의 값** `raw_upper = μ ÷ (σ² + e²)`, `raw_lower = raw_upper ÷ 2`도 적는다(I50).
 
 | 값 | 뜻 |
 | --- | --- |
@@ -761,10 +761,14 @@ src/roboframework/backtest/
 | σ² | 고른 종목을 같은 비중으로 담은 묶음의, 그날까지 60거래일 일수익률의 표본 분산 × H. 거래가 없던 날은 값이 그대로이므로 0으로 세고, 상장 전이라 가격이 없는 종목은 그날의 평균에서 뺀다. |
 
 - 고른 종목이 없거나 μ가 0 이하면 위와 아래가 모두 0이다. 60일 가운데 수익률이 이틀도 없으면 범위를 내지 않는다(`None`).
-- [몫으로 나눈 매매](#56-몫으로-나눈-매매)에서는 고르는 날마다, 그날 고른 몫에 대해 낸다. [KellyReference](../../../src/roboframework/backtest/kelly.py#KellyReference)에 `day`, `lower`, `upper`, `premium`(μ), `error`(e), `variance`(σ²)와 실제 비중 둘이 있다.
+- **자르기 전의 값.** 위가 1보다 작으면 `raw_upper`는 `upper`와 같고, 위가 0이면(고른 종목이 없거나 μ가 0 이하) 이것도 0이다. 1을 넘는 값은 "빌려서라도 더 사라"가 아니라 예측이 위험에 견줘 얼마나 큰지를 견주는 눈금일 뿐이다. 다음은 값이 뜻이 없으므로 자르거나 채우지 않고 둘 다 `None`(잴 수 없음)으로 둔다. `lower`와 `upper`는 그때도 앞의 규칙 그대로다.
+  - 수익률이 [MIN_RAW_DAYS](../../../src/roboframework/backtest/kelly.py#MIN_RAW_DAYS)(20)일보다 적다. 표본이 적으면 σ²가 우연히 작게 나온다.
+  - σ² + e²가 0이거나 나눈 값이 [MAX_RAW_SHARE](../../../src/roboframework/backtest/kelly.py#MAX_RAW_SHARE)(100, 곧 10,000%)를 넘는다. 거래가 멈춘 종목뿐이라 σ²가 0에 가까운 때다. 한도에서 자르면 잰 값처럼 보이므로 자르지 않는다. 20일과 100은 잠정으로 정한 값이다.
+- [몫으로 나눈 매매](#56-몫으로-나눈-매매)에서는 고르는 날마다, 그날 고른 몫에 대해 낸다. [KellyReference](../../../src/roboframework/backtest/kelly.py#KellyReference)에 `day`, `lower`, `upper`, `raw_lower`, `raw_upper`, `premium`(μ), `error`(e), `variance`(σ²)와 실제 비중 둘이 있다.
   - `chosen_stock_share`: 그날 정책이 그 몫에서 주식에 준 비중. **범위와 견줄 값은 이것이다.**
   - `portfolio_stock_share`: 네 몫을 합친 전체의, 다음 거래일 장 마감의 주식 비중. 검증의 마지막 날에 고른 것은 다음 날이 없어 `None`이다.
 - 검증 구간의 고르는 날만 적는다. 첫 구간 앞에서 물려받은 날은 뺀다.
+- **참고로만 남는다.** 자르기 전의 값도 결과의 기록에만 적는다. 백테스트, 주문, 목표 비중, 순위는 이 값을 읽지 않는다. I50 앞의 기록에는 `raw_lower`와 `raw_upper`의 칸이 없고, 있던 칸의 값은 그대로다.
 - **읽을 때 조심할 것.** 범위는 예측의 오차에 민감하다. 일수익률의 분산에 H를 곱하는 것은 날마다의 수익률이 서로 관계없다고 보는 어림이다. 고른 종목을 같은 비중으로 담을 때만의 값이고, 종목마다의 비중을 켈리로 정한 것이 아니다.
 
 ### 6.11 예측 합치기
@@ -1246,7 +1250,7 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 | [backtest/test_comparison](../../../tests/unit/roboframework/backtest/test_comparison.py) | [6.7 시장 영향을 뺀 성과](#67-시장-영향을-뺀-성과): 손으로 계산한 바구니와 회귀, 거래대금 상위 200개, 우연의 기준 값, 시장이 오를 때·그대로일 때·내릴 때 난수로 고른 실험이 기준을 넘는 비율 |
 | [backtest/test_references](../../../tests/unit/roboframework/backtest/test_references.py) | [6.8 견줄 기준](#68-견줄-기준): 같은 종목을 같은 비용으로 직접 산 것과 같음, KOSPI의 성과 |
 | [backtest/test_base_universe](../../../tests/unit/roboframework/backtest/test_base_universe.py) | [6.9 기본 종목군과 겹치는 비율](#69-기본-종목군과-겹치는-비율): 손으로 센 비율, 2%의 경계, 기본 실험이면 1 |
-| [backtest/test_kelly](../../../tests/unit/roboframework/backtest/test_kelly.py) | [6.10 켈리 참고 범위](#610-켈리-참고-범위): 손으로 계산한 범위, 위쪽 한도와 0, 거래정지와 상장 전, 그날 뒤의 시세를 바꿔도 같음, 실제 비중과 나란히 적기, 크기를 맞추지 않는 실험이면 없음 |
+| [backtest/test_kelly](../../../tests/unit/roboframework/backtest/test_kelly.py) | [6.10 켈리 참고 범위](#610-켈리-참고-범위): 손으로 계산한 범위, 위쪽 한도와 0, 자르기 전의 값과 잴 수 없는 때(표본이 적음, 위험이 0에 가까움), 값이 터무니없어도 백테스트가 같음, 거래정지와 상장 전, 그날 뒤의 시세를 바꿔도 같음, 실제 비중과 나란히 적기, 크기를 맞추지 않는 실험이면 없음 |
 | [backtest/test_combination](../../../tests/unit/roboframework/backtest/test_combination.py) | [6.11 예측 합치기](#611-예측-합치기): 손으로 계산한 순서와 값, 순위 평균이 같으면 점수도 정확히 같음, 순위가 높아도 값이 0 이하면 사지 않음, 순서대로 추리기, 다른 종목군과 날, 견준 값, 바뀐 실제, 잘못된 입력 |
 | [backtest/test_halted_runs](../../../tests/unit/roboframework/backtest/test_halted_runs.py) | [5.7](#57-portfoliomodelstrategy)의 `halted`: 5·19·45거래일의 정지를 몫 하나 날마다와 몫 다섯의 겹친 일정으로 돌려([TestShortHalt](../../../tests/unit/roboframework/backtest/test_halted_runs.py#TestShortHalt)) 새 후보는 풀린 날 팔고 다시 사지 않고 앞 전략은 그대로임, 정지 중의 액면분할, 정지 뒤 폐지는 앞 규칙 그대로 |
 | [backtest/test_portfolio_run](../../../tests/unit/roboframework/backtest/test_portfolio_run.py) | [5.1](#51-strategy)의 `HoldingStrategy`와 계좌, [5.7 PortfolioModelStrategy](#57-portfoliomodelstrategy), [6.12 전략 견주기](#612-전략-견주기), [6.13 줄과 명세](#613-포트폴리오의-날마다의-줄과-명세): 전략이 밝힌 통계량을 고르는 날까지로 계산함과 크기 비례 전략, 종가의 비중과 그대로 둘 종목, 다음 결정까지 두는 표시, 막힌 걸음의 표시, 틀린 결정, 옛 정책을 감싸도 결과가 같음, 비용 기준과 몫마다의 표시, 순서 점수와 시장 전체, 빈 날, 쓰지 않음(`skip`), 지금 정책의 결과가 워크포워드와 같음, 옛 20일 실험의 값이 그대로, 손으로 계산한 명세 값과 묶음 오차, 잘못된 입력, 전략 견주기의 체결 씨앗 여럿, 전략 G의 베타를 지수 종가로 계산함과 창이 차지 않은 견주기의 거부([TestLowBeta](../../../tests/unit/roboframework/backtest/test_portfolio_run.py#TestLowBeta)), 전략 D의 일수익률 흐름을 바꾸지 않고 넘김과 창(273일)이 차지 않은 견주기의 거부([TestMinimumVariance](../../../tests/unit/roboframework/backtest/test_portfolio_run.py#TestMinimumVariance)), C가 몫 하나로 날마다 돎([test_slow_trade_runs_as_one_daily_tranche](../../../tests/unit/roboframework/backtest/test_portfolio_run.py#test_slow_trade_runs_as_one_daily_tranche)) |
