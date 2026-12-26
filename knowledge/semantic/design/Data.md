@@ -30,6 +30,7 @@ src/roboframework/
 │   ├── backfill_check.py  # 채운 폴더를 합치기 전에 읽기만 하며 점검(16.13)
 │   ├── dividends.py       # 배당의 판들과 채우기의 진행(17절)
 │   ├── flows.py           # 투자자별 매매, 공매도, 신용 잔고, 대차 거래의 판들과 받은 기간(19절)
+│   ├── financials.py      # DART 분기 재무의 판들, 물은 기록, 정기보고서의 판 가리기, 기업개황(20절)
 │   ├── read_benchmark.py  # 일봉 읽기의 시간과 메모리를 지어낸 자료로 잼(18절)
 │   ├── theme_taxonomy.py  # 테마 분류표 읽기와 검사
 │   ├── theme_membership.py # 테마별 종목과 겹치는 정도 계산
@@ -50,6 +51,7 @@ src/roboframework/
     ├── delisted_import.py # 내려받은 상장폐지 목록 읽기(16.5.1)
     ├── dividends.py       # 배당 채우기와 하루 갱신, 락 구분 견주기(17절)
     ├── flows.py           # 시세 밖의 자료 넷의 채우기, 날마다의 수집, 명령(19절)
+    ├── financials.py      # DART 분기 재무의 채우기, 날마다의 수집, 명령(20절)
     └── etf_components.py  # ETF 구성 수집기
 ```
 
@@ -84,6 +86,7 @@ src/roboframework/
 | 2016년부터 채우기의 표시와 진행 | `marketdata/backfill/<시장>/status.json`, `progress.json`([16.6](#166-표시와-진행)) |
 | 배당의 판들과 채우기의 진행 | `marketdata/dividend/<시장>/dividends.parquet`, `progress.json`([17.1](#171-폴더와-파일)) |
 | 시세 밖의 자료 넷의 판들과 받은 기간 | `marketdata/flow/<시장>/<자료>/<연도>/<코드 앞 두 글자>.parquet`, `marketdata/flow/<시장>/<자료>/progress.json`([19.1](#191-폴더와-파일)) |
+| DART 분기 재무의 판들과 물은 기록, 기업개황 | `marketdata/dart_financial/<시장>/…`([20.1](#201-폴더와-파일)) |
 | 2016~2019년 폐지 종목 목록(사람이 넣음) | `marketdata/delisted/<시장>/delisted.csv`와 덮은 기간 `delisted.json`([16.5](#165-폐지-종목-목록)). 바꾸기 전의 것은 같은 폴더의 `delisted.<YYYYMMDDTHHMMSS>.csv`, `.json` |
 
 - `<시장>`은 `Market` 값(`KR`)이고, 날짜는 시장 시간대의 날짜다. 분봉은 하루치 전종목이, 일봉은 한 해치 전종목이 파일 하나다.
@@ -413,7 +416,7 @@ src/roboframework/
 
 - [StopRecord](../../../src/roboframework/storage/collection_state.py#StopRecord): 멈춤 하나. `collector`(수집 단계), `kind`(에러 종류의 글자), `code`, `day`, `symbol`(멈춘 날과 종목. 해당이 없으면 `None`), `action`(사용자가 할 일), `stopped_at`, `resume_at`(다시 시작할 수 있는 시각. 사용자가 먼저 고쳐야 하면 `None`), `resolved_at`(풀린 시각. 아직이면 `None`). `is_open`은 풀리지 않았으면 참이다.
 - [StopLog](../../../src/roboframework/storage/collection_state.py#StopLog)`(data_dir)`: 수집 단계마다 마지막 멈춤 하나를 JSON 파일에 둔다. `read(market, collector) -> StopRecord | None`, `read_all(market) -> tuple[StopRecord, ...]`, `write(market, record) -> None`. 시각은 UTC로 저장한다.
-- 수집 단계의 이름: `minute_bars`, `daily_raw`, `index_close`(KOSPI 종가), `kospi200_close`, `interest_rate`, `security_group`, `daily_adjusted`, `master_theme`, `master_sector`, `master_kospi`, `master_kosdaq`, `etf_component`, `dividend`(17절), `flow_investor`, `flow_short_sale`, `flow_credit`, `flow_loan`(19절).
+- 수집 단계의 이름: `minute_bars`, `daily_raw`, `index_close`(KOSPI 종가), `kospi200_close`, `interest_rate`, `security_group`, `daily_adjusted`, `master_theme`, `master_sector`, `master_kospi`, `master_kosdaq`, `etf_component`, `dividend`(17절), `flow_investor`, `flow_short_sale`, `flow_credit`, `flow_loan`(19절), `dart_financial`, `dart_xbrl`, `dart_company`, `dart_disclosure_backfill`(20절).
 - 다음 실행이 멈춘 곳(같은 날과 종목)을 성공하거나 끝까지 마치면 `resolved_at`을 적는다. 기록은 지우지 않는다. `STORAGE`는 끝까지 마쳤을 때만 푼다. 읽기가 된다고 쓰기도 되는 것은 아니기 때문이다.
 - 멈춤 기록이 깨졌으면 `STORAGE`로 한 번 멈추면서 새 기록으로 바꿔 쓴다. 시세가 아니라 상태라서 잃어도 되고, 깨진 채로 두면 수집이 계속 막힌다.
 - 멈춤 기록을 쓰지 못해도(디스크가 가득 찼을 때) 로그와 알림과 예외는 그대로 나간다.
@@ -635,7 +638,7 @@ src/roboframework/
 | [test_theme_membership](../../../tests/unit/roboframework/storage/test_theme_membership.py) | 12.6~12.8절: 비율과 평균 비중, 비중을 쓸 수 있는지, 그 시각까지 받은 것만 쓰기, 실패와 안 온 목록, 지금의 분류를 과거에 쓰기, 겹치는 정도 |
 | [test_realtime](../../../tests/unit/roboframework/storage/test_realtime.py) | 13.1~13.3절: 조각 쓰기와 합치기, 합치다 멈춘 뒤 다시 합치기, 합치지 않은 조각까지 읽기, 저장할 수 없는 값, 깨진 파일, 그날 기록 |
 | [test_realtime_collector](../../../tests/unit/roboframework/collector/test_realtime_collector.py) | 13.4~13.6절: 등록 나눠 쓰기와 한도, 끊김과 빈 구간, 어떤 실패든 처음 접속부터 빈 구간을 남김, 연결의 `retry_at`까지 그 세션만 건너뛰고 따로 늘리지 않음(`retry_at`이 없으면 `error_wait`마다), 진짜 `KisRealtimeClient`로 실전 정상 + 모의 거부(302, 403, 500)에서 실전이 잠들지 않고 받음과 끊긴 receive의 실패로 여는 빈 구간, 모의 거부 중에도 급락 알림과 30초마다의 저장이 늦지 않음, 모두 쉬어도 0.5초씩만 자서 15:40에 곧 끝남, 오래 이어진 실패를 한 번 로그로 알림, 한 번도 붙지 못한 날의 빈 구간, 붙자마자 끊기는 동안을 빈 구간 하나로 합침, 살아 있는 연결의 형식 오류(1초 20건 가운데 3분의 1)는 세기만 하고 모두 틀리면 5초 뒤에 엶, 붙었다 곧 끊기는 되풀이에서도 10분 ERROR 로그 한 번, 등록할 때 시계가 1ms씩 흘러도 두 시간의 붙었다 끊기기가 구간 하나, 지수와 보유 종목의 등록 거부가 WARNING과 `REJECTED` 구간과 9:00의 `SUBSCRIPTION_REJECTED` 두 묶음으로 남음, 호가만 모두 틀린 20분이 `MALFORMED order_book` 구간과 처음 한 건과 1분마다의 WARNING으로 드러남, 모두 틀리고 3초마다 `PINGPONG`이 와도 5초 뒤에 열고 조용한 세션은 열지 않음, 모의가 아침 내내 거부되면 9:15에 `SESSION_STALE` 한 번과 급락 알림이 5초 안에 나감, 종목 고르기와 거래대금 순위, 장 시작 전 기다리기와 15:40 끊기, 간격마다 쓰기, 다시 뜬 실행, 감시기에 넘기고 확인하기, 감시기가 실패해도 받기와 저장이 이어짐, 넘기다 실패하면 확인하지 않음, 느린 `on_alerts`의 경고 로그 |
-| [test_disclosures](../../../tests/unit/roboframework/storage/test_disclosures.py) | 14.2~14.3절: 쓰고 읽기, 같은 접수번호는 한 번만(처음 받은 행을 둠), 접수일별 파일, `available_at`과 종목으로 거르기, 깨진 파일, 날짜별 받은 기록, 고유번호 목록의 받은 날별 저장 |
+| [test_disclosures](../../../tests/unit/roboframework/storage/test_disclosures.py) | 14.2~14.3절: 쓰고 읽기, 같은 접수번호는 한 번만(처음 받은 행을 둠), 접수일별 파일, `available_at`과 종목과 보고서명으로 거르기, 깨진 파일, 날짜별 받은 기록, 고유번호 목록의 받은 날별 저장 |
 | [test_disclosure_collector](../../../tests/unit/roboframework/collector/test_disclosure_collector.py) | 14.5~14.6절: 첫 실행의 시작일, 빈 날 기록, 이어 받기, 다시 받아도 중복 없음, 90일 이하로 나누기, 한도에서 멈추고 다음 날 이어 받기, 인증 오류, 건수가 바뀌는 구간, 일시 오류, 고유번호 목록의 간격, 호출 수 기록 |
 | [test_intraday_alerts](../../../tests/unit/roboframework/storage/test_intraday_alerts.py) | 15.4절: 사건 적기와 확인, 보내지 않은 사건, 보낸 것까지 모든 사건, 같은 번호 막기, 틀린 값, 깨진 기록 |
 | [test_intraday_watch](../../../tests/unit/roboframework/collector/test_intraday_watch.py) | 15절: 규칙마다 걸리는 경우와 걸리지 않는 경우, 단계가 깊어짐, 체결의 기준가, 전날 종가 없음, 5분 창, 지수, 하한가 어림, 거래정지, 다시 켬(적은 뒤 죽음, 돌려준 뒤 죽음, 확인 뒤 다시 켬, 전날의 확인 안 된 사건), 살아 있는 동안 다시 내기와 확인하면 멈춤, 날이 바뀐 뒤 전날 사건, `Trade.halted`의 `True`와 `None`, 보유 종목이 바뀜, 날이 바뀌면 전날 값 비우기, 체결이 아주 많은 종목의 5분 창, 시세 전체와 종목의 끊김, 한 세션만 조용할 때 한 번 알리고 돌아오면 알림과 둘 다 조용할 때 `FEED_STALE`과 겹치지 않음, 세션이 하나면 세션 끊김을 보지 않음, 등록 거부를 정규장 앞에 모았다가 묶음으로 알리고 보유가 아닌 종목과 호가는 넘김, 다시 켜도 같은 사건을 종목들과 함께 다시 냄, 이미 알린 이름은 다시 켠 뒤에도 알리지 않고 뒤늦게 거부된 이름만 담아 알림, 앞선 날짜의 체결·지수·거래정지·거부·check가 그날의 상태와 급락 알림을 바꾸지 않음, 날은 clock으로만 정해 다음 날 날짜의 체결 뒤에도 급락 알림이 나고 시계가 다음 날로 갔다 돌아와도 그날의 감시가 이어짐, 거부된 보유와 조용한 세션·시세 전체의 보유는 `SYMBOL_STALE`을 또 내지 않고 다시 받기 시작한 뒤의 조용함은 알림, 세션의 사건이 2~9분마다만 와도 보유만 조용하면 09:15에 알림, 실시간 사건 듣기, 저장소에서 전날 종가 읽기, 규칙 검사 |
@@ -650,6 +653,8 @@ src/roboframework/
 | [storage/test_dividends](../../../tests/unit/roboframework/storage/test_dividends.py) | 17.2~17.4, 17.6절: 쓰고 읽기, 같은 값은 받은 시각만 늦춤, 바뀐 값은 앞의 판을 남기고 `as_of`로 그때의 값, 금액 0은 180일이 지나 다시 받은 뒤에만 '없음'이고 그 전에는 다시 받을 목록, `as_of`로 읽은 상태가 나중의 받기로 바뀌지 않음(`settled_at`), 지금 처음 받은 옛 배당은 바로 '없음', 주식배당만·단주대금·금액 없이 현금배당률만 있는 줄은 정해진 배당, 사라진 열쇠의 판과 다시 나타남, 빈 답은 아무것도 바꾸지 않음, 다시 적어도 같음, 받은 것과 행의 검사, 깨진 파일, 진행의 쓰고 읽기, 휴장일 기준일의 배당락일, `roboframework.storage`가 다시 내보내지 않고 백테스트·실험·특성·모델을 가져와도 이 모듈이 올라오지 않음 |
 | [collector/test_dividend_collector](../../../tests/unit/roboframework/collector/test_dividend_collector.py) | 17.5, 17.6, 17.8절: 원주가와 폐지 목록의 종목, 종목마다 한 번 채우기와 실패한 종목만 다시 묻기와 다시 돌려도 같음, 멈춰도 받은 것은 남고 이어 받기, 하루 갱신은 가까운 기준일과 다시 받을 종목만 묻고 채우기의 진행을 바꾸지 않음, 빈 답, 같은 열쇠가 다른 값으로 두 번 온 종목만 실패, 락 구분과 견주기(맞음, 어긋남, 설명 없는 락), 명령의 종료 코드와 JSON, 연결 쪽의 `zero_or_undecided`·`amount_missing`과 리츠·주식배당만·빈 종류·`2우선` 줄이 저장 뒤에도 같은 뜻 |
 | [collector/test_flow_collector](../../../tests/unit/roboframework/collector/test_flow_collector.py) | 19.6~19.8절: 종목과 마지막 거래일, 창마다 한 번씩 받고 다시 돌리면 마지막 14일만 다시 물음, 늦게 오는 마지막 며칠의 줄을 다음 채우기와 하루 갱신이 받음(받은 기간은 마지막 날 − 14일까지), 폐지 종목에 마지막 거래일을 넘기고 그 뒤 줄이 없음, 시간 창 밖과 주말·휴장일의 수집 시각, 평일 06:30 뒤에는 부르지 않고 창이 끝나면 다음 실행이 이어 받음, 죽어도 적은 것은 남고 이어 받음, 한 종목의 실패가 나머지를 막지 않음, 날마다의 수집이 지난 14일을 다시 받고 바뀐 신용 값의 앞 값을 남기고 모으기 시작한 날을 한 번만 적음, 켜는 값이 없으면 부르지 않음, 실패와 `NOT_READY`가 많은 날은 모으기 시작한 날을 적지 않음, 자리마다 다른 시각의 판을 한 번에 읽음, 점검이 받은 기간 안의 빠진 날과 2020년 앞 원주가가 없는 종목을 냄, 어떤 실패도 밖으로 내지 않음, 연결의 줄을 바꾸는 것, 명령이 투자자별을 먼저 하고 종료 코드와 JSON |
+| [storage/test_financials](../../../tests/unit/roboframework/storage/test_financials.py) | 20.2~20.6절: 같은 접수번호는 처음 받은 판을 두고 달랐으면 셈, 한 판 안의 똑같은 줄은 하나, 접수일의 다음 날부터 쓰는 판만 읽음과 모든 판, 접수일을 모르면 이틀 뒤, 정정 앞에는 XBRL의 처음 판이 마지막 판, 파일 없음과 거절의 까닭, 짧은 기간의 손익은 견줄 수 없다는 표시, 줄과 열쇠의 검사, 물은 회사와 없음(한 번 온 회사는 없음으로 되돌리지 않음), 보고서명의 머리말과 처음 판·정정판의 차례(`[기재정정]`, `[첨부정정]`, `[첨부추가]` 모두, 같은 날에도 앞말이 없는 판이 처음), `소액공모법인결산서류`는 뺌, 결산월로 보고서 정하기, 기업개황의 바뀐 값과 받은 시각 |
+| [collector/test_financial_collector](../../../tests/unit/roboframework/collector/test_financial_collector.py) | 20.4, 20.7, 20.8절: 묻는 회사에 공시 목록의 폐지 회사를 더함, 사업연도·보고서마다 100곳씩 한 번 묻고 없음을 적고 다시 묻지 않음, 30일 뒤에는 굳지 않은 없음과 새로 끝난 기간만, 정정판의 처음 판을 XBRL로 받고 두 곳의 마지막 판, XBRL 거절의 까닭, 하루 한도에서 멈추고 그날은 부르지 않고 다음 날 이어 감, 호출 한도에서 멈추고 다음 실행이 이음과 명령의 종료 코드, 점검이 물은 것·판·처음 판이 없는 정정판·접수일을 모르는 판·`+` 개념·분기 합의 어긋남을 내고 파일을 바꾸지 않음, 날마다의 수집은 새 정기보고서의 회사만 묻고 어디까지 했는지 적음, 켜는 값의 처음은 끔, 2020년 앞은 정기공시만 채우고 받은 기록에 적지 않으며 채운 날에서 이어 감, 기업개황은 90일마다 |
 
 ## 11. 테마·업종 원본
 
@@ -1177,7 +1182,7 @@ marketdata/master_file/KR/2026/2026-12-17/
   - 새로 더할 것이 없는 날은 파일을 쓰지 않는다. 쓸 때는 그날 파일 전체를 바꿔치기로 다시 쓴다([write_atomically](#3-파일), zstd).
   - 접수번호는 접수일 하나에만 있다고 본다(DART의 키). 다른 날 파일에 같은 접수번호가 있는지는 보지 않는다.
   - `DisclosureRow`가 아닌 것이 있으면 `TypeError`다.
-- `read(market, start, end, *, available_by: datetime | None = None, stock_codes: Iterable[str] | None = None) -> tuple[DisclosureRow, ...]`: 접수일이 `start`~`end`(둘 다 포함)인 공시를 접수일, 접수번호 차례로 돌려준다. `available_by`를 주면 `available_at`이 그 시각 이하인 행만, `stock_codes`를 주면 그 종목의 행만 준다(Parquet 열 필터). 파일이 깨졌거나 열이 다르면 `StorageError`다.
+- `read(market, start, end, *, available_by: datetime | None = None, stock_codes: Iterable[str] | None = None, name_pattern: str | None = None) -> tuple[DisclosureRow, ...]`: 접수일이 `start`~`end`(둘 다 포함)인 공시를 접수일, 접수번호 차례로 돌려준다. `available_by`를 주면 `available_at`이 그 시각 이하인 행만, `stock_codes`를 주면 그 종목의 행만, `name_pattern`(정규식)을 주면 보고서명에 맞는 행만 준다(Parquet 열 필터). 파일이 깨졌거나 열이 다르면 `StorageError`다.
 - `days(market) -> tuple[date, ...]`: 공시 파일이 있는 날.
 
 [DisclosureDayLog](../../../src/roboframework/storage/disclosures.py#DisclosureDayLog)`(data_dir)`: 날짜별 받은 기록을 JSON 파일 하나에 둔다. 공시가 없는 날(주말, 휴일)도 받았으면 적으므로 "받았는데 없음"과 "아직 받지 않음"을 가른다.
@@ -2025,7 +2030,7 @@ uv run python -m roboframework.collector.backfill check --data-dir <진짜 폴�
 
 - 자료마다의 결과를 한 줄 JSON으로 낸다(`{"investor": summary, …}`). 멈추면 그 자료는 `{"stopped": 이유, "failed": 그때까지 실패한 종목}`이다.
 - **점검** `check`: 자료마다 [flow_gaps](../../../src/roboframework/collector/flows.py#flow_gaps)`(data_dir, market, dataset=INVESTOR, *, first_day=FLOW_FIRST_DAY, migrated_from=RAW_COLLECTION_FIRST_DAY) -> FlowGaps`의 `summary()`를 목록 하나의 JSON으로 내고 0으로 끝난다.
-  - 받은 기간(19.5) 안에서 원주가에 거래가 있던 (종목, 날)마다 그 자료의 줄이 있는지 보고, 없는 날을 종목마다 센다. 투자자별 매매는 거래가 있던 날마다 줄이 있어야 하므로 빠진 날이 곧 공급원이나 저장의 구멍이다. 마지막 14일은 받은 기간 밖이라 세지 않는다. 해마다 나눠 읽는다.
+  - 받은 기간(19.5) 안에서 원주가에 거래가 있던 (종목, 날)마다 그 자료의 줄이 있는지 보고, 없는 날을 종목마다 센다. 투자자별 매매는 거래가 있던 날마다 줄이 있어야 하므로 빠진 날이 곧 공급원이나 저장의 구멍이다. 공매도, 신용, 대차는 거래가 있던 날에도 정말 줄이 없는 날이 있을 수 있어(`--dataset`으로 줄 때) 빠진 날이 곧 구멍은 아니다. 마지막 14일은 받은 기간 밖이라 세지 않는다. 해마다 나눠 읽는다.
   - [FlowGaps](../../../src/roboframework/collector/flows.py#FlowGaps): `dataset`, `checked`(견준 (종목, 날)의 수), `missing`(종목 → 빠진 날 수), `unmigrated`. `summary()`는 `missing_days`(합)와 빠진 날이 많은 종목부터의 `missing_symbols`를 준다.
   - **2020년 앞 원주가를 옮기지 않은 종목.** 원주가 전체는 2020년 앞부터 있는데 그 종목의 첫날이 [RAW_COLLECTION_FIRST_DAY](../../../src/roboframework/collector/flows.py#RAW_COLLECTION_FIRST_DAY)(2020-01-02, 날마다 모은 원주가의 첫날)이면 `unmigrated`에 낸다. 16절의 채우기가 그 종목의 앞 원주가를 옮기지 않았을 수 있고, 채우기(19.6)는 그 종목을 그날 새로 상장한 것으로 보아 2016~2019년을 묻지 않는다. 그날 정말 새로 상장한 종목도 섞이므로 목록은 확인할 거리다.
 - 종료 코드: 0 끝까지 마침, 3 시간 창이 끝나 멈춤(다시 실행하면 잇는다), 1 멈춤이나 실패한 종목이 있음, 2 앱키가 없음(`{"missing_key": 이름}`)이나 공급원에 그 자료의 함수가 없음.
@@ -2045,3 +2050,120 @@ uv run python -m roboframework.collector.backfill check --data-dir <진짜 폴�
 - 채우기의 한 묶음(50종목, 약 5분의 호출)은 해마다 파일 한둘, 모두 열몇 개를 다시 써 몇 초다. 호출 시간의 몇 %다.
 - 날마다의 수집은 자료마다 그해의 파일(앞 두 글자 수만큼, 수십 개)을 다시 쓴다. 투자자별의 한 해는 약 250MB라 몇 초다. 바뀐 판이 없으면(같은 값만 받음) `confirmed_at`만 바꿔도 그 파일은 다시 쓴다.
 - 판이 쌓이는 것: 같은 값은 줄을 늘리지 않으므로 늘어나는 것은 실제로 고쳐진 값뿐이다.
+
+## 20. DART 분기 재무
+
+DART의 분기 재무(다중회사 주요계정, [Connectors 6.6](Connectors.md#66-dart-분기-재무))를 판(접수번호)마다 저장하고, 2015년부터 채우고, 새로 접수된 정기보고서를 날마다 받는다(I82). 다중회사 주요계정은 마지막 정정판만 주므로, 정정된 보고서의 앞 판(처음 판과 사이의 판)은 그 접수번호로 XBRL 원본에서 받는다([Connectors 6.7](Connectors.md#67-dart-xbrl-원본-재무)). 처음 판인지 정정판인지는 정기보고서의 공시 목록(14절)으로 가린다. 기업개황의 업종 코드와 결산월도 받은 때와 함께 둔다([Connectors 6.8](Connectors.md#68-dart-기업개황)). 저장소는 [roboframework.storage.financials](../../../src/roboframework/storage/financials.py)에, 채우기와 날마다의 수집은 [roboframework.collector.financials](../../../src/roboframework/collector/financials.py)에 있다. [roboframework.storage](../../../src/roboframework/storage/__init__.py)는 이 절의 심볼을 다시 내보내지 않는다. 특성이 이 값을 어떻게 쓰는지는 특성 설계(Features.md 12절)가 정한다.
+
+### 20.1 폴더와 파일
+
+모두 `marketdata/dart_financial/<시장>/` 아래다.
+
+| 무엇 | 경로 |
+| --- | --- |
+| 주요계정의 판들 | `accounts/<사업연도>/<보고서 코드>.parquet` |
+| XBRL로 받은 앞 판들 | `xbrl/<사업연도>/<보고서 코드>.parquet` |
+| XBRL을 물은 결과(찾음, 파일 없음, 거절) | `xbrl/outcomes.parquet` |
+| 물은 회사와 줄이 왔는지 | `asks/<사업연도>-<보고서 코드>.json` |
+| 날마다의 수집과 정기공시 채우기가 어디까지 했는지, 주요계정 채우기를 처음 돈 날 | `state.json`(`daily_through`, `regular_disclosures_through`, `accounts_asked_since`) |
+| 기업개황 | `companies.parquet` |
+| 정기보고서의 공시 목록 | 14절의 공시 저장소 그대로(`marketdata/disclosure/…`) |
+| 멈춤과 실패 기록 | 8.3, 8.6의 파일. 수집 단계 이름은 `dart_financial`, `dart_xbrl`, `dart_company`, `dart_disclosure_backfill` |
+
+보고서 코드는 [REPORT_CODES](../../../src/roboframework/storage/financials.py#REPORT_CODES)다(`Q1` 11013, `HALF` 11012, `Q3` 11014, `ANNUAL` 11011). 쓰기는 폴더마다 `write_lock`을 잡고 파일 전체를 바꿔치기로 쓴다(3절).
+
+### 20.2 열
+
+열쇠는 회사(`corp_code`), 사업연도(`business_year`), 보고서(`report`), 접수번호(`receipt_no`)다. 두 Parquet 파일의 앞 여섯 열이 같다.
+
+| 열 | 타입 | 뜻 |
+| --- | --- | --- |
+| `corp_code` | string | 고유번호 8자리 |
+| `business_year` | int16 | 사업연도 |
+| `report` | string | 보고서 코드 |
+| `receipt_no` | string | 접수번호 14자리(판) |
+| `receipt_date` | date32, 빈값 가능 | 공시 목록의 접수일. 적을 때 공시 목록에 없었으면 빈값이고, 나중에 공시 목록에 들어오면 채운다(20.5) |
+| `available_at` | timestamp(UTC) | 그 판을 쓸 수 있다고 보는 첫 시각(20.5) |
+| `received_at` | timestamp(UTC) | 그 판을 처음 받은 시각 |
+
+- 주요계정(`accounts`): 그 밖의 열은 [Connectors 6.6](Connectors.md#66-dart-분기-재무)의 `DartAccount`에서 회사·사업연도·보고서·접수번호·접수번호의 날을 뺀 것과 같은 이름이다(`stock_code`, `basis`, `statement`, `account_name`, `current_*`, `prior_*`, `before_prior_*`, `order`, `currency`). `basis`와 `statement`는 연결의 값 글(`CFS`·`OFS`, `BS`·`IS`)이다.
+- XBRL(`xbrl`): [Connectors 6.7](Connectors.md#67-dart-xbrl-원본-재무)의 `DartXbrlAccount`의 `basis`, `item`(이름, `TOTAL_ASSETS` 등), `period_end`, `current_amount`, `current_cumulative_amount`, `currency`, `concept`, `current_start`, `current_days`, `cumulative_start`, `cumulative_days`, `report_length_ok`, `problem`에 아래 두 열을 더한다. `concept`는 받은 글 그대로다(당기와 누적을 두 개념이 나눠 가지면 `+`로 이은 이름).
+  - `current_comparable`, `cumulative_comparable`(bool): 그 칸을 다른 줄과 견주거나 분기 값의 셈(앞뒤 누적의 차)에 써도 되는지. [xbrl_comparable](../../../src/roboframework/storage/financials.py#xbrl_comparable)`(report, item, current_days, cumulative_days) -> (당기, 누적)`이 정한다. 재무상태표 계정은 당기가 늘 참, 누적이 늘 거짓이다. 손익 계정은 그 칸의 날 수가 Connectors 6.7의 표준 범위(당기는 사업보고서 350~380, 나머지 80~100, 누적은 1분기 80~100, 반기 170~190, 3분기 260~280, 사업보고서는 없음)에 들 때만 참이다. 짧은 첫 회계 기간, 석 달 결산, 문맥이 모자란 파일(`report_length_ok`가 거짓)의 손익은 이 표시로 드러나고, 쓰는 쪽은 거짓인 칸을 분기 값의 셈에 쓰지 않는다.
+- [FinancialEdition](../../../src/roboframework/storage/financials.py#FinancialEdition): 판 하나의 열쇠, `receipt_date`, `received_at`. `key`, `available_at`. 모양이 틀리면 `ValueError`나 `TypeError`다.
+- [AccountEdition](../../../src/roboframework/storage/financials.py#AccountEdition)`(edition, rows)`: 주요계정의 판 하나와 그 줄들(값 열 이름의 사전). [XbrlEdition](../../../src/roboframework/storage/financials.py#XbrlEdition)`(edition, status, reason, rows)`: XBRL의 판 하나. `status`는 `found`, `missing`(파일 없음, `014`), `rejected`(읽기 거절, `MALFORMED`)이고 `found`만 줄이 있다. 줄의 이름이 다르거나 타입이 틀리면 `ValueError`, `TypeError`다.
+
+### 20.3 저장
+
+[FinancialStore](../../../src/roboframework/storage/financials.py#FinancialStore)`(data_dir)`.
+
+- `record_accounts(market, editions) -> RecordedEditions`, `record_xbrl(market, editions) -> RecordedEditions`.
+  - **덮어쓰지 않는다.** 이미 있는 접수번호의 판은 다시 적지 않고 처음 받은 줄과 `received_at`을 그대로 둔다. 다시 받은 줄이 달랐으면 `differed`로 센다(공급원이 같은 접수번호의 값을 고친 것. 알리기만 한다).
+  - **똑같은 줄이 두 번 오면 하나로 둔다.** 한 판 안에서 값이 모두 같은 줄은 하나만 적고 `duplicates`로 센다.
+  - 줄이 없는 판(받았는데 빈 답)은 줄을 만들지 않는다. XBRL의 `missing`과 `rejected`는 줄 없이 `xbrl/outcomes.parquet`에 접수번호, 결과, 까닭(`reason`), 받은 시각을 남긴다. 한 접수번호는 한 번만 적는다.
+  - [RecordedEditions](../../../src/roboframework/storage/financials.py#RecordedEditions): `added`(새 판), `rows`(새 줄), `same_receipt`(이미 있던 판), `differed`, `duplicates`.
+- `receipts(market, part="accounts") -> {접수번호: (회사, 사업연도, 보고서)}`, `xbrl_outcomes(market) -> {접수번호: (결과, 까닭)}`.
+- **물은 회사와 없음.** [FinancialAskLog](../../../src/roboframework/storage/financials.py#FinancialAskLog)`(data_dir)`: `read(market, year, report) -> {회사: (마지막으로 물은 시각, 줄이 온 적이 있는지)}`, `put(market, year, report, asked: {회사: 줄이 왔는지}, asked_at)`. 수집기는 물은 100곳과 온 회사를 견줘 오지 않은 회사를 없음으로 적는다. 줄이 온 적이 있는 회사는 없음으로 되돌리지 않는다. 판과 물은 기록은 판을 먼저 적고 물은 기록을 뒤에 적으므로, 사이에 멈추면 그 묶음을 다시 묻는다(같은 접수번호는 다시 적지 않는다).
+  - 없음은 나중에 다시 묻는다. [MISSING_RECHECK_DAYS](../../../src/roboframework/collector/financials.py#MISSING_RECHECK_DAYS)(30일)가 지난 없음을, 기간의 끝에서 [MISSING_SETTLE_DAYS](../../../src/roboframework/collector/financials.py#MISSING_SETTLE_DAYS)(120일)가 지난 뒤에 한 번 물을 때까지 다시 묻는다. 그 뒤의 없음은 굳은 없음이다(그해에 상장하지 않았거나, 금융회사의 2023년 3분기 앞처럼 공급원에 없는 것). 늦게 낸 보고서는 날마다의 수집(20.7)이 공시 목록으로 찾아 묻는다.
+- [FinancialStateLog](../../../src/roboframework/storage/financials.py#FinancialStateLog)`(data_dir)`: `read(market) -> {이름: 날}`, `put(market, name, day)`. 날마다의 수집이 `daily_through`(공시 목록을 어디까지 보았는지)를, 정기공시 채우기가 `regular_disclosures_through`(20.4)를, 주요계정 채우기가 처음 돈 날 `accounts_asked_since`([ACCOUNTS_SINCE_MARK](../../../src/roboframework/collector/financials.py#ACCOUNTS_SINCE_MARK), 20.7)를 둔다.
+- 기간의 끝날: [period_end_of](../../../src/roboframework/collector/financials.py#period_end_of)`(business_year, report, fiscal_month=12) -> date`. 사업연도는 회계연도가 끝나는 해로 보고, 결산월에서 사업 0, 3분기 3, 반기 6, 1분기 9달 앞의 달 끝날이다(3월 결산 2025 사업연도의 1분기는 2024-06-30). 주요계정 채우기는 회사마다 이 날이 지난 보고서만 묻고, "없음"이 굳는 날(`MISSING_SETTLE_DAYS`)도 이 날부터 센다. 결산월은 기업개황(20.6)에서 알고, 모르면 12월로 본다(그런 회사는 `check`의 `unknown_fiscal_month`에 드러난다). 그래서 사업연도는 올해의 다음 해까지 본다.
+- XBRL 결과의 다시 적기: `record_xbrl(market, editions, *, retry=False)`. `retry`면 이미 적힌 결과(파일 없음, 거절)를 새로 물은 결과로 바꾼다. 찾은 판의 줄은 처음 받은 것을 덮지 않는다.
+
+### 20.4 처음 판과 정정판
+
+- 정기보고서는 공시 목록(14절)에서 보고서명으로 고른다. 실제 목록의 앞말은 `[기재정정]`, `[첨부정정]`, `[첨부추가]` 셋이고, 셋 모두 처음 판의 뒤 판으로 본다(`[첨부정정]`, `[첨부추가]`는 대개 숫자가 그대로인 새 접수번호다). 정기공시 유형에 섞여 오는 `소액공모법인결산서류`는 정기보고서가 아니라 뺀다. [parse_report_name](../../../src/roboframework/storage/financials.py#parse_report_name)`(name) -> (사업·반기·분기보고서, 기간의 해, 달, 정정 머리말이 있는지) | None`이 `[기재정정]사업보고서 (2023.12)`처럼 머리말(`[…]`이 여럿일 수 있음), 이름, `(YYYY.MM)`으로 된 것만 읽는다. 저장소에서 먼저 [PERIODIC_REPORT_PATTERN](../../../src/roboframework/collector/financials.py#PERIODIC_REPORT_PATTERN)으로 거른다(14.3의 `name_pattern`).
+- [report_editions](../../../src/roboframework/storage/financials.py#report_editions)`(rows) -> {접수번호: ReportEdition}`: 회사, 보고서 이름, 기간이 같은 것을 한 무리로 두고 접수일, 접수번호 차례로 놓는다. 머리말이 없는 가장 이른 것이 처음 판이다(없으면 가장 이른 것). [ReportEdition](../../../src/roboframework/storage/financials.py#ReportEdition)은 `receipt_no`, `corp_code`, `kind`, `period_year`, `period_month`, `receipt_date`, `amended`, `first_receipt_no`, `sequence`(처음 판이 0), `first_listed`(앞말이 없는 판이 목록에 있었는지. 거짓이면 처음 판이 목록에 없어 가장 이른 정정판을 처음 판으로 둔 것이다), `group`이다.
+- [report_kind](../../../src/roboframework/storage/financials.py#report_kind)`(kind, period_month, fiscal_month=12) -> 보고서 코드 | None`: 결산월에서 몇 달 떨어졌는지로 정한다(사업 0, 반기 6, 분기 3과 9). 결산월은 기업개황(20.6)에서 알고, 모르면 12월로 본다.
+- 2020년 앞의 공시 목록은 14절의 수집기가 받지 않았으므로 채우기의 첫 단계(20.7의 `disclosures`)가 [DISCLOSURE_BACKFILL_FIRST_DAY](../../../src/roboframework/collector/financials.py#DISCLOSURE_BACKFILL_FIRST_DAY)(2015-01-01)부터 [REGULAR_DISCLOSURES_LAST_DAY](../../../src/roboframework/collector/financials.py#REGULAR_DISCLOSURES_LAST_DAY)(14절 수집의 첫날 2020-01-02의 앞날, 고정)까지 **정기공시만**(연결의 `disclosure_type=DartDisclosureType.REGULAR`, 정정 보고서도 함께 옴, [Connectors 6.5.2](Connectors.md#652-공시-목록)) 받아 같은 공시 저장소에 더한다.
+  - **모든 공시를 받은 날로 적지 않는다.** 거른 목록이므로 14절의 받은 기록(`DisclosureDayLog`)에는 적지 않는다. 그래서 그 날들은 공시 저장소의 다른 쓰임에 '받았는데 공시가 없음'이 아니라 '아직 받지 않음'으로 남는다. 어디까지 채웠는지는 `state.json`의 [REGULAR_DISCLOSURES_MARK](../../../src/roboframework/collector/financials.py#REGULAR_DISCLOSURES_MARK)(`regular_disclosures_through`)에 따로 적고, 다음 실행은 그 다음 날부터 잇는다. 14절의 수집기는 받은 기록의 마지막 날만 보므로 흔들리지 않는다.
+  - 나중에 그 날들의 모든 공시를 받아도(14절의 수집기를 앞으로 넓히는 경우) 같은 접수번호는 한 번만 두므로(14.3) 겹치지 않는다.
+- 정정판(`sequence`가 1 이상)의 주요계정이 저장되어 있으면, 같은 무리에서 그보다 앞의 판들을 XBRL로 받는다. 앞의 판이 이미 주요계정으로 저장되어 있거나(날마다의 수집이 정정 앞에 받은 것) 전에 XBRL을 물었으면 묻지 않는다. 처음 판이 아닌 판만 있는 보고서(정정되지 않은 보고서)는 더 받지 않는다.
+- 공시 목록에 없는 접수번호(`unknown_receipts`)는 판을 가리지 못해 XBRL을 묻지 않는다.
+
+### 20.5 읽기
+
+- **어느 때까지 접수된 판만.** [available_at](../../../src/roboframework/storage/financials.py#available_at)`(receipt_date, receipt_no) -> datetime`: 접수일의 다음 날 한국 시각 0시(14.4의 공시와 같은 규칙)다. 접수일을 모르면(적을 때 공시 목록에 없던 판) 접수번호 앞 여덟 자리의 날([receipt_day](../../../src/roboframework/storage/financials.py#receipt_day))의 **다음 거래일**([next_trading_day](../../../src/roboframework/storage/financials.py#next_trading_day), 원주가 저장소가 덮는 거래일로 셈)을 접수일로 보고 그다음 날부터 쓴다(Features.md 12.3). 수집기가 이 날을 `FinancialEdition.assumed_receipt_date`로 주고, `available_at`이 그 다음 날로 잡는다. 거래일을 모르면(원주가가 그날을 덮지 않음) 연휴를 넘기게 [UNKNOWN_RECEIPT_DELAY_DAYS](../../../src/roboframework/storage/financials.py#UNKNOWN_RECEIPT_DELAY_DAYS)(10일) 뒤로 늦춘다. 미래의 판이 새지 않게 이른 쪽으로 틀리지 않기 위해서다.
+- **나중에 안 접수일.** `fill_receipt_dates(market, {접수번호: 접수일}) -> 채운 판의 수`: 공시 목록에 나중에 들어온 판의 빈 `receipt_date`를 채우고 `available_at`을 그 다음 날로 고친다. 빈 칸만 채우고 값과 이미 있는 접수일은 바꾸지 않는다. 공시 채우기, 주요계정 채우기, 날마다의 수집이 저장된 공시 목록으로 부른다(결과의 `dates_filled`).
+- `read_accounts(market, *, available_by=None, as_of=None, years=None, reports=None, corp_codes=None, all_editions=False) -> pa.Table`: (회사, 사업연도, 보고서)마다 `available_at`이 `available_by` 이하인 판 가운데 가장 늦은 판(같으면 접수번호가 큰 판)의 줄만 준다. `as_of`는 그 시각까지 받은 판만 본다(`received_at`). `all_editions`면 모든 판을 준다. `read_xbrl`도 같다.
+- `current_editions(market, *, available_by=None, as_of=None) -> {(회사, 사업연도, 보고서): (접수번호, "accounts" 또는 "xbrl")}`: 두 곳을 함께 보고 그때 쓸 수 있던 마지막 판이 어느 곳의 어느 판인지 준다. 정정판이 아직 접수되지 않은 때에는 XBRL로 받은 처음 판이 나온다. 쓰는 쪽은 이것으로 고른 판의 줄을 그 곳에서 읽는다. 키워드 `groups`에 [edition_groups](../../../src/roboframework/storage/financials.py#edition_groups)`(공시 목록의 줄)`(저장된 공시 목록이면 [financial_groups](../../../src/roboframework/collector/financials.py#financial_groups)`(data_dir)`)을 주면, 그때 이미 접수된 같은 무리의 가장 늦은 판이 저장되어 있지 않은(읽지 못했거나 아직 묻지 않은) 열쇠는 앞 판 대신 `None`(모름)이다. 쓰는 쪽은 groups를 주어 모름을 앞 판의 값으로 채우지 않는다.
+
+### 20.6 기업개황
+
+[CompanyStore](../../../src/roboframework/storage/financials.py#CompanyStore)`(data_dir)`, [CompanyProfile](../../../src/roboframework/storage/financials.py#CompanyProfile)(`corp_code`, `corp_name`, `stock_code`, `corp_class`, `industry_code`, `fiscal_month`, `established`).
+
+- `record(market, profiles, received_at) -> int`: 값이 앞과 같으면 `confirmed_at`만 늦추고, 다르면 앞의 줄을 남기고 새 줄(`received_at` = `confirmed_at` = 받은 시각)을 더한다. 기업개황은 부른 날의 값이라 지난 이력이 아니므로 받은 때가 곧 그 값을 안 때다.
+- `read(market, *, as_of=None) -> {회사: CompanyProfile}`: 그 시각까지 받은 마지막 값. `confirmed(market) -> {회사: 마지막으로 받은 시각}`.
+- 수집기는 없거나 [COMPANY_REFRESH_DAYS](../../../src/roboframework/collector/financials.py#COMPANY_REFRESH_DAYS)(90일)보다 오래된 회사만 다시 받는다. 한 번에 1건이라 약 4,000번이다.
+
+### 20.7 채우기와 날마다의 수집
+
+[FinancialCollector](../../../src/roboframework/collector/financials.py#FinancialCollector)`(*, source, data_dir, clock=None, sleep=None, on_stop=None, max_calls=DEFAULT_MAX_CALLS, first_year=FIRST_YEAR)`. 공급원은 [FinancialSource](../../../src/roboframework/collector/financials.py#FinancialSource)(Connectors 6.5~6.8의 네 함수와 `calls`)다. 실패는 8절의 `FailureGuard`로 처리하고 단계마다 수집 단계의 이름이 따로다(20.1).
+
+- **묻는 회사.** 회사 분류(Y, K, N)로 거르지 않는다. 폐지 회사는 지금 분류가 `E`로 오지만 종목 코드가 있기 때문이다(2016년 3월에 454건). [financial_universe](../../../src/roboframework/collector/financials.py#financial_universe)`(data_dir)`: 가장 늦게 받은 고유번호 목록(14.3)에서 종목코드가 있는 회사와, 공시 목록에서 종목코드를 달고 정기보고서를 낸 회사(지금은 폐지된 회사)를 합친다. 고유번호 목록이 없으면 `ValueError`다.
+- **단계.** 단계마다 [FinancialResult](../../../src/roboframework/collector/financials.py#FinancialResult)(`step`, `finished`, `calls`, `asked`, `added`, `rows`, `absent`(없음), `same_receipt`, `differed`, `duplicates`, `missing`, `rejected`, `unknown_receipts`, `days`)를 돌려주고 `summary()`가 한 줄 JSON의 값이다.
+  - `backfill_disclosures(first_day=DISCLOSURE_BACKFILL_FIRST_DAY)`: 2015년부터의 정기공시 목록(20.4). 채운 날의 다음 날부터 받은 기록의 첫날 앞까지를 90일씩 묶어 부른다. 호출 수: 리드가 실제로 불러 보니 2016년 3월 2,544건(26쪽), 5월 3,014건(31쪽), 2018년 1~3월 1,502건(16쪽)이라 2015~2019년 모두 약 500번이다(모든 공시를 받으면 약 9천 번). 정정 전후가 모두 오고 겹친 접수번호는 없었다.
+  - `backfill_accounts(last_year=None)`: 사업연도 [FIRST_YEAR](../../../src/roboframework/collector/financials.py#FIRST_YEAR)(2015)~올해 × 보고서 넷을 100곳씩 묻는다. 기간이 아직 끝나지 않은 보고서는 건너뛴다. 물은 회사는 다시 묻지 않고 없음만 20.3대로 다시 묻는다. 약 40묶음 × 48 = 2,000번 안팎이다.
+  - `backfill_xbrl()`: 정정판의 앞 판을 XBRL로(20.4). 정정이 드물어 수백 번 안팎으로 본다.
+  - `collect_companies()`: 기업개황(20.6).
+- **이어 받기와 한도.** 묻기마다 받은 것을 적고 나서 물은 기록과 받은 기록을 적으므로 언제 멈춰도 다음 실행이 남은 것부터 잇는다. 한 실행은 [DEFAULT_MAX_CALLS](../../../src/roboframework/collector/financials.py#DEFAULT_MAX_CALLS)(15,000번)에서 멈추고 `finished`가 거짓인 결과를 돌려준다(하루 한도 약 2만 번에서 14절의 날마다 공시 수집의 몫을 남긴다). 하루 한도(`020`, `DAILY_LIMIT`)를 만나면 8절대로 그 단계가 다음 날 0시까지 멈추고(`CollectionStopped`), 다음 실행이 멈춘 곳부터 잇는다.
+- **뒤처진 보고서 다시 묻기.** 주요계정 채우기와 날마다의 수집은 끝에 공시 목록의 각 무리에서 가장 늦은 판과 저장된 접수번호를 견준다. 저장된 판이 있는데 가장 늦은 판이 저장되지 않은 보고서(채우기와 첫 `daily()` 사이의 정정, 공시는 떴는데 주요계정이 아직 앞 판을 주는 날)는 그 회사만 다시 묻는다. 그 판이 쓸 수 있게 된 뒤 아직 묻지 않았으면 묻고, 물었는데 앞 판이 왔으면 접수 뒤 [BEHIND_RETRY_DAYS](../../../src/roboframework/collector/financials.py#BEHIND_RETRY_DAYS)(14일)까지 하루에 한 번 묻는다. 가장 늦은 판이 저장되지 않은 보고서의 수는 결과의 `behind`로 센다.
+- **날마다의 수집** `daily()`: 공시 목록에서 `daily_through`의 다음 날부터 어제(그리고 받은 공시 목록의 마지막 날)까지 새로 접수된 정기보고서의 회사만 그 사업연도·보고서로 묻는다(처음에는 주요계정 채우기가 처음 돈 날 `accounts_asked_since`부터, 그것도 없으면 지난 7일). 결산월이 12월이 아닌 회사는 사업연도가 기간의 해와 다를 수 있어 앞뒤 해도 묻는다. 이어 정정판이면 앞 판을 XBRL로 받고, 모두 마쳐야 `daily_through`를 적는다. 14절의 공시 수집 뒤에 불러야 그날의 공시가 있다.
+- **켜는 값.** [FINANCIAL_SETTING](../../../src/roboframework/collector/financials.py#FINANCIAL_SETTING)(`ROBOFRAMEWORK_DAILY_FINANCIALS`), [financials_setting](../../../src/roboframework/collector/financials.py#financials_setting)`(text) -> bool`: 없음, 빈 글, `off`, `0`, `false`, `no`는 끔(처음 값), `on`, `1`, `true`, `yes`는 켬, 그 밖은 `ValueError`다. [run_daily_financials](../../../src/roboframework/collector/financials.py#run_daily_financials)`(*, data_dir, enabled, source=None, clock=None, sleep=None, on_stop=None, max_calls=5000) -> dict`는 꺼져 있으면 아무것도 하지 않고 `{"enabled": False}`, 켜져 있으면 `daily()`를 돌려 `{"enabled": True, "result": …}`이고, 멈춤은 `stopped`, 그 밖의 예외는 `error`(이름만)에 적고 밖으로 내지 않는다. 수집 서비스에 잇는 것은 infra의 일이다.
+
+### 20.8 명령
+
+[main](../../../src/roboframework/collector/financials.py#main): `python -m roboframework.collector.financials <disclosures|accounts|xbrl|companies|all|daily|check|retry-xbrl> --data-dir <폴더> [--max-calls 15000] [--first-year 2015] [--last-year YYYY]`. 키는 14절처럼 비밀 값에서 읽는다(`DartDisclosureSource.from_env`).
+
+- **거절된 원본 다시 묻기** `retry-xbrl`: [FinancialCollector.retry_xbrl](../../../src/roboframework/collector/financials.py#FinancialCollector.retry_xbrl)`(statuses=("rejected",))`가 거절된 XBRL 원본을 다시 묻고 결과를 `retry`로 바꿔 적는다(연결의 읽기를 고친 뒤 쓴다).
+- **멈춘 뒤 잇기.** 공시 채우기의 끝날은 고정이라 호출 한도, 하루 한도, 강제 종료로 멈춰도 다음 실행이 `regular_disclosures_through`의 다음 날부터 끝날까지 받는다. 끝날까지 받아야 `finished`다.
+- **점검** `check`: 키 없이 돈다. 공급원을 부르지 않고 저장한 것을 바꾸지 않으며, [financial_check](../../../src/roboframework/collector/financials.py#financial_check)`(data_dir, first_year=FIRST_YEAR) -> FinancialCheck`의 `summary()`를 한 줄 JSON으로 내고 0으로 끝난다. 리드가 실제로 채운 뒤 돌린다. [FinancialCheck](../../../src/roboframework/collector/financials.py#FinancialCheck)의 칸:
+  - `periods`: 사업연도·보고서마다 `asked`(물은 회사), `found`(줄이 온 적이 있는 회사), `none`(없음), `companies`(판이 있는 회사), `editions`(주요계정과 XBRL의 판 수).
+  - `amended_without_first`: 정정판만 있고 처음 판을 아직 묻지 않은 정정판의 접수번호(XBRL 채우기가 남음). `first_unavailable`: 처음 판을 물었는데 파일이 없거나 거절된 것.
+  - `several_editions`: 판이 둘 이상인 (회사, 사업연도, 보고서)의 수(정정 앞뒤의 판, 정상). `in_both`: 같은 접수번호가 주요계정과 XBRL에 함께 있는 것(없어야 한다).
+  - `unknown_receipt_date`: 접수일을 모르는 판의 수(20.5에서 다음 거래일로 늦춰 쓰는 판).
+  - `first_not_listed`: 처음 판(앞말이 없는 판)이 공시 목록에 없어 가장 이른 정정판을 처음 판으로 둔 저장된 접수번호. `unknown_fiscal_month`: 판이 있는데 기업개황이 없어 결산월을 12월로 본 회사.
+  - `two_three_month_periods`: XBRL에서 석 달 기간 둘의 값이 달라 모르게 된 계정의 수(`problem`). `joined_concepts`: `concept`에 `+`가 있는 줄의 수.
+  - `quarters_checked`, `quarters_mismatched`: 마지막 판의 주요계정에서 손익 계정마다 1분기, 반기, 3분기의 석 달 값(`current_amount`)의 합과 3분기 누적(`current_cumulative_amount`)을 견준 수와, 어긋난 (회사, 사업연도, 연결·별도, 계정 이름).
+- `all`은 `disclosures`, `accounts`, `xbrl`, `companies`의 차례다. 앞 단계를 마쳐야 다음으로 간다.
+- 단계마다의 `summary()`와 `calls`를 한 줄 JSON으로 낸다. 멈추면 그 단계는 `{"stopped": 이유}`다.
+- 종료 코드: 0 마침, 3 이번 실행의 호출 한도에서 멈춤(다시 실행하면 잇는다), 1 멈춤(하루 한도 포함), 2 키가 없거나 고유번호 목록이 없음.
+- 실제 채우기는 리드가 한다. 날마다 하루 한도 안에서 `all`을 되풀이하면 공시 목록 이틀쯤, 주요계정과 XBRL, 기업개황 하루쯤으로 어림한다.

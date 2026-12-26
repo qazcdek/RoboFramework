@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Data.md#143-저장과-중복-처리
 """
 
+import dataclasses
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -191,3 +192,13 @@ def test_corp_code_store_rejects_bad_lists(tmp_path: Path) -> None:
     (tmp_path / "marketdata/dart_corp_code/KR/2026/2026-12-23.parquet").write_bytes(b"x")
     with pytest.raises(StorageError):
         store.read(KR, DAY)
+
+
+def test_read_can_keep_only_names_that_match(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#143-저장과-중복-처리"""
+    store = DisclosureStore(tmp_path)
+    periodic = dataclasses.replace(disclosure(2), report_name="[기재정정]분기보고서 (2026.09)")
+    store.add(KR, [disclosure(1), periodic])
+    read = store.read(KR, DAY, DAY, name_pattern="(사업|반기|분기)보고서")
+    assert read == (periodic,)
+    assert len(store.read(KR, DAY, DAY)) == 2

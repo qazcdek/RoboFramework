@@ -292,6 +292,8 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 - 종목의 순서를 바꿔도 종목마다의 값이 같다.
 - 그날 뒤에 처음 거래된 종목이 시장에 있어도 없어도 값이 같다. [종목 사이의 순위](#96-종목-사이의-순위)를 쓰는 부품 때문이다.
 - 분할이 있어도 값이 뛰지 않는다.
+- **바깥 입력은 밝힌 것만 읽는다(I82).** 종목의 지난 자료를 받는 부품의 가짜 자료에는 바깥 입력([11.1](#111-식에-들어가는-새-입력)의 여덟과 [12.8](#128-부품과-받는-입력)의 분기 재무 열)이 모두 들지만, 부품에는 `external_inputs(params)`로 밝힌 이름만 보인다. 밝히지 않은 이름을 물으면(`history.external_value`든 식의 값이든) 검사가 그 이름을 적어 두고 없는 열처럼 군다. 검사가 끝나면 적은 이름이 하나라도 있으면 그 이름을 담아 거절한다. 부품이 그 물음의 예외를 삼키거나 조건 안에 숨겨도, 검사 중에 그 길을 탔다면 잡힌다. 검사 중에 한 번도 타지 않은 길은 잡지 못한다(위의 "검사받는 줄 알고 다르게 행동하는 코드"와 같다). 실험은 밝힌 이름(`Experiment.external_inputs`)으로 채울 열을 정하므로, 그 길은 실제로 돌 때 열이 없다는 오류가 된다. `external_inputs`는 이름의 튜플이어야 하고, 모르는 이름은 거절한다. 종목군 규칙은 밝힐 길이 없어 바깥 입력을 읽지 못한다.
+- **막은 입력을 밝히면 거절한다.** 밝힌 이름이 `BLOCKED_INPUTS`(11.5)에 있거나, 분기 재무 열인데 `fundamentals_blocked()`(12.8)가 까닭을 주면 그 까닭을 담아 거절한다. 그래서 식을 거치지 않고 코드로 막은 입력을 바로 읽는 새 부품도 막는 동안 등록되지 않는다(밝히지 않고 읽으면 위에서 거절). 막음은 검사를 부른 프로세스에서 본다. 새 프로세스의 같은 값 검사는 그 프로세스에서 밝힌 이름을 넘겨받는다. 시험: [TestExternalInputs](../../../tests/unit/roboframework/models/test_part_checks.py#TestExternalInputs)(밝힌 입력은 통과, 밝히지 않은 읽기는 그대로·예외를 삼켜도·조건 안이어도 거절, 밝힌 것 밖의 다른 이름, 막은 입력과 모르는 이름과 튜플이 아님, 분기 재무는 막음을 푼 뒤 통과).
 - 학습 자료로 맞추는 통계량([8.9](#89-학습-자료로-맞추는-통계량)): 부모의 열과 이름에 뜻이 없는 열이 든 가짜 학습 자료로, 창이 1이고, 같은 자료에 같은 숫자를 맞추고, 맞춘 숫자가 유한하고, 줄마다 유한한 값 하나를 내고, 부르는 순서와 줄의 순서를 바꾸거나 새 프로세스에서 불러도 같은 값이다.
 - 예측 대상: `answer_days`가 `horizon_days`와 `buys_at_next_open`에서 나온 값과 같다. 짧게 속이면 학습이 검증 구간의 정답을 본다.
 - 예측 대상: 매매할 수 있으면 `label`로 만든 정답을 `to_returns`로 되돌린 값이 처음의 수익률과 같다.
@@ -325,7 +327,7 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | [features/test_selected](../../../tests/unit/roboframework/features/test_selected.py) | [8.2](#82-종목군), [8.5](#85-필요한-변경): 옛 계산과 같은 종목군과 값, 마지막 창만 넣어도 같음, 예측 기간 |
 | [features/test_regime_parts](../../../tests/unit/roboframework/features/test_regime_parts.py) | [10](#10-장세-지표): 장세 지표와 쏠림, 네 쌍을 손으로 계산한 값과 견줌, 지수 이름의 기본값, 지수 종가가 부품에 닿음과 없을 때의 거부, 시장 전체와 창이 모자라면 `ValueError`, 틀린 설정값 |
 | [features/test_pairs](../../../tests/unit/roboframework/features/test_pairs.py) | [8.9](#89-학습-자료로-맞추는-통계량): 순위 점수, 쌍의 세 모양, `pair_deviation`의 설정값과 부모 순서, 맞추기와 쓰기, 두 기울기가 0 |
-| [models/test_part_checks](../../../tests/unit/roboframework/models/test_part_checks.py) | [8.4](#84-자동-검사): 기본 제공 부품의 통과, 기억하거나 미래를 보거나 금지한 모듈을 쓰는 부품을 찾아냄, 통과한 것만 등록 |
+| [models/test_part_checks](../../../tests/unit/roboframework/models/test_part_checks.py) | [8.4](#84-자동-검사): 기본 제공 부품의 통과, 기억하거나 미래를 보거나 금지한 모듈을 쓰는 부품을 찾아냄, 밝히지 않은 바깥 입력을 읽거나 막은 입력을 밝힌 부품을 거절, 통과한 것만 등록 |
 
 ### 8.7 여러 날의 흐름
 
@@ -959,14 +961,19 @@ DART의 다중회사 주요계정(분기·반기·사업보고서)으로 만들 
 | G1 자산 증가 | `자산총계(q) ÷ 자산총계(q−4) − 1` | −. 자산을 빨리 늘린 회사가 뒤에 덜 번다(Cooper·Gulen·Schill 2008) | 0.1 아래~0.2 |
 
 - 세전 순이익은 위 다섯에 쓰지 않는다(당기순이익과 거의 같은 정보다). 받아서 저장만 한다.
-- 당기순이익은 받은 그대로(연결이면 비지배지분 포함)다. 계정 이름은 받은 글을 아래의 정한 이름과 정확히 맞춰 고르고, 맞는 것이 없으면 그 계정은 빈값이다(비슷한 이름을 추측해 맞추지 않는다). 이름의 목록은 수집해 본 뒤 data가 정한다.
+- 당기순이익은 받은 그대로(연결이면 비지배지분 포함)다. 계정 이름은 받은 글을 아래의 정한 이름과 정확히 맞춰 고르고, 맞는 것이 없으면 그 계정은 빈값이다(비슷한 이름을 추측해 맞추지 않는다). 주요계정 API의 이름 목록(리드가 실제 답으로 확인, 2015~2025년, 회사 600곳까지): 손익(`IS`)의 `매출액`, `영업이익`이나 `영업이익(손실)`, `당기순이익(손실)`, `법인세차감전 순이익`과 재무상태(`BS`)의 `자산총계`, `부채총계`, `자본총계`. `당기순이익(손실)`은 한 보고서에 늘 두 줄이 오는데 값이 모두 같았다(9,073건). 한 줄로 치고, 다르면 모름이다. `영업비용`, `이자수익` 등 다른 이름은 쓰지 않는다.
 - 값의 크기는 비율이라 분할과 상관이 없다(9.5의 단위 검사가 필요 없다).
 
 ### 12.2 분기 값을 만드는 법
 
 - **분기 값.** 분기·반기 보고서의 손익은 `thstrm_amount`가 석 달치, `thstrm_add_amount`가 그 사업연도의 누적이다(1분기는 둘이 같다, 리드가 실제 답으로 확인). 그래서 1~3분기의 값은 그 보고서의 석 달치를 그대로 쓴다. 사업보고서에는 누적 칸이 없고 `thstrm_amount`가 한 해치이므로, 4분기는 `한 해 − 3분기 누적`이다. 4분기 값은 사업보고서와 3분기 보고서에 함께 기대므로 둘이 모두 정한 시각에 알려져 있어야 하고, 같은 연결·별도와 통화여야 한다. 반기와 3분기는 `누적(k) − 누적(k−1)`과 석 달치를 견줘, 1원이라도 다르면 그 분기를 적어 둔다(값은 석 달치를 쓴다). 재무상태(자산·부채·자본)는 분기 말 값이라 빼지 않는다.
+  - **석 달 칸에 누적이 든 줄.** 반기·3분기 보고서의 석 달 칸(`thstrm_amount`)에 누적과 같은 값이 든 줄이 있다. 위의 견줌에서 다르게 나오고, 저장한 자료의 점검은 `quarters_mismatched`로 센다([Data.md 20.8](Data.md#208-명령)). 그 줄의 석 달치는 실제보다 크므로(반기는 두 분기치, 3분기는 세 분기치) P2, E1, E2와 `TTM`이 그 분기에서 부풀 수 있다. 다루는 법은 셋이다.
+    - 값을 쓰되 센다: 석 달 칸의 값을 그대로 쓰고 `quarter_check`로 적는다. 규칙이 하나라 단순하고 빈값이 늘지 않지만, 틀린 값이 순위에 든다.
+    - 그 분기를 빈값으로 둔다: 어긋난 계정의 그 분기와, 그 분기에 기대는 `TTM`, 놀람을 비운다. 틀린 값은 없지만 빈값이 늘고, 어긋남이 반올림이나 고쳐 적기에서 온 줄(석 달치가 맞는 줄)도 함께 버린다.
+    - 누적의 차로 바꾼다: `누적(k) − 누적(k−1)`을 쓴다. 값을 살리지만 앞 보고서가 같은 연결·별도와 통화로 있어야 하고, 어느 칸이 틀렸는지(석 달 칸인지 누적 칸인지)를 가정한다.
+    - **처음 값**: 값을 쓰되 센다(지금의 셈이다). 리드가 자료를 채운 뒤 `quarters_mismatched`의 수와 `quarter_check`가 적힌 회사·날의 몫을 보고 셋 가운데 하나로 정한다. 그때까지 이 계열의 결과에는 그 몫을 함께 적는다. 앞 보고서가 없거나 그 판을 모르는 분기는 견줄 수 없어 세지 못한다.
 - **연결과 별도.** 그 보고서에 연결(`CFS`)이 있으면 연결, 없으면 별도(`OFS`)를 쓴다. 다만 서로 빼거나 견주는 두 값(누적의 차이, `q`와 `q−4`, `q`와 `q−1`)은 같은 쪽이어야 한다. 다르면 둘 다 별도가 있을 때 별도로 바꾸고, 없으면 그 통계량은 빈값이다.
-- **12월 결산이 아닌 회사.** `bsns_year`는 회계연도의 첫 해가 아니고 보고서마다 다르게 붙을 수 있다(3월 결산 039670: 2023년 1분기 보고서가 2023-04~06, 2023년 사업보고서가 2022-04~2023-03, 리드 확인). 그래서 `bsns_year`로 분기를 맞추지 않고 **기간 글(`thstrm_dt`)로만** 맞춘다: 끝날이 분기 말이고, 사업보고서의 기간이 회계연도를 정하며, 회계 분기(1~4)는 그 회계연도의 첫날에서 센다. `q−4`는 한 해 전의 같은 회계 분기, `TTM`은 연이은 넉 회계 분기다. 결산기를 바꿔 기간이 석 달이 아닌 분기가 생기면, 그 분기가 든 `TTM`과 놀람은 석 달짜리 넉 분기가 다시 쌓일 때까지 빈값이다.
+- **12월 결산이 아닌 회사.** `bsns_year`는 회계연도의 첫 해가 아니고 보고서마다 다르게 붙을 수 있다(3월 결산 039670: 2023년 1분기 보고서가 2023-04~06, 2023년 사업보고서가 2022-04~2023-03, 리드 확인). 그래서 `bsns_year`로 분기를 맞추지 않고 **기간 글(`thstrm_dt`)로만** 맞춘다: 끝날이 분기 말이고, 사업보고서의 기간이 회계연도를 정하며, 회계 분기(1~4)는 그 회계연도의 첫날에서 센다. `q−4`는 **끝달이 열두 달 앞인 분기**다(결산기를 바꾸지 않았으면 한 해 전의 같은 회계 분기와 같다. 바꿨으면 열두 달 앞의 끝달로 찾고, 그 분기가 석 달이 아니면 빈값이다). `TTM`은 연이은 넉 회계 분기다. 결산기를 바꿔 기간이 석 달이 아닌 분기가 생기면, 그 분기가 든 `TTM`과 놀람은 석 달짜리 넉 분기가 다시 쌓일 때까지 빈값이다.
 - **금융회사는 이 계열의 가설에서 뺀다.** 은행, 보험, 증권, 지주 12곳에서 2015~2023년 반기의 답이 모두 비었다(리드 확인). 확인 구간(2016~2019)과 열린 구간의 거의 모두에서 금융회사는 다섯 모두 빈값이다.
   - 그대로 두면: 빈 비율이 다섯 모두 2%를 넘어(거래대금 상위 200종목에 금융회사가 여럿이다) 12.5의 규칙대로 알파마다 따로 종목을 줄여 재게 되고, 실험에서는 금융회사가 그 통계량을 쓰는 날마다 종목군에서 빠진다. 결과로는 금융회사를 뺀 종목의 가설이 되는데, 그 사실이 빈값의 규칙 뒤에 숨는다. 2023년 3분기 뒤에는 금융회사가 들어와 같은 통계량의 종목군이 기간 중에 바뀐다.
   - 가운데 순위로 채우면: 금융회사 전체에 같은 값을 주어, 알파가 일부 "금융회사냐 아니냐"를 재게 된다. 0으로 채우지 않는 원칙(9.5)과도 어긋난다. 그래서 채우지 않는다.
@@ -1046,3 +1053,64 @@ DART의 다중회사 주요계정(분기·반기·사업보고서)으로 만들 
 | --- | --- |
 | [features/test_fundamentals](../../../tests/unit/roboframework/features/test_fundamentals.py) | [TestBlocked](../../../tests/unit/roboframework/features/test_fundamentals.py#TestBlocked): 막으면 까닭을 담아 거절. [TestInputs](../../../tests/unit/roboframework/features/test_fundamentals.py#TestInputs): 열 입력, 열 이름과 창, 자료의 종류, 식의 입력이 아님. [TestCompute](../../../tests/unit/roboframework/features/test_fundamentals.py#TestCompute): 손 계산한 비율, 앞뒤 날을 바꿔도 같은 값, 빈 날을 채우지 않음, 빈값과 0 이하의 분모, 열이 없으면 `ValueError` |
 | [models/test_fundamentals_catalog](../../../tests/unit/roboframework/models/test_fundamentals_catalog.py) | [TestFundamentalsCatalog](../../../tests/unit/roboframework/models/test_fundamentals_catalog.py#TestFundamentalsCatalog): 다섯이 모두 막힘, 다른 카탈로그는 그대로, 막는 동안 숙제와 실험이 쓰지 못함, 풀면 숙제가 내고 실험이 자료를 밝힘, 자동 검사를 지남 |
+
+### 12.9 저장한 재무에서 열 입력 셈하기
+
+12.8의 열 입력을 저장한 분기 재무(판마다, [Data.md 20절](Data.md#20-dart-분기-재무))에서 자리 하나씩 셈하는 순수 함수다(I82). [fundamental_fill](../../../src/roboframework/features/fundamental_fill.py)에 있다. 저장소를 부르지 않고, 아래 모양으로 받는다. 저장소에서 읽어 이 모양으로 바꾸고 날마다 부르는 일(잇기)은 backtest의 몫이다.
+
+**받는 모양.**
+
+| 타입 | 칸 | 뜻 |
+| --- | --- | --- |
+| [CompanyFinancials](../../../src/roboframework/features/fundamental_fill.py#CompanyFinancials) | `industry_code`, `reports` | 정한 날에 굳힌 업종 코드(KSIC, 모르면 `None`)와 정기보고서들 |
+| [PeriodicReport](../../../src/roboframework/features/fundamental_fill.py#PeriodicReport) | `report`, `period_end`, `versions`, `listed_month` | 보고서(`Q1`, `HALF`, `Q3`, `ANNUAL`, Data.md 20.1의 이름), 기간의 끝날(당기 글의 끝날), 그 무리(회사, 보고서 이름, 기간, Data.md 20.4)의 판들, 공시 목록 보고서명의 `(YYYY.MM)`인 `(해, 달)`(공시 목록에 없는 무리면 `None`, 처음 값) |
+| [ReportVersion](../../../src/roboframework/features/fundamental_fill.py#ReportVersion) | `receipt_no`, `available_at`, `statements` | 판 하나. `available_at`은 Data.md 20.5의 쓸 수 있는 첫 시각(시간대가 있어야 함). `statements`는 `CFS`·`OFS` → 재무. **값 없음과 모름을 가른다**: 받았는데 줄이 없으면 빈 사전, 판의 값을 모르면(정정 앞 판의 XBRL이 없거나 거절됨, 그때 접수된 가장 늦은 판을 읽지 못함) `None` |
+| [FinancialStatement](../../../src/roboframework/features/fundamental_fill.py#FinancialStatement) | `fiscal_start`, `quarter_start`, `amounts`, `prior` | 회계연도(누적 기간)의 첫날(모르면 `None`), 반기·3분기 손익 석 달 기간의 첫날(1분기는 쓰지 않고 늘 `fiscal_start`로 날 수를 센다. 사업보고서는 `None`), 계정 → 금액, 같은 보고서의 전기 금액(`frmtrm`, 2015년의 예외에만 씀) |
+| [FinancialAmount](../../../src/roboframework/features/fundamental_fill.py#FinancialAmount) | `current`, `cumulative`, `currency`, `current_ok`, `cumulative_ok` | 원 단위 정수 금액(손익의 `current`는 1~3분기 보고서에서 석 달치, 사업보고서에서 한 해치), 누적, 통화, 그 칸을 셈에 써도 되는지(Data.md 20.2의 `*_comparable`, 아래 기간 글의 날 수로 정함. 처음 값이 없어 늘 준다. 전기 금액이면 전기의 글로 정한다). 고를 수 없거나 문제로 적힌 계정은 금액을 `None`으로 |
+
+계정은 [FINANCIAL_ITEMS](../../../src/roboframework/features/fundamental_fill.py#FINANCIAL_ITEMS)의 일곱(Connectors.md 6.7의 이름)이다.
+
+**함수** [fundamental_columns](../../../src/roboframework/features/fundamental_fill.py#fundamental_columns)`(company, *, day, known_at) -> FundamentalFill`. `known_at`(정한 시각, 시간대가 있어야 함) 이하에 쓸 수 있던 판만 보고, 보고서마다 그 가운데 가장 늦은 판(같으면 접수번호가 큰 판)을 쓴다. [FundamentalFill](../../../src/roboframework/features/fundamental_fill.py#FundamentalFill)은 열 개의 값(`Decimal`이나 `None`), 쓴 분기 `q`의 끝날, 결과에 적을 것(`notes`)이다.
+
+- **금융회사**(12.2): 코드가 64~66이고 64992가 아니면 `financial`. 64992는 기간의 끝날이 2023-09-30 앞인 보고서 가운데 그때 쓸 수 있던 판의 값을 아는 것을 보아, 하나라도 계정이 있으면 금융회사가 아니고, 모두 줄이 없으면 `financial`, 볼 보고서가 없으면 `unclassified`다. 모르는 판(`None`)만 있는 보고서는 보지 않는다. 코드가 `None`이어도 `unclassified`다. 둘 다 열 개가 모두 `None`이다.
+- **`q`**(12.3, 12.4): 그때 판이 있던 보고서 가운데 기간의 끝날이 가장 늦은 것. 고른 판의 값을 모르면(`None`) 건너뛰고 앞 분기로 되돌린다(`rolled_back:<끝날>`). 줄이 없는 판(빈 사전)은 되돌리지 않고 값이 `None`이다. 보고서가 하나도 없으면 `no_report`, `day − q의 끝날`이 200일을 넘으면 `stale`이고 모두 `None`이다.
+- **글의 끝달과 보고서명**: 당기 글의 끝달이 공시 목록 보고서명의 `(YYYY.MM)`과 다른 판은 **모름**이다. 글의 해가 한 해 앞으로 잘못 적힌 판을 글대로 두면 한 해 전 분기의 자리를 차지해 그 분기의 값과 `q−4`를 틀리게 하기 때문이다. 채우는 쪽이 그런 판을 `statements=None`으로 넘기는 것이 규칙이고(아래 표), 함수도 한 번 더 막는다: `listed_month`를 주면 보고서를 `period_end`가 아니라 **그 달의 분기**로 두고, `period_end`의 달이 그와 다르면 그 보고서의 판을 모두 모름으로 보아 `period_mismatch:<글의 끝날>:<보고서명의 해-달>`을 적는다(그 분기가 `q`면 앞 분기로 되돌리고, `q−1`, `q−4`, `TTM`에 들면 `None`이다). `listed_month`가 `None`이면 견주지 않는다. `(해, 달)`의 모양이 아니면 `ValueError`다.
+- **같은 끝달의 보고서 둘**: 한 회사에 끝달(`listed_month`를 주었으면 그 달)이 같은 사업보고서가 둘 이상이거나, 사업보고서가 아닌 보고서가 둘 이상이면 어느 것도 고르지 않고 **그 끝달만 모름**으로 두며 `duplicate_reports:<해-달>`을 적는다(그 분기가 `q`면 앞 분기로 되돌리고, 다른 분기와 다른 회사는 그대로 셈한다. 64992를 가를 때도 그 끝달의 보고서는 보지 않는다). `known_at`까지 쓸 수 있던 판이 있는 보고서끼리만 본다: 나중에 접수된 보고서가 지난 날의 값이나 적는 것을 바꾸지 않는다. 정정판은 같은 보고서의 판이므로 한 `PeriodicReport`의 `versions`에 넣고, 따로 나눠 넘기면 겹침이 된다. 같은 끝달의 사업보고서 하나와 분기 보고서 하나는 겹침이 아니고 아래대로 사업보고서가 이긴다.
+- **분기 맞추기**(12.2): 보고서를 기간의 끝달로 찾는다. `q−1`은 석 달 앞, `q−4`는 열두 달 앞의 끝달이고, 같은 끝달에 사업보고서와 분기 보고서가 있으면 사업보고서다. `bsns_year`는 쓰지 않는다. 손익의 분기 값은 석 달 기간이 80~100일일 때만 쓴다. 1분기의 석 달 기간은 늘 `fiscal_start`부터 끝날까지다(2018-01-15에 세운 회사의 첫 1분기는 76일이라 쓰지 않는다). 반기·3분기는 `quarter_start`와 `fiscal_start` 가운데 **늦은 쪽**부터다(`fiscal_start`를 모르면 `quarter_start`). 2018-06-01에 세운 회사의 첫 반기는 30일이라 쓰지 않고, 그 반기에 기대는 P2, E1, E2, TTM이 빈값이다. 4분기는 `한 해 − 같은 회계연도(같은 fiscal_start)의 3분기 누적`이고(`fiscal_start`를 모르면 빈값), 사업보고서의 한 해가 350~380일이고 4분기(3분기 끝날의 다음 날부터)가 80~100일일 때만이다. 반기·3분기는 석 달치를 앞 보고서의 누적과의 차와 견줘 다르면 `quarter_check:<끝날>:<계정>`을 적고 석 달치를 쓴다. `TTM`은 `q`부터 넉 분기가 모두 있고 이어질 때(앞 분기의 끝날 다음 날이 다음 분기의 첫날)만이다.
+- **연결·별도와 통화**(12.2, 12.8): 한 통계량의 분자와 분모가 기대는 모든 보고서(4분기를 만드는 3분기 보고서 포함)가 연결이 있으면 연결이고, 다르면 모두 별도가 있을 때 별도, 아니면 `None`이다. 모든 값의 통화가 같아야 한다(원화가 아니어도 된다).
+- **모르는 판에 기대는 값**: `q−1`, `q−4`, `TTM`, 4분기를 만드는 보고서의 판을 모르면 그 통계량은 `None`이다(12.8).
+- **2015년의 예외**(12.3): `q−4`의 끝달이 2016년 앞이고 그 보고서(4분기면 사업보고서나 3분기 보고서)가 없으면, E1과 E2의 `q−4` 손익을 `q` 보고서의 전기 금액으로 낸다(4분기는 `사업보고서의 전기 한 해 − 3분기 보고서의 전기 누적`). 전기 금액도 그 칸의 `*_ok`가 참일 때만 쓴다. 이렇게 셈한 값을 내면 `prior_amounts`를 적는다. XBRL로 읽은 판은 `prior`가 비어 있어 정정 앞에는 값이 없다(12.3과 같다). 재무상태에는 예외가 없다(G1은 2016년 4분기부터).
+- **알고 둔 차이.** 2016년 4분기의 `TTM`은 1~4분기 석 달치의 합이라, 1~3분기의 석 달치 합이 3분기 누적과 다르면(위의 `quarter_check`) 사업보고서의 한 해와 조금 다르다.
+
+**backtest가 넘길 것.** 저장소에서 읽어 받는 모양을 채울 때 칸마다 넘기는 값이다. 까닭과 실제 답의 모양은 표 아래에 있다.
+
+| 칸 | 넘기는 값 | 어디서 |
+| --- | --- | --- |
+| `CompanyFinancials.industry_code` | 정한 날에 굳힌 KSIC 코드, 없으면 `None` | `CompanyStore.read(as_of=정한 날)` |
+| `CompanyFinancials.reports` | 공시 목록의 무리(회사, 보고서 이름, 기간) 하나에 `PeriodicReport` 하나. 정정판을 따로 나누지 않는다. 끝달이 같은 사업보고서 둘이나 사업보고서가 아닌 보고서 둘은 그 끝달이 모름이 된다. 공시 목록에 없는 접수번호는 저장한 판의 (회사, 사업연도, 보고서)가 같은 무리가 있으면 **그 무리의 판**으로 넣고, 없을 때만 (회사, 사업연도, 보고서)로 묶어 새 무리로 둔다 | Data.md 20.4의 `report_editions`, `edition_groups` |
+| `PeriodicReport.report` | `Q1`, `HALF`, `Q3`, `ANNUAL`. 무리에 저장한 판이 있으면 그 판의 보고서 코드를 쓴다. 저장한 판이 없을 때만 `report_kind`로 정하고, 그것이 `None`이면 그 무리를 넘기지 않는다(`report_kind`는 지금의 결산월로 세어, 결산기를 바꾼 회사의 옛 분기를 잃는다) | 저장한 판의 `report` 열(코드 → 이름은 `REPORT_CODES`), 없으면 Data.md 20.4의 `report_kind` |
+| `PeriodicReport.listed_month` | 보고서명의 `(YYYY.MM)`인 `(해, 달)`. 공시 목록에 없는 무리만 `None` | Data.md 20.4의 `parse_report_name` |
+| `PeriodicReport.period_end` | 당기 글의 끝날. 무리의 판 가운데 글의 끝달이 `listed_month`와 같은 판의 것을 쓰고, 그런 판이 없으면 아무 판의 것(그러면 함수가 무리 전체를 모름으로 본다) | 주요계정의 `current_period`, XBRL의 기간 |
+| `PeriodicReport.versions` | 무리의 모든 판(정한 시각으로 거르지 않아도 된다. 함수가 `known_at`으로 거른다) | 주요계정과 XBRL의 판 |
+| `ReportVersion.available_at` | 그 판을 쓸 수 있는 첫 시각 | Data.md 20.5의 `available_at` |
+| `ReportVersion.statements` | 연결·별도 → 재무. 받았는데 줄이 없으면 빈 사전. **`None`(모름)**은 셋이다: 정정 앞 판의 XBRL이 없거나 거절됨, 그때 접수된 가장 늦은 판을 읽지 못함, **그 판의 당기 글의 끝달이 `listed_month`와 다름** | `current_editions(groups=…)`, `xbrl_outcomes`, `FinancialAskLog` |
+| `ReportVersion.statements`(연결과 별도의 글이 다를 때) | 연결과 별도 가운데 한쪽 글의 끝달만 `listed_month`와 달라도 판 전체를 `None`으로 둔다(맞는 쪽만 남기지 않는다) | `current_period` |
+| `FinancialStatement.fiscal_start` | 당기 손익 글의 첫날, 모르면 `None` | `current_period` |
+| `FinancialStatement.quarter_start` | 반기·3분기만: 끝날이 든 달의 두 달 앞의 첫날과 글의 첫날 가운데 늦은 쪽. 그 밖은 `None` | `current_period` |
+| `FinancialStatement.amounts`, `prior` | 일곱 계정의 당기 금액과, 주요계정에서 읽은 판의 전기 금액(XBRL의 판은 비움) | 계정 이름을 12.1의 목록과 정확히 맞춤. XBRL은 `item` |
+| `FinancialStatement.amounts`, `prior`(값이 없는 계정) | 값이 없는 계정은 사전에서 뺀다. 통화가 빈 `FinancialAmount`는 만들 때 `ValueError`로 거절된다 | `current_amount`, `currency` |
+| `FinancialAmount.current`, `cumulative`, `currency` | 받은 그대로의 정수 금액과 통화. 고를 수 없거나 문제로 적힌 계정은 `None` | `current_amount`, `current_cumulative_amount` |
+| `FinancialAmount.current_ok`, `cumulative_ok` | 글의 날 수가 표준 범위일 때만 참. 전기는 전기의 글로 정하고 당기 끝달의 한 해 앞에서 끝날 때만 참 | Data.md 20.2의 `*_comparable` |
+
+**저장소가 그대로 주지 않는 것**(backtest가 바꿀 때 메울 것, 리드에게 올림).
+
+- 주요계정의 줄에는 계정 이름(`account_name`)만 있다. 일곱 계정은 12.1의 이름 목록과 정확히 맞춰 고른다. XBRL 줄은 `item`이 있어 그대로 쓴다.
+- 주요계정의 줄에는 날짜 칸이 없고 기간이 글(`current_period`)이다. 리드가 실제 답으로 확인했다(2015, 2018, 2023, 2025년): 재무상태는 `'2018.06.30 현재'`처럼 날 하나이고, **손익은 늘 회계연도의 첫날부터의 누적 기간**이다(1분기 석 달, 반기 여섯 달, 3분기 아홉 달, 사업 열두 달). 반기와 3분기의 `current_amount`는 석 달치인데도 글은 누적이다. 그래서 `fiscal_start`는 글의 첫날, 끝날은 글의 끝날이고, `quarter_start`는 끝날이 든 달의 두 달 앞의 첫날과 글의 첫날 가운데 늦은 쪽이다(첫 보고서가 반기나 3분기인 새 회사는 거꾸로 셈하면 늘 90~92일이 되기 때문이다. 함수도 `fiscal_start`를 알면 늦은 쪽을 쓴다). `*_ok`는 달 수가 아니라 글의 날 수가 [Connectors.md 6.7](Connectors.md#67-dart-xbrl-원본-재무)의 범위(1분기 80~100, 반기 170~190, 3분기 260~280, 사업 350~380일)에 들 때만 참이다(반기·3분기의 `current`는 석 달치라 `quarter_start`부터의 80~100일로 본다). 2015년 사업보고서에는 결산기를 바꾼 3, 6, 8, 9달짜리가 있었다. XBRL로 읽은 판에 회계연도의 첫날이 없으면 `fiscal_start`를 `None`으로 둔다(그 판에 기대는 1분기와 4분기는 빈값).
+- 전기의 글(`prior_period`)도 누적 기간이다(리드가 실제 답으로 확인, 2015, 2016, 2018, 2023, 2025년, 회사 600곳). 거의 모두 당기의 꼭 한 해 앞인데, 한 해에 몇 곳은 아니다: 결산기를 바꾼 회사(당기 1~3월에 전기 4~6월), 새로 세우거나 상장한 회사(글이 없고 금액이 `-`), 잘못 적은 글(전기에 당기와 같은 기간). 그래서 전기의 `*_ok`는 글의 날 수가 맞고 **당기의 끝달과 같은 달의 한 해 앞에서 끝날 때만** 참이며, 글이 없으면 거짓이다. 2015년 사업보고서의 값과 2016년 사업보고서의 전기 값은 794줄 가운데 56줄이 달랐다(나중에 고쳐 적은 것).
+- 보고서가 접수되었는데 판의 값을 모른다는 것(`statements=None`)은 저장소의 판 줄만으로는 알 수 없고, 공시 목록의 판(`report_editions`)과 XBRL의 결과(`xbrl_outcomes`)를 함께 보아야 한다. 저장소가 "그때 접수된 가장 늦은 판을 읽지 못했으면 모름"으로 답하게 고치는 중이다.
+- 받았는데 줄이 없는 판(빈 사전)은 물은 기록(`FinancialAskLog`)으로 안다.
+- 업종 코드는 `CompanyStore.read(as_of=정한 날)`로 굳힌다.
+
+| 테스트 | 확인하는 것 |
+| --- | --- |
+| [features/test_fundamental_fill](../../../tests/unit/roboframework/features/test_fundamental_fill.py) | [TestHandExample](../../../tests/unit/roboframework/features/test_fundamental_fill.py#TestHandExample): 손으로 셈한 열 개(4분기 빼기, TTM, 한 해 전, 앞 분기), 2015년의 전기 금액, 보고서가 없을 때. [TestFuture](../../../tests/unit/roboframework/features/test_fundamental_fill.py#TestFuture): 정한 시각 뒤의 판과 보고서를 바꾸거나 더해도 같은 값. [TestRules](../../../tests/unit/roboframework/features/test_fundamental_fill.py#TestRules): 정정으로 모르는 분기의 되돌림, 모르는 3분기가 4분기를 비움, 줄이 없는 판은 되돌리지 않음, 200일, 연결·별도, 통화, 석 달이 아닌 분기, 짧은 첫 1분기(`fiscal_start`로 셈), 짧은 첫 반기(늦은 쪽부터 셈), 모르는 `fiscal_start`, 전기의 `*_ok`가 거짓인 2015년 예외, 꼭 주는 두 표시, 누적의 견줌, 금융회사와 64992, 잘못된 모양. [TestPeriodLabel](../../../tests/unit/roboframework/features/test_fundamental_fill.py#TestPeriodLabel): 당기 글의 해가 한 해 앞으로 적힌 판에서 틀린 값이 0(그 분기를 모름으로 둔 것과 같은 값), 맞는 `listed_month`는 값을 바꾸지 않음, 같은 끝달의 분기 보고서 둘과 사업보고서 둘은 그 끝달만 모름(받은 차례와 상관없음, 다른 분기는 그대로), 나중에 접수된 겹친 보고서는 지난 날의 값과 적는 것을 바꾸지 않음, 정정판과, 사업보고서 하나와 분기 보고서 하나는 겹침이 아님, 잘못된 `listed_month` |

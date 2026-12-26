@@ -41,8 +41,8 @@ from roboframework.features import (
     find_part,
     register_part,
 )
-from roboframework.features.formula_text import EXTERNAL_INPUTS
-from roboframework.features.fundamental_inputs import FUNDAMENTAL_INPUTS
+from roboframework.features.formula_text import BLOCKED_INPUTS, EXTERNAL_INPUTS
+from roboframework.features.fundamental_inputs import FUNDAMENTAL_INPUTS, fundamentals_blocked
 from roboframework.features.history import StockTrack
 from roboframework.features.market_track import MarketTrack
 from roboframework.features.series import AlignedSeries, Calendar
@@ -455,6 +455,74 @@ def _split_at(market: _Market, position: int) -> _Market:
     )
 
 
+class _WatchedInputs(Mapping[str, list[float | None]]):
+    """밝힌 바깥 입력만 보이는 열 묶음. 밝히지 않은 이름을 물으면 적어 두고 없는 열처럼 군다.
+
+    부품이 그 물음의 예외를 삼켜도 적은 것은 남으므로 검사가 끝난 뒤 거절할 수 있다(Features.md 8.4).
+    """
+
+    def __init__(
+        self, columns: Mapping[str, list[float | None]], declared: frozenset[str], asked: set[str]
+    ) -> None:
+        self._columns = columns
+        self._declared = declared
+        self._asked = asked
+
+    def __getitem__(self, name: str) -> list[float | None]:
+        if name not in self._declared:
+            self._asked.add(name)
+            raise KeyError(name)
+        return self._columns[name]
+
+    def __contains__(self, name: object) -> bool:
+        if name not in self._declared:
+            self._asked.add(str(name))
+            return False
+        return name in self._columns
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        return (name for name in self._columns if name in self._declared)
+
+    def __len__(self) -> int:
+        return sum(1 for name in self._columns if name in self._declared)
+
+
+def _declared_inputs(part: Feature | UniverseRule, params: Parameters) -> frozenset[str]:
+    """부품이 밝힌 바깥 입력. 모르는 이름이나 막은 입력이면 PartCheckError."""
+    names = part.external_inputs(params) if isinstance(part, Feature) else ()
+    if isinstance(names, str) or not isinstance(names, tuple):
+        raise PartCheckError(f"external_inputs must be a tuple of names, got {names!r}")
+    declared = frozenset(names)
+    unknown = sorted(
+        name for name in declared if name not in EXTERNAL_INPUTS and name not in FUNDAMENTAL_INPUTS
+    )
+    if unknown:
+        raise PartCheckError(f"external_inputs has unknown inputs {unknown}")
+    for name in sorted(declared):
+        if name in BLOCKED_INPUTS:
+            raise PartCheckError(f"the input {name} is blocked: {BLOCKED_INPUTS[name]}")
+    reason = fundamentals_blocked()
+    if reason is not None and declared & FUNDAMENTAL_INPUTS:
+        raise PartCheckError(f"the input {min(declared & FUNDAMENTAL_INPUTS)} is blocked: {reason}")
+    return declared
+
+
+def _watch(tracks: list[StockTrack], declared: frozenset[str], asked: set[str]) -> list[StockTrack]:
+    """종목들의 바깥 입력을 밝힌 것만 보이게 바꾼다."""
+    for track in tracks:
+        track.aligned.external = _WatchedInputs(track.aligned.external, declared, asked)
+    return tracks
+
+
+def _require_declared(part_inputs: frozenset[str], asked: set[str]) -> None:
+    undeclared = sorted(asked - part_inputs)
+    if undeclared:
+        raise PartCheckError(
+            f"read the external inputs {undeclared} that external_inputs does not declare; "
+            "declare every input the part reads"
+        )
+
+
 def _ask_history_part(
     part: Feature | UniverseRule,
     params: Parameters,
@@ -488,6 +556,20 @@ def _ask_history_part(
 
 
 def _check_history_part(part: Feature | UniverseRule, params: Parameters) -> None:
+    declared = _declared_inputs(part, params)
+    asked: set[str] = set()
+    try:
+        _check_history_values(part, params, declared, asked)
+    except Exception:
+        # 밝히지 않은 입력을 읽어 생긴 오류면 그 까닭을 먼저 알린다.
+        _require_declared(declared, asked)
+        raise
+    _require_declared(declared, asked)
+
+
+def _check_history_values(
+    part: Feature | UniverseRule, params: Parameters, declared: frozenset[str], asked: set[str]
+) -> None:
     window = part.window(params)
     if isinstance(window, bool) or not isinstance(window, int) or window < 1:
         raise PartCheckError(f"window must be a positive int, got {window!r}")
@@ -496,7 +578,7 @@ def _check_history_part(part: Feature | UniverseRule, params: Parameters) -> Non
     elif part.size(params) < 1:
         raise PartCheckError("size must be at least 1")
     market = _make_market(window + _EXTRA_DAYS)
-    tracks = market.tracks()
+    tracks = _watch(market.tracks(), declared, asked)
     stocks = range(1) if isinstance(part, UniverseFeature) else range(_STOCKS)
     last = window + _EXTRA_DAYS - 1
     keys = [(position, stock) for position in range(window - 1, last + 1) for stock in stocks]
@@ -507,8 +589,8 @@ def _check_history_part(part: Feature | UniverseRule, params: Parameters) -> Non
         raise PartCheckError("never gave a value")
     middle = window - 1 + _EXTRA_DAYS // 2
     first = middle + 1 - window
-    changed = _change_after(market, middle).tracks(first)
-    split = _split_at(market, max(middle - window // 2, 1)).tracks()
+    changed = _watch(_change_after(market, middle).tracks(first), declared, asked)
+    split = _watch(_split_at(market, max(middle - window // 2, 1)).tracks(), declared, asked)
     for stock in stocks:
         answer = answers[middle, stock]
         _require_same(
@@ -528,8 +610,8 @@ def _check_history_part(part: Feature | UniverseRule, params: Parameters) -> Non
             "the order of stocks must not change the value",
         )
     else:
-        backwards = market.backwards().tracks()
-        listed_later = _list_later(market, middle).tracks()
+        backwards = _watch(market.backwards().tracks(), declared, asked)
+        listed_later = _watch(_list_later(market, middle).tracks(), declared, asked)
         for stock in stocks:
             _require_close(
                 answers[middle, stock],
@@ -542,15 +624,24 @@ def _check_history_part(part: Feature | UniverseRule, params: Parameters) -> Non
                 "a stock that is listed later must not change the value",
             )
     key = (middle, stocks[-1])
-    fresh = _in_new_process(_ask_fresh_history_part, part, dict(params), *key)
+    fresh = _in_new_process(_ask_fresh_history_part, part, dict(params), sorted(declared), *key)
     _require_same(answers[key], fresh, "a new process must give the same value")
 
 
 def _ask_fresh_history_part(
-    part: Feature | UniverseRule, params: Parameters, position: int, stock: int
+    part: Feature | UniverseRule, params: Parameters, names: list[str], position: int, stock: int
 ) -> _Answer:
-    tracks = _make_market(part.window(params) + _EXTRA_DAYS).tracks()
-    return _ask_history_part(part, params, tracks, position, stock)
+    # 막음은 지금 프로세스에서 이미 보았다. 새 프로세스는 바꾼 막음(시험의 monkeypatch)을 모른다.
+    declared = frozenset(names)
+    asked: set[str] = set()
+    tracks = _watch(_make_market(part.window(params) + _EXTRA_DAYS).tracks(), declared, asked)
+    try:
+        answer = _ask_history_part(part, params, tracks, position, stock)
+    except Exception:
+        _require_declared(declared, asked)
+        raise
+    _require_declared(declared, asked)
+    return answer
 
 
 # 통계량 표를 받는 부품

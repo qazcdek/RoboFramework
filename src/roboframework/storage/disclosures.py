@@ -161,8 +161,12 @@ class DisclosureStore:
         *,
         available_by: datetime | None = None,
         stock_codes: Iterable[str] | None = None,
+        name_pattern: str | None = None,
     ) -> tuple[DisclosureRow, ...]:
-        """접수일이 start~end인 공시를 접수일, 접수번호 차례로 돌려준다."""
+        """접수일이 start~end인 공시를 접수일, 접수번호 차례로 돌려준다.
+
+        name_pattern을 주면 보고서명에 그 정규식이 맞는 공시만 준다.
+        """
         require_day(start, "start")
         require_day(end, "end")
         condition: pc.Expression | None = None
@@ -173,6 +177,9 @@ class DisclosureStore:
             codes = pa.array(sorted(set(stock_codes)), pa.string())
             by_code = pc.field("stock_code").isin(codes)
             condition = by_code if condition is None else condition & by_code
+        if name_pattern is not None:
+            by_name = pc.match_substring_regex(pc.field("report_name"), name_pattern)
+            condition = by_name if condition is None else condition & by_name
         result: list[DisclosureRow] = []
         for day in self.days(market):
             if not start <= day <= end:

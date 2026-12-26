@@ -439,3 +439,86 @@ class TestAddPart:
             check_part(find_part(PartKind.FEATURE, "momentum"), [])
         with pytest.raises(TypeError):
             check_part("momentum", [{}])  # type: ignore[arg-type]
+
+
+_READER = '''
+from roboframework.features import ParameterSpec, StockFeature
+
+class Reader(StockFeature):
+    name = "{name}"
+    parameters = {{"days": ParameterSpec(type=int, minimum=1)}}
+
+    def column(self, params):
+        return f"{name}_{{params['days']}}d"
+
+    def window(self, params):
+        return params["days"] + 21
+
+    def external_inputs(self, params):
+        return {declared}
+
+    def compute(self, history, params):
+        {body}
+'''
+_READ = "return history.external_value('{input}')"
+
+
+class TestExternalInputs:
+    """밝히지 않은 바깥 입력을 읽거나 막은 입력을 밝힌 부품을 거절한다(Features.md 8.4).
+
+    @doc: knowledge/semantic/design/Features.md#84-자동-검사
+    """
+
+    def test_declared_input_passes(self, maker: _Maker) -> None:
+        part = maker.make(_READER, "Reader", declared="('credit_ratio',)", body=_READ.format(input="credit_ratio"))
+        check_part(part, [{"days": 5}])
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            _READ.format(input="credit_ratio"),
+            # 예외를 삼켜도 읽은 것은 남는다.
+            "try:\n            return history.external_value('credit_ratio')\n"
+            "        except ValueError:\n            return 0.5",
+            # 조건 안에 숨은 읽기도 검사에서 그 길을 타면 잡힌다.
+            "value = history.return_between(1, 0)\n"
+            "        if value is not None and value > 0.01:\n"
+            "            try:\n                return history.external_value('credit_ratio')\n"
+            "            except ValueError:\n                pass\n"
+            "        return value",
+        ],
+    )
+    def test_undeclared_read_is_rejected(self, maker: _Maker, body: str) -> None:
+        part = maker.make(_READER, "Reader", declared="()", body=body)
+        with pytest.raises(PartCheckError, match=r"\['credit_ratio'\].*does not declare"):
+            check_part(part, [{"days": 5}])
+
+    def test_other_undeclared_read_is_rejected(self, maker: _Maker) -> None:
+        body = "history.external_value('credit_ratio')\n        return history.external_value('foreign_net')"
+        part = maker.make(_READER, "Reader", declared="('credit_ratio',)", body=body)
+        with pytest.raises(PartCheckError, match=r"\['foreign_net'\]"):
+            check_part(part, [{"days": 5}])
+
+    @pytest.mark.parametrize(
+        ("declared", "message"),
+        [
+            ("('short_volume',)", "short_volume is blocked"),
+            ("('fundamental_p1_numerator',)", "fundamental_p1_numerator is blocked"),
+            ("('price_target',)", "unknown inputs"),
+            ("'credit_ratio'", "tuple of names"),
+        ],
+    )
+    def test_blocked_or_unknown_declaration(self, maker: _Maker, declared: str, message: str) -> None:
+        part = maker.make(_READER, "Reader", declared=declared, body="return 0.5")
+        with pytest.raises(PartCheckError, match=message):
+            check_part(part, [{"days": 5}])
+
+    def test_fundamentals_once_unblocked(self, maker: _Maker, monkeypatch: pytest.MonkeyPatch) -> None:
+        inputs = importlib.import_module("roboframework.features.fundamental_inputs")
+        monkeypatch.setattr(inputs, "FUNDAMENTALS_BLOCKED", None)
+        body = (
+            "value = history.external_value('fundamental_p1_denominator')\n"
+            "        return None if value is None or value <= 0 else 1 / value"
+        )
+        part = maker.make(_READER, "Reader", declared="('fundamental_p1_denominator',)", body=body)
+        check_part(part, [{"days": 5}])
