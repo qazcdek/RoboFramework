@@ -35,6 +35,7 @@ _PERIODS = frozenset(
         "covariance",
         "decay_linear",
         "delay",
+        "ema",
         "mean",
         "stddev",
         "sum",

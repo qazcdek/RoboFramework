@@ -45,6 +45,7 @@
 | `horizon_days` | 예측 기간 H | 비용과 예측을 같은 길이로 견준다. |
 | `moving` | 옮기는 중인 종목마다 [Moving](../../../src/roboframework/models/portfolio.py#Moving)의 사는 중(`BUYING`), 줄이는 중(`REDUCING`), 파는 중(`SELLING`) 가운데 하나. 앞 결정의 `moving`을 그대로 돌려받는다. 첫날은 비어 있다. | 며칠에 나눠 옮기는 일을 끝까지 한다([4.1](#41-옮기는-중인-종목)). |
 | `smallest_steps` | 종목마다 한 번에 옮길 수 있는 가장 작은 비중(0~1의 `Decimal`). 자금 배분의 건너뛰기 기준(0.5%p)과 한 주의 비중 가운데 큰 쪽. 주지 않은 종목은 0이다. | 이보다 작은 걸음은 주문이 되지 않는다. |
+| `halted` | 그날 거래가 없던(정지한) 보유 종목의 `frozenset`. 처음 값은 비어 있다. | 새 후보만 읽는다([13.8](#138-정지한-보유-종목)). 비면 지금과 같다. |
 
 - **확실함은 확신도(`Prediction.confidence`)로 받지 않는다.** 지금의 확신도는 늘 "재지 않음"이고 0~1이라 수익률의 오차를 담을 수 없다.
 - **오차로 예측을 또 깎지 않는다.** 크기를 맞춘 예측은 이미 증거만큼 줄인 값이라 두 번 줄이게 된다([켈리 원칙 메모](../../../reference/research/켈리원칙.md) 3절). 첫 전략들은 `errors`를 명세에 적기만 한다.
@@ -1331,3 +1332,41 @@ KOSPI200에 대한 베타가 낮은 20종목을 같은 비중으로 담는다. 5
 
 - **고르는 날마다 다시 푼다.** 든 종목이 날마다 바뀔 수 있어 고르지 않은 보유는 판다. 고른 것 사이의 비중 차이만 여유 폭(`band_upper`, `band_lower`)이 막는다. 든 종목에 여유를 두는 규칙(예: 들고 있던 것은 분산이 조금 커도 남김)은 넣지 않았다. 회전율은 단계 1의 백테스트가 잰다.
 - 하한 10.5%와 상한 25%를 바꾸면 이름이 바뀐다(`_percent`의 백분율). 하한과 상한으로 채울 수 있는 종목 수가 없으면(⌈1 ÷ cap⌉ > ⌊1 ÷ floor⌋) 만들 때 `ValueError`다.
+
+### 13.8 정지한 보유 종목
+
+**문제.** 든 종목이 며칠 거래정지되면 그날의 통계량을 셀 수 없어 종목군에서 빠지고, 2.3의 규칙대로 "판다"가 되어 옮기는 중 표시(`selling`)가 붙는다. 정지 중에는 실행기가 묶어 두어 팔리지 않다가, **풀린 날 표시대로 팔리고 다음 날 통계량이 돌아와 다시 산다.** 평가자의 백테스트에서 5일과 19일 정지 모두 풀린 날 520주를 팔고 다음 날 약 298주를 샀다. 정보 없이 비용(왕복 약 0.23%)만 내는 하루살이 매매다.
+
+| 안 | 하는 일 | 좋은 점 | 나쁜 점 |
+| --- | --- | --- | --- |
+| (가) 정지 중에는 결정하지 않고 지금 비중을 둔다 | 정지한 보유 종목은 사지도 팔지도 않고, 옮기는 중 표시를 지우며, 자리 하나를 차지한다. 풀린 날 다른 종목과 똑같이 새로 정한다 | 전략이 아무것도 기억하지 않아도 된다(2.3). 풀린 날 통계량이 돌아오면 지금처럼 고르고, 돌아오지 않으면(긴 정지로 창이 모자람) 그날 판다 | 정지 중 순위에서 밀려난 종목도 풀린 날까지 들고 있다. 그러나 정지 중에는 어차피 팔 수 없다 |
+| (나) 판다 표시를 두되 풀린 날 표시를 지우고 다시 고른다 | 풀린 날 표시만 다시 본다 | (가)와 결과가 거의 같다 | "정지 때문에 붙은 표시"와 "정지 전에 정한 매도"를 가르려면 전략이 까닭을 기억해야 한다. 정지 전에 정한 매도를 지우면 그 결정을 뒤집는다 |
+| (다) 정지 중에는 마지막으로 셀 수 있던 통계량을 쓴다 | 통계량을 앞 값으로 채운다 | 순위에 그대로 남는다 | 0으로도 앞 값으로도 채우지 않는 원칙(Features.md 9.5)에 어긋나고, 통계량 계산(features)과 실행기를 함께 고쳐야 한다 |
+
+- **정함: (가).** [Band](../../../src/roboframework/models/_portfolio_rules.py#Band)의 `hold_halted`가 참이면 [apply_rules](../../../src/roboframework/models/_portfolio_rules.py#apply_rules)가 `PortfolioInputs.halted`의 보유 종목을 그대로 두고(`kept`, 이유 `keep`), 옮기던 표시를 지우며, 자리 수가 있는 전략에서는 자리 하나로 센다(그만큼 새로 채우지 않는다). 새로 사는 후보에서도 뺀다.
+- **새 후보에만 켠다.** C, A, G, D(13.1~13.3, 13.7)의 `_band`가 `hold_halted=True`를 준다. 지금 운용하는 세 포트폴리오의 전략(5.1, 5.2, 5.4)과 옛 정책은 처음 값 `False`라 `halted`를 주어도 지금과 같다. `halted`가 비면 새 후보도 지금과 같다. 그래서 지금 배포된 설정(운용 시도 3)의 답과 앞 실험의 결과는 바뀌지 않는다.
+- **채우는 쪽(backtest, 모의 매매).** 결정하는 날 거래가 없던 보유 종목을 `halted`로 넘긴다. 백테스트의 `PortfolioModelStrategy`가 `PortfolioInputs`를 만들 때 그날의 시세에 없는 보유 종목이다. 폐지된 종목은 실행기의 폐지 처리(Backtest.md)가 먼저 현금으로 바꾸므로 여기에 들지 않는다.
+- 시험: [test_halted_hold](../../../tests/unit/roboframework/models/test_halted_hold.py)의 [TestHoldHalted](../../../tests/unit/roboframework/models/test_halted_hold.py#TestHoldHalted)(정지한 날 두고 자리를 차지하며 표시를 지움, 풀린 날 팔지 않음, 지금 전략과 빈 `halted`는 같음, 합, 잘못된 값).
+
+### 13.9 탐색 자리의 3층 몫
+
+[12.8](#128-3층으로-넘기기)의 탐색 자리(12.9의 단계 7) 가운데 3층 모델이 정하는 계산이다. 코드는 [exploration_slot](../../../src/roboframework/models/exploration_slot.py)에 있다. 운용 설정을 읽고 쓰는 일과 날마다 부르는 일은 experiments의 몫이다. S64대로 강화학습을 다시 배우지 않는다. 판단은 주어진 두 계좌의 날마다 수익률 차이로만 하고, 시험은 만든 판단 함수로만 한다.
+
+| 12.8 | 함수 | 하는 일 |
+| --- | --- | --- |
+| 1. 기다리는 줄 | [next_entry](../../../src/roboframework/models/exploration_slot.py#next_entry)`(queue, *, testing) -> Entry` | [WaitingCandidate](../../../src/roboframework/models/exploration_slot.py#WaitingCandidate)`(name, passed_on, correlation=None)`를 합격한 날이 빠른 순(같으면 이름 순)으로 본다. 시험 중인 후보가 있으면 아무도 들이지 않는다. 차례가 온 후보의 `correlation`(지금 포트폴리오와의 초과수익 상관의 가장 큰 값, experiments가 고르기 구간으로 잼)이 0.9 이상이면 지우고 다음을 본다. [Entry](../../../src/roboframework/models/exploration_slot.py#Entry)`(entering, removed)` |
+| 2. 들어오기, 나갈 것 | [least_allocated](../../../src/roboframework/models/exploration_slot.py#least_allocated)`(shares, entered_order, fallback=None) -> str` | 포트폴리오가 넷일 때 나갈 것. 최근 126거래일의 맡긴 비중(운용에 없던 날은 `None`)을 있던 날만으로 평균한다. 126일 내내 없던 것은 `fallback`(뺀 쪽 계좌의 비중)으로 낸다. 평균이 같으면 `entered_order`에서 먼저 들어온 것이다 |
+| `entered_on` | [days_entered](../../../src/roboframework/models/exploration_slot.py#days_entered)`(trading_days, entered_on, today) -> int` | 들어온 날이 0인 거래일 수 |
+| 3. 맡기는 몫 | [ExplorationSlotRule](../../../src/roboframework/models/exploration_slot.py#ExplorationSlotRule)`(rule, trial, trading_days, today)` | 안의 3층 규칙(단순 규칙이든 강화학습이든)이 정한 뒤 [limit_new_portfolio](../../../src/roboframework/models/allocation_layer.py#limit_new_portfolio)로 [TrialPortfolio](../../../src/roboframework/models/exploration_slot.py#TrialPortfolio)`(name, entered_on)`의 몫을 처음 60거래일 15~25%, 그 뒤 0~25%로 자른다. `trial`이 `None`이면 안의 규칙의 결정 그대로다. 이름은 안의 규칙의 이름이다 |
+| 5. 판단 | [judge](../../../src/roboframework/models/exploration_slot.py#judge)`(differences) -> Judgment | None` | `entered_on`부터의 날마다 차이(넣은 쪽 − 뺀 쪽 수익률)의 처음 252일로, 평균의 t값(Newey-West, 바틀렛 가중, 지연 5)을 낸다. −1보다 작으면 뺀다(`keep=False`). 252일이 안 되면 `None`이다. 차이가 모두 같아 오차가 0이면 평균이 음수일 때만 뺀다. [Judgment](../../../src/roboframework/models/exploration_slot.py#Judgment)`(days, mean, t, keep)` |
+
+- 값(0.9, 60, 252, 126, −1, 5)은 12.8의 것이고 모듈의 상수로 한곳에 둔다.
+- 12.8의 4(시험되지 못함)와 6(E)은 사지 못한 몫을 재는 백테스트와 관문을 재는 experiments의 일이라 여기 두지 않았다.
+
+**experiments에 넘기는 것.**
+
+- 운용 설정의 12.8 줄(`passed_on`, `chosen_on`, `entered_on`, …)과 기다리는 줄을 저장하고, 들어올 차례마다 `next_entry`를 부른다. 지운 후보와 까닭을 적는다.
+- 운용 규칙을 만드는 곳(experiments의 `build_rule`)이 시험 중인 후보가 있으면 `ExplorationSlotRule(rule, TrialPortfolio(name, entered_on), 거래일, 오늘을 돌려주는 함수)`로 감싼다. 넣은 쪽과 뺀 쪽의 두 계좌를 같은 3층 방식으로 굴려 날마다 차이를 남기고, 252거래일이 되면 `judge`로 남길지 정한다.
+- 포트폴리오가 넷일 때 들어오면 `least_allocated`로 나갈 것을 고르고, 뺀 쪽 계좌는 들어오기 바로 앞의 운용 설정 그대로 굴린다.
+
+- 시험: [test_exploration_slot](../../../tests/unit/roboframework/models/test_exploration_slot.py)의 [TestQueue](../../../tests/unit/roboframework/models/test_exploration_slot.py#TestQueue)(차례, 시험 중, 상관으로 지움), [TestShare](../../../tests/unit/roboframework/models/test_exploration_slot.py#TestShare)(거래일 수, 60일 안의 15%와 그 뒤, 후보가 없으면 같음), [TestLeaver](../../../tests/unit/roboframework/models/test_exploration_slot.py#TestLeaver)(있던 날의 평균, 없던 것의 대신 값, 같으면 먼저 들어온 것, 마지막 126일), [TestJudge](../../../tests/unit/roboframework/models/test_exploration_slot.py#TestJudge)(손으로 셈한 t값, 빼기와 남기기, 아직, 잘못된 값).

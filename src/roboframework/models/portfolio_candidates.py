@@ -52,6 +52,11 @@ RETURN_PATH_FEATURE = find_part(PartKind.FEATURE, "return_path").column(  # type
 )
 
 
+def _holding_halted(band: Band) -> Band:
+    """새 후보(A, G, C, D)는 정지한 보유 종목을 두고 풀린 날 새로 정한다(13.8)."""
+    return dataclasses.replace(band, hold_halted=True)
+
+
 def _require_cap(cap: object) -> Decimal:
     if not isinstance(cap, Decimal):
         raise TypeError(f"cap must be Decimal, got {type(cap).__name__}")
@@ -95,6 +100,7 @@ class SlowTradeStrategy(ForecastSizeWeightStrategy):
             upper=to_share(BAND_UPPER.default),
             lower=to_share(BAND_LOWER.default),
             speed=self._speed,
+            hold_halted=True,
         )
 
 
@@ -125,6 +131,9 @@ class InverseVolatilityTopStrategy(CostAwareTopEqualStrategy):
     def cap(self) -> Decimal:
         """한 종목의 상한 비중."""
         return self._cap
+
+    def _band(self) -> Band:
+        return _holding_halted(super()._band())
 
     def _decide(self, inputs: PortfolioInputs) -> PortfolioDecision:
         if not inputs.is_calibrated and self._skips():
@@ -183,6 +192,9 @@ class LowBetaStrategy(_BuiltinStrategy):
     def hyperparameters(self) -> tuple[Hyperparameter, ...]:
         """비중 맞추기와 순위의 여유."""
         return (*_BAND_PARAMETERS, EXIT_RANK_MULTIPLE)
+
+    def _band(self) -> Band:
+        return _holding_halted(super()._band())
 
     def _decide(self, inputs: PortfolioInputs) -> PortfolioDecision:
         features = inputs.observation.features
@@ -244,6 +256,9 @@ class MinimumVarianceStrategy(_BuiltinStrategy):
     def hyperparameters(self) -> tuple[Hyperparameter, ...]:
         """비중 맞추기만. 고르기는 최적화가 정하므로 순위의 여유가 없다."""
         return _BAND_PARAMETERS
+
+    def _band(self) -> Band:
+        return _holding_halted(super()._band())
 
     def _decide(self, inputs: PortfolioInputs) -> PortfolioDecision:
         try:

@@ -45,6 +45,8 @@ class Band:
     lower: Decimal
     # 1이면 남은 차이 전부를 한 번에 옮긴다(3절만 쓴 것과 같다).
     speed: Decimal = Decimal(1)
+    # 참이면 정지한 보유 종목(PortfolioInputs.halted)에 새 결정을 내리지 않고 지금 비중 그대로 둔다(13.8).
+    hold_halted: bool = False
 
 
 type Intended = Callable[[Sequence[Instrument]], Mapping[Instrument, Decimal]]
@@ -103,8 +105,16 @@ class _Day:
         self._intended = intended
         self._band = band
         self._held = {item: weight for item, weight in inputs.holdings.weights.items() if weight > 0}
+        # 정지한 보유 종목은 사지도 팔지도 않고 자리 하나를 차지한다. 옮기던 표시도 지워 풀린 날 새로 정한다.
+        self._frozen = (
+            frozenset(item for item in self._held if item in inputs.halted) if band.hold_halted else frozenset()
+        )
         # 보유에서 사라진 종목의 표시는 지운다(4.1).
-        self._prior = {item: mark for item, mark in inputs.moving.items() if item in self._held}
+        self._prior = {
+            item: mark
+            for item, mark in inputs.moving.items()
+            if item in self._held and item not in self._frozen
+        }
         self._selling: set[Instrument] = set()
         self._seated: list[Instrument] = []
         self._picked: set[Instrument] = set()
@@ -134,6 +144,8 @@ class _Day:
     def _mark_sales(self) -> list[Instrument]:
         # 1. 팔 것. 나머지 든 종목이 자리를 차지한다.
         for item in self._held:
+            if item in self._frozen:
+                continue
             if item not in self._selection.holdable or self._prior.get(item) is Moving.SELLING:
                 self._selling.add(item)
             else:
@@ -142,7 +154,7 @@ class _Day:
         candidates = [
             item
             for item in self._selection.buyable
-            if item not in self._held or item in self._selling
+            if (item not in self._held or item in self._selling) and item not in self._frozen
         ]
         return sorted(candidates, key=self._order)
 
@@ -158,7 +170,7 @@ class _Day:
             for item in queue:
                 self._seat(item)
             return []
-        vacancies = max(0, slots - len(self._seated))
+        vacancies = max(0, slots - len(self._seated) - len(self._frozen))
         for item in queue[:vacancies]:
             self._seat(item)
         return queue[vacancies:]
