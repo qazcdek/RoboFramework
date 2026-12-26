@@ -51,6 +51,16 @@ _CHAT_NAME = "TELEGRAM_CHAT_ID"
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_.-]{1,60}")
 _MARKDOWN_SPECIAL = re.compile(r"([\\_*\[\]()~`>#+\-=|{}.!])")
 _NOT_MODIFIED = "message is not modified"
+_BUTTON_PREFIX = re.compile(r"[a-z0-9_]{1,16}")
+_COMMAND_WORD = re.compile(r"[a-z0-9_]{1,32}")
+_APPROVAL_PREFIXES = ("a", "r")
+_BUTTON_DATA_BYTES = 64
+# 더 받는 버튼의 답이 다음 받기(/halt)를 늦추지 않게 두는 한도(Connectors.md 8.3).
+# 답은 poll 하나에 한 번이고, 호출 간격 1초와 더해 3.9초를 넘지 않는다.
+_PRESS_ANSWER_SECONDS = 2.9
+_PRESS_NOTICE_LIMIT = 200
+# getUpdates가 한 번에 주는 최대 수(limit의 기본값).
+_UPDATES_LIMIT = 100
 
 
 class TelegramError(Exception):
@@ -246,8 +256,42 @@ class ChatMessage:
     edited: bool
 
 
-# poll이 돌려주는 사건이다.
-TelegramEvent = Command | ConfirmationAnswer | ChatMessage
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ButtonPress:
+    """button_prefixes로 켠 앞말의 버튼을 누른 것 하나. 뜻은 부르는 쪽이 정한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+
+    data: str
+    message_id: int | None
+    pressed_at: datetime
+    update_id: int
+    sender_id: int | None
+    sender_is_bot: bool | None
+    chat_type: str | None
+    callback_id: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExtraCommand:
+    """extra_commands로 켠 이름의 명령 하나.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+
+    name: str
+    args: tuple[str, ...]
+    message_id: int
+    sent_at: datetime
+    update_id: int
+    sender_id: int | None
+    sender_is_bot: bool | None
+    chat_type: str | None
+
+
+# poll이 돌려주는 사건이다. 뒤의 둘은 켰을 때만 나온다.
+TelegramEvent = Command | ConfirmationAnswer | ChatMessage | ButtonPress | ExtraCommand
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -373,6 +417,8 @@ class TelegramBot:
         state_path: str | os.PathLike[str],
         call_interval: timedelta = timedelta(seconds=1),
         max_rate_limit_retries: int = 3,
+        button_prefixes: Sequence[str] = (),
+        extra_commands: Sequence[str] = (),
         http: Callable[[HttpRequest], HttpResponse] | None = None,
         clock: Callable[[], datetime] | None = None,
         monotonic: Callable[[], float] | None = None,
@@ -391,6 +437,11 @@ class TelegramBot:
             raise ValueError(
                 f"max_rate_limit_retries must not be negative, got {max_rate_limit_retries}"
             )
+        self._button_prefixes = _names(button_prefixes, "button_prefixes", _BUTTON_PREFIX, _APPROVAL_PREFIXES)
+        self._extra_commands = _names(extra_commands, "extra_commands", _COMMAND_WORD, _COMMANDS)
+        # 이 poll 뒤에 answer_press를 아직 보낼 수 있는지.
+        self._press_answer_left = False
+        self._caught_up = False
         self._chat_id = chat_id
         self._state_path = Path(state_path)
         self._max_rate_limit_retries = max_rate_limit_retries
@@ -453,6 +504,14 @@ class TelegramBot:
         """알림을 보내고 명령을 받는 대화."""
         return self._chat_id
 
+    @property
+    def caught_up(self) -> bool:
+        """마지막 poll이 쌓인 업데이트를 다 받았는지. poll 전이거나 실패했으면 거짓이다.
+
+        @doc: knowledge/semantic/design/Connectors.md#83-받기
+        """
+        return self._caught_up
+
     def send_text(
         self, text: str, *, quick: bool = False, timeout_seconds: float | None = None
     ) -> tuple[SentMessage, ...]:
@@ -469,6 +528,95 @@ class TelegramBot:
         if not chunks:
             raise ValueError("text must not be empty")
         return tuple(self._send(escape_markdown(chunk), **options) for chunk in chunks)
+
+    def send_buttons(
+        self,
+        text: str,
+        buttons: Sequence[Sequence[tuple[str, str]]],
+        *,
+        plain: bool = False,
+        link_preview: bool = True,
+        quick: bool = False,
+        timeout_seconds: float | None = None,
+    ) -> tuple[SentMessage, ...]:
+        """글을 send_text처럼 보내고 마지막 글에 버튼을 단다. buttons는 줄마다 (글, data)이고 data는 켠 앞말로 시작한다.
+        plain이면 서식 없이 나누지 않고 한 통으로 보낸다. link_preview가 거짓이면 링크 미리 보기를 끈다.
+
+        @doc: knowledge/semantic/design/Connectors.md#83-받기
+        """
+        options = _send_options(quick, timeout_seconds)
+        if not isinstance(text, str):
+            raise TypeError(f"text must be str, got {type(text).__name__}")
+        if not isinstance(plain, bool) or not isinstance(link_preview, bool):
+            raise TypeError("plain and link_preview must be bool")
+        rows = []
+        for row in buttons:
+            cells = []
+            for label, data in row:
+                if not isinstance(label, str) or not isinstance(data, str):
+                    raise TypeError("a button must be a (text, data) pair of str")
+                if not label.strip():
+                    raise ValueError("button text must not be empty")
+                if not self._takes_button(data) or not data.partition(":")[2] or len(data.encode()) > _BUTTON_DATA_BYTES:
+                    raise ValueError(
+                        f"button data must start with an enabled prefix and fit in {_BUTTON_DATA_BYTES} bytes"
+                    )
+                cells.append({"text": label, "callback_data": data})
+            if not cells:
+                raise ValueError("a button row must not be empty")
+            rows.append(cells)
+        if not rows:
+            raise ValueError("buttons must not be empty")
+        if plain:
+            if not text.strip() or _utf16_length(text) > _MESSAGE_LIMIT:
+                raise ValueError(f"plain text must be 1-{_MESSAGE_LIMIT} characters")
+            chunks = [text]
+        else:
+            chunks = _split_text(text, _MESSAGE_LIMIT)
+        if not chunks:
+            raise ValueError("text must not be empty")
+        last = len(chunks) - 1
+        return tuple(
+            self._send(
+                chunk if plain else escape_markdown(chunk),
+                plain=plain,
+                link_preview=link_preview,
+                reply_markup={"inline_keyboard": rows} if index == last else None,
+                **options,
+            )
+            for index, chunk in enumerate(chunks)
+        )
+
+    def answer_press(self, press: ButtonPress, text: str) -> bool:
+        """더 받은 버튼에 짧은 글을 띄운다. 띄웠으면 참이다. 실패는 예외가 아니라 거짓이다.
+
+        승인과 /halt를 늦추지 않게 한다: 정하지 않은 승인 응답이 있으면 RuntimeError, 기다리지 않고 호출 하나는 2.9초까지,
+        poll 하나에 한 번만 보낸다(그 뒤는 보내지 않고 거짓).
+
+        @doc: knowledge/semantic/design/Connectors.md#83-받기
+        """
+        if not isinstance(press, ButtonPress):
+            raise TypeError("press must be ButtonPress")
+        if not isinstance(text, str):
+            raise TypeError(f"text must be str, got {type(text).__name__}")
+        if not text.strip():
+            raise ValueError("text must not be empty")
+        if self._deferred:
+            raise RuntimeError("resolve() every deferred answer before answer_press()")
+        if not self._press_answer_left:
+            return False
+        self._press_answer_left = False
+        try:
+            self._call(
+                "answerCallbackQuery",
+                {"callback_query_id": press.callback_id, "text": _cut(text.strip(), _PRESS_NOTICE_LIMIT)},
+                quick=True,
+                timeout_seconds=_PRESS_ANSWER_SECONDS,
+            )
+        except TelegramError as error:
+            _LOG.warning("cannot answer a button press: %s", error.kind)
+            return False
+        return True
 
     def send_markdown(
         self, markdown: str, *, quick: bool = False, timeout_seconds: float | None = None
@@ -592,6 +740,8 @@ class TelegramBot:
             raise RuntimeError("call save_offset() before the next poll")
         # 남은 미룬 응답은 앞 poll이 상태를 쓰지 못한 것이다. 같은 업데이트로 다시 오므로 버린다.
         self._deferred.clear()
+        self._press_answer_left = True
+        self._caught_up = False
         state = self._load_state()
         if state.offset is None:
             return self._skip_backlog(state)
@@ -603,6 +753,8 @@ class TelegramBot:
         offset = start
         confirmations = dict(state.confirmations)
         events: list[TelegramEvent] = []
+        # 더 받는 버튼과 명령. 긴급 정지와 승인보다 앞서지 않게 묶음의 맨 뒤에 붙인다.
+        extras: list[ButtonPress | ExtraCommand] = []
         notices: list[tuple[str, str]] = []
         # 고칠 확인 요청과 붙일 결과 줄. 상태 파일을 쓰고 알림을 띄운 뒤에 고친다.
         edits: list[tuple[str, _Pending, str]] = []
@@ -612,8 +764,15 @@ class TelegramBot:
                 edited = "message" not in update
                 message = update["edited_message"] if edited else update["message"]
                 event = self._message(update_id, message, edited=edited)
-                if event is not None:
+                if isinstance(event, ExtraCommand):
+                    extras.append(event)
+                elif event is not None:
                     events.append(event)
+            elif (
+                self._button_prefixes
+                and (press := self._press(update_id, update.get("callback_query"), now)) is not None
+            ):
+                extras.append(press)
             elif "callback_query" in update and defer_answers:
                 deferred = self._defer(update_id, update["callback_query"], confirmations, now, notices)
                 if deferred is not None:
@@ -664,7 +823,8 @@ class TelegramBot:
             self._close_message(request_id, pending, line, answer_options)
         for request_id in owed:
             self._finish_close(request_id, answer_options)
-        return tuple(events)
+        self._caught_up = len(updates) < _UPDATES_LIMIT
+        return (*events, *extras)
 
     def save_offset(self) -> None:
         """poll(save_offset=False)로 받은 위치를 상태 파일에 남긴다. 남길 것이 없으면 아무것도 하지 않는다.
@@ -800,9 +960,12 @@ class TelegramBot:
         if updates:
             _LOG.info("skipped the update backlog up to %d", offset - 1)
         self._save_state(replace(state, offset=offset), self._now())
+        self._caught_up = True
         return ()
 
-    def _message(self, update_id: int, message: object, *, edited: bool) -> Command | ChatMessage | None:
+    def _message(
+        self, update_id: int, message: object, *, edited: bool
+    ) -> Command | ChatMessage | ExtraCommand | None:
         if not isinstance(message, dict) or not self._from_our_chat(update_id, message):
             return None
         text = message.get("text")
@@ -819,12 +982,48 @@ class TelegramBot:
             return None
         words = text.split()
         name = words[0][1:].split("@", 1)[0].lower()
+        if name in self._extra_commands:
+            return ExtraCommand(
+                name=name,
+                args=tuple(words[1:]),
+                message_id=message_id,
+                sent_at=sent_at,
+                update_id=update_id,
+                sender_id=_sender_id(message),
+                sender_is_bot=_sender_is_bot(message),
+                chat_type=_chat_type(message),
+            )
         return Command(
             name=_COMMANDS.get(name, CommandName.UNKNOWN),
             args=tuple(words[1:]),
             message_id=message_id,
             sent_at=sent_at,
             update_id=update_id,
+        )
+
+    def _takes_button(self, data: str) -> bool:
+        prefix, colon, _ = data.partition(":")
+        return bool(colon) and prefix in self._button_prefixes
+
+    def _press(self, update_id: int, query: object, now: datetime) -> ButtonPress | None:
+        """켠 앞말의 버튼이면 사건으로 바꾼다. 아니거나 모양이 틀리면 None이고, 그때는 전과 같은 길로 간다."""
+        if not isinstance(query, dict):
+            return None
+        data, callback_id, message = query.get("data"), query.get("id"), query.get("message")
+        if not isinstance(data, str) or not self._takes_button(data) or not isinstance(callback_id, str):
+            return None
+        if not isinstance(message, dict) or not self._is_our_chat(message):
+            return None
+        message_id = message.get("message_id")
+        return ButtonPress(
+            data=data,
+            message_id=message_id if _is_int(message_id) else None,
+            pressed_at=now,
+            update_id=update_id,
+            sender_id=_sender_id(query),
+            sender_is_bot=_sender_is_bot(query),
+            chat_type=_chat_type(message),
+            callback_id=callback_id,
         )
 
     def _answer(
@@ -973,12 +1172,17 @@ class TelegramBot:
             self._close_message(answer.request_id, pending, line, options)
 
     def _from_our_chat(self, update_id: int, message: Mapping[str, object]) -> bool:
+        if self._is_our_chat(message):
+            return True
         chat = message.get("chat")
         chat_id = chat.get("id") if isinstance(chat, dict) else None
-        if chat_id == self._chat_id and _is_int(chat_id):
-            return True
         _LOG.warning("dropped update %d from another chat %s", update_id, chat_id)
         return False
+
+    def _is_our_chat(self, message: Mapping[str, object]) -> bool:
+        chat = message.get("chat")
+        chat_id = chat.get("id") if isinstance(chat, dict) else None
+        return chat_id == self._chat_id and _is_int(chat_id)
 
     def _updates(self, payload: Mapping[str, object]) -> list[tuple[int, dict[str, object]]]:
         result = self._call("getUpdates", payload)
@@ -997,6 +1201,8 @@ class TelegramBot:
         text: str,
         *,
         reply_markup: object = None,
+        plain: bool = False,
+        link_preview: bool = True,
         quick: bool = False,
         timeout_seconds: float | None = None,
     ) -> SentMessage:
@@ -1007,6 +1213,10 @@ class TelegramBot:
         }
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
+        if plain:
+            del payload["parse_mode"]
+        if not link_preview:
+            payload["link_preview_options"] = {"is_disabled": True}
         result = self._call("sendMessage", payload, quick=quick, timeout_seconds=timeout_seconds)
         message_id = result.get("message_id") if isinstance(result, dict) else None
         chat = result.get("chat") if isinstance(result, dict) else None
@@ -1174,8 +1384,6 @@ def _chat_message(
             if kind not in (MessageContent.TEXT, MessageContent.OTHER) and kind.value in message:
                 content = kind
                 break
-    sender = message.get("from")
-    sender_id = sender.get("id") if isinstance(sender, dict) else None
     chat = message.get("chat")
     private = isinstance(chat, dict) and chat.get("type") == "private"
     return ChatMessage(
@@ -1184,11 +1392,48 @@ def _chat_message(
         sent_at=sent_at,
         text=text,
         content=content,
-        sender_id=sender_id if _is_int(sender_id) else None,
+        sender_id=_sender_id(message),
         private=private,
         forwarded="forward_origin" in message or "forward_date" in message,
         edited=edited,
     )
+
+
+def _sender_id(item: Mapping[str, object]) -> int | None:
+    sender = item.get("from")
+    sender_id = sender.get("id") if isinstance(sender, dict) else None
+    return sender_id if _is_int(sender_id) else None
+
+
+def _sender_is_bot(item: Mapping[str, object]) -> bool | None:
+    sender = item.get("from")
+    is_bot = sender.get("is_bot") if isinstance(sender, dict) else None
+    return is_bot if isinstance(is_bot, bool) else None
+
+
+def _chat_type(message: Mapping[str, object]) -> str | None:
+    chat = message.get("chat")
+    kind = chat.get("type") if isinstance(chat, dict) else None
+    return kind if isinstance(kind, str) else None
+
+
+def _names(
+    values: object, label: str, pattern: re.Pattern[str], reserved: Mapping[str, object] | Sequence[str]
+) -> frozenset[str]:
+    """더 받을 버튼의 앞말이나 명령의 이름을 검사한다. 승인과 이미 있는 명령의 이름은 받지 않는다."""
+    if isinstance(values, str | bytes) or not isinstance(values, Sequence):
+        raise TypeError(f"{label} must be a sequence of str")
+    names = tuple(values)
+    for name in names:
+        if not isinstance(name, str):
+            raise TypeError(f"{label} must hold str, got {type(name).__name__}")
+        if pattern.fullmatch(name) is None:
+            raise ValueError(f"{label} must match {pattern.pattern}, got {name!r}")
+        if name in reserved:
+            raise ValueError(f"{label} must not hold the built-in name {name!r}")
+    if len(set(names)) != len(names):
+        raise ValueError(f"{label} must not repeat a name")
+    return frozenset(names)
 
 
 def _is_int(value: object) -> bool:

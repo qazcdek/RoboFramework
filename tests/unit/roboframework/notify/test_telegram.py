@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/Connectors.md#7-테스트
 """
 
+import hashlib
 import json
 import logging
 import stat
@@ -20,11 +21,13 @@ from roboframework.marketdata.http import HttpRequest, HttpResponse
 from roboframework.marketdata.source import FailureKind, MarketDataError
 from roboframework.notify import (
     AnswerOutcome,
+    ButtonPress,
     ChatMessage,
     Command,
     CommandName,
     ConfirmationAnswer,
     Decision,
+    ExtraCommand,
     MessageContent,
     TelegramBot,
     TelegramError,
@@ -1960,3 +1963,358 @@ def test_close_retry_far_in_the_future_after_a_clock_jump_is_due(
     bot.poll(quick=True)
     assert len(fake.calls("editMessageText")) == 2
     assert _state(tmp_path)["confirmations"]["d-1"]["closed"] is True
+
+
+def _edited_update(update_id: int, text: str) -> dict[str, Any]:
+    return {"update_id": update_id, "edited_message": {**_message(100 + update_id), "text": text}}
+
+
+# 에이전트의 버튼과 명령이 섞인 한 묶음. 켜지 않은 봇에게는 모르는 것들이다.
+_MIXED = [
+    _button_update(5, "ag:stop:2026-W52"),
+    _text_update(6, "/agents stop"),
+    _button_update(7, "a:day-1"),
+    _text_update(8, "/card@robo_bot reject c-0123456789abcdef"),
+    _text_update(9, "/halt 급함"),
+    _button_update(10, "zz:1"),
+    _button_update(11, "ag:"),
+    _button_update(12, "ag"),
+    _button_update(13, "ag:resume:x", chat_id=OTHER_CHAT),
+    _text_update(14, "/agents stop", chat_id=OTHER_CHAT),
+    _edited_update(15, "/agents stop"),
+    _text_update(16, "/nope"),
+    _text_update(17, "그냥 글"),
+    _button_update(18, "r:day-2"),
+    _button_update(19, "a:day-1"),
+    _text_update(20, "/status"),
+]
+
+
+def _transcript(bot: TelegramBot, fake: FakeTelegram, path: Path, *, defer: bool) -> str:
+    """승인 요청 둘을 보내고 한 묶음을 받아 정한 뒤의 요청 전부, 사건, 상태 파일."""
+    fake.requests.clear()
+    for name in ("day-1", "day-2"):
+        bot.send_confirmation(name, f"주문 {name}", expires_at=NOW + timedelta(hours=1))
+    fake.responses["getUpdates"] = [_ok(_MIXED)]
+    events = bot.poll(save_offset=not defer, defer_answers=defer)
+    if defer:
+        for event in events:
+            if isinstance(event, ConfirmationAnswer):
+                bot.resolve(event, AnswerOutcome(event.decision.value))
+        bot.save_offset()
+    requests = [
+        [r.method, r.url, sorted(r.headers.items()), (r.body or b"").decode()] for r in fake.requests
+    ]
+    return json.dumps([requests, [repr(event) for event in events], path.read_text()], ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    ("defer", "digest"),
+    [
+        (False, "599355963c0f6296751fc24a6db19d098b170f622552bf1de068ace4e800887f"),
+        (True, "c9d0f5d912c28fd542a621dea89c6f563be4021930558c9946bc88f5bc9a7a29"),
+    ],
+)
+def test_bot_without_extras_is_byte_identical_to_before(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, tmp_path: Path, defer: bool, digest: str
+) -> None:
+    """켜지 않은 봇의 요청, 사건, 상태 파일은 더 받는 자리가 생기기 전의 코드(54301cf)에서 뜬 값과 같다.
+
+    지문은 그 코드에 같은 묶음을 주어 얻었다. 봇의 요청이나 화면을 일부러 바꿀 때만 새로 뜬다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    text = _transcript(_started(make_bot, fake), fake, tmp_path / "bot" / "state.json", defer=defer)
+    assert hashlib.sha256(text.encode()).hexdigest() == digest, text
+
+
+def _agents_bot(make_bot: Callable[..., TelegramBot], fake: FakeTelegram) -> TelegramBot:
+    _started(make_bot, fake)
+    return make_bot(button_prefixes=("ag",), extra_commands=("agents", "card"))
+
+
+@pytest.mark.parametrize("defer", [False, True])
+def test_extras_change_nothing_else_and_come_after_halt_and_approval(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, tmp_path: Path, defer: bool
+) -> None:
+    """켜도 요청과 상태 파일, 다른 사건은 그대로이고, 더 받은 것은 긴급 정지와 승인 뒤에 온다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    path = tmp_path / "bot" / "state.json"
+    plain = json.loads(_transcript(_started(make_bot, fake), fake, path, defer=defer))
+    path.unlink()
+    fake.next_message_id = 50
+    extra = json.loads(_transcript(_agents_bot(make_bot, fake), fake, path, defer=defer))
+    assert extra[0] == plain[0] and extra[2] == plain[2]
+    taken = ("update_id=6)", "update_id=8)")
+    assert extra[1][:-4] == [event for event in plain[1] if not event.endswith(taken)]
+    assert [event.split("(")[0] for event in extra[1][-4:]] == [
+        "ButtonPress",
+        "ExtraCommand",
+        "ExtraCommand",
+        "ButtonPress",
+    ]
+    assert "HALT" in "".join(extra[1][:-4]) and "cb-5" not in extra[1][-4]
+
+
+def test_extra_events_carry_their_fields_and_drop_bad_shapes(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram
+) -> None:
+    """버튼과 명령의 칸. 모양이 틀린 것은 버리고 뒤의 /halt는 온다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _agents_bot(make_bot, fake)
+    command = _text_update(6, "/Card@robo_bot reject c-1")
+    command["message"]["from"] = {"id": 9, "is_bot": True}
+    command["message"]["chat"]["type"] = "group"
+    # 뒤가 비었거나 글 번호가 없어도 서비스가 답할 수 있게 넘긴다.
+    empty = _button_update(3000, "ag:")
+    del empty["callback_query"]["message"]["message_id"]
+    empty["callback_query"]["from"] = {"id": CHAT, "is_bot": False}
+    empty["callback_query"]["message"]["chat"]["type"] = "private"
+    bad: list[dict[str, Any]] = [
+        {"update_id": 7, "callback_query": None},
+        {"update_id": 8, "callback_query": {"id": "x", "data": "ag:stop"}},
+        {"update_id": 9, "callback_query": {"id": 3, "data": "ag:stop", "message": _message()}},
+        {"update_id": 10, "callback_query": {"id": "x", "data": "ag:stop", "message": {"message_id": 1}}},
+        {"update_id": 11, "callback_query": {"id": "x", "data": ["ag:stop"], "message": _message()}},
+    ]
+    fake.responses["getUpdates"] = [_ok([_button_update(5, "ag:stop:2026-W52"), command, *bad, empty, _text_update(12, "/halt")])]
+    halt, press, card, hollow = bot.poll()
+    assert isinstance(halt, Command) and halt.name is CommandName.HALT
+    assert press == ButtonPress(
+        data="ag:stop:2026-W52",
+        message_id=50,
+        pressed_at=NOW,
+        update_id=5,
+        sender_id=CHAT,
+        sender_is_bot=None,
+        chat_type=None,
+        callback_id="cb-5",
+    )
+    assert isinstance(hollow, ButtonPress)
+    assert (hollow.data, hollow.message_id, hollow.sender_is_bot, hollow.chat_type) == ("ag:", None, False, "private")
+    assert isinstance(card, ExtraCommand)
+    assert (card.name, card.args, card.update_id, card.sender_id) == ("card", ("reject", "c-1"), 6, 9)
+    assert (card.sender_is_bot, card.chat_type) == (True, "group")
+    # 스스로 답하지 않는다.
+    assert fake.calls("answerCallbackQuery") == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"button_prefixes": ("a",)}, ValueError),
+        ({"button_prefixes": ("r",)}, ValueError),
+        ({"button_prefixes": ("ag:",)}, ValueError),
+        ({"button_prefixes": ("ag", "ag")}, ValueError),
+        ({"button_prefixes": "ag"}, TypeError),
+        ({"button_prefixes": (1,)}, TypeError),
+        ({"extra_commands": "agents"}, TypeError),
+        ({"extra_commands": ("/agents",)}, ValueError),
+        *[({"extra_commands": (name,)}, ValueError) for name in ("halt", "resume", "status", "auto", "help", "start")],
+    ],
+)
+def test_extras_cannot_take_approval_or_built_in_names(
+    make_bot: Callable[..., TelegramBot], overrides: dict[str, object], error: type
+) -> None:
+    """승인의 앞말과 긴급 정지 등 이미 있는 명령은 이 길로 받을 수 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    with pytest.raises(error):
+        make_bot(**overrides)
+
+
+def test_answer_press_never_holds_up_approval_or_the_next_poll(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, sleeps: list[float]
+) -> None:
+    """승인을 정하기 전에는 답하지 못하고, poll 하나에 한 번만 보내며, 429에 기다리지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = _agents_bot(make_bot, fake)
+    bot.send_confirmation("day-1", "주문", expires_at=NOW + timedelta(hours=1))
+    fake.responses["getUpdates"] = [_ok([_button_update(5, "ag:stop:w"), _button_update(6, "a:day-1")])]
+    answer, press = bot.poll(save_offset=False, defer_answers=True)
+    assert isinstance(answer, ConfirmationAnswer) and isinstance(press, ButtonPress)
+    with pytest.raises(RuntimeError):
+        bot.answer_press(press, "멈춤")
+    assert fake.calls("answerCallbackQuery") == []
+    bot.resolve(answer, AnswerOutcome.APPROVED)
+    bot.save_offset()
+    assert [bot.answer_press(press, "가" * 300) for _ in range(3)] == [True, False, False]
+    sent = [call for call in fake.calls("answerCallbackQuery") if call["callback_query_id"] == "cb-5"]
+    assert len(sent) == 1 and len(sent[0]["text"]) == 200
+
+    sleeps.clear()
+    fake.responses["getUpdates"] = [_ok([_button_update(7, "ag:stop:w")])]
+    (press,) = bot.poll()
+    assert isinstance(press, ButtonPress)
+    before = len(fake.requests)
+    fake.responses["answerCallbackQuery"] = [_fail(429, "slow", parameters={"retry_after": 30}), _ok(True)]
+    assert [bot.answer_press(press, "멈춤") for _ in range(3)] == [False, False, False]
+    assert len(fake.requests) == before + 1 and 30 not in sleeps
+
+
+def test_slow_but_successful_answers_delay_the_next_poll_once(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """느리게 성공하는 답이 여럿이어도 다음 받기는 호출 간격과 답 하나의 한도(3.9초)까지만 늦는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    _started(make_bot, fake)
+    now = [100.0]
+    limits: list[float | None] = []
+
+    def slow(request: HttpRequest) -> HttpResponse:
+        now[0] += 2.9 if request.url.endswith("answerCallbackQuery") else 0.0
+        return fake(request)
+
+    bot = make_bot(
+        button_prefixes=("ag",),
+        http=slow,
+        monotonic=lambda: now[0],
+        sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+    )
+    original = TelegramBot._send_within
+
+    def spy(self: TelegramBot, request: HttpRequest, method: str, seconds: float) -> HttpResponse:
+        limits.append(seconds)
+        return original(self, request, method, seconds)
+
+    monkeypatch.setattr(TelegramBot, "_send_within", spy)
+    presses = [_button_update(update_id, "ag:stop:w") for update_id in range(5, 10)]
+    fake.responses["getUpdates"] = [_ok(presses), _ok([_text_update(10, "/halt")])]
+    events = bot.poll()
+    received = now[0]
+    assert [bot.answer_press(event, "멈춤") for event in events if isinstance(event, ButtonPress)] == [
+        True,
+        *[False] * 4,
+    ]
+    (halt,) = bot.poll()
+    assert isinstance(halt, Command) and halt.name is CommandName.HALT
+    assert now[0] - received <= 3.9 + 1e-9 and limits == [2.9]
+
+
+def test_caught_up_says_whether_more_updates_may_wait(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram
+) -> None:
+    """한 번에 받는 최대(100개)가 다 왔으면 밀린 것이 더 있을 수 있다. 받기 전과 실패는 거짓이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    assert make_bot().caught_up is False
+    bot = _started(make_bot, fake)
+    assert bot.caught_up is True
+    full = [_text_update(update_id, "글") for update_id in range(5, 105)]
+    fake.responses["getUpdates"] = [_ok(full), _ok(full[:99]), _fail(500, "x")]
+    bot.poll()
+    assert bot.caught_up is False
+    bot.poll()
+    assert bot.caught_up is True
+    with pytest.raises(TelegramError):
+        bot.poll()
+    assert bot.caught_up is False
+
+
+def test_answer_press_gives_up_on_a_stalled_telegram(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """답이 멈춰도 정한 시간 안에 거짓으로 끝난다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    monkeypatch.setattr("roboframework.notify.telegram._PRESS_ANSWER_SECONDS", 0.05)
+    release = threading.Event()
+
+    def stalled(request: HttpRequest) -> HttpResponse:
+        if request.url.endswith("answerCallbackQuery"):
+            release.wait(10)
+        return fake(request)
+
+    _started(make_bot, fake)
+    bot = make_bot(button_prefixes=("ag",), http=stalled)
+    fake.responses["getUpdates"] = [_ok([_button_update(5, "ag:stop:w")])]
+    (press,) = bot.poll()
+    assert isinstance(press, ButtonPress)
+    started = time.monotonic()
+    assert bot.answer_press(press, "멈춤") is False
+    assert time.monotonic() - started < 5
+    release.set()
+
+
+def test_send_buttons_puts_the_keyboard_on_the_last_message(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram
+) -> None:
+    """글은 이스케이프해 나눠 보내고 버튼은 마지막 글에만 단다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = make_bot(button_prefixes=("ag",))
+    sent = bot.send_buttons("가" * 4096 + "\n끝.", [[("모두 멈춤", "ag:stop:w")], [("거절", "ag:reject:w:c-1")]])
+    first, last = fake.calls("sendMessage")
+    assert len(sent) == 2 and "reply_markup" not in first
+    assert last["text"] == "\n끝\\."
+    assert last["reply_markup"] == {
+        "inline_keyboard": [
+            [{"text": "모두 멈춤", "callback_data": "ag:stop:w"}],
+            [{"text": "거절", "callback_data": "ag:reject:w:c-1"}],
+        ]
+    }
+
+
+def test_send_buttons_plain_is_one_message_without_formatting_or_preview(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram
+) -> None:
+    """plain은 서식 없이 한 통이고 길면 보내기 전에 거절한다. 미리 보기 끄기는 따로 고른다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = make_bot(button_prefixes=("ag",))
+    buttons = [[("모두 멈춤", "ag:stop:w")]]
+    keyboard = {"inline_keyboard": [[{"text": "모두 멈춤", "callback_data": "ag:stop:w"}]]}
+    bot.send_buttons("요약 (1.5%)\n끝.", buttons, plain=True, link_preview=False)
+    assert fake.calls("sendMessage") == [
+        {
+            "chat_id": CHAT,
+            "text": "요약 (1.5%)\n끝.",
+            "reply_markup": keyboard,
+            "link_preview_options": {"is_disabled": True},
+        }
+    ]
+    for text in ("가" * 4097, "  "):
+        with pytest.raises(ValueError):
+            bot.send_buttons(text, buttons, plain=True)
+    assert len(fake.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "buttons",
+    [
+        [],
+        [[]],
+        [[("승인", "a:day-1")]],
+        [[("x", "ag:")]],
+        [[("x", "ag")]],
+        [[("x", "zz:1")]],
+        [[(" ", "ag:1")]],
+        [[("x", "ag:" + "1" * 62)]],
+    ],
+)
+def test_send_buttons_refuses_approval_and_bad_buttons(
+    make_bot: Callable[..., TelegramBot], fake: FakeTelegram, buttons: list[list[tuple[str, str]]]
+) -> None:
+    """승인 버튼, 켜지 않은 앞말, 빈 버튼, 64바이트를 넘는 data는 보내기 전에 거절한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#83-받기
+    """
+    bot = make_bot(button_prefixes=("ag",))
+    with pytest.raises(ValueError):
+        bot.send_buttons("글", buttons)
+    with pytest.raises(ValueError):
+        make_bot().send_buttons("글", [[("x", "ag:1")]])
+    assert fake.requests == []

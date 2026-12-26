@@ -5,11 +5,13 @@
 
 from roboframework.notify.telegram import (
     AnswerOutcome,
+    ButtonPress,
     ChatMessage,
     Command,
     CommandName,
     ConfirmationAnswer,
     Decision,
+    ExtraCommand,
     MessageContent,
     SentMessage,
     TelegramBot,
@@ -22,11 +24,13 @@ from roboframework.notify.telegram import (
 
 __all__ = [
     "AnswerOutcome",
+    "ButtonPress",
     "ChatMessage",
     "Command",
     "CommandName",
     "ConfirmationAnswer",
     "Decision",
+    "ExtraCommand",
     "MessageContent",
     "SentMessage",
     "TelegramBot",

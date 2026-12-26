@@ -1651,7 +1651,7 @@ python -m roboframework.marketdata.dart xbrl --receipt-no <처음 접수번호> 
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |
 | [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
 | [papers/test_arxiv](../../../tests/unit/roboframework/papers/test_arxiv.py) | [11. 논문 받기(arXiv)](#11-논문-받기arxiv): [11.4](#114-테스트)의 항목. 가짜 HTTP만 쓴다. |
-| [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 명령이 아닌 메시지(글, 종류, 보낸 사람, 1:1, 전달, 고침, 글이 repr과 로그에 없음), 받기 위치를 나중에 저장하기, 429 다시 보내기, 기다리지 않고 보내기(quick, 전체 시간 한도, 보내지 못함과 보냈는지 모름의 구분, 버튼 응답의 답), 봇이 버튼의 결과를 정하기(미루기, 네 결과, 두 번 누름, 죽은 뒤 다시 받음), 실패 종류, 시험 명령(글 대신 길이). 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패, 닫기의 고치기를 간격을 늘려 가며 다시 함(5초부터 두 배, 많아야 5분, 다시 켜도 이음, 그 시각 전에는 고치지 않음), 닫은 요청의 `resolve`가 note 없이도 닫을 때의 글을 다시 씀, 다시 고칠 칸의 틀린 모양, 시계가 튀었다 돌아온 뒤 먼 앞날의 다시 고칠 시각 |
+| [notify/test_telegram](../../../tests/unit/roboframework/notify/test_telegram.py) | [8. 텔레그램 봇](#8-텔레그램-봇): 만들기의 검사와 토큰 숨기기, `from_env`, MarkdownV2 이스케이프, 긴 글 나누기, 확인 요청의 버튼과 만료, 메시지 고치기, 받기 위치 저장과 처음 켤 때 쌓인 것 버리기, 다른 대화 버리기, 명령 해석, 버튼 응답의 승인·거절·만료·모르는 요청·중복, 명령이 아닌 메시지(글, 종류, 보낸 사람, 1:1, 전달, 고침, 글이 repr과 로그에 없음), 받기 위치를 나중에 저장하기, 429 다시 보내기, 기다리지 않고 보내기(quick, 전체 시간 한도, 보내지 못함과 보냈는지 모름의 구분, 버튼 응답의 답), 봇이 버튼의 결과를 정하기(미루기, 네 결과, 두 번 누름, 죽은 뒤 다시 받음), 실패 종류, 시험 명령(글 대신 길이). 가짜 HTTP만 쓴다., 3xx는 본문이 ok여도 실패, 닫기의 고치기를 간격을 늘려 가며 다시 함(5초부터 두 배, 많아야 5분, 다시 켜도 이음, 그 시각 전에는 고치지 않음), 닫은 요청의 `resolve`가 note 없이도 닫을 때의 글을 다시 씀, 다시 고칠 칸의 틀린 모양, 시계가 튀었다 돌아온 뒤 먼 앞날의 다시 고칠 시각, 더 받는 버튼과 명령(켜지 않은 봇의 요청·사건·상태 파일이 그 전 코드에서 뜬 값과 같음, 켜도 걸리지 않는 것은 같음, 긴급 정지와 승인보다 뒤, 승인·긴급 정지의 이름은 못 줌, 답은 받기 하나에 한 번이고 느린 성공도 3.9초 안, 밀린 것이 있는지, 버튼이 달린 글과 서식 없는 한 통) |
 
 ## 8. 텔레그램 봇
 
@@ -1670,6 +1670,8 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
 | `state_path` | `str \| os.PathLike` | 없음 | 받기 위치(offset)와 확인 요청을 보관할 파일([8.4](#84-상태-파일)) |
 | `call_interval` | `timedelta` | 1초 | 호출 사이 최소 간격. 한 대화에 초당 1건을 넘기지 말라는 [공식 FAQ](https://core.telegram.org/bots/faq)를 따른다. |
 | `max_rate_limit_retries` | `int` | 3 | 호출 한도 초과(HTTP 429) 뒤 같은 요청을 다시 보내는 최대 횟수 |
+| `button_prefixes` | `Sequence[str]` | `()` | 더 받을 버튼의 앞말(`"ag"`면 `ag:…`). 비면 끔([8.3](#83-받기)의 "더 받는 버튼과 명령") |
+| `extra_commands` | `Sequence[str]` | `()` | 더 받을 명령의 이름(`"agents"`면 `/agents`). 비면 끔 |
 | `http`, `clock`, `monotonic`, `sleep` | | `None` | [6.1.1](#611-만들기)과 같다. 테스트는 가짜를 넣는다. |
 
 - 타입이 틀리면 `TypeError`, 값이 틀리면 `ValueError`다. `bool`은 `chat_id`로 받지 않는다.
@@ -1761,7 +1763,37 @@ API는 [Telegram Bot API](https://core.telegram.org/bots/api)의 `sendMessage`, 
   - 닫은 요청은 `poll`의 "⌛ 만료됨" 닫기에서 빼므로 만료 때 다시 고치지 않는다.
   - 닫은 요청에 늦게 온 버튼 응답: 승인으로 적지 않는다. 사건은 지금처럼 `ConfirmationAnswer`로 넘기되 `decision`은 `REJECTED`, 새 칸 `withdrawn`이 참이다(`expired`는 만료 시각대로). `defer_answers=True`면 봇이 `resolve(answer, RETRY, note=…)`로 정한다. 그때 답은 `rejected`로 남고 메시지는 `resolve`의 `note`로, 넘기지 않았으면 닫을 때 남긴 `note`로 다시 고친다(다시 켠 뒤에도 상태 파일의 글을 쓰므로 부르는 쪽이 넘기지 않아도 닫힌 까닭이 보인다). 닫을 때의 글도 없는 요청이면 기본 줄이다. 닫은 요청에 `APPROVED`를 정하면 만료된 응답과 같이 `ValueError`이고(`already_recorded=True`면 맞춘다), `UNAVAILABLE`은 열어 두지 않고 `RETRY`처럼 닫는다. `defer_answers=False`면 연결이 답을 남기지 않고 메시지도 고치지 않으며 "이미 닫힌 요청"을 띄운다.
   - 두 함수를 부르지 않으면 요청, 화면, 상태 파일이 이 일 전과 바이트까지 같다(`note` 칸은 닫은 요청에만 쓴다).
-- `TelegramEvent`는 `Command | ConfirmationAnswer | ChatMessage`다. 돌려주는 순서는 업데이트 순서다.
+- `TelegramEvent`는 `Command | ConfirmationAnswer | ChatMessage | ButtonPress | ExtraCommand`다. 돌려주는 순서는 업데이트 순서이고, 뒤의 둘(더 받는 것)만 그 묶음의 맨 뒤에 모은다.
+- **더 받는 버튼과 명령**(M5-T2): 승인과 상관없는 버튼과 명령(에이전트의 `ag:` 버튼, `/agents`, `/card`)을 받는 공개 자리다. 봇의 안쪽을 이어받지 않고 쓴다. 이 연결은 뜻을 모르고 모양만 바꿔 넘긴다. 무엇을 할지는 서비스가 정한다([주 1회 텔레그램 요약](EngineAgents.md#157-주-1회-텔레그램-요약)).
+  - 켜기: 만들 때 `button_prefixes=("ag",)`, `extra_commands=("agents", "card")`를 준다. 앞말은 `[a-z0-9_]{1,16}`, 명령은 `[a-z0-9_]{1,32}`이고 겹치면 `ValueError`다. 승인의 앞말 `a`·`r`과 이미 있는 명령(`status`, `halt`, `resume`, `auto`, `help`, `start`)은 줄 수 없다(`ValueError`). 그래서 긴급 정지와 승인을 이 길로 돌릴 수 없다.
+  - **켜지 않으면** 요청, 사건, 화면, 상태 파일이 이 일 전과 바이트까지 같다. 켜도 걸리지 않는 버튼(다른 앞말, `:`이 없음)과 명령의 다룸은 같다(버튼은 버림, 명령은 `UNKNOWN`).
+  - [ButtonPress](../../../src/roboframework/notify/telegram.py#ButtonPress): `data: str`(받은 그대로. `ag:`처럼 뒤가 빈 것도 넘겨 서비스가 답하게 한다), `message_id: int | None`(버튼이 달린 글. 없으면 `None`), `pressed_at: datetime`(받아 처리한 시각), `update_id: int`, `sender_id: int | None`, `sender_is_bot: bool | None`(`from.is_bot`), `chat_type: str | None`(`chat.type`, `"private"` 등), `callback_id: str`(답할 때 쓴다. `repr`에 넣지 않음). [ExtraCommand](../../../src/roboframework/notify/telegram.py#ExtraCommand): `name: str`(소문자, `/`와 `@봇이름`은 뗌), `args`, `message_id`, `sent_at`, `update_id`, `sender_id`, `sender_is_bot`, `chat_type`. 뒤의 셋은 없거나 타입이 틀리면 `None`이다. 연결은 대화만 거르고 보낸 사람은 거르지 않는다. 다른 대화의 것(대화를 모르는 버튼 포함), 고친 명령, 모양이 틀린 것은 다른 사건처럼 버린다.
+  - 밀린 것: [caught_up](../../../src/roboframework/notify/telegram.py#TelegramBot.caught_up)(속성) `-> bool`은 마지막 `poll`이 쌓인 업데이트를 다 받았는지다. 한 번에 받는 최대([getUpdates](https://core.telegram.org/bots/api#getupdates)의 `limit` 기본 100개)보다 적게 왔으면 참이다. `poll` 전이거나 `poll`이 실패했으면 거짓이다. 거짓이면 뒤에 `/halt`가 더 있을 수 있으므로 더 받은 것을 처리하거나 답하기 전에 다음 `poll`을 먼저 한다.
+  - 차례: 더 받는 것은 같은 묶음의 다른 사건 **뒤에** 온다. 사용자가 `/agents stop` 뒤에 `/halt`를 보냈어도 `/halt`와 승인이 먼저 나온다. 상태 파일에는 아무것도 남기지 않으므로 받기 위치를 저장하기 전에 죽으면 다시 온다. 부르는 쪽은 `update_id`로 거르거나 두 번 해도 같은 일만 한다.
+  - 답하기: [answer_press](../../../src/roboframework/notify/telegram.py#TelegramBot.answer_press)`(press, text) -> bool`이 누른 버튼에 뜨는 글을 띄운다(200자에서 자름). `poll`은 스스로 답하지 않는다. 승인과 `/halt`를 늦추지 않도록 묶는다: (1) 정하지 않은 승인 응답이 있으면 `RuntimeError`다. (2) 한도 초과(429)에도 기다리지 않고 호출 하나는 전체 2.9초까지다. (3) `poll` 하나에 한 번만 보낸다. 성공했든 실패했든 다음 `poll`까지 더 보내지 않는다. 느리게 성공하는 답이 쌓여도 받기가 늦어지지 않게 하기 위해서다. 보내지 않았거나 실패하면 거짓이다(실패는 경고 로그에 종류만). 그래서 버튼을 많이 눌러도 다음 받기가 늦어지는 것은 많아야 호출 간격 1초와 2.9초를 더한 3.9초다(지금 창구와 같다). 답하지 못한 버튼의 대기 표시는 스스로 사라진다.
+  - 버튼이 달린 글 보내기: [send_buttons](../../../src/roboframework/notify/telegram.py#TelegramBot.send_buttons)`(text, buttons, *, plain=False, link_preview=True, quick=False, timeout_seconds=None) -> tuple[SentMessage, ...]`은 글을 `send_text`처럼 그대로 보이게 보내고(길면 나눔) 마지막 글에 버튼을 단다. `buttons`는 줄마다 `(글, data)`의 목록이다. `data`는 켠 앞말로 시작하고(`ag:…`, 뒤가 비지 않음) UTF-8로 64바이트까지([InlineKeyboardButton](https://core.telegram.org/bots/api#inlinekeyboardbutton)), 버튼의 글은 비지 않아야 한다. 아니면 보내기 전에 `ValueError`다. 그래서 승인 버튼(`a:`, `r:`)을 이것으로 만들 수 없다. `plain=True`면 서식 없이(`parse_mode`를 보내지 않고 이스케이프하지 않음) 나누지 않고 한 통으로 보내며, 4,096자를 넘으면 보내기 전에 `ValueError`다. `link_preview=False`면 보내는 글마다 링크 미리 보기를 끈다(`link_preview_options`의 `is_disabled`). 버튼을 없애려면 `edit_message`를 쓴다.
+  - 부르는 쪽의 차례: `poll` → 승인마다 `resolve`, 다른 명령 → `save_offset` → 더 받은 것의 처리와 답. 더 받은 것을 처리하다 난 예외가 봇의 고리를 멈추지 않게 감싸고, 오래 걸리는 일은 이 고리에서 하지 않는다. 다음 `poll`이 늦으면 그 사이의 `/halt`도 늦기 때문이며, 이것은 연결이 막을 수 없다. `save_offset` 뒤에 죽으면 그 누름은 잃는다. 잃으면 안 되는 일이면 `save_offset` 앞에서 자기 기록에 남긴다.
+  - 옮길 때 견줄 표다. 지금 창구의 코드(services의 `AgentsTelegramBot`)는 이 역할이 읽을 수 없어, 왼쪽은 [주 1회 텔레그램 요약](EngineAgents.md#157-주-1회-텔레그램-요약)이 봇에 바라는 일과 평가에서 드러난 지금 창구의 일이다. "서비스"는 연결이 하지 않으므로 옮길 때 서비스가 직접 해야 하는 일이다.
+
+    | 창구가 하는 일 | 공개 자리로 | 어떻게 |
+    | --- | --- | --- |
+    | `ag:stop:<주>`, `ag:resume:<주>`, `ag:reject:<주>:<카드 ID>` 버튼 받기 | 됨 | `button_prefixes=("ag",)` → `ButtonPress.data`를 `answer_button`에 넘김 |
+    | `/agents stop`, `/agents resume`, `/card reject <카드 ID>` 받기 | 됨 | `extra_commands=("agents", "card")` → `ExtraCommand.name`, `args`를 `answer_command`에 넘김 |
+    | 다른 대화의 버튼과 명령을 버림 | 됨 | 연결이 버림 |
+    | 남의 버튼과 64바이트를 넘는 버튼에 답함 | 서비스 | 연결은 거르지 않고 넘김. `sender_id`, `sender_is_bot`, `chat_type`, `data`의 바이트 수를 보고 `answer_press`로 답함 |
+    | 뒤가 빈 버튼(`ag:`)과 `message_id`가 없는 버튼에 답함 | 서비스 | 사건으로 넘어옴(`message_id`는 `None`). `answer_press`로 답함 |
+    | 남이나 봇이 보낸 `/agents`, `/card`를 모르는 명령으로 다룸 | 서비스 | `ExtraCommand`의 `sender_id`, `sender_is_bot`, `chat_type`을 보고 `UNKNOWN`과 같은 답을 함 |
+    | 버튼의 대기 표시를 끄고 짧은 답을 띄움 | 됨 | `answer_press`. 정하지 않은 승인이 남아 있으면 `RuntimeError`이므로 승인을 모두 `resolve`한 뒤에 부름 |
+    | 뜨는 알림은 묶음에 하나이고, 누른 지 10초가 지나면 버림 | 하나는 됨, 10초는 서비스 | `answer_press`가 `poll` 하나에 한 번만 보냄. 어느 버튼에 답할지와 `pressed_at`(받은 시각)부터의 10초는 서비스가 봄 |
+    | 알림을 띄운 바퀴에는 글을 보내지 않음 | 서비스 | `answer_press`를 부른 바퀴(거짓이어도)에는 `send_text`, `send_buttons`를 부르지 않고 다음 바퀴로 미룸 |
+    | 늦게 온 "다시 시작" 버튼을 가림 | 서비스 | `poll`이 돌아왔을 때 `caught_up`이 참이면 그 시각을 적어 둔다. 다음 묶음의 버튼은 **그 묶음 앞에** 적어 둔 시각이 없거나 10분을 넘었으면 늦은 것으로 본다. 이번 묶음의 시각을 먼저 적으면 묵은 "다시 시작"이 통한다 |
+    | 버튼과 명령의 답을 글로 보냄 | 됨 | `send_text(quick=True, timeout_seconds=…)` |
+    | 버튼이 달린 주간 요약을 꾸밈 없이 보냄 | 됨 | `send_buttons(…, plain=True, link_preview=False)`. `{"text", "data"}`를 `(text, data)`로 바꿈 |
+    | 버튼이 없는 글(기록이 깨졌다는 경고 등)을 보냄 | 서비스 | `buttons`가 비면 `send_buttons`는 `ValueError`이므로 `send_text`로 보냄 |
+    | 같은 `id`의 글은 한 번만 보냄(보낼 글 상자) | 연결 밖 | 지금처럼 서비스가 함. 보냈는지 모르는 실패는 `TelegramMaybeSent`로 가림 |
+    | 누른 뒤 요약의 버튼을 없앰 | 됨 | `edit_message(press.message_id, 글)`. 원래 글은 서비스가 앎 |
+    | 다시 온 버튼과 명령, 한 묶음 안의 같은 `update_id`를 거름 | 서비스 | 연결은 거르지 않음. 사건의 `update_id`를 봄 |
+    | 처음 켤 때 쌓인 것을 버림 | 됨 | 다른 사건과 같음 |
 
 ### 8.4 상태 파일
 
