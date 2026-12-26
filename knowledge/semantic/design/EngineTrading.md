@@ -662,9 +662,9 @@ src/roboframework/trading/
 | `not_set` | 답의 폴더, 연구 설정, 시도 기록 가운데 주지 않은 변수가 있음(이름은 `message`에) |
 | `no_live_targets`, `live_targets_differ` | 실전 묶음의 목표 파일을 모르거나, 그 묶음이 `live`의 답과 같지 않음 |
 | `settings_differ`, `roll_differs` | 연구 설정이 목표 파일의 것과 다르거나, 두 목표 파일의 `roll_start`나 `retrain_days`가 다르거나 적혀 있지 않음 |
-| `unknown` | 그 밖의 실패(깨진 시도 기록 등) |
+| `unknown` | 그 밖의 실패(깨진 시도 기록 등). `message`에 하던 일, 파일, 예외의 종류가 있다 |
 
-- **수익 수치는 `bundle status`의 `comparison`에만 보인다**: `is_larger`, `first_return`(실전), `second_return`(새 묶음), `difference`, `luck_width`(우연의 폭), `days`(견준 날 수), `trial_count`, 그리고 `reason`, `message`, `command`. 묻지 않은 달은 `null`이다. 조건의 까닭, 굳힌 줄, 표시 파일에는 수치를 적지 않는다. 답의 폴더는 에이전트에게 넘기지 않는다. 그 변수는 에이전트의 자식에게 넘기는 허락 목록([EngineAgents.md 13.2](EngineAgents.md#132-폴더와-환경))에 없다.
+- **수익 수치는 `bundle status`의 `comparison`에만 보인다**: `is_larger`, `first_return`(실전), `second_return`(새 묶음), `difference`, `luck_width`(우연의 폭), `days`(견준 날 수), `trial_count`, 그리고 `reason`, `message`, `command`. 묻지 않은 달은 `null`이다. 조건의 까닭, 굳힌 줄, 표시 파일에는 수치를 적지 않는다. 답의 폴더는 에이전트에게 넘기지 않는다. 그 변수가 있으면 에이전트의 실행기가 시작하지 않는다([EngineAgents.md 13.2](EngineAgents.md#132-폴더와-환경)).
 - **다시 배운 정책은 아직 견주지 않는다.** 정책의 파일은 운용 시도의 것으로 본다. 아침의 목표가 다시 배운 정책([EngineRetrain.md](EngineRetrain.md))을 쓰기 시작하면 그 폴더(`first_policy`, `second_policy`)도 이어야 한다.
 
 **사용자에게 묻는 셋(R79)은 상수 셋이다.** 7.4의 표의 지금 값이고, 답이 다르면 그 표와 이 셋만 바꾼다.
@@ -752,7 +752,7 @@ src/roboframework/trading/
 | `ROBOFRAMEWORK_RESEARCH_SETTINGS` | 연구 설정 파일. 아침의 목표가 쓰는 것 | 같음 |
 | `ROBOFRAMEWORK_DATA_DIR`, `ROBOFRAMEWORK_TARGETS_DIR`, `ROBOFRAMEWORK_TARGETS_MODELS_DIR` | 시세, 아침의 목표와 모델. 열지 않고 돌릴 명령에 적거나 답의 폴더와 떨어졌는지 볼 때만 쓴다 | 명령에 채울 자리(`<시세 폴더>`)로 남음. 목표는 시도 기록 옆의 `targets` |
 
-- 절대 경로가 아니거나, 연구 설정 파일을 읽을 수 없거나, 답의 폴더가 다른 폴더와 겹치면 2로 끝난다. 읽기만 한다.
+- 시도 기록과 장부의 자리가 절대 경로가 아니면 2로 끝난다. 답의 폴더, 연구 설정, 시도 기록을 모두 주어 순수익을 견줄 때는 답, 연구 설정, 목표, 모델, 에이전트의 자리도 절대 경로여야 하고, 연구 설정 파일을 읽을 수 없거나 답의 폴더가 다른 폴더와 겹쳐도 2다. 하나라도 주지 않아 견주지 않을 때는 이 변수들이 명령을 막지 않는다. 시세와 휴장일의 자리는 말해 주는 명령에만 쓰므로 상대 경로면 지금 폴더에서 본 절대 경로로 적는다. 읽기만 한다.
 - [bundle_sources](../../../src/roboframework/trading/bundle_sources.py)와 `roboframework.experiments`는 `bundle` 명령이 부를 때만 올린다. 매매 회차와 매매 서비스는 올리지 않는다.
 - 지금의 모의 계좌(시도 33, 운용 시도 3)는 장부가 비어 있어도 자격 없음(`not_accepted`, `not_full_history`)이다.
 

@@ -662,7 +662,7 @@ def _reaches_bundle_month(code: str, module: str) -> list[str]:
                      for one in ast.walk(value) if isinstance(one, ast.Constant) and isinstance(one.value, str)
                      for part in one.value.split(".")]
         # 서비스 패키지도 막는다. 매매 서비스가 매매 패키지를 부른다.
-        if any(re.search(r"roboframework[./](trading|services)\b|^\.+(trading|services)\b|bundle_month", name)
+        if any(re.search(r"roboframework[./](trading|services)\b|^\.+(trading|services)\b|bundle_month|BUNDLE_ANSWERS", name)
                for name in names):
             found.append(f"{module}:{getattr(node, 'lineno', 0)}")
     return found
@@ -675,6 +675,7 @@ def _reaches_bundle_month(code: str, module: str) -> list[str]:
     "import importlib\nimportlib.import_module('..trading', 'roboframework.agents')",
     "from roboframework.services import trading", "from ..services import trading as t", "from ..services.trading import main",
     "import roboframework\nx = getattr(roboframework, 'trading')", "import roboframework\nx = roboframework.trading",
+    "import os\nfolder = os.environ['ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR']", "from x import BUNDLE_ANSWERS_DIR",
 ])
 def test_the_wall_check_sees_every_way_to_the_bundle_month(code: str) -> None:
     """벽을 보는 검사가 묶음의 한 달로 가는 길마다 걸리는지 본다.
@@ -696,8 +697,9 @@ def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
     folder = Path(roboframework.agents.__file__).parent
     for file in sorted(folder.rglob("*.py")):
         module = ".".join(("roboframework.agents", *file.relative_to(folder).with_suffix("").parts))
-        assert _reaches_bundle_month(file.read_text(encoding="utf-8"), module) == []
-    assert "ROBOFRAMEWORK_TRADING_DIR" in FORBIDDEN_ENV
+        # 답의 폴더의 변수는 금지한 변수의 목록에 한 번만 나온다.
+        assert len(_reaches_bundle_month(file.read_text(encoding="utf-8"), module)) == (module == "roboframework.agents.env"), module
+    assert {"ROBOFRAMEWORK_TRADING_DIR", "ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR"} <= {*FORBIDDEN_ENV}
     given = {*BASE_ENV, *(name for names in AGENT_ENV.values() for name in names)}
     # 두 묶음의 순수익 견줌의 답의 폴더도 자식에게 넘기지 않는다.
     assert not {"ROBOFRAMEWORK_TRADING_DIR", "ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR"} & given

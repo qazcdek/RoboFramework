@@ -1306,7 +1306,7 @@ def _compared(
     if judged_on is not None and live is not None and day is not None and change is not BundleChange.NONE:
         found = _ask(sources.compare, MonthQuestion(month=month, live=live, day=day, judged_on=judged_on))
         if not isinstance(found, MonthComparison) or not isinstance(found.is_larger, bool | None):
-            found = MonthComparison(is_larger=None, reason="unknown")
+            found = MonthComparison(is_larger=None, reason="unknown", message="the comparison gave no answer")
     if change.value not in COMPARED_CHANGES:
         return Condition(name=name, is_met=True, reasons=("shown_only",)), found
     if found is None:

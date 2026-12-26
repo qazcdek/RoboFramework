@@ -562,7 +562,7 @@ def test_child_environment_passes_only_allowed(key_env: dict[str, str]) -> None:
 @pytest.mark.parametrize("name", ["ROBOFRAMEWORK_ALLOCATION_TRIAL", "ROBOFRAMEWORK_TARGETS_ATTEMPT",
                                   "ROBOFRAMEWORK_TARGETS_FULL_HISTORY", "ROBOFRAMEWORK_HOLDOUT_DIR",
                                   "ROBOFRAMEWORK_CONFIRMATION_DIR", "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR",
-                                  "ROBOFRAMEWORK_TRADING_DIR",
+                                  "ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR", "ROBOFRAMEWORK_TRADING_DIR",
                                   "ROBOFRAMEWORK_TELEGRAM_DIR", "ROBOFRAMEWORK_FEEDBACK_DIR",
                                   "ROBOFRAMEWORK_TARGETS_DIR"])
 def test_forbidden_variable_refuses(key_env: dict[str, str], name: str) -> None:

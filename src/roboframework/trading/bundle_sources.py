@@ -7,7 +7,8 @@
 
 import json
 import shlex
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -91,25 +92,29 @@ def month_sources(
         return {day: _qualification(found) for day, found in candidates.judge_bundles(sources, bundles).items()}
 
     found = MonthSources(paths=paths, calendar=calendar, choices=choices, setting=setting, qualify=qualify)
+    # 셋을 모두 주어야 견준다. 쓰지 않을 때는 다른 폴더의 변수가 틀려도 막지 않는다.
+    is_used = all(environ.get(name, "").strip() for name in (_ANSWERS, _SETTINGS, _JOURNAL))
+    place = _folder if is_used else _shown
     places = _Places(
         journal=journal,
         allocations=allocations or (None if journal is None else journal.parent / "allocations"),
         ledgers=ledgers,
-        answers=_folder(environ, _ANSWERS),
-        settings=_folder(environ, _SETTINGS),
-        data=_folder(environ, _DATA),
-        targets=_folder(environ, _TARGETS) or (None if journal is None else journal.parent / "targets"),
-        models=_folder(environ, _MODELS),
-        agents=_folder(environ, _AGENTS),
-        holidays=_folder(environ, _HOLIDAYS),
+        answers=place(environ, _ANSWERS),
+        settings=place(environ, _SETTINGS),
+        data=_shown(environ, _DATA),
+        targets=place(environ, _TARGETS) or (None if journal is None else journal.parent / "targets"),
+        models=place(environ, _MODELS),
+        agents=place(environ, _AGENTS),
+        holidays=_shown(environ, _HOLIDAYS),
     )
-    if places.answers is not None and places.settings is not None and places.journal is not None:
+    if is_used:
         # 틀린 설정(읽을 수 없는 연구 설정, 겹친 폴더)은 달을 세기 앞에 알린다.
         _return_sources(places, paths, calendar, None, None)
 
     def compare(question: MonthQuestion) -> MonthComparison:
         try:
-            return _compare(places, found, live_targets, question)
+            with _doing("comparing the two bundles"):
+                return _compare(places, found, live_targets, question)
         except _Unknown as unknown:
             return unknown.answer
 
@@ -140,6 +145,26 @@ class _Unknown(Exception):
 
 class _NotAnswered(Exception):
     """남은 답이 없어 기록을 열려고 했다. 여기서 멈춰 두 계좌를 굴리지 않게 한다."""
+
+
+@contextmanager
+def _doing(what: str) -> Iterator[None]:
+    """뜻밖의 실패를 무엇을 하다 났는지와 예외의 종류, 파일을 담은 모름으로 바꾼다. 예외의 글은 내용이 샐 수 있어 싣지 않는다."""
+    from roboframework.storage.files import StorageError
+
+    try:
+        yield
+    except (_Unknown, _NotAnswered):
+        raise
+    except Exception as error:  # noqa: BLE001 - 어떤 실패든 모름이다
+        kind = type(error.__cause__ or error).__name__
+        if isinstance(error, StorageError):
+            what = f"{what}: {str(error).split(': ')[0]}"  # "cannot read <파일>"까지
+        elif isinstance(error, ImportError):
+            what = f"{what}: the module {error.name} is missing"
+        elif isinstance(error, OSError) and error.filename is not None:
+            what = f"{what}: {error.filename}"
+        raise _Unknown("unknown", f"failed while {what} ({kind})") from error
 
 
 class _Closed:
@@ -211,22 +236,30 @@ def _compare(
     needed = {_ANSWERS: places.answers, _SETTINGS: places.settings, _JOURNAL: places.journal}
     if missing := [name for name, place in needed.items() if place is None]:
         raise _Unknown("not_set", f"{', '.join(missing)} is not set")
-    first = None if live_targets is None else live_targets(question.month)
+    with _doing("asking for the targets file of the live bundle"):
+        first = None if live_targets is None else live_targets(question.month)
     if first is None:
         raise _Unknown("no_live_targets", f"the targets file of the live bundle in {question.month} is not known")
-    live = json.loads(first.read_text(encoding="utf-8"))
-    if same_bundle(read_bundle(live, sources), question.live) is not True:
+    with _doing(f"reading the live targets file {first}"):
+        live = json.loads(first.read_text(encoding="utf-8"))
+        is_same = same_bundle(read_bundle(live, sources), question.live)
+    if is_same is not True:
         raise _Unknown("live_targets_differ", "the targets file of the live account has another bundle")
     new: Mapping[str, Any] = question.day.file or {}
     # 아침의 목표와 같은 값으로 굴리도록 목표 파일에 적힌 것을 쓴다.
     rolls = [tuple((file.get("allocation") or {}).get(name) for name in ("roll_start", "retrain_days")) for file in (live, new)]
     if rolls[0] != rolls[1] or None in rolls[1]:
         raise _Unknown("roll_differs", "the two targets files do not say the same roll_start and retrain_days")
-    roll_start, retrain_days = date.fromisoformat(rolls[1][0]), rolls[1][1]
-    asked = _return_sources(places, sources.paths, sources.calendar, roll_start, retrain_days)
+    with _doing("reading roll_start of the targets files"):
+        roll_start, retrain_days = date.fromisoformat(rolls[1][0]), rolls[1][1]
+    with _doing(f"reading the research settings {places.settings}"):
+        asked = _return_sources(places, sources.paths, sources.calendar, roll_start, retrain_days)
     if not live.get("settings_id") == new.get("settings_id") == asked.settings.id:
         raise _Unknown("settings_differ", f"{_SETTINGS} is not the one that made the two targets files")
-    count = _trial_count(places.journal, question.judged_on)  # type: ignore[arg-type]
+    with _doing(f"counting the attempts in {places.journal}"):
+        count = _trial_count(places.journal, question.judged_on)  # type: ignore[arg-type]
+    if not count:
+        raise _Unknown("unknown", f"no attempt in {places.journal} had started when the judgment began")
     try:
         found = bundle_returns.compare_bundles(
             asked,
@@ -264,10 +297,7 @@ def _trial_count(journal: Path, judged_on: date) -> int:
     from roboframework.experiments.journal import ExperimentJournal
 
     limit = datetime.combine(judged_on, _JUDGED_AT)
-    count = sum(attempt.started_at <= limit for attempt in ExperimentJournal(journal).attempts())
-    if not count:
-        raise ValueError("no attempt had started when the judgment began")
-    return count
+    return sum(attempt.started_at <= limit for attempt in ExperimentJournal(journal).attempts())
 
 
 def _command(
@@ -315,3 +345,9 @@ def _folder(environ: Mapping[str, str], name: str) -> Path | None:
     if not path.is_absolute():
         raise ValueError(f"{name} must be an absolute path")
     return path
+
+
+def _shown(environ: Mapping[str, str], name: str) -> Path | None:
+    """명령의 글에만 쓰는 자리. 상대 경로면 지금 폴더에서 본 절대 경로로 적는다."""
+    value = environ.get(name, "").strip()
+    return Path(value).absolute() if value else None

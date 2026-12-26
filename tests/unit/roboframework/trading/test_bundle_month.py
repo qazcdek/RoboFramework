@@ -1700,8 +1700,12 @@ def test_another_question_or_a_broken_answer_is_unknown(returns: _Returns) -> No
     ):  # fmt: skip
         returns.live_file.write_text(json.dumps(returns.file(**changes)))
         assert returns.count().status is bm.MonthStatus.MET if reason is None else why() == reason
-    returns.live_file.unlink()
+    returns.live_file.write_text('{"net_return": 0.1234')
     assert why() == "unknown"
+    message = returns.count().comparison.message
+    assert str(returns.live_file) in message and "JSONDecodeError" in message and "1234" not in message
+    returns.live_file.unlink()
+    assert why() == "unknown" and "FileNotFoundError" in returns.count().comparison.message
     returns.live_file.write_text(live)
     returns.fill(attempt=91)
     assert why() == "no_answer"
@@ -1716,6 +1720,8 @@ def test_another_question_or_a_broken_answer_is_unknown(returns: _Returns) -> No
     broken = returns.root / "journal"
     (next(iter(sorted(broken.glob("*/proposal.json"))))).write_text("{")
     assert why() == "unknown"
+    message = returns.count().comparison.message
+    assert "proposal.json" in message and "JSONDecodeError" in message
 
 
 def test_a_month_without_the_live_targets_or_the_roll_is_unknown(returns: _Returns) -> None:
@@ -1780,6 +1786,28 @@ def test_wrong_places_of_the_answers_are_refused(returns: _Returns) -> None:
     returns.settings_file.write_text("{")
     with pytest.raises(ValueError, match="ROBOFRAMEWORK_RESEARCH_SETTINGS"):
         returns.sources()
+
+
+def test_places_the_comparison_does_not_use_never_stop_the_command(returns: _Returns, monkeypatch) -> None:
+    """견줌을 쓰지 않을 때는 다른 자리의 변수가 상대 경로여도 전처럼 센다. 쓸 때도 시세와 휴장일은 절대 경로로 바꿔 명령에 적을 뿐이고,
+    답과 섞이면 안 되는 자리만 거절한다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    monkeypatch.chdir(returns.root)
+    apart = ("ROBOFRAMEWORK_TARGETS_DIR", "ROBOFRAMEWORK_TARGETS_MODELS_DIR", "ROBOFRAMEWORK_AGENTS_DIR")
+    shown = {"ROBOFRAMEWORK_DATA_DIR": "data", "ROBOFRAMEWORK_MARKET_HOLIDAYS": "holidays.json"}
+    loose = {name: "somewhere" for name in apart}
+    for unset in ("ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR", "ROBOFRAMEWORK_RESEARCH_SETTINGS"):
+        rest = {"ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR": "answers", "ROBOFRAMEWORK_RESEARCH_SETTINGS": "none.json", unset: ""}
+        report = returns.count(**loose, **shown, **rest)
+        assert _why(report, "net_return") == ("not_set",) and report.comparison.message == f"{unset} is not set"
+    for name in apart:
+        with pytest.raises(ValueError, match=name):
+            returns.sources(**{name: "somewhere"})
+    words = shlex.split(returns.count(**shown).comparison.command)
+    assert words[words.index("--data-dir") + 1] == str(returns.root / "data")
+    assert words[words.index("--market-holidays") + 1] == str(returns.root / "holidays.json")
 
 
 def test_the_daily_round_never_loads_the_experiments() -> None:

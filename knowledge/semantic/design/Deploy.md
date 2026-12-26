@@ -1145,6 +1145,33 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 - **저장소의 잠정 파일** [deploy/market-days-kr.json](../../../deploy/market-days-kr.json): 2026년의 남은 휴장일(12-25, 12-31)과 2027년의 휴장일(01-01, 02-08, 02-09, 03-01, 05-03, 05-05, 05-13, 07-19, 08-16, 09-14, 09-15, 09-16, 10-04, 10-11, 12-27, 12-31), 늦은 개장 2027-01-04 10:00을 담는다. 한국거래소의 공식 발표 전이라 [한국천문연구원의 2027년 월력](https://astro.kasi.re.kr/kor/life/post/calendarData?year=2027)으로 정했고, 확실하지 않은 날은 쉬는 쪽(휴장일)으로 넣었다. 새해 첫 개장일의 10시 개장은 [보도](https://biz.sbs.co.kr/amp/article/20000353397)를 따랐다. 공식 발표가 나오면 고치고, 수능일의 늦은 개장은 발표되면 더한다. 매매 컨테이너는 `ROBOFRAMEWORK_MARKET_HOLIDAYS`를 정하지 않으면 이 파일을 붙인다(13.6). 컨테이너 없이 켤 때는 이 파일의 경로를 적는다.
 - **그해가 파일에 없으면 그날을 거래일로 보지 않고 주문하지 않는다.** 그날 한 번 `[매매] <날짜> 휴장일을 알 수 없어 오늘은 주문하지 않는다: <까닭>`을 알린다(서비스가 기억하므로 다시 켜면 한 번 더 알린다). 모르면 주문하지 않는다는 원칙(S43)이다. 해마다 12월에 다음 해를 더한다.
 - 파일을 읽을 수 없거나 모양이 틀리면(날짜가 아님, 다른 해의 날짜, 주말 날짜는 받는다) 같은 방식으로 그날 주문하지 않고 알린다. 파일은 회차마다 다시 읽으므로 고치면 서비스를 다시 띄우지 않아도 된다.
+- **지난 해와 지난 날을 지우지 않는다.** 이 파일은 앞날의 주문만이 아니라 지난달을 다시 세는 데에도 쓴다.
+  - 묶음의 한 달을 세는 명령([매매 연동 9.12](EngineTrading.md#912-묶음의-한-달))은 계좌를 처음 받아들인 해부터의 휴장일이 모두 있어야 한다.
+  - 두 묶음의 순수익 견줌은 목표 파일의 `roll_start`(모델을 굴리기 시작한 날)부터 견주는 달의 끝까지를 굴린다. 이 파일로 센 거래일과 저장된 시세의 거래일이 하루라도 다르면 자료가 없다고 거절한다. 그래서 **`roll_start` 뒤의 지난 휴장일이 하나라도 빠졌으면 견줌은 언제 불러도 거절된다.** 그해가 통째로 없어도 같다.
+  - 지난 휴장일은 짐작하지 않고 저장된 거래일과 맞춘다. 아래 명령은 읽기만 하고, 어긋난 날만 적는다. `<시작>`은 `roll_start`와 계좌를 받아들인 날 가운데 이른 쪽, `<끝>`은 시세가 저장된 마지막 날까지로 준다.
+
+    ```sh
+    uv run --env-file .env python - <시작> <끝> <<'PY'
+    import os, sys
+    from datetime import date, timedelta
+    from pathlib import Path
+    from roboframework.market import Market
+    from roboframework.services.market_days import MarketCalendar
+    from roboframework.storage import RawDailyBarStore
+
+    start, end = map(date.fromisoformat, sys.argv[1:])
+    calendar = MarketCalendar(Path(os.environ.get("ROBOFRAMEWORK_MARKET_HOLIDAYS") or "deploy/market-days-kr.json"))
+    stored = RawDailyBarStore(os.environ["ROBOFRAMEWORK_DATA_DIR"]).stored_days(Market.KR, start, end)
+    days = [start + timedelta(days=n) for n in range((end - start).days + 1)]
+    differing = [day for day in days if calendar.is_trading_day(day) != (day in stored)]
+    for day in differing:
+        print(day, "시세만 있음(휴장일에서 뺀다)" if day in stored else "시세가 없음(휴장일이거나 덜 받은 날)")
+    print("어긋난 날", len(differing))
+    PY
+    ```
+
+    `어긋난 날 0`이어야 한다. "시세가 없음"은 휴장일일 수도, 아직 받지 못한 날일 수도 있으니 한국거래소의 휴장일을 확인한 뒤에만 `holidays`에 넣는다. 받지 못한 날이면 시세를 채운다. 그해가 파일에 없으면 `has no year`로 멈추므로 그해를 먼저 더한다.
+  - 저장소의 잠정 파일은 아직 2026년의 지난 휴장일(12월 25일 앞의 것)이 없다. `roll_start`가 그 앞이면 견줌이 거절된다.
 - 휴장일에는 아무 명령도 부르지 않고 알리지도 않는다. 올리기가 켜졌으면 아침의 회원 로그인 확인만 한 번 한다(13.9).
 
 ### 13.3 하루의 차례
@@ -2397,7 +2424,7 @@ uv run --extra api python -m roboframework.services engine-api check   # 떠 있
   - 뒤의 systemctl이 실패해 단위를 되돌려도 만든 빈 폴더는 둔다. `uninstall`도 이 폴더를 지우지 않는다.
   - 변수가 없으면 아무것도 하지 않는다. 쓰는 파일과 출력이 이 기능 전과 같다.
 - **1층을 굳히지 않은 채 모델 에이전트를 켜면 알린다**([layer1_notice](../../../src/roboframework/services/agent_schedule.py#layer1_notice)): `agents.toml`의 `model_agent`가 켜져 있거나 1층 확인 장부의 폴더를 주었는데(켤 준비) `ROBOFRAMEWORK_TARGETS_ATTEMPT`(13.7.3)가 없거나 틀리면, `install`(`--dry-run` 포함)과 `agents status`가 `warning:` 한 줄을 낸다. `--json`이면 `"layer1_notice"`다. 설치는 막지 않는다. 부르는 셸의 환경(`.env`)만 보므로, 목표 컨테이너가 그 번호로 도는지는 13.7.3의 5로 본다. 번호는 어느 단위에도 넣지 않고 회차에도 넘기지 않는다. 무엇이 배포됐는지 에이전트가 모르게 하기 위해서다.
-- **넣지 않는 것**: 원래 키 저장소의 변수(`ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SECRETS_FILE`), 에이전트 설계 2.2의 금지한 변수(홀드아웃·확인 장부, 계좌·매매·텔레그램·피드백 폴더, 운용 시도 번호, 굳힌 1층 번호, 모든 날로 다시 배우기, 목표 폴더), 그 밖의 모든 변수. 설치하는 셸의 환경(`.env`를 읽은 것)에 있어도 옮기지 않는다.
+- **넣지 않는 것**: 원래 키 저장소의 변수(`ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SECRETS_FILE`), 에이전트 설계 2.2의 금지한 변수(홀드아웃·확인 장부, 묶음의 순수익 견줌의 답, 계좌·매매·텔레그램·피드백 폴더, 운용 시도 번호, 굳힌 1층 번호, 모든 날로 다시 배우기, 목표 폴더), 그 밖의 모든 변수. 설치하는 셸의 환경(`.env`를 읽은 것)에 있어도 옮기지 않는다.
 - **부를 때 다시 거른다.** systemd의 사용자 관리자는 자기 환경(`systemctl --user import-environment`로 들인 것 포함)도 서비스에 주므로, 부르는 명령이 [job_environment](../../../src/roboframework/services/agent_schedule.py#job_environment)로 허락한 이름만 골라 새 환경으로 에이전트를 띄운다. 금지한 변수가 보이면 이름만 로그에 남기고 넘기지 않는다.
 - **키 보관소.** 에이전트의 키 보관소는 Gemini 키(`GEMINI_FREE_API_KEY`, 유료 등급이면 `GEMINI_API_KEY`)만 든 따로의 보관소이고, 원래 보관소와 다른 열쇠 파일을 쓴다(에이전트 설계 2.2, `check_agent_key_store`). `install`과 부르는 명령이 그 검사를 거친다(이름만 보고 값은 풀지 않음). 수집과 변환은 LLM을 자기 프로세스에서 열므로 부르는 명령이 이 보관소를 `ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SECRETS_FILE`로 바꿔 넘긴다(실행기의 `child_environment`와 같은 방식). 회차는 두 변수를 그대로 받아 모델 에이전트에게 바꿔 넘긴다. 만드는 명령(값은 숨긴 입력으로 받는다):
 
@@ -2464,7 +2491,7 @@ uv run python -m roboframework.services agents uninstall                        
 
       ```sh
       uv run --env-file .env env -u ROBOFRAMEWORK_HOLDOUT_DIR -u ROBOFRAMEWORK_CONFIRMATION_DIR \
-        -u ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR \
+        -u ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR -u ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR \
         -u ROBOFRAMEWORK_TRADING_DIR -u ROBOFRAMEWORK_SUPABASE_SESSION -u ROBOFRAMEWORK_TELEGRAM_DIR \
         -u ROBOFRAMEWORK_FEEDBACK_DIR -u ROBOFRAMEWORK_ALLOCATION_TRIAL -u ROBOFRAMEWORK_TARGETS_DIR \
         -u ROBOFRAMEWORK_TARGETS_ATTEMPT -u ROBOFRAMEWORK_TARGETS_FULL_HISTORY \
@@ -2480,7 +2507,7 @@ uv run python -m roboframework.services agents uninstall                        
 
       ```sh
       uv run --env-file .env env -u ROBOFRAMEWORK_HOLDOUT_DIR -u ROBOFRAMEWORK_CONFIRMATION_DIR \
-        -u ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR \
+        -u ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR -u ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR \
         -u ROBOFRAMEWORK_TRADING_DIR -u ROBOFRAMEWORK_SUPABASE_SESSION -u ROBOFRAMEWORK_TELEGRAM_DIR \
         -u ROBOFRAMEWORK_FEEDBACK_DIR -u ROBOFRAMEWORK_ALLOCATION_TRIAL -u ROBOFRAMEWORK_TARGETS_DIR \
         -u ROBOFRAMEWORK_TARGETS_ATTEMPT -u ROBOFRAMEWORK_TARGETS_FULL_HISTORY \
