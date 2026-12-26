@@ -12,6 +12,7 @@ S64의 표시를 읽지도 받지도 않는다(18.13). 표시를 보는 trade_ro
 """
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -24,12 +25,13 @@ from typing import Any
 from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.files import append_line, file_lock, read_lines
 from roboframework.agents.paths import AgentPaths
+from roboframework.agents.rounds import child_problem, note_refusal, round_exit_code, run_folders
 from roboframework.agents.settings import AgentSettings
 
 # 1·2층 확인 장부의 폴더(표시의 자리)를 주는 변수. 믿는 회차만 받고 자식에게 넘기지 않는다.
 # @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
 TRADE_GATE_DIR_ENV = "ROBOFRAMEWORK_TRADE_GATE_DIR"
-# 1층·2층 통과의 표시(experiments가 2층 확인 명령의 끝에 씀).
+# 1층·2층 통과의 표시(experiments의 확인·잠근 시험 명령이 두 층 모두 관문 5까지 합격했을 때 씀).
 # @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
 TRADE_GATE_FILE = "trade_gate.json"
 # 회차마다 때와 까닭을 적는 믿는 기록(표시의 폴더 안).
@@ -249,15 +251,20 @@ def rules_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
                 child_env: Mapping[str, str],
                 spawn: Callable[[Sequence[str], Mapping[str, str]], int] | None = None) -> dict[str, Any]:
     """학습이 없는 운용 설정의 한 회차. 꺼져 있으면 `off`, 앞 회차가 아직 돌면(TRADE_ROUND_LOCK) `busy`, 이번 주에 이미 불렀으면 `weekly_calls`, 고정한 목록을 쓸 수
-    없으면 TradeListsError의 code, 남은 몫이 없으면 `no_share`, 보기를 쓰지 못하면 `view_failed: <예외>`로 쉬고 까닭을
-    SKIPPED_FILE에 적는다. 아니면 새로 쓴 보기의 지문을 넘겨 운용 에이전트를 새 프로세스로 부른다. S64의 표시는 보지
+    없으면 TradeListsError의 code, 남은 몫이 없으면 `no_share`, 보기를 쓰지 못하면 `view_failed: <예외>`, 잠금 파일을 만들지
+    못하면 `lock_failed: <예외>`로 쉬고 까닭을 SKIPPED_FILE에 적는다. 부른 자식이 답을 받지 못했으면 그 까닭(child_problem)도
+    적고 `problem`에 싣는다. 아니면 새로 쓴 보기의 지문을 넘겨 운용 에이전트를 새 프로세스로 부른다. S64의 표시는 보지
     않는다: 통과했든 아니든 같은 때에 같은 보기로 부른다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
     """
     if not settings.trade_agent:  # 잠금 파일도 만들지 않는다.
         return _skip_rules(paths, now, "off")
-    with file_lock(paths.lock_file(TRADE_ROUND_LOCK), wait=False) as held:
+    with contextlib.ExitStack() as stack:
+        try:
+            held = stack.enter_context(file_lock(paths.lock_file(TRADE_ROUND_LOCK), wait=False))
+        except OSError as error:
+            return _skip_rules(paths, now, f"lock_failed: {type(error).__name__}")
         if not held:
             return _skip_rules(paths, now, "busy")
         return _locked_rules_round(paths, settings, journal_dir, now, child_env, spawn or _spawn)
@@ -291,7 +298,13 @@ def _locked_rules_round(paths: AgentPaths, settings: AgentSettings, journal_dir:
     if reason is not None:
         return _skip_rules(paths, now, reason)
     argv = [sys.executable, "-m", "roboframework.agents.trade", "--view-sha256", digest]
-    return {"view_sha256": digest, "exit_code": spawn(argv, child_env)}
+    before = run_folders(paths, "trade")
+    code = spawn(argv, child_env)
+    problem = child_problem(paths, "trade", before, code)
+    if problem is None:
+        return {"view_sha256": digest, "exit_code": code}
+    _skip_rules(paths, now, problem)
+    return {"view_sha256": digest, "exit_code": code, "problem": problem}
 
 
 def _spawn(argv: Sequence[str], env: Mapping[str, str]) -> int:
@@ -333,25 +346,28 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     from roboframework.agents.settings import load_settings
 
     now = dt.datetime.now(dt.UTC)
+    paths = None  # 켜진 회차일 때만 채운다(거절의 까닭을 남길 자리).
     try:
         refuse_forbidden(env)
         journal = env.get("ROBOFRAMEWORK_JOURNAL_DIR", "").strip()
         if not journal or not os.path.isabs(journal):
             raise AgentRefused("ROBOFRAMEWORK_JOURNAL_DIR must be an absolute path")
-        paths = AgentPaths(agents_root(env))
-        settings = load_settings(paths.settings_file)
+        root = AgentPaths(agents_root(env))
+        settings = load_settings(root.settings_file)
         if options.check:
-            shown = check_rules_round(paths, settings, journal_dir=Path(journal), now=now)
+            shown = check_rules_round(root, settings, journal_dir=Path(journal), now=now)
             print(json.dumps(shown, ensure_ascii=False))
             return 0 if shown["ready"] else 1
+        paths = root if settings.trade_agent else None
         child = child_environment("trade", env) if settings.trade_agent else {}
-        prepare_folders(paths)
-        result = rules_round(paths, settings, journal_dir=Path(journal), now=now, child_env=child)
+        prepare_folders(root)
+        result = rules_round(root, settings, journal_dir=Path(journal), now=now, child_env=child)
     except (AgentRefused, AgentFileError, OSError, ValueError) as error:
+        note_refusal(paths, "trade", now, error)
         print(f"refused: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False))
-    return int(result.get("exit_code", 0))
+    return round_exit_code(result)
 
 
 if __name__ == "__main__":

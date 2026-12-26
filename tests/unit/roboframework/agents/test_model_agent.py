@@ -61,7 +61,7 @@ from roboframework.agents.proposals import (
 )
 from roboframework.agents.weekly import summary_text, weekly_summary
 from roboframework.llm.budget import Spent
-from roboframework.llm.client import Completion, LLMClient, Usage
+from roboframework.llm.client import Completion, LLMClient, LLMError, LLMFailure, LLMLimit, Usage
 from roboframework.llm.settings import LLMTier
 
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -400,7 +400,8 @@ def test_round_writes_a_fresh_view_or_skips_and_the_agent_refuses_old_views(path
     assert off == {"skipped": "off"} and saturday == {"skipped": "weekend"} and len(calls) == 1
     reasons = [json.loads(line)["reason"] for line in
                (paths.runs_dir("model") / SKIPPED_FILE).read_text().splitlines()]
-    assert reasons[1:] == ["off", "weekend"] and reasons[0].startswith("view_failed")
+    assert reasons[2:] == ["off", "weekend"] and reasons[1].startswith("view_failed")
+    assert reasons[0] == result["problem"] == "no_answer: not_started"  # 가짜 자식이 실행 기록을 남기지 않았다.
     sha = _round(paths, journal)
     with pytest.raises(AgentRefused):
         read_model_view(paths, "0" * 64)
@@ -818,3 +819,78 @@ def test_overlapping_rounds_do_not_pass_the_share(paths: AgentPaths, tmp_path: P
     client = PaidLLM([])
     model_once(client, ZeroSpend(), paths, _settings(), view_sha256=digest, now=lambda: NIGHT + dt.timedelta(minutes=5))
     assert client.sent == [] and len(own_proposals(paths)) == 1
+
+
+def test_round_notes_why_no_answer_came_but_not_a_normal_rest(paths: AgentPaths, tmp_path: Path) -> None:
+    """자식이 답을 받지 못한 까닭과 만들지 못한 잠금 파일은 `skipped.jsonl`에 남는다. 답을 받은 회차와 물을 것이 없던
+    회차(밀림, 남은 몫 없음)는 남기지 않는다. 앞에 있던 실행 기록은 이번 회차의 것으로 세지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    journal = tmp_path / "journal"
+    _attempt(journal, 1, _doc(), m=2.0)
+    runs = paths.runs_dir("model")
+
+    def round_(result: dict | None = None, outcome: str | None = None, code: int = 0) -> str | None:
+        def spawn(argv, env) -> int:
+            if result is not None:
+                folder = runs / f"{len(list(runs.glob('0*'))) + 1:06d}"
+                folder.mkdir(parents=True)
+                (folder / "result.json").write_text(json.dumps(result))
+                if outcome is not None:
+                    (folder / "calls.jsonl").write_text(json.dumps({"outcome": outcome}) + "\n")
+            return code
+
+        found = model_round(paths, _settings(), journal_dir=journal, confirmation_dir=_ledger(paths), now=NIGHT,
+                            child_env={}, spawn=spawn, allowed=ALLOWED)
+        return found.get("problem") or found.get("skipped")
+
+    quiet = {"reason": "idle", "counts": {}, "limit": None}
+    assert round_(quiet, "ok") is None and round_(quiet) is None and round_({**quiet, "reason": "backlog"}) is None
+    assert round_({**quiet, "counts": {"failed": 1}}, "llm:server") == "no_answer: failed"
+    assert round_({**quiet, "reason": "llm"}, "llm:server") == "no_answer: llm"
+    assert round_({**quiet, "reason": "budget", "limit": "money"}, "limit:money") == "no_answer: money"
+    assert round_({**quiet, "reason": "stopped"}) == "stopped"
+    assert round_() == "no_answer: not_started" and round_(quiet, "ok", code=1) == "child_failed: exit 1"
+    assert round_({**quiet, "counts": {"failed": 1}}, "ok") == "failed_after_answer: failed"
+    assert round_({**quiet, "reason": "budget", "limit": "day"}, "ok") == "failed_after_answer: day"
+    assert round_({**quiet, "counts": {"no_usable_proposal": 1}}, "ok") is None
+    lock = paths.lock_file("model-round")
+    lock.unlink()
+    lock.mkdir()
+    assert round_() == "lock_failed: IsADirectoryError"
+    lines = (runs / SKIPPED_FILE).read_text().splitlines()
+    assert [json.loads(line)["reason"] for line in lines] == [
+        "no_answer: failed", "no_answer: llm", "no_answer: money", "stopped", "no_answer: not_started",
+        "child_failed: exit 1", "failed_after_answer: failed", "failed_after_answer: day", "lock_failed: IsADirectoryError"]
+
+
+@pytest.mark.parametrize("error", [LLMError("lost", kind=LLMFailure.SERVER), RuntimeError("bug"),
+                                   LLMError("no money", kind=LLMFailure.BUDGET, limit=LLMLimit.MONEY)])
+def test_a_failed_second_question_keeps_the_first_answer(paths: AgentPaths, tmp_path: Path, error: Exception) -> None:
+    """다시 묻는 호출이 실패하거나 뜻밖의 예외가 나도 첫 답에서 받아들인 제안은 낸다. 그 회차는 `failed_after_answer`로
+    남는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    journal = tmp_path / "journal"
+    top = _attempt(journal, 1, _doc(), m=2.0)
+    first = {"proposals": [_proposal(top, [_change("set_param", name="depth", value=4)]),
+                           _proposal(top, [_change("set_param", name="depth", value=99)])], "notes": ""}
+
+    class Broken(PaidLLM):
+        def _complete(self, *args, **kwargs):
+            if self.sent:
+                raise error
+            return super()._complete(*args, **kwargs)
+
+    def spawn(argv, env) -> int:
+        model_once(Broken([first]), ZeroSpend(), paths, _settings(), view_sha256=argv[-1], now=lambda: NIGHT)
+        return 0
+
+    found = model_round(paths, _settings(), journal_dir=journal, confirmation_dir=_ledger(paths), now=NIGHT,
+                        child_env={}, spawn=spawn, allowed=ALLOWED)
+    assert found["problem"].startswith("failed_after_answer: ") and found["exit_code"] == 0
+    assert [proposal.parent for _, proposal, _ in own_proposals(paths)] == [top]
+    plan = [json.loads(line) for line in (paths.runs_dir("model") / "000001" / PLAN_FILE).read_text().splitlines()]
+    assert [line["type"] for line in plan] == ["proposal", "notes"] and plan[-1]["discarded"] == ["out_of_range"]

@@ -466,6 +466,43 @@ def test_real_trade_round_rests_without_failing(env: dict[str, str]) -> None:
     assert spent == []
 
 
+def test_model_agent_without_a_fixed_layer1_is_told(env: dict[str, str], tmp_path: Path) -> None:
+    """모델 에이전트를 켰거나 켤 준비를 했는데 1층 번호가 없거나 틀리면 install과 status가 알린다. 막지는 않는다.
+    번호가 있거나 켜지 않았으면 아무 말도 없고, 번호는 어느 단위와 회차의 환경에도 들지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    name = "ROBOFRAMEWORK_TARGETS_ATTEMPT"
+
+    def told(environ: dict[str, str]) -> list[str]:
+        code, lines = cli("install", environ, FakeSystemctl(), dry_run=True)
+        assert code == 0
+        shown = [line.removeprefix("# ") for line in lines if name in line]
+        _, (text,) = cli("install", environ, FakeSystemctl(), dry_run=True, as_json=True)
+        assert ([json.loads(text)["layer1_notice"]] if shown else []) == shown
+        _, (state,) = cli("status", environ, FakeSystemctl())
+        assert (name in state) == bool(shown)
+        assert not any(name in text for text in units(environ).values())
+        assert not any(name in schedule.job_environment(job, environ) for job in schedule.JOBS)
+        return shown
+
+    assert told(env) == []
+    settings = Path(env["ROBOFRAMEWORK_AGENTS_DIR"]) / "agents.toml"
+    settings.write_text("[enable]\nmodel_agent = true\n", encoding="utf-8")
+    (line,) = told(env)
+    assert line.startswith("warning: the model agent is on but ROBOFRAMEWORK_TARGETS_ATTEMPT is not set")
+    (line,) = told({**env, name: "top"})
+    assert "must be a positive whole number" in line
+    assert told({**env, name: "33"}) == []
+    code, lines = cli("install", env, FakeSystemctl())
+    assert code == 0 and name in lines[0] and lines[-1].startswith("installed 12 units")
+
+    settings.write_text("[enable]\nmodel_agent = false\n", encoding="utf-8")
+    assert told(env) == []
+    (line,) = told({**env, "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR": str(tmp_path / "confirmations")})
+    assert "is being prepared" in line
+
+
 def _install_before_trade(env: dict[str, str]) -> Path:
     # 이 예약을 더하기 앞의 판으로 설치한 컴퓨터.
     assert cli("install", env, FakeSystemctl())[0] == 0
@@ -529,6 +566,7 @@ def test_failed_upgrade_turns_off_only_the_new_timer(env: dict[str, str]) -> Non
 # ── 1층 확인 장부의 폴더 ─────────────────────────────────────────────────
 
 NAMES = "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR"
+ATTEMPT = "ROBOFRAMEWORK_TARGETS_ATTEMPT"
 
 
 def test_install_makes_the_empty_ledger_folder_once(env: dict[str, str], tmp_path: Path) -> None:
@@ -540,6 +578,7 @@ def test_install_makes_the_empty_ledger_folder_once(env: dict[str, str], tmp_pat
     from roboframework.agents.model_round import check_round
 
     ledger = tmp_path / "confirmations"
+    env[ATTEMPT] = "33"  # 1층 번호의 알림(13.7.3)은 여기서 보지 않는다.
     env[NAMES] = str(ledger)
     before = os.umask(0o022)
     try:
@@ -575,6 +614,7 @@ def test_existing_ledger_is_not_changed_and_a_wide_mode_is_told(env: dict[str, s
     ledger.chmod(0o755)
     record = ledger / ("a" * 64 + ".json")
     record.write_text("{}", encoding="utf-8")
+    env[ATTEMPT] = "33"  # 1층 번호의 알림(13.7.3)은 여기서 보지 않는다.
     env[NAMES] = str(ledger)
     code, lines = cli("install", env, FakeSystemctl())
     assert code == 0 and lines[-1].startswith("installed 12 units")
@@ -594,6 +634,7 @@ def test_unreadable_ledger_is_told(env: dict[str, str], tmp_path: Path, closed: 
     ledger = tmp_path / "keep" / "confirmations"
     ledger.mkdir(parents=True, mode=0o700)
     shut = (tmp_path / "keep" / closed).resolve()
+    env[ATTEMPT] = "33"  # 1층 번호의 알림(13.7.3)은 여기서 보지 않는다.
     env[NAMES] = str(ledger)
     shut.chmod(0)
     try:
@@ -698,7 +739,8 @@ def test_documented_check_command_drops_every_forbidden_name() -> None:
     for module, names in (("model_round", set(FORBIDDEN_ENV)), ("trade_round", {*FORBIDDEN_ENV, *TRUSTED_ONLY_ENV})):
         (command,) = [block.split("python -m", 1)[0] for block in blocks if f"{module} --check" in block.split("```", 1)[0]]
         words = ("-u " + command).replace("\\", " ").split()
-        assert {words[at + 1] for at, word in enumerate(words) if word == "-u"} == names
+        # 1층 번호(13.7.3)도 뺀다. 금지한 변수의 목록에 들기 앞이든 뒤든 맞다.
+        assert {words[at + 1] for at, word in enumerate(words) if word == "-u"} == {*names, ATTEMPT}
 
 
 # ── 부르기(잠금은 실행기 혼자 쥔다) ───────────────────────────────────────────────────

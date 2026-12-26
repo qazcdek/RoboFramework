@@ -89,6 +89,8 @@ services:
       ROBOFRAMEWORK_MARKET_HOLIDAYS: /market_holidays.json
       # 목표 하나를 만드는 데는 GPU가 필요 없다. GPU를 요청하지 않는다.
       ROBOFRAMEWORK_DEVICE: ${ROBOFRAMEWORK_DEVICE:-cpu}
+      # 1층 예측의 시도 번호(Deploy.md 13.7.3). 비면 순위 1위를 쓴다.
+      ROBOFRAMEWORK_TARGETS_ATTEMPT: ${ROBOFRAMEWORK_TARGETS_ATTEMPT:-}
       # 3층 운용 정책(Deploy.md 13.7.1). 비면 지금 동작 그대로다. 폴더는 compose.trading.allocation.yaml이 붙인다.
       ROBOFRAMEWORK_ALLOCATION_TRIAL: ${ROBOFRAMEWORK_ALLOCATION_TRIAL:-}
       ROBOFRAMEWORK_ALLOCATION_START: ${ROBOFRAMEWORK_ALLOCATION_START:-}

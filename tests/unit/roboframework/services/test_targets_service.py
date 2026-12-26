@@ -3,11 +3,15 @@
 @doc: knowledge/semantic/design/Deploy.md#71-단위-테스트
 """
 
+import contextlib
+import dataclasses
+import io
 import json
+import logging
 import threading
 from decimal import Decimal
 from collections.abc import Sequence
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 
 import pytest
@@ -261,6 +265,232 @@ def test_bad_allocation_settings_stop_the_service_at_start(tmp_path: Path, chang
     (tmp_path / "allocations").rmdir()
     with pytest.raises(ValueError, match="ROBOFRAMEWORK_ALLOCATION_DIR"):
         TargetsServiceSettings.from_env(_allocated_without_folder(tmp_path, setup))
+
+
+def _pinned(setup: Setup, attempt: int | None, run: object = None) -> None:
+    setup.settings = dataclasses.replace(setup.settings, attempt=attempt)
+    setup.loop = TargetsLoop(setup.settings, run or setup._run, setup.stop, clock=lambda: setup.now)  # type: ignore[arg-type]
+
+
+def test_attempt_setting_is_passed_and_checked_at_start(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """번호를 주면 `--attempt`로 넘기고, 비면 앞과 같은 인자다. 틀린 번호는 띄울 때 2다. 시작 로그에 번호가 보인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
+    """
+    setup = Setup(tmp_path)
+    s = setup.settings
+    environ = {
+        "ROBOFRAMEWORK_DATA_DIR": str(s.data_dir),
+        "ROBOFRAMEWORK_JOURNAL_DIR": str(s.journal_dir),
+        "ROBOFRAMEWORK_RESEARCH_SETTINGS": str(s.research_settings),
+        "ROBOFRAMEWORK_MARKET_HOLIDAYS": str(s.holidays_file),
+        "ROBOFRAMEWORK_HEARTBEAT_FILE": str(tmp_path / "heartbeat"),
+    }
+    assert TargetsServiceSettings.from_env({**environ, "ROBOFRAMEWORK_TARGETS_ATTEMPT": " "}) == s
+    assert TargetsServiceSettings.from_env({**environ, "ROBOFRAMEWORK_TARGETS_ATTEMPT": "33"}).attempt == 33
+    stop = threading.Event()
+    stop.set()
+    for wrong in ("top", "0", "-1", "3.0"):
+        assert main(["run", "targets"], environ={**environ, "ROBOFRAMEWORK_TARGETS_ATTEMPT": wrong}, stop=stop) == 2
+    caplog.set_level(logging.INFO)
+    assert main(["run", "targets"], environ={**environ, "ROBOFRAMEWORK_TARGETS_ATTEMPT": "33"}, stop=stop) == 0
+    assert "layer 1 attempt: 33 (fixed)" in caplog.text
+
+    setup.at(_kst(DAY, 7, 30))
+    assert "--attempt" not in setup.calls[0][0]
+    _pinned(setup, 33)
+    setup.at(_kst(NEXT, 7, 30))
+    args = setup.calls[1][0]
+    assert args[args.index("--attempt") + 1] == "33"
+
+
+def test_targets_made_with_another_attempt_are_not_used(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """명령이 됐다고 해도 목표 파일의 번호가 굳힌 것과 다르거나 없으면 failed다. 같으면 번호가 로그에 남고, 운용 정책이
+    다른 시도로 배웠으면 경고한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
+    """
+    caplog.set_level(logging.INFO)
+    written: dict[str, object] = {}
+
+    def made(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        name = args[args.index("--date") + 1]
+        (tmp_path / "targets" / f"{name}.json").write_text(json.dumps(written))
+        return CommandResult(0, "{}", "")
+
+    setup = Setup(tmp_path)
+    _pinned(setup, 33, made)
+    results = []
+    for day, content in (
+        (DAY, {"attempt": 40}),
+        (date(2027, 1, 5), {}),
+        (date(2027, 1, 6), {"attempt": 33, "allocation": {"learned_on": {"attempt": 33}}}),
+        (date(2027, 1, 7), {"attempt": 33, "allocation": {"learned_on": {"attempt": 12}}}),
+    ):
+        written.clear()
+        written.update(content)
+        caplog.clear()
+        setup.at(_kst(day, 7, 30))
+        result = read_result(setup.settings.targets_dir, day)
+        assert result is not None
+        results.append((result["status"], result.get("detail"), caplog.text))
+    assert [status for status, _, _ in results] == ["failed", "failed", "done", "done"]
+    assert results[0][1] == "굳힌 1층 시도 33번이 아니라 40번으로 만든 목표"
+    assert "layer 1 attempt 33 (fixed by ROBOFRAMEWORK_TARGETS_ATTEMPT)" in results[2][2]
+    assert "learned on" not in results[2][2]
+    assert "learned on layer 1 attempt 12" in results[3][2]
+
+
+def test_targets_already_made_with_another_attempt_are_told_at_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """띄울 때 오늘(한국 시각)의 목표가 이미 다른 번호로 만들어져 있으면 시작 로그에 경고 한 줄을 낸다. 같은 번호이거나,
+    다른 날의 것이거나, 번호를 굳히지 않았으면 내지 않는다. 파일은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
+    """
+    s = Setup(tmp_path).settings
+    monkeypatch.setattr("roboframework.services.cli._utc_now", lambda: _kst(DAY, 7).astimezone(UTC))
+    environ = {
+        "ROBOFRAMEWORK_DATA_DIR": str(s.data_dir),
+        "ROBOFRAMEWORK_JOURNAL_DIR": str(s.journal_dir),
+        "ROBOFRAMEWORK_RESEARCH_SETTINGS": str(s.research_settings),
+        "ROBOFRAMEWORK_MARKET_HOLIDAYS": str(s.holidays_file),
+        "ROBOFRAMEWORK_HEARTBEAT_FILE": str(tmp_path / "heartbeat"),
+    }
+    stop = threading.Event()
+    stop.set()
+
+    def warned(day: date, attempt: int, fixed: str) -> list[str]:
+        path = s.targets_dir / f"{day}.json"
+        text = json.dumps({"attempt": attempt})
+        path.write_text(text)
+        caplog.clear()
+        assert main(["run", "targets"], environ={**environ, "ROBOFRAMEWORK_TARGETS_ATTEMPT": fixed}, stop=stop) == 0
+        assert path.read_text() == text
+        path.unlink()
+        return [item.getMessage() for item in caplog.records if item.levelno == logging.WARNING]
+
+    (line,) = warned(DAY, 40, "33")
+    assert line.startswith("the targets of 2027-01-04 were already made with layer 1 attempt 40, not 33;")
+    assert warned(DAY, 33, "33") == warned(DAY, 40, "") == warned(NEXT, 40, "33") == []
+
+
+class RealTargets:
+    """시도 기록과 목표 명령은 진짜이고 학습만 빼는 목표 서비스. 2026년 12월 말과 2027년 1월 초를 산다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
+    """
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from roboframework.allocation import RateCostModel
+        from roboframework.backtest import ResearchSettings
+        from roboframework.experiments import ExperimentJournal, targets
+        from roboframework.storage import IndexCloseStore
+
+        zero = Decimal(0)
+        self.setup = Setup(tmp_path, {"2026": {"holidays": ["2026-12-25"]}, "2027": {"holidays": ["2027-01-01"]}})
+        self.research = ResearchSettings(
+            cost_model=RateCostModel(buy_fee_rate=zero, sell_fee_rate=zero, sell_tax_rate=zero),
+            initial_cash=Decimal(100_000_000), gap_days=35, comparison_days=40, holding_count=3, tranche_count=2,
+            calibrated_architectures=(),
+        )
+        self.setup.settings.research_settings.write_text(self.research.to_json(), encoding="utf-8")
+        self.journal = ExperimentJournal(self.setup.settings.journal_dir)
+        days = [date(2026, 12, day) for day in (28, 29, 30, 31)] + [DAY]
+        closes = {day: Decimal(2600) for day in days}
+        IndexCloseStore(self.setup.settings.data_dir).update(Market.KR, "KOSPI", closes)
+        parts = {"close_day": "2026-12-28", "target": {}, "tranches": [], "predictions": {}}
+        monkeypatch.setattr(targets, "_run_process", lambda work: dict(parts))
+        monkeypatch.setenv("ROBOFRAMEWORK_MARKET_HOLIDAYS", str(self.setup.settings.holidays_file))
+        monkeypatch.delenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", raising=False)
+
+    def add(self, score: float | None, day: date = date(2026, 12, 20), *, research: object = None) -> int:
+        """day에 돈, 성적이 score인 시도를 더한다. None이면 실패한 시도다."""
+        from roboframework.experiments import Proposal
+        from roboframework.features import PartChoice
+        from roboframework.models import Experiment
+
+        at = datetime(day.year, day.month, day.day, 3, tzinfo=UTC)
+        experiment = Experiment(
+            training_days=30 + self.journal.count(), validation_days=30,
+            universe=PartChoice("top_trading_value", {"days": 5, "size": 20}),
+            features=(PartChoice("momentum", {"days": 9, "skip_days": 1}),),
+            target=PartChoice("forward_return", {"horizon_days": 5}),
+            architecture=PartChoice("rank_linear_with_average", {"uses_market_trend": False}),
+        )
+        proposal = Proposal(experiment=experiment, reason="test", proposed_by="test")
+        number = self.journal.begin(proposal, research or self.research, at)  # type: ignore[arg-type]
+        result = None if score is None else {"comparison": {"adjusted_sharpe": score}, "folds": []}
+        self.journal.finish(number, finished_at=at, seconds=1.0, result=result,
+                            error="ValueError: x" if score is None else None)
+        return number
+
+    def morning(self, day: date, attempt: int | None) -> tuple[dict, dict | None]:
+        """그 번호로 켜서 아침을 보내고, 결과와 목표 파일을 돌려준다."""
+        from roboframework.experiments.cli import main as experiments
+
+        def run(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = experiments(list(args))
+            return CommandResult(code, out.getvalue(), err.getvalue())
+
+        _pinned(self.setup, attempt, run)
+        self.setup.at(_kst(day, 7, 30))
+        result = read_result(self.setup.settings.targets_dir, day)
+        assert result is not None
+        path = self.setup.settings.targets_dir / f"{day}.json"
+        return result, json.loads(path.read_text()) if path.exists() else None
+
+
+@pytest.mark.parametrize(
+    ("score", "ran", "quarter"),
+    [(0.9, date(2026, 12, 29), "2026Q4"), (0.1, date(2027, 1, 2), "2027Q1")],
+    ids=["same_quarter", "first_of_the_new_quarter"],
+)
+def test_a_fixed_attempt_stays_when_the_ranking_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, score: float, ran: date, quarter: str
+) -> None:
+    """번호가 없으면 같은 분기에 더 나은 실험이 나오거나, 새 분기의 첫 실험이 (성적이 더 나빠도) 나오면 다음 아침부터
+    그것을 쓴다. 번호를 주면 그 시도 그대로다(진짜 목표 명령).
+
+    @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
+    """
+    world = RealTargets(tmp_path, monkeypatch)
+    first = world.add(0.5)
+    assert world.morning(date(2026, 12, 29), None)[1]["attempt"] == first  # type: ignore[index]
+    second = world.add(score, ran)
+    _, moved = world.morning(DAY, None)
+    assert moved is not None
+    assert (moved["attempt"], moved["chosen_by"], moved["ranking_quarter"]) == (second, "ranking", quarter)
+    result, kept = world.morning(NEXT, first)
+    assert result["status"] == "done"
+    assert kept is not None and (kept["attempt"], kept["chosen_by"]) == (first, "user")
+
+
+@pytest.mark.parametrize("case", ["gone", "failed", "other_settings"])
+def test_an_unusable_fixed_attempt_makes_no_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """굳힌 시도가 지워졌거나, 성공하지 않았거나, 다른 연구 설정의 것이면 쓸 만한 다른 시도가 있어도 failed로 남는다.
+    매매 서비스가 이것을 읽고 알린다(진짜 목표 명령).
+
+    @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
+    """
+    world = RealTargets(tmp_path, monkeypatch)
+    world.add(0.9)
+    number = {
+        "gone": lambda: 77,
+        "failed": lambda: world.add(None),
+        "other_settings": lambda: world.add(0.5, research=dataclasses.replace(world.research, holding_count=4)),
+    }[case]()
+    result, document = world.morning(date(2026, 12, 29), number)
+    assert result["status"] == "failed" and str(result["detail"]).startswith("no_attempt: ")
+    assert str(number) in str(result["detail"])
+    assert document is None
 
 
 def _allocated_without_folder(tmp_path: Path, setup: Setup) -> dict[str, str]:

@@ -633,7 +633,8 @@ def test_round_rests_without_the_ledger_and_runs_with_an_empty_one(
         result = model_round(world.paths, world.settings, journal_dir=world.journal, confirmation_dir=folder,
                              now=NIGHT, child_env={}, spawn=lambda argv, env: calls.append(argv) or 0, allowed=ALLOWED)
         assert result == {"skipped": f"confirmation_names_{code}"} and not view.exists()
-    assert calls == [] and len((world.paths.runs_dir("model") / SKIPPED_FILE).read_text().splitlines()) == 3
+    # 첫 줄은 가짜 자식이 실행 기록을 남기지 않은 앞의 회차다.
+    assert calls == [] and len((world.paths.runs_dir("model") / SKIPPED_FILE).read_text().splitlines()) == 4
     before = sorted(str(item) for item in tmp_path.rglob("*"))
 
     def check(folder: Path | None) -> tuple[int, dict]:

@@ -35,6 +35,7 @@ from roboframework.agents.trade import (
     trial_name,
     view_text,
 )
+from roboframework.agents import model_round
 from roboframework.agents.trade_round import SKIPPED_FILE, TRADE_GATE_DIR_ENV, TRADE_GATE_FILE, main, rules_round
 from roboframework.agents.trade_view import (
     TRADE_LISTS_FORMAT,
@@ -44,8 +45,9 @@ from roboframework.agents.trade_view import (
     read_trade_lists,
     trial_values,
 )
+from roboframework.agents.weekly import summary_text, weekly_summary
 from roboframework.llm.budget import Spent
-from roboframework.llm.client import Completion, LLMClient, Usage
+from roboframework.llm.client import Completion, LLMClient, LLMError, LLMFailure, LLMLimit, Usage
 from roboframework.llm.settings import LLMTier
 
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -616,3 +618,126 @@ def test_written_proposals_name_their_prediction(tmp_path: Path) -> None:
     _round(world)
     made = [proposal for _, proposal, _ in own_proposals(world.paths)][2:]
     assert made and all(proposal.reason.split()[2] in (P, prediction_name(OTHER_EXPERIMENT)) for proposal in made)
+
+
+def test_rounds_without_an_answer_are_shown_in_the_weekly_summary(tmp_path: Path,
+                                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    """답을 받지 못한 회차(부름의 실패, 돈의 한도, 종료 코드, 실행 기록 없음, STOP), 만들지 못한 잠금 파일, 거절로 끝난
+    명령의 까닭을 `skipped.jsonl`에 적고 주간 요약에 보인다. 답을 받은 회차에는 적지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
+    """
+    world = World(tmp_path)
+    skipped = world.paths.runs_dir("trade") / SKIPPED_FILE
+
+    class Failing(PaidLLM):
+        error = LLMError("no answer", kind=LLMFailure.SERVER)
+
+        def _complete(self, messages, max_output_tokens, options):
+            raise self.error
+
+    class NoMoney(Failing):
+        error = LLMError("no money", kind=LLMFailure.BUDGET, limit=LLMLimit.MONEY)
+
+    def round_(day: int, client: LLMClient | None = None, code: int = 0) -> str | None:
+        now = NIGHT + dt.timedelta(days=day)
+
+        def spawn(argv, env) -> int:
+            if client is not None:
+                _child(world, argv[-1], client, now)
+            return code
+
+        result = rules_round(world.paths, SETTINGS, journal_dir=world.journal, now=now, child_env={}, spawn=spawn)
+        assert result.get("exit_code", 0) == code
+        return result.get("problem") or result.get("skipped")
+
+    assert round_(-2, Failing([])) == "no_answer: failed"
+    assert round_(-1, NoMoney([])) == "no_answer: money"
+    assert round_(-1) == "no_answer: not_started" and round_(0, code=2) == "child_failed: exit 2"
+    lock = world.paths.lock_file("trade-round")
+    lock.unlink()
+    lock.mkdir()
+    assert round_(0) == "lock_failed: IsADirectoryError"
+    lock.rmdir()
+    world.paths.stop_file.touch()
+    assert round_(0) == "stopped"
+    world.paths.stop_file.unlink()
+    summary = weekly_summary(world.paths, now=NIGHT + dt.timedelta(days=7))
+    assert summary["skipped"] == {"trade": {"no_answer": 3, "child_failed": 1, "lock_failed": 1, "stopped": 1}}
+    text = summary_text(summary)
+    assert "건너뛴 trade 회차: 멈춰 둠 1번\n" in text
+    assert "답을 받지 못했거나 실패한 trade 회차: 에이전트가 오류로 끝남 1번, 잠금 파일을 만들지 못함 1번, " \
+           "LLM의 답을 받지 못함 3번" in text
+    lines = skipped.read_text()
+    assert round_(0, PaidLLM([{"proposals": ANSWERS[:1], "notes": ""}] * 2)) is None and skipped.read_text() == lines
+
+    # 켜진 명령이 자식의 환경을 만들지 못해 거절되면 남는다. 꺼져 있으면 `off`뿐이다.
+    env = {"ROBOFRAMEWORK_AGENTS_DIR": str(world.paths.root), "ROBOFRAMEWORK_JOURNAL_DIR": "relative", "HOME": str(tmp_path)}
+    assert main([], environ=env) == 2 and skipped.read_text() == lines
+    world.paths.settings_file.write_text("[enable]\ntrade_agent = true\n")
+    env["ROBOFRAMEWORK_JOURNAL_DIR"] = str(world.journal)
+    assert main([], environ=env) == 2
+    assert json.loads(skipped.read_text().splitlines()[-1])["reason"].startswith("refused: ")
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize(("error", "problem"), [
+    (LLMError("lost", kind=LLMFailure.SERVER), "failed_after_answer: failed"),
+    (LLMError("no money", kind=LLMFailure.BUDGET, limit=LLMLimit.MONEY), "failed_after_answer: money"),
+    (LLMError("day", kind=LLMFailure.RATE_LIMIT, limit=LLMLimit.DAY), "failed_after_answer: day"),
+    (RuntimeError("bug"), "failed_after_answer: failed"),
+])
+def test_a_failed_second_question_keeps_the_first_answer(tmp_path: Path, error: Exception, problem: str) -> None:
+    """다시 묻는 호출이 실패하거나 뜻밖의 예외가 나도 첫 답에서 받아들인 제안은 낸다. 그 회차는 `failed_after_answer`로
+    남고, 답을 받은 주이므로 다시 부르지 않는다. 받아들인 제안은 다시 묻기가 잘된 회차의 첫 답의 것과 같다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
+    """
+    first = {"proposals": ANSWERS[:5], "notes": "메모"}
+
+    class Broken(PaidLLM):
+        def _complete(self, messages, max_output_tokens, options):
+            if self.sent:
+                self.sent.append([])
+                raise error
+            return super()._complete(messages, max_output_tokens, options)
+
+    def run(root: Path, client: PaidLLM) -> tuple[World, dict, list]:
+        world = World(root)
+
+        def spawn(argv, env) -> int:
+            _child(world, argv[-1], client, NIGHT)
+            return 0
+
+        found = rules_round(world.paths, SETTINGS, journal_dir=world.journal, now=NIGHT, child_env={}, spawn=spawn)
+        return world, found, [proposal.file for number, proposal, _ in own_proposals(world.paths) if number > 2]
+
+    _, fine, wanted = run(tmp_path / "a", PaidLLM([first, {"proposals": [], "notes": ""}]))
+    client = Broken([first])
+    world, found, kept = run(tmp_path / "b", client)
+    assert "problem" not in fine and wanted and kept == wanted and len(client.sent) >= 2
+    assert found["problem"] == problem and found["exit_code"] == 0
+    assert "실패한 trade 회차: 답을 받은 뒤 실패함 1번" in summary_text(weekly_summary(world.paths, now=NIGHT + dt.timedelta(days=7)))
+    again = rules_round(world.paths, SETTINGS, journal_dir=world.journal, now=NIGHT, child_env={}, spawn=lambda *_: 0)
+    assert again["skipped"] == "weekly_calls"
+
+
+def test_a_round_that_cannot_lock_ends_with_an_error_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                          capsys: pytest.CaptureFixture[str]) -> None:
+    """켜진 명령이 잠금 파일을 만들지 못하면 까닭을 한 줄 적고 2로 끝난다. 그 밖의 쉼은 0이다. 모델 회차의 명령도 같다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차
+    """
+    world = World(tmp_path)
+    world.paths.settings_file.write_text("[enable]\ntrade_agent = true\nmodel_agent = true\n")
+    monkeypatch.setattr("roboframework.agents.env.child_environment", lambda agent, environ, **_: {})
+    env = {"ROBOFRAMEWORK_AGENTS_DIR": str(world.paths.root), "ROBOFRAMEWORK_JOURNAL_DIR": str(world.journal),
+           "HOME": str(tmp_path)}
+    world.paths.lock_file("trade-round").mkdir(parents=True)
+    assert main([], environ=env) == 2
+    lines = (world.paths.runs_dir("trade") / SKIPPED_FILE).read_text().splitlines()
+    assert [json.loads(line)["reason"] for line in lines] == ["lock_failed: IsADirectoryError"]
+    for reason, code in (("lock_failed: PermissionError", 2), ("busy", 0)):
+        monkeypatch.setattr(model_round, "model_round", lambda *_, **__: {"skipped": reason})
+        assert model_round.main([], environ=env) == code
+    capsys.readouterr()

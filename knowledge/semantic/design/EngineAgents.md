@@ -56,7 +56,7 @@
 | 제안 실행기(3.4) | `ROBOFRAMEWORK_AGENTS_DIR`, `ROBOFRAMEWORK_DATA_DIR`, `ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_SCREENING_DIR`, `ROBOFRAMEWORK_ALLOCATION_DIR`, `ROBOFRAMEWORK_RESEARCH_SETTINGS`. LLM 키는 없다 | 제안 파일 | 지금의 기록들(실행기가 씀), `proposals/`의 처리 표시 |
 
 - 홀드아웃 장부, 확인 장부([실험 실행기 설계 9.4](Experiments.md#94-시험한-횟수의-셈)), 계좌·매매·텔레그램·피드백 폴더는 어느 에이전트에도 넘기지 않는다. 넘겨받은 변수에 이 이름이 있으면 실행기는 시작하지 않는다.
-- `ROBOFRAMEWORK_ALLOCATION_TRIAL`(매매에 설정한 운용 시도 번호)과 정책 시험 폴더(`policy_test.json`, `deploy.json`이 있는 곳)도 넘기지 않는다. 배포된 것을 알면 홀드아웃의 결과를 짐작할 수 있기 때문이다(3.5).
+- `ROBOFRAMEWORK_ALLOCATION_TRIAL`(매매에 설정한 운용 시도 번호), `ROBOFRAMEWORK_TARGETS_ATTEMPT`(매매에 굳힌 1층 시도 번호, [Deploy.md 13.7.3](Deploy.md#1373-1층-시도의-번호-굳히기))와 정책 시험 폴더(`policy_test.json`, `deploy.json`이 있는 곳)도 넘기지 않는다. 배포된 것을 알면 홀드아웃의 결과를 짐작할 수 있기 때문이다(3.5).
 - `ROBOFRAMEWORK_AGENTS_DIR`은 절대 경로이고 저장소, 그 `private/`, 데이터·매매 폴더, 키의 자리와 겹치면 시작하지 않는다(격리의 `protected_paths`를 그대로 쓴다). 그래서 카드와 받은 글이 저장소에 들어가지 않는다(4.7).
 
 **에이전트 키 보관소.** 실행기는 Gemini 키만 든 따로 된 키 보관소에서 키를 읽는다. 서비스마다 자기 몫만 든 키 파일을 읽는 방식([키 보관 설계](EngineSecrets.md)의 저장 파일 모양, S51의 서비스마다 나눈 키 저장소)과 같다. 다른 점은 **열쇠 파일도 따로**라는 것이다. 지금의 `split-secrets`는 원래 보관소의 열쇠 파일을 함께 쓰므로, 그 열쇠를 받은 프로세스가 원래 보관소의 파일을 찾으면 증권사·텔레그램 키까지 풀 수 있다. 에이전트는 바깥 글을 읽으므로 그 길을 남기지 않는다.
@@ -575,7 +575,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 
 - [AgentPaths](../../../src/roboframework/agents/paths.py#AgentPaths)는 2.3의 자리다. 제안의 처리 표시는 `proposals/<에이전트>/<번호>.mark.json`이다. [prepare_folders](../../../src/roboframework/agents/paths.py#prepare_folders)가 700으로 만든다. [check_folders](../../../src/roboframework/agents/paths.py#check_folders)는 에이전트 폴더와 그 아래 폴더(2.3의 것, 제안과 실행 기록의 에이전트마다의 폴더)가 심볼릭 링크면 거부한다(링크로 저장소나 데이터 폴더 안에 쓰게 되는 일을 막음). 실행기와 제안 실행기가 시작할 때마다 본다. 실행기 이름은 [AGENT_NAMES](../../../src/roboframework/agents/paths.py#AGENT_NAMES)(`collect`, `convert`, `model`, `trade`, `execute`)이고 [require_agent](../../../src/roboframework/agents/paths.py#require_agent)가 검사한다.
 - [agents_root](../../../src/roboframework/agents/paths.py#agents_root)는 [AGENTS_DIR_ENV](../../../src/roboframework/agents/paths.py#AGENTS_DIR_ENV)를 읽고 [check_agents_root](../../../src/roboframework/agents/paths.py#check_agents_root)로 검사한다: 절대 경로, `/`나 홈 자신이 아님, 격리의 `protected_paths`(저장소, `private/`, 데이터·매매 폴더, 키의 자리)와 어느 쪽으로도 겹치지 않음.
-- [child_environment](../../../src/roboframework/agents/env.py#child_environment)`(agent, environ)`가 2.2의 새 환경을 만든다. 넘기는 것은 [BASE_ENV](../../../src/roboframework/agents/env.py#BASE_ENV)(`PATH`, `HOME`, 글자와 시간대, `TMPDIR`)와 [AGENT_ENV](../../../src/roboframework/agents/env.py#AGENT_ENV)의 이름뿐이다. [FORBIDDEN_ENV](../../../src/roboframework/agents/env.py#FORBIDDEN_ENV)(홀드아웃·확인 장부, 매매·세션·텔레그램·피드백 폴더, `ROBOFRAMEWORK_ALLOCATION_TRIAL`, 목표 폴더 `ROBOFRAMEWORK_TARGETS_DIR`)가 하나라도 있으면 [refuse_forbidden](../../../src/roboframework/agents/env.py#refuse_forbidden)이 거부한다. 확인 장부의 변수 `ROBOFRAMEWORK_CONFIRMATION_DIR`은 [실험 실행기 설계 9.4](Experiments.md#94-시험한-횟수의-셈)의 장부를 만들 때 그 이름으로 맞춘다. 믿는 회차만 받는 [TRUSTED_ONLY_ENV](../../../src/roboframework/agents/env.py#TRUSTED_ONLY_ENV)(확인 장부의 이름 폴더, 1·2층 통과 표시의 폴더)는 어떤 자식에게도 넘기지 않는다(18.9).
+- [child_environment](../../../src/roboframework/agents/env.py#child_environment)`(agent, environ)`가 2.2의 새 환경을 만든다. 넘기는 것은 [BASE_ENV](../../../src/roboframework/agents/env.py#BASE_ENV)(`PATH`, `HOME`, 글자와 시간대, `TMPDIR`)와 [AGENT_ENV](../../../src/roboframework/agents/env.py#AGENT_ENV)의 이름뿐이다. [FORBIDDEN_ENV](../../../src/roboframework/agents/env.py#FORBIDDEN_ENV)(홀드아웃·확인 장부, 매매·세션·텔레그램·피드백 폴더, `ROBOFRAMEWORK_ALLOCATION_TRIAL`, `ROBOFRAMEWORK_TARGETS_ATTEMPT`, 목표 폴더 `ROBOFRAMEWORK_TARGETS_DIR`)가 하나라도 있으면 [refuse_forbidden](../../../src/roboframework/agents/env.py#refuse_forbidden)이 거부한다. 확인 장부의 변수 `ROBOFRAMEWORK_CONFIRMATION_DIR`은 [실험 실행기 설계 9.4](Experiments.md#94-시험한-횟수의-셈)의 장부를 만들 때 그 이름으로 맞춘다. 믿는 회차만 받는 [TRUSTED_ONLY_ENV](../../../src/roboframework/agents/env.py#TRUSTED_ONLY_ENV)(확인 장부의 이름 폴더, 1·2층 통과 표시의 폴더)는 어떤 자식에게도 넘기지 않는다(18.9).
 - LLM을 부르는 넷(`execute` 말고)에는 [check_agent_key_store](../../../src/roboframework/agents/env.py#check_agent_key_store)를 지난 에이전트 키 보관소([AGENTS_KEY_FILE_ENV](../../../src/roboframework/agents/env.py#AGENTS_KEY_FILE_ENV), [AGENTS_STORE_FILE_ENV](../../../src/roboframework/agents/env.py#AGENTS_STORE_FILE_ENV))를 `ROBOFRAMEWORK_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_SECRETS_FILE`로 바꿔 넘긴다. 검사는 값을 풀지 않는다: 두 경로가 원래 보관소(환경 변수의 것과 기본 경로)와 같음(진짜 경로나 장치·inode가 같음, 하드 링크 포함), 저장 파일의 `key_id`가 원래 보관소의 것과 같음(원래 열쇠를 함께 쓰는 나눈 파일, `split-secrets`로 만든 것), 권한이 600보다 넓음, 들어도 되는 이름(`allowed_names`, `child_environment`의 `key_names`) 밖의 이름이 있거나 이름이 없음이면 거부한다. 무료 키의 이름과 Gemini 클라이언트는 llm 밖의 코드에 적지 않는 규칙이 있으므로([외부 연결 설계 7절](Connectors.md#7-테스트)의 시험), `key_names`를 주지 않으면 llm이 공개한 `agent_key_names()`를 쓴다. 비용 기록은 llm의 `open_spend_source()`가 여는 읽기 전용 자료를 `SpendSource`로 넘긴다(14.6의 시험용 길이 그렇게 한다).
 - 단계 7에서 자식 프로세스를 띄울 때는 `close_fds=True`(열린 파일을 넘기지 않음), 위의 새 환경만(`env=`), `HOME`은 그 실행기만의 가장 작은 폴더(에이전트 폴더 안 `home/<실행기>`, 700), `PYTHONPATH`·`PYTHONHOME`·`PYTHONSTARTUP` 같은 파이썬 변수는 넘기지 않음(허락 목록에 없음), 작업 폴더는 에이전트 폴더로 한다.
 
@@ -814,7 +814,7 @@ python -m roboframework.agents stop|resume
 
 8.2의 텔레그램 줄과 10절의 6단계 가운데 엔진 쪽은 [weekly](../../../src/roboframework/agents/weekly.py)다. 믿는 코드이고 LLM을 부르지 않는다. 봇(services)은 이 함수들을 부르고, 보내는 일과 버튼 받기는 infra가 붙인다.
 
-- [weekly_summary](../../../src/roboframework/agents/weekly.py#weekly_summary)`(paths, *, now, spent=None, month_limit_krw=None)`: 지난주(KST 월~일, [last_week](../../../src/roboframework/agents/weekly.py#last_week))의 숫자를 읽기만 한다. 새 카드, 지금 상태마다의 카드 수, 지난주에 검사를 지나고 실험에 든 카드, 돈 검사·실험·운용 시도(제안 표시의 셈), 쓴 원화와 한 달 몫(보내는 때의 달, `spent_month`), `STOP`, 실행기마다 **지난주에 새로 생긴** `given_up` 수([new_given_up](../../../src/roboframework/agents/weekly.py#new_given_up): 사람이 살린 뒤의 실패가 세 번째가 된 줄의 시각), 숙제 때문에 창을 열지 못한 날([closed_days](../../../src/roboframework/agents/weekly.py#closed_days): `runs/execute/closed.jsonl`의 까닭마다 KST 날 수, [CLOSED_DAYS_TO_SHOW](../../../src/roboframework/agents/weekly.py#CLOSED_DAYS_TO_SHOW)(2)일 이상만. 한 줄 "제안 실행기가 창을 열지 못한 날: …"), 건너뛴 회차([SKIPPED_AGENTS](../../../src/roboframework/agents/weekly.py#SKIPPED_AGENTS)의 `skipped.jsonl`. [IDLE_SKIPS](../../../src/roboframework/agents/weekly.py#IDLE_SKIPS)의 `off`·`weekend`는 한 일로도 건너뛴 회차로도 세지 않음), 거절 버튼을 붙일 카드([REJECTABLE](../../../src/roboframework/agents/weekly.py#REJECTABLE), 최근 것부터 [REJECT_BUTTONS](../../../src/roboframework/agents/weekly.py#REJECT_BUTTONS)장)를 낸다. 확인과 홀드아웃의 결과는 읽지 않는다.
+- [weekly_summary](../../../src/roboframework/agents/weekly.py#weekly_summary)`(paths, *, now, spent=None, month_limit_krw=None)`: 지난주(KST 월~일, [last_week](../../../src/roboframework/agents/weekly.py#last_week))의 숫자를 읽기만 한다. 새 카드, 지금 상태마다의 카드 수, 지난주에 검사를 지나고 실험에 든 카드, 돈 검사·실험·운용 시도(제안 표시의 셈), 쓴 원화와 한 달 몫(보내는 때의 달, `spent_month`), `STOP`, 실행기마다 **지난주에 새로 생긴** `given_up` 수([new_given_up](../../../src/roboframework/agents/weekly.py#new_given_up): 사람이 살린 뒤의 실패가 세 번째가 된 줄의 시각), 숙제 때문에 창을 열지 못한 날([closed_days](../../../src/roboframework/agents/weekly.py#closed_days): `runs/execute/closed.jsonl`의 까닭마다 KST 날 수, [CLOSED_DAYS_TO_SHOW](../../../src/roboframework/agents/weekly.py#CLOSED_DAYS_TO_SHOW)(2)일 이상만. 한 줄 "제안 실행기가 창을 열지 못한 날: …"), 건너뛴 회차([SKIPPED_AGENTS](../../../src/roboframework/agents/weekly.py#SKIPPED_AGENTS)의 `skipped.jsonl`. [IDLE_SKIPS](../../../src/roboframework/agents/weekly.py#IDLE_SKIPS)의 `off`·`weekend`는 한 일로도 건너뛴 회차로도 세지 않음. 까닭은 `:` 앞의 이름으로 모으고, [FAILED_ROUNDS](../../../src/roboframework/agents/weekly.py#FAILED_ROUNDS)의 답을 받지 못했거나 실패한 회차(잠금 실패 포함)는 줄을 따로 적음), 거절 버튼을 붙일 카드([REJECTABLE](../../../src/roboframework/agents/weekly.py#REJECTABLE), 최근 것부터 [REJECT_BUTTONS](../../../src/roboframework/agents/weekly.py#REJECT_BUTTONS)장)를 낸다. 확인과 홀드아웃의 결과는 읽지 않는다.
 - [summary_text](../../../src/roboframework/agents/weekly.py#summary_text): 꾸밈 없는 글 한 통이다. 숫자와 정해 둔 말뿐이고, 카드 제목은 [clean_title](../../../src/roboframework/agents/weekly.py#clean_title)로 다듬어 「」로 묶는다. 다듬기는 이 차례다. (1) 전각을 반각으로 맞추고(NFKC) 제어 글자를 빈칸으로 바꾼다. (2) 전화번호꼴(숫자와 빈칸·`.`·`-`·`,`·`:`·`/`·`·`·괄호·`~`·`+`·`&`·`%`·`'`·`;`·`!`·`?`·긴 줄표가 이어진 곳에 숫자 9개 이상)을 지운다. 1~3자리 숫자만 한 글자로 이어진 기간(`5/10/20/60/120일`)은 남긴다(한국 전화번호에는 4자리 묶음이 있음). (3) 숫자 사이의 `~`, `·`, `/`, `–`, `—`, `∼`는 `-` 하나로 바꾼다(`5~10일` → `5-10일`, 붙어 다른 수가 되지 않음). (4) `@`, `://`, 앞의 `/`, 주소꼴(점 바로 뒤의 영문 둘 이상 `evil-.com`, `글자.글자`, 점이 둘 이상인 숫자 주소)이 든 낱말을 지운다. 허락하지 않은 글자를 뺀 꼴(`evil[.]com`)도 본다. `숫자.숫자` 하나뿐인 소수(`0.5배`, `0.3%`)는 남는다. (5) 허락한 글자(한글, 영문, 숫자, 빈칸, [TITLE_PUNCTUATION](../../../src/roboframework/agents/weekly.py#TITLE_PUNCTUATION)) 밖은 지우지 않고 빈칸으로 바꾼다. (6) 바뀐 마지막 글에서 (2)와 (4)를 한 번 더 본다(사이 글자로 숨긴 전화번호가 되살아나지 않게). 그다음 [TITLE_LIMIT](../../../src/roboframework/agents/weekly.py#TITLE_LIMIT) 80자로 자른다. 「」와 꾸밈 글자는 남지 않아 제목이 코드의 줄을 흉내 내도 「」 밖으로 나오지 못한다. 쓴 돈은 "이번 달(<보내는 때의 달>, 보내는 때의 달)"로 적는다. 한 일이 없는 주는 한 줄이다.
 - **사람을 기다리는 제안**(`left`): 에이전트마다의 수와 보는 명령을 한 줄로 적는다. 닫을 때까지 주마다 나온다(13.5).
 - **판 추천**([EngineEvolution.md 2.3](EngineEvolution.md#23-판과-고르기)): 두 판의 겨룸이 끝나면 사람이 고를 때까지 주마다 추천과 명령, 두 판의 새로움을 두 줄로 적는다. 팔의 줄에는 판마다 쓴 돈과 버린 제안의 비율이 붙는다.
@@ -1214,7 +1214,19 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 2. 옛 `views/model.json`을 지우고 [write_model_view](../../../src/roboframework/agents/model_view.py#write_model_view)로 새로 쓴다. `allowed`는 [allowed_choices](../../../src/roboframework/agents/model.py#allowed_choices)다. 통계량은 등록된 1층 예측 모델의 부품뿐이다(2층 전략용 `return_path`는 넣지 않음). 목록에 없는 이름이 있으면 보기를 쓰지 못해 회차가 `view_failed`로 건너뛰므로, 시험이 실제 부품 목록으로 `allowed_choices()`를 부른다.
 3. 쓰지 못하면(기록 폴더를 읽지 못함 따위) `view_failed: <예외 이름>`으로 건너뛰고 모델 에이전트를 부르지 않는다. 옛 보기로는 부르지 않는다. 확인 장부의 이름을 읽을 수 없으면 까닭이 `confirmation_names_not_given`, `confirmation_names_missing`, `confirmation_names_unreadable`이다(17.9). 시도 기록 폴더가 없으면 `journal_missing`이다. 폴더나 그 위 폴더에 권한이 없으면 `view_failed: PermissionError`다.
 4. 쓰면 오늘의 프롬프트의 판을 `--prompt-version`으로([EngineEvolution.md 2.3](EngineEvolution.md#23-판과-고르기)), 그 파일의 SHA-256을 `--view-sha256`으로 넘겨 `python -m roboframework.agents.model`을 새 프로세스로 부른다. 환경은 2.2의 허락 목록 `child_environment("model")`뿐이라 시도 기록과 확인 장부의 자리가 없다. 부르기 바로 앞에 `runs/model/`의 [SHOWN_FILE](../../../src/roboframework/agents/model_round.py#SHOWN_FILE)(`shown.jsonl`)에 한 줄 `{"at", "bases": [<실험 ID>], "prompt": {"version", "written_at"}}`을 더한다(쓰다 만 마지막 줄은 먼저 지움). 비트 장부의 명령이 읽는다([EngineEvolution.md 3.4](EngineEvolution.md#34-비트-장부와-표시)). 적지 못하면 부르지 않고 회차가 거절로 끝난다. 부르지 않은 회차(건너뜀, `version_broken`)에는 적지 않는다.
-5. 건너뛴 회차는 `runs/model/`의 [SKIPPED_FILE](../../../src/roboframework/agents/model_round.py#SKIPPED_FILE)(`skipped.jsonl`)에 시각과 까닭을 적는다.
+5. 건너뛴 회차는 `runs/model/`의 [SKIPPED_FILE](../../../src/roboframework/agents/model_round.py#SKIPPED_FILE)(`skipped.jsonl`)에 시각과 까닭을 적는다. 잠금 파일을 만들지 못하면 `lock_failed: <예외>`이고, 그 명령은 까닭을 적은 뒤 2로 끝난다(예약의 기록에도 실패로 남게).
+6. 자식이 끝나면 답을 받았는지 새 실행 기록으로 본다([rounds](../../../src/roboframework/agents/rounds.py)의 [run_folders](../../../src/roboframework/agents/rounds.py#run_folders), [child_problem](../../../src/roboframework/agents/rounds.py#child_problem)). 받지 못했거나 답 뒤에 실패했으면 같은 파일에 까닭을 적고 결과의 `problem`에 싣는다. 회차의 종료 코드는 자식의 것 그대로다([round_exit_code](../../../src/roboframework/agents/rounds.py#round_exit_code)). 운용 회차(18.13)도 같다.
+
+| 까닭 | 언제 |
+| --- | --- |
+| `child_failed: exit <코드>` | 자식이 0이 아닌 코드로 끝남(키나 LLM 설정의 문제, 죽음) |
+| `no_answer: <까닭>` | 0으로 끝났지만 답이 없음. 한도(`money`, `day`, `minute`), 실행이 끝난 까닭, 부름의 실패(`failed`), 실행 기록조차 없음(`not_started`: 앞 실행이 돌고 있거나 그날의 한도), 기록을 읽지 못함(`unreadable`) |
+| `failed_after_answer: <까닭>` | 답은 받았지만 그 뒤에 실패함(다시 묻는 호출의 실패나 한도, 뜻밖의 예외). `<까닭>`은 위와 같다. 첫 답에서 받아들인 제안은 이미 냈다 |
+| `stopped` | `STOP` |
+| `refused: <예외>` | 켜진 회차의 명령이 거절로 끝남([note_refusal](../../../src/roboframework/agents/rounds.py#note_refusal)). 그 까닭은 표준 오류에 있다 |
+
+- 물을 것이 없던 회차(밀림, 남은 몫 없음)와 답은 받았지만 쓸 제안이 없던 회차는 적지 않는다.
+- 회차의 프로세스가 도중에 죽으면(예약의 시간 한도) 스스로 적을 수 없다. 그것은 예약의 기록에서 본다.
 
 - 시도 기록은 `ROBOFRAMEWORK_JOURNAL_DIR`, 확인 장부는 [CONFIRMATION_NAMES_ENV](../../../src/roboframework/agents/model_round.py#CONFIRMATION_NAMES_ENV)(`ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`)로 받는다. **이 폴더는 파일 이름(`<후보 ID>.json`)만 읽고 어떤 파일도 열지 않는다**([confirmed_candidates](../../../src/roboframework/agents/model_view.py#confirmed_candidates)는 `os.listdir`만 부름). 내용(결과, 통과 여부)을 읽는 코드를 이 변수의 자리에 더하지 않으며, 이 변수는 모델 에이전트의 프로세스에 넘기지 않는다. `ROBOFRAMEWORK_CONFIRMATION_DIR`은 2.2의 금지 변수라 쓰지 않는다. 회차의 명령도 에이전트 쪽 프로세스이므로, 받은 환경에 금지 변수가 있으면 시작하지 않는다.
 - **점검**([check_round](../../../src/roboframework/agents/model_round.py#check_round), `python -m roboframework.agents.model_round --check`). 켜기 앞에 사람이 본다. 아무것도 쓰지 않고, 꺼져 있어도 된다. JSON 칸: `ready`, `journal`(시도 기록 폴더가 없으면 `missing`, 권한 따위로 읽을 수 없으면 `unreadable`과 `reason`의 예외 이름이고 여기서 끝남), `confirmation_names`(`ok`, `empty`, 읽을 수 없으면 `not_given`·`missing`·`unreadable`), 장부의 기록 수 `confirmed`, 그 가운데 시도 기록에 있는 실험의 수 `confirmed_in_journal`, `attempts`, `visible_attempts`, `model_agent`. 둘 가운데 하나라도 쓸 수 없으면 1로 끝난다. 이미 확인한 것이 있는데 `empty`이거나 `confirmed_in_journal`이 0이면 폴더가 틀린 것이다.
@@ -1252,7 +1264,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 | `quota` | 아래 몫을 넘었다 |
 
 - 기간, 종목군, 예측 대상의 이름, 씨앗을 바꾸는 op는 없다. 학습 일 수는 실험 파일의 `periods` 아래에 쓴다([experiment_periods](../../../src/roboframework/agents/proposals.py#experiment_periods)).
-- 버린 것이 있고 덜 받았으면 [repair_messages](../../../src/roboframework/agents/model.py#repair_messages)로 **한 번만** 다시 묻는다(`calls_per_item` 2 이상일 때). 앞 글에 고정한 까닭의 글과 남은 몫의 숫자만 더하고, 답의 원문은 넣지 않는다.
+- 버린 것이 있고 덜 받았으면 [repair_messages](../../../src/roboframework/agents/model.py#repair_messages)로 **한 번만** 다시 묻는다(`calls_per_item` 2 이상일 때). 앞 글에 고정한 까닭의 글과 남은 몫의 숫자만 더하고, 답의 원문은 넣지 않는다. 다시 묻기가 어떻게 실패해도(연결, 한도, `STOP`, 뜻밖의 예외) 첫 답에서 받아들인 제안은 낸 뒤에 그 실패로 끝낸다.
 
 **거리와 몫**([structure_distance](../../../src/roboframework/agents/model.py#structure_distance), [classify](../../../src/roboframework/agents/model.py#classify), [correlation_lookup](../../../src/roboframework/agents/model.py#correlation_lookup), [RoundState](../../../src/roboframework/agents/model.py#RoundState)).
 
@@ -1425,7 +1437,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
   - `kind`가 18.4의 거리와 맞는다.
   - 켜지기 전이면 학습이 없는 시도다(18.6).
   - 끝날 어림이 18.5의 상한 안이다.
-- 버린 것이 있으면 고정한 글로 한 번만 다시 묻는다.
+- 버린 것이 있으면 고정한 글로 한 번만 다시 묻는다. 다시 묻기가 어떻게 실패해도(연결, 한도, `STOP`, 뜻밖의 예외) 첫 답에서 받아들인 제안은 낸 뒤에 그 실패로 끝낸다.
 - 제안은 3.4의 운용 시도 제안이다(`kind` `allocation`, 부르는 명령 `allocate`, `proposed_by` `agent.trade`). 계획은 `runs/trade/<번호>/plan.jsonl`에 적는다.
 
 ### 18.3 무엇으로 나음을 보나
@@ -1618,7 +1630,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 **할 일**([TradeTask](../../../src/roboframework/agents/trade.py#TradeTask), [trade_once](../../../src/roboframework/agents/trade.py#trade_once), [own_proposals](../../../src/roboframework/agents/trade.py#own_proposals)). 유료 클라이언트만 받는다(17.6, [PROPOSE_CALLER](../../../src/roboframework/agents/trade.py#PROPOSE_CALLER) `agent.trade.propose`). 버린 것이 있으면 고정한 글로 한 번만 다시 묻는다. 받은 것은 운용 시도 제안(`kind` `allocation`, `proposed_by` `agent.trade`, 파일 `{"prediction", "setting"}`)으로 쓰고 `runs/trade/<번호>/`[PLAN_FILE](../../../src/roboframework/agents/trade.py#PLAN_FILE)에 적는다. 같은 보기로 이미 낸 제안이 있으면 LLM을 부르지 않는다. 꺼져 있거나 `grpo`가 열린 보기면 거절한다.
 
-**S64의 막음과 때**([trade_round](../../../src/roboframework/agents/trade_round.py#trade_round), [trade_phase](../../../src/roboframework/agents/trade_round.py#trade_phase), [read_trade_gate](../../../src/roboframework/agents/trade_round.py#read_trade_gate)). 통과의 표시는 [TRADE_GATE_FILE](../../../src/roboframework/agents/trade_round.py#TRADE_GATE_FILE)(`trade_gate.json`, [TRADE_GATE_FORMAT](../../../src/roboframework/agents/trade_round.py#TRADE_GATE_FORMAT))다. 모양은 `{"format", "format_version": 1, "layer1": {"passed", "evidence"}, "layer2": {…}, "checked_at": <시간대가 있는 시각>}`이고, 2층 확인 명령이 끝날 때 experiments가 두 장부를 보고 쓴다(사람이나 에이전트는 손으로 쓰지 않음).
+**S64의 막음과 때**([trade_round](../../../src/roboframework/agents/trade_round.py#trade_round), [trade_phase](../../../src/roboframework/agents/trade_round.py#trade_phase), [read_trade_gate](../../../src/roboframework/agents/trade_round.py#read_trade_gate)). 통과의 표시는 [TRADE_GATE_FILE](../../../src/roboframework/agents/trade_round.py#TRADE_GATE_FILE)(`trade_gate.json`, [TRADE_GATE_FORMAT](../../../src/roboframework/agents/trade_round.py#TRADE_GATE_FORMAT))다. 모양은 `{"format", "format_version": 1, "layer1": {"passed", "evidence"}, "layer2": {…}, "checked_at": <시간대가 있는 시각>}`이고, `confirm`, `confirm-portfolio`, `holdout-portfolio`가 끝날 때 experiments가 두 층의 확인 장부와 홀드아웃 장부를 보고, 두 층에 모두 관문 5까지 합격한 후보가 있을 때만 쓴다([Experiments.md 9.16](Experiments.md#916-강화학습을-시작해도-되는지의-표시), R79. 사람이나 에이전트는 손으로 쓰지 않음).
 
 - **자리.** 에이전트 폴더 밖, 1·2층 확인 장부의 폴더다. 믿는 회차는 그 폴더를 변수 [TRADE_GATE_DIR_ENV](../../../src/roboframework/agents/trade_round.py#TRADE_GATE_DIR_ENV)(`ROBOFRAMEWORK_TRADE_GATE_DIR`) 하나로 받는다. [gate_file](../../../src/roboframework/agents/trade_round.py#gate_file)은 변수가 없거나, 폴더나 파일이 심볼릭 링크이거나, 그 폴더가 에이전트 폴더나 **자식이 쓸 수 있는 폴더**([child_dirs](../../../src/roboframework/agents/trade_round.py#child_dirs): 어느 실행기의 자식에게든 넘기는 폴더 변수와 `TMPDIR`. `HOME`은 넣지 않음)와 겹치면(그 안이거나 그것을 품으면) 표시가 없는 것으로 본다. 그래서 에이전트가 자기 폴더에 둔 가짜 표시는 `gate_missing`이다.
 - **자식에게 넘기지 않음.** 이 변수와 확인 장부의 이름 폴더(`ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`)는 [TRUSTED_ONLY_ENV](../../../src/roboframework/agents/env.py#TRUSTED_ONLY_ENV)다. 허락 목록 `AGENT_ENV`에 없으므로 어떤 자식에게도 넘어가지 않고, `child_environment`가 한 번 더 지운다. `FORBIDDEN_ENV`에는 넣지 않았다. 거기 넣으면 그 변수가 있는 환경에서 믿는 회차까지 시작하지 않기 때문이다(`refuse_forbidden`). 평가가 `FORBIDDEN_ENV`라고 적은 것의 뜻(자식에게 넘기지 않음)은 이것으로 지킨다.
@@ -1634,7 +1646,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 | `open` | 그 뒤 | 2 | 있음 |
 
 - 부르지 않은 회차는 `runs/trade/`[SKIPPED_FILE](../../../src/roboframework/agents/trade_round.py#SKIPPED_FILE)에 시각과 까닭(`off`, `gate_missing`, `gate_broken`, `weekly_calls`, `not_due`)만 적는다. `not_due`는 표가 돌거나 쉬는 때이고, 때(`table`, `rest`)는 에이전트가 읽을 수 있는 자리에 적지 않는다. 회차마다의 때와 까닭, 학습 여부는 표시 폴더의 [TRADE_ROUNDS_FILE](../../../src/roboframework/agents/trade_round.py#TRADE_ROUNDS_FILE)(`trade_rounds.jsonl`, 믿는 자리)에 적는다. 그 폴더를 보거나 쓸 권한이 없으면(읽기만 될 때도) `trade_phase`가 `gate_broken`을 준다. 그래서 회차, 제안 실행기, 상태(18.12)가 모두 같게 본다: 회차는 죽지 않고 건너뛰고(학습도 LLM도 없음), 실행기는 `grpo`를 쉰다. 꺼져 있으면 `off`가 먼저다.
-- 표시를 쓰는 믿는 코드(2층 확인 명령의 끝, experiments)는 아직 없다. 그래서 지금은 늘 `gate_missing`이다.
+- 1층의 잠근 시험 명령이 아직 없어 1층이 관문 5에 이를 길이 없다. 그래서 지금은 늘 `gate_missing`이다([EngineEvolution.md 7.3](EngineEvolution.md#73-1층의-끝맺음)).
 - **진짜 명령에 바라는 것**은 18.11의 끝에 적었다.
 
 ### 18.10 운용 에이전트의 시험
@@ -1702,13 +1714,30 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 ### 18.13 학습이 없는 운용 설정의 보기와 회차
 
-[진화의 단계 7](EngineEvolution.md#6-만드는-단계)이다. 학습이 없는 규칙(`equal_weight`, `inverse_volatility`)의 `cash_share`, 주기, 묶음만 제안한다. 예약은 매주 월요일 18:20에 회차를 부르지만([Deploy.md 18.1](Deploy.md#181-예약표)), `[enable] trade_agent`가 처음에 `false`라 `off`로 쉰다. 켜는 것은 사람이다([Deploy.md 18.7](Deploy.md#187-켜는-차례)). 보기를 쓰는 것은 [trade_view](../../../src/roboframework/agents/trade_view.py), 한 회차는 [trade_round](../../../src/roboframework/agents/trade_round.py)의 [rules_round](../../../src/roboframework/agents/trade_round.py#rules_round)다.
+[진화의 단계 7](EngineEvolution.md#6-만드는-단계)이다. 학습이 없는 규칙(`equal_weight`, `inverse_volatility`)의 `cash_share`, 주기, 묶음만 제안한다. 예약은 매주 월요일 18:25에 회차를 부르지만([Deploy.md 18.1](Deploy.md#181-예약표)), `[enable] trade_agent`가 처음에 `false`라 `off`로 쉰다. 켜는 것은 사람이다([Deploy.md 18.7](Deploy.md#187-켜는-차례)). 보기를 쓰는 것은 [trade_view](../../../src/roboframework/agents/trade_view.py), 한 회차는 [trade_round](../../../src/roboframework/agents/trade_round.py)의 [rules_round](../../../src/roboframework/agents/trade_round.py#rules_round)다.
 
 **보기가 읽는 것.** 시도 기록과 운용 시도 기록의 폴더를 훑지 않는다. 아래 넷만 연다. 그래서 남이 돌린 시도, 확인, 홀드아웃, 탐색 자리의 장부, S64의 표시, 배포가 있으나 없으나 보기가 같다.
 
 1. **고정한 목록** `<에이전트 폴더>/`[TRADE_LISTS_NAME](../../../src/roboframework/agents/trade_view.py#TRADE_LISTS_NAME)(`trade_lists.json`, [모양](../../../src/roboframework/agents/trade_view.py#TRADE_LISTS_FORMAT) `roboframework.trade-lists` 판 1). 사람이 켜기 앞에 한 번 적는다. 합격, 배포, 탐색 자리에 맞춰 바꾸지 않는다. 바꾸면 그 사실이 샌다(사람을 거치는 길, [EngineEvolution.md 3.2](EngineEvolution.md#32-새는-길마다-막는-법)).
    - `portfolios`: `[{"name", "choice": <전략 파일>, "current": <바탕 "rules"의 묶음인가>, "attempt": <그 전략 파일의 전략 시도 번호, 없어도 됨>}]`. `current`는 1~4개다. 이름은 영문 소문자로 시작하는 소문자·숫자·`_` 40자까지다.
    - `predictions`: 예측을 빌릴 시도 번호들. 두 목록은 40개까지다.
+   - 예(번호와 전략의 값은 보기일 뿐이다. `parameters`와 `settings`를 비우면 그 전략의 처음 값):
+
+     ```json
+     {
+       "format": "roboframework.trade-lists",
+       "format_version": 1,
+       "portfolios": [
+         {"name": "top", "current": true, "attempt": null,
+          "choice": {"format": "roboframework.portfolio-choice", "format_version": 1,
+                     "strategy": "cost_aware_top_equal", "parameters": {"slots": 20}, "settings": {}}},
+         {"name": "low_beta", "current": false, "attempt": 50,
+          "choice": {"format": "roboframework.portfolio-choice", "format_version": 1,
+                     "strategy": "low_beta", "parameters": {}, "settings": {}}}
+       ],
+       "predictions": [33]
+     }
+     ```
    - 읽는 것은 [read_trade_lists](../../../src/roboframework/agents/trade_view.py#read_trade_lists)([TradeLists](../../../src/roboframework/agents/trade_view.py#TradeLists))이고, 쓸 수 없으면 [TradeListsError](../../../src/roboframework/agents/trade_view.py#TradeListsError)다.
 2. **그 번호의 시도 폴더**([usable_predictions](../../../src/roboframework/agents/trade_view.py#usable_predictions), [read_attempt](../../../src/roboframework/agents/model_view.py#read_attempt)). 예측은 성공했고, 2021-01-04 뒤만 검증했고, 이번 분기의 것이어야 한다(`allocate`가 다른 분기의 예측을 받지 않음). 확인 장부는 보지 않는다: 목록의 예측이 확인에 올라도 그대로 보인다. 포트폴리오의 `open`은 `attempt`의 검증 구간 값이고, 전략 파일이 다르거나 2021-01-04 앞의 날이 들면 `null`이다.
 3. **자기 제안과 처리 표시, 계획.** 빌린 예측의 이름은 제안 파일의 까닭 글(`<몫> <무리> <예측의 이름> [trade-view <지문>]`)에서 읽는다. 원본 예측의 시도 기록이 지워졌거나 깨졌어도 그 제안은 몫, `history`, `trials`, 되풀이 검사에 그대로 들고 보내는 글이 바이트까지 같다. 까닭 글에 이름이 없으면(코드가 쓴 제안에는 늘 있음) 시도 기록에서 찾는다. 거기서도 모르면 몫에는 세고, `trials`에는 세우지 않고, 되풀이 검사는 설정만 같아도 `same_trial`로 본다. 설정을 지금의 코드가 읽지 못하는 제안도 몫에는 센다.
@@ -1730,10 +1759,13 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 | --- | --- |
 | `off` | 꺼짐. 기록도 보기도 열지 않고 키 보관소도 보지 않는다 |
 | `busy` | 앞 회차가 아직 돎 |
+| `lock_failed: <예외>` | 회차의 잠금 파일을 만들지 못함. 명령은 2로 끝남 |
 | `weekly_calls` | 이번 주에 이미 답을 받음 |
 | `lists_missing`, `lists_broken`, `no_predictions` | 고정한 목록이 없음, 깨짐, 이번 분기에 빌릴 예측이 없음 |
 | `no_share` | 남은 몫이 없음 |
 | `view_failed: <예외>` | 보기를 쓰지 못함 |
+
+자식을 부른 뒤 답을 받지 못했으면 17.10의 6과 같은 까닭(`child_failed`, `no_answer`, `failed_after_answer`, `stopped`, `refused`)을 같은 파일에 적는다. 주간 요약에 나온다(15.7). `no_answer`면 그 주에 다시 부를 수 있고, `failed_after_answer`면 답을 받은 주이므로 다시 부르지 않는다.
 
 - 아니면 [write_trade_view](../../../src/roboframework/agents/trade_view.py#write_trade_view)([build_trade_view](../../../src/roboframework/agents/trade_view.py#build_trade_view))로 새로 쓴 보기의 지문을 넘겨 `python -m roboframework.agents.trade --view-sha256 <지문>`을 새 프로세스로 부른다. 자식은 [read_trade_view](../../../src/roboframework/agents/trade.py#read_trade_view)로 지문을 맞춘 뒤 `trade_once`를 돈다.
 - **겹친 회차.** 켜져 있으면 `weekly_calls`를 보기 앞에 회차의 잠금 [TRADE_ROUND_LOCK](../../../src/roboframework/agents/trade_round.py#TRADE_ROUND_LOCK)(`locks/trade-round.lock`)을 기다리지 않고 쥐고, 자식이 끝날 때까지 놓지 않는다. 쥐지 못한 회차는 보기를 건드리지 않는다. `flock`이라 회차가 죽으면 운영체제가 푼다. 그때 자식만 남아 답을 기다릴 수 있으므로, 자식도 실행기의 잠금 안에서 묻기 바로 앞에 이번 주에 답을 받은 실행이 있는지 다시 보고(있으면 묻지 않고 끝냄), 보기를 쓴 뒤에 낸 자기 제안을 남은 몫에서 뺀다([shares_left](../../../src/roboframework/agents/model_view.py#shares_left)).
@@ -1756,5 +1788,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 - 강화학습: 두 층이 통과한 세계에서도 보기에 `grpo`가 없고, `grpo` 제안은 버려지고, 열린 보기는 거절된다.
 - 순위, 분기 끝의 빼기, 2021-01-04 앞의 날, 몫과 채우기, 한 주 한 번, 답을 받지 못한 날.
 - 겹친 회차: 앞 회차가 답을 기다리는 사이의 둘째는 `busy`다. 앞 회차가 죽고 그 자식만 남은 사이 둘째가 보기를 쓰고, 앞 자식이 끝난 직후 둘째 자식이 시작해도 답은 한 번이고 제안이 몫을 넘지 않는다. 회차의 프로세스를 `SIGKILL`로 죽여도 다음 회차가 돈다.
+- 다시 묻기가 실패해도 첫 답의 제안을 내고 요약에 보임(두 에이전트).
+- 답을 받지 못한 회차(한도, 부름의 실패, 종료 코드, 실행 기록 없음, `STOP`)와 만들지 못한 잠금 파일, 거절로 끝난 명령의 까닭이 `skipped.jsonl`에 남고 주간 요약에 보임. 꺼져 있으면 그대로 `off`뿐.
 - 원본 예측의 시도 기록을 지우거나 깨도 보내는 글, 몫, 되풀이 검사의 답이 같다.
 - 꺼짐: 보기를 쓰지 않고 자식을 부르지 않는다. `--check`는 아무것도 쓰지 않는다. 깨진 목록마다의 까닭.

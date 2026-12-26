@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from roboframework.market import Market
+from roboframework.services.targets import used_attempt
 from roboframework.storage import MasterFileStore, StorageError
 
 PREVIEW_FORMAT = "roboframework.order-preview"
@@ -232,6 +233,7 @@ def read_names(data_dir: Path | None, day: date) -> dict[str, str]:
 def target_method(target_file: Path) -> str:
     """목표를 정한 방법 한 줄. 목표 파일에 `allocation`이 있으면 강화학습 운용 시도와 포트폴리오별 비중이다.
 
+    굳힌 1층 시도가 운용 정책이 배운 시도와 다르면 알리는 줄을 더한다(13.7.3).
     목표 파일을 읽을 수 없으면 PreviewError다. `allocation`의 모르는 모양은 읽은 데까지만 적는다.
 
     @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
@@ -253,7 +255,14 @@ def target_method(target_file: Path) -> str:
     if cash is not None:
         parts.append(f"현금 {_percent_text(cash)}")
     detail = f"({', '.join(parts)})" if parts else ""
-    return f"목표: 강화학습 운용 시도 {number}번으로 정했다{detail}."
+    text = f"목표: 강화학습 운용 시도 {number}번으로 정했다{detail}."
+    used = used_attempt(content)
+    if used.is_fixed and used.differs:
+        text += (
+            f"\n주의: 운용 정책은 1층 시도 {used.learned_on}번으로 배웠는데, "
+            f"오늘 예측은 굳힌 시도 {used.attempt}번이다."
+        )
+    return text
 
 
 def _percent_text(value: object) -> str:

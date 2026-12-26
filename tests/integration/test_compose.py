@@ -651,6 +651,11 @@ def test_trading_allocation_overlay_mounts_the_allocation_and_model_folders(tmp_
 
     plain = compose_config(TRADING_FILE, env)["targets"]
     assert plain["environment"]["ROBOFRAMEWORK_ALLOCATION_TRIAL"] == ""
+    # 1층의 번호(13.7.3)는 목표 컨테이너에만 넘긴다.
+    assert plain["environment"]["ROBOFRAMEWORK_TARGETS_ATTEMPT"] == ""
+    fixed = compose_config(TRADING_FILE, {**env, "ROBOFRAMEWORK_TARGETS_ATTEMPT": "33"})
+    given = {name: item["environment"].get("ROBOFRAMEWORK_TARGETS_ATTEMPT") for name, item in fixed.items()}
+    assert {name: value for name, value in given.items() if value is not None} == {"targets": "33"}
     assert plain["environment"]["ROBOFRAMEWORK_ALLOCATION_START"] == ""
     assert "ROBOFRAMEWORK_TARGETS_MODELS_DIR" not in plain["environment"]
     assert "/allocations" not in _volumes(plain) and "/models" not in _volumes(plain)

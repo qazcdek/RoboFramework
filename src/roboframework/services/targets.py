@@ -29,6 +29,9 @@ DATA_DIR_ENV = "ROBOFRAMEWORK_DATA_DIR"
 JOURNAL_DIR_ENV = "ROBOFRAMEWORK_JOURNAL_DIR"
 RESEARCH_SETTINGS_ENV = "ROBOFRAMEWORK_RESEARCH_SETTINGS"
 TARGETS_DIR_ENV = "ROBOFRAMEWORK_TARGETS_DIR"
+# 1층 예측의 시도 번호(Deploy.md 13.7.3). 비면 순위 1위를 쓴다.
+# @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
+ATTEMPT_ENV = "ROBOFRAMEWORK_TARGETS_ATTEMPT"
 # 3층 운용 정책(Deploy.md 13.7.1). 번호가 비면 지금 동작 그대로다.
 ALLOCATION_TRIAL_ENV = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
 ALLOCATION_DIR_ENV = "ROBOFRAMEWORK_ALLOCATION_DIR"
@@ -65,6 +68,7 @@ class TargetsServiceSettings:
     targets_dir: Path
     holidays_file: Path
     allocation: "AllocationSettings | None" = None
+    attempt: int | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TargetsServiceSettings":
@@ -86,6 +90,7 @@ class TargetsServiceSettings:
             targets_dir=targets_dir,
             holidays_file=existing_path(environ, HOLIDAYS_ENV, folder=False),
             allocation=AllocationSettings.from_env(environ, journal_dir),
+            attempt=positive_number(environ, ATTEMPT_ENV),
         )
 
 
@@ -107,11 +112,9 @@ class AllocationSettings:
 
         @doc: knowledge/semantic/design/Deploy.md#1371-3층-운용-정책강화학습으로-목표-만들기
         """
-        raw = environ.get(ALLOCATION_TRIAL_ENV, "").strip()
-        if not raw:
+        trial = positive_number(environ, ALLOCATION_TRIAL_ENV)
+        if trial is None:
             return None
-        if not (raw.isascii() and raw.isdigit()) or int(raw) <= 0:
-            raise ValueError(f"{ALLOCATION_TRIAL_ENV}={raw!r} must be a positive whole number")
         allocation_dir = (
             existing_path(environ, ALLOCATION_DIR_ENV, folder=True)
             if environ.get(ALLOCATION_DIR_ENV, "").strip()
@@ -125,7 +128,7 @@ class AllocationSettings:
         except ValueError:
             raise ValueError(f"{ALLOCATION_START_ENV}={start!r} must be a date like 2026-10-01") from None
         return cls(
-            trial=int(raw),
+            trial=trial,
             allocation_dir=allocation_dir,
             models_dir=existing_path(environ, MODELS_DIR_ENV, folder=True),
             roll_start=roll_start,
@@ -144,6 +147,19 @@ class AllocationSettings:
         if self.roll_start is not None:
             args += ["--roll-start", self.roll_start.isoformat()]
         return args
+
+
+def positive_number(environ: Mapping[str, str], name: str) -> int | None:
+    """환경 변수 name의 양의 정수. 비면 None, 틀리면 ValueError다.
+
+    @doc: knowledge/semantic/design/Deploy.md#137-목표-서비스
+    """
+    raw = environ.get(name, "").strip()
+    if not raw:
+        return None
+    if not (raw.isascii() and raw.isdigit()) or int(raw) <= 0:
+        raise ValueError(f"{name}={raw!r} must be a positive whole number")
+    return int(raw)
 
 
 def existing_path(environ: Mapping[str, str], name: str, *, folder: bool) -> Path:
@@ -294,7 +310,9 @@ class TargetsLoop:
             "--settings", str(settings.research_settings),
             "--targets-dir", str(settings.targets_dir),
         ]  # fmt: skip
-        # 거부(no_policy, no_inputs)나 실패여도 번호 없이 다시 부르지 않는다(고정 규칙으로 몰래 바꾸지 않음).
+        if settings.attempt is not None:
+            args += ["--attempt", str(settings.attempt)]
+        # 거부(no_attempt, no_policy, no_inputs)나 실패여도 번호 없이 다시 부르지 않는다(고정 규칙으로 몰래 바꾸지 않음).
         if settings.allocation is not None:
             args += settings.allocation.args()
         _LOG.info("making the targets of %s", day)
@@ -311,8 +329,21 @@ class TargetsLoop:
         record: dict[str, Any] = {"day": day.isoformat(), "at": now.isoformat()}
         retry_until = opening - RETRY_STOP_BEFORE_OPEN
         if result.code == 0 and (settings.targets_dir / name).is_file():
-            record |= {"status": "done", "file": name}
-            _LOG.info("targets of %s are %s", day, name)
+            used = used_attempt(settings.targets_dir / name)
+            if settings.attempt is not None and used.attempt != settings.attempt:
+                # 번호를 모르는 명령이나 손댄 파일이다. 굳힌 것과 다른 예측으로 주문하지 않는다.
+                detail = f"굳힌 1층 시도 {settings.attempt}번이 아니라 {used.attempt}번으로 만든 목표"
+                record |= {"status": "failed", "detail": detail}
+                _LOG.error("targets of %s failed: %s", day, detail)
+            else:
+                record |= {"status": "done", "file": name}
+                chosen = "the top of the ranking" if settings.attempt is None else f"fixed by {ATTEMPT_ENV}"
+                _LOG.info("targets of %s are %s, layer 1 attempt %s (%s)", day, name, used.attempt, chosen)
+                if used.differs:
+                    _LOG.warning(
+                        "the allocation policy learned on layer 1 attempt %s, but the targets of %s use attempt %s",
+                        used.learned_on, day, used.attempt,
+                    )
         elif refusal_reason(result) == "stale_calendar" and calendar_is_wrong(self._calendar, day, last):
             # 휴장이라는 날에 종가가 있다. 기다려도 낫지 않는다(13.7.2).
             record |= {"status": "failed", "detail": f"{CALENDAR_WRONG}: {targets_failure(result)}"}
@@ -339,6 +370,66 @@ class TargetsLoop:
 
     def _now(self) -> datetime:
         return require_aware(self._clock(), "clock()")
+
+
+@dataclass(frozen=True, slots=True)
+class UsedAttempt:
+    """목표 파일에 적힌 1층 시도의 번호와 운용 정책이 배운 1층 시도의 번호. 모르면 None이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
+    """
+
+    attempt: int | None = None
+    learned_on: int | None = None
+    is_fixed: bool = False
+
+    @property
+    def differs(self) -> bool:
+        """운용 정책이 다른 1층 시도로 배웠으면 참. 하나라도 모르면 거짓이다."""
+        return None not in (self.attempt, self.learned_on) and self.attempt != self.learned_on
+
+
+def used_attempt(target: Path | Mapping[str, Any]) -> UsedAttempt:
+    """목표 파일(또는 그 내용)에서 쓴 1층 시도를 읽는다. 읽을 수 없거나 모르는 모양이면 그 칸이 None이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
+    """
+    if isinstance(target, Path):
+        try:
+            content = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return UsedAttempt()
+    else:
+        content = target
+    if not isinstance(content, Mapping):
+        return UsedAttempt()
+    allocation = content.get("allocation")
+    source = allocation.get("learned_on") if isinstance(allocation, Mapping) else None
+    learned = source.get("attempt") if isinstance(source, Mapping) else None
+    attempt = content.get("attempt")
+    return UsedAttempt(
+        attempt=attempt if type(attempt) is int else None,
+        learned_on=learned if type(learned) is int else None,
+        is_fixed=content.get("chosen_by") == "user",
+    )
+
+
+def made_with_another(settings: TargetsServiceSettings, now: datetime) -> str | None:
+    """굳힌 번호가 있는데 오늘(한국 시각)의 목표 파일이 이미 다른 1층 시도로 만들어져 있으면 알릴 글. 아니면 None이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
+    """
+    day = require_aware(now, "now").astimezone(_KST).date()
+    path = settings.targets_dir / f"{day.isoformat()}.json"
+    if settings.attempt is None or not path.exists():
+        return None
+    used = used_attempt(path).attempt
+    if used == settings.attempt:
+        return None
+    return (
+        f"the targets of {day} were already made with layer 1 attempt {used}, not {settings.attempt};"
+        " the fixed number does not change them"
+    )
 
 
 def refusal_reason(result: CommandResult) -> str | None:

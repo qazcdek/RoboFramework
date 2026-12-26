@@ -308,7 +308,7 @@ def _run_targets(
     settings: ServiceSettings, environ: Mapping[str, str], stop: threading.Event
 ) -> int:
     from roboframework.services.commands import ModuleRunner
-    from roboframework.services.targets import TargetsLoop, TargetsServiceSettings
+    from roboframework.services.targets import TargetsLoop, TargetsServiceSettings, made_with_another
 
     try:
         targets = TargetsServiceSettings.from_env(environ)
@@ -317,6 +317,13 @@ def _run_targets(
         return EXIT_BAD_SETTINGS
     loop = TargetsLoop(targets, ModuleRunner(environ, stop), stop, clock=_utc_now)
     _logger.info("targets folder %s", targets.targets_dir)
+    if targets.attempt is None:
+        _logger.info("layer 1 attempt: the top of the ranking each day")
+    else:
+        _logger.info("layer 1 attempt: %d (fixed)", targets.attempt)
+    already = made_with_another(targets, _utc_now())
+    if already is not None:
+        _logger.warning("%s", already)
     return run_service(ServiceRole.TARGETS, settings, stop, work=loop.run)
 
 

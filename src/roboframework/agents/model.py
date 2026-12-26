@@ -628,7 +628,7 @@ class ModelTask:
 
     def handle(self, work: WorkItem, context: RunContext) -> ItemResult:
         """보기로 묻고 검사해 제안을 쓰고 계획에 적는다. 이 보기로 이미 낸 제안이 있으면(앞 실행이 쓰다 죽음) LLM을
-        부르지 않고 끝낸다."""
+        부르지 않고 끝낸다. 다시 묻기가 실패하면 첫 답의 제안을 낸 뒤 그 실패를 낸다."""
         tag = _tag(self._sha)
         mine = own_proposals(context.paths)
         if any(tag in proposal.reason for _, proposal, _ in mine):
@@ -653,13 +653,16 @@ class ModelTask:
                            has_tools=bool(self._view.get("tools")))
         messages = build_messages(self._view, self._prompt)
         checked = {"checked": 0, "dropped": 0}  # 검사한 제안과 버린 제안(다시 물은 것도). 판마다의 버린 비율에 쓴다.
+        failure: Exception | None = None
         accepted, problems, notes = self._ask(context, messages, state, room, checked)
         if problems and len(accepted) < room and context.settings.calls_per_item >= 2:
-            more, problems_again, notes_again = self._ask(context, repair_messages(messages, problems, state.remaining),
-                                                          state, room - len(accepted), checked)
-            accepted += more
-            problems = problems_again
-            notes = notes_again or notes
+            try:
+                more, problems, again = self._ask(context, repair_messages(messages, problems, state.remaining),
+                                                  state, room - len(accepted), checked)
+                accepted += more
+                notes = again or notes
+            except Exception as error:  # 첫 답에서 받아들인 제안을 낸 뒤 그대로 다시 낸다.
+                failure = error
         now = context.clock()
         queue = ProposalQueue(context.paths)
         plan = context.run_dir / PLAN_FILE
@@ -676,6 +679,8 @@ class ModelTask:
                                **{key: value for key, value in line.items() if key != "experiment"}})
         append_line(plan, {"type": "notes", "view_sha256": self._sha, "notes": notes, "llm_text": ["notes"],
                            "discarded": sorted(problems), **checked})
+        if failure is not None:
+            raise failure
         if not accepted:
             raise ItemFailure(FailureKind.CHECK, "no_usable_proposal")
         return ItemResult("done", tuple(line["experiment_id"] for line in accepted))

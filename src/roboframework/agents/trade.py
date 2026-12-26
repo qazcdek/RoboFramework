@@ -703,7 +703,7 @@ class TradeTask:
 
     def handle(self, work: WorkItem, context: RunContext) -> ItemResult:
         """보기로 묻고 검사해 운용 시도 제안을 쓰고 계획에 적는다. 이 보기로 이미 낸 제안이 있거나 이번 주에 답을 받은
-        실행이 있으면 LLM을 부르지 않는다."""
+        실행이 있으면 LLM을 부르지 않는다. 다시 묻기가 실패하면 첫 답의 제안을 낸 뒤 그 실패를 낸다."""
         tag = _tag(self._sha)
         queue = ProposalQueue(context.paths)
         mine = own_proposals(context.paths)
@@ -718,12 +718,16 @@ class TradeTask:
             return ItemResult("skipped")
         state = RoundState(remaining=remaining)
         messages = build_messages(self._view)
+        failure: Exception | None = None
         accepted, problems, notes = self._ask(context, messages, state, room)
         if problems and len(accepted) < room and context.settings.calls_per_item >= 2:
-            more, problems, again = self._ask(context, repair_messages(messages, problems, state.remaining), state,
-                                              room - len(accepted))
-            accepted += more
-            notes = again or notes
+            try:
+                more, problems, again = self._ask(context, repair_messages(messages, problems, state.remaining), state,
+                                                  room - len(accepted))
+                accepted += more
+                notes = again or notes
+            except Exception as error:  # 첫 답에서 받아들인 제안을 낸 뒤 그대로 다시 낸다.
+                failure = error
         now = context.clock()
         plan = context.run_dir / PLAN_FILE
         for line in accepted:
@@ -735,6 +739,8 @@ class TradeTask:
                                **{key: value for key, value in line.items() if key != "setting"}})
         append_line(plan, {"type": "notes", "view_sha256": self._sha, "notes": notes, "llm_text": ["notes"],
                            "discarded": sorted(problems)})
+        if failure is not None:
+            raise failure
         if not accepted:
             raise ItemFailure(FailureKind.CHECK, "no_usable_proposal")
         return ItemResult("done", tuple(line["setting_id"] for line in accepted))

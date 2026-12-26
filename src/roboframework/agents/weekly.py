@@ -56,6 +56,9 @@ SKIPPED_AGENTS = ("model", "random", "trade")
 # 한 일로도, 건너뛴 회차로도 세지 않는 까닭(꺼 두었거나 주말이라 돌지 않음).
 # @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
 IDLE_SKIPS = ("off", "weekend")
+# 건너뛴 것이 아니라 답을 받지 못했거나 실패한 회차의 까닭. 요약에 줄을 따로 적는다.
+# @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+FAILED_ROUNDS = ("no_answer", "failed_after_answer", "child_failed", "refused", "failed", "lock_failed")
 # 숙제 때문에 창을 열지 못한 날이 지난주에 이만큼 이상이면 한 줄로 알린다(execute의 `closed.jsonl`).
 # @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
 CLOSED_DAYS_TO_SHOW = 2
@@ -84,7 +87,13 @@ _CLOSED_WORDS = {"homework_lock_missing": "숙제 잠금 파일 없음", "homewo
 _DECISION_WORDS = {"passed": "무작위보다 나음", "not_passed": "지나지 못함", "worse": "무작위보다 못함(사람이 볼 것)",
                    "undecided": "판정 없이 닫음"}
 _REASON_WORDS = {"few": "모자람", "failures_differ": "실패가 다름"}
-_SKIP_WORDS = {"off": "꺼짐", "busy": "앞 회차가 아직 돎", "weekend": "주말", "view_failed": "보기를 못 씀", "gate_missing": "관문 표시 없음",
+_SKIP_WORDS = {"no_answer": "LLM의 답을 받지 못함", "failed_after_answer": "답을 받은 뒤 실패함",
+               "child_failed": "에이전트가 오류로 끝남", "refused": "회차를 시작하지 못함",
+               "failed": "돌다 실패", "lock_failed": "잠금 파일을 만들지 못함", "stopped": "멈춰 둠", "journal_missing": "시도 기록이 없음",
+               "confirmation_names_not_given": "확인 장부의 자리를 받지 못함",
+               "confirmation_names_missing": "확인 장부의 폴더가 없음",
+               "confirmation_names_unreadable": "확인 장부의 폴더를 읽지 못함", "broken": "기록을 읽지 못함", "off": "꺼짐",
+               "busy": "앞 회차가 아직 돎", "weekend": "주말", "view_failed": "보기를 못 씀", "gate_missing": "관문 표시 없음",
                "gate_broken": "관문 표시 깨짐", "weekly_calls": "이번 주 몫 다 씀", "no_share": "이번 주 몫 다 씀",
                "lists_missing": "고정한 목록이 없음", "lists_broken": "고정한 목록이 깨짐",
                "no_predictions": "이번 분기에 빌릴 예측이 없음", "version_broken": "프롬프트의 판을 읽지 못함", "not_due": "부를 때가 아님"}
@@ -167,7 +176,7 @@ def _skipped(paths: AgentPaths, start: dt.datetime, end: dt.datetime) -> dict[st
                 at = dt.datetime.fromisoformat(str(line.get("at")))
             except ValueError:
                 continue
-            reason = str(line.get("reason"))
+            reason = str(line.get("reason")).partition(":")[0]  # `:` 뒤는 자세한 것(예외 이름, 종료 코드)
             if at.utcoffset() is not None and start <= at < end and reason not in IDLE_SKIPS:
                 found.setdefault(agent, {})[reason] = found.get(agent, {}).get(reason, 0) + 1
     return found
@@ -391,8 +400,11 @@ def summary_text(summary: Mapping[str, Any]) -> str:
     if summary["given_up"]:
         lines.append("지난주에 포기한 할 일: " + ", ".join(f"{agent} {count}개" for agent, count in summary["given_up"].items()))
     for agent, reasons in summary["skipped"].items():
-        lines.append(f"건너뛴 {agent} 회차: " + ", ".join(f"{_SKIP_WORDS.get(reason, '그 밖')} {count}번"
-                                                      for reason, count in sorted(reasons.items())))
+        for label, chosen in (("건너뛴", False), ("답을 받지 못했거나 실패한", True)):
+            words = [f"{_SKIP_WORDS.get(reason, '그 밖')} {count}번" for reason, count in sorted(reasons.items())
+                     if (reason in FAILED_ROUNDS) is chosen]
+            if words:
+                lines.append(f"{label} {agent} 회차: " + ", ".join(words))
     if summary.get("closed"):
         lines.append("제안 실행기가 창을 열지 못한 날: " + ", ".join(
             f"{_CLOSED_WORDS.get(reason, '기록을 읽지 못함')} {count}일" for reason, count in summary["closed"].items()))

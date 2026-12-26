@@ -559,7 +559,8 @@ def test_child_environment_passes_only_allowed(key_env: dict[str, str]) -> None:
     assert child_environment("collect", key_env) == child_environment("collect", key_env, key_names=agent_key_names())
 
 
-@pytest.mark.parametrize("name", ["ROBOFRAMEWORK_ALLOCATION_TRIAL", "ROBOFRAMEWORK_HOLDOUT_DIR",
+@pytest.mark.parametrize("name", ["ROBOFRAMEWORK_ALLOCATION_TRIAL", "ROBOFRAMEWORK_TARGETS_ATTEMPT",
+                                  "ROBOFRAMEWORK_HOLDOUT_DIR",
                                   "ROBOFRAMEWORK_CONFIRMATION_DIR", "ROBOFRAMEWORK_TRADING_DIR",
                                   "ROBOFRAMEWORK_TELEGRAM_DIR", "ROBOFRAMEWORK_FEEDBACK_DIR",
                                   "ROBOFRAMEWORK_TARGETS_DIR"])

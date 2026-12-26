@@ -237,7 +237,7 @@ def allowed_names(job: AgentJob) -> tuple[str, ...]:
     if job.agent == "model":
         names += [_JOURNAL, _CONFIRMATION_NAMES]
     if job.agent == "trade":
-        # 매매 관문과 확인 장부의 폴더는 주지 않는다. 휴장일 파일도 필요 없다(18:25은 어느 날에도 막는 때가 아니다).
+        # 매매 관문과 확인 장부의 폴더는 주지 않는다. 휴장일 파일도 필요 없다(18:25는 어느 날에도 막는 때가 아니다).
         names.append(_JOURNAL)
     if job.agent in ("execute", "model"):
         names.append(_HOLIDAYS)
@@ -318,6 +318,39 @@ def prepare_confirmation_ledger(environ: Mapping[str, str], *, dry_run: bool = F
         f"confirmation ledger folder {folder}: made, empty, mode 700;"
         " if layer 1 candidates were already confirmed, this is the wrong folder"
     ]
+
+
+def layer1_notice(environ: Mapping[str, str]) -> str | None:
+    """모델 에이전트를 켰거나 켤 준비(확인 장부의 폴더)를 했는데 아침 목표의 1층 번호가 없거나 틀리면 알릴 줄. 괜찮으면
+    None이다. 번호의 값은 에이전트에 넘기지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    from roboframework.agents.errors import AgentRefused
+    from roboframework.agents.settings import load_settings
+    from roboframework.services.targets import ATTEMPT_ENV, positive_number
+
+    folder = environ.get(_AGENTS_DIR, "").strip()
+    try:
+        enabled = bool(folder) and load_settings(Path(folder) / "agents.toml").model_agent
+    except AgentRefused:
+        enabled = False  # 틀린 설정이면 회차가 스스로 거절한다.
+    if enabled:
+        state = "the model agent is on"
+    elif environ.get(_CONFIRMATION_NAMES, "").strip():
+        state = "the model agent is being prepared"
+    else:
+        return None
+    try:
+        if positive_number(environ, ATTEMPT_ENV) is not None:
+            return None
+        problem = f"{ATTEMPT_ENV} is not set"
+    except ValueError as error:
+        problem = str(error)
+    return (
+        f"warning: {state} but {problem}, so any experiment that tops the ranking would run the paper account"
+        " from the next morning; set it for the targets service first"
+    )
 
 
 def _refuse_shared_place(folder: Path, environ: Mapping[str, str]) -> None:
@@ -773,6 +806,7 @@ def _status(environ: Mapping[str, str], scheduler: AgentScheduler, now: dt.datet
         "jobs": jobs,
         "compute_lock": None if homework is None else compute_lock_text(homework),
         "executor_closed": executor_closed(environ),
+        **({} if (notice := layer1_notice(environ)) is None else {"layer1_notice": notice}),
     }
 
 
@@ -814,22 +848,29 @@ def run_cli(
             check_environment(env)
             files = build_units(env, python=python, working_dir=working_dir or Path.cwd())
             ledger = prepare_confirmation_ledger(env, dry_run=True)
+            notice = layer1_notice(env)
             if dry_run:
                 commands = scheduler.install_commands()
                 if as_json:
                     shown = {"unit_dir": str(scheduler.directory), "files": files, "commands": commands}
                     if ledger:
                         shown["confirmation_ledger"] = ledger
+                    if notice is not None:
+                        shown["layer1_notice"] = notice
                     say(json.dumps(shown, ensure_ascii=False))
                 else:
                     for name, text in files.items():
                         say(f"# {scheduler.directory / name}\n{text}")
                     for line in ledger:
                         say(f"# {line}")
+                    if notice is not None:
+                        say(f"# {notice}")
                     say("# commands\n" + "\n".join(" ".join(command) for command in commands))
                 return EXIT_OK
             for line in prepare_confirmation_ledger(env):
                 say(line)
+            if notice is not None:
+                say(notice)
             scheduler.install(files)
             say(f"installed {len(files)} units in {scheduler.directory}")
         elif action == "stop":
@@ -868,4 +909,6 @@ def _status_text(report: Mapping[str, Any]) -> str:
     closed = report.get("executor_closed")
     if closed is not None:
         lines.append(f"  실행기가 숙제 때문에 쉼: {closed['text']} ({closed['in_a_row']}번 이어서, 마지막 {closed['at']})")
+    if "layer1_notice" in report:
+        lines.append(f"  {report['layer1_notice']}")
     return "\n".join(lines)

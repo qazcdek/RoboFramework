@@ -336,6 +336,27 @@ def test_target_method_reads_the_optional_allocation(tmp_path: Path) -> None:
         target_method(target)
 
 
+def test_a_fixed_attempt_other_than_the_one_the_policy_learned_is_told(tmp_path: Path) -> None:
+    """굳힌 1층 시도가 운용 정책이 배운 시도와 다르면 한 줄로 알린다. 같거나, 굳히지 않았거나, 모르면 앞과 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
+    """
+    target = tmp_path / "2026-12-29.json"
+    plain = "목표: 강화학습 운용 시도 3번으로 정했다."
+
+    def told(attempt: object, learned_on: object, chosen_by: str = "user") -> str:
+        allocation = {"trial": 3, "learned_on": learned_on}
+        target.write_text(json.dumps({"attempt": attempt, "chosen_by": chosen_by, "allocation": allocation}))
+        return target_method(target)
+
+    assert told(33, {"attempt": 33}) == plain
+    assert told(40, {"attempt": 33}, "ranking") == plain
+    assert told(40, None) == told("40", {"attempt": 33}) == plain
+    assert told(40, {"attempt": 33}) == (
+        plain + "\n주의: 운용 정책은 1층 시도 33번으로 배웠는데, 오늘 예측은 굳힌 시도 40번이다."
+    )
+
+
 def _journal(tmp_path: Path, lines: list[dict]) -> Path:
     path = tmp_path / "journal.jsonl"
     path.write_text("".join(json.dumps(line) + "\n" for line in lines))

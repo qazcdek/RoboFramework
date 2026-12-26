@@ -8,6 +8,7 @@
 """
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -30,6 +31,7 @@ from roboframework.agents.model_view import (
     write_model_view,
 )
 from roboframework.agents.paths import RANDOM_PROPOSER, AgentPaths
+from roboframework.agents.rounds import child_problem, note_refusal, round_exit_code, run_folders
 from roboframework.agents.settings import AgentSettings
 
 # 건너뛴 회차의 기록(`runs/model/skipped.jsonl`).
@@ -79,7 +81,8 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
     에이전트를 부르지 않는다. 쓰면 그 파일의 SHA-256을 `--view-sha256`으로 넘겨 child_env로 부른다. 그 바로 앞에 같은
     보기로 무작위 제안기를 부른다(propose_random). 부를 판은 todays_version이 정하고, 정하지 못하면 VERSION_BROKEN으로
     모델 에이전트만 쉰다. 부르기 바로 앞에 보인 바탕과 판을 SHOWN_FILE에 적는다. 건너뛴 회차는
-    SKIPPED_FILE에 시각과 까닭을 적는다.
+    SKIPPED_FILE에 시각과 까닭을 적는다(잠금 파일을 만들지 못하면 `lock_failed: <예외>`). 부른 자식이 답을 받지 못했으면
+    그 까닭(child_problem)도 적고 `problem`에 싣는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
@@ -90,7 +93,11 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
         reason = "weekend"
     if reason is not None:
         return _skip(paths, now, reason)
-    with file_lock(paths.lock_file(MODEL_ROUND_LOCK), wait=False) as held:
+    with contextlib.ExitStack() as stack:
+        try:
+            held = stack.enter_context(file_lock(paths.lock_file(MODEL_ROUND_LOCK), wait=False))
+        except OSError as error:
+            return _skip(paths, now, f"lock_failed: {type(error).__name__}")
         if not held:
             return _skip(paths, now, "busy")
         return _locked_round(paths, settings, journal_dir, confirmation_dir, now, child_env, spawn or _spawn, allowed)
@@ -148,8 +155,14 @@ def _locked_round(paths: AgentPaths, settings: AgentSettings, journal_dir: Path,
                         "prompt": {"version": version, "written_at": prompt.written_at.isoformat()}})
     argv = [sys.executable, "-m", "roboframework.agents.model", "--prompt-version", str(version),
             "--view-sha256", digest]
+    before = run_folders(paths, "model")
     code = spawn(argv, child_env)
-    return {"view_sha256": digest, "prompt_version": version, "random": proposed, "exit_code": code}
+    result = {"view_sha256": digest, "prompt_version": version, "random": proposed, "exit_code": code}
+    problem = child_problem(paths, "model", before, code)
+    if problem is not None:
+        _skip(paths, now, problem)
+        result["problem"] = problem
+    return result
 
 
 def check_round(*, enabled: bool, journal_dir: Path, confirmation_dir: Path | None) -> dict[str, Any]:
@@ -195,6 +208,8 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     from roboframework.agents.paths import agents_root, prepare_folders
     from roboframework.agents.settings import load_settings
 
+    now = dt.datetime.now(dt.UTC)
+    paths = None  # 켜진 회차일 때만 채운다(거절의 까닭을 남길 자리).
     try:
         journal = env.get("ROBOFRAMEWORK_JOURNAL_DIR", "").strip()
         if not journal or not os.path.isabs(journal):
@@ -206,18 +221,21 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
                                 journal_dir=Path(journal), confirmation_dir=Path(names) if names else None)
             print(json.dumps(shown, ensure_ascii=False))
             return 0 if shown["ready"] else 1
+        refuse_forbidden(env)
+        root = AgentPaths(agents_root(env))
+        settings = load_settings(root.settings_file)
+        paths = root if settings.model_agent else None
         child = child_environment("model", env)
-        paths = AgentPaths(agents_root(env))
-        settings = load_settings(paths.settings_file)
-        prepare_folders(paths)
-        result = model_round(paths, settings, journal_dir=Path(journal),
+        prepare_folders(root)
+        result = model_round(root, settings, journal_dir=Path(journal),
                              confirmation_dir=Path(names) if names else None,
-                             now=dt.datetime.now(dt.UTC), child_env=child)
+                             now=now, child_env=child)
     except (AgentRefused, AgentFileError, OSError, ValueError) as error:
+        note_refusal(paths, "model", now, error)
         print(f"refused: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False))
-    return int(result.get("exit_code", 0))
+    return round_exit_code(result)
 
 
 if __name__ == "__main__":
