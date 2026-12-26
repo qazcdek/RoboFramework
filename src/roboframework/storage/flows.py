@@ -8,6 +8,7 @@
 import enum
 import os
 import re
+from bisect import bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -396,6 +397,62 @@ class FlowStore:
         if table.num_rows == 0:
             return table
         return table.filter(_last_of_each_key(table))
+
+    def read_points(
+        self,
+        market: Market,
+        dataset: FlowDataset,
+        points: Iterable[tuple[str, date, datetime]],
+        *,
+        columns: Sequence[str] | None = None,
+    ) -> pa.Table:
+        """(종목, 날, 시각)마다 그 시각까지 받은 마지막 판 하나. 자리마다 시각이 달라도 한 번에 읽는다.
+
+        판이 없는 자리는 빼고, 찾은 자리는 `as_of` 열과 함께 종목, 날, as_of 차례로 돌려준다.
+
+        @doc: knowledge/semantic/design/Data.md#193-판과-받은-시각
+        """
+        dataset = FlowDataset(dataset)
+        wanted: list[tuple[str, date, datetime]] = []
+        for symbol, day, moment in points:
+            _require_symbol(symbol)
+            require_day(day, "day")
+            wanted.append((symbol, day, require_aware(moment, "as_of").astimezone(UTC)))
+        latest = max((moment for *_, moment in wanted), default=None)
+        if latest is None:
+            table = self._read(market, dataset, None, None, [], None, columns)
+            return table.append_column(pa.field("as_of", START_TYPE), pa.array([], START_TYPE))
+        table = self._read(
+            market,
+            dataset,
+            min(day for _, day, _ in wanted),
+            max(day for _, day, _ in wanted),
+            {symbol for symbol, _, _ in wanted},
+            latest,
+            columns,
+        )
+        versions: dict[tuple[str, date], list[tuple[datetime, int]]] = {}
+        for index, (symbol, day, moment) in enumerate(
+            zip(
+                table["symbol"].to_pylist(),
+                table["day"].to_pylist(),
+                table["received_at"].to_pylist(),
+                strict=True,
+            )
+        ):
+            versions.setdefault((symbol, day), []).append((moment, index))
+        chosen: list[tuple[str, date, datetime, int]] = []
+        for symbol, day, moment in wanted:
+            found = versions.get((symbol, day), [])
+            # 판은 받은 시각 차례라 시각 이하의 마지막 것이 그때 알던 판이다.
+            position = bisect_right([received for received, _ in found], moment)
+            if position:
+                chosen.append((symbol, day, moment, found[position - 1][1]))
+        chosen.sort(key=lambda item: item[:3])
+        result = table.take(pa.array([index for *_, index in chosen], pa.int64()))
+        return result.append_column(
+            pa.field("as_of", START_TYPE), pa.array([item[2] for item in chosen], START_TYPE)
+        )
 
     def history(self, market: Market, dataset: FlowDataset, symbol: str) -> pa.Table:
         """한 종목의 모든 판을 날, 받은 시각 차례로 돌려준다."""

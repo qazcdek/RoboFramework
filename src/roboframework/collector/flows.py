@@ -8,7 +8,7 @@ import json
 import logging
 import os
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -45,6 +45,12 @@ RECHECK_DAYS = 14
 # 날마다의 수집을 켜는 값의 이름. 비었으면 꺼져 있다.
 # @doc: knowledge/semantic/design/Data.md#197-날마다의-수집
 FLOW_SETTING = "ROBOFRAMEWORK_DAILY_FLOWS"
+# 하루 갱신에서 실패한 종목(NOT_READY 포함)이 이 몫을 넘으면 모으기 시작한 날을 적지 않는다.
+# @doc: knowledge/semantic/design/Data.md#197-날마다의-수집
+DAILY_SINCE_FAILURE_SHARE = 0.05
+# 2020년부터 날마다 모은 원주가의 첫날. 그 앞은 채우기(16절)로 옮긴 것이다.
+# @doc: knowledge/semantic/design/Data.md#198-명령
+RAW_COLLECTION_FIRST_DAY = date(2020, 1, 2)
 
 _METHODS = {
     FlowDataset.INVESTOR: "get_investor_trades",
@@ -161,6 +167,7 @@ class FlowResult:
     stale: int = 0
     dropped: int = 0
     universe_partial: bool = False
+    not_ready: int = 0
 
     def summary(self) -> dict[str, object]:
         """한 줄 JSON에 넣을 값."""
@@ -175,6 +182,7 @@ class FlowResult:
             "stale": self.stale,
             "dropped": self.dropped,
             "universe_partial": self.universe_partial,
+            "not_ready": self.not_ready,
         }
 
 
@@ -193,6 +201,7 @@ class _Totals:
     confirmed: int = 0
     stale: int = 0
     dropped: int = 0
+    not_ready: int = 0
     failed: list[str] = field(default_factory=list)
 
 
@@ -227,6 +236,82 @@ def flow_targets(
         )
     partial = listed is None or listed.coverage.partial
     return tuple(found[symbol] for symbol in sorted(found)), latest, partial
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FlowGaps:
+    """받은 기간 안에서 원주가에 거래가 있는데 자료의 줄이 없는 날의 수와, 2020년 앞 원주가가 없는 종목.
+
+    @doc: knowledge/semantic/design/Data.md#198-명령
+    """
+
+    dataset: FlowDataset
+    checked: int
+    missing: Mapping[str, int]
+    unmigrated: tuple[str, ...]
+
+    def summary(self) -> dict[str, object]:
+        """한 줄 JSON에 넣을 값. 빠진 날이 많은 종목부터 적는다."""
+        ordered = sorted(self.missing.items(), key=lambda item: (-item[1], item[0]))
+        return {
+            "dataset": self.dataset.value,
+            "checked": self.checked,
+            "missing_days": sum(self.missing.values()),
+            "missing_symbols": dict(ordered),
+            "unmigrated": list(self.unmigrated),
+        }
+
+
+def flow_gaps(
+    data_dir: str | os.PathLike[str],
+    market: Market,
+    dataset: FlowDataset = FlowDataset.INVESTOR,
+    *,
+    first_day: date = FLOW_FIRST_DAY,
+    migrated_from: date = RAW_COLLECTION_FIRST_DAY,
+) -> FlowGaps:
+    """원주가와 견줘 받은 기간 안의 빠진 날을 종목마다 센다. 공급원을 부르지 않는다.
+
+    원주가의 첫날이 migrated_from(2020년부터 모은 원주가의 첫날)인 종목은 그 앞의 원주가를
+    옮기지 않았을 수 있어 unmigrated로 따로 낸다. 채우기는 이 종목들을 그날 새로 상장한 것으로 본다.
+
+    @doc: knowledge/semantic/design/Data.md#198-명령
+    """
+    dataset = FlowDataset(dataset)
+    raw = RawDailyBarStore(data_dir)
+    ranges = raw.listed_ranges(market)
+    earliest = min((first for first, _ in ranges.values()), default=None)
+    unmigrated = tuple(
+        sorted(
+            instrument.symbol
+            for instrument, (first, _) in ranges.items()
+            if earliest is not None and earliest < migrated_from and first == migrated_from
+        )
+    )
+    latest = max((last for _, last in ranges.values()), default=None)
+    progress = FlowProgressLog(data_dir).read(market, dataset)
+    store = FlowStore(data_dir)
+    missing: dict[str, int] = {}
+    checked = 0
+    if latest is None or progress.symbols is None:
+        return FlowGaps(dataset=dataset, checked=0, missing={}, unmigrated=unmigrated)
+    covered = progress.symbols
+    for year in range(first_day.year, latest.year + 1):
+        start, end = max(first_day, date(year, 1, 1)), min(latest, date(year, 12, 31))
+        if start > end:
+            continue
+        bars = raw.read_bar_columns(market, start, end, sorted(covered))
+        stored = store.read_table(market, dataset, start, end, symbols=sorted(covered), columns=[])
+        have = set(zip(stored["symbol"].to_pylist(), stored["day"].to_pylist(), strict=True))
+        symbols = [instrument.symbol for instrument in bars.instruments]
+        for code, day in zip(bars.instrument.tolist(), bars.day.tolist(), strict=True):
+            symbol = symbols[code]
+            if not covered[symbol].covers(day):
+                continue
+            checked += 1
+            if (symbol, day) not in have:
+                missing[symbol] = missing.get(symbol, 0) + 1
+    return FlowGaps(dataset=dataset, checked=checked, missing=missing, unmigrated=unmigrated)
 
 
 def flow_datasets_setting(text: str | None) -> tuple[FlowDataset, ...]:
@@ -356,7 +441,9 @@ class FlowCollector:
             )
             asks.append((target, [(start, last)]))
         result = self._run(source, dataset, guard, asks, None, False, since)
-        if result.finished:
+        # 실패가 많은 날은 모으기 시작한 날로 적지 않는다. 다음 날의 갱신이 다시 정한다.
+        failures = len(result.failed) + result.not_ready
+        if result.finished and failures <= DAILY_SINCE_FAILURE_SHARE * len(asks):
             guard.storage(lambda: self._progress.start_daily(self._market, dataset, latest))
         return result
 
@@ -387,7 +474,9 @@ class FlowCollector:
                     try:
                         fetch, dropped = self._fetch(fetch_rows, dataset, guard, target, start, end)
                     except MarketDataError as error:
-                        if error.kind is not FailureKind.NOT_READY:
+                        if error.kind is FailureKind.NOT_READY:
+                            totals.not_ready += 1
+                        else:
                             totals.failed.append(symbol)
                         break
                     totals.windows += 1
@@ -427,6 +516,7 @@ class FlowCollector:
             confirmed=totals.confirmed,
             stale=totals.stale,
             dropped=totals.dropped,
+            not_ready=totals.not_ready,
             universe_partial=partial,
         )
 
@@ -601,7 +691,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m roboframework.collector.flows",
         description="투자자별 매매, 공매도, 신용 잔고, 대차 거래를 채우거나 더한다(Data.md 19절).",
     )
-    parser.add_argument("target", choices=("backfill", "update"))
+    parser.add_argument("target", choices=("backfill", "update", "check"))
     parser.add_argument(
         "--dataset",
         action="append",
@@ -609,7 +699,7 @@ def _parser() -> argparse.ArgumentParser:
         help="받을 자료. 여러 번 줄 수 있다. 주지 않으면 넷 모두",
     )
     parser.add_argument("--data-dir", required=True, type=Path)
-    parser.add_argument("--token-path", required=True, type=Path)
+    parser.add_argument("--token-path", type=Path, help="backfill과 update에 꼭 준다")
     parser.add_argument("--call-interval", type=float, default=0.1)
     parser.add_argument("--window", type=_clock_range, default=(time(23), time(6, 30)))
     parser.add_argument("--no-weekends", action="store_true")
@@ -631,9 +721,19 @@ def main(
     """
     from roboframework.collector.backfill import _live_source, _MissingKey
 
-    args = _parser().parse_args(argv)
-    chosen = args.dataset or ["all"]
+    parser = _parser()
+    args = parser.parse_args(argv)
+    chosen = args.dataset or (["investor"] if args.target == "check" else ["all"])
     datasets = FLOW_ORDER if "all" in chosen else flow_datasets_setting(",".join(chosen))
+    if args.target == "check":
+        reports = [
+            flow_gaps(args.data_dir, Market.KR, dataset, first_day=args.first_day).summary()
+            for dataset in datasets
+        ]
+        print(json.dumps(reports, ensure_ascii=False))
+        return _EXIT_FINISHED
+    if args.token_path is None:
+        parser.error("--token-path is required for backfill and update")
     factory = source_factory if source_factory is not None else _live_source
     try:
         source = factory(args.token_path, args.call_interval)

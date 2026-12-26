@@ -13,6 +13,7 @@ from types import MappingProxyType
 import pytest
 
 from roboframework.collector.flows import (
+    DAILY_SINCE_FAILURE_SHARE,
     FLOW_ORDER,
     FLOW_SETTING,
     FLOW_WINDOW_DAYS,
@@ -20,6 +21,7 @@ from roboframework.collector.flows import (
     FlowCollector,
     FlowWindow,
     flow_datasets_setting,
+    flow_gaps,
     flow_row,
     flow_targets,
     main,
@@ -103,12 +105,14 @@ class _Source:
         self.honest = honest
         self.version = 0
         self.late_from: date | None = None
+        self.skip: set[date] = set()
         self.fail: Callable[[str, str], MarketDataError | Exception | None] = lambda *_: None
 
     def _days(self, symbol: str, start: date, end: date, last: date | None) -> list[date]:
         days = _weekdays(start, min(end, date(2020, 3, 31)))
         if self.late_from is not None:
             days = [day for day in days if day < self.late_from]
+        days = [day for day in days if day not in self.skip]
         if self.honest and last is not None:
             days = [day for day in days if day <= last]
         return days
@@ -517,3 +521,94 @@ def test_receipt_times_are_utc_aware(tmp_path: Path) -> None:
     )
     table = FlowStore(tmp_path).read_table(KR, FlowDataset.SHORT_SALE)
     assert set(table.column("received_at").to_pylist()) == {moment.astimezone(UTC)}
+
+
+def test_a_day_of_many_failures_does_not_start_daily(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#197-날마다의-수집"""
+    _make_raw(tmp_path)
+    source = _Source()
+    source.fail = lambda _, symbol: (
+        MarketDataError("late", kind=FailureKind.NOT_READY, code="N") if symbol == NEW else None
+    )
+    collector = _collector(tmp_path, _Clock(datetime(2020, 2, 28, 20, tzinfo=KR.timezone)))
+    [result] = collector.update(source, [FlowDataset.CREDIT])
+    # NOT_READY는 실패한 종목이 아니지만 세어 결과에 낸다.
+    assert result.finished and result.failed == () and result.not_ready == 1
+    assert result.summary()["not_ready"] == 1
+    log = FlowProgressLog(tmp_path)
+    assert 1 > DAILY_SINCE_FAILURE_SHARE * 2
+    assert log.read(KR, FlowDataset.CREDIT).daily_since is None
+    source.fail = lambda *_: None
+    [again] = collector.update(source, [FlowDataset.CREDIT])
+    assert again.not_ready == 0
+    assert log.read(KR, FlowDataset.CREDIT).daily_since == LAST_DAY
+
+
+def test_points_read_the_version_known_at_each_moment(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#193-판과-받은-시각"""
+    _make_raw(tmp_path)
+    source = _Source()
+    early = datetime(2020, 2, 28, 20, tzinfo=KR.timezone)
+    clock = _Clock(early)
+    collector = _collector(tmp_path, clock)
+    collector.update(source, [FlowDataset.CREDIT])
+    source.version = 1
+    late = datetime(2020, 3, 2, 20, tzinfo=KR.timezone)
+    clock.now = late
+    collector.update(source, [FlowDataset.CREDIT])
+    day = LAST_DAY - timedelta(days=1)
+    store = FlowStore(tmp_path)
+    table = store.read_points(
+        KR,
+        FlowDataset.CREDIT,
+        [
+            (LISTED, day, late + timedelta(hours=1)),
+            (LISTED, day, early + timedelta(hours=1)),
+            (LISTED, day, early - timedelta(days=1)),  # 그때는 판이 없다.
+            (NEW, LAST_DAY, late + timedelta(hours=1)),
+        ],
+        columns=["loan_new_qty"],
+    )
+    rows = list(
+        zip(
+            table.column("symbol").to_pylist(),
+            table.column("as_of").to_pylist(),
+            table.column("loan_new_qty").to_pylist(),
+            strict=True,
+        )
+    )
+    assert [(symbol, qty) for symbol, _, qty in rows] == [(LISTED, 0), (LISTED, 1), (NEW, 1)]
+    assert rows[0][1] < rows[1][1]
+    assert store.read_points(KR, FlowDataset.CREDIT, []).num_rows == 0
+
+
+def test_gaps_count_missing_days_against_raw_prices(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#198-명령"""
+    _make_raw(tmp_path)
+    # 2020년 앞의 원주가를 옮긴 것은 005930뿐이다.
+    RawDailyBarStore(tmp_path).replace_day(
+        KR,
+        date(2019, 12, 30),
+        [_bar(LISTED, date(2019, 12, 30))],
+        listed_shares={_stock(LISTED): 1_000},
+    )
+    source = _Source()
+    hole = date(2020, 1, 15)
+    source.skip = {hole, LAST_DAY}
+    _collector(tmp_path, _Clock(NIGHT)).backfill(
+        source, FlowDataset.INVESTOR, first_day=date(2019, 12, 1)
+    )
+    gaps = flow_gaps(tmp_path, KR, first_day=date(2019, 12, 1))
+    # 마지막 14일은 받은 기간 밖이라 세지 않는다.
+    assert gaps.missing == {LISTED: 1}
+    assert gaps.unmigrated == (DELISTED,)
+    assert gaps.checked > 0
+    code = main(["check", "--data-dir", str(tmp_path), "--first-day", "2019-12-01"])
+    assert code == 0
+    [report] = json.loads(capsys.readouterr().out)
+    assert report["dataset"] == "investor" and report["missing_days"] == 1
+    assert report["missing_symbols"] == {LISTED: 1} and report["unmigrated"] == [DELISTED]
+    with pytest.raises(SystemExit):
+        main(["update", "--data-dir", str(tmp_path)])

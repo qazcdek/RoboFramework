@@ -165,12 +165,16 @@ class _Context(NamedTuple):
 
 
 class _Periods(NamedTuple):
-    """이번 끝날에 끝나는, 당기와 누적으로 고른 기간의 첫날(없으면 None)과 보고서 길이에 맞는지."""
+    """이번 끝날에 끝나는, 당기와 누적으로 고른 기간의 첫날(없으면 None)과 보고서 길이에 맞는지.
+
+    quarters는 이번 끝날에 끝나는 석 달 길이 기간의 첫날 모두(이른 차례)다. 둘 이상이면 값이 같은지 본다.
+    """
 
     end: date
     current: date | None
     cumulative: date | None
     report_length_ok: bool
+    quarters: tuple[date, ...] = ()
 
 
 class _Conflict(ValueError):
@@ -476,16 +480,17 @@ def _check_period(
             f"longest period ending {period_end} is {days(longest)} days, longer than a {report.name} report ({low}~{high})"
         )
     fits = low <= days(longest)
-    quarter = next((start for start in starts if _QUARTER[0] <= days(start) <= _QUARTER[1]), None)
+    quarters = tuple(start for start in starts if _QUARTER[0] <= days(start) <= _QUARTER[1])
+    quarter = quarters[0] if quarters else None
     if report is DartReport.ANNUAL:
         # 사업보고서: 한 해(또는 그보다 짧은 회계연도 전체)가 당기이고 누적은 없다.
-        return _Periods(period_end, longest, None, fits)
+        return _Periods(period_end, longest, None, fits, quarters)
     if report is DartReport.Q1:
         current = quarter if quarter is not None else (longest if days(longest) < _QUARTER[0] else None)
-        return _Periods(period_end, current, current, fits)
+        return _Periods(period_end, current, current, fits, quarters)
     # 반기·3분기: 석 달치가 당기, 회계연도의 처음부터가 누적(짧은 회계연도면 그보다 짧은 기간).
     cumulative = longest if days(longest) > _QUARTER[1] else None
-    return _Periods(period_end, quarter, cumulative, fits)
+    return _Periods(period_end, quarter, cumulative, fits, quarters)
 
 
 def _document_period_end(
@@ -622,7 +627,16 @@ def _amounts(
     def during(start: date | None) -> tuple[int | None, str | None]:
         if start is None:
             return None, None
-        return _one([f for f in mine if f.context.start == start], what)
+        value, currency = _one([f for f in mine if f.context.start == start], what)
+        if value is not None and start in periods.quarters:
+            # 이번 끝날에 끝나는 다른 석 달 기간에 다른 값이 있으면 어느 것이 석 달치인지 모른다.
+            for other in periods.quarters:
+                if other == start:
+                    continue
+                theirs = _one([f for f in mine if f.context.start == other], what)
+                if theirs[0] is not None and theirs != (value, currency):
+                    raise _Conflict(f"{what} has different values for two three-month periods ending {periods.end}")
+        return value, currency
 
     current, currency = during(periods.current)
     cumulative, cumulative_currency = during(periods.cumulative)
@@ -656,14 +670,13 @@ def _pick(
     except _Conflict as conflict:
         return (*unknown, str(conflict))
     if standard:
-        (first, concept), *others = standard
-        for amounts, other in others:
-            for mine, theirs in zip(first, amounts, strict=True):
-                if mine is not None and theirs is not None and mine != theirs:
-                    return (*unknown, f"{concept} and {other} disagree")
-        return first[0], first[1], first[2], concept, None
+        merged, disagree = _merge(standard)
+        if disagree is not None:
+            return (*unknown, f"{disagree[0]} and {disagree[1]} disagree")
+        assert merged is not None
+        return (*merged, None)
     wanted = _LABELS[item]
-    picked: dict[tuple[int | None, int | None, str | None], str] = {}
+    picked: list[tuple[tuple[int | None, int | None, str | None], str]] = []
     try:
         for (family, prefix, local), found in sorted(facts.items()):
             concept = f"{prefix}_{local}"
@@ -671,12 +684,38 @@ def _pick(
                 continue
             amounts = _amounts(item, basis, periods, found, concept)
             if amounts[0] is not None or amounts[1] is not None:
-                picked.setdefault(amounts, concept)
+                picked.append((amounts, concept))
     except _Conflict as conflict:
         return (*unknown, str(conflict))
     if not picked:
         return (*unknown, None)
-    if len(picked) > 1:
-        return (*unknown, "company accounts " + " and ".join(sorted(picked.values())) + " disagree")
-    ((current, cumulative, currency), concept), = picked.items()
-    return current, cumulative, currency, concept, None
+    merged, disagree = _merge(picked)
+    if disagree is not None:
+        return (*unknown, f"company accounts {disagree[0]} and {disagree[1]} disagree")
+    assert merged is not None
+    return (*merged, None)
+
+
+def _merge(
+    candidates: list[tuple[tuple[int | None, int | None, str | None], str]],
+) -> tuple[tuple[int | None, int | None, str | None, str] | None, tuple[str, str] | None]:
+    """같은 뜻의 개념들을 차례로 합친다: 겹치는 칸(당기, 누적, 통화)이 다르면 (None, (앞, 뒤)), 아니면 앞의 값에
+    빈 칸만 뒤의 값으로 채워 ((당기, 누적, 통화, 개념), None). 빈 칸을 채운 개념은 `+`로 잇는다."""
+    (first, concept), *others = candidates
+    values = list(first)
+    used = [concept]
+    for amounts, other in others:
+        for mine, theirs in zip(values[:2], amounts[:2], strict=True):
+            if mine is not None and theirs is not None and mine != theirs:
+                return None, (concept, other)
+        if values[2] is not None and amounts[2] is not None and values[2] != amounts[2]:
+            return None, ("+".join(used), other)
+        filled = False
+        for index in (0, 1):
+            if values[index] is None and amounts[index] is not None:
+                values[index] = amounts[index]
+                filled = True
+        if filled:
+            values[2] = values[2] or amounts[2]
+            used.append(other)
+    return (values[0], values[1], values[2], "+".join(used)), None

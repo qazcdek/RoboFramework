@@ -900,3 +900,96 @@ def test_compare_command_hides_the_key(capsys: pytest.CaptureFixture[str]) -> No
     captured = capsys.readouterr()
     assert "not a whole number" in captured.err and "***" in captured.err
     assert KEY not in captured.err and KEY not in captured.out
+
+
+def _two_quarters(q: str, q2: str, half: str | None = "500") -> dict:
+    """반기 파일: 끝날이 같은 석 달 기간 둘(91일 Q와 92일 Q2)과 누적."""
+    contexts = (
+        _context("I", "ConsolidatedMember", end="2023-06-30")
+        + _context("Q", "ConsolidatedMember", start="2023-04-01", end="2023-06-30")
+        + _context("Q2", "ConsolidatedMember", start="2023-03-31", end="2023-06-30")
+        + _context("H", "ConsolidatedMember", start="2023-01-01", end="2023-06-30")
+    )
+    facts = _fact("ifrs-full:Assets", "I", "77")
+    if q:
+        facts += _fact("ifrs-full:Revenue", "Q", q)
+    if q2:
+        facts += _fact("ifrs-full:Revenue", "Q2", q2)
+    if half is not None:
+        facts += _fact("ifrs-full:Revenue", "H", half)
+    source, _ = _source(_ok(_zip(_instance(facts, contexts=contexts))))
+    return _table(source.get_xbrl_accounts(FIRST, DartReport.HALF))
+
+
+def test_two_three_month_periods_must_agree() -> None:
+    """이번 끝날에 끝나는 석 달 기간이 둘이고 값이 다르면 그 계정만 모름, 같거나 한쪽만 있으면 이른 시작의 기간을 쓴다.
+
+    @doc: knowledge/semantic/design/Connectors.md#67-dart-xbrl-원본-재무
+    """
+    consolidated = DartStatementBasis.CONSOLIDATED
+    revenue = _two_quarters("300", "301")[consolidated, DartXbrlItem.REVENUE]
+    assert (revenue.current_amount, revenue.current_cumulative_amount) == (None, None)
+    assert revenue.problem == "ifrs-full_Revenue has different values for two three-month periods ending 2023-06-30"
+    rows = _two_quarters("300", "300")
+    revenue = rows[consolidated, DartXbrlItem.REVENUE]
+    assert (revenue.current_amount, revenue.current_cumulative_amount, revenue.problem) == (300, 500, None)
+    # 가장 이른 시작(3월 31일, 92일)의 기간이 당기다.
+    assert (revenue.current_start, revenue.current_days) == (date(2023, 3, 31), 92)
+    assert rows[consolidated, DartXbrlItem.TOTAL_ASSETS].problem is None
+    # 다른 석 달 기간에만 값이 있으면 견줄 것이 없다.
+    revenue = _two_quarters("", "300")[consolidated, DartXbrlItem.REVENUE]
+    assert (revenue.current_amount, revenue.problem) == (300, None)
+    revenue = _two_quarters("300", "")[consolidated, DartXbrlItem.REVENUE]
+    assert (revenue.current_amount, revenue.problem) == (None, None)
+    assert revenue.current_cumulative_amount == 500
+
+
+def test_split_concepts_fill_each_others_empty_column() -> None:
+    """같은 뜻의 두 개념이 당기와 누적을 나눠 가지면 빈 칸을 채우고 개념을 +로 잇는다. 겹치는 칸이 다르면 모름.
+
+    @doc: knowledge/semantic/design/Connectors.md#67-dart-xbrl-원본-재무
+    """
+    consolidated = DartStatementBasis.CONSOLIDATED
+    contexts = (
+        _context("I", "ConsolidatedMember", end="2023-06-30")
+        + _context("Q", "ConsolidatedMember", start="2023-04-01", end="2023-06-30")
+        + _context("H", "ConsolidatedMember", start="2023-01-01", end="2023-06-30")
+    )
+
+    def operating(facts: str, labels: bytes | None = None):
+        facts = _fact("ifrs-full:Assets", "I", "77") + facts
+        instance = _instance(facts, contexts=contexts).replace(
+            b'<xbrli:unit id="KRW">', b'<xbrli:unit id="USD"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit><xbrli:unit id="KRW">', 1
+        )
+        source, _ = _source(_ok(_zip(instance, labels)))
+        rows = _table(source.get_xbrl_accounts(FIRST, DartReport.HALF))
+        return rows[consolidated, DartXbrlItem.OPERATING_INCOME], rows[consolidated, DartXbrlItem.REVENUE]
+
+    split, _ = operating(_fact("dart:OperatingIncomeLoss", "Q", "40") + _fact("ifrs-full:ProfitLossFromOperatingActivities", "H", "90"))
+    assert (split.current_amount, split.current_cumulative_amount, split.currency) == (40, 90, "KRW")
+    assert split.concept == "dart_OperatingIncomeLoss+ifrs-full_ProfitLossFromOperatingActivities"
+    assert (split.current_days, split.cumulative_days, split.problem) == (91, 181, None)
+    # 뒤의 개념이 빈 칸만 채우고 겹치는 칸은 같으면 앞의 값.
+    same, _ = operating(
+        _fact("dart:OperatingIncomeLoss", "Q", "40")
+        + _fact("ifrs-full:ProfitLossFromOperatingActivities", "Q", "40")
+        + _fact("ifrs-full:ProfitLossFromOperatingActivities", "H", "90")
+    )
+    assert (same.current_amount, same.current_cumulative_amount) == (40, 90)
+    assert same.concept == "dart_OperatingIncomeLoss+ifrs-full_ProfitLossFromOperatingActivities"
+    # 겹치는 칸이 다르면 나눠 가진 칸이 있어도 모름.
+    differ, _ = operating(
+        _fact("dart:OperatingIncomeLoss", "Q", "40")
+        + _fact("ifrs-full:ProfitLossFromOperatingActivities", "Q", "41")
+        + _fact("ifrs-full:ProfitLossFromOperatingActivities", "H", "90")
+    )
+    assert (differ.current_amount, differ.concept) == (None, None)
+    assert differ.problem == "dart_OperatingIncomeLoss and ifrs-full_ProfitLossFromOperatingActivities disagree"
+    # 통화가 다르면 모름.
+    money, _ = operating(_fact("dart:OperatingIncomeLoss", "Q", "40") + _fact("ifrs-full:ProfitLossFromOperatingActivities", "H", "90", unit="USD"))
+    assert money.current_amount is None and "disagree" in (money.problem or "")
+    # 이름표로 찾은 회사 계정 둘도 같다.
+    labels = _labels({"entity00164742_SalesA": "매출액", "entity00164742_SalesB": "매출액"})
+    _, revenue = operating(_fact("entity00164742:SalesA", "Q", "300") + _fact("entity00164742:SalesB", "H", "500"), labels)
+    assert (revenue.current_amount, revenue.current_cumulative_amount) == (300, 500)
+    assert revenue.concept == "entity00164742_SalesA+entity00164742_SalesB"
