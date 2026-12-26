@@ -54,6 +54,8 @@ _STOCK = re.compile(r"[0-9A-Z]{6}")
 _REPORT_NAME = re.compile(
     r"^((?:\[[^\]]*\]\s*)*)(사업보고서|반기보고서|분기보고서)\s*\(([0-9]{4})\.([0-9]{2})\)\s*$"
 )
+_PREFIX = re.compile(r"\[([^\]]*)\]")
+_ATTACHMENT_PREFIXES = frozenset({"첨부추가", "첨부정정"})
 _ROW_GROUP_SIZE = 50_000
 _INT_LIMIT = 2**63
 _KEY = ("corp_code", "business_year", "report")
@@ -344,6 +346,7 @@ class ReportEdition:
     first_receipt_no: str
     sequence: int
     first_listed: bool = True
+    attachment_only: bool = False
 
     @property
     def group(self) -> tuple[str, str, int, int]:
@@ -460,8 +463,15 @@ def report_editions(rows: Iterable[DisclosureRow]) -> dict[str, ReportEdition]:
                 sequence=sequence,
                 # 앞말이 없는 판이 목록에 없으면 가장 이른 정정판을 처음 판으로 둔 것이다.
                 first_listed=plain is not None,
+                attachment_only=_is_attachment(row.report_name),
             )
     return found
+
+
+def _is_attachment(name: str) -> bool:
+    """앞말이 있고 모두 첨부추가나 첨부정정인지(본문의 숫자는 대개 그대로다)."""
+    prefixes = {text.strip() for text in _PREFIX.findall(name)}
+    return bool(prefixes) and prefixes <= _ATTACHMENT_PREFIXES
 
 
 def edition_groups(
@@ -1019,6 +1029,24 @@ class CompanyStore:
             table["corp_code"].to_pylist(), table["confirmed_at"].to_pylist(), strict=True
         ):
             found[corp] = max(moment, found.get(corp, moment))
+        return found
+
+    def fiscal_month_changes(self, market: Market) -> dict[str, datetime]:
+        """지금 결산월이 그 앞에 쓰던 값(앞의 줄, 처음이면 12월로 본 것)과 달라진 회사와 그것을 안 시각."""
+        path = market_folder(self._data_dir, _KIND, market) / "companies.parquet"
+        if not path.exists():
+            return {}
+        table = read_table(
+            path, _COMPANY_SCHEMA, columns=["corp_code", "fiscal_month", "received_at"]
+        )
+        months: dict[str, int] = {}
+        found: dict[str, datetime] = {}
+        # 파일은 회사, 받은 시각 차례다.
+        for row in table.to_pylist():
+            corp, month = row["corp_code"], row["fiscal_month"]
+            if month != months.get(corp, 12):
+                found[corp] = row["received_at"]
+            months[corp] = month
         return found
 
     def read(self, market: Market, *, as_of: datetime | None = None) -> dict[str, CompanyProfile]:

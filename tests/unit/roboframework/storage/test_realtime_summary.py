@@ -117,13 +117,15 @@ def fill(data_dir: Path, *, merge: bool = True) -> dict[str, int]:
             trade("005930", at(15, 19)),
             trade("005930", at(15, 30)),
             trade("000660", at(10, 0)),
+            trade("000660", at(15, 30)),
+            book("000660", at(15, 29)),
             book("005930", at(15, 35)),
             tick(at(15, 31)),
         ],
     )
     if merge:
         store.merge_day(KR, DAY)
-    return {"index": 2, "order_book": 3, "trade": 7}
+    return {"index": 2, "order_book": 4, "trade": 8}
 
 
 def log(data_dir: Path, **changes: object) -> RealtimeDayRecord:
@@ -134,7 +136,7 @@ def log(data_dir: Path, **changes: object) -> RealtimeDayRecord:
         "started_at": at(8, 30),
         "finished_at": at(15, 40),
         "saved_at": at(15, 40),
-        "rows": {"index": 2, "order_book": 3, "trade": 7},
+        "rows": {"index": 2, "order_book": 4, "trade": 8},
     }
     values.update(changes)
     record = RealtimeDayRecord(**values)
@@ -177,9 +179,9 @@ def test_clean_day_is_ok_and_counts_rows_per_session_and_key(tmp_path: Path) -> 
     assert (live.first_received, live.last_received) == (at(8, 40), at(15, 35))
     assert (paper.session, paper.rows["trade"], paper.first_received, paper.last_received) == (
         "PAPER",
-        2,
+        3,
         at(9, 0, 2),
-        at(10, 0),
+        at(15, 30),
     )
     by_key = {(item.session, item.key): item for item in summary.keys}
     samsung = by_key[("LIVE", "005930")]
@@ -367,6 +369,188 @@ def test_one_error_of_a_blocking_kind_blocks(tmp_path: Path, kind: str) -> None:
     assert not summary.deploy_ok
 
 
+def fill_to_the_close(data_dir: Path, *, stops: dict[tuple[str, str], datetime]) -> dict[str, int]:
+    """등록한 모든 것이 10분마다 15:30까지 온 날. stops는 (종류, 키)가 끊긴 때다(그때부터 줄이 없음).
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    counts = {"index": 0, "order_book": 0, "trade": 0}
+    items: list[object] = []
+    for minutes in range(0, 391, 10):
+        moment = at(9 + minutes // 60, minutes % 60, 5)
+        for selection in (*SELECTIONS, OTHER_TRADE):
+            kind, key = selection.channel, selection.key
+            stop = stops.get((kind, key))
+            if stop is not None and moment >= stop:
+                continue
+            counts[kind] += 1
+            if kind == "index":
+                items.append(tick(moment))
+            else:
+                items.append((trade if kind == "trade" else book)(key, moment))
+    RealtimeStore(data_dir).append(KR, DAY, items)
+    return counts
+
+
+OTHER_TRADE = RealtimeSelection(session="PAPER", channel="trade", key="035420", reason="turnover")
+ALL = (*SELECTIONS, OTHER_TRADE)
+NEVER = at(0)
+
+
+def judge(
+    data_dir: Path,
+    *,
+    errors: dict[str, int],
+    gaps: tuple[RealtimeGap, ...] = (),
+    stops: dict[tuple[str, str], datetime] | None = None,
+) -> realtime_summary.RealtimeDaySummary:
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
+    rows = fill_to_the_close(data_dir, stops=stops or {})
+    log(data_dir, selections=ALL, rows=rows, errors=errors, gaps=gaps)
+    return summarize_realtime_day(data_dir, KR, DAY)
+
+
+def gap(session: str, start: datetime, end: datetime | None, reason: str = "AUTH") -> RealtimeGap:
+    """@doc: knowledge/semantic/design/Data.md#10-테스트"""
+    return RealtimeGap(session=session, start=start, end=end, reason=reason)
+
+
+def test_unknown_explained_by_one_rejected_registration_is_a_note(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
+    rejected = (gap("PAPER", at(8, 30, 2), None, "REJECTED trade 000660"),)
+    stops = {("trade", "000660"): NEVER}
+
+    summary = judge(tmp_path / "one", errors={"UNKNOWN": 1}, gaps=rejected, stops=stops)
+    assert summary.blocking == ()
+    assert "UNKNOWN 1 explained by rejected registrations" in summary.notes
+    assert "rejected: PAPER trade 000660" in summary.notes
+
+    # 거부보다 많은 UNKNOWN은 남은 수로 막는다.
+    more = judge(tmp_path / "more", errors={"UNKNOWN": 3}, gaps=rejected, stops=stops)
+    assert more.blocking == ("UNKNOWN=2",)
+
+
+def test_rejections_of_everything_in_a_channel_do_not_explain_unknown(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
+    # 지수는 하나뿐인 등록이 거부되었다. 종목의 줄은 모두 온다.
+    index = judge(
+        tmp_path / "index",
+        errors={"UNKNOWN": 1},
+        gaps=(gap("LIVE", at(8, 30, 1), None, "REJECTED index KOSPI"),),
+        stops={("index", "KOSPI"): NEVER},
+    )
+    assert index.blocking == ("UNKNOWN=1", "no_rows")
+
+    # 옛 연결: 11시에 다시 붙을 때 접속 키가 거절되어 PAPER의 등록이 모두 거부로 적혔다. 앞의 줄은 있다.
+    paper = [item for item in ALL if item.session == "PAPER"]
+    old = judge(
+        tmp_path / "old",
+        errors={"UNKNOWN": 3, "TRANSIENT": 1},
+        gaps=tuple(
+            gap("PAPER", at(11), None, f"REJECTED {item.channel} {item.key}") for item in paper
+        ),
+        stops={(item.channel, item.key): at(11) for item in paper},
+    )
+    assert old.blocking == ("UNKNOWN=3", "stopped=2")
+
+
+def test_a_session_without_rows_blocks_even_if_the_other_has_them(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
+    paper = [item for item in ALL if item.session == "PAPER"]
+    whole = judge(tmp_path / "whole", errors={}, stops={(s.channel, s.key): NEVER for s in paper})
+    assert whole.stored_rows["trade"] > 0 and whole.stored_rows["order_book"] > 0
+    assert whole.blocking == ("no_rows",)
+    assert "sessions without rows: PAPER order_book, PAPER trade" in whole.notes
+
+    one_kind = judge(tmp_path / "kind", errors={}, stops={("order_book", "000660"): NEVER})
+    assert one_kind.blocking == ("no_rows",)
+    assert "sessions without rows: PAPER order_book" in one_kind.notes
+
+
+def test_auth_that_recovered_and_kept_receiving_is_a_note(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
+    summary = judge(
+        tmp_path / "live", errors={"AUTH": 4}, gaps=(gap("LIVE", at(8, 30), at(9, 50)),)
+    )
+    assert summary.blocking == ()
+    assert "AUTH 4 recovered, rows continued (LIVE)" in summary.notes
+
+    # 거절된 채 죽어 구간이 닫히지 않았고, 다시 뜬 뒤 받았다.
+    restarted = judge(
+        tmp_path / "restart",
+        errors={"AUTH": 1},
+        gaps=(gap("LIVE", at(8, 30), None), gap("LIVE", at(8, 40), at(8, 50), "restart")),
+    )
+    assert restarted.blocking == ()
+
+
+def test_a_session_and_channel_that_stops_before_the_close_blocks(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
+    # 체결은 종가 단일가(15:30)의 줄이 있어야 한다. 호가와 지수는 15:25 뒤의 줄이면 된다.
+    trades = judge(tmp_path / "trade", errors={}, stops={("trade", "005930"): at(15, 26)})
+    assert trades.blocking == ("stopped=1",)
+    assert "stopped: LIVE trade last 15:20:05" in trades.notes
+    index = judge(tmp_path / "index", errors={}, stops={("index", "KOSPI"): at(11)})
+    assert index.blocking == ("stopped=1",)
+    # 세션의 다른 종목이 끝까지 왔으면 종목 하나의 조용함은 막지 않는다.
+    one = judge(tmp_path / "one", errors={}, stops={("trade", "000660"): at(11)})
+    assert one.blocking == ()
+
+
+@pytest.mark.parametrize(
+    ("finished", "blocking"),
+    [
+        # 합치기가 오래 걸려 늦게 닫혀도 문턱은 15:40에서 센다.
+        (at(15, 49), ()),
+        # 한 시간 늦은 날(16:40에 닫힘)이면 15:30에 멎은 것이다.
+        (at(16, 40), ("stopped=5",)),
+    ],
+)
+def test_the_stop_threshold_follows_the_end_of_the_day(
+    tmp_path: Path, finished: datetime, blocking: tuple[str, ...]
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
+    rows = fill_to_the_close(tmp_path, stops={})
+    log(tmp_path, selections=ALL, rows=rows, finished_at=finished, saved_at=finished)
+    assert summarize_realtime_day(tmp_path, KR, DAY).blocking == blocking
+
+
+LIVE_KEYS = [(item.channel, item.key) for item in ALL if item.session == "LIVE"]
+PAPER_KEYS = [(item.channel, item.key) for item in ALL if item.session == "PAPER"]
+
+
+@pytest.mark.parametrize(
+    ("gaps", "stops"),
+    [
+        # 끝까지 회복하지 못했다(포기했거나 다음 시도를 기다리다 장이 끝남).
+        ((gap("LIVE", at(11), None),), dict.fromkeys(LIVE_KEYS, at(11))),
+        # 다시 붙었지만 한 줄도 오지 않았다.
+        ((gap("LIVE", at(11), at(12)),), dict.fromkeys(LIVE_KEYS, at(11))),
+        # 회복해 조금 받다가 멎었다.
+        ((gap("LIVE", at(9), at(9, 50)),), dict.fromkeys(LIVE_KEYS, at(10, 30))),
+        # 회복한 뒤 호가만 온다.
+        ((gap("LIVE", at(11), at(12)),), {("trade", "005930"): at(11)}),
+        # AUTH의 자국이 구간에 없다.
+        ((), {}),
+        # 끊김으로 열린 구간 안의 AUTH는 이름이 남지 않는다. 다른 세션이 회복했어도 막는다.
+        (
+            (gap("LIVE", at(8, 30), at(8, 40)), gap("PAPER", at(11), None, "TRANSIENT")),
+            dict.fromkeys(PAPER_KEYS, at(11)),
+        ),
+        # 하나는 회복하고 하나는 거절된 채 끝났다. 마감 바로 앞이라 줄은 늦게까지 있다.
+        ((gap("LIVE", at(8, 30), at(8, 40)), gap("LIVE", at(15, 31), None)), {}),
+    ],
+)
+def test_auth_without_a_proven_recovery_blocks(
+    tmp_path: Path, gaps: tuple[RealtimeGap, ...], stops: dict[tuple[str, str], datetime]
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
+    summary = judge(tmp_path, errors={"AUTH": 2}, gaps=gaps, stops=stops)
+
+    assert summary.blocking[0] == "AUTH=2"
+    assert set(names(summary.blocking)) <= {"AUTH", "stopped"}
+
+
 def test_only_the_tolerated_errors_are_notes(tmp_path: Path) -> None:
     """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
     fill(tmp_path)
@@ -391,7 +575,7 @@ def test_blocking_follows_the_documented_order(tmp_path: Path) -> None:
 
 def test_a_closed_record_without_stock_rows_blocks(tmp_path: Path) -> None:
     """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
-    RealtimeStore(tmp_path).append(KR, DAY, [tick(at(9, 0))])
+    RealtimeStore(tmp_path).append(KR, DAY, [tick(at(15, 30))])
     log(tmp_path, rows={"index": 1})
 
     assert names(summarize_realtime_day(tmp_path, KR, DAY).blocking) == ["no_rows"]
@@ -433,14 +617,14 @@ def test_a_record_of_another_day_blocks_as_unreadable(tmp_path: Path) -> None:
 def test_fewer_rows_in_files_than_the_closed_record_blocks(tmp_path: Path) -> None:
     """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
     fill(tmp_path)
-    log(tmp_path, rows={"index": 2, "order_book": 3, "trade": 9})
+    log(tmp_path, rows={"index": 2, "order_book": 4, "trade": 9})
     assert names(summarize_realtime_day(tmp_path, KR, DAY).blocking) == ["rows_lost"]
 
     # 파일에 없는 모르는 종류의 줄도 잃은 것이다.
-    log(tmp_path, rows={"index": 2, "order_book": 3, "trade": 7, "new": 1})
+    log(tmp_path, rows={"index": 2, "order_book": 4, "trade": 8, "new": 1})
     assert names(summarize_realtime_day(tmp_path, KR, DAY).blocking) == ["rows_lost"]
 
-    log(tmp_path, rows={"index": 2, "order_book": 3, "trade": 5})
+    log(tmp_path, rows={"index": 2, "order_book": 4, "trade": 6})
     more = summarize_realtime_day(tmp_path, KR, DAY)
     assert more.deploy_ok
     assert "files hold more rows than the record: trade +2" in more.notes
@@ -523,7 +707,7 @@ def test_command_json_and_default_day(tmp_path: Path, capsys: pytest.CaptureFixt
     assert content["record"]["closed"] is True
     assert content["record"]["finished_at"] == "2026-12-28T15:40:00+09:00"
     assert content["record"]["errors"] == {"other_day": 1}
-    assert content["stored_rows"] == {"order_book": 3, "trade": 7, "index": 2}
+    assert content["stored_rows"] == {"order_book": 4, "trade": 8, "index": 2}
     key = next(item for item in content["keys"] if item["key"] == "005930")
     assert key["trade"]["rows"] == 5 and key["trade"]["quiet_from"] == "2026-12-28T11:00:00+09:00"
     assert render_summary(summarize_realtime_day(tmp_path, KR, DAY)).endswith("BLOCKED other_day=1")

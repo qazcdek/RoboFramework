@@ -44,6 +44,7 @@ from roboframework.storage import (
     RealtimeSelection,
     RealtimeStore,
 )
+from roboframework.storage.realtime_summary import summarize_realtime_day
 
 KR = Market.KR
 LIVE, PAPER = KisEnvironment.LIVE, KisEnvironment.PAPER
@@ -431,7 +432,9 @@ def test_restarted_collector_continues_the_day(setup: Setup) -> None:
     again.clients[LIVE].script.append((trade("000001", at(12)),))
     record = again.collector.collect_day(holdings=["000001"])
     assert record.started_at == first.started_at
-    assert RealtimeGap(session="LIVE", start=at(10, 30), end=at(11), reason="restart") in record.gaps
+    assert (
+        RealtimeGap(session="LIVE", start=at(10, 30), end=at(11), reason="restart") in record.gaps
+    )
     assert record.rows == {"trade": 2}
     assert [item.at for item in RealtimeStore(setup.root).read_trades(KR, DAY)] == [
         at(9, 30),
@@ -1188,3 +1191,180 @@ def test_flapping_with_time_passing_while_registering_leaves_one_gap() -> None:
     (gap,) = sessions.gaps()
     assert gap.start == alive and gap.end is not None
     assert gap.end - alive >= timedelta(hours=2)
+
+
+class OldRealtimeClient(KisRealtimeClient):
+    """접속 키 거절을 가리지 못하던 옛 연결(2026-12-26 앞의 판). 거절을 등록 거부(UNKNOWN)로 낸다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+
+    def _key_refused(self) -> None:  # type: ignore[override]
+        return
+
+
+FIVE = timedelta(minutes=5)
+
+
+class DaySocket:
+    """하루의 장을 흉내 내는 웹소켓. 등록한 것마다 5분에 하나씩, 마감(15:30)의 종가 체결까지 준다.
+
+    체결은 9시부터 오고 동시호가(15:20~15:30)에는 없다. mute(채널, 키, 때)가 참이면 그 줄은 오지 않는다.
+    down(때)이 참이면 끊기고, refused(때)가 참이면 접속 키를, reject의 키는 등록을 거절한다.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+
+    def __init__(self, clock: Clock, plan: dict[str, Any]) -> None:
+        self.clock = clock
+        self.plan = plan
+        self.keys: list[tuple[str, str]] = []
+        self.queue: deque[str] = deque()
+        self.next = self.after(clock.now)
+
+    def after(self, moment: datetime) -> datetime:
+        start = at(8, 30)
+        return start + ((moment - start) // FIVE + 1) * FIVE
+
+    def send_text(self, text: str) -> None:
+        wanted = json.loads(text)["body"]["input"]
+        entry = (wanted["tr_id"], wanted["tr_key"])
+        reply = {"rt_cd": "0", "msg1": "SUBSCRIBE SUCCESS"}
+        if self.plan.get("refused", lambda _: False)(self.clock.now):
+            reply = {"rt_cd": "1", "msg_cd": "OPSP0011", "msg1": "invalid approval : NOT FOUND"}
+        elif entry[1] in self.plan.get("reject", ()):
+            reply = {"rt_cd": "1", "msg_cd": "OPSP9999", "msg1": "NOT ALLOWED"}
+        else:
+            self.keys.append(entry)
+        self.queue.append(json.dumps({"header": wanted, "body": reply}))
+
+    def receive_text(self, timeout: float) -> str | None:
+        if self.plan.get("down", lambda _: False)(self.clock.now):
+            raise MarketDataError("socket closed", kind=FailureKind.TRANSIENT)
+        if not self.queue and self.clock.now >= self.next:
+            for channel, key in self.keys:
+                self.offer(channel, key, self.next)
+            self.next = self.after(self.next)
+        if self.queue:
+            self.clock.now += timedelta(milliseconds=1)
+            return self.queue.popleft()
+        # 한 세션이 쉬는 동안 다른 세션의 밀린 글이 늦어지므로 짧게 민다.
+        self.clock.now += timedelta(seconds=3)
+        return None
+
+    def offer(self, channel: str, key: str, moment: datetime) -> None:
+        closing = at(15, 20) <= moment < at(15, 30)
+        if moment > at(15, 30) or self.plan.get("mute", lambda *_: False)(channel, key, moment):
+            return
+        local = f"{self.clock.now:%H%M%S}"
+        if channel == BOOK.value:
+            values = ["1"] * 45
+            values[0], values[1], values[2] = key, local, "0"
+        elif moment < at(9) or (channel == TRADE.value and closing):
+            return
+        elif channel == TRADE.value:
+            values = ["0"] * 34
+            values[0], values[1], values[2], values[3] = key, local, "100", "2"
+            values[21], values[33] = "1", f"{self.clock.now:%Y%m%d}"
+        else:
+            values = [key, local, "100", "2", "1", "1", "1"]
+        self.queue.append(f"0|{channel}|001|" + "^".join(values))
+
+    def close(self) -> None:
+        self.queue.clear()
+
+
+def since(hour: int, minute: int) -> Callable[..., bool]:
+    """마지막 인자의 때가 그때부터면 참.
+
+    @doc: knowledge/semantic/design/Data.md#10-테스트
+    """
+    return lambda *values: values[-1] >= at(hour, minute)
+
+
+DROP = {"down": since(9, 5)}
+BOTH = {"down": since(14, 0)}
+QUIET = {"mute": since(11, 0)}
+MINUTE = {"down": lambda moment: at(11) <= moment < at(11, 1)}
+NO_TRADES = {"mute": lambda c, _, moment: c == TRADE.value and moment >= at(11)}
+NO_INDEX = {"mute": lambda c, *_: c == INDEX.value}
+LATE = {"down": since(15, 26)}
+ONE_REFUSED = {"reject": {"000003"}}
+HEALED = {"refused": lambda moment: moment < at(8, 55)}
+REFUSED = {"refused": lambda _: True}
+MIDDAY = {"down": MINUTE["down"], "refused": since(11, 0)}
+
+
+@pytest.mark.parametrize("client", [KisRealtimeClient, OldRealtimeClient])
+@pytest.mark.parametrize(
+    ("live", "paper", "blocking"),
+    [
+        ({}, {}, []),
+        (MINUTE, {}, []),
+        (ONE_REFUSED, {}, []),
+        (DROP, {}, ["stopped=3"]),
+        ({}, DROP, ["stopped=2"]),
+        (BOTH, BOTH, ["stopped=5"]),
+        ({}, QUIET, ["stopped=2"]),
+        (QUIET, QUIET, ["stopped=5"]),
+        (NO_TRADES, {}, ["stopped=1"]),
+        (NO_INDEX, {}, ["no_rows"]),
+        ({}, LATE, ["stopped=1"]),
+        (LATE, LATE, ["stopped=2"]),
+        (HEALED, {}, None),
+        (REFUSED, {}, None),
+        ({}, MIDDAY, None),
+    ],
+)
+def test_the_summary_judges_whole_days_of_both_clients(
+    tmp_path: Path,
+    client: type[KisRealtimeClient],
+    live: dict[str, Any],
+    paper: dict[str, Any],
+    blocking: list[str] | None,
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기"""
+    clock = Clock(at(8, 30))
+    plans = {LIVE: live, PAPER: paper}
+
+    def make(*, environment: KisEnvironment, connect: Callable[[str], Any]) -> KisRealtimeClient:
+        return client(
+            app_key="app-key-1234",
+            app_secret="app-secret-1234",
+            environment=environment,
+            http=lambda _: HttpResponse(status=200, body=b'{"approval_key": "approval-1234"}'),
+            connect=connect,
+            clock=clock,
+            monotonic=lambda: clock.now.timestamp(),
+            sleep=clock.sleep,
+        )
+
+    def connect(url: str) -> DaySocket:
+        plan = plans[PAPER if "31000" in url else LIVE]
+        if plan.get("down", lambda _: False)(clock.now):
+            raise MarketDataError("connection refused", kind=FailureKind.TRANSIENT)
+        return DaySocket(clock, plan)
+
+    sessions = RealtimeSessions(make_client=make, connect=connect, clock=clock, sleep=clock.sleep)
+    collector = RealtimeQuoteCollector(
+        sessions=sessions,
+        data_dir=tmp_path,
+        clock=clock,
+        sleep=clock.sleep,
+        poll_timeout=5,
+        flush_every=timedelta(hours=1),
+    )
+    # 실전 19종목(지수 둘을 더해 40건), 모의 2종목이다.
+    record = collector.collect_day(holdings=[f"{n:06d}" for n in range(1, 22)])
+    summary = summarize_realtime_day(tmp_path, KR, DAY)
+
+    old = client is OldRealtimeClient
+    if blocking is not None:
+        assert list(summary.blocking) == blocking
+    elif live is HEALED and not old:
+        assert record.errors["AUTH"] >= 3 and summary.blocking == ()
+        assert any(note.startswith("AUTH") and "recovered" in note for note in summary.notes)
+    else:
+        name = "UNKNOWN" if old else "AUTH"
+        ending = "stopped=2" if paper is MIDDAY else "no_rows"
+        assert summary.blocking == (f"{name}={record.errors[name]}", ending)

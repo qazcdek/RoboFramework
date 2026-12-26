@@ -149,6 +149,9 @@ class _Source:
         }
         self.disclosures: list[Disclosure] = []
         self.fail_after: int | None = None
+        self.fiscal_months: dict[str, int] = {}
+        self.bad_companies: set[str] = set()
+        self.no_profile: set[str] = {GONE}
 
     @property
     def calls(self) -> int:
@@ -186,7 +189,9 @@ class _Source:
 
     def get_company(self, corp_code: str) -> DartCompany | None:
         self._ask("company", corp_code)
-        if corp_code == GONE:
+        if corp_code in self.bad_companies:
+            raise MarketDataError("bad", kind=FailureKind.MALFORMED)
+        if corp_code in self.no_profile:
             return None
         return DartCompany(
             corp_code=corp_code,
@@ -195,7 +200,7 @@ class _Source:
             stock_code=f"0000{corp_code[-2:]}",
             corp_class=DartCorpClass.KOSPI,
             industry_code="264",
-            fiscal_month=12,
+            fiscal_month=self.fiscal_months.get(corp_code, 12),
             established=None,
         )
 
@@ -391,8 +396,10 @@ def test_daily_asks_only_companies_with_new_periodic_reports(tmp_path: Path) -> 
     source.accounts[(2026, DartReport.Q3)] = [_account(QUIET, receipt, 2026, DartReport.Q3, 5)]
     clock = _Clock(NOW)
     result = _collector(tmp_path, source, clock).daily()
-    assert source.asked == [("accounts", ((QUIET,), 2026, DartReport.Q3))]
-    assert result.added == 1 and result.days == 7
+    # 개황을 모르는 회사는 결산월을 정하기 전에 개황부터 받는다.
+    assert source.asked == [("company", QUIET), ("accounts", ((QUIET,), 2026, DartReport.Q3))]
+    assert result.added == 1 and result.asked == 1 and result.days == 7
+    assert result.companies == 1
     assert FinancialStateLog(tmp_path).read(KR) == {"daily_through": date(2026, 12, 25)}
     source.asked.clear()
     assert _collector(tmp_path, source, clock).daily().calls == 0
@@ -465,7 +472,7 @@ def test_company_profiles_are_fetched_once_per_refresh(tmp_path: Path) -> None:
     assert result.asked == 3 and result.absent == 1 and result.added == 2
     source.asked.clear()
     assert _collector(tmp_path, source, clock).collect_companies().calls == 1  # 없던 회사만
-    clock.now = NOW + timedelta(days=91)
+    clock.now = NOW + timedelta(days=30)
     source.asked.clear()
     assert _collector(tmp_path, source, clock).collect_companies().calls == 3
 
@@ -717,6 +724,281 @@ def test_daily_asks_the_year_the_period_ends(tmp_path: Path) -> None:
     result = _collector(tmp_path, source, _Clock(NOW)).daily()
     assert source.asked == [("accounts", ((LISTED,), 2026, DartReport.Q1))]
     assert result.odd_periods == 1
+
+
+def _file(root: Path, *items: Disclosure) -> None:
+    """공시를 저장하고 접수일까지 목록을 받은 것으로 적는다."""
+    from roboframework.collector.disclosures import disclosure_row
+
+    DisclosureStore(root).add(KR, [disclosure_row(item, NOW) for item in items])
+    last = max(item.receipt_date for item in items)
+    log = DisclosureDayLog(root)
+    known = log.last_day(KR)
+    assert known is not None
+    days = [known + timedelta(days=n + 1) for n in range((last - known).days)]
+    log.put(KR, [DisclosureDay(day=day, received=0, added=0, received_at=NOW) for day in days])
+
+
+def test_daily_learns_the_fiscal_month_before_choosing_the_report(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    _file(
+        tmp_path,
+        _disclosure("20261224000001", QUIET, "분기보고서 (2026.09)", date(2026, 12, 24)),
+    )
+    source = _Source()
+    source.fiscal_months[QUIET] = 6
+    result = _collector(tmp_path, source, _Clock(NOW)).daily()
+    # 12월 결산으로 보면 3분기지만 6월 결산이라 1분기다.
+    assert source.asked == [("company", QUIET), ("accounts", ((QUIET,), 2026, DartReport.Q1))]
+    assert result.companies == 1 and result.relabelled == 0
+
+
+def test_all_learns_the_companies_before_asking_accounts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#208-명령"""
+    _world(tmp_path)
+    source = _Source()
+    argv = ["all", "--data-dir", str(tmp_path), "--first-year", "2025"]
+    assert main(argv, source_factory=lambda: source, clock=_Clock(NOW), sleep=lambda _: None) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert list(summary) == ["disclosures", "companies", "accounts", "xbrl", "calls"]
+    assert list(dict.fromkeys(source.names())) == ["list", "company", "accounts", "xbrl"]
+
+
+def test_daily_refreshes_old_profiles_a_few_a_day_oldest_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#206-기업개황"""
+    _world(tmp_path)
+    monkeypatch.setattr("roboframework.collector.financials.COMPANY_DAILY_REFRESH", 1)
+    source = _Source()
+    clock = _Clock(NOW)
+    for corp in (QUIET, LISTED):
+        _fiscal(tmp_path, corp, 12)
+    asked = []
+    for days in (29, 30, 31, 32):
+        clock.now = NOW + timedelta(days=days)
+        day = clock.now.date() - timedelta(days=1)
+        _file(tmp_path, _disclosure(f"{day:%Y%m%d}000001", LISTED, "주요사항보고서", day))
+        source.asked.clear()
+        result = _collector(tmp_path, source, clock).daily()
+        assert result.finished and result.companies == len(source.asked)
+        asked.append(source.asked[:])
+    assert asked == [[], [("company", LISTED)], [("company", QUIET)], []]
+
+
+def test_a_changed_fiscal_month_asks_the_skipped_reports_once(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    source = _Source()
+    clock = _Clock(NOW)
+    collector = _collector(tmp_path, source, clock)
+    collector.collect_companies()
+    collector.backfill_accounts()
+    # 12월에서 9월로 결산월을 바꾼 회사의 사업보고서. 개황은 아직 앞의 값이다.
+    receipt = "20261228000001"
+    _file(tmp_path, _disclosure(receipt, QUIET, "사업보고서 (2026.09)", date(2026, 12, 28)))
+    source.accounts[(2026, DartReport.ANNUAL)] = [
+        _account(QUIET, receipt, 2026, DartReport.ANNUAL, 9)
+    ]
+    source.fiscal_months[QUIET] = 9
+    clock.now = NOW + timedelta(days=3)
+    source.asked.clear()
+    skipped = _collector(tmp_path, source, clock).daily()
+    assert skipped.odd_periods == 1 and set(source.names()) == {"xbrl"}
+
+    clock.now = NOW + timedelta(days=31)
+    _file(tmp_path, _disclosure("20270125000001", LISTED, "주요사항보고서", date(2027, 1, 25)))
+    result = _collector(tmp_path, source, clock).daily()
+    assert ("company", QUIET) in source.asked
+    assert ("accounts", ((QUIET,), 2026, DartReport.ANNUAL)) in source.asked
+    assert result.relabelled >= 1 and result.added == 1
+    stored = FinancialStore(tmp_path).receipts(KR)
+    assert stored[receipt] == (QUIET, 2026, DartReport.ANNUAL.value)
+
+    # 다음 날에는 되풀이하지 않는다.
+    clock.now = NOW + timedelta(days=32)
+    _file(tmp_path, _disclosure("20270126000001", LISTED, "주요사항보고서", date(2027, 1, 26)))
+    source.asked.clear()
+    assert _collector(tmp_path, source, clock).daily().relabelled == 0
+    assert source.asked == []
+
+
+def test_a_fiscal_month_learned_after_the_backfill_is_asked_by_the_next_backfill(
+    tmp_path: Path,
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    source = _Source()
+    clock = _Clock(NOW)
+    receipt = "20260214000001"
+    # 9월 결산의 1분기(2025.12). 결산월을 모를 때 이미 물었지만 없었다.
+    _file(tmp_path, _disclosure(receipt, QUIET, "분기보고서 (2025.12)", date(2026, 2, 14)))
+    _collector(tmp_path, source, clock).backfill_accounts()
+    source.accounts[(2025, DartReport.Q1)] = [_account(QUIET, receipt, 2025, DartReport.Q1, 3)]
+    source.fiscal_months[QUIET] = 9
+    clock.now = NOW + timedelta(days=1)
+    _collector(tmp_path, source, clock).collect_companies()
+    clock.now = NOW + timedelta(days=2)
+    source.asked.clear()
+    result = _collector(tmp_path, source, clock).backfill_accounts()
+    assert ("accounts", ((QUIET,), 2025, DartReport.Q1)) in source.asked
+    assert result.relabelled == 1 and receipt in FinancialStore(tmp_path).receipts(KR)
+    source.asked.clear()
+    assert _collector(tmp_path, source, clock).backfill_accounts().calls == 0
+
+
+def _later(root: Path, clock: _Clock, days: int, *more: Disclosure) -> None:
+    """시계를 NOW의 days일 뒤로 옮기고 그 앞날까지 공시 목록을 받은 것으로 한다."""
+    clock.now = NOW + timedelta(days=days)
+    day = clock.now.date() - timedelta(days=1)
+    _file(root, _disclosure(f"{day:%Y%m%d}000001", LISTED, "주요사항보고서", day), *more)
+
+
+def test_a_reporter_whose_profile_always_fails_does_not_stop_the_days(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#206-기업개황"""
+    _world(tmp_path)
+    source = _Source()
+    source.bad_companies = {QUIET}
+    clock = _Clock(NOW)
+    for days in range(1, 6):
+        day = NOW.date() + timedelta(days=days - 1)
+        receipt = f"{day:%Y%m%d}000077"
+        filing = _disclosure(receipt, QUIET, "분기보고서 (2026.09)", day)
+        _later(tmp_path, clock, days, filing)
+        source.accounts[(2026, DartReport.Q3)] = [
+            _account(QUIET, receipt, 2026, DartReport.Q3, days)
+        ]
+        source.asked.clear()
+        result = _collector(tmp_path, source, clock).daily()
+        # 결산월을 끝내 모르면 12월로 보고 재무를 묻는다.
+        assert result.finished and result.companies_failed == 1 and result.added == 1
+        assert ("accounts", ((QUIET,), 2026, DartReport.Q3)) in source.asked
+        assert FinancialStateLog(tmp_path).read(KR)["daily_through"] == day
+
+
+def _many(root: Path, count: int) -> list[str]:
+    """10일 앞부터 하루씩 뒤에 개황을 받은 회사들. 앞의 것이 오래되었다."""
+    corps = [f"{n:08d}" for n in range(11, 11 + count)]
+    for order, corp in enumerate(corps):
+        profile = CompanyProfile(
+            corp_code=corp,
+            corp_name="회사",
+            stock_code=f"0000{corp[-2:]}",
+            corp_class="KOSPI",
+            industry_code="264",
+            fiscal_month=12,
+            established=None,
+        )
+        CompanyStore(root).record(KR, [profile], NOW - timedelta(days=60 - order))
+    return corps
+
+
+@pytest.mark.parametrize("bad", ["malformed", "none"])
+def test_failing_or_missing_profiles_do_not_take_the_daily_share(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#206-기업개황"""
+    _world(tmp_path)
+    monkeypatch.setattr("roboframework.collector.financials.COMPANY_DAILY_REFRESH", 2)
+    corps = _many(tmp_path, 6)
+    source = _Source()
+    clock = _Clock(NOW)
+    if bad == "malformed":
+        source.bad_companies = {corps[0]}
+        failing = corps[:1]
+    else:
+        # 하루 몫(2)만큼이 모두 없다고 온다.
+        source.no_profile = set(corps[:2])
+        failing = corps[:2]
+    for days in range(1, 5):
+        _later(tmp_path, clock, days)
+        assert _collector(tmp_path, source, clock).daily().finished
+    confirmed = CompanyStore(tmp_path).confirmed(KR)
+    healthy = [corp for corp in corps if corp not in failing]
+    assert all(confirmed[corp] >= NOW for corp in healthy)
+    assert all(confirmed[corp] < NOW for corp in failing)
+
+
+def test_all_goes_on_to_accounts_past_a_company_that_always_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#206-기업개황"""
+    _world(tmp_path)
+    source = _Source()
+    source.bad_companies = {LISTED}
+    argv = ["all", "--data-dir", str(tmp_path), "--first-year", "2025"]
+    options = {"source_factory": lambda: source, "clock": _Clock(NOW), "sleep": lambda _: None}
+    assert main(argv, **options) == 0  # type: ignore[arg-type]
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["companies"]["companies_failed"] == 1 and summary["accounts"]["added"] == 2
+
+    # 셋이 처음으로 잇따라 실패하면 공급원의 문제로 보고 멈춘다. 다음 실행은 이들을 뒤로 돌리고 나아간다.
+    other = tmp_path / "other"
+    _world(other)
+    source.bad_companies = {LISTED, QUIET, GONE}
+    argv[2] = str(other)
+    assert main(argv, **options) == 1  # type: ignore[arg-type]
+    assert "accounts" not in json.loads(capsys.readouterr().out)
+    assert main(argv, **options) == 0  # type: ignore[arg-type]
+    assert json.loads(capsys.readouterr().out)["accounts"]["added"] == 2
+
+
+def test_the_daily_limit_on_a_profile_still_stops(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#206-기업개황"""
+    _world(tmp_path)
+    source = _Source()
+    clock = _Clock(NOW)
+    day = date(2026, 12, 26)
+    _later(tmp_path, clock, 1, _disclosure("20261226000077", QUIET, "분기보고서 (2026.09)", day))
+    source.fail_after = 0
+    with pytest.raises(CollectionStopped):
+        _collector(tmp_path, source, clock).daily()
+    assert "daily_through" not in FinancialStateLog(tmp_path).read(KR)
+
+
+def test_check_counts_reports_whose_last_edition_only_changes_attachments(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#208-명령"""
+    _world(tmp_path)
+    source = _Source()
+    clock = _Clock(NOW)
+    _collector(tmp_path, source, clock).backfill_accounts()
+    none = financial_check(tmp_path, 2025, today=NOW.date())
+    assert (none.attachment_latest, none.attachment_unasked, none.attachment_unknown) == (0, 0, ())
+
+    # 물은 것보다 앞에 접수되었는데 앞 판이 왔다 / 물은 뒤에 접수되었다.
+    old, late = "20250901000001", "20261227000001"
+    _file(
+        tmp_path,
+        _disclosure(old, LISTED, "[첨부추가]분기보고서 (2025.03)", date(2025, 9, 1)),
+        _disclosure(late, GONE, "[첨부정정]반기보고서 (2025.06)", date(2026, 12, 27)),
+    )
+    found = financial_check(tmp_path, 2025, today=NOW.date())
+    assert (found.attachment_latest, found.attachment_unasked) == (2, 1)
+    assert found.attachment_unknown == (old,)
+    assert found.summary()["attachment_unknown"] == [old]
+
+    # 공급원이 첨부정정의 접수번호를 주면 모름이 아니다.
+    source.accounts[(2025, DartReport.HALF)] = [_account(GONE, late, 2025, DartReport.HALF, 7)]
+    clock.now = NOW + timedelta(days=3)
+    _collector(tmp_path, source, clock).backfill_accounts()
+    again = financial_check(tmp_path, 2025, today=NOW.date())
+    assert (again.attachment_latest, again.attachment_unasked) == (2, 0)
+    assert again.attachment_unknown == (old,)
+
+    # 본문까지 고친 판이 마지막이면 세지 않는다.
+    _file(
+        tmp_path,
+        _disclosure(
+            "20261228000001",
+            LISTED,
+            "[기재정정][첨부추가]분기보고서 (2025.03)",
+            date(2026, 12, 28),
+        ),
+    )
+    assert financial_check(tmp_path, 2025, today=NOW.date()).attachment_latest == 1
 
 
 def test_check_gathers_the_quarters_of_a_fiscal_year(tmp_path: Path) -> None:

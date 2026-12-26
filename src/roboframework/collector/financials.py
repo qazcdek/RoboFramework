@@ -28,6 +28,7 @@ from roboframework.storage import (
     DisclosureDayLog,
     DisclosureStore,
     FailureLog,
+    FailureRecord,
     RawDailyBarStore,
     StopLog,
     StopRecord,
@@ -76,7 +77,10 @@ MISSING_RECHECK_DAYS = 30
 MISSING_SETTLE_DAYS = 120
 # 기업개황을 다시 받는 간격.
 # @doc: knowledge/semantic/design/Data.md#206-기업개황
-COMPANY_REFRESH_DAYS = 90
+COMPANY_REFRESH_DAYS = 30
+# 날마다의 수집이 하루에 새로 받는 기업개황의 한도. 채운 날이 같은 약 4,000곳이 한 날에 몰리지 않게 나눈다.
+# @doc: knowledge/semantic/design/Data.md#206-기업개황
+COMPANY_DAILY_REFRESH = 300
 # 날마다의 수집을 켜는 값의 이름. 처음 값은 끔이다.
 # @doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집
 FINANCIAL_SETTING = "ROBOFRAMEWORK_DAILY_FINANCIALS"
@@ -100,6 +104,10 @@ _REPORTS = (DartReport.Q1, DartReport.HALF, DartReport.Q3, DartReport.ANNUAL)
 _BATCH = 100
 _MAX_DAYS = 90
 _FIRST_DAILY_LOOKBACK = 7
+_COMPANY_GUARD = "dart_company"
+# 기업개황이 이만큼 잇따라 실패하면 회사 탓이 아니라고 보고 그 실행에서 더 묻지 않는다.
+_COMPANY_FAILURES = 3
+_NO_PROFILE = "no profile"
 _ON = frozenset({"1", "on", "true", "yes"})
 _OFF = frozenset({"", "0", "off", "false", "no"})
 _EXIT_FINISHED = 0
@@ -164,6 +172,9 @@ class FinancialResult:
     behind: int = 0
     dates_filled: int = 0
     odd_periods: int = 0
+    companies: int = 0
+    relabelled: int = 0
+    companies_failed: int = 0
 
     def summary(self) -> dict[str, object]:
         """한 줄 JSON에 넣을 값. step, finished, calls 밖의 0인 칸은 뺀다."""
@@ -258,6 +269,7 @@ class FinancialCollector:
         self._index: dict[str, ReportEdition] | None = None
         self._trading_days: list[date] | None = None
         self._guards: dict[str, FailureGuard] = {}
+        self._failures = FailureLog(data_dir)
 
     @property
     def calls(self) -> int:
@@ -329,6 +341,7 @@ class FinancialCollector:
                     for batch in batched(wanted, _BATCH):
                         self._ask_accounts(guard, batch, year, report, counts)
             self._ask_behind(guard, counts)
+            self._ask_relabelled(guard, counts)
 
         return self._run("accounts", guard, counts, work)
 
@@ -368,43 +381,30 @@ class FinancialCollector:
         return self._run("xbrl", guard, counts, work)
 
     def collect_companies(self) -> FinancialResult:
-        """기업개황이 없거나 COMPANY_REFRESH_DAYS보다 오래된 회사의 것을 받는다."""
-        guard = self._guard("dart_company")
+        """기업개황이 없거나 COMPANY_REFRESH_DAYS보다 오래된 회사의 것을 받는다.
+
+        회사 하나의 실패는 적고 지나간다. 처음 실패하는 회사가 섞여 잇따라 실패하면 멈춘다.
+        """
+        guard = self._guard(_COMPANY_GUARD)
         counts = _Counts()
 
         def work() -> None:
             universe = financial_universe(self._data_dir)
             seen = guard.storage(lambda: self._companies.confirmed(_MARKET))
-            now = self._clock()
-            for corp in universe:
-                if corp in seen and now - seen[corp] < timedelta(days=COMPANY_REFRESH_DAYS):
-                    continue
-                self._budget()
-                company = guard.call(lambda corp=corp: self._source.get_company(corp), key=corp)
-                counts.add(asked=1)
-                if company is None:
-                    counts.add(absent=1)
-                    continue
-                profile = CompanyProfile(
-                    corp_code=company.corp_code,
-                    corp_name=company.corp_name,
-                    stock_code=company.stock_code,
-                    corp_class=company.corp_class.name,
-                    industry_code=company.industry_code,
-                    fiscal_month=company.fiscal_month,
-                    established=company.established,
-                )
-                added = guard.storage(
-                    lambda profile=profile: self._companies.record(
-                        _MARKET, [profile], self._clock()
-                    )
-                )
-                counts.add(added=added)
+            limit = self._clock() - timedelta(days=COMPANY_REFRESH_DAYS)
+            wanted = [corp for corp in universe if corp not in seen or seen[corp] <= limit]
+            stop = self._ask_companies(guard, wanted, counts)
+            if stop is not None:
+                raise stop
 
         return self._run("companies", guard, counts, work)
 
     def daily(self) -> FinancialResult:
-        """새로 접수된 정기보고서의 회사만 주요계정을 묻고, 정정이면 앞의 판을 XBRL로 받는다."""
+        """새로 접수된 정기보고서의 회사만 주요계정을 묻고, 정정이면 앞의 판을 XBRL로 받는다.
+
+        기업개황을 모르는 회사는 개황을 먼저 받는다. 끝에 오래된 개황을 COMPANY_DAILY_REFRESH곳까지
+        새로 받고, 결산월이 바뀐 회사의 보고서를 다시 묻는다.
+        """
         guard = self._guard("dart_financial")
         counts = _Counts()
 
@@ -429,9 +429,11 @@ class FinancialCollector:
                     _MARKET, start, end, name_pattern=PERIODIC_REPORT_PATTERN
                 )
             )
+            reports = report_editions(rows)
+            self._learn_companies({item.corp_code for item in reports.values()}, counts)
             fiscal = self._fiscal_months(guard)
             wanted: dict[tuple[int, str], set[str]] = {}
-            for item in report_editions(rows).values():
+            for item in reports.values():
                 code = report_kind(item.kind, item.period_month, fiscal.get(item.corp_code, 12))
                 if code is None:
                     # 끝달이 결산월과 맞지 않아 어느 보고서인지 모른다(한 해에 결산이 두 번인 회사 등).
@@ -447,13 +449,140 @@ class FinancialCollector:
             self._index = None
             counts.add(dates_filled=self._fill_dates(guard))
             self._ask_behind(guard, counts)
+            # 앞 실행이나 companies 단계에서 결산월을 새로 안 회사. 아래의 새로 받기가 멈춰도 묻게 앞에 둔다.
+            self._ask_relabelled(guard, counts)
             xbrl = self.backfill_xbrl()
             counts.add(missing=xbrl.missing, rejected=xbrl.rejected)
             if not xbrl.finished:
                 raise _Budget
             guard.storage(lambda: self._state.put(_MARKET, "daily_through", end))
+            if self._refresh_companies(counts):
+                self._ask_relabelled(guard, counts)
 
         return self._run("daily", guard, counts, work)
+
+    def _ask_company(self, guard: FailureGuard, corp: str, counts: _Counts) -> None:
+        self._budget()
+        company = guard.call(lambda: self._source.get_company(corp), key=corp)
+        counts.add(asked=1)
+        if company is None:
+            counts.add(absent=1)
+            # 없다는 답도 적어 다음 차례를 뒤로 돌린다. 앞에 남으면 날마다 하루 몫을 쓴다.
+            record = FailureRecord(failed_at=self._clock(), reason=_NO_PROFILE)
+            guard.storage(lambda: self._failures.put(_MARKET, _COMPANY_GUARD, corp, record))
+            return
+
+        def store() -> int:
+            profile = CompanyProfile(
+                corp_code=company.corp_code,
+                corp_name=company.corp_name,
+                stock_code=company.stock_code,
+                corp_class=company.corp_class.name,
+                industry_code=company.industry_code,
+                fiscal_month=company.fiscal_month,
+                established=company.established,
+            )
+            return self._companies.record(_MARKET, [profile], self._clock())
+
+        counts.add(added=guard.storage(store, key=corp))
+
+    def _learn_companies(self, corps: Iterable[str], counts: _Counts) -> None:
+        """기업개황이 없는 회사의 것을 받는다. 끝내 모르는 회사는 결산월을 12월로 본다."""
+        guard = self._guard(_COMPANY_GUARD)
+        seen = guard.storage(lambda: self._companies.confirmed(_MARKET))
+        self._ask_daily_companies(guard, sorted(set(corps) - set(seen)), None, counts)
+
+    def _refresh_companies(self, counts: _Counts) -> bool:
+        """COMPANY_REFRESH_DAYS보다 오래된 기업개황을 오래된 것부터 하루 몫만 새로 받는다."""
+        guard = self._guard(_COMPANY_GUARD)
+        seen = guard.storage(lambda: self._companies.confirmed(_MARKET))
+        limit = self._clock() - timedelta(days=COMPANY_REFRESH_DAYS)
+        old = sorted((moment, corp) for corp, moment in seen.items() if moment <= limit)
+        corps = [corp for _, corp in old]
+        self._ask_daily_companies(guard, corps, COMPANY_DAILY_REFRESH, counts)
+        return bool(corps)
+
+    def _ask_daily_companies(
+        self, guard: FailureGuard, corps: Sequence[str], limit: int | None, counts: _Counts
+    ) -> None:
+        # 날마다의 수집의 결과에서 asked, added는 주요계정의 것이다. 개황은 물은 수만 따로 센다.
+        own = _Counts()
+        try:
+            self._ask_companies(guard, corps, own, limit)
+        finally:
+            counts.add(
+                companies=own.values["asked"], companies_failed=own.values["companies_failed"]
+            )
+        guard.finish()
+
+    def _ask_companies(
+        self,
+        guard: FailureGuard,
+        corps: Sequence[str],
+        counts: _Counts,
+        limit: int | None = None,
+    ) -> CollectionStopped | None:
+        """개황을 limit곳까지 묻는다. 전에 실패했거나 없던 회사는 뒤에 묻고, 회사 탓일 수 있는 실패는 지나간다.
+
+        _COMPANY_FAILURES번 잇따라 실패하면 그만두고, 그 가운데 처음 실패한 회사가 있으면 그 멈춤을
+        돌려준다. 늘 실패하는 회사만 뒤에 모인 것이면 None이다.
+        """
+        known = guard.storage(lambda: self._failures.read(_MARKET, _COMPANY_GUARD))
+        streak: list[str] = []
+        for corp in guard.in_turn(corps, lambda corp: corp)[:limit]:
+            try:
+                self._ask_company(guard, corp, counts)
+            except CollectionStopped as stop:
+                if not stop.may_be_item:
+                    raise
+                counts.add(companies_failed=1)
+                streak.append(corp)
+                if len(streak) >= _COMPANY_FAILURES:
+                    return stop if any(item not in known for item in streak) else None
+            else:
+                streak.clear()
+        return None
+
+    def _ask_relabelled(self, guard: FailureGuard, counts: _Counts) -> None:
+        """결산월을 새로 안 회사의 보고서 가운데 그 뒤로 묻지 않았고 저장되지 않은 것을 묻는다.
+
+        앞의 결산월로는 어느 보고서인지 몰라 건너뛰었거나 다른 보고서로 물은 것이다. 한 번도 묻지 않은
+        보고서는 채우기가 처음 돈 날부터 접수된 것만 묻는다. 그 앞의 것은 채우기의 몫이다.
+        """
+        changes = guard.storage(lambda: self._companies.fiscal_month_changes(_MARKET))
+        if not changes:
+            return
+        fiscal = self._fiscal_months(guard)
+        since = guard.storage(lambda: self._state.read(_MARKET)).get(ACCOUNTS_SINCE_MARK, date.max)
+        asks: dict[tuple[int, str], dict[str, tuple[datetime, bool]]] = {}
+        found: set[tuple[str, int, str]] = set()
+        for item in self._editions(guard).values():
+            corp, year = item.corp_code, item.period_year
+            if corp not in changes or not self._first_year <= year <= self._today().year:
+                continue
+            code = report_kind(item.kind, item.period_month, fiscal[corp])
+            if code is None:
+                continue
+            if (year, code) not in asks:
+                asks[(year, code)] = guard.storage(
+                    lambda year=year, code=code: self._asks.read(_MARKET, year, code)
+                )
+            asked = asks[(year, code)].get(corp)
+            if item.receipt_date >= since if asked is None else asked[0] < changes[corp]:
+                found.add((corp, year, code))
+        if not found:
+            return
+        stored = guard.storage(lambda: self._store.receipts(_MARKET))
+        stored |= guard.storage(lambda: self._store.receipts(_MARKET, "xbrl"))
+        have = set(stored.values())
+        wanted: dict[tuple[int, str], set[str]] = {}
+        for corp, year, code in found:
+            if (corp, year, code) not in have:
+                wanted.setdefault((year, code), set()).add(corp)
+        for (year, code), corps in sorted(wanted.items()):
+            counts.add(relabelled=len(corps))
+            for batch in batched(sorted(corps), _BATCH):
+                self._ask_accounts(guard, batch, year, DartReport(code), counts)
 
     def _list_chunk(self, guard: FailureGuard, chunk: list[date], counts: _Counts) -> None:
         self._budget()
@@ -702,7 +831,7 @@ class FinancialCollector:
                 clock=self._clock,
                 sleep=self._sleep,
                 on_stop=self._on_stop,
-                failures=FailureLog(self._data_dir),
+                failures=self._failures,
             )
             self._guards[name] = guard
         guard.start()
@@ -771,6 +900,9 @@ class FinancialCheck:
     first_not_listed: tuple[str, ...]
     unknown_fiscal_month: tuple[str, ...]
     odd_periods: tuple[tuple[str, int, str], ...]
+    attachment_latest: int
+    attachment_unasked: int
+    attachment_unknown: tuple[str, ...]
 
     def summary(self) -> dict[str, object]:
         """한 줄 JSON에 넣을 값."""
@@ -791,6 +923,9 @@ class FinancialCheck:
             "first_not_listed": list(self.first_not_listed),
             "unknown_fiscal_month": list(self.unknown_fiscal_month),
             "odd_periods": [list(item) for item in self.odd_periods],
+            "attachment_latest": self.attachment_latest,
+            "attachment_unasked": self.attachment_unasked,
+            "attachment_unknown": list(self.attachment_unknown),
         }
 
 
@@ -860,11 +995,13 @@ def financial_check(
     keys = stored | xbrl_receipts
     odd: set[tuple[str, int, str]] = set()
     ends: dict[tuple[str, int, str], tuple[int, int]] = {}
-    for receipt, group in store.report_groups(_MARKET, listed, fiscal).items():
+    groups = store.report_groups(_MARKET, listed, fiscal)
+    for receipt, group in groups.items():
         key, period = keys[receipt], (group[2], group[3])
         fits = period_fits(key[1], key[2], period, fiscal.get(key[0]))
         if not fits or ends.setdefault(key, period) != period:
             odd.add(key)
+    attached = _attachment_editions(index, groups, keys, asks)
     checked, mismatched = _quarter_sums(store.read_accounts(_MARKET), fiscal, odd)
     return FinancialCheck(
         periods=periods,
@@ -886,7 +1023,41 @@ def financial_check(
         ),
         unknown_fiscal_month=tuple(sorted({corp for corp, _, _ in editions} - set(fiscal))),
         odd_periods=tuple(sorted(odd)),
+        attachment_latest=attached[0],
+        attachment_unasked=attached[1],
+        attachment_unknown=attached[2],
     )
+
+
+def _attachment_editions(
+    index: Mapping[str, ReportEdition],
+    groups: Mapping[str, ReportGroup],
+    keys: Mapping[str, tuple[str, int, str]],
+    asks: FinancialAskLog,
+) -> tuple[int, int, tuple[str, ...]]:
+    """마지막 판이 첨부추가나 첨부정정인 저장된 보고서의 수, 그 판이 없는데 아직 묻지 않은 수, 물었는데도
+    앞 판만 와 모름으로 남은 마지막 판의 접수번호."""
+    latest: dict[ReportGroup, ReportEdition] = {}
+    for item in index.values():
+        if item.group not in latest or item.sequence > latest[item.group].sequence:
+            latest[item.group] = item
+    members: dict[ReportGroup, list[str]] = {}
+    for receipt, group in groups.items():
+        if group in latest and latest[group].attachment_only:
+            members.setdefault(group, []).append(receipt)
+    unasked = 0
+    unknown: list[str] = []
+    for group, receipts in members.items():
+        item = latest[group]
+        if not newest_is_missing(item.receipt_no, receipts, index):
+            continue
+        corp, year, report = keys[receipts[0]]
+        asked = asks.read(_MARKET, year, report).get(corp)
+        if asked is None or asked[0] < available_at(item.receipt_date, item.receipt_no):
+            unasked += 1
+        else:
+            unknown.append(item.receipt_no)
+    return len(members), unasked, tuple(sorted(unknown))
 
 
 def _quarter_sums(
@@ -1068,7 +1239,7 @@ def main(
         "retry-xbrl": collector.retry_xbrl,
     }
     chosen: Iterable[str] = (
-        ("disclosures", "accounts", "xbrl", "companies") if args.target == "all" else (args.target,)
+        ("disclosures", "companies", "accounts", "xbrl") if args.target == "all" else (args.target,)
     )
     summary: dict[str, object] = {}
     code = _EXIT_FINISHED

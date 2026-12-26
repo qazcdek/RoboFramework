@@ -31,6 +31,7 @@ from roboframework.storage.realtime import (
 from roboframework.storage.tables import read_table
 
 # 알고 있고 배포를 막지 않는 오류의 종류. 그 밖의 종류는 모르는 것까지 한 건이라도 있으면 막는다.
+# UNKNOWN과 AUTH만은 기록과 시세의 줄로 까닭과 회복이 증명되면 넘긴다(_explain).
 # @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
 TOLERATED_ERRORS = ("TRANSIENT", "RATE_LIMIT", "INSTRUMENT")
 # 배포를 막는 오류 가운데 이름을 아는 것. 이름을 모르는 종류는 이 뒤에 이름 차례로 온다.
@@ -55,12 +56,21 @@ BLOCKING = (
     *BLOCKING_ERRORS,
     "no_stocks",
     "no_rows",
+    "stopped",
     "rows_lost",
 )
 
 _UNKNOWN_SESSION = "?"
 _REJECTED = "REJECTED "
 _RESTART = "restart"
+_UNKNOWN = "UNKNOWN"
+_AUTH = "AUTH"
+# 기록은 장 마감 10분 뒤(end_at)에 닫힌다. 조각을 합치는 동안 늦어진 분은 _END_STEP으로 내려 버린다.
+_END_STEP = timedelta(minutes=10)
+# 끝까지 받은 것으로 보려면 줄이 있어야 하는 때(닫은 때부터 거꾸로). 체결은 종가 단일가의 체결(마감 시각)이
+# 있어야 한다. 동시호가 동안 체결이 없으므로 이것이 마감 바로 앞의 끊김을 드러낸다. 30초는 시계의 어긋남이다.
+_TAIL = timedelta(minutes=15)
+_TRADE_TAIL = timedelta(minutes=10, seconds=30)
 _READ_ATTEMPTS = 3
 _QUIET_FROM = time(9, 0)
 _QUIET_TO = time(15, 20)
@@ -305,7 +315,24 @@ def summarize_realtime_day(
     saved_age = None
     if record is not None and record.finished_at is None and record.saved_at is not None:
         saved_age = (now - record.saved_at).total_seconds()
-    blocking = _blocking(record, record_missing, problems, stored_rows)
+    last_rows = _last_rows(record, key_items)
+    explained, explanations = _explain(record, last_rows, market)
+    empty_channels = tuple(
+        (session, kind)
+        for (session, kind), last in last_rows.items()
+        if kind in stored_rows and last is None
+    )
+    stopped = tuple(
+        (session, kind, last)
+        for (session, kind), last in last_rows.items()
+        if last is not None
+        and record is not None
+        and record.finished_at is not None
+        and last < _expected_until(record.finished_at, kind, market)
+    )
+    blocking = _blocking(
+        record, record_missing, problems, stored_rows, explained, bool(empty_channels), len(stopped)
+    )
     return RealtimeDaySummary(
         day=day,
         market=market,
@@ -318,7 +345,14 @@ def summarize_realtime_day(
         rejections=rejections,
         silent=silent,
         blocking=blocking,
-        notes=_notes(record, stored_rows, key_items, gaps, rejections, silent),
+        notes=(
+            *explanations,
+            *(
+                f"stopped: {session} {kind} last {last.astimezone(zone):%H:%M:%S}"
+                for session, kind, last in stopped
+            ),
+            *_notes(record, stored_rows, key_items, gaps, rejections, silent, empty_channels),
+        ),
         problems=tuple(problems),
     )
 
@@ -637,11 +671,120 @@ def _sessions(
     return tuple(found)
 
 
+def _last_rows(
+    record: RealtimeDayRecord | None, keys: tuple[KeySummary, ...]
+) -> dict[tuple[str, str], datetime | None]:
+    """등록이 있는 (세션, 종류)마다 마지막 줄을 받은 시각. 줄이 없으면 None이다."""
+    if record is None:
+        return {}
+    found: dict[tuple[str, str], datetime | None] = {
+        entry: None for entry in sorted({(s.session, s.channel) for s in record.selections})
+    }
+    for item in keys:
+        for kind, channel in item.channels.items():
+            entry = (item.session, kind)
+            if entry not in found or channel.last_received is None:
+                continue
+            last = found[entry]
+            found[entry] = (
+                channel.last_received if last is None else max(last, channel.last_received)
+            )
+    return found
+
+
+def _expected_until(closed: datetime, kind: str, market: Market) -> datetime:
+    """closed에 닫힌 기록에서 그 종류의 줄이 적어도 이때까지는 있어야 끝까지 받은 것이다."""
+    local = closed.astimezone(market.timezone)
+    end = local.replace(minute=0, second=0, microsecond=0)
+    end += (local - end) // _END_STEP * _END_STEP
+    return end - (_TRADE_TAIL if kind == "trade" else _TAIL)
+
+
+def _explain(
+    record: RealtimeDayRecord | None,
+    last_rows: dict[tuple[str, str], datetime | None],
+    market: Market,
+) -> tuple[dict[str, int], tuple[str, ...]]:
+    """막는 오류 가운데 까닭과 회복이 증명된 수와, 그것을 적을 글."""
+    closed = None
+    if record is not None:
+        closed = record.finished_at if record.finished_at is not None else record.saved_at
+    if record is None or closed is None:
+        return {}, ()
+
+    def continued(entry: tuple[str, str], after: datetime | None = None) -> bool:
+        last = last_rows.get(entry)
+        return (
+            last is not None
+            and last >= _expected_until(closed, entry[1], market)
+            and (after is None or last > after)
+        )
+
+    explained: dict[str, int] = {}
+    notes: list[str] = []
+    unknown = record.errors.get(_UNKNOWN, 0)
+    proven = unproven = 0
+    for gap in record.gaps:
+        if gap.reason.startswith(_REJECTED):
+            # 접속 키가 거절되면 옛 연결은 그 세션의 등록을 모두 거부로 적는다. 거부 뒤에 같은 종류의
+            # 다른 등록이 계속 받았어야 그 등록 하나만의 거부다.
+            if continued((gap.session, _rejected(gap.reason)[0]), gap.start):
+                proven += 1
+            else:
+                unproven += 1
+    count = max(0, min(proven, unknown - unproven))
+    if count:
+        explained[_UNKNOWN] = count
+        notes.append(f"{_UNKNOWN} {count} explained by rejected registrations")
+    auth = record.errors.get(_AUTH, 0)
+    if auth:
+        refused = [gap for gap in record.gaps if _AUTH in gap.reason.split(", ")]
+        # 다른 까닭으로 이미 열린 구간 안의 AUTH는 구간에 적히지 않아 어느 세션인지 모른다. 그래서 모든
+        # 세션이 끝까지 받았는지 본다.
+        if (
+            refused
+            and all(continued(entry) for entry in last_rows)
+            and all(_recovered(gap, record.gaps, last_rows, continued) for gap in refused)
+        ):
+            explained[_AUTH] = auth
+            sessions = ", ".join(sorted({gap.session for gap in refused}))
+            notes.append(f"{_AUTH} {auth} recovered, rows continued ({sessions})")
+    return explained, tuple(notes)
+
+
+def _recovered(
+    gap: RealtimeGap,
+    gaps: tuple[RealtimeGap, ...],
+    last_rows: dict[tuple[str, str], datetime | None],
+    continued: Callable[[tuple[str, str], datetime], bool],
+) -> bool:
+    """구간이 끝난 뒤 그 세션이 등록한 모든 종류의 줄이 이어졌는가."""
+    end = gap.end
+    if end is None:
+        # 프로세스가 죽어 닫지 못한 구간은 그 뒤 다시 뜬 때에 끝난 것으로 본다.
+        end = min(
+            (
+                other.end
+                for other in gaps
+                if other.session == gap.session
+                and other.reason == _RESTART
+                and other.end is not None
+                and other.start >= gap.start
+            ),
+            default=None,
+        )
+    entries = [entry for entry in last_rows if entry[0] == gap.session]
+    return end is not None and bool(entries) and all(continued(entry, end) for entry in entries)
+
+
 def _blocking(
     record: RealtimeDayRecord | None,
     record_missing: bool,
     problems: list[str],
     stored_rows: dict[str, int],
+    explained: dict[str, int],
+    has_empty_channel: bool,
+    stopped: int,
 ) -> tuple[str, ...]:
     found: list[str] = []
     if record_missing:
@@ -654,17 +797,17 @@ def _blocking(
         found.append("not_finished")
     unnamed = sorted(set(record.errors) - {*BLOCKING_ERRORS, *TOLERATED_ERRORS})
     for kind in (*BLOCKING_ERRORS, *unnamed):
-        count = record.errors.get(kind, 0)
+        count = record.errors.get(kind, 0) - explained.get(kind, 0)
         if count >= 1:
             found.append(f"{kind}={count}")
     if record.finished_at is not None:
         stocks = {s.channel for s in record.selections if s.channel != "index"}
         if not stocks:
             found.append("no_stocks")
-        if any(stored_rows.get(kind) == 0 for kind in stocks) or not (
-            problems or any(stored_rows.values())
-        ):
+        if has_empty_channel or not (problems or any(stored_rows.values())):
             found.append("no_rows")
+        if stopped:
+            found.append(f"stopped={stopped}")
         # 읽지 못한 종류는 unreadable로 이미 막았다. 모르는 종류의 줄은 파일에 없으므로 잃은 것이다.
         if any(
             stored_rows.get(kind, 0) < count
@@ -682,6 +825,7 @@ def _notes(
     gaps: tuple[tuple[RealtimeGap, float], ...],
     rejections: tuple[tuple[str, str, str, datetime], ...],
     silent: tuple[tuple[str, str, str], ...],
+    empty_channels: tuple[tuple[str, str], ...],
 ) -> tuple[str, ...]:
     notes: list[str] = []
     if record is not None:
@@ -708,6 +852,11 @@ def _notes(
         notes.append(
             "rejected: "
             + ", ".join(f"{session} {channel} {key}" for session, channel, key, _ in rejections)
+        )
+    if empty_channels:
+        notes.append(
+            "sessions without rows: "
+            + ", ".join(f"{session} {channel}" for session, channel in empty_channels)
         )
     if silent:
         notes.append(
