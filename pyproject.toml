@@ -34,6 +34,7 @@ dev = [
     "fastapi>=0.168",
     "httpx>=0.29",
     "pytest>=8.3",
+    "pytest-xdist>=3.8",
     "roboframework-native",
     "safetensors>=0.8.0",
     "torch>=2.15.0; sys_platform == 'darwin'",

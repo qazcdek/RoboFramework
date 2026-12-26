@@ -579,6 +579,7 @@ class TestKronos:
             check_no_peeking(forecaster, index, list(range(95, 129)))
         assert forecaster.without_memory().remember is False and forecaster.remember
 
+    @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="torch가 없다(CI의 기본 설치)")
     def test_restored_close_matches_the_one_inside_the_forecast(self) -> None:
         # 공식 predictor처럼 예측 끝에 입력과 생성 토큰 가운데 마지막 max_context개만 되살리는 가짜로,
         # 그 안의 마지막 입력 날 종가가 reconstruct_last_close와 같은지(512) 다른지(90) 본다. 진짜 torch는 따로 돌린다.
@@ -670,6 +671,7 @@ print("ok")
             assert plain_day[1].mean == pytest.approx(0.002)
             assert anchored_day[1].mean == pytest.approx(0.002 - math.log(0.995))
 
+    @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="torch가 없다(CI의 기본 설치)")
     def test_restoring_uses_the_predictor_normalization(self) -> None:
         # 진짜 torch는 XGBoost와 한 프로세스에 두면 죽으므로 따로 돌린다. 토크나이저는 1/4 눈금으로 반올림한다.
         code = """

@@ -354,8 +354,8 @@ def test_broken_answers_are_protocol_errors(tmp_path, host, answer: bytes) -> No
     assert ["docker", "rm", "--force", SANDBOX_ID] in host.calls and _left(tmp_path) == []
 
 
-def test_too_long_or_unterminated_answer_is_refused(tmp_path, host, monkeypatch) -> None:
-    """답 줄이 한도를 넘거나 줄바꿈 없이 끝나면 `SandboxProtocolError`.
+def test_too_long_answer_is_refused(tmp_path, host, monkeypatch) -> None:
+    """답 줄이 한도를 넘으면 `SandboxProtocolError`.
 
     @doc: knowledge/semantic/design/Isolation.md#45-실패의-종류
     """
@@ -364,6 +364,13 @@ def test_too_long_or_unterminated_answer_is_refused(tmp_path, host, monkeypatch)
     with pytest.raises(SandboxProtocolError, match="exceeds"):
         _open(tmp_path, host).ask({"day": "a"})
 
+
+def test_unterminated_answer_is_refused(tmp_path, host) -> None:
+    """답 줄이 줄바꿈 없이 끝나면 `SandboxProtocolError`.
+
+    @doc: knowledge/semantic/design/Isolation.md#45-실패의-종류
+    """
+
     def unterminated(request: dict, process: FakeSession) -> None:
         process.stdout.feed(b'{"v": 1, "id": 1}')
         process.end(0)
@@ -371,6 +378,30 @@ def test_too_long_or_unterminated_answer_is_refused(tmp_path, host, monkeypatch)
     host.respond = unterminated
     with pytest.raises(SandboxProtocolError, match="newline"):
         _open(tmp_path, host).ask({"day": "a"})
+
+
+def test_an_answer_that_arrives_with_the_end_is_kept(tmp_path, host) -> None:
+    """답을 읽은 바로 뒤에 답과 끝이 함께 닿아도 그 답을 돌려준다.
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+
+    class LateLines:
+        violation, ended, _answer = None, False, None
+
+        def expect(self) -> None: ...
+
+        def wait(self, seconds: float) -> None: ...
+
+        @property
+        def answer(self) -> bytes | None:
+            seen = self._answer
+            self._answer, self.ended = b'{"v": 1, "id": 1, "x": 1}\n', True
+            return seen
+
+    session = _open(tmp_path, host)
+    session._lines = LateLines()
+    assert session.ask({"day": "a"}) == {"x": 1}
 
 
 @pytest.mark.parametrize(

@@ -29,6 +29,7 @@
 | `safetensors` | 선택(`cnn`, `cnn-cpu` 묶음), 개발(`dev` 그룹) | 0.8.0 | `roboframework.models`의 CNN 구조만 | CNN의 가중치를 코드를 실행하지 않는 형식으로 저장한다. `torch`에 딸려 오지 않는다. |
 | `empyrical-reloaded` | 개발(`dev` 그룹) | 0.7.3 | 테스트만 | 백테스트 지표 가운데 표준 지표(Sharpe, 최대 하락률 등)를 테스트에서 검산한다(백테스트 지표 결정 S14). 지표는 `roboframework.backtest`가 직접 구현하고 엔진 코드는 이 라이브러리를 가져오지 않는다. |
 | `pytest` | 개발(`dev` 그룹) | 8.3 | 테스트만 | 테스트 실행([4. 테스트](#4-테스트)) |
+| `pytest-xdist` | 개발(`dev` 그룹) | 3.8 | 테스트만 | 테스트를 여러 프로세스에 나눠 돌림. 시험은 서로의 차례나 상태에 기대지 않아야 한다 |
 | `roboframework-native` | 선택(`native` 묶음), 개발(`dev` 그룹) | 없음(경로 `rust`) | `roboframework._native`만 | 시간을 가장 많이 쓰는 계산을 Rust로 한다(E601, E605, S36). 없으면 같은 결과를 내는 Python 구현으로 돈다. 빌드에 Rust가 필요하다([Rust 확장 모듈 설계 3절](Native.md#3-빌드)). |
 
 - `cryptography`는 `roboframework.secrets` 안에서만 가져온다.

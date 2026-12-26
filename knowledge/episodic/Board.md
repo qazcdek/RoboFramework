@@ -46,6 +46,13 @@
 - 참고: 실제 systemd에 설치하거나 켜지 마라. 시험은 임시 폴더로만 한다. `services/trading*`, `feedback*`, `collection_flows.py`는 평가 중이니 두어라.
 - 고칠 점: [모두 수락됨] 켜는 일은 리드가 사용자에게 알린 뒤 한다.
 
+### I84 → backtest
+
+- 목표: 느린 시험을 줄여 일괄 검사를 빠르게 한다. 시험이 지키는 동작은 줄이지 않는다.
+- 범위: `tests/unit/roboframework/experiments/`, `tests/unit/roboframework/backtest/`. `src`는 고치지 않는다.
+- 완료 조건: (1) experiments와 backtest의 시험 시간의 합(한 프로세스, `--durations=0`)이 지금의 624초에서 250초 아래다. (2) 앞뒤로 무엇을 합치거나 지웠는지와 그 동작을 지금 어느 시험이 지키는지 보고에 표로 적는다. 지키는 시험이 없어지는 동작은 없다. (3) 가짜 시세를 작게 하고, 같은 준비(학습한 운용 시도, 확인 장부)를 모듈마다 한 번 만들어 나눠 쓴다. 나눠 쓰는 것은 읽기만 하고, 고치는 시험은 복사본을 쓴다. (4) `-n 8 --dist worksteal`로 세 번 돌려 모두 통과한다. (5) 핵심을 일부러 망가뜨린 코드 다섯 가지(미래 자료를 봄, 횟수가 샘, 관문을 지나침, 끊은 뒤 결과가 달라짐, 목표가 달라짐)를 줄인 시험이 여전히 잡는 것을 임시 사본에서 확인한다. (6) `check_docs`, `check_pointers`.
+- 참고: 느린 것(초): test_policy_test 141, test_allocation 105, test_portfolio_confirmation 63, test_confirmation_run 56, test_live_allocation 33, test_allocation_training 31, test_allocation_diagnosis 29, test_stored_columns 25, test_runner 24, test_gate1 19. 이 일을 먼저 하고 `### M10-T3 → backtest`는 그 뒤에 한다.
+
 ### M10-T3 → backtest
 
 - 목표: 2층(포트폴리오 전략)의 남은 두 관문, 잠근 시험(관문 4)과 비용 견딤(관문 5)을 재는 명령을 만들어, 줄에 선 후보를 잠정이 아니라 2층 합격으로 만들 수 있게 한다(Portfolio.md 12.9의 단계 4).

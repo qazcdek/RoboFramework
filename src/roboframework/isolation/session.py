@@ -185,12 +185,13 @@ class SandboxSession:
                 raise SandboxProtocolError(violation)
             if writing.failed:
                 self._ended()  # 컨테이너가 이미 끝났다
+            ended = self._lines.ended  # 답보다 먼저 읽는다. 거꾸로면 사이에 닿은 마지막 답을 놓친다
             answer = self._lines.answer
             if answer is _TOO_LONG:
                 raise SandboxProtocolError(f"answer line exceeds {ANSWER_BYTES} bytes")
             if isinstance(answer, bytes) and writing.done.is_set():
                 return _parse(answer, ident)
-            if self._lines.ended:
+            if ended and not isinstance(answer, bytes):
                 self._ended()
             remaining = deadline - self._clock()
             if remaining <= 0:
