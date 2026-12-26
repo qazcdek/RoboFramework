@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from roboframework.market import Market
-from roboframework.storage import DisclosureRow
+from roboframework.storage import DisclosureRow, DisclosureStore
 from roboframework.storage.financials import (
     REPORT_CODES,
     AccountEdition,
@@ -23,8 +23,10 @@ from roboframework.storage.financials import (
     XbrlEdition,
     available_at,
     edition_groups,
+    financial_groups,
     next_trading_day,
     parse_report_name,
+    period_end_of,
     report_editions,
     report_kind,
     xbrl_comparable,
@@ -210,13 +212,105 @@ def test_a_later_filed_edition_that_is_not_stored_is_unknown(tmp_path: Path) -> 
     }
     # 정정판이 접수되었는데 저장되지 않았으면 앞 판이 아니라 모름이다.
     assert store.current_editions(KR, available_by=after, groups=groups) == {key: None}
-    assert store.current_editions(KR, available_by=after) == {key: (FIRST, "accounts")}
+    assert store.current_editions(KR, available_by=after, groups=groups, allow_outdated=True) == {
+        key: (FIRST, "accounts")
+    }
     store.record_accounts(
         KR, [AccountEdition(edition=_edition(AMENDED, date(2024, 6, 20)), rows=(_row(120),))]
     )
     assert store.current_editions(KR, available_by=after, groups=groups) == {
         key: (AMENDED, "accounts")
     }
+
+
+def _store_with_list(root: Path, names: dict[str, tuple[str, date]]) -> FinancialStore:
+    DisclosureStore(root).add(
+        KR, [_disclosure(receipt, name, day) for receipt, (name, day) in names.items()]
+    )
+    return FinancialStore(root)
+
+
+@pytest.mark.parametrize("period", ["2024.01.01 ~ 2024.03.31", ""])
+def test_an_unlisted_edition_is_behind_a_listed_amendment(tmp_path: Path, period: str) -> None:
+    """@doc: knowledge/semantic/design/Data.md#205-읽기"""
+    store = _store_with_list(
+        tmp_path, {AMENDED: ("[기재정정]분기보고서 (2024.03)", date(2024, 6, 20))}
+    )
+    row = _row(100) | {"current_period": period}
+    store.record_accounts(KR, [AccountEdition(edition=_edition(receipt_date=None), rows=(row,))])
+    key = (CORP, 2024, Q1)
+    before = datetime(2024, 6, 1, tzinfo=KR.timezone)
+    after = datetime(2024, 7, 1, tzinfo=KR.timezone)
+    # groups를 주지 않아도 저장된 공시 목록으로 안다.
+    assert store.current_editions(KR, available_by=before) == {key: (FIRST, "accounts")}
+    assert store.current_editions(KR, available_by=after) == {key: None}
+    assert store.current_editions(KR, available_by=after, allow_outdated=True) == {
+        key: (FIRST, "accounts")
+    }
+    # 그 시각까지 받은 공시만 보면 정정을 아직 몰랐다.
+    assert financial_groups(tmp_path, as_of=RECEIVED - timedelta(seconds=1)) == {}
+
+
+def test_an_unlisted_edition_later_than_the_list_is_current(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#205-읽기"""
+    store = _store_with_list(tmp_path, {FIRST: ("분기보고서 (2024.03)", date(2024, 5, 15))})
+    store.record_accounts(KR, [AccountEdition(edition=_edition(AMENDED, None), rows=(_row(120),))])
+    after = datetime(2024, 8, 1, tzinfo=KR.timezone)
+    assert store.current_editions(KR, available_by=after) == {
+        (CORP, 2024, Q1): (AMENDED, "accounts")
+    }
+
+
+def _profile(fiscal_month: int) -> CompanyProfile:
+    return CompanyProfile(
+        corp_code=CORP,
+        corp_name="x",
+        stock_code=None,
+        corp_class="KOSPI",
+        industry_code=None,
+        fiscal_month=fiscal_month,
+        established=None,
+    )
+
+
+def test_a_period_that_does_not_fit_the_fiscal_month_is_unknown(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#205-읽기"""
+    december = "20250320000009"
+    store = _store_with_list(tmp_path, {FIRST: ("사업보고서 (2024.06)", date(2024, 9, 13))})
+    row = _row(100) | {"current_period": "2024.06.30 현재"}
+    first = _edition(receipt_date=date(2024, 9, 13), report=ANNUAL)
+    store.record_accounts(KR, [AccountEdition(edition=first, rows=(row,))])
+    key = (CORP, 2024, ANNUAL)
+    # 결산월을 모르면 해만 본다.
+    assert store.current_editions(KR) == {key: (FIRST, "accounts")}
+    CompanyStore(tmp_path).record(KR, [_profile(6)], RECEIVED)
+    assert store.current_editions(KR) == {key: (FIRST, "accounts")}
+    # 한 해에 결산이 두 번이면 같은 사업연도와 보고서에 기간이 둘이다.
+    second = _edition(december, date(2025, 3, 20), report=ANNUAL)
+    late = _row(200) | {"current_period": "2024.12.31 현재"}
+    store.record_accounts(KR, [AccountEdition(edition=second, rows=(late,))])
+    assert store.current_editions(KR) == {key: None}
+    assert store.current_editions(KR, allow_outdated=True) == {key: None}
+    early = datetime(2024, 10, 1, tzinfo=KR.timezone)
+    assert store.current_editions(KR, available_by=early) == {key: (FIRST, "accounts")}
+    # 결산월과 끝달이 다르면 모름이다.
+    CompanyStore(tmp_path).record(KR, [_profile(12)], RECEIVED + timedelta(days=1))
+    assert store.current_editions(KR, available_by=early) == {key: None}
+
+
+def test_business_year_is_the_year_the_period_ends() -> None:
+    """@doc: knowledge/semantic/design/Data.md#203-저장"""
+    q3 = REPORT_CODES["Q3"]
+    assert period_end_of(2025, ANNUAL) == date(2025, 12, 31)
+    assert period_end_of(2025, Q1) == date(2025, 3, 31)
+    assert period_end_of(2025, HALF) == date(2025, 6, 30)
+    assert period_end_of(2025, q3) == date(2025, 9, 30)
+    assert period_end_of(2024, ANNUAL, 3) == date(2024, 3, 31)
+    assert period_end_of(2025, Q1, 3) == date(2025, 6, 30)
+    assert period_end_of(2025, HALF, 6) == date(2025, 12, 31)
+    assert period_end_of(2024, Q1, 6) == date(2024, 9, 30)
+    assert period_end_of(2024, q3, 6) == date(2024, 3, 31)
+    assert period_end_of(2024, q3, 2) == date(2024, 11, 30)
 
 
 def test_xbrl_first_edition_is_current_before_the_amendment(tmp_path: Path) -> None:

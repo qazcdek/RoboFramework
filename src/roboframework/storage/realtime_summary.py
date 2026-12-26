@@ -1,0 +1,739 @@
+"""실시간 수집의 하루를 읽기만 하며 요약하고, 다음 판의 배포를 막는 것을 가린다.
+
+@doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
+"""
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.compute as pc
+
+from roboframework.market import Market, require_aware
+from roboframework.storage.files import StorageError, day_path, require_day
+from roboframework.storage.realtime import (
+    _KEY_COLUMN,
+    _KIND,
+    _SCHEMAS,
+    KINDS,
+    RealtimeDayLog,
+    RealtimeDayRecord,
+    RealtimeGap,
+    _parts,
+)
+from roboframework.storage.tables import read_table
+
+# 알고 있고 배포를 막지 않는 오류의 종류. 그 밖의 종류는 모르는 것까지 한 건이라도 있으면 막는다.
+# @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
+TOLERATED_ERRORS = ("TRANSIENT", "RATE_LIMIT", "INSTRUMENT")
+# 배포를 막는 오류 가운데 이름을 아는 것. 이름을 모르는 종류는 이 뒤에 이름 차례로 온다.
+# @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
+BLOCKING_ERRORS = (
+    "MALFORMED",
+    "UNKNOWN",
+    "AUTH",
+    "STORAGE",
+    "DAILY_LIMIT",
+    "NOT_READY",
+    "invalid",
+    "other_day",
+    "watch",
+)
+# 배포를 막는 것의 이름. 요약의 blocking은 이 차례다.
+# @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
+BLOCKING = (
+    "no_record",
+    "unreadable",
+    "not_finished",
+    *BLOCKING_ERRORS,
+    "no_stocks",
+    "no_rows",
+    "rows_lost",
+)
+
+_UNKNOWN_SESSION = "?"
+_REJECTED = "REJECTED "
+_RESTART = "restart"
+_READ_ATTEMPTS = 3
+_QUIET_FROM = time(9, 0)
+_QUIET_TO = time(15, 20)
+_EXIT_OK = 0
+_EXIT_BLOCKED = 1
+_MICRO = 1_000_000
+_CHANNEL_ORDER = ("trade", "order_book", "index")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ChannelSummary:
+    """종목(지수) 하나의 한 종류의 줄 수, 처음과 마지막 받은 시각, 가장 긴 조용한 구간.
+
+    @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
+    """
+
+    rows: int = 0
+    first_received: datetime | None = None
+    last_received: datetime | None = None
+    quiet_seconds: float | None = None
+    quiet_from: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class KeySummary:
+    """종목(지수) 하나. channels의 키는 종류 이름이다.
+
+    @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
+    """
+
+    session: str
+    key: str
+    reason: str
+    channels: dict[str, ChannelSummary]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SessionSummary:
+    """세션 하나의 등록 수, 줄 수, 처음과 마지막 받은 시각, 빈 구간.
+
+    @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
+    """
+
+    session: str
+    selected: int
+    rows: dict[str, int]
+    first_received: datetime | None
+    last_received: datetime | None
+    gaps: int
+    gap_seconds: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RealtimeDaySummary:
+    """하루 실시간 수집의 요약과 배포를 막는 것.
+
+    @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
+    """
+
+    day: date
+    market: Market
+    record: RealtimeDayRecord | None
+    saved_age_seconds: float | None
+    stored_rows: dict[str, int]
+    sessions: tuple[SessionSummary, ...]
+    keys: tuple[KeySummary, ...]
+    gaps: tuple[tuple[RealtimeGap, float], ...]
+    rejections: tuple[tuple[str, str, str, datetime], ...]
+    silent: tuple[tuple[str, str, str], ...]
+    blocking: tuple[str, ...]
+    notes: tuple[str, ...]
+    problems: tuple[str, ...] = field(default=())
+
+    @property
+    def deploy_ok(self) -> bool:
+        """막는 것이 없는가."""
+        return not self.blocking
+
+    def to_json(self) -> dict[str, object]:
+        """JSON으로 쓸 수 있는 꼴. 시각은 시장 시간대의 ISO 글이다."""
+        zone = self.market.timezone
+
+        def moment(value: datetime | None) -> str | None:
+            return None if value is None else value.astimezone(zone).isoformat()
+
+        record = None
+        if self.record is not None:
+            record = {
+                "started_at": moment(self.record.started_at),
+                "finished_at": moment(self.record.finished_at),
+                "saved_at": moment(self.record.saved_at),
+                "closed": self.record.finished_at is not None,
+                "saved_age_seconds": self.saved_age_seconds,
+                "rows": dict(sorted(self.record.rows.items())),
+                "errors": dict(sorted(self.record.errors.items())),
+            }
+        return {
+            "day": self.day.isoformat(),
+            "market": self.market.value,
+            "record": record,
+            "stored_rows": dict(self.stored_rows),
+            "sessions": [
+                {
+                    "session": item.session,
+                    "selected": item.selected,
+                    "rows": dict(item.rows),
+                    "first_received": moment(item.first_received),
+                    "last_received": moment(item.last_received),
+                    "gaps": item.gaps,
+                    "gap_seconds": item.gap_seconds,
+                }
+                for item in self.sessions
+            ],
+            "keys": [
+                {
+                    "session": item.session,
+                    "key": item.key,
+                    "reason": item.reason,
+                    **{
+                        kind: {
+                            "rows": channel.rows,
+                            "first_received": moment(channel.first_received),
+                            "last_received": moment(channel.last_received),
+                            "quiet_seconds": channel.quiet_seconds,
+                            "quiet_from": moment(channel.quiet_from),
+                        }
+                        for kind, channel in item.channels.items()
+                    },
+                }
+                for item in self.keys
+            ],
+            "gaps": [
+                {
+                    "session": gap.session,
+                    "start": moment(gap.start),
+                    "end": moment(gap.end),
+                    "seconds": seconds,
+                    "reason": gap.reason,
+                }
+                for gap, seconds in self.gaps
+            ],
+            "rejections": [
+                {"session": session, "channel": channel, "key": key, "at": moment(at)}
+                for session, channel, key, at in self.rejections
+            ],
+            "silent": [
+                {"session": session, "channel": channel, "key": key}
+                for session, channel, key in self.silent
+            ],
+            "blocking": list(self.blocking),
+            "deploy_ok": self.deploy_ok,
+            "notes": list(self.notes),
+            "problems": list(self.problems),
+        }
+
+
+def summarize_realtime_day(
+    data_dir: str | os.PathLike[str],
+    market: Market,
+    day: date,
+    *,
+    now: datetime | None = None,
+    quiet_from: time = _QUIET_FROM,
+    quiet_to: time = _QUIET_TO,
+) -> RealtimeDaySummary:
+    """그날 기록과 시세 파일을 읽어 요약한다. 아무것도 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
+    """
+    require_day(day, "day")
+    if quiet_from >= quiet_to:
+        raise ValueError(f"quiet_from {quiet_from} must be before quiet_to {quiet_to}")
+    now = require_aware(now if now is not None else datetime.now(UTC), "now")
+    problems: list[str] = []
+    # 수집기는 조각을 쓴 뒤에 기록을 쓴다. 기록을 먼저 읽어야 파일의 줄이 기록보다 적게 보이지 않는다.
+    record: RealtimeDayRecord | None = None
+    record_missing = False
+    try:
+        record = RealtimeDayLog(data_dir).read(market, day)
+        record_missing = record is None
+    except StorageError as error:
+        problems.append(str(error))
+    if record is not None and record.day != day:
+        # 다른 날의 기록으로는 이날을 판단하지 않는다.
+        problems.append(f"the record of {day} says it is for {record.day}")
+        record = None
+    folder = day_path(data_dir, _KIND, market, day, "")
+    zone = market.timezone
+    window = _quiet_window(record, day, zone, quiet_from, quiet_to)
+    sessions_of = {} if record is None else {(s.channel, s.key): s for s in record.selections}
+    stored_rows: dict[str, int] = {}
+    found: dict[tuple[str, str], ChannelSummary] = {}
+    for kind in KINDS:
+        try:
+            keys, received = _load(folder, kind)
+        except StorageError as error:
+            problems.append(str(error))
+            continue
+        stored_rows[kind] = len(received)
+        for key, summary in _per_key(keys, received, window).items():
+            found[(kind, key)] = summary
+    empty = _empty_channel(window)
+    entries = sorted({*sessions_of, *found}, key=lambda entry: (entry[1], entry[0]))
+    by_key: dict[tuple[str, str], KeySummary] = {}
+    for kind, key in entries:
+        selection = sessions_of.get((kind, key))
+        session = selection.session if selection is not None else _UNKNOWN_SESSION
+        item = by_key.setdefault(
+            (session, key),
+            KeySummary(
+                session=session,
+                key=key,
+                reason=selection.reason if selection is not None else "",
+                channels={},
+            ),
+        )
+        item.channels[kind] = found.get((kind, key), empty)
+    key_items = tuple(
+        KeySummary(
+            session=item.session,
+            key=item.key,
+            reason=item.reason,
+            channels={
+                kind: item.channels[kind] for kind in _CHANNEL_ORDER if kind in item.channels
+            },
+        )
+        for _, item in sorted(by_key.items())
+    )
+    gaps = _gaps(record)
+    silent = tuple(
+        (selection.session, kind, key)
+        for (kind, key), selection in sorted(
+            sessions_of.items(), key=lambda entry: (entry[1].session, entry[0][1], entry[0][0])
+        )
+        if kind in stored_rows and found.get((kind, key), empty).rows == 0
+    )
+    rejections = tuple(
+        (gap.session, *_rejected(gap.reason), gap.start)
+        for gap, _ in gaps
+        if gap.reason.startswith(_REJECTED)
+    )
+    saved_age = None
+    if record is not None and record.finished_at is None and record.saved_at is not None:
+        saved_age = (now - record.saved_at).total_seconds()
+    blocking = _blocking(record, record_missing, problems, stored_rows)
+    return RealtimeDaySummary(
+        day=day,
+        market=market,
+        record=record,
+        saved_age_seconds=saved_age,
+        stored_rows=stored_rows,
+        sessions=_sessions(record, key_items, gaps),
+        keys=key_items,
+        gaps=gaps,
+        rejections=rejections,
+        silent=silent,
+        blocking=blocking,
+        notes=_notes(record, stored_rows, key_items, gaps, rejections, silent),
+        problems=tuple(problems),
+    )
+
+
+def render_summary(summary: RealtimeDaySummary) -> str:
+    """요약을 사람이 읽는 표로 바꾼다. 마지막 줄이 판단이다.
+
+    @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
+    """
+    zone = summary.market.timezone
+
+    def clock(value: datetime | None) -> str:
+        return "-" if value is None else value.astimezone(zone).strftime("%H:%M:%S")
+
+    def quiet(channel: ChannelSummary) -> str:
+        if channel.quiet_seconds is None:
+            return "-"
+        return f"{channel.quiet_seconds:.0f}s@{clock(channel.quiet_from)}"
+
+    lines = [f"realtime {summary.day.isoformat()} {summary.market.value}"]
+    record = summary.record
+    if record is None:
+        lines.append("record: none")
+    else:
+        state = f"closed {clock(record.finished_at)}" if record.finished_at else "NOT CLOSED"
+        age = ""
+        if summary.saved_age_seconds is not None:
+            age = f", {summary.saved_age_seconds:.0f}s ago"
+        lines.append(
+            f"record: {state} (started {clock(record.started_at)}, saved {clock(record.saved_at)}{age})"
+        )
+        errors = ", ".join(f"{kind} {count}" for kind, count in sorted(record.errors.items()))
+        lines.append(f"errors: {errors or 'none'}")
+    logged = {} if record is None else record.rows
+    lines.append(
+        "rows: "
+        + ", ".join(
+            f"{kind} {summary.stored_rows.get(kind, 0):,} (logged {logged.get(kind, 0):,})"
+            for kind in KINDS
+        )
+    )
+    lines.append("")
+    lines.append("sessions")
+    lines.extend(
+        _table(
+            (
+                "session",
+                "selected",
+                "trade",
+                "order_book",
+                "index",
+                "first",
+                "last",
+                "gaps",
+                "gap_s",
+            ),
+            [
+                (
+                    item.session,
+                    str(item.selected),
+                    *(f"{item.rows.get(kind, 0):,}" for kind in _CHANNEL_ORDER),
+                    clock(item.first_received),
+                    clock(item.last_received),
+                    str(item.gaps),
+                    f"{item.gap_seconds:.0f}",
+                )
+                for item in summary.sessions
+            ],
+        )
+    )
+    lines.append("")
+    lines.append("keys (quiet = longest silence inside the quiet window, seconds@start)")
+    rows = []
+    for item in summary.keys:
+        for kind, channel in item.channels.items():
+            rows.append(
+                (
+                    item.session,
+                    item.key,
+                    item.reason or "-",
+                    kind,
+                    f"{channel.rows:,}",
+                    clock(channel.first_received),
+                    clock(channel.last_received),
+                    quiet(channel),
+                )
+            )
+    lines.extend(
+        _table(("session", "key", "reason", "channel", "rows", "first", "last", "quiet"), rows)
+    )
+    lines.append("")
+    lines.append("gaps")
+    lines.extend(
+        _table(
+            ("session", "start", "end", "seconds", "reason"),
+            [
+                (gap.session, clock(gap.start), clock(gap.end), f"{seconds:.0f}", gap.reason)
+                for gap, seconds in summary.gaps
+            ],
+        )
+    )
+    lines.append("")
+    lines.append("rejections")
+    lines.extend(
+        _table(
+            ("session", "channel", "key", "at"),
+            [
+                (session, channel, key, clock(at))
+                for session, channel, key, at in summary.rejections
+            ],
+        )
+    )
+    lines.append("")
+    for note in summary.notes:
+        lines.append(f"note: {note}")
+    for problem in summary.problems:
+        lines.append(f"problem: {problem}")
+    if summary.deploy_ok:
+        lines.append("deploy: OK")
+    else:
+        lines.append(f"deploy: BLOCKED {', '.join(summary.blocking)}")
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str] | None = None, *, clock: Callable[[], datetime] | None = None) -> int:
+    """명령을 실행하고 종료 코드를 돌려준다. clock은 시험에서 바꾼다.
+
+    @doc: knowledge/semantic/design/Data.md#139-하루-기록-읽기
+    """
+    parser = argparse.ArgumentParser(
+        prog="python -m roboframework.storage.realtime_summary",
+        description="Read one day of realtime collection and say whether anything blocks a deploy.",
+    )
+    parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--day", type=date.fromisoformat, default=None)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--quiet-from", type=_clock_time, default=_QUIET_FROM)
+    parser.add_argument("--quiet-to", type=_clock_time, default=_QUIET_TO)
+    args = parser.parse_args(argv)
+    if args.quiet_from >= args.quiet_to:
+        parser.error("--quiet-from must be before --quiet-to")
+    market = Market.KR
+    now = (clock if clock is not None else lambda: datetime.now(UTC))()
+    day = args.day if args.day is not None else now.astimezone(market.timezone).date()
+    summary = summarize_realtime_day(
+        args.data_dir, market, day, now=now, quiet_from=args.quiet_from, quiet_to=args.quiet_to
+    )
+    if args.json:
+        print(json.dumps(summary.to_json(), ensure_ascii=False))
+    else:
+        print(render_summary(summary))
+    return _EXIT_OK if summary.deploy_ok else _EXIT_BLOCKED
+
+
+def _clock_time(text: str) -> time:
+    return datetime.strptime(text, "%H:%M").time()
+
+
+def _load(folder: Path, kind: str) -> tuple[list[str], Any]:
+    """그 종류의 모든 줄의 키와 받은 시각(마이크로초 배열)을 돌려준다.
+
+    조각의 목록을 먼저 얻고 하루 파일을 읽는다. merge_day는 하루 파일을 바꿔 넣은 뒤에 조각을
+    지우므로, 목록의 조각이 읽을 때 없으면 그 사이 합쳐진 것이라 처음부터 다시 읽는다.
+    """
+    import numpy as np
+
+    schema = _SCHEMAS[kind]
+    columns = [_KEY_COLUMN[kind], "received_at", "part"]
+    target = folder / f"{kind}.parquet"
+    for attempt in range(_READ_ATTEMPTS):
+        parts = _parts(folder, kind)
+        tables: list[pa.Table] = []
+        merged: set[int] = set()
+        try:
+            if target.exists():
+                table = read_table(target, schema, columns=columns)
+                merged = set(pc.unique(table["part"]).to_pylist())
+                tables.append(table)
+            for number, path in parts:
+                if number not in merged:
+                    tables.append(read_table(path, schema, columns=columns))
+        except StorageError:
+            vanished = any(not path.exists() for _, path in parts)
+            if vanished and attempt + 1 < _READ_ATTEMPTS:
+                continue
+            raise
+        if not tables:
+            return [], np.empty(0, dtype=np.int64)
+        table = pa.concat_tables(tables)
+        keys = table[_KEY_COLUMN[kind]].to_pylist()
+        received = table["received_at"].cast(pa.int64()).to_numpy()
+        return keys, received
+    raise AssertionError("unreachable")
+
+
+def _quiet_window(
+    record: RealtimeDayRecord | None, day: date, zone: object, quiet_from: time, quiet_to: time
+) -> tuple[datetime, datetime, bool]:
+    """조용한 구간을 재는 창의 처음, 끝, 가장자리도 재는지(기록이 있을 때만)."""
+    start = datetime.combine(day, quiet_from, zone)
+    end = datetime.combine(day, quiet_to, zone)
+    if record is None:
+        return start, end, False
+    if record.started_at is not None:
+        start = max(start, record.started_at)
+    last = record.finished_at if record.finished_at is not None else record.saved_at
+    if last is not None:
+        end = min(end, last)
+    return start, end, True
+
+
+def _empty_channel(window: tuple[datetime, datetime, bool]) -> ChannelSummary:
+    start, end, edges = window
+    if edges and end > start:
+        return ChannelSummary(quiet_seconds=(end - start).total_seconds(), quiet_from=start)
+    return ChannelSummary()
+
+
+def _per_key(
+    keys: list[str], received: Any, window: tuple[datetime, datetime, bool]
+) -> dict[str, ChannelSummary]:
+    import numpy as np
+
+    if not keys:
+        return {}
+    start, end, edges = window
+    low, high = _micros(start), _micros(end)
+    names, codes = np.unique(np.array(keys, dtype=object), return_inverse=True)
+    order = np.lexsort((received, codes))
+    sorted_codes = codes[order]
+    sorted_times = received[order]
+    bounds = np.searchsorted(sorted_codes, np.arange(len(names) + 1))
+    result: dict[str, ChannelSummary] = {}
+    for index, name in enumerate(names):
+        times = sorted_times[bounds[index] : bounds[index + 1]]
+        inside = times[(times >= low) & (times <= high)]
+        points = inside
+        if edges and high > low:
+            points = np.concatenate(([low], inside, [high]))
+        quiet_seconds = quiet_from = None
+        if len(points) >= 2:
+            steps = np.diff(points)
+            longest = int(np.argmax(steps))
+            quiet_seconds = float(steps[longest]) / _MICRO
+            quiet_from = _moment(int(points[longest]))
+        result[str(name)] = ChannelSummary(
+            rows=len(times),
+            first_received=_moment(int(times[0])),
+            last_received=_moment(int(times[-1])),
+            quiet_seconds=quiet_seconds,
+            quiet_from=quiet_from,
+        )
+    return result
+
+
+def _micros(value: datetime) -> int:
+    delta = value - datetime(1970, 1, 1, tzinfo=UTC)
+    return (delta.days * 86_400 + delta.seconds) * _MICRO + delta.microseconds
+
+
+def _moment(micros: int) -> datetime:
+    return datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=micros)
+
+
+def _gaps(record: RealtimeDayRecord | None) -> tuple[tuple[RealtimeGap, float], ...]:
+    if record is None:
+        return ()
+    last = record.finished_at if record.finished_at is not None else record.saved_at
+    found = []
+    for gap in record.gaps:
+        end = gap.end if gap.end is not None else last
+        seconds = 0.0 if end is None else max((end - gap.start).total_seconds(), 0.0)
+        found.append((gap, seconds))
+    return tuple(found)
+
+
+def _rejected(reason: str) -> tuple[str, str]:
+    """`REJECTED <채널> <키>[, closed]`에서 채널과 키를 뽑는다."""
+    words = reason[len(_REJECTED) :].split(",")[0].split(" ", 1)
+    return words[0], words[1] if len(words) > 1 else ""
+
+
+def _sessions(
+    record: RealtimeDayRecord | None,
+    keys: tuple[KeySummary, ...],
+    gaps: tuple[tuple[RealtimeGap, float], ...],
+) -> tuple[SessionSummary, ...]:
+    names = {item.session for item in keys} | {gap.session for gap, _ in gaps}
+    selections = () if record is None else record.selections
+    names |= {selection.session for selection in selections}
+    found = []
+    for name in sorted(names):
+        channels = [
+            (kind, channel)
+            for item in keys
+            if item.session == name
+            for kind, channel in item.channels.items()
+        ]
+        firsts = [c.first_received for _, c in channels if c.first_received is not None]
+        lasts = [c.last_received for _, c in channels if c.last_received is not None]
+        rows = {kind: 0 for kind in _CHANNEL_ORDER}
+        for kind, channel in channels:
+            rows[kind] += channel.rows
+        own = [seconds for gap, seconds in gaps if gap.session == name]
+        found.append(
+            SessionSummary(
+                session=name,
+                selected=sum(1 for selection in selections if selection.session == name),
+                rows=rows,
+                first_received=min(firsts, default=None),
+                last_received=max(lasts, default=None),
+                gaps=len(own),
+                gap_seconds=sum(own),
+            )
+        )
+    return tuple(found)
+
+
+def _blocking(
+    record: RealtimeDayRecord | None,
+    record_missing: bool,
+    problems: list[str],
+    stored_rows: dict[str, int],
+) -> tuple[str, ...]:
+    found: list[str] = []
+    if record_missing:
+        found.append("no_record")
+    if problems:
+        found.append("unreadable")
+    if record is None:
+        return tuple(found)
+    if record.finished_at is None:
+        found.append("not_finished")
+    unnamed = sorted(set(record.errors) - {*BLOCKING_ERRORS, *TOLERATED_ERRORS})
+    for kind in (*BLOCKING_ERRORS, *unnamed):
+        count = record.errors.get(kind, 0)
+        if count >= 1:
+            found.append(f"{kind}={count}")
+    if record.finished_at is not None:
+        stocks = {s.channel for s in record.selections if s.channel != "index"}
+        if not stocks:
+            found.append("no_stocks")
+        if any(stored_rows.get(kind) == 0 for kind in stocks) or not (
+            problems or any(stored_rows.values())
+        ):
+            found.append("no_rows")
+        # 읽지 못한 종류는 unreadable로 이미 막았다. 모르는 종류의 줄은 파일에 없으므로 잃은 것이다.
+        if any(
+            stored_rows.get(kind, 0) < count
+            for kind, count in record.rows.items()
+            if kind in stored_rows or kind not in KINDS
+        ):
+            found.append("rows_lost")
+    return tuple(found)
+
+
+def _notes(
+    record: RealtimeDayRecord | None,
+    stored_rows: dict[str, int],
+    keys: tuple[KeySummary, ...],
+    gaps: tuple[tuple[RealtimeGap, float], ...],
+    rejections: tuple[tuple[str, str, str, datetime], ...],
+    silent: tuple[tuple[str, str, str], ...],
+) -> tuple[str, ...]:
+    notes: list[str] = []
+    if record is not None:
+        others = {k: v for k, v in sorted(record.errors.items()) if k in TOLERATED_ERRORS and v}
+        if others:
+            notes.append("other errors: " + ", ".join(f"{k} {v}" for k, v in others.items()))
+        extra = {
+            kind: stored_rows[kind] - record.rows.get(kind, 0)
+            for kind in KINDS
+            if kind in stored_rows and stored_rows[kind] > record.rows.get(kind, 0)
+        }
+        if extra:
+            notes.append(
+                "files hold more rows than the record: "
+                + ", ".join(f"{kind} +{count}" for kind, count in extra.items())
+            )
+    if gaps:
+        opened = sum(1 for gap, _ in gaps if gap.end is None)
+        notes.append(f"gaps: {len(gaps)} ({opened} never closed)")
+    restarts = {gap.start for gap, _ in gaps if gap.reason == _RESTART}
+    if restarts:
+        notes.append(f"restarts: {len(restarts)}")
+    if rejections:
+        notes.append(
+            "rejected: "
+            + ", ".join(f"{session} {channel} {key}" for session, channel, key, _ in rejections)
+        )
+    if silent:
+        notes.append(
+            "selected but no rows: "
+            + ", ".join(f"{session} {channel} {key}" for session, channel, key in silent)
+        )
+    unknown = sum(
+        channel.rows
+        for item in keys
+        if item.session == _UNKNOWN_SESSION
+        for channel in item.channels.values()
+    )
+    if unknown:
+        notes.append(f"rows of keys the record does not list (session ?): {unknown}")
+    return tuple(notes)
+
+
+def _table(header: tuple[str, ...], rows: list[tuple[str, ...]]) -> list[str]:
+    if not rows:
+        return ["  (none)"]
+    widths = [max(len(header[n]), *(len(row[n]) for row in rows)) for n in range(len(header))]
+    lines = []
+    for row in (header, *rows):
+        lines.append("  " + "  ".join(cell.ljust(widths[n]) for n, cell in enumerate(row)).rstrip())
+    return lines
+
+
+if __name__ == "__main__":
+    sys.exit(main())

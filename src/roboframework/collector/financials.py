@@ -33,6 +33,7 @@ from roboframework.storage import (
     StopRecord,
 )
 from roboframework.storage.financials import (
+    PERIODIC_REPORT_PATTERN,
     AccountEdition,
     CompanyProfile,
     CompanyStore,
@@ -41,11 +42,14 @@ from roboframework.storage.financials import (
     FinancialStateLog,
     FinancialStore,
     ReportEdition,
+    ReportGroup,
     XbrlEdition,
     available_at,
-    edition_groups,
+    newest_is_missing,
     next_trading_day,
     parse_report_name,
+    period_end_of,
+    period_fits,
     receipt_day,
     report_editions,
     report_kind,
@@ -77,10 +81,6 @@ COMPANY_REFRESH_DAYS = 90
 # @doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집
 FINANCIAL_SETTING = "ROBOFRAMEWORK_DAILY_FINANCIALS"
 
-# 정기보고서를 공시 목록에서 고르는 보고서명의 정규식(먼저 거른 뒤 parse_report_name으로 읽는다).
-# @doc: knowledge/semantic/design/Data.md#204-처음-판과-정정판
-PERIODIC_REPORT_PATTERN = "(사업|반기|분기)보고서"
-
 # 정기공시만 채운 마지막 날을 FinancialStateLog에 적는 이름.
 # @doc: knowledge/semantic/design/Data.md#204-처음-판과-정정판
 REGULAR_DISCLOSURES_MARK = "regular_disclosures_through"
@@ -97,12 +97,6 @@ BEHIND_RETRY_DAYS = 14
 
 _REGULAR = DartDisclosureType.REGULAR
 _REPORTS = (DartReport.Q1, DartReport.HALF, DartReport.Q3, DartReport.ANNUAL)
-_PERIOD_END = {
-    DartReport.Q1: (3, 31),
-    DartReport.HALF: (6, 30),
-    DartReport.Q3: (9, 30),
-    DartReport.ANNUAL: (12, 31),
-}
 _BATCH = 100
 _MAX_DAYS = 90
 _FIRST_DAILY_LOOKBACK = 7
@@ -169,6 +163,7 @@ class FinancialResult:
     days: int = 0
     behind: int = 0
     dates_filled: int = 0
+    odd_periods: int = 0
 
     def summary(self) -> dict[str, object]:
         """한 줄 JSON에 넣을 값. step, finished, calls 밖의 0인 칸은 뺀다."""
@@ -311,8 +306,7 @@ class FinancialCollector:
                 guard.storage(lambda: self._state.put(_MARKET, ACCOUNTS_SINCE_MARK, today))
             counts.add(dates_filled=self._fill_dates(guard))
             fiscal = self._fiscal_months(guard)
-            # 결산월이 12월이 아닌 회사는 사업연도가 올해보다 하나 클 수 있다(기간이 끝난 것만 묻는다).
-            final = today.year + 1 if last_year is None else last_year
+            final = today.year if last_year is None else last_year
             for year in range(self._first_year, final + 1):
                 for report in _REPORTS:
                     asked = guard.storage(
@@ -435,25 +429,17 @@ class FinancialCollector:
                     _MARKET, start, end, name_pattern=PERIODIC_REPORT_PATTERN
                 )
             )
-            fiscal = {
-                corp: profile.fiscal_month
-                for corp, profile in guard.storage(lambda: self._companies.read(_MARKET)).items()
-            }
+            fiscal = self._fiscal_months(guard)
             wanted: dict[tuple[int, str], set[str]] = {}
             for item in report_editions(rows).values():
-                month = fiscal.get(item.corp_code, 12)
-                code = report_kind(item.kind, item.period_month, month)
+                code = report_kind(item.kind, item.period_month, fiscal.get(item.corp_code, 12))
                 if code is None:
+                    # 끝달이 결산월과 맞지 않아 어느 보고서인지 모른다(한 해에 결산이 두 번인 회사 등).
+                    counts.add(odd_periods=1)
                     continue
-                # 결산월이 12월이 아니면 사업연도가 기간의 해와 다를 수 있어 앞뒤 해도 묻는다.
-                years = (
-                    {item.period_year}
-                    if month == 12
-                    else {item.period_year - 1, item.period_year, item.period_year + 1}
-                )
-                for year in years:
-                    if self._first_year <= year <= self._today().year + 1:
-                        wanted.setdefault((year, code), set()).add(item.corp_code)
+                # 사업연도는 그 보고서의 기간이 끝나는 해다.
+                if self._first_year <= item.period_year <= self._today().year:
+                    wanted.setdefault((item.period_year, code), set()).add(item.corp_code)
             for (year, code), corps in sorted(wanted.items()):
                 for batch in batched(sorted(corps), _BATCH):
                     self._ask_accounts(guard, batch, year, DartReport(code), counts)
@@ -621,19 +607,25 @@ class FinancialCollector:
         index = self._editions(guard)
         stored = guard.storage(lambda: self._store.receipts(_MARKET))
         stored |= guard.storage(lambda: self._store.receipts(_MARKET, "xbrl"))
-        latest: dict[tuple[str, str, int, int], ReportEdition] = {}
+        latest: dict[ReportGroup, ReportEdition] = {}
         for item in index.values():
             if item.group not in latest or item.sequence > latest[item.group].sequence:
                 latest[item.group] = item
-        keys: dict[tuple[str, str, int, int], tuple[str, int, str]] = {}
-        for receipt, key in stored.items():
-            if receipt in index:
-                keys[index[receipt].group] = key
+        # 저장된 판이 공시 목록에 없어도 (회사, 보고서 이름, 기간)으로 같은 무리의 판을 찾는다.
+        listed = {receipt: item.group for receipt, item in index.items()}
+        fiscal = self._fiscal_months(guard)
+        groups = guard.storage(lambda: self._store.report_groups(_MARKET, listed, fiscal))
+        keys: dict[ReportGroup, tuple[str, int, str]] = {}
+        members: dict[ReportGroup, list[str]] = {}
+        for receipt, group in groups.items():
+            if group in latest:
+                keys[group] = stored[receipt]
+                members.setdefault(group, []).append(receipt)
         now = self._clock()
         wanted: dict[tuple[int, str], list[str]] = {}
         for group, key in sorted(keys.items()):
             item = latest[group]
-            if item.receipt_no in stored:
+            if not newest_is_missing(item.receipt_no, members[group], listed):
                 continue
             corp, year, report = key
             filed = available_at(item.receipt_date, item.receipt_no)
@@ -778,6 +770,7 @@ class FinancialCheck:
     quarters_mismatched: tuple[tuple[str, int, str, str], ...]
     first_not_listed: tuple[str, ...]
     unknown_fiscal_month: tuple[str, ...]
+    odd_periods: tuple[tuple[str, int, str], ...]
 
     def summary(self) -> dict[str, object]:
         """한 줄 JSON에 넣을 값."""
@@ -797,16 +790,21 @@ class FinancialCheck:
             "quarters_mismatched": [list(item) for item in self.quarters_mismatched],
             "first_not_listed": list(self.first_not_listed),
             "unknown_fiscal_month": list(self.unknown_fiscal_month),
+            "odd_periods": [list(item) for item in self.odd_periods],
         }
 
 
 def financial_check(
-    data_dir: str | os.PathLike[str], first_year: int = FIRST_YEAR
+    data_dir: str | os.PathLike[str], first_year: int = FIRST_YEAR, *, today: date | None = None
 ) -> FinancialCheck:
     """채운 분기 재무를 점검한다. 공급원을 부르지 않고 저장한 것을 바꾸지 않는다.
 
+    today(기본은 시장 시간대의 오늘)의 해까지 물은 기록을 본다.
+
     @doc: knowledge/semantic/design/Data.md#208-명령
     """
+    if today is None:
+        today = datetime.now(_MARKET.timezone).date()
     store = FinancialStore(data_dir)
     asks = FinancialAskLog(data_dir)
     accounts = store.read_accounts(_MARKET, all_editions=True)
@@ -818,7 +816,7 @@ def financial_check(
     for part in (stored, xbrl_receipts):
         for receipt, key in part.items():
             editions.setdefault(key, set()).add(receipt)
-    years = {year for _, year, _ in editions} | set(range(first_year, date.today().year + 1))
+    years = {year for _, year, _ in editions} | set(range(first_year, today.year + 1))
     periods: dict[tuple[int, str], dict[str, int]] = {}
     for year in sorted(years):
         for report in _REPORTS:
@@ -855,7 +853,19 @@ def financial_check(
     unknown += len(set(xbrl.filter(pc.is_null(xbrl["receipt_date"]))["receipt_no"].to_pylist()))
     problems = [text or "" for text in xbrl["problem"].to_pylist()]
     concepts = [text or "" for text in xbrl["concept"].to_pylist()]
-    checked, mismatched = _quarter_sums(store.read_accounts(_MARKET))
+    fiscal = {
+        corp: profile.fiscal_month for corp, profile in CompanyStore(data_dir).read(_MARKET).items()
+    }
+    listed = {receipt: item.group for receipt, item in index.items()}
+    keys = stored | xbrl_receipts
+    odd: set[tuple[str, int, str]] = set()
+    ends: dict[tuple[str, int, str], tuple[int, int]] = {}
+    for receipt, group in store.report_groups(_MARKET, listed, fiscal).items():
+        key, period = keys[receipt], (group[2], group[3])
+        fits = period_fits(key[1], key[2], period, fiscal.get(key[0]))
+        if not fits or ends.setdefault(key, period) != period:
+            odd.add(key)
+    checked, mismatched = _quarter_sums(store.read_accounts(_MARKET), fiscal, odd)
     return FinancialCheck(
         periods=periods,
         amended_without_first=tuple(without_first),
@@ -874,14 +884,19 @@ def financial_check(
                 if receipt in index and not index[receipt].first_listed
             )
         ),
-        unknown_fiscal_month=tuple(
-            sorted({corp for corp, _, _ in editions} - set(CompanyStore(data_dir).read(_MARKET)))
-        ),
+        unknown_fiscal_month=tuple(sorted({corp for corp, _, _ in editions} - set(fiscal))),
+        odd_periods=tuple(sorted(odd)),
     )
 
 
-def _quarter_sums(table: Any) -> tuple[int, list[tuple[str, int, str, str]]]:
-    """1분기, 반기, 3분기의 석 달 값의 합이 3분기 누적과 같은지 손익 계정마다 견준다."""
+def _quarter_sums(
+    table: Any, fiscal_months: Mapping[str, int], odd: set[tuple[str, int, str]]
+) -> tuple[int, list[tuple[str, int, str, str]]]:
+    """1분기, 반기, 3분기의 석 달 값의 합이 3분기 누적과 같은지 손익 계정마다 견준다.
+
+    사업연도는 기간이 끝나는 해라, 결산월이 12월이 아니면 한 회계연도의 분기들이 두 사업연도에 걸친다.
+    회계연도가 끝나는 해로 모아 견준다.
+    """
     values: dict[tuple[str, int, str, str], dict[str, tuple[int | None, int | None]]] = {}
     for corp, year, report, basis, statement, name, current, cumulative in zip(
         table["corp_code"].to_pylist(),
@@ -894,9 +909,11 @@ def _quarter_sums(table: Any) -> tuple[int, list[tuple[str, int, str, str]]]:
         table["current_cumulative_amount"].to_pylist(),
         strict=True,
     ):
-        if statement != "IS":
+        if statement != "IS" or (corp, year, report) in odd:
             continue
-        values.setdefault((corp, year, basis, name), {})[report] = (current, cumulative)
+        month = fiscal_months.get(corp, 12)
+        fiscal_year = year + (period_end_of(year, report, month).month > month)
+        values.setdefault((corp, fiscal_year, basis, name), {})[report] = (current, cumulative)
     checked = 0
     mismatched: list[tuple[str, int, str, str]] = []
     quarters = (DartReport.Q1.value, DartReport.HALF.value, DartReport.Q3.value)
@@ -909,36 +926,6 @@ def _quarter_sums(table: Any) -> tuple[int, list[tuple[str, int, str, str]]]:
         if sum(part for part in parts if part is not None) != total:
             mismatched.append(key)
     return checked, mismatched
-
-
-def period_end_of(business_year: int, report: str, fiscal_month: int = 12) -> date:
-    """사업연도와 보고서의 기간 끝날. 사업연도는 회계연도가 끝나는 해로 본다(결산월 fiscal_month).
-
-    @doc: knowledge/semantic/design/Data.md#203-저장
-    """
-    back = {
-        DartReport.Q1.value: 9,
-        DartReport.HALF.value: 6,
-        DartReport.Q3.value: 3,
-        DartReport.ANNUAL.value: 0,
-    }[report]
-    index = business_year * 12 + fiscal_month - 1 - back
-    year, month = divmod(index, 12)
-    following = date(year + (month + 1) // 12, (month + 1) % 12 + 1, 1)
-    return following - timedelta(days=1)
-
-
-def financial_groups(
-    data_dir: str | os.PathLike[str],
-) -> dict[str, tuple[tuple[str, datetime], ...]]:
-    """저장된 공시 목록의 정기보고서로 만든 edition_groups. current_editions의 groups에 준다.
-
-    @doc: knowledge/semantic/design/Data.md#205-읽기
-    """
-    rows = DisclosureStore(data_dir).read(
-        _MARKET, DISCLOSURE_BACKFILL_FIRST_DAY, date.max, name_pattern=PERIODIC_REPORT_PATTERN
-    )
-    return edition_groups(rows)
 
 
 def _chunks(days: Sequence[date]) -> list[list[date]]:
@@ -1045,7 +1032,12 @@ def main(
     if args.target == "check":
         print(
             json.dumps(
-                financial_check(args.data_dir, args.first_year).summary(), ensure_ascii=False
+                financial_check(
+                    args.data_dir,
+                    args.first_year,
+                    today=None if clock is None else clock().astimezone(_MARKET.timezone).date(),
+                ).summary(),
+                ensure_ascii=False,
             )
         )
         return _EXIT_FINISHED

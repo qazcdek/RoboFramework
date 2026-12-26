@@ -19,7 +19,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from roboframework.market import Market, require_aware
-from roboframework.storage.disclosures import DisclosureRow
+from roboframework.storage.disclosures import DisclosureRow, DisclosureStore
 from roboframework.storage.files import (
     market_folder,
     read_json,
@@ -39,6 +39,13 @@ REPORT_CODES: Mapping[str, str] = {
     "ANNUAL": "11011",
 }
 
+# 정기보고서를 공시 목록에서 고르는 보고서명의 정규식(먼저 거른 뒤 parse_report_name으로 읽는다).
+# @doc: knowledge/semantic/design/Data.md#204-처음-판과-정정판
+PERIODIC_REPORT_PATTERN = "(사업|반기|분기)보고서"
+
+# 정기보고서의 무리: (회사, 보고서 이름, 기간의 해, 달).
+type ReportGroup = tuple[str, str, int, int]
+
 _KIND = "dart_financial"
 _VERSION = 1
 _CORP = re.compile(r"[0-9]{8}")
@@ -50,6 +57,14 @@ _REPORT_NAME = re.compile(
 _ROW_GROUP_SIZE = 50_000
 _INT_LIMIT = 2**63
 _KEY = ("corp_code", "business_year", "report")
+_PERIOD_DAY = re.compile(r"([0-9]{4})\.(0[1-9]|1[0-2])\.[0-9]{2}")
+# 보고서 코드마다 공시 목록의 보고서 이름과, 기간의 끝달이 결산월에서 몇 달 앞인지.
+_REPORT_SHAPES: Mapping[str, tuple[str, int]] = {
+    REPORT_CODES["Q1"]: ("분기보고서", 9),
+    REPORT_CODES["HALF"]: ("반기보고서", 6),
+    REPORT_CODES["Q3"]: ("분기보고서", 3),
+    REPORT_CODES["ANNUAL"]: ("사업보고서", 0),
+}
 
 _EDITION_FIELDS = [
     pa.field("corp_code", pa.string(), nullable=False),
@@ -387,6 +402,31 @@ def report_kind(kind: str, period_month: int, fiscal_month: int = 12) -> str | N
     return None
 
 
+def period_end_of(business_year: int, report: str, fiscal_month: int = 12) -> date:
+    """사업연도와 보고서의 기간 끝날. 사업연도는 그 보고서의 기간이 끝나는 달력 해다.
+
+    결산월(fiscal_month)은 끝달만 정한다.
+
+    @doc: knowledge/semantic/design/Data.md#203-저장
+    """
+    month = (fiscal_month - _REPORT_SHAPES[report][1] - 1) % 12 + 1
+    following = date(business_year + month // 12, month % 12 + 1, 1)
+    return following - timedelta(days=1)
+
+
+def period_fits(
+    business_year: int, report: str, period: tuple[int, int], fiscal_month: int | None
+) -> bool:
+    """판의 기간(끝나는 해, 달)이 그 사업연도와 보고서의 것인지. 결산월을 모르면 해만 본다.
+
+    @doc: knowledge/semantic/design/Data.md#205-읽기
+    """
+    if fiscal_month is None:
+        return period[0] == business_year
+    end = period_end_of(business_year, report, fiscal_month)
+    return period == (end.year, end.month)
+
+
 def report_editions(rows: Iterable[DisclosureRow]) -> dict[str, ReportEdition]:
     """공시 목록에서 정기보고서만 골라 접수번호마다 무리 안의 자리를 정한다.
 
@@ -424,20 +464,37 @@ def report_editions(rows: Iterable[DisclosureRow]) -> dict[str, ReportEdition]:
     return found
 
 
-def edition_groups(rows: Iterable[DisclosureRow]) -> dict[str, tuple[tuple[str, datetime], ...]]:
-    """정기보고서의 접수번호마다 같은 무리의 모든 판(접수번호, 쓸 수 있는 때).
+def edition_groups(
+    rows: Iterable[DisclosureRow],
+) -> dict[ReportGroup, tuple[tuple[str, datetime], ...]]:
+    """정기보고서의 무리마다 모든 판(접수번호, 쓸 수 있는 때).
 
     current_editions가 그때 이미 접수된 더 늦은 판을 알아보는 데 쓴다.
 
     @doc: knowledge/semantic/design/Data.md#205-읽기
     """
-    editions = report_editions(rows)
-    members: dict[tuple[str, str, int, int], list[tuple[str, datetime]]] = {}
-    for item in editions.values():
+    members: dict[ReportGroup, list[tuple[str, datetime]]] = {}
+    for item in report_editions(rows).values():
         members.setdefault(item.group, []).append(
             (item.receipt_no, available_at(item.receipt_date, item.receipt_no))
         )
-    return {receipt: tuple(sorted(members[item.group])) for receipt, item in editions.items()}
+    return {group: tuple(sorted(items)) for group, items in members.items()}
+
+
+def financial_groups(
+    data_dir: str | os.PathLike[str], market: Market = Market.KR, *, as_of: datetime | None = None
+) -> dict[ReportGroup, tuple[tuple[str, datetime], ...]]:
+    """저장된 공시 목록의 정기보고서로 만든 edition_groups. as_of면 그 시각까지 받은 공시만 본다.
+
+    @doc: knowledge/semantic/design/Data.md#205-읽기
+    """
+    rows = DisclosureStore(data_dir).read(
+        market, date.min, date.max, name_pattern=PERIODIC_REPORT_PATTERN
+    )
+    if as_of is not None:
+        moment = require_aware(as_of, "as_of")
+        rows = tuple(row for row in rows if row.received_at <= moment)
+    return edition_groups(rows)
 
 
 class FinancialStore:
@@ -574,6 +631,24 @@ class FinancialStore:
                 found[receipt] = (corp, year, report)
         return found
 
+    def report_groups(
+        self,
+        market: Market,
+        listed: Mapping[str, ReportGroup],
+        fiscal_months: Mapping[str, int],
+    ) -> dict[str, ReportGroup]:
+        """저장된 접수번호마다 정기보고서의 무리.
+
+        공시 목록에 있으면(listed) 그 무리, 없으면 저장된 줄의 기간, 그것도 없으면 결산월로 셈한 기간이다.
+        """
+        found: dict[str, ReportGroup] = {}
+        for part, schema in (("accounts", _ACCOUNT_SCHEMA), ("xbrl", _XBRL_SCHEMA)):
+            columns = ["receipt_no", *_KEY, _PERIOD_COLUMN[part]]
+            for path in self._paths(market, part, None, None):
+                table = read_table(path, schema, columns=columns)
+                found |= _groups_in(table, part, listed, fiscal_months)
+        return found
+
     def read_accounts(
         self,
         market: Market,
@@ -628,19 +703,25 @@ class FinancialStore:
         *,
         available_by: datetime | None = None,
         as_of: datetime | None = None,
-        groups: Mapping[str, Sequence[tuple[str, datetime]]] | None = None,
+        groups: Mapping[ReportGroup, Sequence[tuple[str, datetime]]] | None = None,
+        allow_outdated: bool = False,
     ) -> dict[tuple[str, int, str], tuple[str, str] | None]:
         """(회사, 사업연도, 보고서)마다 그때 쓸 수 있던 마지막 판의 (접수번호, accounts 또는 xbrl).
 
         두 곳을 함께 보고 쓸 수 있게 된 때가 가장 늦은 판을 고른다. 정정판이 아직 접수되지 않은 때에는
-        XBRL로 받은 처음 판이 나온다. groups(edition_groups)를 주면, 그때 이미 접수된 더 늦은 판이
-        저장되어 있지 않은(읽지 못했거나 아직 묻지 않은) 열쇠는 앞 판 대신 None(모름)이다.
+        XBRL로 받은 처음 판이 나온다. 그때 이미 접수된 더 늦은 판이 저장되어 있지 않은(읽지 못했거나
+        아직 묻지 않은) 열쇠는 앞 판 대신 None(모름)이다. 기간이 사업연도, 보고서, 결산월과 맞지 않는
+        판이 있는 열쇠도 None이다.
+
+        groups(financial_groups)를 주지 않으면 저장된 공시 목록으로 만든다. allow_outdated면 더 늦은
+        판이 있는지 보지 않고 저장된 마지막 판을 준다.
         """
         latest: dict[tuple[str, int, str], tuple[datetime, str, str]] = {}
-        readable: dict[tuple[str, int, str], set[str]] = {}
+        tables: list[tuple[str, pa.Table]] = []
         for part in ("accounts", "xbrl"):
             schema = _ACCOUNT_SCHEMA if part == "accounts" else _XBRL_SCHEMA
             table = self._read(market, part, schema, available_by, as_of, None, None, None, True)
+            tables.append((part, table))
             for corp, year, report, moment, receipt in zip(
                 table["corp_code"].to_pylist(),
                 table["business_year"].to_pylist(),
@@ -650,23 +731,40 @@ class FinancialStore:
                 strict=True,
             ):
                 key = (corp, year, report)
-                readable.setdefault(key, set()).add(receipt)
                 if key not in latest or (moment, receipt) > latest[key][:2]:
                     latest[key] = (moment, receipt, part)
         found: dict[tuple[str, int, str], tuple[str, str] | None] = {
             key: (receipt, part) for key, (_, receipt, part) in latest.items()
         }
-        if groups is None:
+        if not found:
             return found
+        if groups is None:
+            groups = {} if allow_outdated else financial_groups(self._data_dir, market, as_of=as_of)
+        listed = {receipt: group for group, items in groups.items() for receipt, _ in items}
+        profiles = CompanyStore(self._data_dir).read(market, as_of=as_of)
+        fiscal = {corp: profile.fiscal_month for corp, profile in profiles.items()}
         limit = None if available_by is None else available_by.astimezone(UTC)
-        for key, receipts in readable.items():
-            filed = {
-                (moment, member)
-                for receipt in receipts
-                for member, moment in groups.get(receipt, ())
+        readable: dict[tuple[tuple[str, int, str], ReportGroup], set[str]] = {}
+        periods: dict[tuple[str, int, str], set[tuple[int, int]]] = {}
+        for part, table in tables:
+            stored = _groups_in(table, part, listed, fiscal)
+            for receipt, key in _keys_in(table).items():
+                readable.setdefault((key, stored[receipt]), set()).add(receipt)
+                periods.setdefault(key, set()).add(stored[receipt][2:])
+        for (key, group), receipts in readable.items():
+            corp, year, report = key
+            fits = period_fits(year, report, group[2:], fiscal.get(corp))
+            if not fits or len(periods[key]) > 1:
+                found[key] = None
+                continue
+            if allow_outdated:
+                continue
+            filed = [
+                (moment, receipt)
+                for receipt, moment in groups.get(group, ())
                 if limit is None or moment <= limit
-            }
-            if filed and max(filed)[1] not in receipts:
+            ]
+            if filed and newest_is_missing(max(filed)[1], receipts, listed):
                 found[key] = None
         return found
 
@@ -937,6 +1035,58 @@ class CompanyStore:
                 corp_code=row["corp_code"], **{name: row[name] for name in _COMPANY_VALUES}
             )
         return found
+
+
+# 줄에서 기간의 끝을 읽는 열.
+_PERIOD_COLUMN = {"accounts": "current_period", "xbrl": "period_end"}
+
+
+def newest_is_missing(newest: str, stored: Iterable[str], listed: Mapping[str, object]) -> bool:
+    """무리에서 가장 늦은 판(newest)이 저장되지 않아 저장된 판들이 뒤처졌는지.
+
+    공시 목록에 아직 없는 저장된 판이 접수번호로 newest보다 늦으면 뒤처진 것이 아니다.
+
+    @doc: knowledge/semantic/design/Data.md#205-읽기
+    """
+    return all(receipt != newest and (receipt in listed or receipt < newest) for receipt in stored)
+
+
+def _keys_in(table: pa.Table) -> dict[str, tuple[str, int, str]]:
+    return {
+        receipt: (corp, year, report)
+        for receipt, corp, year, report in zip(
+            table["receipt_no"].to_pylist(),
+            *(table[name].to_pylist() for name in _KEY),
+            strict=True,
+        )
+    }
+
+
+def _groups_in(
+    table: pa.Table,
+    part: str,
+    listed: Mapping[str, ReportGroup],
+    fiscal_months: Mapping[str, int],
+) -> dict[str, ReportGroup]:
+    ends: dict[str, tuple[int, int]] = {}
+    for receipt, value in zip(
+        table["receipt_no"].to_pylist(), table[_PERIOD_COLUMN[part]].to_pylist(), strict=True
+    ):
+        if isinstance(value, date):
+            days = [(value.year, value.month)]
+        else:
+            days = [(int(year), int(month)) for year, month in _PERIOD_DAY.findall(value)]
+        if days:
+            ends[receipt] = max(*days, ends.get(receipt, days[0]))
+    found: dict[str, ReportGroup] = {}
+    for receipt, (corp, year, report) in _keys_in(table).items():
+        if receipt in listed:
+            found[receipt] = listed[receipt]
+            continue
+        end = period_end_of(year, report, fiscal_months.get(corp, 12))
+        period = ends.get(receipt, (end.year, end.month))
+        found[receipt] = (corp, _REPORT_SHAPES[report][0], *period)
+    return found
 
 
 def _edition_table(

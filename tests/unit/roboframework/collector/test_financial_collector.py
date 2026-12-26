@@ -18,11 +18,9 @@ from roboframework.collector.financials import (
     REGULAR_DISCLOSURES_MARK,
     FinancialCollector,
     financial_check,
-    financial_groups,
     financial_universe,
     financials_setting,
     main,
-    period_end_of,
     run_daily_financials,
 )
 from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
@@ -48,7 +46,13 @@ from roboframework.storage import (
     DisclosureStore,
     RawDailyBarStore,
 )
-from roboframework.storage.financials import FinancialAskLog, FinancialStateLog, FinancialStore
+from roboframework.storage.financials import (
+    CompanyProfile,
+    CompanyStore,
+    FinancialAskLog,
+    FinancialStateLog,
+    FinancialStore,
+)
 
 KR = Market.KR
 NOW = datetime(2026, 12, 26, 10, tzinfo=KR.timezone)
@@ -628,7 +632,7 @@ def test_reports_behind_the_disclosure_list_are_asked_again(tmp_path: Path) -> N
     clock.now = NOW + timedelta(days=2)
     # 접수된 더 늦은 판을 아직 못 받았으면 모름이다.
     store = FinancialStore(tmp_path)
-    current = store.current_editions(KR, available_by=clock.now, groups=financial_groups(tmp_path))
+    current = store.current_editions(KR, available_by=clock.now)
     assert current[key] is None
     source.asked.clear()
     result = _collector(tmp_path, source, clock).backfill_accounts()
@@ -649,18 +653,112 @@ def test_reports_behind_the_disclosure_list_are_asked_again(tmp_path: Path) -> N
     source.accounts[(2025, DartReport.Q1)] = [_account(LISTED, late, 2025, DartReport.Q1, 130)]
     clock.now = NOW + timedelta(days=4)
     _collector(tmp_path, source, clock).backfill_accounts()
-    current = store.current_editions(KR, available_by=clock.now, groups=financial_groups(tmp_path))
+    current = store.current_editions(KR, available_by=clock.now)
     assert current[key] == (late, "accounts")
 
 
-def test_fiscal_month_sets_the_period_end() -> None:
-    """@doc: knowledge/semantic/design/Data.md#203-저장"""
-    assert period_end_of(2025, DartReport.ANNUAL.value) == date(2025, 12, 31)
-    assert period_end_of(2025, DartReport.Q1.value) == date(2025, 3, 31)
-    assert period_end_of(2025, DartReport.ANNUAL.value, 3) == date(2025, 3, 31)
-    assert period_end_of(2025, DartReport.Q1.value, 3) == date(2024, 6, 30)
-    assert period_end_of(2025, DartReport.HALF.value, 6) == date(2024, 12, 31)
-    assert period_end_of(2024, DartReport.Q3.value, 2) == date(2023, 11, 30)
+def _fiscal(root: Path, corp: str, month: int) -> None:
+    profile = CompanyProfile(
+        corp_code=corp,
+        corp_name="회사",
+        stock_code=None,
+        corp_class="KOSPI",
+        industry_code=None,
+        fiscal_month=month,
+        established=None,
+    )
+    CompanyStore(root).record(KR, [profile], NOW)
+
+
+def test_an_amendment_is_asked_when_the_stored_edition_is_not_listed(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    from roboframework.collector.disclosures import disclosure_row
+
+    source = _Source()
+    stored, amended = "20250515000011", "20250620000012"
+    rows = source.accounts[(2025, DartReport.Q1)]
+    rows.append(_account(QUIET, stored, 2025, DartReport.Q1, 10))
+    clock = _Clock(NOW)
+    _collector(tmp_path, source, clock).backfill_accounts()
+    filing = _disclosure(amended, QUIET, "[기재정정]분기보고서 (2025.03)", date(2025, 6, 20))
+    DisclosureStore(tmp_path).add(KR, [disclosure_row(filing, NOW)])
+    clock.now = NOW + timedelta(days=1)
+    store = FinancialStore(tmp_path)
+    assert store.current_editions(KR, available_by=clock.now)[(QUIET, 2025, "11013")] is None
+    rows[-1] = _account(QUIET, amended, 2025, DartReport.Q1, 12)
+    # 정정이 접수되기 앞에 물은 것으로 둔다.
+    before = datetime(2025, 6, 1, tzinfo=KR.timezone)
+    FinancialAskLog(tmp_path).put(KR, 2025, "11013", {QUIET: True}, before)
+    source.asked.clear()
+    result = _collector(tmp_path, source, clock).backfill_accounts()
+    assert source.asked == [("accounts", ((QUIET,), 2025, DartReport.Q1))] and result.behind == 1
+    assert store.current_editions(KR, available_by=clock.now)[(QUIET, 2025, "11013")] == (
+        amended,
+        "accounts",
+    )
+
+
+def test_daily_asks_the_year_the_period_ends(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    from roboframework.collector.disclosures import disclosure_row
+
+    _fiscal(tmp_path, LISTED, 6)
+    _fiscal(tmp_path, QUIET, 12)
+    day = date(2026, 12, 24)
+    filings = [
+        _disclosure("20261224000001", LISTED, "분기보고서 (2026.09)", day),
+        # 결산월이 12월인데 6월에 끝난 사업보고서는 어느 보고서인지 모른다.
+        _disclosure("20261224000002", QUIET, "사업보고서 (2026.06)", day),
+    ]
+    DisclosureStore(tmp_path).add(KR, [disclosure_row(item, NOW) for item in filings])
+    source = _Source()
+    result = _collector(tmp_path, source, _Clock(NOW)).daily()
+    assert source.asked == [("accounts", ((LISTED,), 2026, DartReport.Q1))]
+    assert result.odd_periods == 1
+
+
+def test_check_gathers_the_quarters_of_a_fiscal_year(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#208-명령"""
+    _world(tmp_path)
+    _fiscal(tmp_path, QUIET, 6)
+    _fiscal(tmp_path, GONE, 6)
+    source = _Source()
+    # 6월 결산: 1분기 2025.09, 반기 2025.12, 3분기 2026.03이 한 회계연도다.
+    source.accounts = {
+        (2025, DartReport.Q1): [_account(QUIET, "20251114000011", 2025, DartReport.Q1, 10)],
+        (2025, DartReport.HALF): [
+            _account(QUIET, "20260214000012", 2025, DartReport.HALF, 10),
+            _account(GONE, GONE_RECEIPT, 2025, DartReport.HALF, 7),
+        ],
+        (2026, DartReport.Q3): [
+            dataclasses.replace(
+                _account(QUIET, "20260515000013", 2026, DartReport.Q3, 10),
+                current_cumulative_amount=30,
+            )
+        ],
+    }
+    _collector(tmp_path, source, _Clock(NOW)).backfill_accounts()
+    check = financial_check(tmp_path, first_year=2025, today=NOW.date())
+    assert check.quarters_checked == 1 and check.quarters_mismatched == ()
+    # 목록의 반기보고서는 2025.06에 끝나 6월 결산의 반기(12월)와 맞지 않는다.
+    assert check.odd_periods == ((GONE, 2025, "11012"),)
+
+
+def test_check_looks_up_to_the_year_of_today(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#208-명령"""
+    _world(tmp_path)
+    _collector(tmp_path, _Source(), _Clock(NOW)).backfill_accounts()
+    check = financial_check(tmp_path, first_year=2025, today=NOW.date())
+    assert (2026, "11013") in check.periods
+    early = financial_check(tmp_path, first_year=2025, today=date(2025, 12, 31))
+    assert (2026, "11013") not in early.periods
+    argv = ["check", "--data-dir", str(tmp_path), "--first-year", "2025"]
+    assert main(argv, clock=_Clock(datetime(2025, 12, 31, tzinfo=KR.timezone))) == 0
+    assert "2026-11013" not in json.loads(capsys.readouterr().out)["periods"]
 
 
 def test_rejected_xbrl_can_be_asked_again(tmp_path: Path) -> None:
