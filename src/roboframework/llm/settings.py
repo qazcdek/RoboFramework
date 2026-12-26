@@ -151,6 +151,9 @@ def _default_group_limits() -> Mapping[str, GroupLimit]:
             "agent.": GroupLimit(daily_limit_krw=Decimal(500), monthly_limit_krw=Decimal(10000)),
             "agent.collect.": GroupLimit(free_shadow_daily_limit_krw=Decimal(600)),
             "agent.convert.": GroupLimit(free_shadow_daily_limit_krw=Decimal(100)),
+            # 유료만 쓰는 두 에이전트(M5-T5, EngineAgents.md 17.6·18절). 합이 agent.의 몫 안이다.
+            "agent.model.": GroupLimit(daily_limit_krw=Decimal(300), monthly_limit_krw=Decimal(5000)),
+            "agent.trade.": GroupLimit(daily_limit_krw=Decimal(150), monthly_limit_krw=Decimal(3000)),
         }
     )
 

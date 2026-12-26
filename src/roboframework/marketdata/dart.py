@@ -7,6 +7,7 @@
 
 import argparse
 import enum
+import hashlib
 import io
 import json
 import logging
@@ -27,6 +28,13 @@ from roboframework.marketdata.dart_financials import (
     DartReport,
     check_request,
     parse_accounts,
+)
+from roboframework.marketdata.dart_xbrl import (
+    DartXbrlAccount,
+    check_receipt,
+    parse_xbrl,
+    parse_xbrl_zip,
+    xbrl_files,
 )
 from roboframework.marketdata.http import (
     HttpRequest,
@@ -51,6 +59,7 @@ _DEFAULT_CALL_INTERVAL = timedelta(milliseconds=200)
 
 _OK = "000"
 _NO_DATA = "013"
+_FILE_MISSING = "014"
 _AUTH_CODES = frozenset({"010", "011", "012", "901"})
 _LIMIT_CODES = frozenset({"020"})
 _TRANSIENT_CODES = frozenset({"800"})
@@ -60,6 +69,8 @@ _CORP_CODE = re.compile(r"[0-9]{8}")
 _RECEIPT_NO = re.compile(r"[0-9]{14}")
 _STOCK_CODE = re.compile(r"[0-9A-Z]{6}")
 _DAY = re.compile(r"[0-9]{8}")
+_INDUSTRY = re.compile(r"[0-9]{1,6}")
+_MONTH = re.compile(r"[0-9]{2}")
 _ZIP_MAGIC = b"PK\x03\x04"
 
 
@@ -166,6 +177,41 @@ class DartCorpCode:
         _require_day(self.modify_date, "modify_date")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DartCompany:
+    """기업개황의 업종 코드와 결산월. 부른 날의 값이고 지난 이력이 아니다.
+
+    @doc: knowledge/semantic/design/Connectors.md#68-dart-기업개황
+    """
+
+    corp_code: str
+    corp_name: str
+    stock_name: str | None
+    stock_code: str | None
+    corp_class: DartCorpClass
+    industry_code: str | None
+    fiscal_month: int
+    established: date | None
+
+    def __post_init__(self) -> None:
+        _require_pattern(self.corp_code, _CORP_CODE, "corp_code")
+        _require_text(self.corp_name, "corp_name")
+        if self.stock_name is not None:
+            _require_text(self.stock_name, "stock_name")
+        if self.stock_code is not None:
+            _require_pattern(self.stock_code, _STOCK_CODE, "stock_code")
+        if not isinstance(self.corp_class, DartCorpClass):
+            raise TypeError("corp_class must be DartCorpClass")
+        if self.industry_code is not None:
+            _require_pattern(self.industry_code, _INDUSTRY, "industry_code")
+        if isinstance(self.fiscal_month, bool) or not isinstance(self.fiscal_month, int):
+            raise TypeError("fiscal_month must be int")
+        if not 1 <= self.fiscal_month <= 12:
+            raise ValueError(f"fiscal_month must be 1 to 12, got {self.fiscal_month}")
+        if self.established is not None:
+            _require_day(self.established, "established")
+
+
 def stock_code_map(codes: Iterable[DartCorpCode]) -> Mapping[str, DartCorpCode]:
     """종목코드가 있는 회사를 종목코드로 찾는 표. 겹치면 최종변경일자가 늦은 쪽을 남긴다.
 
@@ -197,6 +243,8 @@ class DartDisclosureSource:
     @doc: knowledge/semantic/design/Connectors.md#652-공시-목록
     @doc: knowledge/semantic/design/Connectors.md#653-고유번호-목록
     @doc: knowledge/semantic/design/Connectors.md#66-dart-분기-재무
+    @doc: knowledge/semantic/design/Connectors.md#67-dart-xbrl-원본-재무
+    @doc: knowledge/semantic/design/Connectors.md#68-dart-기업개황
     """
 
     def __init__(
@@ -385,6 +433,71 @@ class DartDisclosureSource:
             raise malformed_error(f"{name} {business_year} {report.value}: {problem}")
         return accounts
 
+    def get_xbrl_file(self, receipt_no: str, report: DartReport) -> bytes | None:
+        """접수번호 하나의 재무제표 원본 ZIP(fnlttXbrl). 파일이 없으면(014) None.
+
+        @doc: knowledge/semantic/design/Connectors.md#67-dart-xbrl-원본-재무
+        """
+        check_receipt(receipt_no, report)
+        name = "fnlttXbrl.xml"
+        _LOG.debug("%s receipt=%s report=%s", name, receipt_no, report.value)
+        response = self._get(name, {"rcept_no": receipt_no, "reprt_code": report.value})
+        if response.status == 200 and response.body.startswith(_ZIP_MAGIC):
+            return response.body
+        code, message = _error_status(response.body)
+        if code == _FILE_MISSING:
+            return None
+        if (code is None or code == _OK) and response.status == 200:
+            raise malformed_error(f"{name} returned neither a zip file nor an error status")
+        raise self._api_error(name, response.status, code, message)
+
+    def get_xbrl_accounts(self, receipt_no: str, report: DartReport) -> tuple[DartXbrlAccount, ...]:
+        """접수번호 하나의 XBRL에서 일곱 계정을 연결·별도마다 읽는다. 파일이 없으면 빈 튜플.
+
+        @doc: knowledge/semantic/design/Connectors.md#67-dart-xbrl-원본-재무
+        """
+        body = self.get_xbrl_file(receipt_no, report)
+        if body is None:
+            return ()
+        problem = None
+        try:
+            accounts = parse_xbrl_zip(body, receipt_no, report)
+        except (ValueError, RecursionError) as error:
+            problem = self._hide(f"{type(error).__name__}: {error}")
+        # except 안에서 내면 원인 예외가 __context__로 남는다.
+        if problem is not None:
+            raise malformed_error(f"fnlttXbrl.xml {receipt_no} {report.value}: {problem}")
+        return accounts
+
+    def get_company(self, corp_code: str) -> DartCompany | None:
+        """회사 하나의 기업개황(업종 코드, 결산월). 013이면 None. 지금의 값이다.
+
+        @doc: knowledge/semantic/design/Connectors.md#68-dart-기업개황
+        """
+        if not isinstance(corp_code, str):
+            raise TypeError(f"corp_code must be str, got {type(corp_code).__name__}")
+        if _CORP_CODE.fullmatch(corp_code) is None:
+            raise ValueError("corp_code must be 8 digits")
+        name = "company.json"
+        _LOG.debug("%s corp=%s", name, corp_code)
+        response = self._get(name, {"corp_code": corp_code})
+        payload = _json(response.body)
+        code = _text(payload.get("status")) if isinstance(payload, dict) else None
+        if code == _NO_DATA and response.status == 200:
+            return None
+        if code != _OK or response.status != 200 or not isinstance(payload, dict):
+            message = _text(payload.get("message")) if isinstance(payload, dict) else None
+            raise self._api_error(name, response.status, code, message)
+        problem = None
+        try:
+            company = _company(payload, corp_code)
+        except (TypeError, ValueError) as error:
+            problem = self._hide(str(error))
+        # except 안에서 내면 원인 예외가 __context__로 남는다.
+        if problem is not None:
+            raise malformed_error(f"{name} {corp_code}: {problem}")
+        return company
+
     def _list_page(
         self, query: Mapping[str, object], page: int, start: date, end: date
     ) -> dict[str, object] | None:
@@ -469,6 +582,34 @@ def _disclosure(
         raise ValueError(f"{receipt_no}: {error}") from None
 
 
+def _company(payload: Mapping[str, object], corp_code: str) -> DartCompany:
+    for key in ("corp_code", "corp_name", "stock_name", "stock_code", "corp_cls", "induty_code", "acc_mt", "est_dt"):
+        value = payload.get(key)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{key} must be a string, got {type(value).__name__}")
+    found = _text(payload.get("corp_code"))
+    if found != corp_code:
+        raise ValueError(f"returned corp code {found!r}, asked {corp_code}")
+    month = _text(payload.get("acc_mt")) or ""
+    if _MONTH.fullmatch(month) is None:
+        raise ValueError(f"acc_mt is not MM: {month!r}")
+    established = _text(payload.get("est_dt"))
+    try:
+        corp_class = DartCorpClass(_text(payload.get("corp_cls")))
+    except ValueError:
+        raise ValueError(f"unknown corp_cls {payload.get('corp_cls')!r}") from None
+    return DartCompany(
+        corp_code=corp_code,
+        corp_name=_text(payload.get("corp_name")) or "",
+        stock_name=_text(payload.get("stock_name")),
+        stock_code=_text(payload.get("stock_code")),
+        corp_class=corp_class,
+        industry_code=_text(payload.get("induty_code")),
+        fiscal_month=int(month),
+        established=None if established is None else _parse_day(established, "est_dt"),
+    )
+
+
 def _corp_codes(body: bytes) -> tuple[DartCorpCode, ...]:
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         members = [info for info in archive.infolist() if not info.is_dir()]
@@ -521,10 +662,18 @@ def _error_status(body: bytes) -> tuple[str | None, str | None]:
 
 
 def _json(body: bytes) -> object:
+    """본문의 JSON. JSON이 아니면 None이고, 너무 깊어 읽을 수 없으면 MALFORMED다."""
+    too_deep = False
     try:
         return json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
+    except RecursionError:
+        too_deep = True
+    # except 밖에서 내 원인 예외를 잇지 않는다.
+    if too_deep:
+        raise malformed_error("response JSON is nested too deeply")
+    return None
 
 
 def _text(value: object) -> str | None:
@@ -582,8 +731,12 @@ def main(
 ) -> int:
     """확인 명령. list는 하루치 공시를, corp-codes는 고유번호 목록을, accounts는 주요 계정을 받아 건수와 모양을 찍는다.
 
+    company는 기업개황을 찍는다. xbrl은 접수번호마다 XBRL 파일의 크기와 지문, 일곱 계정을 나란히 찍는다.
+
     @doc: knowledge/semantic/design/Connectors.md#656-확인-명령
     @doc: knowledge/semantic/design/Connectors.md#66-dart-분기-재무
+    @doc: knowledge/semantic/design/Connectors.md#67-dart-xbrl-원본-재무
+    @doc: knowledge/semantic/design/Connectors.md#68-dart-기업개황
     """
     parser = argparse.ArgumentParser(prog="python -m roboframework.marketdata.dart")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -595,6 +748,11 @@ def main(
     accounts.add_argument("--corp-code", required=True, action="append")
     accounts.add_argument("--year", required=True, type=int)
     accounts.add_argument("--report", required=True, choices=[r.name for r in DartReport])
+    company = commands.add_parser("company", help="show the industry code and fiscal month of a company")
+    company.add_argument("--corp-code", required=True)
+    xbrl = commands.add_parser("xbrl", help="compare the XBRL accounts of filings side by side")
+    xbrl.add_argument("--receipt-no", required=True, action="append")
+    xbrl.add_argument("--report", required=True, choices=[r.name for r in DartReport])
     arguments = parser.parse_args(argv)
     try:
         source = DartDisclosureSource.from_env(lookup=lookup, http=http)
@@ -620,6 +778,11 @@ def main(
             print("currencies " + " ".join(sorted({a.currency for a in rows})))
             for account in rows[:3]:
                 print(f"row {account!r}")
+        elif arguments.command == "company":
+            found_company = source.get_company(arguments.corp_code)
+            print(f"company {found_company!r} calls {source.calls}")
+        elif arguments.command == "xbrl":
+            _print_xbrl(source, arguments.receipt_no, DartReport[arguments.report])
         else:
             codes = source.get_corp_codes()
             listed = [c for c in codes if c.stock_code is not None]
@@ -636,6 +799,42 @@ def main(
         print(f"error: {label}: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _print_xbrl(source: DartDisclosureSource, receipts: Sequence[str], report: DartReport) -> None:
+    """접수번호마다 파일의 크기와 SHA-256, 계정 값을 나란히 찍는다(다르면 DIFF)."""
+    tables: list[dict[tuple[str, str], tuple[int | None, int | None]]] = []
+    for receipt_no in receipts:
+        body = source.get_xbrl_file(receipt_no, report)
+        if body is None:
+            print(f"{receipt_no} no file (014)")
+            tables.append({})
+            continue
+        problem = None
+        try:
+            files = xbrl_files(body)
+            rows = parse_xbrl(files, receipt_no, report)
+        except (ValueError, RecursionError, zipfile.BadZipFile) as error:
+            problem = source._hide(f"{type(error).__name__}: {error}")
+        if problem is not None:
+            raise malformed_error(f"fnlttXbrl.xml {receipt_no}: {problem}")
+        digest = hashlib.sha256(files.instance).hexdigest()[:16]
+        period = rows[0].period_end.isoformat() if rows else "-"
+        print(
+            f"{receipt_no} zip {len(body)} instance {files.instance_name} {len(files.instance)} "
+            f"sha256 {digest} period_end {period} report_length_ok {rows[0].report_length_ok if rows else '-'}"
+        )
+        tables.append({(r.basis.name, r.item.name): (r.current_amount, r.current_cumulative_amount) for r in rows})
+        for row in rows:
+            if row.problem is not None:
+                print(f"{receipt_no} {row.basis.name} {row.item.name} unknown: {source._hide(row.problem)}")
+    keys = sorted({key for table in tables for key in table})
+    print("basis item " + " ".join(receipts))
+    for key in keys:
+        values = [table.get(key) for table in tables]
+        mark = " DIFF" if len(set(values)) > 1 else ""
+        shown = " ".join("-" if v is None else f"{v[0]}/{v[1]}" for v in values)
+        print(f"{key[0]} {key[1]} {shown}{mark}")
 
 
 if __name__ == "__main__":

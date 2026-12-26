@@ -4,6 +4,7 @@
 """
 
 import datetime as dt
+import json
 import multiprocessing
 from decimal import Decimal
 from pathlib import Path
@@ -49,7 +50,8 @@ def _reserve(
 
 
 def test_default_groups_and_the_free_list_is_unchanged() -> None:
-    """기본 무리 한도는 agent. 유료 500원/10,000원, agent.collect. 무료 600원, agent.convert. 무료 100원이다.
+    """기본 무리 한도는 agent. 유료 500원/10,000원, agent.collect. 무료 600원, agent.convert. 무료 100원,
+    agent.model. 유료 300원/5,000원, agent.trade. 유료 150원/3,000원이다.
 
     @doc: knowledge/semantic/design/Connectors.md#44-설정
     """
@@ -58,6 +60,20 @@ def test_default_groups_and_the_free_list_is_unchanged() -> None:
         "agent.": GroupLimit(daily_limit_krw=Decimal(500), monthly_limit_krw=Decimal(10000)),
         "agent.collect.": GroupLimit(free_shadow_daily_limit_krw=Decimal(600)),
         "agent.convert.": GroupLimit(free_shadow_daily_limit_krw=Decimal(100)),
+        "agent.model.": GroupLimit(daily_limit_krw=Decimal(300), monthly_limit_krw=Decimal(5000)),
+        "agent.trade.": GroupLimit(daily_limit_krw=Decimal(150), monthly_limit_krw=Decimal(3000)),
+    }
+    # 두 제안 에이전트의 몫의 합은 에이전트 전체의 몫 안이다(S69).
+    model, trade, agent = groups["agent.model."], groups["agent.trade."], groups["agent."]
+    assert model.daily_limit_krw + trade.daily_limit_krw <= agent.daily_limit_krw
+    assert model.monthly_limit_krw + trade.monthly_limit_krw <= agent.monthly_limit_krw
+    assert "agent.model.propose" not in FREE_TIER_CALLERS and "agent.trade.propose" not in FREE_TIER_CALLERS
+    # 앞의 호출자의 하루 수는 그대로다.
+    assert dict(DEFAULT_SETTINGS.caller_daily_limits) == {
+        "feedback": 6,
+        "agent.collect.read": 200,
+        "agent.model.propose": 12,
+        "agent.trade.propose": 6,
     }
     # 무료 허락 목록은 연결 시험과 공개 글을 읽는 에이전트 셋이다(S69). 셋은 무리 한도에 든다.
     assert frozenset(
@@ -188,3 +204,34 @@ def test_group_settings_from_toml_and_old_files(tmp_path: Path) -> None:
     ):
         with pytest.raises((ValueError, TypeError)):
             LLMSettings(caller_group_limits=bad)  # type: ignore[arg-type]
+
+
+def test_model_and_trade_groups_and_no_free_count_rule(tmp_path: Path) -> None:
+    """두 무리는 제 몫과 agent.의 몫을 함께 지킨다. 무료의 답이 없어도 몫 안의 유료는 잡힌다(S73은 걸리지 않음).
+
+    @doc: knowledge/semantic/design/Connectors.md#44-설정
+    """
+    path = tmp_path / "c.jsonl"
+    ledger = CostLedger(path)
+    # 무료 호출이 하나도 없는데 유료가 잡힌다: S73의 셈이 이 둘에는 없다.
+    _reserve(ledger, "agent.model.propose", "250")
+    with pytest.raises(LLMBudgetError, match="caller group agent.model. daily limit 300"):
+        _reserve(ledger, "agent.model.propose", "60")
+    _reserve(ledger, "agent.trade.propose", "140")
+    with pytest.raises(LLMBudgetError, match="caller group agent.trade. daily limit 150"):
+        _reserve(ledger, "agent.trade.propose", "20")
+    # agent.의 하루 500원이 두 무리와 다른 에이전트를 함께 막는다(250 + 140 = 390).
+    with pytest.raises(LLMBudgetError, match="caller group agent. daily limit 500"):
+        _reserve(ledger, "agent.convert.code", "120")
+    _reserve(ledger, "agent.convert.code", "100")
+    # 비용 기록의 줄 모양은 앞과 같다(무리 이름 칸이 따로 생기지 않는다).
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert len(rows) == 3
+    assert all("group" not in row and "answered" not in row for row in rows)
+    # 한 달 몫: 다른 날에 쓴 것도 센다.
+    month = CostLedger(tmp_path / "m.jsonl")
+    # 12월 8일~24일의 17일에 290원씩 4,930원, 26일에 290원을 더하면 5,000원을 넘는다(agent.의 10,000원 안).
+    for day in range(1, 18):
+        _reserve(month, "agent.model.propose", "290", now=NOON - dt.timedelta(days=day))
+    with pytest.raises(LLMBudgetError, match="agent.model. monthly limit 5000"):
+        _reserve(month, "agent.model.propose", "290", now=NOON + dt.timedelta(days=1))

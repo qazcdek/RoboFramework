@@ -139,7 +139,11 @@ def test_free_reads_only_the_free_key_and_counts_zero_with_shadow(env: Env) -> N
     assert PAID_KEY not in text and FREE_KEY not in text and "OK-reply-text" not in text
 
 
-@pytest.mark.parametrize("caller", ["agent.feedback", "trading.orders", "llm.connection-test-x"])
+@pytest.mark.parametrize(
+    "caller",
+    # 두 제안 에이전트는 우리 실험 결과를 보내므로 유료만 쓴다(M5-T5, EngineAgents.md 17.6).
+    ["agent.feedback", "trading.orders", "llm.connection-test-x", "agent.model.propose", "agent.trade.propose"],
+)
 def test_callers_outside_the_allow_list_never_reach_the_free_tier(env: Env, caller: str) -> None:
     """허락 목록에 없는 caller는 키를 읽거나 부르거나 기록하기 전에 not_allowed다.
 
@@ -411,3 +415,14 @@ def test_free_answer_carries_its_ledger_row_with_zero_krw(env: Env) -> None:
     ids = [row["id"] for row in env.rows() if row["kind"] == "reserve"]
     assert result.ledger_ids == tuple(ids) and result.ledger_id == ids[-1]
     assert result.cost_krw == Decimal(0) and result.total_cost_krw == Decimal(0)
+
+
+@pytest.mark.parametrize("caller", ["agent.model.propose", "agent.trade.propose"])
+def test_paid_only_agents_take_no_paid_backup(env: Env, caller: str) -> None:
+    """유료만 쓰는 두 에이전트에는 S73의 유료 잇기(paid_backup)가 없다. 무료 등급에만 줄 수 있다.
+
+    @doc: knowledge/semantic/design/Connectors.md#44-설정
+    """
+    with pytest.raises(ValueError, match="paid_backup is only for the free tier"):
+        env.create(caller, tier=LLMTier.PAID, paid_backup=True)
+    assert env.sent == [] and env.rows() == []

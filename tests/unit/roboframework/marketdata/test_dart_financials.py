@@ -352,3 +352,16 @@ def test_main_accounts(capsys: pytest.CaptureFixture[str]) -> None:
     assert "accounts 2 calls 1" in out
     assert f"{SAMSUNG}:20180814001113" in out
     assert KEY not in out
+
+
+def test_deep_json_is_malformed() -> None:
+    """아주 깊은 JSON은 RecursionError가 아니라 MALFORMED다.
+
+    @doc: knowledge/semantic/design/Connectors.md#66-dart-분기-재무
+    """
+    body = b"[" * 200_000 + b"]" * 200_000
+    source, _ = _source(HttpResponse(status=200, body=body))
+    with pytest.raises(MarketDataError) as caught:
+        source.get_multi_accounts([SAMSUNG], 2018, DartReport.HALF)
+    assert caught.value.kind is FailureKind.MALFORMED
+    assert caught.value.__cause__ is None and caught.value.__context__ is None

@@ -53,6 +53,7 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
     ├── kis_dividends.py   # 한국투자증권 배당일정의 값과 읽기(KisDividend, 6.1.16)
     ├── kis_flows.py       # 한국투자증권 투자자별 매매, 공매도, 신용 잔고, 대차 거래(6.1.17)
     ├── dart_financials.py # DART 다중회사 주요계정의 값과 읽기(DartAccount, 6.6)
+    ├── dart_xbrl.py       # DART 재무제표 원본(XBRL)의 일곱 계정 읽기(DartXbrlAccount, 6.7)
     ├── datagokr.py        # 공공데이터포털 원주가 일봉(DataGoKrDailyPriceSource)
     └── dart.py            # DART 공시 목록과 회사 고유번호(DartDisclosureSource)와 확인 명령
 ```
@@ -286,9 +287,18 @@ free_shadow_daily_limit_krw = "600"     # 무료의 그림자 값 하루(KST)
 
 [caller_group_limits."agent.convert."]
 free_shadow_daily_limit_krw = "100"
+
+[caller_group_limits."agent.model."]    # 예측 모델 개발 에이전트(EngineAgents.md 17.6, 유료만)
+daily_limit_krw = "300"
+monthly_limit_krw = "5000"
+
+[caller_group_limits."agent.trade."]    # 강화학습 트레이딩 에이전트(EngineAgents.md 18절, 유료만)
+daily_limit_krw = "150"
+monthly_limit_krw = "3000"
 ```
 
-- `caller_group_limits`(M5-T3, EngineAgents.md 10절의 2단계): 이름은 무리의 앞부분이고 `caller`의 모양이면서 `.`로 끝나야 한다(`agent.`, [require_group_prefix](../../../src/roboframework/llm/settings.py#require_group_prefix)). 값은 [GroupLimit](../../../src/roboframework/llm/settings.py#GroupLimit)이고 `daily_limit_krw`, `monthly_limit_krw`(유료), `free_shadow_daily_limit_krw`(무료의 그림자 값) 가운데 적은 것만 한도가 된다(0보다 큰 금액, 하나는 있어야 한다). 이 표를 적으면 기본 표를 통째로 바꾼다(빈 표 `caller_group_limits = {}`면 무리 한도가 없다). 기본값은 위의 셋이다. 설정 파일이 없거나 이 키가 없는 옛 설정이면 기본값을 쓴다. 비용 기록의 형식은 바뀌지 않는다(줄마다 이미 `caller`가 있다).
+- `caller_group_limits`(M5-T3, EngineAgents.md 10절의 2단계): 이름은 무리의 앞부분이고 `caller`의 모양이면서 `.`로 끝나야 한다(`agent.`, [require_group_prefix](../../../src/roboframework/llm/settings.py#require_group_prefix)). 값은 [GroupLimit](../../../src/roboframework/llm/settings.py#GroupLimit)이고 `daily_limit_krw`, `monthly_limit_krw`(유료), `free_shadow_daily_limit_krw`(무료의 그림자 값) 가운데 적은 것만 한도가 된다(0보다 큰 금액, 하나는 있어야 한다). 이 표를 적으면 기본 표를 통째로 바꾼다(빈 표 `caller_group_limits = {}`면 무리 한도가 없다). 기본값은 위의 다섯이다. 설정 파일이 없거나 이 키가 없는 옛 설정이면 기본값을 쓴다. 비용 기록의 형식은 바뀌지 않는다(줄마다 이미 `caller`가 있다).
+- 무리 `agent.model.`(하루 300원, 한 달 5,000원)과 `agent.trade.`(하루 150원, 한 달 3,000원)는 M5-T5에서 더했다(EngineAgents.md 17.6과 18절의 추천 값). 두 무리의 합(하루 450원, 한 달 8,000원)은 에이전트 전체 `agent.`의 몫(하루 500원, 한 달 10,000원, S69) 안이고, 두 무리의 `caller`는 `agent.`의 한도도 함께 지킨다. 두 에이전트(`agent.model.propose`, `agent.trade.propose`)는 우리 실험 결과를 보내므로 **유료만** 쓴다. 무료 허락 목록([4.8](#48-무료-등급))에 넣지 않으므로 `tier="free"`로 만들면 키를 보기 전에 `LLMError(NOT_ALLOWED)`다. S73(무료의 답보다 유료가 많지 않게, `paid_backup`)은 무료를 부르는 일의 규칙이라 이 둘에는 걸리지 않는다(`paid_backup`은 무료 등급에만 줄 수 있다). 이 둘을 막는 것은 무리의 원화 몫과 `caller_daily_limits`의 하루 호출 수(12, 6)다. 앞의 호출자의 몫과 비용 기록의 모양은 바뀌지 않는다.
 
 - `thinking_level`(S66)은 [ThinkingLevel](../../../src/roboframework/llm/settings.py#ThinkingLevel)의 값이거나 빈 글이다. [4.3](#43-비용-한도)의 겉싸개가 시도마다 넣는다: 부르는 쪽이 `thinking_level`을 주면 그 값이 이긴다. 주지 않았으면 안 클라이언트가 [accepts_thinking_level](../../../src/roboframework/llm/client.py#LLMClient.accepts_thinking_level)로 그 값을 받는다고 할 때만 넣는다. `GeminiClient`는 모델이 [THINKING_LEVELS](../../../src/roboframework/llm/gemini.py#THINKING_LEVELS)에 있고 그 값을 받을 때만 그렇다고 한다([GeminiClient.accepts_thinking_level](../../../src/roboframework/llm/gemini.py#GeminiClient.accepts_thinking_level)). 표에 없는 모델이나 받지 않는 모델에는 보내지 않는다. 그래서 유료의 요청이 이 일(I80) 전과 달라지는 것은 `thinkingConfig.thinkingLevel` 칸뿐이다. 2026-12-25에 리드가 재니 `low`가 `medium`과 같은 답을 절반쯤의 시간과 40%의 값으로 냈다.
 - 값 표의 줄 하나는 [ModelPrice](../../../src/roboframework/llm/settings.py#ModelPrice)다. 값 표를 적으면 기본 값 표를 통째로 바꾼다. 같은 모델과 `since`의 줄이 둘이면 `ValueError`다.
@@ -1429,7 +1439,7 @@ python -m roboframework.marketdata.dart corp-codes
 
 - **요청**: `GET https://opendart.fss.or.kr/api/fnlttMultiAcnt.json`, 인자 `crtfc_key`, `corp_code`(고유번호를 쉼표로 이음), `bsns_year`(네 자리), `reprt_code`. 키, 호출 간격, `calls`의 셈은 [6.5.1](#651-만들기와-키)과 같다(한 번 부르면 1건). 하루 한도(키 하나에 약 20,000건)는 공시 목록과 함께 센다. 회사 100곳씩이면 사업연도 12개 × 보고서 넷 × 약 40묶음 = 약 2,000건이다.
 - **인자 검사**(HTTP를 부르기 전): `corp_codes`는 숫자 8자리 글의 목록(글 하나를 그대로 주면 `TypeError`)이고 1~100개이며 같은 번호가 두 번 있으면 `ValueError`다. 공식 문서상 100곳을 넘으면 `021`이다. `business_year`는 `int`(참·거짓은 아님)이고 2015 이상 2100 이하다(공식 문서: 2015년 이후부터 정보 제공). `report`는 [DartReport](../../../src/roboframework/marketdata/dart_financials.py#DartReport)다: `Q1`(1분기보고서 `11013`), `HALF`(반기보고서 `11012`), `Q3`(3분기보고서 `11014`), `ANNUAL`(사업보고서 `11011`).
-- **답**: `status`가 `013`(조회된 데이터 없음)이면 빈 튜플이다. 그 밖의 오류는 [6.5.4](#654-오류와-한도)의 종류다(`020`은 `DartLimitError`(`DAILY_LIMIT`), `021`(회사 수 초과)은 `UNKNOWN`). `list`가 목록이 아니거나 줄이 틀리면 그 답 전체가 `MALFORMED`다. 줄은 받은 차례로 돌려준다.
+- **답**: 본문이 너무 깊게 겹친 JSON이라 읽을 수 없으면(`RecursionError`) `MALFORMED`다(공시 목록과 고유번호 목록의 오류 답도 같다). `status`가 `013`(조회된 데이터 없음)이면 빈 튜플이다. 그 밖의 오류는 [6.5.4](#654-오류와-한도)의 종류다(`020`은 `DartLimitError`(`DAILY_LIMIT`), `021`(회사 수 초과)은 `UNKNOWN`). `list`가 목록이 아니거나 줄이 틀리면 그 답 전체가 `MALFORMED`다. 줄은 받은 차례로 돌려준다.
 - **엄격히 읽음**: 줄마다 아래 칸을 읽는다. 모르는 모양은 조용히 버리지 않고 `MALFORMED`다. 물은 고유번호가 아닌 회사, 물은 것과 다른 사업연도·보고서, `CFS`·`OFS`가 아닌 `fs_div`, `BS`·`IS`가 아닌 `sj_div`, 14자리 숫자가 아닌 접수번호, 앞 8자리가 날짜가 아닌 접수번호가 그렇다. 칸이 글이 아니어도 실패다(`null`은 빈 글로 읽는다).
 - **금액**: 앞뒤 공백을 떼고, 쉼표(세 자리마다)와 앞의 `-`(음수)를 읽어 정수로 둔다(`'156,976,839,000,000'`, `'-1,234'`, `'1234'`). 빈 글과 `-` 하나는 `None`이다(0으로 읽지 않는다). 세 자리마다가 아닌 쉼표, 소수점, 괄호의 음수, 지수, 그 밖의 글은 실패다. 통화(`currency`)는 받은 글 그대로다. 원이 아닌 통화를 바꾸지 않는다.
 
@@ -1457,17 +1467,139 @@ python -m roboframework.marketdata.dart corp-codes
 
 - **확인 명령**: `python -m roboframework.marketdata.dart accounts --corp-code <고유번호> [--corp-code …] --year <YYYY> --report Q1|HALF|Q3|ANNUAL`. [main](../../../src/roboframework/marketdata/dart.py#main)이 줄 수, HTTP 호출 수, 회사별 줄 수, 회사별 접수번호, 통화, 앞의 세 줄을 찍는다. 키는 찍지 않는다. 리드가 아래의 실제 확인에 쓴다.
 - 키 숨기기는 [6.5.1](#651-만들기와-키)과 같다. 로그에는 기능 이름, 사업연도, 보고서, 회사 수만 남긴다.
-- 필수 칸은 `corp_code`, `stock_code`, `rcept_no`, `bsns_year`, `reprt_code`, `fs_div`, `sj_div`, `account_nm`, `thstrm_nm`, `thstrm_dt`, `thstrm_amount`, `currency`다. 없으면 실패다. 나머지는 없으면 위의 빈 값이다. `corp_code`는 공식 문서의 응답 칸 표에 없지만 리드가 받은 실제 답에 있었다.
+- 필수 칸은 `corp_code`, `stock_code`, `rcept_no`, `bsns_year`, `reprt_code`, `fs_div`, `sj_div`, `account_nm`, `thstrm_nm`, `thstrm_dt`, `thstrm_amount`, `currency`다. 없으면 실패다. 나머지는 없으면 위의 빈 값이다. `corp_code`는 공식 문서의 응답 칸 표에 없지만 실제 답의 모든 줄에 있었다(상장 4,033곳 × 네 분기).
 
 **언제 쓸 수 있는가와 정정.**
 
 - 값을 쓸 수 있는 때는 그 보고서의 **접수일의 다음 거래일부터**다(회계 기간의 끝날이 아니다). 접수일에는 시각이 없고 장 마감 뒤에도 접수되기 때문이다([6.5.5](#655-공개-시각)). 접수일은 공시 목록에서 같은 접수번호의 `rcept_dt`로 읽는다. 공시 목록을 받지 않았으면 `receipt_no_date`를 쓰되, 정정 공시는 하루 이를 수 있어 그다음 거래일보다 하루 더 늦춰 쓰는 쪽이 안전하다(짐작).
-- **정정 뒤의 값이 옛 분기에 섞일 수 있다.** 이 기능은 보고서마다 한 벌만 주고, 정정이 있었으면 정정한 보고서의 값과 그 접수번호를 주는 것으로 보인다(공식 문서에 적혀 있지 않음, 짐작). 그러면 정정 전에 시장이 보았던 값이 아니다. 지난 날을 한꺼번에 받으면 이 차이가 앞날을 본 실수가 된다.
+- **정정 뒤의 값이 옛 분기에 섞일 수 있다.** 이 기능은 보고서마다 한 벌만 주고, 정정이 있었으면 **마지막 정정판**의 값과 그 접수번호를 준다(공식 문서에는 없고 리드가 실제로 확인함: 한국전력 2022년 사업보고서는 처음 `20230320001084`, 정정 둘, 이 기능은 `20230525000309`). 정정의 몫은 2017년 사업 21%, 반기 7%, 분기 8%, 2023년 사업 26%, 반기 11%, 분기 6%였다. 그러면 정정 전에 시장이 보았던 값이 아니다. 지난 날을 한꺼번에 받으면 이 차이가 앞날을 본 실수가 된다.
 - **정정을 가리는 방법(권함)**: 회사마다 공시 목록([6.5.2](#652-공시-목록)과 같은 `list.json`)을 `corp_code`, `pblntf_ty=A`(정기공시), `last_reprt_at=N`으로 받는다. 공식 문서: `last_reprt_at`은 "기본값: N (N지정시 정정보고서를 포함한 제출 보고서 전체를 검색함)", `corp_code`를 주면 검색 기간의 3개월 제한이 없다. 정기공시의 상세 유형은 `A001` 사업보고서, `A002` 반기보고서, `A003` 분기보고서다.
   - 받은 재무의 `receipt_no`가 그 회사, 그 기간 보고서의 처음 접수번호(머리말 `[기재정정]` 등이 없는 것)와 같으면 정정이 없는 값이고, 처음 접수일의 다음 거래일부터 쓴다.
   - 다르면 정정 뒤의 값이다. 이 값은 그 정정 접수번호의 `rcept_dt` 다음 거래일부터만 쓰고, 그 앞의 날에는 쓰지 않는다(정정 전 값은 이 기능으로 받을 수 없다). 처음 보고서의 비고(`rm`)에 `정`(본 보고서 제출 후 정정신고가 있음)이 붙어 있는 것으로도 정정이 있었음을 안다.
   - 보고서마다 접수번호를 열쇠로 저장하고, 나중에 다시 받아 접수번호가 바뀌었으면 새 판으로 따로 저장한다(덮어쓰지 않는다).
-- **리드가 실제로 불러 볼 것**: (가) 정정 보고서가 있는 회사(공시 목록에 `[기재정정]`이 있는 분기)에서 이 기능이 주는 `rcept_no`가 처음 것인지 정정 것인지 (나) 금융회사(은행·보험·증권)에서 계정 이름과 `sj_div`가 어떻게 오는지(매출액 대신 영업수익 등) (다) 12월 결산이 아닌 회사(예: 3월·6월 결산)의 `bsns_year`와 분기의 뜻 (라) `thstrm_add_amount`가 손익계산서의 분기·반기에서 누적으로 오는지, 재무상태표에서 비는지 (마) 원이 아닌 통화로 오는 회사가 있는지 (바) 고유번호 100곳에 자료가 없는 회사가 섞였을 때 `013`이 아니라 있는 회사의 줄만 오는지.
+- **실제로 확인한 것**(2026-12-26, 리드, 상장 4,033곳을 네 분기로 165번 불러 오류 0):
+  - 정정이 있으면 마지막 정정판의 접수번호와 값만 온다(위). 정정 앞의 값은 [6.7](#67-dart-xbrl-원본-재무)의 XBRL로 받는다.
+  - 모든 줄에 `corp_code`가 있다. 자료가 없는 회사가 섞여도 `013`이 아니라 있는 회사의 줄만 온다. 그래서 받은 줄에 없는 회사는 그 보고서의 자료가 없는 회사다.
+  - 이 함수는 받은 줄을 그대로 돌려주고 가리지 않는다. 답에서 빠진 회사(물었는데 줄이 없는 회사)와 칸이 모두 똑같은 줄이 두 번 온 것은 **저장하는 쪽이 가린다**(빠진 회사는 그 보고서의 자료가 없는 것으로 적고, 똑같은 줄은 하나만 둔다).
+  - 통화는 `KRW` 밖에 `CNY`, `USD`, `HKD`, `JPY`, `GBP`가 있다. 비율은 같은 통화끼리만 셈한다.
+  - 분기 보고서의 `thstrm_amount`는 석 달치이고 `thstrm_add_amount`가 누적이다. 1분기는 둘이 같고, 사업보고서에는 누적 칸이 없다.
+  - 12월 결산이 아닌 회사는 `bsns_year`가 회계연도의 첫 해가 아니며 보고서마다 다르게 붙을 수 있다(3월 결산 039670: 2023년 1분기가 2023-04~06, 2023년 사업보고서가 2022-04~2023-03). 기간은 `current_period` 글로만 맞춘다.
+  - 금융회사(은행, 보험, 증권, 지주)는 2023년 3분기 앞의 값이 없다(12곳에서 2015~2023년 반기가 모두 빈 답).
+  - 자료가 있는 회사는 2016년 1분기 1,772곳, 2018년 반기 1,965곳, 2023년 사업 2,671곳이다. 2015년은 사업보고서만, 2016년 1분기부터 분기도 온다.
+
+### 6.7 DART XBRL 원본 재무
+
+[DartDisclosureSource.get_xbrl_accounts](../../../src/roboframework/marketdata/dart.py#DartDisclosureSource.get_xbrl_accounts)`(receipt_no: str, report: DartReport) -> tuple[DartXbrlAccount, ...]`은 접수번호 하나의 재무제표 원본 파일(XBRL)을 받아 우리가 쓰는 계정 일곱만 읽는다(I82 둘째). [6.6](#66-dart-분기-재무)의 다중회사 주요계정은 마지막 정정판만 주므로, 정정 앞의 처음 판 값을 그 판의 접수번호로 얻으려는 것이다. 읽기는 [dart_xbrl](../../../src/roboframework/marketdata/dart_xbrl.py)에 있다. 근거는 공식 개발가이드의 [재무제표 원본파일(XBRL)](https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS003&apiId=2019019)과 [단일회사 전체 재무제표](https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS003&apiId=2019020)(계정ID는 XBRL 표준계정ID이고, 아니면 "-표준계정코드 미사용-")이다(2026-12-26에 읽음). XBRL의 문맥(context), 기간, 차원(segment의 `xbrldi:explicitMember`), 단위, `xsi:nil`, 이름표 링크베이스는 XBRL 2.1과 차원 1.0 규격의 일반 구조다.
+
+- **요청**: `GET https://opendart.fss.or.kr/api/fnlttXbrl.xml`, 인자 `crtfc_key`, `rcept_no`(14자리), `reprt_code`. 성공하면 본문이 ZIP이다. 키, 호출 간격, `calls`는 [6.5.1](#651-만들기와-키)과 같고 한 번에 1건이다. 공식 가이드상 2015년 이후 정기보고서다.
+- **인자 검사**(부르기 전): `receipt_no`는 숫자 14자리 글, `report`는 `DartReport`다. 틀리면 `TypeError`·`ValueError`다.
+- **답**: 본문이 ZIP이 아니면 [6.5.3](#653-고유번호-목록)처럼 JSON이나 XML의 `status`를 찾는다. `014`(파일이 존재하지 않습니다)면 빈 튜플이다. 그 밖은 [6.5.4](#654-오류와-한도)의 종류다(`013`도 오류다). HTTP 200인데 오류 상태도 ZIP도 아니면(`000`인데 ZIP이 아님 포함) `MALFORMED`다. ZIP이나 XML을 읽다 틀리면 `MALFORMED`다. XML은 재귀 없이 읽어 아주 깊은 XML도 멈추지 않는다(만일의 `RecursionError`도 `MALFORMED`로 바꾼다).
+- [DartDisclosureSource.get_xbrl_file](../../../src/roboframework/marketdata/dart.py#DartDisclosureSource.get_xbrl_file)`(receipt_no, report) -> bytes | None`: 같은 요청으로 ZIP의 바이트만 돌려준다(`014`면 `None`). 확인 명령이 두 판의 파일이 같은지 보는 데 쓴다.
+
+**ZIP과 XML의 안전.** [parse_xbrl_zip](../../../src/roboframework/marketdata/dart_xbrl.py#parse_xbrl_zip)`(body, receipt_no, report)`가 읽는다.
+
+- ZIP의 항목은 500개까지, 풀린 크기는 파일 하나 50MB, 합계 100MB까지다. 적힌 크기를 믿지 않고 한도보다 1바이트 더 읽어 본다. 넘으면 `MALFORMED`다.
+- 인스턴스 문서(이름이 `.xbrl`로 끝나는 것)는 정확히 하나여야 한다. 한국어 이름표는 하나까지 읽는다(없으면 회사 계정의 이름표 찾기를 하지 않는다). ZIP 안 이름의 마지막 조각(옛 파일은 폴더를 역슬래시로 나눈다)이 `…lab-ko.xml`(2024년 접수부터, `entity00378363_2024-03-31_lab-ko.xml`)이거나 `lab_…-ko_….xml`(2023년 접수까지, `labels\lab_00126380-ko_2011-04-30.xml`)인 것이다. 다른 파일(스키마, 표시·계산·정의 링크베이스, 영문 이름표)은 읽지 않는다.
+- 글 조각(문자 참조 `&#65;`의 되풀이처럼 한 글자씩 오는 것)은 목록에 모았다가 요소가 끝날 때 한 번에 잇는다. 이어 붙이기가 조각 수의 제곱으로 느려져 수십 KB의 ZIP으로 수십 분 멈추지 않게 하기 위해서다(5MB의 참조 되풀이가 몇 초 안에 끝나는 시험).
+- XML에 `<!DOCTYPE`나 `<!ENTITY`가 있으면 읽기 전에 `MALFORMED`다. 외부 엔터티와 엔터티 늘리기(billion laughs)를 열지 않기 위해서다. 스키마나 링크를 따라 밖의 파일을 부르지 않는다. 깨진 XML도 `MALFORMED`다.
+
+**계정과 개념.** [DartXbrlItem](../../../src/roboframework/marketdata/dart_xbrl.py#DartXbrlItem)이 일곱 계정이다. 개념(concept)은 이름 공간과 이름으로 맞춘다. 이름 공간은 옛 IFRS(`http://xbrl.iasb.org/taxonomy/2010-04-30/ifrs`, 접두어 `ifrs`, 견본의 2016~2019년 접수)와 새 IFRS(`http://xbrl.ifrs.org/taxonomy/<날짜>/ifrs-full`, 접두어 `ifrs-full`, 2020년 접수부터)를 같은 `ifrs`로 보고(두 호스트 `xbrl.iasb.org`, `xbrl.ifrs.org` 모두), 파일이 접두어 `dart`로 선언한 이름 공간을 DART 확장으로 본다. 둘이 아닌 이름 공간은 회사가 만든 확장이다.
+
+| 계정 | 뜻 | 표준 개념(차례대로 찾음) | 회사 계정의 한국어 이름표(공백을 빼고 같음) |
+| --- | --- | --- | --- |
+| `TOTAL_ASSETS` | 자산총계 | `ifrs:Assets` | 자산총계 |
+| `TOTAL_LIABILITIES` | 부채총계 | `ifrs:Liabilities` | 부채총계 |
+| `TOTAL_EQUITY` | 자본총계 | `ifrs:Equity` | 자본총계 |
+| `REVENUE` | 매출액 | `ifrs:Revenue` | 매출액, 수익(매출액), 영업수익 |
+| `OPERATING_INCOME` | 영업이익 | `dart:OperatingIncomeLoss`, `ifrs:ProfitLossFromOperatingActivities` | 영업이익, 영업이익(손실), 영업손실 |
+| `PRETAX_INCOME` | 법인세비용차감전순이익 | `ifrs:ProfitLossBeforeTax` | 법인세비용차감전순이익, 법인세비용차감전순이익(손실), 법인세차감전순이익, 법인세차감전순이익(손실) |
+| `NET_INCOME` | 당기순이익 | `ifrs:ProfitLoss` | 당기순이익, 당기순이익(손실), 분기순이익, 분기순이익(손실), 반기순이익, 반기순이익(손실) |
+
+- 표준 개념의 값이 있으면 그것을 쓴다. 같은 뜻의 표준 개념이 둘 이상 값을 가지면(영업이익의 `dart:OperatingIncomeLoss`와 `ifrs:ProfitLossFromOperatingActivities`, 한 파일에 `ifrs`와 `ifrs-full`이 함께 있음) 모두 견주어, 같은 칸(당기·누적·통화)에 서로 다른 값이 있으면 파일이 아니라 **그 계정만** 모름으로 한다(금액 `None`, `problem`에 까닭). 같으면 표의 차례로 앞의 개념을 쓴다. 없을 때만 회사 계정에서 이름표(표준 이름표 역할 `http://www.xbrl.org/2003/role/label`, 한국어)가 위의 글과 같은 것을 찾는다. 이름표의 열쇠는 링크베이스 `loc`의 `xlink:href` 조각(`#` 뒤)이고, 사실의 `<접두어>_<이름>`과 맞춘다(DART 파일의 요소 id 관례, 짐작). 찾은 회사 계정이 둘 이상이고 값이 다르면 고르지 않고 그 계정만 모름이다(`problem`에 까닭).
+- 다른 IFRS 개념(예: `RevenueFromContractsWithCustomers`)이나 금융회사의 영업수익 개념은 표준으로 찾지 않는다. 금융회사는 [6.6](#66-dart-분기-재무)에서 보듯 2023년 3분기 앞의 값이 없어 이 길로도 맞출 값이 적다.
+- 못 찾은 계정도 줄을 만들고 금액을 `None`, `concept`를 `None`으로 밝힌다. 못 찾은 것(`problem`이 `None`)과 값이 어긋나 모르는 것(`problem`이 있음)을 가린다.
+
+**문맥과 기간.**
+
+- 연결·별도는 문맥의 차원 `ConsolidatedAndSeparateFinancialStatementsAxis`(IFRS 이름 공간)의 값 `ConsolidatedMember`(연결) 또는 `SeparateMember`(별도)로 가른다. 차원은 2023년 접수까지의 파일은 `<scenario>`에, 2024년 접수부터는 `<entity><segment>`에 있다(견본 15개로 확인). 둘을 합쳐 이 차원 하나만 있는 문맥만 읽는다. 다른 차원이 더 있는 문맥(자본 구성요소 `ComponentsOfEquityAxis`, `dart-gcd:PeriodAxis` 등)과 차원이 없는 문맥은 읽지 않는다.
+- **조용히 비우지 않는다**: 파일은 있는데 읽을 문맥이 하나도 없거나, 일곱 계정이 연결·별도 모두 당기·누적 값이 하나도 없고 `problem`도 없으면 빈 결과가 아니라 `MALFORMED`다. 처음 판에서 옛 파일이 모두 빈 답이던 결함(`<scenario>`를 읽지 않음)이 다시 숨지 않게 하기 위해서다. 빈 결과는 `014`(파일 없음, 리드가 본 비율 약 10%)뿐이다.
+- 이번 기간의 끝날은 읽는 문맥(위의 차원 하나)의 기간 끝날 가운데 가장 늦은 날이다. 조용히 틀리지 않게 둘을 맞춰 본다. 어긋나면 `MALFORMED`다.
+  - 문서 정보의 끝날: `dart-gcd:DocumentPeriodEndDate` 가운데 문맥의 차원이 `dart-gcd:PeriodAxis` = `PeriodCoveredbytheReportofCurrentFiscalYearorQuarterorHalfYearMember` 하나인 값(견본 15개 모두에 있음. 2024년 접수 파일에도 있다)이 있으면 그날과 같아야 한다. 그런 값이 서로 다르면 그것도 `MALFORMED`다. 없으면 이 맞춤은 건너뛴다.
+  - 문서의 종류: 같은 `PeriodAxis` 이번 기간 문맥의 id 앞머리 `CFY<연도>d<종류>`(견본 15개 모두: `FQA` 1분기, `HYA` 반기, `TQA` 3분기, `FY` 사업)가 있으면 `report`와 같아야 한다(DART의 id 관례, 짐작). 없으면 건너뛴다.
+  - 그 끝날에 끝나는 기간 문맥이 없으면 `MALFORMED`다. 늦은 날의 엉뚱한 문맥이 끝날이 되는 것을 이것과 문서 정보의 끝날로 막는다.
+  - 보고서와 손익 기간: 그 끝날에 끝나는 기간 문맥 가운데 가장 긴 것의 길이를 `report`의 기간(`Q1` 80~100일, `HALF` 170~190일, `Q3` 260~280일, `ANNUAL` 350~380일)과 견준다. **길면** `MALFORMED`다(반기 파일을 `Q1`로 읽어 누적이 석 달치가 되는 경우. 리드가 실제로 본 틀린 값은 모두 이쪽이었다). **짧으면** 거절하지 않는다. 신설·분할·SPAC의 짧은 첫 회계 기간(실제: 20160330000912의 275일), 여섯 달이나 석 달 결산(20230817000147의 182일, 20241022000280의 92일), 석 달치 문맥만 있는 반기 파일(20230814001459의 91일)이 그렇다. 있는 기간의 값과 그 기간의 첫날·날 수를 돌려주고, 없는 누적은 `None`으로 둔다(아래). 재무상태표 계정은 그대로 준다.
+  - 줄마다 `report_length_ok`에 가장 긴 기간이 보고서의 길이에 드는지를 담는다(파일 하나에 같은 값). 짧은 쪽이 보고서를 잘못 준 것(예: 분기 파일을 사업보고서로 부름)일 수도 있다. 위의 문서 종류가 있으면 그것으로 막는다. 없는 파일에서는 가리지 못하므로, **부르는 쪽이 `report_length_ok`와 `current_days`·`cumulative_days`로 가린다**(거짓이면 짧은 회계 기간이거나 문맥이 모자란 파일이거나 보고서를 잘못 준 것이다).
+- 재무상태표 계정(`TOTAL_*`)은 이번 끝날의 시점(instant) 값이 `current_amount`이고 누적과 기간 칸은 `None`이다.
+- 손익 계정은 끝날이 이번 기간의 끝날인 기간 문맥만 보고, 길이(끝날 − 시작날 + 1일)로 고른다. 고른 기간의 첫날과 날 수를 `current_start`·`current_days`, `cumulative_start`·`cumulative_days`에 담는다.
+  - `Q1`: 80~100일 기간이 당기이고 누적도 같은 값이다(다중회사 주요계정의 1분기와 같다). 그런 기간이 없고 가장 긴 기간이 80일보다 짧으면(짧은 첫 분기) 그 기간이 당기이자 누적이다.
+  - `HALF`, `Q3`: 80~100일이 당기(석 달치), 170~190일(반기)·260~280일(3분기)이 누적이다. 누적 길이의 기간이 없고 가장 긴 기간이 100일보다 길고 누적 길이보다 짧으면 그 기간이 누적이다(짧은 회계연도의 처음부터). 석 달치만 있으면 누적은 `None`이다.
+  - `ANNUAL`: 350~380일이 당기이고 누적은 `None`이다(다중회사 주요계정의 사업보고서에 누적 칸이 없는 것과 같다). 그런 기간이 없으면 가장 긴 기간(350일보다 짧은 회계연도 전체)이 당기다.
+  - 맞는 기간이 없으면 `None`이다.
+- 같은 계정, 같은 연결·별도, 같은 기간에 값이 둘 이상이고 서로 다르거나, 당기와 누적의 통화가 다르면 그 계정만 모름이다(금액 `None`, `problem`에 까닭). 같은 값은 하나로 본다.
+- 금액: 사실의 글은 앞뒤 공백을 떼고 `-?숫자`, 또는 소수 부분이 모두 0인 `-?숫자.0…`만 정수로 읽는다. `xsi:nil="true"`는 `None`이다. 그 밖은 `MALFORMED`다. XBRL의 값은 원 단위 그대로라(`decimals`는 정밀도일 뿐 값의 배율이 아니다) 다중회사 주요계정의 금액과 같은 단위다.
+- 통화: 사실의 `unitRef`가 가리키는 단위의 `measure`(`iso4217:KRW`)에서 접두어 뒤를 쓴다(`KRW`). 단위가 하나의 measure가 아니면 `MALFORMED`다. 한 줄의 당기와 누적의 통화가 다르면 `MALFORMED`다.
+- 이름표 파일은 이름표 글 가운데 위 표의 글만 열쇠마다 모은다(열쇠마다 많아야 위 표의 글 수). 같은 `xlink:label`의 이름표와 호가 아주 많아도 셈이 수의 제곱이 되지 않게 하기 위해서다(2MB 넘는 되풀이가 몇 초 안에 끝나는 시험).
+- 숫자와 단위는 고른 개념의 사실만 읽는다. 일곱 계정에 쓰지 않는 사실(비율, 주식 수, 글)의 모양으로는 실패하지 않는다. `unitRef`가 없는 사실(글 사실)은 읽지 않는다.
+
+[DartXbrlAccount](../../../src/roboframework/marketdata/dart_xbrl.py#DartXbrlAccount)는 한 줄이다. 파일에 있는 연결·별도마다(연결, 별도의 차례) 계정 일곱 줄을 만든다.
+
+| 필드 | 타입 | 뜻 |
+| --- | --- | --- |
+| `receipt_no` | `str` | 부른 접수번호 |
+| `report` | `DartReport` | 부른 보고서 |
+| `basis` | `DartStatementBasis` | 연결 또는 별도 |
+| `item` | `DartXbrlItem` | 계정 |
+| `period_end` | `date` | 이번 기간의 끝날 |
+| `current_amount` | `int \| None` | [6.6](#66-dart-분기-재무)의 `current_amount`와 같은 뜻 |
+| `current_cumulative_amount` | `int \| None` | [6.6](#66-dart-분기-재무)의 `current_cumulative_amount`와 같은 뜻 |
+| `currency` | `str \| None` | 통화. 값이 없으면 `None` |
+| `concept` | `str \| None` | 값을 읽은 개념(`ifrs-full_Assets`, `dart_OperatingIncomeLoss`, `entity00126380_Foo`처럼 파일의 접두어와 이름). 못 찾았으면 `None` |
+| `current_start`, `current_days` | `date \| None`, `int \| None` | 손익 계정의 당기 기간의 첫날과 날 수. 재무상태표 계정과 값이 없을 때는 `None` |
+| `cumulative_start`, `cumulative_days` | `date \| None`, `int \| None` | 누적 기간의 첫날과 날 수. 누적이 없으면 `None` |
+| `report_length_ok` | `bool` | 그 끝날에 끝나는 가장 긴 기간이 보고서의 길이에 드는지(파일마다 같은 값). 거짓이면 짧은 기간의 파일이다 |
+| `problem` | `str \| None` | 그 계정을 모르는 까닭(같은 기간의 두 값, 같은 뜻의 개념의 어긋남, 회사 계정 둘의 어긋남, 통화의 어긋남). 없으면 `None` |
+
+- 다중회사 주요계정과 달리 회사 고유번호, 계정의 받은 이름, 전기 금액은 담지 않는다. 회사는 부른 접수번호로 공시 목록에서 안다.
+
+**두 판을 견주는 명령.** 처음 판이 처음 값을 주는지 리드가 가려 보는 명령이다.
+
+```text
+python -m roboframework.marketdata.dart xbrl --receipt-no <처음 접수번호> --receipt-no <정정 접수번호> --report Q1|HALF|Q3|ANNUAL
+```
+
+- 읽다 틀리면 오류 글은 키를 가리고(`***`) 원인 예외를 잇지 않는다.
+- 접수번호마다 ZIP의 크기, 인스턴스 파일 이름과 크기, 인스턴스의 SHA-256 앞 16자, 기간 끝날, `report_length_ok`를 찍고, 모르는 계정은 그 까닭(`problem`)을 한 줄씩 찍고, 계정·연결별도마다 접수번호별 당기·누적 값을 나란히 찍고 다르면 `DIFF`를 붙인다. 키는 찍지 않는다.
+- 숫자가 바뀐 정정(공시 목록의 정정 보고서에서 재무 숫자를 고친 것)을 골라 이 명령을 돌린다. 두 판의 값이 다르고 정정판의 값이 다중회사 주요계정과 같으면 처음 판이 처음 값을 준다고 본다. 인스턴스의 SHA-256이 같으면 같은 파일이다(한국전력 2022년 사업보고서는 크기만 같았다).
+
+**견본으로 확인한 것**(2026-12-26, 리드가 받은 공개 공시 15개, 2016·2018·2019·2020·2022·2023·2024년 접수, 분기·반기·사업):
+- 15개 모두 일곱 계정이 연결·별도마다 찾아졌다(연결이 없는 두 회사는 별도 일곱 줄). 표준 개념만으로 찾았고 회사 계정의 이름표 찾기는 쓰이지 않았다. 영업이익은 모든 해가 `dart:OperatingIncomeLoss`다.
+- 반기·3분기는 석 달치와 누적이, 1분기는 둘이 같게 읽혔다(삼성전자 2018년 반기 연결 매출 58,482,658백만 원, 누적 119,046,372백만 원).
+- 한국전력 2022년 사업보고서의 처음 판 `20230320001084`와 정정판 `20230525000309`는 ZIP 바이트는 다르지만 인스턴스의 SHA-256(`77bc136ed0693b55…`)이 같고 일곱 계정 값도 모두 같다(연결 자산총계 234,804,994백만 원, 당기순이익 −24,429,108백만 원). 이 정정은 재무 숫자를 고치지 않은 것이거나, 처음 판의 번호로도 마지막 파일을 주는 것인데 이 한 쌍으로는 가를 수 없다. 리드가 돌린 정정 8건 가운데 3건은 처음 판의 값이 정정판과 달랐으므로, 처음 판의 번호로 처음 값을 받을 수 있는 경우가 있다.
+- 남은 확인: 숫자가 바뀐 정정이 늘 처음 값을 주는지(8건 가운데 3건 밖), 연결이 없는 회사의 차원 모양이 늘 `SeparateMember`인지.
+
+### 6.8 DART 기업개황
+
+[DartDisclosureSource.get_company](../../../src/roboframework/marketdata/dart.py#DartDisclosureSource.get_company)`(corp_code: str) -> DartCompany | None`은 회사 하나의 기업개황에서 업종 코드와 결산월을 받는다(I82 셋째). 12월 결산이 아닌 회사의 분기를 맞추고 업종으로 종목군을 나누는 데 쓴다. 근거는 공식 개발가이드의 [기업개황](https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019002)이다(2026-12-26에 읽음).
+
+- 요청: `GET https://opendart.fss.or.kr/api/company.json`, 인자 `crtfc_key`, `corp_code`. 키, 호출 간격, `calls`는 [6.5.1](#651-만들기와-키)과 같고 회사 하나에 1건이다. `corp_code`가 숫자 8자리 글이 아니면 부르기 전에 `TypeError`·`ValueError`다.
+- `013`이면 `None`이다. 그 밖의 오류는 [6.5.4](#654-오류와-한도)의 종류다. 칸이 틀리면 `MALFORMED`다.
+- **지금의 값이다.** 기업개황은 부른 날의 업종과 결산월만 준다. 지난날의 업종이나 결산월 변경 이력이 아니므로, 지난 구간의 종목군을 이것으로 나누면 뒤에 바뀐 업종이 앞날에 섞인다. 저장하는 쪽은 받은 날을 함께 적는다.
+- 대표자명, 법인·사업자등록번호, 주소, 전화·팩스 번호는 쓸 데가 없어 담지 않는다.
+
+[DartCompany](../../../src/roboframework/marketdata/dart.py#DartCompany)는 다음 칸이다. 응답의 `corp_code`가 물은 것과 다르면 `MALFORMED`다.
+
+| 필드 | 타입 | 응답 칸 | 규칙 |
+| --- | --- | --- | --- |
+| `corp_code` | `str` | `corp_code` | 숫자 8자리, 물은 회사 |
+| `corp_name` | `str` | `corp_name` | 비지 않은 글 |
+| `stock_name` | `str \| None` | `stock_name` | 종목명(상장사) 또는 약식명칭, 비면 `None` |
+| `stock_code` | `str \| None` | `stock_code` | 영문 대문자·숫자 6자리, 비면 `None` |
+| `corp_class` | `DartCorpClass` | `corp_cls` | `Y`, `K`, `N`, `E` |
+| `industry_code` | `str \| None` | `induty_code` | 업종 코드(한국표준산업분류 KSIC의 숫자, 1~6자리로 받음). 비면 `None` |
+| `fiscal_month` | `int` | `acc_mt` | 결산월 1~12(`MM`) |
+| `established` | `date \| None` | `est_dt` | 설립일(YYYYMMDD), 비면 `None` |
+
+- 확인 명령: `python -m roboframework.marketdata.dart company --corp-code <고유번호>`가 위의 칸을 찍는다.
 
 ## 7. 테스트
 
@@ -1499,6 +1631,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 접속키 발급(3xx·4xx·5xx·틀린 200)과 접속이 되풀이 실패할 때의 호출 수, `retry_at`, 그 전의 `receive`가 외부를 부르지 않고 `timeout`까지만 쉬고 앞의 실패를 다시 냄, 늘어나는 기다림과 한계, 붙자마자 끊기는 되풀이에서도 느는 기다림, 1분 이어진 뒤의 되돌림, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다., 체결의 전일 대비 부호와 거래정지 여부(값마다, 모르는 값, 빈 값, 칸이 짧은 옛 모양, 옛 자료로 만들기) |
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다., 302(error1.html)는 빈 날이 아닌 실패이고 한 번만 부름 |
 | [marketdata/test_dart_financials](../../../tests/unit/roboframework/marketdata/test_dart_financials.py) | [6.6 DART 분기 재무](#66-dart-분기-재무): 요청 인자(쉼표로 이은 고유번호, 사업연도, 보고서)와 칸 대응, 사업보고서의 전전기, 금액 모양(쉼표, 음수, 빈 값과 `-`)과 모르는 모양의 실패, 물은 것과 다른 줄과 틀린 줄의 `MALFORMED`, 필수 칸, `013` 빈 결과, 한도·인증·점검·회사 수 초과·HTTP 상태의 종류, 부르기 전의 인자 검사(100곳까지), 키 숨기기, 확인 명령 |
+| [marketdata/test_dart_xbrl](../../../tests/unit/roboframework/marketdata/test_dart_xbrl.py) | [6.7 DART XBRL 원본 재무](#67-dart-xbrl-원본-재무): 지어낸 XBRL로 요청 인자, 연결·별도의 일곱 줄, 시점·기간과 석 달치·누적, 옛 `ifrs`와 새 `ifrs-full`, `dart` 확장, 회사 계정의 이름표 찾기와 모호함, 옛 파일의 `scenario` 차원과 `xbrl.iasb.org` 이름 공간, 역슬래시가 든 옛 이름표 파일 이름, 다른 차원과 차원 없는 문맥, 아는 문맥이나 계정이 없는 파일의 `MALFORMED`, `014` 빈 결과, 오류 종류, DOCTYPE·외부 엔터티·엔터티 늘리기의 거부, ZIP의 파일 수·크기, 값의 충돌과 모양, 깊은 XML, 키 숨기기, 두 판을 견주는 명령. [6.8 DART 기업개황](#68-dart-기업개황): 요청, 칸, `013`, 틀린 칸, 오류 종류, 확인 명령 |
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |
 | [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
 | [papers/test_arxiv](../../../tests/unit/roboframework/papers/test_arxiv.py) | [11. 논문 받기(arXiv)](#11-논문-받기arxiv): [11.4](#114-테스트)의 항목. 가짜 HTTP만 쓴다. |
