@@ -37,6 +37,9 @@
   ```
 - 2026-12-26: 첫 전체 병렬 시험에서는 `test_live_allocation.py::TestChoosePolicy::test_the_last_fold_and_its_fingerprint`를 실행하던 워커의 스택도 나왔다. 이 시험은 단독 실행과 위 여섯 시험에 붙인 직렬 재실행에서 모두 통과했다. 워커 종료는 따로 재현되지 않았다.
 - 2026-12-26: PR #4가 합쳐졌다. Mac에서 떨어지던 엔진 시험 6개는 I85로 고쳤다(bbd15ab). 앱 담당이 Mac에서 다시 돌려 확인하면 I83과 I85를 닫는다.
+- 2026-12-26: PR #4가 `a9a03a8`로 M3에 병합된 뒤 그 커밋에서 `i83-engine-status-order`를 만들었다. 엔진 종료를 확인하면 계좌 응답 전에도 현재 안전 상태를 모름으로 표시하고, 재시작 뒤 새로 요청한 응답으로만 갱신한다. 옛 계좌 응답이 종료 중, 새 응답 전, 새 응답 뒤에 도착하는 경우와 늦은 재확인이 종료를 덮는 경우를 시험했다.
+- 2026-12-26: 후속 변경의 Mac 앱 단위 시험 533개, 실제 엔진 연동 시험 20개(선택 시험 1개 제외), Electron 종단 시험 7개가 통과했다. I85의 기존 실패 여섯 개는 병합된 M3에서 2개 통과, Linux 전용 4개 제외였다.
+- 2026-12-26: Mac에서 SDK 26.5를 지정해 ProjInit 일괄 검사를 실행했다. 엔진 병렬 시험과 앱 단위 시험·타입 검사를 포함해 모두 통과했다.
 
 ### 결정 사항
 - 없음
@@ -45,6 +48,7 @@
 - `knowledge/semantic/design/Desktop.md`
 - `src/desktop/renderer/App.vue`, `src/desktop/main/app.ts`, `src/desktop/main/pending.ts`
 - `tests/unit/desktop/renderer/App.test.ts`, `tests/unit/desktop/e2e/app.e2e.ts`
+- `tests/unit/desktop/renderer/SetupPanel.test.ts`
 
 
 ## M3-T5 한국투자증권 모의투자로 매일 자동 매매

@@ -123,6 +123,11 @@ const stopResult = ref<StopResult | null>(null);
 let timer: ReturnType<typeof setInterval> | undefined;
 const engine = ref<EngineStatus | null>(null);
 const engineBusy = ref(false);
+const engineUnavailable = computed(() => {
+  const phase = engine.value?.phase;
+  return phase === "starting" || phase === "failed" || phase === "exited";
+});
+const safetyCurrent = ref(false);
 // 긴급 정지 뒤 다시 확인한 결과의 글. 폴더가 다르면 정지가 매매에 닿지 않았을 수 있다.
 const stopReach = ref<{ tone: "ok" | "danger" | "checking"; text: string } | null>(null);
 let engineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -131,12 +136,12 @@ let movedToSetup = false;
 let unmounted = false;
 
 function showEngine(next: EngineStatus): void {
-  const previous = engine.value?.phase;
+  const wasUnavailable = engineUnavailable.value;
   engine.value = next;
-  if (previous === "starting" || previous === "exited" || previous === "failed") {
-    if (next.phase === "ready" || next.phase === "attached") {
-      void load();
-    }
+  if (engineUnavailable.value) {
+    safetyCurrent.value = false;
+  } else if (wasUnavailable) {
+    void load();
   }
   // 엔진을 띄우지 못했으면 한 번만 시작 화면으로 옮긴다.
   if (!movedToSetup && (next.phase === "failed" || next.phase === "exited")) {
@@ -203,9 +208,11 @@ async function recheckAfterStop(): Promise<void> {
   stopReach.value = { tone: "checking", text: STOP_CHECKING };
   const pending = stopReach.value;
   try {
-    ++engineSeq;
+    const seq = ++engineSeq;
     const next = await launcher.recheckEngine();
-    engine.value = next;
+    if (seq === engineSeq) {
+      showEngine(next);
+    }
     if (stopReach.value === pending) {
       stopReach.value = stopReachLine(next.recheck);
     }
@@ -226,9 +233,9 @@ const hovered = ref<number | null>(null);
 const hoveredPoint = computed(() => (hovered.value === null ? null : (chart.value?.points[hovered.value] ?? null)));
 const gaps = computed(() => weightGaps(data.value?.targets ?? null, account.value));
 const orders = computed(() => orderRows(data.value?.orders.orders ?? []));
-const freshSafety = computed(() => state.value.failure === null ? data.value?.safety ?? null : null);
+const freshSafety = computed(() => safetyCurrent.value ? data.value?.safety ?? null : null);
 const safety = computed(() => safetySummary(freshSafety.value));
-const safetyUnknown = computed(() => !state.value.loading && (safety.value === null || safety.value.state === "unknown"));
+const safetyUnknown = computed(() => (engineUnavailable.value || !state.value.loading) && (safety.value === null || safety.value.state === "unknown"));
 const halted = computed(() => safety.value?.state === "halted" ? true : safety.value?.state === "running" ? false : null);
 const positions = computed(() =>
   [...(account.value?.positions ?? [])].sort((a, b) => Number(b.value ?? 0) - Number(a.value ?? 0)),
@@ -278,6 +285,7 @@ async function load(): Promise<void> {
     return;
   }
   state.value = applyResult(state.value, result);
+  safetyCurrent.value = !engineUnavailable.value && state.value.failure === null;
   if (result.failure !== null || stopResult.value === null) {
     return;
   }
