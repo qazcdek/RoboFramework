@@ -22,6 +22,7 @@ import type {
   DashboardSource,
   DockerCleanupSource,
   AgentSource,
+  AgentScoreboardSource,
   FillCompareSource,
   HistoryDay,
   HistoryResponse,
@@ -31,6 +32,7 @@ import type {
   TargetsResponse,
 } from "./contract.js";
 import { sampleAgents } from "./sampleAgents.js";
+import { sampleScoreboard } from "./sampleScoreboard.js";
 import { sampleDockerCleanup } from "./sampleCleanup.js";
 import { sampleFillCompare } from "./sampleFillCompare.js";
 import { sampleLauncher } from "./sampleLauncher.js";
@@ -288,6 +290,7 @@ export function createSampleSource(
   agentScene: string | null = null,
   fillScene: string | null = null,
   keyScene: string | null = null,
+  scoreboardScene: string | null = null,
 ): DashboardSource &
   AuthSource &
   KeySource &
@@ -296,6 +299,7 @@ export function createSampleSource(
   AutoTradingSource &
   DockerCleanupSource &
   AgentSource &
+  AgentScoreboardSource &
   FillCompareSource {
   let halt: { halted_at: string; reason: string } | null = null;
   // 예시 회원 계정: 메모리에만 두고 비밀번호는 견주기만 하고 남기지 않는다.
@@ -315,6 +319,7 @@ export function createSampleSource(
     ...sampleAutoTrading(autoScene, now),
     ...sampleDockerCleanup(cleanupScene, now),
     ...sampleAgents(agentScene, now),
+    ...sampleScoreboard(scoreboardScene),
     ...sampleFillCompare(fillScene),
     async loadDashboard(): Promise<DashboardResult> {
       return { source: "sample", fetchedAt: now().toISOString(), data: sampleDashboard(halt), failure: null };

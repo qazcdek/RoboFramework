@@ -4,6 +4,7 @@
 import { readFile as readFileAsync } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 
+import { parseAgentScoreboard } from "./agentScoreboard.js";
 import type {
   AgentCardItem,
   AgentCardList,
@@ -11,6 +12,7 @@ import type {
   AgentChoice,
   AgentJournal,
   AgentResult,
+  AgentScoreboardSource,
   AgentSource,
   AgentStatus,
   AutoTradingChange,
@@ -144,7 +146,7 @@ function stopFailure(outcome: "not_stopped" | "maybe", detail: string | null): S
 export function createEngineSource(
   env: Record<string, string | undefined>,
   deps: Partial<EngineDeps> = {},
-): DashboardSource & AuthSource & KeySource & ModelSource & AutoTradingSource & DockerCleanupSource & AgentSource & FillCompareSource {
+): DashboardSource & AuthSource & KeySource & ModelSource & AutoTradingSource & DockerCleanupSource & AgentSource & AgentScoreboardSource & FillCompareSource {
   const fetchImpl = deps.fetch ?? fetch;
   const longFetchImpl = deps.longFetch ?? deps.fetch ?? (localHttpFetch as unknown as typeof fetch);
   const readFile = deps.readFile ?? ((path: string) => readFileAsync(path, "utf8"));
@@ -439,6 +441,10 @@ export function createEngineSource(
 
     loadAgentStatus(): Promise<AgentResult<AgentStatus>> {
       return agentRead("/v1/agents/status", agentStatus);
+    },
+
+    loadAgentScoreboard() {
+      return agentRead("/v1/agents/scoreboard", parseAgentScoreboard);
     },
 
     listAgentCards(status: string | null): Promise<AgentResult<AgentCardList>> {

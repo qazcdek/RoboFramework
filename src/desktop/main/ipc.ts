@@ -29,6 +29,7 @@ import type {
   AgentChange,
   AgentJournal,
   AgentResult,
+  AgentScoreboardSource,
   AgentSource,
   AgentStatus,
   AutoTradingChange,
@@ -519,6 +520,15 @@ export function registerAgentHandlers(
     guard(event);
     try {
       return await source.loadAgentStatus();
+    } catch {
+      return readFailed();
+    }
+  });
+
+  ipcMain.handle(AGENT_CHANNELS.scoreboard, async (event): ReturnType<AgentScoreboardSource["loadAgentScoreboard"]> => {
+    guard(event);
+    try {
+      return (await source.loadAgentScoreboard?.()) ?? readFailed();
     } catch {
       return readFailed();
     }

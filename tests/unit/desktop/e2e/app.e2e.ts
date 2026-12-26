@@ -44,6 +44,7 @@ const BRIDGE = [
   "setDockerCleanup",
   "runDockerCleanup",
   "loadAgentStatus",
+  "loadAgentScoreboard",
   "listAgentCards",
   "showAgentCard",
   "decideAgentCard",
@@ -556,6 +557,11 @@ describe("진짜 Electron", () => {
       const text = await page.eval<string>("document.body.innerText");
       expect(text.length, menu).toBeGreaterThan(50);
       expect(await page.eval<boolean>("!!document.querySelector('[data-test=no-bridge]')"), menu).toBe(false);
+      if (menu === "menu-agents") {
+        await until(() => page.eval<boolean>(
+          "document.querySelector('[data-test=scoreboard-contest-state]')?.textContent.includes('판정 대기')",
+        ), 5000, "예시 성적표");
+      }
     }
     expect(page.errors).toEqual([]);
   });
@@ -658,6 +664,8 @@ describe("진짜 Electron", () => {
       "에이전트 상태",
     );
     expect(agents.failure).toBeNull();
+    const scoreboard = await page.eval<unknown>("window.roboframework.loadAgentScoreboard()");
+    expect(scoreboard).toMatchObject({ data: { records: "none", unreadable: [] }, failure: null });
 
     const expectSafety = async (headline: string, refresh = true): Promise<void> => {
       if (refresh) {

@@ -2,6 +2,8 @@
 // 엔진 응답의 타입은 EngineApi.md 2절의 응답 예시 그대로다.
 // @doc: knowledge/semantic/design/Desktop.md#42-자료의-모양
 
+import type { AgentScoreboard } from "./agentScoreboard.js";
+
 // @doc: knowledge/semantic/design/Desktop.md#42-자료의-모양
 export type DataStatus = "ok" | "empty" | "broken";
 
@@ -898,13 +900,18 @@ export interface AgentChange {
 }
 
 // @doc: knowledge/semantic/design/Desktop.md#412-에이전트
-export interface AgentSource {
+export interface AgentSource extends Partial<AgentScoreboardSource> {
   loadAgentStatus(): Promise<AgentResult<AgentStatus>>;
   listAgentCards(status: string | null): Promise<AgentResult<AgentCardList>>;
   showAgentCard(cardId: string): Promise<AgentResult<AgentJournal>>;
   decideAgentCard(cardId: string, choice: AgentChoice, note: string): Promise<AgentChange>;
   stopAgents(): Promise<AgentChange>;
   resumeAgents(): Promise<AgentChange>;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#4121-성적표-읽기
+export interface AgentScoreboardSource {
+  loadAgentScoreboard(): Promise<AgentResult<AgentScoreboard>>;
 }
 
 // 카드의 링크를 바깥 브라우저로 여는 함수. 주 프로세스만 가진다(정해진 곳이 아니면 거짓).
@@ -916,6 +923,7 @@ export interface AgentLinkOpener {
 // @doc: knowledge/semantic/design/Desktop.md#412-에이전트
 export const AGENT_CHANNELS = {
   status: "agents:status",
+  scoreboard: "agents:scoreboard",
   cards: "agents:cards",
   card: "agents:card",
   decide: "agents:decide",
