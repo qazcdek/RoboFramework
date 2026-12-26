@@ -50,7 +50,8 @@ class Entry:
 def next_entry(queue: Sequence[WaitingCandidate], *, testing: bool) -> Entry:
     """시험 중인 후보가 없을 때 합격한 날이 빠른 순(같으면 이름 순)으로 첫 후보를 들인다.
 
-    상관이 TOO_SIMILAR 이상인 후보는 차례가 왔을 때 지우고 다음을 본다. 시험 중이면 아무도 들어오지 않는다.
+    상관이 TOO_SIMILAR 이상인 후보는 차례가 왔을 때 지우고 다음을 본다. 차례가 온 후보의 상관을 재지 않았으면
+    (None이나 NaN 같은 유한하지 않은 수) 재지 않은 채 들이지 않도록 ValueError다. 시험 중이면 아무도 들어오지 않는다.
 
     @doc: knowledge/semantic/design/Portfolio.md#139-탐색-자리의-3층-몫
     """
@@ -58,7 +59,10 @@ def next_entry(queue: Sequence[WaitingCandidate], *, testing: bool) -> Entry:
         return Entry(entering=None, removed=())
     removed = []
     for candidate in sorted(queue, key=lambda item: (item.passed_on, item.name)):
-        if candidate.correlation is not None and candidate.correlation >= TOO_SIMILAR:
+        correlation = candidate.correlation
+        if correlation is None or not math.isfinite(correlation):
+            raise ValueError(f"the correlation of {candidate.name} is not measured, got {correlation!r}")
+        if correlation >= TOO_SIMILAR:
             removed.append(candidate)
             continue
         return Entry(entering=candidate, removed=tuple(removed))
@@ -102,14 +106,14 @@ class ExplorationSlotRule(AllocationRule):
     def __init__(
         self,
         rule: AllocationRule,
-        testing: TrialPortfolio | None,
+        trial: TrialPortfolio | None,
         trading_days: Sequence[date],
         today: Callable[[], date],
     ) -> None:
         if not isinstance(rule, AllocationRule):
             raise TypeError(f"rule must be AllocationRule, got {type(rule).__name__}")
         self._rule = rule
-        self._testing = testing
+        self._trial = trial
         self._trading_days = tuple(trading_days)
         self._today = today
 
@@ -120,10 +124,10 @@ class ExplorationSlotRule(AllocationRule):
 
     def _decide(self, inputs: AllocationInputs) -> AllocationDecision:
         decision = self._rule.decide(inputs)
-        if self._testing is None:
+        if self._trial is None:
             return decision
-        days = days_entered(self._trading_days, self._testing.entered_on, self._today())
-        return limit_new_portfolio(decision, self._testing.name, days, floor_days=FLOOR_DAYS)
+        days = days_entered(self._trading_days, self._trial.entered_on, self._today())
+        return limit_new_portfolio(decision, self._trial.name, days, floor_days=FLOOR_DAYS)
 
 
 

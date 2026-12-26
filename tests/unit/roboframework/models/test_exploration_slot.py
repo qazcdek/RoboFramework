@@ -36,16 +36,30 @@ class TestQueue:
 
     def test_order_and_removal(self) -> None:
         queue = [
-            WaitingCandidate(name="later", passed_on=date(2027, 3, 1)),
+            WaitingCandidate(name="later", passed_on=date(2027, 3, 1), correlation=0.1),
             WaitingCandidate(name="similar", passed_on=date(2027, 1, 1), correlation=0.95),
             WaitingCandidate(name="b", passed_on=date(2027, 2, 1), correlation=0.89),
-            WaitingCandidate(name="a", passed_on=date(2027, 2, 1)),
+            WaitingCandidate(name="a", passed_on=date(2027, 2, 1), correlation=-0.2),
         ]
         entry = next_entry(queue, testing=False)
         assert entry.entering is not None and entry.entering.name == "a"
         assert [item.name for item in entry.removed] == ["similar"]
         assert next_entry(queue, testing=True).entering is None
         assert next_entry([queue[1]], testing=False).entering is None
+
+    @pytest.mark.parametrize("correlation", [None, math.nan, math.inf])
+    def test_unmeasured_correlation_stops(self, correlation: float | None) -> None:
+        queue = [
+            WaitingCandidate(name="first", passed_on=date(2027, 1, 1), correlation=correlation),
+            WaitingCandidate(name="second", passed_on=date(2027, 2, 1), correlation=0.1),
+        ]
+        with pytest.raises(ValueError, match="first"):
+            next_entry(queue, testing=False)
+        # 차례가 오기 전의 후보는 아직 재지 않아도 된다.
+        later_unmeasured = [queue[1], WaitingCandidate(name="z", passed_on=date(2027, 3, 1))]
+        assert next_entry(later_unmeasured, testing=False).entering == queue[1]
+        # 시험 중이면 줄을 보지 않는다.
+        assert next_entry(queue, testing=True).entering is None
 
 
 class TestShare:
