@@ -389,6 +389,26 @@ def test_a_choice_is_made_again_from_its_values() -> None:
             choice_from_resolved(value | wrong)
 
 
+def test_every_policy_is_read_before_the_first_prediction(world: World, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """굴리는 프로세스는 두 정책(PyTorch)을 모두 읽은 뒤에 예측한다. XGBoost가 계산한 뒤에 PyTorch를 가져오면 죽는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#573-두-묶음의-같은-날-순수익-견줌
+    """
+    calls: list[str] = []
+
+    def note(name: str, run: Callable, *given: object, **named: object) -> object:
+        calls.append(name)
+        return run(*given, **named)
+
+    for name in ("load_policy", "allocation_parts"):
+        monkeypatch.setattr(bundle_returns, name, functools.partial(note, name, getattr(bundle_returns, name)))
+    # 시세를 여는 것이 굴리는 프로세스의 시작이다.
+    monkeypatch.setattr(targets, "_open_quotes", functools.partial(note, "open", targets._open_quotes))
+    one, two = (_bundle(world, world.trial(_setting(), policy_seed=seed)) for seed in (1, 2))
+    compare_bundles(_sources(world), one, two, MONTH, used_from=USED_FROM)
+    assert calls[calls.index("open") + 1 :] == ["load_policy"] * 2 + ["allocation_parts"] * 2
+
+
 def test_a_broken_saved_model_is_named(world: World) -> None:  # noqa: F811
     """앞의 견줌이 남긴 1층 모델이 깨졌으면 시세가 모자란 것이 아니라 failed이고, 지울 폴더를 말한다.
 
@@ -397,6 +417,12 @@ def test_a_broken_saved_model_is_named(world: World) -> None:  # noqa: F811
     rule = _bundle(world, _simple(world))
     compare_bundles(_sources(world), rule, rule, MONTH, used_from=USED_FROM)
     folder = sorted((world.folder / "returns" / "models" / "2024-08-31").iterdir())[-1]
+    # 쓰다 끊긴 임시 폴더는 막지 않고, 다른 프로세스가 쓰는 것일 수 있어 지우지도 않는다.
+    leftover = folder.with_name(f".{folder.name}.abc123.tmp")
+    leftover.mkdir()
+    (leftover / "half").write_text("{", encoding="utf-8")
+    assert compare_bundles(_sources(world), rule, rule, MONTH, used_from=DAYS[2]).days == DAYS[2:]
+    assert (leftover / "half").exists()
     for path in folder.rglob("*.json"):
         path.write_text("{", encoding="utf-8")
     reason, message = _refused(lambda: compare_bundles(_sources(world), rule, rule, MONTH, used_from=DAYS[1]))

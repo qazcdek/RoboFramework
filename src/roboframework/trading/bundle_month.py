@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -205,6 +205,44 @@ class Qualification:
     unknown: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MonthQuestion:
+    """순수익을 견줄 것: 그달의 실전 묶음과, 새 묶음을 마지막으로 아는 날(그날의 묶음과 목표 파일). judged_on은 판정을 시작하는
+    날(다음 달 첫 거래일)이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+
+    month: str
+    live: "Bundle"
+    day: "BundleDay"
+    judged_on: date
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MonthComparison:
+    """순수익의 견줌의 답. is_larger가 None이면 모름이고 reason이 까닭의 이름이다. 수치는 사람에게만 보이고 저장하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+
+    is_larger: bool | None
+    # 모르는 까닭의 이름. 수치와 경로를 담지 않는다(조건의 까닭과 굳힌 줄에 든다).
+    reason: str | None = None
+    # 사람이 볼 까닭의 글.
+    message: str | None = None
+    # 실전 묶음과 새 묶음의 순수익, 뺀 것(새 묶음 - 실전 묶음), 우연의 폭, 견준 날 수.
+    first_return: float | None = None
+    second_return: float | None = None
+    difference: float | None = None
+    luck_width: float | None = None
+    days: int | None = None
+    # 셈에 쓴(답이 없으면 쓸) 시도 수.
+    trial_count: int | None = None
+    # 답이 없을 때 사람이 돌릴 명령.
+    command: str | None = None
+
+
 def _not_known(*_: object) -> None:
     return None
 
@@ -224,8 +262,8 @@ class MonthSources:
     setting: Callable[[Mapping[str, Any]], object | None] = _not_known
     # 날마다의 목표 파일 → 날마다의 자격. 장부를 한 번만 읽도록 달의 날들을 함께 묻는다. 빠진 날은 모름이다.
     qualify: Callable[[Mapping[date, Mapping[str, Any]]], Mapping[date, Qualification] | None] = _not_known
-    # 실전 묶음, 이 묶음, 달 → 순수익이 더 컸는지.
-    compare: Callable[[Bundle, Bundle, str], bool | None] = _not_known
+    # 견줄 것 → 순수익이 더 컸는지. 두 계좌를 굴리지 않고 남은 답만 읽는다.
+    compare: Callable[[MonthQuestion], MonthComparison | None] = _not_known
     # 달 → 그달의 실전 묶음. 없었으면 None이고, 모르면 예외를 낸다. 지난달을 다시 셀 때도 그때의 것이어야 한다.
     live: Callable[[str], Bundle | None] = _not_known
 
@@ -304,6 +342,8 @@ class MonthReport:
     settled: "SettledMonth | None" = None
     # 굳힌 것과 지금 다시 센 것이 다른 조건의 이름(묶음이 다르면 bundle, 바뀐 층이 다르면 change).
     differs: tuple[str, ...] = ()
+    # 순수익의 견줌. 묻지 않은 달이면 None이다. 굳힌 달이어도 지금 읽은 답이다.
+    comparison: MonthComparison | None = None
 
     def to_document(self) -> dict[str, Any]:
         """명령이 내는 JSON 값."""
@@ -338,6 +378,7 @@ class MonthReport:
             ],
             "recount_from": self.recount_from,
             "has_lost": self.has_lost,
+            "comparison": None if self.comparison is None else asdict(self.comparison),
             "settled": None
             if self.settled is None
             else {
@@ -566,7 +607,11 @@ def settle_month(
     )
     is_certain = _is_certain(conditions)
     if not is_certain and not give_up:
-        waiting = ", ".join(item.name for item in conditions if item.is_met is None)
+        waiting = ", ".join(
+            f"{item.name} ({item.reasons[0]})" if item.name == "net_return" else item.name
+            for item in conditions
+            if item.is_met is None
+        )
         raise BundleMonthError(f"the result of {month} is not known yet: {waiting}")
     if is_certain and give_up:
         raise BundleMonthError(f"the result of {month} is known; settle it without --unknown")
@@ -743,6 +788,23 @@ def _has_gap(run: _Run | None, state: Mapping[str, Any] | None) -> bool:
     return run is None or (run.status is None and run.is_tail)
 
 
+def _gap_after(sources: MonthSources, journal: _Journal, until: date, today: date) -> date | None:
+    """until 뒤의 빈틈 가운데 그달까지 닿을 수 있는 것의 날. until이나 그 뒤의 줄이 먼저 있으면 그달의 기록은 온전하므로 None이다."""
+    seen = {run.day for run in journal.runs.values()} | {day for _, day in journal.cures}
+    day = until
+    while day <= today:
+        try:
+            state = _read_object(sources.paths.service_days_dir / f"{day.isoformat()}.json")
+        except (OSError, ValueError):
+            state = None
+        if _has_gap(journal.runs.get(f"{day.isoformat()}-daily"), state):
+            return day
+        if day in seen:
+            return None
+        day += timedelta(days=1)
+    return None
+
+
 def _missed(run: _Run | None, state: Mapping[str, Any] | None, failed: bool | None) -> str | None:
     """매매하지 않은 까닭의 이름. 매매했으면 None이다. 바꿀 것이 없어 주문이 없던 날은 매매한 날이다."""
     if run is not None:
@@ -851,6 +913,7 @@ def count_month(sources: MonthSources, month: str, *, today: date) -> MonthRepor
         has_lost=_is_lost(counted.conditions) is True or any(reason.startswith("lost:") for reason, _ in lost),
         settled=settled,
         differs=differs,
+        comparison=counted.comparison,
     )
 
 
@@ -865,6 +928,7 @@ class _Counted:
     has_ended: bool
     problems: tuple[RecordProblem, ...]
     conditions: tuple[Condition, ...]
+    comparison: MonthComparison | None
 
 
 def _count_alone(
@@ -892,9 +956,14 @@ def _count_alone(
     gaps = tuple(f"no_record:{item.day.isoformat()}" for item in days if item.has_gap)
     if until is not None and until <= today and _read_day(sources, journal, until).has_gap:
         gaps += (f"no_record:{until.isoformat()}",)  # 문제를 푼 회차가 사라졌을 수 있다
+    elif until is not None and journal is not None and (later := _gap_after(sources, journal, until, today)):
+        gaps += (f"no_record:{later.isoformat()}",)
     enough = _days_enough(days, trading_days)
     if gaps and enough.is_met is False:
         enough = Condition(name="days", is_met=None, reasons=gaps)  # 회차가 없는 다른 날도 잘린 것일 수 있다
+    # 지난달 마지막 날의 원주가는 다음 달 첫 거래일에 확정되므로 그날이 지나야 견준다.
+    judged_on = until if until is not None and until < today else None
+    net_return, comparison = _compared(sources, live, known[-1] if known else None, change, month, judged_on)
     conditions = (
         _one_bundle(sources, journal, days, _odd_runs(journal, trading_days, month)),
         _all_days(days),
@@ -906,7 +975,7 @@ def _count_alone(
         if gaps
         else _problems_resolved(journal, problems, has_ended, until, today),
         _reviewed(marks, month, has_ended),
-        _compared(sources, live, bundle, change, month, has_ended),
+        net_return,
     )
     return _Counted(
         bundle=bundle,
@@ -916,6 +985,7 @@ def _count_alone(
         has_ended=has_ended,
         problems=problems,
         conditions=conditions,
+        comparison=comparison,
     )
 
 
@@ -1223,24 +1293,27 @@ def _reviewed(marks: BundleMarks | None, month: str, has_ended: bool) -> Conditi
 def _compared(
     sources: MonthSources,
     live: Bundle | None,
-    bundle: Bundle | None,
+    day: BundleDay | None,
     change: BundleChange | None,
     month: str,
-    has_ended: bool,
-) -> Condition:
+    judged_on: date | None,
+) -> tuple[Condition, MonthComparison | None]:
+    """순수익의 조건과 견줌의 답. 1층이나 2층이 바뀐 달에는 답을 보이기만 한다."""
     name = "net_return"
     if change is None:
-        return Condition(name=name, is_met=None, reasons=("unknown",))
+        return Condition(name=name, is_met=None, reasons=("unknown",)), None
+    found = None
+    if judged_on is not None and live is not None and day is not None and change is not BundleChange.NONE:
+        found = _ask(sources.compare, MonthQuestion(month=month, live=live, day=day, judged_on=judged_on))
+        if not isinstance(found, MonthComparison) or not isinstance(found.is_larger, bool | None):
+            found = MonthComparison(is_larger=None, reason="unknown")
     if change.value not in COMPARED_CHANGES:
-        return Condition(name=name, is_met=True, reasons=("shown_only",))
-    if not has_ended:
-        return Condition(name=name, is_met=None, reasons=("not_over",))
-    won = _ask(sources.compare, live, bundle, month)
-    if not isinstance(won, bool):
-        won = None
-    return Condition(
-        name=name, is_met=won, reasons=("unknown",) if won is None else () if won else ("not_better",)
-    )
+        return Condition(name=name, is_met=True, reasons=("shown_only",)), found
+    if found is None:
+        return Condition(name=name, is_met=None, reasons=("not_over",)), None
+    won = found.is_larger
+    reasons = (found.reason or "unknown",) if won is None else () if won else ("not_better",)
+    return Condition(name=name, is_met=won, reasons=reasons), found
 
 
 # ---- 작은 것들 -----------------------------------------------------------------------------

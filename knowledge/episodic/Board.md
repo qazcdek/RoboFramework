@@ -23,18 +23,18 @@
 
 ### M6-T3 → engine
 
-- 목표: 순수익의 견줌을 묶음의 한 달에 잇는다.
-- 범위: `src/roboframework/trading/{bundle_month,bundle_sources,cli}.py`, 그 시험, EngineTrading.md 9.12, EngineEvolution.md 7.4·7.7
-- 완료 조건: (1) 다듬기를 먼저 한다: 다음 달 첫 거래일 뒤의 날에도 상태 파일은 주문을 마쳤다는데 기록에 회차가 없으면 기록의 끝이 잘린 것이므로 그달을 모름으로 둔다. (2) 리드가 backtest의 견줌을 받아들였다고 알리면, `MonthSources.compare`에 `compare_bundles`를 잇는다. 거절이면 모름이고 까닭(`reason`)을 드러낸다. 수익 수치는 `bundle status`에 보이되 에이전트 쪽으로 가지 않는다. (3) `bundle status`가 두 계좌를 굴리느라 멈추지 않게, 남은 답만 읽고 없으면 모름과 돌릴 명령을 말한다. 실제 자료로 한 번에 129초, 3.5GB가 든다. (4) 시도 수(`trial_count`)는 판정을 시작할 때의 값으로 굳혀 넘긴다(EngineRetrain.md 5.3). (5) `live`는 아직 잇지 않는다(M7-T4).
-- 참고: Experiments.md 5.7.3, EngineEvolution.md 7.4
-
-### M6-T3 → backtest
-
-- 목표: 받아들인 견줌(`refs/lead/ret2`)의 다듬기 둘을 마친다.
-- 범위: `src/roboframework/experiments/bundle_returns.py`, 그 시험, Experiments.md 5.7.3
-- 완료 조건: (1) 모델을 쓰다 강제로 끊겨 남은 임시 폴더(`.<이름>.<글>.tmp`)가 있어도 그달의 새 견줌이 된다. 다른 프로세스가 지금 쓰는 것을 지우지 않는다. (2) 2층 규칙의 판이 바뀐 것은 묶음에 없어 알 수 없고 지금 규칙으로 굴린다는 것을 5.7.3에 적는다. (3) XGBoost 1층과 정책을 한 프로세스에서 굴리는 차례(정책을 먼저 읽음)를 지키는 시험을 더한다.
-- 참고: Experiments.md 5.7.3
+- 목표: 이은 견줌(`refs/lead/link1`)의 다듬기를 마친다.
+- 범위: `src/roboframework/trading/{bundle_month,bundle_sources}.py`, `src/roboframework/agents/env.py`, 그 시험과 벽의 시험, Engine*.md
+- 완료 조건: (1) 견줌을 쓰지 않을 때 폴더 변수 하나가 상대 경로여도 `bundle` 명령이 전처럼 돈다. 휴장일과 시세의 경로는 명령의 글에만 쓰이므로 절대 경로로 바꿔 적거나 채울 자리로 남긴다. (2) 견줌이 `unknown`이면 무엇을 고칠지 `message`에 말한다(예외의 종류와 파일. 수익은 싣지 않음). (3) 벽의 시험이 에이전트 코드의 `ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR`를 막는다. (4) 그 변수를 `FORBIDDEN_ENV`에 넣는다. Deploy.md의 점검 명령은 infra가 함께 고치므로, 어느 줄에 무엇을 더할지 보고에 적는다.
+- 참고: EngineTrading.md 9.12
 - 평가: 간단
+
+### M6-T4 → backtest
+
+- 목표: 한 달마다의 다시 학습(EngineRetrain.md 9절)의 단계 1을 만든다. 운용할 정책을 다시 배우는 `deploy-policy`를 믿는 코드가 밤에 나눠 부를 수 있게 한다.
+- 범위: `src/roboframework/experiments/**`, 그 시험, Experiments.md 5.5.1
+- 완료 조건: (1) 문서를 먼저 고친다. 단계 1의 칸을 모두 만든다: 관문 앞에는 막기(7절), `deploy.json`에 운용 시도와 1층의 번호·실험 ID·연구 설정 ID, 나갈 폴더, 자료의 끝, 시도 수, 창의 끝에서 멈추기(종료 3), 구간마다의 예측을 남겨 잇기, 씨앗마다 다른 프로세스, `latest/`부터 잇기. 이미 있는 것은 다시 만들지 않고 어디에 있는지 적는다. (2) 끊었다 이은 것과 한 번에 배운 것의 정책이 바이트까지 같다. 씨앗을 함께 배운 것과 차례로 배운 것도 같다. (3) 선택을 주지 않은 지금 부름의 결과와 기록은 앞과 같다(HEAD와 견줌). (4) 자료의 끝 뒤의 시세를 바꿔도 결과가 같다. (5) 관문의 표시가 없거나 깨지면 배우지 않고, 배우기 앞에 끝난다. (6) 실제 학습은 돌리지 않는다(S64). 시간과 메모리를 잴 명령을 보고에 적는다.
+- 참고: EngineRetrain.md 3~7절과 9절, S62·S63·S64·S75·S76
 
 ### M3-T10 → connectors
 

@@ -698,7 +698,9 @@ def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
         module = ".".join(("roboframework.agents", *file.relative_to(folder).with_suffix("").parts))
         assert _reaches_bundle_month(file.read_text(encoding="utf-8"), module) == []
     assert "ROBOFRAMEWORK_TRADING_DIR" in FORBIDDEN_ENV
-    assert "ROBOFRAMEWORK_TRADING_DIR" not in {*BASE_ENV, *(name for names in AGENT_ENV.values() for name in names)}
+    given = {*BASE_ENV, *(name for names in AGENT_ENV.values() for name in names)}
+    # 두 묶음의 순수익 견줌의 답의 폴더도 자식에게 넘기지 않는다.
+    assert not {"ROBOFRAMEWORK_TRADING_DIR", "ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR"} & given
 
     world = World(tmp_path)
     _plain(world)
@@ -709,6 +711,7 @@ def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
         for name, document in {
             "bundle_month.jsonl": {"type": "closed", "at": "2027-01-05T00:00:00+00:00", "reason": "lost", "bundle": bundle},
             "journal.jsonl": {"type": "adopted", "m": SENTINEL},
+            "answers/2026-12/0123456789abcdef.json": {"format": "roboframework.bundle-returns", "m": SENTINEL},
             "service/days/2027-01-04.json": {"day": "2027-01-04", "approval": "approved", "m": SENTINEL},
             "service/targets/2027-01-04.json": {"day": "2027-01-04", "experiment_id": world.tops[0], "m": SENTINEL},
         }.items():

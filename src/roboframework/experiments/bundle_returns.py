@@ -584,8 +584,10 @@ def _roll(
 
 
 def _broken_model(folder: Path) -> Path | None:
-    """앞의 견줌이 남긴 1층 모델 가운데 읽을 수 없는 것. 없으면 None."""
+    """앞의 견줌이 남긴 1층 모델 가운데 읽을 수 없는 것. 없으면 None. 쓰는 중이거나 쓰다 끊긴 임시 폴더는 보지 않는다."""
     for place in sorted(folder.iterdir()) if folder.is_dir() else ():
+        if place.name.startswith(".") and place.name.endswith(".tmp"):
+            continue
         try:
             load_experiment_model(place)
         except Exception:  # noqa: BLE001 - 깨진 파일은 어떤 오류로도 드러난다

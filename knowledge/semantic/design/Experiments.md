@@ -829,7 +829,7 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 | --- | --- |
 | 1층의 실험 내용 | 시도 기록의 `attempt`. 실험 ID가 묶음의 것과 같아야 한다 |
 | 1층이 배운 날들 | `is_full_history`면 `full_history`(긴 시세와 두 장부의 폴더)로 모두 배운다. 이때도 자격을 본다([5.6.2](#562-모든-날로-다시-배운-모델)). 아니면 시험한 길이다 |
-| 운용 설정(포트폴리오, 주기) | 포트폴리오는 **묶음의 값**으로 되만들고([choice_from_resolved](../../../src/roboframework/experiments/portfolio_choice.py#choice_from_resolved)), 규칙과 주기는 운용 시도의 설정이다. 되만든 묶음이 준 묶음과 같을 때(`Bundle.is_same`이 참)만 굴린다. 그래서 탐색 자리가 그 뒤에 바뀌어도 앞 묶음을 굴린다 |
+| 운용 설정(포트폴리오, 주기) | 포트폴리오는 **묶음의 값**으로 되만들고([choice_from_resolved](../../../src/roboframework/experiments/portfolio_choice.py#choice_from_resolved)), 규칙과 주기는 운용 시도의 설정이다. 되만든 묶음이 준 묶음과 같을 때(`Bundle.is_same`이 참)만 굴린다. 그래서 탐색 자리가 그 뒤에 바뀌어도 앞 묶음을 굴린다. **2층 규칙의 판은 묶음에 적혀 있지 않다.** 값은 그대로인데 규칙의 판만 오른 것은 알 수 없고, 지금 규칙으로 굴린다 |
 | 정책의 파일과 배운 끝 | 운용 시도의 마지막 구간. 다시 배운 정책은 `first_policy`, `second_policy`로 그 폴더(`deploy.json`이 있는 곳, [5.5.1](#551-두-구간-시험과-운용할-정책))를 준다. 설정(`policy_id`)이 묶음과 같고, 시험의 ID가 이 1층의 실험과 연구 설정으로 셈한 것과 같아야 한다 |
 | 시세, 임시 날, 달력, 연구 설정, `roll_start`, `retrain_days` | 부르는 쪽. 아침의 목표와 같은 값을 준다 |
 
@@ -849,14 +849,14 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 - 두 쪽의 차례를 바꾼 물음은 같은 물음이고 답만 뒤집는다. 시도 수와 셈한 때는 물음에 넣지 않는다. 시도가 늘거나 시세가 고쳐졌다고 다른 답이 나오면 안 되기 때문이다.
 - 답을 읽을 때 물음의 ID, 두 이름, 날들이 물은 것과 같은지, 총자산까지 든 내용이 적어 둔 해시(`sha256`)와 맞는지 본다. 하나라도 틀리면 `failed`이고 덮지 않는다. 해시는 실수로 바뀐 것을 드러낼 뿐, 일부러 고친 것을 막지는 못한다.
 - 거절은 남기지 않는다.
-- `<answers>`는 두 견줌이 함께 쓰지 못하게 잠근다. 1층의 모델은 `<answers>/models/<마지막 날>/`에 두어 같은 달의 견줌들이 같은 1층을 쓴다.
+- `<answers>`는 두 견줌이 함께 쓰지 못하게 잠근다. 1층의 모델은 `<answers>/models/<마지막 날>/`에 두어 같은 달의 견줌들이 같은 1층을 쓴다. 모델을 쓰다 끊겨 남은 임시 폴더(`.<이름>.<글>.tmp`)는 읽지도 지우지도 않는다. 다른 프로세스가 지금 쓰는 것일 수 있기 때문이다.
 - `<answers>`가 시도 기록, 운용 시도 기록, `apart`에 준 폴더(아침의 목표와 모델, 장부)와 같거나 그 안이거나 그것을 품으면 `ValueError`다.
 
 **걸리는 것.** 실제 자료로 2026-11을 자기와 견주어 129초, 메모리 3.5GB였고 차이는 0이었다(2026-12-27).
 
 **벽**([EngineEvolution.md 7.5](EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽)). 답은 "감춤"이다. `roboframework.agents`에서 이 모듈을 부르지 않고, `experiments`에서는 명령줄만 부른다. 답의 폴더를 에이전트의 폴더, 주간 요약, LLM에 넘기지 않는다. 목표 파일과 한눈 보기에도 적지 않는다.
 
-**매매에 잇는 모양.** `compare(live, bundle, month) -> bool | None`은 `compare_bundles(sources, live, bundle, month).second_is_larger`이고, `ComparisonRefused`면 `None`(모름)이다.
+**매매에 잇는 모양.** 묶음의 한 달은 `compare(MonthQuestion) -> MonthComparison`으로 묻는다([EngineTrading.md 9.12](EngineTrading.md#912-묶음의-한-달)). 그 안에서 `compare_bundles`의 남은 답만 읽고, 답이 없거나 `ComparisonRefused`면 모름이다.
 
 ### 5.8 탐색 자리
 
