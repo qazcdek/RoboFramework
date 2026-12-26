@@ -331,6 +331,10 @@ class TestSimpleRule:
         found = document["allocation"]
         assert (found["trial"], found["rule"]) == (number, "equal_weight")
         assert [found[name] for name in ("fold", "fingerprint", "learned_on")] == [None] * 3
+        assert found["rule_setting"] == {
+            "rule": "equal_weight", "values": {"cash_share": "0"}, "rebalance_days": 5, "settings_days": 20,
+            "setting_id": None, "predictions": None,
+        }  # fmt: skip
         # 규칙이 비중의 자리를 백만분의 1에서 버리고 남은 것은 현금이다.
         assert found["policy_weights"] == dict.fromkeys(PORTFOLIOS, "0.333333") and found["policy_cash"] == "0.000001"
         assert found["weights"] == found["policy_weights"]
@@ -440,6 +444,19 @@ def test_a_candidate_on_trial_gets_its_share(world: World) -> None:
     book.write(slot)
     tested = world.make(REBALANCE_ORDER, number, book="tested")
     found = tested["allocation"]
+    # 후보가 들어와도 3층의 설정은 운용 시도의 것 그대로다.
+    assert found["rule_setting"] == plain["allocation"]["rule_setting"] == {
+        "rule": "grpo", "values": dict(base.values), "rebalance_days": 5, "settings_days": 20, "setting_id": base.policy_id,
+        "predictions": found["learned_on"]["experiment_id"],
+    }  # fmt: skip
+    # 그날의 선택과, 후보가 없는 뺀 쪽의 선택. 뺀 쪽은 후보가 들어오기 앞의 목표에 적힌 것과 같다.
+    before = plain["allocation"]["choices"]
+    assert found["choices"].keys() == found["weights"].keys() == {*PORTFOLIOS, "new"}
+    assert found["choices"] == before | {"new": {**new.resolved(), "candidate_id": "b" * 64}}
+    assert found["choices_without_trial"] == before == {
+        name: {**choice.resolved(), "candidate_id": None} for name, choice in PORTFOLIOS.items()
+    }  # fmt: skip
+    assert "choices_without_trial" not in plain["allocation"]
     assert found["exploration"] == {
         "trial": "new", "entered_on": "2024-08-20", "days_saved": True, "days_problem": None,
     }  # fmt: skip

@@ -23,25 +23,25 @@
 
 ### M6-T3 → engine
 
-- 목표: 받아들인 묶음의 한 달(`trading/bundle_month.py`)에 backtest의 자격을 잇는다.
-- 범위: `src/roboframework/trading/**`, 그 시험, Engine*.md
-- 완료 조건: (1) 다듬기: `-daily` 회차의 이름과 `day`가 다르면 모름, 앞달은 계좌를 처음 받아들인 달부터 세고 까닭의 수를 자름, 휴장일 파일에 지난해를 남겨야 한다는 것을 EngineTrading.md 9.12에 적음. (2) backtest의 `read_bundle`과 `judge_bundles`(`experiments/candidates.py`)를 명령에 잇는다. 매매 회차와 매매 서비스가 `roboframework.experiments`를 새로 올리지 않는다(늦게 가져옴). (3) 이은 뒤에도 모르는 날이 지켰음이 되지 않고, 지금의 모의 계좌(시도 33, 운용 시도 3)는 자격 없음으로 나온다.
-- 고칠 점: [반려, `refs/lead/qual1`] `setting_id`는 backtest가 고친다. engine은 `test_both_sides_agree_on_the_same_bundle`에 강화학습의 이름표만 바꿈, 기본값을 글로 적음을 더하고(진짜 `_rule_setting`으로), 진 3월 뒤의 4월이 `closed`인 것을 끝까지 시험한다. 처음 받아들인 줄의 연도가 말이 안 되면(예: `0026`) 깨진 기록으로 본다.
-- 참고: EngineEvolution.md 7.4, EngineTrading.md 9.12. (2)는 backtest의 보고 뒤에 리드가 알리면 시작한다.
+- 목표: 묶음의 한 달의 결과를 달이 끝날 때 한 줄로 굳혀, 뒤에 판이나 문턱이 바뀌어도 진 묶음이 열리지 않고 영영 모름도 남지 않게 한다.
+- 범위: `src/roboframework/trading/{bundle_month,bundle_sources,cli}.py`, 그 시험, EngineTrading.md 9.12, EngineEvolution.md 7.4·7.7
+- 완료 조건: (1) 리드의 결정(잠정): 달의 결과를 굳혀 적는다. "다시 셀 수 있는 것은 저장하지 않는다"의 예외이고 까닭(판, 문턱, 견주는 바꿈이 바뀌면 다시 세도 같은 답이 아님)을 적는다. (2) 언제, 무엇이 적는지(명령 하나, 다시 불러도 한 줄, 이미 굳힌 달과 다시 센 것이 다르면 굳힌 것을 쓰고 드러냄), 모름이 섞인 달은 언제 굳히는지(자료가 늦게 오는 동안은 기다림, 끝내 모르면 어떻게 되는지)를 먼저 9.12에 적고 만든다. (3) 줄은 더하기만 하고 깨진 줄은 모름이며, 사람의 닫기 표시가 앞선다. (4) 앞달의 진 여부는 굳힌 줄이 있으면 그것으로, 없으면 지금처럼 다시 세어 안다. `lost_unqualified`는 굳힌 줄이 없을 때만 남는다. (5) 처음부터 자격이 없던 달, 규칙 판·기준 판·`MIN_MONTH_DAYS`·`MIN_TRADED_SHARE`·`COMPARED_CHANGES`가 바뀐 경우를 시험한다. (6) 주문에는 닿지 않는다(HEAD와 같은 주문).
+- 참고: 앞 보고의 (가), EngineEvolution.md 7.4
+
+### I92 → engine
+
+- 목표: 성적표 API가 판마다의 비용이 "기록 없음"인지 "읽지 못함"인지 가르고, 성적표나 겨룸이 아직 없어도 쌓인 비용을 보인다.
+- 범위: `src/roboframework/agents/{scores,scoreboard_view}.py`, 그 시험, EngineApi.md 2.26.1, EngineEvolution.md 2절
+- 완료 조건: (1) 있던 칸의 이름, 모양, 값, 뜻은 그대로다(지금 앱이 그대로 돈다: `records`가 `none`이면 `arms`는 `[]`). 새 칸을 더하기만 한다. (2) 새 칸은 판마다 상태(`none`, `ok`, `broken`)와 값을 주고, `records`와 따로 읽힌다. 깨진 기록의 모자란 합은 값으로 보이지 않는다. (3) 문서의 예 넷을 새 칸까지 맞추고, 앱이 없는 칸(옛 엔진)을 어떻게 볼지 적는다. (4) 경로와 오류 글이 새지 않는다. (5) 주간 텔레그램 요약의 글은 바꾸지 않는다.
+- 고칠 점: [반려, `refs/lead/cost1`] (1) `_run_costs`: `result.json`이 있고 받은 답이 1 이상인데 `plan.jsonl`에 `checked`를 적은 줄이 없으면(파일 없음, 끝 줄 잘림) `broken`이다. `checked`를 적기 전의 기록은 없으므로(에이전트를 켠 적이 없다) 따로 봐주지 않는다. 답을 받은 뒤 `error`로 끝나 검사까지 못 간 정상 실행이 `broken`이 되지 않는지 실행기의 쓰는 차례를 보고, 문서(EngineEvolution.md 2.3)에 적는다. (2) `result.json`이 있는데 `calls`가 음이 아닌 정수들이 아니면 `broken`. (3) `cost_krw`의 참·거짓 값과 `checked: null`도 `broken`. (4) 끊긴 실행의 잘린 끝 줄은 알 수 없음을 한계로 적는다. 모두 시험을 더한다.
+- 참고: 앱 담당의 글: "비용값이 null이면 기록이 없는 경우와 읽기 실패를 구분할 수 없다. 비용만 쌓이고 성적표나 겨룸 기록이 없으면 비용 집계가 응답에 없다."
 
 ### M6-T3 → backtest
 
-- 목표: 받아들인 `catalog candidates`(EngineEvolution.md 7.7의 단계 4)의 다듬기 넷을 마친다.
-- 범위: `src/roboframework/experiments/candidates.py`, 그 시험, Experiments.md 5.7.1
-- 완료 조건: (1) `rules_changed`는 그 후보 자신의 전략을 풀지 못할 때만 나온다. 폴더를 열지 못한 것과 못 푸는 다시 보기는 이 이름이 되지 않는다. (2) 설정한 운용 시도의 번호가 기록에 없으면 `equal_weight`여도 `unknown`이다. 신청이 깨진 `equal_weight`의 예외는 5.7.1에 적는다. (3) `returns` 폴더의 권한이 444여도 전체가 멈추지 않고 그 쪽이 드러난다. (4) 2층의 `trial_count`와 3층의 `harder_rule`은 형식이 틀리면 그 기록만 깨진 것으로 센다. (5) 다시 보기 하나가 깨졌을 때 `holdout-portfolio`가 어떻게 되는지 보고하고, 까닭 없는 멈춤이면 고친다. (6) JSON의 모양과 정상 상태의 출력은 그대로다.
-- 고칠 점: [다듬기 넷을 보고한 뒤 이어서, 따로 보고] 묶음의 한 달(EngineEvolution.md 7.4)에 쓸 둘. (가) 목표 파일의 `allocation`에 그날 쓴 포트폴리오마다의 선택(이름 → 전략과 값)을 적고, 탐색 자리가 시험 중이면 뺀 쪽의 것도 적는다. 더하기만 하고 비중과 다른 칸은 바이트까지 같다. 같은 날의 저장된 파일을 다시 쓸 때와, 이 칸이 없는 옛 파일을 읽을 때(지금 배포된 것과 HEAD의 매매, `catalog`)가 그대로다. 칸이 없으면 "모름"이다. (나) 묶음 하나(1층의 실험과 모든 날로 배움, 포트폴리오들의 선택, 3층의 규칙이나 정책 설정)와 날을 받아 그날 자격이 있었는지(예, 아니요와 까닭, 모름과 까닭)를 내는 함수. 7.4의 1과, 1층이 바뀐 뒤 2층을 새 예측으로 다시 보는 일이 끝났는지(Portfolio.md 12.6)를 본다. 한눈 보기의 `unqualified`와 셈을 하나로 둔다. 그 뒤에 적힌 기록으로 앞의 날을 자격 있음으로 만들지 않는다.
-- 고칠 점: [반려, `refs/lead/pol1`. (가)(나)보다 먼저 끝내 보고] `require_line`이 `_queued`까지 만들어 보고, 그 글을 UTF-8로 쓸 수 있는지와 같은 이름의 다른 후보가 자리에 있는지(`_require_same`)도 세기 앞에 본다. 모두 읽기만 한다. 이름이 깨진 확인, 짝 없는 글자의 `provisional`, 같은 이름의 다른 후보를 시험에 더한다. 옮기지 못했는데 종료 코드 0으로 끝나는 길이 남지 않게 한다. 칸이 없는 확인 기록의 `KeyError`는 정리된 글로 바꾼다. 정상 부름의 출력과 장부는 그대로다.
-- 고칠 점: [(가)(나)에 더할 것, engine이 알림] (1) 모든 날로 배우던 1층이 9.2의 기준으로 시험한 길이로 돌아간 묶음도 자격이 있다(EngineEvolution.md 7.4의 2: 아직 채우지 못한 달은 새로 셈). `is_full_history`가 거짓이라는 것만으로 자격 없음으로 하지 않고, 돌아간 것과 처음부터 시험한 길이로 쓴 것을 가린다. (2) (가)에서 목표 파일의 `allocation`에 3층의 설정(규칙의 이름과 값, 주기. 정책이면 설정의 ID)도 적는다. 운용 시도의 번호만 바뀌어도 같은 묶음인지 알 수 있어야 한다. (3) engine의 자격 자리 `qualify`(`trading/bundle_month.py`)는 여러 날의 목표 파일을 한꺼번에 받아 날마다의 답을 받는다.
-- 고칠 점: [(가)(나)는 이것 하나를 더해 평가] 리드의 결정: 강화학습 정책이 지금 1층과 다른 예측으로 배우거나 시험한 것이면 자격이 없다. 7.4의 "정책은 새 1층으로 시험하고 등록한 뒤 들어온다"와 같다. 두 구간 시험의 예측과 `rule_setting.predictions`가 모두 1층의 실험과 같아야 하고, 모르면 모름이다. 같은 실험을 모든 날로 다시 배우거나 시험한 길이로 돌아간 것은 같은 1층이다. 단순한 규칙에는 보지 않는다. 까닭의 이름을 5.7.1에 적고 `unqualified`에도 같게 나오게 한다.
-- 고칠 점: [반려, `refs/lead/qual1`의 매매 쪽 평가에서] 강화학습의 `rule_setting.setting_id`가 `AllocationSetting.id`라 포트폴리오의 이름표를 바꾸거나 기본값과 같은 값을 글로 적기만 해도 달라진다. 진 묶음이 이름표만 바꿔 다음 달에 돌아온다. 이 칸은 이름을 빼고 풀어 쓴(`resolved`) 포트폴리오들과 나머지 설정(씨앗 뺌)으로 셈한 것으로 한다. 포트폴리오의 차례만 바꾼 것도 배운 정책이 같은 뜻이면 같게 할지 보고 까닭을 적는다. `AllocationSetting.id`와 시도의 ID는 바꾸지 않는다. 판을 알 수 있게 셈의 방법을 5.6.1에 적는다. 이름표, 기본값, 씨앗, 진짜로 다른 설정을 시험한다. 함께: 확인 기록의 `portfolio.predictions`가 짝 없는 유니코드 글자일 때의 `UnicodeEncodeError`를 정리된 글로.
-- 고칠 점: [반려, `refs/lead/qual1`의 실험 쪽 평가. 목표 파일의 새 칸은 맞다고 확인됨] (1) `_portfolio_shortfall`과 `_is_record_of`: 2층의 합격과 다시 보기를 볼 때, `candidate_id`가 있어도 기록의 `rules_version`이 지금 판이고 `resolved`가 돌린 값과 같아야 한다(`portfolio_holdout.py`의 `_confirmed_with`와 같은 조건, 가능하면 한 함수). 5.7.2에 적는다. (2) 리드의 결정: 처음의 셋은 이름만이 아니라 처음 정한 값 그대로일 때만 2층 합격 없이 자격이 있다. 값을 바꾼 것은 2층 합격이 있어야 한다. (3) `judged_on`이나 `finished_at`이 깨지거나 없으면 한눈 보기의 `unqualified`도 `unknown`이다. (4) 정책 시험의 `passed`가 두 구간의 것과 어긋나면 깨진 기록이다. 앞의 `setting_id`와 `predictions`의 고침과 함께 보고한다.
-- 참고: Experiments.md 5.7.1, EngineEvolution.md 7.6
-- 평가: 간단
+- 목표: 두 묶음(또는 두 정책)의 같은 날 순수익을 견주는 명령을 만든다.
+- 범위: `src/roboframework/experiments/**`, 그 시험, Experiments.md
+- 완료 조건: (1) 먼저 Experiments.md에 설계를 적고 만든다. EngineRetrain.md 5.3의 "순수익의 셈" 그대로다: 같은 날, 같은 시작 현금, 같은 체결·비용 계산으로 `roll_start`부터 굴려 견주는 날의 총자산의 변화 비율을 낸다. 배당은 넣지 않는다(S71). (2) 견주는 날 가운데 하루라도 어느 모델의 배운 끝(`training_end`)보다 뒤가 아니면 셈하지 않고 거절한다. 자료가 모자라거나 그날의 값이 확정되지 않았어도 거절한다. (3) 답은 날마다의 비율과 두 합, 어느 쪽이 큰지(비기면 앞의 것)이고, 한 번 낸 답은 파일에 남아 같은 물음에 같은 답을 준다. 아침 목표의 폴더와 모델 폴더에는 쓰지 않는다. (4) 지금 있는 굴리기 코드를 다시 쓴다. 같은 묶음을 자기와 견주면 정확히 0이고, 아침 목표의 비중과 같은 비중으로 굴린 것을 시험으로 보인다. (5) 매매 쪽의 `MonthSources.compare(live, bundle, month) -> bool | None`에 이을 함수의 모양을 정해 보고한다(잇는 일은 engine이 한다). 묶음의 이름(`Bundle`)만으로 굴릴 수 없는 것이 있으면 무엇이 더 필요한지 적는다. (6) 실제 돈의 자격에 닿는 수치이므로 셈을 고르는 자리에 성과가 새지 않게 두 세계의 벽(EngineEvolution.md 7.5)을 지킨다. (7) 다듬기: 쓰이지 않는 `premium_per_day`(`baseline`이 `B3`가 아닐 때)는 `policy_id`에서 뺀다. 앞날로 적힌 `judged_on`은 한눈 보기에서도 자격이 없다.
+- 참고: EngineRetrain.md 5.3과 9절의 단계 5, EngineEvolution.md 7.4·7.5
 
 ### M3-T10 → connectors
 

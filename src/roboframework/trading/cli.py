@@ -199,7 +199,7 @@ def _bundle(paths: AccountPaths, env: Mapping[str, str], args: argparse.Namespac
     @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
     """
     from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar
-    from roboframework.trading import bundle_month
+    from roboframework.trading import bundle_month, bundle_sources
 
     today = now.astimezone(_SEOUL).date()
     if args.month is None and args.action != "status":
@@ -210,7 +210,7 @@ def _bundle(paths: AccountPaths, env: Mapping[str, str], args: argparse.Namespac
     holidays = env.get(HOLIDAYS_ENV, "").strip()
     if not holidays:
         raise _UsageError(f"{HOLIDAYS_ENV} is not set")
-    sources = bundle_month.MonthSources(paths=paths, calendar=MarketCalendar(Path(holidays)))
+    sources = bundle_sources.month_sources(paths, MarketCalendar(Path(holidays)), env)
     try:
         if args.action == "reviewed":
             is_new = bundle_month.mark_fills_reviewed(sources, month, at=now)

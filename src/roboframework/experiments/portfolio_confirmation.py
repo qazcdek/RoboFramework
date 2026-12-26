@@ -760,6 +760,14 @@ def candidate_choice(portfolio: Mapping[str, object]) -> PortfolioChoice:
     return PortfolioChoice.from_document(portfolio["choice"])
 
 
+def is_same_strategy(portfolio: Mapping[str, object], resolved: Mapping[str, object]) -> bool:
+    """장부의 신청이 지금 규칙의 판으로 잰, 값이 resolved인 전략이면 참. 잰 뒤에 규칙이나 값이 바뀌었으면 거짓이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
+    """
+    return portfolio.get("rules_version") == PORTFOLIO_RULES_VERSION and portfolio.get("resolved") == resolved
+
+
 def existing_choices(portfolio: Mapping[str, object]) -> dict[str, PortfolioChoice]:
     """장부의 신청에 적힌 E의 포트폴리오들(이름 순).
 

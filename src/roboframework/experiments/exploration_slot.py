@@ -526,7 +526,11 @@ class ExplorationBook:
     @staticmethod
     def require_writable(slot: ExplorationSlot) -> None:
         """이 장부를 쓰고 다시 읽을 수 있는지 본다. 아니면 ValueError(UTF-8로 쓸 수 없는 글 포함). 쓰지 않는다."""
-        ExplorationSlot.from_document(json.loads(_text(slot.to_document()).encode("utf-8")))
+        try:
+            content = _text(slot.to_document()).encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise ValueError("the exploration slot would have text that UTF-8 cannot carry") from error
+        ExplorationSlot.from_document(json.loads(content))
 
     def write(self, slot: ExplorationSlot) -> None:
         """장부를 바꿔치기로 쓴다."""

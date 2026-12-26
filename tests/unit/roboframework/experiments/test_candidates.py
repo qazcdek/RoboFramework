@@ -19,7 +19,16 @@ from roboframework.backtest import HoldoutAttempt, HoldoutLedger, HoldoutSplit, 
 from roboframework.models import PORTFOLIO_RULES_VERSION
 from roboframework.experiments import AllocationSetting, AllocationTrial, ExperimentJournal, PortfolioChoice, Proposal
 from roboframework.experiments.acceptance import CRITERIA, PORTFOLIO_CRITERIA
-from roboframework.experiments.candidates import SHOWN_CANDIDATES, CandidateSources, show_candidates
+from roboframework.experiments.candidates import (
+    FIRST_STRATEGIES,
+    SHOWN_CANDIDATES,
+    Bundle,
+    CandidateSources,
+    Eligibility,
+    judge_bundles,
+    read_bundle,
+    show_candidates,
+)
 from roboframework.experiments.cli import _parse, main
 from roboframework.experiments.confirmation import (
     TRADE_GATE_FILE,
@@ -149,26 +158,30 @@ class World:
             ledger.finish(replace(made, passed=passed, metrics=_METRICS, measures=measures))
 
     def targets(self, day: str, number: int | None = 33, trial: int | None = None, names: tuple[str, ...] = tuple(_PORTFOLIOS),
-                used: str | None = None) -> None:  # fmt: skip
+                used: str | None = None, **allocation: object) -> None:  # fmt: skip
+        """목표 파일 하나. allocation은 그 칸에 더 적을 것(choices 따위)이고, 없으면 선택을 적지 않은 옛 파일이다."""
         document: dict[str, object] = {
             "day": day, "attempt": number, "experiment_id": None if number is None else self.id(number),
             "chosen_by": "none" if number is None else "user",
         }  # fmt: skip
         if trial is not None:
             rule = self.allocations.read(trial).experiment["setting"]["rule"]  # type: ignore[index]
-            document["allocation"] = {"trial": trial, "rule": rule, "weights": dict.fromkeys(names, "0.3")}
+            document["allocation"] = {"trial": trial, "rule": rule, "weights": dict.fromkeys(names, "0.3")} | allocation
         if used is not None:
             document["full_history"] = {"used": used}
         (self.root / "targets" / f"{day}.json").write_text(json.dumps(document), encoding="utf-8")
 
-    def show(self, **changes: object) -> dict:
+    def sources(self, **changes: object) -> CandidateSources:
         values = {
             "journal": self.root / "journal", "allocations": self.root / "allocations", "targets": self.root / "targets",
             "policy_tests": self.root / "policy_tests", "settings": self.root / "settings.json",
             "prediction_confirmations": self.root / "one", "portfolio_confirmations": self.root / "two",
             "locked_tests": self.root / "holdout", "allocation_trial": 1,
         } | changes  # fmt: skip
-        found = show_candidates(CandidateSources(**values), now=NOW)  # type: ignore[arg-type]
+        return CandidateSources(**values)  # type: ignore[arg-type]
+
+    def show(self, **changes: object) -> dict:
+        found = show_candidates(self.sources(**changes), now=NOW)
         text = json.dumps(found, ensure_ascii=False, allow_nan=False)
         text.encode()
         # 어떤 모습에서도 크기와 경로가 새지 않는다.
@@ -581,7 +594,9 @@ class TestPaper:
         world.targets("2027-01-04", 33, trial, names=("beta", "top"))
         paper = world.show(allocation_trial=trial)["now"]["paper"]
         reasons = [(item["layer"], item["name"], item["reason"]) for item in paper["unqualified"][2:]]
-        assert reasons == [("portfolio", "beta", "not_accepted"), ("policy", f"allocation attempt {trial}", "not_tested")]
+        name = f"allocation attempt {trial}"
+        # 옛 파일이라 정책이 배운 예측을 모른다.
+        assert reasons == [("portfolio", "beta", "not_accepted"), ("policy", name, "unknown"), ("policy", name, "not_tested")]
         # 설정한 운용 시도가 목표를 낸 것과 다르면 그 이름이 무엇이었는지 모른다.
         assert world.show()["now"]["paper"]["portfolios"][0] == {"name": "beta", "strategy": None, "status": None}
         world.targets("2027-01-05", None)
@@ -822,7 +837,7 @@ class TestNext:
         folder = world.root / "policy_tests" / test_id[:12]
         folder.mkdir(parents=True)
         document = {
-            "id": test_id, "seed_count": 2, "rounds": {"chosen": 7}, "passed": True,
+            "id": test_id, "seed_count": 2, "rounds": {"chosen": 7}, "passed": True, "finished_at": NOW.isoformat(),
             "early": {"passed": True, "reward": SECRET}, "late": {"passed": True, "reward": SECRET},
         }  # fmt: skip
         (folder / "policy_test.json").write_text(json.dumps(document), encoding="utf-8")
@@ -831,7 +846,7 @@ class TestNext:
         assert (item["action"], item["uses"], deploy.number, deploy.rounds, deploy.seed_count) == (
             "deploy_policy", None, high, 7, 2,
         )  # fmt: skip
-        world.targets("2027-01-04", 33, high)
+        world.targets("2027-01-04", 33, high, rule_setting={"rule": "grpo", "predictions": world.id(33)})
         assert all(item["layer"] != "policy" for item in world.show(allocation_trial=high)["now"]["paper"]["unqualified"])
         (folder / "deploy").mkdir()
         (folder / "deploy" / "deploy.json").write_text("{}", encoding="utf-8")
@@ -1037,12 +1052,16 @@ def _full_world(world: World, state: str) -> int:
     setting = AllocationSetting.from_document(world.allocations.read(trial).experiment["setting"])  # type: ignore[index]
     part = {"passed": True}
     test_id = PolicyTestRequest(setting=setting).id(world.id(33), world.settings.id)
-    document = {"id": test_id, "seed_count": 3, "rounds": {"chosen": 1}, "early": part, "late": part, **part}
+    document = {"id": test_id, "seed_count": 3, "rounds": {"chosen": 1}, "early": part, "late": part, **part, "finished_at": NOW.isoformat()}
     (world.root / "policy_tests" / "x").mkdir(parents=True)
     (world.root / "policy_tests" / "x" / "policy_test.json").write_text(json.dumps(document), encoding="utf-8")
     _open_gate(world)
     world.targets("2027-01-01", 33, 1)
-    world.targets("2027-01-04", accepted, trial, used="full")
+    more: dict[str, Any] = {"choices": setting.choices(), "rule_setting": {"rule": "grpo", "values": {}}}
+    if state == "trying":
+        more["choices"]["beta"] = {**_BETA.resolved(), "candidate_id": "b" * 64}
+        more |= {"choices_without_trial": setting.choices(), "exploration": {"trial": "beta"}}
+    world.targets("2027-01-04", accepted, trial, tuple(more["choices"]), used="full", **more)
     return trial
 
 
@@ -1055,6 +1074,7 @@ def test_no_broken_cell_stops_the_view(world: World, state: str) -> None:
     _full_world(world, state)
     normal = world.show()
     assert normal["unreadable"] == [] and None not in normal["layers"].values()
+    bundle = read_bundle(json.loads((world.root / "targets" / "2027-01-04.json").read_text(encoding="utf-8")))
     turn, problems = itertools.count(), []
     for path in sorted(world.root.rglob("*.json")):
         text = path.read_text(encoding="utf-8")
@@ -1068,6 +1088,7 @@ def test_no_broken_cell_stops_the_view(world: World, state: str) -> None:
                 path.write_text(json.dumps(document), encoding="utf-8")
                 try:
                     world.show()
+                    judge_bundles(world.sources(), {date(2027, 2, 1): bundle})
                 except Exception as error:  # noqa: BLE001 - 자리를 모두 모아 보인다
                     problems.append(f"{path.relative_to(world.root)} {cell} {str(bad)[:9]}: {error!r}"[:200])
         path.write_text(text, encoding="utf-8")
@@ -1271,3 +1292,309 @@ def test_command(world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.C
     assert {path: path.stat().st_mtime_ns for path in world.root.rglob("*")} == before
     assert main(["catalog", "candidates", "3", *common]) == 2
     assert main(["catalog", "list", *common, *folders]) == 2
+
+
+class TestBundles:
+    """날마다의 묶음의 자격: 층마다의 까닭, 그날 앞에 끝난 기록, 다시 보기, 모름.
+
+    @doc: knowledge/semantic/design/Experiments.md#572-묶음의-자격을-날마다-보기
+    """
+
+    # 확인은 12월 1일, 잠근 시험은 9일에 시작해 10일에 판정했다.
+    CONFIRMED, LOCKED = datetime(2026, 12, 1, 3, tzinfo=UTC), datetime(2026, 12, 9, 3, tzinfo=UTC)
+
+    @pytest.fixture
+    def accepted(self, world: World) -> int:
+        """12월 10일에 합격한 1층."""
+        number = world.attempt(1.0)
+        world.confirm(world.id(number), day=self.CONFIRMED)
+        world.lock(world.id(number), day=self.LOCKED, judged_on="2026-12-10")
+        return number
+
+    def _bundle(self, world: World, number: int | None, trial: int | None = 1, **more: object) -> Bundle:
+        if trial is not None and not more:
+            setting = AllocationSetting.from_document(world.allocations.read(trial).experiment["setting"])  # type: ignore[index]
+            more = {"choices": setting.choices()}
+        names = tuple(more.get("choices", _PORTFOLIOS))  # type: ignore[arg-type]
+        world.targets("2026-12-31", number, trial, names, used="full", **more)
+        return read_bundle(json.loads((world.root / "targets" / "2026-12-31.json").read_text(encoding="utf-8")))
+
+    def _judge(self, world: World, bundle: Bundle, day: str = "2027-02-01", **changes: object) -> Eligibility:
+        found = date.fromisoformat(day)
+        return judge_bundles(world.sources(**changes), {found: bundle})[found]
+
+    def _reasons(self, found: Eligibility) -> list[tuple[str, str, str | None]]:
+        return [(item.layer, item.reason, item.source) for item in found.shortfalls]
+
+    def test_only_the_records_before_the_day_count(self, world: World, accepted: int) -> None:
+        bundle = self._bundle(world, accepted)
+        days = [date(2026, 12, day) for day in (1, 2, 3, 10, 11, 12)]
+        found = judge_bundles(world.sources(), dict.fromkeys(days, bundle))
+        # 10일에 판정한 것은 11일의 목표부터다.
+        assert [found[day].is_qualified for day in days] == [False] * 4 + [True] * 2
+        assert found[date(2026, 12, 11)].shortfalls == ()
+        assert self._reasons(found[date(2026, 12, 10)]) == [("prediction", "not_accepted", None)]
+        # 뒤에 떨어진 기록은 앞의 날을 바꾸지 않고, 시작한 다음 날부터는 돌고 있어도 합격이 아니다.
+        world.lock(world.id(accepted), day=NOW, passed=False, failed_conditions=["m"], judged_on="2027-01-08")
+        for day, is_qualified in (("2027-01-04", True), ("2027-01-05", False), ("2027-01-09", False)):
+            assert self._judge(world, bundle, day).is_qualified is is_qualified
+
+    def test_records_without_an_end_are_taken_a_day_later(self, world: World) -> None:
+        number = world.attempt(1.0)
+        # 한국 날짜로 12월 11일에 시작한 확인은 12일에 끝난 것으로 보아 13일의 목표부터 있다.
+        world.confirm(world.id(number), day=datetime(2026, 12, 10, 16, tzinfo=UTC))
+        world.lock(world.id(number), day=self.LOCKED, judged_on="2026-12-10")
+        bundle = self._bundle(world, number)
+        assert self._judge(world, bundle, "2026-12-12").is_qualified is False
+        assert self._judge(world, bundle, "2026-12-13").is_qualified is True
+
+    def test_the_same_reasons_as_the_view(self, world: World, accepted: int) -> None:
+        trial = world.allocation("grpo", portfolios={"beta": _BETA, "top": _PORTFOLIOS["top"]})
+        for number, used in ((33, trial), (accepted, trial), (accepted, 1), (None, None)):
+            found = self._judge(world, self._bundle(world, number, used))
+            shown = world.show()["now"]["paper"]["unqualified"]
+            assert [(item.layer, item.name, item.reason) for item in found.shortfalls] == [
+                (item["layer"], item["name"], item["reason"]) for item in shown
+            ]
+            assert found.is_qualified is (not shown)
+        world.targets("2026-12-31", accepted, 1)
+        assert "not_full_history" in [item["reason"] for item in world.show()["now"]["paper"]["unqualified"]]
+
+    def test_the_second_layer_and_its_review(self, world: World, accepted: int) -> None:
+        score = PortfolioChoice(strategy="forecast_size")
+        assert score.build(1).uses_forecast and not _BETA.build(1).uses_forecast
+        choices = {
+            "a": {**score.resolved(), "candidate_id": "a" * 64},
+            "b": {**_BETA.resolved(), "candidate_id": "b" * 64},
+        }
+        bundle = self._bundle(world, accepted, choices=choices)
+        assert self._reasons(self._judge(world, bundle)) == [("portfolio", "not_accepted", None)] * 2
+        for candidate, choice in (("a" * 64, score), ("b" * 64, _BETA)):
+            world.confirm(candidate, layer=2, name=candidate[0], choice=choice.to_document(), day=self.CONFIRMED)
+            world.lock(candidate, layer=2, day=self.LOCKED, judged_on="2026-12-10")
+        # 시도 33의 예측으로 확인했다. 예측을 쓰지 않는 것은 다시 보지 않는다.
+        found = self._judge(world, bundle)
+        assert (found.is_qualified, [(item.name, item.reason) for item in found.shortfalls]) == (False, [("a", "needs_review")])
+        assert [item["reason"] for item in world.show()["now"]["paper"]["unqualified"]] == ["needs_review"]
+        review = {"layer": 2, "kind": "review", "choice": score.to_document(), "day": NOW}
+        world.confirm("c" * 64, predictions=world.id(33), **review)
+        world.confirm("d" * 64, predictions=world.id(accepted), passed=False, failed=("m",), **review)
+        assert self._judge(world, bundle).is_qualified is False
+        world.confirm("e" * 64, predictions=world.id(accepted), **review)
+        assert self._judge(world, bundle).is_qualified is True
+        # 다시 보기를 지난 날보다 앞은 그대로 모자란다.
+        assert self._judge(world, bundle, "2027-01-05").is_qualified is False
+        assert self._judge(world, bundle, "2027-01-06").is_qualified is True
+        # 처음부터 있던 것이면 같은 전략의 합격을 이름과 관계없이 찾는다.
+        for strategy, is_qualified in ((_BETA, True), (PortfolioChoice(strategy="low_beta", parameters={"slots": 7}), False)):
+            choices = {"other": {**strategy.resolved(), "candidate_id": None}}
+            assert self._judge(world, self._bundle(world, accepted, choices=choices)).is_qualified is is_qualified
+        # 처음의 셋과 같은 전략이어도 후보로 들어온 것이면 합격이 있어야 한다.
+        choices = {"top": {**_PORTFOLIOS["top"].resolved(), "candidate_id": "f" * 64}}
+        assert self._judge(world, self._bundle(world, accepted, choices=choices)).is_qualified is False
+
+    def test_a_strategy_changed_after_it_passed(self, world: World, accepted: int) -> None:
+        """합격한 뒤 규칙의 판이나 값이 바뀐 전략과, 처음 정한 값이 아닌 처음의 셋은 합격한 것이 아니다."""
+
+        def reasons(choice: PortfolioChoice, candidate: str | None) -> list[str]:
+            choices = {"p": {**choice.resolved(), "candidate_id": candidate}}
+            found = self._judge(world, self._bundle(world, accepted, choices=choices))
+            shown = [item["reason"] for item in world.show()["now"]["paper"]["unqualified"]]
+            assert [item.reason for item in found.shortfalls] == shown
+            return shown
+
+        assert {name: PortfolioChoice(strategy=name).resolved() for name in FIRST_STRATEGIES} == {
+            name: {"strategy": name, **values} for name, values in FIRST_STRATEGIES.items()
+        }
+        top = PortfolioChoice(strategy="cost_aware_top_equal", parameters={"slots": 9})
+        slow = PortfolioChoice(strategy="market_wide", settings={"speed": 0.5})
+        assert reasons(PortfolioChoice(strategy="cost_aware_top_equal", parameters={"slots": 20}), None) == []
+        assert reasons(top, None) == reasons(slow, None) == ["not_accepted"]
+        world.confirm("a" * 64, layer=2, choice=slow.to_document(), day=self.CONFIRMED)
+        world.lock("a" * 64, layer=2, day=self.LOCKED)
+        assert reasons(slow, None) == reasons(slow, "a" * 64) == []
+        # 합격한 것과 다른 값을 돌렸다.
+        assert reasons(PortfolioChoice(strategy="market_wide", settings={"speed": 0.25}), "a" * 64) == ["rules_changed"]
+        path = world.root / "two" / f"{'a' * 64}.json"
+        _edit(path, lambda item: item["portfolio"].update(rules_version=PORTFOLIO_RULES_VERSION - 1))
+        assert reasons(slow, None) == reasons(slow, "a" * 64) == ["rules_changed"]
+        # 옛 판의 다시 보기도 쓰지 않는다.
+        world.confirm("b" * 64, layer=2, choice=top.to_document(), day=self.CONFIRMED)
+        world.lock("b" * 64, layer=2, day=self.LOCKED)
+        review = {"layer": 2, "kind": "review", "choice": top.to_document(), "predictions": world.id(accepted)}
+        world.confirm("c" * 64, rules_version=PORTFOLIO_RULES_VERSION - 1, **review)
+        assert reasons(top, "b" * 64) == ["needs_review"]
+        world.confirm("d" * 64, **review)
+        assert reasons(top, "b" * 64) == []
+
+    @pytest.mark.parametrize("bad", [None, 3, "soon", "missing"])
+    def test_the_view_does_not_know_a_test_without_its_day(self, world: World, accepted: int, bad: object) -> None:
+        """판정한 날을 읽을 수 없으면 한눈 보기와 날마다의 판정이 모두 모른다."""
+
+        def spoil(place: dict, name: str) -> None:
+            place.pop(name, None) if bad == "missing" else place.update({name: bad})
+
+        trial = world.allocation("grpo", source=accepted)
+        setting = AllocationSetting.from_document(world.allocations.read(trial).experiment["setting"])  # type: ignore[index]
+        policy = {"rule": "grpo", "predictions": world.id(accepted)}
+        bundle = self._bundle(world, accepted, trial, choices=setting.choices(), rule_setting=policy)
+        part = {"passed": True}
+        document = {
+            "id": PolicyTestRequest(setting=setting).id(world.id(accepted), world.settings.id), "seed_count": 3,
+            "rounds": {"chosen": 1}, "early": part, "late": part, "passed": True, "finished_at": "2026-12-13T16:00:00+00:00",
+        }  # fmt: skip
+        path = world.root / "policy_tests" / "x" / "policy_test.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(document), encoding="utf-8")
+        assert world.show()["now"]["paper"]["unqualified"] == [] and self._judge(world, bundle).is_qualified is True
+        _edit(path, lambda item: spoil(item, "finished_at"))
+        locked = next((world.root / "holdout").glob("*/*.json"))
+        for layers in (["policy"], ["prediction", "policy"]):
+            shown = world.show()["now"]["paper"]["unqualified"]
+            assert [(item["layer"], item["reason"]) for item in shown] == [(layer, "unknown") for layer in layers]
+            assert self._judge(world, bundle).is_qualified is None
+            _edit(locked, lambda item: spoil(item["measures"], "judged_on"))
+
+    @pytest.mark.parametrize("change", [{"passed": False}, {"early": {"passed": False}}, {"late": {"passed": False}}])
+    def test_a_policy_test_that_does_not_match_its_periods(self, world: World, change: dict) -> None:
+        _full_world(world, "queued")
+        _edit(world.root / "policy_tests" / "x" / "policy_test.json", lambda item: item.update(change))
+        assert _why(world.show()) == {"policy_tests": "broken"}
+
+    def test_a_policy_counts_after_its_two_period_test(self, world: World, accepted: int) -> None:
+        trial = world.allocation("grpo", source=accepted)
+        setting = AllocationSetting.from_document(world.allocations.read(trial).experiment["setting"])  # type: ignore[index]
+        policy = {"rule": "grpo", "predictions": world.id(accepted)}
+        bundle = self._bundle(world, accepted, trial, choices=setting.choices(), rule_setting=policy)
+        assert self._reasons(self._judge(world, bundle)) == [("policy", "not_tested", None)]
+        test_id = PolicyTestRequest(setting=setting).id(world.id(accepted), world.settings.id)
+        world.lock(test_id, day=self.LOCKED, name=POLICY_MODEL_NAME)
+        part = {"passed": True}
+        document = {"id": test_id, "seed_count": 3, "rounds": {"chosen": 1}, "early": part, "late": part, **part}
+        path = world.root / "policy_tests" / "x" / "policy_test.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(document | {"finished_at": "2026-12-13T16:00:00+00:00"}), encoding="utf-8")
+        assert self._judge(world, bundle, "2026-12-14").is_qualified is False
+        assert self._judge(world, bundle, "2026-12-15").is_qualified is True
+        # 정책은 지금 1층의 예측으로 배우고 시험한 것이어야 한다. 돌아간 길이는 같은 1층이다.
+        assert self._judge(world, replace(bundle, is_full_history=False, is_reverted=True)).is_qualified is True
+        for changed, reasons in (
+            (replace(bundle, rule_setting=policy | {"predictions": world.id(33)}), [("other_predictions", None)]),
+            (replace(bundle, rule_setting=None), [("unknown", "targets")]),
+            (replace(bundle, rule_setting={"rule": "grpo"}), [("unknown", "targets")]),
+            (replace(bundle, trial=world.allocation("grpo")), [("other_predictions", None), ("not_tested", None)]),
+            (replace(bundle, trial=world.allocation("grpo"), rule_setting=None),
+             [("other_predictions", None), ("not_tested", None)]),
+            # 단순한 규칙에는 보지 않는다.
+            (replace(bundle, trial=1, rule="equal_weight", rule_setting={"rule": "equal_weight"}), []),
+        ):  # fmt: skip
+            found = self._judge(world, changed)
+            assert [(item.reason, item.source) for item in found.shortfalls] == reasons
+        world.targets("2026-12-31", accepted, trial, used="full", choices=setting.choices(),
+                      rule_setting=policy | {"predictions": world.id(33)})  # fmt: skip
+        assert [item["reason"] for item in world.show()["now"]["paper"]["unqualified"]] == ["other_predictions"]
+        # 끝난 때를 모르면 그날의 자격도 모른다.
+        path.write_text(json.dumps(document), encoding="utf-8")
+        found = self._judge(world, bundle)
+        assert (found.is_qualified, self._reasons(found)) == (None, [("policy", "unknown", "policy_tests")])
+
+    def test_the_side_without_the_tested_candidate(self, world: World, accepted: int) -> None:
+        first = AllocationSetting(rule="equal_weight", portfolios=_PORTFOLIOS).choices()
+        beta = {"beta": {**_BETA.resolved(), "candidate_id": "b" * 64}}
+        shown = {name: item for name, item in first.items() if name != "wide"} | beta
+        more = {"choices": shown, "choices_without_trial": first, "exploration": {"trial": "beta"}}
+        bundle = self._bundle(world, accepted, **more)
+        assert bundle.portfolios.keys() == _PORTFOLIOS.keys()
+        assert self._judge(world, bundle).is_qualified is True
+        paper = world.show(allocation_trial=None)["now"]["paper"]
+        assert paper["unqualified"] == []
+        assert {item["name"]: item["status"] for item in paper["portfolios"]} == {
+            "beta": "trying", "size": "initial", "top": "initial",
+        }  # fmt: skip
+        # 남기로 한 뒤에는 그것이 든 묶음이다.
+        kept = self._bundle(world, accepted, choices=shown)
+        assert self._reasons(self._judge(world, kept)) == [("portfolio", "not_accepted", None)]
+        assert world.show(allocation_trial=None)["now"]["paper"]["portfolios"][0]["status"] == "kept"
+
+    def test_what_is_not_known(self, world: World, accepted: int) -> None:
+        bundle = self._bundle(world, accepted, choices={"b": {**_BETA.resolved(), "candidate_id": "b" * 64}})
+        for name, layers in (
+            ("prediction_confirmations", ["prediction"]),
+            ("portfolio_confirmations", ["portfolio"]),
+            ("locked_tests", ["prediction", "portfolio"]),
+        ):
+            missing = [item for item in self._judge(world, bundle, **{name: None}).shortfalls if item.reason == "unknown"]
+            assert [(item.layer, item.source) for item in missing] == [(layer, name) for layer in layers]
+        found = self._judge(world, self._bundle(world, accepted), allocations=world.root / "typo", allocation_trial=None)
+        assert (found.is_qualified, self._reasons(found)) == (None, [("policy", "unknown", "allocations")])
+        # 선택을 적지 않은 옛 파일이다. 시험 중이던 후보는 뺀 쪽에 없다.
+        world.targets("2026-12-30", accepted, 1, ("beta", "top"), used="full", exploration={"trial": "beta"})
+        old = read_bundle(json.loads((world.root / "targets" / "2026-12-30.json").read_text(encoding="utf-8")))
+        assert dict(old.portfolios) == {"top": None}
+        found = self._judge(world, old)
+        assert (found.is_qualified, self._reasons(found)) == (None, [("portfolio", "unknown", "targets")])
+        # 뚜렷이 모자란 것이 있으면 다른 것을 몰라도 자격이 없다.
+        assert self._judge(world, replace(old, is_full_history=False)).is_qualified is False
+        path = next((world.root / "holdout").glob("*/*.json"))
+        _edit(path, lambda item: item["measures"].update(judged_on="soon"))
+        found = self._judge(world, self._bundle(world, accepted))
+        assert (found.is_qualified, self._reasons(found)) == (None, [("prediction", "unknown", "locked_tests")])
+
+    def test_a_model_that_went_back_to_the_tested_length(self, world: World, accepted: int) -> None:
+        choices = AllocationSetting(rule="equal_weight", portfolios=_PORTFOLIOS).choices()
+        for used, is_qualified in (("full", True), ("tested", True), (None, False)):
+            world.targets("2026-12-31", accepted, 1, used=used, choices=choices)
+            bundle = read_bundle(json.loads((world.root / "targets" / "2026-12-31.json").read_text(encoding="utf-8")))
+            assert (bundle.is_full_history, bundle.is_reverted) == (used == "full", used == "tested")
+            assert self._judge(world, bundle).is_qualified is is_qualified
+            assert (world.show()["now"]["paper"]["unqualified"] == []) is is_qualified
+
+    def test_the_same_bundle_with_another_trial_number(self, world: World, accepted: int) -> None:
+        choices = AllocationSetting(rule="equal_weight", portfolios=_PORTFOLIOS).choices()
+        setting = {"rule": "equal_weight", "values": {"cash_share": "0"}, "rebalance_days": 5}
+        one = self._bundle(world, accepted, 1, choices=choices, rule_setting=setting)
+        two = self._bundle(world, accepted, world.allocation(), choices=choices, rule_setting=dict(setting))
+        assert one.trial != two.trial and one.is_same(two) is True
+        kept = {name: item | {"candidate_id": "b" * 64} for name, item in choices.items()}
+        assert one.is_same(self._bundle(world, accepted, 1, choices=kept, rule_setting=setting)) is True
+        named = {f"new {name}": choices[name] for name in reversed(choices)}
+        assert one.is_same(self._bundle(world, accepted, 1, choices=named, rule_setting=setting)) is True
+        twice = {"a": choices["top"], "b": choices["top"], "c": choices["wide"]}
+        two = self._bundle(world, accepted, 1, choices=twice, rule_setting=setting)
+        # 같은 전략이 둘이면 둘로 센다.
+        assert two.is_same(self._bundle(world, accepted, 1, choices=twice | {"b": choices["wide"]}, rule_setting=setting)) is False
+        slower = choices | {"top": PortfolioChoice(strategy="cost_aware_top_equal", parameters={"slots": 9}).resolved()
+                            | {"candidate_id": None}}  # fmt: skip
+        for other in (
+            replace(one, experiment_id="9" * 64),
+            replace(one, is_full_history=False, is_reverted=True),
+            replace(one, trial=None, rule=None, rule_setting=None),
+            replace(one, portfolios={name: item for name, item in one.portfolios.items() if name != "top"}),
+            self._bundle(world, accepted, 1, choices=twice, rule_setting=setting),
+            self._bundle(world, accepted, 1, choices=slower, rule_setting=setting),
+            self._bundle(world, accepted, 1, choices=choices, rule_setting=setting | {"rebalance_days": 6}),
+        ):
+            assert one.is_same(other) is False and other.is_same(one) is False
+        short = replace(one, is_full_history=False)
+        assert short.is_same(replace(short, is_reverted=True)) is False
+        # 옛 파일이면 모른다. 다른 것이 보이면 다르다.
+        old = replace(one, portfolios=dict.fromkeys(one.portfolios), rule_setting=None)
+        assert one.is_same(old) is None and old.is_same(old) is None
+        assert one.is_same(replace(one, rule_setting=None)) is None
+        assert one.is_same(replace(old, experiment_id="9" * 64)) is False
+        cash = self._bundle(world, None, None)
+        assert cash.is_same(cash) is True
+
+    @pytest.mark.parametrize("change", [
+        {"rule_setting": None}, {"rule_setting": {"rule": "grpo"}},
+        {"rule_setting": {"rule": "equal_weight", "predictions": 3}}, {"choices": None}, {"choices": {}}, {"choices_without_trial": None, "exploration": {"trial": "top"}},
+        {"exploration": {"trial": 3}},
+    ])  # fmt: skip
+    def test_broken_targets_are_refused(self, world: World, change: dict) -> None:
+        self._bundle(world, 33)
+        path = world.root / "targets" / "2026-12-31.json"
+        _edit(path, lambda item: item["allocation"].update(change))
+        with pytest.raises(ValueError):
+            read_bundle(json.loads(path.read_text(encoding="utf-8")))
+        with pytest.raises(TypeError, match="date"):
+            judge_bundles(world.sources(), {NOW: None})  # type: ignore[dict-item]

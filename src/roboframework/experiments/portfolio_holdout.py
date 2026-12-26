@@ -18,7 +18,6 @@ from roboframework.backtest import (
 from roboframework.backtest.gate_measure import GateMeasure, period_days, predict_table
 from roboframework.backtest.strategy_comparison import DAILY_SINGLE_TRANCHE
 from roboframework.models import (
-    PORTFOLIO_RULES_VERSION,
     ExperimentModel,
     InverseVolatilityRule,
     load_experiment_model,
@@ -43,6 +42,7 @@ from .portfolio_confirmation import (
     adjusted_returns,
     candidate_choice,
     existing_choices,
+    is_same_strategy,
     passed_layer1,
     portfolio_candidate,
     require_indexes,
@@ -150,7 +150,7 @@ class PortfolioHoldoutRunner:
         if own != wanted:
             raise ValueError(f"the model is experiment {own}, but the locked test needs the predictions of {wanted}")
         choice = candidate_choice(portfolio)
-        if portfolio["rules_version"] != PORTFOLIO_RULES_VERSION or portfolio["resolved"] != choice.resolved():
+        if not is_same_strategy(portfolio, choice.resolved()):
             raise ValueError("the portfolio strategies changed after the confirmation")
         horizon = model.experiment.horizon_days
         if own == confirmed or not choice.build(horizon).uses_forecast:

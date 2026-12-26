@@ -173,6 +173,40 @@ def test_setting_file_and_id(tmp_path: Path) -> None:
         read_setting(path)
 
 
+def test_the_policy_id_is_the_same_for_the_same_meaning() -> None:
+    """이름표, 차례, 적은 법, 씨앗은 policy_id를 바꾸지 않고, 뜻이 다른 설정은 바꾼다. 설정의 ID는 전과 같이 저마다 다르다.
+
+    @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
+    """
+    one, two = PortfolioChoice(strategy="cost_aware_top_equal"), PortfolioChoice(strategy="low_volatility")
+    spelled = PortfolioChoice(strategy="cost_aware_top_equal", parameters={"slots": 20}, settings=dict(one.build(1).settings))
+    setting = AllocationSetting(rule="grpo", portfolios={"a": one, "b": two}, seed=1)
+    same = (
+        replace(setting, portfolios={"x": one, "y": two}),
+        replace(setting, portfolios={"a": two, "b": one}),
+        replace(setting, portfolios={"a": spelled, "b": two}),
+        replace(setting, values={"group_size": "16.0"}),
+        replace(setting, seed=2),
+        replace(setting, seed=None),
+    )
+    assert spelled != one and {item.policy_id for item in same} == {setting.policy_id}
+    # 시도를 가리는 ID는 그대로다: 이름표와 적은 법이 다르면 다르다.
+    assert len({setting.id, *(item.id for item in same[:3])}) == 4
+    others = (
+        replace(setting, portfolios={"a": one}),
+        replace(setting, portfolios={"a": one, "b": two, "c": two}),
+        replace(setting, portfolios={"a": one, "b": PortfolioChoice(strategy="low_volatility", parameters={"slots": 7})}),
+        replace(setting, values={"group_size": "8"}),
+        replace(setting, rebalance_days=6),
+        replace(setting, settings_days=21),
+        replace(setting, risk_aversion=3.0),
+        replace(setting, rule="equal_weight", values={}),
+    )
+    assert len({setting.policy_id, *(item.policy_id for item in others)}) == len(others) + 1
+    # 판 1의 값. 셈의 방법이나 전략의 기본값이 바뀌면 드러난다.
+    assert setting.policy_id == "b7d83dba734a64227d875e28ce9a7c0d8516978069c10301d7cba715b4f62d98"
+
+
 def test_grpo_setting_values_and_id() -> None:
     """grpo는 GRPO의 값을 기본값과 함께 받아 ID에 넣고, 씨앗은 넣지 않으며, 틀린 값은 ValueError다.
 

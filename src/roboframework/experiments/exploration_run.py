@@ -167,6 +167,12 @@ def require_line(
     name = _name(found)
     if missing := sorted(_TESTED_KEYS - found.portfolio.keys()):
         raise ValueError(f"the layer 2 confirmation record of {candidate} is broken: no {', '.join(missing)}")
+    try:
+        json.dumps(dict(found.portfolio), ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError(
+            f"the layer 2 confirmation record of {candidate} is broken: it has text that UTF-8 cannot carry"
+        ) from error
     days = found.portfolio["rebalance_days"]
     if type(days) is not int or days < 1:
         raise ValueError(f"the layer 2 confirmation record of {candidate} is broken: rebalance_days is {days!r}")

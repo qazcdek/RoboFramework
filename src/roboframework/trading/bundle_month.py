@@ -10,7 +10,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -41,10 +41,14 @@ MIN_MONTH_DAYS = 15
 # @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
 MIN_TRADED_SHARE = (4, 5)
 
-# 시도 33을 바꾸는 조건을 지나지 못했다는 까닭의 이름(Experiments.md 5.7.1).
-REPLACEMENT_REASON = "may_not_replace_33"
+# 시도 33을 바꾸는 조건을 지나지 못했다는 까닭의 이름(Experiments.md 5.7.1). `<층>:<이름>`이다.
+REPLACEMENT_REASON = "prediction:may_not_replace_33"
 SIMPLE_RULE = "equal_weight"
 _LOOK_BACK_DAYS = 31
+# 이보다 앞의 해에 계좌를 받아들였다는 줄은 깨진 것이다. 이 틀이 쓰는 시세가 이 해부터다.
+_FIRST_YEAR = 2020
+# 조건 하나에 보이는 까닭의 수. 나머지는 `more:<수>`로 줄인다.
+_SHOWN_REASONS = 5
 _CLOSE_REASONS = ("declined", "lost")
 # 사람이 고르거나 다시 부른 것이라 기록의 문제가 아닌 상태.
 _NOT_PROBLEMS = {RunStatus.DONE.value, RunStatus.AUTO_OFF.value, RunStatus.HALTED.value}
@@ -171,9 +175,9 @@ def _same_choices(one: Bundle, other: Bundle) -> bool | None:
 def _same_policy(one: Bundle, other: Bundle) -> bool | None:
     if one.rule != other.rule:
         return False
-    if one.trial == other.trial:
-        return True
-    return None if one.setting is None or other.setting is None else one.setting == other.setting
+    if one.setting is not None and other.setting is not None:
+        return one.setting == other.setting
+    return True if one.trial == other.trial else None
 
 
 def enough_days(traded: int, days: int) -> bool:
@@ -187,13 +191,14 @@ def enough_days(traded: int, days: int) -> bool:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Qualification:
-    """그날 묶음의 자격. 모르면 is_qualified가 None이다. 까닭은 이름들이다.
+    """그날 묶음의 자격. 모르면 is_qualified가 None이다. reasons는 뚜렷이 모자란 것, unknown은 읽지 못한 쪽이다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
     """
 
     is_qualified: bool | None
     reasons: tuple[str, ...] = ()
+    unknown: tuple[str, ...] = ()
 
 
 def _not_known(*_: object) -> None:
@@ -456,20 +461,24 @@ class _Journal:
     runs: dict[str, _Run]
     # 문제를 푸는 것: 계좌 받아들이기와 탈 없이 끝난 회차의 (줄 번호, 날).
     cures: tuple[tuple[int, date], ...]
+    # 계좌를 처음 받아들인 날.
+    adopted_on: date
 
 
 def _read_journal(paths: AccountPaths) -> _Journal | None:
     """매매 기록의 회차들. 없거나 깨졌거나 모의 계좌의 것이 아니면 None(모름)이다."""
     try:
         records = OrderJournal(paths.folder).records()
-        mode, runs, cures = None, {}, []
+        mode, runs, cures, adopted_on = None, {}, [], None
         for number, record in enumerate(records):
             kind = record["type"]
             if kind not in RECORD_KINDS:
                 return None
             if kind == "adopted":
                 mode = record["snapshot"]["mode"]
-                cures.append((number, datetime.fromisoformat(record["at"]).astimezone(_SEOUL).date()))
+                day = datetime.fromisoformat(record["at"]).astimezone(_SEOUL).date()
+                cures.append((number, day))
+                adopted_on = adopted_on or day
             elif kind == "run_started":
                 run = _Run(record["run"], date.fromisoformat(record["day"]), finished_at=number)
                 runs[run.name] = run
@@ -490,7 +499,9 @@ def _read_journal(paths: AccountPaths) -> _Journal | None:
                     cures.append((number, run.day))
     except (JournalError, KeyError, TypeError, ValueError):
         return None
-    return _Journal(runs, tuple(cures)) if mode == "paper" else None
+    if mode != "paper" or adopted_on is None or adopted_on.year < _FIRST_YEAR:
+        return None
+    return _Journal(runs, tuple(cures), adopted_on)
 
 
 def _problems(journal: _Journal, days: Sequence[date], until: date | None) -> tuple[RecordProblem, ...]:
@@ -620,7 +631,10 @@ def count_month(sources: MonthSources, month: str, *, today: date) -> MonthRepor
     reasons = (*(("closed",) if is_closed else ()), *(f"lost:{item}" for item, answer in lost if answer))
     unknown = (*(("unknown",) if is_closed is None else ()), *(f"unknown:{item}" for item, answer in lost if answer is None))
     is_open = False if reasons else None if unknown else True
-    conditions = (*counted.conditions, Condition(name="not_closed", is_met=is_open, reasons=reasons or unknown))
+    conditions = tuple(
+        replace(item, reasons=_shortened(item.reasons))
+        for item in (*counted.conditions, Condition(name="not_closed", is_met=is_open, reasons=reasons or unknown))
+    )
     # 달력을 모르면 끝났는지도 모르므로 도는 중으로 보이지 않는다.
     status = _status(conditions, counted.has_ended or counted.trading_days is None)
     return MonthReport(
@@ -719,8 +733,11 @@ def _lost_before(
     """month 앞의 달 가운데 이 묶음이 견줌에서 진 달(참)과 졌는지 모르는 달(None). 사람이 닫기를 잊어도 막는다."""
     if journal is None:
         return [(month, None)]
-    found: list[tuple[str, bool | None]] = []
-    earlier = min((run.day.isoformat()[:7] for run in journal.runs.values()), default=month)
+    earlier = journal.adopted_on.isoformat()[:7]
+    # 받아들이기 앞에는 회차가 있을 수 없다. 있으면 언제부터 셀지 모르는 기록이다.
+    found: list[tuple[str, bool | None]] = [
+        (day, None) for day in sorted({run.day.isoformat()[:7] for run in journal.runs.values()}) if day < min(earlier, month)
+    ]
     while earlier < month:
         if _live(sources, earlier) != (True, None):  # 실전 묶음이 없던 달에는 질 수 없다
             counted = _count_alone(sources, journal, marks, earlier, today)
@@ -755,6 +772,10 @@ def _odd_runs(journal: _Journal | None, trading_days: Sequence[date] | None, mon
     found = []
     for run in () if journal is None else journal.runs.values():
         day = run.day.isoformat()
+        if run.name.endswith("-daily") and run.name != f"{day}-daily" and month in (day[:7], run.name[:7]):
+            # 이름의 날과 적힌 날이 다르다. 어느 날의 주문인지 모르므로 두 달 모두 모름이다.
+            found.append(f"wrong_day:{run.name.removesuffix('-daily')[:10]}")
+            continue
         if day[:7] != month:
             continue
         if run.name != f"{day}-daily":
@@ -827,22 +848,28 @@ def _all_days(days: Sequence[BundleDay]) -> Condition:
 
 
 def _qualified(sources: MonthSources, days: Sequence[BundleDay], change: BundleChange | None) -> Condition:
-    name, unknown = "qualified", False
+    name = "qualified"
     needs_replacement = FIRST_NEEDS_REPLACEMENT or change is not BundleChange.FIRST
     known = [item for item in days if item.bundle is not None]
+    unknown = [f"day:{item.day.isoformat()}" for item in days if item.targets == "unknown"]
     answers = (_ask(sources.qualify, {item.day: item.file for item in known}) or {}) if known else {}
     for item in known:
         found = answers.get(item.day)
-        reasons = () if found is None else tuple(found.reasons)
-        is_qualified = None if found is None else found.is_qualified
-        if not needs_replacement and is_qualified is False:
+        if found is None:
+            unknown.append(f"day:{item.day.isoformat()}")
+            continue
+        reasons, is_qualified = tuple(found.reasons), found.is_qualified
+        if not needs_replacement and is_qualified is False and REPLACEMENT_REASON in reasons:
             reasons = tuple(reason for reason in reasons if reason != REPLACEMENT_REASON)
-            is_qualified = found is not None and bool(found.reasons) and not reasons
+            # 그것만 모자랐어도 읽지 못한 쪽이 있으면 자격이 있는 것이 아니라 모름이다.
+            is_qualified = False if reasons else None if found.unknown else True
         if is_qualified is False:
             return Condition(name=name, is_met=False, reasons=(f"day:{item.day.isoformat()}", *reasons))
-        unknown = unknown or is_qualified is not True
-    unknown = unknown or not known or any(item.targets == "unknown" for item in days)
-    return Condition(name=name, is_met=None if unknown else True, reasons=("unknown",) if unknown else ())
+        if is_qualified is not True:
+            unknown += found.unknown or (f"day:{item.day.isoformat()}",)
+    if not known:
+        unknown.append("no_bundle")
+    return Condition(name=name, is_met=None if unknown else True, reasons=tuple(dict.fromkeys(unknown)))
 
 
 def _policy_allowed(bundle: Bundle | None) -> Condition:
@@ -926,6 +953,11 @@ def _ask(function: Callable[..., Any], *args: Any) -> Any:
         return function(*args)
     except Exception:  # noqa: BLE001 - 답을 얻지 못한 것은 아니요가 아니라 모름이다
         return None
+
+
+def _shortened(reasons: tuple[str, ...]) -> tuple[str, ...]:
+    rest = len(reasons) - _SHOWN_REASONS
+    return reasons if rest <= 0 else (*reasons[:_SHOWN_REASONS], f"more:{rest}")
 
 
 def _all(values: Iterable[bool | None]) -> bool | None:

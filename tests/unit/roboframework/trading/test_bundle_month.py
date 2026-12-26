@@ -7,16 +7,23 @@ import ast
 import hashlib
 import json
 import stat
+import subprocess
+import sys
+from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from roboframework.experiments.portfolio_choice import PortfolioChoice
 from roboframework.trading import bundle_month as bm
+from roboframework.trading import bundle_sources
 from roboframework.trading.accounts import AccountPaths
 from roboframework.trading.cli import main
 
 MONTH = "2027-03"  # 휴장일을 빼면 22거래일(3월 1일은 휴장)
+EXP1, EXP2 = "1" * 64, "2" * 64
 HOLIDAYS = {date(2027, 3, 1)}
 AFTER = date(2027, 4, 5)
 AT = datetime(2027, 4, 5, 3, 0, tzinfo=UTC)
@@ -55,7 +62,7 @@ class _Account:
 
     def targets(self, day: date, **changes: object) -> None:
         allocation = {"rule": "equal_weight", "trial": 7, "fingerprint": None, "weights": {"a": "0.5", "b": "0.5"}}
-        file = {"day": day.isoformat(), "attempt": 90, "experiment_id": "exp1", "chosen_by": "user",
+        file = {"day": day.isoformat(), "attempt": 90, "experiment_id": EXP1, "chosen_by": "user",
                 "allocation": allocation, "full_history": {"used": "full"}}  # fmt: skip
         for name, value in changes.items():
             target = allocation if name in allocation else file
@@ -240,7 +247,7 @@ def test_each_missed_day_has_its_cause(account: _Account) -> None:
 @pytest.mark.parametrize(
     ("changes", "reason"),
     [
-        ({"experiment_id": "exp2"}, "changed"),
+        ({"experiment_id": EXP2}, "changed"),
         ({"rule": "grpo"}, "changed"),
         ({"fingerprint": "f2"}, "model_changed"),
         ({"full_history": {"used": "tested"}}, "model_changed"),
@@ -406,13 +413,16 @@ def test_the_answers_to_the_three_questions_live_in_one_place(account: _Account,
         return _answer(False, *reasons)
 
     assert (bm.FIRST_NEEDS_REPLACEMENT, set(bm.COMPARED_CHANGES)) == (True, {"policy"})
-    assert _met(_count(account, qualify=only("may_not_replace_33")), "qualified") is False
+    assert _met(_count(account, qualify=only("prediction:may_not_replace_33")), "qualified") is False
     monkeypatch.setattr(bm, "FIRST_NEEDS_REPLACEMENT", False)
-    assert _met(_count(account, qualify=only("may_not_replace_33")), "qualified") is True
-    assert _met(_count(account, qualify=only("may_not_replace_33", "not_accepted")), "qualified") is False
+    assert _met(_count(account, qualify=only("prediction:may_not_replace_33")), "qualified") is True
+    assert _met(_count(account, qualify=only("prediction:may_not_replace_33", "prediction:not_accepted")), "qualified") is False
     assert _met(_count(account, qualify=only()), "qualified") is False
+    half = bm.Qualification(is_qualified=False, reasons=("prediction:may_not_replace_33",), unknown=("policy:allocations",))
+    report = _count(account, qualify=lambda files: dict.fromkeys(files, half))
+    assert _met(report, "qualified") is None and _why(report, "qualified") == ("policy:allocations",)
     live = bm.Bundle(experiment_id="old", rule="equal_weight", trial=7)
-    assert _met(_count(account, qualify=only("may_not_replace_33"), live=lambda month: live), "qualified") is False
+    assert _met(_count(account, qualify=only("prediction:may_not_replace_33"), live=lambda month: live), "qualified") is False
     monkeypatch.setattr(bm, "PAPER_POLICY_MAY_CHANGE", False)
     report = _count(account)
     assert _why(report, "policy_allowed") == ("waiting_for_answer",) and report.status is bm.MonthStatus.NOT_MET
@@ -437,7 +447,7 @@ def test_only_the_third_layer_is_compared_by_net_return(account: _Account) -> No
     account.fill(DAYS, rule="grpo", fingerprint="f1")
     _review(account)
     live = bm.Bundle.from_document(
-        {"experiment_id": "exp1", "rule": "equal_weight", "trial": 5, "choices": list(CHOICES.values()), "setting": None}
+        {"experiment_id": EXP1, "rule": "equal_weight", "trial": 5, "choices": list(CHOICES.values()), "setting": None}
     )
     for answer, status in ((True, "met"), (False, "lost"), (None, "unknown")):
         report = _count(account, live=lambda month: live, compare=lambda *_, value=answer: value)
@@ -462,7 +472,7 @@ def test_a_closed_bundle_stays_closed_under_a_new_number(account: _Account) -> N
     assert _count(account).status is bm.MonthStatus.CLOSED
     account.fill(DAYS, trial=8, fingerprint="f9")
     assert _count(account).status is bm.MonthStatus.UNKNOWN and _met(_count(account), "not_closed") is None
-    account.fill(DAYS, experiment_id="exp2")
+    account.fill(DAYS, experiment_id=EXP2)
     assert _count(account).status is bm.MonthStatus.MET
     with pytest.raises(bm.BundleMonthError, match="not known"):
         bm.close_bundle(
@@ -518,6 +528,7 @@ def test_the_command_counts_and_marks_without_the_broker(account: _Account, tmp_
     for argv in (("close",), ("status", "--month", "2027-3"), ("status", "--month", "2027-05"), ("status", "--reason", "x")):
         assert call(*argv) == 2
     assert call("status", environ={"ROBOFRAMEWORK_TRADING_DIR": str(account.paths.folder)}) == 2
+    assert call("status", environ={**env, "ROBOFRAMEWORK_CONFIRMATION_DIR": "ledger"}) == 2
 
 
 def test_counting_never_reaches_the_broker_or_the_switch() -> None:
@@ -545,7 +556,7 @@ def test_counting_never_reaches_the_broker_or_the_switch() -> None:
 
 
 _LIVE = bm.Bundle.from_document(
-    {"experiment_id": "exp1", "rule": "equal_weight", "trial": 5, "choices": list(CHOICES.values()), "setting": None}
+    {"experiment_id": EXP1, "rule": "equal_weight", "trial": 5, "choices": list(CHOICES.values()), "setting": None}
 )
 
 
@@ -566,7 +577,7 @@ def test_a_run_outside_the_morning_round_makes_the_month_unknown(account: _Accou
         reason = "not_trading_day:2027-03-06"
     report = _count(account)
     assert _why(report, "one_bundle") == (reason,) and report.status is bm.MonthStatus.UNKNOWN
-    account.targets(DAYS[9], experiment_id="exp2")
+    account.targets(DAYS[9], experiment_id=EXP2)
     assert _met(_count(account), "one_bundle") is False
 
 
@@ -616,7 +627,7 @@ def test_a_lost_bundle_stays_closed_when_nobody_closes_it(account: _Account) -> 
     assert april_after(False, live=not_known).status is bm.MonthStatus.UNKNOWN
     march = _count(account, live=lambda month: _LIVE, compare=lambda *_: False)
     assert march.status is bm.MonthStatus.LOST and march.has_lost
-    account.targets(DAYS[9], experiment_id="exp2")
+    account.targets(DAYS[9], experiment_id=EXP2)
     assert april_after(False).status is bm.MonthStatus.MET
 
 
@@ -684,9 +695,278 @@ def test_the_close_command_records_a_loss(account: _Account, tmp_path: Path, mon
     env = {"ROBOFRAMEWORK_TRADING_DIR": str(account.paths.folder), "ROBOFRAMEWORK_MARKET_HOLIDAYS": str(holidays)}
     for won, reason in ((True, "declined"), (False, "lost")):
         given = _sources(account, live=lambda month: _LIVE, compare=lambda *_, value=won: value)
-        monkeypatch.setattr(bm, "MonthSources", lambda given=given, **_: given)
+        monkeypatch.setattr(bundle_sources, "month_sources", lambda *_, given=given: given)
         assert main(["bundle", "close", "--month", MONTH], environ=env, clock=lambda: AT) == 0
         monkeypatch.undo()
         monkeypatch.setattr(bm, "PAPER_POLICY_MAY_CHANGE", True)
         assert json.loads(account.paths.bundle_month_file.read_text())["reason"] == reason
         account.paths.bundle_month_file.unlink()
+
+
+def test_a_morning_round_with_another_day_is_unknown_in_both_months(account: _Account) -> None:
+    """아침의 회차인데 이름의 날과 적힌 날이 다르면 어느 날의 주문인지 몰라 두 달 모두 모름이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    april = _trading_days("2027-04")
+    account.fill(DAYS[:-1])
+    account.targets(DAYS[-1])
+    account.write("run_started", DAYS[-1], run=f"{DAYS[-1].isoformat()}-daily", day=april[0].isoformat())
+    account.write("run_finished", DAYS[-1], run=f"{DAYS[-1].isoformat()}-daily", status="done", placed=0)
+    account.fill(april)
+    for month in (MONTH, "2027-04"):
+        report = _count(account, date(2027, 5, 10), month)
+        assert _why(report, "one_bundle") == (f"wrong_day:{DAYS[-1].isoformat()}",)
+        assert _met(report, "one_bundle") is None
+
+
+def test_earlier_months_start_when_the_account_was_first_adopted(account: _Account) -> None:
+    """앞의 달은 계좌를 처음 받아들인 달부터 세고, 까닭은 다섯까지만 보인다. 받아들이기 앞의 회차가 있으면 모름이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    asked: list[str] = []
+
+    def live(month: str) -> bm.Bundle | None:
+        asked.append(month)
+        return None
+
+    account.fill(DAYS)
+    assert _met(_count(account, live=live), "not_closed") is True
+    assert set(asked) == {"2027-01", "2027-02", "2027-03"}
+    broken = _count(account, choices=lambda file: None)
+    assert len(_why(broken, "one_bundle")) == 6 and _why(broken, "one_bundle")[-1] == "more:17"
+    account.write("adopted", AFTER, snapshot={"mode": "paper"})
+    asked.clear()
+    assert _met(_count(account, live=live), "not_closed") is True and "2027-01" in asked
+    account.run(date(2026, 12, 1))
+    assert _why(_count(account), "not_closed") == ("unknown:2026-12",)
+
+
+_RULE = {"rule": "equal_weight", "values": {}, "rebalance_days": 5, "settings_days": 60, "setting_id": None, "predictions": None}
+# 처음의 셋 가운데 둘. 값은 진짜 전략의 기본값이라 처음 정한 값(FIRST_STRATEGIES)과 같아야 2층의 합격 없이 자격이 있다.
+_FULL = {
+    name: {**PortfolioChoice(strategy=strategy).resolved(), "candidate_id": None}
+    for name, strategy in (("a", "low_volatility"), ("b", "market_wide"))
+}
+
+
+def _joined(account: _Account, root: Path, *, ledgers: bool = True) -> bm.MonthSources:
+    for name in ("journal", "allocations", "one", "two", "locked"):
+        (root / name).mkdir(exist_ok=True)
+    env = {"ROBOFRAMEWORK_JOURNAL_DIR": str(root / "journal")}
+    if ledgers:
+        env |= {"ROBOFRAMEWORK_CONFIRMATION_DIR": str(root / "one"), "ROBOFRAMEWORK_HOLDOUT_DIR": str(root / "locked"),
+                "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR": str(root / "two")}  # fmt: skip
+    return bundle_sources.month_sources(account.paths, _Calendar(), env)
+
+
+def _allocation(**changes: object) -> dict[str, object]:
+    return {"rule": "equal_weight", "trial": 7, "fingerprint": None, "weights": {"a": "0.5", "b": "0.5"},
+            "choices": _FULL, "rule_setting": _RULE, **changes}  # fmt: skip
+
+
+def test_the_present_paper_account_is_not_qualified(account: _Account, tmp_path: Path) -> None:
+    """지금의 모의 계좌(시도 33, 강화학습의 운용 시도 3, 선택을 적지 않은 목표 파일)는 빈 장부로도 자격 없음이다. 장부를 주지
+    않아도 모든 날로 배우지 않은 것은 뚜렷하다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    old = {"rule": "grpo", "trial": 3, "fingerprint": "f1", "weights": {"a": "0.5", "b": "0.5"}}
+    account.fill(DAYS, attempt=33, allocation=old, full_history=None)
+    for ledgers in (True, False):
+        report = bm.count_month(_joined(account, tmp_path, ledgers=ledgers), MONTH, today=AFTER)
+        assert report.status is bm.MonthStatus.NOT_MET and _met(report, "qualified") is False
+        assert "prediction:not_full_history" in _why(report, "qualified")
+        assert ("prediction:not_accepted" in _why(report, "qualified")) is ledgers
+        assert _met(report, "one_bundle") is None
+
+
+def test_the_joined_answers_come_from_the_experiments(account: _Account, tmp_path: Path, monkeypatch) -> None:
+    """이은 뒤에는 목표 파일의 선택과 설정으로 묶음을 가르고 실험 쪽의 답으로 자격을 본다. 장부를 읽지 못하거나, 답이 하루 빠지거나,
+    선택을 적지 않은 날이 하루라도 있으면 지켰음이 아니다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    from roboframework.experiments import candidates
+
+    account.fill(DAYS, allocation=_allocation())
+    sources = _joined(account, tmp_path)
+    bm.mark_fills_reviewed(sources, MONTH, at=AT)
+
+    def status() -> bm.MonthStatus:
+        return bm.count_month(sources, MONTH, today=AFTER).status
+
+    assert status() is bm.MonthStatus.NOT_MET  # 진짜 판정: 합격이 없다
+    unknown = bm.count_month(_joined(account, tmp_path, ledgers=False), MONTH, today=AFTER)
+    assert _met(unknown, "qualified") is None and unknown.status is bm.MonthStatus.UNKNOWN
+    assert _why(unknown, "qualified") == ("prediction:prediction_confirmations", "policy:allocations")
+
+    asked: list[dict] = []
+
+    def judge(_: object, bundles: dict) -> dict:
+        asked.append(bundles)
+        return {day: candidates.Eligibility(is_qualified=True, shortfalls=()) for day in bundles}
+
+    monkeypatch.setattr(candidates, "judge_bundles", judge)
+    assert status() is bm.MonthStatus.MET
+    assert [*asked[-1]] == DAYS and asked[-1][DAYS[0]].experiment_id == EXP1
+    # 번호만 바뀌면 같은 묶음이고, 설정이 바뀌면 번호가 같아도 다른 묶음이다.
+    account.targets(DAYS[9], allocation=_allocation(trial=8))
+    assert status() is bm.MonthStatus.MET
+    account.targets(DAYS[9], allocation=_allocation(rule_setting={**_RULE, "rebalance_days": 6}))
+    assert status() is bm.MonthStatus.NOT_MET
+    # 시험 중이면 뺀 쪽을 본다.
+    trying = _allocation(
+        choices={**_FULL, "c": _FULL["a"]}, choices_without_trial=_FULL, exploration={"trial": "c", "entered_on": "2027-03-10"})
+    account.targets(DAYS[9], allocation=trying)
+    assert status() is bm.MonthStatus.MET
+    account.targets(DAYS[9], allocation={name: value for name, value in _allocation().items() if name != "choices"})
+    assert status() is bm.MonthStatus.UNKNOWN
+    account.targets(DAYS[9], allocation=_allocation(choices={}))  # 비중에 있는 이름의 선택이 없다
+    assert status() is bm.MonthStatus.UNKNOWN and DAYS[9] not in asked[-1]
+
+
+def test_both_sides_agree_on_the_same_bundle(account: _Account, tmp_path: Path) -> None:
+    """같은 묶음인지의 답이 실험 쪽의 Bundle.is_same과 같다. 이름표와 차례는 양쪽 다 보지 않는다. 뜻이 다른 것은 배운 길이뿐이고(여기서는
+    같은 묶음), 새 칸이 없는 옛 파일에서 모름과 뚜렷한 답이 갈리는 곳이 둘 있다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    from roboframework.experiments.candidates import read_bundle
+
+    sources = _joined(account, tmp_path)
+    other = {**_FULL, "a": {**_FULL["a"], "parameters": {"slots": "30"}}}
+    confirmed = {**_FULL, "a": {**_FULL["a"], "candidate_id": "c" * 64}}
+    files = [
+        {"day": "2027-03-02", "attempt": 90, "chosen_by": "user", "experiment_id": experiment, "full_history": {"used": "full"},
+         "allocation": _allocation(**changes)}
+        for experiment, changes in (
+            (EXP1, {}), (EXP2, {}), (EXP1, {"trial": 8}), (EXP1, {"choices": other}), (EXP1, {"choices": confirmed}),
+            (EXP1, {"weights": {"x": "0.5", "y": "0.5"}, "choices": {"x": _FULL["a"], "y": _FULL["b"]}}),
+            (EXP1, {"choices": {"a": _FULL["b"], "b": _FULL["a"]}}), (EXP1, {"choices": {**_FULL, "c": _FULL["a"]}}),
+            (EXP1, {"rule_setting": {**_RULE, "settings_days": 61}}),
+            (EXP1, {"rule": "grpo", "rule_setting": {**_RULE, "rule": "grpo"}}))
+    ]  # fmt: skip
+    for one in files:
+        for two in files:
+            mine = bm.same_bundle(bm.read_bundle(one, sources), bm.read_bundle(two, sources))
+            assert mine is read_bundle(one).is_same(read_bundle(two))
+
+    def answers(two: dict) -> tuple[bool | None, bool | None]:
+        mine = bm.same_bundle(bm.read_bundle(files[0], sources), bm.read_bundle(two, sources))
+        return mine, read_bundle(files[0]).is_same(read_bundle(two))
+
+    def without(*names: str, **changes: object) -> dict:
+        return {**files[0], "allocation": {k: v for k, v in _allocation(**changes).items() if k not in names}}
+
+    assert answers(files[2]) == answers(files[5]) == answers(files[6]) == (True, True)
+    assert answers({**files[0], "full_history": {"used": "tested"}}) == (True, False)
+    assert answers(without("choices")) == answers(without("rule_setting", trial=8)) == (None, None)
+    assert answers(without("rule_setting")) == (True, None)
+    assert answers(without("choices", weights={"a": "1"})) == (None, False)
+
+
+def _learned(names: tuple[str, str], *, trial: int = 7, written: bool = False, **changes: object) -> dict[str, object]:
+    """진짜 운용 설정으로 만든 강화학습의 `allocation`. written이면 기본값과 같은 값을 글로 적은 설정이다."""
+    from roboframework.experiments.allocation import AllocationSetting
+    from roboframework.experiments.targets import ChosenPolicy, _rule_setting
+
+    picked = [PortfolioChoice(strategy="low_volatility"), PortfolioChoice(strategy="market_wide")]
+    if written:
+        picked = [PortfolioChoice(strategy=item.strategy, settings=dict(item.build(1).settings)) for item in picked]
+        assert picked[0].settings
+    setting = AllocationSetting(rule="grpo", portfolios=dict(zip(names, picked, strict=True)), **changes)  # type: ignore[arg-type]
+    policy = ChosenPolicy(trial=trial, setting=setting, fingerprint="f1", learned_on={"attempt": 90, "experiment_id": EXP1})
+    return {"rule": "grpo", "trial": trial, "fingerprint": "f1", "weights": dict.fromkeys(names, "0.5"),
+            "choices": setting.choices(), "rule_setting": _rule_setting(policy)}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("changes", "same"),
+    [
+        ({"trial": 8}, True),
+        ({"trial": 8, "seed": 5}, True),
+        ({"trial": 8, "written": True}, True),
+        ({"trial": 8, "names": ("x", "y")}, True),
+        ({"trial": 8, "names": ("y", "x")}, True),
+        ({"trial": 8, "rebalance_days": 6}, False),
+        ({"trial": 8, "values": {"steps": "3"}}, False),
+        ({"trial": 8, "risk_aversion": 3.0}, False),
+    ],
+)
+def test_a_learned_policy_is_the_same_bundle_whatever_it_is_called(
+    account: _Account, tmp_path: Path, changes: dict, same: bool
+) -> None:
+    """진짜 운용 설정에서 낸 강화학습의 묶음은 번호, 씨앗, 이름표가 바뀌거나 기본값을 글로 적어도 같은 묶음이고, 주기나 값이나 위험
+    회피가 바뀌면 다른 묶음이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    sources = _joined(account, tmp_path)
+    given = {"names": ("a", "b"), **changes}
+
+    def read(allocation: Mapping[str, object]) -> bm.Bundle:
+        file = {"day": "2027-03-02", "attempt": 90, "chosen_by": "user", "experiment_id": EXP1,
+                "full_history": {"used": "full"}, "allocation": allocation}  # fmt: skip
+        return bm.read_bundle(file, sources)
+
+    assert bm.same_bundle(read(_learned(("a", "b"))), read(_learned(**given))) is same
+
+
+@pytest.mark.parametrize("changes", [{"names": ("x", "y")}, {"names": ("a", "b"), "written": True}, {"names": ("a", "b"), "seed": 5}])
+def test_a_lost_policy_does_not_come_back_under_other_names(
+    account: _Account, tmp_path: Path, monkeypatch, changes: dict
+) -> None:
+    """3월에 진 강화학습 묶음은 닫지 않아도, 4월에 새 번호와 새 이름표로(또는 기본값을 글로 적거나 씨앗만 바꿔) 돌아오면 `closed`다.
+    진짜로 다른 설정이면 막지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    from roboframework.experiments import candidates
+
+    monkeypatch.setattr(candidates, "judge_bundles", lambda _, bundles: {
+        day: candidates.Eligibility(is_qualified=True, shortfalls=()) for day in bundles})  # fmt: skip
+    april = _trading_days("2027-04")
+    account.fill(DAYS, allocation=_learned(("a", "b")))
+    account.fill(april, allocation=_learned(trial=8, **changes))
+    sources = _joined(account, tmp_path)
+    file = json.loads((account.paths.service_targets_dir / f"{DAYS[0].isoformat()}.json").read_text())
+    live = replace(bm.read_bundle(file, sources), rule="equal_weight", trial=1, setting=None)
+    sources = replace(sources, live=lambda month: live, compare=lambda _live, _bundle, month: month != MONTH)
+    late = datetime(2027, 5, 10, 3, 0, tzinfo=UTC)
+    bm.mark_fills_reviewed(sources, "2027-04", at=late)
+
+    def april_status() -> tuple[bm.MonthStatus, tuple[str, ...]]:
+        report = bm.count_month(sources, "2027-04", today=late.date())
+        return report.status, _why(report, "not_closed")
+
+    assert bm.count_month(sources, MONTH, today=late.date()).status is bm.MonthStatus.LOST
+    assert april_status() == (bm.MonthStatus.CLOSED, ("lost:2027-03",))
+    for day in april:
+        account.targets(day, allocation=_learned(("a", "b"), trial=9, rebalance_days=6))
+    assert april_status() == (bm.MonthStatus.MET, ())
+
+
+def test_an_impossible_year_of_adoption_is_a_broken_record(account: _Account) -> None:
+    """계좌를 받아들인 해가 말이 안 되면(`0026`) 수만 달을 세지 않고 깨진 기록으로 본다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    account.fill(DAYS)
+    text = account.paths.journal_file.read_text()
+    account.paths.journal_file.write_text(text.replace("2027-01-04T", "0026-01-04T", 1))
+    asked: list[str] = []
+    report = _count(account, live=asked.append)
+    assert report.to_document()["traded_days"] is None and set(asked) == {MONTH}
+
+
+def test_the_daily_round_never_loads_the_experiments() -> None:
+    """매매 명령과 매매 서비스를 올려도 실험 쪽과 그것을 잇는 모듈이 올라오지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    code = ("import sys, roboframework.trading.cli, roboframework.services.trading; "
+            "print([m for m in sys.modules if m.startswith('roboframework.experiments') or 'bundle' in m])")  # fmt: skip
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "[]"

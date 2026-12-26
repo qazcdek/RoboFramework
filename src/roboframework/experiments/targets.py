@@ -181,6 +181,12 @@ class ChosenPolicy:
     files: Mapping[str, bytes] | None = None
     fingerprint: str | None = None
     learned_on: Mapping[str, object] | None = None
+    # 운용 시도가 배운 설정의 policy_id. 탐색 자리가 포트폴리오를 바꿔도 그대로다.
+    base_id: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.base_id:
+            object.__setattr__(self, "base_id", self.setting.policy_id)
 
 
 def choose_policy(
@@ -518,6 +524,9 @@ def make_daily_targets(
                 "fold": policy.fold,
                 "fingerprint": policy.fingerprint,
                 "learned_on": None if policy.learned_on is None else dict(policy.learned_on),
+                "rule_setting": _rule_setting(policy),
+                "choices": policy.setting.choices(),
+                **({} if policy.setting.trial is None else {"choices_without_trial": policy.setting.without_trial().choices()}),
                 **outcome["allocation"],
                 **explored,
             },
@@ -632,6 +641,19 @@ def _save_days(book: TargetsBook, outcome: dict[str, object]) -> dict[str, objec
         except (OSError, ValueError) as error:
             problem = _describe(error)
     return {"exploration": {**found, "days_saved": problem is None, "days_problem": problem}}
+
+
+def _rule_setting(policy: ChosenPolicy) -> dict[str, object]:
+    """3층의 규칙이나 정책의 설정. 운용 시도의 번호가 달라도 설정이 같으면 같은 값이다."""
+    setting, learned = policy.setting, policy.learned_on
+    return {
+        "rule": setting.rule,
+        "values": dict(setting.values),
+        "rebalance_days": setting.rebalance_days,
+        "settings_days": setting.settings_days,
+        "setting_id": None if learned is None else policy.base_id,
+        "predictions": None if learned is None else learned["experiment_id"],
+    }
 
 
 def _explored(policy: ChosenPolicy, allocations: ExperimentJournal) -> ChosenPolicy:

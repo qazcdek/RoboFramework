@@ -467,6 +467,16 @@
   - 3층의 줄에만 `in_use_number`(그 후보의 시도 가운데 지금 쓰는 번호)가 있다. 같은 설정을 다시 돌렸으면 `number`와 다르므로, 지금 쓰는 번호로는 이것을 보인다. `null`은 `unreadable`에 `targets`가 있으면 모름이고 없으면 쓰지 않는 것이다.
 - `unreadable`의 `broken_records`와 `unmatched_records`는 `count`개만 모르는 것이라 그 층의 줄은 보인다. 그래도 "할 일 없음"은 아니다. `unmatched_records`(어느 정책의 것인지 모르는 두 구간 시험)가 있으면 새 두 구간 시험을 권하지 않는다.
 - `next`의 `uses`가 `null`이면 확인이나 잠근 시험의 자리를 쓰지 않는 일이다. `record_locked_test`는 이미 끝난 2층의 잠근 시험을 옮기기만 하므로 "잠근 시험을 한 번 더 씀"으로 보이지 않는다.
+- **모르는 이름을 만나도 숨기지 않는다.** `unqualified`와 `blocked`의 까닭, `failed_conditions`, `unreadable`의 이름은 엔진이 판을 올리지 않고 더할 수 있다. 화면은 아는 이름은 우리말로 바꾸고, 모르는 이름은 받은 글 그대로 보인다. 줄을 빼거나 "까닭 없음", "자격 있음"으로 보이지 않는다. `unqualified`가 `[]`일 때만 자격이 있는 것이다.
+- **`unqualified`에 새로 나오는 까닭 셋.** 모두 "지금의 묶음은 실제 돈의 자격이 없음"이다. 정확한 조건은 [Experiments.md 5.7.2](Experiments.md#572-묶음의-자격을-날마다-보기)에 있다.
+
+  | `reason` | 층 | 뜻 |
+  | --- | --- | --- |
+  | `needs_review` | `portfolio` | 예측을 쓰는 합격 전략인데, 지금 1층의 예측으로는 확인도 다시 보기도 지나지 않음 |
+  | `rules_changed` | `portfolio` | 합격한 뒤에 전략의 규칙이나 값이 바뀌어, 지금 돌리는 것이 합격한 그 전략이 아님 |
+  | `other_predictions` | `policy` | 강화학습 정책이 지금 1층과 다른 예측으로 배웠거나 시험한 것임 |
+
+  `needs_review`와 `rules_changed`는 `blocked`의 `why`에도 있는 이름이다. 그곳에서는 "그 일을 지금 할 수 없음"이므로 글을 따로 둔다. 처음의 세 전략도 값을 하나라도 바꾸면 2층의 `not_accepted`가 나온다.
 - 읽지 못한 쪽이 있어도 **HTTP 200**이다. 오류 코드로는 알 수 없다.
 - 응답에 경로가 없다. `next`의 `commands`에 있는 대문자 자리(`JOURNAL_DIR` 따위)는 사람이 바꿔 넣고, `fill_in`이 그 뜻이다.
 - 확인과 잠근 시험의 크기는 어느 칸에도 없다. `choosing.value`는 고르기의 값이라 부풀어 있으므로 `note`와 함께 보인다. 층의 차례는 받은 대로 두고 화면이 다시 줄을 세우지 않는다. 3층은 강화학습(`candidates`)과 배우지 않는 규칙(`simple_rules`)의 줄이 따로이고 섞지 않는다.

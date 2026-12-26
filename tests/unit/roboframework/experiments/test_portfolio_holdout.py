@@ -441,13 +441,15 @@ class TestResultToSlot:
         whole = json.loads((ready.root / "layer2" / f"{ID}.json").read_text(encoding="utf-8"))
         path = ready.root / "layer2" / f"{'7' * 64}.json"
         whole |= {"candidate_id": "7" * 64, "started_at": (NOW + timedelta(minutes=1)).isoformat()}
-        for name, bad in (("resolved", None), ("provisional", None), ("provisional", 3)):
+        for name, bad in (("resolved", None), ("provisional", None), ("provisional", 3), ("provisional", "\ud800")):
             portfolio = whole["portfolio"] | {"kind": "review", name: bad}
             if bad is None:
                 del portfolio[name]
             path.write_text(json.dumps(whole | {"portfolio": portfolio}), encoding="utf-8")
             assert self._run(ready) == 2
-            assert name in capsys.readouterr().err and not (ready.root / "holdout").exists()
+            shown = capsys.readouterr().err
+            assert "codec" not in shown and (name in shown or "UTF-8" in shown)
+            assert not (ready.root / "holdout").exists()
         # 전략을 풀지 못하는 다시 보기는 ID로만 찾으므로 이 후보의 시험을 막지 않는다.
         portfolio = whole["portfolio"] | {"kind": "review", "choice": {}}
         path.write_text(json.dumps(whole | {"portfolio": portfolio}), encoding="utf-8")
@@ -468,6 +470,7 @@ class TestResultToSlot:
         whole = json.loads(path.read_text(encoding="utf-8"))
         cells = [
             ("name", 3), ("name", None), ("name", " "), ("name", "\ud800"), ("provisional", "\ud800"),
+            ("predictions", "\ud800"), ("left", "\ud800"),
             ("chosen_on", "2099-01-01"), ("chosen_on", 3), ("trial_count", "3"), ("rebalance_days", 0), ("choice", {}),
             *((name, "missing") for name in (
                 "name", "choice", "resolved", "existing", "predictions", "rules_version", "chosen_on", "trial_count",
@@ -481,7 +484,7 @@ class TestResultToSlot:
             path.write_text(json.dumps(whole | {"portfolio": portfolio}), encoding="utf-8")
             assert self._run(ready) == 2, (name, bad)
             shown = capsys.readouterr()
-            assert shown.err and "Traceback" not in shown.err and shown.out == ""
+            assert "error: " in shown.err and "Traceback" not in shown.err and "codec" not in shown.err and shown.out == ""
             assert not (ready.root / "holdout").exists(), (name, bad)
             assert (slot.read_bytes() if slot.exists() else None) == before
 

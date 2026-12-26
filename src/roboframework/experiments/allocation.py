@@ -104,6 +104,9 @@ _WORD_VALUES = {
 # 학습 고리와 워크포워드 시험의 수(E796). 모두 1 이상의 정수다.
 _COUNTS = ("rounds", "episode_days", "validation_days", "validation_starts", "patience", "folds")
 
+# policy_id를 셈하는 방법의 판. 방법을 바꾸면 끝의 수를 올린다. 그러면 모든 ID가 바뀐다.
+_POLICY_ID_FORMAT = "roboframework.policy-setting-id/1"
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AllocationSetting:
@@ -190,6 +193,23 @@ class AllocationSetting:
         del content["seed"]
         return _digest(content)
 
+    @property
+    def policy_id(self) -> str:
+        """포트폴리오의 이름과 차례, 값을 적은 법, 씨앗, 탐색 자리의 줄을 뺀 내용으로 계산한 64자 16진수.
+
+        @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
+        """
+        content = {
+            "format": _POLICY_ID_FORMAT,
+            "rule": self.rule,
+            "values": dict(self.values),
+            "portfolios": sorted((choice.resolved() for choice in self.portfolios.values()), key=_canonical),
+            "rebalance_days": self.rebalance_days,
+            "settings_days": self.settings_days,
+            "risk_aversion": self.risk_aversion,
+        }
+        return _digest(content)
+
     def build_rule(
         self, trading_days: Sequence[date] | None = None, today: Callable[[], date] | None = None
     ) -> AllocationRule:
@@ -220,6 +240,17 @@ class AllocationSetting:
         if found is None or found.left is None or found.left_portfolio is None:
             return self.portfolios
         return MappingProxyType(dict(sorted({**self.portfolios, found.left: found.left_portfolio}.items())))
+
+    def choices(self) -> dict[str, dict[str, object]]:
+        """포트폴리오마다 전략과 모든 값, 2층 확인을 거쳐 들어왔으면 그 후보 ID(처음부터 있던 것은 None).
+
+        @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
+        """
+        lines = {} if self.exploration is None else self.exploration.lines
+        return {
+            name: {**choice.resolved(), "candidate_id": lines[name].review_id if name in lines else None}
+            for name, choice in self.portfolios.items()
+        }
 
     def without_trial(self) -> "AllocationSetting":
         """뺀 쪽: 후보가 들어오기 바로 앞의 운용 설정. 시험 중이 아니면 이 설정 그대로다."""
@@ -636,6 +667,9 @@ def _integer(text: str, name: str) -> int:
     return int(number)
 
 
+def _canonical(content: Mapping[str, object]) -> str:
+    return json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def _digest(content: Mapping[str, object]) -> str:
-    text = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256(_canonical(content).encode("utf-8")).hexdigest()

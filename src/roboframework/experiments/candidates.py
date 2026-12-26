@@ -5,18 +5,18 @@
 @doc: knowledge/semantic/design/Experiments.md#571-후보를-한눈에-보는-자료
 """
 
+import copy
 import json
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from roboframework.backtest import HoldoutAttempt, HoldoutLedger, ResearchSettings, quarter_of
 from roboframework.market import Market, require_aware
-from roboframework.models import PORTFOLIO_RULES_VERSION
 
 from .acceptance import CRITERIA, PORTFOLIO_CRITERIA, AcceptanceCriteria, may_enter
 from .allocation import AllocationSetting, excess_t
@@ -32,15 +32,23 @@ from .gate1 import GATE1_FILE
 from .journal import Attempt, AttemptStatus, ExperimentJournal
 from .policy_test import DEPLOY_FILE, POLICY_MODEL_NAME, TEST_FILE, PolicyTestRequest
 from .portfolio_choice import PortfolioChoice
-from .portfolio_confirmation import portfolio_chance_of_luck
+from .portfolio_confirmation import is_same_strategy, portfolio_chance_of_luck
 from .trade_gate import TrainingNotAllowed, require_trade_gate
 
 # 층마다 관문 1을 지난 것 가운데 보일 수. 확인이나 시험을 한 것은 이 수와 관계없이 모두 보인다.
 # @doc: knowledge/semantic/design/Experiments.md#571-후보를-한눈에-보는-자료
 SHOWN_CANDIDATES = 20
-# 2층의 합격 없이도 처음 실제 돈의 묶음에 들 수 있는 처음의 세 전략(Portfolio.md 5.1~5.3).
+_BAND = {"band_lower": "0.5", "band_upper": "2", "rebalance": "band", "speed": "1"}
+# 2층의 합격 없이도 처음 실제 돈의 묶음에 들 수 있는 처음의 세 전략(Portfolio.md 5.1~5.3)과 처음 정한 값. 값이 하나라도
+# 다르면 2층 합격이 있어야 한다. 전략의 기본값이 바뀌어도 이 값은 따라 바꾸지 않는다.
 # @doc: knowledge/semantic/design/Experiments.md#571-후보를-한눈에-보는-자료
-FIRST_STRATEGIES = ("cost_aware_top_equal", "low_volatility", "market_wide")
+FIRST_STRATEGIES: Mapping[str, Mapping[str, object]] = {
+    "cost_aware_top_equal": {
+        "parameters": {"slots": "20"}, "settings": _BAND | {"exit_rank_multiple": "2", "uncalibrated": "rank_only"},
+    },
+    "low_volatility": {"parameters": {"slots": "20"}, "settings": _BAND | {"exit_rank_multiple": "2"}},
+    "market_wide": {"parameters": {}, "settings": _BAND},
+}  # fmt: skip
 _TARGETS_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
 _CONDITION = re.compile(r"[a-z0-9_]+")
 _INFLATED = "the value of selected candidates, so it is inflated"
@@ -68,9 +76,93 @@ _MAX_SEED_COUNT = 1000
 # 강화학습과 견주는 단순한 규칙 둘(5.5의 excess_rule).
 _SIMPLE_RULES = ("equal_weight", "inverse_volatility")
 # 끝나지 않은 2층의 잠근 시험을 죽은 것으로 보고 같은 명령을 권할 때까지의 시간. 도는 중이면 명령이 거절한다.
+# 끝난 때가 없는 기록도 시작한 뒤 이만큼이면 끝난 것으로 본다(5.7.2).
 _DEAD_AFTER = timedelta(days=1)
 
 type Gates = list[dict[str, Any]]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BundlePortfolio:
+    """묶음의 포트폴리오 하나: 전략과 모든 값(글), 2층 확인을 거쳐 들어왔으면 그 후보 ID.
+
+    @doc: knowledge/semantic/design/Experiments.md#572-묶음의-자격을-날마다-보기
+    """
+
+    strategy: str
+    parameters: Mapping[str, object]
+    settings: Mapping[str, object]
+    candidate_id: str | None = None
+
+    @property
+    def resolved(self) -> dict[str, object]:
+        """2층 확인 장부의 `resolved`와 견줄 값."""
+        return {"strategy": self.strategy, "parameters": dict(self.parameters), "settings": dict(self.settings)}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Bundle:
+    """실제 돈에 함께 가는 것: 1층의 실험과 배운 날들, 포트폴리오들, 3층의 운용 시도와 규칙과 그 설정.
+
+    is_full_history는 모든 날로 배운 모델, is_reverted는 그러다 시험한 길이로 돌아간 모델이다. 포트폴리오의 값이나,
+    trial이 있는데 rule_setting이 None이면 그날의 선택과 설정을 모른다.
+
+    @doc: knowledge/semantic/design/Experiments.md#572-묶음의-자격을-날마다-보기
+    """
+
+    attempt: int | None
+    experiment_id: str | None
+    is_full_history: bool
+    portfolios: Mapping[str, BundlePortfolio | None]
+    trial: int | None
+    rule: str | None
+    rule_setting: Mapping[str, object] | None = None
+    is_reverted: bool = False
+
+    def is_same(self, other: "Bundle") -> bool | None:
+        """같은 묶음이면 참, 다르면 거짓, 옛 파일이라 모르면 None. 시도의 번호, 포트폴리오의 이름과 차례, 후보 ID는 보지 않는다.
+
+        @doc: knowledge/semantic/design/Experiments.md#572-묶음의-자격을-날마다-보기
+        """
+        choices = [
+            None if None in items else sorted(json.dumps(item.resolved, sort_keys=True) for item in items)  # type: ignore[union-attr]
+            for items in (list(self.portfolios.values()), list(other.portfolios.values()))
+        ]
+        settings = (self.rule_setting, other.rule_setting)
+        if (
+            (self.experiment_id, self.is_full_history, self.is_reverted, self.trial is None, self.rule)
+            != (other.experiment_id, other.is_full_history, other.is_reverted, other.trial is None, other.rule)
+            or len(self.portfolios) != len(other.portfolios)
+            or (None not in choices and choices[0] != choices[1])
+            or (None not in settings and settings[0] != settings[1])
+        ):
+            return False
+        is_unknown = None in choices or (self.trial is not None and None in settings)
+        return None if is_unknown else True
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Shortfall:
+    """자격이 모자란 까닭 하나. reason이 unknown이면 source가 읽지 못한 쪽의 이름이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#572-묶음의-자격을-날마다-보기
+    """
+
+    layer: str
+    name: str | None
+    reason: str
+    source: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Eligibility:
+    """그날의 자격. is_qualified는 참, 거짓, 모르면 None이고, shortfalls는 거짓이거나 모르는 까닭이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#572-묶음의-자격을-날마다-보기
+    """
+
+    is_qualified: bool | None
+    shortfalls: tuple[Shortfall, ...]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -91,6 +183,55 @@ class CandidateSources:
     allocation_trial: int | None = None
 
 
+def read_bundle(document: Mapping[str, Any]) -> Bundle:
+    """목표 파일의 내용에서 실제 돈의 후보 묶음을 읽는다. 시험 중이면 뺀 쪽이다. 형식이 틀리면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#572-묶음의-자격을-날마다-보기
+    """
+    try:
+        _check_targets(document)
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError(f"not a daily targets document: {error!r}") from error
+    allocation = document.get("allocation") or {}
+    trial = (allocation.get("exploration") or {}).get("trial")
+    choices = allocation.get("choices") if trial is None else allocation.get("choices_without_trial")
+    if choices is None:
+        # 이 칸이 생기기 전의 파일이다.
+        portfolios: dict[str, BundlePortfolio | None] = {
+            name: None for name in sorted(allocation.get("weights") or ()) if name != trial
+        }
+    else:
+        portfolios = _bundle_portfolios(choices)
+    return Bundle(
+        attempt=document["attempt"],
+        experiment_id=document["experiment_id"],
+        is_full_history=(document.get("full_history") or {}).get("used") == "full",
+        is_reverted=(document.get("full_history") or {}).get("used") == "tested",
+        portfolios=portfolios,
+        trial=allocation.get("trial"),
+        rule=allocation.get("rule"),
+        rule_setting=allocation.get("rule_setting"),
+    )
+
+
+def judge_bundles(sources: CandidateSources, bundles: Mapping[date, Bundle]) -> dict[date, Eligibility]:
+    """주문할 날마다 그날의 묶음이 실제 돈의 자격이 있었는지. 그날 앞에 끝난 기록만 본다.
+
+    @doc: knowledge/semantic/design/Experiments.md#572-묶음의-자격을-날마다-보기
+    """
+    for day in bundles:
+        if type(day) is not date:
+            raise TypeError(f"day must be a date, got {day!r}")
+    records = _Records(sources)
+    records.read_records()
+    found = {}
+    for day, bundle in bundles.items():
+        missing = tuple(records.before(day).shortfalls(bundle))
+        certain = any(item.reason != "unknown" for item in missing)
+        found[day] = Eligibility(is_qualified=False if certain else None if missing else True, shortfalls=missing)
+    return found
+
+
 def show_candidates(sources: CandidateSources, *, now: datetime) -> dict[str, Any]:
     """지금의 묶음, 할 일, 층마다의 후보, 남은 자리. 읽지 못한 쪽은 null이고 unreadable에 이름과 까닭이 있다.
 
@@ -100,56 +241,35 @@ def show_candidates(sources: CandidateSources, *, now: datetime) -> dict[str, An
     return _View(sources, now).document()
 
 
-class _View:
-    """한 번 읽은 것들. 읽지 못한 쪽은 None이고 unreadable에 적는다."""
+class _Records:
+    """운용 시도와 세 장부, 정책 시험을 한 번 읽은 것과 묶음의 자격. 읽지 못한 쪽은 None이고 unreadable에 적는다."""
 
-    def __init__(self, sources: CandidateSources, now: datetime) -> None:
+    def __init__(self, sources: CandidateSources) -> None:
         self.sources = sources
-        self.now = now
-        self.quarter = quarter_of(now.astimezone(Market.KR.timezone).date())
         self.unreadable: list[dict[str, Any]] = []
-        self.blocked: list[dict[str, Any]] = []
-        # 층마다 차례대로 놓은 모든 줄. 할 일은 보이는 것만이 아니라 여기서 찾는다.
-        self.rows: dict[str, list[dict[str, Any]]] = {}
-        self.settings: ResearchSettings | None = self._file("settings", sources.settings, _read_settings)
-        self.journal = self._journal("journal", sources.journal, "prediction")
-        self.allocations = self._journal("allocations", sources.allocations, "allocation")
+        # 언제 끝났는지 읽을 수 없는 잠근 시험과 정책 시험의 ID.
+        self.undated: set[str] = set()
+
+    def read_records(self) -> None:
+        self.allocations = self._journal("allocations", self.sources.allocations, "allocation")
         self.trials = self._trials()
-        # 줄에 실을 칸이 깨진 2층 확인의 이름.
-        self.broken2: set[str] = set()
         self.confirmed: tuple[ConfirmationAttempt, ...] | None = self._folder(
-            "prediction_confirmations", sources.prediction_confirmations, _read_confirmations
+            "prediction_confirmations", self.sources.prediction_confirmations, _read_confirmations
         )
         self.confirmed2: tuple[PortfolioConfirmationAttempt, ...] | None = self._folder(
             "portfolio_confirmations",
-            sources.portfolio_confirmations,
+            self.sources.portfolio_confirmations,
             _read_portfolio_confirmations,
         )
-        self.tests: tuple[HoldoutAttempt, ...] | None = self._folder("locked_tests", sources.locked_tests, _read_holdout)
-        self.policy_tests = self._policy_tests(Path(sources.policy_tests))
+        self.tests: tuple[HoldoutAttempt, ...] | None = self._folder("locked_tests", self.sources.locked_tests, _read_holdout)
+        self.policy_tests = self._policy_tests(Path(self.sources.policy_tests))
         self.trial_tests = self._tests_of_trials()
         if unmatched := self._unmatched_policy_tests():
             self._miss("policy_tests", "unmatched_records", unmatched)
-        self.slot = self._slot()
-        self.targets: list[Path] | None = self._folder("targets", sources.targets, _target_files)
-        self.paper_file = self._paper_file()
-        # 층의 줄은 지금의 묶음과 할 일이 함께 쓴다.
-        self.predictions = self._predictions()
-        self.portfolios = self._portfolios()
-        self.policies = self._policies()
-
-    def document(self) -> dict[str, Any]:
-        found = {
-            "created_at": self.now.isoformat(),
-            "quarter": self.quarter,
-            "now": {"paper": self._paper(), "live": None},
-            "next": [item for item in (self._next1(), self._next2(), self._next3()) if item is not None],
-            "layers": {"prediction": self.predictions, "portfolio": self.portfolios, "policy": self.policies},
-            "slots": self._slots(),
+        self.undated = {item.experiment_id for item in self.tests or () if not _has_day(_judged_on, item)}
+        self.undated |= {
+            test_id for test_id, (_, document) in (self.policy_tests or {}).items() if not _has_day(_finished_on, document)
         }
-        return found | {"blocked": self.blocked, "unreadable": self.unreadable}
-
-    # 읽기
 
     def _miss(self, name: str, why: str, count: int | None = None) -> None:
         if all(item["name"] != name for item in self.unreadable):
@@ -160,11 +280,6 @@ class _View:
         if count:
             self.unreadable = [item for item in self.unreadable if (item["name"], item["why"]) != (name, "broken_records")]
             self._miss(name, "broken_records", count)
-
-    def _block(self, layer: str, action: str, name: str | None, why: str) -> None:
-        """할 일이 있는데 내지 못한 까닭. 층, 일, 까닭이 같으면 앞의 후보 하나만 적는다."""
-        if all((item["layer"], item["action"], item["why"]) != (layer, action, why) for item in self.blocked):
-            self.blocked.append({"layer": layer, "action": action, "name": name, "why": why})
 
     def _lost(self, *names: str) -> bool:
         return any(item["name"] in names for item in self.unreadable)
@@ -243,6 +358,8 @@ class _View:
                     raise ValueError("not a two-period test")
                 if any(type(document[part]["passed"]) is not bool for part in ("early", "late")):
                     raise ValueError("not a two-period test")
+                if document["passed"] is not (document["early"]["passed"] and document["late"]["passed"]):
+                    raise ValueError("the result of the two-period test does not match its periods")
                 if type(document["seed_count"]) is not int or type(document["rounds"]["chosen"]) is not int:
                     raise ValueError("not a two-period test")
                 if not 1 <= document["seed_count"] <= _MAX_SEED_COUNT or document["rounds"]["chosen"] < 1:
@@ -253,6 +370,275 @@ class _View:
             return found
 
         return self._folder("policy_tests", root, load)
+
+    # 관문
+
+    def _locked_gates(self, candidate: str, layer: int, criteria: AcceptanceCriteria) -> Gates:
+        """관문 4와 5. 기록이 여럿이면 합격이 아닌 것을 보인다. 지날 때까지 되풀이한 것을 합격으로 보지 않는다."""
+        if self.tests is None:
+            return [_gate("locked_test", None), _gate("cost", None)]
+        found = [_judge_locked(item, layer, criteria.version) for item in self.tests if item.experiment_id == candidate]
+        if not found:
+            return [_gate("locked_test", "not_yet"), _gate("cost", "not_yet")]
+        return next((gates for gates in found if any(gate["status"] != "passed" for gate in gates)), found[-1])
+
+    def _gates1(self, candidate: str, choosing: Mapping[str, Any] | None) -> tuple[Gates, dict[str, Any] | None]:
+        """1층의 관문들과, 합격했으면 시도 33을 바꾸는 조건."""
+        record = next((item for item in self.confirmed or () if item.candidate_id == candidate), None)
+        first = _gate("choosing", "not_yet", ["not_measured"])
+        if choosing is not None:
+            failed = _choosing_failures(choosing)
+            first = _gate("choosing", "failed" if failed else "passed", failed)
+        gates = [first, *_judge_confirmation(record, CRITERIA.version), *self._locked_gates(candidate, 1, CRITERIA)]
+        if not _is_accepted(gates):
+            return gates, None
+        names: set[str] = set()
+        for item in self.tests or ():
+            if item.experiment_id == candidate:
+                part = (item.measures or {}).get("replacement")
+                names |= set(_names(part.get("failed_conditions"))) if isinstance(part, Mapping) else {"not_measured"}
+        return gates, {
+            "passed": may_enter(is_accepted=True, failed_replacement=names), "failed_conditions": sorted(names),
+        }  # fmt: skip
+
+    def _tests_of_trials(self) -> dict[str, tuple[int, tuple[str, str, str]]]:
+        """있을 수 있는 정책 시험의 ID마다 운용 시도의 번호와, 그 시도가 든 후보(설정, 예측, 연구 설정)."""
+        found: dict[str, tuple[int, tuple[str, str, str]]] = {}
+        counts = {*_SEED_COUNTS, *(item["seed_count"] for _, item in (self.policy_tests or {}).values())}
+        for number, (attempt, setting, source) in self.trials.items():
+            if setting.rule == "grpo" and attempt.status is AttemptStatus.SUCCEEDED:
+                key = (setting.id, source, attempt.settings_id)
+                for seeds in counts:
+                    test_id = PolicyTestRequest(setting=setting, seed_count=seeds).id(source, attempt.settings_id)
+                    found[test_id] = (number, key)
+        return found
+
+    def _unmatched_policy_tests(self) -> int:
+        """홀드아웃 장부의 정책 시험 가운데 결과도 없고 어느 운용 시도의 것인지도 모르는 것의 수."""
+        return sum(
+            item.model_name == POLICY_MODEL_NAME
+            and item.experiment_id not in self.trial_tests
+            and item.experiment_id not in (self.policy_tests or {})
+            for item in self.tests or ()
+        )
+
+    def trial_tests_of(self, number: int) -> set[str]:
+        """운용 시도 number와 같은 후보의, 있을 수 있는 정책 시험의 ID."""
+        attempt, setting, source = self.trials[number]
+        key = (setting.id, source, attempt.settings_id)
+        return {test_id for test_id, (_, candidate) in self.trial_tests.items() if candidate == key}
+
+    def _policy_gate(self, number: int) -> tuple[dict[str, Any], tuple[int, Path, Mapping[str, Any]] | None]:
+        """두 구간 시험의 관문과, 그 결과의 운용 시도·폴더·내용. 결과가 여럿이면 지나지 못한 것이 먼저다.
+
+        같은 설정과 예측이면 씨앗과 씨앗의 수가 달라도 한 후보의 시험이다.
+        """
+        if self.trials[number][1].rule != "grpo":
+            return _gate("two_period_test", "not_needed"), None
+        own = {test_id: self.trial_tests[test_id][0] for test_id in self.trial_tests_of(number)}
+        found = [(own[test_id], *item) for test_id, item in (self.policy_tests or {}).items() if test_id in own]
+        if found:
+            worst = min(found, key=lambda item: item[2]["passed"])
+            failed = [part for part in ("early", "late") if not worst[2][part]["passed"]]
+            return _gate("two_period_test", "passed" if worst[2]["passed"] else "failed", failed), worst
+        if self.policy_tests is None or self.tests is None:
+            return _gate("two_period_test", None), None
+        begun = any(item.experiment_id in own for item in self.tests)
+        return _gate("two_period_test", "not_yet", ["not_finished"] if begun else []), None
+
+    # 묶음의 자격
+
+    def before(self, day: date) -> "_Records":
+        """day 앞에 끝난 것만 남긴 기록. 그때 돌고 있던 것은 끝나지 않은 것으로, 그 뒤에 시작한 것은 없는 것으로 본다."""
+        found = copy.copy(self)
+        found.undated = set()
+        found.confirmed = _confirmations_before(self.confirmed, day)
+        found.confirmed2 = _confirmations_before(self.confirmed2, day)
+        if self.tests is not None:
+            tests = []
+            for item in self.tests:
+                if _korean_date(item.started_at) >= day:
+                    continue
+                try:
+                    is_known = _judged_on(item) < day
+                except ValueError:
+                    found.undated.add(item.experiment_id)
+                    continue
+                tests.append(item if is_known else replace(item, passed=None, metrics=None, error=None, measures=None))
+            found.tests = tuple(tests)
+        if self.policy_tests is not None:
+            found.policy_tests = {}
+            for test_id, (folder, document) in self.policy_tests.items():
+                try:
+                    finished = _finished_on(document)
+                except ValueError:
+                    found.undated.add(test_id)
+                    continue
+                if finished < day:
+                    found.policy_tests[test_id] = (folder, document)
+        return found
+
+    def shortfalls(self, bundle: Bundle) -> list[Shortfall]:
+        """처음 실제 돈의 자격(EngineEvolution.md 7.4의 1)이 모자란 까닭. 한눈 보기와 날마다의 판정이 함께 쓴다."""
+        return [*self._shortfalls1(bundle), *self._shortfalls2(bundle), *self._shortfalls3(bundle)]
+
+    def _shortfalls1(self, bundle: Bundle) -> list[Shortfall]:
+        if bundle.experiment_id is None:
+            return [Shortfall(layer="prediction", name=None, reason="none")]
+        name = f"attempt {bundle.attempt}"
+        candidate = confirmation_candidate([bundle.experiment_id])
+        found = []
+        if self.confirmed is None or self.tests is None or candidate in self.undated:
+            source = "prediction_confirmations" if self.confirmed is None else "locked_tests"
+            found.append(Shortfall(layer="prediction", name=name, reason="unknown", source=source))
+        else:
+            gates, replacement = self._gates1(candidate, None)
+            if not _is_accepted(gates):
+                found.append(Shortfall(layer="prediction", name=name, reason="not_accepted"))
+            elif replacement is None or not replacement["passed"]:
+                found.append(Shortfall(layer="prediction", name=name, reason="may_not_replace_33"))
+        # 모든 날로 배우다 견줌으로 돌아간 것은 자격이 있다(EngineEvolution.md 7.4의 2).
+        if not (bundle.is_full_history or bundle.is_reverted):
+            found.append(Shortfall(layer="prediction", name=name, reason="not_full_history"))
+        return found
+
+    def _shortfalls2(self, bundle: Bundle) -> list[Shortfall]:
+        if not bundle.portfolios:
+            return [Shortfall(layer="portfolio", name=None, reason="none")]
+        found = []
+        for name, item in sorted(bundle.portfolios.items()):
+            reason, source = self._portfolio_shortfall(name, item, bundle.experiment_id)
+            if reason is not None:
+                found.append(Shortfall(layer="portfolio", name=name, reason=reason, source=source))
+        return found
+
+    def _portfolio_shortfall(
+        self, name: str, item: BundlePortfolio | None, experiment_id: str | None
+    ) -> tuple[str | None, str | None]:
+        """2층의 전략 하나의 까닭과 읽지 못한 쪽. 자격이 있으면 둘 다 None이다."""
+        if item is None:
+            return "unknown", "targets"
+        if item.candidate_id is None and item.resolved == {"strategy": item.strategy, **FIRST_STRATEGIES.get(item.strategy, {})}:
+            return None, None
+        if self.confirmed2 is None or self.tests is None:
+            return "unknown", "portfolio_confirmations" if self.confirmed2 is None else "locked_tests"
+        records = [record for record in self.confirmed2 if record.is_counted and _is_record_of(record, name, item)]
+        if any(record.candidate_id in self.undated for record in records):
+            return "unknown", "locked_tests"
+        if any(not _is_readable(record) for record in records):
+            return "unknown", "portfolio_confirmations"
+        accepted = [
+            record
+            for record in records
+            if _is_accepted(
+                [
+                    *_judge_confirmation(record, PORTFOLIO_CRITERIA.version),
+                    *self._locked_gates(record.candidate_id, 2, PORTFOLIO_CRITERIA),
+                ]
+            )
+        ]
+        if not accepted:
+            return "not_accepted", None
+        # 합격한 것은 그때의 규칙과 값이다. 그 뒤에 바뀐 것을 돌렸으면 합격한 전략이 아니다.
+        accepted = [record for record in accepted if is_same_strategy(record.portfolio, item.resolved)]
+        if not accepted:
+            return "rules_changed", None
+        # 예측을 쓰는 합격 전략은 그 1층의 예측으로 확인했거나 다시 보기를 지났어야 한다(Portfolio.md 12.6).
+        if experiment_id is None or any(
+            not _uses_forecast(record)
+            or record.portfolio["predictions"] == experiment_id
+            or self._passed_reviews(experiment_id, record.portfolio["resolved"])
+            for record in accepted
+        ):
+            return None, None
+        return "needs_review", None
+
+    def _passed_reviews(self, predictions: str, resolved: Mapping[str, Any]) -> list[PortfolioConfirmationAttempt]:
+        """같은 전략을 이 예측으로 다시 보아 지금 판으로 지난 기록들."""
+        return [
+            item
+            for item in self.confirmed2 or ()
+            if not item.is_counted
+            and item.passed
+            and item.criteria_version == PORTFOLIO_CRITERIA.version
+            and item.portfolio["predictions"] == predictions
+            and is_same_strategy(item.portfolio, resolved)
+        ]
+
+    def _shortfalls3(self, bundle: Bundle) -> list[Shortfall]:
+        if bundle.trial is None:
+            return [Shortfall(layer="policy", name=None, reason="none")]
+        name = f"allocation attempt {bundle.trial}"
+        unknown = Shortfall(layer="policy", name=name, reason="unknown", source="allocations")
+        numbers = () if self.allocations is None else self.allocations.numbers
+        configured = self.sources.allocation_trial
+        if bundle.trial not in numbers or (configured is not None and configured not in numbers):
+            # 기록에 없는 번호다. 시험이 필요 없는 규칙이라고 목표 파일이 적었어도 확인할 수 없다.
+            return [unknown]
+        if bundle.rule == "equal_weight":
+            return []
+        found = []
+        known = bundle.trial in self.trials
+        if bundle.rule == "grpo" and bundle.experiment_id is not None:
+            # 정책은 지금 1층의 예측으로 배우고 시험한 것이어야 한다. 시험은 운용 시도의 예측으로 찾으므로 그것을 본다.
+            learned = (bundle.rule_setting or {}).get("predictions")
+            tested = self.trials[bundle.trial][2] if known else None
+            if any(item is not None and item != bundle.experiment_id for item in (learned, tested)):
+                found.append(Shortfall(layer="policy", name=name, reason="other_predictions"))
+            elif learned is None and known:
+                found.append(replace(unknown, source="targets"))
+        if not known:
+            return [*found, unknown]
+        own = self.trial_tests_of(bundle.trial)
+        status = self._policy_gate(bundle.trial)[0]["status"]
+        if not own.isdisjoint(self.undated):
+            found.append(replace(unknown, source="locked_tests" if self.tests is None else "policy_tests"))
+        elif status is None:
+            found.append(replace(unknown, source="policy_tests" if self.policy_tests is None else "locked_tests"))
+        elif status != "passed":
+            found.append(Shortfall(layer="policy", name=name, reason="not_tested"))
+        return found
+
+class _View(_Records):
+    """한눈에 보는 자료 하나: 기록에 시도 기록, 탐색 자리, 목표를 더 읽어 층의 줄과 할 일을 만든다."""
+
+    def __init__(self, sources: CandidateSources, now: datetime) -> None:
+        super().__init__(sources)
+        self.now = now
+        self.quarter = quarter_of(now.astimezone(Market.KR.timezone).date())
+        self.blocked: list[dict[str, Any]] = []
+        # 줄에 실을 칸이 깨진 2층 확인의 이름.
+        self.broken2: set[str] = set()
+        # 층마다 차례대로 놓은 모든 줄. 할 일은 보이는 것만이 아니라 여기서 찾는다.
+        self.rows: dict[str, list[dict[str, Any]]] = {}
+        self.settings: ResearchSettings | None = self._file("settings", sources.settings, _read_settings)
+        self.journal = self._journal("journal", sources.journal, "prediction")
+        self.read_records()
+        self.slot = self._slot()
+        self.targets: list[Path] | None = self._folder("targets", sources.targets, _target_files)
+        self.paper_file = self._paper_file()
+        # 층의 줄은 지금의 묶음과 할 일이 함께 쓴다.
+        self.predictions = self._predictions()
+        self.portfolios = self._portfolios()
+        self.policies = self._policies()
+
+    def document(self) -> dict[str, Any]:
+        found = {
+            "created_at": self.now.isoformat(),
+            "quarter": self.quarter,
+            "now": {"paper": self._paper(), "live": None},
+            "next": [item for item in (self._next1(), self._next2(), self._next3()) if item is not None],
+            "layers": {"prediction": self.predictions, "portfolio": self.portfolios, "policy": self.policies},
+            "slots": self._slots(),
+        }
+        return found | {"blocked": self.blocked, "unreadable": self.unreadable}
+
+    # 읽기
+
+    def _block(self, layer: str, action: str, name: str | None, why: str) -> None:
+        """할 일이 있는데 내지 못한 까닭. 층, 일, 까닭이 같으면 앞의 후보 하나만 적는다."""
+        if all((item["layer"], item["action"], item["why"]) != (layer, action, why) for item in self.blocked):
+            self.blocked.append({"layer": layer, "action": action, "name": name, "why": why})
 
     def _slot(self) -> ExplorationSlot | None:
         number = self.sources.allocation_trial
@@ -300,7 +686,7 @@ class _View:
             "portfolios": portfolios,
             "policy": policy,
             "unqualified": [
-                *self._unqualified1(prediction), *self._unqualified2(portfolios), *self._unqualified3(policy),
+                {"layer": item.layer, "name": item.name, "reason": item.reason} for item in self.shortfalls(self._bundle_now(file))
             ],
         }  # fmt: skip
 
@@ -317,92 +703,42 @@ class _View:
             since = path.stem
         return since
 
+    def _bundle_now(self, file: Mapping[str, Any]) -> Bundle:
+        """목표 파일의 묶음. 선택을 적지 않은 옛 파일이면, 그 파일을 낸 운용 시도의 지금 탐색 자리로 채운다."""
+        found = read_bundle(file)
+        allocation = file.get("allocation")
+        if allocation is None or "choices" in allocation or not self._is_slot_of(allocation):
+            return found
+        assert self.slot is not None
+        running, trial = self.slot.running, self.slot.running.trial
+        names = allocation["weights"].keys()
+        portfolios = dict.fromkeys(names) | {
+            name: item for name, item in _bundle_portfolios(running.choices()).items() if name in names
+        }
+        if trial is not None and trial in names:
+            before = _bundle_portfolios(running.without_trial().choices())
+            portfolios = {name: before.get(name) for name in {*names, *before} - {trial}}
+        return replace(found, portfolios=portfolios)
+
+    def _is_slot_of(self, allocation: Mapping[str, Any]) -> bool:
+        """탐색 자리를 읽었고 이 목표를 낸 운용 시도의 것이면 참."""
+        return self.slot is not None and allocation["trial"] == self.sources.allocation_trial
+
     def _running(self, name: str, allocation: Mapping[str, Any]) -> dict[str, Any]:
+        if "choices" in allocation:
+            item = allocation["choices"][name]
+            is_trial = (allocation.get("exploration") or {}).get("trial") == name
+            status = "trying" if is_trial else "initial" if item["candidate_id"] is None else "kept"
+            return {"name": name, "strategy": item["strategy"], "status": status}
         choice = None if self.slot is None else self.slot.running.portfolios.get(name)
-        if choice is None or self.slot is None or allocation["trial"] != self.sources.allocation_trial:
-            # 목표를 낸 뒤 운용 설정이 바뀌었으면 그 이름이 무엇이었는지 모른다.
+        if choice is None or self.slot is None or not self._is_slot_of(allocation):
+            # 선택을 적지 않은 옛 파일이고, 목표를 낸 뒤 운용 설정이 바뀌었으면 그 이름이 무엇이었는지 모른다.
             return {"name": name, "strategy": None, "status": None}
         lines = {} if self.slot.running.exploration is None else self.slot.running.exploration.lines
         status = "trying" if self.slot.running.trial == name else "kept" if name in lines else "initial"
         return {"name": name, "strategy": choice.strategy, "status": status}
 
-    def _unqualified1(self, prediction: Mapping[str, Any] | None) -> list[dict[str, Any]]:
-        if prediction is None:
-            return [_reason("prediction", None, "none")]
-        name = f"attempt {prediction['number']}"
-        candidate = confirmation_candidate([prediction["experiment_id"]])
-        if self.confirmed is None or self.tests is None:
-            reasons = ["unknown"]
-        else:
-            gates, replacement = self._gates1(candidate, None)
-            if not _is_accepted(gates):
-                reasons = ["not_accepted"]
-            else:
-                reasons = [] if replacement is not None and replacement["passed"] else ["may_not_replace_33"]
-        if not prediction["is_full_history"]:
-            reasons.append("not_full_history")
-        return [_reason("prediction", name, reason) for reason in reasons]
-
-    def _unqualified2(self, portfolios: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-        if not portfolios:
-            return [_reason("portfolio", None, "none")]
-        rows = {item["name"]: item for item in (self.portfolios or {}).get("candidates", ())}
-        found = []
-        for item in portfolios:
-            if item["status"] == "trying" or (item["status"] == "initial" and item["strategy"] in FIRST_STRATEGIES):
-                continue
-            row = rows.get(item["name"])
-            if item["status"] is None or self.confirmed2 is None or self.tests is None or item["name"] in self.broken2:
-                found.append(_reason("portfolio", item["name"], "unknown"))
-            elif row is None or not _is_accepted(row["gates"]):
-                found.append(_reason("portfolio", item["name"], "not_accepted"))
-        return found
-
-    def _unqualified3(self, policy: Mapping[str, Any] | None) -> list[dict[str, Any]]:
-        if policy is None:
-            return [_reason("policy", None, "none")]
-        name = f"allocation attempt {policy['trial']}"
-        numbers = () if self.allocations is None else self.allocations.numbers
-        configured = self.sources.allocation_trial
-        if policy["trial"] not in numbers or (configured is not None and configured not in numbers):
-            # 기록에 없는 번호다. 시험이 필요 없는 규칙이라고 목표 파일이 적었어도 확인할 수 없다.
-            return [_reason("policy", name, "unknown")]
-        if policy["rule"] == "equal_weight":
-            return []
-        if policy["trial"] not in self.trials:
-            return [_reason("policy", name, "unknown")]
-        status = self._policy_gate(policy["trial"])[0]["status"]
-        return [] if status == "passed" else [_reason("policy", name, "unknown" if status is None else "not_tested")]
-
     # 층의 줄
-
-    def _locked_gates(self, candidate: str, layer: int, criteria: AcceptanceCriteria) -> Gates:
-        """관문 4와 5. 기록이 여럿이면 합격이 아닌 것을 보인다. 지날 때까지 되풀이한 것을 합격으로 보지 않는다."""
-        if self.tests is None:
-            return [_gate("locked_test", None), _gate("cost", None)]
-        found = [_judge_locked(item, layer, criteria.version) for item in self.tests if item.experiment_id == candidate]
-        if not found:
-            return [_gate("locked_test", "not_yet"), _gate("cost", "not_yet")]
-        return next((gates for gates in found if any(gate["status"] != "passed" for gate in gates)), found[-1])
-
-    def _gates1(self, candidate: str, choosing: Mapping[str, Any] | None) -> tuple[Gates, dict[str, Any] | None]:
-        """1층의 관문들과, 합격했으면 시도 33을 바꾸는 조건."""
-        record = next((item for item in self.confirmed or () if item.candidate_id == candidate), None)
-        first = _gate("choosing", "not_yet", ["not_measured"])
-        if choosing is not None:
-            failed = _choosing_failures(choosing)
-            first = _gate("choosing", "failed" if failed else "passed", failed)
-        gates = [first, *_judge_confirmation(record, CRITERIA.version), *self._locked_gates(candidate, 1, CRITERIA)]
-        if not _is_accepted(gates):
-            return gates, None
-        names: set[str] = set()
-        for item in self.tests or ():
-            if item.experiment_id == candidate:
-                part = (item.measures or {}).get("replacement")
-                names |= set(_names(part.get("failed_conditions"))) if isinstance(part, Mapping) else {"not_measured"}
-        return gates, {
-            "passed": may_enter(is_accepted=True, failed_replacement=names), "failed_conditions": sorted(names),
-        }  # fmt: skip
 
     def _predictions(self) -> dict[str, Any] | None:
         if self.journal is None or self.confirmed is None:
@@ -659,47 +995,6 @@ class _View:
             },
         }
 
-    def _tests_of_trials(self) -> dict[str, tuple[int, tuple[str, str, str]]]:
-        """있을 수 있는 정책 시험의 ID마다 운용 시도의 번호와, 그 시도가 든 후보(설정, 예측, 연구 설정)."""
-        found: dict[str, tuple[int, tuple[str, str, str]]] = {}
-        counts = {*_SEED_COUNTS, *(item["seed_count"] for _, item in (self.policy_tests or {}).values())}
-        for number, (attempt, setting, source) in self.trials.items():
-            if setting.rule == "grpo" and attempt.status is AttemptStatus.SUCCEEDED:
-                key = (setting.id, source, attempt.settings_id)
-                for seeds in counts:
-                    test_id = PolicyTestRequest(setting=setting, seed_count=seeds).id(source, attempt.settings_id)
-                    found[test_id] = (number, key)
-        return found
-
-    def _unmatched_policy_tests(self) -> int:
-        """홀드아웃 장부의 정책 시험 가운데 결과도 없고 어느 운용 시도의 것인지도 모르는 것의 수."""
-        return sum(
-            item.model_name == POLICY_MODEL_NAME
-            and item.experiment_id not in self.trial_tests
-            and item.experiment_id not in (self.policy_tests or {})
-            for item in self.tests or ()
-        )
-
-    def _policy_gate(self, number: int) -> tuple[dict[str, Any], tuple[int, Path, Mapping[str, Any]] | None]:
-        """두 구간 시험의 관문과, 그 결과의 운용 시도·폴더·내용. 결과가 여럿이면 지나지 못한 것이 먼저다.
-
-        같은 설정과 예측이면 씨앗과 씨앗의 수가 달라도 한 후보의 시험이다.
-        """
-        attempt, setting, source = self.trials[number]
-        if setting.rule != "grpo":
-            return _gate("two_period_test", "not_needed"), None
-        key = (setting.id, source, attempt.settings_id)
-        own = {test_id: number for test_id, (number, candidate) in self.trial_tests.items() if candidate == key}
-        found = [(own[test_id], *item) for test_id, item in (self.policy_tests or {}).items() if test_id in own]
-        if found:
-            worst = min(found, key=lambda item: item[2]["passed"])
-            failed = [part for part in ("early", "late") if not worst[2][part]["passed"]]
-            return _gate("two_period_test", "passed" if worst[2]["passed"] else "failed", failed), worst
-        if self.policy_tests is None or self.tests is None:
-            return _gate("two_period_test", None), None
-        begun = any(item.experiment_id in own for item in self.tests)
-        return _gate("two_period_test", "not_yet", ["not_finished"] if begun else []), None
-
     # 남은 자리
 
     def _slots(self) -> dict[str, Any]:
@@ -917,7 +1212,7 @@ class _View:
             choice, uses_forecast = own.resolved(), own.build(1).uses_forecast
         except Exception:  # noqa: BLE001 - 이 후보의 전략을 지금 규칙으로 풀 수 없다
             return None, "rules_changed"
-        if (portfolio.get("rules_version"), portfolio.get("resolved")) != (PORTFOLIO_RULES_VERSION, choice):
+        if not is_same_strategy(portfolio, choice):
             return None, "rules_changed"
         running, wanted, source = self.trials[self.sources.allocation_trial][2], record.portfolio["predictions"], record
         passed = {
@@ -925,15 +1220,7 @@ class _View:
         }
         if running != wanted and running in passed:
             # 예측을 쓰는 후보면 새 예측으로 다시 보기를 지난 것만 시험한다.
-            reviews = [
-                item
-                for item in self.confirmed2 or ()
-                if not item.is_counted
-                and item.passed
-                and item.criteria_version == PORTFOLIO_CRITERIA.version
-                and item.portfolio["predictions"] == running
-                and item.portfolio.get("resolved") == choice
-            ]
+            reviews = self._passed_reviews(running, choice)
             if not reviews and uses_forecast:
                 return None, "needs_review"
             wanted, source = running, reviews[-1] if uses_forecast else record
@@ -1064,6 +1351,12 @@ def _read_portfolio_confirmations(path: Path) -> tuple[PortfolioConfirmationAtte
 
 def _read_targets(path: Path) -> dict[str, Any]:
     document = json.loads(path.read_text(encoding="utf-8"))
+    _check_targets(document)
+    return document
+
+
+def _check_targets(document: Mapping[str, Any]) -> None:
+    """이 자료가 쓰는 칸의 형식을 본다. 틀리면 ValueError, KeyError, TypeError, AttributeError 가운데 하나다."""
     for key in ("day", "attempt", "experiment_id", "chosen_by"):
         document[key]
     if (document["chosen_by"] == "none") is not (document["experiment_id"] is None):
@@ -1081,8 +1374,106 @@ def _read_targets(path: Path) -> dict[str, Any]:
         if type(allocation["trial"]) is not int or not isinstance(allocation["weights"], dict):
             raise ValueError("the allocation of the targets is broken")
         _require_id(allocation["rule"])
+        _check_choices(allocation)
     _require_sendable(document)
-    return document
+
+
+def _check_choices(allocation: Mapping[str, Any]) -> None:
+    if "rule_setting" in allocation:
+        if not isinstance(allocation["rule_setting"], Mapping):
+            raise ValueError("the setting of the third layer is broken")
+        if allocation["rule_setting"].get("rule") != allocation["rule"]:
+            raise ValueError("the setting of the third layer is of another rule")
+        if allocation["rule_setting"].get("predictions") is not None:
+            _require_id(allocation["rule_setting"]["predictions"])
+    trial = (allocation.get("exploration") or {}).get("trial")
+    if trial is not None:
+        _require_id(trial)
+    if "choices" not in allocation:
+        return
+    if not allocation["weights"].keys() <= _bundle_portfolios(allocation["choices"]).keys():
+        raise ValueError("the targets do not say the choice of every portfolio")
+    if trial is not None and trial in _bundle_portfolios(allocation["choices_without_trial"]):
+        raise ValueError("the bundle without the tested candidate has it")
+
+
+def _bundle_portfolios(choices: Mapping[str, Any]) -> dict[str, BundlePortfolio | None]:
+    """AllocationSetting.choices의 값에서 만든다."""
+    found: dict[str, BundlePortfolio | None] = {}
+    for name, item in choices.items():
+        _require_id(item["strategy"])
+        if item["candidate_id"] is not None:
+            _require_id(item["candidate_id"])
+        if not isinstance(item["parameters"], Mapping) or not isinstance(item["settings"], Mapping):
+            raise ValueError(f"the choice of {name} is broken")
+        found[name] = BundlePortfolio(**{key: item[key] for key in ("strategy", "parameters", "settings", "candidate_id")})
+    return found
+
+
+def _is_record_of(record: PortfolioConfirmationAttempt, name: str, item: BundlePortfolio) -> bool:
+    """이 포트폴리오의 확인이면 참. 후보 ID가 있으면 그 기록만, 없으면 이름과 관계없이 같은 전략의 기록이다."""
+    if item.candidate_id is not None:
+        return record.candidate_id == item.candidate_id
+    resolved = record.portfolio.get("resolved")
+    return resolved == item.resolved if isinstance(resolved, Mapping) else record.portfolio["name"] == name
+
+
+def _is_readable(record: PortfolioConfirmationAttempt) -> bool:
+    """2층의 자격에 쓰는 칸을 읽을 수 있으면 참."""
+    count = record.portfolio.get("trial_count")
+    try:
+        _uses_forecast(record)
+    except Exception:  # noqa: BLE001 - 무엇이 틀렸든 깨진 기록이다
+        return False
+    return type(count) is int and count >= 0 and isinstance(record.portfolio.get("resolved"), Mapping)
+
+
+def _uses_forecast(record: PortfolioConfirmationAttempt) -> bool:
+    return PortfolioChoice.from_document(record.portfolio["choice"]).build(1).uses_forecast
+
+
+def _confirmations_before[T: ConfirmationAttempt](records: tuple[T, ...] | None, day: date) -> tuple[T, ...] | None:
+    """장부에 끝난 때가 없어, 시작한 다음 날에 끝난 것으로 본다."""
+    if records is None:
+        return None
+    return tuple(
+        item if _korean_date(item.started_at) + _DEAD_AFTER < day else replace(item, passed=None, gates=None, error=None)
+        for item in records
+        if _korean_date(item.started_at) < day
+    )
+
+
+def _has_day[T](read: Callable[[T], date], record: T) -> bool:
+    try:
+        read(record)
+    except ValueError:
+        return False
+    return True
+
+
+def _finished_on(document: Mapping[str, Any]) -> date:
+    """두 구간 시험이 끝난 한국 날짜. 읽을 수 없으면 ValueError."""
+    try:
+        moment = require_aware(datetime.fromisoformat(document["finished_at"]), "finished_at")
+        return _korean_date(moment)
+    except (KeyError, TypeError, OverflowError) as error:
+        raise ValueError(f"finished_at cannot be read: {error!r}") from error
+
+
+def _judged_on(test: HoldoutAttempt) -> date:
+    """잠근 시험을 판정한 한국 날짜. 읽을 수 없으면 ValueError.
+
+    그 칸을 적지 않는 기록(끝나지 않음, 오류, 정책 시험, 옛 평가)은 시작한 다음 날로 본다.
+    """
+    measures = test.measures or {}
+    found = measures.get("judged_on")
+    started = _korean_date(test.started_at)
+    if found is None and "layer" not in measures:
+        return started + _DEAD_AFTER
+    if not isinstance(found, str):
+        raise ValueError(f"judged_on must be a day, got {found!r}")
+    # 시작보다 이른 날은 있을 수 없다.
+    return max(date.fromisoformat(found), started)
 
 
 def _bundle(file: Mapping[str, Any]) -> tuple[object, ...]:
@@ -1090,8 +1481,12 @@ def _bundle(file: Mapping[str, Any]) -> tuple[object, ...]:
     return file["experiment_id"], allocation.get("trial"), tuple(sorted(allocation.get("weights") or ()))
 
 
+def _korean_date(moment: datetime) -> date:
+    return moment.astimezone(Market.KR.timezone).date()
+
+
 def _korean_day(moment: datetime) -> str:
-    return moment.astimezone(Market.KR.timezone).date().isoformat()
+    return _korean_date(moment).isoformat()
 
 
 def _is_candidate(attempt: Attempt) -> bool:
@@ -1250,10 +1645,6 @@ def _layer(
 
 def _descending(value: float | None, number: int | None) -> tuple[bool, float, int]:
     return value is None, -(value or 0.0), number or 0
-
-
-def _reason(layer: str, name: str | None, reason: str) -> dict[str, Any]:
-    return {"layer": layer, "name": name, "reason": reason}
 
 
 def _may_replace(row: Mapping[str, Any]) -> bool:

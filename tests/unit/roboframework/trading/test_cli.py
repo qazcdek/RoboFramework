@@ -208,6 +208,10 @@ def test_targets_read_daily_targets_file(tmp_path: Path) -> None:
     path.write_text(json.dumps(document), encoding="utf-8")
 
     target = load_targets(path, read_market(tmp_path, ORDER_DAY), day=ORDER_DAY)
+    # 운용의 칸들은 더해지거나 모르는 모양이어도 주문의 목표를 바꾸지 않는다.
+    more = {"allocation": {"trial": 3, "choices": {"a": {"strategy": "x"}}, "choices_without_trial": [], "rule_setting": 1}}
+    path.write_text(json.dumps({**document, **more}), encoding="utf-8")
+    assert load_targets(path, read_market(tmp_path, ORDER_DAY), day=ORDER_DAY) == target
 
     assert dict(target.weights) == {ALPHA: Decimal("0.3"), FUND: Decimal("0.25")}
     assert dict(target.cash) == {Currency.KRW: Decimal("0.45")}
