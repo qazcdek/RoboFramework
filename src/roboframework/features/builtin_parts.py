@@ -8,7 +8,7 @@ import statistics
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
-from .formula_text import canonical_formula, parse_formula
+from .formula_text import canonical_formula, parse_formula, require_unblocked
 from .history import StockHistory
 from .pairs import PairForm, daily_slope, pair_values, standard_ranks
 from .parts import (
@@ -187,6 +187,10 @@ class FormulaFeature(StockFeature):
         """일봉에 식이 읽는 시세 밖의 자료를 더한 것."""
         return _formula_data(params["text"])
 
+    def check_params(self, params: Parameters) -> None:
+        """막은 입력(Features.md 11.5)을 읽는 식은 쓰지 않는다."""
+        require_unblocked(parse_formula(params["text"]))
+
     def compute(self, history: StockHistory, params: Parameters) -> float | None:
         """그날의 값."""
         return history.evaluate(parse_formula(params["text"]))
@@ -226,6 +230,10 @@ class FormulaPath(SequenceFeature):
     def data_for(self, params: Parameters) -> frozenset[DataKind]:
         """일봉에 식이 읽는 시세 밖의 자료를 더한 것."""
         return _formula_data(params["text"])
+
+    def check_params(self, params: Parameters) -> None:
+        """막은 입력(Features.md 11.5)을 읽는 식은 쓰지 않는다."""
+        require_unblocked(parse_formula(params["text"]))
 
     def needs_scaling(self, params: Parameters) -> bool:
         """순위나 상관이 아니면 값의 크기가 식마다 다르다."""

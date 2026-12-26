@@ -14,13 +14,12 @@ from typing import cast
 
 from roboframework.features import (
     Feature,
-    FormulaError,
     ParameterSpec,
     PartChoice,
     PartKind,
     find_part,
 )
-from roboframework.features.formula_text import canonical_formula, parse_formula
+from roboframework.features.formula_text import canonical_formula, parse_formula, require_unblocked
 
 from .experiment import Experiment
 
@@ -442,9 +441,12 @@ class _AlphaPicker:
         """열쇠가 새롭고 210일 상한 안이면 더한다."""
         try:
             canonical = canonical_formula(text)
-            window = parse_formula(canonical).window
-        except FormulaError:
+            formula = parse_formula(canonical)
+            require_unblocked(formula)
+        except ValueError:
+            # FormulaError도 ValueError다. 막은 입력을 읽는 식은 내지 않는다.
             return False
+        window = formula.window
         if window + self.answer_days > self.limit_days:
             return False
         choice = PartChoice("formula", {"text": canonical})

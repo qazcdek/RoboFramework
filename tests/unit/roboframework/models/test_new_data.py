@@ -6,9 +6,12 @@
 import json
 from typing import Any
 
+import pytest
+
 from roboframework.features import DataKind, PartKind, find_part
-from roboframework.features.formula_text import EXTERNAL_INPUTS, parse_formula
+from roboframework.features.formula_text import BLOCKED_INPUTS, EXTERNAL_INPUTS, parse_formula
 from roboframework.models import (
+    PastAlpha,
     alpha_catalog,
     check_part,
     experiment_from_json,
@@ -61,7 +64,7 @@ class TestNewDataChecks:
     """
 
     def test_catalog_passes_the_checks(self) -> None:
-        texts = [item.choice.params["text"] for item in new_data_catalog()]
+        texts = [item.choice.params["text"] for item in new_data_catalog() if not item.blocked]
         check_part(find_part(PartKind.FEATURE, "formula"), [{"text": text} for text in texts])
 
     def test_path_with_external_input(self) -> None:
@@ -69,6 +72,42 @@ class TestNewDataChecks:
             find_part(PartKind.FEATURE, "formula_path"),
             [{"text": parse_formula("lending_balance/mean(volume,20)").text, "days": 5}],
         )
+
+
+class TestBlockedInputs:
+    """막은 입력(short_volume)은 한곳(BLOCKED_INPUTS)에서 막혀, 실험과 검사의 요청과 숙제가 거절한다.
+
+    @doc: knowledge/semantic/design/Features.md#115-시험의-차례
+    """
+
+    def test_one_list(self) -> None:
+        assert set(BLOCKED_INPUTS) == {"short_volume"} <= set(EXTERNAL_INPUTS)
+        blocked = {item.name for item in new_data_catalog() if item.blocked}
+        uses = {
+            item.name
+            for item in new_data_catalog()
+            if set(parse_formula(item.choice.params["text"]).external_inputs) & set(BLOCKED_INPUTS)
+        }
+        assert blocked == uses
+
+    def test_experiment_rejects_in_plain_words(self, experiment_document: dict[str, Any]) -> None:
+        for name in ("formula", "formula_path"):
+            params: dict[str, Any] = {"text": "sum(short_volume,20)/sum(volume,20)"}
+            if name == "formula_path":
+                params["days"] = 5
+            document = dict(experiment_document, features=[*experiment_document["features"], {"name": name, "params": params}])
+            with pytest.raises(ValueError, match="short_volume is blocked"):
+                experiment_from_json(json.dumps(document))
+        # 식 자체는 읽힌다(카탈로그에 막은 채로 둔다).
+        assert parse_formula("short_volume/volume").external_inputs == ("short_volume",)
+
+    def test_homework_never_proposes_it(self) -> None:
+        past = [PastAlpha(choice=new_data_catalog()[5].choice, t=3.0)]
+        proposed = propose_alphas(
+            new_data_catalog(), set(), past, count=30, sources={"public_list": 0.0, "variation": 1.0},
+            level=1, horizon_days=20, seed=4,
+        )
+        assert all("short_volume" not in item.choice.params["text"] for item in proposed)
 
 
 class TestExperimentData:

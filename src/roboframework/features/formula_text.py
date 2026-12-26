@@ -42,6 +42,24 @@ EXTERNAL_INPUTS = MappingProxyType(
     }
 )
 _INPUTS = {**_PRICE_INPUTS, **EXTERNAL_INPUTS}
+# 식에 적을 수는 있지만 검사와 실험에는 쓰지 않는 입력과 그 까닭(Features.md 11.3, 11.5). 막는 곳은 이 목록 하나다.
+# @doc: knowledge/semantic/design/Features.md#115-시험의-차례
+BLOCKED_INPUTS = MappingProxyType(
+    {
+        "short_volume": "short selling was banned for most of the open period (2020-03-16 to 2025-03-30), "
+        "so it is collected only and not tested yet",
+    }
+)
+
+
+def require_unblocked(formula: "Formula") -> None:
+    """막은 입력을 읽는 식이면 ValueError. 검사와 실험을 만들 때 부른다.
+
+    @doc: knowledge/semantic/design/Features.md#115-시험의-차례
+    """
+    for name in formula.external_inputs:
+        if name in BLOCKED_INPUTS:
+            raise ValueError(f"the input {name} is blocked: {BLOCKED_INPUTS[name]}")
 _FULL_BAR_INPUTS = frozenset({"open", "high", "low"})
 # 기간 연산자마다의 식의 수와 가장 짧은 기간.
 _PERIOD_OPERATORS = {
