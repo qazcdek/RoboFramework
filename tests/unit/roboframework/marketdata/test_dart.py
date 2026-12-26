@@ -23,6 +23,7 @@ from roboframework.marketdata.dart import (
     DartCorpClass,
     DartCorpCode,
     DartDisclosureSource,
+    DartDisclosureType,
     DartLimitError,
     Disclosure,
     main,
@@ -367,7 +368,33 @@ def test_list_checks_arguments_before_calling(
         source.list_disclosures(DAY - timedelta(days=91), DAY)
     with pytest.raises(TypeError):
         source.list_disclosures(DAY, DAY, "Y")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        source.list_disclosures(DAY, DAY, None, "A")  # type: ignore[arg-type]
     assert fake.requests == []
+
+
+def test_list_can_ask_only_regular_reports_and_keeps_corrections(
+    make_source: Callable[..., tuple[DartDisclosureSource, FakeDart]],
+) -> None:
+    """공시 유형을 주면 pblntf_ty만 더해 부르고, 정정 보고서와 정정 전 보고서도 그대로 받는다. 주지 않으면 앞과 같다.
+
+    @doc: knowledge/semantic/design/Connectors.md#652-공시-목록
+    """
+    rows = [
+        _row(1, report_nm="분기보고서 (2026.09)", rm="정"),
+        _row(2, report_nm="[기재정정]분기보고서 (2026.09)"),
+    ]
+    source, fake = make_source(_page(rows, 1, 2, 1), _page(rows, 1, 2, 1))
+    found = source.list_disclosures(DAY, DAY + timedelta(days=30), disclosure_type=DartDisclosureType.REGULAR)
+    assert [d.report_name for d in found] == ["분기보고서 (2026.09)", "[기재정정]분기보고서 (2026.09)"]
+    asked = fake.queries()[0]
+    assert asked["pblntf_ty"] == "A" and asked["last_reprt_at"] == "N"
+    assert (asked["bgn_de"], asked["end_de"]) == ("20261223", "20270122")
+    source.list_disclosures(DAY, DAY + timedelta(days=30))
+    plain = fake.queries()[1]
+    assert "pblntf_ty" not in plain
+    assert {k: v for k, v in asked.items() if k != "pblntf_ty"} == plain
+    assert [t.value for t in DartDisclosureType] == list("ABCDEFGHIJ")
 
 
 def test_corp_codes_unzip_and_map_stock_codes(

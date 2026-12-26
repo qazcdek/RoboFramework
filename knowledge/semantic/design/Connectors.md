@@ -1345,10 +1345,12 @@ python -m roboframework.marketdata.kis_realtime watch --symbol 005930 [--seconds
 
 #### 6.5.2 공시 목록
 
-[DartDisclosureSource.list_disclosures](../../../src/roboframework/marketdata/dart.py#DartDisclosureSource.list_disclosures)`(start: date, end: date, corp_class: DartCorpClass | None = None) -> tuple[Disclosure, ...]`은 접수일자가 `start`~`end`(둘 다 포함)인 공시를 모두 받는다.
+[DartDisclosureSource.list_disclosures](../../../src/roboframework/marketdata/dart.py#DartDisclosureSource.list_disclosures)`(start: date, end: date, corp_class: DartCorpClass | None = None, disclosure_type: DartDisclosureType | None = None) -> tuple[Disclosure, ...]`은 접수일자가 `start`~`end`(둘 다 포함)인 공시를 모두 받는다. `disclosure_type`을 주면 그 유형의 공시만 받는다(재무제표를 모을 때는 `REGULAR`, 정기공시: 사업·반기·분기 보고서와 그 정정).
 
-- 요청: `GET https://opendart.fss.or.kr/api/list.json`, 인자 `crtfc_key`, `bgn_de`, `end_de`(YYYYMMDD), `last_reprt_at=N`(정정 전 보고서도 받는다. 그때 공개된 글을 그대로 쌓기 위해서다), `sort=date`, `sort_mth=asc`, `page_no`, `page_count=100`(최대), `corp_cls`(주면).
-- 인자 검사: `date`가 아니거나 `datetime`이면 `TypeError`, `start`가 `end`보다 늦거나 구간이 90일을 넘으면 `ValueError`다. 회사를 정하지 않은 검색은 공식 문서가 3개월로 제한하기 때문이다. `corp_class`가 `DartCorpClass`가 아니면 `TypeError`다.
+- 요청: `GET https://opendart.fss.or.kr/api/list.json`, 인자 `crtfc_key`, `bgn_de`, `end_de`(YYYYMMDD), `last_reprt_at=N`(정정 전 보고서도 받는다. 그때 공개된 글을 그대로 쌓기 위해서다), `sort=date`, `sort_mth=asc`, `page_no`, `page_count=100`(최대), `corp_cls`(주면), `pblntf_ty`(`disclosure_type`을 주면). `disclosure_type`을 주지 않으면 요청과 답이 앞과 똑같다(`pblntf_ty`를 보내지 않는다). `last_reprt_at=N`은 유형을 골라도 그대로이므로 정정 보고서(`[기재정정]` 등)와 정정 전 보고서가 함께 온다. 공식 문서의 글은 "N지정시 정정보고서를 포함한 제출 보고서 전체를 검색함"이다.
+- 인자 검사: `date`가 아니거나 `datetime`이면 `TypeError`, `start`가 `end`보다 늦거나 구간이 90일을 넘으면 `ValueError`다. 회사를 정하지 않은 검색은 공식 문서가 3개월로 제한하기 때문이다. `corp_class`가 `DartCorpClass`가 아니거나 `disclosure_type`이 `DartDisclosureType`이 아니면 `TypeError`다.
+- 한도(공식 문서 https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019001, 2026-12-26 다시 확인): "고유번호(corp_code)가 없는 경우 검색기간은 3개월로 제한"이고, 쪽당 건수는 "페이지당 건수(1~100) 기본값 : 10, 최대값 : 100", 쪽 번호는 "페이지 번호(1~n)"로 쪽 수의 한도는 적혀 있지 않다. 그래서 하루나 한 달은 한 번의 구간으로 묻고 `total_page`까지 쪽을 넘긴다. 한 달은 90일 안이다. 하루 전체 공시는 보통 수백~천여 건(10쪽 안팎), 정기공시만이면 분기 마감 달에도 그보다 훨씬 적다.
+- [DartDisclosureType](../../../src/roboframework/marketdata/dart.py#DartDisclosureType)은 공식 문서의 `pblntf_ty` 열 가지다: `REGULAR`(`A` 정기), `MAJOR`(`B` 주요사항), `ISSUANCE`(`C` 발행), `OWNERSHIP`(`D` 지분), `OTHER`(`E` 기타), `AUDIT`(`F` 외부감사관련), `FUND`(`G` 펀드), `SECURITIZATION`(`H` 자산유동화), `EXCHANGE`(`I` 거래소), `FAIR_TRADE`(`J` 공정위). 한 번에 하나만 준다.
 - [DartCorpClass](../../../src/roboframework/marketdata/dart.py#DartCorpClass)는 `KOSPI`(`Y`), `KOSDAQ`(`K`), `KONEX`(`N`), `OTHER`(`E`)다. 공식 문서상 한 번에 하나만 줄 수 있다. 수집은 `KOSPI`와 `KOSDAQ`을 따로 부르거나 `None`(전체)으로 불러 거른다.
 - 페이지: 1쪽부터 `total_page`까지 부른다. 응답의 `page_no`가 요청과 다르거나, 받은 건수가 `total_count`와 다르거나, 남았는데 빈 쪽이 오면 `MALFORMED`다. 쪽 사이에 `total_count`가 바뀌면(받는 동안 새 공시가 들어옴) `NOT_READY`이고 부르는 쪽이 다시 부른다. 같은 접수번호가 두 번 나와도 `MALFORMED`다.
 - 1쪽이 `013`(조회된 데이터 없음)이면 오류가 아니라 빈 튜플이다. 2쪽 이후의 `013`은 `MALFORMED`다.

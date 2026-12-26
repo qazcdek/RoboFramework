@@ -86,6 +86,24 @@ class DartCorpClass(enum.StrEnum):
     OTHER = "E"
 
 
+class DartDisclosureType(enum.StrEnum):
+    """DART의 공시 유형. 값은 요청의 pblntf_ty다. 재무제표를 모을 때는 REGULAR(정기공시)만 받는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#652-공시-목록
+    """
+
+    REGULAR = "A"
+    MAJOR = "B"
+    ISSUANCE = "C"
+    OWNERSHIP = "D"
+    OTHER = "E"
+    AUDIT = "F"
+    FUND = "G"
+    SECURITIZATION = "H"
+    EXCHANGE = "I"
+    FAIR_TRADE = "J"
+
+
 class DartApiError(MarketDataError):
     """DART가 실패를 알렸다. status는 HTTP 상태, code는 DART의 status 코드다.
 
@@ -304,9 +322,14 @@ class DartDisclosureSource:
         return self._calls
 
     def list_disclosures(
-        self, start: date, end: date, corp_class: DartCorpClass | None = None
+        self,
+        start: date,
+        end: date,
+        corp_class: DartCorpClass | None = None,
+        disclosure_type: DartDisclosureType | None = None,
     ) -> tuple[Disclosure, ...]:
-        """접수일자가 start~end(둘 다 포함)인 공시를 페이지를 넘기며 모두 받는다.
+        """접수일자가 start~end(둘 다 포함)인 공시를 페이지를 넘기며 모두 받는다. disclosure_type을 주면 그 유형만
+        받는다(pblntf_ty). 주지 않으면 요청이 앞과 같다. 정정 보고서는 유형을 골라도 함께 온다(last_reprt_at=N).
 
         @doc: knowledge/semantic/design/Connectors.md#652-공시-목록
         """
@@ -318,6 +341,8 @@ class DartDisclosureSource:
             raise ValueError(f"range must be at most {_MAX_RANGE.days} days")
         if corp_class is not None and not isinstance(corp_class, DartCorpClass):
             raise TypeError(f"corp_class must be DartCorpClass, got {type(corp_class).__name__}")
+        if disclosure_type is not None and not isinstance(disclosure_type, DartDisclosureType):
+            raise TypeError(f"disclosure_type must be DartDisclosureType, got {type(disclosure_type).__name__}")
         query: dict[str, object] = {
             "bgn_de": start.strftime("%Y%m%d"),
             "end_de": end.strftime("%Y%m%d"),
@@ -328,6 +353,8 @@ class DartDisclosureSource:
         }
         if corp_class is not None:
             query["corp_cls"] = corp_class.value
+        if disclosure_type is not None:
+            query["pblntf_ty"] = disclosure_type.value
         disclosures: list[Disclosure] = []
         seen: set[str] = set()
         expected: int | None = None
