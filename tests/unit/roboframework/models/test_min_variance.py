@@ -29,6 +29,7 @@ from roboframework.models.min_variance import (
     SolverError,
     box_minimum_variance,
     floor_cap_minimum_variance,
+    has_long_gap,
     shrunk_covariance,
     variance,
 )
@@ -154,6 +155,14 @@ class TestBoxSolver:
         weights = box_minimum_variance(matrix, 0.0, 0.25)
         assert sum(w > 1e-9 for w in weights) > 64
         assert _kkt_ok(matrix, weights, 0.0, 0.25)
+
+    def test_integer_bounds(self) -> None:
+        # 하한과 상한을 정수로 주어도 비중이 정수로 잘리지 않는다.
+        matrix = shrunk_covariance(_market(6, DAYS, 9, factors=2)).matrix.tolist()
+        assert box_minimum_variance(matrix, 0, 1) == pytest.approx(box_minimum_variance(matrix, 0.0, 1.0))
+        weights = box_minimum_variance(matrix, 0, 1)
+        assert sum(weights) == pytest.approx(1)
+        assert _kkt_ok(matrix, weights, 0.0, 1.0)
 
     def test_only_equal_weights_fit(self) -> None:
         matrix = shrunk_covariance(_market(4, 30, 2)).matrix
@@ -335,6 +344,21 @@ class TestMinimumVarianceStrategy:
         decision = MinimumVarianceStrategy().decide(_inputs(as_of, paths, {"FLAT": "0.2"}))
         assert _stock("FLAT") not in decision.target.weights
         assert decision.reasons[_stock("FLAT")] is DecisionReason.SELL
+
+    def test_long_gap_skipped(self, as_of: datetime) -> None:
+        # 0이 21일 이어지면(긴 정지 뒤 움직임이 사라짐, 짧은 상장) 넣지 않고 든 것은 판다. 20일이면 넣을 수 있다.
+        paths = _paths(12, 9)
+        halted = list(paths["S000"])
+        halted[100:121] = [0.0] * 21
+        paths["HALT"] = halted
+        assert has_long_gap(halted)
+        short = list(paths["S001"])
+        short[100:120] = [0.0] * 20
+        assert not has_long_gap(short)
+        assert has_long_gap([0.0] * 21 + list(paths["S002"][21:]))
+        decision = MinimumVarianceStrategy().decide(_inputs(as_of, paths, {"HALT": "0.2"}))
+        assert _stock("HALT") not in decision.target.weights
+        assert decision.reasons[_stock("HALT")] is DecisionReason.SELL
 
     def test_too_few_stocks_cap_each(self, as_of: datetime) -> None:
         paths = _paths(3, 5)

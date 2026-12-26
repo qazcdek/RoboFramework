@@ -24,7 +24,7 @@ from .hyperparameters import (
     Hyperparameter,
     Rebalance,
 )
-from .min_variance import SolverError, floor_cap_minimum_variance, shrunk_covariance
+from .min_variance import SolverError, floor_cap_minimum_variance, has_long_gap, shrunk_covariance
 from .portfolio import PortfolioDecision, PortfolioInputs
 from .portfolio_strategies import (
     CostAwareTopEqualStrategy,
@@ -269,9 +269,15 @@ class MinimumVarianceStrategy(_BuiltinStrategy):
             item: tuple(values[RETURN_PATH_FEATURE])  # type: ignore[arg-type]
             for item, values in inputs.observation.features.items()
         }
-        # 수익률이 모두 같으면(분산 0) 공분산에 넣을 수 없어 사지도 들지도 않는다.
+        # 수익률이 모두 같으면(분산 0) 공분산에 넣을 수 없고, 0이 21일 넘게 이어지면(긴 정지, 짧은 상장)
+        # 움직임이 흐름에서 빠졌으므로 사지도 들지도 않는다(13.7).
         usable = sorted(
-            (item for item, path in paths.items() if min(path) != max(path)), key=lambda item: item.symbol
+            (
+                item
+                for item, path in paths.items()
+                if min(path) != max(path) and not has_long_gap(path)
+            ),
+            key=lambda item: item.symbol,
         )
         cap = float(self._cap)
         least = math.ceil(1 / cap - 1e-12)

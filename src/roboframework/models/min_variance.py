@@ -21,6 +21,10 @@ SAME_VARIANCE = 1e-9
 WEIGHT_TOLERANCE = 1e-9
 # 낸 비중을 반올림하는 자리. 기계마다 다른 마지막 자리가 소수 여섯째 자리의 내림을 바꾸지 않게 한다.
 WEIGHT_DIGITS = 9
+# @doc: knowledge/semantic/design/Portfolio.md#137-d-최소분산
+# 수익률 0이 이만큼 이어진 흐름은 쓰지 않는다. 앞 가격을 20거래일까지 찾으므로(MAX_STALE_DAYS) 21일이면
+# 그 사이의 움직임이 흐름에서 사라졌다는 뜻이다.
+LONG_GAP_DAYS = 21
 # 넣고 빼기를 되풀이하는 한도.
 _MAX_ROUNDS = 20
 # 바꾸기에서 넣어 볼 종목의 수(지금 비중에 대한 기울기 Σw가 작은 차례).
@@ -133,6 +137,8 @@ def _solve(matrix: "np.ndarray", low: float, high: float) -> "np.ndarray":
     count = len(matrix)
     if count == 0 or not 0 <= low <= high or count * low > 1 + 1e-12 or count * high < 1 - 1e-12:
         raise ValueError(f"no weights of {count} stocks between {low} and {high} sum to 1")
+    # 정수로 받아도 비중의 배열이 정수가 되지 않게 한다.
+    low, high = float(low), float(high)
     if count * low >= 1 - 1e-12 or count * high <= 1 + 1e-12:
         # 맞는 비중이 같은 비중 하나뿐이다.
         return np.full(count, 1 / count)
@@ -267,6 +273,20 @@ def _inverse_positive(matrix: "np.ndarray") -> "np.ndarray":
         factors[k] = 0.0
         work -= np.multiply.outer(factors, work[k])
     return work[:, size:]
+
+
+def has_long_gap(path: Sequence[float]) -> bool:
+    """수익률 0이 LONG_GAP_DAYS일 이상 이어지면 참: 20거래일 넘게 정지한 뒤의 움직임이 0으로 사라졌거나,
+    상장한 지 기간보다 LONG_GAP_DAYS일 넘게 짧다(Features.md 8.7). 전략 D는 이런 종목을 넣지 않는다.
+
+    @doc: knowledge/semantic/design/Portfolio.md#137-d-최소분산
+    """
+    run = 0
+    for value in path:
+        run = run + 1 if value == 0 else 0
+        if run >= LONG_GAP_DAYS:
+            return True
+    return False
 
 
 def _same_or_less(value: float, best: float) -> bool:
