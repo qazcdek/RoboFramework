@@ -488,6 +488,10 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 ### 5.7 모델 관리 화면
 
+- [연결 복구 시험](../../../tests/unit/desktop/renderer/ReadViewsReconnect.test.ts)에서 새로 읽은 상태와 늦게 도착한 이전 응답을 확인한다.
+
+- 연결이 끊기면 현재 모델, 시도 목록과 자세히 보기를 비운다. 다시 연결되면 선택한 종류와 시도 번호를 유지해 모두 다시 읽고 이전 응답은 버린다.
+
 [ModelsPanel.vue](../../../src/desktop/renderer/ModelsPanel.vue)가 그리고 [models.ts](../../../src/desktop/renderer/models.ts)가 글을 정한다. **읽기만** 한다. 좋아 보이는 숫자 하나만 보이지 않는다(S42).
 
 **(1) 지금 매매에 쓰는 모델**(맨 위, [currentView](../../../src/desktop/renderer/models.ts#currentView), [CurrentView](../../../src/desktop/renderer/models.ts#CurrentView)). 예측 모델(`예측 <번호>번 · <모델>`)과 고른 까닭, 운용 모델(`운용 <번호>번 · <규칙>`)과 까닭, 그 목표 파일의 날. 엔진의 `why`, `reason`, `benchmark.why`는 영어라 그대로 보이지 않는다.
@@ -767,6 +771,8 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | 그 밖의 엔진 `code` | 엔진이 요청을 처리하지 못했다. |
 
 ### 5.12 체결 견줌 화면
+
+- 연결이 끊기면 하루와 한 달 결과를 비운다. 다시 연결되면 선택한 날짜와 월을 유지한 채 다시 읽고 이전 응답은 버린다.
 
 메뉴의 `체결 견줌`([FillComparePanel.vue](../../../src/desktop/renderer/FillComparePanel.vue))이다. 자료를 주는 쪽이 함수 둘을 가질 때만 있다([pickFillCompare](../../../src/desktop/renderer/bridge.ts#pickFillCompare)). 글과 셈은 [fillCompare.ts](../../../src/desktop/renderer/fillCompare.ts)에 있다. 모의 매매에서 실제로 체결된 값이 백테스트가 가정한 체결과 얼마나 다른지를 하루와 한 달로 본다. 사용자는 개발자가 아니다. 쉬운 우리말로 쓰고, 영어 이름과 주문 ID, 엔진의 영어 한 줄 말은 "자세히 보기"(접힌 칸)에만 둔다. **읽기만 한다.** 무엇을 바꾸는 단추는 없다. 날짜와 달의 입력은 볼 것을 고르는 데만 쓴다(바꾸면 그것을 읽는다).
 

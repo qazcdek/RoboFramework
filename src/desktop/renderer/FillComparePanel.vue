@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // 체결 견줌 화면: 모의 매매의 실제 체결과 백테스트의 가정을 하루와 한 달로 본다. 읽기만 하고 바꾸는 단추는 없다.
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import type { FillCompareDay, FillCompareMonth, FillCompareResult, FillCompareSource } from "../main/contract";
 import { repeatedFailure } from "./dashboard";
+import { useEngineConnection } from "./engineConnection";
 import { dayView, FILL_INTRO, fillFailureText, isAbsentFeature, MOCK_SERVER_NOTE, monthView } from "./fillCompare";
 
 // shownFailure: 위의 연결 실패 알림에 이미 보이는 글. 같은 글은 다시 쓰지 않는다(5.6).
@@ -16,6 +17,7 @@ const month = ref<FillCompareResult<FillCompareMonth> | null>(null);
 // 늦게 온 옛 응답을 버리려고 읽기마다 번호를 매긴다.
 let daySeq = 0;
 let monthSeq = 0;
+const engine = useEngineConnection(disconnect, reload);
 
 const dayShown = computed(() => (day.value?.data ? dayView(day.value.data) : null));
 const monthShown = computed(() => (month.value?.data ? monthView(month.value.data) : null));
@@ -42,6 +44,7 @@ function failed<T>(): FillCompareResult<T> {
 }
 
 async function loadDay(): Promise<void> {
+  if (!engine.connected.value) return;
   const seq = ++daySeq;
   day.value = null;
   let result: FillCompareResult<FillCompareDay>;
@@ -52,10 +55,12 @@ async function loadDay(): Promise<void> {
   }
   if (seq === daySeq) {
     day.value = result;
+    engine.reportFailure(result.failure?.code);
   }
 }
 
 async function loadMonth(): Promise<void> {
+  if (!engine.connected.value) return;
   const seq = ++monthSeq;
   month.value = null;
   let result: FillCompareResult<FillCompareMonth>;
@@ -66,13 +71,24 @@ async function loadMonth(): Promise<void> {
   }
   if (seq === monthSeq) {
     month.value = result;
+    engine.reportFailure(result.failure?.code);
   }
 }
 
-onMounted(() => {
+function disconnect(): void {
+  daySeq += 1;
+  monthSeq += 1;
+  day.value = null;
+  month.value = null;
+}
+
+function reload(): void {
   void loadDay();
   void loadMonth();
-});
+}
+
+onMounted(reload);
+onUnmounted(disconnect);
 </script>
 
 <template>
@@ -92,7 +108,7 @@ onMounted(() => {
           <input v-model="dayInput" type="date" data-test="fills-day-input" @change="loadDay" />
         </label>
       </div>
-      <p v-if="day === null" class="muted">읽는 중</p>
+      <p v-if="day === null" class="muted" data-test="fills-day-pending">{{ engine.connected.value ? "읽는 중" : "체결 내역 모름 · 엔진 연결을 기다린다." }}</p>
       <p
         v-else-if="day.failure"
         :class="isAbsentFeature(day.failure.code) ? 'fills-absent' : 'warn'"
@@ -155,7 +171,7 @@ onMounted(() => {
           <input v-model="monthInput" type="month" data-test="fills-month-input" @change="loadMonth" />
         </label>
       </div>
-      <p v-if="month === null" class="muted">읽는 중</p>
+      <p v-if="month === null" class="muted">{{ engine.connected.value ? "읽는 중" : "연결되면 다시 읽는다." }}</p>
       <p
         v-else-if="month.failure"
         :class="isAbsentFeature(month.failure.code) ? 'fills-absent' : 'warn'"

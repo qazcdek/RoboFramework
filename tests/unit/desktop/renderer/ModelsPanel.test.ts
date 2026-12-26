@@ -110,8 +110,9 @@ describe("ModelsPanel", () => {
 
   it("모델을 바꾸는 단추는 없고 바꾸는 방법을 글로 적는다", async () => {
     const wrapper = await panel(createSampleSource());
-    const buttons = wrapper.findAll("button").map((node) => node.text());
+    const buttons = wrapper.findAll("button:not([aria-label])").map((node) => node.text());
     expect(buttons).toEqual(["예측 시도", "운용 시도"]);
+    expect(wrapper.findAll("button[aria-label]").every((node) => node.attributes("aria-label").endsWith("자세히 보기"))).toBe(true);
     expect(wrapper.get("[data-test=models-how]").text()).toContain("ROBOFRAMEWORK_ALLOCATION_TRIAL");
   });
 
