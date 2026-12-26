@@ -3,6 +3,25 @@
 이 문서는 지금 진행 중인 작업의 상세 내역을 적는다. 작업을 시작하면 항목을 추가하고, 끝나면 항목을 [완료](Done.md)로 옮기고 이 문서에서 지운다. 기록 형식과 흐름은 [작업 관리 규칙](../procedural/TaskRule.md#4-작업-흐름)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다.
 
 
+## I87 엔진 연결이 끊기고 돌아올 때 앱 화면을 다시 확인하기
+
+- 시작일: 2026-12-27
+- 근거 문서: [데스크톱 앱 설계](../semantic/design/Desktop.md#513-엔진-연결이-끊기고-돌아올-때)
+- 참고 자료: 없음
+
+### 계획
+- 공통 연결 상태를 자동 투자와 에이전트에 먼저 잇고, 모델·체결 견줌과 키·Docker 정리를 따로 검증한다.
+- Mac에서 예시 앱의 창 크기, 글자와 키보드 탐색을 확인한다.
+
+### 진행 기록
+- 2026-12-27: I87이 등록된 `m3-accounts-safety`의 `9a17712`에서 작업을 시작했다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `knowledge/semantic/design/Desktop.md`, `src/desktop/renderer/engineConnection.ts`, `src/desktop/renderer/App.vue`
+
 ## M3-T5 한국투자증권 모의투자로 매일 자동 매매
 
 - 시작일: 2026-12-24

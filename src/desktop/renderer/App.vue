@@ -20,6 +20,7 @@ import {
 } from "./bridge";
 import DockerCleanupPanel from "./DockerCleanupPanel.vue";
 import EngineBanner from "./EngineBanner.vue";
+import { provideEngineConnection } from "./engineConnection";
 import FillComparePanel from "./FillComparePanel.vue";
 import SetupPanel from "./SetupPanel.vue";
 import { STOP_CHECKING, stopReachLine } from "./setup";
@@ -128,23 +129,39 @@ const engineUnavailable = computed(() => {
   return phase === "starting" || phase === "failed" || phase === "exited";
 });
 const safetyCurrent = ref(false);
+const engineConnected = ref(true);
+let connectionVersion = 0;
+const connection = provideEngineConnection(engineConnected, disconnect);
 // 긴급 정지 뒤 다시 확인한 결과의 글. 폴더가 다르면 정지가 매매에 닿지 않았을 수 있다.
 const stopReach = ref<{ tone: "ok" | "danger" | "checking"; text: string } | null>(null);
 let engineTimer: ReturnType<typeof setTimeout> | undefined;
 let engineSeq = 0;
 let movedToSetup = false;
+let hasReadyEngine = false;
 let unmounted = false;
+
+function disconnect(): void {
+  if (engineConnected.value) {
+    connectionVersion += 1;
+    engineConnected.value = false;
+  }
+  safetyCurrent.value = false;
+}
 
 function showEngine(next: EngineStatus): void {
   const wasUnavailable = engineUnavailable.value;
   engine.value = next;
   if (engineUnavailable.value) {
-    safetyCurrent.value = false;
-  } else if (wasUnavailable) {
-    void load();
+    disconnect();
+  } else {
+    hasReadyEngine = true;
+    if (wasUnavailable) {
+      void load(false);
+      engineConnected.value = true;
+    }
   }
-  // 엔진을 띄우지 못했으면 한 번만 시작 화면으로 옮긴다.
-  if (!movedToSetup && (next.phase === "failed" || next.phase === "exited")) {
+  // 첫 시작 실패만 시작 화면으로 옮긴다. 이후에는 보고 있던 화면에 다시 띄우기 단추를 보인다.
+  if (!hasReadyEngine && !movedToSetup && (next.phase === "failed" || next.phase === "exited")) {
     movedToSetup = true;
     page.value = "setup";
   }
@@ -262,13 +279,16 @@ function statusNote(status: string | undefined, problem: string | null | undefin
 // 새로 고침마다 번호를 매겨, 늦게 온 옛 응답이 새 응답을 덮지 않게 한다.
 let loadSeq = 0;
 
-async function load(): Promise<void> {
+async function load(refreshAuto = true): Promise<void> {
   if (bridge === null) {
     state.value = { ...state.value, loading: false };
     return;
   }
   const seq = ++loadSeq;
-  autoRefresh.value += 1;
+  const version = connectionVersion;
+  if (refreshAuto) {
+    autoRefresh.value += 1;
+  }
   let result;
   try {
     result = await bridge.loadDashboard();
@@ -285,7 +305,16 @@ async function load(): Promise<void> {
     return;
   }
   state.value = applyResult(state.value, result);
-  safetyCurrent.value = !engineUnavailable.value && state.value.failure === null;
+  if (!engineUnavailable.value && version === connectionVersion) {
+    if (result.failure === null && result.data !== null) {
+      engineConnected.value = true;
+    } else if (result.failure?.kind === "not_configured") {
+      disconnect();
+    } else {
+      connection.reportFailure(result.failure?.kind);
+    }
+  }
+  safetyCurrent.value = !engineUnavailable.value && engineConnected.value && version === connectionVersion && state.value.failure === null;
   if (result.failure !== null || stopResult.value === null) {
     return;
   }

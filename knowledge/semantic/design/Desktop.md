@@ -837,6 +837,12 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 **어두운 모양.** 앱에는 아직 어두운 모양이 없다. 컴퓨터가 어두운 모양(`prefers-color-scheme: dark`)이어도 화면은 밝은 모양 그대로 그려지고, 글과 바탕의 대비는 같다. 이 화면도 색을 따로 정하지 않고 틀의 색을 따른다. 앱 전체의 어두운 모양은 남은 것이다.
 
+### 5.13 엔진 연결이 끊기고 돌아올 때
+
+- [engineConnection.ts](../../../src/desktop/renderer/engineConnection.ts)의 [provideEngineConnection](../../../src/desktop/renderer/engineConnection.ts#provideEngineConnection)으로 화면마다 엔진 연결 상태를 받는다. 앱이 엔진 종료·준비 실패 또는 엔진과 통신하지 못한 것을 확인하면 현재 상태 표시를 비운다. 처음 엔진을 띄우지 못한 경우에는 시작 화면으로 옮기고, 동작 중 연결이 끊긴 경우에는 보고 있던 화면을 그대로 둔다.
+- 각 화면은 [useEngineConnection](../../../src/desktop/renderer/engineConnection.ts#useEngineConnection)으로 연결이 끊기면 이전 요청을 무효로 만들고, 연결이 돌아오면 보고 있던 항목을 다시 읽는다. 특정 기능을 쓸 수 없다는 엔진의 답은 전체 연결이 끊긴 것과 구별한다. 다시 연결됐어도 새 읽기가 끝날 때까지 바뀐 상태를 추측하지 않는다.
+- 상태를 바꾸는 중 연결이 끊기면 새 엔진에서 요청을 다시 보내지 않는다. 이어서 상태를 읽고 실제로 보이는 값만 알린다.
+
 ## 6. 빌드와 실행
 
 루트에서 npm 스크립트로 실행한다.
