@@ -9,7 +9,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from types import MappingProxyType
@@ -129,6 +129,34 @@ class PortfolioChoice:
             )
         except TypeError as error:
             raise ValueError(str(error)) from error
+
+
+def choice_from_resolved(document: Mapping[str, object]) -> PortfolioChoice:
+    """PortfolioChoice.resolved의 값(모두 글)에서 전략을 되만든다. 다시 푼 값이 준 것과 같지 않으면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#573-두-묶음의-같은-날-순수익-견줌
+    """
+    try:
+        strategy, parameters, settings = (document[name] for name in ("strategy", "parameters", "settings"))
+        types = _STRATEGIES[strategy][1]  # type: ignore[index]
+        choice = PortfolioChoice(
+            strategy=strategy,  # type: ignore[arg-type]
+            parameters={name: int(value) if types.get(name) is int else value for name, value in parameters.items()},  # type: ignore[attr-defined]
+        )
+        # 하이퍼파라미터는 글로 정하는 것과 수로 정하는 것이 있다. 기본값의 타입으로 가른다.
+        defaults = choice.build(1).settings
+        choice = replace(
+            choice,
+            settings={
+                name: value if isinstance(defaults.get(name), str) else float(value)
+                for name, value in settings.items()  # type: ignore[attr-defined]
+            },
+        )
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError(f"the values of a portfolio cannot be read: {error!r}") from error
+    if choice.resolved() != {"strategy": strategy, "parameters": parameters, "settings": settings}:
+        raise ValueError(f"the values of {strategy} mean something else now")
+    return choice
 
 
 def read_choice(path: str | os.PathLike[str]) -> PortfolioChoice:

@@ -195,14 +195,18 @@ class AllocationSetting:
 
     @property
     def policy_id(self) -> str:
-        """포트폴리오의 이름과 차례, 값을 적은 법, 씨앗, 탐색 자리의 줄을 뺀 내용으로 계산한 64자 16진수.
+        """포트폴리오의 이름과 차례, 값을 적은 법, 쓰이지 않는 값, 씨앗, 탐색 자리의 줄을 뺀 내용으로 계산한 64자 16진수.
 
         @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
         """
+        values = dict(self.values)
+        if values.get("baseline") != "B3":
+            # B3의 μ̂라 다른 기준값에서는 쓰이지 않는다.
+            values.pop("premium_per_day", None)
         content = {
             "format": _POLICY_ID_FORMAT,
             "rule": self.rule,
-            "values": dict(self.values),
+            "values": values,
             "portfolios": sorted((choice.resolved() for choice in self.portfolios.values()), key=_canonical),
             "rebalance_days": self.rebalance_days,
             "settings_days": self.settings_days,

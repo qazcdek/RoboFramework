@@ -203,6 +203,11 @@ def test_the_policy_id_is_the_same_for_the_same_meaning() -> None:
         replace(setting, rule="equal_weight", values={}),
     )
     assert len({setting.policy_id, *(item.policy_id for item in others)}) == len(others) + 1
+    # premium_per_day는 B3의 값이라, 다른 기준값이면 있어도 같은 설정이다.
+    premium = {"premium_per_day": "0.0005"}
+    assert replace(setting, values=premium).policy_id == setting.policy_id
+    b3 = replace(setting, values={"baseline": "B3"})
+    assert replace(setting, values={"baseline": "B3"} | premium).policy_id != b3.policy_id != setting.policy_id
     # 판 1의 값. 셈의 방법이나 전략의 기본값이 바뀌면 드러난다.
     assert setting.policy_id == "b7d83dba734a64227d875e28ce9a7c0d8516978069c10301d7cba715b4f62d98"
 

@@ -1493,6 +1493,11 @@ class TestBundles:
         world.targets("2026-12-31", accepted, trial, used="full", choices=setting.choices(),
                       rule_setting=policy | {"predictions": world.id(33)})  # fmt: skip
         assert [item["reason"] for item in world.show()["now"]["paper"]["unqualified"]] == ["other_predictions"]
+        # 앞날에 끝났다고 적힌 시험은 한눈 보기에서도 끝나지 않은 것이다.
+        world.targets("2026-12-31", accepted, trial, used="full", choices=setting.choices(), rule_setting=policy)
+        for finished, reasons in (("2027-01-04T01:00:00+00:00", []), ("2027-01-05T01:00:00+00:00", ["not_tested"])):
+            path.write_text(json.dumps(document | {"finished_at": finished}), encoding="utf-8")
+            assert [item["reason"] for item in world.show()["now"]["paper"]["unqualified"]] == reasons
         # 끝난 때를 모르면 그날의 자격도 모른다.
         path.write_text(json.dumps(document), encoding="utf-8")
         found = self._judge(world, bundle)
@@ -1539,6 +1544,13 @@ class TestBundles:
         _edit(path, lambda item: item["measures"].update(judged_on="soon"))
         found = self._judge(world, self._bundle(world, accepted))
         assert (found.is_qualified, self._reasons(found)) == (None, [("prediction", "unknown", "locked_tests")])
+
+    def test_a_test_dated_in_the_future_is_not_finished(self, world: World, accepted: int) -> None:
+        self._bundle(world, accepted)
+        path = next((world.root / "holdout").glob("*/*.json"))
+        for day, reasons in (("2027-01-04", []), ("2027-01-05", ["not_accepted"])):
+            _edit(path, lambda item, day=day: item["measures"].update(judged_on=day))
+            assert [item["reason"] for item in world.show()["now"]["paper"]["unqualified"]] == reasons
 
     def test_a_model_that_went_back_to_the_tested_length(self, world: World, accepted: int) -> None:
         choices = AllocationSetting(rule="equal_weight", portfolios=_PORTFOLIOS).choices()

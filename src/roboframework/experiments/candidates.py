@@ -464,7 +464,7 @@ class _Records:
                 except ValueError:
                     found.undated.add(item.experiment_id)
                     continue
-                tests.append(item if is_known else replace(item, passed=None, metrics=None, error=None, measures=None))
+                tests.append(item if is_known else _unfinished(item))
             found.tests = tuple(tests)
         if self.policy_tests is not None:
             found.policy_tests = {}
@@ -476,6 +476,19 @@ class _Records:
                     continue
                 if finished < day:
                     found.policy_tests[test_id] = (folder, document)
+        return found
+
+    def without_future(self, today: date) -> "_Records":
+        """끝난 때가 today보다 뒤로 적힌 시험은 끝나지 않은 것으로 본 기록."""
+        found = copy.copy(self)
+        found.tests = self.tests and tuple(
+            _unfinished(item) if _has_day(_judged_on, item) and _judged_on(item) > today else item for item in self.tests
+        )
+        found.policy_tests = self.policy_tests and {
+            test_id: item
+            for test_id, item in self.policy_tests.items()
+            if not (_has_day(_finished_on, item[1]) and _finished_on(item[1]) > today)
+        }
         return found
 
     def shortfalls(self, bundle: Bundle) -> list[Shortfall]:
@@ -686,7 +699,8 @@ class _View(_Records):
             "portfolios": portfolios,
             "policy": policy,
             "unqualified": [
-                {"layer": item.layer, "name": item.name, "reason": item.reason} for item in self.shortfalls(self._bundle_now(file))
+                {"layer": item.layer, "name": item.name, "reason": item.reason}
+                for item in self.without_future(_korean_date(self.now)).shortfalls(self._bundle_now(file))
             ],
         }  # fmt: skip
 
@@ -1441,6 +1455,10 @@ def _confirmations_before[T: ConfirmationAttempt](records: tuple[T, ...] | None,
         for item in records
         if _korean_date(item.started_at) < day
     )
+
+
+def _unfinished(test: HoldoutAttempt) -> HoldoutAttempt:
+    return replace(test, passed=None, metrics=None, error=None, measures=None)
 
 
 def _has_day[T](read: Callable[[T], date], record: T) -> bool:

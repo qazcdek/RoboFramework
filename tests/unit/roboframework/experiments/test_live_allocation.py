@@ -91,7 +91,8 @@ class World:
     folder: Path
     attempt: int
 
-    def trial(self, setting: AllocationSetting, *, policy_seed: int = 0, policy_hidden: int | None = None) -> int:
+    def trial(self, setting: AllocationSetting, *, policy_seed: int = 0, policy_hidden: int | None = None,
+              learned_to: date = date(2024, 7, 20)) -> int:  # fmt: skip
         """정책을 학습한 것처럼 저장한 성공한 GRPO 운용 시도를 적는다."""
         from roboframework.models.allocation_policy import (
             AllocationPolicy,
@@ -116,7 +117,9 @@ class World:
             seconds=1.0,
             result={
                 "comparison": None, "whole": None, "folds": [],
-                "allocation": {"rule": setting.rule, "folds": [{"number": 1}, {"number": 2}]},
+                "allocation": {"rule": setting.rule, "folds": [{"number": 1}, {
+                    "number": 2, "training": {"end": "2024-06-30"}, "validation": {"end": learned_to.isoformat()},
+                }]},
             },
         )
         return number

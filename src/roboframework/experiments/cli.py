@@ -40,12 +40,13 @@ from roboframework.models import (
     read_experiment,
 )
 from roboframework.models.calibration import EVIDENCE
-from roboframework.storage import IndexCloseStore, StorageError, read_backfill_status
+from roboframework.storage import IndexCloseStore, RawDailyBarStore, StorageError, read_backfill_status
 
 from .agent_window import add_window_arguments, require_outside_window
 from .allocation import read_setting, view_allocation
 from .allocation_diagnosis import DiagnosisRequest, run_diagnosis, summarize_folder
-from .candidates import CandidateSources, show_candidates
+from .bundle_returns import ComparisonRefused, ReturnSources, compare_bundles
+from .candidates import CandidateSources, read_bundle, show_candidates
 from .catalog import CatalogSources, current_models, list_attempts, show_attempt
 from .choosing import DEFAULT_REFERENCE, choosing_report, read_incumbent_id
 from .cli_common import fail as _fail
@@ -160,6 +161,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
             return _homework(options, settings, journal, screenings)
         if options.command == "targets":
             return _targets(options, settings, journal, allocations)
+        if options.command == "compare-returns":
+            return _compare_returns(options, settings, journal, allocations)
         if options.command == "ranking":
             _print(_ranking(journal, settings, screenings))
             return 0
@@ -544,6 +547,27 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     )  # fmt: skip
     targets.add_argument("--confirmation-dir", type=Path, help="the layer 1 confirmation folder (with --full-history)")
     targets.add_argument("--holdout-dir", type=Path, help="the holdout ledger (with --full-history)")
+    returns = commands.add_parser(
+        "compare-returns", parents=[common, allocation],
+        help="compare the net returns of two bundles on the same days of one month (for people, never for the agents)",
+    )  # fmt: skip
+    for name in ("first", "second"):
+        returns.add_argument(f"--{name}", type=Path, required=True, help="a daily targets file of the bundle")
+        returns.add_argument(f"--{name}-policy", type=Path, help="the folder of the retrained policy (deploy.json) to use")
+    returns.add_argument("--month", type=_month, required=True, help="YYYY-MM")
+    returns.add_argument("--used-from", type=date.fromisoformat, help="the first day to compare in the month")
+    returns.add_argument("--answers-dir", type=Path, required=True, help="the folder that keeps the answers")
+    returns.add_argument("--data-dir", type=Path, required=True)
+    returns.add_argument("--targets-dir", type=Path)
+    returns.add_argument("--models-dir", type=Path, help="the models folder of the daily targets (never written)")
+    returns.add_argument("--trial-count", type=int)
+    returns.add_argument("--roll-start", type=date.fromisoformat)
+    returns.add_argument("--retrain-days", type=int, default=DEFAULT_RETRAIN_DAYS)
+    returns.add_argument(
+        "--market-holidays", type=Path, help=f"the market holidays file (default: ${MARKET_HOLIDAYS_VARIABLE})"
+    )
+    returns.add_argument("--confirmation-dir", type=Path, help="the layer 1 confirmation folder (full history)")
+    returns.add_argument("--holdout-dir", type=Path, help="the holdout ledger (full history)")
     return parser.parse_args(arguments)
 
 
@@ -936,6 +960,67 @@ def _targets(
         print(f"warning: the two training lengths were not compared, the targets are made: {problem}", file=sys.stderr)
     _print(document)
     return 0
+
+
+def _month(text: str) -> date:
+    return datetime.strptime(text, "%Y-%m").date()
+
+
+def _compare_returns(
+    options: argparse.Namespace,
+    settings: ResearchSettings,
+    journal: ExperimentJournal,
+    allocations: ExperimentJournal,
+) -> int:
+    """두 목표 파일의 묶음을 같은 달에 굴려 견준 답을 출력한다. 셈할 수 없으면 까닭을 내고 4다."""
+    try:
+        if (options.confirmation_dir is None) != (options.holdout_dir is None):
+            raise ValueError("--confirmation-dir and --holdout-dir must be given together")
+        if options.retrain_days < 1 or (options.trial_count is not None and options.trial_count < 1):
+            raise ValueError("--retrain-days and --trial-count must be positive integers")
+        ledgers = [] if options.holdout_dir is None else [options.confirmation_dir, options.holdout_dir]
+        models_dir = options.models_dir or _environment(MODELS_DIR_VARIABLE, Path)
+        sources = ReturnSources(
+            journal=journal,
+            allocations=allocations,
+            settings=settings,
+            load_data=functools.partial(_stored_quotes, options.data_dir),
+            provisional_days=functools.partial(_provisional_days, options.data_dir),
+            calendar=_market_holidays(options.market_holidays),
+            answers=options.answers_dir,
+            apart=[
+                options.targets_dir or options.journal_dir.parent / "targets",
+                *([] if models_dir is None else [models_dir]),
+                *ledgers,
+            ],
+            roll_start=options.roll_start or _environment(ROLL_START_VARIABLE, date.fromisoformat) or DEFAULT_ROLL_START,
+            retrain_days=options.retrain_days,
+            full_history=None if not ledgers else FullHistory(
+                load_data=functools.partial(_stored_history, options.data_dir),
+                confirmation_directory=options.confirmation_dir,
+                holdout_directory=options.holdout_dir,
+            ),
+        )  # fmt: skip
+        first, second = (
+            read_bundle(json.loads(path.read_text(encoding="utf-8"))) for path in (options.first, options.second)
+        )
+        found = compare_bundles(
+            sources, first, second, options.month, used_from=options.used_from, first_policy=options.first_policy,
+            second_policy=options.second_policy, trial_count=options.trial_count,
+        )  # fmt: skip
+    except (ComparisonRefused, TargetsRefused) as refused:
+        print(f"error: {refused}", file=sys.stderr)
+        _print({"comparison": None, "reason": refused.reason.value, "message": str(refused)})
+        return _NO_TARGETS_EXIT
+    except (OSError, RecursionError, ValueError) as error:
+        return _fail(error)
+    _print(found.to_document())
+    return 0
+
+
+def _provisional_days(data_dir: Path, start: date, end: date) -> list[date]:
+    """두 날 사이에서 원주가가 아직 임시인 날. 새 프로세스로 넘길 수 있게 모듈의 함수로 둔다."""
+    return list(RawDailyBarStore(data_dir).provisional_days(Market.KR, start, end))
 
 
 def _full_history(options: argparse.Namespace) -> FullHistory | None:
