@@ -31,6 +31,10 @@ FORBIDDEN_ENV = (
     "ROBOFRAMEWORK_ALLOCATION_TRIAL",
     "ROBOFRAMEWORK_TARGETS_DIR",
 )
+# 믿는 회차만 받고 어떤 자식에게도 넘기지 않는 변수(허락 목록 AGENT_ENV에 넣지 않음): 확인 장부의 이름 폴더,
+# 1·2층 통과 표시의 폴더. FORBIDDEN_ENV와 달리 있어도 실행기를 막지 않는다(믿는 회차가 써야 하므로).
+# @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
+TRUSTED_ONLY_ENV = ("ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR", "ROBOFRAMEWORK_TRADE_GATE_DIR")
 # 모든 자식에게 넘기는 기본 변수(프로그램을 찾고 글자를 읽는 데만 씀).
 # @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
 BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR")
@@ -75,6 +79,8 @@ def child_environment(agent: str, environ: Mapping[str, str], *,
     require_agent(agent)
     refuse_forbidden(environ)
     child = {name: environ[name] for name in (*BASE_ENV, *AGENT_ENV[agent]) if environ.get(name, "")}
+    for name in TRUSTED_ONLY_ENV:
+        child.pop(name, None)
     if agent != "execute":
         if key_names is None:
             from roboframework.llm import agent_key_names

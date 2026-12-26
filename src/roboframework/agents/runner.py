@@ -426,6 +426,19 @@ def item_history(runs: Path) -> _History:
     return history
 
 
+def revived_broken(paths: AgentPaths, agent: str) -> bool:
+    """`revived.jsonl`이 깨져 읽을 수 없는가. 깨졌으면 살린 것을 모두 없는 것으로 보아(앞의 실패를 다시 셈) 그 할
+    일은 다시 given_up이다. `status`가 이것을 드러낸다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
+    """
+    try:
+        read_lines(paths.runs_dir(agent) / REVIVED_FILE, _RECORD_MAX_BYTES)
+    except AgentFileError:
+        return True
+    return False
+
+
 def given_up_items(paths: AgentPaths, agent: str) -> dict[str, int]:
     """다시 고르지 않는 할 일(실패가 ITEM_FAILURES_TO_GIVE_UP 이상이고 끝나지 않음)과 그 실패 수.
 

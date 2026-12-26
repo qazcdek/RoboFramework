@@ -34,7 +34,7 @@ from roboframework.agents import (
 from roboframework.agents.cli import EXIT_OK, EXIT_REFUSED, main
 from roboframework.agents.errors import AgentFileError
 from roboframework.agents.journal import agent_status
-from roboframework.agents.runner import RunContext, given_up_items, revive_item
+from roboframework.agents.runner import REVIVED_FILE, RunContext, given_up_items, revive_item
 from roboframework.isolation.errors import SandboxTimeout, SandboxUnavailable
 from roboframework.llm.budget import Spent
 from roboframework.llm.client import (
@@ -739,6 +739,14 @@ def test_given_up_items_are_shown_and_can_be_revived(paths: AgentPaths, tmp_path
     assert main(["revive", "collect", "item-0"], environ=environ) == EXIT_OK
     assert json.loads(capsys.readouterr().out)["after_run"] == 4
     assert given_up_items(paths, "collect") == {}
+    assert agent_status(paths, AgentSettings(), now=NOW)["revived_broken"] == []
+    # 살린 기록이 깨지면 살린 것을 없는 것으로 보고(다시 given_up), status에 드러낸다.
+    revived = paths.runs_dir("collect") / REVIVED_FILE
+    kept = revived.read_bytes()
+    revived.write_bytes(b"{broken\n")
+    status = agent_status(paths, AgentSettings(), now=NOW)
+    assert status["revived_broken"] == ["collect"] and status["given_up"]["collect"] == {"item-0": 3}
+    revived.write_bytes(kept)
     task.failures.clear()
     task.handled.clear()
     _runner(paths).run(task)

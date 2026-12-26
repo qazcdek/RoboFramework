@@ -8,6 +8,7 @@
 """
 
 import datetime as dt
+import hashlib
 import math
 import os
 import re
@@ -19,6 +20,7 @@ from typing import Any
 from roboframework.agents.errors import AgentFileError
 from roboframework.agents.files import read_json, write_json
 from roboframework.agents.paths import AgentPaths
+from roboframework.agents.proposals import experiment_periods
 from roboframework.agents.view import clean_value, write_view
 
 # 보기의 이름과 모양.
@@ -51,9 +53,26 @@ LOW_CORRELATION_MIN_M = 0.5
 HISTORY_COUNT = 20
 # @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
 FAR_SHARE = 0.3
+# 확인 장부의 이름에 든 정답의 판(experiments의 `ANSWER_VERSION`)을 이 판까지 맞춰 본다. 판이 1이면 이름이 실험
+# ID 그대로이고, 아니면 `sha256("answer-v<판>\n<실험 ID>")`이다(Experiments.md 9.13).
+# @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
+ANSWER_VERSIONS_CHECKED = 32
 # 변환의 바탕을 고른 기록(`convert/base_choice.json`).
 # @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
 BASE_CHOICE_NAME = "base_choice.json"
+# 1단계가 시도 기록 폴더에 둘 통계량끼리의 순위 상관(17.4의 거리에서 0으로 셈)과 그 모양.
+# @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+FEATURE_CORRELATION_FILE = "feature_correlations.json"
+# @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+FEATURE_CORRELATION_FORMAT = "roboframework.feature-correlations"
+# 모델 에이전트 제안의 결과를 처음 잰 때 굳혀 두는 파일(`model/results.json`). 뒤에 확인 장부에 적혀도 바뀌지 않는다.
+# @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+RESULTS_NAME = "results.json"
+# 돌린 뒤의 상관(17.4): 바탕이나 1위와 이 이상이면 멀리 몫에서 빼고 다음 주에 채우며, 둘 다 아래 값 미만이면 새것.
+# @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+SAME_AFTER_RUN = 0.9
+# @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+NEW_AFTER_RUN = 0.7
 
 _NUMBER = re.compile(r"[0-9]{6}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -76,6 +95,7 @@ class ModelAttempt:
     first_validation_day: dt.date | None
     early_data: bool
     gate1: Mapping[str, Any] | None = None
+    fold_count: int = 0
 
     @property
     def is_single_experiment(self) -> bool:
@@ -116,7 +136,8 @@ def read_attempts(journal_dir: Path) -> list[ModelAttempt]:
             status=str(result.get("status", "unfinished")),
             first_validation_day=_first_validation_day(result.get("result")),
             early_data=early,
-            gate1=_gate1(gate1)))
+            gate1=_gate1(gate1),
+            fold_count=len(inner.get("folds") or []) if isinstance(inner.get("folds"), list) else 0))
     return found
 
 
@@ -134,15 +155,25 @@ def confirmed_candidates(confirmation_dir: Path | None) -> frozenset[str]:
     return frozenset(name[:-5] for name in names if name.endswith(".json") and _HEX64.fullmatch(name[:-5]))
 
 
+def ledger_names(experiment_id: str) -> frozenset[str]:
+    """실험 하나가 확인 장부에 적힐 수 있는 이름들: 정답의 판 1의 실험 ID와, 판 2부터 ANSWER_VERSIONS_CHECKED까지의
+    `sha256("answer-v<판>\n<실험 ID>")`. 확인 모듈을 가져오지 않으려고 같은 규칙을 여기서 센다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
+    """
+    return frozenset({experiment_id, *(hashlib.sha256(f"answer-v{version}\n{experiment_id}".encode()).hexdigest()
+                                       for version in range(2, ANSWER_VERSIONS_CHECKED + 1))})
+
+
 def is_open_attempt(attempt: ModelAttempt, confirmed: frozenset[str]) -> bool:
     """보기에 옮길 수 있는 시도: 성공한 실험 하나이고, 2020년 앞의 날을 쓰지 않았고, 첫 검증일이 2021-01-04
-    뒤이며, 확인 장부에 없다(결과와 관계없이).
+    뒤이며, 확인 장부에 없다(결과와 관계없이. 정답의 판이 1이 아닐 때의 이름도 ledger_names로 맞춤).
 
     @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
     """
     return (attempt.status == "succeeded" and attempt.is_single_experiment and not attempt.early_data
             and attempt.first_validation_day is not None and attempt.first_validation_day >= FIRST_OPEN_DAY
-            and attempt.experiment_id not in confirmed)
+            and not (ledger_names(attempt.experiment_id) & confirmed))
 
 
 @dataclass(frozen=True)
@@ -160,6 +191,26 @@ class ModelViewInputs:
     weekly_model_runs: int = 25
     used_near: int = 0
     used_far: int = 0
+    used_near_low: int = 0
+    used_far_tool: int = 0
+    far_refill: int = 0
+    feature_correlations: Sequence[Mapping[str, Any]] = ()
+
+
+def open_days_lower(attempts: Sequence[ModelAttempt]) -> int | None:
+    """열린 구간의 거래일 수의 하한: 보기에 드는 시도마다 학습 + 예측 기간 + 구간 수 × 검증(워크포워드가 맨 앞의 남는
+    날을 버리므로 실제는 이 이상)의 가장 큰 값. 잴 시도가 없으면 None.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+    """
+    found = []
+    for item in attempts:
+        experiment = item.experiment
+        horizon = ((experiment.get("target") or {}).get("params") or {}).get("horizon_days")
+        values = (*experiment_periods(experiment), horizon)
+        if item.fold_count > 0 and all(isinstance(value, int) and not isinstance(value, bool) for value in values):
+            found.append(values[0] + values[2] + item.fold_count * values[1])
+    return max(found) if found else None
 
 
 def build_model_view(inputs: ModelViewInputs, *, created_at: dt.datetime) -> dict[str, Any]:
@@ -179,15 +230,24 @@ def build_model_view(inputs: ModelViewInputs, *, created_at: dt.datetime) -> dic
         missing.append("gate1_common")
         bases = [_base(item, None) for item in sorted(open_attempts, key=lambda item: -item.number)
                  [:TOP_BASES + LOW_CORRELATION_BASES]]
-    far = math.floor(inputs.weekly_model_runs * FAR_SHARE + 0.5)
+    far = min(inputs.weekly_model_runs, math.floor(inputs.weekly_model_runs * FAR_SHARE + 0.5) + inputs.far_refill)
     near = inputs.weekly_model_runs - far
+    open_days = open_days_lower(open_attempts)
+    if open_days is None:
+        missing.append("open_days")
+    if not inputs.feature_correlations:
+        missing.append("feature_correlations")
     view = {
         "format": MODEL_VIEW_FORMAT, "format_version": 1, "created_at": created_at.isoformat(),
         "bases": bases, "tools": [dict(item) for item in inputs.tools],
         "history": [dict(item) for item in inputs.history][-HISTORY_COUNT:],
-        "state": {"remaining": {"near": max(0, near - inputs.used_near), "far": max(0, far - inputs.used_far)},
-                  "trial_count": len(inputs.attempts)},
+        "state": {"remaining": {"near": max(0, near - inputs.used_near), "far": max(0, far - inputs.used_far),
+                                "near_low": max(0, math.ceil(near / 3) - inputs.used_near_low),
+                                "far_tool": max(0, math.ceil(far / 2) - inputs.used_far_tool)},
+                  "far_refill": inputs.far_refill, "trial_count": len(inputs.attempts)},
         "allowed": dict(inputs.allowed), "missing": missing,
+        "checks": {"open_ids": sorted({item.experiment_id for item in open_attempts}), "open_days": open_days,
+                   "feature_correlations": [dict(item) for item in inputs.feature_correlations]},
     }
     return clean_value(view)
 
@@ -265,7 +325,7 @@ def read_tools(paths: AgentPaths, attempts: Sequence[ModelAttempt]) -> list[dict
                 title = store.read(card_ids[0]).record.get("title")
             except (AgentFileError, LookupError, OSError):
                 title = None
-        t_value = power.get("t") if isinstance(power, dict) and isinstance(power.get("t"), (int, float)) else None
+        t_value = _open_power(power)
         found.append({"tool_id": tool_id, "formula": text, "horizon_days": tool.get("horizon_days"),
                       "power_t_open": t_value, "title": title})
     return found
@@ -273,21 +333,193 @@ def read_tools(paths: AgentPaths, attempts: Sequence[ModelAttempt]) -> list[dict
 
 def write_model_view(paths: AgentPaths, journal_dir: Path, *, confirmation_dir: Path | None,
                      now: dt.datetime, allowed: Mapping[str, Any] | None = None,
-                     history: Sequence[Mapping[str, Any]] = (), weekly_model_runs: int = 25,
-                     used_near: int = 0, used_far: int = 0) -> dict[str, Any]:
-    """기록을 읽어 보기를 만들어 `views/model.json`에 쓰고, 분기가 바뀌었으면 변환의 바탕을 바꾼다.
+                     weekly_model_runs: int = 25) -> dict[str, Any]:
+    """기록을 읽어 보기를 만들어 `views/model.json`에 쓰고, 분기가 바뀌었으면 변환의 바탕을 바꾼다. `history`와 이번
+    주의 몫은 model_history, 통계량 상관은 read_feature_correlations다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
     """
     attempts = read_attempts(journal_dir)
     confirmed = confirmed_candidates(confirmation_dir)
+    history, used = model_history(paths, attempts, confirmed, now)
     view = build_model_view(ModelViewInputs(
         attempts=attempts, confirmed=confirmed, tools=read_tools(paths, attempts), history=history,
-        allowed=allowed or {}, weekly_model_runs=weekly_model_runs, used_near=used_near, used_far=used_far),
-        created_at=now)
+        allowed=allowed or {}, weekly_model_runs=weekly_model_runs,
+        feature_correlations=read_feature_correlations(journal_dir), **used), created_at=now)
     write_view(paths, MODEL_VIEW_NAME, view)
     rotate_convert_base(paths, attempts, view, now)
     return view
+
+
+def read_feature_correlations(journal_dir: Path) -> list[dict[str, Any]]:
+    """1단계의 통계량 상관(FEATURE_CORRELATION_FILE). 없거나 모양이 틀리거나 `first_day`가 2021-01-04 앞이면 빈 목록.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+    """
+    try:
+        content = read_json(journal_dir / FEATURE_CORRELATION_FILE, _MAX_BYTES)
+    except AgentFileError:
+        return []
+    if not isinstance(content, dict) or content.get("format") != FEATURE_CORRELATION_FORMAT or \
+            content.get("format_version") != 1 or not isinstance(content.get("pairs"), list):
+        return []
+    try:
+        if dt.date.fromisoformat(str(content.get("first_day"))) < FIRST_OPEN_DAY:
+            return []
+    except ValueError:
+        return []
+    return [dict(pair) for pair in content["pairs"] if isinstance(pair, dict)
+            and isinstance(pair.get("rank_correlation"), (int, float))
+            and not isinstance(pair["rank_correlation"], bool)]
+
+
+def _plan_lines(paths: AgentPaths) -> list[dict[str, Any]]:
+    from roboframework.agents.files import read_lines
+
+    runs = paths.runs_dir("model")
+    try:
+        names = sorted(os.listdir(runs))
+    except FileNotFoundError:
+        return []
+    found = []
+    for name in names:
+        if not _NUMBER.fullmatch(name):
+            continue
+        try:
+            found.extend(dict(line) for line in read_lines(runs / name / "plan.jsonl", _MAX_BYTES))
+        except AgentFileError:
+            continue
+    return found
+
+
+def model_history(paths: AgentPaths, attempts: Sequence[ModelAttempt], confirmed: frozenset[str],
+                  now: dt.datetime) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """`history`(지난 제안: 번호, 가까이·멀리, 바탕, 바꾼 것, 결과, 그 실행의 notes)와 이번 주에 쓴 몫. 결과는 처리
+    표시의 시도 번호로 찾되 보기에 드는 시도(is_open_attempt)이고 1단계의 값이 있을 때만 재며, 처음 잰 값을
+    RESULTS_NAME에 굳혀 뒤에 확인 장부에 적혀도 바꾸지 않는다. 닫힌 표시(`failed`·`refused`·`expired`)는 상태만 적는다.
+    몫은 이번 주(표시의 주)에 돈 제안과 이번 주에 내고 아직 돌지 않은(표시 없음) 제안을 종류마다 세고, 지난 주의 멀리 가운데 돌린 뒤 바탕이나 1위와 상관이
+    SAME_AFTER_RUN 이상인 것의 수만큼 이번 주의 멀리를 채운다(`far_refill`).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+    """
+    from roboframework.agents.proposals import ProposalQueue, week_of
+
+    queue = ProposalQueue(paths)
+    cache_path = paths.root / "model" / RESULTS_NAME
+    try:
+        cache = read_json(cache_path, _MAX_BYTES)
+    except AgentFileError:
+        cache = None
+    cache = dict(cache) if isinstance(cache, dict) else {}
+    by_number = {item.number: item for item in attempts}
+    visible = [item for item in attempts if is_open_attempt(item, confirmed) and item.gate1 is not None]
+    top = max(visible, key=lambda item: (float(item.gate1["m"]), -item.number), default=None)  # type: ignore[index]
+    by_id = {item.experiment_id: item for item in visible}
+    lines = _plan_lines(paths)
+    notes = {line.get("view_sha256"): line.get("notes") for line in lines if line.get("type") == "notes"}
+    # 제안 파일이 셈의 바탕이다. 계획의 줄이 없는 제안(제안을 쓰고 줄을 적기 전에 죽음)은 제안 파일의 까닭과
+    # 툴로 줄을 채운다. 같은 번호는 한 번만 센다.
+    planned = {line["number"] for line in lines if line.get("type") == "proposal" and isinstance(line.get("number"),
+                                                                                                    int)}
+    lines = [*lines, *(line for line in _unplanned_lines(paths) if line["number"] not in planned)]
+    lines.sort(key=lambda line: (line.get("type") != "proposal", line.get("number") or 0))
+    seen: set[int] = set()
+    this_week, last_week = week_of(now), week_of(now - dt.timedelta(days=7))
+    used = {"used_near": 0, "used_far": 0, "used_near_low": 0, "used_far_tool": 0, "far_refill": 0}
+    history = []
+    changed = False
+    for line in lines:
+        if line.get("type") != "proposal" or not isinstance(line.get("number"), int):
+            continue
+        number = line["number"]
+        if number in seen:
+            continue
+        seen.add(number)
+        try:
+            mark = queue.mark("model", number)
+        except AgentFileError:
+            mark = None
+        result = cache.get(str(number))
+        if result is None and mark is not None:
+            result = _result(mark, line, by_number, by_id, top, confirmed)
+            if result is not None:
+                cache[str(number)] = result
+                changed = True
+        ran = mark is not None and (mark.get("state") in ("started", "done") or mark.get("was_started"))
+        # 이번 주에 냈고 아직 돌지 않은(표시 없음) 자기 제안도 이번 주의 몫을 쓴 것으로 센다.
+        waiting = mark is None and _week_of_text(line.get("at"), week_of) == this_week
+        if (ran and mark.get("week") == this_week) or waiting:
+            used["used_" + ("far" if line.get("kind") == "far" else "near")] += 1
+            used["used_near_low"] += line.get("kind") == "near" and bool(line.get("low_base"))
+            used["used_far_tool"] += line.get("kind") == "far" and bool(line.get("uses_tool"))
+        if ran and mark.get("week") == last_week and isinstance(result, dict) and result.get("far_removed"):
+            used["far_refill"] += 1
+        history.append({"number": number, "kind": line.get("kind"), "group": line.get("group"),
+                        "base": line.get("base"), "changes": line.get("changes"), "result": result,
+                        "notes": notes.get(line.get("view_sha256"))})
+    if changed:
+        write_json(cache_path, cache)
+    return history[-HISTORY_COUNT:], used
+
+
+def _unplanned_lines(paths: AgentPaths) -> list[dict[str, Any]]:
+    """모델 에이전트의 제안 파일마다 계획의 줄을 대신할 것: 까닭의 첫 낱말(near·far), `low` 낱말(상관이 낮은 바탕),
+    툴, 낸 때, 바탕. 깨진 파일은 건너뛴다."""
+    from roboframework.agents.proposals import PROPOSAL_MAX_BYTES, proposal_from_record
+
+    folder = paths.proposals_dir("model")
+    try:
+        names = sorted(os.listdir(folder))
+    except FileNotFoundError:
+        return []
+    found = []
+    for name in names:
+        if len(name) != 11 or not name.endswith(".json") or not name[:6].isdigit():
+            continue
+        try:
+            proposal = proposal_from_record(read_json(folder / name, PROPOSAL_MAX_BYTES))
+        except (AgentFileError, ValueError):
+            continue
+        words = proposal.reason.split()
+        found.append({"type": "proposal", "number": int(name[:6]), "kind": "far" if words[:1] == ["far"] else "near",
+                      "group": words[1] if len(words) > 1 else None, "low_base": "low" in words[2:-2],
+                      "uses_tool": bool(proposal.tool_ids), "at": proposal.submitted_at.isoformat(),
+                      "base": proposal.parent, "changes": None, "unplanned": True})
+    return found
+
+
+def _week_of_text(text: Any, week_of: Any) -> str | None:
+    try:
+        moment = dt.datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    return week_of(moment) if moment.utcoffset() is not None else None
+
+
+def _result(mark: Mapping[str, Any], line: Mapping[str, Any], by_number: Mapping[int, ModelAttempt],
+            by_id: Mapping[str, ModelAttempt], top: ModelAttempt | None,
+            confirmed: frozenset[str]) -> dict[str, Any] | None:
+    state = mark.get("state")
+    if state in ("failed", "refused", "expired"):
+        return {"status": state}
+    attempt_number = (mark.get("result") or {}).get("attempt") if state == "done" else None
+    attempt = by_number.get(attempt_number) if isinstance(attempt_number, int) else None
+    if attempt is None or not is_open_attempt(attempt, confirmed) or attempt.gate1 is None:
+        return None
+    gate, base = attempt.gate1, by_id.get(str(line.get("base")))
+    to_top = correlation(top.gate1, gate) if top is not None and top.number != attempt.number else None  # type: ignore[arg-type]
+    to_base = correlation(base.gate1, gate) if base is not None else None  # type: ignore[arg-type]
+    known = [value for value in (to_top, to_base) if value is not None]
+    return {"status": "done", "attempt": attempt.number, "m": gate.get("m"), "sharpe": gate.get("sharpe"),
+            "m_gain": None if base is None else float(gate["m"]) - float(base.gate1["m"]),  # type: ignore[index]
+            "sharpe_gain": None if base is None or gate.get("sharpe") is None or base.gate1.get("sharpe") is None  # type: ignore[union-attr]
+            else float(gate["sharpe"]) - float(base.gate1["sharpe"]),  # type: ignore[index]
+            "annual_cost_change": None if base is None or gate.get("annual_cost") is None
+            or base.gate1.get("annual_cost") is None  # type: ignore[union-attr]
+            else float(gate["annual_cost"]) - float(base.gate1["annual_cost"]),  # type: ignore[index]
+            "correlation_to_top": to_top, "correlation_to_base": to_base,
+            "new": bool(known) and all(value < NEW_AFTER_RUN for value in known),
+            "far_removed": line.get("kind") == "far" and any(value >= SAME_AFTER_RUN for value in known)}
 
 
 def quarter_of(moment: dt.datetime) -> str:
@@ -340,12 +572,26 @@ def _base(item: ModelAttempt, correlation_to_top: float | None) -> dict[str, Any
         "features": [dict(part) for part in experiment.get("features") or [] if isinstance(part, Mapping)],
         "architecture": dict(experiment.get("architecture") or {}),
         "horizon_days": (target.get("params") or {}).get("horizon_days"),
-        "training_days": experiment.get("training_days"), "validation_days": experiment.get("validation_days"),
+        "training_days": experiment_periods(experiment)[0], "validation_days": experiment_periods(experiment)[1],
         "calibration": experiment.get("calibration"),
         "sharpe": gate.get("sharpe"), "t_ic": gate.get("t_ic"), "t_money": gate.get("t_money"), "m": gate.get("m"),
         "annual_cost": gate.get("annual_cost"), "correlation_to_top": correlation_to_top,
-        "proposed_by": item.proposed_by,
+        "proposed_by": item.proposed_by, "experiment": dict(experiment),
     }
+
+
+def _open_power(content: Any) -> float | None:
+    # 툴의 예측력은 2021-01-04 뒤의 날로 잰 것만 보인다(`first_day`가 없거나 앞이면 없는 것).
+    if not isinstance(content, dict) or isinstance(content.get("t"), bool) or \
+            not isinstance(content.get("t"), (int, float)):
+        return None
+    first = content.get("first_day")
+    try:
+        if not isinstance(first, str) or dt.date.fromisoformat(first) < FIRST_OPEN_DAY:
+            return None
+    except ValueError:
+        return None
+    return float(content["t"])
 
 
 def _gate1(content: Any) -> Mapping[str, Any] | None:

@@ -226,7 +226,8 @@ def test_two_processes_take_a_card_once(paths: AgentPaths) -> None:
 def _proposal(kind: ProposalKind = ProposalKind.SCREENING, make_pairs: bool = False, at: dt.datetime = NOW,
               agent: str = "convert") -> Proposal:
     file = {"format": "roboframework.screening", "format_version": 1, "alphas": [], "target": {},
-            "make_pairs": make_pairs} if kind is ProposalKind.SCREENING else {"format": "x"}
+            "make_pairs": make_pairs} if kind is ProposalKind.SCREENING else {
+        "format": "x", "training_days": 504, "target": {"name": "forward_return", "params": {"horizon_days": 20}}}
     return Proposal(kind=kind, file=file, reason="카드의 식을 검사한다", proposed_by=f"agent.{agent}",
                     submitted_at=at, card_ids=(CARD,))
 

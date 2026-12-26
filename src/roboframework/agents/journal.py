@@ -23,7 +23,7 @@ from roboframework.agents.proposals import (
     ProposalQueue,
     proposal_from_record,
 )
-from roboframework.agents.runner import given_up_items
+from roboframework.agents.runner import given_up_items, revived_broken
 from roboframework.agents.settings import AgentSettings
 
 # 결정의 이력 파일의 끝(`decisions/<카드 ID>.log.jsonl`).
@@ -149,7 +149,8 @@ def agent_status(paths: AgentPaths, settings: AgentSettings, *, now: dt.datetime
     """에이전트의 상태: `STOP`인지, 실행기마다 마지막 실행, 기다리는 카드의 수(식이 있는 것과 코드가 필요한 것을
     따로)와 밀림의 문턱, 이번 주 상한을
     쓴 양과 상한, arXiv 받기의 분류마다 상태(다음 기준, 이어 받을 자리, 이어 그친 수, 자리를 버린 수, 다음에 먼저
-    받을 분류), 실행기마다 다시 고르지 않는 할 일(`given_up`, 할 일 ID와 실패 수, `revive`로 살림), (spent를 주면) `agent.` 무리가 쓴 오늘과 이번 달의 원화(agent_spent).
+    받을 분류), 실행기마다 다시 고르지 않는 할 일(`given_up`, 할 일 ID와 실패 수, `revive`로 살림), 살린 기록이 깨진
+    실행기(`revived_broken`), (spent를 주면) `agent.` 무리가 쓴 오늘과 이번 달의 원화(agent_spent).
 
     @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
     """
@@ -170,6 +171,7 @@ def agent_status(paths: AgentPaths, settings: AgentSettings, *, now: dt.datetime
                           "allocations": settings.weekly_allocations, "per_source": settings.weekly_per_source}},
         "arxiv": _arxiv_status(paths),
         "given_up": {agent: given_up_items(paths, agent) for agent in AGENT_NAMES},
+        "revived_broken": [agent for agent in AGENT_NAMES if revived_broken(paths, agent)],
         "spent": None if spent is None else dict(spent),
     }
 

@@ -2,7 +2,8 @@
 
 창은 개장일 밤 21:00부터(늦어도 다음 날 01:00까지), 휴장일 10:00부터(늦어도 22:00까지)이고 길이는 결정 7의 시간
 (`compute_hours_trading_night`, `compute_hours_holiday`)이다. 주말 창은 숙제가 돌지 않을 때만이고, 숙제가 도는지는
-숙제의 계산 잠금(HOMEWORK_LOCK_NAME)으로 본다. 개장일의 08:00~18:00에는 어떤 창도 시작하지 않는다.
+숙제의 계산 잠금(HOMEWORK_LOCK_NAME)으로 본다. 실행기는 어느 창이든 그 잠금을 쥐어야 열고, 사람이 건 숙제가 기다리면
+(HOMEWORK_WANTED_NAME) 일 하나를 마친 뒤 닫는다. 개장일의 08:00~18:00에는 어떤 창도 시작하지 않는다.
 
 @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
 """
@@ -10,6 +11,7 @@
 import datetime as dt
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 from roboframework.agents.compute import is_market_day
 from roboframework.agents.settings import AgentSettings
@@ -20,6 +22,12 @@ ESTIMATE_SECONDS: Mapping[str, int] = {"screening": 15 * 60, "experiment": 25 * 
 # 숙제의 계산 잠금 파일의 이름. 기록 폴더(`ROBOFRAMEWORK_JOURNAL_DIR`) 옆의 `homework/` 안에 둔다(숙제의 폴더).
 # @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
 HOMEWORK_LOCK_NAME = "compute.lock"
+# 사람이 건 숙제가 잠금을 기다린다는 표시 파일(같은 폴더). 숙제가 기다리는 동안 새로 고치고 얻으면 지운다.
+# @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
+HOMEWORK_WANTED_NAME = "compute.wanted"
+# 표시 파일의 고친 시각이 지금에서 이만큼 안이면 숙제가 기다리는 것으로 본다(오래된 것은 죽은 숙제가 남긴 것).
+# @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
+WANTED_FRESH = dt.timedelta(minutes=10)
 _KST = dt.timezone(dt.timedelta(hours=9))
 
 
@@ -86,3 +94,18 @@ def fits(window: Window | None, moment: dt.datetime, kind: str) -> bool:
     if window is None:
         return False
     return moment + dt.timedelta(seconds=ESTIMATE_SECONDS[kind]) <= window.end
+
+
+def homework_wanted(path: Path, moment: dt.datetime) -> bool:
+    """사람이 건 숙제가 잠금을 기다리는가: 표시 파일(path, 링크가 아닌 파일)의 고친 시각이 moment에서 WANTED_FRESH
+    안(앞뒤로)이면 참. 없거나 읽지 못하면 거짓.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
+    """
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        changed = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.UTC)
+    except OSError:
+        return False
+    return abs(moment - changed) <= WANTED_FRESH

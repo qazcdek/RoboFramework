@@ -66,7 +66,9 @@ def _screening(alphas: int = 1, *, at: dt.datetime = NOW, **extra) -> Proposal:
 
 
 def _experiment(**extra) -> Proposal:
-    return Proposal(kind=ProposalKind.EXPERIMENT, file={"format": "x", **extra}, reason="실험",
+    file = {"format": "x", "training_days": 504, "target": {"name": "forward_return", "params": {"horizon_days": 20}},
+            **extra}
+    return Proposal(kind=ProposalKind.EXPERIMENT, file=file, reason="실험",
                     proposed_by="agent.model", submitted_at=NOW)
 
 

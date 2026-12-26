@@ -1,0 +1,177 @@
+"""운용 에이전트의 한 회차(믿는 쪽, LLM 없음)와 S64의 막음: 1층과 2층의 통과 표시를 읽어 지금의 때(켜지기 전,
+표, 쉼, 열림)를 정하고, 표시가 없거나 깨졌으면 LLM도 학습도 시작하지 않고 까닭을 남긴다.
+
+표시는 에이전트 폴더 밖, 1·2층 확인 장부의 폴더(TRADE_GATE_DIR_ENV)에 experiments가 쓰고 이 프로세스만 읽는다.
+그 변수는 운용 에이전트의 프로세스에 넘기지 않는다. 때는 믿는 자리(표시의 폴더)에만 적고, 에이전트가 읽을 수 있는
+`skipped.jsonl`에는 때를 드러내지 않는 까닭만 적는다(18.6의 한계 밖으로 새지 않게).
+
+@doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+"""
+
+import datetime as dt
+import json
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from roboframework.agents.files import append_line
+from roboframework.agents.paths import AgentPaths
+
+# 1·2층 확인 장부의 폴더(표시의 자리)를 주는 변수. 믿는 회차만 받고 자식에게 넘기지 않는다.
+# @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+TRADE_GATE_DIR_ENV = "ROBOFRAMEWORK_TRADE_GATE_DIR"
+# 1층·2층 통과의 표시(experiments가 2층 확인 명령의 끝에 씀).
+# @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+TRADE_GATE_FILE = "trade_gate.json"
+# 회차마다 때와 까닭을 적는 믿는 기록(표시의 폴더 안).
+# @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+TRADE_ROUNDS_FILE = "trade_rounds.jsonl"
+# 첫 분기의 표를 돌려도 되는가. 운용 시도 ID에 낸 쪽(`table`)이 들기 전(M5-T6 → backtest)에는 거짓이다.
+# @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+TABLE_IDS_READY = False
+# 표시의 `checked_at`이 지금보다 이만큼 넘게 앞서면 깨진 것으로 본다.
+# @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+FUTURE_TOLERANCE = dt.timedelta(minutes=5)
+# @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+TRADE_GATE_FORMAT = "roboframework.trade-gate"
+# 건너뛴 회차의 기록(`runs/trade/skipped.jsonl`).
+# @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+SKIPPED_FILE = "skipped.jsonl"
+# 때마다 한 주에 LLM을 부르는 수(켜지기 전 1, 열린 뒤 2, 표와 쉼 0).
+# @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+WEEKLY_CALLS: Mapping[str, int] = {"rules_only": 1, "table": 0, "rest": 0, "open": 2}
+_GATE_MAX_BYTES = 64 * 1024
+_KST = dt.timezone(dt.timedelta(hours=9))
+
+
+class GateProblem(ValueError):
+    """표시를 쓸 수 없는 까닭(`gate_missing`, `gate_broken`).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+    """
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def gate_file(gate_dir: Path | None, agents_root: Path) -> Path | None:
+    """표시의 자리. 폴더를 주지 않았거나, 폴더나 파일이 심볼릭 링크이거나, 에이전트 폴더 안(또는 에이전트 폴더를
+    품음)이면 None(없는 것으로 봄).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+    """
+    if gate_dir is None or not str(gate_dir).strip() or not gate_dir.is_absolute():
+        return None
+    path = gate_dir / TRADE_GATE_FILE
+    if any(item.is_symlink() for item in (gate_dir, path)):
+        return None
+    folder, root = gate_dir.resolve(), agents_root.resolve()
+    if folder == root or folder.is_relative_to(root) or root.is_relative_to(folder):
+        return None
+    return path
+
+
+def read_trade_gate(path: Path | None, *, now: dt.datetime | None = None) -> tuple[bool, bool]:
+    """표시 `{"format": "roboframework.trade-gate", "format_version": 1, "layer1": {"passed", "evidence"}, "layer2":
+    {"passed", "evidence"}, "checked_at"}`를 읽어 (1층 통과, 2층 통과)를 준다. 자리가 없거나(gate_file이 None) 파일이
+    없거나 링크면 `gate_missing`, 크거나 JSON이 아니거나 칸·판·값이 틀리거나 `checked_at`이 now보다 FUTURE_TOLERANCE
+    넘게 앞서면 `gate_broken`의 GateProblem이다(통과로 읽지 않음).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+    """
+    if path is None or path.is_symlink():
+        raise GateProblem("gate_missing")
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raise GateProblem("gate_missing") from None
+    except OSError:
+        raise GateProblem("gate_broken") from None
+    try:
+        if len(raw) > _GATE_MAX_BYTES:
+            raise ValueError("too large")
+        gate = json.loads(raw)
+        if not isinstance(gate, dict) or set(gate) != {"format", "format_version", "layer1", "layer2", "checked_at"} \
+                or gate["format"] != TRADE_GATE_FORMAT or gate["format_version"] != 1:
+            raise ValueError("wrong shape")
+        checked = dt.datetime.fromisoformat(gate["checked_at"])
+        if checked.utcoffset() is None:
+            raise ValueError("naive time")
+        if now is not None and checked > now + FUTURE_TOLERANCE:
+            raise ValueError("from the future")
+        passed = []
+        for name in ("layer1", "layer2"):
+            layer = gate[name]
+            if not isinstance(layer, dict) or set(layer) != {"passed", "evidence"} or \
+                    not isinstance(layer["passed"], bool) or not isinstance(layer["evidence"], str):
+                raise ValueError("wrong layer")
+            passed.append(layer["passed"] and bool(layer["evidence"].strip()))
+    except (ValueError, TypeError, RecursionError):
+        raise GateProblem("gate_broken") from None
+    return passed[0], passed[1]
+
+
+def next_quarter_start(day: dt.date) -> dt.date:
+    """day가 든 분기의 다음 분기 첫날.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+    """
+    month = (day.month - 1) // 3 * 3 + 4
+    return dt.date(day.year + (month > 12), month - 12 if month > 12 else month, 1)
+
+
+def trade_phase(*, enabled: bool, gate_path: Path | None, table_finished_on: dt.date | None,
+                now: dt.datetime) -> tuple[str, str | None]:
+    """지금의 때와 건너뛰는 까닭. 꺼졌으면 `("skip", "off")`, 표시가 없거나 깨졌으면 `("skip", "gate_missing" |
+    "gate_broken")`. 1층과 2층이 모두 통과하지 않았으면 `rules_only`(학습 없음), 통과했고 표가 끝나지 않았으면
+    `table`(LLM 없음), 표가 끝난 다음 분기의 첫날 앞이면 `rest`(LLM 없음), 그 뒤는 `open`이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+    """
+    if not enabled:
+        return "skip", "off"
+    try:
+        layer1, layer2 = read_trade_gate(gate_path, now=now)
+    except GateProblem as problem:
+        return "skip", problem.code
+    if not (layer1 and layer2):
+        return "rules_only", None
+    if table_finished_on is None:
+        return "table", None
+    if now.astimezone(_KST).date() < next_quarter_start(table_finished_on):
+        return "rest", None
+    return "open", None
+
+
+def training_allowed(phase: str) -> bool:
+    """강화학습(`grpo`)의 운용 시도를 시작해도 되는 때인가: `open`, 그리고 TABLE_IDS_READY일 때의 `table`뿐이다
+    (S64). 지금은 표의 ID가 들지 않아 `table`도 거짓이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+    """
+    return phase == "open" or (phase == "table" and TABLE_IDS_READY)
+
+
+def trade_round(paths: AgentPaths, *, enabled: bool, gate_dir: Path | None, table_finished_on: dt.date | None,
+                now: dt.datetime, calls_this_week: int, call_agent: Callable[[str], Any]) -> dict[str, Any]:
+    """한 회차: trade_phase로 때를 정하고, 그 때의 한 주 LLM 수(WEEKLY_CALLS)가 남았을 때만 call_agent(때)를 부른다
+    (보기를 쓰고 에이전트를 띄우는 일, 단계 2·3이 붙임). gate_dir는 TRADE_GATE_DIR_ENV의 값이다. 때와 까닭은 표시의
+    폴더의 TRADE_ROUNDS_FILE(믿는 자리)에, 부르지 않은 회차의 까닭은 SKIPPED_FILE에 적는다. SKIPPED_FILE의 까닭은
+    `off`, `gate_missing`, `gate_broken`, `weekly_calls`, `not_due`(표가 돌거나 쉬는 때)뿐이고 때는 적지 않는다.
+    표시가 없거나 깨졌으면 LLM도 학습도 시작하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
+    """
+    path = gate_file(gate_dir, paths.root)
+    phase, reason = trade_phase(enabled=enabled, gate_path=path, table_finished_on=table_finished_on, now=now)
+    if reason is None and calls_this_week >= WEEKLY_CALLS[phase]:
+        reason = "weekly_calls" if phase in ("rules_only", "open") else "not_due"
+    training = phase != "skip" and training_allowed(phase)
+    if path is not None and path.parent.is_dir():
+        append_line(path.parent / TRADE_ROUNDS_FILE, {"at": now.isoformat(), "phase": phase, "reason": reason,
+                                                      "training": training})
+    if reason is not None:
+        append_line(paths.runs_dir("trade") / SKIPPED_FILE, {"at": now.isoformat(), "reason": reason})
+        return {"skipped": reason, "phase": phase, "training": training}
+    return {"phase": phase, "training": training, "result": call_agent(phase)}

@@ -33,6 +33,10 @@ PROPOSING_AGENTS = ("convert", "model", "trade")
 # executor가 같은 제안에서 이만큼 실패하면 failed로 닫는다.
 # @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
 EXECUTE_ATTEMPTS = 3
+# 운용 시도(GRPO)를 창의 끝에서 멈추고 이은 수가 이만큼을 넘으면 failed로 닫는다(18.11). 40시간 상한을 가장 짧은
+# 창(개장일 밤 몇 시간)으로 나눈 것에 넉넉히 더한 값이다.
+# @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+MAX_PAUSES = 30
 _KST = dt.timezone(dt.timedelta(hours=9))
 _NAME = re.compile(r"([0-9]{6})\.json")
 _PARENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
@@ -55,6 +59,10 @@ _PATH_VALUE = re.compile(r"^\s*(/|~|\.\.?(/|\\|$)|[A-Za-z]:[\\/]|\\\\)|(^|[/\\])
 # @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
 FUTURE_TOLERANCE = dt.timedelta(days=1)
 _TEXT_LIMIT = 400
+# 열린 구간의 첫해(2020-01-02~2020-12-30)의 거래일 수. 워크포워드는 열린 구간의 첫날부터 학습을 놓으므로, 학습 일 수와
+# 예측 기간의 합이 이 이상이면 첫 검증일이 2021-01-04 뒤다(17.2, Backtest.md 6.2).
+# @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
+DAYS_BEFORE_OPEN = 248
 
 
 class ProposalKind(enum.StrEnum):
@@ -167,7 +175,8 @@ def refusal(proposal: Proposal) -> str | None:
     나눔)이 `dir`, `path`, `file`, `folder`, `journal`, `ledger`, `deploy`, `holdout`, `confirm` 따위이거나, 붙여 쓴
     이름에 `earlystart`, `holdout`, `confirm`, `policytest`, `allocationtrial`이 들거나 `dir`, `path`, `file`,
     `folder`, `journal`, `ledger`로 끝나는 칸이 있거나, 어떤 이름 아래든 경로로 보이는 값(절대 경로, `~`, `..`,
-    윈도 경로)이 있으면 `forbidden_field`다.
+    윈도 경로)이 있으면 `forbidden_field`다. 실험 제안의 첫 검증일이 2021-01-04 앞일 수 있으면 `before_open`이다
+    (before_open).
 
     @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
     """
@@ -177,7 +186,35 @@ def refusal(proposal: Proposal) -> str | None:
         return "forbidden_field"
     if _has_forbidden_key(proposal.file):
         return "forbidden_field"
+    if proposal.kind is ProposalKind.EXPERIMENT and before_open(proposal.file):
+        return "before_open"
     return None
+
+
+def experiment_periods(file: Mapping[str, Any]) -> tuple[Any, Any]:
+    """실험 파일의 학습·검증 일 수. 파일의 모양(`periods` 아래, Models.md 11.2)을 읽고, 없으면 맨 위의 칸을 본다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
+    """
+    periods = file.get("periods")
+    source = periods if isinstance(periods, Mapping) else file
+    return source.get("training_days"), source.get("validation_days")
+
+
+def before_open(file: Mapping[str, Any]) -> bool:
+    """실험 파일의 첫 검증일이 2021-01-04 앞일 수 있는가: 학습 일 수와 예측 기간(`target.params.horizon_days`)의 합이
+    DAYS_BEFORE_OPEN 아래이거나, 둘 가운데 하나를 읽을 수 없으면 참이다. 워크포워드가 남는 날을 맨 앞에서 버리므로
+    실제 첫 검증일은 이보다 늦을 수만 있다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
+    """
+    training, _ = experiment_periods(file)
+    target = file.get("target")
+    horizon = (target.get("params") or {}).get("horizon_days") if isinstance(target, Mapping) else None
+    if isinstance(training, bool) or not isinstance(training, int) or isinstance(horizon, bool) \
+            or not isinstance(horizon, int):
+        return True
+    return training + horizon < DAYS_BEFORE_OPEN
 
 
 def _forbidden_name(key: object) -> bool:
@@ -204,7 +241,8 @@ def _has_forbidden_key(value: object, depth: int = 0) -> bool:
 
 @dataclass(frozen=True)
 class WeekUsage:
-    """이번 주(KST 월~일)에 에이전트 제안이 쓴 것: 새 후보 수, `run` 수, `allocate` 수, 출처마다 새 후보 수.
+    """이번 주(KST 월~일)에 에이전트 제안이 쓴 것: 새 후보 수, `run` 수, `allocate` 수, 출처마다 새 후보 수,
+    `run` 가운데 모델 에이전트의 것(`model_runs`).
 
     @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
     """
@@ -213,6 +251,7 @@ class WeekUsage:
     runs: int = 0
     allocations: int = 0
     per_source: Mapping[str, int] = field(default_factory=dict)
+    model_runs: int = 0
 
 
 def week_of(moment: dt.datetime) -> str:
@@ -227,7 +266,8 @@ def week_of(moment: dt.datetime) -> str:
 def over_weekly_cap(proposal: Proposal, new_keys: int, usage: WeekUsage, settings: AgentSettings,
                     sources: Mapping[str, int] | None = None) -> str | None:
     """이 제안을 돌리면 넘는 이번 주 상한의 이름. 넘지 않으면 None. 새 후보 30(`weekly_cap`), 출처마다 새 후보
-    10(`per_source_cap`, sources는 이 제안의 출처마다 새 후보 수), `run` 35, `allocate` 15(`weekly_cap`, 값은 설정의 것).
+    10(`per_source_cap`, sources는 이 제안의 출처마다 새 후보 수), `run` 35, `allocate` 15(`weekly_cap`, 값은 설정의 것),
+    `run` 가운데 모델 에이전트의 것 25(`model_weekly_cap`, `weekly_model_runs`).
 
     @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
     """
@@ -241,7 +281,11 @@ def over_weekly_cap(proposal: Proposal, new_keys: int, usage: WeekUsage, setting
                 return "per_source_cap"
         return None
     if proposal.kind is ProposalKind.EXPERIMENT:
-        return "weekly_cap" if usage.runs + 1 > settings.weekly_runs else None
+        if usage.runs + 1 > settings.weekly_runs:
+            return "weekly_cap"
+        if proposal.proposed_by == "agent.model" and usage.model_runs + 1 > settings.weekly_model_runs:
+            return "model_weekly_cap"
+        return None
     return "weekly_cap" if usage.allocations + 1 > settings.weekly_allocations else None
 
 
@@ -378,6 +422,7 @@ class ProposalQueue:
                 or not isinstance(content.get("sources") or {}, dict) \
                 or not isinstance(content.get("was_started", False), bool) \
                 or not isinstance(content.get("result") or {}, dict) \
+                or isinstance(content.get("pauses", 0), bool) or not isinstance(content.get("pauses", 0), int) \
                 or not all(isinstance(value, int) for value in (content.get("sources") or {}).values()):
             raise AgentFileError(f"mark {agent}/{number:06d} is broken")
         return content
@@ -385,9 +430,11 @@ class ProposalQueue:
     def write_mark(self, agent: str, number: int, state: MarkState, *, at: dt.datetime,
                    reason: str | None = None, kind: str | None = None, new_keys: int = 0,
                    sources: Mapping[str, int] | None = None, attempts: int = 0, week: str | None = None,
-                   was_started: bool = False, result: Mapping[str, Any] | None = None) -> None:
+                   was_started: bool = False, result: Mapping[str, Any] | None = None,
+                   pauses: int | None = None) -> None:
         """처리 표시를 쓴다(덮어씀). was_started는 started 뒤에 닫았다는 뜻이다(돌았을 수 있어 한 주의 셈에 남음).
-        result는 executor가 돌려준 허락한 칸의 결과다(16.5, 없으면 null).
+        result는 executor가 돌려준 허락한 칸의 결과다(16.5, 없으면 null). pauses는 운용 시도를 멈추고 이은 수이고
+        (18.11), None이면 칸을 쓰지 않는다(다른 제안의 표시는 앞과 같음).
 
         @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
         """
@@ -396,6 +443,7 @@ class ProposalQueue:
             "state": str(state), "at": at.isoformat(), "reason": reason, "kind": kind, "new_keys": new_keys,
             "sources": dict(sources or {}), "attempts": attempts, "week": week or week_of(at),
             "was_started": was_started, "result": None if result is None else dict(result),
+            **({} if pauses is None else {"pauses": pauses}),
         })
 
     def week_usage(self, now: dt.datetime) -> WeekUsage:
@@ -409,7 +457,7 @@ class ProposalQueue:
         """
         week = week_of(now)
         broken = set(self.broken_marks(now))
-        new = runs = allocations = 0
+        new = runs = allocations = model_runs = 0
         per_source: dict[str, int] = {}
         for agent in PROPOSING_AGENTS:
             for number in self._numbers(agent):
@@ -420,6 +468,7 @@ class ProposalQueue:
                         new_keys, kind_name, counts = future
                         new += new_keys if kind_name == ProposalKind.SCREENING else 0
                         runs += kind_name == ProposalKind.EXPERIMENT
+                        model_runs += kind_name == ProposalKind.EXPERIMENT and agent == "model"
                         allocations += kind_name == ProposalKind.ALLOCATION
                         for source, count in counts.items():
                             per_source[source] = per_source.get(source, 0) + count
@@ -429,6 +478,7 @@ class ProposalQueue:
                         kind, keys = counted
                         new += keys if kind is ProposalKind.SCREENING else 0
                         runs += kind is ProposalKind.EXPERIMENT
+                        model_runs += kind is ProposalKind.EXPERIMENT and agent == "model"
                         allocations += kind is ProposalKind.ALLOCATION
                     continue
                 mark = self.mark(agent, number)
@@ -443,9 +493,10 @@ class ProposalQueue:
                         per_source[source] = per_source.get(source, 0) + int(count)
                 elif kind == ProposalKind.EXPERIMENT:
                     runs += 1
+                    model_runs += agent == "model"
                 elif kind == ProposalKind.ALLOCATION:
                     allocations += 1
-        return WeekUsage(new, runs, allocations, per_source)
+        return WeekUsage(new, runs, allocations, per_source, model_runs)
 
     def _future_mark(self, agent: str, number: int) -> tuple[int, str, dict[str, int]] | None:
         try:
@@ -500,6 +551,20 @@ class ProposalFailed(Exception):
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
+
+
+class ProposalPaused(Exception):
+    """executor가 내는 예외: 운용 시도(GRPO)를 창의 끝에서 바퀴 사이에 멈췄거나, 월 재학습이 잠금을 쥐어 이번에는
+    부르지 않았다. 표시를 started로 두고 시도 수(`attempts`)를 늘리지 않는다. 멈춘 것(counted 참)은 멈춘 수(`pauses`)를
+    늘리고, 부르지 않은 것(counted 거짓)은 늘리지 않는다. 다음 창에 같은 명령으로 잇는다. MAX_PAUSES를 넘으면
+    failed로 닫는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+
+    def __init__(self, reason: str, *, counted: bool = True) -> None:
+        super().__init__(reason)
+        self.counted = counted
 
 
 class ProposalRunner:
@@ -661,6 +726,8 @@ class ProposalRunner:
                  mark: Mapping[str, Any]) -> ExecuteOutcome:
         keep = {"kind": mark.get("kind"), "new_keys": int(mark.get("new_keys", 0)),
                 "sources": dict(mark.get("sources") or {}), "week": mark.get("week")}
+        if "pauses" in mark:
+            keep["pauses"] = int(mark["pauses"])
         if item.proposal is None:
             self._queue.write_mark(item.agent, item.number, MarkState.REFUSED, at=moment,
                                    reason=item.problem or "broken")
@@ -675,6 +742,17 @@ class ProposalRunner:
                                    reason=f"left_for_person: {reason}"[:200],
                                    attempts=int(mark.get("attempts", 0)), **keep)
             return ExecuteOutcome(item.agent, item.number, "left_for_person", reason)
+        except ProposalPaused as error:
+            pauses = int(mark.get("pauses", 0)) + (1 if error.counted else 0)
+            keep["pauses"] = pauses
+            if pauses > MAX_PAUSES:
+                self._queue.write_mark(item.agent, item.number, MarkState.FAILED, at=moment, reason="too_many_pauses",
+                                       attempts=int(mark.get("attempts", 0)) + 1, **keep)
+                return ExecuteOutcome(item.agent, item.number, MarkState.FAILED, "too_many_pauses")
+            reason = f"paused: {str(error)[:180] or 'window_end'}"
+            self._queue.write_mark(item.agent, item.number, MarkState.STARTED, at=moment, reason=reason,
+                                   attempts=int(mark.get("attempts", 0)), **keep)
+            return ExecuteOutcome(item.agent, item.number, "paused", reason)
         except ProposalFailed as error:
             self._queue.write_mark(item.agent, item.number, MarkState.FAILED, at=moment,
                                    reason=str(error)[:200] or "failed",
@@ -697,15 +775,22 @@ class ProposalRunner:
 
     def expire(self, *, now: dt.datetime, days: int | None = None) -> tuple[ExecuteOutcome, ...]:
         """표시가 없는 검사 제안 가운데 낸 지 days(처음 값 tool_expire_days, 8주)가 지난 것을 expired로 닫는다(3.4.2).
+        모델 에이전트의 실험 제안은 model_expire_days(7일)가 지나면 같이 닫는다(17.6).
 
         @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
         """
         limit = dt.timedelta(days=self._settings.tool_expire_days if days is None else days)
+        model_limit = dt.timedelta(days=self._settings.model_expire_days)
         closed = []
         for item in self._queue.pending():
-            if item.mark is not None or item.proposal is None or item.proposal.kind is not ProposalKind.SCREENING:
+            if item.mark is not None or item.proposal is None:
                 continue
-            if now - item.proposal.submitted_at > limit:
+            if item.proposal.kind is ProposalKind.SCREENING:
+                expired = now - item.proposal.submitted_at > limit
+            else:
+                expired = item.agent == "model" and item.proposal.kind is ProposalKind.EXPERIMENT and \
+                    now - item.proposal.submitted_at > model_limit
+            if expired:
                 self._queue.write_mark(item.agent, item.number, MarkState.EXPIRED, at=now, reason="backlog",
                                        kind=str(item.proposal.kind))
                 closed.append(ExecuteOutcome(item.agent, item.number, MarkState.EXPIRED, "backlog"))

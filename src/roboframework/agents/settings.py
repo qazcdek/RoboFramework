@@ -42,6 +42,8 @@ class AgentSettings:
     weekly_runs: int = 35
     weekly_allocations: int = 15
     weekly_per_source: int = 10
+    # 한 주 `run` 가운데 모델 에이전트의 몫(17.3). weekly_runs와 함께 지킨다(둘 가운데 먼저 닿는 것).
+    weekly_model_runs: int = 25
     # [backlog]: 밀림 막기.
     tools_stop: int = 60
     tools_resume: int = 30
@@ -49,6 +51,8 @@ class AgentSettings:
     cards_resume: int = 20
     tool_expire_days: int = 56
     card_expire_days: int = 28
+    # 모델 에이전트의 실험 제안이 표시 없이 이만큼 지나면 expired(17.6).
+    model_expire_days: int = 7
     # [run]: 실행 하나의 한도.
     items_per_run: Mapping[str, int] = field(
         default_factory=lambda: {"collect": 75, "convert": 20, "model": 4, "trade": 2, "execute": 40}
@@ -64,12 +68,19 @@ class AgentSettings:
     notify: str = "weekly"
     compute_hours_trading_night: float = 4.0
     compute_hours_holiday: float = 12.0
+    # [enable]: 켜는 값. 모델 에이전트(유료 LLM, 17.6)는 처음에 끔이다.
+    model_agent: bool = False
+    trade_agent: bool = False
 
     def __post_init__(self) -> None:
         for name in ("weekly_new_candidates", "weekly_runs", "weekly_allocations", "weekly_per_source",
-                     "tools_stop", "tools_resume", "cards_stop", "cards_resume", "tool_expire_days",
+                     "weekly_model_runs", "model_expire_days", "tools_stop", "tools_resume", "cards_stop", "cards_resume", "tool_expire_days",
                      "card_expire_days", "wall_seconds", "calls_per_item", "human_approval_weeks"):
             _count(getattr(self, name), name)
+        if not isinstance(self.model_agent, bool):
+            raise TypeError("model_agent must be true or false")
+        if not isinstance(self.trade_agent, bool):
+            raise TypeError("trade_agent must be true or false")
         if self.tools_resume > self.tools_stop or self.cards_resume > self.cards_stop:
             raise ValueError("a resume level must not be above its stop level")
         if set(self.items_per_run) != set(AGENT_NAMES):
@@ -109,12 +120,14 @@ class AgentSettings:
 # 파일의 [절] → 칸 이름 → AgentSettings의 칸.
 _SECTIONS: Mapping[str, Mapping[str, str]] = {
     "weekly": {"new_candidates": "weekly_new_candidates", "runs": "weekly_runs",
-               "allocations": "weekly_allocations", "per_source": "weekly_per_source"},
+               "allocations": "weekly_allocations", "per_source": "weekly_per_source",
+               "model_runs": "weekly_model_runs"},
     "backlog": {name: name for name in ("tools_stop", "tools_resume", "cards_stop", "cards_resume",
-                                        "tool_expire_days", "card_expire_days")},
+                                        "tool_expire_days", "card_expire_days", "model_expire_days")},
     "run": {"items": "items_per_run", "wall_seconds": "wall_seconds", "calls_per_item": "calls_per_item"},
     "choices": {name: name for name in ("reading_tier", "sources", "raw_keep_days", "human_approval", "human_approval_weeks",
                                         "notify", "compute_hours_trading_night", "compute_hours_holiday")},
+    "enable": {"model_agent": "model_agent", "trade_agent": "trade_agent"},
 }
 
 

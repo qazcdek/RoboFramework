@@ -32,6 +32,7 @@ from roboframework.agents.convert import (
     SYSTEM_TEXT,
     convert_once,
     follow_up,
+    screening_file,
     tool_id_for,
 )
 from roboframework.agents.execute import (
@@ -163,8 +164,9 @@ def places(tmp_path: Path) -> ExecutePlaces:
 
     @doc: knowledge/semantic/design/EngineAgents.md#167-명령줄과-시험
     """
-    for name in ("data", "research/journal", "research/screenings"):
+    for name in ("data", "research/journal", "research/screenings", "research/homework"):
         (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "research/homework/compute.lock").write_text("")
     (tmp_path / "settings.json").write_text("{}")
     return ExecutePlaces(tmp_path / "data", tmp_path / "research/journal", tmp_path / "research/screenings",
                          tmp_path / "settings.json")
@@ -221,7 +223,7 @@ def test_card_to_screening_to_experiment_to_journal(paths: AgentPaths, places: E
     mark = ProposalQueue(paths).mark("convert", 1)
     assert mark["state"] == "done" and mark["result"]["promising"] is True and mark["result"]["adjusted_t"] == 2.1
     (paths.root / "convert").mkdir()
-    base = {"format": "roboframework.experiment", "format_version": 1, "features": [],
+    base = {"format": "roboframework.experiment", "format_version": 1, "features": [], "training_days": 504,
             "target": {"name": "forward_return", "params": {"horizon_days": 20}}}
     (paths.root / "convert" / BASE_EXPERIMENT_NAME).write_text(json.dumps(base))
     assert follow_up(paths, NIGHT)["experiments"] == [2]
@@ -249,7 +251,7 @@ def test_not_promising_gets_no_experiment(paths: AgentPaths, places: ExecutePlac
     _execute(paths, places, FakeExperiments(places, promising=False))
     (paths.root / "convert").mkdir()
     (paths.root / "convert" / BASE_EXPERIMENT_NAME).write_text(json.dumps(
-        {"format": "roboframework.experiment", "features": [],
+        {"format": "roboframework.experiment", "features": [], "training_days": 504,
          "target": {"name": "forward_return", "params": {"horizon_days": 20}}}))
     assert follow_up(paths, NIGHT)["experiments"] == []
     assert CardStore(paths).read(CARD).status is CardStatus.SCREENED
@@ -397,24 +399,62 @@ def test_compute_windows() -> None:
     assert fits(late, dt.datetime(2027, 1, 7, 0, 40, tzinfo=KST), "screening")
 
 
-def test_weekend_needs_the_homework_lock(paths: AgentPaths, places: ExecutePlaces) -> None:
-    """주말 창은 숙제의 계산 잠금(`<기록 폴더>/../homework/compute.lock`)을 쥘 수 있을 때만 연다. 파일이 없거나
-    숙제가 쥐고 있으면 닫힘이다.
+def test_every_window_needs_the_homework_lock(paths: AgentPaths, places: ExecutePlaces) -> None:
+    """개장일 밤, 휴장일, 주말을 가리지 않고 숙제의 계산 잠금(`<기록 폴더>/../homework/compute.lock`)을 쥐어야 연다.
+    파일이 없으면 `homework_lock_missing`, 숙제가 쥐고 있으면 `homework_busy`이고 실행 기록을 만들지 않는다. 실행기는
+    잠금 파일을 만들지 않는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#167-명령줄과-시험
     """
-    saturday = dt.datetime(2027, 1, 9, 12, tzinfo=KST)
     fake = FakeExperiments(places)
-    assert _execute(paths, places, fake, saturday).reason == "outside_window"
     lock = places.homework_lock
     assert lock.name == HOMEWORK_LOCK_NAME and lock.parent.name == "homework"
-    lock.parent.mkdir(parents=True)
-    lock.touch()
-    held = os.open(lock, os.O_RDWR)
-    fcntl.flock(held, fcntl.LOCK_EX)
-    assert _execute(paths, places, fake, saturday).reason == "outside_window"
-    os.close(held)
-    assert _execute(paths, places, fake, saturday).reason == "idle"
+    saturday = dt.datetime(2027, 1, 9, 12, tzinfo=KST)
+    friday_night = dt.datetime(2027, 1, 8, 23, 30, tzinfo=KST)
+    for moment in (NIGHT, friday_night, saturday):
+        lock.unlink()
+        assert _execute(paths, places, fake, moment).reason == "homework_lock_missing" and not lock.exists()
+        lock.touch()
+        held = os.open(lock, os.O_RDWR)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert _execute(paths, places, fake, moment).reason == "homework_busy"
+        os.close(held)
+        assert _execute(paths, places, fake, moment).reason == "idle"
+    assert not paths.runs_dir("execute").exists() or len(list(paths.runs_dir("execute").iterdir())) == 3
+
+
+def test_waiting_homework_closes_the_window_after_one_job(paths: AgentPaths, places: ExecutePlaces) -> None:
+    """사람이 건 숙제가 기다리면(`compute.wanted`, 10분 안) 일 하나를 마친 뒤 닫는다(`homework_wanted`). 마친 일의
+    표시와 기록은 그대로이고, 남은 제안은 표시 없이 다음 창에 돈다. 오래된 표시는 보지 않는다. 시작 때 이미
+    기다리면 열지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#167-명령줄과-시험
+    """
+    queue = ProposalQueue(paths)
+    numbers = [queue.submit("convert", Proposal(kind=ProposalKind.SCREENING, file=screening_file(FORMULA, 20 + index),
+                                                reason="r", proposed_by="agent.convert", submitted_at=NIGHT))
+               for index in range(2)]
+    wanted = places.homework_wanted
+    moment = NIGHT + dt.timedelta(minutes=40)
+
+    class WantsAfterOne(FakeExperiments):
+        def __call__(self, argv, env, fds, until):
+            result = super().__call__(argv, env, fds, until)
+            wanted.write_text("")
+            stamp = moment.timestamp()
+            os.utime(wanted, (stamp, stamp))
+            return result
+
+    old = moment - dt.timedelta(hours=1)
+    wanted.write_text("")
+    os.utime(wanted, (old.timestamp(), old.timestamp()))
+    report = _execute(paths, places, WantsAfterOne(places), moment)
+    assert report.reason == "homework_wanted"
+    states = [queue.mark("convert", number) for number in numbers]
+    assert states[0] is not None and states[0]["state"] in ("done", "failed", "started")
+    assert states[1] is None
+    assert _execute(paths, places, FakeExperiments(places), moment).reason == "homework_wanted"
+    assert len(list(paths.runs_dir("execute").iterdir())) == 1
 
 
 def test_run_child_limits_memory_and_time(tmp_path: Path) -> None:
@@ -470,7 +510,7 @@ def test_already_succeeded_run_closes_with_that_attempt(tmp_path: Path, places: 
     (entry / "result.json").write_text(json.dumps({"status": "succeeded", "result": {
         "comparison": {"adjusted_sharpe": 0.7}}}))
     printed = json.dumps({"number": 3, "status": "succeeded", **keys}, indent=2)
-    base = {"format": "roboframework.experiment", "format_version": 1, "features": [],
+    base = {"format": "roboframework.experiment", "format_version": 1, "features": [], "training_days": 504,
             "target": {"name": "forward_return", "params": {"horizon_days": 20}}}
     proposal = Proposal(kind=ProposalKind.EXPERIMENT, file=base, reason="실험", proposed_by="agent.convert",
                         submitted_at=NIGHT)

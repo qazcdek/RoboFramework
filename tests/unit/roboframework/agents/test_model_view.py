@@ -4,6 +4,7 @@
 """
 
 import datetime as dt
+import hashlib
 import json
 from pathlib import Path
 
@@ -87,17 +88,24 @@ def test_filters_2020_confirmation_early_data_and_hidden_names(tmp_path: Path) -
     _attempt(journal, 4, _id("d"), gate1=_gate(4.0, BASE_RETURNS))
     _attempt(journal, 5, _id("e"), status="failed", gate1=_gate(5.0, BASE_RETURNS))
     _attempt(journal, 6, _id("f"), members=True, gate1=_gate(5.0, BASE_RETURNS))
+    _attempt(journal, 7, _id("7"), gate1=_gate(4.5, BASE_RETURNS))
     ledger.mkdir()
     (ledger / f"{_id('d')}.json").write_text("not even json: the content is never opened")
+    # 정답의 판이 2인 장부의 이름(sha256("answer-v2\n<실험 ID>"))도 같은 실험으로 맞춘다.
+    versioned = hashlib.sha256(f"answer-v2\n{_id('7')}".encode()).hexdigest()
+    (ledger / f"{versioned}.json").write_text("{}")
     (ledger / "notes.txt").write_text("x")
     confirmed = confirmed_candidates(ledger)
-    assert confirmed == {_id("d")}
+    assert confirmed == {_id("d"), versioned}
     view = build_model_view(ModelViewInputs(attempts=read_attempts(journal), confirmed=confirmed), created_at=NOW)
     assert [item["experiment_id"] for item in view["bases"]] == [_id("a")]
     text = json.dumps(view)
-    for word in ("holdout", "confirm", "deploy", "current_models", _id("d"), "2020-06-01"):
+    for word in ("holdout", "confirm", "deploy", "current_models", _id("d"), _id("7"), "2020-06-01"):
         assert word not in text, word
-    assert view["missing"] == [] and view["state"]["remaining"] == {"near": 17, "far": 8}
+    assert view["missing"] == ["feature_correlations"]
+    assert view["state"]["remaining"] == {"near": 17, "far": 8, "near_low": 6, "far_tool": 4}
+    # 이미 돈 실험 ID와 열린 날 수는 보기에 드는 시도로만 센다(확인 장부와 2020년의 것은 없음).
+    assert view["checks"]["open_ids"] == [_id("a")] and view["checks"]["open_days"] == 756 + 20 + 504
 
 
 def test_bases_top_five_and_low_correlation_three(tmp_path: Path) -> None:
@@ -132,7 +140,7 @@ def test_missing_gate1_is_written_and_the_view_still_runs(tmp_path: Path) -> Non
     for number in range(1, 11):
         _attempt(journal, number, f"{number:064x}")
     view = build_model_view(ModelViewInputs(attempts=read_attempts(journal)), created_at=NOW)
-    assert view["missing"] == ["gate1_common"]
+    assert view["missing"] == ["gate1_common", "feature_correlations"]
     assert [item["attempt"] for item in view["bases"]] == [10, 9, 8, 7, 6, 5, 4, 3]
     assert all(item["m"] is None for item in view["bases"])
 
@@ -173,7 +181,8 @@ def test_convert_base_changes_once_per_quarter(tmp_path: Path) -> None:
             kind=ProposalKind.SCREENING, file=screening_file(text, 20),
             reason="r", proposed_by="agent.convert", submitted_at=NOW, tool_ids=(tool_id,)))
         queue.write_mark("convert", number, MarkState.DONE, at=NOW, result={"promising": True})
-    write_json(paths.tools_dir / ("1" * 64) / TOOL_POWER_FILE, {"t": 2.4})
+    write_json(paths.tools_dir / ("1" * 64) / TOOL_POWER_FILE, {"t": 2.4, "first_day": "2021-01-04"})
+    write_json(paths.tools_dir / ("2" * 64) / TOOL_POWER_FILE, {"t": 9.9, "first_day": "2020-01-02"})
     view = write_model_view(paths, journal, confirmation_dir=None, now=spring)
     assert view["tools"] == [{"tool_id": "1" * 64, "formula": "rank(volume)", "horizon_days": 20,
                               "power_t_open": 2.4, "title": None}]
