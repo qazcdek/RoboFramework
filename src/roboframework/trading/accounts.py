@@ -67,6 +67,14 @@ class AccountPaths:
         return self.folder / "service" / "days"
 
     @property
+    def service_targets_dir(self) -> Path:
+        return self.folder / "service" / "targets"
+
+    @property
+    def bundle_month_file(self) -> Path:
+        return self.folder / "bundle_month.jsonl"
+
+    @property
     def supabase_session_file(self) -> Path:
         return self.folder / "supabase_session.json"
 

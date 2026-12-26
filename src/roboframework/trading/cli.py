@@ -1,4 +1,4 @@
-"""주문 구성 요소 명령줄: adopt, transfer, run, status, sync, sign-in, sign-out, check-session, auto.
+"""주문 구성 요소 명령줄: adopt, transfer, run, status, sync, sign-in, sign-out, check-session, auto, bundle.
 
 @doc: knowledge/semantic/design/EngineTrading.md#9-명령
 """
@@ -104,6 +104,8 @@ def main(
             return _fills(paths, env, args, now, broker_factory or _default_broker)
         if args.command == "compare":
             return _compare(paths, env, args, now)
+        if args.command == "bundle":
+            return _bundle(paths, env, args, now())
         if args.command in ("sync", "sign-in", "sign-out", "check-session"):
             return _account_command(args, paths, env, http=http, lookup=lookup, prompt=password_prompt, now=now)
         market = read_market(_data_dir(env), now().astimezone(_SEOUL).date())
@@ -150,6 +152,10 @@ def _build_parser() -> argparse.ArgumentParser:
     period = compare.add_mutually_exclusive_group(required=True)
     period.add_argument("--date", help="exchange date YYYY-MM-DD: one row per order")
     period.add_argument("--month", help="month YYYY-MM: rows of every run day and the calibration summary")
+    bundle = commands.add_parser("bundle", help="count the paper account's month of one bundle, or record the two marks")
+    bundle.add_argument("action", choices=("status", "reviewed", "close"))
+    bundle.add_argument("--month", help="month YYYY-MM (status: default this month in Seoul)")
+    bundle.add_argument("--reason", help="close: why (up to 200 characters)")
     sync = commands.add_parser("sync", help="upload the journal to the Supabase trading history")
     sync.add_argument("--alias", required=True)
     sign_in = commands.add_parser("sign-in", help="sign in to the member account (asks the password)")
@@ -183,6 +189,48 @@ def _auto(paths: AccountPaths, args: argparse.Namespace, now: datetime) -> int:
     if switch.problem is not None:
         print(f"problem: {switch.problem}")
     print("emergency halt is separate and was not changed")
+    return EXIT_OK
+
+
+def _bundle(paths: AccountPaths, env: Mapping[str, str], args: argparse.Namespace, now: datetime) -> int:
+    """`bundle`: 묶음의 한 달을 다시 세어 JSON으로 내거나, 사람의 표시 둘(체결의 견줌을 봄, 묶음을 닫음)을 적는다.
+    증권사를 부르지 않고 주문도, 실전 계좌를 켜는 일도 하지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar
+    from roboframework.trading import bundle_month
+
+    today = now.astimezone(_SEOUL).date()
+    if args.month is None and args.action != "status":
+        raise _UsageError(f"bundle {args.action} needs --month")
+    if args.reason is not None and args.action != "close":
+        raise _UsageError("--reason is only for close")
+    month = args.month or today.isoformat()[:7]
+    holidays = env.get(HOLIDAYS_ENV, "").strip()
+    if not holidays:
+        raise _UsageError(f"{HOLIDAYS_ENV} is not set")
+    sources = bundle_month.MonthSources(paths=paths, calendar=MarketCalendar(Path(holidays)))
+    try:
+        if args.action == "reviewed":
+            is_new = bundle_month.mark_fills_reviewed(sources, month, at=now)
+            print(f"{'recorded' if is_new else 'already recorded'}: the fills of {month} were reviewed")
+            return EXIT_OK
+        report = bundle_month.count_month(sources, month, today=today)
+        if month > today.isoformat()[:7]:
+            raise _UsageError(f"{month} has not started")
+        if args.action == "status":
+            print(json.dumps(report.to_document(), ensure_ascii=False))
+            return EXIT_OK
+        if report.bundle is None:
+            raise bundle_month.BundleMonthError(f"no bundle is known in {month}")
+        is_new = bundle_month.close_bundle(
+            paths, report.bundle, reason="lost" if report.has_lost else "declined", note=args.reason, at=now
+        )
+    except bundle_month.BundleMonthError as error:
+        print(f"stopped: {error}", file=sys.stderr)
+        return EXIT_STOPPED
+    print(f"{'closed' if is_new else 'already closed'}: the bundle of {month}")
     return EXIT_OK
 
 

@@ -305,3 +305,8 @@ class _ViewBuilder:
             last_run=self.last_run,
             last_error=None if self.last_run is None else self.errors.get(self.last_run),
         )
+
+
+# 기록이 아는 줄의 종류. 읽기만 하는 쪽이 모르는 종류를 가려내는 데 쓴다.
+# @doc: knowledge/semantic/design/EngineTrading.md#33-기록-종류
+RECORD_KINDS = frozenset(name.removeprefix("_on_") for name in vars(_ViewBuilder) if name.startswith("_on_"))

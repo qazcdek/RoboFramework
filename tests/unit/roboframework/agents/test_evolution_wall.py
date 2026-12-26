@@ -631,6 +631,82 @@ def test_a_replaced_model_and_its_trials_never_reach_the_agent(tmp_path: Path) -
     assert view_text(view) == before and _checks(view, world.tops) == kept
 
 
+def _reaches_bundle_month(code: str, module: str) -> list[str]:
+    """그 모듈의 코드에서 매매 패키지(묶음의 한 달을 세는 곳)로 가는 줄. 가져오기, 글자로 된 이름과 명령, 파일 이름을 본다."""
+    found = []
+    for node in ast.walk(ast.parse(code)):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = module.split(".")[:-node.level] if node.level else []
+            source = ".".join([*base, *([node.module] if node.module else [])])
+            names = [f"{source}.{alias.name}" for alias in node.names]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            names = [node.value]
+        elif isinstance(node, ast.Attribute):
+            names = [f"roboframework.{node.attr}"]
+        elif isinstance(node, ast.Call) and _called(node.func) in _BY_NAME:
+            names = [f"roboframework.{part}" for value in (*node.args, *(item.value for item in node.keywords))
+                     for one in ast.walk(value) if isinstance(one, ast.Constant) and isinstance(one.value, str)
+                     for part in one.value.split(".")]
+        # 서비스 패키지도 막는다. 매매 서비스가 매매 패키지를 부른다.
+        if any(re.search(r"roboframework[./](trading|services)\b|^\.+(trading|services)\b|bundle_month", name)
+               for name in names):
+            found.append(f"{module}:{getattr(node, 'lineno', 0)}")
+    return found
+
+
+@pytest.mark.parametrize("code", [
+    "from roboframework.trading.bundle_month import count_month", "from roboframework import trading",
+    "from ..trading import bundle_month", "from .. import trading", "import roboframework.trading.bundle_month as b",
+    "argv = [python, '-m', 'roboframework.trading', 'bundle', 'status']", "path = folder / 'bundle_month.jsonl'",
+    "import importlib\nimportlib.import_module('..trading', 'roboframework.agents')",
+    "from roboframework.services import trading", "from ..services import trading as t", "from ..services.trading import main",
+    "import roboframework\nx = getattr(roboframework, 'trading')", "import roboframework\nx = roboframework.trading",
+])
+def test_the_wall_check_sees_every_way_to_the_bundle_month(code: str) -> None:
+    """벽을 보는 검사가 묶음의 한 달로 가는 길마다 걸리는지 본다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽
+    """
+    assert _reaches_bundle_month(code, "roboframework.agents.weekly")
+
+
+def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
+    """에이전트 패키지에는 묶음의 한 달을 세는 모듈, 명령, 파일로 가는 줄이 없고 계좌 폴더의 자리는 받지 않는다. 그 기록(닫힌
+    묶음, 체결을 본 달, 날마다의 상태와 목표의 사본, 매매 기록)이 있으나 없으나 보내는 글과 검사의 답이 바이트까지 같다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽
+    """
+    import roboframework.agents
+    from roboframework.agents.env import AGENT_ENV, BASE_ENV, FORBIDDEN_ENV
+
+    folder = Path(roboframework.agents.__file__).parent
+    for file in sorted(folder.rglob("*.py")):
+        module = ".".join(("roboframework.agents", *file.relative_to(folder).with_suffix("").parts))
+        assert _reaches_bundle_month(file.read_text(encoding="utf-8"), module) == []
+    assert "ROBOFRAMEWORK_TRADING_DIR" in FORBIDDEN_ENV
+    assert "ROBOFRAMEWORK_TRADING_DIR" not in {*BASE_ENV, *(name for names in AGENT_ENV.values() for name in names)}
+
+    world = World(tmp_path)
+    _plain(world)
+    before, kept = view_text(world.round(NIGHT)), _checks(world.round(NIGHT), world.tops)
+    bundle = {"experiment_id": world.tops[0], "rule": "equal_weight", "trial": 5, "choices": [{"m": SENTINEL}], "setting": None}
+    # 계좌 폴더가 에이전트가 읽는 폴더들 바로 옆이나 안에 놓여도 같다.
+    for account in (tmp_path / "account", world.journal.parent, world.journal.parent / "targets"):
+        for name, document in {
+            "bundle_month.jsonl": {"type": "closed", "at": "2027-01-05T00:00:00+00:00", "reason": "lost", "bundle": bundle},
+            "journal.jsonl": {"type": "adopted", "m": SENTINEL},
+            "service/days/2027-01-04.json": {"day": "2027-01-04", "approval": "approved", "m": SENTINEL},
+            "service/targets/2027-01-04.json": {"day": "2027-01-04", "experiment_id": world.tops[0], "m": SENTINEL},
+        }.items():
+            (account / name).parent.mkdir(parents=True, exist_ok=True)
+            (account / name).write_text(json.dumps(document) + "\n")
+    view = world.round(NIGHT)
+    assert view_text(view) == before and _checks(view, world.tops) == kept
+
+
 def test_the_scoreboard_never_reaches_the_agent(tmp_path: Path) -> None:
     """성적표와 겨룸, 확인 추천, 휴장일에 다시 잰 기록이 있으나 없으나, 무엇이 적혀 있으나 모델 보기의 보내는 글은 바이트까지 같다.
 

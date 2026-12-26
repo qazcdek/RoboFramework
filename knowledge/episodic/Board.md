@@ -21,11 +21,21 @@
 - 참고: EngineAgents.md 18.7, Experiments.md 5.5.1과 5.6(`deploy-policy`, 두 구간 시험), Allocation.md, Deploy.md 13절. 사용자가 정한 것: 학습 방법은 두 구간(2020년, 최근)에서 따로 확인하고, 실제로 쓸 모델은 확인한 설정 그대로 모든 자료로 다시 배운다. 아래층부터 합격시킨다. 다시 배우는 주기는 한 달이다. 학습은 백그라운드 작업으로 한다.
 - 고칠 점: [설계 수락됨] 다시 학습의 코드는 `EngineRetrain.md` 9절의 단계대로 만든다. 1층과 2층이 합격하기 전에는 켜지 않는다.
 
+### M6-T3 → engine
+
+- 목표: 받아들인 묶음의 한 달(`trading/bundle_month.py`)에 backtest의 자격을 잇는다.
+- 범위: `src/roboframework/trading/**`, 그 시험, Engine*.md
+- 완료 조건: (1) 다듬기: `-daily` 회차의 이름과 `day`가 다르면 모름, 앞달은 계좌를 처음 받아들인 달부터 세고 까닭의 수를 자름, 휴장일 파일에 지난해를 남겨야 한다는 것을 EngineTrading.md 9.12에 적음. (2) backtest의 `read_bundle`과 `judge_bundles`(`experiments/candidates.py`)를 명령에 잇는다. 매매 회차와 매매 서비스가 `roboframework.experiments`를 새로 올리지 않는다(늦게 가져옴). (3) 이은 뒤에도 모르는 날이 지켰음이 되지 않고, 지금의 모의 계좌(시도 33, 운용 시도 3)는 자격 없음으로 나온다.
+- 참고: EngineEvolution.md 7.4, EngineTrading.md 9.12. (2)는 backtest의 보고 뒤에 리드가 알리면 시작한다.
+
 ### M6-T3 → backtest
 
 - 목표: 받아들인 `catalog candidates`(EngineEvolution.md 7.7의 단계 4)의 다듬기 넷을 마친다.
 - 범위: `src/roboframework/experiments/candidates.py`, 그 시험, Experiments.md 5.7.1
 - 완료 조건: (1) `rules_changed`는 그 후보 자신의 전략을 풀지 못할 때만 나온다. 폴더를 열지 못한 것과 못 푸는 다시 보기는 이 이름이 되지 않는다. (2) 설정한 운용 시도의 번호가 기록에 없으면 `equal_weight`여도 `unknown`이다. 신청이 깨진 `equal_weight`의 예외는 5.7.1에 적는다. (3) `returns` 폴더의 권한이 444여도 전체가 멈추지 않고 그 쪽이 드러난다. (4) 2층의 `trial_count`와 3층의 `harder_rule`은 형식이 틀리면 그 기록만 깨진 것으로 센다. (5) 다시 보기 하나가 깨졌을 때 `holdout-portfolio`가 어떻게 되는지 보고하고, 까닭 없는 멈춤이면 고친다. (6) JSON의 모양과 정상 상태의 출력은 그대로다.
+- 고칠 점: [다듬기 넷을 보고한 뒤 이어서, 따로 보고] 묶음의 한 달(EngineEvolution.md 7.4)에 쓸 둘. (가) 목표 파일의 `allocation`에 그날 쓴 포트폴리오마다의 선택(이름 → 전략과 값)을 적고, 탐색 자리가 시험 중이면 뺀 쪽의 것도 적는다. 더하기만 하고 비중과 다른 칸은 바이트까지 같다. 같은 날의 저장된 파일을 다시 쓸 때와, 이 칸이 없는 옛 파일을 읽을 때(지금 배포된 것과 HEAD의 매매, `catalog`)가 그대로다. 칸이 없으면 "모름"이다. (나) 묶음 하나(1층의 실험과 모든 날로 배움, 포트폴리오들의 선택, 3층의 규칙이나 정책 설정)와 날을 받아 그날 자격이 있었는지(예, 아니요와 까닭, 모름과 까닭)를 내는 함수. 7.4의 1과, 1층이 바뀐 뒤 2층을 새 예측으로 다시 보는 일이 끝났는지(Portfolio.md 12.6)를 본다. 한눈 보기의 `unqualified`와 셈을 하나로 둔다. 그 뒤에 적힌 기록으로 앞의 날을 자격 있음으로 만들지 않는다.
+- 고칠 점: [반려, `refs/lead/pol1`. (가)(나)보다 먼저 끝내 보고] `require_line`이 `_queued`까지 만들어 보고, 그 글을 UTF-8로 쓸 수 있는지와 같은 이름의 다른 후보가 자리에 있는지(`_require_same`)도 세기 앞에 본다. 모두 읽기만 한다. 이름이 깨진 확인, 짝 없는 글자의 `provisional`, 같은 이름의 다른 후보를 시험에 더한다. 옮기지 못했는데 종료 코드 0으로 끝나는 길이 남지 않게 한다. 칸이 없는 확인 기록의 `KeyError`는 정리된 글로 바꾼다. 정상 부름의 출력과 장부는 그대로다.
+- 고칠 점: [(가)(나)에 더할 것, engine이 알림] (1) 모든 날로 배우던 1층이 9.2의 기준으로 시험한 길이로 돌아간 묶음도 자격이 있다(EngineEvolution.md 7.4의 2: 아직 채우지 못한 달은 새로 셈). `is_full_history`가 거짓이라는 것만으로 자격 없음으로 하지 않고, 돌아간 것과 처음부터 시험한 길이로 쓴 것을 가린다. (2) (가)에서 목표 파일의 `allocation`에 3층의 설정(규칙의 이름과 값, 주기. 정책이면 설정의 ID)도 적는다. 운용 시도의 번호만 바뀌어도 같은 묶음인지 알 수 있어야 한다. (3) engine의 자격 자리 `qualify`(`trading/bundle_month.py`)는 여러 날의 목표 파일을 한꺼번에 받아 날마다의 답을 받는다.
 - 참고: Experiments.md 5.7.1, EngineEvolution.md 7.6
 - 평가: 간단
 
