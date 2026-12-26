@@ -47,6 +47,14 @@ ALLOCATION_TRIAL_ENV = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
 ALLOCATION_DIR_ENV = "ROBOFRAMEWORK_ALLOCATION_DIR"
 MODELS_DIR_ENV = "ROBOFRAMEWORK_TARGETS_MODELS_DIR"
 ALLOCATION_START_ENV = "ROBOFRAMEWORK_ALLOCATION_START"
+# 가리키는 파일(current.json)이 든 다시 학습의 live 폴더. 비면 끈다.
+# @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
+POLICY_POINTER_ENV = "ROBOFRAMEWORK_POLICY_POINTER"
+# 가리키는 파일의 이름과 목표 파일의 allocation.source(실험 쪽 policy_pointer, targets와 같은 글).
+_POINTER_FILE = "current.json"
+_POINTER_OVERLAY = "deploy/compose.trading.policy-pointer.yaml"
+_DEPLOYED = "deployed"
+_MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
 
 TARGETS_TIME = time(7, 30)
 # 개장 뒤 이만큼 지나면 그날은 더 하지 않는다. 매매 서비스의 건너뛰기 기준과 같다.
@@ -116,24 +124,28 @@ class TargetsServiceSettings:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AllocationSettings:
-    """3층 운용 정책으로 목표를 만들 때의 설정. 번호가 없으면 만들지 않는다.
+    """3층 운용 정책으로 목표를 만들 때의 설정: 운용 시도의 번호나 가리키는 파일의 폴더 가운데 하나. 둘 다 없으면 만들지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#1371-3층-운용-정책강화학습으로-목표-만들기
+    @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
     """
 
-    trial: int
+    trial: int | None = None
     allocation_dir: Path
     models_dir: Path
     roll_start: date | None = None
+    # live 폴더. 있으면 이 폴더의 가리키는 파일이 1층, 정책, 굴리기의 첫날을 정하고 trial과 roll_start는 없다.
+    pointer: Path | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str], journal_dir: Path) -> "AllocationSettings | None":
-        """번호가 비면 None이다. 틀린 번호·날짜, 없는 폴더는 변수 이름을 담은 ValueError다.
+        """번호와 가리키는 파일이 모두 비면 None이다. 틀린 번호·날짜, 없는 폴더, 함께 줄 수 없는 설정은 ValueError다.
 
         @doc: knowledge/semantic/design/Deploy.md#1371-3층-운용-정책강화학습으로-목표-만들기
         """
-        trial = positive_number(environ, ALLOCATION_TRIAL_ENV)
-        if trial is None:
+        pointer = _pointer_folder(environ)
+        trial = None if pointer is not None else positive_number(environ, ALLOCATION_TRIAL_ENV)
+        if trial is None and pointer is None:
             return None
         allocation_dir = (
             existing_path(environ, ALLOCATION_DIR_ENV, folder=True)
@@ -152,6 +164,7 @@ class AllocationSettings:
             allocation_dir=allocation_dir,
             models_dir=existing_path(environ, MODELS_DIR_ENV, folder=True),
             roll_start=roll_start,
+            pointer=pointer,
         )
 
     def args(self) -> list[str]:
@@ -159,8 +172,9 @@ class AllocationSettings:
 
         @doc: knowledge/semantic/design/Deploy.md#1371-3층-운용-정책강화학습으로-목표-만들기
         """
+        chosen = ("--allocation", str(self.trial)) if self.pointer is None else ("--policy-pointer", str(self.pointer))
         args = [
-            "--allocation", str(self.trial),
+            *chosen,
             "--allocation-dir", str(self.allocation_dir),
             "--models-dir", str(self.models_dir),
         ]  # fmt: skip
@@ -190,7 +204,8 @@ class FullHistorySettings:
             return None
         if raw != "on":
             raise ValueError(f"{FULL_HISTORY_ENV}={raw!r} must be on or off")
-        if not isinstance(attempt, int):
+        # 가리키는 파일을 쓰면 그 파일이 합격한 시도의 번호를 준다(13.7.5).
+        if not isinstance(attempt, int) and not (attempt is None and environ.get(POLICY_POINTER_ENV, "").strip()):
             raise ValueError(f"{FULL_HISTORY_ENV}=on needs the number of the accepted attempt in {ATTEMPT_ENV}")
         return cls(
             confirmation_dir=existing_path(environ, CONFIRMATION_DIR_ENV, folder=True),
@@ -207,6 +222,45 @@ class FullHistorySettings:
             "--confirmation-dir", str(self.confirmation_dir),
             "--holdout-dir", str(self.holdout_dir),
         ]  # fmt: skip
+
+
+def _pointer_folder(environ: Mapping[str, str]) -> Path | None:
+    """가리키는 파일의 폴더. 비면 None이다. 그 파일을 읽을 수 없거나 번호와 함께 있으면 ValueError다."""
+    if not environ.get(POLICY_POINTER_ENV, "").strip():
+        return None
+    # 목표 명령처럼 빈칸만 든 값도 있는 것으로 본다. 여기서 넘기면 07:30에 가서야 거절된다.
+    both = [name for name in (ALLOCATION_TRIAL_ENV, ALLOCATION_START_ENV, ATTEMPT_ENV) if environ.get(name)]
+    if both:
+        raise ValueError(f"{POLICY_POINTER_ENV} cannot be used with {', '.join(both)}; empty one side")
+    try:
+        folder = existing_path(environ, POLICY_POINTER_ENV, folder=True)
+    except ValueError as error:
+        raise ValueError(f"{error}; in a container, add {_POINTER_OVERLAY} to the compose files") from None
+    try:
+        (folder / _POINTER_FILE).read_bytes()
+    except OSError as error:
+        raise ValueError(
+            f"{POLICY_POINTER_ENV}: cannot read {folder / _POINTER_FILE}: {type(error).__name__}"
+        ) from None
+    return folder
+
+
+def pointed_text(folder: Path) -> str:
+    """시작 로그에 적을, 가리키는 파일의 1층 번호와 정책의 달. 맞는지는 목표 명령이 날마다 본다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
+    """
+    content = _content(folder / _POINTER_FILE) or {}
+    prediction = content.get("prediction")
+    attempt = prediction.get("attempt") if isinstance(prediction, Mapping) else None
+    month = _month_text(content.get("month"))
+    if type(attempt) is not int or month is None:
+        return "unreadable"
+    return f"attempt {attempt}, policy of {month}"
+
+
+def _month_text(value: object) -> str | None:
+    return value if isinstance(value, str) and _MONTH.fullmatch(value) else None
 
 
 def layer1_attempt(environ: Mapping[str, str]) -> int | str | None:
@@ -413,6 +467,8 @@ class TargetsLoop:
             else:
                 record |= {"status": "done", "file": name}
                 chosen = "the top of the ranking" if settings.attempt is None else f"fixed by {ATTEMPT_ENV}"
+                if _pointer(settings) is not None:
+                    chosen = f"the policy pointer, policy of {used.month}"
                 if used.has_no_layer1:
                     chosen += ", only cash"
                 _LOG.info("targets of %s are %s, layer 1 attempt %s (%s)", day, name, used.attempt, chosen)
@@ -467,6 +523,11 @@ class UsedAttempt:
     is_cash: bool = False
     # 모든 날로 다시 배우는 길로 만든 목표인가(시험한 길이로 돌아갔어도 참).
     has_full_history: bool = False
+    # 3층(운용 시도나 가리키는 파일)으로 만든 목표인가. 모르는 모양이어도 칸이 있으면 참이다.
+    has_allocation: bool = False
+    # 가리키는 파일의 다시 배운 정책으로 만든 목표인가(allocation.source)와, 그 정책의 달(YYYY-MM, 모르면 None).
+    is_deployed: bool = False
+    month: str | None = None
 
     @property
     def differs(self) -> bool:
@@ -485,6 +546,8 @@ def used_attempt(target: Path | Mapping[str, Any]) -> UsedAttempt:
     allocation = content.get("allocation")
     source = allocation.get("learned_on") if isinstance(allocation, Mapping) else None
     learned = source.get("attempt") if isinstance(source, Mapping) else None
+    is_deployed = isinstance(allocation, Mapping) and allocation.get("source") == _DEPLOYED
+    deployed = allocation.get("deployed") if is_deployed and isinstance(allocation, Mapping) else None
     attempt = content.get("attempt")
     has_no_layer1 = content.get("chosen_by") == NO_LAYER1
     return UsedAttempt(
@@ -500,6 +563,9 @@ def used_attempt(target: Path | Mapping[str, Any]) -> UsedAttempt:
             and not (isinstance(weights := content.get("target"), Mapping) and weights.get("weights"))
         ),
         has_full_history=isinstance(content.get("full_history"), Mapping),
+        has_allocation=allocation is not None,
+        is_deployed=is_deployed,
+        month=_month_text(deployed.get("month")) if isinstance(deployed, Mapping) else None,
     )
 
 
@@ -507,7 +573,7 @@ def _content(target: Path | Mapping[str, Any]) -> Mapping[str, Any] | None:
     if isinstance(target, Path):
         try:
             target = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
     return target if isinstance(target, Mapping) else None
 
@@ -552,11 +618,20 @@ def _error_kind(name: str) -> str:
     return "계산이나 자료 문제"
 
 
+def _pointer(settings: TargetsServiceSettings) -> Path | None:
+    return None if settings.allocation is None else settings.allocation.pointer
+
+
 def _follows(settings: TargetsServiceSettings, used: UsedAttempt) -> bool:
     """목표 파일이 설정대로 만들어졌는가. 현금을 고르지 않았는데 현금 목표면 거짓이다(그대로 쓰면 보유를 모두 판다)."""
     if settings.attempt == NO_LAYER1:
         return used.is_cash
-    if used.has_no_layer1:
+    if used.has_no_layer1 or used.is_deployed != (_pointer(settings) is not None):
+        return False
+    if used.is_deployed:
+        return used.has_full_history == (settings.full_history is not None)
+    # 번호를 준 때는 목표 명령이 다른 번호의 파일을 거절한다. 주지 않으면 남은 파일을 그대로 돌려주므로 여기서 본다.
+    if used.has_allocation and settings.allocation is None:
         return False
     if settings.attempt is None:
         return True
@@ -570,8 +645,16 @@ def _another_targets(settings: TargetsServiceSettings, used: UsedAttempt) -> str
         return f"1층이 없는 현금 목표가 아니라 {used.attempt}번으로 만든 목표"
     if used.has_no_layer1:
         wanted = "순위 1위가" if settings.attempt is None else f"굳힌 1층 시도 {settings.attempt}번이"
+        if _pointer(settings) is not None:
+            wanted = "가리키는 파일의 1층이"
         return f"{wanted} 아니라 1층이 없는 현금 목표"
-    if used.attempt == settings.attempt:
+    if used.is_deployed != (_pointer(settings) is not None):
+        if used.is_deployed:
+            return "가리키는 파일을 껐는데 그 정책으로 만든 목표"
+        return "가리키는 파일의 정책으로 만들지 않은 목표"
+    if used.has_allocation and settings.allocation is None:
+        return "운용 시도를 쓰지 않는데 운용 시도로 만든 목표"
+    if used.is_deployed or used.attempt == settings.attempt:
         if settings.full_history is None:
             return "모든 날로 다시 배우기를 껐는데 그 길로 만든 목표"
         return "모든 날로 다시 배우지 않은 모델로 만든 목표"
@@ -594,14 +677,30 @@ def made_with_another(settings: TargetsServiceSettings, now: datetime) -> str | 
         return None
     if found.has_no_layer1 and settings.attempt != NO_LAYER1:
         wanted = "the top of the ranking" if settings.attempt is None else settings.attempt
+        if _pointer(settings) is not None:
+            wanted = "the policy pointer"
         return (
             f"the targets of {day} were already made with layer 1 attempt {NO_LAYER1} (only cash), not {wanted};"
             " if they are used, every holding is sold. Send /auto off to stop the orders of the day;"
             " to make the targets again, follow Deploy.md 13.7.4"
         )
-    if found.attempt == settings.attempt and settings.full_history is None:
+    wants_cash = settings.attempt == NO_LAYER1
+    if not wants_cash and found.is_deployed != (_pointer(settings) is not None):
+        how = "with" if found.is_deployed else "without"
+        state = "off" if found.is_deployed else "on"
+        return (
+            f"the targets of {day} were already made {how} the policy pointer, but {POLICY_POINTER_ENV} is {state};"
+            " it does not change them"
+        )
+    if not wants_cash and found.has_allocation and settings.allocation is None:
+        return (
+            f"the targets of {day} were already made with an allocation attempt, but {ALLOCATION_TRIAL_ENV} is not set;"
+            " it does not change them"
+        )
+    is_same = not wants_cash and (found.is_deployed or found.attempt == settings.attempt)
+    if is_same and settings.full_history is None:
         return f"the targets of {day} were already made with the full history, but {FULL_HISTORY_ENV} is off"
-    if found.attempt == settings.attempt:
+    if is_same:
         return (
             f"the targets of {day} were already made without the full history; {FULL_HISTORY_ENV} does not change them"
         )

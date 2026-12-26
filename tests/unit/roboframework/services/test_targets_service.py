@@ -20,8 +20,10 @@ from roboframework.market import Market
 from roboframework.services.cli import main
 from roboframework.services.commands import CommandResult
 from roboframework.services.targets import (
+    AllocationSettings,
     FULL_HISTORY_ENV,
     NO_LAYER1,
+    POLICY_POINTER_ENV,
     RETRYABLE_REASONS,
     FullHistorySettings,
     TargetsLoop,
@@ -31,6 +33,7 @@ from roboframework.services.targets import (
     result_path,
     used_attempt,
 )
+from roboframework.services.trading import TradingLoop
 
 KST = Market.KR.timezone
 DAY = date(2027, 1, 4)  # 월요일, 10시에 연다
@@ -326,6 +329,8 @@ def test_targets_made_with_another_attempt_are_not_used(tmp_path: Path, caplog: 
         return CommandResult(0, "{}", "")
 
     setup = Setup(tmp_path)
+    setup.settings = dataclasses.replace(
+        setup.settings, allocation=AllocationSettings(trial=3, allocation_dir=tmp_path, models_dir=tmp_path))
     _pinned(setup, 33, made)
     results = []
     for day, content in (
@@ -678,6 +683,293 @@ def test_full_history_is_passed_only_when_on(tmp_path: Path, caplog: pytest.LogC
     setup.settings = dataclasses.replace(setup.settings, full_history=None)
     _, result = _made(setup, {"attempt": 33, "full_history": {"used": "tested"}}, date(2027, 1, 6))
     assert result == {"status": "failed", "detail": "모든 날로 다시 배우기를 껐는데 그 길로 만든 목표"}
+
+
+# ---- 13.7.5 가리키는 파일로 목표 만들기 ----
+
+DEPLOYED = {"attempt": 33, "chosen_by": "policy",
+            "allocation": {"trial": 3, "source": "deployed", "deployed": {"month": "2027-01"}}}
+BY_TRIAL = {"attempt": 33, "chosen_by": "user", "allocation": {"trial": 3}}
+
+
+def _live(folder: Path, content: str | None = None) -> Path:
+    folder.mkdir()
+    (folder / "current.json").write_text(content or json.dumps({"prediction": {"attempt": 33}, "month": "2027-01"}))
+    return folder
+
+
+def test_the_policy_pointer_replaces_the_numbers(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """켜면 `--policy-pointer`와 두 폴더만 넘기고 번호와 첫날은 넘기지 않는다. 번호와 함께 있거나 가리키는 파일을 읽을 수
+    없으면 띄울 때 2다. `none`은 이긴다. 끄면 앞과 같은 인자다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
+    """
+    setup = Setup(tmp_path)
+    numbers = _allocated(tmp_path, setup)
+    live = _live(tmp_path / "live")
+    on = {**_environ(tmp_path, setup), "ROBOFRAMEWORK_TARGETS_MODELS_DIR": str(tmp_path / "models"),
+          POLICY_POINTER_ENV: str(live)}
+    before = TargetsServiceSettings.from_env(numbers)
+    assert before == TargetsServiceSettings.from_env({**numbers, POLICY_POINTER_ENV: ""})
+    assert before.allocation is not None and before.allocation.args() == [
+        "--allocation", "3", "--allocation-dir", str(tmp_path / "allocations"), "--models-dir", str(tmp_path / "models"),
+        "--roll-start", "2026-10-01"]
+
+    caplog.set_level(logging.INFO)
+    assert main(["run", "targets"], environ=on, stop=_stopped()) == 0
+    assert "the policy pointer (attempt 33, policy of 2027-01)" in caplog.text and "ranking" not in caplog.text
+    (tmp_path / "empty").mkdir()
+    for name, value in {
+        "ROBOFRAMEWORK_ALLOCATION_TRIAL": "3", "ROBOFRAMEWORK_ALLOCATION_START": "2026-10-01",
+        "ROBOFRAMEWORK_TARGETS_ATTEMPT": "33", "ROBOFRAMEWORK_TARGETS_MODELS_DIR": "",
+        "ROBOFRAMEWORK_ALLOCATION_DIR": str(tmp_path / "gone"), POLICY_POINTER_ENV: str(tmp_path / "empty"),
+    }.items():
+        caplog.clear()
+        assert main(["run", "targets"], environ={**on, name: value}, stop=_stopped()) == 2 and name in caplog.text
+        assert "compose.trading.policy-pointer.yaml" not in caplog.text
+    caplog.clear()
+    assert main(["run", "targets"], environ={**on, POLICY_POINTER_ENV: "/host/live"}, stop=_stopped()) == 2
+    assert "compose.trading.policy-pointer.yaml" in caplog.text
+    # 목표 명령은 빈칸만 든 값도 있는 것으로 보고 거절한다.
+    assert main(["run", "targets"], environ={**on, "ROBOFRAMEWORK_ALLOCATION_TRIAL": " "}, stop=_stopped()) == 2
+    cash = TargetsServiceSettings.from_env({**on, "ROBOFRAMEWORK_TARGETS_ATTEMPT": "none", POLICY_POINTER_ENV: "/gone"})
+    assert cash.attempt == NO_LAYER1 and cash.allocation is None
+    for broken in ("[broken", "[" * 100_000, '{"prediction": {"attempt": 33}, "month": "2027-13"}'):
+        caplog.clear()
+        (live / "current.json").write_text(broken)
+        assert main(["run", "targets"], environ=on, stop=_stopped()) == 0 and "(unreadable)" in caplog.text
+
+    ledgers = {FULL_HISTORY_ENV: "on", "ROBOFRAMEWORK_CONFIRMATION_DIR": str(tmp_path / "empty"),
+               "ROBOFRAMEWORK_HOLDOUT_DIR": str(tmp_path / "empty")}
+    setup.settings = TargetsServiceSettings.from_env({**on, **ledgers})
+    args, result = _made(setup, {**DEPLOYED, "full_history": {"used": "full"}}, DAY)
+    assert args[args.index("--policy-pointer"):] == [
+        "--policy-pointer", str(live), "--allocation-dir", str(tmp_path / "allocations"),
+        "--models-dir", str(tmp_path / "models"), "--full-history",
+        "--confirmation-dir", str(tmp_path / "empty"), "--holdout-dir", str(tmp_path / "empty")]
+    assert not {"--attempt", "--allocation", "--roll-start"} & set(args) and result["status"] == "done"
+    assert "layer 1 attempt 33 (the policy pointer, policy of 2027-01)" in caplog.text
+
+
+@pytest.mark.parametrize(("is_on", "content", "changes", "detail"), [
+    (True, DEPLOYED, {}, None),
+    (True, BY_TRIAL, {}, "가리키는 파일의 정책으로 만들지 않은 목표"),
+    (True, {"attempt": 33, "chosen_by": "ranking"}, {}, "가리키는 파일의 정책으로 만들지 않은 목표"),
+    (True, CASH_FILE, {}, "가리키는 파일의 1층이 아니라 1층이 없는 현금 목표"),
+    (True, {**DEPLOYED, "full_history": {"used": "full"}}, {}, "모든 날로 다시 배우기를 껐는데 그 길로 만든 목표"),
+    (True, DEPLOYED, {"full": True}, "모든 날로 다시 배우지 않은 모델로 만든 목표"),
+    (False, BY_TRIAL, {"trial": 3}, None),
+    (False, BY_TRIAL, {}, "운용 시도를 쓰지 않는데 운용 시도로 만든 목표"),
+    (False, BY_TRIAL, {"attempt": 33}, "운용 시도를 쓰지 않는데 운용 시도로 만든 목표"),
+    (False, {"attempt": 33, "allocation": None}, {"attempt": 33}, None),
+    (False, DEPLOYED, {"trial": 3}, "가리키는 파일을 껐는데 그 정책으로 만든 목표"),
+    (False, DEPLOYED, {}, "가리키는 파일을 껐는데 그 정책으로 만든 목표"),
+    (False, DEPLOYED, {"attempt": 33}, "가리키는 파일을 껐는데 그 정책으로 만든 목표"),
+    (False, DEPLOYED, {"attempt": NO_LAYER1}, NOT_CASH.format(33)),
+])
+def test_only_targets_of_the_chosen_policy_pass(
+    tmp_path: Path, is_on: bool, content: dict[str, object], changes: dict[str, object], detail: str | None
+) -> None:
+    """켰을 때는 가리키는 파일의 정책으로 만든 목표만, 껐을 때는 그것이 아닌 목표만 done이다. 띄울 때의 경고도 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
+    """
+    setup = Setup(tmp_path)
+    allocation = AllocationSettings(allocation_dir=tmp_path, models_dir=tmp_path, pointer=tmp_path) if is_on else None
+    if "trial" in changes:
+        allocation = AllocationSettings(allocation_dir=tmp_path, models_dir=tmp_path, trial=3)
+    full = FullHistorySettings(confirmation_dir=tmp_path, holdout_dir=tmp_path) if changes.get("full") else None
+    setup.settings = dataclasses.replace(
+        setup.settings, allocation=allocation, full_history=full, attempt=changes.get("attempt"))  # type: ignore[arg-type]
+    _, result = _made(setup, content, DAY)
+    assert result.get("detail") == detail and result["status"] == ("done" if detail is None else "failed")
+    assert (made_with_another(setup.settings, _kst(DAY, 7)) is None) is (detail is None)
+
+
+class PointedTargets(RealTargets):
+    """같은 1층과 같은 운용 시도를 번호로도, 가리키는 파일로도 쓸 수 있는 진짜 목표 명령. 배우기와 예측만 가짜다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
+    """
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from roboframework.experiments import ExperimentJournal, Proposal, targets
+        from roboframework.experiments.allocation import AllocationSetting, AllocationTrial
+        from roboframework.experiments.live_allocation import policy_fingerprint
+        from roboframework.experiments.policy_test import PolicyTestRequest
+        from roboframework.experiments.portfolio_choice import PortfolioChoice
+        from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE
+
+        super().__init__(tmp_path, monkeypatch)
+        attempt = self.journal.begin(self._proposal(), self.research, datetime(2026, 12, 20, tzinfo=UTC))
+        split = {"split": {"holdout_end": "2026-09-30"}, "comparison": {"adjusted_sharpe": 0.5}, "folds": []}
+        self.journal.finish(attempt, finished_at=datetime(2026, 12, 21, tzinfo=UTC), seconds=1.0, result=split, error=None)
+        experiment_id = self.journal.read(attempt).experiment_id
+        setting = AllocationSetting(rule="grpo", portfolios={"top": PortfolioChoice(strategy="market_wide")})
+        allocations = ExperimentJournal(tmp_path / "allocations")
+        trial = allocations.begin(
+            Proposal(experiment=AllocationTrial(number=attempt, experiment_id=experiment_id, setting=setting),
+                     reason="test", proposed_by="test"), self.research, datetime(2026, 12, 22, tzinfo=UTC))
+        allocations.finish(trial, finished_at=datetime(2026, 12, 23, tzinfo=UTC), seconds=1.0,
+                           result={**split, "allocation": {"folds": [{"number": 1}]}}, error=None)
+        old = targets.fold_folder(allocations.finished_folder(trial), 1) / targets.POLICY_FOLDER
+        self.live = tmp_path / "live"
+        new = self.live / "policies" / "base" / "seeds" / "0" / "policy"
+        for place, text in ((old, b"old"), (new, b"new")):
+            place.mkdir(parents=True)
+            for name in (POLICY_FILE, WEIGHTS_FILE):
+                (place / name).write_bytes(text)
+        prediction = {"attempt": attempt, "experiment_id": experiment_id}
+        test_id = PolicyTestRequest(setting=setting, seed_count=1).id(experiment_id, self.research.id)
+        (self.live / "policies" / "base" / "deploy.json").write_text(json.dumps({
+            "format": "roboframework.deploy-policy", "format_version": 1, "setting": setting.to_document(),
+            "policy": "seeds/0/policy", "seeds": [0], "training": {"end": "2026-12-24"},
+            "based_on": {"test_id": test_id, "early_passed": True, "late_passed": True},
+            "source": {"allocation_trial": trial, "prediction": prediction, "settings_id": self.research.id},
+        }))
+        (self.live / "current.json").write_text(json.dumps({
+            "format": "roboframework.policy-pointer", "format_version": 1, "account": "paper", "policy": "base",
+            "prediction": {**prediction, "settings_id": self.research.id, "roll_start": "2026-10-01"},
+            "fingerprint": policy_fingerprint(dict.fromkeys((POLICY_FILE, WEIGHTS_FILE), b"new")), "test_id": test_id,
+            "setting_id": setting.id, "training_end": "2026-12-24", "month": "2026-12",
+            "changed_at": "2026-12-26T18:10:00+09:00",
+        }))
+
+        def make(work: object) -> dict:
+            parts = {"close_day": "2026-12-31", "target": {}, "tranches": [], "predictions": {}}
+            start = work.keywords.get("roll_start")  # type: ignore[attr-defined]
+            if start is None:
+                return parts
+            return {**parts, "allocation": {"weights": {"top": "1"}, "cash": "0", "roll_start": start.isoformat()}}
+
+        monkeypatch.setattr(targets, "_run_process", make)
+        base = self.setup.settings
+        folders = {"allocation_dir": tmp_path / "allocations", "models_dir": tmp_path / "data"}
+        self.settings = {
+            "pointer": dataclasses.replace(base, allocation=AllocationSettings(pointer=self.live, **folders)),
+            "trial": dataclasses.replace(base, attempt=attempt, allocation=AllocationSettings(trial=trial, **folders)),
+            "plain": dataclasses.replace(base, attempt=attempt),
+        }
+        self.trial, self.calls = trial, 0
+
+    @staticmethod
+    def _proposal() -> object:
+        from roboframework.experiments import Proposal
+        from roboframework.features import PartChoice
+        from roboframework.models import Experiment
+
+        return Proposal(reason="test", proposed_by="test", experiment=Experiment(
+            training_days=30, validation_days=30, universe=PartChoice("top_trading_value", {"days": 5, "size": 20}),
+            features=(PartChoice("momentum", {"days": 9, "skip_days": 1}),),
+            target=PartChoice("forward_return", {"horizon_days": 5}),
+            architecture=PartChoice("rank_linear_with_average", {"uses_market_trend": False})))
+
+    def command(self, args: Sequence[str]) -> CommandResult:
+        from roboframework.experiments.cli import main as experiments
+
+        self.calls += 1
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = experiments(list(args))
+        return CommandResult(code, out.getvalue(), err.getvalue())
+
+    def service(self, how: str, world: "World") -> TargetsLoop:
+        """그 설정으로 다시 띄운 목표 서비스."""
+        def run(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+            return self.command(args)
+
+        return TargetsLoop(self.settings[how], run, world.stop, clock=lambda: world.now)
+
+    def method(self, how: str) -> str:
+        text = f"다시 배운 강화학습 정책(2026-12의 것, 운용 시도 {self.trial}번의 설정)으로"
+        return {"pointer": text, "trial": f"강화학습 운용 시도 {self.trial}번으로"}.get(how, "1층 예측과 고정 규칙으로")
+
+
+@pytest.mark.parametrize("cut", ["before", "done", "file_left"])
+@pytest.mark.parametrize(("old", "new"), [
+    ("trial", "pointer"), ("plain", "pointer"), ("pointer", "trial"), ("pointer", "plain"),
+    ("trial", "plain"), ("plain", "trial")])
+def test_a_day_of_the_change_makes_targets_and_orders_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str, cut: str
+) -> None:
+    """번호와 가리키는 파일을 바꾸는 날, 진짜 목표 명령과 매매 서비스로. 07:30 전이면 새 것으로, 만든 뒤면 앞의 것으로 한 번만
+    주문한다. 앞의 것이 파일만 남기고 끊겼으면 그날은 주문하지 않는다. 다음 거래일은 새 것이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
+    """
+    from tests.unit.roboframework.services.test_trading_service import World
+
+    real = PointedTargets(tmp_path, monkeypatch)
+    (tmp_path / "trading").mkdir()
+    holidays = json.loads(real.setup.settings.holidays_file.read_text())
+    world = World(tmp_path / "trading", approval_days=9, holidays=holidays)
+    world.settings = dataclasses.replace(world.settings, targets_dir=real.setup.settings.targets_dir)
+    world.loop = TradingLoop(world.settings, world.commands, world.stop, clock=lambda: world.now, background=lambda w: w())
+
+    def day(which: date, expected: str | None) -> None:
+        orders = world.commands.names().count("run")
+        for hour, minute in ((8, 0), (8, 30)):
+            world.at(_kst(which, hour, minute))
+        asked = [item for item in world.outbox() if item.get("request_id") == f"trade-{which}"]
+        assert len(asked) == (expected is not None)
+        if expected is not None:
+            assert f"목표: {real.method(expected)} 정했다" in asked[0]["text"]
+            world.answer("approved", day=which)
+        for minute in (1, 2, 30):
+            world.at(_kst(which, 9, minute))
+        assert world.commands.names().count("run") - orders == (expected is not None)
+
+    world.targets = real.service(old, world)
+    if cut == "done":
+        world.at(_kst(DAY, 7, 30))
+    elif cut == "file_left":
+        world.now = _kst(DAY, 7, 30)
+        world.targets.tick()
+        result_path(real.setup.settings.targets_dir, DAY).unlink()
+    world.targets = real.service(new, world)
+    warned = made_with_another(real.settings[new], _kst(DAY, 7, 31))
+    # 번호 없이 만든 파일은 띄울 때 알리지 않는다(앞과 같음). 남은 파일은 목표 명령이 거절한다.
+    assert (warned is None) is (cut == "before" or (old, new) == ("plain", "trial"))
+    world.at(_kst(DAY, 7, 32))
+    day(DAY, {"before": new, "done": old, "file_left": None}[cut])
+    assert real.calls == {"before": 1, "done": 1, "file_left": 2}[cut]
+    if cut == "file_left":
+        assert any("만들지 못해 오늘은 주문하지 않는다" in text for text in world.texts())
+
+    world.at(_kst(NEXT, 7, 30))
+    day(NEXT, new)
+
+
+def test_a_waiting_day_goes_on_with_the_new_setting(tmp_path: Path) -> None:
+    """종가를 기다리는 동안 바꿔 띄우면 새 자료가 온 뒤 새 설정으로 한 번 만든다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
+    """
+    setup = _refused_at_7_30(tmp_path)
+    setup.settings = dataclasses.replace(setup.settings, allocation=AllocationSettings(
+        allocation_dir=tmp_path, models_dir=tmp_path, pointer=tmp_path))
+    (setup.settings.targets_dir / f"{DAY}.json").unlink(missing_ok=True)
+    _close(setup, date(2027, 1, 1))
+    args, result = _made(setup, DEPLOYED, DAY)
+    assert "--policy-pointer" in args and result["status"] == "done"
+
+
+def test_a_pointer_that_cannot_be_used_is_not_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """정책 파일이 바뀌었으면 진짜 명령이 no_policy로 거부하고 그날은 failed다. 운용 시도의 정책으로 가지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
+    """
+    from tests.unit.roboframework.services.test_trading_service import World
+
+    real = PointedTargets(tmp_path, monkeypatch)
+    next(real.live.glob("policies/base/seeds/0/policy/*")).write_bytes(b"other")
+    (tmp_path / "trading").mkdir()
+    world = World(tmp_path / "trading")
+    world.now = _kst(DAY, 7, 30)
+    real.service("pointer", world).tick()
+    result = read_result(real.setup.settings.targets_dir, DAY)
+    assert result is not None and result["status"] == "failed" and str(result["detail"]).startswith("no_policy: ")
+    assert real.calls == 1 and not (real.setup.settings.targets_dir / f"{DAY}.json").exists()
 
 
 # ---- 13.7.2 묵은 종가로 거부된 날 다시 만들기 ----

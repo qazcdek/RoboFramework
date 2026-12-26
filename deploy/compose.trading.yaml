@@ -94,6 +94,9 @@ services:
       # 3층 운용 정책(Deploy.md 13.7.1). 비면 지금 동작 그대로다. 폴더는 compose.trading.allocation.yaml이 붙인다.
       ROBOFRAMEWORK_ALLOCATION_TRIAL: ${ROBOFRAMEWORK_ALLOCATION_TRIAL:-}
       ROBOFRAMEWORK_ALLOCATION_START: ${ROBOFRAMEWORK_ALLOCATION_START:-}
+      # 가리키는 파일의 폴더(Deploy.md 13.7.5). 비면 쓰지 않는다. 폴더는 compose.trading.policy-pointer.yaml이 붙이고 이 값을
+      # /policy로 바꾼다. 그 구성을 빼먹으면 호스트의 경로가 여기 없어 목표 서비스가 뜨지 않는다.
+      ROBOFRAMEWORK_POLICY_POINTER: ${ROBOFRAMEWORK_POLICY_POINTER:-}
     # 3층 첫 실행은 약 3.1GB를 쓴다(M3-T12에서 잼).
     mem_limit: ${ROBOFRAMEWORK_TARGETS_MEMORY:-6g}
 

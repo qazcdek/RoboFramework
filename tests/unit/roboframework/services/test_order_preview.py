@@ -407,6 +407,29 @@ def test_a_day_without_layer1_says_only_cash(tmp_path: Path) -> None:
         assert target_method(target) == BROKEN_CASH_NOTE
 
 
+def test_a_retrained_policy_and_its_month_are_told(tmp_path: Path) -> None:
+    """가리키는 파일의 정책이면 다시 배운 정책인지와 그 달을 적는다. 달의 꼴이 틀리면 모른다고 적고 그 글을 싣지 않는다. 운용
+    시도의 글은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1375-가리키는-파일로-목표-만들기켤-때만
+    """
+    target = tmp_path / "2026-12-24.json"
+
+    def told(deployed: object, source: str | None = "deployed") -> str:
+        allocation = {"trial": 7, "rule": "grpo", "weights": {"top": "0.9"}, "cash": "0.1", "deployed": deployed}
+        if source is not None:
+            allocation["source"] = source
+        target.write_text(json.dumps({"attempt": 33, "chosen_by": "policy", "allocation": allocation}))
+        return target_method(target)
+
+    weights = "(top 90.0%, 현금 10.0%)"
+    assert told({"month": "2027-01"}) == (
+        f"목표: 다시 배운 강화학습 정책(2027-01의 것, 운용 시도 7번의 설정)으로 정했다{weights}.")
+    for broken in (None, {}, {"month": 1}, {"month": "2027-13"}, {"month": "2027-01\n/approve"}):
+        assert "정책(어느 달의 것인지 모름, 운용" in told(broken) and "/approve" not in told(broken)
+    assert told(None, source=None) == f"목표: 강화학습 운용 시도 7번으로 정했다{weights}."
+
+
 def test_rules_and_the_full_history_are_told(tmp_path: Path) -> None:
     """규칙만 쓰는 목표는 강화학습이라 하지 않고 경고도 없다. 모든 날로 배운 목표는 돌아감과 문제를 한 줄씩 알리고, 긴
     문제의 글은 줄인다.

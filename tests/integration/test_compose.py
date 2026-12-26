@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from roboframework.services.collection_settings import CollectionJob, jobs_from_env
+from roboframework.services.targets import TargetsServiceSettings
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 COMPOSE_FILE = DEPLOY / "compose.yaml"
@@ -31,6 +32,7 @@ TRADING_FILE = DEPLOY / "compose.trading.yaml"
 TRADING_ALLOCATION_FILE = DEPLOY / "compose.trading.allocation.yaml"
 TRADING_SECRETS_FILE = DEPLOY / "compose.trading.secrets.yaml"
 TRADING_FULL_HISTORY_FILE = DEPLOY / "compose.trading.full-history.yaml"
+TRADING_POLICY_POINTER_FILE = DEPLOY / "compose.trading.policy-pointer.yaml"
 TRADING_FEEDBACK_FILE = DEPLOY / "compose.trading.feedback.yaml"
 TRADING_AGENTS_FILE = DEPLOY / "compose.trading.agents.yaml"
 TRADING_CONFIRMATIONS_FILE = DEPLOY / "compose.trading.confirmations.yaml"
@@ -632,6 +634,60 @@ def test_trading_config_connects_the_account_risk_and_telegram_folders(tmp_path:
     moved_keys = compose_config(TRADING_FILE, {**env, **moved}, TRADING_SECRETS_FILE)
     assert _volumes(moved_keys["trading"])[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]][0] == moved["ROBOFRAMEWORK_TRADING_SECRETS_FILE"]
     assert _volumes(moved_keys["telegram"])[SECRET_PATHS["ROBOFRAMEWORK_SECRETS_FILE"]][0] == moved["ROBOFRAMEWORK_TELEGRAM_SECRETS_FILE"]
+
+
+def test_policy_pointer_overlay_mounts_only_the_live_folder(tmp_path: Path) -> None:
+    """13.7.5절: 덧붙임 구성은 목표 컨테이너에만 live 폴더를 폴더째 읽기 전용으로 붙이고 그 변수만 바꾼다. `.env`에
+    폴더를 적고 덧붙임 구성을 하나라도 빼먹으면 목표 서비스의 시작 검사가 까닭과 함께 거절한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {k: v for k, v in _folders(tmp_path).items() if not k.startswith("KIS_")}
+    for name in ("targets", "trading", "risk", "telegram", "targets_models", "allocation"):
+        (tmp_path / name).mkdir()
+        env[f"ROBOFRAMEWORK_{name.upper()}_DIR"] = str(tmp_path / name)
+    (tmp_path / "risk" / "risk.toml").write_text("")
+    for name in ("RESEARCH_SETTINGS", "MARKET_HOLIDAYS"):
+        (tmp_path / name).write_text("{}")
+        env[f"ROBOFRAMEWORK_{name}"] = str(tmp_path / name)
+    env |= {"TELEGRAM_CHAT_ID": "1", "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""}
+    env["ROBOFRAMEWORK_COLLECTION_USER"] = _host_user()
+    live = tmp_path / "retrain" / "live"
+    live.mkdir(parents=True)
+    pointed = {**env, "ROBOFRAMEWORK_POLICY_POINTER": str(live)}
+
+    before = compose_config(TRADING_FILE, env, TRADING_ALLOCATION_FILE)
+    assert before["targets"]["environment"]["ROBOFRAMEWORK_POLICY_POINTER"] == ""
+    assert all("ROBOFRAMEWORK_POLICY_POINTER" not in before[name]["environment"] for name in ("trading", "telegram"))
+    after = compose_config(TRADING_FILE, pointed, TRADING_ALLOCATION_FILE, TRADING_POLICY_POINTER_FILE)
+    assert _volumes(after["targets"]) == {**_volumes(before["targets"]), "/policy": (str(live), True)}
+    assert after["targets"]["environment"] == {
+        **before["targets"]["environment"], "ROBOFRAMEWORK_POLICY_POINTER": "/policy"}
+    assert {k: v for k, v in after.items() if k != "targets"} == {k: v for k, v in before.items() if k != "targets"}
+
+    # 컨테이너 안에서 보이는 자리로 바꿔 목표 서비스의 시작 검사를 부른다. 붙지 않은 자리는 없는 폴더다.
+    (live / "current.json").write_text("{}")
+
+    def started(service: dict[str, Any]) -> TargetsServiceSettings:
+        volumes = _volumes(service)
+        seen = {
+            name: volumes[value][0] if value in volumes else str(tmp_path / "not-mounted") if value.startswith("/") else value
+            for name, value in service["environment"].items()
+        }
+        return TargetsServiceSettings.from_env(seen)
+
+    found = started(after["targets"]).allocation
+    assert found is not None and (found.pointer, found.allocation_dir) == (live, tmp_path / "allocation")
+    for overlays, reason in (
+        ((), "ROBOFRAMEWORK_POLICY_POINTER.*policy-pointer.yaml"),
+        ((TRADING_ALLOCATION_FILE,), "ROBOFRAMEWORK_POLICY_POINTER.*policy-pointer.yaml"),
+        ((TRADING_POLICY_POINTER_FILE,), "ROBOFRAMEWORK_ALLOCATION_DIR"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            started(compose_config(TRADING_FILE, pointed, *overlays)["targets"])
+        # 비었으면 어느 구성을 주어도 3층 없이 앞과 같다.
+        if TRADING_POLICY_POINTER_FILE not in overlays:
+            assert started(compose_config(TRADING_FILE, env, *overlays)["targets"]).allocation is None
 
 
 def test_trading_allocation_overlay_mounts_the_allocation_and_model_folders(tmp_path: Path) -> None:

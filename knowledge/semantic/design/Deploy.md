@@ -29,6 +29,7 @@
 | [deploy/compose.trading.agents.yaml](../../../deploy/compose.trading.agents.yaml) | 봇에 에이전트 창구를 켜는 덧붙임 구성. 처음은 주지 않음(끔). 14.7절 |
 | [deploy/compose.trading.confirmations.yaml](../../../deploy/compose.trading.confirmations.yaml) | 창구를 켠 봇에 1층 확인 장부의 폴더를 읽기 전용으로 붙이는 덧붙임 구성. 처음은 주지 않음. 14.7.1절 |
 | [deploy/compose.trading.full-history.yaml](../../../deploy/compose.trading.full-history.yaml) | 목표 컨테이너가 합격한 1층을 모든 날로 다시 배우게 하는 덧붙임 구성. 처음은 주지 않음(끔). 13.7.4절 |
+| [deploy/compose.trading.policy-pointer.yaml](../../../deploy/compose.trading.policy-pointer.yaml) | 목표 컨테이너가 가리키는 파일의 1층과 다시 배운 정책으로 목표를 만들게 하는 덧붙임 구성. 처음은 주지 않음(끔). 13.7.5절 |
 | [deploy/compose.trading.bundle.yaml](../../../deploy/compose.trading.bundle.yaml) | 매매 서비스가 지난달의 묶음을 저절로 굳히고 알리게 하는 덧붙임 구성. 처음은 주지 않음(끔). 13.13절 |
 | [deploy/compose.trading.secrets.yaml](../../../deploy/compose.trading.secrets.yaml) | 매매와 봇에 서비스마다 나눈 키 저장소를 붙이는 덧붙임 구성. 4.1.2절, 13.6절 |
 | [deploy/compose.realtime.yaml](../../../deploy/compose.realtime.yaml) | 실시간 호가 서비스의 Compose 구성. 15.6절 |
@@ -351,8 +352,8 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_collection_state](../../../tests/unit/roboframework/services/test_collection_state.py) | 8.5 상태 파일과 잠금 |
 | [test_homework](../../../tests/unit/roboframework/services/test_homework.py) | 12절 숙제 서비스를 가짜 시계와 가짜 `run_week`, 진짜 숙제 폴더로 돌림(창, 12시의 쉼, 돌던 할 일은 끊지 않음, 끝 시각 앞 6시간의 어림, 꺼진 뒤 이어 하기, 종료 신호, 지난 주 닫기, 계획 없음, 설정, 잠금이 데이터 폴더에 없음, 상태 보기, 예약 적기·같은 시각·지우기·틀린 시각은 `2`, 지난 예약을 바로 돌림, 예약이 주 회차보다 먼저, 창 밖에서도 돌고 12시에는 쉼, 끝난 예약을 다시 돌리지 않음, 끝이 지나면 건너뜀, 계산 잠금 파일은 없을 때만 만듦, 할 일이 남으면 점심에도 쥐고 창이 끝나면 풂, 금 23:30의 예약이 토 00:05에도 쥠, 돌 수 있을 때만 `compute.wanted`를 새로 고치고 얻으면 지움, 휴장일 10:00에 `plan`이 한 번 실패한 예약은 다음 `plan`의 성공 뒤 실행기를 비키게 하고 곧 시작함, `run`이 늘 실패하면 `plan`이 다시 성공해도 비키게 하지 않음, 실행기와 겹치지 않음, 열 수 없는 잠금 파일은 한 번만 알리고 상태에 보임) |
 | [test_trading_service](../../../tests/unit/roboframework/services/test_trading_service.py) | 13절 매매 서비스를 목표 서비스와 함께 가짜 시계와 가짜 명령으로 돌림(13.5.3: 목표가 바뀌면 앞의 답을 쓰지 않고 다시 물음, 늦음·보내지 못한 목록이면 주문하지 않음, 기록이 없는 앞 판의 날은 그대로 이어 감. 목표·확인 요청·주문의 차례와 인자, 목표 결과 파일을 기다림, 개장 30분 뒤까지 오지 않은 목표, 깨졌거나 다른 날이거나 파일 이름이 아닌 `file`(`..`, `/`, `\`, 절대 경로)을 담은 결과 파일, 거절·만료·답 없음은 주문하지 않음, 지난 승인 수로 묻는 날을 셈, 승인 수 0, 목표 실패와 미리 보기 실패는 그날 멈춤, 미리 보기 파일이 없거나 깨졌거나 지난 회차의 것만 있으면 주문 목록도 확인 요청도 보내지 않음, 주문 목록 뒤에 요약 확인 요청, 계좌 종류의 머리말(모의·실계좌)과 모르면 승인 요청 없음, 계좌 폴더의 권한 600 사본으로 미리 보기와 주문을 하고 원본이 바뀌어도 승인한 사본으로 주문, 사본이 미리 보기 전에 바뀌면 미리 보기를 부르지 않고 미리 보기 중에 바뀌면 확인 요청 없음, 주문 전에 바뀌면 주문 없음(승인이 필요 없는 날 포함), 사본이 없는 옛 상태 파일은 미리 보기도 주문도 부르지 않고 까닭을 알림, 주문 기록의 전날 회차로 전날 대비를 적음, 휴장일과 주말, 휴장일 파일에 해가 없음, 늦게 켜짐, 단계 사이에 켜짐, 늦게 여는 날의 만료·주문·건너뛰기 시각, 시작만 적힌 주문을 다시 부름, 결과 파일 없는 실패의 알림, 깨진 상태 파일, 설정, 13.8 장 마감 뒤 체결 적기와 올리기(성공, 통신 실패 뒤 다시 함, 체결 적기만 실패, 로그인 풀림 알림과 다시 로그인 명령, 설정 오류, 하루 한 번만 알림, 22:00 뒤 시작 안 함, 별칭 없음, 올리기 실패에도 주문·결과 알림·다음 날 매매는 그대로, 주문이 없던 날, 장중에는 시작 안 함)) I75: 거부 뒤 종가가 오면 한 번 묻고 한 번 주문(기다림 알림은 다시 켜도 한 번), 끝내 안 옴, 승인 시한 가까이 옴, 다른 까닭의 실패, 마지막 시각을 읽을 수 없는 기다림. 13.10: 시험 회차 4는 묻지 않고 끝냄, 진짜 회차 4(낸 주문 없음·있음), 도중에 다시 켜도 주문 안 함, 알림은 끈 첫날과 7일마다(목표 실패한 날은 건너뜀), 켜진 날 뒤 다시 꺼지면 알림, 텔레그램 요청의 끄기·이미 꺼짐·켜기, 깨진 요청, 늦은 끄기는 회차 앞에 적용(회차가 꺼진 스위치를 봄), 앱에서 끈 뒤 닿은 옛 켜기, 봇이 꺼진 동안의 켜기와 미래 시각의 켜기, 옮긴 뒤 죽음, 쓰지 못한 끄기는 남겨 다시 함, 끄기를 쓰지 못하는 동안 확인 요청과 주문을 부르지 않고 개장 30분 뒤에 건너뜀(승인이 필요한 날과 아닌 날), 풀리면 이어 감, 요청을 가져오지 못한 tick, 실전 계좌에서 켜기 거부, 수정주가 기다림 알림. 13.5.2 아침 목록: 승인이 필요 없는 날 08:00에 버튼 없는 목록과 그대로 주문, 다시 켜도 한 번, 보낸 표시가 없거나 만들지 못하면(시험 회차, 미리 보기, 계좌 종류) 그래도 주문하고 결과 알림 첫 줄에 적음, 자동 투자 꺼짐은 목록 없음, 늦게 여는 날, 개장 뒤엔 보내지 않음, 승인하는 날은 그대로. 시간이 흐르는 가짜 시험 회차로: 멈춘 회차는 5분(개장 2분 전이면 2분)에 끊고 그 tick에서는 주문하지 않음, 개장을 넘겨 끝나면 보내지 않고 다음 tick에 주문, 회차 동안 보낸 `/auto off`가 주문 회차보다 먼저 스위치에 닿음, 늦게 여는 날의 한도와 10:01 주문. 낸 주문이 없는 날의 첫 줄, `approval_needed`가 `null`이거나 읽을 수 없으면 승인하는 날, 시험 회차를 부르지 않고 늦음만 적은 tick은 같은 tick에서 주문(개장 29분 30초 뒤에 켜짐), 목록 날의 꺼짐 알림의 둘째 줄(시험 회차 `4`, 주문 회차 `4`로 낸 주문 없음, 일부만 주문하고 꺼짐. 승인하는 날은 붙이지 않음). |
-| [test_order_preview](../../../tests/unit/roboframework/services/test_order_preview.py) | 13.5.1 승인 요청 메시지(1층이 없는 날과 규칙만 쓰는 목표, 모든 날로 배운 목표의 줄(13.7.4, 문제는 갈래와 예외의 이름만), 막힌 매도로 덜 들어오는 돈, 매수만 있는 첫날, 매도가 섞인 날의 차례, 못 사는 종목과 남은 돈, 이름 없는 종목과 데이터 폴더·마스터 파일이 없거나 깨짐, 위험 관리가 막은 주문과 경고, 막힌 주문이 수십 건이어도 경고·기준가·방법 줄이 남음, 줄여도 너무 긴 요약은 자르지 않고 거부, 큰 주문의 비중과 전후 수량, 앞서 보낸 목록 수, 전날 대비 평가금액과 입출금 빼기, 새로 사는 종목과 모두 파는 종목, 전날 회차가 없거나 읽을 수 없거나 깨졌으면(깨진 시각, 시간대 없는 시각, NaN) 넣지 않음, 그대로 둔 보유가 목표보다 많거나 적은 만큼을 따로 적고 남는 돈의 줄들의 합이 주문 뒤 현금과 같음, 텔레그램 한도를 넘는 긴 목록 나누기, 주문 없음, 틀린 미리 보기 거부, 목표 파일의 `allocation`으로 정한 방법 한 줄) 13.5.2 아침 목록의 요약(같은 몸통, 다른 머리와 끝, 길이 한도). |
-| [test_targets_service](../../../tests/unit/roboframework/services/test_targets_service.py) | 13.7 목표 서비스(13.7.4: `none`이면 현금 목표를 부르고 운용 번호를 뺌, 깨진 파일을 "없음"으로 받지 않음, 현금을 고르지 않은 서비스가 현금 목표를 만나거나 모든 날로 배우기를 끈 번호가 그 길로 만든 목표를 만나면 `failed`, 모든 날로 배우기의 인자와 거절. 07:30에 한 번, 3층 운용 번호가 있으면 운용 인자를 넘기고 없으면 넘기지 않음, 거부(종료 코드 4)는 `failed`로 남고 번호 없이 다시 부르지 않음, 번호·폴더·첫날의 설정 오류, 13.7.3: 1층 번호를 넘김, 진짜 목표 명령에서 같은 분기에 더 나은 실험이 나오거나 새 분기의 첫 실험이 1위가 되어도 굳힌 시도 그대로, 굳힌 시도가 없음·실패·다른 연구 설정이면 `failed`, 다른 시도로 만든 목표 파일은 쓰지 않음, 번호와 운용 정책이 배운 시도와의 차이가 로그에 보임, 띄울 때 그날 목표가 이미 다른 번호의 것이면 경고, 시간 한도는 개장 30분 뒤까지, 결과 파일과 권한, 실패의 까닭과 다시 하지 않음, 멈춤 신호는 결과를 남기지 않고 다시 켜면 다시 함, 휴장일·주말·늦게 켜짐·모르는 해는 부르지 않음, 설정과 `run targets`의 `2`) 13.7.2: 묵은 종가로 거부되면 기다렸다가 새 종가를 본 뒤에만 다시 만듦, 마지막 시각(개장 30분 전)에 실패로 바꿈, 마지막 시각 바로 전에 옴, 다른 까닭은 다시 하지 않음, 다시 켜짐과 멈춤 신호, 명령이 도는 동안 온 종가, 휴장일 목록이 틀린 꼴은 바로 실패(처음, 기다리는 중), 그 꼴을 가리는 규칙, `stale_adjusted`는 수정주가 파일이 바뀌면 다시 만듦과 끝내 안 옴, 옛 판의 기다림은 종가만 견줌. |
+| [test_order_preview](../../../tests/unit/roboframework/services/test_order_preview.py) | 13.5.1 승인 요청 메시지(1층이 없는 날과 규칙만 쓰는 목표, 모든 날로 배운 목표의 줄(13.7.4, 문제는 갈래와 예외의 이름만), 다시 배운 정책과 그 달(13.7.5), 막힌 매도로 덜 들어오는 돈, 매수만 있는 첫날, 매도가 섞인 날의 차례, 못 사는 종목과 남은 돈, 이름 없는 종목과 데이터 폴더·마스터 파일이 없거나 깨짐, 위험 관리가 막은 주문과 경고, 막힌 주문이 수십 건이어도 경고·기준가·방법 줄이 남음, 줄여도 너무 긴 요약은 자르지 않고 거부, 큰 주문의 비중과 전후 수량, 앞서 보낸 목록 수, 전날 대비 평가금액과 입출금 빼기, 새로 사는 종목과 모두 파는 종목, 전날 회차가 없거나 읽을 수 없거나 깨졌으면(깨진 시각, 시간대 없는 시각, NaN) 넣지 않음, 그대로 둔 보유가 목표보다 많거나 적은 만큼을 따로 적고 남는 돈의 줄들의 합이 주문 뒤 현금과 같음, 텔레그램 한도를 넘는 긴 목록 나누기, 주문 없음, 틀린 미리 보기 거부, 목표 파일의 `allocation`으로 정한 방법 한 줄) 13.5.2 아침 목록의 요약(같은 몸통, 다른 머리와 끝, 길이 한도). |
+| [test_targets_service](../../../tests/unit/roboframework/services/test_targets_service.py) | 13.7 목표 서비스(13.7.4: `none`이면 현금 목표를 부르고 운용 번호를 뺌, 깨진 파일을 "없음"으로 받지 않음, 현금을 고르지 않은 서비스가 현금 목표를 만나거나 모든 날로 배우기를 끈 번호가 그 길로 만든 목표를 만나면 `failed`, 모든 날로 배우기의 인자와 거절. 07:30에 한 번, 3층 운용 번호가 있으면 운용 인자를 넘기고 없으면 넘기지 않음, 거부(종료 코드 4)는 `failed`로 남고 번호 없이 다시 부르지 않음, 번호·폴더·첫날의 설정 오류, 13.7.3: 1층 번호를 넘김, 진짜 목표 명령에서 같은 분기에 더 나은 실험이 나오거나 새 분기의 첫 실험이 1위가 되어도 굳힌 시도 그대로, 굳힌 시도가 없음·실패·다른 연구 설정이면 `failed`, 다른 시도로 만든 목표 파일은 쓰지 않음, 번호와 운용 정책이 배운 시도와의 차이가 로그에 보임, 띄울 때 그날 목표가 이미 다른 번호의 것이면 경고, 시간 한도는 개장 30분 뒤까지, 결과 파일과 권한, 실패의 까닭과 다시 하지 않음, 멈춤 신호는 결과를 남기지 않고 다시 켜면 다시 함, 휴장일·주말·늦게 켜짐·모르는 해는 부르지 않음, 설정과 `run targets`의 `2`) 13.7.2: 묵은 종가로 거부되면 기다렸다가 새 종가를 본 뒤에만 다시 만듦, 마지막 시각(개장 30분 전)에 실패로 바꿈, 마지막 시각 바로 전에 옴, 다른 까닭은 다시 하지 않음, 다시 켜짐과 멈춤 신호, 명령이 도는 동안 온 종가, 휴장일 목록이 틀린 꼴은 바로 실패(처음, 기다리는 중), 그 꼴을 가리는 규칙, `stale_adjusted`는 수정주가 파일이 바뀌면 다시 만듦과 끝내 안 옴, 옛 판의 기다림은 종가만 견줌. 13.7.5: 가리키는 파일의 인자와 함께 줄 수 없는 설정, 켜고 끈 것과 다른 정책으로 만든 목표는 `failed`, 넘어가는 날과 되돌리는 날에 진짜 목표 명령과 매매 서비스로 목표와 주문이 하루 한 번뿐임. |
 | [test_disk_watch](../../../tests/unit/roboframework/services/test_disk_watch.py) | 8.7 남은 디스크 알림(한국 시각 하루 한 번, 다시 켜도 그날은 한 번, 넉넉함·읽지 못함은 알리지 않음, 텔레그램 폴더가 없으면 로그만, 설정) |
 | [test_secret_split](../../../tests/unit/roboframework/services/test_secret_split.py) | 4.1.2 키 저장소 나누기(적은 이름만 같은 열쇠로, 없는 이름은 알림, 적지 않은 이름과 원래 저장소에 없는 이름의 옛 값은 지움, 값이 출력에 없음, 원래 저장소는 그대로, 권한 600, 같은 파일·상대 경로·틀린 이름·맞지 않는 열쇠는 `2`) |
 | [test_realtime_service](../../../tests/unit/roboframework/services/test_realtime_service.py) | 15절 실시간 호가 서비스를 가짜 세션과 가짜 수집기로 돌림(거래일만, 늦게 여는 날의 시작, 15:40 뒤에는 하지 않음, 끝난 날은 다시 하지 않음, 끝나지 않은 날은 다시 부름, 멈춤 신호는 시계를 넘기고 그날을 끝내지 않음, 실패하면 1분 뒤 다시·알림은 하루 한 번, 목표 종목을 넘기고 읽지 못한 보유 기록은 비움, 설정과 키 이름 확인, 잠금은 `3`) |
@@ -390,6 +391,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | [test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot](../../../tests/integration/test_compose.py#test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot) | 필요 없음 | 8.7절 덧붙임 구성이 텔레그램 폴더를 쓰기로 붙이고 한도를 넘기며, 기본 구성에는 텔레그램 폴더가 없음 |
 | [test_trading_config_connects_the_account_risk_and_telegram_folders](../../../tests/integration/test_compose.py#test_trading_config_connects_the_account_risk_and_telegram_folders) | 필요 없음 | 13.6절 구성의 세 서비스가 정한 이미지·사용자·명령으로 GPU와 Docker 소켓 없이 돌고, 목표는 목표 폴더에만 쓰며 위험 관리·계좌·텔레그램·키가 없고, 매매는 데이터 폴더(`ROBOFRAMEWORK_DATA_DIR=/data`)와 목표 폴더를 읽기만 하며, 위험 관리 설정은 읽기 전용, 긴급 정지 폴더는 봇만 쓰고, 키 저장소는 덧붙임 구성으로 매매와 봇에 서로 다른 저장 파일을 붙임. 올리기의 별칭·Supabase 주소·공개 키는 매매에만 넘김(13.8) |
 | [test_trading_allocation_overlay_mounts_the_allocation_and_model_folders](../../../tests/integration/test_compose.py#test_trading_allocation_overlay_mounts_the_allocation_and_model_folders) | 필요 없음 | 13.6절·13.7.1절·13.7.4절: 모든 날로 배우는 덧붙임 구성은 목표 컨테이너에만 두 장부를 읽기 전용으로 붙이고, 주지 않으면 그대로임. 기본 구성은 운용 번호와 첫날만 넘기고(비면 빈 값) 목표 컨테이너의 메모리 한도가 있으며, 덧붙임 구성이 목표 컨테이너에만 운용 시도 기록 폴더(기본 `<기록 폴더>/../allocations`, 바꿀 수 있음)를 읽기 전용으로, 모델 폴더를 쓰기로 붙이고 위험 관리·계좌·키는 붙이지 않음 |
+| [test_policy_pointer_overlay_mounts_only_the_live_folder](../../../tests/integration/test_compose.py#test_policy_pointer_overlay_mounts_only_the_live_folder) | 필요 없음 | 13.7.5절: 덧붙임 구성은 목표 컨테이너에만 `live` 폴더를 폴더째 읽기 전용으로 붙이고 그 변수만 `/policy`로 바꿈. `.env`에 폴더를 적고 이 구성, 운용 시도 구성, 또는 둘 다를 빼먹으면 목표 서비스의 시작 검사가 까닭과 함께 거절함 |
 | [test_bundle_overlay_gives_the_records_to_the_trading_service_read_only](../../../tests/integration/test_compose.py#test_bundle_overlay_gives_the_records_to_the_trading_service_read_only) | 필요 없음 | 13.13 기본 구성에는 `.env`에 값이 있어도 켜지지 않고, 덧붙임 구성은 매매 컨테이너에만 여덟을 읽기 전용으로 붙이며 다른 컨테이너는 그대로다 |
 | [test_agents_overlay_mounts_the_agents_folder_on_the_bot_only](../../../tests/integration/test_compose.py#test_agents_overlay_mounts_the_agents_folder_on_the_bot_only) | 필요 없음 | 14.7.1 기본 구성의 봇에는 `.env`에 값이 있어도 에이전트 폴더와 켜는 값이 없고, 덧붙임 구성이 봇에만 에이전트 폴더를 읽기 전용으로, 그 안의 `control/`만 쓰기로 붙이고(없는 폴더를 Docker가 만들지 않음) 켜는 값을 넘기며, 목표·매매 컨테이너와 봇의 다른 붙임과 변수는 그대로임. 확인 장부의 덧붙임 구성은 봇에만 그 폴더를 읽기 전용으로 붙이고 다른 것은 그대로임 |
 | [test_feedback_overlay_mounts_only_the_feedback_folders_and_its_key](../../../tests/integration/test_compose.py#test_feedback_overlay_mounts_only_the_feedback_folders_and_its_key) | 13.12(F7) 피드백 컨테이너는 덧붙임 구성을 줄 때만 있고, `context`·`inbox`는 읽기 전용, `interpreted`와 LLM 폴더만 쓰기, 키는 피드백용 저장 파일뿐이며, 텔레그램 폴더 전체·계좌·위험 관리·목표·데이터 폴더와 증권사·텔레그램 변수가 없다. 다른 세 서비스는 덧붙여도 그대로 |
@@ -1299,7 +1301,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 7. 큰 주문 다섯(금액 차례). 줄마다 평가금액에 대한 비중(%)을 적고, 이미 든 종목(`held_before` > 0)이면 `(5주 → 7주)`처럼 주문 전후 수량을 적는다. 주문 목록의 줄에도 같은 전후 수량을 붙인다.
 8. 경고(아래 규칙에 걸린 것만). `issues`는 다섯까지 적고 나머지는 `외 n건`이다.
 9. `기준가 <price_day> 종가, 모델 시도 <attempt>`(목표 파일에 시도 번호가 없으면 `알 수 없음`. 1층이 "없음"인 날은 `예측 모델 없음`, 13.7.4)
-10. 목표를 정한 방법 한 줄. 목표 파일(그날 `targets.copy`, 승인받을 사본)에 선택 키 `allocation`이 있으면 `목표: 강화학습 운용 시도 <trial>번으로 정했다(<포트폴리오> <비중>, …, 현금 <비중>).`, 없으면 `목표: 1층 예측과 고정 규칙으로 정했다.`이다. 학습하지 않는 규칙(`rule`이 `grpo`가 아님)이면 `목표: 학습하지 않고 포트폴리오마다 같은 몫을 주는 규칙으로 정했다. 운용 시도 <trial>번(…).`처럼 규칙의 쉬운 이름([RULE_NAMES](../../../src/roboframework/services/order_preview.py#RULE_NAMES))으로 적고, 모르는 이름이면 `규칙`이라고만 적는다. 굳힌 1층 시도가 운용 정책이 배운 시도와 다르면 `주의:` 줄을 더한다(13.7.3). 1층이 "없음"이거나 모든 날로 다시 배운 날의 글은 13.7.4에 있다. 목표 파일을 읽을 수 없으면 메시지 실패로 다룬다.
+10. 목표를 정한 방법 한 줄. 목표 파일(그날 `targets.copy`, 승인받을 사본)에 선택 키 `allocation`이 있으면 `목표: 강화학습 운용 시도 <trial>번으로 정했다(<포트폴리오> <비중>, …, 현금 <비중>).`, 없으면 `목표: 1층 예측과 고정 규칙으로 정했다.`이다. 학습하지 않는 규칙(`rule`이 `grpo`가 아님)이면 `목표: 학습하지 않고 포트폴리오마다 같은 몫을 주는 규칙으로 정했다. 운용 시도 <trial>번(…).`처럼 규칙의 쉬운 이름([RULE_NAMES](../../../src/roboframework/services/order_preview.py#RULE_NAMES))으로 적고, 모르는 이름이면 `규칙`이라고만 적는다. 가리키는 파일의 정책이면 다시 배운 정책인지와 그 달을 적는다(13.7.5). 굳힌 1층 시도가 운용 정책이 배운 시도와 다르면 `주의:` 줄을 더한다(13.7.3). 1층이 "없음"이거나 모든 날로 다시 배운 날의 글은 13.7.4에 있다. 목표 파일을 읽을 수 없으면 메시지 실패로 다룬다.
 11. 위험 관리 결과: 통과 수와 막힌 수, 막힌 주문은 다섯까지 까닭과 함께 적고 나머지는 `외 n건`
 
 | 경고 규칙 | 글 |
@@ -1377,6 +1379,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 - **키**: 덧붙임 구성 [deploy/compose.trading.secrets.yaml](../../../deploy/compose.trading.secrets.yaml)이 매매에 열쇠 파일과 **매매용 저장 파일**(모의투자 키만)을, 봇에 열쇠 파일과 **봇용 저장 파일**(텔레그램 토큰만)을 읽기 전용으로 붙인다([4.1.2절](#412-서비스마다-나눈-키-저장소)). 목표 서비스에는 붙이지 않는다. 환경 변수로도 매매에 모의투자 키와 Supabase 주소·공개 키(13.8)만, 봇에 텔레그램 토큰만 넘긴다.
 - **3층 운용 정책(13.7.1)**: 덧붙임 구성 [deploy/compose.trading.allocation.yaml](../../../deploy/compose.trading.allocation.yaml)이 목표 컨테이너에만 운용 시도 기록 폴더(`ROBOFRAMEWORK_ALLOCATION_DIR`, 없으면 `${ROBOFRAMEWORK_JOURNAL_DIR}/../allocations`)를 `/allocations`에 **읽기 전용**으로, 모델 폴더(`ROBOFRAMEWORK_TARGETS_MODELS_DIR`)를 `/models`에 쓰기로 붙이고 그 컨테이너 경로를 환경 변수로 준다. 두 폴더 모두 만들지 않으므로(`create_host_path: false`) 먼저 만들어 둔다. 기본 구성은 번호(`ROBOFRAMEWORK_ALLOCATION_TRIAL`)와 굴리기 첫날(`ROBOFRAMEWORK_ALLOCATION_START`)을 `.env`에서 넘기기만 한다(비면 지금 동작). 번호를 주고 덧붙임 구성을 빼면 폴더가 없어 목표 서비스가 시작할 때 설정 오류로 끝난다(13.7.1). 위험 관리 폴더, 계좌 폴더, 거래 키는 이 컨테이너에 붙이지 않는다(S51). 목표 컨테이너의 메모리 한도는 `ROBOFRAMEWORK_TARGETS_MEMORY`(기본 `6g`)다.
 - **모든 날로 다시 배우기(13.7.4)**: 덧붙임 구성 `compose.trading.full-history.yaml`이 목표 컨테이너에만 1층 확인 장부를 `/layer1-confirmations`에, 홀드아웃 장부를 `/holdouts`에 **읽기 전용**으로 붙인다.
+- **가리키는 파일(13.7.5)**: 덧붙임 구성 `compose.trading.policy-pointer.yaml`이 목표 컨테이너에만 다시 학습의 `live` 폴더를 `/policy`에 폴더째 **읽기 전용**으로 붙인다. 운용 시도 구성(`compose.trading.allocation.yaml`)과 함께 준다.
 - 실험 폴더를 같은 경로에 붙이는 것은 12.5절과 같은 까닭이다. 목표 명령이 시도 기록을 쓰지 않으므로 시도 기록은 읽기 전용이다.
 - 매매 컨테이너와 목표 컨테이너는 같은 호스트 목표 폴더를 같은 컨테이너 경로 `/targets`에 붙인다. 그래서 결과 파일의 목표 파일 이름을 매매 서비스가 자기 `/targets`에서 찾는다.
 - `stop_grace_period`는 목표 `30s`, 매매 `120s`(주문 프로세스를 기다린다), 봇 `30s`다.
@@ -1405,14 +1408,15 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 | `ROBOFRAMEWORK_TARGETS_DIR` | 시도 기록 폴더 옆의 `targets` | 목표 폴더(실험 명령의 `--targets-dir`). 그날 파일이 `<날짜>.json`이다. |
 | `ROBOFRAMEWORK_MARKET_HOLIDAYS` | 없음(꼭 필요. 컨테이너는 저장소의 잠정 파일) | 휴장일 파일(13.2) |
 | `ROBOFRAMEWORK_TARGETS_ATTEMPT` | 없음(비면 분기 순위 1위) | 1층 예측의 시도 번호(양의 정수). 주면 목표 명령에 `--attempt`로 넘겨 그 시도만 쓴다(13.7.3). `none`이면 1층 없이 현금만 든다(13.7.4). |
-| `ROBOFRAMEWORK_TARGETS_FULL_HISTORY` | 없음(끔) | `on`이면 합격한 1층 번호를 2016년부터의 모든 날로 다시 배워 쓴다(13.7.4). 비었거나 `off`면 끈다. 켜면 1층 번호와 아래의 두 폴더가 꼭 있어야 한다. |
+| `ROBOFRAMEWORK_TARGETS_FULL_HISTORY` | 없음(끔) | `on`이면 합격한 1층 번호를 2016년부터의 모든 날로 다시 배워 쓴다(13.7.4). 비었거나 `off`면 끈다. 켜면 1층 번호(또는 가리키는 파일, 13.7.5)와 아래의 두 폴더가 꼭 있어야 한다. |
 | `ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR` | 없음(위를 켰을 때만 꼭 필요) | 1층 확인 장부와 홀드아웃 장부의 폴더. 자격을 보려고 읽기만 한다. 켜지 않았으면 보지 않는다. |
 | `ROBOFRAMEWORK_ALLOCATION_TRIAL` | 없음(비면 3층 없이 지금처럼) | 3층 운용 정책의 운용 시도 번호(양의 정수, [실험 설계 5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)). 주면 목표 명령에 `--allocation`으로 넘긴다. |
 | `ROBOFRAMEWORK_ALLOCATION_DIR` | 시도 기록 폴더 옆의 `allocations` | 운용 시도 기록 폴더(`--allocation-dir`). 번호를 주면 이미 있는 폴더여야 한다. 읽기만 한다. |
 | `ROBOFRAMEWORK_TARGETS_MODELS_DIR` | 없음(번호를 주면 꼭 필요) | 굴리기의 예측 모델을 저장해 다음 날 다시 쓰는 폴더(`--models-dir`). 이미 있는 폴더여야 한다. 컨테이너의 `/tmp`(메모리)에 쌓이지 않게 꼭 받는다. |
 | `ROBOFRAMEWORK_ALLOCATION_START` | 없음(명령의 기본 2026-10-01) | 굴리기의 첫날(`--roll-start`, `YYYY-MM-DD`). 정했으면 바꾸지 않는다(같은 날의 결정이 늘 같은 이력에서 나오게). |
+| `ROBOFRAMEWORK_POLICY_POINTER` | 없음(끔) | 가리키는 파일 `current.json`이 든 `live` 폴더. 주면 1층 번호와 운용 시도 번호 대신 그 파일이 1층과 정책을 정한다(13.7.5). |
 
-- **때**: 거래일(13.2)의 07:30부터 건너뛰기 기준(개장 30분 뒤)까지. 그날 결과 파일이 없을 때(또는 `waiting`이고 새 종가가 왔을 때, 13.7.2)만 `python -m roboframework.experiments targets --date <오늘> --data-dir … --journal-dir … --settings … --targets-dir …`를 부른다. 번호(`ROBOFRAMEWORK_ALLOCATION_TRIAL`)가 있으면 `--allocation <번호> --allocation-dir … --models-dir …`와 정했으면 `--roll-start …`를 더한다. 1층 번호(`ROBOFRAMEWORK_TARGETS_ATTEMPT`)가 있으면 `--attempt <번호>`를 더한다. 시간 한도는 건너뛰기 기준까지다.
+- **때**: 거래일(13.2)의 07:30부터 건너뛰기 기준(개장 30분 뒤)까지. 그날 결과 파일이 없을 때(또는 `waiting`이고 새 종가가 왔을 때, 13.7.2)만 `python -m roboframework.experiments targets --date <오늘> --data-dir … --journal-dir … --settings … --targets-dir …`를 부른다. 번호(`ROBOFRAMEWORK_ALLOCATION_TRIAL`)가 있으면 `--allocation <번호> --allocation-dir … --models-dir …`와 정했으면 `--roll-start …`를 더한다. 가리키는 파일을 켰으면 13.7.5의 인자를 대신 준다. 1층 번호(`ROBOFRAMEWORK_TARGETS_ATTEMPT`)가 있으면 `--attempt <번호>`를 더한다. 시간 한도는 건너뛰기 기준까지다.
 
 #### 13.7.1 3층 운용 정책(강화학습)으로 목표 만들기
 
@@ -1493,13 +1497,61 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 
 **모든 날로 다시 배우기.** [FULL_HISTORY_ENV](../../../src/roboframework/services/targets.py#FULL_HISTORY_ENV)가 `on`이면 [FullHistorySettings](../../../src/roboframework/services/targets.py#FullHistorySettings)가 `--full-history --confirmation-dir … --holdout-dir …`을 더한다([실험 설계 5.6.2](Experiments.md#562-모든-날로-다시-배운-모델)). 자격은 목표 명령이 날마다 두 장부로 본다.
 
-- 1층 번호가 없거나 `none`이거나, 장부의 폴더가 없거나, 값이 `on`·`off`가 아니면 띄울 때 `2`다.
+- 1층 번호가 없거나(가리키는 파일을 켰으면 비워 둠, 13.7.5) `none`이거나, 장부의 폴더가 없거나, 값이 `on`·`off`가 아니면 띄울 때 `2`다.
 - 컨테이너에서는 덧붙임 구성 [deploy/compose.trading.full-history.yaml](../../../deploy/compose.trading.full-history.yaml)을 줄 때만 켜진다. 기본 구성은 이 변수들을 넘기지 않으므로 `.env`에 적어도 꺼져 있다. 두 장부는 목표 컨테이너에만 읽기 전용으로 붙는다. `.env`에는 `ROBOFRAMEWORK_CONFIRMATION_DIR`(18.4의 `ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`과 같은 폴더)과 `ROBOFRAMEWORK_HOLDOUT_DIR`을 적는다. 두 이름과 `ROBOFRAMEWORK_TARGETS_FULL_HISTORY`는 에이전트에 금지한 변수라, 있는 셸에서는 회차와 `--check`가 거절된다(18.7).
 - 두 길이의 견줌은 목표 폴더의 `full_history.json`에 쓴다. 목표 컨테이너가 이미 쓰는 폴더라 새로 붙일 것이 없다.
 - 결과를 한 번 더 본다. 목표 파일에 `full_history` 칸이 없으면 그날은 `failed`다. 이 길을 모르는 명령이 만든 목표로 주문하지 않는다. 거꾸로 이 길을 끈 번호가 `full_history` 칸이 있는 그날 파일을 만나도 `failed`다(`모든 날로 다시 배우기를 껐는데 그 길로 만든 목표`). 띄울 때도 경고한다.
 - 승인 글은 목표 방법 아래에 줄을 더한다([full_history_notes](../../../src/roboframework/services/targets.py#full_history_notes)). 시험한 길이로 돌아갔으면 `주의: 모든 날로 배운 모델이 뚜렷이 못해, 시험한 길이로 배운 모델로 돌아갔다.`, `problem`이 있으면 `주의: 모든 날로 배운 모델과 시험한 길이의 모델을 견주거나 적지 못했다(목표는 냈다): <까닭>`이다. 까닭은 갈래와 예외의 이름만 적는다(`파일이나 연결 문제(PermissionError)`, `메모리 부족(…)`, `계산이나 자료 문제(…)`, 셋까지, 이름은 40자까지). 경로와 예외의 글을 텔레그램으로 보내지 않고, 긴 까닭이 승인 글의 길이 한도(13.5.1)를 넘겨 그날을 막지 않게 하기 위해서다. 이름을 찾지 못하면 `까닭은 목표 서비스의 로그에 있음`이다. 온 글은 목표 서비스의 로그에 남는다. 이 줄은 매매 이미지가 만들므로 매매 컨테이너도 새 이미지여야 보인다.
 - `none`으로 바꿀 때는 이 덧붙임 구성을 함께 뺀다. 두면 목표 서비스가 뜨지 않아 종목을 팔지 못한다.
 - 켜기 앞에 시간과 메모리를 실제 자료로 한 번 잰다(실험 설계 5.6.2). 컨테이너의 한도는 `ROBOFRAMEWORK_TARGETS_MEMORY`(기본 `6g`)다.
+
+#### 13.7.5 가리키는 파일로 목표 만들기(켤 때만)
+
+운용 시도의 번호 대신, 한 달마다 다시 배운 정책과 굳힌 1층을 함께 가리키는 파일 하나로 목표를 만든다(M6-T4의 단계 3, [다시 학습 설계 9.2](EngineRetrain.md#92-단계-3-시도-번호에서-넘어가는-법), 명령은 [실험 설계 5.6.4](Experiments.md#564-가리키는-파일의-1층과-정책)). **처음은 꺼져 있고 켜는 것은 사람이다.** [POLICY_POINTER_ENV](../../../src/roboframework/services/targets.py#POLICY_POINTER_ENV)가 비었으면 부르는 명령, 결과 파일, 승인 글이 앞과 같다. 기본 구성에는 빈 변수 한 줄만 는다.
+
+- **넘기는 것**: `--policy-pointer <live 폴더> --allocation-dir … --models-dir …`(`AllocationSettings`). `--attempt`, `--allocation`, `--roll-start`는 넘기지 않는다. 운용 시도 기록 폴더는 정책이 나온 시도를 확인하려고 계속 쓴다. 모델 폴더도 꼭 있어야 한다. 모든 날로 다시 배우기(13.7.4)와 함께 켤 수 있고, 그때는 가리키는 파일의 1층이 굳힌 번호를 대신한다.
+- **함께 설정하면 띄울 때 `2`다**: `ROBOFRAMEWORK_ALLOCATION_TRIAL`, `ROBOFRAMEWORK_ALLOCATION_START`, 번호가 든 `ROBOFRAMEWORK_TARGETS_ATTEMPT`. 어느 쪽을 쓰려는지 알 수 없으므로 고르지 않는다.
+- **`ROBOFRAMEWORK_TARGETS_ATTEMPT=none`만은 이긴다.** 가리키는 파일을 읽지 않고 현금 목표를 낸다. 13.7.4와 같은 까닭으로, 다른 설정이 틀렸다고 보유를 팔지 못하는 일을 막는다. **`none`으로 바꿀 때는 이 덧붙임 구성과 모든 날로 배우는 구성을 함께 뺀다.** 두면 `live` 폴더나 장부가 없을 때 컨테이너가 뜨지 않아 종목을 팔지 못한다. `ROBOFRAMEWORK_POLICY_POINTER`는 남아 있어도 막지 않는다.
+- **띄울 때 보는 것**: 폴더가 있고 그 안의 `current.json`을 읽을 수 있어야 한다. 아니면 `2`다. 빈 자리나 틀린 폴더, 주인이 달라 읽지 못하는 것을 07:30 전에 안다. 내용은 목표 명령이 날마다 본다. 깨졌거나 정책과 맞지 않으면 그날은 `no_policy`로 `failed`이고, 앞의 정책이나 번호로 바꾸지 않는다.
+- **덧붙임 구성을 빼먹으면 뜨지 않는다.** 기본 구성은 `.env`의 `ROBOFRAMEWORK_POLICY_POINTER`를 호스트의 경로 그대로 넘긴다. 붙이지 않은 컨테이너에는 그 경로가 없으므로 이 변수의 이름과 빠진 구성을 말하고 `2`다. 덧붙임 구성은 같은 변수를 `/policy`로 바꾼다. 운용 시도 구성만 빼먹으면 운용 시도 기록 폴더가 없어 역시 `2`다. 빈칸이면 켜지 않은 것이다.
+- **시작 로그**: `layer 1 and the policy: the policy pointer (attempt 33, policy of 2027-01)`([pointed_text](../../../src/roboframework/services/targets.py#pointed_text)). 내용을 읽을 수 없거나(깊게 겹쳐 읽지 못하는 것도) 달이 없는 달(`2027-13`)이면 `(unreadable)`이다.
+- **결과를 한 번 더 본다.** 켰으면 `allocation.source`가 `"deployed"`인 목표만, 껐으면 그것이 아닌 목표만 `done`이다. 켰을 때는 `full_history` 칸이 있는지도 설정과 맞아야 한다. 아니면 `failed`이고 매매 서비스는 그날 주문하지 않는다. 이 검사는 결과 파일을 쓰는 목표 서비스가 한다. 매매 서비스는 `done`만 받는다.
+  - 굳힌 1층과 가리키는 파일의 1층은 번호가 같을 수 있다. 3층 번호 없이 되돌린 날에 그날 파일이 남아 있으면 목표 명령은 번호가 같다고 그대로 돌려준다. 그래서 `source`를 본다.
+  - 운용 시도도 가리키는 파일도 쓰지 않는 서비스는 `allocation` 칸이 있는 목표를 받지 않는다. 운용 시도의 번호로 만든 그날 파일이 남아 있어도 목표 명령은 같은 까닭으로 그대로 돌려주기 때문이다. 글은 `운용 시도를 쓰지 않는데 운용 시도로 만든 목표`다. 번호를 준 서비스는 앞과 같다(다른 번호의 파일은 목표 명령이 거절함).
+  - 까닭의 글은 `가리키는 파일의 정책으로 만들지 않은 목표`와 `가리키는 파일을 껐는데 그 정책으로 만든 목표`다. 띄울 때 그런 파일이 이미 있으면 시작 로그에도 경고한다.
+- **승인 글**: `목표: 다시 배운 강화학습 정책(2027-01의 것, 운용 시도 7번의 설정)으로 정했다(<포트폴리오> <비중>, …, 현금 <비중>).` 달은 `allocation.deployed.month`다. 있는 달의 `YYYY-MM`이 아니면 `어느 달의 것인지 모름`이라 적는다. 운용 시도의 번호로 만든 목표의 글은 그대로다. 매매 이미지가 만드는 글이라 매매 컨테이너도 새 이미지여야 한다. 옛 이미지는 `강화학습 운용 시도 7번으로 정했다`라 적는다.
+- **컨테이너**: 덧붙임 구성 [deploy/compose.trading.policy-pointer.yaml](../../../deploy/compose.trading.policy-pointer.yaml)이 호스트의 `ROBOFRAMEWORK_POLICY_POINTER`(다시 학습 폴더의 `live`)를 목표 컨테이너에만 `/policy`에 읽기 전용으로 붙인다. **폴더째 붙인다.** 파일 하나를 붙이면 바꿔 넣은 새 파일이 보이지 않는다. 다시 학습 폴더의 다른 것(`work`, `shadow`, `reports`, `requests`)은 붙이지 않는다. `live`의 주인은 `ROBOFRAMEWORK_COLLECTION_USER`와 같아야 읽힌다.
+
+**넘어가는 차례**(사람이 한다. 다시 학습 설계 9.2의 1~4로 정책을 등록한 뒤).
+
+1. 목표와 매매 이미지를 이 설정을 아는 코드로 만든다(13.7.3의 3처럼). **옛 목표 이미지는 이 변수를 모른다.** 번호를 비운 채 띄우면 아무 말 없이 순위 1위와 고정 규칙으로 목표를 만든다.
+2. 그날 주문이 끝난 뒤의 저녁이나 쉬는 날에, `.env`의 `ROBOFRAMEWORK_ALLOCATION_TRIAL`, `ROBOFRAMEWORK_ALLOCATION_START`, `ROBOFRAMEWORK_TARGETS_ATTEMPT`를 비우고 `ROBOFRAMEWORK_POLICY_POINTER`를 적는다. 비우기 앞의 세 값은 되돌릴 때 쓰게 적어 둔다.
+3. 지금 쓰는 덧붙임 구성(운용 시도 구성을 포함해)을 모두 주고 `-f deploy/compose.trading.policy-pointer.yaml`을 더해 `up --no-build --detach --wait targets trading`으로 다시 띄운다.
+4. `logs targets`에서 `the policy pointer (attempt …, policy of …)`를 본다. 뜨지 않고 `ROBOFRAMEWORK_POLICY_POINTER`를 말하면 덧붙임 구성을 빼먹은 것이다. `the top of the ranking each day`가 보이면 옛 이미지이거나 `.env`에 적지 않은 것이다. **07:30 전에 고친다.** 그대로 두면 고정 규칙의 목표가 만들어지고, 이때 막는 것은 이 로그와 승인 글뿐이다.
+5. 다음 거래일의 승인 글에서 `다시 배운 강화학습 정책(<달>의 것`을 본다.
+
+그 뒤로도 매매 구성을 띄울 때마다 이 덧붙임 구성을 함께 준다.
+
+**되돌리는 차례**: `.env`의 세 값을 앞의 것으로 되돌리고 `ROBOFRAMEWORK_POLICY_POINTER`를 비운다. 이 덧붙임 구성을 뺀 채 같은 때에 다시 띄운다. 변수나 덧붙임 구성을 남기면 번호와 함께 있어 `2`로 뜨지 않으므로 바로 안다.
+
+**이미지까지 옛것으로 되돌릴 때는 그날의 목표 파일을 먼저 치운다.** 옛 이미지는 `source`를 모른다. 가리키는 파일로 만든 그날 파일이 남아 있으면 1층과 운용 시도의 번호가 같다고 그대로 받아, 되돌린 정책이 아닌 것으로 주문한다.
+
+1. 목표와 매매 컨테이너를 멈춘다(새 이미지가 도는 동안 치우면 다시 만들 수 있음).
+2. 그날 상태 파일(`<계좌 폴더>/service/days/<날짜>.json`)에 `order`가 있으면 그날은 치우지 않는다. 주문이 이미 나갔다. 결과 파일이 있어 옛 이미지도 그날은 다시 만들지 않는다. 3을 건너뛴다.
+3. 주문 전이면 `<목표 폴더>/<날짜>.json`, `<목표 폴더>/service/<날짜>.json`, 그날 상태 파일을 있는 대로 모두 다른 곳으로 옮긴다. 앞의 둘만 옮기면 매매 서비스가 받아 둔 목표로 주문한다. 앞 날들의 파일은 그대로 둔다.
+4. `.env`를 위와 같이 되돌리고, 옛 이미지로 이 덧붙임 구성 없이 두 컨테이너를 띄운다.
+5. 07:30과 건너뛰기 기준 사이면 그날 목표를 다시 만든다. 승인 글의 `운용 시도 <번호>번`이 되돌린 번호인지 본다. 시각이 지났으면 그날은 주문하지 않고 다음 거래일부터다.
+
+**넘어가거나 되돌리는 날**에 목표와 주문은 하루에 한 번뿐이다.
+
+| 다시 띄운 때 | 그날 |
+| --- | --- |
+| 07:30 전 | 새 설정으로 한 번 만든다 |
+| 결과가 `done`이나 `failed`인 뒤 | 다시 만들지 않는다. 이미 만든 목표로 승인을 묻고 주문한다. 시작 로그가 경고한다. 새 설정은 다음 거래일부터다 |
+| `waiting`인 동안(13.7.2) | 거부된 명령은 파일을 쓰지 않았으므로, 새 자료가 오면 새 설정으로 만든다 |
+| 만드는 중 | 멈춘 명령은 결과를 남기지 않는다. 목표 파일이 아직 없으면 새 설정으로 만든다. 이미 있으면 다른 설정의 파일이라(운용 시도로 만든 파일을 운용 시도 없이 만난 때도) `failed`이고 그날은 주문하지 않는다. 그날 매매하려면 13.7.1처럼 목표 파일과 결과 파일을 치운다 |
+
+믿는 코드가 가리키는 파일을 바꾸는 것도 같다. 그날 결과가 있으면 다음 거래일부터 쓰인다.
 
 ### 13.8 투자 이력 올리기
 

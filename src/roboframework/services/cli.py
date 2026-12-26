@@ -314,6 +314,7 @@ def _run_targets(
         TargetsLoop,
         TargetsServiceSettings,
         made_with_another,
+        pointed_text,
     )
 
     try:
@@ -323,7 +324,10 @@ def _run_targets(
         return EXIT_BAD_SETTINGS
     loop = TargetsLoop(targets, ModuleRunner(environ, stop), stop, clock=_utc_now)
     _logger.info("targets folder %s", targets.targets_dir)
-    if targets.attempt is None:
+    if targets.allocation is not None and targets.allocation.pointer is not None:
+        pointed = pointed_text(targets.allocation.pointer)
+        _logger.info("layer 1 and the policy: the policy pointer (%s)", pointed)
+    elif targets.attempt is None:
         _logger.info("layer 1 attempt: the top of the ranking each day")
     elif targets.attempt == NO_LAYER1:
         _logger.info("layer 1 attempt: none (only cash; an allocation attempt is not used)")
