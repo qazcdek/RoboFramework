@@ -457,6 +457,71 @@ def test_existing_ledger_is_not_changed_and_a_wide_mode_is_told(env: dict[str, s
     assert [path.name for path in ledger.iterdir()] == [record.name] and record.read_text(encoding="utf-8") == "{}"
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root는 권한과 상관없이 읽는다")
+@pytest.mark.parametrize("closed", ["confirmations", "."])
+def test_unreadable_ledger_is_told(env: dict[str, str], tmp_path: Path, closed: str) -> None:
+    """있는 폴더나 그 위 폴더를 읽을 수 없으면 회차가 쉴 까닭을 알리고, 바꾸지 않고 설치를 이어 간다.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    ledger = tmp_path / "keep" / "confirmations"
+    ledger.mkdir(parents=True, mode=0o700)
+    shut = (tmp_path / "keep" / closed).resolve()
+    env[NAMES] = str(ledger)
+    shut.chmod(0)
+    try:
+        dry, shown = cli("install", env, FakeSystemctl(), dry_run=True, as_json=True)
+        code, lines = cli("install", env, FakeSystemctl())
+        assert shut.stat().st_mode & 0o777 == 0
+    finally:
+        shut.chmod(0o700)
+    assert dry == code == 0 and lines[-1].startswith("installed 10 units")
+    for told in (json.loads(shown[0])["confirmation_ledger"], lines):
+        (warning,) = [line for line in told if line.startswith("warning:")]
+        assert "PermissionError" in warning and "confirmation_names_unreadable" in warning
+    assert list(ledger.iterdir()) == []
+
+
+@pytest.mark.parametrize("folder", ["llm", "screenings", "journal", "data", "allocations"])
+@pytest.mark.parametrize("way", ["same", "inside", "above", "link", "linked_folder"])
+def test_ledger_in_a_folder_the_rounds_get_is_refused(
+    env: dict[str, str], tmp_path: Path, folder: str, way: str
+) -> None:
+    """회차가 받는 폴더와 같음, 안에 듦, 담음, 링크로 닿음(장부 쪽이든 그 폴더 쪽이든)은 겹치는 변수의 이름과 함께 2다.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    names = {"llm": "ROBOFRAMEWORK_LLM_DIR", "screenings": "ROBOFRAMEWORK_SCREENING_DIR",
+             "journal": "ROBOFRAMEWORK_JOURNAL_DIR", "data": "ROBOFRAMEWORK_DATA_DIR",
+             "allocations": "ROBOFRAMEWORK_ALLOCATION_DIR"}
+    outer = tmp_path / "outer"
+    place = outer / folder
+    place.mkdir(parents=True)
+    env[names[folder]] = str(place)
+    ledger = {"same": place, "inside": place / "ledger", "above": outer, "link": tmp_path / "way" / "ledger",
+              "linked_folder": place / "ledger"}[way]
+    if way == "link":
+        (tmp_path / "way").symlink_to(place)
+    if way == "linked_folder":
+        (tmp_path / "alias").symlink_to(place)
+        env[names[folder]] = str(tmp_path / "alias")
+    env[NAMES] = str(ledger)
+    runner = FakeSystemctl()
+    code, lines = cli("install", env, runner)
+    assert code == 2 and names[folder] in lines[-1] and NAMES in lines[-1] and runner.calls == []
+    assert not (Path(env["HOME"]) / ".config").exists() and list(place.iterdir()) == []
+
+
+def test_ledger_next_to_the_other_folders_is_fine(env: dict[str, str], tmp_path: Path) -> None:
+    """나란히 둔 자리와, 이름의 앞부분만 같은 자리는 막지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    for name in ("confirmations", "journal-confirmations", "data2"):
+        env[NAMES] = str(tmp_path / name)
+        assert cli("install", env, FakeSystemctl())[0] == 0 and (tmp_path / name).is_dir()
+
+
 def test_dry_run_only_tells_about_the_ledger(env: dict[str, str], tmp_path: Path) -> None:
     """미리 보기는 폴더를 만들지 않고 할 일만 적는다. 변수가 없으면 칸도 줄도 없다(이 기능 전과 같은 출력).
 

@@ -50,7 +50,7 @@ from roboframework.agents.convert import sync_cards
 from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.files import append_line, read_json, read_lines, write_json
 from roboframework.agents.formula_check import check_formula
-from roboframework.agents.model_view import save_visible_correlations
+from roboframework.agents.model_view import GATE1_FILE, save_visible_correlations
 from roboframework.agents.paths import AgentPaths, check_folders
 from roboframework.agents.proposals import (
     ExecuteOutcome,
@@ -294,6 +294,8 @@ def find_same_success(folder: Path, output: str) -> int | None:
     """`run`이 새 기록 없이 0으로 끝났을 때(같은 분기·연구 설정에서 같은 실험이 이미 성공함, Experiments.md 5.1의
     2): 자식이 찍은 시도(JSON)의 실험 ID·연구 설정 ID·분기와 같고 결과가 `succeeded`인 기록을 폴더에서 찾아 번호를
     낸다. 찍은 것이 없거나 맞는 기록이 없으면 None이다. 찍은 번호를 믿지 않고 기록에서 다시 찾는다.
+    2020년 앞의 날을 쓴 시도(`early_data`)는 `run`이 같은 시도로 보지 않으므로 건너뛴다. 그것을 고르면 결과가 비어 숨긴
+    실험이 있었음이 드러난다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
@@ -316,6 +318,9 @@ def find_same_success(folder: Path, output: str) -> int | None:
             continue
         if not isinstance(record, dict) or not isinstance(result, dict):
             continue
+        inner = result.get("result")
+        if record.get("early_data") is not None or isinstance(inner, dict) and inner.get("early_data") is not None:
+            continue
         if tuple(record.get(name) for name in ("experiment_id", "settings_id", "quarter")) == wanted \
                 and result.get("status") == "succeeded":
             return int(entry.name)
@@ -334,6 +339,27 @@ def command_for(proposal: Proposal, file: Path, places: ExecutePlaces) -> list[s
             "--data-dir", str(places.data_dir), "--journal-dir", str(places.journal_dir),
             "--settings", str(places.settings_file), "--screening-dir", str(places.screening_dir),
             "--reason", reason_for(proposal), "--proposed-by", proposal.proposed_by]
+
+
+def gate1_command(number: int, places: ExecutePlaces) -> list[str]:
+    """`gate1-common`을 부르는 명령: 그 시도의 1단계의 값(없으면)과 통계량 상관의 표를 채운다. 시도로 세지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
+    """
+    return [sys.executable, "-m", "roboframework.experiments", "gate1-common", str(number),
+            "--data-dir", str(places.data_dir), "--journal-dir", str(places.journal_dir),
+            "--settings", str(places.settings_file), "--screening-dir", str(places.screening_dir)]
+
+
+def _correlations_filled(child: ChildResult) -> bool:
+    # 1은 준 시도의 값을 재지 못했다는 것(연구 설정이 다름 따위)이고, 표는 그 뒤에 채운다. 표까지 갔으면 출력에 짝의 수가 있다.
+    if child.killed is not None or child.returncode not in (0, 1):
+        return False
+    try:
+        printed = json.loads(child.output)
+    except ValueError:
+        return False
+    return isinstance(printed, dict) and isinstance(printed.get("correlation_pairs_written"), int)
 
 
 def run_child(argv: Sequence[str], env: Mapping[str, str], keep_fds: Sequence[int], deadline: dt.datetime, *,
@@ -469,6 +495,8 @@ class SubprocessExecutor:
                     and proposal.kind is ProposalKind.EXPERIMENT:
                 same = find_same_success(folder, child.output)
                 if same is not None:  # 같은 실험이 이미 성공해 새 기록이 없다. 그 결과로 끝낸다.
+                    if proposal.proposed_by == "agent.model":
+                        self._fill_gate1(same)
                     return experiment_result(folder, same)
             if found is None:
                 if child.killed is not None:
@@ -484,6 +512,17 @@ class SubprocessExecutor:
         if proposal.kind is ProposalKind.SCREENING:
             return screening_result(folder, number, proposal)
         return experiment_result(folder, number)
+
+    def _fill_gate1(self, number: int) -> None:
+        # 1단계의 값이 생기기 앞의 시도와 같은 것을 냈으면 그 값을 채운다. 비워 두면 결과가 늘 null이라 숨긴 옛 실험이
+        # 있었음이 드러난다. 잴 수 없는 시도(0으로 끝나고 파일이 없음)는 새로 돌려도 값이 없으므로 그대로 둔다.
+        file = self._places.journal_dir / f"{number:06d}" / GATE1_FILE
+        if file.exists():
+            return
+        self.children += 1
+        child = self._runner(gate1_command(number, self._places), self._env, self._keep, self._deadline())
+        if (child.killed is not None or child.returncode != 0) and not file.exists():
+            raise RuntimeError(f"gate1:{child.killed or child.returncode}")  # 다시 할 수 있다.
 
     def _allocate(self, proposal: Proposal) -> dict[str, Any]:
         # 운용 시도(18.11). 설정을 끈 동안에는 실행기가 운용 시도를 보지 않으므로 여기 오는 것은 켜 두었을 때
@@ -809,7 +848,7 @@ def refresh_correlations(paths: AgentPaths, places: ExecutePlaces, window: Windo
                          keep_fds: Sequence[int], runner: ChildRunner, moment: dt.datetime) -> str | None:
     """모델 에이전트가 볼 통계량 상관의 사본을 창마다 한 번 새로 한다. `gate1-common`이 시도 기록의 모든 짝을 채운
     뒤에 거르므로(save_visible_correlations), 사본은 숨긴 시도가 짝을 언제 채웠는지에 따라 달라지지 않는다. 시도로
-    세지 않는다. 실패하면 앞의 사본을 두고 같은 창에서 다시 하지 않는다. 상태(`done`, `failed`)를 CORRELATIONS_FILE에
+    세지 않는다. 준 시도의 값을 재지 못해 1로 끝나도 표를 채웠으면 사본을 만든다. 표를 채우지 못하면 앞의 사본을 두고 같은 창에서 다시 하지 않는다. 상태(`done`, `failed`)를 CORRELATIONS_FILE에
     적고 돌려준다. 보기가 아직 없거나 이 창에 이미 했거나 끝날 어림이 창 밖이면 None.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
@@ -823,13 +862,10 @@ def refresh_correlations(paths: AgentPaths, places: ExecutePlaces, window: Windo
         tried = False
     if not jobs or tried or not fits(window, moment, "screening"):
         return None
-    argv = [sys.executable, "-m", "roboframework.experiments", "gate1-common", str(jobs[0]["attempt"]),
-            "--data-dir", str(places.data_dir), "--journal-dir", str(places.journal_dir),
-            "--settings", str(places.settings_file), "--screening-dir", str(places.screening_dir)]
-    child = runner(argv, {**dict(env), **CHILD_FIXED_ENV}, tuple(keep_fds),
+    child = runner(gate1_command(jobs[0]["attempt"], places), {**dict(env), **CHILD_FIXED_ENV}, tuple(keep_fds),
                    window.end + dt.timedelta(seconds=OVERRUN_SECONDS))
     row: dict[str, Any] = {"window": start, "at": moment.isoformat(), "state": "failed"}
-    if child.killed is None and child.returncode == 0:
+    if _correlations_filled(child):
         try:
             row = {**row, "state": "done", "pairs": save_visible_correlations(paths, places.journal_dir)}
         except AgentFileError as error:

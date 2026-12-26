@@ -418,7 +418,7 @@ class FakeRun:
     def __call__(self, argv, env, fds, deadline) -> ChildResult:
         argv = list(argv)
         if argv[3] == "gate1-common":  # 통계량 상관을 채움(시도로 세지 않음)
-            return ChildResult(0)
+            return ChildResult(0, output='{"correlation_pairs_written": 0}')
         file = json.loads(Path(argv[4]).read_text())
         self.calls.append(file)
         reason = argv[argv.index("--reason") + 1]

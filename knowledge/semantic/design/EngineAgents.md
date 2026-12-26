@@ -1189,12 +1189,12 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 1. `[enable] model_agent`가 꺼져 있으면 `off`, 서울 시각으로 토·일이면 `weekend`로 건너뛴다(17.6).
 2. 옛 `views/model.json`을 지우고 [write_model_view](../../../src/roboframework/agents/model_view.py#write_model_view)로 새로 쓴다. `allowed`는 [allowed_choices](../../../src/roboframework/agents/model.py#allowed_choices)다. 통계량은 등록된 1층 예측 모델의 부품뿐이다(2층 전략용 `return_path`는 넣지 않음). 목록에 없는 이름이 있으면 보기를 쓰지 못해 회차가 `view_failed`로 건너뛰므로, 시험이 실제 부품 목록으로 `allowed_choices()`를 부른다.
-3. 쓰지 못하면(기록 폴더를 읽지 못함 따위) `view_failed: <예외 이름>`으로 건너뛰고 모델 에이전트를 부르지 않는다. 옛 보기로는 부르지 않는다. 확인 장부의 이름을 읽을 수 없으면 까닭이 `confirmation_names_not_given`, `confirmation_names_missing`, `confirmation_names_unreadable`이다(17.9).
+3. 쓰지 못하면(기록 폴더를 읽지 못함 따위) `view_failed: <예외 이름>`으로 건너뛰고 모델 에이전트를 부르지 않는다. 옛 보기로는 부르지 않는다. 확인 장부의 이름을 읽을 수 없으면 까닭이 `confirmation_names_not_given`, `confirmation_names_missing`, `confirmation_names_unreadable`이다(17.9). 시도 기록 폴더가 없으면 `journal_missing`이다.
 4. 쓰면 그 파일의 SHA-256을 `--view-sha256`으로 넘겨 `python -m roboframework.agents.model`을 새 프로세스로 부른다. 환경은 2.2의 허락 목록 `child_environment("model")`뿐이라 시도 기록과 확인 장부의 자리가 없다.
 5. 건너뛴 회차는 `runs/model/`의 [SKIPPED_FILE](../../../src/roboframework/agents/model_round.py#SKIPPED_FILE)(`skipped.jsonl`)에 시각과 까닭을 적는다.
 
 - 시도 기록은 `ROBOFRAMEWORK_JOURNAL_DIR`, 확인 장부는 [CONFIRMATION_NAMES_ENV](../../../src/roboframework/agents/model_round.py#CONFIRMATION_NAMES_ENV)(`ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`)로 받는다. **이 폴더는 파일 이름(`<후보 ID>.json`)만 읽고 어떤 파일도 열지 않는다**([confirmed_candidates](../../../src/roboframework/agents/model_view.py#confirmed_candidates)는 `os.listdir`만 부름). 내용(결과, 통과 여부)을 읽는 코드를 이 변수의 자리에 더하지 않으며, 이 변수는 모델 에이전트의 프로세스에 넘기지 않는다. `ROBOFRAMEWORK_CONFIRMATION_DIR`은 2.2의 금지 변수라 쓰지 않는다. 회차의 명령도 에이전트 쪽 프로세스이므로, 받은 환경에 금지 변수가 있으면 시작하지 않는다.
-- **점검**([check_round](../../../src/roboframework/agents/model_round.py#check_round), `python -m roboframework.agents.model_round --check`). 켜기 앞에 사람이 본다. 아무것도 쓰지 않고, 꺼져 있어도 된다. JSON 칸: `ready`, `confirmation_names`(`ok`, `empty`, 읽을 수 없으면 `not_given`·`missing`·`unreadable`), 장부의 기록 수 `confirmed`, 그 가운데 시도 기록에 있는 실험의 수 `confirmed_in_journal`, `attempts`, `visible_attempts`, `model_agent`. 읽을 수 없으면 1로 끝난다. 이미 확인한 것이 있는데 `empty`이거나 `confirmed_in_journal`이 0이면 폴더가 틀린 것이다.
+- **점검**([check_round](../../../src/roboframework/agents/model_round.py#check_round), `python -m roboframework.agents.model_round --check`). 켜기 앞에 사람이 본다. 아무것도 쓰지 않고, 꺼져 있어도 된다. JSON 칸: `ready`, `journal`(시도 기록 폴더가 없으면 `missing`이고 여기서 끝남), `confirmation_names`(`ok`, `empty`, 읽을 수 없으면 `not_given`·`missing`·`unreadable`), 장부의 기록 수 `confirmed`, 그 가운데 시도 기록에 있는 실험의 수 `confirmed_in_journal`, `attempts`, `visible_attempts`, `model_agent`. 둘 가운데 하나라도 쓸 수 없으면 1로 끝난다. 이미 확인한 것이 있는데 `empty`이거나 `confirmed_in_journal`이 0이면 폴더가 틀린 것이다.
 - 회차는 실행 예약(7단계, infra)이 계산 창 앞(개장일 20:30, 휴장일 09:30)에 부른다. 아직 켜지 않았다.
 
 **모델 에이전트**([model_once](../../../src/roboframework/agents/model.py#model_once), [ModelTask](../../../src/roboframework/agents/model.py#ModelTask), [model.main](../../../src/roboframework/agents/model.py#main)).
@@ -1267,8 +1267,12 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 - **주말.** 주말 창에서는 모델의 실험을 돌리지 않는다(표시 없음, 17.6). 모델 회차도 주말에는 건너뛴다(17.10).
 - **통계량 상관의 사본**([refresh_correlations](../../../src/roboframework/agents/execute.py#refresh_correlations)). 모델 에이전트를 켰을 때만, 주말이 아닌 창마다 처음 한 번 한다.
   - 보기의 `bases` 1위의 시도 번호로 `gate1-common`(Experiments.md 6절)을 자식으로 불러 시도 기록의 모든 짝을 채운 뒤, 지난 회차에 보이던 통계량끼리의 짝만 옮긴다([save_visible_correlations](../../../src/roboframework/agents/model_view.py#save_visible_correlations)). 다 채운 뒤에 거르므로, 숨긴 시도가 어떤 짝을 언제 채웠는지가 사본에 남지 않는다.
-  - 채우지 못하면 앞의 사본을 두고 같은 창에서 다시 하지 않는다. 한 일은 `runs/execute/`의 [CORRELATIONS_FILE](../../../src/roboframework/agents/execute.py#CORRELATIONS_FILE)(`correlations.jsonl`)에 적는다.
+  - 준 시도의 연구 설정이 달라 값을 재지 못하면 명령이 1로 끝나지만 표는 그 뒤에 채운다. 출력에 `correlation_pairs_written`이 있으면 사본을 만든다.
+  - 표를 채우지 못하면 앞의 사본을 두고 같은 창에서 다시 하지 않는다. 한 일은 `runs/execute/`의 [CORRELATIONS_FILE](../../../src/roboframework/agents/execute.py#CORRELATIONS_FILE)(`correlations.jsonl`)에 적는다.
   - 처리 표시가 없어 시도와 한 주의 몫에 들지 않는다. 시세를 읽는 동안(몇 분) 그 밤의 실험이 그만큼 늦게 시작한다.
+- **이미 성공한 실험과 같은 제안.** `run`이 새 기록 없이 앞의 성공을 찍으면 그 시도로 닫는다(16.5). 숨긴 실험과 같았다는 것이 빈 결과로 드러나지 않게 둘을 한다.
+  - [find_same_success](../../../src/roboframework/agents/execute.py#find_same_success)는 2020년 앞의 날을 쓴 시도(`early_data`)를 고르지 않는다.
+  - 모델 에이전트의 제안이고 그 시도에 `gate1_common.json`이 없으면(1단계의 값이 생기기 앞의 시도) [gate1_command](../../../src/roboframework/agents/execute.py#gate1_command)로 채운 뒤 닫는다. 채우다 실패하면 다시 할 수 있는 실패로 둔다.
 - **휴장일의 일**([run_holiday_jobs](../../../src/roboframework/agents/execute.py#run_holiday_jobs), [holiday_jobs](../../../src/roboframework/agents/execute.py#holiday_jobs), [HOLIDAY_JOBS](../../../src/roboframework/agents/execute.py#HOLIDAY_JOBS), [HOLIDAY_DONE_FILE](../../../src/roboframework/agents/execute.py#HOLIDAY_DONE_FILE)). 휴장일·주말 창에서 돌릴 제안이 없으면(`idle`) 한다.
   - 일은 모델 보기의 `bases` 앞 다섯 시도마다 셋이다: 체결 씨앗을 늘려 다시 재기(`fill_seeds`), 해마다의 `m`(`yearly_m`), CSCV(`cscv`).
   - 일마다 그 앞에서 창과 끝날 어림(실험의 25분), `STOP`을 본다. 서울 날짜로 이미 한 일은 다시 하지 않는다(`runs/execute/holiday_done.jsonl`).
@@ -1294,10 +1298,10 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 [agents/test_evolution_wall](../../../tests/unit/roboframework/agents/test_evolution_wall.py)는 숨긴 시도가 드러나지 않는지 본다(EngineEvolution.md 3.3).
 
-- 두 세계: 숨긴 시도의 수, 번호, 낸 사람, 식, 상관 파일, 확인의 결과, 굳히기 앞에 확인에 오른 자기 제안만 다른 두 벌에서 회차 → 계산 창 → 다음 회차를 돌린다. 보내는 글(다시 묻는 글도), 검사의 결과, 남은 몫, 계획이 같음.
+- 두 세계: 숨긴 시도의 수, 번호, 낸 사람, 식, 상관 파일, 확인의 결과, 굳히기 앞에 확인에 오른 자기 제안, 자기 제안과 같은 숨긴 실험(2020년 앞의 날로 다시 돌린 것, 1단계의 값이 없는 옛것)만 다른 두 벌에서 회차 → 계산 창 → 다음 회차를 돌린다. 보내는 글(다시 묻는 글도), 검사의 결과, 남은 몫, 계획이 같음.
 - 안쪽 칸까지의 목록: 모르는 새 칸, 시도 번호, 시도 수, 낸 사람, 닫힌 까닭이 나가지 않음.
-- 확인 장부의 자리가 없거나 폴더가 없거나 읽을 수 없으면 쉬고, 빈 폴더면 돎. 점검 명령은 아무것도 쓰지 않음.
-- 상관의 사본: 창마다 한 번, 채우지 못하면 앞의 것을 둠, 꺼져 있으면 하지 않음, 시도로 세지 않음.
+- 확인 장부의 자리가 없거나 폴더가 없거나 읽을 수 없으면 쉬고, 빈 폴더면 돎. 시도 기록 폴더가 없어도 쉼. 점검 명령은 아무것도 쓰지 않음.
+- 상관의 사본: 창마다 한 번, 시도의 값만 재지 못한 것(1)이면 바꿈, 표를 채우지 못하면 앞의 것을 둠, 꺼져 있으면 하지 않음, 시도로 세지 않음.
 
 ## 18. 강화학습 트레이딩 에이전트의 설계(M5-T6)
 

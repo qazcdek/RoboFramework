@@ -82,24 +82,29 @@ class World:
 
     def attempt(self, document: dict, *, m: float, by: str = "human", start: str = "2021-03-02",
                 early: bool = False, status: str = "succeeded", confirmed: bool | None = None,
-                extra: Mapping | None = None) -> tuple[int, str]:
+                extra: Mapping | None = None, reason: str = "", measured: bool = True) -> tuple[int, str]:
         """시도 하나를 적는다. confirmed가 있으면 확인 장부에도 적는다(통과·떨어짐과 눈에 띄는 값)."""
         self.number += 1
         folder, experiment_id = self.journal / f"{self.number:06d}", experiment_id_of(document)
         folder.mkdir()
-        proposal = {"experiment_id": experiment_id, "experiment": {**document, **(extra or {})}, "proposed_by": by}
+        proposal = {"experiment_id": experiment_id, "experiment": {**document, **(extra or {})}, "proposed_by": by,
+                    "reason": reason, "settings_id": "s", "quarter": "2027Q1"}
         if early:
             proposal["early_data"] = {"start": "2016-01-04"}
         (folder / "proposal.json").write_text(json.dumps(proposal))
         (folder / "result.json").write_text(json.dumps({"status": status, "result": {
             "comparison": {"start": "2025-01-02"}, "folds": [{"validation_start": start}] * 6}}))
-        (folder / "gate1_common.json").write_text(json.dumps({
-            "format": "roboframework.gate1-common", "format_version": 1, "first_day": "2025-01-02",
-            "last_day": "2026-12-24", "day_count": 504, "sharpe": 0.5, "t_ic": 1.0, "t_money": 1.0, "m": m,
-            "annual_cost": 0.01, "excess_returns": SAME}))
+        if measured:
+            self.measure(self.number, m)
         if confirmed is not None:
             (self.ledger / f"{experiment_id}.json").write_text(json.dumps({"passed": confirmed, "m": SENTINEL}))
         return self.number, experiment_id
+
+    def measure(self, number: int, m: float) -> None:
+        (self.journal / f"{number:06d}" / "gate1_common.json").write_text(json.dumps({
+            "format": "roboframework.gate1-common", "format_version": 1, "first_day": "2025-01-02",
+            "last_day": "2026-12-24", "day_count": 504, "sharpe": 0.5, "t_ic": 1.0, "t_money": 1.0, "m": m,
+            "annual_cost": 0.01, "excess_returns": SAME}))
 
     def visible(self) -> None:
         """두 세계에 똑같이 있는 것: 바탕 다섯과 여섯째, 쓸 만하다고 본 식 툴 하나."""
@@ -122,10 +127,22 @@ class World:
                          result={"attempt": attempt} if state is MarkState.DONE else None, reason="rejected_by_human")
 
     def child(self, argv, env, fds, deadline) -> ChildResult:
-        """`gate1-common`을 흉내 낸다: 성공한 시도의 통계량 모두의 짝을 채운다(상관 0.9)."""
-        assert argv[3] == "gate1-common"
-        self.correlate()
-        return ChildResult(0)
+        """`gate1-common`(값이 없는 시도의 값과, 성공한 시도의 통계량 모두의 짝을 상관 0.9로 채움)과 `run`(2020년 앞의
+        날을 쓰지 않은 같은 성공이 있으면 새 기록 없이 그것을 찍음)을 흉내 낸다."""
+        if argv[3] == "gate1-common":
+            if not (self.journal / f"{int(argv[4]):06d}" / "gate1_common.json").exists():
+                self.measure(int(argv[4]), 0.1)
+            self.correlate()
+            return ChildResult(0, output='{"correlation_pairs_written": 1}')
+        assert argv[3] == "run"
+        document = json.loads(Path(argv[4]).read_text())
+        same = {"experiment_id": experiment_id_of(document), "settings_id": "s", "quarter": "2027Q1"}
+        for folder in sorted(self.journal.glob("[0-9]*")):
+            record = json.loads((folder / "proposal.json").read_text())
+            if record["experiment_id"] == same["experiment_id"] and "early_data" not in record:
+                return ChildResult(0, output=json.dumps({**same, "status": "succeeded"}))
+        self.attempt(document, m=0.1, by="agent.model", reason=argv[argv.index("--reason") + 1])
+        return ChildResult(0, output=json.dumps({**same, "status": "succeeded"}))
 
     def correlate(self) -> None:
         found = {}
@@ -148,6 +165,9 @@ class World:
 
     def seen(self) -> dict[str, object]:
         """회차 → 계산 창 → 다음 날 회차를 돌고, 그때 보내는 글과 고정한 답을 검사한 결과를 모은다."""
+        ProposalQueue(self.paths).submit("model", Proposal(
+            kind=ProposalKind.EXPERIMENT, file=REPEATED, reason="near near [model-view 0123456789abcdef]",
+            proposed_by="agent.model", submitted_at=NIGHT, parent=self.tops[0]))
         self.round(NIGHT)
         moment = NIGHT + dt.timedelta(hours=1)
         execute_once(self.paths, self.settings, self.places, executor_env={}, now=lambda: moment, holidays={},
@@ -224,6 +244,7 @@ def _checks(view: Mapping, tops: Sequence[str]) -> list[object]:
 
 
 FAR_ONE = _doc(depth=1, horizon=5, training=756)
+REPEATED = _doc(depth=3, horizon=5, training=756)  # 이번 밤에 도는 자기 제안. 숨긴 실험과 같을 수 있다
 FAR_TWO = _doc(depth=2, horizon=5, training=756)
 
 
@@ -262,7 +283,21 @@ def _own_was_chosen(world: World) -> None:
     world.own(FAR_TWO, world.attempt(FAR_TWO, m=0.1, by="human", confirmed=False)[0])
 
 
-@pytest.mark.parametrize("change", [_hidden_before, _hidden_failed, _hidden_after, _own_was_chosen])
+def _repeats_hidden_run_early(world: World) -> None:
+    # 자기 제안이 숨긴 실험과 같고, 사람이 그 실험을 2020년 앞의 날로 다시 돌렸다.
+    world.attempt(REPEATED, m=0.1, confirmed=True)
+    _plain(world)
+    world.attempt(REPEATED, m=0.1, early=True)
+
+
+def _repeats_hidden_without_gate1(world: World) -> None:
+    # 자기 제안이 1단계의 값이 생기기 앞의 숨긴 실험과 같다.
+    world.attempt(REPEATED, m=0.1, confirmed=False, measured=False)
+    _plain(world)
+
+
+@pytest.mark.parametrize("change", [_hidden_before, _hidden_failed, _hidden_after, _own_was_chosen,
+                                    _repeats_hidden_run_early, _repeats_hidden_without_gate1])
 def test_hidden_attempts_change_neither_the_sent_text_nor_the_checks(tmp_path: Path,
                                                                      change: Callable[[World], None]) -> None:
     """숨긴 시도의 수, 번호, 낸 사람, 식, 상관 파일, 확인의 결과, 굳히기 앞에 확인에 오른 자기 제안이 달라도 보내는
@@ -276,6 +311,8 @@ def test_hidden_attempts_change_neither_the_sent_text_nor_the_checks(tmp_path: P
         build(world)
         worlds.append(world.seen())
     one, other = worlds
+    ran = json.loads(one["first"])["history"][-1]
+    assert ran["number"] == 3 and ran["result"]["m"] == 0.1  # 이번 밤에 돈 자기 제안의 결과가 보인다
     assert "rank(volume)" in one["first"] and one["remaining"]["far"] == 10  # 멀리 8에 채워 준 둘
     assert len(one["sent"]) == 2 and "quota" not in one["checks"][:10] and "quota" in one["checks"]
     assert [key for key in one if json.dumps(one[key]) != json.dumps(other[key])] == []
@@ -334,9 +371,17 @@ def test_round_rests_without_the_ledger_and_runs_with_an_empty_one(
         code = main(["--check"], environ=env)
         return code, json.loads(capsys.readouterr().out)
 
-    assert check(None) == (1, {"model_agent": False, "attempts": 6, "ready": False, "confirmation_names": "not_given"})
+    assert check(None) == (1, {"model_agent": False, "journal": "ok", "attempts": 6, "ready": False,
+                                "confirmation_names": "not_given"})
     code, shown = check(world.ledger)
     assert code == 0 and shown["confirmation_names"] == "empty" and shown["visible_attempts"] == 6
+    env = {"ROBOFRAMEWORK_AGENTS_DIR": str(world.paths.root), "ROBOFRAMEWORK_JOURNAL_DIR": str(tmp_path / "typo"),
+           "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR": str(world.ledger)}
+    assert main(["--check"], environ=env) == 1
+    assert json.loads(capsys.readouterr().out) == {"model_agent": False, "ready": False, "journal": "missing"}
+    assert model_round(world.paths, world.settings, journal_dir=tmp_path / "typo", confirmation_dir=world.ledger,
+                       now=NIGHT, child_env={}, spawn=lambda argv, env: calls.append(argv) or 0,
+                       allowed=ALLOWED) == {"skipped": "journal_missing"} and calls == []
     assert sorted(str(item) for item in tmp_path.rglob("*")) == before
     (world.ledger / f"{world.tops[0]}.json").write_text("{}")
     (world.ledger / f"{'0' * 64}.json").write_text("{}")
@@ -346,7 +391,7 @@ def test_round_rests_without_the_ledger_and_runs_with_an_empty_one(
 
 def test_correlations_are_copied_once_per_window_and_kept_when_the_fill_fails(tmp_path: Path) -> None:
     """상관의 사본은 창마다 한 번, 표를 채운 뒤 보이던 통계량끼리의 짝만 남겨 바꾼다. 채우지 못하면 앞의 사본을 두고
-    같은 창에서 다시 하지 않는다. 모델 에이전트가 꺼져 있으면 하지 않고, 시도로 세지 않는다.
+    같은 창에서 다시 하지 않는다. 준 시도의 값만 재지 못해 1로 끝나면 표는 채워졌으므로 사본을 바꾼다. 모델 에이전트가 꺼져 있으면 하지 않고, 시도로 세지 않는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
     """
@@ -361,7 +406,8 @@ def test_correlations_are_copied_once_per_window_and_kept_when_the_fill_fails(tm
     def run(moment: dt.datetime, code: int = 0, settings: AgentSettings | None = None) -> None:
         def child(argv, env, fds, deadline) -> ChildResult:
             calls.append(argv)
-            return world.child(argv, env, fds, deadline) if code == 0 else ChildResult(code)
+            done = world.child(argv, env, fds, deadline)
+            return ChildResult(code, output=done.output if code < 2 else "")
 
         execute_once(world.paths, settings or world.settings, world.places, executor_env={}, now=lambda: moment,
                      holidays={}, runner=child)
@@ -378,5 +424,8 @@ def test_correlations_are_copied_once_per_window_and_kept_when_the_fill_fails(tm
     run(tomorrow, code=2)
     run(tomorrow + dt.timedelta(hours=1))
     assert len(calls) == 2 and copy.read_bytes() == kept
+    (world.paths.root / "model" / "feature_correlations.json").unlink()
+    run(tomorrow + dt.timedelta(days=1), code=1)
+    assert len(calls) == 3 and copy.read_bytes() == kept
     assert ProposalQueue(world.paths).week_usage(tomorrow).runs == 0
     assert (world.round(tomorrow)["checks"]["feature_correlations"]) == pairs

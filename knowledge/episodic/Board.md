@@ -22,12 +22,19 @@
 - 고칠 점: [나중의 일, 지금 하지 않음] 봇이 쓰는 파일(`STOP`, 요약을 보낸 기록, 카드의 결정)을 에이전트 폴더 안의 폴더 하나에 모아, 봇에는 그 폴더만 쓰기로, 나머지는 읽기 전용으로 붙일 수 있게 한다. 그 주에 쓴 돈의 요약은 호스트의 예약이 그 폴더에 적어 봇이 비용 기록을 읽지 않게 한다. 에이전트를 켜기 앞에 끝낸다.
 - 고칠 점: [설계 수락됨] 다시 학습의 코드는 `EngineRetrain.md` 9절의 단계대로 만든다. 1층과 2층이 합격하기 전에는 켜지 않는다.
 
+### I85 → infra
+
+- 목표: Mac에서 떨어지는 엔진 시험 6개를 Mac에서도 맞게 하거나, Linux에서만 뜻이 있는 것은 까닭을 적고 건너뛴다.
+- 범위: `src/roboframework/isolation/`, `src/roboframework/services/`, `deploy/setup.sh`와 이들의 시험, `tests/unit/roboframework/agents/test_convert.py`(이 파일만), 설계 문서의 해당 줄.
+- 완료 조건: (1) `test_owners`, `test_run_once`, `test_session`, `test_convert`: `/proc`가 없는 곳에서 제품의 코드가 틀린 답(살아 있는 것을 죽었다고 봄, 메모리 한도를 세지 않음)을 조용히 내지 않는다. 지원하지 않는 곳이면 분명한 오류로 멈추고, 그 시험은 Linux가 아닐 때 까닭과 함께 건너뛴다. Mac에서 앱과 엔진 API를 띄우는 것은 막지 않는다. (2) `test_collection_settings`: 임시 경로에 `private`가 들어도 맞게 본다. 키 값이 새는지 보는 힘은 줄이지 않는다. (3) `test_setup_script`: `ROBOFRAMEWORK_COLLECTION_USER`가 Mac에서 빠지는 까닭을 찾아 고친다(bash 3.2, BSD 명령의 차이를 본다). (4) Linux의 동작은 그대로다. `/proc`가 없는 경우는 가짜로 흉내 내 시험한다. (5) `check_docs`, `check_pointers`, isolation·services·`test_convert.py` 시험.
+- 참고: Mac이 없으므로 실제 확인은 앱 담당이 한다. 확인할 명령을 보고에 적는다. 앱의 파일은 고치지 않는다.
+
 ### M6-T2 → engine
 
-- 목표: 단계 1의 평가에서 나온 넷을 고치고, 이어서 단계 2(성적표의 기록과 셈, 주간 요약의 줄)를 만든다(EngineEvolution.md 2.1, 6절).
+- 목표: 순환의 단계 2, 성적표의 기록과 셈과 주간 요약의 줄을 만든다(EngineEvolution.md 2.1, 2.3, 6절).
 - 범위: `src/roboframework/agents/`, 그 시험, EngineEvolution.md, EngineAgents.md.
-- 완료 조건: 먼저 넷을 고친다. (가) `find_same_success`가 `early_data`가 있는 기록을 건너뛰고, 두 세계 시험에 "숨긴 실험을 2020년 앞의 날로 다시 돌림"을 더한다. (나) `gate1_common.json`이 없는 옛 숨긴 시도와 같은 것을 냈을 때 결과가 늘 `null`인 것: 켜는 차례에 한 번 채우는 일을 적거나 코드로 막는다. (다) 첫 바탕의 연구 설정이 달라 `gate1-common`이 1로 끝나도 상관 표가 쓰였으면 사본을 만든다. (라) `--check`는 시도 기록 폴더가 없으면 준비되지 않았다고 한다. 그 뒤 단계 2: (마) EngineEvolution.md 2.1과 2.3을 Evolution.md 2.2와 2.4에 맞춘다(제안을 낸 주의 칸, 하루씩 번갈기, 한 번만 판정). (바) 6절의 "성적표" 시험을 모두 만들고, Evolution.md의 손으로 셈한 예와 같은 값을 낸다. (사) 성적표는 켜지 않은 에이전트의 동작을 바꾸지 않는다. (아) `check_docs`, `check_pointers`, `tests/unit/roboframework/agents`.
-- 참고: Evolution.md 2.2와 2.4는 models가 지금 고치는 중이다. (가)~(라)를 끝내면 그것만 먼저 보고하고 멈춘다. 리드가 식이 굳은 뒤 잇는다.
+- 완료 조건: (1) EngineEvolution.md 2.1과 2.3을 Evolution.md 2.2와 2.4에 맞춘다: 실패의 다룸과 셈, 제안을 낸 주의 칸, 하루씩 번갈기, 겨룸마다 한 번 판정과 그 기록(판, 시작한 주, 답), 20주와 41주. (2) 6절의 "성적표" 시험을 모두 만들고, Evolution.md 2.2의 두 주짜리 예와 같은 값을 낸다. (3) 굳힌 답은 다시 셈해도, 자료가 늘어도, 도중에 죽었다 다시 돌아도 바뀌지 않는다. (4) 성적표는 숨긴 실험의 있음을 에이전트의 글에 드러내지 않는다. (5) 에이전트가 꺼져 있으면 동작이 앞 판과 같다. (6) 단계 1의 남은 둘: 채우기가 세 번 모두 실패할 때의 한계를 3.2에 적고, 시도 기록의 위 폴더에 권한이 없을 때도 `view_failed`로 적고 쉬며 `--check`는 까닭을 JSON으로 낸다. (7) `check_docs`, `check_pointers`, `tests/unit/roboframework/agents`.
+- 참고: S69, S74. Evolution.md의 식은 평가를 함께 받는 중이다. 식이 바뀌면 리드가 알린다. 켜지 않는다.
 
 ### M6-T2 → models
 
@@ -50,13 +57,6 @@
 - 범위: `src/roboframework/backtest/kelly.py`, `src/roboframework/experiments/summary.py`, 그 시험, Backtest.md와 Experiments.md의 켈리 절. 차례는 지금 맡은 일들 뒤다
 - 완료 조건: (1) 켈리 참고 범위를 내는 곳에 자르기 전의 값(아래·위)을 새 칸으로 더한다. 있던 칸의 값과 뜻은 그대로다(앞 기록과 바이트까지 같은 칸). (2) 자르기 전의 값이 터무니없이 클 때(분산이 0에 가깝거나 표본이 적을 때)의 처리와, 그 값이 주문이나 목표 비중에 쓰이지 않고 참고로만 남는다는 것을 문서에 적고 시험한다. (3) 그 칸을 읽는 다른 곳(기록, 화면)이 있으면 어디인지 보고한다(고치는 것은 그 역할의 몫). (4) 시험, `check_docs`, `check_pointers`.
 - 참고: 켈리는 참고 값이고 운용 비중을 정하지 않는다. `private/`는 읽지 않는다.
-
-### M6-T2 → infra
-
-- 목표: 에이전트 예약의 설치에서 평가가 남긴 작은 둘을 고친다.
-- 범위: `src/roboframework/services/agent_schedule.py`, 그 시험, Deploy.md 18.7.
-- 완료 조건: (1) 있는 장부 폴더를 읽을 수 없으면 설치 때 경고한다. (2) 장부의 자리가 에이전트의 회차가 받는 다른 폴더(LLM, 검사, 시도 기록, 자료)와 겹치면(같음, 안에 듦, 링크로 닿음) 단위를 쓰기 앞에 까닭과 2로 거절한다. 이미 있는 바른 배치는 막지 않는다. (3) 설정이 없을 때는 바이트까지 같다. (4) `check_docs`, `check_pointers`, services 시험.
-- 참고: 켜거나 설치하지 않는다.
 
 ### M5-T4 → infra
 

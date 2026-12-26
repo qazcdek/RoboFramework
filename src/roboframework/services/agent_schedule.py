@@ -260,8 +260,8 @@ def check_environment(environ: Mapping[str, str]) -> None:
 
 def prepare_confirmation_ledger(environ: Mapping[str, str], *, dry_run: bool = False) -> list[str]:
     """1층 확인 장부의 폴더가 없으면 권한 700의 빈 폴더로 만든다(안에 파일을 두지 않음). 이미 있으면 내용과 권한을
-    바꾸지 않고, 주인 밖에게 열려 있으면 경고 줄을 낸다. 알릴 줄들을 돌려준다. 변수가 없으면 아무것도 하지 않고 빈
-    목록이다. dry_run이면 만들지 않는다. 폴더가 아님, 에이전트 폴더와 겹침, 위 폴더가 없음은 ValueError.
+    바꾸지 않고, 주인 밖에게 열려 있거나 읽지 못하면 경고 줄을 낸다. 알릴 줄들을 돌려준다. 변수가 없으면 아무것도 하지
+    않고 빈 목록이다. dry_run이면 만들지 않는다. 폴더가 아님, 회차가 받는 폴더와 겹침, 위 폴더가 없음은 ValueError.
 
     @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
     """
@@ -271,13 +271,21 @@ def prepare_confirmation_ledger(environ: Mapping[str, str], *, dry_run: bool = F
     folder = Path(value)
     if not folder.is_absolute():
         raise ValueError(f"{_CONFIRMATION_NAMES} must be an absolute path")
-    real, agents = (Path(os.path.realpath(path)) for path in (folder, environ[_AGENTS_DIR].strip()))
-    if real.is_relative_to(agents) or agents.is_relative_to(real):
-        # 에이전트가 볼 수 있는 자리에 두면 무엇을 확인했는지 드러난다.
-        raise ValueError(f"{_CONFIRMATION_NAMES} must not overlap {_AGENTS_DIR}")
-    if folder.is_dir():
-        mode = stat.S_IMODE(folder.stat().st_mode)
+    _refuse_shared_place(folder, environ)
+    try:
+        info = folder.stat()
+    except PermissionError as error:
+        # 위 폴더에 들어갈 수 없어 있는지도 모른다. 만들지 않는다.
+        return [_unreadable_ledger(folder, error)]
+    except OSError:
+        info = None
+    if info is not None and stat.S_ISDIR(info.st_mode):
+        mode = stat.S_IMODE(info.st_mode)
         lines = [f"confirmation ledger folder {folder}: already there, left as it is"]
+        try:
+            os.listdir(folder)  # 회차가 읽는 방법과 같다
+        except OSError as error:
+            lines.append(_unreadable_ledger(folder, error))
         if mode & 0o077:
             lines.append(
                 f"warning: {folder} is open to other users (mode {mode:o}), so they could see which candidates were"
@@ -295,6 +303,27 @@ def prepare_confirmation_ledger(environ: Mapping[str, str], *, dry_run: bool = F
         f"confirmation ledger folder {folder}: made, empty, mode 700;"
         " if layer 1 candidates were already confirmed, this is the wrong folder"
     ]
+
+
+def _refuse_shared_place(folder: Path, environ: Mapping[str, str]) -> None:
+    """장부의 자리가 어떤 회차든 받는 폴더와 같거나 겹치면 ValueError. 안에 두면 무엇을 확인했는지 드러나고, 담으면
+    장부가 모르는 폴더라고 거절한다."""
+    real = Path(os.path.realpath(folder))
+    names = dict.fromkeys(name for job in JOBS for name in allowed_names(job) if name.endswith("_DIR"))
+    for name in names:
+        value = environ.get(name, "").strip()
+        if not value or name == _CONFIRMATION_NAMES:
+            continue
+        other = Path(os.path.realpath(value))
+        if real.is_relative_to(other) or other.is_relative_to(real):
+            raise ValueError(f"{_CONFIRMATION_NAMES} must not overlap {name}, a folder the agent rounds are given")
+
+
+def _unreadable_ledger(folder: Path, error: OSError) -> str:
+    return (
+        f"warning: {folder} cannot be read by this user ({type(error).__name__}), so the model round will skip with"
+        " confirmation_names_unreadable; fix its owner or mode, nothing was changed"
+    )
 
 
 def unit_environment(job: AgentJob, environ: Mapping[str, str]) -> dict[str, str]:

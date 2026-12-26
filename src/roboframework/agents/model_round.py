@@ -51,7 +51,7 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
                 now: dt.datetime, child_env: Mapping[str, str], spawn: Spawn | None = None,
                 allowed: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """한 회차. 꺼져 있으면(`model_agent`) `off`, 주말(KST 토·일)이면 `weekend`로 건너뛴다(17.6: 주말에는 새 실험을
-    내지 않음). 확인 장부의 이름을 읽을 수 없으면(자리가 없음, 폴더가 없음, 읽지 못함) 숨길 실험을 모르므로 까닭
+    내지 않음), 시도 기록 폴더가 없으면 `journal_missing`으로 건너뛴다. 확인 장부의 이름을 읽을 수 없으면(자리가 없음, 폴더가 없음, 읽지 못함) 숨길 실험을 모르므로 까닭
     `confirmation_names_<not_given·missing·unreadable>`로 쉰다. 빈 폴더면 확인한 것이 없는 것으로 보고 돈다. 옛 보기를 먼저 지우고 새로 쓴다(write_model_view). 쓰지 못하면 `view_failed`로 건너뛰고 모델
     에이전트를 부르지 않는다. 쓰면 그 파일의 SHA-256을 `--view-sha256`으로 넘겨 child_env로 부른다. 건너뛴 회차는
     SKIPPED_FILE에 시각과 까닭을 적는다.
@@ -63,6 +63,8 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
         reason = "off"
     elif now.astimezone(_KST).weekday() >= 5:
         reason = "weekend"
+    elif not journal_dir.exists():
+        reason = "journal_missing"
     view_path = paths.views_dir / f"{MODEL_VIEW_NAME}.json"
     if reason is None:
         try:
@@ -87,15 +89,17 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
 
 
 def check_round(*, enabled: bool, journal_dir: Path, confirmation_dir: Path | None) -> dict[str, Any]:
-    """사람이 켜기 앞에 보는 점검. 아무것도 쓰지 않고 모델 에이전트를 부르지 않는다. `confirmation_names`(`ok`, 비었으면
+    """사람이 켜기 앞에 보는 점검. 시도 기록 폴더가 없으면 `journal`이 `missing`이고 준비되지 않은 것이다. 아무것도 쓰지 않고 모델 에이전트를 부르지 않는다. `confirmation_names`(`ok`, 비었으면
     `empty`, 읽을 수 없으면 ConfirmationNamesError의 code), 장부의 기록 수(`confirmed`), 그 가운데 시도 기록에 있는
     실험의 수(`confirmed_in_journal`), 시도 수와 보이는 시도 수. 이미 확인한 것이 있는데 `empty`이거나
     `confirmed_in_journal`이 0이면 폴더가 틀린 것이다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
+    if not journal_dir.is_dir():
+        return {"model_agent": enabled, "ready": False, "journal": "missing"}
     attempts = read_attempts(journal_dir)
-    found: dict[str, Any] = {"model_agent": enabled, "attempts": len(attempts)}
+    found: dict[str, Any] = {"model_agent": enabled, "journal": "ok", "attempts": len(attempts)}
     try:
         names = confirmed_candidates(confirmation_dir)
     except ConfirmationNamesError as error:
@@ -110,7 +114,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     """명령줄 `python -m roboframework.agents.model_round`. 시도 기록 `ROBOFRAMEWORK_JOURNAL_DIR`과 (있으면) 확인 장부의
     이름 폴더 CONFIRMATION_NAMES_ENV를 읽는다. 모델 에이전트에게는 `child_environment("model")`만 넘긴다. 결과를
     JSON으로 찍고 0(건너뜀 포함), 거절이면 2, 자식이 실패하면 그 종료 코드. `--check`면 check_round만 찍고, 돌 수
-    있으면 0, 확인 장부의 이름을 읽을 수 없으면 1이다.
+    있으면 0, 시도 기록 폴더가 없거나 확인 장부의 이름을 읽을 수 없으면 1이다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
