@@ -3,11 +3,16 @@
 @doc: knowledge/semantic/design/Experiments.md#8-테스트
 """
 
+import errno
 import functools
 import importlib.util
 import json
+import os
 import random
 import shutil
+import signal
+import subprocess
+import sys
 import time
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -18,11 +23,18 @@ import pytest
 
 from roboframework.backtest import ResearchSettings
 from roboframework.experiments import AllocationSetting, PortfolioChoice, cli, deploy_steps, grpo, policy_test
-from roboframework.experiments.deploy_steps import DeployPlan, deploy_progress, keep_predictions, read_kept_predictions
+from roboframework.experiments.deploy_steps import (
+    DeployPlan,
+    StepFailed,
+    deploy_progress,
+    keep_predictions,
+    read_kept_predictions,
+)
 from roboframework.experiments.grpo import TrainingPaused
 from roboframework.experiments.policy_test import DEPLOY_FILE, TEST_FILE, PolicyMismatch, PolicyTestRequest
 from roboframework.experiments.trade_gate import TrainingNotAllowed
 from roboframework.market import AssetClass, Instrument, Market
+from roboframework.storage import StorageError
 from tests.unit.roboframework.backtest.conftest import FakeMarketData
 from tests.unit.roboframework.experiments import test_policy_test as base
 
@@ -59,6 +71,22 @@ class _Short(FakeMarketData):
         super().__init__(prices, named={"KOSPI200": kospi})
         self.days = tuple(days)
         self.quotes = functools.cache(self.quotes)  # type: ignore[method-assign]
+
+
+class _Dying(_Short):
+    """씨앗 8의 첫 바퀴가 남은 뒤 시세를 처음 물은 프로세스를 SIGKILL로 죽인다."""
+
+    def __init__(self, folder: Path) -> None:
+        super().__init__(END)
+        answer = self.quotes
+
+        def quotes(day: date) -> Any:
+            if (folder / "seeds" / "8" / "rounds.jsonl").exists() and not (folder / "died").exists():
+                (folder / "died").touch()
+                os.kill(os.getpid(), signal.SIGKILL)
+            return answer(day)
+
+        self.quotes = quotes  # type: ignore[method-assign]
 
 
 class Nights:
@@ -201,6 +229,13 @@ def test_a_paused_run_goes_on_in_other_processes(
     for _ in range(6):
         found = nights.run("apart", plan=SHORT_NIGHT)
     assert found["progress"]["rounds_done"] == {"7": 2}
+    # 배우던 씨앗 하나가 바퀴 가운데에서 죽으면 거절이 아니라 죽음이고, 마친 바퀴는 남는다.
+    folder = nights.root / "apart"
+    options = {"plan": FIXED | {"stop_at": FAR, "parallel_seeds": 2}}
+    with pytest.raises(StepFailed, match="the training process ended without a result, exit code -9"):
+        nights.run("apart", load=functools.partial(_Dying, folder), **options)
+    assert (folder / "died").exists() and "8" in deploy_progress(folder)["rounds_done"]
+    assert not (folder / DEPLOY_FILE).exists()
     # 새 프로세스의 시계는 멈추지 않았다.
     found = nights.run("apart", plan=FIXED | {"stop_at": FAR, "parallel_seeds": 2})
     assert nights.policies(nights.root / "apart") == nights.policies(nights.place / "deploy")
@@ -221,8 +256,8 @@ class _Empty:
         return []
 
 
-def test_processes_answer_in_order_or_fail_together(importable: None) -> None:
-    """결과는 준 차례대로이고, 하나가 실패하면 까닭을 낸다.
+def test_processes_answer_in_order_or_fail_together(importable: None, tmp_path: Path) -> None:
+    """결과는 준 차례대로이고, 하나가 실패하면 까닭을 낸다. ValueError만 거절이고 나머지는 죽음이다.
 
     @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
     """
@@ -233,12 +268,93 @@ def test_processes_answer_in_order_or_fail_together(importable: None) -> None:
     # 남은 일은 기다리지 않고 끝낸다.
     assert time.monotonic() - began < 50
     assert deploy_steps.run_in_processes([works[2], works[0]], 1, name="training") == [2, 1]
+    for number, message in ((3, "failed: OSError: .*No space"), (4, "failed: MemoryError"), (5, "exit code -9")):
+        with pytest.raises(StepFailed, match=message):
+            deploy_steps.run_in_processes([functools.partial(_answer, number)], 1, name="training")
+    # 정지된 프로세스가 있어도 남은 일을 끝내고 나온다.
+    works = [functools.partial(_stay, tmp_path, 1), functools.partial(_fail_after, tmp_path / "1.pid")]
+    with pytest.raises(StepFailed, match="RuntimeError: late"):
+        deploy_steps.run_in_processes(works, 2, name="training")
+    assert not _is_alive(int((tmp_path / "1.pid").read_text(encoding="utf-8")))
 
 
 def _answer(number: int) -> int:
     if number == 0:
         raise ValueError("zero")
+    if number == 3:
+        raise OSError(errno.ENOSPC, "No space left on device")
+    if number == 4:
+        raise MemoryError
+    if number == 5:
+        os.kill(os.getpid(), signal.SIGKILL)
     return number
+
+
+def _fail_after(path: Path) -> None:
+    """그 파일을 쓴 프로세스가 정지한 뒤에 실패한다."""
+    while not path.exists() or not path.read_text(encoding="utf-8"):
+        time.sleep(0.02)
+    time.sleep(0.3)
+    raise RuntimeError("late")
+
+
+def _stay(folder: Path, number: int) -> None:
+    """살아 있는 동안 자기 번호의 파일에 계속 쓴다. 1번은 스스로 정지하고, 2번은 다른 스레드를 돌리지 않는다."""
+    if number == 2:
+        sys.setswitchinterval(1000)
+    (folder / f"{number}.pid").write_text(str(os.getpid()), encoding="utf-8")
+    if number == 1:
+        os.kill(os.getpid(), signal.SIGSTOP)
+    while True:
+        (folder / str(number)).write_text(str(time.monotonic_ns()), encoding="utf-8")
+
+
+def _is_alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return state != "Z"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the kernel ends the children only on Linux")
+def test_the_children_die_with_the_killed_command(tmp_path: Path) -> None:
+    """부른 프로세스를 SIGKILL로 죽이면 돌던 자식도 정지된 자식도 끝나 폴더에 더 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    root = Path(__file__).parents[4]
+    code = (
+        "import functools, sys; from pathlib import Path\n"
+        f"sys.path.insert(0, {str(root)!r})\n"
+        "from roboframework.experiments.deploy_steps import run_in_processes\n"
+        "from tests.unit.roboframework.experiments.test_deploy_steps import _stay\n"
+        f"works = [functools.partial(_stay, Path({str(tmp_path)!r}), number) for number in range(3)]\n"
+        "run_in_processes(works, 3, name='training')\n"
+    )
+    command = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+    pids: list[int] = []
+    try:
+        until = time.monotonic() + 60
+        wanted = [tmp_path / "0", tmp_path / "1.pid", tmp_path / "2"]
+        while not all(path.exists() and path.stat().st_size for path in wanted):
+            assert command.poll() is None and time.monotonic() < until
+            time.sleep(0.05)
+        pids = [int((tmp_path / f"{number}.pid").read_text(encoding="utf-8")) for number in range(3)]
+        assert all(_is_alive(pid) for pid in pids)
+        command.kill()
+        command.wait()
+        until = time.monotonic() + 10
+        while any(_is_alive(pid) for pid in pids) and time.monotonic() < until:
+            time.sleep(0.02)
+        assert [pid for pid in pids if _is_alive(pid)] == []
+    finally:
+        # 시험이 실패해도 남기지 않는다. 묶음 전체가 이 시험의 것이다.
+        try:
+            os.killpg(command.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        command.wait()
 
 
 def test_kept_predictions_are_those_of_one_run(tmp_path: Path, experiment: Any) -> None:
@@ -524,3 +640,45 @@ def test_command_passes_the_plan_and_exits_3_when_paused(
             calls[1]["before_training"]()
     assert cli.main([*common, *stop]) == 2 and len(calls) == 2
     assert "--data-end" in capsys.readouterr().err
+
+
+def test_a_refusal_ends_with_2_and_a_death_with_1(
+    nights: Nights, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """거절은 2, 죽음과 디스크·메모리 부족과 읽지 못한 시세는 1이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    settings = nights.root / "settings.json"
+    settings.write_text(nights.command.research.to_json(), encoding="utf-8")
+    common = [
+        "deploy-policy", "1", "--rounds", "3", "--journal-dir", str(nights.root / "journal"), "--settings",
+        str(settings), "--data-dir", str(nights.root / "data"), "--holdout-dir", str(nights.root / "holdout"),
+    ]  # fmt: skip
+    full = OSError(errno.ENOSPC, "No space left on device")
+    for error, code in ((ValueError("no"), 2), (StepFailed("died"), 1), (full, 1), (MemoryError(), 1)):
+
+        def fail(error: Exception = error, **_: object) -> Any:
+            raise error
+
+        monkeypatch.setattr(cli, "run_policy_command", fail)
+        assert cli.main(common) == code
+        assert capsys.readouterr().err.startswith("error: ")
+
+    # 부른 프로세스에서 시세를 읽지 못한 것도 죽음이고, 이을 폴더를 읽는 가운데의 디스크 오류는 거절이 아니다.
+    def unreadable() -> Any:
+        raise StorageError("broken")
+
+    with pytest.raises(StepFailed, match="cannot read the market data: broken"):
+        nights.run("nights", plan=FIXED, load=unreadable)
+    folder = nights.root / "nights"
+    folder.mkdir()
+    (folder / "progress.json").write_text("{", encoding="utf-8")
+
+    def broken(*_: object, **__: object) -> str:
+        raise OSError(errno.EIO, "Input/output error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(deploy_steps.json, "loads", broken)
+        with pytest.raises(OSError, match="Input/output"):
+            deploy_steps._read(folder / "progress.json")

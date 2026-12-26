@@ -53,15 +53,17 @@ from roboframework.models import (
     GrpoRule,
     experiment_from_json,
 )
-from roboframework.storage.files import write_atomically
+from roboframework.storage.files import StorageError, write_atomically
 
 from .allocation import AllocationSetting, _metrics_since
 from .deploy_steps import (
+    BROKEN_FILE,
     PROGRESS_FILE,
     RETRAIN_DAYS,
     SEEDS_FOLDER,
     DeployPlan,
     EndingData,
+    StepFailed,
     code_mark,
     data_mark,
     deploy_progress,
@@ -298,7 +300,7 @@ def _resume_exactly(
             files = policy.to_files()
             is_same = all((folder / _POLICY_FOLDER / name).read_bytes() == content for name, content in files.items())
             problem = None if is_same else "its policy is not the one of the last round"
-    except (KeyError, OSError, TypeError, ValueError) as error:
+    except BROKEN_FILE as error:
         raise ValueError(f"the learning in {folder} cannot be continued: {error}") from error
     if problem is not None:
         raise ValueError(f"the learning in {folder} cannot be continued: {problem}; clear it to learn again")
@@ -623,7 +625,7 @@ class _Learning:
     def done_rounds(self) -> dict[int, tuple[TrainingRound, ...]]:
         try:
             return {seed: read_rounds(self.folder(seed)) for seed in self.seeds}
-        except (KeyError, OSError, TypeError, ValueError) as error:
+        except BROKEN_FILE as error:
             raise ValueError(f"the learning in {self.folder(self.seeds[0]).parent} cannot be continued: {error!r}") from error
 
     def require_time_to_measure(self, before: Mapping[int, tuple[TrainingRound, ...]], stop_at: datetime | None) -> None:
@@ -927,7 +929,11 @@ def _deploy(
     if plan.parallel_seeds > 1:
         trading, benchmark, mark = _in_process(partial(_look, load_data, indexes), "reading")
     else:
-        data = load_data()
+        try:
+            data = load_data()
+        except StorageError as error:
+            # 새 프로세스에서 읽을 때와 같은 실패로 낸다.
+            raise StepFailed(f"cannot read the market data: {error}") from error
         trading, benchmark, mark = _measure_market(data, indexes)
     if mark is not None:
         require_same_data(folder, key, mark)
@@ -1060,7 +1066,7 @@ def _predict_all(
 
 
 def _in_process(work: Callable[[], Any], name: str = "prediction") -> Any:
-    """새 프로세스(spawn)에서 일을 하고 결과를 받는다. 오류는 글로 받아 ValueError로 낸다."""
+    """새 프로세스(spawn)에서 일을 하고 결과를 받는다. 실패는 run_in_processes와 같게 낸다."""
     return run_in_processes([work], 1, name=name)[0]
 
 

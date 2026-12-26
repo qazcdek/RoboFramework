@@ -82,7 +82,7 @@ from .homework import (
     summarize_week,
     week_of,
 )
-from .deploy_steps import DeployPlan
+from .deploy_steps import DeployPlan, StepFailed
 from .full_history import FULL_HISTORY_FIRST_DAY, FullHistory
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .live_allocation import DEFAULT_RETRAIN_DAYS, DEFAULT_ROLL_START, PolicyUnusable
@@ -701,6 +701,12 @@ def _policy(
         )
     except (HoldoutAlreadyUsedError, HoldoutLimitError, StorageError, ValueError) as error:
         return _fail(error)
+    except (MemoryError, OSError, StepFailed) as error:
+        if options.command != "deploy-policy" and not isinstance(error, StepFailed):
+            raise
+        # 거절(2)이 아니다. 다시 부르면 마친 걸음부터 잇는다.
+        print(f"error: {type(error).__name__}: {error}", file=sys.stderr)
+        return 1
     _print(found)
     return _PAUSED if "paused" in found else 0
 

@@ -3,9 +3,14 @@
 @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
 """
 
+import ctypes
 import hashlib
 import json
 import multiprocessing
+import os
+import signal
+import sys
+import threading
 from bisect import bisect_left
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -43,6 +48,9 @@ _CODE_PACKAGES = ("allocation", "backtest", "features", "models", "storage")
 _CODE_MODULES = (
     "allocation", "deploy_steps", "exploration", "grpo", "policy_test", "portfolio_choice", "prediction_file", "runner",
 )  # fmt: skip
+_PR_SET_PDEATHSIG = 1
+# 폴더의 파일이 없거나 깨진 것. 디스크나 메모리가 모자란 것 같은 다른 OSError는 거절이 아니다.
+BROKEN_FILE = (FileNotFoundError, IsADirectoryError, KeyError, NotADirectoryError, TypeError, ValueError)
 _LIBRARIES = ("numpy", "pyarrow", "roboframework-native", "safetensors", "torch", "xgboost")
 _FORMAT_VERSION = 1
 
@@ -299,15 +307,20 @@ def _kept(folder: Path, first: date, last: date) -> Path | None:
     return found[0] if found else None
 
 
-def run_in_processes(works: Sequence[Callable[[], Any]], limit: int, *, name: str) -> list[Any]:
-    """일마다 새 프로세스(spawn)에서, 많아야 limit개를 함께 돌리고 준 차례대로 결과를 낸다.
-
-    하나가 실패하면 나머지를 끝내고 그 까닭을 ValueError로 낸다.
+class StepFailed(RuntimeError):
+    """걸음을 하던 프로세스가 죽었거나 뜻밖의 예외를 냈다. 거절(ValueError)과 달리 다시 부르면 될 수 있다.
 
     @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
     """
-    from .runner import _Outcome, _work  # runner가 무거워 여기서 가져온다.
 
+
+def run_in_processes(works: Sequence[Callable[[], Any]], limit: int, *, name: str) -> list[Any]:
+    """일마다 새 프로세스(spawn)에서, 많아야 limit개를 함께 돌리고 준 차례대로 결과를 낸다.
+
+    하나가 실패하면 나머지를 끝낸다. 일이 낸 ValueError는 ValueError로, 죽음과 다른 예외는 StepFailed로 낸다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
     context = multiprocessing.get_context("spawn")
     waiting = list(enumerate(works))
     running: dict[Connection, tuple[int, Any]] = {}
@@ -317,21 +330,23 @@ def run_in_processes(works: Sequence[Callable[[], Any]], limit: int, *, name: st
             while waiting and len(running) < limit:
                 number, work = waiting.pop(0)
                 receiver, sender = context.Pipe(duplex=False)
-                process = context.Process(target=_work, args=(sender, work))
+                process = context.Process(target=_answer, args=(sender, work))
                 running[receiver] = (number, process)
                 process.start()
                 sender.close()
             for receiver in wait(list(running)):
                 number, process = running[receiver]  # type: ignore[index]
                 try:
-                    outcome = receiver.recv()  # type: ignore[union-attr]
-                except EOFError:
+                    kind, outcome = receiver.recv()  # type: ignore[union-attr]
+                except (EOFError, OSError):
+                    # 답을 보내는 가운데에 죽었으면 OSError다.
                     process.join()
-                    raise ValueError(
+                    raise StepFailed(
                         f"the {name} process ended without a result, exit code {process.exitcode}"
                     ) from None
-                if isinstance(outcome, _Outcome):
-                    raise ValueError(f"the {name} process failed: {outcome.error}")
+                if kind != "done":
+                    error = ValueError if kind == "refused" else StepFailed
+                    raise error(f"the {name} process failed: {outcome}")
                 process.join()
                 receiver.close()  # type: ignore[union-attr]
                 del running[receiver]  # type: ignore[arg-type]
@@ -339,10 +354,37 @@ def run_in_processes(works: Sequence[Callable[[], Any]], limit: int, *, name: st
     finally:
         for receiver, (_, process) in running.items():
             if process.pid is not None:
-                process.terminate()
+                # 정지된 프로세스는 SIGTERM을 받지 않는다. 파일은 다 쓴 뒤 이름을 바꾸므로 바로 죽여도 된다.
+                process.kill()
                 process.join()
             receiver.close()
     return [found[number] for number in range(len(works))]
+
+
+def _answer(sender: Connection, work: Callable[[], Any]) -> None:
+    """새 프로세스에서 일을 하고 결과나 까닭을 보낸다."""
+    from .runner import _describe, _exit_with_parent  # runner가 무거워 여기서 가져온다.
+
+    _die_with_parent()
+    threading.Thread(target=_exit_with_parent, daemon=True).start()
+    try:
+        answer = ("done", work())
+    except ValueError as error:
+        answer = ("refused", _describe(error))
+    except Exception as error:
+        answer = ("failed", _describe(error))
+    sender.send(answer)
+
+
+def _die_with_parent() -> None:
+    """부모가 어떻게 끝나든 커널이 이 프로세스를 SIGKILL로 끝내게 한다(Linux에서만)."""
+    if sys.platform != "linux":
+        return
+    ctypes.CDLL(None).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    parent = multiprocessing.parent_process()
+    if parent is not None and os.getppid() != parent.pid:
+        # 이 약속을 하기 앞에 부모가 이미 끝났다.
+        os._exit(1)
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -354,7 +396,7 @@ def _read(path: Path) -> dict[str, Any]:
             raise ValueError("a value is missing")
         if not isinstance(document["finished"], dict | None) or not isinstance(document["key"]["seeds"], list):
             raise ValueError("a value is broken")
-    except (KeyError, OSError, RecursionError, TypeError, ValueError) as error:
+    except (*BROKEN_FILE, RecursionError) as error:
         raise ValueError(f"cannot read {path}, so the run cannot be continued: {error!r}") from error
     return document
 
