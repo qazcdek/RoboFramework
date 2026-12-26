@@ -3,14 +3,42 @@
 @doc: knowledge/semantic/design/Backtest.md#10-테스트
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
-from roboframework.backtest import LiveTargets, TrancheTarget, make_live_targets
+from roboframework.backtest import (
+    DailyMarketData,
+    DailyQuote,
+    LiveTargets,
+    TrainingHistory,
+    TrancheTarget,
+    make_live_targets,
+    validation,
+)
 from roboframework.features import PartChoice
-from roboframework.market import Currency
+from roboframework.market import Currency, Instrument
+
+
+class _Some(DailyMarketData):
+    """원본의 날 가운데 일부만 있는 시세."""
+
+    def __init__(self, source: DailyMarketData, days: tuple[date, ...]) -> None:
+        self.source, self.days = source, days
+
+    def trading_days(self) -> tuple[date, ...]:
+        return self.days
+
+    def quotes(self, day: date) -> Mapping[Instrument, DailyQuote]:
+        return self.source.quotes(day)
+
+    def index_close(self, day: date) -> Decimal:
+        return self.source.index_close(day)
+
+    def risk_free_rate(self, day: date) -> Decimal:
+        return self.source.risk_free_rate(day)
 
 
 class TestMakeLiveTargets:
@@ -71,6 +99,41 @@ class TestMakeLiveTargets:
             assert mean - Decimal("1E-12") < weight <= mean
         # 몫마다 연구 설정의 종목 수(3)까지 산다.
         assert all(len(item.target.weights) <= 3 for item in result.tranches)
+
+    def test_the_full_history_only_changes_the_training_days(
+        self, market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip
+        prices = random_walk(25, 140, seed=4)
+        long = market_data(prices)
+        # 예측하는 시세는 21일 늦게 시작한다. 고르는 날의 차례는 이 시세의 것이어야 한다.
+        data = _Some(long, long.days[21:])
+        close, made = long.days[120], experiment()
+        periods = []
+        fit = validation.train_experiment
+
+        def watched(*arguments: object, **given: object) -> object:
+            periods.append((given["start"], given["end"]))
+            return fit(*arguments, **given)
+
+        monkeypatch.setattr(validation, "train_experiment", watched)
+        arguments = {"data": data, "close_day": close, "experiment": made, "settings": settings(tranche_count=1)}
+        plain = make_live_targets(**arguments)
+        full = make_live_targets(**arguments, history=TrainingHistory(data=long, first_day=long.days[2]))
+        assert periods == [(long.days[121 - made.training_days], close), (long.days[1 + made.window], close)]
+        assert [item.choice_day for item in full.tranches] == [item.choice_day for item in plain.tranches]
+        assert full.predictions.fingerprint != plain.predictions.fingerprint
+        # 결정하는 날 뒤의 긴 시세를 바꿔도 같다.
+        changed = market_data({item: series[:121] + [(price * 3, price // 3) for price, _ in series[121:]] for item, series in prices.items()})
+        again = make_live_targets(**arguments, history=TrainingHistory(data=changed, first_day=long.days[2]))
+        assert again.predictions.fingerprint == full.predictions.fingerprint and max(changed.requested) <= close
+        for history, match in (
+            (TrainingHistory(data=long, first_day=long.days[0].replace(year=2000)), "does not have both"),
+            (TrainingHistory(data=_Some(long, long.days[:120]), first_day=long.days[2]), "does not have both"),
+            (TrainingHistory(data=long, first_day=long.days[100]), "fewer than"),
+        ):
+            with pytest.raises(ValueError, match=match):
+                make_live_targets(**arguments, history=history)
 
     def test_wrong_inputs(
         self, market_data: Callable, random_walk: Callable, experiment: Callable, settings: Callable

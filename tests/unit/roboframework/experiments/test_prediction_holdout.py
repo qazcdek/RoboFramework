@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import shutil
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,6 +28,7 @@ from roboframework.backtest import (
 from roboframework.backtest.gate_measure import predict_table
 from roboframework.backtest.holdout import read_returns
 from roboframework.experiments import (
+    Proposal,
     choosing,
     cli,
     locked_run,
@@ -38,7 +40,7 @@ from roboframework.experiments.acceptance import CRITERIA, difference_t
 from roboframework.experiments.agent_window import AgentWindowError
 from roboframework.experiments.cli import main
 from roboframework.experiments.confirmation_run import ConfirmationRunner, folder_sha256
-from roboframework.experiments.counted_run import ConfirmationRunError
+from roboframework.experiments.counted_run import ConfirmationRunError, ProcessSession, failure_text
 from roboframework.experiments.portfolio_confirmation import adjusted_returns
 from roboframework.experiments.portfolio_holdout import PortfolioHoldoutRunner
 from roboframework.experiments.prediction_holdout import PredictionHoldoutRunner
@@ -48,6 +50,7 @@ from roboframework.models import Experiment
 from .test_portfolio_confirmation import (  # noqa: F401 - early와 world는 픽스처다
     FIRST,
     MERGED,
+    MODEL_DAY,
     NOW,
     Early,
     World,
@@ -105,9 +108,15 @@ def found(early: Early) -> tuple[object, dict[str, object]]:  # noqa: F811
     """
     split = split_holdout(early.data.trading_days(), as_of=NOW.date(), gap_days=_settings().gap_days)
     prepared = prediction_holdout.prepare_prediction(
-        early.data, _settings().to_json(), str(early.other), str(early.model), split
+        early.data, _settings().to_json(), _checked(early.other), _checked(early.model), split
     )
-    return prepared, prediction_holdout.measure_prediction(prepared)
+    return prepared, {
+        **prediction_holdout.measure_prediction(prepared), "incumbent": prediction_holdout.measure_incumbent(prepared),
+    }  # fmt: skip
+
+
+def _checked(folder: Path) -> tuple[str, str]:
+    return str(folder), folder_sha256(folder)
 
 
 @pytest.fixture
@@ -117,7 +126,7 @@ def quick(found: tuple[object, dict[str, object]], monkeypatch: pytest.MonkeyPat
     @doc: knowledge/semantic/design/Experiments.md#8-테스트
     """
 
-    def patch(gain: float = 0.002, other: float = 0.001, costs: float = 0.0, ic: float = 0.05, **changes: object) -> None:
+    def patch(gain: float = 0.002, other: float = 0.001, costs: float = 0.0, ic: float = 0.05) -> None:
         def made(name: str, more: float) -> object:
             measure = found[1][name]
             # 흩어짐이 있어야 t값이 있다.
@@ -128,9 +137,10 @@ def quick(found: tuple[object, dict[str, object]], monkeypatch: pytest.MonkeyPat
                 annual_costs=(costs,) * len(measure.annual_costs),
             )  # fmt: skip
 
-        values = {"candidate": made("candidate", gain), "incumbent": made("incumbent", other), "incumbent_error": None}
+        candidate, incumbent = made("candidate", gain), made("incumbent", other)
         monkeypatch.setattr(prediction_holdout, "prepare_prediction", lambda *_: found[0])
-        monkeypatch.setattr(prediction_holdout, "measure_prediction", lambda _: values | changes)
+        monkeypatch.setattr(prediction_holdout, "measure_prediction", lambda _: {"candidate": candidate})
+        monkeypatch.setattr(prediction_holdout, "measure_incumbent", lambda _: incumbent)
 
     patch()
     return patch
@@ -251,20 +261,55 @@ class TestLockedTest:
     def test_a_failure_of_attempt_33_keeps_the_candidate(
         self, early: Early, root: Path, found: tuple, quick: Callable, monkeypatch: pytest.MonkeyPatch  # noqa: F811
     ) -> None:
-        def broken(_: object, model: object) -> object:
-            if model is found[0].incumbent:
-                raise RuntimeError("secret")
-            return found[1]["candidate"]
+        def broken(_: object) -> object:
+            # 후보의 수익은 33을 재기 앞에 남긴다.
+            assert (path.exists(), [item.is_finished for item in _ledger(root).find(ID)]) == (True, [False])
+            raise RuntimeError("secret")
 
-        monkeypatch.setattr(prediction_holdout, "_measure", broken)
-        measured = _real_measure(found[0])
-        assert measured["incumbent"] is None and measured["incumbent_error"] == "RuntimeError: secret"
-        assert measured["candidate"] is found[1]["candidate"]
-        quick(incumbent=None, incumbent_error="RuntimeError: secret")
+        split = found[0].split
+        path = _ledger(root).returns_path(
+            HoldoutAttempt(experiment_id=ID, model_name="m", model_version="1", split=split, started_at=NOW)
+        )
+        monkeypatch.setattr(prediction_holdout, "measure_incumbent", broken)
         verdict = _locked(early, root).test(early.other, incumbent=early.model)
         assert verdict.is_accepted and verdict.failed_replacement == ("holdout_difference",)
         assert "secret" not in json.dumps(verdict.to_document())
         assert _measures(root)["incumbent"]["error"] == "RuntimeError: secret"
+
+    def test_stopping_while_attempt_33_runs_keeps_the_candidate(
+        self, early: Early, root: Path, quick: Callable, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        def stop(_: object) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(prediction_holdout, "measure_incumbent", stop)
+        with pytest.raises(KeyboardInterrupt):
+            _locked(early, root).test(early.other, incumbent=early.model)
+        (record,) = _ledger(root).find(ID)
+        assert record.passed is True and record.measures["cost"]["passed"] is True
+        assert record.measures["incumbent"]["error"].startswith("KeyboardInterrupt")
+        assert record.measures["replacement"]["failed_conditions"] == ["holdout_difference"]
+        with pytest.raises(HoldoutAlreadyUsedError, match="passed"):
+            _locked(early, root).test(early.other, incumbent=early.model)
+
+    def test_a_process_that_dies_while_attempt_33_runs_keeps_the_candidate(self) -> None:
+        def session(value: int, follow: Callable) -> ProcessSession:
+            # 새 프로세스가 읽을 수 있게 내장 함수로 준비하고 잰다. 준비한 값이 follow의 인자다.
+            return ProcessSession(functools.partial(int, value), int, int, (), follow)
+
+        dead = session(9, os._exit)
+        assert dead.measure() == 9
+        with pytest.raises(Exception, match="exit code 9") as raised:
+            dead.follow()
+        assert "exit code 9" in failure_text(raised.value)
+        dead.stop()
+        # 이어 잴 것을 받지 않고 멈춰도 프로세스가 남지 않는다.
+        waiting = session(600, time.sleep)
+        assert waiting.measure() == 600
+        waiting.stop()
+        assert not waiting._process.is_alive()
+        good = session(3, int)
+        assert (good.measure(), good.follow()) == (3, 3)
 
     @pytest.mark.parametrize("where", ["prepare", "begin", "measure", "returns", "finish"])
     def test_dying_anywhere_counts_at_most_once(
@@ -371,8 +416,20 @@ class TestLockedTest:
     ) -> None:
         split = found[0].split
         prepare = functools.partial(
-            _real_prepare, settings_json=_settings().to_json(), folder=str(early.other), incumbent=str(early.model)
-        )
+            _real_prepare, settings_json=_settings().to_json(), candidate=_checked(early.other),
+            incumbent=_checked(early.model),
+        )  # fmt: skip
+        # 부른 쪽이 검사한 뒤 폴더가 바뀌었으면 재지 않고 실패한다.
+        for name, folder in (("candidate", early.other), ("incumbent", early.model)):
+            changed = prepare(early.data, split=split, **{name: (str(folder), "0" * 64)})
+            with pytest.raises(ValueError, match=f"changed after it was checked: {folder}$"):
+                _real_measure(changed)
+        # 5일 뒤의 정답이 나올 날이 하루도 없는 구간과 꼭 하루 있는 구간.
+        days = early.data.trading_days()
+        first = days.index(split.holdout_start)
+        with pytest.raises(ValueError, match="no day of the holdout has its answer"):
+            prepare(early.data, split=dataclasses.replace(split, holdout_end=days[first + 4]))
+        prepare(early.data, split=dataclasses.replace(split, holdout_end=days[first + 5]))
         with pytest.raises(ValueError, match="does not have the holdout"):
             prepare(early.data, split=dataclasses.replace(split, holdout_end=split.holdout_end.replace(year=2035)))
         # 고르는 날은 있어도 통계량의 창이 차지 않는다.
@@ -450,6 +507,77 @@ class TestCommand:
         assert self._run(ready) == 2 and "already had its locked test" in capsys.readouterr().err
         assert _ledger(ready.root).count() == 1
 
+    def test_from_an_attempt_number_to_the_locked_test(
+        self, ready: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """시도 번호 둘로 저장 모델을 만들고, 그 폴더로 확인과 잠근 시험을 끝까지 한다."""
+        self._here(monkeypatch)
+        shutil.rmtree(ready.root / "layer1")
+        monkeypatch.setattr(prediction_cli, "_today", MODEL_DAY.date)
+        # 저장은 진짜 명령처럼 2020년부터의 시세로 한다.
+        opened = prediction_cli.StoredDailyMarketData
+        monkeypatch.setattr(prediction_cli, "StoredDailyMarketData", StoredDailyMarketData)
+        candidate = ready.journal.begin(
+            Proposal(experiment=_experiment(31), reason="t", proposed_by="t"), _settings(), MODEL_DAY
+        )
+        settings = ready.root / "settings.json"
+        settings.write_text(_settings().to_json(), encoding="utf-8")
+        places = ["--settings", str(settings), "--data-dir", str(ready.early.folder)]
+        journal = ["--journal-dir", str(ready.root / "journal")]
+
+        def save(number: int, folder: str) -> int:
+            return main(["save-model", str(number), str(ready.root / folder), *places, *journal])
+
+        assert save(candidate, "new") == 2 and "did not succeed" in capsys.readouterr().err
+        ready.journal.finish(
+            candidate, finished_at=MODEL_DAY, seconds=1.0, result={"comparison": {"adjusted_sharpe": 0.1}, "folds": []}
+        )
+        assert save(999, "new") == 2 and "no attempt" in capsys.readouterr().err
+        settings.write_text(dataclasses.replace(_settings(), holding_count=4).to_json(), encoding="utf-8")
+        assert save(candidate, "new") == 2 and "other research settings" in capsys.readouterr().err
+        settings.write_text(_settings().to_json(), encoding="utf-8")
+        with monkeypatch.context() as patch:
+            patch.setattr(Experiment, "part_revisions", property(lambda _: []))
+            assert save(candidate, "new") == 2 and "its parts changed" in capsys.readouterr().err
+        assert not (ready.root / "new").exists()
+        count = ready.journal.count()
+        for number, folder, made in ((candidate, "new", ready.early.other), (ready.attempt, "old", ready.early.model)):
+            assert save(number, folder) == 0
+            shown = json.loads(capsys.readouterr().out)
+            # 같은 자료로 만든 것은 해시까지 같다. 성적은 내지 않는다.
+            assert shown["model_sha256"] == folder_sha256(ready.root / folder) == folder_sha256(made)
+            assert set(shown) == {
+                "number", "experiment_id", "candidate_id", "folder", "model_sha256", "training_start", "training_end",
+            }  # fmt: skip
+        before = folder_sha256(ready.root / "new")
+        assert save(ready.attempt, "new") == 2 and "never replaced" in capsys.readouterr().err
+        assert folder_sha256(ready.root / "new") == before and ready.journal.count() == count
+
+        loose = dataclasses.replace(CRITERIA, min_confirmation_days=20, min_value_stocks=1)
+        real = ConfirmationRunner
+        monkeypatch.setattr(
+            cli, "ConfirmationRunner",
+            lambda **given: real(**(given | {"clock": lambda: NOW, "criteria": loose, "null_scale_count": 3, "load_data": None, "data": ready.early.data})),
+        )  # fmt: skip
+        models = [str(ready.root / "new"), "--incumbent", str(ready.root / "old")]
+        ledger = ready.root / "layer1"
+        assert main(["confirm", *models, *places, *journal, "--confirmation-dir", str(ledger), "--new-ledger"]) in (0, 1)
+        path = ledger / f"{ID}.json"
+        assert json.loads(path.read_text(encoding="utf-8"))["error"] is None
+        # 가짜 시세라 떨어졌을 수 있다. 여기서 보는 것은 두 명령이 폴더를 받는지다.
+        _edit(path, passed=True)
+        capsys.readouterr()
+        monkeypatch.setattr(prediction_cli, "StoredDailyMarketData", opened)
+        code = main(
+            [
+                "holdout-prediction", *models, *places, *journal, "--confirmation-dir", str(ledger), "--new-ledger",
+                "--portfolio-confirmation-dir", str(ready.root / "layer2"), "--holdout-dir", str(ready.root / "holdout"),
+            ]
+        )  # fmt: skip
+        said = capsys.readouterr()
+        assert code in (0, 1), said.err
+        assert _measures(ready.root)["incumbent"]["error"] is None
+
     def test_the_mark_after_both_layers_are_accepted(
         self, ready: World, confirmed: Path, quick: Callable, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
         capsys: pytest.CaptureFixture,
@@ -489,7 +617,8 @@ class TestCommand:
         confirm = [
             "confirm", str(ready.early.other), "--settings", str(ready.root / "settings.json"), "--data-dir", "x",
             "--confirmation-dir", str(ready.root / "layer1"), "--portfolio-confirmation-dir",
-            str(ready.root / "layer2"), "--holdout-dir", str(ready.root / "holdout"),
+            str(ready.root / "layer2"), "--holdout-dir", str(ready.root / "holdout"), "--incumbent",
+            str(ready.early.model), "--journal-dir", "journal",
         ]  # fmt: skip
         commands = (
             (cli, lambda: main(confirm)), (portfolio_cli, ready.confirm), (prediction_cli, lambda: self._run(ready)),
@@ -519,19 +648,27 @@ class TestCommand:
         assert _ledger(ready.root).count() == 0
 
 
-def test_a_confirmation_without_attempt_33_is_told(
-    early: Early, tmp_path: Path, capsys: pytest.CaptureFixture  # noqa: F811
+def test_a_confirmation_needs_attempt_33(
+    early: Early, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture  # noqa: F811
 ) -> None:
-    """33 없이 확인하면 차이를 나중에 잴 수 없으므로, 재기 앞에 알린다.
+    """확인은 한 번뿐이라 시도 33 없이는 시작하지 않고, 33의 저장 모델이 없거나 후보가 33 자신이면 세지 않고 거절한다.
 
-    @doc: knowledge/semantic/design/Experiments.md#920-1층의-잠근-시험과-비용-견딤
+    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
     (tmp_path / "settings.json").write_text(_settings().to_json(), encoding="utf-8")
     arguments = [
-        "confirm", os.fspath(early.other), "--settings", str(tmp_path / "settings.json"), "--data-dir",
-        os.fspath(early.folder), "--confirmation-dir", str(tmp_path / "ledger"),
+        "confirm", os.fspath(early.model), "--settings", str(tmp_path / "settings.json"), "--data-dir",
+        os.fspath(early.folder), "--confirmation-dir", str(tmp_path / "ledger"), "--new-ledger",
     ]  # fmt: skip
-    assert main(arguments) == 2
+    journal, incumbent = ["--journal-dir", "journal"], ["--incumbent", os.fspath(early.model)]
+    for missing, given in (("--incumbent", journal), ("--journal-dir", incumbent)):
+        with pytest.raises(SystemExit) as stopped:
+            main([*arguments, *given])
+        assert stopped.value.code == 2 and missing in capsys.readouterr().err
+    monkeypatch.setattr(cli, "read_incumbent_id", lambda _: OLD)
+    gone = str(tmp_path / "gone")
+    assert main([*arguments, *journal, "--incumbent", gone]) == 2
     said = capsys.readouterr().err
-    assert "without --incumbent" in said and "new ledger" in said
+    assert "No such file or directory" in said and gone in said
+    assert main([*arguments, *journal, *incumbent]) == 2 and "attempt 33 itself" in capsys.readouterr().err
     assert not (tmp_path / "ledger").exists()

@@ -174,6 +174,11 @@ class TestLockedTest:
         assert set(document) == _SHOWN and document["gates"] == {"holdout": True, "cost": True}
         (record,) = _ledger(root).attempts()
         values, cost = record.measures["holdout"], record.measures["cost"]
+        # 공통 코드로 옮기기 앞의 장부와 같은 차례다.
+        assert list(record.measures) == [
+            "layer", "name", "predictions", "confirmed_with", "model_sha256", "criteria_version", "provisional",
+            "holdout", "cost", "failed_conditions", "returns_saved", "judged_on",
+        ]  # fmt: skip
         assert record.passed and record.measures["layer"] == 2 and record.measures["confirmed_with"] == ID
         assert values["m"] == pytest.approx((values["money_t"] + values["added_t"]) / 2)
         # 관문 5는 확인 구간과 홀드아웃의 날을 모두 모은다.

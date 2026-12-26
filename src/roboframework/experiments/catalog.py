@@ -142,6 +142,13 @@ def current_models(sources: CatalogSources) -> dict[str, Any]:
         "why": why,
         "attempt": predictions.entry(number) if number in predictions.numbers else None,
     }
+    lengths = document.get("full_history")
+    if isinstance(lengths, Mapping):
+        # 모든 날로 다시 배운 모델일 때만 있는 칸이다.
+        found["prediction"]["full_history"] = {
+            **{key: lengths.get(key) for key in ("used", "first_day", "compared_days", "checks", "problem")},
+            "rank_correlation": (lengths.get("tested") or {}).get("rank_correlation"),
+        }
     allocation = document.get("allocation")
     if isinstance(allocation, Mapping) and sources.allocations is not None:
         trial = int(allocation["trial"])

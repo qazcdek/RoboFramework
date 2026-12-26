@@ -249,6 +249,16 @@ def _loose_command(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture
+def incumbent(models: dict, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """명령에 줄 시도 33의 인자. 시도 기록은 읽지 않고 이 모델을 시도 33으로 본다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    monkeypatch.setattr(experiments_cli, "read_incumbent_id", lambda _: _experiment_id(models["incumbent"]))
+    return ["--incumbent", os.fspath(models["incumbent"]), "--journal-dir", "journal"]
+
+
 def _experiment_id(folder: Path) -> str:
     return load_experiment_model(folder).experiment.id
 
@@ -386,17 +396,20 @@ class TestConfirm:
         early: StoredDailyMarketData,
         early_dir: Path,
         models: dict,
+        incumbent: list[str],
         tmp_path: Path,
         capsys: pytest.CaptureFixture,
     ) -> None:
-        _runner(early, tmp_path / "here").confirm(models["candidate"])
+        _runner(early, tmp_path / "here", incumbent_id=_experiment_id(models["incumbent"])).confirm(
+            models["candidate"], incumbent=models["incumbent"]
+        )
         settings = tmp_path / "settings.json"
         settings.write_text(_settings().to_json(), encoding="utf-8")
         code = main(
             [
                 "confirm", os.fspath(models["candidate"]), "--settings", os.fspath(settings),
                 "--data-dir", os.fspath(early_dir), "--confirmation-dir", os.fspath(tmp_path / "there"),
-                "--new-ledger",
+                "--new-ledger", *incumbent,
             ]
         )  # fmt: skip
         printed = json.loads(capsys.readouterr().out)
@@ -409,7 +422,7 @@ class TestConfirm:
         assert here["candidate_id"] == there["candidate_id"]
 
     def test_the_portfolio_ledger_refreshes_the_mark_and_is_noted(
-        self, early: StoredDailyMarketData, early_dir: Path, models: dict, tmp_path: Path,
+        self, early: StoredDailyMarketData, early_dir: Path, models: dict, incumbent: list[str], tmp_path: Path,
         capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch,
     ) -> None:  # fmt: skip
         layer2 = ConfirmationLedger(tmp_path / "layer2", record=PortfolioConfirmationAttempt)
@@ -423,7 +436,7 @@ class TestConfirm:
         settings.write_text(_settings().to_json(), encoding="utf-8")
         arguments = [
             "confirm", os.fspath(models["candidate"]), "--settings", os.fspath(settings), "--data-dir",
-            os.fspath(early_dir), "--confirmation-dir", os.fspath(tmp_path / "layer1"), "--new-ledger",
+            os.fspath(early_dir), "--confirmation-dir", os.fspath(tmp_path / "layer1"), "--new-ledger", *incumbent,
             "--portfolio-confirmation-dir", os.fspath(tmp_path / "layer2"),
         ]  # fmt: skip
         # 홀드아웃의 폴더 없이는 표시를 정할 수 없어 시작하지 않는다.
@@ -460,7 +473,7 @@ class TestConfirm:
         assert not mark.exists()
 
     def test_the_command_refuses_unmerged_data_without_counting(
-        self, early_dir: Path, models: dict, tmp_path: Path, capsys: pytest.CaptureFixture
+        self, early_dir: Path, models: dict, incumbent: list[str], tmp_path: Path, capsys: pytest.CaptureFixture
     ) -> None:
         empty = tmp_path / "empty"
         empty.mkdir()
@@ -469,7 +482,7 @@ class TestConfirm:
         code = main(
             [
                 "confirm", os.fspath(models["candidate"]), "--settings", os.fspath(settings),
-                "--data-dir", os.fspath(empty), "--confirmation-dir", os.fspath(tmp_path / "ledger"),
+                "--data-dir", os.fspath(empty), "--confirmation-dir", os.fspath(tmp_path / "ledger"), *incumbent,
             ]
         )  # fmt: skip
         assert code == 2
@@ -564,6 +577,7 @@ class TestRefusedBeforeRecording:
             [
                 "confirm", os.fspath(models["candidate"]), "--settings", os.fspath(tmp_path / "missing.json"),
                 "--data-dir", os.fspath(tmp_path / "no-data"), "--confirmation-dir", os.fspath(ledger),
+                "--incumbent", os.fspath(tmp_path / "no-model"), "--journal-dir", os.fspath(tmp_path / "no-journal"),
             ]
         )  # fmt: skip
         assert code == 2 and "already confirmed at" in capsys.readouterr().err
@@ -685,24 +699,6 @@ def daily_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def daily_model(daily_dir: Path, models: dict, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """날마다의 시세의 열린 구간의 끝으로 학습한 후보.
-
-    @doc: knowledge/semantic/design/Experiments.md#8-테스트
-    """
-    folder = tmp_path_factory.mktemp("daily-model") / "candidate"
-    train_final_model(
-        data=StoredDailyMarketData(daily_dir, end=END),
-        as_of=NOW.date(),
-        experiment=load_experiment_model(models["candidate"]).experiment,
-        settings=_settings(),
-        folder=folder,
-        version="1.0.0",
-    )
-    return folder
-
-
-@pytest.fixture(scope="module")
 def daily_horizons(daily_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> dict:
     """날마다의 시세로 학습한 5일과 20일의 후보와 시도 33.
 
@@ -773,7 +769,7 @@ def test_an_incumbent_with_another_horizon_is_prepared_before_recording(
 
 
 def test_the_command_runs_on_daily_data_from_the_first_trading_day(
-    daily_dir: Path, daily_model: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+    daily_dir: Path, daily_horizons: dict, incumbent: list[str], tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
     """실제 채우기처럼 2016-01-04에 시작하는 시세로 명령을 끝까지 돌리고, 창이 찬 첫날부터 잰다.
 
@@ -783,8 +779,10 @@ def test_the_command_runs_on_daily_data_from_the_first_trading_day(
     settings.write_text(_settings().to_json(), encoding="utf-8")
     code = main(
         [
-            "confirm", os.fspath(daily_model), "--settings", os.fspath(settings),
+            "confirm", os.fspath(daily_horizons["candidate5"]), "--settings", os.fspath(settings),
             "--data-dir", os.fspath(daily_dir), "--confirmation-dir", os.fspath(tmp_path / "ledger"), "--new-ledger",
+            # 이 시세의 열린 구간으로 배운 같은 설정의 시도 33이다.
+            *incumbent, "--incumbent", os.fspath(daily_horizons["incumbent5"]),
         ]
     )  # fmt: skip
     captured = capsys.readouterr()

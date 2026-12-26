@@ -29,7 +29,14 @@ from roboframework.market import Market, require_aware
 
 from .acceptance import AcceptanceCriteria
 from .confirmation_run import pooled_cost_gate, save_returns
-from .counted_run import LocalSession, ProcessSession, require_loader, require_writable_folder, run_recorded
+from .counted_run import (
+    LocalSession,
+    ProcessSession,
+    failure_text,
+    require_loader,
+    require_writable_folder,
+    run_recorded,
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -136,12 +143,16 @@ class LockedRun:
         measure: Callable[..., object],
         arguments: tuple,
         judge: Callable[[Mapping[str, object]], tuple[dict[str, object], tuple[str, ...]]],
-        more: Callable[[Mapping[str, object]], Mapping[str, object]] = lambda _: {},
+        follow: Callable[..., object] | None = None,
+        more: Callable[[Mapping[str, object], object, str | None], Mapping[str, object]] = lambda *_: {},
     ) -> tuple[LockedVerdict, dict[str, object]]:
         """미리 알 수 있는 실패는 적기 전에 거절하고, 준비를 마치면 적은 뒤에만 홀드아웃을 잰다.
 
         prepare(시세, 설정, *arguments, 경계)와 measure(준비한 것)는 모듈의 함수다. 잰 값의 `candidate`가 후보다.
-        judge는 관문 4의 값과 지키지 못한 조건, more는 장부에 더 적을 값을 낸다. 보일 것과 장부의 measures를 준다.
+        judge는 관문 4의 값과 지키지 못한 조건을 낸다. 보일 것과 장부의 measures를 준다.
+
+        follow(준비한 것)는 후보의 수익을 남기고 판정한 뒤에 이어 잰다. more(잰 값, 이어 잰 것, 재지 못한 까닭)는
+        장부에 더 적을 값을 낸다. 이어 재다 실패하거나, 새 프로세스가 죽거나, Ctrl+C로 멈춰도 후보의 판정은 적는다.
         """
         name = candidate.candidate_id
         confirmed = candidate.confirmed_returns
@@ -158,10 +169,11 @@ class LockedRun:
             given = (self.settings.to_json(), *arguments, self.split)
             # 준비는 홀드아웃의 날을 예측하거나 돌리지 않는다. 여기서 실패하면 세지 않는다.
             session = (
-                ProcessSession(self._load_data, prepare, measure, given)
+                ProcessSession(self._load_data, prepare, measure, given, follow)
                 if self._load_data is not None
-                else LocalSession(prepare(self._data, *given), measure)
+                else LocalSession(prepare(self._data, *given), measure, follow)
             )
+            interrupted = False
             started = self._attempt(candidate)
 
             def check() -> None:
@@ -172,6 +184,7 @@ class LockedRun:
                 require_writable_folder(returns.parent)
 
             def finish(found: Mapping[str, object]) -> tuple[HoldoutAttempt, tuple[LockedVerdict, dict[str, object]]]:
+                nonlocal interrupted
                 measured: GateMeasure = found["candidate"]  # type: ignore[assignment]
                 values, failed = judge(found)
                 # 판정을 적기 전에 날마다의 수익을 남긴다. 관문 5는 두 파일로만 잰다.
@@ -181,16 +194,25 @@ class LockedRun:
                     cost = pooled_cost_gate(confirmed, returns, criteria=self.criteria)
                     if not cost["passed"]:
                         failed = ("cost",)
+                followed, problem = None, None
+                if follow is not None:
+                    try:
+                        followed = session.follow()
+                    except BaseException as error:  # noqa: BLE001 - 한 번뿐인 후보의 판정을 잃지 않는다
+                        interrupted = isinstance(error, KeyboardInterrupt)
+                        problem = failure_text(error)
                 measures = {
                     "layer": candidate.layer,
-                    **candidate.facts,
+                    **{key: value for key, value in candidate.facts.items() if key != "provisional"},
                     "model_sha256": candidate.model_sha256,
                     "criteria_version": self.criteria.version,
+                    # 공통 코드로 옮기기 앞의 장부와 같은 차례다.
+                    **{key: value for key, value in candidate.facts.items() if key == "provisional"},
                     "holdout": values,
                     "cost": cost,
                     "failed_conditions": list(failed),
                     "returns_saved": saved,
-                    **more(found),
+                    **more(found, followed, problem),
                     "judged_on": self._clock().astimezone(Market.KR.timezone).date().isoformat(),
                 }
                 verdict = LockedVerdict(
@@ -207,9 +229,17 @@ class LockedRun:
                 )
                 return finished, (verdict, measures)
 
-            return run_recorded(
-                self.ledger, session, started, finish, check=check, name=f"the locked test of {name}"
-            )
+            try:
+                shown = run_recorded(
+                    self.ledger, session, started, finish, check=check, name=f"the locked test of {name}"
+                )
+            finally:
+                if follow is not None:
+                    # 후보를 판정하다 실패했으면 이어 재던 프로세스가 남아 있다.
+                    session.stop()
+            if interrupted:
+                raise KeyboardInterrupt
+            return shown
 
     def _prepare_folder(self) -> None:
         """장부의 기록이 하나도 없으면 새로 만든다고 밝혔을 때만 쓴다. 잘못 친 경로에서 횟수를 처음부터 세지 않게 한다."""

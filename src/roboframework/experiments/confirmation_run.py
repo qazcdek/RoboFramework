@@ -329,6 +329,8 @@ class ConfirmationRunner:
                 raise ValueError(
                     f"the incumbent is experiment {other.experiment.id}, not attempt 33 ({self._incumbent_id})"
                 )
+            if experiment.id == self._incumbent_id:
+                raise ValueError("the candidate is attempt 33 itself")
             incumbent_record = {"experiment_id": other.experiment.id, "model_sha256": folder_sha256(incumbent)}
             del other
         period = model.manifest.training_period

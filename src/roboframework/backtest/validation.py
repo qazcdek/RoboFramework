@@ -244,6 +244,17 @@ _LIVE_VERSION = "1.0.0"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TrainingHistory:
+    """학습에만 쓰는 긴 시세와 배우기 시작하는 날. 예측과 고르는 날은 따로 준 시세로 한다.
+
+    @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
+    """
+
+    data: DailyMarketData
+    first_day: date
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class TrancheTarget:
     """몫 하나가 고른 날과 그 목표 비중.
 
@@ -275,8 +286,11 @@ def make_live_targets(
     close_day: date,
     experiment: Experiment,
     settings: ResearchSettings,
+    history: TrainingHistory | None = None,
 ) -> LiveTargets:
     """결정하는 날까지의 시세로 학습하고, 몫마다 고르는 날을 예측해 계좌의 목표 비중을 낸다.
+
+    history를 주면 마지막 training_days일이 아니라 그 시세의 첫날부터 모두 배운다.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
@@ -295,12 +309,16 @@ def make_live_targets(
         raise ValueError(
             f"training needs {needed} trading days up to {close_day}, got {len(trading_days)}"
         )
-    start = trading_days[-experiment.training_days]
     schedule = make_schedule(experiment.horizon_days, settings)
     choice_days = sorted(set(schedule.choice_days(trading_days)))
     with tempfile.TemporaryDirectory(prefix="roboframework-models-") as directory:
         folder = Path(directory) / "live"
-        save_experiment_model(_fit(past, experiment, start, close_day, _LIVE_VERSION), folder)
+        if history is None:
+            model = _fit(past, experiment, trading_days[-experiment.training_days], close_day, _LIVE_VERSION)
+        else:
+            model = _fit_all(history, experiment, _all_days(history, experiment, close_day), _LIVE_VERSION)
+        save_experiment_model(model, folder)
+        del model
         table = _to_table(experiment, predict_days(load_experiment_model(folder), past, choice_days))
     strategies = make_strategies(table, experiment.horizon_days, settings)
     tranches = []
@@ -341,8 +359,11 @@ def predict_forward(
     last: date,
     retrain_days: int = 20,
     models_dir: str | os.PathLike[str] | None = None,
+    history: TrainingHistory | None = None,
 ) -> ForwardPredictions:
     """first부터 last까지 날마다, 그날보다 정답까지의 날 이상 앞에서 끝난 학습으로 예측한다.
+
+    history를 주면 구간마다 그 시세의 첫날부터 모두 배운다.
 
     @doc: knowledge/semantic/design/Backtest.md#63-run_walk_forward
     """
@@ -368,11 +389,20 @@ def predict_forward(
         for block in range(start, len(trading_days), retrain_days):
             # 구간의 첫날보다 A일 앞에서 끝난 학습이라, 구간의 모든 날이 배우지 않은 날이다.
             end = block - experiment.answer_days
-            training = (trading_days[end - experiment.training_days + 1], trading_days[end])
+            training = (
+                (trading_days[end - experiment.training_days + 1], trading_days[end])
+                if history is None
+                else _all_days(history, experiment, trading_days[end])
+            )
             name = f"{key}-{training[0].isoformat()}-{training[1].isoformat()}"
             folder = Path(models_dir if models_dir is not None else directory) / name
             if not folder.is_dir():
-                save_experiment_model(_fit(past, experiment, *training, _LIVE_VERSION), folder)
+                if history is None:
+                    model = _fit(past, experiment, *training, _LIVE_VERSION)
+                else:
+                    model = _fit_all(history, experiment, training, _LIVE_VERSION)
+                save_experiment_model(model, folder)
+                del model
             days = list(trading_days[block : block + retrain_days])
             predicted |= predict_days(load_experiment_model(folder), past, days)
             model_days.update(dict.fromkeys(days, training[1]))
@@ -476,11 +506,41 @@ def _train(
     save_experiment_model(model, folder)
 
 
-def _fit(
-    data: PastMarketData, experiment: Experiment, start: date, end: date, version: str
+def _all_days(history: TrainingHistory, experiment: Experiment, end: date) -> tuple[date, date]:
+    """history의 첫날부터 통계량의 창이 찬 날과 end. 시험한 길이보다 짧거나 첫날의 자료가 없으면 ValueError."""
+    days = PastMarketData(history.data, end).trading_days()
+    first = bisect_left(days, history.first_day)
+    if first == len(days) or days[first] != history.first_day or days[-1] != end:
+        raise ValueError(f"the training history does not have both {history.first_day} and {end}")
+    start = first + experiment.window - 1
+    if len(days) - start < experiment.training_days:
+        raise ValueError(
+            f"the training history from {history.first_day} to {end} has fewer than the "
+            f"{experiment.training_days} training days of the experiment"
+        )
+    return days[start], end
+
+
+def _fit_all(
+    history: TrainingHistory, experiment: Experiment, training: tuple[date, date], version: str
 ) -> ExperimentModel:
+    past = PastMarketData(history.data, training[1])
+    days = past.trading_days()
+    return _fit(past, experiment, *training, version, day_count=len(days) - bisect_left(days, training[0]))
+
+
+def _fit(
+    data: PastMarketData,
+    experiment: Experiment,
+    start: date,
+    end: date,
+    version: str,
+    *,
+    day_count: int | None = None,
+) -> ExperimentModel:
+    """day_count는 학습할 거래일 수. 주지 않으면 실험의 training_days다."""
     past = PastMarketData(data, end)
-    length = experiment.training_days + experiment.window - 1
+    length = (day_count or experiment.training_days) + experiment.window - 1
     return train_experiment(
         experiment,
         past.trading_days()[-length:],

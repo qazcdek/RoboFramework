@@ -17,6 +17,7 @@ from roboframework.backtest import (
     PastMarketData,
     PredictionTable,
     ResearchSettings,
+    TrainingHistory,
     decide_allocation_day,
     predict_forward,
     run_benchmark,
@@ -115,8 +116,11 @@ def allocation_parts(
     retrain_days: int,
     trial_count: int,
     models_dir: str | PathLike[str] | None = None,
+    history: TrainingHistory | None = None,
 ) -> LiveAllocation:
     """roll_start부터 워크포워드로 예측해 포트폴리오들을 굴리고, close_day 장 마감에 정책으로 정한다.
+
+    history를 주면 예측의 모델이 그 시세의 첫날부터 모두 배운다.
 
     @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
     """
@@ -140,6 +144,7 @@ def allocation_parts(
             last=close_day,
             retrain_days=retrain_days,
             models_dir=models_dir,
+            history=history,
         )
     except ValueError as error:
         raise InputsUnavailable(str(error)) from error

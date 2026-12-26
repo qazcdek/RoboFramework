@@ -45,13 +45,21 @@ class LocalSession:
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
 
-    def __init__(self, prepared: object, measure: Callable[..., Any]) -> None:
+    def __init__(
+        self, prepared: object, measure: Callable[..., Any], follow: Callable[[Any], object] | None = None
+    ) -> None:
         self._prepared = prepared
         self._measure = measure
+        self._follow = follow
 
     def measure(self, *arguments: object) -> Any:
         """준비한 것을 잰다."""
         return self._measure(self._prepared, *arguments)
+
+    def follow(self) -> Any:
+        """measure 뒤에 이어 잴 것을 잰다."""
+        assert self._follow is not None
+        return self._follow(self._prepared)
 
     def stop(self) -> None:
         """끝낼 것이 없다."""
@@ -61,7 +69,8 @@ class ProcessSession:
     """새 프로세스에서 준비하고, 부른 쪽이 장부에 적은 뒤에 재라고 하면 잰다.
 
     prepare(시세, *arguments)와 measure(준비한 것, *measure의 인자)는 모듈의 함수여야 한다. 준비가 실패하거나
-    준비를 마치기 전에 죽으면 ValueError라 세지 않는다.
+    준비를 마치기 전에 죽으면 ValueError라 세지 않는다. follow(준비한 것)를 주면 measure의 값을 보낸 뒤 이어서 재고,
+    부른 쪽은 follow로 받는다. 이어 재다 죽어도 먼저 받은 값은 남는다.
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
@@ -72,10 +81,12 @@ class ProcessSession:
         prepare: Callable[..., object],
         measure: Callable[..., object],
         arguments: tuple,
+        follow: Callable[[Any], object] | None = None,
     ) -> None:
+        self._follows = follow is not None
         context = multiprocessing.get_context("spawn")
         self._connection, child = context.Pipe(duplex=True)
-        self._process = context.Process(target=_run_in_process, args=(child, load_data, prepare, measure, *arguments))
+        self._process = context.Process(target=_run_in_process, args=(child, load_data, prepare, measure, follow, *arguments))
         try:
             self._process.start()
             child.close()
@@ -96,8 +107,18 @@ class ProcessSession:
 
     def measure(self, *arguments: object) -> Any:
         """재라고 하고 값을 받는다. 프로세스가 죽거나 실패하면 까닭의 글을 담은 예외다."""
+        return self._receive(("go", arguments), is_last=not self._follows)
+
+    def follow(self) -> Any:
+        """measure 뒤에 이어 잰 값을 받는다. 실패는 measure와 같다."""
+        return self._receive(None, is_last=True)
+
+    def _receive(self, message: object, *, is_last: bool) -> Any:
+        # 이어 잴 것이 남았으면 프로세스와 통로를 그대로 둔다.
+        keeps = False
         try:
-            self._connection.send(("go", arguments))
+            if message is not None:
+                self._connection.send(message)
             try:
                 kind, value = self._connection.recv()
             except EOFError:
@@ -105,12 +126,15 @@ class ProcessSession:
                 raise _ProcessFailure(
                     f"the confirmation process ended without a result, exit code {self._process.exitcode}"
                 ) from None
-            self._process.join()
+            keeps = kind == "result" and not is_last
+            if not keeps:
+                self._process.join()
         except KeyboardInterrupt:
             self._process.terminate()
             raise
         finally:
-            self._connection.close()
+            if not keeps:
+                self._connection.close()
         if kind != "result":
             raise _ProcessFailure(value)
         return value
@@ -243,10 +267,8 @@ def run_recorded[V](
         finished, verdict = judge(session.measure(*arguments))
     except KeyboardInterrupt:
         interrupted = True
-    except _ProcessFailure as error:
-        failure = error.text
     except BaseException as error:  # noqa: BLE001 - 모델이 만든 예외도 실패로 적는다
-        failure = describe_error(error)
+        failure = failure_text(error)
     if interrupted:
         raise KeyboardInterrupt
     if finished is None:
@@ -268,6 +290,14 @@ def describe_error(error: BaseException) -> str:
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def failure_text(error: BaseException) -> str:
+    """재다 난 예외를 장부에 적을 글로 바꾼다.
+
+    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+    """
+    return error.text if isinstance(error, _ProcessFailure) else describe_error(error)
+
+
 class _ProcessFailure(Exception):
     def __init__(self, text: str) -> None:
         super().__init__(text)
@@ -279,6 +309,7 @@ def _run_in_process(
     load_data: Callable[[], object],
     prepare: Callable[..., object],
     measure: Callable[..., object],
+    follow: Callable[[Any], object] | None,
     *arguments: object,
 ) -> None:
     threading.Thread(target=_exit_with_parent, daemon=True).start()
@@ -296,6 +327,13 @@ def _run_in_process(
         return
     try:
         message: tuple[str, object] = ("result", measure(prepared, *values))
+    except BaseException as error:  # noqa: BLE001 - 모델이 만든 예외도 글로만 보낸다
+        message = ("error", describe_error(error))
+    connection.send(message)
+    if follow is None or message[0] == "error":
+        return
+    try:
+        message = ("result", follow(prepared))
     except BaseException as error:  # noqa: BLE001 - 모델이 만든 예외도 글로만 보낸다
         message = ("error", describe_error(error))
     connection.send(message)

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from roboframework.backtest import ForwardPredictions, predict_forward
+from roboframework.backtest import ForwardPredictions, TrainingHistory, predict_forward
 from roboframework.backtest import validation
 
 
@@ -59,6 +59,15 @@ class TestPredictForward:
         arguments = {"data": data, "experiment": experiment(), "first": days[100], "last": days[125]}
         first = predict_forward(**arguments, retrain_days=10, models_dir=tmp_path)
         assert len([path for path in tmp_path.iterdir() if path.is_dir()]) == 3
+
+        # 모든 날로 배운 구간의 모델은 다른 폴더에 두고, 학습이 끝나는 날과 예측하는 날은 같다.
+        full = predict_forward(
+            **arguments, retrain_days=10, models_dir=tmp_path,
+            history=TrainingHistory(data=data, first_day=days[0]),
+        )  # fmt: skip
+        assert full.model_days == first.model_days and sorted(full.predictions.days) == sorted(first.predictions.days)
+        assert full.predictions.fingerprint != first.predictions.fingerprint
+        assert len([path for path in tmp_path.iterdir() if path.is_dir()]) == 6
 
         def refuse(*_: object) -> None:
             raise AssertionError("a saved model was trained again")

@@ -308,6 +308,14 @@ class TestCurrentModels:
         assert found["allocation"]["trial"] == trial and found["allocation"]["attempt"]["kind"] == "allocation"
         assert found["allocation_mismatch"] is False
         assert current_models(world.sources(allocation_trial=trial + 5))["allocation_mismatch"] is True
+        assert "full_history" not in found["prediction"]
+        # 모든 날로 다시 배운 날에만 두 길이의 견줌이 보인다. 견줌을 마친 뒤에는 상관이 없다.
+        path = world.root / "targets" / "2026-12-29.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        shown = {"used": "full", "first_day": "2016-01-04", "compared_days": 3, "checks": [], "problem": None}
+        for tested, value in (({"target": {}, "rank_correlation": {"value": 0.6}}, {"value": 0.6}), (None, None)):
+            path.write_text(json.dumps(document | {"full_history": shown | {"early_data": {}, "tested": tested}}))
+            assert current_models(world.sources())["prediction"]["full_history"] == shown | {"rank_correlation": value}
         assert current_models(world.sources(targets=None))["reason"] == "the targets folder is not known"
         (world.root / "targets" / "2026-12-30.json").write_text("{", encoding="utf-8")
         assert "cannot read" in current_models(world.sources())["reason"]

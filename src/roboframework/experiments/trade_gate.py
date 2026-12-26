@@ -109,7 +109,7 @@ def refresh_from_ledgers(
     try:
         tests = HoldoutLedger(holdout, limit=1).attempts()
         accepted = {
-            name: _accepted(ledger, tests, layer=layer, version=version)
+            name: accepted_candidates(ledger, tests, layer=layer, version=version)
             for name, ledger, layer, version in (
                 ("layer1", ConfirmationLedger(layer1), 1, criteria.version),
                 ("layer2", ConfirmationLedger(layer2, record=PortfolioConfirmationAttempt), 2, portfolio_criteria.version),
@@ -132,10 +132,13 @@ def refresh_from_ledgers(
     return True
 
 
-def _accepted(
+def accepted_candidates(
     ledger: ConfirmationLedger, tests: Sequence[HoldoutAttempt], *, layer: int, version: int
 ) -> list[str]:
-    """이 층에서 지금 판의 확인을 지나고 관문 5까지 합격한 후보 ID."""
+    """이 층에서 지금 판의 확인을 지나고 관문 5까지 합격한 후보 ID.
+
+    @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
+    """
     confirmed = {
         item.candidate_id
         for item in ledger.attempts()

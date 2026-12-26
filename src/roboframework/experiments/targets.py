@@ -18,8 +18,10 @@ from roboframework.backtest import (
     DailyMarketData,
     LiveTargets,
     MissingAdjustedError,
+    PastMarketData,
     PredictionTable,
     ResearchSettings,
+    TrainingHistory,
     make_live_targets,
 )
 from roboframework.market import Currency, Instrument, require_aware
@@ -30,9 +32,20 @@ from roboframework.models import (
     experiment_to_json,
 )
 from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE
+from roboframework.storage.files import StorageError
 
 from .allocation import AllocationSetting, is_allocation_document
 from .exploration_slot import AccountDays, AccountDaysBook, ExplorationBook
+from .full_history import (
+    FullHistory,
+    LengthBook,
+    LengthRecord,
+    compared_days,
+    last_rank_correlation,
+    read_target,
+    require_eligible,
+    run_due_checks,
+)
 from .grpo import POLICY_FOLDER, fold_folder
 from .journal import Attempt, AttemptStatus, ExperimentJournal, early_data_message, quarter_at
 from .live_allocation import (
@@ -114,9 +127,16 @@ class ChosenAttempt:
 
 
 def choose_attempt(
-    journal: ExperimentJournal, settings: ResearchSettings, day: date, number: int | None = None
+    journal: ExperimentJournal,
+    settings: ResearchSettings,
+    day: date,
+    number: int | None = None,
+    *,
+    allows_early_data: bool = False,
 ) -> ChosenAttempt:
     """순위 1위나 고른 번호의 시도. 쓸 수 없으면 TargetsRefused.
+
+    allows_early_data는 2020년 앞의 날을 쓴 시도도 번호로 고르게 한다. 부르는 쪽이 1층 합격을 본다.
 
     @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
     """
@@ -124,7 +144,7 @@ def choose_attempt(
         attempt, quarter = _top_attempt(journal, settings, day)
         chosen_by = "ranking"
     else:
-        attempt, quarter = _numbered_attempt(journal, settings, number), None
+        attempt, quarter = _numbered_attempt(journal, settings, number, allows_early_data), None
         chosen_by = "user"
     if attempt.members or attempt.is_portfolio_trial or attempt.is_allocation_trial:
         raise TargetsRefused(
@@ -367,13 +387,17 @@ def make_daily_targets(
     retrain_days: int = DEFAULT_RETRAIN_DAYS,
     models_dir: str | os.PathLike[str] | None = None,
     calendar: TradingCalendar | None = None,
+    full_history: FullHistory | None = None,
 ) -> dict[str, object]:
     """그날 목표를 만들어 파일로 두고 내용을 돌려준다. 이미 있으면 그것을 돌려준다.
 
     allocation(운용 시도 번호)을 주면 그 시도의 정책으로 포트폴리오의 비중과 현금을 정한다.
+    full_history를 주면 1층에 합격한 number의 설정을 2016년부터의 모든 날로 다시 배워 쓴다.
 
     @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
     """
+    if full_history is not None and number is None:
+        raise ValueError("the full history needs the number of the accepted attempt")
     saved = book.read(day)
     if saved is not None:
         wanted = {
@@ -393,8 +417,14 @@ def make_daily_targets(
                 f"the targets of {day} were made with allocation attempt {made_with}, not {allocation}; "
                 f"move {book.path(day)} away to make them again"
             )
+        if full_history is not None and "full_history" not in saved:
+            raise ValueError(
+                f"the targets of {day} were made without the full history; "
+                f"move {book.path(day)} away to make them again"
+            )
         return saved
-    chosen = choose_attempt(journal, settings, day, number)
+    chosen = choose_attempt(journal, settings, day, number, allows_early_data=full_history is not None)
+    lengths = None if full_history is None else _open_lengths(full_history, chosen, settings, book)
     policy = None
     if allocation is not None:
         if allocations is None:
@@ -411,6 +441,7 @@ def make_daily_targets(
             close_day,
             experiment_to_json(chosen.experiment),
             settings.to_json(),
+            lengths,
         )
     else:
         work = partial(
@@ -427,6 +458,7 @@ def make_daily_targets(
             retrain_days=retrain_days,
             trial_count=journal.count(),
             models_dir=None if models_dir is None else str(models_dir),
+            lengths=lengths,
         )
     outcome = _run_process(work)
     if isinstance(outcome, TargetsRefused):
@@ -447,10 +479,99 @@ def make_daily_targets(
                 **explored,
             },
         }
+    if lengths is not None:
+        outcome = _save_lengths(book, day, chosen, lengths, outcome)
     created_at = require_aware((clock or (lambda: datetime.now(UTC)))(), "clock")
     document = _document(day, chosen, settings, outcome, created_at)
     book.write(day, document)
     return document
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Lengths:
+    """새 프로세스에 넘기는, 모든 날로 다시 배울 때의 것: 긴 시세를 여는 함수, 배우기 시작하는 날, 지금까지의 기록."""
+
+    load_data: LoadQuotes
+    first_day: date
+    record: LengthRecord
+
+
+def _open_lengths(
+    full: FullHistory, chosen: ChosenAttempt, settings: ResearchSettings, book: TargetsBook
+) -> _Lengths:
+    """1층의 자격을 보고 두 길이의 기록을 읽는다. 어느 쪽이든 모르면 목표를 내지 않는다."""
+    try:
+        require_eligible(full, chosen.experiment, settings)
+    except (OSError, StorageError, ValueError) as error:
+        raise TargetsRefused(RefusalReason.NO_ATTEMPT, str(error)) from None
+    try:
+        # 읽지 못하면 이미 시험한 길이로 돌아갔는지 알 수 없다.
+        record = LengthBook(book.directory).read(chosen.experiment.id)
+    except (OSError, ValueError) as error:
+        raise TargetsRefused(RefusalReason.FAILED, str(error)) from None
+    return _Lengths(load_data=full.load_data, first_day=full.first_day, record=record)
+
+
+def _with_lengths(
+    data: DailyMarketData,
+    close_day: date,
+    settings: ResearchSettings,
+    lengths: _Lengths | None,
+    make: Callable[[TrainingHistory | None], tuple[dict[str, object], PredictionTable]],
+) -> dict[str, object]:
+    """make로 목표를 만든다. lengths가 있으면 긴 모델로 만들고, 견주는 동안 시험한 길이의 목표도 함께 적는다."""
+    if lengths is None:
+        return make(None)[0]
+    record, problems = lengths.record, []
+    try:
+        record = run_due_checks(data, record, settings)
+    except Exception as error:  # noqa: BLE001 - 견줌은 기록이라, 실패해도 그날의 목표는 낸다. 다음 날 다시 한다
+        problems.append(_describe(error))
+    early = tested = None
+    if record.is_reverted:
+        parts, _ = make(None)
+    else:
+        history = _open_quotes(lengths.load_data, close_day)
+        early = getattr(history, "early_data", None)
+        # 한 번 감싼 시세를 함께 써, 구간마다 다시 읽지 않는다.
+        history = PastMarketData(history, close_day)
+        parts, table = make(TrainingHistory(data=history, first_day=lengths.first_day))
+        if record.is_comparing:
+            try:
+                other, other_table = make(None)
+                tested = {"target": other["target"], "rank_correlation": last_rank_correlation(table, other_table)}
+            except Exception as error:  # noqa: BLE001 - 견줄 목표를 못 내도 매매할 목표는 낸다
+                problems.append(_describe(error))
+    return parts | {
+        "full_history": {
+            "used": "tested" if record.is_reverted else "full",
+            "first_day": lengths.first_day.isoformat(),
+            "early_data": None if early is None else early.to_document(),
+            "compared_days": len(compared_days(record, data.trading_days())),
+            "checks": [check.to_document() for check in record.checks],
+            "tested": tested,
+            "problem": "; ".join(problems) or None,
+        }
+    }
+
+
+def _save_lengths(
+    book: TargetsBook, day: date, chosen: ChosenAttempt, lengths: _Lengths, outcome: dict[str, object]
+) -> dict[str, object]:
+    """그날의 두 목표와 새로 끝낸 견줌을 기록에 더한다. 쓰지 못해도 목표를 막지 않고 까닭만 적는다."""
+    found: dict = outcome["full_history"]  # type: ignore[assignment]
+    record = lengths.record.with_checks(found["checks"])
+    if found["tested"] is not None:
+        pair = (read_target(outcome["target"]), read_target(found["tested"]["target"]))  # type: ignore[arg-type]
+        record = replace(record, days={**record.days, day: pair})
+    if record == lengths.record:
+        return outcome
+    try:
+        LengthBook(book.directory).write(chosen.experiment.id, record)
+    except (OSError, ValueError) as error:
+        problem = "; ".join(item for item in (found["problem"], _describe(error)) if item)
+        return outcome | {"full_history": {**found, "problem": problem}}
+    return outcome
 
 
 def _save_days(book: TargetsBook, outcome: dict[str, object]) -> dict[str, object]:
@@ -515,23 +636,33 @@ def _calendar_close(
 
 
 def _make_in_process(
-    load_data: LoadQuotes, day: date, close_day: date, experiment: str, settings: str
+    load_data: LoadQuotes,
+    day: date,
+    close_day: date,
+    experiment: str,
+    settings: str,
+    lengths: _Lengths | None = None,
 ) -> dict[str, object] | TargetsRefused:
     """시세를 열어 그날 원주가가 있는지 보고 목표를 낸다. 읽기 전용 매핑은 넘길 수 없어 글로 바꾼다."""
     try:
         data = _open_quotes(load_data, close_day)
         find_close_day(day, [close_day], data.trading_days(), close_day)
         check_adjusted_coverage(data, close_day)
+        research = ResearchSettings.from_json(settings)
+
+        def make(history: TrainingHistory | None) -> tuple[dict[str, object], PredictionTable]:
+            found = make_live_targets(
+                data=data,
+                close_day=close_day,
+                experiment=experiment_from_json(experiment),
+                settings=research,
+                history=history,
+            )
+            return _live_parts(found), found.predictions
+
+        return _with_lengths(data, close_day, research, lengths, make)
     except TargetsRefused as refused:
         return refused
-    return _live_parts(
-        make_live_targets(
-            data=data,
-            close_day=close_day,
-            experiment=experiment_from_json(experiment),
-            settings=ResearchSettings.from_json(settings),
-        )
-    )
 
 
 def _allocate_in_process(
@@ -548,6 +679,7 @@ def _allocate_in_process(
     retrain_days: int,
     trial_count: int,
     models_dir: str | None,
+    lengths: _Lengths | None = None,
 ) -> dict[str, object] | TargetsRefused:
     """정책을 읽고 시세를 열어 굴린 뒤 그날의 목표를 글로 낸다. 정책이나 입력이 없으면 거부를 돌려준다."""
     chosen = AllocationSetting.from_document(json.loads(setting))
@@ -559,24 +691,30 @@ def _allocate_in_process(
         data = _open_quotes(load_data, close_day)
         find_close_day(day, [close_day], data.trading_days(), close_day)
         check_adjusted_coverage(data, close_day)
-        found = allocation_parts(
-            data=data,
-            close_day=close_day,
-            experiment=experiment_from_json(experiment),
-            experiment_id=experiment_id,
-            settings=ResearchSettings.from_json(settings),
-            setting=chosen,
-            rule=rule,
-            roll_start=roll_start,
-            retrain_days=retrain_days,
-            trial_count=trial_count,
-            models_dir=models_dir,
-        )
+        research = ResearchSettings.from_json(settings)
+
+        def make(history: TrainingHistory | None) -> tuple[dict[str, object], PredictionTable]:
+            found = allocation_parts(
+                data=data,
+                close_day=close_day,
+                experiment=experiment_from_json(experiment),
+                experiment_id=experiment_id,
+                settings=research,
+                setting=chosen,
+                rule=rule,
+                roll_start=roll_start,
+                retrain_days=retrain_days,
+                trial_count=trial_count,
+                models_dir=models_dir,
+                history=history,
+            )
+            return _allocation_parts(found, chosen), found.predictions
+
+        return _with_lengths(data, close_day, research, lengths, make)
     except TargetsRefused as refused:
         return refused
     except InputsUnavailable as missing:
         return TargetsRefused(RefusalReason.NO_INPUTS, str(missing))
-    return _allocation_parts(found, chosen)
 
 
 def _allocation_parts(found: LiveAllocation, setting: AllocationSetting) -> dict[str, object]:
@@ -688,7 +826,7 @@ def _top_attempt(
 
 
 def _numbered_attempt(
-    journal: ExperimentJournal, settings: ResearchSettings, number: int
+    journal: ExperimentJournal, settings: ResearchSettings, number: int, allows_early_data: bool
 ) -> Attempt:
     if isinstance(number, bool) or not isinstance(number, int):
         raise TypeError(f"number must be int, got {type(number).__name__}")
@@ -701,7 +839,7 @@ def _numbered_attempt(
         raise TargetsRefused(
             RefusalReason.NO_ATTEMPT, f"attempt {number} was run with other research settings"
         )
-    if attempt.early_data is not None:
+    if attempt.early_data is not None and not allows_early_data:
         raise TargetsRefused(RefusalReason.NO_ATTEMPT, early_data_message(attempt, "for the day's targets"))
     return attempt
 

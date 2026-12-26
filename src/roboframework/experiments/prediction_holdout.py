@@ -121,8 +121,8 @@ class PredictionHoldoutRunner:
             }  # fmt: skip
             return values | days, failed
 
-        def compare(found: Mapping[str, object]) -> dict[str, object]:
-            values = _difference(found, experiment.answer_days)
+        def compare(found: Mapping[str, object], other: object, problem: str | None) -> dict[str, object]:
+            values = _difference(found["candidate"], other, problem, experiment.answer_days)  # type: ignore[arg-type]
             failed = replacement_failures(
                 confirmation_t=confirmation_t,
                 holdout_mean=values["difference_mean"],  # type: ignore[arg-type]
@@ -150,7 +150,8 @@ class PredictionHoldoutRunner:
             ),
             prepare=prepare_prediction,
             measure=measure_prediction,
-            arguments=(os.fspath(folder), os.fspath(incumbent)),
+            follow=measure_incumbent,
+            arguments=((os.fspath(folder), model_sha256), (os.fspath(incumbent), other_sha256)),
             judge=judge_candidate,
             more=compare,
         )
@@ -186,19 +187,31 @@ class PreparedPrediction:
     split: HoldoutSplit
     model: ExperimentModel
     incumbent: ExperimentModel
+    # 읽는 사이에 바뀐 폴더. 장부에 적은 해시와 잴 모델이 다르다는 뜻이라 재지 않고 실패로 적는다.
+    changed: tuple[str, ...] = ()
 
 
 def prepare_prediction(
-    data: DailyMarketData, settings_json: str, folder: str, incumbent: str, split: HoldoutSplit
+    data: DailyMarketData,
+    settings_json: str,
+    candidate: tuple[str, str],
+    incumbent: tuple[str, str],
+    split: HoldoutSplit,
 ) -> PreparedPrediction:
     """시세와 두 모델을 열고, 창과 지수가 다 있는지와 열린 구간의 마지막 날을 예측할 수 있는지만 본다.
+
+    candidate와 incumbent는 모델의 폴더와, 부른 쪽이 검사한 그 폴더의 해시다. 정답이 나올 날도 하루는 있어야 한다.
 
     @doc: knowledge/semantic/design/Experiments.md#920-1층의-잠근-시험과-비용-견딤
     """
     settings = ResearchSettings.from_json(settings_json)
     visible = holdout_data(data, split)
     days = visible.trading_days()
-    models = [load_experiment_model(item) for item in (folder, incumbent)]
+    models = [load_experiment_model(folder) for folder, _ in (candidate, incumbent)]
+    changed = tuple(folder for folder, sha256 in (candidate, incumbent) if folder_sha256(folder) != sha256)
+    answer_days = max(model.experiment.answer_days for model in models)
+    if days.index(split.holdout_start) + answer_days >= len(days):
+        raise ValueError(f"no day of the holdout has its answer by {split.holdout_end}: it takes {answer_days} trading days")
     for name, model in zip(("the candidate", "the incumbent"), models, strict=True):
         experiment = model.experiment
         first = _days(visible, model, settings, split)[0]
@@ -216,22 +229,29 @@ def prepare_prediction(
         opened = PastMarketData(visible, split.open_end)
         if not any(predict_table(model, opened, opened.trading_days()[-1:]).days.values()):
             raise ValueError(f"{name} predicts no stock on {split.open_end}")
-    return PreparedPrediction(data=visible, settings=settings, split=split, model=models[0], incumbent=models[1])
+    return PreparedPrediction(
+        data=visible, settings=settings, split=split, model=models[0], incumbent=models[1], changed=changed
+    )
 
 
 def measure_prediction(prepared: PreparedPrediction) -> dict[str, object]:
-    """홀드아웃을 예측하고 후보와 시도 33을 돌린다. 장부에 적은 뒤에만 부른다.
+    """홀드아웃을 예측하고 후보를 돌린다. 장부에 적은 뒤에만 부른다.
 
-    시도 33을 재다 실패하면 후보의 값은 그대로 주고 까닭을 incumbent_error에 담는다.
+    두 모델 가운데 하나라도 읽는 사이에 폴더가 바뀌었으면 재지 않고 ValueError다.
 
     @doc: knowledge/semantic/design/Experiments.md#920-1층의-잠근-시험과-비용-견딤
     """
-    found: dict[str, object] = {"candidate": _measure(prepared, prepared.model), "incumbent": None, "incumbent_error": None}
-    try:
-        found["incumbent"] = _measure(prepared, prepared.incumbent)
-    except Exception as error:  # noqa: BLE001 - 후보의 한 번뿐인 시험을 견줄 대상 때문에 잃지 않는다
-        found["incumbent_error"] = describe_error(error)
-    return found
+    if prepared.changed:
+        raise ValueError(f"the model folder changed after it was checked: {', '.join(prepared.changed)}")
+    return {"candidate": _measure(prepared, prepared.model)}
+
+
+def measure_incumbent(prepared: PreparedPrediction) -> GateMeasure:
+    """시도 33을 후보와 같은 날로 돌린다. 후보의 수익을 남기고 판정한 뒤에 부른다.
+
+    @doc: knowledge/semantic/design/Experiments.md#920-1층의-잠근-시험과-비용-견딤
+    """
+    return _measure(prepared, prepared.incumbent)
 
 
 def _measure(prepared: PreparedPrediction, model: ExperimentModel) -> GateMeasure:
@@ -252,14 +272,15 @@ def _days(data: PastMarketData, model: ExperimentModel, settings: ResearchSettin
     )
 
 
-def _difference(found: Mapping[str, object], answer_days: int) -> dict[str, object]:
+def _difference(
+    candidate: GateMeasure, incumbent: GateMeasure | None, problem: str | None, answer_days: int
+) -> dict[str, object]:
     """홀드아웃에서 후보와 시도 33의 날마다 시장 영향을 뺀 수익의 차이. 33을 재지 못했으면 값이 None이다."""
     values: dict[str, object] = {"sharpe": None, "difference_mean": None, "difference_t": None}
-    incumbent: GateMeasure | None = found["incumbent"]  # type: ignore[assignment]
     if incumbent is None:
-        return values | {"error": found["incumbent_error"]}
+        return values | {"error": problem}
     try:
-        one, other = adjusted_returns(found["candidate"]), adjusted_returns(incumbent)  # type: ignore[arg-type]
+        one, other = adjusted_returns(candidate), adjusted_returns(incumbent)
         return {
             "sharpe": seed_sharpes(incumbent.seed_returns, incumbent.benchmark).mean,
             "difference_mean": statistics.fmean(one[day] - other[day] for day in one.keys() & other.keys()),

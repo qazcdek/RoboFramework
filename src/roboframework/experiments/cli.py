@@ -79,6 +79,7 @@ from .homework import (
     summarize_week,
     week_of,
 )
+from .full_history import FULL_HISTORY_FIRST_DAY, FullHistory
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .live_allocation import DEFAULT_RETRAIN_DAYS, DEFAULT_ROLL_START, PolicyUnusable
 from .policy_test import DEFAULT_SEED_COUNT, run_policy_command
@@ -123,7 +124,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         return _confirm(options)
     if options.command == "leak-ledger":
         return _leak_ledger(options)
-    if options.command == "holdout-prediction":
+    if options.command in ("save-model", "holdout-prediction"):
         return run_prediction_command(options)
     if options.command in PORTFOLIO_COMMANDS:
         return run_portfolio_command(options)
@@ -474,8 +475,11 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     confirm.add_argument("--data-dir", type=Path, required=True)
     confirm.add_argument("--confirmation-dir", type=Path, required=True)
     confirm.add_argument("--new-ledger", action="store_true", help="create the confirmation folder if it is missing")
-    confirm.add_argument("--incumbent", type=Path, help="the saved model of attempt 33, run with the same policy")
-    confirm.add_argument("--journal-dir", type=Path, help="the attempt journal that has attempt 33 (with --incumbent)")
+    # 확인은 한 번뿐이라, 이때 시도 33과 견주지 않으면 자격을 얻을 길이 없다.
+    confirm.add_argument(
+        "--incumbent", type=Path, required=True, help="the saved model of attempt 33, run with the same policy"
+    )
+    confirm.add_argument("--journal-dir", type=Path, required=True, help="the attempt journal that has attempt 33")
     confirm.add_argument("--alpha-samples", type=Path, help="JSON: statistic column name -> [first, last] sample day")
     confirm.add_argument(
         "--portfolio-confirmation-dir",
@@ -525,6 +529,12 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     targets.add_argument(
         "--market-holidays", type=Path, help=f"the market holidays file (default: ${MARKET_HOLIDAYS_VARIABLE})"
     )
+    targets.add_argument(
+        "--full-history", action="store_true",
+        help="train the accepted --attempt on every day since 2016 (needs --confirmation-dir and --holdout-dir)",
+    )  # fmt: skip
+    targets.add_argument("--confirmation-dir", type=Path, help="the layer 1 confirmation folder (with --full-history)")
+    targets.add_argument("--holdout-dir", type=Path, help="the holdout ledger (with --full-history)")
     return parser.parse_args(arguments)
 
 
@@ -741,17 +751,7 @@ def _confirm_model(options: argparse.Namespace) -> int:
     settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
     status = read_backfill_status(options.data_dir, Market.KR)
     require_merged(status, CONFIRMATION_FIRST_DAY)
-    incumbent_id = None
-    if options.incumbent is not None:
-        if options.journal_dir is None:
-            raise ValueError("--incumbent needs --journal-dir to check that it is attempt 33")
-        incumbent_id = read_incumbent_id(options.journal_dir)
-    else:
-        print(
-            "warning: without --incumbent the difference from attempt 33 is not measured, and it cannot be measured "
-            "later; stop now if this candidate should be able to replace attempt 33",
-            file=sys.stderr,
-        )
+    incumbent_id = read_incumbent_id(options.journal_dir)
     samples = None
     if options.alpha_samples is not None:
         content = json.loads(options.alpha_samples.read_text(encoding="utf-8"))
@@ -856,6 +856,7 @@ def _targets(
             retrain_days=options.retrain_days,
             models_dir=models_dir,
             calendar=calendar,
+            full_history=_full_history(options),
         )
     except TargetsRefused as refused:
         print(f"error: {refused}", file=sys.stderr)
@@ -870,8 +871,33 @@ def _targets(
             f"{explored.get('days_problem')}",
             file=sys.stderr,
         )
+    problem = (document.get("full_history") or {}).get("problem")  # type: ignore[attr-defined]
+    if problem is not None:
+        print(f"warning: the two training lengths were not compared, the targets are made: {problem}", file=sys.stderr)
     _print(document)
     return 0
+
+
+def _full_history(options: argparse.Namespace) -> FullHistory | None:
+    """모든 날로 다시 배우는 설정. 켜지 않았으면 None이고, 인자가 맞지 않으면 ValueError."""
+    folders = (options.confirmation_dir, options.holdout_dir)
+    if not options.full_history:
+        if any(folder is not None for folder in folders):
+            raise ValueError("--confirmation-dir and --holdout-dir are only used with --full-history")
+        return None
+    if None in folders or options.attempt is None:
+        raise ValueError("--full-history needs --attempt, --confirmation-dir and --holdout-dir")
+    return FullHistory(
+        load_data=functools.partial(_stored_history, options.data_dir),
+        confirmation_directory=options.confirmation_dir,
+        holdout_directory=options.holdout_dir,
+    )
+
+
+def _stored_history(data_dir: Path, close_day: date) -> StoredDailyMarketData:
+    """2016년부터 결정하는 날까지의 저장된 시세. 폐지 종목까지 합친 자료가 아니면 ConfirmationDataError."""
+    require_merged(read_backfill_status(data_dir, Market.KR), FULL_HISTORY_FIRST_DAY)
+    return StoredDailyMarketData(data_dir, end=close_day, start=FULL_HISTORY_FIRST_DAY, early_days=True)
 
 
 def _market_holidays(path: Path | None) -> MarketHolidays:
