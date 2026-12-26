@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from roboframework.backtest import ResearchSettings
+from roboframework.backtest import MissingIndexError, MissingMarketDataError, ResearchSettings
 from roboframework.experiments import AllocationSetting, PortfolioChoice, cli, deploy_steps, grpo, policy_test
 from roboframework.experiments.deploy_steps import (
     DeployPlan,
@@ -34,6 +34,7 @@ from roboframework.experiments.grpo import TrainingPaused
 from roboframework.experiments.policy_test import DEPLOY_FILE, TEST_FILE, PolicyMismatch, PolicyTestRequest
 from roboframework.experiments.trade_gate import TrainingNotAllowed
 from roboframework.market import AssetClass, Instrument, Market
+from roboframework.models.devices import DeviceError
 from roboframework.storage import StorageError
 from tests.unit.roboframework.backtest.conftest import FakeMarketData
 from tests.unit.roboframework.experiments import test_policy_test as base
@@ -271,6 +272,10 @@ def test_processes_answer_in_order_or_fail_together(importable: None, tmp_path: 
     for number, message in ((3, "failed: OSError: .*No space"), (4, "failed: MemoryError"), (5, "exit code -9")):
         with pytest.raises(StepFailed, match=message):
             deploy_steps.run_in_processes([functools.partial(_answer, number)], 1, name="training")
+    # 사람이 고쳐야 하는 설정과 자료의 탈은 거절이다.
+    for number, message in ((6, "DeviceError: no cuda"), (7, "MissingMarketDataError: no rate")):
+        with pytest.raises(ValueError, match=message):
+            deploy_steps.run_in_processes([functools.partial(_answer, number)], 1, name="training")
     # 정지된 프로세스가 있어도 남은 일을 끝내고 나온다.
     works = [functools.partial(_stay, tmp_path, 1), functools.partial(_fail_after, tmp_path / "1.pid")]
     with pytest.raises(StepFailed, match="RuntimeError: late"):
@@ -287,6 +292,10 @@ def _answer(number: int) -> int:
         raise MemoryError
     if number == 5:
         os.kill(os.getpid(), signal.SIGKILL)
+    if number == 6:
+        raise DeviceError("no cuda")
+    if number == 7:
+        raise MissingMarketDataError("no rate")
     return number
 
 
@@ -357,7 +366,9 @@ def test_the_children_die_with_the_killed_command(tmp_path: Path) -> None:
         command.wait()
 
 
-def test_kept_predictions_are_those_of_one_run(tmp_path: Path, experiment: Any) -> None:
+def test_kept_predictions_are_those_of_one_run(
+    tmp_path: Path, experiment: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """묶음마다 남긴 예측은 한 번에 낸 예측과 값도 배운 날도 같고, 빠진 묶음이 있으면 없는 것이다.
 
     @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
@@ -370,6 +381,27 @@ def test_kept_predictions_are_those_of_one_run(tmp_path: Path, experiment: Any) 
     assert kept.model_days == whole.model_days
     files = sorted((tmp_path / "predictions").iterdir())
     assert len(files) == 5 and deploy_progress(tmp_path) == {"predicted_to": END.isoformat(), "rounds_done": {}}
+    # 깨진 파일은 거절이고, 읽지 못하게 막힌 파일은 거절이 아니다.
+    content = files[2].read_bytes()
+    middle = len(content) // 2
+    for broken in (b"", b"half", content[:middle], content[:200] + b"\xff" * 400 + content[600:]):
+        files[2].write_bytes(broken)
+        with pytest.raises(ValueError, match="cannot read"):
+            read_kept_predictions(tmp_path, data.days, made)
+    files[2].write_bytes(content)
+    if os.geteuid() != 0:
+        files[2].chmod(0)
+        with pytest.raises(StepFailed, match="cannot read"):
+            read_kept_predictions(tmp_path, data.days, made)
+        files[2].chmod(0o644)
+
+    def fail(path: Path) -> Any:
+        raise StorageError("cannot read it") from OSError(errno.EIO, "Input/output error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(deploy_steps, "read_predictions", fail)
+        with pytest.raises(StepFailed, match="cannot read"):
+            read_kept_predictions(tmp_path, data.days, made)
     before = {path.name: path.stat().st_mtime_ns for path in files}
     files[1].unlink()
     assert read_kept_predictions(tmp_path, data.days, made) is None
@@ -434,7 +466,7 @@ def test_what_cannot_go_on_exactly_is_refused(nights: Nights, monkeypatch: pytes
     state = seed / "latest" / "training.safetensors"
     for path, change in (
         (state, None), (state, b"{"), (state, (folder / "seeds/7/latest/training.safetensors").read_bytes()),
-        (seed / "rounds.jsonl", None), (seed / "rounds.jsonl", b"{"), (seed / "rounds.jsonl", b"{}"),
+        (seed / "rounds.jsonl", None), (seed / "rounds.jsonl", b"{"), (seed / "rounds.jsonl", b"{}"), (seed / "rounds.jsonl", b"[" * 100_000),
         (seed / "policy" / "weights.safetensors", None),
         (seed / "policy" / "weights.safetensors", (folder / "seeds/7/policy/weights.safetensors").read_bytes()),
     ):  # fmt: skip
@@ -656,7 +688,10 @@ def test_a_refusal_ends_with_2_and_a_death_with_1(
         str(settings), "--data-dir", str(nights.root / "data"), "--holdout-dir", str(nights.root / "holdout"),
     ]  # fmt: skip
     full = OSError(errno.ENOSPC, "No space left on device")
-    for error, code in ((ValueError("no"), 2), (StepFailed("died"), 1), (full, 1), (MemoryError(), 1)):
+    for error, code in (
+        (ValueError("no"), 2), (DeviceError("no cuda"), 2),
+        (MissingMarketDataError("no rate"), 2), (MissingIndexError("KOSPI200"), 2), (StepFailed("died"), 1), (full, 1), (MemoryError(), 1),
+    ):  # fmt: skip
 
         def fail(error: Exception = error, **_: object) -> Any:
             raise error

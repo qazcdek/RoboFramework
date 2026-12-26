@@ -70,6 +70,7 @@ from .deploy_steps import (
     finish_progress,
     first_prediction,
     keep_predictions,
+    kept_rounds,
     open_progress,
     read_kept_predictions,
     require_same_data,
@@ -623,10 +624,7 @@ class _Learning:
         )
 
     def done_rounds(self) -> dict[int, tuple[TrainingRound, ...]]:
-        try:
-            return {seed: read_rounds(self.folder(seed)) for seed in self.seeds}
-        except BROKEN_FILE as error:
-            raise ValueError(f"the learning in {self.folder(self.seeds[0]).parent} cannot be continued: {error!r}") from error
+        return {seed: kept_rounds(self.folder(seed)) for seed in self.seeds}
 
     def require_time_to_measure(self, before: Mapping[int, tuple[TrainingRound, ...]], stop_at: datetime | None) -> None:
         """갈리는 정도를 잴 시간이 없으면 TrainingPaused. 이번에 배운 바퀴가 없으면 첫 걸음이라 시각만 본다."""

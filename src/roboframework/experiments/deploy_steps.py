@@ -22,17 +22,22 @@ from time import monotonic
 from typing import Any
 
 from roboframework.backtest import (
-    EARLY_TEST_START,
     DailyMarketData,
+    EARLY_TEST_START,
+    EarlyDataError,
     ForwardPredictions,
+    MissingIndexError,
+    MissingMarketDataError,
     PastMarketData,
     PredictionTable,
+    TrainingRound,
     predict_forward,
 )
 from roboframework.backtest.allocation_state import DEFAULT_MARKET_INDEX
 from roboframework.backtest.market_data import require_day
 from roboframework.market import require_aware
-from roboframework.storage.files import write_atomically
+from roboframework.models.devices import DeviceError
+from roboframework.storage.files import StorageError, write_atomically
 
 from .grpo import LATEST_FOLDER, POLICY_FOLDER, TrainingPaused, _Window, read_rounds
 from .prediction_file import read_predictions, write_predictions
@@ -50,7 +55,12 @@ _CODE_MODULES = (
 )  # fmt: skip
 _PR_SET_PDEATHSIG = 1
 # 폴더의 파일이 없거나 깨진 것. 디스크나 메모리가 모자란 것 같은 다른 OSError는 거절이 아니다.
-BROKEN_FILE = (FileNotFoundError, IsADirectoryError, KeyError, NotADirectoryError, TypeError, ValueError)
+BROKEN_FILE = (
+    FileNotFoundError, IsADirectoryError, KeyError, NotADirectoryError, RecursionError, TypeError, ValueError,
+)  # fmt: skip
+# 사람이 고치기 앞에는 다시 불러도 같은 까닭으로 멈추는 예외: 틀린 값, 쓸 수 없는 장치, 사본에 없는 자료.
+# @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+REFUSALS = (ValueError, DeviceError, EarlyDataError, MissingIndexError, MissingMarketDataError)
 _LIBRARIES = ("numpy", "pyarrow", "roboframework-native", "safetensors", "torch", "xgboost")
 _FORMAT_VERSION = 1
 
@@ -223,8 +233,19 @@ def deploy_progress(folder: str | Path) -> dict[str, Any]:
     places = sorted(found, key=lambda item: int(item.name))
     return {
         "predicted_to": kept[-1].stem.split("_")[1] if kept else None,
-        "rounds_done": {place.name: len(read_rounds(place)) for place in places},
+        "rounds_done": {place.name: len(kept_rounds(place)) for place in places},
     }
+
+
+def kept_rounds(folder: Path) -> tuple[TrainingRound, ...]:
+    """씨앗 폴더에 남은 바퀴들. 깨졌으면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    try:
+        return read_rounds(folder)
+    except BROKEN_FILE as error:
+        raise ValueError(f"the learning in {folder} cannot be continued: {error!r}") from error
 
 
 def first_prediction(trading: Sequence[date], experiment: Any) -> int:
@@ -284,7 +305,14 @@ def read_kept_predictions(folder: str | Path, trading: Sequence[date], experimen
     model_days: dict[date, date] = {}
     for path, first, last in paths:
         assert path is not None
-        table = read_predictions(path).table
+        try:
+            table = read_predictions(path).table
+        except StorageError as error:
+            # 깨진 파일의 오류에는 errno가 없다. 있으면 디스크나 권한의 문제라 거절이 아니다.
+            cause = error.__cause__
+            if isinstance(cause, MemoryError) or (isinstance(cause, OSError) and cause.errno is not None):
+                raise StepFailed(str(error)) from error
+            raise ValueError(f"{error}; clear the folder to learn again") from error
         if list(table.days) != [day for day in trading if first <= day <= last]:
             raise ValueError(f"{path} does not hold the trading days from {first} to {last}")
         days |= table.days
@@ -317,7 +345,7 @@ class StepFailed(RuntimeError):
 def run_in_processes(works: Sequence[Callable[[], Any]], limit: int, *, name: str) -> list[Any]:
     """일마다 새 프로세스(spawn)에서, 많아야 limit개를 함께 돌리고 준 차례대로 결과를 낸다.
 
-    하나가 실패하면 나머지를 끝낸다. 일이 낸 ValueError는 ValueError로, 죽음과 다른 예외는 StepFailed로 낸다.
+    하나가 실패하면 나머지를 끝낸다. 일이 낸 거절(REFUSALS)은 ValueError로, 죽음과 다른 예외는 StepFailed로 낸다.
 
     @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
     """
@@ -369,7 +397,7 @@ def _answer(sender: Connection, work: Callable[[], Any]) -> None:
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     try:
         answer = ("done", work())
-    except ValueError as error:
+    except REFUSALS as error:
         answer = ("refused", _describe(error))
     except Exception as error:
         answer = ("failed", _describe(error))
@@ -396,7 +424,7 @@ def _read(path: Path) -> dict[str, Any]:
             raise ValueError("a value is missing")
         if not isinstance(document["finished"], dict | None) or not isinstance(document["key"]["seeds"], list):
             raise ValueError("a value is broken")
-    except (*BROKEN_FILE, RecursionError) as error:
+    except BROKEN_FILE as error:
         raise ValueError(f"cannot read {path}, so the run cannot be continued: {error!r}") from error
     return document
 

@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date
 from os import PathLike
+from pathlib import Path
 from typing import Any
 
 from roboframework.backtest import (
@@ -25,7 +26,7 @@ from roboframework.backtest import (
 from roboframework.backtest.model_strategy import find_choice_day
 from roboframework.backtest.strategy_comparison import DAILY_SINGLE_TRANCHE
 from roboframework.backtest.validation import make_schedule
-from roboframework.models import AllocationInputs, AllocationRule, Experiment
+from roboframework.models import AllocationInputs, AllocationRule, Experiment, load_experiment_model
 from roboframework.models.allocation_policy import AllocationPolicy, GrpoRule
 
 from .allocation import AllocationSetting
@@ -101,6 +102,21 @@ def load_policy(files: Mapping[str, bytes], setting: AllocationSetting) -> GrpoR
     if policy.settings != setting.grpo_settings():
         raise PolicyUnusable("the saved policy has other settings than its allocation setting")
     return GrpoRule(policy)
+
+
+def broken_model(folder: Path) -> Path | None:
+    """폴더에 남은 1층 모델 가운데 읽을 수 없는 것. 없으면 None. 쓰는 중이거나 쓰다 끊긴 임시 폴더는 보지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#565-같은-날에-모델들을-함께-굴리기
+    """
+    for place in sorted(folder.iterdir()) if folder.is_dir() else ():
+        if place.name.startswith(".") and place.name.endswith(".tmp"):
+            continue
+        try:
+            load_experiment_model(place)
+        except Exception:  # noqa: BLE001 - 깨진 파일은 어떤 오류로도 드러난다
+            return place
+    return None
 
 
 def allocation_parts(

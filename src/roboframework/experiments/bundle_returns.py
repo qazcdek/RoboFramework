@@ -22,7 +22,7 @@ from typing import Any
 
 from roboframework.backtest import DailyMarketData, MissingMarketDataError, PastMarketData, ResearchSettings, TrainingHistory
 from roboframework.market import require_aware
-from roboframework.models import experiment_from_json, experiment_to_json, load_experiment_model
+from roboframework.models import experiment_from_json, experiment_to_json
 from roboframework.storage.files import StorageError, write_atomically, write_lock
 
 # 새 프로세스를 띄우는 함수를 시험이 targets에서 바꿔 넣으므로 모듈로 부른다.
@@ -37,6 +37,7 @@ from .live_allocation import (
     InputsUnavailable,
     PolicyUnusable,
     allocation_parts,
+    broken_model,
     load_policy,
     policy_fingerprint,
 )
@@ -542,7 +543,7 @@ def _roll(
             history = TrainingHistory(
                 data=PastMarketData(targets._open_quotes(load_history, last), last), first_day=first_day
             )
-        if broken := _broken_model(Path(models_dir)):
+        if broken := broken_model(Path(models_dir)):
             return ComparisonRefused(
                 ComparisonRefusal.FAILED, f"the saved first layer model {broken} cannot be read; remove it to train it again"
             )
@@ -577,18 +578,6 @@ def _roll(
         return missing(str(error))
     except PolicyUnusable as error:
         return ComparisonRefused(ComparisonRefusal.UNKNOWN_BUNDLE, str(error))
-
-
-def _broken_model(folder: Path) -> Path | None:
-    """앞의 견줌이 남긴 1층 모델 가운데 읽을 수 없는 것. 없으면 None. 쓰는 중이거나 쓰다 끊긴 임시 폴더는 보지 않는다."""
-    for place in sorted(folder.iterdir()) if folder.is_dir() else ():
-        if place.name.startswith(".") and place.name.endswith(".tmp"):
-            continue
-        try:
-            load_experiment_model(place)
-        except Exception:  # noqa: BLE001 - 깨진 파일은 어떤 오류로도 드러난다
-            return place
-    return None
 
 
 def _digest(content: object) -> str:

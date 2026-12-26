@@ -46,6 +46,7 @@ src/roboframework/experiments/
 ├── catalog.py          # 모델 관리 화면이 읽을 자료(읽기만 함)
 ├── candidates.py       # 세 층의 후보와 할 일, 남은 자리를 한눈에 보는 자료(읽기만 함)
 ├── bundle_returns.py   # 두 묶음의 같은 날 순수익을 견주고 답을 남기기
+├── shadow_targets.py   # 쓰는 모델과 다시 배운 모델들을 같은 날에 굴려 비중만 적기
 ├── runner.py     # 새 프로세스에서 실험 하나 돌리기
 └── cli.py        # 명령줄
 ```
@@ -488,17 +489,17 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
   - **다른 부름의 폴더.** `progress.json`이 없는데 `predictions/`나 `seeds/<씨앗>/latest/`가 있으면 `--stop-at`이 없어도 거절한다. `deploy.json`이나 `seeds/`만 있으면 한 번에 만든 정책이므로 `--stop-at`을 준 때만 거절한다(주지 않으면 하던 대로 다시 배워 덮는다).
   - **다 배운 폴더**를 다시 부르면 배우지 않고 `deploy.json`을 낸다. 인자가 같고, `deploy.json`과 씨앗마다의 정책 파일이 다 배운 때 적은 지문과 같을 때만이고, 다르면 거절한다. 이미 끝난 것이라 코드의 지문과 장치는 보지 않는다. 다 배웠다는 지문이 없는 `deploy.json`은 끝난 것으로 치지 않고, 갈리는 정도를 다시 재어 새로 쓴다.
   - 한 폴더에 두 부름을 겹치지 않는 것은 부르는 쪽의 잠금이 맡는다.
-- **씨앗마다 다른 프로세스**(`--parallel-seeds N`). 씨앗마다 새 프로세스에서 많아야 N개를 함께 배운다. 부모는 시세를 들지 않는다. 거래일과 바구니, 씨앗이 갈리는 정도도 저마다 새 프로세스에서 재어, 시세를 든 프로세스가 N개를 넘지 않는다. 한 씨앗이 멈추면 다른 씨앗은 자기 걸음을 저마다 보고 멈춘다. 한 씨앗이 거절하거나 죽으면 남은 씨앗도 SIGKILL로 끝내고(정지된 것도 끝난다) 나온다. **얼어붙은 자식은 이 명령이 끊지 않는다.** 답이 올 때까지 기다리므로, 넘긴 시간을 보는 부르는 쪽이 프로세스 묶음째(`killpg`) 끊는다. **이 명령이 죽으면**(SIGKILL도) 자식은 커널이 함께 끝낸다(Linux의 `PR_SET_PDEATHSIG`. 정지됐거나 긴 계산 가운데여도 끝난다). 다른 운영체제에서는 부모의 끝을 기다리는 스레드가 끝내므로 정지된 자식은 남는다. 이 명령을 부른 쪽만 죽으면 이 명령은 계속 돌고, 그것을 끝내는 것은 부르는 쪽의 일이다. 마친 바퀴는 `--stop-at`을 준 때만 남는다.
+- **씨앗마다 다른 프로세스**(`--parallel-seeds N`). 씨앗마다 새 프로세스에서 많아야 N개를 함께 배운다. 부모는 시세를 들지 않는다. 거래일과 바구니, 씨앗이 갈리는 정도도 저마다 새 프로세스에서 재어, 시세를 든 프로세스가 N개를 넘지 않는다. 한 씨앗이 멈추면 다른 씨앗은 자기 걸음을 저마다 보고 멈춘다. 한 씨앗이 거절하거나 죽으면 남은 씨앗도 SIGKILL로 끝내고(정지된 것도 끝난다) 나온다. **얼어붙은 자식은 이 명령이 끊지 않는다.** 답이 올 때까지 기다리므로, 넘긴 시간을 보는 부르는 쪽이 프로세스 묶음째(`killpg`) 끊는다. **이 명령이 죽으면**(SIGKILL도) 자식은 커널이 함께 끝낸다(Linux의 `PR_SET_PDEATHSIG`. 정지됐거나 긴 계산 가운데여도 끝난다). 예외가 하나 있다: 막 떠서 이 약속을 하기 앞에(모듈을 가져오는 몇 초) 정지된 자식은 남는다. 아직 일을 시작하지 않아 폴더에 쓰지 않으며, 다시 깨어나면 부모가 없음을 보고 끝난다. 다른 운영체제에서는 부모의 끝을 기다리는 스레드가 끝내므로 정지된 자식은 남는다. 이 명령을 부른 쪽만 죽으면 이 명령은 계속 돌고, 그것을 끝내는 것은 부르는 쪽의 일이다. 마친 바퀴는 `--stop-at`을 준 때만 남는다.
 - **`deploy-policy`의 종료 값.** 부르는 쪽이 다시 불러도 되는지를 가른다.
 
   | 값 | 뜻 | 다시 부르면 |
   |---|---|---|
   | 0 | 다 배웠다(이미 다 배운 폴더도) | 배우지 않고 같은 기록을 낸다 |
-  | 1 | 죽음이나 뜻밖의 실패: 자식이 신호로 죽음, 메모리나 디스크 부족, 시세의 저장소를 읽지 못함, 그 밖의 예외 | 까닭이 없어졌으면 마친 걸음부터 이어 같은 정책을 낸다 |
-  | 2 | 거절: 인자가 틀림, 이을 수 없는 폴더, 통과하지 않은 시험, 막는 표시, 읽을 수 없는 시도 기록, 배우는 계산이 낸 `ValueError` | 고치기 앞에는 또 거절한다 |
+  | 1 | 죽음이나 뜻밖의 실패: 자식이 신호로 죽음, 메모리나 디스크 부족, 시세의 저장소나 남긴 예측을 읽다가 난 I/O·권한 오류, 그 밖의 예외 | 까닭이 없어졌으면 마친 걸음부터 이어 같은 정책을 낸다 |
+  | 2 | 거절: 인자가 틀림, 이을 수 없는 폴더, 통과하지 않은 시험, 막는 표시, 읽을 수 없는 시도 기록, 깨진 예측 파일, 사람이 고쳐야 하는 설정과 자료(고른 장치를 쓸 수 없음, 사본에 지수·금리·수정주가가 없음), 배우는 계산이 낸 `ValueError` | 고치기 앞에는 또 거절한다 |
   | 3 | `--stop-at`에 멈췄다 | 잇는다 |
 
-  자식의 예외는 `ValueError`만 거절이고 나머지는 [StepFailed](../../../src/roboframework/experiments/deploy_steps.py#StepFailed)(1)다. 씨앗을 차례로 배울 때도 같다. 명령 자신이 신호로 죽으면 값은 그 신호다. `policy-test`도 자식이 죽으면 1이다.
+  자식의 예외는 [REFUSALS](../../../src/roboframework/experiments/deploy_steps.py#REFUSALS)(`ValueError`, `DeviceError`, `MissingIndexError`, `MissingMarketDataError`, `EarlyDataError`)만 거절이고 나머지는 [StepFailed](../../../src/roboframework/experiments/deploy_steps.py#StepFailed)(1)다. 씨앗을 차례로 배울 때도 같다. 명령 자신이 신호로 죽으면 값은 그 신호다. `policy-test`도 자식이 죽거나 거절이 아닌 예외를 내면 1이다.
 - **같은 결과.** 끊었다 이은 것과 한 번에 배운 것, 함께 배운 것과 차례로 배운 것의 정책 파일은 바이트까지 같다. 조건은 같은 기계, 같은 코드와 라이브러리, CPU, 바뀌지 않은 자료의 사본, 같은 `--trial-count`다. 잰 것은 가짜 시세(종목 여덟, 2019년 8월~2021년 3월)와 작은 GRPO(그룹 2, 바퀴 3, 씨앗 둘)다. 실제 크기의 자료와 정책, GPU로는 재지 않았다.
 - **멈춘 뒤.** 명령은 `{"paused": <까닭>, "progress": {"predicted_to", "rounds_done"}}`를 출력하고 3으로 끝난다. `predicted_to`는 예측을 남긴 마지막 날, `rounds_done`은 씨앗마다 마친 바퀴 수다. 보상은 넣지 않는다.
 - **앞에서 멈추기.** S64의 표시는 [9.16](#916-강화학습을-시작해도-되는지의-표시)대로 부를 때마다 시세를 읽기 앞에서 본다. 다 배운 폴더를 다시 부를 때도 본다. 시험이 통과했는지와 설정이 같은지도 시세를 읽기 앞에서 한 번 더 본다(예측이 1~2시간이라).
@@ -594,7 +595,7 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 - 정책은 [load_policy](../../../src/roboframework/experiments/live_allocation.py#load_policy)`(files, setting) -> GrpoRule`이 읽고, 지문은 [policy_fingerprint](../../../src/roboframework/experiments/live_allocation.py#policy_fingerprint)`(files) -> str`이 낸다. 읽을 수 없으면 [PolicyUnusable](../../../src/roboframework/experiments/live_allocation.py#PolicyUnusable)(`no_policy`), 입력을 만들 수 없으면 [InputsUnavailable](../../../src/roboframework/experiments/live_allocation.py#InputsUnavailable)(`no_inputs`)이다. 둘 다 `ValueError`의 하위 클래스다.
 - `allocation_parts(*, data, close_day, experiment, experiment_id, settings, setting, rule, roll_start, retrain_days, trial_count, models_dir=None, history=None) -> `[LiveAllocation](../../../src/roboframework/experiments/live_allocation.py#LiveAllocation): `close_day`, `day`([AllocationDay](Backtest.md#615-여러-포트폴리오를-함께-굴리기)), `predictions`(결정하는 날에 몫마다 쓰는 고르는 날의 예측), `choice_days`(포트폴리오마다 몫의 차례대로 고르는 날), `roll_start`, `retrain_days`, `trial_count`, `missing_inputs`. 빈 값의 이름은 [missing_inputs](../../../src/roboframework/experiments/live_allocation.py#missing_inputs)`(inputs) -> tuple[str, ...]`가 낸다(명세 안은 사전을 따라 내려가며 `None`인 키, 목록 안은 보지 않음).
 
-굴리기의 성과(수익률, 총자산, 보상)는 정책의 입력으로만 쓰고, 모델 고르기와 순위에 쓰지 않으며 파일과 화면에 적지 않는다. 기록이 짧아 비는 명세 값(첫 결정의 명세, 60일 창, 놀람 등)은 정책이 학습 때 쓰던 결측 처리(`None`을 "모름"으로 받음, [Portfolio.md 11.11](Portfolio.md#1111-숫자-묶음과-정책의-코드))를 그대로 따르고, 비는 값의 이름을 `missing_inputs`에 적는다.
+굴리기의 성과(수익률, 총자산, 보상)는 정책의 입력으로만 쓰고, 모델 고르기와 순위에 쓰지 않으며 파일과 화면에 적지 않는다. [함께 굴리기](#565-같은-날에-모델들을-함께-굴리기)의 기록에도 비중만 적는다. 예외는 달이 끝난 뒤의 [순수익의 견줌](#573-두-묶음의-같은-날-순수익-견줌) 하나다. 기록이 짧아 비는 명세 값(첫 결정의 명세, 60일 창, 놀람 등)은 정책이 학습 때 쓰던 결측 처리(`None`을 "모름"으로 받음, [Portfolio.md 11.11](Portfolio.md#1111-숫자-묶음과-정책의-코드))를 그대로 따르고, 비는 값의 이름을 `missing_inputs`에 적는다.
 
 **파일.** 위의 키는 그대로이고(판 1, `target`의 모양도 같음) 다음이 다르다.
 
@@ -711,6 +712,42 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 - **탐색 자리**는 번호로 줄 때와 같다. 자리의 바탕 설정이 정책의 설정과 다르면 `no_policy`다.
 - **파일의 칸.** `allocation`에 `source`(`"deployed"`)와 `deployed`(`account`, `policy`, `test_id`, `setting_id`, `training_end`, `month`, `changed_at`)를 더한다. `trial`은 정책이 나온 운용 시도의 번호(`source.allocation_trial`), `fold`는 `null`, `fingerprint`는 정책 파일의 지문이다. 판은 올리지 않는다(칸을 더하기만 함). 운용 시도의 번호로 만든 파일에는 `source`가 없고, 없으면 운용 시도의 정책이다. 앞의 파일과 바이트까지 같게 두려고 적지 않는다.
 - **같은 날의 파일.** 그날 파일이 이미 있으면 `source`, 지문, 1층의 번호, 굴리기의 첫날이 지금 가리키는 것과 모두 같을 때만 돌려주고, 하나라도 다르면 `ValueError`다. 그래서 가리키는 파일이 바뀌어도 그날 목표는 다시 만들어지지 않는다. 가리키는 파일을 읽을 수 없으면 그날 파일이 있어도 `no_policy`다. 거꾸로 가리키는 파일로 만든 날에 운용 시도의 번호를 주면, 번호가 같아도 정책이 다르므로 `ValueError`다.
+
+#### 5.6.5 같은 날에 모델들을 함께 굴리기
+
+주문하는 모델과 함께, 다시 배운 후보와 이전 모델이 **진짜 자료에서 탈 없이 목표를 내는지** 날마다 본다([EngineRetrain.md 5.2](EngineRetrain.md#52-함께-굴리기), M6-T4의 단계 5). 코드는 [roboframework.experiments.shadow_targets](../../../src/roboframework/experiments/shadow_targets.py)이고 명령은 `shadow-targets`다. 주문하지 않고, 아침의 목표 폴더와 모델 폴더에 닿지 않으며, **수익률, 총자산, 보상, 매매 수는 적지도 출력하지도 않는다.** 부르는 것은 믿는 코드(engine)가 맡는다.
+
+**하는 일** [make_shadow_targets](../../../src/roboframework/experiments/shadow_targets.py#make_shadow_targets)`(*, journal, allocations, settings, day, policy_pointer, policies, shadow_dir, models_dir, load_data, index_days, calendar, apart=(), retrain_days=20, trial_count=None, full_history=None) -> dict`
+
+- **모델.** 첫 모델은 늘 [가리키는 파일](#564-가리키는-파일의-1층과-정책)의 것(쓰는 모델)이고, `policies`는 더 굴릴 정책의 폴더(`deploy.json`이 있는 곳)와 지문의 짝이다. 1층의 번호, 굴리기의 첫날, 운용 설정은 가리키는 파일의 것을 모든 모델이 함께 쓴다.
+- **셈은 아침의 목표와 같다.** 같은 자료, 결정하는 날(`day`의 직전 거래일), 시도 수면 목표도 비중도 같다. 탐색 자리도 같게 따른다. 결정하는 날 뒤의 시세는 읽지 않는다. 시도 수는 그날의 첫 모델이 쓴 것을 나머지도 쓴다.
+- **모든 날로 다시 배운 1층**은 `full_history`를 줄 때만 쓴다. 시험한 길이로 돌아갔는지는 아침의 목표 폴더에 있는데 여기서는 그 폴더를 읽지 않으므로, 부르는 쪽이 그날 목표 파일의 `full_history.used`가 `"full"`일 때만 준다.
+- **모델마다 새 프로세스에서 차례로** 굴린다([밤에 나눠 배우기](#551-두-구간-시험과-운용할-정책)의 프로세스와 같아, 명령이 죽으면 함께 끝난다). 1층의 모델은 `models_dir`에 두고 함께 쓴다. 깨진 모델이 있으면([broken_model](../../../src/roboframework/experiments/live_allocation.py#broken_model)) 이름을 말하고 멈춘다. `models_dir`와 `shadow_dir`가 기록 폴더나 `apart`(아침의 목표와 모델, 장부)와 겹치면 `ValueError`다.
+
+**기록** `<shadow_dir>/<YYYY-MM>/<YYYY-MM-DD>.json`. 달은 `day`의 달이다.
+
+| 칸 | 내용 |
+| --- | --- |
+| `format`, `format_version` | `"roboframework.retrain-shadow"`, 1 |
+| `day`, `close_day` | 주문할 날과 결정하는 날 |
+| `prediction` | 굳힌 1층: `attempt`, `experiment_id`, `settings_id`, `roll_start` |
+| `retrain_days`, `trial_count`, `full_history` | 굴리기의 값. `full_history`는 모든 날로 배운 1층이면 참 |
+| `used` | 쓰는 모델의 지문 |
+| `models` | 모델마다 아래의 칸. 첫째가 쓰는 모델 |
+
+| `models`의 칸 | 내용 |
+| --- | --- |
+| `fingerprint` | 정책 파일의 지문(부른 쪽이 준 것) |
+| `refused`, `message` | 목표를 내지 못한 까닭([RefusalReason](../../../src/roboframework/experiments/targets.py#RefusalReason))과 글. 냈으면 `null`이고, 거부면 아래 칸이 모두 `null`이다 |
+| `decided`, `last_rebalance_day` | 그날이 비중을 새로 정하는 날인지와, 마지막으로 정한 날 |
+| `weights`, `cash` | 정책이 마지막으로 정한 포트폴리오마다의 비중(`policy_weights`)과 현금. 숫자다 |
+| `difference` | 쓰는 모델과의 비중의 차이(현금도 넣은 절댓값의 합의 절반). 쓰는 모델 자신이거나 쓰는 모델이 거부됐으면 `null` |
+| `target` | 종목마다의 목표 비중과 현금([목표 파일](#56-그날의-목표-비중)의 `target`과 같은 모양) |
+| `missing_inputs` | 정책의 빈 입력의 이름 |
+
+- **적는 거부와 적지 않는 탈.** 다시 해도 같은 것만 적는다: `no_policy`(폴더가 없거나 깨짐, 지문·설정·1층·시험이 다름, 배운 끝이 그날보다 앞이 아님), `no_inputs`, 그리고 굴리기가 낸 값의 오류(`failed`). 자료가 아직 없음(`stale_*`), 프로세스의 죽음, 메모리나 디스크 부족은 **적지 않고** 멈춘다. 다음 부름이 이어서 한다. 끝내 못 하면 그날은 기록에 없거나 그 모델이 빠져, 읽는 쪽이 빠진 날로 센다. 컴퓨터의 탈을 후보의 거부로 세지 않기 위해서다.
+- **잇기.** 모델 하나를 마칠 때마다 파일을 바꿔 쓴다. 다시 부르면 이미 적은 모델은 굴리지도 고치지도 않고 없는 모델만 더한다. 모두 있으면 시세를 열지 않는다. 가리키는 정책, 1층, 굴리기의 값이 그 파일과 다르면 `ValueError`이고 파일은 그대로다. 깨진 파일도 덮지 않는다. 겹쳐 부르면 뒤의 것이 멈춘다(잠금).
+- **종료 값**: 0 모두 적음(거부를 적은 것도), 1 죽음이나 뜻밖의 실패(다시 부르면 잇는다), 2 인자나 설정이나 파일이 틀림, 3 시세가 갱신되지 않음, 4 그날은 어느 모델도 굴릴 수 없음(가리키는 파일을 못 씀, 1층을 못 씀, 달력을 모름). 3과 4는 `{"shadow": null, "reason", "message"}`를 출력한다.
 
 ### 5.7 모델 관리 화면이 읽을 자료
 
@@ -1014,6 +1051,7 @@ python -m roboframework.experiments holdout-portfolio <지금 쓰는 예측의 �
 python -m roboframework.experiments leak-ledger --layer1-dir <1층 확인 장부 폴더> [--layer2-dir <2층 확인 장부 폴더>] [--holdout-dir <홀드아웃 장부 폴더>] [--journal-dir <시도 기록 폴더>] [--allocation-dir <운용 시도 기록 폴더>] [--agents-dir <에이전트 폴더>]
 python -m roboframework.experiments exploration show|add|enter|settle|withdraw [<후보 ID>] --journal-dir <시도 기록 폴더> --allocation <운용 시도 번호> [--allocation-dir <운용 시도 기록 폴더>] [--targets-dir <목표 폴더>] [--settings <연구 설정 파일>] [--data-dir <시세 폴더>] [--confirmation-dir <2층 확인 장부 폴더>] [--holdout-dir <홀드아웃 장부 폴더>] [--market-holidays <휴장일 파일>] [--date <YYYY-MM-DD>] [--accept-provisional] [--reason <까닭>] [--fallen <이름>]
 python -m roboframework.experiments compare-returns --first <목표 파일> --second <목표 파일> --month <YYYY-MM> --answers-dir <답의 폴더> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> [--allocation-dir <운용 시도 기록 폴더>] [--targets-dir <목표 폴더>] [--models-dir <아침의 모델 폴더>] [--first-policy <정책 폴더>] [--second-policy <정책 폴더>] [--used-from <YYYY-MM-DD>] [--trial-count <수>] [--roll-start <YYYY-MM-DD>] [--retrain-days 20] [--market-holidays <휴장일 파일>] [--confirmation-dir <1층 확인 장부 폴더> --holdout-dir <홀드아웃 장부 폴더>]
+python -m roboframework.experiments shadow-targets --date <YYYY-MM-DD> --policy-pointer <live 폴더> [--policy <정책 폴더> <지문>]... --shadow-dir <기록할 폴더> --models-dir <모델 폴더> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> [--allocation-dir <운용 시도 기록 폴더>] [--targets-dir <목표 폴더>] [--market-holidays <휴장일 파일>] [--retrain-days 20] [--trial-count <수>] [--full-history --confirmation-dir <1층 확인 장부 폴더> --holdout-dir <홀드아웃 장부 폴더>]
 python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> [--attempt <시도 번호>|none] [--close <YYYY-MM-DD>] [--market-holidays <휴장일 파일>] [--targets-dir <목표 폴더>] [--allocation <운용 시도 번호>] [--policy-pointer <live 폴더>] [--allocation-dir <운용 시도 기록 폴더>] [--roll-start <YYYY-MM-DD>] [--retrain-days <거래일>] [--models-dir <모델 폴더>] [--full-history --confirmation-dir <1층 확인 장부 폴더> --holdout-dir <홀드아웃 장부 폴더>]
 ```
 
@@ -1040,6 +1078,7 @@ python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시�
   - `--allocation`을 주면 [3층 운용 정책](#561-3층-운용-정책으로-정하기)으로 정한다. 주지 않으면 환경 변수 `ROBOFRAMEWORK_ALLOCATION_TRIAL`(정수)을 쓰고, 그것도 비었으면 운용 정책 없이 위와 같다. `--roll-start`(기본 `ROBOFRAMEWORK_ALLOCATION_START`, 그것도 없으면 2026-10-01), `--retrain-days`(기본 20), `--models-dir`(기본 `ROBOFRAMEWORK_TARGETS_MODELS_DIR`, 없으면 임시 폴더)는 운용 정책을 쓸 때만 본다. `--allocation-dir`의 기본은 `<기록 폴더>/../allocations`다. 환경 변수의 값이 틀리면 2다. `no_policy`와 `no_inputs`는 4다.
   - `--attempt none`은 1층이 "없음"이라 [현금 1의 목표](#563-1층이-없음인-날의-현금-목표)를 낸다. 번호, `--allocation`, `--full-history`와 함께 주면 2다. 환경 변수의 운용 시도 번호는 쓰지 않고 표준 오류로 알린다.
   - `--full-history`는 1층에 합격한 `--attempt`의 설정을 [모든 날로 다시 배워](#562-모든-날로-다시-배운-모델) 쓴다. `--attempt`, `--confirmation-dir`, `--holdout-dir`을 꼭 함께 주고, 하나라도 빠지거나 두 폴더만 주면 2다. 합격하지 못했거나 자격이 없으면 `no_attempt`로 4다. 견줌이 실패하면 목표는 내고 표준 오류로 알린다.
+- `shadow-targets`는 쓰는 모델과 `--policy`로 준 모델들을 [같은 날에 함께 굴려](#565-같은-날에-모델들을-함께-굴리기) 비중만 적고 그 기록을 출력한다. `--targets-dir`(없으면 기록 폴더 옆의 `targets`)와 `ROBOFRAMEWORK_TARGETS_MODELS_DIR`는 두 폴더가 그것과 겹치지 않는지만 본다.
 - `compare-returns`는 두 목표 파일의 묶음을 [그달의 같은 날에 굴려 견주고](#573-두-묶음의-같은-날-순수익-견줌) 답을 출력한다. `--roll-start`와 `--market-holidays`는 주지 않으면 `targets`와 같은 환경 변수를 쓴다. `--models-dir`(없으면 `ROBOFRAMEWORK_TARGETS_MODELS_DIR`)와 `--targets-dir`(없으면 기록 폴더 옆의 `targets`)는 답의 폴더가 그 안에 들지 않는지만 본다. 모든 날로 배운 묶음이면 두 장부의 폴더를 함께 준다. 답이 나오면 어느 쪽이 크든 0, 셈할 수 없으면 까닭을 `{"comparison": null, "reason", "message"}`로 내고 4, 인자가 틀리면 2다.
 - `choosing-values`는 시도들의 [관문 1의 값과 초과수익 상관](#914-관문-1의-값을-보는-명령)을 출력한다. 시도로 세지 않고 아무것도 적지 않는다.
 - `gate1-common`은 이미 끝난 실험들의 [1단계의 값](#915-에이전트가-읽는-1단계의-값)을 저장한 예측으로 만들어 더하고, 기록에 있는 통계량의 상관을 갱신한다. 이미 있는 파일은 두고, `available`(파일이 있는 시도), `not_measurable`(504일이 안 되는 시도), `errors`, `correlation_pairs_written`을 출력한다. 쓸 수 없는 시도가 하나라도 있으면 1이다. 시도로 세지 않는다.
@@ -1118,6 +1157,7 @@ python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시�
 | [experiments/test_candidates](../../../tests/unit/roboframework/experiments/test_candidates.py) | [5.7.1 후보를 한눈에 보는 자료](#571-후보를-한눈에-보는-자료): 층마다의 단계와 관문과 차례, 앞의 20개와 확인한 것 모두, 재지 않은 시도, 장부마다 없음·없는 폴더·깨짐이 `null`과 까닭으로 나오고 자리나 할 일로 보이지 않음, 확인과 잠근 시험의 크기·오류 글·경로가 새지 않음, 남은 자리, 지금의 묶음과 들어온 날과 모자란 자격, 할 일이 있는데 `next`, `blocked`, `unreadable`이 함께 비는 상태가 없음(상태를 두루 만들어 봄), 할 일의 명령이 지금의 명령줄로 읽히고 `save-model` → `confirm` → `holdout-prediction`의 모델 자리가 이어짐, 읽은 뒤 폴더가 그대로임, 명령의 종료 코드. [5.7.2 묶음의 자격](#572-묶음의-자격을-날마다-보기): 층마다의 까닭, 뒤에 적히거나 돌고 있던 기록이 앞의 날을 바꾸지 않음, 새 예측의 다시 보기, 시험 중의 뺀 쪽, 돌아간 길이, 번호나 이름표만 바뀐 같은 묶음, 합격 뒤에 바뀐 규칙과 값, 처음 정한 값이 아닌 처음의 셋, 날을 읽을 수 없는 시험, 옛 파일과 읽지 못한 장부는 모름 |
 | [experiments/test_bundle_returns](../../../tests/unit/roboframework/experiments/test_bundle_returns.py) | [5.7.3 두 묶음의 순수익](#573-두-묶음의-같은-날-순수익-견줌): 자기와 견주면 0, 아침의 목표와 같은 결정과 같은 총자산, 손으로 셈한 비율, 비기면 앞의 것, 배운 끝·임시 날·빠진 날·짧은 굴리기의 거절, 다시 배운 정책의 폴더, 탐색 자리의 뺀 쪽과 둘째 후보를 남긴 뒤의 앞 묶음, 모든 날의 모델, 같은 물음의 같은 답(시도가 늘거나 차례를 바꾸거나 기록이 없어져도), 고치거나 깨진 답과 깨진 모델의 거절, 끊겨 남은 임시 폴더를 그대로 두고 견줌, 예측 앞에 정책을 모두 읽는 차례, 아침의 폴더에 쓰지 않음, 부르는 모듈의 벽, 명령의 종료 코드 |
 | [experiments/test_policy_test](../../../tests/unit/roboframework/experiments/test_policy_test.py) | [5.5.1 두 구간 시험과 운용할 정책](#551-두-구간-시험과-운용할-정책): 학습이 2020년과 간격의 날을 보지 않고 검증 구간 끝까지만 봄, 씨앗마다 배우고 고른 바퀴 수, 앞과 뒤의 성적이 시작 금액마다 따로(KOSPI200·현금·똑같이 나누기, 가장 큰 하락, 평온한 때·거친 때), 손대지 않은 시험이 아니라는 글과 2020년을 본 횟수, 뒤 시험은 장부의 한 번이고 같은 시험은 배우기 전에 거부; 2019년 뒤로 배운 앞 시험의 예측과 그날의 자료로 배운 예측은 아무것도 하지 않고 거부; 앞 시험을 할 수 없거나(자료 없음, `--early-start` 없음) 살아남은 종목뿐인 자료면 학습과 장부 앞에서 멈추고 홀드아웃 기회를 쓰지 않음, 앞 시험만 돌려 보기(장부를 쓰지 않고 뒤 시험을 하지 않음, `early_only.json`, 명령의 `--early-only`), 시험 파일과 `deploy.json`의 `based_on`에 남는 `EarlyData` 표시, 살아남은 종목뿐이거나 표시가 없는 시험으로는 운용할 정책을 만들지 않음; 통과한 설정(설정, 씨앗, 바퀴 수, 연구 설정)과 다르거나 통과하지 않은 시험이면 운용할 정책을 만들지 않음; 모든 구간으로 검증 없이 정한 바퀴만큼 배우고 성능을 적지 않으며 씨앗마다 결정이 갈리는 정도를 냄, 그날의 자료로 배운 예측이면 만들지 않음; 명령은 쓸 수 없는 운용 시도면 2; 명령의 몸통을 가짜 시세로 처음부터 끝까지(`policy-test`, `--early-only`, `deploy-policy`): 바구니가 둘째 거래일부터 굴리는 날을 덮음, 시세의 첫날부터 굴려야 하면 거부, 시세를 읽기 전과 예측 앞에서 멈춤, 끝난 결과는 예측 없이 냄 |
+| [experiments/test_shadow_targets](../../../tests/unit/roboframework/experiments/test_shadow_targets.py) | [5.6.5 함께 굴리기](#565-같은-날에-모델들을-함께-굴리기): 아침의 목표와 같은 비중, 성과가 없는 기록, 끊었다 잇기와 두 번 적지 않음, 뒤의 시세를 바꿔도 같음, 적는 거부와 적지 않는 탈, 다른 가리킴의 거절, 폴더의 겹침, 다시 학습의 판정이 읽는 모양, 명령과 종료 값 |
 | [experiments/test_policy_pointer](../../../tests/unit/roboframework/experiments/test_policy_pointer.py) | [5.6.4 가리키는 파일](#564-가리키는-파일의-1층과-정책): 같은 정책의 운용 시도와 같은 목표, 더한 칸, 순위가 바뀌어도 굳힌 1층, 없거나 깨지거나 어긋난 것마다의 거부, 같은 날의 파일, 틀린 짝, 모든 날의 길, 견줌에 폴더가 꼭 있어야 함, 화면의 자료, 명령과 환경 변수 |
 | [experiments/test_deploy_steps](../../../tests/unit/roboframework/experiments/test_deploy_steps.py) | [밤에 나눠 배우기](#551-두-구간-시험과-운용할-정책): 진짜 작은 GRPO로 끊었다 이은 것, 한 번에 배운 것, 씨앗마다 다른 프로세스로 배운 것의 정책이 바이트까지 같음, 부를 때마다 한 걸음, 남긴 예측이 한 번에 낸 예측과 같음, 자료의 끝 뒤의 시세를 바꿔도 같음, 다른 자료(지수와 금리도), 인자, 코드, 장치로는 잇지 않음, 깨진 `progress.json`·없어진 학습 상태·바뀐 정책과 `deploy.json`의 거절, 다른 부름의 폴더를 덮지 않음, 다 배운 것은 다시 배우지 않음, 없는 날은 아무것도 남기지 않음, 씨앗이 죽으면 1로 끝나고 다음 부름이 같은 정책을 냄, 거절과 죽음의 종료 값, 부모를 SIGKILL로 죽이면 정지된 자식까지 끝남, 인자의 검사와 종료 코드 3. 정책을 배우는 시험은 PyTorch가 없으면 건너뛴다 |
 | [experiments/test_live_allocation](../../../tests/unit/roboframework/experiments/test_live_allocation.py) | [5.6.1 3층 운용 정책](#561-3층-운용-정책으로-정하기): 정책 고르기와 지문, 없거나 깨진 정책과 다른 설정의 정책 거부, 홀드아웃 안의 첫날과 모자란 날 거부, 종목 비중과 현금의 합 1, 같은 날 다시 계산하면 같음, 결정하는 날 뒤의 시세를 바꿔도 같음, 다시 정하는 날과 아닌 날, 다른 정책으로 바꾸면 다른 지문과 결정, `run_allocation`과 같은 결정과 줄, 번호가 없으면 지금과 같은 파일, 다른 번호 거부, 명령과 환경 변수, 단순한 규칙(`equal_weight`)의 목표와 그 거절, 그날의 선택과 뺀 쪽의 선택 |

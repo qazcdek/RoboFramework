@@ -82,7 +82,7 @@ from .homework import (
     summarize_week,
     week_of,
 )
-from .deploy_steps import DeployPlan, StepFailed
+from .deploy_steps import REFUSALS, DeployPlan, StepFailed
 from .full_history import FULL_HISTORY_FIRST_DAY, FullHistory
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .live_allocation import DEFAULT_RETRAIN_DAYS, DEFAULT_ROLL_START, PolicyUnusable
@@ -101,6 +101,7 @@ from .screening import (
     judge,
     read_request,
 )
+from .shadow_targets import make_shadow_targets
 from .summary import summarize_agreement
 from .targets import NO_LAYER1, RefusalReason, TargetsBook, TargetsRefused, make_daily_targets
 from .trade_gate import TRADE_GATE_DIR_VARIABLE, require_trade_gate
@@ -164,6 +165,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
             return _targets(options, settings, journal, allocations)
         if options.command == "compare-returns":
             return _compare_returns(options, settings, journal, allocations)
+        if options.command == "shadow-targets":
+            return _shadow_targets(options, settings, journal, allocations)
         if options.command == "ranking":
             _print(_ranking(journal, settings, screenings))
             return 0
@@ -562,6 +565,28 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     )  # fmt: skip
     targets.add_argument("--confirmation-dir", type=Path, help="the layer 1 confirmation folder (with --full-history)")
     targets.add_argument("--holdout-dir", type=Path, help="the holdout ledger (with --full-history)")
+    shadow = commands.add_parser(
+        "shadow-targets", parents=[common, allocation],
+        help="roll the model in use and retrained ones on the same day without orders; records weights only",
+    )  # fmt: skip
+    shadow.add_argument("--date", type=date.fromisoformat, required=True)
+    shadow.add_argument("--policy-pointer", type=Path, required=True, help="the live folder of the model in use")
+    shadow.add_argument(
+        "--policy", nargs=2, action="append", default=[], metavar=("FOLDER", "FINGERPRINT"),
+        help="another policy to roll (repeat for more)",
+    )  # fmt: skip
+    shadow.add_argument("--shadow-dir", type=Path, required=True, help="where <YYYY-MM>/<day>.json is written")
+    shadow.add_argument("--models-dir", type=Path, required=True, help="first layer models, apart from the morning's")
+    shadow.add_argument("--data-dir", type=Path, required=True)
+    shadow.add_argument("--targets-dir", type=Path, help="the targets folder of the morning (never read or written)")
+    shadow.add_argument("--retrain-days", type=int, default=DEFAULT_RETRAIN_DAYS)
+    shadow.add_argument("--trial-count", type=int)
+    shadow.add_argument(
+        "--market-holidays", type=Path, help=f"the market holidays file (default: ${MARKET_HOLIDAYS_VARIABLE})"
+    )
+    shadow.add_argument("--full-history", action="store_true", help="the first layer learns from every day since 2016")
+    shadow.add_argument("--confirmation-dir", type=Path, help="the layer 1 confirmation folder (full history)")
+    shadow.add_argument("--holdout-dir", type=Path, help="the holdout ledger (full history)")
     returns = commands.add_parser(
         "compare-returns", parents=[common, allocation],
         help="compare the net returns of two bundles on the same days of one month (for people, never for the agents)",
@@ -699,7 +724,7 @@ def _policy(
             plan=plan,
             before_training=_training_check(options),
         )
-    except (HoldoutAlreadyUsedError, HoldoutLimitError, StorageError, ValueError) as error:
+    except (HoldoutAlreadyUsedError, HoldoutLimitError, StorageError, *REFUSALS) as error:
         return _fail(error)
     except (MemoryError, OSError, StepFailed) as error:
         if options.command != "deploy-policy" and not isinstance(error, StepFailed):
@@ -1053,6 +1078,47 @@ def _compare_returns(
     return 0
 
 
+def _shadow_targets(
+    options: argparse.Namespace,
+    settings: ResearchSettings,
+    journal: ExperimentJournal,
+    allocations: ExperimentJournal,
+) -> int:
+    """쓰는 모델과 준 모델들을 함께 굴린 그날의 기록을 출력한다."""
+    models = _environment(MODELS_DIR_VARIABLE, Path)
+    morning = options.targets_dir or options.journal_dir.parent / "targets"
+    apart = [morning, models, options.confirmation_dir, options.holdout_dir]
+    try:
+        record = make_shadow_targets(
+            journal=journal,
+            allocations=allocations,
+            settings=settings,
+            day=options.date,
+            policy_pointer=options.policy_pointer,
+            policies=[(Path(folder), fingerprint) for folder, fingerprint in options.policy],
+            shadow_dir=options.shadow_dir,
+            models_dir=options.models_dir,
+            load_data=functools.partial(_stored_quotes, options.data_dir),
+            index_days=functools.partial(_kospi_days, options.data_dir),
+            calendar=_market_holidays(options.market_holidays),
+            apart=[folder for folder in apart if folder is not None],
+            retrain_days=options.retrain_days,
+            trial_count=options.trial_count,
+            full_history=_full_history(options),
+        )
+    except TargetsRefused as refused:
+        print(f"error: {refused}", file=sys.stderr)
+        _print({"shadow": None, "reason": refused.reason.value, "message": str(refused)})
+        return _STALE_EXIT if refused.reason.is_stale else _NO_TARGETS_EXIT
+    except REFUSALS as error:
+        return _fail(error)
+    except (MemoryError, OSError, StepFailed, StorageError) as error:
+        print(f"error: {type(error).__name__}: {error}", file=sys.stderr)
+        return 1
+    _print(record)
+    return 0
+
+
 def _provisional_days(data_dir: Path, start: date, end: date) -> list[date]:
     """두 날 사이에서 원주가가 아직 임시인 날. 새 프로세스로 넘길 수 있게 모듈의 함수로 둔다."""
     return list(RawDailyBarStore(data_dir).provisional_days(Market.KR, start, end))
@@ -1065,7 +1131,7 @@ def _full_history(options: argparse.Namespace) -> FullHistory | None:
         if any(folder is not None for folder in folders):
             raise ValueError("--confirmation-dir and --holdout-dir are only used with --full-history")
         return None
-    if None in folders or (options.attempt is None and options.policy_pointer is None):
+    if None in folders or (options.policy_pointer is None and options.attempt is None):
         raise ValueError("--full-history needs --attempt (or --policy-pointer), --confirmation-dir and --holdout-dir")
     return FullHistory(
         load_data=functools.partial(_stored_history, options.data_dir),
