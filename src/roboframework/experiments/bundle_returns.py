@@ -23,7 +23,6 @@ from typing import Any
 from roboframework.backtest import DailyMarketData, MissingMarketDataError, PastMarketData, ResearchSettings, TrainingHistory
 from roboframework.market import require_aware
 from roboframework.models import experiment_from_json, experiment_to_json, load_experiment_model
-from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE
 from roboframework.storage.files import StorageError, write_atomically, write_lock
 
 # 새 프로세스를 띄우는 함수를 시험이 targets에서 바꿔 넣으므로 모듈로 부른다.
@@ -41,7 +40,7 @@ from .live_allocation import (
     load_policy,
     policy_fingerprint,
 )
-from .policy_test import DEPLOY_FILE, PolicyTestRequest
+from .policy_pointer import PointerUnusable, read_deployed_policy
 from .portfolio_choice import choice_from_resolved
 from .targets import _SIMPLE_RULE, ChosenPolicy, TargetsRefused, choose_attempt, choose_policy
 from .trading_days import CalendarUnknown, TradingCalendar
@@ -346,6 +345,9 @@ def _identity(sources: ReturnSources, bundle: Bundle, policy: "_Policy | None") 
     learned: dict[str, object] | None = None
     if policy is not None:
         learned = {"fingerprint": policy_fingerprint(policy.files), "training_end": policy.learned_to.isoformat()}
+    elif bundle.fingerprint is not None:
+        # 운용 시도의 정책으로 대신 굴리면 매매에 쓴 것과 다른 정책을 견준다.
+        raise _unknown("the bundle used a retrained policy; give the folder of the policy (deploy.json) to compare")
     elif bundle.rule != _SIMPLE_RULE:
         # 시도의 정책은 바뀌지 않으므로 번호가 정책의 이름이다.
         learned = {"trial": bundle.trial}
@@ -442,23 +444,17 @@ def _trained_again(sources: ReturnSources, bundle: Bundle, folder: str | os.Path
     """같은 설정을 다시 배운 정책. 설정이나 1층이 묶음의 것이 아니면 거절한다. 폴더를 주지 않았으면 None."""
     if folder is None:
         return None
-    place = Path(folder)
     if bundle.rule_setting is None or bundle.rule == _SIMPLE_RULE:
         raise _unknown(f"the bundle with the rule {bundle.rule} has no policy to replace")
     try:
-        document = json.loads((place / DEPLOY_FILE).read_text(encoding="utf-8"))
-        setting = AllocationSetting.from_document(document["setting"])
-        request = PolicyTestRequest(setting=setting, seed_count=len(document["seeds"]))
-        test_id = document["based_on"]["test_id"]
-        learned_to = date.fromisoformat(document["training"]["end"])
-        files = {name: (place / document["policy"] / name).read_bytes() for name in (POLICY_FILE, WEIGHTS_FILE)}
-    except (AttributeError, KeyError, OSError, RecursionError, TypeError, ValueError) as error:
-        raise _unknown(f"{place / DEPLOY_FILE} is not a deployed policy: {error!r}") from error
-    if setting.policy_id != bundle.rule_setting.get("setting_id"):
+        found = read_deployed_policy(folder)
+    except PointerUnusable as error:
+        raise _unknown(str(error)) from error
+    if found.setting.policy_id != bundle.rule_setting.get("setting_id"):
         raise _unknown("the policy was trained with another setting than the one of the bundle")
-    if test_id != request.id(str(bundle.experiment_id), sources.settings.id):
+    if found.test_id != found.request.id(str(bundle.experiment_id), sources.settings.id):
         raise _unknown("the policy was tested with other predictions or research settings than those of the bundle")
-    return _Policy(files=files, learned_to=learned_to)
+    return _Policy(files=found.files, learned_to=found.learned_to)
 
 
 def _read(

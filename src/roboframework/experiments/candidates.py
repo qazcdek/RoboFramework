@@ -10,7 +10,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -105,7 +105,8 @@ class Bundle:
     """실제 돈에 함께 가는 것: 1층의 실험과 배운 날들, 포트폴리오들, 3층의 운용 시도와 규칙과 그 설정.
 
     is_full_history는 모든 날로 배운 모델, is_reverted는 그러다 시험한 길이로 돌아간 모델이다. 포트폴리오의 값이나,
-    trial이 있는데 rule_setting이 None이면 그날의 선택과 설정을 모른다.
+    trial이 있는데 rule_setting이 None이면 그날의 선택과 설정을 모른다. fingerprint는 운용 시도의 정책이 아니라 가리키는
+    파일의 다시 배운 정책을 썼을 때만 있는 그 지문이다.
 
     @doc: knowledge/semantic/design/Experiments.md#572-묶음의-자격을-날마다-보기
     """
@@ -118,6 +119,8 @@ class Bundle:
     rule: str | None
     rule_setting: Mapping[str, object] | None = None
     is_reverted: bool = False
+    # 달마다 바뀌는 값이라 같은 묶음인지에는 들지 않는다.
+    fingerprint: str | None = field(default=None, compare=False)
 
     def is_same(self, other: "Bundle") -> bool | None:
         """같은 묶음이면 참, 다르면 거짓, 옛 파일이라 모르면 None. 시도의 번호, 포트폴리오의 이름과 차례, 후보 ID는 보지 않는다.
@@ -211,6 +214,7 @@ def read_bundle(document: Mapping[str, Any]) -> Bundle:
         trial=allocation.get("trial"),
         rule=allocation.get("rule"),
         rule_setting=allocation.get("rule_setting"),
+        fingerprint=allocation.get("fingerprint") if allocation.get("source") == "deployed" else None,
     )
 
 

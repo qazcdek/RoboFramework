@@ -82,6 +82,7 @@ from .homework import (
     summarize_week,
     week_of,
 )
+from .deploy_steps import DeployPlan
 from .full_history import FULL_HISTORY_FIRST_DAY, FullHistory
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .live_allocation import DEFAULT_RETRAIN_DAYS, DEFAULT_ROLL_START, PolicyUnusable
@@ -446,6 +447,16 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         tested.add_argument("--models-dir", type=Path)
         if name == "deploy-policy":
             tested.add_argument("--rounds", type=int, required=True)
+            tested.add_argument("--output-dir", type=Path, help="write here (default: deploy/ in the test's folder)")
+            tested.add_argument("--data-end", type=date.fromisoformat, help="the last trading day to learn from")
+            tested.add_argument("--trial-count", type=int, help="the number of attempts the policy is told")
+            tested.add_argument(
+                "--stop-at",
+                type=_aware_time,
+                help="stop before a step that would not end by this time and exit 3; the same command continues "
+                "(needs --data-end and --trial-count)",
+            )
+            tested.add_argument("--parallel-seeds", type=int, default=1, help="learn up to this many seeds at once")
         else:
             tested.add_argument(
                 "--early-only", action="store_true", help="run only the early test (the holdout is not used)"
@@ -535,6 +546,10 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     targets.add_argument("--close", type=date.fromisoformat)
     targets.add_argument("--targets-dir", type=Path)
     targets.add_argument("--allocation", type=int)
+    targets.add_argument(
+        "--policy-pointer", type=Path,
+        help="the live folder whose current.json fixes the first layer and the retrained policy (default: not used)",
+    )  # fmt: skip
     targets.add_argument("--roll-start", type=date.fromisoformat)
     targets.add_argument("--retrain-days", type=int, default=DEFAULT_RETRAIN_DAYS)
     targets.add_argument("--models-dir", type=Path)
@@ -642,6 +657,12 @@ def _policy(
 ) -> int:
     """두 구간 시험을 하거나 운용할 정책을 만들고 그 기록을 출력한다."""
     today = datetime.now(Market.KR.timezone).date()
+    plan = DeployPlan()
+    if options.command == "deploy-policy":
+        plan = DeployPlan(
+            output_dir=options.output_dir, data_end=options.data_end, trial_count=options.trial_count,
+            stop_at=options.stop_at, parallel_seeds=options.parallel_seeds,
+        )  # fmt: skip
     load_options: dict[str, object] = {}
     early_reason = "no --early-start was given"
     early_data = None
@@ -662,7 +683,9 @@ def _policy(
             allocations=allocations,
             journal=journal,
             settings=settings,
-            load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today, **load_options),
+            load_data=functools.partial(
+                StoredDailyMarketData, options.data_dir, end=min(today, plan.data_end or today), **load_options
+            ),
             trial=options.number,
             seed_count=options.seed_count,
             holdout_dir=options.holdout_dir,
@@ -673,12 +696,13 @@ def _policy(
             models_dir=options.models_dir,
             deploy=options.command == "deploy-policy",
             rounds=getattr(options, "rounds", None),
+            plan=plan,
             before_training=_training_check(options),
         )
     except (HoldoutAlreadyUsedError, HoldoutLimitError, StorageError, ValueError) as error:
         return _fail(error)
     _print(found)
-    return 0
+    return _PAUSED if "paused" in found else 0
 
 
 def _choosing_values(options: argparse.Namespace, settings: ResearchSettings, journal: ExperimentJournal) -> int:
@@ -908,7 +932,11 @@ def _targets(
         allocation = options.allocation
         cash_only = options.attempt == NO_LAYER1
         roll_start = options.roll_start
-        if cash_only:
+        if options.policy_pointer is not None:
+            for name in (ALLOCATION_TRIAL_VARIABLE, ROLL_START_VARIABLE):
+                if os.environ.get(name):
+                    raise ValueError(f"--policy-pointer cannot be used with {name}; unset one of them")
+        elif cash_only:
             # 늘 켜 두는 설정이라, 거절하면 1층만 바꾼 날에 보유를 팔지 못한다. 틀린 값도 막지 않게 풀지 않는다.
             unused = os.environ.get(ALLOCATION_TRIAL_VARIABLE)
             if allocation is None and unused:
@@ -936,11 +964,12 @@ def _targets(
             close=options.close,
             allocations=allocations,
             allocation=allocation,
-            roll_start=roll_start or DEFAULT_ROLL_START,
+            roll_start=roll_start,
             retrain_days=options.retrain_days,
             models_dir=models_dir,
             calendar=calendar,
             full_history=_full_history(options),
+            policy_pointer=options.policy_pointer,
         )
     except TargetsRefused as refused:
         print(f"error: {refused}", file=sys.stderr)
@@ -1030,8 +1059,8 @@ def _full_history(options: argparse.Namespace) -> FullHistory | None:
         if any(folder is not None for folder in folders):
             raise ValueError("--confirmation-dir and --holdout-dir are only used with --full-history")
         return None
-    if None in folders or options.attempt is None:
-        raise ValueError("--full-history needs --attempt, --confirmation-dir and --holdout-dir")
+    if None in folders or (options.attempt is None and options.policy_pointer is None):
+        raise ValueError("--full-history needs --attempt (or --policy-pointer), --confirmation-dir and --holdout-dir")
     return FullHistory(
         load_data=functools.partial(_stored_history, options.data_dir),
         confirmation_directory=options.confirmation_dir,

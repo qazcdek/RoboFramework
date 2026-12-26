@@ -135,7 +135,8 @@ def current_models(sources: CatalogSources) -> dict[str, Any]:
     chosen_by = document.get("chosen_by")
     why = (
         f"the first of the ranking in {document.get('ranking_quarter')}" if chosen_by == "ranking"
-        else "chosen by the user" if chosen_by == "user" else None
+        else "chosen by the user" if chosen_by == "user"
+        else "fixed by the policy pointer" if chosen_by == "policy" else None
     )  # fmt: skip
     predictions = _Reader(sources, "prediction")
     found["prediction"] = {
@@ -163,6 +164,12 @@ def current_models(sources: CatalogSources) -> dict[str, Any]:
             "attempt": trials.entry(trial) if trial in trials.numbers else None,
         }
         found["allocation_mismatch"] = sources.allocation_trial is not None and sources.allocation_trial != trial
+        if allocation.get("source") == "deployed":
+            found["allocation"] |= {
+                "source": "deployed", "deployed": allocation.get("deployed"),
+                "why": "the retrained policy of the policy pointer",
+            }  # fmt: skip
+            found["allocation_mismatch"] = sources.allocation_trial is not None
     elif sources.allocation_trial is not None:
         found["allocation_mismatch"] = True
     return found

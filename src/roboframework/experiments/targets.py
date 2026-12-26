@@ -58,6 +58,7 @@ from .live_allocation import (
     load_policy,
     policy_fingerprint,
 )
+from .policy_pointer import PointedPolicy, PointerUnusable, read_policy_pointer
 from .runner import _describe, _work
 from .trading_days import MARKET_HOLIDAYS_VARIABLE, CalendarUnknown, TradingCalendar
 
@@ -73,6 +74,9 @@ _SIMPLE_RULE = "equal_weight"
 # 1층이 "없음"인 목표 파일의 chosen_by이고, targets의 --attempt에 주는 값이다.
 # @doc: knowledge/semantic/design/Experiments.md#563-1층이-없음인-날의-현금-목표
 NO_LAYER1 = "none"
+# 가리키는 파일로 만든 목표의 allocation.source와 chosen_by.
+_DEPLOYED = "deployed"
+_BY_POINTER = "policy"
 # @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
 ADJUSTED_COVERAGE = Decimal("0.99")
 
@@ -183,6 +187,8 @@ class ChosenPolicy:
     learned_on: Mapping[str, object] | None = None
     # 운용 시도가 배운 설정의 policy_id. 탐색 자리가 포트폴리오를 바꿔도 그대로다.
     base_id: str = ""
+    # 가리키는 파일로 고른 정책이면 목표 파일에 적을 deployed 칸.
+    deployed: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         if not self.base_id:
@@ -402,18 +408,20 @@ def make_daily_targets(
     clock: Callable[[], datetime] | None = None,
     allocations: ExperimentJournal | None = None,
     allocation: int | None = None,
-    roll_start: date = DEFAULT_ROLL_START,
+    roll_start: date | None = None,
     retrain_days: int = DEFAULT_RETRAIN_DAYS,
     models_dir: str | os.PathLike[str] | None = None,
     calendar: TradingCalendar | None = None,
     full_history: FullHistory | None = None,
     cash_only: bool = False,
+    policy_pointer: str | os.PathLike[str] | None = None,
 ) -> dict[str, object]:
     """그날 목표를 만들어 파일로 두고 내용을 돌려준다. 이미 있으면 그것을 돌려준다.
 
     allocation(운용 시도 번호)을 주면 그 시도의 정책이나 단순한 규칙으로 포트폴리오의 비중과 현금을 정한다.
     full_history를 주면 1층에 합격한 number의 설정을 2016년부터의 모든 날로 다시 배워 쓴다.
     cash_only면 1층이 "없음"이라 종목 없이 현금 1의 목표를 낸다.
+    policy_pointer(live 폴더)를 주면 그 가리키는 파일이 1층과 굴리기의 첫날, 다시 배운 정책을 정한다.
 
     @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
     @doc: knowledge/semantic/design/Experiments.md#563-1층이-없음인-날의-현금-목표
@@ -422,6 +430,21 @@ def make_daily_targets(
         raise ValueError(
             "the targets without a first layer hold only cash; give no attempt number, allocation attempt or full history"
         )
+    pointed = None
+    if policy_pointer is not None:
+        if cash_only or not (number is None and allocation is None and roll_start is None):
+            raise ValueError(
+                "the policy pointer fixes the first layer, the policy and the start of the roll; "
+                "give no attempt number, allocation attempt, roll start or cash only"
+            )
+        if allocations is None:
+            raise ValueError("the policy pointer needs the allocation journal")
+        try:
+            pointed = read_policy_pointer(policy_pointer, allocations, day)
+        except PointerUnusable as unusable:
+            raise TargetsRefused(RefusalReason.NO_POLICY, str(unusable)) from None
+        number, roll_start = pointed.attempt, pointed.roll_start
+    roll_start = roll_start or DEFAULT_ROLL_START
     if full_history is not None and number is None:
         raise ValueError("the full history needs the number of the accepted attempt")
     saved = book.read(day)
@@ -449,7 +472,10 @@ def make_daily_targets(
                     f"the targets of {day} were made with {name} {saved[name]}, not {value}; "
                     f"move {book.path(day)} away to make them again"
                 )
-        made_with = (saved.get("allocation") or {}).get("trial")
+        made = saved.get("allocation") or {}
+        if pointed is not None:
+            _require_made_with(pointed, made, day, book)
+        made_with = "of a policy pointer" if made.get("source") == _DEPLOYED else made.get("trial")
         if allocation is not None and made_with != allocation:
             raise ValueError(
                 f"the targets of {day} were made with allocation attempt {made_with}, not {allocation}; "
@@ -473,8 +499,14 @@ def make_daily_targets(
         book.write(day, document)
         return document
     chosen = choose_attempt(journal, settings, day, number, allows_early_data=full_history is not None)
+    if pointed is not None:
+        chosen = _pointed_attempt(chosen, pointed)
     lengths = None if full_history is None else _open_lengths(full_history, chosen, settings, book)
     policy = None
+    if pointed is not None:
+        assert allocations is not None
+        policy = _explored(_pointed_policy(pointed), allocations)
+        _require_after_holdout(chosen.attempt, roll_start)
     if allocation is not None:
         if allocations is None:
             raise ValueError("an allocation attempt needs the allocation journal")
@@ -529,6 +561,7 @@ def make_daily_targets(
                 **({} if policy.setting.trial is None else {"choices_without_trial": policy.setting.without_trial().choices()}),
                 **outcome["allocation"],
                 **explored,
+                **({} if policy.deployed is None else {"source": _DEPLOYED, "deployed": dict(policy.deployed)}),
             },
         }
     if lengths is not None:
@@ -536,6 +569,42 @@ def make_daily_targets(
     document = _document(day, chosen, settings, outcome, _created(clock))
     book.write(day, document)
     return document
+
+
+def _require_made_with(pointed: PointedPolicy, made: Mapping[str, object], day: date, book: TargetsBook) -> None:
+    """그날 파일이 지금 가리키는 정책과 굴리기의 첫날로 만든 것이 아니면 ValueError. 1층의 번호는 부른 쪽이 본다."""
+    wanted = {"source": _DEPLOYED, "fingerprint": pointed.fingerprint, "roll_start": pointed.roll_start.isoformat()}
+    for name, value in wanted.items():
+        if made.get(name) != value:
+            raise ValueError(
+                f"the targets of {day} were made with {name} {made.get(name)}, but the policy pointer has {value}; "
+                f"move {book.path(day)} away to make them again"
+            )
+
+
+def _pointed_attempt(chosen: ChosenAttempt, pointed: PointedPolicy) -> ChosenAttempt:
+    """굳힌 번호의 시도가 가리키는 파일이 적은 실험과 연구 설정의 것인지 본다."""
+    if (chosen.attempt.experiment_id, chosen.attempt.settings_id) != (pointed.experiment_id, pointed.settings_id):
+        raise TargetsRefused(
+            RefusalReason.NO_ATTEMPT,
+            f"attempt {pointed.attempt} is another experiment or has other research settings than the policy pointer says",
+        )
+    return replace(chosen, chosen_by=_BY_POINTER)
+
+
+def _pointed_policy(pointed: PointedPolicy) -> ChosenPolicy:
+    return ChosenPolicy(
+        trial=pointed.trial,
+        setting=pointed.setting,
+        files=pointed.files,
+        fingerprint=pointed.fingerprint,
+        learned_on={
+            "attempt": pointed.attempt,
+            "experiment_id": pointed.experiment_id,
+            "settings_id": pointed.settings_id,
+        },
+        deployed=pointed.shown,
+    )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
