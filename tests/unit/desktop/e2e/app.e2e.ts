@@ -193,6 +193,10 @@ class Page {
   close(): void {
     this.socket.close();
   }
+
+  get closed(): boolean {
+    return this.socket.readyState === WebSocket.CLOSED;
+  }
 }
 
 // 답을 늦추는 가짜 엔진(보내는 중 닫기, Desktop.md 4.1). 긴급 정지만 delayMs 뒤에 "정지했다"(fails면 정지 실패)로 답하고 그 밖은 바로 404다.
@@ -448,6 +452,15 @@ function ended(app: ChildProcess): boolean {
   return app.exitCode !== null || app.signalCode !== null;
 }
 
+async function waitForWindowClose(app: ChildProcess, page: Page): Promise<void> {
+  await until(() => page.closed, 15000, "창 닫힘");
+  if (process.platform === "darwin") {
+    expect(ended(app)).toBe(false);
+    app.kill("SIGTERM");
+  }
+  await until(() => ended(app), 5000, "앱 끝남");
+}
+
 function count(text: string, part: string): number {
   return text.split(part).length - 1;
 }
@@ -462,7 +475,7 @@ describe("보내는 중 닫기(진짜 Electron, 답을 늦추는 가짜 엔진)"
     expect(ended(app)).toBe(false);
     expect(await page.eval<string>("document.title")).toBe("RoboFramework");
     expect(engine.answered).toBe(0);
-    await until(() => ended(app), 15000, "앱 끝남");
+    await waitForWindowClose(app, page);
     expect(sinceStop()).toBeGreaterThanOrEqual(2900);
     expect(sinceStop()).toBeLessThan(8000);
     expect(engine.answered).toBe(1);
@@ -472,12 +485,12 @@ describe("보내는 중 닫기(진짜 Electron, 답을 늦추는 가짜 엔진)"
   });
 
   it("20초 뒤의 답이면 요청이 끊긴 때(5초) 정지가 걸리지 않았을 수 있다고 알린 뒤 닫히고, 화면 없는 곳에서도 막히거나 죽지 않는다", async () => {
-    const { app, engine, stderr, pressClose, detach, sinceStop } = await stopOnSlowEngine(20000);
+    const { app, page, engine, stderr, pressClose, detach, sinceStop } = await stopOnSlowEngine(20000);
     await pressClose();
     detach();
     await sleep(1000);
     expect(ended(app)).toBe(false);
-    await until(() => ended(app), 20000, "앱 끝남");
+    await waitForWindowClose(app, page);
     // 답(20초)을 기다리지 않고, 말없이 바로 닫히지도 않는다.
     expect(sinceStop()).toBeGreaterThanOrEqual(4500);
     expect(sinceStop()).toBeLessThan(12000);
@@ -489,10 +502,10 @@ describe("보내는 중 닫기(진짜 Electron, 답을 늦추는 가짜 엔진)"
   });
 
   it("2초 뒤에 정지 실패로 답하면 긴급 정지가 걸리지 않았다고 한 번 알린 뒤 닫힌다", async () => {
-    const { app, engine, stderr, pressClose, detach, sinceStop } = await stopOnSlowEngine(2000, true);
+    const { app, page, engine, stderr, pressClose, detach, sinceStop } = await stopOnSlowEngine(2000, true);
     await pressClose();
     detach();
-    await until(() => ended(app), 15000, "앱 끝남");
+    await waitForWindowClose(app, page);
     expect(sinceStop()).toBeGreaterThanOrEqual(1900);
     expect(engine.answered).toBe(1);
     expect(count(stderr(), "긴급 정지가 걸리지 않았다.")).toBe(1);
@@ -547,13 +560,15 @@ describe("진짜 Electron", () => {
     expect(page.errors).toEqual([]);
   });
 
-  it("임시 폴더와 가짜 키의 진짜 엔진을 찾아 시작하고, 상태를 보고, 카드를 결정하며, 앱을 닫으면 엔진도 끝난다", async () => {
+  it("임시 폴더의 진짜 엔진을 시작하고, 외부 정지와 해제 및 엔진 복구를 화면에 보이며, 카드를 결정한다", async () => {
     const dir = tempDir();
     const port = await freePort();
     const tokenFile = join(dir, "token");
     const pidFile = join(dir, "engine.pid");
     const agentsDir = join(dir, "agents");
     const shim = join(dir, "bin", "uv");
+    const riskSettings = join(dir, "config", "risk.toml");
+    writeFileSync(riskSettings, 'max_order_value = 2000000\nmax_daily_order_value = "10000000"\nhalt_file = "HALT"\n');
     // 시험 전용 uv: 앱의 엔진 명령만 임시 폴더의 엔진으로 바꾼다(저장소의 .env를 읽는 engine-api run을 돌리지 않는다).
     writeFileSync(
       shim,
@@ -585,6 +600,7 @@ describe("진짜 Electron", () => {
       ...baseEnv(dir),
       PATH: `${join(dir, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       ROBOFRAMEWORK_AGENTS_DIR: agentsDir,
+      ROBOFRAMEWORK_RISK_SETTINGS: riskSettings,
       ROBOFRAMEWORK_ENGINE_URL: `http://127.0.0.1:${port}`,
       GEMINI_API_KEY: "fake-e2e-key-not-real",
       RF_E2E_PORT: String(port),
@@ -628,7 +644,7 @@ describe("진짜 Electron", () => {
       "엔진 ready",
     );
     expect(phase).toBe("ready");
-    const enginePid = Number(readFileSync(pidFile, "utf8").trim());
+    let enginePid = Number(readFileSync(pidFile, "utf8").trim());
     expect(alive(enginePid)).toBe(true);
     // 상태 보기: 계좌와 에이전트를 엔진에서 읽는다.
     const dashboard = await page.eval<{ failure: { kind?: string; code?: string } | null }>("window.roboframework.loadDashboard()");
@@ -642,6 +658,51 @@ describe("진짜 Electron", () => {
       "에이전트 상태",
     );
     expect(agents.failure).toBeNull();
+
+    const expectSafety = async (headline: string, refresh = true): Promise<void> => {
+      if (refresh) {
+        await click(page, "refresh");
+      }
+      await until(() => page.eval<boolean>(
+        `document.querySelector('[data-test=safety] .big')?.textContent === ${JSON.stringify(headline)}`,
+      ), 10000, headline);
+    };
+    const changeHalt = (command: "halt" | "resume"): void => {
+      const args = ["-m", "roboframework.risk", "--settings", riskSettings, command];
+      if (command === "halt") {
+        args.push("--reason", "I83 외부 정지");
+      }
+      const changed = spawnSync(PYTHON, args, { cwd: ROOT, env: baseEnv(dir), encoding: "utf8", timeout: 10000 });
+      expect(changed.status, changed.stderr).toBe(0);
+    };
+    await expectSafety("정상");
+    changeHalt("halt");
+    await expectSafety("긴급 정지 켜짐");
+    expect(await page.eval<string>("document.querySelector('[data-test=halted-note]').textContent")).toContain("roboframework.risk resume");
+    changeHalt("resume");
+    await expectSafety("정상");
+    expect(await page.eval<boolean>("!!document.querySelector('[data-test=halted-note]')")).toBe(false);
+    changeHalt("halt");
+    await expectSafety("긴급 정지 켜짐");
+
+    process.kill(enginePid, "SIGTERM");
+    await until(() => !alive(enginePid), 10000, "처음 엔진 종료");
+    await click(page, "refresh");
+    await until(() => page.eval<boolean>("!!document.querySelector('[data-test=failure]')"), 10000, "연결 실패");
+    expect(await page.eval<string>("document.querySelector('[data-test=safety-unknown]').textContent")).toBe("정지 여부 모름");
+    await click(page, "menu-account");
+    await expectSafety("정지 여부 모름", false);
+    expect(await page.eval<boolean>("!!document.querySelector('[data-test=halted-note]')")).toBe(false);
+    changeHalt("resume");
+    await click(page, "menu-setup");
+    await click(page, "engine-restart");
+    await until(() => page.eval<boolean>("!!document.querySelector('[data-test=setup-engine-ok]')"), 20000, "다시 띄운 엔진");
+    const restartedPid = Number(readFileSync(pidFile, "utf8").trim());
+    expect(restartedPid).not.toBe(enginePid);
+    enginePid = restartedPid;
+    await click(page, "menu-account");
+    await expectSafety("정상", false);
+    await until(() => page.eval<boolean>("!document.querySelector('[data-test=failure]')"), 10000, "연결 실패 글 지워짐");
     // 전략 카드 화면에서 카드를 열어 보류를 누른다.
     await click(page, "menu-agents");
     await click(page, `agents-row-${CARD_ID}`);
@@ -658,18 +719,27 @@ describe("진짜 Electron", () => {
     expect(await page.eval<boolean>("!!document.querySelector('[data-test=fills-sample]')")).toBe(false);
     expect(await page.eval<string>("document.querySelector('[data-test=fills-mock-note]').textContent")).toContain("모의투자 서버의 체결은");
     expect(page.errors).toEqual([]);
-    // 앱을 닫으면 앱이 띄운 엔진도 끝나고 토큰 파일이 지워진다.
-    await page.closeWindow();
+    // macOS는 마지막 창을 닫아도 앱이 남으므로 앱 자체를 종료한다(Desktop.md 4.1).
+    if (process.platform === "darwin") {
+      app.kill("SIGTERM");
+    } else {
+      await page.closeWindow();
+    }
     await until(() => app.exitCode !== null || app.signalCode !== null, 20000, "앱 끝남");
     await until(() => !alive(enginePid), 20000, "엔진 끝남");
     await until(() => !existsSync(tokenFile), 10000, "토큰 파일 지워짐");
   });
 
-  it("샌드박스 도우미의 권한이 없으면 띄우기 전에 쉬운 말과 두 명령을 보인다", () => {
+  it("Linux에서 샌드박스 도우미를 확인하고 다른 운영체제에서는 바로 끝난다", () => {
+    const run = spawnSync(process.execPath, [join(ROOT, "src/desktop/scripts/check-sandbox.mjs")], { cwd: ROOT, encoding: "utf8", timeout: 30000 });
+    if (process.platform !== "linux") {
+      expect(run.status).toBe(0);
+      expect(run.stderr).toBe("");
+      return;
+    }
     const helper = join(ROOT, "node_modules/electron/dist/chrome-sandbox");
     const info = statSync(helper);
     const configured = info.uid === 0 && (info.mode & 0o7777) === 0o4755;
-    const run = spawnSync(process.execPath, [join(ROOT, "src/desktop/scripts/check-sandbox.mjs")], { cwd: ROOT, encoding: "utf8", timeout: 30000 });
     if (configured || run.status === 0) {
       // 도우미가 맞거나, 이 컴퓨터가 도우미 없이 가둘 수 있으면(사용자 이름공간) 그대로 띄운다.
       expect(run.status).toBe(0);

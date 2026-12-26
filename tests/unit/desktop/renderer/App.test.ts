@@ -112,11 +112,14 @@ describe("App", () => {
     expect(wrapper.get("[data-test=failure]").text()).toContain("엔진에 닿지 못했다.");
     expect(wrapper.get("[data-test=failure]").text()).toContain("마지막 자료: 12월 28일 09:06");
     expect(wrapper.get("[data-test=equity]").text()).toContain("9,899,550원");
+    expect(wrapper.get("[data-test=safety] .big").text()).toBe("정지 여부 모름");
+    expect(wrapper.get("[data-test=safety-unknown]").text()).toBe("정지 여부 모름");
   });
 
   it("처음부터 닿지 못하면 받은 자료가 없다고 알린다", async () => {
     const wrapper = await mounted(bridgeOf([result({ data: null, failure: { kind: "not_configured", message: "설정이 없다." } })]));
     expect(wrapper.get("[data-test=failure]").text()).toContain("아직 받은 자료가 없다");
+    expect(wrapper.get("[data-test=safety-unknown]").text()).toBe("정지 여부 모름");
     expect(wrapper.find("[data-test=equity]").exists()).toBe(false);
   });
 
@@ -242,6 +245,30 @@ describe("App 고친 점", () => {
     expect(wrapper.find("[data-test=stop-result]").exists()).toBe(false);
     expect(wrapper.html()).not.toContain("정지했다.");
     expect(wrapper.get("[data-test=safety]").text()).toContain("정상");
+  });
+
+  it("정지 응답 뒤 연결을 잃으면 지난 응답으로 표시하고 외부 해제를 확인하면 지운다", async () => {
+    const bridge = bridgeOf([
+      result(),
+      result({ data: sampleDashboard({ halted_at: "2026-12-28T00:09:30+00:00", reason: "desktop" }) }),
+      result({ data: null, failure: { kind: "unreachable", message: "엔진에 닿지 못했다." } }),
+      result(),
+    ]);
+    const wrapper = await mounted(bridge);
+    await wrapper.get("[data-test=stop-button]").trigger("click");
+    await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=stop-result]").text()).toBe("정지했다.");
+
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=stop-result]").text()).toBe("마지막 정지 요청 응답: 정지했다.");
+    expect(wrapper.find("[data-test=halted-note]").exists()).toBe(false);
+
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-test=stop-result]").exists()).toBe(false);
+    expect(wrapper.get("[data-test=safety] .big").text()).toBe("정상");
   });
 
   it("정지 호출이 예외를 내도 정지되지 않았을 수 있다고 보인다", async () => {
