@@ -17,6 +17,7 @@ from roboframework.collector.financials import (
     FINANCIAL_SETTING,
     REGULAR_DISCLOSURES_MARK,
     FinancialCollector,
+    FinancialResult,
     financial_check,
     financial_universe,
     financials_setting,
@@ -44,7 +45,9 @@ from roboframework.storage import (
     DisclosureDay,
     DisclosureDayLog,
     DisclosureStore,
+    FailureLog,
     RawDailyBarStore,
+    StopRecord,
 )
 from roboframework.storage.financials import (
     CompanyProfile,
@@ -397,9 +400,11 @@ def test_daily_asks_only_companies_with_new_periodic_reports(tmp_path: Path) -> 
     clock = _Clock(NOW)
     result = _collector(tmp_path, source, clock).daily()
     # 개황을 모르는 회사는 결산월을 정하기 전에 개황부터 받는다.
-    assert source.asked == [("company", QUIET), ("accounts", ((QUIET,), 2026, DartReport.Q3))]
+    assert source.asked[:2] == [("company", QUIET), ("accounts", ((QUIET,), 2026, DartReport.Q3))]
+    # 끝에 개황이 없는 나머지 회사의 것을 받는다.
+    assert source.asked[2:] == [("company", LISTED), ("company", GONE)]
     assert result.added == 1 and result.asked == 1 and result.days == 7
-    assert result.companies == 1
+    assert result.companies == 3
     assert FinancialStateLog(tmp_path).read(KR) == {"daily_through": date(2026, 12, 25)}
     source.asked.clear()
     assert _collector(tmp_path, source, clock).daily().calls == 0
@@ -721,6 +726,7 @@ def test_daily_asks_the_year_the_period_ends(tmp_path: Path) -> None:
     ]
     DisclosureStore(tmp_path).add(KR, [disclosure_row(item, NOW) for item in filings])
     source = _Source()
+    _fiscal(tmp_path, GONE, 12)
     result = _collector(tmp_path, source, _Clock(NOW)).daily()
     assert source.asked == [("accounts", ((LISTED,), 2026, DartReport.Q1))]
     assert result.odd_periods == 1
@@ -748,6 +754,8 @@ def test_daily_learns_the_fiscal_month_before_choosing_the_report(tmp_path: Path
     )
     source = _Source()
     source.fiscal_months[QUIET] = 6
+    for corp in (LISTED, GONE):
+        _fiscal(tmp_path, corp, 12)
     result = _collector(tmp_path, source, _Clock(NOW)).daily()
     # 12월 결산으로 보면 3분기지만 6월 결산이라 1분기다.
     assert source.asked == [("company", QUIET), ("accounts", ((QUIET,), 2026, DartReport.Q1))]
@@ -786,7 +794,8 @@ def test_daily_refreshes_old_profiles_a_few_a_day_oldest_first(
         result = _collector(tmp_path, source, clock).daily()
         assert result.finished and result.companies == len(source.asked)
         asked.append(source.asked[:])
-    assert asked == [[], [("company", LISTED)], [("company", QUIET)], []]
+    # 개황이 없는 회사가 먼저고, 없다고 온 뒤에는 30일 동안 다시 묻지 않는다.
+    assert asked == [[("company", GONE)], [("company", LISTED)], [("company", QUIET)], []]
 
 
 def test_a_changed_fiscal_month_asks_the_skipped_reports_once(tmp_path: Path) -> None:
@@ -904,6 +913,8 @@ def test_failing_or_missing_profiles_do_not_take_the_daily_share(
     _world(tmp_path)
     monkeypatch.setattr("roboframework.collector.financials.COMPANY_DAILY_REFRESH", 2)
     corps = _many(tmp_path, 6)
+    for corp in (LISTED, QUIET, GONE):
+        _fiscal(tmp_path, corp, 12)
     source = _Source()
     clock = _Clock(NOW)
     if bad == "malformed":
@@ -944,6 +955,130 @@ def test_all_goes_on_to_accounts_past_a_company_that_always_fails(
     assert "accounts" not in json.loads(capsys.readouterr().out)
     assert main(argv, **options) == 0  # type: ignore[arg-type]
     assert json.loads(capsys.readouterr().out)["accounts"]["added"] == 2
+
+
+@pytest.mark.parametrize(
+    ("kind", "code"),
+    [
+        (FailureKind.DAILY_LIMIT, "error1.html"),
+        (FailureKind.TRANSIENT, "500"),
+        (FailureKind.UNKNOWN, None),
+    ],
+)
+@pytest.mark.parametrize("both", [False, True])
+def test_a_receipt_that_always_fails_stops_two_days_and_is_then_passed(
+    tmp_path: Path, kind: FailureKind, code: str | None, both: bool
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#207-채우기와-날마다의-수집"""
+    _world(tmp_path)
+    source = _Source()
+    clock = _Clock(NOW)
+    other, amended = "20250814000011", "20250920000012"
+    _file(
+        tmp_path,
+        _disclosure(other, QUIET, "반기보고서 (2025.06)", date(2025, 8, 14)),
+        _disclosure(amended, QUIET, "[기재정정]반기보고서 (2025.06)", date(2025, 9, 20)),
+    )
+    source.accounts[(2025, DartReport.HALF)].append(
+        _account(QUIET, amended, 2025, DartReport.HALF, 9)
+    )
+    _collector(tmp_path, source, clock).collect_companies()
+    _collector(tmp_path, source, clock).backfill_accounts()
+    error = MarketDataError("down", kind=kind, code=code)
+    source.xbrl[FIRST] = error
+    if both:
+        source.xbrl[other] = error
+    alerts: list[StopRecord] = []
+
+    def run() -> FinancialResult:
+        source.asked.clear()
+        return FinancialCollector(
+            source=source,
+            data_dir=tmp_path,
+            clock=clock,
+            sleep=lambda _: None,
+            on_stop=alerts.append,
+            first_year=2025,
+        ).daily()
+
+    stopped = 4 if both else 2
+    for days in range(1, stopped + 5):
+        _later(tmp_path, clock, days)
+        alerts.clear()
+        if days <= stopped:
+            # 멈춘 날은 모두 알린다.
+            with pytest.raises(CollectionStopped):
+                run()
+            assert len(alerts) == 1 and alerts[0].symbol in (FIRST, other)
+            assert ("막았거나 장애" in alerts[0].action) == (code == "error1.html")
+            assert "daily_through" not in FinancialStateLog(tmp_path).read(KR)
+        else:
+            result = run()
+            assert result.finished and result.deferred == 1 and alerts == []
+            through = FinancialStateLog(tmp_path).read(KR)["daily_through"]
+            assert through == clock.now.date() - timedelta(days=1)
+        if days == 2 and not both:
+            # 이튿날부터 다른 것을 먼저 묻는다.
+            assert [value for name, value in source.asked if name == "xbrl"][:2] == [other, FIRST]
+    # 풀리면 받고 기록을 지운다.
+    source.xbrl[FIRST] = (_xbrl(FIRST, 100),)
+    source.xbrl[other] = ()
+    _later(tmp_path, clock, stopped + 5)
+    assert run().deferred == 0
+    assert FinancialStore(tmp_path).xbrl_outcomes(KR)[FIRST][0] == "found"
+    assert FailureLog(tmp_path).read(KR, "dart_xbrl") == {}
+
+
+def test_daily_asks_companies_that_were_never_reached(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#206-기업개황"""
+    _world(tmp_path)
+    source = _Source()
+    source.no_profile = set()
+    corps = ["00000021", "00000022", "00000023"]
+    new = "00000099"
+    source.bad_companies = set(corps)
+    clock = _Clock(NOW)
+    day = date(2026, 12, 26)
+    # 앞의 셋이 잇따라 실패해 네 번째 회사(6월 결산)는 묻지 못한다.
+    filings = [
+        _disclosure(f"202612260000{corp[-2:]}", corp, "분기보고서 (2026.09)", day)
+        for corp in (*corps, new)
+    ]
+    source.fiscal_months[new] = 6
+    _collector(tmp_path, source, clock).backfill_accounts()
+    _later(tmp_path, clock, 1, *filings)
+    receipt = f"202612260000{new[-2:]}"
+    source.accounts[(2026, DartReport.Q1)] = [_account(new, receipt, 2026, DartReport.Q1, 5)]
+    first = _collector(tmp_path, source, clock).daily()
+    assert first.companies_failed >= 3
+    _later(tmp_path, clock, 2)
+    _collector(tmp_path, source, clock).daily()
+    # 새 공시가 없어도 개황을 다시 묻고, 결산월을 알아 그 보고서를 받는다.
+    assert CompanyStore(tmp_path).read(KR)[new].fiscal_month == 6
+    assert receipt in FinancialStore(tmp_path).receipts(KR)
+
+
+def test_a_known_company_failure_is_alerted_once(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#84-알림"""
+    _world(tmp_path)
+    source = _Source()
+    source.bad_companies = {QUIET}
+    clock = _Clock(NOW)
+    stops: list[StopRecord] = []
+    for days in range(1, 5):
+        _later(tmp_path, clock, days)
+        source.asked.clear()
+        FinancialCollector(
+            source=source,
+            data_dir=tmp_path,
+            clock=clock,
+            sleep=lambda _: None,
+            on_stop=stops.append,
+            first_year=2025,
+        ).daily()
+        # 개황이 없다고 온 회사는 날마다 다시 묻지 않는다.
+        assert (("company", GONE) in source.asked) == (days == 1)
+    assert [stop.kind for stop in stops] == ["MALFORMED"]
 
 
 def test_the_daily_limit_on_a_profile_still_stops(tmp_path: Path) -> None:

@@ -18,7 +18,12 @@ from typing import Any, Protocol
 import pyarrow.compute as pc
 
 from roboframework.collector.disclosures import DISCLOSURE_FIRST_DAY, disclosure_row
-from roboframework.collector.failures import CollectionStopped, FailureGuard, failure_reason
+from roboframework.collector.failures import (
+    DART_ERROR_PAGE,
+    CollectionStopped,
+    FailureGuard,
+    failure_reason,
+)
 from roboframework.market import Market
 from roboframework.marketdata import FailureKind, MarketDataError
 from roboframework.marketdata.dart import DartDisclosureType
@@ -105,9 +110,12 @@ _BATCH = 100
 _MAX_DAYS = 90
 _FIRST_DAILY_LOOKBACK = 7
 _COMPANY_GUARD = "dart_company"
+_XBRL_GUARD = "dart_xbrl"
 # 기업개황이 이만큼 잇따라 실패하면 회사 탓이 아니라고 보고 그 실행에서 더 묻지 않는다.
 _COMPANY_FAILURES = 3
 _NO_PROFILE = "no profile"
+# 두 날을 멈추게 해 이제 지나가는 접수번호의 까닭 앞에 붙인다.
+_DEFERRED = "deferred "
 _ON = frozenset({"1", "on", "true", "yes"})
 _OFF = frozenset({"", "0", "off", "false", "no"})
 _EXIT_FINISHED = 0
@@ -175,6 +183,7 @@ class FinancialResult:
     companies: int = 0
     relabelled: int = 0
     companies_failed: int = 0
+    deferred: int = 0
 
     def summary(self) -> dict[str, object]:
         """한 줄 JSON에 넣을 값. step, finished, calls 밖의 0인 칸은 뺀다."""
@@ -197,6 +206,14 @@ class _Counts:
 
 class _Budget(Exception):
     """이번 실행의 호출 한도에 이르렀다."""
+
+
+def _may_be_receipt(stop: CollectionStopped) -> bool:
+    """멈춤이 접수번호 하나의 탓일 수 있는지. 틀린 파일(MALFORMED)은 멈추지 않고 거절로 적는다."""
+    return stop.record.code == DART_ERROR_PAGE or stop.record.kind in (
+        FailureKind.TRANSIENT,
+        FailureKind.UNKNOWN,
+    )
 
 
 def financials_setting(text: str | None) -> bool:
@@ -270,6 +287,7 @@ class FinancialCollector:
         self._trading_days: list[date] | None = None
         self._guards: dict[str, FailureGuard] = {}
         self._failures = FailureLog(data_dir)
+        self._stops = StopLog(data_dir)
 
     @property
     def calls(self) -> int:
@@ -348,9 +366,10 @@ class FinancialCollector:
     def backfill_xbrl(self) -> FinancialResult:
         """정정판이 저장된 보고서마다 그 앞의 판(처음 판과 사이의 판)을 XBRL로 받는다.
 
-        앞의 판이 이미 주요계정으로 저장되어 있거나 전에 XBRL을 물었으면 묻지 않는다.
+        앞의 판이 이미 주요계정으로 저장되어 있거나 전에 XBRL을 물었으면 묻지 않는다. 전에
+        멈추게 한 접수번호는 맨 뒤에 묻고, 두 날을 멈추게 한 것이 또 막히면 멈추지 않고 마친다.
         """
-        guard = self._guard("dart_xbrl")
+        guard = self._guard(_XBRL_GUARD)
         counts = _Counts()
 
         def work() -> None:
@@ -360,6 +379,7 @@ class FinancialCollector:
             groups: dict[tuple[str, str, int, int], list[ReportEdition]] = {}
             for edition in index.values():
                 groups.setdefault(edition.group, []).append(edition)
+            wanted: dict[str, tuple[ReportEdition, str, int, str]] = {}
             for receipt in sorted(stored):
                 edition = index.get(receipt)
                 if edition is None:
@@ -373,10 +393,35 @@ class FinancialCollector:
                     key=lambda item: item.sequence,
                 )
                 for item in earlier:
-                    if item.receipt_no in done or item.receipt_no in stored:
-                        continue
-                    self._ask_xbrl(guard, item, corp, year, report, counts)
-                    done.add(item.receipt_no)
+                    if item.receipt_no not in done and item.receipt_no not in stored:
+                        wanted.setdefault(item.receipt_no, (item, corp, year, report))
+            known = guard.storage(lambda: self._failures.read(_MARKET, _XBRL_GUARD))
+            midnight = _start_of(self._today())
+            for receipt in guard.in_turn(wanted, lambda receipt: receipt):
+                item, corp, year, report = wanted[receipt]
+                record = known.get(receipt)
+                was_deferred = record is not None and record.reason.startswith(_DEFERRED)
+                # 멈추는 날은 모두 알린다. 지나가는 접수번호만 같은 까닭을 다시 알리지 않는다.
+                reason = record.reason.removeprefix(_DEFERRED) if was_deferred else None
+                try:
+                    self._ask_xbrl(guard, item, corp, year, report, counts, known=reason)
+                except CollectionStopped as stop:
+                    if not _may_be_receipt(stop):
+                        raise
+                    # 앞선 날에도 이 접수번호에서 멈췄으면(그 뒤로 성공했으면 기록이 없다) 다음부터 지나간다.
+                    is_second = record is not None and record.failed_at < midnight
+                    mark = _DEFERRED if was_deferred or is_second else ""
+                    failed = FailureRecord(failed_at=self._clock(), reason=mark + stop.reason)
+                    guard.storage(
+                        lambda receipt=receipt, failed=failed: self._failures.put(
+                            _MARKET, _XBRL_GUARD, receipt, failed
+                        )
+                    )
+                    if not was_deferred:
+                        raise
+                    # 실패한 적이 없는 것은 모두 물었다. 정말 막힌 것일 수 있으니 이날은 더 묻지 않는다.
+                    counts.add(deferred=1)
+                    return
 
         return self._run("xbrl", guard, counts, work)
 
@@ -452,7 +497,7 @@ class FinancialCollector:
             # 앞 실행이나 companies 단계에서 결산월을 새로 안 회사. 아래의 새로 받기가 멈춰도 묻게 앞에 둔다.
             self._ask_relabelled(guard, counts)
             xbrl = self.backfill_xbrl()
-            counts.add(missing=xbrl.missing, rejected=xbrl.rejected)
+            counts.add(missing=xbrl.missing, rejected=xbrl.rejected, deferred=xbrl.deferred)
             if not xbrl.finished:
                 raise _Budget
             guard.storage(lambda: self._state.put(_MARKET, "daily_through", end))
@@ -461,9 +506,11 @@ class FinancialCollector:
 
         return self._run("daily", guard, counts, work)
 
-    def _ask_company(self, guard: FailureGuard, corp: str, counts: _Counts) -> None:
+    def _ask_company(
+        self, guard: FailureGuard, corp: str, counts: _Counts, known: str | None
+    ) -> None:
         self._budget()
-        company = guard.call(lambda: self._source.get_company(corp), key=corp)
+        company = guard.call(lambda: self._source.get_company(corp), key=corp, known=known)
         counts.add(asked=1)
         if company is None:
             counts.add(absent=1)
@@ -484,7 +531,7 @@ class FinancialCollector:
             )
             return self._companies.record(_MARKET, [profile], self._clock())
 
-        counts.add(added=guard.storage(store, key=corp))
+        counts.add(added=guard.storage(store, key=corp, known=known))
 
     def _learn_companies(self, corps: Iterable[str], counts: _Counts) -> None:
         """기업개황이 없는 회사의 것을 받는다. 끝내 모르는 회사는 결산월을 12월로 본다."""
@@ -493,12 +540,30 @@ class FinancialCollector:
         self._ask_daily_companies(guard, sorted(set(corps) - set(seen)), None, counts)
 
     def _refresh_companies(self, counts: _Counts) -> bool:
-        """COMPANY_REFRESH_DAYS보다 오래된 기업개황을 오래된 것부터 하루 몫만 새로 받는다."""
+        """개황이 없는 회사와 COMPANY_REFRESH_DAYS보다 오래된 회사의 것을 하루 몫만 받는다.
+
+        없다고 답한 회사는 COMPANY_REFRESH_DAYS가 지나야 다시 묻는다.
+        """
         guard = self._guard(_COMPANY_GUARD)
         seen = guard.storage(lambda: self._companies.confirmed(_MARKET))
         limit = self._clock() - timedelta(days=COMPANY_REFRESH_DAYS)
         old = sorted((moment, corp) for corp, moment in seen.items() if moment <= limit)
-        corps = [corp for _, corp in old]
+        known = guard.storage(lambda: self._failures.read(_MARKET, _COMPANY_GUARD))
+        midnight = _start_of(self._today())
+        # 오늘 이미 물어 실패한 회사(새 보고서를 낸 회사)와 얼마 전에 없다고 온 회사는 묻지 않는다.
+        rested = {
+            corp
+            for corp, record in known.items()
+            if record.failed_at >= midnight
+            or (record.reason == _NO_PROFILE and record.failed_at > limit)
+        }
+        try:
+            universe = financial_universe(self._data_dir)
+        except ValueError:
+            # 고유번호 목록이 아직 없으면 이미 아는 회사만 새로 받는다.
+            universe = ()
+        missing = [corp for corp in universe if corp not in seen]
+        corps = [corp for corp in (*missing, *(corp for _, corp in old)) if corp not in rested]
         self._ask_daily_companies(guard, corps, COMPANY_DAILY_REFRESH, counts)
         return bool(corps)
 
@@ -531,7 +596,8 @@ class FinancialCollector:
         streak: list[str] = []
         for corp in guard.in_turn(corps, lambda corp: corp)[:limit]:
             try:
-                self._ask_company(guard, corp, counts)
+                reason = known[corp].reason if corp in known else None
+                self._ask_company(guard, corp, counts, reason)
             except CollectionStopped as stop:
                 if not stop.may_be_item:
                     raise
@@ -659,6 +725,7 @@ class FinancialCollector:
         counts: _Counts,
         *,
         retry: bool = False,
+        known: str | None = None,
     ) -> None:
         self._budget()
 
@@ -672,7 +739,9 @@ class FinancialCollector:
                 raise
             return "found", None, rows
 
-        status, reason, rows = guard.call(fetch, key=item.receipt_no)
+        status, reason, rows = guard.call(
+            fetch, symbol=item.receipt_no, key=item.receipt_no, known=known
+        )
         if status == "found" and not rows:
             status, reason = "missing", "014: the file does not exist"
         edition = FinancialEdition(
@@ -700,7 +769,7 @@ class FinancialCollector:
 
     def retry_xbrl(self, statuses: Iterable[str] = ("rejected",)) -> FinancialResult:
         """전에 거절되었거나(또는 파일이 없던) XBRL 원본을 다시 묻고 결과를 새로 적는다."""
-        guard = self._guard("dart_xbrl")
+        guard = self._guard(_XBRL_GUARD)
         counts = _Counts()
         wanted = set(statuses)
 
@@ -827,7 +896,7 @@ class FinancialCollector:
         if guard is None:
             guard = FailureGuard(
                 collector=name,
-                stops=StopLog(self._data_dir),
+                stops=self._stops,
                 clock=self._clock,
                 sleep=self._sleep,
                 on_stop=self._on_stop,

@@ -63,6 +63,15 @@ _POLICIES = {
     ),
 }
 
+# DART가 막았거나 장애일 때 넘기는 쪽. 하루 한도로 오지만 한도라고 확인한 것은 아니다.
+# @doc: knowledge/semantic/design/Data.md#81-처리표
+DART_ERROR_PAGE = "error1.html"
+# 종류의 할 일로는 모자라는 코드의 할 일.
+_CODE_ACTIONS = {
+    DART_ERROR_PAGE: "DART가 막았거나 장애일 수 있다. 다음 날 이어서 받는다. 며칠 이어지면 DART의 공지를 "
+    "확인하고 호출 간격을 늘린다.",
+}
+
 # 종류의 간격으로는 풀리지 않는 코드의 최소 간격(초).
 _CODE_WAITS = {"EGW00133": 61.0}
 
@@ -195,8 +204,12 @@ class FailureGuard:
         symbol: str | None = None,
         key: str | None = None,
         skippable: bool = False,
+        known: str | None = None,
     ) -> T:
-        """공급원을 부른다. 아직 올라오지 않은 자료와, skippable인 종목만의 실패는 그대로 낸다."""
+        """공급원을 부른다. 아직 올라오지 않은 자료와, skippable인 종목만의 실패는 그대로 낸다.
+
+        known은 전에 적은 실패의 까닭이다. 같은 까닭으로 멈추면 알리지 않는다.
+        """
         while True:
             try:
                 result = fetch()
@@ -209,7 +222,7 @@ class FailureGuard:
                 is_instrument = error.kind is FailureKind.INSTRUMENT
                 if count >= policy.stop_after or (is_instrument and not skippable):
                     self._remember(key, error)
-                    raise self._stop(error, day, symbol) from error
+                    raise self._stop(error, day, symbol, known) from error
                 _LOG.warning(
                     "%s day=%s symbol=%s failed %d of %d: %s",
                     self._collector,
@@ -243,6 +256,7 @@ class FailureGuard:
         day: date | None = None,
         symbol: str | None = None,
         key: str | None = None,
+        known: str | None = None,
     ) -> T:
         """저장소를 읽거나 쓴다. 실패하면 바로 멈춘다."""
         try:
@@ -251,7 +265,7 @@ class FailureGuard:
             _LOG.error("%s storage failed: %s", self._collector, error)
             failure = storage_failure(error)
             self._remember(key, failure)
-            raise self._stop(failure, day, symbol) from error
+            raise self._stop(failure, day, symbol, known) from error
 
     def in_turn[T](self, items: Iterable[T], key: Callable[[T], str]) -> list[T]:
         """받을 것을 차례대로 늘어놓는다. 전에 실패한 것은 오래된 것부터 뒤에 둔다."""
@@ -328,7 +342,11 @@ class FailureGuard:
         _LOG.info("%s resumed after %s", self._collector, stop.kind)
 
     def _stop(
-        self, error: MarketDataError, day: date | None, symbol: str | None
+        self,
+        error: MarketDataError,
+        day: date | None,
+        symbol: str | None,
+        known: str | None = None,
     ) -> CollectionStopped:
         self._counts.clear()
         policy = _POLICIES[error.kind]
@@ -343,7 +361,7 @@ class FailureGuard:
             code=error.code,
             day=day,
             symbol=symbol,
-            action=policy.action,
+            action=_CODE_ACTIONS.get(error.code, policy.action),
             stopped_at=now,
             resume_at=resume_at,
         )
@@ -354,7 +372,7 @@ class FailureGuard:
             record.resume_at,
             record.action,
         )
-        is_repeated = self._is_repeated_limit(record)
+        is_repeated = failure_reason(error) == known or self._is_repeated_limit(record)
         self._open_stop = record
         try:
             self._stops.write(_MARKET, record)
