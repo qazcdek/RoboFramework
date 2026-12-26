@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from roboframework.agents.files import file_lock
 from roboframework.agents.model import (
     HORIZONS,
     MAX_CHANGES,
@@ -26,14 +27,14 @@ from roboframework.agents.model import (
 )
 from roboframework.agents.model_view import TOP_BASES, random_state
 from roboframework.agents.paths import RANDOM_PROPOSER, AgentPaths
-from roboframework.agents.proposals import MarkState, Proposal, ProposalKind, ProposalQueue
+from roboframework.agents.proposals import MarkState, Proposal, ProposalKind, ProposalQueue, is_waiting
 from roboframework.agents.settings import AgentSettings
 
 # 뽑는 법의 판. 뽑는 법을 바꾸면 올린다(성적표의 팔 `random:<판>`이 갈린다).
 # @doc: knowledge/semantic/design/EngineEvolution.md#22-무작위-제안기
 # @doc: knowledge/semantic/design/EngineEvolution.md#21-성적표
-RANDOM_VERSION = 1
-# 제안 하나를 얻으려고 뽑는 많아야 몇 번.
+RANDOM_VERSION = 2
+# 한 바탕에서 제안 하나를 얻으려고 바꿈을 뽑는 많아야 몇 번. 그래도 없으면 다른 바탕으로 간다.
 # @doc: knowledge/semantic/design/EngineEvolution.md#22-무작위-제안기
 MAX_DRAWS = 200
 _CHANGES = {"near": (1, 2), "far": (2, 6)}
@@ -172,13 +173,12 @@ def _refit(experiment: Mapping[str, Any], paths: bool, view: Mapping[str, Any], 
     return changes
 
 
-def draw_item(view: Mapping[str, Any], kind: str, draw: _Draw) -> dict[str, Any]:
-    """모델 에이전트의 답과 같은 모양의 제안 하나: 바탕 하나와, kind에 맞는 수의 바꿈(같은 op는 통계량을 넣고 빼는 것만
+def draw_item(view: Mapping[str, Any], base: Mapping[str, Any], kind: str, draw: _Draw) -> dict[str, Any]:
+    """모델 에이전트의 답과 같은 모양의 제안 하나: 준 바탕과, kind에 맞는 수의 바꿈(같은 op는 통계량을 넣고 빼는 것만
     되풀이). 거리가 kind에 맞는지는 부르는 쪽이 검사 함수로 본다.
 
     @doc: knowledge/semantic/design/EngineEvolution.md#22-무작위-제안기
     """
-    base = draw.pick(view.get("bases") or [])
     experiment = base.get("experiment") or {}
     architecture = experiment.get("architecture") or {}
     known = _known_values(view)
@@ -206,7 +206,8 @@ def draw_item(view: Mapping[str, Any], kind: str, draw: _Draw) -> dict[str, Any]
 
 
 def draw_proposals(view: Mapping[str, Any], state: RoundState, room: int, seed: str) -> list[dict[str, Any]]:
-    """많아야 room개. 종류를 남은 몫의 비율로 정하고, 그 종류가 되고 검사(check_proposal)를 지날 때까지 MAX_DRAWS번 뽑는다.
+    """많아야 room개. 종류를 남은 몫의 비율로, 바탕을 고르게 정하고, 그 종류가 되고 검사(check_proposal)를 지날 때까지 그
+    바탕에서 바꿈만 MAX_DRAWS번 뽑는다. 그래도 없을 때만 남은 바탕에서 고르게 하나를 골라 옮긴다.
     받은 만큼 state의 몫을 줄인다. 같은 보기, 몫, 씨앗이면 같은 제안이다.
 
     @doc: knowledge/semantic/design/EngineEvolution.md#22-무작위-제안기
@@ -218,17 +219,27 @@ def draw_proposals(view: Mapping[str, Any], state: RoundState, room: int, seed: 
         if near + far <= 0:
             break
         kind = "far" if draw.share() * (near + far) < far else "near"
-        for _ in range(MAX_DRAWS):
-            trial = RoundState(dict(state.remaining), set(state.taken_ids), state.low_bases, state.has_tools)
-            try:
-                line = check_proposal(draw_item(view, kind, draw), view, trial)
-            except ProposalProblem:
-                continue
-            if line["group"] == kind:
-                state.remaining, state.taken_ids = trial.remaining, trial.taken_ids
-                found.append(line)
-                break
+        bases = list(view.get("bases") or [])
+        line = None
+        while bases and line is None:
+            line = _draw_from(view, bases.pop(draw.integer(0, len(bases) - 1)), kind, state, draw)
+        if line is not None:
+            found.append(line)
     return found
+
+
+def _draw_from(view: Mapping[str, Any], base: Mapping[str, Any], kind: str, state: RoundState,
+               draw: _Draw) -> dict[str, Any] | None:
+    for _ in range(MAX_DRAWS):
+        trial = RoundState(dict(state.remaining), set(state.taken_ids), state.low_bases, state.has_tools)
+        try:
+            line = check_proposal(draw_item(view, base, kind, draw), view, trial)
+        except ProposalProblem:
+            continue
+        if line["group"] == kind:
+            state.remaining, state.taken_ids = trial.remaining, trial.taken_ids
+            return line
+    return None
 
 
 def propose_random(paths: AgentPaths, settings: AgentSettings, view: Mapping[str, Any], *, journal_dir: Path,
@@ -246,32 +257,34 @@ def propose_random(paths: AgentPaths, settings: AgentSettings, view: Mapping[str
         return {"proposed": 0, "reason": "stopped"}
     seed = random_seed(view, now)
     tag = f"[random-{RANDOM_VERSION} {seed[:16]}]"
-    mine = own_proposals(paths, RANDOM_PROPOSER)
-    if any(tag in proposal.reason for _, proposal, _ in mine):
-        return {"proposed": 0, "reason": "already"}
-    weekly = settings.weekly_random_runs
-    remaining = random_state(paths, journal_dir, confirmation_dir=confirmation_dir, now=now, weekly_runs=weekly)
-    waiting = sum(mark is None or mark.get("state") == MarkState.STARTED for _, _, mark in mine)
-    room = min(math.ceil(weekly / RUN_DAYS) - waiting, remaining["near"] + remaining["far"])
-    if room <= 0:
-        return {"proposed": 0, "reason": "no_room"}
-    taken = set()
-    for _, proposal, mark in mine:
-        if mark is None or mark.get("state") in (MarkState.STARTED, MarkState.DONE):
-            try:
-                taken.add(experiment_id_of(proposal.file))
-            except ProposalProblem:
-                continue
-    state = RoundState(remaining=remaining, taken_ids=taken, low_bases=frozenset(
-        str(base.get("experiment_id")) for base in (view.get("bases") or [])[TOP_BASES:]),
-        has_tools=bool(view.get("tools")))
-    lines = draw_proposals(view, state, room, seed)
-    queue = ProposalQueue(paths)
-    source = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    for line in lines:
-        queue.submit(RANDOM_PROPOSER, Proposal(
-            kind=ProposalKind.EXPERIMENT, file=line["experiment"],
-            reason=f"{line['kind']} {line['group']}{' low' if line['low_base'] else ''} {tag}",
-            proposed_by=f"agent.{RANDOM_PROPOSER}", submitted_at=now, parent=line["base"],
-            tool_ids=tuple(line["tool_ids"]), version=RANDOM_VERSION, prompt_sha256=source))
-    return {"proposed": len(lines), "reason": None if len(lines) == room else "short"}
+    # 회차가 겹쳐 불려도 앞의 것이 낸 제안을 보고 정한다.
+    with file_lock(paths.lock_file(RANDOM_PROPOSER)):
+        mine = own_proposals(paths, RANDOM_PROPOSER)
+        if any(tag in proposal.reason for _, proposal, _ in mine):
+            return {"proposed": 0, "reason": "already"}
+        weekly = settings.weekly_random_runs
+        remaining = random_state(paths, journal_dir, confirmation_dir=confirmation_dir, now=now, weekly_runs=weekly)
+        waiting = sum(is_waiting(mark, now) for _, _, mark in mine)
+        room = min(math.ceil(weekly / RUN_DAYS) - waiting, remaining["near"] + remaining["far"])
+        if room <= 0:
+            return {"proposed": 0, "reason": "no_room"}
+        taken = set()
+        for _, proposal, mark in mine:
+            if mark is None or mark.get("state") in (MarkState.STARTED, MarkState.DONE):
+                try:
+                    taken.add(experiment_id_of(proposal.file))
+                except ProposalProblem:
+                    continue
+        state = RoundState(remaining=remaining, taken_ids=taken, low_bases=frozenset(
+            str(base.get("experiment_id")) for base in (view.get("bases") or [])[TOP_BASES:]),
+            has_tools=bool(view.get("tools")))
+        lines = draw_proposals(view, state, room, seed)
+        queue = ProposalQueue(paths)
+        source = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        for line in lines:
+            queue.submit(RANDOM_PROPOSER, Proposal(
+                kind=ProposalKind.EXPERIMENT, file=line["experiment"],
+                reason=f"{line['kind']} {line['group']}{' low' if line['low_base'] else ''} {tag}",
+                proposed_by=f"agent.{RANDOM_PROPOSER}", submitted_at=now, parent=line["base"],
+                tool_ids=tuple(line["tool_ids"]), version=RANDOM_VERSION, prompt_sha256=source))
+        return {"proposed": len(lines), "reason": None if len(lines) == room else "short"}

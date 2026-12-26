@@ -6,9 +6,11 @@
     python -m roboframework.agents runs list|show <에이전트> [<번호>]
     python -m roboframework.agents status
     python -m roboframework.agents revive <에이전트> <할 일 ID>
+    python -m roboframework.agents proposals left
+    python -m roboframework.agents proposals close <에이전트> <번호>
     python -m roboframework.agents stop|resume
 
-보기는 JSON을 찍고 아무것도 바꾸지 않는다. 손대기는 결정 파일과 `STOP`만 쓴다.
+보기는 JSON을 찍고 아무것도 바꾸지 않는다. 손대기는 결정 파일, `STOP`, 사람에게 남은 제안을 닫는 표시만 쓴다.
 
 @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
 @doc: knowledge/semantic/design/EngineAgents.md#155-명령줄
@@ -25,6 +27,7 @@ from typing import Any
 
 from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.paths import AGENT_NAMES, AgentPaths, agents_root
+from roboframework.agents.proposals import PROPOSING_AGENTS, left_proposals
 
 # 성공, 설정이 틀림(시작하지 않음).
 # @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
@@ -75,6 +78,11 @@ def _parser() -> argparse.ArgumentParser:
     reviving = commands.add_parser("revive")
     reviving.add_argument("agent", choices=AGENT_NAMES)
     reviving.add_argument("item_id")
+    proposals = commands.add_parser("proposals").add_subparsers(dest="action", required=True)
+    proposals.add_parser("left")
+    closing = proposals.add_parser("close")
+    closing.add_argument("agent", choices=PROPOSING_AGENTS)
+    closing.add_argument("number", type=int)
     cards = commands.add_parser("cards").add_subparsers(dest="action", required=True)
     listing = cards.add_parser("list")
     listing.add_argument("--status")
@@ -114,6 +122,10 @@ def _run(args: argparse.Namespace, paths: AgentPaths, env: Mapping[str, str]) ->
         from roboframework.agents.runner import revive_item
 
         return revive_item(paths, args.agent, args.item_id, at=now)
+    if args.command == "proposals":
+        if args.action == "left":
+            return left_proposals(paths, now)
+        return actions.close_left(paths, args.agent, args.number, at=now)
     if args.command == "runs":
         if args.action == "list":
             return journal.list_runs(paths, args.agent)

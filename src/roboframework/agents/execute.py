@@ -60,10 +60,12 @@ from roboframework.agents.proposals import (
     ProposalFailed,
     ProposalKind,
     ProposalLeftForPerson,
+    ProposalUnfilled,
     ProposalPaused,
     ProposalQueue,
     ProposalRefused,
     ProposalRunner,
+    was_left,
 )
 from roboframework.agents.schedule import (
     HOMEWORK_LOCK_NAME,
@@ -555,7 +557,7 @@ class SubprocessExecutor:
         child = self._runner(gate1_command(number, self._places), self._env, self._keep, self._deadline())
         self._note_cpu(proposal, child)
         if (child.killed is not None or child.returncode != 0) and not file.exists():
-            raise RuntimeError(f"gate1:{child.killed or child.returncode}")  # 다시 할 수 있다.
+            raise ProposalUnfilled(f"gate1:{child.killed or child.returncode}")  # 다시 할 수 있다.
 
     def _note_cpu(self, proposal: Proposal, child: ChildResult) -> None:
         # 성적표의 CPU 시간. 적지 못해도 제안의 결과는 그대로다(줄에 null로 남음).
@@ -1071,7 +1073,8 @@ def _resumed_kind_too_long(queue: ProposalQueue, window: Window, moment: dt.date
                            guard: AllocationGuard | None = None) -> bool:
     # started로 남은 제안은 run_once가 먼저 다시 부르므로, 그 끝날 어림이 창 안에 드는지 먼저 본다.
     for item in queue.pending(moment):
-        if item.mark is not None and item.proposal is not None and not _kind_fits(window, moment, item.proposal, guard):
+        if item.mark is not None and item.proposal is not None and (
+                not was_left(item.mark) or item.proposal.kind is ProposalKind.ALLOCATION) and not _kind_fits(window, moment, item.proposal, guard):
             return True
     return False
 

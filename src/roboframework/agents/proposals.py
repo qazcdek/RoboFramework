@@ -305,6 +305,50 @@ def over_weekly_cap(proposal: Proposal, new_keys: int, usage: WeekUsage, setting
     return "weekly_cap" if usage.allocations + 1 > settings.weekly_allocations else None
 
 
+def was_left(mark: Mapping[str, Any] | None) -> bool:
+    """사람에게 남긴 표시인가(`started`이고 까닭이 `left_for_person`).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+    return mark is not None and mark.get("state") == MarkState.STARTED and \
+        str(mark.get("reason")).startswith("left_for_person")
+
+
+def is_waiting(mark: Mapping[str, Any] | None, now: dt.datetime) -> bool:
+    """실행기가 앞으로 돌릴 제안인가: 표시가 없거나 `started`. 사람에게 남긴 것과 앞날로 튄 표시는 아니다. 밀림과 하루
+    몫은 이것으로 센다(사람이 볼 때까지 남는 것이 쌓여 에이전트가 영영 멈추지 않게).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+    if mark is None:
+        return True
+    return mark.get("state") == MarkState.STARTED and not was_left(mark) and not _from_future(mark, now)
+
+
+def left_proposals(paths: AgentPaths, now: dt.datetime) -> list[dict[str, Any]]:
+    """사람을 기다리는 제안들(에이전트, 번호, `why`, 까닭): 끊겨 남은 것 `left`, 표시가 깨지거나 앞날로 튄 것
+    `broken_mark`, 없거나 깨진 카드를 적은 것 `card`. 읽기만 한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#135-제안과-처리-표시
+    """
+    queue, store = ProposalQueue(paths), CardStore(paths)
+    found = [{"agent": agent, "number": number, "why": "broken_mark", "reason": None}
+             for agent, number in queue.broken_marks(now)]
+    for item in queue.pending(now):
+        if was_left(item.mark):
+            found.append({"agent": item.agent, "number": item.number, "why": "left", "reason": item.mark["reason"]})
+            continue
+        for card_id in item.proposal.card_ids if item.proposal is not None else ():
+            try:
+                problem = "unknown_card" if store.read(card_id) is None else None
+            except AgentFileError:
+                problem = "broken_card"
+            if problem is not None:
+                found.append({"agent": item.agent, "number": item.number, "why": "card", "reason": problem})
+                break
+    return sorted(found, key=lambda row: (row["agent"], row["number"]))
+
+
 @dataclass(frozen=True)
 class PendingProposal:
     """아직 끝나지 않은 제안: 쓴 에이전트, 번호, 읽은 제안(깨졌으면 None과 까닭), 지금의 표시.
@@ -529,7 +573,8 @@ class ProposalQueue:
                 mark = self.mark(agent, number)
                 found += mark is not None and mark.get("kind") == ProposalKind.EXPERIMENT and \
                     mark["state"] in (MarkState.STARTED, MarkState.DONE, MarkState.FAILED) and \
-                    dt.datetime.fromisoformat(mark["at"]) >= moment
+                    dt.datetime.fromisoformat(mark["at"]) >= moment and \
+                    not str(mark.get("reason")).startswith("closed_by_person")
             except (AgentFileError, KeyError, TypeError, ValueError):
                 continue
         return found
@@ -589,6 +634,14 @@ class ProposalFailed(Exception):
     """
 
 
+class ProposalUnfilled(RuntimeError):
+    """executor가 내는 예외: 실험은 돌았는데 1단계의 값을 채우지 못했다. 다시 부르되, 끝내 failed로 닫혀도 한 주의
+    셈에 남긴다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
+    """
+
+
 class ProposalRefused(Exception):
     """executor가 내는 예외: S64의 표시가 허락하지 않아 배우지 않았다(실행기나 명령이 봄). 시도 수(`attempts`)를 늘리지 않고 refused로
     닫는다. recorded(멈춘 기록이 있던 시도)면 돌았던 것이라 한 주의 셈에 남긴다.
@@ -624,6 +677,7 @@ class ProposalRunner:
     def __init__(self, queue: ProposalQueue, settings: AgentSettings) -> None:
         self._queue = queue
         self._settings = settings
+        self._seen_left: set[tuple[str, int]] = set()  # 사람에게 남긴 것 가운데 이 실행에서 이미 다시 본 것
         self._paused: set[tuple[str, int]] = set()  # 이 실행에서 멈췄거나 실패한 운용 시도(같은 실행에서 다시 부르지 않음)
 
     def run_once(
@@ -663,12 +717,19 @@ class ProposalRunner:
         for item in resumed:
             if self._stopped():
                 return tuple(outcomes)
+            left = was_left(item.mark) and item.proposal is not None and \
+                item.proposal.kind is not ProposalKind.ALLOCATION
+            if left:  # 사람이 기록을 채웠는지 한 실행에 한 번만 다시 본다. 창과 어림을 묻지 않아 다른 제안을 막지 않는다.
+                if (item.agent, item.number) in self._seen_left:
+                    continue
+                self._seen_left.add((item.agent, item.number))
             person = self._person(item, clock(), item.mark)
             if person is not None:
                 outcomes.append(person)
                 continue
             moment = clock()
-            if can_start is not None and item.proposal is not None and not can_start(item.proposal, moment):
+            if can_start is not None and not left and item.proposal is not None and \
+                    not can_start(item.proposal, moment):
                 return tuple(outcomes)
             outcomes.append(self._execute(item, executor, moment, item.mark))
         runnable = []
@@ -800,7 +861,7 @@ class ProposalRunner:
             result = executor(item.proposal)
         except ProposalLeftForPerson as error:
             reason = str(error)[:200] or "unrecorded"
-            if str(mark.get("reason")).startswith("left_for_person") and \
+            if was_left(mark) and \
                     item.proposal.kind is not ProposalKind.ALLOCATION:
                 # 앞에서 이미 남긴 것이다. 표시를 새 시각으로 고치면 이 창에서 돈 것으로 세어져 두 팔의 차례가 기운다.
                 return ExecuteOutcome(item.agent, item.number, "left_for_person", reason)
@@ -824,7 +885,8 @@ class ProposalRunner:
             return ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, str(error))
         except ProposalFailed as error:
             self._queue.write_mark(item.agent, item.number, MarkState.FAILED, at=moment,
-                                   reason=str(error)[:200] or "failed", was_started=paused_before,
+                                   reason=str(error)[:200] or "failed",
+                                   was_started=paused_before or item.proposal.kind is ProposalKind.EXPERIMENT,
                                    attempts=int(mark.get("attempts", 0)) + 1, **keep)
             return ExecuteOutcome(item.agent, item.number, MarkState.FAILED, str(error)[:200])
         except Exception as error:  # executor의 실패는 그 제안만의 실패다(다음 바퀴에 다시).
@@ -833,7 +895,8 @@ class ProposalRunner:
             attempts = int(mark.get("attempts", 0)) + 1
             state = MarkState.FAILED if attempts >= EXECUTE_ATTEMPTS else MarkState.STARTED
             self._queue.write_mark(item.agent, item.number, state, at=moment, reason=type(error).__name__,
-                                   attempts=attempts, was_started=paused_before and state is MarkState.FAILED, **keep)
+                                   attempts=attempts, was_started=state is MarkState.FAILED and (
+                                       paused_before or isinstance(error, ProposalUnfilled)), **keep)
             return ExecuteOutcome(item.agent, item.number, state, type(error).__name__)
         details = dict(result) if isinstance(result, Mapping) else None
         if details is not None:

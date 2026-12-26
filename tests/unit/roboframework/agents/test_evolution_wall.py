@@ -28,7 +28,7 @@ from roboframework.agents.model import (
     view_text,
 )
 from roboframework.agents.model_round import SKIPPED_FILE, main, model_round
-from roboframework.agents.model_view import MODEL_VIEW_NAME
+from roboframework.agents.model_view import MODEL_VIEW_NAME, save_visible_correlations
 from roboframework.agents.proposals import MarkState, Proposal, ProposalKind, ProposalQueue, week_of
 from roboframework.llm.budget import Spent
 from roboframework.llm.client import Completion, LLMClient, Usage
@@ -118,13 +118,13 @@ class World:
             proposed_by="agent.convert", submitted_at=LAST_WEEK, tool_ids=("1" * 64,)))
         queue.write_mark("convert", number, MarkState.DONE, at=LAST_WEEK, result={"promising": True})
 
-    def own(self, document: dict, attempt: int, *, state: MarkState = MarkState.DONE) -> None:
+    def own(self, document: dict, attempt: int, *, state: MarkState = MarkState.DONE, agent: str = "model") -> None:
         """지난주에 낸 자기 멀리 제안 하나와 그 처리 표시."""
         queue = ProposalQueue(self.paths)
-        number = queue.submit("model", Proposal(
+        number = queue.submit(agent, Proposal(
             kind=ProposalKind.EXPERIMENT, file=document, reason="far far [model-view 0123456789abcdef]",
-            proposed_by="agent.model", submitted_at=LAST_WEEK, parent=self.tops[0], version=1))
-        queue.write_mark("model", number, state, at=LAST_WEEK, kind="experiment", week=week_of(LAST_WEEK),
+            proposed_by=f"agent.{agent}", submitted_at=LAST_WEEK, parent=self.tops[0], version=1))
+        queue.write_mark(agent, number, state, at=LAST_WEEK, kind="experiment", week=week_of(LAST_WEEK),
                          result={"attempt": attempt} if state is MarkState.DONE else None, reason="rejected_by_human")
 
     def child(self, argv, env, fds, deadline) -> ChildResult:
@@ -336,9 +336,87 @@ def test_hidden_attempts_change_neither_the_sent_text_nor_the_checks(tmp_path: P
     assert [key for key in one if json.dumps(one[key]) != json.dumps(other[key])] == []
     # 성적표의 줄은 시도 번호와, 숨긴 실험까지 세는 새로움 말고는 같다(확인에 올랐는지는 어느 칸에도 닿지 않는다).
     assert [(line["arm"], line["status"]) for line in scores[0]] == [("model:1", "measured")] * 2 + [
-        ("random:1", "measured"), ("model:1", "measured")] + [("random:1", "measured")] * 2
+        ("random:2", "measured"), ("model:1", "measured")] + [("random:2", "measured")] * 2
     assert scores[0] == scores[1]
     assert str(SENTINEL) not in json.dumps(other)
+
+
+NEW_FEATURES = _doc(features=(MOMENTUM, FORMULA, LONGER))
+
+
+@pytest.mark.parametrize("agent", ["model", "random", "convert"])
+def test_an_own_experiment_with_new_features_changes_nothing_when_confirmed(tmp_path: Path, agent: str) -> None:
+    """보이는 시도에 없는 통계량을 쓴 자기 실험이 확인에 올라도 상관의 짝, 거리, 종류, 몫, 보내는 글이 같다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#33-프로세스의-벽과-시험
+    """
+    worlds = []
+    for confirmed in (None, True):
+        world = World(tmp_path / str(confirmed))
+        _plain(world)
+        world.own(NEW_FEATURES, world.attempt(NEW_FEATURES, m=0.1, by=f"agent.{agent}", confirmed=confirmed)[0],
+                  agent=agent)
+        worlds.append(world.seen())
+    one, other = worlds
+    pairs = json.loads((one["world"].paths.root / "model" / "feature_correlations.json").read_text())["pairs"]
+    assert any(LONGER in (pair["first"], pair["second"]) for pair in pairs)
+    assert [one.pop("world").scores()] == [other.pop("world").scores()]
+    assert [key for key in one if json.dumps(one[key]) != json.dumps(other[key])] == []
+
+
+def _cells(view: Mapping) -> dict[str, object]:
+    # 보기의 모든 칸(머리는 뺌). `state`와 `checks`는 안쪽 칸으로 나눈다.
+    found = {key: value for key, value in view.items()
+             if key not in ("format", "format_version", "created_at", "state", "checks")}
+    return {**found, **{f"{name}.{key}": value for name in ("state", "checks") for key, value in view[name].items()}}
+
+
+@pytest.mark.parametrize("m", [0.1, 9.0])
+@pytest.mark.parametrize("author", ["model", "random", "convert", "human"])
+def test_each_cell_of_the_view_changes_only_as_the_table_says(tmp_path: Path, author: str, m: float) -> None:
+    """보내는 글과 검사가 읽는 칸마다, 이미 보이던 실험이 확인에 오른 앞과 뒤를 견준다. 자기 실험이면 `bases`에 들었을 때
+    `bases`와 그것으로 정해지는 상관의 짝만 바뀐다. 사람의 실험이면 한계로 적은 칸도 바뀐다. 표에 없는 칸이 생기면 떨어진다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#33-프로세스의-벽과-시험
+    """
+    world = World(tmp_path)
+    _plain(world)
+    world.attempt(_doc(features=(MOMENTUM, {"name": "momentum", "params": {"days": 40, "skip_days": 0}})), m=0.1)
+    number, experiment_id = world.attempt(NEW_FEATURES, m=m, by=f"agent.{author}" if author != "human" else "human")
+    if author != "human":
+        world.own(NEW_FEATURES, number, agent=author)
+    cells = []
+    for hidden in (False, True):
+        if hidden:
+            (world.ledger / f"{experiment_id}.json").write_text("{}")
+        for _ in range(2):  # 회차가 보이는 통계량을 적고, 실행기가 그것으로 사본을 굳힌 뒤의 회차
+            view = world.round(NIGHT)
+            world.correlate()
+            save_visible_correlations(world.paths, world.journal)
+        cells.append(_cells(world.round(NIGHT)))
+    before, after = cells
+    assert set(before) == {"bases", "tools", "history", "allowed", "missing", "state.remaining", "state.far_refill",
+                           "state.trial_count", "checks.open_ids", "checks.open_days", "checks.feature_correlations"}
+    assert any(LONGER in (pair["first"], pair["second"]) for pair in before["checks.feature_correlations"])
+    expected = {"bases", "checks.feature_correlations"} if m == 9.0 else set()
+    if author == "human":
+        expected |= {"tools", "checks.open_ids", "checks.feature_correlations"}
+    assert {name for name in before if before[name] != after[name]} == expected
+
+
+def test_a_pair_made_only_by_a_hidden_experiment_stays_out_after_an_own_failure(tmp_path: Path) -> None:
+    """실패하거나 끊긴 자기 실험의 통계량은 보이는 것으로 치지 않는다. 그 짝은 숨긴 실험이 만든 것일 수 있다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#33-프로세스의-벽과-시험
+    """
+    world = World(tmp_path)
+    _plain(world)
+    world.own(NEW_FEATURES, 0, state=MarkState.FAILED)
+    world.attempt(_doc(depth=5, features=(MOMENTUM, LONGER)), m=0.1, confirmed=True)
+    world.round(NIGHT)
+    world.correlate()
+    save_visible_correlations(world.paths, world.journal)
+    assert world.round(NIGHT)["checks"]["feature_correlations"] == []
 
 
 def test_a_formula_used_by_the_random_arm_does_not_come_back_when_confirmed(tmp_path: Path) -> None:
@@ -353,7 +431,7 @@ def test_a_formula_used_by_the_random_arm_does_not_come_back_when_confirmed(tmp_
     number, experiment_id = world.attempt(document, m=0.1, by="agent.random")
     queue = ProposalQueue(world.paths)
     mine = queue.submit("random", Proposal(
-        kind=ProposalKind.EXPERIMENT, file=document, reason="near near [random-1 0123456789abcdef]",
+        kind=ProposalKind.EXPERIMENT, file=document, reason="near near [random-2 0123456789abcdef]",
         proposed_by="agent.random", submitted_at=NIGHT, parent=world.tops[0]))
     queue.write_mark("random", mine, MarkState.DONE, at=NIGHT, kind="experiment", result={"attempt": number})
     for hidden in (False, True):

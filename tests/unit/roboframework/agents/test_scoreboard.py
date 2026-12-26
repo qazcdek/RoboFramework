@@ -54,7 +54,7 @@ from roboframework.agents.weekly import summary_message, summary_text, weekly_su
 
 KST = dt.timezone(dt.timedelta(hours=9))
 NOW = dt.datetime(2027, 1, 6, 21, 30, tzinfo=KST)  # 수요일, 계산 창 안(2027-W01)
-MODEL, RANDOM = "model:1", "random:1"
+MODEL, RANDOM = "model:1", "random:2"
 WAVE = [0.01 * ((day * 7) % 5 - 2) for day in range(30)]
 OTHER = [0.01 * ((day * 3) % 7 - 3) for day in range(30)]
 
@@ -482,7 +482,7 @@ def test_the_command_opens_shows_and_closes(paths: AgentPaths, capsys: pytest.Ca
     """
     env = {"ROBOFRAMEWORK_AGENTS_DIR": str(paths.root)}
     assert main(["show"], environ=env) == 0 and capsys.readouterr().out == "null\n"
-    for wrong in (["random:1"], ["model:2"], ["model:0"], [MODEL, "--control", "random:2"], [MODEL, "--arm", "model:2"]):
+    for wrong in (["random:2"], ["model:2"], ["model:0"], [MODEL, "--control", "random:3"], [MODEL, "--arm", "model:2"]):
         assert main(["open", "--arm", *wrong], environ=env) == 2 and "no such version" in capsys.readouterr().err
     assert main(["open", "--arm", MODEL, "--arm", MODEL], environ=env) == 2
     assert main(["open", "--arm", MODEL], environ=env) == 0

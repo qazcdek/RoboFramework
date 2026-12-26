@@ -24,6 +24,7 @@ from roboframework.agents.collect import _strict_json
 from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.files import append_line, read_json
 from roboframework.agents.model_view import (
+    SAME_FEATURE_CORRELATION,
     MODEL_VIEW_FORMAT,
     MODEL_VIEW_NAME,
     TOP_BASES,
@@ -39,6 +40,7 @@ from roboframework.agents.proposals import (
     before_open,
     experiment_periods,
     proposal_from_record,
+    is_waiting,
 )
 from roboframework.agents.runner import (
     AgentRunner,
@@ -72,9 +74,6 @@ MIN_VALIDATION_DAYS = 504
 NEAR_DISTANCE = 2
 # @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
 FAR_DISTANCE = 4
-# 바탕의 통계량과 순위 상관이 이 이상이면 넣고 빼는 거리가 0이다.
-# @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
-SAME_FEATURE_CORRELATION = 0.7
 # 설정값과 학습 길이의 바꿈을 모두 합친 거리의 상한, 구조와 예측 기간을 바꾼 거리.
 # @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
 PARAM_DISTANCE_CAP = 2
@@ -630,9 +629,9 @@ class ModelTask:
         self._sha = view_sha256
 
     def backlog(self, context: RunContext, *, paused: bool) -> bool:
-        """돌지 않은 자기 제안(표시 없음이나 started)이 하루 몫 이상이면 새로 내지 않는다(17.6)."""
-        waiting = sum(1 for _, _, mark in own_proposals(context.paths)
-                      if mark is None or mark.get("state") == MarkState.STARTED)
+        """돌지 않은 자기 제안(is_waiting)이 하루 몫 이상이면 새로 내지 않는다(17.6)."""
+        now = context.clock()
+        waiting = sum(is_waiting(mark, now) for _, _, mark in own_proposals(context.paths))
         return waiting >= daily_share(context.settings)
 
     def items(self, context: RunContext) -> Sequence[WorkItem]:
@@ -646,7 +645,8 @@ class ModelTask:
         mine = own_proposals(context.paths)
         if any(tag in proposal.reason for _, proposal, _ in mine):
             return ItemResult("done")
-        waiting = sum(1 for _, _, mark in mine if mark is None or mark.get("state") == MarkState.STARTED)
+        moment = context.clock()
+        waiting = sum(is_waiting(mark, moment) for _, _, mark in mine)
         remaining = {key: int(value) for key, value in ((self._view.get("state") or {}).get("remaining") or {}).items()}
         room = min(daily_share(context.settings) - waiting, remaining.get("near", 0) + remaining.get("far", 0))
         if room <= 0:

@@ -80,7 +80,12 @@ NEW_AFTER_RUN = 0.7
 
 _NUMBER = re.compile(r"[0-9]{6}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+# 바탕의 통계량과 순위 상관이 이 이상이면 넣고 빼는 거리가 0이다.
+# @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+SAME_FEATURE_CORRELATION = 0.7
 _MAX_BYTES = 16 * 1024 * 1024
+# 통계량 상관의 표는 통계량 수의 제곱으로 는다(1,000개면 약 50만 짝).
+_PAIRS_MAX_BYTES = 256 * 1024 * 1024
 _KST = dt.timezone(dt.timedelta(hours=9))
 
 
@@ -269,9 +274,17 @@ def build_model_view(inputs: ModelViewInputs, *, created_at: dt.datetime) -> dic
         "allowed": dict(inputs.allowed), "missing": missing,
         "checks": {"open_ids": sorted({item.experiment_id for item in open_attempts} | inputs.run_ids),
                    "open_days": open_days,
-                   "feature_correlations": [dict(item) for item in inputs.feature_correlations]},
+                   "feature_correlations": _used_pairs(inputs.feature_correlations, bases)},
     }
     return clean_value(view)
+
+
+def _used_pairs(pairs: Sequence[Mapping[str, Any]], bases: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    # 거리의 셈이 쓰는 짝만: 한쪽이 바탕의 통계량이고 상관이 문턱 이상. 나머지는 없는 것과 답이 같다. 다 두면 짝이 통계량
+    # 수의 제곱으로 늘어 보기가 읽기 한도를 넘고 모델 에이전트가 영영 멈춘다.
+    known = {feature_key(item) for base in bases for item in (base.get("experiment") or {}).get("features") or []}
+    return [dict(pair) for pair in pairs if float(pair.get("rank_correlation") or 0.0) >= SAME_FEATURE_CORRELATION
+            and (feature_key(pair["first"]) in known or feature_key(pair["second"]) in known)]
 
 
 def remaining_shares(weekly: int, *, used_near: int, used_far: int, used_near_low: int, used_far_tool: int,
@@ -346,12 +359,14 @@ def feature_key(feature: Mapping[str, Any]) -> str:
     return json.dumps({"name": feature.get("name"), "params": feature.get("params") or {}}, sort_keys=True)
 
 
-def visible_features(attempts: Iterable[ModelAttempt]) -> frozenset[str]:
-    """그 시도들(이미 is_open_attempt로 거른 것)의 통계량의 열쇠.
+def visible_features(attempts: Iterable[ModelAttempt], files: Iterable[Mapping[str, Any]] = ()) -> frozenset[str]:
+    """그 시도들(이미 is_open_attempt로 거른 것)과 실험 파일들(끝까지 돈 자기 제안)의 통계량의 열쇠. 자기 제안은 그 실험이
+    확인에 올라 숨겨져도 짝이 빠지지 않게 넣는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
-    return frozenset(feature_key(part) for item in attempts for part in item.experiment.get("features") or []
+    experiments = [*(item.experiment for item in attempts), *files]
+    return frozenset(feature_key(part) for experiment in experiments for part in experiment.get("features") or []
                      if isinstance(part, Mapping))
 
 
@@ -397,17 +412,22 @@ def _run_formulas(paths: AgentPaths) -> set[str]:
             for part in file.get("features") or [] if isinstance(part, Mapping) and part.get("name") == "formula"}
 
 
-def _run_ids(paths: AgentPaths) -> frozenset[str]:
-    # 끝까지 돈(done) 제안의 실험 ID. 실패한 것은 다시 낼 수 있게 넣지 않는다.
+def _done_files(paths: AgentPaths) -> list[Mapping[str, Any]]:
+    # 끝까지 돈(done) 실험 제안의 파일. 실패하거나 끊긴 것은 넣지 않는다: 상관의 표는 성공한 실험으로만 만들므로, 그
+    # 통계량의 짝이 있으면 숨긴 실험이 만든 것이다. 실패한 실험은 다시 낼 수도 있어야 한다.
+    return [file for state, file in _run_files(paths)
+            if state == "done" and file.get("format") == "roboframework.experiment"]
+
+
+def _run_ids(files: Iterable[Mapping[str, Any]]) -> frozenset[str]:
     from roboframework.models.experiment import experiment_from_json
 
     found = set()
-    for state, file in _run_files(paths):
-        if state == "done" and file.get("format") == "roboframework.experiment":
-            try:
-                found.add(experiment_from_json(json.dumps(dict(file))).id)
-            except (ValueError, TypeError, KeyError):
-                continue
+    for file in files:
+        try:
+            found.add(experiment_from_json(json.dumps(dict(file))).id)
+        except (ValueError, TypeError, KeyError):
+            continue
     return frozenset(found)
 
 
@@ -458,7 +478,7 @@ def write_model_view(paths: AgentPaths, journal_dir: Path, *, confirmation_dir: 
                      weekly_model_runs: int = 25) -> dict[str, Any]:
     """기록을 읽어 보기를 만들어 `views/model.json`에 쓰고, 분기가 바뀌었으면 변환의 바탕을 바꾼다. `history`와 이번
     주의 몫은 model_history다. 통계량 상관은 제안 실행기가 굳힌 사본(save_visible_correlations)에서 지금 보이는
-    시도의 통계량끼리의 짝만 쓴다. 보이는 통계량을 VISIBLE_FEATURES_NAME에 적어 다음 사본이 그것으로 거르게 한다.
+    시도와 끝까지 돈 자기 제안의 통계량끼리의 짝만 쓴다. 보이는 통계량을 VISIBLE_FEATURES_NAME에 적어 다음 사본이 그것으로 거르게 한다.
     확인 장부의 이름을 읽을 수 없으면 아무것도 쓰지 않고 ConfirmationNamesError다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
@@ -466,13 +486,14 @@ def write_model_view(paths: AgentPaths, journal_dir: Path, *, confirmation_dir: 
     confirmed = confirmed_candidates(confirmation_dir)
     attempts = read_attempts(journal_dir)
     shown = [item for item in attempts if is_open_attempt(item, confirmed)]
-    features = visible_features(shown)
+    done = _done_files(paths)
+    features = visible_features(shown, done)
     history, used = model_history(paths, attempts, confirmed, now)
     view = build_model_view(ModelViewInputs(
         attempts=attempts, confirmed=confirmed, tools=read_tools(paths, shown), history=history,
         allowed=allowed or {}, weekly_model_runs=weekly_model_runs,
         feature_correlations=visible_pairs(read_feature_correlations(paths.root / "model"), features),
-        run_ids=_run_ids(paths),
+        run_ids=_run_ids(done),
         **used), created_at=now)
     write_view(paths, MODEL_VIEW_NAME, view)
     write_json(paths.root / "model" / VISIBLE_FEATURES_NAME, {"features": sorted(features)})
@@ -489,7 +510,7 @@ def save_visible_correlations(paths: AgentPaths, journal_dir: Path) -> int:
     folder = paths.root / "model"
     shown = read_json(folder / VISIBLE_FEATURES_NAME, _MAX_BYTES)
     features = shown.get("features") if isinstance(shown, dict) else None
-    content = read_json(journal_dir / FEATURE_CORRELATION_FILE, _MAX_BYTES)
+    content = read_json(journal_dir / FEATURE_CORRELATION_FILE, _PAIRS_MAX_BYTES)
     if not isinstance(features, list) or not isinstance(content, dict):
         raise AgentFileError("the visible features or the feature correlations are missing")
     pairs = visible_pairs(read_feature_correlations(journal_dir), {str(item) for item in features})
@@ -505,7 +526,7 @@ def read_feature_correlations(folder: Path) -> list[dict[str, Any]]:
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
     try:
-        content = read_json(folder / FEATURE_CORRELATION_FILE, _MAX_BYTES)
+        content = read_json(folder / FEATURE_CORRELATION_FILE, _PAIRS_MAX_BYTES)
     except AgentFileError:
         return []
     if not isinstance(content, dict) or content.get("format") != FEATURE_CORRELATION_FORMAT or \

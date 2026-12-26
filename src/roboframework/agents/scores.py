@@ -83,8 +83,8 @@ CHECK_WEEKS = 13
 _GATE_FIELDS = ("first_day", "last_day", "m", "sharpe", "t_ic", "t_money", "annual_cost")
 _STATUSES = ("measured", "not_measurable", "failed")
 _FAILED = re.compile(r"attempt ([0-9]+) \w+")
-# 시작한 시도가 끝나지 않은 채 사람에게 남긴 표시의 까닭(ProposalLeftForPerson).
-_CUT = re.compile(r"left_for_person: (?:killed:\w+ )?attempt ([0-9]+)(?: unfinished)?")
+# 시작한 시도가 끝나지 않은 채 사람에게 남긴 표시의 까닭(ProposalLeftForPerson). 사람이 닫으면 앞에 `closed_by_person: `이 붙는다.
+_CUT = re.compile(r"(?:closed_by_person: )?left_for_person: (?:killed:\w+ )?attempt ([0-9]+)(?: unfinished)?")
 _PROPOSAL_NAME = re.compile(r"([0-9]{6})\.json")
 _MAX_BYTES = 64 * 1024 * 1024
 _KST = dt.timezone(dt.timedelta(hours=9))
@@ -157,8 +157,8 @@ def _attempt_number(mark: Mapping[str, Any]) -> int | None:
     if mark.get("state") == MarkState.DONE:
         number = (mark.get("result") or {}).get("attempt")
         return number if isinstance(number, int) and not isinstance(number, bool) else None
-    pattern = _FAILED if mark.get("state") == MarkState.FAILED else _CUT
-    match = pattern.fullmatch(str(mark.get("reason")))
+    reason = str(mark.get("reason"))
+    match = _CUT.fullmatch(reason) or (_FAILED.fullmatch(reason) if mark.get("state") == MarkState.FAILED else None)
     return int(match.group(1)) if match else None
 
 
@@ -207,7 +207,7 @@ def score_line(agent: str, number: int, proposal: Proposal, mark: Mapping[str, A
         "agent": agent, "number": number, "week": week_of(proposal.submitted_at), "run_week": mark.get("week"),
         "arm": arm_of(agent, proposal), "kind": kind, "group": group, "base": proposal.parent, "low_base": low_base,
         "experiment_id": experiment_id, "attempt": attempt_number, "status": status,
-        "cut": failed and (mark["state"] == MarkState.STARTED or attempt_number is None), **values,
+        "cut": failed and _FAILED.fullmatch(str(mark.get("reason"))) is None, **values,
         "nearest": max(nearest, default=None), "nearest_passed": max(nearest_passed, default=None),
         "cpu_seconds": cpu_seconds}
 

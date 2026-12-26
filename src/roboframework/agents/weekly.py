@@ -12,6 +12,7 @@ import hashlib
 import os
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from roboframework.agents.cards import CardStatus, CardStore, Choice
 from roboframework.agents.errors import AgentFileError
 from roboframework.agents.files import append_line, read_lines, trim_unfinished_line
 from roboframework.agents.paths import AGENT_NAMES, AgentPaths
-from roboframework.agents.proposals import ProposalQueue, week_of
+from roboframework.agents.proposals import ProposalQueue, WeekUsage, left_proposals, week_of
 from roboframework.agents.runner import (
     ITEM_FAILURES_TO_GIVE_UP,
     _revived,
@@ -152,7 +153,7 @@ def _skipped(paths: AgentPaths, start: dt.datetime, end: dt.datetime) -> dict[st
     for agent in SKIPPED_AGENTS:
         try:
             lines = read_lines(paths.runs_dir(agent) / "skipped.jsonl", 4 * 1024 * 1024)
-        except AgentFileError:
+        except (AgentFileError, OSError):
             found[agent] = {"broken": 1}
             continue
         for line in lines:
@@ -176,7 +177,7 @@ def closed_days(paths: AgentPaths, start: dt.datetime, end: dt.datetime) -> dict
 
     try:
         lines = read_lines(paths.runs_dir("execute") / CLOSED_FILE, 4 * 1024 * 1024)
-    except AgentFileError:
+    except (AgentFileError, OSError):
         return {"broken": 1}
     days: dict[str, set[dt.date]] = {}
     for line in lines:
@@ -229,16 +230,26 @@ def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, A
     """지난주의 숫자: 새 카드, 지금 상태마다의 카드 수, 지난주에 검사를 지난 카드와 실험에 든 카드, 지난주에 돈 검사·
     실험·운용 시도(제안 표시의 셈), 쓴 원화(spent는 `agent_spent`의 값, 보내는 때의 달 `spent_month`)와 한 달 몫,
     `STOP`, 실행기마다 지난주에 새로 생긴 `given_up`의 수(new_given_up), 건너뛴 회차의 까닭마다 수(IDLE_SKIPS 빼고),
-    성적표(`scoreboard`, summarize의 값. 없으면 None), 거절 버튼을 붙일 카드(최근 것부터 REJECT_BUTTONS개). 읽기만 한다.
+    성적표(`scoreboard`, summarize의 값. 없으면 None), 지금 사람을 기다리는 제안의 수(`left`), 거절 버튼을 붙일 카드(최근 것부터 REJECT_BUTTONS개), 읽지 못한 기록(`unreadable`. 그 칸은 비어 있음). 읽기만 한다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
     """
     week, start, end = last_week(now)
-    scan = CardStore(paths).scan()
+    unreadable: list[str] = []
+
+    def read(name: str, reader: Callable[[], Any], empty: Any) -> Any:
+        # 어떤 폴더를 읽지 못해도 멈춤 버튼이 든 글은 간다.
+        try:
+            return reader()
+        except Exception:
+            unreadable.append(name)
+            return empty
+
+    scan = read("카드", CardStore(paths).scan, None)
     statuses: dict[str, int] = {}
     new = screened = in_experiment = 0
     rejectable = []
-    for card in scan.cards:
+    for card in scan.cards if scan is not None else ():
         status = scan.status_of(card)
         statuses[str(status)] = statuses.get(str(status), 0) + 1
         new += start <= card.history[0].at < end
@@ -247,21 +258,25 @@ def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, A
         in_experiment += "in_experiment" in moved
         if status in REJECTABLE:
             rejectable.append((card.since, card.card_id, clean_title(card.record.get("title"))))
-    usage = ProposalQueue(paths).week_usage(start + dt.timedelta(days=3))
+    usage = read("제안", lambda: ProposalQueue(paths).week_usage(start + dt.timedelta(days=3)), WeekUsage())
+    left = read("사람을 기다리는 제안", lambda: left_proposals(paths, now), [])
+    given_up = read("포기한 할 일", lambda: {agent: count for agent in AGENT_NAMES
+                                       if (count := new_given_up(paths, agent, start, end))}, {})
     rejectable.sort(reverse=True)
     return {
         "week": week, "start": start.date().isoformat(), "end": (end - dt.timedelta(days=1)).date().isoformat(),
         "cards": {"new": new, "statuses": dict(sorted(statuses.items())), "screened": screened,
-                  "in_experiment": in_experiment, "broken": len(scan.broken)},
+                  "in_experiment": in_experiment, "broken": len(scan.broken) if scan is not None else 0},
         "runs": {"screenings": usage.new_candidates, "experiments": usage.runs, "allocations": usage.allocations},
         "spent": None if spent is None else dict(spent), "month_limit_krw": month_limit_krw,
         "spent_month": now.astimezone(_KST).strftime("%Y-%m"),
         "stopped": paths.stop_file.exists(),
-        "given_up": {agent: count for agent in AGENT_NAMES
-                     if (count := new_given_up(paths, agent, start, end))},
+        "given_up": given_up,
         "skipped": _skipped(paths, start, end),
         "closed": closed_days(paths, start, end),
         "scoreboard": summarize(paths),
+        "left": dict(sorted(Counter(row["agent"] for row in left).items())),
+        "unreadable": unreadable,
         "reject": [{"card_id": card_id, "title": title} for _, card_id, title in rejectable[:REJECT_BUTTONS]],
     }
 
@@ -280,13 +295,19 @@ def summary_text(summary: Mapping[str, Any]) -> str:
         board_news, board_lines = _board_news(board, summary), _board_lines(board)
     except Exception:  # 굳힌 기록의 칸이 모자라거나 틀려도 멈춤 버튼이 든 글은 간다.
         board_news, board_lines = True, [_BROKEN_BOARD]
-    if not busy and not summary["given_up"] and not summary["skipped"] and not summary.get("closed") \
+    left = summary.get("left") or {}
+    unreadable = summary.get("unreadable") or ()
+    if not busy and not left and not unreadable and not summary["given_up"] and not summary["skipped"] and not summary.get("closed") \
             and not board_news:
         return f"{head}: 지난주에 한 일이 없습니다.{stopped}"
     lines = [head]
-    lines.append(f"새 카드 {cards['new']}장, 검사 통과 {cards['screened']}장, 실험에 든 카드 {cards['in_experiment']}장")
-    lines.append(f"돌린 것: 검사 후보 {runs['screenings']}개, 실험 {runs['experiments']}번, "
-                 f"운용 시도 {runs['allocations']}번")
+    if unreadable:
+        lines.append("읽지 못한 기록: " + ", ".join(unreadable) + ". 폴더의 권한을 확인해 주세요")
+    if "카드" not in unreadable:
+        lines.append(f"새 카드 {cards['new']}장, 검사 통과 {cards['screened']}장, 실험에 든 카드 {cards['in_experiment']}장")
+    if "제안" not in unreadable:
+        lines.append(f"돌린 것: 검사 후보 {runs['screenings']}개, 실험 {runs['experiments']}번, "
+                     f"운용 시도 {runs['allocations']}번")
     shown = [f"{_STATUS_WORDS.get(name, name)} {count}" for name, count in cards["statuses"].items() if count]
     if shown:
         lines.append("지금 카드: " + ", ".join(shown))
@@ -307,6 +328,9 @@ def summary_text(summary: Mapping[str, Any]) -> str:
     if summary.get("closed"):
         lines.append("제안 실행기가 창을 열지 못한 날: " + ", ".join(
             f"{_CLOSED_WORDS.get(reason, '기록을 읽지 못함')} {count}일" for reason, count in summary["closed"].items()))
+    if left:
+        lines.append("사람을 기다리는 제안(끊겼거나 표시가 깨짐): " + ", ".join(f"{agent} {count}개" for agent, count in left.items())
+                     + ". 다른 제안은 계속 돕니다. 명령줄 `python -m roboframework.agents proposals left`로 보고 닫습니다")
     lines.extend(board_lines)
     if summary["stopped"]:
         lines.append("지금 멈춰 있습니다. 다시 돌리려면 '다시 돎'을 누릅니다.")

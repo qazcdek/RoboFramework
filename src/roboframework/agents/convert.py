@@ -45,6 +45,7 @@ from roboframework.agents.proposals import (
     ProposalKind,
     ProposalQueue,
     proposal_from_record,
+    is_waiting,
 )
 from roboframework.agents.runner import (
     AgentRunner,
@@ -330,13 +331,13 @@ def convert_proposals(paths: AgentPaths) -> list[tuple[int, Proposal, dict[str, 
     return found
 
 
-def waiting_tools(paths: AgentPaths) -> int:
-    """검사를 기다리는 툴의 수(변환의 검사 제안 가운데 끝나지 않은 것, 3.4.2).
+def waiting_tools(paths: AgentPaths, now: dt.datetime) -> int:
+    """검사를 기다리는 툴의 수(변환의 검사 제안 가운데 실행기가 앞으로 돌릴 것(is_waiting), 3.4.2).
 
     @doc: knowledge/semantic/design/EngineAgents.md#161-고르는-차례
     """
-    return sum(1 for _, proposal, mark in convert_proposals(paths)
-               if proposal.kind is ProposalKind.SCREENING and (mark is None or mark["state"] == MarkState.STARTED))
+    return sum(proposal.kind is ProposalKind.SCREENING and is_waiting(mark, now)
+               for _, proposal, mark in convert_proposals(paths))
 
 
 def sync_cards(paths: AgentPaths, now: dt.datetime) -> list[tuple[str, str]]:
@@ -435,7 +436,7 @@ class ConvertTask:
 
     def backlog(self, context: RunContext, *, paused: bool) -> bool:
         """검사를 기다리는 툴이 밀렸으면 새 카드를 집지 않는다(60/30, 3.4.2)."""
-        return convert_paused(waiting_tools(context.paths), context.settings, paused=paused)
+        return convert_paused(waiting_tools(context.paths, context.clock()), context.settings, paused=paused)
 
     def items(self, context: RunContext) -> Sequence[WorkItem]:
         """할 일: taken으로 남은 카드, 그다음 집을 수 있는 식 카드(오래 기다린 차례, 같으면 ID 차례)."""
