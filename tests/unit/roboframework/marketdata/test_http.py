@@ -418,7 +418,8 @@ def test_total_limit_ends_an_answer_that_keeps_dripping(
     assert time.monotonic() - started < 3
     error = caught.value
     assert error.kind is FailureKind.TRANSIENT and error.code is None
-    assert "within 0.3 s" in str(error)
+    # 아무것도 오지 않으면 소켓의 제한 시간과 전체 한도가 같은 때라 어느 쪽이 먼저 끝내도 된다.
+    assert "within 0.3 s" in str(error) or (not any(pieces) and "timed out" in str(error))
     assert _wait(lambda: not _workers())
     if any(pieces):
         assert _wait(server.cut_off.is_set)

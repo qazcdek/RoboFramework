@@ -286,7 +286,7 @@ def _backward(
     read: Callable[[dict[str, object]], tuple[date, date, Row] | None],
     more_marks: bool = False,
 ) -> tuple[Row, ...]:
-    # ask(끝)은 끝에서 뒤로 정해진 수의 줄을 준다. read(줄)은 (기준일, 이어 받을 날, 값)이나 날짜가 빈 줄이면 None.
+    # ask(끝)은 끝에서 뒤로 정해진 수의 줄을 준다. read(줄)은 (기준일, 이어 받을 날, 값)이나 날짜가 빈 줄이면 None. 칸이 없는 줄에는 부르지 않는다.
     found: dict[date, Row] = {}
     cursor = first_cursor
     blank = late = 0
@@ -294,9 +294,10 @@ def _backward(
         rows, tr_cont = ask(cursor)
         earliest: date | None = None
         for raw in rows:
-            got = read(raw)
+            # 칸이 하나도 없는 줄 {}은 상장 앞의 날이다(공매도에서 봄). 칸이 있으면 read가 엄격히 본다.
+            got = read(raw) if raw else None
             if got is None:
-                # 폐지 뒤의 날짜가 빈 가짜 줄.
+                # 상장 앞의 빈 줄이나 폐지 뒤의 날짜가 빈 가짜 줄.
                 blank += 1
                 continue
             day, step, value = got
@@ -314,7 +315,9 @@ def _backward(
                     raise malformed_error(f"{tr_id} returned two different rows for {symbol} on {day}")
                 continue
             found[day] = value
-        more = len(rows) >= page or (more_marks and tr_cont in _MORE)
+        # {}가 든 답은 긴 기간을 물어도 99줄로 왔다. 한 줄 적어도 꽉 찬 답으로 보아 앞의 자료를 잃지 않는다.
+        full = page if all(rows) else page - 1
+        more = len(rows) >= full or (more_marks and tr_cont in _MORE)
         if earliest is None:
             # 꽉 찬 답이 모두 날짜가 빈 줄이면 이어 받을 날을 모른다. 그 수만큼의 날을 물러나 다시 부른다
             # (거래일보다 달력의 날이 많으므로 빠지지 않고, 겹친 줄은 위에서 하나로 둔다).
@@ -327,7 +330,7 @@ def _backward(
             break
         cursor = earliest - timedelta(days=1)
     if blank or late:
-        _LOG.debug("%s dropped %d blank-date and %d after-last-trade rows for %s", tr_id, blank, late, symbol)
+        _LOG.debug("%s dropped %d blank and %d after-last-trade rows for %s", tr_id, blank, late, symbol)
     return tuple(found[day] for day in sorted(found))
 
 

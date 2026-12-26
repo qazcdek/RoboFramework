@@ -76,6 +76,9 @@ MAX_WAIT = 600.0
 # 보내지 못한 답과 주간 요약을 두는 가장 긴 때. 지나면 `agents/failed/`로 옮긴다.
 REPLY_KEEP = timedelta(hours=1)
 WEEKLY_KEEP = timedelta(days=3)
+# 실패로 끝난 회차의 알림이 돌아보는 가장 긴 때. 처음 켰거나 봇이 오래 꺼져 있었어도 이보다 오래된 것은 알리지 않는다.
+# @doc: knowledge/semantic/design/Deploy.md#1476-실패로-끝난-회차의-알림
+FAILURES_BACK = timedelta(days=7)
 # 자식의 답과 창구 파일 하나의 크기 한도(바이트), 글의 길이 한도(UTF-16 단위), 버튼 줄의 수와 버튼 글의 길이.
 MAX_BYTES = 64 * 1024
 TEXT_LIMIT = 3500
@@ -96,6 +99,7 @@ LATE_RESUME_TEXT = (
 _OUTBOX, _SENT, _FAILED = "outbox", "sent", "failed"
 _REMEMBERED = 1000
 _ID = re.compile(r"agents-weekly-[0-9]{4}-W[0-9]{2}(-record-broken)?")
+_FAILURES_ID = re.compile(r"agents-failures-([0-9]{4}-[0-9]{2}-[0-9]{2})")
 _DATA = re.compile(r"ag:(stop|resume):[0-9]{4}-W[0-9]{2}|ag:reject:[0-9]{4}-W[0-9]{2}:c-[0-9a-f]{16}")
 _WORD = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 _NAMES = ("agents", "card")
@@ -242,6 +246,9 @@ class AgentsDesk:
         # 주간 요약: 마친 주(그 주를 여는 월요일의 날짜)와 다시 해 볼 시각.
         self._weekly_done: object = None
         self._weekly_retry_at = 0.0
+        # 실패로 끝난 회차의 알림: 본 날과 다시 해 볼 시각.
+        self._failures_done: object = None
+        self._failures_retry_at = 0.0
         # 보내기: 텔레그램이 받지 않은 뒤의 기다림.
         self._send_after = 0.0
         self._send_wait = FIRST_WAIT
@@ -293,13 +300,14 @@ class AgentsDesk:
             self._refusals.append(text)
 
     def work_once(self, job: tuple[str, ...] | None = None) -> None:
-        """자식을 부르는 스레드의 한 바퀴: 버튼이나 명령 하나를 하고 주간 요약의 때를 본다.
+        """자식을 부르는 스레드의 한 바퀴: 버튼이나 명령 하나를 하고 주간 요약과 실패 알림의 때를 본다.
 
         @doc: knowledge/semantic/design/Deploy.md#1472-받기
         """
         if job is not None:
             self._post_reply(self._answer(job))
         self._weekly_if_due()
+        self._failures_if_due()
 
     def _work(self) -> None:
         while not self._stop.is_set():
@@ -369,6 +377,69 @@ class AgentsDesk:
             "이 알림은 이번 주에 다시 보내지 않습니다. 에이전트를 멈추려면 /agents stop을 보내세요."
         )
 
+    def _failures_if_due(self) -> None:
+        """하루에 한 번(09:10 뒤 처음), 앞에 알린 것 뒤로 실패로 끝난 회차를 묶어 보낼 함에 둔다.
+
+        실패도 읽지 못한 기록도 없으면 두지 않는다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1476-실패로-끝난-회차의-알림
+        """
+        now = require_aware(self._clock(), "clock()").astimezone(_KST)
+        today = now.date()
+        if (now.hour, now.minute) < QUIET_UNTIL or self._failures_done == today:
+            return
+        if self._monotonic() < self._failures_retry_at:
+            return
+        identifier = f"agents-failures-{today.isoformat()}"
+        if os.path.lexists(self._folder / _SENT / f"{identifier}.json"):
+            self._failures_done = today
+            return
+        from roboframework.services.agent_failures import failure_lines
+
+        self._failures_retry_at = self._monotonic() + WEEKLY_RETRY
+        since = self._failures_told_until(now)
+        try:
+            code, out = self._run_child(("failures", "--since", since.isoformat()), ACTION_TIMEOUT)
+        except OSError as error:
+            _LOG.error("cannot start the reading of failed agent units: %s", type(error).__name__)
+            return
+        answer = _child_answer(out)
+        failures, unreadable = answer.get("failures"), answer.get("unreadable", [])
+        lines = failure_lines(failures, unreadable)
+        # 읽지 못한 기록뿐이면 알린 실패가 없으므로 앞에 알린 데를 그대로 둔다.
+        until = answer.get("until") if failures else since.isoformat()
+        if code != 0 or lines is None or _moment(until) is None:
+            _LOG.error("the failed agent units were not read (exit code %s); trying again later", code)
+            return
+        if unreadable:
+            _LOG.warning("some records of failed agent units cannot be read")
+        if lines:
+            text = (
+                f"[에이전트] {'실패로 끝난 회차가 있습니다' if failures else '실패 기록을 읽지 못했습니다'}.\n" + "\n".join(lines) + "\n"
+                "까닭은 에이전트를 돌리는 컴퓨터에서 journalctl --user -u 'roboframework-agent-*' 로 봅니다. "
+                "이 알림은 하루에 한 번만 보냅니다."
+            )
+            try:
+                post(self._folder, {"kind": "failures", "id": identifier, "until": until, "text": text, "buttons": []})
+            except OSError as error:
+                _LOG.error("cannot keep the notice of failed agent units: %s", type(error).__name__)
+                return
+        self._failures_done = today
+
+    def _failures_told_until(self, now: datetime) -> datetime:
+        """앞의 알림이 어디까지 알렸는가. 보낸 표시에서 읽고, 없거나 FAILURES_BACK보다 오래되었거나 앞날이면 그만큼 앞."""
+        oldest = now - FAILURES_BACK
+        try:
+            names = os.listdir(self._folder / _SENT)
+        except OSError:
+            names = []
+        told = [
+            moment for name in names if _FAILURES_ID.fullmatch(name.removesuffix(".json"))
+            and (moment := _moment((_read(self._folder / _SENT / name) or {}).get("until"))) is not None
+            and oldest < moment <= now
+        ]
+        return max(told, default=oldest)
+
     def _post_reply(self, text: str) -> None:
         try:
             post(self._folder, {"kind": "reply", "text": text})
@@ -399,7 +470,8 @@ class AgentsDesk:
                     continue
                 return self._send(path, lambda: bot.send_text(
                     _cut(content["text"]), quick=True, timeout_seconds=SEND_TIMEOUT), None)
-            if content is None or kind != "weekly" or not _weekly_ok(content):
+            failures = kind == "failures"
+            if content is None or kind not in ("weekly", "failures") or not _weekly_ok(content, failures=failures):
                 self._fail(path, "malformed")
                 continue
             if in_quiet_hours(now.astimezone(_KST)):
@@ -412,11 +484,14 @@ class AgentsDesk:
                 else:
                     self._fail(path, "stopped while sending it; it may not have been sent")
                 continue
-            if _too_old(path, now, WEEKLY_KEEP):
+            # 그날 보내지 못한 실패 알림은 버린다. 표시가 없으므로 다음 날의 알림이 같은 실패를 다시 묶는다.
+            other_day = failures and not content["id"].endswith(now.astimezone(_KST).date().isoformat())
+            if other_day or _too_old(path, now, WEEKLY_KEEP):
                 self._fail(path, "too old")
                 continue
+            marked = {"id": content["id"], "at": now.isoformat(), **({"until": content["until"]} if failures else {})}
             try:
-                _write_private(mark, {"id": content["id"], "step": "sending", "at": now.isoformat()})
+                _write_private(mark, {**marked, "step": "sending"})
             except OSError as error:
                 _LOG.error("cannot mark %s as being sent: %s; not sent", content["id"], type(error).__name__)
                 continue
@@ -428,10 +503,10 @@ class AgentsDesk:
                 if rows else bot.send_text(text, quick=True, timeout_seconds=SEND_TIMEOUT), mark)
             if error is None:
                 try:
-                    _write_private(mark, {"id": content["id"], "step": "sent", "at": now.isoformat()})
+                    _write_private(mark, {**marked, "step": "sent"})
                 except OSError:
                     pass
-                _LOG.info("sent the weekly agents summary %s", content["id"])
+                _LOG.info("sent the agents notice %s", content["id"])
             return error
         return None
 
@@ -511,10 +586,23 @@ def _read(path: Path) -> dict[str, Any] | None:
     return content if isinstance(content, dict) else None
 
 
-def _weekly_ok(content: Mapping[str, Any]) -> bool:
-    """주간 요약 파일의 모양: 정한 id, 빈 글이 아닌 글, 줄마다 버튼 하나 이상이고 `data`는 정한 `ag:` 모양."""
+def _moment(value: object) -> datetime | None:
+    """시간대가 있는 ISO 시각. 아니면 None."""
+    try:
+        moment = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return moment if moment is not None and moment.tzinfo is not None else None
+
+
+def _weekly_ok(content: Mapping[str, Any], *, failures: bool = False) -> bool:
+    """주간 요약 파일의 모양: 정한 id, 빈 글이 아닌 글, 줄마다 버튼 하나 이상이고 `data`는 정한 `ag:` 모양.
+
+    failures면 실패 알림의 모양: 그 id, `until` 시각, 버튼 없음."""
     identifier, text, rows = content.get("id"), content.get("text"), content.get("buttons")
-    if not isinstance(identifier, str) or not _ID.fullmatch(identifier):
+    if not isinstance(identifier, str) or not (_FAILURES_ID if failures else _ID).fullmatch(identifier):
+        return False
+    if failures and (_moment(content.get("until")) is None or content.get("buttons") != []):
         return False
     if not isinstance(text, str) or not text.strip() or not isinstance(rows, list) or len(rows) > MAX_BUTTON_ROWS:
         return False
@@ -570,7 +658,7 @@ def _failure_reason(code: int | None, answer: Mapping[str, Any]) -> str:
 
 
 def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = None) -> int:
-    """자식 프로세스의 명령: `weekly`, `button --data <data>`, `command --name <이름> -- <인자…>`.
+    """자식 프로세스의 명령: `weekly`, `button --data <data>`, `command --name <이름> -- <인자…>`, `failures --since <시각>`.
 
     에이전트 폴더를 엔진의 `check_agents_root`로 검사한 뒤 `roboframework.agents.weekly`의 함수를 부르고 표준 출력에
     JSON 한 줄을 쓴다. 주간 요약은 엔진의 `weekly_round`가 넘기는 한 통을 창구의 보낼 함에 둔다. 에이전트 설정의
@@ -583,6 +671,7 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
     verbs = parser.add_subparsers(dest="verb", required=True)
     verbs.add_parser("weekly")
     verbs.add_parser("button").add_argument("--data", required=True)
+    verbs.add_parser("failures").add_argument("--since", required=True, type=datetime.fromisoformat)
     command = verbs.add_parser("command")
     command.add_argument("--name", required=True, choices=_NAMES)
     command.add_argument("args", nargs="*")
@@ -606,6 +695,13 @@ def _run(args: argparse.Namespace, environ: Mapping[str, str]) -> dict[str, Any]
         return {"reply": answer_button(paths, args.data, now=now)}
     if args.verb == "command":
         return {"reply": answer_command(paths, args.name, tuple(args.args), now=now)}
+    if args.verb == "failures":
+        if not weekly_wanted(paths):
+            return {"failures": [], "until": None}
+        from roboframework.services.agent_failures import failures_since
+        from roboframework.services.agent_schedule import JOBS
+
+        return failures_since(paths.root, (job.name for job in JOBS), since=args.since, now=now)
     if not weekly_wanted(paths):
         return {"result": "notify_none"}
     telegram = Path(environ.get(TELEGRAM_DIR_ENV, "").strip() or "/nonexistent")

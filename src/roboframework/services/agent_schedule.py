@@ -15,6 +15,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,7 +54,11 @@ MARKET_BLOCK = (dt.time(9, 10), dt.time(15, 30))
 QUIET_AT = dt.time(7, 0)
 QUIET_NAME = "quiet"
 QUIET_LINE = "stopped the agents for the morning"
-ACTIONS = ("install", "status", "stop", "uninstall", "run", "quiet")
+# 멈추라는 신호를 받은 뒤 자식을 기다리는 때(초). 단위의 TimeoutStopSec(60초)보다 짧아야 한다. 길면 systemd가 사람이
+# 멈춘 것을 시간 한도로 적는다.
+# @doc: knowledge/semantic/design/Deploy.md#188-실패로-끝난-단위의-기록
+STOP_WAIT = 50.0
+ACTIONS = ("install", "status", "stop", "uninstall", "run", "quiet", "ended")
 
 _AGENTS_DIR = "ROBOFRAMEWORK_AGENTS_DIR"
 _AGENTS_KEY = "ROBOFRAMEWORK_AGENTS_SECRETS_KEY_FILE"
@@ -444,6 +449,8 @@ def build_units(environ: Mapping[str, str], *, python: str, working_dir: Path) -
             "Type=exec",
             f"WorkingDirectory={_escape(str(working_dir))}",
             f"ExecStart={exec_start} run {job.name}",
+            # 끝난 뒤 갈래만 적는다(18.8). 앞의 `-`는 이 명령의 실패가 단위의 결과를 바꾸지 않게 한다.
+            f"ExecStopPost=-{exec_start} ended {job.name}",
         ]
         lines += [f'Environment="{name}={_escape(value)}"' for name, value in unit_environment(job, environ).items()]
         lines += [
@@ -663,18 +670,36 @@ Spawn = Callable[[Sequence[str], Mapping[str, str]], int]
 def spawn_child(argv: Sequence[str], env: Mapping[str, str]) -> int:
     """자식을 띄워 끝날 때까지 기다리고 종료 코드를 돌려준다. SIGTERM과 SIGINT는 자식에게 넘긴다.
 
+    넘긴 뒤 STOP_WAIT 안에 끝나지 않는 자식은 SIGKILL로 끝낸다. 신호를 받아 멈춘 것이면 자식의 코드가 0이 아닐 때
+    `128+신호`이고, 자식이 신호로 죽었으면 `128+그 신호`다.
+
     @doc: knowledge/semantic/design/Deploy.md#182-놓친-회차와-막는-때
     """
     child = subprocess.Popen(list(argv), env=dict(env))  # 인자 목록으로 부르고 셸을 쓰지 않는다
 
+    asked: list[int] = []
+    timer = threading.Timer(STOP_WAIT, child.kill)
+    timer.daemon = True
+    waiting = [timer]
+
     def _forward(signum: int, frame: FrameType | None) -> None:
+        asked.append(signum)
+        # 처리기가 도는 사이에 다음 신호가 끼어들 수 있다. 꺼내는 것은 나뉘지 않으므로 타이머는 한 번만 켜진다.
+        try:
+            waiting.pop().start()
+        except IndexError:
+            pass  # 이미 켰다
         if child.poll() is None:
             child.send_signal(signum)
 
     previous = {number: signal.signal(number, _forward) for number in (signal.SIGTERM, signal.SIGINT)}
     try:
-        return child.wait()
+        code = child.wait()
+        if code != 0 and asked:
+            return 128 + asked[0]
+        return code if code >= 0 else 128 - code
     finally:
+        timer.cancel()
         for number, handler in previous.items():
             signal.signal(number, handler)
 
@@ -718,6 +743,26 @@ def run_job(
         say(f"skipped: blocked ({reason})")
         return EXIT_OK
     return spawn([python, "-m", job.module], child_env)
+
+
+def run_ended(
+    name: str, environ: Mapping[str, str], *, now: dt.datetime, say: Callable[[str], None] = print
+) -> int:
+    """단위가 끝난 뒤 `ExecStopPost=`가 부르는 명령: 실패로 끝났으면 그 갈래를 기록에 남긴다. 남기지 못하면 1.
+
+    @doc: knowledge/semantic/design/Deploy.md#188-실패로-끝난-단위의-기록
+    """
+    from roboframework.agents.errors import AgentFileError, AgentRefused
+    from roboframework.services.agent_failures import note_ended
+
+    try:
+        noted = note_ended(job_named(name).name, environ, now=now)
+    except (AgentRefused, AgentFileError, OSError, ValueError) as error:
+        say(f"cannot note the failed unit: {type(error).__name__}")
+        return EXIT_FAILED
+    if noted:
+        say(f"noted the failed {name} unit")
+    return EXIT_OK
 
 
 # 07:00의 quiet 때(늦음을 보는 데만 쓴다).
@@ -825,7 +870,7 @@ def run_cli(
     say: Callable[[str], None] = print,
     platform: str = sys.platform,
 ) -> int:
-    """`agents <install|status|stop|uninstall|run|quiet>`. 종료 코드: 됨 0, systemctl이 없거나 실패 1, 환경이 틀림 2.
+    """`agents <install|status|stop|uninstall|run|quiet|ended>`. 종료 코드: 됨 0, systemctl이 없거나 실패 1, 환경이 틀림 2.
 
     @doc: knowledge/semantic/design/Deploy.md#185-명령
     """
@@ -837,6 +882,11 @@ def run_cli(
             say("refused: name the agent job")
             return EXIT_BAD_ENV
         return run_job(job, env, now=moment, spawn=spawn, python=python, say=say)
+    if action == "ended":
+        if job is None:
+            say("refused: name the agent job")
+            return EXIT_BAD_ENV
+        return run_ended(job, env, now=moment, say=say)
     if action == "quiet":
         return run_quiet(now=moment, directory=scheduler.directory, runner=runner, say=say)
     if action == "status":

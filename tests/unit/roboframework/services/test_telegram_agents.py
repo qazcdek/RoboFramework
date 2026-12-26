@@ -121,6 +121,8 @@ class FakeChild:
         self.weekly: tuple[int | None, str] = (0, json.dumps({"ok": True, "week": WEEK, "result": "already_sent"}))
 
     def __call__(self, args: Sequence[str], timeout: float) -> tuple[int | None, str]:
+        if args[0] == "failures":  # 실패 알림의 시험은 test_agent_failures에 있다
+            return 0, json.dumps({"ok": True, "failures": [], "until": None})
         self.calls.append((tuple(args), timeout))
         return self.weekly if args[0] == "weekly" else self.answer
 

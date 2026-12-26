@@ -130,6 +130,7 @@ def test_unit_files_have_the_expected_sections_and_keys(env: dict[str, str]) -> 
         assert service["KillMode"] == "control-group"
         assert service["Type"] == "exec"
         assert service["ExecStart"] == f'"/venv/bin/python" -m roboframework.services agents run {job.name}'
+        assert service["ExecStopPost"] == f'-"/venv/bin/python" -m roboframework.services agents ended {job.name}'
         assert service["RuntimeMaxSec"] == str(job.max_seconds)
         timer = sections(files[job.timer])
         calendars = [value for key, value in timer["Timer"] if key == "OnCalendar"]

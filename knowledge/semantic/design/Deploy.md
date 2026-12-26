@@ -357,6 +357,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_commands](../../../tests/unit/roboframework/services/test_commands.py) | 새 프로세스로 부르기(출력과 종료 코드, 시간 한도, 멈춤 신호는 끊을 수 있는 명령만, 표준 오류의 마지막 줄). 표준 라이브러리 모듈만 부른다. |
 | [test_telegram_service](../../../tests/unit/roboframework/services/test_telegram_service.py) | 14절 봇 서비스를 가짜 연결과 가짜 명령으로 돌림(보낼 함의 차례와 지우기, 보낼 수 없는 것은 failed/, 연결 실패의 기다림, 409, 답 파일은 처음 답만, 명령 넷과 도움말, 실패한 명령의 종료 코드, 폴더 잠금, 설정, `run trading`·`run telegram`의 `2`와 `3`) `/auto`: 상태는 읽기만 함, 끄기·켜기는 요청 파일만 둠, 틀린 까닭과 말, 도움말의 긴급 정지와의 차이, 다른 대화의 명령은 듣지 않음(진짜 연결과 가짜 HTTP), 요청 시각은 메시지의 보낸 시각, 처리되지 않은 끄기를 켜기가 덮지 않음. 13.5.2 아침 목록 보내기(버튼 없이 차례로, 다 보낸 뒤 보낸 표시, 만료 뒤엔 failed/, 끊기면 표시 없이 다시, 폴더 밖 이름 거부, 보낸 표시가 있으면 다시 켜도 또 보내지 않음). 14.5 명령이 아닌 글(1:1의 글과 사진에 안내, 그룹·전달·고친 글은 답 없음, 같은 글에 한 번, 10분에 3번까지, 답을 못 보내도 버튼과 명령은 그대로, 글이 로그와 파일에 없음). 14.2 기다리지 않는 보내기(한 묶음의 명령을 모두 실행한 뒤 답, 안내 답은 맨 뒤에 5초 한도로 한 번, 안내 답의 429는 `retry_after` 동안 보내기를 멈추고 명령의 답은 보낼 함에 둠, 보낼 함의 429는 `retry_after` 뒤에·시간 초과는 5초 뒤에 다시 보냄, 보낼 함의 시간 몫, 진짜 `TelegramBot`과 가짜 HTTP로 429·시간 초과·끊김에서 잠들지 않고 같은 바퀴의 `/halt`를 실행). 드문 통신 장애: 잇달아 3번 실패한 파일은 뒤로 돌리고 뒤의 파일이 감, 받기가 되는 동안의 보냈는지 모르는 실패 10번이면 한 시간마다로 늦추고 그날이 지나면 failed/, 끊김 32분·55분·3시간과 보내기만 503인 32분에도 승인 요청과 급락 알림이 감(진짜 연결, 늦은 알림에 만든 때), 다시 이어져도 늦춘 파일의 기다림은 그대로, 다시 이어진 고리에서는 기다림만 지우고 다음 고리에 보냄, 늦춘 알림은 둔 날의 끝과 둔 뒤 12시간 가운데 늦은 때에 failed/, 받지 않은 실패는 한도 없음, 다시 시도는 25초 한도, 429의 긴 `retry_after`도 5분 뒤 다시, 받기의 429는 `retry_after`만큼, 긴 글의 조각 사이에서 시간 몫, 보낼 함에 남은 승인 요청의 `expired` 버튼은 쓰지 않고 둘째 메시지의 승인이 남음(진짜 연결), 정말 만료된 답은 씀, 평가의 두 재현(429 한 번에 3600초, 답이 늘 12초)에서 승인 요청이 개장 전에 적힘, 버튼 알림이 걸려도 3초 한도로 `/halt`를 같은 바퀴에 실행(진짜 연결). |
 | [test_telegram_feedback](../../../tests/unit/roboframework/services/test_telegram_feedback.py) | 14.6 글 받기(켤 때만): 끈 때 받기의 인자·안내 답·답 파일이 앞과 같고 피드백 폴더를 만들지 않음, 켜는 설정의 값, 2.6의 차례마다의 답과 `held`·`inbox`(막는 길 포함, 목록 날의 차례 8은 버튼으로 답하라고 하지 않음, 답이 시각보다 먼저), `held` 뒤의 `closed`는 겹침, 사진은 받지 않고 `held`, 글이 로그에 없음, 처리 중 `trade`·`-r`의 승인은 `-k`로 다시 묻고(표시를 쓴 뒤 `RETRY`, 그 뒤 받기 위치) 거절과 `-k`의 승인은 바로 씀, `done` 뒤의 승인은 씀, 대체된 버튼, 읽지 못한 상태의 버튼, `/halt`가 버튼보다 먼저, `resolve`의 저장 실패는 받기 전에 다시, 답·`held`·`sent` 표시를 쓰지 못할 때(승인으로 적지 않음, 알리고 다시 씀), `-k`의 429, 보내기 직전에 답이 있으면 보내지 않음, 보낸 뒤 그날의 다른 버튼을 닫음, 보내지 못하면 앞 요청이 유효함, 켤 때 메우기와 켜지 않음(그날 한 번 알림), **죽을 수 있는 곳마다와 무작위 씨앗 40개에서 죽이고 다시 켜도** 처리 중의 승인이 승인으로 적히지 않고 사용자가 누른 `-k`로만 주문하며 목록 날의 글은 `held`가 남음, 진짜 `TelegramBot`과 가짜 HTTP로 아침 요청을 보내고 글과 곧 누른 승인을 한 묶음으로 받아 글을 남기고 `-k`로 다시 물은 뒤 그 승인을 씀, 진짜 연결로 새 버튼 메시지를 보내면 앞 요청의 버튼을 닫고 그 늦은 승인(`withdrawn`)은 쓰지 않음, 켤 때 디스크가 가득 차도 꺼지지 않고 `/halt`를 들으며 표시를 쓰지 못한 버튼은 `UNAVAILABLE`로 남기고 메운 뒤 앞 버튼을 닫음, 켤 때 메운 뒤 앞 버튼을 닫음, `close_confirmation`은 켠 봇만 닫고 끈 봇은 모르는 종류로 옮김 |
+| [test_agent_failures](../../../tests/unit/roboframework/services/test_agent_failures.py) | 18.8 실패로 끝난 단위의 기록(갈래, 쉼과 멈춤은 적지 않음, 틀린 폴더와 링크, 깨진 기록, 진짜 자식에 보낸 신호)과 14.7.6의 알림(하루 한 통, 다시 켬, 보내지 못함, 틀린 답, 진짜 자식) |
 | [test_telegram_agents](../../../tests/unit/roboframework/services/test_telegram_agents.py) | 14.7 에이전트 창구(켤 때만). 다루는 것은 [14.7.5](#1475-시험)에 적었다 |
 | [test_trading_feedback](../../../tests/unit/roboframework/services/test_trading_feedback.py) | 13.11 피드백 반영(켤 때만). 다루는 것은 [13.11.5](#13115-시험)에 적었다 |
 | [test_collection_status](../../../tests/unit/roboframework/services/test_collection_status.py) | 8.6 상태 보기(마지막 성공, 멈춤, 일봉의 코스피200 종가 단계의 멈춤, 빠진 날, 깨진 파일) |
@@ -1828,7 +1829,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 
 | 파일 | 쓰는 쪽 | 내용 |
 | --- | --- | --- |
-| `agents/outbox/<나노초 시각>-<프로세스 번호>-<차례>.json` | 자식(주간 요약), 봇의 창구 스레드(답) | `{"kind": "weekly", "id", "text", "buttons": [[{"text", "data"}], …]}` 또는 `{"kind": "reply", "text"}` |
+| `agents/outbox/<나노초 시각>-<프로세스 번호>-<차례>.json` | 자식(주간 요약), 봇의 창구 스레드(답) | `{"kind": "weekly", "id", "text", "buttons": [[{"text", "data"}], …]}` 또는 `{"kind": "reply", "text"}`. 실패 알림은 `{"kind": "failures", "id", "until", "text", "buttons": []}`(14.7.6) |
 | `agents/sent/<id>.json` | 봇 | 주간 요약을 보낸 표시 `{"id", "step": "sending"\|"sent", "at"}` |
 | `agents/sent/weekly-failed-<월요일의 날짜>.json` | 봇 | 그 주의 요약을 만들지 못했다고 알린 표시 `{"week_of", "reason"}` |
 | `agents/failed/` | 봇 | 보내지 않기로 한 것(틀린 모양, 오래됨, 닿았는지 모르는 실패, 보내다 죽은 것, `400`) |
@@ -1887,6 +1888,28 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 - 연결: 등록한 1:1 대화의 사용자 것만 사건이 됨(다른 대화, 1:1이 아닌 대화, 다른 사람, 긴 `data`), 승인 버튼의 사건·상태 파일·호출이 원래 연결과 같음(미루는 받기 포함), 버튼 글이 `parse_mode` 없이 감.
 - 자식: 넘기는 환경에 토큰과 키와 키 저장소의 자리가 없음, 한도를 넘기면 자식이 띄운 것까지 끝남, 긴 출력은 끝쪽을 읽음, 진짜 엔진으로 `STOP`을 만들고 지움, 주간 요약 한 통을 한 번만 둠(`already_sent`), 그 글의 버튼이 엔진에 닿음, 계좌 폴더와 겹치는 에이전트 폴더는 거부하고 오류는 이름만, `notify = "none"`이면 만들지 않고, `agents.toml`이 없거나 틀리거나(값, TOML, UTF-8) 권한이 없으면 멈춤 버튼이 든 요약을 둠. 확인 장부의 폴더는 문턱에 이르면 그 줄이 있고, 값이나 폴더가 없음·상대 경로·폴더가 아님·읽을 권한 없음·요약 파일이 없거나 깨졌거나 링크임에도 멈춤 버튼이 든 요약을 두며, 장부의 후보 이름·값·합격이 글과 자식의 답과 로그에 없음.
 - 구성: 7.2의 [test_agents_overlay_mounts_the_agents_folder_on_the_bot_only](../../../tests/integration/test_compose.py#test_agents_overlay_mounts_the_agents_folder_on_the_bot_only).
+
+#### 14.7.6 실패로 끝난 회차의 알림
+
+에이전트의 회차가 스스로 적지 못하고 끝나면(시간 한도, 시작하지 못함, 갑자기 죽음) 주간 요약에 나오지 않을 수 있다. 창구를 켠 봇은 회차 쪽이 남긴 기록(18.8)을 읽어 하루에 많아야 한 통으로 묶어 알린다. 봇은 systemd에 닿지 않고 그 기록을 고치거나 지우지 않는다. 창구를 켜지 않은 봇은 기록을 보지 않으며 앞과 같다.
+
+```
+[에이전트] 실패로 끝난 회차가 있습니다.
+- roboframework-agent-execute: 시간 한도 (2번), 종료 코드 2 (1번)
+- roboframework-agent-trade: 신호 KILL (1번)
+까닭은 에이전트를 돌리는 컴퓨터에서 journalctl --user -u 'roboframework-agent-*' 로 봅니다. 이 알림은 하루에 한 번만 보냅니다.
+```
+
+- **때.** 날마다 09:10(KST, `QUIET_UNTIL`) 뒤 처음 한 번, 창구 스레드가 자식 `failures --since <시각>`을 부른다. 새 실패도 읽지 못한 기록도 없으면 아무것도 보내지 않는다. 그래서 09:10 뒤에 난 실패는 다음 날 알린다. 에이전트의 실패는 매매를 멈추지 않으므로 바로 알리지 않는다.
+- **어디까지 알렸는가.** 보낸 표시 `agents/sent/agents-failures-<날짜>.json`(`{"id", "at", "until", "step"}`)의 `until`이 알린 실패 가운데 가장 늦은 때다. 다음 알림은 그 뒤의 것만 센다. 표시가 없거나 오래되었어도 이레([FAILURES_BACK](../../../src/roboframework/services/telegram_agents.py#FAILURES_BACK))보다 오래된 실패는 알리지 않는다.
+- **하루 한 통.** 보내기는 주간 요약의 차례(14.7.3)를 그대로 쓴다. 표시를 먼저 쓰므로 다시 켠 봇도 그날 두 번 보내지 않고, 닿았는지 모르는 실패는 다시 보내지 않는다. 텔레그램이 받지 않은 것이 분명하면 그날 안에 다시 보내고, 날이 바뀌면 그 파일을 버린다. 표시가 없으므로 다음 날의 한 통이 같은 실패를 다시 묶는다.
+- **보내는 도중에 봇이 죽으면 그 알림은 사라진다.** 표시가 이미 있어 갔는지 알 수 없으므로 다시 보내지 않고, 다음 날의 알림도 그 실패를 다시 묶지 않는다. 파일은 `agents/failed/`로 가고 오류 로그가 남는다. 실패는 기록과 저널에 남아 있다.
+- **글에 드는 것.** 단위의 이름, 갈래, 수뿐이다. 자식이 준 답이 정한 모양이 아니면([failure_lines](../../../src/roboframework/services/agent_failures.py#failure_lines)) 하나도 보내지 않고 로그에 남긴다. 자식이 실패하면 30분 뒤에 다시 읽는다. 기록을 읽지 못한 이름은 건너뛰고 글 끝에 `기록을 읽지 못한 회차: <이름>` 한 줄을 넣는다. 새 실패가 없어도 이 줄만으로 하루 한 통을 보낸다. 실패를 놓치고 있을 수 있기 때문이다. 그 이름의 `unit_failures.json`(18.8)을 지우거나 다음 실패가 기록을 새로 시작하면 그친다.
+- **주간 요약과 겹친다.** 회차가 까닭을 스스로 남긴 실패(`skipped.jsonl` 등)는 주간 요약에도 나온다. 두 번 알리는 셈이지만 하나는 그날의 일, 하나는 그 주의 모음이라 그대로 둔다.
+- `agents.toml`의 `notify`가 `none`이면 이 알림도 없다(주간 요약과 같은 `weekly_wanted`).
+- 긴급 정지와 승인은 이 알림과 다른 스레드라 기록이 없거나 깨지거나 자식이 멈춰도 그대로다.
+
+시험은 [test_agent_failures](../../../tests/unit/roboframework/services/test_agent_failures.py)다(18.8의 기록과 함께).
 
 ## 15. 실시간 호가 서비스
 
@@ -2324,6 +2347,7 @@ uv run python -m roboframework.services agents uninstall                        
 - `uninstall`: `systemctl --user disable --now <타이머 여섯>`, `systemctl --user stop <서비스 다섯>`, 이 도구의 단위 파일 열두 개를 지우고 `daemon-reload`. 그 폴더의 다른 파일은 읽거나 바꾸지 않는다. systemctl이 실패해도 파일은 지우고 `1`이다.
 - **운용 회차의 단위가 없는 컴퓨터**(이 예약을 더하기 앞에 설치했거나 설치하지 않음)는 앞과 같다. `stop`, `quiet`, `uninstall`은 `trade`의 단위 파일이 단위 폴더에 있을 때만 그 이름을 systemctl에 준다([AgentScheduler.known](../../../src/roboframework/services/agent_schedule.py#AgentScheduler.known)). 없는 단위의 이름이 섞이면 systemctl이 실패하기 때문이다. `status`는 `설치됨`으로 두고 그 줄에 `단위 파일이 없음(agents install을 다시 부른다)`을 붙인다. 새 판의 `install`을 부르기 전에는 이 회차가 돌지 않는다.
 - `run <이름>`: 단위가 부르는 명령이다([run_job](../../../src/roboframework/services/agent_schedule.py#run_job), 사람이 부르지 않는다). 18.2의 늦음, 그 때의 날(18.1의 `model`), 막는 때를 보고, 18.4의 새 환경으로 `python -m <모듈>`을 자식으로 띄워 그 종료 코드로 끝난다. 계산 잠금은 쥐지도 만들지도 않는다(18.3). 건너뛰면 `skipped: <late|day|blocked>`를 한 줄 적고 `0`이다. 환경이 틀리면 `2`다. 손으로 에이전트를 한 번 돌릴 때는 그 모듈을 바로 부른다.
+- `ended <이름>`: 서비스의 `ExecStopPost=`가 부르는 명령이다(사람이 부르지 않는다). 실패로 끝났으면 갈래를 기록에 남긴다(18.8). `0`, 남기지 못하면 `1`이다.
 - `quiet`: `quiet` 서비스가 부르는 명령이다([run_quiet](../../../src/roboframework/services/agent_schedule.py#run_quiet)). 07:00에서 20분 안이면 `systemctl --user stop <서비스 다섯>`([AgentScheduler.stop_services](../../../src/roboframework/services/agent_schedule.py#AgentScheduler.stop_services))을 부르고 `stopped the agents for the morning`을 적고 `0`, 늦었으면 아무것도 멈추지 않고 `skipped: late`와 `0`, systemctl이 없거나 실패하면 `1`이다.
 - 로그는 사용자 저널에 남는다: `journalctl --user -u 'roboframework-agent-*'`. 로그아웃한 뒤에도 돌게 하려면 사용자가 한 번 `loginctl enable-linger $USER`를 한다(이 도구는 하지 않는다). Mac은 systemd가 없어 `install`이 `1`이다.
 
@@ -2331,7 +2355,7 @@ uv run python -m roboframework.services agents uninstall                        
 
 [build_units](../../../src/roboframework/services/agent_schedule.py#build_units)`(environ, *, python, working_dir)`가 단위 파일 열두 개의 내용을 만든다(이름마다 `.service`와 `.timer`).
 
-- 서비스(다섯 에이전트): `Type=exec`, `WorkingDirectory=<저장소 루트>`, `ExecStart="<이 가상 환경의 python>" -m roboframework.services agents run <이름>`, 18.4의 `Environment=`, `KillMode=control-group`, `TimeoutStopSec=60s`, `RuntimeMaxSec=`(18.1), `Nice=10`, `NoNewPrivileges=yes`, `Conflicts=` 없음. `ExitType=`, `SendSIGKILL=`, `RemainAfterExit=`는 적지 않아 기본값(주 프로세스가 끝나면 멈추고 남은 것을 끝냄, 18.2)이다. `quiet` 서비스는 `Type=oneshot`, `ExecStart=… agents quiet`이고 `Conflicts=`가 없다(늦게 켜져도 멈추지 않게, 18.2).
+- 서비스(다섯 에이전트): `Type=exec`, `WorkingDirectory=<저장소 루트>`, `ExecStart="<이 가상 환경의 python>" -m roboframework.services agents run <이름>`, `ExecStopPost=-"<python>" -m roboframework.services agents ended <이름>`(18.8), 18.4의 `Environment=`, `KillMode=control-group`, `TimeoutStopSec=60s`, `RuntimeMaxSec=`(18.1), `Nice=10`, `NoNewPrivileges=yes`, `Conflicts=` 없음. `ExitType=`, `SendSIGKILL=`, `RemainAfterExit=`는 적지 않아 기본값(주 프로세스가 끝나면 멈추고 남은 것을 끝냄, 18.2)이다. `quiet` 서비스는 `Type=oneshot`, `ExecStart=… agents quiet`이고 `Conflicts=`가 없다(늦게 켜져도 멈추지 않게, 18.2).
 - 타이머: 정한 때마다 `OnCalendar=*-*-* HH:MM:00 Asia/Seoul` 한 줄(한 주에 한 번인 `trade`는 앞에 `Mon `), `Persistent=false`, `AccuracySec=1min`, `Unit=<그 서비스>`, `[Install] WantedBy=timers.target`.
 - `Environment=` 값은 `"NAME=값"`으로 따옴표로 싸고 `%`를 `%%`로 쓴다. 값에 줄바꿈, 따옴표(`"`), 역빗금이 있으면 그 이름을 담은 오류로 `2`다(경로에는 쓰지 않는 글자다).
 - 시험은 `systemd-analyze calendar`가 있으면 그것으로 `OnCalendar` 값을 읽혀 본다(설치하지 않음).
@@ -2339,6 +2363,8 @@ uv run python -m roboframework.services agents uninstall                        
 ### 18.7 켜는 차례
 
 리드가 사용자에게 알린 뒤 한다. 차례가 바뀌면 실행기가 창을 열지 못하거나(잠금 파일 없음) 숙제와 겹친다.
+
+`ROBOFRAMEWORK_TARGETS_ATTEMPT`처럼 금지한 변수(18.4)가 있는 셸에서는 손으로 부른 회차와 `--check`가 `2`로 거절되니, 아래처럼 `env -u`로 그 변수를 빼고 부른다.
 
 1. **새 판의 숙제 서비스를 먼저 띄운다.** 실행기는 잠금 파일이 없으면 창을 열지 않고, 파일은 새 판의 숙제 서비스가 뜰 때 만든다(18.3). 숙제를 컨테이너로 켜면 `.env`의 `ROBOFRAMEWORK_COLLECTION_USER`를 실행기를 돌릴 호스트 사용자의 번호(`echo "$(id -u):$(id -g)"`)로 적는다. 다르면 잠금 파일(주인만 읽고 씀)을 실행기가 열지 못해 `homework_lock_unusable`로 쉰다. 띄운 뒤 `ls -l <숙제 폴더>/compute.lock`으로 파일과 주인을 보고, `python -m roboframework.services status`의 `계산 잠금:` 줄이 `비었음`이나 `쥐어 있음`인지 본다. 옛 판의 숙제 컨테이너가 돌고 있으면 먼저 내리고 새 이미지로 띄운다(옛 판은 잠금을 모른다).
 2. **`model_round`가 들어간 판인지 본다.** `uv run python -c "import roboframework.agents.model_round"`가 오류 없이 끝나야 한다. 없으면 `model` 단위가 날마다 실패한다.
@@ -2381,3 +2407,32 @@ uv run python -m roboframework.services agents uninstall                        
    7. 분기가 바뀌면 2의 예측 번호를 새 분기의 것으로 바꾸고 3을 다시 본다. 그 전에는 `no_predictions`로 쉰다.
    8. 끄려면 `trade_agent`를 `false`로 되돌린다. 예약은 두어도 된다.
 8. 첫 저녁 뒤 `journalctl --user -u 'roboframework-agent-*' --since today`, `python -m roboframework.agents status`, `agents status`로 수집·변환·회차·실행기가 돌았는지, 실행기가 숙제 때문에 이어서 쉬지 않는지 본다.
+
+### 18.8 실패로 끝난 단위의 기록
+
+시간 한도로 죽거나 `agents.toml`이나 환경이 틀려 시작하지 못한 회차는 자기 까닭을 적을 수 없다. 그래서 회차 밖의 믿는 명령이 단위가 끝난 뒤 적는다. 다섯 서비스의 `ExecStopPost=`가 `agents ended <이름>`([run_ended](../../../src/roboframework/services/agent_schedule.py#run_ended))을 부르고, 이 명령이 systemd가 넘긴 `$SERVICE_RESULT`와 `$EXIT_STATUS`만 본다([note_ended](../../../src/roboframework/services/agent_failures.py#note_ended)). `ExecStopPost=`는 시작하지 못한 때와 시간 한도로 끝난 때에도 불린다.
+
+기록은 `<에이전트 폴더>/runs/<이름>/unit_failures.json`([FAILURES_FILE](../../../src/roboframework/services/agent_failures.py#FAILURES_FILE))이고 주인만 읽고 쓴다. 끝의 200개만 남긴다. 깨져 있으면 새로 시작한다.
+
+```json
+{"failures": [{"at": "2027-01-05T21:00:03+00:00", "kind": "timeout", "detail": ""}]}
+```
+
+갈래는 [failure_kind](../../../src/roboframework/services/agent_failures.py#failure_kind)가 정한다.
+
+| `$SERVICE_RESULT` | `kind` | `detail` |
+| --- | --- | --- |
+| `timeout` | `timeout`(시간 한도) | 없음 |
+| `exit-code` | `exit`(종료 코드). 코드가 128+신호면 `signal` | 코드(`2`는 거절이나 틀린 환경, `203`은 실행 파일이 없음), 신호 이름 |
+| `signal`, `core-dump` | `signal`(신호) | 신호 이름 |
+| `oom-kill` | `memory`(메모리 부족) | 없음 |
+| `success` | 적지 않음 | |
+| 그 밖(`resources` 등) | `other`(그 밖의 실패) | 없음 |
+
+- **정상인 쉼은 적지 않는다.** 늦음, 막는 때, 꺼짐, 밀림 같은 쉼은 `0`으로 끝나 `success`다.
+- **멈춘 것은 적지 않는다.** 사람의 `agents stop`이나 `systemctl --user stop`, 07:00의 `quiet`, 컴퓨터 끄기는 부르는 명령에 `SIGTERM`을 보낸다. [spawn_child](../../../src/roboframework/services/agent_schedule.py#spawn_child)는 신호를 받아 멈춘 것이면 자식이 어떤 실패 코드로 끝나든 `143`(`SIGINT`면 `130`)으로 끝나고, 이 두 코드는 적지 않는다. 시간 한도도 `SIGTERM`으로 오지만 systemd가 `timeout`을 먼저 적고 뒤의 코드로 바꾸지 않으므로 가려진다.
+- **멈추는 데 오래 걸려도 시간 한도로 적히지 않는다.** 자식이 [STOP_WAIT](../../../src/roboframework/services/agent_schedule.py#STOP_WAIT)(50초) 안에 끝나지 않으면 부르는 명령이 `SIGKILL`로 끝내고 `143`으로 끝난다. `TimeoutStopSec`(60초)을 넘기면 systemd가 사람의 멈춤도 `timeout`으로 적기 때문이다. 묶음에 남은 손자는 앞과 같이 systemd가 끝낸다(18.2).
+- **적지 못하는 것.** 가상 환경의 python이나 저장소 폴더가 없어 `agents ended`도 뜨지 못하는 때, 에이전트 폴더가 없거나 틀린 때(폴더를 새로 만들지 않음), 그 폴더에 쓸 수 없는 때(디스크가 참, 읽기 전용, 권한), 전원이 갑자기 나간 때, 누가 자식에게만 `SIGTERM`을 보낸 때다. 타이머가 부르지 않은 것도 실패가 아니라 적지 않는다. 이런 때는 `agents status`의 마지막 때와 저널로 본다. 적지 못해도 `ExecStopPost=`의 앞에 `-`가 있어 단위의 결과는 바뀌지 않는다.
+- **이미 설치한 컴퓨터**는 `agents install`을 다시 불러야 단위에 이 명령이 들어간다. 설치하지 않은 컴퓨터는 기록이 없어 알림도 없다.
+- 세는 것은 [failures_since](../../../src/roboframework/services/agent_failures.py#failures_since)이고 봇의 자식이 읽기만 한다. 알리는 때와 글은 [14.7.6](#1476-실패로-끝난-회차의-알림)이다. 창구를 켜지 않았으면 기록만 남는다.
+- 근거: [systemd.exec(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)의 `$SERVICE_RESULT`·`$EXIT_STATUS`, [systemd.service(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)의 `ExecStopPost=`, 먼저 적힌 결과를 바꾸지 않는 것은 systemd v255의 [service.c](https://github.com/systemd/systemd/blob/v255/src/core/service.c)(`if (s->result == SERVICE_SUCCESS) s->result = f`). 진짜 systemd에서 돌려 보지는 않았다(설치하지 않는 규칙).

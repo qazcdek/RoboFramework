@@ -439,3 +439,72 @@ def test_a_full_page_of_blank_dates_does_not_stop_the_continuation() -> None:
     got = fetch_short_sales(query, "005930", date(2016, 1, 4), date(2016, 12, 30), last_trading_day=None)
     assert [row.date for row in got] == [date(2016, 3, 3)]
     assert [call["FID_INPUT_DATE_2"] for call in calls] == ["20161230", "20160921"]
+
+
+FLOWS = [
+    pytest.param(fetch_investor_trades, "output2", _investor_row, 30, id="investor"),
+    pytest.param(fetch_short_sales, "output2", _short_row, 100, id="short"),
+    pytest.param(fetch_credit_balances, "output", lambda day: _credit_row(day, day + timedelta(days=2)), 30, id="credit"),
+    pytest.param(fetch_loan_trades, "output1", _loan_row, 100, id="loan"),
+]
+
+
+def test_short_sales_before_listing_are_rows_without_fields() -> None:
+    """상장 앞의 날은 칸이 없는 줄로 온다(실제 답: 00279K, 2016~2018년은 {} 99줄, 2019년은 진짜 3줄과 {} 96줄).
+
+    @doc: knowledge/semantic/design/Connectors.md#6117-투자자별-매매-공매도-신용-잔고-대차-거래
+    """
+
+    def before(params):
+        calls.append(params["FID_INPUT_DATE_2"])
+        return {"output2": [{}] * 99}, ""
+
+    calls: list[str] = []
+    assert fetch_short_sales(before, "00279K", date(2016, 1, 4), date(2018, 12, 31), last_trading_day=None) == ()
+    assert len(calls) == 11 and calls == sorted(set(calls), reverse=True)
+
+    listed = [date(2019, 12, 26), date(2019, 12, 27), date(2019, 12, 30)]
+
+    def around(params):
+        rows = [_short_row(day) for day in reversed(listed) if day.strftime("%Y%m%d") <= params["FID_INPUT_DATE_2"]]
+        return {"output2": rows + [{}] * (99 - len(rows))}, ""
+
+    got = fetch_short_sales(around, "00279K", date(2019, 1, 2), date(2019, 12, 31), last_trading_day=None)
+    assert [row.date for row in got] == listed
+
+
+@pytest.mark.parametrize("short_by", [0, 1])
+@pytest.mark.parametrize(("fetch", "key", "row", "page"), FLOWS)
+def test_rows_without_fields_are_dropped_and_earlier_rows_are_kept(fetch, key, row, page, short_by) -> None:
+    """네 자료 모두 꽉 찬(한 줄 적어도) 답이 {}뿐이거나 {}가 섞여도 앞의 자료를 이어 받고, 적은 답이면 그친다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6117-투자자별-매매-공매도-신용-잔고-대차-거래
+    """
+    start, end = date(2016, 1, 4), date(2016, 12, 29)
+    late, early = date(2016, 6, 2), date(2016, 3, 3)
+    query, calls = _fixed(
+        ({key: [{}] * (page - short_by)}, ""),
+        ({key: [row(late)] + [{}] * (page - 1 - short_by)}, ""),
+        ({key: [row(early), {}, {}]}, ""),
+    )
+    got = fetch(query, "00279K", start, end, last_trading_day=None)
+    assert [getattr(one, "deal_date", None) or one.date for one in got] == [early, late]
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize(("fetch", "key", "row", "page"), FLOWS)
+def test_a_row_with_some_fields_is_still_strict(fetch, key, row, page) -> None:
+    """칸이 하나라도 있는데 날짜나 수의 칸이 빠진 줄은 {}처럼 버리지 않고 MALFORMED다.
+
+    @doc: knowledge/semantic/design/Connectors.md#6117-투자자별-매매-공매도-신용-잔고-대차-거래
+    """
+    day = date(2016, 3, 3)
+    full = row(day)
+    date_name = next(iter(full))
+    no_date = {name: value for name, value in full.items() if name != date_name}
+    only_dates = {name: value for name, value in full.items() if name in {date_name, "stlm_date"}}
+    for broken in (no_date, only_dates):
+        query, _ = _fixed(({key: [{}, broken]}, ""))
+        with pytest.raises(MarketDataError) as caught:
+            fetch(query, "00279K", day, day, last_trading_day=None)
+        assert caught.value.kind is FailureKind.MALFORMED
