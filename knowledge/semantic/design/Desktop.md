@@ -441,6 +441,10 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 ### 5.5 키 관리 화면
 
+- [연결 복구 시험](../../../tests/unit/desktop/renderer/SettingsReconnect.test.ts)에서 새로 읽은 상태와 늦게 도착한 이전 응답을 확인한다.
+
+- 연결이 끊기면 키 목록을 숨기고 입력 값을 비운다. 넣기나 지우기의 답이 끊기면 다시 읽은 목록에 키가 있는지만 알려 준다. 이미 있던 키의 값이 바뀌었는지는 목록으로 확인할 수 없다.
+
 메뉴의 **키** 화면이다. 자료를 주는 쪽이 키 함수 셋을 모두 가질 때만 메뉴에 둔다([pickKeys](../../../src/desktop/renderer/bridge.ts#pickKeys)). 화면이 뜰 때와 넣기·지우기 뒤에 `loadKeys`를 다시 부른다.
 
 - 맨 위에 "키 값은 화면에 보이지 않는다. 넣은 값은 엔진의 암호화 보관소에만 있다"를 적는다. 목록의 상태([keysStateLine](../../../src/desktop/renderer/keys.ts#keysStateLine)): 읽는 중, 읽지 못함(연결 실패 글), 보관소가 깨짐("키 보관소를 읽지 못했다: <problem>", 들어 있는지는 `모름`), 보관소가 없음("첫 키를 넣으면 만든다").
@@ -621,6 +625,8 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - 실전 주문을 켜는 단추는 없다. 실계좌에서 켜기를 누르면 엔진이 거부하고 그 글을 보인다.
 
 ### 5.10 Docker 정리 화면
+
+- 연결이 끊기면 정리 상태와 미리 보기를 비운다. 저장의 답을 받지 못하면 다시 읽어 현재 켜짐·꺼짐과 저장하려던 주기 또는 빌드 캐시의 실제 값을 보인다. 끊긴 사이에 요청을 다시 보내지 않는다.
 
 메뉴의 `Docker 정리`([DockerCleanupPanel.vue](../../../src/desktop/renderer/DockerCleanupPanel.vue))다. 자료를 주는 쪽이 Docker 정리의 함수 넷을 가질 때만 있다([pickDockerCleanup](../../../src/desktop/renderer/bridge.ts#pickDockerCleanup)). 글과 셈은 [dockerCleanup.ts](../../../src/desktop/renderer/dockerCleanup.ts)에 있다. 칸은 위에서부터 상태, 설정, 미리 보기, 지금 정리하기다. 제목 아래에 [CLEANUP_NOTE](../../../src/desktop/renderer/dockerCleanup.ts#CLEANUP_NOTE) "RoboFramework가 만든 이미지 가운데 이름이 없고 어느 컨테이너도 쓰지 않는 것만 지운다. 쓰는 이미지(멈춘 컨테이너 포함), 이름이 붙은 이미지, 다른 프로젝트의 이미지는 지우지 않는다. 빌드 캐시는 따로 켰을 때만 지운다."를 둔다.
 

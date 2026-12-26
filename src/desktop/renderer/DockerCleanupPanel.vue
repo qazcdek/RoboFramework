@@ -26,10 +26,12 @@ import {
   previewLines,
   runBlocked,
   runLine,
+  scheduleLabel,
   timeProblem,
   type ChangeLines,
 } from "./dockerCleanup";
 import { repeatedFailure } from "./dashboard";
+import { useEngineConnection } from "./engineConnection";
 
 const props = withDefaults(
   // active: 메뉴에서 이 화면이 보이는지. 숨겨졌다 다시 보이면 상태를 다시 읽는다(App이 화면을 지우지 않고 숨긴다).
@@ -58,7 +60,18 @@ let pollTimer: ReturnType<typeof setTimeout> | undefined;
 let polling = false;
 let unmounted = false;
 
-const view = computed(() => cleanupView(status.value));
+type SaveRequest = { before: boolean | null; turningOff: boolean; change: DockerCleanupChange; patch: DockerCleanupPatch };
+let saving: SaveRequest | null = null;
+let uncertain: SaveRequest | null = null;
+let operationSeq = 0;
+let previewSeq = 0;
+let requestingRun = false;
+const offline = { data: null, failure: { code: "unreachable", message: "엔진 연결을 기다린다." } };
+const engine = useEngineConnection(disconnect, () => {
+  if (props.active) void load();
+});
+
+const view = computed(() => cleanupView(engine.connected.value ? status.value : offline));
 const settings = computed(() => status.value?.data?.settings ?? null);
 const broken = computed(() => view.value.tone === "broken");
 const blocked = computed(() => runBlocked(view.value, busy.value));
@@ -92,6 +105,7 @@ function stopPoll(): void {
 }
 
 async function load(): Promise<DockerCleanupResult<DockerCleanupStatus>> {
+  if (!engine.connected.value) return offline;
   const mine = ++seq;
   let next: DockerCleanupResult<DockerCleanupStatus>;
   try {
@@ -101,6 +115,19 @@ async function load(): Promise<DockerCleanupResult<DockerCleanupStatus>> {
   }
   if (mine === seq && !unmounted) {
     status.value = next;
+    if (uncertain !== null && next.data !== null) {
+      const line = changeLines(uncertain.change, uncertain.before, uncertain.turningOff, next);
+      const saved = next.data.settings;
+      const patch = uncertain.patch;
+      if (saved && (patch.schedule !== undefined || patch.weekday !== undefined || patch.time !== undefined)) {
+        line.lines.push(`다시 읽은 주기: ${scheduleLabel(saved)}.`);
+      }
+      if (saved && patch.build_cache !== undefined) {
+        line.lines.push(`다시 읽은 빌드 캐시: ${saved.build_cache.enabled ? "지움" : "지우지 않음"}, ${saved.build_cache.older_than_days}일.`);
+      }
+      changeOut.value = line;
+      uncertain = null;
+    }
     if (!formDirty.value) {
       syncForm();
     }
@@ -123,8 +150,36 @@ async function load(): Promise<DockerCleanupResult<DockerCleanupStatus>> {
       }
     }
     polling = next.data?.running === true || (next.data === null && polling);
+    engine.reportFailure(next.failure?.code);
   }
   return next;
+}
+
+function disconnect(): void {
+  seq += 1;
+  operationSeq += 1;
+  previewSeq += 1;
+  stopPoll();
+  status.value = null;
+  preview.value = null;
+  previewing.value = false;
+  asking.value = null;
+  uncertain = saving ?? uncertain;
+  if (saving !== null) formDirty.value = false;
+  if (uncertain !== null) {
+    changeOut.value = changeLines(uncertain.change, uncertain.before, uncertain.turningOff);
+  } else {
+    changeOut.value = null;
+  }
+  if (waitingRun.value || requestingRun) {
+    waitingRun.value = true;
+    runOut.value = { text: "연결이 끊겨 정리 상태를 모른다. 연결되면 다시 읽는다.", failed: true };
+  } else {
+    runOut.value = null;
+  }
+  saving = null;
+  requestingRun = false;
+  busy.value = false;
 }
 
 function ask(kind: NonNullable<typeof asking.value>): void {
@@ -136,7 +191,12 @@ async function send(body: DockerCleanupPatch, turningOff: boolean): Promise<void
   if (busy.value) {
     return;
   }
+  if (!engine.connected.value) return;
   const before = view.value.enabled;
+  const mine = ++operationSeq;
+  const lost: DockerCleanupChange = { outcome: "unknown", status: null, state: null, code: "dropped", message: null };
+  saving = { before, turningOff, change: lost, patch: body };
+  uncertain = null;
   busy.value = true;
   asking.value = null;
   changeOut.value = null;
@@ -146,11 +206,20 @@ async function send(body: DockerCleanupPatch, turningOff: boolean): Promise<void
   } catch {
     change = { outcome: "unknown", status: null, state: null, code: "bad_response", message: null };
   }
+  if (mine !== operationSeq || unmounted) return;
+  saving = null;
   changeOut.value = changeLines(change, before, turningOff);
   formDirty.value = false;
-  // 무엇이든 다시 읽는다. 답을 받지 못했으면 다시 읽은 결과로 글을 고친다.
-  const reread = await load();
   if (change.outcome === "unknown" || (change.outcome === "refused" && change.state === null && change.code === "internal")) {
+    uncertain = { before, turningOff, change, patch: body };
+    status.value = null;
+    preview.value = null;
+    previewSeq += 1;
+    previewing.value = false;
+  }
+  const reread = await load();
+  if (mine !== operationSeq || unmounted) return;
+  if (uncertain !== null && reread.data === null) {
     changeOut.value = changeLines(change, before, turningOff, reread);
   }
   busy.value = false;
@@ -176,34 +245,46 @@ function rewrite(): void {
 }
 
 async function loadPreview(): Promise<void> {
+  if (!engine.connected.value) return;
+  const mine = ++previewSeq;
   previewing.value = true;
+  let next: DockerCleanupResult<DockerCleanupPreview>;
   try {
-    preview.value = await props.source.previewDockerCleanup();
+    next = await props.source.previewDockerCleanup();
   } catch {
-    preview.value = { data: null, failure: { code: "bad_response", message: "미리 보기를 읽다가 오류가 났다." } };
+    next = { data: null, failure: { code: "bad_response", message: "미리 보기를 읽다가 오류가 났다." } };
   }
-  previewing.value = false;
+  if (mine === previewSeq && !unmounted) {
+    preview.value = next;
+    previewing.value = false;
+    engine.reportFailure(next.failure?.code);
+  }
 }
 
 async function run(): Promise<void> {
-  if (busy.value) {
+  if (busy.value || !engine.connected.value) {
     return;
   }
+  const mine = ++operationSeq;
   busy.value = true;
   asking.value = null;
   lastAtBefore = status.value?.data?.last?.at ?? null;
   requestAtBefore = status.value?.data?.last_request?.at ?? null;
   runSeen = false;
+  requestingRun = true;
   try {
     const result = await props.source.runDockerCleanup();
+    if (mine !== operationSeq || unmounted) return;
     runOut.value = runLine(result);
     waitingRun.value = result.outcome !== "refused";
   } catch {
+    if (mine !== operationSeq || unmounted) return;
     runOut.value = { text: "답을 받지 못해 정리가 시작됐는지 모른다. 상태를 다시 읽는다.", failed: true };
     waitingRun.value = true;
   }
+  requestingRun = false;
   await load();
-  busy.value = false;
+  if (mine === operationSeq) busy.value = false;
 }
 
 function touch(): void {
