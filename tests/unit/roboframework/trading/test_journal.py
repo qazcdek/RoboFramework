@@ -103,7 +103,7 @@ def test_view_builds_known_account_and_amounts(tmp_path: Path) -> None:
     journal.append("run_started", at=AT, run="2026-12-24-daily", day="2026-12-24")
     journal.append("snapshot", at=AT, run="2026-12-24-daily", phase="before",
                    snapshot=encode_snapshot(_snapshot({ALPHA: Decimal(10)}, (open_order,))))
-    journal.append("account_state", at=AT, run="2026-12-24-daily", state={"day_start_equity": "990"})
+    journal.append("account_state", at=AT, run="2026-12-24-daily", state={"day_start_equity": "990", "equity": "980"})
     journal.append("submitting", at=AT, run="2026-12-24-daily", request=encode_request(_request("c1")), value="50000")
     journal.append("place_failed", at=AT, run="2026-12-24-daily", client_order_id="c1", error="x")
     journal.append("submitting", at=AT, run="2026-12-24-daily", request=encode_request(_request("c2", 2)), value="20000")
@@ -117,6 +117,7 @@ def test_view_builds_known_account_and_amounts(tmp_path: Path) -> None:
     assert view.baseline_equity == Decimal(1150)
     assert view.day_start_equity(date(2026, 12, 24)) == Decimal(990)
     assert view.day_start_equity(date(2026, 12, 25)) is None
+    assert [view.loss_base(date(2026, 12, day)) for day in (23, 24, 25, 31)] == [1150, 990, 980, 980]
     assert view.ordered_today(date(2026, 12, 24)) == (Decimal(70000), 2)
     assert view.ordered_today(date(2026, 12, 23)) == (Decimal(0), 0)
     assert view.known.positions == {ALPHA: Decimal(10)}
@@ -217,3 +218,19 @@ def test_last_run_and_error(tmp_path: Path) -> None:
 
     assert view.last_run == "r2"
     assert view.last_error == "second"
+
+
+@pytest.mark.parametrize("state", [
+    {"day_start_equity": "990"}, {"day_start_equity": "990", "equity": "NaN"},
+    {"day_start_equity": "990", "equity": "-1"}, {"day_start_equity": "Infinity", "equity": "990"},
+])
+def test_broken_equity_is_a_broken_line(tmp_path: Path, state: dict[str, str]) -> None:
+    """하루 손실의 기준이 될 평가액이 깨졌으면 짐작하지 않고 망가진 줄로 본다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#51-기준-평가액과-하루-시작-평가액
+    """
+    journal = OrderJournal(tmp_path / "j")
+    journal.append("run_started", at=AT, run="r", day="2026-12-24")
+    journal.append("account_state", at=AT, run="r", state=state)
+    with pytest.raises(JournalError):
+        journal.view()

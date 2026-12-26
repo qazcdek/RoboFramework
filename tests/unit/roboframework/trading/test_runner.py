@@ -330,6 +330,140 @@ def test_missing_prices(setup) -> None:
         runner.run_once(target=TARGET, prices={ALPHA: 10_000.0})  # type: ignore[dict-item]
 
 
+def _day(clock: Clock, day: int, hour: int = 0) -> None:
+    clock.now = datetime(2026, 12, day, hour, 0, tzinfo=UTC)
+
+
+def _fallen(price: str) -> dict[Instrument, Decimal]:
+    return {ALPHA: Decimal(10_000), BETA: Decimal(price)}
+
+
+def _held_beta(setup, **options):
+    """BETA 500주와 현금 500만 원(1,000만 원)을 받아들인 계좌."""
+    runner, broker, journal, clock, risk_dir = setup(adopt=False, **options)
+    broker.cash, broker.positions = Decimal(5_000_000), {BETA: Decimal(500)}
+    runner.adopt(prices=PRICES)
+    return runner, broker, journal, clock, risk_dir
+
+
+# BETA 50%를 그대로 든다. 매매가 없는 날을 만든다.
+HOLD = TargetWeights(as_of=NOW, weights={BETA: Decimal("0.5")}, cash={Currency.KRW: Decimal("0.5")})
+# BETA를 모두 팔고 ALPHA를 산다.
+SWITCH = TargetWeights(as_of=NOW, weights={ALPHA: Decimal("0.3")}, cash={Currency.KRW: Decimal("0.7")})
+
+
+def _reasons(result) -> dict[OrderSide, list[RejectReason]]:
+    return {d.request.side: [r.reason for r in d.rejections] for d in result.decisions}
+
+
+def _starts(journal: OrderJournal) -> list[str]:
+    return [r["state"]["day_start_equity"] for r in journal.records() if r["type"] == "account_state"]
+
+
+@pytest.mark.parametrize(("price", "blocked"), [("9400", True), ("9402", False), ("11000", False)])
+def test_daily_loss_blocks_buys_when_run_once_a_day(setup, price: str, blocked: bool) -> None:
+    """하루 한 번 도는 회차에서 앞 거래일부터의 손실이 한도(3%)에 닿으면 매수만 막히고 매도는 나간다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#51-기준-평가액과-하루-시작-평가액
+    """
+    runner, broker, journal, clock, _ = _held_beta(setup)
+    assert runner.run_once(target=HOLD, prices=PRICES).status is RunStatus.DONE
+    assert broker.placed == []
+    _day(clock, 28)
+
+    dry = runner.run_once(target=SWITCH, prices=_fallen(price), dry_run=True)
+    result = runner.run_once(target=SWITCH, prices=_fallen(price))
+
+    assert result.status is RunStatus.DONE
+    assert _reasons(dry) == _reasons(result) == {
+        OrderSide.SELL: [], OrderSide.BUY: [RejectReason.DAILY_LOSS] if blocked else []}
+    assert [r.side for r in broker.placed] == [OrderSide.SELL] + ([] if blocked else [OrderSide.BUY])
+    assert _starts(journal) == ["10000000", "10000000"]
+
+
+def test_daily_loss_first_run_gap_and_the_next_day(setup) -> None:
+    """받아들인 뒤의 첫 회차는 기준 평가액부터, 쉰 뒤는 쉬기 앞부터 세고, 막힌 다음 날은 풀린다. 시험 회차는 풀지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#51-기준-평가액과-하루-시작-평가액
+    """
+    runner, broker, journal, clock, _ = _held_beta(setup)
+    _day(clock, 28)
+    first = runner.run_once(target=SWITCH, prices=_fallen("9400"), dry_run=True)
+    assert _reasons(first)[OrderSide.BUY] == [RejectReason.DAILY_LOSS]
+    runner.run_once(target=HOLD, prices=_fallen("9800"))
+    broker.open = []  # 비중을 맞추는 작은 매수는 체결되지 않고 끝났다.
+    # 29일은 스위치가 꺼진 날처럼 계좌 상태가 없다. 30일에는 28일부터의 손실(9,900,000 → 9,600,000)을 센다.
+    journal.append("run_started", at=clock.now, run="2026-12-29-daily", day="2026-12-29")
+    journal.append("run_finished", at=clock.now, run="2026-12-29-daily", status="auto_off", placed=0)
+    for day in (30, 31):
+        _day(clock, day)
+        dry = runner.run_once(target=SWITCH, prices=_fallen("9200"), dry_run=True)
+        assert _reasons(dry)[OrderSide.BUY] == [RejectReason.DAILY_LOSS]
+    # 진짜 회차가 돌아 평가액이 남으면 다음 날은 그 평가액부터 센다.
+    runner.run_once(target=HOLD, prices=_fallen("9200"))
+    clock.now = datetime(2027, 1, 4, 0, 0, tzinfo=UTC)
+    after = runner.run_once(target=SWITCH, prices=_fallen("9200"))
+    assert _reasons(after) == {OrderSide.SELL: [], OrderSide.BUY: []}
+    assert _starts(journal) == ["10000000", "9900000", "9600000"]
+
+
+@pytest.mark.parametrize("amount", ["-4000000", "4000000"])
+def test_daily_loss_leaves_out_transfers(setup, amount: str) -> None:
+    """적은 입금과 출금은 하루의 손익으로 세지 않는다. 같은 날 회차 사이의 것도 같다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#52-입출금
+    """
+    runner, broker, journal, clock, _ = _held_beta(setup)
+    moved = Decimal(amount)
+    runner.run_once(target=HOLD, prices=PRICES)
+    broker.cash += moved
+    runner.record_transfer(moved)
+    _day(clock, 28)
+    assert _reasons(runner.run_once(target=SWITCH, prices=PRICES, dry_run=True))[OrderSide.BUY] == []
+    lost = runner.run_once(target=SWITCH, prices=_fallen("9100"), dry_run=True)
+    assert _reasons(lost)[OrderSide.BUY] == [RejectReason.DAILY_LOSS]
+    runner.run_once(target=TargetWeights(as_of=NOW, weights={}, cash={Currency.KRW: Decimal(1)}), prices=PRICES)
+    broker.fill_all()
+    broker.cash += moved / 4
+    runner.record_transfer(moved / 4)
+    again = runner.run_once(target=SWITCH, prices=PRICES, run_name="second")
+    assert _reasons(again)[OrderSide.BUY] == []
+    assert _starts(journal) == ["10000000", str(10_000_000 + int(moved)), str(Decimal(10_000_000) + moved + moved / 4)]
+
+
+def test_daily_loss_survives_adopting_again_and_same_day_runs(setup) -> None:
+    """다시 받아들이거나 같은 날 회차를 다시 돌려도 손실이 지워지지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#51-기준-평가액과-하루-시작-평가액
+    """
+    runner, broker, journal, clock, _ = _held_beta(setup)
+    runner.run_once(target=HOLD, prices=PRICES)
+    _day(clock, 28)
+    fallen = _fallen("9400")
+    runner.adopt(prices=fallen, baseline_equity=Decimal(9_700_000))
+    for name in ("daily", "second"):
+        assert runner.run_once(target=HOLD, prices=fallen, run_name=name).status is RunStatus.DONE
+        result = runner.run_once(target=SWITCH, prices=fallen, run_name="look", dry_run=True)
+        assert _reasons(result)[OrderSide.BUY] == [RejectReason.DAILY_LOSS]
+    assert _starts(journal) == ["10000000"] * 3
+
+
+def test_daily_loss_base_falls_back_to_the_baseline_or_stops(setup) -> None:
+    """기준이 0 이하가 되면 기준 평가액을 쓰고, 그것도 0 이하면 멈춘다. 새 기준 평가액으로 받아들이면 다시 돈다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#51-기준-평가액과-하루-시작-평가액
+    """
+    runner, broker, journal, clock, _ = _held_beta(setup)
+    runner.run_once(target=HOLD, prices=PRICES)
+    runner.record_transfer(Decimal(-10_000_000))
+    _day(clock, 28)
+    stopped = runner.run_once(target=HOLD, prices=PRICES)
+    assert stopped.status is RunStatus.ACCOUNT_ERROR and broker.placed == []
+    runner.adopt(prices=PRICES, baseline_equity=Decimal(10_200_000))
+    assert runner.run_once(target=HOLD, prices=PRICES, run_name="again").status is RunStatus.DONE
+    assert _starts(journal)[-1] == "10200000"
+
+
 def test_kis_cost_model(setup) -> None:
     """KisCostModel을 받아 그날의 세율로 배분한다.
 

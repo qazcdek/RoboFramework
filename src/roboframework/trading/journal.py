@@ -53,16 +53,28 @@ class JournalView:
     known: KnownAccount = field(default_factory=KnownAccount)
     baseline_equity: Decimal | None = None
     day_starts: Mapping[date, Decimal] = field(default_factory=dict)
+    day_equities: Mapping[date, Decimal] = field(default_factory=dict)
     ordered: Mapping[date, tuple[Decimal, int]] = field(default_factory=dict)
     last_run: str | None = None
     last_error: str | None = None
 
     def day_start_equity(self, day: date) -> Decimal | None:
-        """그날 처음 쓴 계좌 상태의 하루 시작 평가액.
+        """그날 처음 쓴 계좌 상태의 하루 시작 평가액에 그 뒤의 입출금을 더한 값.
 
         @doc: knowledge/semantic/design/EngineTrading.md#34-기록-읽기
         """
         return self.day_starts.get(day)
+
+    def loss_base(self, day: date) -> Decimal | None:
+        """그날의 회차가 하루 손실을 견줄 기준. 그날의 기록, 가장 가까운 앞 날의 평가액, 기준 평가액 순서다.
+
+        @doc: knowledge/semantic/design/EngineTrading.md#51-기준-평가액과-하루-시작-평가액
+        """
+        before = max((past for past in self.day_equities if past < day), default=None)
+        for value in (self.day_starts.get(day), None if before is None else self.day_equities[before]):
+            if value is not None and value > 0:
+                return value
+        return self.baseline_equity
 
     def ordered_today(self, day: date) -> tuple[Decimal, int]:
         """그날 내려고 한 주문의 금액 합과 수. 결과를 모르는 주문도 센다.
@@ -186,6 +198,13 @@ def view_records(records: Iterable[dict[str, Any]]) -> JournalView:
     return builder.build()
 
 
+def _equity(text: Any) -> Decimal:
+    value = Decimal(text)
+    if not value.is_finite() or value < 0:
+        raise ValueError("equity must be finite and not negative")
+    return value
+
+
 class _ViewBuilder:
     def __init__(self) -> None:
         self.adopted = False
@@ -194,11 +213,15 @@ class _ViewBuilder:
         self.settled: set[str] = set()
         self.baseline: Decimal | None = None
         self.transfers = _ZERO
+        # 받아들여도 지우지 않는 입출금의 합. 어느 줄 뒤의 입출금만 셀 때 그 줄 때의 값을 뺀다.
+        self.moved = _ZERO
         self.positions: dict = {}
         self.open_pending: list[PendingOrder] = []
         self.submitted: list[PendingOrder] = []
         self.client_ids: set[str] = set()
+        # 날마다 첫 계좌 상태의 값에서 그때까지의 입출금을 뺀 것.
         self.day_starts: dict[date, Decimal] = {}
+        self.day_equities: dict[date, Decimal] = {}
         self.ordered: dict[date, tuple[Decimal, int]] = {}
         self.last_run: str | None = None
         self.errors: dict[str, str] = {}
@@ -233,7 +256,9 @@ class _ViewBuilder:
         self.settled.update(run for run, status in self.runs.items() if status is None)
 
     def _on_transfer(self, record: dict[str, Any]) -> None:
-        self.transfers += Decimal(record["amount"])
+        amount = Decimal(record["amount"])
+        self.transfers += amount
+        self.moved += amount
 
     def _on_run_started(self, record: dict[str, Any]) -> None:
         self.runs[record["run"]] = None
@@ -245,7 +270,9 @@ class _ViewBuilder:
 
     def _on_account_state(self, record: dict[str, Any]) -> None:
         day = self.run_days[record["run"]]
-        self.day_starts.setdefault(day, Decimal(record["state"]["day_start_equity"]))
+        state = record["state"]
+        self.day_starts.setdefault(day, _equity(state["day_start_equity"]) - self.moved)
+        self.day_equities.setdefault(day, _equity(state["equity"]) - self.moved)
 
     def _on_submitting(self, record: dict[str, Any]) -> None:
         request = decode_request(record["request"])
@@ -300,7 +327,8 @@ class _ViewBuilder:
                 client_order_ids=frozenset(self.client_ids),
             ),
             baseline_equity=baseline,
-            day_starts=MappingProxyType(dict(self.day_starts)),
+            day_starts=MappingProxyType({day: value + self.moved for day, value in self.day_starts.items()}),
+            day_equities=MappingProxyType({day: value + self.moved for day, value in self.day_equities.items()}),
             ordered=MappingProxyType(dict(self.ordered)),
             last_run=self.last_run,
             last_error=None if self.last_run is None else self.errors.get(self.last_run),

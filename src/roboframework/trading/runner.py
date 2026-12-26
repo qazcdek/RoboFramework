@@ -374,8 +374,7 @@ class OrderRunner:
         day: date,
     ) -> AccountState:
         equity = _equity(snapshot, prices)
-        recorded_start = view.day_start_equity(day)
-        day_start = equity if recorded_start is None else recorded_start
+        loss_base = view.loss_base(day)
         ordered_value, order_count = view.ordered_today(day)
         available = sum(
             (b.available for b in snapshot.balances if b.currency is Currency.KRW), _ZERO
@@ -384,7 +383,7 @@ class OrderRunner:
             return AccountState(
                 cash=available,
                 equity=equity,
-                day_start_equity=day_start,
+                day_start_equity=_ZERO if loss_base is None else loss_base,
                 baseline_equity=_ZERO if view.baseline_equity is None else view.baseline_equity,
                 holdings={p.instrument: p.quantity for p in snapshot.positions},
                 last_prices=prices,
