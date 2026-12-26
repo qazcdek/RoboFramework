@@ -1,0 +1,382 @@
+"""두 세계 시험(평가·진화 순환의 설계 3.3): 숨긴 시도만 다른 두 벌의 폴더에서 모델 에이전트에게 보내는 글과 제안
+검사의 결과가 바이트까지 같은지 본다. 가짜 시도 기록, 가짜 확인 장부, 가짜 실험 명령, 가짜 LLM만 쓴다.
+
+@doc: knowledge/semantic/design/EngineEvolution.md#33-프로세스의-벽과-시험
+"""
+
+import datetime as dt
+import itertools
+import json
+from collections.abc import Callable, Mapping, Sequence
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from roboframework.agents import AgentPaths, AgentSettings, prepare_folders
+from roboframework.agents.convert import screening_file
+from roboframework.agents.execute import ChildResult, ExecutePlaces, execute_once
+from roboframework.agents.files import write_json
+from roboframework.agents.model import (
+    ProposalProblem,
+    RoundState,
+    build_messages,
+    check_proposal,
+    experiment_id_of,
+    model_once,
+    view_text,
+)
+from roboframework.agents.model_round import SKIPPED_FILE, main, model_round
+from roboframework.agents.model_view import MODEL_VIEW_NAME
+from roboframework.agents.proposals import MarkState, Proposal, ProposalKind, ProposalQueue, week_of
+from roboframework.llm.budget import Spent
+from roboframework.llm.client import Completion, LLMClient, Usage
+from roboframework.llm.settings import LLMTier
+
+KST = dt.timezone(dt.timedelta(hours=9))
+NIGHT = dt.datetime(2027, 1, 6, 20, 30, tzinfo=KST)  # 수요일, 계산 창 앞
+LAST_WEEK = NIGHT - dt.timedelta(days=7)
+SAME = [0.01 * ((day * 7) % 5 - 2) for day in range(30)]
+MOMENTUM = {"name": "momentum", "params": {"days": 20, "skip_days": 0}}
+# 숨긴 시도만 쓴 통계량: `tools`에 있는 식과, 보이는 시도에 없는 설정값.
+FORMULA = {"name": "formula", "params": {"text": "rank(volume)"}}
+LONGER = {"name": "momentum", "params": {"days": 60, "skip_days": 0}}
+SENTINEL = 0.123456789
+_DAYS = {"type": "int", "minimum": 0, "maximum": 252, "choices": []}
+ALLOWED = {"architectures": {"boosted_trees": {"depth": {"type": "int", "minimum": 1, "maximum": 6, "choices": []}, "learning_rate": {
+                                 "type": "float", "minimum": 0.005, "maximum": 0.3, "choices": []}},
+                             "rank_linear": {}},
+           "features": {"momentum": {"days": _DAYS, "skip_days": _DAYS}},
+           "horizons": [5, 20], "training_days": {"min": 252, "max": 1260}, "max_features": 16}
+
+
+def _doc(*, depth: int = 3, training: int = 504, horizon: int = 20, features: Sequence[Mapping] = (MOMENTUM,),
+         architecture: Mapping | None = None) -> dict:
+    return {"format": "roboframework.experiment", "format_version": 1,
+            "periods": {"training_days": training, "validation_days": 126},
+            "universe": {"name": "top_trading_value", "params": {"days": 5, "size": 20}},
+            "features": [dict(item) for item in features],
+            "target": {"name": "forward_return", "params": {"horizon_days": horizon}},
+            "architecture": dict(architecture or {"name": "boosted_trees", "params": {
+                "depth": depth, "feature_share": 0.8, "l2": 1.0, "learning_rate": 0.05, "max_trees": 100,
+                "min_rows_per_leaf": 50, "row_share": 0.8}}), "seed": 0}
+
+
+class World:
+    """한 벌의 폴더. 보이는 시도 여섯과 지난주에 낸 멀리 제안 둘은 늘 같고, 숨긴 시도만 다르다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#33-프로세스의-벽과-시험
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.paths = AgentPaths(root / "agents")
+        prepare_folders(self.paths)
+        for name in ("data", "research/journal", "research/screenings", "research/homework", "ledger"):
+            (root / name).mkdir(parents=True)
+        (root / "research/homework/compute.lock").write_text("")
+        (root / "settings.json").write_text("{}")
+        self.journal, self.ledger = root / "research/journal", root / "ledger"
+        self.places = ExecutePlaces(root / "data", self.journal, root / "research/screenings", root / "settings.json")
+        self.settings = AgentSettings(model_agent=True)
+        self.number = 0
+
+    def attempt(self, document: dict, *, m: float, by: str = "human", start: str = "2021-03-02",
+                early: bool = False, status: str = "succeeded", confirmed: bool | None = None,
+                extra: Mapping | None = None) -> tuple[int, str]:
+        """시도 하나를 적는다. confirmed가 있으면 확인 장부에도 적는다(통과·떨어짐과 눈에 띄는 값)."""
+        self.number += 1
+        folder, experiment_id = self.journal / f"{self.number:06d}", experiment_id_of(document)
+        folder.mkdir()
+        proposal = {"experiment_id": experiment_id, "experiment": {**document, **(extra or {})}, "proposed_by": by}
+        if early:
+            proposal["early_data"] = {"start": "2016-01-04"}
+        (folder / "proposal.json").write_text(json.dumps(proposal))
+        (folder / "result.json").write_text(json.dumps({"status": status, "result": {
+            "comparison": {"start": "2025-01-02"}, "folds": [{"validation_start": start}] * 6}}))
+        (folder / "gate1_common.json").write_text(json.dumps({
+            "format": "roboframework.gate1-common", "format_version": 1, "first_day": "2025-01-02",
+            "last_day": "2026-12-24", "day_count": 504, "sharpe": 0.5, "t_ic": 1.0, "t_money": 1.0, "m": m,
+            "annual_cost": 0.01, "excess_returns": SAME}))
+        if confirmed is not None:
+            (self.ledger / f"{experiment_id}.json").write_text(json.dumps({"passed": confirmed, "m": SENTINEL}))
+        return self.number, experiment_id
+
+    def visible(self) -> None:
+        """두 세계에 똑같이 있는 것: 바탕 다섯과 여섯째, 쓸 만하다고 본 식 툴 하나."""
+        self.tops = [self.attempt(_doc(depth=depth), m=3.0 - depth / 10)[1] for depth in range(1, 7)]
+        write_json(self.paths.tools_dir / ("1" * 64) / "tool.json", {
+            "kind": "formula", "part": FORMULA, "horizon_days": 20})
+        queue = ProposalQueue(self.paths)
+        number = queue.submit("convert", Proposal(
+            kind=ProposalKind.SCREENING, file=screening_file("rank(volume)", 20), reason="r",
+            proposed_by="agent.convert", submitted_at=LAST_WEEK, tool_ids=("1" * 64,)))
+        queue.write_mark("convert", number, MarkState.DONE, at=LAST_WEEK, result={"promising": True})
+
+    def own(self, document: dict, attempt: int, *, state: MarkState = MarkState.DONE) -> None:
+        """지난주에 낸 자기 멀리 제안 하나와 그 처리 표시."""
+        queue = ProposalQueue(self.paths)
+        number = queue.submit("model", Proposal(
+            kind=ProposalKind.EXPERIMENT, file=document, reason="far far [model-view 0123456789abcdef]",
+            proposed_by="agent.model", submitted_at=LAST_WEEK, parent=self.tops[0]))
+        queue.write_mark("model", number, state, at=LAST_WEEK, kind="experiment", week=week_of(LAST_WEEK),
+                         result={"attempt": attempt} if state is MarkState.DONE else None, reason="rejected_by_human")
+
+    def child(self, argv, env, fds, deadline) -> ChildResult:
+        """`gate1-common`을 흉내 낸다: 성공한 시도의 통계량 모두의 짝을 채운다(상관 0.9)."""
+        assert argv[3] == "gate1-common"
+        self.correlate()
+        return ChildResult(0)
+
+    def correlate(self) -> None:
+        found = {}
+        for folder in sorted(self.journal.glob("[0-9]*")):
+            proposal = json.loads((folder / "proposal.json").read_text())
+            if json.loads((folder / "result.json").read_text())["status"] == "succeeded" and "early_data" not in proposal:
+                found.update({json.dumps(item, sort_keys=True): item for item in proposal["experiment"]["features"]})
+        (self.journal / "feature_correlations.json").write_text(json.dumps({
+            "format": "roboframework.feature-correlations", "format_version": 1, "first_day": "2025-01-02",
+            "last_day": "2026-12-24", "pairs": [
+                {"first": one, "second": other, "rank_correlation": 0.9}
+                for one, other in itertools.combinations(found.values(), 2)]}))
+
+    def round(self, moment: dt.datetime) -> dict:
+        """모델 회차 한 번. 쓴 보기를 돌려준다."""
+        self.result = model_round(self.paths, self.settings, journal_dir=self.journal, confirmation_dir=self.ledger,
+                                  now=moment, child_env={}, spawn=lambda argv, env: 0, allowed=ALLOWED)
+        assert "view_sha256" in self.result, self.result
+        return json.loads((self.paths.views_dir / f"{MODEL_VIEW_NAME}.json").read_text())
+
+    def seen(self) -> dict[str, object]:
+        """회차 → 계산 창 → 다음 날 회차를 돌고, 그때 보내는 글과 고정한 답을 검사한 결과를 모은다."""
+        self.round(NIGHT)
+        moment = NIGHT + dt.timedelta(hours=1)
+        execute_once(self.paths, self.settings, self.places, executor_env={}, now=lambda: moment, holidays={},
+                     runner=self.child)
+        view = self.round(NIGHT + dt.timedelta(days=1))
+        client = _LLM([{"proposals": ANSWERS(self.tops), "notes": "n"}, {"proposals": [], "notes": ""}])
+        model_once(client, _NoSpend(), self.paths, self.settings, view_sha256=self.result["view_sha256"],
+                   now=lambda: NIGHT + dt.timedelta(days=1))
+        plans = [json.loads(line) for file in sorted(self.paths.runs_dir("model").glob("*/plan.jsonl"))
+                 for line in file.read_text().splitlines()]
+        return {"first": view_text(view), "sent": client.sent, "checks": _checks(view, self.tops),
+                "remaining": view["state"]["remaining"],
+                "plan": [{key: value for key, value in line.items() if key not in ("view_sha256", "base_attempt")}
+                         for line in plans]}
+
+
+class _NoSpend:
+    def spent_by_prefix(self, now, prefix):
+        return Spent(day_krw=Decimal(0), month_krw=Decimal(0))
+
+
+class _LLM(LLMClient):
+    model = "fake-paid"
+
+    def __init__(self, answers: Sequence[Mapping[str, object]]) -> None:
+        self.answers, self.sent = list(answers), []
+
+    @property
+    def tier(self) -> LLMTier:
+        return LLMTier.PAID
+
+    def _complete(self, messages, max_output_tokens, options):
+        self.sent.append([_without_boundary(message.content) for message in messages])
+        return Completion(text=json.dumps(self.answers.pop(0)), usage=Usage(input_tokens=1, output_tokens=1),
+                          model=self.model, cost_krw=Decimal(1), total_cost_krw=Decimal(1))
+
+
+def _without_boundary(text: str) -> str:
+    # 경계 글은 부를 때마다 무작위라 자료가 든 줄만 남긴다.
+    lines = [line for line in text.splitlines() if line.startswith("{")]
+    return "\n".join(lines) if lines else text
+
+
+def ANSWERS(tops: Sequence[str]) -> list[dict]:
+    """고정한 답: 거리가 문턱(2와 4)에 걸치도록 숨긴 시도의 통계량을 넣은 제안들과 되풀이한 제안.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#33-프로세스의-벽과-시험
+    """
+    def item(*changes: dict) -> dict:
+        return {"kind": "near", "base": tops[0], "changes": list(changes), "hypothesis": "h"}
+
+    add_formula = {"op": "add_feature", "feature": FORMULA}
+    add_longer = {"op": "add_feature", "feature": LONGER}
+    deeper, longer = {"op": "set_param", "name": "learning_rate", "value": 0.1}, {"op": "set_training_days", "days": 630}
+    horizon = {"op": "set_horizon", "days": 5}
+    return [item(add_formula, deeper, longer), item(add_longer, deeper, longer), item(horizon, add_formula),
+            item(horizon, add_longer), item({"op": "set_param", "name": "depth", "value": 3})]
+
+
+def _checks(view: Mapping, tops: Sequence[str]) -> list[object]:
+    # 몫이 넉넉할 때와 멀리 하나만 남은 때의 종류, 무리, 거리, 거절 코드, 남은 몫.
+    found: list[object] = []
+    for remaining in ({"near": 9, "far": 9, "near_low": 0, "far_tool": 0},
+                      {"near": 2, "far": 1, "near_low": 0, "far_tool": 1}):
+        state = RoundState(remaining=dict(remaining), has_tools=bool(view["tools"]))
+        for answer in ANSWERS(tops):
+            try:
+                line = check_proposal(answer, view, state)
+                found.append([line[key] for key in ("kind", "group", "distance_own", "distance_top", "experiment_id")])
+            except ProposalProblem as problem:
+                found.append(problem.code)
+            found.append(dict(state.remaining))
+    return found
+
+
+FAR_ONE = _doc(depth=1, horizon=5, training=756)
+FAR_TWO = _doc(depth=2, horizon=5, training=756)
+
+
+def _plain(world: World) -> None:
+    world.visible()
+    for document in (FAR_ONE, FAR_TWO):
+        world.own(document, world.attempt(document, m=0.1, by="agent.model")[0])
+
+
+def _hidden_before(world: World, passed: bool = True) -> None:
+    # 숨긴 시도가 앞에 끼어 번호가 밀리고, 낸 사람과 통계량이 다르며, 상관 표가 이미 숨긴 시도의 짝으로 차 있다.
+    world.attempt(_doc(features=(MOMENTUM, FORMULA)), m=9.0, confirmed=passed, by="human")
+    world.attempt(_doc(features=(MOMENTUM, LONGER)), m=8.0, confirmed=passed, by="agent.random")
+    world.correlate()
+    _plain(world)
+
+
+def _hidden_failed(world: World) -> None:
+    _hidden_before(world, passed=False)
+
+
+def _hidden_after(world: World) -> None:
+    # 확인 뒤에 사람이 더 돌린 것들: 2020년 검증, 2020년 앞의 날, 실패, 합친 것. 수도 다르다.
+    _plain(world)
+    both = (MOMENTUM, FORMULA, LONGER)
+    world.attempt(_doc(features=both), m=9.0, start="2020-06-01")
+    world.attempt(_doc(features=both, depth=4), m=9.0, early=True)
+    world.attempt(_doc(features=both, depth=5), m=9.0, status="failed")
+    world.attempt(_doc(features=both, depth=6), m=9.0, extra={"members": [{"number": 1}, {"number": 2}]})
+
+
+def _own_was_chosen(world: World) -> None:
+    # 자기 멀리 제안이 결과를 굳히기 앞에 확인에 올랐다. 남의 숨긴 실험과 같은 것을 다시 낸 것도 같은 모양이다.
+    world.visible()
+    world.own(FAR_ONE, world.attempt(FAR_ONE, m=0.1, by="agent.model", confirmed=True)[0])
+    world.own(FAR_TWO, world.attempt(FAR_TWO, m=0.1, by="human", confirmed=False)[0])
+
+
+@pytest.mark.parametrize("change", [_hidden_before, _hidden_failed, _hidden_after, _own_was_chosen])
+def test_hidden_attempts_change_neither_the_sent_text_nor_the_checks(tmp_path: Path,
+                                                                     change: Callable[[World], None]) -> None:
+    """숨긴 시도의 수, 번호, 낸 사람, 식, 상관 파일, 확인의 결과, 굳히기 앞에 확인에 오른 자기 제안이 달라도 보내는
+    글(다시 묻는 글도), 검사의 종류·무리·거리·거절 코드, 남은 몫, 계획이 같다. 심은 숫자는 보내는 글에 없다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#33-프로세스의-벽과-시험
+    """
+    worlds = []
+    for name, build in (("one", _plain), ("other", change)):
+        world = World(tmp_path / name)
+        build(world)
+        worlds.append(world.seen())
+    one, other = worlds
+    assert "rank(volume)" in one["first"] and one["remaining"]["far"] == 10  # 멀리 8에 채워 준 둘
+    assert len(one["sent"]) == 2 and "quota" not in one["checks"][:10] and "quota" in one["checks"]
+    assert [key for key in one if json.dumps(one[key]) != json.dumps(other[key])] == []
+    assert str(SENTINEL) not in json.dumps(other)
+
+
+def test_only_listed_fields_are_sent_and_closed_states_have_no_reason(tmp_path: Path) -> None:
+    """안쪽 칸까지 넣는 목록이다: 모든 시도의 수, 시도 번호, 낸 사람, 모르는 새 칸은 보내지 않는다. 거절과 만료는
+    까닭 없이 `closed`, 돌다 실패한 것은 `failed`다. 보기 파일에는 코드가 쓰는 시도 번호가 남는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    world = World(tmp_path)
+    world.visible()
+    for state in (MarkState.REFUSED, MarkState.EXPIRED, MarkState.FAILED):
+        world.own(FAR_ONE, 0, state=state)
+    view = world.round(NIGHT)
+    assert view["bases"][0]["attempt"] == 1 and view["state"]["trial_count"] == 6
+    view["bases"][0]["new_field"] = view["history"][0]["new_field"] = view["state"]["new_field"] = 1
+    view["history"][0]["result"]["reason"] = "rejected_by_human"
+    text = view_text(view)
+    assert text in build_messages(view)[-1].content
+    for word in ("trial_count", "attempt", "proposed_by", "new_field", "rejected", "refused", "expired", "checks"):
+        assert word not in text, word
+    sent = json.loads(text)
+    assert [line["result"]["status"] for line in sent["history"]] == ["closed", "closed", "failed"]
+    assert set(sent["state"]) == {"remaining", "far_refill"}
+
+
+def test_round_rests_without_the_ledger_and_runs_with_an_empty_one(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """확인 장부의 자리가 없거나, 폴더가 없거나, 읽을 수 없으면 옛 보기를 지우고 까닭을 남기며 쉰다. 빈 폴더면 돈다.
+    점검 명령은 아무것도 쓰지 않고 폴더의 상태와 수를 보이며, 읽을 수 없으면 1로 끝난다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    world = World(tmp_path)
+    world.visible()
+    view = world.paths.views_dir / f"{MODEL_VIEW_NAME}.json"
+    world.round(NIGHT)
+    file = tmp_path / "file"
+    file.write_text("x")
+    calls: list = []
+    for folder, code in ((None, "not_given"), (tmp_path / "typo", "missing"), (file, "unreadable")):
+        view.write_text("{}")
+        result = model_round(world.paths, world.settings, journal_dir=world.journal, confirmation_dir=folder,
+                             now=NIGHT, child_env={}, spawn=lambda argv, env: calls.append(argv) or 0, allowed=ALLOWED)
+        assert result == {"skipped": f"confirmation_names_{code}"} and not view.exists()
+    assert calls == [] and len((world.paths.runs_dir("model") / SKIPPED_FILE).read_text().splitlines()) == 3
+    before = sorted(str(item) for item in tmp_path.rglob("*"))
+
+    def check(folder: Path | None) -> tuple[int, dict]:
+        env = {"ROBOFRAMEWORK_AGENTS_DIR": str(world.paths.root), "ROBOFRAMEWORK_JOURNAL_DIR": str(world.journal)}
+        if folder is not None:
+            env["ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR"] = str(folder)
+        code = main(["--check"], environ=env)
+        return code, json.loads(capsys.readouterr().out)
+
+    assert check(None) == (1, {"model_agent": False, "attempts": 6, "ready": False, "confirmation_names": "not_given"})
+    code, shown = check(world.ledger)
+    assert code == 0 and shown["confirmation_names"] == "empty" and shown["visible_attempts"] == 6
+    assert sorted(str(item) for item in tmp_path.rglob("*")) == before
+    (world.ledger / f"{world.tops[0]}.json").write_text("{}")
+    (world.ledger / f"{'0' * 64}.json").write_text("{}")
+    code, shown = check(world.ledger)
+    assert (code, shown["confirmed"], shown["confirmed_in_journal"], shown["visible_attempts"]) == (0, 2, 1, 5)
+
+
+def test_correlations_are_copied_once_per_window_and_kept_when_the_fill_fails(tmp_path: Path) -> None:
+    """상관의 사본은 창마다 한 번, 표를 채운 뒤 보이던 통계량끼리의 짝만 남겨 바꾼다. 채우지 못하면 앞의 사본을 두고
+    같은 창에서 다시 하지 않는다. 모델 에이전트가 꺼져 있으면 하지 않고, 시도로 세지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    world = World(tmp_path)
+    world.visible()
+    world.attempt(_doc(features=(MOMENTUM, LONGER)), m=1.0)
+    world.attempt(_doc(features=(MOMENTUM, FORMULA)), m=1.0, confirmed=True)
+    world.round(NIGHT)
+    copy = world.paths.root / "model" / "feature_correlations.json"
+    calls: list = []
+
+    def run(moment: dt.datetime, code: int = 0, settings: AgentSettings | None = None) -> None:
+        def child(argv, env, fds, deadline) -> ChildResult:
+            calls.append(argv)
+            return world.child(argv, env, fds, deadline) if code == 0 else ChildResult(code)
+
+        execute_once(world.paths, settings or world.settings, world.places, executor_env={}, now=lambda: moment,
+                     holidays={}, runner=child)
+
+    night = NIGHT + dt.timedelta(hours=1)
+    run(night, settings=AgentSettings())
+    assert calls == [] and not copy.exists()
+    run(night)
+    run(night + dt.timedelta(hours=1))
+    pairs = json.loads(copy.read_text())["pairs"]
+    assert len(calls) == 1 and [(pair["first"], pair["second"]) for pair in pairs] == [(MOMENTUM, LONGER)]
+    kept = copy.read_bytes()
+    tomorrow = night + dt.timedelta(days=1)
+    run(tomorrow, code=2)
+    run(tomorrow + dt.timedelta(hours=1))
+    assert len(calls) == 2 and copy.read_bytes() == kept
+    assert ProposalQueue(world.paths).week_usage(tomorrow).runs == 0
+    assert (world.round(tomorrow)["checks"]["feature_correlations"]) == pairs

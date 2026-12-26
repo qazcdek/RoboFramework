@@ -27,6 +27,7 @@ from roboframework.agents.model_view import (
     MODEL_VIEW_FORMAT,
     MODEL_VIEW_NAME,
     TOP_BASES,
+    feature_key,
 )
 from roboframework.agents.paths import AgentPaths
 from roboframework.agents.proposals import (
@@ -105,9 +106,21 @@ _OPS = ("add_feature", "remove_feature", "set_param", "set_architecture", "set_h
 _OP_FIELDS = {"add_feature": ("feature",), "remove_feature": ("name", "params"), "set_param": ("name", "value"),
               "set_architecture": ("name", "params"), "set_horizon": ("days",), "set_training_days": ("days",)}
 _KINDS = ("near", "far")
-# LLM에게 보내는 보기의 칸(`checks`와 바탕의 실험 파일은 보내지 않음).
-_SENT_KEYS = ("bases", "tools", "history", "state", "allowed", "missing")
-_BASE_HIDDEN = ("experiment",)
+# LLM에게 보내는 보기의 칸. 안쪽 칸까지 넣는 목록이고 여기 없는 것은 보내지 않는다. 숨긴 시도가 드러나는 시도 번호,
+# 모든 시도의 수, 낸 사람과, 코드만 쓰는 `checks`·바탕의 실험 파일은 없다.
+# @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+SENT_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "bases": ("experiment_id", "features", "architecture", "horizon_days", "training_days", "validation_days",
+              "calibration", "sharpe", "t_ic", "t_money", "m", "annual_cost", "correlation_to_top"),
+    "tools": ("tool_id", "formula", "horizon_days", "power_t_open", "title"),
+    "history": ("number", "kind", "group", "base", "changes", "result", "notes"),
+    "result": ("status", "m", "sharpe", "m_gain", "sharpe_gain", "annual_cost_change", "correlation_to_top",
+               "correlation_to_base", "new", "far_removed"),
+    "state": ("remaining", "far_refill"),
+    "remaining": ("near", "far", "near_low", "far_tool"),
+}
+# 까닭 없이 `closed` 하나로 합쳐 보내는 닫힌 상태.
+_CLOSED_STATES = ("refused", "expired")
 
 # @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
 SYSTEM_TEXT = """\
@@ -232,14 +245,25 @@ def read_model_view(paths: AgentPaths, expected_sha256: str) -> dict[str, Any]:
 
 
 def view_text(view: Mapping[str, Any]) -> str:
-    """LLM에게 보낼 보기의 글: `bases`(바탕의 실험 파일은 뺌), `tools`, `history`, `state`, `allowed`, `missing`.
-    `checks`(이미 돈 실험 ID, 열린 날 수, 통계량 상관)는 보내지 않는다.
+    """LLM에게 보낼 보기의 글: `bases`, `tools`, `history`, `state`의 SENT_FIELDS와 코드가 정한 `allowed`, `missing`.
+    지난 제안의 상태는 `done`, `failed`, `closed`(돌지 않고 닫힘, 까닭 없음)이고, 아직 없으면 결과가 `null`이다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
-    sent = {key: view.get(key) for key in _SENT_KEYS}
-    sent["bases"] = [{key: value for key, value in base.items() if key not in _BASE_HIDDEN}
-                     for base in view.get("bases") or [] if isinstance(base, Mapping)]
+    def keep(name: str, item: Mapping[str, Any]) -> dict[str, Any]:
+        return {key: item[key] for key in SENT_FIELDS[name] if key in item}
+
+    sent: dict[str, Any] = {name: [keep(name, item) for item in view.get(name) or [] if isinstance(item, Mapping)]
+                            for name in ("bases", "tools", "history")}
+    for line in sent["history"]:
+        if isinstance(line.get("result"), Mapping):
+            line["result"] = keep("result", line["result"])
+            if line["result"].get("status") in _CLOSED_STATES:
+                line["result"] = {"status": "closed"}
+    state = view.get("state") or {}
+    sent["state"] = keep("state", state)
+    sent["state"]["remaining"] = keep("remaining", state.get("remaining") or {})
+    sent["allowed"], sent["missing"] = view.get("allowed"), view.get("missing")
     return json.dumps(sent, ensure_ascii=False, sort_keys=True)
 
 
@@ -416,10 +440,6 @@ def validation_days_of(document: Mapping[str, Any], open_days: int) -> int:
     return max(0, (open_days - training - answer) // validation) * validation
 
 
-def _feature_key(feature: Mapping[str, Any]) -> str:
-    return json.dumps({"name": feature.get("name"), "params": feature.get("params") or {}}, sort_keys=True)
-
-
 def correlation_lookup(pairs: Sequence[Mapping[str, Any]]) -> Callable[[Mapping[str, Any], Mapping[str, Any]],
                                                                       float | None]:
     """보기의 `checks.feature_correlations`(통계량 둘과 순위 상관)로 두 통계량의 상관을 찾는 함수.
@@ -430,11 +450,11 @@ def correlation_lookup(pairs: Sequence[Mapping[str, Any]]) -> Callable[[Mapping[
     for pair in pairs:
         if isinstance(pair, Mapping) and isinstance(pair.get("rank_correlation"), (int, float)) and \
                 isinstance(pair.get("first"), Mapping) and isinstance(pair.get("second"), Mapping):
-            table[frozenset({_feature_key(pair["first"]), _feature_key(pair["second"])})] = \
+            table[frozenset({feature_key(pair["first"]), feature_key(pair["second"])})] = \
                 float(pair["rank_correlation"])
 
     def lookup(one: Mapping[str, Any], other: Mapping[str, Any]) -> float | None:
-        return table.get(frozenset({_feature_key(one), _feature_key(other)}))
+        return table.get(frozenset({feature_key(one), feature_key(other)}))
 
     return lookup
 
@@ -447,8 +467,8 @@ def structure_distance(base: Mapping[str, Any], other: Mapping[str, Any],
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
-    first = {_feature_key(item): item for item in base.get("features") or []}
-    second = {_feature_key(item): item for item in other.get("features") or []}
+    first = {feature_key(item): item for item in base.get("features") or []}
+    second = {feature_key(item): item for item in other.get("features") or []}
     distance = 0
     for mine, theirs in ((first, second), (second, first)):
         for key, feature in mine.items():

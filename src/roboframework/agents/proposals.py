@@ -755,10 +755,12 @@ class ProposalRunner:
             before = int(mark.get("pauses", 0))
             if before + 1 > MAX_PAUSES:
                 self._queue.write_mark(item.agent, item.number, MarkState.FAILED, at=moment, reason="too_many_pauses",
-                                       attempts=int(mark.get("attempts", 0)) + 1, **keep)
+                                       attempts=int(mark.get("attempts", 0)) + 1, was_started=True, **keep)
                 return ExecuteOutcome(item.agent, item.number, MarkState.FAILED, "too_many_pauses")
             self._queue.write_mark(item.agent, item.number, MarkState.STARTED, at=moment, reason="running",
                                    attempts=int(mark.get("attempts", 0)), **{**keep, "pauses": before + 1})
+        # 멈춘 적이 있으면 이미 계산을 썼다. refused나 failed로 닫아도 한 주의 셈에 남긴다(18.11).
+        paused_before = int(mark.get("pauses", 0)) > 0
         try:
             result = executor(item.proposal)
         except ProposalLeftForPerson as error:
@@ -779,11 +781,11 @@ class ProposalRunner:
             return ExecuteOutcome(item.agent, item.number, "paused", reason)
         except ProposalRefused as error:
             self._queue.write_mark(item.agent, item.number, MarkState.REFUSED, at=moment, reason=str(error),
-                                   attempts=int(mark.get("attempts", 0)), was_started=error.recorded or int(mark.get("pauses", 0)) > 0, **keep)
+                                   attempts=int(mark.get("attempts", 0)), was_started=error.recorded or paused_before, **keep)
             return ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, str(error))
         except ProposalFailed as error:
             self._queue.write_mark(item.agent, item.number, MarkState.FAILED, at=moment,
-                                   reason=str(error)[:200] or "failed",
+                                   reason=str(error)[:200] or "failed", was_started=paused_before,
                                    attempts=int(mark.get("attempts", 0)) + 1, **keep)
             return ExecuteOutcome(item.agent, item.number, MarkState.FAILED, str(error)[:200])
         except Exception as error:  # executor의 실패는 그 제안만의 실패다(다음 바퀴에 다시).
@@ -792,7 +794,7 @@ class ProposalRunner:
             attempts = int(mark.get("attempts", 0)) + 1
             state = MarkState.FAILED if attempts >= EXECUTE_ATTEMPTS else MarkState.STARTED
             self._queue.write_mark(item.agent, item.number, state, at=moment, reason=type(error).__name__,
-                                   attempts=attempts, **keep)
+                                   attempts=attempts, was_started=paused_before and state is MarkState.FAILED, **keep)
             return ExecuteOutcome(item.agent, item.number, state, type(error).__name__)
         details = dict(result) if isinstance(result, Mapping) else None
         if details is not None:

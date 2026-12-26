@@ -157,17 +157,18 @@ def test_convert_base_changes_once_per_quarter(tmp_path: Path) -> None:
 
     @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
     """
-    paths, journal = _paths(tmp_path), tmp_path / "journal"
+    paths, journal, ledger = _paths(tmp_path), tmp_path / "journal", tmp_path / "ledger"
+    ledger.mkdir()
     _attempt(journal, 1, _id("a"))
-    write_model_view(paths, journal, confirmation_dir=None, now=NOW)
+    write_model_view(paths, journal, confirmation_dir=ledger, now=NOW)
     choice = json.loads((paths.root / "convert" / BASE_CHOICE_NAME).read_text())
     assert choice["reason"] == "no_gate1_common" and not (paths.root / "convert" / "base_experiment.json").exists()
     _attempt(journal, 2, _id("b"), gate1=_gate(1.0, BASE_RETURNS))
-    write_model_view(paths, journal, confirmation_dir=None, now=NOW + dt.timedelta(days=1))
+    write_model_view(paths, journal, confirmation_dir=ledger, now=NOW + dt.timedelta(days=1))
     assert not (paths.root / "convert" / "base_experiment.json").exists()  # 같은 분기
     spring = NOW + dt.timedelta(days=90)
     assert quarter_of(spring) == "2027Q2"
-    view = write_model_view(paths, journal, confirmation_dir=None, now=spring)
+    view = write_model_view(paths, journal, confirmation_dir=ledger, now=spring)
     base = json.loads((paths.root / "convert" / "base_experiment.json").read_text())
     assert base["architecture"]["params"]["seed_tag"] == _id("b")
     assert json.loads((paths.root / "convert" / BASE_CHOICE_NAME).read_text())["experiment_id"] == _id("b")
@@ -183,6 +184,6 @@ def test_convert_base_changes_once_per_quarter(tmp_path: Path) -> None:
         queue.write_mark("convert", number, MarkState.DONE, at=NOW, result={"promising": True})
     write_json(paths.tools_dir / ("1" * 64) / TOOL_POWER_FILE, {"t": 2.4, "first_day": "2021-01-04"})
     write_json(paths.tools_dir / ("2" * 64) / TOOL_POWER_FILE, {"t": 9.9, "first_day": "2020-01-02"})
-    view = write_model_view(paths, journal, confirmation_dir=None, now=spring)
+    view = write_model_view(paths, journal, confirmation_dir=ledger, now=spring)
     assert view["tools"] == [{"tool_id": "1" * 64, "formula": "rank(volume)", "horizon_days": 20,
                               "power_t_open": 2.4, "title": None}]

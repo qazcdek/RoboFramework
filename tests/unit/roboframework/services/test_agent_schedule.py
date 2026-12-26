@@ -399,6 +399,111 @@ def test_cli_parses_the_agents_command(env: dict[str, str], capsys: pytest.Captu
     assert schedule.UNIT_PREFIX in capsys.readouterr().out
 
 
+# ── 1층 확인 장부의 폴더 ─────────────────────────────────────────────────
+
+NAMES = "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR"
+
+
+def test_install_makes_the_empty_ledger_folder_once(env: dict[str, str], tmp_path: Path) -> None:
+    """없으면 권한 700의 빈 폴더를 만들고, 모델 회차의 점검이 그것을 '확인한 것이 없음'으로 읽는다. 다시 설치해도 그대로다.
+    변수는 모델 회차의 단위에만 든다.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    from roboframework.agents.model_round import check_round
+
+    ledger = tmp_path / "confirmations"
+    env[NAMES] = str(ledger)
+    before = os.umask(0o022)
+    try:
+        code, lines = cli("install", env, FakeSystemctl())
+    finally:
+        os.umask(before)
+    assert code == 0 and "made, empty" in lines[0]
+    assert ledger.stat().st_mode & 0o777 == 0o700 and list(ledger.iterdir()) == []
+    shown = check_round(enabled=False, journal_dir=Path(env["ROBOFRAMEWORK_JOURNAL_DIR"]), confirmation_dir=ledger)
+    assert shown["ready"] is True and shown["confirmation_names"] == "empty" and shown["confirmed"] == 0
+
+    made = ledger.stat()
+    code, lines = cli("install", env, FakeSystemctl())
+    assert code == 0 and "left as it is" in lines[0] and not any("warning" in line for line in lines)
+    assert (ledger.stat().st_ino, ledger.stat().st_mtime_ns) == (made.st_ino, made.st_mtime_ns)
+    cli("uninstall", env, FakeSystemctl())
+    assert ledger.is_dir()
+
+    files = units(env)
+    assert [name for name, text in files.items() if NAMES in text] == ["roboframework-agent-model.service"]
+    assert f'Environment="{NAMES}={ledger}"' in files["roboframework-agent-model.service"]
+    for job in schedule.JOBS:
+        assert (NAMES in schedule.job_environment(job, env)) is (job.name == "model")
+
+
+def test_existing_ledger_is_not_changed_and_a_wide_mode_is_told(env: dict[str, str], tmp_path: Path) -> None:
+    """이미 있는 폴더는 내용과 권한을 바꾸지 않고, 권한이 넓으면 까닭과 고치는 명령을 알리고 설치를 이어 간다.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    ledger = tmp_path / "confirmations"
+    ledger.mkdir()
+    ledger.chmod(0o755)
+    record = ledger / ("a" * 64 + ".json")
+    record.write_text("{}", encoding="utf-8")
+    env[NAMES] = str(ledger)
+    code, lines = cli("install", env, FakeSystemctl())
+    assert code == 0 and lines[-1].startswith("installed 10 units")
+    (warning,) = [line for line in lines if line.startswith("warning:")]
+    assert "mode 755" in warning and f"chmod 700 {ledger}" in warning
+    assert ledger.stat().st_mode & 0o777 == 0o755
+    assert [path.name for path in ledger.iterdir()] == [record.name] and record.read_text(encoding="utf-8") == "{}"
+
+
+def test_dry_run_only_tells_about_the_ledger(env: dict[str, str], tmp_path: Path) -> None:
+    """미리 보기는 폴더를 만들지 않고 할 일만 적는다. 변수가 없으면 칸도 줄도 없다(이 기능 전과 같은 출력).
+
+    @doc: knowledge/semantic/design/Deploy.md#185-명령
+    """
+    _, lines = cli("install", env, FakeSystemctl(), dry_run=True, as_json=True)
+    assert list(json.loads(lines[0])) == ["unit_dir", "files", "commands"]
+    _, lines = cli("install", env, FakeSystemctl(), dry_run=True)
+    assert len(lines) == 11 and not any("ledger" in line for line in lines)
+    _, lines = cli("install", env, FakeSystemctl())
+    assert len(lines) == 1
+
+    env[NAMES] = str(tmp_path / "confirmations")
+    _, lines = cli("install", env, FakeSystemctl(), dry_run=True, as_json=True)
+    assert "would be made" in json.loads(lines[0])["confirmation_ledger"][0]
+    _, lines = cli("install", env, FakeSystemctl(), dry_run=True)
+    assert any("would be made" in line for line in lines)
+    assert not (tmp_path / "confirmations").exists()
+
+
+@pytest.mark.parametrize("place", ["agents/ledger", "agents", "", "missing/ledger", "file", "link"])
+def test_wrong_ledger_place_is_refused_before_anything(env: dict[str, str], tmp_path: Path, place: str) -> None:
+    """에이전트 폴더와 겹침(안, 같음, 위), 위 폴더가 없음, 폴더가 아님은 2이고 아무것도 쓰거나 부르지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "nowhere")
+    env[NAMES] = str(tmp_path / place)
+    runner = FakeSystemctl()
+    code, lines = cli("install", env, runner)
+    assert code == 2 and NAMES in lines[-1] and runner.calls == []
+    assert not (Path(env["HOME"]) / ".config").exists()
+    assert list((tmp_path / "agents").iterdir()) == [] and not (tmp_path / "missing").exists()
+
+
+def test_documented_check_command_drops_every_forbidden_name() -> None:
+    """Deploy.md의 점검 명령은 금지한 변수를 하나도 빠뜨리지 않고 뺀다(남으면 점검이 거절한다).
+
+    @doc: knowledge/semantic/design/Deploy.md#187-켜는-차례
+    """
+    text = (Path(__file__).parents[4] / "knowledge/semantic/design/Deploy.md").read_text(encoding="utf-8")
+    command = text.split("uv run --env-file .env env -u", 1)[1].split("model_round --check", 1)[0]
+    words = ("-u " + command).replace("\\", " ").split()
+    assert {words[at + 1] for at, word in enumerate(words) if word == "-u"} == set(FORBIDDEN_ENV)
+
+
 # ── 부르기(잠금은 실행기 혼자 쥔다) ───────────────────────────────────────────────────
 
 

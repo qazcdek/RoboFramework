@@ -154,6 +154,12 @@ def paths(tmp_path: Path) -> AgentPaths:
     return result
 
 
+def _ledger(paths: AgentPaths) -> Path:
+    folder = paths.root.parent / "empty-ledger"
+    folder.mkdir(exist_ok=True)
+    return folder
+
+
 def _settings(**values) -> AgentSettings:
     return AgentSettings(model_agent=True, **values)
 
@@ -172,7 +178,7 @@ def _tool(paths: AgentPaths) -> None:
 
 def _round(paths: AgentPaths, journal: Path, *, now: dt.datetime = NIGHT, confirmation: Path | None = None) -> str:
     calls: list = []
-    result = model_round(paths, _settings(), journal_dir=journal, confirmation_dir=confirmation, now=now,
+    result = model_round(paths, _settings(), journal_dir=journal, confirmation_dir=confirmation or _ledger(paths), now=now,
                          child_env={"PATH": "/usr/bin"}, spawn=lambda argv, env: calls.append((argv, env)) or 0,
                          allowed=ALLOWED)
     assert "view_sha256" in result, result
@@ -372,19 +378,19 @@ def test_round_writes_a_fresh_view_or_skips_and_the_agent_refuses_old_views(path
     _attempt(journal, 1, _doc(), m=2.0)
     calls: list = []
     spawn = lambda argv, env: calls.append((list(argv), dict(env))) or 0
-    result = model_round(paths, _settings(), journal_dir=journal, confirmation_dir=None, now=NIGHT,
+    result = model_round(paths, _settings(), journal_dir=journal, confirmation_dir=_ledger(paths), now=NIGHT,
                          child_env={"PATH": "/usr/bin"}, spawn=spawn, allowed=ALLOWED)
     argv, env = calls[0]
     assert argv[-2:] == ["--view-sha256", result["view_sha256"]] and env == {"PATH": "/usr/bin"}
     broken = tmp_path / "not-a-folder"
     broken.write_text("x")
-    skipped = model_round(paths, _settings(), journal_dir=broken, confirmation_dir=None, now=NIGHT,
+    skipped = model_round(paths, _settings(), journal_dir=broken, confirmation_dir=_ledger(paths), now=NIGHT,
                           child_env={}, spawn=spawn, allowed=ALLOWED)
     assert skipped["skipped"].startswith("view_failed") and len(calls) == 1
     assert not (paths.views_dir / f"{MODEL_VIEW_NAME}.json").exists()
-    off = model_round(paths, AgentSettings(), journal_dir=journal, confirmation_dir=None, now=NIGHT, child_env={},
+    off = model_round(paths, AgentSettings(), journal_dir=journal, confirmation_dir=_ledger(paths), now=NIGHT, child_env={},
                       spawn=spawn, allowed=ALLOWED)
-    saturday = model_round(paths, _settings(), journal_dir=journal, confirmation_dir=None,
+    saturday = model_round(paths, _settings(), journal_dir=journal, confirmation_dir=_ledger(paths),
                            now=dt.datetime(2027, 1, 9, 9, 30, tzinfo=KST), child_env={}, spawn=spawn, allowed=ALLOWED)
     assert off == {"skipped": "off"} and saturday == {"skipped": "weekend"} and len(calls) == 1
     reasons = [json.loads(line)["reason"] for line in
@@ -411,6 +417,8 @@ class FakeRun:
 
     def __call__(self, argv, env, fds, deadline) -> ChildResult:
         argv = list(argv)
+        if argv[3] == "gate1-common":  # 통계량 상관을 채움(시도로 세지 않음)
+            return ChildResult(0)
         file = json.loads(Path(argv[4]).read_text())
         self.calls.append(file)
         reason = argv[argv.index("--reason") + 1]
@@ -549,7 +557,7 @@ def test_allowed_choices_come_from_the_real_parts_and_answers_are_cleaned(paths:
     assert set(allowed["features"]) == set(FEATURE_NAMES) and "return_path" not in allowed["features"]
     journal = tmp_path / "journal"
     top = _attempt(journal, 1, _doc(), m=2.0)
-    result = model_round(paths, _settings(), journal_dir=journal, confirmation_dir=None, now=NIGHT, child_env={},
+    result = model_round(paths, _settings(), journal_dir=journal, confirmation_dir=_ledger(paths), now=NIGHT, child_env={},
                          spawn=lambda argv, env: 0)
     assert "view_sha256" in result
     proposals, _ = check_answer(json.dumps({"proposals": [_proposal(top, [

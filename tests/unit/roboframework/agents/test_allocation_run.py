@@ -614,6 +614,7 @@ def test_failure_after_a_pause_is_counted_once_a_run(paths: AgentPaths, places: 
         mark = queue.mark("trade", number)
         assert (len(calls), mark["attempts"], mark["pauses"]) == (min(run, 3), min(run, 3), 1)
         assert mark["state"] == ("started" if run < 3 else "failed")
+    assert queue.week_usage(NIGHT).allocations == 1  # 멈춘 적이 있어 닫혀도 셈에 남는다.
 
 
 @pytest.mark.parametrize("changed", ["settings_changed", "quarter_changed"])
@@ -678,9 +679,11 @@ def test_continuing_a_closed_proposals_record_is_a_pause(paths: AgentPaths, plac
 @pytest.mark.parametrize("mode", [0o000, 0o500])
 def test_round_survives_a_gate_folder_without_permission(paths: AgentPaths, tmp_path: Path, mode: int) -> None:
     """표시의 폴더를 보거나 쓸 권한이 없으면 트레이딩 회차는 죽지 않고 `gate_broken`으로 건너뛴다(LLM도 학습도 없음).
+    상태도 같게 보이고, 꺼져 있으면 `off`가 먼저다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
     """
+    from roboframework.agents.journal import agent_status
     from roboframework.agents.trade_round import SKIPPED_FILE, trade_round
 
     gate_dir = tmp_path / "ledgers"
@@ -693,7 +696,13 @@ def test_round_survives_a_gate_folder_without_permission(paths: AgentPaths, tmp_
     try:
         found = trade_round(paths, enabled=True, gate_dir=gate_dir, table_finished_on=None, now=NIGHT,
                             calls_this_week=0, call_agent=lambda phase: pytest.fail("called"))
+        off = trade_round(paths, enabled=False, gate_dir=gate_dir, table_finished_on=None, now=NIGHT,
+                          calls_this_week=0, call_agent=lambda phase: pytest.fail("called"))
+        shown = [agent_status(paths, AgentSettings(trade_agent=on), now=NIGHT, gate_dir=gate_dir)["trade"]
+                 for on in (True, False)]
     finally:
         gate_dir.chmod(0o700)
     assert found == {"skipped": "gate_broken", "phase": "skip", "training": False}
+    assert [item["training"]["reason"] for item in shown] == ["gate_broken", "trade_agent_off"]
+    assert off["skipped"] == "off"
     assert "gate_broken" in (paths.runs_dir("trade") / SKIPPED_FILE).read_text()

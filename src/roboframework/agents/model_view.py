@@ -9,10 +9,11 @@
 
 import datetime as dt
 import hashlib
+import json
 import math
 import os
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -65,6 +66,9 @@ BASE_CHOICE_NAME = "base_choice.json"
 FEATURE_CORRELATION_FILE = "feature_correlations.json"
 # @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
 FEATURE_CORRELATION_FORMAT = "roboframework.feature-correlations"
+# 회차마다 보이는 시도의 통계량을 적는 파일(`model/visible_features.json`). 제안 실행기가 상관의 사본을 거를 때 쓴다.
+# @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+VISIBLE_FEATURES_NAME = "visible_features.json"
 # 모델 에이전트 제안의 결과를 처음 잰 때 굳혀 두는 파일(`model/results.json`). 뒤에 확인 장부에 적혀도 바뀌지 않는다.
 # @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
 RESULTS_NAME = "results.json"
@@ -141,17 +145,32 @@ def read_attempts(journal_dir: Path) -> list[ModelAttempt]:
     return found
 
 
+class ConfirmationNamesError(AgentFileError):
+    """확인 장부의 이름을 읽을 수 없다. code는 `not_given`(자리를 주지 않음), `missing`(폴더가 없음),
+    `unreadable`(폴더가 아니거나 읽을 수 없음)이다. "확인한 것이 없음"으로 보고 돌지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
+    """
+
+    def __init__(self, code: str) -> None:
+        super().__init__(f"the confirmation names cannot be read: {code}")
+        self.code = code
+
+
 def confirmed_candidates(confirmation_dir: Path | None) -> frozenset[str]:
-    """확인 장부에 적힌 후보 ID들. 파일 이름(`<후보 ID>.json`)만 보고 내용(결과)은 열지 않는다.
+    """확인 장부에 적힌 후보 ID들. 파일 이름(`<후보 ID>.json`)만 보고 내용(결과)은 열지 않는다. 빈 폴더면 빈 집합이고,
+    자리가 없거나 폴더가 없거나 읽을 수 없으면 ConfirmationNamesError다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
     """
     if confirmation_dir is None:
-        return frozenset()
+        raise ConfirmationNamesError("not_given")
     try:
         names = os.listdir(confirmation_dir)
     except FileNotFoundError:
-        return frozenset()
+        raise ConfirmationNamesError("missing") from None
+    except OSError:
+        raise ConfirmationNamesError("unreadable") from None
     return frozenset(name[:-5] for name in names if name.endswith(".json") and _HEX64.fullmatch(name[:-5]))
 
 
@@ -290,8 +309,63 @@ def correlation(one: Mapping[str, Any], other: Mapping[str, Any]) -> float | Non
     return cov / math.sqrt(var_a * var_b)
 
 
+def feature_key(feature: Mapping[str, Any]) -> str:
+    """통계량 하나(`{"name", "params"}`)의 열쇠.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+    """
+    return json.dumps({"name": feature.get("name"), "params": feature.get("params") or {}}, sort_keys=True)
+
+
+def visible_features(attempts: Iterable[ModelAttempt]) -> frozenset[str]:
+    """그 시도들(이미 is_open_attempt로 거른 것)의 통계량의 열쇠.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+    """
+    return frozenset(feature_key(part) for item in attempts for part in item.experiment.get("features") or []
+                     if isinstance(part, Mapping))
+
+
+def visible_pairs(pairs: Iterable[Mapping[str, Any]], features: Collection[str]) -> list[dict[str, Any]]:
+    """양쪽이 모두 features에 든 짝만. 한쪽이라도 없으면 숨긴 시도가 만든 짝일 수 있어 뺀다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+    """
+    return [dict(pair) for pair in pairs
+            if isinstance(pair.get("first"), Mapping) and isinstance(pair.get("second"), Mapping)
+            and feature_key(pair["first"]) in features and feature_key(pair["second"]) in features]
+
+
+def _run_formulas(paths: AgentPaths) -> set[str]:
+    # 에이전트(모델, 변환)가 낸 실험 제안 가운데 돌기 시작한 것의 식. 시도 기록이 아니라 제안과 표시로 본다.
+    from roboframework.agents.proposals import PROPOSAL_MAX_BYTES, ProposalQueue, proposal_from_record
+
+    queue = ProposalQueue(paths)
+    found: set[str] = set()
+    for agent in ("model", "convert"):
+        folder = paths.proposals_dir(agent)
+        try:
+            names = sorted(os.listdir(folder))
+        except FileNotFoundError:
+            continue
+        for name in names:
+            if len(name) != 11 or not name.endswith(".json") or not name[:6].isdigit():
+                continue
+            try:
+                proposal = proposal_from_record(read_json(folder / name, PROPOSAL_MAX_BYTES))
+                mark = queue.mark(agent, int(name[:6]))
+            except (AgentFileError, ValueError):
+                continue
+            if mark is None or (mark.get("state") not in ("started", "done", "failed") and not mark.get("was_started")):
+                continue
+            found.update(str((part.get("params") or {}).get("text")) for part in proposal.file.get("features") or []
+                         if isinstance(part, Mapping) and part.get("name") == "formula")
+    return found
+
+
 def read_tools(paths: AgentPaths, attempts: Sequence[ModelAttempt]) -> list[dict[str, Any]]:
-    """`tools`: 검사가 쓸 만하다고 본(약한 알파 풀이나 탐색에 든) 식 툴 가운데 아직 어느 시도의 통계량에도 없는 것.
+    """`tools`: 검사가 쓸 만하다고 본(약한 알파 풀이나 탐색에 든) 식 툴 가운데 아직 쓰지 않은 것. 쓴 것은 보이는
+    시도(attempts는 이미 거른 것)와 돌기 시작한 에이전트의 실험 제안으로만 본다. 숨긴 시도로는 사라지지 않는다.
     칸은 툴 ID, 식, 예측 기간, 2021-01-04 뒤의 예측력 t값(1단계, 없으면 None), 카드의 제목.
 
     @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
@@ -300,7 +374,7 @@ def read_tools(paths: AgentPaths, attempts: Sequence[ModelAttempt]) -> list[dict
     from roboframework.agents.convert import convert_proposals
 
     used = {str((part.get("params") or {}).get("text")) for item in attempts
-            for part in item.experiment.get("features") or [] if isinstance(part, Mapping)}
+            for part in item.experiment.get("features") or [] if isinstance(part, Mapping)} | _run_formulas(paths)
     promising = []
     for _, proposal, mark in convert_proposals(paths):
         result = (mark or {}).get("result") or {}
@@ -335,29 +409,54 @@ def write_model_view(paths: AgentPaths, journal_dir: Path, *, confirmation_dir: 
                      now: dt.datetime, allowed: Mapping[str, Any] | None = None,
                      weekly_model_runs: int = 25) -> dict[str, Any]:
     """기록을 읽어 보기를 만들어 `views/model.json`에 쓰고, 분기가 바뀌었으면 변환의 바탕을 바꾼다. `history`와 이번
-    주의 몫은 model_history, 통계량 상관은 read_feature_correlations다.
+    주의 몫은 model_history다. 통계량 상관은 제안 실행기가 굳힌 사본(save_visible_correlations)에서 지금 보이는
+    시도의 통계량끼리의 짝만 쓴다. 보이는 통계량을 VISIBLE_FEATURES_NAME에 적어 다음 사본이 그것으로 거르게 한다.
+    확인 장부의 이름을 읽을 수 없으면 아무것도 쓰지 않고 ConfirmationNamesError다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#179-평가-보기와-변환의-바탕코드
     """
-    attempts = read_attempts(journal_dir)
     confirmed = confirmed_candidates(confirmation_dir)
+    attempts = read_attempts(journal_dir)
+    shown = [item for item in attempts if is_open_attempt(item, confirmed)]
+    features = visible_features(shown)
     history, used = model_history(paths, attempts, confirmed, now)
     view = build_model_view(ModelViewInputs(
-        attempts=attempts, confirmed=confirmed, tools=read_tools(paths, attempts), history=history,
+        attempts=attempts, confirmed=confirmed, tools=read_tools(paths, shown), history=history,
         allowed=allowed or {}, weekly_model_runs=weekly_model_runs,
-        feature_correlations=read_feature_correlations(journal_dir), **used), created_at=now)
+        feature_correlations=visible_pairs(read_feature_correlations(paths.root / "model"), features),
+        **used), created_at=now)
     write_view(paths, MODEL_VIEW_NAME, view)
+    write_json(paths.root / "model" / VISIBLE_FEATURES_NAME, {"features": sorted(features)})
     rotate_convert_base(paths, attempts, view, now)
     return view
 
 
-def read_feature_correlations(journal_dir: Path) -> list[dict[str, Any]]:
-    """1단계의 통계량 상관(FEATURE_CORRELATION_FILE). 없거나 모양이 틀리거나 `first_day`가 2021-01-04 앞이면 빈 목록.
+def save_visible_correlations(paths: AgentPaths, journal_dir: Path) -> int:
+    """시도 기록의 통계량 상관을, 지난 회차에 보이던 통계량(VISIBLE_FEATURES_NAME)끼리의 짝만 남겨
+    `model/feature_correlations.json`에 굳힌다. 남긴 짝의 수. 읽을 수 없으면 AgentFileError이고 앞의 사본을 둔다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+    """
+    folder = paths.root / "model"
+    shown = read_json(folder / VISIBLE_FEATURES_NAME, _MAX_BYTES)
+    features = shown.get("features") if isinstance(shown, dict) else None
+    content = read_json(journal_dir / FEATURE_CORRELATION_FILE, _MAX_BYTES)
+    if not isinstance(features, list) or not isinstance(content, dict):
+        raise AgentFileError("the visible features or the feature correlations are missing")
+    pairs = visible_pairs(read_feature_correlations(journal_dir), {str(item) for item in features})
+    write_json(folder / FEATURE_CORRELATION_FILE, {
+        "format": FEATURE_CORRELATION_FORMAT, "format_version": 1, "first_day": content.get("first_day"),
+        "last_day": content.get("last_day"), "pairs": pairs})
+    return len(pairs)
+
+
+def read_feature_correlations(folder: Path) -> list[dict[str, Any]]:
+    """폴더의 통계량 상관(FEATURE_CORRELATION_FILE. 시도 기록의 것이나 save_visible_correlations의 사본). 없거나 모양이 틀리거나 `first_day`가 2021-01-04 앞이면 빈 목록.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
     try:
-        content = read_json(journal_dir / FEATURE_CORRELATION_FILE, _MAX_BYTES)
+        content = read_json(folder / FEATURE_CORRELATION_FILE, _MAX_BYTES)
     except AgentFileError:
         return []
     if not isinstance(content, dict) or content.get("format") != FEATURE_CORRELATION_FORMAT or \
@@ -395,8 +494,8 @@ def _plan_lines(paths: AgentPaths) -> list[dict[str, Any]]:
 def model_history(paths: AgentPaths, attempts: Sequence[ModelAttempt], confirmed: frozenset[str],
                   now: dt.datetime) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """`history`(지난 제안: 번호, 가까이·멀리, 바탕, 바꾼 것, 결과, 그 실행의 notes)와 이번 주에 쓴 몫. 결과는 처리
-    표시의 시도 번호로 찾되 보기에 드는 시도(is_open_attempt)이고 1단계의 값이 있을 때만 재며, 처음 잰 값을
-    RESULTS_NAME에 굳혀 뒤에 확인 장부에 적혀도 바꾸지 않는다. 닫힌 표시(`failed`·`refused`·`expired`)는 상태만 적는다.
+    표시의 시도 번호로 찾되 열린 구간만 쓴 성공이고 1단계의 값이 있을 때만 재며, 처음 잰 값을 RESULTS_NAME에
+    굳힌다. 자기 제안의 결과와 바탕의 값은 확인 장부에 있든 없든 같다(1위만 보이는 시도에서 고름). 닫힌 표시(`failed`·`refused`·`expired`)는 상태만 적는다.
     몫은 이번 주(표시의 주)에 돈 제안과 이번 주에 내고 아직 돌지 않은(표시 없음) 제안을 종류마다 세고, 지난 주의 멀리 가운데 돌린 뒤 바탕이나 1위와 상관이
     SAME_AFTER_RUN 이상인 것의 수만큼 이번 주의 멀리를 채운다(`far_refill`).
 
@@ -414,7 +513,8 @@ def model_history(paths: AgentPaths, attempts: Sequence[ModelAttempt], confirmed
     by_number = {item.number: item for item in attempts}
     visible = [item for item in attempts if is_open_attempt(item, confirmed) and item.gate1 is not None]
     top = max(visible, key=lambda item: (float(item.gate1["m"]), -item.number), default=None)  # type: ignore[index]
-    by_id = {item.experiment_id: item for item in visible}
+    by_id = {item.experiment_id: item for item in attempts
+             if is_open_attempt(item, frozenset()) and item.gate1 is not None}
     lines = _plan_lines(paths)
     notes = {line.get("view_sha256"): line.get("notes") for line in lines if line.get("type") == "notes"}
     # 제안 파일이 셈의 바탕이다. 계획의 줄이 없는 제안(제안을 쓰고 줄을 적기 전에 죽음)은 제안 파일의 까닭과
@@ -441,7 +541,7 @@ def model_history(paths: AgentPaths, attempts: Sequence[ModelAttempt], confirmed
             mark = None
         result = cache.get(str(number))
         if result is None and mark is not None:
-            result = _result(mark, line, by_number, by_id, top, confirmed)
+            result = _result(mark, line, by_number, by_id, top)
             if result is not None:
                 cache[str(number)] = result
                 changed = True
@@ -497,14 +597,13 @@ def _week_of_text(text: Any, week_of: Any) -> str | None:
 
 
 def _result(mark: Mapping[str, Any], line: Mapping[str, Any], by_number: Mapping[int, ModelAttempt],
-            by_id: Mapping[str, ModelAttempt], top: ModelAttempt | None,
-            confirmed: frozenset[str]) -> dict[str, Any] | None:
+            by_id: Mapping[str, ModelAttempt], top: ModelAttempt | None) -> dict[str, Any] | None:
     state = mark.get("state")
     if state in ("failed", "refused", "expired"):
         return {"status": state}
     attempt_number = (mark.get("result") or {}).get("attempt") if state == "done" else None
     attempt = by_number.get(attempt_number) if isinstance(attempt_number, int) else None
-    if attempt is None or not is_open_attempt(attempt, confirmed) or attempt.gate1 is None:
+    if attempt is None or not is_open_attempt(attempt, frozenset()) or attempt.gate1 is None:
         return None
     gate, base = attempt.gate1, by_id.get(str(line.get("base")))
     to_top = correlation(top.gate1, gate) if top is not None and top.number != attempt.number else None  # type: ignore[arg-type]

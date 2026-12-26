@@ -10,7 +10,9 @@ import datetime as dt
 import json
 import logging
 import os
+import shlex
 import signal
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -254,6 +256,45 @@ def check_environment(environ: Mapping[str, str]) -> None:
         raise ValueError(
             f"{_HOMEWORK_DIR} must be {expected} so the proposal executor shares its compute.lock"
         )
+
+
+def prepare_confirmation_ledger(environ: Mapping[str, str], *, dry_run: bool = False) -> list[str]:
+    """1층 확인 장부의 폴더가 없으면 권한 700의 빈 폴더로 만든다(안에 파일을 두지 않음). 이미 있으면 내용과 권한을
+    바꾸지 않고, 주인 밖에게 열려 있으면 경고 줄을 낸다. 알릴 줄들을 돌려준다. 변수가 없으면 아무것도 하지 않고 빈
+    목록이다. dry_run이면 만들지 않는다. 폴더가 아님, 에이전트 폴더와 겹침, 위 폴더가 없음은 ValueError.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    value = environ.get(_CONFIRMATION_NAMES, "").strip()
+    if not value:
+        return []
+    folder = Path(value)
+    if not folder.is_absolute():
+        raise ValueError(f"{_CONFIRMATION_NAMES} must be an absolute path")
+    real, agents = (Path(os.path.realpath(path)) for path in (folder, environ[_AGENTS_DIR].strip()))
+    if real.is_relative_to(agents) or agents.is_relative_to(real):
+        # 에이전트가 볼 수 있는 자리에 두면 무엇을 확인했는지 드러난다.
+        raise ValueError(f"{_CONFIRMATION_NAMES} must not overlap {_AGENTS_DIR}")
+    if folder.is_dir():
+        mode = stat.S_IMODE(folder.stat().st_mode)
+        lines = [f"confirmation ledger folder {folder}: already there, left as it is"]
+        if mode & 0o077:
+            lines.append(
+                f"warning: {folder} is open to other users (mode {mode:o}), so they could see which candidates were"
+                f" confirmed; its mode was not changed, run: chmod 700 {shlex.quote(str(folder))}"
+            )
+        return lines
+    if os.path.lexists(folder):
+        raise ValueError(f"{_CONFIRMATION_NAMES} is not a folder")
+    if not folder.parent.is_dir():
+        raise ValueError(f"the parent folder of {_CONFIRMATION_NAMES} does not exist; check the path or make it first")
+    if dry_run:
+        return [f"confirmation ledger folder {folder}: would be made, empty, mode 700"]
+    folder.mkdir(mode=0o700)
+    return [
+        f"confirmation ledger folder {folder}: made, empty, mode 700;"
+        " if layer 1 candidates were already confirmed, this is the wrong folder"
+    ]
 
 
 def unit_environment(job: AgentJob, environ: Mapping[str, str]) -> dict[str, str]:
@@ -715,16 +756,23 @@ def run_cli(
         if action == "install":
             check_environment(env)
             files = build_units(env, python=python, working_dir=working_dir or Path.cwd())
+            ledger = prepare_confirmation_ledger(env, dry_run=True)
             if dry_run:
                 commands = scheduler.install_commands()
                 if as_json:
-                    say(json.dumps({"unit_dir": str(scheduler.directory), "files": files, "commands": commands},
-                                   ensure_ascii=False))
+                    shown = {"unit_dir": str(scheduler.directory), "files": files, "commands": commands}
+                    if ledger:
+                        shown["confirmation_ledger"] = ledger
+                    say(json.dumps(shown, ensure_ascii=False))
                 else:
                     for name, text in files.items():
                         say(f"# {scheduler.directory / name}\n{text}")
+                    for line in ledger:
+                        say(f"# {line}")
                     say("# commands\n" + "\n".join(" ".join(command) for command in commands))
                 return EXIT_OK
+            for line in prepare_confirmation_ledger(env):
+                say(line)
             scheduler.install(files)
             say(f"installed {len(files)} units in {scheduler.directory}")
         elif action == "stop":

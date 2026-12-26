@@ -10,6 +10,7 @@
 
 import datetime as dt
 import json
+import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -149,7 +150,7 @@ def next_quarter_start(day: dt.date) -> dt.date:
 def trade_phase(*, enabled: bool, gate_path: Path | None, table_finished_on: dt.date | None,
                 now: dt.datetime) -> tuple[str, str | None]:
     """지금의 때와 건너뛰는 까닭. 꺼졌으면 `("skip", "off")`, 표시가 없거나 깨졌으면 `("skip", "gate_missing" |
-    "gate_broken")`. 1층과 2층이 모두 통과하지 않았으면 `rules_only`(학습 없음), 통과했고 표가 끝나지 않았으면
+    "gate_broken")`(그 폴더를 보거나 쓸 권한이 없는 것도 `gate_broken`). 1층과 2층이 모두 통과하지 않았으면 `rules_only`(학습 없음), 통과했고 표가 끝나지 않았으면
     `table`(LLM 없음), 표가 끝난 다음 분기의 첫날 앞이면 `rest`(LLM 없음), 그 뒤는 `open`이다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
@@ -157,6 +158,8 @@ def trade_phase(*, enabled: bool, gate_path: Path | None, table_finished_on: dt.
     if not enabled:
         return "skip", "off"
     try:
+        if gate_path is not None and not _writable(gate_path.parent):
+            return "skip", "gate_broken"
         layer1, layer2 = read_trade_gate(gate_path, now=now)
     except GateProblem as problem:
         return "skip", problem.code
@@ -167,6 +170,14 @@ def trade_phase(*, enabled: bool, gate_path: Path | None, table_finished_on: dt.
     if now.astimezone(_KST).date() < next_quarter_start(table_finished_on):
         return "rest", None
     return "open", None
+
+
+def _writable(folder: Path) -> bool:
+    # 회차마다의 기록(TRADE_ROUNDS_FILE)을 쓸 수 있나. 폴더가 없는 것은 표시가 없는 것이라 여기서 막지 않는다.
+    try:
+        return not folder.is_dir() or os.access(folder, os.W_OK | os.X_OK)
+    except OSError:
+        return False
 
 
 def training_allowed(phase: str) -> bool:
@@ -199,7 +210,7 @@ def trade_round(paths: AgentPaths, *, enabled: bool, gate_dir: Path | None, tabl
             append_line(path.parent / TRADE_ROUNDS_FILE, {"at": now.isoformat(), "phase": phase, "reason": reason,
                                                           "training": training})
     except (OSError, AgentFileError):  # 믿는 자리를 보거나 쓸 수 없다. 죽지 않고 건너뛴 회차로 드러낸다.
-        phase, reason, training = "skip", "gate_broken", False
+        phase, reason, training = "skip", "off" if reason == "off" else "gate_broken", False
     if reason is not None:
         append_line(paths.runs_dir("trade") / SKIPPED_FILE, {"at": now.isoformat(), "reason": reason})
         return {"skipped": reason, "phase": phase, "training": training}

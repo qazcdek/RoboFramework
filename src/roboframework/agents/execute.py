@@ -50,6 +50,7 @@ from roboframework.agents.convert import sync_cards
 from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.files import append_line, read_json, read_lines, write_json
 from roboframework.agents.formula_check import check_formula
+from roboframework.agents.model_view import save_visible_correlations
 from roboframework.agents.paths import AgentPaths, check_folders
 from roboframework.agents.proposals import (
     ExecuteOutcome,
@@ -114,6 +115,11 @@ HOLIDAY_JOBS = ("fill_seeds", "yearly_m", "cscv")
 HOLIDAY_DONE_FILE = "holiday_done.jsonl"
 _HOLIDAY_BASES = 5
 _KST = dt.timezone(dt.timedelta(hours=9))
+
+
+# 창마다 처음 한 번 통계량 상관을 채우고 거른 사본을 둔 기록(`runs/execute/correlations.jsonl`: 창의 시작, 상태).
+# @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
+CORRELATIONS_FILE = "correlations.jsonl"
 
 
 class Terminated(BaseException):
@@ -669,7 +675,8 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
     `homework_wanted`로 실행 기록 없이 끝냄). 창 안이면 실행 기록을 만들고, 오래 밀린 검사 제안을 닫고, 제안을
     하나씩(ProposalRunner의 limit 1) 끝날 어림이 창 안에 드는 동안 돌리며, 바퀴마다 결과를 카드에 잇는다
     (sync_cards). 일 하나를 시작하기 앞마다(곧 마칠 때마다) 사람이 건 숙제가 기다리는지 보아, 기다리면
-    `homework_wanted`로 닫는다. 휴장일·주말 창에서 돌릴 제안이 없으면 휴장일의 일(run_holiday_jobs)을 한다.
+    `homework_wanted`로 닫는다. 모델 에이전트를 켰으면 주말이 아닌 창의 처음에 통계량 상관의 사본을 새로 한다
+    (refresh_correlations). 휴장일·주말 창에서 돌릴 제안이 없으면 휴장일의 일(run_holiday_jobs)을 한다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
@@ -737,6 +744,9 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
         if guard is not None:
             report.outcomes.extend(close_refused(queue, guard, now()))
         report.synced.extend(sync_cards(paths, now()))
+        if settings.model_agent and window.kind != "weekend":
+            refresh_correlations(paths, places, window, env=executor_env, keep_fds=keep, runner=runner or run_child,
+                                 moment=now())
         for _ in range(settings.items_per_run["execute"]):
             if paths.stop_file.exists():
                 report.reason = "stopped"
@@ -793,6 +803,41 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
         if homework is not None:
             os.close(homework)
         os.close(lock)
+
+
+def refresh_correlations(paths: AgentPaths, places: ExecutePlaces, window: Window, *, env: Mapping[str, str],
+                         keep_fds: Sequence[int], runner: ChildRunner, moment: dt.datetime) -> str | None:
+    """모델 에이전트가 볼 통계량 상관의 사본을 창마다 한 번 새로 한다. `gate1-common`이 시도 기록의 모든 짝을 채운
+    뒤에 거르므로(save_visible_correlations), 사본은 숨긴 시도가 짝을 언제 채웠는지에 따라 달라지지 않는다. 시도로
+    세지 않는다. 실패하면 앞의 사본을 두고 같은 창에서 다시 하지 않는다. 상태(`done`, `failed`)를 CORRELATIONS_FILE에
+    적고 돌려준다. 보기가 아직 없거나 이 창에 이미 했거나 끝날 어림이 창 밖이면 None.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
+    """
+    jobs = holiday_jobs(paths)
+    log = paths.runs_dir("execute") / CORRELATIONS_FILE
+    start = window.start.isoformat()
+    try:
+        tried = any(line.get("window") == start for line in read_lines(log, _RECORD_MAX_BYTES))
+    except AgentFileError:
+        tried = False
+    if not jobs or tried or not fits(window, moment, "screening"):
+        return None
+    argv = [sys.executable, "-m", "roboframework.experiments", "gate1-common", str(jobs[0]["attempt"]),
+            "--data-dir", str(places.data_dir), "--journal-dir", str(places.journal_dir),
+            "--settings", str(places.settings_file), "--screening-dir", str(places.screening_dir)]
+    child = runner(argv, {**dict(env), **CHILD_FIXED_ENV}, tuple(keep_fds),
+                   window.end + dt.timedelta(seconds=OVERRUN_SECONDS))
+    row: dict[str, Any] = {"window": start, "at": moment.isoformat(), "state": "failed"}
+    if child.killed is None and child.returncode == 0:
+        try:
+            row = {**row, "state": "done", "pairs": save_visible_correlations(paths, places.journal_dir)}
+        except AgentFileError as error:
+            row["reason"] = str(error)
+    else:
+        row["reason"] = f"killed:{child.killed}" if child.killed else f"exit:{child.returncode}"
+    append_line(log, row)
+    return str(row["state"])
 
 
 def holiday_jobs(paths: AgentPaths) -> list[dict[str, Any]]:
