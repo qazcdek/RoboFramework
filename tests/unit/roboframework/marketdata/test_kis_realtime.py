@@ -992,3 +992,308 @@ def test_trade_sample_and_old_records() -> None:
         side="1",
     )
     assert (old.change_sign, old.halted) == (None, None)
+
+
+def _approval_response(key: object) -> HttpResponse:
+    return HttpResponse(status=200, body=json.dumps({"approval_key": key}).encode())
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "short",
+        "has space inside the key",
+        "line\nbreak-0000",
+        "키가한글로된값입니다",
+        "x" * 513,
+    ],
+)
+def test_malformed_approval_key_is_not_used(
+    make_client: Callable[..., KisRealtimeClient], server: FakeServer, key: str
+) -> None:
+    """모양이 틀린 접속키는 쓰지도 남기지도 않고, 글에 값이 없다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    server.approvals = [_approval_response(key)]
+    client = make_client()
+    client.subscribe(RealtimeChannel.TRADE, "005930")
+    with pytest.raises(KisApiError) as raised:
+        client.receive()
+    assert raised.value.kind is FailureKind.MALFORMED
+    assert key not in str(raised.value)
+    assert server.urls == []
+
+
+def test_approval_key_is_renewed_when_the_clock_goes_back(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    clock: list[datetime],
+) -> None:
+    """남긴 접속키를 받은 때가 지금보다 뒤면(시계가 뒤로 감) 다시 쓰지 않고 새로 받는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    client = _connected(make_client)
+    client.close()
+    clock[0] = NOW - timedelta(minutes=5)
+    client.receive()
+    assert len(server.http_requests) == 2
+
+
+def _refusal(key: str = "005930") -> str:
+    return json.dumps(
+        {
+            "header": {"tr_id": "H0STASP0", "tr_key": key, "encrypt": "N"},
+            "body": {
+                "rt_cd": "1",
+                "msg_cd": "OPSP0011",
+                "msg1": f"invalid approval : {APPROVAL}",
+            },
+        }
+    )
+
+
+def _keys(count: int) -> list[str]:
+    return [f"{index}" * 8 + "-key" for index in range(1, count + 1)]
+
+
+def test_refused_approval_key_is_renewed_with_pauses_then_given_up(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """거절되면 등록을 지우지 않고 바로 한 번, 거듭이면 10분 뒤에 새로 받으며, 세 번 뒤에는 포기한다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    caplog.set_level(logging.DEBUG)
+    keys = [APPROVAL, *_keys(4)]
+    server.approvals = [_approval_response(key) for key in keys]
+    sockets = [FakeWebSocket([_refusal()]) for _ in range(5)]
+    server.sockets = list(sockets)
+    client = _ticking(make_client, sleeps, clock)
+    assert client.receive() == ()
+    with pytest.raises(KisApiError) as raised:
+        client.receive()
+    assert raised.value.kind is FailureKind.AUTH and raised.value.code == "OPSP0011"
+    assert "again" not in str(raised.value)
+    assert sockets[0].closed
+    assert client.subscriptions == ((RealtimeChannel.ORDER_BOOK, "005930"),)
+    # 첫 거절: 쉬지 않고 새 키를 받아 다시 붙고 다시 등록한다.
+    assert client.retry_at == clock[0]
+    assert client.receive() == ()
+    assert len(server.http_requests) == 2 and sleeps == []
+    assert json.loads(sockets[1].sent[0])["header"]["approval_key"] == keys[1]
+    assert sockets[1].registrations() == [("1", "H0STASP0", "005930")]
+    texts = [str(raised.value)]
+    # 두 번째와 세 번째 거절: 10분 동안 외부를 부르지 않고, 그 뒤 한 번 새로 받는다.
+    for issued in (2, 3):
+        with pytest.raises(KisApiError, match="refused again; a new one") as again:
+            client.receive()
+        texts.append(str(again.value))
+        assert client.retry_at == clock[0] + timedelta(minutes=10)
+        clock[0] += timedelta(minutes=9)
+        with pytest.raises(KisApiError) as waiting:
+            client.receive(timeout=1.0)
+        assert waiting.value is again.value
+        assert len(server.http_requests) == issued
+        clock[0] = client.retry_at
+        assert client.receive() == () and client.retry_at is None
+        assert len(server.http_requests) == issued + 1
+    # 세 번을 다 썼으면 포기하고, 다음 때를 늘 앞에 둔다.
+    with pytest.raises(KisApiError, match="refused again; not issuing another") as last:
+        client.receive()
+    texts.append(str(last.value))
+    assert client.retry_at == clock[0] + timedelta(minutes=10)
+    clock[0] += timedelta(hours=1)
+    for _ in range(3):
+        with pytest.raises(KisApiError) as repeated:
+            client.receive(timeout=2.0)
+        assert repeated.value is last.value
+        assert sleeps[-1] == 2.0
+        assert client.retry_at is not None and client.retry_at > clock[0]
+    assert len(server.http_requests) == 4 and len(server.urls) == 4
+    for secret in (*SECRETS, *keys):
+        assert secret not in "".join(texts)
+        assert secret not in caplog.text
+
+
+def test_refusal_count_resets_only_after_a_lasting_connection(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
+) -> None:
+    """성공 답 하나로는 거절의 수를 되돌리지 않고, 1분 이상 이어진 뒤에만 되돌린다. 세 번의 한도는 되돌리지 않는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    server.approvals = [_approval_response(key) for key in _keys(5)]
+    success = _ack("H0STASP0", "005930")
+    server.sockets = [FakeWebSocket([success, _refusal()]) for _ in range(5)]
+    client = _ticking(make_client, sleeps, clock)
+
+    def refused_after(lasted: timedelta) -> timedelta:
+        assert client.receive() == () and client.receive() == ()
+        clock[0] += lasted
+        with pytest.raises(KisApiError):
+            client.receive()
+        assert client.retry_at is not None
+        return client.retry_at - clock[0]
+
+    assert refused_after(timedelta(0)) == timedelta(0)
+    # 성공 답을 받았어도 1분이 안 된 연결이면 거듭된 거절이다.
+    assert refused_after(timedelta(seconds=59)) == timedelta(minutes=10)
+    clock[0] += timedelta(minutes=10)
+    # 1분 이어진 뒤면 다시 첫 거절이다.
+    assert refused_after(timedelta(minutes=1)) == timedelta(0)
+    # 그래도 한도(3)를 넘으면 포기한다.
+    assert refused_after(timedelta(hours=1)) == timedelta(minutes=10)
+    clock[0] += timedelta(hours=1)
+    with pytest.raises(KisApiError, match="not issuing another"):
+        client.receive()
+    assert len(server.http_requests) == 4
+
+
+@pytest.mark.parametrize("honors_retry_at", [True, False])
+def test_an_hour_of_four_successes_and_one_refusal(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
+    caplog: pytest.LogCaptureFixture,
+    honors_retry_at: bool,
+) -> None:
+    """넷은 성공하고 하나는 늘 거절되는 연결을 한 시간 돌려도 거절로 새로 받는 것은 세 번이다.
+
+    retry_at을 따르는 쪽(수집기)이면 받기의 실패도 몇 번뿐이다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    symbols = ["005930", "000660", "035420", "051910", "005380"]
+    server.approvals = [_approval_response(f"{index:08d}-key") for index in range(5000)]
+    server.sockets = [
+        FakeWebSocket([*(_ack("H0STASP0", symbol) for symbol in symbols[:4]), _refusal(symbols[4])])
+        for _ in range(5000)
+    ]
+    client = _ticking(make_client, sleeps, clock)
+    for symbol in symbols[1:]:
+        client.subscribe(RealtimeChannel.ORDER_BOOK, symbol)
+    caplog.set_level(logging.WARNING)
+    errors = 0
+    end = clock[0] + timedelta(hours=1)
+    while clock[0] < end:
+        if honors_retry_at and client.retry_at is not None and clock[0] < client.retry_at:
+            clock[0] += timedelta(milliseconds=500)
+            continue
+        try:
+            client.receive(timeout=0.5)
+        except KisApiError:
+            errors += 1
+        clock[0] += timedelta(milliseconds=100)
+    assert len(server.http_requests) == 4 and len(server.urls) == 4
+    # 연결의 로그는 거절마다 하나다(부르는 쪽이 자주 불러도 늘지 않는다).
+    assert len(caplog.records) == 4
+    if honors_retry_at:
+        assert errors <= 8
+    assert len(client.subscriptions) == 5
+
+
+@pytest.mark.parametrize(
+    ("code", "refused"),
+    [("OPSP0011", True), (None, True), ("", True), ("OPSP8996", False), ("OPSP0002", False)],
+)
+def test_refusal_text_counts_only_without_another_code(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    code: str | None,
+    refused: bool,
+) -> None:
+    """msg_cd가 다른 값으로 있으면 글에 invalid approval이 있어도 보통의 등록 실패다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+    message = json.loads(_refusal())
+    message["body"]["msg_cd"] = code
+    server.sockets = [FakeWebSocket([json.dumps(message)])]
+    client = _connected(make_client)
+    with pytest.raises(KisApiError) as raised:
+        client.receive()
+    assert (raised.value.kind is FailureKind.AUTH) is refused
+    assert server.sockets[0].closed is refused
+    assert bool(client.subscriptions) is refused
+    assert APPROVAL not in str(raised.value)
+
+
+def test_a_day_with_late_open_drop_and_close(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
+) -> None:
+    """가짜 서버로 하루를 흉내 낸다: 장 전 접속, 늦은 답, 두 번 등록, 41개 한도, 늦게 여는 날, 장중 끊김, 15:30 마감.
+
+    연결이 알려 주는 것(끊긴 때의 예외, retry_at, 다시 붙은 뒤의 첫 시세 시각)으로 빠진 구간을 알 수 있는지 본다.
+    빠진 구간을 날의 기록에 적는 것은 수집기의 일이다(Data.md).
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+
+    def kst(hour: int, minute: int, second: int = 0) -> datetime:
+        return datetime(2026, 11, 19, hour, minute, second, tzinfo=KST).astimezone(UTC)
+
+    def trade_at(clock_text: str) -> str:
+        values = TRADE.split("^")
+        values[1], values[33] = clock_text, "20261119"
+        return f"0|H0STCNT0|001|{'^'.join(values)}"
+
+    morning, afternoon = FakeWebSocket(), FakeWebSocket()
+    server.sockets = [morning, afternoon]
+    clock[0] = kst(8, 30)
+    client = make_client(monotonic=lambda: 0.0, sleep=sleeps.append)
+    for number in range(40):
+        client.subscribe(RealtimeChannel.TRADE, f"{number:06d}")
+    # 장 시작 전에 붙어도 등록만 하고 시세는 없다.
+    assert client.receive() == ()
+    assert len(morning.registrations()) == 40
+    assert client.receive(timeout=1.0) == ()
+    # 두 번 등록은 한 번만 보내고, 41번째는 되고 42번째는 한도다.
+    client.subscribe(RealtimeChannel.TRADE, "000001")
+    client.subscribe(RealtimeChannel.ORDER_BOOK, "005930")
+    with pytest.raises(RealtimeLimitError):
+        client.subscribe(RealtimeChannel.ORDER_BOOK, "000660")
+    assert len(morning.registrations()) == 41
+    # 늦은 답: 한동안 아무것도 오지 않다가 등록 성공이 온다.
+    morning.incoming = [_ack("H0STCNT0", "000001")]
+    clock[0] = kst(9, 30)
+    assert client.receive() == ()
+    # 수능일처럼 10시에 여는 날: 첫 체결이 10:00에 온다.
+    morning.incoming = [trade_at("100000"), trade_at("105959")]
+    clock[0] = kst(10, 0)
+    assert [event.at for event in client.receive()] == [
+        datetime(2026, 11, 19, 10, 0, tzinfo=KST)
+    ]
+    assert [event.at for event in client.receive()] == [
+        datetime(2026, 11, 19, 10, 59, 59, tzinfo=KST)
+    ]
+    # 11시에 끊긴다: 그 받기가 실패를 내고, 다음 시도 때까지 외부를 부르지 않는다.
+    clock[0] = kst(11, 0)
+    morning.incoming = [MarketDataError("closed", kind=FailureKind.TRANSIENT)]
+    with pytest.raises(MarketDataError):
+        client.receive()
+    assert client.retry_at == kst(11, 0, 5)
+    clock[0] = kst(11, 0, 6)
+    assert client.receive() == ()
+    assert len(afternoon.registrations()) == 41
+    assert len(server.http_requests) == 1
+    # 다시 붙은 뒤의 첫 체결 시각으로 11:00~11:00:06의 빈 구간을 안다.
+    afternoon.incoming = [trade_at("110010"), trade_at("153000")]
+    assert client.receive()[0].at == datetime(2026, 11, 19, 11, 0, 10, tzinfo=KST)
+    clock[0] = kst(15, 30)
+    assert client.receive()[0].at == datetime(2026, 11, 19, 15, 30, tzinfo=KST)
+    # 15:30 마감 뒤에는 시세가 오지 않아도 실패가 아니다.
+    clock[0] = kst(15, 40)
+    assert client.receive() == () and client.retry_at is None

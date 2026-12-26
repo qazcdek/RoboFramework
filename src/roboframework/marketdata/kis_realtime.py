@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Protocol
+from typing import NoReturn, Protocol
 
 from roboframework.market import Market, require_aware
 from roboframework.marketdata.http import (
@@ -61,7 +61,15 @@ _WEBSOCKET_URLS = {
 _APPROVAL_PATH = "/oauth2/Approval"
 _APPROVAL_INTERVAL = timedelta(milliseconds=1100)
 _APPROVAL_REUSE = timedelta(hours=23)
-# 성공 답 뒤 이만큼 이어진 연결이 끊겨야 연이은 실패 횟수를 0으로 되돌린다.
+# 받은 접속키의 모양. 공식 문서가 정하지 않아 넉넉히 받고, 빈칸이나 제어 문자가 든 것만 거른다.
+_APPROVAL_KEY = re.compile(r"[A-Za-z0-9._~+/=:-]{8,512}")
+# 접속키 거절로 보는 등록 응답(공식 문서에서 찾지 못했고 실측 글에서 본 것).
+_REFUSED_KEY_CODE = "OPSP0011"
+_REFUSED_KEY_TEXT = "invalid approval"
+# 거절된 접속키를 객체 하나(하루)가 새로 받는 한도와, 거듭 거절된 뒤의 쉼.
+_MAX_KEY_RENEWALS = 3
+_REFUSED_KEY_WAIT = timedelta(minutes=10)
+# 성공 답 뒤 이만큼 이어진 연결이 끊겨야 연이은 실패와 거절의 횟수를 0으로 되돌린다.
 _ALIVE_RESET = timedelta(minutes=1)
 _MAX_SUBSCRIPTIONS = 41
 _PINGPONG = "PINGPONG"
@@ -238,6 +246,10 @@ class KisRealtimeClient:
         # 붙은 뒤 처음 성공 답(시세나 등록 성공)을 받은 때.
         self._alive_since: datetime | None = None
         self._subscriptions: dict[tuple[RealtimeChannel, str], None] = {}
+        # 이어진 접속키 거절의 수, 거절로 새로 받기로 한 수(되돌리지 않음), 포기한 뒤 늘 다시 낼 실패.
+        self._key_refusals = 0
+        self._key_renewals = 0
+        self._refused: KisApiError | None = None
 
     @classmethod
     def from_env(
@@ -312,6 +324,13 @@ class KisRealtimeClient:
         """
         if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout < 0:
             raise ValueError("timeout must be a non-negative number of seconds")
+        if self._refused is not None:
+            # 새로 받기의 한도를 다 썼다. 더 받지 않고, 부르는 쪽이 자주 부르지 않게 다음 때만 미룬다.
+            now = self._now()
+            if self._retry_at is None or self._retry_at <= now:
+                self._retry_at = now + _REFUSED_KEY_WAIT
+            self._sleep(float(timeout))
+            raise self._refused.with_traceback(None)
         if self._connection is None:
             if self._retry_at is not None and self._last_error is not None:
                 remaining = (self._retry_at - self._now()).total_seconds()
@@ -398,9 +417,7 @@ class KisRealtimeClient:
         """연결을 닫고 연이은 실패를 세어 다음 시도 때를 정한다."""
         self.close()
         now = self._now()
-        if self._alive_since is not None and now - self._alive_since >= _ALIVE_RESET:
-            self._failures = 0
-        self._alive_since = None
+        self._end_alive(now)
         self._failures += 1
         wait = self._backoff()
         self._retry_at, self._last_error = now + wait, error
@@ -409,6 +426,13 @@ class KisRealtimeClient:
             error.kind,
             wait.total_seconds(),
         )
+
+    def _end_alive(self, now: datetime) -> None:
+        """닫힌 연결이 성공 답 뒤 충분히 이어졌으면 연이은 실패와 거절의 횟수를 되돌린다."""
+        if self._alive_since is not None and now - self._alive_since >= _ALIVE_RESET:
+            self._failures = 0
+            self._key_refusals = 0
+        self._alive_since = None
 
     def _lost(self, error: MarketDataError) -> MarketDataError:
         lost = MarketDataError(
@@ -474,6 +498,15 @@ class KisRealtimeClient:
             self._mark_alive()
             return
         key = header.get("tr_key") if isinstance(header, dict) else None
+        raw_code, raw_message = body.get("msg_cd"), body.get("msg1")
+        # 다른 코드가 있으면 코드를 믿는다. 글은 코드가 없을 때만 본다.
+        code_text = "" if raw_code is None else str(raw_code).strip()
+        if code_text == _REFUSED_KEY_CODE or (
+            not code_text
+            and isinstance(raw_message, str)
+            and _REFUSED_KEY_TEXT in raw_message.lower()
+        ):
+            self._key_refused()
         if isinstance(tr_id, str) and tr_id in RealtimeChannel._value2member_map_:
             self._subscriptions.pop((RealtimeChannel(tr_id), str(key)), None)
         code = body.get("msg_cd") if isinstance(body.get("msg_cd"), str) else None
@@ -484,6 +517,38 @@ class KisRealtimeClient:
             kind=FailureKind.UNKNOWN,
             code=None if code is None else self._hide(code),
         )
+
+    def _key_refused(self) -> NoReturn:
+        """접속키가 거절되었다. 키를 버리고, 처음이면 바로, 거듭이면 쉰 뒤 새로 받게 한다. 한도를 넘으면 포기한다."""
+        # 거절 글에 키가 들어 있을 수 있어 글은 쓰지 않는다.
+        self._approval_key, self._approval_at = None, None
+        self.close()
+        now = self._now()
+        self._end_alive(now)
+        self._key_refusals += 1
+        gives_up = self._key_renewals >= _MAX_KEY_RENEWALS
+        if gives_up:
+            text, wait = "refused again; not issuing another", _REFUSED_KEY_WAIT
+        elif self._key_refusals == 1:
+            text, wait = "refused; a new one is issued on the next receive", timedelta(0)
+        else:
+            text, wait = "refused again; a new one is issued after a pause", _REFUSED_KEY_WAIT
+        error = KisApiError(
+            f"realtime approval key was {text}", kind=FailureKind.AUTH, code=_REFUSED_KEY_CODE
+        )
+        self._retry_at, self._last_error = now + wait, error
+        if gives_up:
+            self._refused = error
+            _LOG.error("realtime approval key was %s", text)
+        else:
+            self._key_renewals += 1
+            _LOG.warning(
+                "realtime approval key was %s (%d of %d)",
+                text,
+                self._key_renewals,
+                _MAX_KEY_RENEWALS,
+            )
+        raise error
 
     def _feed(self, text: str) -> tuple[RealtimeEvent, ...]:
         parts = text.split("|", 3)
@@ -515,7 +580,7 @@ class KisRealtimeClient:
         if (
             self._approval_key is not None
             and self._approval_at is not None
-            and now - self._approval_at < _APPROVAL_REUSE
+            and timedelta(0) <= now - self._approval_at < _APPROVAL_REUSE
         ):
             return self._approval_key
         body = json.dumps(
@@ -547,6 +612,11 @@ class KisRealtimeClient:
                 self._hide(text).rstrip(),
                 kind=http_failure_kind(response.status) if code is None else FailureKind.AUTH,
                 code=None if not isinstance(code, str) else self._hide(code),
+            )
+        if not _APPROVAL_KEY.fullmatch(key.strip()):
+            # 값은 글에 넣지 않는다.
+            raise KisApiError(
+                "approval response has a malformed approval_key", kind=FailureKind.MALFORMED
             )
         self._approval_key, self._approval_at = key.strip(), now
         _LOG.info("issued a realtime approval key")
