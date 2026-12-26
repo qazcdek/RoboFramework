@@ -19,9 +19,17 @@ from pathlib import Path
 import pytest
 
 from roboframework.backtest.holdout import HoldoutAttempt, HoldoutLedger, HoldoutSplit
-from roboframework.experiments.confirmation import ConfirmationAttempt, ConfirmationLedger, PortfolioConfirmationAttempt
+from roboframework.experiments.confirmation import (
+    ConfirmationAttempt,
+    ConfirmationLedger,
+    PortfolioConfirmationAttempt,
+)
 from roboframework.services import bundle_settle
-from roboframework.services.bundle_settle import BundleSettler, RecordFolders, settle_enabled
+from roboframework.services.bundle_settle import (
+    BundleSettler,
+    RecordFolders,
+    settle_enabled,
+)
 from roboframework.services.commands import CommandResult
 from roboframework.services.market_days import MarketCalendar
 from roboframework.services.trading import TradingLoop
@@ -280,6 +288,16 @@ def test_the_real_command_settles_a_month_without_targets(tmp_path: Path) -> Non
 EXPERIMENT, SECOND, POLICY = "a" * 64, "b" * 64, "c" * 64
 
 
+def _policy_test(folder: Path, test_id: str) -> Path:
+    """명령이 읽을 수 있는, 지나지 못한 두 구간 시험의 결과."""
+    file = folder / "research" / "policy_tests" / test_id[:12] / "policy_test.json"
+    file.parent.mkdir(parents=True)
+    failed = {"passed": False}
+    file.write_text(json.dumps({"id": test_id, "early": failed, "late": failed, "seed_count": 3, "rounds": {"chosen": 1},
+                                "finished_at": "2026-11-03T00:00:00+00:00", **failed}))
+    return file
+
+
 def _paper_month(folder: Path, *, rule: str, has_policy_test: bool) -> dict[str, str]:
     """모든 날로 배운 목표로 1월을 모두 매매한 모의 계좌와, 그 목표를 낼 때 있었을 기록들. 명령에 줄 변수를 돌려준다."""
     account = folder / "account"
@@ -317,7 +335,7 @@ def _paper_month(folder: Path, *, rule: str, has_policy_test: bool) -> dict[str,
     locked = {EXPERIMENT: "prediction", SECOND: "portfolio"}
     if has_policy_test:
         locked[POLICY] = bundle_settle.POLICY_MODEL_NAME
-        (folder / "research" / "policy_tests" / POLICY[:12]).mkdir(parents=True)
+        _policy_test(folder, POLICY)
     else:
         (folder / "research" / "policy_tests").mkdir()
     for candidate, name in locked.items():
@@ -407,15 +425,42 @@ def test_what_was_never_done_does_not_block(tmp_path: Path) -> None:
     assert BundleSettler(tmp_path, bench.settler._calendar, bench._run, bench._post, bench.stop)._missing_records(files) == ""
 
 
+def test_every_policy_test_needs_its_result_and_every_record_a_name(tmp_path: Path) -> None:
+    """정책 시험이 둘이면 둘 다 결과 파일이 있어야 한다. 예외로 끝난 시험은 결과가 없는 것이 맞다. 이름을 읽지 못한 잠근
+    시험은 2층이 아니라 홀드아웃 장부로 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1313-지난달의-묶음-굳히기켤-때만
+    """
+    env = _paper_month(tmp_path, rule="grpo", has_policy_test=True)
+    calendar = MarketCalendar(tmp_path / "holidays.json")
+    settler = BundleSettler(Path(env["ROBOFRAMEWORK_TRADING_DIR"]), calendar, lambda *_: CommandResult(0, "", ""),
+                            lambda _: True, threading.Event(), RecordFolders.from_env(env))  # fmt: skip
+    files = settler._full_history_targets(MONTH)
+    assert settler._missing_records(files) == ""
+    record = next((tmp_path / "locked").glob(f"*/{POLICY}.json"))
+    second = record.with_name(f"{'d' * 64}.json")
+    second.write_text(record.read_text())
+    assert settler._missing_records(files) == "두 구간 시험"
+    result = _policy_test(tmp_path, "d" * 64)
+    assert settler._missing_records(files) == ""
+    result.unlink()  # 폴더만 남음
+    assert settler._missing_records(files) == "두 구간 시험"
+    second.write_text(json.dumps({**json.loads(record.read_text()), "error": "MemoryError"}))
+    assert settler._missing_records(files) == ""
+    for broken in (b"{", b"\xff", b"[]", b"{}", b'{"model_name": null}'):
+        second.write_bytes(broken)
+        assert settler._missing_records(files) == "홀드아웃 장부"
+
+
 def test_the_name_of_a_policy_test_is_the_one_the_experiments_write() -> None:
     """매매 서비스가 따로 적어 둔 정책 시험의 이름이 실험 쪽과 같다. 폴더의 변수도 명령의 것과 같다.
 
     @doc: knowledge/semantic/design/Deploy.md#1313-지난달의-묶음-굳히기켤-때만
     """
-    from roboframework.experiments.policy_test import POLICY_MODEL_NAME
+    from roboframework.experiments.policy_test import POLICY_MODEL_NAME, TEST_FILE
     from roboframework.trading import bundle_sources
 
-    assert bundle_settle.POLICY_MODEL_NAME == POLICY_MODEL_NAME
+    assert (bundle_settle.POLICY_MODEL_NAME, bundle_settle.POLICY_TEST_FILE) == (POLICY_MODEL_NAME, TEST_FILE)
     names = (bundle_sources._JOURNAL, bundle_sources._ALLOCATIONS, *bundle_sources._LEDGERS.values())
     found = RecordFolders.from_env({name: f"/{name}" for name in names})
     assert None not in (found.attempts, found.trials, found.first, found.second, found.locked, found.policy_tests)

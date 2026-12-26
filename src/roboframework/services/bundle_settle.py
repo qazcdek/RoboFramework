@@ -42,6 +42,10 @@ _COMPARE, _DECIDE, _RECORDS, _SETTLED, _STOPPED = "compare", "decide", "records"
 # 홀드아웃 장부에서 정책 시험의 이름(실험 쪽 policy_test의 POLICY_MODEL_NAME). 매매 서비스는 실험 쪽을 가져오지 않는다.
 # @doc: knowledge/semantic/design/Deploy.md#1313-지난달의-묶음-굳히기켤-때만
 POLICY_MODEL_NAME = "allocation-policy"
+# 정책 시험 하나의 결과 파일(실험 쪽 policy_test의 TEST_FILE)과, 시험의 ID에서 폴더 이름으로 쓰는 길이.
+# @doc: knowledge/semantic/design/Deploy.md#1313-지난달의-묶음-굳히기켤-때만
+POLICY_TEST_FILE = "policy_test.json"
+_POLICY_FOLDER_LENGTH = 12
 _ANSWER_VERSIONS = 100
 _RECORD_NAME = re.compile(r"[0-9a-f]{64}")
 # 사람이 정해야 하는 달에 명령이 말해 주는 선택(EngineTrading.md 9.12).
@@ -276,22 +280,27 @@ class BundleSettler:
         allocations = [item for item in allocations if isinstance(item, dict)]
         first, second = _record_names(folders.first, "*.json"), _record_names(folders.second, "*.json")
         locked = _record_names(folders.locked, "*/*.json")
-        policies = {name for name, path in locked.items() if _model_name(path) == POLICY_MODEL_NAME}
+        tests = {name: _locked_test(path) for name, path in locked.items()}
+        unread = {name for name, test in tests.items() if test is None}
+        policies = {name: test for name, test in tests.items() if test and test["model_name"] == POLICY_MODEL_NAME}
         attempts = {_folder_name(file.get("attempt")) for file in files}
         trials = {_folder_name(item.get("trial")) for item in allocations if item.get("trial") is not None}
         missing = {
             "시도 기록": folders.attempts is not None and not attempts <= _record_folders(folders.attempts),
             "운용 시도": folders.trials is not None and not trials <= _record_folders(folders.trials),
             "1층 확인 장부": folders.first is not None and not _has_each(experiments, first),
-            "홀드아웃 장부": folders.locked is not None and not _has_each(experiments, locked),
+            "홀드아웃 장부": folders.locked is not None and (bool(unread) or not _has_each(experiments, locked)),
             "2층 확인 장부": folders.second is not None
             and folders.first is not None
             and _has_each(experiments, first)  # 1층 장부가 틀렸으면 남은 것이 2층의 것인지 모른다
-            and not locked.keys() - policies <= first.keys() | second.keys(),
+            and not locked.keys() - policies.keys() - unread <= first.keys() | second.keys(),
             "두 구간 시험": folders.policy_tests is not None
-            and bool(policies)
             and any(item.get("rule") == "grpo" for item in allocations)
-            and not _has_entry(folders.policy_tests),
+            and not all(
+                (folders.policy_tests / name[:_POLICY_FOLDER_LENGTH] / POLICY_TEST_FILE).is_file()
+                for name, test in policies.items()
+                if test.get("error") is None  # 예외로 끝난 시험은 결과 파일을 남기지 않는다
+            ),
         }
         return ", ".join(name for name, is_missing in missing.items() if is_missing)
 
@@ -431,14 +440,13 @@ def _folder_name(number: object) -> str:
     return f"{number:06d}" if type(number) is int else str(number)
 
 
-def _model_name(path: Path) -> object:
-    """잠근 시험의 기록이 적은 이름. 읽을 수 없으면 None이다(명령이 모름으로 둔다)."""
-    found = _document(path.read_text(encoding="utf-8", errors="replace"))
-    return None if found is None else found.get("model_name")
-
-
-def _has_entry(folder: Path) -> bool:
-    return any(path.is_dir() for path in folder.glob("*"))
+def _locked_test(path: Path) -> Mapping[str, Any] | None:
+    """잠근 시험의 기록. 읽을 수 없거나 무엇을 시험했는지(model_name) 모르면 None이다."""
+    try:
+        found = _document(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+    return found if found is not None and isinstance(found.get("model_name"), str) else None
 
 
 def _document(text: str) -> Mapping[str, Any] | None:
