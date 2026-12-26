@@ -131,7 +131,13 @@ let movedToSetup = false;
 let unmounted = false;
 
 function showEngine(next: EngineStatus): void {
+  const previous = engine.value?.phase;
   engine.value = next;
+  if (previous === "starting" || previous === "exited" || previous === "failed") {
+    if (next.phase === "ready" || next.phase === "attached") {
+      void load();
+    }
+  }
   // 엔진을 띄우지 못했으면 한 번만 시작 화면으로 옮긴다.
   if (!movedToSetup && (next.phase === "failed" || next.phase === "exited")) {
     movedToSetup = true;
@@ -148,6 +154,9 @@ async function loadEngine(): Promise<void> {
   try {
     next = await launcher.engineStatus();
   } catch {
+    if (seq === engineSeq) {
+      scheduleEngine();
+    }
     return;
   }
   if (seq === engineSeq) {
@@ -173,15 +182,17 @@ async function restartEngine(): Promise<void> {
   }
   engineBusy.value = true;
   try {
-    ++engineSeq;
-    engine.value = await launcher.startEngine();
+    const seq = ++engineSeq;
+    const next = await launcher.startEngine();
+    if (seq === engineSeq) {
+      showEngine(next);
+    }
   } catch {
     // 상태를 다시 읽어 보인다.
   } finally {
     engineBusy.value = false;
   }
   await loadEngine();
-  await load();
 }
 
 async function recheckAfterStop(): Promise<void> {
@@ -190,13 +201,18 @@ async function recheckAfterStop(): Promise<void> {
     return;
   }
   stopReach.value = { tone: "checking", text: STOP_CHECKING };
+  const pending = stopReach.value;
   try {
     ++engineSeq;
     const next = await launcher.recheckEngine();
     engine.value = next;
-    stopReach.value = stopReachLine(next.recheck);
+    if (stopReach.value === pending) {
+      stopReach.value = stopReachLine(next.recheck);
+    }
   } catch {
-    stopReach.value = stopReachLine({ exitCode: null, check: null, at: "", reason: "error" });
+    if (stopReach.value === pending) {
+      stopReach.value = stopReachLine({ exitCode: null, check: null, at: "", reason: "error" });
+    }
   }
 }
 
@@ -210,7 +226,10 @@ const hovered = ref<number | null>(null);
 const hoveredPoint = computed(() => (hovered.value === null ? null : (chart.value?.points[hovered.value] ?? null)));
 const gaps = computed(() => weightGaps(data.value?.targets ?? null, account.value));
 const orders = computed(() => orderRows(data.value?.orders.orders ?? []));
-const safety = computed(() => safetySummary(data.value?.safety ?? null));
+const freshSafety = computed(() => state.value.failure === null ? data.value?.safety ?? null : null);
+const safety = computed(() => safetySummary(freshSafety.value));
+const safetyUnknown = computed(() => !state.value.loading && (safety.value === null || safety.value.state === "unknown"));
+const halted = computed(() => safety.value?.state === "halted" ? true : safety.value?.state === "running" ? false : null);
 const positions = computed(() =>
   [...(account.value?.positions ?? [])].sort((a, b) => Number(b.value ?? 0) - Number(a.value ?? 0)),
 );
@@ -262,15 +281,20 @@ async function load(): Promise<void> {
   if (result.failure !== null || stopResult.value === null) {
     return;
   }
-  const halted = safetySummary(state.value.data?.safety ?? null)?.emergencyHalted === true;
-  // 정지했다고 들었어도 새 자료에서 정지가 켜져 있지 않으면 "정지했다."를 남기지 않는다.
-  if (stopResult.value.outcome === "stopped" && state.value.data?.safety.halted !== true) {
+  // 정지 여부를 모르는 응답은 해제를 확인한 것이 아니다.
+  if (stopResult.value.outcome === "stopped" && halted.value === false) {
     stopResult.value = null;
+    stopReach.value = null;
   }
   // 정지하지 못했다고 알렸어도 다른 길(정지 파일, 다른 창)로 정지가 켜졌으면 그 글을 지운다.
-  else if (stopResult.value.outcome !== "stopped" && halted) {
+  else if (stopResult.value.outcome !== "stopped" && halted.value === true) {
     stopResult.value = null;
   }
+}
+
+function refresh(): void {
+  void load();
+  void loadEngine();
 }
 
 async function confirmStop(): Promise<void> {
@@ -352,12 +376,13 @@ onUnmounted(() => {
         </div>
         <div class="banner__meta">
           <span data-test="fetched-at">읽은 시각 {{ formatKst(state.dataFetchedAt) }}</span>
-          <button type="button" class="ghost" data-test="refresh" :disabled="bridge === null" @click="load">새로 고침</button>
+          <button type="button" class="ghost" data-test="refresh" :disabled="bridge === null" @click="refresh">새로 고침</button>
           <template v-if="bridge !== null">
             <span v-if="safety?.emergencyHalted" class="halted-badge" data-test="halted-note">
               긴급 정지 중 — 해제는 <code>python -m roboframework.risk resume</code>
             </span>
-            <button v-else-if="!confirming" type="button" class="danger" data-test="stop-button" @click="confirming = true">긴급 정지</button>
+            <span v-if="safetyUnknown" class="safety-unknown" data-test="safety-unknown">정지 여부 모름</span>
+            <button v-if="!safety?.emergencyHalted && !confirming" type="button" class="danger" data-test="stop-button" @click="confirming = true">긴급 정지</button>
           </template>
         </div>
       </header>
@@ -369,7 +394,7 @@ onUnmounted(() => {
           <button type="button" class="plain" data-test="stop-cancel" :disabled="stopping" @click="cancelStop">취소</button>
         </div>
         <p v-if="stopResult" class="stop-result" :class="{ 'stop-result--fail': stopResult.outcome !== 'stopped' }" data-test="stop-result">
-          {{ stopOutcomeLine(stopResult) }}
+          <span v-if="stopResult.outcome === 'stopped' && halted !== true">마지막 정지 요청 응답: </span>{{ stopOutcomeLine(stopResult) }}
         </p>
         <p v-if="stopReach" class="stop-reach" :class="`stop-reach--${stopReach.tone}`" data-test="stop-reach">{{ stopReach.text }}</p>
       </section>
@@ -440,7 +465,7 @@ onUnmounted(() => {
         </article>
         <article
           class="card"
-          :class="{ 'card--halted': safety?.state === 'halted' || safety?.state === 'settings_broken', 'card--unknown': safety?.state === 'unknown' }"
+          :class="{ 'card--halted': safety?.state === 'halted' || safety?.state === 'settings_broken', 'card--unknown': safetyUnknown }"
           data-test="safety"
         >
           <h2>안전 상태</h2>
@@ -449,9 +474,9 @@ onUnmounted(() => {
             <p class="small">{{ safety.detail }}</p>
             <p v-if="safety.usageLine" class="small" data-test="usage">{{ safety.usageLine }}</p>
           </template>
-          <p v-else class="muted">{{ statusNote(data.safety.status, data.safety.problem) }}</p>
+          <p v-else class="big">정지 여부 모름</p>
           <p v-if="autoTrading !== null" class="small" data-test="safety-auto">{{ autoTradingLabel(autoResult) }}</p>
-          <p class="small">{{ formatKst(data.safety.as_of) }}</p>
+          <p v-if="freshSafety" class="small">{{ formatKst(freshSafety.as_of) }}</p>
         </article>
       </section>
     </template>
@@ -462,7 +487,7 @@ onUnmounted(() => {
       v-if="autoTrading !== null && data && accountOpened"
       v-show="page === 'account'"
       :source="autoTrading"
-      :halted="data.safety.status === 'ok' ? data.safety.halted : null"
+      :halted="halted"
       :refresh-key="autoRefresh"
       :active="page === 'account'"
       @state="autoResult = $event"
@@ -614,6 +639,12 @@ body {
   background: #fff;
   color: #c62828;
   font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 6px;
+}
+.safety-unknown {
+  background: #fff8df;
+  color: #684800;
   padding: 4px 10px;
   border-radius: 6px;
 }

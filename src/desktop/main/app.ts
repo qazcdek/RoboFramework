@@ -29,7 +29,7 @@ import {
   registerLaunchHandlers,
   registerModelHandlers,
 } from "./ipc.js";
-import { createPendingTracker, holdClose, trackMoneySources } from "./pending.js";
+import { CLOSE_WAIT_MS, createPendingTracker, holdClose, trackMoneySources } from "./pending.js";
 
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export interface StartOptions {
@@ -149,10 +149,17 @@ export function startApp(indexHtmlPath: string, options: StartOptions = {}): voi
   const source = options.source === undefined ? undefined : trackMoneySources(options.source, pending);
   const keys = options.keys === undefined ? undefined : trackMoneySources(options.keys, pending);
   const autoTrading = options.autoTrading === undefined ? undefined : trackMoneySources(options.autoTrading, pending);
+  let quitRequested = false;
   const openMainWindow = async (): Promise<BrowserWindow | null> => {
     try {
       const window = await createMainWindow(indexHtmlPath, options.preloadPath);
-      holdClose(window, pending, (message) => warnBeforeClose(window, message));
+      holdClose(window, pending, (message) => warnBeforeClose(window, message), CLOSE_WAIT_MS, () => {
+        if (quitRequested) {
+          app.quit();
+        } else {
+          window.close();
+        }
+      });
       return window;
     } catch (error) {
       // 창 없이 앱만 떠 있으면 사용자가 끝낼 방법이 없다.
@@ -166,6 +173,10 @@ export function startApp(indexHtmlPath: string, options: StartOptions = {}): voi
     if (process.platform !== "darwin") {
       app.quit();
     }
+  });
+
+  app.on("before-quit", () => {
+    quitRequested = true;
   });
 
   app.on("will-quit", () => {

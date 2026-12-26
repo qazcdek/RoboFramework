@@ -256,6 +256,7 @@ export function holdClose(
   tracker: PendingTracker,
   warn: (message: string) => void,
   limitMs = CLOSE_WAIT_MS,
+  finishClose = () => window.close(),
 ): void {
   let allowed = false;
   let waiting = false;
@@ -278,7 +279,7 @@ export function holdClose(
         }
       }
       allowed = true;
-      window.close();
+      finishClose();
     });
   });
 }

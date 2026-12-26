@@ -3,6 +3,49 @@
 이 문서는 지금 진행 중인 작업의 상세 내역을 적는다. 작업을 시작하면 항목을 추가하고, 끝나면 항목을 [완료](Done.md)로 옮기고 이 문서에서 지운다. 기록 형식과 흐름은 [작업 관리 규칙](../procedural/TaskRule.md#4-작업-흐름)을 따르며, 할 일 목록은 [로드맵](../prospective/Roadmap.md)과 [이슈](../prospective/Issue.md)에 있다. 전체 문서 목록은 [문서 인덱스](../index.md)에서 확인한다.
 
 
+## I83 Mac에서 데스크톱 앱과 엔진 사이의 동작 검증하기
+
+- 시작일: 2026-12-26
+- 근거 문서: [협업 규칙 6절](../procedural/CollaborationRule.md#6-앱-담당의-시작), [데스크톱 앱 설계](../semantic/design/Desktop.md)
+- 참고 자료: 없음
+
+### 계획
+- 임시 폴더와 가짜 자료로 엔진 종료·복구, 외부 긴급 정지·해제, 정지 여부 미확인의 화면을 확인한다.
+- 앱에서 발견한 문제를 고치고 회귀 시험을 더한다. 엔진에서 발견한 문제는 재현 방법과 기대·실제 결과를 남긴다.
+
+### 진행 기록
+- 2026-12-26: `m3-accounts-safety`의 `6e99997`에서 `i83-app-engine-check`를 만들었다.
+- 2026-12-26: 실제 Electron과 임시 엔진에서 외부 정지·해제를 확인했다. 앱이 연결을 잃어도 이전 정지를 현재 상태로 표시하는 문제를 재현했다. 현재 상태를 모름으로 표시하고 엔진이 준비되면 바로 다시 읽게 했다.
+- 2026-12-26: 전체 종단 시험에서 Mac의 창 닫기와 앱 종료를 구분했다. 요청을 기다리는 동안 앱 종료가 들어오면 대기 뒤 종료를 이어가게 했다.
+- 2026-12-26: Mac에서 앱 단위 시험 529개, 실제 엔진 연동 시험 20개(선택 시험 1개 제외), Electron 종단 시험 7개가 통과했다. 임시 위험 관리 설정으로 외부 정지·해제, 엔진 종료 중 정지 여부 모름, 엔진을 다시 띄운 뒤 수동 새로 고침 없이 상태 복구를 확인했다. 이 경로에서 엔진 결함은 재현되지 않았다.
+- 2026-12-26: 일괄 검사의 첫 실행에서 기본 SDK 27.0을 쓰는 시스템 링커가 `arm64e.x1-macos`를 읽지 못해 Rust 확장 링크가 실패했다. `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`를 이 실행에만 지정하니 확장 빌드가 통과했다.
+- 2026-12-26: 엔진이 내려간 사이 외부에서 해제하는 경우도 종단 시험에 넣었다. 시작 화면에서 엔진을 되살리자 수동 새로 고침 없이 정상으로 돌아왔고, Mac 종단 시험 7개가 다시 통과했다.
+- 2026-12-26: Mac 일괄 검사에서 문서·포인터·작업 관리·훅·커밋·템플릿·자료 검사와 앱 단위 시험·타입 검사가 통과했다. 엔진 병렬 시험은 실패했다. 아래 여섯 시험은 Mac에서 따로도 실패했고, 앱 브랜치에서 엔진과 그 시험은 고치지 않았다.
+  - `test_owners`, `test_run_once`, `test_session`: 살아 있는 현재 프로세스의 소유 표시를 죽은 것으로 판정하고, 두 실행의 합계가 메모리 한도를 넘을 때 `SandboxUnavailable`을 내야 하는 두 시험이 예외를 받지 못한다. 현재 소유 표시 구현은 Linux의 `/proc`에서 부팅 ID와 시작 시각을 읽는다.
+  - `test_convert`: 메모리 한도를 넘은 자식을 정리해야 하지만 `/proc`가 없어 `FileNotFoundError`가 난다.
+  - `test_collection_settings`: 키 값에 대한 검사가 가짜 키의 일부인 `private`를 전체 오류에서 찾는다. Mac의 임시 경로 `/private/…`에도 같은 문자열이 있어 검사가 실패한다.
+  - `test_setup_script`: 가짜 Ubuntu 설정에서 저널 경로와 `ROBOFRAMEWORK_COLLECTION_USER`를 기대하지만 Mac에서 후자가 빠진다.
+- Mac에서 재현하는 명령(Python 3.12.15, 위 SDK로 개발 의존성을 설치한 상태):
+
+  ```sh
+  uv run pytest -q \
+    tests/unit/roboframework/isolation/test_owners.py::test_owner_mark_of_this_process_is_alive \
+    tests/unit/roboframework/isolation/test_run_once.py::test_run_reaps_first_and_reserves_memory_with_the_holder \
+    tests/unit/roboframework/isolation/test_session.py::test_opening_reaps_first_and_reserves_memory \
+    tests/unit/roboframework/agents/test_convert.py::test_run_child_limits_memory_and_time \
+    tests/unit/roboframework/services/test_collection_settings.py::test_unusable_secret_store_is_a_value_error_without_the_value \
+    tests/unit/roboframework/services/test_setup_script.py::test_other_folders_and_user_are_filled
+  ```
+- 2026-12-26: 첫 전체 병렬 시험에서는 `test_live_allocation.py::TestChoosePolicy::test_the_last_fold_and_its_fingerprint`를 실행하던 워커의 스택도 나왔다. 이 시험은 단독 실행과 위 여섯 시험에 붙인 직렬 재실행에서 모두 통과했다. 워커 종료는 따로 재현되지 않았다.
+
+### 결정 사항
+- 없음
+
+### 변경 파일
+- `knowledge/semantic/design/Desktop.md`
+- `src/desktop/renderer/App.vue`, `src/desktop/main/app.ts`, `src/desktop/main/pending.ts`
+- `tests/unit/desktop/renderer/App.test.ts`, `tests/unit/desktop/e2e/app.e2e.ts`
+
 ## M3-T5 한국투자증권 모의투자로 매일 자동 매매
 
 - 시작일: 2026-12-24
