@@ -6,7 +6,7 @@
 
 import datetime as dt
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -20,6 +20,7 @@ from roboframework.agents.paths import AGENT_NAMES, AgentPaths
 from roboframework.agents.proposals import (
     PROPOSAL_MAX_BYTES,
     PROPOSING_AGENTS,
+    ProposalKind,
     ProposalQueue,
     proposal_from_record,
 )
@@ -145,12 +146,15 @@ def show_run(paths: AgentPaths, agent: str, number: int) -> dict[str, Any] | Non
 
 
 def agent_status(paths: AgentPaths, settings: AgentSettings, *, now: dt.datetime,
-                 spent: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                 spent: Mapping[str, Any] | None = None, gate_dir: Path | None = None,
+                 others: Sequence[Path] = ()) -> dict[str, Any]:
     """에이전트의 상태: `STOP`인지, 실행기마다 마지막 실행, 기다리는 카드의 수(식이 있는 것과 코드가 필요한 것을
     따로)와 밀림의 문턱, 이번 주 상한을
     쓴 양과 상한, arXiv 받기의 분류마다 상태(다음 기준, 이어 받을 자리, 이어 그친 수, 자리를 버린 수, 다음에 먼저
     받을 분류), 실행기마다 다시 고르지 않는 할 일(`given_up`, 할 일 ID와 실패 수, `revive`로 살림), 살린 기록이 깨진
-    실행기(`revived_broken`), (spent를 주면) `agent.` 무리가 쓴 오늘과 이번 달의 원화(agent_spent).
+    실행기(`revived_broken`), (spent를 주면) `agent.` 무리가 쓴 오늘과 이번 달의 원화(agent_spent), 운용 에이전트가 한
+    일과 학습이 닫힌 까닭(`trade`, trade_status), 제안 실행기가 창을 열지 못한 날(`closed`, closed_summary).
+    gate_dir와 others는 S64 표시의 폴더와 자식이 쓸 수 있는 폴더다(18.9).
 
     @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
     """
@@ -173,7 +177,126 @@ def agent_status(paths: AgentPaths, settings: AgentSettings, *, now: dt.datetime
         "given_up": {agent: given_up_items(paths, agent) for agent in AGENT_NAMES},
         "revived_broken": [agent for agent in AGENT_NAMES if revived_broken(paths, agent)],
         "spent": None if spent is None else dict(spent),
+        "trade": trade_status(paths, settings, now=now, gate_dir=gate_dir, others=others),
+        "closed": closed_summary(paths, now=now),
     }
+
+
+# 운용 시도의 학습이 닫힌 까닭을 쉬운 칸으로(18.12). 때(phase)와 표시의 까닭을 옮긴다.
+# @doc: knowledge/semantic/design/EngineAgents.md#1812-사용자가-보는-운용-에이전트의-상태
+TRAINING_REASONS: Mapping[str, str] = {"off": "trade_agent_off", "gate_missing": "gate_missing",
+                                       "gate_broken": "gate_broken", "rules_only": "layers_not_passed",
+                                       "table": "table_ids_not_ready", "rest": "resting"}
+# 창을 열지 못한 날을 모으는 기간(일).
+# @doc: knowledge/semantic/design/EngineAgents.md#1812-사용자가-보는-운용-에이전트의-상태
+CLOSED_SUMMARY_DAYS = 7
+# 창을 열지 못한 까닭으로 그대로 보이는 것. 그 밖의 글은 `other`로 모은다.
+# @doc: knowledge/semantic/design/EngineAgents.md#1812-사용자가-보는-운용-에이전트의-상태
+CLOSED_REASONS = frozenset({"homework_lock_missing", "homework_lock_unusable", "homework_wanted"})
+
+
+def trade_status(paths: AgentPaths, settings: AgentSettings, *, now: dt.datetime, gate_dir: Path | None = None,
+                 others: Sequence[Path] = ()) -> dict[str, Any]:
+    """운용 에이전트가 한 일과 학습이 닫힌 까닭. `enabled`(설정 `[enable] trade_agent`), `proposals`(운용 시도 제안의
+    수: `total`, `waiting`(표시 없음), `running`(started), `paused`·`left_for_person`(started 가운데 멈춘 것과 사람에게
+    남긴 것), `pauses`(멈춘 수의 합), `done`, `broken`(표시가 깨졌거나 앞날로 튀어 사람이 볼 것), `refused`·`failed`·
+    `expired`(까닭의 앞 낱말마다 수)), `training`(`open`, `reason`(TRAINING_REASONS의 값, 열렸으면 null), `layer1`·`layer2`(`passed`, `not_passed`, `unknown`)). 확인 결과의 수치와 근거는 넣지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1812-사용자가-보는-운용-에이전트의-상태
+    """
+    from roboframework.agents.trade import own_proposals
+    from roboframework.agents.trade_round import (
+        GateProblem,
+        gate_file,
+        read_trade_gate,
+        trade_phase,
+        training_allowed,
+    )
+
+    counts: dict[str, Any] = {"total": 0, "waiting": 0, "running": 0, "paused": 0, "left_for_person": 0,
+                              "pauses": 0, "done": 0, "broken": 0,
+                              "refused": {}, "failed": {}, "expired": {}}
+    broken = {number for agent, number in ProposalQueue(paths).broken_marks(now) if agent == "trade"}
+    counts["broken"] = counts["total"] = sum(_is_allocation(paths, number) for number in broken)
+    for number, proposal, mark in own_proposals(paths):
+        if number in broken or proposal.kind is not ProposalKind.ALLOCATION:
+            continue
+        counts["total"] += 1
+        if mark is None:
+            counts["waiting"] += 1
+            continue
+        state = str(mark.get("state"))
+        counts["pauses"] += int(mark.get("pauses", 0) or 0)
+        if state == "started":
+            counts["running"] += 1
+            started = str(mark.get("reason") or "")
+            counts["paused"] += started.startswith("paused")
+            counts["left_for_person"] += started.startswith("left_for_person")
+        elif state == "done":
+            counts["done"] += 1
+        elif state in ("refused", "failed", "expired"):
+            reason = _reason_code(mark.get("reason"))
+            counts[state][reason] = counts[state].get(reason, 0) + 1
+    path = gate_file(gate_dir, paths.root, others)
+    phase, skip = trade_phase(enabled=settings.trade_agent, gate_path=path, table_finished_on=None, now=now)
+    layers = {"layer1": "unknown", "layer2": "unknown"}
+    try:
+        one, two = read_trade_gate(path, now=now)
+        layers = {"layer1": "passed" if one else "not_passed", "layer2": "passed" if two else "not_passed"}
+    except GateProblem:
+        pass
+    is_open = phase != "skip" and training_allowed(phase)
+    reason = None if is_open else TRAINING_REASONS.get(skip or phase, "closed")
+    return {"enabled": settings.trade_agent, "proposals": counts,
+            "training": {"open": is_open, "reason": reason, **layers}}
+
+
+def _is_allocation(paths: AgentPaths, number: int) -> bool:
+    # 표시가 깨진 제안의 종류. 제안 파일도 깨졌으면 종류를 모르므로 세지 않는다.
+    try:
+        record = read_json(paths.proposals_dir("trade") / f"{number:06d}.json", PROPOSAL_MAX_BYTES)
+        return proposal_from_record(record).kind is ProposalKind.ALLOCATION
+    except (AgentFileError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def _reason_code(reason: object) -> str:
+    # 까닭의 앞 낱말만(`refused: before_training`이면 `before_training`). 실패의 긴 글은 보이지 않는다.
+    text = str(reason or "").strip()
+    if text.startswith("refused:"):
+        text = text[len("refused:"):].strip()
+    code = re.split(r"[\s:]", text, maxsplit=1)[0][:60]
+    return code if re.fullmatch(r"[A-Za-z0-9_.\-]+", code) else "other"
+
+
+def closed_summary(paths: AgentPaths, *, now: dt.datetime) -> dict[str, Any]:
+    """제안 실행기가 숙제 때문에 창을 열지 못한 것(`runs/execute/closed.jsonl`)의 지난 CLOSED_SUMMARY_DAYS일 요약:
+    까닭(CLOSED_REASONS, 그 밖은 `other`)마다 `{"days": 날(KST) 수, "last_at": 마지막 시각}`. 기록이 깨졌으면 `{"broken": true}`.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1812-사용자가-보는-운용-에이전트의-상태
+    """
+    from roboframework.agents.execute import CLOSED_FILE
+
+    try:
+        lines = read_lines(paths.runs_dir("execute") / CLOSED_FILE, _RECORD_MAX_BYTES)
+    except AgentFileError:
+        return {"broken": True}
+    kst = dt.timezone(dt.timedelta(hours=9))
+    since = now - dt.timedelta(days=CLOSED_SUMMARY_DAYS)
+    found: dict[str, dict[str, Any]] = {}
+    for line in lines:
+        try:
+            at = dt.datetime.fromisoformat(str(line.get("at")))
+        except ValueError:
+            continue
+        if at.utcoffset() is None or not since <= at <= now:
+            continue
+        reason = str(line.get("reason"))
+        entry = found.setdefault(reason if reason in CLOSED_REASONS else "other", {"days": set(), "last_at": at})
+        entry["days"].add(at.astimezone(kst).date())
+        entry["last_at"] = max(entry["last_at"], at)
+    return {reason: {"days": len(entry["days"]), "last_at": entry["last_at"].isoformat()}
+            for reason, entry in sorted(found.items())}
 
 
 def agent_spent(now: dt.datetime, environ: Mapping[str, str]) -> dict[str, Any]:

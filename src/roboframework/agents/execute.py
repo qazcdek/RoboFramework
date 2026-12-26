@@ -484,8 +484,6 @@ class SubprocessExecutor:
         refusal = guard.refusal(proposal)
         if refusal is not None:
             raise ProposalFailed(f"refused: {refusal}")
-        if not guard.retrain_free():
-            raise ProposalPaused("retrain_busy", counted=False)
         tag = proposal_tag(proposal)
         if tag in self._paused:  # 이 창에서 이미 멈춘 것은 다음 창에 잇는다(같은 창에서 다시 부르지 않음).
             raise ProposalPaused("window_end", counted=False)
@@ -506,8 +504,14 @@ class SubprocessExecutor:
                     settings_file=self._places.settings_file, data_dir=self._places.data_dir,
                     allocation_dir=folder, screening_dir=self._places.screening_dir, reason=reason_for(proposal),
                     stop_at=guard.stop_at() if training else None)
-                self.children += 1
-                child = self._runner(argv, self._env, (*self._keep, *guard.descriptors()), self._deadline())
+                # 월 재학습의 잠금은 자식을 돌리는 동안에만 쥔다(18.11). 쥐지 못하면 세지 않는 멈춤이다.
+                if not guard.hold_retrain():
+                    raise ProposalPaused("retrain_busy", counted=False)
+                try:
+                    self.children += 1
+                    child = self._runner(argv, self._env, (*self._keep, *guard.descriptors()), self._deadline())
+                finally:
+                    guard.release_retrain()
             found = find_attempt(folder, tag)
             if found is None:
                 if child.killed is None and child.returncode == 0:

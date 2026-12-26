@@ -53,8 +53,13 @@ class AgentRoutes(ModelRoutes):
         @app.get("/v1/agents/status")
         async def status(request: Request) -> Any:
             # 비용 기록의 자리만 넘긴다(자식의 환경에는 키·폴더 변수를 넘기지 않는다). 없으면 쓴 원화가 오류로 보인다.
-            return await self._agents({"view": "status", "llm_dir": os.environ.get("ROBOFRAMEWORK_LLM_DIR", "")},
-                                      request)
+            # S64 표시의 폴더와 폴더 변수들(`ROBOFRAMEWORK_*_DIR`, `TMPDIR`)도 요청에 담는다(학습이 닫힌 까닭을
+            # 보이려고, EngineAgents.md 18.12). 어느 것이 자식이 쓸 수 있는 폴더인지는 자식이 가린다.
+            folders = {name: value for name, value in sorted(os.environ.items())
+                       if value and (name == "TMPDIR" or (name.startswith("ROBOFRAMEWORK_") and name.endswith("_DIR")))}
+            return await self._agents({"view": "status", "llm_dir": os.environ.get("ROBOFRAMEWORK_LLM_DIR", ""),
+                                       "gate_dir": os.environ.get("ROBOFRAMEWORK_TRADE_GATE_DIR", ""),
+                                       "child_dirs": folders}, request)
 
         @app.get("/v1/agents/cards")
         async def cards(request: Request) -> Any:

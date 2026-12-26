@@ -66,9 +66,11 @@ _APPROVAL_KEY = re.compile(r"[A-Za-z0-9._~+/=:-]{8,512}")
 # 접속키 거절로 보는 등록 응답(공식 문서에서 찾지 못했고 실측 글에서 본 것).
 _REFUSED_KEY_CODE = "OPSP0011"
 _REFUSED_KEY_TEXT = "invalid approval"
-# 거절된 접속키를 객체 하나(하루)가 새로 받는 한도와, 거듭 거절된 뒤의 쉼.
-_MAX_KEY_RENEWALS = 3
+# 거절된 접속키를 빠르게 새로 받는 수와 거듭 거절된 뒤의 쉼, 그 수를 다 쓴 뒤의 쉼, 객체 하나(하루)가 받는 키의 한도.
+_QUICK_KEY_RENEWALS = 3
 _REFUSED_KEY_WAIT = timedelta(minutes=10)
+_SLOW_KEY_WAIT = timedelta(minutes=60)
+_MAX_KEYS_ISSUED = 12
 # 성공 답 뒤 이만큼 이어진 연결이 끊겨야 연이은 실패와 거절의 횟수를 0으로 되돌린다.
 _ALIVE_RESET = timedelta(minutes=1)
 _MAX_SUBSCRIPTIONS = 41
@@ -246,9 +248,10 @@ class KisRealtimeClient:
         # 붙은 뒤 처음 성공 답(시세나 등록 성공)을 받은 때.
         self._alive_since: datetime | None = None
         self._subscriptions: dict[tuple[RealtimeChannel, str], None] = {}
-        # 이어진 접속키 거절의 수, 거절로 새로 받기로 한 수(되돌리지 않음), 포기한 뒤 늘 다시 낼 실패.
+        # 이어진 접속키 거절의 수, 거절로 새로 받기로 한 수와 받은 키의 수(되돌리지 않음), 그만둔 뒤 늘 다시 낼 실패.
         self._key_refusals = 0
         self._key_renewals = 0
+        self._keys_issued = 0
         self._refused: KisApiError | None = None
 
     @classmethod
@@ -325,10 +328,10 @@ class KisRealtimeClient:
         if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout < 0:
             raise ValueError("timeout must be a non-negative number of seconds")
         if self._refused is not None:
-            # 새로 받기의 한도를 다 썼다. 더 받지 않고, 부르는 쪽이 자주 부르지 않게 다음 때만 미룬다.
+            # 하루에 받을 키를 다 썼다. 더 받지 않고, 부르는 쪽이 자주 부르지 않게 다음 때만 미룬다.
             now = self._now()
             if self._retry_at is None or self._retry_at <= now:
-                self._retry_at = now + _REFUSED_KEY_WAIT
+                self._retry_at = now + _SLOW_KEY_WAIT
             self._sleep(float(timeout))
             raise self._refused.with_traceback(None)
         if self._connection is None:
@@ -519,16 +522,20 @@ class KisRealtimeClient:
         )
 
     def _key_refused(self) -> NoReturn:
-        """접속키가 거절되었다. 키를 버리고, 처음이면 바로, 거듭이면 쉰 뒤 새로 받게 한다. 한도를 넘으면 포기한다."""
+        """접속키가 거절되었다. 키를 버리고 새로 받을 때를 정한다: 처음이면 바로, 거듭이면 10분 뒤, 빠른 다시 받기를
+        다 썼으면 60분 뒤. 하루에 받을 키를 다 썼으면 그만둔다."""
         # 거절 글에 키가 들어 있을 수 있어 글은 쓰지 않는다.
         self._approval_key, self._approval_at = None, None
         self.close()
         now = self._now()
         self._end_alive(now)
         self._key_refusals += 1
-        gives_up = self._key_renewals >= _MAX_KEY_RENEWALS
+        gives_up = self._keys_issued >= _MAX_KEYS_ISSUED
+        slow = gives_up or self._key_renewals >= _QUICK_KEY_RENEWALS
         if gives_up:
-            text, wait = "refused again; not issuing another", _REFUSED_KEY_WAIT
+            text, wait = "refused again; not issuing another", _SLOW_KEY_WAIT
+        elif slow:
+            text, wait = "refused again; a new one is issued in an hour", _SLOW_KEY_WAIT
         elif self._key_refusals == 1:
             text, wait = "refused; a new one is issued on the next receive", timedelta(0)
         else:
@@ -539,15 +546,15 @@ class KisRealtimeClient:
         self._retry_at, self._last_error = now + wait, error
         if gives_up:
             self._refused = error
-            _LOG.error("realtime approval key was %s", text)
         else:
             self._key_renewals += 1
-            _LOG.warning(
-                "realtime approval key was %s (%d of %d)",
-                text,
-                self._key_renewals,
-                _MAX_KEY_RENEWALS,
-            )
+        _LOG.log(
+            logging.ERROR if slow else logging.WARNING,
+            "realtime approval key was %s (%d of %d keys issued)",
+            text,
+            self._keys_issued,
+            _MAX_KEYS_ISSUED,
+        )
         raise error
 
     def _feed(self, text: str) -> tuple[RealtimeEvent, ...]:
@@ -619,6 +626,7 @@ class KisRealtimeClient:
                 "approval response has a malformed approval_key", kind=FailureKind.MALFORMED
             )
         self._approval_key, self._approval_at = key.strip(), now
+        self._keys_issued += 1
         _LOG.info("issued a realtime approval key")
         return self._approval_key
 

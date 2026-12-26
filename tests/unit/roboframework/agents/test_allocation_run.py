@@ -19,6 +19,7 @@ from roboframework.agents.allocation_run import (
     RETRAIN_LOCK_NAME,
     round_seconds,
 )
+from roboframework.agents.errors import AgentFileError
 from roboframework.agents.execute import ChildResult, ExecutePlaces, execute_once
 from roboframework.agents.proposals import (
     MAX_PAUSES,
@@ -202,9 +203,21 @@ def test_grpo_pauses_at_the_window_end_and_resumes_next_window(paths: AgentPaths
     assert ProposalQueue(paths).week_usage(NIGHT).allocations == 1
 
 
+def _retrain_held(lock_path: Path) -> bool:
+    probe = os.open(lock_path, os.O_RDWR)
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(probe)
+    return False
+
+
 def test_retrain_lock_and_pause_cap(paths: AgentPaths, places: ExecutePlaces, monkeypatch: pytest.MonkeyPatch) -> None:
     """월 재학습이 잠금(`<기록 폴더>/../retrain/retrain.lock`)을 쥐고 있으면 새 운용 시도는 시작하지 않고(표시 없음),
-    멈춰 둔 것은 부르지 않은 채 멈춘 수를 늘리지 않는다. 멈춘 수가 MAX_PAUSES를 넘으면 `failed`다.
+    멈춰 둔 것은 자식을 부르지 않은 채 멈춘 수를 늘리지 않는다. 멈춘 수가 MAX_PAUSES에 이르면 다음에는 부르지 않고
+    `failed`다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
     """
@@ -219,15 +232,54 @@ def test_retrain_lock_and_pause_cap(paths: AgentPaths, places: ExecutePlaces, mo
     queue = ProposalQueue(paths)
     fresh = _submit(paths, _setting())
     paused = _submit(paths, _setting("grpo"))
-    queue.write_mark("trade", paused, MarkState.STARTED, at=NIGHT, kind="allocation", pauses=MAX_PAUSES)
+    queue.write_mark("trade", paused, MarkState.STARTED, at=NIGHT, kind="allocation", pauses=MAX_PAUSES - 1)
     fake = FakeAllocate(["pause"])
     _execute(paths, places, fake)
     assert fake.calls == [] and queue.mark("trade", fresh) is None
-    assert queue.mark("trade", paused)["pauses"] == MAX_PAUSES and queue.mark("trade", paused)["state"] == "started"
+    assert queue.mark("trade", paused)["pauses"] == MAX_PAUSES - 1 and queue.mark("trade", paused)["state"] == "started"
     os.close(held)
-    _execute(paths, places, fake)
+    _execute(paths, places, fake)  # 멈춘 것이 다시 멈추고, 새 제안(fresh)이 끝난다.
+    assert len(fake.calls) == 2 and queue.mark("trade", paused)["pauses"] == MAX_PAUSES
+    assert queue.mark("trade", paused)["state"] == "started" and queue.mark("trade", fresh)["state"] == "done"
+    _execute(paths, places, fake, moment=NIGHT + dt.timedelta(days=1))
+    assert len(fake.calls) == 2  # MAX_PAUSES에 이른 것은 부르지 않는다.
     assert queue.mark("trade", paused)["state"] == MarkState.FAILED
     assert queue.mark("trade", paused)["reason"] == "too_many_pauses"
+
+
+def test_pause_is_counted_even_if_the_executor_dies(paths: AgentPaths, places: ExecutePlaces,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """운용 시도는 부르기 전에 멈춘 수를 미리 센다. 실행기가 자식을 도는 중에 죽어도 그 수가 남아, 죽음이 되풀이돼도
+    MAX_PAUSES를 넘겨 돌지 않는다. 재학습의 잠금은 자식이 도는 동안에만 쥐고, 고르기만 하거나 끝난 뒤에는 쥐지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    from roboframework.agents import trade_round
+
+    monkeypatch.setattr(trade_round, "training_allowed", lambda phase: True)
+    lock_path = places.journal_dir.parent / "retrain" / RETRAIN_LOCK_NAME
+    queue = ProposalQueue(paths)
+    number = _submit(paths, _setting("grpo"))
+    seen: list[bool] = []
+
+    def dies(argv, env, fds, deadline):
+        seen.append(_retrain_held(lock_path))
+        raise KeyboardInterrupt  # 실행기가 죽음(예외로 잡히지 않음)
+
+    for _ in range(MAX_PAUSES):
+        with pytest.raises(KeyboardInterrupt):
+            _execute(paths, places, dies)
+        assert not _retrain_held(lock_path)
+    assert seen == [True] * MAX_PAUSES
+    assert queue.mark("trade", number)["pauses"] == MAX_PAUSES
+    _execute(paths, places, dies)
+    assert len(seen) == MAX_PAUSES and queue.mark("trade", number)["reason"] == "too_many_pauses"
+
+    simple = _submit(paths, _setting(), prediction=34)
+    fake = FakeAllocate()
+    _execute(paths, places, fake)
+    assert queue.mark("trade", simple)["state"] == MarkState.DONE and "pauses" not in queue.mark("trade", simple)
+    assert not _retrain_held(lock_path)
 
 
 def test_gate_folder_that_children_can_write_is_missing(tmp_path: Path) -> None:
@@ -249,3 +301,91 @@ def test_gate_folder_that_children_can_write_is_missing(tmp_path: Path) -> None:
     assert gate_file(temporary / "gate", agents, others) is None
     assert gate_file(tmp_path / "research", agents, others) is None
     assert gate_file(tmp_path / "ledgers", agents, others) == tmp_path / "ledgers" / TRADE_GATE_FILE
+
+
+def test_status_shows_what_the_trade_agent_did(paths: AgentPaths, places: ExecutePlaces, tmp_path: Path) -> None:
+    """`agent_status`의 `trade`는 운용 시도 제안의 수와 상태, 거절의 까닭, 학습이 닫힌 까닭(층 관문은 통과 여부만,
+    확인의 근거는 넣지 않음)을 보이고, `closed`는 창을 열지 못한 날을 까닭마다 모은다. 앞 칸은 그대로다. API의 자식은
+    요청에 담긴 표시의 폴더를 쓰고, 자식이 쓸 수 있는 폴더와 겹치면 없는 것으로 본다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1812-사용자가-보는-운용-에이전트의-상태
+    """
+    from roboframework.agents.execute import CLOSED_FILE
+    from roboframework.agents.journal import agent_status
+    from roboframework.api.agents_worker import run_worker
+
+    settings = AgentSettings(trade_agent=True)
+    shown = agent_status(paths, settings, now=NIGHT)
+    assert {"stopped", "cards", "week", "arxiv", "given_up", "spent"} <= set(shown)
+    assert shown["trade"] == {"enabled": True, "training": {"open": False, "reason": "gate_missing",
+                                                            "layer1": "unknown", "layer2": "unknown"},
+                              "proposals": {"total": 0, "waiting": 0, "running": 0, "paused": 0,
+                                            "left_for_person": 0, "pauses": 0, "done": 0, "broken": 0,
+                                            "refused": {},
+                                            "failed": {}, "expired": {}}}
+    assert shown["closed"] == {}
+    assert agent_status(paths, AgentSettings(), now=NIGHT)["trade"]["training"]["reason"] == "trade_agent_off"
+
+    _submit(paths, _setting("grpo"))
+    _submit(paths, _setting())
+    _submit(paths, _setting("grpo", {"rounds": "500"}))
+    gate_dir = tmp_path / "ledgers"
+    gate_dir.mkdir()
+    (gate_dir / TRADE_GATE_FILE).write_text(json.dumps({
+        "format": "roboframework.trade-gate", "format_version": 1, "checked_at": "2027-01-05T09:00:00+09:00",
+        "layer1": {"passed": True, "evidence": "attempt 40, excess 0.031"},
+        "layer2": {"passed": False, "evidence": "attempt 41"}}))
+    _execute(paths, places, FakeAllocate(), gate=gate_dir)
+    _submit(paths, _setting(), prediction=34)
+    closed = paths.runs_dir("execute") / CLOSED_FILE
+    closed.write_text("".join(json.dumps({"at": at, "reason": reason}) + "\n" for at, reason in (
+        ("2027-01-04T22:00:00+09:00", "homework_wanted"), ("2027-01-05T22:00:00+09:00", "homework_wanted"),
+        ("2027-01-05T23:00:00+09:00", "homework_wanted"), ("2026-12-01T22:00:00+09:00", "homework_lock_missing"),
+        ("2027-01-03T22:00:00+09:00", "Traceback /home/x"), ("2027-01-04T21:00:00+09:00", None))))
+
+    shown = agent_status(paths, settings, now=NIGHT, gate_dir=gate_dir)
+    trade = shown["trade"]
+    assert trade["proposals"] == {"total": 4, "waiting": 1, "running": 0, "paused": 0, "left_for_person": 0,
+                                  "pauses": 0, "done": 1, "broken": 0, "refused": {"before_training": 1, "too_long": 1},
+                                  "failed": {}, "expired": {}}
+    assert trade["training"] == {"open": False, "reason": "layers_not_passed", "layer1": "passed",
+                                 "layer2": "not_passed"}
+    assert "evidence" not in json.dumps(trade) and "0.031" not in json.dumps(trade)
+    assert shown["closed"] == {"homework_wanted": {"days": 2, "last_at": "2027-01-05T23:00:00+09:00"},
+                               "other": {"days": 2, "last_at": "2027-01-04T21:00:00+09:00"}}
+
+    # 자식은 지금 시계로 읽으므로 앞날의 `checked_at`을 깨진 것으로 본다. 지난 시각으로 다시 쓴다.
+    gate = json.loads((gate_dir / TRADE_GATE_FILE).read_text())
+    (gate_dir / TRADE_GATE_FILE).write_text(json.dumps({**gate, "checked_at": "2020-01-01T09:00:00+09:00"}))
+    request = {"view": "status", "root": str(paths.root), "check_env": {}, "gate_dir": str(gate_dir)}
+    result = run_worker(request)
+    # 설정 파일이 없어 꺼짐이 기본이다. 층 관문은 그래도 읽어 보인다.
+    assert result["ok"] is True and result["result"]["trade"]["training"] == {
+        "open": False, "reason": "trade_agent_off", "layer1": "passed", "layer2": "not_passed"}
+    hidden = run_worker({**request, "child_dirs": {"ROBOFRAMEWORK_JOURNAL_DIR": str(tmp_path)}})
+    assert hidden["result"]["trade"]["training"]["layer1"] == "unknown"
+
+
+def test_status_counts_broken_marks(paths: AgentPaths) -> None:
+    """표시가 깨진 운용 시도 제안(음수 `pauses`, 읽을 수 없는 JSON, 앞날로 튄 시각)은 `broken`에만 세고 `total`에 든다.
+    제안 파일까지 깨졌으면 세지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1812-사용자가-보는-운용-에이전트의-상태
+    """
+    from roboframework.agents.journal import agent_status
+
+    queue = ProposalQueue(paths)
+    negative, garbled, future, lost, good = (_submit(paths, _setting(), prediction=30 + item) for item in range(5))
+    queue.write_mark("trade", negative, MarkState.STARTED, at=NIGHT, kind="allocation", pauses=-1)
+    queue.write_mark("trade", future, MarkState.DONE, at=NIGHT + dt.timedelta(days=30), kind="allocation")
+    queue.write_mark("trade", good, MarkState.STARTED, at=NIGHT, kind="allocation", pauses=2)
+    folder = paths.proposals_dir("trade")
+    (folder / f"{garbled:06d}.mark.json").write_text("{")
+    (folder / f"{lost:06d}.mark.json").write_text("{")
+    (folder / f"{lost:06d}.json").write_text("{")
+    with pytest.raises(AgentFileError):
+        queue.mark("trade", negative)
+
+    counts = agent_status(paths, AgentSettings(trade_agent=True), now=NIGHT)["trade"]["proposals"]
+    assert counts == {"total": 4, "waiting": 0, "running": 1, "paused": 0, "left_for_person": 0, "pauses": 2,
+                      "done": 0, "broken": 3, "refused": {}, "failed": {}, "expired": {}}

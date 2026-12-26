@@ -1470,9 +1470,9 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 | 무엇을 | 지금 운용하는 설정 그대로 새 시세로 다시 배움 | 새 설정과 묶음을 찾음 |
 | 시도로 세나 | 아니다(설정 ID가 같음) | 제안마다 운용 시도 하나 |
 | 누가 | 믿는 코드와 사람의 확인 | 제안 실행기 |
-| 운용에 닿나 | 닿는다(사람의 확인 뒤) | 닿지 않는다(추천만) |
+| 운용에 닿나 | 닿는다(켜 두면 검증에서 이긴 것이 모의 계좌에 저절로, 실전에는 사람이 버튼을 누를 때만) | 닿지 않는다(추천만) |
 
-- 다시 학습하는 날에는 그 일이 먼저다. 제안 실행기는 그 일의 잠금(M6-T4가 정함)을 쥘 수 없으면 운용 시도를 시작하지 않는다.
+- 다시 학습하는 날에는 그 일이 먼저다. 제안 실행기는 그 일의 잠금(`retrain.lock`, 18.11)을 쥘 수 없으면 운용 시도를 시작하지 않는다. 한 달의 차례, 잠금의 차례, 견줌과 갈아 끼우기는 [한 달마다의 다시 학습 설계](EngineRetrain.md)에 있다.
 - 다시 배운 정책의 성적은 에이전트에게 보이지 않는다.
 - 에이전트가 찾은 설정이 운용으로 가는 길은 추천 → 사람의 두 구간 시험 → 사람의 `deploy-policy`뿐이다.
 
@@ -1595,11 +1595,40 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 - **파일과 거절.** 제안 파일은 [allocation_parts](../../../src/roboframework/agents/allocation_run.py#allocation_parts)가 읽는 `{"prediction", "setting"}`이다. [allocation_refusal](../../../src/roboframework/agents/allocation_run.py#allocation_refusal)이 돌리지 않을 까닭을 준다: `not_allocation`(모양), `not_a_setting`(지금의 읽기 함수가 받지 않음), `too_long`(18.5의 어림이 40시간 넘음), `before_training`(`grpo`인데 S64의 때가 학습을 허락하지 않음, [is_training](../../../src/roboframework/agents/allocation_run.py#is_training)), `trade_agent_off`(켜 둔 동안 started가 된 것을 끈 뒤). 실행 앞에 [close_refused](../../../src/roboframework/agents/allocation_run.py#close_refused)가 표시가 없는 것을 started 앞에 `refused`로 닫는다(한 주의 셈에 들지 않음). started인 것은 executor가 `failed`로 닫는다.
 - **차례와 창.** 검사와 `run` 뒤, 맨 끝에 번호 차례로 둔다([proposal_order](../../../src/roboframework/agents/execute.py#proposal_order)의 `allocations`). 한 창에서 검사와 `run`이 먼저다. 창에 들어야 하는 것은 한 걸음([round_seconds](../../../src/roboframework/agents/allocation_run.py#round_seconds)): 학습이 없는 시도는 시도 전체(0.2시간), `grpo`는 한 바퀴(18.5의 어림 ÷ (rounds × folds))다([allocation_fits](../../../src/roboframework/agents/allocation_run.py#allocation_fits)). 그래서 40시간의 시도도 창마다 바퀴 단위로 나눠 돈다(16.5의 "끝날 어림이 창 안"의 예외).
 - **명령.** [allocation_command](../../../src/roboframework/agents/allocation_run.py#allocation_command): `sys.executable -m roboframework.experiments allocate <예측 번호> <설정 파일> --data-dir --journal-dir --settings --screening-dir --allocation-dir <기록 폴더>/../allocations --reason <이유와 지문> --proposed-by agent.trade`, `grpo`면 `--stop-at <창의 끝>`. 홀드아웃·확인·장치를 넘길 길이 없다. 같은 시도를 두 번 돌리지 않는 길(지문, 같은 성공)은 16.5와 같고 운용 시도 기록 폴더에서 찾는다. 결과는 [ALLOCATION_RESULT_FIELDS](../../../src/roboframework/agents/allocation_run.py#ALLOCATION_RESULT_FIELDS)(`kind`, `allocation`, `status`, `quarter`, `setting_id`, `rule`, `summary`)만 옮긴다([allocation_result](../../../src/roboframework/agents/allocation_run.py#allocation_result)).
-- **멈추고 잇기.** `grpo` 시도가 바퀴 사이에서 멈춰 [EXIT_PAUSED](../../../src/roboframework/agents/allocation_run.py#EXIT_PAUSED)(3)로 끝나거나 창의 끝에서 끊기면(`overrun`) 기록이 끝나지 않은 채 [ProposalPaused](../../../src/roboframework/agents/proposals.py#ProposalPaused)다. 표시는 started로 두고 시도 수(`attempts`)는 늘지 않으며 멈춘 수(`pauses`, 운용 시도의 표시에만 있는 칸)가 하나 는다. 같은 창에서는 다시 부르지 않고, 다음 창에 같은 명령을 부르면 `allocate`가 같은 ID의 끝나지 않은 시도를 `latest/`부터 잇는다(Experiments.md 5.5). 멈춘 수가 [MAX_PAUSES](../../../src/roboframework/agents/proposals.py#MAX_PAUSES)(30)를 넘으면 `failed`(`too_many_pauses`)다. 학습이 없는 시도가 끝나지 않은 채 남으면 16.5와 같이 사람에게 남긴다.
-- **월 재학습(M6-T4)과의 잠금.** [hold_retrain_lock](../../../src/roboframework/agents/allocation_run.py#hold_retrain_lock)이 `<기록 폴더>/../retrain/`[RETRAIN_LOCK_NAME](../../../src/roboframework/agents/allocation_run.py#RETRAIN_LOCK_NAME)(`retrain.lock`)을 운용 시도를 처음 시작하려 할 때 기다리지 않고 쥔다(폴더와 파일이 없으면 만듦, 링크면 쥐지 않음). 쥐면 실행이 끝날 때까지 쥐고 자식에게 물려준다. 쥐지 못하면 새 운용 시도는 시작하지 않고(표시 없음), 멈춰 둔 것은 부르지 않은 채 멈춘 수를 늘리지 않는다(`retrain_busy`). 검사와 `run`은 그대로 돈다. **이름과 자리는 M6-T4에 바라는 것이다:** 다시 배우는 동안 같은 파일에 배타 `flock`을 쥔다. `compute.lock`(숙제와 실행기, 16.6)과는 다른 잠금이다. 실행기는 둘을 다 쥔 뒤에만 운용 시도를 돌린다.
+- **멈추고 잇기.** `grpo` 시도가 바퀴 사이에서 멈춰 [EXIT_PAUSED](../../../src/roboframework/agents/allocation_run.py#EXIT_PAUSED)(3)로 끝나거나 창의 끝에서 끊기면(`overrun`) 기록이 끝나지 않은 채 [ProposalPaused](../../../src/roboframework/agents/proposals.py#ProposalPaused)다. 표시는 started로 두고 시도 수(`attempts`)는 늘지 않으며 멈춘 수(`pauses`, 운용 시도의 표시에만 있는 칸, 0 이상의 정수가 아니면 깨진 표시)가 하나 는다. 같은 실행에서는 다시 부르지 않고(제안 실행기가 이 실행에서 멈춘 제안을 기억함), 다음 창에 같은 명령을 부르면 `allocate`가 같은 ID의 끝나지 않은 시도를 `latest/`부터 잇는다(Experiments.md 5.5).
+  - **멈춘 수는 부르기 전에 센다.** 실행기는 운용 시도를 부르기 바로 앞에 표시를 started(`running`)로, 멈춘 수를 하나 더해 먼저 적는다. 그래서 실행기가 자식을 도는 중에 죽어도(전원, 강제 종료) 그 한 번이 남고, 죽음이 되풀이돼도 끝없이 다시 돌지 않는다. 멈추지 않고 끝나거나 세지 않는 멈춤(`retrain_busy`)이면 앞의 수로 되돌려 적는다(칸이 없던 표시는 없이).
+  - 멈춘 수가 이미 [MAX_PAUSES](../../../src/roboframework/agents/proposals.py#MAX_PAUSES)(30)이면 다음에는 부르지 않고 `failed`(`too_many_pauses`)다. 학습이 없는 시도가 끝나지 않은 채 남으면 16.5와 같이 사람에게 남긴다.
+- **월 재학습(M6-T4)과의 잠금.** [hold_retrain_lock](../../../src/roboframework/agents/allocation_run.py#hold_retrain_lock)이 `<기록 폴더>/../retrain/`[RETRAIN_LOCK_NAME](../../../src/roboframework/agents/allocation_run.py#RETRAIN_LOCK_NAME)(`retrain.lock`)을 운용 시도의 자식을 실제로 돌리기 바로 앞에 기다리지 않고 쥔다(폴더와 파일이 없으면 만듦, 링크면 쥐지 않음). 쥐면 그 자식에게 물려주고 자식이 끝나면 곧 놓는다. 고르기만 하거나 기록에 이미 끝난 시도가 있어 자식을 부르지 않으면 쥐지 않는다. 고를 때는 쥐어 보고 곧 놓아 비었는지만 본다([AllocationGuard](../../../src/roboframework/agents/allocation_run.py#AllocationGuard)의 `retrain_free`, `hold_retrain`). 쥐지 못하면 새 운용 시도는 시작하지 않고(표시 없음), 멈춰 둔 것은 자식을 부르지 않은 채 멈춘 수를 늘리지 않는다(`retrain_busy`). 검사와 `run`은 그대로 돈다. **이름과 자리는 M6-T4에 바라는 것이다:** 다시 배우는 동안 같은 파일에 배타 `flock`을 쥔다. `compute.lock`(숙제와 실행기, 16.6)과는 다른 잠금이다. 실행기는 둘을 다 쥔 동안에만 운용 시도의 자식을 돌린다.
 - **진짜 명령에 바라는 것(experiments).**
   - 이름과 인자는 위의 명령이다. 지금 없는 것은 `--stop-at <시각>` 하나다. 바퀴를 마칠 때마다 다음 바퀴가 그 시각 안에 끝나지 않을 것 같으면 기록을 끝내지 않고 종료 코드 3으로 끝낸다. 그것이 들기 전에는 실행기가 창의 끝(넘김 30분)에서 끊으며, 끊긴 것도 멈춤으로 보고 잇는다. 지금은 `grpo`가 늘 닫히므로 쓰이지 않는다.
   - 종료 코드: 0 끝남(같은 시도가 이미 성공했으면 그 시도를 찍음), 1 실패로 적힘, 2 읽기 검사의 거절(시도로 세지 않음), 3 멈춤(기록은 끝나지 않음).
   - 다시 부르면 같은 ID의 끝나지 않은 GRPO 시도를 `folds/<번호>/rounds.jsonl`과 `latest/`부터 잇는다(지금 있음).
 - **단계 2에 바라는 칸(experiments의 결과 칸, 이름만).** 평가 보기의 `trials`(18.2)를 쓰려면 운용 시도의 `result.json`에 이것이 있어야 한다: `walk_forward`(시험 구간마다 `start`, `end`, `excess_vs_rules`, `excess_vs_equal`), `mean_excess`, `excess_error`, `seed_spread`(씨앗 셋의 차이), `exploration`(`entropy_end`, `closed`), `rounds_done`, `stopped_early`, `proposed_by`(`table`이면 숨김). 지금 이름은 바라는 것이고, experiments가 정하면 그 이름을 따른다.
-- **시험**([agents/test_allocation_run](../../../tests/unit/roboframework/agents/test_allocation_run.py), 가짜 `allocate`만): 끄면 앞과 같음, 학습이 없는 시도는 정해진 인자로 한 번(다시 돌려도 자식 없음), `before_training`과 `too_long`은 자식 없이 닫히고 셈에 들지 않음, (학습을 허락한 것으로 바꿔) `--stop-at`이 창의 끝이고 멈추면 started·시도 수 0·멈춘 수 1이며 다음 창에 이어 끝나고 기록은 하나, 재학습이 잠금을 쥐면 새것은 시작하지 않고 멈춘 수는 그대로, 멈춘 수 상한, 자식이 쓸 수 있는 폴더의 표시는 없는 것.
+- **시험**([agents/test_allocation_run](../../../tests/unit/roboframework/agents/test_allocation_run.py), 가짜 `allocate`만): 끄면 앞과 같음, 학습이 없는 시도는 정해진 인자로 한 번(다시 돌려도 자식 없음), `before_training`과 `too_long`은 자식 없이 닫히고 셈에 들지 않음, (학습을 허락한 것으로 바꿔) `--stop-at`이 창의 끝이고 멈추면 started·시도 수 0·멈춘 수 1이며 다음 창에 이어 끝나고 기록은 하나, 재학습이 잠금을 쥐면 새것은 시작하지 않고 멈춘 수는 그대로, 멈춘 수 상한, 실행기가 자식을 도는 중에 죽어도 멈춘 수가 남아 상한이 지켜짐과 재학습의 잠금은 자식이 도는 동안에만 쥠, 자식이 쓸 수 있는 폴더의 표시는 없는 것.
+
+### 18.12 사용자가 보는 운용 에이전트의 상태
+
+사용자가 운용 에이전트가 한 일과 학습이 왜 닫혀 있는지를 언제든 앱(엔진 API의 `GET /v1/agents/status`, [EngineApi.md 2.26](EngineApi.md#226-에이전트))과 명령줄 `status`로 본다. [agent_status](../../../src/roboframework/agents/journal.py#agent_status)는 앞 판의 칸을 그대로 두고 `trade`와 `closed`의 두 칸만 더한다. 칸이 없는 옛 답을 읽는 화면은 두 칸이 없으면 보이지 않으면 된다.
+
+- **`trade`**([trade_status](../../../src/roboframework/agents/journal.py#trade_status)). 모양은 `{"enabled", "proposals": {"total", "waiting", "running", "paused", "left_for_person", "pauses", "done", "broken", "refused": {<까닭>: 수}, "failed": {<까닭>: 수}, "expired": {<까닭>: 수}}, "training": {"open", "reason", "layer1", "layer2"}}`다.
+  - `enabled`: 설정 `[enable] trade_agent`.
+  - `proposals`: 운용 에이전트가 낸 운용 시도 제안(`allocation`)만 센다. 처리 표시가 없으면 `waiting`, `started`면 `running`이다. `running` 가운데 멈춘 것(`paused: …`)이 `paused`, 사람에게 남긴 것이 `left_for_person`이다. `pauses`는 멈춘 수(18.11)의 합이다. 닫힌 것은 상태마다 까닭의 앞 낱말로 센다(`refused: before_training`은 `before_training`). 실패의 긴 글은 넣지 않는다. 앞 낱말이 영문·숫자·`_.-`가 아니면 `other`다. `broken`은 처리 표시가 깨졌거나 앞날로 튄(13.5의 `broken_marks`) 제안의 수다. 돌리지 않고 사람이 볼 것이라 다른 상태에는 세지 않고 `total`에는 넣는다. 제안 파일까지 깨진 것은 종류를 알 수 없어 어디에도 세지 않는다.
+  - `training.open`: 지금 `grpo` 시도를 시작해도 되는가(18.9의 `trade_phase`와 `training_allowed`, 실행기와 같은 셈).
+  - `training.reason`: 닫혔으면 쉬운 까닭이고 열렸으면 `null`이다. 까닭은 [TRAINING_REASONS](../../../src/roboframework/agents/journal.py#TRAINING_REASONS)로 옮긴다.
+    - `trade_agent_off`: 꺼짐.
+    - `gate_missing`: S64 표시가 없거나, 표시의 폴더가 자식이 쓸 수 있는 폴더와 겹침(18.9).
+    - `gate_broken`: 표시가 깨짐.
+    - `layers_not_passed`: 1층과 2층이 모두 통과하지 않음.
+    - `table_ids_not_ready`: 표의 ID가 아직 들지 않음(`TABLE_IDS_READY`).
+    - `resting`: 표가 끝난 다음 분기의 첫날 앞.
+  - `training.layer1`, `training.layer2`: 표시에서 읽은 층 관문이다. `passed`, `not_passed`이고, 읽을 수 없으면 `unknown`이다. 확인 결과의 수치와 근거(`evidence`)는 넣지 않는다.
+  - 표시의 폴더는 명령줄이면 `ROBOFRAMEWORK_TRADE_GATE_DIR`에서 온다. 엔진 API면 API가 자기 환경의 그 변수와 폴더 변수들(`ROBOFRAMEWORK_*_DIR`, `TMPDIR`)을 요청에 담아 자식에게 넘긴다. 자식은 [child_dirs](../../../src/roboframework/agents/trade_round.py#child_dirs)로 자식이 쓸 수 있는 폴더를 가린다. API 프로세스는 `roboframework.agents`를 올리지 않는다.
+- **`closed`**([closed_summary](../../../src/roboframework/agents/journal.py#closed_summary)). 제안 실행기가 숙제 때문에 창을 열지 못한 기록(`runs/execute/closed.jsonl`, 16.5)을 지난 [CLOSED_SUMMARY_DAYS](../../../src/roboframework/agents/journal.py#CLOSED_SUMMARY_DAYS)일만 모은다. 모양은 `{<까닭>: {"days": 날(KST) 수, "last_at": 마지막 시각}}`이고, 까닭은 [CLOSED_REASONS](../../../src/roboframework/agents/journal.py#CLOSED_REASONS)의 셋(`homework_lock_missing`, `homework_lock_unusable`, `homework_wanted`)이다. 그 밖의 글은 그대로 내보내지 않고 `other` 하나로 모은다. 기록이 깨졌으면 `{"broken": true}`다.
+- **시험**([test_status_shows_what_the_trade_agent_did](../../../tests/unit/roboframework/agents/test_allocation_run.py#test_status_shows_what_the_trade_agent_did)). 다음을 확인한다.
+  - 앞 칸이 그대로 있다.
+  - 표시가 없을 때와 꺼졌을 때의 까닭이 맞다.
+  - 거절의 까닭마다 수가 맞다.
+  - 층 관문은 통과 여부만 보이고 근거의 수치는 보이지 않는다.
+  - 창을 열지 못한 날의 요약이 맞고, 정한 셋 밖의 까닭은 `other`로 모인다.
+  - 표시가 깨진 제안과 앞날로 튄 제안은 `broken`에만 센다. 음수 `pauses`는 깨진 표시다([test_status_counts_broken_marks](../../../tests/unit/roboframework/agents/test_allocation_run.py#test_status_counts_broken_marks)).
+  - API 자식이 요청의 표시 폴더를 쓴다. 겹치는 폴더면 `unknown`이다.

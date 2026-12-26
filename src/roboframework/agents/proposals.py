@@ -423,6 +423,7 @@ class ProposalQueue:
                 or not isinstance(content.get("was_started", False), bool) \
                 or not isinstance(content.get("result") or {}, dict) \
                 or isinstance(content.get("pauses", 0), bool) or not isinstance(content.get("pauses", 0), int) \
+                or content.get("pauses", 0) < 0 \
                 or not all(isinstance(value, int) for value in (content.get("sources") or {}).values()):
             raise AgentFileError(f"mark {agent}/{number:06d} is broken")
         return content
@@ -576,6 +577,7 @@ class ProposalRunner:
     def __init__(self, queue: ProposalQueue, settings: AgentSettings) -> None:
         self._queue = queue
         self._settings = settings
+        self._paused: set[tuple[str, int]] = set()  # 이 실행에서 멈춘 제안(같은 실행에서 다시 부르지 않음)
 
     def run_once(
         self,
@@ -732,6 +734,19 @@ class ProposalRunner:
             self._queue.write_mark(item.agent, item.number, MarkState.REFUSED, at=moment,
                                    reason=item.problem or "broken")
             return ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, item.problem)
+        if (item.agent, item.number) in self._paused:
+            return ExecuteOutcome(item.agent, item.number, "paused", "paused_in_this_run")
+        if item.proposal.kind is ProposalKind.ALLOCATION:
+            # 운용 시도는 부르기 전에 멈춘 수를 한 번 미리 센다(18.11). 실행기가 죽어도 그 수가 표시에 남아
+            # MAX_PAUSES가 지켜진다. 멈추지 않고 끝나면(또는 세지 않는 멈춤이면) 앞의 표시대로 되돌려 적는다(칸이
+            # 없었으면 없이).
+            before = int(mark.get("pauses", 0))
+            if before + 1 > MAX_PAUSES:
+                self._queue.write_mark(item.agent, item.number, MarkState.FAILED, at=moment, reason="too_many_pauses",
+                                       attempts=int(mark.get("attempts", 0)) + 1, **keep)
+                return ExecuteOutcome(item.agent, item.number, MarkState.FAILED, "too_many_pauses")
+            self._queue.write_mark(item.agent, item.number, MarkState.STARTED, at=moment, reason="running",
+                                   attempts=int(mark.get("attempts", 0)), **{**keep, "pauses": before + 1})
         try:
             result = executor(item.proposal)
         except ProposalLeftForPerson as error:
@@ -743,12 +758,9 @@ class ProposalRunner:
                                    attempts=int(mark.get("attempts", 0)), **keep)
             return ExecuteOutcome(item.agent, item.number, "left_for_person", reason)
         except ProposalPaused as error:
-            pauses = int(mark.get("pauses", 0)) + (1 if error.counted else 0)
-            keep["pauses"] = pauses
-            if pauses > MAX_PAUSES:
-                self._queue.write_mark(item.agent, item.number, MarkState.FAILED, at=moment, reason="too_many_pauses",
-                                       attempts=int(mark.get("attempts", 0)) + 1, **keep)
-                return ExecuteOutcome(item.agent, item.number, MarkState.FAILED, "too_many_pauses")
+            # 미리 센 수는 넘지 않는다(18.11, 넘는 것은 부르기 전에 닫음).
+            keep = {**keep, "pauses": int(mark.get("pauses", 0)) + (1 if error.counted else 0)}
+            self._paused.add((item.agent, item.number))
             reason = f"paused: {str(error)[:180] or 'window_end'}"
             self._queue.write_mark(item.agent, item.number, MarkState.STARTED, at=moment, reason=reason,
                                    attempts=int(mark.get("attempts", 0)), **keep)

@@ -20,6 +20,7 @@ import json
 import os
 import sys
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from roboframework.agents.errors import AgentFileError, AgentRefused
@@ -102,9 +103,13 @@ def _run(args: argparse.Namespace, paths: AgentPaths, env: Mapping[str, str]) ->
         return actions.resume(paths)
     if args.command == "status":
         from roboframework.agents.settings import load_settings
+        from roboframework.agents.trade_round import TRADE_GATE_DIR_ENV, child_dirs
 
+        gate = env.get(TRADE_GATE_DIR_ENV, "").strip()
         return journal.agent_status(paths, load_settings(paths.settings_file), now=now,
-                                    spent=journal.agent_spent(now, env))
+                                    spent=journal.agent_spent(now, env),
+                                    gate_dir=Path(gate) if gate and Path(gate).is_absolute() else None,
+                                    others=child_dirs(env))
     if args.command == "revive":
         from roboframework.agents.runner import revive_item
 

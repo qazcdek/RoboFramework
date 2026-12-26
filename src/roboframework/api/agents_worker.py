@@ -43,8 +43,14 @@ def run_worker(request: dict[str, Any]) -> dict[str, Any]:
         if view == "status":
             llm_dir = request.get("llm_dir")
             spent = journal.agent_spent(now, {"ROBOFRAMEWORK_LLM_DIR": llm_dir} if isinstance(llm_dir, str) else {})
+            from roboframework.agents.trade_round import child_dirs
+
+            gate = request.get("gate_dir")
+            gate_dir = Path(gate) if isinstance(gate, str) and gate.strip() and Path(gate).is_absolute() else None
+            others = child_dirs({key: value for key, value in dict(request.get("child_dirs") or {}).items()
+                                 if isinstance(key, str) and isinstance(value, str)})
             return {"ok": True, "result": journal.agent_status(paths, load_settings(paths.settings_file), now=now,
-                                                               spent=spent)}
+                                                               spent=spent, gate_dir=gate_dir, others=others)}
         if view == "decide":
             note = request.get("note", "")
             if not isinstance(note, str):

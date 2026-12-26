@@ -1058,21 +1058,22 @@ def _keys(count: int) -> list[str]:
     return [f"{index}" * 8 + "-key" for index in range(1, count + 1)]
 
 
-def test_refused_approval_key_is_renewed_with_pauses_then_given_up(
+def test_refused_approval_key_is_renewed_with_pauses_then_hourly_then_given_up(
     make_client: Callable[..., KisRealtimeClient],
     server: FakeServer,
     sleeps: list[float],
     clock: list[datetime],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """거절되면 등록을 지우지 않고 바로 한 번, 거듭이면 10분 뒤에 새로 받으며, 세 번 뒤에는 포기한다.
+    """거절되면 등록을 지우지 않고 바로 한 번, 거듭이면 10분, 세 번 뒤에는 60분 뒤에 새로 받으며,
+    키 열둘을 받으면 그만둔다.
 
     @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
     """
     caplog.set_level(logging.DEBUG)
-    keys = [APPROVAL, *_keys(4)]
+    keys = [APPROVAL, *_keys(13)]
     server.approvals = [_approval_response(key) for key in keys]
-    sockets = [FakeWebSocket([_refusal()]) for _ in range(5)]
+    sockets = [FakeWebSocket([_refusal()]) for _ in range(14)]
     server.sockets = list(sockets)
     client = _ticking(make_client, sleeps, clock)
     assert client.receive() == ()
@@ -1089,13 +1090,14 @@ def test_refused_approval_key_is_renewed_with_pauses_then_given_up(
     assert json.loads(sockets[1].sent[0])["header"]["approval_key"] == keys[1]
     assert sockets[1].registrations() == [("1", "H0STASP0", "005930")]
     texts = [str(raised.value)]
-    # 두 번째와 세 번째 거절: 10분 동안 외부를 부르지 않고, 그 뒤 한 번 새로 받는다.
-    for issued in (2, 3):
+    # 두 번째와 세 번째 거절은 10분, 그 뒤는 60분 동안 외부를 부르지 않고, 그 뒤 한 번 새로 받는다.
+    for issued in range(2, 12):
+        wait = timedelta(minutes=10 if issued < 4 else 60)
         with pytest.raises(KisApiError, match="refused again; a new one") as again:
             client.receive()
         texts.append(str(again.value))
-        assert client.retry_at == clock[0] + timedelta(minutes=10)
-        clock[0] += timedelta(minutes=9)
+        assert client.retry_at == clock[0] + wait
+        clock[0] += wait - timedelta(minutes=1)
         with pytest.raises(KisApiError) as waiting:
             client.receive(timeout=1.0)
         assert waiting.value is again.value
@@ -1103,19 +1105,21 @@ def test_refused_approval_key_is_renewed_with_pauses_then_given_up(
         clock[0] = client.retry_at
         assert client.receive() == () and client.retry_at is None
         assert len(server.http_requests) == issued + 1
-    # 세 번을 다 썼으면 포기하고, 다음 때를 늘 앞에 둔다.
+    # 열두 개를 받았으면 그만두고, 다음 때를 늘 앞에 둔다.
     with pytest.raises(KisApiError, match="refused again; not issuing another") as last:
         client.receive()
     texts.append(str(last.value))
-    assert client.retry_at == clock[0] + timedelta(minutes=10)
-    clock[0] += timedelta(hours=1)
+    assert client.retry_at == clock[0] + timedelta(minutes=60)
+    clock[0] += timedelta(hours=2)
     for _ in range(3):
         with pytest.raises(KisApiError) as repeated:
             client.receive(timeout=2.0)
         assert repeated.value is last.value
         assert sleeps[-1] == 2.0
         assert client.retry_at is not None and client.retry_at > clock[0]
-    assert len(server.http_requests) == 4 and len(server.urls) == 4
+    assert len(server.http_requests) == 12 and len(server.urls) == 12
+    # 연결의 로그는 거절마다 한 줄이다.
+    assert sum("approval key was" in record.getMessage() for record in caplog.records) == 12
     for secret in (*SECRETS, *keys):
         assert secret not in "".join(texts)
         assert secret not in caplog.text
@@ -1127,7 +1131,7 @@ def test_refusal_count_resets_only_after_a_lasting_connection(
     sleeps: list[float],
     clock: list[datetime],
 ) -> None:
-    """성공 답 하나로는 거절의 수를 되돌리지 않고, 1분 이상 이어진 뒤에만 되돌린다. 세 번의 한도는 되돌리지 않는다.
+    """성공 답 하나로는 거절의 수를 되돌리지 않고, 1분 이상 이어진 뒤에만 되돌린다. 빠른 세 번은 되돌리지 않는다.
 
     @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
     """
@@ -1150,12 +1154,46 @@ def test_refusal_count_resets_only_after_a_lasting_connection(
     clock[0] += timedelta(minutes=10)
     # 1분 이어진 뒤면 다시 첫 거절이다.
     assert refused_after(timedelta(minutes=1)) == timedelta(0)
-    # 그래도 한도(3)를 넘으면 포기한다.
-    assert refused_after(timedelta(hours=1)) == timedelta(minutes=10)
-    clock[0] += timedelta(hours=1)
-    with pytest.raises(KisApiError, match="not issuing another"):
-        client.receive()
+    # 그래도 빠른 세 번을 다 썼으면 60분을 쉰다.
+    assert refused_after(timedelta(hours=1)) == timedelta(minutes=60)
     assert len(server.http_requests) == 4
+
+
+def test_key_refused_until_0855_comes_back_within_an_hour(
+    make_client: Callable[..., KisRealtimeClient],
+    server: FakeServer,
+    sleeps: list[float],
+    clock: list[datetime],
+) -> None:
+    """08:30부터 거절되고 08:55에 KIS가 나으면 09:50에 새 키로 돌아와 시세를 받는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#643-접속-등록-받기
+    """
+
+    def kst(hour: int, minute: int) -> datetime:
+        return datetime(2026, 12, 28, hour, minute, tzinfo=KST).astimezone(UTC)
+
+    server.approvals = [_approval_response(key) for key in _keys(9)]
+
+    def connect(url: str) -> FakeWebSocket:
+        server.urls.append(url)
+        if clock[0] < kst(8, 55):
+            return FakeWebSocket([_refusal()])
+        return FakeWebSocket([_ack("H0STASP0", "005930"), f"0|H0STCNT0|001|{TRADE}"])
+
+    clock[0] = kst(8, 30)
+    client = _ticking(make_client, sleeps, clock, connect=connect)
+    events: tuple[object, ...] = ()
+    while not events and clock[0] < kst(12, 0):
+        if client.retry_at is not None and clock[0] < client.retry_at:
+            clock[0] = client.retry_at
+        try:
+            events = client.receive(timeout=0.0)
+        except KisApiError:
+            continue
+    assert len(events) == 1
+    assert clock[0] == kst(9, 50)
+    assert len(server.http_requests) == 5 and client.retry_at is None
 
 
 @pytest.mark.parametrize("honors_retry_at", [True, False])

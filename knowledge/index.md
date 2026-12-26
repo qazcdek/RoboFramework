@@ -60,6 +60,8 @@
 | [배포 설계](semantic/design/Deploy.md) | 학습·추론 컨테이너 구성과 자동 되살리기, 서비스 실행기 | M1-T4 |
 | [피드백 에이전트 설계](semantic/design/EngineFeedback.md) | 텔레그램 승인 요청에 자유 글로 준 피드백으로 그날 매수를 줄여 다시 승인받는 흐름 | M5-T7 |
 | [에이전트 설계](semantic/design/EngineAgents.md) | 연구를 자동으로 하는 에이전트의 공통 틀(키, 폴더, 비용, 멈추기, 자료로 잇기)과 전략 수집 에이전트 | M5-T3 |
+| [평가와 진화 설계](semantic/design/Evolution.md) | 에이전트와 모델이 나아졌는지 재는 지표, 검증 구간을 막은 진화 순환, 실전 후보 고르기 | M6-T1 |
+| [다시 학습 설계](semantic/design/EngineRetrain.md) | 운용 정책을 한 달마다 다시 배우고 사람의 확인 뒤 갈아 끼우는 차례, 견줌, 잠금, 되돌리기 | M6-T4 |
 | [격리 실행 설계](semantic/design/Isolation.md) | 에이전트가 쓴 코드를 파일, 네트워크, 키, 시간, 메모리를 막고 돌리는 구성 도구 | M5-T2 |
 | [자금 배분 설계](semantic/design/Allocation.md) | 목표 비중을 정수 주식 수와 매매 수량으로 바꾸는 자금 배분과 비용 모델 | M2-T6 |
 | [백테스트 설계](semantic/design/Backtest.md) | 성과 지표, 일 단위 실행기, 검증 구간과 홀드아웃 잠금 | M2-T4 |

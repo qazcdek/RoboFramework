@@ -198,8 +198,8 @@ def hold_retrain_lock(journal_dir: Path) -> int | None:
 
 
 class AllocationGuard:
-    """제안 실행기 한 번의 운용 시도 쪽 몫: 표시 폴더(S64), 월 재학습의 잠금(처음 쓸 때 한 번만 쥐어 봄, 쥐면 실행이
-    끝날 때까지 쥠), 창의 끝(GRPO가 멈출 시각). 설정 `[enable] trade_agent`를 켰을 때만 만든다.
+    """제안 실행기 한 번의 운용 시도 쪽 몫: 표시 폴더(S64), 월 재학습의 잠금(운용 시도의 자식을 실제로 돌리는
+    동안에만 쥠), 창의 끝(GRPO가 멈출 시각). 설정 `[enable] trade_agent`를 켰을 때만 만든다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
     """
@@ -215,7 +215,6 @@ class AllocationGuard:
         self.stop_at = stop_at
         self.now = now
         self._lock: int | None = None
-        self._tried = False
 
     @property
     def allocation_dir(self) -> Path:
@@ -228,11 +227,24 @@ class AllocationGuard:
                                   now=self.now(), others=self.others)
 
     def retrain_free(self) -> bool:
-        """월 재학습의 잠금을 쥐었나(처음 부를 때 한 번 쥐어 봄)."""
-        if not self._tried:
-            self._tried = True
+        """월 재학습이 잠금을 쥐고 있지 않은가(쥐어 보고 곧 놓음. 고를 때 쓴다)."""
+        if self._lock is not None:
+            return True
+        descriptor = hold_retrain_lock(self.journal_dir)
+        if descriptor is None:
+            return False
+        os.close(descriptor)
+        return True
+
+    def hold_retrain(self) -> bool:
+        """자식을 돌리기 바로 앞에 월 재학습의 잠금을 쥔다(release_retrain까지). 쥐었나."""
+        if self._lock is None:
             self._lock = hold_retrain_lock(self.journal_dir)
         return self._lock is not None
+
+    def release_retrain(self) -> None:
+        """쥔 재학습의 잠금을 놓는다."""
+        self.close()
 
     def descriptors(self) -> tuple[int, ...]:
         """자식에게 물려줄 잠금(쥐었으면 재학습의 잠금)."""
