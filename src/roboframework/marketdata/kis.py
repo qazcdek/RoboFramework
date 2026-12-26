@@ -47,6 +47,24 @@ from roboframework.marketdata.kis_dividends import (
     KisDividend,
     fetch_dividends,
 )
+from roboframework.marketdata.kis_flows import (
+    CREDIT_PATH,
+    CREDIT_TR_ID,
+    INVESTOR_PATH,
+    INVESTOR_TR_ID,
+    LOAN_PATH,
+    LOAN_TR_ID,
+    SHORT_PATH,
+    SHORT_TR_ID,
+    KisCreditBalance,
+    KisInvestorTrades,
+    KisLoanTrade,
+    KisShortSale,
+    fetch_credit_balances,
+    fetch_investor_trades,
+    fetch_loan_trades,
+    fetch_short_sales,
+)
 from roboframework.marketdata.pacing import CallPacer, require_duration
 from roboframework.marketdata.source import (
     FailureKind,
@@ -913,6 +931,74 @@ class KisMarketDataSource(MarketDataSource):
             return reply.payload, reply.tr_cont
 
         return fetch_dividends(query, instrument.symbol, start, end)
+
+    def _flow_query(
+        self, instrument: Instrument, start: date, end: date, last_trading_day: date | None, what: str
+    ) -> None:
+        # 네 새 자료의 공통 검사. HTTP를 부르기 전에 한다.
+        if not isinstance(instrument, Instrument):
+            raise TypeError(f"instrument must be Instrument, got {type(instrument).__name__}")
+        _require_day_range(start, end)
+        if last_trading_day is not None and (
+            isinstance(last_trading_day, datetime) or not isinstance(last_trading_day, date)
+        ):
+            raise TypeError("last_trading_day must be a date or None")
+        self._require_live(what)
+        self._check_market(instrument.market)
+        _require_tradable(instrument)
+
+    def _flow_caller(self, tr_id: str, path: str) -> Callable[[Mapping[str, str]], tuple[dict[str, object], str]]:
+        def query(params: Mapping[str, str]) -> tuple[dict[str, object], str]:
+            reply = self._session.call(tr_id, path, params=params)
+            return reply.payload, reply.tr_cont
+
+        return query
+
+    def get_investor_trades(
+        self, instrument: Instrument, start: date, end: date, *, last_trading_day: date | None
+    ) -> tuple[KisInvestorTrades, ...]:
+        """기준일이 start~end인 투자자별 매매(그날의 원래 수량, 백만 원)를 날짜 차례로 준다.
+
+        last_trading_day(마지막 거래일, 상장 중이면 None)보다 늦은 폐지 뒤의 가짜 줄은 버린다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6117-투자자별-매매-공매도-신용-잔고-대차-거래
+        """
+        self._flow_query(instrument, start, end, last_trading_day, "investor trades")
+        query = self._flow_caller(INVESTOR_TR_ID, INVESTOR_PATH)
+        return fetch_investor_trades(query, instrument.symbol, start, end, last_trading_day=last_trading_day)
+
+    def get_short_sales(
+        self, instrument: Instrument, start: date, end: date, *, last_trading_day: date | None
+    ) -> tuple[KisShortSale, ...]:
+        """기준일이 start~end인 공매도 수량(주)과 금액(원)을 날짜 차례로 준다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6117-투자자별-매매-공매도-신용-잔고-대차-거래
+        """
+        self._flow_query(instrument, start, end, last_trading_day, "short sales")
+        query = self._flow_caller(SHORT_TR_ID, SHORT_PATH)
+        return fetch_short_sales(query, instrument.symbol, start, end, last_trading_day=last_trading_day)
+
+    def get_credit_balances(
+        self, instrument: Instrument, start: date, end: date, *, last_trading_day: date | None
+    ) -> tuple[KisCreditBalance, ...]:
+        """매매일이 start~end인 신용 잔고(융자와 대주, 만 원)를 매매일 차례로 준다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6117-투자자별-매매-공매도-신용-잔고-대차-거래
+        """
+        self._flow_query(instrument, start, end, last_trading_day, "credit balances")
+        query = self._flow_caller(CREDIT_TR_ID, CREDIT_PATH)
+        return fetch_credit_balances(query, instrument.symbol, start, end, last_trading_day=last_trading_day)
+
+    def get_loan_trades(
+        self, instrument: Instrument, start: date, end: date, *, last_trading_day: date | None
+    ) -> tuple[KisLoanTrade, ...]:
+        """기준일이 start~end인 대차 거래(주, 잔고 금액 백만 원)를 날짜 차례로 준다.
+
+        @doc: knowledge/semantic/design/Connectors.md#6117-투자자별-매매-공매도-신용-잔고-대차-거래
+        """
+        self._flow_query(instrument, start, end, last_trading_day, "loan trades")
+        query = self._flow_caller(LOAN_TR_ID, LOAN_PATH)
+        return fetch_loan_trades(query, instrument.symbol, start, end, last_trading_day=last_trading_day)
 
     def get_etf_components(self, instrument: Instrument) -> EtfComponents:
         """국내 상장 ETF가 지금 담은 종목과 비중을 돌려준다. 목록이 전부가 아닐 수 있다.

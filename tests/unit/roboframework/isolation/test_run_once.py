@@ -128,9 +128,13 @@ class FakeHost:
         self.names: tuple[str, ...] = ()
         self.sandbox: FakeProcess | None = None
         self.labels: dict[str, dict[str, str]] = {}
+        self.reaps: list[list[str]] = []  # 시작할 때의 정리(3.5)가 부른 목록 명령
 
     def run(self, args: Sequence[str], timeout: float = 0) -> CommandResult:
         args = list(args)
+        if _key(args) in ("docker ps", "docker volume ls"):
+            self.reaps.append(args)  # 남은 것이 없는 정리
+            return CommandResult(0)
         self.calls.append(args)
         if args[0] in self.missing:
             raise FileNotFoundError(args[0])
@@ -215,7 +219,7 @@ def _run(tmp_path: Path, host: FakeHost, spec: SandboxSpec | None = None, reques
 
 
 def _left(tmp_path: Path) -> list[str]:
-    return sorted(p.name for p in _work(tmp_path).iterdir() if p.name != ".roboframework-sandbox")
+    return sorted(p.name for p in _work(tmp_path).iterdir() if p.name not in (".roboframework-sandbox", ".lock"))
 
 
 def test_success_reads_outputs_and_cleans_up(tmp_path, host) -> None:
@@ -449,3 +453,34 @@ def test_failed_container_removal_leaves_the_timer_and_folder(tmp_path, host) ->
     assert "systemctl --user" not in host.names_called()
     left = _left(tmp_path)
     assert len(left) == 1 and (_work(tmp_path) / left[0] / "owner.json").is_file()
+
+
+def test_run_reaps_first_and_reserves_memory_with_the_holder(tmp_path, host) -> None:
+    """시작할 때 정리(우리 라벨만)를 먼저 하고, 메모리 자리는 `memory_mb`에 도우미의 256MB를 더해 잡는다.
+
+    살아 있는 다른 실행의 자리를 빼고 모자라면 docker를 부르기 전에 `SandboxUnavailable`이고 아무것도 남지 않는다.
+
+    @doc: knowledge/semantic/design/Isolation.md#34-작업-폴더와-출력-폴더의-권한
+    """
+    from roboframework.isolation import owner_mark, reserve_run
+
+    seen: list[dict] = []
+
+    def behave(out: Path) -> tuple[bytes, bytes, int]:
+        (run_folder,) = [p for p in _work(tmp_path).iterdir() if p.name.startswith("rf-sandbox-")]
+        seen.append(json.loads((run_folder / "owner.json").read_text()))
+        (out / "result.json").write_text("{}")
+        return b"", b"", 0
+
+    host.behave = behave
+    host.memory = (8192 + 256) * 1024 * 1024
+    _run(tmp_path, host)
+    assert host.reaps and all("label=org.roboframework.sandbox=1" in call for call in host.reaps)
+    assert seen[0]["memory_mb"] == 8192 + 256 and _left(tmp_path) == []
+    work = _work(tmp_path)
+    other = f"rf-sandbox-{'a' * 32}"
+    reserve_run(work, other, owner={"deadline": 2**40, "owner": owner_mark()}, memory_mb=1, available=-1)
+    host.calls.clear()
+    with pytest.raises(SandboxUnavailable, match="memory"):
+        _run(tmp_path, host)
+    assert host.calls == [] and _left(tmp_path) == [other]

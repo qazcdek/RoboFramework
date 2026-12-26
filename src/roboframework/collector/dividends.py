@@ -47,6 +47,7 @@ DIVIDEND_FIRST_DAY = date(2016, 1, 1)
 FUTURE_DAYS = 366
 # 배당이 낀 락 구분 코드(배당락, 분배락, 권배락, 중간·분기배당락, 권리중간·권리분기배당락).
 _DIVIDEND_EX_CODES = frozenset({"02", "03", "04", "05", "06", "07"})
+_CONFLICT = "DIVIDEND_CONFLICT"
 _EXIT_FINISHED = 0
 _EXIT_STOPPED = 1
 _EXIT_UNABLE = 2
@@ -152,6 +153,7 @@ class DividendCollector:
         self._store = DividendStore(data_dir)
         self._progress = DividendProgressLog(data_dir)
         self._raw = RawDailyBarStore(data_dir)
+        self._failed: list[str] = []
         self._guard = FailureGuard(
             collector=_COLLECTOR,
             stops=StopLog(data_dir),
@@ -160,6 +162,11 @@ class DividendCollector:
             on_stop=on_stop,
             failures=FailureLog(data_dir),
         )
+
+    @property
+    def failed_so_far(self) -> tuple[str, ...]:
+        """마지막 실행에서 지금까지 실패한 종목. 멈춤(CollectionStopped) 뒤에도 남는다."""
+        return tuple(self._failed)
 
     def backfill(self, source: DividendSource) -> DividendResult:
         """다 받지 않은 종목마다 2016-01-01부터 오늘 + FUTURE_DAYS까지를 한 번 받는다."""
@@ -207,6 +214,7 @@ class DividendCollector:
         ordered = guard.in_turn(asks, lambda ask: ask.instrument.symbol)
         end = self._today() + timedelta(days=FUTURE_DAYS)
         failed: list[str] = []
+        self._failed = failed
         totals = {"done": 0, "added": 0, "confirmed": 0, "withdrawn": 0}
         empty: list[str] = []
         batch = _Batch()
@@ -217,6 +225,11 @@ class DividendCollector:
                 except MarketDataError as error:
                     if error.kind is not FailureKind.NOT_READY:
                         failed.append(ask.instrument.symbol)
+                        if error.code == _CONFLICT:
+                            _LOG.warning(
+                                "dividend %s returned a key twice with different values",
+                                ask.instrument.symbol,
+                            )
                     continue
                 batch.fetches.append(fetch)
                 if remember:
@@ -256,24 +269,21 @@ class DividendCollector:
     def _fetch(self, source: DividendSource, ask: _Ask, end: date) -> DividendFetch:
         instrument = ask.instrument
 
-        def fetch() -> DividendFetch:
+        def fetch() -> tuple[tuple[DividendRow, ...], datetime]:
             found = source.get_dividends(instrument, ask.start, end)
             received_at = self._clock()
             try:
-                rows = tuple(_row(item) for item in found)
-                _require_one_value_per_key(instrument.symbol, rows)
-                return DividendFetch(
-                    symbol=instrument.symbol,
-                    start=ask.start,
-                    end=end,
-                    rows=rows,
-                    received_at=received_at,
-                )
+                return tuple(_row(item) for item in found), received_at
             except (ValueError, TypeError) as error:
                 raise storage_failure(error) from error
 
-        return self._guard.call(
+        rows, received_at = self._guard.call(
             fetch, symbol=instrument.symbol, key=instrument.symbol, skippable=True
+        )
+        # 원천이 고장 난 것이 아니므로 FailureGuard의 잇단 실패에 세지 않는다.
+        _require_one_value_per_key(instrument.symbol, rows)
+        return DividendFetch(
+            symbol=instrument.symbol, start=ask.start, end=end, rows=rows, received_at=received_at
         )
 
     def _flush(self, batch: _Batch, totals: dict[str, int], empty: list[str]) -> None:
@@ -366,7 +376,7 @@ def _require_one_value_per_key(symbol: str, rows: Sequence[DividendRow]) -> None
             raise MarketDataError(
                 f"{symbol} returned {item.key} twice with different values",
                 kind=FailureKind.INSTRUMENT,
-                code="DIVIDEND_CONFLICT",
+                code=_CONFLICT,
             )
 
 
@@ -454,7 +464,8 @@ def main(
     try:
         result = run(source)  # type: ignore[arg-type]
     except CollectionStopped as stop:
-        print(json.dumps({"stopped": stop.reason}, ensure_ascii=False))
+        summary_on_stop = {"stopped": stop.reason, "failed": list(collector.failed_so_far)}
+        print(json.dumps(summary_on_stop, ensure_ascii=False))
         return _EXIT_STOPPED
     summary = {
         "done": result.done,

@@ -6,14 +6,20 @@
 import json
 import os
 import re
+import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 import pyarrow.compute as pc
+
+if TYPE_CHECKING:
+    # numpy는 열로 읽을 때만 쓴다. 패키지를 가져올 때 무거운 패키지를 올리지 않는다.
+    import numpy as np
 
 from roboframework.market import (
     AssetClass,
@@ -217,7 +223,7 @@ class RawDailyBarStore:
         """start부터 end까지 거래가 없던 날을 종목별로 돌려준다."""
         return _group(
             (instrument, day)
-            for instrument, day, bar, _ in self._rows(market, start, end, symbols)
+            for instrument, day, bar, _ in self._rows(market, start, end, symbols, with_bars=False)
             if bar is None
         )
 
@@ -227,7 +233,9 @@ class RawDailyBarStore:
         """start부터 end까지의 상장주식수를 종목별로 날짜 순서로 돌려준다."""
         shares = _group(
             (instrument, (day, row["listed_shares"]))
-            for instrument, day, _, row in self._rows(market, start, end, symbols)
+            for instrument, day, _, row in self._rows(
+                market, start, end, symbols, extra=("listed_shares",), with_bars=False
+            )
             if row["listed_shares"] is not None
         )
         return {instrument: dict(items) for instrument, items in shares.items()}
@@ -294,10 +302,26 @@ class RawDailyBarStore:
         with write_lock(folder):
             return _drop_years(folder, symbols, _raw_schema)
 
+    def read_bar_columns(
+        self, market: Market, start: date, end: date, symbols: Iterable[str] | None = None
+    ) -> "BarColumns":
+        """read_bars와 같은 값을 봉을 만들지 않고 열 그대로 돌려준다."""
+        return _bar_columns(
+            _read_decoded(self._folder(market), _raw_schema, market, start, end, symbols)
+        )
+
     def _rows(
-        self, market: Market, start: date, end: date, symbols: Iterable[str] | None
+        self,
+        market: Market,
+        start: date,
+        end: date,
+        symbols: Iterable[str] | None,
+        extra: Sequence[str] = (),
+        with_bars: bool = True,
     ) -> Iterator["_Row"]:
-        return _read_rows(self._folder(market), _raw_schema, market, start, end, symbols)
+        return _read_rows(
+            self._folder(market), _raw_schema, market, start, end, symbols, extra, with_bars
+        )
 
     def _folder(self, market: Market) -> Path:
         return market_folder(self._data_dir, _RAW_KIND, market)
@@ -430,7 +454,7 @@ class AdjustedDailyBarStore:
         self, folder: Path, market: Market, instrument: Instrument, day: date
     ) -> AdjustedDay | None:
         for found, stored_day, bar, row in _read_rows(
-            folder, _adjusted_schema, market, day, day, [instrument.symbol]
+            folder, _adjusted_schema, market, day, day, [instrument.symbol], _ADJUSTED_EXTRA
         ):
             if found == instrument and stored_day == day:
                 return AdjustedDay(
@@ -465,7 +489,9 @@ class AdjustedDailyBarStore:
                 instrument,
                 AdjustedDay(day=day, bar=bar, ex_code=row["ex_code"], split_rate=row["split_rate"]),
             )
-            for instrument, day, bar, row in self._rows(market, start, end, symbols)
+            for instrument, day, bar, row in self._rows(
+                market, start, end, symbols, _ADJUSTED_EXTRA
+            )
         )
 
     def read_bars(
@@ -478,19 +504,51 @@ class AdjustedDailyBarStore:
             if bar is not None
         )
 
+    def read_bar_columns(
+        self, market: Market, start: date, end: date, symbols: Iterable[str] | None = None
+    ) -> "BarColumns":
+        """read_bars와 같은 값을 봉을 만들지 않고 열 그대로 돌려준다."""
+        return self._guarded(
+            market,
+            symbols,
+            lambda folder, wanted: _bar_columns(
+                _read_decoded(folder, _adjusted_schema, market, start, end, wanted)
+            ),
+        )
+
     def _rows(
-        self, market: Market, start: date, end: date, symbols: Iterable[str] | None
+        self,
+        market: Market,
+        start: date,
+        end: date,
+        symbols: Iterable[str] | None,
+        extra: Sequence[str] = (),
     ) -> list["_Row"]:
+        return self._guarded(
+            market,
+            symbols,
+            lambda folder, wanted: list(
+                _read_rows(folder, _adjusted_schema, market, start, end, wanted, extra)
+            ),
+        )
+
+    def _guarded[T](
+        self,
+        market: Market,
+        symbols: Iterable[str] | None,
+        read: Callable[[Path, frozenset[str] | None], T],
+    ) -> T:
+        """바꿔 쓰다 멈춘 종목과 읽는 사이의 바꿔 쓰기를 막고 읽는다(6.5)."""
         folder = self._folder(market)
         wanted = None if symbols is None else frozenset(symbols)
         before = _read_state(folder)
         mixed = before.incomplete if wanted is None else before.incomplete & wanted
         if mixed:
             raise StorageError(f"{folder}: replace again, it was interrupted for {sorted(mixed)}")
-        rows = list(_read_rows(folder, _adjusted_schema, market, start, end, wanted))
+        result = read(folder, wanted)
         if _read_state(folder).generation != before.generation:
             raise StorageError(f"{folder} was replaced while reading, read again")
-        return rows
+        return result
 
     def _rewrite_year(
         self, folder: Path, year: int, symbols: set[str], table: pa.Table | None
@@ -510,6 +568,7 @@ class AdjustedDailyBarStore:
 
 
 _Row = tuple[Instrument, date, Bar | None, dict[str, object]]
+_ADJUSTED_EXTRA = ("ex_code", "split_rate")
 
 
 @dataclass(frozen=True, slots=True)
@@ -731,7 +790,57 @@ def _read_years(
     for year in sorted(_stored_years(folder)):
         if start.year <= year <= end.year:
             path = _year_path(folder, year)
-            yield path, read_table(path, schema(year), columns=columns, filters=filters)
+            if start <= date(year, 1, 1) and date(year, 12, 31) <= end:
+                # 한 해를 다 읽으면 거르기를 파일에 맡기고, 그 폴더의 풀어 둔 해를 놓는다.
+                _forget_year(folder)
+                yield path, read_table(path, schema(year), columns=columns, filters=filters)
+                continue
+            table = _cached_year(folder, path, schema(year)).filter(filters)
+            yield path, table if columns is None else table.select(columns)
+
+
+# 해의 일부만 읽을 때(달마다, 날마다) 같은 해 파일을 거듭 풀지 않으려고 폴더마다 마지막에
+# 푼 해 하나를 둔다. 파일이 바뀌면(바꿔치기 쓰기로 inode, 크기, 시각이 바뀜) 다시 푼다.
+_YEAR_CACHE: dict[Path, tuple[Path, tuple[int, int, int], pa.Table]] = {}
+_YEAR_CACHE_LOCK = threading.Lock()
+
+
+def _file_key(path: Path) -> tuple[int, int, int]:
+    try:
+        status = path.stat()
+    except OSError as error:
+        raise StorageError(f"cannot read {path}: {error}") from error
+    return status.st_ino, status.st_size, status.st_mtime_ns
+
+
+def _cached_year(folder: Path, path: Path, schema: pa.Schema) -> pa.Table:
+    """해 파일 하나를 거르지 않고 풀어 돌려준다. 폴더마다 마지막 하나를 둔다."""
+    key = _file_key(path)
+    with _YEAR_CACHE_LOCK:
+        held = _YEAR_CACHE.get(folder)
+        if held is not None and held[0] == path and held[1] == key:
+            return held[2]
+        # 새 해를 풀기 전에 놓아, 두 해를 함께 들고 있지 않는다.
+        _YEAR_CACHE.pop(folder, None)
+    table = read_table(path, schema)
+    if _file_key(path) == key:
+        with _YEAR_CACHE_LOCK:
+            _YEAR_CACHE[folder] = (path, key, table)
+    return table
+
+
+def _forget_year(folder: Path) -> None:
+    with _YEAR_CACHE_LOCK:
+        _YEAR_CACHE.pop(folder, None)
+
+
+def clear_read_cache() -> None:
+    """풀어 둔 해 파일을 모두 놓는다. 메모리를 바로 돌려받고 싶을 때 부른다.
+
+    @doc: knowledge/semantic/design/Data.md#182-빠르게-한-것
+    """
+    with _YEAR_CACHE_LOCK:
+        _YEAR_CACHE.clear()
 
 
 def _day_ranges(
@@ -768,6 +877,169 @@ def _day_ranges(
     return ranges
 
 
+# 가격 열 decimal(18, 4)의 정수 배율. 열로 읽기는 가격을 이 배율의 정수로 준다.
+# @doc: knowledge/semantic/design/Data.md#183-열로-읽기
+PRICE_SCALE = 10_000
+_PRICE_EXPONENT = -4
+_VALUE_FIELDS = (*PRICE_FIELDS, "volume")
+
+
+@dataclass(frozen=True, slots=True)
+class _YearRows:
+    """연도 파일 하나에서 거른 행들. 열 전체로 검사를 마친 것이다."""
+
+    path: Path
+    table: pa.Table
+    instruments: list[Instrument]
+    codes: list[int]
+    starts: list[datetime]
+    days: list[date]
+    start_codes: list[int]
+    traded: "np.ndarray"
+
+    def bars(self) -> list[Bar | None]:
+        """행마다의 봉. 거래가 없던 행은 None이다."""
+        import numpy as np
+
+        result: list[Bar | None] = [None] * self.table.num_rows
+        rows = np.flatnonzero(self.traded).tolist()
+        if not rows:
+            return result
+        chosen = self.table.take(pa.array(rows, pa.int64()))
+        prices = [chosen.column(name).to_pylist() for name in PRICE_FIELDS]
+        volumes = chosen.column("volume").to_pylist()
+        instruments, codes, starts, start_codes = (
+            self.instruments,
+            self.codes,
+            self.starts,
+            self.start_codes,
+        )
+        for position, row in enumerate(rows):
+            result[row] = _new_bar(
+                instruments[codes[row]],
+                starts[start_codes[row]],
+                prices[0][position],
+                prices[1][position],
+                prices[2][position],
+                prices[3][position],
+                Decimal(volumes[position]),
+            )
+        return result
+
+
+def _new_bar(
+    instrument: Instrument,
+    start: datetime,
+    open_: Decimal,
+    high: Decimal,
+    low: Decimal,
+    close: Decimal,
+    volume: Decimal,
+) -> Bar:
+    """검사를 마친 값으로 봉을 만든다. Bar의 검사는 _decode가 열 전체로 똑같이 했다."""
+    bar = object.__new__(Bar)
+    setter = object.__setattr__
+    setter(bar, "instrument", instrument)
+    setter(bar, "interval", BarInterval.DAY)
+    setter(bar, "start", start)
+    setter(bar, "open", open_)
+    setter(bar, "high", high)
+    setter(bar, "low", low)
+    setter(bar, "close", close)
+    setter(bar, "volume", volume)
+    return bar
+
+
+def _read_decoded(
+    folder: Path,
+    schema: Callable[[int], pa.Schema],
+    market: Market,
+    start: date,
+    end: date,
+    symbols: Iterable[str] | None,
+) -> Iterator[_YearRows]:
+    """연도 파일마다 거른 행을 열 전체로 검사해 연도, 종목, 날짜 순서로 돌려준다."""
+    known: dict[str, Instrument] = {}
+    for path, table in _read_years(folder, schema, market, start, end, symbols):
+        yield _decode(path, table, market, known)
+
+
+def _decode(path: Path, table: pa.Table, market: Market, known: dict[str, Instrument]) -> _YearRows:
+    """Bar와 Instrument가 행마다 하던 검사를 열 전체로 한다. 어기면 StorageError다."""
+    import numpy as np
+
+    count = table.num_rows
+    nulls = [table.column(name).is_null().to_numpy(zero_copy_only=False) for name in _VALUE_FIELDS]
+    empty = np.logical_and.reduce(nulls) if count else np.zeros(0, dtype=bool)
+    partial = np.logical_or.reduce(nulls) & ~empty if count else empty
+    if partial.any():
+        row = int(np.flatnonzero(partial)[0])
+        raise StorageError(f"{path} has an invalid row {row}: prices and volume are partly empty")
+    traded = ~empty
+    keys = pc.binary_join_element_wise(table.column("symbol"), table.column("asset_class"), "\x00")
+    encoded = keys.combine_chunks().dictionary_encode() if count else None
+    instruments: list[Instrument] = []
+    codes: list[int] = []
+    if encoded is not None:
+        for key in encoded.dictionary.to_pylist():
+            if key not in known:
+                symbol, _, asset_class = key.partition("\x00")
+                try:
+                    known[key] = Instrument(
+                        market=market, symbol=symbol, asset_class=AssetClass(asset_class)
+                    )
+                except (TypeError, ValueError) as error:
+                    raise StorageError(f"{path} has an invalid row: {error}") from error
+            instruments.append(known[key])
+        codes = encoded.indices.to_pylist()
+    starts_column = table.column("start").combine_chunks() if count else None
+    unique = pc.unique(starts_column) if starts_column is not None else None
+    starts = (
+        [item.astimezone(market.timezone) for item in unique.to_pylist()]
+        if unique is not None
+        else []
+    )
+    start_codes = (
+        pc.index_in(starts_column, value_set=unique).to_pylist() if unique is not None else []
+    )
+    if traded.any():
+        chosen = table.filter(pa.array(traded))
+        _check_values(path, chosen)
+        used = set(pc.unique(pc.index_in(chosen.column("start"), value_set=unique)).to_pylist())
+        for index in used:
+            if starts[index].time() != time(0):
+                raise StorageError(
+                    f"{path} has an invalid row: daily bar must start at midnight in the market "
+                    "time zone"
+                )
+    return _YearRows(
+        path=path,
+        table=table,
+        instruments=instruments,
+        codes=codes,
+        starts=starts,
+        days=[item.date() for item in starts],
+        start_codes=start_codes,
+        traded=traded,
+    )
+
+
+def _check_values(path: Path, table: pa.Table) -> None:
+    """거래가 있던 행의 값이 0 이상이고 저가 <= 시가·종가 <= 고가인지 본다."""
+    for name in _VALUE_FIELDS:
+        if pc.any(pc.less(table.column(name), 0)).as_py():
+            raise StorageError(f"{path} has an invalid row: {name} must not be negative")
+    open_, high, low, close = (table.column(name) for name in PRICE_FIELDS)
+    ordered = pc.and_(
+        pc.and_(pc.less_equal(low, open_), pc.less_equal(low, close)),
+        pc.and_(pc.less_equal(open_, high), pc.less_equal(close, high)),
+    )
+    if not pc.all(ordered).as_py():
+        raise StorageError(
+            f"{path} has an invalid row: prices must satisfy low <= open, close <= high"
+        )
+
+
 def _read_rows(
     folder: Path,
     schema: Callable[[int], pa.Schema],
@@ -775,35 +1047,149 @@ def _read_rows(
     start: date,
     end: date,
     symbols: Iterable[str] | None,
+    extra: Sequence[str] = (),
+    with_bars: bool = True,
 ) -> Iterator[_Row]:
-    """행을 연도, 종목, 날짜 순서로 돌려준다. 그래서 한 종목의 날은 늘 순서대로 나온다."""
-    instruments: dict[tuple[str, str], Instrument] = {}
-    for path, table in _read_years(folder, schema, market, start, end, symbols):
-        for row in table.to_pylist():
+    """행을 연도, 종목, 날짜 순서로 돌려준다. 그래서 한 종목의 날은 늘 순서대로 나온다.
+
+    넷째 값은 extra에 준 열만 담은 dict다. with_bars가 거짓이면 봉 대신 거래 여부(None이 아님)를
+    알리려고 거래가 있던 행에 True, 없던 행에 None을 준다.
+    """
+    for rows in _read_decoded(folder, schema, market, start, end, symbols):
+        values = [rows.table.column(name).to_pylist() for name in extra]
+        if with_bars:
+            bars: Sequence[object] = rows.bars()
+        else:
+            bars = [True if flag else None for flag in rows.traded.tolist()]
+        instruments, codes, days, start_codes = (
+            rows.instruments,
+            rows.codes,
+            rows.days,
+            rows.start_codes,
+        )
+        for row in range(rows.table.num_rows):
+            yield (
+                instruments[codes[row]],
+                days[start_codes[row]],
+                bars[row],  # type: ignore[misc]
+                {name: column[row] for name, column in zip(extra, values, strict=True)},
+            )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BarColumns:
+    """봉을 만들지 않고 열 그대로 준 일봉. 거래가 있던 행만 있다.
+
+    행은 `read_bars`가 주는 차례(종목은 처음 나온 차례, 한 종목 안은 날짜 차례)다.
+
+    @doc: knowledge/semantic/design/Data.md#183-열로-읽기
+    """
+
+    instruments: tuple[Instrument, ...]
+    instrument: "np.ndarray"
+    day: "np.ndarray"
+    open: "np.ndarray"
+    high: "np.ndarray"
+    low: "np.ndarray"
+    close: "np.ndarray"
+    volume: "np.ndarray"
+
+    def bars(self) -> dict[Instrument, tuple[Bar, ...]]:
+        """`read_bars`와 같은 값의 봉. 시험과 옮기는 동안 견주는 데 쓴다."""
+        groups: dict[Instrument, list[Bar]] = {}
+        timezone = None
+        for index, day, open_, high, low, close, volume in zip(
+            self.instrument.tolist(),
+            self.day.tolist(),
+            self.open.tolist(),
+            self.high.tolist(),
+            self.low.tolist(),
+            self.close.tolist(),
+            self.volume.tolist(),
+            strict=True,
+        ):
+            instrument = self.instruments[index]
+            timezone = instrument.market.timezone
+            groups.setdefault(instrument, []).append(
+                _new_bar(
+                    instrument,
+                    datetime.combine(day, time(), timezone),
+                    _price(open_),
+                    _price(high),
+                    _price(low),
+                    _price(close),
+                    Decimal(volume),
+                )
+            )
+        return {instrument: tuple(items) for instrument, items in groups.items()}
+
+
+def _price(value: int) -> Decimal:
+    return Decimal(value).scaleb(_PRICE_EXPONENT)
+
+
+def _scaled(column: pa.ChunkedArray) -> "np.ndarray":
+    """null이 없는 decimal(18, 4) 열을 PRICE_SCALE 배의 정수로 바꾼다. 값이 그대로다."""
+    import numpy as np
+
+    array = column.combine_chunks()
+    if len(array) == 0:
+        return np.zeros(0, dtype=np.int64)
+    words = np.frombuffer(array.buffers()[1], dtype=np.int64)
+    words = words[2 * array.offset : 2 * (array.offset + len(array))]
+    low, high = words[0::2], words[1::2]
+    # 검사를 마친 값은 0 이상이고 10**14보다 작으므로 위 64비트는 늘 0이다.
+    if (high != 0).any() or (low < 0).any():
+        raise StorageError("a price does not fit in 64 bits")
+    return low.copy()
+
+
+def _bar_columns(rows_by_year: Iterable[_YearRows]) -> BarColumns:
+    """연도마다 거래가 있던 행을 모아 read_bars의 차례로 늘어놓는다."""
+    import numpy as np
+
+    order: dict[Instrument, int] = {}
+    parts: dict[str, list[np.ndarray]] = {
+        name: [] for name in ("instrument", "day", *PRICE_FIELDS, "volume")
+    }
+    for rows in rows_by_year:
+        positions = np.flatnonzero(rows.traded)
+        mapping = np.array(
+            [order.setdefault(item, len(order)) for item in rows.instruments], dtype=np.int64
+        )
+        codes = np.asarray(rows.codes, dtype=np.int64)[positions]
+        days = np.array(rows.days, dtype="datetime64[D]")
+        start_codes = np.asarray(rows.start_codes, dtype=np.int64)[positions]
+        chosen = rows.table.take(pa.array(positions, pa.int64()))
+        parts["instrument"].append(mapping[codes] if len(codes) else codes)
+        parts["day"].append(days[start_codes] if len(start_codes) else days[:0])
+        for name in PRICE_FIELDS:
             try:
-                key = (row["symbol"], row["asset_class"])
-                if key not in instruments:
-                    instruments[key] = Instrument(
-                        market=market, symbol=key[0], asset_class=AssetClass(key[1])
-                    )
-                begin = row["start"].astimezone(market.timezone)
-                bar = _row_bar(instruments[key], begin, row)
-            except (TypeError, ValueError) as error:
-                raise StorageError(f"{path} has an invalid row: {error}") from error
-            yield instruments[key], begin.date(), bar, row
-
-
-def _row_bar(instrument: Instrument, start: datetime, row: dict[str, object]) -> Bar | None:
-    if all(row[name] is None for name in (*PRICE_FIELDS, "volume")):
-        return None
-    if row["volume"] is None:
-        raise ValueError("volume is missing")
-    return Bar(
-        instrument=instrument,
-        interval=BarInterval.DAY,
-        start=start,
-        volume=Decimal(row["volume"]),
-        **{name: row[name] for name in PRICE_FIELDS},
+                parts[name].append(_scaled(chosen.column(name)))
+            except StorageError as error:
+                raise StorageError(f"{rows.path}: {error}") from error
+        parts["volume"].append(
+            chosen.column("volume").to_numpy().astype(np.int64, copy=False)
+            if len(positions)
+            else np.zeros(0, dtype=np.int64)
+        )
+    joined = {
+        name: (np.concatenate(items) if items else np.zeros(0, dtype=np.int64))
+        for name, items in parts.items()
+    }
+    if not parts["day"]:
+        joined["day"] = np.zeros(0, dtype="datetime64[D]")
+    # 종목이 처음 나온 차례로 안정 정렬해, 한 종목 안은 연도와 날짜 차례 그대로 둔다.
+    sequence = np.argsort(joined["instrument"], kind="stable")
+    return BarColumns(
+        instruments=tuple(order),
+        instrument=joined["instrument"][sequence].astype(np.int32),
+        day=joined["day"][sequence],
+        open=joined["open"][sequence],
+        high=joined["high"][sequence],
+        low=joined["low"][sequence],
+        close=joined["close"][sequence],
+        volume=joined["volume"][sequence],
     )
 
 

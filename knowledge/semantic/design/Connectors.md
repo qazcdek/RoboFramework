@@ -51,6 +51,7 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
     ├── kis.py             # 한국투자증권 구현(KisMarketDataSource)과 토큰·호출 간격(KisSession)
     ├── kis_realtime.py    # 한국투자증권 실시간 웹소켓(KisRealtimeClient)
     ├── kis_dividends.py   # 한국투자증권 배당일정의 값과 읽기(KisDividend, 6.1.16)
+    ├── kis_flows.py       # 한국투자증권 투자자별 매매, 공매도, 신용 잔고, 대차 거래(6.1.17)
     ├── datagokr.py        # 공공데이터포털 원주가 일봉(DataGoKrDailyPriceSource)
     └── dart.py            # DART 공시 목록과 회사 고유번호(DartDisclosureSource)와 확인 명령
 ```
@@ -965,6 +966,61 @@ python -m roboframework.broker.kis check --token-path <토큰 파일> --journal-
   - 2026-12-26 두째 호출(2016~2027년 276번, 종목 125개): 아직 정해지지 않은 배당이 금액 `0`과 지급일 빈칸으로 옴. `stk_kind`는 `보통`, `우선`, `2우선`~`10우선`, 빈칸(코드 `000000`과 몇 종목). `divi_kind`는 결산·분기·반기와 빈칸(5,525줄, 거의 ETF·리츠·펀드), `중간`은 없음. ETF 분배금이 같은 조회로 옴(액면가 0, 채권 ETF는 큰 금액). 우선주 코드로 물으면 우선주 줄이 바르게 옴. 종목을 비우면 12월 31일 하루도 잘림.
 - **짐작한 것**: 빈칸이 `""`인지 공백인지는 따로 보지 않았다(둘 다 빈칸으로 읽는다). 금액이 빈칸으로 오는 줄은 보지 못했다(오면 `None`으로 읽는다).
 
+#### 6.1.17 투자자별 매매, 공매도, 신용 잔고, 대차 거래
+
+시세 밖의 자료 넷을 종목 하나, 기간 하나로 받는 함수다(M10-T3, S72). 지금 통계량은 모두 시세와 거래량에서 나와, 전혀 다른 자료를 미리 모은다(`reference/research/새자료조사.md`). 저장과 수집 명령은 data가 맡는다. 읽기와 이어 받기는 [kis_flows](../../../src/roboframework/marketdata/kis_flows.py)에 있다.
+
+| 함수 | 부르는 것(`/uapi/domestic-stock/v1/quotations/` 아래) | 한 번에 | 돌려주는 줄 |
+| --- | --- | --- | --- |
+| [get_investor_trades](../../../src/roboframework/marketdata/kis.py#KisMarketDataSource.get_investor_trades) | 종목별 투자자매매동향(일별) `FHPTJ04160001` `investor-trade-by-stock-daily`. `FID_COND_MRKT_DIV_CODE=J`, `FID_INPUT_ISCD`, `FID_INPUT_DATE_1`(끝날), `FID_ORG_ADJ_PRC`와 `FID_ETC_CLS_CODE`는 빈 글(리드가 실제로 부른 대로). 줄은 `output2` | 끝날에서 뒤로 30거래일 | [KisInvestorTrades](../../../src/roboframework/marketdata/kis_flows.py#KisInvestorTrades) |
+| [get_short_sales](../../../src/roboframework/marketdata/kis.py#KisMarketDataSource.get_short_sales) | 국내주식 공매도 일별추이 `FHPST04830000` `daily-short-sale`. `FID_COND_MRKT_DIV_CODE=J`, `FID_INPUT_ISCD`, `FID_INPUT_DATE_1`(첫날), `FID_INPUT_DATE_2`(끝날). 줄은 `output2` | 끝에서 뒤로 100거래일 | [KisShortSale](../../../src/roboframework/marketdata/kis_flows.py#KisShortSale) |
+| [get_credit_balances](../../../src/roboframework/marketdata/kis.py#KisMarketDataSource.get_credit_balances) | 국내주식 신용잔고 일별추이 `FHPST04760000` `daily-credit-balance`. `FID_COND_MRKT_DIV_CODE=J`, `FID_COND_SCR_DIV_CODE=20476`, `FID_INPUT_ISCD`, `FID_INPUT_DATE_1`(끝 결제일). 줄은 `output` | 끝 결제일에서 뒤로 30줄 | [KisCreditBalance](../../../src/roboframework/marketdata/kis_flows.py#KisCreditBalance) |
+| [get_loan_trades](../../../src/roboframework/marketdata/kis.py#KisMarketDataSource.get_loan_trades) | 종목별 일별 대차거래추이 `HHPST074500C0` `daily-loan-trans`. `MRKT_DIV_CLS_CODE=3`(종목), `MKSC_SHRN_ISCD`, `START_DATE`, `END_DATE`, `CTS` 빈 글. 줄은 `output1`(전체문서의 응답 예는 `output2`라 적었으나 리드가 받은 실제 답은 `output1`) | 끝에서 뒤로 100거래일, 더 있으면 `tr_cont`가 `F` | [KisLoanTrade](../../../src/roboframework/marketdata/kis_flows.py#KisLoanTrade) |
+
+- **부르는 모양**: `(instrument: Instrument, start: date, end: date, *, last_trading_day: date | None) -> tuple[…, ...]`. 기준일(신용은 매매일)이 `start`부터 `end`까지(양 끝 포함)인 줄을 날짜 차례로 준다.
+- **실전 시세 조회만**: 넷 모두 모의투자 미지원이다. 모의 환경, 국내가 아닌 종목, 주식과 ETF가 아닌 종목은 HTTP를 부르기 전에 `UnsupportedRequestError`다. 주소는 모두 `quotations/` 아래의 시세 조회이고, 주문·계좌 주소를 부르는 길이 이 함수들에 없다. 토큰, 초당 호출 간격, 한도 초과의 다시 부르기는 지금의 [KisSession](#612-http와-호출-간격)이 맡는다. `Instrument`나 `date`가 아니면 `TypeError`, `start > end`면 `ValueError`다.
+- **이어 받기**: 넷 모두 끝에서 뒤로 정해진 줄 수만 온다. 그래서 받은 줄 가운데 가장 이른 날(신용은 가장 이른 결제일)의 앞날을 새 끝으로 다시 부른다. 받은 줄의 가장 이른 날이 `start` 이하이거나, 받은 줄이 한 번에 오는 수(30, 100)보다 적거나(그 앞에는 자료가 없음, 대차는 `tr_cont`가 `F`·`M`이 아니고 100줄보다 적을 때), 줄이 없으면 그친다. 새 끝은 늘 앞의 끝보다 이르므로 끝나지 않는 일이 없다. 끝보다 늦은 날의 줄이 오면 `MALFORMED`다. 이어 받은 답끼리 겹친 날은 줄이 같으면 하나로 두고, 다르면 `MALFORMED`다(겹치거나 빠지지 않는다).
+  - 신용의 첫 끝 결제일은 `end` + 31일이다. 결제일은 매매일의 두 거래일 뒤라, 10일로 두었을 때 `end`가 긴 연휴 바로 앞(2017-09-29 추석, 2025-10-02)이면 마지막 매매일이 소리 없이 빠졌다(평가에서 찾음). 31일이면 어떤 연휴가 끼어도 `end`의 매매일의 결제일보다 늦고, 한 번에 오는 30줄 안에 `end`의 매매일까지 온다(31일은 많아야 약 23거래일). `end`보다 늦은 매매일의 줄은 버린다. 앞날의 결제일을 주어도 되는지는 리드가 실제로 볼 것이다.
+  - 꽉 찬 답(한 번에 오는 수)이 모두 날짜가 빈 줄이면 이어 받을 날을 모르므로, 그친다고 보지 않고 끝을 그 수만큼의 달력 날 앞으로 옮겨 다시 부른다. 달력의 날이 거래일보다 많으므로 빠지지 않고, 겹친 줄은 하나로 둔다. 새 끝이 `start`보다 이르면 그친다.
+  - 휴장일과 자료가 없는 날은 줄이 오지 않는다. 그런 날에 줄을 만들지 않고 0으로 채우지 않는다. 날짜를 차례로 세어 빠진 것으로 보지 않는다. 그치는 조건은 날의 수가 아니라 받은 줄로 정한다.
+- **폐지 뒤의 가짜 줄**: 폐지된 종목도 종목 코드로 그대로 받는다(리드가 우리은행 000030 등으로 확인). 다만 폐지 뒤의 날에도 줄이 온다.
+  - 날짜가 빈 줄(공매도에서 봄)은 늘 버린다.
+  - 투자자별처럼 거래량 0과 마지막 종가로 채운 줄은 **거래 정지로 0인 날과 답만으로는 가를 수 없다**(둘 다 거래량 0, 같은 종가다). 그래서 부르는 쪽이 `last_trading_day`로 그 종목의 마지막 거래일(원주가 저장소의 `listed_ranges`의 끝)을 준다. 그날보다 늦은 줄은 버린다(넷 모두 같은 규칙, 신용은 매매일로 본다). `None`은 아직 상장 중이라는 뜻이고 버리지 않는다. 상장 기간 안의 거래량 0인 날은 거래 정지이고, 그날의 줄은 받은 그대로(대개 0) 둔다. 버린 줄의 수는 디버그 로그에 남긴다.
+  - 거래량은 이 가름에도 쓰지 않는다. 그래서 거래량, 종가, 비중은 줄에 넘기지 않는다(리드: 같은 줄의 거래량·종가·공매도 비중은 믿을 수 없음).
+- **수량은 그날의 원래 수량**이다(넷 모두 리드가 확인). 지금 주식 수로 맞춘 값이 아니다. 수정주가와 함께 쓰려면 쓰는 쪽이 분할을 맞춘다.
+- **언제 알 수 있는가**: 줄마다 속성 `known_after_close_of`(그날 장 마감 뒤에 알 수 있는 날)를 둔다. 투자자별, 공매도, 대차는 기준일이다(투자자별은 전체문서에 "해당일 조회는 장 종료 후 정상 조회 가능"). 신용은 결제일(`stlm_date`, 매매일의 두 거래일 뒤)이다. 통계량은 이 날의 다음 거래일 결정부터 쓴다. 잠정 값이 저녁에 확정되는지는 확인하지 않았다(`새자료조사.md` 4절).
+- **엄격히 읽음**: 줄이 객체가 아니거나 목록이 아니면, 아래 칸이 없거나 글이 아니면 `MALFORMED`다. 값이 `null`이거나 빈칸이면 `None`이다(0으로 읽지 않는다). 날짜는 `YYYYMMDD`만 받는다. 수량과 금액은 부호(`-`)를 붙일 수 있는 정수만, 잔고율은 소수만 받는다. 쉼표와 지수는 실패다.
+
+**투자자별**([KisInvestorTrades](../../../src/roboframework/marketdata/kis_flows.py#KisInvestorTrades)): `symbol`, `date`(`stck_bsop_date`), `groups`(투자자마다 [KisInvestorFlow](../../../src/roboframework/marketdata/kis_flows.py#KisInvestorFlow)). 한 투자자의 값은 `buy_qty`, `sell_qty`, `net_qty`(주), `buy_value_mil`, `sell_value_mil`, `net_value_mil`(백만 원)이다. 투자자([KisInvestor](../../../src/roboframework/marketdata/kis_flows.py#KisInvestor))와 칸:
+
+| 투자자 | 매수·매도·순매수 수량 | 매수·매도·순매수 금액 |
+| --- | --- | --- |
+| `FOREIGN` 외국인 | `frgn_shnu_vol`, `frgn_seln_vol`, `frgn_ntby_qty` | `frgn_shnu_tr_pbmn`, `frgn_seln_tr_pbmn`, `frgn_ntby_tr_pbmn` |
+| `FOREIGN_REGISTERED` 외국인 등록 | `frgn_reg_bidp_qty`, `frgn_reg_askp_qty`, `frgn_reg_ntby_qty` | `frgn_reg_bidp_pbmn`, `frgn_reg_askp_pbmn`, `frgn_reg_ntby_pbmn` |
+| `FOREIGN_OTHER` 기타 외국인(비등록) | `frgn_nreg_bidp_qty`, `frgn_nreg_askp_qty`, `frgn_nreg_ntby_qty` | `frgn_nreg_bidp_pbmn`, `frgn_nreg_askp_pbmn`, `frgn_nreg_ntby_pbmn` |
+| `INDIVIDUAL` 개인 | `prsn_shnu_vol`, `prsn_seln_vol`, `prsn_ntby_qty` | `prsn_shnu_tr_pbmn`, `prsn_seln_tr_pbmn`, `prsn_ntby_tr_pbmn` |
+| `INSTITUTION` 기관 합계 | `orgn_…`(같은 모양) | `orgn_…` |
+| `SECURITIES` 증권 | `scrt_…` | `scrt_…` |
+| `TRUST` 투신 | `ivtr_…` | `ivtr_…` |
+| `PRIVATE_FUND` 사모 | `pe_fund_shnu_vol`, `pe_fund_seln_vol`, `pe_fund_ntby_vol` | `pe_fund_shnu_tr_pbmn`, `pe_fund_seln_tr_pbmn`, `pe_fund_ntby_tr_pbmn` |
+| `BANK` 은행 | `bank_…` | `bank_…` |
+| `INSURANCE` 보험 | `insu_…` | `insu_…` |
+| `MERCHANT_BANK` 종금 | `mrbn_…` | `mrbn_…` |
+| `PENSION` 기금 | `fund_…` | `fund_…` |
+| `OTHER_CORPORATION` 기타법인 | `etc_corp_shnu_vol`, `etc_corp_seln_vol`, `etc_corp_ntby_vol` | `etc_corp_shnu_tr_pbmn`, `etc_corp_seln_tr_pbmn`, `etc_corp_ntby_tr_pbmn` |
+| `OTHER_ORGANIZATION` 기타단체 | `etc_orgt_shnu_vol`, `etc_orgt_seln_vol`, `etc_orgt_ntby_vol` | `etc_orgt_shnu_tr_pbmn`, `etc_orgt_seln_tr_pbmn`, `etc_orgt_ntby_tr_pbmn` |
+
+- `…`는 `X_shnu_vol`, `X_seln_vol`, `X_ntby_qty`와 `X_shnu_tr_pbmn`, `X_seln_tr_pbmn`, `X_ntby_tr_pbmn`이다. 금액이 백만 원이라는 것은 전체문서의 `acml_tr_pbmn`과 `frgn_reg_ntby_pbmn`의 단위 글에서 왔다. 등록·비등록의 매수·매도 금액도 백만 원이라고 보았다(짐작). 전체문서의 `etc_…`(기타)는 받지 않는다.
+
+**공매도**([KisShortSale](../../../src/roboframework/marketdata/kis_flows.py#KisShortSale)): `symbol`, `date`(`stck_bsop_date`), `quantity`(`ssts_cntg_qty`, 주), `value_krw`(`ssts_tr_pbmn`, 원. 리드가 5,362,041,500 ÷ 30,596주 ≈ 17만 5천 원으로 확인). 공매도 순보유 잔고는 이 API에 없다. 공매도 금지 구간(2020-03~2021-05, 2023-11~2025-03)의 0은 "할 수 없었다"이고, 그 뜻은 쓰는 쪽이 정한다.
+
+**신용 잔고**([KisCreditBalance](../../../src/roboframework/marketdata/kis_flows.py#KisCreditBalance)): `symbol`, `deal_date`(매매일 `deal_date`), `settle_date`(결제일 `stlm_date`), `loan`(융자, 돈을 빌려 산 것)과 `lending`(대주, 주식을 빌려 판 것)의 [KisCreditSide](../../../src/roboframework/marketdata/kis_flows.py#KisCreditSide). 한 쪽의 값은 `new_qty`, `repaid_qty`, `balance_qty`(주, `whol_loan_new_stcn` 등), `new_amount_10k`, `repaid_amount_10k`, `balance_amount_10k`(만 원, `whol_loan_new_amt` 등), `balance_rate_percent`(잔고율 `whol_loan_rmnd_rate`, %)다. 대주는 `whol_stln_…`이다. 같은 매매일이 두 번 오면 위의 겹침 규칙이다.
+
+**대차 거래**([KisLoanTrade](../../../src/roboframework/marketdata/kis_flows.py#KisLoanTrade)): `symbol`, `date`(`bsop_date`), `new_qty`(당일 증가 주수, 체결 `new_stcn`), `repaid_qty`(당일 감소 주수, 상환 `rdmp_stcn`), `balance_qty`(당일 잔고 주수 `rmnd_stcn`), `balance_value_mil`(당일 잔고 금액 `rmnd_amt`, 백만 원. 리드가 2,840,769주 × 558,000원 = 1,585,149백만 원으로 확인). 대차 잔고는 공매도 말고도 헤지, 시장 조성, 결제에 쓰여 공매도 잔고와 같지 않다.
+
+- **리드가 실제로 불러 볼 것**: (가) 신용에 앞날의 결제일(`end` + 31일)을 주어도 답하는지 (나) 거래 정지 중의 날에 넷이 줄을 주는지와 그 값 (다) 빈칸이 오는 칸이 있는지(오면 `None`) (라) 등록·비등록 외국인의 매수·매도 금액의 단위가 백만 원인지 (마) 대차에서 `tr_cont`가 `F`인 답을 앞날을 끝으로 이어 받아도 줄이 빠지지 않는지.
+- **확인한 것**: 전체문서 xlsx의 네 시트(주소, 거래 ID, 인자, 칸 이름과 단위 글, 모의투자 미지원, 대차의 "한 번의 조회에 최대 100건, start_date, end_date를 수정하여 다음 조회"). 리드의 실제 호출(2026-12-26): 넷 모두 2016-01-04까지와 폐지 종목까지 옴, 한 번에 오는 줄 수, 폐지 뒤의 가짜 줄, 수량이 그날의 원래 값, 공매도와 대차의 금액 단위.
+
 ### 6.2 공공데이터포털 일봉(원주가)
 
 [roboframework.marketdata.datagokr](../../../src/roboframework/marketdata/datagokr.py)에 있다. 공공데이터포털의 금융위원회 시세정보로 하루치 KOSPI·KOSDAQ 주식과 ETF 전종목의 원주가 일봉을 준다. 근거 자료는 [금융위원회 시세정보](../../../reference/api/data-go-kr/금융위원회_시세정보.md)다.
@@ -1392,6 +1448,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_files](../../../tests/unit/roboframework/marketdata/test_files.py) | [6.1.2 HTTP와 호출 간격](#612-http와-호출-간격): 주인만 읽는 파일 쓰기(폴더·파일 권한, 바꿔 쓰기, 임시 파일이 남지 않음, 실패는 `OSError`) |
 | [marketdata/test_datagokr](../../../tests/unit/roboframework/marketdata/test_datagokr.py) | [6.2 공공데이터포털 일봉](#62-공공데이터포털-일봉원주가): 요청 인자와 키 인코딩, 페이지와 건수, 필드 대응, 문자열·숫자 값, 거래가 없던 종목, 상장주식수, 인증키 검사와 숨기기, 인증·한도·다른 오류·형식 오류·빈 응답의 구분과 종류. 가짜 HTTP만 쓴다., 3xx는 빈 날이 아닌 실패 |
 | [marketdata/test_kis_dividends](../../../tests/unit/roboframework/marketdata/test_kis_dividends.py) | [6.1.16 배당일정](#6116-배당일정): 요청 주소·거래 ID·인자, 필드마다의 타입, 섞인 날짜 모양, 금액 0과 빈칸(`zero_or_undecided`), 보통·우선·n우선·빈칸의 주식 종류, 빈칸 배당 종류, ETF 분배금(액면가 0, 큰 금액), 우선주 코드, 폐지 종목 코드, 기간 밖 줄 버림, 잘린 답(`F`, `M`)에서 기간을 반으로 나눠 다시 받기와 하루짜리도 잘릴 때의 실패, 모르는 `tr_cont`, 겹친 줄 합치기, 모르는 날짜·숫자·종류·빠진 필드의 실패, 모의·외국 종목 거부, 한도 초과의 다시 부르기. 가짜 HTTP만 쓴다. |
+| [marketdata/test_kis_flows](../../../tests/unit/roboframework/marketdata/test_kis_flows.py) | [6.1.17 투자자별 매매, 공매도, 신용 잔고, 대차 거래](#6117-투자자별-매매-공매도-신용-잔고-대차-거래): 네 함수의 시세 조회 주소·거래 ID·인자, 연휴를 낀 긴 기간의 이어 받기(빠짐과 겹침 없음), 칸과 단위와 알 수 있는 날, 폐지 뒤의 가짜 줄(빈 날짜, 마지막 거래일 뒤)과 상장 중의 0인 날, 빈 답과 짧은 첫 답, 긴 연휴 바로 앞의 신용 끝(2017년 추석), 꽉 찬 빈 날짜 답에서 이어 받기, 겹친 날, 끝보다 늦은 줄, 대차의 `tr_cont` F, 엄격한 읽기와 빈칸의 `None`, 모의 환경과 틀린 인자 |
 | [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 접속키 발급(3xx·4xx·5xx·틀린 200)과 접속이 되풀이 실패할 때의 호출 수, `retry_at`, 그 전의 `receive`가 외부를 부르지 않고 `timeout`까지만 쉬고 앞의 실패를 다시 냄, 늘어나는 기다림과 한계, 붙자마자 끊기는 되풀이에서도 느는 기다림, 1분 이어진 뒤의 되돌림, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다., 체결의 전일 대비 부호와 거래정지 여부(값마다, 모르는 값, 빈 값, 칸이 짧은 옛 모양, 옛 자료로 만들기) |
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다., 302(error1.html)는 빈 날이 아닌 실패이고 한 번만 부름 |
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |

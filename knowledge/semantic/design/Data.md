@@ -259,6 +259,7 @@ src/roboframework/
 - `stored_days(market, start, end) -> frozenset[date]`: 저장된 날(임시 날 포함). 수집기가 빠진 날을 찾는 데 쓴다.
 - `provisional_days(market, start, end) -> dict[date, str]`: 그 기간의 임시 날과 그 공급원 이름을 날짜 순서로 돌려준다.
 - `read_bars(market, start, end, symbols: Iterable[str] | None = None) -> dict[Instrument, tuple[Bar, ...]]`: 여러 종목의 기간을 한 번에, 종목별로 날짜 순서로 돌려준다. `symbols`를 주지 않으면 모든 종목이다. 봉이 없는 종목은 넣지 않는다. `start`는 시장 시간대다.
+- `read_bar_columns(market, start, end, symbols=None) -> BarColumns`: `read_bars`와 같은 값을 봉을 만들지 않고 열 그대로([18.3](#183-열로-읽기)).
 - `read_untraded(market, start, end, symbols=None) -> dict[Instrument, tuple[date, ...]]`: 거래가 없던 날.
 - `read_listed_shares(market, start, end, symbols=None) -> dict[Instrument, dict[date, int]]`: 종목별로 날짜 순서의 상장주식수. 거래가 없던 날도 들어 있다. 상장주식수가 빈 날(2019년까지)은 넣지 않는다.
 - `listed_ranges(market, start: date | None = None) -> dict[Instrument, tuple[date, date]]`: 종목별로 저장된 첫날과 마지막 날. 거래가 없던 날도 센다. 봉을 만들지 않고 열만 훑으므로 전체 기간이어도 빠르다. `start`를 주면 그날부터의 행만 센다. 일봉 수집기는 2020-01-02를 주어 앞쪽 채우기를 보지 않는다([16.1](#161-흐름)).
@@ -276,6 +277,7 @@ src/roboframework/
   - 두 쓰기 모두 한 종목의 날은 순서대로 늘어야 한다. 같은 날이 두 번 있으면 `DailyBarError`다.
   - `read_days(market, start, end, symbols=None) -> dict[Instrument, tuple[AdjustedDay, ...]]`: 거래가 없던 날과 락 구분, 분할 비율까지 돌려준다.
   - `read_bars(market, start, end, symbols=None)`: 원주가의 `read_bars`와 같은 모양으로 봉만 돌려준다. 그래서 통계량과 백테스트는 두 저장소를 바꿔 쓸 수 있다.
+  - `read_bar_columns(market, start, end, symbols=None) -> BarColumns`: 원주가의 것과 같다([18.3](#183-열로-읽기)). 바꿔 쓰다 멈춘 종목과 읽는 사이의 바꿔 쓰기는 `read_bars`처럼 `StorageError`다(6.5).
   - `last_days(market) -> dict[Instrument, tuple[date, date | None]]`: 종목별로 저장된 마지막 날과, 그 가운데 거래가 있던 마지막 날(없으면 `None`). 봉을 만들지 않고 열만 훑는다. 값을 이어 쓰는 것이 아니므로 `incomplete`인 종목이 있어도 읽는다.
   - `incomplete_symbols(market) -> frozenset[str]`: 바꿔 쓰다가 멈춘 종목([6.5](#65-바꿔-쓰다가-멈췄을-때)).
   - `update_matching(market, days, expected: Mapping[Instrument, AdjustedDay]) -> frozenset[Instrument]`: `update`와 같되, 잠금 안에서 `expected`의 날에 저장된 봉이 `expected`의 봉과 다른 종목은 쓰지 않고 돌려준다. `expected`에 없는 종목은 견주지 않는다. 앞쪽 채우기가 받는 사이에 일봉 수집기가 그 종목을 `replace`했는지 쓰기 직전에 다시 보는 데 쓴다([16.4](#164-원주가와-수정주가)).
@@ -638,6 +640,8 @@ src/roboframework/
 | [test_delisted_import](../../../tests/unit/roboframework/collector/test_delisted_import.py) | 16.5.1: KRX CSV(EUC-KR, UTF-8)와 KIND의 HTML 표 `.xls`, 다 덮지 못한 목록(빠진 해, 한 시장, 3,000줄)은 `--partial`이 있어야 넣고 부분으로 적음, 시장 열 없는 파일은 `--no-market-column`이 있어야 받음, 깨진 CSV, 모르는 시장 이름의 경고, 사라진 앞자리 0과 코드의 여러 모양, 날짜의 여러 모양과 읽지 못하는 날짜, 코넥스·증권 구분·이전상장·2016년 앞 빼기, 겹친 코드, 열 없음과 본 열, 진짜 엑셀 거부, 명령의 쓰기·`--replace`·`--dry-run`·오류 |
 | [test_backfill_check](../../../tests/unit/roboframework/collector/test_backfill_check.py) | 16.13: 깨끗한 채우기는 통과, 막는 문제마다 하나(표시 없음, 끝나지 않은 종목, 달력 없음, 휴장일의 봉, 봉 없는 거래일, 원주가·수정주가의 날 다름, 이음매 비율 다름), 첫날에 락이 있으면 이음매를 막지 않음, 어긋난 종목이 1% 아래면 막지 않고 1원 반올림은 어긋남이 아님, 합치기가 어긋난 종목의 2020년 앞을 옮기지 않고 `EXCLUDED`로 적음, 상하한가(±31% 안)는 셈하지 않음, 상장주식수가 다섯 배 넘게 바뀌고 원주가가 반대로 31% 넘게 움직였는데 수정주가 비율이 그대로인 종목(`--source-dir` 없이도), 가격이 그대로인 주식 수 변화(ETF 설정·환매)는 세지 않음, 배수가 큰 것부터, 까닭 글에 지수 명령, 이음매가 1%를 넘게 어긋나면 합치기가 쓰기 전에 멈춤, 앞서 옮긴 어긋난 종목의 2020년 앞 행을 지움, 진짜 폴더에서 수정 기준이 바뀐 종목을 미리 셈, 자료가 없는 사본은 점검도 실패, `UNCHECKED` 종목은 날이 달라도 막지 않음, 막지 않는 문제(빈 날이 많은 종목, 하루 변화의 설명별 수와 설명 없는 변화, 2020년부터의 파일이 다름), 명령의 종료 코드와 폴더를 바꾸지 않음 |
 | [test_backfill_collector](../../../tests/unit/roboframework/collector/test_backfill_collector.py) | 16절: 지수만 채우기(원주가 없는 폴더), 지수의 빈 창을 받음으로 적지 않고 멈춤, 짧은 휴장과 금리의 빈 창은 정상, 두 지수의 다른 날 알림, 키가 없으면 키 이름만 담은 JSON과 2, 받는 사이의 `replace`를 잠금 안에서 알아챔, 짧은 마지막 지수 창 넓히기, 원주가·수정주가 기록의 종류 검사, 사본에서 합치기(2020년 파일을 그대로 둠, 기준이 다른 종목의 수정주가는 옮기지 않음, 빠진 지수 날만, 다시 돌려도 같음), 2020년부터의 자료를 그대로 둠, 창마다 이어 받기, 도는 때가 끝나면 멈추고 잇기, 종목의 원주가·수정주가 채우기와 빈 상장주식수, 겹친 날이 다르면 수정주가를 쓰지 않음, 폐지 목록 없음의 표시와 목록이 있을 때 지우기, 부분 목록이나 손으로 쓴 목록으로는 지우지 않음, 지워진 수정주가 다시 받기, 일봉 수집기가 앞쪽 자료를 보지 않음, 명령의 종료 코드, 사본에서 합치기(16.12): 바꿔치기 쓰기마다 끊어도 폐지 종목 없이 "다 있음"인 때가 없음(처음과 이미 "다 있음"인 폴더에 다시), 폐지 목록을 옮겨 그 뒤 `stocks`가 표시를 되돌리지 않음 |
+| [test_daily_reading](../../../tests/unit/roboframework/storage/test_daily_reading.py) | 18.2~18.4절: 빠르게 한 읽기와 열로 읽기가 옛 읽기와 `repr`까지 같음(무작위 12벌), 그날까지 읽으면 뒤를 보지 않음, 틀린 줄은 같이 `StorageError`, 쓰는 중의 읽기, 해의 일부를 읽은 뒤 바뀐 파일 |
+| [test_read_benchmark](../../../tests/unit/roboframework/storage/test_read_benchmark.py) | 18.1절: 비어 있지 않은 폴더를 거절하고 건드리지 않음, 작은 자료로 세 단계가 돌고 두 시작 단계의 수가 같음 |
 | [test_etf_collector](../../../tests/unit/roboframework/collector/test_etf_collector.py) | 12.3절: 하루 한 번 모두 받기, 이어 받기, 이상한 응답과 서버 오류 하나, 형식 변경, 자정, 깨진 기록, 줄어든 목록 |
 | [storage/test_dividends](../../../tests/unit/roboframework/storage/test_dividends.py) | 17.2~17.4, 17.6절: 쓰고 읽기, 같은 값은 받은 시각만 늦춤, 바뀐 값은 앞의 판을 남기고 `as_of`로 그때의 값, 금액 0은 180일이 지나 다시 받은 뒤에만 '없음'이고 그 전에는 다시 받을 목록, `as_of`로 읽은 상태가 나중의 받기로 바뀌지 않음(`settled_at`), 지금 처음 받은 옛 배당은 바로 '없음', 주식배당만·단주대금·금액 없이 현금배당률만 있는 줄은 정해진 배당, 사라진 열쇠의 판과 다시 나타남, 빈 답은 아무것도 바꾸지 않음, 다시 적어도 같음, 받은 것과 행의 검사, 깨진 파일, 진행의 쓰고 읽기, 휴장일 기준일의 배당락일, `roboframework.storage`가 다시 내보내지 않고 백테스트·실험·특성·모델을 가져와도 이 모듈이 올라오지 않음 |
 | [collector/test_dividend_collector](../../../tests/unit/roboframework/collector/test_dividend_collector.py) | 17.5, 17.6, 17.8절: 원주가와 폐지 목록의 종목, 종목마다 한 번 채우기와 실패한 종목만 다시 묻기와 다시 돌려도 같음, 멈춰도 받은 것은 남고 이어 받기, 하루 갱신은 가까운 기준일과 다시 받을 종목만 묻고 채우기의 진행을 바꾸지 않음, 빈 답, 같은 열쇠가 다른 값으로 두 번 온 종목만 실패, 락 구분과 견주기(맞음, 어긋남, 설명 없는 락), 명령의 종료 코드와 JSON, 연결 쪽의 `zero_or_undecided`·`amount_missing`과 리츠·주식배당만·빈 종류·`2우선` 줄이 저장 뒤에도 같은 뜻 |
@@ -1794,6 +1798,7 @@ uv run python -m roboframework.collector.backfill check --data-dir <진짜 폴�
   - 물은 기간 안에 마지막 판이 살아 있는 열쇠가 답에 없으면 `withdrawn` 판을 더한다. 다만 답에 줄이 하나도 없으면 사라졌다고 보지 않고 아무것도 바꾸지 않는다(그 종목을 `RecordResult.empty_replies`에 넣는다). 빈 답 하나로 받은 자료를 모두 지운 것처럼 만들지 않기 위해서다(6.3의 빈 결과와 같은 까닭).
   - [RecordResult](../../../src/roboframework/storage/dividends.py#RecordResult): `added`(새 판 수), `confirmed`(시각만 늦춘 수), `withdrawn`(사라진 판 수), `empty_replies`(종목 코드).
   - 같은 것을 다시 적어도 판이 늘지 않는다. 그래서 다시 돌려도 같다.
+  - 받은 시각은 판마다 늘어야 한다. 시계가 뒤로 가서 바뀐 값(새 판이나 사라짐)의 `received_at`이 그 열쇠의 마지막 판의 받은 시각보다 늦지 않으면 쓰기 전에 `ValueError`이고 그 `record` 호출 전체가 아무것도 쓰지 않는다. 수집기에서는 8.1의 `MALFORMED`(저장소가 값을 받지 않음)로 그 묶음과 실행이 멈춘다. 같은 값이면 `confirmed_at`을 늦추지 않을 뿐 멈추지 않는다. 시계를 고친 뒤 다시 돌린다.
 - `read(market, start=None, end=None, *, symbols=None, as_of=None) -> tuple[StoredDividend, ...]`: 열쇠마다 그 시각의 판 하나와 상태. 기준일이 `start`~`end`인 것만(주지 않으면 끝이 없음). `as_of`까지 받은 판이 없는 열쇠는 넣지 않는다. [StoredDividend](../../../src/roboframework/storage/dividends.py#StoredDividend): `version`, `status`와 편의 속성 `row`(`version.row`).
 - `history(market, symbol) -> tuple[DividendVersion, ...]`: 한 종목의 모든 판을 열쇠, 받은 시각 차례로.
 - `pending(market) -> dict[str, date]`: 다시 받을 목록. 마지막 판이 `UNKNOWN`인 열쇠가 있는 종목과 그 가운데 가장 이른 기준일.
@@ -1803,7 +1808,7 @@ uv run python -m roboframework.collector.backfill check --data-dir <진짜 폴�
 
 ### 17.5 채우기와 하루 갱신
 
-[DividendCollector](../../../src/roboframework/collector/dividends.py#DividendCollector)`(*, data_dir, clock=None, sleep=None, on_stop=None, flush_every=100)`. 공급원은 [DividendSource](../../../src/roboframework/collector/dividends.py#DividendSource)(`get_dividends(instrument, start, end)`)다. 실패는 8절의 `FailureGuard`(수집 단계 `dividend`)로 처리한다. 종목 하나의 실패(`INSTRUMENT`)는 세고 다음 종목으로 가며, 한 종목의 답에 같은 열쇠가 다른 값으로 두 번 오는 것도 그 종목만의 `INSTRUMENT` 실패(코드 `DIVIDEND_CONFLICT`)로 센다. 채우기 전체를 멈추지 않고, 그 종목은 적지 않는다. 실패한 종목은 8.6의 차례로 다음 실행에서 뒤에 다시 묻는다. 받은 것은 `flush_every` 종목마다, 그리고 멈출 때 한 번 더 적고, 진행은 적은 뒤에 쓴다. 그래서 중간에 멈춰도 적은 종목은 다시 묻지 않고, 적지 않은 종목을 받았다고 남기지 않는다.
+[DividendCollector](../../../src/roboframework/collector/dividends.py#DividendCollector)`(*, data_dir, clock=None, sleep=None, on_stop=None, flush_every=100)`. 공급원은 [DividendSource](../../../src/roboframework/collector/dividends.py#DividendSource)(`get_dividends(instrument, start, end)`)다. 실패는 8절의 `FailureGuard`(수집 단계 `dividend`)로 처리한다. 종목 하나의 실패(`INSTRUMENT`)는 세고 다음 종목으로 가며, 한 종목의 답에 같은 열쇠가 다른 값으로 두 번 오면 그 종목만 실패로 센다(코드 `DIVIDEND_CONFLICT`). 원천이 고장 난 것이 아니므로 `FailureGuard`의 잇단 세 번 멈춤에 세지 않고(호출 자체는 성공으로 본다) 채우기를 멈추지 않는다. 그 종목은 적지 않고, 진행이 없으므로 다음 실행에서 다시 묻는다. `failed_so_far`는 마지막 실행에서 지금까지 실패한 종목이고 멈춘 뒤에도 남는다. 실패한 종목은 8.6의 차례로 다음 실행에서 뒤에 다시 묻는다. 받은 것은 `flush_every` 종목마다, 그리고 멈출 때 한 번 더 적고, 진행은 적은 뒤에 쓴다. 그래서 중간에 멈춰도 적은 종목은 다시 묻지 않고, 적지 않은 종목을 받았다고 남기지 않는다.
 
 - **종목.** [dividend_universe](../../../src/roboframework/collector/dividends.py#dividend_universe)`(data_dir, market) -> tuple[tuple[Instrument, ...], bool]`: 원주가에 한 번이라도 있던 종목(`listed_ranges`, 2016년 채우기를 합쳤으면 그 앞도)과 폐지 목록(16.5)의 2016-01-01 뒤 폐지 종목을 합쳐 종목 코드 차례로 돌려준다. 원주가에는 보통주와 우선주, ETF가 모두 있으므로 우선주와 ETF의 분배금도 받는다. 2020년부터 폐지된 종목은 원주가에 있다. 2016~2019년에 폐지된 종목은 폐지 목록에만 있으므로, 목록이 없거나 부분 목록(16.5)이면 빠졌을 수 있다. 둘째 값이 그것이고 결과의 `universe_partial`이 된다.
 - **채우기** `backfill(source) -> DividendResult`: 진행이 없거나 진행의 `start`가 [DIVIDEND_FIRST_DAY](../../../src/roboframework/collector/dividends.py#DIVIDEND_FIRST_DAY)(2016-01-01)보다 늦은 종목만, 종목마다 한 번 2016-01-01부터 오늘 + [FUTURE_DAYS](../../../src/roboframework/collector/dividends.py#FUTURE_DAYS)(366일)까지를 묻는다. 정해지기 전의 다음 기준일도 오므로 앞날을 넉넉히 묻는다. 종목마다 기간을 통째로 부르면 한 번에 끝난다(실제 응답). 다시 돌리면 끝난 종목은 묻지 않고, 실패한 종목만 다시 묻는다.
@@ -1842,7 +1847,7 @@ uv run python -m roboframework.collector.backfill check --data-dir <진짜 폴�
 | `check-ex` | 17.6의 견주기를 `--start`(기본 2016-01-01)~`--end`(기본 오늘)로 하고 수만 낸다. 공급원을 부르지 않는다 |
 
 - 결과를 한 줄 JSON으로 낸다. `backfill`, `update`는 `done`, `failed`(실패한 종목 코드), `empty_replies`, `added`, `confirmed`, `withdrawn`, `pending`, `universe_partial`이고, `check-ex`는 `matched`, `mismatched`, `unexplained`, `uncovered`와 어긋난 앞의 50건이다.
-- 종료 코드: 0 끝까지 마침, 1 멈춤(`{"stopped": 이유}`)이나 실패한 종목이 있음, 2 앱키가 없음(`{"missing_key": 이름}`)이나 공급원에 `get_dividends`가 없음.
+- 종료 코드: 0 끝까지 마침, 1 멈춤(`{"stopped": 이유, "failed": 그때까지 실패한 종목}`)이나 실패한 종목이 있음, 2 앱키가 없음(`{"missing_key": 이름}`)이나 공급원에 `get_dividends`가 없음.
 - 실패한 종목이 있으면 같은 명령을 다시 돌린다. 끝난 종목은 묻지 않고 실패한 종목만 8.6의 차례로 다시 묻는다.
 
 ## 18. 시세 읽기를 빠르게
@@ -1853,9 +1858,46 @@ uv run python -m roboframework.collector.backfill check --data-dir <진짜 폴�
 
 [roboframework.storage.read_benchmark](../../../src/roboframework/storage/read_benchmark.py)가 실제와 비슷한 크기의 자료를 지어 읽기를 잰다. 실제 자료(`private/`)는 쓰지 않는다. 리드가 실제 자료로 다시 잰다.
 
-- [make_data](../../../src/roboframework/storage/read_benchmark.py#make_data)`(data_dir, symbols=2900, first_year=2016, last_year=2025, seed=0)`: [BENCHMARK_SYMBOLS](../../../src/roboframework/storage/read_benchmark.py#BENCHMARK_SYMBOLS)(2,900)종목의 10년 일봉을 지금 저장 모양 그대로(6.1의 열, 연도 파일, `write_table`의 정렬과 행 묶음) 원주가와 수정주가 폴더에 쓴다. 거래일은 [trading_days](../../../src/roboframework/storage/read_benchmark.py#trading_days)(그해의 평일)다. 상장과 폐지(종목마다 다른 첫날과 끝날), 거래정지(빈 봉), 2020년 앞의 빈 상장주식수, 수정주가의 락 구분과 분할 비율이 들어 있다. 같은 `seed`면 같은 자료다.
+- [make_data](../../../src/roboframework/storage/read_benchmark.py#make_data)`(data_dir, symbols=2900, first_year=2016, last_year=2025, seed=0)`: [BENCHMARK_SYMBOLS](../../../src/roboframework/storage/read_benchmark.py#BENCHMARK_SYMBOLS)(2,900)종목의 10년 일봉을 지금 저장 모양 그대로(6.1의 열, 연도 파일, `write_table`의 정렬과 행 묶음) 원주가와 수정주가 폴더에 쓴다. 거래일은 [trading_days](../../../src/roboframework/storage/read_benchmark.py#trading_days)(그해의 평일)다. 상장과 폐지(종목마다 다른 첫날과 끝날), 거래정지(빈 봉), 2020년 앞의 빈 상장주식수, 수정주가의 락 구분과 분할 비율이 들어 있다. 같은 `seed`면 같은 자료다. 진짜 자료 폴더의 해 파일을 덮어쓰지 않게, 비어 있지 않은 폴더(없는 폴더나 빈 폴더만 받음)는 쓰기 전에 `ValueError`로 거절하고 명령은 `{"error": …}`와 2를 낸다.
 - [run_phase](../../../src/roboframework/storage/read_benchmark.py#run_phase)`(data_dir, phase, days=245)`: 한 단계를 재고 걸린 초와 프로세스의 최고 메모리(`ru_maxrss`)를 돌려준다. 단계마다 따로 프로세스를 띄워야 최고 메모리가 섞이지 않는다.
-  - `start`(시작할 때): 원주가 전체 기간의 봉, 거래 없는 날, 2020년부터의 상장주식수, 수정주가 전체 기간의 봉.
+  - `start`(시작할 때): 백테스트의 `StoredData`가 부르는 모양이다. 2020년부터 달마다 전 종목의 상장주식수, 2020년 앞의 봉과 거래 없는 날을 전 종목 한 번, 종목을 코드 차례로 [BENCHMARK_BATCH](../../../src/roboframework/storage/read_benchmark.py#BENCHMARK_BATCH)(300, 백테스트의 `_SYMBOLS_PER_READ`를 몰라 `--batch`로 바꿈)개씩 묶어 원주가와 수정주가의 전 기간 봉.
+  - `columns`: `start`와 같되 마지막 묶음 읽기를 `read_bar_columns`(18.3)로 한다.
   - `daily`(날마다): 마지막 해의 거래일마다 그날 하루의 원주가 봉, 수정주가 봉, 상장주식수.
-  - 백테스트와 실험이 실제로 무엇을 어떤 차례로 읽는지는 이 역할의 읽는 범위 밖이라, 6절의 공개 읽기로 이 두 모양을 지었다. 실제 부르는 모양이 다르면 단계를 고친다.
-- [main](../../../src/roboframework/storage/read_benchmark.py#main): `python -m roboframework.storage.read_benchmark make <폴더>`, `python -m roboframework.storage.read_benchmark run <폴더> --phase start|daily [--days N]`. 한 줄 JSON(`seconds`, `peak_mb`, `count`)을 낸다.
+  - 부르는 모양은 리드가 알려 준 백테스트의 것이다(이 역할은 백테스트 코드를 읽지 않는다). 날마다의 읽기는 백테스트가 자기 배열에서 하므로 `daily`는 저장소를 날마다 부를 때의 참고다.
+- [main](../../../src/roboframework/storage/read_benchmark.py#main): `python -m roboframework.storage.read_benchmark make <폴더>`, `python -m roboframework.storage.read_benchmark run <폴더> --phase start|columns|daily [--days N] [--batch N]`. 한 줄 JSON(`seconds`, `peak_mb`, `count`)을 낸다.
+
+### 18.2 빠르게 한 것
+
+[18.1](#181-재는-방법)의 프로파일(한 해 60만 줄의 `read_bars`): 줄마다 `Bar`를 만들며 검사하는 몫이 약 60%, 줄을 파이썬 dict로 바꾸는 몫(`to_pylist`)이 약 30%였다. 파일을 푸는 몫은 한 해에 약 0.15초다. 날마다 하루를 읽으면 그때마다 그 해의 파일 전체를 다시 푼다(행 묶음이 종목, 날짜 차례라 날짜로는 건너뛰지 못한다).
+
+- **열 전체로 검사하고 열 단위로 바꾼다.** 연도 파일에서 거른 표를 한 번에 검사한다. 검사는 `Bar`와 `Instrument`가 줄마다 하던 것과 같다: 값 다섯(시고저종, 거래량) 가운데 일부만 빈 줄, 음수, 저가 ≤ 시가·종가 ≤ 고가, 봉이 시장 시간대의 0시에 시작함, 종목 코드와 자산 종류. 어기면 전처럼 그 파일 경로를 담은 `StorageError`다. 종목은 (코드, 자산 종류)마다, 시각은 서로 다른 값마다 한 번씩만 바꾼다. 봉은 검사를 마친 값으로 `Bar`의 검사를 건너뛰어 만든다. 값은 전과 같은 `Decimal`(지수 −4), 같은 시간대의 시각이다. `Bar`에 검사가 더해지면 이 열 검사에도 더해야 한다.
+- **필요한 것만 만든다.** `read_untraded`, `read_listed_shares`는 봉을 만들지 않고 검사만 한다. `read_days`와 수정주가의 `update_matching`은 락 구분과 분할 비율 열만 더 바꾼다.
+- **해의 일부를 읽을 때 푼 해를 둔다.** 날짜 범위가 한 해를 다 덮지 않으면(달마다의 상장주식수, 날마다의 읽기) 그 해 파일을 거르지 않고 풀어 폴더(원주가, 수정주가)마다 마지막 하나를 두고, 걸러 쓴다. 파일의 inode, 크기, 수정 시각이 바뀌면(바꿔치기 쓰기는 늘 inode를 바꾼다) 다시 푼다. 푸는 사이에 바뀌었으면 두지 않는다. 새 해를 풀기 전에, 그리고 한 해를 다 덮는 읽기를 할 때 그 폴더의 것을 놓으므로, 한 폴더에서 두 해를 함께 들고 있지 않는다. 한 해는 약 65MB다. [clear_read_cache](../../../src/roboframework/storage/daily_bars.py#clear_read_cache)`()`가 모두 놓는다.
+- 저장된 파일의 모양, 옛 파일의 읽기, 쓰기는 바꾸지 않았다. 도는 수집 서비스가 같은 폴더를 써도 된다.
+- Rust는 쓰지 않았다. 남은 시간의 대부분이 파이썬 `Bar`와 `Decimal`을 만드는 몫이라, 열로 읽기(18.3)를 쓰는 것이 더 크다.
+
+### 18.3 열로 읽기
+
+백테스트는 받은 `Bar`에서 날짜, 시고저종, 거래량만 자기 배열로 옮기고 버린다. 그래서 봉을 만들지 않고 열 그대로 주는 읽기를 둔다. 이것을 쓰게 바꾸는 것은 backtest의 일이다.
+
+- [BarColumns](../../../src/roboframework/storage/daily_bars.py#BarColumns): 거래가 있던 줄만, `read_bars`가 주는 차례(종목은 처음 나온 차례, 한 종목 안은 날짜 차례)로 든다.
+  - `instruments: tuple[Instrument, ...]`, `instrument`(numpy int32, `instruments`의 번호), `day`(numpy `datetime64[D]`, 시장 날짜), `open`, `high`, `low`, `close`(numpy int64, 가격 × [PRICE_SCALE](../../../src/roboframework/storage/daily_bars.py#PRICE_SCALE)(10,000). decimal(18, 4)의 정수 그대로라 값이 같다), `volume`(numpy int64).
+  - `bars() -> dict[Instrument, tuple[Bar, ...]]`: `read_bars`와 비트까지 같은 봉. 옮기는 동안 견주는 데 쓴다.
+- 검사는 `read_bars`와 같다(18.2). 거래대금은 저장하지 않으므로 없다.
+
+### 18.4 같은 값인지 보는 시험
+
+[test_daily_reading](../../../tests/unit/roboframework/storage/test_daily_reading.py)이 빠르게 하기 전의 읽기(줄마다 dict로 바꾸고 `Bar`를 검사하며 만들던 길)를 시험 안에 그대로 두고, 무작위 자료 12벌로 다섯 읽기와 열로 읽기의 결과가 `repr`까지 같은지 본다. 자료에는 거래정지(빈 봉), 상장과 폐지, 2020년 앞의 빈 상장주식수, 수정주가의 락 구분·분할 비율과 다시 받은 판(`replace` 두 번)이 있고, 종목을 주지 않음·빈 목록·일부·없는 종목, 빈 날, 해의 경계, 자료가 없는 기간을 읽는다. 그 밖에 어느 날까지 읽으면 그 뒤를 보지 않음, 틀린 줄(저가가 높음, 음수, 일부만 빔, 0시가 아님, 모르는 자산 종류)은 두 길 모두 `StorageError`, 쓰는 중에 읽으면 옛 판이나 새 판 하나만 보거나 다시 읽으라는 `StorageError`, 해의 일부를 읽은 뒤 파일이 바뀌면 새 값을 읽음을 본다. 일봉 저장소에는 `as_of`가 없고, 그날까지 알던 것만 읽는 것은 끝날을 그날로 주는 것이다.
+
+### 18.5 잰 값
+
+지어낸 자료(2,900종목, 2016~2025년, 해마다 약 60만 줄, 원주가·수정주가 각 134MB), 같은 컴퓨터에서 단계마다 따로 띄운 프로세스. 묶음은 300종목.
+
+| 단계 | 전 | 뒤(`read_bars`) | 뒤(열로 읽기) |
+| --- | --- | --- | --- |
+| 시작할 때(`start`) | 232.6초, 최고 2,286MB | 86.3초, 2,085MB | 32.6초, 2,098MB |
+| 날마다(`daily`, 245일) | 59.3초, 562MB | 20.9초, 535MB | — |
+| 합 | 291.9초 | 107.2초(37%) | 53.5초(18%) |
+
+- 시작할 때의 최고 메모리는 2020년 앞의 `read_bars`(4년치 봉을 한 번에)가 정한다. 열로 읽기의 32.6초 가운데 그 읽기가 약 8초, 달마다의 상장주식수가 약 4초다. 2020년 앞도 열로 읽으면 더 준다.
+- 실제 날마다의 173초는 저장소가 아니라 백테스트가 배열에서 `Bar`를 만드는 몫일 수 있다. 리드가 실제 자료로 다시 잰다.

@@ -62,32 +62,52 @@ class RunFolder:
         inputs: Mapping[str, Path] | None,
         owner: Mapping[str, object],
     ) -> "RunFolder":
-        """`claim_work_root`로 받은 `work_root` 아래에 새 실행 폴더를 만들고 코드와 입력을 복사한다.
+        """`claim_work_root`로 받은 `work_root` 아래에 새 실행 폴더를 만들고 코드와 입력을 복사한다(`make`와 `fill`).
 
         같은 이름의 폴더가 있거나 원본을 읽지 못하면 `SandboxRefused`. 복사는 일반 파일과 폴더만 하고
         링크는 따르지 않는다.
+        """
+        folder = cls.make(work_root, name, owner)
+        folder.fill(code_source=code_source, inputs=inputs)
+        return folder
+
+    @classmethod
+    def make(cls, work_root: Path, name: str, owner: Mapping[str, object]) -> "RunFolder":
+        """빈 실행 폴더(0700)와 `owner.json`만 만든다. 메모리 자리 잡기가 잠금 안에서 부른다(3.4).
+
+        같은 이름의 폴더가 있으면 `SandboxRefused`.
         """
         root = work_root / name
         try:
             root.mkdir(mode=_PRIVATE)
         except FileExistsError as error:
             raise SandboxRefused(f"run folder already exists: {root}") from error
-        os.chmod(root, _PRIVATE)
         folder = cls(name, root)
         try:
+            os.chmod(root, _PRIVATE)
             folder.write_owner(owner)
-            _shared_dir(folder.input_dir)
-            for input_name, source in (inputs or {}).items():
-                _copy_file(Path(source), folder.input_dir / input_name)
-            _shared_dir(folder.code_dir)
-            _copy_tree(Path(code_source), folder.code_dir)
-        except OSError as error:
-            shutil.rmtree(root, ignore_errors=True)
-            raise SandboxRefused(f"cannot copy the code or inputs: {error}") from error
         except BaseException:
             shutil.rmtree(root, ignore_errors=True)
             raise
         return folder
+
+    def fill(self, *, code_source: Path, inputs: Mapping[str, Path] | None) -> None:
+        """`in`과 `code`를 만들고 입력과 코드를 복사한다. 실패하면 실행 폴더를 지운다(자리도 풀림).
+
+        원본을 읽지 못하면 `SandboxRefused`. 복사는 일반 파일과 폴더만 하고 링크는 따르지 않는다.
+        """
+        try:
+            _shared_dir(self.input_dir)
+            for input_name, source in (inputs or {}).items():
+                _copy_file(Path(source), self.input_dir / input_name)
+            _shared_dir(self.code_dir)
+            _copy_tree(Path(code_source), self.code_dir)
+        except OSError as error:
+            shutil.rmtree(self.root, ignore_errors=True)
+            raise SandboxRefused(f"cannot copy the code or inputs: {error}") from error
+        except BaseException:
+            shutil.rmtree(self.root, ignore_errors=True)
+            raise
 
     def write_owner(self, owner: Mapping[str, object]) -> None:
         """마감과 주인을 적은 파일(주인만 읽고 씀)을 바꿔 쓴다."""

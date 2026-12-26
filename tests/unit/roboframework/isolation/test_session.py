@@ -155,9 +155,13 @@ class FakeSessionHost:
         self.session: FakeSession | None = None
         self.now = 0.0
         self.interrupt = False
+        self.reaps: list[list[str]] = []  # 시작할 때의 정리(3.5)가 부른 목록 명령
 
     def run(self, args: Sequence[str], timeout: float = 0) -> CommandResult:
         args = list(args)
+        if _key(args) in ("docker ps", "docker volume ls"):
+            self.reaps.append(args)  # 남은 것이 없는 정리
+            return CommandResult(0)
         self.calls.append(args)
         key = _key(args)
         if key in self.fail:
@@ -225,7 +229,7 @@ def _open(tmp_path: Path, host: FakeSessionHost, **limits):
 
 
 def _left(tmp_path: Path) -> list[str]:
-    return sorted(p.name for p in _work(tmp_path).iterdir() if p.name != ".roboframework-sandbox")
+    return sorted(p.name for p in _work(tmp_path).iterdir() if p.name not in (".roboframework-sandbox", ".lock"))
 
 
 def test_each_day_is_sent_only_after_the_answer(tmp_path, host) -> None:
@@ -697,3 +701,101 @@ def test_close_while_the_writer_is_stuck_kills_at_once(tmp_path, host) -> None:
     assert time.monotonic() - started < 5
     assert ["docker", "kill", SANDBOX_ID] in host.calls and _left(tmp_path) == []
     asking.join(5)
+
+
+class _GatedMessage(dict):
+    """`ask`가 잠금을 쥔 뒤 쓰는 스레드를 만들기 전에 멈추게 하는 요청(`"v" in message`에서 기다림)."""
+
+    def __init__(self, entered: threading.Event, gate: threading.Event) -> None:
+        super().__init__(day="a")
+        self.entered = entered
+        self.gate = gate
+
+    def __contains__(self, key: object) -> bool:
+        self.entered.set()
+        self.gate.wait(5)
+        return super().__contains__(key)
+
+
+def _waiting(process) -> Callable[..., int]:
+    """진짜처럼 끝나기를 `timeout`까지 기다리는 `wait`."""
+    import time
+
+    def wait(timeout: float | None = None) -> int:
+        end = time.monotonic() + (timeout or 0)
+        while not process.ended and time.monotonic() < end:
+            time.sleep(0.01)
+        if not process.ended:
+            raise subprocess.TimeoutExpired("docker", timeout or 0)
+        return process.code if process.code is not None else 0
+
+    return wait
+
+
+def test_close_racing_the_start_of_ask_does_not_wait(tmp_path, host) -> None:
+    """`ask`가 잠금을 쥔 뒤 쓰는 스레드를 만들기 전에 다른 스레드의 `close()`가 와도 `answer_seconds`까지 막히지 않고 곧바로 죽인다.
+
+    쓰는 스레드만 보던 때에는 이 틈에서 `close()`가 표준 입력을 닫고 `answer_seconds`(5초)를 기다렸다.
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+    import time
+
+    session = _blocked_session(tmp_path, host)  # 표준 입력을 닫아도 안쪽이 끝나지 않는다
+    host.session.wait = _waiting(host.session)  # type: ignore[method-assign]
+    entered, gate = threading.Event(), threading.Event()
+    outcome: list[BaseException] = []
+
+    def ask() -> None:
+        try:
+            session.ask(_GatedMessage(entered, gate))
+        except BaseException as error:  # noqa: BLE001 - 시험이 무엇이 났는지 본다
+            outcome.append(error)
+
+    asking = threading.Thread(target=ask, daemon=True)
+    asking.start()
+    assert entered.wait(5)
+    started = time.monotonic()
+    session.close()
+    elapsed = time.monotonic() - started
+    gate.set()
+    asking.join(5)
+    assert elapsed < 2
+    names = host.names_called()
+    assert ["docker", "kill", SANDBOX_ID] in host.calls and names.index("docker kill") < names.index("docker rm")
+    assert len(outcome) == 1 and isinstance(outcome[0], RuntimeError) and host.requests == []
+    assert _left(tmp_path) == [] and names.count("docker rm") == 1
+
+
+def test_close_without_ask_still_closes_gracefully(tmp_path, host) -> None:
+    """진행 중인 `ask`가 없으면 `close()`는 죽이지 않고 표준 입력을 닫아 끝나기를 기다린다.
+
+    @doc: knowledge/semantic/design/Isolation.md#43-하루치씩-묻는-세션
+    """
+    session = _open(tmp_path, host)
+    assert session.ask({"day": "a"}) == {"got": "a"}
+    session.close()
+    session.close()
+    assert "docker kill" not in host.names_called() and _left(tmp_path) == []
+    with pytest.raises(RuntimeError):
+        session.ask({"day": "b"})
+
+
+def test_opening_reaps_first_and_reserves_memory(tmp_path, host) -> None:
+    """열 때 정리(우리 라벨만)를 먼저 하고, 살아 있는 세션의 메모리 자리를 세어 함께 호스트의 메모리를 넘지 않게 한다.
+
+    @doc: knowledge/semantic/design/Isolation.md#34-작업-폴더와-출력-폴더의-권한
+    """
+    host.memory = 12 * 1024 * 1024 * 1024  # 12GB에 8GB 세션 둘은 넘는다
+    first = _open(tmp_path, host, memory_mb=8192)
+    assert host.reaps and all("label=org.roboframework.sandbox=1" in call for call in host.reaps)
+    owner = json.loads((_work(tmp_path) / first.name / "owner.json").read_text())
+    assert owner["memory_mb"] == 8192
+    created = len(host.calls)
+    with pytest.raises(SandboxUnavailable, match="memory"):
+        _open(tmp_path, host, memory_mb=8192)
+    assert len(host.calls) == created and _left(tmp_path) == [first.name]  # 거절한 것은 아무것도 남기지 않는다
+    first.close()
+    second = _open(tmp_path, host, memory_mb=8192)  # 앞 세션의 자리가 풀렸다
+    second.close()
+    assert _left(tmp_path) == []

@@ -11,11 +11,12 @@
   "scripts": {
     "test": "vitest run --config src/desktop/vitest.config.ts",
     "test:live": "vitest run --config src/desktop/vitest.live.config.ts",
+    "test:e2e": "npm run -s build && vitest run --config src/desktop/vitest.e2e.config.ts",
     "typecheck": "vue-tsc --noEmit -p src/desktop/tsconfig.json && tsc --noEmit -p src/desktop/tsconfig.main.json",
     "build": "npm run typecheck && vite build --config src/desktop/vite.config.ts && tsc -p src/desktop/tsconfig.main.json",
-    "start": "electron .",
-    "start:sample": "electron . --sample",
-    "screenshot:sample": "electron . --sample --screenshot=out/desktop/screenshot.png"
+    "start": "node src/desktop/scripts/check-sandbox.mjs && electron .",
+    "start:sample": "node src/desktop/scripts/check-sandbox.mjs && electron . --sample",
+    "screenshot:sample": "node src/desktop/scripts/check-sandbox.mjs && electron . --sample --screenshot=out/desktop/screenshot.png"
   },
   "dependencies": {
     "vue": "^3.5.47"

@@ -342,3 +342,35 @@ def test_conflicting_key_fails_only_that_symbol(tmp_path: Path) -> None:
     assert result.done == 2
     assert set(DividendProgressLog(tmp_path).read(KR)) == {"000020", "005935"}
     assert DividendStore(tmp_path).history(KR, "005930") == ()
+
+
+def test_conflicts_do_not_stop_the_run(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#175-채우기와-하루-갱신"""
+    symbols = ["000010", "000020", "000030", "000040", "000050"]
+    _put_raw(tmp_path, date(2020, 1, 2), symbols)
+    record = date(2019, 12, 31)
+    answers = {
+        symbol: [_dividend(symbol, record, "100"), _dividend(symbol, record, "200")]
+        for symbol in symbols[:4]
+    }
+    answers["000050"] = [_dividend("000050", record)]
+    # 잇단 넷의 충돌에도 멈추지 않고 끝까지 받는다.
+    result = _collector(tmp_path).backfill(_FakeSource(answers))
+    assert result.failed == tuple(symbols[:4])
+    assert result.done == 1
+
+
+def test_stop_keeps_the_failed_list_in_the_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """@doc: knowledge/semantic/design/Data.md#178-명령"""
+    _put_raw(tmp_path, date(2020, 1, 2), ["000010", "000020", "000030"])
+    record = date(2019, 12, 31)
+    answers = {"000010": [_dividend("000010", record, "1"), _dividend("000010", record, "2")]}
+    source = _FakeSource(answers, malformed=frozenset({"000020"}))
+    args = ["backfill", "--data-dir", str(tmp_path), "--token-path", str(tmp_path / "t")]
+    code = main(args, source_factory=lambda _path, _interval: source, clock=lambda: NOW)
+    summary = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert summary["failed"] == ["000010"]
+    assert "stopped" in summary

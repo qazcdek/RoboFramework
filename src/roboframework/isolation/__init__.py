@@ -13,7 +13,6 @@ from .docker import (
     clean_text,
     docker_create_args,
     holder_create_args,
-    owner_mark,
     run_once,
     sandbox_labels,
     volume_create_args,
@@ -38,6 +37,8 @@ from .limits import (
     protected_paths,
     require_host,
 )
+from .owners import hold_work_root, owner_alive, owner_mark, read_owner, reserve_run
+from .reaper import ReapResult, reap_sandboxes
 from .session import ANSWER_BYTES, SandboxSession, open_session, session_command
 
 __all__ = [
@@ -46,6 +47,7 @@ __all__ = [
     "CommandHost",
     "CommandResult",
     "OutputArchive",
+    "ReapResult",
     "RunFolder",
     "SandboxCrashed",
     "SandboxError",
@@ -65,12 +67,17 @@ __all__ = [
     "clean_text",
     "default_work_root",
     "docker_create_args",
+    "hold_work_root",
     "holder_create_args",
     "open_session",
+    "owner_alive",
     "owner_mark",
     "pack_outputs",
     "protected_paths",
+    "read_owner",
+    "reap_sandboxes",
     "require_host",
+    "reserve_run",
     "run_once",
     "sandbox_labels",
     "session_command",

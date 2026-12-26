@@ -32,10 +32,9 @@ from .errors import (
 )
 from .folders import OutputArchive, RunFolder, claim_work_root, unpack_outputs
 from .limits import SandboxLimits, SandboxSpec, check_work_root, require_host
+from .owners import owner_mark, reserve_run
+from .reaper import DEADLINE_LABEL, LABEL, OWNER_LABEL, reap_quietly
 
-LABEL = "org.roboframework.sandbox"
-DEADLINE_LABEL = f"{LABEL}.deadline"
-OWNER_LABEL = f"{LABEL}.owner"
 SANDBOX_USER = "65534:65534"
 GRACE_SECONDS = 30
 COMMAND_SECONDS = 120.0
@@ -133,24 +132,6 @@ def sandbox_labels(deadline: int, owner: str) -> dict[str, str]:
     @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
     """
     return {LABEL: "1", DEADLINE_LABEL: str(int(deadline)), OWNER_LABEL: owner}
-
-
-def owner_mark(pid: int | None = None) -> str:
-    """주인 표시 `<pid>:<부팅 ID>:<프로세스 시작 시각>`. 읽지 못한 칸은 비운다.
-
-    @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
-    """
-    pid = os.getpid() if pid is None else pid
-    try:
-        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
-    except OSError:
-        boot = ""
-    try:
-        fields = Path(f"/proc/{pid}/stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()
-        started = fields[19]  # 22번째 칸(앞의 두 칸은 pid와 이름)
-    except (OSError, IndexError):
-        started = ""
-    return f"{pid}:{boot}:{started}"
 
 
 def clean_text(data: bytes) -> str:
@@ -300,19 +281,13 @@ def run_once(
         claim_work_root(work_root)
     except OSError as error:
         raise SandboxUnavailable(f"cannot prepare {work_root}: {error}") from error
-    needed = (limits.memory_mb + HOLDER_MEMORY_MB) * _MiB
-    available = host.memory_available()
-    if 0 <= available < needed:
-        raise SandboxUnavailable(f"less than {needed // _MiB}MB of memory available for the sandbox")
+    reap_quietly(host, env, work_root, spec.name_prefix)
     name = f"{spec.name_prefix}-{uuid.uuid4().hex}"
-    run = _Run(host, name)
+    run = _Run(host, name, limits.memory_mb + HOLDER_MEMORY_MB)
     deadline = int(time.time() + limits.wall_seconds + GRACE_SECONDS + HOLDER_SECONDS)
     owner = owner_mark()
     labels = sandbox_labels(deadline, owner)
-    folder = RunFolder.create(
-        work_root, name, code_source=spec.code_source, inputs=spec.inputs, owner=run.owner(deadline, owner),
-    )
-    run.folder = folder
+    folder = _reserve_folder(spec, work_root, run, run.owner(deadline, owner))
     try:
         made = _call(host, volume_create_args(run.volume, limits, labels))
         if made.returncode != 0:
@@ -336,12 +311,29 @@ def run_once(
         run.discard()
 
 
-class _Run:
-    """한 번의 실행이 만든 것(이름, ID, 볼륨, 타이머, 폴더)과 그 정리."""
+def _reserve_folder(spec: SandboxSpec, work_root: Path, run: "_Run", owner: Mapping[str, object]) -> RunFolder:
+    """메모리 자리를 잡으며 실행 폴더를 만들고(잠금 안), 코드와 입력을 복사한다(잠금 밖). `run.folder`에 둔다.
 
-    def __init__(self, host: CommandHost, name: str) -> None:
+    자리가 모자라면 `SandboxUnavailable`이고 아무것도 남지 않는다. 호스트 쪽의 `OSError`도 `SandboxUnavailable`.
+    """
+    try:
+        folder = reserve_run(
+            work_root, run.name, owner=owner, memory_mb=run.memory_mb, available=run.host.memory_available(),
+        )
+    except OSError as error:
+        raise SandboxUnavailable(f"cannot reserve the run folder: {error}") from error
+    folder.fill(code_source=spec.code_source, inputs=spec.inputs)
+    run.folder = folder
+    return folder
+
+
+class _Run:
+    """한 번의 실행이 만든 것(이름, ID, 볼륨, 타이머, 폴더, 메모리 몫)과 그 정리."""
+
+    def __init__(self, host: CommandHost, name: str, memory_mb: int = 0) -> None:
         self.host = host
         self.name = name
+        self.memory_mb = memory_mb
         self.volume = f"{name}-out"
         self.holder_name = f"{name}-hold"
         self.volume_made = False
@@ -354,7 +346,7 @@ class _Run:
     def owner(self, deadline: int, owner: str) -> dict[str, object]:
         return {
             "name": self.name, "container_id": self.sandbox_id, "holder_id": self.holder_id,
-            "volume": self.volume, "deadline": deadline, "owner": owner,
+            "volume": self.volume, "deadline": deadline, "owner": owner, "memory_mb": self.memory_mb,
         }
 
     def discard(self) -> None:

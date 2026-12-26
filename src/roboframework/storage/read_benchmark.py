@@ -33,6 +33,9 @@ _MARKET = Market.KR
 # 실제와 비슷한 크기(약 2,900종목, 10년 일봉).
 # @doc: knowledge/semantic/design/Data.md#181-재는-방법
 BENCHMARK_SYMBOLS = 2900
+# 백테스트가 한 번에 읽는 종목 수(`_SYMBOLS_PER_READ`)를 모르므로 바꿀 수 있게 둔다.
+# @doc: knowledge/semantic/design/Data.md#181-재는-방법
+BENCHMARK_BATCH = 300
 _FIRST_YEAR = 2016
 _LAST_YEAR = 2025
 
@@ -63,8 +66,12 @@ def make_data(
     상장과 폐지(종목마다 다른 첫날과 끝날), 거래정지(빈 봉), 2020년 앞의 빈 상장주식수,
     수정주가의 락 구분과 분할 비율이 들어 있다.
 
+    진짜 자료를 덮어쓰지 않게, 비어 있지 않은 폴더는 쓰기 전에 ValueError로 거절한다.
+
     @doc: knowledge/semantic/design/Data.md#181-재는-방법
     """
+    if data_dir.exists() and any(data_dir.iterdir()):
+        raise ValueError(f"{data_dir} is not empty; give a new folder for made-up data")
     rng = np.random.default_rng(seed)
     codes = np.array([f"{index:06d}" for index in range(symbols)])
     classes = np.where(rng.random(symbols) < 0.1, "etf", "stock")
@@ -137,11 +144,25 @@ def make_data(
         write_table(adjusted_folder / f"{year:04d}.parquet", adjusted)
 
 
-def run_phase(data_dir: Path, phase: str, days: int = 245) -> dict[str, float]:
+def _months(first: date, last: date) -> list[tuple[date, date]]:
+    months = []
+    day = first.replace(day=1)
+    while day <= last:
+        following = (day.replace(day=28) + timedelta(days=4)).replace(day=1)
+        months.append((day, min(following - timedelta(days=1), last)))
+        day = following
+    return months
+
+
+def run_phase(
+    data_dir: Path, phase: str, days: int = 245, batch: int = BENCHMARK_BATCH
+) -> dict[str, float]:
     """한 단계를 재고 걸린 초와 프로세스의 최고 메모리(MB)를 돌려준다.
 
-    `start`는 시작할 때의 읽기(원주가·수정주가의 전체 기간 봉, 거래 없는 날, 2020년부터의
-    상장주식수), `daily`는 마지막 해의 거래일마다 그날의 원주가·수정주가 봉과 상장주식수를 읽는다.
+    `start`와 `columns`는 백테스트의 `StoredData`가 시작할 때 부르는 모양이다. 달마다 전 종목의
+    상장주식수, 2020년 앞의 봉과 거래 없는 날을 한 번, 종목을 코드 차례로 `batch`개씩 묶어 원주가와
+    수정주가의 전 기간 봉을 읽는다. `columns`는 마지막 것을 `read_bar_columns`로 읽는다.
+    `daily`는 마지막 해의 거래일마다 그날의 원주가·수정주가 봉과 상장주식수를 읽는다.
 
     @doc: knowledge/semantic/design/Data.md#181-재는-방법
     """
@@ -151,17 +172,21 @@ def run_phase(data_dir: Path, phase: str, days: int = 245) -> dict[str, float]:
     last = date(_LAST_YEAR, 12, 31)
     began = time.perf_counter()
     count = 0
-    if phase == "start":
-        bars = raw.read_bars(_MARKET, first, last)
-        count += sum(len(items) for items in bars.values())
-        del bars
-        count += sum(len(items) for items in raw.read_untraded(_MARKET, first, last).values())
-        shares = raw.read_listed_shares(_MARKET, date(2020, 1, 1), last)
-        count += sum(len(items) for items in shares.values())
-        del shares
-        bars = adjusted.read_bars(_MARKET, first, last)
-        count += sum(len(items) for items in bars.values())
-        del bars
+    if phase in ("start", "columns"):
+        for month_first, month_last in _months(date(2020, 1, 1), last):
+            count += len(raw.read_listed_shares(_MARKET, month_first, month_last))
+        early_last = date(2019, 12, 31)
+        count += sum(len(items) for items in raw.read_bars(_MARKET, first, early_last).values())
+        count += sum(len(items) for items in raw.read_untraded(_MARKET, first, early_last).values())
+        symbols = sorted(item.symbol for item in raw.listed_ranges(_MARKET))
+        for index in range(0, len(symbols), batch):
+            chosen = symbols[index : index + batch]
+            for store in (raw, adjusted):
+                if phase == "start":
+                    bars = store.read_bars(_MARKET, first, last, chosen)
+                    count += sum(len(items) for items in bars.values())
+                else:
+                    count += len(store.read_bar_columns(_MARKET, first, last, chosen).day)
     elif phase == "daily":
         for day in trading_days(_LAST_YEAR)[:days]:
             count += len(raw.read_bars(_MARKET, day, day))
@@ -182,15 +207,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m roboframework.storage.read_benchmark")
     parser.add_argument("command", choices=("make", "run"))
     parser.add_argument("data_dir", type=Path)
-    parser.add_argument("--phase", choices=("start", "daily"), default="start")
+    parser.add_argument("--phase", choices=("start", "columns", "daily"), default="start")
+    parser.add_argument("--batch", type=int, default=BENCHMARK_BATCH)
     parser.add_argument("--symbols", type=int, default=BENCHMARK_SYMBOLS)
     parser.add_argument("--days", type=int, default=245)
     args = parser.parse_args(argv)
     if args.command == "make":
-        make_data(args.data_dir, symbols=args.symbols)
+        try:
+            make_data(args.data_dir, symbols=args.symbols)
+        except ValueError as error:
+            print(json.dumps({"error": str(error)}))
+            return 2
         print(json.dumps({"made": str(args.data_dir)}))
     else:
-        print(json.dumps(run_phase(args.data_dir, args.phase, args.days)))
+        print(json.dumps(run_phase(args.data_dir, args.phase, args.days, args.batch)))
     return 0
 
 

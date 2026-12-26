@@ -1,4 +1,4 @@
-"""격리 실행을 진짜 docker로 본다(7절 2~5단계). `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다.
+"""격리 실행을 진짜 docker로 본다(7절 2~6단계). `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다.
 
 이미 있는 이미지를 진입점만 바꿔 쓰고, 컨테이너 이름에 `iso-test`를 붙이며 자기 것만 지운다.
 
@@ -235,7 +235,7 @@ def _check_nothing_left(work: Path) -> None:
     for volume in volumes:
         subprocess.run(["docker", "volume", "rm", "--force", volume], capture_output=True, check=False)
     assert left == [] and timers == [] and volumes == [], f"left behind: {left} {timers} {volumes}"
-    assert sorted(p.name for p in work.iterdir()) == [".roboframework-sandbox"]
+    assert sorted(p.name for p in work.iterdir()) == [".lock", ".roboframework-sandbox"]
 
 
 AGENT = r'''
@@ -589,4 +589,148 @@ def test_session_ctrl_c_while_writing_a_big_request_kills_at_once(tmp_path) -> N
         if caller.poll() is None:
             caller.kill()
             caller.wait()
+    _check_nothing_left(work)
+
+
+ABANDONED = r"""
+import json, sys, time
+from pathlib import Path
+from roboframework.isolation import SandboxLimits, SandboxSpec, open_session, run_once
+args = json.loads(sys.argv[1])
+limits = SandboxLimits(
+    wall_seconds=args["wall"], answer_seconds=min(5, args["wall"]), memory_mb=512, tmp_mb=16, output_mb=64, file_mb=32,
+)
+spec = SandboxSpec(
+    image=args["image"], command=("python", "-c", "import time; time.sleep(3600)"), code_source=Path(args["code"]),
+    work_root=Path(args["work"]), name_prefix=args["prefix"], limits=limits,
+)
+if args["kind"] == "session":
+    session = open_session(spec, environ={"HOME": args["home"]})
+    print("open", flush=True)
+    time.sleep(3600)
+else:
+    print("open", flush=True)
+    run_once(spec, {}, environ={"HOME": args["home"]})
+"""
+DEAD_PREFIX = f"{PREFIX}-dead"
+
+
+def _abandon(tmp_path: Path, kind: str, wall: int) -> tuple[Path, dict]:
+    """격리 실행을 부른 파이썬 프로세스를 띄웠다가 SIGKILL한다(그 프로세스의 `with`와 `finally`는 돌지 않는다)."""
+    import signal
+    import sys
+
+    code = tmp_path / "agent"
+    code.mkdir(exist_ok=True)
+    (code / "agent.py").write_text("pass\n")
+    home = tmp_path / "home"
+    work = home / ".local" / "state" / "roboframework" / "sandbox"
+    settings = {
+        "image": IMAGE, "code": str(code), "work": str(work), "home": str(home), "prefix": DEAD_PREFIX,
+        "kind": kind, "wall": wall,
+    }
+    caller = subprocess.Popen(
+        [sys.executable, "-c", ABANDONED, json.dumps(settings)],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={**os.environ, "HOME": str(home)},
+    )
+    try:
+        assert caller.stdout is not None and caller.stdout.readline() == b"open\n"
+        wanted = 1 if kind == "session" else 2
+        for _ in range(120):
+            if len(_running(DEAD_PREFIX)) >= wanted:
+                break
+            time.sleep(0.5)
+        assert len(_running(DEAD_PREFIX)) == wanted
+    finally:
+        os.kill(caller.pid, signal.SIGKILL)
+        caller.wait()
+    return work, {"HOME": str(home)}
+
+
+def _running(prefix: str) -> list[str]:
+    listed = subprocess.run(
+        ["docker", "ps", "--quiet", "--no-trunc", "--filter", f"name=^{prefix}-", "--filter", "status=running"],
+        capture_output=True, text=True, check=False,
+    )
+    return listed.stdout.split()
+
+
+def test_reaper_removes_what_a_killed_caller_left_and_keeps_the_rest(agent_session, tmp_path) -> None:
+    """부른 쪽이 죽은 뒤 남은 멈춘 컨테이너(샌드박스와 도우미), 빈 볼륨, 실행 폴더, 타이머를 정리가 지운다.
+
+    같은 앞말의 살아 있는 세션(이 프로세스가 주인)과 우리 라벨이 없는 컨테이너는 건드리지 않는다.
+
+    @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
+    """
+    import uuid
+
+    from roboframework.isolation import ReapResult, reap_sandboxes
+
+    live = agent_session()
+    foreign = f"{PREFIX}-foreign-{uuid.uuid4().hex[:8]}"
+    made = subprocess.run(
+        ["docker", "create", "--name", foreign, "--label", "org.roboframework.sandbox.deadline=0",
+         "--network", "none", "--entrypoint", "true", IMAGE],
+        capture_output=True, text=True, check=False,
+    )
+    assert made.returncode == 0, made.stderr
+    try:
+        work, env = _abandon(tmp_path, "run", wall=3600)
+        left = _running(DEAD_PREFIX)
+        subprocess.run(["docker", "kill", *left], capture_output=True, check=False)  # 바깥 타이머가 든 것처럼 멈춘다
+        (run_folder,) = [p.name for p in work.iterdir() if p.name.startswith(f"{DEAD_PREFIX}-")]
+        # 앞말은 꼭 맞아야 한다: `iso-test`로 좁힌 정리는 `iso-test-dead-…`도, 살아 있는 세션도 건드리지 않는다.
+        assert reap_sandboxes(environ=env, work_root=work, prefix=PREFIX) == ReapResult()
+        result = reap_sandboxes(environ=env, work_root=work, prefix=DEAD_PREFIX)
+        assert sorted(result.containers) == sorted([run_folder, f"{run_folder}-hold"])
+        assert result.volumes == (f"{run_folder}-out",) and result.folders == (run_folder,)
+        assert live.ask({"day": "2027-01-04"})["days"] == ["2027-01-04"]  # 살아 있는 세션은 그대로
+        assert (work / live.name).is_dir()
+        kept = subprocess.run(["docker", "inspect", "--type", "container", foreign], capture_output=True, check=False)
+        assert kept.returncode == 0
+        assert reap_sandboxes(environ=env, work_root=work, prefix=DEAD_PREFIX) == ReapResult()  # 다시 불러도 지울 것이 없다
+    finally:
+        subprocess.run(["docker", "rm", "--force", foreign], capture_output=True, check=False)
+        live.close()
+
+
+def test_outer_timer_kills_after_the_caller_is_killed(tmp_path) -> None:
+    """부른 프로세스를 SIGKILL해도 일회 타이머가 마감(`wall_seconds`+30초)에 ID로 컨테이너를 죽이고, 정리가 나머지를 지운다.
+
+    @doc: knowledge/semantic/design/Isolation.md#35-남은-컨테이너를-치우기
+    """
+    from roboframework.isolation import reap_sandboxes
+
+    started = time.monotonic()
+    work, env = _abandon(tmp_path, "session", wall=5)
+    (container,) = _running(DEAD_PREFIX)
+    while _running(DEAD_PREFIX) and time.monotonic() - started < 90:
+        time.sleep(1)
+    waited = time.monotonic() - started
+    assert _running(DEAD_PREFIX) == [] and waited < 90
+    state = subprocess.run(
+        ["docker", "inspect", "--type", "container", "--format", "{{.State.ExitCode}}", container],
+        capture_output=True, text=True, check=False,
+    )
+    assert state.stdout.strip() == "137"  # 타이머의 docker kill
+    result = reap_sandboxes(environ=env, work_root=work, prefix=DEAD_PREFIX)
+    assert len(result.containers) == 1 and len(result.folders) == 1
+    _check_nothing_left(work)
+
+
+def test_share_of_a_killed_caller_stays_until_its_containers_are_gone(tmp_path) -> None:
+    """부른 쪽이 SIGKILL되어도 컨테이너가 도는 동안 그 메모리 몫(512MB와 도우미 256MB)이 남아 다른 실행이 또 잡지 못하고,
+    정리가 컨테이너를 지운 것을 확인한 뒤에야 실행 폴더와 함께 풀린다.
+
+    @doc: knowledge/semantic/design/Isolation.md#34-작업-폴더와-출력-폴더의-권한
+    """
+    from roboframework.isolation import reap_sandboxes
+    from roboframework.isolation.owners import reserved_mb
+
+    work, env = _abandon(tmp_path, "run", wall=3600)
+    assert len(_running(DEAD_PREFIX)) == 2
+    assert reserved_mb(work, time.time()) == 512 + 256
+    result = reap_sandboxes(environ=env, work_root=work, prefix=DEAD_PREFIX)
+    assert len(result.containers) == 2 and len(result.folders) == 1
+    assert _running(DEAD_PREFIX) == [] and reserved_mb(work, time.time()) == 0
     _check_nothing_left(work)

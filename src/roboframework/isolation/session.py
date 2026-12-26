@@ -25,6 +25,7 @@ from .docker import (
     _Collector,
     _create,
     _last_line,
+    _reserve_folder,
     _Run,
     _spawn,
     _state,
@@ -32,7 +33,6 @@ from .docker import (
     _timer_args,
     clean_text,
     docker_create_args,
-    owner_mark,
     sandbox_labels,
 )
 from .errors import (
@@ -45,12 +45,13 @@ from .errors import (
     SandboxTimeout,
     SandboxUnavailable,
 )
-from .folders import RunFolder, claim_work_root
+from .folders import claim_work_root
 from .limits import SandboxSpec, check_work_root, require_host
+from .owners import owner_mark
+from .reaper import reap_quietly
 
 # 답 한 줄의 한도(3.3).
 ANSWER_BYTES = 2 * 1024 * 1024
-_MiB = 1024 * 1024
 _MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 _FUNCTION = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TOO_LONG = object()
@@ -86,7 +87,8 @@ class SandboxSession:
         self._poll = poll_seconds
         self._started = clock()
         self._next = 1
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # ask가 진행 중인 동안 쥔다
+        self._closing = threading.Lock()  # _closed를 한 번만 참으로 바꾸게 한다
         self._closed = False
         self._err = _Collector(process.stderr, spec.limits.stdout_kb * 1024)
         self._lines = _Lines(process.stdout, self._kill_quietly)
@@ -124,6 +126,8 @@ class SandboxSession:
             except (TypeError, ValueError) as error:  # UnicodeEncodeError(짝 없는 서로게이트)도 여기
                 raise SandboxRefused(f"message is not plain JSON: {type(error).__name__}") from None
             self._next += 1
+            if self._closed:  # 이 ask가 잠금을 쥔 뒤 다른 스레드의 close()가 죽이고 닫았다
+                raise RuntimeError("the session is closed")
             try:
                 return self._exchange(data, ident)
             except BaseException:
@@ -134,14 +138,25 @@ class SandboxSession:
             self._lock.release()
 
     def close(self) -> None:
-        """표준 입력을 닫고 `answer_seconds`까지 기다린 뒤 컨테이너, 타이머, 실행 폴더를 거둔다. 몇 번 불러도 된다."""
+        """표준 입력을 닫고 `answer_seconds`까지 기다린 뒤 컨테이너, 타이머, 실행 폴더를 거둔다. 몇 번 불러도 된다.
+
+        다른 스레드의 `ask`가 진행 중이면(아직 요청을 쓰기 시작하지 않았더라도) 기다리지 않고 바로 죽이고 거둔다.
+        """
         if self._closed:
             return
-        if self._writer is not None and not self._writer.done.is_set():
-            # 쓰는 스레드가 막혀 있다(안쪽이 표준 입력을 읽지 않음). 닫기에서 기다리지 않고 바로 죽인다.
+        if not self._lock.acquire(blocking=False):
+            # ask가 진행 중이다. 쓰는 스레드만 보면 ask가 쓰기를 시작하기 전의 틈에서 answer_seconds까지 막힌다.
             self._fail()
             return
-        self._closed = True
+        try:
+            if self._writer is not None and not self._writer.done.is_set():
+                # 쓰는 스레드가 막혀 있다(안쪽이 표준 입력을 읽지 않음). 닫기에서 기다리지 않고 바로 죽인다.
+                self._fail()
+                return
+            if not self._mark_closed():
+                return
+        finally:
+            self._lock.release()
         try:
             self._close_stdin()
             try:
@@ -214,15 +229,22 @@ class SandboxSession:
 
     def _fail(self) -> None:
         """실패한 세션은 컨테이너를 곧바로 죽이고 거두고 닫는다(줄의 차례를 더는 믿을 수 없다)."""
-        if self._closed:
+        if not self._mark_closed():
             return
-        self._closed = True
         try:
             # 먼저 죽인다. 쓰는 스레드가 막혀 있으면 표준 입력의 close가 그 스레드를 기다리므로 그 뒤에 따로 닫는다.
             self._kill_quietly()
             self._close_stdin()
         finally:
             self._run.discard()
+
+    def _mark_closed(self) -> bool:
+        """닫힌 것으로 적는다. 이미 닫혔으면 거짓(거두기를 두 번 하지 않는다)."""
+        with self._closing:
+            if self._closed:
+                return False
+            self._closed = True
+            return True
 
     def _close_stdin(self) -> None:
         """표준 입력을 막히지 않게 닫는다. 쓰는 스레드가 아직 쓰고 있으면 따로 된 스레드에서 닫는다."""
@@ -263,19 +285,13 @@ def open_session(
         claim_work_root(work_root)
     except OSError as error:
         raise SandboxUnavailable(f"cannot prepare {work_root}: {error}") from error
-    needed = limits.memory_mb * _MiB
-    available = host.memory_available()
-    if 0 <= available < needed:
-        raise SandboxUnavailable(f"less than {limits.memory_mb}MB of memory available for the session")
+    reap_quietly(host, env, work_root, spec.name_prefix)
     name = f"{spec.name_prefix}-{uuid.uuid4().hex}"
-    run = _Run(host, name)
+    run = _Run(host, name, limits.memory_mb)
     deadline = int(time.time() + limits.wall_seconds + GRACE_SECONDS)
     owner = owner_mark()
     labels = sandbox_labels(deadline, owner)
-    folder = RunFolder.create(
-        work_root, name, code_source=spec.code_source, inputs=spec.inputs, owner=run.owner(deadline, owner),
-    )
-    run.folder = folder
+    folder = _reserve_folder(spec, work_root, run, run.owner(deadline, owner))
     try:
         run.sandbox_id = _create(host, docker_create_args(spec, folder, labels, None), run)
         folder.write_owner(run.owner(deadline, owner))

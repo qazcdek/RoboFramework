@@ -25,9 +25,11 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | `src/desktop/renderer/` | 화면 코드. Vite의 루트이며 `index.html`이 여기 있다([5. 화면](#5-화면)) |
 | `src/desktop/vite.config.ts` | 화면 빌드 설정 |
 | `src/desktop/vitest.config.ts` | 단위 테스트 설정 |
+| `src/desktop/vitest.live.config.ts`, `src/desktop/vitest.e2e.config.ts` | 진짜 엔진 검사와 진짜 Electron의 끝에서 끝 시험의 설정([7](#7-테스트)) |
+| `src/desktop/scripts/check-sandbox.mjs` | Electron을 띄우기 전의 샌드박스 확인([4.13](#413-샌드박스-확인)) |
 | `src/desktop/tsconfig.json` | 타입 검사 설정. 화면, 주 프로세스, 테스트, 설정 파일 전부를 검사한다. 출력하지 않는다 |
 | `src/desktop/tsconfig.main.json` | 주 프로세스 컴파일 설정. `out/desktop/main/`에 JavaScript를 낸다 |
-| `tests/unit/desktop/` | 단위 테스트. 안은 `src/desktop/`의 구조(`main/`, `renderer/`)를 따른다 |
+| `tests/unit/desktop/` | 단위 테스트. 안은 `src/desktop/`의 구조(`main/`, `renderer/`)를 따른다. `live/`는 진짜 엔진 검사, `e2e/`는 진짜 Electron 시험이다 |
 | `out/desktop/` | 빌드 결과(`main/`, `renderer/`). git에서 뺀다 |
 
 - `package.json`은 `"type": "module"`이다. 주 프로세스도 ES 모듈로 컴파일해 Electron이 ES 모듈로 읽는다. `package.json`의 `main`은 `out/desktop/main/main.js`다.
@@ -230,6 +232,24 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - **링크 열기**(`agents:open-link`): 카드의 주소는 밖(논문, 목록)에서 온 것이다. [isAllowedLink](../../../src/desktop/main/contract.ts#isAllowedLink)가 참인 주소만 `shell.openExternal`로 바깥 브라우저에서 연다: `http:`나 `https:`이고, 사용자 이름·비밀번호·포트가 없고, 이름이 [ALLOWED_LINK_HOSTS](../../../src/desktop/main/contract.ts#ALLOWED_LINK_HOSTS)(`arxiv.org`, `www.arxiv.org`, `export.arxiv.org`, `doi.org`, `github.com`) 가운데 하나다. 아니면 열지 않고 거짓을 돌려준다. 앱 창 안에서는 열지 않는다(창은 앱의 화면에 묶여 있다, 4.1).
 - [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.agents`가 있으면 일곱 채널도 등록한다(링크는 Electron의 `shell.openExternal`). `main.ts`는 계좌 화면과 같은 쪽을 준다.
 - 예시 자료([sampleAgents](../../../src/desktop/main/sampleAgents.ts#sampleAgents)): 메모리에만 둔다. 카드 여섯(arXiv의 바로 쓸 수 있는 카드, 보류한 공개 목록 카드, 거절한 카드, 자료가 없어 못 쓰는 카드, 3주 넘게 기다린 카드, 아주 긴 제목과 글의 카드)과 읽을 수 없는 카드 파일 하나, 결정 파일이 깨진 카드 하나, 실행기 둘의 마지막 실행, 오늘·이번 달에 쓴 돈을 준다. 결정과 멈춤은 메모리에서 바뀐다. 주소의 `&agents=<장면>`으로 고른다([SAMPLE_AGENT_SCENES](../../../src/desktop/main/sampleAgents.ts#SAMPLE_AGENT_SCENES)): `off`(503 `not_configured`), `refused`(500 `agents_refused`), `empty`(카드 없음), `stopped`(멈춘 채), `nocost`(쓴 돈 칸 없음), `down`(엔진에 닿지 못함).
+
+### 4.13 샌드박스 확인
+
+리눅스에서 Electron은 화면의 프로세스를 샌드박스에 가둔다. 사용자 이름공간을 쓸 수 없는 컴퓨터(예: AppArmor가 막는 Ubuntu)에서는 `node_modules/electron/dist/chrome-sandbox`를 쓰는데, 이 파일이 root의 것이고 권한이 `4755`가 아니면 Electron이 앱의 코드를 돌리기 전에 바로 끝난다("The SUID sandbox helper binary was found, but is not configured correctly", 코어 덤프). 그래서 앱 안에서는 까닭을 말할 수 없다.
+
+- **띄우기 전 확인**([check-sandbox.mjs](../../../src/desktop/scripts/check-sandbox.mjs)): `npm start`, `npm run start:sample`, `npm run screenshot:sample`은 Electron 앞에 이 확인을 돌린다. 화면 없이(`DISPLAY`와 `WAYLAND_DISPLAY`를 지우고) `electron --version`을 20초 안에 돌려 본다. 0으로 끝나면 그대로 띄운다. 샌드박스 도우미의 글과 함께 실패하면 아래 글을 내고 종료 코드 1로 앱을 띄우지 않는다. 리눅스가 아니면 확인하지 않는다. 그 밖의 실패(Electron 실행 파일이 없음 등)는 그 사실만 알리고 띄우기를 막지 않는다(Electron이 스스로 까닭을 말한다).
+- **사용자에게 보이는 글**(쉬운 말, 저장소 루트에서 한 번만):
+
+  ```text
+  앱을 띄울 수 없다: Electron의 샌드박스 도우미(chrome-sandbox)에 필요한 권한이 없다.
+  이 컴퓨터는 화면을 가두는 기능을 이 도우미로 쓰는데, 도우미가 관리자(root)의 것이 아니다.
+  저장소 폴더에서 아래 두 명령을 한 번 돌린 뒤 다시 띄운다(관리자 비밀번호를 묻는다):
+    sudo chown root:root node_modules/electron/dist/chrome-sandbox
+    sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+  npm install로 Electron을 다시 설치하면 이 두 명령을 다시 돌려야 한다.
+  ```
+
+- **사용자가 쓰는 길에서는 샌드박스를 끄지 않는다.** `--no-sandbox`는 진짜 Electron 시험([7](#7-테스트)의 끝에서 끝 시험)에만 쓴다. 앱의 띄우는 명령과 `package.json`의 `start` 스크립트에는 넣지 않는다.
 
 ## 5. 화면
 
@@ -673,8 +693,9 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | `npm test` | Vitest로 `tests/unit/desktop/`의 단위 테스트를 한 번 돌린다 |
 | `npm run typecheck` | `vue-tsc`로 `src/desktop/tsconfig.json`의 타입을 검사한다(출력 없음) |
 | `npm run build` | 타입 검사, 화면 빌드([vite.config.ts](../../../src/desktop/vite.config.ts), `out/desktop/renderer/`), 주 프로세스 컴파일(`tsc`, `out/desktop/main/`)을 차례로 한다 |
-| `npm start` | 빌드한 앱을 Electron으로 띄운다. 먼저 `npm run build`를 한다. 엔진 API는 앱이 띄운다([4.9](#49-엔진-띄우기)). 따로 띄운 엔진에 붙으려면 `ROBOFRAMEWORK_ENGINE_TOKEN_FILE`(필요하면 `ROBOFRAMEWORK_ENGINE_URL`)을 준다 |
-| `npm run start:sample` | 예시 자료로 띄운다(`electron . --sample`). 엔진이 필요 없다 |
+| `npm start` | 빌드한 앱을 Electron으로 띄운다. 먼저 `npm run build`를 한다. 띄우기 전에 샌드박스를 확인한다([4.13](#413-샌드박스-확인)). 엔진 API는 앱이 띄운다([4.9](#49-엔진-띄우기)). 따로 띄운 엔진에 붙으려면 `ROBOFRAMEWORK_ENGINE_TOKEN_FILE`(필요하면 `ROBOFRAMEWORK_ENGINE_URL`)을 준다 |
+| `npm run start:sample` | 예시 자료로 띄운다(`electron . --sample`). 엔진이 필요 없다. 샌드박스를 먼저 확인한다 |
+| `npm run test:e2e` | 빌드한 뒤 진짜 Electron을 화면 없이 띄워 끝에서 끝까지 본다([7](#7-테스트)). `npm test`와 따로 부른다 |
 | `npm run screenshot:sample` | 예시 자료로 띄워 화면을 `out/desktop/screenshot.png`로 남기고 끝낸다(`electron . --sample --screenshot=out/desktop/screenshot.png`). 화면(디스플레이)이 있어야 한다. 리눅스 서버에서는 `xvfb-run -a npm run screenshot:sample` |
 
 - Electron 없이 화면만 그림으로 남길 때: `npm run build` 뒤 `out/desktop/renderer`를 `python3 -m http.server 8765 --bind 127.0.0.1`로 열고 `google-chrome --headless=new --window-size=1200,1500 --virtual-time-budget=3000 --screenshot=<경로> "http://127.0.0.1:8765/index.html?sample=1"`. 모듈 스크립트를 `file://`로는 읽지 못하므로 로컬 서버를 거친다. preload가 없으므로 [4.4](#44-예시-자료)의 브라우저 예시 자료를 쓴다.
@@ -687,6 +708,12 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - 위치: `tests/unit/desktop/` 아래에 `src/desktop/`의 구조를 따라 둔다. 파일 이름은 `<대상>.test.ts`다.
 - 실행: 루트에서 `npm test`. 설정은 [vitest.config.ts](../../../src/desktop/vitest.config.ts)이고, 저장소 루트를 기준으로 `tests/unit/desktop/**/*.test.ts`를 찾는다. 테스트 환경은 `happy-dom`이며 `.vue` 파일은 Vite의 Vue 플러그인으로 읽는다.
 - 주 프로세스 테스트는 `electron` 모듈을 가짜로 바꿔(`vi.mock`) Electron 없이 돈다. 테스트는 외부 API를 부르지 않는다.
+- **진짜 Electron으로 끝에서 끝까지 보는 시험**(M4-T1, [app.e2e.ts](../../../tests/unit/desktop/e2e/app.e2e.ts), 설정 [vitest.e2e.config.ts](../../../src/desktop/vitest.e2e.config.ts)): `npm test`에 넣지 않고 `npm run test:e2e`(빌드한 뒤)로 따로 부른다. 기본 `npm test`는 Electron 없이 지금처럼 돈다.
+  - **사용자의 화면에 창을 띄우지 않는다.** `DISPLAY`와 `WAYLAND_DISPLAY`를 지우고 `--ozone-platform=headless`로 띄운다(이 컴퓨터에는 `xvfb-run`이 없다). 샌드박스 도우미의 권한이 없는 컴퓨터에서도 돌도록 **시험에서만** `--no-sandbox`를 준다([4.13](#413-샌드박스-확인)). 프로필(`--user-data-dir`)과 `HOME`, XDG 폴더는 임시 폴더다. `--remote-debugging-port=0`으로 띄워 임시 프로필의 `DevToolsActivePort`에서 번호를 읽고, Chrome DevTools Protocol(Node의 WebSocket)로 화면을 읽고 누른다.
+  - **예시 자료**(`--sample`): 창(제목 "RoboFramework", 앱의 `index.html`)이 뜨고, 메뉴마다 눌러 그 화면이 그려지며, 그동안 화면의 예외(`Runtime.exceptionThrown`)와 `console.error`가 없다. preload의 다리 `window.roboframework`가 정한 함수 스물아홉만 주고(이름의 목록이 같음, 모두 함수), 화면에 `require`와 `process`가 없다.
+  - **진짜 엔진**: 임시 폴더(계좌, 예측 기록, 목표, 에이전트 폴더, 키 보관소와 세션의 자리)와 가짜 키 하나(`GEMINI_API_KEY`에 가짜 값, 바깥을 부르지 않는 길만 씀)로 엔진을 띄운다. 앱은 정한 명령(`uv run … engine-api run --json`)으로 엔진을 띄우는데, 이 명령은 저장소의 `.env`(실제 키)를 읽으므로 시험은 PATH 맨 앞에 **시험 전용 `uv`**(임시 폴더의 셸 글)를 둔다. 그 `uv`는 엔진 명령일 때만 앱이 읽는 확인 한 줄(`state: "ready"`, 포트, 토큰 파일)을 쓰고 `python -m roboframework.api --port <빈 포트> --token-file <임시 토큰>`으로 바뀐다(자기 번호를 파일에 남김). 그 밖의 명령이면 실패로 끝난다. 앱이 엔진을 찾아 시작하고(`engineStatus`가 `ready`), 계좌 화면과 에이전트 상태를 읽고, 시험이 임시 에이전트 폴더에 넣은 카드 하나를 전략 카드 화면에서 열어 보류를 누르면 엔진이 그 결정을 적고(카드 일지의 결정이 `hold`), 앱을 닫으면 앱이 띄운 엔진의 번호가 사라지고 토큰 파일이 지워진다. 실제 계좌, 증권사, Gemini, 텔레그램, `private/`, `.env`는 쓰지 않는다(`SUPABASE_URL`을 주지 않는다).
+  - **샌드박스의 글**: [check-sandbox.mjs](../../../src/desktop/scripts/check-sandbox.mjs)를 돌려, 이 컴퓨터처럼 권한이 없으면 종료 코드 1과 두 명령이 든 글을, 권한이 있으면 종료 코드 0을 본다.
+  - 끝나면 시험이 띄운 Electron과 엔진을 자기가 띄운 번호로만 끄고 임시 폴더를 지운다.
 - **진짜 엔진에 이어 보는 검사**([engineApi.live.ts](../../../tests/unit/desktop/live/engineApi.live.ts), 설정 [vitest.live.config.ts](../../../src/desktop/vitest.live.config.ts)): 엔진을 띄우느라 느려서 `npm test`에 넣지 않고 `npm run test:live`로 따로 부른다. 임시 폴더(계좌 폴더, 예측 기록 폴더, 목표 폴더, 키 보관소와 세션 파일의 자리)와 빈 환경 변수로 `python -m roboframework.api`(저장소의 `.venv/bin/python`, 없으면 `python3`, `ROBOFRAMEWORK_LIVE_PYTHON`으로 바꿈)를 빈 포트에 띄우고, [createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)로 계좌 화면의 다섯 읽기(화면의 셈까지), 회원 계정(`SUPABASE_URL`이 없어 `not_configured`, 바깥에 나가지 않음), 키 목록(이름이 `KEY_NAMES`와 같음), 모델 읽기 세 경로, 자동 투자 끄기·켜기, 긴급 정지를 부른다. 위험 관리 설정을 주지 않으므로 긴급 정지는 `stop_not_applied`(정지되지 않음이 확실함)를 확인한다. 끝에 엔진을 끄고 토큰 파일이 지워졌는지 본다. 엔진은 토큰 파일을 만든 뒤 주소에 묶으므로, 띄운 뒤 회원 계정 읽기가 닿을 때까지 기다린다. 긴급 정지가 실제로 걸리는 길은 엔진을 하나 더 띄워 본다: 임시 폴더 안에 위험 관리 설정 파일([EngineRisk.md 3.1](EngineRisk.md#31-위치와-형식), 한도 둘과 `halt_file = "HALT"`)을 만들어 `ROBOFRAMEWORK_RISK_SETTINGS`로 주고, 안전 칸이 정지 아님(`settings_ok`, 한도)인 것, 정지를 누르면 `stopped`와 정지 시각이 오고 그 자리에 긴급 정지 파일(까닭 `desktop: <까닭>`)이 생기는 것, 다시 읽은 안전 칸이 정지로 보이는 것, 다시 누르면 파일을 건드리지 않고 `alreadyHalted`인 것을 본다. 실제 계좌 폴더, `.env`, 키 보관소, 바깥 네트워크는 쓰지 않는다.
 
 | 테스트 | 확인하는 동작 |
