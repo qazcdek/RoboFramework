@@ -4,30 +4,19 @@
 """
 
 import dataclasses
-import fcntl
 import os
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
-from pathlib import Path
+from datetime import date, datetime
 
 from roboframework.backtest import (
     DailyMarketData,
-    HoldoutAlreadyUsedError,
-    HoldoutAttempt,
-    HoldoutLedger,
     HoldoutSplit,
-    PastMarketData,
     PredictionTable,
     ResearchSettings,
-    quarter_of,
-    split_holdout,
 )
 from roboframework.backtest.gate_measure import GateMeasure, period_days, predict_table
-from roboframework.backtest.holdout import read_returns
 from roboframework.backtest.strategy_comparison import DAILY_SINGLE_TRANCHE
-from roboframework.market import Market, require_aware
 from roboframework.models import (
     PORTFOLIO_RULES_VERSION,
     ExperimentModel,
@@ -46,15 +35,9 @@ from .acceptance import (
     seed_sharpes,
 )
 from .confirmation import ConfirmationLedger, PortfolioConfirmationAttempt, read_passed_portfolio
-from .confirmation_run import folder_sha256, pooled_cost_gate, require_open_model, save_returns
-from .counted_run import (
-    LocalSession,
-    ProcessSession,
-    require_loader,
-    require_writable_folder,
-    returns_file,
-    run_recorded,
-)
+from .confirmation_run import folder_sha256, require_open_model
+from .counted_run import returns_file
+from .locked_run import LockedCandidate, LockedRun, LockedVerdict, holdout_data, require_not_tested
 from .portfolio_confirmation import (
     PortfolioMeter,
     adjusted_returns,
@@ -67,50 +50,17 @@ from .portfolio_confirmation import (
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class PortfolioHoldoutVerdict:
+class PortfolioHoldoutVerdict(LockedVerdict):
     """2층의 잠근 시험이 보이는 것. 홀드아웃의 값은 넣지 않는다. 관문 4를 지나지 못하면 관문 5는 None이다.
 
     @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
     """
 
-    candidate_id: str
     name: str
-    holdout_passed: bool
-    cost_passed: bool | None
-    failed_conditions: tuple[str, ...]
-    attempt_count: int
-    start: date
-    day_count: int
-
-    @property
-    def is_accepted(self) -> bool:
-        """관문 4와 5를 모두 지나 2층 합격이면 참."""
-        return self.holdout_passed and self.cost_passed is True
 
     def to_document(self) -> dict[str, object]:
         """명령이 출력하는 JSON 값."""
-        return {
-            "candidate_id": self.candidate_id,
-            "name": self.name,
-            "outcome": "passed" if self.is_accepted else "failed",
-            "measured": {"start": self.start.isoformat(), "day_count": self.day_count},
-            "gates": {"holdout": self.holdout_passed, "cost": self.cost_passed},
-            "failed_conditions": list(self.failed_conditions),
-            "holdout_count": self.attempt_count,
-        }
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class TestedPortfolio:
-    """장부에서 읽은, 끝난 잠근 시험. failure가 None이면 2층 합격이고, day는 관문 5를 지난 날이다.
-
-    @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
-    """
-
-    started_at: datetime
-    day: date
-    failure: str | None
-    provisional: str | None
+        return {"name": self.name, **LockedVerdict.to_document(self)}
 
 
 class PortfolioHoldoutRunner:
@@ -136,110 +86,58 @@ class PortfolioHoldoutRunner:
         criteria: AcceptanceCriteria = PORTFOLIO_CRITERIA,
         layer1_criteria: AcceptanceCriteria = CRITERIA,
     ) -> None:
-        if not isinstance(settings, ResearchSettings):
-            raise TypeError(f"settings must be ResearchSettings, got {type(settings).__name__}")
-        if load_data is not None:
-            require_loader(load_data)
-        self._data = data
-        self._settings = settings
-        self._directory = Path(directory)
-        self._ledger = HoldoutLedger(directory, limit=settings.holdout_limit)
+        self._run = LockedRun(
+            data=data,
+            settings=settings,
+            directory=directory,
+            criteria=criteria,
+            load_data=load_data,
+            clock=clock,
+            create_ledger=create_ledger,
+        )
         self._confirmations = ConfirmationLedger(confirmation_directory, record=PortfolioConfirmationAttempt)
         self._layer1 = ConfirmationLedger(layer1_directory)
         self._predictions = predictions
-        self._load_data = load_data
-        self._clock = clock or (lambda: datetime.now(UTC))
-        self._create_ledger = create_ledger
         self._criteria = criteria
         self._layer1_version = layer1_criteria.version
-        # 부르는 쪽이 지난 분기의 경계를 주어 그 분기의 상한을 피하지 못하게 직접 정한다.
-        today = require_aware(self._clock(), "clock").astimezone(Market.KR.timezone).date()
-        self._quarter = quarter_of(today)
-        self._split = split_holdout(data.trading_days(), as_of=today, gap_days=settings.gap_days)
 
     def test(self, folder: str | os.PathLike[str], candidate: str) -> PortfolioHoldoutVerdict:
         """잠근 시험을 한 번 한다. 미리 알 수 있는 실패는 적기 전에 거절하고, 준비를 마치면 적은 뒤에만 홀드아웃을 잰다."""
         record = read_passed_portfolio(self._confirmations.directory, candidate, criteria=self._criteria)
-        require_not_tested(self._ledger, candidate)
-        if record.settings_id != self._settings.id:
+        require_not_tested(self._run.ledger, candidate)
+        settings = self._run.settings
+        if record.settings_id != settings.id:
             raise ValueError("the research settings are not the ones of the confirmation")
         model = load_experiment_model(folder)
         experiment_id = model.experiment.id
         layer1_passed = passed_layer1(self._layer1, self._layer1_version)
         source = self._confirmed_with(record, model, layer1_passed)
-        require_open_model(model, self._settings, self._split.open_end)
+        require_open_model(model, settings, self._run.split.open_end)
         uses_forecast = candidate_choice(record.portfolio).build(model.experiment.horizon_days).uses_forecast
-        confirmed = returns_file(self._confirmations, source)
-        if read_returns(confirmed) is None:
-            raise ValueError(f"the returns of the confirmation {confirmed} are missing, so gate 5 cannot be measured")
-        model_sha256 = folder_sha256(folder)
-        if self._load_data is not None:
-            del model
-        self._prepare_folder()
-        started = self._attempt(record, experiment_id)
-        self._ledger.require_open(started)
-        returns = self._ledger.returns_path(started)
-        if returns.exists():
-            raise ValueError(f"a returns file for {candidate} already exists without a ledger record")
-        require_writable_folder(returns.parent)
-        with hold_test(self._directory, candidate):
-            arguments = (self._settings.to_json(), os.fspath(folder), dict(record.portfolio), self._split)
-            # 준비는 홀드아웃의 날을 예측하거나 돌리지 않는다. 여기서 실패하면 세지 않는다.
-            session = (
-                ProcessSession(self._load_data, prepare_locked, measure_locked, arguments)
-                if self._load_data is not None
-                else LocalSession(prepare_locked(self._data, *arguments), measure_locked)
-            )
-            started = self._attempt(record, experiment_id)
-
-            def check() -> None:
-                if started.quarter != self._quarter:
-                    raise ValueError(f"the holdout of {self._quarter} is over; run the command again")
-                # 다른 분기의 장부에 적힌 것은 begin이 보지 않는다.
-                require_not_tested(self._ledger, candidate)
-                require_writable_folder(returns.parent)
-
-            def judge(found: Mapping[str, object]) -> tuple[HoldoutAttempt, PortfolioHoldoutVerdict]:
-                measured: GateMeasure = found["candidate"]  # type: ignore[assignment]
-                values, failed = judge_locked(found, self._criteria)
-                # 판정을 적기 전에 날마다의 수익을 남긴다. 관문 5는 두 파일로만 잰다.
-                saved = save_returns(returns, measured)
-                cost = None
-                if not failed:
-                    cost = pooled_cost_gate(confirmed, returns, criteria=self._criteria)
-                    if not cost["passed"]:
-                        failed = ("cost",)
-                measures = {
-                    "layer": 2,
-                    "name": record.portfolio["name"],
+        # 새 프로세스에서 다시 읽는다. 이 프로세스에는 남기지 않는다.
+        del model
+        name = str(record.portfolio["name"])
+        verdict, _ = self._run.run(
+            LockedCandidate(
+                candidate_id=candidate,
+                layer=2,
+                title=f"portfolio {name}",
+                version=experiment_id[:12],
+                confirmed_returns=returns_file(self._confirmations, source),
+                model_sha256=folder_sha256(folder),
+                facts={
+                    "name": name,
                     "predictions": experiment_id,
                     "confirmed_with": source,
-                    "model_sha256": model_sha256,
-                    "criteria_version": self._criteria.version,
                     "provisional": "1층 미합격" if uses_forecast and experiment_id not in layer1_passed else None,
-                    "holdout": values,
-                    "cost": cost,
-                    "failed_conditions": list(failed),
-                    "returns_saved": saved,
-                    "judged_on": self._clock().astimezone(Market.KR.timezone).date().isoformat(),
-                }
-                finished = dataclasses.replace(
-                    started, passed=bool(values["passed"]), metrics=measured.backtest.metrics, measures=measures
-                )
-                return finished, PortfolioHoldoutVerdict(
-                    candidate_id=candidate,
-                    name=str(record.portfolio["name"]),
-                    holdout_passed=bool(values["passed"]),
-                    cost_passed=None if cost is None else bool(cost["passed"]),
-                    failed_conditions=failed,
-                    attempt_count=self._ledger.count(),
-                    start=measured.start,
-                    day_count=len(measured.benchmark),
-                )
-
-            return run_recorded(
-                self._ledger, session, started, judge, check=check, name=f"the locked test of {candidate}"
-            )
+                },
+            ),
+            prepare=prepare_locked,
+            measure=measure_locked,
+            arguments=(os.fspath(folder), dict(record.portfolio)),
+            judge=lambda found: judge_locked(found, self._criteria),
+        )
+        return PortfolioHoldoutVerdict(name=name, **dataclasses.asdict(verdict))
 
     def _confirmed_with(
         self, record: PortfolioConfirmationAttempt, model: ExperimentModel, layer1_passed: set[str]
@@ -264,95 +162,6 @@ class PortfolioHoldoutRunner:
         ):
             raise ValueError("the candidate has not passed its review with the new predictions (confirm-portfolio --review)")
         return review
-
-    def _prepare_folder(self) -> None:
-        """장부의 기록이 하나도 없으면 새로 만든다고 밝혔을 때만 쓴다. 잘못 친 경로에서 횟수를 처음부터 세지 않게 한다."""
-        if not self._create_ledger and self._ledger.count() == 0:
-            raise ValueError(
-                f"the holdout folder {self._directory} has no record; say that a new ledger is wanted to use it"
-            )
-        self._directory.mkdir(parents=True, exist_ok=True)
-
-    def _attempt(self, record: PortfolioConfirmationAttempt, experiment_id: str) -> HoldoutAttempt:
-        return HoldoutAttempt(
-            experiment_id=record.candidate_id,
-            model_name=f"portfolio {record.portfolio['name']}",
-            model_version=experiment_id[:12],
-            split=self._split,
-            started_at=self._clock(),
-        )
-
-
-def require_not_tested(ledger: HoldoutLedger, candidate: str) -> None:
-    """어느 분기에든 이 후보의 잠근 시험이 있으면 언제 어떻게 끝났는지와 함께 HoldoutAlreadyUsedError.
-
-    @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
-    """
-    for item in ledger.find(candidate):
-        if not item.is_finished:
-            result = "not finished (counted once)"
-        else:
-            failure = _failure(item)
-            result = "passed" if failure is None else failure
-        raise HoldoutAlreadyUsedError(
-            f"candidate {candidate} already had its locked test at {item.started_at.isoformat()}: {result}"
-        )
-
-
-def read_tested(directory: str | os.PathLike[str], candidate: str) -> TestedPortfolio | None:
-    """장부에서 이 후보의 잠근 시험이 어떻게 끝났는지 읽는다. 없거나 지금 돌고 있으면 None이다.
-
-    끝나지 않은 기록은 돌고 있는 시험이 없으면 죽은 것이라 지나지 못한 것으로 본다.
-
-    @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
-    """
-    ledger = HoldoutLedger(directory, limit=1)
-    if not ledger.find(candidate):
-        return None
-    try:
-        with hold_test(directory, candidate):
-            # 잠금을 쥔 뒤에 읽어야, 방금 끝난 시험을 죽은 것으로 보지 않는다.
-            attempt = ledger.find(candidate)[0]
-    except ValueError:
-        return None
-    measures = attempt.measures or {}
-    judged_on = measures.get("judged_on")
-    return TestedPortfolio(
-        started_at=attempt.started_at,
-        # 끝내지 못했거나 오류로 끝난 것은 판정한 날이 없어 시작한 날이다.
-        day=attempt.started_at.astimezone(Market.KR.timezone).date()
-        if judged_on is None
-        else date.fromisoformat(str(judged_on)),
-        failure=_failure(attempt) if attempt.is_finished else "the locked test did not finish",
-        provisional=measures.get("provisional"),  # type: ignore[arg-type]
-    )
-
-
-@contextmanager
-def hold_test(directory: str | os.PathLike[str], candidate: str) -> Iterator[None]:
-    """이 후보의 시험이 도는 동안 잠금 파일을 쥔다. 다른 프로세스가 쥐고 있으면 ValueError. 죽으면 저절로 풀린다.
-
-    @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
-    """
-    with (Path(directory) / f".{candidate}.lock").open("w") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError(f"the locked test of {candidate} is running in another process") from None
-        yield
-
-
-def _failure(attempt: HoldoutAttempt) -> str | None:
-    """끝난 시험이 지나지 못한 까닭. 조건의 이름만 적고 값은 적지 않는다. 지났으면 None."""
-    if attempt.error is not None:
-        return "the locked test failed with an error"
-    failed = (attempt.measures or {}).get("failed_conditions")
-    if not isinstance(failed, list):
-        raise ValueError(f"the holdout record of {attempt.experiment_id} is not a layer 2 test")
-    if not failed:
-        return None
-    gate = 5 if attempt.passed else 4
-    return f"failed gate {gate} ({', '.join(failed)})"
 
 
 @dataclass(slots=True, kw_only=True)
@@ -379,10 +188,8 @@ def prepare_locked(
     settings = ResearchSettings.from_json(settings_json)
     model = load_experiment_model(folder)
     experiment = model.experiment
-    visible = PastMarketData(data, split.holdout_end)
+    visible = holdout_data(data, split)
     days = list(visible.trading_days())
-    if split.holdout_start not in days or days[-1] != split.holdout_end:
-        raise ValueError(f"the data does not have the holdout from {split.holdout_start} to {split.holdout_end}")
     meter = PortfolioMeter(
         data=visible,
         settings=settings,

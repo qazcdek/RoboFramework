@@ -1,4 +1,4 @@
-"""확인 명령(confirm, confirm-portfolio, holdout-portfolio)을 모델 에이전트의 계산 창에 시작하지 않게 한다.
+"""확인과 잠근 시험의 명령을 모델 에이전트의 계산 창에 시작하지 않게 한다.
 
 창에 돌리면 그날 돈 실험의 수가 줄어, 확인을 돌렸다는 것이 에이전트에게 드러난다.
 
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 ESTIMATED_TIME: Mapping[str, timedelta] = {
     "confirm": timedelta(minutes=90),
     "confirm-portfolio": timedelta(minutes=60),
+    "holdout-prediction": timedelta(minutes=30),
     "holdout-portfolio": timedelta(minutes=30),
 }
 _STEP = timedelta(minutes=5)

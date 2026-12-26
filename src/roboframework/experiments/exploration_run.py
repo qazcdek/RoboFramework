@@ -34,7 +34,7 @@ from .exploration_slot import (
 )
 from .journal import AttemptStatus, ExperimentJournal
 from .portfolio_choice import PortfolioChoice
-from .portfolio_holdout import TestedPortfolio
+from .locked_run import TestedCandidate
 from .trading_days import CalendarUnknown, MarketHolidays
 
 _TARGETS_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
@@ -74,7 +74,7 @@ def queue_passed(
     *,
     today: date,
     again: bool = False,
-    tested: TestedPortfolio | None = None,
+    tested: TestedCandidate | None = None,
     criteria: AcceptanceCriteria = PORTFOLIO_CRITERIA,
 ) -> bool:
     """2층 확인을 지금 판으로 통과한 후보를 기다리는 줄에 세우고 참을 돌려준다.
@@ -118,7 +118,7 @@ def queue_tested(
     number: int,
     ledger_directory: str | os.PathLike[str],
     candidate: str,
-    tested: TestedPortfolio,
+    tested: TestedCandidate,
     *,
     criteria: AcceptanceCriteria = PORTFOLIO_CRITERIA,
 ) -> str:
@@ -201,7 +201,7 @@ def _uses_forecast(choice: PortfolioChoice) -> bool:
 
 def _line(
     found: PortfolioConfirmationAttempt,
-    tested: TestedPortfolio | None,
+    tested: TestedCandidate | None,
     predictions: str,
     directory: str | os.PathLike[str],
     criteria: AcceptanceCriteria,

@@ -273,11 +273,13 @@ class _Reader:
             experiment_id = attempt.experiment_id
         records = [item for item in self._ledger() if item.experiment_id == experiment_id]
         finished = [item for item in records if item.passed is not None and item.metrics is not None]
+        # 1층의 잠근 시험(9.20)의 성적은 장부에서만 본다. 여기서는 본 적이 있다는 것만 낸다.
+        shown = [item for item in finished if "layer" not in (item.measures or {})]
         # 장부 파일의 이름이 실험 ID라서, 파일이 깨졌어도 본 적이 있는지는 안다.
         seen = any(Path(self.sources.holdout).glob(f"*/{experiment_id}.json"))
         return {
             "seen": seen,
-            "evaluated": [_evaluated(item) for item in finished],
+            "evaluated": [_evaluated(item) for item in shown],
             "incomplete_count": len(records) - len(finished),  # 깨진 파일은 ledger_broken_count에만 든다
             "ledger_broken_count": self._holdout_broken,
         }

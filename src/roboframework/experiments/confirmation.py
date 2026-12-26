@@ -398,10 +398,33 @@ def read_passed_portfolio(
 
     @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
     """
-    records = ConfirmationLedger(directory, record=PortfolioConfirmationAttempt).attempts()
+    found = _read_passed(directory, candidate, criteria=criteria, record=PortfolioConfirmationAttempt, layer=2)
+    assert isinstance(found, PortfolioConfirmationAttempt)
+    return found
+
+
+def read_passed_prediction(
+    directory: str | os.PathLike[str], candidate: str, *, criteria: AcceptanceCriteria
+) -> ConfirmationAttempt:
+    """1층 확인 장부에서 지금 판으로 통과한 확인을 읽는다. 없거나 통과하지 못했거나 옛 판이면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#920-1층의-잠근-시험과-비용-견딤
+    """
+    return _read_passed(directory, candidate, criteria=criteria, record=ConfirmationAttempt, layer=1)
+
+
+def _read_passed(
+    directory: str | os.PathLike[str],
+    candidate: str,
+    *,
+    criteria: AcceptanceCriteria,
+    record: type[ConfirmationAttempt],
+    layer: int,
+) -> ConfirmationAttempt:
+    records = ConfirmationLedger(directory, record=record).attempts()
     found = next((item for item in records if item.candidate_id == candidate), None)
-    if not isinstance(found, PortfolioConfirmationAttempt):
-        raise ValueError(f"the layer 2 confirmation ledger has no candidate {candidate}")
+    if found is None:
+        raise ValueError(f"the layer {layer} confirmation ledger has no candidate {candidate}")
     if not found.passed or not found.is_counted:
         raise ValueError(f"candidate {candidate} did not pass its confirmation")
     if found.criteria_version != criteria.version:

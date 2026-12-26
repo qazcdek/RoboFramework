@@ -110,7 +110,8 @@ class World:
         )  # fmt: skip
         return number
 
-    def holdout(self, experiment_id: str, *, passed: bool | None = None, error: str | None = None) -> None:
+    def holdout(self, experiment_id: str, *, passed: bool | None = None, error: str | None = None,
+                measures: dict | None = None) -> None:  # fmt: skip
         days = [date(2024, 1, 1) + timedelta(days=offset) for offset in range(800)]
         attempt = HoldoutAttempt(
             experiment_id=experiment_id, model_name="m", model_version="1",
@@ -119,7 +120,7 @@ class World:
         ledger = HoldoutLedger(self.root / "holdout", limit=3)
         ledger.begin(attempt)
         if passed is not None:
-            ledger.finish(dataclasses.replace(attempt, passed=passed, metrics=METRICS))
+            ledger.finish(dataclasses.replace(attempt, passed=passed, metrics=METRICS, measures=measures))
         elif error is not None:
             ledger.finish(dataclasses.replace(attempt, error=error))
 
@@ -215,6 +216,12 @@ class TestCatalog:
         unfinished = show_attempt(world.sources(), running)["holdout"]
         assert unfinished["seen"] is True and unfinished["evaluated"] == [] and unfinished["incomplete_count"] == 1
         assert show_attempt(world.sources(holdout=None), evaluated)["holdout"]["seen"] is None
+        # 1층의 잠근 시험은 본 것으로만 치고 성적은 내지 않는다.
+        locked = world.attempt(4, result=_result(0.3))
+        world.holdout(world.journal.read(locked).experiment_id, passed=True, measures={"layer": 1})
+        assert show_attempt(world.sources(), locked)["holdout"] == {
+            "seen": True, "evaluated": [], "incomplete_count": 0, "ledger_broken_count": 0,
+        }  # fmt: skip
         # 깨진 장부 파일은 세기만 하고, 파일 이름으로 본 적이 있는지는 안다.
         never_id = world.journal.read(never).experiment_id
         (world.root / "holdout" / "2026Q3").mkdir()
@@ -222,7 +229,7 @@ class TestCatalog:
         broken_ledger = show_attempt(world.sources(), never)["holdout"]
         assert broken_ledger["seen"] is True and broken_ledger["evaluated"] == []
         assert broken_ledger["ledger_broken_count"] == 1 and broken_ledger["incomplete_count"] == 0
-        assert len(HoldoutLedger(world.root / "holdout", limit=3).readable_attempts()[0]) == 2
+        assert len(HoldoutLedger(world.root / "holdout", limit=3).readable_attempts()[0]) == 3
         # 운용 시도는 빌려 온 예측의 홀드아웃을 보인다.
         trial = world.allocation(evaluated)
         detail = show_attempt(world.sources(), trial, kind="allocation")

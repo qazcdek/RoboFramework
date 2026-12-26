@@ -9,6 +9,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 
 from roboframework.backtest import DailyMarketData, PastMarketData, ResearchSettings
 from roboframework.backtest.gate_measure import (
@@ -35,6 +36,17 @@ from .journal import Attempt, ExperimentJournal, refuse_early_data
 # 시도 33: 지금 매일 모의 매매에 쓰는 시도. 모두가 이것과 견준다(Models.md 17.3).
 # @doc: knowledge/semantic/design/Experiments.md#914-관문-1의-값을-보는-명령
 DEFAULT_REFERENCE = 33
+
+
+def read_incumbent_id(directory: Path) -> str:
+    """시도 기록에 있는 시도 33의 실험 ID. 없으면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#95-견줄-대상
+    """
+    journal = ExperimentJournal(directory)
+    if DEFAULT_REFERENCE not in {item.number for item in journal.attempts()}:
+        raise ValueError(f"the journal has no attempt {DEFAULT_REFERENCE}")
+    return journal.read(DEFAULT_REFERENCE).experiment_id
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

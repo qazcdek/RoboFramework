@@ -25,7 +25,7 @@ from roboframework.backtest import (
 )
 from roboframework.backtest.gate_measure import predict_table
 from roboframework.backtest.holdout import read_returns
-from roboframework.experiments import PortfolioChoice, exploration_run, portfolio_cli, portfolio_holdout
+from roboframework.experiments import PortfolioChoice, exploration_run, locked_run, portfolio_cli, portfolio_holdout
 from roboframework.experiments.acceptance import CRITERIA, PORTFOLIO_CRITERIA
 from roboframework.experiments.agent_window import AgentWindowError
 from roboframework.experiments.cli import main
@@ -38,12 +38,11 @@ from roboframework.experiments.exploration_run import (
     withdraw_candidate,
 )
 from roboframework.experiments.exploration_slot import ExplorationBook
+from roboframework.experiments.locked_run import hold_test, read_tested
 from roboframework.experiments.portfolio_confirmation import portfolio_candidate
 from roboframework.experiments.portfolio_holdout import (
     PortfolioHoldoutRunner,
     PortfolioHoldoutVerdict,
-    hold_test,
-    read_tested,
 )
 from roboframework.experiments.trading_days import MarketHolidays
 
@@ -225,7 +224,8 @@ class TestLockedTest:
             if where in ("begin", "finish"):
                 patch.setattr(HoldoutLedger, where, die)
             else:
-                patch.setattr(portfolio_holdout, "save_returns" if where == "returns" else f"{where}_locked", die)
+                module, name = (locked_run, "save_returns") if where == "returns" else (portfolio_holdout, f"{where}_locked")
+                patch.setattr(module, name, die)
             with pytest.raises(KeyboardInterrupt):
                 _locked(early, root).test(early.model, ID)
         if where in ("prepare", "begin"):
@@ -561,7 +561,7 @@ class TestResultToSlot:
 
     def test_a_result_does_not_reach_another_candidate_of_the_same_name(self, ready: World) -> None:
         path = ready.allocations.directory / "exploration.json"
-        passed = portfolio_holdout.TestedPortfolio(started_at=NOW, day=NOW.date(), failure=None, provisional=None)
+        passed = locked_run.TestedCandidate(started_at=NOW, day=NOW.date(), failure=None, provisional=None)
         move = functools.partial(queue_tested, ready.allocations, ready.number, ready.root / "layer2", ID)
         # 줄에 있는 것과 들어와 있는 것 모두 ID를 견준다.
         for enter in (False, True):
@@ -621,7 +621,7 @@ class TestResultToSlot:
             self._enter(ready, accept_provisional=True)
         (folder.parent / "aside").rename(folder / f"{first}.json")
         # 잠근 시험이 더 새 기록이면 그 표시다.
-        tested = portfolio_holdout.TestedPortfolio(started_at=NOW, day=NOW.date(), failure=None, provisional="1층 미합격")
+        tested = locked_run.TestedCandidate(started_at=NOW, day=NOW.date(), failure=None, provisional="1층 미합격")
         assert queue_tested(ready.allocations, ready.number, folder, first, tested) == "waiting"
         assert line().provisional == "1층 미합격"
         assert self._enter(ready).running.trial == "fc"

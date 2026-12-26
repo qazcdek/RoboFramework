@@ -6,7 +6,7 @@
 import argparse
 import functools
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -51,9 +51,10 @@ from .exploration_run import (
 from .exploration_slot import AccountDaysBook, ExplorationSlot
 from .journal import ExperimentJournal
 from .leak_ledger import report_leaks
+from .locked_run import read_tested, require_not_tested
 from .portfolio_choice import PortfolioChoice, read_choice
 from .portfolio_confirmation import PortfolioConfirmationRunner, make_request, portfolio_candidate
-from .portfolio_holdout import PortfolioHoldoutRunner, read_tested, require_not_tested
+from .portfolio_holdout import PortfolioHoldoutRunner
 from .trade_gate import refresh_from_ledgers
 from .trading_days import MARKET_HOLIDAYS_VARIABLE, read_market_holidays
 
@@ -62,6 +63,18 @@ _ALLOCATION_VARIABLE = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
 # 이 파일의 명령들. cli의 main이 이것으로 갈라 부른다.
 # @doc: knowledge/semantic/design/Experiments.md#6-명령줄
 COMMANDS = ("confirm-portfolio", "holdout-portfolio", "exploration")
+_KNOWN_ERRORS = (
+    OSError,
+    StorageError,
+    ValueError,
+    TypeError,
+    ConfirmationDataError,
+    ConfirmationRunError,
+    ConfirmationAlreadyUsedError,
+    ConfirmationLimitError,
+    HoldoutAlreadyUsedError,
+    HoldoutLimitError,
+)
 
 
 def add_portfolio_commands(commands: Any) -> None:
@@ -124,25 +137,28 @@ def run_portfolio_command(options: argparse.Namespace) -> int:
 
     @doc: knowledge/semantic/design/Experiments.md#6-명령줄
     """
+    if options.command == "exploration":
+        return run_with_mark(lambda: _exploration(options), None)
+    run = {"confirm-portfolio": _confirm, "holdout-portfolio": _holdout}[options.command]
+    return run_with_mark(lambda: run(options), (options.layer1_dir, options.confirmation_dir, options.holdout_dir))
+
+
+def run_with_mark(run: Callable[[], int], ledgers: tuple[Path, Path, Path] | None) -> int:
+    """run을 하고, 어떤 예외로 끝나도 강화학습의 표시를 새로 한다. 아는 오류는 알리고 2, 나머지는 그대로 낸다.
+
+    ledgers는 1층과 2층의 확인 장부, 홀드아웃 장부의 폴더다. None이면 표시를 건드리지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
+    """
     try:
-        run = {"confirm-portfolio": _confirm, "holdout-portfolio": _holdout, "exploration": _exploration}
-        return run[options.command](options)
-    except (
-        OSError,
-        StorageError,
-        ValueError,
-        TypeError,
-        ConfirmationDataError,
-        ConfirmationRunError,
-        ConfirmationAlreadyUsedError,
-        ConfirmationLimitError,
-        HoldoutAlreadyUsedError,
-        HoldoutLimitError,
-    ) as error:
-        if options.command != "exploration":
+        return run()
+    except BaseException as error:
+        if ledgers is not None:
             # 적은 뒤 표시를 새로 하기 앞에 죽었거나, 장부가 깨져 거절한 것일 수 있다.
-            refresh_mark(options.layer1_dir, options.confirmation_dir, options.holdout_dir)
-        return fail(error)
+            refresh_mark(*ledgers)
+        if isinstance(error, _KNOWN_ERRORS):
+            return fail(error)
+        raise
 
 
 def refresh_mark(layer1: Path, layer2: Path, holdout: Path) -> bool | None:
@@ -151,6 +167,7 @@ def refresh_mark(layer1: Path, layer2: Path, holdout: Path) -> bool | None:
     @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
     """
     for folder, name, result in (
+        (layer1, "layer 1 confirmation", "layer 1 has no pass"),
         (layer2, "layer 2 confirmation", "layer 2 has no pass"),
         (holdout, "holdout", "no layer has passed gate 5"),
     ):

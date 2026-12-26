@@ -346,5 +346,7 @@ class TestWindow:
         require_outside_window(options, _kst(4, 22))
 
     def test_every_estimate_has_a_command(self) -> None:
-        assert set(agent_window.ESTIMATED_TIME) == {"confirm", "confirm-portfolio", "holdout-portfolio"}
+        assert set(agent_window.ESTIMATED_TIME) == {
+            "confirm", "holdout-prediction", "confirm-portfolio", "holdout-portfolio",
+        }  # fmt: skip
         assert os.environ["ROBOFRAMEWORK_AGENTS_DIR"]

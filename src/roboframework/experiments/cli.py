@@ -45,15 +45,14 @@ from .agent_window import add_window_arguments, require_outside_window
 from .allocation import read_setting, view_allocation
 from .allocation_diagnosis import DiagnosisRequest, run_diagnosis, summarize_folder
 from .catalog import CatalogSources, current_models, list_attempts, show_attempt
-from .choosing import DEFAULT_REFERENCE, choosing_report
+from .choosing import DEFAULT_REFERENCE, choosing_report, read_incumbent_id
 from .cli_common import fail as _fail
 from .cli_common import print_json as _print
 from .cli_common import read_environment as _environment
 from .combination import load_members
-from .confirmation import ConfirmationAlreadyUsedError, ConfirmationLimitError
+from .confirmation import ConfirmationAlreadyUsedError
 from .confirmation_run import (
     CONFIRMATION_FIRST_DAY,
-    ConfirmationDataError,
     ConfirmationRunError,
     ConfirmationRunner,
     confirmation_candidate,
@@ -86,7 +85,8 @@ from .policy_test import DEFAULT_SEED_COUNT, run_policy_command
 from .portfolio_choice import read_choice, rules_version_of
 from .portfolio_cli import COMMANDS as PORTFOLIO_COMMANDS
 from .leak_ledger import report_leaks, update_leaks
-from .portfolio_cli import add_portfolio_commands, finished_confirmations, refresh_mark, run_portfolio_command
+from .portfolio_cli import add_portfolio_commands, finished_confirmations, refresh_mark, run_portfolio_command, run_with_mark
+from .prediction_cli import add_prediction_commands, run_prediction_command
 from .runner import ExperimentRunner
 from .screening import (
     ScreeningAttempt,
@@ -123,6 +123,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         return _confirm(options)
     if options.command == "leak-ledger":
         return _leak_ledger(options)
+    if options.command == "holdout-prediction":
+        return run_prediction_command(options)
     if options.command in PORTFOLIO_COMMANDS:
         return run_portfolio_command(options)
     try:
@@ -493,6 +495,7 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     leaks.add_argument("--journal-dir", type=Path)
     leaks.add_argument("--allocation-dir", type=Path, help="default: allocations beside the journal, if there is one")
     leaks.add_argument("--agents-dir", type=Path, help="the agent folder (what the model agent was shown)")
+    add_prediction_commands(commands)
     add_portfolio_commands(commands)
     catalog = commands.add_parser("catalog", help="read the attempts for the model management screen (read only)")
     catalog.add_argument("view", choices=("list", "show", "current"))
@@ -719,68 +722,63 @@ def _leak_ledger(options: argparse.Namespace) -> int:
 
 
 def _confirm(options: argparse.Namespace) -> int:
-    today = datetime.now(Market.KR.timezone).date()
     if (options.portfolio_confirmation_dir is None) != (options.holdout_dir is None):
         return _fail(ValueError("--portfolio-confirmation-dir and --holdout-dir must be given together"))
+    ledgers = (options.confirmation_dir, options.portfolio_confirmation_dir, options.holdout_dir)
+    return run_with_mark(lambda: _confirm_model(options), None if options.holdout_dir is None else ledgers)
+
+
+def _confirm_model(options: argparse.Namespace) -> int:
+    today = datetime.now(Market.KR.timezone).date()
+    # 이미 확인한 후보면 설정과 자료가 틀려도 먼저 그렇다고 답한다.
+    experiment = load_experiment_model(options.model).experiment
     try:
-        # 이미 확인한 후보면 설정과 자료가 틀려도 먼저 그렇다고 답한다.
-        experiment = load_experiment_model(options.model).experiment
-        try:
-            require_not_confirmed(options.confirmation_dir, confirmation_candidate([experiment.id]))
-        except ConfirmationAlreadyUsedError:
-            report_leaks(options.confirmation_dir, options.portfolio_confirmation_dir)
-            raise
-        require_outside_window(options)
-        settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
-        status = read_backfill_status(options.data_dir, Market.KR)
-        require_merged(status, CONFIRMATION_FIRST_DAY)
-        incumbent_id = None
-        if options.incumbent is not None:
-            if options.journal_dir is None:
-                raise ValueError("--incumbent needs --journal-dir to check that it is attempt 33")
-            journal = ExperimentJournal(options.journal_dir)
-            if DEFAULT_REFERENCE not in {item.number for item in journal.attempts()}:
-                raise ValueError(f"the journal has no attempt {DEFAULT_REFERENCE}")
-            incumbent_id = journal.read(DEFAULT_REFERENCE).experiment_id
-        samples = None
-        if options.alpha_samples is not None:
-            content = json.loads(options.alpha_samples.read_text(encoding="utf-8"))
-            if not isinstance(content, dict):
-                raise ValueError("the alpha samples must be a JSON object")
-            samples = {
-                name: (date.fromisoformat(first), date.fromisoformat(last)) for name, (first, last) in content.items()
-            }
-        runner = ConfirmationRunner(
-            data=StoredDailyMarketData(options.data_dir, end=today),
-            settings=settings,
-            directory=options.confirmation_dir,
-            backfill_status=status,
-            load_data=functools.partial(
-                StoredDailyMarketData, options.data_dir, end=today, start=status.first_day, early_days=True
-            ),
-            alpha_samples=samples,
-            incumbent_id=incumbent_id,
-            create_ledger=options.new_ledger,
-            finished_portfolio_confirmations=finished_confirmations(options.portfolio_confirmation_dir),
+        require_not_confirmed(options.confirmation_dir, confirmation_candidate([experiment.id]))
+    except ConfirmationAlreadyUsedError:
+        report_leaks(options.confirmation_dir, options.portfolio_confirmation_dir)
+        raise
+    require_outside_window(options)
+    settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
+    status = read_backfill_status(options.data_dir, Market.KR)
+    require_merged(status, CONFIRMATION_FIRST_DAY)
+    incumbent_id = None
+    if options.incumbent is not None:
+        if options.journal_dir is None:
+            raise ValueError("--incumbent needs --journal-dir to check that it is attempt 33")
+        incumbent_id = read_incumbent_id(options.journal_dir)
+    else:
+        print(
+            "warning: without --incumbent the difference from attempt 33 is not measured, and it cannot be measured "
+            "later; stop now if this candidate should be able to replace attempt 33",
+            file=sys.stderr,
         )
+    samples = None
+    if options.alpha_samples is not None:
+        content = json.loads(options.alpha_samples.read_text(encoding="utf-8"))
+        if not isinstance(content, dict):
+            raise ValueError("the alpha samples must be a JSON object")
+        samples = {
+            name: (date.fromisoformat(first), date.fromisoformat(last)) for name, (first, last) in content.items()
+        }
+    runner = ConfirmationRunner(
+        data=StoredDailyMarketData(options.data_dir, end=today),
+        settings=settings,
+        directory=options.confirmation_dir,
+        backfill_status=status,
+        load_data=functools.partial(
+            StoredDailyMarketData, options.data_dir, end=today, start=status.first_day, early_days=True
+        ),
+        alpha_samples=samples,
+        incumbent_id=incumbent_id,
+        create_ledger=options.new_ledger,
+        finished_portfolio_confirmations=finished_confirmations(options.portfolio_confirmation_dir),
+    )
+    try:
         verdict = runner.confirm(options.model, incumbent=options.incumbent)
-    except (
-        OSError,
-        StorageError,
-        ValueError,
-        TypeError,
-        ConfirmationDataError,
-        ConfirmationRunError,
-        ConfirmationAlreadyUsedError,
-        ConfirmationLimitError,
-    ) as error:
-        if isinstance(error, ConfirmationRunError):
-            # 실패한 확인도 장부에 적혔다.
-            report_leaks(options.confirmation_dir, options.portfolio_confirmation_dir)
-        if options.portfolio_confirmation_dir is not None:
-            # 적은 뒤 표시를 새로 하기 앞에 죽었거나, 장부가 깨져 거절한 것일 수 있다.
-            refresh_mark(options.confirmation_dir, options.portfolio_confirmation_dir, options.holdout_dir)
-        return _fail(error)
+    except ConfirmationRunError:
+        # 실패한 확인도 장부에 적혔다.
+        report_leaks(options.confirmation_dir, options.portfolio_confirmation_dir)
+        raise
     report_leaks(options.confirmation_dir, options.portfolio_confirmation_dir)
     document = verdict.to_document()
     if options.portfolio_confirmation_dir is not None:

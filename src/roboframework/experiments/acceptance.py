@@ -386,16 +386,33 @@ def cost_gate(*, alpha: float, annual_cost: float, criteria: AcceptanceCriteria 
     return _gate("cost", (left >= 0, f"alpha after {criteria.cost_multiple}x cost {left:.6f} < 0"))
 
 
-def replaces_incumbent(
-    *, confirmation_t: float, holdout_mean: float, criteria: AcceptanceCriteria = CRITERIA
-) -> bool:
-    """9.5의 시도 33을 바꾸는 조건: 확인의 날마다 차이 t ≥ replace_t, 잠근 시험의 차이 평균 ≥ 0.
+def replacement_failures(
+    *, confirmation_t: float | None, holdout_mean: float | None, criteria: AcceptanceCriteria = CRITERIA
+) -> tuple[str, ...]:
+    """9.5의 시도 33을 바꾸는 조건 가운데 지키지 못한 것의 이름. 재지 않은 값(None)은 지키지 못한 것이다.
+
+    확인의 날마다 차이의 t ≥ replace_t, 잠근 시험의 차이의 평균 ≥ 0이다.
 
     @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
     """
-    _require_number(confirmation_t, "confirmation_t")
-    _require_number(holdout_mean, "holdout_mean")
-    return confirmation_t >= criteria.replace_t and holdout_mean >= 0
+    for name, value in (("confirmation_t", confirmation_t), ("holdout_mean", holdout_mean)):
+        if value is not None:
+            _require_number(value, name)
+    checks = (
+        ("confirmation_difference", confirmation_t is not None and confirmation_t >= criteria.replace_t),
+        ("holdout_difference", holdout_mean is not None and holdout_mean >= 0),
+    )
+    return tuple(name for name, ok in checks if not ok)
+
+
+def may_enter(*, is_accepted: bool, failed_replacement: Collection[str]) -> bool:
+    """1층 후보가 모의 계좌에 들어갈 자격(S68): 1층 합격이고, 시도 33을 바꾸는 조건도 모두 지켰다.
+
+    사용자가 합격만으로 충분하다고 정하면 여기에서 failed_replacement만 뺀다.
+
+    @doc: knowledge/semantic/design/Experiments.md#920-1층의-잠근-시험과-비용-견딤
+    """
+    return is_accepted and not failed_replacement
 
 
 def _gate(name: str, *checks: tuple[bool, str]) -> Gate:

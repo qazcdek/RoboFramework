@@ -26,7 +26,8 @@ from roboframework.experiments.acceptance import (
     join_days,
     money_t,
     positive_quarter_share,
-    replaces_incumbent,
+    may_enter,
+    replacement_failures,
     seed_sharpes,
     stress_gate,
     yearly_ic_t,
@@ -273,6 +274,17 @@ class TestGates:
             cost_gate(alpha=0.05, annual_cost=-0.01)
 
     def test_replacing_the_incumbent(self) -> None:
-        assert replaces_incumbent(confirmation_t=1.0, holdout_mean=0.0)
-        assert not replaces_incumbent(confirmation_t=0.99, holdout_mean=0.1)
-        assert not replaces_incumbent(confirmation_t=2.0, holdout_mean=-0.0001)
+        one, two = "confirmation_difference", "holdout_difference"
+        assert replacement_failures(confirmation_t=1.0, holdout_mean=0.0) == ()
+        assert replacement_failures(confirmation_t=0.99, holdout_mean=0.1) == (one,)
+        assert replacement_failures(confirmation_t=2.0, holdout_mean=-0.0001) == (two,)
+        # 재지 않은 것은 지킨 것으로 치지 않는다.
+        assert replacement_failures(confirmation_t=None, holdout_mean=None) == (one, two)
+        with pytest.raises(ValueError):
+            replacement_failures(confirmation_t=float("nan"), holdout_mean=0.0)
+
+    def test_entering_needs_the_pass_and_the_replacement(self) -> None:
+        # S68: 처음 합격한 1층도 시도 33을 바꾸는 조건을 지켜야 한다.
+        assert may_enter(is_accepted=True, failed_replacement=())
+        assert not may_enter(is_accepted=True, failed_replacement=("holdout_difference",))
+        assert not may_enter(is_accepted=False, failed_replacement=())
