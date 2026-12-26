@@ -5,14 +5,22 @@
 
 import datetime as dt
 import json
+import os
+import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from roboframework.agents import AgentPaths, prepare_folders
+from roboframework.agents.actions import decide, resume, stop
 from roboframework.agents.cards import CardStatus, CardStore, new_card_record
+from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.files import append_line
+from roboframework.agents.journal import card_journal
+from roboframework.agents.paths import keep_control
+from roboframework.agents.rounds import note_refusal
 from roboframework.agents.weekly import (
     BUTTON_REJECT_PREFIX,
     BUTTON_RESUME,
@@ -23,6 +31,7 @@ from roboframework.agents.weekly import (
     answer_command,
     clean_title,
     last_week,
+    recorded_spending,
     summary_message,
     weekly_round,
     weekly_wanted,
@@ -153,7 +162,7 @@ def test_once_a_week_even_after_restart(paths: AgentPaths) -> None:
     assert result["id"] == "agents-weekly-2027-W01" and [item["id"] for item in delivered] == [result["id"]] * 2
     assert weekly_round(paths, now=NOW + dt.timedelta(days=2), deliver=delivered.append)["skipped"] == "already_sent"
     assert len(delivered) == 2
-    record = (paths.root / WEEKLY_SENT_FILE).read_text()
+    record = (paths.control_dir / WEEKLY_SENT_FILE).read_text()
     assert "지난주" not in record and [json.loads(line)["step"] for line in record.splitlines()] == [
         "handing", "handing", "handed"]
     nxt = weekly_round(paths, now=NOW + dt.timedelta(days=7), deliver=delivered.append)
@@ -255,7 +264,7 @@ def test_idle_skips_old_given_up_old_buttons_closed_cards_and_broken_record(path
     assert answer_command(paths, "card", ("reject", closed), now=later).endswith("이미 닫힌 카드입니다(실패).")
     assert not (paths.decisions_dir / f"{closed}.log.jsonl").exists()
 
-    (paths.root / WEEKLY_SENT_FILE).write_text("{broken\n")
+    (paths.control_dir / WEEKLY_SENT_FILE).write_text("{broken\n")
     sent: list[dict] = []
     result = weekly_round(paths, now=later + dt.timedelta(days=7), deliver=sent.append)
     assert result["skipped"] == "record_broken" and sent[0]["id"] == "agents-weekly-2027-W03-record-broken"
@@ -299,7 +308,7 @@ def test_unfinished_record_line_is_cut_and_broken_record_buttons_point_to_comman
 
     @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
     """
-    record = paths.root / WEEKLY_SENT_FILE
+    record = paths.control_dir / WEEKLY_SENT_FILE
     record.write_text('{"week": "2026-W52", "step": "handed"}\n{"week": "2027-W01", "st')
     sent: list[dict] = []
     result = weekly_round(paths, now=NOW, deliver=sent.append)
@@ -345,3 +354,345 @@ def test_a_wrong_settings_file_does_not_hold_back_the_summary(tmp_path: Path) ->
     assert weekly_wanted(paths) and "설정(agents.toml)" in summary_message(weekly_summary(paths, now=now))["text"]
     paths.settings_file.write_text('[choices]\nnotify = "none"\n')
     assert not weekly_wanted(paths)
+
+
+def _frozen(root: Path, writable: Path) -> None:
+    # writable 아래만 빼고 모두 읽기 전용으로(봇의 붙임과 같게).
+    for folder, _, names in os.walk(root, topdown=False):
+        if Path(folder) != writable and writable not in Path(folder).parents:
+            for name in names:
+                os.chmod(Path(folder) / name, 0o400)
+            os.chmod(folder, 0o500)
+
+
+def _thaw(root: Path) -> None:
+    os.chmod(root, 0o700)
+    for folder, folders, _ in os.walk(root):
+        for name in folders:
+            os.chmod(Path(folder) / name, 0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the folder modes")
+def test_the_bot_needs_to_write_only_the_control_folder(paths: AgentPaths) -> None:
+    """control 폴더만 쓸 수 있어도 요약, 버튼, 명령이 모두 되고 그 밖의 파일은 그대로다. 지울 수 없는 옛 자리의 `STOP`이 있으면
+    다시 돎은 거절되고 멈춘 채다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
+    """
+    card = "c-" + "a" * 16
+    _card(paths, card, "모멘텀", at=IN_WEEK)
+    paths.old_stop_file.touch()
+
+    def outside() -> set[tuple[str, int]]:
+        return {(str(path), path.stat().st_mtime_ns) for path in paths.root.rglob("*")
+                if paths.control_dir != path and paths.control_dir not in path.parents}
+
+    _frozen(paths.root, paths.control_dir)
+    try:
+        before = outside()
+        assert answer_command(paths, "agents", ("resume",), now=NOW).startswith("다시 돌리지 못했습니다")
+        assert paths.stopped()
+        os.chmod(paths.root, 0o700)
+        paths.old_stop_file.unlink()
+        os.chmod(paths.root, 0o500)
+        before = {row for row in before if row[0] != str(paths.old_stop_file)}
+        assert not paths.stopped()
+        sent: list[dict] = []
+        assert weekly_round(paths, now=NOW, deliver=sent.append)["id"] == "agents-weekly-2027-W01"
+        assert answer_button(paths, BUTTON_STOP + ":2027-W01", now=NOW).startswith("모든 에이전트를 멈췄습니다")
+        assert paths.stopped()
+        answer_button(paths, BUTTON_RESUME + ":2027-W01", now=NOW)
+        assert not paths.stopped()
+        answer_button(paths, f"{BUTTON_REJECT_PREFIX}2027-W01:{card}", now=NOW)
+        assert CardStore(paths).decision(card).choice == "reject"
+        assert outside() == before
+        assert {path.name for path in paths.control_dir.iterdir()} == {"decisions", "cards.lock", "weekly_sent.jsonl"}
+    finally:
+        _thaw(paths.root)
+
+
+@pytest.mark.parametrize("case", ["old", "old_link", "new_link", "missing", "not_a_folder", "unreadable", "closed_root"])
+def test_stop_is_heard_at_both_places_and_when_unknown(paths: AgentPaths, tmp_path: Path, case: str) -> None:
+    """옛 자리의 `STOP`과 끊긴 링크도 멈춤이다. 쓰던 폴더에서 control이 사라졌거나 폴더가 아니거나 볼 수 없으면 멈춤이고,
+    prepare_folders가 다시 만들어 풀지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
+    """
+    assert not paths.stopped() and not AgentPaths(tmp_path / "none").stopped()
+    if case == "old":
+        paths.old_stop_file.touch()
+    elif case == "old_link":
+        paths.old_stop_file.symlink_to(tmp_path / "gone")
+    elif case == "new_link":
+        paths.stop_file.symlink_to(tmp_path / "gone")
+    elif case in ("unreadable", "closed_root"):
+        if os.geteuid() == 0:
+            pytest.skip("root ignores the folder modes")
+        (paths.control_dir if case == "unreadable" else paths.root).chmod(0)
+    else:
+        paths.decisions_dir.rmdir()
+        paths.control_dir.rmdir()
+        if case == "not_a_folder":
+            paths.control_dir.write_text("")
+    try:
+        assert paths.stopped()
+        if case == "missing":
+            prepare_folders(paths)
+            assert paths.stopped() and not paths.control_dir.exists()
+        if case in ("old_link", "new_link"):
+            with pytest.raises(AgentRefused):
+                resume(paths)
+        if case in ("old", "missing"):
+            resume(paths)
+            assert not paths.stopped() and not paths.old_stop_file.exists()
+    finally:
+        paths.root.chmod(0o700)
+        if case == "unreadable":
+            paths.control_dir.chmod(0o700)
+
+
+def test_other_writes_do_not_undo_a_missing_control_folder(paths: AgentPaths) -> None:
+    """쓰던 폴더에서 control이 사라진 뒤 결정이나 보낸 기록이 그것을 다시 만들어도 멈춘 채다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
+    """
+    card = "c-" + "a" * 16
+    _card(paths, card, "모멘텀", at=IN_WEEK)
+    for write in (lambda: decide(paths, card, "hold", at=NOW, by="cli"),
+                  lambda: weekly_round(paths, now=NOW, deliver=lambda message: None),
+                  lambda: CardStore(paths).change(card, CardStatus.TAKEN, at=NOW, by="convert")):
+        resume(paths)
+        gone = paths.root / f"gone{len(list(paths.root.iterdir()))}"
+        paths.control_dir.rename(gone)
+        write()
+        assert paths.stop_file.exists() and paths.stopped()
+    stop(paths)
+
+
+def test_spending_comes_from_the_run_records(paths: AgentPaths) -> None:
+    """쓴 돈은 실행 기록의 원화의 합이다: 지난주와 이번 달을 가르고, 값을 모르는 호출은 수로만, 부르기 앞에 막힌 것은 세지
+    않는다. 옛 실행에서 멈춘다. 기록이 깨졌으면 금액 대신 읽지 못했다고 적는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+    """
+    rows = {("collect", 1): [("2026-11-01T12:00:00+09:00", "9999", "ok")],
+            ("collect", 2): [("2026-12-31T23:59:00+09:00", "700", "ok"), ("2027-01-02T12:00:00+09:00", "50", "ok")],
+            ("model", 1): [("2027-01-04T00:00:00+09:00", "100.4", "ok"), ("2027-01-10T23:59:00+09:00", "20", "llm:server"),
+                           ("2027-01-11T00:00:00+09:00", "3", "ok"), ("2027-01-05T00:00:00+09:00", None, "llm:timeout"),
+                           ("2027-01-05T00:00:00+09:00", None, "refused:budget")]}
+    for (agent, number), calls in rows.items():
+        folder = paths.runs_dir(agent) / f"{number:06d}"
+        for at, cost, outcome in calls:
+            append_line(folder / "calls.jsonl", {"at": at, "cost_krw": cost, "outcome": outcome})
+        (folder / "run.json").write_text(json.dumps({"started_at": calls[0][0]}))
+    monday = dt.datetime(2027, 1, 4, tzinfo=KST)
+    assert recorded_spending(paths, monday, monday + dt.timedelta(days=7), NOW) == {
+        "week_krw": "120", "month_krw": "173", "unknown": 1}
+    # 지난주가 앞 달에 든 월요일: 지난주의 돈은 이번 달에 들지 않는다.
+    first = dt.datetime(2027, 2, 1, 9, 0, tzinfo=KST)
+    assert recorded_spending(paths, monday, monday + dt.timedelta(days=7), first) == {
+        "week_krw": "120", "month_krw": "0", "unknown": 1}
+    text = summary_message(weekly_summary(paths, now=NOW))["text"]
+    assert "지난주에 쓴 돈 120원 (값을 모르는 호출 1번은 빠짐)" in text and "쓴 돈 173원" in text
+    (paths.runs_dir("model") / "000001" / "calls.jsonl").write_text("{broken\n{}\n")
+    text = summary_message(weekly_summary(paths, now=NOW))["text"]
+    assert "읽지 못한 기록: " in text and "쓴 돈" in text and "120원" not in text and "173원" not in text
+
+
+@pytest.mark.parametrize("make", [keep_control, stop])
+def test_remaking_control_never_looks_running(paths: AgentPaths, make) -> None:
+    """사라진 control을 다시 만드는 동안 다른 스레드가 보아도 늘 멈춤이다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
+    """
+    stop(paths)
+    seen: list[bool] = []
+    done = threading.Event()
+
+    def watch() -> None:
+        while not done.is_set():
+            seen.append(paths.stopped())
+
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    try:
+        for number in range(300):
+            paths.control_dir.rename(paths.root / f"gone{number}")
+            make(paths)
+            assert paths.stop_file.exists()
+    finally:
+        done.set()
+        watcher.join()
+    assert len(seen) > 100 and all(seen)
+    assert not list(paths.root.glob(".tmp-*"))
+
+
+@pytest.mark.parametrize("make", [keep_control, stop])
+@pytest.mark.parametrize("step", ["touch", "rename", "fsync"])
+def test_a_failed_remake_leaves_it_stopped(paths: AgentPaths, monkeypatch, make, step: str) -> None:
+    """`STOP`을 쓰거나 이름을 바꾸다 실패하면(자리 부족) 예외이고, control은 없는 채로 멈춤이며 임시 폴더가 남지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
+    """
+    shutil.rmtree(paths.control_dir)
+    assert paths.stopped()
+
+    def full(*_args: object, **_kwargs: object) -> None:
+        assert paths.stopped()
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path if step == "touch" else os, step, full)
+        with pytest.raises(OSError):
+            make(paths)
+    assert paths.stopped() and not paths.control_dir.exists() and not list(paths.root.glob(".tmp-*"))
+    make(paths)
+    assert paths.stop_file.exists()
+
+
+def test_another_control_made_meanwhile_is_kept(paths: AgentPaths, monkeypatch) -> None:
+    """만드는 사이에 다른 프로세스가 비지 않은 control을 만들었으면 그것을 두고, `stop`은 거기에 `STOP`을 더한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
+    """
+    shutil.rmtree(paths.control_dir)
+    real = os.rename
+
+    def race(source: Any, target: Any) -> None:
+        paths.control_dir.mkdir()
+        (paths.control_dir / "cards.lock").touch()
+        real(source, target)
+
+    monkeypatch.setattr(os, "rename", race)
+    stop(paths)
+    assert (paths.control_dir / "cards.lock").exists() and paths.stop_file.exists()
+    assert not list(paths.root.glob(".tmp-*"))
+
+
+def test_first_refusal_in_a_new_folder_is_not_a_stop(tmp_path: Path) -> None:
+    """새 폴더의 첫 회차가 거절로 끝나도 멈춤이 아니고 까닭이 남는다. 쓰던 폴더에서 control이 사라졌으면 멈춘 채다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+    """
+    new = AgentPaths(tmp_path / "new")
+    note_refusal(new, "model", NOW, AgentRefused("x"))
+    assert (new.runs_dir("model") / "skipped.jsonl").exists() and not new.stopped()
+    prepare_folders(new)
+    assert not new.stopped()
+    shutil.rmtree(new.control_dir)
+    note_refusal(new, "model", NOW, AgentRefused("x"))
+    assert new.stopped() and new.stop_file.exists()
+
+
+@pytest.mark.parametrize("place", ["control/STOP", "STOP", "control"])
+def test_resume_tells_what_to_remove_by_hand(paths: AgentPaths, place: str) -> None:
+    """`STOP`이 폴더거나 control이 파일이면 `resume`은 아무것도 바꾸지 않고 무엇을 치울지 말하며 거절한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
+    """
+    if place == "control":
+        shutil.rmtree(paths.control_dir)
+        paths.control_dir.touch()
+    else:
+        (paths.root / place).mkdir()
+    if place != "STOP":
+        paths.old_stop_file.touch()
+    before = sorted(str(path) for path in paths.root.rglob("*"))
+    with pytest.raises(AgentRefused, match=f"{place} is .*by hand"):
+        resume(paths)
+    assert paths.stopped() and sorted(str(path) for path in paths.root.rglob("*")) == before
+
+
+@pytest.mark.parametrize("reader", [False, True])
+def test_append_line_does_not_wait_on_a_fifo(tmp_path: Path, reader: bool) -> None:
+    """FIFO에 덧붙이면 읽는 쪽이 있든 없든 기다리지 않고 AgentFileError다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기
+    """
+    fifo = tmp_path / "calls.jsonl"
+    os.mkfifo(fifo)
+    descriptor = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK) if reader else None
+    try:
+        with pytest.raises(AgentFileError):
+            append_line(fifo, {"a": 1})
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def test_card_journal_refuses_linked_folders(paths: AgentPaths, tmp_path: Path) -> None:
+    """결정의 폴더가 심볼릭 링크면 일지도 거절한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
+    """
+    card = "c-" + "a" * 16
+    _card(paths, card, "모멘텀", at=IN_WEEK)
+    assert card_journal(paths, card) is not None
+    paths.decisions_dir.rmdir()
+    paths.decisions_dir.symlink_to(tmp_path)
+    with pytest.raises(AgentRefused):
+        card_journal(paths, card)
+
+
+def test_the_bot_paths_make_no_change_call_outside_control(paths: AgentPaths, monkeypatch) -> None:
+    """읽기 전용으로 붙인 곳처럼 control 밖을 바꾸는 부름이 없는 파일에도 `EROFS`를 내도, 요약·멈춤·다시 돎·거절이 된다.
+    옛 자리의 `STOP`이 정말 있으면 다시 돎은 거절된다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
+    """
+    card = "c-" + "a" * 16
+    _card(paths, card, "모멘텀", at=IN_WEEK)
+
+    def guard(name: str) -> None:
+        real = getattr(os, name)
+
+        def call(target: Any, *args: Any, **kwargs: Any) -> Any:
+            place = Path(target)
+            if paths.root in (place, *place.parents) and paths.control_dir not in place.parents:
+                if name == "mkdir" and place.exists():
+                    raise FileExistsError(17, "File exists", str(place))  # 있는 폴더는 읽기 전용에서도 EEXIST다.
+                raise OSError(30, "Read-only file system", str(place))
+            return real(target, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, call)
+
+    for name in ("unlink", "remove", "rmdir", "mkdir", "rename", "replace", "link", "symlink", "chmod", "utime"):
+        guard(name)
+    assert weekly_round(paths, now=NOW, deliver=lambda message: None)["id"] == "agents-weekly-2027-W01"
+    for _ in range(2):
+        answer_command(paths, "agents", ("stop",), now=NOW)
+        assert paths.stopped()
+        assert answer_command(paths, "agents", ("resume",), now=NOW) == "에이전트를 다시 돌립니다."
+        assert not paths.stopped()
+    answer_command(paths, "card", ("reject", card), now=NOW)
+    assert CardStore(paths).decision(card).choice == "reject"
+    paths.old_stop_file.touch()
+    assert answer_command(paths, "agents", ("resume",), now=NOW).startswith("다시 돌리지 못했습니다")
+    assert paths.stopped()
+
+
+def test_control_vanishing_during_the_look_is_a_stop(paths: AgentPaths, monkeypatch) -> None:
+    """control을 본 뒤 `STOP`을 보기 전에 `STOP`과 함께 사라지거나 다른 폴더로 바뀌어도 멈춤으로 본다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#132-폴더와-환경
+    """
+    real = os.lstat
+    for remake in (False, True):
+        resume(paths)
+        stop(paths)
+        moved: list[bool] = []
+
+        def look(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if Path(path) == paths.stop_file and not moved:
+                moved.append(True)
+                paths.control_dir.rename(paths.root / f"gone-{remake}")
+                try:
+                    return real(path, *args, **kwargs)
+                finally:
+                    if remake:
+                        paths.control_dir.mkdir()
+            return real(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "lstat", look)
+            assert paths.stopped() and moved

@@ -496,7 +496,7 @@ def test_model_agent_without_a_fixed_layer1_is_told(env: dict[str, str], tmp_pat
     assert "must be a positive whole number" in line
     assert told({**env, name: "33"}) == []
     code, lines = cli("install", env, FakeSystemctl())
-    assert code == 0 and name in lines[0] and lines[-1].startswith("installed 12 units")
+    assert code == 0 and any(name in line for line in lines) and lines[-1].startswith("installed 12 units")
 
     settings.write_text("[enable]\nmodel_agent = false\n", encoding="utf-8")
     assert told(env) == []
@@ -696,6 +696,7 @@ def test_dry_run_only_tells_about_the_ledger(env: dict[str, str], tmp_path: Path
 
     @doc: knowledge/semantic/design/Deploy.md#185-명령
     """
+    (tmp_path / "agents" / "control").mkdir(mode=0o700)  # control/을 만든다는 줄은 여기서 보지 않는다.
     _, lines = cli("install", env, FakeSystemctl(), dry_run=True, as_json=True)
     assert list(json.loads(lines[0])) == ["unit_dir", "files", "commands"]
     _, lines = cli("install", env, FakeSystemctl(), dry_run=True)
@@ -870,6 +871,57 @@ def test_status_shows_why_the_executor_keeps_resting(env: dict[str, str], tmp_pa
     code, lines = cli("status", env, FakeSystemctl(), now=kst("2027-01-04 18:00"))
     assert code == 0
     assert any("숙제 잠금 파일이 없음 (2번 이어서" in line for line in lines)
+
+
+def test_install_makes_the_control_folder_of_a_new_agents_folder(env: dict[str, str]) -> None:
+    """설치가 아직 쓴 적이 없는 에이전트 폴더에 `control/`을 700으로 만든다. 미리 보기는 만들지 않고, 다시 설치하면 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    from roboframework.agents.paths import AgentPaths
+
+    env[ATTEMPT] = "33"
+    agents = Path(env["ROBOFRAMEWORK_AGENTS_DIR"])
+    code, lines = cli("install", env, FakeSystemctl(), dry_run=True)
+    assert code == 0 and any("control: would be made" in line for line in lines) and list(agents.iterdir()) == []
+    before = os.umask(0)
+    try:
+        code, lines = cli("install", env, FakeSystemctl())
+    finally:
+        os.umask(before)
+    assert code == 0 and any("control: made, mode 700" in line for line in lines)
+    assert (agents / "control").stat().st_mode & 0o777 == 0o700 and not AgentPaths(agents).stopped()
+    (agents / "control" / "STOP").touch()
+    code, lines = cli("install", env, FakeSystemctl())
+    assert code == 0 and len(lines) == 1 and AgentPaths(agents).stopped()
+
+
+def test_install_does_not_make_a_lost_control_folder(env: dict[str, str]) -> None:
+    """쓰던 폴더에서 `control/`이 사라졌으면 만들지 않고 경고한다(멈춘 채). 권한이 다르면 경고하고, 링크나 파일이면 2다.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    from roboframework.agents.paths import AgentPaths
+
+    env[ATTEMPT] = "33"
+    agents = Path(env["ROBOFRAMEWORK_AGENTS_DIR"])
+    control = agents / "control"
+    (agents / "cards").mkdir()
+    code, lines = cli("install", env, FakeSystemctl())
+    assert code == 0 and any(line.startswith("warning:") and "is missing" in line for line in lines)
+    assert not control.exists() and AgentPaths(agents).stopped()
+
+    control.mkdir()
+    control.chmod(0o755)
+    code, lines = cli("install", env, FakeSystemctl())
+    assert code == 0 and any("has mode 755" in line for line in lines) and control.stat().st_mode & 0o777 == 0o755
+    control.rmdir()
+    control.symlink_to(agents / "cards")
+    assert cli("install", env, FakeSystemctl())[0] == 2
+    control.unlink()
+    control.touch()
+    runner = FakeSystemctl()
+    assert cli("install", env, runner)[0] == 2 and runner.calls == []
 
 
 def test_units_end_the_whole_group_when_the_executor_dies(env: dict[str, str]) -> None:

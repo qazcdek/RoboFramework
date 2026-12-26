@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from roboframework.agents.paths import AgentPaths
 from roboframework.notify.telegram import TelegramMaybeSent, TelegramNotSent
 from roboframework.services import agent_schedule as schedule
 from roboframework.services import telegram_agents
@@ -87,6 +88,20 @@ def test_every_unit_notes_its_failure(env: dict[str, str], name: str) -> None:
     assert json.loads(_record(env, name).read_text(encoding="utf-8")) == {
         "failures": [{"at": NOW.isoformat(), "kind": "exit", "detail": "2"}]}
     assert _record(env, name).stat().st_mode & 0o777 == 0o600
+
+
+def test_failure_before_the_first_round_does_not_look_like_a_stop(env: dict[str, str]) -> None:
+    """첫 회차가 폴더를 만들기 앞에 실패해도 `control/`이 함께 생겨 멈춘 것으로 보이지 않는다. 쓰던 폴더에서
+    사라졌으면 `STOP`과 함께 생겨 멈춘 채다.
+
+    @doc: knowledge/semantic/design/Deploy.md#188-실패로-끝난-단위의-기록
+    """
+    paths = AgentPaths(Path(env["ROBOFRAMEWORK_AGENTS_DIR"]))
+    note_ended("collect", {**env, **EXIT_2}, now=NOW)
+    assert paths.control_dir.is_dir() and not paths.stopped()
+    paths.control_dir.rmdir()
+    note_ended("collect", {**env, **EXIT_2}, now=NOW)
+    assert paths.stop_file.exists() and paths.stopped()
 
 
 def test_record_is_bounded_and_a_broken_one_starts_again(env: dict[str, str]) -> None:

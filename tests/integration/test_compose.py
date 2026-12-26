@@ -685,8 +685,8 @@ def test_trading_allocation_overlay_mounts_the_allocation_and_model_folders(tmp_
 
 
 def test_agents_overlay_mounts_the_agents_folder_on_the_bot_only(tmp_path: Path) -> None:
-    """14.7절: 기본 구성의 봇에는 에이전트 폴더와 켜는 값이 없다. 덧붙임 구성이 봇에만 에이전트 폴더를 쓰기로 붙이고
-    켜는 값을 넘기며, 목표와 매매 컨테이너와 봇의 다른 붙임은 그대로다.
+    """14.7절: 기본 구성의 봇에는 에이전트 폴더와 켜는 값이 없다. 덧붙임 구성이 봇에만 에이전트 폴더를
+    읽기 전용으로, 그 안의 `control/`만 쓰기로 붙이고 켜는 값을 넘기며, 목표와 매매 컨테이너와 봇의 다른 붙임은 그대로다.
 
     @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
     """
@@ -709,7 +709,13 @@ def test_agents_overlay_mounts_the_agents_folder_on_the_bot_only(tmp_path: Path)
 
     services = compose_config(TRADING_FILE, env, TRADING_AGENTS_FILE)
     telegram = services["telegram"]
-    assert _volumes(telegram) == {**_volumes(plain["telegram"]), "/agents": (env["ROBOFRAMEWORK_AGENTS_DIR"], False)}
+    folder = env["ROBOFRAMEWORK_AGENTS_DIR"]
+    assert _volumes(telegram) == {
+        **_volumes(plain["telegram"]), "/agents": (folder, True), "/agents/control": (f"{folder}/control", False)}
+    # 없는 폴더를 Docker가 root의 것으로 만들지 않는다.
+    mounts = {volume["target"]: volume for volume in telegram["volumes"]}
+    for target in ("/agents", "/agents/control"):
+        assert not mounts[target].get("bind", {}).get("create_host_path", False)
     assert telegram["environment"] == {
         **plain["telegram"]["environment"],
         "ROBOFRAMEWORK_TELEGRAM_AGENTS": "on",

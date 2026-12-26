@@ -667,9 +667,9 @@ def test_stop_and_resume_commands(tmp_path: Path, capsys) -> None:
     """
     environ = {"HOME": str(tmp_path / "home"), "ROBOFRAMEWORK_AGENTS_DIR": str(tmp_path / "agents")}
     assert main(["stop"], environ=environ) == EXIT_OK
-    assert (tmp_path / "agents" / "STOP").exists()
+    assert (tmp_path / "agents" / "control" / "STOP").exists()
     assert main(["resume"], environ=environ) == EXIT_OK
-    assert not (tmp_path / "agents" / "STOP").exists()
+    assert not (tmp_path / "agents" / "control" / "STOP").exists()
     assert main(["stop"], environ={"HOME": str(tmp_path)}) == EXIT_REFUSED
     assert "not set" in capsys.readouterr().err
 

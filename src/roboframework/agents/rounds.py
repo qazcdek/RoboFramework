@@ -11,7 +11,7 @@ from typing import Any
 
 from roboframework.agents.errors import AgentFileError
 from roboframework.agents.files import append_line, read_json, read_lines
-from roboframework.agents.paths import AgentPaths
+from roboframework.agents.paths import AgentPaths, keep_control
 from roboframework.agents.runner import EndReason
 
 _MAX_BYTES = 4 * 1024 * 1024
@@ -38,7 +38,7 @@ def child_problem(paths: AgentPaths, agent: str, before: frozenset[Path], exit_c
         return f"child_failed: exit {exit_code}"
     new = sorted(run_folders(paths, agent) - before)
     if not new:
-        return "stopped" if paths.stop_file.exists() else "no_answer: not_started"
+        return "stopped" if paths.stopped() else "no_answer: not_started"
     name = "no_answer"
     try:
         if any(line.get("outcome") == "ok" for folder in new for line in read_lines(folder / "calls.jsonl", _MAX_BYTES)):
@@ -66,12 +66,14 @@ def round_exit_code(result: Mapping[str, Any]) -> int:
 
 def note_refusal(paths: AgentPaths | None, agent: str, now: dt.datetime, error: Exception) -> None:
     """켜진 회차가 거절로 끝난 까닭(`refused: <예외 이름>`)을 남긴다. 적지 못해도 예외를 내지 않는다(거절은 그대로 알린다).
+    새 폴더에 `runs/`만 생겨 멈춤으로 굳지 않게 control 폴더를 먼저 만든다(keep_control).
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
     """
     if paths is None:
         return
     try:
+        keep_control(paths)
         append_line(paths.runs_dir(agent) / _SKIPPED_FILE,
                     {"at": now.isoformat(), "reason": f"refused: {type(error).__name__}"})
     except (AgentFileError, OSError):

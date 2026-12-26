@@ -253,7 +253,7 @@ def propose_random(paths: AgentPaths, settings: AgentSettings, view: Mapping[str
     """
     if not settings.model_agent:
         return {"proposed": 0, "reason": "off"}
-    if paths.stop_file.exists():
+    if paths.stopped():
         return {"proposed": 0, "reason": "stopped"}
     seed = random_seed(view, now)
     tag = f"[random-{RANDOM_VERSION} {seed[:16]}]"

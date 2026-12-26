@@ -18,7 +18,7 @@ from typing import Any, Protocol
 
 from roboframework.agents.errors import AgentError, AgentFileError
 from roboframework.agents.files import append_line, file_lock, read_json, read_lines, remove_temporaries, write_json
-from roboframework.agents.paths import AgentPaths, check_folders, require_agent
+from roboframework.agents.paths import AgentPaths, prepare_folders, require_agent
 from roboframework.agents.settings import AgentSettings
 from roboframework.isolation.errors import SandboxError, SandboxUnavailable
 from roboframework.llm.budget import Spent
@@ -293,12 +293,12 @@ class RunContext:
         # 쉬는 동안에도 STOP_CHECK_SECONDS마다 `STOP`을 보아, 있으면 바로 실행을 `stopped`로 끝낸다.
         left = seconds
         while left > 0:
-            if self.paths.stop_file.exists():
+            if self.paths.stopped():
                 raise _StopRun(EndReason.STOPPED)
             step = min(STOP_CHECK_SECONDS, left)
             self.sleep(step)
             left -= step
-        if self.paths.stop_file.exists():
+        if self.paths.stopped():
             raise _StopRun(EndReason.STOPPED)
 
     def _record(self, now: dt.datetime, caller: str, client: LLMClient, digest: str, size: int, outcome: str,
@@ -494,7 +494,7 @@ class AgentRunner:
 
     def run(self, task: AgentTask) -> RunResult:
         """한 번 돈다. 같은 에이전트가 이미 돌면 시작하지 않고(BUSY), 시작 전에 STOP이 있으면 STOPPED다.
-        폴더가 심볼릭 링크면 AgentRefused(check_folders).
+        폴더가 심볼릭 링크면 AgentRefused(prepare_folders).
         이 둘은 실행 기록을 만들지 않는다.
 
         @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
@@ -503,9 +503,9 @@ class AgentRunner:
         with file_lock(self._paths.lock_file(agent), wait=False) as locked:
             if not locked:
                 return RunResult(None, EndReason.BUSY)
-            if self._paths.stop_file.exists():
+            if self._paths.stopped():
                 return RunResult(None, EndReason.STOPPED)
-            check_folders(self._paths)
+            prepare_folders(self._paths)
             return self._run_locked(agent, task)
 
     def _run_locked(self, agent: str, task: AgentTask) -> RunResult:
@@ -549,7 +549,7 @@ class AgentRunner:
         done = 0
         for item in candidates:
             self._item_began = None
-            if self._paths.stop_file.exists():
+            if self._paths.stopped():
                 return EndReason.STOPPED
             if done >= items_limit or self._monotonic() - started >= self._settings.wall_seconds:
                 return EndReason.LIMIT

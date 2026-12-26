@@ -65,12 +65,14 @@ def note_ended(name: str, environ: Mapping[str, str], *, now: dt.datetime) -> bo
         return False
     from roboframework.agents.errors import AgentFileError
     from roboframework.agents.files import write_json
-    from roboframework.agents.paths import AgentPaths, agents_root, check_folders
+    from roboframework.agents.paths import AgentPaths, agents_root, check_folders, keep_control
 
     paths = AgentPaths(agents_root(environ))
     if not paths.root.is_dir():
         raise FileNotFoundError("the agents folder does not exist")
+    # 첫 회차가 폴더를 만들기 앞에 실패했을 수 있다. runs/만 먼저 생기면 control/이 사라진 것(멈춤)으로 보인다.
     check_folders(paths)
+    keep_control(paths)
     path = paths.runs_dir(name) / FAILURES_FILE
     try:
         rows = _read(path)

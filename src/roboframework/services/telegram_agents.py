@@ -662,7 +662,7 @@ def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = 
 
     에이전트 폴더를 엔진의 `check_agents_root`로 검사한 뒤 `roboframework.agents.weekly`의 함수를 부르고 표준 출력에
     JSON 한 줄을 쓴다. 주간 요약은 엔진의 `weekly_round`가 넘기는 한 통을 창구의 보낼 함에 둔다. 에이전트 설정의
-    `notify`가 `none`이면 만들지 않는다. 설정이 틀렸거나 읽지 못하면 만든다(엔진의 `weekly_wanted`가 정함). 쓴 돈은 넣지 않는다(봇 컨테이너에는 LLM의 비용 기록이 없다).
+    `notify`가 `none`이면 만들지 않는다. 설정이 틀렸거나 읽지 못하면 만든다(엔진의 `weekly_wanted`가 정함). 쓴 돈은 엔진이 회차의 실행 기록에서 더한다.
 
     @doc: knowledge/semantic/design/Deploy.md#1471-켜기와-넘기는-길
     """

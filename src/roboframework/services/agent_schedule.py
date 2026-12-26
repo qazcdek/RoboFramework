@@ -325,6 +325,47 @@ def prepare_confirmation_ledger(environ: Mapping[str, str], *, dry_run: bool = F
     ]
 
 
+def prepare_control(environ: Mapping[str, str], *, dry_run: bool = False) -> list[str]:
+    """아직 쓴 적이 없는 에이전트 폴더에 `control/`과 그 밖의 하위 폴더를 권한 700으로 만든다. 알릴 줄들을 돌려준다.
+
+    있으면 그대로 두고, 이 사용자의 것이 아니거나 남에게 열려 있으면 경고한다. 쓰던 폴더에 없으면 `STOP`이 함께 사라졌을
+    수 있으므로 만들지 않고 경고한다. dry_run이면 만들지 않는다. 링크이거나 폴더가 아니면 ValueError.
+
+    @doc: knowledge/semantic/design/Deploy.md#184-환경과-키-보관소
+    """
+    from roboframework.agents.errors import AgentRefused
+    from roboframework.agents.paths import AgentPaths, agents_root, check_folders, prepare_folders
+
+    try:
+        paths = AgentPaths(agents_root(environ))
+        check_folders(paths)
+        folder = paths.control_dir
+        if not os.path.lexists(folder):
+            if paths.used():
+                return [
+                    f"warning: {folder} is missing from an agents folder already in use, so every agent counts as"
+                    " stopped and the bot cannot start with the agents desk; run python -m roboframework.agents stop"
+                    " or resume to make it"
+                ]
+            if not dry_run:
+                prepare_folders(paths)
+            return [f"agents control folder {folder}: {'would be made' if dry_run else 'made'}, mode 700"]
+    except AgentRefused as error:
+        raise ValueError(str(error)) from None
+    info = folder.stat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"{folder} is not a folder")
+    if info.st_uid != os.getuid():
+        return [
+            f"warning: {folder} belongs to user {info.st_uid}, not to this user, so STOP may not be writable;"
+            f" run: sudo chown -R \"$(id -u):$(id -g)\" {shlex.quote(str(folder))}"
+        ]
+    mode = stat.S_IMODE(info.st_mode)
+    if mode != 0o700:
+        return [f"warning: {folder} has mode {mode:o}, not 700; run: chmod 700 {shlex.quote(str(folder))}"]
+    return []
+
+
 def layer1_notice(environ: Mapping[str, str]) -> str | None:
     """모델 에이전트를 켰거나 켤 준비(확인 장부의 폴더)를 했는데 아침 목표의 1층 번호가 없거나 틀리면 알릴 줄. 괜찮으면
     None이다. 번호의 값은 에이전트에 넘기지 않는다.
@@ -898,6 +939,7 @@ def run_cli(
             check_environment(env)
             files = build_units(env, python=python, working_dir=working_dir or Path.cwd())
             ledger = prepare_confirmation_ledger(env, dry_run=True)
+            control = prepare_control(env, dry_run=True)
             notice = layer1_notice(env)
             if dry_run:
                 commands = scheduler.install_commands()
@@ -905,19 +947,21 @@ def run_cli(
                     shown = {"unit_dir": str(scheduler.directory), "files": files, "commands": commands}
                     if ledger:
                         shown["confirmation_ledger"] = ledger
+                    if control:
+                        shown["agents_control"] = control
                     if notice is not None:
                         shown["layer1_notice"] = notice
                     say(json.dumps(shown, ensure_ascii=False))
                 else:
                     for name, text in files.items():
                         say(f"# {scheduler.directory / name}\n{text}")
-                    for line in ledger:
+                    for line in [*ledger, *control]:
                         say(f"# {line}")
                     if notice is not None:
                         say(f"# {notice}")
                     say("# commands\n" + "\n".join(" ".join(command) for command in commands))
                 return EXIT_OK
-            for line in prepare_confirmation_ledger(env):
+            for line in [*prepare_confirmation_ledger(env), *prepare_control(env)]:
                 say(line)
             if notice is not None:
                 say(notice)

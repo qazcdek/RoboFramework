@@ -59,9 +59,9 @@ def collect_once(client: LLMClient, spend: SpendSource, paths: AgentPaths, setti
     clock = now or (lambda: dt.datetime.now(dt.UTC))
     prepare_folders(paths)
     fetched, problem = None, None
-    if "arxiv" in settings.sources and papers is not None and not paths.stop_file.exists():
+    if "arxiv" in settings.sources and papers is not None and not paths.stopped():
         try:
-            fetched = fetch_arxiv(papers, paths, now=clock, stopped=paths.stop_file.exists, sleep=sleep)
+            fetched = fetch_arxiv(papers, paths, now=clock, stopped=paths.stopped, sleep=sleep)
         except (AgentRefused, AgentFileError) as error:
             problem = f"{type(error).__name__}: {error}"[:200]
     items: list[SourceItem] = []

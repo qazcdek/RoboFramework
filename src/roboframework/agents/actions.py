@@ -1,18 +1,19 @@
-"""손대기(5단계, 8.2): 사람의 결정과 `STOP`. 쓰는 것은 사람에게 남은 제안을 닫는 표시(close_left), 결정 파일(`decisions/<카드 ID>.json`과 그 이력
-`decisions/<카드 ID>.log.jsonl`)과 `STOP`뿐이고 카드의 상태는 바꾸지 않는다(결정이 상태보다 먼저다, 13.4).
+"""손대기(5단계, 8.2): 사람의 결정과 `STOP`. 쓰는 것은 사람에게 남은 제안을 닫는 표시(close_left), 결정 파일(`control/decisions/<카드 ID>.json`과 그 이력
+`control/decisions/<카드 ID>.log.jsonl`)과 `STOP`뿐이고 카드의 상태는 바꾸지 않는다(결정이 상태보다 먼저다, 13.4).
 
 @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
 """
 
 import datetime as dt
+import os
 import re
 from typing import Any
 
-from roboframework.agents.cards import CardStore, Choice, Decision
+from roboframework.agents.cards import CardStore, Choice, Decision, card_lock
 from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.files import append_line, file_lock, read_json, read_lines
 from roboframework.agents.journal import DECISION_LOG_SUFFIX
-from roboframework.agents.paths import AgentPaths, check_folders
+from roboframework.agents.paths import AgentPaths, check_folders, keep_control, make_stopped_control
 from roboframework.agents.proposals import (
     MarkState,
     ProposalQueue,
@@ -34,7 +35,7 @@ DECISION_LOG_MAX_BYTES = 4 * 1024 * 1024
 
 def decide(paths: AgentPaths, card_id: str, choice: str, *, at: dt.datetime, by: str, note: str = "") -> dict[str, Any]:
     """카드에 사람의 결정을 쓴다(뒤의 결정이 앞의 것을 바꾼다). 없는 카드면 LookupError, 틀린 값이면 ValueError,
-    폴더가 심볼릭 링크면 AgentRefused다. `locks/cards.lock`을 쥔 채 이력에 한 줄을 먼저 더하고 결정 파일을 쓴다.
+    폴더가 심볼릭 링크면 AgentRefused다. `control/cards.lock`을 쥔 채 이력에 한 줄을 먼저 더하고 결정 파일을 쓴다.
     카드 파일은 읽기만 한다(깨졌어도 결정은 쓴다, 거절과 보류는 언제든 듣는다).
 
     @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
@@ -47,9 +48,10 @@ def decide(paths: AgentPaths, card_id: str, choice: str, *, at: dt.datetime, by:
     check_folders(paths)
     if not (paths.cards_dir / f"{card_id}.json").exists():
         raise LookupError(f"no card {card_id}")
-    paths.decisions_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    keep_control(paths)
+    paths.decisions_dir.mkdir(mode=0o700, exist_ok=True)
     store = CardStore(paths)
-    with file_lock(paths.lock_file("cards")):
+    with card_lock(paths):
         _mark_unapplied(paths, store, card_id)
         # 이력을 먼저 쓴다. 그 사이에 죽으면 이력의 마지막 줄이 결정 파일과 달라 일지가 "들지 않음"으로 보인다
         # (결정 파일만 바뀌고 이력이 빠지는 일은 없다).
@@ -122,17 +124,33 @@ def stop(paths: AgentPaths) -> dict[str, Any]:
     @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
     """
     _check_root(paths)
-    paths.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not os.path.lexists(paths.control_dir):
+        make_stopped_control(paths)
     paths.stop_file.touch(mode=0o600, exist_ok=True)
     return {"stopped": True}
 
 
 def resume(paths: AgentPaths) -> dict[str, Any]:
-    """`STOP`을 지운다(없으면 그대로).
+    """`STOP`을 지운다(없으면 그대로). 옛 자리의 것도 지우고, 없던 control 폴더는 만든다(stopped가 풀리게). 옛 자리의 것을
+    지울 수 없거나(봇에는 읽기 전용) `STOP`이 폴더거나 control이 폴더가 아니면 아무것도 바꾸지 않고 AgentRefused다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#154-손대기
     """
     _check_root(paths)
+    for path in (paths.stop_file, paths.old_stop_file):
+        if path.is_dir():
+            raise AgentRefused(f"{path.relative_to(paths.root)} is a folder, not a file; look inside, remove it by hand, "
+                               "then resume again")
+    if paths.control_dir.exists() and not paths.control_dir.is_dir():
+        raise AgentRefused("control is not a folder; remove it by hand, then resume again")
+    try:
+        if os.path.lexists(paths.old_stop_file):  # 읽기 전용으로 붙인 곳에서는 없는 것을 지워도 EROFS다.
+            paths.old_stop_file.unlink(missing_ok=True)
+    except OSError as error:
+        raise AgentRefused(f"the old STOP at the top of the agents folder cannot be removed here "
+                           f"({type(error).__name__})") from None
+    if paths.root.exists():
+        paths.control_dir.mkdir(mode=0o700, exist_ok=True)
     paths.stop_file.unlink(missing_ok=True)
     return {"stopped": False}
 
@@ -140,5 +158,7 @@ def resume(paths: AgentPaths) -> dict[str, Any]:
 def _check_root(paths: AgentPaths) -> None:
     if paths.root.is_symlink():
         raise AgentRefused("the agents folder must not be a symbolic link")
-    if paths.stop_file.is_symlink():
+    if paths.control_dir.is_symlink():
+        raise AgentRefused("the control folder must not be a symbolic link")
+    if paths.stop_file.is_symlink() or paths.old_stop_file.is_symlink():
         raise AgentRefused("STOP must not be a symbolic link")

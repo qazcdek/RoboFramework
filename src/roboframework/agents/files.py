@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기
 """
 
+import errno
 import json
 import os
 import stat
@@ -67,7 +68,8 @@ def create_json(path: Path, content: Mapping[str, Any]) -> bool:
 
 
 def append_line(path: Path, row: Mapping[str, Any]) -> None:
-    """JSON 한 줄을 덧붙이고 fsync한다(실행 기록의 `calls.jsonl`, `items.jsonl`). 한 줄이 64 KiB를 넘으면 ValueError.
+    """JSON 한 줄을 덧붙이고 fsync한다(실행 기록의 `calls.jsonl`, `items.jsonl`). 한 줄이 64 KiB를 넘으면 ValueError,
+    보통 파일이 아니면 AgentFileError(FIFO에서 기다리지 않는다).
 
     @doc: knowledge/semantic/design/EngineAgents.md#131-파일-읽고-쓰기
     """
@@ -75,8 +77,13 @@ def append_line(path: Path, row: Mapping[str, Any]) -> None:
     if len(line) > _LINE_MAX_BYTES:
         raise ValueError(f"a record line must be at most {_LINE_MAX_BYTES} bytes")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(path, flags, 0o600)
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        descriptor = os.open(path, flags, 0o600)
+    except OSError as error:
+        if error.errno == errno.ENXIO:  # 읽는 쪽이 없는 FIFO
+            raise AgentFileError(f"{path.name} is not a regular file") from None
+        raise
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise AgentFileError(f"{path.name} is not a regular file")

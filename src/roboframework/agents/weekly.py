@@ -13,6 +13,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Mapping
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ from roboframework.agents.cards import CardStatus, CardStore, Choice
 from roboframework.agents.confirm_advice import advice_between
 from roboframework.agents.errors import AgentFileError, AgentRefused
 from roboframework.agents.files import append_line, read_json, read_lines, trim_unfinished_line
-from roboframework.agents.paths import AGENT_NAMES, AgentPaths
+from roboframework.agents.paths import AGENT_NAMES, AgentPaths, keep_control
 from roboframework.agents.proposals import ProposalQueue, WeekUsage, left_proposals, week_of
 from roboframework.agents.runner import (
     ITEM_FAILURES_TO_GIVE_UP,
@@ -32,7 +33,7 @@ from roboframework.agents.runner import (
 from roboframework.agents.scores import summarize
 from roboframework.agents.settings import load_settings
 
-# 보낸 기록(에이전트 폴더 맨 위). 줄마다 주, 단계(`handing`, `handed`), 시각, 글의 SHA-256만.
+# 보낸 기록(control 폴더 안). 줄마다 주, 단계(`handing`, `handed`), 시각, 글의 SHA-256만.
 # @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
 WEEKLY_SENT_FILE = "weekly_sent.jsonl"
 # 확인을 돌린 횟수의 요약(experiments가 1층 확인 장부의 폴더에 씀). 수만 있다.
@@ -253,6 +254,46 @@ def weekly_wanted(paths: AgentPaths) -> bool:
         return True
 
 
+def recorded_spending(paths: AgentPaths, start: dt.datetime, end: dt.datetime, now: dt.datetime) -> dict[str, Any]:
+    """실행 기록(`calls.jsonl`)의 원화의 합: 지난주([start, end))의 `week_krw`, now의 달(KST)의 `month_krw`, 부르고도 값을
+    모르는 호출의 수 `unknown`. 비용 기록(LLM 폴더)은 읽지 않으므로 그 폴더가 없는 봇에서도 셈한다. 기록 하나라도
+    깨졌으면 AgentFileError.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+    """
+    month = now.astimezone(_KST).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    week_krw = month_krw = Decimal(0)
+    unknown = 0
+    for agent in AGENT_NAMES:
+        for run_dir in reversed(_run_dirs(paths.runs_dir(agent))):
+            for call in read_lines(run_dir / "calls.jsonl", 64 * 1024 * 1024):
+                at, cost = _moment(call.get("at")), call.get("cost_krw")
+                if at is None or at < min(start, month) or at > now:
+                    continue
+                if cost is None:
+                    unknown += start <= at < end and not str(call.get("outcome")).startswith("refused:")
+                    continue
+                try:
+                    value = Decimal(str(cost))
+                except InvalidOperation:
+                    raise AgentFileError("calls.jsonl has a wrong cost") from None
+                week_krw += value if start <= at < end else 0
+                month_krw += value if at >= month else 0
+            began = _moment((read_json(run_dir / "run.json", 1024 * 1024) or {}).get("started_at"))
+            if began is not None and began < min(start, month):
+                break  # 번호는 시작한 차례라 더 앞의 실행은 볼 것이 없다.
+    return {"week_krw": str(week_krw.quantize(Decimal(1))), "month_krw": str(month_krw.quantize(Decimal(1))),
+            "unknown": unknown}
+
+
+def _moment(value: object) -> dt.datetime | None:
+    try:
+        at = dt.datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return at if at.utcoffset() is not None else None
+
+
 def _correlation_failures(paths: AgentPaths, start: dt.datetime, end: dt.datetime) -> int:
     # 지난주에 통계량 상관의 사본을 새로 하지 못한 창의 수(execute의 `correlations.jsonl`).
     from roboframework.agents.execute import CORRELATIONS_FILE
@@ -294,7 +335,7 @@ def _holiday_counts(paths: AgentPaths, start: dt.datetime, end: dt.datetime) -> 
 def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, Any] | None = None,
                    month_limit_krw: str | None = None, confirmation_dir: Path | None = None) -> dict[str, Any]:
     """지난주의 숫자: 새 카드, 지금 상태마다의 카드 수, 지난주에 검사를 지난 카드와 실험에 든 카드, 지난주에 돈 검사·
-    실험·운용 시도(제안 표시의 셈), 쓴 원화(spent는 `agent_spent`의 값, 보내는 때의 달 `spent_month`)와 한 달 몫,
+    실험·운용 시도(제안 표시의 셈), 쓴 원화(spent. 주지 않으면 recorded_spending의 값, 보내는 때의 달 `spent_month`)와 한 달 몫,
     `STOP`, 실행기마다 지난주에 새로 생긴 `given_up`의 수(new_given_up), 건너뛴 회차의 까닭마다 수(IDLE_SKIPS 빼고),
     성적표(`scoreboard`, summarize의 값. 없으면 None), 지금 사람을 기다리는 제안의 수(`left`), 통계량 상관의 사본을 만들지 못한 창의 수(`correlations_failed`), 휴장일에 다시 잰 일의 수(`holiday`), 지난주에 정한 확인 추천(`confirm_advice`), 확인을 돌린 횟수(`leaks`, confirmation_dir을 주었을 때만 read_leaks의 값), 거절 버튼을 붙일 카드(최근 것부터 REJECT_BUTTONS개), 읽지 못한 기록(`unreadable`. 그 칸은 비어 있음). 읽기만 한다.
 
@@ -333,6 +374,8 @@ def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, A
     advice = read("확인 추천의 기록", lambda: advice_between(paths, start, end), None)
     leaks = read("확인을 돌린 횟수", lambda: None if confirmation_dir is None else read_leaks(confirmation_dir), None)
     read("설정(agents.toml)", lambda: load_settings(paths.settings_file), None)
+    if spent is None:
+        spent = read("쓴 돈", lambda: recorded_spending(paths, start, end, now), None)
     rejectable.sort(reverse=True)
     return {
         "week": week, "start": start.date().isoformat(), "end": (end - dt.timedelta(days=1)).date().isoformat(),
@@ -341,7 +384,7 @@ def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, A
         "runs": {"screenings": usage.new_candidates, "experiments": usage.runs, "allocations": usage.allocations},
         "spent": None if spent is None else dict(spent), "month_limit_krw": month_limit_krw,
         "spent_month": now.astimezone(_KST).strftime("%Y-%m"),
-        "stopped": paths.stop_file.exists(),
+        "stopped": paths.stopped(),
         "given_up": given_up,
         "skipped": _skipped(paths, start, end),
         "closed": closed_days(paths, start, end),
@@ -364,7 +407,9 @@ def summary_text(summary: Mapping[str, Any]) -> str:
     cards, runs = summary["cards"], summary["runs"]
     head = f"에이전트 주간 요약 {summary['start']}~{summary['end']}"
     stopped = " 지금 멈춰 있습니다." if summary["stopped"] else ""
-    busy = cards["new"] or cards["screened"] or cards["in_experiment"] or any(runs.values())
+    spent = summary.get("spent")
+    week_krw = spent.get("week_krw") if isinstance(spent, Mapping) else None
+    busy = (week_krw or "0") != "0" or cards["new"] or cards["screened"] or cards["in_experiment"] or any(runs.values())
     board = summary.get("scoreboard")
     try:
         board_news, board_lines = _board_news(board, summary), _board_lines(board)
@@ -390,7 +435,9 @@ def summary_text(summary: Mapping[str, Any]) -> str:
         lines.append("지금 카드: " + ", ".join(shown))
     if cards["broken"]:
         lines.append(f"읽지 못한 카드 파일 {cards['broken']}개")
-    spent = summary.get("spent")
+    if week_krw is not None:
+        lines.append(f"지난주에 쓴 돈 {week_krw}원"
+                     + (f" (값을 모르는 호출 {spent['unknown']}번은 빠짐)" if spent.get("unknown") else ""))
     if isinstance(spent, Mapping) and "month_krw" in spent:
         limit = summary.get("month_limit_krw")
         lines.append(f"이번 달({summary['spent_month']}, 보내는 때의 달) 쓴 돈 {spent['month_krw']}원"
@@ -564,7 +611,8 @@ def weekly_round(paths: AgentPaths, *, now: dt.datetime, deliver: Callable[[Mapp
     @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
     """
     week = last_week(now)[0]
-    record = paths.root / WEEKLY_SENT_FILE
+    record = paths.control_dir / WEEKLY_SENT_FILE
+    keep_control(paths)
     try:
         trim_unfinished_line(record)
         lines = read_lines(record, 4 * 1024 * 1024)
@@ -589,7 +637,7 @@ def latest_week(paths: AgentPaths) -> str | None:
 
     @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
     """
-    lines = read_lines(paths.root / WEEKLY_SENT_FILE, 4 * 1024 * 1024)
+    lines = read_lines(paths.control_dir / WEEKLY_SENT_FILE, 4 * 1024 * 1024)
     weeks = [str(line.get("week")) for line in lines if line.get("step") in ("handing", "handed")]
     return weeks[-1] if weeks else None
 
@@ -624,14 +672,17 @@ def answer_button(paths: AgentPaths, data: str, *, now: dt.datetime) -> str:
 
 
 def _stop(paths: AgentPaths) -> str:
-    already = paths.stop_file.exists()
+    already = paths.stop_file.exists() or paths.old_stop_file.exists()
     stop(paths)
     return "이미 멈춰 있습니다." if already else "모든 에이전트를 멈췄습니다. 다음 할 일 앞에서 멈춥니다."
 
 
 def _resume(paths: AgentPaths) -> str:
-    already = not paths.stop_file.exists()
-    resume(paths)
+    already = not paths.stopped()
+    try:
+        resume(paths)
+    except AgentRefused:
+        return "다시 돌리지 못했습니다. 에이전트가 도는 컴퓨터에서 python -m roboframework.agents resume을 실행해 주세요."
     return "이미 돌고 있습니다." if already else "에이전트를 다시 돌립니다."
 
 

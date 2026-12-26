@@ -45,6 +45,7 @@ from roboframework.agents.collect import (
 )
 from roboframework.agents.collect_trial import summary, trial_collect
 from roboframework.agents.formula_check import PROBLEMS, check_formula
+from roboframework.agents.paths import prepare_folders
 from roboframework.agents.sources import ITEM_MAX_BYTES, SourceItem, clean_text, item_from_paper, split_alpha_list
 from roboframework.llm.budget import Spent
 from roboframework.llm.client import Completion, LLMClient, Role, Usage
@@ -459,6 +460,7 @@ def test_backlog_stops_collecting(paths: AgentPaths) -> None:
 
     @doc: knowledge/semantic/design/EngineAgents.md#147-시험
     """
+    prepare_folders(paths)
     store = CardStore(paths)
     for n in range(41):
         store.create(new_card_record(f"c-{n:016x}", CardStatus.READY, NOW, "collect", {"title": f"생각 {n}"}))

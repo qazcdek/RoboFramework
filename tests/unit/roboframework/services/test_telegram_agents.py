@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from roboframework.agents.paths import AgentPaths, prepare_folders
 from roboframework.marketdata import FailureKind
 from roboframework.marketdata.http import HttpResponse
 from roboframework.notify.telegram import (
@@ -1129,9 +1130,9 @@ def test_real_child_runs_the_engine_and_hands_the_weekly_summary_once(
 
     code, out = run(("command", "--name", "agents", "--", "stop"), 60.0)
     assert code == 0 and json.loads(out)["reply"] == "모든 에이전트를 멈췄습니다. 다음 할 일 앞에서 멈춥니다."
-    assert (agents / "STOP").is_file()
+    assert (agents / "control" / "STOP").is_file()
     code, out = run(("command", "--name", "agents", "--", "resume"), 60.0)
-    assert code == 0 and not (agents / "STOP").exists()
+    assert code == 0 and not (agents / "control" / "STOP").exists()
     code, out = run(("command", "--name", "card", "--", "reject", CARD), 60.0)
     assert code == 0 and json.loads(out)["reply"] == f"{CARD} 카드가 없습니다."
     code, out = run(("command", "--name", "card", "--"), 60.0)
@@ -1159,8 +1160,58 @@ def test_real_child_runs_the_engine_and_hands_the_weekly_summary_once(
 
     assert desk.take(AgentButton(data=rows[0][0][1], update_id=1))
     desk.work_once(desk._jobs.get_nowait())
-    assert (agents / "STOP").is_file()
+    assert (agents / "control" / "STOP").is_file()
     assert desk.send_one(bot) is None and bot.sent == ["모든 에이전트를 멈췄습니다. 다음 할 일 앞에서 멈춥니다."]
+
+
+def _modes(agents: Path, *, others: int, control: int) -> None:
+    for folder in sorted((path for path in (agents, *agents.rglob("*")) if path.is_dir()), reverse=True):
+        inside = folder == agents / "control" or agents / "control" in folder.parents
+        folder.chmod(control if inside else others)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the folder modes")
+def test_real_child_writes_only_the_control_folder(tmp_path: Path) -> None:
+    """에이전트 폴더를 읽기만 할 수 있고 `control/`만 쓸 수 있어도(봇의 붙임) 멈춤, 주간 요약, 실패 읽기가 된다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1475-시험
+    """
+    environ, agents, _ = _child_env(tmp_path)
+    prepare_folders(AgentPaths(agents))
+    run = ChildRunner(environ)
+    _modes(agents, others=0o500, control=0o700)
+    try:
+        for args in (("command", "--name", "agents", "--", "stop"), ("weekly",),
+                     ("failures", "--since", NOON.isoformat())):
+            code, out = run(args, 60.0)
+            assert code == 0, out
+        assert (agents / "control" / "STOP").is_file() and (agents / "control" / "weekly_sent.jsonl").is_file()
+    finally:
+        _modes(agents, others=0o700, control=0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the folder modes")
+@pytest.mark.parametrize("missing", [False, True])
+def test_stop_that_cannot_be_written_is_not_told_as_done(
+    tmp_path: Path, clock: list[datetime], missing: bool
+) -> None:
+    """`control/`에 쓸 수 없거나 없는데 만들 수 없으면 `/agents stop`은 멈췄다고 답하지 않고 처리하지 못했다고 답한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1475-시험
+    """
+    environ, agents, telegram = _child_env(tmp_path)
+    prepare_folders(AgentPaths(agents))
+    if missing:
+        (agents / "control" / "decisions").rmdir()
+        (agents / "control").rmdir()
+    desk = AgentsDesk(telegram, ChildRunner(environ), threading.Event(), clock=lambda: clock[0])
+    _modes(agents, others=0o500, control=0o500)
+    try:
+        reply = desk._answer(("command", "--name", "agents", "--", "stop"))
+    finally:
+        _modes(agents, others=0o700, control=0o700)
+    assert reply.startswith("[에이전트] 처리하지 못했습니다") and "멈췄습니다" not in reply
+    assert not (agents / "control" / "STOP").exists()
 
 
 def test_real_child_refuses_bad_folders_and_names_only_the_error(tmp_path: Path) -> None:
@@ -1174,12 +1225,12 @@ def test_real_child_refuses_bad_folders_and_names_only_the_error(tmp_path: Path)
     code, out = ChildRunner(overlapping)(("command", "--name", "agents", "--", "stop"), 60.0)
 
     assert code == 1 and json.loads(out) == {"ok": False, "error": "AgentRefused"}
-    assert not (agents / "STOP").exists()
+    assert not (agents / "control" / "STOP").exists()
 
     (agents / "agents.toml").write_text('[choices]\nnotify = "none"\n', encoding="utf-8")
     code, out = ChildRunner(environ)(("weekly",), 60.0)
     assert code == 0 and json.loads(out) == {"ok": True, "result": "notify_none"}
-    assert not (telegram / "agents").exists() and not (agents / "weekly_sent.jsonl").exists()
+    assert not (telegram / "agents").exists() and not (agents / "control" / "weekly_sent.jsonl").exists()
 
 
 @pytest.mark.parametrize("settings", ["missing", "wrong_value", "not_toml", "not_utf8", "unreadable"])
@@ -1302,12 +1353,12 @@ def test_bot_with_the_real_connection_answers_agents_after_halt(
 
     assert commands.calls == [("roboframework.risk", ("halt", "--reason", "telegram: no reason"))]
     sent = [payload["text"] for method, payload in calls if method == "sendMessage"]
-    assert len(sent) == 1 and "긴급 정지" in sent[0] and not (agents / "STOP").exists()
+    assert len(sent) == 1 and "긴급 정지" in sent[0] and not (agents / "control" / "STOP").exists()
 
     desk.work_once(desk._jobs.get_nowait())
     loop.agents_round()
 
-    assert (agents / "STOP").is_file()
+    assert (agents / "control" / "STOP").is_file()
     sent = [payload for method, payload in calls if method == "sendMessage"]
     assert sent[-1]["text"].startswith("모든 에이전트를 멈췄습니다") and len(sent) == 2
     assert "parse_mode" in sent[-1]  # 답은 다른 답과 같은 길(send_text)로 간다

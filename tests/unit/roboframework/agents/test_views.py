@@ -427,8 +427,8 @@ def test_actions_write_only_decisions_and_stop(paths: AgentPaths) -> None:
     decide(paths, card_id, "approve", at=NOW, by="telegram")
     stop(paths)
     after = set(_tree(paths.root))
-    assert after - before == {f"decisions/{card_id}.json", f"decisions/{card_id}.log.jsonl", "STOP",
-                              "locks/cards.lock"} - before
+    assert after - before == {f"control/{name}" for name in (
+        f"decisions/{card_id}.json", f"decisions/{card_id}.log.jsonl", "STOP", "cards.lock")} - before
     assert (paths.cards_dir / f"{card_id}.json").read_bytes() == card_bytes
     assert CardStore(paths).scan().status_of(CardStore(paths).read(card_id)) is CardStatus.APPROVED
     resume(paths)

@@ -16,7 +16,7 @@ from roboframework.agents.cards import Card, CardStatus, CardStore
 from roboframework.agents.errors import AgentFileError
 from roboframework.agents.fetch import paper_file, paper_record, read_start, read_state
 from roboframework.agents.files import read_json, read_lines
-from roboframework.agents.paths import AGENT_NAMES, AgentPaths
+from roboframework.agents.paths import AGENT_NAMES, AgentPaths, check_folders
 from roboframework.agents.proposals import (
     PROPOSAL_MAX_BYTES,
     PROPOSING_AGENTS,
@@ -27,7 +27,7 @@ from roboframework.agents.proposals import (
 from roboframework.agents.runner import given_up_items, revived_broken
 from roboframework.agents.settings import AgentSettings
 
-# 결정의 이력 파일의 끝(`decisions/<카드 ID>.log.jsonl`).
+# 결정의 이력 파일의 끝(`control/decisions/<카드 ID>.log.jsonl`).
 # @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
 DECISION_LOG_SUFFIX = ".log.jsonl"
 _RECORD_MAX_BYTES = 4 * 1024 * 1024
@@ -65,10 +65,12 @@ def list_cards(paths: AgentPaths, *, status: str | None = None, since: dt.dateti
 
 def card_journal(paths: AgentPaths, card_id: str) -> dict[str, Any] | None:
     """카드 하나의 일지(8.1): 출처, 식, 상태의 흐름, 사람의 결정과 그 이력, 그 카드를 적은 제안과 처리 상태,
-    그 카드를 만든 실행과 쓴 비용. 없으면 None, 카드 파일이 깨졌으면 AgentFileError, ID가 틀리면 ValueError다.
+    그 카드를 만든 실행과 쓴 비용. 없으면 None, 카드 파일이 깨졌으면 AgentFileError, ID가 틀리면 ValueError, 폴더가
+    심볼릭 링크면 AgentRefused다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#153-카드의-일지와-보기
     """
+    check_folders(paths)
     store = CardStore(paths)
     card = store.read(card_id)
     if card is None:
@@ -165,7 +167,7 @@ def agent_status(paths: AgentPaths, settings: AgentSettings, *, now: dt.datetime
         numbers = _run_numbers(paths, agent)
         last[agent] = _run_summary(paths, agent, numbers[-1]) if numbers else None
     return {
-        "stopped": paths.stop_file.exists(), "now": now.isoformat(), "last_runs": last,
+        "stopped": paths.stopped(), "now": now.isoformat(), "last_runs": last,
         "cards": {"count": len(scan.cards), "waiting": len(formula_waiting_cards(scan)),
                   "waiting_code": len(code_waiting_cards(scan)), "broken": len(scan.broken),
                   "stop_at": settings.cards_stop, "resume_at": settings.cards_resume},

@@ -771,7 +771,7 @@ class ProposalRunner:
         return tuple(outcomes)
 
     def _stopped(self) -> bool:
-        return self._queue.paths.stop_file.exists()
+        return self._queue.paths.stopped()
 
     def _person(self, item: PendingProposal, moment: dt.datetime,
                 mark: Mapping[str, Any] | None) -> ExecuteOutcome | None:

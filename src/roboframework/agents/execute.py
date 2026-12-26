@@ -797,7 +797,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return ExecuteReport(None, "busy")
-        if paths.stop_file.exists():
+        if paths.stopped():
             return ExecuteReport(None, "stopped")
         if compute_window(now(), holidays, settings, homework_idle=lambda: True) is None:
             return ExecuteReport(None, "outside_window")
@@ -869,7 +869,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
             # 다시 보는 것이다: 이미 적은 미룸을 또 적지 않고, 자식 없이 닫은 것이 있어도 다음 제안까지 본다.
             nonlocal left
             while left > 0:
-                if paths.stop_file.exists():
+                if paths.stopped():
                     report.reason = "stopped"
                     return
                 moment = now()
@@ -909,12 +909,12 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
 
         run_proposals()
         if settings.model_agent and window.kind in ("holiday", "weekend") and report.reason == "idle" and \
-                not paths.stop_file.exists():
+                not paths.stopped():
             def can_measure() -> bool:
                 # 다시 재기는 제안이 없을 때만 한다. 앞의 일이 도는 동안 들어온 제안을 먼저 돌리고, 다 돌리지 못했으면 그만둔다.
                 run_proposals(again=True)
                 moment = now()
-                return report.reason == "idle" and left > 0 and not paths.stop_file.exists() and \
+                return report.reason == "idle" and left > 0 and not paths.stopped() and \
                     not homework_wanted(places.homework_wanted, moment) and \
                     fits(compute_window(moment, holidays, settings, homework_idle=lambda: homework is not None),
                          moment, "experiment")

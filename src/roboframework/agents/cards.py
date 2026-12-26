@@ -3,17 +3,18 @@
 @doc: knowledge/semantic/design/EngineAgents.md#134-카드와-사람의-결정
 """
 
+import contextlib
 import datetime as dt
 import enum
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from roboframework.agents.errors import AgentFileError, TransitionRefused
 from roboframework.agents.files import create_json, file_lock, read_json, write_json
-from roboframework.agents.paths import AgentPaths
+from roboframework.agents.paths import AgentPaths, keep_control
 
 # @doc: knowledge/semantic/design/EngineAgents.md#134-카드와-사람의-결정
 CARD_FORMAT = "roboframework.strategy-card"
@@ -119,7 +120,7 @@ class Card:
 
 @dataclass(frozen=True)
 class Decision:
-    """사람의 결정 하나(`decisions/<카드 ID>.json`). 에이전트는 읽기만 한다.
+    """사람의 결정 하나(`control/decisions/<카드 ID>.json`). 에이전트는 읽기만 한다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#134-카드와-사람의-결정
     """
@@ -231,8 +232,19 @@ class CardScan:
         return effective_status(card.status, self.decisions.get(card.card_id))
 
 
+@contextlib.contextmanager
+def card_lock(paths: AgentPaths) -> Iterator[None]:
+    """카드의 상태와 사람의 결정을 바꾸는 동안 쥐는 잠금(`control/cards.lock`).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#134-카드와-사람의-결정
+    """
+    keep_control(paths)
+    with file_lock(paths.lock_file("cards")):
+        yield
+
+
 class CardStore:
-    """카드와 결정의 폴더. 상태 바꾸기는 `locks/cards.lock`을 쥔 채 읽고 검사하고 쓴다.
+    """카드와 결정의 폴더. 상태 바꾸기는 `control/cards.lock`을 쥔 채 읽고 검사하고 쓴다.
 
     그래서 두 실행기가 같은 카드를 함께 바꿔도 한쪽의 변경이 사라지지 않고, 같은 카드를 두 번 집지 않는다.
 
@@ -330,7 +342,7 @@ class CardStore:
 
         @doc: knowledge/semantic/design/EngineAgents.md#134-카드와-사람의-결정
         """
-        with file_lock(self._paths.lock_file("cards")):
+        with card_lock(self._paths):
             card = self.read(card_id)
             if card is None:
                 raise TransitionRefused(f"card {card_id} does not exist")
@@ -356,7 +368,7 @@ class CardStore:
 
         @doc: knowledge/semantic/design/EngineAgents.md#134-카드와-사람의-결정
         """
-        with file_lock(self._paths.lock_file("cards")):
+        with card_lock(self._paths):
             card = self.read(card_id)
             if card is None or card.status is not CardStatus.EXPIRED:
                 raise TransitionRefused(f"card {card_id} is not expired")

@@ -38,6 +38,7 @@ def client(tmp_path: Path):
     """
     root = tmp_path / "agents"
     _card_file(root)
+    (root / "control").mkdir(mode=0o700)
     trading = tmp_path / "trading"
     trading.mkdir()
     settings = ApiSettings(trading_dir=trading, agents_dir=root, agents_check=(("HOME", str(tmp_path / "home")),))
@@ -118,7 +119,7 @@ def test_decision_and_stop_write_only_their_files(client) -> None:
     card_bytes = (client.root / "cards" / f"{CARD}.json").read_bytes()
     answer = client.post(f"/v1/agents/cards/{CARD}/decision", json={"choice": "reject", "note": "아니다"})
     assert answer.status_code == 200 and answer.json()["choice"] == "reject" and answer.json()["by"] == "api"
-    assert json.loads((client.root / "decisions" / f"{CARD}.json").read_text())["choice"] == "reject"
+    assert json.loads((client.root / "control" / "decisions" / f"{CARD}.json").read_text())["choice"] == "reject"
     assert (client.root / "cards" / f"{CARD}.json").read_bytes() == card_bytes
     assert client.get(f"/v1/agents/cards/{CARD}").json()["status"] == "rejected_by_human"
     for body in ({"choice": "delete"}, {"choice": "hold", "status": "approved"}, {"choice": "hold", "note": 3},
@@ -127,8 +128,8 @@ def test_decision_and_stop_write_only_their_files(client) -> None:
     assert client.post(f"/v1/agents/cards/{CARD}/decision", content=b"{").status_code == 400
     missing = client.post("/v1/agents/cards/c-" + "f" * 16 + "/decision", json={"choice": "hold"})
     assert missing.status_code == 404
-    assert client.post("/v1/agents/stop").json() == {"stopped": True} and (client.root / "STOP").exists()
-    assert client.post("/v1/agents/resume").json() == {"stopped": False} and not (client.root / "STOP").exists()
+    assert client.post("/v1/agents/stop").json() == {"stopped": True} and (client.root / "control" / "STOP").exists()
+    assert client.post("/v1/agents/resume").json() == {"stopped": False} and not (client.root / "control" / "STOP").exists()
 
 
 def test_not_configured_refused_and_token(tmp_path: Path) -> None:
@@ -149,7 +150,7 @@ def test_not_configured_refused_and_token(tmp_path: Path) -> None:
                          headers={"authorization": f"Bearer {TOKEN}"})
     answer = refused.post("/v1/agents/stop")
     assert answer.status_code == 500 and answer.json()["error"]["code"] == "agents_refused"
-    assert not (inside / "STOP").exists()
+    assert not (inside / "control" / "STOP").exists()
     anonymous = TestClient(create_app(overlapping, token=TOKEN), base_url=BASE)
     assert anonymous.get("/v1/agents/status").status_code == 401
 

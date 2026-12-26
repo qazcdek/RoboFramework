@@ -15,13 +15,11 @@
 
 ### M6-T2 → engine
 
-- 목표: 에이전트를 켜기 앞에, 봇이 쓰는 파일을 폴더 하나에 모아 봇에는 그 폴더만 쓰기로 붙일 수 있게 한다.
-- 범위: `src/roboframework/agents/`, 그 시험, EngineAgents.md. 봇과 compose, Deploy.md는 infra의 것이다.
-- 완료 조건: (1) 먼저 지금 봇의 자식이 쓰는 파일(`STOP`, 요약을 보낸 기록, 카드의 결정, 실패 알림을 보낸 기록 등)과 읽는 파일을 코드에서 모두 찾아 표로 적는다. (2) 쓰는 것을 에이전트 폴더 안의 폴더 하나로 옮긴다. 회차가 그 파일을 읽는 길(긴급 정지, 결정)은 그대로 엄격하고, 없거나 깨진 때는 지금처럼 안전한 쪽(멈춤)이다. (3) 그 주에 쓴 돈의 요약은 호스트의 회차가 그 폴더 밖의 읽는 파일에 적어, 봇이 비용 기록을 직접 읽지 않아도 되는지 보고 그렇게 한다. (4) 에이전트는 아직 켠 적이 없으므로 옛 자리에서 옮기는 코드는 두지 않는다. 다만 옛 자리에 `STOP`이 있으면 멈춘 것으로 본다. (5) infra가 이어서 고칠 파일과 칸(붙임, 봇의 코드, 문서)을 보고에 적는다. (6) 문서만 고칠 것: EngineAgents.md 17.10의 "요약에 나오지 않는 것"에 실패로 끝난 단위는 봇의 하루 알림(Deploy.md 14.7.6, 18.8)으로 간다고 적는다.
-- 고칠 점: [보고받음, `refs/lead/ctl1`. infra의 몫과 함께 평가] 쓴 돈을 회차의 기록에서 더하는 것은 그대로 좋다. 요약 파일은 만들지 않는다.
-- 고칠 점: [반려] (가) `keep_control`과 `stop`이 `control/`을 먼저 만들고 `STOP`을 나중에 써서, 그 사이나 쓰기가 실패한 때(자리 부족, 죽음) 멈춤이 풀린다. 같은 폴더의 임시 폴더에 `STOP`을 넣은 뒤 `control`로 이름을 바꾼다. 실패하면 임시 폴더를 치우고 멈춤이 그대로다. (나) 새 폴더의 첫 실패가 `runs/`만 만들어 모두 멈춤으로 굳는다. `note_refusal`이 `runs/`에 쓰기 앞에 `keep_control`을 부른다(`note_ended`는 infra). (다) 다듬기 셋: `append_line`이 FIFO에 막히지 않게, `card_journal`도 `check_folders`를, `control/STOP`이 폴더일 때 `resume`이 안내 글로 거절하게. 다시 만드는 동안 다른 스레드가 `stopped()`를 봐도 늘 참인 시험과, 쓰기가 실패한 시험을 넣는다.
-- 고칠 점: [infra가 찾음] (라) 읽기 전용으로 붙인 곳에서는 없는 파일의 `unlink`도 `EROFS`라, 봇의 `resume`이 늘 거절된다. 옛 자리의 `STOP`은 `os.path.lexists`로 있을 때만 지운다. 권한(chmod)으로 흉내 낸 시험은 이것을 못 잡으므로 `unlink`가 `EROFS`를 내는 시험을 넣는다. 같은 모양(읽기 전용에서 없는 것을 지우거나 만들기)이 봇이 부르는 다른 길에 더 있는지 본다.
-- 참고: S51(봇은 긴급 정지 파일만 쓴다), S69. EngineAgents.md 7절, 13.2, 17.10. 진짜 Gemini, 텔레그램, systemd는 부르지 않는다. EngineEvolution.md 7.1과 7.7의 단계 2("명령이 없다")는 `holdout-prediction`이 수락된 뒤에 고친다.
+- 목표: 멈춤의 판단에 남은 작은 틈 둘을 막는다.
+- 범위: `src/roboframework/agents/`, 그 시험, EngineAgents.md 13.2
+- 완료 조건: (1) `stopped()`가 `control`을 다시 본 뒤 `STOP` 둘을 한 번 더 본다(ext4가 막 지운 inode를 바로 다시 써서 (dev, ino)로는 바뀐 것을 모른다). 한 번의 부름 안에 지우고 다시 만드는 시험을 넣는다. (2) 죽어서 남은 `.tmp-control-…`을 다음에 만들 때 치운다. 지금 만드는 중인 다른 프로세스의 것은 건드리지 않는다(나이나 잠금).
+- 참고: `refs/lead/ctl2`는 수락되어 커밋 중이다.
+- 평가: 간단
 
 ### M6-T4 → engine
 
@@ -31,14 +29,6 @@
 - 참고: EngineAgents.md 18.7, Experiments.md 5.5.1과 5.6(`deploy-policy`, 두 구간 시험), Allocation.md, Deploy.md 13절. 사용자가 정한 것: 학습 방법은 두 구간(2020년, 최근)에서 따로 확인하고, 실제로 쓸 모델은 확인한 설정 그대로 모든 자료로 다시 배운다. 아래층부터 합격시킨다. 다시 배우는 주기는 한 달이다. 학습은 백그라운드 작업으로 한다.
 - 고칠 점: [설계 수락됨] 다시 학습의 코드는 `EngineRetrain.md` 9절의 단계대로 만든다. 1층과 2층이 합격하기 전에는 켜지 않는다.
 
-### M6-T2 → infra
-
-- 목표: 봇에 에이전트 폴더를 읽기 전용으로 붙이고 `control/`만 쓰게 한다. engine이 코드를 옮겨 두었다(EngineAgents.md 13.2).
-- 범위: `deploy/compose.trading.agents.yaml`, 필요하면 `src/roboframework/services/telegram_agents.py`, 그 시험(`test_telegram_agents.py`, `tests/integration/test_compose.py`), Deploy.md 14.7.1과 18절
-- 완료 조건: (1) `/agents`는 읽기 전용, `${ROBOFRAMEWORK_AGENTS_DIR}/control`은 `/agents/control`에 쓰기로 붙인다. 읽기 전용 붙임 안에 겹쳐 붙이는 것이 진짜 Docker에서 되는지는 `docker compose config`까지만 보고, 실제로 띄우는 것은 리드가 한다. (2) 호스트에 `control/`이 없으면 Docker가 root의 것으로 만들어 버리는 일을 막는다(만드는 순서, 권한 700, uid). `agents install`이 만들어 둘지, 준비의 차례에 적을지 정하고 까닭을 적는다. 첫 회차 앞에 `runs/`가 먼저 생겨 멈춤으로 보이는 경우도 이 차례로 생기지 않게 한다. (3) 옛 자리를 보는 시험(1132, 1134, 1162, 1177, 1182, 1305, 1310줄 언저리)을 새 자리로 고친다. (4) Deploy.md 14.7.1의 폴더, 남는 위험, "쓴 돈은 요약에 넣지 않는다"를 지금에 맞게 고친다. (5) `control/`에 쓸 수 없을 때 `/agents stop`이 멈췄다고 거짓으로 답하지 않는지 본다.
-- 고칠 점: [평가에서 넘어온 것] (6) `control/`의 붙임에 `create_host_path: false`를 꼭 둔다. 없으면 사라진 `control/`을 Docker가 빈 폴더로 만들어 멈춤이 풀린다. (7) `note_ended`가 `runs/`에 쓰기 앞에 engine의 `keep_control`을 부른다(새 폴더의 첫 실패가 모두를 멈춤으로 굳히지 않게). engine이 그 함수를 지금 고치고 있으니 이름과 인자는 그대로 쓴다.
-- 참고: S51, S69. EngineAgents.md 13.2, 15.4, 15.7. 창구를 켜지 않은 봇의 compose는 앞과 같아야 한다. 실제 컨테이너와 systemd는 건드리지 않는다.
-
 ### M6-T3 → backtest
 
 - 목표: 강화학습을 여는 표시(`trade_gate.json`)를 두 층의 최종 시험 합격(관문 5)까지 요구하게 바꾸고, 이어서 1층의 최종 시험 명령을 만든다.
@@ -46,7 +36,19 @@
 - 완료 조건: (1) 표시는 1층과 2층 모두 지금 판의 확인을 지나고 잠근 시험과 비용 견딤(관문 5)까지 합격한 후보가 있을 때만 쓴다. 확인만 지난 때에는 없다. 확인 명령, 잠근 시험 명령, 다시 부르기의 어느 길로도 같고, 없어지면 지운다. 장부를 읽지 못하면 닫힌다. (2) 배우는 명령의 막음(S64)은 그대로다. 표시를 읽는 쪽의 형식을 바꾸지 않는다. 바꿔야 하면 먼저 보고한다. (3) 1층에 최종 시험 명령이 없는 동안에는 표시가 생길 길이 없다. 이것이 맞다. (4) [설계 평가 뒤에 시작] EngineEvolution.md 7.3의 명령(초안 이름 `holdout-prediction`)과 시도 33의 교체 판정을 만든다. 2층의 `holdout-portfolio`와 규칙과 코드를 함께 쓴다. (1)~(3)과 (4)는 보고를 따로 낸다.
 - 고칠 점: [이어서 단계 3. EngineEvolution.md 7.3, 7.4, 7.7] (가) 합격한 설정을 2016년부터 모든 날로 다시 배우는 길(Experiments.md 9.9의 단계 9)과, 합격한 시도에만 `early_data` 거절을 푸는 일. 시험한 길이로 배운 모델도 함께 만들어 견준다. (나) 아침의 목표가 단순한 규칙(`EqualWeightRule`)을 받는다. (다) 1층 "없음"이면 종목 없이 현금 1의 목표를 낸다. 정책이나 굳힌 번호와 함께 주는 틀린 짝은 거절한다. 셋 다 인자가 없으면 지금의 목표가 바이트까지 같다. 강화학습은 배우지 않는다. (가)와 (나)(다)는 보고를 따로 낸다.
 - 고칠 점: [(가)와 `--incumbent`, 다듬기 넷, `save-model`은 수락] 이제 (나)와 (다)를 한다. 함께 다듬을 것: 읽는 사이에 바뀐 모델 폴더를 장부에 적기 앞에 알았으면 `prepare_prediction`에서 거절해 세지 않는다(적은 뒤에 안 것만 실패로 센다). `save-model`의 같은 해시는 저장된 시세가 그대로일 때라고 6절에 적는다.
+- 고칠 점: [(나)(다)는 평가에 넘김] 환경 변수의 정책 번호를 거절하지 않고 알리기만 하는 것은 그대로 좋다. 작은 다듬기 둘을 마친 뒤 단계 4를 한다: `catalog candidates`(EngineEvolution.md 7.6)의 `now`, `next`, `layers`, `slots`, `unreadable`. 읽기만 하고 시세와 모델을 열지 않는다. 확인과 잠근 시험의 크기는 싣지 않는다. 읽지 못한 장부를 "합격 없음"이나 "자리 남음"으로 보이지 않는다. 사람이 칠 명령을 실을 때 지금 있는 명령과 꼭 맞는지 시험으로 지킨다(`save-model` → `confirm` → `holdout-prediction`의 차례도). `bundle`은 두지 않는다. engine이 API를 이어 만들 수 있게 JSON의 모양을 Experiments.md 5.7에 적는다.
+- 고칠 점: [(다) 반려, `catalog candidates`보다 먼저] 저장된 그날 파일의 `chosen_by`가 `none`인데 현금을 달라고 하지 않았으면, 번호가 없는(순위) 부름도 `ValueError`로 거절한다. 글에는 그 파일이 현금의 목표라는 것과 어떻게 할지(그 파일을 옮기고 다시 부름)를 적는다. 5.6.3과 시험을 맞춘다. 함께: `chosen_by`가 없는 파일의 `KeyError`를 정리된 글로, 틀린 `ROBOFRAMEWORK_ALLOCATION_TRIAL`이 `none`을 막지 않게 그때는 읽지 않는다. 이것만 먼저 보고한다.
+- 고칠 점: [(다)의 고침은 `refs/lead/cash2`로 다시 평가. 이제 `catalog candidates`] 물은 둘에 대한 답: 2층의 고르기 값은 저장된 것이 없으면 `null`로 두고 까닭을 칸에 적는다(지어내지 않는다). 1층의 고르기 값은 `gate1_common.json`의 504일 값을 쓰고, 어느 구간의 값인지 칸에 적는다. 없는 시도는 "재지 않음"이다.
 - 참고: S64, S68, R79(리드의 잠정 결정: 강화학습은 두 층이 관문 5까지 합격한 뒤에만). Experiments.md 9.3~9.5, 9.13, 9.16, 9.18, EngineEvolution.md 7절. 가짜 자료만 쓴다.
+
+### M6-T3 → infra
+
+- 목표: 목표 서비스가 1층 "없음"(현금)과 "모든 날로 다시 배우기"를 넘기고, 승인 글이 그것을 맞게 보이게 한다.
+- 범위: `src/roboframework/services/targets.py`, `order_preview.py`, `cli.py`, 관련 compose와 `deploy/`, 그 시험, Deploy.md 13.7
+- 완료 조건: (1) `ROBOFRAMEWORK_TARGETS_ATTEMPT=none`이면 `targets --attempt none`을 부르고 `--allocation`을 뺀다. 양의 정수와 빈 값은 앞과 같고, 다른 글은 지금처럼 시작에서 거절한다. (2) 그날의 목표 파일이 `none`과 맞는지(`chosen_by`가 `"none"`, `attempt`가 `null`) 보고, 이미 다른 쪽으로 만들어졌으면 지금의 번호 굳히기처럼 알린다. 번호를 잃은 깨진 파일을 "없음"으로 받지 않는다. (3) 승인 글: 1층이 없으면 "모델 시도 None"이 아니라 예측 없이 현금만 든다는 것과 보유 종목을 모두 판다는 것을 쉬운 말로 보인다. 규칙만 쓰는 목표(`allocation.learned_on`이 `null`)도 어긋남 경고나 오류 없이 읽는다. (4) 새 변수 하나(처음 값 꺼짐)로 `--full-history`와 장부 폴더 둘을 넘긴다. 켠 채 번호가 없거나 `none`이면 시작에서 거절한다. 장부는 읽기만 붙인다(견줌의 기록을 어디에 쓰는지 Experiments.md 5.6.2에서 확인한다). 그 결과의 `problem`과 "시험한 길이로 돌아감"은 승인 글에 한 줄로 알린다. (5) 변수를 하나도 주지 않으면 명령, 기록, 승인 글, compose가 앞과 바이트까지 같다. (6) 새 변수를 에이전트의 금지 목록(engine)에 넣어야 하면 이름을 보고에 적는다.
+- 고칠 점: [평가에서 넘어온 것] (7) 현금인지는 `attempt`가 비었는지가 아니라 `chosen_by == "none"`으로 본다. 현금을 고르지 않은 서비스(순위나 번호)가 현금 파일을 만나면 실패로 다루고 알린다. 말없이 `done`으로 두면 그날 보유를 모두 판다. (8) 승인 글의 방법 줄(`target_method`)이 현금인 날 "1층 예측과 고정 규칙"으로, 같은 몫의 규칙인 날 "강화학습 운용 시도 N번"으로 나온다. 사실대로 고친다.
+- 고칠 점: [더함] (9) engine이 `ROBOFRAMEWORK_TARGETS_FULL_HISTORY`를 금지 목록에 넣었다. Deploy.md 18.7의 `env -u` 명령 둘과, 18.4에 이름을 적은 곳이 있으면 거기에 더한다(`test_documented_check_command_drops_every_forbidden_name`이 지금 이것으로 떨어진다).
+- 참고: S65, R79(사용자의 답 전이라 아무것도 켜지 않는다). EngineEvolution.md 7.3. Experiments.md 5.6.1~5.6.3, 6절은 `refs/lead/cash1`에 있고 평가 앞이라 조금 바뀔 수 있다. 실제 컨테이너는 건드리지 않는다.
 
 ### M3-T10 → connectors
 
