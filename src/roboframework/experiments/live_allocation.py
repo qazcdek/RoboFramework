@@ -13,6 +13,7 @@ from typing import Any
 from roboframework.backtest import (
     AllocationDay,
     DailyMarketData,
+    DecisionClock,
     PastMarketData,
     PredictionTable,
     ResearchSettings,
@@ -21,11 +22,13 @@ from roboframework.backtest import (
     run_benchmark,
 )
 from roboframework.backtest.model_strategy import find_choice_day
+from roboframework.backtest.strategy_comparison import DAILY_SINGLE_TRANCHE
 from roboframework.backtest.validation import make_schedule
 from roboframework.models import AllocationInputs, Experiment
 from roboframework.models.allocation_policy import AllocationPolicy, GrpoRule
 
 from .allocation import AllocationSetting
+from .exploration_slot import AccountDays, compare_accounts
 from .runner import make_allocation_specs
 
 # 굴리기의 첫날. 이번 분기 예측 시도의 홀드아웃(2026-09-30에 끝남) 다음 날이고, 분기가 바뀌어도 옮기지 않는다.
@@ -65,6 +68,8 @@ class LiveAllocation:
     retrain_days: int
     trial_count: int
     missing_inputs: tuple[str, ...]
+    # 시험 중인 후보가 있을 때 들어온 날부터의 두 계좌(5.8). 없으면 None이다.
+    accounts: AccountDays | None = None
 
 
 def policy_fingerprint(files: Mapping[str, bytes]) -> str:
@@ -147,38 +152,61 @@ def allocation_parts(
         answer_days=experiment.answer_days,
     )
     start = trading_days[first + horizon]
-    day = decide_allocation_day(
-        data=past,
-        portfolios=specs,
-        rule=rule,
-        start=start,
-        end=close_day,
-        initial_cash=settings.initial_cash,
-        cost_model=settings.cost_model,
-        costs=settings.trade_costs,
-        skip_threshold=settings.skip_threshold,
-        annualization=settings.annualization,
-        rebalance_days=setting.rebalance_days,
-        settings_days=setting.settings_days,
-        risk_aversion=setting.risk_aversion,
-        benchmark=run_benchmark(past, start, close_day),
-        fill=settings.fills()[0],
-    )
+    benchmark = run_benchmark(past, start, close_day)
+
+    def decide(used: AllocationSetting) -> AllocationDay:
+        clock = DecisionClock()
+        return decide_allocation_day(
+            data=past,
+            portfolios=[spec for spec in specs if spec.name in used.run_portfolios],
+            rule=used.wrap_rule(rule, trading_days, clock.today),
+            start=start,
+            end=close_day,
+            initial_cash=settings.initial_cash,
+            cost_model=settings.cost_model,
+            costs=settings.trade_costs,
+            skip_threshold=settings.skip_threshold,
+            annualization=settings.annualization,
+            rebalance_days=setting.rebalance_days,
+            settings_days=setting.settings_days,
+            risk_aversion=setting.risk_aversion,
+            benchmark=benchmark,
+            fill=settings.fills()[0],
+            clock=clock,
+            watch=used.trial,
+        )
+
+    day = decide(setting)
+    accounts = None
+    if setting.trial is not None and setting.exploration is not None:
+        accounts = compare_accounts(
+            day.lines,
+            decide(setting.without_trial()).lines,
+            trial=setting.trial,
+            entered_on=setting.exploration.entered_on,  # type: ignore[arg-type]
+            trading_days=trading_days,
+        )
     schedule = make_schedule(horizon, settings)
-    # make_portfolio_strategies는 일정의 차례대로 몫마다 전략 하나를 만든다.
+    # make_portfolio_strategies는 일정의 차례대로 몫마다 전략 하나를 만든다. 몫 하나로 날마다 고르는 전략은
+    # 고르는 날이 결정하는 날 하나다.
     choices = tuple(find_choice_day(trading_days, horizon, offset) for offset in schedule.offsets)
+    choice_days = {
+        name: (close_day,) if isinstance(choice.build(horizon), DAILY_SINGLE_TRANCHE) else choices
+        for name, choice in setting.run_portfolios.items()
+    }
     return LiveAllocation(
         close_day=close_day,
         day=day,
         predictions=PredictionTable(
             prediction_name=forward.predictions.prediction_name,
-            days={choice: forward.predictions.on(choice) for choice in sorted(set(choices))},
+            days={choice: forward.predictions.on(choice) for choice in sorted({item for days in choice_days.values() for item in days})},
         ),
-        choice_days={spec.name: choices for spec in specs},
+        choice_days=choice_days,
         roll_start=roll_start,
         retrain_days=retrain_days,
         trial_count=trial_count,
         missing_inputs=missing_inputs(day.last_decision.inputs),
+        accounts=accounts,
     )
 
 

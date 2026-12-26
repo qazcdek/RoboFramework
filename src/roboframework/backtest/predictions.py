@@ -135,7 +135,9 @@ def predict_days(
     features = compute_experiment_features(
         experiment,
         trading_days[-length:],
-        past.daily_series(length, full_bars=experiment.uses_full_bars),
+        past.daily_series(
+            length, full_bars=experiment.uses_full_bars, external=experiment.external_inputs
+        ),
         days,
         rates=past.risk_free_rates(length),
         # 지수를 쓰지 않는 실험은 예전과 똑같이 부른다.

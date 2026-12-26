@@ -564,10 +564,12 @@ def run_policy_command(
     clock: Callable[[], datetime] | None = None,
     train: Train = train_policy,
     run_in_process: Callable[[Callable[[], Any]], Any] | None = None,
+    before_training: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """명령의 몸통: 운용 시도 하나의 예측과 설정으로 두 구간 시험을 하거나(deploy가 거짓) 운용할 정책을 만든다.
 
-    예측은 새 프로세스에서 낸다(예측 모델과 PyTorch를 한 프로세스에 함께 들지 않게).
+    before_training은 배울 일이 있을 때 시세를 읽기 앞에서 부르며, 예외를 내면 아무것도 하지 않고 끝난다. 이미 끝난
+    시험을 보여 줄 때는 부르지 않는다. 예측은 새 프로세스에서 낸다(예측 모델과 PyTorch를 한 프로세스에 함께 들지 않게).
 
     @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
     """
@@ -602,6 +604,11 @@ def run_policy_command(
     if not deploy:
         # 시세를 다 읽기 전에 알 수 있는 멈춤을 먼저 본다.
         _require_early_inputs(early_reason, early_data, early_only)
+    test_id = request.id(source.attempt.experiment_id, settings.id)
+    root = Path(folder)
+    done = root / test_id[:12] / (EARLY_ONLY_FILE if early_only else TEST_FILE)
+    if before_training is not None and (deploy or not done.exists()):
+        before_training()
     data = load_data()
     trading = list(data.trading_days())
     today = require_aware(now(), "clock").astimezone(Market.KR.timezone).date()
@@ -613,8 +620,6 @@ def run_policy_command(
         validation_days=counts["validation_days"], least_training_days=2 * request.setting.rebalance_days,
         early_reason=early_reason,
     )  # fmt: skip
-    test_id = request.id(source.attempt.experiment_id, settings.id)
-    root = Path(folder)
     make_specs = partial(
         _specs, make_allocation_specs, request.setting, source.horizon_days, settings, source.is_calibrated,
         source.attempt.experiment_id, journal.count(), source.answer_days,
@@ -640,7 +645,6 @@ def run_policy_command(
     # 앞 시험을 할 수 없으면 예측을 내기 전에 멈춘다(장부와 학습 앞).
     require_early_test(periods, early_data, early_only)
     place = root / test_id[:12]
-    done = place / (EARLY_ONLY_FILE if early_only else TEST_FILE)
     if done.exists():
         return json.loads(done.read_text(encoding="utf-8"))
     ledger = HoldoutLedger(holdout_dir, limit=settings.holdout_limit)

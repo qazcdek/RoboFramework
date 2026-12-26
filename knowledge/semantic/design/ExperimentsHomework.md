@@ -83,6 +83,7 @@
 | `screening.target`, `make_pairs`, `explore_rate` | [검사 파일](Experiments.md#54-알파-검사)의 예측 대상과 쌍, 탐색 확률(E690, 기본 0.05) |
 | `screening.pool_batch` | 칸 1이 약한 알파 풀에서 한꺼번에 더하는 알파의 최대 수([5.4](#54-검사-뒤-실험에-넣는-규칙)). 기본 5이고, 이 키가 없는 옛 계획 파일은 5로 읽는다(E730). |
 | `screening.level` | 알파를 만드는 단계([5.3](#53-알파-숙제의-단계)). 1부터 4까지이고 처음은 1이다. 4주 점검이 알파 쪽 정체를 보면 올린다. |
+| `screening.families` | 계열 검사의 목록([5.5](#55-계열-검사)). **없어도 되는 키다.** 없으면 계열 검사를 하지 않고, 계획 파일의 글과 숙제가 이 키가 생기기 전과 같다. 위의 예에는 없다. |
 | `variants.width` | 변형의 폭. `small`(바꾸는 것 하나), `wide`(둘이나 셋, 또는 구조를 바꿈) |
 | `variants.kinds` | 변형의 종류를 고르는 비율([6절](#6-모델-변형-만들기)) |
 | `variants.architectures` | 구조를 바꿀 때 고를 수 있는 구조 |
@@ -155,6 +156,32 @@
 - 쓰지 못한 탐색 후보는 4주까지 다음 주의 칸 1 후보로 이어진다. 풀의 알파는 실험에 넣을 때까지 남는다.
 - 탐색으로 넣은 실험은 이유에 `explored`를 적고, 실험 결과의 [탐색 표시](Experiments.md#54-알파-검사)가 그대로 붙는다.
 - **비교용 알파**(I64, E744, E752). 숙제의 검사도 사람의 검사와 같은 `screen`으로 돌므로, 앞 검사들이 쌓은 풀의 알파가 [비교용 알파](Experiments.md#54-알파-검사)로 넘어가 다른 검사에서 풀에 든 알파와 값이 겹치는 후보는 풀에 들지 않는다. 비교용 알파는 M에 들지 않는다. 계산할 수 없던 비교용 알파가 있으면 후보는 풀에 들고, 그 이름이 검사 할 일의 진행 기록 `exploration.uncomputed_references`에 남는다.
+
+### 5.5 계열 검사
+
+공개 목록과 다른 계열의 카탈로그(시세 밖의 자료의 `new_data`, 분기 재무의 `fundamentals`. [Models.md 13.10](Models.md#1310-숙제의-알파-후보))를 숙제의 검사에 올리는 길이다(Features.md [11.5](Features.md#115-시험의-차례), [12.5](Features.md#125-시험의-차례), E698). **기본은 꺼져 있다.** 계획 파일에 `screening.families`를 적은 판을 사람이 넣어야 켜지고, 자료가 채워지기 전에는 켜지 않는다.
+
+```json
+"families": [
+  {"family": "new_data", "alphas": 11, "sources": {"public_list": 1, "variation": 0},
+   "level": 1, "make_pairs": false, "references": ["fundamentals", "base"]},
+  {"family": "fundamentals", "alphas": 5, "sources": {"public_list": 1, "variation": 0},
+   "level": 1, "make_pairs": false, "references": ["new_data", "base"]}
+]
+```
+
+| 키 | 뜻 |
+| --- | --- |
+| `family` | 계열의 이름. [ModelProposers](../../../src/roboframework/experiments/homework.py#ModelProposers)의 `family_catalog(이름)`이 그 카탈로그를 준다(`new_data` → `new_data_catalog()`, `fundamentals` → `fundamentals_catalog()`, 모르는 이름이면 숙제를 정할 때 `ValueError`). 한 계획에 같은 계열을 두 번 적지 못한다. |
+| `alphas`, `sources`, `level`, `make_pairs` | 그 계열의 검사 한 번의 알파 수, 출처의 비율, 단계, 쌍을 만들지. 뜻은 `screening`의 같은 이름과 같고 계열마다 따로 둔다(계열마다의 단계, E698). |
+| `references` | 겹침만 잴 알파를 어디서 받을지: 다른 계열의 이름(그 계열이 이번 회차에 내는 알파)과 `base`(그 회차의 바탕 실험의 통계량 가운데 종목마다의 숫자인 것. 지금 1위가 시도 33이면 기본11이다). 자기 계열이나 모르는 이름, 같은 이름 두 번은 `ValueError`다. |
+
+- **할 일.** 계열마다 `screening-<계열>` 하나가 공개 목록의 검사 뒤, 모델 변형 앞에 든다(`kind`는 `screening`, `family`, `references`(넘길 알파의 부품과 설정값)를 함께 적는다). `weekly.screenings`와 따로 센다. 씨앗은 `slot_seed(주의 씨앗, "screening-<계열>")`이다. 후보는 그 계열의 카탈로그와 단계로 `propose_alphas`를 따로 불러 만든다. 막은 알파(`blocked`: 공매도 둘, 자료가 채워지기 전의 분기 재무 다섯)와 이미 검사한 것은 나오지 않는다. 낼 알파가 없으면 그 할 일은 `request`가 `null`이고 돌릴 때 `skipped`가 된다(카탈로그를 다 검사한 뒤의 주가 그렇다).
+- **자동 변형.** 계열의 `sources.variation`이 0이면 지난 알파를 넘기지 않아 변형이 나오지 않는다(카탈로그의 식만 검사한다. 11.5의 2). 0보다 크면 그 계열의 카탈로그가 읽는 시세 밖의 입력을 하나라도 읽는 지난 식만 바탕이 된다. 공개 목록의 검사(`screening-<n>`)는 시세 밖의 입력을 읽는 지난 알파를 바탕에서 뺀다. 그래서 사람이 손으로 검사한 새 자료의 알파도 공개 목록 쪽의 변형으로 번지지 않는다. 그런 알파가 기록에 없는 지금은 숙제가 그대로다.
+- **겹침만 잴 알파.** 돌릴 때 `references`의 알파를 [screen](Experiments.md#54-알파-검사)의 `references`로 넘긴다(준 비교용 알파). 후보가 아니라 M에 들지 않고, 풀의 판정에 쓰지 않으며, 잰 상관은 검사 결과의 `references`에 남는다. 공개 목록의 검사는 넘기지 않는다(앞과 같은 부름이다).
+- **자료가 없으면.** 실행기가 [검사 번호를 받기 전에 거부](Experiments.md#54-알파-검사)해 그 할 일만 `failed`가 되고 M은 늘지 않는다.
+- **점검.** 계열 검사도 주 요약의 `screening`에 들어 [알파 쪽 지표](#92-정체를-재는-지표)에 함께 센다. 계열의 단계는 점검이 올리지 않는다(9.3의 규칙은 `screening.level`만 고친다). 사람이 계획의 새 판에서 고친다.
+- **빈 비율이 큰 알파를 따로 재기**(11.5의 3)와 금융회사를 뺀 종목군(12.5의 2)은 숙제가 하지 않는다. 사람이 요청을 나누어 `screen --reference-request`로 서로를 주어 돌린다.
 
 ## 6. 모델 변형 만들기
 
@@ -312,11 +339,11 @@ M5의 에이전트가 생기면 9.3의 규칙 자리에 에이전트가 들어�
 | [summarize_week](../../../src/roboframework/experiments/homework.py#summarize_week)`(book, week, *, journal, screenings) -> dict` | 8절의 요약 |
 | [review](../../../src/roboframework/experiments/homework.py#review)`(book, weeks=None, *, catalog_left=None) -> dict` | 9.1의 보고와 9.2의 판정(모델 쪽 `progressing`·`watch`·`stalled`, 알파 쪽 `progressing`·`alpha_watch`·`alpha_stalled`, `public_list_exhausted`), 9.3의 고칠 안(`proposed_plan`, 계획 파일의 새 판의 안, 고칠 것이 없으면 `null`)과 그 까닭(`changes`). 계획은 바꾸지 않는다. `catalog_left`는 공개 목록에서 아직 검사하지 않은 식의 수다. |
 | 씨앗 | [week_seed](../../../src/roboframework/experiments/homework.py#week_seed)`(revision, week)`, [slot_seed](../../../src/roboframework/experiments/homework.py#slot_seed)`(seed, slot)`(6.3), 주는 [week_of](../../../src/roboframework/experiments/homework.py#week_of)`(moment)` |
-| 후보 만들기 | [Proposers](../../../src/roboframework/experiments/homework.py#Proposers)의 모양으로 부르고, 기본은 models의 함수를 그대로 부르는 [ModelProposers](../../../src/roboframework/experiments/homework.py#ModelProposers)다. 테스트는 가짜를 넘긴다. |
+| 후보 만들기 | [Proposers](../../../src/roboframework/experiments/homework.py#Proposers)의 모양으로 부르고, 기본은 models의 함수를 그대로 부르는 [ModelProposers](../../../src/roboframework/experiments/homework.py#ModelProposers)다. 테스트는 가짜를 넘긴다. `family_catalog(계열)`은 [계열 검사](#55-계열-검사)를 켠 계획에서만 부른다. |
 | 명령 | `python -m roboframework.experiments homework <일> --journal-dir … --settings … [--screening-dir …] [--homework-dir …] [--week 2027-W03]`. 일은 `plan`(이번 주 숙제를 정해 적고 보임. 계획이 없으면 `--plan-file`을 판 1로 넣음), `run`(정하지 않았으면 정하고 돌림. `--data-dir` 필요), `summary`, `review`(보고를 `reviews/<마지막 주>.json`에 남김), `accept <판>`(사람이 확인한 안을 새 판으로 남김)이다. `homework/`의 기본 위치는 기록 폴더 옆이다. 틀린 입력은 2로 끝난다. |
 
 - 숙제를 정할 때 지난 검사의 알파와 그 예측력의 깎은 t값(가장 큰 것), 알파 둘의 값의 순위 상관(`overlaps`)을 models에 넘긴다. 계획의 단계가 4이면 3으로 넘긴다(4는 숙제가 만들지 않는다).
-- 계열마다의 단계는 아직 계획 파일의 `screening.level` 하나다(models의 권장 안에 따라 나중에 넓힌다).
+- 계열마다의 단계는 [계열 검사](#55-계열-검사)의 `screening.families[].level`에 둔다. models의 권장 안(`screening.levels`와 `count` 나누기, Models.md 13.10)과 달리 계열마다 검사를 따로 둔다. 새 자료 11개를 한 검사에 함께 올리고(11.5의 1) 종목군이 다른 분기 재무는 요청을 나누어야(12.5의 1) 하기 때문이다. 공개 목록의 단계는 그대로 `screening.level`이다.
 
 **infra: 주기 실행 서비스**
 
@@ -349,7 +376,7 @@ M5의 에이전트가 생기면 9.3의 규칙 자리에 에이전트가 들어�
 
 ## 13. 테스트
 
-만들 때 역할마다 단위 테스트를 둔다. 확인할 것만 적는다. backtest의 몫은 [experiments/test_homework](../../../tests/unit/roboframework/experiments/test_homework.py)에 있다(계획 파일과 판, 회차 이름의 두 모양과 순서, 예약 회차의 계획·실행·요약과 다른 씨앗, 주가 지나도 이어 하고 끝 뒤에는 건너뜀, 4주 점검이 예약 회차를 세지 않음, 돌리기 전에 적고 모두 세며 칸 1에 탐색한 알파가 들어감, 멈춘 뒤 이어 하기와 두 번 멈춘 할 일, 주가 지나면 건너뜀, 점검의 판정과 안과 확인, 명령, 실제 후보 만들기(`ModelProposers`)로 정해도 알파 후보와 모델 변형이 들어가고 같은 기록이면 같은 숙제).
+만들 때 역할마다 단위 테스트를 둔다. 확인할 것만 적는다. backtest의 몫은 [experiments/test_homework](../../../tests/unit/roboframework/experiments/test_homework.py)에 있다(계획 파일과 판, 회차 이름의 두 모양과 순서, 예약 회차의 계획·실행·요약과 다른 씨앗, 주가 지나도 이어 하고 끝 뒤에는 건너뜀, 4주 점검이 예약 회차를 세지 않음, 돌리기 전에 적고 모두 세며 칸 1에 탐색한 알파가 들어감, 멈춘 뒤 이어 하기와 두 번 멈춘 할 일, 주가 지나면 건너뜀, 점검의 판정과 안과 확인, 명령, 실제 후보 만들기(`ModelProposers`)로 정해도 알파 후보와 모델 변형이 들어가고 같은 기록이면 같은 숙제, [계열 검사](#55-계열-검사): `families`가 없으면 계획의 글과 숙제가 그대로이고 틀린 계열 설정은 거부, 새 자료의 계열이 막지 않은 11개를 변형 없이 내고 서로의 알파와 바탕 실험의 통계량을 넘김, 낼 것이 없는 계열은 건너뜀, 자료가 없으면 검사 번호 없이 그 할 일만 실패).
 
 - 계획 파일: 읽고 쓰기, 판, 틀린 값.
 - 후보 만들기: 같은 씨앗이면 같은 후보, 열쇠가 겹치는 것과 210일 상한을 넘는 것을 내지 않음, 변형의 폭.

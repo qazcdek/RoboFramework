@@ -24,6 +24,7 @@ from roboframework.models import (
 )
 
 from .comparison import run_benchmark
+from .fills import FillModel
 from .market_data import DailyMarketData, PastMarketData, require_day
 from .metrics import daily_returns, measure_costs
 from .predictions import PredictionTable, predict_days
@@ -185,6 +186,8 @@ def estimate_null_scale(
     알파 검사의 가짜 알파 배율(Models.md 13.2)과 같은 방법이다. 잴 날이 셋보다 적으면 1이다.
 
     @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
+    @doc: knowledge/semantic/design/Experiments.md#914-관문-1의-값을-보는-명령
+    @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
     """
     days = sorted(day for day in returns if len(returns[day]) > 1)
     if len(days) < 3:
@@ -220,8 +223,11 @@ def measure_table(
     end: date,
     returns: Mapping[date, Mapping[Instrument, float]] | None = None,
     null_scale: float | None = None,
+    fills: Sequence[FillModel] | None = None,
 ) -> GateMeasure:
     """표를 start~end에서 연구 설정의 체결 씨앗마다 몫으로 나눠 돌린다. end 뒤의 시세는 읽지 않는다.
+
+    fills를 주면 연구 설정의 것 대신 그 체결 모델들로 돌린다(씨앗을 늘려 다시 잴 때).
 
     @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
     """
@@ -238,7 +244,7 @@ def measure_table(
             annualization=settings.annualization,
             fill=fill,
         )
-        for fill in settings.fills()
+        for fill in (settings.fills() if fills is None else fills)
     ]
     return GateMeasure(
         start=start,
@@ -257,6 +263,29 @@ def measure_table(
         null_scale=null_scale,
         backtest=backtests[0],
     )
+
+
+def index_returns(result: BacktestResult) -> dict[date, float]:
+    """백테스트의 날마다 지수(배당을 뺀 코스피) 수익률. 씨앗과 관계없이 같다.
+
+    @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
+    """
+    values = [result.initial_index, *(record.index_value for record in result.records)]
+    return {
+        record.day: float(after / before - 1) if before else 0.0
+        for record, before, after in zip(result.records, values[:-1], values[1:], strict=True)
+    }
+
+
+def excess_mean(measure: GateMeasure) -> dict[date, float]:
+    """씨앗 평균의 날마다 수익에서 지수 수익률을 뺀 초과수익(Backtest.md 3.6의 x_t).
+
+    @doc: knowledge/semantic/design/Backtest.md#617-관문의-값을-재는-실행
+    """
+    index = index_returns(measure.backtest)
+    return {
+        day: statistics.fmean(seed[day] for seed in measure.seed_returns) - index[day] for day in measure.benchmark
+    }
 
 
 def market_adjusted(returns: Mapping[date, float], benchmark: Mapping[date, float]) -> dict[date, float]:

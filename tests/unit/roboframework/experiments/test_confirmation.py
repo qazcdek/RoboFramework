@@ -221,3 +221,44 @@ def test_parallel_writers_do_not_go_over_the_quarter_limit(tmp_path: Path) -> No
         thread.join(60)
     assert sorted(found) == ["limit"] * 3 + ["ok"] * 3
     assert ConfirmationLedger(tmp_path).count() == 3
+
+
+def test_the_incumbent_is_kept_and_old_records_still_read(tmp_path: Path) -> None:
+    """시도 33의 ID와 해시는 시작할 때 적고 바꾸지 못한다. 그 키가 없는 옛 기록도 읽는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
+    """
+    ledger = ConfirmationLedger(tmp_path)
+    with_incumbent = replace(_attempt(1), incumbent={"experiment_id": _hex(33), "model_sha256": _hex(34)})
+    ledger.begin(with_incumbent)
+    stored = json.loads((tmp_path / f"{_hex(1)}.json").read_text(encoding="utf-8"))
+    assert stored["incumbent"]["experiment_id"] == _hex(33)
+    with pytest.raises(ValueError, match="only the result"):
+        ledger.finish(replace(_finished(with_incumbent), incumbent=None))
+    ledger.begin(_attempt(2))
+    old = json.loads((tmp_path / f"{_hex(2)}.json").read_text(encoding="utf-8"))
+    assert "incumbent" not in old
+    assert {item.candidate_id for item in ledger.attempts()} == {_hex(1), _hex(2)}
+
+
+def test_unknown_files_in_the_folder_are_refused(tmp_path: Path) -> None:
+    """기록, 잠금 파일, 수익 폴더 밖의 것이 있으면 거절한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
+    """
+    ledger = ConfirmationLedger(tmp_path / "ledger")
+    ledger.require_known_files()
+    ledger.begin(_attempt(1))
+    (tmp_path / "ledger" / "returns").mkdir()
+    (tmp_path / "ledger" / "returns" / f"{_hex(1)}.json").write_text("{}", encoding="utf-8")
+    ledger.require_known_files()
+    for name in ("notes.txt", "returns/old.json", "sub"):
+        path = tmp_path / "ledger" / name
+        if name == "sub":
+            path.mkdir()
+        else:
+            path.write_text("x", encoding="utf-8")
+        with pytest.raises(ValueError, match="unknown file"):
+            ledger.require_known_files()
+        path.rmdir() if path.is_dir() else path.unlink()
+    ledger.require_known_files()

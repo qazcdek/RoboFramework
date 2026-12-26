@@ -18,9 +18,21 @@ from roboframework.allocation import Allocation, CostModel, TradeSide, allocate
 from roboframework.market import Currency, Instrument, require_decimal
 from roboframework.models import HeldWeights, Moving, PortfolioDecision, TargetWeights
 
+from .external import ExternalSource
 from .fills import OPEN_FILL, FillModel
-from .market_data import DailyMarketData, DailyQuote, PastMarketData, require_day
-from .metrics import DailyRecord, PerformanceMetrics, compute_metrics, require_annualization
+from .market_data import (
+    DailyMarketData,
+    DailyQuote,
+    HistoryRow,
+    PastMarketData,
+    require_day,
+)
+from .metrics import (
+    DailyRecord,
+    PerformanceMetrics,
+    compute_metrics,
+    require_annualization,
+)
 from .price_limits import LockedInstruments, find_locked
 
 _PRECISION = 60
@@ -757,6 +769,15 @@ class _UniverseMarketData(DailyMarketData):
     def quotes(self, day: date) -> Mapping[Instrument, DailyQuote]:
         quotes = self._source.quotes(day)
         return {i: quote for i, quote in quotes.items() if i in self._universe}
+
+    def external_source(self) -> ExternalSource | None:
+        return self._source.external_source()
+
+    def history_rows(self, day: date) -> Sequence[HistoryRow] | None:
+        rows = self._source.history_rows(day)
+        if rows is None:
+            return None
+        return [row for row in rows if row[0] in self._universe]
 
     def index_close(self, day: date) -> Decimal:
         return self._source.index_close(day)

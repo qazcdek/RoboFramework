@@ -6,7 +6,7 @@
 import dataclasses
 import math
 import statistics
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 
@@ -26,7 +26,7 @@ class AcceptanceCriteria:
     @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
     """
 
-    version: int = 2
+    version: int = 3
     min_validation_days: int = 504
     choosing_m: float = 0.5
     confirmation_m: float = 1.645
@@ -40,6 +40,10 @@ class AcceptanceCriteria:
     confirmations_per_quarter: int = 3
     confirmations_total: int = 10
     quarter_days: int = 63
+    # 판 3(R77): 확인으로 인정할 잰 구간. 못 채우면 장부에 적기 전에 거절한다.
+    min_confirmation_days: int = 650
+    min_value_stocks: int = 100
+    value_day_share: float = 0.95
 
     def __post_init__(self) -> None:
         for field in dataclasses.fields(self):
@@ -56,6 +60,8 @@ class AcceptanceCriteria:
                     raise ValueError(f"{field.name} must be finite, got {value}")
         if self.cost_multiple < 1:
             raise ValueError(f"cost_multiple must be at least 1, got {self.cost_multiple}")
+        if not 0 <= self.value_day_share <= 1:
+            raise ValueError(f"value_day_share must be in [0, 1], got {self.value_day_share}")
         if not 0 <= self.quarter_share <= 1:
             raise ValueError(f"quarter_share must be in [0, 1], got {self.quarter_share}")
         if self.confirmations_per_quarter > self.confirmations_total:
@@ -66,7 +72,7 @@ class AcceptanceCriteria:
         return {field.name: getattr(self, field.name) for field in dataclasses.fields(self)}
 
 
-# 기준 판 2의 문턱(9.3)과 사용자의 답(S68: 비용 1.5배, 나머지는 추천대로). 바꾸면 판을 올린다.
+# 기준 판 3의 문턱(9.3)과 사용자의 답(S68: 비용 1.5배, 나머지는 추천대로). 바꾸면 판을 올린다.
 # @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
 CRITERIA = AcceptanceCriteria()
 
@@ -254,8 +260,9 @@ def confirmation_gate(
     beats_references: bool,
     delisting_ok: bool,
     criteria: AcceptanceCriteria = CRITERIA,
+    required_years: Collection[int] = (),
 ) -> Gate:
-    """관문 2(확인). quarter_share가 None이면 지나지 못한다.
+    """관문 2(확인). quarter_share가 None이거나 required_years 가운데 해마다의 t가 없는 해가 있으면 지나지 못한다.
 
     @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
     """
@@ -264,6 +271,7 @@ def confirmation_gate(
     for value in yearly_t.values():
         _require_number(value, "yearly_t")
     bad_years = sorted(year for year, value in yearly_t.items() if value <= criteria.year_t_floor)
+    missing_years = sorted(set(required_years) - set(yearly_t))
     return _gate(
         "confirmation",
         (sharpe > 0, f"S {sharpe:.4f} <= 0"),
@@ -273,6 +281,7 @@ def confirmation_gate(
             f"positive quarter share {quarter_share} < {criteria.quarter_share}",
         ),
         (not bad_years, f"years with IC t <= {criteria.year_t_floor}: {bad_years}"),
+        (not missing_years, f"years without IC: {missing_years}"),
         (beats_references is True, "does not beat every reference"),
         (delisting_ok is True, "fails the delisting checks"),
     )

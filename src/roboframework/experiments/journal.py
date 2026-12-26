@@ -177,6 +177,11 @@ class ExperimentJournal:
     def __init__(self, directory: str | os.PathLike[str]) -> None:
         self._directory = Path(directory)
 
+    @property
+    def directory(self) -> Path:
+        """기록 폴더. 시도에 들지 않는 파일(탐색 자리, 통계량 상관)을 바로 아래에 둔다."""
+        return self._directory
+
     def begin(self, proposal: Proposal, settings: ResearchSettings, started_at: datetime) -> int:
         """학습하기 전에 시도를 적고 번호를 준다."""
         require_aware(started_at, "started_at")
@@ -313,6 +318,35 @@ class ExperimentJournal:
         if not (folder / _RESULT).exists():
             raise ValueError(f"attempt {number} is not finished")
         return folder
+
+    def add_file(self, number: int, name: str, document: Mapping[str, object]) -> bool:
+        """시작했거나 성공한 시도의 폴더에 JSON 파일을 새로 더한다. 이미 있으면 고치지 않고 거짓을 돌려준다.
+
+        다 쓴 뒤 이름을 붙이므로 쓰다가 죽어도 반쯤 쓴 파일이 남지 않는다. 앞에 적은 파일(제안, 결과, 예측)은
+        이 이름으로 바꿀 수 없다.
+        """
+        path = self._folder(number) / name
+        if not (self._folder(number) / _PROPOSAL).exists():
+            raise ValueError(f"attempt {number} was not started")
+        if self._folder(number).resolve() not in path.resolve().parents:
+            raise ValueError(f"{name} is outside the folder of attempt {number}")
+        if path.exists():
+            return False
+        _write(path, document)
+        return True
+
+    def read_file(self, number: int, name: str) -> dict[str, object] | None:
+        """add_file로 더한 JSON 파일. 없으면 None, 읽을 수 없으면 StorageError."""
+        path = self._folder(number) / name
+        try:
+            content = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
+            raise StorageError(f"cannot read {path}: {error!r}") from error
+        if not isinstance(content, dict):
+            raise StorageError(f"cannot read {path}: not a JSON object")
+        return content
 
     def ranking(self, settings_id: str, quarter: str) -> Ranking:
         """시장 영향을 뺀 성과가 좋은 순서. 기준은 조건이 다른 것까지 모든 시도를 센다."""

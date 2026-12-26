@@ -608,3 +608,24 @@ class TestCommand:
         with pytest.raises(ValueError, match="store one more trading day before it"):
             short.run()
         assert short.works == [] and benchmarks == [] and short.trainer.calls == []
+
+
+def test_training_is_refused_before_anything_starts(
+    tmp_path: Path, settings: ResearchSettings, experiment: Any
+) -> None:
+    """S64의 표시가 없으면 세 명령 모두 시세를 읽기 앞에서 멈추고, 끝난 시험은 그대로 보여 준다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    command = Command(tmp_path, settings, experiment)
+
+    def refuse() -> None:
+        raise ValueError("not allowed")
+
+    for changes in ({}, {"early_only": True}, {"deploy": True, "rounds": 2}):
+        with pytest.raises(ValueError, match="not allowed"):
+            command.run(before_training=refuse, **changes)
+    assert command.loads == 0 and not command.works and not command.trainer.calls
+    assert not (tmp_path / "holdout").exists() and not (tmp_path / "policy_tests").exists()
+    found = command.run(before_training=lambda: None)
+    assert command.run(before_training=refuse) == found

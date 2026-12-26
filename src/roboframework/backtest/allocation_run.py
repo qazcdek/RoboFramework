@@ -121,6 +121,26 @@ class AccountLine:
     weights: Mapping[str, Decimal]
     cash_weight: Decimal
     decided: bool
+    # watch로 고른 포트폴리오의 (바란 금액, 사지 못한 금액). 고르지 않았거나 배분하지 않은 날은 None이다.
+    watched: tuple[Decimal, Decimal] | None = None
+
+
+@dataclass(slots=True)
+class DecisionClock:
+    """운용 규칙에 지금 결정하는 날을 알리는 시계. 실행기가 입력을 만들 때마다 날을 고친다.
+
+    `AllocationInputs`에는 날짜가 없으므로, 날을 세는 규칙(탐색 자리)만 이것을 읽는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
+    """
+
+    day: date | None = None
+
+    def today(self) -> date:
+        """지금 결정하는 날. 아직 정하지 않았으면 ValueError."""
+        if self.day is None:
+            raise ValueError("the clock has no decision day yet")
+        return self.day
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -258,6 +278,8 @@ def run_allocation(
     keep_history: bool = True,
     market_index: str | None = DEFAULT_MARKET_INDEX,
     fill: FillModel = OPEN_FILL,
+    clock: DecisionClock | None = None,
+    watch: str | None = None,
 ) -> AllocationResult:
     """포트폴리오들을 한 계좌에서 함께 굴린다. 결정 시점마다 rule이 맡길 비중과 하이퍼파라미터를 낸다.
 
@@ -283,6 +305,8 @@ def run_allocation(
         keep_snapshots=keep_snapshots,
         market_index=market_index,
         fill=fill,
+        clock=clock,
+        watch=watch,
     )
     lines = engine.run_days(0, len(engine.days) - 1)
     return engine.result(lines, keep_history=keep_history)
@@ -328,6 +352,8 @@ def decide_allocation_day(
     benchmark: Mapping[date, float] | None = None,
     market_index: str | None = DEFAULT_MARKET_INDEX,
     fill: FillModel = OPEN_FILL,
+    clock: DecisionClock | None = None,
+    watch: str | None = None,
 ) -> AllocationDay:
     """run_allocation과 같이 end까지 굴리고, end 장 마감에 정해 다음 거래일의 계좌 목표를 낸다.
 
@@ -353,6 +379,8 @@ def decide_allocation_day(
         keep_snapshots=False,
         market_index=market_index,
         fill=fill,
+        clock=clock,
+        watch=watch,
     )
     if engine.days[-1] != end:
         raise ValueError(f"{end} is not a trading day of the market data")
@@ -429,6 +457,8 @@ def _make_engine(
     keep_snapshots: bool,
     market_index: str | None,
     fill: FillModel = OPEN_FILL,
+    clock: DecisionClock | None = None,
+    watch: str | None = None,
 ) -> "_Engine":
     """인자를 검사하고 함께 굴릴 계좌를 만든다. run_allocation과 학습 고리가 함께 쓴다."""
     if not isinstance(data, PastMarketData):
@@ -440,6 +470,8 @@ def _make_engine(
     names = [spec.name for spec in portfolios]
     if len(set(names)) != len(names):
         raise ValueError(f"portfolio names must not repeat, got {names}")
+    if watch is not None and watch not in names:
+        raise ValueError(f"watch must be one of the portfolios {sorted(names)}, got {watch!r}")
     require_run_settings(initial_cash, cost_model, skip_threshold, annualization)
     if not isinstance(fill, FillModel):
         raise TypeError(f"fill must be FillModel, got {type(fill).__name__}")
@@ -463,6 +495,8 @@ def _make_engine(
         keep_snapshots=keep_snapshots,
         market_index=market_index,
         fill=fill,
+        clock=clock,
+        watch=watch,
     )
 
 
@@ -526,6 +560,8 @@ class _Engine:
         # 상태 판 2의 정책이면 계좌 금액, 실제 현금 비중, 못 산 비중을 입력에 채운다(6.15.3). 판 1이면 비운다.
         self.account_state: bool = _wants_account_state(self.rule)
         self.account_target = Decimal(0)
+        self.clock: DecisionClock | None = values.get("clock")
+        self.watch: str | None = values.get("watch")
         self.markets: dict[date, _OpenMarket] = {}
         # 상장폐지된 보유를 가리는 시세 전체(받은 시세의 마지막 날까지). 다시 돌리는 일과 함께 쓴다.
         self.listings = _Listings(self.data)
@@ -624,6 +660,8 @@ class _Engine:
     def _inputs(self, position: int, past: PastMarketData) -> AllocationInputs:
         """그날 장 마감까지의 값으로 운용 규칙의 입력을 만든다."""
         day = self.days[position]
+        if self.clock is not None:
+            self.clock.day = day
         positions = {item: number for number, item in enumerate(past.trading_days())}
         portfolios = {}
         for spec in self.specs:
@@ -736,6 +774,9 @@ class _Engine:
             self.account_target = sum(decided.target.weights.values(), Decimal(0))
         self.account.trade(day, decided, market, index_value)
         cost = self.account._portfolio.total_cost - paid
+        watched = None
+        if self.watch is not None and decided is not None:
+            watched = self._watched(targets[self.watch], decided, account_before, market)
         with localcontext() as context:
             context.prec = _PRECISION
             # 포트폴리오마다의 모의 계좌의 비용을 맡긴 금액에 맞춰 더한 것이 지우기 전의 비용이다.
@@ -776,7 +817,30 @@ class _Engine:
             weights=MappingProxyType(dict(self.weights)),
             cash_weight=1 - sum(self.weights.values(), Decimal(0)),
             decided=allocated,
+            watched=watched,
         )
+
+    def _watched(
+        self, target: "_Target", decided: _Decided, equity: Decimal, market: _OpenMarket
+    ) -> tuple[Decimal, Decimal]:
+        """고른 포트폴리오가 바란 금액과, 배분 직후 모자란 금액 가운데 그 포트폴리오의 몫(Portfolio.md 12.1).
+
+        금액은 배분하기 앞(전날 장 마감)의 계좌 금액으로 잰다. 함께 고른 종목의 모자람은 목표에 든 몫대로 나눈다.
+        """
+        portfolio = self.account._portfolio
+        wanted = missing = Decimal(0)
+        with localcontext() as context:
+            context.prec = _PRECISION
+            for item, weight in target.weights.items():
+                own = self.weights[self.watch] * weight * equity  # type: ignore[index]
+                goal = decided.target.weights.get(item, Decimal(0)) * equity
+                if own <= 0 or goal <= 0:
+                    continue
+                quantity = portfolio.holdings.get(item, 0)
+                held = quantity * market.opens.get(item, portfolio.mark_of(item)) if quantity else Decimal(0)
+                wanted += own
+                missing += max(Decimal(0), goal - held) * min(own / goal, Decimal(1))
+        return wanted, missing
 
     def _lines(self, name: str, past: PastMarketData) -> tuple[Mapping[str, Any], ...]:
         result = self._portfolio_result(name)

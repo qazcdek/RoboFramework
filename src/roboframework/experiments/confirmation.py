@@ -42,6 +42,8 @@ _KEYS = frozenset(
         "error",
     }
 )
+# 시도 33을 함께 잰 기록에만 있다. 옛 기록은 이 키가 없다.
+_OPTIONAL_KEYS = frozenset({"incumbent"})
 
 
 class ConfirmationAlreadyUsedError(Exception):
@@ -56,6 +58,12 @@ class ConfirmationLimitError(Exception):
 
     @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
     """
+
+
+# 두 층의 확인이 끝난 표시와, 믿는 회차가 적는 기록. 장부의 폴더에 함께 있지만 확인이 아니다.
+# @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
+TRADE_GATE_FILE = "trade_gate.json"
+_TRADE_ROUNDS_FILE = "trade_rounds.jsonl"
 
 
 def candidate_id(experiment_ids: Sequence[str]) -> str:
@@ -93,6 +101,7 @@ class ConfirmationAttempt:
     passed: bool | None = None
     gates: Any = None
     error: str | None = None
+    incumbent: Any = None
 
     def __post_init__(self) -> None:
         _require_hex(self.candidate_id, "candidate_id")
@@ -108,6 +117,7 @@ class ConfirmationAttempt:
         require_aware(self.started_at, "started_at")
         _require_json(self.early_data, "early_data")
         _require_json(self.gates, "gates")
+        _require_json(self.incumbent, "incumbent")
         if self.passed is not None and not isinstance(self.passed, bool):
             raise TypeError(f"passed must be bool, got {type(self.passed).__name__}")
         if self.error is not None and not isinstance(self.error, str):
@@ -128,8 +138,8 @@ class ConfirmationAttempt:
         return self.passed is not None or self.error is not None
 
     def to_document(self) -> dict[str, object]:
-        """파일에 적는 JSON 값."""
-        return {
+        """파일에 적는 JSON 값. 시도 33이 없으면 incumbent 키를 넣지 않는다(옛 기록과 같은 모양)."""
+        document: dict[str, object] = {
             "format": _FORMAT,
             "format_version": _FORMAT_VERSION,
             "candidate_id": self.candidate_id,
@@ -143,11 +153,14 @@ class ConfirmationAttempt:
             "gates": self.gates,
             "error": self.error,
         }
+        if self.incumbent is not None:
+            document["incumbent"] = self.incumbent
+        return document
 
     @classmethod
     def from_document(cls, document: object) -> "ConfirmationAttempt":
         """to_document의 값을 되돌린다. 모르는 키, 빠진 키, 틀린 값은 ValueError나 TypeError다."""
-        if not isinstance(document, dict) or document.keys() != _KEYS:
+        if not isinstance(document, dict) or not _KEYS <= document.keys() <= _KEYS | _OPTIONAL_KEYS:
             raise ValueError("confirmation record must have exactly the known keys")
         if document["format"] != _FORMAT or document["format_version"] != _FORMAT_VERSION:
             raise ValueError("unknown confirmation record format")
@@ -165,6 +178,7 @@ class ConfirmationAttempt:
             passed=document["passed"],
             gates=document["gates"],
             error=document["error"],
+            incumbent=document.get("incumbent"),
         )
 
 
@@ -179,6 +193,11 @@ class ConfirmationLedger:
             raise TypeError(f"criteria must be AcceptanceCriteria, got {type(criteria).__name__}")
         self._directory = Path(directory)
         self._criteria = criteria
+
+    @property
+    def directory(self) -> Path:
+        """장부의 폴더."""
+        return self._directory
 
     def begin(self, attempt: ConfirmationAttempt) -> None:
         """돌리기 전에 적는다. 같은 후보가 있거나 한도를 다 썼거나 장부가 깨졌으면 거부한다."""
@@ -195,6 +214,21 @@ class ConfirmationLedger:
         """적지 않고, 지금 begin하면 거부될지만 본다. 오래 걸리는 준비 앞에서 쓴다."""
         if self._directory.is_dir():
             self._require_room(attempt)
+
+    def require_known_files(self) -> None:
+        """폴더에 장부의 기록, 잠금 파일, 강화학습의 표시와 회차 기록, 수익 폴더(안에는 기록 이름의 JSON만) 밖의 것이 있으면 ValueError."""
+        if not self._directory.is_dir():
+            return
+        for path in self._directory.iterdir():
+            if path.name in (".lock", TRADE_GATE_FILE, _TRADE_ROUNDS_FILE) and path.is_file():
+                continue
+            if path.name == "returns" and path.is_dir():
+                for item in path.iterdir():
+                    if not (item.is_file() and _is_record_name(item.name)):
+                        raise ValueError(_unknown_file(item))
+                continue
+            if not (path.is_file() and _is_record_name(path.name)):
+                raise ValueError(_unknown_file(path))
 
     def finish(self, attempt: ConfirmationAttempt) -> None:
         """시작한 기록에 결과를 적는다. 결과가 아닌 값은 시작할 때와 같아야 한다."""
@@ -245,7 +279,8 @@ class ConfirmationLedger:
             yield
 
     def _files(self) -> list[Path]:
-        return sorted(self._directory.glob("*.json"))
+        # 강화학습의 표시는 같은 폴더에 있지만 확인이 아니라 세지 않는다.
+        return sorted(path for path in self._directory.glob("*.json") if path.name != TRADE_GATE_FILE)
 
     def _path(self, candidate: str) -> Path:
         return self._directory / f"{candidate}.json"
@@ -265,6 +300,19 @@ def _read(path: Path) -> ConfirmationAttempt:
     if path.stem != attempt.candidate_id:
         raise StorageError(f"the confirmation record {path} names another candidate")
     return attempt
+
+
+def _unknown_file(path: Path) -> str:
+    if path.name.endswith(".tmp"):
+        return (
+            f"a write in the confirmation folder was interrupted and left {path}; make sure no confirm is "
+            "running, then delete it (never rename it into a record)"
+        )
+    return f"unknown file in the confirmation folder: {path}"
+
+
+def _is_record_name(name: str) -> bool:
+    return name.endswith(".json") and _HEX64.fullmatch(name[: -len(".json")]) is not None
 
 
 def _require_hex(value: object, name: str) -> None:

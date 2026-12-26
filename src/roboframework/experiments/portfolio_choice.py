@@ -14,12 +14,16 @@ from pathlib import Path
 from types import MappingProxyType
 
 from roboframework.models import (
+    PORTFOLIO_RULES_VERSION,
     CostAwareTopEqualStrategy,
     ForecastSizeWeightStrategy,
+    InverseVolatilityTopStrategy,
+    LowBetaStrategy,
     LowVolatilityStrategy,
-    PORTFOLIO_RULES_VERSION,
     MarketWideStrategy,
+    MinimumVarianceStrategy,
     PortfolioStrategy,
+    SlowTradeStrategy,
 )
 
 CHOICE_FORMAT = "roboframework.portfolio-choice"
@@ -33,6 +37,10 @@ _STRATEGIES: dict[str, tuple[type[PortfolioStrategy], dict[str, type]]] = {
     "low_volatility": (LowVolatilityStrategy, {"slots": int}),
     "market_wide": (MarketWideStrategy, {}),
     "forecast_size": (ForecastSizeWeightStrategy, {"slots": int, "cap": Decimal}),
+    "top_inverse_volatility": (InverseVolatilityTopStrategy, {"slots": int, "cap": Decimal}),
+    "low_beta": (LowBetaStrategy, {"slots": int}),
+    "slow_trade": (SlowTradeStrategy, {"slots": int, "cap": Decimal}),
+    "min_variance": (MinimumVarianceStrategy, {"floor": Decimal, "cap": Decimal}),
 }
 
 

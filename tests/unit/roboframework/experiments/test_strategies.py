@@ -222,6 +222,32 @@ def test_choice_file(tmp_path: Path) -> None:
             PortfolioChoice.from_document(document | change)
 
 
+def test_first_candidate_strategies_have_names() -> None:
+    """2층의 첫 후보 A(top_inverse_volatility), G(low_beta), C(slow_trade), D(min_variance)를 이름으로 부른다. 지금 이름 넷은 그대로다.
+
+    @doc: knowledge/semantic/design/Experiments.md#53-전략-견주기
+    """
+    inverse = PortfolioChoice(strategy="top_inverse_volatility", parameters={"slots": 10, "cap": "0.2"})
+    assert inverse.build(5).manifest.name == "top-10-inverse-volatility-cap-20-5d-kr"
+    beta = PortfolioChoice(strategy="low_beta", parameters={"slots": 10})
+    assert beta.build(5).manifest.features == ("beta_kospi200_252d",)
+    assert TOP.build(5).manifest.name == CostAwareTopEqualStrategy(slots=3, horizon_days=5).manifest.name
+    slow = PortfolioChoice(strategy="slow_trade", parameters={"slots": 10, "cap": "0.2"})
+    assert slow.build(5).manifest.name == "slow-trade-10-cap-20-5d-kr"
+    with pytest.raises(ValueError):
+        PortfolioChoice(strategy="low_beta", parameters={"cap": "0.2"})
+    # 후보 D(min_variance): 하한과 상한을 글로 받고, 252일의 일수익률 흐름을 밝힌다.
+    variance = PortfolioChoice(strategy="min_variance", parameters={"floor": "0.105", "cap": "0.25"})
+    built = variance.build(5)
+    assert built.manifest.name == "min-variance-floor-10_5-cap-25-5d-kr"
+    assert built.manifest.features == ("return_path_252d",)
+    assert PortfolioChoice.from_document(variance.to_document()) == variance
+    with pytest.raises(ValueError):
+        PortfolioChoice(strategy="min_variance", parameters={"slots": 10})
+    with pytest.raises(ValueError):
+        PortfolioChoice(strategy="min_variance", parameters={"floor": "0.3", "cap": "0.25"})
+
+
 def test_command(
     make: Callable,
     experiment: Callable,

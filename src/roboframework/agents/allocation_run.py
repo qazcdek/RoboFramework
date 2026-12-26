@@ -36,6 +36,12 @@ ALLOCATION_RESULT_FIELDS = ("kind", "allocation", "status", "quarter", "setting_
 # `allocate`가 바퀴 사이에서 멈췄을 때 낼 종료 코드(experiments에 바람, `--stop-at`).
 # @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
 EXIT_PAUSED = 3
+# `allocate`가 시도로 적기 앞에 거절했을 때의 종료 코드(S64의 표시가 없음, 읽기 검사).
+# @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+EXIT_REFUSED = 2
+# 닫지 않고 이번 회차만 쉬는 까닭: S64의 표시를 읽지 못했다(trade_phase의 까닭과 같은 이름).
+# @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+GATE_BROKEN = "gate_broken"
 _RECORD_MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -68,7 +74,8 @@ def allocation_refusal(proposal: Proposal, settings: AgentSettings, *, gate_dir:
     """돌리지 않고 닫는 까닭. 운용 시도 제안이 아니면 None. `trade_agent_off`(설정 `[enable] trade_agent`가 끔. 끈
     동안 실행기는 운용 시도를 보지 않으므로 켜 둔 동안 started였던 것에만 씀), `not_allocation`(파일의 모양), `not_a_setting`(지금의 읽기
     함수가 받지 않음), `too_long`(끝날 어림 40시간 넘음), `before_training`(`grpo`인데 S64의 때가 학습을 허락하지 않음:
-    표시가 없거나 깨짐, 두 층이 통과하지 않음, 표의 ID가 들지 않음).
+    표시가 없음, 두 층이 통과하지 않음, 표의 ID가 들지 않음). GATE_BROKEN은 `grpo`인데 표시를 읽지 못한 것이다: 없는
+    것과 달리 닫지 않고 이번 회차만 쉰다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
     """
@@ -99,9 +106,10 @@ def allocation_refusal(proposal: Proposal, settings: AgentSettings, *, gate_dir:
     if estimate_hours(document) > MAX_HOURS:
         return "too_long"
     if document.get("rule") == "grpo":
-        phase, _ = trade_phase(enabled=True, gate_path=gate_file(gate_dir, agents_root, others),
-                               table_finished_on=None,
-                               now=now)
+        phase, skipped = trade_phase(enabled=True, gate_path=gate_file(gate_dir, agents_root, others),
+                                     table_finished_on=None, now=now)
+        if skipped == GATE_BROKEN:
+            return GATE_BROKEN
         if not training_allowed(phase):
             return "before_training"
     return None
@@ -142,9 +150,10 @@ def allocation_fits(window: Window | None, moment: dt.datetime, proposal: Propos
 
 def allocation_command(proposal: Proposal, file: Path, *, prediction: int, journal_dir: Path, settings_file: Path,
                        data_dir: Path, allocation_dir: Path, screening_dir: Path, reason: str,
-                       stop_at: dt.datetime | None) -> list[str]:
+                       stop_at: dt.datetime | None, trade_gate_dir: Path | None) -> list[str]:
     """부를 명령 `python -m roboframework.experiments allocate <예측 번호> <설정 파일> …`. 인자는 코드가 정한다(홀드아웃,
-    확인, 장치는 없다). stop_at은 `grpo`일 때 바퀴 사이에서 멈출 시각이다(`--stop-at`, experiments가 받으면 씀).
+    확인, 장치는 없다). stop_at은 `grpo`일 때 바퀴 사이에서 멈출 시각이다(`--stop-at`). trade_gate_dir는
+    `grpo`일 때 S64 표시의 폴더다(`--trade-gate-dir`. 환경으로는 넘기지 않으므로 없으면 명령이 거절한다).
 
     @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
     """
@@ -154,6 +163,8 @@ def allocation_command(proposal: Proposal, file: Path, *, prediction: int, journ
             "--reason", reason, "--proposed-by", proposal.proposed_by]
     if stop_at is not None:
         argv += ["--stop-at", stop_at.isoformat()]
+    if trade_gate_dir is not None:
+        argv += ["--trade-gate-dir", str(trade_gate_dir)]
     return argv
 
 
@@ -226,6 +237,10 @@ class AllocationGuard:
         return allocation_refusal(proposal, self.settings, gate_dir=self.gate_dir, agents_root=self.agents_root,
                                   now=self.now(), others=self.others)
 
+    def can_pick(self, proposal: Proposal) -> bool:
+        """새 운용 시도를 이번 회차에 골라도 되나: 표시를 읽지 못한 것이 아니고 월 재학습이 잠금을 쥐지 않음."""
+        return self.refusal(proposal) != GATE_BROKEN and self.retrain_free()
+
     def retrain_free(self) -> bool:
         """월 재학습이 잠금을 쥐고 있지 않은가(쥐어 보고 곧 놓음. 고를 때 쓴다)."""
         if self._lock is not None:
@@ -259,7 +274,7 @@ class AllocationGuard:
 
 def close_refused(queue: ProposalQueue, guard: AllocationGuard, moment: dt.datetime) -> list[ExecuteOutcome]:
     """표시가 없는 운용 시도 제안 가운데 돌리지 않을 것(allocation_refusal)을 refused로 닫는다(started를 쓰기 전이라
-    한 주의 셈에 들지 않음). 닫은 것.
+    한 주의 셈에 들지 않음). GATE_BROKEN이면 표시를 쓰지 않고 `skipped`로만 알린다. 다룬 것.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
     """
@@ -268,7 +283,9 @@ def close_refused(queue: ProposalQueue, guard: AllocationGuard, moment: dt.datet
         if item.mark is not None or item.proposal is None or item.proposal.kind is not ProposalKind.ALLOCATION:
             continue
         reason = guard.refusal(item.proposal)
-        if reason is not None:
+        if reason == GATE_BROKEN:
+            closed.append(ExecuteOutcome(item.agent, item.number, "skipped", reason))
+        elif reason is not None:
             queue.write_mark(item.agent, item.number, MarkState.REFUSED, at=moment, reason=reason,
                              kind=str(item.proposal.kind))
             closed.append(ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, reason))

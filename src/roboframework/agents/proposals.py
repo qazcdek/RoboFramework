@@ -554,9 +554,21 @@ class ProposalFailed(Exception):
     """
 
 
+class ProposalRefused(Exception):
+    """executor가 내는 예외: S64의 표시가 허락하지 않아 배우지 않았다(실행기나 명령이 봄). 시도 수(`attempts`)를 늘리지 않고 refused로
+    닫는다. recorded(멈춘 기록이 있던 시도)면 돌았던 것이라 한 주의 셈에 남긴다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+
+    def __init__(self, reason: str, *, recorded: bool) -> None:
+        super().__init__(reason)
+        self.recorded = recorded
+
+
 class ProposalPaused(Exception):
-    """executor가 내는 예외: 운용 시도(GRPO)를 창의 끝에서 바퀴 사이에 멈췄거나, 월 재학습이 잠금을 쥐어 이번에는
-    부르지 않았다. 표시를 started로 두고 시도 수(`attempts`)를 늘리지 않는다. 멈춘 것(counted 참)은 멈춘 수(`pauses`)를
+    """executor가 내는 예외: 운용 시도(GRPO)를 창의 끝에서 바퀴 사이에 멈췄거나, 월 재학습이 잠금을 쥐었거나 S64의
+    표시를 읽지 못해 이번에는 부르지 않았다. 표시를 started로 두고 시도 수(`attempts`)를 늘리지 않는다. 멈춘 것(counted 참)은 멈춘 수(`pauses`)를
     늘리고, 부르지 않은 것(counted 거짓)은 늘리지 않는다. 다음 창에 같은 명령으로 잇는다. MAX_PAUSES를 넘으면
     failed로 닫는다.
 
@@ -765,6 +777,10 @@ class ProposalRunner:
             self._queue.write_mark(item.agent, item.number, MarkState.STARTED, at=moment, reason=reason,
                                    attempts=int(mark.get("attempts", 0)), **keep)
             return ExecuteOutcome(item.agent, item.number, "paused", reason)
+        except ProposalRefused as error:
+            self._queue.write_mark(item.agent, item.number, MarkState.REFUSED, at=moment, reason=str(error),
+                                   attempts=int(mark.get("attempts", 0)), was_started=error.recorded, **keep)
+            return ExecuteOutcome(item.agent, item.number, MarkState.REFUSED, str(error))
         except ProposalFailed as error:
             self._queue.write_mark(item.agent, item.number, MarkState.FAILED, at=moment,
                                    reason=str(error)[:200] or "failed",

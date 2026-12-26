@@ -18,6 +18,7 @@ from roboframework.backtest import (
     StoredDailyMarketData,
     require_stored_indexes,
 )
+from roboframework.backtest.external import require_stored_external
 from roboframework.experiments import (
     AttemptStatus,
     ExperimentJournal,
@@ -34,12 +35,15 @@ from roboframework.experiments.screening import (
     exploration_seed,
     explore,
     feature_key,
+    given_references,
     judge,
+    merge_references,
     pair_key,
     rebuild_screening,
     reference_inputs,
 )
 from roboframework.features import PairForm, PartChoice, PartKind
+from roboframework.features.fundamental_inputs import FUNDAMENTAL_INPUTS
 from roboframework.models import ReferenceAlpha, weak_pool, write_experiment
 
 NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
@@ -561,3 +565,99 @@ def test_screen_passes_the_pool_as_references(
     }
     # 새 알파와 그 쌍만 더 센다. 비교용 알파는 세지 않는다.
     assert journal.tested_count() == 35 + 1 + 4 * 3
+
+
+FLOW = PartChoice("formula", {"text": "sum(foreign_net,5)/sum(delay(volume,1),5)"})
+
+
+def test_given_references_are_measured_but_do_not_judge_the_pool(
+    make: Callable, tmp_path: Path, short: ResearchSettings, screening_result: Callable
+) -> None:
+    """부르는 쪽이 준 알파(다른 요청의 알파, 기본 통계량)는 겹침만 재고 M과 풀의 판정에 들지 않는다.
+    풀의 비교용 알파와 이름이 같거나 이 요청의 후보인 것은 더하지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    volume = PartChoice("trading_value", {"days": 7})
+    volatility = PartChoice("volatility", {"days": 60})
+    given = given_references([SHORT, volume, SHORT], 5)
+    assert [item["name"] for item in given] == ["return_4d_skip_1d", "trading_value_7d"]
+    assert given[0] == {
+        "name": "return_4d_skip_1d",
+        "key": feature_key(SHORT, 5),
+        "screening": None,
+        "columns": ["return_4d_skip_1d"],
+        "form": None,
+        "features": [{"name": "momentum", "params": dict(SHORT.params)}],
+        "given": True,
+    }
+    with pytest.raises(ValueError, match="one number per stock"):
+        given_references([PartChoice("universe_return", {"days": 20})], 5)
+    with pytest.raises(TypeError):
+        given_references(["momentum"], 5)
+    request = ScreeningRequest(alphas=(MOMENTUM,), target=FIVE, make_pairs=False)
+    pool = [{"name": "trading_value_7d", "screening": 1}]
+    merged = merge_references(pool, [*given, *given_references([MOMENTUM, volatility], 5)], request)
+    # 풀의 것이 먼저이고, 풀과 같은 이름(trading_value_7d), 후보(9d)와 기본 지표(변동성)는 빠진다.
+    assert [item["name"] for item in merged] == ["trading_value_7d", "return_4d_skip_1d"]
+    assert merged[0] == pool[0]
+
+    # 실제 검사: 준 알파와의 상관이 결과에 남고 M은 후보만 센다.
+    attempt = make().screen(request, reason="r", proposed_by="u", references=[SHORT, volatility])
+    assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
+    assert attempt.references == (json.loads(json.dumps(given[0])),)
+    (measured,) = attempt.result["references"]
+    assert measured["name"] == "return_4d_skip_1d" and measured["is_computed"]
+    journal = ScreeningJournal(tmp_path / "screenings")
+    assert journal.tested_count() == len(request.candidates())
+    plain = ScreeningJournal(tmp_path / "plain")
+    plain.begin(request, short, NOW, reason="r", proposed_by="u")
+    assert plain.tested_count() == journal.tested_count()
+
+    # 풀의 판정: 후보 9d가 준 알파와 값이 같아도(|ρ| = 1) 풀에 든다. 풀에서 온 비교용 알파였다면 빠진다.
+    result = screening_result({"return_9d_skip_1d": (3.0, (0.01, 0.02))})
+    result["references"] = [_reference("return_4d_skip_1d", {"return_9d_skip_1d": 1.0})]
+    for folder, references, pooled in (("given", [given[0]], ["return_9d_skip_1d"]), ("pooled", [given[0] | {"given": False}], [])):
+        book = ScreeningJournal(tmp_path / folder)
+        number = book.begin(request, short, NOW, reason="r", proposed_by="u", references=references)
+        book.finish(number, finished_at=NOW, seconds=1.0, result=result)
+        assert book.explore(number, 0.0, NOW)["pool"] == pooled
+
+
+def test_missing_external_data_is_found_before_counting(
+    data_dir: Path, short: ResearchSettings, tmp_path: Path
+) -> None:
+    """시세 밖의 입력을 읽는 알파인데 그 자료를 모은 적이 없으면 검사 번호를 받기 전에 거부한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    asked: list[tuple[str, ...]] = []
+
+    def build(require: Callable | None) -> ExperimentRunner:
+        return ExperimentRunner(
+            journal=ExperimentJournal(tmp_path / "journal"),
+            settings=short,
+            load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)),
+            clock=lambda: NOW,
+            screenings=ScreeningJournal(tmp_path / "screenings"),
+            require_external=require,
+        )
+
+    runner = build(functools.partial(require_stored_external, data_dir))
+    with pytest.raises(ValueError, match="no .* data is stored"):
+        runner.screen(ScreeningRequest(alphas=(FLOW,), target=FIVE), reason="r", proposed_by="u")
+    assert ScreeningJournal(tmp_path / "screenings").count() == 0
+    with pytest.raises(ValueError, match="not read yet"):
+        require_stored_external(data_dir, [sorted(FUNDAMENTAL_INPUTS)[0]])
+    with pytest.raises(ValueError, match="unknown external inputs"):
+        require_stored_external(data_dir, ["nothing"])
+    # 그 입력을 읽지 않는 검사는 묻지 않는다. 준 비교용 알파가 읽는 것도 묻지 않는다(그 알파만 계산하지 못한다).
+    recording = build(lambda names: asked.append(tuple(names)))
+    attempt = recording.screen(
+        ScreeningRequest(alphas=(MOMENTUM,), target=FIVE, make_pairs=False),
+        reason="r", proposed_by="u", references=[FLOW],
+    )  # fmt: skip
+    assert asked == []
+    assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
+    (measured,) = attempt.result["references"]
+    assert not measured["is_computed"] and list(measured["errors"].values())[0].startswith("ValueError")

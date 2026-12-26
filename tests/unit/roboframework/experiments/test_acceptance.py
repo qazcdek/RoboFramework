@@ -54,9 +54,9 @@ class TestCriteria:
     @doc: knowledge/semantic/design/Experiments.md#912-만든-바탕
     """
 
-    def test_the_defaults_are_version_2_with_the_user_answers(self) -> None:
+    def test_the_defaults_are_version_3_with_the_user_answers(self) -> None:
         assert CRITERIA.to_document() == {
-            "version": 2,
+            "version": 3,
             "min_validation_days": 504,
             "choosing_m": 0.5,
             "confirmation_m": 1.645,
@@ -70,10 +70,13 @@ class TestCriteria:
             "confirmations_per_quarter": 3,
             "confirmations_total": 10,
             "quarter_days": 63,
+            "min_confirmation_days": 650,
+            "min_value_stocks": 100,
+            "value_day_share": 0.95,
         }
 
     def test_a_user_answer_changes_one_field(self) -> None:
-        strict = replace(CRITERIA, version=3, confirmation_m=2.576)
+        strict = replace(CRITERIA, version=4, confirmation_m=2.576)
         gate = confirmation_gate(
             sharpe=1.0, m=2.0, quarter_share=0.6, yearly_t={2016: 1.0}, beats_references=True,
             delisting_ok=True, criteria=strict,
@@ -91,11 +94,22 @@ class TestCriteria:
             ({"quarter_share": 1.5}, ValueError),
             ({"confirmations_per_quarter": 11}, ValueError),
             ({"quarter_days": 0}, ValueError),
+            ({"min_value_stocks": 0}, ValueError),
+            ({"value_day_share": 1.5}, ValueError),
         ],
     )
     def test_wrong_values_are_rejected(self, changes: dict, error: type) -> None:
         with pytest.raises(error):
             AcceptanceCriteria(**changes)
+
+    def test_a_required_year_without_ic_is_not_passed(self) -> None:
+        arguments = {
+            "sharpe": 1.0, "m": 2.0, "quarter_share": 0.6, "yearly_t": {2017: 1.0, 2019: 1.0},
+            "beats_references": True, "delisting_ok": True,
+        }  # fmt: skip
+        assert confirmation_gate(**arguments).passed
+        gate = confirmation_gate(**arguments, required_years=(2017, 2018, 2019))
+        assert not gate.passed and gate.failures == ("years without IC: [2018]",)
 
 
 class TestGateValues:

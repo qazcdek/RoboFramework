@@ -21,22 +21,51 @@ from roboframework.backtest import (
     HoldoutAlreadyUsedError,
     HoldoutLimitError,
     MissingIndexError,
+    PastMarketData,
     ResearchSettings,
     StoredDailyMarketData,
     check_early_days,
     compare_predictions,
     require_stored_indexes,
+    split_holdout,
 )
-from roboframework.features import PartKind, find_part
+from roboframework.backtest.external import require_stored_external
+from roboframework.features import PartChoice, PartKind, StockFeature, find_part
 from roboframework.market import Market
-from roboframework.models import DeviceError, experiment_from_json, read_experiment
+from roboframework.models import (
+    DeviceError,
+    experiment_from_json,
+    load_experiment_model,
+    read_experiment,
+)
 from roboframework.models.calibration import EVIDENCE
-from roboframework.storage import IndexCloseStore, StorageError
+from roboframework.storage import IndexCloseStore, StorageError, read_backfill_status
 
 from .allocation import read_setting, view_allocation
 from .allocation_diagnosis import DiagnosisRequest, run_diagnosis, summarize_folder
 from .catalog import CatalogSources, current_models, list_attempts, show_attempt
+from .choosing import DEFAULT_REFERENCE, choosing_report
 from .combination import load_members
+from .confirmation import ConfirmationAlreadyUsedError, ConfirmationLimitError
+from .confirmation_run import (
+    CONFIRMATION_FIRST_DAY,
+    ConfirmationDataError,
+    ConfirmationRunError,
+    ConfirmationRunner,
+    confirmation_candidate,
+    require_merged,
+    require_not_confirmed,
+)
+from .gate1 import (
+    MORE_SEEDS,
+    REMEASURES,
+    feature_correlations,
+    fill_gate1,
+    journal_features,
+    read_feature_correlations,
+    remeasure,
+    write_feature_correlations,
+)
 from .homework import (
     HomeworkBook,
     HomeworkPlan,
@@ -62,7 +91,12 @@ from .screening import (
 )
 from .summary import summarize_agreement
 from .targets import RefusalReason, TargetsBook, TargetsRefused, make_daily_targets
+from .trade_gate import TRADE_GATE_DIR_VARIABLE, require_trade_gate
 from .trading_days import MARKET_HOLIDAYS_VARIABLE, MarketHolidays, read_market_holidays
+
+
+# --stop-at으로 멈춘 운용 시도. 기록은 끝나지 않았고 같은 명령으로 이어진다.
+_PAUSED = 3
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
@@ -78,6 +112,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         return _summarize_diagnosis(options)
     if options.command == "catalog":
         return _catalog(options)
+    if options.command == "confirm":
+        return _confirm(options)
     try:
         settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
         journal = ExperimentJournal(options.journal_dir)
@@ -114,6 +150,12 @@ def main(arguments: Sequence[str] | None = None) -> int:
         if options.command == "screenings":
             _print(_screenings(screenings, options.number, options.explore_rate))
             return 0
+        if options.command == "choosing-values":
+            return _choosing_values(options, settings, journal)
+        if options.command == "gate1-common":
+            return _gate1_common(options, settings, journal)
+        if options.command == "remeasure":
+            return _remeasure(options, settings, journal)
         if options.command == "compare-predictions":
             _print(_compare_predictions(journal, options.numbers, settings))
             return 0
@@ -127,6 +169,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             setting = read_setting(options.setting)
         elif options.command == "screen":
             request = read_request(options.request)
+            references = _screen_references(options)
         elif options.command not in ("combine", "allocate"):
             proposal = Proposal(
                 experiment=read_experiment(options.experiment),
@@ -143,24 +186,34 @@ def main(arguments: Sequence[str] | None = None) -> int:
         load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
         screenings=screenings,
         require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
+        require_external=functools.partial(require_stored_external, options.data_dir),
         allocations=allocations,
     )
     try:
         if options.command == "compare-calibration":
             return _compare_calibration(runner, proposal)
         if options.command == "screen":
-            found = runner.screen(request, reason=options.reason, proposed_by=options.proposed_by)
+            found = runner.screen(
+                request, reason=options.reason, proposed_by=options.proposed_by, references=references
+            )
             _print(_screening_json(found, screenings, options.explore_rate))
             return 0 if found.status is AttemptStatus.SUCCEEDED else 1
         if options.command == "allocate":
             attempt = runner.allocate(
-                options.number, setting, reason=options.reason, proposed_by=options.proposed_by
+                options.number,
+                setting,
+                reason=options.reason,
+                proposed_by=options.proposed_by,
+                stop_at=options.stop_at,
+                before_training=_training_check(options),
             )
             count = allocations.count()
             _print(
                 _to_json(attempt)
                 | {"allocation_count": count, "deflated": view_allocation(attempt, count)}
             )
+            if attempt.status is AttemptStatus.UNFINISHED:
+                return _PAUSED
             return 0 if attempt.status is AttemptStatus.SUCCEEDED else 1
         if options.command == "compare-strategies":
             attempts = runner.compare_strategies(
@@ -215,6 +268,26 @@ def _compare_calibration(runner: ExperimentRunner, proposal: Proposal) -> int:
         }
     )
     return 1 if found.t_value is None else 0
+
+
+def _training_check(options: argparse.Namespace) -> Callable[[], None]:
+    return lambda: require_trade_gate(options.trade_gate_dir or os.environ.get(TRADE_GATE_DIR_VARIABLE))
+
+
+def _trade_gate_argument(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--trade-gate-dir",
+        type=Path,
+        help="the folder of trade_gate.json (the confirmation ledger); reinforcement learning is refused without a "
+        f"pass of both layers in it (default: {TRADE_GATE_DIR_VARIABLE})",
+    )
+
+
+def _aware_time(text: str) -> datetime:
+    value = datetime.fromisoformat(text)
+    if value.tzinfo is None:
+        raise argparse.ArgumentTypeError(f"the time needs an offset such as +09:00, got {text!r}")
+    return value
 
 
 def _refuse_early(command: argparse.ArgumentParser) -> None:
@@ -275,6 +348,20 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     )
     screen.add_argument("request", type=Path)
     screen.add_argument("--explore-rate", type=float, default=0.05)
+    screen.add_argument(
+        "--reference-request",
+        type=Path,
+        action="append",
+        default=[],
+        help="another screening file whose alphas are only compared with the candidates (repeatable)",
+    )
+    screen.add_argument(
+        "--reference-experiment",
+        type=Path,
+        action="append",
+        default=[],
+        help="an experiment file whose per-stock features are only compared with the candidates (repeatable)",
+    )
     _refuse_early(screen)
     shown = commands.add_parser(
         "screenings", parents=[common], help="show the screenings and the number of candidates"
@@ -299,6 +386,13 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     )
     allocate.add_argument("number", type=int)
     allocate.add_argument("setting", type=Path)
+    _trade_gate_argument(allocate)
+    allocate.add_argument(
+        "--stop-at",
+        type=_aware_time,
+        help="stop a GRPO trial before a round or a test that would not end by this time (ISO 8601 with an "
+        "offset); exit code 3, the same command continues it",
+    )
     commands.add_parser(
         "allocations",
         parents=[common, allocation],
@@ -330,6 +424,7 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         tested.add_argument("number", type=int)
         tested.add_argument("--data-dir", type=Path, required=True)
         tested.add_argument("--holdout-dir", type=Path, required=True)
+        _trade_gate_argument(tested)
         tested.add_argument("--policy-dir", type=Path)
         tested.add_argument("--seed-count", type=int, default=DEFAULT_SEED_COUNT)
         tested.add_argument("--early-start", type=date.fromisoformat)
@@ -341,6 +436,39 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
             tested.add_argument(
                 "--early-only", action="store_true", help="run only the early test (the holdout is not used)"
             )
+    chosen = commands.add_parser(
+        "choosing-values",
+        parents=[common, numbers],
+        help="recompute the first gate and the excess return correlations of some attempts (not counted)",
+    )
+    chosen.add_argument("--data-dir", type=Path, required=True)
+    chosen.add_argument("--reference", type=int, default=DEFAULT_REFERENCE, help="the attempt everyone is compared with")
+    common_values = commands.add_parser(
+        "gate1-common",
+        parents=[common, numbers],
+        help="write the common gate values (last 504 days) and feature correlations of finished attempts (not counted)",
+    )
+    common_values.add_argument("--data-dir", type=Path, required=True)
+    again = commands.add_parser(
+        "remeasure",
+        parents=[common],
+        help="measure one more thing about a finished attempt and add it to the attempt (not counted)",
+    )
+    again.add_argument("what", choices=REMEASURES)
+    again.add_argument("number", type=int)
+    again.add_argument("--data-dir", type=Path, required=True)
+    again.add_argument("--seeds", type=int, default=MORE_SEEDS, help="how many new fill seeds fill_seeds runs")
+    confirm = commands.add_parser(
+        "confirm", help="confirm one saved model on 2016-2020 once and record it (gates 2 and 3, counted)"
+    )
+    confirm.add_argument("model", type=Path)
+    confirm.add_argument("--settings", type=Path, required=True)
+    confirm.add_argument("--data-dir", type=Path, required=True)
+    confirm.add_argument("--confirmation-dir", type=Path, required=True)
+    confirm.add_argument("--new-ledger", action="store_true", help="create the confirmation folder if it is missing")
+    confirm.add_argument("--incumbent", type=Path, help="the saved model of attempt 33, run with the same policy")
+    confirm.add_argument("--journal-dir", type=Path, help="the attempt journal that has attempt 33 (with --incumbent)")
+    confirm.add_argument("--alpha-samples", type=Path, help="JSON: statistic column name -> [first, last] sample day")
     catalog = commands.add_parser("catalog", help="read the attempts for the model management screen (read only)")
     catalog.add_argument("view", choices=("list", "show", "current"))
     catalog.add_argument("number", type=int, nargs="?")
@@ -474,11 +602,122 @@ def _policy(
             models_dir=options.models_dir,
             deploy=options.command == "deploy-policy",
             rounds=getattr(options, "rounds", None),
+            before_training=_training_check(options),
         )
     except (HoldoutAlreadyUsedError, HoldoutLimitError, StorageError, ValueError) as error:
         return _fail(error)
     _print(found)
     return 0
+
+
+def _choosing_values(options: argparse.Namespace, settings: ResearchSettings, journal: ExperimentJournal) -> int:
+    today = datetime.now(Market.KR.timezone).date()
+    try:
+        data = StoredDailyMarketData(options.data_dir, end=today)
+        open_end = split_holdout(data.trading_days(), as_of=today, gap_days=settings.gap_days).open_end
+        report = choosing_report(
+            journal, options.numbers, data, settings, open_end=open_end, reference=options.reference
+        )
+    except (OSError, StorageError, ValueError) as error:
+        return _fail(error)
+    _print(report)
+    return 0
+
+
+def _open_data(options: argparse.Namespace, settings: ResearchSettings) -> tuple[StoredDailyMarketData, date]:
+    today = datetime.now(Market.KR.timezone).date()
+    data = StoredDailyMarketData(options.data_dir, end=today)
+    return data, split_holdout(data.trading_days(), as_of=today, gap_days=settings.gap_days).open_end
+
+
+def _gate1_common(options: argparse.Namespace, settings: ResearchSettings, journal: ExperimentJournal) -> int:
+    try:
+        data, open_end = _open_data(options, settings)
+        written, missing, errors = [], [], []
+        for number in options.numbers:
+            try:
+                found = fill_gate1(journal, number, data, settings, open_end=open_end)
+            except (StorageError, ValueError) as error:
+                errors.append({"number": number, "error": str(error)})
+                continue
+            (missing if found is None else written).append(number)
+        document = feature_correlations(
+            data=PastMarketData(data, open_end),
+            features=journal_features(journal),
+            known=read_feature_correlations(journal.directory),
+        )
+        if document is not None:
+            write_feature_correlations(journal.directory, document)
+    except (OSError, StorageError, ValueError) as error:
+        return _fail(error)
+    pairs = 0 if document is None else len(document["pairs"])  # type: ignore[arg-type]
+    _print({"available": written, "not_measurable": missing, "errors": errors, "correlation_pairs_written": pairs})
+    return 1 if errors else 0
+
+
+def _remeasure(options: argparse.Namespace, settings: ResearchSettings, journal: ExperimentJournal) -> int:
+    try:
+        data, open_end = _open_data(options, settings)
+        found = remeasure(
+            journal, options.number, options.what, data, settings, open_end=open_end, seed_count=options.seeds
+        )
+    except (OSError, StorageError, ValueError) as error:
+        return _fail(error)
+    _print(found)
+    return 0
+
+
+def _confirm(options: argparse.Namespace) -> int:
+    today = datetime.now(Market.KR.timezone).date()
+    try:
+        # 이미 확인한 후보면 설정과 자료가 틀려도 먼저 그렇다고 답한다.
+        experiment = load_experiment_model(options.model).experiment
+        require_not_confirmed(options.confirmation_dir, confirmation_candidate([experiment.id]))
+        settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
+        status = read_backfill_status(options.data_dir, Market.KR)
+        require_merged(status, CONFIRMATION_FIRST_DAY)
+        incumbent_id = None
+        if options.incumbent is not None:
+            if options.journal_dir is None:
+                raise ValueError("--incumbent needs --journal-dir to check that it is attempt 33")
+            journal = ExperimentJournal(options.journal_dir)
+            if DEFAULT_REFERENCE not in {item.number for item in journal.attempts()}:
+                raise ValueError(f"the journal has no attempt {DEFAULT_REFERENCE}")
+            incumbent_id = journal.read(DEFAULT_REFERENCE).experiment_id
+        samples = None
+        if options.alpha_samples is not None:
+            content = json.loads(options.alpha_samples.read_text(encoding="utf-8"))
+            if not isinstance(content, dict):
+                raise ValueError("the alpha samples must be a JSON object")
+            samples = {
+                name: (date.fromisoformat(first), date.fromisoformat(last)) for name, (first, last) in content.items()
+            }
+        runner = ConfirmationRunner(
+            data=StoredDailyMarketData(options.data_dir, end=today),
+            settings=settings,
+            directory=options.confirmation_dir,
+            backfill_status=status,
+            load_data=functools.partial(
+                StoredDailyMarketData, options.data_dir, end=today, start=status.first_day, early_days=True
+            ),
+            alpha_samples=samples,
+            incumbent_id=incumbent_id,
+            create_ledger=options.new_ledger,
+        )
+        verdict = runner.confirm(options.model, incumbent=options.incumbent)
+    except (
+        OSError,
+        StorageError,
+        ValueError,
+        TypeError,
+        ConfirmationDataError,
+        ConfirmationRunError,
+        ConfirmationAlreadyUsedError,
+        ConfirmationLimitError,
+    ) as error:
+        return _fail(error)
+    _print(verdict.to_document())
+    return 0 if verdict.outcome == "passed" else 1
 
 
 def _catalog(options: argparse.Namespace) -> int:
@@ -679,12 +918,27 @@ def _homework(
         load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
         screenings=screenings,
         require_indexes=functools.partial(require_stored_indexes, options.data_dir, end=today),
+        require_external=functools.partial(require_stored_external, options.data_dir),
     )
     done = run_week(
         runner, book, week, journal=journal, screenings=screenings, clock=lambda: datetime.now(UTC)
     )
     _print(done.summary)
     return 0
+
+
+def _screen_references(options: argparse.Namespace) -> tuple[PartChoice, ...]:
+    """screen의 --reference-request와 --reference-experiment가 가리키는 알파. 준 차례대로다."""
+    found: list[PartChoice] = []
+    for path in options.reference_request:
+        found.extend(read_request(path).alphas)
+    for path in options.reference_experiment:
+        found.extend(
+            choice
+            for choice in read_experiment(path).computed_features
+            if isinstance(find_part(PartKind.FEATURE, choice.name), StockFeature)
+        )
+    return tuple(found)
 
 
 def _catalog_left(book: HomeworkBook, screenings: ScreeningJournal) -> int | None:

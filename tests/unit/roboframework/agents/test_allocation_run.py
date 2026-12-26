@@ -1,13 +1,19 @@
-"""제안 실행기의 운용 시도(18.11) 시험: 가짜 `allocate` 명령만 쓰고 진짜 학습은 돌리지 않는다(S64).
+"""제안 실행기의 운용 시도(18.11) 시험: 가짜 `allocate` 명령을 쓰고, 진짜 명령은 S64의 표시를
+보는 데까지만 부른다(학습의 바퀴는 돌리지 않는다).
 
 @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
 """
 
 import datetime as dt
 import fcntl
+import importlib.util
 import json
 import os
+import random
+import subprocess
+import sys
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -389,3 +395,183 @@ def test_status_counts_broken_marks(paths: AgentPaths) -> None:
     counts = agent_status(paths, AgentSettings(trade_agent=True), now=NIGHT)["trade"]["proposals"]
     assert counts == {"total": 4, "waiting": 0, "running": 1, "paused": 0, "left_for_person": 0, "pauses": 2,
                       "done": 0, "broken": 3, "refused": {}, "failed": {}, "expired": {}}
+
+
+def _small_market(folder: Path) -> None:
+    from roboframework.market import AssetClass, Bar, BarInterval, Instrument, Market
+    from roboframework.storage import (
+        AdjustedDailyBarStore,
+        AdjustedDay,
+        IndexCloseStore,
+        RawDailyBarStore,
+        SecurityGroupStore,
+    )
+
+    market = Market.KR
+    generator = random.Random(1)
+    days = [dt.date(2024, 1, 2) + dt.timedelta(days=offset) for offset in range(280)]
+    items = [Instrument(market=market, symbol=f"{number:06d}", asset_class=AssetClass.STOCK) for number in range(10)]
+    series: dict[Instrument, list[Bar]] = {}
+    for item in items:
+        price, series[item] = 100_000, []
+        for day in days:
+            price = round(price * (1 + generator.gauss(0, 0.02)))
+            series[item].append(Bar(
+                instrument=item, interval=BarInterval.DAY,
+                start=dt.datetime.combine(day, dt.time(0), tzinfo=market.timezone), open=Decimal(price),
+                high=Decimal(price), low=Decimal(price), close=Decimal(price), volume=Decimal(1000)))
+    raw = RawDailyBarStore(folder)
+    for offset, day in enumerate(days):
+        raw.replace_day(market, day, [series[item][offset] for item in items], [],
+                        listed_shares=dict.fromkeys(items, 1000))
+    AdjustedDailyBarStore(folder).replace(market, {
+        item: [AdjustedDay(day=day, bar=bar) for day, bar in zip(days, bars, strict=True)]
+        for item, bars in series.items()})
+    index = IndexCloseStore(folder)
+    index.update(market, "KOSPI", dict.fromkeys(days, Decimal(2600)))
+    index.update(market, "CD91", dict.fromkeys(days, Decimal("3.5")))
+    SecurityGroupStore(folder).update(market, {item.symbol: "ST" for item in items})
+
+
+def _prediction(places: ExecutePlaces, folder: Path) -> None:
+    # 진짜 `run`으로 작은 예측 시도 1을 만든다.
+    from roboframework.allocation import RateCostModel
+    from roboframework.backtest import ResearchSettings
+    from roboframework.features import PartChoice
+    from roboframework.models import Experiment, write_experiment
+
+    zero = Decimal(0)
+    places.settings_file.write_text(ResearchSettings(
+        cost_model=RateCostModel(buy_fee_rate=zero, sell_fee_rate=zero, sell_tax_rate=zero),
+        initial_cash=Decimal(100_000_000), gap_days=35, comparison_days=40, holding_count=3, tranche_count=2,
+        calibrated_architectures=()).to_json(), encoding="utf-8")
+    write_experiment(Experiment(
+        training_days=30, validation_days=30, universe=PartChoice("top_trading_value", {"days": 5, "size": 20}),
+        features=(PartChoice("momentum", {"days": 9, "skip_days": 1}), PartChoice("trading_value", {"days": 5})),
+        target=PartChoice("forward_return", {"horizon_days": 5}),
+        architecture=PartChoice("rank_linear_with_average", {"uses_market_trend": False})), folder / "experiment.json")
+    subprocess.run([sys.executable, "-m", "roboframework.experiments", "run", str(folder / "experiment.json"),
+                    "--data-dir", str(places.data_dir), "--journal-dir", str(places.journal_dir), "--settings",
+                    str(places.settings_file), "--reason", "base", "--proposed-by", "user"],
+                   env={"PATH": "/usr/bin"}, check=True, capture_output=True)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
+def test_real_allocate_sees_the_gate_the_executor_passes(paths: AgentPaths, places: ExecutePlaces, tmp_path: Path,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """(표의 ID가 든 것으로 바꿔) 실행기의 명령을 진짜 `allocate`에 준다. 표시가 있으면 S64의 검사를 지나 운용 시도를
+    적고, 창이 지났으므로 바퀴 앞에서 3으로 멈춘다. 부르기 바로 앞에 표시가 사라지면 2로 끝나고 제안은 `refused`다:
+    시도 수 0, 새것은 한 주의 셈에 들지 않고 멈춘 기록이 있던 것은 셈에 남는다. 표시의 폴더는 환경으로 넘기지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    from roboframework.agents import trade_round
+
+    monkeypatch.setattr(trade_round, "TABLE_IDS_READY", True)
+    _small_market(places.data_dir)
+    _prediction(places, tmp_path)
+    night = dt.datetime(2026, 1, 7, 21, 30, tzinfo=KST)  # 지난 창이라 `--stop-at`이 진짜 시계보다 앞이다.
+    gate_dir = tmp_path / "ledgers"
+    gate_dir.mkdir()
+    gate = gate_dir / TRADE_GATE_FILE
+    layer = {"passed": True, "evidence": "x"}
+    text = json.dumps({"format": "roboframework.trade-gate", "format_version": 1, "layer1": layer, "layer2": layer,
+                       "checked_at": "2026-01-05T09:00:00+09:00"})
+    codes: list[int] = []
+
+    def real(argv, env, fds, deadline, *, lose_gate: bool = False) -> ChildResult:
+        assert "ROBOFRAMEWORK_TRADE_GATE_DIR" not in env
+        if lose_gate:
+            gate.unlink()
+        done = subprocess.run(argv, env=env, pass_fds=fds, capture_output=True, text=True)
+        codes.append(done.returncode)
+        assert done.returncode != 2 or "S64" in done.stderr, done.stderr
+        return ChildResult(done.returncode, output=done.stdout)
+
+    def losing(argv, env, fds, deadline) -> ChildResult:
+        return real(argv, env, fds, deadline, lose_gate=True)
+
+    def submit(entropy: str) -> int:
+        values = {"group_size": "2", "rounds": "2", "episode_days": "10", "validation_days": "5",
+                  "validation_starts": "1", "folds": "2", "entropy": entropy}
+        return ProposalQueue(paths).submit("trade", Proposal(
+            kind=ProposalKind.ALLOCATION, file={"prediction": 1, "setting": _setting("grpo", values)},
+            reason="real", proposed_by="agent.trade", submitted_at=night - dt.timedelta(hours=1)))
+
+    queue = ProposalQueue(paths)
+    records = places.journal_dir.parent / "allocations"
+    fresh = submit("0.01")
+    gate.write_text(text)
+    _execute(paths, places, losing, moment=night, gate=gate_dir)
+    mark = queue.mark("trade", fresh)
+    assert codes == [2] and (mark["state"], mark["reason"], mark["attempts"]) == ("refused", "before_training", 0)
+    assert queue.week_usage(night).allocations == 0 and not list(records.glob("0*"))
+
+    gate.write_text(text)
+    paused = submit("0.02")
+    _execute(paths, places, real, moment=night, gate=gate_dir)
+    mark = queue.mark("trade", paused)
+    assert codes == [2, EXIT_PAUSED] and (mark["state"], mark["attempts"], mark["pauses"]) == ("started", 0, 1)
+    assert len(list(records.glob("0*"))) == 1
+
+    _execute(paths, places, losing, moment=night + dt.timedelta(hours=1), gate=gate_dir)
+    mark = queue.mark("trade", paused)
+    assert codes[2:] == [2] and (mark["state"], mark["reason"], mark["attempts"]) == ("refused", "before_training", 0)
+    assert queue.week_usage(night).allocations == 1
+
+
+@pytest.mark.parametrize("problem", ["missing", "broken", "unreadable"])
+def test_paused_training_without_a_readable_gate(paths: AgentPaths, places: ExecutePlaces, tmp_path: Path,
+                                                 monkeypatch: pytest.MonkeyPatch, problem: str) -> None:
+    """멈춰 둔 `grpo`를 이을 때 표시가 없으면 자식 없이 `refused`다(시도 수 그대로, 한 주의 셈에 남음). 표시가 깨졌거나
+    읽을 권한이 없으면 새것도 멈춘 것도 닫지 않고 쉬며 `gate_broken`으로 알리고, 학습이 없는 시도는 돌며, 표시가 돌아오면
+    다시 잇는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1811-운용-시도의-실행단계-3
+    """
+    from roboframework.agents import trade_round
+    from roboframework.agents.journal import agent_status
+
+    if problem == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads everything")
+    monkeypatch.setattr(trade_round, "TABLE_IDS_READY", True)
+    gate_dir = tmp_path / "ledgers"
+    gate_dir.mkdir()
+    gate = gate_dir / TRADE_GATE_FILE
+    layer = {"passed": True, "evidence": "x"}
+    text = json.dumps({"format": "roboframework.trade-gate", "format_version": 1, "layer1": layer, "layer2": layer,
+                       "checked_at": "2027-01-05T09:00:00+09:00"})
+    gate.write_text(text)
+    queue = ProposalQueue(paths)
+    paused = _submit(paths, _setting("grpo"))
+    fake = FakeAllocate(["pause"])
+    _execute(paths, places, fake, gate=gate_dir)
+    assert queue.mark("trade", paused)["pauses"] == 1 and len(fake.calls) == 1
+
+    fresh = _submit(paths, _setting("grpo", {"entropy": "0.02"}))
+    simple = _submit(paths, _setting())
+    later = NIGHT + dt.timedelta(hours=1)
+    if problem == "missing":
+        gate.unlink()
+    elif problem == "broken":
+        gate.write_text("{")
+    else:
+        gate_dir.chmod(0)
+    try:
+        report = _execute(paths, places, fake, moment=later, gate=gate_dir)
+        shown = agent_status(paths, AgentSettings(trade_agent=True), now=later, gate_dir=gate_dir)["trade"]
+    finally:
+        gate_dir.chmod(0o700)
+    mark = queue.mark("trade", paused)
+    assert len(fake.calls) == 2 and queue.mark("trade", simple)["state"] == MarkState.DONE
+    assert (mark["attempts"], mark["pauses"]) == (0, 1) and queue.week_usage(NIGHT).allocations == 2
+    if problem == "missing":
+        assert (mark["state"], mark["reason"]) == ("refused", "before_training")
+        assert queue.mark("trade", fresh)["state"] == MarkState.REFUSED
+        return
+    assert (mark["state"], mark["reason"]) == ("started", "paused: gate_broken")
+    assert queue.mark("trade", fresh) is None and shown["training"]["reason"] == "gate_broken"
+    assert ("skipped", "gate_broken") in {(item.state, item.reason) for item in report.outcomes if item.number == fresh}
+    gate.write_text(text)
+    _execute(paths, places, fake, moment=later, gate=gate_dir)
+    assert {queue.mark("trade", number)["state"] for number in (paused, fresh)} == {"done"}

@@ -11,12 +11,12 @@ import math
 import shutil
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from roboframework.backtest import ResearchSettings, StoredDailyMarketData
+from roboframework.backtest import ResearchSettings, StoredDailyMarketData, TrainingRound
 from roboframework.experiments import (
     AllocationSetting,
     AllocationTrial,
@@ -29,9 +29,10 @@ from roboframework.experiments import (
 )
 from roboframework.experiments.allocation import deflate, view_allocation
 from roboframework.experiments.portfolio_choice import PortfolioTrial, rules_version_of
+from roboframework.experiments import grpo
 from roboframework.experiments.grpo import read_rounds
 from roboframework.experiments.cli import main
-from roboframework.models import PORTFOLIO_RULES_VERSION, write_experiment
+from roboframework.models import PORTFOLIO_RULES_VERSION, AllocationPolicy, GrpoSettings, write_experiment
 
 NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
 PORTFOLIOS = {
@@ -312,12 +313,28 @@ def test_grpo_trains_saves_and_resumes(
         assert set(item["rewards"]) == {"grpo", "initial_policy", "equal_weight", "inverse_volatility"}
         place = tmp_path / "allocations" / "000001" / "folds" / str(item["number"])
         assert [found.number for found in read_rounds(place)] == [1, 2]
-        for name in ("policy", "latest"):
-            assert {path.name for path in (place / name).iterdir()} == {"policy.json", "weights.safetensors"}
+        files = {"policy.json", "weights.safetensors"}
+        assert {path.name for path in (place / "policy").iterdir()} == files
+        assert {path.name for path in (place / "latest").iterdir()} == files | {"training.safetensors"}
+        assert item["optimizer_restarted_at"] is None
     assert days.index(folds[1]["test"]["start"]) == days.index(folds[0]["test"]["end"]) + 1
     assert result["start"] == folds[0]["test"]["start"] and result["end"] == folds[1]["test"]["end"]
     assert set(result["baselines"]) == {"initial_policy", "equal_weight", "inverse_volatility"}
     assert all(item["reward"]["mean"] is not None for item in result["baselines"].values())
+    # 에이전트의 보기가 읽는 칸(EngineAgents.md 18.11).
+    assert [(item["start"], item["end"]) for item in result["walk_forward"]] == [
+        (item["test"]["start"], item["test"]["end"]) for item in folds
+    ]
+    equal = [item["rewards"]["grpo"]["reward"]["mean"] - item["rewards"]["equal_weight"]["reward"]["mean"] for item in folds]
+    assert [item["excess_vs_equal"] for item in result["walk_forward"]] == pytest.approx(equal)
+    rule = result["excess_rule"]
+    assert result["mean_excess"] == pytest.approx(
+        result["reward"]["mean"] - result["baselines"][rule]["reward"]["mean"]
+    )
+    assert result["excess_error"] > 0 and result["seed_spread"] is None
+    assert result["rounds_done"] == 4 and result["stopped_early"] is False and result["proposed_by"] == "user"
+    assert 0 <= result["exploration"]["entropy_end"] <= 1 and result["exploration"]["closed"] is False
+    assert result["exploration"]["width_ratio"] == pytest.approx(1, abs=0.2)
     lines = allocations.read_lines(first.number)
     assert len(lines) == result["day_count"] == 40 and lines[0]["day"] == result["start"]
     assert result["metrics"] is None and folds[0]["metrics"] and set(folds[0]["portfolios"]) == set(PORTFOLIOS)
@@ -332,6 +349,8 @@ def test_grpo_trains_saves_and_resumes(
         )
         for name in ("policy", "latest"):
             shutil.copytree(folder / name, place / name)
+        # 학습 상태를 적기 전의 시도다.
+        (place / "latest" / "training.safetensors").unlink()
         return place
 
     longer = _setting("grpo", values=values | {"rounds": "3"}, seed=5)
@@ -365,6 +384,8 @@ def test_grpo_trains_saves_and_resumes(
     assert resumed.experiment["rules_version"] == PORTFOLIO_RULES_VERSION
     folds = resumed.result["allocation"]["folds"]
     assert folds[0]["resumed_at"] == 2 and folds[0]["round_count"] == 3
+    # 옛 시도에는 Adam의 상태가 없어 새로 시작했다고 적는다.
+    assert folds[0]["optimizer_restarted_at"] == 2 and folds[1]["optimizer_restarted_at"] is None
     assert folds[1]["resumed_at"] is None
     assert [item.number for item in read_rounds(work)] == [1, 2, 3]
     # 첫 구간의 학습 구간이 모자라면 무엇이 모자란지 적고 실패한다.
@@ -373,6 +394,201 @@ def test_grpo_trains_saves_and_resumes(
         proposed_by="user",
     )  # fmt: skip
     assert short.status is AttemptStatus.FAILED and "fold 1: the training period" in short.error
+
+
+@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
+def test_grpo_pauses_between_rounds_and_ends_the_same(
+    experiment: Callable, tmp_path: Path, settings: ResearchSettings, data_dir: Path,
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """--stop-at이면 바퀴 사이에서 멈춰 3으로 끝나고, 같은 명령이 이어 가 시도 하나로 끝난다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    write_experiment(experiment(), tmp_path / "experiment.json")
+    values = {
+        "group_size": "2", "rounds": "2", "episode_days": "10", "validation_days": "5", "validation_starts": "1",
+        "folds": "2",
+    }  # fmt: skip
+    (tmp_path / "settings.json").write_text(settings.to_json(), encoding="utf-8")
+    (tmp_path / "setting.json").write_text(json.dumps(_setting("grpo", values=values).to_document()), encoding="utf-8")
+    common = [
+        "--journal-dir", str(tmp_path / "journal"), "--settings", str(tmp_path / "settings.json"),
+        "--data-dir", str(data_dir), "--reason", "멈춤", "--proposed-by", "agent.trade",
+    ]  # fmt: skip
+    monkeypatch.delenv("ROBOFRAMEWORK_TRADE_GATE_DIR", raising=False)
+    assert main(["run", str(tmp_path / "experiment.json"), *common]) == 0
+    capsys.readouterr()
+    command = ["allocate", "1", str(tmp_path / "setting.json"), *common]
+    allocations = ExperimentJournal(tmp_path / "allocations")
+    # S64의 표시가 없으면 배우지 않고 시도로 세지 않는다. 배우지 않는 규칙은 막지 않는다.
+    assert main(command) == 2
+    assert "S64" in capsys.readouterr().err and allocations.count() == 0
+    layer = {"passed": True, "evidence": "x"}
+    (tmp_path / "trade_gate.json").write_text(json.dumps({
+        "format": "roboframework.trade-gate", "format_version": 1, "layer1": layer, "layer2": layer,
+        "checked_at": "2026-01-01T00:00:00+09:00",
+    }))  # fmt: skip
+    command += ["--trade-gate-dir", str(tmp_path)]
+    # 창이 이미 닫혔으면 바퀴를 시작하지 않는다.
+    assert main([*command, "--stop-at", "2020-01-01T00:00:00+09:00"]) == 3
+    assert json.loads(capsys.readouterr().out)["status"] == "unfinished"
+    place = tmp_path / "allocations" / "000001" / "folds"
+    assert read_rounds(place / "1") == ()
+    # 시각이 넉넉하면 멈추지 않는다. 앞서 멈춘 시도를 이어 가 시도는 하나다.
+    assert main([*command, "--stop-at", "2999-01-01T00:00:00+09:00"]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found["number"] == 1 and allocations.count() == 1
+    assert allocations.read(1).result["allocation"]["rounds_done"] == 4
+    assert allocations.read(1).result["allocation"]["proposed_by"] == "agent.trade"
+    with pytest.raises(SystemExit) as stopped:
+        main([*command, "--stop-at", "2999-01-01T00:00:00"])
+    assert stopped.value.code == 2
+
+
+@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
+def test_grpo_pause_keeps_every_finished_round(
+    make: Callable, experiment: Callable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    settings: ResearchSettings, data_dir: Path,
+) -> None:  # fmt: skip
+    """다음 바퀴나 시험의 어림이 시각을 넘으면 그 앞에서 멈추며, 몇 번을 끊어도 한 번에 돌린 것과 같다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    base = make().run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
+    values = {
+        "group_size": "2", "rounds": "2", "episode_days": "10", "validation_days": "5", "validation_starts": "1",
+        "folds": "2",
+    }  # fmt: skip
+    # 새 프로세스 대신 이 프로세스에서 돌려, 지금 시각을 바퀴마다 정한다.
+    monkeypatch.setattr(ExperimentRunner, "_run_process", lambda self, work: work())
+    now = datetime(2030, 1, 1, tzinfo=UTC)
+
+    class Clock(datetime):
+        """멈춘 시계."""
+
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            return now
+
+    monkeypatch.setattr("roboframework.experiments.grpo.datetime", Clock)
+    allocations = ExperimentJournal(tmp_path / "allocations")
+    place = tmp_path / "allocations" / "000001" / "folds"
+    setting = _setting("grpo", values=values)
+    played: list[int] = []
+    plain = grpo.run_allocation
+    monkeypatch.setattr(grpo, "run_allocation", lambda **options: played.append(1) or plain(**options))
+
+    def count(fold: int) -> tuple[int, int]:
+        tests = place / str(fold) / "tests"
+        return len(read_rounds(place / str(fold))), len(list(tests.iterdir())) if tests.is_dir() else 0
+
+    seen = []
+    # 다음 걸음이 1마이크로초 안에 끝날 수는 없으므로 부를 때마다 바퀴나 시험 하나씩 나아간다.
+    while not seen or seen[-1][0] is AttemptStatus.UNFINISHED:
+        attempt = make().allocate(
+            base.number, setting, reason="멈춤", proposed_by="user", stop_at=now + timedelta(microseconds=1)
+        )
+        seen.append((attempt.status, count(1), count(2)))
+        assert len(seen) < 20
+    unfinished = AttemptStatus.UNFINISHED
+    assert seen == [
+        *[(unfinished, item, (0, 0)) for item in ((1, 0), (2, 0), (2, 1), (2, 2), (2, 3), (2, 4))],
+        *[(unfinished, (2, 4), item) for item in ((1, 0), (2, 0), (2, 1), (2, 2), (2, 3))],
+        (AttemptStatus.SUCCEEDED, (2, 4), (2, 4)),
+    ]
+    # 끝난 시험은 다시 굴리지 않았다: 구간 둘 × 규칙 넷.
+    assert len(played) == 8
+    assert allocations.count() == 1
+
+    # 멈추지 않고 한 번에 돌린 것과 정책은 바이트까지, 결과는 걸린 시간과 이은 바퀴만 빼고 같다.
+    whole = ExperimentRunner(
+        journal=ExperimentJournal(tmp_path / "journal"), settings=settings,
+        load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)), clock=lambda: NOW,
+        allocations=ExperimentJournal(tmp_path / "whole"),
+    ).allocate(base.number, setting, reason="한 번에", proposed_by="user")  # fmt: skip
+    assert whole.status is AttemptStatus.SUCCEEDED, whole.error
+    for fold in ("1", "2"):
+        for name in ("policy/weights.safetensors", "latest/weights.safetensors"):
+            other = tmp_path / "whole" / "000001" / "folds" / fold / name
+            assert (place / fold / name).read_bytes() == other.read_bytes()
+
+    def plain_result(result: object) -> object:
+        if isinstance(result, dict):
+            return {key: plain_result(value) for key, value in result.items() if key not in ("seconds", "resumed_at")}
+        return [plain_result(item) for item in result] if isinstance(result, list) else result
+
+    assert plain_result(allocations.read(1).result) == plain_result(whole.result)
+    assert allocations.read_lines(1) == ExperimentJournal(tmp_path / "whole").read_lines(1)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
+def test_a_round_cut_while_saving_is_completed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """학습 상태를 쓴 뒤 나머지를 쓰다가 죽으면, 이을 때 그 바퀴를 다시 배우지 않고 마저 쓴다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    settings = GrpoSettings(group_size=2)
+    policy = AllocationPolicy(settings, seed=3)
+
+    def turn(number: int) -> TrainingRound:
+        return TrainingRound(
+            number=number, seed=3, start=date(2024, 1, 2), end=date(2024, 2, 2), portfolios=("a", "b"),
+            decision_count=1, loss=0.1, kl=0.0, entropy=0.0, clipped_share=0.0, reward=0.0, rule_reward=0.0,
+            path_reward=0.0, validation_reward=0.0, validation_error=0.0, is_best=True, seconds=1.5,
+        )  # fmt: skip
+
+    grpo._save(tmp_path, [turn(1)], policy, is_best=True)
+    before = (tmp_path / "rounds.jsonl").read_bytes()
+    second = AllocationPolicy(settings, seed=4)
+    write = grpo.write_atomically
+    calls: list[Path] = []
+
+    def die(path: Path, writer: Callable) -> None:
+        calls.append(path)
+        if len(calls) > 1:
+            raise KeyboardInterrupt
+        write(path, writer)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(grpo, "write_atomically", die)
+        with pytest.raises(KeyboardInterrupt):
+            grpo._save(tmp_path, [turn(1), turn(2)], second, is_best=True)
+    assert (tmp_path / "rounds.jsonl").read_bytes() == before
+    resumed, history, restarted_at = grpo._resume(tmp_path, settings, 3)
+    assert [item.number for item in history] == [1, 2] and restarted_at is None
+    assert resumed.to_files() == second.to_files()
+    assert [item.number for item in read_rounds(tmp_path)] == [1, 2]
+    for name in ("policy", "latest"):
+        assert (tmp_path / name / "weights.safetensors").read_bytes() == second.to_files()["weights.safetensors"]
+
+
+def test_only_the_table_has_its_proposer_in_the_id(
+    make: Callable, experiment: Callable, tmp_path: Path
+) -> None:
+    """숨긴 표의 시도만 낸 쪽이 ID에 들어, 같은 설정이라도 서로의 결과를 바로 받지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    trial = AllocationTrial(number=1, experiment_id="a" * 64, setting=_setting(), rules_version=4)
+    # 앞의 시도의 ID는 바이트까지 그대로다.
+    expected = json.dumps(
+        {"format": "roboframework.allocation-trial", "predictions": "a" * 64, "rules_version": 4,
+         "setting": _setting().id},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )  # fmt: skip
+    assert trial.id == hashlib.sha256(expected.encode()).hexdigest()
+    assert "proposed_by" not in trial.to_document()
+    table = replace(trial, is_table=True)
+    assert table.id != trial.id and table.to_document()["proposed_by"] == "table"
+
+    base = make().run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
+    found = [
+        make().allocate(base.number, _setting(), reason="같은 설정", proposed_by=name).number
+        for name in ("table", "agent.trade", "user", "table")
+    ]
+    assert found == [1, 2, 2, 1]
+    assert ExperimentJournal(tmp_path / "allocations").count() == 2
 
 
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")

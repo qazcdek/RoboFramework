@@ -3,13 +3,18 @@
 @doc: knowledge/semantic/design/Backtest.md#612-전략-견주기
 """
 
+from bisect import bisect_left
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from types import MappingProxyType
 
 from roboframework.market import Instrument
-from roboframework.models import PortfolioStrategy, TopEqualWeightPolicy
+from roboframework.models import (
+    PortfolioStrategy,
+    SlowTradeStrategy,
+    TopEqualWeightPolicy,
+)
 
 from .comparison import adjusted_sharpe, run_benchmark
 from .fills import FillSpread, measure_spread
@@ -19,11 +24,11 @@ from .model_strategy import PortfolioModelStrategy
 from .portfolio_report import (
     instrument_key,
     known_rank_correlations,
-    measure_kept_periods,
-    measure_outlook_error,
     make_daily_lines,
     make_recipe,
     make_report,
+    measure_kept_periods,
+    measure_outlook_error,
     portfolio_id,
     recent_correlation,
 )
@@ -75,6 +80,11 @@ class StrategyComparison:
     reports: Mapping[str, Mapping[str, object]]
 
 
+# 몫을 나누지 않고 몫 하나로 날마다 고르는 전략(Portfolio.md 13.1의 C, 13.5).
+# @doc: knowledge/semantic/design/Backtest.md#612-전략-견주기
+DAILY_SINGLE_TRANCHE: tuple[type[PortfolioStrategy], ...] = (SlowTradeStrategy,)
+
+
 def make_portfolio_strategies(
     predictions: PredictionTable,
     horizon_days: int,
@@ -87,6 +97,18 @@ def make_portfolio_strategies(
 
     @doc: knowledge/semantic/design/Backtest.md#612-전략-견주기
     """
+    if isinstance(strategy, DAILY_SINGLE_TRANCHE):
+        # 늦춤을 스스로 하는 전략은 몫을 나누면 늦춤이 두 번 걸린다. 몫 하나로 날마다 고른다.
+        return [
+            PortfolioModelStrategy(
+                predictions=predictions,
+                strategy=strategy,
+                costs=settings.trade_costs,
+                is_calibrated=is_calibrated,
+                horizon_days=horizon_days,
+                rebalance_days=1,
+            )
+        ]
     schedule = make_schedule(horizon_days, settings)
     return [
         PortfolioModelStrategy(
@@ -281,6 +303,7 @@ def _run_period_with_benchmark(
     start: date,
 ) -> tuple[ComparedPeriod, Mapping[date, float]]:
     end = data.last_day
+    _require_index_history(data, plans, start)
     benchmark = run_benchmark(data, start, end)
     runs = {}
     fills = settings.fills()
@@ -325,3 +348,18 @@ def _run_period_with_benchmark(
         )
     period = ComparedPeriod(start=start, end=end, runs=MappingProxyType(runs))
     return period, benchmark
+
+
+def _require_index_history(data: PastMarketData, plans: Mapping[str, list[AnyStrategy]], start: date) -> None:
+    """기본 지표 밖의 통계량(베타, 일수익률 흐름)의 창이 start 앞의 시세로 다 차는지 본다. 모자라면 ValueError.
+
+    모자란 채 돌리면 앞쪽 날은 그 값이 없어 모두 현금이 되고 성적이 전략의 것이 아니게 된다.
+    기본 지표만 쓰는 전략은 보지 않아 앞과 같다.
+    """
+    before = bisect_left(data.trading_days(), start)
+    for name, strategies in plans.items():
+        for strategy in strategies:
+            if isinstance(strategy, PortfolioModelStrategy) and strategy.needs_long_history and strategy.history_days > before:
+                raise ValueError(
+                    f"{name} needs {strategy.history_days} trading days before {start}, the data has {before}"
+                )

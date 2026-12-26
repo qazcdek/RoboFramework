@@ -8,8 +8,8 @@ import json
 import math
 import os
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -36,6 +36,7 @@ from roboframework.models import (
     InverseVolatilityRule,
 )
 
+from .exploration import EnteringRule, Exploration
 from .portfolio_choice import (
     PortfolioChoice,
     require_rules_version,
@@ -115,6 +116,8 @@ class AllocationSetting:
     settings_days: int = 20
     risk_aversion: float = 2.0
     seed: int | None = None
+    # 탐색 자리(5.8). 없으면 파일과 ID가 이 칸이 생기기 전과 같다.
+    exploration: Exploration | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.rule, str) or self.rule not in _RULES:
@@ -165,6 +168,10 @@ class AllocationSetting:
         object.__setattr__(self, "risk_aversion", float(aversion))
         if self.seed is not None and (isinstance(self.seed, bool) or not isinstance(self.seed, int)):
             raise ValueError(f"seed must be an integer or null, got {self.seed!r}")
+        if self.exploration is not None:
+            if not isinstance(self.exploration, Exploration):
+                raise ValueError(f"exploration must be Exploration, got {type(self.exploration).__name__}")
+            self.exploration.check(self.portfolios)
         # 틀린 값은 시도로 적기 전에 알린다.
         if self.rule == "grpo":
             self.grpo_settings()
@@ -180,15 +187,56 @@ class AllocationSetting:
         del content["seed"]
         return _digest(content)
 
-    def build_rule(self) -> AllocationRule:
-        """설정값을 넣어 단순한 규칙을 만든다. grpo는 학습해야 하므로 ValueError."""
+    def build_rule(
+        self, trading_days: Sequence[date] | None = None, today: Callable[[], date] | None = None
+    ) -> AllocationRule:
+        """설정값을 넣어 단순한 규칙을 만든다. grpo는 학습해야 하므로 ValueError.
+
+        거래일과 오늘을 알리는 함수를 주면, 시험 중인 후보가 있을 때 탐색 자리의 규칙으로 감싼다.
+        """
         kind = _RULES[self.rule][0]
         if kind is None:
             raise ValueError(f"{self.rule} is trained, not built")
         try:
-            return kind(cash_share=Decimal(self.values["cash_share"]))
+            rule = kind(cash_share=Decimal(self.values["cash_share"]))
         except (TypeError, ValueError) as error:
             raise ValueError(f"{self.rule}: {error}") from error
+        if trading_days is None or today is None:
+            return rule
+        return self.wrap_rule(rule, trading_days, today)
+
+    @property
+    def trial(self) -> str | None:
+        """시험 중인 후보의 이름. 없으면 None."""
+        return None if self.exploration is None else self.exploration.trial
+
+    @property
+    def run_portfolios(self) -> Mapping[str, PortfolioChoice]:
+        """함께 굴릴 포트폴리오. 시험 중이면 후보 때문에 나간 것도 든다(들어오기 앞의 날에 쓴다)."""
+        found = self.exploration
+        if found is None or found.left is None or found.left_portfolio is None:
+            return self.portfolios
+        return MappingProxyType(dict(sorted({**self.portfolios, found.left: found.left_portfolio}.items())))
+
+    def without_trial(self) -> "AllocationSetting":
+        """뺀 쪽: 후보가 들어오기 바로 앞의 운용 설정. 시험 중이 아니면 이 설정 그대로다."""
+        found = self.exploration
+        if found is None or found.trial is None:
+            return self
+        lines = {name: line for name, line in found.lines.items() if name != found.trial}
+        return replace(
+            self,
+            portfolios={name: item for name, item in self.run_portfolios.items() if name != found.trial},
+            exploration=Exploration(lines=lines) if lines else None,
+        )
+
+    def wrap_rule(
+        self, rule: AllocationRule, trading_days: Sequence[date], today: Callable[[], date]
+    ) -> AllocationRule:
+        """시험 중인 후보가 있으면 탐색 자리의 규칙으로 감싼다. 없으면 받은 규칙 그대로다."""
+        if self.exploration is None or self.exploration.trial is None:
+            return rule
+        return EnteringRule(rule, self.exploration, tuple(self.portfolios), trading_days, today)
 
     def grpo_settings(self) -> GrpoSettings:
         """grpo의 값으로 만든 models의 GrpoSettings. grpo가 아니거나 값이 틀리면 ValueError."""
@@ -261,7 +309,7 @@ class AllocationSetting:
 
     def to_document(self) -> dict[str, object]:
         """운용 설정 파일의 JSON 값."""
-        return {
+        document: dict[str, object] = {
             "format": SETTING_FORMAT,
             "format_version": _FORMAT_VERSION,
             "rule": self.rule,
@@ -272,13 +320,16 @@ class AllocationSetting:
             "risk_aversion": self.risk_aversion,
             "seed": self.seed,
         }
+        if self.exploration is not None:
+            document["exploration"] = self.exploration.to_document()
+        return document
 
     @classmethod
     def from_document(cls, document: object) -> "AllocationSetting":
         """JSON 값에서 만든다. 모르는 키나 빠진 키, 틀린 판이면 ValueError."""
         if not isinstance(document, Mapping):
             raise ValueError(f"an allocation setting must be an object, got {type(document).__name__}")
-        if set(document) != _KEYS:
+        if set(document) - {"exploration"} != _KEYS:
             raise ValueError(f"an allocation setting must have keys {sorted(_KEYS)}, got {sorted(document)}")
         if (document["format"], document["format_version"]) != (SETTING_FORMAT, _FORMAT_VERSION):
             raise ValueError(
@@ -295,6 +346,7 @@ class AllocationSetting:
             settings_days=document["settings_days"],
             risk_aversion=document["risk_aversion"],
             seed=document["seed"],
+            exploration=Exploration.from_document(document["exploration"]) if "exploration" in document else None,
         )
 
 
@@ -311,6 +363,11 @@ def read_setting(path: str | os.PathLike[str]) -> AllocationSetting:
     return AllocationSetting.from_document(document)
 
 
+# 첫 분기의 숨긴 표를 낸 쪽의 이름. 이 이름의 시도만 ID에 낸 쪽이 든다.
+# @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+TABLE_PROPOSER = "table"
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AllocationTrial:
     """운용 시도 하나: 예측을 빌려 온 시도와 그 실험 ID, 운용 설정.
@@ -322,6 +379,7 @@ class AllocationTrial:
     experiment_id: str
     setting: AllocationSetting
     rules_version: int = PORTFOLIO_RULES_VERSION
+    is_table: bool = False
 
     def __post_init__(self) -> None:
         require_rules_version(self.rules_version)
@@ -334,13 +392,15 @@ class AllocationTrial:
 
     @property
     def id(self) -> str:
-        """예측의 실험 ID, 설정의 ID, 규칙의 판으로 계산한 64자 16진수. 시도 번호와 씨앗은 보지 않는다."""
-        return _digest(
-            with_rules_version(
-                {"format": TRIAL_FORMAT, "predictions": self.experiment_id, "setting": self.setting.id},
-                self.rules_version,
-            )
-        )
+        """예측의 실험 ID, 설정의 ID, 규칙의 판으로 계산한 64자 16진수. 시도 번호와 씨앗은 보지 않는다.
+
+        숨긴 표의 시도(is_table)면 낸 쪽도 넣어, 같은 설정의 다른 시도와 서로 찾아지지 않게 한다.
+        """
+        content = {"format": TRIAL_FORMAT, "predictions": self.experiment_id, "setting": self.setting.id}
+        return _digest(with_rules_version(content | self._source(), self.rules_version))
+
+    def _source(self) -> dict[str, str]:
+        return {"proposed_by": TABLE_PROPOSER} if self.is_table else {}
 
     def to_document(self) -> dict[str, object]:
         """운용 시도 기록에 실험 대신 적을 값."""
@@ -350,6 +410,7 @@ class AllocationTrial:
             "predictions": {"number": self.number, "experiment_id": self.experiment_id},
             "setting": self.setting.to_document(),
             "rules_version": self.rules_version,
+            **self._source(),
         }
 
 

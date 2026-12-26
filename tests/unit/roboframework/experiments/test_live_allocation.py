@@ -22,6 +22,8 @@ from roboframework.backtest import (
     run_allocation,
     run_benchmark,
 )
+from roboframework.backtest import strategy_comparison
+from roboframework.experiments import live_allocation
 from roboframework.experiments import (
     AllocationSetting,
     AllocationTrial,
@@ -30,6 +32,8 @@ from roboframework.experiments import (
     Proposal,
 )
 from roboframework.experiments.cli import _stored_quotes, main
+from roboframework.experiments.exploration import PortfolioLine
+from roboframework.experiments.exploration_slot import ExplorationBook, ExplorationSlot, QueuedPortfolio
 from roboframework.experiments.live_allocation import (
     PolicyUnusable,
     allocation_parts,
@@ -44,6 +48,7 @@ from roboframework.experiments.targets import (
     choose_policy,
     make_daily_targets,
 )
+from roboframework.models import MarketWideStrategy
 
 pytestmark = pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
 
@@ -362,3 +367,66 @@ def test_command_and_environment(world: World, monkeypatch: pytest.MonkeyPatch) 
     assert main([*base, "--date", "2024-09-02", "--targets-dir", str(world.folder / "three")]) == 2
     monkeypatch.setenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", "99")
     assert main([*base, "--date", "2024-09-02", "--targets-dir", str(world.folder / "four")]) == 4
+
+
+def test_a_candidate_on_trial_gets_its_share(world: World) -> None:
+    """탐색 자리의 장부가 있으면 정책의 결정 뒤에 후보의 몫을 자르고 두 계좌의 날을 둔다. 없거나 비면 그대로다.
+
+    @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
+    """
+    base = AllocationSetting(rule="grpo", portfolios=PORTFOLIOS, values={"hidden": "8", "state_version": "2"})
+    number = world.trial(base)
+    book = ExplorationBook(world.allocations.directory)
+    plain = world.make(REBALANCE_ORDER, number)
+    slot = ExplorationSlot(base=base, running=base)
+    book.write(slot)
+    # 시험 중인 후보가 없으면 배포된 시도의 답이 그대로다.
+    assert world.make(REBALANCE_ORDER, number, book="empty") == plain
+    assert book.read_days() is None
+    line = PortfolioLine(
+        passed_on=date(2024, 8, 1), chosen_on=date(2024, 7, 1), review_id="b" * 64, review_version=1, trial_count=3
+    )
+    new = PortfolioChoice(strategy="low_volatility", parameters={"slots": 5})
+    entered_on = date(2024, 8, 20)
+    slot = slot.add(
+        QueuedPortfolio(name="new", portfolio=new, line=line, queued_on=line.passed_on), entered_on
+    ).enter(entered_on, lambda _: 0.1)
+    book.write(slot)
+    tested = world.make(REBALANCE_ORDER, number, book="tested")
+    found = tested["allocation"]
+    assert found["exploration"] == {"trial": "new", "entered_on": "2024-08-20"}
+    assert Decimal("0.15") <= Decimal(found["policy_weights"]["new"]) <= Decimal("0.25")
+    assert _total(tested["target"]) == 1
+    accounts = book.read_days()
+    assert accounts.trial == "new" and accounts.days[0] == entered_on and accounts.days[-1] == date(2024, 8, 30)
+    assert "exploration_days" not in tested
+    assert world.allocations.count() == 1
+    # 다른 시도의 장부는 쓰지 않는다.
+    other = world.trial(_setting())
+    with pytest.raises(TargetsRefused) as wrong:
+        world.make(REBALANCE_ORDER, other, book="other")
+    assert wrong.value.reason is RefusalReason.NO_POLICY
+
+
+def test_a_daily_single_tranche_chooses_on_the_close_day(
+    world: World, settings: ResearchSettings, experiment: Callable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """날마다 몫 하나로 고르는 전략(전략 C)의 고르는 날은 결정하는 날 하나이고, 그날의 예측도 남는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
+    """
+    # 전략 C는 크기를 맞춘 예측이 필요해, 시험 실험에서는 시장 전체를 몫 하나인 전략으로 여긴다.
+    for module in (strategy_comparison, live_allocation):
+        monkeypatch.setattr(module, "DAILY_SINGLE_TRANCHE", (MarketWideStrategy,))
+    chosen = choose_policy(world.allocations, world.trial(_setting()))
+    close, made = date(2024, 8, 30), experiment()
+    found = allocation_parts(
+        data=StoredDailyMarketData(world.data_dir, end=close), close_day=close, experiment=made,
+        experiment_id=made.id, settings=settings, setting=chosen.setting,
+        rule=load_policy(chosen.files, chosen.setting), roll_start=ROLL, retrain_days=10, trial_count=1,
+    )  # fmt: skip
+    assert found.choice_days["market_wide"] == (close,) and len(found.choice_days["top"]) == 5
+    assert {name: len(items) for name, items in found.day.tranches.items()} == {
+        name: len(days) for name, days in found.choice_days.items()
+    }
+    assert close in found.predictions.days and found.accounts is None

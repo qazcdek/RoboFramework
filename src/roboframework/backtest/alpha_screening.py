@@ -96,6 +96,24 @@ def required_indexes(features: Sequence[PartChoice]) -> tuple[str, ...]:
     )
 
 
+def required_external_inputs(features: Sequence[PartChoice]) -> tuple[str, ...]:
+    """통계량들이 읽는 시세 밖의 입력의 이름. 이름순이고 겹치지 않는다.
+
+    @doc: knowledge/semantic/design/Backtest.md#614-알파-검사의-기간과-입력
+    """
+    return tuple(
+        sorted(
+            {
+                name
+                for choice in features
+                for name in cast(Feature, find_part(PartKind.FEATURE, choice.name)).external_inputs(
+                    choice.params
+                )
+            }
+        )
+    )
+
+
 def find_screening_period(
     trading_days: Sequence[date], *, as_of: date, answer_days: int, window: int, settings: ResearchSettings
 ) -> ScreeningPeriod:
@@ -181,7 +199,9 @@ def run_screening(
     full_bars = any(
         find_part(PartKind.FEATURE, choice.name).uses_full_bars(choice.params) for choice in choices
     ) or part.buys_at_next_open
-    series = visible.daily_series(full_bars=full_bars)
+    # 시세 밖의 입력은 그것을 읽는 알파가 있을 때만 읽는다. 없으면 앞과 같은 요청이다.
+    external = required_external_inputs(choices)
+    series = visible.daily_series(full_bars=full_bars, external=external)
     names = required_indexes(choices)
     features = compute_selected_features(
         trading_days,
@@ -201,7 +221,7 @@ def run_screening(
     errors: dict[str, str] = {}
     if extra:
         errors = _add_reference_columns(
-            features, visible, series if full_bars else None, trading_days, days, extra, horizon_days
+            features, visible, series, full_bars, external, trading_days, days, extra, horizon_days
         )
     compute = compute_future_open_returns if part.buys_at_next_open else compute_future_returns
     returns = compute(
@@ -240,7 +260,9 @@ def run_screening(
 def _add_reference_columns(
     features: dict[date, dict[Instrument, dict[str, FeatureValue]]],
     visible: PastMarketData,
-    full_series: Mapping[Instrument, DailySeries] | None,
+    candidate_series: Mapping[Instrument, DailySeries],
+    candidate_full_bars: bool,
+    candidate_external: Sequence[str],
     trading_days: Sequence[date],
     days: Sequence[date],
     choices: Sequence[PartChoice],
@@ -251,20 +273,36 @@ def _add_reference_columns(
     후보의 종목군과 기간을 바꾸지 않는다. 통계량마다 따로 계산하고, 계산할 수 없는 것은 열을
     비워 두고(검사가 계산할 수 없는 비교용 알파로 낸다) 열 이름마다 그 오류의 글을 낸다.
     """
-    # 후보를 계산하며 읽은 시세가 시가·고가·저가까지 있으면 다시 읽지 않는다.
-    series = full_series
-    if series is None:
-        full_bars = any(
-            find_part(PartKind.FEATURE, choice.name).uses_full_bars(choice.params)
-            for choice in choices
-        )
-        series = visible.daily_series(full_bars=full_bars)
+    full_bars = any(
+        find_part(PartKind.FEATURE, choice.name).uses_full_bars(choice.params) for choice in choices
+    )
+    errors: dict[str, str] = {}
+    # 후보를 계산하며 읽은 시세가 필요한 것(시가·고가·저가, 시세 밖의 입력)을 모두 가졌으면 다시 읽지 않는다.
+    plain = candidate_series
+    if full_bars and not candidate_full_bars:
+        plain = visible.daily_series(full_bars=True)
+    have = set(candidate_external)
+    # 시세 밖의 입력을 더 읽어야 하는 비교용 알파는 그 입력을 넣은 시세로 따로 계산한다. 읽지 못하면
+    # (원천이 없음, 모으지 않은 자료) 그 알파들만 계산할 수 없는 것으로 남긴다.
+    needing = [choice for choice in choices if set(required_external_inputs([choice])) - have]
+    wider: Mapping[Instrument, DailySeries] | None = None
+    if needing:
+        try:
+            wider = visible.daily_series(
+                full_bars=full_bars or candidate_full_bars,
+                external=sorted(have | set(required_external_inputs(needing))),
+            )
+        except (ValueError, LookupError) as error:
+            for choice in needing:
+                column = cast(Feature, find_part(PartKind.FEATURE, choice.name)).column(choice.params)
+                errors[column] = f"{type(error).__name__}: {error}"
 
     def compute(group: Sequence[PartChoice]) -> dict[date, dict[Instrument, dict[str, FeatureValue]]]:
         names = required_indexes(group)
+        in_wider = any(choice in needing for choice in group)
         return compute_selected_features(
             trading_days,
-            series,
+            cast(Mapping[Instrument, DailySeries], wider) if in_wider else plain,
             days,
             universe=BASE_UNIVERSE,
             features=list(group),
@@ -274,8 +312,9 @@ def _add_reference_columns(
 
     # 함께 계산하면 한 열이라도 없는 종목의 줄이 모두 빠지므로, 열마다 따로 계산한다.
     found = []
-    errors: dict[str, str] = {}
     for choice in choices:
+        if wider is None and choice in needing:
+            continue
         try:
             found.append(compute([choice]))
         except (ValueError, LookupError, MissingIndexError) as error:

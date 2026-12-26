@@ -87,7 +87,7 @@ src/roboframework/allocation/
 - 출처: [시행령 제5조 게재본](https://www.nepla.ai/law/%EC%A6%9D%EA%B6%8C%EA%B1%B0%EB%9E%98%EC%84%B8%EB%B2%95-%EC%8B%9C%ED%96%89%EB%A0%B9)(제3자 게재본, 원문은 국가법령정보센터), [세정신문 2026년 세율](https://www.taxtimes.co.kr/mobile/article.html?no=272624), [KB 국내 주식 세금](https://kbthink.com/main/asset-management/wealth-manage-tip/kbthink-original/202410/kr-stocktax.html), 위 한국투자증권 안내의 세금 표.
 - 2016-01-01 앞의 날은 받지 않는다(`ValueError`). 시세가 2016-01-04부터라 그 앞의 세율은 넣지 않았다.
 - 2019년 인하의 출처: 증권거래세법 시행령 개정 대통령령 제29788호(2019-05-28 공포, 2019-06-03 시행, [국가법령정보센터의 대통령령 제29788호](https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=208731)). 세율 표는 [PwC 삼일 코멘터리 2019년 6월](https://www.pwc.com/kr/ko/publications/samil-commentary/samilcommentary_jun2019_kr.pdf)과 [비즈니스워치 2019-03-22](https://news.bizwatch.co.kr/article/market/2019/03/22/0006)로 맞춰 보았다.
-- **체결일로 세는 것은 어림이다.** 거래세는 양도(결제)되는 때에 매기므로, 시행일 2019-06-03에 결제된 2019-05-30·05-31 체결분부터 낮은 세율이다. 표는 결제일이 아닌 체결일(`trade_day`)로 줄을 고르므로 그 이틀은 높은 세율로 센다. 다른 해의 경계(1월 1일)도 앞 해 마지막 이틀의 체결분이 새해에 결제되어 같은 어긋남이 있다. 어긋나는 날이 경계마다 이틀이고 세율 차이가 0.05%p 안팎이라 그대로 둔다.
+- **체결일로 세는 것은 어림이다.** 거래세는 양도(결제)되는 때에 매기므로, 시행일 2019-06-03부터 결제된 체결분(2019-05-30 체결분은 06-03에, 05-31 체결분은 06-04에 결제)부터 낮은 세율이다. 표는 결제일이 아닌 체결일(`trade_day`)로 줄을 고르므로 그 이틀은 높은 세율로 센다. 다른 해의 경계(1월 1일)도 앞 해 마지막 이틀의 체결분이 새해에 결제되어 같은 어긋남이 있다. 어긋나는 날이 경계마다 이틀이고 세율 차이가 0.05%p 안팎이라 그대로 둔다.
 - **ETF 매도에는 증권거래세가 없다**(국내 상장 ETF는 세법상 신탁형 수익증권. [KB자산운용](https://kbam.co.kr/insights/guide/etf-tax-guide-domestic-vs-other-types), [토스](https://toss.im/tossfeed/article/etf-and-tax)). 한국투자증권 세금 표의 '상장수익증권' 줄도 모두 '-'다. ETF의 매매차익·분배금 과세는 거래 비용이 아니라서 넣지 않는다.
 
 끝수 처리:

@@ -81,8 +81,11 @@ def gate_file(gate_dir: Path | None, agents_root: Path, others: Sequence[Path] =
     if gate_dir is None or not str(gate_dir).strip() or not gate_dir.is_absolute():
         return None
     path = gate_dir / TRADE_GATE_FILE
-    if any(item.is_symlink() for item in (gate_dir, path)):
-        return None
+    try:
+        if any(item.is_symlink() for item in (gate_dir, path)):
+            return None
+    except OSError:
+        pass  # 볼 권한이 없다. 없는 것이 아니므로 read_trade_gate가 깨진 것으로 알린다.
     folder = gate_dir.resolve()
     for other in (agents_root, *others):
         place = other.resolve()
@@ -94,14 +97,16 @@ def gate_file(gate_dir: Path | None, agents_root: Path, others: Sequence[Path] =
 def read_trade_gate(path: Path | None, *, now: dt.datetime | None = None) -> tuple[bool, bool]:
     """표시 `{"format": "roboframework.trade-gate", "format_version": 1, "layer1": {"passed", "evidence"}, "layer2":
     {"passed", "evidence"}, "checked_at"}`를 읽어 (1층 통과, 2층 통과)를 준다. 자리가 없거나(gate_file이 None) 파일이
-    없거나 링크면 `gate_missing`, 크거나 JSON이 아니거나 칸·판·값이 틀리거나 `checked_at`이 now보다 FUTURE_TOLERANCE
+    없거나 링크면 `gate_missing`, 읽을 권한이 없거나 크거나 JSON이 아니거나 칸·판·값이 틀리거나 `checked_at`이 now보다 FUTURE_TOLERANCE
     넘게 앞서면 `gate_broken`의 GateProblem이다(통과로 읽지 않음).
 
     @doc: knowledge/semantic/design/EngineAgents.md#189-운용-에이전트의-코드
     """
-    if path is None or path.is_symlink():
+    if path is None:
         raise GateProblem("gate_missing")
     try:
+        if path.is_symlink():
+            raise GateProblem("gate_missing")
         raw = path.read_bytes()
     except FileNotFoundError:
         raise GateProblem("gate_missing") from None

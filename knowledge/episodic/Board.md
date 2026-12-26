@@ -13,23 +13,6 @@
 - 고칠 점: 두 구간 시험의 결함(첫 결정일, 고르는 날의 예측)은 수락되어 커밋되었다. 폐지 셈을 보고한 뒤에 할 작은 것: 앞당긴 `horizon_days` 예측일도 `require_walk_forward`와 `require_learned_before`의 검사에 넣는다.
 - 고칠 점: 폐지 셈은 수락되어 커밋되었다. 남은 문서 둘: (가) Backtest.md 5.2.2의 판을 올리지 않는 까닭에 견주는 기준인 바구니(`run_benchmark`)도 바뀐다는 것을 더한다. 실제 자료(2020-01-03~2024-07-08)에서 바구니의 폐지는 041140, 000060, 091990 셋이고, 누적 수익률 −23.07% → −23.18%, 연 Sharpe −0.1126 → −0.1125, 하루 수익률의 상관 0.99998이라 옛 결과와 그대로 견준다. (나) 잘린 자료의 끝에 걸쳐 행이 비었다가 끝 뒤에 다시 나오는 종목은 학습에서 폐지로 보일 수 있다고 적는다.
 
-### M5-T6 → backtest
-
-- 목표: 강화학습 에이전트가 기대는 experiments의 둘을 만든다. 차례는 `M5-T5 → backtest` 뒤다.
-- 범위: `src/roboframework/experiments/**`, 그 시험, Experiments.md
-- 완료 조건: (1) 운용 시도(`allocate`)의 ID에 낸 쪽(`proposed_by`가 `table`일 때만)을 넣어, 에이전트가 숨긴 표의 시도와 같은 값을 내도 "이미 있음"으로 바로 끝나지 않고 새로 돈다. `table`이 아닌 앞의 모든 시도 ID는 바이트까지 그대로다. (2) 2층의 확인 명령(Portfolio.md 12.9의 단계 3)이 끝날 때, 1층과 2층의 확인 장부를 보고 둘 다 통과한 것이 있으면 `trade_gate.json`을 EngineAgents.md 18.9의 모양으로 확인 장부의 폴더에(에이전트의 폴더가 아님) 쓴다(새 파일을 쓰고 이름을 바꿈). 통과가 취소되면 지운다. (3) 시험, `check_docs`, `check_pointers`.
-- 참고: (2)는 2층 확인 명령을 만들 때 함께 한다.
-- 고칠 점: [실행기에서 넘어온 것] `allocate`에 `--stop-at <시각>`을 더한다: 바퀴를 마칠 때마다 다음 바퀴가 그 시각 안에 끝나지 않을 것 같으면 기록을 끝내지 않고 종료 코드 3으로 끝내고, 같은 명령으로 이어진다(0 끝남, 1 실패, 2 읽기 거절, 3 멈춤). 결과 칸은 EngineAgents.md 18.11의 이름(`walk_forward`, `mean_excess`, `excess_error`, `seed_spread`, `exploration`, `rounds_done`, `stopped_early`, `proposed_by`)으로 낸다.
-- 고칠 점: [다음 손질, 앞은 모두 수락됨] (1) 끊었다 이을 때 Adam의 상태를 `latest/`에 함께 저장해, 끊은 횟수와 관계없이 한 번에 돌린 것과 바이트까지 같은 학습이 되게 한다(지금은 둘째 바퀴부터 달라지고 `width_ratio`가 0.800과 0.951로 갈린다). 옛 `latest/`에 상태가 없으면 앞처럼 새로 시작하고 그렇다고 결과에 적는다. (2) **리드의 결정**: 사람이 부르는 강화학습의 학습 명령(`allocate`의 grpo, `policy-test`(`--early-only` 포함), `deploy-policy`)도 S64의 `trade_gate.json`이 두 층 모두 통과가 아니면 시작하지 않고 까닭을 적고 끝낸다. 이미 배운 정책으로 목표를 내는 아침의 `targets`, 배우지 않는 규칙 `allocate`, 숙제는 막지 않는다. 9.16의 글을 맞춘다. (3) `--stop-at`의 어림에 구간 끝의 시험 시간을 넣고, 이을 때 끝난 구간의 시험을 다시 하지 않는다. (4) `refresh_trade_gate`가 1층 기록의 `criteria_version`을 본다.
-
-### M5-T5 → backtest
-
-- 목표: 모델 에이전트가 읽는 1단계의 값을 만들고, 휴장일에 재는 셋을 명령으로 둔다. 차례는 `M10-T3 → backtest`와 I60, I73 뒤다.
-- 범위: `src/roboframework/backtest/**`, `src/roboframework/experiments/**`, 그 시험, Backtest.md, Experiments.md
-- 완료 조건: (1) 성공한 실험마다 `gate1_common.json`과 `feature_correlations.json`을 EngineAgents.md 17.9와 17.10의 모양으로 쓴다(마지막 504일, 열린 구간만, `first_day` ≥ 2021-01-04). 확인 구간과 홀드아웃의 날을 하루도 쓰지 않는다. (2) 휴장일의 셋: 체결 씨앗 다섯, 해마다의 `m`, CSCV를 명령으로 잰다. 결과는 기록 폴더에 더할 뿐 앞 결과를 고치지 않는다. (3) 중간에 죽어도 반쯤 쓴 파일이 남지 않는다. (4) 시험, `check_docs`, `check_pointers`.
-- 참고: 실행기는 명령이 없으면 `not_available`로 적고 돈다. 이름과 부르는 모양은 EngineAgents.md 17.11을 본다.
-- 고칠 점: [ext6 평가에서, 나머지는 맞음] (1) `feature_correlations.json`의 `first`, `second`를 열 이름의 글이 아니라 `{"name", "params"}` 객체로 쓴다. 읽는 쪽 `agents/model.py`의 `correlation_lookup`이 글을 말없이 건너뛰어, 상관 0.898인 두 통계량이 먼 것으로 세어진다. 앞 파일의 짝을 이어 쓰는 `known`과 `read_feature_correlations`도 맞춘다. 쓴 파일을 `correlation_lookup`까지 이어 읽는 시험을 둔다(시험에서 `roboframework.agents.model`을 불러도 된다). Experiments.md 9.15의 말을 맞춘다(EngineAgents.md 17.10은 리드가 engine에 맡긴다). (2) `_save_common`이 잡는 예외를 넓혀 상관 파일의 NaN 같은 `ValueError`로 끝난 실험이 `unfinished`가 되지 않게 한다. (3) `_cscv`가 다른 시도의 `settings_id`가 다르면 섞지 않게 한다.
-
 ### M5-T2 → infra
 
 - 목표: 텔레그램의 에이전트 창구를 봇의 안쪽을 이어받는 `AgentsTelegramBot`에서 notify의 공개 자리로 옮긴다. 하는 일은 그대로다.
@@ -45,7 +28,7 @@
 - 참고: EngineAgents.md 18.7, Experiments.md 5.5.1과 5.6(`deploy-policy`, 두 구간 시험), Allocation.md, Deploy.md 13절. 사용자가 정한 것: 학습 방법은 두 구간(2020년, 최근)에서 따로 확인하고, 실제로 쓸 모델은 확인한 설정 그대로 모든 자료로 다시 배운다. 아래층부터 합격시킨다. 다시 배우는 주기는 한 달이다. 학습은 백그라운드 작업으로 한다.
 - 고칠 점: [나중의 일, 지금 하지 않음] 봇이 쓰는 파일(`STOP`, 요약을 보낸 기록, 카드의 결정)을 에이전트 폴더 안의 폴더 하나에 모아, 봇에는 그 폴더만 쓰기로, 나머지는 읽기 전용으로 붙일 수 있게 한다. 그 주에 쓴 돈의 요약은 호스트의 예약이 그 폴더에 적어 봇이 비용 기록을 읽지 않게 한다. 에이전트를 켜기 앞에 끝낸다.
 - 고칠 점: [설계 수락됨] 다시 학습의 코드는 `EngineRetrain.md` 9절의 단계대로 만든다. 1층과 2층이 합격하기 전에는 켜지 않는다.
-- 고칠 점: [backtest의 보고에서, 지금 한다] (1) grpo의 `allocate`가 이제 `--trade-gate-dir`(없으면 `ROBOFRAMEWORK_TRADE_GATE_DIR`)의 `trade_gate.json`을 스스로 확인하고 없으면 2로 끝난다(Experiments.md 9.16). 실행기는 자식에게 그 변수를 넘기지 않으므로 표시가 있어도 늘 거절된다. 실행기가 명령에 `--trade-gate-dir`를 넣고, 표시가 없는 때의 끝 값 2를 실패한 시도로 세지 않는지 본다. 시험은 진짜 `allocate` 명령으로 표시가 있을 때와 없을 때를 잇는다. (2) `feature_correlations.json`의 짝은 `{"name", "params"}`로 정해졌다. EngineAgents.md 17.10의 `<통계량>`을 맞춘다. (3) 18.7의 표 "누가" 칸에 남은 "사람의 확인"을 새 교체 규칙(EngineRetrain.md 5절)에 맞춘다.
+- 고칠 점: [gate1 평가에서, 지금 한다] (1) 멈춰 둔 `grpo`가 표시와 관계없는 2나 1로 끝나면(연구 설정이 바뀜, 멈춘 채 분기가 바뀜) 실행 한 번에 자식을 40번 부르고 다음 실행에도 되풀이한다. 같은 실행에서 다시 부르지 않고, 시도 수를 세어 정해진 수에서 닫는다. 멈춘 사이 설정이나 분기가 바뀐 것은 다시 해도 되지 않으므로 까닭을 적고 바로 닫는 것이 나은지 정해 문서에 적는다. (2) `refused`로 닫힌 멈춘 시도와 같은 설정을 새로 내면 멈출 때마다 `exit:3`이 실패로 세어진다. 함께 고친다. (3) 표시 폴더의 권한이 없으면 `trade_round()`가 `TRADE_ROUNDS_FILE`을 쓰다 죽는다: 죽지 않고 `gate_broken`을 드러낸다. 18.11과 18.12의 글을 맞춘다(지금 알리는 길은 상태뿐임, 읽을 권한 없음, "끝의 하나"). (4) 진짜 `allocate` 시험의 자식이 시험하는 나무의 코드를 쓰게 한다.
 
 ### M3-T10 → connectors
 
@@ -76,6 +59,7 @@
 - 범위: `src/roboframework/experiments/`, `src/roboframework/backtest/`, 그 시험, Experiments.md, Backtest.md. Portfolio.md는 models의 문서라 바꿀 것이 있으면 보고에 적는다. 1층 확인 명령(`confirmation*.py`)은 수락되었다. 장부, 새 프로세스, 죽었다 다시 시작, 쓰기 확인, 95% 문턱의 코드는 다시 쓴다.
 - 완료 조건: (1) Portfolio.md 12.2~12.6대로 관문 2와 3을 재고 2층 확인 장부(1층과 따로, 모두 10번과 분기 3번)에 돌리기 전에 적는다. 아무 데서나 죽여도 횟수가 새거나 두 번 쓰이지 않는다. (2) 확인이 끝나면 `refresh_trade_gate`를 부른다. 1층과 2층 기록의 `criteria_version`을 모두 본다. (3) 통과한 전략을 탐색 자리에 `add`하고, 사람이 부르는 명령으로 `enter`, `settle`한다(`enter`는 매일의 모의투자를 바꾸므로 저절로 하지 않는다). (4) `enter`는 거래일이 아니면 거절한다(지금은 토요일에 들이면 날마다 목표가 거부된다). (5) `exploration_days.json`을 읽기 전용인 운용 시도 폴더가 아니라 **그날의 목표 파일을 쓰는 폴더**에 쓰고, 쓰지 못해도 목표는 나오며 그 사실을 드러낸다. 더 짧은 것으로 덮지 않고, 종목을 정렬해 더해 같은 날은 바이트까지 같다. (6) 후보가 없는 날의 목표 파일은 지금과 바이트까지 같다. (7) 가짜 자료로 확인 → 들이기 → 날마다의 목표 → 판단 → 내보내기를 한 번에 잇는 시험. (8) 몫의 첫 배분이 들어온 뒤 첫 결정 시점임을 Experiments.md 5.8에 적는다. 1층 확인은 `CONFIRMATION_LAST_DAY`가 날들에 없으면 거절하게 한다(12월 30일만 빠진 저장소가 지나간다).
 - 참고: Portfolio.md 12~13절, Experiments.md 5.8, 9절, 9.16, S62, S64, S68, S72, R77. 실제 자료의 확인은 리드가 한다. 강화학습은 다시 배우지 않는다.
+- 고칠 점: [gate1 평가에서, 작은 것] `require_trade_gate`가 표시 폴더의 권한이 없을 때 `OSError`로 1이 되지 않고 다른 거절처럼 까닭과 2로 끝나게 한다.
 
 ### M3-T10 → data
 

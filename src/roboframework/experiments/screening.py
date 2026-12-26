@@ -8,7 +8,7 @@ import json
 import os
 import re
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from itertools import combinations
 from pathlib import Path
@@ -415,6 +415,13 @@ class ScreeningJournal:
         else:
             tested = self.tested_count()
             screening = rebuild_screening(attempt.result)
+            # 부르는 쪽이 준 비교용 알파는 풀에 든 것이 아니다. 겹침만 재고 풀의 판정에는 쓰지 않는다.
+            given = {item["name"] for item in attempt.references if item.get("given")}
+            if given:
+                screening = replace(
+                    screening,
+                    references=tuple(item for item in screening.references if item.name not in given),
+                )
             strong = [item.name for item in screening.candidates if not item.is_base and item.is_strong(tested)]
             earlier = [entry for entry in self.pool() if entry["screening"] < number]
             keys = {item["name"]: item["key"] for item in attempt.candidates}
@@ -737,6 +744,56 @@ def reference_inputs(
         for feature in item["features"]
     }
     return references, tuple(choices.values())
+
+
+def given_references(
+    choices: Sequence[PartChoice], horizon_days: int
+) -> tuple[dict[str, object], ...]:
+    """부르는 쪽이 준 알파(다른 검사 요청의 알파, 기본 통계량)를 비교용 알파의 정의로 바꾼다.
+
+    하나는 풀의 정의와 같은 모양이고 `screening`이 None, `given`이 참이다. 열 이름이 겹치면 앞의
+    것을 둔다. 종목마다의 숫자가 아닌 통계량이면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    found: dict[str, dict[str, object]] = {}
+    for choice in choices:
+        if not isinstance(choice, PartChoice):
+            raise TypeError(f"references must hold PartChoice, got {type(choice).__name__}")
+        normalized = choice.normalized(PartKind.FEATURE)
+        (name,) = alpha_columns([normalized])
+        found.setdefault(
+            name,
+            {
+                "name": name,
+                "key": feature_key(normalized, horizon_days),
+                "screening": None,
+                "columns": [name],
+                "form": None,
+                "features": [_choice_document(normalized)],
+                "given": True,
+            },
+        )
+    return tuple(found.values())
+
+
+def merge_references(
+    pool: Sequence[Mapping[str, object]],
+    given: Sequence[Mapping[str, object]],
+    request: ScreeningRequest,
+) -> tuple[dict[str, object], ...]:
+    """풀의 비교용 알파에 준 것을 더한다. 풀과 이름이 같거나 이 요청의 후보인 것은 더하지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#54-알파-검사
+    """
+    taken = {cast(str, item["name"]) for item in pool}
+    taken |= {item.name for item in request.candidates()}
+    merged = [dict(item) for item in pool]
+    for item in given:
+        if item["name"] not in taken:
+            taken.add(cast(str, item["name"]))
+            merged.append(dict(item))
+    return tuple(merged)
 
 
 def explore(

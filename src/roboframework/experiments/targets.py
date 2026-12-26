@@ -8,7 +8,7 @@ import json
 import multiprocessing
 import os
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import ROUND_FLOOR, Decimal
 from functools import partial
@@ -32,6 +32,7 @@ from roboframework.models import (
 from roboframework.models.allocation_policy import POLICY_FILE, WEIGHTS_FILE
 
 from .allocation import AllocationSetting, is_allocation_document
+from .exploration_slot import AccountDays, ExplorationBook
 from .grpo import POLICY_FOLDER, fold_folder
 from .journal import Attempt, AttemptStatus, ExperimentJournal, early_data_message, quarter_at
 from .live_allocation import (
@@ -393,7 +394,7 @@ def make_daily_targets(
     if allocation is not None:
         if allocations is None:
             raise ValueError("an allocation attempt needs the allocation journal")
-        policy = choose_policy(allocations, allocation)
+        policy = _explored(choose_policy(allocations, allocation), allocations)
         _require_after_holdout(chosen.attempt, roll_start)
     # 시세는 새 프로세스에서 연다. 여기서는 KOSPI 종가로 결정하는 날만 정한다.
     close_day = _calendar_close(day, list(index_days(day)), close, calendar)
@@ -428,6 +429,10 @@ def make_daily_targets(
     if not isinstance(outcome, dict):
         raise TargetsRefused(RefusalReason.FAILED, str(getattr(outcome, "error", outcome)))
     if policy is not None:
+        accounts = outcome.pop("exploration_days", None)
+        if accounts is not None and allocations is not None:
+            # 두 계좌의 수익은 목표 파일에 적지 않고 운용 시도 기록 폴더에 둔다.
+            ExplorationBook(allocations.directory).write_days(AccountDays.from_document(accounts))
         outcome = {
             **outcome,
             "allocation": {
@@ -443,6 +448,22 @@ def make_daily_targets(
     document = _document(day, chosen, settings, outcome, created_at)
     book.write(day, document)
     return document
+
+
+def _explored(policy: ChosenPolicy, allocations: ExperimentJournal) -> ChosenPolicy:
+    """탐색 자리의 장부가 있으면 그 지금 설정으로 바꾼다. 없으면 배포된 시도의 설정 그대로다."""
+    try:
+        slot = ExplorationBook(allocations.directory).read()
+    except (OSError, ValueError) as error:
+        raise TargetsRefused(RefusalReason.NO_POLICY, f"the exploration slot cannot be read: {error}") from None
+    if slot is None:
+        return policy
+    if slot.base != policy.setting:
+        raise TargetsRefused(
+            RefusalReason.NO_POLICY,
+            f"the exploration slot was made for another setting than allocation attempt {policy.trial}",
+        )
+    return replace(policy, setting=slot.running)
 
 
 def _require_after_holdout(attempt: Attempt, roll_start: date) -> None:
@@ -539,7 +560,7 @@ def _allocate_in_process(
 def _allocation_parts(found: LiveAllocation) -> dict[str, object]:
     result = found.day
     decision = result.last_decision.decision
-    return {
+    parts = {
         "close_day": found.close_day.isoformat(),
         "target": _weights(_floored(result.target)),
         "tranches": [
@@ -569,6 +590,13 @@ def _allocation_parts(found: LiveAllocation) -> dict[str, object]:
             "missing_inputs": list(found.missing_inputs),
         },
     }
+    if found.accounts is not None:
+        parts["exploration_days"] = found.accounts.to_document()
+        parts["allocation"]["exploration"] = {  # type: ignore[index]
+            "trial": found.accounts.trial,
+            "entered_on": found.accounts.entered_on.isoformat(),
+        }
+    return parts
 
 
 def _floored(target: TargetWeights) -> TargetWeights:

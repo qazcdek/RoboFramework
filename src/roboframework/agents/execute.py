@@ -28,6 +28,8 @@ from typing import Any
 
 from roboframework.agents.allocation_run import (
     EXIT_PAUSED,
+    EXIT_REFUSED,
+    GATE_BROKEN,
     AllocationGuard,
     allocation_command,
     allocation_fits,
@@ -57,6 +59,7 @@ from roboframework.agents.proposals import (
     ProposalLeftForPerson,
     ProposalPaused,
     ProposalQueue,
+    ProposalRefused,
     ProposalRunner,
 )
 from roboframework.agents.schedule import (
@@ -482,9 +485,10 @@ class SubprocessExecutor:
         if guard is None:
             raise ProposalFailed("refused: trade_agent_off")
         refusal = guard.refusal(proposal)
-        if refusal is not None:
-            raise ProposalFailed(f"refused: {refusal}")
         tag = proposal_tag(proposal)
+        if refusal is not None:
+            self._raise_untrained(refusal, recorded=find_attempt(guard.allocation_dir, tag) is not None)
+            raise ProposalFailed(f"refused: {refusal}")
         if tag in self._paused:  # 이 창에서 이미 멈춘 것은 다음 창에 잇는다(같은 창에서 다시 부르지 않음).
             raise ProposalPaused("window_end", counted=False)
         prediction, setting = allocation_parts(proposal)
@@ -503,7 +507,8 @@ class SubprocessExecutor:
                     proposal, file, prediction=prediction, journal_dir=self._places.journal_dir,
                     settings_file=self._places.settings_file, data_dir=self._places.data_dir,
                     allocation_dir=folder, screening_dir=self._places.screening_dir, reason=reason_for(proposal),
-                    stop_at=guard.stop_at() if training else None)
+                    stop_at=guard.stop_at() if training else None,
+                    trade_gate_dir=guard.gate_dir if training else None)
                 # 월 재학습의 잠금은 자식을 돌리는 동안에만 쥔다(18.11). 쥐지 못하면 세지 않는 멈춤이다.
                 if not guard.hold_retrain():
                     raise ProposalPaused("retrain_busy", counted=False)
@@ -513,6 +518,9 @@ class SubprocessExecutor:
                 finally:
                     guard.release_retrain()
             found = find_attempt(folder, tag)
+            if training and child.killed is None and child.returncode == EXIT_REFUSED:
+                # 실행기가 본 뒤 자식이 보기 앞에 표시가 사라지거나 깨졌을 수 있다.
+                self._raise_untrained(guard.refusal(proposal), recorded=found is not None)
             if found is None:
                 if child.killed is None and child.returncode == 0:
                     same = find_same_success(folder, child.output)
@@ -531,6 +539,14 @@ class SubprocessExecutor:
         if status != "succeeded":
             raise ProposalFailed(f"allocation {number} {status}")
         return allocation_result(folder, number)
+
+    @staticmethod
+    def _raise_untrained(refusal: str | None, *, recorded: bool) -> None:
+        # S64의 표시 때문에 배우지 않은 것은 실패로 세지 않는다: 읽지 못했으면 쉬고, 허락하지 않으면 refused로 닫는다.
+        if refusal == GATE_BROKEN:
+            raise ProposalPaused(GATE_BROKEN, counted=False)
+        if refusal == "before_training":
+            raise ProposalRefused(refusal, recorded=recorded)
 
     def _folder(self, proposal: Proposal) -> Path:
         if proposal.kind is ProposalKind.SCREENING:
@@ -738,7 +754,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                     paths, places.screening_dir, settings, usage.per_source, window=current, moment=moment,
                     allocations=None if guard is None else (
                         lambda proposal, here=current, at=moment: allocation_fits(here, at, proposal)
-                        and guard.retrain_free())),
+                        and guard.can_pick(proposal))),
                 limit=1, can_start=can_start)
             report.outcomes.extend(outcomes)
             if wanted[0]:
