@@ -32,6 +32,14 @@ TARGETS_DIR_ENV = "ROBOFRAMEWORK_TARGETS_DIR"
 # 1층 예측의 시도 번호(Deploy.md 13.7.3). 비면 순위 1위를 쓴다.
 # @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
 ATTEMPT_ENV = "ROBOFRAMEWORK_TARGETS_ATTEMPT"
+# 1층을 "없음"으로 두는 값(목표 명령의 `--attempt none`, 목표 파일의 chosen_by와 같은 글).
+# @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+NO_LAYER1 = "none"
+# 합격한 1층을 모든 날로 다시 배우게 하는 값(`on`)과, 그때 읽는 1층 확인 장부와 홀드아웃 장부의 폴더.
+# @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+FULL_HISTORY_ENV = "ROBOFRAMEWORK_TARGETS_FULL_HISTORY"
+CONFIRMATION_DIR_ENV = "ROBOFRAMEWORK_CONFIRMATION_DIR"
+HOLDOUT_DIR_ENV = "ROBOFRAMEWORK_HOLDOUT_DIR"
 # 3층 운용 정책(Deploy.md 13.7.1). 번호가 비면 지금 동작 그대로다.
 ALLOCATION_TRIAL_ENV = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
 ALLOCATION_DIR_ENV = "ROBOFRAMEWORK_ALLOCATION_DIR"
@@ -51,6 +59,8 @@ WAITING = "waiting"
 # 휴장일 목록이 틀렸다는 꼴의 stale_calendar(13.7.2). 기다리지 않고 바로 실패다.
 CALENDAR_WRONG = "휴장일 목록이 틀려 기다리지 않음"
 _PREVIOUS_DAY_LOOKBACK = 30
+# 승인 글에 적는 견줌의 문제의 길이 한도.
+_PROBLEM_LIMIT = 200
 # 그날 앞의 가장 늦은 KOSPI 종가를 찾을 때 보는 기간.
 _CLOSE_LOOKBACK = timedelta(days=60)
 
@@ -68,7 +78,9 @@ class TargetsServiceSettings:
     targets_dir: Path
     holidays_file: Path
     allocation: "AllocationSettings | None" = None
-    attempt: int | None = None
+    # 시도 번호, NO_LAYER1(현금만), None(순위 1위)
+    attempt: int | str | None = None
+    full_history: "FullHistorySettings | None" = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TargetsServiceSettings":
@@ -83,14 +95,17 @@ class TargetsServiceSettings:
             if raw_targets
             else journal_dir.parent / "targets"
         )
+        attempt = layer1_attempt(environ)
         return cls(
             data_dir=existing_path(environ, DATA_DIR_ENV, folder=True),
             journal_dir=journal_dir,
             research_settings=existing_path(environ, RESEARCH_SETTINGS_ENV, folder=False),
             targets_dir=targets_dir,
             holidays_file=existing_path(environ, HOLIDAYS_ENV, folder=False),
-            allocation=AllocationSettings.from_env(environ, journal_dir),
-            attempt=positive_number(environ, ATTEMPT_ENV),
+            # 1층이 없으면 운용 정책을 쓰지 않는다. 그 설정이 틀려도 보유를 파는 날을 막지 않게 읽지도 않는다.
+            allocation=None if attempt == NO_LAYER1 else AllocationSettings.from_env(environ, journal_dir),
+            attempt=attempt,
+            full_history=FullHistorySettings.from_env(environ, attempt),
         )
 
 
@@ -147,6 +162,59 @@ class AllocationSettings:
         if self.roll_start is not None:
             args += ["--roll-start", self.roll_start.isoformat()]
         return args
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FullHistorySettings:
+    """합격한 1층을 모든 날로 다시 배울 때 목표 명령이 자격을 보는 두 장부의 폴더. 읽기만 한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+
+    confirmation_dir: Path
+    holdout_dir: Path
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str], attempt: int | str | None) -> "FullHistorySettings | None":
+        """비었거나 `off`면 None이다. 켰는데 1층 번호나 폴더가 없거나 다른 값이면 변수 이름을 담은 ValueError다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+        """
+        raw = environ.get(FULL_HISTORY_ENV, "").strip()
+        if raw in ("", "off"):
+            return None
+        if raw != "on":
+            raise ValueError(f"{FULL_HISTORY_ENV}={raw!r} must be on or off")
+        if not isinstance(attempt, int):
+            raise ValueError(f"{FULL_HISTORY_ENV}=on needs the number of the accepted attempt in {ATTEMPT_ENV}")
+        return cls(
+            confirmation_dir=existing_path(environ, CONFIRMATION_DIR_ENV, folder=True),
+            holdout_dir=existing_path(environ, HOLDOUT_DIR_ENV, folder=True),
+        )
+
+    def args(self) -> list[str]:
+        """목표 명령에 더할 인자.
+
+        @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+        """
+        return [
+            "--full-history",
+            "--confirmation-dir", str(self.confirmation_dir),
+            "--holdout-dir", str(self.holdout_dir),
+        ]  # fmt: skip
+
+
+def layer1_attempt(environ: Mapping[str, str]) -> int | str | None:
+    """아침 목표의 1층: 시도 번호, "없음"(NO_LAYER1), 비면 None(순위 1위). 다른 글은 ValueError다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+    if environ.get(ATTEMPT_ENV, "").strip() == NO_LAYER1:
+        return NO_LAYER1
+    try:
+        return positive_number(environ, ATTEMPT_ENV)
+    except ValueError as error:
+        raise ValueError(f"{error} or {NO_LAYER1}") from None
 
 
 def positive_number(environ: Mapping[str, str], name: str) -> int | None:
@@ -315,6 +383,8 @@ class TargetsLoop:
         # 거부(no_attempt, no_policy, no_inputs)나 실패여도 번호 없이 다시 부르지 않는다(고정 규칙으로 몰래 바꾸지 않음).
         if settings.allocation is not None:
             args += settings.allocation.args()
+        if settings.full_history is not None:
+            args += settings.full_history.args()
         _LOG.info("making the targets of %s", day)
         # 명령이 도는 동안 종가가 와도 놓치지 않게 부르기 전에 읽는다.
         mark = stored_data_mark(settings.data_dir, day)
@@ -330,20 +400,24 @@ class TargetsLoop:
         retry_until = opening - RETRY_STOP_BEFORE_OPEN
         if result.code == 0 and (settings.targets_dir / name).is_file():
             used = used_attempt(settings.targets_dir / name)
-            if settings.attempt is not None and used.attempt != settings.attempt:
+            if not _follows(settings, used):
                 # 번호를 모르는 명령이나 손댄 파일이다. 굳힌 것과 다른 예측으로 주문하지 않는다.
-                detail = f"굳힌 1층 시도 {settings.attempt}번이 아니라 {used.attempt}번으로 만든 목표"
+                detail = _another_targets(settings, used)
                 record |= {"status": "failed", "detail": detail}
                 _LOG.error("targets of %s failed: %s", day, detail)
             else:
                 record |= {"status": "done", "file": name}
                 chosen = "the top of the ranking" if settings.attempt is None else f"fixed by {ATTEMPT_ENV}"
+                if used.has_no_layer1:
+                    chosen += ", only cash"
                 _LOG.info("targets of %s are %s, layer 1 attempt %s (%s)", day, name, used.attempt, chosen)
                 if used.differs:
                     _LOG.warning(
                         "the allocation policy learned on layer 1 attempt %s, but the targets of %s use attempt %s",
                         used.learned_on, day, used.attempt,
                     )
+                for note in full_history_notes(settings.targets_dir / name):
+                    _LOG.warning("targets of %s: %s", day, note)
         elif refusal_reason(result) == "stale_calendar" and calendar_is_wrong(self._calendar, day, last):
             # 휴장이라는 날에 종가가 있다. 기다려도 낫지 않는다(13.7.2).
             record |= {"status": "failed", "detail": f"{CALENDAR_WRONG}: {targets_failure(result)}"}
@@ -382,6 +456,12 @@ class UsedAttempt:
     attempt: int | None = None
     learned_on: int | None = None
     is_fixed: bool = False
+    # 1층이 "없음"이라 적힌 목표인가(chosen_by). 번호가 비었는지로 보지 않는다.
+    has_no_layer1: bool = False
+    # "없음"이라 적힌 대로 번호, 종목, 운용 정책이 하나도 없는가. 아니면 깨진 파일이다.
+    is_cash: bool = False
+    # 모든 날로 다시 배우는 길로 만든 목표인가(시험한 길이로 돌아갔어도 참).
+    has_full_history: bool = False
 
     @property
     def differs(self) -> bool:
@@ -394,40 +474,110 @@ def used_attempt(target: Path | Mapping[str, Any]) -> UsedAttempt:
 
     @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
     """
-    if isinstance(target, Path):
-        try:
-            content = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return UsedAttempt()
-    else:
-        content = target
-    if not isinstance(content, Mapping):
+    content = _content(target)
+    if content is None:
         return UsedAttempt()
     allocation = content.get("allocation")
     source = allocation.get("learned_on") if isinstance(allocation, Mapping) else None
     learned = source.get("attempt") if isinstance(source, Mapping) else None
     attempt = content.get("attempt")
+    has_no_layer1 = content.get("chosen_by") == NO_LAYER1
     return UsedAttempt(
         attempt=attempt if type(attempt) is int else None,
         learned_on=learned if type(learned) is int else None,
         is_fixed=content.get("chosen_by") == "user",
+        has_no_layer1=has_no_layer1,
+        is_cash=(
+            has_no_layer1
+            and "attempt" in content
+            and attempt is None
+            and content.get("allocation") is None
+            and not (isinstance(weights := content.get("target"), Mapping) and weights.get("weights"))
+        ),
+        has_full_history=isinstance(content.get("full_history"), Mapping),
     )
 
 
+def _content(target: Path | Mapping[str, Any]) -> Mapping[str, Any] | None:
+    if isinstance(target, Path):
+        try:
+            target = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+    return target if isinstance(target, Mapping) else None
+
+
+def full_history_notes(target: Path | Mapping[str, Any]) -> list[str]:
+    """모든 날로 다시 배운 목표에서 사람에게 알릴 줄: 시험한 길이로 돌아감, 두 길이를 견주지 못함. 없으면 빈 목록이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+    content = _content(target)
+    found = None if content is None else content.get("full_history")
+    if not isinstance(found, Mapping):
+        return []
+    notes = []
+    if found.get("used") == "tested":
+        notes.append("모든 날로 배운 모델이 뚜렷이 못해, 시험한 길이로 배운 모델로 돌아갔다.")
+    problem = found.get("problem")
+    if problem is not None:
+        # 승인 글의 길이 한도를 넘겨 그날을 막지 않게 한 줄로 줄인다.
+        text = " ".join(str(problem).split())
+        text = text if len(text) <= _PROBLEM_LIMIT else text[: _PROBLEM_LIMIT - 1] + "…"
+        notes.append(f"모든 날로 배운 모델과 시험한 길이의 모델을 견주거나 적지 못했다(목표는 냈다): {text}")
+    return notes
+
+
+def _follows(settings: TargetsServiceSettings, used: UsedAttempt) -> bool:
+    """목표 파일이 설정대로 만들어졌는가. 현금을 고르지 않았는데 현금 목표면 거짓이다(그대로 쓰면 보유를 모두 판다)."""
+    if settings.attempt == NO_LAYER1:
+        return used.is_cash
+    if used.has_no_layer1:
+        return False
+    if settings.attempt is None:
+        return True
+    return used.attempt == settings.attempt and (settings.full_history is None or used.has_full_history)
+
+
+def _another_targets(settings: TargetsServiceSettings, used: UsedAttempt) -> str:
+    if settings.attempt == NO_LAYER1:
+        if used.has_no_layer1:
+            return "1층이 없다고 적혔는데 시도 번호나 종목이 남은 깨진 목표"
+        return f"1층이 없는 현금 목표가 아니라 {used.attempt}번으로 만든 목표"
+    if used.has_no_layer1:
+        wanted = "순위 1위가" if settings.attempt is None else f"굳힌 1층 시도 {settings.attempt}번이"
+        return f"{wanted} 아니라 1층이 없는 현금 목표"
+    if used.attempt == settings.attempt:
+        return "모든 날로 다시 배우지 않은 모델로 만든 목표"
+    return f"굳힌 1층 시도 {settings.attempt}번이 아니라 {used.attempt}번으로 만든 목표"
+
+
 def made_with_another(settings: TargetsServiceSettings, now: datetime) -> str | None:
-    """굳힌 번호가 있는데 오늘(한국 시각)의 목표 파일이 이미 다른 1층 시도로 만들어져 있으면 알릴 글. 아니면 None이다.
+    """오늘(한국 시각)의 목표 파일이 이미 설정과 다르게 만들어져 있으면 알릴 글. 아니면 None이다.
+
+    굳히지 않은 서비스(순위 1위)는 현금 목표를 만났을 때만 알린다.
 
     @doc: knowledge/semantic/design/Deploy.md#1373-1층-시도의-번호-굳히기
     """
     day = require_aware(now, "now").astimezone(_KST).date()
     path = settings.targets_dir / f"{day.isoformat()}.json"
-    if settings.attempt is None or not path.exists():
+    if not path.exists():
         return None
-    used = used_attempt(path).attempt
-    if used == settings.attempt:
+    found = used_attempt(path)
+    if _follows(settings, found):
         return None
+    if found.has_no_layer1 and settings.attempt != NO_LAYER1:
+        wanted = "the top of the ranking" if settings.attempt is None else settings.attempt
+        return (
+            f"the targets of {day} were already made with layer 1 attempt {NO_LAYER1} (only cash), not {wanted};"
+            " if they are used, every holding is sold"
+        )
+    if found.attempt == settings.attempt:
+        return (
+            f"the targets of {day} were already made without the full history; {FULL_HISTORY_ENV} does not change them"
+        )
     return (
-        f"the targets of {day} were already made with layer 1 attempt {used}, not {settings.attempt};"
+        f"the targets of {day} were already made with layer 1 attempt {found.attempt}, not {settings.attempt};"
         " the fixed number does not change them"
     )
 

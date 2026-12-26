@@ -308,7 +308,13 @@ def _run_targets(
     settings: ServiceSettings, environ: Mapping[str, str], stop: threading.Event
 ) -> int:
     from roboframework.services.commands import ModuleRunner
-    from roboframework.services.targets import TargetsLoop, TargetsServiceSettings, made_with_another
+    from roboframework.services.targets import (
+        FULL_HISTORY_ENV,
+        NO_LAYER1,
+        TargetsLoop,
+        TargetsServiceSettings,
+        made_with_another,
+    )
 
     try:
         targets = TargetsServiceSettings.from_env(environ)
@@ -319,8 +325,12 @@ def _run_targets(
     _logger.info("targets folder %s", targets.targets_dir)
     if targets.attempt is None:
         _logger.info("layer 1 attempt: the top of the ranking each day")
+    elif targets.attempt == NO_LAYER1:
+        _logger.info("layer 1 attempt: none (only cash; an allocation attempt is not used)")
     else:
         _logger.info("layer 1 attempt: %d (fixed)", targets.attempt)
+    if targets.full_history is not None:
+        _logger.info("layer 1 learns from every day since 2016 (%s)", FULL_HISTORY_ENV)
     already = made_with_another(targets, _utc_now())
     if already is not None:
         _logger.warning("%s", already)

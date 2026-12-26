@@ -309,6 +309,13 @@ class TestCurrentModels:
         assert found["allocation_mismatch"] is False
         assert current_models(world.sources(allocation_trial=trial + 5))["allocation_mismatch"] is True
         assert "full_history" not in found["prediction"]
+        # 1층이 "없음"인 날에는 쓰는 모델이 없고, 정책을 쓰지 않은 것은 어긋남이 아니다.
+        world.targets("2026-12-30", {"day": "2026-12-30", "close_day": "2026-12-29", "attempt": None,
+                                     "experiment_id": None, "chosen_by": "none", "ranking_quarter": None})  # fmt: skip
+        cash = current_models(world.sources(allocation_trial=trial))
+        assert (cash["targets_day"], cash["prediction"], cash["allocation"]) == ("2026-12-30", None, None)
+        assert "only cash" in cash["reason"] and cash["allocation_mismatch"] is False
+        (world.root / "targets" / "2026-12-30.json").unlink()
         # 모든 날로 다시 배운 날에만 두 길이의 견줌이 보인다. 견줌을 마친 뒤에는 상관이 없다.
         path = world.root / "targets" / "2026-12-29.json"
         document = json.loads(path.read_text(encoding="utf-8"))

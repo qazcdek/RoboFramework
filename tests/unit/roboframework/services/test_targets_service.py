@@ -20,11 +20,16 @@ from roboframework.market import Market
 from roboframework.services.cli import main
 from roboframework.services.commands import CommandResult
 from roboframework.services.targets import (
+    FULL_HISTORY_ENV,
+    NO_LAYER1,
     RETRYABLE_REASONS,
+    FullHistorySettings,
     TargetsLoop,
     TargetsServiceSettings,
+    made_with_another,
     read_result,
     result_path,
+    used_attempt,
 )
 
 KST = Market.KR.timezone
@@ -267,7 +272,7 @@ def test_bad_allocation_settings_stop_the_service_at_start(tmp_path: Path, chang
         TargetsServiceSettings.from_env(_allocated_without_folder(tmp_path, setup))
 
 
-def _pinned(setup: Setup, attempt: int | None, run: object = None) -> None:
+def _pinned(setup: Setup, attempt: int | str | None, run: object = None) -> None:
     setup.settings = dataclasses.replace(setup.settings, attempt=attempt)
     setup.loop = TargetsLoop(setup.settings, run or setup._run, setup.stop, clock=lambda: setup.now)  # type: ignore[arg-type]
 
@@ -428,7 +433,7 @@ class RealTargets:
                             error="ValueError: x" if score is None else None)
         return number
 
-    def morning(self, day: date, attempt: int | None) -> tuple[dict, dict | None]:
+    def morning(self, day: date, attempt: int | str | None) -> tuple[dict, dict | None]:
         """그 번호로 켜서 아침을 보내고, 결과와 목표 파일을 돌려준다."""
         from roboframework.experiments.cli import main as experiments
 
@@ -503,6 +508,171 @@ def _allocated_without_folder(tmp_path: Path, setup: Setup) -> dict[str, str]:
         "ROBOFRAMEWORK_ALLOCATION_TRIAL": "3",
         "ROBOFRAMEWORK_TARGETS_MODELS_DIR": str(tmp_path / "models"),
     }
+
+
+# ---- 13.7.4 1층 "없음"과 모든 날로 다시 배우기 ----
+
+CASH_FILE = {"attempt": None, "chosen_by": "none", "target": {"weights": [], "cash": "1"}}
+NOT_CASH = "1층이 없는 현금 목표가 아니라 {}번으로 만든 목표"
+BROKEN_CASH = "1층이 없다고 적혔는데 시도 번호나 종목이 남은 깨진 목표"
+
+
+def _environ(tmp_path: Path, setup: Setup) -> dict[str, str]:
+    s = setup.settings
+    return {
+        "ROBOFRAMEWORK_DATA_DIR": str(s.data_dir),
+        "ROBOFRAMEWORK_JOURNAL_DIR": str(s.journal_dir),
+        "ROBOFRAMEWORK_RESEARCH_SETTINGS": str(s.research_settings),
+        "ROBOFRAMEWORK_MARKET_HOLIDAYS": str(s.holidays_file),
+        "ROBOFRAMEWORK_HEARTBEAT_FILE": str(tmp_path / "heartbeat"),
+    }
+
+
+def _stopped() -> threading.Event:
+    stop = threading.Event()
+    stop.set()
+    return stop
+
+
+def _made(setup: Setup, content: dict[str, object], day: date) -> tuple[list[str], dict]:
+    """content를 쓰는 가짜 명령으로 그날의 아침을 보내고 (인자, 결과)를 준다."""
+    calls: list[list[str]] = []
+
+    def run(module: str, args: Sequence[str], timeout: float, interruptible: bool) -> CommandResult:
+        calls.append(list(args))
+        (setup.settings.targets_dir / f"{day}.json").write_text(json.dumps(content))
+        return CommandResult(0, "{}", "")
+
+    setup.loop = TargetsLoop(setup.settings, run, setup.stop, clock=lambda: setup.now)
+    setup.at(_kst(day, 7, 30))
+    result = read_result(setup.settings.targets_dir, day)
+    assert result is not None
+    return calls[0], result
+
+
+def test_no_layer1_asks_for_cash_without_the_allocation(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """`none`이면 `--attempt none`을 넘기고 운용 번호는 넘기지 않는다. 그 설정이 틀려도 막지 않는다. 다른 글은 2다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+    from roboframework.experiments import targets as experiment_targets
+
+    assert NO_LAYER1 == experiment_targets.NO_LAYER1
+    setup = Setup(tmp_path)
+    environ = {**_environ(tmp_path, setup), "ROBOFRAMEWORK_ALLOCATION_TRIAL": "3"}  # 모델 폴더가 없다
+    setup.settings = TargetsServiceSettings.from_env({**environ, "ROBOFRAMEWORK_TARGETS_ATTEMPT": " none "})
+    assert setup.settings.attempt == NO_LAYER1 and setup.settings.allocation is None
+    args, result = _made(setup, CASH_FILE, DAY)
+    assert args[args.index("--attempt") + 1] == "none" and "--allocation" not in args
+    assert result["status"] == "done"
+
+    caplog.set_level(logging.INFO)
+    del environ["ROBOFRAMEWORK_ALLOCATION_TRIAL"]
+    assert main(["run", "targets"], environ={**environ, "ROBOFRAMEWORK_TARGETS_ATTEMPT": "none"}, stop=_stopped()) == 0
+    assert "layer 1 attempt: none (only cash" in caplog.text
+    for wrong in ("None", "no", "없음", "none 33"):
+        assert main(["run", "targets"], environ={**environ, "ROBOFRAMEWORK_TARGETS_ATTEMPT": wrong}, stop=_stopped()) == 2
+
+
+@pytest.mark.parametrize(("content", "detail"), [
+    ({"attempt": 33, "chosen_by": "user"}, NOT_CASH.format(33)),
+    ({}, NOT_CASH.format(None)),
+    ({"chosen_by": "none"}, BROKEN_CASH),  # 번호의 칸이 없는 깨진 파일
+    ({"attempt": None, "chosen_by": "user"}, NOT_CASH.format(None)),  # 번호를 잃은 파일
+    ({"attempt": "33", "chosen_by": "none"}, BROKEN_CASH),
+    ({**CASH_FILE, "target": {"weights": [{"symbol": "005930"}], "cash": "0"}}, BROKEN_CASH),
+    ({**CASH_FILE, "allocation": {"trial": 3}}, BROKEN_CASH),
+])
+def test_only_a_true_cash_file_passes_as_no_layer1(tmp_path: Path, content: dict[str, object], detail: str) -> None:
+    """`none`인데 다른 1층으로 만들었거나 번호를 잃은 깨진 파일이면 failed다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+    setup = Setup(tmp_path)
+    setup.settings = dataclasses.replace(setup.settings, attempt=NO_LAYER1)
+    _, result = _made(setup, content, DAY)
+    assert result == {"status": "failed", "detail": detail}
+
+
+@pytest.mark.parametrize("content", [
+    CASH_FILE,
+    {**CASH_FILE, "attempt": 33},  # 번호가 있어도 chosen_by가 "없음"이면 현금 목표다
+    {"chosen_by": "none"},
+])
+@pytest.mark.parametrize(("attempt", "wanted"), [(None, "순위 1위가"), (33, "굳힌 1층 시도 33번이")])
+def test_cash_that_was_not_chosen_fails(
+    tmp_path: Path, content: dict[str, object], attempt: int | None, wanted: str
+) -> None:
+    """현금을 고르지 않은 서비스가 현금 목표를 만나면 failed다. done이면 매매 서비스가 보유를 모두 판다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+    setup = Setup(tmp_path)
+    setup.settings = dataclasses.replace(setup.settings, attempt=attempt)
+    _, result = _made(setup, content, DAY)
+    assert result == {"status": "failed", "detail": f"{wanted} 아니라 1층이 없는 현금 목표"}
+
+
+def test_files_already_made_another_way_are_told(tmp_path: Path) -> None:
+    """`none`과 번호, 모든 날로 배우기가 그날의 파일과 다르면 띄울 때 알린다. 맞으면 알리지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+    base = Setup(tmp_path).settings
+    full = FullHistorySettings(confirmation_dir=tmp_path, holdout_dir=tmp_path)
+
+    def told(content: dict[str, object], **changes: object) -> str | None:
+        (base.targets_dir / f"{DAY}.json").write_text(json.dumps(content))
+        return made_with_another(dataclasses.replace(base, **changes), _kst(DAY, 7))  # type: ignore[arg-type]
+
+    assert told(CASH_FILE, attempt=NO_LAYER1) is None
+    assert "attempt none (only cash), not the top of the ranking" in str(told(CASH_FILE))
+    assert told({"attempt": 40, "chosen_by": "ranking"}) is None and told({}) is None
+    assert "layer 1 attempt 33, not none" in str(told({"attempt": 33}, attempt=NO_LAYER1))
+    assert "attempt none (only cash), not 33" in str(told(CASH_FILE, attempt=33))
+    assert "without the full history" in str(told({"attempt": 33}, attempt=33, full_history=full))
+    assert told({"attempt": 33, "full_history": {"used": "tested"}}, attempt=33, full_history=full) is None
+
+
+def test_the_real_command_makes_the_cash_targets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """진짜 목표 명령: 쓸 만한 시도가 있어도 `none`이면 현금만 든 목표이고, 서비스가 됐다고 적는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+    world = RealTargets(tmp_path, monkeypatch)
+    world.add(0.9)
+    result, document = world.morning(date(2026, 12, 29), NO_LAYER1)
+    assert result["status"] == "done" and document is not None
+    assert document["target"] == {"weights": [], "cash": "1"} and used_attempt(document).is_cash
+
+
+def test_full_history_is_passed_only_when_on(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """켜면 `--full-history`와 두 장부의 폴더를 넘긴다. 번호가 없거나 `none`, 폴더가 없음, 다른 값이면 띄울 때 2다. 끄면
+    폴더의 값이 있어도 앞과 같은 설정이다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+    setup = Setup(tmp_path)
+    ledgers = {}
+    for name in ("CONFIRMATION", "HOLDOUT"):
+        (tmp_path / name).mkdir()
+        ledgers[f"ROBOFRAMEWORK_{name}_DIR"] = str(tmp_path / name)
+    plain = _environ(tmp_path, setup)
+    for off in ({}, {FULL_HISTORY_ENV: ""}, {FULL_HISTORY_ENV: "off"}):
+        assert TargetsServiceSettings.from_env({**plain, **ledgers, **off}) == setup.settings
+    on = {**plain, **ledgers, FULL_HISTORY_ENV: "on", "ROBOFRAMEWORK_TARGETS_ATTEMPT": "33"}
+    for wrong in ({"ROBOFRAMEWORK_TARGETS_ATTEMPT": ""}, {"ROBOFRAMEWORK_TARGETS_ATTEMPT": "none"},
+                  {FULL_HISTORY_ENV: "yes"}, {"ROBOFRAMEWORK_HOLDOUT_DIR": ""},
+                  {"ROBOFRAMEWORK_CONFIRMATION_DIR": str(tmp_path / "none")}):
+        assert main(["run", "targets"], environ={**on, **wrong}, stop=_stopped()) == 2
+
+    setup.settings = TargetsServiceSettings.from_env(on)
+    args, result = _made(setup, {"attempt": 33, "full_history": {"used": "tested", "problem": "x"}}, DAY)
+    assert args[args.index("--full-history"):] == [
+        "--full-history", "--confirmation-dir", str(tmp_path / "CONFIRMATION"), "--holdout-dir", str(tmp_path / "HOLDOUT")]
+    assert result["status"] == "done" and "돌아갔다" in caplog.text and "견주거나" in caplog.text
+    _, result = _made(setup, {"attempt": 33}, NEXT)
+    assert result == {"status": "failed", "detail": "모든 날로 다시 배우지 않은 모델로 만든 목표"}
 
 
 # ---- 13.7.2 묵은 종가로 거부된 날 다시 만들기 ----

@@ -187,8 +187,6 @@ class PreparedPrediction:
     split: HoldoutSplit
     model: ExperimentModel
     incumbent: ExperimentModel
-    # 읽는 사이에 바뀐 폴더. 장부에 적은 해시와 잴 모델이 다르다는 뜻이라 재지 않고 실패로 적는다.
-    changed: tuple[str, ...] = ()
 
 
 def prepare_prediction(
@@ -208,7 +206,10 @@ def prepare_prediction(
     visible = holdout_data(data, split)
     days = visible.trading_days()
     models = [load_experiment_model(folder) for folder, _ in (candidate, incumbent)]
-    changed = tuple(folder for folder, sha256 in (candidate, incumbent) if folder_sha256(folder) != sha256)
+    # 읽은 뒤에 보아야 읽는 사이에 바뀐 것도 안다. 장부에 적을 해시와 다른 모델을 재지 않는다.
+    changed = [folder for folder, sha256 in (candidate, incumbent) if folder_sha256(folder) != sha256]
+    if changed:
+        raise ValueError(f"the model folder changed after it was checked: {', '.join(changed)}")
     answer_days = max(model.experiment.answer_days for model in models)
     if days.index(split.holdout_start) + answer_days >= len(days):
         raise ValueError(f"no day of the holdout has its answer by {split.holdout_end}: it takes {answer_days} trading days")
@@ -229,20 +230,14 @@ def prepare_prediction(
         opened = PastMarketData(visible, split.open_end)
         if not any(predict_table(model, opened, opened.trading_days()[-1:]).days.values()):
             raise ValueError(f"{name} predicts no stock on {split.open_end}")
-    return PreparedPrediction(
-        data=visible, settings=settings, split=split, model=models[0], incumbent=models[1], changed=changed
-    )
+    return PreparedPrediction(data=visible, settings=settings, split=split, model=models[0], incumbent=models[1])
 
 
 def measure_prediction(prepared: PreparedPrediction) -> dict[str, object]:
     """홀드아웃을 예측하고 후보를 돌린다. 장부에 적은 뒤에만 부른다.
 
-    두 모델 가운데 하나라도 읽는 사이에 폴더가 바뀌었으면 재지 않고 ValueError다.
-
     @doc: knowledge/semantic/design/Experiments.md#920-1층의-잠근-시험과-비용-견딤
     """
-    if prepared.changed:
-        raise ValueError(f"the model folder changed after it was checked: {', '.join(prepared.changed)}")
     return {"candidate": _measure(prepared, prepared.model)}
 
 

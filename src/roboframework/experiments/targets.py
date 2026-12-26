@@ -68,6 +68,11 @@ _FORMAT = "roboframework.daily-targets"
 _FORMAT_VERSION = 1
 # 운용 정책의 목표에서 버리는 자리. make_live_targets와 같다.
 _STEP = Decimal("1E-12")
+# 정책 없이 쓸 수 있는 3층의 규칙. 견주어 고르지 않고 미리 정한 하나다.
+_SIMPLE_RULE = "equal_weight"
+# 1층이 "없음"인 목표 파일의 chosen_by이고, targets의 --attempt에 주는 값이다.
+# @doc: knowledge/semantic/design/Experiments.md#563-1층이-없음인-날의-현금-목표
+NO_LAYER1 = "none"
 # @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
 ADJUSTED_COVERAGE = Decimal("0.99")
 
@@ -165,19 +170,25 @@ def choose_attempt(
 class ChosenPolicy:
     """목표를 정할 운용 시도의 정책: 시도 번호, 운용 설정, 구간, 파일, 지문, 정책이 배운 예측 시도.
 
+    배우지 않는 단순한 규칙이면 구간부터 뒤가 모두 None이다.
+
     @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
     """
 
     trial: int
     setting: AllocationSetting
-    fold: int
-    files: Mapping[str, bytes]
-    fingerprint: str
-    learned_on: Mapping[str, object]
+    fold: int | None = None
+    files: Mapping[str, bytes] | None = None
+    fingerprint: str | None = None
+    learned_on: Mapping[str, object] | None = None
 
 
-def choose_policy(allocations: ExperimentJournal, number: int) -> ChosenPolicy:
+def choose_policy(
+    allocations: ExperimentJournal, number: int, *, allows_equal_weight: bool = False
+) -> ChosenPolicy:
     """운용 시도 number의 마지막 구간의 최선 정책. 쓸 수 없으면 TargetsRefused(no_policy).
+
+    allows_equal_weight면 배우지 않는 equal_weight 규칙의 시도도 받는다.
 
     @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
     """
@@ -193,6 +204,8 @@ def choose_policy(allocations: ExperimentJournal, number: int) -> ChosenPolicy:
         raise TargetsRefused(RefusalReason.NO_POLICY, f"attempt {number} is not an allocation attempt")
     try:
         setting = AllocationSetting.from_document(document["setting"])
+        if allows_equal_weight and setting.rule == _SIMPLE_RULE:
+            return ChosenPolicy(trial=number, setting=setting)
         source = document["predictions"]
         learned_on = {
             "attempt": int(source["number"]),
@@ -388,18 +401,37 @@ def make_daily_targets(
     models_dir: str | os.PathLike[str] | None = None,
     calendar: TradingCalendar | None = None,
     full_history: FullHistory | None = None,
+    cash_only: bool = False,
 ) -> dict[str, object]:
     """그날 목표를 만들어 파일로 두고 내용을 돌려준다. 이미 있으면 그것을 돌려준다.
 
-    allocation(운용 시도 번호)을 주면 그 시도의 정책으로 포트폴리오의 비중과 현금을 정한다.
+    allocation(운용 시도 번호)을 주면 그 시도의 정책이나 단순한 규칙으로 포트폴리오의 비중과 현금을 정한다.
     full_history를 주면 1층에 합격한 number의 설정을 2016년부터의 모든 날로 다시 배워 쓴다.
+    cash_only면 1층이 "없음"이라 종목 없이 현금 1의 목표를 낸다.
 
     @doc: knowledge/semantic/design/Experiments.md#56-그날의-목표-비중
+    @doc: knowledge/semantic/design/Experiments.md#563-1층이-없음인-날의-현금-목표
     """
+    if cash_only and not (number is None and allocation is None and full_history is None):
+        raise ValueError(
+            "the targets without a first layer hold only cash; give no attempt number, allocation attempt or full history"
+        )
     if full_history is not None and number is None:
         raise ValueError("the full history needs the number of the accepted attempt")
     saved = book.read(day)
     if saved is not None:
+        missing = [name for name in ("attempt", "settings_id", "close_day", "chosen_by") if name not in saved]
+        if missing:
+            raise ValueError(
+                f"the targets of {day} do not say how they were made (no {', '.join(missing)}); "
+                f"move {book.path(day)} away to make them again"
+            )
+        if not cash_only and saved["chosen_by"] == NO_LAYER1:
+            # 그대로 돌려주면 "없음"을 푼 날에 보유를 모두 파는 목표가 성공으로 보인다.
+            raise ValueError(
+                f"the targets of {day} hold only cash (made with no first layer), but cash only was not asked for; "
+                f"move {book.path(day)} away to make them again"
+            )
         wanted = {
             "attempt": number,
             "settings_id": settings.id,
@@ -422,14 +454,25 @@ def make_daily_targets(
                 f"the targets of {day} were made without the full history; "
                 f"move {book.path(day)} away to make them again"
             )
+        if cash_only and saved["chosen_by"] != NO_LAYER1:
+            raise ValueError(
+                f"the targets of {day} were made with attempt {saved['attempt']}, not with cash only; "
+                f"move {book.path(day)} away to make them again"
+            )
         return saved
+    if cash_only:
+        document = _cash_document(
+            day, _calendar_close(day, list(index_days(day)), close, calendar), settings, _created(clock)
+        )
+        book.write(day, document)
+        return document
     chosen = choose_attempt(journal, settings, day, number, allows_early_data=full_history is not None)
     lengths = None if full_history is None else _open_lengths(full_history, chosen, settings, book)
     policy = None
     if allocation is not None:
         if allocations is None:
             raise ValueError("an allocation attempt needs the allocation journal")
-        policy = _explored(choose_policy(allocations, allocation), allocations)
+        policy = _explored(choose_policy(allocations, allocation, allows_equal_weight=True), allocations)
         _require_after_holdout(chosen.attempt, roll_start)
     # 시세는 새 프로세스에서 연다. 여기서는 KOSPI 종가로 결정하는 날만 정한다.
     close_day = _calendar_close(day, list(index_days(day)), close, calendar)
@@ -452,7 +495,7 @@ def make_daily_targets(
             experiment_to_json(chosen.experiment),
             settings.to_json(),
             json.dumps(policy.setting.to_document()),
-            dict(policy.files),
+            None if policy.files is None else dict(policy.files),
             experiment_id=chosen.attempt.experiment_id,
             roll_start=roll_start,
             retrain_days=retrain_days,
@@ -474,15 +517,14 @@ def make_daily_targets(
                 "rule": policy.setting.rule,
                 "fold": policy.fold,
                 "fingerprint": policy.fingerprint,
-                "learned_on": dict(policy.learned_on),
+                "learned_on": None if policy.learned_on is None else dict(policy.learned_on),
                 **outcome["allocation"],
                 **explored,
             },
         }
     if lengths is not None:
         outcome = _save_lengths(book, day, chosen, lengths, outcome)
-    created_at = require_aware((clock or (lambda: datetime.now(UTC)))(), "clock")
-    document = _document(day, chosen, settings, outcome, created_at)
+    document = _document(day, chosen, settings, outcome, _created(clock))
     book.write(day, document)
     return document
 
@@ -672,7 +714,7 @@ def _allocate_in_process(
     experiment: str,
     settings: str,
     setting: str,
-    files: dict[str, bytes],
+    files: dict[str, bytes] | None,
     *,
     experiment_id: str,
     roll_start: date,
@@ -684,7 +726,7 @@ def _allocate_in_process(
     """정책을 읽고 시세를 열어 굴린 뒤 그날의 목표를 글로 낸다. 정책이나 입력이 없으면 거부를 돌려준다."""
     chosen = AllocationSetting.from_document(json.loads(setting))
     try:
-        rule = load_policy(files, chosen)
+        rule = chosen.build_rule() if files is None else load_policy(files, chosen)
     except PolicyUnusable as unusable:
         return TargetsRefused(RefusalReason.NO_POLICY, str(unusable))
     try:
@@ -842,6 +884,21 @@ def _numbered_attempt(
     if attempt.early_data is not None and not allows_early_data:
         raise TargetsRefused(RefusalReason.NO_ATTEMPT, early_data_message(attempt, "for the day's targets"))
     return attempt
+
+
+def _created(clock: Callable[[], datetime] | None) -> datetime:
+    return require_aware((clock or (lambda: datetime.now(UTC)))(), "clock")
+
+
+def _cash_document(day: date, close_day: date, settings: ResearchSettings, created_at: datetime) -> dict[str, object]:
+    """1층이 "없음"인 날의 목표 파일. 다른 목표와 같은 키이고 종목 없이 현금 1이다."""
+    return {
+        "format": _FORMAT, "format_version": _FORMAT_VERSION, "day": day.isoformat(), "attempt": None,
+        "experiment_id": None, "settings_id": settings.id, "chosen_by": NO_LAYER1, "ranking_quarter": None,
+        "created_at": created_at.astimezone(UTC).isoformat(), "close_day": close_day.isoformat(),
+        "target": {"weights": [], "cash": "1"}, "tranches": [],
+        "predictions": {"prediction_name": None, "days": {}},
+    }  # fmt: skip
 
 
 def _document(

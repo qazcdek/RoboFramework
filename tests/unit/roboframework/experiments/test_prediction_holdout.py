@@ -419,11 +419,10 @@ class TestLockedTest:
             _real_prepare, settings_json=_settings().to_json(), candidate=_checked(early.other),
             incumbent=_checked(early.model),
         )  # fmt: skip
-        # 부른 쪽이 검사한 뒤 폴더가 바뀌었으면 재지 않고 실패한다.
+        # 부른 쪽이 검사한 뒤 폴더가 바뀌었으면 적기 앞에 거절한다.
         for name, folder in (("candidate", early.other), ("incumbent", early.model)):
-            changed = prepare(early.data, split=split, **{name: (str(folder), "0" * 64)})
             with pytest.raises(ValueError, match=f"changed after it was checked: {folder}$"):
-                _real_measure(changed)
+                prepare(early.data, split=split, **{name: (str(folder), "0" * 64)})
         # 5일 뒤의 정답이 나올 날이 하루도 없는 구간과 꼭 하루 있는 구간.
         days = early.data.trading_days()
         first = days.index(split.holdout_start)
@@ -452,7 +451,6 @@ class TestLockedTest:
 
 # quick이 바꾸기 앞의 것.
 _real_prepare = prediction_holdout.prepare_prediction
-_real_measure = prediction_holdout.measure_prediction
 
 
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")

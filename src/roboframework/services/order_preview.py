@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from roboframework.market import Market
-from roboframework.services.targets import used_attempt
+from roboframework.services.targets import full_history_notes, used_attempt
 from roboframework.storage import MasterFileStore, StorageError
 
 PREVIEW_FORMAT = "roboframework.order-preview"
@@ -32,6 +32,18 @@ DEFAULT_TAG = "[매매]"
 LEFTOVER_WARNING = Decimal("0.05")
 STALE_PRICE_DAYS = 5
 RULE_NOTE = "목표: 1층 예측과 고정 규칙으로 정했다."
+# 1층이 "없음"인 날(13.7.4)의 목표 방법.
+# @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+CASH_NOTE = "목표: 쓰는 예측 모델이 없어 현금만 든다. 들고 있는 종목은 모두 파는 것이 목표다."
+# 1층이 없다고 적혔는데 시도 번호나 종목이 남은 파일. 어느 쪽으로 정했다고 꾸미지 않는다.
+# @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+BROKEN_CASH_NOTE = "목표: 목표 파일이 깨져 어떻게 정했는지 모른다. 쓰는 예측 모델이 없다고 적혔는데 시도 번호나 종목이 있다."
+# 학습하지 않는 규칙(allocation.rule)의 쉬운 이름. 모르는 규칙은 이름 없이 적는다.
+# @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
+RULE_NAMES = {
+    "equal_weight": "포트폴리오마다 같은 몫을 주는 규칙",
+    "inverse_volatility": "덜 흔들리는 포트폴리오에 더 주는 규칙",
+}
 # 아침 목록(13.5.2)의 첫 줄과 끝 줄.
 LIST_FIRST_LINE = "오늘은 이렇게 주문해요. 답이 없으면 개장 1분 뒤에 이대로 주문해요."
 LIST_LAST_LINES = (
@@ -233,7 +245,8 @@ def read_names(data_dir: Path | None, day: date) -> dict[str, str]:
 def target_method(target_file: Path) -> str:
     """목표를 정한 방법 한 줄. 목표 파일에 `allocation`이 있으면 강화학습 운용 시도와 포트폴리오별 비중이다.
 
-    굳힌 1층 시도가 운용 정책이 배운 시도와 다르면 알리는 줄을 더한다(13.7.3).
+    굳힌 1층 시도가 운용 정책이 배운 시도와 다르면 알리는 줄을 더한다(13.7.3). 1층이 "없음"이면 CASH_NOTE이고, 모든
+    날로 다시 배운 목표면 알릴 것이 있을 때 줄을 더한다(13.7.4).
     목표 파일을 읽을 수 없으면 PreviewError다. `allocation`의 모르는 모양은 읽은 데까지만 적는다.
 
     @doc: knowledge/semantic/design/Deploy.md#1351-승인-요청-메시지
@@ -242,7 +255,16 @@ def target_method(target_file: Path) -> str:
         content = json.loads(target_file.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise PreviewError(f"목표 파일 {target_file}을 읽을 수 없음: {type(error).__name__}") from None
-    allocation = content.get("allocation") if isinstance(content, dict) else None
+    if not isinstance(content, dict):
+        return RULE_NOTE
+    used = used_attempt(content)
+    if used.has_no_layer1:
+        return CASH_NOTE if used.is_cash else BROKEN_CASH_NOTE
+    return "\n".join([_method(content), *(f"주의: {note}" for note in full_history_notes(content))])
+
+
+def _method(content: Mapping[str, Any]) -> str:
+    allocation = content.get("allocation")
     if allocation is None:
         return RULE_NOTE
     if not isinstance(allocation, dict):
@@ -255,7 +277,13 @@ def target_method(target_file: Path) -> str:
     if cash is not None:
         parts.append(f"현금 {_percent_text(cash)}")
     detail = f"({', '.join(parts)})" if parts else ""
-    text = f"목표: 강화학습 운용 시도 {number}번으로 정했다{detail}."
+    rule = allocation.get("rule")
+    is_learned = not isinstance(rule, str) or rule == "grpo"
+    if is_learned:
+        text = f"목표: 강화학습 운용 시도 {number}번으로 정했다{detail}."
+    else:
+        name = RULE_NAMES.get(str(rule), "규칙")
+        text = f"목표: 학습하지 않고 {name}으로 정했다. 운용 시도 {number}번{detail}."
     used = used_attempt(content)
     if used.is_fixed and used.differs:
         text += (
@@ -402,7 +430,7 @@ def _summary(
         + (" (위험 관리를 통과한 것만)" if blocked else ""),
         f"주문 뒤 현금(어림): {_won(preview.cash_after)} (평가금액 {_won(equity)}의 "
         f"{_percent(_share(preview.cash_after, equity))})",
-        f"- 모델이 정한 현금 {_percent(preview.target_cash)}: {_won(model_cash)}",
+        f"- {'목표' if method == CASH_NOTE else '모델이 정한'} 현금 {_percent(preview.target_cash)}: {_won(model_cash)}",
         f"- 못 사서 남은 돈: {_won(leftover)}",
         *_kept_lines(kept),
         f"- 그 밖(막힌 주문, 주 단위 나머지, 수수료·세금 등): {_won(other)}",
@@ -437,7 +465,8 @@ def _summary(
         lines += ["", "경고:"] + [f"- {text}" for text in warnings]
     lines += [
         "",
-        f"기준가 {preview.price_day} 종가, 모델 시도 {preview.attempt}",
+        f"기준가 {preview.price_day} 종가, "
+        + ("예측 모델 없음" if method == CASH_NOTE else f"모델 시도 {preview.attempt}"),
         method,
         "",
         f"위험 관리: {len(preview.orders)}건 중 {len(passed)}건 통과, {len(blocked)}건 막힘",

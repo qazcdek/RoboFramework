@@ -30,6 +30,7 @@ HOMEWORK_FILE = DEPLOY / "compose.homework.yaml"
 TRADING_FILE = DEPLOY / "compose.trading.yaml"
 TRADING_ALLOCATION_FILE = DEPLOY / "compose.trading.allocation.yaml"
 TRADING_SECRETS_FILE = DEPLOY / "compose.trading.secrets.yaml"
+TRADING_FULL_HISTORY_FILE = DEPLOY / "compose.trading.full-history.yaml"
 TRADING_FEEDBACK_FILE = DEPLOY / "compose.trading.feedback.yaml"
 TRADING_AGENTS_FILE = DEPLOY / "compose.trading.agents.yaml"
 TRADING_CONFIRMATIONS_FILE = DEPLOY / "compose.trading.confirmations.yaml"
@@ -677,6 +678,25 @@ def test_trading_allocation_overlay_mounts_the_allocation_and_model_folders(tmp_
     assert not any("SECRET" in name or "KIS" in name or "TELEGRAM" in name or "RISK" in name for name in targets["environment"])
     assert not {"/trading", "/risk", "/telegram"} & set(volumes)
     assert _volumes(services["trading"]) == _volumes(compose_config(TRADING_FILE, chosen)["trading"])
+
+    # 모든 날로 다시 배우는 덧붙임 구성(13.7.4)은 목표 컨테이너에만 두 장부를 읽기 전용으로 붙인다.
+    ledgers = {f"ROBOFRAMEWORK_{name}_DIR": str(tmp_path / name) for name in ("CONFIRMATION", "HOLDOUT")}
+    for path in ledgers.values():
+        Path(path).mkdir()
+    # 장부의 폴더가 .env에 있어도 덧붙임 구성을 주지 않으면 앞과 같다.
+    before = compose_config(TRADING_FILE, env)
+    assert compose_config(TRADING_FILE, {**env, **ledgers, "ROBOFRAMEWORK_TARGETS_FULL_HISTORY": "on"}) == before
+    full = compose_config(TRADING_FILE, {**env, **ledgers}, TRADING_FULL_HISTORY_FILE)
+    assert _volumes(full["targets"]) == {
+        **_volumes(before["targets"]),
+        "/layer1-confirmations": (ledgers["ROBOFRAMEWORK_CONFIRMATION_DIR"], True),
+        "/holdouts": (ledgers["ROBOFRAMEWORK_HOLDOUT_DIR"], True),
+    }
+    assert full["targets"]["environment"] == {
+        **before["targets"]["environment"], "ROBOFRAMEWORK_TARGETS_FULL_HISTORY": "on",
+        "ROBOFRAMEWORK_CONFIRMATION_DIR": "/layer1-confirmations", "ROBOFRAMEWORK_HOLDOUT_DIR": "/holdouts"}
+    assert {name: item for name, item in full.items() if name != "targets"} == {
+        name: item for name, item in before.items() if name != "targets"}
 
     moved = tmp_path / "elsewhere"
     moved.mkdir()

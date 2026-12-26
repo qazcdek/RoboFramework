@@ -309,6 +309,48 @@ class TestTargetsFromPolicy:
         assert len(plain["tranches"]) == 5 and "portfolio" not in plain["tranches"][0]
 
 
+class TestSimpleRule:
+    """배운 정책 없이 포트폴리오마다 같은 몫을 주는 규칙의 운용 시도로 낸 목표.
+
+    @doc: knowledge/semantic/design/Experiments.md#561-3층-운용-정책으로-정하기
+    """
+
+    def _trial(self, world: World, rule: str = "equal_weight", *, error: str | None = None) -> int:
+        setting = AllocationSetting(rule=rule, portfolios=PORTFOLIOS)
+        trial = AllocationTrial(number=world.attempt, experiment_id="0" * 64, setting=setting)
+        number = world.allocations.begin(
+            Proposal(experiment=trial, reason="t", proposed_by="t"), world.settings, STARTED
+        )
+        ended = {"error": error} if error else {"result": {"comparison": None, "folds": [], "allocation": {"folds": []}}}
+        world.allocations.finish(number, finished_at=STARTED, seconds=1.0, **ended)
+        return number
+
+    def test_every_portfolio_gets_the_same_share(self, world: World) -> None:
+        number = self._trial(world)
+        document = world.make(REBALANCE_ORDER, number)
+        found = document["allocation"]
+        assert (found["trial"], found["rule"]) == (number, "equal_weight")
+        assert [found[name] for name in ("fold", "fingerprint", "learned_on")] == [None] * 3
+        # 규칙이 비중의 자리를 백만분의 1에서 버리고 남은 것은 현금이다.
+        assert found["policy_weights"] == dict.fromkeys(PORTFOLIOS, "0.333333") and found["policy_cash"] == "0.000001"
+        assert found["weights"] == found["policy_weights"]
+        assert _total(document["target"]) == 1 and document["target"]["weights"]
+        # 정책으로 만든 목표와 파일의 모양이 같다.
+        learned = world.make(REBALANCE_ORDER, world.trial(_setting()), book="learned")
+        assert document.keys() == learned.keys() and found.keys() == learned["allocation"].keys()
+        assert document["predictions"] == learned["predictions"]
+        assert document["target"] != learned["target"]
+        with pytest.raises(ValueError, match="made with allocation attempt"):
+            world.make(REBALANCE_ORDER, number + 1)
+
+    def test_only_this_rule_is_taken(self, world: World) -> None:
+        for number in (self._trial(world, "inverse_volatility"), self._trial(world, error="ValueError: x")):
+            with pytest.raises(TargetsRefused) as refused:
+                world.make(REBALANCE_ORDER, number)
+            assert refused.value.reason is RefusalReason.NO_POLICY
+        assert not (world.folder / "targets").exists()
+
+
 def test_the_decision_is_the_one_of_run_allocation(world: World, settings: ResearchSettings, experiment: Callable) -> None:
     """allocation_parts의 굴리기와 결정이 같은 명세로 다음 날까지 굴린 run_allocation의 것과 같다.
 

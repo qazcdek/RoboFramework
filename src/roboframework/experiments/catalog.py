@@ -123,11 +123,15 @@ def current_models(sources: CatalogSources) -> dict[str, Any]:
         return found | {"reason": f"no targets file in {sources.targets}"}
     try:
         document = json.loads(files[-1].read_text(encoding="utf-8"))
-        number = int(document["attempt"])
+        cash_only = document.get("chosen_by") == "none"
+        number = 0 if cash_only else int(document["attempt"])
     except (OSError, ValueError, KeyError, TypeError) as error:
         return found | {"reason": f"cannot read {files[-1]}: {type(error).__name__}: {error}"}
     found |= {"targets_day": document.get("day"), "close_day": document.get("close_day"),
               "created_at": document.get("created_at")}  # fmt: skip
+    if cash_only:
+        # 1층이 "없음"이라 정책도 일부러 쓰지 않은 날이다.
+        return found | {"reason": "the first layer is set to none: the targets hold only cash"}
     chosen_by = document.get("chosen_by")
     why = (
         f"the first of the ranking in {document.get('ranking_quarter')}" if chosen_by == "ranking"

@@ -25,7 +25,7 @@ from roboframework.backtest import (
 from roboframework.backtest.model_strategy import find_choice_day
 from roboframework.backtest.strategy_comparison import DAILY_SINGLE_TRANCHE
 from roboframework.backtest.validation import make_schedule
-from roboframework.models import AllocationInputs, Experiment
+from roboframework.models import AllocationInputs, AllocationRule, Experiment
 from roboframework.models.allocation_policy import AllocationPolicy, GrpoRule
 
 from .allocation import AllocationSetting
@@ -111,14 +111,14 @@ def allocation_parts(
     experiment_id: str,
     settings: ResearchSettings,
     setting: AllocationSetting,
-    rule: GrpoRule,
+    rule: AllocationRule,
     roll_start: date,
     retrain_days: int,
     trial_count: int,
     models_dir: str | PathLike[str] | None = None,
     history: TrainingHistory | None = None,
 ) -> LiveAllocation:
-    """roll_start부터 워크포워드로 예측해 포트폴리오들을 굴리고, close_day 장 마감에 정책으로 정한다.
+    """roll_start부터 워크포워드로 예측해 포트폴리오들을 굴리고, close_day 장 마감에 정책이나 규칙으로 정한다.
 
     history를 주면 예측의 모델이 그 시세의 첫날부터 모두 배운다.
 

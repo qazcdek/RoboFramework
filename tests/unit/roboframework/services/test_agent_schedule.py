@@ -494,7 +494,7 @@ def test_model_agent_without_a_fixed_layer1_is_told(env: dict[str, str], tmp_pat
     assert line.startswith("warning: the model agent is on but ROBOFRAMEWORK_TARGETS_ATTEMPT is not set")
     (line,) = told({**env, name: "top"})
     assert "must be a positive whole number" in line
-    assert told({**env, name: "33"}) == []
+    assert told({**env, name: "33"}) == told({**env, name: "none"}) == []
     code, lines = cli("install", env, FakeSystemctl())
     assert code == 0 and any(name in line for line in lines) and lines[-1].startswith("installed 12 units")
 

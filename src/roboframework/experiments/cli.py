@@ -13,6 +13,7 @@ from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from roboframework.backtest import (
     DEFAULT_HORIZONS,
@@ -98,7 +99,7 @@ from .screening import (
     read_request,
 )
 from .summary import summarize_agreement
-from .targets import RefusalReason, TargetsBook, TargetsRefused, make_daily_targets
+from .targets import NO_LAYER1, RefusalReason, TargetsBook, TargetsRefused, make_daily_targets
 from .trade_gate import TRADE_GATE_DIR_VARIABLE, require_trade_gate
 from .trading_days import MARKET_HOLIDAYS_VARIABLE, MarketHolidays, read_market_holidays
 
@@ -519,7 +520,10 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     )
     targets.add_argument("--date", type=date.fromisoformat, required=True)
     targets.add_argument("--data-dir", type=Path, required=True)
-    targets.add_argument("--attempt", type=int)
+    targets.add_argument(
+        "--attempt", type=_layer1, action=_Layer1Action,
+        help="the attempt of the first layer (default: the top of the ranking), or none to hold only cash",
+    )  # fmt: skip
     targets.add_argument("--close", type=date.fromisoformat)
     targets.add_argument("--targets-dir", type=Path)
     targets.add_argument("--allocation", type=int)
@@ -825,6 +829,21 @@ def _summarize_diagnosis(options: argparse.Namespace) -> int:
     return 0
 
 
+def _layer1(text: str) -> int | str:
+    """targets의 --attempt: 시도 번호나 none."""
+    return text if text == NO_LAYER1 else int(text)
+
+
+class _Layer1Action(argparse.Action):
+    """번호와 none을 함께 준 것을 거절한다. 뒤의 것이 조용히 이기면 현금인지 아닌지 모르고 주문한다."""
+
+    def __call__(self, parser: Any, namespace: argparse.Namespace, values: Any, option_string: str | None = None) -> None:
+        before = getattr(namespace, self.dest)
+        if before is not None and before != values and NO_LAYER1 in (before, values):
+            parser.error(f"{option_string} takes a number or {NO_LAYER1}, not both")
+        setattr(namespace, self.dest, values)
+
+
 def _targets(
     options: argparse.Namespace,
     settings: ResearchSettings,
@@ -834,9 +853,20 @@ def _targets(
     book = TargetsBook(options.targets_dir or options.journal_dir.parent / "targets")
     try:
         allocation = options.allocation
-        if allocation is None:
-            allocation = _environment(ALLOCATION_TRIAL_VARIABLE, int)
-        roll_start = options.roll_start or _environment(ROLL_START_VARIABLE, date.fromisoformat)
+        cash_only = options.attempt == NO_LAYER1
+        roll_start = options.roll_start
+        if cash_only:
+            # 늘 켜 두는 설정이라, 거절하면 1층만 바꾼 날에 보유를 팔지 못한다. 틀린 값도 막지 않게 풀지 않는다.
+            unused = os.environ.get(ALLOCATION_TRIAL_VARIABLE)
+            if allocation is None and unused:
+                print(
+                    f"warning: --attempt {NO_LAYER1} holds only cash; {ALLOCATION_TRIAL_VARIABLE}={unused} is not used",
+                    file=sys.stderr,
+                )
+        else:
+            if allocation is None:
+                allocation = _environment(ALLOCATION_TRIAL_VARIABLE, int)
+            roll_start = roll_start or _environment(ROLL_START_VARIABLE, date.fromisoformat)
         models_dir = options.models_dir or _environment(MODELS_DIR_VARIABLE, Path)
         if options.retrain_days < 1:
             raise ValueError(f"--retrain-days must be a positive integer, got {options.retrain_days}")
@@ -848,7 +878,8 @@ def _targets(
             day=options.date,
             load_data=functools.partial(_stored_quotes, options.data_dir),
             index_days=functools.partial(_kospi_days, options.data_dir),
-            number=options.attempt,
+            number=None if cash_only else options.attempt,
+            cash_only=cash_only,
             close=options.close,
             allocations=allocations,
             allocation=allocation,

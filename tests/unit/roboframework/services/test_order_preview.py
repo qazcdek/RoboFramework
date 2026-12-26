@@ -14,6 +14,8 @@ import pytest
 
 from roboframework.market import Market
 from roboframework.services.order_preview import (
+    BROKEN_CASH_NOTE,
+    CASH_NOTE,
     MESSAGE_LIMIT,
     RULE_NOTE,
     PreviewError,
@@ -355,6 +357,56 @@ def test_a_fixed_attempt_other_than_the_one_the_policy_learned_is_told(tmp_path:
     assert told(40, {"attempt": 33}) == (
         plain + "\n주의: 운용 정책은 1층 시도 33번으로 배웠는데, 오늘 예측은 굳힌 시도 40번이다."
     )
+
+
+def test_a_day_without_layer1_says_only_cash(tmp_path: Path) -> None:
+    """1층이 없는 날은 시도 번호 대신 예측 모델이 없고 현금만 들며 종목을 모두 판다고 적는다. 번호를 잃은 파일은 그렇게 적지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+    target = tmp_path / "2026-12-24.json"
+    cash = {"attempt": None, "chosen_by": "none", "target": {"weights": [], "cash": "1"}}
+    target.write_text(json.dumps(cash))
+    method = target_method(target)
+    assert method == CASH_NOTE and "현금만" in method and "모두 파는" in method
+    loaded = read_preview(_written(tmp_path, preview(
+        [order("005930", "sell", "100", "72000")], attempt=None, target_cash="1")), DAY)
+    summary = summary_message(loaded, {}, nth=1, total=3, expires_at=EXPIRES, method=method)
+    assert f"기준가 2026-12-23 종가, 예측 모델 없음\n{CASH_NOTE}" in summary
+    assert "- 목표 현금 100.0%:" in summary
+    assert "모델 시도" not in summary and "모델이 정한" not in summary and "None" not in summary
+
+    target.write_text(json.dumps({**cash, "chosen_by": "user"}))
+    assert target_method(target) == RULE_NOTE
+    for broken in ({"attempt": 33}, {"target": {"weights": [{"symbol": "005930"}], "cash": "0"}}, {"allocation": {}}):
+        target.write_text(json.dumps({**cash, **broken}))
+        assert target_method(target) == BROKEN_CASH_NOTE
+
+
+def test_rules_and_the_full_history_are_told(tmp_path: Path) -> None:
+    """규칙만 쓰는 목표는 강화학습이라 하지 않고 경고도 없다. 모든 날로 배운 목표는 돌아감과 문제를 한 줄씩 알리고, 긴
+    문제의 글은 줄인다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1374-1층-없음과-모든-날로-다시-배우기
+    """
+    target = tmp_path / "2026-12-24.json"
+
+    def told(**content: object) -> str:
+        target.write_text(json.dumps({"attempt": 40, "chosen_by": "user", **content}))
+        return target_method(target)
+
+    rule = {"trial": 3, "rule": "equal_weight", "learned_on": None, "weights": {"top": "0.5"}, "cash": "0.5"}
+    assert told(allocation=rule) == (
+        "목표: 학습하지 않고 포트폴리오마다 같은 몫을 주는 규칙으로 정했다. 운용 시도 3번(top 50.0%, 현금 50.0%)."
+    )
+    assert "덜 흔들리는" in told(allocation={**rule, "rule": "inverse_volatility"})
+    assert told(allocation={**rule, "rule": "other"}).startswith("목표: 학습하지 않고 규칙으로 정했다")
+    assert "강화학습 운용 시도 3번" in told(allocation={**rule, "rule": "grpo"})
+    assert told(full_history={"used": "full", "problem": None}) == told(full_history=None) == RULE_NOTE
+    head, back = told(full_history={"used": "tested", "problem": None}).split("\n")
+    assert head == RULE_NOTE and back.startswith("주의: ") and "시험한 길이로 배운 모델로 돌아갔다" in back
+    lines = told(full_history={"used": "full", "problem": "a\nb" + "x" * 5000}).split("\n")
+    assert len(lines) == 2 and lines[1].startswith("주의: ") and "a bx" in lines[1] and len(lines[1]) < 300
 
 
 def _journal(tmp_path: Path, lines: list[dict]) -> Path:

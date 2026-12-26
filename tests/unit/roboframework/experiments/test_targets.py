@@ -320,6 +320,94 @@ class TestTargetsCommand:
         assert main(["targets", *bare, "--date", "2024-09-05"]) == 0
         capsys.readouterr()
 
+    def test_no_first_layer_holds_only_cash(
+        self, tmp_path: Path, data_dir: Path, settings: ResearchSettings, experiment: Callable,
+        capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip
+        """1층이 "없음"이면 배우거나 시세를 열지 않고 현금 1을 낸다. 함께 줄 수 없는 것은 거절한다."""
+        settings_file = tmp_path / "settings.json"
+        settings_file.write_text(settings.to_json(), encoding="utf-8")
+        holidays = tmp_path / "holidays.json"
+        holidays.write_text('{"2024": []}', encoding="utf-8")
+        journal_dir = tmp_path / "journal"
+        number = _add(ExperimentJournal(journal_dir), settings, experiment(), 0.3)
+        common = [
+            "targets", "--journal-dir", str(journal_dir), "--settings", str(settings_file), "--data-dir", str(data_dir),
+            "--market-holidays", str(holidays),
+        ]  # fmt: skip
+
+        def run(day: str, *extra: str) -> int:
+            return main([*common, "--date", day, *extra])
+
+        with monkeypatch.context() as patch:
+
+            def refuse(*_: object) -> None:
+                raise AssertionError("no process and no prices are needed")
+
+            patch.setattr(targets, "_run_process", refuse)
+            # 늘 켜 두는 서비스의 정책 설정은 쓰지 않고 알리기만 한다.
+            patch.setenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", "3")
+            assert run("2024-09-03", "--attempt", "none") == 0
+            said = capsys.readouterr()
+            assert "ROBOFRAMEWORK_ALLOCATION_TRIAL=3 is not used" in said.err
+            # 그 설정이 틀려도 현금의 목표를 막지 않는다. 현금이 아니면 앞처럼 거절한다.
+            patch.setenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", "three")
+            patch.setenv("ROBOFRAMEWORK_ALLOCATION_START", "soon")
+            assert run("2024-09-06", "--attempt", "none") == 0
+            assert "ROBOFRAMEWORK_ALLOCATION_TRIAL=three is not used" in capsys.readouterr().err
+            assert run("2024-09-09") == 2
+            capsys.readouterr()
+            made = json.loads(said.out)
+            assert made == json.loads((tmp_path / "targets" / "2024-09-03.json").read_text(encoding="utf-8"))
+            assert made.pop("created_at")
+            assert made == {
+                "format": "roboframework.daily-targets", "format_version": 1, "day": "2024-09-03",
+                "close_day": "2024-09-02", "attempt": None, "experiment_id": None, "settings_id": settings.id,
+                "chosen_by": "none", "ranking_quarter": None, "target": {"weights": [], "cash": "1"},
+                "tranches": [], "predictions": {"prediction_name": None, "days": {}},
+            }  # fmt: skip
+            assert run("2024-09-03", "--attempt", "none") == 0
+            # 결정하는 날과 달력의 검사는 다른 목표와 같다.
+            assert run((LAST + timedelta(days=20)).isoformat(), "--attempt", "none") == 3
+        capsys.readouterr()
+        # 현금 목표의 날에 현금을 달라고 하지 않거나(번호가 없는 순위의 부름도), 번호로 만든 날에 현금을 달라는 것.
+        saved = tmp_path / "targets" / "2024-09-03.json"
+        before = saved.read_bytes()
+        for extra in ([], ["--attempt", str(number)], ["--allocation", "3"]):
+            assert run("2024-09-03", *extra) == 2
+            said = capsys.readouterr()
+            assert "hold only cash" in said.err and f"move {saved} away" in said.err
+            assert "weights" not in said.out
+        assert saved.read_bytes() == before
+        # 무엇으로 만들었는지 적히지 않은 파일은 어느 부름이든 정리된 글로 거절한다.
+        for name in ("attempt", "settings_id", "close_day", "chosen_by"):
+            document = json.loads(before)
+            del document[name]
+            saved.write_text(json.dumps(document), encoding="utf-8")
+            for extra in ([], ["--attempt", "none"], ["--attempt", str(number)]):
+                assert run("2024-09-03", *extra) == 2
+                assert f"(no {name})" in capsys.readouterr().err
+        assert run("2024-09-04", "--attempt", str(number)) == 0
+        plain = json.loads((tmp_path / "targets" / "2024-09-04.json").read_text(encoding="utf-8"))
+        assert plain.keys() == made.keys() | {"created_at"}
+        assert run("2024-09-04", "--attempt", "none") == 2
+        assert "not with cash only" in capsys.readouterr().err
+        # 정책, 굳힌 번호, 모든 날로 다시 배우기와 함께 준 것.
+        folders = ["--full-history", "--confirmation-dir", str(tmp_path), "--holdout-dir", str(tmp_path)]
+        for extra in (["--allocation", "3"], folders):
+            assert run("2024-09-05", "--attempt", "none", *extra) == 2
+            assert "hold only cash" in capsys.readouterr().err
+        for pair in (["none", str(number)], [str(number), "none"], ["x"]):
+            with pytest.raises(SystemExit) as wrong:
+                run("2024-09-05", *(item for value in pair for item in ("--attempt", value)))
+            assert wrong.value.code == 2
+        with pytest.raises(ValueError, match="hold only cash"):
+            make_daily_targets(
+                journal=ExperimentJournal(journal_dir), settings=settings, book=TargetsBook(tmp_path / "targets"),
+                day=date(2024, 9, 5), load_data=lambda _: None, index_days=lambda _: [], number=number, cash_only=True,
+            )  # fmt: skip
+        assert not (tmp_path / "targets" / "2024-09-05.json").exists()
+
 
 class _Coverage(DailyMarketData):
     """하루의 거래된 종목, 수정주가가 없는 종목, 거래가 없던 종목만 주는 시세.

@@ -374,7 +374,7 @@ def layer1_notice(environ: Mapping[str, str]) -> str | None:
     """
     from roboframework.agents.errors import AgentRefused
     from roboframework.agents.settings import load_settings
-    from roboframework.services.targets import ATTEMPT_ENV, positive_number
+    from roboframework.services.targets import ATTEMPT_ENV, layer1_attempt
 
     folder = environ.get(_AGENTS_DIR, "").strip()
     try:
@@ -388,7 +388,7 @@ def layer1_notice(environ: Mapping[str, str]) -> str | None:
     else:
         return None
     try:
-        if positive_number(environ, ATTEMPT_ENV) is not None:
+        if layer1_attempt(environ) is not None:
             return None
         problem = f"{ATTEMPT_ENV} is not set"
     except ValueError as error:
