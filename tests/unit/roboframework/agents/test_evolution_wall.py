@@ -603,7 +603,9 @@ def test_agents_never_reach_the_candidates_overview() -> None:
         # __init__은 .__init__을 붙인 채로 두어야 상대 이름의 단계가 맞는다.
         module = ".".join(("roboframework.agents", *file.relative_to(folder).with_suffix("").parts))
         code = file.read_text(encoding="utf-8")
-        assert _reaches_overview(code, module) == []
+        # 다시 학습의 판정만 순수익 견줌의 명령을 이름으로 부른다(EngineRetrain.md 9.6). 그 모듈은 에이전트가 가져오지 않는다.
+        found = [item.split(": ", 1)[1] for item in _reaches_overview(code, module)]
+        assert found == (["'compare-returns'"] if file.name == "retrain_judge.py" else []), module
         # 2층 장부의 자리를 아는 곳은 금지 목록뿐이다.
         assert "PORTFOLIO_CONFIRMATION_DIR" not in code or file.name == "env.py", module
         late |= {ast.unparse(node) for node in ast.walk(ast.parse(code))
@@ -687,7 +689,7 @@ def test_the_wall_check_sees_every_way_to_the_bundle_month(code: str) -> None:
 
 def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
     """에이전트 패키지에는 묶음의 한 달을 세는 모듈, 명령, 파일로 가는 줄이 없고 계좌 폴더의 자리는 받지 않는다. 그 기록(닫힌
-    묶음, 체결을 본 달, 날마다의 상태와 목표의 사본, 매매 기록)이 있으나 없으나 보내는 글과 검사의 답이 바이트까지 같다.
+    묶음, 체결을 본 달, 날마다의 상태와 목표의 사본, 매매 기록)과 다시 학습의 폴더가 있으나 없으나 보내는 글과 검사의 답이 바이트까지 같다.
 
     @doc: knowledge/semantic/design/EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽
     """
@@ -697,8 +699,15 @@ def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
     folder = Path(roboframework.agents.__file__).parent
     for file in sorted(folder.rglob("*.py")):
         module = ".".join(("roboframework.agents", *file.relative_to(folder).with_suffix("").parts))
-        # 답의 폴더의 변수는 금지한 변수의 목록에 한 번만 나온다.
-        assert len(_reaches_bundle_month(file.read_text(encoding="utf-8"), module)) == (module == "roboframework.agents.env"), module
+        code = file.read_text(encoding="utf-8")
+        found = [code.splitlines()[int(item.split(":")[1]) - 1].strip() for item in _reaches_bundle_month(code, module)]
+        # 답의 폴더의 변수는 금지한 변수의 목록에 한 번만 나온다. 다시 학습의 판정만 매매한 날을 같은 함수로 센다.
+        allowed = {"env.py": 1, "retrain_judge.py": 3}.get(file.name, 0)
+        assert len(found) == allowed, (module, found)
+        if file.name == "retrain_judge.py":
+            assert found == ["from roboframework.trading.accounts import AccountPaths",
+                             "from roboframework.trading.bundle_month import MonthSources, count_month",
+                             "from roboframework.trading.bundle_month import enough_days"]
     assert {"ROBOFRAMEWORK_TRADING_DIR", "ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR"} <= {*FORBIDDEN_ENV}
     given = {*BASE_ENV, *(name for names in AGENT_ENV.values() for name in names)}
     # 두 묶음의 순수익 견줌의 답의 폴더도 자식에게 넘기지 않는다.
@@ -713,6 +722,10 @@ def test_the_bundle_month_never_reaches_the_agent(tmp_path: Path) -> None:
         for name, document in {
             "bundle_month.jsonl": {"type": "closed", "at": "2027-01-05T00:00:00+00:00", "reason": "lost", "bundle": bundle},
             "journal.jsonl": {"type": "adopted", "m": SENTINEL},
+            "reports/2026-12.json": {"format": "roboframework.retrain-report", "m": SENTINEL},
+            "work/2027-01/state.json": {"format": "roboframework.retrain-month", "m": SENTINEL},
+            "live/current.json": {"format": "roboframework.policy-pointer", "m": SENTINEL},
+            "notices.jsonl": {"key": "judged:2026-12", "code": SENTINEL},
             "answers/2026-12/0123456789abcdef.json": {"format": "roboframework.bundle-returns", "m": SENTINEL},
             "service/days/2027-01-04.json": {"day": "2027-01-04", "approval": "approved", "m": SENTINEL},
             "service/targets/2027-01-04.json": {"day": "2027-01-04", "experiment_id": world.tops[0], "m": SENTINEL},

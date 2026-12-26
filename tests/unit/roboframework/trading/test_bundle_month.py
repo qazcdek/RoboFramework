@@ -1654,6 +1654,35 @@ def test_the_told_command_asks_the_same_question(returns: _Returns, monkeypatch)
     assert counts == [2] and returns.count().status is bm.MonthStatus.MET
 
 
+def test_a_retrained_policy_is_compared_by_its_folder(returns: _Returns, monkeypatch) -> None:
+    """가리키는 파일로 만든 목표면 그 정책의 폴더를 견줌과 돌릴 명령에 넘긴다. 폴더의 변수가 없거나, 이름이 폴더 밖을 가리키거나,
+    폴더가 지워졌으면 견주지 않고 모름이다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#912-묶음의-한-달
+    """
+    from roboframework.experiments import bundle_returns
+
+    live = returns.root / "live"
+    (live / "policies/2027-02-0123456789ab").mkdir(parents=True)
+
+    def why(name: object, **environ: str) -> tuple[str, ...]:
+        returns.fill(source="deployed", deployed={"policy": name})
+        return _why(returns.count(**environ), "net_return")
+
+    given = {"ROBOFRAMEWORK_POLICY_POINTER": str(live)}
+    assert why("2027-02-0123456789ab") == ("not_set",)
+    for name in ("..", "../policies", "/etc", "", 7):
+        assert why(name, **given) == ("unknown",)
+    assert why("2027-01-0123456789ab", **given) == ("policy_gone",)
+    asked = []
+    monkeypatch.setattr(bundle_returns, "_trained_again", lambda sources, bundle, folder: asked.append(folder))
+    monkeypatch.setattr(bundle_returns, "_identity", lambda sources, bundle, policy: {"rule": bundle.rule})
+    folder = live / "policies/2027-02-0123456789ab"
+    assert why("2027-02-0123456789ab", **given) == ("no_answer",) and asked == [None, folder]
+    words = shlex.split(returns.count(**given).comparison.command)
+    assert words[words.index("--second-policy") + 1] == str(folder) and "--first-policy" not in words
+
+
 def test_the_trial_count_is_the_one_when_the_judgment_began(returns: _Returns) -> None:
     """시도 수는 다음 달 첫 거래일 18:10까지 시작한 것이다. 그 뒤에 시도가 늘어도 같고, 다른 수로 셈한 답은 이겼어도 모름이다.
 

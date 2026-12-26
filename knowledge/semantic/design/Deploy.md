@@ -1534,11 +1534,24 @@ docker compose --env-file .env -f deploy/compose.trading.yaml logs -f trading
 
 **되돌리는 차례**: `.env`의 세 값을 앞의 것으로 되돌리고 `ROBOFRAMEWORK_POLICY_POINTER`를 비운다. 이 덧붙임 구성을 뺀 채 같은 때에 다시 띄운다. 변수나 덧붙임 구성을 남기면 번호와 함께 있어 `2`로 뜨지 않으므로 바로 안다.
 
-**이미지까지 옛것으로 되돌릴 때는 그날의 목표 파일을 먼저 치운다.** 옛 이미지는 `source`를 모른다. 가리키는 파일로 만든 그날 파일이 남아 있으면 1층과 운용 시도의 번호가 같다고 그대로 받아, 되돌린 정책이 아닌 것으로 주문한다.
+**이미지까지 옛것으로 되돌릴 때는 그날의 목표 파일을 먼저 치운다.** 옛 이미지는 `source`를 모른다. 가리키는 파일로 만든 그날 파일이 남아 있으면 1층과 운용 시도의 번호가 같다고 그대로 받아, 되돌린 정책이 아닌 것으로 주문한다. **그날 매매하려면 아래를 개장(09:00) 앞에 끝낸다.** 늦으면 5의 뒷부분대로 다음 거래일부터다.
 
 1. 목표와 매매 컨테이너를 멈춘다(새 이미지가 도는 동안 치우면 다시 만들 수 있음).
 2. 그날 상태 파일(`<계좌 폴더>/service/days/<날짜>.json`)에 `order`가 있으면 그날은 치우지 않는다. 주문이 이미 나갔다. 결과 파일이 있어 옛 이미지도 그날은 다시 만들지 않는다. 3을 건너뛴다.
-3. 주문 전이면 `<목표 폴더>/<날짜>.json`, `<목표 폴더>/service/<날짜>.json`, 그날 상태 파일을 있는 대로 모두 다른 곳으로 옮긴다. 앞의 둘만 옮기면 매매 서비스가 받아 둔 목표로 주문한다. 앞 날들의 파일은 그대로 둔다.
+3. 주문 전이면 `<목표 폴더>/<날짜>.json`, `<목표 폴더>/service/<날짜>.json`, 그날 상태 파일을 있는 대로 모두 다른 곳으로 옮긴다. 앞의 둘만 옮기면 매매 서비스가 받아 둔 목표로 주문한다. 앞 날들의 파일은 그대로 둔다. **셋의 이름이 모두 `<날짜>.json`이라 한 폴더로 그대로 옮기면 서로 겹친다.** 아래처럼 이름을 달리해 하나씩 옮긴다. 두 폴더는 호스트의 자리로 바꿔 적는다.
+
+   ```sh
+   day=2027-02-01                       # 그날(한국 날짜)
+   targets=/<목표 폴더>; account=/<계좌 폴더>
+   aside=$(mktemp -d "$HOME/removed-targets-$day.XXXX")
+   mv -n "$targets/$day.json"              "$aside/targets-$day.json"
+   mv -n "$targets/service/$day.json"      "$aside/result-$day.json"
+   mv -n "$account/service/days/$day.json" "$aside/state-$day.json"
+   ls -l "$targets/$day.json" "$targets/service/$day.json" "$account/service/days/$day.json"   # 셋 다 없다고 나와야 한다
+   ls -l "$aside"                       # 있던 것이 모두 여기 있어야 한다
+   ```
+
+   처음부터 없던 파일은 `mv`가 없다고 말한다. 그것은 괜찮다. 첫 `ls`에 하나라도 남아 있으면 4로 가지 않는다.
 4. `.env`를 위와 같이 되돌리고, 옛 이미지로 이 덧붙임 구성 없이 두 컨테이너를 띄운다.
 5. 07:30과 건너뛰기 기준 사이면 그날 목표를 다시 만든다. 승인 글의 `운용 시도 <번호>번`이 되돌린 번호인지 본다. 시각이 지났으면 그날은 주문하지 않고 다음 거래일부터다.
 
@@ -2479,12 +2492,14 @@ uv run --extra api python -m roboframework.services engine-api check   # 떠 있
 | `model` | `roboframework.agents.model_round` | 개장일 20:30, 휴장일(주말 포함) 09:30 | 1시간 | 개장일은 변환 뒤, 실행기의 밤 창(21:00) 앞. 휴장일은 아침에 돌려 그날 낮의 창(10:00)에 맞춘다. 두 때 모두 타이머는 매일 부르고, 부르는 명령이 휴장일 파일로 그날이 그 때의 날인지 보아([AgentJob.runs_on](../../../src/roboframework/services/agent_schedule.py#AgentJob.runs_on)) 아니면 `skipped: day`로 끝난다. 꺼져 있으면(`model_agent`) 회차가 스스로 건너뛰고 그 까닭을 적는다(에이전트 설계 17.10). |
 | `execute` | `roboframework.agents.execute` | 매일 10:05부터 23:05까지 매시, 00:05 | 12시간 30분 | 제안 실행기는 계산 창(에이전트 설계 16.6) 밖이면 바로 끝나고, 이미 돌고 있으면(`locks/execute.lock`) `busy`로 끝난다. 그래서 창이 열리는 때(휴장일 10:00, 개장일 밤 21:00)와 그 뒤 매시에 부르면 창 안에서 새 제안이 생겨도 한 시간 안에 시작한다. 개장일 밤 4시간과 휴장일 12시간은 실행기가 설정(`compute_hours_trading_night`, `compute_hours_holiday`, S69)으로 지킨다. |
 | `trade` | `roboframework.agents.trade_round` | **매주 월요일 18:25** | 40분 | 학습이 없는 운용 설정을 제안하는 회차([에이전트 설계 18.13](EngineAgents.md#1813-학습이-없는-운용-설정의-보기와-회차)). 아래 "운용 제안 회차의 때". 처음에는 꺼져 있어(`trade_agent`) 회차가 `off`로 쉰다. |
+| `retrain-evening` | `roboframework.agents.retrain evening` | 매일 18:10 | 2시간 35분 | 다시 학습의 저녁 살핌. 아래 `retrain`과 함께 깐다(18.9) |
+| `retrain` | `roboframework.agents.retrain night` | 매일 20:55 | 5시간 5분 | **에이전트가 아니고, 폴더를 주었을 때만 까는 믿는 코드의 살핌**이다(18.9). 까지 않으면 이 표는 앞과 같다. |
 | `quiet` | (멈춤만) | 매일 07:00 | — | 07:00에 이 표의 서비스들을 멈춘다(18.2). |
 
 - **운용 제안 회차의 때.** LLM을 많아야 두 번 부르는 가벼운 일이지만, 기록을 읽어 보기를 만들므로 다른 회차나 무거운 계산과 겹치지 않는 자리에 둔다.
   - **월요일**: 한 주의 몫을 월요일부터 일요일까지로 센다. 첫날에 내면 그 주의 실행기의 밤 창(그날 21:00부터)과 주말 창이 모두 남아 제안이 그 주 안에 돈다. 주말은 숙제가 학습을 돌리는 창(토 01:00~일 22:00)이라 피했다.
   - **18:25**: 첫 수집이 한도까지 돌아도 끝난 뒤(18:10)이고, 이 회차가 한도(40분)까지 돌아도 끝내는 여유까지 19:07이라 둘째 수집(19:10) 앞에 끝난다. 모델 회차(20:30, 휴장일 09:30), 저녁 수집(20:30), 매매 준비(07:00~09:10), 장중과 장 마감 뒤의 일(16:00)과 떨어져 있다. 휴장일인 월요일에는 실행기의 낮 창(10:00~22:00)과 겹칠 수 있다. 회차는 계산 잠금을 쥐지 않고 무거운 계산도 하지 않는다.
-  - **재학습의 18:10과 비키기**: [다시 학습 설계 3.1](EngineRetrain.md#31-차례의-표)이 매일 18:10의 살핌을 잡아 두었다. 개장일에는 함께 굴리기, 달의 첫 거래일에는 판정이 돌고 저마다 10여 분으로 어림한다. 아직 코드와 예약이 없다. 그래서 이 회차를 18:20이 아니라 15분 뒤인 18:25에 둔다. 더 늦추면 둘째 수집과 겹친다. 살핌이 15분을 넘겨 겹쳐도 이 회차는 계산 잠금을 쥐지 않고 무거운 계산도 하지 않아 서로 막지 않는다. 재학습의 예약을 만들 때 걸린 시간을 재고, 15분을 자주 넘으면 두 때를 다시 정한다. 20:55의 살핌과는 떨어져 있다.
+  - **재학습의 18:10과 비키기**: [다시 학습 설계 3.1](EngineRetrain.md#31-차례의-표)이 매일 18:10의 살핌을 잡아 두었다. 개장일에는 함께 굴리기, 달의 첫 거래일에는 판정이 돌고 저마다 10여 분으로 어림한다. 예약은 `retrain-evening`이다(18.9). 그래서 이 회차를 18:20이 아니라 15분 뒤인 18:25에 둔다. 더 늦추면 둘째 수집과 겹친다. 살핌이 15분을 넘겨 겹쳐도 이 회차는 계산 잠금을 쥐지 않고 무거운 계산도 하지 않아 서로 막지 않는다. 켠 뒤 걸린 시간을 재고, 15분을 자주 넘으면 두 때를 다시 정한다. 20:55의 살핌과는 떨어져 있다.
   - 유료 등급의 LLM만 쓰므로 무료의 하루 수가 새로 세지는 17시와는 상관없다.
   - 놓친 주(컴퓨터가 꺼져 있음)는 건너뛰고 다음 월요일에 한다. 답을 받지 못한 주도 같다. 그 주에 다시 하려면 사람이 손으로 부른다(18.7의 7).
   - **쉬는 것은 실패가 아니다.** 꺼짐(`off`), 고정한 목록이 없음(`lists_missing`) 등으로 쉬면 회차가 종료 코드 `0`으로 끝나 단위가 실패로 남지 않는다. 까닭은 `runs/trade/skipped.jsonl`에 적히고, 주간 요약에는 `off`가 아닌 것만 `건너뛴 trade 회차: 고정한 목록이 없음 1번`처럼 보인다.
@@ -2533,6 +2548,7 @@ uv run --extra api python -m roboframework.services engine-api check   # 떠 있
 | `model` | `ROBOFRAMEWORK_LLM_DIR`, `ROBOFRAMEWORK_AGENTS_DIR`, 에이전트 키 보관소 두 변수, 회차가 읽는 `ROBOFRAMEWORK_JOURNAL_DIR`과 `ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`(있으면), `ROBOFRAMEWORK_MARKET_HOLIDAYS`(있으면) |
 | `trade` | `ROBOFRAMEWORK_LLM_DIR`, `ROBOFRAMEWORK_AGENTS_DIR`, 에이전트 키 보관소 두 변수, 회차가 읽는 `ROBOFRAMEWORK_JOURNAL_DIR`. **매매 관문의 폴더(`ROBOFRAMEWORK_TRADE_GATE_DIR`)와 확인 장부의 폴더(`ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`)는 주지 않는다.** 회차가 통과나 확인을 알 길이 없어야 하기 때문이다(S64) |
 | `execute` | `ROBOFRAMEWORK_AGENTS_DIR`, `ROBOFRAMEWORK_DATA_DIR`, `ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_SCREENING_DIR`, `ROBOFRAMEWORK_ALLOCATION_DIR`(있으면), `ROBOFRAMEWORK_RESEARCH_SETTINGS`, `ROBOFRAMEWORK_MARKET_HOLIDAYS`(있으면) |
+| `retrain-evening`, `retrain` | 에이전트가 아니므로 허락 목록이 따로다(18.9). 위의 어느 단위에도 `ROBOFRAMEWORK_RETRAIN_DIR`과 `ROBOFRAMEWORK_RETRAIN_SWAP`은 들지 않는다 |
 
 - **꼭 있어야 하는 것**: `ROBOFRAMEWORK_AGENTS_DIR`, 에이전트 키 보관소 두 변수(`ROBOFRAMEWORK_AGENTS_SECRETS_KEY_FILE`, `ROBOFRAMEWORK_AGENTS_SECRETS_FILE`), `ROBOFRAMEWORK_DATA_DIR`, `ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_SCREENING_DIR`, `ROBOFRAMEWORK_RESEARCH_SETTINGS`. 경로 변수는 모두 절대 경로여야 한다. 없거나 틀리면 그 이름을 담은 오류로 `2`다. 설치 때의 검사는 [check_environment](../../../src/roboframework/services/agent_schedule.py#check_environment)이고, 단위 파일에 넣을 값을 고르는 것은 [unit_environment](../../../src/roboframework/services/agent_schedule.py#unit_environment)다.
 - **1층 확인 장부의 폴더.** `ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`이 있으면 `install`이 그 폴더를 준비한다([prepare_confirmation_ledger](../../../src/roboframework/services/agent_schedule.py#prepare_confirmation_ledger)). 폴더가 없으면 모델 회차가 쉬고, 빈 폴더면 확인한 것이 없는 것으로 보고 돌기 때문이다([평가·진화 순환 6절](EngineEvolution.md#6-만드는-단계)). 이 변수는 `model` 단위에만 들고, 회차는 파일 이름만 읽으며 모델 에이전트에게 넘기지 않는다.
@@ -2566,6 +2582,7 @@ ROBOFRAMEWORK_SECRETS_FILE=$HOME/.local/share/roboframework/secrets-agents.json 
 uv run --env-file .env python -m roboframework.services agents install --dry-run   # 쓸 파일과 부를 명령만 본다
 uv run --env-file .env python -m roboframework.services agents install             # 단위를 쓰고 타이머를 켠다
 uv run --env-file .env python -m roboframework.services agents status [--json]     # 단위, 다음 때, 도는지, 계산 잠금, 실행기가 쉰 까닭
+uv run --env-file .env python -m roboframework.services agents check retrain [--json]   # 다시 학습을 켜기 앞의 점검(18.9)
 uv run python -m roboframework.services agents stop                                # 타이머와 도는 서비스를 모두 멈춘다
 uv run python -m roboframework.services agents uninstall                           # 끄고 이 도구의 단위 파일을 지운다
 ```
@@ -2577,6 +2594,7 @@ uv run python -m roboframework.services agents uninstall                        
 - `status`: 단위 파일이 있는지, 이름마다 정한 때와 그 다음 세 번(한국 시각, [next_fires](../../../src/roboframework/services/agent_schedule.py#next_fires)가 셈함), systemd가 아는 타이머의 다음·마지막 때와 서비스의 상태(`systemctl --user show`의 `ActiveState`, `NextElapseUSecRealtime`, `LastTriggerUSec`, `Result`, `ExecMainStatus`), 계산 잠금의 줄(18.3의 [compute_lock_text](../../../src/roboframework/services/homework.py#compute_lock_text), 시도 기록 폴더를 모르면 `null`), 실행기가 숙제 때문에 창을 열지 못한 기록(`<에이전트 폴더>/runs/execute/closed.jsonl`)의 끝에서 마지막 까닭과 이어진 수와 마지막 시각([executor_closed](../../../src/roboframework/services/agent_schedule.py#executor_closed), 기록이 없으면 `null`)을 적는다. 글로 보일 때는 `실행기가 숙제 때문에 쉼: 숙제 잠금 파일이 없음 (3번 이어서, 마지막 …)`처럼 쓴다. systemctl이 없으면 systemd 칸을 비우고 `0`이다. 아무것도 바꾸지 않는다.
 - `stop`: `systemctl --user stop <타이머 여섯> <서비스 다섯>`. 도는 에이전트는 18.2대로 자식까지 끝난다. 타이머는 켜짐(`enable`)으로 남아 다음 로그인이나 재부팅 때 다시 돈다. 그 전에 다시 돌리려면 `install`을 다시 부른다. 아주 끄려면 `uninstall`이다.
 - `uninstall`: `systemctl --user disable --now <타이머 여섯>`, `systemctl --user stop <서비스 다섯>`, 이 도구의 단위 파일 열두 개를 지우고 `daemon-reload`. 그 폴더의 다른 파일은 읽거나 바꾸지 않는다. systemctl이 실패해도 파일은 지우고 `1`이다.
+- 위의 여섯과 다섯은 늘 까는 것의 수다. 다시 학습의 두 살핌(18.9)을 깔았으면 `install`, `stop`, `quiet`, `uninstall`이 그 타이머와 서비스도 같은 길로 다루고, `status`에 `retrain-evening`과 `retrain` 줄이 더해진다.
 - **운용 회차의 단위가 없는 컴퓨터**(이 예약을 더하기 앞에 설치했거나 설치하지 않음)는 앞과 같다. `stop`, `quiet`, `uninstall`은 `trade`의 단위 파일이 단위 폴더에 있을 때만 그 이름을 systemctl에 준다([AgentScheduler.known](../../../src/roboframework/services/agent_schedule.py#AgentScheduler.known)). 없는 단위의 이름이 섞이면 systemctl이 실패하기 때문이다. `status`는 `설치됨`으로 두고 그 줄에 `단위 파일이 없음(agents install을 다시 부른다)`을 붙인다. 새 판의 `install`을 부르기 전에는 이 회차가 돌지 않는다.
 - `run <이름>`: 단위가 부르는 명령이다([run_job](../../../src/roboframework/services/agent_schedule.py#run_job), 사람이 부르지 않는다). 18.2의 늦음, 그 때의 날(18.1의 `model`), 막는 때를 보고, 18.4의 새 환경으로 `python -m <모듈>`을 자식으로 띄워 그 종료 코드로 끝난다. 계산 잠금은 쥐지도 만들지도 않는다(18.3). 건너뛰면 `skipped: <late|day|blocked>`를 한 줄 적고 `0`이다. 환경이 틀리면 `2`다. 손으로 에이전트를 한 번 돌릴 때는 그 모듈을 바로 부른다.
 - `ended <이름>`: 서비스의 `ExecStopPost=`가 부르는 명령이다(사람이 부르지 않는다). 실패로 끝났으면 갈래를 기록에 남긴다(18.8). `0`, 남기지 못하면 `1`이다.
@@ -2585,7 +2603,7 @@ uv run python -m roboframework.services agents uninstall                        
 
 ### 18.6 단위 파일
 
-[build_units](../../../src/roboframework/services/agent_schedule.py#build_units)`(environ, *, python, working_dir)`가 단위 파일 열두 개의 내용을 만든다(이름마다 `.service`와 `.timer`).
+[build_units](../../../src/roboframework/services/agent_schedule.py#build_units)`(environ, *, python, working_dir)`가 단위 파일 열두 개의 내용을 만든다(이름마다 `.service`와 `.timer`). 다시 학습의 폴더를 주었으면 그 두 살핌의 넷을 뒤에 더한다(18.9).
 
 - 서비스(다섯 에이전트): `Type=exec`, `WorkingDirectory=<저장소 루트>`, `ExecStart="<이 가상 환경의 python>" -m roboframework.services agents run <이름>`, `ExecStopPost=-"<python>" -m roboframework.services agents ended <이름>`(18.8), 18.4의 `Environment=`, `KillMode=control-group`, `TimeoutStopSec=60s`, `RuntimeMaxSec=`(18.1), `Nice=10`, `NoNewPrivileges=yes`, `Conflicts=` 없음. `ExitType=`, `SendSIGKILL=`, `RemainAfterExit=`는 적지 않아 기본값(주 프로세스가 끝나면 멈추고 남은 것을 끝냄, 18.2)이다. `quiet` 서비스는 `Type=oneshot`, `ExecStart=… agents quiet`이고 `Conflicts=`가 없다(늦게 켜져도 멈추지 않게, 18.2).
 - 타이머: 정한 때마다 `OnCalendar=*-*-* HH:MM:00 Asia/Seoul` 한 줄(한 주에 한 번인 `trade`는 앞에 `Mon `), `Persistent=false`, `AccuracySec=1min`, `Unit=<그 서비스>`, `[Install] WantedBy=timers.target`.
@@ -2613,7 +2631,7 @@ uv run python -m roboframework.services agents uninstall                        
         -u ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR -u ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR \
         -u ROBOFRAMEWORK_TRADING_DIR -u ROBOFRAMEWORK_SUPABASE_SESSION -u ROBOFRAMEWORK_TELEGRAM_DIR \
         -u ROBOFRAMEWORK_FEEDBACK_DIR -u ROBOFRAMEWORK_ALLOCATION_TRIAL -u ROBOFRAMEWORK_TARGETS_DIR \
-        -u ROBOFRAMEWORK_TARGETS_ATTEMPT -u ROBOFRAMEWORK_TARGETS_FULL_HISTORY \
+        -u ROBOFRAMEWORK_TARGETS_ATTEMPT -u ROBOFRAMEWORK_TARGETS_FULL_HISTORY -u ROBOFRAMEWORK_POLICY_POINTER \
         python -m roboframework.agents.model_round --check
       ```
 
@@ -2631,6 +2649,7 @@ uv run python -m roboframework.services agents uninstall                        
         -u ROBOFRAMEWORK_FEEDBACK_DIR -u ROBOFRAMEWORK_ALLOCATION_TRIAL -u ROBOFRAMEWORK_TARGETS_DIR \
         -u ROBOFRAMEWORK_TARGETS_ATTEMPT -u ROBOFRAMEWORK_TARGETS_FULL_HISTORY \
         -u ROBOFRAMEWORK_TRADE_GATE_DIR -u ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR \
+        -u ROBOFRAMEWORK_POLICY_POINTER -u ROBOFRAMEWORK_RETRAIN_DIR -u ROBOFRAMEWORK_RETRAIN_SWAP \
         python -m roboframework.agents.trade_round --check
       ```
 
@@ -2640,11 +2659,12 @@ uv run python -m roboframework.services agents uninstall                        
    6. 첫 월요일의 회차가 낸 제안은 그날 21:00부터의 밤 창에 돈다. 다음 날 `python -m roboframework.agents status`의 `trade`에서 `proposals.failed`(까닭마다의 수)를 본다. 비어 있어야 한다. 있으면 까닭과 `journalctl --user -u roboframework-agent-execute.service --since yesterday`를 본다. 회차 자체는 `last_runs.trade`로 본다. `null`이면 돌지 않았거나 쉰 것이고, 쉰 까닭은 `runs/trade/skipped.jsonl`에 있다.
    7. 분기가 바뀌면 2의 예측 번호를 새 분기의 것으로 바꾸고 3을 다시 본다. 그 전에는 `no_predictions`로 쉰다.
    8. 끄려면 `trade_agent`를 `false`로 되돌린다. 예약은 두어도 된다.
-8. 첫 저녁 뒤 `journalctl --user -u 'roboframework-agent-*' --since today`, `python -m roboframework.agents status`, `agents status`로 수집·변환·회차·실행기가 돌았는지, 실행기가 숙제 때문에 이어서 쉬지 않는지 본다.
+8. **다시 학습을 켤 때만.** 18.9의 "켜는 차례"를 따른다.
+9. 첫 저녁 뒤 `journalctl --user -u 'roboframework-agent-*' --since today`, `python -m roboframework.agents status`, `agents status`로 수집·변환·회차·실행기가 돌았는지, 실행기가 숙제 때문에 이어서 쉬지 않는지 본다.
 
 ### 18.8 실패로 끝난 단위의 기록
 
-시간 한도로 죽거나 `agents.toml`이나 환경이 틀려 시작하지 못한 회차는 자기 까닭을 적을 수 없다. 그래서 회차 밖의 믿는 명령이 단위가 끝난 뒤 적는다. 다섯 서비스의 `ExecStopPost=`가 `agents ended <이름>`([run_ended](../../../src/roboframework/services/agent_schedule.py#run_ended))을 부르고, 이 명령이 systemd가 넘긴 `$SERVICE_RESULT`와 `$EXIT_STATUS`만 본다([note_ended](../../../src/roboframework/services/agent_failures.py#note_ended)). `ExecStopPost=`는 시작하지 못한 때와 시간 한도로 끝난 때에도 불린다.
+시간 한도로 죽거나 `agents.toml`이나 환경이 틀려 시작하지 못한 회차는 자기 까닭을 적을 수 없다. 그래서 회차 밖의 믿는 명령이 단위가 끝난 뒤 적는다. 다섯 서비스(다시 학습은 빼고, 18.9)의 `ExecStopPost=`가 `agents ended <이름>`([run_ended](../../../src/roboframework/services/agent_schedule.py#run_ended))을 부르고, 이 명령이 systemd가 넘긴 `$SERVICE_RESULT`와 `$EXIT_STATUS`만 본다([note_ended](../../../src/roboframework/services/agent_failures.py#note_ended)). `ExecStopPost=`는 시작하지 못한 때와 시간 한도로 끝난 때에도 불린다.
 
 기록은 `<에이전트 폴더>/runs/<이름>/unit_failures.json`([FAILURES_FILE](../../../src/roboframework/services/agent_failures.py#FAILURES_FILE))이고 주인만 읽고 쓴다. 끝의 200개만 남긴다. 깨져 있으면 새로 시작한다.
 
@@ -2671,3 +2691,71 @@ uv run python -m roboframework.services agents uninstall                        
 - **이미 설치한 컴퓨터**는 `agents install`을 다시 불러야 단위에 이 명령이 들어간다. 설치하지 않은 컴퓨터는 기록이 없어 알림도 없다.
 - 세는 것은 [failures_since](../../../src/roboframework/services/agent_failures.py#failures_since)이고 봇의 자식이 읽기만 한다. 알리는 때와 글은 [14.7.6](#1476-실패로-끝난-회차의-알림)이다. 창구를 켜지 않았으면 기록만 남는다.
 - 근거: [systemd.exec(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)의 `$SERVICE_RESULT`·`$EXIT_STATUS`, [systemd.service(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)의 `ExecStopPost=`, 먼저 적힌 결과를 바꾸지 않는 것은 systemd v255의 [service.c](https://github.com/systemd/systemd/blob/v255/src/core/service.c)(`if (s->result == SERVICE_SUCCESS) s->result = f`). 진짜 systemd에서 돌려 보지는 않았다(설치하지 않는 규칙).
+
+### 18.9 다시 학습의 밤
+
+한 달마다의 다시 학습([다시 학습 설계](EngineRetrain.md))의 두 살핌, 저녁(18:10)과 밤(20:55)을 정한 때 부르는 예약이다(그 설계 9절의 단계 6). 둘은 늘 함께 깔고 함께 뺀다. 무엇을 배우고 언제 그만두는지는 부르는 코드가 정하고([9.4](EngineRetrain.md#94-단계-4의-코드)), 여기는 부르는 때, 환경, 멈춤, 켜기 앞의 점검만 정한다. 예약은 저녁의 [RETRAIN_EVENING](../../../src/roboframework/services/agent_schedule.py#RETRAIN_EVENING)과 밤의 [RETRAIN_JOB](../../../src/roboframework/services/agent_schedule.py#RETRAIN_JOB)이고, 인자와 때와 한도 말고는 같다.
+
+- **처음에는 없다.** `ROBOFRAMEWORK_RETRAIN_DIR`이 있을 때만([retrain_wanted](../../../src/roboframework/services/agent_schedule.py#retrain_wanted)) `agents install`이 `roboframework-agent-retrain-evening`과 `roboframework-agent-retrain`의 `.service`와 `.timer`를 더한다. 없으면 쓰는 파일과 부르는 명령이 이 기능 앞과 같다. 자리가 틀리면(상대 경로, 링크, 에이전트가 쓰는 폴더와 겹침) `2`이고 아무것도 쓰지 않는다. **`.env`에 이 변수를 적은 뒤의 `agents install`은 다시 학습의 두 살핌도 켠다.** 켜지 않은 채 다른 예약만 다시 깔려면 변수를 적지 않는다.
+- **에이전트의 예약표(`JOBS`)에는 넣지 않는다.** 그 표는 에이전트의 환경을 정하고, 봇이 실패를 알릴 이름을 정한다. 다시 학습은 믿는 코드라 둘 다 아니다.
+
+**때.**
+
+- 밤의 타이머는 매일 20:55에 한 번 부른다(`Persistent=false`). 정한 밤(달의 첫 네 거래일)인지는 코드가 본다. 날을 타이머에 적지 않는 까닭은 거래일을 systemd가 모르고, 정한 밤이 아닌 날에도 20:55에 바꾸기를 살피기 때문이다. 정한 밤이 아니면 곧 끝난다.
+- **늦은 밤은 부르지 않는다.** 꺼져 있던 컴퓨터는 타이머가 돌리지 않고, 잠자기에서 깬 뒤의 늦은 부름은 20분(18.2)을 넘으면 `skipped: late`로 끝난다. 그 밤은 잃고 다음 정한 밤이 잇는다. 정한 밤을 넷 두고 둘만 쓰므로 하루는 괜찮다. 자정 뒤에 불려도 앞날의 밤으로 이어 부르지 않는다.
+- 같은 밤에 겹쳐 돌지 않는다. 서비스가 도는 동안 systemd가 다시 띄우지 않고, 손으로 겹쳐 불러도 코드의 `run.lock`이 `busy`로 끝낸다.
+- **저녁의 타이머**는 매일 18:10에 부른다. 와 있는 요청의 처리, 지난달의 판정, 밤에 못 한 검사를 하고, 할 것이 없으면 곧 끝난다([9.4](EngineRetrain.md#94-단계-4의-코드)). 늦은 부름은 **5분**까지만 한다. 밤과 같은 `run.lock`을 쥐므로, 20:55에 아직 돌고 있으면 밤의 부름이 `busy`로 끝나 그 밤을 통째로 잃기 때문이다. 놓치면 20:55의 살핌이 바꾸기를 하고 정한 밤이면 판정도 하므로, 바꾸기가 그다음 살핌으로 밀릴 뿐이다.
+- **18:10의 다른 일과 함께 돌아도 된다.**
+
+| 다른 일 | 왜 되나 |
+| --- | --- |
+| 지난달의 묶음 굳히기(13.13, 18:10) | 보통 둘째 거래일부터라 판정이 끝나는 첫 거래일과 날이 다르다. 겹쳐도 둘 다 계좌의 기록과 장부를 읽기만 하고, 굳히기는 `<계좌 폴더>/service/bundle/`과 계좌의 굳힌 줄에, 판정은 다시 학습 폴더에만 쓴다. 견줌의 답 폴더도 서로 다르다. 굳히기는 무거운 계산을 하지 않는다 |
+| 에이전트의 첫 수집(17:10, 한도 18:10), 운용 회차(월 18:25), 둘째 수집(19:10), 변환(19:40), 모델 회차(20:30) | LLM을 부르는 가벼운 일이고 계산 잠금을 쥐지 않는다 |
+| 숙제와 휴장일의 실행기 창 | 판정과 검사는 계산 잠금을 쥔 뒤에만 계산한다. 숙제가 먼저이고, 20:40까지 못 쥐면 다음 살핌에 한다 |
+| 저녁 일봉(20:30) | 보통은 그 앞에 끝난다. 계산 잠금을 오래 기다린 저녁에는 20:40까지 겹칠 수 있다. 그 사이 시세 파일이 바뀔 수 있으므로 코드가 계산을 20:30 앞에 그치는 것이 낫다(engine의 몫) |
+
+**멈춤과 한도.**
+
+| 때 | 누가 | 무엇 |
+| --- | --- | --- |
+| 20:40 | 코드 | 저녁의 계산을 새로 시작하지 않는다. 판정하는 자식은 이때 끊는다 |
+| 20:45(늦게 불렸으면 20:50까지) | systemd | 저녁의 `RuntimeMaxSec`(2시간 35분). 멈추는 여유 1분까지 20:51이라 밤의 20:55 앞에 `run.lock`이 풀린다 |
+| 01:00 | 코드 | 창의 끝. 걸음을 새로 시작하지 않는다 |
+| 01:30 | 코드 | 그때까지 도는 자식을 세션째 끊는다 |
+| 02:00(늦게 불렸으면 02:20까지) | systemd | 밤의 `RuntimeMaxSec`(5시간 5분). 코드가 언 때의 안전장치라 01:30보다 뒤다. 묶음 전체에 `SIGTERM`, 60초 뒤 `SIGKILL` |
+| 07:00 | `quiet` | 남아 있으면 멈춘다(18.2). 07:30의 목표 앞이다 |
+
+- 멈추라는 신호는 18.2와 같은 길로 간다. 부르는 명령이 `SIGTERM`을 넘기면 코드가 자식의 세션을 끝내고 `143`으로 끝나고, 배우다 멈춘 것은 다음 밤이 잇는다. 자식은 새 세션이지만 같은 묶음(cgroup)이라 `KillMode=control-group`이 씨앗의 프로세스까지 거둔다.
+- 도는 가운데 컴퓨터가 잠들면 한도(`RuntimeMaxSec`)는 잠든 동안 세지 않는다. 그래서 저녁의 것이 20:55를 넘겨 남을 수 있고, 그때의 밤은 `busy`로 끝나 그 밤을 잃는다. 밤에 깨어나면 코드가 시계를 보고 01:30이 지났으면 곧 자식을 끊는다.
+
+**환경.** 두 단위에는 기본 변수(18.4)와 다음만 든다. 부를 때도 같은 목록으로 다시 거른다. 단위 파일은 주인만 읽는다.
+
+| 변수 | 까닭 |
+| --- | --- |
+| `ROBOFRAMEWORK_RETRAIN_DIR`, `ROBOFRAMEWORK_RETRAIN_SWAP`(없으면 `off`) | 다시 학습의 폴더와 모의 계좌를 바꿀지 |
+| `ROBOFRAMEWORK_DATA_DIR`, `ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_ALLOCATION_DIR`, `ROBOFRAMEWORK_RESEARCH_SETTINGS`, `ROBOFRAMEWORK_MARKET_HOLIDAYS`, `ROBOFRAMEWORK_TRADE_GATE_DIR` | 배울 자료, 등록의 확인, 정한 밤, 관문 |
+| `ROBOFRAMEWORK_AGENTS_DIR`, `ROBOFRAMEWORK_SCREENING_DIR`, `ROBOFRAMEWORK_LLM_DIR` | 다시 학습 폴더가 에이전트가 쓰는 폴더와 겹치는지 보는 데만 |
+| `ROBOFRAMEWORK_TRADING_DIR`, `ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR` | 달의 판정. 계좌의 기록과, 1층을 모든 날로 배웠을 때 자격을 볼 장부 |
+
+- 마지막 줄의 셋은 에이전트에게 금지한 변수(18.4)다. 믿는 코드인 이 두 단위만 예외로 받는다. 에이전트의 다섯 단위와 그 자식에는 이 셋도, 다시 학습의 두 변수도 들지 않는다. 키 보관소의 변수는 이 둘에도 넣지 않는다.
+- **실패를 에이전트 폴더에 적지 않는다.** 두 서비스에는 `ExecStopPost=`(18.8)가 없고, `agents ended`를 이 이름으로 손으로 불러도 적지 않는다. 적으면 에이전트가 읽는 폴더에 다시 학습이 돌았다는 흔적이 남는다([잠금의 차례 6.2](EngineRetrain.md#62-retrainlock은-정한-길이로-쥔다)와 같은 까닭). 그래서 두 단위의 실패는 아직 봇이 알리지 않고(사람이 아는 길은 다시 학습 설계의 단계 7) `agents status`와 `journalctl --user -u 'roboframework-agent-retrain*'`으로 본다. 코드가 스스로 적는 알릴 일은 다시 학습 폴더의 `notices.jsonl`에 있다.
+
+**켜기 앞의 점검.** `agents check retrain`이 부르고 두 살핌에 함께 쓴다(환경과 폴더가 같음)([run_check](../../../src/roboframework/services/retrain_ready.py#run_check)). 단위가 받을 환경과 같은 것으로([check_retrain](../../../src/roboframework/services/retrain_ready.py#check_retrain)) 아래를 본다. 배우지 않고, 파일을 만들거나 고치지 않고, 잠금을 쥐지 않는다. 줄([Found](../../../src/roboframework/services/retrain_ready.py#Found))마다 됨, 알림, 문제이고, 문제가 없으면 `0`, 있으면 `1`, 변수가 없거나 자리가 틀리면 `2`다.
+
+- **폴더와 권한**: 다시 학습 폴더와 잠금의 폴더는 이 사용자의 700이거나, 아직 없으면 만들 수 있어야 한다. 시세, 시도 기록, 운용 시도, 에이전트 폴더와 연구 설정 파일은 읽을 수 있어야 한다. 매매 계좌와 두 장부의 폴더는 주지 않아도 배우지만 판정을 못 하므로 알림이다.
+- **휴장일 파일**: 지난달, 이번 달, 다음 달의 해가 모두 있어야 한다. 모르는 해가 끼면 그 밤에는 배우지 않는다.
+- **관문**: 닫혔으면 알림이다. 켜도 되지만 정한 밤에 잠금만 쥐고 배우지 않는다.
+- **잠금 파일**: `compute.lock`이 있고 읽고 쓰기로 열려야 한다(만드는 것은 숙제 서비스, 18.3). `retrain.lock`은 없으면 첫 밤에 만든다. 쥐어 보지는 않는다. 그 순간의 숙제나 실행기를 막지 않기 위해서다.
+- **남은 디스크**: 코드는 사본의 두 배가 없으면 그달을 건너뛴다. 어느 파일을 뜨는지는 등록된 정책이 정하므로, 점검은 시세 폴더에서 분봉과 실시간 자료를 뺀 전부의 두 배를 넉넉한 위 한도로 쓴다.
+- **GPU**: [seen_gpus](../../../src/roboframework/services/retrain_ready.py#seen_gpus)가 `nvidia-smi -L`로 보이는 것만 적는다. 다시 학습은 CPU로만 배우므로([3.3](EngineRetrain.md#33-학습과-창)) 없어도 켤 수 있다. 정말 계산하는지는 `gpu-check`(6.1)로 본다.
+
+**켜는 차례.** 리드가 사용자에게 알린 뒤 한다. 18.7의 1(숙제 서비스를 띄움)과 3(폴더와 휴장일 파일)이 끝난 컴퓨터에서 한다.
+
+1. `.env`에 `ROBOFRAMEWORK_RETRAIN_DIR`(절대 경로)과 `ROBOFRAMEWORK_TRADE_GATE_DIR`을 적는다. `ROBOFRAMEWORK_RETRAIN_SWAP`은 적지 않는다(`off`).
+2. `agents check retrain`이 `0`인지 본다.
+3. `agents install --dry-run`에서 `roboframework-agent-retrain-evening`과 `roboframework-agent-retrain`의 네 파일을 보고, 다른 다섯 서비스에 `ROBOFRAMEWORK_RETRAIN_DIR`이 없는지 본다.
+4. `agents install`로 켠다. 로그아웃한 밤에도 돌려면 `loginctl enable-linger`가 있어야 한다(18.5).
+
+**끄기.** `agents uninstall`로 모두 뺀 뒤 `.env`에서 변수를 지우고 `agents install`을 다시 부른다. 타이머가 깔린 채 변수만 지우고 `install`을 부르면 `2`로 거절한다. 옛 환경을 담은 단위가 남아 계속 도는 것을 막기 위해서다. 다시 학습 폴더는 지우지 않는다.
+
+시험([test_retrain_night](../../../tests/unit/roboframework/services/test_retrain_night.py))은 가짜 systemctl과 임시 폴더로 하고, `systemd-analyze verify`가 있으면 임시 폴더에 쓴 단위 파일을 읽혀 본다. 진짜 systemd에 깔아 보지는 않았다(설치하지 않는 규칙).

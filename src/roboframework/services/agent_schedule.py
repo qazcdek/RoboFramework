@@ -58,7 +58,7 @@ QUIET_LINE = "stopped the agents for the morning"
 # 멈춘 것을 시간 한도로 적는다.
 # @doc: knowledge/semantic/design/Deploy.md#188-실패로-끝난-단위의-기록
 STOP_WAIT = 50.0
-ACTIONS = ("install", "status", "stop", "uninstall", "run", "quiet", "ended")
+ACTIONS = ("install", "status", "stop", "uninstall", "run", "quiet", "ended", "check")
 
 _AGENTS_DIR = "ROBOFRAMEWORK_AGENTS_DIR"
 _AGENTS_KEY = "ROBOFRAMEWORK_AGENTS_SECRETS_KEY_FILE"
@@ -82,7 +82,7 @@ _REQUIRED = (
 # 요일의 systemd 이름과 한국어(월요일부터).
 _WEEKDAYS = (("Mon", "월"), ("Tue", "화"), ("Wed", "수"), ("Thu", "목"), ("Fri", "금"), ("Sat", "토"), ("Sun", "일"))
 # 경로가 아닌 기본 변수(절대 경로 검사를 하지 않음).
-_NOT_PATHS = frozenset({"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"})
+_NOT_PATHS = frozenset({"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "ROBOFRAMEWORK_RETRAIN_SWAP"})
 
 
 @dataclass(frozen=True)
@@ -101,6 +101,10 @@ class AgentJob:
     days: tuple[tuple[dt.time, str], ...] = ()
     # 한 주에 한 번만 도는 예약의 요일(월요일 0). 없으면 날마다다.
     weekday: int | None = None
+    # 모듈 뒤에 붙이는 인자.
+    args: tuple[str, ...] = ()
+    # 정한 때에서 이만큼까지 늦은 부르기만 한다.
+    grace: dt.timedelta = GRACE
 
     def runs_on(self, slot: dt.datetime, holidays: Mapping[int, frozenset[dt.date]]) -> bool:
         """그 때(slot, 한국 시각)에 그날 돌아야 하는가. 휴장일을 모르는 평일은 개장일이다.
@@ -162,7 +166,39 @@ JOBS: tuple[AgentJob, ...] = (
 )
 # 뒤에 더한 예약. 단위 파일이 없으면(더하기 앞에 설치했거나 설치하지 않은 컴퓨터) systemctl에 그 이름을 주지 않는다.
 # 없는 단위의 이름이 하나라도 있으면 systemctl이 실패로 끝난다.
-_ADDED_LATER = frozenset({"trade"})
+_ADDED_LATER = frozenset({"trade", "retrain", "retrain-evening"})
+# 다시 학습의 폴더를 주는 변수. 없으면 단위를 만들지 않는다.
+_RETRAIN_DIR = "ROBOFRAMEWORK_RETRAIN_DIR"
+_RETRAIN_SWAP = "ROBOFRAMEWORK_RETRAIN_SWAP"
+# 다시 학습의 밤의 살핌(18.9). 에이전트가 아니므로 JOBS에 넣지 않는다(봇이 실패를 세는 이름, 에이전트의 환경, 확인 장부의
+# 겹침 검사가 JOBS를 본다). 한도는 20:55부터 02:00까지로, 코드가 스스로 자식을 끊는 01:30보다 길고 07:00보다 짧다.
+# @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
+RETRAIN_JOB = AgentJob("retrain", "roboframework.agents.retrain", (dt.time(20, 55),), 5 * 3600 + 300, "retrain",
+                       args=("night",))
+# 저녁의 살핌. 밤의 부름과 같은 잠금을 쥐므로 20:55 앞에 꼭 끝나야 한다: 늦어도 18:15에 시작해 한도(2시간 35분)로 20:50,
+# 끝내는 여유 1분까지 20:51이다. 정한 때에 시작하면 한도는 코드가 계산을 그치는 20:40보다 뒤다.
+# @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
+RETRAIN_EVENING = AgentJob("retrain-evening", "roboframework.agents.retrain", (dt.time(18, 10),), 2 * 3600 + 35 * 60,
+                           "retrain", args=("evening",), grace=dt.timedelta(minutes=5))
+RETRAIN_JOBS = (RETRAIN_EVENING, RETRAIN_JOB)
+# 다시 학습의 단위에 넣는 변수(BASE_ENV 밖). 검사와 LLM의 폴더는 다시 학습 폴더가 그것과 겹치는지 보는 데만 쓴다.
+_RETRAIN_ENV = (
+    _RETRAIN_DIR,
+    _RETRAIN_SWAP,
+    _AGENTS_DIR,
+    "ROBOFRAMEWORK_DATA_DIR",
+    _JOURNAL,
+    "ROBOFRAMEWORK_ALLOCATION_DIR",
+    "ROBOFRAMEWORK_RESEARCH_SETTINGS",
+    _HOLIDAYS,
+    "ROBOFRAMEWORK_TRADE_GATE_DIR",
+    "ROBOFRAMEWORK_TRADING_DIR",
+    "ROBOFRAMEWORK_CONFIRMATION_DIR",
+    "ROBOFRAMEWORK_HOLDOUT_DIR",
+    "ROBOFRAMEWORK_SCREENING_DIR",
+    "ROBOFRAMEWORK_LLM_DIR",
+)
+_ALL_JOBS = (*JOBS, *RETRAIN_JOBS)
 
 
 def job_named(name: str) -> AgentJob:
@@ -170,10 +206,10 @@ def job_named(name: str) -> AgentJob:
 
     @doc: knowledge/semantic/design/Deploy.md#181-예약표
     """
-    for job in JOBS:
+    for job in _ALL_JOBS:
         if job.name == name:
             return job
-    raise ValueError(f"unknown agent job {name!r}; one of {[job.name for job in JOBS]}")
+    raise ValueError(f"unknown agent job {name!r}; one of {[job.name for job in _ALL_JOBS]}")
 
 
 def fire_times(job: AgentJob, day: dt.date) -> list[dt.datetime]:
@@ -201,14 +237,14 @@ def next_fires(job: AgentJob, after: dt.datetime, count: int = 3) -> list[dt.dat
 
 
 def due_slot(job: AgentJob, now: dt.datetime) -> dt.datetime | None:
-    """now가 정한 때부터 GRACE 안이면 그 때, 아니면 None(늦은 부르기).
+    """now가 정한 때부터 그 예약의 grace(보통 GRACE) 안이면 그 때, 아니면 None(늦은 부르기).
 
     @doc: knowledge/semantic/design/Deploy.md#182-놓친-회차와-막는-때
     """
     local = now.astimezone(_KST)
     for day in (local.date() - dt.timedelta(days=1), local.date()):
         for moment in fire_times(job, day):
-            if moment <= local < moment + GRACE:
+            if moment <= local < moment + job.grace:
                 return moment
     return None
 
@@ -236,6 +272,8 @@ def allowed_names(job: AgentJob) -> tuple[str, ...]:
     """
     from roboframework.agents.env import AGENT_ENV, BASE_ENV
 
+    if job in RETRAIN_JOBS:
+        return (*BASE_ENV, *_RETRAIN_ENV)
     names = [*BASE_ENV, *AGENT_ENV[job.agent]]
     if job.agent in ("collect", "convert", "model", "trade"):
         names += [_AGENTS_KEY, _AGENTS_STORE]
@@ -276,6 +314,23 @@ def check_environment(environ: Mapping[str, str]) -> None:
         raise ValueError(
             f"{_HOMEWORK_DIR} must be {expected} so the proposal executor shares its compute.lock"
         )
+
+
+def retrain_wanted(environ: Mapping[str, str]) -> bool:
+    """다시 학습의 두 살핌을 설치하라는 환경인가(폴더의 변수가 있음). 자리나 값이 틀리면 ValueError.
+
+    @doc: knowledge/semantic/design/Deploy.md#189-다시-학습의-밤
+    """
+    if not environ.get(_RETRAIN_DIR, "").strip():
+        return False
+    from roboframework.agents.errors import AgentRefused
+    from roboframework.agents.retrain_state import RetrainPlaces
+
+    try:
+        RetrainPlaces.from_env(unit_environment(RETRAIN_JOB, environ))
+    except AgentRefused as error:
+        raise ValueError(str(error)) from None
+    return True
 
 
 def prepare_confirmation_ledger(environ: Mapping[str, str], *, dry_run: bool = False) -> list[str]:
@@ -447,10 +502,11 @@ def job_environment(job: AgentJob, environ: Mapping[str, str]) -> dict[str, str]
     from roboframework.agents.env import FORBIDDEN_ENV, child_environment
     from roboframework.agents.errors import AgentRefused
 
-    seen = [name for name in FORBIDDEN_ENV if environ.get(name, "").strip()]
+    allowed = allowed_names(job)
+    seen = [name for name in FORBIDDEN_ENV if name not in allowed and environ.get(name, "").strip()]
     if seen:
         _LOG.warning("not passing forbidden variables to the agent: %s", ", ".join(seen))
-    child = {name: environ[name] for name in allowed_names(job) if environ.get(name, "")}
+    child = {name: environ[name] for name in allowed if environ.get(name, "")}
     if job.agent in ("collect", "convert"):
         # 에이전트 코드의 child_environment가 보관소를 검사하고 원래 이름으로 바꾼다(실행기와 같은 방식).
         try:
@@ -475,13 +531,15 @@ def _escape(text: str) -> str:
 
 
 def build_units(environ: Mapping[str, str], *, python: str, working_dir: Path) -> dict[str, str]:
-    """단위 파일 열두 개(다섯 예약과 quiet의 서비스와 타이머)의 이름 → 내용. 환경이 틀리면 ValueError.
+    """단위 파일 열두 개(다섯 예약과 quiet의 서비스와 타이머)의 이름 → 내용. 다시 학습의 폴더를 주었으면 그 살핌 둘의 넷을 뒤에
+    더한다. 환경이 틀리면 ValueError.
 
     @doc: knowledge/semantic/design/Deploy.md#186-단위-파일
     """
     files: dict[str, str] = {}
     exec_start = f'"{_escape(python)}" -m roboframework.services agents'
-    for job in JOBS:
+
+    def add(job: AgentJob) -> None:
         lines = [
             "[Unit]",
             f"Description=RoboFramework agent {job.name}",
@@ -490,9 +548,10 @@ def build_units(environ: Mapping[str, str], *, python: str, working_dir: Path) -
             "Type=exec",
             f"WorkingDirectory={_escape(str(working_dir))}",
             f"ExecStart={exec_start} run {job.name}",
-            # 끝난 뒤 갈래만 적는다(18.8). 앞의 `-`는 이 명령의 실패가 단위의 결과를 바꾸지 않게 한다.
-            f"ExecStopPost=-{exec_start} ended {job.name}",
         ]
+        if job not in RETRAIN_JOBS:  # 다시 학습의 실패는 에이전트 폴더에 적지 않는다(18.9).
+            # 끝난 뒤 갈래만 적는다(18.8). 앞의 `-`는 이 명령의 실패가 단위의 결과를 바꾸지 않게 한다.
+            lines.append(f"ExecStopPost=-{exec_start} ended {job.name}")
         lines += [f'Environment="{name}={_escape(value)}"' for name, value in unit_environment(job, environ).items()]
         lines += [
             "KillMode=control-group",
@@ -504,6 +563,9 @@ def build_units(environ: Mapping[str, str], *, python: str, working_dir: Path) -
         ]
         files[job.service] = "\n".join(lines)
         files[job.timer] = _timer_text(job.name, job.on_calendar(), job.service)
+
+    for job in JOBS:
+        add(job)
     quiet_service = f"{UNIT_PREFIX}{QUIET_NAME}.service"
     files[quiet_service] = "\n".join(
         [
@@ -520,6 +582,9 @@ def build_units(environ: Mapping[str, str], *, python: str, working_dir: Path) -
     files[f"{UNIT_PREFIX}{QUIET_NAME}.timer"] = _timer_text(
         QUIET_NAME, (f"*-*-* {QUIET_AT:%H:%M}:00 Asia/Seoul",), quiet_service
     )
+    if retrain_wanted(environ):
+        for job in RETRAIN_JOBS:
+            add(job)
     return files
 
 
@@ -531,7 +596,7 @@ def _timer_text(name: str, calendars: Sequence[str], service: str) -> str:
 
 
 def unit_names() -> tuple[str, ...]:
-    """이 도구의 단위 파일 이름 열두 개.
+    """늘 설치하는 단위 파일 이름 열두 개. 골라 까는 다시 학습의 것(RETRAIN_JOBS)은 들지 않는다.
 
     @doc: knowledge/semantic/design/Deploy.md#185-명령
     """
@@ -540,7 +605,7 @@ def unit_names() -> tuple[str, ...]:
 
 
 def timer_names() -> tuple[str, ...]:
-    """이 도구의 타이머 여섯.
+    """늘 설치하는 타이머 여섯.
 
     @doc: knowledge/semantic/design/Deploy.md#185-명령
     """
@@ -575,8 +640,10 @@ class AgentScheduler:
     runner: Runner = run_command
     platform: str = sys.platform
 
-    def install_commands(self) -> list[list[str]]:
-        return [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", *timer_names()]]
+    def install_commands(self, files: Mapping[str, str]) -> list[list[str]]:
+        """설치할 때 부를 명령. files는 쓸 단위 파일이고, 켜는 것은 그 가운데 타이머다."""
+        timers = [name for name in files if name.endswith(".timer")]
+        return [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", *timers]]
 
     def installed(self) -> bool:
         return all((self.directory / name).exists() for name in self.known(unit_names()))
@@ -586,8 +653,18 @@ class AgentScheduler:
 
         @doc: knowledge/semantic/design/Deploy.md#185-명령
         """
-        later = {name for job in JOBS if job.name in _ADDED_LATER for name in (job.service, job.timer)}
+        later = {name for job in _ALL_JOBS if job.name in _ADDED_LATER for name in (job.service, job.timer)}
         return [name for name in names if name not in later or (self.directory / name).exists()]
+
+    def has_retrain(self) -> bool:
+        """다시 학습의 타이머가 하나라도 깔려 있는가."""
+        return any((self.directory / job.timer).exists() for job in RETRAIN_JOBS)
+
+    def _timers(self) -> list[str]:
+        return self.known([*timer_names(), *(job.timer for job in RETRAIN_JOBS)])
+
+    def _services(self) -> list[str]:
+        return self.known([job.service for job in _ALL_JOBS])
 
     def install(self, files: Mapping[str, str]) -> None:
         """파일을 쓰고 타이머를 켠다. 실패하면 쓰기 전으로 되돌리고 ScheduleError나 OSError."""
@@ -598,14 +675,14 @@ class AgentScheduler:
             self.directory.mkdir(parents=True, exist_ok=True)
             for name, text in files.items():
                 _write_private(self.directory / name, text)
-            for command in self.install_commands():
+            for command in self.install_commands(files):
                 self._call(command)
         except (ScheduleError, OSError):
             self._restore(before)
             raise
 
     def _restore(self, before: Mapping[str, bytes | None]) -> None:
-        fresh = [name for name in timer_names() if name in before and before[name] is None]
+        fresh = [name for name, content in before.items() if name.endswith(".timer") and content is None]
         if fresh:  # 없던 타이머만 끈다. 있던 것은 앞의 내용으로 돌아간다.
             try:
                 self._call(["systemctl", "--user", "disable", "--now", *fresh])
@@ -627,27 +704,27 @@ class AgentScheduler:
 
     def stop(self) -> None:
         """타이머와 서비스를 모두 멈춘다(켜짐은 그대로)."""
-        self._call(["systemctl", "--user", "stop", *self.known([*timer_names(), *(job.service for job in JOBS)])])
+        self._call(["systemctl", "--user", "stop", *self._timers(), *self._services()])
 
     def stop_services(self) -> None:
         """서비스만 멈춘다(타이머는 그대로). 07:00의 quiet가 부른다.
 
         @doc: knowledge/semantic/design/Deploy.md#185-명령
         """
-        self._call(["systemctl", "--user", "stop", *self.known([job.service for job in JOBS])])
+        self._call(["systemctl", "--user", "stop", *self._services()])
 
     def uninstall(self) -> None:
         """끄고 멈추고 이 도구의 파일을 지운다. systemctl이 실패해도 파일은 지우고 그 뒤 ScheduleError."""
         problems: list[str] = []
         for command in (
-            ["systemctl", "--user", "disable", "--now", *self.known(timer_names())],
-            ["systemctl", "--user", "stop", *self.known([job.service for job in JOBS])],
+            ["systemctl", "--user", "disable", "--now", *self._timers()],
+            ["systemctl", "--user", "stop", *self._services()],
         ):
             try:
                 self._call(command)
             except ScheduleError as error:
                 problems.append(str(error))
-        for name in unit_names():
+        for name in (*unit_names(), *(name for job in RETRAIN_JOBS for name in (job.service, job.timer))):
             (self.directory / name).unlink(missing_ok=True)
         try:
             self._call(["systemctl", "--user", "daemon-reload"])
@@ -763,7 +840,7 @@ def run_job(
     job = job_named(name)
     slot = due_slot(job, now)
     if slot is None:
-        say(f"skipped: late (no {job.name} time within {int(GRACE.total_seconds() // 60)} minutes)")
+        say(f"skipped: late (no {job.name} time within {int(job.grace.total_seconds() // 60)} minutes)")
         return EXIT_OK
     holidays: Mapping[int, frozenset[dt.date]] = {}
     holidays_file = environ.get(_HOLIDAYS, "").strip()
@@ -783,7 +860,7 @@ def run_job(
     if reason is not None:
         say(f"skipped: blocked ({reason})")
         return EXIT_OK
-    return spawn([python, "-m", job.module], child_env)
+    return spawn([python, "-m", job.module, *job.args], child_env)
 
 
 def run_ended(
@@ -796,6 +873,9 @@ def run_ended(
     from roboframework.agents.errors import AgentFileError, AgentRefused
     from roboframework.services.agent_failures import note_ended
 
+    if name in [job.name for job in RETRAIN_JOBS]:
+        say("the retraining is not noted in the agents folder")
+        return EXIT_OK
     try:
         noted = note_ended(job_named(name).name, environ, now=now)
     except (AgentRefused, AgentFileError, OSError, ValueError) as error:
@@ -869,7 +949,8 @@ def executor_closed(environ: Mapping[str, str], *, tail: int = 50) -> dict[str, 
 
 def _status(environ: Mapping[str, str], scheduler: AgentScheduler, now: dt.datetime) -> dict[str, Any]:
     jobs = []
-    for job in JOBS:
+    shows_retrain = bool(environ.get(_RETRAIN_DIR, "").strip()) or scheduler.has_retrain()
+    for job in _ALL_JOBS if shows_retrain else JOBS:
         timer = scheduler.show(job.timer, ("ActiveState", "NextElapseUSecRealtime", "LastTriggerUSec"))
         service = scheduler.show(job.service, ("ActiveState", "Result", "ExecMainStatus"))
         jobs.append(
@@ -911,7 +992,7 @@ def run_cli(
     say: Callable[[str], None] = print,
     platform: str = sys.platform,
 ) -> int:
-    """`agents <install|status|stop|uninstall|run|quiet|ended>`. 종료 코드: 됨 0, systemctl이 없거나 실패 1, 환경이 틀림 2.
+    """`agents <install|status|stop|uninstall|run|quiet|ended|check>`. 종료 코드: 됨 0, systemctl이 없거나 실패 1, 환경이 틀림 2.
 
     @doc: knowledge/semantic/design/Deploy.md#185-명령
     """
@@ -930,6 +1011,13 @@ def run_cli(
         return run_ended(job, env, now=moment, say=say)
     if action == "quiet":
         return run_quiet(now=moment, directory=scheduler.directory, runner=runner, say=say)
+    if action == "check":
+        if job != RETRAIN_JOB.name:
+            say(f"refused: only {RETRAIN_JOB.name} can be checked")
+            return EXIT_BAD_ENV
+        from roboframework.services.retrain_ready import run_check
+
+        return run_check(env, now=moment, as_json=as_json, say=say)
     if action == "status":
         report = _status(env, scheduler, moment)
         say(json.dumps(report, ensure_ascii=False) if as_json else _status_text(report))
@@ -938,11 +1026,14 @@ def run_cli(
         if action == "install":
             check_environment(env)
             files = build_units(env, python=python, working_dir=working_dir or Path.cwd())
+            if RETRAIN_JOB.timer not in files and scheduler.has_retrain():
+                raise ValueError(f"{_RETRAIN_DIR} is not set but the retrain timer is installed; set it, or run"
+                                 " agents uninstall first to turn the retraining off")
             ledger = prepare_confirmation_ledger(env, dry_run=True)
             control = prepare_control(env, dry_run=True)
             notice = layer1_notice(env)
             if dry_run:
-                commands = scheduler.install_commands()
+                commands = scheduler.install_commands(files)
                 if as_json:
                     shown = {"unit_dir": str(scheduler.directory), "files": files, "commands": commands}
                     if ledger:

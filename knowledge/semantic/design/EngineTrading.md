@@ -630,7 +630,7 @@ src/roboframework/trading/
 
 ### 9.12 묶음의 한 달
 
-실제 돈에 넣기 앞에 모의 계좌가 한 묶음으로 온전한 한 달을 돌았는지([EngineEvolution.md 7.4](EngineEvolution.md#74-실제-돈까지의-차례))를 센다. 코드는 [roboframework.trading.bundle_month](../../../src/roboframework/trading/bundle_month.py)다. **아직 켜지 않았다.** 매매 서비스도 API도 부르지 않는다. 주문하거나 실전 계좌를 켜는 길은 없고, 증권사를 부르지 않는다.
+실제 돈에 넣기 앞에 모의 계좌가 한 묶음으로 온전한 한 달을 돌았는지([EngineEvolution.md 7.4](EngineEvolution.md#74-실제-돈까지의-차례))를 센다. 코드는 [roboframework.trading.bundle_month](../../../src/roboframework/trading/bundle_month.py)다. **아직 켜지 않았다.** 매매 서비스는 사람이 켤 때만(처음 값 꺼짐) 지난달을 굳히고 알리려고 `bundle settle`과 `bundle status`를 부른다([배포 설계 13.13](Deploy.md#1313-지난달의-묶음-굳히기켤-때만)). API는 부르지 않는다. 주문하거나 실전 계좌를 켜는 길은 없고, 증권사를 부르지 않는다.
 
 **다시 셀 수 있는 것은 저장하지 않는다.** [count_month](../../../src/roboframework/trading/bundle_month.py#count_month)`(sources, month, today=) -> `[MonthReport](../../../src/roboframework/trading/bundle_month.py#MonthReport)는 계좌 폴더의 상태 파일(`service/days/`), 주문에 쓴 목표의 사본(`service/targets/`), [주문 기록](#3-주문-기록), 휴장일 파일로 물을 때마다 다시 센다. 저장하는 것은 사람의 표시 둘과 끝난 달의 굳힌 결과뿐이다(아래의 파일). 굳힌 달은 굳힌 것을 쓴다.
 
@@ -659,13 +659,14 @@ src/roboframework/trading/
 | `no_answer` | 아직 셈하지 않음. `command`를 돌린다 |
 | `unknown_bundle`, `missing_data`, `failed` 등 | 실험 쪽의 거절([5.7.3](Experiments.md#573-두-묶음의-같은-날-순수익-견줌)의 표). 읽을 수 없는 답 파일은 `failed`다. 글은 `comparison.message`에 있다 |
 | `trial_count_differs` | 판정을 시작할 때와 다른 시도 수로 셈한 답 |
-| `not_set` | 답의 폴더, 연구 설정, 시도 기록 가운데 주지 않은 변수가 있음(이름은 `message`에) |
+| `not_set` | 답의 폴더, 연구 설정, 시도 기록 가운데 주지 않은 변수가 있음(이름은 `message`에). 다시 배운 정책의 묶음인데 `ROBOFRAMEWORK_POLICY_POINTER`가 없음 |
+| `policy_gone` | 다시 배운 정책의 폴더가 이미 지워졌음 |
 | `no_live_targets`, `live_targets_differ` | 실전 묶음의 목표 파일을 모르거나, 그 묶음이 `live`의 답과 같지 않음 |
 | `settings_differ`, `roll_differs` | 연구 설정이 목표 파일의 것과 다르거나, 두 목표 파일의 `roll_start`나 `retrain_days`가 다르거나 적혀 있지 않음 |
 | `unknown` | 그 밖의 실패(깨진 시도 기록 등). `message`에 하던 일, 파일, 예외의 종류가 있다 |
 
 - **수익 수치는 `bundle status`의 `comparison`에만 보인다**: `is_larger`, `first_return`(실전), `second_return`(새 묶음), `difference`, `luck_width`(우연의 폭), `days`(견준 날 수), `trial_count`, 그리고 `reason`, `message`, `command`. 묻지 않은 달은 `null`이다. 조건의 까닭, 굳힌 줄, 표시 파일에는 수치를 적지 않는다. 답의 폴더는 에이전트에게 넘기지 않는다. 그 변수가 있으면 에이전트의 실행기가 시작하지 않는다([EngineAgents.md 13.2](EngineAgents.md#132-폴더와-환경)).
-- **다시 배운 정책은 아직 견주지 않는다.** 정책의 파일은 운용 시도의 것으로 본다. 아침의 목표가 다시 배운 정책([EngineRetrain.md](EngineRetrain.md))을 쓰기 시작하면 그 폴더(`first_policy`, `second_policy`)도 이어야 한다.
+- **다시 배운 정책은 그 정책의 폴더로 견준다.** 목표 파일의 `allocation.source`가 `deployed`면([EngineRetrain.md 3.5](EngineRetrain.md#35-자리와-가리키는-파일)) `ROBOFRAMEWORK_POLICY_POINTER`(`live/` 폴더) 아래 `policies/<deployed.policy>`를 견줌(`first_policy`, `second_policy`)과 돌릴 명령(`--first-policy`, `--second-policy`)에 넘긴다. 운용 시도의 정책으로 대신 굴리지 않는다. 폴더 이름이 밖을 가리키면 `unknown`이다. 그 폴더에는 지금 것과 앞 것만 남으므로 오래된 달은 `policy_gone`일 수 있다. 읽기만 한다.
 
 **사용자에게 묻는 셋(R79)은 상수 셋이다.** 7.4의 표의 지금 값이고, 답이 다르면 그 표와 이 셋만 바꾼다.
 
@@ -708,7 +709,7 @@ src/roboframework/trading/
 
 **끝난 달은 결과를 한 줄로 굳힌다**([settle_month](../../../src/roboframework/trading/bundle_month.py#settle_month), 명령 `bundle settle --month <달>`). 위의 "다시 셀 수 있는 것은 저장하지 않는다"의 하나뿐인 예외다. 전략의 규칙의 판, 1층·2층의 기준의 판, 날의 문턱(`MIN_MONTH_DAYS`, `MIN_TRADED_SHARE`), 견주는 바뀜(`COMPARED_CHANGES`)과 R79의 다른 상수가 바뀌면 다시 세어도 그때와 같은 답이 아니기 때문이다. 처음부터 자격이 없던 달과 판이 올라 자격이 없어진 달도 굳혀 둔 줄로만 가른다.
 
-- **언제.** 다음 달의 첫 거래일이 **지난 뒤**(문제가 풀릴 틈이 끝난 뒤)이고 결과가 정해졌을 때다. 정해졌다는 것은 견줌이 아닌 조건 하나가 거짓이거나(채우지 못한 달), 굳힐 조건을 모두 아는 것이다. 그 밖에는 모르는 조건의 이름을 말하고 적지 않는다. **견줌에서 이기지 못했거나 견줌을 모르는데 모자란 것이 자격뿐인 달**도 그냥은 굳히지 않는다. 옛 판으로는 자격이 있어 진 달일 수 있어서다. 사람이 그때도 자격이 없었음을 확인하고 `--never-qualified --reason <까닭>`을 붙여야 `not_lost`로 굳는다. 장부, 견줌, 실전 묶음의 이력이 늦게 오면 온 뒤에 다시 부른다. 저절로 굳히는 것은 아직 없다. **사람이 달마다, 판이나 상수를 올리기 앞에 부른다.** 문턱이나 견주는 바뀜을 먼저 바꾸면 진 달이 "채우지 못한 달"이나 "견주지 않는 달"로 굳고, 코드는 그것을 알지 못한다.
+- **언제.** 다음 달의 첫 거래일이 **지난 뒤**(문제가 풀릴 틈이 끝난 뒤)이고 결과가 정해졌을 때다. 정해졌다는 것은 견줌이 아닌 조건 하나가 거짓이거나(채우지 못한 달), 굳힐 조건을 모두 아는 것이다. 그 밖에는 모르는 조건의 이름을 말하고 적지 않는다. **견줌에서 이기지 못했거나 견줌을 모르는데 모자란 것이 자격뿐인 달**도 그냥은 굳히지 않는다. 옛 판으로는 자격이 있어 진 달일 수 있어서다. 사람이 그때도 자격이 없었음을 확인하고 `--never-qualified --reason <까닭>`을 붙여야 `not_lost`로 굳는다. 장부, 견줌, 실전 묶음의 이력이 늦게 오면 온 뒤에 다시 부른다. 매매 서비스가 켜져 있으면 달마다 저절로 굳힌다([배포 설계 13.13](Deploy.md#1313-지난달의-묶음-굳히기켤-때만), 처음 값 꺼짐). 켜지 않았거나 서비스가 내내 꺼져 지나친 달은 **사람이 달마다, 판이나 상수를 올리기 앞에 부른다.** 문턱이나 견주는 바뀜을 먼저 바꾸면 진 달이 "채우지 못한 달"이나 "견주지 않는 달"로 굳고, 코드는 그것을 알지 못한다.
 - **무엇을.** 그달의 묶음, 바뀐 층, 조건 일곱(`one_bundle`, `full_history`, `qualified`, `policy_allowed`, `days`, `problems`, `net_return`)의 답과 까닭, 거기서 나온 `outcome`([MonthOutcome](../../../src/roboframework/trading/bundle_month.py#MonthOutcome): `lost`, `not_lost`, `unknown`), 그때의 상수(`limits`, 사람이 볼 것), 사람이 적은 까닭(`note`), 줄 전체의 해시(`sha256`)다. 뒤에 바뀔 수 있는 사람의 표시(`fills_reviewed`, `not_closed`)는 굳히지 않고 늘 지금의 것을 본다.
 - **한 번만.** 다시 불러도 한 줄이고 다시 세지 않는다. 굳힌 줄은 고치거나 지우지 않는다. 그래서 먼저 `bundle status --month <달>`로 조건을 본다. 잘못 굳힌 진 묶음은 `bundle close`로 닫는다.
 - **굳힌 달을 셀 때**는 굳힌 묶음과 조건을 쓴다. 지금 다시 센 것과 답이 다르면 굳힌 것을 쓰고, 다른 조건의 이름(묶음이 다르면 `bundle`, 바뀐 층이 다르면 `change`)을 `settled.differs`에 보인다. 사람이 자격이 처음부터 없었다고 정해 굳힌 달은 `settled.never_qualified`가 참이고 `settled.note`에 그 까닭이 있다. 굳히지 않은 달은 `settled`가 `null`이다. 굳힌 `met`는 그달의 기록일 뿐 지금도 자격이 있다는 뜻이 아니므로, 실전에 넣는 쪽이 누르는 날의 자격을 지금의 판으로 다시 본다([EngineEvolution.md 7.4](EngineEvolution.md#74-실제-돈까지의-차례)).
@@ -750,6 +751,7 @@ src/roboframework/trading/
 | `ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR` | 세 장부 | 그 장부에 기대는 것이 모름 |
 | `ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR` | 순수익 견줌의 답. 시도 기록, 운용 시도 기록, 장부, 목표와 모델, 에이전트, 계좌의 폴더와 떨어져 있어야 한다 | 순수익이 모름(`not_set`) |
 | `ROBOFRAMEWORK_RESEARCH_SETTINGS` | 연구 설정 파일. 아침의 목표가 쓰는 것 | 같음 |
+| `ROBOFRAMEWORK_POLICY_POINTER` | 다시 배운 정책의 `live/` 폴더. 아침의 목표에 주는 것과 같다 | 다시 배운 정책의 묶음만 `not_set` |
 | `ROBOFRAMEWORK_DATA_DIR`, `ROBOFRAMEWORK_TARGETS_DIR`, `ROBOFRAMEWORK_TARGETS_MODELS_DIR` | 시세, 아침의 목표와 모델. 열지 않고 돌릴 명령에 적거나 답의 폴더와 떨어졌는지 볼 때만 쓴다 | 명령에 채울 자리(`<시세 폴더>`)로 남음. 목표는 시도 기록 옆의 `targets` |
 
 - 시도 기록과 장부의 자리가 절대 경로가 아니면 2로 끝난다. 답의 폴더, 연구 설정, 시도 기록을 모두 주어 순수익을 견줄 때는 답, 연구 설정, 목표, 모델, 에이전트의 자리도 절대 경로여야 하고, 연구 설정 파일을 읽을 수 없거나 답의 폴더가 다른 폴더와 겹쳐도 2다. 하나라도 주지 않아 견주지 않을 때는 이 변수들이 명령을 막지 않는다. 시세와 휴장일의 자리는 말해 주는 명령에만 쓰므로 상대 경로면 지금 폴더에서 본 절대 경로로 적는다. 읽기만 한다.

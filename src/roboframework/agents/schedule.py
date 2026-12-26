@@ -25,6 +25,9 @@ HOMEWORK_LOCK_NAME = "compute.lock"
 # 사람이 건 숙제가 잠금을 기다린다는 표시 파일(같은 폴더). 숙제가 기다리는 동안 새로 고치고 얻으면 지운다.
 # @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
 HOMEWORK_WANTED_NAME = "compute.wanted"
+# 한 달마다의 다시 학습이 계산 잠금을 기다린다는 표시 파일(기록 폴더 옆의 `retrain/` 안). 제안 실행기가 비켜 준다.
+# @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
+RETRAIN_WANTED_NAME = "retrain.wanted"
 # 표시 파일의 고친 시각이 지금에서 이만큼 안이면 숙제가 기다리는 것으로 본다(오래된 것은 죽은 숙제가 남긴 것).
 # @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
 WANTED_FRESH = dt.timedelta(minutes=10)
@@ -97,7 +100,7 @@ def fits(window: Window | None, moment: dt.datetime, kind: str) -> bool:
 
 
 def homework_wanted(path: Path, moment: dt.datetime) -> bool:
-    """사람이 건 숙제가 잠금을 기다리는가: 표시 파일(path, 링크가 아닌 파일)의 고친 시각이 moment에서 WANTED_FRESH
+    """사람이 건 숙제(또는 path가 RETRAIN_WANTED_NAME이면 다시 학습)가 잠금을 기다리는가: 표시 파일(path, 링크가 아닌 파일)의 고친 시각이 moment에서 WANTED_FRESH
     안(앞뒤로)이면 참. 없거나 읽지 못하면 거짓.
 
     @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창

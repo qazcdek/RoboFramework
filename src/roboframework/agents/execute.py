@@ -72,6 +72,7 @@ from roboframework.agents.confirm_advice import keep_advice
 from roboframework.agents.schedule import (
     HOMEWORK_LOCK_NAME,
     HOMEWORK_WANTED_NAME,
+    RETRAIN_WANTED_NAME,
     Window,
     compute_window,
     fits,
@@ -183,10 +184,15 @@ class ExecutePlaces:
         """사람이 건 숙제가 기다린다는 표시(`<기록 폴더>/../homework/compute.wanted`, 16.6)."""
         return self.journal_dir.parent / "homework" / HOMEWORK_WANTED_NAME
 
+    @property
+    def retrain_wanted(self) -> Path:
+        """믿는 다른 계산이 잠금을 기다린다는 표시(`<기록 폴더>/../retrain/retrain.wanted`, 16.6)."""
+        return self.journal_dir.parent / "retrain" / RETRAIN_WANTED_NAME
+
 
 @dataclass(frozen=True)
 class ChildResult:
-    """자식 하나의 끝: 종료 코드, 끊었으면 그 까닭(`memory`, `overrun`), 가장 컸던 메모리 합, 표준 출력(앞
+    """자식 하나의 끝: 종료 코드, 끊었으면 그 까닭(`memory`, `overrun`, `stopped`), 가장 컸던 메모리 합, 표준 출력(앞
     `_OUTPUT_MAX_BYTES`까지. 이미 성공한 같은 시도를 찾는 데만 씀), 자식과 그 아래에서 거둔 프로세스가 쓴 CPU 시간(모르면
     None. 끊겨 거두지 못한 일꾼의 것은 들지 않음).
 
@@ -375,10 +381,11 @@ def _correlations_filled(child: ChildResult) -> bool:
 
 
 def run_child(argv: Sequence[str], env: Mapping[str, str], keep_fds: Sequence[int], deadline: dt.datetime, *,
-              memory_limit: int = MEMORY_LIMIT_BYTES, now: Callable[[], dt.datetime] | None = None) -> ChildResult:
+              memory_limit: int = MEMORY_LIMIT_BYTES, now: Callable[[], dt.datetime] | None = None,
+              stop: Callable[[], bool] | None = None, started: Callable[[int], None] | None = None) -> ChildResult:
     """자식을 새 세션으로, `nice` NICE로, 넘긴 환경만으로 띄운다. keep_fds(실행 잠금 등)는 물려줘 자식이 살아 있는
     동안 잠금이 풀리지 않게 한다. 세션의 프로세스들의 메모리(RSS) 합이 memory_limit를 넘거나 deadline을 넘으면 세션
-    전체를 끝낸다. 출력은 버린다(결과는 기록에서 읽는다). 메모리를 셀 `/proc`가 없으면 자식을 띄우지 않고 RuntimeError다.
+    전체를 끝낸다. stop이 참이 되어도 끝낸다(`stopped`). started에는 띄운 바로 뒤의 세션 번호를 준다. 출력은 버린다(결과는 기록에서 읽는다). 메모리를 셀 `/proc`가 없으면 자식을 띄우지 않고 RuntimeError다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
@@ -390,6 +397,8 @@ def run_child(argv: Sequence[str], env: Mapping[str, str], keep_fds: Sequence[in
             list(argv), env=dict(env), stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
             start_new_session=True, pass_fds=tuple(keep_fds), close_fds=True)
         try:
+            if started is not None:
+                started(process.pid)
             try:
                 # 실험 명령이 일꾼을 띄우기 전에 낮춘다. 그 아래 프로세스는 이 값을 물려받는다.
                 os.setpriority(os.PRIO_PROCESS, process.pid, NICE)
@@ -405,7 +414,8 @@ def run_child(argv: Sequence[str], env: Mapping[str, str], keep_fds: Sequence[in
                     pass
                 used = session_memory(process.pid)
                 peak = max(peak, used)
-                killed = "memory" if used > memory_limit else "overrun" if clock() > deadline else None
+                killed = "memory" if used > memory_limit else "overrun" if clock() > deadline else \
+                    "stopped" if stop is not None and stop() else None
                 if killed is not None:
                     break
         finally:
@@ -801,7 +811,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
             return ExecuteReport(None, "stopped")
         if compute_window(now(), holidays, settings, homework_idle=lambda: True) is None:
             return ExecuteReport(None, "outside_window")
-        held = _hold_homework(places.homework_lock)
+        held = hold_homework(places.homework_lock)
         if isinstance(held, str):
             if held != "homework_busy":
                 _note_closed(paths, now(), held)
@@ -810,6 +820,9 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
         if homework_wanted(places.homework_wanted, now()):
             _note_closed(paths, now(), "homework_wanted")
             return ExecuteReport(None, "homework_wanted")
+        if homework_wanted(places.retrain_wanted, now()):
+            # 까닭을 남기지 않는다. 다른 계산이 도는 때와 같은 말로 끝낸다(16.6).
+            return ExecuteReport(None, "homework_busy")
         window = compute_window(now(), holidays, settings, homework_idle=lambda: homework is not None)
         if window is None:
             return ExecuteReport(None, "outside_window")
@@ -847,7 +860,8 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                 wanted[0] = True
                 return False
             here = compute_window(moment, holidays, settings, homework_idle=lambda: homework is not None)
-            if here is None or not _kind_fits(here, moment, proposal, guard):
+            if here is None or homework_wanted(places.retrain_wanted, moment) or \
+                    not _kind_fits(here, moment, proposal, guard):
                 closed[0] = True
                 return False
             return True
@@ -916,6 +930,7 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
                 moment = now()
                 return report.reason == "idle" and left > 0 and not paths.stopped() and \
                     not homework_wanted(places.homework_wanted, moment) and \
+                    not homework_wanted(places.retrain_wanted, moment) and \
                     fits(compute_window(moment, holidays, settings, homework_idle=lambda: homework is not None),
                          moment, "experiment")
 
@@ -1094,9 +1109,12 @@ def _terminate(signum: int, frame: object) -> None:
     raise Terminated(f"signal {signum}")
 
 
-def _hold_homework(path: Path) -> int | str:
-    # 어느 창이든 숙제의 계산 잠금을 기다리지 않고 쥔다. 파일이 없으면(숙제 서비스가 옛 판이거나 뜨지 않음) 열지
-    # 않는다. 파일을 만들지 않는다(숙제 서비스가 뜰 때 만듦).
+def hold_homework(path: Path) -> int | str:
+    """숙제의 계산 잠금을 기다리지 않고 쥔다. 쥐면 그 파일 기술자, 아니면 까닭: 파일이 없음(`homework_lock_missing`,
+    숙제 서비스가 옛 판이거나 뜨지 않음. 만들지 않는다), 열 수 없음(`homework_lock_unusable`), 누가 쥐고 있음(`homework_busy`).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
+    """
     try:
         descriptor = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:

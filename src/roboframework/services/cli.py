@@ -121,9 +121,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "agents", help="install, show, stop or remove the agent systemd user timers"
     )
     agents.add_argument(
-        "action", choices=["install", "status", "stop", "uninstall", "run", "quiet", "ended"]
+        "action", choices=["install", "status", "stop", "uninstall", "run", "quiet", "ended", "check"]
     )
-    agents.add_argument("job", nargs="?", help="agent job name for run and ended")
+    agents.add_argument("job", nargs="?", help="agent job name for run and ended; check: retrain")
     agents.add_argument(
         "--dry-run", action="store_true", help="install: show the files and commands only"
     )

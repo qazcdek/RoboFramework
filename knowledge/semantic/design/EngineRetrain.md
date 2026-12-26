@@ -1,6 +1,6 @@
 # 한 달마다의 다시 학습 설계
 
-이 문서는 운용 정책을 한 달마다 새 시세로 다시 배우고, 검증에서 이긴 것만 모의투자에서 한 달 돌려 본 뒤 교체하거나 되돌리는 일(M6-T4)의 설계다. 코드는 아직 없다. 여기 나오는 새 모듈, 파일, 변수, 명령의 이름은 초안이고 "초안"이라 적는다. 이미 있는 코드의 이름은 지금 코드의 것이고, 그 설명은 링크한 설계 문서에 있다. 운용 에이전트와의 나눔은 [에이전트 설계 18.7](EngineAgents.md#187-한-달마다의-다시-학습m6-t4과의-나눔)에 있다. 두 구간 시험과 운용할 정책을 만드는 명령(`policy-test`, `deploy-policy`)은 [실험 실행기 설계 5.5.1](Experiments.md#551-두-구간-시험과-운용할-정책)에, 그날의 목표는 [5.6](Experiments.md#56-그날의-목표-비중)과 [5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)에 있다. 계산 창과 잠금은 [에이전트 설계 16.6](EngineAgents.md#166-계산-창)에, 목표 서비스는 [배포 설계 13.7](Deploy.md#137-목표-서비스)에 있다. 엔진 전체는 [엔진 설계](Engine.md)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
+이 문서는 운용 정책을 한 달마다 새 시세로 다시 배우고, 검증에서 이긴 것만 모의투자에서 한 달 돌려 본 뒤 교체하거나 되돌리는 일(M6-T4)의 설계다. 단계 1과 2(배우는 명령, 가리키는 파일 읽기)와 단계 4(믿는 코드, [9.4](#94-단계-4의-코드)~[9.6절](#96-판정의-코드))는 만들었다. 함께 굴리기(단계 5의 앞쪽), 봇의 버튼(7), 실전(8)은 아직 없다. "초안"이라 적은 이름은 아직 만들지 않은 것이다. 이미 있는 코드의 이름은 지금 코드의 것이고, 그 설명은 링크한 설계 문서에 있다. 운용 에이전트와의 나눔은 [에이전트 설계 18.7](EngineAgents.md#187-한-달마다의-다시-학습m6-t4과의-나눔)에 있다. 두 구간 시험과 운용할 정책을 만드는 명령(`policy-test`, `deploy-policy`)은 [실험 실행기 설계 5.5.1](Experiments.md#551-두-구간-시험과-운용할-정책)에, 그날의 목표는 [5.6](Experiments.md#56-그날의-목표-비중)과 [5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)에 있다. 계산 창과 잠금은 [에이전트 설계 16.6](EngineAgents.md#166-계산-창)에, 목표 서비스는 [배포 설계 13.7](Deploy.md#137-목표-서비스)에 있다. 엔진 전체는 [엔진 설계](Engine.md)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
 ## 1. 사용자가 정한 것과 원칙
 
@@ -25,12 +25,12 @@
 코드로 확인한 지금의 동작이다.
 
 - 07:30의 목표 명령은 운용 시도 번호(`ROBOFRAMEWORK_ALLOCATION_TRIAL`, 명령의 `--allocation`) 하나로 3층 정책을 고른다. `choose_policy`는 그 운용 시도의 **마지막 워크포워드 구간의 최선 정책** `folds/<구간>/policy/`만 읽는다([배포 설계 13.7.1](Deploy.md#1371-3층-운용-정책강화학습으로-목표-만들기)).
-- **`deploy-policy`가 만든 `deploy/`를 읽는 길은 없다.** 목표 명령, 목표 서비스 어디에도 없다. 사람이 `deploy-policy`를 돌려도 운용은 바뀌지 않는다.
+- **`deploy-policy`가 만든 `deploy/`는 저절로 쓰이지 않는다.** 목표 명령은 `--policy-pointer`를 줄 때만 가리키는 파일의 정책을 읽고(9.1), 목표 서비스는 아직 넘기지 않는다(9.2). 사람이 `deploy-policy`를 돌려도 운용은 바뀌지 않는다.
 - 지금 모의 운용의 3층은 규칙이 아니라 **운용 시도 3의 GRPO 정책**이다(`.env`의 번호, 리드가 알린 운영 값). 이 정책은 한 번 배운 뒤 그대로다.
 - 3층을 바꾸는 지금의 길은 사람이 새 운용 시도를 성공시키고 `.env`의 번호를 바꿔 목표 컨테이너를 다시 띄우는 것뿐이다.
 - **그날의 1층은 분기 순위 1위다**(`choose_attempt`의 `_top_attempt`). 순위는 새 예측 시도가 끝날 때마다 바뀔 수 있으므로 1층은 아무 날에나 바뀔 수 있다. 정책이 배운 1층과 달라도 받는다. 반면 `policy-test`와 `deploy-policy`는 운용 시도가 배운 예측 시도 하나(`predictions.number`)를 쓴다.
-- `build_deploy_policy`는 자료의 끝을 받지 않고(시세의 마지막 날까지), 멈추고 잇는 길이 없으며, 씨앗을 한 프로세스에서 차례로 배운다. `deploy.json`에 1층의 번호를 적지 않는다. 층 관문(`trade_gate.json`)을 보지 않는다(7절).
-- 층 관문의 표시를 쓰는 코드가 아직 없어 지금은 늘 `gate_missing`이다([에이전트 설계 18.9](EngineAgents.md#189-운용-에이전트의-코드)). 그래서 이 문서의 다시 학습은 만들어도 **지금은 닫혀 있다.**
+- `deploy-policy`는 자료의 끝, 시도 수, 나갈 폴더, 멈출 시각을 받고, 멈춘 폴더를 잇고, 씨앗을 저마다의 프로세스에서 배우며, `deploy.json`에 1층의 번호를 적는다. 배우기 앞에 층 관문을 본다([실험 실행기 설계 5.5.1](Experiments.md#551-두-구간-시험과-운용할-정책), 단계 1).
+- 층 관문의 표시는 두 층의 후보가 모두 관문 5까지 합격할 때만 확인 명령이 쓴다([실험 실행기 설계 9.16](Experiments.md#916-강화학습을-시작해도-되는지의-표시)). 그때까지는 `gate_missing`이라 이 문서의 다시 학습은 만들어도 **닫혀 있다.**
 
 ### 2.2 층마다의 표
 
@@ -56,7 +56,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 | 0. 관문 | 아래 차례마다 앞에서 | 즉시 | 7절. 닫혔으면 하지 않고 그달의 후보를 닫는다 |
 | 1. 자료 확인과 사본 | D1 20:55부터(저녁 일봉이 끝나기를 기다림) | 기다림 약 30분, 사본 몇 분 | 3.2 |
 | 2. 학습 | 정한 밤 넷 가운데 둘 | 약 3.5~4.5시간 | 3.3. 예측과 학습을 나눠 잇는다 |
-| 3. 검사 | 학습이 끝난 밤 | 몇 분 | 4절 |
+| 3. 검사 | 학습이 끝난 밤. 창이 모자랐으면 다음 살핌(18:10이나 20:55) | 몇 분 | 4절 |
 | 4. 함께 굴리기 | 검사 다음 거래일부터 그달 끝까지, 날마다 18:10 | 날마다 10여 분(모델 많아야 셋) | 5.2. 주문 없이 목표만 만들어 탈이 없는지 본다 |
 | 5. 판정과 알림 | **다음 달 D1 18:10** | 10여 분 | 5.3. 지난달의 날로 순수익을 견줘 정하고 알린다 |
 | 6. 막을 틈 | 알림 뒤 D1 20:55까지 | 사람 | "이번에는 바꾸지 않기"(5.4). 답이 없으면 모의 계좌는 규칙대로 한다 |
@@ -74,13 +74,14 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 **그달은 첫 밤에 뜬 사본 하나로만 배운다.** 수정주가는 락이나 분할이 있을 때마다 그 종목을 2020년부터 통째로 다시 덮는다([6.6](Data.md#66-수정주가를-다시-받을-종목-찾기), [9.4](Data.md#94-수정주가)). 전 종목 가운데 그런 것이 며칠 사이 하나도 없는 달은 드물 것이라(재지 않음), 살아 있는 자료로 이틀 밤을 이으면 서로 다른 자료로 배운 조각이 섞인다.
 
 1. **저녁 일봉이 끝났는지.** 수집 서비스의 상태에 그날 20:30의 저녁 일봉(`daily_raw_kis`)을 마쳤다고 적혀 있어야 한다. 보통 20~30분으로 어림한다. 끝나지 않았으면 30초마다 다시 보며 창의 끝까지 기다린다. 기다리는 동안에도 계산 잠금은 쥐어 실행기가 긴 일을 먼저 시작하지 않게 하고, 숙제가 기다리면 비켜 준다(6.3).
-2. **갖춰졌는지.** L의 원주가가 확정 값임, L의 KOSPI 종가와 수정주가가 있음(수정주가의 덮임은 목표 명령의 `stale_adjusted`와 같은 99% 기준), 휴장일 파일이 이번 달을 앎, 상장폐지의 채움(I74)이 L까지 됨.
+2. **갖춰졌는지.** L의 원주가가 확정 값임, L의 KOSPI 종가와 수정주가가 있음(수정주가의 덮임은 목표 명령의 `stale_adjusted`와 같은 99% 기준), 휴장일 파일이 이번 달과 지난달의 해를 앎, 2020년 앞의 폐지 종목이 채워져 있음(채우기 표시가 살아남은 종목만이 아님). 2020년부터의 원주가에는 그날 상장된 종목이 모두 들어 폐지 종목을 따로 채우지 않는다.
 3. **사본.** 학습이 읽는 것만 `work/<달>/data/`에 복사한다: 2016년부터의 원주가·수정주가, 지수와 금리, 증권그룹, 폐지 목록과 채우기 표시. 1층의 실험이 시세 밖의 자료(투자자별 매매, 공매도, 신용, 대차)를 쓰면 그것도 한다. 복사하는 앞뒤로 원본의 크기와 고친 시각이 다르면 그 파일을 다시 뜬다. 다 뜬 뒤 파일마다의 SHA-256을 상태에 적고, 밤마다 배우기 앞에 다시 견준다. 어긋나면(디스크의 탈) 그달은 건너뛴다.
 
 - **크기.** 약 0.3GB로 어림한다(지어낸 10년치 자료에서 원주가와 수정주가가 각 134MB였다. [18.5](Data.md#185-잰-값)). 시세 밖의 자료까지 쓰면 약 3GB다([19.9](Data.md#199-크기와-쓰기-속도)의 어림). 남은 디스크가 사본의 두 배보다 적으면 뜨지 않고 알린다.
 - **지우는 때.** 검사(4절)가 끝난 밤에 지운다. 그달을 건너뛰거나 후보가 닫히면 그때 지운다. 그래서 사본은 많아야 하나다. 함께 굴리기와 판정은 사본이 아니라 살아 있는 자료를 쓴다.
 - 사본에는 D1 저녁까지의 날이 들지만 배우는 것은 L까지다(`--data-end L`).
-- 1이나 2가 맞지 않으면 다음 정한 밤에 다시 본다. **D3 밤**까지 맞지 않으면 그달은 건너뛴다. D3에 맞으면 남는 밤이 D3, D4의 둘이라 학습이 겨우 든다.
+- **늦게 올 수 있는 것은 창의 끝까지 5분마다 다시 본다**: 1의 저녁 일봉, 2의 원주가(임시 값도), 지수, 수정주가, 뜨는 사이 바뀌는 원본. **사람이 고쳐야 하는 것**(폐지 채움, 읽을 수 없는 파일, 휴장일 파일)이면 그 밤은 바로 그만두고 계산 잠금을 놓는다.
+- 그 밤에 맞지 않으면 다음 정한 밤에 다시 본다. **D3 밤**까지 맞지 않으면 그달은 건너뛴다. D3에 맞으면 남는 밤이 D3, D4의 둘이라 학습이 겨우 든다.
 
 ### 3.3 학습과 창
 
@@ -107,7 +108,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 | 씨앗이 갈리는지 보는 굴리기 | 15분 | 몇 분으로 보고 넉넉히 |
 
 - **첫 바퀴 앞의 예측도 나눠 잇는다.** 예측은 구간마다의 모델을 그달의 `work/<달>/`에 남기고(`deploy-policy`의 `--models-dir`와 같은 길), 다음 밤에는 남은 구간만 한다. 예측을 한 번에 끝내려다 창을 넘기지 않게 하기 위해서다.
-- **나갈 폴더는 따로 준다.** `deploy-policy`는 지금 시험 폴더 안의 `deploy/`에만 쓴다. 달마다의 학습은 `--output-dir`(초안)로 `work/<달>/deploy/`에 써서, 사람이 만든 `deploy/`를 덮지 않는다. 시험의 통과는 지금처럼 시험 폴더에서 읽는다.
+- **나갈 폴더는 따로 준다.** 사람이 치는 `deploy-policy`는 시험 폴더 안의 `deploy/`에 쓴다. 달마다의 학습은 `--output-dir`로 `work/<달>/deploy/`에 써서, 사람이 만든 `deploy/`를 덮지 않는다. 시험의 통과는 지금처럼 시험 폴더에서 읽는다.
 - **학습을 멈추고 잇기.** 바퀴를 마칠 때마다 남기고, 다음 밤에 씨앗마다의 `latest/`부터 잇는다. 운용 시도와 같은 길이다([에이전트 설계 18.11](EngineAgents.md#1811-운용-시도의-실행단계-3)).
 - **넘김.** 어림이 빗나가 창의 끝에서 30분을 넘겨도 돌면 끊는다(실행기의 `OVERRUN_SECONDS`와 같음). 끊긴 걸음은 다음 밤에 다시 한다. 01:30이므로 07:00의 멈춤과 07:30의 목표에 닿지 않는다.
 - **사람의 숙제가 먼저다.** 걸음 하나를 시작하기 앞마다 숙제의 기다림 표시를 보고, 기다리면 비켜 준다(6.3).
@@ -127,22 +128,23 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 ### 3.5 자리와 가리키는 파일
 
 - **`<기록 폴더>/../retrain/`에는 잠금만 둔다.** `retrain.lock`과 기다림 표시 `retrain.wanted`(6절)뿐이다. 이 자리는 제안 실행기가 이미 쓰고(`hold_retrain_lock`), 에이전트의 자식이 쓰는 기록 폴더의 옆이라 믿을 내용을 두지 않는다.
-- **정책, 상태, 보고는 다시 학습 폴더에 둔다.** 변수 `ROBOFRAMEWORK_RETRAIN_DIR`(초안) 하나로 받고, 이 변수를 `TRUSTED_ONLY_ENV`에 더해 어떤 자식에게도 넘기지 않는다(관문 표시의 폴더에만 7절의 예외가 있다). 층 관문의 표시 폴더와 같은 검사를 한다: 변수가 없거나, 링크이거나, 에이전트 폴더나 자식이 쓸 수 있는 폴더와 겹치면 시작하지 않는다([에이전트 설계 18.9](EngineAgents.md#189-운용-에이전트의-코드)의 `gate_file`과 같음).
+- **정책, 상태, 보고는 다시 학습 폴더에 둔다.** 변수 `ROBOFRAMEWORK_RETRAIN_DIR` 하나로 받고, 어떤 자식에게도 넘기지 않는다. 층 관문의 표시 폴더와 같은 검사를 한다: 변수가 없거나, 링크이거나, 에이전트 폴더나 자식이 쓸 수 있는 폴더와 겹치면 시작하지 않는다([에이전트 설계 18.9](EngineAgents.md#189-운용-에이전트의-코드)의 `gate_file`과 같음).
 - 에이전트의 프로세스와 같은 사용자로 도는 한계는 표시 폴더와 같다. 쓰기를 다 막는 것은 격리 실행이 한다.
 
 | 자리(초안) | 내용 |
 | --- | --- |
 | `live/current.json` | 가리키는 파일. 지금 쓰는 정책과 1층 |
-| `live/policies/<달>-<지문 앞 12자>/` | 정책 하나. `deploy.json`과 운용에 쓰는 첫 씨앗의 `policy/`뿐이다. 사람이 등록한 정책은 `base-<지문 앞 12자>/` |
+| `live/policies/<달>-<지문 앞 12자>/` | 정책 하나. `deploy.json`과, 그 `policy`가 적은 자리 그대로(`seeds/<첫 씨앗>/policy/`)의 정책 파일뿐이다. 자리를 바꿔 옮기면 읽는 쪽이 거부한다. 사람이 등록한 정책은 `base-<지문 앞 12자>/` |
 | `pending.json` | 두 번째부터의 등록이 바뀌어 들어갈 때를 기다림(8.3) |
-| `work/<달>/` | 그달의 상태(`state.json`: 단계, 사본의 파일마다 SHA-256, 굳힌 시도 수, 닫힌 까닭, 건너뛴 까닭), 사본 `data/`, 예측 모델, 씨앗마다의 학습(`latest/`, `rounds.jsonl`), 함께 굴리기의 모델 폴더. 판정이 끝나면 지운다 |
+| `work/<달>/` | 그달의 상태(`state.json`: 단계, 사본의 파일마다 SHA-256, 굳힌 시도 수, 닫힌 까닭, 건너뛴 까닭), 사본 `data/`, 예측 모델 `models/`, 배우는 정책 `deploy/`(씨앗마다의 `latest/`, `rounds.jsonl`), 함께 굴리기의 모델 폴더. 판정이 끝나면 지운다 |
 | `shadow/<달>/<날짜>.json` | 함께 굴리기의 기록(5.2). 수익률은 없다 |
 | `reports/<달>.json` | 판정과 두 수익률(5.3) |
+| `notices.jsonl` | 알릴 일. 봇이 읽어 보낸다(단계 7, 9.4). 깨져서 못 적은 것은 `untold.jsonl`에 두었다가 옮긴다(9.5) |
 | `requests/` | 버튼의 요청(5.4, 8.3). 봇이 쓰는 곳은 여기뿐이다 |
 
 - **`live/`에는 목표 컨테이너가 읽을 것만 둔다.** 이 폴더를 **폴더째** 읽기 전용으로 붙인다(9.2). 파일 하나를 붙이면 컨테이너는 붙일 때의 파일을 계속 보므로, 새 파일로 바꿔 넣어도 옛 정책을 읽는다. 폴더를 붙이면 바꿔 넣기도 되돌리기도 바로 보인다.
 - **학습 중의 보상은 옮기지 않는다.** `rounds.jsonl`에는 바퀴마다의 보상이 있다. `live/`로 옮기지 않고 보고에도 적지 않으며, 그달의 `work/`와 함께 지운다.
-- **가리키는 파일.** `format`, `format_version`, `account`(이 파일로 운용하는 계좌. 처음 값은 `paper`이고 지금은 이 값뿐), `prediction`(굳힌 1층: `attempt`, `experiment_id`, `settings_id`, `roll_start`), `policy`(`policies/` 아래의 폴더 이름. 경로 구분자나 `..`가 없어야 함), `fingerprint`(정책 파일의 지문, [5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)의 지문과 같은 셈), `test_id`, `setting_id`, `training_end`(배운 자료의 끝), `month`, `changed_at`, `changed_by`(`register`, `add`, `rule_back`, `rollback`), `stage`(`added`는 한 달 돌려 보는 중, `settled`는 굳음), `used_from`(처음 쓰인 날), `previous`(바로 앞의 같은 칸들, 없으면 `null`)다. 정책 폴더를 다 쓴 뒤, 이 파일을 `live/` 안의 임시 파일에 써서 바꿔 넣는다.
+- **가리키는 파일.** `format`(`roboframework.policy-pointer`), `format_version`(1), `account`(이 파일로 운용하는 계좌. 처음 값은 `paper`이고 지금은 이 값뿐), `prediction`(굳힌 1층: `attempt`, `experiment_id`, `settings_id`, `roll_start`), `policy`(`policies/` 아래의 폴더 이름. 경로 구분자나 `..`가 없어야 함), `fingerprint`(정책 파일의 지문, [5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)의 지문과 같은 셈), `test_id`, `setting_id`, `training_end`(배운 자료의 끝), `month`(그 정책을 **배운 달**), `changed_at`(시간대가 있음), `changed_by`(`register`, `add`, `settle`, `rule_back`, `rollback`, `block`), `stage`(`added`는 한 달 돌려 보는 중, `settled`는 굳음), `used_from`(처음 쓰인 날), `registered_from`(이 설정을 사람이 등록해 처음 쓴 날), `base`(사람이 마지막으로 등록한 정책의 폴더 이름), `judged_month`와 `request`(이 파일로 바꾸게 한 판정의 달과 요청의 이름. 같은 것으로 두 번 바꾸지 않게 함), `previous`(바로 앞의 같은 칸들, 없으면 `null`)다. 정책 폴더를 다 쓴 뒤, 이 파일을 `live/` 안의 임시 파일에 써서 바꿔 넣는다.
 - 목표 명령은 이 파일을 읽어 1층과 정책을 찾고, 정책 파일의 지문이 `fingerprint`와 다르면 `no_policy`로 거부한다(9절의 단계 2).
 - **바꾸는 때.** 믿는 코드는 살핌(18:10, 20:55)에서만 바꾼다. 07:00~18:00에는 바꾸지 않으므로 목표 만들기와 주문 사이에 바뀌지 않는다. 그날 만든 목표 파일은 그대로이고 다음 거래일부터 새 정책이 쓰인다. 교체를 굳힐 때는 정책은 그대로이고 `stage`만 `settled`로 바꾼다.
 - 정책 폴더는 지금 것, 바로 앞 것, 사람이 마지막으로 등록한 정책을 남기고 더 오래된 것은 지운다.
@@ -216,7 +218,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 
 - **규칙만 쓰는 묶음**(3층이 `equal_weight`)에는 다시 배울 정책이 없다. 후보도 판정도 없고, 달마다의 다시 학습을 건너뛴다.
 - **1층이나 2층이 바뀐 묶음**은 여기서 견주지 않는다. 위의 셈은 1층과 운용 설정이 같은 두 정책의 것이다. 그런 묶음의 한 달에는 탈 없이 도는지를 보고, 순수익은 참고로만 보인다(그 7.4의 표 2, 사용자의 답을 기다리는 값이다. R79).
-- **묶음의 한 달 동안에는 다시 배운 정책을 모의 계좌에 더하지 않는다.** 묶음이 함께 돈 것을 보는 달이라, 정책이 가운데서 바뀌면 무엇을 보았는지 알 수 없다. 그달에 배운 후보는 이겨도 더하지 않고 닫는다. 바뀌기 앞의 아래층으로 배운 정책이라, 다음 달로 넘겨도 지금 묶음의 것이 아니기 때문이다. 다음 달부터 앞의 차례로 돌아간다.
+- **묶음의 한 달 동안에는 다시 배운 정책을 모의 계좌에 더하지 않는다.** 묶음이 함께 돈 것을 보는 달이라, 정책이 가운데서 바뀌면 무엇을 보았는지 알 수 없다. 그달에 배운 후보는 이겨도 더하지 않고 닫는다(까닭 `first_month`). 그달은 등록한 정책이 처음 쓰인 날이 첫 거래일이면 그달, 뒤면 다음 달이다. 바뀌기 앞의 아래층으로 배운 정책이라, 다음 달로 넘겨도 지금 묶음의 것이 아니기 때문이다. 다음 달부터 앞의 차례로 돌아간다.
 - 견주는 날의 문턱(15거래일, 5분의 4)은 묶음의 한 달도 같은 것을 쓴다. 코드는 한곳([EngineTrading.md 9.12](EngineTrading.md#912-묶음의-한-달)의 `enough_days`)에 둔다.
 
 **두 단계**(S77). 실전을 켜기 앞과 뒤가 다르다.
@@ -288,7 +290,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 | `compute.lock` | `<기록 폴더>/../homework/` | 무거운 계산은 한 번에 하나 | 숙제, 제안 실행기, 다시 학습 |
 | `compute.wanted` | 같은 폴더 | **숙제**가 계산 잠금을 기다린다 | 숙제만 쓴다 |
 | `retrain.lock` | `<기록 폴더>/../retrain/` | 다시 학습의 밤이다 | 다시 학습, 제안 실행기(운용 시도의 자식을 돌릴 때만) |
-| `retrain.wanted`(초안) | 같은 폴더 | **다시 학습**이 계산 잠금을 기다린다 | 다시 학습만 쓴다 |
+| `retrain.wanted` | 같은 폴더 | **다시 학습**이 계산 잠금을 기다린다 | 다시 학습만 쓴다 |
 
 지금의 사실은 이렇다.
 
@@ -317,15 +319,15 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 2. `compute.lock`을 기다리지 않고 쥐어 보고 30초마다 다시 본다. **숙제의 `compute.wanted`가 새로우면(10분 안, `homework_wanted`) 쥐지 않는다.** 숙제에게 먼저 준다.
 3. **창의 끝까지만** 한다. 창의 끝까지 쥐지 못하면 `retrain.wanted`를 지우고 그 밤은 배우지 않는다.
 4. 쥐면 `retrain.wanted`를 지우고, 남은 시간을 보고(3.3) 걸음을 시작한다.
-5. **걸음 하나를 시작하기 앞마다** 숙제의 `compute.wanted`를 본다. 새로우면 그 걸음을 시작하지 않고 `compute.lock`을 푼 뒤 1로 돌아가 창의 끝까지 다시 기다린다. 마친 걸음은 남아 있다. 씨앗 셋은 저마다 돌던 바퀴를 마치고 모두 멈춘 뒤 잠금을 푼다. 걸음 하나가 길어야 4분쯤이라 숙제는 몇 분 안에 잠금을 얻는다. [에이전트 설계 16.6](EngineAgents.md#166-계산-창)의 "사람이 건 숙제가 먼저다"를 다시 학습도 지킨다.
+5. **걸음 하나를 시작하기 앞마다** 숙제의 `compute.wanted`를 본다. 새로우면 그 걸음을 시작하지 않고 `compute.lock`을 푼 뒤 1로 돌아가 창의 끝까지 다시 기다린다. 마친 걸음은 남아 있다. 배우는 명령은 멈출 시각만 받고 기다림 표시는 보지 않으므로, 도는 동안에는 부른 쪽이 표시를 보다가 새로우면 **자식을 끊는다.** 잃는 것은 씨앗마다 돌던 바퀴 하나(길어야 4분쯤)이고 다음에 그 바퀴부터 다시 한다. 숙제는 자기가 다시 보는 때(60초마다)에 잠금을 얻는다. [에이전트 설계 16.6](EngineAgents.md#166-계산-창)의 "사람이 건 숙제가 먼저다"를 다시 학습도 지킨다.
 6. 그 밤의 계산을 끝내면 `compute.lock`을 푼다. `retrain.lock`은 창의 끝에 푼다. 프로세스가 죽으면 커널이 둘 다 푼다. 죽은 뒤의 밤은 `retrain.lock`이 짧게 쥐어진 밤이 된다(6.2의 한계).
 
 **계산 잠금 파일이 없을 때.**
 
 - `compute.lock`이 **없으면 만들지 않고 배우지 않는다.** 파일은 숙제 서비스가 뜰 때 만든다. 없다는 것은 숙제 서비스가 옛 판이거나 뜨지 않았다는 뜻이고, 그때 잠금을 새로 만들어 쥐면 잠금을 모르는 옛 숙제와 겹칠 수 있다. 실행기의 `homework_lock_missing`과 같은 다룸이다. 권한이 없거나 링크라 열 수 없을 때(`homework_lock_unusable`)도 같다.
-- 그날의 상태에 까닭을 적고 하루에 한 번 알린다. `retrain.lock`은 그대로 정한 길이로 쥔다. D3 밤까지 이어지면 그달은 건너뛴다(8.1).
+- 그달의 상태에 까닭을 적고 하루에 한 번 알린다. `retrain.lock`은 그대로 정한 길이로 쥔다. D3 밤까지 이어지면 그달은 건너뛴다(8.1).
 
-**제안 실행기가 고칠 것**(만드는 단계 4). 창을 열 때와 일 하나를 시작하기 앞마다 `retrain.wanted`가 새로운지도 본다. 새로우면 창을 닫고 계산 잠금을 푼다. 까닭은 에이전트 폴더의 `closed.jsonl`에 적지 않고(`homework_busy`처럼 보통의 일로 다룸) 다시 학습 폴더의 상태에만 남긴다. 사람이 보는 상태와 주간 요약의 말은 믿는 자리의 기록으로 만든다. 그 전에는 20:55에 다시 학습이 계산 잠금을 먼저 쥐어 21:05의 실행기가 `homework_busy`로 창을 열지 못하는 것으로만 비켜 준다.
+**제안 실행기도 비킨다**([에이전트 설계 16.6](EngineAgents.md#166-계산-창)). 창을 열 때와 일 하나를 시작하기 앞마다 `retrain.wanted`가 새로운지도 본다. 새로우면 열지 않거나 창을 닫고 계산 잠금을 푼다. 까닭은 에이전트 폴더의 `closed.jsonl`에 적지 않고, 결과의 말은 있던 `homework_busy`와 `window_end`를 쓴다. 사람이 보는 상태와 주간 요약의 말은 믿는 자리의 기록으로 만든다.
 
 **서로 막히지 않는 까닭.** 어느 쪽도 잠금을 막힌 채 기다리지 않는다. 모두 쥐어 보고 못 쥐면 물러나 다시 본다. 다시 학습은 `retrain.lock`을 쥔 채 `compute.lock`을 다시 보지만, `retrain.lock`을 바라는 쪽은 `compute.lock`을 이미 쥔 실행기뿐이고 실행기는 기다리지 않고 운용 시도를 미룬다. 숙제는 `compute.lock` 하나만 본다. 그래서 서로의 것을 쥔 채 기다리는 고리가 없다.
 
@@ -351,10 +353,10 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 - 닫힌 날은 까닭을 그달의 상태에 적고, 까닭이 바뀔 때 한 번 알린다.
 - **닫혀도 쓰던 모델은 그대로 쓴다**(S75). 닫는 것은 다시 배우기, 함께 굴리기, 판정과 교체다. 더해진 모델을 돌려 보는 중에 닫혀도 그 모델을 그대로 쓴다. 돌려 본 달의 판정은 미뤄, 관문이 다시 열린 뒤 온전히 열려 있던 첫 달의 날로 한다. **미뤄진 판정이 있는 동안에는 새 후보를 더하지 않는다.** 그 첫 달의 후보는 미뤄진 판정이 끝난 바로 뒤에 W와 견준다(5.3의 차례).
 - 되돌리기(8.2)는 관문이 닫혀 있어도 된다. 이미 쓰던 정책으로 돌아가는 일이라 새로 배운 것을 쓰는 일이 아니다.
-- **강화학습을 배우는 사람의 명령도 모두 관문 앞에는 막는다**(리드의 결정, S64: 합격 전에는 연구용으로도 다시 배우지 않는다). `deploy-policy`, `policy-test`(`--early-only`도), `grpo` 설정의 `allocate`다. 학습이 없는 설정의 `allocate`는 막지 않는다. 지금 코드는 관문을 보지 않으므로 단계 1에서 고친다. 배우기와 홀드아웃 장부 앞에 위의 표시를 같은 규칙으로 읽고, 통과가 아니면 아무것도 배우거나 적지 않고 까닭과 함께 `2`로 끝난다. 건너뛰는 인자는 두지 않는다. 고치기 전에는 사람이 관문 앞에 이 명령들을 치지 않는다.
+- **강화학습을 배우는 사람의 명령도 모두 관문 앞에는 막는다**(리드의 결정, S64: 합격 전에는 연구용으로도 다시 배우지 않는다). `deploy-policy`, `policy-test`(`--early-only`도), `grpo` 설정의 `allocate`다. 학습이 없는 설정의 `allocate`는 막지 않는다. 배우기와 홀드아웃 장부 앞에 위의 표시를 같은 규칙으로 읽고, 통과가 아니면 아무것도 배우거나 적지 않고 까닭과 함께 `2`로 끝난다(단계 1에서 만듦). 건너뛰는 인자는 없다.
 - **명령이 표시의 자리를 아는 길.** 셋 다 인자 `--trade-gate-dir`, 없으면 환경 변수 `ROBOFRAMEWORK_TRADE_GATE_DIR`에서 읽고, 둘 다 없으면 `gate_missing`이다.
   - 사람이 칠 때는 저장소의 `.env`에 적은 값이 온다(`uv run --env-file .env …`). 표시를 쓰는 확인·잠근 시험 명령과 같은 값이다.
-  - **달마다의 학습이 자식으로 부르는 `deploy-policy`에는 이 변수를 넘긴다.** `TRUSTED_ONLY_ENV`를 자식에게 넘기지 않는 규칙의 하나뿐인 예외다. 이 자식은 에이전트의 것이 아니라 믿는 코드가 정한 인자로 부르는 것이다. 넘기지 않으면 늘 `gate_missing`으로 끝나 배우지 못한다. `ROBOFRAMEWORK_RETRAIN_DIR`은 이 자식에게도 넘기지 않는다.
+  - **달마다의 학습이 자식으로 부르는 `deploy-policy`에는 표시의 폴더를 인자(`--trade-gate-dir`)로 넘긴다.** 환경으로는 넘기지 않는다. 이 자식은 에이전트의 것이 아니라 믿는 코드가 정한 인자로 부르는 것이다. 넘기지 않으면 늘 `gate_missing`으로 끝나 배우지 못한다. `ROBOFRAMEWORK_RETRAIN_DIR`은 이 자식에게도 넘기지 않는다.
   - 에이전트의 자식에는 여전히 넘기지 않는다. 제안 실행기가 부르는 `allocate`(`--proposed-by agent.trade`)는 실행기가 부르기 바로 앞에 같은 표시를 보고(`training_allowed`), 명령도 인자로 받은 폴더에서 다시 본다([에이전트 설계 18.11](EngineAgents.md#1811-운용-시도의-실행단계-3)).
 
 ## 8. 실패와 되돌리기
@@ -363,11 +365,11 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 
 | 실패 | 하는 것 |
 | --- | --- |
-| 저녁 일봉이 끝나지 않음, 자료가 빠짐(3.2) | 창의 끝까지 기다리고, 다음 정한 밤에 다시 본다. D3 밤까지 맞지 않으면 그달은 건너뛰고 알린다 |
+| 저녁 일봉이 끝나지 않음, 자료가 빠짐(3.2) | 늦게 올 수 있는 것이면 창의 끝까지 기다리고, 사람이 고쳐야 하는 것이면 그 밤을 바로 그만둔다. 다음 정한 밤에 다시 본다. D3 밤까지 맞지 않으면 그달은 건너뛰고 알린다 |
 | 배우는 사이 원본의 자료가 달라짐 | 아무것도 하지 않는다. 그달은 사본으로 배우고, 달라진 값은 다음 달의 사본에 든다 |
 | 사본의 파일이 어긋나거나 디스크가 모자람 | 그달은 건너뛰고 알린다 |
 | 계산 잠금 파일이 없거나 열 수 없음 | 배우지 않고 하루에 한 번 알린다. D3 밤까지 이어지면 건너뛴다 |
-| 학습 중 죽음(프로세스, 전원) | 다음 정한 밤에 남긴 곳부터 잇는다. 같은 걸음에서 세 번 죽으면 그달은 건너뛰고 알린다 |
+| 학습 중 죽음(씨앗이나 예측의 프로세스, 전원), 배우는 명령의 디스크·메모리 부족 | 다음 정한 밤에 남긴 곳부터 잇는다. 같은 걸음에서 세 번 죽으면 그달은 건너뛰고 알린다 |
 | 메모리 | GPU를 쓰지 않으므로 GPU 메모리의 실패는 없다. 남은 메모리가 모자라면 씨앗을 둘씩 배운다(3.3). 합이 한도(20 GiB)를 넘으면 끝내고 학습 중 죽음으로 다루며, 다음에는 둘씩 배운다 |
 | 창이 모자람(숙제, 실행기의 일) | 다음 정한 밤에 잇는다. D4 밤까지 끝나지 않으면 그달은 건너뛴다 |
 | 설정이나 연구 설정이 시험과 다름(3.4) | 배우지 않고 알린다. 사람이 정할 때까지 달마다 같다 |
@@ -399,7 +401,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 - **D1의 차례.** 18:10에 와 있는 요청을 먼저 처리하고(되돌리기), 판정하고(5.3), 알린다. 20:55에 다시 요청을 먼저 처리하고("이번에는 바꾸지 않기"), 가리키는 파일을 바꾸고, 새 달의 학습을 시작한다. 판정이 끝난 달의 후보는 더해지거나 닫혀, 새 달로 넘어가는 후보는 없다.
 - **살핌을 놓쳤을 때.** D1 18:10을 놓치면 다음 살핌에서 판정하고 그다음 살핌에 바꾼다. 판정에 쓰는 날은 그대로 지난달의 날이다.
 - **늦게 누른 버튼.** "이번에는 바꾸지 않기"를 D1 20:55 뒤에 누르면 다음 살핌(보통 D2 18:10)에서 되돌리기로 다뤄 **`previous`로 간다.** 5.3의 표에서 C1이 이기고 C2를 더했거나 둘 다 져 B로 돌아갔으면 C1로 가서, 제때 누른 것과 같다. **C1이 지고 C2를 더했을 때만 다르다**: 제때 누르면 C1이 남지만 늦으면 B로 간다. 답하는 글에 어느 모델로 갔는지 적는다. D2에 누르면 바뀐 모델은 D2 하루만 쓰인다.
-- **버튼에 달과 정책의 지문을 넣는다.** 버튼의 값은 `<동작>:<달>:<지문 앞 16자>`(초안)다. 막기 `rt:n:2027-02:0123456789abcdef`에는 판정한 달과 판정 뒤에 쓸 모델의 지문을, 실전에 넣기 `rt:s:…`에는 판정한 달과 넣을 모델의 지문을, 되돌리기 `rt:b:…`에는 가리키는 파일의 `month`(그 파일이 바뀐 달)와 돌아갈 모델의 지문을 넣는다. 29바이트라 텔레그램 버튼 값의 한도 64바이트 안이다([외부 연결 설계 8.2](Connectors.md#82-보내기)). (나)의 계좌 표시는 M7-T4에서 한 글자를 더한다.
+- **버튼에 달과 정책의 지문을 넣는다.** 버튼의 값은 `<동작>:<달>:<지문 앞 16자>`(초안)다. 막기 `rt:n:2027-02:0123456789abcdef`에는 판정한 달과 판정 뒤에 쓸 모델의 지문을, 실전에 넣기 `rt:s:…`에는 판정한 달과 넣을 모델의 지문을, 되돌리기 `rt:b:…`에는 가리키는 파일의 `month`(지금 모델을 배운 달)와 돌아갈 모델의 지문을 넣는다. 29바이트라 텔레그램 버튼 값의 한도 64바이트 안이다([외부 연결 설계 8.2](Connectors.md#82-보내기)). (나)의 계좌 표시는 M7-T4에서 한 글자를 더한다.
 - **옛 버튼은 듣지 않는다.** 누름은 요청 파일로 오고(`requests/`), 믿는 코드가 살핌에서 본다. 막기는 달과 지문이 마지막 판정의 것이고 쓰는 모델이 판정 때와 같아야 한다. 이미 그 판정대로 바뀌었으면 되돌리기로 다룬다. 실전에 넣기는 달과 지문이 아직 닫히지 않은 이긴 모델의 것이고, 실전의 모델이 판정 때와 같아야 한다. 되돌리기는 달이 가리키는 파일의 `month`와 같고 지문이 `previous`의 지문과 같아야 한다. 아니면 아무것도 바꾸지 않고 "지난 버튼이라 듣지 않는다"고 답한다.
 - 요청 파일은 봇이 쓰는 것이라 믿는 입력이 아니다. 요청에는 동작, 달, 지문, 누른 때만 있고, 무엇으로 바꿀지는 믿는 코드가 자기 상태에서 정한다.
 - **두 번째 등록**(1층이나 설정을 바꿀 때)은 바로 바꾸지 않는다. 등록 명령은 관문과 정책과 목표를 낼 수 있는지(9.2의 넷째)를 보고 정책 폴더와 `pending.json`만 쓴다. **다음 살핌**(18:10이나 20:55)에서 관문을 다시 보고 가리키는 파일을 바꾸며, 다음 거래일의 목표부터 쓰인다. `previous`는 앞의 것이라 되돌릴 수 있다. 등록한 모델은 굳은 것이다. 그때 열려 있던 그달의 학습과 후보, 돌려 본 달의 판정은 닫고, 새 등록으로 배우는 것은 다음 달부터다. 첫 등록은 바꿀 것이 없으므로 바로 쓴다.
@@ -410,13 +412,13 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 
 | 단계 | 할 일 | 먼저 고칠 문서(맡은 역할) | 코드(맡을 역할) | 기대는 일 |
 | --- | --- | --- | --- | --- |
-| 0 | **먼저 있어야 하는 것.** ① 숙제가 `compute.lock`을 쥐는 코드가 먼저다. 코드는 이미 있고(`ComputeLock`), 그 판의 숙제 서비스가 실제로 떠 있어야 한다. 떠 있지 않으면 잠금 파일이 없어 다시 학습이 배우지 않는다(6.3). ② 층 관문의 표시를 쓰는 코드(지금 없어 늘 `gate_missing`) | [배포 설계 18.3](Deploy.md#183-계산-잠금)(infra), [실험 실행기 설계](Experiments.md)(backtest) | infra(①을 띄움), backtest(②) | 없음 |
-| 1 | `deploy-policy`를 고친다. **관문 앞에는 막기**(7절, `policy-test`와 `grpo`의 `allocate`도 함께), `deploy.json`에 운용 시도와 1층의 번호·실험 ID·연구 설정 ID 적기, **나갈 폴더(`--output-dir`)**, 자료의 끝(`--data-end`), 시도 수(`--trial-count`), 창의 끝에서 멈추기(`--stop-at`, 종료 코드 3), 예측을 구간마다 남겨 잇기, **씨앗마다 다른 프로세스로 배우기**(`--parallel-seeds 3`이나 `2`)와 `latest/`부터 잇기. 학습 시간과 메모리를 한 번 잰다 | [실험 실행기 설계 5.5.1](Experiments.md#551-두-구간-시험과-운용할-정책)(backtest) | backtest | 0의 ② |
-| 2 | **목표 명령이 가리키는 파일의 1층과 정책을 읽는 길**(9.1) | [실험 실행기 설계 5.6](Experiments.md#56-그날의-목표-비중), [5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)(backtest) | backtest | 1. 모든 날로 다시 배운 1층을 쓰는 길(`--full-history`)은 만들었다(9.1) |
+| 0 | **먼저 있어야 하는 것.** ① 숙제가 `compute.lock`을 쥐는 코드가 먼저다. 코드는 이미 있고(`ComputeLock`), 그 판의 숙제 서비스가 실제로 떠 있어야 한다. 떠 있지 않으면 잠금 파일이 없어 다시 학습이 배우지 않는다(6.3). ② 층 관문의 표시를 쓰는 코드(만들었다) | [배포 설계 18.3](Deploy.md#183-계산-잠금)(infra), [실험 실행기 설계](Experiments.md)(backtest) | infra(①을 띄움), backtest(②) | 없음 |
+| 1 | (만들었다. 시간과 메모리는 아직 재지 않았다) `deploy-policy`를 고친다. **관문 앞에는 막기**(7절, `policy-test`와 `grpo`의 `allocate`도 함께), `deploy.json`에 운용 시도와 1층의 번호·실험 ID·연구 설정 ID 적기, **나갈 폴더(`--output-dir`)**, 자료의 끝(`--data-end`), 시도 수(`--trial-count`), 창의 끝에서 멈추기(`--stop-at`, 종료 코드 3), 예측을 구간마다 남겨 잇기, **씨앗마다 다른 프로세스로 배우기**(`--parallel-seeds 3`이나 `2`)와 `latest/`부터 잇기. 학습 시간과 메모리를 한 번 잰다 | [실험 실행기 설계 5.5.1](Experiments.md#551-두-구간-시험과-운용할-정책)(backtest) | backtest | 0의 ② |
+| 2 | (만들었다) **목표 명령이 가리키는 파일의 1층과 정책을 읽는 길**(9.1) | [실험 실행기 설계 5.6](Experiments.md#56-그날의-목표-비중), [5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)(backtest) | backtest | 1. 모든 날로 다시 배운 1층을 쓰는 길(`--full-history`)은 만들었다(9.1) |
 | 3 | **목표 서비스의 설정과 컨테이너에 붙일 폴더, 넘어가는 차례**(9.2) | [배포 설계 13.6](Deploy.md#136-컨테이너), [13.7](Deploy.md#137-목표-서비스), [13.7.1](Deploy.md#1371-3층-운용-정책강화학습으로-목표-만들기)(infra) | infra | 2 |
-| 4 | 믿는 코드(`roboframework.agents.retrain`, 초안): 달의 상태, 정한 밤의 잠금(6.2), 관문(7절), 저녁 일봉의 끝을 보고 사본 뜨기와 지우기(3.2), 계산 잠금(6.3), 창과 남은 시간과 메모리, 검사(4절), 달의 판정과 알림(5.3, 5.4), 등록·갈아 끼우기·되돌리기, 건너뛰기. 참고로 적을 모의 계좌의 평가액은 `ROBOFRAMEWORK_TRADING_DIR`에서 읽기만 한다. 이 변수는 `FORBIDDEN_ENV`라 `child_environment`가 있기만 해도 거절하므로 **다시 학습만의 예외**를 둔다: 이 변수는 다시 학습의 프로세스만 읽고, 자식의 환경은 `child_environment`를 쓰지 않고 다시 학습의 허락 목록으로 따로 만든다(이 변수와 `ROBOFRAMEWORK_RETRAIN_DIR`은 그 목록에 없음). 에이전트의 실행기는 지금처럼 거절한다. `ROBOFRAMEWORK_RETRAIN_DIR`, `ROBOFRAMEWORK_RETRAIN_SWAP`을 `TRUSTED_ONLY_ENV`에, `ROBOFRAMEWORK_POLICY_POINTER`를 `FORBIDDEN_ENV`에 더하기(운용 시도 번호처럼 매매의 설정이다). 제안 실행기가 `retrain.wanted`를 보고, 미뤄진 제안에 까닭을 남기지 않음 | [에이전트 설계](EngineAgents.md) 13.2, 16.5, 16.6, 18.7, 18.11, 18.12(engine) | engine | 0, 1 |
+| 4 | (만들었다, 9.4~9.6. 계좌의 실제 수익은 아직 적지 않는다) 믿는 코드(`roboframework.agents.retrain`): 달의 상태, 정한 밤의 잠금(6.2), 관문(7절), 저녁 일봉의 끝을 보고 사본 뜨기와 지우기(3.2), 계산 잠금(6.3), 창과 남은 시간과 메모리, 검사(4절), 달의 판정과 알림(5.3, 5.4), 등록·갈아 끼우기·되돌리기, 건너뛰기. 참고로 적을 모의 계좌의 평가액은 `ROBOFRAMEWORK_TRADING_DIR`에서 읽기만 한다. 이 변수는 `FORBIDDEN_ENV`라 `child_environment`가 있기만 해도 거절하므로 **다시 학습만의 예외**를 둔다: 이 변수는 다시 학습의 프로세스만 읽고, 자식의 환경은 `child_environment`를 쓰지 않고 다시 학습의 허락 목록으로 따로 만든다(이 변수와 `ROBOFRAMEWORK_RETRAIN_DIR`은 그 목록에 없음). 에이전트의 실행기는 지금처럼 거절한다. `ROBOFRAMEWORK_RETRAIN_DIR`, `ROBOFRAMEWORK_RETRAIN_SWAP`을 `TRUSTED_ONLY_ENV`에, `ROBOFRAMEWORK_POLICY_POINTER`를 `FORBIDDEN_ENV`에 더하기(운용 시도 번호처럼 매매의 설정이다). 제안 실행기가 `retrain.wanted`를 보고, 미뤄진 제안에 까닭을 남기지 않음 | [에이전트 설계](EngineAgents.md) 13.2, 16.5, 16.6, 18.7, 18.11, 18.12(engine) | engine | 0, 1 |
 | 5 | 함께 굴리기: 굳힌 1층과 모델 하나를 같은 결정하는 날로 굴려 목표와 비중만 내는 명령. 판정: 견줄 모델들과 견주는 날, 시도 수를 받아 날마다의 순수익을 내는 명령(목표 명령과 따로 둠. 견주는 날이 모든 모델의 `training_end`보다 뒤인지 검사함, 5.3)(backtest). 그것을 부르고 기록과 보고를 쓰는 일(engine) | [실험 실행기 설계 5.6.1](Experiments.md#561-3층-운용-정책으로-정하기)(굴리기의 성과를 적지 않는 규칙에 판정의 예외를 적음, backtest), 이 문서(engine) | backtest, engine | 2, 4 |
-| 6 | 타이머: 살핌 둘(매일 18:10, 20:55)을 예약표에 더하고, 07:00의 멈춤이 다시 학습도 멈추게 한다. 환경(`ROBOFRAMEWORK_RETRAIN_DIR`, `ROBOFRAMEWORK_RETRAIN_SWAP`, `ROBOFRAMEWORK_TRADE_GATE_DIR`, `ROBOFRAMEWORK_TRADING_DIR`)과 `.env`의 보기에 관문 표시의 폴더 적기 | [배포 설계 18.1](Deploy.md#181-예약표), [18.2](Deploy.md#182-놓친-회차와-막는-때)(infra) | infra | 4 |
+| 6 | (만들었다, 깔지 않았다. [배포 설계 18.9](Deploy.md#189-다시-학습의-밤)) 타이머: 살핌 둘(매일 18:10, 20:55)을 예약표에 더하고, 07:00의 멈춤이 다시 학습도 멈추게 한다. 환경(`ROBOFRAMEWORK_RETRAIN_DIR`, `ROBOFRAMEWORK_RETRAIN_SWAP`, `ROBOFRAMEWORK_TRADE_GATE_DIR`, `ROBOFRAMEWORK_TRADING_DIR`, `ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`, `ROBOFRAMEWORK_MARKET_HOLIDAYS`)과 `.env`의 보기에 관문 표시의 폴더 적기 | [배포 설계 18.1](Deploy.md#181-예약표), [18.2](Deploy.md#182-놓친-회차와-막는-때)(infra) | infra | 4 |
 | 7 | 달의 알림(5.4)과 버튼(이번에는 바꾸지 않기, 이전 모델로 되돌리기)과 요청 파일, 매매 서비스의 `no_policy` 알림에 되돌리기 버튼 붙이기. 화면의 보기(두 수익률, 우연의 폭) | [배포 설계 14절](Deploy.md#14-텔레그램-봇-서비스)(infra), [외부 연결 설계](Connectors.md)와 [데스크톱 설계](Desktop.md)(connectors), [엔진 API 설계](EngineApi.md)(engine) | infra(봇, 매매 서비스), connectors(알림 글, 화면), engine(API) | 4, 5 |
 | 8 | (나) 실전과 모의가 함께 도는 나눔(9.3) | M7-T4에서 정함 | 9.3 | 7, M7-T4 |
 
@@ -442,7 +444,7 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
   1. 층 관문이 통과한다.
   2. 사람이 운용에 쓸 운용 시도로 `policy-test`를 돌려 통과시킨다(홀드아웃 자리 하나).
   3. 사람이 `deploy-policy`로 `deploy/`를 만든다.
-  4. 사람이 등록 명령(`retrain register <deploy 폴더>`, 초안)을 친다. 믿는 코드가 관문(7절)과 4절의 1을 보고, `deploy.json`과 첫 씨앗의 `policy/`만 `live/policies/base-…/`로 옮겨 적고, 그 운용 시도가 배운 예측 시도를 1층으로 굳혀 첫 `current.json`을 쓴다. 굳힐 번호와 굴리기의 첫날, 지금 순위 1위를 보여 주고 사람의 확인을 받는다. **아직 목표를 낼 수 없으면 등록을 거절한다.** 첫날이 그 1층의 홀드아웃 끝 뒤인지와, 저장된 마지막 종가의 날이 첫날에서 예측 기간 H거래일 뒤에 이르렀는지를 본다. 이르지 않았으면 등록할 수 있는 날을 알려 준다. 새 분기의 1층이면 H가 20일 때 분기가 시작하고 약 한 달 뒤다. 그때까지는 쓰던 것을 그대로 쓴다.
+  4. 사람이 등록 명령(`retrain register <deploy 폴더>`, 초안)을 친다. 믿는 코드가 관문(7절)과 4절의 1을 보고, `deploy.json`과 그것이 적은 자리(`seeds/<첫 씨앗>/policy/`)의 정책 파일만 `live/policies/base-…/`에 같은 자리로 옮겨 적고, 그 운용 시도가 배운 예측 시도를 1층으로 굳혀 첫 `current.json`을 쓴다. 굳힐 번호와 굴리기의 첫날, 지금 순위 1위를 보여 주고 사람의 확인을 받는다. **아직 목표를 낼 수 없으면 등록을 거절한다.** 첫날이 그 1층의 홀드아웃 끝 뒤인지와, 저장된 마지막 종가의 날이 첫날에서 예측 기간 H거래일 뒤에 이르렀는지를 본다. 이르지 않았으면 등록할 수 있는 날을 알려 준다. 새 분기의 1층이면 H가 20일 때 분기가 시작하고 약 한 달 뒤다. 그때까지는 쓰던 것을 그대로 쓴다.
   5. 사람이 `.env`에서 번호를 비우고 가리키는 파일의 변수를 넣은 뒤, 그날 목표가 만들어진 뒤(또는 07:00 앞)에 목표 컨테이너를 다시 띄운다. 다음 거래일부터 등록한 정책이 쓰인다.
 - **번호로 돌아가기.** `.env`를 앞의 값으로 되돌리고 목표 컨테이너를 다시 띄운다. 지금의 되돌리기와 같다.
 - 넘어가면 3층이 "운용 시도의 마지막 구간의 정책"에서 "모든 자료로 배운 정책"으로 바뀐다. 이것이 사용자가 정한 "확인한 설정 그대로 모든 자료로 다시 배운다"의 첫 적용이고, 그 뒤 달마다 이 문서의 차례가 돈다.
@@ -461,6 +463,136 @@ L은 지난달의 마지막 거래일, D1은 이번 달의 첫 거래일, D2는 
 | 아침의 승인 요청과 주문 목록, 알림의 계좌 이름 | infra(매매 서비스, 봇), connectors(글) |
 | 실전 계좌의 수익을 읽는 길(참고로 보임) | engine |
 | 엔진 API와 화면의 계좌 고르기, 보유 종목의 장중 감시 | engine(API), connectors(화면), infra(감시) |
+
+### 9.4 단계 4의 코드
+
+```
+python -m roboframework.agents.retrain night
+python -m roboframework.agents.retrain evening
+python -m roboframework.agents.retrain register <deploy 폴더> [--confirm <지문 앞 16자>]
+python -m roboframework.agents.retrain rollback
+```
+
+- `night`는 매일 20:55의 살핌, `evening`은 매일 18:10의 살핌이다. `register`와 `rollback`은 사람이 친다(9.5).
+- **처음 값은 꺼짐.** [RETRAIN_DIR_ENV](../../../src/roboframework/agents/retrain_state.py#RETRAIN_DIR_ENV)(`ROBOFRAMEWORK_RETRAIN_DIR`)이 없으면 [main](../../../src/roboframework/agents/retrain.py#main)이 `{"result": "off"}`를 찍고 0으로 끝난다. 두 살핌의 타이머는 이 변수를 준 채 예약을 깔 때만 생긴다([배포 설계 18.9](Deploy.md#189-다시-학습의-밤)). [RetrainPlaces](../../../src/roboframework/agents/retrain_state.py#RetrainPlaces)가 자리를 검사한다: 상대 경로, 링크, 에이전트 폴더나 자식이 쓸 수 있는 폴더(잠금만 두는 `<기록 폴더>/../retrain`도)와 겹침은 거절(2)이다.
+- **모듈.** [retrain_state](../../../src/roboframework/agents/retrain_state.py)(자리, 정한 밤, 달의 상태, 관문, 알릴 일), [retrain_data](../../../src/roboframework/agents/retrain_data.py)(자료 확인, 사본), [retrain_child](../../../src/roboframework/agents/retrain_child.py)(계산 잠금 기다리기, 자식 띄우기와 끝내기), [retrain_check](../../../src/roboframework/agents/retrain_check.py)(검사를 하는 새 프로세스), [retrain_pointer](../../../src/roboframework/agents/retrain_pointer.py)(가리키는 파일과 정책의 폴더), [retrain_judge](../../../src/roboframework/agents/retrain_judge.py)(판정), [retrain_change](../../../src/roboframework/agents/retrain_change.py)(바꾸기, 등록), [retrain](../../../src/roboframework/agents/retrain.py)(살핌의 차례, 명령). 에이전트의 다른 모듈은 이것들을 가져오지 않는다. 제안 실행기가 아는 것은 `retrain.lock`과 `retrain.wanted`뿐이다.
+- **정한 밤.** [retrain_night](../../../src/roboframework/agents/retrain_state.py#retrain_night)`(moment, holidays) -> `[RetrainNight](../../../src/roboframework/agents/retrain_state.py#RetrainNight). 달의 첫 거래일 [NIGHTS](../../../src/roboframework/agents/retrain_state.py#NIGHTS)(4)개의 20:55~다음 날 01:00이다. 자정을 넘긴 시각은 앞날의 밤이다. 휴장일을 모르는 해의 평일은 거래일로 세어 잠금은 같은 길이로 쥐고, 이번 달이나 지난달의 해를 모르면 배우지 않는다(`holidays_unknown`).
+- **밤의 차례.** [run_night](../../../src/roboframework/agents/retrain.py#run_night)이 다시 학습 폴더의 `run.lock`(두 번 부름을 막음. 앞의 부름이 물러나기를 10분까지 기다리고, 그래도 못 쥐면 `busy`)과 `retrain.lock`을 쥐고 창의 끝에 놓는다. 할 일이 없거나 어떤 탈이 나도, 알릴 일이 깨졌거나 디스크가 꽉 차 적지 못해도 창의 끝까지 쥔다. 20:55보다 [EARLY_MINUTES](../../../src/roboframework/agents/retrain.py#EARLY_MINUTES)(10)분 안으로 일찍 불리면 끝내지 않고 잠금을 쥐고 창이 열리기를 기다린다. 더 일찍이면 정한 밤이 아니다(`not_tonight`). 정한 밤이 아니어도 바꾸기(9.5)는 한다. 결과는 [NightReport](../../../src/roboframework/agents/retrain.py#NightReport)다. 차례: 남은 자식 끝내기 → 바꾸기 → 저녁에 못 한 판정 → 앞 달 정리 → 등록 읽기 → 관문 → 계산 잠금 → 저녁 일봉 기다림 → 자료 확인과 사본 → 사본의 확인값 → 관문을 한 번 더 → 남은 시간과 메모리 → 부르기 → 검사.
+- **저녁의 차례.** [run_evening](../../../src/roboframework/agents/retrain.py#run_evening): 18:00~20:55 밖이면 아무것도 하지 않는다(`not_now`). 남은 자식 끝내기 → 바꾸기(9.5) → 지난달의 판정(9.6) → 관문을 보고 닫혔으면 이번 달의 후보를 닫음 → 다 배웠는데 검사하지 못한 달이면 검사. 배우지 않고 `retrain.lock`을 쥐지 않는다. 계산은 저녁 일봉(20:30)이 시세 파일을 쓰기 앞인 20:25까지다. 도는 중에 컴퓨터가 잠들었다 깨어 그때를 넘기면 자식을 끊고 남은 일을 하지 않은 채 물러난다.
+- **등록.** [read_registered](../../../src/roboframework/agents/retrain_state.py#read_registered)가 `live/current.json`을 아침의 목표와 **같은 함수**로 읽고([Registered](../../../src/roboframework/agents/retrain_state.py#Registered), [Experiments.md 5.6.4](Experiments.md#564-가리키는-파일의-1층과-정책)), 연구 설정 파일의 ID를 견준다. 없으면 `not_registered`, 읽을 수 없거나 어긋나면 `registration_broken`, 연구 설정이 바뀌었으면 `settings_changed`이고 배우지 않는다. 시험의 ID(설정, 씨앗, 1층의 실험, 연구 설정)는 그 함수가 다시 셈해 견주고, 부른 명령이 시험 파일과 한 번 더 견준다(3.4). 달 가운데 다른 시험의 정책이 등록되면 그달의 후보를 닫는다(`registration_changed`).
+- **관문.** [closed_gate](../../../src/roboframework/agents/retrain_state.py#closed_gate)의 까닭: `gate_missing`, `gate_broken`, `layer1_not_passed`, `layer2_not_passed`, `test_missing`, `test_not_passed`. 닫혔으면 등록이 있든 없든 그달을 닫는다. 다시 열려도 그달에는 배우지 않는다.
+
+**달의 상태.** `work/<달>/state.json`([MonthState](../../../src/roboframework/agents/retrain_state.py#MonthState), [read_month](../../../src/roboframework/agents/retrain_state.py#read_month), [write_month](../../../src/roboframework/agents/retrain_state.py#write_month))은 임시 파일에 쓰고 바꿔 넣는다. 단계([STAGES](../../../src/roboframework/agents/retrain_state.py#STAGES))는 이렇게 간다.
+
+| 단계 | 뜻 | 다음 |
+| --- | --- | --- |
+| `data` | 사본이 아직 없다 | 사본, 확인값, 시도 수를 한 번에 적으며 `training` |
+| `training` | 사본으로 배우는 중 | 다 배우면 `trained` |
+| `trained` | `work/<달>/deploy/`에 새 정책이 있다. 검사를 기다린다 | 검사를 지나면 `checked` |
+| `checked` | 검사를 지난 후보다. `check`에 지문, 검사한 날, 잰 값이 있고 사본은 지웠다 | 다음 달의 판정 뒤 `closed`(`judged`) |
+| `skipped`, `closed` | 건너뜀(탈), 닫힘(관문, 등록이 바뀜, 거절, 틀린 검사, 판정이 끝남). `reason`에 까닭 | 다시 열리지 않는다 |
+
+- 상태가 깨졌으면 처음부터 다시 하지 않고 그 밤은 배우지 않는다(알림).
+- [end_month](../../../src/roboframework/agents/retrain_state.py#end_month)가 달을 끝낸다. 알릴 일 → 상태 → 사본 지우기([drop_copy](../../../src/roboframework/agents/retrain_state.py#drop_copy)) 차례라, 사이에 끊겨도 다음 밤이 남은 것을 마저 한다. [tidy_months](../../../src/roboframework/agents/retrain_state.py#tidy_months)는 다음 달의 첫 부름에 앞 달을 정리한다: 배우다 만 달은 `not_finished`로 끝내고, 끝난 달은 상태만 남긴다.
+- **건너뛰는 때.** [LAST_DATA_NIGHT](../../../src/roboframework/agents/retrain_state.py#LAST_DATA_NIGHT)(3)째 밤까지 사본이 없으면 그 밤의 까닭으로, 넷째 밤까지 다 배우지 못하면 `not_finished`, 디스크가 모자라면 `disk`, 사본이 달라졌으면 `copy_changed`, 같은 걸음에서 [DEATHS](../../../src/roboframework/agents/retrain.py#DEATHS)(3)번 죽으면 `died`, 휴장일 파일이 바뀌어 배울 끝이 달라졌으면 `calendar_changed`, 나온 정책이 부른 것과 다르면 `wrong_policy`다. 자료의 탈 가운데 [LATE_DATA](../../../src/roboframework/agents/retrain.py#LATE_DATA)에 든 것만 창의 끝까지 다시 본다(3.2).
+- **알릴 일**은 `notices.jsonl`에 `key`, `code`, `at` 한 줄로 쌓는다. 보내는 것은 단계 7이다. [tell_change](../../../src/roboframework/agents/retrain_state.py#tell_change)는 관문과 등록에 쓰며 까닭이 앞줄과 다를 때만 적는다(풀리면 `ok`). 그래서 같은 까닭으로 몇 달 닫혀 있어도 관문의 줄은 하나다. [tell_once](../../../src/roboframework/agents/retrain_state.py#tell_once)는 달이나 날이 든 `key`마다 한 번이다. 관문이 닫혀 끝난 달은 관문의 줄이 이미 알렸으므로 따로 적지 않는다.
+
+**자료와 사본.** [evening_done](../../../src/roboframework/agents/retrain_data.py#evening_done)이 수집 서비스의 상태 파일([배포 설계 8.5](Deploy.md#85-상태-파일과-잠금))에서 그날 20:30의 `daily_raw_kis`가 끝났는지 본다. 서비스의 코드는 가져오지 않는다. [data_problem](../../../src/roboframework/agents/retrain_data.py#data_problem)의 까닭: `raw_missing`, `raw_provisional`, `index_missing`, `adjusted_missing`([ADJUSTED_COVERAGE](../../../src/roboframework/agents/retrain_data.py#ADJUSTED_COVERAGE), 목표 명령과 같은 99%), `delisted_missing`, `data_unreadable`. [copy_data](../../../src/roboframework/agents/retrain_data.py#copy_data)가 `data.part/`에 다 뜬 뒤 `data/`로 이름을 바꾸고, 그 사본을 같은 검사로 한 번 더 본다. 뜨는 동안 원본의 크기, 고친 시각, inode가 하나라도 달라지면 그 파일을 다시 뜨고, 다섯 번에도 멎지 않으면 `data_changing`, 디스크가 모자라면(뜰 크기는 [copy_size](../../../src/roboframework/agents/retrain_data.py#copy_size), 넉넉한지는 [disk_is_enough](../../../src/roboframework/agents/retrain_data.py#disk_is_enough). 켜기 앞의 점검도 이 둘을 쓸 수 있다) `disk`의 [CopyProblem](../../../src/roboframework/agents/retrain_data.py#CopyProblem)이다. [copy_is_intact](../../../src/roboframework/agents/retrain_data.py#copy_is_intact)가 부르기 앞마다 확인값을 견준다. 시세 밖의 자료는 1층의 실험이 읽는 것([external_datasets](../../../src/roboframework/agents/retrain_data.py#external_datasets))만 뜬다.
+
+**부르기.** 자식을 띄우는 길은 [call_child](../../../src/roboframework/agents/retrain_child.py#call_child) 하나다(처음 값의 [Learner](../../../src/roboframework/agents/retrain_child.py#Learner)는 [start_child](../../../src/roboframework/agents/retrain_child.py#start_child)). 계산 잠금은 [hold_compute](../../../src/roboframework/agents/retrain_child.py#hold_compute)가 `retrain.wanted`를 새로 하며 기다리고 숙제의 표시([homework_waits](../../../src/roboframework/agents/retrain_child.py#homework_waits))가 있으면 쥐지 않는다. [deploy_command](../../../src/roboframework/agents/retrain.py#deploy_command)가 `deploy-policy`([Experiments.md 5.5.1](Experiments.md#551-두-구간-시험과-운용할-정책))의 인자를 정한다. `--stop-at`은 창의 끝이다. 이 명령은 홀드아웃 장부를 열지 않지만 `--holdout-dir`가 꼭 필요하므로 그달의 폴더 안 없는 자리를 준다. 진짜 장부의 자리는 다시 학습에 없다.
+
+- **환경**([child_env](../../../src/roboframework/agents/retrain_child.py#child_env))은 `child_environment`를 쓰지 않고 따로 만든다: 기본 변수(`PATH`, `HOME`, 글자와 시간대, `TMPDIR`)와 CPU로 못 박는 둘뿐이다. `ROBOFRAMEWORK_`로 시작하는 것은 `ROBOFRAMEWORK_DEVICE`뿐이고, 관문 표시의 폴더는 인자로 준다.
+- **겹치지 않기.** 자식은 `compute.lock`과 `work/<달>/child.lock`을 물려 쥔다. 부른 쪽만 죽고 자식이 살아 있으면 다음 부름이 먼저([end_leftovers](../../../src/roboframework/agents/retrain_child.py#end_leftovers)) [end_leftover](../../../src/roboframework/agents/retrain_child.py#end_leftover)로 그 세션을 끝낸다(얼어 있으면 계산 잠금을 놓지 않기 때문). `child.lock`에 적힌 세션 번호([note_session](../../../src/roboframework/agents/retrain_child.py#note_session))를 쓰고, 그 잠금이 쥐여 있을 때만 끝낸다. 그래도 잠금이 풀리지 않으면 부르지 않는다.
+- **언 자식.** 자식은 새 세션으로 띄우고, 창의 끝에서 30분을 넘기면 씨앗의 프로세스까지 세션째 끊는다(3.3의 넘김). 끊긴 폴더는 다음 정한 밤이 잇는다.
+- **시간.** 부르기 앞에 여는 시간([OPENING_SECONDS](../../../src/roboframework/agents/retrain.py#OPENING_SECONDS), 3분)과 다음 걸음([STEP_SECONDS](../../../src/roboframework/agents/retrain.py#STEP_SECONDS))이 창에 들지 않으면 부르지 않는다(`no_time`). 이 값은 어림이다. 부른 뒤의 걸음마다는 명령이 스스로 본다. 걸음은 [learned_steps](../../../src/roboframework/agents/retrain.py#learned_steps)가 파일의 수와 줄의 수로만 센다(보상은 읽지 않음).
+- **메모리.** [free_memory](../../../src/roboframework/agents/retrain.py#free_memory)가 [MEMORY_TO_LEARN](../../../src/roboframework/agents/retrain.py#MEMORY_TO_LEARN)(10GB)보다 적으면 배우지 않고(`low_memory`), [MEMORY_FOR_ALL](../../../src/roboframework/agents/retrain.py#MEMORY_FOR_ALL)(14GB)보다 적거나 한도를 넘어 끊긴 적이 있으면 둘씩이다.
+- **숙제에 비키기.** 숙제가 기다리면 자식을 끊고 계산 잠금을 놓은 뒤 다시 기다린다(6.3의 5). 마친 걸음은 남아 있다.
+
+| 끝 | 하는 것 |
+| --- | --- |
+| 0 | `deploy.json`의 시험 ID, 설정 ID, 씨앗, 바퀴, 배운 끝을 부른 것과 견주고 `trained` |
+| 3, 창의 끝에서 30분 넘김 | 다음 정한 밤에 잇는다. 죽음으로 세지 않는다 |
+| 2(거절: 틀린 인자, 이을 수 없는 폴더, 통과하지 않은 시험, 막는 표시, 계산이 낸 `ValueError`) | 다시 부르지 않고 그달을 닫고 알린다. 관문이 닫힌 것이면 그 까닭, 아니면 `refused` |
+| 1(씨앗이나 예측의 프로세스가 죽음, 메모리나 디스크 부족, 시세를 읽지 못함, 그 밖의 탈), 명령이 신호로 죽음, 메모리의 한도 | 죽음 하나. 그 밤은 그만두고 다음 정한 밤에 마친 걸음부터 잇는다 |
+
+- **끊김.** 부르기 앞에 `running`을 적고 끝나면 지운다. 다음 부름이 `running`을 보면 앞의 부름이 배우는 중에 끊긴 것이라 죽음 하나로 센다. 걸음이 나아갔으면 새로 센다. 다 배우고 상태를 적기 앞에 끊겼으면 다시 부르지 않고 `trained`로 적고 검사한다. 07:00의 멈춤 같은 SIGTERM은 자식을 끝내고 물러나며 세지 않는다.
+
+**검사**(4절). 다 배운 밤에 [retrain_check](../../../src/roboframework/agents/retrain_check.py)의 [main](../../../src/roboframework/agents/retrain_check.py#main)을 새 프로세스로 부른다(`roll`). 사본의 확인값과 `deploy.json`(4절의 2, 3)은 부르기 앞에 본다.
+
+- 정책을 읽고, 사본의 마지막 [ROLL_DAYS](../../../src/roboframework/agents/retrain_check.py#ROLL_DAYS)(60)거래일을 쓰던 정책과 새 정책으로 굴려 비중만 본다. [weights_problem](../../../src/roboframework/agents/retrain_check.py#weights_problem)의 까닭: 결정이 없음(`no_decision`), 음수나 숫자가 아님이나 합이 1을 넘음(`bad_weights`). 까닭이 있으면 그달을 닫는다(`check:<까닭>`).
+- [mean_difference](../../../src/roboframework/agents/retrain_check.py#mean_difference)는 마지막 [COMPARED_DAYS](../../../src/roboframework/agents/retrain_check.py#COMPARED_DAYS)(20)거래일의 결정마다의 비중 차이의 평균이다. [BIG_CHANGE](../../../src/roboframework/agents/retrain.py#BIG_CHANGE)(0.5)를 넘으면 `big_change`, 씨앗이 갈리는 정도가 쓰던 정책의 [WIDE_GAP](../../../src/roboframework/agents/retrain.py#WIDE_GAP)(2)배를 넘으면 `wide_seeds`를 `check.flags`에 적는다. 막지는 않는다.
+- 남은 시간이 [CHECK_SECONDS](../../../src/roboframework/agents/retrain.py#CHECK_SECONDS)(25분, 재지 않은 어림)보다 적으면 다음 살핌에 한다. 자식이 죽거나 시각을 넘기면 죽음 하나이고 같은 걸음으로 센다. 수익률은 셈하지도 내지도 않는다.
+
+**시험**([agents/test_retrain](../../../tests/unit/roboframework/agents/test_retrain.py), [agents/test_retrain_change](../../../tests/unit/roboframework/agents/test_retrain_change.py)). 가짜 명령, 가짜 시계, 지어낸 자료만 쓴다. 하나만 진짜 `deploy-policy`를 지어낸 시세에서 부른다: 씨앗 하나를 SIGKILL로 죽이고 다음 밤에 잇는다.
+
+**변수를 막는 목록.** `ROBOFRAMEWORK_RETRAIN_DIR`과 `ROBOFRAMEWORK_RETRAIN_SWAP`은 `TRUSTED_ONLY_ENV`, `ROBOFRAMEWORK_POLICY_POINTER`는 `FORBIDDEN_ENV`다([에이전트 설계 13.2](EngineAgents.md#132-폴더와-환경)). 다시 학습은 `child_environment`를 쓰지 않으므로 막히지 않는다.
+
+### 9.5 바꾸기와 되돌리기의 코드
+
+모의 계좌의 정책만 바꾼다. 가리키는 파일의 `account`에 `paper`가 아닌 값을 쓰는 길은 없다.
+
+- **두 살핌.** [check_at](../../../src/roboframework/agents/retrain_change.py#check_at)이 때를 [Check](../../../src/roboframework/agents/retrain_change.py#Check)로 준다: 18:00~20:55는 그날의 저녁, 20:55~다음 날 01:00은 그날의 밤이다. 그 밖에는 바꾸지 않는다.
+- **차례**([Changes](../../../src/roboframework/agents/retrain_change.py#Changes)의 `run`): 끊긴 찌꺼기 치우기와 못 적은 알림 옮기기 → 이미 들어간 등록을 끝난 것으로 적기 → 끊긴 바꾸기를 마저 적기 → 버튼의 요청 → 기다리는 등록 → 앞 살핌의 판정 → 꺼 둔 사이 미뤄진 판정 되살리기 → 판정이 끝난 달의 후보 닫기. 판정한 살핌과 같은 살핌에서는 바꾸지 않는다.
+- **저절로 바꾸기.** [RETRAIN_SWAP_ENV](../../../src/roboframework/agents/retrain_state.py#RETRAIN_SWAP_ENV)(`ROBOFRAMEWORK_RETRAIN_SWAP`)이 없거나 `off`면 판정을 `held`로 끝내고 알리기만 한다. `auto`일 때만 바꾼다. 다른 값은 거절(2)이다. 되돌리기, 막기, 등록은 사람이 한 것이라 `off`여도 된다.
+
+**가리키는 파일.** 내용은 [Pointer](../../../src/roboframework/agents/retrain_pointer.py#Pointer)이고 바꾼 까닭은 [CHANGES](../../../src/roboframework/agents/retrain_pointer.py#CHANGES)의 하나다.
+
+- [write_pointer](../../../src/roboframework/agents/retrain_pointer.py#write_pointer)가 [check_pointer](../../../src/roboframework/agents/retrain_pointer.py#check_pointer)로 먼저 옆 자리에 써서 **아침의 목표와 같은 함수**로 읽어 보고, 맞을 때만 `current.json`을 바꿔 넣는다. 어긋나면 쓰던 것을 건드리지 않는다.
+- 정책의 폴더는 [place_policy](../../../src/roboframework/agents/retrain_pointer.py#place_policy)가 `deploy.json`과 정책 파일만 다른 이름으로 다 쓴 뒤 이름을 바꿔 놓는다. 그래서 반만 있는 폴더가 없다. 이름은 [policy_name](../../../src/roboframework/agents/retrain_pointer.py#policy_name), 가리키는 파일에 적을 칸은 [describe_policy](../../../src/roboframework/agents/retrain_pointer.py#describe_policy)가 낸다. [drop_old_policies](../../../src/roboframework/agents/retrain_pointer.py#drop_old_policies)는 지금 것, 바로 앞 것, 사람이 마지막으로 등록한 것, 기다리는 것 밖의 폴더를 지운다.
+- [read_pointer](../../../src/roboframework/agents/retrain_pointer.py#read_pointer)가 읽지 못하면 아무것도 바꾸지 않고 `registration_broken`으로 알린다.
+- 처음 쓰이는 날은 바꾼 날의 다음 거래일([next_market_day](../../../src/roboframework/agents/retrain_pointer.py#next_market_day))이다.
+
+**두 번 하지 않는다.** 바꾸는 순간은 `current.json`의 이름 바꾸기 하나다. 그 파일에 어느 판정(`judged_month`)이나 요청(`request`)으로 바꿨는지 있어, 바로 뒤에 끊기면 다음 살핌은 바꾸지 않고 보고와 요청만 마저 정리한다. 알릴 일은 상태보다 먼저 적는다. 알리지 못한 판정은 바꾸지 않는다.
+
+**사람의 되돌리기가 뒤집히지 않는다.** 되돌리면 가리키는 파일의 `request`가 되돌리기의 것으로 바뀌므로, 앞의 등록이 이미 들어갔는지는 되돌린 뒤에 알 수 없다. 그래서 다음을 지킨다.
+
+- 가리키는 파일의 `request`가 `pending.json`의 것과 같으면 이미 들어간 등록이다. **요청을 읽기 앞에** 열려 있던 달과 판정을 닫고 알리고 `pending.json`을 지운다. 달의 상태나 보고가 깨져 있으면 그것만 두고 지나가므로, 깨진 파일 때문에 같은 등록이 남지 않는다.
+- 아직 들어가지 않은 등록도, 되돌리라고 한 때(요청 파일의 수정 시각)보다 앞선 것이면 되돌리면서 버리고 `registration_dropped:<요청>`(까닭 `rolled_back`)으로 알린다. 등록이 그 뒤면 되돌린 다음에 등록이 들어간다.
+- 되돌릴 때 `pending.json`을 읽을 수 없으면 언제 한 등록인지 모르므로 [set_aside_pending](../../../src/roboframework/agents/retrain_pointer.py#set_aside_pending)으로 옆(`pending.broken.json`)에 치우고 알린다. 필요하면 사람이 다시 등록한다.
+
+**깨진 파일이 사람의 말을 막지 않는다.**
+
+- 지난달의 보고가 깨져도 되돌리기와 막기를 먼저 듣는다. 막기는 보고를 읽을 수 없으므로 가리키는 파일로 가린다. 이미 그 판정대로 바뀌었으면(`judged_month`와 지문이 같음) 되돌리고, 아직이면 지문은 보지 않고 그 달의 보고를 `blocked`(까닭 `report_broken`)로 새로 적는다. 깨진 보고는 `<달>.broken.json`으로 남는다. 막기는 쓰던 모델을 그대로 두는 것이라, 모를 때 듣는 쪽이 안전하다.
+- `notices.jsonl`이 깨져 답을 적을 수 없으면 [tell_later](../../../src/roboframework/agents/retrain_state.py#tell_later)가 `untold.jsonl`에 두고, 다음 살핌의 [tell_untold](../../../src/roboframework/agents/retrain_state.py#tell_untold)가 옮겨 적는다. 이미 한 일(되돌림, 막음, 닫음, 바꿈)에만 쓴다. 판정의 알림은 `notices.jsonl`에 적히지 않으면 바꾸지 않는다.
+
+**찌꺼기.** 끊겨 남은 `.part-…`, `.try-…` 폴더와 임시 파일은 살핌의 처음에 [drop_leftovers](../../../src/roboframework/agents/retrain_pointer.py#drop_leftovers)가 `run.lock` 안에서 지운다. 우리가 붙이는 이름의 모양과 꼭 맞는 폴더만 지우고, 링크와 `requests/`는 건드리지 않는다.
+
+**버튼의 요청.** `requests/<이름>.json`(이름은 영문자, 숫자, `_`, `-`로 64자까지)이다.
+
+```json
+{"action": "block", "month": "2027-02", "fingerprint": "<지문 앞 16자>"}
+```
+
+- 이름이 맞는 보통 파일만 본다. 낯선 이름, 폴더, 파이프는 세지 않고 그대로 둔다. 읽을 수 있는 요청을 먼저 한 살핌에 100개까지 듣고, 읽을 수 없는 것은 그 뒤에 100개까지 `broken`으로 답하고 지운다. 그래서 다른 파일이 많아도 진짜 요청이 밀리지 않는다.
+- 바꾼 바로 뒤에 끊긴 요청(가리키는 파일의 `request`)의 답을 다른 요청보다 먼저 적는다.
+- 동작은 [REQUESTS](../../../src/roboframework/agents/retrain_change.py#REQUESTS)(`block`, `rollback`)다. 달과 지문의 뜻은 8.3의 버튼과 같다. 실전에 넣기는 없다(단계 8).
+- 답은 알릴 일의 `request:<이름>` 줄이다: `blocked`, `rolled_back:<정책>`, `stale`(지난 버튼), `broken`(읽을 수 없음).
+- 되돌린 파일은 [swapped_back](../../../src/roboframework/agents/retrain_pointer.py#swapped_back)이 만든다. 명령 `rollback`([ask_rollback](../../../src/roboframework/agents/retrain_change.py#ask_rollback))은 같은 요청 파일을 쓰므로 다음 살핌에 바뀐다.
+
+**등록**([register](../../../src/roboframework/agents/retrain_change.py#register)). 관문, 1층과 연구 설정, 목표를 낼 수 있는 날(9.2의 4)을 보고, 처음에는 무엇이 될지와 지문의 앞 16자만 낸다. 사람이 그것을 `--confirm`으로 다시 주면 정책을 새 프로세스에서 읽어 본 뒤 등록한다. 첫 등록은 바로 `current.json`을, 두 번째부터는 `pending.json`([write_pending](../../../src/roboframework/agents/retrain_pointer.py#write_pending), [read_pending](../../../src/roboframework/agents/retrain_pointer.py#read_pending))을 쓴다.
+
+### 9.6 판정의 코드
+
+`Changes`의 `judge`가 지난달을 한 번 판정한다(5.3). 순수익의 셈은 새로 만들지 않고 명령 `compare-returns`([Experiments.md 5.7.3](Experiments.md#573-두-묶음의-같은-날-순수익-견줌))를 자식으로 부른다. 날의 목록은 [month_days](../../../src/roboframework/agents/retrain_judge.py#month_days)가 낸다.
+
+- **보고.** `reports/<달>.json`은 [Report](../../../src/roboframework/agents/retrain_judge.py#Report)다([read_report](../../../src/roboframework/agents/retrain_judge.py#read_report), [write_report](../../../src/roboframework/agents/retrain_judge.py#write_report)). 깨졌으면 다시 판정하지 않는다. 두 견줌(`trial`은 돌려 본 달, `candidate`는 검증)마다 이겼는지, 까닭, 두 순수익, 차이, 우연의 폭, 견준 날, 매매한 날이 있다. 알릴 일에는 수익률을 적지 않는다.
+
+| 단계([REPORT_STAGES](../../../src/roboframework/agents/retrain_judge.py#REPORT_STAGES)) | 뜻 |
+| --- | --- |
+| `asking` | 아직 답을 얻지 못함. 다음 살핌에 다시 |
+| `judged` | 알렸고 다음 살핌에 바꿈 |
+| `applied`, `blocked`, `held`, `dropped` | 끝남: 규칙대로 함, 사람이 막음, 꺼져 있어 바꾸지 않음, 버림(관문, 등록이나 정책이 바뀜) |
+
+- **할 일**([ACTIONS](../../../src/roboframework/agents/retrain_judge.py#ACTIONS)): `keep`(그대로), `settle`(굳힘), `rollback`(이전 모델로), `add`(후보를 더함). 셈은 [judge](../../../src/roboframework/agents/retrain_judge.py#judge)다.
+- **부르는 명령**([compare_command](../../../src/roboframework/agents/retrain_judge.py#compare_command)): 두 쪽에 같은 목표 파일(그달에 가리키는 파일로 만든 마지막 것)을 주고 정책의 폴더만 달리한다. 없으면 `no_targets`다. 시도 수는 판정을 시작할 때의 값으로 굳힌다. 모든 날로 배운 1층이면 1층 확인 장부와 홀드아웃 장부의 폴더(`ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`)를 인자로 준다(`ledgers_missing`).
+- **답**([read_answer](../../../src/roboframework/agents/retrain_judge.py#read_answer))은 물은 지문과 날이 맞을 때만 쓴다. 기다리면 달라질 까닭([RETRY_REASONS](../../../src/roboframework/agents/retrain_judge.py#RETRY_REASONS))이면 다시 묻고, 셋째 거래일의 밤에도 안 되면 새 쪽이 이기지 못한 것이다(`uncountable:<까닭>`). 늦게 켰어도 두 번은 묻는다. 셈하는 사이 잠들어 살핌이 지났으면(`overslept`) 막을 틈이 없으므로 알리지 않고 다음 살핌이 다시 판정한다. 그 밖의 거절은 바로 정한다.
+- **매매한 날**은 [account_month](../../../src/roboframework/agents/retrain_judge.py#account_month)가 `ROBOFRAMEWORK_TRADING_DIR`의 기록에서 묶음의 한 달과 같은 함수로 세어 [AccountMonth](../../../src/roboframework/agents/retrain_judge.py#AccountMonth)로 준다. 읽기만 한다. 변수가 없으면 매매한 날이 없는 것이라 돌려 본 모델은 이기지 못한다.
+- **함께 굴린 기록**([shadow_problem](../../../src/roboframework/agents/retrain_judge.py#shadow_problem), 5.2의 ①~④). 기록이 없으면 `not_shadowed`라 후보는 더해지지 않는다. **단계 5가 없는 지금은 늘 그렇다.** 견준 수익은 보고에 남는다. 읽는 모양(`shadow/<달>/<날짜>.json`)은 `format`(`roboframework.retrain-shadow`), `format_version`(1), `day`, `models`(목록: `fingerprint`, `refused`(까닭이나 `null`), `decided`(결정 시점인지), `weights`(이름마다 비중))다.
+- **묶음의 첫 달**은 [is_bundle_month](../../../src/roboframework/agents/retrain_judge.py#is_bundle_month)가 `registered_from`으로 가린다.
+- **관문.** 판정 앞과 바꾸기 앞에 다시 보고, 그달에 닫힌 것을 본 적이 있으면([gate_was_open](../../../src/roboframework/agents/retrain_state.py#gate_was_open)) 판정하지 않는다(`gate_was_closed`).
+- 견줌 하나의 앞에 [COMPARE_SECONDS](../../../src/roboframework/agents/retrain_change.py#COMPARE_SECONDS)(10분)와 메모리 [MEMORY_TO_COMPARE](../../../src/roboframework/agents/retrain.py#MEMORY_TO_COMPARE)(6GB)가 남아 있어야 한다. 계산 잠금은 9.4와 같이 기다린다.
+
+**벽.** 에이전트 패키지에서 `compare-returns`와 묶음의 한 달을 부르는 곳은 `retrain_judge` 하나이고, 다시 학습의 모듈만 그것을 가져온다([진화의 벽 7.5](EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽)). 보고, 상태, 알릴 일은 다시 학습 폴더에만 있다.
 
 ## 10. 정한 것
 

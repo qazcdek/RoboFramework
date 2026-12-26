@@ -465,6 +465,38 @@ def test_waiting_homework_closes_the_window_after_one_job(paths: AgentPaths, pla
     assert [path.name for path in paths.runs_dir("execute").iterdir() if path.is_dir()] == ["000001"]
 
 
+def test_another_waiting_computation_is_yielded_to_without_a_trace(paths: AgentPaths, places: ExecutePlaces) -> None:
+    """`retrain.wanted`가 새로우면 창을 열지 않고(`homework_busy`), 도는 중이면 일 하나 뒤에 닫는다(`window_end`). 에이전트
+    폴더 어디에도 그 까닭이 남지 않는다. 오래된 표시는 보지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#166-계산-창
+    """
+    queue = ProposalQueue(paths)
+    numbers = [queue.submit("convert", Proposal(kind=ProposalKind.SCREENING, file=screening_file(FORMULA, 20 + index),
+                                                reason="r", proposed_by="agent.convert", submitted_at=NIGHT))
+               for index in range(2)]
+    wanted = places.retrain_wanted
+    wanted.parent.mkdir()
+    moment = NIGHT + dt.timedelta(minutes=40)
+
+    def want(at: dt.datetime) -> None:
+        wanted.write_text("")
+        os.utime(wanted, (at.timestamp(), at.timestamp()))
+
+    class WantsAfterOne(FakeExperiments):
+        def __call__(self, argv, env, fds, until):
+            result = super().__call__(argv, env, fds, until)
+            want(moment)
+            return result
+
+    want(moment - dt.timedelta(hours=1))
+    assert _execute(paths, places, WantsAfterOne(places), moment).reason == "window_end"
+    assert queue.mark("convert", numbers[0]) is not None and queue.mark("convert", numbers[1]) is None
+    assert _execute(paths, places, FakeExperiments(places), moment).reason == "homework_busy"
+    assert not (paths.runs_dir("execute") / CLOSED_FILE).exists()
+    assert not [path for path in paths.root.rglob("*") if path.is_file() and b"retrain" in path.read_bytes()]
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the memory of a session is read from Linux's /proc")
 def test_run_child_limits_memory_and_time(tmp_path: Path) -> None:
     """자식은 새 세션으로 돌고, 세션의 메모리 합이 상한을 넘거나 창의 끝(넘김 포함)을 넘으면 끝낸다.

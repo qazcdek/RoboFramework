@@ -442,8 +442,10 @@ def test_trade_round_gets_only_its_folders(env: dict[str, str]) -> None:
     env |= {name: f"/kept/{name.lower()}" for name in (
         *TRUSTED_ONLY_ENV, *FORBIDDEN_ENV, "ROBOFRAMEWORK_ALLOCATION_DIR", "ROBOFRAMEWORK_MARKET_HOLIDAYS",
         "ROBOFRAMEWORK_SECRETS_KEY_FILE", "ROBOFRAMEWORK_SECRETS_FILE", "KIS_APP_KEY", "GEMINI_API_KEY")}
+    env["ROBOFRAMEWORK_RETRAIN_SWAP"] = "auto"  # 이 둘의 값만 받는다
     assert set(schedule.allowed_names(trade)) == {*BASE_ENV, *given}
     text = units(env)[trade.service]
+    assert "RETRAIN" not in text
     assert "/kept/" not in text and all(f'"{name}=' in text for name in given)
     child = schedule.job_environment(trade, env)
     assert set(child) - set(BASE_ENV) == given and "/kept/" not in " ".join(child.values())
@@ -741,8 +743,8 @@ def test_documented_check_command_drops_every_forbidden_name() -> None:
     for module, names in (("model_round", set(FORBIDDEN_ENV)), ("trade_round", {*FORBIDDEN_ENV, *TRUSTED_ONLY_ENV})):
         (command,) = [block.split("python -m", 1)[0] for block in blocks if f"{module} --check" in block.split("```", 1)[0]]
         words = ("-u " + command).replace("\\", " ").split()
-        # 1층 번호(13.7.3)와 2층 확인 장부(17.4)도 뺀다. 금지한 변수의 목록에 들기 앞이든 뒤든 맞다.
-        expected = {*names, ATTEMPT, "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR"}
+        # 1층 번호(13.7.3), 2층 확인 장부(17.4), 가리키는 파일(13.7.5)도 뺀다. 금지한 변수의 목록에 들기 앞이든 뒤든 맞다.
+        expected = {*names, ATTEMPT, "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR", "ROBOFRAMEWORK_POLICY_POINTER"}
         assert {words[at + 1] for at, word in enumerate(words) if word == "-u"} == expected
 
 

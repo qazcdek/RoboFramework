@@ -40,6 +40,7 @@ _TARGETS = "ROBOFRAMEWORK_TARGETS_DIR"
 _MODELS = "ROBOFRAMEWORK_TARGETS_MODELS_DIR"
 _AGENTS = "ROBOFRAMEWORK_AGENTS_DIR"
 _HOLIDAYS = "ROBOFRAMEWORK_MARKET_HOLIDAYS"
+_POINTER = "ROBOFRAMEWORK_POLICY_POINTER"
 # 판정을 시작하는 때(EngineRetrain.md 5.3): 다음 달 첫 거래일 18:10. 이때까지 시작한 시도의 수를 셈에 쓴다.
 _JUDGED_AT = time(18, 10, tzinfo=ZoneInfo("Asia/Seoul"))
 
@@ -106,6 +107,7 @@ def month_sources(
         models=place(environ, _MODELS),
         agents=place(environ, _AGENTS),
         holidays=_shown(environ, _HOLIDAYS),
+        live=place(environ, _POINTER),
     )
     if is_used:
         # 틀린 설정(읽을 수 없는 연구 설정, 겹친 폴더)은 달을 세기 앞에 알린다.
@@ -133,6 +135,7 @@ class _Places:
     models: Path | None
     agents: Path | None
     holidays: Path | None
+    live: Path | None
 
 
 class _Unknown(Exception):
@@ -256,6 +259,8 @@ def _compare(
         asked = _return_sources(places, sources.paths, sources.calendar, roll_start, retrain_days)
     if not live.get("settings_id") == new.get("settings_id") == asked.settings.id:
         raise _Unknown("settings_differ", f"{_SETTINGS} is not the one that made the two targets files")
+    with _doing("reading the policy names of the targets files"):
+        policies = (_policy_folder(places, live), _policy_folder(places, new))
     with _doing(f"counting the attempts in {places.journal}"):
         count = _trial_count(places.journal, question.judged_on)  # type: ignore[arg-type]
     if not count:
@@ -266,12 +271,14 @@ def _compare(
             candidates.read_bundle(live),
             candidates.read_bundle(new),
             date.fromisoformat(f"{question.month}-01"),
+            first_policy=policies[0],
+            second_policy=policies[1],
             trial_count=count,
         )
     except _NotAnswered:
         second = sources.paths.service_targets_dir / f"{question.day.day.isoformat()}.json"
         is_full = any((file.get("full_history") or {}).get("used") == "full" for file in (live, new))
-        command = _command(places, first, second, question.month, count, rolls[1], is_full)
+        command = _command(places, first, second, question.month, count, rolls[1], is_full, policies)
         raise _Unknown("no_answer", "not compared yet; run the command", trial_count=count, command=command) from None
     except bundle_returns.ComparisonRefused as refused:
         raise _Unknown(refused.reason.value, str(refused), trial_count=count) from None
@@ -292,6 +299,23 @@ def _compare(
     )
 
 
+def _policy_folder(places: _Places, file: Mapping[str, Any]) -> Path | None:
+    """목표가 가리키는 파일의 정책(EngineRetrain.md 3.5)으로 만들어졌으면 그 정책의 폴더. 운용 시도의 정책이면 None."""
+    allocation = file.get("allocation") or {}
+    if allocation.get("source") != "deployed":
+        return None
+    name = allocation["deployed"]["policy"]
+    if places.live is None:
+        raise _Unknown("not_set", f"{_POINTER} is not set, so the folder of the retrained policy is not known")
+    if not isinstance(name, str) or not name or name != Path(name).name or name == "..":
+        raise _Unknown("unknown", "the targets file does not name a policy folder")
+    folder = places.live / "policies" / name
+    if not folder.is_dir():
+        # 가리키는 파일의 폴더는 지금 것과 바로 앞 것만 남는다.
+        raise _Unknown("policy_gone", f"{folder} is not there")
+    return folder
+
+
 def _trial_count(journal: Path, judged_on: date) -> int:
     """판정을 시작할 때까지 시작한 시도의 수. 시도는 지우지 않으므로 언제 세어도 같다."""
     from roboframework.experiments.journal import ExperimentJournal
@@ -301,7 +325,8 @@ def _trial_count(journal: Path, judged_on: date) -> int:
 
 
 def _command(
-    places: _Places, first: Path, second: Path, month: str, count: int, roll: tuple[Any, ...], is_full: bool
+    places: _Places, first: Path, second: Path, month: str, count: int, roll: tuple[Any, ...], is_full: bool,
+    policies: tuple[Path | None, Path | None],
 ) -> str:
     """사람이 한 번 돌릴 명령. 모르는 자리는 `<이름>`으로 남긴다."""
     given: list[tuple[str, object]] = [
@@ -321,6 +346,7 @@ def _command(
     ]
     if places.models is not None:
         given.append(("--models-dir", places.models))
+    given += [(name, folder) for name, folder in zip(("--first-policy", "--second-policy"), policies, strict=True) if folder]
     if is_full:
         given.append(("--confirmation-dir", places.ledgers["prediction_confirmations"] or "<1층 확인 장부 폴더>"))
         given.append(("--holdout-dir", places.ledgers["locked_tests"] or "<홀드아웃 장부 폴더>"))

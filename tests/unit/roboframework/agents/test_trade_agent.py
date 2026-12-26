@@ -322,11 +322,14 @@ def test_gate_folder_is_never_passed_to_children() -> None:
     @doc: knowledge/semantic/design/EngineAgents.md#1810-운용-에이전트의-시험
     """
     environ = {"PATH": "/bin", TRADE_GATE_DIR_ENV: "/ledgers", "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR": "/names",
-               "ROBOFRAMEWORK_AGENTS_DIR": "/agents"}
+               "ROBOFRAMEWORK_RETRAIN_DIR": "/retrain", "ROBOFRAMEWORK_RETRAIN_SWAP": "off", "ROBOFRAMEWORK_AGENTS_DIR": "/agents"}
     for agent in ("execute",):
         child = child_environment(agent, environ)
-        assert TRADE_GATE_DIR_ENV not in child and "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR" not in child
-    assert set(TRUSTED_ONLY_ENV) == {TRADE_GATE_DIR_ENV, "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR"}
+        assert not set(TRUSTED_ONLY_ENV) & set(child)
+    assert set(TRUSTED_ONLY_ENV) == {
+        TRADE_GATE_DIR_ENV, "ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR", "ROBOFRAMEWORK_RETRAIN_DIR", "ROBOFRAMEWORK_RETRAIN_SWAP"}
+    with pytest.raises(AgentRefused, match="ROBOFRAMEWORK_POLICY_POINTER"):
+        child_environment("execute", {**environ, "ROBOFRAMEWORK_POLICY_POINTER": "/live"})
 
 
 def test_task_is_paid_only_and_writes_allocation_proposals(paths: AgentPaths) -> None:
