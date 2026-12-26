@@ -331,3 +331,22 @@ def test_stored_bar_error_is_not_blamed_on_the_journal(stored: dict, monkeypatch
                     clock=lambda: datetime(2027, 1, 2, tzinfo=UTC))
         err = capsys.readouterr().err
         assert code == 1 and f"stopped: {type(error).__name__}" in err and "JournalError" not in err
+
+
+def test_compare_command_stops_on_broken_run_days_and_calendar_ends(stored: dict,
+                                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    """회차 날짜가 깨진 기록은 `--date`로 불러도 1로 멈추고, 날짜 셈의 끝(0001-01-01, 9999-12-31)은 2다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
+    """
+    def run(*argv: str) -> int:
+        return main(list(argv), environ=stored["env"], clock=lambda: datetime(2027, 1, 2, tzinfo=UTC),
+                    broker_factory=lambda paths, market: None)
+
+    assert run("compare", "--date", "0001-01-01") == 2
+    assert run("compare", "--date", "9999-12-31") == 2
+    good = stored["journal"].read_text(encoding="utf-8")
+    broken = json.dumps({"type": "run_started", "at": "2026-12-30T09:00:00+09:00", "run": "x", "day": "2026-99-01"})
+    stored["journal"].write_text(good + broken + "\n", encoding="utf-8")
+    assert run("compare", "--date", "2026-12-28") == 1
+    capsys.readouterr()

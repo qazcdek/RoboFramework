@@ -6,7 +6,17 @@ import { pathToFileURL } from "node:url";
 
 import { app, BrowserWindow, ipcMain, shell } from "electron";
 
-import type { AgentSource, AuthSource, AutoTradingSource, DashboardSource, DockerCleanupSource, KeySource, LauncherSource, ModelSource } from "./contract.js";
+import type {
+  AgentSource,
+  AuthSource,
+  AutoTradingSource,
+  DashboardSource,
+  DockerCleanupSource,
+  FillCompareSource,
+  KeySource,
+  LauncherSource,
+  ModelSource,
+} from "./contract.js";
 import {
   isAppPage,
   registerAgentHandlers,
@@ -14,6 +24,7 @@ import {
   registerAutoTradingHandlers,
   registerDockerCleanupHandlers,
   registerDashboardHandlers,
+  registerFillCompareHandlers,
   registerKeyHandlers,
   registerLaunchHandlers,
   registerModelHandlers,
@@ -35,6 +46,8 @@ export interface StartOptions {
   dockerCleanup?: DockerCleanupSource;
   // 에이전트의 전략 카드와 멈춤(4.12). 주면 그 채널 일곱을 등록한다(링크는 shell.openExternal).
   agents?: AgentSource;
+  // 모의 체결과 백테스트의 견줌(4.14). 주면 그 채널 둘을 등록한다.
+  fillCompare?: FillCompareSource;
   // 엔진 띄우기와 시작 화면(4.9). 주면 준비되었을 때 엔진을 띄우고 끝낼 때 끈다.
   launcher?: LauncherSource & { stop?: () => void };
   screenshotPath?: string;
@@ -160,6 +173,9 @@ export function startApp(indexHtmlPath: string, options: StartOptions = {}): voi
     }
     if (options.agents !== undefined) {
       registerAgentHandlers(ipcMain, options.agents, pathToFileURL(indexHtmlPath).href, (url) => shell.openExternal(url));
+    }
+    if (options.fillCompare !== undefined) {
+      registerFillCompareHandlers(ipcMain, options.fillCompare, pathToFileURL(indexHtmlPath).href);
     }
     if (options.launcher !== undefined) {
       registerLaunchHandlers(ipcMain, options.launcher, pathToFileURL(indexHtmlPath).href);

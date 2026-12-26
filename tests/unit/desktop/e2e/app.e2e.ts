@@ -49,6 +49,8 @@ const BRIDGE = [
   "stopAgents",
   "resumeAgents",
   "openAgentLink",
+  "loadFillDay",
+  "loadFillMonth",
 ];
 
 function sleep(ms: number): Promise<void> {
@@ -285,7 +287,7 @@ describe("진짜 Electron", () => {
     expect(await page.eval<boolean>("Object.values(window.roboframework).every((value) => typeof value === 'function')")).toBe(true);
     expect(await page.eval<string>("typeof window.require + ' ' + typeof window.process")).toBe("undefined undefined");
     const menus = await page.eval<string[]>("[...document.querySelectorAll('[data-test^=menu-]')].map((node) => node.dataset.test)");
-    expect(menus).toEqual(["menu-account", "menu-auth", "menu-keys", "menu-models", "menu-agents", "menu-cleanup", "menu-setup"]);
+    expect(menus).toEqual(["menu-account", "menu-auth", "menu-keys", "menu-models", "menu-fills", "menu-agents", "menu-cleanup", "menu-setup"]);
     for (const menu of menus) {
       await click(page, menu);
       await until(() => page.eval<boolean>(`document.querySelector('[data-test="${menu}"]').getAttribute('aria-current') === 'page'`), 5000, menu);
@@ -391,6 +393,12 @@ describe("진짜 Electron", () => {
     expect(result).toContain("보류했다");
     const journal = await page.eval<{ data: { decision?: { choice?: string } | null } | null }>(`window.roboframework.showAgentCard("${CARD_ID}")`);
     expect(journal.data?.decision?.choice).toBe("hold");
+    // 체결 견줌: 시험의 엔진은 데이터 폴더가 없어 설정 없음으로 답하고(경로가 없는 옛 엔진이면 아직 없는 기능), 예시 띠는 없다(4.14).
+    await click(page, "menu-fills");
+    const fills = await until(() => page.eval<string | null>("document.querySelector('[data-test=fills-day-failure]')?.textContent ?? null"), 15000, "체결 견줌");
+    expect(["엔진의 데이터 폴더 설정이 없어 견줄 수 없다.", "아직 없는 기능이다. 엔진이 체결 견줌을 아직 주지 않는다."]).toContain(fills);
+    expect(await page.eval<boolean>("!!document.querySelector('[data-test=fills-sample]')")).toBe(false);
+    expect(await page.eval<string>("document.querySelector('[data-test=fills-mock-note]').textContent")).toContain("모의투자 서버의 체결은");
     expect(page.errors).toEqual([]);
     // 앱을 닫으면 앱이 띄운 엔진도 끝나고 토큰 파일이 지워진다.
     await page.eval<void>("window.close()");

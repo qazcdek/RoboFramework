@@ -13,6 +13,7 @@
 - M4-T6이 **자동 투자 켜기·끄기**를 더한다. 계좌 화면에서 자동 투자의 상태(켜짐, 꺼짐, 모름)와 바꾼 시각·곳·까닭을 보이고, 확인을 거쳐 끄고 켠다([엔진 API 2.19](EngineApi.md#219-get-v1auto-trading)·[2.20](EngineApi.md#220-put-v1auto-trading)의 `GET`·`PUT /v1/auto-trading`, [4.10](#410-자동-투자), [5.9](#59-자동-투자-칸)). 긴급 정지와는 다른 것이다. 끄면 다음 회차부터 새 주문만 쉬고, 실계좌에서는 켜지 않는다(엔진이 거부한다).
 - M4-T8이 **Docker 정리 화면**을 더한다. 쓰지 않는 RoboFramework 이미지(와 켰을 때만 오래된 빌드 캐시)를 정리하는 도구의 상태를 보고, 켜고 끄고, 주기를 바꾸고, 미리 보고, 지금 정리한다([엔진 API 2.21~2.25](EngineApi.md#221-get-v1docker-cleanup), [4.11](#411-docker-정리), [5.10](#510-docker-정리-화면)). 앱은 docker를 부르지 않고 엔진 API만 부른다.
 - M5-T3이 **전략 카드 화면**을 더한다. 에이전트가 모은 전략 카드의 목록과 카드마다의 일지, 에이전트의 상태와 쓴 돈을 보고, 카드를 거절·보류·허락하고, 에이전트를 모두 멈추고 다시 돌린다([엔진 API 2.26·2.27](EngineApi.md#226-에이전트), [4.12](#412-에이전트), [5.11](#511-전략-카드-화면)). 에이전트는 늘 자동으로 돌고, 사람은 언제든 기록을 보고 손댄다(S69).
+- M4-T5가 **체결 견줌 화면**을 더한다. 모의 매매의 실제 체결이 백테스트의 체결 가정과 얼마나 다른지 하루와 한 달로 **읽기만** 한다([EngineTrading.md 9.11](EngineTrading.md#911-모의-체결과-백테스트의-견줌)의 문서 모양, 엔진 API의 경로 이름을 제안하고 engine이 그 이름으로 더하는 중, [4.14](#414-체결-견줌), [5.12](#512-체결-견줌-화면)).
 - 화면은 보기, 긴급 정지, 자동 투자 켜기·끄기, Docker 정리, 회원 계정, 키 관리, 모델 보기, 준비 확인, 전략 카드의 결정과 에이전트 멈춤만 한다. 주문, 승인, 정지 해제는 하지 않는다(엔진 API에 그 길이 없다).
 
 ## 2. 폴더 구조
@@ -116,7 +117,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
   - [isAppPage](../../../src/desktop/main/ipc.ts#isAppPage)`(url, appUrl)`: 둘 다 `file:`이고, 쿼리와 `#` 뒤를 뗀 두 주소를 `fileURLToPath`로 파일 경로로 바꾸어 같을 때만 참이다. 주소 글 그대로 견주지 않는다. 설치 경로에 `~`, `[`, `]`, `^`, `|`, 빈칸, 한글이 있으면 `pathToFileURL`과 Chromium이 글자를 다르게 이스케이프해서, 글로 견주면 앱이 자기 화면의 IPC를 모두 거절하기 때문이다. `file:`로 시작한다고 받지 않는다. 같은 컴퓨터의 다른 HTML 파일이 정지를 부를 수 있기 때문이다. 프레임이 없으면 거절한다.
   - 정지 까닭은 글이 아니거나 200자를 넘으면 엔진을 부르지 않고 `not_stopped`로 답한다.
   - `source`가 예외를 내면 잡는다. 읽기는 `bad_response` 실패로, 정지는 `maybe`("정지되지 않았을 수 있다")로 바꾼다(화면에 예외 글이 그대로 가지 않게).
-- [preload.cts](../../../src/desktop/main/preload.cts): `contextBridge.exposeInMainWorld("roboframework", {loadDashboard, stopTrading, loadSession, signIn, signUp, signOut, loadKeys, setKey, deleteKey, loadCurrentModels, listAttempts, showAttempt, engineStatus, startEngine, recheckEngine, checkSetup, loadAutoTrading, setAutoTrading, loadDockerCleanup, previewDockerCleanup, setDockerCleanup, runDockerCleanup})`. 함수들은 `ipcRenderer.invoke`로 위 채널, 회원 계정의 채널(4.6), 키 관리의 채널(4.7), 모델 관리의 채널(4.8), 시작 화면의 채널(4.9), 자동 투자의 채널(4.10), Docker 정리의 채널(4.11)만 부른다. 샌드박스 preload는 CommonJS여야 하므로 `.cts`로 써서 `out/desktop/main/preload.cjs`로 컴파일한다. 다른 파일을 가져올 수 없으므로 채널 이름을 글로 적고, 테스트가 `CHANNELS`와 같은지 본다.
+- [preload.cts](../../../src/desktop/main/preload.cts): `contextBridge.exposeInMainWorld("roboframework", {loadDashboard, stopTrading, loadSession, signIn, signUp, signOut, loadKeys, setKey, deleteKey, loadCurrentModels, listAttempts, showAttempt, engineStatus, startEngine, recheckEngine, checkSetup, loadAutoTrading, setAutoTrading, loadDockerCleanup, previewDockerCleanup, setDockerCleanup, runDockerCleanup, loadAgentStatus, listAgentCards, showAgentCard, decideAgentCard, stopAgents, resumeAgents, openAgentLink, loadFillDay, loadFillMonth})`. 함수들은 `ipcRenderer.invoke`로 위 채널, 회원 계정의 채널(4.6), 키 관리의 채널(4.7), 모델 관리의 채널(4.8), 시작 화면의 채널(4.9), 자동 투자의 채널(4.10), Docker 정리의 채널(4.11), 에이전트의 채널(4.12), 체결 견줌의 채널(4.14)만 부른다. 샌드박스 preload는 CommonJS여야 하므로 `.cts`로 써서 `out/desktop/main/preload.cjs`로 컴파일한다. 다른 파일을 가져올 수 없으므로 채널 이름을 글로 적고, 테스트가 `CHANNELS`와 같은지 본다.
 - [captureWindow](../../../src/desktop/main/app.ts#captureWindow)`(window, path, delayMs=1500)`: 화면이 자료를 그릴 때까지 기다린 뒤 `webContents.capturePage()`로 PNG를 `path`에 쓴다. 쓰지 못하면 표준 오류에 까닭을 쓰고 종료 코드 1로 끝낸다.
 
 ### 4.6 회원 계정
@@ -251,6 +252,30 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 - **사용자가 쓰는 길에서는 샌드박스를 끄지 않는다.** `--no-sandbox`는 진짜 Electron 시험([7](#7-테스트)의 끝에서 끝 시험)에만 쓴다. 앱의 띄우는 명령과 `package.json`의 `start` 스크립트에는 넣지 않는다.
 
+### 4.14 체결 견줌
+
+모의 계좌의 실제 체결과 백테스트의 체결 가정을 견준 값([EngineTrading.md 9.11](EngineTrading.md#911-모의-체결과-백테스트의-견줌))을 읽는 쪽이다(M4-T5). 읽기만 한다. 다른 화면(4.2~4.12)과 따로 두어 그 동작을 바꾸지 않는다.
+
+- **엔진 API의 경로**: [EngineApi.md 2.28](EngineApi.md#228-체결-견줌)·[2.29](EngineApi.md#229-체결-견줌-오류)(engine이 더하는 중. 이름은 이 절이 제안한 그대로다). 그 경로가 없는 옛 엔진은 404 `not_found`로 답하므로 화면은 "아직 없는 기능"이라고 보인다. 엔진이 갖출 때까지 화면은 예시 자료로 본다.
+  - `GET /v1/fill-compare/day?date=YYYY-MM-DD`: 그날의 하루 문서. `date`가 없으면 엔진이 회차가 있는 가장 늦은 날을 고른다(회차가 하나도 없으면 오늘의 `no_run` 문서).
+  - `GET /v1/fill-compare/month?month=YYYY-MM`: 그달의 문서. `month`가 없으면 한국 시각의 이번 달이다.
+  - 답은 명령 `compare --date`·`compare --month`의 출력 그대로다. 하루는 `{"format": "roboframework.fill-compare", "format_version": 1, "day", "missing", "rows"}`이고, 한 달은 `{"month", "days": [하루 문서…], "summary"}`(그달에 회차가 없으면 `"summary": null, "missing": "no_run"`)이다. `summary`는 `{"format": "roboframework.fill-calibration", "format_version", "first_day", "last_day", "slippage", "excess_over_triangular", "quantile", "shortfall", "quantile_spread", "statuses", "no_fills_days", "verdict", "recommend", "reasons", "missing_days"}`이고 값 넷은 `{mean, error, orders, days}`다.
+  - 줄마다 종목 이름 `name`(4.2의 다른 줄과 같이, 모르면 `null`). 없으면 화면은 코드만 적는다.
+  - 오류의 `code`(2.29): `bad_request`(틀린 날짜·달), `fill_compare_unreadable`(주문 기록이 깨짐), `daily_bars_unreadable`(저장된 일봉을 읽지 못함), `fill_compare_failed`(견주는 자식 프로세스가 결과 없이 끝남), `not_configured`(데이터 폴더의 설정이 없음), `shutting_down`(엔진이 꺼지는 중), `fill_compare_timeout`(30초가 넘음).
+- 타입([contract.ts](../../../src/desktop/main/contract.ts)): [FillCompareRow](../../../src/desktop/main/contract.ts#FillCompareRow)(9.11의 `CompareRow` 칸 그대로와 `name`. 가격과 비용은 글, `slippage`·`model_slippage`·`range_position`·`quantile`은 수, 모르면 `null`), [FillCompareDay](../../../src/desktop/main/contract.ts#FillCompareDay), [FillEstimate](../../../src/desktop/main/contract.ts#FillEstimate), [FillCompareSummary](../../../src/desktop/main/contract.ts#FillCompareSummary), [FillCompareMonth](../../../src/desktop/main/contract.ts#FillCompareMonth), [FillCompareResult](../../../src/desktop/main/contract.ts#FillCompareResult)`{source, data, failure}`. `source`는 `"engine"`, `"sample"`, `"app"`(엔진을 부르기 전에 IPC나 화면이 낸 실패)이고, `failure`는 `{code, message}`(`code`는 엔진의 `code`, 연결 실패의 [LoadFailureKind](../../../src/desktop/main/contract.ts#LoadFailureKind), 3.2 모양이 아닌 HTTP 오류는 `http_<상태>`, 200인데 모양이 틀리면 `bad_response`)다.
+- [FillCompareSource](../../../src/desktop/main/contract.ts#FillCompareSource): `loadFillDay(day: string | null)`, `loadFillMonth(month: string | null)`. 채널은 [FILL_COMPARE_CHANNELS](../../../src/desktop/main/contract.ts#FILL_COMPARE_CHANNELS)(`fill-compare:day`, `fill-compare:month`)다.
+- 엔진 쪽([createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)): 두 경로를 토큰과 함께 부른다. 제한 시간은 엔진의 30초보다 긴 40초다(`deps.fillCompareTimeoutMs`). 200이면 모양을 본다([fillCompareDay](../../../src/desktop/main/engine.ts#fillCompareDay), [fillCompareMonth](../../../src/desktop/main/engine.ts#fillCompareMonth), [fillSummaryShape](../../../src/desktop/main/engine.ts#fillSummaryShape)): 하루는 `format`이 `roboframework.fill-compare`이고 `day`가 글, `rows`가 배열, `missing`이 글이나 `null`이어야 한다. 줄 가운데 `symbol`이 글이 아닌 것은 빼고 뺀 수를 `skipped`에 담는다. 남은 줄의 글 칸(`day`, `client_order_id`, `name`, `side`, `status`, `reason`, 가격과 비용의 글, `missing`)이 글이나 `null`이 아니면 화면이 틀린 글을 보이지 않게 답 전체를 읽지 않는다. 한 달은 `month`가 글, `days`가 배열(모두 하루 문서), `missing`이 글이나 `null`, `summary`가 `null`이거나 모양이 맞는 객체여야 한다(`reasons`·`recommend`는 글의 배열, `verdict`·`first_day`·`last_day`는 글, `missing_days`는 글의 사전, `statuses`는 수의 사전, 값 넷은 객체. 없거나 `null`은 됨). 틀리면 `bad_response`다. 모르는 `format_version`은 읽되 화면이 알린다(5.12). 다시 보내지 않는다.
+- IPC([registerFillCompareHandlers](../../../src/desktop/main/ipc.ts#registerFillCompareHandlers)`(ipcMain, source, appUrl)`): 두 채널을 등록하고 앱의 화면 주소에서 온 요청만 받는다. 날짜는 `null`이거나 있는 날의 `YYYY-MM-DD`([isFillDay](../../../src/desktop/main/ipc.ts#isFillDay)), 달은 `null`이거나 `YYYY-MM`(01~12, [isFillMonth](../../../src/desktop/main/ipc.ts#isFillMonth))이어야 하고, 아니면 엔진을 부르지 않고 `bad_request`로 답한다. 예외는 잡아 `bad_response`로 바꾼다.
+- [startApp](../../../src/desktop/main/app.ts#startApp)은 `StartOptions.fillCompare`가 있으면 두 채널도 등록한다. `main.ts`는 계좌 화면과 같은 쪽을 준다. preload는 `loadFillDay`, `loadFillMonth`를 내놓는다.
+- 예시 자료([sampleFillCompare](../../../src/desktop/main/sampleFillCompare.ts#sampleFillCompare)`(scene)`): 주소의 `&fills=<장면>`으로 고른다([SAMPLE_FILL_SCENES](../../../src/desktop/main/sampleFillCompare.ts#SAMPLE_FILL_SCENES)). 없거나 모르는 값이면 `mixed`다. 고른 날과 달을 그대로 문서의 날과 달로 쓰고, 날을 주지 않으면 2026-12-28, 달을 주지 않으면 2026-12다.
+  - `mixed`: 하루는 줄 아홉([sampleFillRows](../../../src/desktop/main/sampleFillCompare.ts#sampleFillRows), 체결 매수, 시가보다 싸게 판 매도, 시가와 같은 값의 일부 체결, 상한가로 잠긴 매수, 체결 기록 없음, 위험 관리가 막음, 앞 주문의 실패로 내지 않음, 주문 실패, 그날 일봉이 없는 종목. 둘은 이름 없이 코드만). 한 달은 7일, 체결된 주문 23개라 아직 판단하기에 모자라고, 회차가 없거나 일봉이 없거나 체결 기록이 없는 날이 섞였다.
+  - `enough`: 한 달이 18일, 체결된 주문 260개이고 실제가 백테스트보다 나빠 바꾸기를 권한다.
+  - `norun`, `nobars`, `nofills`: 하루가 그 까닭으로 비었다(`norun`은 한 달도 `missing: no_run`).
+  - `empty`: 회차는 있었지만 주문이 없던 날(줄 0개)과, 체결된 주문이 없어 값이 모두 `null`인 달.
+  - `pending`: 저녁 일봉 수집 전(12-28 저녁): 하루는 `no_bars`, 한 달은 그날이 `no_bars`라 값이 모두 `null`인 달.
+  - `absent`: 진짜 엔진이 경로를 모르는 때(`not_found`).
+  - `down`: 엔진에 닿지 못함(`unreachable`).
+
 ## 5. 화면
 
 - `src/desktop/renderer/index.html`: 화면의 HTML. `#app` 요소와 진입 스크립트 `main.ts`를 둔다.
@@ -258,6 +283,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - [SetupPanel.vue](../../../src/desktop/renderer/SetupPanel.vue)와 [EngineBanner.vue](../../../src/desktop/renderer/EngineBanner.vue): 시작 화면과 엔진 알림([5.8](#58-시작-화면)). 글은 [setup.ts](../../../src/desktop/renderer/setup.ts)가 정한다.
 - [DockerCleanupPanel.vue](../../../src/desktop/renderer/DockerCleanupPanel.vue): Docker 정리 화면([5.10](#510-docker-정리-화면)). 글은 [dockerCleanup.ts](../../../src/desktop/renderer/dockerCleanup.ts)가 정한다.
 - [AutoTradingPanel.vue](../../../src/desktop/renderer/AutoTradingPanel.vue): 계좌 화면의 자동 투자 칸([5.9](#59-자동-투자-칸)). 글은 [autoTrading.ts](../../../src/desktop/renderer/autoTrading.ts)가 정한다.
+- [FillComparePanel.vue](../../../src/desktop/renderer/FillComparePanel.vue): 체결 견줌 화면([5.12](#512-체결-견줌-화면)). 글과 셈은 [fillCompare.ts](../../../src/desktop/renderer/fillCompare.ts)가 정한다.
 - [ModelsPanel.vue](../../../src/desktop/renderer/ModelsPanel.vue): 모델 관리 화면([5.7](#57-모델-관리-화면)). 글과 셈은 [models.ts](../../../src/desktop/renderer/models.ts)가 정한다.
 - [KeysPanel.vue](../../../src/desktop/renderer/KeysPanel.vue): 키 관리 화면([5.5](#55-키-관리-화면)). 묶음과 글은 [keys.ts](../../../src/desktop/renderer/keys.ts)가 정한다.
 - [AuthPanel.vue](../../../src/desktop/renderer/AuthPanel.vue): 회원 계정 칸([5.4](#54-회원-계정-화면)). 글은 [auth.ts](../../../src/desktop/renderer/auth.ts)가 정한다.
@@ -410,12 +436,12 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 
 ### 5.6 메뉴
 
-[App.vue](../../../src/desktop/renderer/App.vue)의 위에 붙은 칸(계좌 띠와 긴급 정지 확인 칸) 바로 아래에 메뉴 `계좌`, `회원 계정`, `키`, `모델`, `전략 카드`, `Docker 정리`, `시작`을 탭 모양으로 둔다. 회원 계정, 키, 모델, 전략 카드, Docker 정리, 시작은 자료를 주는 쪽이 그 함수를 가질 때만 있고([pickModels](../../../src/desktop/renderer/bridge.ts#pickModels) 등), 메뉴가 하나뿐이면 메뉴를 그리지 않는다. 처음은 `계좌`이고, 엔진이 `failed`나 `exited`로 처음 읽히면 한 번만 `시작`으로 옮긴다. 주소에 `#auth`, `#keys`, `#models`, `#agents`, `#cleanup`, `#setup`이 있으면 그 화면으로 시작한다(그림 남기기용, 예: `index.html?sample=1#keys`).
+[App.vue](../../../src/desktop/renderer/App.vue)의 위에 붙은 칸(계좌 띠와 긴급 정지 확인 칸) 바로 아래에 메뉴 `계좌`, `회원 계정`, `키`, `모델`, `체결 견줌`, `전략 카드`, `Docker 정리`, `시작`을 탭 모양으로 둔다. 회원 계정, 키, 모델, 체결 견줌, 전략 카드, Docker 정리, 시작은 자료를 주는 쪽이 그 함수를 가질 때만 있고([pickModels](../../../src/desktop/renderer/bridge.ts#pickModels) 등), 메뉴가 하나뿐이면 메뉴를 그리지 않는다. 처음은 `계좌`이고, 엔진이 `failed`나 `exited`로 처음 읽히면 한 번만 `시작`으로 옮긴다. 주소에 `#auth`, `#keys`, `#models`, `#fills`, `#agents`, `#cleanup`, `#setup`이 있으면 그 화면으로 시작한다(그림 남기기용, 예: `index.html?sample=1#keys`).
 
 - 계좌 띠(모의·실전 표시), 읽은 시각, 새로 고침, **긴급 정지 단추와 확인 칸, 정지 결과**는 메뉴 위의 붙은 칸에 있어 어느 화면에서나 보이고 쓸 수 있다. 연결 실패 알림도 화면과 상관없이 보인다.
 - 같은 오류 글은 한 번만 보인다(M5-T7, [repeatedFailure](../../../src/desktop/renderer/dashboard.ts#repeatedFailure)). 엔진에 닿지 못하면 위의 연결 실패 알림과 모델·전략 카드·Docker 정리 화면의 칸이 모두 같은 글을 내던 것을, 알림만 그 글을 쓰고 칸들은 "위와 같은 까닭으로 읽지 못했다."로 쓴다. 한 화면 안의 두 칸(모델 화면의 지금 모델과 시도 목록, 전략 카드 화면의 상태와 카드 목록)도 같다.
 - 계좌 자료는 어느 화면에 있든 30초마다 읽는다. 긴급 정지 표시가 늘 지금 상태이게 하기 위해서다.
-- 모델 화면은 메뉴로 열 때마다 새로 그리고 상태를 다시 읽는다(바꾸는 단추가 없어 잃을 결과가 없다).
+- 모델 화면은 메뉴로 열 때마다 새로 그리고 상태를 다시 읽는다(바꾸는 단추가 없어 잃을 결과가 없다). 체결 견줌 화면(5.12)도 같다.
 - 계좌 화면의 자동 투자 칸(5.9)은 한 번 그린 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다. 켜기·끄기 요청 중에 다른 화면으로 옮겨도 결과 줄이 남게 하기 위해서다. 숨겨진 동안에는 계좌 자료를 새로 읽어도 자동 투자를 다시 읽지 않고(쓸데없는 주기 읽기를 하지 않는다), 다시 보일 때 한 번 읽는다(요청 중이면 끝난 뒤에 읽는다). 나머지 계좌 화면(요약 칸, 그래프, 표)은 예전처럼 보일 때만 그린다.
 - 회원 계정 화면(5.4)도 한 번 연 뒤로 지우지 않고 숨기기만 한다. 로그인·가입·로그아웃 요청 중에 옮겨도 결과 줄이 남게 하기 위해서다. 다시 보일 때 로그인 상태를 다시 읽는다(요청 중이면 끝난 뒤에 읽는다). **화면을 떠나면 비밀번호 칸을 비운다.** 숨은 화면에 비밀번호가 남지 않게 하기 위해서다(보낼 때는 이미 비웠다). 이메일과 결과 줄은 남긴다. 이 화면은 주기로 읽지 않는다.
 - Docker 정리 화면은 키 화면처럼 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다. 설정 바꾸기가 6분까지 걸려, 그 사이 다른 화면으로 옮겼다 와도 결과 줄과 붉은 띠가 남게 하기 위해서다. 다시 보일 때 상태를 다시 읽는다(요청 중이면 끝난 뒤에 읽는다). 숨겨진 동안에도 도는 정리의 다시 읽기는 계속된다.
@@ -684,6 +710,75 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | 앱의 실패(닿지 못함, 시간 초과, 토큰 거절, 읽을 수 없는 답, 설정 없음) | 주 프로세스가 준 글(4.2) |
 | 그 밖의 엔진 `code` | 엔진이 요청을 처리하지 못했다. |
 
+### 5.12 체결 견줌 화면
+
+메뉴의 `체결 견줌`([FillComparePanel.vue](../../../src/desktop/renderer/FillComparePanel.vue))이다. 자료를 주는 쪽이 함수 둘을 가질 때만 있다([pickFillCompare](../../../src/desktop/renderer/bridge.ts#pickFillCompare)). 글과 셈은 [fillCompare.ts](../../../src/desktop/renderer/fillCompare.ts)에 있다. 모의 매매에서 실제로 체결된 값이 백테스트가 가정한 체결과 얼마나 다른지를 하루와 한 달로 본다. 사용자는 개발자가 아니다. 쉬운 우리말로 쓰고, 영어 이름과 주문 ID, 엔진의 영어 한 줄 말은 "자세히 보기"(접힌 칸)에만 둔다. **읽기만 한다.** 무엇을 바꾸는 단추는 없다. 날짜와 달의 입력은 볼 것을 고르는 데만 쓴다(바꾸면 그것을 읽는다).
+
+**위의 칸.**
+
+- 제목 "체결 견줌"과 설명 한 줄([FILL_INTRO](../../../src/desktop/renderer/fillCompare.ts#FILL_INTRO)): "백테스트는 주문이 그날 시가 근처(저가와 고가 사이)에서 체결된다고 가정한다. 모의 매매의 실제 체결이 이 가정과 얼마나 다른지 본다."
+- **늘 보이는 한 줄**([MOCK_SERVER_NOTE](../../../src/desktop/renderer/fillCompare.ts#MOCK_SERVER_NOTE)): "모의투자 서버의 체결은 실제 시장과 다를 수 있다. 우리 주문이 실제 호가를 먹지 않아 시장 충격과 줄 서기가 없고, 체결되지 않는 비율도 실제와 다를 수 있다." 자료를 읽지 못해도 보인다.
+- 하루나 한 달의 답이 예시 자료(`source: "sample"`)면 제목 옆에 `예시 자료` 띠를 붙인다.
+
+**읽지 못함**([fillFailureText](../../../src/desktop/renderer/fillCompare.ts#fillFailureText)). 하루와 한 달 칸에 따로 보인다. 같은 글이 위의 연결 실패 알림이나 하루 칸에 있으면 "위와 같은 까닭으로 읽지 못했다."다(5.6).
+
+- `not_found`, `http_404`, `method_not_allowed`: **"아직 없는 기능이다. 엔진이 체결 견줌을 아직 주지 않는다."**(주황이 아니라 회색. 고장이 아니다. 하루와 한 달 칸 모두에 그대로 쓴다.)
+- `bad_request`: "날짜나 달의 모양이 틀렸다." `fill_compare_unreadable`: "주문 기록을 읽지 못해 견줄 수 없다." `daily_bars_unreadable`: "저장된 일봉을 읽지 못해 견줄 수 없다." `fill_compare_timeout`: "엔진이 30초 안에 견줌을 마치지 못했다." `fill_compare_failed`: "엔진이 견줌을 마치지 못했다." `shutting_down`: "엔진이 꺼지는 중이다." `not_configured`: "엔진의 데이터 폴더 설정이 없어 견줄 수 없다."
+- 연결 실패: `unreachable` "엔진에 닿지 못했다.", `timeout` "엔진이 제때 답하지 않았다.", `unauthorized` "엔진이 토큰을 받지 않았다.", `bad_response` "엔진의 답을 읽을 수 없다." 모르는 `code`는 "체결 견줌을 읽지 못했다(<code>)."
+
+**하루**([dayView](../../../src/desktop/renderer/fillCompare.ts#dayView)). 날짜 입력(처음은 비움 = 엔진이 고른 날)과 "2026년 12월 28일" 제목.
+
+- 비운 날은 줄 대신 까닭을 보인다([DAY_MISSING](../../../src/desktop/renderer/fillCompare.ts#DAY_MISSING)). 이것은 "0"이 아니라 "자료 없음"이다.
+  - `no_run`: "그날은 매매 회차가 없었다(주말, 휴장일, 자동 투자를 돌리지 않은 날). 견줄 것이 없다."
+  - `no_bars`: "그날의 일봉이 아직 없어 견줄 수 없다. 저녁 일봉 수집이 끝난 뒤 다시 본다."
+  - `no_fills`: "그날 낸 주문의 체결 기록이 아직 없어 견줄 수 없다. 체결 확인을 돌린 뒤 다시 본다(모두 체결되지 않은 날과는 아직 가리지 못한다)."
+  - 모르는 까닭: "그날은 견줄 수 없다(<까닭>)."
+- 회차는 있었는데 줄이 0개면: "그날 회차는 돌았지만 낸 주문이 없었다." 자료 없음과 다르다.
+- 한 줄 셈([dayCounts](../../../src/desktop/renderer/fillCompare.ts#dayCounts)): "주문 9개: 체결 3, 일부 체결 1, 체결 안 됨 2, 위험 관리가 막음 1, 내지 않음 1, 주문 실패 1". 0인 상태는 뺀다.
+- 표의 줄마다([rowView](../../../src/desktop/renderer/fillCompare.ts#rowView)):
+  - 종목: "삼성전자(005930)", 이름이 없으면 "005930"([fillStockLabel](../../../src/desktop/renderer/fillCompare.ts#fillStockLabel)).
+  - 주문: "매수 10주", "매도 3주"(모르는 쪽은 "주문 10주").
+  - 상태([FILL_STATUS_LABELS](../../../src/desktop/renderer/fillCompare.ts#FILL_STATUS_LABELS)): `filled` 체결, `partial` "일부 체결(2/5주)", `unfilled` 체결 안 됨, `rejected` 위험 관리가 막음, `not_placed` 내지 않음, `place_failed` 주문 실패, 모르는 상태는 "알 수 없는 상태".
+  - 시가, 체결가(평균): 원으로. 체결이 없으면 체결가는 "체결 없음", 그 종목의 그날 일봉이 없으면(`missing: no_bar`) 시가는 "일봉 없음"이다. 둘 다 0원과 다르다.
+  - 시가와의 차이([priceGap](../../../src/desktop/renderer/fillCompare.ts#priceGap)): 체결가 − 시가를 원과 %로. 사는 주문이면 "시가보다 300원(0.42%) 비싸게 삼", "시가보다 … 싸게 삼", 파는 주문이면 "… 비싸게 팖", "… 싸게 팖", 같으면 "시가와 같음(0원, 0.00%)". 옆에 쪽을 붙인다: 사는데 비싸거나 파는데 싸면 **나쁨**(주황), 반대면 좋음을 붙인다(같으면 앞의 글로 충분해 붙이지 않는다). 9.11의 `slippage`와 같은 쪽이다(양수가 나쁨). 체결가나 시가가 없으면 차이는 "—"이고 까닭(체결 없음, 일봉 없음)을 그 칸에 쓴다.
+  - 백테스트라면: `backtest_fills`가 참이면 "체결됨", 거짓이면 "체결 안 됨(상·하한가로 잠김)", 모르면 "—".
+  - 까닭([reasonText](../../../src/desktop/renderer/fillCompare.ts#reasonText)): 체결되지 않았거나 내지 않은 줄 밑에 쉬운 말로.
+    - `partial_fill`: "주문한 수량의 일부만 체결됐다."
+    - `locked_up`: "상한가로 잠겨 사지 못했다. 백테스트도 이날은 사지 않는다." `locked_down`: "하한가로 잠겨 팔지 못했다. 백테스트도 이날은 팔지 않는다."
+    - `no_fill_record`: "주문은 냈지만 체결 기록이 없다. 모의 서버가 체결하지 않았거나 아직 체결을 확인하지 않았다."
+    - `rejected`: 쉼표로 나눈 거부 까닭마다 5.2의 [reasonLabel](../../../src/desktop/renderer/dashboard.ts#reasonLabel)을 "· "로 이어 "위험 관리가 막았다: 한 종목 비중 한도를 넘음 · 하루 주문 금액 한도를 넘음".
+    - `not_submitted:<끝 상태>`: `halted` "긴급 정지 중이라 내지 않았다.", `auto_off` "자동 투자가 꺼져 있어 내지 않았다.", `place_failed` "앞 주문이 실패해 남은 주문을 내지 않았다.", `interrupted`·`crashed` "회차가 도중에 멈춰 내지 않았다.", `broker_error` "증권사 연결 오류로 회차가 멈춰 내지 않았다.", 그 밖의 상태와 `not_submitted` "회차가 이 주문 앞에서 끝나 내지 않았다."
+    - `unknown_result`: "주문을 냈는데 결과를 모른다(증권사의 답을 받지 못했다)."
+    - `place_failed`의 까닭(오류의 종류): "증권사에 주문을 내지 못했다."
+    - 모르는 까닭: "까닭: <원래 글>".
+  - 자세히 보기(접힌 칸): 주문 ID, 상태와 까닭의 원래 이름, 고가·저가, 삼각 모델의 기대 차이(`model_slippage`), 범위 안의 자리(`quantile`), 백테스트 비용(`backtest_cost`), 체결까지 걸린 초.
+- 엔진이 준 줄 가운데 모양이 틀려 뺀 줄이 있으면 "읽을 수 없는 줄 N개를 뺐다."
+
+**한 달**([monthView](../../../src/desktop/renderer/fillCompare.ts#monthView)). 달 입력(처음은 비움 = 이번 달)과 "2026년 12월" 제목.
+
+- 그달에 회차가 없으면(`missing: no_run` 또는 `days`가 비었음): "그달에는 매매 회차가 없었다. 견줄 것이 없다." 요약(`summary`)이 `null`인데 날이 있으면 "그달의 요약을 만들지 못했다."
+- **한 줄 결론**([monthConclusion](../../../src/desktop/renderer/fillCompare.ts#monthConclusion)). 엔진의 `verdict`(영어)를 옮기지 않고 같은 규칙으로 `excess_over_triangular`의 평균 `m`과 오차 `e`에서 쓴다. 차이는 %로 소수 둘째 자리까지다.
+  - `m`이 `null`이고 일봉이나 체결 기록이 아직 없는 때([pendingData](../../../src/desktop/renderer/fillCompare.ts#pendingData): 비운 날(`missing_days`나 하루 문서의 `missing`)에 `no_bars`·`no_fills`가 있거나, `no_fills_days`가 0보다 크거나, 상태에 `filled`·`partial`이 있음): "일봉이나 체결 기록이 아직 없어 견줄 수 없다. 저녁 일봉 수집과 체결 확인 뒤 다시 본다." 12-28 저녁 일봉 수집 전에 바로 보이는 글이다. "체결된 주문이 없다"나 "0개"로 쓰지 않는다.
+  - `m`이 `null`이고 그 밖: "이달은 체결된 주문이 없어 견줄 수 없다."
+  - `e`가 `null`(하루치): "하루치뿐이라 오차를 잴 수 없다. 그날은 실제 체결이 백테스트의 가정보다 0.12% 나빴다(좋았다)."
+  - `m > 2e`: "실제 체결이 백테스트의 가정보다 나쁘다(백테스트가 후하다): +0.12% ± 0.04%, 18일, 주문 260개."
+  - `m < −2e`: "실제 체결이 백테스트의 가정보다 좋다(백테스트가 박하다): −0.12% ± 0.04%, …"
+  - 그 밖: "실제 체결이 백테스트의 가정과 오차 안에서 맞는다: +0.01% ± 0.04%, …"
+  - `reasons`가 있으면 끝에 " 아직 판단하기에 모자라다."를 붙인다.
+- **아직 판단하기에 모자란지**([enoughText](../../../src/desktop/renderer/fillCompare.ts#enoughText)): `reasons`가 있으면 주황 "아직 판단하기에 모자라다"와 까닭마다 한 줄(`filled orders 23 < 200` → "견줄 수 있는 체결 주문이 23개로, 200개는 있어야 한다.", `days 7 < 15` → "견준 날이 7일로, 15일은 있어야 한다.", 모르는 글은 그대로). 없으면 "판단할 만큼 모였다(체결된 주문 200개, 날 15일 이상)." `recommend`가 있으면 "백테스트의 체결 가정을 바꾸기를 권하는 것이 N가지 있다. 자동으로 바꾸지 않고 사람이 정한다(같은 쪽의 권함이 두 달 이어진 뒤)." 권함의 원래 글은 자세히 보기에 있다.
+- **값의 표**([estimateRows](../../../src/desktop/renderer/fillCompare.ts#estimateRows)): 줄 넷, 칸은 무엇, 백테스트의 가정, 평균, 오차(±), 날, 주문.
+  - "시가와의 차이"(`slippage`, 가정 0%), "삼각 모델과의 차이"(`excess_over_triangular`, 가정 0%), "저가~고가 안의 자리"(`quantile`, 가정 0.50, 0이 가장 좋고 1이 가장 나쁨), "체결되지 않은 몫"(`shortfall`, 가정 0%).
+  - 평균이 `null`이면 "자료 없음"이고, 오차가 `null`이면 "잴 수 없음(날이 하나)"이다. 0은 "0.00%"로 쓴다.
+  - 표 아래: 자리의 퍼짐(`quantile_spread`, "고르게 퍼지면 약 0.29"), 상태마다의 수(하루의 셈과 같은 이름), "체결 기록이 없어 뺀 날 N일"(`no_fills_days`가 0보다 클 때).
+- **비운 날**([missingDays](../../../src/desktop/renderer/fillCompare.ts#missingDays)): `missing_days`와 `days`의 `missing`을 날짜 차례로 "12월 3일: 회차 없음", "12월 10일: 일봉 없음", "12월 11일: 체결 기록 없음".
+- 자세히 보기: 엔진의 한 줄 말(`verdict`), 권함(`recommend`), 첫날과 끝날.
+
+**모르는 판**([versionNote](../../../src/desktop/renderer/fillCompare.ts#versionNote)). 하루 문서나 한 달 요약의 `format_version`이 1이 아니면 그 칸 위에 주황 "엔진의 자료가 이 앱이 모르는 판(N)이다. 일부 칸이 틀리게 보일 수 있다. 앱을 새 판으로 바꾼다."를 보이고 아는 칸은 그대로 보인다. 한 달은 요약과 하루 문서 가운데 처음 만난 모르는 판을 쓴다.
+
+**긴 종목 이름.** 종목 칸은 한 낱말이 길어도 칸 밖으로 나가지 않게 줄을 바꾼다(`overflow-wrap: anywhere`).
+
+**어두운 모양.** 앱에는 아직 어두운 모양이 없다. 컴퓨터가 어두운 모양(`prefers-color-scheme: dark`)이어도 화면은 밝은 모양 그대로 그려지고, 글과 바탕의 대비는 같다. 이 화면도 색을 따로 정하지 않고 틀의 색을 따른다. 앱 전체의 어두운 모양은 남은 것이다.
+
 ## 6. 빌드와 실행
 
 루트에서 npm 스크립트로 실행한다.
@@ -710,8 +805,8 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - 주 프로세스 테스트는 `electron` 모듈을 가짜로 바꿔(`vi.mock`) Electron 없이 돈다. 테스트는 외부 API를 부르지 않는다.
 - **진짜 Electron으로 끝에서 끝까지 보는 시험**(M4-T1, [app.e2e.ts](../../../tests/unit/desktop/e2e/app.e2e.ts), 설정 [vitest.e2e.config.ts](../../../src/desktop/vitest.e2e.config.ts)): `npm test`에 넣지 않고 `npm run test:e2e`(빌드한 뒤)로 따로 부른다. 기본 `npm test`는 Electron 없이 지금처럼 돈다.
   - **사용자의 화면에 창을 띄우지 않는다.** `DISPLAY`와 `WAYLAND_DISPLAY`를 지우고 `--ozone-platform=headless`로 띄운다(이 컴퓨터에는 `xvfb-run`이 없다). 샌드박스 도우미의 권한이 없는 컴퓨터에서도 돌도록 **시험에서만** `--no-sandbox`를 준다([4.13](#413-샌드박스-확인)). 프로필(`--user-data-dir`)과 `HOME`, XDG 폴더는 임시 폴더다. `--remote-debugging-port=0`으로 띄워 임시 프로필의 `DevToolsActivePort`에서 번호를 읽고, Chrome DevTools Protocol(Node의 WebSocket)로 화면을 읽고 누른다.
-  - **예시 자료**(`--sample`): 창(제목 "RoboFramework", 앱의 `index.html`)이 뜨고, 메뉴마다 눌러 그 화면이 그려지며, 그동안 화면의 예외(`Runtime.exceptionThrown`)와 `console.error`가 없다. preload의 다리 `window.roboframework`가 정한 함수 스물아홉만 주고(이름의 목록이 같음, 모두 함수), 화면에 `require`와 `process`가 없다.
-  - **진짜 엔진**: 임시 폴더(계좌, 예측 기록, 목표, 에이전트 폴더, 키 보관소와 세션의 자리)와 가짜 키 하나(`GEMINI_API_KEY`에 가짜 값, 바깥을 부르지 않는 길만 씀)로 엔진을 띄운다. 앱은 정한 명령(`uv run … engine-api run --json`)으로 엔진을 띄우는데, 이 명령은 저장소의 `.env`(실제 키)를 읽으므로 시험은 PATH 맨 앞에 **시험 전용 `uv`**(임시 폴더의 셸 글)를 둔다. 그 `uv`는 엔진 명령일 때만 앱이 읽는 확인 한 줄(`state: "ready"`, 포트, 토큰 파일)을 쓰고 `python -m roboframework.api --port <빈 포트> --token-file <임시 토큰>`으로 바뀐다(자기 번호를 파일에 남김). 그 밖의 명령이면 실패로 끝난다. 앱이 엔진을 찾아 시작하고(`engineStatus`가 `ready`), 계좌 화면과 에이전트 상태를 읽고, 시험이 임시 에이전트 폴더에 넣은 카드 하나를 전략 카드 화면에서 열어 보류를 누르면 엔진이 그 결정을 적고(카드 일지의 결정이 `hold`), 앱을 닫으면 앱이 띄운 엔진의 번호가 사라지고 토큰 파일이 지워진다. 실제 계좌, 증권사, Gemini, 텔레그램, `private/`, `.env`는 쓰지 않는다(`SUPABASE_URL`을 주지 않는다).
+  - **예시 자료**(`--sample`): 창(제목 "RoboFramework", 앱의 `index.html`)이 뜨고, 메뉴마다 눌러 그 화면이 그려지며, 그동안 화면의 예외(`Runtime.exceptionThrown`)와 `console.error`가 없다. preload의 다리 `window.roboframework`가 정한 함수 서른하나만 주고(이름의 목록이 같음, 모두 함수), 화면에 `require`와 `process`가 없다.
+  - **진짜 엔진**: 임시 폴더(계좌, 예측 기록, 목표, 에이전트 폴더, 키 보관소와 세션의 자리)와 가짜 키 하나(`GEMINI_API_KEY`에 가짜 값, 바깥을 부르지 않는 길만 씀)로 엔진을 띄운다. 앱은 정한 명령(`uv run … engine-api run --json`)으로 엔진을 띄우는데, 이 명령은 저장소의 `.env`(실제 키)를 읽으므로 시험은 PATH 맨 앞에 **시험 전용 `uv`**(임시 폴더의 셸 글)를 둔다. 그 `uv`는 엔진 명령일 때만 앱이 읽는 확인 한 줄(`state: "ready"`, 포트, 토큰 파일)을 쓰고 `python -m roboframework.api --port <빈 포트> --token-file <임시 토큰>`으로 바뀐다(자기 번호를 파일에 남김). 그 밖의 명령이면 실패로 끝난다. 앱이 엔진을 찾아 시작하고(`engineStatus`가 `ready`), 계좌 화면과 에이전트 상태를 읽고, 시험이 임시 에이전트 폴더에 넣은 카드 하나를 전략 카드 화면에서 열어 보류를 누르면 엔진이 그 결정을 적고(카드 일지의 결정이 `hold`), 체결 견줌 화면은 예시 띠 없이 엔진의 답(시험의 엔진은 데이터 폴더가 없어 설정 없음의 글, 경로가 없는 옛 엔진이면 "아직 없는 기능")을 보이고, 앱을 닫으면 앱이 띄운 엔진의 번호가 사라지고 토큰 파일이 지워진다. 실제 계좌, 증권사, Gemini, 텔레그램, `private/`, `.env`는 쓰지 않는다(`SUPABASE_URL`을 주지 않는다).
   - **샌드박스의 글**: [check-sandbox.mjs](../../../src/desktop/scripts/check-sandbox.mjs)를 돌려, 이 컴퓨터처럼 권한이 없으면 종료 코드 1과 두 명령이 든 글을, 권한이 있으면 종료 코드 0을 본다.
   - 끝나면 시험이 띄운 Electron과 엔진을 자기가 띄운 번호로만 끄고 임시 폴더를 지운다.
 - **진짜 엔진에 이어 보는 검사**([engineApi.live.ts](../../../tests/unit/desktop/live/engineApi.live.ts), 설정 [vitest.live.config.ts](../../../src/desktop/vitest.live.config.ts)): 엔진을 띄우느라 느려서 `npm test`에 넣지 않고 `npm run test:live`로 따로 부른다. 임시 폴더(계좌 폴더, 예측 기록 폴더, 목표 폴더, 키 보관소와 세션 파일의 자리)와 빈 환경 변수로 `python -m roboframework.api`(저장소의 `.venv/bin/python`, 없으면 `python3`, `ROBOFRAMEWORK_LIVE_PYTHON`으로 바꿈)를 빈 포트에 띄우고, [createEngineSource](../../../src/desktop/main/engine.ts#createEngineSource)로 계좌 화면의 다섯 읽기(화면의 셈까지), 회원 계정(`SUPABASE_URL`이 없어 `not_configured`, 바깥에 나가지 않음), 키 목록(이름이 `KEY_NAMES`와 같음), 모델 읽기 세 경로, 자동 투자 끄기·켜기, 긴급 정지를 부른다. 위험 관리 설정을 주지 않으므로 긴급 정지는 `stop_not_applied`(정지되지 않음이 확실함)를 확인한다. 끝에 엔진을 끄고 토큰 파일이 지워졌는지 본다. 엔진은 토큰 파일을 만든 뒤 주소에 묶으므로, 띄운 뒤 회원 계정 읽기가 닿을 때까지 기다린다. 긴급 정지가 실제로 걸리는 길은 엔진을 하나 더 띄워 본다: 임시 폴더 안에 위험 관리 설정 파일([EngineRisk.md 3.1](EngineRisk.md#31-위치와-형식), 한도 둘과 `halt_file = "HALT"`)을 만들어 `ROBOFRAMEWORK_RISK_SETTINGS`로 주고, 안전 칸이 정지 아님(`settings_ok`, 한도)인 것, 정지를 누르면 `stopped`와 정지 시각이 오고 그 자리에 긴급 정지 파일(까닭 `desktop: <까닭>`)이 생기는 것, 다시 읽은 안전 칸이 정지로 보이는 것, 다시 누르면 파일을 건드리지 않고 `alreadyHalted`인 것을 본다. 실제 계좌 폴더, `.env`, 키 보관소, 바깥 네트워크는 쓰지 않는다.
@@ -729,6 +824,9 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 | [main/agents.test.ts](../../../tests/unit/desktop/main/agents.test.ts) | [4.12](#412-에이전트): 여섯 경로를 토큰과 함께 부름(거를 상태, 결정의 본문, 멈춤·다시 돎의 본문 없음), 모양이 틀린 답, 목록의 틀린 줄 빼기, 엔진의 오류 `code`와 `from`(엔진의 `not_configured`와 앱의 `not_configured`), 보낸 뒤 끊김의 `unknown`, 보내기 전 실패의 `refused`, IPC의 인자 검사와 예외, 링크의 허락 목록과 `openExternal`, 예시 자료의 장면과 결정·멈춤, 확실히 바뀌지 않은 코드만 `refused`(꺼지는 중·내부 오류·모르는 코드는 `unknown`), 멈춤은 `stopped` 참·다시 돎은 거짓일 때만 `done`, 모양이 틀린 일지, 다듬은 링크 |
 | [renderer/agents.test.ts](../../../tests/unit/desktop/renderer/agents.test.ts) | [5.11](#511-전략-카드-화면): 상태의 쉬운 이름(모든 상태와 모르는 상태), 출처의 이름, 제목 자르기와 빈 제목, 14일 넘게 그대로, 거르기(상태·출처·제목), 에이전트 상태의 글(도는 중·멈춤·모름, 마지막 실행, 쓴 돈과 없는 칸), 일지의 글(식이 없음, 긴 글 줄임, 결정의 이력, 시험의 결과, 나눈 돈, 깨진 결정), 실패의 글 모두, 결과 줄, 끝난 까닭의 짧은 이름과 멈춘 까닭·다시 도는 방법(붉게 드러낼 것), 결과 줄의 카드 제목, 다시 읽었는지의 사실, 다듬은 링크, 같은 오류 글을 짧게 바꿈 |
 | [renderer/AgentsPanel.test.ts](../../../tests/unit/desktop/renderer/AgentsPanel.test.ts) | [5.11](#511-전략-카드-화면)·[5.6](#56-메뉴): 예시 자료의 장면마다의 모습, 멈춤은 한 번에, 다시 돌리기와 거절은 확인 뒤에만 보내고 취소하면 보내지 않음, 보류·허락, 결과 줄과 다시 읽기, 일지와 링크(정해진 곳만 열기 단추, 아닌 곳은 글), 글을 HTML로 풀지 않음(`v-html` 없음, 꺾쇠 글이 그대로 보임), 빈 목록·거른 빈 목록·깨진 카드, 메뉴를 옮겨도 결과가 남고 숨은 동안 읽지 않음, 다른 화면의 동작이 그대로, 멈춘 까닭과 붉은 줄(오류, 읽지 못한 실행 기록, 쓴 돈의 기록), 다시 읽지 못했을 때의 결과 줄, 모양이 틀린 줄, 같은 오류 글은 한 번만(모델·Docker 정리 화면 포함) |
+| [main/fillCompare.test.ts](../../../tests/unit/desktop/main/fillCompare.test.ts) | [4.14](#414-체결-견줌): 두 경로를 토큰과 함께 부름(날과 달이 없으면 묻지 않음), 경로를 모르는 엔진의 `not_found`, 3.2 모양이 아닌 `http_<상태>`, 엔진의 `code`, 닿지 못함·시간 초과·설정 없음, 200인데 모양이 틀린 답, 틀린 줄을 빼고 셈, 글이 아닌 이름·까닭·상태와 틀린 요약(배열이 아닌 `reasons`·`recommend`, 글이 아닌 `verdict`, 틀린 사전)은 `bad_response`, 모르는 판은 읽음, IPC의 날과 달 검사(없는 날, 13월, 모양)와 예외, 앱 밖의 요청 거절, 예시 자료의 장면 모두와 고른 날·달 |
+| [renderer/fillCompare.test.ts](../../../tests/unit/desktop/renderer/fillCompare.test.ts) | [5.12](#512-체결-견줌-화면): "회사 이름(코드)", 실패의 글과 아직 없는 기능, 시가와의 차이(사고 파는 쪽, 나쁨·좋음·같음, 0과 자료 없음, 소수 가격), 까닭의 쉬운 말(잠김, 체결 기록 없음, 위험 관리, 내지 않은 까닭마다, 결과 모름, 주문 실패, 모르는 까닭), 줄의 칸, 하루의 셈과 비운 날·주문이 없던 날·뺀 줄, 한 달의 결론(나쁨, 좋음, 오차 안, 하루치, 체결 없음, 모자람, 일봉이나 체결 기록이 아직 없는 달은 "체결된 주문이 없다"로 쓰지 않음), 모자란 까닭("견줄 수 있는 체결 주문이 N개로")과 권함, 모르는 판의 알림, 값의 표, 비운 날의 차례 |
+| [renderer/FillComparePanel.test.ts](../../../tests/unit/desktop/renderer/FillComparePanel.test.ts) | [5.12](#512-체결-견줌-화면)·[5.6](#56-메뉴): 예시 자료의 하루와 한 달, 바꾸는 단추 없음, 날과 달을 고르면 읽음, 비운 날, 주문이 없던 날과 체결 없는 달, 권함, 아직 없는 기능(예시 띠 없음), 위의 알림과 같은 글, 예외, 늦게 온 옛 하루, 저녁 일봉 수집 전의 달(`pending`), 모르는 판의 알림, 메뉴와 `#fills`, 함수가 없으면 메뉴 없음, 늘 보이는 한 줄 |
 | [main/sample.test.ts](../../../tests/unit/desktop/main/sample.test.ts) | [4.4](#44-예시-자료): 예시 자료의 모양과 합(총액 = 현금 + 보유), 정지를 누르면 켜짐, 예시 회원 계정의 로그인·로그아웃과 실패 흉내, 이메일 가리기, 예시 키 관리의 열두 개 키와 넣기·지우기, 실패 흉내, 예시 모델 자료가 실제 `catalog` 모양(견줄 기준의 `metrics`, 전략 시도, 수 `predictions`, 운용 구간의 `number`·`training`), 예시 자동 투자(처음 켜짐, 끄고 켬, 이미 그 상태면 기록 그대로, 장면 넷) |
 | [main/ipc.test.ts](../../../tests/unit/desktop/main/ipc.test.ts) | [4.5](#45-ipc와-그림-남기기): 채널 등록, 앱 밖에서 보낸 요청 거절(다른 `file:` HTML과 프레임 없음 포함, `isAppPage`의 쿼리·경로, 설치 경로의 특수 글자), 정지 예외는 `maybe`, 까닭 검사, 예외를 실패로 바꿈, preload가 내놓는 함수와 채널 이름이 같고 토큰을 다루지 않음; [4.6](#46-회원-계정): 네 채널 등록, 앱 밖 거절, 이메일·비밀번호 검사, 예외를 비밀번호 없이 실패로 바꿈, preload가 아홉 함수만 내놓고 콘솔·저장소를 쓰지 않음; [4.7](#47-키-관리): 세 채널 등록, 앱 밖 거절, 모르는 이름·틀린 값은 엔진을 부르지 않음, 예외를 값 없이 실패로 바꿈; [4.8](#48-모델-관리): 세 채널 등록, 앱 밖 거절, 틀린 종류·번호는 엔진을 부르지 않음, 예외를 `bad_response`로, preload가 열여섯 함수만 내놓고 시작 화면의 채널은 인자가 없음; [4.9](#49-엔진-띄우기): 네 채널 등록, 화면이 보낸 인자(명령 글)를 넘기지 않음, 앱 밖 거절, 예외, 자동 투자의 두 채널과 앱 화면만 받음, 틀린 인자는 엔진을 부르지 않음, 예외를 바꿈, preload의 두 함수 |
 | [renderer/dashboard.test.ts](../../../tests/unit/desktop/renderer/dashboard.test.ts) | [5.2](#52-표시-규칙): 금액과 비율의 표시, 모르는 값, 계좌 종류의 띠, 현금 비중, 오늘 바뀐 금액과 입출금, 오늘이 아닌 계좌 조회의 제목, 비중 차이, 그래프, 주문 줄(증권사 거부·취소는 접수가 아님), 안전 요약(설정 오류, 주문 기록만 깨짐, `halted` 없음은 모름), 정지 결과의 글, 연결 실패에 마지막 자료 남기기 |

@@ -8,6 +8,7 @@ import type {
   AutoTradingSource,
   DashboardSource,
   DockerCleanupSource,
+  FillCompareSource,
   KeySource,
   LauncherSource,
   ModelSource,
@@ -24,6 +25,7 @@ declare global {
       Partial<AutoTradingSource> &
       Partial<DockerCleanupSource> &
       Partial<AgentSource> &
+      Partial<FillCompareSource> &
       Partial<AgentLinkOpener>;
   }
 }
@@ -40,6 +42,7 @@ export function pickBridge(
       Partial<AutoTradingSource> &
       Partial<DockerCleanupSource> &
       Partial<AgentSource> &
+      Partial<FillCompareSource> &
       Partial<AgentLinkOpener>)
   | null {
   if (target.roboframework !== undefined) {
@@ -48,8 +51,15 @@ export function pickBridge(
   const params = new URLSearchParams(target.location.search);
   if (params.get("sample") === "1") {
     // `&engine=<장면>`으로 시작 화면의, `&auto=<장면>`으로 자동 투자의, `&cleanup=<장면>`으로 Docker 정리의,
-    // `&agents=<장면>`으로 전략 카드의 예시 장면을 고른다(4.9~4.12).
-    return createSampleSource(undefined, params.get("engine"), params.get("auto"), params.get("cleanup"), params.get("agents"));
+    // `&agents=<장면>`으로 전략 카드의, `&fills=<장면>`으로 체결 견줌의 예시 장면을 고른다(4.9~4.14).
+    return createSampleSource(
+      undefined,
+      params.get("engine"),
+      params.get("auto"),
+      params.get("cleanup"),
+      params.get("agents"),
+      params.get("fills"),
+    );
   }
   return null;
 }
@@ -157,4 +167,13 @@ export function pickAgents(bridge: (DashboardSource & Partial<AgentSource>) | nu
 export function pickLinkOpener(bridge: Partial<AgentLinkOpener> | null): AgentLinkOpener | null {
   // 주 프로세스만 링크를 연다. 브라우저의 예시에는 없고, 그때 화면은 주소를 글로만 보인다.
   return bridge !== null && typeof bridge.openAgentLink === "function" ? (bridge as AgentLinkOpener) : null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#512-체결-견줌-화면
+export function pickFillCompare(bridge: (DashboardSource & Partial<FillCompareSource>) | null): FillCompareSource | null {
+  // 체결 견줌의 함수 둘이 모두 있을 때만 쓴다. 없으면 메뉴에 체결 견줌이 없다.
+  if (bridge === null || typeof bridge.loadFillDay !== "function" || typeof bridge.loadFillMonth !== "function") {
+    return null;
+  }
+  return bridge as FillCompareSource;
 }

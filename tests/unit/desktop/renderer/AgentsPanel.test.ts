@@ -166,11 +166,11 @@ describe("AgentsPanel", () => {
 });
 
 describe("메뉴의 전략 카드", () => {
-  it("모델과 Docker 정리 사이에 있고, 옮겨도 화면을 지우지 않는다", async () => {
+  it("체결 견줌과 Docker 정리 사이에 있고, 옮겨도 화면을 지우지 않는다", async () => {
     const wrapper = mount(App, { props: { bridge: createSampleSource(NOW), refreshMs: 0, now: NOW } });
     await flushPromises();
     const labels = wrapper.findAll("[data-test=menu] button").map((node) => node.text());
-    expect(labels.indexOf("전략 카드")).toBe(labels.indexOf("모델") + 1);
+    expect(labels.indexOf("전략 카드")).toBe(labels.indexOf("체결 견줌") + 1);
     expect(labels.indexOf("Docker 정리")).toBe(labels.indexOf("전략 카드") + 1);
     await wrapper.get("[data-test=menu-agents]").trigger("click");
     await flushPromises();

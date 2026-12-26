@@ -6,9 +6,21 @@ import AuthPanel from "./AuthPanel.vue";
 import AutoTradingPanel from "./AutoTradingPanel.vue";
 import { autoTradingLabel } from "./autoTrading";
 import AgentsPanel from "./AgentsPanel.vue";
-import { pickAgents, pickAuth, pickAutoTrading, pickBridge, pickDockerCleanup, pickKeys, pickLauncher, pickLinkOpener, pickModels } from "./bridge";
+import {
+  pickAgents,
+  pickAuth,
+  pickAutoTrading,
+  pickBridge,
+  pickDockerCleanup,
+  pickFillCompare,
+  pickKeys,
+  pickLauncher,
+  pickLinkOpener,
+  pickModels,
+} from "./bridge";
 import DockerCleanupPanel from "./DockerCleanupPanel.vue";
 import EngineBanner from "./EngineBanner.vue";
+import FillComparePanel from "./FillComparePanel.vue";
 import SetupPanel from "./SetupPanel.vue";
 import { STOP_CHECKING, stopReachLine } from "./setup";
 import KeysPanel from "./KeysPanel.vue";
@@ -48,6 +60,8 @@ const auth = pickAuth(bridge);
 const keys = pickKeys(bridge);
 // 모델 관리(Desktop.md 4.8, 5.7).
 const models = pickModels(bridge);
+// 모의 체결과 백테스트의 견줌(Desktop.md 4.14, 5.12). 읽기만 한다.
+const fillCompare = pickFillCompare(bridge);
 // Docker 정리(Desktop.md 4.11, 5.10).
 const cleanup = pickDockerCleanup(bridge);
 // 전략 카드와 에이전트 멈춤(Desktop.md 4.12, 5.11). 링크 열기는 주 프로세스에만 있다.
@@ -60,17 +74,18 @@ const autoTrading = pickAutoTrading(bridge);
 const autoResult = ref<AutoTradingResult | null>(null);
 const autoRefresh = ref(0);
 // 메뉴(5.6): 계좌, 회원 계정, 키, 모델. 계좌 띠와 긴급 정지는 어느 화면에서나 위에 있다.
-type Page = "account" | "auth" | "keys" | "models" | "agents" | "cleanup" | "setup";
+type Page = "account" | "auth" | "keys" | "models" | "fills" | "agents" | "cleanup" | "setup";
 const pages: Array<{ id: Page; label: string }> = [
   { id: "account", label: "계좌" },
   ...(auth !== null ? [{ id: "auth" as const, label: "회원 계정" }] : []),
   ...(keys !== null ? [{ id: "keys" as const, label: "키" }] : []),
   ...(models !== null ? [{ id: "models" as const, label: "모델" }] : []),
+  ...(fillCompare !== null ? [{ id: "fills" as const, label: "체결 견줌" }] : []),
   ...(agents !== null ? [{ id: "agents" as const, label: "전략 카드" }] : []),
   ...(cleanup !== null ? [{ id: "cleanup" as const, label: "Docker 정리" }] : []),
   ...(launcher !== null ? [{ id: "setup" as const, label: "시작" }] : []),
 ];
-// 주소의 `#auth`·`#keys`·`#models`·`#agents`·`#cleanup`으로 처음 화면을 고를 수 있다(그림 남기기용). 없거나 쓸 수 없는 화면이면 계좌다.
+// 주소의 `#auth`·`#keys`·`#models`·`#fills`·`#agents`·`#cleanup`으로 처음 화면을 고를 수 있다(그림 남기기용). 없거나 쓸 수 없는 화면이면 계좌다.
 const hashPage = typeof window === "undefined" ? "" : window.location.hash.slice(1);
 const page = ref<Page>(pages.some((item) => item.id === hashPage) ? (hashPage as Page) : "account");
 // 키 화면은 한 번 연 뒤로 메뉴를 옮겨도 지우지 않고 숨기기만 한다(요청 중의 결과와 돌릴 명령을 남기려고).
@@ -534,6 +549,7 @@ onUnmounted(() => {
 
     <AuthPanel v-if="auth !== null && authOpened" v-show="page === 'auth'" :auth="auth" :active="page === 'auth'" />
     <ModelsPanel v-if="models !== null && page === 'models'" :models="models" :shown-failure="state.failure?.message ?? null" />
+    <FillComparePanel v-if="fillCompare !== null && page === 'fills'" :source="fillCompare" :shown-failure="state.failure?.message ?? null" />
     <AgentsPanel
       v-if="agents !== null && agentsOpened"
       v-show="page === 'agents'"

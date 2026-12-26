@@ -909,3 +909,108 @@ export function isAllowedLink(value: unknown): value is string {
   }
   return ALLOWED_LINK_HOSTS.includes(url.hostname.toLowerCase());
 }
+
+// 모의 체결과 백테스트의 견줌(M4-T5, EngineTrading.md 9.11). 읽기만 한다. 엔진의 경로는 제안이고 아직 없다.
+
+// 하루 문서의 줄 하나. 9.11의 CompareRow 칸 그대로이고, 종목 이름 `name`은 엔진에 더해 달라고 제안한 칸이다.
+// 가격과 비용은 글, 비율은 수(소수 여덟 자리), 모르면 null이다.
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export interface FillCompareRow {
+  day?: string | null;
+  client_order_id?: string | null;
+  symbol: string;
+  name?: string | null;
+  side?: string | null;
+  ordered_quantity?: number | null;
+  status?: string | null;
+  reason?: string | null;
+  filled_quantity?: number | null;
+  average_price?: string | null;
+  open?: string | null;
+  high?: string | null;
+  low?: string | null;
+  slippage?: number | null;
+  model_slippage?: number | null;
+  range_position?: number | null;
+  quantile?: number | null;
+  backtest_fills?: boolean | null;
+  backtest_cost?: string | null;
+  estimated_cost?: string | null;
+  fee?: string | null;
+  tax?: string | null;
+  seconds_to_fill?: number | null;
+  missing?: string | null;
+}
+
+// 하루 문서 `roboframework.fill-compare`. 견줄 수 없는 날은 `missing`(no_run, no_bars, no_fills)이 있고 줄이 비었다.
+// `skipped`는 앱이 더하는 칸이다: 모양이 틀려 뺀 줄의 수.
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export interface FillCompareDay {
+  format?: string;
+  format_version?: number;
+  day: string;
+  missing?: string | null;
+  rows: FillCompareRow[];
+  skipped?: number;
+}
+
+// 한 달 요약의 값 하나: 날로 묶은 평균과 오차(날이 하나면 null), 주문 수, 날 수.
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export interface FillEstimate {
+  mean?: number | null;
+  error?: number | null;
+  orders?: number | null;
+  days?: number | null;
+}
+
+// 한 달 요약 `roboframework.fill-calibration`.
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export interface FillCompareSummary {
+  format?: string;
+  format_version?: number;
+  first_day?: string | null;
+  last_day?: string | null;
+  slippage?: FillEstimate | null;
+  excess_over_triangular?: FillEstimate | null;
+  quantile?: FillEstimate | null;
+  shortfall?: FillEstimate | null;
+  quantile_spread?: number | null;
+  statuses?: Record<string, number> | null;
+  no_fills_days?: number | null;
+  verdict?: string | null;
+  recommend?: string[] | null;
+  reasons?: string[] | null;
+  missing_days?: Record<string, string> | null;
+}
+
+// 한 달의 문서: 회차가 있는 날마다의 하루 문서와 요약. 그달에 회차가 없으면 summary가 null이고 missing이 no_run이다.
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export interface FillCompareMonth {
+  month: string;
+  days: FillCompareDay[];
+  summary: FillCompareSummary | null;
+  missing?: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export interface FillCompareResult<T> {
+  // 답을 준 쪽. "app"은 엔진을 부르기 전에 앱(IPC, 화면)이 낸 실패다.
+  source: "engine" | "sample" | "app";
+  data: T | null;
+  // 엔진의 `code`, 연결 실패의 LoadFailureKind, 3.2 모양이 아닌 HTTP 오류는 http_<상태>, 모양이 틀리면 bad_response.
+  failure: { code: string; message: string } | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export interface FillCompareSource {
+  // day: YYYY-MM-DD이거나 null(엔진이 회차가 있는 가장 늦은 날을 고름).
+  loadFillDay(day: string | null): Promise<FillCompareResult<FillCompareDay>>;
+  // month: YYYY-MM이거나 null(한국 시각의 이번 달).
+  loadFillMonth(month: string | null): Promise<FillCompareResult<FillCompareMonth>>;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export const FILL_COMPARE_CHANNELS = {
+  day: "fill-compare:day",
+  month: "fill-compare:month",
+} as const;

@@ -44,6 +44,11 @@ import type {
   DockerCleanupSource,
   DockerCleanupState,
   DockerCleanupStatus,
+  FillCompareDay,
+  FillCompareMonth,
+  FillCompareResult,
+  FillCompareRow,
+  FillCompareSource,
   LoadFailure,
   LoadFailureKind,
   StopResponse,
@@ -94,6 +99,8 @@ export interface EngineDeps {
   cleanupSettingsTimeoutMs: number;
   // 에이전트 경로의 제한 시간. 엔진이 자식 프로세스를 30초까지 기다리므로 그보다 길다.
   agentTimeoutMs: number;
+  // 체결 견줌 읽기의 제한 시간(4.14). 엔진이 30초에 fill_compare_timeout으로 답하도록 제안했으므로 그보다 길다.
+  fillCompareTimeoutMs: number;
   // 오래 걸리는 요청(Docker 정리 설정 바꾸기)에 쓰는 fetch. Node의 fetch는 응답 머리를 300초까지만 기다리므로
   // 기본은 node:http로 부르는 localHttpFetch다(제한 시간은 call의 것만 쓴다). fetch를 주고 이것을 주지 않으면 그 fetch를 쓴다.
   longFetch: typeof fetch;
@@ -137,7 +144,7 @@ function stopFailure(outcome: "not_stopped" | "maybe", detail: string | null): S
 export function createEngineSource(
   env: Record<string, string | undefined>,
   deps: Partial<EngineDeps> = {},
-): DashboardSource & AuthSource & KeySource & ModelSource & AutoTradingSource & DockerCleanupSource & AgentSource {
+): DashboardSource & AuthSource & KeySource & ModelSource & AutoTradingSource & DockerCleanupSource & AgentSource & FillCompareSource {
   const fetchImpl = deps.fetch ?? fetch;
   const longFetchImpl = deps.longFetch ?? deps.fetch ?? (localHttpFetch as unknown as typeof fetch);
   const readFile = deps.readFile ?? ((path: string) => readFileAsync(path, "utf8"));
@@ -151,6 +158,7 @@ export function createEngineSource(
   const cleanupPreviewTimeoutMs = deps.cleanupPreviewTimeoutMs ?? 130000;
   const cleanupSettingsTimeoutMs = deps.cleanupSettingsTimeoutMs ?? 400000;
   const agentTimeoutMs = deps.agentTimeoutMs ?? 40000;
+  const fillCompareTimeoutMs = deps.fillCompareTimeoutMs ?? 40000;
   const fixedTokenFile = env.ROBOFRAMEWORK_ENGINE_TOKEN_FILE?.trim() || null;
   const base = parseBase(env.ROBOFRAMEWORK_ENGINE_URL?.trim() || DEFAULT_URL);
 
@@ -339,6 +347,25 @@ export function createEngineSource(
     return { data: null, failure: engineError(body, status) };
   }
 
+  // 체결 견줌의 읽기(4.14). 200이면 모양을 보고, 아니면 엔진의 code나 연결 실패의 종류.
+  async function fillRead<T>(path: string, shape: (body: unknown) => T | null): Promise<FillCompareResult<T>> {
+    let status: number;
+    let body: unknown;
+    try {
+      ({ status, body } = await call(path, {}, fillCompareTimeoutMs));
+    } catch (error) {
+      const failure = toFailure(error);
+      return { source: "engine", data: null, failure: { code: failure.kind, message: failure.message } };
+    }
+    if (status === 200) {
+      const data = shape(body);
+      return data === null
+        ? { source: "engine", data: null, failure: { code: "bad_response", message: MESSAGES.bad_response } }
+        : { source: "engine", data, failure: null };
+    }
+    return { source: "engine", data: null, failure: engineError(body, status) };
+  }
+
   async function agentRead<T>(path: string, shape: (body: unknown) => T | null): Promise<AgentResult<T>> {
     let status: number;
     let body: unknown;
@@ -399,6 +426,16 @@ export function createEngineSource(
   }
 
   return {
+    loadFillDay(day: string | null): Promise<FillCompareResult<FillCompareDay>> {
+      const query = day === null ? "" : `?date=${encodeURIComponent(day)}`;
+      return fillRead(`/v1/fill-compare/day${query}`, fillCompareDay);
+    },
+
+    loadFillMonth(month: string | null): Promise<FillCompareResult<FillCompareMonth>> {
+      const query = month === null ? "" : `?month=${encodeURIComponent(month)}`;
+      return fillRead(`/v1/fill-compare/month${query}`, fillCompareMonth);
+    },
+
     loadAgentStatus(): Promise<AgentResult<AgentStatus>> {
       return agentRead("/v1/agents/status", agentStatus);
     },
@@ -731,6 +768,103 @@ export function autoTradingState(body: unknown): AutoTradingResponse | null {
     reason: textOrNull(body.reason),
     problem: textOrNull(body.problem),
   };
+}
+
+// 하루 문서의 모양을 본다(4.14). format이 roboframework.fill-compare이고 day가 글, rows가 배열이어야 한다.
+// symbol이 글이 아닌 줄은 빼고 그 수를 skipped에 담는다. 맞지 않으면 null.
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export function fillCompareDay(body: unknown): FillCompareDay | null {
+  if (!isRecord(body) || body.format !== "roboframework.fill-compare" || typeof body.day !== "string" || !Array.isArray(body.rows)) {
+    return null;
+  }
+  if (!textOrAbsent(body.missing)) {
+    return null;
+  }
+  const rows = body.rows.filter((row): row is FillCompareRow => isRecord(row) && typeof row.symbol === "string");
+  // 글이어야 할 칸(이름, 상태, 까닭, 가격의 글)이 글이 아니면 화면이 틀린 글을 보이지 않게 답 전체를 읽지 않는다.
+  if (rows.some((row) => FILL_ROW_TEXTS.some((name) => !textOrAbsent(row[name])))) {
+    return null;
+  }
+  return {
+    ...(body as unknown as FillCompareDay),
+    missing: textOrNull(body.missing),
+    rows,
+    skipped: body.rows.length - rows.length,
+  };
+}
+
+// 한 달 문서의 모양을 본다(4.14). month가 글, days가 배열이고 모두 하루 문서, summary가 null이거나 객체여야 한다.
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export function fillCompareMonth(body: unknown): FillCompareMonth | null {
+  if (!isRecord(body) || typeof body.month !== "string" || !Array.isArray(body.days)) {
+    return null;
+  }
+  const summary = body.summary ?? null;
+  if (summary !== null && !fillSummaryShape(summary)) {
+    return null;
+  }
+  if (!textOrAbsent(body.missing)) {
+    return null;
+  }
+  const days: FillCompareDay[] = [];
+  for (const item of body.days) {
+    const day = fillCompareDay(item);
+    if (day === null) {
+      return null;
+    }
+    days.push(day);
+  }
+  return { month: body.month, days, summary: summary as FillCompareMonth["summary"], missing: textOrNull(body.missing) };
+}
+
+// 하루 문서의 줄에서 글이거나 없어야(null) 하는 칸.
+const FILL_ROW_TEXTS = [
+  "day",
+  "client_order_id",
+  "name",
+  "side",
+  "status",
+  "reason",
+  "average_price",
+  "open",
+  "high",
+  "low",
+  "backtest_cost",
+  "estimated_cost",
+  "fee",
+  "tax",
+  "missing",
+] as const;
+
+function textOrAbsent(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function textList(value: unknown): boolean {
+  return value === undefined || value === null || (Array.isArray(value) && value.every((item) => typeof item === "string"));
+}
+
+// 한 달 요약의 모양: 객체이고, reasons·recommend는 글의 배열, verdict·첫날·끝날은 글, missing_days는 글의 사전,
+// statuses는 수의 사전, 값 넷은 객체여야 한다(없거나 null은 됨).
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export function fillSummaryShape(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (!textList(value.reasons) || !textList(value.recommend)) {
+    return false;
+  }
+  if (![value.verdict, value.first_day, value.last_day, value.format].every(textOrAbsent)) {
+    return false;
+  }
+  const dict = (item: unknown, kind: "string" | "number"): boolean =>
+    item === undefined || item === null || (isRecord(item) && Object.values(item).every((entry) => typeof entry === kind));
+  if (!dict(value.missing_days, "string") || !dict(value.statuses, "number")) {
+    return false;
+  }
+  return ["slippage", "excess_over_triangular", "quantile", "shortfall"].every(
+    (name) => value[name] === undefined || value[name] === null || isRecord(value[name]),
+  );
 }
 
 function toFailure(error: unknown): LoadFailure {

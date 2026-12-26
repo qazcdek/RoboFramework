@@ -13,6 +13,7 @@ import {
   AUTH_CHANNELS,
   CHANNELS,
   DOCKER_CLEANUP_CHANNELS,
+  FILL_COMPARE_CHANNELS,
   KEY_CHANNELS,
   KEY_NAMES,
   MODEL_CHANNELS,
@@ -45,6 +46,8 @@ import type {
   DockerCleanupRun,
   DockerCleanupSource,
   DockerCleanupStatus,
+  FillCompareResult,
+  FillCompareSource,
   KeyChangeResult,
   KeySource,
   KeysResult,
@@ -298,6 +301,58 @@ export function registerModelHandlers(ipcMain: Pick<IpcMain, "handle">, source: 
       return modelRefused("bad_request", "시도의 종류와 1 이상의 번호가 필요하다.");
     }
     return safely(() => source.showAttempt(kind, number));
+  });
+}
+
+function fillRefused<T>(code: string, message: string): FillCompareResult<T> {
+  return { source: "app", data: null, failure: { code, message } };
+}
+
+// 있는 날의 YYYY-MM-DD인지(4.14). 2026-02-30 같은 날은 아니다.
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export function isFillDay(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === value;
+}
+
+// YYYY-MM(달은 01~12)인지(4.14).
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export function isFillMonth(value: unknown): value is string {
+  return typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
+export function registerFillCompareHandlers(ipcMain: Pick<IpcMain, "handle">, source: FillCompareSource, appUrl: string): void {
+  const guard = (event: IpcMainInvokeEvent): void => {
+    if (!isAppPage(event.senderFrame?.url ?? "", appUrl)) {
+      throw new Error("refused: not the app page");
+    }
+  };
+  const safely = async <T>(read: () => Promise<FillCompareResult<T>>): Promise<FillCompareResult<T>> => {
+    try {
+      return await read();
+    } catch {
+      return fillRefused<T>("bad_response", "체결 견줌을 읽다가 앱 안에서 오류가 났다.");
+    }
+  };
+
+  ipcMain.handle(FILL_COMPARE_CHANNELS.day, async (event, day: unknown) => {
+    guard(event);
+    if (day !== null && !isFillDay(day)) {
+      return fillRefused("bad_request", "날짜는 YYYY-MM-DD 모양의 있는 날이어야 한다.");
+    }
+    return safely(() => source.loadFillDay(day));
+  });
+
+  ipcMain.handle(FILL_COMPARE_CHANNELS.month, async (event, month: unknown) => {
+    guard(event);
+    if (month !== null && !isFillMonth(month)) {
+      return fillRefused("bad_request", "달은 YYYY-MM 모양이어야 한다.");
+    }
+    return safely(() => source.loadFillMonth(month));
   });
 }
 

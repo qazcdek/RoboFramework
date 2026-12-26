@@ -639,6 +639,32 @@
 
 깨진 카드 파일과 깨진 결정은 목록에서 오류가 아니다(`broken`, `broken_decisions`).
 
+### 2.28 체결 견줌
+
+데스크톱의 견줌 화면([데스크톱 설계 4.14](Desktop.md#414-체결-견줌))이 부르는 읽기 경로다. 응답은 `compare` 명령과 같은 문서([트레이딩 설계 9.11](EngineTrading.md#911-모의-체결과-백테스트의-견줌)의 [comparison_document](../../../src/roboframework/trading/compare.py#comparison_document))이고, 줄마다 종목 이름 `name`(종목 마스터로 알면 이름, 모르면 `null`)을 더한다.
+
+| 경로 | 응답 |
+| --- | --- |
+| `GET /v1/fill-compare/day?date=YYYY-MM-DD` | 하루 문서 `{"format": "roboframework.fill-compare", "format_version", "day", "missing", "rows": [{…, "name"}]}`. `date`가 없으면 회차가 있는 가장 늦은 날이고, 회차가 하나도 없으면 오늘(서울)의 `no_run` 문서다 |
+| `GET /v1/fill-compare/month?month=YYYY-MM` | `{"month", "days": [<하루 문서>], "summary": <roboframework.fill-calibration>}`. 그달에 회차가 없으면 `{"month", "days": [], "summary": null, "missing": "no_run"}`. `month`가 없으면 서울의 이번 달이다 |
+
+- **자료가 모자란 것은 오류가 아니다.** 회차 없음(`no_run`), 일봉 없음(`no_bars`), 체결 기록 없음(`no_fills`)은 200의 문서에서 `missing`으로 가린다. 기록이 깨진 것과 일봉을 읽지 못한 것은 오류다(2.29).
+- **읽기만 한다.** 계좌 폴더의 주문 기록(`journal.jsonl`, 잠그지 않고 읽음, 끊긴 마지막 줄은 버림)과 데이터 폴더의 저장된 원주가 일봉, 종목 마스터만 읽는다. 아무것도 쓰지 않고 증권사와 계좌 API를 부르지 않는다. 데이터 폴더(`ROBOFRAMEWORK_DATA_DIR`)가 없으면 503 `not_configured`다.
+- **따로 도는 일**: 견주는 일은 자식 프로세스 [fill_compare_worker](../../../src/roboframework/api/fill_compare_worker.py)(`python -m roboframework.api.fill_compare_worker`)가 한다. 큰 달을 견주어도 API의 다른 요청(긴급 정지, 자동 투자, 계좌)을 막지 않는다. 띄우기, 한 번에 둘, 끊긴 요청, 꺼질 때, 넘기는 환경 변수는 2.17과 같고([FillCompareRoutes](../../../src/roboframework/api/fill_compare.py#FillCompareRoutes)가 [ModelRoutes](../../../src/roboframework/api/models.py#ModelRoutes)를 이어 씀), 시간 한도는 30초다(데스크톱은 40초 기다림). [run_worker](../../../src/roboframework/api/fill_compare_worker.py#run_worker)`(request) -> dict`가 요청 `{"view": "day"|"month", "date"|"month", "today", "trading_dir", "data_dir"}`을 처리하고 [main](../../../src/roboframework/api/fill_compare_worker.py#main)이 그 진입점이다. 기본 날짜·달은 API의 시각(`clock`)으로 정해 넘긴다.
+- 로그인과 권한은 다른 경로와 같다(3.1의 토큰과 Host 검사).
+
+### 2.29 체결 견줌 오류
+
+| HTTP | `code` | 때 |
+| --- | --- | --- |
+| 400 | `bad_request` | `date`가 있는 날의 `YYYY-MM-DD`가 아님, `month`가 `YYYY-MM`이 아님(자식을 띄우지 않음), 날이 날짜 셈의 끝에 걸림(0001-01-14 앞이나 9999-12-31, 자식이 답함) |
+| 500 | `fill_compare_unreadable` | 주문 기록이 깨짐(읽지 못하는 줄), 줄의 모양이 틀려 셈하지 못함(회차 날짜가 깨진 것은 다른 날을 불러도) |
+| 500 | `daily_bars_unreadable` | 저장된 일봉을 읽지 못함(`DailyBarError`, `StorageError`) |
+| 500 | `fill_compare_failed` | 자식 프로세스가 결과를 내지 못하고 끝남 |
+| 503 | `not_configured` | `ROBOFRAMEWORK_DATA_DIR`이 없음 |
+| 503 | `shutting_down` | API가 꺼지는 중 |
+| 504 | `fill_compare_timeout` | 30초 안에 끝나지 않음 |
+
 ## 3. 공통 규칙
 
 ### 3.1 인증
@@ -742,6 +768,8 @@ src/roboframework/api/
 ├── docker_cleanup.py # Docker 정리 경로(2.21~2.25)
 ├── agents.py      # 에이전트 경로(2.26~2.27)
 ├── agents_worker.py # 에이전트 폴더를 읽고 결정·STOP을 쓰는 자식 프로세스(2.26)
+├── fill_compare.py # 체결 견줌 경로(2.28~2.29)
+├── fill_compare_worker.py # 주문 기록과 일봉을 읽어 견주는 자식 프로세스(2.28)
 ├── cli.py         # python -m roboframework.api
 └── __main__.py    # 진입점
 ```
@@ -769,4 +797,5 @@ src/roboframework/api/
 | [api/test_auto_trading](../../../tests/unit/roboframework/api/test_auto_trading.py) | [2.19~2.20 자동 투자 스위치](#219-get-v1auto-trading): 파일 없음의 켜짐, 망가진 파일의 꺼짐과 까닭, 끄고 켜기와 바꾼 곳 `app`, 같은 상태의 200과 그대로인 `changed_at`, 켜도 긴급 정지가 남음, 실계좌에서 켜기의 409, 토큰 없음의 401(파일 그대로), 틀린 본문의 400, 쓰지 못함의 500, 계좌 폴더 없음의 503 |
 | [api/test_docker_cleanup](../../../tests/unit/roboframework/api/test_docker_cleanup.py) | [2.21~2.25 Docker 정리](#221-get-v1docker-cleanup): 상태(기본값, 깨진 설정, 기록), docker가 없을 때의 상태와 미리 보기 503, 설정 바꾸기(모르는 키·틀린 값 400과 그대로인 파일, 켜기, 예약 실패면 꺼진 채 502, 깨진 설정의 끄기, 일부만 바꾸기 409), 지금 정리하기(202, 겹치면 409, 꺼져 있으면 409, 도는 동안 다른 경로가 바로 답함, 넘기는 환경 변수), 토큰. 도구는 가짜 명령이고 진짜 docker·systemctl과 진짜 설정 폴더를 쓰지 않는다 |
 | [api/test_agents](../../../tests/unit/roboframework/api/test_agents.py) | [2.26 에이전트](#226-에이전트): 목록·일지·상태가 자식에서 읽혀 오고 읽기가 아무것도 만들지 않음, 상태의 `spent`(비용 기록의 자리가 있으면 쓴 원화, 없으면 오류의 종류), 없는 카드 404와 틀린 ID·`status`·`since`의 400, 결정은 결정 파일만 쓰고 카드 파일은 그대로, 틀린 본문 400, 멈춤과 다시 돎, 폴더를 정하지 않음 503, 보호할 자리와 겹침 500 `agents_refused`(쓰지 않음), 토큰 없음 401, 시간 넘김 504, API 프로세스가 `roboframework.agents`와 `roboframework.llm`을 올리지 않음 |
+| [api/test_fill_compare](../../../tests/unit/roboframework/api/test_fill_compare.py) | [2.28 체결 견줌](#228-체결-견줌): 하루 문서와 줄의 `name`, 기본 날짜(회차가 있는 가장 늦은 날, 회차가 없으면 오늘의 `no_run`)와 기본 달, 한 달의 요약과 회차 없는 달, `no_run`·`no_bars`·`no_fills`가 서로 다른 200의 문서, 깨진 기록 500 `fill_compare_unreadable`, 일봉을 읽지 못함 500 `daily_bars_unreadable`, 종목 이름, 틀린 날짜·달 400, 데이터 폴더 없음 503, 토큰 없음 401, 오래 걸리는 견줌이 긴급 정지와 계좌 경로를 막지 않음, 시간 넘김 504, 답 없는 자식 500, 주문 기록이 바이트까지 그대로 |
 | [api/test_cli](../../../tests/unit/roboframework/api/test_cli.py) | [4. 켜기](#4-켜기): 토큰 파일의 권한 600과 끝낼 때 지움, 밖 주소 거부, 환경 변수 없음, 두 번째 API(같은 포트·다른 포트)가 먼저 켠 토큰을 건드리지 않음, 자기 토큰일 때만 지움, 포트 충돌의 4 |

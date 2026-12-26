@@ -11,7 +11,7 @@ import math
 import statistics
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -434,3 +434,64 @@ def _merge_fills(lines: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
 
 def _decimal(value: object) -> Decimal | None:
     return None if value is None else Decimal(str(value))
+
+
+class CompareDateError(Exception):
+    """견줄 날이 날짜 셈의 끝(앞 14일이나 다음 날이 없는 0001-01-14 앞, 9999-12-31)에 걸림. 기록의 탓이 아니므로
+    ValueError가 아니다(명령은 2, API는 400).
+
+    @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
+    """
+
+
+def run_days(records: Iterable[Mapping[str, Any]]) -> list[date]:
+    """주문 기록에서 회차(`run_started`)가 있는 날들(이른 차례).
+
+    @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
+    """
+    return sorted({date.fromisoformat(line["day"]) for line in records
+                   if line.get("type") == "run_started" and isinstance(line.get("day"), str)})
+
+
+def comparison_document(records: Sequence[Mapping[str, Any]], data_dir: Any, *, day: date | None = None,
+                        month: tuple[int, int] | None = None,
+                        names: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """`compare`의 출력: day를 주면 하루 문서(DayComparison.to_document), month(해, 달)를 주면
+    `{"month", "days", "summary"}`(그달에 회차가 없으면 `"summary": null, "missing": "no_run"`). 저장된 원주가
+    일봉(`RawDailyBarStore(data_dir)`)을 그 날들과 앞 14일만 읽는다. names를 주면 줄마다 종목 이름 `name`(모르면
+    None)을 더한다(엔진 API, EngineApi.md 2.28). 일봉을 읽지 못하면 storage의 DailyBarError·StorageError가, 줄의
+    모양이 틀리면(회차 날짜가 깨진 것 포함, 날을 주었어도) KeyError·TypeError·ValueError·ArithmeticError가 그대로
+    난다. 날이 날짜 셈의 끝에 걸리면 CompareDateError다. 아무것도 쓰지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
+    @doc: knowledge/semantic/design/EngineApi.md#228-체결-견줌
+    """
+    from roboframework.allocation import KisCostModel
+    from roboframework.storage import RawDailyBarStore
+
+    if (day is None) == (month is None):
+        raise TypeError("give exactly one of day and month")
+    label = None if month is None else f"{month[0]:04d}-{month[1]:02d}"
+    known = run_days(records)  # 회차 날짜가 깨진 기록은 날을 주어도 여기서 ValueError로 멈춘다.
+    if day is not None:
+        days = [day]
+    else:
+        days = [item for item in known if (item.year, item.month) == month]
+        if not days:
+            return {"month": label, "days": [], "summary": None, "missing": "no_run"}
+    if days[0] < date.min + timedelta(days=14) or days[-1] >= date.max:
+        raise CompareDateError(f"{days[0].isoformat()}..{days[-1].isoformat()} is at the end of the calendar")
+    symbols = sorted({line["request"]["instrument"]["symbol"] for line in records
+                      if line.get("type") == "decision" and isinstance(line.get("request"), dict)})
+    store = RawDailyBarStore(data_dir)
+    found = store.read_bars(Market.KR, days[0] - timedelta(days=14), days[-1], symbols) if symbols else {}
+    bars = {instrument.symbol: series for instrument, series in found.items()}
+    cost_model = KisCostModel.bankis()
+    comparisons = [compare_day(records, bars, item, cost_model) for item in days]
+    documents = [item.to_document() for item in comparisons]
+    if names is not None:
+        for document in documents:
+            document["rows"] = [{**row, "name": names.get(str(row.get("symbol")))} for row in document["rows"]]
+    if day is not None:
+        return documents[0]
+    return {"month": label, "days": documents, "summary": summarize(comparisons).to_document()}

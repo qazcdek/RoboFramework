@@ -495,44 +495,37 @@ def _compare(
 
 
 def _compare_records(records: list[dict], env: Mapping[str, str], args: argparse.Namespace) -> int:
-    """`compare`의 몸통: 날을 고르고 일봉을 읽어 견줌을 출력한다.
+    """`compare`의 몸통: 날이나 달을 읽어 comparison_document를 출력한다.
 
     @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
     """
-    from datetime import timedelta
+    from roboframework.trading.compare import CompareDateError, comparison_document, run_days
 
-    from roboframework.market import Market
-    from roboframework.storage import RawDailyBarStore
-    from roboframework.trading.compare import compare_day, summarize
-
-    run_days = sorted({date.fromisoformat(line["day"]) for line in records
-                       if line.get("type") == "run_started" and isinstance(line.get("day"), str)})
     if args.date is not None:
         try:
-            days = [date.fromisoformat(args.date)]
+            day = date.fromisoformat(args.date)
         except ValueError:
             raise _UsageError(f"--date must be YYYY-MM-DD, got {args.date!r}") from None
+        run_days(records)  # 회차 날짜가 깨진 기록은 날을 주어도 1로 멈춘다(일봉의 자리를 묻기 전에).
+        try:
+            document = comparison_document(records, _data_dir(env), day=day)
+        except CompareDateError as error:
+            raise _UsageError(f"--date: {error}") from None
     else:
         try:
             first = date.fromisoformat(f"{args.month}-01")
         except ValueError:
             raise _UsageError(f"--month must be YYYY-MM, got {args.month!r}") from None
-        days = [day for day in run_days if (day.year, day.month) == (first.year, first.month)]
-        if not days:
+        if not any(item.year == first.year and item.month == first.month for item in run_days(records)):
+            # 회차가 없는 달은 일봉의 자리를 묻지 않는다(지금까지와 같음).
             print(json.dumps({"month": args.month, "days": [], "summary": None, "missing": "no_run"}))
             return EXIT_OK
-    symbols = sorted({line["request"]["instrument"]["symbol"] for line in records
-                      if line.get("type") == "decision" and isinstance(line.get("request"), dict)})
-    store = RawDailyBarStore(_data_dir(env))
-    found = store.read_bars(Market.KR, days[0] - timedelta(days=14), days[-1], symbols) if symbols else {}
-    bars = {instrument.symbol: series for instrument, series in found.items()}
-    cost_model = KisCostModel.bankis()
-    comparisons = [compare_day(records, bars, day, cost_model) for day in days]
-    if args.date is not None:
-        print(json.dumps(comparisons[0].to_document(), ensure_ascii=False))
-        return EXIT_OK
-    print(json.dumps({"month": args.month, "days": [item.to_document() for item in comparisons],
-                      "summary": summarize(comparisons).to_document()}, ensure_ascii=False))
+        try:
+            document = comparison_document(records, _data_dir(env), month=(first.year, first.month))
+        except CompareDateError as error:
+            raise _UsageError(f"--month: {error}") from None
+        document["month"] = args.month
+    print(json.dumps(document, ensure_ascii=False))
     return EXIT_OK
 
 
