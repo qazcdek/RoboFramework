@@ -3,6 +3,8 @@
 @doc: knowledge/semantic/design/Connectors.md#7-테스트
 """
 
+import contextlib
+import errno
 import gzip
 import http.client
 import io
@@ -344,6 +346,8 @@ class DripServer:
             except OSError:
                 return
             with client:
+                if self._closing.is_set():
+                    return
                 try:
                     data = client.recv(65536)
                     if not data:
@@ -358,10 +362,13 @@ class DripServer:
 
     def close(self) -> None:
         self._closing.set()
-        # accept를 깨운다.
-        self._listener.shutdown(socket.SHUT_RDWR)
-        self._listener.close()
+        # 스스로 붙어 accept를 깨운다. macOS는 듣는 소켓의 shutdown에 ENOTCONN을 내고, close만으로는 accept가 깨지 않을 수 있다.
+        with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as wake:
+            wake.settimeout(1)
+            wake.connect(self._listener.getsockname())
         self._thread.join(5)
+        self._listener.close()
+        assert not self._thread.is_alive()
 
 
 @pytest.fixture
@@ -373,6 +380,29 @@ def server() -> Iterator[DripServer]:
     drip = DripServer()
     yield drip
     drip.close()
+
+
+@pytest.mark.parametrize("used", [False, True], ids=["idle", "after a request"])
+def test_drip_server_ends_without_shutdown_of_the_listener(monkeypatch: pytest.MonkeyPatch, used: bool) -> None:
+    """듣는 소켓의 shutdown이 ENOTCONN을 내는 macOS에서도 가짜 서버의 스레드가 곧 끝난다.
+
+    @doc: knowledge/semantic/design/Connectors.md#7-테스트
+    """
+
+    def refuse(sock: socket.socket, how: int) -> None:
+        raise OSError(errno.ENOTCONN, "Socket is not connected")
+
+    monkeypatch.setattr(socket.socket, "shutdown", refuse)
+    drip = DripServer()
+    if used:
+        with socket.create_connection(drip._listener.getsockname(), timeout=5) as client:
+            client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+            while not drip.received:
+                time.sleep(0.01)
+    started = time.monotonic()
+    drip.close()
+    assert time.monotonic() - started < 1
+    assert not drip._thread.is_alive()
 
 
 def _workers() -> list[threading.Thread]:

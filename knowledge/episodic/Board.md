@@ -26,6 +26,7 @@
 - 목표: 받아들인 묶음의 한 달(`trading/bundle_month.py`)에 backtest의 자격을 잇는다.
 - 범위: `src/roboframework/trading/**`, 그 시험, Engine*.md
 - 완료 조건: (1) 다듬기: `-daily` 회차의 이름과 `day`가 다르면 모름, 앞달은 계좌를 처음 받아들인 달부터 세고 까닭의 수를 자름, 휴장일 파일에 지난해를 남겨야 한다는 것을 EngineTrading.md 9.12에 적음. (2) backtest의 `read_bundle`과 `judge_bundles`(`experiments/candidates.py`)를 명령에 잇는다. 매매 회차와 매매 서비스가 `roboframework.experiments`를 새로 올리지 않는다(늦게 가져옴). (3) 이은 뒤에도 모르는 날이 지켰음이 되지 않고, 지금의 모의 계좌(시도 33, 운용 시도 3)는 자격 없음으로 나온다.
+- 고칠 점: [반려, `refs/lead/qual1`] `setting_id`는 backtest가 고친다. engine은 `test_both_sides_agree_on_the_same_bundle`에 강화학습의 이름표만 바꿈, 기본값을 글로 적음을 더하고(진짜 `_rule_setting`으로), 진 3월 뒤의 4월이 `closed`인 것을 끝까지 시험한다. 처음 받아들인 줄의 연도가 말이 안 되면(예: `0026`) 깨진 기록으로 본다.
 - 참고: EngineEvolution.md 7.4, EngineTrading.md 9.12. (2)는 backtest의 보고 뒤에 리드가 알리면 시작한다.
 
 ### M6-T3 → backtest
@@ -37,6 +38,8 @@
 - 고칠 점: [반려, `refs/lead/pol1`. (가)(나)보다 먼저 끝내 보고] `require_line`이 `_queued`까지 만들어 보고, 그 글을 UTF-8로 쓸 수 있는지와 같은 이름의 다른 후보가 자리에 있는지(`_require_same`)도 세기 앞에 본다. 모두 읽기만 한다. 이름이 깨진 확인, 짝 없는 글자의 `provisional`, 같은 이름의 다른 후보를 시험에 더한다. 옮기지 못했는데 종료 코드 0으로 끝나는 길이 남지 않게 한다. 칸이 없는 확인 기록의 `KeyError`는 정리된 글로 바꾼다. 정상 부름의 출력과 장부는 그대로다.
 - 고칠 점: [(가)(나)에 더할 것, engine이 알림] (1) 모든 날로 배우던 1층이 9.2의 기준으로 시험한 길이로 돌아간 묶음도 자격이 있다(EngineEvolution.md 7.4의 2: 아직 채우지 못한 달은 새로 셈). `is_full_history`가 거짓이라는 것만으로 자격 없음으로 하지 않고, 돌아간 것과 처음부터 시험한 길이로 쓴 것을 가린다. (2) (가)에서 목표 파일의 `allocation`에 3층의 설정(규칙의 이름과 값, 주기. 정책이면 설정의 ID)도 적는다. 운용 시도의 번호만 바뀌어도 같은 묶음인지 알 수 있어야 한다. (3) engine의 자격 자리 `qualify`(`trading/bundle_month.py`)는 여러 날의 목표 파일을 한꺼번에 받아 날마다의 답을 받는다.
 - 고칠 점: [(가)(나)는 이것 하나를 더해 평가] 리드의 결정: 강화학습 정책이 지금 1층과 다른 예측으로 배우거나 시험한 것이면 자격이 없다. 7.4의 "정책은 새 1층으로 시험하고 등록한 뒤 들어온다"와 같다. 두 구간 시험의 예측과 `rule_setting.predictions`가 모두 1층의 실험과 같아야 하고, 모르면 모름이다. 같은 실험을 모든 날로 다시 배우거나 시험한 길이로 돌아간 것은 같은 1층이다. 단순한 규칙에는 보지 않는다. 까닭의 이름을 5.7.1에 적고 `unqualified`에도 같게 나오게 한다.
+- 고칠 점: [반려, `refs/lead/qual1`의 매매 쪽 평가에서] 강화학습의 `rule_setting.setting_id`가 `AllocationSetting.id`라 포트폴리오의 이름표를 바꾸거나 기본값과 같은 값을 글로 적기만 해도 달라진다. 진 묶음이 이름표만 바꿔 다음 달에 돌아온다. 이 칸은 이름을 빼고 풀어 쓴(`resolved`) 포트폴리오들과 나머지 설정(씨앗 뺌)으로 셈한 것으로 한다. 포트폴리오의 차례만 바꾼 것도 배운 정책이 같은 뜻이면 같게 할지 보고 까닭을 적는다. `AllocationSetting.id`와 시도의 ID는 바꾸지 않는다. 판을 알 수 있게 셈의 방법을 5.6.1에 적는다. 이름표, 기본값, 씨앗, 진짜로 다른 설정을 시험한다. 함께: 확인 기록의 `portfolio.predictions`가 짝 없는 유니코드 글자일 때의 `UnicodeEncodeError`를 정리된 글로.
+- 고칠 점: [반려, `refs/lead/qual1`의 실험 쪽 평가. 목표 파일의 새 칸은 맞다고 확인됨] (1) `_portfolio_shortfall`과 `_is_record_of`: 2층의 합격과 다시 보기를 볼 때, `candidate_id`가 있어도 기록의 `rules_version`이 지금 판이고 `resolved`가 돌린 값과 같아야 한다(`portfolio_holdout.py`의 `_confirmed_with`와 같은 조건, 가능하면 한 함수). 5.7.2에 적는다. (2) 리드의 결정: 처음의 셋은 이름만이 아니라 처음 정한 값 그대로일 때만 2층 합격 없이 자격이 있다. 값을 바꾼 것은 2층 합격이 있어야 한다. (3) `judged_on`이나 `finished_at`이 깨지거나 없으면 한눈 보기의 `unqualified`도 `unknown`이다. (4) 정책 시험의 `passed`가 두 구간의 것과 어긋나면 깨진 기록이다. 앞의 `setting_id`와 `predictions`의 고침과 함께 보고한다.
 - 참고: Experiments.md 5.7.1, EngineEvolution.md 7.6
 - 평가: 간단
 
