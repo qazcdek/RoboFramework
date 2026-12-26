@@ -74,7 +74,7 @@ def test_combination_is_one_more_attempt(
     data_dir: Path,
     tmp_path: Path,
 ) -> None:
-    """저장한 예측만으로 평가한 값이 남고, 시도로 세며, 다시 합치면 세지 않는다.
+    """새 프로세스에서 저장한 예측만으로 평가한 값이 남고, 시도로 세며, 다시 합치면 세지 않는다.
 
     @doc: knowledge/semantic/design/Experiments.md#52-예측-합치기
     """
@@ -130,8 +130,9 @@ def test_combination_is_one_more_attempt(
 
 
 def test_attempts_that_cannot_be_combined_are_not_counted(
-    make: Callable, experiment: Callable, settings: ResearchSettings, tmp_path: Path
-) -> None:
+    make: Callable, experiment: Callable, settings: ResearchSettings, tmp_path: Path, in_process: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
     """예측 대상, 크기 맞추기, 조건이 다르거나 실패했거나 예측이 없으면 거부한다.
 
     @doc: knowledge/semantic/design/Experiments.md#52-예측-합치기
@@ -141,6 +142,8 @@ def test_attempts_that_cannot_be_combined_are_not_counted(
     make().compare_calibration(Proposal(experiment=plain, reason="x", proposed_by="user"))
     open_target = PartChoice("forward_open_return", {"horizon_days": 3})
     _run(make(), experiment(target=open_target, features=OTHER_FEATURES))
+    # 죽는 프로세스는 실제로 띄운다.
+    monkeypatch.undo()
     make(load_data=functools.partial(os._exit, 9)).run(
         Proposal(experiment=experiment(), reason="x", proposed_by="user")
     )
@@ -202,6 +205,7 @@ def test_commands_do_not_load_the_training_libraries(
     data_dir: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture,
+    in_process: None,
 ) -> None:
     """XGBoost와 PyTorch를 열면 실패하게 해 두어도, 견주고 합치는 명령이 끝까지 돈다.
 

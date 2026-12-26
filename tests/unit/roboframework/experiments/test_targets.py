@@ -407,6 +407,7 @@ def _copy_without_adjusted(
     return target
 
 
+@pytest.mark.usefixtures("in_process")
 class TestStaleAdjusted:
     """결정하는 날의 수정주가가 모자라면 stale_adjusted로 거부한다.
 

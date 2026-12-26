@@ -181,9 +181,12 @@ def early(tmp_path_factory: pytest.TempPathFactory) -> Early:
             data=recent, as_of=MODEL_DAY.date(), experiment=_experiment(size), settings=_settings(),
             folder=models / name, version="1.0.0",
         )  # fmt: skip
+    data = StoredDailyMarketData(folder, end=days[-1], start=FIRST, early_days=True)
+    # 되풀이해 읽는 날의 시세를 한 번만 만든다.
+    data.quotes = functools.cache(data.quotes)  # type: ignore[method-assign]
     return Early(
         folder=folder,
-        data=StoredDailyMarketData(folder, end=days[-1], start=FIRST, early_days=True),
+        data=data,
         model=models / "model",
         other=models / "other",
     )
@@ -279,6 +282,25 @@ class TestRequest:
         assert set(again.existing) == set(PORTFOLIOS) and again.is_running and again.left is None
 
 
+@pytest.fixture(scope="module")
+def measured(early: Early, tmp_path_factory: pytest.TempPathFactory) -> dict[str, object]:
+    """한 번 준비하고 잰 것. 어디서 죽는지만 보는 시험은 이것을 읽기만 한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    kept: dict[str, object] = {}
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("prepare_portfolio", "measure_portfolio"):
+
+            def keep(*arguments: object, name: str = name, real: object = getattr(portfolio_confirmation, name)) -> object:
+                kept[name] = real(*arguments)  # type: ignore[operator]
+                return kept[name]
+
+            patch.setattr(portfolio_confirmation, name, keep)
+        _runner(early, tmp_path_factory.mktemp("measured")).confirm(early.model, _request())
+    return kept
+
+
 class TestConfirm:
     """먼저 적고, 통과 여부만 보이고, 어디서 죽어도 한 번만 센다.
 
@@ -317,11 +339,13 @@ class TestConfirm:
 
     @pytest.mark.parametrize("where", ["prepare", "measure", "judge", "finish"])
     def test_dying_anywhere_counts_at_most_once(
-        self, early: Early, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+        self, early: Early, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, measured: dict[str, object], where: str
     ) -> None:
         def die(*arguments: object, **options: object) -> object:
             raise KeyboardInterrupt
 
+        for name, value in measured.items():
+            monkeypatch.setattr(portfolio_confirmation, name, lambda *_, value=value: value)
         if where == "finish":
             monkeypatch.setattr(ConfirmationLedger, "finish", die)
         else:
@@ -417,6 +441,20 @@ class TestConfirm:
         assert running.is_running and set(running.existing) == set(PORTFOLIOS)
 
 
+def test_a_missing_layer_2_folder_is_told(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    """없는 2층 폴더로 강화학습의 표시를 새로 하면 결과는 그대로 거짓이고, 표준 오류에 한 줄로 알린다.
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
+    _layer1_pass(tmp_path, "d" * 64)
+    assert portfolio_cli.refresh_mark(tmp_path / "layer1", tmp_path / "layer2") is False
+    said = capsys.readouterr().err
+    assert "layer2 does not exist" in said and said.count("\n") == 1
+    (tmp_path / "layer2").mkdir()
+    assert portfolio_cli.refresh_mark(tmp_path / "layer1", tmp_path / "layer2") is False
+    assert capsys.readouterr().err == ""
+
+
 def test_added_t_is_the_t_value_of_the_intercept() -> None:
     """절편의 t값이 최소제곱의 식과 같고, 묶음의 배수인 후보는 더하는 것이 없다.
 
@@ -459,7 +497,7 @@ def test_a_missing_index_close_is_refused(early: Early) -> None:
             return {day: 1 for day in days[1:] if start <= day <= end}
 
     days = [date(2016, 1, 4) + timedelta(days=offset) for offset in range(9)]
-    check = functools.partial(portfolio_confirmation._require_indexes, Closes(), days, {"x": Uses(("KOSPI200",))})
+    check = functools.partial(portfolio_confirmation.require_indexes, Closes(), days, {"x": Uses(("KOSPI200",))})
     check(days[3], days[-1])
     with pytest.raises(ConfirmationDataError, match="KOSPI200"):
         check(days[2], days[-1])
@@ -492,7 +530,7 @@ class TestSlotToTargets:
 
         enter = functools.partial(
             enter_candidate, world.allocations, world.number, today=date(2022, 1, 31), targets=root / "targets",
-            calendar=MarketHolidays({2022: frozenset({date(2022, 2, 2)})}), correlate=world.correlate,
+            confirmations=root / "layer2", calendar=MarketHolidays({2022: frozenset({date(2022, 2, 2)})}), correlate=world.correlate,
         )  # fmt: skip
         for day, match in (
             (date(2022, 2, 5), "not a trading day"), (date(2022, 2, 2), "not a trading day"),
@@ -538,7 +576,7 @@ class TestSlotToTargets:
         entering = functools.partial(
             enter_candidate, world.allocations, world.number, day=date(2022, 12, 20), today=date(2022, 12, 20),
             calendar=MarketHolidays({2022: frozenset()}), correlate=lambda *_: 0.1, targets=targets,
-            accept_provisional=True,
+            confirmations=root / "layer2", accept_provisional=True,
         )  # fmt: skip
         assert put() is True and put() is False
         with pytest.raises(ValueError, match="already waiting"):
@@ -594,7 +632,7 @@ class TestSlotToTargets:
         holidays.write_text(json.dumps({str(monday.year + step): [] for step in (-1, 0, 1)}), encoding="utf-8")
         enter = [
             "enter", "--settings", str(world.root / "settings.json"), "--data-dir", str(early.folder),
-            "--market-holidays", str(holidays), "--date",
+            "--market-holidays", str(holidays), "--confirmation-dir", str(world.root / "layer2"), "--date",
         ]  # fmt: skip
         assert run("show")[1]["trial"] is None and not path.exists()
         assert world.confirm() == 0
@@ -751,7 +789,7 @@ class World:
 
 
 @pytest.fixture
-def world(early: Early, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+def world(early: Early, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_process: None) -> World:
     """실제로 돌린 예측 시도와 정책을 저장한 운용 시도. 명령은 낮춘 잰 구간의 문턱과 이 시도를 시도 33으로 쓴다.
 
     @doc: knowledge/semantic/design/Experiments.md#8-테스트

@@ -539,10 +539,7 @@ def _write_state(path: Path, policy: AllocationPolicy, last: TrainingRound, rest
 
     files = policy.to_files()
     tensors = {f"weight.{name}": value for name, value in load(files["weights.safetensors"]).items()}
-    # models의 정책은 Adam의 상태를 내는 메서드가 없어 최적화기를 바로 읽는다. 차례는 가중치를 만든 차례다.
-    for number, values in policy._optimizer.state_dict()["state"].items():
-        for name, value in values.items():
-            tensors[f"adam.{number}.{name}"] = value.detach().cpu().contiguous()
+    tensors |= policy.training_state()
     metadata = {
         "policy": files["policy.json"].decode(),
         "round": json.dumps(last.to_document(), sort_keys=True, allow_nan=False),
@@ -570,14 +567,10 @@ def _read_state(path: Path, settings: Any) -> tuple[AllocationPolicy, TrainingRo
         raise ValueError(f"cannot read the training state {path}: {error!r}") from error
     if policy.settings != settings:
         raise ValueError("the saved policy has other settings")
-    state: dict[int, dict[str, Any]] = {}
-    for name, value in tensors.items():
-        if name.startswith("adam."):
-            _, number, part = name.split(".")
-            state.setdefault(int(number), {})[part] = value
-    if state:
-        groups = policy._optimizer.state_dict()["param_groups"]
-        policy._optimizer.load_state_dict({"state": state, "param_groups": groups})
+    try:
+        policy.load_training_state({name: value for name, value in tensors.items() if not name.startswith("weight.")})
+    except (ValueError, TypeError) as error:
+        raise ValueError(f"cannot read the training state {path}: {error}") from error
     return policy, last, restarted_at
 
 

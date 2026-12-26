@@ -22,28 +22,34 @@
 - 고칠 점: [나중의 일, 지금 하지 않음] 봇이 쓰는 파일(`STOP`, 요약을 보낸 기록, 카드의 결정)을 에이전트 폴더 안의 폴더 하나에 모아, 봇에는 그 폴더만 쓰기로, 나머지는 읽기 전용으로 붙일 수 있게 한다. 그 주에 쓴 돈의 요약은 호스트의 예약이 그 폴더에 적어 봇이 비용 기록을 읽지 않게 한다. 에이전트를 켜기 앞에 끝낸다.
 - 고칠 점: [설계 수락됨] 다시 학습의 코드는 `EngineRetrain.md` 9절의 단계대로 만든다. 1층과 2층이 합격하기 전에는 켜지 않는다.
 
-### I86 → backtest
-
-- 목표: `backtest/allocation_run.py`의 `_inputs`가 결정할 때마다 첫날부터의 줄과 지표를 다시 셈하는 것을 없앤다.
-- 범위: `src/roboframework/backtest/`, `src/roboframework/allocation/`에서 이 셈에 닿는 곳, 그 시험, Backtest.md.
-- 완료 조건: (1) 정책이 받는 입력, 학습의 결과(정책 파일), 날마다의 목표, 진단의 결과가 앞 판과 바이트까지 같다. 여러 시드, 끊고 이음, 5일과 날마다의 결정에서 본다. (2) 앞을 보지 않는다: 뒤의 날을 바꿔도 앞의 입력이 그대로인 시험을 둔다. (3) 짧은·긴 에피소드의 시간을 앞뒤로 재어 날수에 비례하는 것을 보인다. (4) 실제 자료의 확인은 리드가 한다. 돌릴 명령을 보고에 적는다. (5) 쓰는 중인 이미지와 목표 만들기의 결과가 바뀌지 않는다. (6) `check_docs`, `check_pointers`, backtest·allocation·experiments 시험.
-- 참고: S64로 강화학습의 새 학습은 닫혀 있다. 학습을 실제 자료로 돌리지 않는다.
-
-### M6-T2 → models
-
-- 목표: Evolution.md 3.1을 만든 것에 맞춘다: 코드는 굳힌 답으로 추천만 하고, 판을 바꾸는 것은 사람의 명령이다(리드의 결정).
-- 범위: `knowledge/semantic/design/Evolution.md`.
-- 완료 조건: (1) 3.1의 "믿는 코드가 판을 고름"을 고친다. 추천과 다른 판은 받지 않고, 사람이 고르기 앞에는 지금 판이 돈다. (2) 번갈기는 LLM에 실제로 물은 날을 센다는 것을 2.2, 2.4와 맞춘다. (3) `check_docs`, `check_pointers`.
-- 참고: EngineEvolution.md 2.3.
-- 평가: 간단
-
 ### M6-T2 → engine
 
-- 목표: 순환의 단계 4, 판 파일과 하루씩 번갈아 돌리기와 겨룸을 만든다(EngineEvolution.md 2.3, 6절의 4).
-- 범위: `src/roboframework/agents/`, 그 시험, EngineEvolution.md, EngineAgents.md.
-- 완료 조건: (1) 프롬프트의 판은 저장소의 파일로 두고 사람이 커밋해야 생긴다. 에이전트가 판을 만들거나 고르지 못한다. (2) 판이 둘이면 하루씩 번갈아 돌고, 쉬는 날이 있어도 한쪽에 늘 불리하지 않다. (3) 겨룸을 열고, 굳힌 답으로만 판을 고른다. 진 판으로 돌아가는 것과 "판정 없이 닫음"의 처리가 2.3과 같다. 판을 바꾸는 것은 사람의 명령이나 설정으로 하고, 그 전에는 추천만 알린다. (4) 버린 비율과 쓴 돈을 판마다 나눠 성적표에 적는다. (5) 판의 이름과 성적이 에이전트의 글에 들지 않는다(칸마다의 표와 시험에 더한다). (6) 6절의 "판 고르기" 시험. (7) 반년 시험은 10초 안으로 줄인다. 잡던 것(셋이 끊기면 멈춤, 변환의 밀림)은 그대로 잡는다. (8) 꺼져 있거나 판이 하나면 앞 판과 같다. (9) `check_docs`, `check_pointers`, `tests/unit/roboframework/agents`.
-- 고칠 점: 켜기 앞의 마지막 평가에서 온 것. (가) EngineEvolution.md 3.2의 `history`, `state.remaining`, `state.far_refill`에 "자기 제안의 결과가 굳기 앞에 1위가 확인에 오르면 달라진다"는 한계를 적고 그 세계를 시험에 더한다. (나) `agents.toml`이 틀려도 멈춤 버튼이 든 요약은 간다. 실패 알림에도 `/agents stop`을 적는다. (다) 실행기가 상관 표를 한 번만 읽고, 사본을 만들지 못하면 주간 요약에 알린다. (라) 회차가 쉬는 까닭과 256MB 한도를 표 밖의 입력으로 적는다.
-- 참고: S69, S74. 켜기 앞의 고침(`refs/lead/wall3`)은 평가 중이다. 고칠 것이 오면 리드가 알린다. 켜지 않는다.
+- 목표: 순환의 단계 7 가운데 engine 몫: 학습이 없는 운용 설정을 제안하는 에이전트의 보기를 만든다. 꺼 둔다.
+- 범위: `src/roboframework/agents/`, 그 시험, EngineAgents.md 18절, EngineEvolution.md.
+- 완료 조건: (1) EngineEvolution.md 6절의 단계 7과 EngineAgents.md 18.2대로 만든다. 시도 번호와 운용 시도 수 n을 보내지 않고, 보기 안에서만 쓰는 이름을 쓴다. (2) 3.2의 표를 이 검사에도 만들고 두 세계 시험을 거친다: 숨긴 시도, 확인, 홀드아웃, 탐색 자리, 매매 관문이 있으나 없으나 보내는 글이 바이트까지 같다. (3) 강화학습 설정은 제안도 실행도 되지 않는다(S64). 관문이 열린 세계에서도 이 단계에서는 열지 않는다. (4) 한 주 몫과 LLM의 한도를 지금의 몫 안에서 쓴다(운용 15). 새 몫을 만들지 않는다. (5) 꺼져 있을 때 동작이 같다. (6) `check_docs`, `check_pointers`, agents 시험.
+- 참고: S64, S69, S74, S75. 단계 5의 engine 몫과 단계 6, API는 `refs/lead/step7`로 평가 중이다. 있는 것으로 이미 되는 부분은 근거만 적고 다시 만들지 않는다.
+
+### M6-T2 → infra
+
+- 목표: 확인을 돌린 횟수가 10번에 닿으면 주간 요약으로 사용자에게 알리도록, 봇에 확인 장부의 폴더를 읽기 전용으로 잇는다.
+- 범위: `src/roboframework/services/telegram_agents.py`, `deploy/`, 그 시험, Deploy.md.
+- 완료 조건: (1) `CHILD_ENV`에 `ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`을 더하고 `weekly_round(..., confirmation_dir=...)`로 넘긴다. (2) 값이 없거나, 폴더가 없거나, 읽을 수 없거나, 요약 파일이 깨졌어도 요약은 멈춤 버튼과 함께 간다. (3) 봇 컨테이너에는 읽기 전용으로만 붙인다. 폴더가 정해지지 않은 컴퓨터의 봇이 뜨지 못하는 일이 없다. (4) 봇의 글과 로그에 후보의 이름, 값, 합격이 나오지 않는다. (5) `check_docs`, `check_pointers`, services 시험.
+- 참고: Experiments.md 9.19, EngineAgents.md 15.7. 도는 컨테이너는 건드리지 않는다.
+
+### I82 → infra
+
+- 목표: 새로 접수된 분기 재무를 날마다 받는 `daily`를 저녁 수집에 잇는다. 기본은 꺼 둔다.
+- 범위: `src/roboframework/services/`, `deploy/`, 그 시험, Deploy.md.
+- 완료 조건: (1) `ROBOFRAMEWORK_DAILY_FINANCIALS`가 켜졌을 때만 저녁 수집이 data의 `daily`를 부른다. 꺼져 있으면 동작이 앞과 같다. 수급의 `ROBOFRAMEWORK_DAILY_FLOWS`와 같은 방법으로 한다. (2) DART가 막히거나(HTTP 302, 연결 끊김) 하루 한도에 닿아도 일봉과 수급의 수집, 그 성공 기록을 막지 않는다. 막힌 동안 되풀이해 두드리지 않고 다음 날로 넘긴다. (3) 채우기가 끝나지 않은 저장소에서 켜면 하지 않고 까닭을 남긴다. (4) DART 키는 수집 컨테이너의 키 파일로만 준다. 다른 서비스에는 가지 않는다. (5) 알림의 "종목 <접수번호>"를 "접수번호"로 바꾼다. (6) Deploy.md에 켜는 차례를 적는다. 14.7.1에 "`none`을 `weekly`로 바꾸면 다음 주부터 가고, 그 주에 받으려면 봇을 다시 켠다"도 더한다. (7) `check_docs`, `check_pointers`, services 시험.
+- 고칠 점: `### M6-T2 → infra`를 마친 뒤 한다(`refs/lead/fin82`의 반려). (가, 반려의 까닭) Deploy.md 8.10의 채우기 앞에 새 이미지 만들기를 두고, 종료 코드 `1`은 까닭이 `DAILY_LIMIT`일 때만 다음 날로 넘긴다고 적는다. (나) 시도를 부르기 앞에 적어, 도중에 죽거나 멈춘 뒤 되풀이해 켜도 예정 시각마다의 시도 수(처음 값 3)를 넘지 않고 다음 날로 넘긴다. 자리를 내준 것은 따로 센다. (다) 저장소가 덜 채워진 것을 보면 `filled`를 지운다. 빠른 확인이 보는 `last_success_at`도 함께 다룬다. (라) 시험의 `World`에 부른 횟수의 한도를 두어, 끝없이 도는 고장이면 바로 떨어지게 한다.
+- 참고: Data.md의 분기 재무 절, Connectors.md 6.6. 실제 DART를 부르지 않고 `private/`와 도는 컨테이너는 건드리지 않는다. DART는 2026-12-26 15:12부터 이 컴퓨터를 막고 있다(302).
+
+### I82 → connectors
+
+- 목표: 답이 아주 천천히 오는 서버(2초에 1바이트)에 붙들려 수집 전체가 멈추지 않게, 요청 하나의 전체 제한 시간을 둔다.
+- 범위: `src/roboframework/marketdata/`의 `urllib_http`와 그것을 쓰는 연결, 그 시험, Connectors.md.
+- 완료 조건: (1) 요청 하나가 연결부터 본문을 다 받을 때까지의 전체 한도를 갖는다. 큰 파일을 받는 연결(상장폐지, XBRL 등)은 그에 맞는 값을 쓰고, 정상인 느린 답이 끊기지 않게 정한 까닭을 적는다. (2) 한도를 넘으면 지금의 연결 실패와 같은 오류로 끝나고, 다시 하기의 규칙도 그대로다. (3) 오류의 글과 로그에 주소의 키가 나오지 않는다. (4) 가짜 서버로 머리글이 느림, 본문이 느림, 압축 본문, 정상을 시험한다. (5) 다른 모듈의 `urllib` 쓰임(LLM, 텔레그램, 증권사)에 같은 틈이 있는지 찾아 파일 이름만 보고한다. (6) `check_docs`, `check_pointers`, marketdata 시험.
+- 참고: 실제 외부 API를 부르지 않는다. 28일에 도는 이미지에는 들어가지 않고 그 뒤의 배포에 들어간다.
 
 ### M3-T10 → connectors
 
@@ -68,21 +74,13 @@
 - 참고: 실제 systemd에 설치하거나 켜지 마라. 시험은 임시 폴더로만 한다. `services/trading*`, `feedback*`, `collection_flows.py`는 평가 중이니 두어라.
 - 고칠 점: [모두 수락됨] 켜는 일은 리드가 사용자에게 알린 뒤 한다.
 
-### I84 → backtest
+### M6-T2 → backtest
 
-- 목표: 느린 시험을 줄여 일괄 검사를 빠르게 한다. 시험이 지키는 동작은 줄이지 않는다.
-- 범위: `tests/unit/roboframework/experiments/`, `tests/unit/roboframework/backtest/`. `src`는 고치지 않는다.
-- 완료 조건: (1) experiments와 backtest의 시험 시간의 합(한 프로세스, `--durations=0`)이 지금의 624초에서 250초 아래다. (2) 앞뒤로 무엇을 합치거나 지웠는지와 그 동작을 지금 어느 시험이 지키는지 보고에 표로 적는다. 지키는 시험이 없어지는 동작은 없다. (3) 가짜 시세를 작게 하고, 같은 준비(학습한 운용 시도, 확인 장부)를 모듈마다 한 번 만들어 나눠 쓴다. 나눠 쓰는 것은 읽기만 하고, 고치는 시험은 복사본을 쓴다. (4) `-n 8 --dist worksteal`로 세 번 돌려 모두 통과한다. (5) 핵심을 일부러 망가뜨린 코드 다섯 가지(미래 자료를 봄, 횟수가 샘, 관문을 지나침, 끊은 뒤 결과가 달라짐, 목표가 달라짐)를 줄인 시험이 여전히 잡는 것을 임시 사본에서 확인한다. (6) `check_docs`, `check_pointers`.
-- 참고: 느린 것(초): test_policy_test 141, test_allocation 105, test_portfolio_confirmation 63, test_confirmation_run 56, test_live_allocation 33, test_allocation_training 31, test_allocation_diagnosis 29, test_stored_columns 25, test_runner 24, test_gate1 19. 이 일을 먼저 하고 `### M10-T3 → backtest`는 그 뒤에 한다.
-
-### M10-T3 → backtest
-
-- 목표: 2층(포트폴리오 전략)의 남은 두 관문, 잠근 시험(관문 4)과 비용 견딤(관문 5)을 재는 명령을 만들어, 줄에 선 후보를 잠정이 아니라 2층 합격으로 만들 수 있게 한다(Portfolio.md 12.9의 단계 4).
-- 범위: `src/roboframework/experiments/`, `src/roboframework/backtest/`, 그 시험, Experiments.md, Backtest.md. Portfolio.md는 models의 문서라 바꿀 것은 보고에 적는다. 1층의 관문 4와 5에 쓴 코드와 횟수 장부를 다시 쓴다.
-- 완료 조건: (1) Portfolio.md 12장의 관문 4와 5를 그대로 재고, 홀드아웃을 보기 전에 장부에 적는다. 아무 데서나 죽여도 횟수가 새거나 두 번 쓰이지 않는다. (2) 관문 2와 3을 지난 확인 기록이 없는 전략은 시작하기 전에 거절한다. (3) 화면에는 통과 여부만 보이고 홀드아웃의 값은 장부에만 남는 1층의 방식과 같다. (4) 지난 후보는 `enter`가 `--accept-provisional` 없이 들인다. 지나지 못한 후보는 줄에서 빠지고 까닭이 남는다. (5) 후보가 없는 날의 `targets`는 바이트까지 그대로다. (6) `check_docs`, `check_pointers`, `tests/unit/roboframework/experiments`와 `backtest`.
-- 고칠 점: I86 뒤에 할 것(models가 찾음. `next_entry`는 models의 것이라 고치지 않는다). (1) 관문 4·5를 지난 후보가 지금 포트폴리오와 상관 0.9 이상인데 줄에 먼저 선 잠정 후보가 들어올 때도, 앞의 것이 줄에서 지워지고 까닭이 남는다(`enter`가 지울 것을 스스로 모은다). (2) `예측 바뀜` 표시(Portfolio.md 12.6, 12.8)를 붙인다. (3) `passed_on`은 관문 5를 지난 날이다. (4) 사람이 다시 세운 후보의 `1층 미합격`은 가장 새 기록의 것이다. (5, 반려의 까닭) `rejected`가 있는 후보는 `settle`이 남기지 않는다. 거절하고 `withdraw`를 권하며, 숙제와 주간 알림에서도 볼 수 있게 `exploration show`에 드러낸다. (6, 반려의 까닭) `test_the_adam_state_keeps_the_names_of_the_old_files`가 GPU가 있는 기계에서도 지난다. (7) 들어와 있는 후보도 `review_id`를 대조해 같은 이름의 다른 후보에 결과가 적히지 않는다. (8) 새 사건이 든 줄을 옛 이미지가 읽지 못하니 목표 컨테이너를 먼저 올린다는 말을 9.18과 Deploy.md에 적을 글로 남긴다(Deploy.md는 infra의 것이라 글만 보고한다).
-- 참고: Portfolio.md 12장, Experiments.md 9.12~9.17, S62, S64, S68, S72. 실제 자료로는 돌리지 않는다.
-- 고칠 점: 함께 할 작은 것 셋. (가) `experiments/grpo.py`가 `policy._optimizer` 대신 `training_state`와 `load_training_state`를 쓴다. 이미 쓴 파일을 읽을 수 있어야 하고, 견줄 때는 파일 전체가 아니라 값의 묶음으로 견준다. (나) `refresh_mark`에 없는 2층 폴더를 주면 표준 오류에 까닭을 한 줄 적는다. (다) ExperimentsHomework.md의 "models의 권장 안(`screening.levels`)과 달리"는 낡은 말이라 지운다.
+- 목표: 수락된 비트 장부의 다듬기 셋을 한다.
+- 범위: `src/roboframework/experiments/`의 비트 장부, 그 시험, Experiments.md 9.19절.
+- 완료 조건: (1) `_was_measured`가 `RecursionError`도 잡는다. (2) `leak-ledger`를 `--holdout-dir` 없이 돌리면 `after_review`가 적을 수 있다고 출력과 문서에 적는다. (3) 휴장일 파일이 깨졌거나 없을 때 창 밖에서도 거절한다는 것을 문서에 적는다.
+- 참고: Experiments.md 9.19, EngineEvolution.md 3.4, R78.
+- 평가: 간단
 
 ### M3-T10 → data
 

@@ -145,7 +145,9 @@ class World:
 
 
 @pytest.fixture
-def world(tmp_path: Path, settings: ResearchSettings, experiment: Callable, data_dir: Path) -> World:
+def world(
+    tmp_path: Path, settings: ResearchSettings, experiment: Callable, data_dir: Path, in_process: None
+) -> World:
     """순위 1위의 예측 시도 하나와 빈 운용 시도 기록.
 
     @doc: knowledge/semantic/design/Experiments.md#8-테스트
@@ -356,6 +358,8 @@ def test_command_and_environment(world: World, monkeypatch: pytest.MonkeyPatch) 
     ]  # fmt: skip
     # KOSPI 종가의 날은 저장소에서 읽는다(시험 시세는 날마다 있다).
     assert main([*base, "--date", "2024-09-02", "--targets-dir", str(world.folder / "one"), "--allocation", str(number)]) == 0
+    # 두 번째는 실제처럼 새 프로세스에서 돌린다. 결과는 같아야 한다.
+    monkeypatch.undo()
     monkeypatch.setenv("ROBOFRAMEWORK_ALLOCATION_TRIAL", str(number))
     monkeypatch.setenv("ROBOFRAMEWORK_TARGETS_MODELS_DIR", str(world.folder / "models"))
     assert main([*base, "--date", "2024-09-02", "--targets-dir", str(world.folder / "two")]) == 0

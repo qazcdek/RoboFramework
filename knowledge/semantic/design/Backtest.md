@@ -39,6 +39,7 @@ src/roboframework/backtest/
 ├── holdout.py         # 시도 장부, 잠금 평가
 ├── strategy_comparison.py  # 같은 예측으로 지금 정책과 포트폴리오 전략 견주기
 ├── portfolio_report.py     # 포트폴리오의 날마다의 줄과 명세
+├── running_stats.py        # 이어 셈하는 평균, 표준편차, 묶음 오차
 ├── alpha_screening.py      # 알파 검사의 기간과 입력
 ├── feature_correlation.py  # 통계량끼리의 순위 상관
 ├── allocation_run.py       # 여러 포트폴리오를 한 계좌에서 함께 굴리기(운용 층)
@@ -826,7 +827,7 @@ src/roboframework/backtest/
 | `settings` | 그날 쓴 하이퍼파라미터의 값. 3층이 생기기 전에는 전략의 `settings`가 날마다 같다. 지금 정책은 빈 값이다. |
 | `training_end` | 바로 전 거래일의 예측을 낸 모델의 학습 마지막 날. 그날까지의 결정에 쓴 모델 가운데 가장 늦게 학습을 마친 것이라, 이 날짜와 정답까지의 날로 [배우지 않은 기간](Portfolio.md#61-지키는-것)인지 검사한다. 모르면 `null` |
 
-- 줄은 고치지 않는다. 같은 백테스트에서 늘 같은 줄이 나온다.
+- 줄은 고치지 않는다. 같은 백테스트에서 늘 같은 줄이 나온다. 하루의 줄은 그날의 기록과 전날 총자산만으로 정해지므로([make_line](../../../src/roboframework/backtest/portfolio_report.py#make_line)), 굴리는 도중에도 날마다 하나씩 더할 수 있다.
 - 지금은 백테스트의 줄만 만든다. 실제 운용의 줄(돈을 맡기지 않은 모의 계좌 포함)과 하루가 빠진 날의 표시, 정답이 막 나온 예측의 채점 줄은 나중에 한다.
 
 **명세** [make_report](../../../src/roboframework/backtest/portfolio_report.py#make_report)`(lines, *, recipe, benchmark, annualization, trial_count, chosen_on=None, premium=None, correlations=()) -> dict`는 [포트폴리오 설계 6.2](Portfolio.md#62-형식)의 모양이다. 줄이 비면 `ValueError`다.
@@ -947,6 +948,12 @@ src/roboframework/backtest/
 [AllocationDay](../../../src/roboframework/backtest/allocation_run.py#AllocationDay): `day`, `target`(계좌의 `TargetWeights`, 소수 20자리에서 내림, 시각은 `end`의 `as_of`), `portfolio_targets`(포트폴리오마다 `TargetWeights`), `tranches`(포트폴리오마다 몫의 차례대로 `(TargetWeights, 오늘 고르는지)`), `weights`, `cash_weight`(목표에 쓴 맡긴 비중과 현금 비중), `decided`(`end`가 결정 시점인지), `last_decision`(마지막 [DecisionRecord](../../../src/roboframework/backtest/allocation_run.py#DecisionRecord)), `first_decision_day`(굴리기의 처음 결정 날), `settings`(포트폴리오마다 지금 하이퍼파라미터 값), `trades`, `lines`(`end`까지의 계좌의 줄), `decisions`(`end`의 것까지 모든 결정).
 
 **명세 역사** [report_history](../../../src/roboframework/backtest/allocation_run.py#report_history)`(lines, *, trading_days, answer_days, report, benchmark, annualization) -> tuple[dict, ...]`: 날마다 그날까지의 줄로 다시 만든 [명세](#613-포트폴리오의-날마다의-줄과-명세)다. **배우지 않은 날의 줄만** 쓴다: 줄의 `training_end`에서 정답까지의 날 A가 지나지 않은 줄(`학습 마지막 날의 번호 + A > 그날의 번호`)은 모델이 배운 기간의 성적이라 빼고, 그날의 명세도 만들지 않는다(`training_end`를 모르는 줄은 쓴다). 결정 시점의 `PortfolioView.report`도 같은 줄로 만든다. 3층이 배우는 과거가 이것이다([11.4](Portfolio.md#114-같은-날을-여러-번-보지-않기)).
+
+**이어 셈하기**(I86). 결정할 때마다 첫날부터의 줄과 지표를 다시 셈하면 시간이 날 수의 제곱으로 는다. 그래서 포트폴리오마다 줄과 [RunningReport](../../../src/roboframework/backtest/portfolio_report.py#RunningReport)를 두고 새로 생긴 날만 더한다. `report_history`도 이것을 쓴다.
+
+- **결과는 `make_report`로 다시 만든 것과 바이트까지 같다.** 합과 제곱합을 반올림하지 않은 정수로 두고 마지막에 한 번만 반올림한다([RunningSpread](../../../src/roboframework/backtest/running_stats.py#RunningSpread)). `statistics`의 평균과 표준편차도 정확한 합을 한 번만 반올림하기 때문이다. 묶음 오차는 날이 하루 늘면 묶음의 경계도 밀리므로, 날 수를 묶음의 길이로 나눈 나머지마다 묶음 평균을 따로 모은다([RunningBlocks](../../../src/roboframework/backtest/running_stats.py#RunningBlocks)).
+- 최근 252일과 60일의 창은 길이가 정해져 있어 그 줄만 다시 센다. **`market_adjusted`의 전체 창만은 결정마다 모든 날을 다시 본다.** 평균이 바뀔 때마다 날마다의 차이를 새로 반올림해야 앞과 같은 값이 나오기 때문이다. 포트폴리오의 하루에 약 0.5마이크로초라 전체 시간에서 작다.
+- 앞을 보지 않는다: 그날까지 생긴 기록만 더한다. 다시 돌리는 복사본은 자기 줄을 마지막 하루부터 새로 시작하고 원래 계좌의 것을 고치지 않는다.
 
 **결정 시점에서 다시 돌리기**(GRPO 그룹, 11.5와 11.9 순서 4). [Snapshot](../../../src/roboframework/backtest/allocation_run.py#Snapshot)은 결정 시점(그날 장 마감, 배분을 바꾸기 전)의 모의 계좌들과 계좌의 현금·보유·평가 가격·하한가로 못 판 주문·옮기는 중인 종목, 맡긴 비중, 하이퍼파라미터 값과 바꾼 날을 복사해 든다. 전략 객체와 시세는 함께 쓰고 복사하지 않는다. `day`는 결정한 날, `inputs`는 그때 규칙에 준 `AllocationInputs`다.
 
@@ -1147,6 +1154,7 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 - `finish(attempt) -> None`: 시작한 시도에 결과를 적는다. 시작하지 않았거나 이미 끝났으면 `ValueError`다. 쓰기는 [write_atomically](Data.md#3-파일)를 쓴다.
 - `count() -> int`: 전체 시도 횟수. 실패하거나 멈춘 시도, 읽을 수 없는 파일도 센다. 프로그램을 다시 켜도 남는다.
 - `attempts() -> tuple[HoldoutAttempt, ...]`: 모든 기록을 시작한 순서로 준다. 읽을 수 없는 파일이 있으면 `StorageError`다.
+- `find(experiment_id) -> tuple[HoldoutAttempt, ...]`: 이 ID의 모든 분기의 기록을 시작한 순서로 준다. 읽을 수 없으면 `StorageError`다. [2층의 잠근 시험](Experiments.md#918-2층의-잠근-시험과-비용-견딤)이 분기가 바뀌어도 한 번만 시험하는 데 쓴다. 2층은 `experiment_id`에 2층 후보의 ID를 적는다.
 - `readable_attempts() -> tuple[tuple[HoldoutAttempt, ...], int]`: 읽을 수 있는 기록을 시작한 순서로, 읽을 수 없는 파일의 수와 함께 준다. 보기만 하는 [모델 관리 자료](Experiments.md#57-모델-관리-화면이-읽을-자료)가 쓴다. 평가를 시작하는 쪽은 상한을 지키도록 `count()`와 `attempts()`를 쓴다.
 - [HoldoutAttempt](../../../src/roboframework/backtest/holdout.py#HoldoutAttempt): `experiment_id`, `model_name`, `model_version`(사람이 알아보기 위한 값), `split`, `started_at`(시간대 있음), `passed: bool | None`, `metrics: PerformanceMetrics | None`, `error: str | None`. 끝나지 않은 시도는 뒤의 셋이 모두 `None`이고, 평가한 시도는 `passed`와 `metrics`만, 실패한 시도는 `error`만 있다.
 
@@ -1250,6 +1258,7 @@ I74(E1007, E1009, E1015)의 backtest 몫이다. 결정 주기와 보상 기간�
 | [backtest/test_allocation_baselines](../../../tests/unit/roboframework/backtest/test_allocation_baselines.py) | [6.15.3](#6153-장기-보상-기준값-후보와-진단)의 이어 굴리기와 기준값 후보: 할인 합이 날마다 보상으로 손으로 계산한 것과 같음, 보상 기간이 없으면 `replay`와 같음, 계좌의 마지막 날에서 멈춤, 다음 결정 시점부터 `follow`가 정함, 날마다의 종목 비중·지수 수익률·무위험, B0·B1·B2와 B3·B4·B5·B6·B6_0을 손으로 계산한 값, 지수 상수를 모두에게서 뺀 B5가 B0과 같음, `c_t`가 그날 뒤의 지수를 보지 않음, 내리는 지수에 하루 1.5%의 초과수익을 심은 가짜 시세에서 B4(λ=1)가 그 초과수익을 찾고 B0은 지수에 끌림, `w_t`가 시가의 매매 뒤 비중(첫날 0.5, 그 뒤는 전날 장 마감의 비중), `+B1` 짝이 바꾼 보상의 B1과 같음, 겹친 보상 기간의 신호 없는 난수에서 `snr`이 결정 주기 1·5와 보상 기간 5·20·60에 관계없이 약 0.7, 심은 신호는 큼, 같은 날을 두 번 넣어도 같음, 묶음이 모자라면 `None`, 묶음이 4·10·30개일 때 신호 없는 기준값의 가운데값이 줄고(약 0.87·0.78·0.68) 95% 자리가 그보다 크며 같은 씨앗이면 같은 값이고 묶음 수를 셈, 상태 판 2의 정책일 때만 계좌 금액·실제 현금 비중·못 산 비중을 채우고(판 1과 단순 규칙은 `None`) 돈이 모자라 못 산 몫이 `unbought`에 듦, 스냅숏이 결정 시점의 값을 그대로 냄 |
 | [backtest/allocation_training_cases](../../../tests/unit/roboframework/backtest/allocation_training_cases.py) | [6.15.2 GRPO 학습 고리](#6152-grpo-학습-고리)(PyTorch, 새 프로세스): [6.15.3](#6153-장기-보상-기준값-후보와-진단)의 기본값이면 옛 학습과 같은 바퀴와 정책, 지금 방식이 에피소드의 첫날부터 학습 구간 끝까지 굴림, 장기 보상·할인·기준값·시작 금액이 있어도 같은 씨앗이면 같고 에피소드의 날만 굴림, 시작 금액의 로그 균등 뽑기, `group_mean`·`leave_one_out`에서 `reward_scale`이 학습을 바꿈, 상태 판 2의 정책이 같은 씨앗이면 같게 배움, 틀린 값 거부, 진단의 에피소드 계획과 같은 씨앗이면 같은 기록, 에피소드 기록의 판과 결정 주기(날마다 결정 포함), 판이 다른 에피소드를 섞으면 거부, 얼린 정책이 바뀌지 않음, 이어 굴리기가 학습 구간 끝을 넘지 않음, 요약에서 B5가 B0과 같음, 자리마다 묶음 수와 후보끼리 같은 신호 없는 기준값, 판 번호가 없는 옛 에피소드로 요약만 다시 냄; 바퀴가 돌고 바퀴마다 부름을 받음, 같은 씨앗이면 같은 결과, 저장한 정책과 바퀴로 이어 감, 다른 씨앗의 바퀴는 이어 가지 않음, 에피소드가 학습 구간 안의 `episode_days`일이고 같은 씨앗이면 같음, 검증이 나빠지는 바퀴에서 최선이 그대로 남음, 셋으로 배운 정책을 다섯으로 굴림, 포트폴리오가 둘이면 모든 바퀴에 둘 다 들고 셋이면 둘 이상·하나면 그 하나, 오르는·내리는·현금만 두는 포트폴리오 셋의 가짜 시세에서 학습 구간 뒤의 보상이 처음 정책보다 큼(셋을 쓰는 까닭: 둘이면 바퀴의 절반쯤 하나만 뽑혀 배우는 것이 흔들림), 바퀴 수가 1보다 작으면 거부, 검증 구간을 주지 않으면 patience로 멈추지 않고 정한 바퀴를 다 돌고 마지막 바퀴가 결과(하나만 주면 `ValueError`) |
 | [backtest/test_policy_periods](../../../tests/unit/roboframework/backtest/test_policy_periods.py) | [6.15.4 두 구간 시험의 기간과 성적](#6154-두-구간-시험의-기간과-성적): 학습이 2020년과 간격(예측 기간 + 보상 기간, 최소 20일) 뒤에서 시작해 검증 앞의 간격까지이고 검증은 열린 구간 끝, 뒤 시험은 홀드아웃, 미리 굴리는 60일, `early_cutoff`는 2019년의 마지막 거래일, 앞쪽 자료가 없으면 까닭을 적고 학습 구간은 같음, 틀린 입력; 2019년 뒤로 배운 예측과 그날의 자료로 배운 예측의 거부; 이름마다와 KOSPI200·현금의 성적, 가장 큰 하락, 평온한 때·거친 때 |
+| [backtest/test_running_stats](../../../tests/unit/roboframework/backtest/test_running_stats.py) | [6.13](#613-포트폴리오의-날마다의-줄과-명세)과 [6.15](#615-여러-포트폴리오를-함께-굴리기)의 이어 셈하기: 날마다 더한 평균·표준편차·묶음 오차·명세가 모든 날을 다시 셈한 것과 바이트까지 같음(고른 날의 앞뒤, 5일과 날마다의 결정, 몫 여럿, 다시 배우는 모델), 뒤의 시세를 바꿔도 앞의 입력이 같음, 복사본에서 이어 굴려도 원래 계좌가 같음, 하루의 줄을 한 번만 만듦 |
 | [backtest/test_allocation_run](../../../tests/unit/roboframework/backtest/test_allocation_run.py) | [6.15 여러 포트폴리오를 함께 굴리기](#615-여러-포트폴리오를-함께-굴리기): 반대 매매를 지우고 아낀 비용, 포트폴리오 하나에 모두 맡기면 그 백테스트와 같음, 사이의 날에 움직이는 비중과 5일마다의 결정과 규칙이 받는 입력, 20일에 한 번만 바뀌는 하이퍼파라미터와 `settings_locked_days`, 틀린 규칙과 결정과 하이퍼파라미터, 배우지 않은 날의 줄만 쓰는 명세 역사, 같은 결정을 다시 돌리면 같은 보상이고 원래 결과는 그대로, 단순한 규칙 둘로 예측 상위·저변동성·시장 전체를 함께 굴리고 입력에 시장 상태와 놀람이 듦, 시간 재기, 체결 모델이 모든 계좌와 다시 돌리기에 닿음, 한국투자증권 비용 모델이 계좌와 모든 포트폴리오에 날마다 닿음, 결정하는 날의 목표가 `run_allocation`의 결정·줄과 같고 다음 날 시세 없이 나옴(결정 시점인 날과 아닌 날) |
 | [backtest/test_portfolio_cache](../../../tests/unit/roboframework/backtest/test_portfolio_cache.py) | [8. 계산 정밀도](#8-계산-정밀도)의 모의 계좌의 평가 캐시: 매매, 배율, 가격 표시, 현금, 사전을 통째로 바꿈 뒤에 캐시가 없을 때와 28자리·60자리 문맥마다 `as_tuple()`까지 같음, 같은 상태에서는 다시 세지 않음, 돌려준 비중을 고쳐도 캐시가 그대로 |
 | [backtest/test_allocation_state](../../../tests/unit/roboframework/backtest/test_allocation_state.py) | [6.15.1 시장 상태와 놀람](#6151-시장-상태와-놀람): 손으로 계산한 지수 변동성과 추세, 두 종목의 평균 상관이 두 종목의 상관과 같음, 분할을 건넌 수익률, 그날 뒤를 바꿔도 같음, 모르면 None, 손으로 계산한 놀람 |

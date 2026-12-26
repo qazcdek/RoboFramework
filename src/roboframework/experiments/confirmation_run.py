@@ -223,9 +223,23 @@ def require_not_confirmed(
 
 
 def require_usable(model: ExperimentModel, settings: ResearchSettings, open_end: date) -> None:
-    """확인할 수 있는 모델인지 본다: 매매할 수 있는 대상, 맞는 설정, 열린 구간과 확인 구간 밖의 학습. 아니면 ValueError.
+    """확인할 수 있는 모델인지 본다: require_open_model과, 확인 구간 밖의 학습. 아니면 ValueError.
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+    """
+    first_day, last_day = require_open_model(model, settings, open_end)
+    if first_day <= CONFIRMATION_PERIOD[1] and last_day >= CONFIRMATION_PERIOD[0]:
+        raise ValueError(
+            f"the model learned from {first_day} to {last_day}, inside the confirmation period "
+            f"{CONFIRMATION_PERIOD[0]} to {CONFIRMATION_PERIOD[1]}"
+        )
+
+
+def require_open_model(model: ExperimentModel, settings: ResearchSettings, open_end: date) -> tuple[date, date]:
+    """매매할 수 있는 대상, 맞는 설정, 열린 구간 안의 학습인지 보고 배운 첫날과 마지막 날을 준다. 아니면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+    @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
     """
     if not model.experiment.is_tradable:
         raise ValueError("the experiment predicts something that cannot be traded")
@@ -238,12 +252,7 @@ def require_usable(model: ExperimentModel, settings: ResearchSettings, open_end:
     last_day = period.end.astimezone(Market.KR.timezone).date() - timedelta(days=1)
     if last_day > open_end:
         raise ValueError(f"the model was trained after the open period ends on {open_end}")
-    first_day = period.start.astimezone(Market.KR.timezone).date()
-    if first_day <= CONFIRMATION_PERIOD[1] and last_day >= CONFIRMATION_PERIOD[0]:
-        raise ValueError(
-            f"the model learned from {first_day} to {last_day}, inside the confirmation period "
-            f"{CONFIRMATION_PERIOD[0]} to {CONFIRMATION_PERIOD[1]}"
-        )
+    return period.start.astimezone(Market.KR.timezone).date(), last_day
 
 
 class ConfirmationRunner:

@@ -6,6 +6,8 @@
 import functools
 import importlib.util
 import json
+import pickle
+from concurrent.futures import Future
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -22,6 +24,7 @@ from roboframework.experiments import (
     PortfolioChoice,
     Proposal,
 )
+from roboframework.experiments import allocation_diagnosis
 from roboframework.experiments.allocation_diagnosis import (
     DiagnosisRequest,
     run_diagnosis,
@@ -37,6 +40,28 @@ PORTFOLIOS = {
     "market_wide": PortfolioChoice(strategy="market_wide"),
 }
 LONG = {"reward_days": "10", "discount": "0.95", "baseline": "B4_1", "cash_low": "5000000", "cash_high": "100000000"}
+
+
+class _Here:
+    """일과 결과를 직렬화해 이 프로세스에서 돌리는 ProcessPoolExecutor."""
+
+    def __init__(self, **options: object) -> None:
+        pass
+
+    def __enter__(self) -> "_Here":
+        return self
+
+    def __exit__(self, *error: object) -> None:
+        pass
+
+    def submit(self, work: object, *arguments: object) -> Future:
+        found: Future = Future()
+        call, values = pickle.loads(pickle.dumps((work, arguments)))
+        try:
+            found.set_result(call(*values))
+        except Exception as error:  # noqa: BLE001 - 부른 쪽이 result()로 받는다
+            found.set_exception(error)
+        return found
 
 
 class TestLongRewardSetting:
@@ -105,8 +130,9 @@ class TestDiagnosis:
     """
 
     def test_workers_resume_and_the_command(
-        self, data_dir: Path, settings: ResearchSettings, tmp_path: Path, experiment: object
-    ) -> None:
+        self, data_dir: Path, settings: ResearchSettings, tmp_path: Path, experiment: object,
+        capsys: pytest.CaptureFixture, in_process: None, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip
         journal = ExperimentJournal(tmp_path / "journal")
         allocations = ExperimentJournal(tmp_path / "allocations")
         load = functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10))
@@ -117,14 +143,15 @@ class TestDiagnosis:
         assert base.status is AttemptStatus.SUCCEEDED, base.error
         values = {
             "group_size": "2", "rounds": "1", "learning_rate": "0.01", "episode_days": "10", "validation_days": "5",
-            "validation_starts": "2", "folds": "2",
+            "validation_starts": "1", "folds": "1",
         } | LONG  # fmt: skip
-        setting = AllocationSetting(rule="grpo", portfolios=PORTFOLIOS, values=values, seed=5)
+        two = {name: PORTFOLIOS[name] for name in ("top", "market_wide")}
+        setting = AllocationSetting(rule="grpo", portfolios=two, rebalance_days=10, values=values, seed=5)
         trial = runner.allocate(base.number, setting, reason="장기 보상", proposed_by="user")
         assert trial.status is AttemptStatus.SUCCEEDED, trial.error
         count = allocations.count()
         request = DiagnosisRequest(
-            trial=trial.number, episodes=3, horizons=(5, 10), discount=0.95, episode_days=10, seed=2,
+            trial=trial.number, episodes=3, horizons=(3, 6), discount=0.95, episode_days=6, seed=2,
             cash_low=Decimal(5_000_000), cash_high=Decimal(100_000_000),
         )  # fmt: skip
 
@@ -134,8 +161,12 @@ class TestDiagnosis:
                 folder=folder, workers=workers, clock=lambda: NOW,
             )  # fmt: skip
 
-        one = diagnose(tmp_path / "one", 1)
+        # 작업자 둘로 나눈 것과 이어 하는 것은 진짜 새 프로세스에서 돌리고, 나머지는 이 프로세스에서 돌려
+        # PyTorch를 다시 가져오지 않는다.
         two = diagnose(tmp_path / "two", 2)
+        with monkeypatch.context() as patch:
+            patch.setattr(allocation_diagnosis, "ProcessPoolExecutor", _Here)
+            one = diagnose(tmp_path / "one", 1)
         place = tmp_path / "one" / request.id[:12]
         assert {key: value for key, value in one.items() if key != "folder"} == {
             key: value for key, value in two.items() if key != "folder"
@@ -152,23 +183,19 @@ class TestDiagnosis:
         assert allocations.count() == count
         # 끊긴 뒤: 없는 에피소드만 다시 돌리고 있는 파일은 건너뛴다.
         (place / "episodes" / "2.json").unlink()
-        kept = (place / "episodes" / "3.json").stat().st_mtime_ns
+        kept = [(place / "episodes" / name).stat().st_mtime_ns for name in ("1.json", "3.json")]
         assert diagnose(tmp_path / "one", 2) == one
-        assert (place / "episodes" / "3.json").stat().st_mtime_ns == kept
+        assert [(place / "episodes" / name).stat().st_mtime_ns for name in ("1.json", "3.json")] == kept
+        monkeypatch.setattr(allocation_diagnosis, "ProcessPoolExecutor", _Here)
         # 요약만 다시: 에피소드 파일로 같은 요약을 내고 파일은 쓰지 않는다.
         again = summarize_folder(place)
         assert {key: value for key, value in again.items() if key != "episode_count"} == one
         assert again["episode_count"] == 3 and one["episode_version"] == 2
         assert main(["summarize-diagnosis", str(place)]) == 0
         assert main(["summarize-diagnosis", str(tmp_path / "missing")]) == 2
-        # 결정 주기를 바꾸면 다른 요청(폴더)이고 에피소드가 그 주기로 정한다.
+        # 결정 주기를 바꾸면 다른 요청(폴더)이다. 에피소드가 그 주기로 정하는 것은 아래의 명령이 본다.
         daily = replace(request, episodes=1, rebalance_days=1)
         assert daily.id != request.id and daily.to_document()["episode_version"] == 2
-        found = run_diagnosis(
-            allocations=allocations, journal=journal, settings=settings, load_data=load, request=daily,
-            folder=tmp_path / "one", clock=lambda: NOW,
-        )  # fmt: skip
-        assert found["rebalance_days"] == [1]
         with pytest.raises(PolicyUnusable):
             run_diagnosis(
                 allocations=allocations, journal=journal, settings=settings, load_data=load,
@@ -184,4 +211,8 @@ class TestDiagnosis:
         ]  # fmt: skip
         assert main(["diagnose-allocation", "99", *common]) == 4
         assert main(["diagnose-allocation", str(trial.number), *common, "--cash-range", "5"]) == 2
-        assert main(["diagnose-allocation", str(trial.number), *common, "--episodes", "1", "--horizons", "5"]) == 0
+        capsys.readouterr()
+        # 에피소드 1개와 결정 주기를 명령에 주면 그대로 닿는다.
+        short = ["--episodes", "1", "--horizons", "3", "--episode-days", "6", "--rebalance-days", "1"]
+        assert main(["diagnose-allocation", str(trial.number), *common, *short]) == 0
+        assert json.loads(capsys.readouterr().out)["rebalance_days"] == [1]

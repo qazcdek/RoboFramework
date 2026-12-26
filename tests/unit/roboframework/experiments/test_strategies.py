@@ -36,7 +36,7 @@ TOP = PortfolioChoice(strategy="cost_aware_top_equal", parameters={"slots": 3})
 
 
 @pytest.fixture
-def make(data_dir: Path, settings: ResearchSettings, tmp_path: Path) -> Callable:
+def make(data_dir: Path, settings: ResearchSettings, tmp_path: Path, in_process: None) -> Callable:
     """임시 기록 폴더에 시도를 남기는 실행기를 만드는 함수.
 
     @doc: knowledge/semantic/design/Experiments.md#8-테스트

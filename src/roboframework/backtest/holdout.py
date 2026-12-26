@@ -193,6 +193,14 @@ class HoldoutLedger:
             sorted((_read(path) for path in self._files()), key=lambda item: item.started_at)
         )
 
+    def find(self, experiment_id: str) -> tuple[HoldoutAttempt, ...]:
+        """이 ID의 모든 분기의 시도를 시작한 순서로 준다. 읽을 수 없으면 StorageError다.
+
+        @doc: knowledge/semantic/design/Backtest.md#71-시도-장부
+        """
+        found = (_read(path) for path in self._directory.glob(f"*/{experiment_id}.json"))
+        return tuple(sorted(found, key=lambda item: item.started_at))
+
     def readable_attempts(self) -> tuple[tuple[HoldoutAttempt, ...], int]:
         """읽을 수 있는 시도를 시작한 순서로, 읽을 수 없는 파일의 수와 함께 준다. 보기만 하는 쪽이 쓴다."""
         found = []

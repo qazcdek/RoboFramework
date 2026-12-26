@@ -24,6 +24,12 @@ from .portfolio_choice import PortfolioChoice
 # 운용 설정에 두는 포트폴리오의 한도(Portfolio.md 12.8, 건너뛰기 기준 0.5%에서).
 # @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
 MAX_PORTFOLIOS = 4
+# 2층의 잠근 시험과 비용 견딤을 아직 지나지 않은 후보의 표시.
+# @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
+BEFORE_LOCKED_TEST = "관문 4·5 전"
+# 확인한 예측과 지금 운용이 쓰는 예측이 다른데, 새 예측의 다시 보기를 아직 지나지 않은 후보의 표시.
+# @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
+PREDICTIONS_CHANGED = "예측 바뀜"
 _ID = re.compile(r"[0-9a-f]{64}")
 _LINE_KEYS = {"passed_on", "chosen_on", "entered_on", "review", "trial_count", "provisional"}
 
@@ -64,6 +70,19 @@ class PortfolioLine:
             isinstance(self.provisional, str) and self.provisional.strip()
         ):
             raise ValueError(f"provisional must be a non-empty str or null, got {self.provisional!r}")
+
+    @property
+    def is_before_locked_test(self) -> bool:
+        """관문 4·5를 아직 지나지 않아, 사람이 알고 받아들여야 들어올 수 있으면 참."""
+        return self.provisional is not None and BEFORE_LOCKED_TEST in self.provisional.split(", ")
+
+    def marked(self, mark: str, present: bool) -> "PortfolioLine":
+        """provisional에 mark를 두거나 뺀 줄. 다른 표시는 그대로다."""
+        marks = [] if self.provisional is None else self.provisional.split(", ")
+        if present is (mark in marks):
+            return self
+        marks = [*marks, mark] if present else [item for item in marks if item != mark]
+        return replace(self, provisional=", ".join(marks) or None)
 
     def to_document(self) -> dict[str, object]:
         """운용 설정과 기다리는 줄에 적는 JSON 값."""

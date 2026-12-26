@@ -20,6 +20,7 @@ from roboframework.backtest import ResearchSettings, StoredDailyMarketData, Trai
 from roboframework.experiments import (
     AllocationSetting,
     AllocationTrial,
+    Attempt,
     AttemptStatus,
     ExperimentJournal,
     ExperimentRunner,
@@ -32,7 +33,7 @@ from roboframework.experiments.portfolio_choice import PortfolioTrial, rules_ver
 from roboframework.experiments import grpo
 from roboframework.experiments.grpo import read_rounds
 from roboframework.experiments.cli import main
-from roboframework.models import PORTFOLIO_RULES_VERSION, AllocationPolicy, GrpoSettings, write_experiment
+from roboframework.models import PORTFOLIO_RULES_VERSION, AllocationPolicy, Experiment, GrpoSettings, write_experiment
 
 NOW = datetime(2025, 1, 10, 3, tzinfo=UTC)
 PORTFOLIOS = {
@@ -42,12 +43,72 @@ PORTFOLIOS = {
 }
 
 
+# 포트폴리오의 수와 결정의 수가 상관없는 시험은 둘만, 10거래일마다 정해 굴릴 것을 줄인다.
+SMALL = {"portfolios": {name: PORTFOLIOS[name] for name in ("top", "market_wide")}, "rebalance_days": 10}
+
+
 def _setting(rule: str = "equal_weight", **values: object) -> AllocationSetting:
-    return AllocationSetting(rule=rule, portfolios=PORTFOLIOS, **values)
+    return AllocationSetting(**({"rule": rule, "portfolios": PORTFOLIOS} | values))
+
+
+@pytest.fixture(scope="module")
+def base_run(tmp_path_factory: pytest.TempPathFactory, data_dir: Path, research: ResearchSettings, plain_experiment: Experiment) -> tuple[Path, Attempt]:
+    """운용 시도가 얹힐 실험 하나를 돌린 기록. 읽기만 하고, 시험은 base로 복사본을 받는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    folder = tmp_path_factory.mktemp("base") / "journal"
+    attempt = ExperimentRunner(
+        journal=ExperimentJournal(folder), settings=research,
+        load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)), clock=lambda: NOW,
+    ).run(Proposal(experiment=plain_experiment, reason="기준", proposed_by="user"))  # fmt: skip
+    assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
+    return folder, attempt
 
 
 @pytest.fixture
-def make(data_dir: Path, settings: ResearchSettings, tmp_path: Path) -> Callable:
+def base(base_run: tuple[Path, Attempt], tmp_path: Path) -> Attempt:
+    """tmp_path/journal에 복사한 실험 시도 1.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    folder, attempt = base_run
+    shutil.copytree(folder, tmp_path / "journal")
+    return attempt
+
+
+# 두 구간, 두 바퀴의 작은 GRPO 학습. grpo_run과 이것을 끊어 가며 돌리는 시험이 함께 쓴다.
+GRPO_VALUES = {
+    "group_size": "2", "rounds": "2", "learning_rate": "0.01", "episode_days": "10", "validation_days": "5",
+    "validation_starts": "2", "folds": "2",
+}  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def grpo_run(
+    base_run: tuple[Path, Attempt], data_dir: Path, research: ResearchSettings,
+    stay_here: Callable[[pytest.MonkeyPatch], None], tmp_path_factory: pytest.TempPathFactory,
+) -> Path:  # fmt: skip
+    """한 번에 끝까지 돌린 GRPO 운용 시도 하나의 기록. 읽기만 하고, 더 적는 시험은 복사본을 쓴다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    folder = tmp_path_factory.mktemp("grpo") / "allocations"
+    with pytest.MonkeyPatch.context() as patch:
+        stay_here(patch)
+        attempt = ExperimentRunner(
+            journal=ExperimentJournal(base_run[0]), settings=research,
+            load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)), clock=lambda: NOW,
+            allocations=ExperimentJournal(folder),
+        ).allocate(
+            base_run[1].number, _setting("grpo", values=GRPO_VALUES, seed=5, **SMALL), reason="GRPO", proposed_by="user"
+        )  # fmt: skip
+    assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
+    return folder
+
+
+@pytest.fixture
+def make(data_dir: Path, settings: ResearchSettings, tmp_path: Path, in_process: None) -> Callable:
     """임시 실험 기록과 운용 시도 기록을 쓰는 실행기를 만드는 함수.
 
     @doc: knowledge/semantic/design/Experiments.md#8-테스트
@@ -148,14 +209,12 @@ def test_grpo_setting_values_and_id() -> None:
 
 
 def test_both_rules_run_and_are_counted_apart(
-    make: Callable, experiment: Callable, tmp_path: Path, settings: ResearchSettings
+    make: Callable, base: Attempt, tmp_path: Path
 ) -> None:
     """규칙 둘로 포트폴리오 셋을 함께 굴리고, 운용 시도 기록에 실험과 따로 센다. 같은 설정은 다시 세지 않는다.
 
     @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
     """
-    base = make().run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
-    assert base.status is AttemptStatus.SUCCEEDED, base.error
     journal = ExperimentJournal(tmp_path / "journal")
     allocations = ExperimentJournal(tmp_path / "allocations")
     found = []
@@ -200,6 +259,7 @@ def test_both_rules_run_and_are_counted_apart(
     assert allocations.count() == 2 and journal.count() == 1
 
 
+@pytest.mark.usefixtures("in_process")
 def test_fill_seeds_reach_the_experiment_and_the_allocation_trial(
     experiment: Callable, tmp_path: Path, settings: ResearchSettings, data_dir: Path
 ) -> None:
@@ -281,22 +341,17 @@ def test_command(
 
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
 def test_grpo_trains_saves_and_resumes(
-    make: Callable, experiment: Callable, tmp_path: Path, settings: ResearchSettings, data_dir: Path
+    make: Callable, base: Attempt, grpo_run: Path, tmp_path: Path, settings: ResearchSettings, data_dir: Path
 ) -> None:
     """GRPO 운용 시도는 워크포워드 구간마다 앞의 날로 배우고 골라 바퀴마다 진행과 정책을 남기고, 시험 구간을
     최선 정책과 기준들로 굴려 이은 결과를 내며, 멈춘 시도는 다시 세지 않고 구간의 마지막 바퀴에서 이어 간다.
 
     @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
     """
-    base = make().run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
-    assert base.status is AttemptStatus.SUCCEEDED, base.error
+    shutil.copytree(grpo_run, tmp_path / "allocations")
     allocations = ExperimentJournal(tmp_path / "allocations")
-    values = {
-        "group_size": "2", "rounds": "2", "learning_rate": "0.01", "episode_days": "10", "validation_days": "5",
-        "validation_starts": "2", "folds": "2",
-    }  # fmt: skip
-    first = make().allocate(base.number, _setting("grpo", values=values, seed=5), reason="GRPO", proposed_by="user")
-    assert first.status is AttemptStatus.SUCCEEDED, first.error
+    values = GRPO_VALUES
+    first = allocations.read(1)
     result = first.result["allocation"]
     training = result["training"]
     assert result["rule"] == "grpo" and training["seed"] == 5 and training["fold_count"] == 2
@@ -337,7 +392,7 @@ def test_grpo_trains_saves_and_resumes(
     assert result["exploration"]["width_ratio"] == pytest.approx(1, abs=0.2)
     lines = allocations.read_lines(first.number)
     assert len(lines) == result["day_count"] == 40 and lines[0]["day"] == result["start"]
-    assert result["metrics"] is None and folds[0]["metrics"] and set(folds[0]["portfolios"]) == set(PORTFOLIOS)
+    assert result["metrics"] is None and folds[0]["metrics"] and set(folds[0]["portfolios"]) == set(SMALL["portfolios"])
     folder = tmp_path / "allocations" / "000001" / "folds" / "1"
 
     def stop(number: int) -> Path:
@@ -353,7 +408,7 @@ def test_grpo_trains_saves_and_resumes(
         (place / "latest" / "training.safetensors").unlink()
         return place
 
-    longer = _setting("grpo", values=values | {"rounds": "3"}, seed=5)
+    longer = _setting("grpo", values=values | {"rounds": "3"}, seed=5, **SMALL)
     trial = AllocationTrial(number=base.number, experiment_id=base.experiment_id, setting=longer)
     # 앞 판(규칙의 판 1)으로 멈춘 시도는 ID가 달라 이어 가지 않는다(E783).
     older = allocations.begin(
@@ -399,7 +454,7 @@ def test_grpo_trains_saves_and_resumes(
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
 def test_grpo_pauses_between_rounds_and_ends_the_same(
     experiment: Callable, tmp_path: Path, settings: ResearchSettings, data_dir: Path,
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, stay_here: Callable[[pytest.MonkeyPatch], None],
 ) -> None:  # fmt: skip
     """--stop-at이면 바퀴 사이에서 멈춰 3으로 끝나고, 같은 명령이 이어 가 시도 하나로 끝난다.
 
@@ -407,17 +462,20 @@ def test_grpo_pauses_between_rounds_and_ends_the_same(
     """
     write_experiment(experiment(), tmp_path / "experiment.json")
     values = {
-        "group_size": "2", "rounds": "2", "episode_days": "10", "validation_days": "5", "validation_starts": "1",
-        "folds": "2",
+        "group_size": "2", "rounds": "1", "episode_days": "10", "validation_days": "5", "validation_starts": "1",
+        "folds": "1",
     }  # fmt: skip
     (tmp_path / "settings.json").write_text(settings.to_json(), encoding="utf-8")
-    (tmp_path / "setting.json").write_text(json.dumps(_setting("grpo", values=values).to_document()), encoding="utf-8")
+    (tmp_path / "setting.json").write_text(json.dumps(_setting("grpo", values=values, **SMALL).to_document()), encoding="utf-8")
     common = [
         "--journal-dir", str(tmp_path / "journal"), "--settings", str(tmp_path / "settings.json"),
         "--data-dir", str(data_dir), "--reason", "멈춤", "--proposed-by", "agent.trade",
     ]  # fmt: skip
     monkeypatch.delenv("ROBOFRAMEWORK_TRADE_GATE_DIR", raising=False)
-    assert main(["run", str(tmp_path / "experiment.json"), *common]) == 0
+    # 준비인 실험만 이 프로세스에서 돌린다. 운용 시도의 명령은 진짜 새 프로세스다.
+    with monkeypatch.context() as patch:
+        stay_here(patch)
+        assert main(["run", str(tmp_path / "experiment.json"), *common]) == 0
     capsys.readouterr()
     command = ["allocate", "1", str(tmp_path / "setting.json"), *common]
     allocations = ExperimentJournal(tmp_path / "allocations")
@@ -439,7 +497,7 @@ def test_grpo_pauses_between_rounds_and_ends_the_same(
     assert main([*command, "--stop-at", "2999-01-01T00:00:00+09:00"]) == 0
     found = json.loads(capsys.readouterr().out)
     assert found["number"] == 1 and allocations.count() == 1
-    assert allocations.read(1).result["allocation"]["rounds_done"] == 4
+    assert allocations.read(1).result["allocation"]["rounds_done"] == 1
     assert allocations.read(1).result["allocation"]["proposed_by"] == "agent.trade"
     with pytest.raises(SystemExit) as stopped:
         main([*command, "--stop-at", "2999-01-01T00:00:00"])
@@ -448,20 +506,13 @@ def test_grpo_pauses_between_rounds_and_ends_the_same(
 
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
 def test_grpo_pause_keeps_every_finished_round(
-    make: Callable, experiment: Callable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    settings: ResearchSettings, data_dir: Path,
+    make: Callable, base: Attempt, grpo_run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
     """다음 바퀴나 시험의 어림이 시각을 넘으면 그 앞에서 멈추며, 몇 번을 끊어도 한 번에 돌린 것과 같다.
 
     @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
     """
-    base = make().run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
-    values = {
-        "group_size": "2", "rounds": "2", "episode_days": "10", "validation_days": "5", "validation_starts": "1",
-        "folds": "2",
-    }  # fmt: skip
-    # 새 프로세스 대신 이 프로세스에서 돌려, 지금 시각을 바퀴마다 정한다.
-    monkeypatch.setattr(ExperimentRunner, "_run_process", lambda self, work: work())
+    # make가 이 프로세스에서 돌리므로, 지금 시각을 바퀴마다 정한다.
     now = datetime(2030, 1, 1, tzinfo=UTC)
 
     class Clock(datetime):
@@ -474,7 +525,7 @@ def test_grpo_pause_keeps_every_finished_round(
     monkeypatch.setattr("roboframework.experiments.grpo.datetime", Clock)
     allocations = ExperimentJournal(tmp_path / "allocations")
     place = tmp_path / "allocations" / "000001" / "folds"
-    setting = _setting("grpo", values=values)
+    setting = _setting("grpo", values=GRPO_VALUES, seed=5, **SMALL)
     played: list[int] = []
     plain = grpo.run_allocation
     monkeypatch.setattr(grpo, "run_allocation", lambda **options: played.append(1) or plain(**options))
@@ -502,15 +553,11 @@ def test_grpo_pause_keeps_every_finished_round(
     assert allocations.count() == 1
 
     # 멈추지 않고 한 번에 돌린 것과 정책은 바이트까지, 결과는 걸린 시간과 이은 바퀴만 빼고 같다.
-    whole = ExperimentRunner(
-        journal=ExperimentJournal(tmp_path / "journal"), settings=settings,
-        load_data=functools.partial(StoredDailyMarketData, data_dir, end=date(2025, 1, 10)), clock=lambda: NOW,
-        allocations=ExperimentJournal(tmp_path / "whole"),
-    ).allocate(base.number, setting, reason="한 번에", proposed_by="user")  # fmt: skip
-    assert whole.status is AttemptStatus.SUCCEEDED, whole.error
+    whole = ExperimentJournal(grpo_run).read(1)
+    assert whole.experiment_id == allocations.read(1).experiment_id
     for fold in ("1", "2"):
         for name in ("policy/weights.safetensors", "latest/weights.safetensors"):
-            other = tmp_path / "whole" / "000001" / "folds" / fold / name
+            other = grpo_run / "000001" / "folds" / fold / name
             assert (place / fold / name).read_bytes() == other.read_bytes()
 
     def plain_result(result: object) -> object:
@@ -519,7 +566,7 @@ def test_grpo_pause_keeps_every_finished_round(
         return [plain_result(item) for item in result] if isinstance(result, list) else result
 
     assert plain_result(allocations.read(1).result) == plain_result(whole.result)
-    assert allocations.read_lines(1) == ExperimentJournal(tmp_path / "whole").read_lines(1)
+    assert allocations.read_lines(1) == ExperimentJournal(grpo_run).read_lines(1)
 
 
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
@@ -563,8 +610,58 @@ def test_a_round_cut_while_saving_is_completed(tmp_path: Path, monkeypatch: pyte
         assert (tmp_path / name / "weights.safetensors").read_bytes() == second.to_files()["weights.safetensors"]
 
 
+@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
+def test_the_adam_state_keeps_the_names_of_the_old_files(tmp_path: Path) -> None:
+    """상태 파일은 models의 training_state로 쓰고 읽는다. 앞서 최적화기를 바로 읽어 쓴 파일과 텐서의 묶음이 같다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    import torch
+    from safetensors.torch import load_file, save_file
+
+    settings = GrpoSettings(group_size=2)
+    policy = AllocationPolicy(settings, seed=3)
+    # 배운 정책의 Adam 상태를 손으로 넣는다. 옛 코드가 쓴 이름(adam.<번호>.<칸>)이다.
+    tensors = {
+        f"adam.{number}.{part}": torch.tensor(2.0) if part == "step" else torch.full_like(value.detach().cpu(), 0.25)
+        for number, value in enumerate(policy._parameters.values())
+        for part in ("step", "exp_avg", "exp_avg_sq")
+    }
+    policy.load_training_state(tensors)
+    last = TrainingRound(
+        number=1, seed=3, start=date(2024, 1, 2), end=date(2024, 2, 2), portfolios=("a", "b"),
+        decision_count=1, loss=0.1, kl=0.0, entropy=0.0, clipped_share=0.0, reward=0.0, rule_reward=0.0,
+        path_reward=0.0, validation_reward=0.0, validation_error=0.0, is_best=True, seconds=1.5,
+    )  # fmt: skip
+    path = tmp_path / "training.safetensors"
+    grpo._write_state(path, policy, last, None)
+    written = load_file(path)
+    old = {
+        f"adam.{number}.{part}": value.detach().cpu()
+        for number, values in policy._optimizer.state_dict()["state"].items()
+        for part, value in values.items()
+    }
+    kept = {name: value for name, value in written.items() if name.startswith("adam.")}
+    assert kept.keys() == old.keys() == tensors.keys()
+    assert all(torch.equal(kept[name], old[name]) for name in old)
+    resumed, found, restarted_at = grpo._read_state(path, settings)
+    assert found == last and restarted_at is None and resumed.to_files() == policy.to_files()
+    state = resumed.training_state()
+    assert state.keys() == kept.keys() and all(torch.equal(state[name], kept[name]) for name in kept)
+
+    # 칸이 빠진 파일은 까닭과 함께 거절한다.
+    from safetensors import safe_open
+
+    with safe_open(path, framework="pt") as opened:
+        metadata = opened.metadata()
+    written.pop("adam.0.exp_avg")
+    save_file(written, path, metadata=metadata)
+    with pytest.raises(ValueError, match="cannot read the training state"):
+        grpo._read_state(path, settings)
+
+
 def test_only_the_table_has_its_proposer_in_the_id(
-    make: Callable, experiment: Callable, tmp_path: Path
+    make: Callable, base: Attempt, tmp_path: Path
 ) -> None:
     """숨긴 표의 시도만 낸 쪽이 ID에 들어, 같은 설정이라도 서로의 결과를 바로 받지 않는다.
 
@@ -582,7 +679,6 @@ def test_only_the_table_has_its_proposer_in_the_id(
     table = replace(trial, is_table=True)
     assert table.id != trial.id and table.to_document()["proposed_by"] == "table"
 
-    base = make().run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
     found = [
         make().allocate(base.number, _setting(), reason="같은 설정", proposed_by=name).number
         for name in ("table", "agent.trade", "user", "table")
@@ -591,11 +687,13 @@ def test_only_the_table_has_its_proposer_in_the_id(
     assert ExperimentJournal(tmp_path / "allocations").count() == 2
 
 
+@pytest.mark.usefixtures("in_process")
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="PyTorch is not installed")
 def test_grpo_tests_every_fill_seed(
     experiment: Callable, tmp_path: Path, settings: ResearchSettings, data_dir: Path
 ) -> None:
     """체결 씨앗이 여럿이면 GRPO 운용 시도는 시험을 씨앗마다 굴려 이은 값과 기준을 씨앗의 평균으로 낸다.
+    포트폴리오 셋을 모두 굴린다(다른 GRPO 시험은 둘만 굴린다).
 
     @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
     """
@@ -612,9 +710,13 @@ def test_grpo_tests_every_fill_seed(
         "group_size": "2", "rounds": "1", "episode_days": "10", "validation_days": "5", "validation_starts": "1",
         "folds": "1",
     }  # fmt: skip
-    attempt = runner.allocate(base.number, _setting("grpo", values=values), reason="GRPO", proposed_by="user")
+    setting = _setting("grpo", values=values, rebalance_days=10)
+    attempt = runner.allocate(base.number, setting, reason="GRPO", proposed_by="user")
     assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
     result = attempt.result["allocation"]
+    (fold,) = result["folds"]
+    assert len(PORTFOLIOS) == 3
+    assert set(fold["portfolios"]) == set(result["weights"]) == set(PORTFOLIOS)
     assert result["fills"]["kind"] == "uniform" and result["fills"]["seeds"] == [0, 1]
     assert result["reward"]["mean"] == result["fills"]["reward"]["mean"]
     assert set(result["baselines"]) == {"initial_policy", "equal_weight", "inverse_volatility"}
@@ -622,7 +724,7 @@ def test_grpo_tests_every_fill_seed(
 
 
 def test_rules_version_is_in_the_trial_ids(
-    make: Callable, experiment: Callable, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    make: Callable, base: Attempt, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """2층 규칙의 판이 전략 시도와 운용 시도의 ID에 들고 기록에 적힌다. 판이 없는 옛 기록은 판 1로
     읽고 그대로 보이며, 같은 설정을 다시 부르면 새 시도가 생긴다.
@@ -650,8 +752,6 @@ def test_rules_version_is_in_the_trial_ids(
             replace(strategy, rules_version=wrong)
 
     # 옛 운용 시도: 판이 없는 기록을 만들고, 같은 설정으로 다시 부른다.
-    base = make().run(Proposal(experiment=experiment(), reason="기준", proposed_by="user"))
-    assert base.status is AttemptStatus.SUCCEEDED, base.error
     first = make().allocate(base.number, setting, reason="옛 판", proposed_by="user")
     proposal_path = tmp_path / "allocations" / "000001" / "proposal.json"
     proposal = json.loads(proposal_path.read_text(encoding="utf-8"))

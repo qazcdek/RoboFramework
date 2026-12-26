@@ -19,7 +19,7 @@ from roboframework.models.exploration_slot import FLOOR_DAYS
 from roboframework.storage.files import write_atomically
 
 from .allocation import AllocationSetting
-from .exploration import MAX_PORTFOLIOS, Exploration, PortfolioLine, read_day
+from .exploration import BEFORE_LOCKED_TEST, MAX_PORTFOLIOS, Exploration, PortfolioLine, read_day
 from .portfolio_choice import PortfolioChoice
 
 SLOT_FORMAT = "roboframework.exploration-slot"
@@ -27,7 +27,7 @@ DAYS_FORMAT = "roboframework.exploration-days"
 _FORMAT_VERSION = 1
 # 60거래일 동안 바란 금액의 이만큼도 담지 못하면 시험되지 못한 것이다(Portfolio.md 12.8의 4).
 _LEAST_HELD = Decimal("0.5")
-_EVENTS = ("queued", "removed", "entered", "untested", "kept", "dropped", "withdrawn")
+_EVENTS = ("queued", "removed", "entered", "untested", "kept", "dropped", "withdrawn", "accepted", "rejected")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -222,6 +222,46 @@ class ExplorationSlot:
             events=(*self.events, SlotEvent(day=today, name=candidate.name, kind="queued", reason=reason)),
         )
 
+    @property
+    def waiting(self) -> tuple[QueuedPortfolio, ...]:
+        """들어올 차례로 놓은 줄. 관문 4·5를 지난 것이 앞이고, 그 안에서 줄에 선 날(같으면 이름)의 순이다."""
+        return tuple(
+            sorted(self.queue, key=lambda item: (item.line.is_before_locked_test, item.queued_on, item.name))
+        )
+
+    def accept(self, name: str, day: date, provisional: str | None) -> "ExplorationSlot":
+        """관문 4·5를 지났다고 적는다. 줄에 있으면 2층 합격으로 바꾸고 합격한 날의 차례에 세운다."""
+        queue = tuple(
+            replace(
+                item,
+                line=replace(item.line, passed_on=max(item.line.passed_on, day), provisional=provisional),
+                queued_on=max(item.queued_on, day),
+            )
+            if item.name == name
+            else item
+            for item in self.queue
+        )
+        event = SlotEvent(day=day, name=name, kind="accepted", reason="passed gates 4 and 5")
+        return replace(self, queue=queue, events=(*self.events, event))
+
+    def reject(self, name: str, day: date, reason: str) -> "ExplorationSlot":
+        """관문 4나 5를 지나지 못한 후보를 줄에서 빼고 까닭을 적는다. 이미 들어와 있으면 까닭만 적는다."""
+        return replace(
+            self,
+            queue=tuple(item for item in self.queue if item.name != name),
+            events=(*self.events, SlotEvent(day=day, name=name, kind="rejected", reason=reason)),
+        )
+
+    def last_event(self, name: str, *kinds: str) -> SlotEvent | None:
+        """그 이름의 마지막 일. kinds를 주면 그 종류 가운데서다. 없으면 None이다."""
+        found = [item for item in self.events if item.name == name and (not kinds or item.kind in kinds)]
+        return found[-1] if found else None
+
+    def rejection(self, name: str) -> str | None:
+        """관문 4나 5를 지나지 못했다고 적힌 까닭. 없으면 None이다."""
+        found = self.last_event(name, "rejected")
+        return None if found is None else found.reason
+
     def enter(
         self,
         today: date,
@@ -230,21 +270,22 @@ class ExplorationSlot:
         shares: Mapping[str, Sequence[Decimal | None]] | None = None,
         fallback: Mapping[str, Sequence[Decimal]] | None = None,
     ) -> "ExplorationSlot":
-        """시험 중인 후보가 없으면 줄의 첫 후보를 들인다. 너무 닮은 후보는 지우고 까닭을 남긴다.
+        """시험 중인 후보가 없으면 줄의 첫 후보(waiting의 차례)를 들인다. 너무 닮은 후보는 지우고 까닭을 남긴다.
 
         correlate는 차례가 온 후보에만 부른다. 포트폴리오가 한도(4개)면 shares에서 가장 적게 맡긴 것이 나간다.
         """
         if self.running.trial is not None or not self.queue:
             return self
         waiting = {item.name: item for item in self.queue}
-        measured: list[WaitingCandidate] = []
-        entry = next_entry(measured, testing=False)
-        for item in sorted(self.queue, key=lambda found: (found.queued_on, found.name)):
-            measured.append(
-                WaitingCandidate(name=item.name, passed_on=item.queued_on, correlation=correlate(item))
-            )
-            entry = next_entry(measured, testing=False)
-            if entry.entering is not None:
+        removed: list[WaitingCandidate] = []
+        entering = None
+        # next_entry는 줄에 선 날로만 차례를 정한다. 두 무리의 차례(waiting)를 지키고 앞에서 지운 것을 잃지 않게 하나씩 묻는다.
+        for item in self.waiting:
+            measured = WaitingCandidate(name=item.name, passed_on=item.queued_on, correlation=correlate(item))
+            entry = next_entry([measured], testing=False)
+            removed.extend(entry.removed)
+            entering = entry.entering
+            if entering is not None:
                 break
         events = [
             SlotEvent(
@@ -253,12 +294,12 @@ class ExplorationSlot:
                 kind="removed",
                 reason=f"correlation {item.correlation:.4f} with a running portfolio",
             )
-            for item in entry.removed
+            for item in removed
         ]
-        gone = {item.name for item in entry.removed}
+        gone = {item.name for item in removed}
         running = self.running
-        if entry.entering is not None:
-            chosen = waiting[entry.entering.name]
+        if entering is not None:
+            chosen = waiting[entering.name]
             gone.add(chosen.name)
             running, left = self._entered(chosen, today, shares, fallback)
             events.append(
@@ -297,13 +338,19 @@ class ExplorationSlot:
     def settle(self, accounts: AccountDays, *, fallen: Collection[str] = ()) -> "ExplorationSlot":
         """두 계좌의 값으로 시험되지 못함(60일)과 남길지(252일)를 정한다. 아직이면 그대로다.
 
-        fallen은 그동안 다시 보기에서 떨어져 되돌리지 않을 포트폴리오다.
+        fallen은 그동안 다시 보기에서 떨어져 되돌리지 않을 포트폴리오다. 관문 4나 5를 지나지 못한 후보는 남기지도 다시
+        세우지도 않게 ValueError다. 사람이 거둔다.
         """
         exploration = self.running.exploration
         if exploration is None or exploration.trial is None:
             raise ValueError("no candidate is being tested")
         if (accounts.trial, accounts.entered_on) != (exploration.trial, exploration.entered_on):
             raise ValueError(f"the accounts are of {accounts.trial}, not of {exploration.trial}")
+        rejected = self.rejection(exploration.trial)
+        if rejected is not None:
+            raise ValueError(
+                f"{exploration.trial} did not pass its locked test ({rejected}); withdraw it (exploration withdraw)"
+            )
         held = accounts.held_share
         if held is not None and held < _LEAST_HELD:
             return self._untested(accounts.days[FLOOR_DAYS - 1], held, fallen)
@@ -333,14 +380,18 @@ class ExplorationSlot:
         name = exploration.trial
         # 이미 한 번 다시 섰으면 이번에는 줄에도 서지 않는다.
         first = not any(item.kind == "untested" and item.name == name for item in self._since_queued(name))
+        accepted = self.last_event(name, "accepted")
         ending = "waits at the end of the queue" if first else "removed for the second time"
         found = self._remove("untested", day, f"held {held:.4f} of what it wanted, {ending}", fallen)
         if not first:
             return found
+        line = replace(exploration.lines[name], entered_on=None)
+        if accepted is not None and line.is_before_locked_test:
+            line = replace(line.marked(BEFORE_LOCKED_TEST, False), passed_on=max(line.passed_on, accepted.day))
         candidate = QueuedPortfolio(
             name=name,
             portfolio=self.running.portfolios[name],
-            line=replace(exploration.lines[name], entered_on=None),
+            line=line,
             queued_on=max([day, *(item.queued_on for item in self.queue)]),
             retried=True,
         )

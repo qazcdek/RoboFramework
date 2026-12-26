@@ -32,6 +32,7 @@ from roboframework.backtest.holdout import read_returns
 from roboframework.experiments import cli as experiments_cli
 from roboframework.experiments import confirmation_run
 from roboframework.experiments.acceptance import CRITERIA
+from roboframework.experiments.agent_window import AgentWindowError
 from roboframework.experiments.choosing import choosing_report
 from roboframework.experiments.cli import main
 from roboframework.experiments.confirmation import (
@@ -104,6 +105,12 @@ def _daily_days() -> list[date]:
     return [day for day in days if day.weekday() < 5 and day <= END]
 
 
+def _remembering(data: StoredDailyMarketData) -> StoredDailyMarketData:
+    """한 번 만든 날의 시세를 다시 쓴다. 표마다 같은 날의 시세를 되풀이해 읽는다."""
+    data.quotes = functools.cache(data.quotes)  # type: ignore[method-assign]
+    return data
+
+
 def _write_store(
     folder: Path, days: list[date] | None = None, status: BackfillStatus = MERGED, *, count: int = 10
 ) -> None:
@@ -130,7 +137,9 @@ def _write_store(
                 volume=Decimal(1000 + generator.randrange(1000)),
             )
     raw = RawDailyBarStore(folder)
-    for day in days:
+    # 2020년 앞은 실제 채우기처럼 한 번에 넣는다(상장주식수가 비어 있다).
+    raw.update_backfill(KR, {item: {day: bar for day, bar in bars[item].items() if day.year < 2020} for item in items})
+    for day in (day for day in days if day.year >= 2020):
         present = [item for item in items if day in bars[item]]
         raw.replace_day(KR, day, [bars[item][day] for item in present], [], listed_shares=dict.fromkeys(present, 1000))
     AdjustedDailyBarStore(folder).replace(
@@ -169,7 +178,7 @@ def early(early_dir: Path) -> StoredDailyMarketData:
 
     @doc: knowledge/semantic/design/Experiments.md#8-테스트
     """
-    return StoredDailyMarketData(early_dir, end=END, start=FIRST, early_days=True)
+    return _remembering(StoredDailyMarketData(early_dir, end=END, start=FIRST, early_days=True))
 
 
 @pytest.fixture(scope="module")
@@ -245,7 +254,7 @@ def _experiment_id(folder: Path) -> str:
 
 
 def _only(directory: Path) -> dict:
-    (path,) = directory.glob("*.json")
+    (path,) = (item for item in directory.glob("*.json") if item.name != "leaks_summary.json")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -400,8 +409,9 @@ class TestConfirm:
         assert here["candidate_id"] == there["candidate_id"]
 
     def test_the_portfolio_ledger_refreshes_the_mark_and_is_noted(
-        self, early: StoredDailyMarketData, early_dir: Path, models: dict, tmp_path: Path, capsys: pytest.CaptureFixture
-    ) -> None:
+        self, early: StoredDailyMarketData, early_dir: Path, models: dict, tmp_path: Path,
+        capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:  # fmt: skip
         layer2 = ConfirmationLedger(tmp_path / "layer2", record=PortfolioConfirmationAttempt)
         attempt = PortfolioConfirmationAttempt(
             candidate_id="c" * 64, settings_id="s", criteria_version=2, model_sha256="b" * 64, early_data={},
@@ -417,14 +427,33 @@ class TestConfirm:
             "--portfolio-confirmation-dir", os.fspath(tmp_path / "layer2"),
         ]  # fmt: skip
         mark = tmp_path / "layer1" / "trade_gate.json"
+
+        # 모델 에이전트의 계산 창에는 시작하지 않고 세지 않는다.
+        def busy(*_: object) -> None:
+            raise AgentWindowError("busy")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(experiments_cli, "require_outside_window", busy)
+            assert main(arguments) == 2 and "busy" in capsys.readouterr().err
+        assert not (tmp_path / "layer1").exists()
         assert main(arguments) in (0, 1)
         printed = json.loads(capsys.readouterr().out)
         assert set(printed) == _SHOWN | {"trade_gate"} and printed["trade_gate"] is False
         (record,) = ConfirmationLedger(tmp_path / "layer1").attempts()
         assert record.finished_portfolio_confirmations == 1
+        # 두 층의 확인이 새어 나간 횟수에 한 번씩 든다.
+        leaks = tmp_path / "layer1" / "leaks.jsonl"
+        assert leaks.read_text().count("confirmation:") == 2
+        leaks.unlink()
         # 이미 확인한 후보로 다시 불러도 낡은 표시를 지운다.
         mark.write_text("{}", encoding="utf-8")
+
+        def closed(*_: object) -> None:
+            raise AssertionError("the window is not asked when nothing is measured")
+
+        monkeypatch.setattr(experiments_cli, "require_outside_window", closed)
         assert main(arguments) == 2
+        assert leaks.read_text().count("confirmation:") == 2
         assert not mark.exists()
 
     def test_the_command_refuses_unmerged_data_without_counting(
@@ -638,7 +667,8 @@ class TestRefusedBeforeRecording:
 
 @pytest.fixture(scope="module")
 def daily_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """2016-01-04(실제 채우기의 첫날)에 시작하는 날마다의 가짜 시세. 그 앞의 자료는 없다.
+    """2016-01-04(실제 채우기의 첫날)에 시작하는 가짜 시세. 그 앞의 자료는 없다. 창이 차는 2016년과 모델이 배우는
+    2021년만 날마다이고, 그 사이는 월요일과 2019년의 마지막 날만 열어 돌릴 날을 줄인다.
 
     @doc: knowledge/semantic/design/Experiments.md#8-테스트
     """
@@ -646,7 +676,8 @@ def daily_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     status = BackfillStatus(
         first_day=CONFIRMATION_FIRST_DAY, survivors_only=False, delisted_count=1, delisted_sha256="a" * 64
     )
-    _write_store(folder, _daily_days(), status)
+    days = [day for day in _daily_days() if day.year in (2016, 2021) or day.weekday() == 0 or day == date(2019, 12, 31)]
+    _write_store(folder, days, status)
     return folder
 
 
@@ -697,6 +728,18 @@ def daily_horizons(daily_dir: Path, tmp_path_factory: pytest.TempPathFactory) ->
     return found
 
 
+@pytest.fixture(scope="module")
+def alone_starts(daily_dir: Path, daily_horizons: dict, tmp_path_factory: pytest.TempPathFactory) -> dict[str, date]:
+    """후보만 확인했을 때의 재는 첫날(5일과 20일).
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    data = _remembering(StoredDailyMarketData(daily_dir, end=END, start=CONFIRMATION_FIRST_DAY, early_days=True))
+    folder = tmp_path_factory.mktemp("alone")
+    names = ("candidate5", "candidate20")
+    return {name: _runner(data, folder / name).confirm(daily_horizons[name]).start for name in names}
+
+
 @pytest.mark.parametrize(
     ("candidate", "incumbent"),
     [
@@ -707,14 +750,13 @@ def daily_horizons(daily_dir: Path, tmp_path_factory: pytest.TempPathFactory) ->
     ],
 )
 def test_an_incumbent_with_another_horizon_is_prepared_before_recording(
-    daily_dir: Path, daily_horizons: dict, tmp_path: Path, candidate: str, incumbent: str
+    daily_dir: Path, daily_horizons: dict, alone_starts: dict, tmp_path: Path, candidate: str, incumbent: str
 ) -> None:
     """예측 기간이 5일과 20일인 후보와 시도 33을 네 짝으로 함께 잰다. 시도 33의 고르는 날도 준비에서 본다.
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
-    data = StoredDailyMarketData(daily_dir, end=END, start=CONFIRMATION_FIRST_DAY, early_days=True)
-    alone = _runner(data, tmp_path / "alone").confirm(daily_horizons[candidate])
+    data = _remembering(StoredDailyMarketData(daily_dir, end=END, start=CONFIRMATION_FIRST_DAY, early_days=True))
     verdict = _runner(data, tmp_path / "both", incumbent_id=_experiment_id(daily_horizons[incumbent])).confirm(
         daily_horizons[candidate], incumbent=daily_horizons[incumbent]
     )
@@ -722,7 +764,7 @@ def test_an_incumbent_with_another_horizon_is_prepared_before_recording(
     assert record["error"] is None and record["passed"] is not None
     assert record["gates"]["incumbent"]["sharpe"] is not None
     # 시도 33의 고르는 날까지 값이 있어야 하므로 첫날은 후보만 잴 때보다 이르지 않다.
-    assert verdict.start >= alone.start
+    assert verdict.start >= alone_starts[candidate]
     assert record["gates"]["confirmation"]["start"] == verdict.start.isoformat()
     assert set(record["gates"]["confirmation"]["coverage"]["value_day_share"]) >= {"candidate", "incumbent"}
 
@@ -759,8 +801,11 @@ def test_the_default_thresholds_run_to_the_end(tmp_path: Path) -> None:
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
-    # 2017년부터 날마다이고 2016년과 2020년은 드문드문하다. 시험이 도는 시간을 줄인다.
-    days = [day for day in _daily_days() if day.year in (2017, 2018, 2019) or day.year == 2021 or day.weekday() == 0]
+    # 650일을 갓 넘기도록 2017년 3월부터 2019년까지만 날마다이고 나머지는 드문드문하다. 시험이 도는 시간을 줄인다.
+    days = [
+        day for day in _daily_days()
+        if date(2017, 3, 20) <= day <= date(2019, 12, 31) or day.weekday() == 0 or (day.year == 2021 and day.weekday() in (2, 4))
+    ]  # fmt: skip
     _write_store(tmp_path / "data", days, count=103)
     experiment = Experiment(
         training_days=30,
@@ -775,7 +820,7 @@ def test_the_default_thresholds_run_to_the_end(tmp_path: Path) -> None:
         settings=_settings(), folder=tmp_path / "model", version="1.0.0",
     )  # fmt: skip
     data = StoredDailyMarketData(tmp_path / "data", end=END, start=CONFIRMATION_FIRST_DAY, early_days=True)
-    verdict = _runner(data, tmp_path / "ledger", criteria=CRITERIA).confirm(tmp_path / "model")
+    verdict = _runner(_remembering(data), tmp_path / "ledger", criteria=CRITERIA).confirm(tmp_path / "model")
     coverage = _only(tmp_path / "ledger")["gates"]["confirmation"]["coverage"]
     assert coverage["joint_value_day_count"] >= 650 and coverage["joint_value_day_share"] >= 0.95
     assert verdict.day_count >= 650 and verdict.returns_saved
@@ -935,8 +980,9 @@ class TestChoosingValues:
     """
 
     def test_recomputes_the_first_gate_and_the_correlations(
-        self, data_dir: Path, settings: ResearchSettings, experiment: Callable, tmp_path: Path, capsys: pytest.CaptureFixture
-    ) -> None:
+        self, data_dir: Path, settings: ResearchSettings, experiment: Callable, tmp_path: Path,
+        capsys: pytest.CaptureFixture, in_process: None,
+    ) -> None:  # fmt: skip
         journal = ExperimentJournal(tmp_path / "journal")
         load = functools.partial(StoredDailyMarketData, data_dir, end=HOLDOUT_END)
         runner = ExperimentRunner(journal=journal, settings=settings, load_data=load, clock=lambda: HOLDOUT_NOW)

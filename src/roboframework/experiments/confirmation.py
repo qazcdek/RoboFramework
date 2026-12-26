@@ -68,6 +68,20 @@ class ConfirmationLimitError(Exception):
 # @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
 TRADE_GATE_FILE = "trade_gate.json"
 _TRADE_ROUNDS_FILE = "trade_rounds.jsonl"
+# 확인이 새어 나간 횟수의 장부와 그 요약. 1층 장부의 폴더에 함께 있지만 확인이 아니다.
+# @doc: knowledge/semantic/design/Experiments.md#919-새어-나간-횟수의-장부와-확인-명령의-시간
+LEAKS_FILE = "leaks.jsonl"
+# @doc: knowledge/semantic/design/Experiments.md#919-새어-나간-횟수의-장부와-확인-명령의-시간
+LEAKS_SUMMARY_FILE = "leaks_summary.json"
+# 두 파일은 언제든 다시 만들 수 있어, 쓰다가 죽어 남은 임시 파일도 확인을 막지 않는다.
+_OTHER_FILES = frozenset(
+    {
+        ".lock",
+        TRADE_GATE_FILE,
+        _TRADE_ROUNDS_FILE,
+        *(name for file in (LEAKS_FILE, LEAKS_SUMMARY_FILE) for name in (file, f".{file}.tmp")),
+    }
+)
 
 
 def candidate_id(experiment_ids: Sequence[str]) -> str:
@@ -266,7 +280,7 @@ class ConfirmationLedger:
         if attempt.is_finished:
             raise ValueError("attempt must not have a result yet")
         self._directory.mkdir(parents=True, exist_ok=True)
-        with self._lock():
+        with self.lock():
             self._require_room(attempt)
             self._write(attempt)
 
@@ -276,11 +290,11 @@ class ConfirmationLedger:
             self._require_room(attempt)
 
     def require_known_files(self) -> None:
-        """폴더에 장부의 기록, 잠금 파일, 강화학습의 표시와 회차 기록, 수익 폴더(안에는 기록 이름의 JSON만) 밖의 것이 있으면 ValueError."""
+        """폴더에 장부의 기록, 믿는 쪽이 함께 두는 파일, 수익 폴더(안에는 기록 이름의 JSON만) 밖의 것이 있으면 ValueError."""
         if not self._directory.is_dir():
             return
         for path in self._directory.iterdir():
-            if path.name in (".lock", TRADE_GATE_FILE, _TRADE_ROUNDS_FILE) and path.is_file():
+            if path.name in _OTHER_FILES and path.is_file():
                 continue
             if path.name == "returns" and path.is_dir():
                 for item in path.iterdir():
@@ -296,7 +310,7 @@ class ConfirmationLedger:
         if not attempt.is_finished:
             raise ValueError("attempt must have a result or an error")
         path = self._path(attempt.candidate_id)
-        with self._lock():
+        with self.lock():
             if not path.exists():
                 raise ValueError(f"candidate {attempt.candidate_id} was not started")
             started = self._read(path)
@@ -339,15 +353,14 @@ class ConfirmationLedger:
             )
 
     @contextmanager
-    def _lock(self) -> Iterator[None]:
-        # 세기와 적기 사이에 다른 프로세스가 적지 못하게 한다. 프로세스가 죽으면 저절로 풀린다.
+    def lock(self) -> Iterator[None]:
+        """세기와 적기 사이에 다른 프로세스가 적지 못하게 한다. 프로세스가 죽으면 저절로 풀린다."""
         with (self._directory / ".lock").open("w") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
     def _files(self) -> list[Path]:
-        # 강화학습의 표시는 같은 폴더에 있지만 확인이 아니라 세지 않는다.
-        return sorted(path for path in self._directory.glob("*.json") if path.name != TRADE_GATE_FILE)
+        return sorted(path for path in self._directory.glob("*.json") if path.name not in _OTHER_FILES)
 
     def _path(self, candidate: str) -> Path:
         return self._directory / f"{candidate}.json"
@@ -376,6 +389,26 @@ class ConfirmationLedger:
         if path.stem != attempt.candidate_id:
             raise StorageError(f"the confirmation record {path} names another candidate")
         return attempt
+
+
+def read_passed_portfolio(
+    directory: str | os.PathLike[str], candidate: str, *, criteria: AcceptanceCriteria
+) -> PortfolioConfirmationAttempt:
+    """2층 확인 장부에서 지금 판으로 통과한 확인을 읽는다. 없거나 통과하지 못했거나 다시 보기거나 옛 판이면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
+    records = ConfirmationLedger(directory, record=PortfolioConfirmationAttempt).attempts()
+    found = next((item for item in records if item.candidate_id == candidate), None)
+    if not isinstance(found, PortfolioConfirmationAttempt):
+        raise ValueError(f"the layer 2 confirmation ledger has no candidate {candidate}")
+    if not found.passed or not found.is_counted:
+        raise ValueError(f"candidate {candidate} did not pass its confirmation")
+    if found.criteria_version != criteria.version:
+        raise ValueError(
+            f"candidate {candidate} passed criteria version {found.criteria_version}, not {criteria.version}"
+        )
+    return found
 
 
 def _unknown_file(path: Path) -> str:

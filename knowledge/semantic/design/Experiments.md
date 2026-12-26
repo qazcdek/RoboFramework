@@ -26,11 +26,14 @@ src/roboframework/experiments/
 ├── allocation.py       # 운용 설정 파일과 운용 시도의 이름, 깎은 평균
 ├── targets.py          # 모의 매매에 줄 그날의 목표 비중
 ├── live_allocation.py  # 그날 목표를 3층 운용 정책으로 정하는 계산
-├── counted_run.py      # 두 층의 확인이 함께 쓰는 것: 새 프로세스, 먼저 적고 재기, 쓰기 확인
+├── counted_run.py      # 확인과 2층의 잠근 시험이 함께 쓰는 것: 새 프로세스, 먼저 적고 재기, 쓰기 확인
+├── portfolio_holdout.py # 2층의 잠근 시험(관문 4)과 비용 견딤(관문 5)
 ├── portfolio_confirmation.py # 2층의 확인(관문 2·3)
 ├── exploration_run.py  # 탐색 자리에 세우고, 들이고, 정하고, 거두기
 ├── portfolio_cli.py    # confirm-portfolio와 exploration 명령
 ├── cli_common.py       # 명령줄이 함께 쓰는 출력과 환경 변수
+├── leak_ledger.py      # 확인이 새어 나간 횟수의 장부와 요약
+├── agent_window.py     # 확인 명령을 모델 에이전트의 계산 창에 시작하지 않기
 ├── trade_gate.py       # 강화학습을 시작해도 되는지의 표시
 ├── gate1.py            # 에이전트가 읽는 1단계의 값과 휴장일에 다시 재는 셋
 ├── exploration.py      # 운용 설정의 탐색 자리와, 들어온 날부터만 맡기는 규칙
@@ -668,14 +671,15 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 
 **장부.** [ExplorationBook](../../../src/roboframework/experiments/exploration_slot.py#ExplorationBook)이 운용 시도 기록 폴더 바로 아래의 `exploration.json`을, [AccountDaysBook](../../../src/roboframework/experiments/exploration_slot.py#AccountDaysBook)이 **목표 폴더**의 `exploration_days.json`을 바꿔치기로 쓴다. 시도로 세지 않는다. 날마다의 파일이 목표 폴더에 있는 까닭은 목표를 내는 컨테이너가 운용 시도 기록 폴더를 읽기만 하고 목표 폴더에만 쓰기 때문이다([Deploy.md 13.6](Deploy.md#136-컨테이너)).
 
-- `exploration.json`: [ExplorationSlot](../../../src/roboframework/experiments/exploration_slot.py#ExplorationSlot). `base`(배포된 운용 시도의 설정), `running`(지금 쓰는 설정, 포트폴리오만 다를 수 있음), `queue`([QueuedPortfolio](../../../src/roboframework/experiments/exploration_slot.py#QueuedPortfolio)), `events`([SlotEvent](../../../src/roboframework/experiments/exploration_slot.py#SlotEvent), 지운 후보와 까닭)
+- `exploration.json`: [ExplorationSlot](../../../src/roboframework/experiments/exploration_slot.py#ExplorationSlot). `base`(배포된 운용 시도의 설정), `running`(지금 쓰는 설정, 포트폴리오만 다를 수 있음), `queue`([QueuedPortfolio](../../../src/roboframework/experiments/exploration_slot.py#QueuedPortfolio)), `events`([SlotEvent](../../../src/roboframework/experiments/exploration_slot.py#SlotEvent), 지운 후보와 까닭. 관문 4·5를 지난 것은 `accepted`, 지나지 못한 것은 `rejected`)
 - `exploration_days.json`: [AccountDays](../../../src/roboframework/experiments/exploration_slot.py#AccountDays). 들어온 날부터 두 계좌의 날마다 수익률, 후보가 바란 금액·사지 못한 금액, 후보 때문에 나간 포트폴리오에 뺀 쪽 계좌가 맡긴 비중(`left`, `left_shares`). 금액은 종목을 정한 차례(시장, 종류, 코드)로 더해 같은 날을 다시 만들면 바이트까지 같다. 날마다 들어온 날부터 모두 새로 셈하므로 어느 날 쓰지 못해도 다음 날 다시 다 찬다. 같은 후보의 더 긴 파일이나 더 늦게 들어온 후보의 파일은 덮지 않는다(지난 날의 목표를 다시 만들 때)
 
 | 메서드 | 하는 일 |
 | --- | --- |
 | `add(후보, 오늘, 까닭)` | 줄에 세운다 |
-| `enter(오늘, correlate, shares=, fallback=)` | 시험 중인 후보가 없으면 합격한 날이 빠른 순으로 들인다. `correlate`(지금 포트폴리오와의 초과수익 상관의 가장 큰 값)는 차례가 온 후보에만 부르고, 0.9 이상이면 지우고 상관을 적는다. 포트폴리오가 넷이면 `shares`(최근 126거래일의 맡긴 비중)에서 가장 적은 것이 나간다. 먼저 들어온 순서는 `entered_on`이고, 줄이 없는 처음의 것이 앞이다(같으면 이름 순) |
-| `settle(두 계좌의 날, fallen=)` | 60거래일에 바란 금액의 절반을 담지 못했으면 "시험되지 못함"으로 내보내고 줄의 끝에 한 번만 다시 세운다(두 번째면 지움). 252거래일이면 `judge`로 남기거나 뺀다. 아직이면 그대로다 |
+| `accept(이름, 날, provisional)`, `reject(이름, 날, 까닭)` | 관문 4·5의 결과를 옮긴다. 지났으면 줄의 `관문 4·5 전`을 지우고 `passed_on`과 줄의 날을 그날로, 못 지났으면 줄에서 뺀다 |
+| `enter(오늘, correlate, shares=, fallback=)` | 시험 중인 후보가 없으면 [waiting](../../../src/roboframework/experiments/exploration_slot.py#ExplorationSlot)의 차례(관문 4·5를 지난 것이 먼저, 그 안에서 합격한 날이 빠른 순)로 들인다. `correlate`(지금 포트폴리오와의 초과수익 상관의 가장 큰 값)는 차례가 온 후보에만 부르고, 0.9 이상이면 지우고 상관을 적는다(뒤의 후보가 들어오든 아니든). 포트폴리오가 넷이면 `shares`(최근 126거래일의 맡긴 비중)에서 가장 적은 것이 나간다. 먼저 들어온 순서는 `entered_on`이고, 줄이 없는 처음의 것이 앞이다(같으면 이름 순) |
+| `settle(두 계좌의 날, fallen=)` | 60거래일에 바란 금액의 절반을 담지 못했으면 "시험되지 못함"으로 내보내고 줄의 끝에 한 번만 다시 세운다(두 번째면 지움). 252거래일이면 `judge`로 남기거나 뺀다. 아직이면 그대로다. **시험 중에 관문 4나 5를 지나지 못한 후보면 날 수와 관계없이 ValueError로 거절하고 `withdraw`를 권한다** |
 | `withdraw(오늘, 까닭, fallen=)` | 사람이 거둔다. 판단하지 않고 줄에도 서지 않는다 |
 
 - 후보가 빠지면 나갔던 것이 돌아온다. `fallen`(그동안 다시 보기에서 떨어진 것)은 돌아오지 않는다.
@@ -693,12 +697,14 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 
 | 일 | 누가 | 하는 일 |
 | --- | --- | --- |
-| 줄에 세우기 [queue_passed](../../../src/roboframework/experiments/exploration_run.py#queue_passed) | [2층의 확인 명령](#917-2층의-확인-명령)이 통과하면 저절로. 확인과 줄 사이에 죽었으면 같은 확인 명령을 다시 부르면 이것만 한다 | 2층 확인 장부의 지금 판으로 통과한 기록만 받는다. 한 번이라도 줄에 섰던 이름은 저절로 다시 세우지 않는다. 사람이 다시 세우려면(12.8의 4) `exploration add <후보 ID>`다. 줄에 서는 것은 목표를 바꾸지 않는다 |
-| 들이기 [enter_candidate](../../../src/roboframework/experiments/exploration_run.py#enter_candidate) | **사람만**(`exploration enter`) | 매일의 모의투자를 바꾸므로 저절로 하지 않는다. 들이는 날(`--date`, 기본 오늘)이 휴장일 파일의 거래일이 아니거나 오늘보다 앞이거나 달력이 그해를 모르면 거절한다. 상관은 시도 33의 검증 구간에서 저장한 예측으로 잰다(아래). 줄의 첫 후보에 `provisional`이 있으면 `--accept-provisional`을 줄 때만 들인다 |
+| 줄에 세우기 [queue_passed](../../../src/roboframework/experiments/exploration_run.py#queue_passed) | [2층의 확인 명령](#917-2층의-확인-명령)이 통과하면 저절로. 확인과 줄 사이에 죽었으면 같은 확인 명령을 다시 부르면 이것만 한다 | 2층 확인 장부의 지금 판으로 통과한 기록만 받는다. 한 번이라도 줄에 섰던 이름은 저절로 다시 세우지 않는다. 사람이 다시 세우려면(12.8의 4) `exploration add <후보 ID>`다. 잠근 시험을 지난 후보면 `--holdout-dir`도 준다. 줄에 서는 것은 목표를 바꾸지 않는다 |
+| 관문 4·5의 결과 [queue_tested](../../../src/roboframework/experiments/exploration_run.py#queue_tested) | [2층의 잠근 시험](#918-2층의-잠근-시험과-비용-견딤)이 끝나면 저절로 | 지나면 2층 합격으로 바꾸고, 못 지나면 줄에서 빼고 까닭(관문과 조건의 이름)을 적는다. 못 지난 후보는 `exploration add`로도 다시 서지 못한다. 줄이나 자리에 있는 같은 이름의 후보가 다른 후보 ID(`review_id`)면 아무것도 적지 않고 거절한다 |
+| 들이기 [enter_candidate](../../../src/roboframework/experiments/exploration_run.py#enter_candidate) | **사람만**(`exploration enter`) | 매일의 모의투자를 바꾸므로 저절로 하지 않는다. 들이는 날(`--date`, 기본 오늘)이 휴장일 파일의 거래일이 아니거나 오늘보다 앞이거나 달력이 그해를 모르면 거절한다. 상관은 시도 33의 검증 구간에서 저장한 예측으로 잰다(아래). `예측 바뀜`을 새로 보려고 2층 확인 장부(`--confirmation-dir`)를 읽는다. 들일 후보가 `관문 4·5 전`이면 `--accept-provisional`을 줄 때만 들인다 |
 | 정하기 [settle_candidate](../../../src/roboframework/experiments/exploration_run.py#settle_candidate) | 사람(`exploration settle [--fallen <이름>]`) | 목표 폴더의 `exploration_days.json`으로 `settle`을 부른다. 아직이면 아무것도 쓰지 않는다 |
 | 거두기 [withdraw_candidate](../../../src/roboframework/experiments/exploration_run.py#withdraw_candidate) | 사람(`exploration withdraw --reason <까닭> [--fallen <이름>]`) | `withdraw`를 부른다. 12.6의 다시 보기에서 떨어진 시험 중인 후보도 이것으로 뺀다 |
 
-- **줄의 후보는 아직 2층 합격이 아니다.** [Portfolio.md 12.8](Portfolio.md#128-3층으로-넘기기)은 관문 5까지 지난 것을 줄에 세우지만, 2층의 잠근 시험과 비용 견딤(12.9의 단계 4)을 재는 명령이 아직 없다. 그래서 확인 명령이 세운 줄에는 `provisional`에 `관문 4·5 전`을 적고(1층 미합격이면 그것도), 사람이 `--accept-provisional`로 밝혀야 들어온다. `passed_on`은 확인을 시작한 한국 날짜다.
+- **2층 합격과 잠정.** [Portfolio.md 12.8](Portfolio.md#128-3층으로-넘기기)은 관문 5까지 지난 것을 줄에 세운다. 확인 명령은 관문 2·3을 지난 후보를 미리 줄에 세우고 `provisional`에 `관문 4·5 전`을 적는다(1층 미합격이면 그것도). 이 표시가 있으면 사람이 `--accept-provisional`로 밝혀야 들어온다. [holdout-portfolio](#918-2층의-잠근-시험과-비용-견딤)를 지나면 표시가 사라져 그냥 들이고, 표시가 있는 후보보다 먼저 들어온다. `1층 미합격`만 남은 후보는 표시를 보이되 막지 않는다. `passed_on`은 처음에는 확인을 시작한 날, 지난 뒤에는 **관문 5를 지난 날**(판정한 한국 날짜)이다.
+- **표시(`provisional`)는 기록에서 셈한다.** `1층 미합격`은 확인, 다시 보기, 잠근 시험 가운데 가장 새 기록의 것이다. `예측 바뀜`([Portfolio.md 12.6](Portfolio.md#126-1층이-바뀌거나-아직-합격하지-못했을-때))은 예측을 쓰는 후보인데 `--allocation`의 운용 시도가 쓰는 예측으로는 확인도 다시 보기도 지나지 않았으면 붙는다. 줄에 설 때, 잠근 시험을 지날 때, 들어올 때 새로 본다(줄에 선 뒤 운용의 예측이 바뀔 수 있다). 보이기만 하고 막지 않는다. 이미 들어와 있는 것의 표시는 고치지 않는다. 운용 설정이 바뀌면 그날의 목표도 바뀌기 때문이다.
 - **초과수익 상관** [max_similarity](../../../src/roboframework/experiments/exploration_run.py#max_similarity): 시도 33의 검증 구간 전체에서 후보와 지금 포트폴리오를 저마다 혼자 돌려([12.1의 현금과 건너뛰기](Portfolio.md#121-무엇을-합격으로-보나)) 잰 [excess_mean](Backtest.md#617-관문의-값을-재는-실행)끼리의 상관의 가장 큰 값이다.
 - **나갈 것**: 포트폴리오가 넷이면 [recent_shares](../../../src/roboframework/experiments/exploration_run.py#recent_shares)가 목표 폴더의 마지막 126개 목표 파일에 적힌 `allocation.weights`로 `least_allocated`의 `shares`를 만든다. 실제로 맡긴 비중이기 때문이다. 파일에 이름이 없는 날은 운용에 없던 날이다. 126일 내내 없던 것은 앞 후보의 `exploration_days.json`의 `left_shares`를 쓰고, 그것도 없으면 거절한다.
 - **굴리기의 첫날을 옮기면**(5.6.1) 옮긴 날 앞의 두 계좌를 다시 셈할 수 없다. `entered_on`보다 늦은 날로 옮기면 목표는 나오지만 `days_saved`가 거짓이고 `exploration_days.json`이 그날에 멈춘다. 시험 중에는 첫날을 `entered_on`보다 늦게 옮기지 않는다.
@@ -729,7 +735,9 @@ python -m roboframework.experiments gate1-common <시도 번호> … --data-dir 
 python -m roboframework.experiments remeasure fill_seeds|yearly_m|cscv <시도 번호> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> [--seeds <새 체결 씨앗의 수, 기본 5>]
 python -m roboframework.experiments confirm <저장 모델 폴더> --settings <연구 설정 파일> --data-dir <시세 폴더> --confirmation-dir <확인 장부 폴더> [--new-ledger] [--incumbent <시도 33의 저장 모델 폴더> --journal-dir <시도 기록 폴더>] [--alpha-samples <열 이름 → 표본 기간 JSON>] [--portfolio-confirmation-dir <2층 확인 장부 폴더>]
 python -m roboframework.experiments confirm-portfolio <시도 33의 저장 모델 폴더> <전략 파일> --name <이름> --chosen-on <YYYY-MM-DD> --settings <연구 설정 파일> --data-dir <시세 폴더> --journal-dir <시도 기록 폴더> --allocation <운용 시도 번호> [--allocation-dir <운용 시도 기록 폴더>] [--targets-dir <목표 폴더>] --confirmation-dir <2층 확인 장부 폴더> --layer1-dir <1층 확인 장부 폴더> [--new-ledger] [--review]
-python -m roboframework.experiments exploration show|add|enter|settle|withdraw [<후보 ID>] --journal-dir <시도 기록 폴더> --allocation <운용 시도 번호> [--allocation-dir <운용 시도 기록 폴더>] [--targets-dir <목표 폴더>] [--settings <연구 설정 파일>] [--data-dir <시세 폴더>] [--confirmation-dir <2층 확인 장부 폴더>] [--market-holidays <휴장일 파일>] [--date <YYYY-MM-DD>] [--accept-provisional] [--reason <까닭>] [--fallen <이름>]
+python -m roboframework.experiments holdout-portfolio <지금 쓰는 예측의 저장 모델 폴더> <후보 ID> --settings <연구 설정 파일> --data-dir <시세 폴더> --journal-dir <시도 기록 폴더> --allocation <운용 시도 번호> [--allocation-dir <운용 시도 기록 폴더>] --confirmation-dir <2층 확인 장부 폴더> --layer1-dir <1층 확인 장부 폴더> --holdout-dir <홀드아웃 장부 폴더> [--new-ledger]
+python -m roboframework.experiments leak-ledger --layer1-dir <1층 확인 장부 폴더> [--layer2-dir <2층 확인 장부 폴더>] [--holdout-dir <홀드아웃 장부 폴더>] [--journal-dir <시도 기록 폴더>] [--allocation-dir <운용 시도 기록 폴더>] [--agents-dir <에이전트 폴더>]
+python -m roboframework.experiments exploration show|add|enter|settle|withdraw [<후보 ID>] --journal-dir <시도 기록 폴더> --allocation <운용 시도 번호> [--allocation-dir <운용 시도 기록 폴더>] [--targets-dir <목표 폴더>] [--settings <연구 설정 파일>] [--data-dir <시세 폴더>] [--confirmation-dir <2층 확인 장부 폴더>] [--holdout-dir <홀드아웃 장부 폴더>] [--market-holidays <휴장일 파일>] [--date <YYYY-MM-DD>] [--accept-provisional] [--reason <까닭>] [--fallen <이름>]
 python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시세 폴더> --journal-dir <기록 폴더> --settings <연구 설정 파일> [--attempt <시도 번호>] [--close <YYYY-MM-DD>] [--market-holidays <휴장일 파일>] [--targets-dir <목표 폴더>] [--allocation <운용 시도 번호>] [--allocation-dir <운용 시도 기록 폴더>] [--roll-start <YYYY-MM-DD>] [--retrain-days <거래일>] [--models-dir <모델 폴더>]
 ```
 
@@ -758,8 +766,10 @@ python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시�
 - `remeasure`는 [휴장일의 셋](#915-에이전트가-읽는-1단계의-값) 가운데 하나를 재어 시도 폴더에 더하고 그 내용을 출력한다. 쓸 수 없는 시도면 2다. 시도로 세지 않고, 이미 잰 것이면 적은 것을 출력한다.
 - `confirm`은 저장 모델 하나를 [확인](#913-확인-명령과-잠근-시험의-관문)하고 통과 여부와 재기 시작한 첫날, 잰 거래일 수(`measured`)만 출력한다. 장부에 한 번 센다. 통과면 0, 떨어지거나 보류면 1, 장부에 적기 전에 거절한 것(자료, 설정, 모델, 시도 33, 장부의 폴더, 한도, 같은 후보, 준비의 실패, 잰 구간의 문턱)은 세지 않고 2, 장부에 적은 뒤 실패한 것은 세고 2다. 장부의 폴더가 없거나 기록이 없으면(빈 폴더도) `--new-ledger`를 줄 때만 쓴다. `--incumbent`는 `--journal-dir`의 시도 33과 실험 ID가 같아야 한다. `--alpha-samples`의 키는 통계량의 열 이름(식은 `formula_<해시>`)이다.
 - `confirm`에 `--portfolio-confirmation-dir`을 주면 확인이 끝난 뒤(이미 확인한 후보라고 답할 때도) 두 장부로 [강화학습의 표시](#916-강화학습을-시작해도-되는지의-표시)를 새로 하고 출력에 `trade_gate`를 더한다. 주지 않으면 앞과 같다.
-- 두 명령은 [portfolio_cli](../../../src/roboframework/experiments/portfolio_cli.py)에 있고, 오류와 JSON의 출력은 [cli_common](../../../src/roboframework/experiments/cli_common.py)을 함께 쓴다.
-- `confirm-portfolio`는 2층의 후보 하나를 [확인](#917-2층의-확인-명령)한다. 종료 코드는 `confirm`과 같다. `exploration`은 [탐색 자리](#58-탐색-자리)를 보고 고친다. `add`는 `--confirmation-dir`과 후보 ID, `enter`는 `--settings`, `--data-dir`, 휴장일 파일이 있어야 한다. 끝나면 0, 거절하면 아무것도 고치지 않고 2다. 두 명령의 `--allocation`은 없으면 `ROBOFRAMEWORK_ALLOCATION_TRIAL`이고, `targets`에 쓰는 것과 같은 번호여야 한다.
+- `confirm`, `confirm-portfolio`, `holdout-portfolio`는 `--agents-dir`과 `--market-holidays`도 받고, 모델 에이전트의 계산 창에는 [시작하지 않는다](#919-새어-나간-횟수의-장부와-확인-명령의-시간). 거절은 세지 않고 2다.
+- `leak-ledger`는 [새어 나간 횟수의 장부](#919-새어-나간-횟수의-장부와-확인-명령의-시간)에 없는 줄을 더하고 요약과 더한 줄의 수(`added`)를 출력한다. 준 폴더의 것만 보고, 준 폴더가 없으면 2다. `--agents-dir`에는 `--journal-dir`이, 탐색 자리(`--allocation-dir`, 기본 `<시도 기록 폴더>/../allocations`)에는 `--layer2-dir`이 있어야 한다.
+- 2층의 세 명령은 [portfolio_cli](../../../src/roboframework/experiments/portfolio_cli.py)에 있고, 오류와 JSON의 출력은 [cli_common](../../../src/roboframework/experiments/cli_common.py)을 함께 쓴다.
+- `confirm-portfolio`는 2층의 후보 하나를 [확인](#917-2층의-확인-명령)한다. 종료 코드는 `confirm`과 같다. `holdout-portfolio`는 확인을 통과한 후보 하나의 [잠근 시험과 비용 견딤](#918-2층의-잠근-시험과-비용-견딤)을 재고 홀드아웃 장부에 한 번 센다. 두 관문을 모두 지나면 0, 떨어지면 1, 적기 전의 거절(세지 않음)과 적은 뒤의 실패(셈)는 2다. `exploration`은 [탐색 자리](#58-탐색-자리)를 보고 고친다. `add`는 `--confirmation-dir`과 후보 ID, `enter`는 `--settings`, `--data-dir`, 휴장일 파일이 있어야 한다. 끝나면 0, 거절하면 아무것도 고치지 않고 2다. 세 명령의 `--allocation`은 없으면 `ROBOFRAMEWORK_ALLOCATION_TRIAL`이고, `targets`에 쓰는 것과 같은 번호여야 한다.
 - 종료 코드: 성공 0(견주기는 통과하지 못해도 0), 실험이 실패하면 1(전략 견주기는 시도 하나라도 실패하면 1), 인자, 파일, 고른 장치, 구조마다 정한 크기 맞추기가 틀리거나, 실험이나 검사가 쓰는 지수의 종가가 저장소에 없거나 합칠 수 없는 시도, 견줄 수 없는 시도나 전략 파일이면 2. 2로 끝난 것은 시도로 세지 않는다.
 - 시도 기록의 파일이 하나라도 깨졌으면 `catalog`를 뺀 모든 명령이 그 파일의 경로를 담은 한 줄 오류를 내고 2로 끝난다. 조용히 빼면 순위와 우연의 기준이 달라지기 때문이다. 사람이 그 파일을 고친 뒤 다시 돌린다.
 
@@ -802,6 +812,9 @@ python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시�
 
 단위 테스트는 [엔진 설계의 테스트](Engine.md#4-테스트) 배치를 따른다. 시세 폴더와 작은 실험은 [conftest](../../../tests/unit/roboframework/experiments/conftest.py)에 있다.
 
+- **빠르게 돌리기.** 가짜 시세는 시험이 보는 날만 촘촘히 둔다. 같은 준비(마친 두 구간 시험, 운용 시도가 얹힐 실험, 모델)는 모듈마다 한 번 만들고 읽기만 하며, 고치는 시험은 복사본을 쓴다.
+- **새 프로세스 대신 같은 프로세스.** conftest의 `in_process`를 쓰는 시험은 실행기와 목표의 일을 이 프로세스에서 하되, 일과 결과를 새 프로세스처럼 직렬화해 주고받는다. 프로세스가 죽는 것을 보는 시험, 명령을 끝까지 돌리는 시험 하나씩, XGBoost로 배우는 시험은 진짜 새 프로세스로 둔다.
+
 | 테스트 모듈 | 검증하는 동작 |
 | --- | --- |
 | [experiments/test_journal](../../../tests/unit/roboframework/experiments/test_journal.py) | [3. 시도 기록](#3-시도-기록): 다시 열어도 남는 값, 끝나지 않은 시도, 두 번 끝내기 거부, 같은 조건만 견주고 모든 시도를 세는 순위, 장치가 섞인 순위와 장치가 없는 옛 결과, 예측 파일이 없는 옛 시도, 바뀌거나 빠진 실제 수익률, 깨진 파일, 잘못된 제안 |
@@ -823,6 +836,8 @@ python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시�
 | [experiments/test_gate1](../../../tests/unit/roboframework/experiments/test_gate1.py) | [9.15 에이전트가 읽는 1단계의 값](#915-에이전트가-읽는-1단계의-값): 성공한 실험이 남기는 두 파일의 모양, 값이 있으나 없으나 결과가 같음, 열린 구간 뒤의 날이 없는 시세로도 같은 값, 첫 검증일이나 2021-01-04 앞에 걸치면 없음, 옛 시도를 저장한 예측으로 채우면 바이트까지 같음([TestCommonValues](../../../tests/unit/roboframework/experiments/test_gate1.py#TestCommonValues)); 이미 있는 파일을 바꾸지 않음, 도중에 죽어도 반쯤 쓴 파일이 없음([TestAddedFiles](../../../tests/unit/roboframework/experiments/test_gate1.py#TestAddedFiles)); 이미 잰 짝은 두고 없는 짝만 잼, 기간이 바뀌면 모두 새로([TestCorrelations](../../../tests/unit/roboframework/experiments/test_gate1.py#TestCorrelations)); 셋은 파일을 더할 뿐 앞 결과와 시도 수가 그대로, 새 체결 씨앗, 명령([TestRemeasures](../../../tests/unit/roboframework/experiments/test_gate1.py#TestRemeasures)); CSCV의 확률([TestOverfitting](../../../tests/unit/roboframework/experiments/test_gate1.py#TestOverfitting)) |
 | [experiments/test_portfolio_confirmation](../../../tests/unit/roboframework/experiments/test_portfolio_confirmation.py) | [9.17 2층의 확인 명령](#917-2층의-확인-명령)과 [5.8](#58-탐색-자리)의 들이고 내보내는 길: 후보 ID가 전략의 적는 법과 관계없음, 통과 여부만 보이고 값은 장부에, 한도와 셈하지 않는 다시 보기, 적기 전의 거절, 준비하다·재다가·적은 뒤에 죽여도 한 번, 두 장부의 판을 보는 표시, 확인 → 줄 → 들이기 → 날마다의 목표 → 판단 → 내보내기를 한 번에, 거래일이 아닌 날의 거절, 날마다의 파일을 쓰지 못해도 나오는 목표, 줄만 있을 때 바이트까지 같은 목표 |
 | [experiments/test_trade_gate](../../../tests/unit/roboframework/experiments/test_trade_gate.py) | [9.16 강화학습을 시작해도 되는지의 표시](#916-강화학습을-시작해도-되는지의-표시): 두 층에 모두 통과가 있을 때만 쓰고 없어지면 지움, 확인으로 세지 않고 모르는 파일로 거절하지 않음, 깨진 장부면 지움, 쓰다가 죽으면 앞의 것이 남음, 옛 기준의 판은 세지 않음, 표시가 없거나 깨졌으면 배우지 않음 |
+| [experiments/test_leak_ledger](../../../tests/unit/roboframework/experiments/test_leak_ledger.py) | [9.19 새어 나간 횟수의 장부와 확인 명령의 시간](#919-새어-나간-횟수의-장부와-확인-명령의-시간): 장부의 기록마다 한 줄, 다시 돌려도 바이트까지 같음, 쓰다 죽음, 옛 장부에서 채움, 10번에서 알림, 요약에 수만 있음, 사람이 뒤에 쓴 것의 표시, 탐색 자리에서 나감, 창 안의 거절과 꺼짐·모름, 창에 걸침 |
+| [experiments/test_portfolio_holdout](../../../tests/unit/roboframework/experiments/test_portfolio_holdout.py) | [9.18 2층의 잠근 시험과 비용 견딤](#918-2층의-잠근-시험과-비용-견딤): 보이는 것과 장부의 값, 적기 앞에 홀드아웃을 예측하지 않음, 어디서 죽어도 한 번, 거절과 세지 않음, 분기가 바뀌어도 한 번, 다른 층과 나눠 쓰는 한도, 관문 4·5의 떨어짐, 새 예측과 다시 보기, 판정한 날, 줄에서 합격과 빠짐, `예측 바뀜`과 가장 새 기록의 표시, 같은 이름의 다른 후보, 명령 |
 | [experiments/test_holdout_process](../../../tests/unit/roboframework/experiments/test_holdout_process.py) | [백테스트 설계 7.3](Backtest.md#73-새-프로세스에서-평가하기): 새 프로세스에서 평가해도 같은 결과, 새 프로세스의 오류와 죽음을 장부에 적고 기회로 셈, 넘길 수 없는 시세 함수 |
 | [experiments/test_runner](../../../tests/unit/roboframework/experiments/test_runner.py) | [5. 실행기](#5-실행기), [6. 명령줄](#6-명령줄): 저장소의 시세로 새 프로세스에서 끝까지 돌기, 학습 전에 적기, 오류와 죽은 프로세스, 부른 쪽이 죽으면 XGBoost가 계산하는 중이어도 함께 끝나기, 쓴 장치 남기기, 쓸 수 없는 장치를 시도로 세지 않기, 같은 실험을 다시 돌리지 않기, 구조마다 정한 크기 맞추기와 다른 실험 거부, 다음 날 시가에서 재는 1일과 5일 예측, 크기를 맞춘 것과 견주기와 이미 있는 시도를 다시 세지 않기, 실험 파일 하나 돌리기와 순위, 틀린 파일, 깨진 기록, 2020년 앞의 날을 쓴 시도는 결과에 `early_data`를 남기고 이전 결과를 다시 쓰지 않으며 순위와 `find_result`에 들지 않고(시도 횟수에는 듦) `run` 말고는 거부, 채우기 표시가 없으면 `run --early-start`가 시도로 세지 않고 2로 끝남, 지수와 금리만 2016년부터 채워도 기본 시세로 학습한 결과(예측 지문과 성과)가 같음, 종목의 원주가·수정주가까지 채우고 표시를 남겨도 기본 길의 시세, 학습 결과, 그날의 목표가 같음, 표시된 시도를 합치기·전략 시도·운용 시도·`targets --attempt`가 까닭을 말하며 거부하고 세지 않음, 숙제의 이미 해 본 실험에서 뺌, `run --early-start`의 지수 검사가 그 첫날부터, 표시를 시작할 때 적어 끊기거나 실패한 시도에도 남음 |
 
@@ -963,6 +978,7 @@ python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시�
 - 확인 하나가 파일 하나(`<폴더>/<후보 ID>.json`)다. 후보 ID는 실험 ID이고, 합친 예측이면 구성 실험 ID들을 이름순으로 이은 것의 SHA-256이다. 같은 후보는 한 번만 확인한다.
 - **돌리기 전에** 후보 ID, 연구 설정 `id`, 기준 판, 저장 모델 폴더의 해시, 시세 폴더의 표시(`early_data`)와 폐지 목록의 SHA-256을 적는다. 끝나면 관문 2와 3의 값과 통과 여부를 적는다. 멈추거나 실패해도 센다. 지우는 기능은 없다.
 - 확인에 떨어진 후보를 보고 고친 후보는 새 후보이고 새로 센다.
+- **새어 나간 횟수**는 따로 [leaks.jsonl](#919-새어-나간-횟수의-장부와-확인-명령의-시간)에 적고 10번에서 알린다. 확인의 한도와는 다른 셈이라 두 층과 다시 보기를 모두 센다.
 - **함께 쓰는 생각.** Bailey·López de Prado의 Deflated Sharpe Ratio(시도 수만큼 최고값의 문턱을 올림), Harvey·Liu·Zhu(여러 번 시험한 분야에서는 t값 3쯤이 필요하다), Holm의 차례 보정과 그 한계다. 고르기 구간의 과최적화 정도를 재는 CSCV(Bailey 외의 Probability of Backtest Overfitting)는 시도 기록의 예측 파일로 계산할 수 있으므로 보고용으로만 단계 7에 둔다.
 
 ### 9.5 견줄 대상
@@ -1103,7 +1119,7 @@ python -m roboframework.experiments targets --date <YYYY-MM-DD> --data-dir <시�
 - `begin(attempt)`: 확인을 **돌리기 전에** 적는다. 폴더의 잠금 파일(`flock`)을 쥐고, 같은 후보가 있으면 [ConfirmationAlreadyUsedError](../../../src/roboframework/experiments/confirmation.py#ConfirmationAlreadyUsedError), 시작한 한국 날짜의 분기에 `confirmations_per_quarter`번이 있거나 모두 `confirmations_total`번이 있으면 [ConfirmationLimitError](../../../src/roboframework/experiments/confirmation.py#ConfirmationLimitError)다. 결과가 있는 기록은 `ValueError`다. 쓰기는 원자적이다([write_atomically](Data.md#3-파일)).
 - **손상된 장부는 거절한다.** 읽을 수 없는 파일(깨진 JSON, 너무 깊게 겹친 JSON, 틀린 기록)이 하나라도 있으면 `begin`, `attempts`가 `StorageError`를 낸다. 셈을 믿을 수 없는 장부로 확인을 더 하지 않게 하기 위해서다. `count()`는 읽을 수 없는 파일까지 센다.
 - `require_open(attempt)`: 적지 않고 지금 `begin`하면 거부될지만 본다(긴 준비 앞에서).
-- `require_known_files()`: 폴더에 기록(`<64자리 16진수>.json`), `.lock`, `returns/`(안에는 `<64자리 16진수>.json`만) 밖의 것이 있으면 `ValueError`다. 믿는 쪽이 함께 두는 `trade_gate.json`([9.16](#916-강화학습을-시작해도-되는지의-표시))과 `trade_rounds.jsonl`은 받고, 확인으로 세지 않는다. 확인 명령이 적기 전에 부른다([9.13](#913-확인-명령과-잠근-시험의-관문)).
+- `require_known_files()`: 폴더에 기록(`<64자리 16진수>.json`), `.lock`, `returns/`(안에는 `<64자리 16진수>.json`만) 밖의 것이 있으면 `ValueError`다. 믿는 쪽이 함께 두는 `trade_gate.json`([9.16](#916-강화학습을-시작해도-되는지의-표시)), `trade_rounds.jsonl`, 새어 나간 횟수의 두 파일([9.19](#919-새어-나간-횟수의-장부와-확인-명령의-시간))은 받고, 확인으로 세지 않는다. 확인 명령이 적기 전에 부른다([9.13](#913-확인-명령과-잠근-시험의-관문)).
 - `finish(attempt)`: 시작한 기록에 결과를 적는다. 시작하지 않았거나 이미 끝났거나 후보가 아닌 다른 값(연구 설정, 기준 판, 모델 해시, 시작 시각)이 바뀌었으면 `ValueError`다.
 - [ConfirmationAttempt](../../../src/roboframework/experiments/confirmation.py#ConfirmationAttempt): `candidate_id`, `settings_id`, `criteria_version`, `model_sha256`(64자리 16진수), `early_data`(시세 표시의 JSON 값이나 `None`), `delisted_sha256`(폐지 목록의 SHA-256이나 `None`), `started_at`(시간대 있음), `passed: bool | None`, `gates`(관문 2·3의 [Gate](../../../src/roboframework/experiments/acceptance.py#Gate) 문서와 값, JSON 값), `error`, `incumbent`(함께 잰 시도 33의 실험 ID와 모델 해시, JSON 값이나 `None`. 시작할 때 적고 끝낼 때 바꾸지 못한다). 끝나지 않은 기록은 뒤의 셋이 모두 비고, 끝난 기록은 `passed`와 `gates`가 함께 있거나 `error`만 있다. `quarter`가 분기다.
 - 파일은 `{"format": "roboframework.confirmation", "format_version": 1, …}`이고 모르는 키, 빠진 키, 틀린 값은 읽을 수 없는 파일이다. `incumbent` 키는 시도 33을 함께 잰 기록에만 있다(없으면 옛 기록과 같은 모양이고, 옛 기록은 그대로 읽는다). 파일 이름이 기록의 후보 ID와 달라도 읽을 수 없다.
@@ -1189,7 +1205,7 @@ CSCV([backtest_overfitting](../../../src/roboframework/experiments/gate1.py#back
 - **배우는 명령은 이 표시를 본다.** `allocate`의 `grpo`, `policy-test`(`--early-only`도), `deploy-policy`는 배우기 앞에 [require_trade_gate](../../../src/roboframework/experiments/trade_gate.py#require_trade_gate)`(directory, *, now=None)`를 부른다. 표시가 없거나, 깨졌거나(모양, 판, 시간대 없는 시각, 5분 넘게 앞날의 `checked_at`), 링크이거나, 한 층이라도 통과가 아니면(빈 `evidence`도) [TrainingNotAllowed](../../../src/roboframework/experiments/trade_gate.py#TrainingNotAllowed)로 까닭을 말하고 2로 끝난다. 시도와 홀드아웃 장부에 적지 않고, 두 시험 명령은 시세도 읽지 않는다.
   - 폴더는 `--trade-gate-dir`, 없으면 환경 변수 [TRADE_GATE_DIR_VARIABLE](../../../src/roboframework/experiments/trade_gate.py#TRADE_GATE_DIR_VARIABLE)(`ROBOFRAMEWORK_TRADE_GATE_DIR`)다. 둘 다 없으면 거절한다.
   - 막지 않는 것: 이미 끝난 시도나 시험을 보여 주는 것, 배우지 않는 규칙의 `allocate`, 이미 배운 정책으로 내는 `targets`, 숙제, 진단.
-- **표시를 쓰는 곳.** 두 층의 확인 명령이 끝날 때 [refresh_from_ledgers](../../../src/roboframework/experiments/trade_gate.py#refresh_from_ledgers)`(layer1, layer2, *, checked_at) -> bool`을 부른다. 두 장부를 읽어 **1층은 `CRITERIA.version`, 2층은 `PORTFOLIO_CRITERIA.version`으로 통과한 기록**(2층의 다시 보기는 빼고)만 넘긴다. 2층 장부를 읽을 수 없어도 표시를 지우고 그 오류를 낸다. 확인을 적은 뒤 표시를 하기 앞에 죽었으면 같은 확인 명령을 다시 부른다: 이미 확인했다고 답하기 앞에 표시를 새로 한다. 표시를 하지 못한 것은 확인의 결과를 바꾸지 않고, 출력의 `trade_gate`가 `null`이고 표준 오류에 까닭이 나온다.
+- **표시를 쓰는 곳.** 두 층의 확인 명령이 끝날 때 [refresh_from_ledgers](../../../src/roboframework/experiments/trade_gate.py#refresh_from_ledgers)`(layer1, layer2, *, checked_at) -> bool`을 부른다. 두 장부를 읽어 **1층은 `CRITERIA.version`, 2층은 `PORTFOLIO_CRITERIA.version`으로 통과한 기록**(2층의 다시 보기는 빼고)만 넘긴다. 2층 장부를 읽을 수 없어도 표시를 지우고 그 오류를 낸다. 확인을 적은 뒤 표시를 하기 앞에 죽었으면 같은 확인 명령을 다시 부른다: 이미 확인했다고 답하기 앞에 표시를 새로 한다. 2층의 폴더가 없으면 빈 장부로 보아 표시를 지우고, 잘못 친 경로일 수 있어 표준 오류에 한 줄로 알린다. 표시를 하지 못한 것은 확인의 결과를 바꾸지 않고, 출력의 `trade_gate`가 `null`이고 표준 오류에 까닭이 나온다.
 
 ### 9.17 2층의 확인 명령
 
@@ -1217,6 +1233,59 @@ CSCV([backtest_overfitting](../../../src/roboframework/experiments/gate1.py#back
 - **보이는 것** [PortfolioVerdict](../../../src/roboframework/experiments/portfolio_confirmation.py#PortfolioVerdict): 1층처럼 통과 여부, 지키지 못한 조건의 이름(`sharpe`, `m`, `quarters`, `years`, `account`, `delisting`, `stress`, 다시 보기의 `cost`), 잰 첫날과 날 수, 횟수뿐이다. 우연이 하나라도 지날 확률은 관문 1을 지난 우연이 관문 5까지 지날 확률 1.5~4.1%(12.5의 판 2 모의: 0.42 ÷ 28.1, 1.50 ÷ 36.5)로 셈한다.
 - **끝난 뒤**: [강화학습의 표시](#916-강화학습을-시작해도-되는지의-표시)를 새로 하고(`trade_gate`), 통과했으면 [줄에 세운다](#58-탐색-자리)(`queued`). 둘 다 확인의 결과를 바꾸지 않고, 못 하면 `null`이나 거짓과 표준 오류의 까닭이다. 이미 확인한 후보로 다시 부르면 이 둘만 다시 하고 2로 끝난다.
 - **다시 보기**(`--review`, [12.6](Portfolio.md#126-1층이-바뀌거나-아직-합격하지-못했을-때)): 1층의 예측이 바뀐 뒤, 시도 33으로 통과한 기록이 있는 예측을 쓰는 전략을 새 예측의 모델로 본다. 조건은 S > 0, ④, 견딤이고, 이미 운용 설정에 있는 전략이면 확인 구간의 날만으로 잰 관문 5(`cost`)를 더한다(그때 E에서 그 전략을 뺀다). 장부에 적되 세지 않고, 같은 전략과 같은 새 예측으로는 한 번만이다. 줄에 세우지 않는다.
+
+### 9.18 2층의 잠근 시험과 비용 견딤
+
+[Portfolio.md 12.3](Portfolio.md#123-관문)의 관문 4와 5다(M10-T3, 12.9의 단계 4). [portfolio_holdout](../../../src/roboframework/experiments/portfolio_holdout.py)에 있고 명령은 [6절](#6-명령줄)의 `holdout-portfolio`다. 가짜 시세로만 시험했고 실제 자료로는 돌리지 않았다.
+
+- **무엇을 재나.** 2층 확인 장부의 후보 ID 하나를 준다. 후보, 전략의 값, E는 **그 확인 기록에 적힌 것 그대로**다(12.8의 6: E는 확인을 신청한 날에 정하고 바꾸지 않는다). 경계는 명령이 도는 날의 [split_holdout](Backtest.md#61-홀드아웃-경계)이다.
+- **관문 4**: 홀드아웃에서 ① S(씨앗 평균) > 0, ② `m₂ = (t_돈 + t_더함) ÷ 2` > 0. S와 `t_더함`은 [9.17](#917-2층의-확인-명령)과 같은 코드([PortfolioMeter](../../../src/roboframework/experiments/portfolio_confirmation.py#PortfolioMeter))로 후보를 혼자, E를 우리 계좌로 돌려 잰다. 견줄 기준은 돌리지 않는다.
+- **관문 5**: 확인 구간의 날마다의 수익 파일과 방금 쓴 홀드아웃의 파일을 1층과 같은 [pooled_cost_gate](../../../src/roboframework/experiments/confirmation_run.py#pooled_cost_gate)로 모아 잰다(비용 1.5배). 관문 4를 지나지 못하면 재지 않는다(`cost`가 `null`).
+- **어느 예측으로** ([12.6](Portfolio.md#126-1층이-바뀌거나-아직-합격하지-못했을-때)): `--allocation`의 운용 시도가 쓰는 예측이 1층을 지금 판으로 통과한 실험이면 1층이 바뀐 것이라 **그 예측**으로, 아니면 확인에 쓴 예측(시도 33)으로 시험한다. 다른 모델이면 거절한다. 새 예측일 때 예측을 쓰는 후보는 새 예측의 [다시 보기](#917-2층의-확인-명령)를 통과한 기록이 있어야 하고 관문 5의 확인 구간도 그 다시 보기의 수익이다. 예측을 쓰지 않는 후보는 처음 확인의 수익을 쓴다.
+- **장부**는 1층, 3층과 함께 쓰는 [홀드아웃 장부](Backtest.md#71-시도-장부)이고 분기마다 모두 합쳐 `holdout_limit`(3)번이다. `experiment_id` 자리에 2층의 후보 ID를 쓴다. 후보 하나는 **분기가 바뀌어도 한 번만** 시험한다([require_not_tested](../../../src/roboframework/experiments/portfolio_holdout.py#require_not_tested)). 떨어진 후보를 분기마다 다시 보면 지날 때까지 되풀이하게 되기 때문이다.
+- **적기 전에 거절하는 것**(세지 않음): 관문 2·3을 지금 판으로 통과한 확인 기록이 없음(다시 보기만 있는 것도), 이미 시험한 후보, 확인 때와 다른 연구 설정, 맞지 않는 모델(위, 열린 구간 뒤를 배움), 확인 뒤에 바뀐 전략의 규칙, 확인 구간의 수익 파일이 없거나 깨짐(관문 5를 잴 수 없음), 기록이 하나도 없는 장부의 폴더(`--new-ledger`를 줄 때만 씀), 분기의 한도, 쓸 수 없는 폴더, 같은 후보의 시험이 다른 프로세스에서 돌고 있음, 준비의 실패, 준비하는 사이 바뀐 분기.
+- **차례**([run_recorded](../../../src/roboframework/experiments/counted_run.py#run_recorded), 확인과 같은 코드): 새 프로세스의 **준비**([prepare_locked](../../../src/roboframework/experiments/portfolio_holdout.py#prepare_locked))는 시세와 모델을 열고 거래일, 전략의 창, 지수의 종가가 있는지만 본다. 홀드아웃의 날을 예측하지도 돌리지도 않는다. 그다음 **장부에 적고**, 재고([measure_locked](../../../src/roboframework/experiments/portfolio_holdout.py#measure_locked)), 날마다의 수익을 쓰고, 두 관문을 판정해 결과를 적는다. 어디서 죽어도 준비까지는 0번, 적은 뒤에는 1번이다. 적은 뒤의 실패와 죽음은 지나지 못한 것이고 다시 시험하지 않는다.
+- **적는 것**: `passed`는 1층처럼 관문 4의 결과이고, `measures`에 층(`layer` 2), 이름, 예측의 실험 ID, 관문 5에 쓴 확인의 ID(`confirmed_with`), 모델의 해시, 기준 판, `provisional`, 관문 4의 값(`holdout`), 관문 5의 값(`cost`), 지키지 못한 조건의 이름(`failed_conditions`), 판정한 날(`judged_on`)이 있다. 2층 합격은 `failed_conditions`가 빈 것이다.
+- **보이는 것** [PortfolioHoldoutVerdict](../../../src/roboframework/experiments/portfolio_holdout.py#PortfolioHoldoutVerdict): 후보 ID, 이름, 결과(`passed`, `failed`), 잰 첫날과 날 수, 두 관문의 통과 여부, 지키지 못한 조건의 이름(`sharpe`, `m`, `cost`), 장부의 전체 횟수(`holdout_count`), 탐색 자리에서의 지금(`slot`)뿐이다. 값은 장부와 수익 파일에만 있고, 실패의 까닭도 장부에만 적는다.
+- **끝난 뒤** [탐색 자리](#58-탐색-자리)를 고친다(`slot`: `waiting` 줄에 있음, `removed` 줄에 없음, `testing` 시험 중, `kept` 남기로 한 뒤). 장부를 다시 읽어 옮기므로([read_tested](../../../src/roboframework/experiments/portfolio_holdout.py#read_tested)), 그 앞에 죽었으면 같은 명령을 다시 부르면 다시 재지 않고 이것만 하고 2로 끝난다. 끝나지 않은 기록은 시험이 도는 동안 쥐는 잠금 파일([hold_test](../../../src/roboframework/experiments/portfolio_holdout.py#hold_test))로 죽은 것과 도는 것을 가른다. `--accept-provisional`로 이미 들어온 후보가 떨어지면 자리는 그대로 두고 표준 오류로 알린다. 매일의 모의투자를 바꾸는 일은 사람이 `exploration withdraw`로 한다. 그 후보는 `settle`이 남기지 않고, `exploration show`의 `rejected`(이름과 까닭)에 뺄 때까지 보인다. 남기로 한 뒤에 떨어진 것은 `withdraw`로 뺄 수 없어 새 운용 시도로 뺀다.
+- **배포의 차례.** 줄에 `accepted`나 `rejected`가 적히면 그것을 모르는 옛 이미지의 목표 컨테이너는 `exploration.json`을 읽지 못해 목표를 `no_policy`로 거부한다. 그래서 **목표 컨테이너를 새 이미지로 먼저 올린 뒤** `holdout-portfolio`를 돌린다.
+
+### 9.19 새어 나간 횟수의 장부와 확인 명령의 시간
+
+확인의 결과는 에이전트에게 보이지 않지만, 합격하면 무엇인가 바뀌고 떨어지면 조용해서 조금씩 짐작할 수 있다. 그래서 확인을 한 번 돌릴 때마다 한 번으로 세어 적고, **10번**에서 사람에게 알린다(R78의 추천 값, EngineEvolution.md 3.4). 알리기만 하고 확인을 막지 않는다.
+
+**장부**([leak_ledger](../../../src/roboframework/experiments/leak_ledger.py))는 1층 확인 장부의 폴더에 둔다. 에이전트에게 주지 않는 자리가 이미 그곳이다.
+
+- `leaks.jsonl`([LEAKS_FILE](../../../src/roboframework/experiments/confirmation.py#LEAKS_FILE)): 한 줄이 `{"day": "<한국 날짜>", "key": "<열쇠>"}`다. 있는 줄은 고치거나 지우지 않고 없는 열쇠만 더한다. 그래서 몇 번 돌려도 같고, 이 파일이 없던 때의 확인도 다음에 돌릴 때 채워진다. 바꿔치기로 쓰므로 도중에 죽어도 앞의 것 아니면 새것이다. 폴더의 잠금을 쥐고 쓴다.
+
+| 열쇠 | 줄이 생기는 것 | `day` |
+| --- | --- | --- |
+| `confirmation:<층>:<후보 ID>` | 두 층의 확인 장부의 기록마다. 떨어진 것, 오류, 끝나지 않은 것, 2층의 다시 보기도 같은 구간을 본 것이라 한 번이다. 합격 뒤 바뀐 것은 따로 세지 않는다 | 확인을 시작한 날 |
+| `after_review:experiment:<실험 ID>`, `after_review:prompt:<판>` | 확인이나 잠근 시험을 한 번이라도 한 **뒤에** 사람이 쓴 것이 에이전트의 보기(`bases`)나 판에 처음 든 것 | 처음 든 날 |
+| `seat:<후보 ID>:<날>` | [탐색 자리](#58-탐색-자리)에서 나간 것(`untested`, `dropped`, `withdrawn`) | 나간 날 |
+
+- **`after_review`는 코드가 붙인다**([leak_lines](../../../src/roboframework/experiments/leak_ledger.py#leak_lines)). 설계의 "세 장부(1층·2층 확인, 홀드아웃)의 가장 늦은 기록보다 뒤"를 **만든 때**에 견준다. 곧 만든 때에 장부에 기록이 하나라도 있었으면 붙는다. 돌리는 때의 가장 늦은 기록과 견주면 그 뒤에 확인이 하나 더 생겼을 때 붙을 것이 빠져, 언제 돌렸는지에 따라 달라진다. 사람의 실험은 그 실험 ID의 첫 시도가 에이전트(`agent.…`)나 숙제(`homework`)의 것이 아닌 것이고, 만든 때는 그 시도를 시작한 때다. 판은 날짜만 있으므로 첫 기록과 같은 날이면 붙인다. 사람이 쓴 카드는 지금 없어 세지 않는다.
+- **에이전트 쪽이 남길 것**(engine). `<에이전트 폴더>/runs/model/shown.jsonl`([SHOWN_FILE](../../../src/roboframework/experiments/leak_ledger.py#SHOWN_FILE))에 회차마다 한 줄을 더한다: `{"at": "<시간대가 있는 시각>", "bases": ["<실험 ID>", …], "prompt": {"version": 1, "written_at": "2026-12-26"}}`. 아직 없으면 `after_review`는 0이 아니라 "재지 못함"이다. 쓰다 만 마지막 줄은 건너뛰고, 그 밖의 틀린 줄이나 시도 기록에 없는 실험 ID는 오류다.
+- `leaks_summary.json`([LEAKS_SUMMARY_FILE](../../../src/roboframework/experiments/confirmation.py#LEAKS_SUMMARY_FILE)): engine의 주간 요약이 읽는 파일이다. **수만 있다.** 후보의 이름, 값, 합격은 없다.
+
+```json
+{"after_review": 2, "confirmations": 11, "format": "roboframework.leaks-summary", "format_version": 1, "threshold": 10}
+```
+
+  `confirmations`는 `confirmation:` 줄의 수이고, 이것이 `threshold` 이상이면 알린다. `after_review`는 그 줄의 수이고, 한 번도 재지 못했으면 `null`이다. `seat` 줄은 요약에 넣지 않는다. 탐색 자리에 섰다는 것이 합격했다는 말이기 때문이다. 문턱과 견주는 것은 `confirmations`뿐이다.
+
+- **언제 적나.** `confirm`과 `confirm-portfolio`가 장부에 적은 뒤(떨어짐, 실패, 이미 확인한 후보라고 답할 때도) 확인의 줄을 더한다. 이때 죽거나 못 적으면 표준 오류에 한 줄로 알리고 확인의 결과는 바꾸지 않으며, 다음에 돌릴 때 채워진다. `confirm`은 `--portfolio-confirmation-dir`을 줄 때만 2층의 줄도 본다. 문턱에 이르렀으면 표준 오류에 알린다. `after_review`와 `seat`의 줄은 사람이 명령 `leak-ledger`로 더한다. 준 폴더의 것만 본다. 장부를 읽을 수 없거나 있는 `leaks.jsonl`이 깨졌으면 아무것도 쓰지 않고 2다.
+- **다른 곳이 두 파일을 보는 법.** 확인 장부는 두 이름과 그 `.tmp`를 아는 파일로 받고 확인으로 세지 않는다. 표시(9.16), 1층의 합격을 읽는 2층의 확인과 잠근 시험은 모두 그 장부로 읽는다. 에이전트의 회차는 64자리 16진수 이름만 본다. 홀드아웃 장부, 후보의 수익 폴더, 2층 확인 장부의 폴더에는 이 파일이 없다.
+- **옛 코드가 이 폴더를 읽으면.** 두 파일을 모르는 코드의 `confirm`, `confirm-portfolio`, `holdout-portfolio`는 `leaks_summary.json`을 깨진 기록으로 보아 세지 않고 2로 거절한다. 옛 `confirm`이 "이미 확인한 후보"라고 답하는 길에서 표시를 새로 하면 `trade_gate.json`을 **지운다**(강화학습이 닫힌다). 통과로 잘못 보는 길은 없다. 새 코드로 같은 확인 명령을 다시 부르면 표시가 돌아온다. 기록의 수만 세는 옛 코드는 하나를 더 센다. 그래서 이 명령들을 도는 이미지가 있으면 먼저 새 코드로 올린다.
+
+**확인 명령을 시작하지 않는 시간**([agent_window](../../../src/roboframework/experiments/agent_window.py)). `confirm`, `confirm-portfolio`, `holdout-portfolio`는 모델 에이전트의 계산 창(개장일 21:00~다음 날 01:00, 휴장일 10:00~22:00)에 시작하지 않는다. 창에 돌리면 그날 돈 실험의 수가 줄어 확인을 돌렸다는 것이 드러난다. 거절은 세지 않고 2다.
+
+- 창은 engine의 `agents/schedule.py`의 `compute_window`로 셈한다(EngineAgents.md 16.6). 시각을 여기에 적지 않고, `agents.toml`이 창을 줄였으면 준 창이다.
+- **꺼져 있으면 막지 않는다.** 에이전트 폴더는 `--agents-dir`, 없으면 `ROBOFRAMEWORK_AGENTS_DIR`이다. 그 폴더의 `agents.toml`에서 `model_agent`가 꺼져 있으면(파일이 없으면 처음 값이라 꺼짐) 언제나 시작한다.
+- **켜졌는지 모르면 켜진 것으로 본다.** 폴더를 주지 않았거나, 없는 폴더이거나, `agents.toml`이 깨졌으면 창 안에서는 거절하고 까닭과 `--agents-dir`을 말한다. 창 밖이면 그냥 시작한다. 확인은 되돌릴 수 없어, 꺼짐을 밝히는 쪽이 싸다.
+- 휴장일은 `--market-holidays`, 없으면 `ROBOFRAMEWORK_MARKET_HOLIDAYS`의 파일이다. 그해를 모르는 평일은 개장일의 창과 휴장일의 창을 모두 창으로 본다.
+- 창 밖이지만 끝날 어림([ESTIMATED_TIME](../../../src/roboframework/experiments/agent_window.py#ESTIMATED_TIME): 1층 90분, 2층의 확인 60분, 잠근 시험 30분. 실제 자료로 재지 않은 어림이다)이 창에 걸치면 그렇다고 표준 오류에 말하고 시작한다.
+- 이미 확인했거나 시험한 후보라고 답하는 길은 재지 않으므로 창 안에서도 된다.
 
 ### 9.11 출처
 

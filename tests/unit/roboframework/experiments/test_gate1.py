@@ -7,6 +7,7 @@ import functools
 import hashlib
 import json
 import random
+import shutil
 import statistics
 from collections.abc import Callable
 from dataclasses import replace
@@ -30,10 +31,19 @@ TODAY = date(2025, 1, 10)
 DAYS = 40
 
 
+@pytest.fixture(scope="module")
+def saved(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """ran이 한 번 돌린 기록을 두는 폴더. 시험은 복사본만 쓴다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    return tmp_path_factory.mktemp("ran")
+
+
 @pytest.fixture
 def ran(
     data_dir: Path, settings: ResearchSettings, tmp_path: Path, experiment: Callable[..., Experiment],
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, in_process: None, saved: Path,
 ) -> Callable[..., ExperimentJournal]:  # fmt: skip
     """실험을 돌려 기록을 주는 함수. 함께 있는 날 수는 작은 시세에 맞춰 줄인다.
 
@@ -43,6 +53,10 @@ def ran(
     def run(*changes: dict[str, object], days: int = DAYS) -> ExperimentJournal:
         monkeypatch.setattr(gate1, "GATE1_DAYS", days)
         journal = ExperimentJournal(tmp_path / "journal")
+        kept = saved / f"{days}-{len(changes)}-{sorted(map(sorted, (change.items() for change in changes)))}"
+        if kept.is_dir() and not journal.directory.exists():
+            shutil.copytree(kept, journal.directory)
+            return journal
         runner = ExperimentRunner(
             journal=journal,
             settings=settings,
@@ -52,6 +66,8 @@ def ran(
         for change in changes or ({},):
             attempt = runner.run(Proposal(experiment=experiment(**change), reason="x", proposed_by="user"))
             assert attempt.status is AttemptStatus.SUCCEEDED, attempt.error
+        if not kept.is_dir():
+            shutil.copytree(journal.directory, kept)
         return journal
 
     return run
@@ -371,6 +387,7 @@ class TestRemeasures:
         with pytest.raises(ValueError, match="research settings"):
             gate1.remeasure(journal, 3, "cscv", None, settings, open_end=open_end)
 
+    @pytest.mark.usefixtures("in_process")
     def test_new_seeds_follow_the_ones_used(
         self, data_dir: Path, settings: ResearchSettings, experiment: Callable[..., Experiment], tmp_path: Path
     ) -> None:

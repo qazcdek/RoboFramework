@@ -308,7 +308,7 @@ class PortfolioConfirmationRunner:
         if request.chosen_on > self._today:
             raise ValueError(f"chosen_on {request.chosen_on} is after today {self._today}")
         uses_forecast = request.choice.build(horizon).uses_forecast
-        layer1_passed = self._layer1_passed()
+        layer1_passed = passed_layer1(self._layer1, self._layer1_version)
         if request.is_review:
             self._require_review(request, experiment.id, horizon, uses_forecast, layer1_passed)
         elif experiment.id != self._reference_id:
@@ -361,16 +361,6 @@ class PortfolioConfirmationRunner:
 
         return run_counted(self._ledger, session, started, judge)
 
-    def _layer1_passed(self) -> set[str]:
-        """1층 확인을 지금 판으로 통과한 후보 ID들. 장부가 아직 없으면 비어 있다."""
-        if not self._layer1.directory.is_dir():
-            return set()
-        return {
-            item.candidate_id
-            for item in self._layer1.attempts()
-            if item.passed and item.criteria_version == self._layer1_version
-        }
-
     def _require_review(
         self, request: PortfolioRequest, experiment_id: str, horizon: int, uses_forecast: bool, passed: set[str]
     ) -> None:
@@ -405,6 +395,18 @@ class PortfolioConfirmationRunner:
             started_at=self._clock(),
             portfolio=dict(portfolio),
         )
+
+
+def passed_layer1(ledger: ConfirmationLedger, version: int) -> set[str]:
+    """1층 확인을 기준 판 version으로 통과한 후보 ID들. 장부가 아직 없으면 비어 있다.
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
+    if not ledger.directory.is_dir():
+        return set()
+    return {
+        item.candidate_id for item in ledger.attempts() if item.passed and item.criteria_version == version
+    }
 
 
 @dataclass(slots=True, kw_only=True)
@@ -455,7 +457,7 @@ def prepare_portfolio(
     inside = confirmation_days(days)
     end = inside[-1]
     full = predict_table(model, visible, inside)
-    choices = {**_existing(portfolio), str(portfolio["name"]): _candidate(portfolio)}
+    choices = {**existing_choices(portfolio), str(portfolio["name"]): candidate_choice(portfolio)}
     strategies = {
         name: make_portfolio_strategies(
             full, horizon, settings, choice.build(horizon), is_calibrated=is_calibrated
@@ -466,7 +468,7 @@ def prepare_portfolio(
     start, chosen = _first_day(visible, days, inside, full, strategies, horizon, settings, criteria, is_daily)
     stress_days = [day for day in days if STRESS_PERIOD[0] <= day <= STRESS_PERIOD[1]]
     has_stress = bool(stress_days) and training_start >= STRESS_TRAINING_FROM
-    _require_indexes(visible, days, strategies, chosen[0], stress_days[-1] if has_stress else end)
+    require_indexes(visible, days, strategies, chosen[0], stress_days[-1] if has_stress else end)
     table = _table(full, chosen)
     coverage = measured_coverage(inside, start, {"predictions": table}, criteria)
     stress_table = None
@@ -493,27 +495,40 @@ def prepare_portfolio(
     )
 
 
-def measure_portfolio(prepared: PreparedPortfolio) -> dict[str, object]:
-    """후보를 혼자, E, E에 후보를 더한 계좌, 견줄 기준들을 재고 2020년도 잰다. 판정은 하지 않는다.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PortfolioMeter:
+    """전략 하나를 혼자, 또는 여러 포트폴리오를 우리 계좌로 합쳐 재는 법. 확인과 잠근 시험이 함께 쓴다.
+
+    portfolio는 장부에 적는 신청이다.
 
     @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
     """
-    data, settings, table = prepared.data, prepared.settings, prepared.table
-    start, end = prepared.start, prepared.end
-    name, candidate = str(prepared.portfolio["name"]), _candidate(prepared.portfolio)
-    existing = _existing(prepared.portfolio)
 
-    def alone(choice: PortfolioChoice, used: PredictionTable, first: date, last: date, **changes: Decimal) -> GateMeasure:
-        strategies = make_portfolio_strategies(
-            used,
-            prepared.horizon_days,
-            settings,
-            choice.build(prepared.horizon_days),
-            is_calibrated=prepared.is_calibrated,
+    data: PastMarketData
+    settings: ResearchSettings
+    portfolio: Mapping[str, object]
+    experiment_id: str
+    horizon_days: int
+    answer_days: int
+    is_calibrated: bool
+
+    def strategies(self, choice: PortfolioChoice, used: PredictionTable) -> list[PortfolioModelStrategy]:
+        """표 used로 고르는, 전략의 몫들."""
+        return make_portfolio_strategies(
+            used, self.horizon_days, self.settings, choice.build(self.horizon_days), is_calibrated=self.is_calibrated
         )
-        return measure_strategies(data, strategies, settings=settings, start=first, end=last, **changes)
+
+    def alone(
+        self, choice: PortfolioChoice, used: PredictionTable, first: date, last: date, **changes: Decimal
+    ) -> GateMeasure:
+        """전략 하나를 연구 설정의 현금과 건너뛰기로 돌린다."""
+        return measure_strategies(
+            self.data, self.strategies(choice, used), settings=self.settings, start=first, end=last, **changes
+        )
 
     def account(
+        self,
         choices: Mapping[str, PortfolioChoice],
         rule: AllocationRule,
         used: PredictionTable,
@@ -521,29 +536,51 @@ def measure_portfolio(prepared: PreparedPortfolio) -> dict[str, object]:
         last: date,
         watch: str | None = None,
     ) -> AccountMeasure:
+        """포트폴리오들을 rule로 나눈 우리 계좌를 돌린다."""
         specs = make_allocation_specs(
             AllocationSetting(rule="equal_weight", portfolios=choices),
             predictions=used,
-            horizon_days=prepared.horizon_days,
-            research=settings,
-            is_calibrated=prepared.is_calibrated,
-            experiment_id=prepared.experiment_id,
-            trial_count=int(prepared.portfolio["trial_count"]),
-            # 배운 구간이 확인 구간보다 뒤라 "배운 뒤의 날"이 없다. 비워 두어 앞의 줄로 변동성을 잰다.
+            horizon_days=self.horizon_days,
+            research=self.settings,
+            is_calibrated=self.is_calibrated,
+            experiment_id=self.experiment_id,
+            trial_count=int(self.portfolio["trial_count"]),
+            # 배운 구간을 넘기지 않아, 두 구간에서 같은 방법(앞의 줄)으로 변동성을 잰다.
             model_days=None,
-            answer_days=prepared.answer_days,
+            answer_days=self.answer_days,
         )
         return measure_account(
-            data,
+            self.data,
             specs,
             rule,
-            settings=settings,
+            settings=self.settings,
             start=first,
             end=last,
-            rebalance_days=int(prepared.portfolio["rebalance_days"]),
+            rebalance_days=int(self.portfolio["rebalance_days"]),
             watch=watch,
         )
 
+
+def measure_portfolio(prepared: PreparedPortfolio) -> dict[str, object]:
+    """후보를 혼자, E, E에 후보를 더한 계좌, 견줄 기준들을 재고 2020년도 잰다. 판정은 하지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
+    data, settings, table = prepared.data, prepared.settings, prepared.table
+    start, end = prepared.start, prepared.end
+    name, candidate = str(prepared.portfolio["name"]), candidate_choice(prepared.portfolio)
+    existing = existing_choices(prepared.portfolio)
+
+    meter = PortfolioMeter(
+        data=data,
+        settings=settings,
+        portfolio=prepared.portfolio,
+        experiment_id=prepared.experiment_id,
+        horizon_days=prepared.horizon_days,
+        answer_days=prepared.answer_days,
+        is_calibrated=prepared.is_calibrated,
+    )
+    alone, account = meter.alone, meter.account
     measured = alone(candidate, table, start, end)
     schedule = make_schedule(prepared.horizon_days, settings)
     large = {"initial_cash": BENCHMARK_CASH, "skip_threshold": Decimal(0)}
@@ -610,9 +647,9 @@ def judge_portfolio(
     candidate: GateMeasure = found["candidate"]
     check: DelistingCheck = found["delisting"]
     sharpe = seed_sharpes(candidate.seed_returns, candidate.benchmark)
-    adjusted = _adjusted(candidate)
+    adjusted = adjusted_returns(candidate)
     t_money = money_t(sharpe.mean, len(candidate.benchmark))
-    t_added = added_t(adjusted, _adjusted(found["existing"]))
+    t_added = added_t(adjusted, adjusted_returns(found["existing"]))
     m = combined_t(t_added, t_money)
     quarters = positive_quarter_share(adjusted, criteria=criteria)
     years = yearly_mean_t(adjusted)
@@ -641,7 +678,7 @@ def judge_portfolio(
     if stress is not None:
         tested: GateMeasure = stress["candidate"]
         stress_sharpe = seed_sharpes(tested.seed_returns, tested.benchmark).mean
-        stress_added = added_t(_adjusted(tested), _adjusted(stress["existing"]))
+        stress_added = added_t(adjusted_returns(tested), adjusted_returns(stress["existing"]))
     stress_passed = (
         stress_sharpe is not None
         and stress_added is not None
@@ -705,11 +742,19 @@ def _portfolio_document(request: PortfolioRequest, experiment_id: str, provision
     }
 
 
-def _candidate(portfolio: Mapping[str, object]) -> PortfolioChoice:
+def candidate_choice(portfolio: Mapping[str, object]) -> PortfolioChoice:
+    """장부의 신청에 적힌 후보.
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
     return PortfolioChoice.from_document(portfolio["choice"])
 
 
-def _existing(portfolio: Mapping[str, object]) -> dict[str, PortfolioChoice]:
+def existing_choices(portfolio: Mapping[str, object]) -> dict[str, PortfolioChoice]:
+    """장부의 신청에 적힌 E의 포트폴리오들(이름 순).
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
     return {name: PortfolioChoice.from_document(item) for name, item in sorted(portfolio["existing"].items())}  # type: ignore[attr-defined]
 
 
@@ -756,14 +801,17 @@ def _first_day(
     )
 
 
-def _require_indexes(
+def require_indexes(
     data: PastMarketData,
     days: Sequence[date],
     strategies: Mapping[str, PortfolioModelStrategy],
     first: date,
     last: date,
 ) -> None:
-    """전략이 쓰는 지수의 종가가 창의 첫날부터 끝까지 빠짐없이 있는지 본다."""
+    """전략이 쓰는 지수의 종가가 창의 첫날부터 끝까지 빠짐없이 있는지 본다.
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
     for name, strategy in strategies.items():
         for index in strategy.index_names:
             begin = max(0, days.index(first) + 1 - strategy.history_days)
@@ -780,5 +828,9 @@ def _mean(measure: GateMeasure | AccountMeasure) -> dict[date, float]:
     return {day: statistics.fmean(seed[day] for seed in measure.seed_returns) for day in measure.benchmark}
 
 
-def _adjusted(measure: GateMeasure | AccountMeasure) -> dict[date, float]:
+def adjusted_returns(measure: GateMeasure | AccountMeasure) -> dict[date, float]:
+    """씨앗 평균의 날마다 수익에서 시장 몫을 뺀 것.
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
     return market_adjusted(_mean(measure), measure.benchmark)

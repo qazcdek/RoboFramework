@@ -23,8 +23,8 @@ from roboframework.models.exploration_slot import LOOKBACK_DAYS
 from .acceptance import PORTFOLIO_CRITERIA, AcceptanceCriteria
 from .allocation import AllocationSetting, is_allocation_document
 from .choosing import DEFAULT_REFERENCE
-from .confirmation import ConfirmationLedger, PortfolioConfirmationAttempt
-from .exploration import MAX_PORTFOLIOS, PortfolioLine
+from .confirmation import ConfirmationLedger, PortfolioConfirmationAttempt, read_passed_portfolio
+from .exploration import BEFORE_LOCKED_TEST, MAX_PORTFOLIOS, PREDICTIONS_CHANGED, PortfolioLine
 from .exploration_slot import (
     AccountDaysBook,
     ExplorationBook,
@@ -34,11 +34,9 @@ from .exploration_slot import (
 )
 from .journal import AttemptStatus, ExperimentJournal
 from .portfolio_choice import PortfolioChoice
+from .portfolio_holdout import TestedPortfolio
 from .trading_days import CalendarUnknown, MarketHolidays
 
-# 2층의 잠근 시험과 비용 견딤을 재는 명령이 생기기 전에 줄에 선 후보의 표시.
-# @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
-BEFORE_LOCKED_TEST = "관문 4·5 전"
 _TARGETS_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
 
 
@@ -76,27 +74,19 @@ def queue_passed(
     *,
     today: date,
     again: bool = False,
+    tested: TestedPortfolio | None = None,
     criteria: AcceptanceCriteria = PORTFOLIO_CRITERIA,
 ) -> bool:
     """2층 확인을 지금 판으로 통과한 후보를 기다리는 줄에 세우고 참을 돌려준다.
 
-    이미 줄에 섰던 이름이면 again(사람이 다시 세움)일 때만 세우고, 아니면 아무것도 하지 않고 거짓이다. 아직 관문
-    4·5를 지나지 않았으므로 줄의 provisional에 적는다.
+    이미 줄에 섰던 이름이면 again(사람이 다시 세움)일 때만 세우고, 아니면 아무것도 하지 않고 거짓이다. 관문 4·5를
+    지난 적이 없으면 줄의 provisional에 적는다. 지나지 못한 후보는 다시 세우지 않는다. 지난 후보를 다시 세울 때는
+    잠근 시험의 결과 tested를 주어야 한다(가장 새 기록의 표시와 합격한 날을 쓴다).
 
     @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
     """
-    records = ConfirmationLedger(ledger_directory, record=PortfolioConfirmationAttempt).attempts()
-    found = next((item for item in records if item.candidate_id == candidate), None)
-    if found is None:
-        raise ValueError(f"the layer 2 confirmation ledger has no candidate {candidate}")
-    if not found.passed or not found.is_counted:  # type: ignore[attr-defined]
-        raise ValueError(f"candidate {candidate} did not pass its confirmation")
-    if found.criteria_version != criteria.version:
-        raise ValueError(
-            f"candidate {candidate} passed criteria version {found.criteria_version}, not {criteria.version}"
-        )
-    portfolio = found.portfolio  # type: ignore[attr-defined]
-    name = portfolio["name"]
+    found = read_passed_portfolio(ledger_directory, candidate, criteria=criteria)
+    name = found.portfolio["name"]
     book = ExplorationBook(allocations.directory)
     with book.lock():
         slot = open_slot(allocations, number)
@@ -104,27 +94,162 @@ def queue_passed(
             if again:
                 raise ValueError(f"{name} is already waiting or running")
             return False
-        if not again and any(item.name == name and item.kind == "queued" for item in slot.events):
+        rejected = slot.rejection(name)
+        if rejected is not None:
+            if again:
+                raise ValueError(f"{name} does not wait again: {rejected}")
             return False
-        marks = [portfolio["provisional"], BEFORE_LOCKED_TEST]
-        line = PortfolioLine(
-            passed_on=found.started_at.astimezone(Market.KR.timezone).date(),
-            chosen_on=date.fromisoformat(portfolio["chosen_on"]),
-            review_id=found.candidate_id,
-            review_version=found.criteria_version,
-            trial_count=portfolio["trial_count"],
-            provisional=", ".join(item for item in marks if item),
-        )
-        queued = QueuedPortfolio(
-            name=name,
-            portfolio=PortfolioChoice.from_document(portfolio["choice"]),
-            line=line,
-            # 사람이 다시 세운 후보는 오늘 선 것으로 줄 끝에 선다.
-            queued_on=today if again else line.passed_on,
-        )
+        if not again and slot.last_event(name, "queued") is not None:
+            return False
+        is_accepted = slot.last_event(name, "accepted") is not None
+        if is_accepted and tested is None:
+            raise ValueError(f"{name} passed its locked test; give the holdout ledger too (--holdout-dir)")
+        if tested is not None and (not is_accepted or tested.failure is not None):
+            raise ValueError(f"the locked test of {name} is not in the slot yet; run holdout-portfolio again first")
+        line = _line(found, tested, predictions_in_use(allocations, number), ledger_directory, criteria)
+        queued = _queued(found, line, queued_on=today if again else line.passed_on)
         reason = "passed the layer 2 confirmation" + (", queued again by the user" if again else "")
         book.write(slot.add(queued, today, reason))
     return True
+
+
+def queue_tested(
+    allocations: ExperimentJournal,
+    number: int,
+    ledger_directory: str | os.PathLike[str],
+    candidate: str,
+    tested: TestedPortfolio,
+    *,
+    criteria: AcceptanceCriteria = PORTFOLIO_CRITERIA,
+) -> str:
+    """잠근 시험의 결과를 탐색 자리에 옮긴다. 지났으면 줄에서 2층 합격으로 바꾸고, 못 지났으면 줄에서 빼고 까닭을 적는다.
+
+    그 뒤의 모습을 돌려준다: waiting(줄에 있음), removed(줄에 없음), testing(시험 중), kept(남기로 한 뒤). 뒤의 둘은 이미
+    들어와 있어 자리는 그대로다. 같은 결과로 다시 불러도 한 번만 적는다. 줄에 선 적이 없으면(확인 뒤 죽음) 지난 후보는
+    이때 세운다. 같은 이름의 다른 후보가 줄이나 자리에 있으면 ValueError다.
+
+    @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
+    """
+    found = read_passed_portfolio(ledger_directory, candidate, criteria=criteria)
+    name = found.portfolio["name"]
+    book = ExplorationBook(allocations.directory)
+    with book.lock():
+        slot = open_slot(allocations, number)
+        _require_same(slot, name, candidate)
+        if slot.last_event(name, "accepted", "rejected") is None:
+            if tested.failure is not None:
+                slot = slot.reject(name, tested.day, tested.failure)
+            else:
+                line = _line(found, tested, predictions_in_use(allocations, number), ledger_directory, criteria)
+                if name not in used_names(slot):
+                    slot = slot.add(
+                        _queued(found, line, queued_on=line.passed_on), tested.day, "passed the layer 2 confirmation"
+                    )
+                slot = slot.accept(name, tested.day, line.provisional)
+            book.write(slot)
+    if name in slot.running.portfolios:
+        return "testing" if slot.running.trial == name else "kept"
+    return "waiting" if any(item.name == name for item in slot.queue) else "removed"
+
+
+def predictions_in_use(allocations: ExperimentJournal, number: int) -> str:
+    """운용 시도가 쓰는 예측의 실험 ID.
+
+    @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
+    """
+    return allocations.read(number).experiment["predictions"]["experiment_id"]  # type: ignore[index,return-value]
+
+
+def _require_same(slot: ExplorationSlot, name: str, candidate: str) -> None:
+    """줄이나 자리에 있는 name이 이 후보인지 본다. 처음부터 있던 포트폴리오는 줄(PortfolioLine)이 없어 다른 것이다."""
+    lines = {} if slot.running.exploration is None else dict(slot.running.exploration.lines)
+    lines |= {item.name: item.line for item in slot.queue}
+    if name not in lines and name not in slot.running.run_portfolios:
+        return
+    if name not in lines or lines[name].review_id != candidate:
+        raise ValueError(f"the {name} in the exploration slot is another candidate than {candidate}")
+
+
+def _reviews(
+    found: PortfolioConfirmationAttempt, directory: str | os.PathLike[str], criteria: AcceptanceCriteria
+) -> list[PortfolioConfirmationAttempt]:
+    """같은 전략의, 지금 판으로 지난 다시 보기들."""
+    return [
+        item
+        for item in ConfirmationLedger(directory, record=PortfolioConfirmationAttempt).attempts()
+        if isinstance(item, PortfolioConfirmationAttempt)
+        and item.passed
+        and not item.is_counted
+        and item.criteria_version == criteria.version
+        and item.portfolio["resolved"] == found.portfolio["resolved"]
+    ]
+
+
+def _is_changed(
+    found: PortfolioConfirmationAttempt, reviews: Sequence[PortfolioConfirmationAttempt], predictions: str
+) -> bool:
+    """예측을 쓰는 후보인데 운용이 쓰는 예측으로 확인도 다시 보기도 지나지 않았으면 참(Portfolio.md 12.6)."""
+    if not _uses_forecast(PortfolioChoice.from_document(found.portfolio["choice"])):
+        return False
+    return predictions not in {item.portfolio["predictions"] for item in (found, *reviews)}
+
+
+def _uses_forecast(choice: PortfolioChoice) -> bool:
+    # 예측을 쓰는지는 예측 기간과 관계없다.
+    return choice.build(1).uses_forecast
+
+
+def _line(
+    found: PortfolioConfirmationAttempt,
+    tested: TestedPortfolio | None,
+    predictions: str,
+    directory: str | os.PathLike[str],
+    criteria: AcceptanceCriteria,
+) -> PortfolioLine:
+    """확인, 다시 보기, 잠근 시험의 기록으로 만든 후보의 줄. 1층 미합격은 그 가운데 가장 새 기록의 것이다."""
+    portfolio = found.portfolio
+    reviews = _reviews(found, directory, criteria)
+    marks = [(item.started_at, item.portfolio["provisional"]) for item in (found, *reviews)]
+    if tested is not None:
+        marks.append((tested.started_at, tested.provisional))
+    line = PortfolioLine(
+        passed_on=found.started_at.astimezone(Market.KR.timezone).date() if tested is None else tested.day,
+        chosen_on=date.fromisoformat(portfolio["chosen_on"]),
+        review_id=found.candidate_id,
+        review_version=found.criteria_version,
+        trial_count=portfolio["trial_count"],
+        provisional=max(marks, key=lambda item: item[0])[1],
+    )
+    line = line.marked(PREDICTIONS_CHANGED, _is_changed(found, reviews, predictions))
+    return line.marked(BEFORE_LOCKED_TEST, tested is None)
+
+
+def _queued(found: PortfolioConfirmationAttempt, line: PortfolioLine, *, queued_on: date) -> QueuedPortfolio:
+    return QueuedPortfolio(
+        name=found.portfolio["name"],
+        portfolio=PortfolioChoice.from_document(found.portfolio["choice"]),
+        line=line,
+        queued_on=queued_on,
+    )
+
+
+def _remarked(
+    slot: ExplorationSlot, directory: str | os.PathLike[str], predictions: str, criteria: AcceptanceCriteria
+) -> ExplorationSlot:
+    """줄의 후보마다 예측 바뀜의 표시를 지금의 예측과 장부로 새로 한다. 줄에 선 뒤 운용의 예측이 바뀌었을 수 있다."""
+    queue = []
+    for item in slot.queue:
+        if not _uses_forecast(item.portfolio):
+            queue.append(item)
+            continue
+        try:
+            found = read_passed_portfolio(directory, item.line.review_id, criteria=criteria)
+            changed = _is_changed(found, _reviews(found, directory, criteria), predictions)
+        except ValueError as error:
+            # 들일 후보가 아니라 줄의 다른 후보 때문일 수 있어 이름을 말한다.
+            raise ValueError(f"{item.name} in the queue cannot be checked: {error}") from error
+        queue.append(replace(item, line=item.line.marked(PREDICTIONS_CHANGED, changed)))
+    return replace(slot, queue=tuple(queue))
 
 
 def recent_shares(
@@ -226,12 +351,14 @@ def enter_candidate(
     calendar: MarketHolidays,
     correlate: Callable[[PortfolioChoice, Mapping[str, PortfolioChoice]], float],
     targets: str | os.PathLike[str],
+    confirmations: str | os.PathLike[str],
     accept_provisional: bool = False,
+    criteria: AcceptanceCriteria = PORTFOLIO_CRITERIA,
 ) -> ExplorationSlot:
     """줄의 첫 후보를 day에 들인다. 매일의 모의투자를 바꾸므로 사람이 부를 때만 쓴다.
 
-    day가 거래일이 아니거나 지난 날이거나 달력이 그해를 모르거나, 시험 중이거나, 줄이 비었거나, 잠정인 후보를
-    밝히지 않고 들이면 ValueError이고 아무것도 고치지 않는다.
+    day가 거래일이 아니거나 지난 날이거나 달력이 그해를 모르거나, 시험 중이거나, 줄이 비었거나, 관문 4·5 전인 후보를
+    밝히지 않고 들이면 ValueError이고 아무것도 고치지 않는다. confirmations는 2층 확인 장부의 폴더다.
 
     @doc: knowledge/semantic/design/Experiments.md#58-탐색-자리
     """
@@ -250,7 +377,8 @@ def enter_candidate(
             raise ValueError(f"{slot.running.trial} is still being tested")
         if not slot.queue:
             raise ValueError("no candidate is waiting")
-        first = min(slot.queue, key=lambda item: (item.queued_on, item.name))
+        slot = _remarked(slot, confirmations, predictions_in_use(allocations, number), criteria)
+        first = slot.waiting[0]
         # 상관은 오래 걸리므로 첫 후보는 재기 앞에 본다.
         _require_accepted(first.name, first.line, accept_provisional)
         shares = fallback = None
@@ -312,7 +440,7 @@ def withdraw_candidate(
 
 
 def _require_accepted(name: str, line: PortfolioLine, accepted: bool) -> None:
-    if line.provisional is not None and not accepted:
+    if line.is_before_locked_test and not accepted:
         raise ValueError(
             f"{name} is provisional ({line.provisional}); say that you accept it (--accept-provisional) to enter it"
         )

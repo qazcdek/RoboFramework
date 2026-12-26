@@ -1,4 +1,4 @@
-"""2층의 확인(confirm-portfolio)과 탐색 자리(exploration)의 명령.
+"""2층의 확인(confirm-portfolio), 잠근 시험(holdout-portfolio), 탐색 자리(exploration)의 명령.
 
 @doc: knowledge/semantic/design/Experiments.md#6-명령줄
 """
@@ -11,11 +11,20 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from roboframework.backtest import ResearchSettings, StoredDailyMarketData, split_holdout
+from roboframework.backtest import (
+    HoldoutAlreadyUsedError,
+    HoldoutLedger,
+    HoldoutLimitError,
+    ResearchSettings,
+    StoredDailyMarketData,
+    split_holdout,
+)
 from roboframework.market import Market
 from roboframework.models import load_experiment_model
 from roboframework.storage import StorageError, read_backfill_status
 
+from .acceptance import PORTFOLIO_CRITERIA
+from .agent_window import add_window_arguments, require_outside_window
 from .choosing import DEFAULT_REFERENCE
 from .cli_common import fail, print_json, read_environment
 from .confirmation import (
@@ -23,6 +32,7 @@ from .confirmation import (
     ConfirmationLedger,
     ConfirmationLimitError,
     PortfolioConfirmationAttempt,
+    read_passed_portfolio,
 )
 from .confirmation_run import CONFIRMATION_FIRST_DAY, ConfirmationDataError, require_merged, require_not_confirmed
 from .counted_run import ConfirmationRunError
@@ -31,15 +41,19 @@ from .exploration_run import (
     leaving_now,
     max_similarity,
     open_slot,
+    predictions_in_use,
     queue_passed,
+    queue_tested,
     settle_candidate,
     used_names,
     withdraw_candidate,
 )
 from .exploration_slot import AccountDaysBook, ExplorationSlot
 from .journal import ExperimentJournal
+from .leak_ledger import report_leaks
 from .portfolio_choice import PortfolioChoice, read_choice
 from .portfolio_confirmation import PortfolioConfirmationRunner, make_request, portfolio_candidate
+from .portfolio_holdout import PortfolioHoldoutRunner, read_tested, require_not_tested
 from .trade_gate import refresh_from_ledgers
 from .trading_days import MARKET_HOLIDAYS_VARIABLE, read_market_holidays
 
@@ -47,11 +61,11 @@ from .trading_days import MARKET_HOLIDAYS_VARIABLE, read_market_holidays
 _ALLOCATION_VARIABLE = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
 # 이 파일의 명령들. cli의 main이 이것으로 갈라 부른다.
 # @doc: knowledge/semantic/design/Experiments.md#6-명령줄
-COMMANDS = ("confirm-portfolio", "exploration")
+COMMANDS = ("confirm-portfolio", "holdout-portfolio", "exploration")
 
 
 def add_portfolio_commands(commands: Any) -> None:
-    """두 명령의 인자를 더한다.
+    """이 파일의 명령들의 인자를 더한다.
 
     @doc: knowledge/semantic/design/Experiments.md#6-명령줄
     """
@@ -75,26 +89,43 @@ def add_portfolio_commands(commands: Any) -> None:
     confirm.add_argument("--layer1-dir", type=Path, required=True, help="the layer 1 confirmation folder")
     confirm.add_argument("--new-ledger", action="store_true", help="create the confirmation folder if it is missing")
     confirm.add_argument("--review", action="store_true", help="look again with new predictions (not counted)")
+    add_window_arguments(confirm)
+    locked = commands.add_parser(
+        "holdout-portfolio",
+        parents=[places],
+        help="test one confirmed portfolio strategy on the holdout once and record it (layer 2, counted)",
+    )
+    locked.add_argument("model", type=Path, help="the saved model of the predictions in use")
+    locked.add_argument("candidate", help="the candidate ID of the layer 2 confirmation")
+    locked.add_argument("--settings", type=Path, required=True)
+    locked.add_argument("--data-dir", type=Path, required=True)
+    locked.add_argument("--confirmation-dir", type=Path, required=True, help="the layer 2 confirmation folder")
+    locked.add_argument("--layer1-dir", type=Path, required=True, help="the layer 1 confirmation folder")
+    locked.add_argument("--holdout-dir", type=Path, required=True, help="the holdout ledger of all layers")
+    locked.add_argument("--new-ledger", action="store_true", help="use a holdout folder that has no record")
+    add_window_arguments(locked)
     slot = commands.add_parser("exploration", parents=[places], help="show or change the exploration slot")
     slot.add_argument("action", choices=("show", "add", "enter", "settle", "withdraw"))
     slot.add_argument("candidate", nargs="?", help="the candidate ID of the layer 2 confirmation (add)")
-    slot.add_argument("--confirmation-dir", type=Path, help="the layer 2 confirmation folder (add)")
+    slot.add_argument("--confirmation-dir", type=Path, help="the layer 2 confirmation folder (add, enter)")
+    slot.add_argument("--holdout-dir", type=Path, help="the holdout ledger (add, after a passed locked test)")
     slot.add_argument("--settings", type=Path)
     slot.add_argument("--data-dir", type=Path)
     slot.add_argument("--market-holidays", type=Path, help=f"default: ${MARKET_HOLIDAYS_VARIABLE}")
     slot.add_argument("--date", type=date.fromisoformat, help="the trading day to enter on (default: today)")
-    slot.add_argument("--accept-provisional", action="store_true", help="enter a candidate that is still provisional")
+    slot.add_argument("--accept-provisional", action="store_true", help="enter a candidate that has not passed gates 4 and 5")
     slot.add_argument("--reason", help="why the candidate is withdrawn")
     slot.add_argument("--fallen", action="append", default=[], help="a portfolio that failed its review and does not come back")
 
 
 def run_portfolio_command(options: argparse.Namespace) -> int:
-    """confirm-portfolio나 exploration을 실행하고 종료 코드를 돌려준다.
+    """이 파일의 명령을 실행하고 종료 코드를 돌려준다.
 
     @doc: knowledge/semantic/design/Experiments.md#6-명령줄
     """
     try:
-        return _confirm(options) if options.command == "confirm-portfolio" else _exploration(options)
+        run = {"confirm-portfolio": _confirm, "holdout-portfolio": _holdout, "exploration": _exploration}
+        return run[options.command](options)
     except (
         OSError,
         StorageError,
@@ -104,6 +135,8 @@ def run_portfolio_command(options: argparse.Namespace) -> int:
         ConfirmationRunError,
         ConfirmationAlreadyUsedError,
         ConfirmationLimitError,
+        HoldoutAlreadyUsedError,
+        HoldoutLimitError,
     ) as error:
         return fail(error)
 
@@ -113,6 +146,9 @@ def refresh_mark(layer1: Path, layer2: Path) -> bool | None:
 
     @doc: knowledge/semantic/design/Experiments.md#916-강화학습을-시작해도-되는지의-표시
     """
+    if not layer2.is_dir():
+        # 없는 폴더는 빈 장부와 같아 표시가 지워진다. 잘못 친 경로를 알아채게 한다.
+        print(f"warning: the layer 2 confirmation folder {layer2} does not exist, so layer 2 has no pass", file=sys.stderr)
     try:
         return refresh_from_ledgers(layer1, layer2, checked_at=datetime.now(UTC))
     except (OSError, StorageError, ValueError) as error:
@@ -145,6 +181,7 @@ def _confirm(options: argparse.Namespace) -> int:
         # 적은 뒤 표시와 줄 세우기 앞에 죽었을 수 있어, 그 둘만 다시 한다. 다시 재지 않는다.
         _after_confirmation(options, candidate, today)
         raise
+    require_outside_window(options)
     settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
     status = read_backfill_status(options.data_dir, Market.KR)
     require_merged(status, CONFIRMATION_FIRST_DAY)
@@ -180,7 +217,12 @@ def _confirm(options: argparse.Namespace) -> int:
         ),
         create_ledger=options.new_ledger,
     )
-    verdict = runner.confirm(options.model, request)
+    try:
+        verdict = runner.confirm(options.model, request)
+    except ConfirmationRunError:
+        # 실패한 확인도 장부에 적혔다.
+        report_leaks(options.layer1_dir, options.confirmation_dir)
+        raise
     document = verdict.to_document() | _after_confirmation(options, candidate, today)
     print_json(document)
     return 0 if verdict.outcome == "passed" else 1
@@ -189,6 +231,7 @@ def _confirm(options: argparse.Namespace) -> int:
 def _after_confirmation(options: argparse.Namespace, candidate: str, today: date) -> dict[str, object]:
     """강화학습의 표시를 새로 하고, 통과한 확인이면 줄에 세운다. 실패는 알리기만 한다."""
     done: dict[str, object] = {"trade_gate": refresh_mark(options.layer1_dir, options.confirmation_dir), "queued": False}
+    report_leaks(options.layer1_dir, options.confirmation_dir)
     try:
         ledger = ConfirmationLedger(options.confirmation_dir, record=PortfolioConfirmationAttempt)
         record = next(item for item in ledger.attempts() if item.candidate_id == candidate)
@@ -204,6 +247,54 @@ def _after_confirmation(options: argparse.Namespace, candidate: str, today: date
     return done
 
 
+def _holdout(options: argparse.Namespace) -> int:
+    today = datetime.now(Market.KR.timezone).date()
+    allocations, number, _ = _places(options)
+    # 운용 시도의 번호가 틀리면 재기 앞에 거절한다.
+    open_slot(allocations, number)
+    name = read_passed_portfolio(options.confirmation_dir, options.candidate, criteria=PORTFOLIO_CRITERIA).portfolio["name"]
+    try:
+        require_not_tested(HoldoutLedger(options.holdout_dir, limit=1), options.candidate)
+        require_outside_window(options)
+        verdict = PortfolioHoldoutRunner(
+            data=StoredDailyMarketData(options.data_dir, end=today),
+            settings=ResearchSettings.from_json(options.settings.read_text(encoding="utf-8")),
+            directory=options.holdout_dir,
+            confirmation_directory=options.confirmation_dir,
+            layer1_directory=options.layer1_dir,
+            predictions=predictions_in_use(allocations, number),
+            load_data=functools.partial(StoredDailyMarketData, options.data_dir, end=today),
+            create_ledger=options.new_ledger,
+        ).test(options.model, options.candidate)
+    except (HoldoutAlreadyUsedError, ConfirmationRunError):
+        # 적은 뒤 줄을 고치기 앞에 죽었거나 실패했다. 다시 재지 않고 줄만 고친다.
+        _after_holdout(options, name, allocations, number)
+        raise
+    print_json(verdict.to_document() | {"slot": _after_holdout(options, name, allocations, number)})
+    return 0 if verdict.is_accepted else 1
+
+
+def _after_holdout(
+    options: argparse.Namespace, name: str, allocations: ExperimentJournal, number: int
+) -> str | None:
+    """장부에 적힌 결과를 탐색 자리에 옮긴다. 실패는 알리기만 하고 None이다."""
+    try:
+        tested = read_tested(options.holdout_dir, options.candidate)
+        if tested is None:
+            return None
+        place = queue_tested(allocations, number, options.confirmation_dir, options.candidate, tested)
+    except (OSError, StorageError, ValueError) as error:
+        print(
+            f"warning: the exploration slot was not changed, run the same command again: {error}", file=sys.stderr
+        )
+        return None
+    if tested.failure is not None and place in ("testing", "kept"):
+        # 남기로 한 뒤에는 시험 중인 후보가 없어 withdraw로 뺄 수 없다.
+        way = "withdraw it (exploration withdraw)" if place == "testing" else "take it out with a new allocation attempt"
+        print(f"warning: {name} is running but {tested.failure}; {way}", file=sys.stderr)
+    return place
+
+
 def _exploration(options: argparse.Namespace) -> int:
     today = datetime.now(Market.KR.timezone).date()
     allocations, number, targets = _places(options)
@@ -213,7 +304,10 @@ def _exploration(options: argparse.Namespace) -> int:
     elif options.action == "add":
         if options.candidate is None or options.confirmation_dir is None:
             raise ValueError("add needs the candidate ID and --confirmation-dir")
-        queue_passed(allocations, number, options.confirmation_dir, options.candidate, today=today, again=True)
+        tested = None if options.holdout_dir is None else read_tested(options.holdout_dir, options.candidate)
+        queue_passed(
+            allocations, number, options.confirmation_dir, options.candidate, today=today, again=True, tested=tested
+        )
         slot = open_slot(allocations, number)
     elif options.action == "enter":
         slot = _enter(options, allocations, number, targets, today)
@@ -231,8 +325,11 @@ def _enter(
     options: argparse.Namespace, allocations: ExperimentJournal, number: int, targets: Path, today: date
 ) -> ExplorationSlot:
     holidays = options.market_holidays or read_environment(MARKET_HOLIDAYS_VARIABLE, Path)
-    if options.settings is None or options.data_dir is None or holidays is None:
-        raise ValueError(f"enter needs --settings, --data-dir and --market-holidays (or {MARKET_HOLIDAYS_VARIABLE})")
+    if None in (options.settings, options.data_dir, options.confirmation_dir, holidays):
+        raise ValueError(
+            "enter needs --settings, --data-dir, --confirmation-dir and --market-holidays "
+            f"(or {MARKET_HOLIDAYS_VARIABLE})"
+        )
     settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
     journal = ExperimentJournal(options.journal_dir)
 
@@ -251,6 +348,7 @@ def _enter(
         calendar=read_market_holidays(holidays),
         correlate=correlate,
         targets=targets,
+        confirmations=options.confirmation_dir,
         accept_provisional=options.accept_provisional,
     )
 
@@ -288,9 +386,13 @@ def _view(slot: ExplorationSlot, number: int, targets: Path, changed: bool) -> d
         "entered_on": None if exploration is None or exploration.entered_on is None else exploration.entered_on.isoformat(),
         "left": None if exploration is None else exploration.left,
         "day_count": days,
+        # 관문 4나 5를 지나지 못했는데 아직 운용에 있는 것. 사람이 빼야 한다.
+        "rejected": {
+            name: slot.rejection(name) for name in sorted(slot.running.portfolios) if slot.rejection(name) is not None
+        },
         "queue": [
             {"name": item.name, "queued_on": item.queued_on.isoformat(), "provisional": item.line.provisional}
-            for item in slot.queue
+            for item in slot.waiting
         ],
         "events": [
             {"day": item.day.isoformat(), "name": item.name, "kind": item.kind, "reason": item.reason}

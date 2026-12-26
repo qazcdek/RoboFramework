@@ -31,10 +31,10 @@ from roboframework.models import AllocationPolicy, GrpoRule, GrpoSettings
 
 UP = Instrument(market=Market.KR, symbol="000001", asset_class=AssetClass.STOCK)
 DOWN = Instrument(market=Market.KR, symbol="000002", asset_class=AssetClass.STOCK)
-DAYS = 100
-TRAINING_END = 59
-VALIDATION = (65, 79)
-EVALUATION_START = 85
+DAYS = 75
+TRAINING_END = 39
+VALIDATION = (45, 56)
+EVALUATION_START = 61
 
 
 def _world(market_data: Callable, strategy: Callable, *, crash: int | None = None) -> tuple:
@@ -186,12 +186,12 @@ class TestTraining:
     ) -> None:
         data, specs = _world(market_data, strategy)
         two = specs[:2]
-        rounds = _train(data, two, _policy(), rounds=6)
+        rounds = _train(data, two, _policy(), rounds=6, episode_days=5)
         assert all(sorted(item.portfolios) == ["down", "up"] for item in rounds)
         assert all(item.seed == 7 for item in rounds)
         # 셋이면 둘이나 셋이다. 하나뿐이면 그 하나다.
-        assert all(len(item.portfolios) >= 2 for item in _train(data, specs, _policy(), rounds=6))
-        assert all(item.portfolios == ("up",) for item in _train(data, specs[:1], _policy(), rounds=2))
+        assert all(len(item.portfolios) >= 2 for item in _train(data, specs, _policy(), rounds=6, episode_days=5))
+        assert all(item.portfolios == ("up",) for item in _train(data, specs[:1], _policy(), rounds=2, episode_days=5))
 
     def test_learning_beats_the_first_policy(self, market_data: Callable, strategy: Callable) -> None:
         data, specs = _world(market_data, strategy)
@@ -370,12 +370,12 @@ class TestDiagnosis:
     def test_plans_episodes_and_summary(self, market_data: Callable, strategy: Callable) -> None:
         data, specs = _world(market_data, strategy)
         arguments = {
-            "start": data.days[1], "end": data.days[TRAINING_END], "count": 3, "seed": 3, "episode_days": 15,
+            "start": data.days[1], "end": data.days[TRAINING_END], "count": 2, "seed": 3, "episode_days": 15,
             "cash_range": (Decimal(5_000_000), Decimal(100_000_000)), "initial_cash": Decimal(10**8),
         }  # fmt: skip
         plans = plan_episodes(data.days, **arguments)
         assert plans == plan_episodes(data.days, **arguments)
-        assert [plan.number for plan in plans] == [1, 2, 3]
+        assert [plan.number for plan in plans] == [1, 2]
         for plan in plans:
             first, last = data.days.index(plan.start), data.days.index(plan.last)
             assert 1 <= first and last <= TRAINING_END and last - first == 14
@@ -395,10 +395,11 @@ class TestDiagnosis:
                     assert rolled["days"][-1] <= end and len(rolled["floors"]) == len(rolled["days"])
         assert (found["format_version"], found["rebalance_days"]) == (EPISODE_VERSION, 5)
         # 결정 주기를 받아 날마다 결정하는 학습의 신호도 잰다.
-        daily = self._episode(data, specs, _policy(), plans[0], period=1)
-        # 계좌의 첫 결정은 시작 날 앞의 거래일 장 마감이라, 15거래일 에피소드면 날마다 16번 정한다.
-        assert daily["rebalance_days"] == 1 and len(daily["points"]) == 16
-        episodes = [self._episode(data, specs, _policy(), plan) for plan in plans]
+        short = replace(plans[0], last=data.days[data.days.index(plans[0].start) + 3])
+        daily = self._episode(data, specs, _policy(), short, period=1)
+        # 계좌의 첫 결정은 시작 날 앞의 거래일 장 마감이라, 4거래일 에피소드면 날마다 5번 정한다.
+        assert daily["rebalance_days"] == 1 and len(daily["points"]) == 5
+        episodes = [found, *(self._episode(data, specs, _policy(), plan) for plan in plans[1:])]
         with pytest.raises(ValueError, match="versions"):
             summarize_diagnosis([*episodes, {**episodes[0], "format_version": 1}])
         summary = summarize_diagnosis(episodes)

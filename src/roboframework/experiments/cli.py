@@ -41,6 +41,7 @@ from roboframework.models import (
 from roboframework.models.calibration import EVIDENCE
 from roboframework.storage import IndexCloseStore, StorageError, read_backfill_status
 
+from .agent_window import add_window_arguments, require_outside_window
 from .allocation import read_setting, view_allocation
 from .allocation_diagnosis import DiagnosisRequest, run_diagnosis, summarize_folder
 from .catalog import CatalogSources, current_models, list_attempts, show_attempt
@@ -84,6 +85,7 @@ from .live_allocation import DEFAULT_RETRAIN_DAYS, DEFAULT_ROLL_START, PolicyUnu
 from .policy_test import DEFAULT_SEED_COUNT, run_policy_command
 from .portfolio_choice import read_choice, rules_version_of
 from .portfolio_cli import COMMANDS as PORTFOLIO_COMMANDS
+from .leak_ledger import report_leaks, update_leaks
 from .portfolio_cli import add_portfolio_commands, finished_confirmations, refresh_mark, run_portfolio_command
 from .runner import ExperimentRunner
 from .screening import (
@@ -119,6 +121,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         return _catalog(options)
     if options.command == "confirm":
         return _confirm(options)
+    if options.command == "leak-ledger":
+        return _leak_ledger(options)
     if options.command in PORTFOLIO_COMMANDS:
         return run_portfolio_command(options)
     try:
@@ -476,6 +480,16 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
         type=Path,
         help="the layer 2 confirmation folder: refresh the reinforcement learning mark from both ledgers afterwards",
     )
+    add_window_arguments(confirm)
+    leaks = commands.add_parser(
+        "leak-ledger", help="count how often confirmations may have leaked, beside the layer 1 ledger"
+    )
+    leaks.add_argument("--layer1-dir", type=Path, required=True, help="the layer 1 confirmation folder")
+    leaks.add_argument("--layer2-dir", type=Path, help="the layer 2 confirmation folder")
+    leaks.add_argument("--holdout-dir", type=Path, help="the holdout ledger of all layers")
+    leaks.add_argument("--journal-dir", type=Path)
+    leaks.add_argument("--allocation-dir", type=Path, help="default: allocations beside the journal, if there is one")
+    leaks.add_argument("--agents-dir", type=Path, help="the agent folder (what the model agent was shown)")
     add_portfolio_commands(commands)
     catalog = commands.add_parser("catalog", help="read the attempts for the model management screen (read only)")
     catalog.add_argument("view", choices=("list", "show", "current"))
@@ -675,6 +689,26 @@ def _remeasure(options: argparse.Namespace, settings: ResearchSettings, journal:
     return 0
 
 
+def _leak_ledger(options: argparse.Namespace) -> int:
+    allocations = options.allocation_dir
+    if allocations is None and options.journal_dir is not None and options.layer2_dir is not None:
+        beside = options.journal_dir.parent / "allocations"
+        allocations = beside if beside.is_dir() else None
+    try:
+        summary, added = update_leaks(
+            options.layer1_dir,
+            options.layer2_dir,
+            holdout=options.holdout_dir,
+            journal=options.journal_dir,
+            allocations=allocations,
+            agents=options.agents_dir,
+        )
+    except (OSError, StorageError, ValueError) as error:
+        return _fail(error)
+    _print({**summary, "added": added})
+    return 0
+
+
 def _confirm(options: argparse.Namespace) -> int:
     today = datetime.now(Market.KR.timezone).date()
     try:
@@ -686,7 +720,9 @@ def _confirm(options: argparse.Namespace) -> int:
             # 적은 뒤 표시를 새로 하기 앞에 죽었을 수 있다.
             if options.portfolio_confirmation_dir is not None:
                 refresh_mark(options.confirmation_dir, options.portfolio_confirmation_dir)
+            report_leaks(options.confirmation_dir, options.portfolio_confirmation_dir)
             raise
+        require_outside_window(options)
         settings = ResearchSettings.from_json(options.settings.read_text(encoding="utf-8"))
         status = read_backfill_status(options.data_dir, Market.KR)
         require_merged(status, CONFIRMATION_FIRST_DAY)
@@ -730,7 +766,11 @@ def _confirm(options: argparse.Namespace) -> int:
         ConfirmationAlreadyUsedError,
         ConfirmationLimitError,
     ) as error:
+        if isinstance(error, ConfirmationRunError):
+            # 실패한 확인도 장부에 적혔다.
+            report_leaks(options.confirmation_dir, options.portfolio_confirmation_dir)
         return _fail(error)
+    report_leaks(options.confirmation_dir, options.portfolio_confirmation_dir)
     document = verdict.to_document()
     if options.portfolio_confirmation_dir is not None:
         document["trade_gate"] = refresh_mark(options.confirmation_dir, options.portfolio_confirmation_dir)

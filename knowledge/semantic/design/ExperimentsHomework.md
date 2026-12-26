@@ -343,7 +343,7 @@ M5의 에이전트가 생기면 9.3의 규칙 자리에 에이전트가 들어�
 | 명령 | `python -m roboframework.experiments homework <일> --journal-dir … --settings … [--screening-dir …] [--homework-dir …] [--week 2027-W03]`. 일은 `plan`(이번 주 숙제를 정해 적고 보임. 계획이 없으면 `--plan-file`을 판 1로 넣음), `run`(정하지 않았으면 정하고 돌림. `--data-dir` 필요), `summary`, `review`(보고를 `reviews/<마지막 주>.json`에 남김), `accept <판>`(사람이 확인한 안을 새 판으로 남김)이다. `homework/`의 기본 위치는 기록 폴더 옆이다. 틀린 입력은 2로 끝난다. |
 
 - 숙제를 정할 때 지난 검사의 알파와 그 예측력의 깎은 t값(가장 큰 것), 알파 둘의 값의 순위 상관(`overlaps`)을 models에 넘긴다. 계획의 단계가 4이면 3으로 넘긴다(4는 숙제가 만들지 않는다).
-- 계열마다의 단계는 [계열 검사](#55-계열-검사)의 `screening.families[].level`에 둔다. models의 권장 안(`screening.levels`와 `count` 나누기, Models.md 13.10)과 달리 계열마다 검사를 따로 둔다. 새 자료 11개를 한 검사에 함께 올리고(11.5의 1) 종목군이 다른 분기 재무는 요청을 나누어야(12.5의 1) 하기 때문이다. 공개 목록의 단계는 그대로 `screening.level`이다.
+- 계열마다의 단계는 [계열 검사](#55-계열-검사)의 `screening.families[].level`에 둔다. 계열마다 검사를 따로 둔다. 새 자료 11개를 한 검사에 함께 올리고(11.5의 1) 종목군이 다른 분기 재무는 요청을 나누어야(12.5의 1) 하기 때문이다. 공개 목록의 단계는 그대로 `screening.level`이다.
 
 **infra: 주기 실행 서비스**
 

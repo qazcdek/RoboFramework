@@ -141,6 +141,8 @@ def test_calibration_is_compared_without_counting_twice(
     settings: ResearchSettings,
     data_dir: Path,
     tmp_path: Path,
+    in_process: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """두 시도를 적고 직접 계산한 t값과 같으며, 다시 견줘도 시도가 늘지 않는다.
 
@@ -198,6 +200,8 @@ def test_calibration_is_compared_without_counting_twice(
     path.write_text(json.dumps(content))
     changed = make().compare_calibration(_propose(plain))
     assert (changed.plain_matches_record, changed.calibrated_matches_record) == (True, False)
+    # 죽는 프로세스는 실제로 띄운다.
+    monkeypatch.undo()
     with pytest.raises(RuntimeError, match="cannot repeat attempt 1"):
         make(load_data=functools.partial(os._exit, 9)).compare_calibration(_propose(plain))
     assert journal.count() == 2
@@ -221,6 +225,7 @@ def test_calibration_is_not_run_when_the_plain_one_fails(
     assert journal.count() == 1
 
 
+@pytest.mark.usefixtures("in_process")
 def test_calibration_choice_is_checked_before_counting(
     make: Callable, experiment: Callable, settings: ResearchSettings, tmp_path: Path
 ) -> None:
@@ -468,6 +473,7 @@ class TestCommand:
         assert ranking["devices_differ"] is False
         assert row["beats_chance"] is (row["adjusted_sharpe"] > ranking["chance_threshold"])
 
+    @pytest.mark.usefixtures("in_process")
     def test_calibration_is_compared_from_one_file(
         self,
         arguments: list[str],
@@ -562,6 +568,7 @@ class TestEarlyData:
     @doc: knowledge/semantic/design/Experiments.md#3-시도-기록
     """
 
+    @pytest.mark.usefixtures("in_process")
     def test_marked_and_kept_out_of_the_ranking(
         self, experiment: Callable, settings: ResearchSettings, data_dir: Path, tmp_path: Path
     ) -> None:

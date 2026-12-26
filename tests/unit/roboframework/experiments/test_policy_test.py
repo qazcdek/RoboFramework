@@ -5,7 +5,9 @@
 """
 
 import dataclasses
+import functools
 import json
+import shutil
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -66,6 +68,8 @@ SETTING = AllocationSetting(
     values={"rounds": "5", "validation_days": "40"},
     portfolios={"top": PortfolioChoice(strategy="market_wide")},
     seed=7,
+    # 굴릴 때 결정마다 앞의 날을 모두 다시 재므로 결정을 줄인다.
+    rebalance_days=10,
 )
 # 상장폐지 종목까지 채운 2020년 앞의 자료와, 살아남은 종목뿐인 자료의 EarlyData 표시.
 FULL = {
@@ -78,6 +82,8 @@ REAL = AllocationSetting(
     values={"rounds": "5", "validation_days": "40"},
     portfolios={"market_wide": PortfolioChoice(strategy="market_wide")},
     seed=7,
+    # 굴릴 때 결정마다 앞의 날을 모두 다시 재므로 결정을 줄인다.
+    rebalance_days=10,
 )
 SURVIVORS = FULL | {"survivors_only": True, "accepted_survivors_only": True, "delisted_count": 0}
 
@@ -91,11 +97,18 @@ def _weekdays(first: date, last: date) -> list[date]:
     return days
 
 
+def _is_open(day: date) -> bool:
+    """가짜 거래일. 2020년은 목요일(과 1월 1일), 2021년부터는 화요일과 목요일만 열어 굴릴 날을 줄인다."""
+    if day.year < 2020 or day == date(2020, 1, 1):
+        return True
+    return day.weekday() == 3 or (day.year > 2020 and day.weekday() == 1)
+
+
 class _Data(FakeMarketData):
-    """2019년 8월부터 2024년 6월까지의 평일에, 오르는 종목과 내리는 종목. KOSPI200은 흔들린다."""
+    """2019년 8월부터 2024년 6월까지의 _is_open인 평일에, 오르는 종목과 내리는 종목. KOSPI200은 흔들린다."""
 
     def __init__(self, first: date = date(2019, 8, 1), closed: tuple[date, ...] = ()) -> None:
-        days = [day for day in _weekdays(first, date(2024, 6, 28)) if day not in closed]
+        days = [day for day in _weekdays(first, date(2024, 6, 28)) if _is_open(day) and day not in closed]
         rising, falling, high, low = [], [], 10_000.0, 10_000.0
         for _ in days:
             rising.append((round(high), round(high * 1.001)))
@@ -104,6 +117,9 @@ class _Data(FakeMarketData):
         kospi = [round(300 * (1.01 if number % 3 else 0.985) ** (number % 40)) for number in range(len(days))]
         super().__init__({UP: rising, DOWN: falling}, named={"KOSPI200": kospi})
         self.days = tuple(days)
+        # 되풀이해 읽는 날의 시세를 한 번만 만든다.
+        self.quotes = functools.cache(self.quotes)  # type: ignore[method-assign]
+        self.risk_free_rate = functools.cache(self.risk_free_rate)  # type: ignore[method-assign]
 
 
 class _Whole(AllocationRule):
@@ -183,13 +199,14 @@ class World:
         self.root = root
         self.data = _Data(first)
         self.days = list(self.data.days)
-        self.split = split_holdout(self.days, as_of=NOW.date(), gap_days=210)
+        self.split = split_holdout(self.days, as_of=NOW.date(), gap_days=60)
         self.research = dataclasses.replace(research, fill_model="triangular", fill_seeds=2)
         self.periods = plan_policy_periods(
             self.days, split=self.split, horizon_days=5, reward_days=0, validation_days=40, least_training_days=10
         )
         self.ledger = HoldoutLedger(root / "holdout", limit=3)
         self.trainer = _Trainer()
+        self.result: dict[str, Any] = {}
 
     def walk(self, first: date, last: date) -> ForwardPredictions:
         """그날보다 5거래일 앞에서 끝난 학습의 예측."""
@@ -230,17 +247,40 @@ def world(tmp_path: Path, settings: ResearchSettings) -> World:
     return World(tmp_path, settings)
 
 
+@pytest.fixture(scope="module")
+def finished(tmp_path_factory: pytest.TempPathFactory, research: ResearchSettings) -> World:
+    """두 구간 시험을 한 번 마친 폴더와 그 결과(result), 학습의 부름. 읽기만 하고, 고치는 시험은 tested를 쓴다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    world = World(tmp_path_factory.mktemp("finished"), research)
+    world.result = world.test()
+    return world
+
+
+@pytest.fixture
+def tested(finished: World, tmp_path: Path, settings: ResearchSettings) -> World:
+    """마친 시험의 복사본. 학습의 부름은 비어 있다.
+
+    @doc: knowledge/semantic/design/Experiments.md#8-테스트
+    """
+    shutil.copytree(finished.root, tmp_path, dirs_exist_ok=True)
+    return World(tmp_path, settings)
+
+
 class TestTwoPeriods:
     """학습은 2020년과 간격을 보지 않고, 앞과 뒤의 성적이 따로 나오며, 2020년을 본 횟수를 센다.
 
     @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
     """
 
-    def test_training_sees_neither_2020_nor_the_gap_and_results_stay_apart(self, world: World) -> None:
-        found = world.test()
+    def test_training_sees_neither_2020_nor_the_gap_and_results_stay_apart(
+        self, finished: World, tested: World
+    ) -> None:
+        found, world = finished.result, tested
         periods = world.periods
-        assert [call["seed"] for call in world.trainer.calls] == [7, 8]
-        for call in world.trainer.calls:
+        assert [call["seed"] for call in finished.trainer.calls] == [7, 8]
+        for call in finished.trainer.calls:
             assert call["start"] == periods.training[0] and call["start"] > date(2020, 12, 30)
             gap = world.days.index(call["start"]) - world.days.index(periods.early_test[1]) - 1
             assert gap >= periods.gap_days
@@ -269,11 +309,11 @@ class TestTwoPeriods:
         assert json.loads((world.root / "tests" / "one" / TEST_FILE).read_text(encoding="utf-8")) == found
         assert (world.root / "tests" / "one" / "seeds" / "7" / "policy" / "policy.json").exists()
         # 다시 부르면 굴리지 않고 쓴 결과를 낸다.
-        assert world.test() == found and len(world.trainer.calls) == 2
+        assert world.test() == found and world.trainer.calls == []
         # 같은 시험 ID는 장부가 받지 않으므로 배우거나 2020년을 보기 전에 멈춘다.
         with pytest.raises(HoldoutAlreadyUsedError):
             world.test(folder=world.root / "tests" / "two")
-        assert len(world.trainer.calls) == 2
+        assert world.trainer.calls == []
         assert len((world.root / "tests" / LOOKS_FILE).read_text(encoding="utf-8").splitlines()) == 1
         # 다른 시험은 2020년을 다시 본 것으로 센다.
         third = world.test(folder=world.root / "tests" / "three", test_id="b" * 64)
@@ -296,6 +336,33 @@ class TestTwoPeriods:
             world.test(predictions=peeked)
         with pytest.raises(ValueError, match="needs predictions for 2020"):
             world.test(early_predictions=None)
+
+    @pytest.mark.parametrize("broken", ["early", "late"])
+    def test_a_test_that_dies_while_rolling_is_counted_and_closed(self, world: World, broken: str) -> None:
+        # 2020년을 굴리기 앞에 장부에 적고, 앞이나 뒤 시험을 굴리다 실패하면 오류로 마친다.
+        counts: list[int] = []
+
+        def make_specs(table: PredictionTable, model_days: Any) -> list[PortfolioSpec]:
+            period = "early" if min(table.days) < world.periods.training[0].replace(month=1, day=1) else "late"
+
+            def make(settings: Any) -> list[FakeStrategy]:
+                counts.append(world.ledger.count())
+                if period == broken:
+                    raise RuntimeError(f"the {period} test broke")
+                return [FakeStrategy(lambda market: {UP: "1"})]
+
+            return [PortfolioSpec(name="up", make=make), PortfolioSpec(name="down", make=make)]
+
+        with pytest.raises(RuntimeError, match=f"the {broken} test broke"):
+            world.test(make_specs=make_specs)
+        assert counts and set(counts) == {1}
+        (attempt,) = world.ledger.attempts()
+        assert attempt.passed is None and attempt.error is not None and f"the {broken} test broke" in attempt.error
+        assert not (world.root / "tests" / "one" / TEST_FILE).exists()
+        # 실패한 것도 한 번이다. 다시 배우지도 굴리지도 않는다.
+        with pytest.raises(HoldoutAlreadyUsedError):
+            world.test()
+        assert len(world.trainer.calls) == 2 and world.ledger.count() == 1
 
     def test_the_lead_prediction_days_are_checked_too(self, world: World) -> None:
         # 첫 결정은 굴리기의 첫날 앞의 고르는 날의 예측을 쓰므로, 그 앞당긴 날의 예측도 검사한다.
@@ -373,14 +440,13 @@ class TestDeploy:
         } | changes  # fmt: skip
         return build_deploy_policy(**options)
 
-    def test_other_settings_build_nothing(self, world: World) -> None:
+    def test_other_settings_build_nothing(self, tested: World) -> None:
+        world = tested
         with pytest.raises(PolicyMismatch, match="no two-period test"):
-            self.deploy(world)
-        world.test()
-        calls = len(world.trainer.calls)
+            self.deploy(world, test_folder=world.root / "tests" / "none")
         other = AllocationSetting(
             rule="grpo", values={"rounds": "5", "validation_days": "40", "baseline": "B3"},
-            portfolios=SETTING.portfolios, seed=7,
+            portfolios=SETTING.portfolios, seed=7, rebalance_days=10,
         )  # fmt: skip
         for changes, message in (
             ({"request": PolicyTestRequest(setting=other, seed_count=2)}, "setting"),
@@ -391,11 +457,11 @@ class TestDeploy:
         ):
             with pytest.raises(PolicyMismatch, match=message):
                 self.deploy(world, **changes)
-        assert len(world.trainer.calls) == calls
+        assert world.trainer.calls == []
         assert not (world.root / "tests" / "one" / "deploy" / DEPLOY_FILE).exists()
 
-    def test_a_failed_or_survivors_only_test_builds_nothing(self, world: World) -> None:
-        world.test()
+    def test_a_failed_or_survivors_only_test_builds_nothing(self, tested: World) -> None:
+        world = tested
         path = world.root / "tests" / "one" / TEST_FILE
         passed = json.loads(path.read_text(encoding="utf-8"))
         for changes, message in (
@@ -407,12 +473,12 @@ class TestDeploy:
             path.write_text(json.dumps(passed | changes), encoding="utf-8")
             with pytest.raises(PolicyMismatch, match=message):
                 self.deploy(world)
-        assert len(world.trainer.calls) == 2
+        assert world.trainer.calls == []
 
-    def test_all_periods_with_walk_forward_predictions(self, world: World) -> None:
-        world.test()
+    def test_all_periods_with_walk_forward_predictions(self, tested: World) -> None:
+        world = tested
         found = self.deploy(world)
-        calls = world.trainer.calls[2:]
+        calls = world.trainer.calls
         assert [call["seed"] for call in calls] == [7, 8]
         for call in calls:
             assert call["validation"] is None and call["rounds"] == 2
@@ -457,6 +523,10 @@ def test_commands_refuse_an_unusable_trial(
     assert not (tmp_path / "holdout").exists()
 
 
+def _refuse() -> None:
+    raise ValueError("not allowed")
+
+
 class Command:
     """run_policy_command를 처음부터 끝까지 돌리는 기록, 시세, 가짜 예측과 학습.
 
@@ -469,7 +539,7 @@ class Command:
     ) -> None:  # fmt: skip
         self.root = root
         self.closed = closed
-        self.research = dataclasses.replace(research, gap_days=210, fill_model="triangular", fill_seeds=2)
+        self.research = dataclasses.replace(research, gap_days=60, fill_model="triangular", fill_seeds=2)
         self.first = first
         made = experiment()
         self.answer_days = made.answer_days
@@ -556,7 +626,9 @@ class TestCommand:
     ) -> None:
         command = Command(tmp_path, settings, experiment)
         days = list(_Data().days)
-        found = command.run()
+        allowed: list[int] = []
+        found = command.run(before_training=lambda: allowed.append(1))
+        assert allowed == [1]
         assert set(found) >= {"early", "late", "rounds", "early_data"} and found["early_data"] == FULL
         # 바구니는 둘째 거래일 뒤의, 앞 시험을 굴리는 첫날부터 잰다.
         early_run_start = date.fromisoformat(found["periods"]["early_run"]["start"])
@@ -564,6 +636,8 @@ class TestCommand:
         assert found["late"]["holdout_attempt_count"] == 1 and len(command.works) == 1
         # 끝난 시험은 예측하지 않고 그 결과를 낸다.
         assert command.run() == found and len(command.works) == 1
+        # 배우지 못하게 막혀 있어도 끝난 시험은 그대로 보여 준다.
+        assert command.run(before_training=_refuse) == found and len(command.works) == 1
         # 장부가 받지 않을 시험은 예측하기 전에 멈춘다.
         test_file = tmp_path / "policy_tests" / found["id"][:12] / TEST_FILE
         saved = json.loads(test_file.read_text(encoding="utf-8"))
@@ -573,6 +647,12 @@ class TestCommand:
         assert len(command.works) == 1
         # 운용할 정책: 시험이 통과한 것으로 두고(가짜 규칙의 성적과 상관없이) 끝까지 만든다.
         test_file.write_text(json.dumps(saved | {"passed": True, "why": None}), encoding="utf-8")
+        # 끝난 시험이 있어도 다시 배우는 일이므로, 막혀 있으면 시세를 읽기 앞에서 멈춘다.
+        before = (command.loads, len(command.works), len(command.trainer.calls))
+        with pytest.raises(ValueError, match="not allowed"):
+            command.run(deploy=True, rounds=saved["rounds"]["chosen"], before_training=_refuse)
+        assert (command.loads, len(command.works), len(command.trainer.calls)) == before
+        assert not (test_file.parent / "deploy").exists()
         deployed = command.run(deploy=True, rounds=saved["rounds"]["chosen"])
         assert deployed["based_on"]["early_data"] == FULL and deployed["performance"] is None
         first_2020 = next(day for day in days if day >= date(2020, 1, 2))
@@ -613,19 +693,13 @@ class TestCommand:
 def test_training_is_refused_before_anything_starts(
     tmp_path: Path, settings: ResearchSettings, experiment: Any
 ) -> None:
-    """S64의 표시가 없으면 세 명령 모두 시세를 읽기 앞에서 멈추고, 끝난 시험은 그대로 보여 준다.
+    """S64의 표시가 없으면 세 명령 모두 시세를 읽기 앞에서 멈춘다.
 
     @doc: knowledge/semantic/design/Experiments.md#8-테스트
     """
     command = Command(tmp_path, settings, experiment)
-
-    def refuse() -> None:
-        raise ValueError("not allowed")
-
     for changes in ({}, {"early_only": True}, {"deploy": True, "rounds": 2}):
         with pytest.raises(ValueError, match="not allowed"):
-            command.run(before_training=refuse, **changes)
+            command.run(before_training=_refuse, **changes)
     assert command.loads == 0 and not command.works and not command.trainer.calls
     assert not (tmp_path / "holdout").exists() and not (tmp_path / "policy_tests").exists()
-    found = command.run(before_training=lambda: None)
-    assert command.run(before_training=refuse) == found

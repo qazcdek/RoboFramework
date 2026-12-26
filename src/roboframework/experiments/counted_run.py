@@ -167,7 +167,14 @@ def require_writable_returns(ledger: ConfirmationLedger) -> None:
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
-    folder = ledger.directory / "returns"
+    require_writable_folder(ledger.directory / "returns")
+
+
+def require_writable_folder(folder: Path) -> None:
+    """날마다의 수익을 둘 폴더를 만들고 파일을 하나 써 본다. 쓸 수 없으면 ValueError.
+
+    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+    """
     try:
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=folder, prefix=".", suffix=".tmp") as probe:
@@ -189,20 +196,51 @@ def run_counted[V](
 
     @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
     """
+
+    def finish(found: Any) -> tuple[ConfirmationAttempt, V]:
+        passed, outcome, verdict = judge(found)
+        # JSON으로 적을 수 없는 값(무한대 등)이면 여기서 실패로 적힌다.
+        return dataclasses.replace(started, passed=passed, gates=outcome), verdict
+
+    return run_recorded(
+        ledger,
+        session,
+        started,
+        finish,
+        *arguments,
+        check=lambda: require_writable_returns(ledger),
+        name=f"confirmation of {started.candidate_id}",
+    )
+
+
+def run_recorded[V](
+    ledger: Any,
+    session: Session,
+    started: Any,
+    judge: Callable[[Any], tuple[Any, V]],
+    *arguments: object,
+    check: Callable[[], object],
+    name: str,
+) -> V:
+    """check를 하고 ledger.begin(started)으로 적은 뒤에만 잰다. judge(잰 값)는 (끝난 기록, 보일 값)을 낸다.
+
+    확인 장부와 홀드아웃 장부가 함께 쓴다. 적은 뒤에는 실패하거나 죽어도 한 번으로 센다.
+
+    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+    @doc: knowledge/semantic/design/Experiments.md#918-2층의-잠근-시험과-비용-견딤
+    """
     try:
         # 준비하는 동안 바뀌었을 수 있어 적기 바로 앞에서 한 번 더 본다.
-        require_writable_returns(ledger)
+        check()
         # 돌리다 멈춰도 다시 확인하지 못하게 재기 전에 적는다.
         ledger.begin(started)
     except BaseException:
         session.stop()
         raise
-    finished: ConfirmationAttempt | None = None
+    finished = None
     interrupted = False
     try:
-        passed, outcome, verdict = judge(session.measure(*arguments))
-        # JSON으로 적을 수 없는 값(무한대 등)이면 여기서 실패로 적힌다.
-        finished = dataclasses.replace(started, passed=passed, gates=outcome)
+        finished, verdict = judge(session.measure(*arguments))
     except KeyboardInterrupt:
         interrupted = True
     except _ProcessFailure as error:
@@ -213,7 +251,7 @@ def run_counted[V](
         raise KeyboardInterrupt
     if finished is None:
         ledger.finish(dataclasses.replace(started, error=failure))
-        raise ConfirmationRunError(f"confirmation of {started.candidate_id} failed; see the ledger")
+        raise ConfirmationRunError(f"{name} failed; see the ledger")
     ledger.finish(finished)
     return verdict
 

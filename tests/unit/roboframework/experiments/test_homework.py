@@ -121,7 +121,7 @@ def short(settings: ResearchSettings) -> ResearchSettings:
 
 
 @pytest.fixture
-def world(data_dir: Path, short: ResearchSettings, experiment: Callable, tmp_path: Path) -> SimpleNamespace:
+def world(data_dir: Path, short: ResearchSettings, experiment: Callable, tmp_path: Path, in_process: None) -> SimpleNamespace:
     """임시 폴더의 기록, 검사 기록, 숙제 폴더와 실행기, 바탕 실험 파일.
 
     @doc: knowledge/semantic/design/ExperimentsHomework.md#13-테스트

@@ -38,7 +38,7 @@ END = date(2021, 12, 31)
 
 def _make(folder: Path, seed: int) -> None:
     """지어낸 일봉에 지수, 금리, 증권그룹(일부는 리츠, 일부는 모름), 채우기 표시를 더한다."""
-    make_data(folder, symbols=60, first_year=2018, last_year=2021, seed=seed)
+    make_data(folder, symbols=30, first_year=2018, last_year=2021, seed=seed)
     raw = RawDailyBarStore(folder)
     days = sorted(raw.stored_days(KR, date(2018, 1, 1), END))
     IndexCloseStore(folder).update(KR, "KOSPI", {day: Decimal(2000) for day in days})
@@ -73,7 +73,7 @@ def _edit_adjusted(folder: Path, symbols: list[str]) -> None:
                 AdjustedDay(day=bar.start.date(), bar=_halved(bar) if bar.start.date() < cut else bar)
                 for bar in bars
             ]
-        elif index % 9 == 2:
+        elif index % 5 == 2:
             edits[instrument] = [
                 AdjustedDay(day=bar.start.date(), bar=None if position % 17 == 5 else bar)
                 for position, bar in enumerate(bars)

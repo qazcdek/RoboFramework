@@ -39,10 +39,10 @@ from .market_data import PastMarketData
 from .model_strategy import PortfolioModelStrategy
 from .portfolio_report import (
     _block_error,
+    RunningReport,
     daily_risk_free,
     instrument_key,
-    make_daily_lines,
-    make_report,
+    make_line,
 )
 from .price_limits import find_locked
 from .runner import (
@@ -52,6 +52,7 @@ from .runner import (
     _Decided,
     _Listings,
     _merge,
+    _merge_records,
     _OpenMarket,
     _Portfolio,
     _Run,
@@ -517,12 +518,12 @@ def report_history(
     @doc: knowledge/semantic/design/Backtest.md#615-여러-포트폴리오를-함께-굴리기
     """
     positions = {day: number for number, day in enumerate(trading_days)}
-    usable = [line for line in lines if _unlearned(line, positions, answer_days)]
+    running = RunningReport(benchmark=benchmark, annualization=annualization, **report)
     history = []
-    for count in range(1, len(usable) + 1):
-        history.append(
-            make_report(usable[:count], benchmark=benchmark, annualization=annualization, **report)
-        )
+    for line in lines:
+        if _unlearned(line, positions, answer_days):
+            running.add(line)
+            history.append(running.make())
     return tuple(history)
 
 
@@ -533,6 +534,58 @@ def _unlearned(line: Mapping[str, Any], positions: Mapping[date, int], answer_da
     day = date.fromisoformat(str(line["day"]))
     trained = positions.get(date.fromisoformat(str(end)))
     return trained is not None and trained + answer_days <= positions[day]
+
+
+class _Trail:
+    """포트폴리오 하나의 지난 날들: 줄, 배우지 않은 날의 줄, 그 줄로 이어 셈하는 명세.
+
+    지난 날의 줄은 바뀌지 않으므로 결정할 때마다 새로 생긴 날만 더한다.
+    """
+
+    def __init__(self, spec: PortfolioSpec, runs: Sequence[_Run], engine: "_Engine") -> None:
+        self.lines: list[dict[str, Any]] = []
+        self.usable: list[dict[str, Any]] = []
+        self.options = _report_options(spec)
+        self.report = RunningReport(
+            benchmark=engine.benchmark, annualization=engine.annualization, **self.options
+        )
+        self._spec = spec
+        self._engine = engine
+        with localcontext() as context:
+            context.prec = _PRECISION
+            self._equity = sum((run._initial_equity for run in runs), Decimal(0))
+
+    def follow(self, runs: Sequence[_Run]) -> None:
+        """몫들의 기록에서 아직 줄로 만들지 않은 날을 더한다."""
+        engine, spec = self._engine, self._spec
+        settings = engine.settings_by_day[spec.name]
+        for same_day in zip(*(run._records[len(self.lines) :] for run in runs), strict=True):
+            day = same_day[0].day
+            if len(runs) == 1:
+                record, cost = same_day[0], runs[0]._costs.get(day, Decimal(0))
+            else:
+                with localcontext() as context:
+                    context.prec = _PRECISION
+                    record = _merge_records(same_day)
+                    cost = sum((run._costs.get(day, Decimal(0)) for run in runs), Decimal(0)) or Decimal(0)
+            position = engine.positions[day]
+            trained = None
+            if spec.model_days is not None and position:
+                trained = spec.model_days.get(engine.data.trading_days()[position - 1])
+            line = make_line(
+                record,
+                previous_equity=self._equity,
+                cost=cost,
+                rate=engine.data.risk_free_rate(day),
+                moving=[run._moving_by_day.get(day, {}) for run in runs],
+                settings=settings.get(day, {}),
+                training_end=trained,
+            )
+            self._equity = record.equity
+            self.lines.append(line)
+            if _unlearned(line, engine.positions, spec.answer_days):
+                self.usable.append(line)
+                self.report.add(line)
 
 
 class _Engine:
@@ -590,6 +643,8 @@ class _Engine:
         self.snapshots: list[Snapshot] = []
         self.decisions: list[DecisionRecord] = []
         self.settings_by_day: dict[str, dict[date, dict]] = {spec.name: {} for spec in self.specs}
+        self.positions = {day: number for number, day in enumerate(self.data.trading_days())}
+        self.trails: dict[str, _Trail] = {}
 
     def copy_for_replay(self, runs, account, weights, settings, changed) -> "_Engine":  # type: ignore[no-untyped-def]
         clone = object.__new__(_Engine)
@@ -603,6 +658,8 @@ class _Engine:
         clone.snapshots = []
         clone.decisions = []
         clone.settings_by_day = {name: {} for name in self.settings_by_day}
+        # 다시 돌리는 계좌의 기록은 마지막 하루부터라 줄도 거기서 새로 시작한다.
+        clone.trails = {}
         return clone
 
     def run_days(
@@ -662,28 +719,21 @@ class _Engine:
         day = self.days[position]
         if self.clock is not None:
             self.clock.day = day
-        positions = {item: number for number, item in enumerate(past.trading_days())}
         portfolios = {}
         for spec in self.specs:
             report = surprise = None
             if any(run._records for run in self.runs[spec.name]):
-                lines = [
-                    line
-                    for line in self._lines(spec.name, past)
-                    if _unlearned(line, positions, spec.answer_days)
-                ]
-                if lines:
-                    options = _report_options(spec)
-                    rows = None if spec.predictions is None else spec.predictions.get(day)
+                trail = self._trail(spec)
+                if trail.usable:
+                    premium = None
                     if spec.predictions is not None:
-                        options["premium"] = {
-                            instrument_key(item): value for item, value in (rows or {}).items()
-                        }
-                    report = make_report(
-                        lines, benchmark=self.benchmark, annualization=self.annualization, **options
-                    )
+                        rows = spec.predictions.get(day) or {}
+                        premium = {instrument_key(item): value for item, value in rows.items()}
+                    report = trail.report.make(premium)
                     surprise = measure_surprise(
-                        lines, spec.predictions, horizon_days=int(options["recipe"]["horizon_days"])
+                        trail.usable,
+                        spec.predictions,
+                        horizon_days=int(trail.options["recipe"]["horizon_days"]),
                     )
             locked = 0
             if spec.name in self.changed_on:
@@ -847,14 +897,14 @@ class _Engine:
                 missing += max(Decimal(0), goal - held) * min(own / goal, Decimal(1))
         return wanted, missing
 
-    def _lines(self, name: str, past: PastMarketData) -> tuple[Mapping[str, Any], ...]:
-        result = self._portfolio_result(name)
-        spec = next(item for item in self.specs if item.name == name)
-        lines = make_daily_lines(result, data=past, settings={}, model_days=spec.model_days)
-        return tuple(
-            {**line, "settings": self.settings_by_day[name].get(date.fromisoformat(line["day"]), {})}
-            for line in lines
-        )
+    def _trail(self, spec: PortfolioSpec) -> _Trail:
+        """지금까지의 기록을 모두 더한 줄과 명세."""
+        runs = self.runs[spec.name]
+        if spec.name not in self.trails:
+            self.trails[spec.name] = _Trail(spec, runs, self)
+        trail = self.trails[spec.name]
+        trail.follow(runs)
+        return trail
 
     def _portfolio_result(self, name: str) -> BacktestResult:
         runs = self.runs[name]
@@ -865,7 +915,7 @@ class _Engine:
     def result(self, lines: Sequence[AccountLine], *, keep_history: bool) -> AllocationResult:
         last = PastMarketData(self.data, self.days[-1])
         portfolios = {spec.name: self._portfolio_result(spec.name) for spec in self.specs}
-        portfolio_lines = {spec.name: self._lines(spec.name, last) for spec in self.specs}
+        portfolio_lines = {spec.name: tuple(self._trail(spec).lines) for spec in self.specs}
         histories = {}
         if keep_history:
             histories = {

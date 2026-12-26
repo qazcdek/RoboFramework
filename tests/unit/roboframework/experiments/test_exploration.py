@@ -6,6 +6,7 @@
 import json
 from collections.abc import Callable
 from dataclasses import replace
+import dataclasses
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
@@ -21,7 +22,7 @@ from roboframework.experiments import (
     PortfolioChoice,
     Proposal,
 )
-from roboframework.experiments.exploration import Exploration, PortfolioLine
+from roboframework.experiments.exploration import BEFORE_LOCKED_TEST, Exploration, PortfolioLine
 from roboframework.experiments.exploration_slot import (
     AccountDays,
     AccountDaysBook,
@@ -185,6 +186,48 @@ class TestSlot:
         assert second.queue == () and second.running == _setting()
         assert "second time" in second.events[-1].reason
 
+    def test_accepted_candidates_enter_before_provisional_ones(self) -> None:
+        early, late = _queued("early"), _queued("late", date(2024, 4, 20))
+        marked = dataclasses.replace(early, line=dataclasses.replace(early.line, provisional="1층 미합격, 관문 4·5 전"))
+        assert marked.line.is_before_locked_test and marked.line.marked(BEFORE_LOCKED_TEST, False).provisional == "1층 미합격"
+        slot = _slot(marked, late)
+        assert [item.name for item in slot.waiting] == ["late", "early"]
+        # 합격한 날의 차례에 선다. 1층 미합격만 남은 표시는 차례를 바꾸지 않는다.
+        accepted = slot.accept("early", date(2024, 4, 25), "1층 미합격")
+        assert [item.name for item in accepted.waiting] == ["late", "early"]
+        assert accepted.waiting[1].line.passed_on == accepted.waiting[1].queued_on == date(2024, 4, 25)
+        assert slot.accept("early", date(2024, 4, 10), None).waiting[0].name == "early"
+        rejected = slot.reject("early", TODAY, "failed gate 4 (m)")
+        assert [item.name for item in rejected.queue] == ["late"]
+        assert rejected.last_event("early", "accepted") is None and rejected.last_event("early").kind == "rejected"
+
+    def test_a_result_that_comes_during_the_test_decides_the_second_wait(self) -> None:
+        marked = dataclasses.replace(_queued("new"), line=dataclasses.replace(_line(), provisional="관문 4·5 전"))
+        running = _slot(marked).enter(TODAY, _far)
+        (waiting,) = running.accept("new", TODAY, None).settle(_accounts(60, held="0.4")).queue
+        assert waiting.line.provisional is None and waiting.line.passed_on == TODAY
+
+    @pytest.mark.parametrize(("days", "held"), [(60, "0.4"), (252, "1"), (10, "1")])
+    def test_a_rejected_candidate_is_never_kept(self, days: int, held: str) -> None:
+        running = _slot(_queued("new")).enter(TODAY, _far)
+        if days == 252:
+            assert running.settle(_accounts(252, held=held)).events[-1].kind == "kept"
+        rejected = running.reject("new", TODAY, "failed gate 5 (cost)")
+        with pytest.raises(ValueError, match=r"failed gate 5 \(cost\)\); withdraw it"):
+            rejected.settle(_accounts(days, held=held))
+        assert rejected.withdraw(TODAY, "failed").running == _setting()
+
+    def test_a_similar_accepted_candidate_is_removed_when_a_provisional_one_enters(self) -> None:
+        # 지난 후보가 먼저 차례가 오지만, 잠정 후보가 줄에는 먼저 섰다.
+        early = _queued("early")
+        early = dataclasses.replace(early, line=early.line.marked(BEFORE_LOCKED_TEST, True))
+        slot = _slot(early, _queued("passed", date(2024, 4, 20))).enter(
+            TODAY, lambda item: 0.95 if item.name == "passed" else 0.1
+        )
+        assert slot.running.trial == "early" and slot.queue == ()
+        assert [(item.name, item.kind) for item in slot.events[-2:]] == [("passed", "removed"), ("early", "entered")]
+        assert "0.9500" in slot.events[-2].reason
+
     def test_accounts_of_another_candidate_are_refused(self) -> None:
         slot = _slot(_queued("new")).enter(TODAY, _far)
         with pytest.raises(ValueError, match="the accounts are of"):
@@ -248,6 +291,7 @@ def test_files_round_trip(tmp_path: Path) -> None:
         book.read()
 
 
+@pytest.mark.usefixtures("in_process")
 def test_the_two_accounts_split_only_after_the_entry(
     tmp_path: Path, data_dir: Path, settings: ResearchSettings, experiment: Callable
 ) -> None:
