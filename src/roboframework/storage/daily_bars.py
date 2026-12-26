@@ -1154,10 +1154,12 @@ def _bar_columns(rows_by_year: Iterable[_YearRows]) -> BarColumns:
     }
     for rows in rows_by_year:
         positions = np.flatnonzero(rows.traded)
-        mapping = np.array(
-            [order.setdefault(item, len(order)) for item in rows.instruments], dtype=np.int64
-        )
         codes = np.asarray(rows.codes, dtype=np.int64)[positions]
+        # 차례는 거래가 있던 행에서 처음 나온 차례다(read_bars와 같게). 거래 없는 행만 있는 종목은 넣지 않는다.
+        mapping = np.full(len(rows.instruments), -1, dtype=np.int64)
+        unique, first_rows = np.unique(codes, return_index=True)
+        for code in unique[np.argsort(first_rows, kind="stable")].tolist():
+            mapping[code] = order.setdefault(rows.instruments[code], len(order))
         days = np.array(rows.days, dtype="datetime64[D]")
         start_codes = np.asarray(rows.start_codes, dtype=np.int64)[positions]
         chosen = rows.table.take(pa.array(positions, pa.int64()))

@@ -42,6 +42,7 @@ from roboframework.storage import (
     StorageError,
     check_adjusted_days,
 )
+from roboframework.storage.daily_bars import clear_read_cache
 
 _LOG = logging.getLogger(__name__)
 _MARKET = Market.KR
@@ -289,14 +290,18 @@ class DailyBarCollector:
             # 다른 API라 혼자 실패할 수 있다. 앞에 두면 나머지 단계를 막는다.
             self.collect_interest_rates,
         )
-        for step in steps:
-            try:
-                results.append(step())
-            except CollectionStopped as stop:
-                first_stop = first_stop or stop
-                is_kis_blocked = step != self.collect_raw and stop.record.kind in _SOURCE_WIDE
-                if is_kis_blocked or stop.record.kind == FailureKind.STORAGE:
-                    break
+        try:
+            for step in steps:
+                try:
+                    results.append(step())
+                except CollectionStopped as stop:
+                    first_stop = first_stop or stop
+                    is_kis_blocked = step != self.collect_raw and stop.record.kind in _SOURCE_WIDE
+                    if is_kis_blocked or stop.record.kind == FailureKind.STORAGE:
+                        break
+        finally:
+            # 늘 도는 서비스에 읽은 해가 남지 않게 일을 마칠 때 푼다(18.2).
+            clear_read_cache()
         if first_stop is not None:
             raise first_stop
         raw, index_days, kospi200_days, groups, adjusted, rate_days = results
@@ -377,6 +382,12 @@ class DailyBarCollector:
 
     def collect_provisional_raw(self) -> ProvisionalResult:
         """장이 끝난 뒤 가장 최근 거래일의 전종목 원주가를 한국투자증권에서 받아 임시로 쓴다."""
+        try:
+            return self._collect_provisional_raw()
+        finally:
+            clear_read_cache()
+
+    def _collect_provisional_raw(self) -> ProvisionalResult:
         guard = self._provisional_guard
         guard.start()
         last = self._last_settled_day()

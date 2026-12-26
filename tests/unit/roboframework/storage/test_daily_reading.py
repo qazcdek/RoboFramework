@@ -325,3 +325,42 @@ def test_partial_year_reads_see_a_replaced_file(tmp_path: Path) -> None:
     }
     daily_bars.clear_read_cache()
     assert store.read_bars(KR, day, day) == second
+
+
+def test_column_order_follows_the_first_traded_row(tmp_path: Path) -> None:
+    """@doc: knowledge/semantic/design/Data.md#183-열로-읽기"""
+    rng = random.Random(11)
+    early, late, halted = (
+        Instrument(market=KR, symbol=symbol, asset_class=AssetClass.STOCK)
+        for symbol in ("000001", "000002", "000003")
+    )
+    raw = RawDailyBarStore(tmp_path)
+    days = _weekdays(date(2020, 12, 28), date(2021, 1, 8))
+    for day in days:
+        # 000001은 앞 해에 정지만 있고 뒤 해에 거래한다. 000003은 내내 정지다.
+        stopped = [halted] if day.year == 2021 else [early, halted]
+        traded = [_bar(rng, item, day) for item in (early, late) if item not in stopped]
+        shares = {item: 1_000 for item in (early, late, halted)}
+        raw.replace_day(KR, day, traded, stopped, listed_shares=shares)
+    adjusted = AdjustedDailyBarStore(tmp_path)
+    adjusted.replace(
+        KR,
+        {
+            item: [
+                AdjustedDay(
+                    day=day,
+                    bar=None
+                    if item is halted or (item is early and day.year == 2020)
+                    else _bar(rng, item, day),
+                )
+                for day in days
+            ]
+            for item in (early, late, halted)
+        },
+    )
+    for store in (raw, adjusted):
+        bars = store.read_bars(KR, days[0], days[-1])
+        columns = store.read_bar_columns(KR, days[0], days[-1])
+        assert list(bars) == [late, early]
+        assert columns.instruments == (late, early)
+        assert repr(columns.bars()) == repr(bars)

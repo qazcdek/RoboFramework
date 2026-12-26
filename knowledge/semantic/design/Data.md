@@ -29,6 +29,7 @@ src/roboframework/
 │   ├── backfill.py        # 2016년부터 채우기의 폐지 종목 목록, 표시, 진행
 │   ├── backfill_check.py  # 채운 폴더를 합치기 전에 읽기만 하며 점검(16.13)
 │   ├── dividends.py       # 배당의 판들과 채우기의 진행(17절)
+│   ├── flows.py           # 투자자별 매매, 공매도, 신용 잔고, 대차 거래의 판들과 받은 기간(19절)
 │   ├── read_benchmark.py  # 일봉 읽기의 시간과 메모리를 지어낸 자료로 잼(18절)
 │   ├── theme_taxonomy.py  # 테마 분류표 읽기와 검사
 │   ├── theme_membership.py # 테마별 종목과 겹치는 정도 계산
@@ -48,6 +49,7 @@ src/roboframework/
     ├── backfill.py        # 2016년부터 채우기와 그 명령
     ├── delisted_import.py # 내려받은 상장폐지 목록 읽기(16.5.1)
     ├── dividends.py       # 배당 채우기와 하루 갱신, 락 구분 견주기(17절)
+    ├── flows.py           # 시세 밖의 자료 넷의 채우기, 날마다의 수집, 명령(19절)
     └── etf_components.py  # ETF 구성 수집기
 ```
 
@@ -81,6 +83,7 @@ src/roboframework/
 | 수정주가의 진행 | `marketdata/daily_adjusted_progress/<시장>/progress.json` |
 | 2016년부터 채우기의 표시와 진행 | `marketdata/backfill/<시장>/status.json`, `progress.json`([16.6](#166-표시와-진행)) |
 | 배당의 판들과 채우기의 진행 | `marketdata/dividend/<시장>/dividends.parquet`, `progress.json`([17.1](#171-폴더와-파일)) |
+| 시세 밖의 자료 넷의 판들과 받은 기간 | `marketdata/flow/<시장>/<자료>/<연도>/<코드 앞 두 글자>.parquet`, `marketdata/flow/<시장>/<자료>/progress.json`([19.1](#191-폴더와-파일)) |
 | 2016~2019년 폐지 종목 목록(사람이 넣음) | `marketdata/delisted/<시장>/delisted.csv`와 덮은 기간 `delisted.json`([16.5](#165-폐지-종목-목록)). 바꾸기 전의 것은 같은 폴더의 `delisted.<YYYYMMDDTHHMMSS>.csv`, `.json` |
 
 - `<시장>`은 `Market` 값(`KR`)이고, 날짜는 시장 시간대의 날짜다. 분봉은 하루치 전종목이, 일봉은 한 해치 전종목이 파일 하나다.
@@ -410,7 +413,7 @@ src/roboframework/
 
 - [StopRecord](../../../src/roboframework/storage/collection_state.py#StopRecord): 멈춤 하나. `collector`(수집 단계), `kind`(에러 종류의 글자), `code`, `day`, `symbol`(멈춘 날과 종목. 해당이 없으면 `None`), `action`(사용자가 할 일), `stopped_at`, `resume_at`(다시 시작할 수 있는 시각. 사용자가 먼저 고쳐야 하면 `None`), `resolved_at`(풀린 시각. 아직이면 `None`). `is_open`은 풀리지 않았으면 참이다.
 - [StopLog](../../../src/roboframework/storage/collection_state.py#StopLog)`(data_dir)`: 수집 단계마다 마지막 멈춤 하나를 JSON 파일에 둔다. `read(market, collector) -> StopRecord | None`, `read_all(market) -> tuple[StopRecord, ...]`, `write(market, record) -> None`. 시각은 UTC로 저장한다.
-- 수집 단계의 이름: `minute_bars`, `daily_raw`, `index_close`(KOSPI 종가), `kospi200_close`, `interest_rate`, `security_group`, `daily_adjusted`, `master_theme`, `master_sector`, `master_kospi`, `master_kosdaq`, `etf_component`.
+- 수집 단계의 이름: `minute_bars`, `daily_raw`, `index_close`(KOSPI 종가), `kospi200_close`, `interest_rate`, `security_group`, `daily_adjusted`, `master_theme`, `master_sector`, `master_kospi`, `master_kosdaq`, `etf_component`, `dividend`(17절), `flow_investor`, `flow_short_sale`, `flow_credit`, `flow_loan`(19절).
 - 다음 실행이 멈춘 곳(같은 날과 종목)을 성공하거나 끝까지 마치면 `resolved_at`을 적는다. 기록은 지우지 않는다. `STORAGE`는 끝까지 마쳤을 때만 푼다. 읽기가 된다고 쓰기도 되는 것은 아니기 때문이다.
 - 멈춤 기록이 깨졌으면 `STORAGE`로 한 번 멈추면서 새 기록으로 바꿔 쓴다. 시세가 아니라 상태라서 잃어도 되고, 깨진 채로 두면 수집이 계속 막힌다.
 - 멈춤 기록을 쓰지 못해도(디스크가 가득 찼을 때) 로그와 알림과 예외는 그대로 나간다.
@@ -642,9 +645,11 @@ src/roboframework/
 | [test_backfill_collector](../../../tests/unit/roboframework/collector/test_backfill_collector.py) | 16절: 지수만 채우기(원주가 없는 폴더), 지수의 빈 창을 받음으로 적지 않고 멈춤, 짧은 휴장과 금리의 빈 창은 정상, 두 지수의 다른 날 알림, 키가 없으면 키 이름만 담은 JSON과 2, 받는 사이의 `replace`를 잠금 안에서 알아챔, 짧은 마지막 지수 창 넓히기, 원주가·수정주가 기록의 종류 검사, 사본에서 합치기(2020년 파일을 그대로 둠, 기준이 다른 종목의 수정주가는 옮기지 않음, 빠진 지수 날만, 다시 돌려도 같음), 2020년부터의 자료를 그대로 둠, 창마다 이어 받기, 도는 때가 끝나면 멈추고 잇기, 종목의 원주가·수정주가 채우기와 빈 상장주식수, 겹친 날이 다르면 수정주가를 쓰지 않음, 폐지 목록 없음의 표시와 목록이 있을 때 지우기, 부분 목록이나 손으로 쓴 목록으로는 지우지 않음, 지워진 수정주가 다시 받기, 일봉 수집기가 앞쪽 자료를 보지 않음, 명령의 종료 코드, 사본에서 합치기(16.12): 바꿔치기 쓰기마다 끊어도 폐지 종목 없이 "다 있음"인 때가 없음(처음과 이미 "다 있음"인 폴더에 다시), 폐지 목록을 옮겨 그 뒤 `stocks`가 표시를 되돌리지 않음 |
 | [test_daily_reading](../../../tests/unit/roboframework/storage/test_daily_reading.py) | 18.2~18.4절: 빠르게 한 읽기와 열로 읽기가 옛 읽기와 `repr`까지 같음(무작위 12벌), 그날까지 읽으면 뒤를 보지 않음, 틀린 줄은 같이 `StorageError`, 쓰는 중의 읽기, 해의 일부를 읽은 뒤 바뀐 파일 |
 | [test_read_benchmark](../../../tests/unit/roboframework/storage/test_read_benchmark.py) | 18.1절: 비어 있지 않은 폴더를 거절하고 건드리지 않음, 작은 자료로 세 단계가 돌고 두 시작 단계의 수가 같음 |
+| [test_flows](../../../tests/unit/roboframework/storage/test_flows.py) | 19.1~19.5절: 자료마다의 열, 행과 받은 것의 검사, 같은 값은 마지막으로 받은 시각만 늦춤, 바뀐 값은 앞 판을 남기고 그때 알던 값을 읽음, 한 번에 적은 것은 받은 시각 차례로 접음, 옛 소식은 적지 않음, 시계가 뒤로 가면 아무것도 쓰지 않음, 빈값과 0, 연도와 코드 앞 두 글자로 나눈 파일과 건드린 파일만 다시 씀, 거름과 열 고르기, 깨진 파일, 받은 기간과 모으기 시작한 날 |
 | [test_etf_collector](../../../tests/unit/roboframework/collector/test_etf_collector.py) | 12.3절: 하루 한 번 모두 받기, 이어 받기, 이상한 응답과 서버 오류 하나, 형식 변경, 자정, 깨진 기록, 줄어든 목록 |
 | [storage/test_dividends](../../../tests/unit/roboframework/storage/test_dividends.py) | 17.2~17.4, 17.6절: 쓰고 읽기, 같은 값은 받은 시각만 늦춤, 바뀐 값은 앞의 판을 남기고 `as_of`로 그때의 값, 금액 0은 180일이 지나 다시 받은 뒤에만 '없음'이고 그 전에는 다시 받을 목록, `as_of`로 읽은 상태가 나중의 받기로 바뀌지 않음(`settled_at`), 지금 처음 받은 옛 배당은 바로 '없음', 주식배당만·단주대금·금액 없이 현금배당률만 있는 줄은 정해진 배당, 사라진 열쇠의 판과 다시 나타남, 빈 답은 아무것도 바꾸지 않음, 다시 적어도 같음, 받은 것과 행의 검사, 깨진 파일, 진행의 쓰고 읽기, 휴장일 기준일의 배당락일, `roboframework.storage`가 다시 내보내지 않고 백테스트·실험·특성·모델을 가져와도 이 모듈이 올라오지 않음 |
 | [collector/test_dividend_collector](../../../tests/unit/roboframework/collector/test_dividend_collector.py) | 17.5, 17.6, 17.8절: 원주가와 폐지 목록의 종목, 종목마다 한 번 채우기와 실패한 종목만 다시 묻기와 다시 돌려도 같음, 멈춰도 받은 것은 남고 이어 받기, 하루 갱신은 가까운 기준일과 다시 받을 종목만 묻고 채우기의 진행을 바꾸지 않음, 빈 답, 같은 열쇠가 다른 값으로 두 번 온 종목만 실패, 락 구분과 견주기(맞음, 어긋남, 설명 없는 락), 명령의 종료 코드와 JSON, 연결 쪽의 `zero_or_undecided`·`amount_missing`과 리츠·주식배당만·빈 종류·`2우선` 줄이 저장 뒤에도 같은 뜻 |
+| [collector/test_flow_collector](../../../tests/unit/roboframework/collector/test_flow_collector.py) | 19.6~19.8절: 종목과 마지막 거래일, 창마다 한 번씩 받고 다시 돌리면 마지막 14일만 다시 물음, 늦게 오는 마지막 며칠의 줄을 다음 채우기와 하루 갱신이 받음(받은 기간은 마지막 날 − 14일까지), 폐지 종목에 마지막 거래일을 넘기고 그 뒤 줄이 없음, 시간 창 밖과 주말·휴장일의 수집 시각, 평일 06:30 뒤에는 부르지 않고 창이 끝나면 다음 실행이 이어 받음, 죽어도 적은 것은 남고 이어 받음, 한 종목의 실패가 나머지를 막지 않음, 날마다의 수집이 지난 14일을 다시 받고 바뀐 신용 값의 앞 값을 남기고 모으기 시작한 날을 한 번만 적음, 켜는 값이 없으면 부르지 않음, 어떤 실패도 밖으로 내지 않음, 연결의 줄을 바꾸는 것, 명령이 투자자별을 먼저 하고 종료 코드와 JSON |
 
 ## 11. 테마·업종 원본
 
@@ -1872,7 +1877,7 @@ uv run python -m roboframework.collector.backfill check --data-dir <진짜 폴�
 
 - **열 전체로 검사하고 열 단위로 바꾼다.** 연도 파일에서 거른 표를 한 번에 검사한다. 검사는 `Bar`와 `Instrument`가 줄마다 하던 것과 같다: 값 다섯(시고저종, 거래량) 가운데 일부만 빈 줄, 음수, 저가 ≤ 시가·종가 ≤ 고가, 봉이 시장 시간대의 0시에 시작함, 종목 코드와 자산 종류. 어기면 전처럼 그 파일 경로를 담은 `StorageError`다. 종목은 (코드, 자산 종류)마다, 시각은 서로 다른 값마다 한 번씩만 바꾼다. 봉은 검사를 마친 값으로 `Bar`의 검사를 건너뛰어 만든다. 값은 전과 같은 `Decimal`(지수 −4), 같은 시간대의 시각이다. `Bar`에 검사가 더해지면 이 열 검사에도 더해야 한다.
 - **필요한 것만 만든다.** `read_untraded`, `read_listed_shares`는 봉을 만들지 않고 검사만 한다. `read_days`와 수정주가의 `update_matching`은 락 구분과 분할 비율 열만 더 바꾼다.
-- **해의 일부를 읽을 때 푼 해를 둔다.** 날짜 범위가 한 해를 다 덮지 않으면(달마다의 상장주식수, 날마다의 읽기) 그 해 파일을 거르지 않고 풀어 폴더(원주가, 수정주가)마다 마지막 하나를 두고, 걸러 쓴다. 파일의 inode, 크기, 수정 시각이 바뀌면(바꿔치기 쓰기는 늘 inode를 바꾼다) 다시 푼다. 푸는 사이에 바뀌었으면 두지 않는다. 새 해를 풀기 전에, 그리고 한 해를 다 덮는 읽기를 할 때 그 폴더의 것을 놓으므로, 한 폴더에서 두 해를 함께 들고 있지 않는다. 한 해는 약 65MB다. [clear_read_cache](../../../src/roboframework/storage/daily_bars.py#clear_read_cache)`()`가 모두 놓는다.
+- **해의 일부를 읽을 때 푼 해를 둔다.** 날짜 범위가 한 해를 다 덮지 않으면(달마다의 상장주식수, 날마다의 읽기) 그 해 파일을 거르지 않고 풀어 폴더(원주가, 수정주가)마다 마지막 하나를 두고, 걸러 쓴다. 파일의 inode, 크기, 수정 시각이 바뀌면(바꿔치기 쓰기는 늘 inode를 바꾼다) 다시 푼다. 푸는 사이에 바뀌었으면 두지 않는다. 새 해를 풀기 전에, 그리고 한 해를 다 덮는 읽기를 할 때 그 폴더의 것을 놓으므로, 한 폴더에서 두 해를 함께 들고 있지 않는다. 한 해는 약 65MB다. [clear_read_cache](../../../src/roboframework/storage/daily_bars.py#clear_read_cache)`()`가 모두 놓는다. 늘 도는 서비스에 푼 해가 남지 않게, 일봉 수집기의 `collect()`와 `collect_provisional_raw()`가 일을 마칠 때(멈춰도) 이것을 부른다.
 - 저장된 파일의 모양, 옛 파일의 읽기, 쓰기는 바꾸지 않았다. 도는 수집 서비스가 같은 폴더를 써도 된다.
 - Rust는 쓰지 않았다. 남은 시간의 대부분이 파이썬 `Bar`와 `Decimal`을 만드는 몫이라, 열로 읽기(18.3)를 쓰는 것이 더 크다.
 
@@ -1880,14 +1885,14 @@ uv run python -m roboframework.collector.backfill check --data-dir <진짜 폴�
 
 백테스트는 받은 `Bar`에서 날짜, 시고저종, 거래량만 자기 배열로 옮기고 버린다. 그래서 봉을 만들지 않고 열 그대로 주는 읽기를 둔다. 이것을 쓰게 바꾸는 것은 backtest의 일이다.
 
-- [BarColumns](../../../src/roboframework/storage/daily_bars.py#BarColumns): 거래가 있던 줄만, `read_bars`가 주는 차례(종목은 처음 나온 차례, 한 종목 안은 날짜 차례)로 든다.
+- [BarColumns](../../../src/roboframework/storage/daily_bars.py#BarColumns): 거래가 있던 줄만, `read_bars`가 주는 차례(종목은 거래가 있던 줄에서 처음 나온 차례, 한 종목 안은 날짜 차례)로 든다. 기간의 앞 해에 거래정지 줄만 있던 종목도 거래가 처음 있던 해의 차례에 들고, 거래정지 줄만 있는 종목은 `instruments`에 없다(`read_bars`에 없는 것과 같다).
   - `instruments: tuple[Instrument, ...]`, `instrument`(numpy int32, `instruments`의 번호), `day`(numpy `datetime64[D]`, 시장 날짜), `open`, `high`, `low`, `close`(numpy int64, 가격 × [PRICE_SCALE](../../../src/roboframework/storage/daily_bars.py#PRICE_SCALE)(10,000). decimal(18, 4)의 정수 그대로라 값이 같다), `volume`(numpy int64).
   - `bars() -> dict[Instrument, tuple[Bar, ...]]`: `read_bars`와 비트까지 같은 봉. 옮기는 동안 견주는 데 쓴다.
 - 검사는 `read_bars`와 같다(18.2). 거래대금은 저장하지 않으므로 없다.
 
 ### 18.4 같은 값인지 보는 시험
 
-[test_daily_reading](../../../tests/unit/roboframework/storage/test_daily_reading.py)이 빠르게 하기 전의 읽기(줄마다 dict로 바꾸고 `Bar`를 검사하며 만들던 길)를 시험 안에 그대로 두고, 무작위 자료 12벌로 다섯 읽기와 열로 읽기의 결과가 `repr`까지 같은지 본다. 자료에는 거래정지(빈 봉), 상장과 폐지, 2020년 앞의 빈 상장주식수, 수정주가의 락 구분·분할 비율과 다시 받은 판(`replace` 두 번)이 있고, 종목을 주지 않음·빈 목록·일부·없는 종목, 빈 날, 해의 경계, 자료가 없는 기간을 읽는다. 그 밖에 어느 날까지 읽으면 그 뒤를 보지 않음, 틀린 줄(저가가 높음, 음수, 일부만 빔, 0시가 아님, 모르는 자산 종류)은 두 길 모두 `StorageError`, 쓰는 중에 읽으면 옛 판이나 새 판 하나만 보거나 다시 읽으라는 `StorageError`, 해의 일부를 읽은 뒤 파일이 바뀌면 새 값을 읽음을 본다. 일봉 저장소에는 `as_of`가 없고, 그날까지 알던 것만 읽는 것은 끝날을 그날로 주는 것이다.
+[test_daily_reading](../../../tests/unit/roboframework/storage/test_daily_reading.py)이 빠르게 하기 전의 읽기(줄마다 dict로 바꾸고 `Bar`를 검사하며 만들던 길)를 시험 안에 그대로 두고, 무작위 자료 12벌로 다섯 읽기와 열로 읽기의 결과가 `repr`까지 같은지 본다. 자료에는 거래정지(빈 봉), 상장과 폐지, 2020년 앞의 빈 상장주식수, 수정주가의 락 구분·분할 비율과 다시 받은 판(`replace` 두 번)이 있고, 종목을 주지 않음·빈 목록·일부·없는 종목, 빈 날, 해의 경계, 자료가 없는 기간을 읽는다. 그 밖에 어느 날까지 읽으면 그 뒤를 보지 않음, 틀린 줄(저가가 높음, 음수, 일부만 빔, 0시가 아님, 모르는 자산 종류)은 두 길 모두 `StorageError`, 쓰는 중에 읽으면 옛 판이나 새 판 하나만 보거나 다시 읽으라는 `StorageError`, 해의 일부를 읽은 뒤 파일이 바뀌면 새 값을 읽음, 앞 해에 거래정지 줄만 있던 종목의 차례가 열로 읽기와 `read_bars`에서 같음을 본다. 일봉 저장소에는 `as_of`가 없고, 그날까지 알던 것만 읽는 것은 끝날을 그날로 주는 것이다.
 
 ### 18.5 잰 값
 
@@ -1901,3 +1906,136 @@ uv run python -m roboframework.collector.backfill check --data-dir <진짜 폴�
 
 - 시작할 때의 최고 메모리는 2020년 앞의 `read_bars`(4년치 봉을 한 번에)가 정한다. 열로 읽기의 32.6초 가운데 그 읽기가 약 8초, 달마다의 상장주식수가 약 4초다. 2020년 앞도 열로 읽으면 더 준다.
 - 실제 날마다의 173초는 저장소가 아니라 백테스트가 배열에서 `Bar`를 만드는 몫일 수 있다. 리드가 실제 자료로 다시 잰다.
+
+## 19. 시세 밖의 자료 넷
+
+투자자별 매매, 공매도, 신용 잔고, 대차 거래를 저장하고, 2016년부터 채우고, 날마다 더한다(M10-T3, S72). 받는 함수는 [외부 연결 설계 6.1.17](Connectors.md#6117-투자자별-매매-공매도-신용-잔고-대차-거래)의 넷이고, 이 절은 그 함수를 부르기만 한다. 저장소는 [roboframework.storage.flows](../../../src/roboframework/storage/flows.py)에, 채우기와 날마다의 수집은 [roboframework.collector.flows](../../../src/roboframework/collector/flows.py)에 있다. 판과 받은 시각의 규칙은 배당([17절](#17-배당-자료))을 다시 쓴다. 식이 이 자료를 어떻게 늦추고 맞춰 쓰는지는 특성 설계(Features.md 11절)와 backtest의 일이고, 이 절은 그 읽기에 필요한 열과 받은 시각을 남긴다. `roboframework.storage`는 이 절의 심볼을 다시 내보내지 않는다(이름으로 가져온다).
+
+### 19.1 폴더와 파일
+
+| 파일 | 경로(데이터 폴더 기준) |
+| --- | --- |
+| 판들 | `marketdata/flow/<시장>/<자료>/<연도>/<코드 앞 두 글자>.parquet` |
+| 받은 기간과 모으기 시작한 날 | `marketdata/flow/<시장>/<자료>/progress.json` |
+| 멈춤과 실패 기록 | 8.3, 8.6의 파일. 수집 단계 이름은 `flow_investor`, `flow_short_sale`, `flow_credit`, `flow_loan` |
+
+- `<자료>`는 [FlowDataset](../../../src/roboframework/storage/flows.py#FlowDataset)의 값 `investor`, `short_sale`, `credit`, `loan`이다. 자료마다 폴더와 잠금([1절](#1-원칙)의 `write_lock`)이 따로라 자료끼리 서로 기다리지 않는다.
+- **나눔.** 연도는 기준일(신용은 매매일)의 해다. 종목 코드의 앞 두 글자(예: `005930`은 `00`)로 한 해를 다시 나눈다. 채우기는 종목 코드 차례로 돌므로 한 번에 적는 묶음(50종목)이 건드리는 파일은 앞 두 글자 하나나 둘의 해마다 하나뿐이고, 날마다의 수집은 그해의 파일만 건드린다. 종목 하나를 적으려고 자료 전체나 한 해 전체를 다시 쓰지 않는다(19.9).
+- 파일 안의 줄은 `symbol`, `day`, `received_at` 차례다. 쓸 때는 그 파일을 잠금 안에서 바꿔치기로 다시 쓴다. 적을 파일을 모두 맞춰 본 뒤에 쓰므로, 받을 수 없는 값이 하나라도 있으면 아무 파일도 쓰지 않는다.
+
+### 19.2 열
+
+모든 자료에 같은 열:
+
+| 열 | 타입 | 빈 값 | 뜻 |
+| --- | --- | --- | --- |
+| `symbol` | string | 없음 | 종목 코드 |
+| `day` | date32 | 없음 | 기준일. 신용은 매매일(`deal_date`) |
+| `known_on` | date32 | 없음 | 이날 장 마감 뒤에 알 수 있다. 연결의 `known_after_close_of`다. 투자자별, 공매도, 대차는 `day`와 같고, 신용은 결제일(`stlm_date`, 매매일의 두 거래일 뒤)이다 |
+| 값 열 | int64(신용의 잔고율은 decimal(28, 8)) | 공급원이 빈칸 | 아래 표 |
+| `received_at` | timestamp(us, UTC) | 없음 | 이 판을 처음 받은 시각 |
+| `confirmed_at` | timestamp(us, UTC) | 없음 | 이 판과 같은 값을 마지막으로 받은 시각 |
+
+값 열([flow_value_names](../../../src/roboframework/storage/flows.py#flow_value_names)`(dataset)`, 파일의 열은 [flow_schema](../../../src/roboframework/storage/flows.py#flow_schema)`(dataset)`). 수량은 넷 모두 그날의 원래 수량(주)이다. 연결이 넘기지 않는 거래량, 종가, 공매도 비중은 저장하지 않는다.
+
+| 자료 | 값 열 | 단위 |
+| --- | --- | --- |
+| `investor` | 투자자([INVESTOR_GROUPS](../../../src/roboframework/storage/flows.py#INVESTOR_GROUPS) 14: `foreign`, `foreign_registered`, `foreign_other`, `individual`, `institution`, `securities`, `trust`, `private_fund`, `bank`, `insurance`, `merchant_bank`, `pension`, `other_corporation`, `other_organization`)마다 `<투자자>_buy_qty`, `_sell_qty`, `_net_qty`, `_buy_value_mil`, `_sell_value_mil`, `_net_value_mil`. 모두 84열 | 주, 백만 원 |
+| `short_sale` | `quantity`, `value_krw` | 주, 원 |
+| `credit` | `loan_`(융자)와 `lending_`(대주)마다 `new_qty`, `repaid_qty`, `balance_qty`, `new_amount_10k`, `repaid_amount_10k`, `balance_amount_10k`, `balance_rate_percent`. 모두 14열 | 주, 만 원, % |
+| `loan` | `new_qty`, `repaid_qty`, `balance_qty`, `balance_value_mil` | 주, 백만 원 |
+
+- 투자자의 이름은 연결의 `KisInvestor` 값과 같다. 연결이 주는 칸을 모두 남긴다. 특성 설계가 쓰는 열이 그 가운데 일부여도, 나중에 다른 열을 쓰려고 다시 받지 않게 하기 위해서다.
+- [FlowRow](../../../src/roboframework/storage/flows.py#FlowRow): 받은 줄 하나(`dataset`, `symbol`, `day`, `known_on`, `values`). `values`는 그 자료의 값 열을 모두, 더도 덜도 없이 가진 사전이다. 정수 칸은 `int`나 `None`(bool은 안 됨, int64에 들어가야 함), 잔고율은 `Decimal`이나 `None`(소수 8자리까지)이다. 순매수처럼 음수가 오는 칸이 있으므로 부호는 막지 않는다. `known_on`이 `day`보다 이르면 `ValueError`다. 수집기가 연결의 줄을 [flow_row](../../../src/roboframework/collector/flows.py#flow_row)`(dataset, item)`로 바꿔 넘긴다.
+
+### 19.3 판과 받은 시각
+
+(종목, `day`)가 열쇠다. 배당의 17.2, 17.3과 같이 값이 바뀌면 앞의 판을 지우지 않고 새 판을 더한다. 그래서 바뀐 값의 앞 값이 남고, 어느 시각에 알던 값을 되짚을 수 있다.
+
+- 같은 값(`known_on`과 값 열이 모두 같음)을 다시 받으면 판을 더하지 않고 마지막 판의 `confirmed_at`만 늦춘다. 날마다 같은 날을 다시 받아도 줄이 늘지 않는다. 빈값에서 0으로, 0에서 빈값으로 바뀐 것도 바뀐 값이다.
+- 다른 값을 마지막 판의 `confirmed_at`보다 늦게 받으면 새 판이다. 값이 앞 판으로 되돌아가도 새 판이다.
+- **옛 소식.** 다른 값의 받은 시각이 마지막 판의 `received_at`보다 이르면, 그 뒤에 받은 판이 이미 있다는 뜻이다(채우기가 받아 두었다가 적기 전에 날마다의 수집이 더 새 값을 적은 때). 이 값은 적지 않고 `stale`로 센다. 앞 시각의 지식을 뒤늦게 바꾸지 않기 위해서다.
+- **시계가 뒤로 감.** 다른 값의 받은 시각이 마지막 판의 `received_at`부터 `confirmed_at` 사이면 `ValueError`이고 그 `record` 호출 전체가 아무것도 쓰지 않는다. 수집기에서는 8.1의 `MALFORMED`로 그 자료의 실행이 멈춘다(17.4와 같다). 시계를 고친 뒤 다시 돌린다.
+- 한 번의 `record`에 같은 열쇠가 여러 번 있으면 받은 시각 차례로 접는다.
+- [FlowRecordResult](../../../src/roboframework/storage/flows.py#FlowRecordResult): `added`(새 판), `confirmed`(시각만 늦춤), `stale`(옛 소식), `files`(다시 쓴 파일 수).
+- **그때 알던 값.** `as_of`를 주어 읽으면 그 시각까지 받은 판 가운데 마지막 것을 쓴다(17.3과 같다). `confirmed_at`은 그 자리에서 늦춰지므로 `as_of`에 쓰지 않는다. 2016년부터 채운 값은 받은 시각이 채운 날이라 그 앞의 `as_of`로는 보이지 않는다. 백테스트가 지난 날의 값을 쓸 때는 `as_of` 대신 `known_on`으로 늦춰 쓰고, 그 값이 나중에 받은 것이라는 것은 아래 모으기 시작한 날로 가린다(특성 설계의 몫).
+
+### 19.4 저장소
+
+[FlowStore](../../../src/roboframework/storage/flows.py#FlowStore)`(data_dir)`.
+
+- `record(market, dataset, fetches: Iterable[FlowFetch]) -> FlowRecordResult`: 받은 것들을 한 번에 적는다(19.3). [FlowFetch](../../../src/roboframework/storage/flows.py#FlowFetch)는 종목 하나의 기간을 물은 것으로 `dataset`, `symbol`, `start`, `end`(양 끝 포함), `rows`, `received_at`이다. 자료나 종목이 다른 줄, 기간 밖의 날, 같은 날이 다른 값으로 두 번 있으면 쓰기 전에 `ValueError`다(같은 값이면 한 번으로 본다).
+  - 파일마다 그 파일에 적을 줄의 종목과 날 범위에 드는 줄만 파이썬 값으로 바꿔 마지막 판과 견준다. 시각만 늦춘 판은 그 행의 `confirmed_at`만 바꾸고, 새 판은 뒤에 붙인 뒤 정렬한다.
+- `read_table(market, dataset, start=None, end=None, *, symbols=None, as_of=None, columns=None) -> pyarrow.Table`: (종목, `day`)마다 그 시각까지 받은 마지막 판 하나를 종목, 날 차례로. `day`가 `start`~`end`인 것만(주지 않으면 끝이 없음). `columns`를 주면 `symbol`, `day`, `known_on`, 고른 값 열, `received_at`, `confirmed_at`만 읽는다. 모르는 열은 `ValueError`다. 백테스트가 종목 묶음으로 읽는 것에 맞춰, 종목을 주면 그 앞 두 글자의 파일만 연다. 표가 없으면 열만 있는 빈 표다.
+- `history(market, dataset, symbol) -> pyarrow.Table`: 한 종목의 모든 판을 날, 받은 시각 차례로. 바뀐 값의 앞 값은 여기서 본다.
+- 깨진 파일과 열이 다른 파일은 `StorageError`다. 덮어쓰지 않는다.
+
+### 19.5 없음과 0
+
+- **값의 빈칸과 0.** 공급원의 빈칸은 빈 값(`None`)으로 두고 0으로 바꾸지 않는다. 0은 0이다. 공매도 금지 구간의 0도 받은 그대로 둔다(뜻은 쓰는 쪽이 정한다).
+- **줄이 없는 날.** 휴장일과 자료가 없는 날에는 줄을 만들지 않는다. 그 날이 '물었는데 없었다'인지 '아직 묻지 않았다'인지는 받은 기간으로 가린다. 받은 기간 안에 줄이 없으면 공급원에 그날의 줄이 없다는 뜻(없음)이고, 받은 기간 밖이면 모른다.
+  - [FlowProgressLog](../../../src/roboframework/storage/flows.py#FlowProgressLog)`(data_dir)`: `read(market, dataset) -> FlowProgress`, `add(market, dataset, ranges: Mapping[str, Sequence[(첫날, 끝날)]], fetched_at)`(종목마다 받은 기간을 더함), `start_daily(market, dataset, day) -> date`(19.7). 파일은 `{"version": 1, "daily_since": "YYYY-MM-DD" | null, "symbols": {"005930": {"ranges": [["2016-01-04", "2026-12-24"]], "fetched_at": …}}}`다.
+  - [FlowProgress](../../../src/roboframework/storage/flows.py#FlowProgress): `daily_since`, `symbols`, `coverage(symbol) -> FlowCoverage | None`.
+  - [FlowCoverage](../../../src/roboframework/storage/flows.py#FlowCoverage): `ranges`(양 끝 포함, 날짜 차례, 겹치거나 붙지 않음), `fetched_at`(마지막으로 받은 시각). `covers(day)`, `gaps(start, end)`(아직 받지 않은 기간들), `with_range(첫날, 끝날, 시각)`. [merge_ranges](../../../src/roboframework/storage/flows.py#merge_ranges)`(ranges)`가 붙거나 겹치는 기간을 합친다.
+  - 기간은 저장소에 적은 뒤에 더한다. 그래서 사이에 죽어도 적지 않은 기간을 받았다고 남기지 않는다.
+  - **마지막 14일은 모름.** 받은 기간은 원주가의 마지막 날 − [RECHECK_DAYS](../../../src/roboframework/collector/flows.py#RECHECK_DAYS)(14일)까지만 적는다(채우기와 하루 갱신 모두). 그 뒤의 날은 받았어도 줄이 늦게 올 수 있어(신용은 결제일 뒤, 대차는 늦은 고침) 받은 기간에 넣지 않고, 다음 채우기와 하루 갱신이 늘 다시 묻는다. 그래서 마지막 14일에 줄이 없으면 '없음'이 아니라 '모름'이다. 그 앞에서 끝난 폐지 종목은 마지막 거래일까지 모두 적는다.
+  - 빈 답(그 기간에 줄이 하나도 없음)도 받은 기간이 된다. 스팩처럼 신용과 대차의 줄이 없는 종목은 정상이기 때문이다. 공급원이 잘못 빈 답을 주면 그 기간이 '없음'으로 읽힌다.
+- **폐지 뒤의 가짜 줄.** 연결은 폐지 뒤의 날에도 거래량 0과 마지막 종가의 줄이나 날짜가 빈 줄을 준다. 연결이 날짜가 빈 줄을 버리고, `last_trading_day`보다 늦은 줄을 버린다(Connectors 6.1.17). 수집기는 종목마다 마지막 거래일을 넘기고(19.6), 묻는 끝도 그날로 줄이며, 받은 줄 가운데 그날보다 늦은 것이 있으면 한 번 더 버리고 `dropped`로 센다. 그래서 가짜 줄은 저장되지 않는다. 상장 기간 안의 거래 정지로 0인 날은 받은 그대로 둔다.
+
+### 19.6 채우기
+
+[FlowCollector](../../../src/roboframework/collector/flows.py#FlowCollector)`(*, data_dir, clock=None, sleep=None, on_stop=None, flush_every=50, market=Market.KR)`. 공급원은 [FlowSource](../../../src/roboframework/collector/flows.py#FlowSource)(연결의 네 함수)다. 실패는 8절의 `FailureGuard`로 처리하고 수집 단계는 자료마다 따로다(19.1). 그래서 한 자료가 멈춰도 다른 자료의 멈춤 기록과 차례는 그대로다.
+
+- **종목.** [flow_targets](../../../src/roboframework/collector/flows.py#flow_targets)`(data_dir, market, first_day=FLOW_FIRST_DAY) -> (종목들, 원주가의 마지막 날, 폐지 종목이 빠졌을 수 있는지)`. 원주가에 한 번이라도 있던 종목과 폐지 목록(16.5)의 `first_day` 뒤 폐지 종목을 합쳐 종목 코드 차례로 돌려준다. [FlowTarget](../../../src/roboframework/collector/flows.py#FlowTarget)은 `instrument`, `first_day`(묻기 시작할 날), `last_trading_day`다.
+  - 묻기 시작할 날: 원주가의 첫날에 이미 있던 종목은 그 앞에도 있었을 수 있으므로 `first_day`, 그 뒤에 처음 나온 종목은 그날(새 상장)이다. 상장 전의 빈 창을 부르지 않는다.
+  - 마지막 거래일: 원주가의 끝이 원주가 전체의 마지막 날이면 상장 중(`None`), 아니면 그 종목의 끝(`listed_ranges`의 끝)이다. 원주가에 없는 2016~2019년 폐지 종목은 폐지일의 앞날이다.
+- **채우기** `backfill(source, dataset, *, window=None, first_day=FLOW_FIRST_DAY) -> FlowResult`: 자료 하나를 [FLOW_FIRST_DAY](../../../src/roboframework/storage/flows.py#FLOW_FIRST_DAY)(2016-01-04)부터 원주가의 마지막 날(폐지 종목은 마지막 거래일)까지, 받은 기간(19.5)에 없는 기간만 [FLOW_WINDOW_DAYS](../../../src/roboframework/collector/flows.py#FLOW_WINDOW_DAYS)(730일)의 창으로 나눠 오랜 창부터 받는다. 창마다 따로 `FailureGuard.call`로 부르므로(8.7) 초당 한도 거부 하나에 그 창만 다시 부른다. 2년 창은 투자자별·신용이 약 17번, 공매도·대차가 약 5번이라 한 번에 오는 줄(30, 100)과 잘 맞는다.
+  - 받은 것은 `flush_every` 종목마다, 그리고 멈추거나 죽을 때(`finally`) 한 번 더 적고, 받은 기간은 적은 뒤에 쓴다. 그래서 **언제 죽어도** 다음 실행은 받은 기간에 없는 창부터 잇는다. 적지 못한 묶음(많아야 50종목)만 다시 받는다.
+  - 종목 하나의 실패(`INSTRUMENT`)는 세고 그 종목의 남은 창을 건너뛰어 다음 종목으로 간다. 그 종목의 받지 못한 창은 받은 기간에 없으므로 다음 실행에서 8.6의 차례로 뒤에 다시 묻는다. `failed_so_far`는 멈춘 뒤에도 남는다.
+- **시간 창.** [FlowWindow](../../../src/roboframework/collector/flows.py#FlowWindow)`(start=time(23), end=time(6, 30), weekends=True, holidays=frozenset(), day_off_breaks=((11:50, 15:00),), holiday_breaks=((20:20, 23:00),))`: 한국 시각 `start`부터 다음 날 `end`까지, `weekends`면 토·일, `holidays`의 날이 도는 때다. 토·일과 휴장일에도 `day_off_breaks`(그날의 수집이 도는 11:50~15:00)는 비켜 가고, 평일 휴장일은 `holiday_breaks`(저녁 수집이 도는 20:20~23:00)도 비켜 간다. 평일 창의 끝 06:30은 아침 준비보다 앞이다. 쉬는 때는 `(앞 시각, 뒤 시각)`이어야 한다(`ValueError`). `allows(now)`. 창마다 부르기 전에 보고, 끝났으면 받은 것을 적고 `finished`가 거짓인 결과를 돌려준다. 처음부터 도는 때가 아니면 아무것도 부르지 않는다. 휴장일 목록은 이 코드가 모르므로 부르는 쪽(명령의 `--holiday`)이 준다.
+- **시세 수집과 한도를 나눔.** 같은 실전 앱키의 초당 한도(18건)를 나눠 쓴다. 채우기는 시간 창(평일 밤 23:00~06:30, 주말과 휴장일의 수집 시각 밖)에만 돌아, 장중 수집(8:30~15:40), 매매, 저녁 일봉과 임시 원주가, 주말·휴장일에 도는 수집(11:50~15:00, 평일 휴장일의 20:20~23:00)을 비켜 간다. 그 시각에 도는 한국투자증권 REST 수집이 없으므로 시세 수집을 늦추지 않는다.
+  - 수집이 늦어져 겹쳐도 두 쪽의 합이 초당 18건을 넘지 않게, 채우기의 기본 간격은 0.1초(많아야 초당 10건)다. 수집 쪽은 간격 0.06초에 응답을 기다리는 시간이 더해져 초당 약 6건이므로([16.11](#1611-호출-수-시간-디스크)의 어림) 합은 약 16건이다. 수집 쪽 간격의 상한(초당 16.7건)까지 더한 보장은 수집 서비스의 간격을 넓혀야 하며, 이것은 이 절 밖(infra)의 일이다. 토큰 파일은 16.10처럼 수집 서비스와 따로 둔다(같은 앱키라 6시간 안에는 같은 토큰이 온다, Connectors 6.1.3). 창을 낮으로 넓히면 이 보장이 없다.
+- **자료마다 따로.** `backfill`은 자료 하나만 돈다. 명령(19.8)은 [FLOW_ORDER](../../../src/roboframework/collector/flows.py#FLOW_ORDER)(투자자별, 공매도, 신용, 대차) 차례로 돌고, 앞 자료를 끝까지 마쳐야 다음 자료로 간다. 그래서 투자자별 매매를 먼저 채운다.
+- [FlowResult](../../../src/roboframework/collector/flows.py#FlowResult): `dataset`, `done`(적은 종목 수), `failed`, `finished`(창이 끝나 멈췄으면 거짓), `stopped`(멈춘 이유, 날마다의 수집에서만), `windows`(받은 창 수), `added`, `confirmed`, `stale`, `dropped`, `universe_partial`. `summary()`가 한 줄 JSON에 넣을 값이다.
+- **호출 수와 시간.** 종목 약 4,500개(주식, ETF, 폐지 종목)의 2016~2026년이면 투자자별·신용이 종목마다 약 90번, 공매도·대차가 약 27번, 모두 약 80만 번이다. 호출 간격 0.1초(초당 많아야 10건)면 약 22시간이라, 밤과 주말로 사흘 밤과 주말 하나쯤 걸린다. 투자자별만이면 약 40만 번, 약 11시간이다.
+
+### 19.7 날마다의 수집
+
+- **켜는 값.** 날마다의 수집에 더하는 것은 켜는 값이 있을 때만이다. 이름은 [FLOW_SETTING](../../../src/roboframework/collector/flows.py#FLOW_SETTING)(`ROBOFRAMEWORK_DAILY_FLOWS`)이고, [flow_datasets_setting](../../../src/roboframework/collector/flows.py#flow_datasets_setting)`(text) -> tuple[FlowDataset, ...]`이 글을 자료들로 바꾼다. 없음, 빈 글, `off`, `0`, `false`, `no`는 꺼짐(빈 튜플), `all`, `on`, `1`, `true`, `yes`는 넷 모두, `investor,credit`처럼 쉼표로 이은 이름은 그 자료들(차례는 `FLOW_ORDER`)이다. 모르는 이름은 `ValueError`다. 값을 읽어 넘기는 것은 수집 서비스의 몫이다.
+- **부르는 함수.** [run_daily_flows](../../../src/roboframework/collector/flows.py#run_daily_flows)`(*, data_dir, source, datasets, clock=None, sleep=None, on_stop=None) -> dict`. 수집 서비스가 시세 수집과 목표 만들기를 **마친 뒤에** 부른다. `datasets`가 비면 아무것도 부르지 않고 `{"enabled": []}`다. 공급원에 함수가 없거나, 어떤 예외(`CollectionStopped`, `StorageError`, 그 밖의 것)가 나도 밖으로 내지 않고 결과의 `error`(예외의 이름만)에 적는다. 그래서 이 자료의 실패가 시세 수집과 목표 만들기를 막지 않는다. 결과는 `{"enabled": [...], "results": {자료: summary}}`다.
+- **하루 갱신** `FlowCollector.update(source, datasets) -> list[FlowResult]`: 자료마다 원주가의 마지막 날에서 [RECHECK_DAYS](../../../src/roboframework/collector/flows.py#RECHECK_DAYS)(14일) 앞부터 마지막 날까지를 다시 받는다. 그 사이에 원주가에 있던 종목이 대상이고, 그 뒤에 끝난 종목은 끝난 날까지 마지막 거래일을 주어 묻는다. 자료 하나가 멈추면(`CollectionStopped`) 그 결과에 `stopped`를 적고 다음 자료로 간다.
+  - **늦게 정해지는 값.** 신용은 결제일(두 거래일 뒤)에야 알고, 대차도 늦게 고쳐질 수 있다. 날마다 지난 14일(약 10거래일)을 다시 받으므로 늦게 정해지거나 고쳐진 값은 며칠 뒤에 다시 받아 새 판이 되고(앞 값은 남음), 같으면 `confirmed_at`만 늦춘다. 한 번에 오는 줄(30, 100)이 14일보다 넓어 자료마다 종목 하나에 한 번이다. 약 2,700종목 × 넷이면 약 1만 1천 번, 0.06초 간격으로 약 12분이다.
+  - **모으기 시작한 날.** 자료마다 날마다의 수집이 처음 끝까지 돈 날(그때 받은 원주가의 마지막 날)을 `daily_since`에 한 번만 적고 다시 바꾸지 않는다. 그 앞의 값은 채우기가 나중에 받은 것이고, 그 뒤의 값은 그날 저녁에 받은 것이다. 특성 설계가 이 날로 두 구간을 가른다.
+- 수집 서비스(`services/**`)에 이 호출과 켜는 값을 잇는 것은 infra의 일이다. 지금 도는 서비스는 바꾸지 않았다.
+
+### 19.8 명령
+
+[main](../../../src/roboframework/collector/flows.py#main): `python -m roboframework.collector.flows <backfill|update> --data-dir <폴더> --token-path <파일> [--dataset investor …] [--call-interval 0.1] [--window 23:00-06:30] [--no-weekends] [--holiday YYYY-MM-DD …] [--first-day 2016-01-04]`.
+
+| 인자 | 기본 | 뜻 |
+| --- | --- | --- |
+| `backfill` / `update` | | 채우기(19.6) 또는 하루 갱신(19.7) |
+| `--dataset` | 넷 모두 | `investor`, `short_sale`, `credit`, `loan`, `all`. 여러 번 줄 수 있고, 준 차례와 상관없이 `FLOW_ORDER` 차례로 돈다 |
+| `--token-path` | 꼭 | 한국투자증권 토큰 파일. 실전 앱키를 비밀 값에서 이름으로 읽는 것은 16.10과 같다(시세 조회만) |
+| `--window`, `--no-weekends`, `--holiday` | `23:00-06:30`, 주말에 돎, 없음 | 채우기의 시간 창(19.6). 주말과 휴장일의 쉬는 때는 늘 비켜 간다 |
+| `--call-interval` | `0.1` | 호출 사이 초(19.6의 한도 나눔) |
+| `--first-day` | `2016-01-04` | 채우기의 첫날 |
+
+- 자료마다의 결과를 한 줄 JSON으로 낸다(`{"investor": summary, …}`). 멈추면 그 자료는 `{"stopped": 이유, "failed": 그때까지 실패한 종목}`이다.
+- 종료 코드: 0 끝까지 마침, 3 시간 창이 끝나 멈춤(다시 실행하면 잇는다), 1 멈춤이나 실패한 종목이 있음, 2 앱키가 없음(`{"missing_key": 이름}`)이나 공급원에 그 자료의 함수가 없음.
+
+### 19.9 크기와 쓰기 속도
+
+지어낸 투자자별 자료(한 파일 300종목 × 248일 = 7만 4천 줄, 값을 무작위로 지어 실제보다 덜 줄어듦)로 잰 값이다.
+
+| 자료 | 한 줄 | 줄 수(어림) | 크기(어림) |
+| --- | --- | --- | --- |
+| 투자자별(84열) | 약 220바이트 | 약 4,500종목 × 평균 2,000일 = 900만 | 약 2GB |
+| 신용(14열) | 약 40바이트 | 약 900만 | 약 0.4GB |
+| 대차(4열) | 약 25바이트 | 약 900만 | 약 0.2GB |
+| 공매도(2열) | 약 15바이트 | 약 900만 | 약 0.1GB |
+
+- 한 파일(코드 앞 두 글자의 한 해)은 투자자별이 수 MB에서 수십 MB다. 7만 4천 줄의 파일 하나에 50종목을 더해 다시 쓰는 데 약 0.4초, 그 파일을 읽는 데 약 0.06초였다.
+- 채우기의 한 묶음(50종목, 약 5분의 호출)은 해마다 파일 한둘, 모두 열몇 개를 다시 써 몇 초다. 호출 시간의 몇 %다.
+- 날마다의 수집은 자료마다 그해의 파일(앞 두 글자 수만큼, 수십 개)을 다시 쓴다. 투자자별의 한 해는 약 250MB라 몇 초다. 바뀐 판이 없으면(같은 값만 받음) `confirmed_at`만 바꿔도 그 파일은 다시 쓴다.
+- 판이 쌓이는 것: 같은 값은 줄을 늘리지 않으므로 늘어나는 것은 실제로 고쳐진 값뿐이다.
