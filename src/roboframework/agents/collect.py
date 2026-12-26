@@ -338,7 +338,7 @@ class Feasibility:
 
 def feasibility(draft: CardDraft) -> Feasibility:
     """4.5의 표를 위에서부터: not_daily(intraday나 하루 안의 순서가 필요한 entry·exit), needs_data(우리에게 없는
-    자료), needs_operator(식이 문법이나 코드의 식 검사를 지나지 못함, 까닭은 check_formula의 문제 이름),
+    자료, 식에 시세 밖의 입력이 들면 까닭은 `external_input:<이름>`), needs_operator(식이 문법이나 코드의 식 검사를 지나지 못함, 까닭은 check_formula의 문제 이름),
     over_window(식의 창 + 예측 기간 > LIMIT_DAYS), 그 밖은 ready. sign은 맞춘 식이 적힌 식과 같은 쪽인지다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#143-할-수-있는지
@@ -352,6 +352,9 @@ def feasibility(draft: CardDraft) -> Feasibility:
     missing = tuple(kind for kind in draft.data_needed if kind in MISSING_DATA)
     if missing:
         return Feasibility(CardStatus.NEEDS_DATA, window, missing, canonical, sign)
+    if check.problem == "external_input":
+        return Feasibility(CardStatus.NEEDS_DATA, window, tuple(f"external_input:{name}" for name in check.external),
+                           canonical, sign)
     if check.problem is not None:
         return Feasibility(CardStatus.NEEDS_OPERATOR, window, (check.problem,), canonical, sign)
     horizon = draft.horizon_days or DEFAULT_HORIZON_DAYS
@@ -507,7 +510,7 @@ def known_from_screenings(folder: Path) -> KnownKeys:
                 feature = document["feature"]
                 if feature["name"] == "formula":
                     known.skeletons.setdefault(skeleton(feature["params"]["text"]), label)
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, RecursionError):
                 continue
     return known
 

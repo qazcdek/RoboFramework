@@ -38,7 +38,7 @@ _MIXED_MESSAGE = "mixes prices, volumes and plain numbers"
 
 # 문제의 이름(카드의 feasibility.reasons에 적고, 다시 물을 때 고정한 글로 바꾼다).
 # @doc: knowledge/semantic/design/EngineAgents.md#143-할-수-있는지
-PROBLEMS = ("formula_grammar", "formula_scale", "formula_mixed", "constant_part", "no_value")
+PROBLEMS = ("formula_grammar", "formula_scale", "formula_mixed", "constant_part", "no_value", "external_input")
 
 Series = list[list[float | None]]
 
@@ -55,13 +55,15 @@ class FormulaCheck:
     window: int | None
     sign: int | None
     problem: str | None
+    external: tuple[str, ...] = ()
 
 
 def check_formula(text: str) -> FormulaCheck:
     """식 하나를 본다. 읽지 못하면 formula_scale(값이 가격·거래량의 크기에 기댐), formula_mixed(가격·거래량에
     숫자를 더함, 0으로 나눔을 막는 작은 수 따위), formula_grammar(그 밖), 읽었는데 어느 부분식이 지어낸 시세의 모든 날과
     종목에서 같은 값이면 constant_part, 식의 값이 한 번도 계산되지 않으면 no_value다. 창이 지어낸 시세보다 길면
-    부분식은 보지 않는다(over_window가 막는다).
+    부분식은 보지 않는다(over_window가 막는다). 시세 밖의 입력(features의 EXTERNAL_INPUTS)이 든 식은 셈하지 않고
+    external_input과 그 입력의 이름(external)으로 돌려준다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#143-할-수-있는지
     """
@@ -76,6 +78,9 @@ def check_formula(text: str) -> FormulaCheck:
         else:
             problem = "formula_grammar"
         return FormulaCheck(None, None, None, problem)
+    if formula.external_inputs:
+        # 시세 밖의 입력(공매도 따위)은 지어낸 시세에 없어 셈하지 않는다. 식은 맞지만 아직 없는 자료다.
+        return FormulaCheck(formula.text, formula.window, None, "external_input", tuple(formula.external_inputs))
     if formula.window > _DAYS - _ENOUGH_VALUES:
         return FormulaCheck(formula.text, formula.window, _sign(text, formula, None), None)
     values = _Values(_market())

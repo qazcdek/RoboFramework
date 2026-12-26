@@ -305,6 +305,7 @@ src/roboframework/trading/
 | `run --targets FILE [--name NAME] [--dry-run] [--preview-out PATH] [--adjust ADJUST [--adjust-sha256 HEX]]` | 하루 회차([6](#6-하루-주문-한-회)). `FILE`은 그날의 [목표 파일](#93-목표-파일)이다. `ADJUST`는 [주문 조정 파일](#910-주문-조정-파일)이고 시험 회차와 진짜 회차 모두에 쓸 수 있다. 진짜 회차는 `--adjust-sha256`(승인받은 조정 파일의 SHA-256)이 꼭 있어야 하고, 없거나 `--adjust` 없이 주면 아무것도 하지 않고 2로 끝난다. `--preview-out`은 시험 회차가 [주문 미리 보기 파일](#98-주문-미리-보기-파일)을 `PATH`에 쓰게 한다. `--dry-run` 없이 주면 아무것도 하지 않고 2로 끝난다. `--name`의 기본은 `daily`. `--dry-run`은 [시험 회차](#62-시험-회차)다. 상태, 맞춰 보기 문제, 판정(주문마다 통과·거부와 이유), 증권사가 받은 주문을 출력한다. |
 | `sync --alias NAME` | 주문 기록을 Supabase 투자 이력 표에 올린다([9.7](#97-투자-이력-올리기)). 올린 행과 이미 있던 행의 수, 건너뛴 회차를 출력한다. |
 | `fills [--date YYYY-MM-DD]` | 그날 체결을 주문 기록에 `fill` 줄로 더한다([9.9](#99-체결-내역)). 적은 줄, 바뀌지 않은 주문 수, 문제를 출력한다. |
+| `compare --date YYYY-MM-DD \| --month YYYY-MM` | 주문 기록과 저장된 일봉만 읽어 모의 체결을 백테스트의 체결 모델과 견준다([9.11](#911-모의-체결과-백테스트의-견줌)). 하루의 줄이나 한 달의 요약을 JSON으로 출력한다. 증권사를 부르지 않는다. |
 | `sign-in --email EMAIL` | 회원 계정에 로그인해 세션 파일을 쓴다. 비밀번호는 터미널에서 묻는다(인자와 환경 변수로 받지 않는다). 계좌 폴더의 회원 확인과 임시 파일 방식은 엔진 API와 같다([9.7.7](#977-계좌-폴더의-회원)). 다른 회원이면 1, 틀린 이메일 모양이면 2다. |
 | `check-session [--json]` | 회원 계정의 로그인 상태를 확인하고 필요하면 갱신하거나 저절로 다시 로그인한다([9.7.8](#978-저절로-다시-로그인하기)). 상태 이름 하나를 출력한다. `--json`이면 `{"status": "<상태>", "detail": "<고정된 글>"}` 한 줄이다. 종료 코드는 `ok`·`renewed`·`signed_in_again`이 0, 다른 상태(`not_configured` 포함)가 1이다. 이 명령이 없는 옛 판은 argparse의 `invalid choice`로 2다. |
 | `sign-out` | 회원 계정에서 로그아웃하고 세션 파일을 지운다. 사람이 로그아웃했다는 사실을 남겨 저절로 다시 로그인하지 않게 한다([9.7.8](#978-저절로-다시-로그인하기)). 주인 파일이 없으면 먼저 지금 세션의 회원을 주인으로 정하고, 정하지 못하면 로그아웃하지 않고 1이다([9.7.7](#977-계좌-폴더의-회원)). |
@@ -566,6 +567,62 @@ src/roboframework/trading/
 - 주문 기록의 `adjusted` 줄은 진짜 회차에만 쓴다. 이 줄을 모르는 옛 판의 기록 읽기는 기록이 망가졌다고 보므로, 조정을 쓰는 매매 서비스와 같은 판의 엔진(기록을 읽는 엔진 API 포함)을 함께 배포한다.
 - **되돌릴 수 없다.** 조정으로 진짜 회차를 한 번이라도 돌아 주문 기록에 `adjusted` 줄이 생기면, 그 줄을 모르는 앞 이미지(이 절 전의 판)로 되돌릴 수 없다. 앞 판은 회차와 상태 보기처럼 기록 전체를 읽는 곳에서 기록을 망가진 것으로 보고 멈춘다(모르면 주문하지 않음). 되돌려야 하면 이 판 이후의 이미지 가운데서 고른다. 조정 파일을 한 번도 쓰지 않았으면 기록이 앞 판과 같으므로 되돌릴 수 있다.
 
+### 9.11 모의 체결과 백테스트의 견줌
+
+`compare --date YYYY-MM-DD | --month YYYY-MM`은 [주문 기록](#3-주문-기록)과 저장된 원주가 일봉(9.2의 `RawDailyBarStore`)만 읽는다. 그날 주문마다 [백테스트의 체결 모델](Backtest.md#521-체결-모델)이 낼 값과 모의 계좌의 실제 체결을 견준 줄을 만들고, 한 달 치를 묶어 체결 모델을 바꾸기를 사람에게 권할지 정한다(M6-T5). 주문하지 않고, 증권사와 계좌 API를 부르지 않으며, 기록을 잠그지 않는다. 아무것도 바꾸지 않으므로, 이 명령을 부르지 않으면 지금의 매매와 백테스트는 바이트까지 같다. 코드는 [roboframework.trading.compare](../../../src/roboframework/trading/compare.py)다.
+
+**주문 하나의 견줌**([compare_day](../../../src/roboframework/trading/compare.py#compare_day)`(records, bars, day, cost_model) -> DayComparison`, 줄은 [CompareRow](../../../src/roboframework/trading/compare.py#CompareRow)). 그날 회차의 `decision` 줄마다 한 줄이다.
+
+| 칸 | 뜻 |
+| --- | --- |
+| `day`, `client_order_id`, `symbol`, `side`, `ordered_quantity` | 우리 주문(시장가, 시가 + 1분에 냄) |
+| `status`, `reason` | `filled`, `partial`(`partial_fill`), `unfilled`(낸 주문인데 그날 `fill` 줄이 없음, 까닭은 `locked_up`·`locked_down` 또는 `no_fill_record`), `rejected`(위험 관리, 까닭은 거부 이유들), `not_placed`(`not_submitted:<회차의 끝 상태>`: 내지 않음. 앞 주문의 실패(`place_failed`)뿐 아니라 긴급 정지(`halted`), 자동 투자 끔(`auto_off`), 멈춤도 든다. `unknown_result`: 냈는데 결과 줄이 없음), `place_failed`(까닭은 오류의 종류) |
+| `open`, `high`, `low` | 그날 봉. 백테스트가 낼 체결 가격의 범위는 `low`~`high`이고 `open` 모델은 `open`이다 |
+| `backtest_fills` | 백테스트라면 이 주문이 그날 체결되는가. 상한가로 잠긴 날의 매수와 하한가로 잠긴 날의 매도는 거짓이다(고가=저가이고 시가가 전날 종가에서 ±29% 이상, [LOCK_MOVE](../../../src/roboframework/trading/compare.py#LOCK_MOVE)). 백테스트의 `find_locked`와 다를 수 있는 때: 여기는 원주가를 그대로 쓰고 권리 변동의 `share_factor`를 곱하지 않으며, 전날은 14일 안의 종가가 있는 마지막 봉이다. 그래서 액면 분할·병합이나 권리락의 날, 전 거래일 봉이 빠진 날은 판단이 갈릴 수 있다. |
+| `backtest_cost` | 백테스트가 매길 비용: 그날의 [KisCostModel](Allocation.md#35-kiscostmodel)로 주문 수량을 시가에 |
+| `filled_quantity`, `average_price` | 그날의 합친 체결(9.9). 증권사 주문 번호마다 마지막 `fill` 줄을 고른다. 정정으로 번호가 여럿이면 수량은 더하고 가격은 수량으로 가중 평균한다(4주@10,100 + 6주@10,200 = 10주@10,160). 체결된 몫은 `filled_quantity ÷ ordered_quantity`다 |
+| `slippage` | 시가와의 차이 `(average_price − open) ÷ open`. 매도는 부호를 바꾼다. 그래서 **양수면 시가보다 나쁘게** 체결됐다 |
+| `model_slippage` | 같은 봉에서 `triangular` 모델이 기대하는 값 `((low + open + high) ÷ 3 − open) ÷ open`. 매도는 부호를 바꾼다 |
+| `range_position` | 저가~고가 안의 자리 `(average_price − low) ÷ (high − low)`. 고가가 저가보다 크지 않으면 `null` |
+| `quantile` | 삼각 분포(저가, 시가, 고가)의 누적분포로 잰 자리([triangular_cdf](../../../src/roboframework/trading/compare.py#triangular_cdf)). 매도는 `1 − 값`이라 나쁜 쪽이 1이다. 백테스트가 맞으면 0~1에 고르게 퍼진다 |
+| `estimated_cost`, `fee`, `tax` | `fill` 줄의 어림 비용과 증권사가 준 비용(모의는 `null`). 번호가 여럿이면 더하고, 하나라도 `null`이면 `null`이다 |
+| `seconds_to_fill` | `submitting` 줄의 시각에서 `notified_at`까지의 초. 번호가 여럿이면 가장 늦은 통보로 잰다. 하나라도 모르면 `null` |
+| `missing` | 그 종목의 그날 봉이 없으면 `no_bar`. 그 줄의 가격 칸은 `null`이다 |
+
+**자료가 모자란 날**([DayComparison](../../../src/roboframework/trading/compare.py#DayComparison)). 줄을 비우고 `missing`에 까닭을 적는다: 그날 회차가 없음(`no_run`), 그날 봉이 하나도 없음(`no_bars`, 저녁 일봉 수집 전), 낸 주문이 있는데 그날 `fill` 줄이 하나도 없음(`no_fills`). `no_fills`는 `fills`를 아직 돌리지 않은 날과 낸 주문이 모두 체결되지 않은 날을 가리지 못한다. 그래서 체결 실패 몫(`shortfall`)에 넣지 않고 한 달 요약에 그 날 수를 따로 드러낸다. `fills`를 돌린 뒤 다시 잰다. 문서의 모양은 `{"format": "roboframework.fill-compare", "format_version": 1, "day", "missing", "rows"}`([COMPARE_FORMAT_VERSION](../../../src/roboframework/trading/compare.py#COMPARE_FORMAT_VERSION))이고, 수는 `Decimal`의 글, 비율은 소수 여덟 자리다.
+
+**한 달의 보정**([summarize](../../../src/roboframework/trading/compare.py#summarize)`(days) -> MonthSummary`, [MonthSummary](../../../src/roboframework/trading/compare.py#MonthSummary), 값마다 [Estimate](../../../src/roboframework/trading/compare.py#Estimate)의 `mean`, `error`, `orders`, `days`).
+
+- 잰 것은 넷이다.
+  - `slippage`: 체결된 주문의 미끄러짐. `open` 모델의 가정은 0이다.
+  - `excess_over_triangular`: `slippage − model_slippage`. `triangular` 모델이 맞으면 0이다.
+  - `quantile`: 맞으면 0.5다.
+  - `shortfall`: 백테스트라면 다 체결됐을(`backtest_fills`) 낸 주문의 `1 − 체결된 몫`. 백테스트는 0이다(체결 실패를 모델하지 않음).
+- 함께 드러내는 것: `quantile_spread`(체결된 주문들의 `quantile`의 표준편차, 백테스트가 맞아 고르게 퍼지면 1/√12 ≈ 0.289), `statuses`(주문 상태마다의 수, `rejected`·`not_placed`·`place_failed` 포함), `no_fills_days`(`no_fills`로 비운 날의 수).
+- **날로 묶는다.** 같은 날의 주문은 장 시작의 흐름을 함께 타서 서로 닮는다. 주문을 따로 세면 오차를 작게 잡아 우연을 보정으로 읽는다. 그래서 값마다 먼저 날의 평균을 내고, 날 평균들의 평균과 표준오차(날 평균의 표준편차 ÷ √날 수)로 잰다. 날이 하나면 오차는 `null`이다.
+- **권하는 조건.** 아래를 모두 지킬 때만 `recommend`에 적는다.
+  - 체결된 주문이 [MIN_FILLED_ORDERS](../../../src/roboframework/trading/compare.py#MIN_FILLED_ORDERS)(200) 이상, 날이 [MIN_DAYS](../../../src/roboframework/trading/compare.py#MIN_DAYS)(15) 이상이다. 한 달은 약 20거래일 × 몇십 주문이다. 모자라면 `reasons`에 까닭을 적고 권하지 않는다.
+  - 평균이 오차의 [Z_TO_RECOMMEND](../../../src/roboframework/trading/compare.py#Z_TO_RECOMMEND)(2)배를 넘는다.
+  - 미끄러짐이면 [MATERIAL_BP](../../../src/roboframework/trading/compare.py#MATERIAL_BP)(5bp)도 넘는다. 날 평균의 흩어짐이 20bp쯤이면 20일의 오차는 약 4.5bp라, 이 두 조건으로 한 달에 약 9bp보다 큰 차이만 잡는다.
+- **자동으로 바꾸지 않는다.** 권함은 사람이 읽고, 바꿀지는 사람이 정해 backtest 작업으로 맡긴다. 한 달의 판단은 다음 달에 다시 잰다. 사람은 같은 쪽의 권함이 두 달 이어진 뒤에 바꾼다(잠정, 한 달의 2배 오차는 스무 번에 한 번쯤 우연으로도 넘는다).
+- **한 줄의 말**(`verdict`). 예: `backtest fills look generous: actual minus triangular +12.3bp ± 4.1bp over 20 days, 410 orders; unfilled 0.40% where backtest fills all`. `generous`는 실제가 `triangular`의 기대보다 나쁘다는 뜻이다(백테스트가 후함). `harsh`는 그 반대다. 차이가 오차의 2배 안이면 `match within error`이다. 거부·내지 않음·주문 실패가 있으면 `; not traded: rejected N, not_placed N, place_failed N`을, `no_fills` 날이 있으면 `; days without fills N`을 붙인다. 권할 만큼 모이지 않았으면 끝에 `(too few to recommend)`를 붙인다. 한 줄 말은 **평균만** 본다. 평균이 맞아도 퍼짐이 다를 수 있으니(예: 늘 시가 근처에서만 체결) `quantile_spread`를 함께 본다. 권함의 글은 크기를 부호 없이 적고 쪽을 낱말(`generous`·`harsh`, `worse`·`better`)로 적는다.
+
+**모의 서버의 체결.** 한국투자증권 모의투자는 실제 시세를 받아 체결을 흉내 낸다. 우리 주문은 실제 호가 잔량을 먹지 않는다. 그래서 시장 충격과 대기열이 없고, 체결 가능 수량과 체결 실패도 실제와 다를 수 있다(공식 문서에서 체결 방식을 확인하지 못함, 10절의 남은 것).
+
+- 이 값으로 바꿔도 되는 것: 시가 + 1분에 낸 시장가 주문이 시가에서 얼마나 어느 쪽으로 벗어나는가(`slippage`, `excess_over_triangular`, `quantile`). 이것은 주로 시가 뒤 1분의 가격 흐름이다. 모의 계좌는 1,000만 원이고 주문 하나가 작아 실제에서도 충격이 작으므로, 작은 주문의 가격 자리는 옮겨 써도 된다.
+- 바꾸면 안 되는 것:
+  - 체결 실패의 확률(`shortfall`). 모의 서버의 체결 규칙에서 온 것일 수 있다. 권함에도 "까닭을 먼저 찾을 것"으로 적고, 상한가·하한가처럼 실제에도 있는 까닭이 확인된 것만 옮긴다.
+  - 큰 주문의 충격과 거래량을 넘는 주문. 모의에는 없다.
+  - 비용. 모의는 수수료와 세금을 주지 않으므로 `backtest_cost`와 `estimated_cost`는 같은 모델의 두 어림일 뿐이고 견줌이 아니다.
+
+**백테스트 쪽 이름과 모양.** 바꾸는 일은 backtest가 한다. 권함이 받아들여지면 [FillModel](Backtest.md#521-체결-모델)에 아래를 더하는 모양을 제안한다. 지금은 없다.
+
+- `kind="calibrated"`: 삼각 분포에서 뽑은 가격에 미끄러짐 `offset_bp`(방향에 맞춘 부호)를 더한다.
+- `fail_rate`: 체결 실패의 확률. 기본 0.
+- 연구 설정의 이름은 `fill_offset_bp`, `fill_fail_rate`이고 기본값이면 지금과 같다.
+
+**명령**([_compare](../../../src/roboframework/trading/cli.py#_compare), [_compare_records](../../../src/roboframework/trading/cli.py#_compare_records)). `compare --date D`는 그날의 `DayComparison`을, `compare --month M`은 그달 회차가 있는 날마다의 것과 요약을 `{"month", "days", "summary"}`로 출력한다(JSON 한 줄). 그달에 회차가 없으면 `"summary": null, "missing": "no_run"`이다. 일봉은 그날 앞 14일부터 읽어 전날 종가로 잠긴 날을 가린다. 종료 코드는 0이다. 틀린 날짜·달과 환경 변수가 없는 것은 2, 망가진 기록(읽지 못함, 끊긴 줄, 줄의 모양이 틀려 셈하다 `KeyError`·`ValueError` 따위가 남)은 1이다. 실제 일지는 리드가 12-28 뒤에 이 명령으로 돌린다.
+
 ## 10. 잠정 결정과 남은 것
 
 잠정 결정(사용자 검토에 올린다):
@@ -582,8 +639,9 @@ src/roboframework/trading/
 - 투자 이력은 끝난 회차만 올리고, 실전 계좌의 기록은 올리지 않는다. 계좌번호 끝자리는 보내지 않고 회차 메시지의 여섯 자리 이상 숫자는 가린다. 체결 표는 체결 조회를 기록할 때까지 비워 둔다([9.7](#97-투자-이력-올리기)).
 - 평가는 회차를 마친 때의 계좌이고 그날 종가의 평가가 아니다.
 - 체결은 증권사 주문마다 합친 값으로 기록하고, 비용은 증권사 값과 어림을 나눠 적는다. 표가 바뀔 때까지 체결은 Supabase에 올리지 않는다([9.7.2](#972-표와-열의-대응)).
+- 모의 체결과 백테스트의 견줌은 날로 묶어 재고, 체결된 주문 200·날 15 이상에서 오차의 2배와 5bp를 넘을 때만 사람에게 권한다. 체결 실패의 확률은 모의 서버에서 온 것일 수 있어 까닭을 찾기 전에는 옮기지 않는다([9.11](#911-모의-체결과-백테스트의-견줌)).
 
-남은 것: 회차를 정해진 때에 부르는 서비스(컨테이너)와 알림은 infra와 텔레그램 작업이 이 명령과 결과 파일로 붙인다. 기록 파일을 해마다 나누는 일은 기록이 커지면 정한다.
+남은 것: 한국투자증권 모의 서버가 시장가 주문을 어떤 가격과 수량으로 체결하는지 공식 문서에서 확인하지 못했다(9.11). 회차를 정해진 때에 부르는 서비스(컨테이너)와 알림은 infra와 텔레그램 작업이 이 명령과 결과 파일로 붙인다. 기록 파일을 해마다 나누는 일은 기록이 커지면 정한다.
 
 ## 11. 테스트
 
@@ -599,5 +657,6 @@ src/roboframework/trading/
 | [trading/test_history](../../../tests/unit/roboframework/trading/test_history.py) | [9.7 투자 이력 올리기](#97-투자-이력-올리기): 표가 `auto_off`를 받기 전후(꺼진 날과 주문 도중 꺼진 날의 회차·주문·체결만 미루고 경고, SQL 적용 뒤 채움, 다른 상태의 제약 위반은 멈춤), `RunStatus`의 값이 모두 SQL 파일들에 있음, 가짜 PostgREST(겹침 409, 1,000행 나눔)에 표마다 올린 행의 열, 두 번 돌려도 중복 없음, 끝나지 않은 회차와 실패한 주문, 승인 상태, 메시지와 별칭의 긴 숫자, 실전·받아들이지 않은 계좌, 다른 모드의 같은 별칭, 그 사이 들어온 행(409), 로그인 안 됨, 네트워크·서버 오류와 다시 돌리면 이어 감, 토큰이 로그·예외·출력에 없음, 체결(새 체결, 다시 올리기, 일부 체결 뒤 더 체결, 정정 주문, 비용 모름은 `null`, 숫자로 온 수량, 옛 표면 체결만 건너뛰고 성공, 새 표 적용 뒤 밀린 체결, 주문이 아직 올라가지 않은 체결), `sync`·`sign-in`·`sign-out` 명령과 종료 코드, 계좌 폴더의 회원(처음 올린 회원으로 정함, 다른 회원이면 아무것도 보내지 않고 1, 깨진 회원 파일, 주인 없이 로그아웃하면 그 회원을 주인으로 정함, 주인 파일을 못 쓰면 로그아웃하지 않음, 명령줄 로그인의 다른 회원 거부와 임시 파일, 남은 임시 파일 지우기, 틀린 이메일 모양) |
 | [trading/test_preview](../../../tests/unit/roboframework/trading/test_preview.py) | [9.8 주문 미리 보기 파일](#98-주문-미리-보기-파일): 매수·매도가 섞인 날의 주문과 현금 어림(비용 포함), 1주 값이 배정 금액보다 비싼 종목과 건너뛰기 기준보다 작은 종목의 `unfilled`, 위험 관리가 막은 주문(현금 어림에서 빠짐), 긴급 정지, 판정까지 못 가면 파일 없음과 앞 파일 지움, 권한 600, `--dry-run` 없이 주면 2이고 아무것도 하지 않음, 표준 출력이 같음 |
 | [trading/test_adjust](../../../tests/unit/roboframework/trading/test_adjust.py) | [9.10 주문 조정 파일](#910-주문-조정-파일): 속성 시험(임의의 계좌·목표·한도·상한·가격 변화 300가지에서 조정 뒤 통과한 매수의 수량과 금액이 종목마다, 합으로도 원래 통과한 매수 이하이고 수량이 설계의 식과 같으며 매도는 그대로), 비중 한도에 막힌 매수가 "전부 절반"으로 풀리지 않음, 하루 한도에서 한 매수를 빼도 막혔던 매수가 사지지 않음, 오른 최근가는 금액 상한으로 줄어듦, 없던 매수는 0, 조정 뒤에도 한도와 긴급 정지가 걸림, `adjusted` 줄·결과 파일의 `adjust`·미리 보기의 `original_quantity`, 시험 회차는 기록을 안 씀, 같은 회차는 한 번, 틀린 모양·다른 날·다른 목표 파일·없는 파일·JSON 실수·큰 파일·너무 큰 수량과 금액·아주 긴 정수는 `AdjustError`와 종료 코드 2, 같은 목표의 다른 안(`-r1`·`-r2`)은 `--adjust-sha256`으로 가리고 진짜 회차는 그 값이 꼭 있어야 함, 2로 끝난 뒤 바른 명령이 그대로 돎(`run_started`를 쓰지 않음), 아주 작은 가격과 큰 상한에서도 적용이 예외를 내지 않음, 매수가 모두 0인 날은 `DONE`·0, `adjust_record`의 규칙 |
+| [trading/test_compare](../../../tests/unit/roboframework/trading/test_compare.py) | [9.11 모의 체결과 백테스트의 견줌](#911-모의-체결과-백테스트의-견줌): 가짜 일지와 가짜 일봉으로 주문마다의 줄(체결, 일부 체결, 정정으로 번호가 둘인 주문의 합침, 체결 줄 없음, 상한가 잠김, 위험 관리 거부, 주문 실패와 내지 않은 주문, 봉 없음, 걸린 시간), 비운 날(`no_run`, `no_bars`, `no_fills`), 삼각 분포의 누적분포, 한 달의 묶음(날로 묶은 오차, 모자란 주문의 권하지 않음, 후한·박한 모델과 맞는 모델의 한 줄 말, 체결 실패의 권함, 거래되지 않은 주문 수와 체결 없는 날 수), 망가진 기록 줄의 종료 코드 1, `compare` 명령(하루, 한 달, 회차 없는 달, 틀린 날짜, 증권사를 만들지 않음) |
 | [trading/test_fills](../../../tests/unit/roboframework/trading/test_fills.py) | [9.9 체결 내역](#99-체결-내역): 모두 체결, 일부 체결 뒤 더 체결(새 줄, 옛 줄 그대로), 체결 없음, 모르는 주문, 정정 주문, 다른 날 같은 주문 번호, 두 번 돌림, 조회 실패(아무것도 적지 않음), 어림한 비용과 증권사 비용의 구별, 맞지 않음·줄어듦·넘침, `fill` 줄이 든 기록과 옛 기록을 회차와 `sync`가 그대로 읽음, `fills` 명령과 종료 코드 |
 | [trading/test_runner](../../../tests/unit/roboframework/trading/test_runner.py) | [4.3](#43-계좌-받아들이기)·[5](#5-평가액)·[6](#6-하루-주문-한-회): 정상 흐름(매도 먼저, 기록 내용), 위험 관리 거부, 긴급 정지(시작 전·주문 중), 같은 회차 두 번, 끝나지 않은 회차, 받아들이지 않음, 맞춰 보기 문제로 멈춤, 첫 조회·주문의 증권사 오류, 실전 계좌, 잠금, 입출금과 기준 평가액, 하루 시작 평가액의 재사용, `KisCostModel` 사용, 시험 회차(기록을 쓰지 않음), LLM 패키지를 가져오지 않음 |

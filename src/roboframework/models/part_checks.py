@@ -41,6 +41,7 @@ from roboframework.features import (
     find_part,
     register_part,
 )
+from roboframework.features.formula_text import EXTERNAL_INPUTS
 from roboframework.features.history import StockTrack
 from roboframework.features.market_track import MarketTrack
 from roboframework.features.series import AlignedSeries, Calendar
@@ -251,6 +252,8 @@ class _Market:
     factors: list[list[Fraction]]
     # 지수의 종가. 부품이 어느 이름을 물어도 이 값을 준다.
     index: list[float | None]
+    # 종목마다 시세 밖의 입력(Features.md 11.1). 수량은 그날의 주식 수로 적은 값이다.
+    external: list[dict[str, list[Decimal | None]]]
 
     def tracks(self, first: int = 0) -> list[StockTrack]:
         """first번째 날부터의 자료만 있는, 한 시장의 종목들."""
@@ -267,6 +270,7 @@ class _Market:
                             for bar, volume in zip(bars[first:], volumes[first:], strict=True)
                         ],
                         share_factors=factors[first:],
+                        external={name: values[first:] for name, values in external.items()},
                         **{
                             name: [None if bar is None else Decimal(bar[i]) for bar in bars[first:]]
                             for i, name in enumerate(("opens", "highs", "lows", "closes"))
@@ -274,8 +278,8 @@ class _Market:
                     ),
                 )
             )
-            for bars, volumes, factors in zip(
-                self.prices, self.volumes, self.factors, strict=True
+            for bars, volumes, factors, external in zip(
+                self.prices, self.volumes, self.factors, self.external, strict=True
             )
         ]
         MarketTrack(tracks, indexes=_AnyIndex(tuple(self.index[first:])))
@@ -283,7 +287,9 @@ class _Market:
 
     def backwards(self) -> "_Market":
         """종목의 순서만 거꾸로인 시장."""
-        return _Market(self.prices[::-1], self.volumes[::-1], self.factors[::-1], self.index)
+        return _Market(
+            self.prices[::-1], self.volumes[::-1], self.factors[::-1], self.index, self.external[::-1]
+        )
 
 
 class _AnyIndex(Mapping[str, Sequence[float | None]]):
@@ -329,7 +335,32 @@ def _make_market(days: int) -> _Market:
         prices.append(row)
         volumes.append([rng.randrange(1_000, 100_000) for _ in range(days)])
         factors.append([Fraction(1)] * days)
-    return _Market(prices, volumes, factors, index)
+    return _Market(prices, volumes, factors, index, _make_external(days))
+
+
+def _make_external(days: int) -> list[dict[str, list[Decimal | None]]]:
+    """시세 밖의 가짜 입력. 종목의 가짜 시세가 바뀌지 않게 따로 뽑는다. 빈값과 0, 음수가 섞인다."""
+    rng = random.Random(_SEED + 2)
+    external = []
+    for _ in range(_STOCKS):
+        columns: dict[str, list[Decimal | None]] = {}
+        for name, power in EXTERNAL_INPUTS.items():
+            values: list[Decimal | None] = []
+            for _ in range(days):
+                draw = rng.random()
+                if draw < 0.03:
+                    values.append(None)
+                elif draw < 0.06:
+                    values.append(Decimal(0))
+                elif not power:
+                    values.append(Decimal(rng.randrange(1, 10_000)) / 100_000)
+                elif name.endswith("_net"):
+                    values.append(Decimal(2 * rng.randrange(-50_000, 50_000)))
+                else:
+                    values.append(Decimal(2 * rng.randrange(1_000, 500_000)))
+            columns[name] = values
+        external.append(columns)
+    return external
 
 
 def _change_after(market: _Market, position: int) -> _Market:
@@ -343,6 +374,13 @@ def _change_after(market: _Market, position: int) -> _Market:
         [row[:cut] + [value * 7 for value in row[cut:]] for row in market.volumes],
         market.factors,
         market.index[:cut] + [None if v is None else v * 3 for v in market.index[cut:]],
+        [
+            {
+                name: values[:cut] + [None if v is None else v * 5 + 2 for v in values[cut:]]
+                for name, values in columns.items()
+            }
+            for columns in market.external
+        ],
     )
 
 
@@ -354,6 +392,11 @@ def _list_later(market: _Market, position: int) -> _Market:
         market.volumes[:3] + market.volumes,
         market.factors[:3] + market.factors,
         market.index,
+        [
+            {name: [None] * cut + values[cut:] for name, values in columns.items()}
+            for columns in market.external[:3]
+        ]
+        + market.external,
     )
 
 
@@ -373,6 +416,17 @@ def _split_at(market: _Market, position: int) -> _Market:
         ],
         [[Fraction(2) if i == position else f for i, f in enumerate(r)] for r in market.factors],
         market.index,
+        # 수량은 그날의 주식 수로 오므로 분할한 날부터 두 배다. 잔고율은 그대로다.
+        [
+            {
+                name: [
+                    v if v is None or i < position or not EXTERNAL_INPUTS[name] else v * 2
+                    for i, v in enumerate(values)
+                ]
+                for name, values in columns.items()
+            }
+            for columns in market.external
+        ],
     )
 
 

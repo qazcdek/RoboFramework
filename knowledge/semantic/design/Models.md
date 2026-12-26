@@ -1376,7 +1376,7 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 [자기개선 숙제](ExperimentsHomework.md#5-알파-후보-만들기)가 검사에 넣을 알파를 만든다(E692, E699). [roboframework.models.homework](../../../src/roboframework/models/homework.py)에 있다.
 
-**카탈로그** [alpha_catalog](../../../src/roboframework/models/homework.py#alpha_catalog)`() -> tuple[CatalogAlpha, ...]`. [공개 알파 목록](../../../reference/research/공개알파목록.md)의 식을 사람이 [식](Features.md#9-식으로-적는-통계량)으로 옮겨 고정한 21개다. [CatalogAlpha](../../../src/roboframework/models/homework.py#CatalogAlpha)`(name, choice, source, priority, note)`의 `choice`는 하나로 맞춘 `formula`다. 우선순위 1~10은 목록 5절의 10개, 11~21은 1.3절의 대표 15개 가운데 일봉만으로 되는 것이다. 옮기며 바꾼 곳은 `note`에 적었다.
+**카탈로그** [alpha_catalog](../../../src/roboframework/models/homework.py#alpha_catalog)`() -> tuple[CatalogAlpha, ...]`. [공개 알파 목록](../../../reference/research/공개알파목록.md)의 식을 사람이 [식](Features.md#9-식으로-적는-통계량)으로 옮겨 고정한 21개다. [CatalogAlpha](../../../src/roboframework/models/homework.py#CatalogAlpha)`(name, choice, source, priority, note, blocked=False)`의 `choice`는 하나로 맞춘 `formula`다. 우선순위 1~10은 목록 5절의 10개, 11~21은 1.3절의 대표 15개 가운데 일봉만으로 되는 것이다. 옮기며 바꾼 곳은 `note`에 적었다. `blocked`가 참인 것은 숙제가 고르지 않는다. 시세 밖의 자료로 만든 13개는 따로 [new_data_catalog](../../../src/roboframework/models/homework.py#new_data_catalog)`()`의 계열 `new_data`다([Features.md 11.5](Features.md#115-시험의-차례)). 공매도 둘은 `blocked`로 막아 두었다.
 
 - 가격의 차이를 종목끼리 견주는 곳(목록 1.2절의 함정 1)은 비율이나 수익률로 바꿨다: 20, 12, 34, 40번. 9번의 조건은 `sign`과 `max`로 적었다. 101번은 가격에 0.001을 더하는 것이 단위를 섞어 빼고, 고가=저가인 날은 빈값이다. 53번은 원래 delay-0이다.
 - 뺀 것: 43번(5절의 6번과 같은 생각을 고친 것이라 겹침), 24·52번(210일 상한 초과), 42번(VWAP).

@@ -102,6 +102,8 @@ def main(
             return _auto(paths, args, now())
         if args.command == "fills":
             return _fills(paths, env, args, now, broker_factory or _default_broker)
+        if args.command == "compare":
+            return _compare(paths, env, args, now)
         if args.command in ("sync", "sign-in", "sign-out", "check-session"):
             return _account_command(args, paths, env, http=http, lookup=lookup, prompt=password_prompt, now=now)
         market = read_market(_data_dir(env), now().astimezone(_SEOUL).date())
@@ -144,6 +146,10 @@ def _build_parser() -> argparse.ArgumentParser:
     commands.add_parser("status", help="show the journal state without calling the broker")
     fills = commands.add_parser("fills", help="add the broker's fills of a day to the journal")
     fills.add_argument("--date", help="exchange date YYYY-MM-DD (default: today in Seoul)")
+    compare = commands.add_parser("compare", help="compare the journal's fills with the backtest fill model")
+    period = compare.add_mutually_exclusive_group(required=True)
+    period.add_argument("--date", help="exchange date YYYY-MM-DD: one row per order")
+    period.add_argument("--month", help="month YYYY-MM: rows of every run day and the calibration summary")
     sync = commands.add_parser("sync", help="upload the journal to the Supabase trading history")
     sync.add_argument("--alias", required=True)
     sign_in = commands.add_parser("sign-in", help="sign in to the member account (asks the password)")
@@ -458,6 +464,69 @@ def _fills(
         at=now(),
     )
     return _print_fills(report, day)
+
+
+def _compare(
+    paths: AccountPaths,
+    env: Mapping[str, str],
+    args: argparse.Namespace,
+    now: Callable[[], datetime],
+) -> int:
+    """`compare`: 주문 기록과 저장된 일봉만 읽어 견줌 줄(하루)이나 한 달의 보정 판단을 JSON으로 출력한다.
+    증권사와 계좌를 부르지 않고 기록을 잠그지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
+    """
+    records = OrderJournal(paths.folder).records()
+    try:
+        return _compare_records(records, env, args)
+    except _UsageError:
+        raise
+    except (KeyError, TypeError, ValueError, ArithmeticError) as error:
+        # 줄의 모양이 틀린 기록은 입력 오류(2)가 아니라 망가진 기록(1)이다.
+        raise JournalError(f"journal line has an unexpected shape: {type(error).__name__}") from None
+
+
+def _compare_records(records: list[dict], env: Mapping[str, str], args: argparse.Namespace) -> int:
+    """`compare`의 몸통: 날을 고르고 일봉을 읽어 견줌을 출력한다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
+    """
+    from datetime import timedelta
+
+    from roboframework.market import Market
+    from roboframework.storage import RawDailyBarStore
+    from roboframework.trading.compare import compare_day, summarize
+
+    run_days = sorted({date.fromisoformat(line["day"]) for line in records
+                       if line.get("type") == "run_started" and isinstance(line.get("day"), str)})
+    if args.date is not None:
+        try:
+            days = [date.fromisoformat(args.date)]
+        except ValueError:
+            raise _UsageError(f"--date must be YYYY-MM-DD, got {args.date!r}") from None
+    else:
+        try:
+            first = date.fromisoformat(f"{args.month}-01")
+        except ValueError:
+            raise _UsageError(f"--month must be YYYY-MM, got {args.month!r}") from None
+        days = [day for day in run_days if (day.year, day.month) == (first.year, first.month)]
+        if not days:
+            print(json.dumps({"month": args.month, "days": [], "summary": None, "missing": "no_run"}))
+            return EXIT_OK
+    symbols = sorted({line["request"]["instrument"]["symbol"] for line in records
+                      if line.get("type") == "decision" and isinstance(line.get("request"), dict)})
+    store = RawDailyBarStore(_data_dir(env))
+    found = store.read_bars(Market.KR, days[0] - timedelta(days=14), days[-1], symbols) if symbols else {}
+    bars = {instrument.symbol: series for instrument, series in found.items()}
+    cost_model = KisCostModel.bankis()
+    comparisons = [compare_day(records, bars, day, cost_model) for day in days]
+    if args.date is not None:
+        print(json.dumps(comparisons[0].to_document(), ensure_ascii=False))
+        return EXIT_OK
+    print(json.dumps({"month": args.month, "days": [item.to_document() for item in comparisons],
+                      "summary": summarize(comparisons).to_document()}, ensure_ascii=False))
+    return EXIT_OK
 
 
 def _print_fills(report: FillReport, day: date) -> int:

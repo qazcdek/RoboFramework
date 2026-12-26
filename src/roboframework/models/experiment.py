@@ -63,6 +63,7 @@ class Experiment:
     """학습과 검증의 길이, 부품, 씨앗. 만들 때 뜻이 같은 값을 하나로 맞춘다.
 
     @doc: knowledge/semantic/design/Models.md#112-실험-파일
+    @doc: knowledge/semantic/design/Features.md#118-dailyseries의-새-열
     """
 
     training_days: int
@@ -259,9 +260,24 @@ class Experiment:
 
     @property
     def data(self) -> frozenset[DataKind]:
-        """부품이 쓰는 자료의 종류. 매매할 수 있으면 금리도 쓴다."""
+        """부품이 쓰는 자료의 종류. 매매할 수 있으면 금리도 쓴다. 식은 읽는 입력에 따라 더한다."""
         kinds = frozenset[DataKind]().union(*(part.data for part in self._parts))
+        for choice in self.features:
+            kinds |= cast(Feature, find_part(PartKind.FEATURE, choice.name)).data_for(choice.params)
         return kinds | {DataKind.RISK_FREE_RATE} if self.is_tradable else kinds
+
+    @property
+    def external_inputs(self) -> tuple[str, ...]:
+        """통계량이 읽는 시세 밖의 입력(Features.md 11.1). 이름순이고 겹치지 않는다."""
+        names: set[str] = set()
+        for choice in self.features:
+            names.update(cast(Feature, find_part(PartKind.FEATURE, choice.name)).external_inputs(choice.params))
+        return tuple(sorted(names))
+
+    @property
+    def uses_external_data(self) -> bool:
+        """시세 밖의 입력을 읽는 통계량을 골랐으면 참. 그때만 backtest가 그 열을 읽는다."""
+        return bool(self.external_inputs)
 
     @property
     def _parts(self) -> list[Part]:

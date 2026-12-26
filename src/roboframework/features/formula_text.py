@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
+from types import MappingProxyType
 
 from .windows import MAX_STALE_DAYS, RANK_DAYS
 
@@ -25,7 +26,22 @@ _MAX_NUMBER = 10**12
 EMA_WINDOW_MULTIPLE = 3
 
 # 주식 하나가 둘로 나뉠 때 값이 몇 제곱으로 바뀌는지. 가격은 반이 되고 거래량은 두 배가 된다.
-_INPUTS = {"close": -1, "high": -1, "low": -1, "open": -1, "volume": 1}
+_PRICE_INPUTS = {"close": -1, "high": -1, "low": -1, "open": -1, "volume": 1}
+# 시세 밖의 자료로 만든 입력(11.1)의 허락 목록. 수량은 거래량과 같이 1이고, 잔고율은 비율이라 0이다.
+# @doc: knowledge/semantic/design/Features.md#111-식에-들어가는-새-입력
+EXTERNAL_INPUTS = MappingProxyType(
+    {
+        "credit_balance": 1,
+        "credit_ratio": 0,
+        "foreign_net": 1,
+        "individual_net": 1,
+        "institution_net": 1,
+        "lending_balance": 1,
+        "pension_net": 1,
+        "short_volume": 1,
+    }
+)
+_INPUTS = {**_PRICE_INPUTS, **EXTERNAL_INPUTS}
 _FULL_BAR_INPUTS = frozenset({"open", "high", "low"})
 # 기간 연산자마다의 식의 수와 가장 짧은 기간.
 _PERIOD_OPERATORS = {
@@ -96,6 +112,11 @@ class Formula:
         return self.root.operator in _SCALE_FREE
 
     @property
+    def external_inputs(self) -> tuple[str, ...]:
+        """식이 읽는 시세 밖의 입력(11.1). 이름순이고, 없으면 빈 튜플이다."""
+        return tuple(sorted(_external_names(self.root)))
+
+    @property
     def column(self) -> str:
         """식마다 다른 열 이름."""
         return f"formula_{hashlib.sha256(self.text.encode('utf-8')).hexdigest()[:12]}"
@@ -146,7 +167,7 @@ def parse_formula(text: str) -> Formula:
     while (again := _without_outer_numbers(_Reader(canonical).read())) != term:
         term, canonical = again, _write(again)
     if not _has_input(term):
-        raise FormulaError("a formula needs at least one of the inputs " + ", ".join(_INPUTS))
+        raise FormulaError("a formula needs at least one of the inputs " + ", ".join(_PRICE_INPUTS))
     if _scale_power(term):
         raise FormulaError(
             "the value changes with the price or volume level; turn it into a return or a ratio"
@@ -464,6 +485,13 @@ def _names(term: _Term) -> Iterable[str]:
     yield term.operator
     for child in term.children:
         yield from _names(child)
+
+
+@lru_cache(maxsize=4_096)
+def _external_names(node: Node) -> frozenset[str]:
+    if not node.children:
+        return frozenset({node.operator}) if node.operator in EXTERNAL_INPUTS else frozenset()
+    return frozenset().union(*(_external_names(child) for child in node.children))
 
 
 def _has_input(term: _Term) -> bool:

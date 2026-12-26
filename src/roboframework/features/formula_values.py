@@ -8,7 +8,7 @@ from array import array
 from collections.abc import Callable, Sequence
 from functools import lru_cache
 
-from .formula_text import EMA_WINDOW_MULTIPLE, Formula, Node
+from .formula_text import EMA_WINDOW_MULTIPLE, EXTERNAL_INPUTS, Formula, Node
 from .series import AlignedSeries
 from .windows import MAX_STALE_DAYS
 
@@ -128,6 +128,8 @@ class FormulaValues:
 
     def _adjust(self, name: str) -> list[float | None]:
         """분할에 끊기지 않게 이은 값. 첫날의 주식 수에 맞추며 뒤의 분할은 앞의 값에 들지 않는다."""
+        if name in EXTERNAL_INPUTS:
+            return self._adjust_external(name)
         raw = {
             "close": self._aligned.closes,
             "volume": self._aligned.volumes,
@@ -146,6 +148,19 @@ class FormulaValues:
         return [
             None if value is None else value * scale
             for value, scale in zip(raw, scales, strict=True)
+        ]
+
+
+    def _adjust_external(self, name: str) -> list[float | None]:
+        """시세 밖의 입력(11.1). 수량은 쓰는 날의 주식 수로 오므로 volume과 똑같이 한 번 나눈다."""
+        raw = self._aligned.external.get(name)
+        if raw is None:
+            raise ValueError(f"the formula needs {name}, but the daily series has no such column")
+        if not EXTERNAL_INPUTS[name]:
+            return list(raw)
+        return [
+            None if value is None else value / scale
+            for value, scale in zip(raw, self.share_scales(), strict=True)
         ]
 
 

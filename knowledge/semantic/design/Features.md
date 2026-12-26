@@ -808,8 +808,9 @@ DailySeries(
   - 차례가 틀리면 어긋난다. 기준일의 배율로 미리 나눠 넘기면 계산기가 한 번 더 나누어 두 번 나뉘고, 늦춘 값을 그대로 넘기면 분할한 날부터 `L`일 동안 분할 전의 수량이 분할 뒤의 배율로 나뉜다(50 대 1이면 사흘 동안 50분의 1). 계산기는 창 안의 배율만 알므로 창보다 앞선 분할도 `daily_series`가 맞춰 넘겨야 한다.
   - `credit_ratio`는 비율이라 둘 다 하지 않는다(곱하지도 나누지도 않는다).
   - 시험: 분할한 날과 그 뒤 `L`일 동안 `lending_balance/delay(volume,3)`이 분할 앞과 이어진다. 창보다 앞서 분할한 종목의 값이 맞다. `count`를 바꿔도 같은 날의 값이 같다. 두 번 나뉘지 않는다.
-- **허락 목록.** 위 여덟이 식이 읽을 수 있는 새 입력의 전부다. 기관의 나머지 다섯(증권·투신·사모·은행·보험)과 대주, 신규·상환 수량은 저장만 한다. 시험할 가짓수를 늘리지 않으려는 것이다. 더하려면 이 표를 고치고 부품 `formula`의 판을 올린다.
-- **부품과 자료의 종류.** [DataKind](../../../src/roboframework/features/parts.py#DataKind)에 `investor_flows`, `short_selling`, `credit`, `lending`을 더한다. `formula` 부품의 `data`는 식이 읽는 입력에 따라 이것들을 더해 밝힌다(지수 종가를 쓰는 부품처럼). 새 입력을 쓰지 않는 식은 지금과 바이트까지 같다(열 이름, 창, 맞춘 글).
+- **허락 목록.** 위 여덟이 식이 읽을 수 있는 새 입력의 전부다. 기관의 나머지 다섯(증권·투신·사모·은행·보험)과 대주, 신규·상환 수량은 저장만 한다. 시험할 가짓수를 늘리지 않으려는 것이다. 목록은 [EXTERNAL_INPUTS](../../../src/roboframework/features/formula_text.py#EXTERNAL_INPUTS)(이름 → 분할하면 배율의 몇 제곱으로 바뀌는지: 수량 1, `credit_ratio` 0)이고, 목록 밖의 이름은 `FormulaError`다. 더하려면 이 표와 그 목록을 고친다.
+- **부품의 판은 올리지 않는다.** 입력을 더해도 이미 있는 식의 글, 값, 열 이름이 바뀌지 않는다(9.8에서 연산자를 더할 때와 같은 까닭). 판을 올리면 식을 고른 지금 실험의 ID가 모두 바뀐다. 새 입력을 쓰는 식은 글이 달라 저절로 다른 실험이다.
+- **부품과 자료의 종류.** [DataKind](../../../src/roboframework/features/parts.py#DataKind)에 `investor_flows`, `short_selling`, `credit`, `lending`을 더한다. `formula`와 `formula_path` 부품은 `data_for(params)`로 식이 읽는 입력에 따라 이것들을 더해 밝히고(통계량의 기본은 부품의 `data`), `external_inputs(params)`로 읽는 입력의 이름을 밝힌다. 식은 [Formula.external_inputs](../../../src/roboframework/features/formula_text.py#Formula.external_inputs)로 안다. 새 입력을 쓰지 않는 식은 지금과 바이트까지 같다(열 이름, 창, 맞춘 글).
 - **창.** 9.3의 규칙 그대로다. 새 입력도 하루다. 아래 통계량의 창은 가장 긴 것이 83일이라 예측 20일에서도 190일의 한도 안이다.
 
 ### 11.2 언제 알 수 있는가
@@ -887,7 +888,7 @@ DailySeries(
 
 새 통계량은 다른 알파와 같은 길로 간다: [알파 검사](Models.md#132-검사-항목)를 지나 [약한 알파 풀](Models.md#1312-두-단계-판정)에 들고, 다음 분기의 1층 계획([Models.md 17.4](Models.md#174-다음-분기에-늘-지킬-것))이 풀에서 고른다.
 
-1. **공매도를 뺀 11개를 처음부터 함께 검사한다.** 13개를 [숙제의 알파 카탈로그](Models.md#1310-숙제의-알파-후보)에 계열 `new_data`로 더하고, 공매도 둘을 뺀 11개를 첫 검사에 올린다(시험한 수 M이 11 는다). 숙제는 계열마다 단계를 따로 둔다(13.10의 E698). 대표만 먼저 올리는 차례는 두지 않는다. M이 11 늘어도 FDR q ≤ 0.2의 문턱은 거의 엄해지지 않고, 차례를 두면 대표의 결과로 나머지를 고르는 길이 생긴다.
+1. **공매도를 뺀 11개를 처음부터 함께 검사한다.** 13개를 [숙제의 알파 카탈로그](Models.md#1310-숙제의-알파-후보)에 계열 `new_data`로 더하고([new_data_catalog](../../../src/roboframework/models/homework.py#new_data_catalog), 공매도 둘은 `blocked`), 공매도 둘을 뺀 11개를 첫 검사에 올린다(시험한 수 M이 11 는다). 숙제는 계열마다 단계를 따로 둔다(13.10의 E698). 대표만 먼저 올리는 차례는 두지 않는다. M이 11 늘어도 FDR q ≤ 0.2의 문턱은 거의 엄해지지 않고, 차례를 두면 대표의 결과로 나머지를 고르는 길이 생긴다.
 2. **자동 변형은 끈다.** 숙제가 이 계열에서 변형을 만들지 않게 `propose_alphas`의 `sources`에서 `variation`의 비율을 0으로 둔다(13.10). 카탈로그의 식만 검사한다.
 3. **입력마다 빈 비율을 먼저 잰다.** 검사 전에 입력마다 거래대금 상위 200종목에서 값이 빈 비율을 **검사 기간 전체의 평균**으로 잰다(날마다의 비율을 평균한다). 2%를 넘는 입력을 쓰는 알파는 **그 알파만 따로** 그 입력이 있는 종목으로 줄여 잰다. 다른 알파의 종목(13.1의 "함께 검사하는 알파를 모두 계산할 수 있는 종목")은 바꾸지 않는다. 빈 입력 하나가 모든 알파의 종목을 줄이지 않게 하려는 것이다. 따로 잰 알파는 결과에 그렇게 적고, 따로 잰 알파와 나머지가 서로를 [references](Models.md#138-검사의-공개-인터페이스)로 주어 겹침(값의 순위 상관)을 잰다. 한계: 줄인 종목군에서는 거래정지가 있던 종목의 비율이 작아져, 따로 잰 결과가 정지가 드문 종목 쪽으로 기운다. 결과의 글에 적는다.
 4. **공매도(B1, B2)는 미룬다.** 11.3대로 열린 구간 대부분이 금지 구간이다. 다시 허락된 2025-03-31 뒤의 날이 검사 기간에 504거래일 쌓이면 올린다. 그때까지 모으기는 계속한다.
@@ -918,3 +919,19 @@ DailySeries(
 
 - 정한 것: 쓰는 날의 주식 수로 맞춰 넘김(11.1), 날마다 모으기를 시작한 날로 구간을 가름(11.2), 늦춤 1·1·3·3(11.2, 대차는 확인할 때까지 3), 2020-03-16~2025-03-30은 모든 종목이 공매도 금지(11.3, 리드), 같은 기준일의 거래량으로 나눔(11.4), 공매도를 뺀 11개를 함께 검사(11.5).
 - 남은 것: 대차와 신용의 공표 시각. 날마다 모으며 처음 받은 시각으로 확인한 뒤 늦춤을 줄인다(리드).
+
+### 11.8 DailySeries의 새 열
+
+backtest가 채우고 계산기가 읽는 모양이다. 저장(data)과 늦춤·배율(backtest, 11.1·11.2)은 그쪽의 일이고, 여기는 받는 쪽의 약속이다.
+
+- **열.** [DailySeries](../../../src/roboframework/features/series.py#DailySeries)`(…, external=None)`의 `external`은 `{입력 이름: 날마다의 값}`이다. 이름은 11.1의 여덟 가운데 실험이 읽는 것([Experiment](../../../src/roboframework/models/experiment.py#Experiment)의 `external_inputs`, 이름순)이고, 값은 `days`와 같은 길이의 `Decimal | None`이다. 0과 음수(순매수)도 된다. 빈값은 `None`이고 0으로 채우지 않는다(11.3). 이미 만든 자료에는 [DailySeries.with_external](../../../src/roboframework/features/series.py#DailySeries.with_external)`(external)`로 더한다. 맞춘 결과(3.1)는 그대로 들고 간다.
+- **값의 모양.** 자리 `d`의 값은 기준일 `d − L`의 값(11.2)이고, 수량은 `d`일의 주식 수로 맞춘 것(× `F(t, d)`, 11.1)이다. `credit_ratio`는 비율(퍼센트가 아니라 0~1)이고 맞추지 않는다. 공매도 금지 구간의 `short_volume`은 `None`이다(11.3).
+- **검사.** 목록 밖의 이름이면 `ValueError`, 길이가 다르면 `ValueError`, 값이 `Decimal`이 아니면 `TypeError`다. 들고 있으면 이름순의 튜플로 두고, 없으면 빈 튜플이라 지금의 자료와 같다(`repr`에도 나오지 않는다).
+- **계산.** 거래일에 맞춘 값은 `AlignedSeries.external`에 있다. 식의 계산기는 수량을 `volume`과 똑같이 자료 첫날부터 그날까지의 배율로 **한 번** 나누고, `credit_ratio`는 그대로 쓴다. 식이 읽는 입력의 열이 없으면 `ValueError`다(모든 종목이 조용히 빠지지 않게, 9.5).
+- **읽을지.** `Experiment.uses_external_data`가 참일 때만 backtest가 그 열을 읽는다. `Experiment.data`에 그 자료의 종류(11.1)가 든다. 새 입력을 쓰지 않는 실험의 `data`는 지금과 같다.
+- **자동 검사.** [8.4](#84-자동-검사)의 가짜 시장에는 종목마다 여덟 입력이 있다(빈값, 0, 음수가 섞이고, 분할한 날부터 수량이 두 배, 시세와 따로 뽑아 지금의 가짜 시세가 바뀌지 않음). 그래서 새 입력을 쓰는 식도 같은 검사를 받는다.
+
+| 테스트 | 확인하는 것 |
+| --- | --- |
+| [features/test_external_inputs](../../../tests/unit/roboframework/features/test_external_inputs.py) | [TestExternalInputs](../../../tests/unit/roboframework/features/test_external_inputs.py#TestExternalInputs): 허락 목록, 단위 검사, 창과 이름, 부품이 밝히는 자료, 새 열이 없는 자료는 지금과 같음. [TestExternalValues](../../../tests/unit/roboframework/features/test_external_inputs.py#TestExternalValues): 분할한 날에 뛰지 않음(두 번 나누지 않음), 창보다 앞선 분할과 자료의 길이를 바꿔도 같은 값, 잔고율은 나누지 않음, 빈값은 0이 아님, 열이 없으면 `ValueError` |
+| [models/test_new_data](../../../tests/unit/roboframework/models/test_new_data.py) | [TestNewDataCatalog](../../../tests/unit/roboframework/models/test_new_data.py#TestNewDataCatalog): 13개와 창, 공매도 둘을 막음, 숙제가 막은 것을 고르지 않음. [TestNewDataChecks](../../../tests/unit/roboframework/models/test_new_data.py#TestNewDataChecks): 13개와 `formula_path`가 자동 검사를 지남. [TestExperimentData](../../../tests/unit/roboframework/models/test_new_data.py#TestExperimentData): 실험의 자료와 입력 이름, 지금 실험은 같음 |

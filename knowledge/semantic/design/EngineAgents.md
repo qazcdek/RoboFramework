@@ -2,7 +2,7 @@
 
 이 문서는 M5의 에이전트 넷(전략 수집 M5-T3, 통계량 툴 변환 M5-T4, 예측 모델 개발 M5-T5, 강화학습 트레이딩 M5-T6)이 함께 쓰는 틀과, 그 첫째인 **전략 수집 에이전트**의 상세 설계다(M5-T3). 격리 실행은 [격리 실행 설계](Isolation.md)에, LLM 연결과 비용 한도는 [외부 연결 설계 4절](Connectors.md#4-llm-연결)에, 실험 파일과 시도 기록은 [투자 모델 설계 11절](Models.md#11-실험과-자기-개선)과 [실험 실행기 설계](Experiments.md)에, 전체 문서 목록은 [문서 인덱스](../../index.md)에 있다.
 
-상태: 10절의 1단계(공통 틀)를 [roboframework.agents](../../../src/roboframework/agents/__init__.py)로 만들었다([13절](#13-공통-틀의-코드1단계)). 3단계(공개 알파 목록의 수집)를 만들었다([14절](#14-전략-수집의-코드3단계)). 4단계의 engine 몫(수집이 arXiv를 부름)과 5단계(보기와 손대기)를 만들었다([15절](#15-받기와-보기의-코드45단계)). 9단계 가운데 변환(M5-T4, 식이 있는 카드만)과 제안 실행기를 만들었다([16절](#16-변환과-제안-실행기의-코드9단계)). 켜지 않았다. 예측 모델 개발 에이전트(M5-T5)는 설계만 정했다. 강화학습 트레이딩 에이전트(M5-T6)도 설계만 정했다. 나머지 단계는 아직이다. 구현 단계는 [10절](#10-구현-단계)에 있다.
+상태: 10절의 1단계(공통 틀)를 [roboframework.agents](../../../src/roboframework/agents/__init__.py)로 만들었다([13절](#13-공통-틀의-코드1단계)). 3단계(공개 알파 목록의 수집)를 만들었다([14절](#14-전략-수집의-코드3단계)). 4단계의 engine 몫(수집이 arXiv를 부름)과 5단계(보기와 손대기)를 만들었다([15절](#15-받기와-보기의-코드45단계)). 9단계 가운데 변환(M5-T4, 식이 있는 카드만)과 제안 실행기를 만들었다([16절](#16-변환과-제안-실행기의-코드9단계)). 켜지 않았다. 예측 모델 개발 에이전트(M5-T5)는 설계만 정했다([17절](#17-예측-모델-개발-에이전트의-설계m5-t5)). 강화학습 트레이딩 에이전트(M5-T6)도 설계만 정했다(18절). 나머지 단계는 아직이다. 구현 단계는 [10절](#10-구현-단계)에 있다.
 
 ## 1. 범위와 원칙
 
@@ -116,6 +116,7 @@
 | `source` | 받기 실패, 크기·형식 검사 실패(4.3) | 그 항목만 `failed` | 계속. 같은 주소에서 연속 세 번이면 그 출처를 그날 건너뜀 |
 | `sandbox` | `SandboxError`의 하위 예외 | `failed`(종류를 적음) | 계속. `SandboxUnavailable`이면 멈춤 |
 | `input` | 앞 에이전트의 파일을 읽을 수 없음 | 건너뜀(그 파일의 ID를 적음) | 계속 |
+| `unexpected` | 할 일이 낸 그 밖의 예외(코드의 잘못, 처음 보는 입력). 디스크와 에이전트 폴더의 문제는 들지 않음 | `failed`(예외의 이름만 적음) | 계속 |
 
 같은 할 일은 실패를 세어 세 번 실패하면 다시 고르지 않는다(`given_up`). 그래서 같은 실패에 돈을 계속 쓰지 않는다.
 
@@ -262,7 +263,7 @@
 
 - `kind`는 `screening`(검사 파일), `experiment`(실험 파일), `allocation`(운용 설정 파일)이다. `file`은 지금의 파일 모양 그대로이고, 제안 실행기는 지금의 읽기 함수(`read_request`, `Experiment`의 읽기, 운용 설정의 읽기)로 다시 검사한다. 틀리면 실행하지 않고 처리 표시에 까닭을 적는다.
 - **제안 실행기**는 LLM이 없는 믿는 명령(`python -m roboframework.agents.execute`, [16.5](#165-제안-실행기))이다. 제안을 하나씩 집어(검사 제안은 3.4.2의 차례, 실험·운용 제안은 번호 차례) 지금의 명령(`screen`, `run`, `allocate`)과 같은 함수를 새 프로세스로 돌리고, `proposed_by`에 에이전트 이름을 넘긴다. 그래서 숙제처럼 모두 시도 수와 후보 수 M에 들고([자기개선 숙제 설계 1절](ExperimentsHomework.md#1-원칙)), 같은 실험은 앞 결과를 돌려준다.
-- **부를 수 있는 것은 `screen`·`run`·`allocate`뿐이다.** `kind`는 위의 셋만 받는다. 확인(관문 2, [실험 실행기 설계 9.3](Experiments.md#93-관문))과 견딤, `policy-test`, `deploy-policy`, 홀드아웃의 평가(`judge`)를 부르는 `kind`는 없고, 제안 실행기에는 그 명령의 코드 길과 장부 폴더가 없다(2.2). **확인에 올릴 후보는 사람이 고른다**(확인은 모두 10번, 분기마다 3번, 9.4). 에이전트는 후보를 추천하는 칸도 쓰지 않는다. 사람은 8절의 보기에서 열린 구간의 결과를 보고 고른다.
+- **부를 수 있는 것은 `screen`·`run`·`allocate`뿐이다.** `kind`는 위의 셋만 받는다. 확인(관문 2, [실험 실행기 설계 9.3](Experiments.md#93-관문))과 견딤, `policy-test`, `deploy-policy`, 홀드아웃의 평가(`judge`)를 부르는 `kind`는 없고, 제안 실행기에는 그 명령의 코드 길과 장부 폴더가 없다(2.2). **확인에 올릴 후보는 사람이 고른다**(확인은 모두 10번, 분기마다 3번, 9.4). 에이전트(LLM)는 후보를 추천하는 칸을 쓰지 않는다. 분기 끝에 믿는 코드(LLM 없음)가 정한 규칙으로 하나를 추천할 수 있다(1층은 17.5의 `m` ≥ 2.5, 3층은 18.6). 사람은 그 추천과 8절의 보기에서 열린 구간의 결과를 보고 고른다.
 - 하루에 돌리는 제안의 수와 시간은 숙제와 함께 쓰는 계산 시간 안이다(7절, 11절의 결정 7). 에이전트 코드를 쓰는 실험은 격리 실행의 순서([격리 실행 설계 5절](Isolation.md#5-미래-자료-막기와-잠긴-구간))로 돈다.
 
 ### 3.4.1 검사 수 M과 한 주의 상한
@@ -644,11 +645,11 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 2. 실행 폴더를 없을 때만 만들고 `run.json`(판 [RUNNER_VERSION](../../../src/roboframework/agents/runner.py#RUNNER_VERSION), 해시, 한도)을 쓴다. `task.backlog`가 참이면 `backlog`로 끝난다.
 3. 앞 실행들의 `items.jsonl`에서 끝난 할 일(상태가 `failed`나 `skipped`가 아닌 것)을 빼고, `failed`가 [ITEM_FAILURES_TO_GIVE_UP](../../../src/roboframework/agents/runner.py#ITEM_FAILURES_TO_GIVE_UP)(3)번인 것은 `given_up`으로 적고 넘어간다. 줄이 없는 할 일(멈추거나 죽음)은 다시 고른다. 쓴 자료는 ID가 내용에서 나오므로(카드는 `create`, 제안은 처리 표시) 다시 해도 겹치지 않는다.
 4. 할 일마다 `STOP`, 할 일 수, 벽시계를 본다. [WorkItem](../../../src/roboframework/agents/runner.py#WorkItem)을 `task.handle`에 넘기고 [ItemResult](../../../src/roboframework/agents/runner.py#ItemResult)를 `items.jsonl`에 적는다.
-5. 실패([FailureKind](../../../src/roboframework/agents/runner.py#FailureKind), 2.5): 할 일이 낸 [ItemFailure](../../../src/roboframework/agents/runner.py#ItemFailure)는 그 할 일만 `failed`(검사 거절이면 그 까닭이 상태), 같은 출처의 `source` 실패가 [SOURCE_FAILURES_TO_SKIP](../../../src/roboframework/agents/runner.py#SOURCE_FAILURES_TO_SKIP)(3)번 이어지면 그 출처의 나머지를 `skipped`, 다시 부른 뒤에도 남은 `LLMError`는 `failed`이고 [LLM_FAILURES_TO_STOP](../../../src/roboframework/agents/runner.py#LLM_FAILURES_TO_STOP)(5)번 이어지면 `llm`으로 멈춤, `SandboxUnavailable`은 `sandbox`로 멈춤, 그 밖의 `SandboxError`는 그 할 일만 `failed`. 몫이 찼거나 `budget`·`ledger`이면 그 할 일은 줄 없이 남기고 멈춘다. 예상하지 못한 예외는 `error`를 적고 다시 낸다.
+5. 실패([FailureKind](../../../src/roboframework/agents/runner.py#FailureKind), 2.5): 할 일이 낸 [ItemFailure](../../../src/roboframework/agents/runner.py#ItemFailure)는 그 할 일만 `failed`(검사 거절이면 그 까닭이 상태), 같은 출처의 `source` 실패가 [SOURCE_FAILURES_TO_SKIP](../../../src/roboframework/agents/runner.py#SOURCE_FAILURES_TO_SKIP)(3)번 이어지면 그 출처의 나머지를 `skipped`, 다시 부른 뒤에도 남은 `LLMError`는 `failed`이고 [LLM_FAILURES_TO_STOP](../../../src/roboframework/agents/runner.py#LLM_FAILURES_TO_STOP)(5)번 이어지면 `llm`으로 멈춤, `SandboxUnavailable`은 `sandbox`로 멈춤, 그 밖의 `SandboxError`는 그 할 일만 `failed`. 몫이 찼거나 `budget`·`ledger`이면 그 할 일은 줄 없이 남기고 멈춘다. 할 일이 낸 그 밖의 뜻밖의 예외(코드의 잘못, 처음 보는 입력)는 그 할 일만 `failed`(종류 `unexpected`, 까닭은 예외의 이름뿐)로 적고 다음 할 일로 간다. 세 번이면 `given_up`이라, 같은 할 일이 실행마다 다시 뽑혀 실행 전체를 끝내는 일이 없다. 디스크와 에이전트 폴더의 문제(`OSError`, `AgentError`)와 할 일 밖에서 난 예외는 `error`를 적고 다시 낸다.
 6. `result.json`에 까닭([EndReason](../../../src/roboframework/agents/runner.py#EndReason)), 상태마다의 수, `agent.` 무리가 쓴 원화, 걸린 시간을 쓴다. 실행을 끝낸 한도의 종류 `limit`과, 답을 받은 호출의 무료·유료 수 `calls`(`{"free": n, "paid": m}`)도 쓴다.
 
 - **한도는 LLM의 실패가 아니다**(M5-T4 (마)). `LLMError.limit`이 있는 실패는 연속 `llm` 실패로 세지 않고, 그 할 일도 `failed`로 적지 않는다. 그래서 다음 실행이 그 할 일을 다시 고른다.
-  - `minute`: [MINUTE_LIMIT_PAUSE_SECONDS](../../../src/roboframework/agents/runner.py#MINUTE_LIMIT_PAUSE_SECONDS)(60초) 쉬고 같은 호출을 이어 한다. [MINUTE_LIMIT_PAUSES](../../../src/roboframework/agents/runner.py#MINUTE_LIMIT_PAUSES)(3)번 쉬어도 걸리면 실행을 `minute_limit`으로 끝내고, 다음 실행이 이어 한다.
+  - `minute`: [MINUTE_LIMIT_PAUSE_SECONDS](../../../src/roboframework/agents/runner.py#MINUTE_LIMIT_PAUSE_SECONDS)(60초) 쉬고 같은 호출을 이어 한다. 쉬는 동안에도 [STOP_CHECK_SECONDS](../../../src/roboframework/agents/runner.py#STOP_CHECK_SECONDS)(5초)마다 `STOP`을 보아, 있으면 바로 `stopped`로 끝낸다. [MINUTE_LIMIT_PAUSES](../../../src/roboframework/agents/runner.py#MINUTE_LIMIT_PAUSES)(3)번 쉬어도 걸리면 실행을 `minute_limit`으로 끝내고, 다음 실행이 이어 한다.
   - `day`, `money`: 실행을 `budget`으로 끝낸다. 무리의 몫이 찬 거절도 `money`로 적는다. 그날(KST)은 다시 시작하지 않는다: 앞 실행이 오늘 이 한도로 끝났으면 실행 기록 없이 `budget`이다. 사람이 한도를 올렸으면 다음 날부터 돈다.
   - 무료·유료의 셈([answered_tier](../../../src/roboframework/agents/runner.py#answered_tier)): 유료 클라이언트의 답은 유료다. 무료 클라이언트의 답은 답한 줄의 원화가 0보다 클 때만 유료다(무료 줄은 늘 0원이다). `calls.jsonl`의 줄마다 `answered_tier`로도 남는다.
   - 상태 보기(15.3의 `status`)의 실행마다 요약에 `limit`과 `calls`가 실린다. 그래서 화면이 하루 한도와 돈의 한도를 나눠 보일 수 있다.
@@ -660,7 +661,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 
 `tests/unit/roboframework/agents/`에 두고 진짜 LLM, 네트워크, docker를 쓰지 않는다. 비용 기록은 가짜 `SpendSource`다.
 
-- [agents/test_framework](../../../tests/unit/roboframework/agents/test_framework.py): 몫이 차면 부르지 않고 `budget`으로 멈춤(유료·무료, 수집의 몫이 차도 변환은 부름), `ledger`로 멈춤, `STOP`이면 다음 할 일 전에 멈춤, 멈춘 뒤 이어 감(끝난 할 일을 다시 하지 않음), 같은 에이전트가 함께 돌면 하나만, 실패의 종류마다(세 번 실패하면 `given_up`, 같은 출처 세 번이면 `skipped`, `llm` 다섯 번이면 멈춤, 다시 부를 수 있는 실패는 두 번까지 다시), 호출 수 한도, `calls.jsonl`에 원문이 없음, 금지한 변수(`ROBOFRAMEWORK_ALLOCATION_TRIAL` 포함)면 시작하지 않음, 허락 목록 밖의 변수를 넘기지 않음, 키 보관소가 원래 보관소와 같거나 원래 열쇠를 쓰거나 다른 이름이 들었거나 권한이 넓으면 거부, 폴더가 저장소와 겹치면 거부, 설정의 처음 값과 틀린 설정, 명령줄의 `stop`·`resume`, 가져온 모듈에 홀드아웃·확인 장부·계좌·매매·텔레그램·피드백이 없음.
+- [agents/test_framework](../../../tests/unit/roboframework/agents/test_framework.py): 몫이 차면 부르지 않고 `budget`으로 멈춤(유료·무료, 수집의 몫이 차도 변환은 부름), `ledger`로 멈춤, `STOP`이면 다음 할 일 전에 멈춤, 멈춘 뒤 이어 감(끝난 할 일을 다시 하지 않음), 같은 에이전트가 함께 돌면 하나만, 실패의 종류마다(세 번 실패하면 `given_up`, 할 일 안의 뜻밖의 예외는 그 할 일만 `unexpected`이고 `OSError`는 실행을 끝냄, 같은 출처 세 번이면 `skipped`, `llm` 다섯 번이면 멈춤, 다시 부를 수 있는 실패는 두 번까지 다시), 호출 수 한도, `calls.jsonl`에 원문이 없음, 금지한 변수(`ROBOFRAMEWORK_ALLOCATION_TRIAL` 포함)면 시작하지 않음, 허락 목록 밖의 변수를 넘기지 않음, 키 보관소가 원래 보관소와 같거나 원래 열쇠를 쓰거나 다른 이름이 들었거나 권한이 넓으면 거부, 폴더가 저장소와 겹치면 거부, 설정의 처음 값과 틀린 설정, 명령줄의 `stop`·`resume`, 가져온 모듈에 홀드아웃·확인 장부·계좌·매매·텔레그램·피드백이 없음.
 - [agents/test_safety](../../../tests/unit/roboframework/agents/test_safety.py): 평가에서 돌려받은 고칠 점과 S69의 기본값. 거절·보류·결정이 깨진 카드가 밀림에 들지 않음, 파일 이름과 다른 카드 ID, 깨진 표시가 그 제안만 닫고 상한에 듦, 출처마다의 상한, 제안 사이의 `STOP`(이어서 하는 것도), 제안의 ID와 금지 칸, 심볼릭 링크 폴더, 하드 링크 키 보관소, 뒤로 가는 시계(하루 안과 하루 넘게), 앞날로 튄 표시(사람에게 남기고 다른 제안은 지금의 주로 돎), 늦은 거절과 보류(새 제안과 `started` 모두), 없는 카드나 깨진 카드를 적은 제안은 사람에게 남김, 코드가 필요한 카드는 밀림에 들지 않고 따로 셈, 금지 칸의 다른 이름과 경로 값, 계산 시간의 두 칸과 휴장일, 승인 없이 집되 거절은 이김.
 - [agents/test_records](../../../tests/unit/roboframework/agents/test_records.py): 파일의 안전한 읽고 쓰기(링크, 큰 파일, 겹친 키, 쓰다 죽은 마지막 줄), 카드의 모양과 차례, **상태 바꾸기의 속성 시험**(무작위 차례와 결정에서 사람의 결정이 늘 이김), 두 프로세스가 함께 집어도 한 번만, 깨진 카드를 건너뜀, 제안의 모양(부를 수 없는 종류), `make_pairs`와 한 주 상한의 거절, 죽은 뒤 `started`를 다시 부르되 두 번 세지 않음, executor 실패 세 번이면 `failed`, 깨진 제안은 `refused`로 남음, 오래 밀린 제안의 `expired`, 밀림 규칙(60을 넘으면 멈추고 30 아래에서 다시), 검사 차례(같은 입력에 늘 같음, 근거·새로움·출처 한도·나이의 차례), 평가 보기에 홀드아웃·확인 장부·`current_models`·운용 시도 번호·`policy_test.json`·`deploy.json`의 이름과 값이 나오지 않음.
 
@@ -691,7 +692,8 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 
 - `not_daily`: 자료에 `intraday`가 있음, 또는 `entry`·`exit`이고 `intraday_order`가 참.
 - `needs_data`: 자료에 [MISSING_DATA](../../../src/roboframework/agents/collect.py#MISSING_DATA)(`fundamental`, `holdings`, `other`)가 있음. 우리 자료는 [DATA_KINDS](../../../src/roboframework/agents/collect.py#DATA_KINDS)(부품의 `DataKind` 값)다.
-- `needs_operator`: 식이 [check_formula](../../../src/roboframework/agents/formula_check.py#check_formula)를 지나지 못함. 까닭은 [PROBLEMS](../../../src/roboframework/agents/formula_check.py#PROBLEMS)의 하나다.
+  - 또는 식에 시세 밖의 입력(features의 `EXTERNAL_INPUTS`, 공매도 따위)이 듦. 지어낸 시세에 그 열이 없어 `check_formula`는 셈하지 않고 문제 `external_input`과 입력의 이름을 돌려준다. 까닭은 `external_input:<이름>`이다. 문법에 맞는 식이라 다시 묻지 않는다(고정한 글이 없음). 그래서 같은 글에서 LLM을 되풀이해 부르지 않고, 카드는 `needs_data`로 남아 그 자료가 들어오면 사람이 다시 본다.
+- `needs_operator`: 식이 [check_formula](../../../src/roboframework/agents/formula_check.py#check_formula)를 지나지 못함. 까닭은 [PROBLEMS](../../../src/roboframework/agents/formula_check.py#PROBLEMS)의 하나다(`external_input`은 위의 `needs_data`로 간다).
   - `formula_scale`: 값이 가격·거래량의 크기에 기댐(`delta(close, 1)`, `log(volume)`). `formula_mixed`: 가격·거래량에 숫자를 더함(`(high - low) + 0.001`). `formula_grammar`: 그 밖의 읽기 오류. 셋은 `parse_formula`의 오류를 그 글의 고정한 부분으로 나눈다.
   - `constant_part`: 읽은 식의 어느 부분식(입력이 든 마디)이 지어낸 시세의 모든 날과 종목에서 같은 값이다. 예: RSI를 `ts_rank(close, 2)`로 바꿔 `max(sign(5 - ts_rank(close, 2)), 0)`이 늘 1, `sign(volume)`이 늘 1. `no_value`: 식의 값이 한 번도 계산되지 않는다.
   - 지어낸 시세([formula_check](../../../src/roboframework/agents/formula_check.py))는 고정한 씨앗으로 만든 8종목 × 320일의 시가·고가·저가·종가·거래량이다(고가는 시가·종가 위, 저가는 아래, 하루 움직임은 제한폭 안). 식의 마디를 통계량 설계 9절과 같은 뜻으로 계산한다(`rank`는 종목 사이의 순위). 식은 문법의 연산자로만 계산하고 코드로 실행하지 않는다. 창이 지어낸 시세보다 길면 부분식은 보지 않는다(`over_window`가 막는다).
@@ -726,7 +728,7 @@ python -m roboframework.agents.collect_trial --out /tmp/collect-trial --sections
 
 ### 14.7 시험
 
-[agents/test_collect](../../../tests/unit/roboframework/agents/test_collect.py)는 지어낸 목록과 가짜 LLM만 쓴다: 절 나누기(읽는 절만, 겹친 ID 거부, 저장소의 목록이 한도 안), 정리와 arXiv 논문의 항목, 메시지에 항목만 듦, 깨진 답·긴 답·칸이 더하거나 빠진 답의 거절, 베낀 요약의 거절, 4.5의 판정마다, 4.6의 판정마다, 열쇠가 검사 기록의 `feature_key`와 같음, 검사 기록과 카탈로그 읽기, 카드의 코드 칸, 다시 돌려도 겹치지 않음, 깨진 답·긴 글·베낌뿐인 할 일, 등급과 출처의 설정, 밀림, **식 검사**(떼어 낸 부호, 늘 같은 부분식, 크기에 기댐, 더한 작은 수, 문법, 제한폭의 날에만 바뀌는 식은 막지 않음), 맞춘 식에 맞춘 방향, 문법 글이 `ema`와 이름난 지표를 푸는 법을 담고 그 예의 식(RSI, PPO, 신호선, ADX, MFI, %b, 띠의 폭, 고점 대비 하락)이 모두 식 검사를 지남, 식 검사에 걸리면 한 번만 다시 물음(`calls_per_item` 1이면 묻지 않음, 다시 묻는 글에 방향 바꾸기 문자와 주소가 없음), **흉내 글 모음**(지시, 주소, 가짜 스키마, 역할 바꾸기, 방향 바꾸기 문자, 경로와 코드, 긴 글을 가짜 LLM이 그대로 따라도 카드의 상태·출처·주소·ID가 코드의 것이고, 할 일의 차례와 보내는 글이 바뀌지 않으며, `cards/`·`runs/`·`locks/` 밖에 쓰지 않음, 다시 묻는 메시지에는 같은 항목과 고정한 글만 듦), 시험용 길(항목마다의 초와 원화), 가져온 모듈.
+[agents/test_collect](../../../tests/unit/roboframework/agents/test_collect.py)는 지어낸 목록과 가짜 LLM만 쓴다: 절 나누기(읽는 절만, 겹친 ID 거부, 저장소의 목록이 한도 안), 정리와 arXiv 논문의 항목, 메시지에 항목만 듦, 깨진 답·긴 답·칸이 더하거나 빠진 답의 거절, 베낀 요약의 거절, 4.5의 판정마다, 4.6의 판정마다, 열쇠가 검사 기록의 `feature_key`와 같음, 검사 기록과 카탈로그 읽기, 카드의 코드 칸, 다시 돌려도 겹치지 않음, 깨진 답·긴 글·베낌뿐인 할 일, 등급과 출처의 설정, 밀림, **식 검사**(떼어 낸 부호, 늘 같은 부분식, 크기에 기댐, 더한 작은 수, 문법, 제한폭의 날에만 바뀌는 식은 막지 않음), 맞춘 식에 맞춘 방향, 문법 글이 `ema`와 이름난 지표를 푸는 법을 담고 그 예의 식(RSI, PPO, 신호선, ADX, MFI, %b, 띠의 폭, 고점 대비 하락)이 모두 식 검사를 지남, 식 검사에 걸리면 한 번만 다시 물음(`calls_per_item` 1이면 묻지 않음, 다시 묻는 글에 방향 바꾸기 문자와 주소가 없음), **흉내 글 모음**(지시, 주소, 가짜 스키마, 역할 바꾸기, 방향 바꾸기 문자, 경로와 코드, 긴 글을 가짜 LLM이 그대로 따라도 카드의 상태·출처·주소·ID가 코드의 것이고, 할 일의 차례와 보내는 글이 바뀌지 않으며, `cards/`·`runs/`·`locks/` 밖에 쓰지 않음, 다시 묻는 메시지에는 같은 항목과 고정한 글만 듦), 시험용 길(항목마다의 초와 원화), 가져온 모듈, 시세 밖의 입력이 든 식은 셈하지 않고 다시 묻지 않으며 `needs_data`(`external_input:<이름>`).
 
 ## 15. 받기와 보기의 코드(4·5단계)
 
@@ -824,7 +826,7 @@ python -m roboframework.agents stop|resume
 ### 16.3 다시 묻기와 카드의 식
 
 1. 답의 식을 코드로 본다([judge_formula](../../../src/roboframework/agents/convert.py#judge_formula)): 수집과 같은 `check_formula`(14.3)와, 창과 예측 기간의 합이 210거래일 이하인지(`over_window`).
-2. 걸리면(`formula_grammar`, `formula_scale`, `formula_mixed`, `constant_part`, `no_value`, `over_window`) `calls_per_item`이 2 이상일 때 **한 번만** 다시 묻는다(`agent.convert.repair`). 다시 묻는 메시지([repair_messages](../../../src/roboframework/agents/convert.py#repair_messages))는 앞의 메시지, **검사를 지나 정리한 값으로 다시 쓴 답의 JSON**, 문제마다 고정한 글([REPAIR_TEXTS](../../../src/roboframework/agents/convert.py#REPAIR_TEXTS))이다. 답의 원문과 오류 글은 넣지 않는다.
+2. 걸리면(`formula_grammar`, `formula_scale`, `formula_mixed`, `constant_part`, `no_value`, `over_window`. 시세 밖의 입력인 `external_input`은 고칠 수 없으니 다시 묻지 않고 카드의 식으로 간다) `calls_per_item`이 2 이상일 때 **한 번만** 다시 묻는다(`agent.convert.repair`). 다시 묻는 메시지([repair_messages](../../../src/roboframework/agents/convert.py#repair_messages))는 앞의 메시지, **검사를 지나 정리한 값으로 다시 쓴 답의 JSON**, 문제마다 고정한 글([REPAIR_TEXTS](../../../src/roboframework/agents/convert.py#REPAIR_TEXTS))이다. 답의 원문과 오류 글은 넣지 않는다.
 3. 답이 스키마에 맞지 않거나 다시 물어도 걸리면 **카드의 식**([card_conversion](../../../src/roboframework/agents/convert.py#card_conversion), 수집이 맞추고 검사한 것)을 쓴다. 카드의 식도 쓸 수 없으면 카드를 `failed`로 두고 할 일은 `check` 실패(`no_usable_formula`)다.
 4. **방향**([final_direction](../../../src/roboframework/agents/convert.py#final_direction)): 카드에 방향이 있으면(`unknown`이 아니면) **답이 다른 방향을 내도 늘 카드의 것을 따른다**(리드의 결정). 카드가 `unknown`이면 답의 방향을 맞춘 식에 맞춘다(앞 부호를 뗐으면 뒤집고, 모르면 `unknown`).
 5. 툴에는 어디서 왔는지(`origin`: `llm`, `repair`, `card`)와 카드의 식에서 바뀌었는지(`changed`)를 적는다.
@@ -836,7 +838,7 @@ python -m roboframework.agents stop|resume
 - **실험 제안은 거르기 뒤에만**([follow_up](../../../src/roboframework/agents/convert.py#follow_up), LLM 없음, 변환이 돌 때마다 먼저 함). 검사 제안의 처리 표시가 `done`이고 결과의 `promising`(16.5: 강한 알파, 약한 알파 풀, 탐색 가운데 하나)이 참인 툴마다, **사람이 둔 바탕 실험**(`<에이전트 폴더>/convert/base_experiment.json`, [BASE_EXPERIMENT_NAME](../../../src/roboframework/agents/convert.py#BASE_EXPERIMENT_NAME), 지금의 실험 파일)의 `features`에 그 식 부품을 더한 실험 파일([experiment_file](../../../src/roboframework/agents/convert.py#experiment_file), [base_experiment](../../../src/roboframework/agents/convert.py#base_experiment))로 실험 제안을 **한 번만** 쓰고 카드를 `screened` → `in_experiment`로 바꾼다. 바탕의 예측 기간이 다르거나 이미 같은 부품이 있으면 내지 않는다. **바탕 실험이 없으면 실험을 제안하지 않는다**(결과의 `base_experiment` 거짓). 바탕을 무엇으로 할지는 사람이 정한다(지금의 매매 모델의 실험 파일을 두는 것을 추천).
 - 변환의 제안은 [convert_proposals](../../../src/roboframework/agents/convert.py#convert_proposals)로 읽는다(깨진 것은 건너뜀, 제안 실행기가 사람에게 남김).
 - 운용 시도 제안(`allocation`)은 쓰지 않는다(M5-T6).
-- **툴을 쓰고 제안을 내기 전에 죽은 카드**는 다음 실행이 이어 한다. 그 카드가 `card_ids`의 첫째인 식 툴이 있고 그 카드의 제안이 없으면, LLM을 다시 부르지 않고 그 툴의 식과 기간으로 검사 제안을 내고 `converted`로 바꾼다. `same_tool`(카드 `failed`)은 **다른** 카드가 같은 툴을 이미 낸 때뿐이다.
+- **툴을 쓰고 제안을 내기 전에 죽은 카드**는 다음 실행이 이어 한다. 그 카드가 `card_ids`의 첫째인 식 툴이 있고 그 카드의 제안이 없으면, LLM을 다시 부르지 않고 그 툴의 식과 기간으로 검사 제안을 내고 `converted`로 바꾼다. `same_tool`(카드 `failed`)은 **다른** 카드가 같은 툴을 이미 낸 때뿐이다. 이미 냈는지는 툴 폴더가 아니라 `tool.json`이 있는지로 본다(폴더만 만들고 죽은 것은 이어서 쓴다).
 
 ### 16.5 제안 실행기
 
@@ -844,7 +846,7 @@ python -m roboframework.agents stop|resume
 
 1. `locks/execute.lock`을 기다리지 않고 쥔다(못 쥐면 `busy`). `STOP`이면 `stopped`. 계산 창(16.6) 밖이면 `outside_window`. 이 셋은 실행 기록을 만들지 않는다.
 2. 실행 기록 `runs/execute/<번호>/`(`run.json`: 창, 메모리 한도, `nice`)를 만들고, 오래 밀린 검사 제안을 닫고(13.5의 `expire`), 처리 표시를 카드에 잇는다([sync_cards](../../../src/roboframework/agents/convert.py#sync_cards): `done` → `screened`, `failed`·`refused` → `failed`, `expired` → `expired`. 사람의 거절로 닫힌 것은 건드리지 않음).
-3. 바퀴마다 제안을 **하나만** 돌린다(`ProposalRunner.run_once`의 `limit` 1, 13.5). 바퀴 앞마다 `STOP`과 창, 끝날 어림을 다시 본다. 또 `run_once`가 제안마다(앞 실행이 남긴 것을 다시 돌리는 것도) 자식을 부르기 **바로 앞에** 지금 시각으로 창과 **그 종류의** 끝날 어림을 다시 본다(`can_start`). 들지 않으면 표시를 쓰지 않고 `window_end`로 끝낸다. 다시 돌린 제안이 길어 창이 닫힌 뒤에 새 제안을 시작하지 않기 위해서다. `run_once`가 제안마다 사람의 거절·보류와 `STOP`을 **시작 바로 앞에** 다시 보며, 한 주 상한(새 후보 30, `run` 35)과 출처마다 상한은 started 표시를 쓰기 전에 본다. 새 후보 수([new_keys_counter](../../../src/roboframework/agents/execute.py#new_keys_counter))는 검사 기록에 없는 열쇠의 수, 출처([sources_counter](../../../src/roboframework/agents/execute.py#sources_counter))는 카드의 출처(종류와 ID)다. 차례([proposal_order](../../../src/roboframework/agents/execute.py#proposal_order))는 검사 제안을 3.4.2의 차례로, 그다음 실험 제안을 번호 차례로 하고, 끝날 어림이 창 안에 들지 않는 종류와 운용 시도는 이번에 빼둔다(표시 없음). 바퀴에서 자식을 하나도 부르지 않았으면 끝낸다.
+3. 바퀴마다 제안을 **하나만** 돌린다(`ProposalRunner.run_once`의 `limit` 1, 13.5). 바퀴 앞마다 `STOP`과 창, 끝날 어림을 다시 본다. 또 `run_once`가 제안마다(앞 실행이 남긴 것을 다시 돌리는 것도) 자식을 부르기 **바로 앞에** 지금 시각으로 창과 **그 종류의** 끝날 어림을 다시 본다(`can_start`). 들지 않으면 표시를 쓰지 않고 `window_end`로 끝낸다. 다시 돌린 제안이 길어 창이 닫힌 뒤에 새 제안을 시작하지 않기 위해서다. `run_once`가 제안마다 사람의 거절·보류와 `STOP`을 **시작 바로 앞에** 다시 보며, 한 주 상한(새 후보 30, `run` 35)과 출처마다 상한은 started 표시를 쓰기 전에 본다. 새 후보 수([new_keys_counter](../../../src/roboframework/agents/execute.py#new_keys_counter))는 검사 기록에 없는 열쇠의 수, 출처([sources_counter](../../../src/roboframework/agents/execute.py#sources_counter))는 카드의 출처(종류와 ID)다. 차례([proposal_order](../../../src/roboframework/agents/execute.py#proposal_order))는 검사 제안을 3.4.2의 차례로, 그다음 실험 제안을 번호 차례로 하고, 끝날 어림이 창 안에 들지 않는 종류와 운용 시도는 이번에 빼둔다(표시 없음). 새로움에 쓰는 이미 검사한 식([screened_symbols](../../../src/roboframework/agents/execute.py#screened_symbols))은 검사 기록의 열쇠 가운데 홑식(`feature`의 `name`이 `formula`)만 읽는다. 숙제의 두 식을 짝지은 열쇠(`first`, `second`, `pair`, `horizon_days`), 식이 아닌 특성, 모르는 모양과 깨진 열쇠는 건너뛴다. 바퀴에서 자식을 하나도 부르지 않았으면 끝낸다.
 4. 끝나면 `items.jsonl`(제안마다 다룬 것)과 `result.json`(끝난 까닭, 부른 자식 수, 카드에 이은 것)을 쓴다([ExecuteReport](../../../src/roboframework/agents/execute.py#ExecuteReport)).
 
 **부르는 것**([command_for](../../../src/roboframework/agents/execute.py#command_for)): `sys.executable -m roboframework.experiments screen|run <임시 파일> --data-dir --journal-dir --settings --screening-dir --reason --proposed-by`뿐이다. 인자는 코드가 정하고 제안은 파일의 내용만 정한다. **홀드아웃·확인 구간·`--early-start`·장치를 넘길 길이 없다.** 환경은 2.2의 허락 목록(`child_environment("execute")`, 금지한 변수가 있으면 시작하지 않음)에 [CHILD_FIXED_ENV](../../../src/roboframework/agents/execute.py#CHILD_FIXED_ENV)(`ROBOFRAMEWORK_DEVICE=cpu`, `CUDA_VISIBLE_DEVICES` 빔)를 얹은 것이다. 자리는 `ROBOFRAMEWORK_DATA_DIR`, `ROBOFRAMEWORK_JOURNAL_DIR`, `ROBOFRAMEWORK_SCREENING_DIR`, `ROBOFRAMEWORK_RESEARCH_SETTINGS`의 절대 경로다([ExecutePlaces](../../../src/roboframework/agents/execute.py#ExecutePlaces)). 시도는 지금의 명령이 적으므로 **시도마다 시도 수와 M에 든다**.
@@ -916,4 +918,188 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
   - 세션 정리와 출력, 임시 폴더 치우기.
   - SIGTERM이 삼켜지지 않고 잠금을 풂.
   - 판정이 없는 검사를 사람에게 남기고 일지에 까닭을 보임.
+  - 홑식과 짝 열쇠, 모르는 모양이 섞인 검사 기록에서도 실행기가 죽지 않고 홑식만 셈(리드의 실제 자료 실행).
 - 한도와 무료·유료의 셈은 [agents/test_framework](../../../tests/unit/roboframework/agents/test_framework.py)의 `test_limits_are_not_llm_failures`가 본다.
+
+## 17. 예측 모델 개발 에이전트의 설계(M5-T5)
+
+이 절은 예측 모델 개발 에이전트(이하 **모델 에이전트**)의 설계다. **문서만** 정했고, 코드는 평가 뒤에 맡긴다(17.8).
+
+- 하는 일: 변환(16절)이 만든 통계량 툴과 이미 있는 부품으로 1층 후보(실험 설정)를 제안한다. 제안 실행기(16.5)가 돌린 결과에서 배운다.
+- 정하는 결정:
+  - S72: 탐색을 0에 가깝게 두지 않는다. 최종 목표는 강화학습 운용의 수익률이다.
+  - S64: 틀을 먼저 잇는다. 처음 단계는 **설정만** 내고, 코드를 쓰는 일은 격리 뒤의 둘째 단계다(R74).
+
+### 17.1 목표와 고르는 값
+
+- **고르는 값은 1층 관문 1의 `m = (t_IC + t_돈) ÷ 2`**이고, S > 0을 함께 지켜야 한다([실험 실행기 설계 9.3](Experiments.md#93-관문)).
+  - 에이전트가 보는 모든 `m`(순위, 바탕, 배운 점)은 **모든 후보에 함께 있는 마지막 504거래일**로 잰다.
+  - 그래서 검증 길이가 다른 후보끼리도 같은 날로 견준다. 그 날은 2021-01-04 뒤다.
+- **최종 목표와의 이음.** 1층 예측은 두 길로 3층에 닿는다([포트폴리오 설계 12.8](Portfolio.md#128-3층으로-넘기기)).
+  - 관문을 지나 2층과 3층에 드는 길이다.
+  - 지나지 못해도 3층의 학습 자료에 드는 길이다.
+  - 3층은 서로 다르게 움직이는 좋은 예측이 여럿일 때 더 번다. 그래서 탐색(멀리)은 지금 좋은 것들과 상관이 낮은 것을 찾는다(17.4).
+- 3층의 운용 시도 결과는 트레이딩 에이전트(18절)만 본다. 한 에이전트가 두 층을 함께 고르면 무엇이 나아졌는지 나눠 볼 수 없기 때문이다.
+
+### 17.2 보는 것과 내는 것
+
+**보는 것.** 평가 보기(3.5)를 아래 넣는 목록으로 옮긴 것뿐이다. LLM에게는 경계 글 안의 자료로 보낸다(5절).
+
+| 묶음 | 칸 |
+| --- | --- |
+| `bases`(8자리) | 바탕이 될 실험. 다섯 자리는 `m`이 큰 차례다. 세 자리는 `m` 0.5 이상이면서 1위와 초과수익 상관이 낮은 차례다. 칸: 실험 ID, 통계량, 구조와 설정값, 예측 기간, 학습·검증 길이, 보정, `S`·`t_IC`·`t_money`·`m`, 한 해 비용, 1위와의 상관, 누가 낸 것 |
+| `tools` | 약한 알파 풀과 탐색으로 고른 알파 가운데 아직 실험에 넣지 않은 것. 칸: 툴 ID, 식, 예측 기간, 기본 지표를 뺀 예측력의 t값(**2021-01-04 뒤의 날로 다시 잰 값**), 카드의 제목 |
+| `history` | 지난 제안 20개. 칸: 가까이·멀리, 바꾼 것, 결과(바탕보다 나아진 `m`과 S, 1위와의 상관), 앞서 적은 `notes` |
+| `state` | 이번 주에 남은 가까이·멀리 몫, 시도 수 N과 우연의 기준 |
+| `allowed` | 받는 구조와 설정값의 범위, 통계량 이름 |
+
+**보지 않는 것.** 아래는 어떤 길(보기, 처리 표시, 결과 파일, 오류 글)로도 들지 않는다.
+
+- 확인 구간(2016~2019)과 그 장부.
+- 2020년(관문 3의 구간).
+- 홀드아웃, 지금 매매에 쓰는 것, 배포한 것(3.5).
+
+**막는 방법.**
+
+- **2016~2019.** `run`이 `--early-start`를 받지 않고, 제안 실행기도 넘길 길이 없다(16.5).
+- **2020년.**
+  - 코드는 첫 검증일이 2021-01-04 앞인 실험을 받지 않는다.
+  - 보기는 2021-01-04 앞의 검증 구간 성적을 옮기지 않는다.
+  - 툴의 t값은 2021-01-04 뒤의 날로 다시 재서 보인다.
+  - **한계:** 툴이 풀이나 탐색에 들었다는 사실 자체는 2020년을 포함한 검사로 정해졌다. 그 사실까지는 지우지 못한다.
+- **확인 장부.** 확인 장부에 적힌 설정은 `bases`에서 믿는 코드가 뺀다.
+  - 누가 올렸든, 적은 때부터, 결과와 관계없이 뺀다.
+  - 뺀 까닭은 보이지 않는다.
+  - 떨어진 것만 빼면 빠진 것으로 결과가 새기 때문이다.
+- **변환의 바탕 실험**(16.4의 `base_experiment.json`). 분기 첫날에만 바꾼다.
+  - 바꿀 때는 그날 `bases`의 관문 1 값으로만 고른다(`m` 1위).
+  - 지금 매매하는 모델과는 끊는다. 매매 모델을 바탕으로 두면, 무엇이 확인을 지났는지가 새기 때문이다.
+  - 16.4의 "지금 매매 모델을 두기를 추천" 글은 16절의 평가가 끝난 뒤 이것으로 바꾼다.
+
+**내는 것: 설정만.** LLM은 바탕 실험과 바꿀 것만 낸다. 코드가 바꿈을 적용해 실험 파일을 만든다. 기간, 종목군, 예측 대상의 이름, 씨앗, 홀드아웃·확인에 닿는 칸은 고칠 수 없다.
+
+```json
+{
+  "proposals": [
+    {
+      "kind": "near",
+      "base": "<bases의 실험 ID>",
+      "changes": [
+        {"op": "add_feature", "feature": {"name": "formula", "params": {"text": "<tools의 식>"}}},
+        {"op": "remove_feature", "name": "<통계량 이름>"},
+        {"op": "set_param", "name": "<구조의 설정값>", "value": 0.05},
+        {"op": "set_architecture", "name": "boosted_trees", "params": {}},
+        {"op": "set_horizon", "days": 20},
+        {"op": "set_training_days", "days": 504}
+      ],
+      "hypothesis": "300자까지"
+    }
+  ],
+  "notes": "600자까지(지난 결과에서 배운 점)"
+}
+```
+
+- **코드의 검사.** 하나라도 틀리면 그 제안을 버린다.
+  - 바탕은 `bases`에, 넣는 알파는 `tools`에 있다.
+  - 값은 `allowed` 안이다. 예측 기간은 5나 20, 통계량은 16개까지다.
+  - 실험 파일로 읽히고, 검증은 504일 이상이며, 첫 검증일은 2021-01-04 뒤다.
+  - 이미 성공한 실험 ID가 아니다.
+  - `kind`는 LLM이 적은 값을 믿지 않고 코드가 17.4의 거리로 정한다. 적은 값과 다르면 버리지 않고 코드의 값으로 고쳐 적는다.
+- 버린 것이 있으면 고정한 글로 한 번만 다시 묻는다(16.3과 같은 길).
+- 제안은 3.4의 실험 제안이다(`proposed_by` `agent.model`, `parent`는 바탕). 넣은 툴의 `tool_ids`와 `card_ids`를 적는다. 계획은 `runs/model/<번호>/plan.jsonl`에 적는다.
+- **둘째 단계: 코드 쓰기.** 격리 실행의 5·6단계와 10절의 8단계 뒤에 연다. 그때 `agent.model.code`(유료)가 부품 하나의 코드를 내고, 격리 안의 검사를 지난 것만 `tools/`에 든다.
+
+### 17.3 여러 번 시험해 우연히 좋은 것을 고르지 않게
+
+- **모두 센다.** 모델 에이전트의 실험은 같은 시도 기록에 들어 N과 우연의 기준에 든다(3.4.3). 넣는 알파는 이미 M에 든 것뿐이다.
+- **한 주의 상한.** `run` 35개 가운데 모델 에이전트는 **25개까지**다(`agents.toml`의 `weekly_model_runs`). 나머지는 변환의 실험과 다시 하기에 남긴다.
+- **고르기 구간만 본다.** 확인과 잠근 시험은 사람과 그 명령만 돌린다.
+
+### 17.4 탐색(S72): 가까이와 멀리
+
+**몫.** 한 주의 실험 가운데 **멀리는 0.3으로 고정**한다(25개면 멀리 7~8개). 무작위가 아니라 정해진 수로 나눈다. 우연히 탐색이 0인 주가 없게 하기 위해서다.
+
+**구조 거리**(돌리기 전에 셈).
+
+| 바꿈 | 단위 |
+| --- | --- |
+| 통계량 하나를 넣거나 뺌 | 1. 다만 바탕의 통계량 가운데 하나와 **순위 상관 0.7 이상**이면 0 |
+| 설정값과 학습 길이 | 바꾼 것을 모두 합쳐 **많아야 2** |
+| 구조를 바꿈 | 3. 다른 바꿈과 함께 낼 수 있고, 그때 단위를 더한다 |
+| 예측 기간을 바꿈 | 3 |
+
+- **가까이**: **자기 바탕에서** 2 이하다.
+  - 가까이 몫의 셋에 하나는 1위와 상관 0.7 미만인 바탕(`bases`의 세 자리)에서 낸다. 그래야 다듬기가 1위의 이웃에만 몰리지 않는다.
+- **멀리**: `bases`의 `m` 상위 다섯 모두에서 4 이상이다.
+  - 멀리의 절반 이상은 새 툴을 쓴다. 툴이 없는 주에는 구조나 예측 기간을 바꾼다.
+- 그 밖의 것(거리 3처럼 가까이도 멀리도 아닌 것)은 버리지 않고 받아서 가까이 몫으로 센다.
+- **돌린 뒤.** 멀리였던 실험의 예측이 바탕이나 1위와 **상관 0.9 이상**이면 멀리 몫에서 빼고, 그만큼 다음 주에 채운다. 상관 0.7 미만은 "새것"으로 적는다.
+
+**까닭.**
+
+- 탐색을 0으로 두면 잡음 속에서 처음 운 좋은 것에 머문다(여러 팔 강도 문제). 이웃만 다듬으면 울퉁불퉁한 지형의 국소 최적에 갇힌다(IPOP-CMA-ES, Auger·Hansen 2005. 새로움 탐색, Lehman·Stanley 2011).
+- 간단한 모의(NK 지형, K = 4, 16칸, 2,000번)도 같았다. 한 분기 300번에서는 멀리 0이 가장 나쁘고 0.25~0.4가 가장 좋았다. 표준오차는 약 0.001이다.
+
+| 시도 수 | 잡음 | 멀리 0 | 0.1 | 0.25 | 0.4 | 0.6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 300 | 0.03 | 0.7058 | 0.7086 | 0.7090 | 0.7098 | 0.7082 |
+| 300 | 0.05 | 0.6779 | 0.6792 | 0.6826 | 0.6830 | 0.6807 |
+
+- 정체 때 몫을 올리는 규칙은 모의에서 뚜렷한 이득이 없어 두지 않는다.
+
+### 17.5 확인 추천
+
+확인은 모두 10번, 분기마다 3번이고 사람이 고른다(Experiments.md 9.4). 모델 에이전트(LLM)는 확인을 부르지도 추천하지도 않는다. **분기 끝에 한 번 믿는 코드(LLM 없음)**가 아래로 하나를 사람에게 추천할 수 있다.
+
+1. 이번 분기에 모델 에이전트가 낸 후보 가운데 관문 1을 지난 것만 본다.
+2. 견줄 대상(시도 33)과 상관 0.9 이상인 것을 뺀다. 남은 것을 상관 0.7로 무리 지어, 무리마다 `m`이 가장 큰 하나만 남긴다.
+3. `m`(17.1의 504일)이 가장 큰 것이 **`m` ≥ 2.5**이면 추천한다. 아니면 그 분기에는 추천하지 않는다.
+
+- **문턱을 고정한 까닭.** 앞의 깎은 문턱(`0.5 + σ_m Φ⁻¹(0.95^(1/n))`)은 진짜 S 1.0인 후보도 0.7%만 지났다. 우연히 좋은 것은 처음 보는 확인 구간(800일)이 거른다.
+- **자리.** 분기의 확인 자리 가운데 많아야 하나다(`confirm_slots_per_quarter` 1). 사람의 계획이 먼저이고, 쓰지 않은 자리는 넘어가지 않는다.
+- 확인을 돌릴지는 사람이 정한다. 추천된 후보는 확인 장부에 적히는 때 `bases`에서 빠진다(17.2). 확인의 결과는 에이전트에게 보이지 않는다.
+
+### 17.6 비용과 시간
+
+- **유료만.** 우리 실험 결과를 보내므로 무료를 쓰지 않는다(6절).
+  - 계산 창 앞에 한 번 부른다(개장일 20:30, 휴장일 09:30). 다시 묻기까지 많아야 두 번이다.
+  - 한 번에 입력은 약 40,000바이트다. flash-lite면 한 번 약 20원(최악 36원), 한 달 약 660~1,200원이다.
+  - 무리 `agent.model.`에 하루 300원, 한 달 5,000원의 몫을 추천한다(connectors).
+- **실험.**
+  - 실험 하나는 약 16분이다(끝날 어림 25분). 개장일 밤마다 약 5개다.
+  - 변환의 실험이 먼저 돈다. 돌지 않은 자기 제안이 그날의 몫 이상 남았으면 새로 내지 않는다. 7일 넘은 제안은 `expired`다.
+- **휴장일의 남는 시간에는 새로 고르지 않는 일을 한다.**
+  - 상위 후보(`bases`의 다섯)의 체결 씨앗을 늘려 다시 잰다.
+  - 구간별 견딤(해마다의 `m`)을 잰다.
+  - 고르기의 과최적화를 잰다(CSCV, 고른 것이 나머지 구간에서 가운데 아래로 떨어지는 확률).
+  - 이 일들은 시도로 세지 않는다. 순위와 `bases`를 바꾸지 않고, 사람의 보기에만 보인다.
+- **주말**은 숙제가 먼저다(16.6). 숙제가 돌지 않아 창이 열리면 위의 일만 하고 새 실험은 내지 않는다.
+
+### 17.7 사람이 볼 것
+
+- **실행 기록** `runs/model/<번호>/`: 제안마다 가까이·멀리, 거리, 바탕, 바꾼 것, 가설(LLM의 글이라 자료로 표시)을 적는다.
+  - 결과가 오면 코드가 적는다: 나아진 `m`과 S, 비용의 차이, 1위와의 상관, "새것"인지, 멀리 몫에서 뺐는지.
+- **카드의 일지**: 넣은 툴의 카드에 그 실험과 관문 1 값이 이어진다(15.3).
+- **주간 요약**: 실험 수(가까이·멀리), 가장 좋은 `m`의 변화, "새것"의 수, 휴장일 일의 결과, 확인 추천, 쓴 원화를 보인다. 글은 코드가 만든 숫자뿐이다.
+- `STOP`과 카드의 거절이 언제든 듣는다(8.2).
+
+### 17.8 구현 단계와 맡길 곳
+
+| 단계 | 할 일 | 맡을 곳 | 기대는 일 |
+| --- | --- | --- | --- |
+| 1 | 시도마다 관문 1의 값을 함께 있는 마지막 504일로 잼. 툴의 t값을 2021-01-04 뒤로 다시 잼. 체결 씨앗·구간별 견딤·CSCV를 재는 명령(시도로 세지 않음) | backtest, experiments | Models.md 17.6 |
+| 2 | 평가 보기에 17.2의 목록. 2020년과 확인 장부의 설정을 거름. 분기 첫날 변환의 바탕을 바꿈 | engine | 1, 16절의 평가 |
+| 3 | 모델 에이전트: 글과 스키마, 바꿈과 검사, 거리, 몫(돌린 뒤의 상관 포함), 제안 쓰기 | engine | 2 |
+| 4 | 제안 실행기: 변환 먼저, 첫 검증일 검사, 7일 만료, `weekly_model_runs`, 휴장일의 일 | engine | 16절의 평가 |
+| 5 | 확인 추천과 주간 요약 | engine, desktop, infra | 3 |
+| 6 | 무리 `agent.model.`의 몫 | connectors | 없음 |
+| 7 | 실행 예약 | infra | 3 |
+| 8 | 둘째 단계: 코드 쓰기 | engine, infra | 10절의 8, 격리 5·6단계 |
+
+- **시험(단계 3)**: 가짜 LLM과 가짜 보기로 본다.
+  - 범위 밖 값, 2020년 검증, 같은 ID, 틀린 거리를 거절한다.
+  - 상관 0.7 이상의 통계량은 0, 설정값의 합은 2까지로 센다.
+  - 멀리 몫이 0.3으로 나뉘고, 상관 0.9 이상이면 다음 주에 채운다.
+  - 확인 장부의 설정이 결과와 관계없이 빠지고 까닭이 보이지 않는다.
+  - 보내는 글에 확인·홀드아웃·배포의 칸이 없다.
+- 처음 값(멀리 0.3, 한 주 25개, `m` ≥ 2.5, 분기 한 자리)은 한 분기를 돌린 뒤 실제 기록으로 다시 본다.

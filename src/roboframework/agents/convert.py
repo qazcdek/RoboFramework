@@ -482,7 +482,7 @@ class ConvertTask:
             self._change(store, card, CardStatus.FAILED, now)
             return ItemResult("already_screened", (card.card_id,))
         tool_id = tool_id_for(conversion.canonical, conversion.horizon_days)
-        if (context.paths.tools_dir / tool_id).exists():
+        if (context.paths.tools_dir / tool_id / "tool.json").exists():
             self._change(store, card, CardStatus.FAILED, now)  # 다른 카드가 같은 툴을 이미 냈다.
             return ItemResult("same_tool", (card.card_id,))
         _write_tool(context.paths, tool_id, card, conversion, now, int(context.run_dir.name))
@@ -508,7 +508,8 @@ class ConvertTask:
         origin = "llm"
         problem, check = judge_formula(formula, _horizon(horizon if horizon is not None else
                                                          card.record.get("horizon_days")))
-        if problem is not None and self._settings.calls_per_item >= 2:
+        # 고정한 글이 있는 문제만 다시 묻는다. 아직 없는 자료(external_input)는 다시 물어도 고칠 수 없다.
+        if problem in REPAIR_TEXTS and self._settings.calls_per_item >= 2:
             again = context.complete(REPAIR_CALLER, self._repair,
                                      repair_messages(messages, formula, horizon, direction, problem),
                                      max_output_tokens=MAX_OUTPUT_TOKENS, response_schema=ANSWER_SCHEMA,

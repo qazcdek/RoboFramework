@@ -218,14 +218,17 @@ def test_ledger_error_stops(paths: AgentPaths) -> None:
 
 
 def test_caller_must_belong_to_the_agent(paths: AgentPaths) -> None:
-    """`caller`가 `agent.<에이전트>.`로 시작하지 않으면 부르지 않는다(예상 못 한 예외는 error를 적고 다시 냄).
+    """`caller`가 `agent.<에이전트>.`로 시작하지 않으면 부르지 않는다. 할 일 안의 뜻밖의 예외라 그 할 일만
+    `failed`(`unexpected`, `ValueError`)다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#139-시험
     """
-    task = FakeTask("collect", FakeClient(), _items(1), caller="feedback")
-    with pytest.raises(ValueError):
-        _runner(paths).run(task)
-    assert _result(paths, "collect", 1)["reason"] == "error"
+    client = FakeClient()
+    task = FakeTask("collect", client, _items(1), caller="feedback")
+    _runner(paths).run(task)
+    assert client.calls == 0
+    (line,) = _lines(paths, "collect", 1, "items.jsonl")
+    assert (line["status"], line["kind"], line["detail"]) == ("failed", "unexpected", "ValueError")
 
 
 # ---- 멈추기와 이어 하기
@@ -466,7 +469,7 @@ def test_limits_are_not_llm_failures(paths: AgentPaths, tmp_path: Path) -> None:
     slept: list[float] = []
     runner = AgentRunner(paths, AgentSettings(), FakeSpend(), clock=lambda: NOW, sleep=slept.append)
     result = runner.run(FakeTask("collect", Scripted(script=[minute, free, paid]), _items(2)))
-    assert result.reason is EndReason.IDLE and result.counts == {"done": 2} and slept == [60]
+    assert result.reason is EndReason.IDLE and result.counts == {"done": 2} and sum(slept) == 60 and max(slept) <= 5
     finished = _result(paths, "collect", 1)
     assert finished["calls"] == {"free": 1, "paid": 1} and finished["limit"] is None
     assert [line["answered_tier"] for line in _lines(paths, "collect", 1, "calls.jsonl")] == [None, "free", "paid"]
@@ -480,6 +483,16 @@ def test_limits_are_not_llm_failures(paths: AgentPaths, tmp_path: Path) -> None:
     assert stuck.run(task).reason is EndReason.MINUTE_LIMIT
     assert _result(other, "collect", 1)["limit"] == "minute" and not _lines(other, "collect", 1, "items.jsonl")
     assert stuck.run(task).counts == {"done": 1}  # 다음 실행이 이어 한다
+
+    halted = AgentPaths(tmp_path / "halted")
+    prepare_folders(halted)
+
+    def stop_while_waiting(seconds: float) -> None:
+        halted.stop_file.touch()  # 쉬는 동안 사람이 STOP을 만든다
+
+    waiting = AgentRunner(halted, AgentSettings(), FakeSpend(), clock=lambda: NOW, sleep=stop_while_waiting)
+    paused = FakeTask("collect", Scripted(script=[minute, free]), _items(1))
+    assert waiting.run(paused).reason is EndReason.STOPPED and paused.client.calls == 1
 
     for limit in ("day", "money"):
         folder = AgentPaths(tmp_path / limit)
@@ -668,3 +681,24 @@ def test_does_not_import_forbidden_modules() -> None:
     forbidden = ("holdout", "confirmation", "accounts", "trading", "telegram", "feedback", "broker", "risk",
                  "policy_test", "catalog", "notify", "services")
     assert [name for name in loaded if any(part in name for part in forbidden)] == []
+
+
+def test_unexpected_item_error_fails_only_that_item(paths: AgentPaths, tmp_path: Path) -> None:
+    """할 일 하나가 낸 뜻밖의 예외는 그 할 일만 `failed`(`unexpected`, 예외 이름만)이고 다음 할 일로 간다. 세 번이면
+    `given_up`이라 실행마다 다시 뽑혀 전체를 끝내지 않는다. 디스크 문제(`OSError`)는 여전히 실행을 끝낸다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    task = FakeTask("collect", FakeClient(), _items(2), failures={"item-0": KeyError("short_volume")})
+    result = _runner(paths).run(task)
+    assert result.reason is EndReason.IDLE
+    lines = _lines(paths, "collect", 1, "items.jsonl")
+    assert [(line["item_id"], line["status"], line["kind"], line["detail"]) for line in lines] == [
+        ("item-0", "failed", "unexpected", "KeyError"), ("item-1", "done", None, None)]
+    for _ in range(2):
+        _runner(paths).run(task)
+    _runner(paths).run(task)
+    assert _lines(paths, "collect", 4, "items.jsonl")[0]["status"] == "given_up"
+    disk = FakeTask("collect", FakeClient(), _items(2), failures={"item-0": OSError("disk full")})
+    with pytest.raises(OSError):
+        _runner(AgentPaths(tmp_path / "second")).run(disk)

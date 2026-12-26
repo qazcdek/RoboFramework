@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from roboframework.agents.errors import AgentFileError
+from roboframework.agents.errors import AgentError, AgentFileError
 from roboframework.agents.files import append_line, file_lock, read_json, read_lines, remove_temporaries, write_json
 from roboframework.agents.paths import AgentPaths, check_folders, require_agent
 from roboframework.agents.settings import AgentSettings
@@ -54,6 +54,9 @@ LLM_RETRIES = 2
 MINUTE_LIMIT_PAUSE_SECONDS = 60
 # @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
 MINUTE_LIMIT_PAUSES = 3
+# 분 한도로 쉬는 동안 `STOP`을 보는 간격(초).
+# @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
+STOP_CHECK_SECONDS = 5
 _RECORD_MAX_BYTES = 32 * 1024 * 1024
 _ITEM_ID = re.compile(r"[A-Za-z0-9._:-]{1,120}")
 _RUN = re.compile(r"[0-9]{6}")
@@ -74,6 +77,7 @@ class FailureKind(enum.StrEnum):
     SOURCE = "source"
     SANDBOX = "sandbox"
     INPUT = "input"
+    UNEXPECTED = "unexpected"
 
 
 class EndReason(enum.StrEnum):
@@ -256,7 +260,7 @@ class RunContext:
                 if limit is not None:
                     if LLMLimit(limit) is LLMLimit.MINUTE and pauses < MINUTE_LIMIT_PAUSES:
                         pauses += 1
-                        self.sleep(MINUTE_LIMIT_PAUSE_SECONDS)
+                        self._pause(MINUTE_LIMIT_PAUSE_SECONDS)
                         continue
                     self.limit = str(LLMLimit(limit))
                     raise _StopRun(EndReason.MINUTE_LIMIT if LLMLimit(limit) is LLMLimit.MINUTE
@@ -276,6 +280,18 @@ class RunContext:
             self._record(now, caller, client, digest, len(sent), "ok", completion.usage, completion.model,
                          seconds=self.monotonic() - began, cost_krw=_call_cost(completion), answered=answered)
             return completion
+
+    def _pause(self, seconds: int) -> None:
+        # 쉬는 동안에도 STOP_CHECK_SECONDS마다 `STOP`을 보아, 있으면 바로 실행을 `stopped`로 끝낸다.
+        left = seconds
+        while left > 0:
+            if self.paths.stop_file.exists():
+                raise _StopRun(EndReason.STOPPED)
+            step = min(STOP_CHECK_SECONDS, left)
+            self.sleep(step)
+            left -= step
+        if self.paths.stop_file.exists():
+            raise _StopRun(EndReason.STOPPED)
 
     def _record(self, now: dt.datetime, caller: str, client: LLMClient, digest: str, size: int, outcome: str,
                 usage: Any, model: str | None = None, *, seconds: float | None = None,
@@ -469,6 +485,14 @@ class AgentRunner:
                 llm_streak += 1
                 if llm_streak >= LLM_FAILURES_TO_STOP:
                     return EndReason.LLM
+                continue
+            except (OSError, AgentError):
+                raise  # 디스크와 에이전트 폴더의 문제는 할 일 하나가 아니라 실행 전체의 문제다
+            except Exception as error:
+                # 할 일 하나의 뜻밖의 예외(코드의 잘못이나 처음 보는 입력)는 그 할 일만 실패로 세고 다음으로 간다.
+                # 세 번이면 given_up이라 같은 할 일이 실행마다 다시 뽑혀 전체를 끝내지 않는다.
+                self._line(run_dir, item, "failed", FailureKind.UNEXPECTED, counts, type(error).__name__)
+                llm_streak = 0
                 continue
             llm_streak = 0
             if item.source is not None:

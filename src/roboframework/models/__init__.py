@@ -70,6 +70,7 @@ from .homework import (
     ProposedVariant,
     alpha_catalog,
     alpha_key,
+    new_data_catalog,
     propose_alphas,
     propose_variants,
 )
@@ -268,6 +269,7 @@ __all__ = [
     "measure_rank_correlation",
     "measure_slope",
     "measure_universe_return_error",
+    "new_data_catalog",
     "propose_alphas",
     "propose_variants",
     "read_experiment",

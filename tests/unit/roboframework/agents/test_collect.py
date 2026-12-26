@@ -611,7 +611,7 @@ def test_formula_check_finds_sign_constant_parts_and_scale() -> None:
     assert check_formula("sign(returns + 0.1)").problem is None
     assert check_formula("sign(high - low)").problem is None
     assert check_formula("sign(returns + 0.5)").problem == "constant_part"
-    assert set(FEEDBACK_TEXTS) == set(PROBLEMS)
+    assert set(FEEDBACK_TEXTS) == set(PROBLEMS) - {"external_input"}
 
 
 def test_direction_follows_the_stored_formula() -> None:
@@ -707,3 +707,20 @@ def test_grammar_writes_known_indicators_as_formulas() -> None:
     for text, window in texts.items():
         check = check_formula(text)
         assert check.problem is None and check.window == window, text
+
+
+def test_external_input_is_missing_data_not_asked_again(paths: AgentPaths) -> None:
+    """시세 밖의 입력(`short_volume` 따위)이 든 식: 지어낸 시세로 셈하지 않아 예외 없이 `external_input`이고, 카드는
+    `needs_data`(까닭 `external_input:<이름>`)로 남으며 LLM을 다시 부르지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#147-시험
+    """
+    check = check_formula("rank(short_volume / volume)")
+    assert check.problem == "external_input" and check.external == ("short_volume",) and check.canonical
+    assert feasibility(_draft(formula="rank(short_volume / volume)")).reasons == ("external_input:short_volume",)
+    client = FakeClient([_answer(_card(formula="rank(delta(short_volume, 5) / volume)", title="공매도가 는 종목"))])
+    _, cards = _run(paths, client, [_item()])
+    assert len(client.sent) == 1
+    (card,) = cards
+    assert card.status is CardStatus.NEEDS_DATA
+    assert card.record["feasibility"]["reasons"] == ["external_input:short_volume"]

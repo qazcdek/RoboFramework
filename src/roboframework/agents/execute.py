@@ -21,7 +21,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -475,6 +475,25 @@ def sources_counter(paths: AgentPaths, screening_dir: Path) -> Callable[[Proposa
     return sources
 
 
+def screened_symbols(keys: Iterable[str]) -> list[frozenset[str]]:
+    """검사 기록의 열쇠 가운데 홑식(`{"feature": {"name": "formula", ...}}`)의 식에 쓰인 이름들. 숙제의 두 식을
+    짝지은 열쇠(`first`, `second`, `pair`), 식이 아닌 특성, 모르는 모양과 깨진 열쇠는 건너뛴다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
+    """
+    found: list[frozenset[str]] = []
+    for key in keys:
+        try:
+            document = json.loads(key)
+            feature = document["feature"] if isinstance(document, dict) else None
+            if not isinstance(feature, dict) or feature.get("name") != "formula":
+                continue
+            found.append(formula_symbols(feature["params"]["text"]))
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+    return found
+
+
 def proposal_order(paths: AgentPaths, screening_dir: Path, settings: AgentSettings, usage_per_source: Mapping[str, int],
                    *, window: Window | None, moment: dt.datetime) -> Callable[[Sequence[PendingProposal]],
                                                                              Sequence[PendingProposal]]:
@@ -484,8 +503,7 @@ def proposal_order(paths: AgentPaths, screening_dir: Path, settings: AgentSettin
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
     def order(items: Sequence[PendingProposal]) -> Sequence[PendingProposal]:
-        screened = [formula_symbols(json.loads(key)["feature"]["params"]["text"])
-                    for key in known_from_screenings(screening_dir).keys if '"formula"' in key]
+        screened = screened_symbols(known_from_screenings(screening_dir).keys)
         screenings = [item for item in items if item.proposal is not None
                       and item.proposal.kind is ProposalKind.SCREENING and fits(window, moment, "screening")]
         experiments = [item for item in items if item.proposal is not None

@@ -12,6 +12,7 @@ from .formula_text import canonical_formula, parse_formula
 from .history import StockHistory
 from .pairs import PairForm, daily_slope, pair_values, standard_ranks
 from .parts import (
+    DataKind,
     FittedFeature,
     Parameters,
     ParameterSpec,
@@ -137,6 +138,26 @@ class TradingValue(StockFeature):
         return _average_trading_value(history, params["days"])
 
 
+# 시세 밖의 입력마다 그 자료의 종류(Features.md 11.1).
+_EXTERNAL_KINDS = MappingProxyType(
+    {
+        "credit_balance": DataKind.CREDIT,
+        "credit_ratio": DataKind.CREDIT,
+        "foreign_net": DataKind.INVESTOR_FLOWS,
+        "individual_net": DataKind.INVESTOR_FLOWS,
+        "institution_net": DataKind.INVESTOR_FLOWS,
+        "lending_balance": DataKind.LENDING,
+        "pension_net": DataKind.INVESTOR_FLOWS,
+        "short_volume": DataKind.SHORT_SELLING,
+    }
+)
+
+
+def _formula_data(text: str) -> frozenset[DataKind]:
+    names = parse_formula(text).external_inputs
+    return frozenset({DataKind.DAILY_BARS, *(_EXTERNAL_KINDS[name] for name in names)})
+
+
 class FormulaFeature(StockFeature):
     """글로 적은 식.
 
@@ -157,6 +178,14 @@ class FormulaFeature(StockFeature):
     def uses_full_bars(self, params: Parameters) -> bool:
         """시가·고가·저가가 식에 있으면 참."""
         return parse_formula(params["text"]).uses_full_bars
+
+    def external_inputs(self, params: Parameters) -> tuple[str, ...]:
+        """식이 읽는 시세 밖의 입력."""
+        return parse_formula(params["text"]).external_inputs
+
+    def data_for(self, params: Parameters) -> frozenset[DataKind]:
+        """일봉에 식이 읽는 시세 밖의 자료를 더한 것."""
+        return _formula_data(params["text"])
 
     def compute(self, history: StockHistory, params: Parameters) -> float | None:
         """그날의 값."""
@@ -189,6 +218,14 @@ class FormulaPath(SequenceFeature):
     def uses_full_bars(self, params: Parameters) -> bool:
         """시가·고가·저가가 식에 있으면 참."""
         return parse_formula(params["text"]).uses_full_bars
+
+    def external_inputs(self, params: Parameters) -> tuple[str, ...]:
+        """식이 읽는 시세 밖의 입력."""
+        return parse_formula(params["text"]).external_inputs
+
+    def data_for(self, params: Parameters) -> frozenset[DataKind]:
+        """일봉에 식이 읽는 시세 밖의 자료를 더한 것."""
+        return _formula_data(params["text"])
 
     def needs_scaling(self, params: Parameters) -> bool:
         """순위나 상관이 아니면 값의 크기가 식마다 다르다."""

@@ -86,6 +86,8 @@ class CatalogAlpha:
     source: str
     priority: int
     note: str = ""
+    # 참이면 숙제가 고르지 않는다(예: 공매도 금지로 검사할 날이 없음, Features.md 11.5).
+    blocked: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -127,13 +129,16 @@ class ProposedVariant:
     tries: int = 1
 
 
-def _formula(text: str, source: str, priority: int, name: str, note: str = "") -> CatalogAlpha:
+def _formula(
+    text: str, source: str, priority: int, name: str, note: str = "", *, blocked: bool = False
+) -> CatalogAlpha:
     return CatalogAlpha(
         name=name,
         choice=PartChoice("formula", {"text": canonical_formula(text)}),
         source=source,
         priority=priority,
         note=note,
+        blocked=blocked,
     )
 
 
@@ -232,6 +237,54 @@ def alpha_catalog() -> tuple[CatalogAlpha, ...]:
     @doc: knowledge/semantic/design/Models.md#1310-숙제의-알파-후보
     """
     return _CATALOG
+
+
+NEW_DATA = "new_data"
+_SHORT_BAN = "공매도 금지 구간이 열린 구간의 대부분이라 미룸(Features.md 11.3)"
+_NEW_DATA = (
+    _formula("sum(foreign_net,20)/sum(delay(volume,1),20)", NEW_DATA, 1, "F1_foreign_flow_20"),
+    _formula("sum(foreign_net,5)/sum(delay(volume,1),5)", NEW_DATA, 2, "F2_foreign_flow_5"),
+    _formula("sum(institution_net,20)/sum(delay(volume,1),20)", NEW_DATA, 3, "F3_institution_flow_20"),
+    _formula("sum(individual_net,20)/sum(delay(volume,1),20)", NEW_DATA, 4, "F4_individual_flow_20"),
+    _formula("sum(pension_net,60)/sum(delay(volume,1),60)", NEW_DATA, 5, "F5_pension_flow_60"),
+    _formula(
+        "sum(short_volume,20)/sum(delay(volume,1),20)", NEW_DATA, 6, "B1_short_share_20", _SHORT_BAN, blocked=True
+    ),
+    _formula(
+        "sum(short_volume,5)/sum(delay(volume,1),5) - sum(short_volume,60)/sum(delay(volume,1),60)",
+        NEW_DATA,
+        7,
+        "B2_short_surge",
+        _SHORT_BAN,
+        blocked=True,
+    ),
+    _formula("credit_ratio", NEW_DATA, 8, "C1_credit_ratio"),
+    _formula(
+        "(credit_balance-delay(credit_balance,20))/mean(delay(volume,3),60)", NEW_DATA, 9, "C2_credit_change_20"
+    ),
+    _formula("lending_balance/mean(delay(volume,3),60)", NEW_DATA, 10, "L1_lending_days"),
+    _formula(
+        "(lending_balance-delay(lending_balance,20))/mean(delay(volume,3),60)", NEW_DATA, 11, "L2_lending_change_20"
+    ),
+    _formula(
+        "rank(sum(foreign_net,5)/sum(delay(volume,1),5)) * rank(-(delay(close,1)/delay(close,6)-1))",
+        NEW_DATA,
+        12,
+        "X1_foreign_buying_dip",
+    ),
+    _formula(
+        "correlation(individual_net/delay(volume,1), delay(returns,1), 20)", NEW_DATA, 13, "X2_individual_chasing"
+    ),
+)
+
+
+def new_data_catalog() -> tuple[CatalogAlpha, ...]:
+    """시세 밖의 자료로 만든 통계량 13개(Features.md 11.4)의 계열 new_data. 공매도 둘은 막아 두었다.
+
+    @doc: knowledge/semantic/design/Models.md#1310-숙제의-알파-후보
+    @doc: knowledge/semantic/design/Features.md#115-시험의-차례
+    """
+    return _NEW_DATA
 
 
 def alpha_key(choice: PartChoice, horizon_days: int) -> str:
@@ -459,6 +512,8 @@ def _public(picker: _AlphaPicker, catalog: Sequence[CatalogAlpha], wanted: int) 
     for item in sorted(catalog, key=lambda entry: entry.priority):
         if len(picker.proposed) >= target:
             return
+        if item.blocked:
+            continue
         picker.accept(_text(item.choice), "public_list", (), f"catalog {item.name}", 1)
 
 

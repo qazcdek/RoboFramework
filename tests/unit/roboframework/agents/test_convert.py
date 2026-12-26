@@ -43,6 +43,7 @@ from roboframework.agents.execute import (
     clean_scratch,
     execute_once,
     run_child,
+    screened_symbols,
 )
 from roboframework.agents.formula_check import check_formula
 from roboframework.agents.grammar import FORMULA_GRAMMAR
@@ -275,6 +276,12 @@ def test_repair_once_then_card_formula(paths: AgentPaths) -> None:
     tools = [json.loads(path.read_text()) for path in paths.tools_dir.glob("*/tool.json")]
     assert [tool["origin"] for tool in tools if other in tool["card_ids"]] == ["card"]
     assert CardStore(paths).read(other).status is CardStatus.CONVERTED
+    half = "c-" + "f" * 16
+    half_formula = "rank(volume / delay(volume, 5))"
+    CardStore(paths).create(_card(half, formula=half_formula))
+    (paths.tools_dir / tool_id_for(check_formula(half_formula).canonical, 20)).mkdir()  # 툴 파일을 쓰기 전에 죽음
+    _, run = convert_once(ScriptLLM([_answer(half_formula)]), ZeroSpend(), paths, AgentSettings(), now=_clock(NIGHT))
+    assert run.counts.get("done") == 1 and CardStore(paths).read(half).status is CardStatus.CONVERTED
     same = "c-" + "e" * 16
     CardStore(paths).create(_card(same))
     _, run = convert_once(ScriptLLM([_answer()]), ZeroSpend(), paths, AgentSettings(), now=_clock(NIGHT))
@@ -569,3 +576,32 @@ def test_missing_explorations_is_left_for_a_person(paths: AgentPaths, places: Ex
     assert CardStore(paths).read(CARD).status is CardStatus.CONVERTED
     shown = card_journal(paths, CARD)["proposals"][0]["mark"]
     assert shown["state"] == "started" and "explorations" in shown["reason"]
+
+
+def test_screening_records_with_paired_keys_do_not_stop_the_executor(paths: AgentPaths, places: ExecutePlaces) -> None:
+    """실제 검사 기록처럼 홑식 열쇠와 숙제의 짝 열쇠(`first`, `second`, `pair`, `horizon_days`), 식이 아닌 특성,
+    모르는 모양, 깨진 열쇠, 아주 깊은 열쇠가 섞여 있어도 실행기의 차례가 죽지 않고, 닮음에는 홑식만 쓴다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#167-명령줄과-시험
+    """
+    single = formula_key(check_formula("rank(close)").canonical, 20)
+    paired = json.dumps({"first": {"name": "formula", "params": {"text": "rank(close)"}},
+                         "second": {"name": "formula", "params": {"text": "rank(volume)"}},
+                         "pair": "product", "horizon_days": 20}, sort_keys=True)
+    other = json.dumps({"feature": {"name": "momentum", "params": {"days": 20}}, "horizon_days": 20})
+    deep = '{"feature": ' + "[" * 100_000 + "]" * 100_000 + ', "formula": 1}'  # RecursionError로 읽힘
+    odd = [json.dumps({"feature": {"name": "formula", "params": {}}}), json.dumps([1, 2]), "{not json", '"formula"',
+           deep]
+    keys = [single, paired, other, *odd]
+    assert screened_symbols(keys) == [screened_symbols([single])[0]]
+    assert screened_symbols([single])[0] >= {"rank", "close"}
+    entry = places.screening_dir / "000001"
+    entry.mkdir()
+    (entry / "proposal.json").write_text(json.dumps({"quarter": "2027Q1", "candidates": [
+        {"name": f"c{index}", "key": key} for index, key in enumerate(keys)]}))
+    _, run = convert_once(ScriptLLM([_answer()]), ZeroSpend(), paths, AgentSettings(),
+                          screening_dir=places.screening_dir, now=_clock(NIGHT - dt.timedelta(hours=3)))
+    assert run.counts.get("done") == 1
+    fake = FakeExperiments(places)
+    report = _execute(paths, places, fake)
+    assert report.run == 1 and [call[0][3] for call in fake.calls] == ["screen"]
