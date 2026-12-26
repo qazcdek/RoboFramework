@@ -7,6 +7,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -92,6 +93,8 @@ function alive(pid: number): boolean {
   }
 }
 
+const DETACHED = "DevTools 연결이 끊겼다";
+
 // Chrome DevTools Protocol의 한 페이지. 화면의 예외와 console.error를 모은다.
 class Page {
   private next = 1;
@@ -126,6 +129,11 @@ class Page {
         this.errors.push(`console.error: ${args.map((arg) => String(arg.value ?? arg.description ?? "")).join(" ")}`);
       }
     });
+    // 창이 사라지면 남은 요청의 답은 오지 않는다. 끝없이 기다리지 않게 실패로 끝낸다.
+    socket.addEventListener("close", () => {
+      this.waiting.forEach((pending) => pending.fail(new Error(DETACHED)));
+      this.waiting.clear();
+    });
   }
 
   static async open(url: string): Promise<Page> {
@@ -140,6 +148,9 @@ class Page {
   }
 
   send(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+    if (this.socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(DETACHED));
+    }
     const id = this.next++;
     this.socket.send(JSON.stringify({ id, method, params }));
     return new Promise((done, fail) => this.waiting.set(id, { done, fail }));
@@ -156,9 +167,92 @@ class Page {
     return result.result.value as T;
   }
 
+  // 창을 닫는다. 답보다 창이 먼저 사라져도(연결이 끊겨도) 닫힌 것이다.
+  async closeWindow(): Promise<void> {
+    try {
+      await this.eval<void>("window.close()");
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== DETACHED) {
+        throw error;
+      }
+    }
+  }
+
+  // 주 프로세스의 검사기에서 돌린다(require를 쓸 수 있다).
+  async run<T>(expression: string): Promise<T> {
+    const result = (await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, includeCommandLineAPI: true })) as {
+      result: { value?: T };
+      exceptionDetails?: { text?: string; exception?: { description?: string } };
+    };
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text ?? "evaluate failed");
+    }
+    return result.result.value as T;
+  }
+
   close(): void {
     this.socket.close();
   }
+}
+
+// 답을 늦추는 가짜 엔진(보내는 중 닫기, Desktop.md 4.1). 긴급 정지만 delayMs 뒤에 "정지했다"(fails면 정지 실패)로 답하고 그 밖은 바로 404다.
+interface SlowEngine {
+  port: number;
+  // 긴급 정지 요청이 닿은 수와 답을 다 보낸 수.
+  stops: number;
+  answered: number;
+  close: () => void;
+}
+
+function slowEngine(token: string, delayMs: number, fails: boolean): Promise<SlowEngine> {
+  return new Promise((done, fail) => {
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const server = createHttpServer((request, response) => {
+      const reply = (status: number, body: unknown): void => {
+        response.writeHead(status, { "Content-Type": "application/json" });
+        response.end(JSON.stringify(body));
+      };
+      request.resume();
+      if (request.headers.authorization !== `Bearer ${token}`) {
+        reply(401, { error: { code: "unauthorized", message: "토큰이 다르다" } });
+        return;
+      }
+      if (request.method !== "POST" || request.url !== "/v1/safety/stop") {
+        reply(404, { error: { code: "not_found", message: "가짜 엔진에 없는 경로다" } });
+        return;
+      }
+      engine.stops += 1;
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (response.destroyed) {
+          return;
+        }
+        response.once("finish", () => (engine.answered += 1));
+        if (fails) {
+          reply(500, { error: { code: "stop_not_applied", message: "e2e" } });
+          return;
+        }
+        reply(200, { stopped: true, already_halted: false, halt: { halted_at: "2026-01-02T03:04:05+00:00", reason: "desktop: e2e" } });
+      }, delayMs);
+      timers.add(timer);
+    });
+    const engine: SlowEngine = {
+      port: 0,
+      stops: 0,
+      answered: 0,
+      close: () => {
+        timers.forEach((timer) => clearTimeout(timer));
+        server.closeAllConnections();
+        server.close();
+      },
+    };
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      engine.port = typeof address === "object" && address !== null ? address.port : 0;
+      done(engine);
+    });
+  });
 }
 
 interface Running {
@@ -166,16 +260,27 @@ interface Running {
   app: ChildProcess;
   page: Page | null;
   enginePidFile: string | null;
+  // 앱의 표준 오류(끝의 4000자).
+  stderr: () => string;
 }
 
 let running: Running | null = null;
 // 띄우기 전에 실패해도 지울 임시 폴더.
 const made: string[] = [];
+// 시험이 연 가짜 엔진과 검사기 연결을 닫는 함수.
+const closers: Array<() => void> = [];
 
 // 시험이 띄운 Electron과 엔진만 그 번호로 끄고 임시 폴더를 지운다.
 async function cleanUp(): Promise<void> {
   const current = running;
   running = null;
+  for (const close of closers.splice(0)) {
+    try {
+      close();
+    } catch {
+      // 이미 닫혔다.
+    }
+  }
   if (current === null) {
     for (const dir of made.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
@@ -228,18 +333,18 @@ function tempDir(): string {
 }
 
 // 앱을 화면 없이 띄우고 앱 페이지의 DevTools에 붙는다.
-async function launchApp(dir: string, env: Record<string, string>, extra: string[], enginePidFile: string | null): Promise<Running> {
+async function launchApp(dir: string, env: Record<string, string>, extra: string[], enginePidFile: string | null, flags: string[] = []): Promise<Running> {
   const profile = join(dir, "profile");
   const app = spawn(
     ELECTRON,
-    ["--no-sandbox", "--ozone-platform=headless", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ".", ...extra],
+    ["--no-sandbox", "--ozone-platform=headless", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags, ".", ...extra],
     { cwd: ROOT, env, stdio: ["ignore", "ignore", "pipe"] },
   );
   let stderr = "";
   app.stderr?.on("data", (chunk: Buffer) => {
     stderr = (stderr + chunk.toString()).slice(-4000);
   });
-  running = { dir, app, page: null, enginePidFile };
+  running = { dir, app, page: null, enginePidFile, stderr: () => stderr };
   const portFile = join(profile, "DevToolsActivePort");
   const port = await until(
     () => {
@@ -273,6 +378,149 @@ async function click(page: Page, test: string): Promise<void> {
   await until(() => page.eval<boolean>(`!!document.querySelector('[data-test="${test}"]')`), 15000, test);
   await page.eval<void>(`document.querySelector('[data-test="${test}"]').click()`);
 }
+
+const STOP_WARNING = "긴급 정지의 답을 받기 전에 앱을 닫는다. 정지가 걸리지 않았을 수 있다.";
+
+interface SlowRun {
+  app: ChildProcess;
+  page: Page;
+  engine: SlowEngine;
+  stderr: () => string;
+  // 창의 닫기 단추를 누른 것과 같다(주 프로세스의 BrowserWindow.close()).
+  pressClose: () => Promise<void>;
+  // 검사기에서 떨어진다. 붙어 있으면 Node가 끝날 때 검사기가 떨어지기를 기다려 앱이 끝나지 않는다.
+  detach: () => void;
+  // 긴급 정지를 보낸 때부터 흐른 ms.
+  sinceStop: () => number;
+}
+
+// 답을 늦추는 가짜 엔진에 붙여 앱을 띄우고(앱은 엔진을 띄우지 않는다) 긴급 정지를 보낸다. 요청이 엔진에 닿은 뒤 돌려준다.
+async function stopOnSlowEngine(delayMs: number, fails = false): Promise<SlowRun> {
+  const dir = tempDir();
+  const token = "e2e-token-not-real";
+  const tokenFile = join(dir, "token");
+  writeFileSync(tokenFile, `${token}\n`, { mode: 0o600 });
+  const engine = await slowEngine(token, delayMs, fails);
+  closers.push(engine.close);
+  // 시험 전용 uv: 어떤 명령도 돌리지 않는다(저장소의 .env를 읽는 engine-api를 부르지 않는다).
+  const shim = join(dir, "bin", "uv");
+  writeFileSync(shim, "#!/bin/sh\n# 시험 전용(Desktop.md 7절).\nexit 64\n");
+  chmodSync(shim, 0o700);
+  const inspect = await freePort();
+  const env = {
+    ...baseEnv(dir),
+    PATH: `${join(dir, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    ROBOFRAMEWORK_ENGINE_URL: `http://127.0.0.1:${engine.port}`,
+    ROBOFRAMEWORK_ENGINE_TOKEN_FILE: tokenFile,
+  };
+  const { app, page, stderr } = await launchApp(dir, env, [], null, [`--inspect=127.0.0.1:${inspect}`]);
+  if (page === null) {
+    throw new Error("페이지가 없다");
+  }
+  const target = await until(
+    async () => {
+      const list = (await (await fetch(`http://127.0.0.1:${inspect}/json/list`)).json()) as Array<{ webSocketDebuggerUrl: string }>;
+      return list[0] ?? null;
+    },
+    15000,
+    "주 프로세스의 검사기",
+  );
+  const main = await Page.open(target.webSocketDebuggerUrl);
+  closers.push(() => main.close());
+  expect((await page.eval<{ phase: string }>("window.roboframework.engineStatus()")).phase).toBe("external");
+  const sent = Date.now();
+  await page.eval<boolean>("void window.roboframework.stopTrading('e2e').catch(() => undefined), true");
+  await until(() => engine.stops === 1, 5000, "긴급 정지가 엔진에 닿음");
+  return {
+    app,
+    page,
+    engine,
+    stderr,
+    pressClose: async () => {
+      await main.run<number>("require('electron').BrowserWindow.getAllWindows().map((window) => window.close()).length");
+    },
+    detach: () => main.close(),
+    sinceStop: () => Date.now() - sent,
+  };
+}
+
+function ended(app: ChildProcess): boolean {
+  return app.exitCode !== null || app.signalCode !== null;
+}
+
+function count(text: string, part: string): number {
+  return text.split(part).length - 1;
+}
+
+describe("보내는 중 닫기(진짜 Electron, 답을 늦추는 가짜 엔진)", () => {
+  it("3초 뒤의 답이면 닫기를 미뤄 정지가 걸린 뒤 알림 없이 닫힌다", async () => {
+    const { app, page, engine, stderr, pressClose, detach, sinceStop } = await stopOnSlowEngine(3000);
+    await pressClose();
+    detach();
+    // 답이 오기 전에는 창이 그대로 있다.
+    await sleep(1000);
+    expect(ended(app)).toBe(false);
+    expect(await page.eval<string>("document.title")).toBe("RoboFramework");
+    expect(engine.answered).toBe(0);
+    await until(() => ended(app), 15000, "앱 끝남");
+    expect(sinceStop()).toBeGreaterThanOrEqual(2900);
+    expect(sinceStop()).toBeLessThan(8000);
+    expect(engine.answered).toBe(1);
+    expect(engine.stops).toBe(1);
+    expect(stderr()).not.toContain("정지가 걸리지 않았을 수 있다");
+    expect([app.exitCode, app.signalCode]).toEqual([0, null]);
+  });
+
+  it("20초 뒤의 답이면 요청이 끊긴 때(5초) 정지가 걸리지 않았을 수 있다고 알린 뒤 닫히고, 화면 없는 곳에서도 막히거나 죽지 않는다", async () => {
+    const { app, engine, stderr, pressClose, detach, sinceStop } = await stopOnSlowEngine(20000);
+    await pressClose();
+    detach();
+    await sleep(1000);
+    expect(ended(app)).toBe(false);
+    await until(() => ended(app), 20000, "앱 끝남");
+    // 답(20초)을 기다리지 않고, 말없이 바로 닫히지도 않는다.
+    expect(sinceStop()).toBeGreaterThanOrEqual(4500);
+    expect(sinceStop()).toBeLessThan(12000);
+    expect(engine.answered).toBe(0);
+    expect(count(stderr(), STOP_WARNING)).toBe(1);
+    expect(stderr()).toContain("증권사 앱에서 주문을 확인하거나 텔레그램에서 /halt를 보낸다.");
+    // 알림 창을 띄우다 죽으면 종료 코드가 0이 아니다.
+    expect([app.exitCode, app.signalCode]).toEqual([0, null]);
+  });
+
+  it("2초 뒤에 정지 실패로 답하면 긴급 정지가 걸리지 않았다고 한 번 알린 뒤 닫힌다", async () => {
+    const { app, engine, stderr, pressClose, detach, sinceStop } = await stopOnSlowEngine(2000, true);
+    await pressClose();
+    detach();
+    await until(() => ended(app), 15000, "앱 끝남");
+    expect(sinceStop()).toBeGreaterThanOrEqual(1900);
+    expect(engine.answered).toBe(1);
+    expect(count(stderr(), "긴급 정지가 걸리지 않았다.")).toBe(1);
+    expect(stderr()).not.toContain(STOP_WARNING);
+    expect([app.exitCode, app.signalCode]).toEqual([0, null]);
+  });
+
+  it("닫기를 여러 번 누르고 SIGTERM을 여러 번 보내도 한 번만 기다리고 한 번만 알린다", async () => {
+    const { app, page, engine, stderr, pressClose, detach, sinceStop } = await stopOnSlowEngine(20000);
+    await pressClose();
+    await pressClose();
+    app.kill("SIGTERM");
+    await sleep(700);
+    // 둘째 신호가 앱을 바로 죽이지 않는다.
+    app.kill("SIGTERM");
+    await pressClose();
+    detach();
+    await sleep(700);
+    expect(ended(app)).toBe(false);
+    expect(await page.eval<string>("document.title")).toBe("RoboFramework");
+    await until(() => ended(app), 20000, "앱 끝남");
+    expect(sinceStop()).toBeGreaterThanOrEqual(4500);
+    expect(sinceStop()).toBeLessThan(12000);
+    expect(engine.stops).toBe(1);
+    expect(count(stderr(), STOP_WARNING)).toBe(1);
+    expect([app.exitCode, app.signalCode]).toEqual([0, null]);
+  });
+});
 
 describe("진짜 Electron", () => {
   it("예시 자료로 창이 뜨고, 메뉴마다 오류 없이 그려지며, 다리는 정한 함수만 준다", async () => {
@@ -317,8 +565,18 @@ describe("진짜 Electron", () => {
         "  *) exit 64 ;;",
         "esac",
         'echo $$ > "$RF_E2E_PID"',
-        'printf \'{"state":"ready","port":%s,"token_file":"%s"}\\n\' "$RF_E2E_PORT" "$RF_E2E_TOKEN"',
-        'exec "$RF_E2E_PYTHON" -m roboframework.api --port "$RF_E2E_PORT" --token-file "$RF_E2E_TOKEN"',
+        // 엔진이 토큰을 쓰고 포트를 연 뒤에만 ready를 찍는다. 엔진이 먼저 끝나면(번호가 사라지면) 찍지 않는다.
+        "(",
+        '  while kill -0 "$$" 2>/dev/null; do',
+        '    if [ -s "$RF_E2E_TOKEN" ] && "$RF_E2E_PYTHON" -c "import socket, sys; socket.create_connection((\'127.0.0.1\', int(sys.argv[1])), 1).close()" "$RF_E2E_PORT" 2>/dev/null; then',
+        '      printf \'{"state":"ready","port":%s,"token_file":"%s"}\\n\' "$RF_E2E_PORT" "$RF_E2E_TOKEN"',
+        "      exit 0",
+        "    fi",
+        "    sleep 0.1",
+        "  done",
+        ") &",
+        // 앱은 표준 출력의 첫 줄만 읽으므로 엔진의 출력은 표준 오류로 보낸다.
+        'exec "$RF_E2E_PYTHON" -m roboframework.api --port "$RF_E2E_PORT" --token-file "$RF_E2E_TOKEN" >&2',
         "",
       ].join("\n"),
     );
@@ -401,7 +659,7 @@ describe("진짜 Electron", () => {
     expect(await page.eval<string>("document.querySelector('[data-test=fills-mock-note]').textContent")).toContain("모의투자 서버의 체결은");
     expect(page.errors).toEqual([]);
     // 앱을 닫으면 앱이 띄운 엔진도 끝나고 토큰 파일이 지워진다.
-    await page.eval<void>("window.close()");
+    await page.closeWindow();
     await until(() => app.exitCode !== null || app.signalCode !== null, 20000, "앱 끝남");
     await until(() => !alive(enginePid), 20000, "엔진 끝남");
     await until(() => !existsSync(tokenFile), 10000, "토큰 파일 지워짐");

@@ -6,7 +6,9 @@ import type { KeyChangeResult, KeyReach, KeyRow, KeySource, KeysResult } from ".
 import { MAX_KEY_VALUE_LENGTH } from "../main/contract";
 import {
   changeImpact,
+  RECHECKING_NOTE,
   changeResultLine,
+  needsRecheck,
   keyInputNote,
   keyRowNote,
   keySections,
@@ -25,6 +27,8 @@ const result = ref<KeysResult | null>(null);
 const action = ref<{ name: string; step: "confirm" | "input" | "delete" } | null>(null);
 const value = ref("");
 const busy = ref(false);
+// 바뀌었는지 모르는 결과 뒤 목록을 다시 읽는 중인지(옛 목록을 흐리게 둔다).
+const rechecking = ref(false);
 const outcome = ref<{ line: string; failed: boolean; reaches: KeyReach[] } | null>(null);
 
 const sections = computed(() => keySections(result.value?.keys?.keys ?? []));
@@ -78,7 +82,12 @@ function failed(name: string): KeyChangeResult {
 async function finish(kind: "set" | "delete", change: KeyChangeResult): Promise<void> {
   outcome.value = { line: changeResultLine(kind, change), failed: !change.ok, reaches: change.ok ? change.reaches : [] };
   action.value = null;
-  await loadKeys();
+  rechecking.value = needsRecheck(change);
+  try {
+    await loadKeys();
+  } finally {
+    rechecking.value = false;
+  }
 }
 
 async function submitValue(): Promise<void> {
@@ -198,11 +207,12 @@ watch(
       </ul>
     </div>
 
+    <p v-if="rechecking" class="warn" data-test="keys-rechecking">{{ RECHECKING_NOTE }}</p>
     <div
       v-for="section in sections"
       :key="section.title"
       class="key-section"
-      :class="`key-section--${section.tone}`"
+      :class="[`key-section--${section.tone}`, { 'key-section--stale': rechecking }]"
       :data-test="`key-section-${section.id}`"
     >
       <h3>
@@ -319,6 +329,9 @@ watch(
 .key-outcome__fail {
   color: #c62828;
   font-weight: 700;
+}
+.key-section--stale {
+  opacity: 0.5;
 }
 .key-reaches code {
   display: block;

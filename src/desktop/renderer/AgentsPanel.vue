@@ -18,6 +18,7 @@ import {
   AGENTS_NOTE,
   REJECT_CONFIRM,
   RESUME_CONFIRM,
+  activityView,
   cardRows,
   changeText,
   cleanLink,
@@ -57,6 +58,8 @@ let timer: ReturnType<typeof setInterval> | undefined;
 let unmounted = false;
 
 const sview = computed(() => statusView(status.value));
+// 에이전트가 한 일(5.11). 상태를 읽지 못했으면 없다.
+const activity = computed(() => (status.value?.data ? activityView(status.value.data) : null));
 const statusFailure = computed(() => repeatedFailure(sview.value.failure, [props.shownFailure]));
 const listFailure = computed(() =>
   list.value?.data === null ? repeatedFailure(failureText(list.value.failure), [props.shownFailure, sview.value.failure]) : null,
@@ -298,6 +301,47 @@ onUnmounted(() => {
           data-test="agents-stop-note"
         >{{ line.text }}</p>
       </div>
+      <details
+        v-if="activity"
+        class="agents__activity"
+        :class="{ 'agents__activity--attention': activity.attention }"
+        :open="activity.attention"
+        data-test="agents-activity"
+      >
+        <summary data-test="agents-activity-title">{{ activity.title }}</summary>
+        <p v-for="line in activity.alarms" :key="line" class="agents__alarm" data-test="agents-activity-alarm">{{ line }}</p>
+        <h3>그만둔 일</h3>
+        <div v-for="(line, index) in activity.givenUp" :key="index" class="agents__given-up" data-test="agents-given-up">
+          <p class="agents__alarm">{{ line.text }}</p>
+          <code v-if="line.command" data-test="agents-given-up-command">{{ line.command }}</code>
+        </div>
+        <p v-for="line in activity.unknowns" :key="line" class="agents__warn" data-test="agents-activity-unknown">{{ line }}</p>
+        <p v-if="activity.givenUpNote" class="agents__text" data-test="agents-given-up-note">{{ activity.givenUpNote }}</p>
+        <template v-if="activity.trade">
+          <h3>운용 시도와 강화학습</h3>
+          <p v-for="line in activity.trade.alarms" :key="line" class="agents__alarm" data-test="agents-trade-alarm">{{ line }}</p>
+          <p v-for="line in activity.trade.lines" :key="line" class="agents__text" data-test="agents-trade-line">{{ line }}</p>
+        </template>
+        <template v-if="activity.closed">
+          <h3>시험 계산을 시작하지 못한 날(지난 7일)</h3>
+          <p
+            v-for="(line, index) in activity.closed.lines"
+            :key="index"
+            class="agents__text"
+            :class="{ agents__alarm: line.alarm }"
+            data-test="agents-closed-line"
+          >{{ line.text }}</p>
+        </template>
+        <h3>쓴 돈</h3>
+        <p v-for="line in activity.money" :key="line" class="agents__text" data-test="agents-activity-money">{{ line }}</p>
+        <h3>이번 주에 쓴 몫</h3>
+        <p v-for="line in activity.week" :key="line" class="agents__text" data-test="agents-activity-week">{{ line }}</p>
+        <h3>실행마다</h3>
+        <div v-for="run in activity.runs" :key="run.label" class="agents__run" data-test="agents-activity-run">
+          <p class="agents__run-name" :class="{ agents__alarm: run.broken }">{{ run.label }}</p>
+          <p class="agents__text">{{ run.lines.join(" · ") }}</p>
+        </div>
+      </details>
       <details v-if="sview.details.length > 0" class="small" data-test="agents-status-details">
         <summary>자세히 보기</summary>
         <p v-for="[name, reason] in sview.details" :key="name" class="agents__text">{{ name }} · {{ reason }}</p>
@@ -472,6 +516,43 @@ onUnmounted(() => {
 .agents__alarm {
   color: #c62828;
   font-weight: 700;
+}
+.agents__activity {
+  margin-top: 8px;
+  padding: 6px 12px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+}
+.agents__activity summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.agents__activity--attention {
+  border-color: #c62828;
+  border-left-width: 4px;
+}
+.agents__activity--attention summary {
+  color: #c62828;
+}
+.agents__activity p {
+  margin: 2px 0;
+}
+.agents__activity h3 {
+  margin: 10px 0 4px;
+  font-size: 14px;
+}
+.agents__given-up code {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.agents__run {
+  margin-bottom: 6px;
+}
+.agents__run-name {
+  margin: 4px 0 0;
+  font-weight: 600;
 }
 .agents__stops {
   margin-top: 8px;

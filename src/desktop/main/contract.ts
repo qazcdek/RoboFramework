@@ -306,6 +306,16 @@ export interface KeyChangeResult {
   reaches: KeyReach[];
 }
 
+const UNSURE_KEY_CODES = new Set(["timeout", "dropped", "bad_response", "internal"]);
+
+// 넣기·지우기가 실패했는데 바뀌었는지 모르는 것인가: 시간 초과, 보낸 뒤 끊김, 읽을 수 없는 답, 엔진 안의 오류,
+// 3.2 모양이 아닌 HTTP 오류, 코드가 없음.
+// @doc: knowledge/semantic/design/Desktop.md#55-키-관리-화면
+// @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
+export function keyChangeUnsure(change: KeyChangeResult): boolean {
+  return !change.ok && (change.code === null || UNSURE_KEY_CODES.has(change.code) || change.code.startsWith("http_"));
+}
+
 // @doc: knowledge/semantic/design/Desktop.md#47-키-관리
 export interface KeySource {
   loadKeys(): Promise<KeysResult>;
@@ -601,7 +611,7 @@ export interface AutoTradingResult {
 
 // @doc: knowledge/semantic/design/Desktop.md#410-자동-투자
 export interface AutoTradingChange {
-  // changed: 엔진이 바뀐 상태를 줌. refused: 바뀌지 않은 것이 확실함. unknown: 보낸 뒤 답을 받지 못해 모름.
+  // changed: 엔진이 바뀐 상태를 줌. refused: 바뀌지 않은 것이 확실함. unknown: 보낸 뒤 답을 받지 못했거나 엔진 안의 오류라 모름.
   outcome: "changed" | "refused" | "unknown";
   state: AutoTradingResponse | null;
   code: string | null;
@@ -832,12 +842,34 @@ export interface AgentStatus {
   now?: string | null;
   last_runs?: Record<
     string,
-    { run?: number; started_at?: string | null; reason?: string | null; finished_at?: string | null; spent?: unknown; broken?: boolean; limit?: string | null } | null
+    {
+      run?: number;
+      started_at?: string | null;
+      reason?: string | null;
+      finished_at?: string | null;
+      // 실행이 끝난 때의 오늘·이번 달 원화({day_krw, month_krw, free_shadow_day_krw}). 옛 실행은 없을 수 있다.
+      spent?: unknown;
+      broken?: boolean;
+      limit?: string | null;
+      // 처리 상태마다의 수, 걸린 초, 답을 받은 호출의 무료·유료 수. 옛 실행이나 옛 엔진은 없거나 null이다.
+      counts?: unknown;
+      seconds?: unknown;
+      calls?: unknown;
+    } | null
   > | null;
   cards?: { count?: number; waiting?: number; waiting_code?: number; broken?: number; stop_at?: number; resume_at?: number } | null;
+  // 이번 주(KST 월~일)에 쓴 몫과 상한: {new_candidates, runs, allocations, per_source, caps}. 화면은 모양을 하나씩 본다.
   week?: unknown;
-  // 엔진이 더하는 중. 없거나 null이면 화면은 비워 보인다.
-  spent?: { today_krw?: string | null; month_krw?: string | null; error?: string } | null;
+  // 실행기마다 다시 고르지 않는 할 일과 실패 수: {<실행기>: {<할 일 ID>: <실패 수>}}.
+  given_up?: unknown;
+  // 살린 기록이 깨진 실행기 이름들.
+  revived_broken?: unknown;
+  // 더한 칸(옛 엔진에는 없다): 운용 시도 제안의 수와 강화학습이 닫힌 까닭, 지난 7일 계산을 열지 못한 날.
+  // 화면은 모양을 하나씩 본다.
+  trade?: unknown;
+  closed?: unknown;
+  // 없거나 null이면 화면은 "모름"으로 보인다.
+  spent?: { today_krw?: string | null; month_krw?: string | null; free_shadow_today_krw?: string | null; error?: string } | null;
 }
 
 // from: engine은 엔진이 3.2 모양의 오류로 답함(code는 2.27의 것), app은 앱 쪽의 실패(code는 LoadFailureKind 등).

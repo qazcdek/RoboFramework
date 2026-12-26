@@ -14,7 +14,7 @@ import type {
 
 // 주소의 `&fills=<장면>`으로 고른다. 없거나 모르는 값이면 mixed다.
 // @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
-export const SAMPLE_FILL_SCENES = ["mixed", "enough", "norun", "nobars", "nofills", "noorders", "empty", "pending", "absent", "down"] as const;
+export const SAMPLE_FILL_SCENES = ["mixed", "enough", "norun", "nobars", "nofills", "noorders", "newreason", "empty", "pending", "absent", "down"] as const;
 
 const DEFAULT_DAY = "2026-12-28";
 const DEFAULT_MONTH = "2026-12";
@@ -210,6 +210,24 @@ function pendingMonth(month: string): FillCompareMonth {
   };
 }
 
+// 이 앱이 모르는 까닭(새 엔진의 missing)으로만 비운 달.
+function unknownMonth(month: string): FillCompareMonth {
+  const day = `${month}-28`;
+  return {
+    month,
+    days: [dayDoc(day, [], UNKNOWN_REASON)],
+    summary: summary(month, {
+      first_day: day,
+      last_day: day,
+      verdict: "nothing to compare (too few to recommend)",
+      reasons: ["filled orders 0 < 200", "days 0 < 15"],
+      missing_days: { [day]: UNKNOWN_REASON },
+    }),
+  };
+}
+
+const UNKNOWN_REASON = "future_reason";
+
 // @doc: knowledge/semantic/design/Desktop.md#414-체결-견줌
 export function sampleFillCompare(scene: string | null = null): FillCompareSource {
   const chosen = (SAMPLE_FILL_SCENES as readonly string[]).includes(scene ?? "") ? (scene as string) : "mixed";
@@ -229,7 +247,7 @@ export function sampleFillCompare(scene: string | null = null): FillCompareSourc
         return failed;
       }
       const chosenDay = day ?? DEFAULT_DAY;
-      const missing = { norun: "no_run", nobars: "no_bars", nofills: "no_fills", noorders: "no_orders", pending: "no_bars" }[chosen as "norun"] ?? null;
+      const missing = { norun: "no_run", nobars: "no_bars", nofills: "no_fills", noorders: "no_orders", newreason: UNKNOWN_REASON, pending: "no_bars" }[chosen as "norun"] ?? null;
       const rows = missing !== null || chosen === "empty" ? [] : sampleFillRows(chosenDay);
       return { source: "sample", data: { ...dayDoc(chosenDay, rows, missing), skipped: 0 }, failure: null };
     },
@@ -249,7 +267,9 @@ export function sampleFillCompare(scene: string | null = null): FillCompareSourc
             ? emptyMonth(chosenMonth)
             : chosen === "pending"
               ? pendingMonth(chosenMonth)
-              : mixedMonth(chosenMonth);
+              : chosen === "newreason"
+                ? unknownMonth(chosenMonth)
+                : mixedMonth(chosenMonth);
       return { source: "sample", data, failure: null };
     },
   };

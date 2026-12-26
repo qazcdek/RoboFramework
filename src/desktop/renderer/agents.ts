@@ -585,3 +585,440 @@ export function journalView(journal: AgentJournal): JournalView {
     ],
   };
 }
+
+// ---- 에이전트가 한 일(M5-T2): 엔진의 상태 답에 이미 있는 쓴 돈, 이번 주 몫, 실행마다의 수, 그만둔 일 ----
+
+const ACTIVITY_UNKNOWN = "모름";
+
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export interface ActivityRun {
+  label: string;
+  lines: string[];
+  broken: boolean;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export interface GivenUpLine {
+  text: string;
+  // 살리는 명령. 할 일 ID나 실행기 이름에 쓸 수 없는 글자가 있으면 null(명령을 보이지 않는다).
+  command: string | null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export interface ActivityView {
+  // 문제가 있어(그만둔 일, 깨진 살린 기록, 사람이 볼 운용 시도나 계산 창) 처음부터 펴고 붉게 드러낼지.
+  attention: boolean;
+  title: string;
+  money: string[];
+  week: string[];
+  runs: ActivityRun[];
+  givenUp: GivenUpLine[];
+  // 그만둔 일이 없을 때의 한 줄("그만둔 일 없음" 또는 옛 엔진의 "그만둔 일: 모름").
+  givenUpNote: string | null;
+  // 읽지 못해 모르는 것(실행기의 그만둔 일 칸이 깨짐, 살린 기록의 칸이 없거나 깨짐). 주황으로 보인다.
+  unknowns: string[];
+  alarms: string[];
+  // 운용 시도와 강화학습, 시험 계산을 시작하지 못한 날. 옛 엔진이라 칸이 없으면 null(보이지 않는다).
+  trade: TradeView | null;
+  closed: ClosedView | null;
+}
+
+// 살리는 명령에 넣어도 되는 글자(셸이 따로 뜻을 붙이지 않는 것).
+const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
+
+const COUNT_LABELS: Record<string, string> = { done: "끝남", failed: "실패", skipped: "건너뜀", given_up: "그만둠" };
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function countOf(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function wonText(value: unknown): string {
+  if (typeof value !== "string") {
+    return ACTIVITY_UNKNOWN;
+  }
+  const text = formatWon(value);
+  return text === "—" ? ACTIVITY_UNKNOWN : text;
+}
+
+// 걸린 시간: "42초", "3분 20초", "1시간 5분".
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export function durationText(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return ACTIVITY_UNKNOWN;
+  }
+  const total = Math.round(value);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}시간 ${minutes}분` : `${hours}시간`;
+  }
+  if (minutes > 0) {
+    return seconds > 0 ? `${minutes}분 ${seconds}초` : `${minutes}분`;
+  }
+  return `${seconds}초`;
+}
+
+function countsText(value: unknown): string {
+  if (!isRecordValue(value)) {
+    return `처리: ${ACTIVITY_UNKNOWN}`;
+  }
+  const parts: string[] = [];
+  let total = 0;
+  let other = 0;
+  for (const [name, raw] of Object.entries(value)) {
+    const count = countOf(raw);
+    if (count === null) {
+      return `처리: ${ACTIVITY_UNKNOWN}`;
+    }
+    total += count;
+    if (name in COUNT_LABELS) {
+      parts.push(`${COUNT_LABELS[name]} ${count}`);
+    } else {
+      other += count;
+    }
+  }
+  if (other > 0) {
+    parts.push(`그 밖 ${other}`);
+  }
+  return parts.length === 0 ? "처리 0개" : `처리 ${total}개(${parts.join(", ")})`;
+}
+
+function callsText(value: unknown): string {
+  if (!isRecordValue(value)) {
+    return `부른 횟수: ${ACTIVITY_UNKNOWN}`;
+  }
+  const free = countOf(value.free);
+  const paid = countOf(value.paid);
+  return `부른 횟수: 무료 ${free === null ? ACTIVITY_UNKNOWN : `${free}번`}, 유료 ${paid === null ? ACTIVITY_UNKNOWN : `${paid}번`}`;
+}
+
+function runnerOrder(names: string[]): string[] {
+  const known = Object.keys(RUNNER_LABELS).filter((name) => names.includes(name));
+  return [...known, ...names.filter((name) => !(name in RUNNER_LABELS)).sort()];
+}
+
+function weekLines(week: unknown): string[] {
+  if (!isRecordValue(week)) {
+    return [`이번 주에 쓴 몫: ${ACTIVITY_UNKNOWN}`];
+  }
+  const caps = isRecordValue(week.caps) ? week.caps : {};
+  const line = (label: string, unit: string, used: unknown, cap: unknown, capLabel = "한 주"): string => {
+    const u = countOf(used);
+    const c = countOf(cap);
+    const usedText = u === null ? ACTIVITY_UNKNOWN : `${u}${unit}`;
+    const capText = c === null ? ACTIVITY_UNKNOWN : `${c}${unit}`;
+    const full = u !== null && c !== null && u >= c ? " (다 씀, 다음 주까지 쉰다)" : "";
+    return `${label} ${usedText} / ${capLabel} ${capText}${full}`;
+  };
+  const lines = [
+    line("새 후보", "개", week.new_candidates, caps.new_candidates),
+    line("시험 실행", "번", week.runs, caps.runs),
+    line("운용 시도", "번", week.allocations, caps.allocations),
+  ];
+  if (isRecordValue(week.per_source)) {
+    for (const [source, used] of Object.entries(week.per_source).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      lines.push(line(sourceLabel(source), "개", used, caps.per_source, "출처마다"));
+    }
+  }
+  return lines;
+}
+
+function runLines(run: NonNullable<NonNullable<AgentStatus["last_runs"]>[string]> | null | undefined): { lines: string[]; broken: boolean } {
+  if (run === null || run === undefined) {
+    return { lines: ["아직 돈 적 없음"], broken: false };
+  }
+  if (run.broken === true) {
+    return { lines: ["기록을 읽지 못했다"], broken: true };
+  }
+  if (typeof run.finished_at !== "string") {
+    return { lines: ["도는 중이거나 멈춤 — 처리 수는 끝난 뒤에 보인다"], broken: false };
+  }
+  const lines = [countsText(run.counts), `걸린 시간 ${durationText(run.seconds)}`, callsText(run.calls)];
+  const spent = isRecordValue(run.spent) ? run.spent : null;
+  lines.push(`이 실행이 끝난 때 오늘 쓴 돈 ${wonText(spent?.day_krw)}`);
+  return { lines, broken: false };
+}
+
+// 운용 시도 제안이 닫힌 까닭(엔진의 `trade.proposals`의 거절·실패·만료)의 쉬운 이름.
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export const TRADE_END_REASONS: Record<string, string> = {
+  before_training: "강화학습이 아직 닫혀 있음",
+  too_long: "시간이 너무 오래 걸림",
+  not_a_setting: "쓸 수 없는 설정",
+  not_allocation: "제안의 모양이 틀림",
+  trade_agent_off: "운용 에이전트가 꺼짐",
+  rejected_by_human: "사람이 거절함",
+  too_many_pauses: "너무 여러 번 멈춤",
+  backlog: "차례가 너무 오래 밀림",
+};
+
+// 강화학습이 닫힌 까닭(엔진의 `trade.training.reason`).
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export const TRAINING_REASON_TEXTS: Record<string, string> = {
+  trade_agent_off: "운용 에이전트가 꺼져 있다.",
+  gate_missing: "앞 단계를 통과했다는 확인 기록이 아직 없다.",
+  gate_broken: "앞 단계의 확인 기록 파일이 깨져 읽지 못했다. 사람이 확인한다.",
+  layers_not_passed: "예측 모델과 매매 전략이 모두 시험을 통과해야 열린다.",
+  table_ids_not_ready: "처음에 돌릴 시험 목록이 아직 준비되지 않았다.",
+  resting: "정해 둔 시험을 마치고 다음 분기까지 쉰다.",
+};
+
+const TRAINING_NAME = "강화학습(AI가 연습하며 배우는 운용)";
+
+const LAYER_LABELS: Record<string, string> = { passed: "통과", not_passed: "아직 통과하지 못함", unknown: "확인하지 못함" };
+
+// 값이 있는 칸만 고르는 이름표. 물려받은 속성(`constructor` 등)은 보지 않는다.
+function ownLabel(labels: Record<string, string>, name: unknown): string | null {
+  return typeof name === "string" && Object.hasOwn(labels, name) ? labels[name] : null;
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export interface TradeView {
+  lines: string[];
+  // 사람이 볼 것(붉게).
+  alarms: string[];
+  attention: boolean;
+}
+
+// 닫힌 제안의 까닭마다 수. 모양이 틀리면 null.
+function endReasons(value: unknown): { total: number; text: string } | null {
+  if (!isRecordValue(value)) {
+    return null;
+  }
+  const parts: string[] = [];
+  let total = 0;
+  let other = 0;
+  for (const [reason, raw] of Object.entries(value)) {
+    const count = countOf(raw);
+    if (count === null) {
+      return null;
+    }
+    total += count;
+    const label = ownLabel(TRADE_END_REASONS, reason);
+    if (label === null) {
+      other += count;
+    } else if (count > 0) {
+      parts.push(`${label} ${count}개`);
+    }
+  }
+  if (other > 0) {
+    parts.push(`그 밖 ${other}개`);
+  }
+  return { total, text: parts.join(", ") };
+}
+
+// 운용 에이전트가 한 일과 강화학습이 닫힌 까닭(엔진의 `trade`). 옛 엔진이라 칸이 없으면 null이다.
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export function tradeView(value: unknown): TradeView | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (!isRecordValue(value)) {
+    return { lines: [`운용 에이전트: ${ACTIVITY_UNKNOWN}`], alarms: [], attention: true };
+  }
+  const lines: string[] = [];
+  const alarms: string[] = [];
+  let broken = false;
+  if (typeof value.enabled !== "boolean") {
+    lines.push(`운용 에이전트: ${ACTIVITY_UNKNOWN}`);
+    broken = true;
+  } else {
+    lines.push(value.enabled ? "운용 에이전트: 켜져 있다" : "운용 에이전트: 꺼져 있다. 운용 시도를 새로 내지 않고, 낸 제안도 돌리지 않는다.");
+  }
+
+  const counts = isRecordValue(value.proposals) ? value.proposals : {};
+  const total = countOf(counts.total);
+  const ends = { refused: endReasons(counts.refused), failed: endReasons(counts.failed), expired: endReasons(counts.expired) };
+  const states: Array<[string, number | null]> = [
+    ["차례를 기다림", countOf(counts.waiting)],
+    ["돌리는 중", countOf(counts.running)],
+    ["끝남", countOf(counts.done)],
+    ["돌리지 않고 닫음", ends.refused?.total ?? null],
+    ["실패", ends.failed?.total ?? null],
+    ["오래 밀려 닫힘", ends.expired?.total ?? null],
+    ["기록이 깨짐", countOf(counts.broken)],
+  ];
+  const shown = states.filter(([, count]) => count !== 0).map(([label, count]) => `${label} ${count ?? ACTIVITY_UNKNOWN}`);
+  broken = broken || total === null || states.some(([, count]) => count === null);
+  if (total === 0 && shown.length === 0) {
+    lines.push("운용 시도 제안: 아직 없음");
+  } else {
+    lines.push(`운용 시도 제안 ${total === null ? ACTIVITY_UNKNOWN : `${total}개`}${shown.length === 0 ? "" : `: ${shown.join(", ")}`}`);
+  }
+  // 0이면 쓰지 않고, 빠지거나 틀린 값이면 모름으로 쓰고 편다.
+  const extra = (raw: unknown, unknownText: string, known: (count: number) => void): void => {
+    const count = countOf(raw);
+    if (count === null) {
+      lines.push(`${unknownText}: ${ACTIVITY_UNKNOWN}`);
+      broken = true;
+    } else if (count > 0) {
+      known(count);
+    }
+  };
+  extra(counts.paused, "돌리던 것 가운데 잠시 멈춘 것", (n) => lines.push(`돌리던 것 가운데 ${n}개는 잠시 멈췄다. 다음 계산 시간에 이어서 한다.`));
+  extra(counts.pauses, "돌리다가 잠시 멈춘 횟수", (n) => lines.push(`돌리다가 잠시 멈춘 횟수: 모두 ${n}번`));
+  const titles = { refused: "돌리지 않고 닫은 까닭", failed: "실패한 까닭", expired: "오래 밀려 닫힌 까닭" };
+  for (const state of ["refused", "failed", "expired"] as const) {
+    const end = ends[state];
+    if (end !== null && end.total > 0) {
+      lines.push(`${titles[state]}: ${end.text}`);
+    }
+  }
+  extra(counts.left_for_person, "사람이 확인할 돌리다 만 운용 시도", (n) =>
+    alarms.push(`돌리다 만 운용 시도 ${n}개는 끝났는지 알 수 없어 다시 돌리지 않는다. 실험 기록을 사람이 확인한다.`),
+  );
+  const brokenMarks = countOf(counts.broken);
+  if (brokenMarks !== null && brokenMarks > 0) {
+    alarms.push(`처리 기록이 깨진 운용 시도 제안이 ${brokenMarks}개 있다. 돌리지 않고 둔다. 사람이 확인한다.`);
+  }
+
+  const training = isRecordValue(value.training) ? value.training : {};
+  if (training.open === true) {
+    lines.push(`${TRAINING_NAME}: 지금 시작할 수 있다`);
+  } else if (training.open === false) {
+    const line = `${TRAINING_NAME}: 닫혀 있다. ${ownLabel(TRAINING_REASON_TEXTS, training.reason) ?? "까닭을 알 수 없다."}`;
+    (training.reason === "gate_broken" ? alarms : lines).push(line);
+  } else {
+    lines.push(`${TRAINING_NAME}: ${ACTIVITY_UNKNOWN}`);
+    broken = true;
+  }
+  const [layer1, layer2] = [training.layer1, training.layer2].map((name) => ownLabel(LAYER_LABELS, name));
+  broken = broken || layer1 === null || layer2 === null;
+  lines.push(`예측 모델(1층): ${layer1 ?? ACTIVITY_UNKNOWN} · 매매 전략(2층): ${layer2 ?? ACTIVITY_UNKNOWN}`);
+  return { lines, alarms, attention: broken || alarms.length > 0 };
+}
+
+// 제안 실행기가 계산을 시작하지 못한 까닭(엔진의 `closed`). alarm이면 사람이 고쳐야 열린다.
+const CLOSED_TEXTS: Record<string, { text: string; alarm: boolean }> = {
+  homework_lock_missing: { text: "다른 큰 계산(숙제)과 겹치지 않게 하는 잠금 파일이 없음", alarm: true },
+  homework_lock_unusable: { text: "다른 큰 계산(숙제)과 겹치지 않게 하는 잠금 파일을 열 수 없음", alarm: true },
+  homework_wanted: { text: "사람이 맡긴 큰 계산(숙제)에 자리를 내줌", alarm: false },
+};
+
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export interface ClosedView {
+  lines: Array<{ text: string; alarm: boolean }>;
+  attention: boolean;
+}
+
+// 지난 7일 동안 시험 계산을 시작하지 못한 날의 요약(엔진의 `closed`). 옛 엔진이라 칸이 없으면 null이다.
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export function closedView(value: unknown): ClosedView | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (!isRecordValue(value)) {
+    return { lines: [{ text: ACTIVITY_UNKNOWN, alarm: false }], attention: true };
+  }
+  if (value.broken === true) {
+    return { lines: [{ text: "시험 계산을 시작하지 못한 날의 기록을 읽지 못했다.", alarm: true }], attention: true };
+  }
+  let broken = false;
+  const lines: ClosedView["lines"] = [];
+  const others: Array<{ days: number | null; last: string | null }> = [];
+  const line = (name: string, days: string, last: string | null): string =>
+    `${name}: ${days}${last === null ? "" : `(마지막 ${formatKst(last)})`}`;
+  for (const [reason, raw] of Object.entries(value)) {
+    const entry = isRecordValue(raw) ? raw : {};
+    const days = countOf(entry.days);
+    const last = typeof entry.last_at === "string" && !Number.isNaN(Date.parse(entry.last_at)) ? entry.last_at : null;
+    broken = broken || days === null;
+    if (Object.hasOwn(CLOSED_TEXTS, reason)) {
+      const { text, alarm } = CLOSED_TEXTS[reason];
+      lines.push({ text: line(text, days === null ? ACTIVITY_UNKNOWN : `${days}일`, last), alarm });
+    } else {
+      others.push({ days, last });
+    }
+  }
+  if (others.length > 0) {
+    // 까닭마다의 날이 겹칠 수 있어 더하지 않는다.
+    const known = others.map((item) => item.days).filter((days): days is number => days !== null);
+    const days = known.length === 0 ? ACTIVITY_UNKNOWN : `${others.length > 1 ? "적어도 " : ""}${Math.max(...known)}일`;
+    const lasts = others.map((item) => item.last).filter((last): last is string => last !== null);
+    const latest = lasts.length === 0 ? null : lasts.reduce((a, b) => (Date.parse(a) >= Date.parse(b) ? a : b));
+    lines.push({ text: line("그 밖의 까닭", days, latest), alarm: false });
+  }
+  if (lines.length === 0) {
+    return { lines: [{ text: "지난 7일 동안 없음", alarm: false }], attention: false };
+  }
+  return { lines, attention: broken || lines.some((item) => item.alarm) };
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#511-전략-카드-화면
+export function activityView(data: AgentStatus): ActivityView {
+  const money: string[] = [];
+  const spent = data.spent;
+  if (spent !== null && spent !== undefined && typeof spent.error === "string") {
+    money.push("쓴 돈의 기록을 읽지 못해 모른다.");
+  } else {
+    money.push(`오늘 ${wonText(spent?.today_krw)} · 이번 달 ${wonText(spent?.month_krw)}`);
+    const free = wonText(spent?.free_shadow_today_krw);
+    money.push(free === ACTIVITY_UNKNOWN ? `무료 호출을 유료로 셈한 값: ${ACTIVITY_UNKNOWN}` : `무료 호출을 유료로 셈하면 오늘 ${free} 어치(실제로 나간 돈은 아니다)`);
+  }
+  const lastRuns = data.last_runs ?? {};
+  const runs = runnerOrder(Object.keys(lastRuns)).map((name): ActivityRun => {
+    const { lines, broken } = runLines(lastRuns[name]);
+    return { label: runnerLabel(name), lines, broken };
+  });
+  const givenUp: GivenUpLine[] = [];
+  const unknowns: string[] = [];
+  // 엔진이 준 칸이 깨졌는지(옛 엔진이라 칸이 없는 것과 가른다). 깨졌으면 펴서 드러낸다.
+  let broken = false;
+  let givenUpNote: string | null = null;
+  if (!isRecordValue(data.given_up)) {
+    givenUpNote = `그만둔 일: ${ACTIVITY_UNKNOWN}`;
+    broken = data.given_up !== undefined && data.given_up !== null;
+  } else {
+    for (const name of runnerOrder(Object.keys(data.given_up))) {
+      const items = data.given_up[name];
+      if (!isRecordValue(items)) {
+        unknowns.push(`${runnerLabel(name)}: 그만둔 일 모름`);
+        broken = true;
+        continue;
+      }
+      for (const [itemId, raw] of Object.entries(items).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+        const failures = countOf(raw);
+        const safe = SAFE_ID.test(name) && SAFE_ID.test(itemId);
+        givenUp.push({
+          text: `${runnerLabel(name)}: 할 일 하나를 ${failures === null ? "여러" : failures}번 실패해 그만뒀다. 같은 실패에 돈을 더 쓰지 않으려고 다시 고르지 않는다. ${
+            safe ? "까닭을 고친 뒤 명령줄에서 살린다." : "할 일의 이름에 쓸 수 없는 글자가 있어 살리는 명령을 보이지 않는다. 명령줄에서 확인한다."
+          }`,
+          command: safe ? `python -m roboframework.agents revive ${name} '${itemId}'` : null,
+        });
+      }
+    }
+    if (givenUp.length === 0 && unknowns.length === 0) {
+      givenUpNote = "그만둔 일 없음";
+    }
+  }
+  let alarms: string[] = [];
+  if (Array.isArray(data.revived_broken)) {
+    alarms = data.revived_broken
+      .filter((name): name is string => typeof name === "string")
+      .map((name) => `${runnerLabel(name)}: 살린 기록(revived.jsonl)을 읽지 못했다. 그만둔 일을 다시 고를지 알 수 없다.`);
+  } else {
+    unknowns.push("살린 기록을 읽었는지 모름");
+    broken = broken || (data.revived_broken !== undefined && data.revived_broken !== null);
+  }
+  const trade = tradeView(data.trade);
+  const closed = closedView(data.closed);
+  const attention = givenUp.length > 0 || alarms.length > 0 || broken || trade?.attention === true || closed?.attention === true;
+  return {
+    attention,
+    title: attention ? "에이전트가 한 일 보기 — 사람이 볼 것이 있다" : "에이전트가 한 일 보기",
+    money,
+    week: weekLines(data.week),
+    runs,
+    givenUp,
+    givenUpNote,
+    unknowns,
+    alarms,
+    trade,
+    closed,
+  };
+}

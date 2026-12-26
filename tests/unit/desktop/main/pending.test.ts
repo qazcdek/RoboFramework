@@ -1,0 +1,406 @@
+// 보내는 중 닫기(4.1): 긴급 정지·자동 투자·키의 요청을 세고, 답을 기다리는 동안 창 닫기를 미룬다.
+// @doc: knowledge/semantic/design/Desktop.md#7-테스트
+
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { AutoTradingChange, KeyChangeResult, StopResult } from "../../../../src/desktop/main/contract";
+import {
+  CLOSE_WAIT_MS,
+  autoOutcome,
+  createPendingTracker,
+  holdClose,
+  keyOutcome,
+  pendingCloseMessage,
+  stopOutcome,
+  trackMoneySources,
+  type ClosableWindow,
+} from "../../../../src/desktop/main/pending";
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+function fakeWindow() {
+  let listener: ((event: { preventDefault: () => void }) => void) | null = null;
+  const window: ClosableWindow & { closes: number; tryClose: () => boolean } = {
+    closes: 0,
+    on: (_event, handler) => {
+      listener = handler;
+    },
+    close: () => {
+      window.closes += 1;
+      window.tryClose();
+    },
+    // 닫기를 누른 것처럼 close 이벤트를 낸다. 막혔으면 거짓.
+    tryClose: () => {
+      let blocked = false;
+      listener?.({ preventDefault: () => (blocked = true) });
+      return !blocked;
+    },
+  };
+  return window;
+}
+
+const STOPPED: StopResult = { outcome: "stopped", stopped: true, alreadyHalted: false, haltedAt: null, message: null };
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("보내는 중 닫기", () => {
+  it("감싼 쪽은 바꾸는 요청만 세고 결과와 읽기는 그대로다", async () => {
+    const tracker = createPendingTracker();
+    const stop = deferred<StopResult>();
+    const source = {
+      stopTrading: vi.fn((_reason: string) => stop.promise),
+      loadDashboard: vi.fn(async () => "read"),
+      setAutoTrading: vi.fn(async (): Promise<AutoTradingChange> => ({ outcome: "changed", state: null, code: null, message: null })),
+      deleteKey: vi.fn(async (name: string): Promise<KeyChangeResult> => ({ ok: true, code: null, name, created: null, existed: true, updatedAt: null, reaches: [] })),
+    };
+    const wrapped = trackMoneySources(source as never, tracker) as unknown as typeof source;
+    const pendingStop = wrapped.stopTrading("까닭");
+    expect(source.stopTrading).toHaveBeenCalledWith("까닭");
+    expect(tracker.kinds()).toEqual(["stop"]);
+    expect(await wrapped.loadDashboard()).toBe("read");
+    expect(tracker.kinds()).toEqual(["stop"]);
+    stop.resolve(STOPPED);
+    expect(await pendingStop).toBe(STOPPED);
+    await Promise.resolve();
+    expect(tracker.kinds()).toEqual([]);
+    await wrapped.deleteKey("GEMINI_API_KEY");
+    expect(tracker.kinds()).toEqual([]);
+  });
+
+  it("실패한 요청도 끝난 것으로 센다", async () => {
+    const tracker = createPendingTracker();
+    await expect(tracker.track("key", Promise.reject(new Error("x")), keyOutcome)).rejects.toThrow("x");
+    expect(tracker.kinds()).toEqual([]);
+    expect(await tracker.settled(10)).toEqual([]);
+  });
+
+  it("결과를 성공, 확실하지 않음, 확실한 실패로 가른다", () => {
+    const stop = (outcome: StopResult["outcome"]): StopResult => ({ ...STOPPED, outcome, stopped: outcome === "stopped" });
+    expect([stopOutcome(stop("stopped")), stopOutcome(stop("not_stopped")), stopOutcome(stop("maybe"))]).toEqual(["done", "failed", "unsure"]);
+    const auto = (outcome: AutoTradingChange["outcome"]): AutoTradingChange => ({ outcome, state: null, code: null, message: null });
+    expect([autoOutcome(auto("changed")), autoOutcome(auto("refused")), autoOutcome(auto("unknown"))]).toEqual(["done", "failed", "unsure"]);
+    const key = (ok: boolean, code: string | null): KeyChangeResult => ({ ok, code, name: "K", created: null, existed: null, updatedAt: null, reaches: [] });
+    expect(keyOutcome(key(true, null))).toBe("done");
+    expect(new Set(["timeout", "dropped", "bad_response", "http_500", "internal", null].map((code) => keyOutcome(key(false, code))))).toEqual(new Set(["unsure"]));
+    // 보내기 전의 실패와 엔진의 거절은 바뀌지 않은 것이 확실하다.
+    expect(new Set(["unreachable", "not_configured", "unauthorized", "unknown_key", "bad_value"].map((code) => keyOutcome(key(false, code))))).toEqual(new Set(["failed"]));
+  });
+
+  it("닫기를 미루는 동안 확실하지 않게 끝난 요청은 한도 전이라도 그 종류를 준다", async () => {
+    const tracker = createPendingTracker();
+    const stop = deferred<StopResult>();
+    const auto = deferred<AutoTradingChange>();
+    const source = { stopTrading: (_reason: string) => stop.promise, setAutoTrading: (_enabled: boolean, _reason: string) => auto.promise };
+    const wrapped = trackMoneySources(source as never, tracker) as unknown as typeof source;
+    void wrapped.stopTrading("");
+    void wrapped.setAutoTrading(false, "");
+    const waiting = tracker.settled(60000);
+    auto.resolve({ outcome: "changed", state: null, code: null, message: null });
+    stop.resolve({ ...STOPPED, outcome: "maybe", stopped: false });
+    expect(await waiting).toEqual([{ kind: "stop", outcome: "unsure" }]);
+    // 기다리기 전에 끝난 것은 화면이 이미 보였으므로 다음 닫기에 넘기지 않는다.
+    expect(await tracker.settled(10)).toEqual([]);
+    const key = deferred<KeyChangeResult>();
+    void tracker.track("key", key.promise, keyOutcome);
+    const next = tracker.settled(60000);
+    key.resolve({ ok: true, code: null, name: "K", created: true, existed: null, updatedAt: null, reaches: [] });
+    expect(await next).toEqual([]);
+  });
+
+  it("거부된 요청은 확실하지 않게 끝난 것이다", async () => {
+    const tracker = createPendingTracker();
+    const failing = deferred<never>();
+    const work = failing.promise.then(() => Promise.reject(new Error("x")));
+    work.catch(() => undefined);
+    void tracker.track("auto", work, autoOutcome);
+    const waiting = tracker.settled(60000);
+    failing.resolve(undefined as never);
+    expect(await waiting).toEqual([{ kind: "auto", outcome: "unsure" }]);
+  });
+
+  it("미루는 동안 요청이 timeout이나 maybe로 끝나면 한도를 기다리지 않고 알린 뒤 닫는다", async () => {
+    vi.useFakeTimers();
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn);
+    const stop = deferred<StopResult>();
+    const key = deferred<KeyChangeResult>();
+    void tracker.track("stop", stop.promise, stopOutcome);
+    void tracker.track("key", key.promise, keyOutcome);
+    expect(window.tryClose()).toBe(false);
+    // 엔진 요청의 제한 시간(5초)이 닫기 한도(8초)보다 먼저 온다.
+    await vi.advanceTimersByTimeAsync(5000);
+    key.resolve({ ok: false, code: "timeout", name: "K", created: null, existed: null, updatedAt: null, reaches: [] });
+    await vi.advanceTimersByTimeAsync(10);
+    // 다른 요청이 남아 있으면 더 기다린다.
+    expect(window.closes).toBe(0);
+    stop.resolve({ ...STOPPED, outcome: "maybe", stopped: false });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(window.closes).toBe(1);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0][0])).toBe(
+      pendingCloseMessage([
+        { kind: "stop", outcome: "unsure" },
+        { kind: "key", outcome: "unsure" },
+      ]),
+    );
+  });
+
+  it("미루는 동안 확실히 실패하면 종류마다 바뀌지 않았다고 알리고 닫는다. 긴급 정지가 맨 앞이다", async () => {
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn, 1000);
+    const stop = deferred<StopResult>();
+    const auto = deferred<AutoTradingChange>();
+    const key = deferred<KeyChangeResult>();
+    void tracker.track("key", key.promise, keyOutcome);
+    void tracker.track("auto", auto.promise, autoOutcome);
+    void tracker.track("stop", stop.promise, stopOutcome);
+    expect(window.tryClose()).toBe(false);
+    key.resolve({ ok: false, code: "bad_value", name: "K", created: null, existed: null, updatedAt: null, reaches: [] });
+    auto.resolve({ outcome: "refused", state: null, code: "x", message: null });
+    stop.resolve({ ...STOPPED, outcome: "not_stopped", stopped: false, message: "정지되지 않았다." });
+    await new Promise((done) => setTimeout(done, 0));
+    expect(window.closes).toBe(1);
+    expect(warn).toHaveBeenCalledOnce();
+    const lines = String(warn.mock.calls[0][0]).split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0].startsWith("긴급 정지가 걸리지 않았다.")).toBe(true);
+    expect(lines[0]).toContain("/halt");
+    expect(lines[1]).toContain("자동 투자가 바뀌지 않았다");
+    expect(lines[2]).toContain("키는 바뀌지 않았다");
+  });
+
+  it("키에 확실하지 않은 것과 확실한 실패가 섞이면 순서와 상관없이 확실하지 않은 것 하나다", async () => {
+    for (const codes of [["timeout", "bad_value"], ["bad_value", "timeout"]]) {
+      const tracker = createPendingTracker();
+      const keys = codes.map(() => deferred<KeyChangeResult>());
+      keys.forEach((key) => void tracker.track("key", key.promise, keyOutcome));
+      const waiting = tracker.settled(60000);
+      keys.forEach((key, index) => key.resolve({ ok: false, code: codes[index], name: "K", created: null, existed: null, updatedAt: null, reaches: [] }));
+      expect(await waiting).toEqual([{ kind: "key", outcome: "unsure" }]);
+    }
+  });
+
+  it("긴급 정지는 성공이 하나라도 있으면 조용히, 없고 하나라도 모르면 모름, 모두 실패면 실패로 알린다", async () => {
+    const notice = (outcome: "unsure" | "failed") => [{ kind: "stop", outcome }];
+    const cases = [
+      ["not_stopped", "stopped", []],
+      ["maybe", "stopped", []],
+      ["stopped", "not_stopped", []],
+      ["stopped", "maybe", []],
+      ["not_stopped", "maybe", notice("unsure")],
+      ["maybe", "not_stopped", notice("unsure")],
+      ["not_stopped", "not_stopped", notice("failed")],
+    ] as const;
+    // closeAfter: 닫기를 누르기 전에 끝난 요청의 수. 순서는 답이 오는 차례다.
+    for (const closeAfter of [0, 1]) {
+      for (const order of [[0, 1], [1, 0]]) {
+        for (const [first, second, notices] of cases) {
+          const tracker = createPendingTracker();
+          const stops = [deferred<StopResult>(), deferred<StopResult>()];
+          stops.forEach((stop) => void tracker.track("stop", stop.promise, stopOutcome));
+          const answer = async (index: number): Promise<void> => {
+            const outcome = [first, second][index];
+            stops[index].resolve({ ...STOPPED, outcome, stopped: outcome === "stopped" });
+            await new Promise((done) => setTimeout(done, 0));
+          };
+          for (const index of order.slice(0, closeAfter)) {
+            await answer(index);
+          }
+          const waiting = tracker.settled(60000);
+          for (const index of order.slice(closeAfter)) {
+            await answer(index);
+          }
+          expect(await waiting, `${first} ${second} ${order} ${closeAfter}`).toEqual(notices);
+        }
+      }
+    }
+  });
+
+  it("느린 첫 정지와 바로 실패한 둘째 뒤에 닫으면 모름으로, 첫째가 늦게 성공하면 조용히 닫는다", async () => {
+    vi.useFakeTimers();
+    for (const late of [false, true]) {
+      const tracker = createPendingTracker();
+      const window = fakeWindow();
+      const warn = vi.fn();
+      holdClose(window, tracker, warn);
+      const slow = deferred<StopResult>();
+      void tracker.track("stop", slow.promise, stopOutcome);
+      void tracker.track("stop", Promise.resolve<StopResult>({ ...STOPPED, outcome: "not_stopped", stopped: false }), stopOutcome);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(window.tryClose()).toBe(false);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(window.closes).toBe(0);
+      if (late) {
+        slow.resolve(STOPPED);
+      }
+      await vi.advanceTimersByTimeAsync(CLOSE_WAIT_MS);
+      expect(window.closes).toBe(1);
+      expect(warn.mock.calls).toEqual(late ? [] : [[pendingCloseMessage([{ kind: "stop", outcome: "unsure" }])]]);
+    }
+  });
+
+  it("성공한 정지 뒤의 정지가 한도까지 답이 없어도 조용히 닫는다", async () => {
+    const tracker = createPendingTracker();
+    void tracker.track("stop", Promise.resolve(STOPPED), stopOutcome);
+    await Promise.resolve();
+    void tracker.track("stop", new Promise<StopResult>(() => undefined), stopOutcome);
+    expect(await tracker.settled(20)).toEqual([]);
+  });
+
+  it("성공 뒤에 보낸 읽기가 정지 안 됨이면 앞의 성공을 잊고, 먼저 보낸 읽기·모름·실패면 잊지 않는다", async () => {
+    const read = (safety: unknown) => ({ source: "engine", fetchedAt: "x", data: safety === null ? null : { safety }, failure: null });
+    const free = read({ settings_ok: true, halted: false });
+    const cases: Array<[string, unknown, boolean]> = [
+      ["after", free, true],
+      ["before", free, false],
+      ["after", read({ settings_ok: true, halted: true }), false],
+      ["after", read({ settings_ok: false, halted: null }), false],
+      ["after", read({ settings_ok: false, halted: false }), false],
+      ["after", read(null), false],
+      ["after", new Error("x"), false],
+    ];
+    for (const [when, answer, forgets] of cases) {
+      const tracker = createPendingTracker();
+      const window = fakeWindow();
+      const warn = vi.fn();
+      holdClose(window, tracker, warn, 1000);
+      const load = deferred<void>();
+      const again = deferred<StopResult>();
+      const stops = [Promise.resolve(STOPPED), again.promise];
+      const source = {
+        stopTrading: (_reason: string) => stops.shift() as Promise<StopResult>,
+        loadDashboard: async () => {
+          await load.promise;
+          if (answer instanceof Error) {
+            throw answer;
+          }
+          return answer;
+        },
+      };
+      const wrapped = trackMoneySources(source as never, tracker) as unknown as typeof source;
+      const early = when === "before" ? wrapped.loadDashboard() : null;
+      await wrapped.stopTrading("");
+      await new Promise((done) => setTimeout(done, 0));
+      const reading = early ?? wrapped.loadDashboard();
+      load.resolve();
+      expect(await reading.catch((error: unknown) => error)).toBe(answer);
+      // 다시 누른 정지가 실패하는 중에 닫는다.
+      void wrapped.stopTrading("");
+      expect(window.tryClose()).toBe(false);
+      again.resolve({ ...STOPPED, outcome: "not_stopped", stopped: false });
+      await new Promise((done) => setTimeout(done, 0));
+      expect(window.closes).toBe(1);
+      expect(warn.mock.calls).toEqual(forgets ? [[pendingCloseMessage([{ kind: "stop", outcome: "failed" }])]] : []);
+    }
+  });
+
+  it("화면에 이미 보인 정지의 실패만 있고 기다리는 정지가 없으면 알리지 않는다", async () => {
+    const tracker = createPendingTracker();
+    for (const outcome of ["not_stopped", "maybe"] as const) {
+      await tracker.track("stop", Promise.resolve<StopResult>({ ...STOPPED, outcome, stopped: false }), stopOutcome);
+    }
+    await Promise.resolve();
+    expect(await tracker.settled(10)).toEqual([]);
+    const key = deferred<KeyChangeResult>();
+    void tracker.track("key", key.promise, keyOutcome);
+    const waiting = tracker.settled(60000);
+    key.resolve({ ok: false, code: "bad_value", name: "K", created: null, existed: null, updatedAt: null, reaches: [] });
+    expect(await waiting).toEqual([{ kind: "key", outcome: "failed" }]);
+  });
+
+  it("알리다가 실패해도 창은 닫는다", async () => {
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    holdClose(
+      window,
+      tracker,
+      () => {
+        throw new Error("no display");
+      },
+      1000,
+    );
+    const stop = deferred<StopResult>();
+    void tracker.track("stop", stop.promise, stopOutcome);
+    expect(window.tryClose()).toBe(false);
+    stop.resolve({ ...STOPPED, outcome: "maybe", stopped: false });
+    await new Promise((done) => setTimeout(done, 0));
+    expect(window.closes).toBe(1);
+    // 닫은 뒤의 close는 막지 않는다.
+    expect(window.tryClose()).toBe(true);
+  });
+
+  it("기다리는 요청이 없으면 바로 닫고, 있으면 답이 올 때까지 미룬 뒤 알림 없이 닫는다", async () => {
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn, 1000);
+    expect(window.tryClose()).toBe(true);
+
+    const stop = deferred<StopResult>();
+    void tracker.track("stop", stop.promise, stopOutcome);
+    expect(window.tryClose()).toBe(false);
+    // 기다리는 동안 다시 눌러도 한 번만 기다린다.
+    expect(window.tryClose()).toBe(false);
+    expect(window.closes).toBe(0);
+    stop.resolve(STOPPED);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(window.closes).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("한도까지 답이 없으면 정지가 걸리지 않았을 수 있다고 알리고 닫는다", async () => {
+    vi.useFakeTimers();
+    const tracker = createPendingTracker();
+    const window = fakeWindow();
+    const warn = vi.fn();
+    holdClose(window, tracker, warn);
+    void tracker.track("stop", new Promise<StopResult>(() => undefined), stopOutcome);
+    void tracker.track("key", new Promise<KeyChangeResult>(() => undefined), keyOutcome);
+    expect(window.tryClose()).toBe(false);
+    await vi.advanceTimersByTimeAsync(CLOSE_WAIT_MS - 100);
+    expect(window.closes).toBe(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(window.closes).toBe(1);
+    expect(warn).toHaveBeenCalledOnce();
+    const message = String(warn.mock.calls[0][0]);
+    expect(message.split("\n")[0]).toContain("정지가 걸리지 않았을 수 있다");
+    expect(message).toContain("키를 넣거나 지우는 요청");
+    expect(CLOSE_WAIT_MS).toBeGreaterThan(5000);
+  });
+
+  it("화면과 preload는 미루기를 타지 않는 window.close()를 부르지 않는다", () => {
+    const root = resolve(process.cwd(), "src/desktop");
+    const files = [
+      ...readdirSync(join(root, "renderer"), { recursive: true, encoding: "utf8" }).map((name) => join(root, "renderer", name)),
+      ...readdirSync(join(root, "main"), { encoding: "utf8" }).filter((name) => name.startsWith("preload")).map((name) => join(root, "main", name)),
+    ].filter((path) => /\.(ts|cts|vue|html)$/.test(path));
+    expect(files.length).toBeGreaterThan(10);
+    expect(files.some((path) => path.includes("preload"))).toBe(true);
+    const calling = files.filter((path) => /\b(window|self|globalThis|top|parent)\s*\.\s*close\s*\(/.test(readFileSync(path, "utf8")));
+    expect(calling).toEqual([]);
+  });
+
+  it("알림의 글은 종류마다 하나씩, 긴급 정지를 먼저 쓴다", () => {
+    expect(pendingCloseMessage([])).toBe("");
+    expect(pendingCloseMessage([{ kind: "auto", outcome: "unsure" }])).toContain("자동 투자");
+    const both = pendingCloseMessage([
+      { kind: "key", outcome: "failed" },
+      { kind: "stop", outcome: "unsure" },
+    ]);
+    expect(both.split("\n")).toHaveLength(2);
+    expect(both.startsWith("긴급 정지")).toBe(true);
+  });
+});

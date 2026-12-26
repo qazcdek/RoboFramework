@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { captureWindow, createMainWindow, parseLaunchOptions, startApp } from "../../../../src/desktop/main/app";
+import { captureWindow, createMainWindow, parseLaunchOptions, QUIT_SIGNALS, startApp, warnBeforeClose } from "../../../../src/desktop/main/app";
 import type { BrowserWindow } from "electron";
 import { AGENT_CHANNELS, AUTH_CHANNELS, CHANNELS, KEY_CHANNELS, LAUNCH_CHANNELS, MODEL_CHANNELS } from "../../../../src/desktop/main/contract";
 import { createSampleSource } from "../../../../src/desktop/main/sample";
@@ -16,6 +16,9 @@ const electron = vi.hoisted(() => {
   const BrowserWindow = vi.fn(function (this: Record<string, unknown>, options: unknown) {
     this.options = options;
     this.loadFile = state.loadFile;
+    // 보내는 중 닫기(4.1)가 close를 잡는다.
+    this.on = vi.fn();
+    this.close = vi.fn();
     const webContents = {
       capturePage,
       setWindowOpenHandler: vi.fn(),
@@ -37,16 +40,29 @@ const electron = vi.hoisted(() => {
     whenReady: vi.fn(() => Promise.resolve()),
     quit: vi.fn(),
     exit: vi.fn(),
+    // 화면 없이 띄웠는지(4.1의 알림 창).
+    switches: new Map<string, string>(),
+    commandLine: {
+      getSwitchValue: (name: string): string => app.switches.get(name) ?? "",
+      hasSwitch: (name: string): boolean => app.switches.has(name),
+    },
   };
   const shell = { openExternal: vi.fn(async (_url: string) => undefined) };
-  return { app, BrowserWindow, handlers, windows, state, ipcMain, ipcHandlers, capturePage, shell };
+  const dialog = { showMessageBoxSync: vi.fn() };
+  return { app, BrowserWindow, handlers, windows, state, ipcMain, ipcHandlers, capturePage, shell, dialog };
 });
 
 const fsMock = vi.hoisted(() => ({ writeFile: vi.fn(async (_path: string, _data: unknown) => undefined) }));
 vi.mock("node:fs/promises", () => ({ writeFile: fsMock.writeFile, readFile: vi.fn() }));
 
 // vi.mock은 파일 맨 위로 끌어올려져 위의 import보다 먼저 적용된다.
-vi.mock("electron", () => ({ app: electron.app, BrowserWindow: electron.BrowserWindow, ipcMain: electron.ipcMain, shell: electron.shell }));
+vi.mock("electron", () => ({
+  app: electron.app,
+  BrowserWindow: electron.BrowserWindow,
+  ipcMain: electron.ipcMain,
+  shell: electron.shell,
+  dialog: electron.dialog,
+}));
 
 const originalPlatform = process.platform;
 
@@ -63,6 +79,7 @@ beforeEach(() => {
   electron.handlers.clear();
   electron.ipcHandlers.clear();
   electron.windows.length = 0;
+  electron.app.switches.clear();
   electron.state.loadFile = vi.fn(async (_path: string) => undefined);
 });
 
@@ -156,6 +173,42 @@ describe("startApp", () => {
 
     expect(consoleError).toHaveBeenCalledWith("주 창을 열지 못했다:", failure);
     expect(electron.app.exit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("보내는 중 닫기의 알림과 끝내라는 신호", () => {
+  it("글을 표준 오류에 적고 알림 창으로 보인다", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const window = {} as BrowserWindow;
+    warnBeforeClose(window, "정지가 걸리지 않았을 수 있다.");
+    expect(error).toHaveBeenCalledWith("정지가 걸리지 않았을 수 있다.");
+    expect(electron.dialog.showMessageBoxSync).toHaveBeenCalledWith(window, { type: "warning", title: "RoboFramework", message: "정지가 걸리지 않았을 수 있다." });
+  });
+
+  it("화면 없이 띄웠으면 알림 창을 띄우지 않고 표준 오류에만 적는다", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    electron.app.switches.set("ozone-platform", "headless");
+    warnBeforeClose({} as BrowserWindow, "글");
+    electron.app.switches.clear();
+    electron.app.switches.set("headless", "");
+    warnBeforeClose({} as BrowserWindow, "글");
+    expect(error).toHaveBeenCalledTimes(2);
+    expect(electron.dialog.showMessageBoxSync).not.toHaveBeenCalled();
+  });
+
+  it("끝내라는 신호는 몇 번을 받아도 앱을 끝내는 길(app.quit)로 보내고, 다시 시작해도 한 번만 건다", async () => {
+    expect(QUIT_SIGNALS).toEqual(["SIGTERM", "SIGINT", "SIGHUP"]);
+    startApp("/app/index.html");
+    await flushPromises();
+    const once = QUIT_SIGNALS.map((signal) => process.listenerCount(signal));
+    startApp("/app/index.html");
+    await flushPromises();
+    expect(QUIT_SIGNALS.map((signal) => process.listenerCount(signal))).toEqual(once);
+    expect(Math.min(...once)).toBeGreaterThanOrEqual(1);
+    const added = process.listeners("SIGTERM").at(-1) as () => void;
+    added();
+    added();
+    expect(electron.app.quit).toHaveBeenCalledTimes(2);
   });
 });
 

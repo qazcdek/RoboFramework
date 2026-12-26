@@ -16,6 +16,7 @@ import {
   longDay,
   longMonth,
   missingDays,
+  hasUnknownMissing,
   monthConclusion,
   monthView,
   pendingData,
@@ -275,6 +276,14 @@ describe("fillCompare", () => {
     expect(pendingData(noOrders, [{ day: "2026-12-25", missing: "no_orders", rows: [] }, { day: "2026-12-26", missing: "new_reason", rows: [] }])).toBe(false);
     expect(monthConclusion(noOrders, [{ day: "2026-12-25", missing: "no_orders", rows: [] }])).not.toContain("아직 없어");
     expect(monthConclusion(none)).toBe("이달은 체결된 주문이 없어 견줄 수 없다.");
+    // 모르는 까닭만 있는 달은 "체결된 주문이 없다"가 아니라 모르는 까닭이라고 가른다.
+    const unknown = summary({ excess_over_triangular: nothing, missing_days: { "2026-12-26": "new_reason" } });
+    expect(hasUnknownMissing(unknown)).toBe(true);
+    expect(hasUnknownMissing(none)).toBe(false);
+    expect(hasUnknownMissing(noOrders, [{ day: "2026-12-25", missing: "no_orders", rows: [] }])).toBe(false);
+    expect(monthConclusion(unknown)).toBe("이 앱이 모르는 까닭으로 비운 날이 있어 견줄 수 없다. 앱을 새 판으로 바꾸면 뜻을 보인다.");
+    expect(monthConclusion(summary({ excess_over_triangular: nothing }), [{ day: "2026-12-26", missing: "toString", rows: [] }])).toContain("모르는 까닭");
+    expect(monthConclusion(noOrders, [{ day: "2026-12-25", missing: "no_orders", rows: [] }])).toBe("이달은 체결된 주문이 없어 견줄 수 없다.");
     // monthView도 하루 문서를 본다.
     const view = monthView({
       month: "2026-12",

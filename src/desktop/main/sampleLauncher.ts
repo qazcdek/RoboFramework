@@ -25,7 +25,6 @@ function check(state: string, overrides: Partial<EngineCheck> = {}): EngineCheck
   };
 }
 
-const RISK_WARNING = "위험 관리 폴더(ROBOFRAMEWORK_RISK_DIR)를 정하지 않았다. 긴급 정지가 듣지 않는다.";
 
 // @doc: knowledge/semantic/design/Desktop.md#49-엔진-띄우기
 export const SAMPLE_ENGINE_SCENES = ["ready", "attached", "starting", "mismatch", "bad_settings", "port_in_use", "exited", "spawn_failed", "recheck_mismatch"] as const;
@@ -92,7 +91,8 @@ function sceneStatus(scene: SampleEngineScene, now: () => Date): EngineStatus {
         },
       };
     default:
-      return { ...base, phase: "ready", exitCode: null, startedByApp: true, check: check("ready", { warnings: [RISK_WARNING] }) };
+      return { ...base, phase: "ready", exitCode: null, startedByApp: true, // 엔진의 경고는 비운다. 빈 위험 관리 설정은 앱의 쉬운 글(settingNotes)이 한 번 알린다.
+      check: check("ready") };
   }
 }
 

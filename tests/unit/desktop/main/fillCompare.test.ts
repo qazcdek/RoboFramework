@@ -213,6 +213,9 @@ describe("sampleFillCompare", () => {
     expect((await load("nobars")).day.data?.missing).toBe("no_bars");
     expect((await load("nofills")).day.data?.missing).toBe("no_fills");
     expect((await load("noorders")).day.data?.missing).toBe("no_orders");
+    const newReason = await load("newreason");
+    expect(newReason.day.data?.missing).toBe("future_reason");
+    expect(newReason.month.data?.summary?.missing_days).toEqual({ "2026-12-28": "future_reason" });
     const empty = await load("empty");
     expect(empty.day.data?.rows).toEqual([]);
     expect(empty.day.data?.missing).toBeNull();

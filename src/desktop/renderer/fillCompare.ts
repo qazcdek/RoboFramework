@@ -334,8 +334,12 @@ export function monthConclusion(summary: FillCompareSummary, days: readonly Fill
   const tooFew = (summary.reasons ?? []).length > 0 ? " 아직 판단하기에 모자라다." : "";
   if (mean === null) {
     // 일봉이나 체결 기록이 아직 없는 것을 "체결된 주문이 없다"로 말하지 않는다(저녁 일봉 수집 전에 바로 보이는 때).
-    return pendingData(summary, days)
-      ? `일봉이나 체결 기록이 아직 없어 견줄 수 없다. 저녁 일봉 수집과 체결 확인 뒤 다시 본다.${tooFew}`
+    if (pendingData(summary, days)) {
+      return `일봉이나 체결 기록이 아직 없어 견줄 수 없다. 저녁 일봉 수집과 체결 확인 뒤 다시 본다.${tooFew}`;
+    }
+    // 모르는 까닭으로 비운 날을 "체결된 주문이 없다"로 말하지 않는다.
+    return hasUnknownMissing(summary, days)
+      ? `이 앱이 모르는 까닭으로 비운 날이 있어 견줄 수 없다. 앱을 새 판으로 바꾸면 뜻을 보인다.${tooFew}`
       : `이달은 체결된 주문이 없어 견줄 수 없다.${tooFew}`;
   }
   if (error === null) {
@@ -369,6 +373,13 @@ export function pendingData(summary: FillCompareSummary, days: readonly FillComp
   }
   const statuses = summary.statuses ?? {};
   return (statuses.filled ?? 0) > 0 || (statuses.partial ?? 0) > 0;
+}
+
+// 비운 날에 이 앱이 모르는 까닭(DAY_MISSING에 없는 missing)이 있는지.
+// @doc: knowledge/semantic/design/Desktop.md#512-체결-견줌-화면
+export function hasUnknownMissing(summary: FillCompareSummary, days: readonly FillCompareDay[] = []): boolean {
+  const reasons = [...Object.values(summary.missing_days ?? {}), ...days.map((day) => day.missing ?? "")];
+  return reasons.some((reason) => typeof reason === "string" && reason !== "" && !Object.hasOwn(DAY_MISSING, reason));
 }
 
 // 이 앱이 아는 문서의 판. 모르는 판이면 그렇다고 알린다(읽기는 한다).

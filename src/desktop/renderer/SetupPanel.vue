@@ -13,6 +13,7 @@ import {
   restartLine,
   setupFailure,
   setupStatusLabel,
+  settingLabel,
   STOP_ATTACHED_COMMAND,
   STOP_ATTACHED_FIND,
 } from "./setup";
@@ -90,7 +91,7 @@ onMounted(() => {
         <p v-if="recheckLine(status)" class="small" :class="{ warn: status.recheck?.exitCode === 5 }" data-test="setup-recheck">{{ recheckLine(status) }}</p>
         <dl v-if="settings.length" class="setup-settings">
           <template v-for="[name, value] in settings" :key="name">
-            <dt>{{ name }}</dt>
+            <dt>{{ settingLabel(name) }}</dt>
             <dd>{{ value ?? "정하지 않음" }}</dd>
           </template>
         </dl>

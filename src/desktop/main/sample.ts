@@ -287,6 +287,7 @@ export function createSampleSource(
   cleanupScene: string | null = null,
   agentScene: string | null = null,
   fillScene: string | null = null,
+  keyScene: string | null = null,
 ): DashboardSource &
   AuthSource &
   KeySource &
@@ -305,7 +306,7 @@ export function createSampleSource(
       signedInEmail = email;
     },
   );
-  const keys = sampleKeys(now);
+  const keys = sampleKeys(now, keyScene);
   return {
     ...auth,
     ...keys,
@@ -492,7 +493,9 @@ function sampleReaches(name: string): KeyReach[] {
 
 // 예시 키 관리: 들어 있는지와 바꾼 날만 메모리에 두고 값은 견주기만 하고 버린다.
 // 계좌를 받아들인 계좌 폴더로 친다: 모의 계좌번호를 바꾸거나 지우는 것, 모의 앱 키·시크릿을 지우는 것은 account_in_use다.
-function sampleKeys(now: () => Date): KeySource {
+// scene이 "recheck"면 넣기·지우기가 timeout이고, 그 뒤의 목록 읽기는 끝나지 않는다(다시 읽는 중 표시를 보이려는 것).
+function sampleKeys(now: () => Date, scene: string | null = null): KeySource {
+  let lost = false;
   const stored = new Map<string, string | null>(Object.entries(SAMPLE_STORED));
   const fail = (name: string, code: string): KeyChangeResult => ({
     ok: false,
@@ -506,6 +509,9 @@ function sampleKeys(now: () => Date): KeySource {
   const known = (name: string): boolean => SAMPLE_KEYS.some((key) => key.name === name);
   return {
     async loadKeys(): Promise<KeysResult> {
+      if (lost) {
+        return new Promise<KeysResult>(() => undefined);
+      }
       return {
         keys: {
           status: "ok",
@@ -523,6 +529,10 @@ function sampleKeys(now: () => Date): KeySource {
       };
     },
     async setKey(name: string, value: string): Promise<KeyChangeResult> {
+      if (scene === "recheck") {
+        lost = true;
+        return fail(name, "timeout");
+      }
       if (!known(name)) {
         return fail(name, "unknown_key");
       }

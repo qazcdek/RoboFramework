@@ -573,8 +573,9 @@ export function createEngineSource(
           : { outcome: "changed", state, code: null, message: null };
       }
       const { code, message } = engineError(body, status);
-      // 엔진이 3.2 모양의 오류로 답하면 바꾸지 않았다. 모양이 아닌 HTTP 오류는 무엇을 했는지 모른다.
-      return { outcome: code.startsWith("http_") ? "unknown" : "refused", state: null, code, message };
+      // 엔진이 3.2 모양의 오류로 답하면 바꾸지 않았다. 모양이 아닌 HTTP 오류와 엔진 안의 오류(바꾸는 도중일 수 있음)는
+      // 무엇을 했는지 모른다.
+      return { outcome: code.startsWith("http_") || code === "internal" ? "unknown" : "refused", state: null, code, message };
     },
 
     async loadDockerCleanup(): Promise<DockerCleanupResult<DockerCleanupStatus>> {

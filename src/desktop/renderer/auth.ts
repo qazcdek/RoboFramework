@@ -16,7 +16,7 @@ const AUTH_MESSAGES: Record<string, string> = {
   session_storage: "로그인 정보를 파일에 쓰지 못했다. 계좌 폴더의 권한을 본다.",
   supabase_error: "회원 서버의 답을 알 수 없다. 잠시 뒤 다시 한다.",
   supabase_unreachable: "회원 서버에 닿지 못했다. 인터넷 연결을 본다.",
-  not_configured: "회원 서버 설정이 없다. 엔진에 SUPABASE_URL과 SUPABASE_PUBLISHABLE_KEY를 정한다.",
+  not_configured: "회원 서버 설정이 없다. 저장소 맨 위의 설정 파일 .env에 SUPABASE_URL을 적고 앱을 다시 켠 뒤, 키 관리 화면에서 SUPABASE_PUBLISHABLE_KEY를 넣는다.",
   bad_request: "이메일 모양이 틀렸거나 비밀번호가 비었다.",
   unreachable: "엔진에 닿지 못했다. 엔진 API가 켜져 있는지 본다.",
   timeout: "답이 오지 않았다. 로그인됐는지 모르니 로그인 상태를 다시 읽었다. 위의 상태를 본다.",
@@ -43,8 +43,8 @@ export function notConfiguredDetail(problem: string | null): string {
   const todo = text.includes("SUPABASE_PUBLISHABLE_KEY")
     ? "키 관리 화면에서 SUPABASE_PUBLISHABLE_KEY(회원 서버의 공개 키)를 넣는다."
     : text.includes("SUPABASE_URL")
-      ? "엔진을 띄우는 설정에 SUPABASE_URL(회원 서버 주소)을 정한 뒤 엔진을 다시 띄운다."
-      : "회원 서버 주소(SUPABASE_URL)와 공개 키(SUPABASE_PUBLISHABLE_KEY)를 정한다.";
+      ? "저장소 맨 위의 설정 파일 .env에 SUPABASE_URL(회원 서버 주소)을 적고 앱을 다시 켠다."
+      : "저장소 맨 위의 설정 파일 .env에 SUPABASE_URL(회원 서버 주소)을 적고 앱을 다시 켠 뒤, 키 관리 화면에서 SUPABASE_PUBLISHABLE_KEY(회원 서버의 공개 키)를 넣는다.";
   return text === "" ? todo : `${todo} (엔진의 글: ${text})`;
 }
 

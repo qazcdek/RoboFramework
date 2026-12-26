@@ -8,6 +8,11 @@ import { AGENT_STATUSES } from "../../../../src/desktop/main/contract";
 import type { AgentCardList, AgentJournal } from "../../../../src/desktop/main/contract";
 import {
   STATUS_LABELS,
+  TRAINING_REASON_TEXTS,
+  activityView,
+  closedView,
+  tradeView,
+  durationText,
   cardRows,
   changeText,
   cleanLink,
@@ -277,5 +282,260 @@ describe("끝난 까닭과 멈춘 까닭(M5-T3 평가, M5-T7)", () => {
     expect(repeatedFailure("가", ["가", null])).toBe(SAME_FAILURE);
     expect(repeatedFailure("가", ["나", undefined])).toBe("가");
     expect(repeatedFailure(null, ["가"])).toBeNull();
+  });
+});
+
+describe("activityView(M5-T2)", () => {
+  const run = {
+    run: 12,
+    started_at: "2027-01-12T01:00:00Z",
+    reason: "idle",
+    finished_at: "2027-01-12T01:03:20Z",
+    spent: { day_krw: "310", month_krw: "17275.5", free_shadow_day_krw: "0" },
+    counts: { done: 5, failed: 1, skipped: 1, odd: 2 },
+    seconds: 200.4,
+    calls: { free: 12, paid: 3 },
+  };
+  const week = {
+    new_candidates: 30,
+    runs: 5,
+    allocations: 1,
+    per_source: { arxiv: 4 },
+    caps: { new_candidates: 30, runs: 35, allocations: 15, per_source: 10 },
+  };
+
+  it("쓴 돈, 이번 주 몫, 실행마다의 수·시간·횟수를 쉬운 말로 보이고 문제가 없으면 접어 둔다", () => {
+    const view = activityView({
+      stopped: false,
+      last_runs: { execute: run, collect: run, convert: null },
+      week,
+      given_up: { collect: {}, execute: {} },
+      revived_broken: [],
+      spent: { today_krw: "1234.5", month_krw: "18200", free_shadow_today_krw: "860" },
+    });
+    expect(view.attention).toBe(false);
+    expect(view.title).toBe("에이전트가 한 일 보기");
+    expect(view.money).toEqual(["오늘 1,234.5원 · 이번 달 18,200원", "무료 호출을 유료로 셈하면 오늘 860원 어치(실제로 나간 돈은 아니다)"]);
+    expect(view.week).toEqual([
+      "새 후보 30개 / 한 주 30개 (다 씀, 다음 주까지 쉰다)",
+      "시험 실행 5번 / 한 주 35번",
+      "운용 시도 1번 / 한 주 15번",
+      "arXiv 논문 4개 / 출처마다 10개",
+    ]);
+    // 실행기는 정한 차례(모으기, 바꾸기, …, 시험)다.
+    expect(view.runs.map((r) => r.label)).toEqual(["전략 모으기", "식으로 바꾸기", "제안 시험"]);
+    expect(view.runs[0].lines).toEqual([
+      "처리 9개(끝남 5, 실패 1, 건너뜀 1, 그 밖 2)",
+      "걸린 시간 3분 20초",
+      "부른 횟수: 무료 12번, 유료 3번",
+      "이 실행이 끝난 때 오늘 쓴 돈 310원",
+    ]);
+    expect(view.runs[1].lines).toEqual(["아직 돈 적 없음"]);
+    expect(view.givenUp).toEqual([]);
+    expect(view.givenUpNote).toBe("그만둔 일 없음");
+  });
+
+  it("그만둔 일과 깨진 살린 기록이 있으면 펴고 붉게, 살리는 명령을 함께 준다", () => {
+    const view = activityView({
+      stopped: false,
+      last_runs: { collect: { run: 3, broken: true } },
+      week,
+      given_up: { execute: { "proposal:execute:000017": 4 }, collect: { "arxiv:2701.00042v1": 3 } },
+      revived_broken: ["convert"],
+      spent: { error: "LLMBudgetError" },
+    });
+    expect(view.attention).toBe(true);
+    expect(view.title).toBe("에이전트가 한 일 보기 — 사람이 볼 것이 있다");
+    expect(view.givenUp.map((line) => line.command)).toEqual([
+      "python -m roboframework.agents revive collect 'arxiv:2701.00042v1'",
+      "python -m roboframework.agents revive execute 'proposal:execute:000017'",
+    ]);
+    expect(view.givenUp[0].text).toContain("전략 모으기: 할 일 하나를 3번 실패해 그만뒀다.");
+    expect(view.givenUp[0].text).not.toContain("arxiv:");
+    expect(view.givenUpNote).toBeNull();
+    expect(view.alarms).toEqual(["식으로 바꾸기: 살린 기록(revived.jsonl)을 읽지 못했다. 그만둔 일을 다시 고를지 알 수 없다."]);
+    expect(view.money).toEqual(["쓴 돈의 기록을 읽지 못해 모른다."]);
+    expect(view.runs[0]).toEqual({ label: "전략 모으기", lines: ["기록을 읽지 못했다"], broken: true });
+  });
+
+  it("깨진 그만둔 일과 살린 기록의 칸은 문제 없음이 아니라 모름으로 펴서 보인다", () => {
+    const view = activityView({
+      stopped: false,
+      week,
+      given_up: { collect: "깨짐", execute: { "proposal:execute:000017": 4 } },
+      revived_broken: "깨짐",
+    } as never);
+    expect(view.attention).toBe(true);
+    expect(view.givenUpNote).toBeNull();
+    expect(view.unknowns).toEqual(["전략 모으기: 그만둔 일 모름", "살린 기록을 읽었는지 모름"]);
+    expect(view.givenUp).toHaveLength(1);
+    // revived_broken이 없어도 모름 한 줄이다.
+    const missing = activityView({ stopped: false, week, given_up: {} });
+    expect(missing.unknowns).toEqual(["살린 기록을 읽었는지 모름"]);
+    expect(missing.givenUpNote).toBe("그만둔 일 없음");
+  });
+
+  it("살리는 명령은 ID를 따옴표로 감싸고, 쓸 수 없는 글자가 있으면 명령을 보이지 않는다", () => {
+    const view = activityView({
+      stopped: false,
+      week,
+      given_up: { collect: { "a'; rm -rf ~ #": 3, "ok.id-1:2_x": 2 } },
+      revived_broken: [],
+    });
+    expect(view.givenUp.map((line) => line.command)).toEqual([null, "python -m roboframework.agents revive collect 'ok.id-1:2_x'"]);
+    expect(view.givenUp[0].text).toContain("살리는 명령을 보이지 않는다");
+    expect(view.givenUp[0].text).not.toContain("rm -rf");
+  });
+
+  it("옛 엔진이나 칸이 없으면 모름으로 보이고 틀린 0을 보이지 않는다", () => {
+    const view = activityView({
+      stopped: false,
+      last_runs: {
+        collect: { run: 12, started_at: "2027-01-12T01:00:00Z", reason: "idle", finished_at: "2027-01-12T01:03:20Z", spent: "310" },
+        convert: { run: 7, started_at: "2027-01-12T01:00:00Z", reason: null, finished_at: null },
+      },
+      spent: { today_krw: "1234.5", month_krw: "18200" },
+    });
+    expect(view.attention).toBe(false);
+    expect(view.money[1]).toBe("무료 호출을 유료로 셈한 값: 모름");
+    expect(view.week).toEqual(["이번 주에 쓴 몫: 모름"]);
+    expect(view.runs[0].lines).toEqual(["처리: 모름", "걸린 시간 모름", "부른 횟수: 모름", "이 실행이 끝난 때 오늘 쓴 돈 모름"]);
+    expect(view.runs[1].lines).toEqual(["도는 중이거나 멈춤 — 처리 수는 끝난 뒤에 보인다"]);
+    expect(view.givenUpNote).toBe("그만둔 일: 모름");
+    expect(JSON.stringify(view)).not.toMatch(/ 0(원|개|번)/);
+    // 칸이 있어도 모양이 틀리면 그 값만 모름이다.
+    const odd = activityView({
+      stopped: false,
+      last_runs: { collect: { ...{ finished_at: "2027-01-12T01:03:20Z" }, counts: { done: "5" }, seconds: -1, calls: { free: 1 } } },
+      week: { new_candidates: "x", caps: null },
+      spent: null,
+    });
+    expect(odd.runs[0].lines.slice(0, 3)).toEqual(["처리: 모름", "걸린 시간 모름", "부른 횟수: 무료 1번, 유료 모름"]);
+    expect(odd.week[0]).toBe("새 후보 모름 / 한 주 모름");
+    expect(odd.money[0]).toBe("오늘 모름 · 이번 달 모름");
+    expect([durationText(42), durationText(3725), durationText(3600), durationText(null)]).toEqual(["42초", "1시간 2분", "1시간", "모름"]);
+  });
+
+  const proposals = { total: 0, waiting: 0, running: 0, paused: 0, left_for_person: 0, pauses: 0, done: 0, broken: 0, refused: {}, failed: {}, expired: {} };
+  const shut = { open: false, reason: "gate_missing", layer1: "unknown", layer2: "unknown" };
+
+  it("옛 엔진에 trade와 closed가 없으면 모름이 아니라 아무것도 보이지 않는다", () => {
+    const view = activityView({ stopped: false });
+    expect([view.trade, view.closed, view.attention]).toEqual([null, null, false]);
+    expect([tradeView(null), closedView(null)]).toEqual([null, null]);
+  });
+
+  it("운용 시도의 수와 닫은 까닭을 쉬운 말로 보이고, 사람이 볼 것은 붉게 편다", () => {
+    const view = tradeView({
+      enabled: true,
+      proposals: {
+        ...proposals,
+        total: 13,
+        waiting: 2,
+        running: 2,
+        paused: 1,
+        left_for_person: 1,
+        pauses: 4,
+        done: 3,
+        broken: 1,
+        refused: { before_training: 2, too_long: 1, constructor: 1 },
+        failed: { ValueError: 1 },
+      },
+      training: { open: false, reason: "layers_not_passed", layer1: "passed", layer2: "not_passed" },
+    });
+    expect(view?.lines).toEqual([
+      "운용 에이전트: 켜져 있다",
+      "운용 시도 제안 13개: 차례를 기다림 2, 돌리는 중 2, 끝남 3, 돌리지 않고 닫음 4, 실패 1, 기록이 깨짐 1",
+      "돌리던 것 가운데 1개는 잠시 멈췄다. 다음 계산 시간에 이어서 한다.",
+      "돌리다가 잠시 멈춘 횟수: 모두 4번",
+      "돌리지 않고 닫은 까닭: 강화학습이 아직 닫혀 있음 2개, 시간이 너무 오래 걸림 1개, 그 밖 1개",
+      "실패한 까닭: 그 밖 1개",
+      "강화학습(AI가 연습하며 배우는 운용): 닫혀 있다. 예측 모델과 매매 전략이 모두 시험을 통과해야 열린다.",
+      "예측 모델(1층): 통과 · 매매 전략(2층): 아직 통과하지 못함",
+    ]);
+    expect(view?.alarms).toHaveLength(2);
+    expect(view?.alarms[0]).toContain("돌리다 만 운용 시도 1개");
+    expect(view?.alarms[1]).toContain("처리 기록이 깨진 운용 시도 제안이 1개");
+    expect(view?.attention).toBe(true);
+    // 엔진의 영어 이름은 보이지 않는다.
+    expect(JSON.stringify(view)).not.toMatch(/before_training|ValueError|layers_not|constructor/);
+  });
+
+  it("꺼짐, 제안 없음, 강화학습이 닫힌 까닭마다의 글과 열림", () => {
+    const off = tradeView({ enabled: false, proposals, training: shut });
+    expect(off?.lines[0]).toContain("꺼져 있다");
+    expect(off?.lines[1]).toBe("운용 시도 제안: 아직 없음");
+    expect(off?.lines[3]).toBe("예측 모델(1층): 확인하지 못함 · 매매 전략(2층): 확인하지 못함");
+    expect(off?.attention).toBe(false);
+    const reasons = ["trade_agent_off", "gate_missing", "gate_broken", "layers_not_passed", "table_ids_not_ready", "resting"];
+    expect(Object.keys(TRAINING_REASON_TEXTS).sort()).toEqual([...reasons].sort());
+    const say = (training: unknown) => tradeView({ enabled: true, proposals, training });
+    for (const reason of reasons) {
+      const view = say({ ...shut, reason });
+      const line = [...(view?.lines ?? []), ...(view?.alarms ?? [])].find((text) => text.startsWith("강화학습"));
+      expect(line).toContain(TRAINING_REASON_TEXTS[reason]);
+      expect(view?.attention).toBe(reason === "gate_broken");
+    }
+    expect(say({ ...shut, reason: "closed" })?.lines[2]).toContain("까닭을 알 수 없다");
+    expect(say({ open: true, reason: null, layer1: "passed", layer2: "passed" })?.lines[2]).toContain("지금 시작할 수 있다");
+  });
+
+  it("trade와 closed의 모양이 틀리면 그 값만 모름이고 0으로 쓰지 않으며 펴 둔다", () => {
+    expect(tradeView("x")).toEqual({ lines: ["운용 에이전트: 모름"], alarms: [], attention: true });
+    const view = tradeView({ enabled: "yes", proposals: { total: 3, waiting: "1" }, training: null });
+    expect(view?.lines[0]).toBe("운용 에이전트: 모름");
+    expect(view?.lines[1]).toContain("운용 시도 제안 3개: 차례를 기다림 모름");
+    expect(view?.lines).toContain("강화학습(AI가 연습하며 배우는 운용): 모름");
+    expect(view?.lines).toContain("예측 모델(1층): 모름 · 매매 전략(2층): 모름");
+    expect(view?.attention).toBe(true);
+    expect(JSON.stringify(view)).not.toMatch(/ 0/);
+    expect(closedView([])).toMatchObject({ attention: true });
+    expect(closedView({ homework_wanted: { days: "1" } })).toMatchObject({ attention: true, lines: [{ text: "사람이 맡긴 큰 계산(숙제)에 자리를 내줌: 모름" }] });
+  });
+
+  it("멈춤, 사람이 볼 것, 층의 칸이 빠지거나 깨지면 모름으로 펴고, total이 0이어도 나머지를 본다", () => {
+    const say = (change: object, training: object = shut) => tradeView({ enabled: true, proposals: { ...proposals, total: 1, done: 1, ...change }, training });
+    expect(say({})?.attention).toBe(false);
+    for (const [name, text] of [
+      ["paused", "돌리던 것 가운데 잠시 멈춘 것: 모름"],
+      ["pauses", "돌리다가 잠시 멈춘 횟수: 모름"],
+      ["left_for_person", "사람이 확인할 돌리다 만 운용 시도: 모름"],
+    ]) {
+      for (const bad of [undefined, null, "1", -1]) {
+        const view = say({ [name]: bad });
+        expect(view?.lines).toContain(text);
+        expect(view?.attention).toBe(true);
+      }
+    }
+    for (const name of ["layer1", "layer2"]) {
+      const view = say({}, { ...shut, [name]: undefined });
+      expect(view?.lines.at(-1)).toContain("모름");
+      expect(view?.attention).toBe(true);
+    }
+    const zero = say({ total: 0, done: 0, left_for_person: 1, waiting: 2 });
+    expect(zero?.lines).toContain("운용 시도 제안 0개: 차례를 기다림 2");
+    expect(zero?.alarms[0]).toContain("돌리다 만 운용 시도 1개");
+    expect(say({ total: 0, done: 0, refused: null })?.attention).toBe(true);
+  });
+
+  it("모르는 까닭이 여럿이면 한 줄로 합치고 날을 더하지 않는다", () => {
+    const view = closedView({ other: { days: 2, last_at: "2027-01-12T14:30:00Z" }, brand_new: { days: 1, last_at: "2027-01-13T14:30:00Z" } });
+    expect(view?.lines).toHaveLength(1);
+    expect(view?.lines[0].text).toMatch(/^그 밖의 까닭: 적어도 2일\(마지막 1월 13일 23:30\)$/);
+    expect(closedView({ other: { days: 2 }, brand_new: 3 })).toMatchObject({ attention: true });
+  });
+
+  it("계산을 시작하지 못한 날: 잠금 파일의 문제는 붉게 펴고, 숙제에 내준 날은 보통이다", () => {
+    expect(closedView({})).toEqual({ lines: [{ text: "지난 7일 동안 없음", alarm: false }], attention: false });
+    expect(closedView({ broken: true })).toMatchObject({ attention: true, lines: [{ alarm: true }] });
+    const usual = closedView({ homework_wanted: { days: 1, last_at: "2027-01-12T14:30:00Z" }, other: { days: 1, last_at: null } });
+    expect(usual?.attention).toBe(false);
+    expect(usual?.lines[0].text).toMatch(/^사람이 맡긴 큰 계산\(숙제\)에 자리를 내줌: 1일\(마지막 .*23:30.*\)$/);
+    expect(usual?.lines[1].text).toBe("그 밖의 까닭: 1일");
+    for (const reason of ["homework_lock_missing", "homework_lock_unusable"]) {
+      const view = activityView({ stopped: false, closed: { [reason]: { days: 2, last_at: "2027-01-12T14:30:00Z" } } });
+      expect(view.closed?.lines[0]).toMatchObject({ alarm: true });
+      expect(view.attention).toBe(true);
+    }
   });
 });

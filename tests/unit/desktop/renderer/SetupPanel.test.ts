@@ -94,6 +94,13 @@ describe("SetupPanel", () => {
     expect(wrapper.get("[data-test=setup-recheck]").text()).toContain("다르다");
     expect(wrapper.get("[data-test=engine-stop-unreachable]").text()).toBe("화면의 긴급 정지가 매매 서비스에 닿지 않는다.");
     expect(wrapper.text()).toContain("risk_settings");
+    // 빈 설정은 쉬운 이름과 무엇이 안 되는지, 고칠 파일(.env)을 함께 보인다.
+    expect(wrapper.text()).toContain("위험 관리 설정 파일 (risk_settings)");
+    // 이 화면 위의 엔진 알림에 한 번만 보인다.
+    const notes = wrapper.get("[data-test=engine-warnings]").text();
+    expect(notes).toContain("긴급 정지가 걸리지 않고");
+    expect(notes).toContain("저장소 맨 위의 설정 파일 .env");
+    expect(wrapper.text().split("긴급 정지가 걸리지 않고").length - 1).toBe(1);
   });
 });
 

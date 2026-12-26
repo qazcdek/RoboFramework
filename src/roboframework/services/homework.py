@@ -677,6 +677,10 @@ class HomeworkLoop:
         self._lockless = False
         # 앞에서 예외로 끝났다. 숙제를 한 번 돌릴 때까지 기다린다고 알리지 않고, 돌리기 직전에만 잠금을 쥔다(18.3).
         self._failing = False
+        # 회차를 정하다가(plan) 난 실패는 따로 센다. plan의 성공이 run의 실패까지 풀면 run이 늘 실패하는 숙제가
+        # 실행기를 계속 비키게 하기 때문이다.
+        self._planning = False
+        self._plan_failed = False
 
     def run(self) -> None:
         """종료할 때까지 돈다."""
@@ -704,7 +708,10 @@ class HomeworkLoop:
                     error_place(error),
                 )
                 # 아무것도 돌리지 못하는 동안 잠금과 표시를 붙들지 않는다(실행기가 굶지 않게).
-                self._failing = True
+                if self._planning:
+                    self._planning, self._plan_failed = False, True
+                else:
+                    self._failing = True
                 self._let_go()
                 waited = False
             if not waited:
@@ -738,7 +745,7 @@ class HomeworkLoop:
             return False
         if pause_reason(book, week, now) is not None:
             return False
-        self._work.plan(week)
+        self._plan(week)
         if next_task(book.week(week)) is None:
             self._state.finish(week, self._clock())
             return False
@@ -757,6 +764,12 @@ class HomeworkLoop:
             reason = pause_reason(book, week, self._clock()) or "tasks are left"
         _LOG.info("%s 숙제를 멈췄다: %s", week, reason)
         return False
+
+    def _plan(self, name: str) -> None:
+        """회차를 정한다. 성공하면 앞의 plan 실패를 푼다."""
+        self._planning = True
+        self._work.plan(name)
+        self._planning = self._plan_failed = False
 
     def _due_booking(self, now: datetime) -> Booking | None:
         """예약 시각이 지났고 끝나지 않은 가장 이른 예약."""
@@ -788,7 +801,7 @@ class HomeworkLoop:
             return
         if in_noon_break(self._clock()):
             return
-        self._work.plan(name)
+        self._plan(name)
         if next_task(book.week(name)) is None:
             self._state.finish_booking(name, self._clock())
             return
@@ -826,12 +839,21 @@ class HomeworkLoop:
         if not need:
             self._let_go()
             return
-        if self._failing:
+        if self._failing or self._plan_failed:
             # 이번에도 회차를 정하지 못할 수 있다. 정한 뒤 _may_compute가 쥔다.
             self._unwant()
             return
-        if self._take() or self._lock_problem is not None or not runnable:
-            # 쉬는 때와 잠금 파일을 열지 못하는 때에는 기다린다고 알리지 않는다(실행기가 굶지 않게).
+        if runnable:
+            self._take_or_want()
+        else:
+            # 쉬는 때에는 기다린다고 알리지 않는다(실행기가 굶지 않게).
+            self._take()
+            self._unwant()
+
+    def _take_or_want(self) -> None:
+        """지금 돌 수 있는 숙제가 잠금을 쥐거나, 실행기가 쥐고 있으면 기다린다고 알린다."""
+        if self._take() or self._lock_problem is not None:
+            # 잠금 파일을 열지 못하는 때에는 알리지 않는다.
             self._unwant()
             return
         if not self._warned_compute:
@@ -859,6 +881,9 @@ class HomeworkLoop:
         """할 일을 돌려도 되나: 잠금을 쥐었거나, 실행기도 잠금 파일을 열 수 없음이 분명해 잠금 없이 돈다."""
         if self._failing:
             self._take()
+        elif not self._compute.held:
+            # 앞의 plan 실패가 방금 풀렸으면 _sync_compute가 잠금을 보지 않았다.
+            self._take_or_want()
         return self._compute.held or self._lockless
 
     def _note_lock_problem(self, error: OSError) -> None:

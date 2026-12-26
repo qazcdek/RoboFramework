@@ -306,7 +306,22 @@ function cancelStop(): void {
   reason.value = "";
 }
 
+// 위에 붙은 칸의 높이만큼 문서의 scroll-padding-top을 둔다. 키보드의 초점이 그 밑에 숨지 않게 한다(5.6).
+const topBar = ref<HTMLElement | null>(null);
+let topObserver: ResizeObserver | undefined;
+
+function padScroll(): void {
+  if (topBar.value !== null) {
+    document.documentElement.style.scrollPaddingTop = `${Math.ceil(topBar.value.getBoundingClientRect().height) + 8}px`;
+  }
+}
+
 onMounted(() => {
+  padScroll();
+  if (topBar.value !== null) {
+    topObserver = new ResizeObserver(padScroll);
+    topObserver.observe(topBar.value);
+  }
   void load();
   void loadEngine();
   if (bridge !== null && props.refreshMs > 0) {
@@ -316,6 +331,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   unmounted = true;
+  topObserver?.disconnect();
+  document.documentElement.style.scrollPaddingTop = "";
   if (timer !== undefined) {
     clearInterval(timer);
   }
@@ -327,7 +344,7 @@ onUnmounted(() => {
 
 <template>
   <div class="page">
-    <div class="top">
+    <div ref="topBar" class="top">
       <header class="banner" :class="`banner--${banner.tone}`" data-test="banner">
         <div class="banner__mode">
           <span data-test="mode">{{ banner.label }}</span>

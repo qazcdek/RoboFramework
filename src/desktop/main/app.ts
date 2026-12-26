@@ -4,7 +4,7 @@
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 
 import type {
   AgentSource,
@@ -29,6 +29,7 @@ import {
   registerLaunchHandlers,
   registerModelHandlers,
 } from "./ipc.js";
+import { createPendingTracker, holdClose, trackMoneySources } from "./pending.js";
 
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export interface StartOptions {
@@ -122,11 +123,37 @@ export async function captureWindow(
   await writeFile(path, image.toPNG());
 }
 
+// 보내는 중 닫기의 글(4.1)을 알린다. 표준 오류에 늘 적고, 알림 창을 띄워 사용자가 확인할 때까지 기다린다.
+// 화면 없이 띄운 때(`--ozone-platform=headless`, `--headless`)는 알림 창이 앱을 죽이므로 띄우지 않는다.
+// @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
+export function warnBeforeClose(window: BrowserWindow, message: string): void {
+  console.error(message);
+  if (app.commandLine.getSwitchValue("ozone-platform") === "headless" || app.commandLine.hasSwitch("headless")) {
+    return;
+  }
+  dialog.showMessageBoxSync(window, { type: "warning", title: "RoboFramework", message });
+}
+
+// 끝내라는 신호. Electron의 기본 처리는 첫 신호만 받아, 닫기를 미루는 동안의 둘째 신호가 앱을 바로 죽인다(4.1).
+// @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
+export const QUIT_SIGNALS: readonly NodeJS.Signals[] = Object.freeze(["SIGTERM", "SIGINT", "SIGHUP"] as const);
+
+function quitOnSignal(): void {
+  app.quit();
+}
+
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export function startApp(indexHtmlPath: string, options: StartOptions = {}): void {
+  // 긴급 정지, 자동 투자, 키의 바꾸는 요청을 세어, 답을 기다리는 동안의 창 닫기를 미룬다(4.1).
+  const pending = createPendingTracker();
+  const source = options.source === undefined ? undefined : trackMoneySources(options.source, pending);
+  const keys = options.keys === undefined ? undefined : trackMoneySources(options.keys, pending);
+  const autoTrading = options.autoTrading === undefined ? undefined : trackMoneySources(options.autoTrading, pending);
   const openMainWindow = async (): Promise<BrowserWindow | null> => {
     try {
-      return await createMainWindow(indexHtmlPath, options.preloadPath);
+      const window = await createMainWindow(indexHtmlPath, options.preloadPath);
+      holdClose(window, pending, (message) => warnBeforeClose(window, message));
+      return window;
     } catch (error) {
       // 창 없이 앱만 떠 있으면 사용자가 끝낼 방법이 없다.
       console.error("주 창을 열지 못했다:", error);
@@ -153,20 +180,26 @@ export function startApp(indexHtmlPath: string, options: StartOptions = {}): voi
   });
 
   void app.whenReady().then(async () => {
-    if (options.source !== undefined) {
-      registerDashboardHandlers(ipcMain, options.source, pathToFileURL(indexHtmlPath).href);
+    // 신호는 몇 번을 받아도 창 닫기와 같은 길(app.quit → 창의 close)을 탄다. 그래서 보내는 중 닫기가 한 번만 기다린다.
+    // 준비된 뒤에 건다. 그 전에 걸면 Electron이 자기 처리기(첫 신호만 받음)로 덮는다.
+    for (const signal of QUIT_SIGNALS) {
+      process.off(signal, quitOnSignal);
+      process.on(signal, quitOnSignal);
+    }
+    if (source !== undefined) {
+      registerDashboardHandlers(ipcMain, source, pathToFileURL(indexHtmlPath).href);
     }
     if (options.auth !== undefined) {
       registerAuthHandlers(ipcMain, options.auth, pathToFileURL(indexHtmlPath).href);
     }
-    if (options.keys !== undefined) {
-      registerKeyHandlers(ipcMain, options.keys, pathToFileURL(indexHtmlPath).href);
+    if (keys !== undefined) {
+      registerKeyHandlers(ipcMain, keys, pathToFileURL(indexHtmlPath).href);
     }
     if (options.models !== undefined) {
       registerModelHandlers(ipcMain, options.models, pathToFileURL(indexHtmlPath).href);
     }
-    if (options.autoTrading !== undefined) {
-      registerAutoTradingHandlers(ipcMain, options.autoTrading, pathToFileURL(indexHtmlPath).href);
+    if (autoTrading !== undefined) {
+      registerAutoTradingHandlers(ipcMain, autoTrading, pathToFileURL(indexHtmlPath).href);
     }
     if (options.dockerCleanup !== undefined) {
       registerDockerCleanupHandlers(ipcMain, options.dockerCleanup, pathToFileURL(indexHtmlPath).href);

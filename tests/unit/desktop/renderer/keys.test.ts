@@ -14,6 +14,7 @@ import {
   keySections,
   keysStateLine,
   KNOWN_KEY_CODES,
+  needsRecheck,
   reachLine,
   servicesLabel,
   storedLabel,
@@ -41,6 +42,13 @@ describe("keyMessage", () => {
       expect(keyMessage(code)).not.toContain(code);
     }
     expect(keyMessage("new_code")).toBe("키 요청이 실패했다(new_code).");
+    // 엔진 안의 오류는 바뀌었는지 모르므로 다시 읽어 확인하라고 하고, 다시 읽는 중 표시를 한다.
+    for (const code of ["internal", "http_500"]) {
+      expect(keyMessage(code)).toContain("바뀌었는지 모르니");
+    }
+    const change = (ok: boolean, code: string | null) => ({ ok, code, name: "K", created: null, existed: null, updatedAt: null, reaches: [] });
+    expect(["timeout", "dropped", "bad_response", "internal", "http_502"].map((code) => needsRecheck(change(false, code)))).toEqual([true, true, true, true, true]);
+    expect([needsRecheck(change(true, null)), needsRecheck(change(false, "bad_value")), needsRecheck(change(false, "unreachable"))]).toEqual([false, false, false]);
     expect(keyMessage(null)).toBe("");
     // 끊긴 회차는 기다리는 것과 다르다: 증권사에서 확인한 뒤 받아들이는 명령을 보인다.
     expect(keyMessage("trading_interrupted")).toContain("python -m roboframework.trading adopt");

@@ -85,6 +85,12 @@ describe("FillComparePanel", () => {
     expect(norun.get("[data-test=fills-month-missing]").text()).toContain("그달에는 매매 회차가 없었다");
   });
 
+  it("모르는 까닭으로만 비운 달은 그렇다고 결론을 낸다", async () => {
+    const wrapper = await panel(sampleFillCompare("newreason"));
+    expect(wrapper.get("[data-test=fills-day-missing]").text()).toContain("이 앱이 모르는 까닭(future_reason)");
+    expect(wrapper.get("[data-test=fills-month-conclusion]").text()).toContain("이 앱이 모르는 까닭으로 비운 날이 있어 견줄 수 없다");
+  });
+
   it("주문이 없던 날과 체결된 주문이 없는 달", async () => {
     const wrapper = await panel(sampleFillCompare("empty"));
     expect(wrapper.get("[data-test=fills-day-empty]").text()).toBe("그날 회차는 돌았지만 낸 주문이 없었다.");

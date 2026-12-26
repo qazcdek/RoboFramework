@@ -2,6 +2,7 @@
 // @doc: knowledge/semantic/design/Desktop.md#55-키-관리-화면
 
 import type { KeyChangeResult, KeyReach, KeyRow, KeysResult } from "../main/contract";
+import { keyChangeUnsure } from "../main/contract";
 import { formatKst } from "./dashboard";
 
 const KEY_MESSAGES: Record<string, string> = {
@@ -30,6 +31,9 @@ export const KNOWN_KEY_CODES = Object.keys(KEY_MESSAGES);
 export function keyMessage(code: string | null): string {
   if (code === null) {
     return "";
+  }
+  if (code === "internal" || code.startsWith("http_")) {
+    return `엔진 안에서 오류가 났다(${code}). 바뀌었는지 모르니 목록을 다시 읽어 확인한다.`;
   }
   return KEY_MESSAGES[code] ?? `키 요청이 실패했다(${code}).`;
 }
@@ -211,3 +215,12 @@ export function keysStateLine(result: KeysResult | null): { text: string; warn: 
   }
   return null;
 }
+
+// 넣기·지우기의 결과가 바뀌었는지 모르는 것인지. 그러면 다시 읽는 동안 옛 목록에 읽는 중 표시를 한다.
+// @doc: knowledge/semantic/design/Desktop.md#55-키-관리-화면
+export function needsRecheck(change: KeyChangeResult): boolean {
+  return keyChangeUnsure(change);
+}
+
+// @doc: knowledge/semantic/design/Desktop.md#55-키-관리-화면
+export const RECHECKING_NOTE = "목록을 다시 읽는 중이다. 아래는 바꾸기 전의 목록일 수 있다.";

@@ -882,3 +882,90 @@ def test_failure_while_the_executor_holds_clears_wanted(tmp_path: Path) -> None:
     world.loop(kst(1, 9, 1, 30))
     assert [wanted for moment, _, wanted in seen] == [True] * 5 + [False] * 25
     executor.release()
+
+
+@pytest.mark.parametrize("executor_holds", [True, False])
+def test_booking_starts_soon_after_one_plan_failure(tmp_path: Path, executor_holds: bool) -> None:
+    """휴장일(1월 1일) 10:00의 예약이 plan에서 한 번 실패해도 다음 plan이 성공하면 풀린다. 실행기가 쥐고 있으면
+    compute.wanted로 비키게 하고, 실행기가 일 하나를 마친 뒤 곧 시작한다. 두 계산은 겹치지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    world = World(tmp_path, kst(1, 1, 10))
+    world.tasks(a=0.5)
+    _book(tmp_path, kst(1, 1, 10))
+    executor = ComputeLock(tmp_path)
+    if executor_holds:
+        assert executor.acquire()  # 00:05에 연 12시간 창
+    plan, run = world.plan, world.run
+    failures = [RuntimeError("no data")]
+    alone: list[tuple[bool, bool, bool]] = []
+
+    def once_broken(week: str) -> None:
+        if failures:
+            raise failures.pop()
+        plan(week)
+
+    def run_and_look(week: str, should_stop: Callable[[], bool], **options: Any) -> Any:
+        alone.append((executor.held, bool(ComputeLock(tmp_path).held_by_other()),
+                      (tmp_path / COMPUTE_WANTED_NAME).exists()))
+        return run(week, should_stop, **options)
+
+    world.plan, world.run = once_broken, run_and_look  # type: ignore[method-assign]
+    seen: list[tuple[datetime, bool]] = []
+
+    def look() -> None:
+        wanted = (tmp_path / COMPUTE_WANTED_NAME).exists()
+        seen.append((world.now, wanted))
+        # 실행기는 10:05에 일 하나를 마치고, 그때 표시가 있을 때만 창을 닫는다.
+        if world.now == kst(1, 1, 10, 5) and wanted:
+            executor.release()
+
+    world.watch = look
+    world.loop(kst(1, 1, 11))
+
+    started = kst(1, 1, 10, 6) if executor_holds else kst(1, 1, 10, 1)
+    assert world.start_times() == {"a": started}
+    assert alone == [(False, True, False)]
+    assert [moment for moment, wanted in seen if wanted] == (
+        [kst(1, 1, 10, minute) for minute in range(1, 6)] if executor_holds else [])
+
+
+def test_plan_success_does_not_forgive_a_run_that_always_fails(tmp_path: Path) -> None:
+    """run이 늘 실패하는 숙제는 그 사이 plan이 실패했다가 성공해도 compute.wanted를 쓰지 않는다. 실행기가 창을
+    끝까지 쓴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#183-계산-잠금
+    """
+    world = World(tmp_path, kst(1, 1, 10))
+    world.tasks(a=0.5)
+    _book(tmp_path, kst(1, 1, 10))
+    executor = ComputeLock(tmp_path)
+    plan = world.plan
+    tried: list[bool] = []
+
+    def flaky_plan(week: str) -> None:
+        if world.now.minute % 3 == 0:
+            raise RuntimeError("no data")
+        plan(week)
+
+    def broken_run(week: str, should_stop: Callable[[], bool], **options: Any) -> Any:
+        tried.append(executor.held)
+        raise RuntimeError("no data")
+
+    world.plan, world.run = flaky_plan, broken_run  # type: ignore[method-assign]
+    seen = _seen(world, tmp_path)
+    note = world.watch
+    assert note is not None
+
+    def look() -> None:
+        note()
+        if world.now == kst(1, 1, 10, 5):
+            assert executor.acquire()
+
+    world.watch = look
+    world.loop(kst(1, 1, 11))
+    assert len(seen) == 60 and not any(wanted for _, _, wanted in seen)
+    assert tried and not any(tried)  # 실행기가 쥔 동안에는 돌리지 않는다
+    assert [held for _, held, _ in seen] == [False] * 6 + [True] * 54
+    executor.release()

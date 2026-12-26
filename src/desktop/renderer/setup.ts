@@ -41,13 +41,55 @@ export interface EngineView {
   canRestart: boolean;
 }
 
+const SETTING_LABELS: Record<string, string> = {
+  risk_settings: "위험 관리 설정 파일",
+  trading_dir: "매매 기록 폴더",
+  targets_dir: "목표 파일 폴더",
+  data_dir: "시세 저장소 폴더",
+};
+
+const SETTING_EFFECTS: Record<string, string> = {
+  risk_settings: "위험 관리 설정 파일을 찾지 못했다(.env의 ROBOFRAMEWORK_RISK_DIR에 그 파일이 든 폴더를 적는다). 이대로는 앱의 긴급 정지가 걸리지 않고 계좌 화면이 '정지 여부 모름'으로 보인다.",
+  trading_dir: "매매 기록 폴더가 정해지지 않았다. 계좌, 주문, 자동 투자 스위치를 볼 수 없다.",
+  targets_dir: "목표 파일 폴더가 정해지지 않았다. 오늘의 목표 비중을 볼 수 없다.",
+  data_dir: "시세 저장소 폴더가 정해지지 않았다. 최근가와 체결 견줌을 볼 수 없다.",
+};
+
+// @doc: knowledge/semantic/design/Desktop.md#58-시작-화면
+export const SETTING_FIX =
+  "저장소 맨 위의 설정 파일 .env에 그 폴더를 적고(매매 컨테이너와 같은 값) 앱을 다시 켠다. .env가 없으면 터미널에서 bash deploy/setup.sh를 돌려 만든다.";
+
+// 시작 화면의 설정 이름: 쉬운 이름과 원래 이름.
+// @doc: knowledge/semantic/design/Desktop.md#58-시작-화면
+export function settingLabel(name: string): string {
+  const label = SETTING_LABELS[name];
+  return label === undefined ? name : `${label} (${name})`;
+}
+
+// 엔진이 비었다고 한 설정마다 무엇이 안 되는지와 고치는 곳(변수 이름만 쓰지 않는다).
+// @doc: knowledge/semantic/design/Desktop.md#58-시작-화면
+export function settingNotes(settings: Record<string, string | null> | null | undefined): string[] {
+  const empty = Object.entries(settings ?? {}).filter(([, value]) => value === null || value === "");
+  if (empty.length === 0) {
+    return [];
+  }
+  return [...empty.map(([name]) => SETTING_EFFECTS[name] ?? `엔진의 설정 ${name}이 비었다.`), SETTING_FIX];
+}
+
 const RECHECK_LINE = "띄운 뒤 다시 확인해 보니 엔진이 쓰는 폴더가 매매 컨테이너와 다르다. 화면의 긴급 정지가 매매 서비스에 닿지 않을 수 있다.";
 
 // @doc: knowledge/semantic/design/Desktop.md#58-시작-화면
 export function engineView(status: EngineStatus): EngineView {
   const problems = status.check?.problems ?? [];
   // 띄울 때의 경고와 다시 확인한 경고를 함께 쓴다(같은 글은 한 번).
-  const warnings = [...new Set([...(status.check?.warnings ?? []), ...(status.recheck?.check?.warnings ?? [])])];
+  // 빈 설정의 쉬운 글을 엔진의 경고 앞에 둔다.
+  const warnings = [
+    ...new Set([
+      ...settingNotes(status.recheck?.check?.settings ?? status.check?.settings),
+      ...(status.check?.warnings ?? []),
+      ...(status.recheck?.check?.warnings ?? []),
+    ]),
+  ];
   const view = (tone: EngineTone, title: string | null, todo: string | null, extra: Partial<EngineView> = {}): EngineView => ({
     tone,
     title,

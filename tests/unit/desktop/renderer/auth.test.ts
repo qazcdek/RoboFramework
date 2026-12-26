@@ -45,7 +45,7 @@ describe("authMessage", () => {
     ["user_exists", "이미 가입한 이메일이다. 로그인을 누른다."],
     ["supabase_unreachable", "회원 서버에 닿지 못했다. 인터넷 연결을 본다."],
     ["unreachable", "엔진에 닿지 못했다. 엔진 API가 켜져 있는지 본다."],
-    ["not_configured", "회원 서버 설정이 없다. 엔진에 SUPABASE_URL과 SUPABASE_PUBLISHABLE_KEY를 정한다."],
+    ["not_configured", "회원 서버 설정이 없다. 저장소 맨 위의 설정 파일 .env에 SUPABASE_URL을 적고 앱을 다시 켠 뒤, 키 관리 화면에서 SUPABASE_PUBLISHABLE_KEY를 넣는다."],
   ])("%s → %s", (code, text) => {
     expect(authMessage(code)).toBe(text);
   });
@@ -85,12 +85,12 @@ describe("sessionView", () => {
     });
     expect(
       sessionView({ session: { ...SIGNED_IN, status: "not_configured", email: null, problem: "SUPABASE_URL" }, failure: null }),
-    ).toMatchObject({ headline: "회원 서버 설정이 없다", detail: "엔진을 띄우는 설정에 SUPABASE_URL(회원 서버 주소)을 정한 뒤 엔진을 다시 띄운다. (엔진의 글: SUPABASE_URL)", warn: true });
+    ).toMatchObject({ headline: "회원 서버 설정이 없다", detail: "저장소 맨 위의 설정 파일 .env에 SUPABASE_URL(회원 서버 주소)을 적고 앱을 다시 켠다. (엔진의 글: SUPABASE_URL)", warn: true });
     // 진짜 엔진이 공개 키가 없을 때 주는 글(M4-T4의 live 검사에서 본 것): 키 관리 화면으로 이끈다.
     expect(notConfiguredDetail("cannot read SUPABASE_PUBLISHABLE_KEY: SecretNotFoundError")).toBe(
       "키 관리 화면에서 SUPABASE_PUBLISHABLE_KEY(회원 서버의 공개 키)를 넣는다. (엔진의 글: cannot read SUPABASE_PUBLISHABLE_KEY: SecretNotFoundError)",
     );
-    expect(notConfiguredDetail(null)).toBe("회원 서버 주소(SUPABASE_URL)와 공개 키(SUPABASE_PUBLISHABLE_KEY)를 정한다.");
+    expect(notConfiguredDetail(null)).toBe("저장소 맨 위의 설정 파일 .env에 SUPABASE_URL(회원 서버 주소)을 적고 앱을 다시 켠 뒤, 키 관리 화면에서 SUPABASE_PUBLISHABLE_KEY(회원 서버의 공개 키)를 넣는다.");
     expect(sessionView({ session: { ...SIGNED_IN, status: "broken", problem: "세션 파일이 JSON이 아님" }, failure: null })).toMatchObject({
       headline: "로그인 정보를 읽지 못했다",
       warn: true,

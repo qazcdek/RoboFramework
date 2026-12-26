@@ -58,6 +58,37 @@ describe("App", () => {
     expect(sample.get("[data-test=sample]").text()).toBe("예시 자료");
   });
 
+  it("붙은 칸의 높이만큼 scroll-padding-top을 두고 높이가 바뀌면 따라가며 떠날 때 지운다", () => {
+    let resized: () => void = () => undefined;
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resized = callback;
+        }
+        observe = vi.fn();
+        disconnect = disconnect;
+      },
+    );
+    let height = 203;
+    const measure = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => ({ height }) as DOMRect);
+    try {
+      const wrapper = mount(App, { props: { bridge: null, refreshMs: 0 } });
+      const padding = () => document.documentElement.style.scrollPaddingTop;
+      expect(padding()).toBe("211px");
+      height = 269.5;
+      resized();
+      expect(padding()).toBe("278px");
+      wrapper.unmount();
+      expect(disconnect).toHaveBeenCalledOnce();
+      expect(padding()).toBe("");
+    } finally {
+      measure.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("계좌 자료가 비었거나 깨졌으면 그 칸에 알린다", async () => {
     const empty = sampleDashboard();
     empty.account = { ...empty.account, status: "empty", mode: null, equity: null, cash: null, positions: [] };

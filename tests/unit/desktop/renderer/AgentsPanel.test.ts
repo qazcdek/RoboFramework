@@ -35,6 +35,32 @@ async function panel(source: AgentSource, extra: Record<string, unknown> = {}) {
 const texts = (wrapper: Awaited<ReturnType<typeof panel>>, test: string) => wrapper.findAll(`[data-test=${test}]`).map((node) => node.text());
 
 describe("AgentsPanel", () => {
+  it("에이전트가 한 일: 문제가 없으면 접어 두고, 그만둔 일이 있으면 펴고 붉게 보인다(M5-T2)", async () => {
+    const calm = await panel(spied(null));
+    const box = calm.get("[data-test=agents-activity]");
+    expect(box.attributes("open")).toBeUndefined();
+    expect(box.classes()).not.toContain("agents__activity--attention");
+    expect(texts(calm, "agents-activity-money")[1]).toContain("무료 호출을 유료로 셈하면 오늘 860원");
+    expect(texts(calm, "agents-given-up-note")).toEqual(["그만둔 일 없음"]);
+    expect(texts(calm, "agents-activity-run").length).toBe(3);
+
+    const trouble = await panel(spied("givenup"));
+    const open = trouble.get("[data-test=agents-activity]");
+    expect(open.attributes("open")).toBeDefined();
+    expect(open.classes()).toContain("agents__activity--attention");
+    expect(trouble.get("[data-test=agents-activity-title]").text()).toContain("사람이 볼 것이 있다");
+    expect(texts(trouble, "agents-given-up")).toHaveLength(2);
+    expect(texts(trouble, "agents-activity-alarm")).toHaveLength(1);
+    expect(texts(trouble, "agents-activity-week")[0]).toContain("다 씀");
+
+    const old = await panel(spied("old"));
+    expect(texts(old, "agents-activity-week")).toEqual(["이번 주에 쓴 몫: 모름"]);
+    expect(texts(old, "agents-given-up-note")).toEqual(["그만둔 일: 모름"]);
+    expect(texts(old, "agents-activity-unknown")).toEqual(["살린 기록을 읽었는지 모름"]);
+    expect(texts(trouble, "agents-given-up-command")).toHaveLength(2);
+    expect(texts(trouble, "agents-activity-unknown")).toEqual([]);
+  });
+
   it("상태, 쓴 돈, 카드 목록과 깨진 파일을 보인다", async () => {
     const wrapper = await panel(spied(null));
     expect(wrapper.get("[data-test=agents-headline]").text()).toBe("에이전트: 도는 중");
@@ -381,6 +407,23 @@ describe("전략 카드 화면의 고친 점(M5-T3 평가, M5-T7)", () => {
     await wrapper.get("[data-test=agents-row-c-4444444444444444]").trigger("click");
     await flushPromises();
     expect(wrapper.text()).toContain("이 카드의 기록 가운데 읽지 못한 줄이 있다.");
+  });
+});
+
+describe("운용 시도와 계산을 시작하지 못한 날", () => {
+  it("칸이 있으면 보이고 사람이 볼 것이 있으면 펴며, 옛 엔진이면 제목도 보이지 않는다", async () => {
+    const wrapper = await panel(sampleAgents("trade", NOW));
+    expect(wrapper.get("[data-test=agents-activity]").attributes("open")).toBeDefined();
+    expect(wrapper.findAll("[data-test=agents-trade-alarm]")).toHaveLength(2);
+    expect(wrapper.text()).toContain("운용 시도와 강화학습");
+    expect(wrapper.findAll("[data-test=agents-closed-line]")).toHaveLength(2);
+    const usual = await panel(sampleAgents(null, NOW));
+    expect(usual.get("[data-test=agents-activity]").attributes("open")).toBeUndefined();
+    expect(usual.text()).toContain("운용 시도 제안: 아직 없음");
+    const old = await panel(sampleAgents("old", NOW));
+    expect(old.text()).not.toContain("운용 시도와 강화학습");
+    expect(old.text()).not.toContain("시험 계산을 시작하지 못한 날");
+    expect(old.find("[data-test=agents-trade-line]").exists()).toBe(false);
   });
 });
 

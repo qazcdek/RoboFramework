@@ -12,6 +12,9 @@ import {
   recheckLine,
   recheckVerdict,
   restartLine,
+  SETTING_FIX,
+  settingLabel,
+  settingNotes,
   setupFailure,
   setupStatusLabel,
   stopReachLine,
@@ -21,6 +24,38 @@ import {
 function status(overrides: Partial<EngineStatus>): EngineStatus {
   return { phase: "ready", exitCode: null, reason: null, startedByApp: true, check: null, recheck: null, ...overrides };
 }
+
+describe("settingNotes", () => {
+  it("빈 설정마다 무엇이 안 되는지와 고치는 파일을 쉬운 말로 쓴다", () => {
+    const notes = settingNotes({ trading_dir: "/x", risk_settings: null, data_dir: "", odd_thing: null });
+    expect(notes).toHaveLength(4);
+    expect(notes[0]).toContain("위험 관리 설정 파일을 찾지 못했다");
+    expect(notes[0]).toContain("긴급 정지가 걸리지 않고");
+    expect(notes[1]).toContain("시세 저장소 폴더");
+    expect(notes[2]).toBe("엔진의 설정 odd_thing이 비었다.");
+    expect(notes[3]).toBe(SETTING_FIX);
+    expect(SETTING_FIX).toContain(".env");
+    expect(SETTING_FIX).toContain("bash deploy/setup.sh");
+    // 변수 이름만 쓰지 않는다.
+    expect(notes.slice(0, 2).join(" ")).not.toMatch(/risk_settings|data_dir/);
+    // 위험 관리는 폴더의 변수 이름도 함께 알린다.
+    expect(notes[0]).toContain("ROBOFRAMEWORK_RISK_DIR");
+    expect(settingNotes({ trading_dir: "/x" })).toEqual([]);
+    expect(settingNotes(null)).toEqual([]);
+  });
+
+  it("설정 이름은 쉬운 이름과 원래 이름을 함께 쓴다", () => {
+    expect(settingLabel("risk_settings")).toBe("위험 관리 설정 파일 (risk_settings)");
+    expect(settingLabel("new_thing")).toBe("new_thing");
+  });
+
+  it("엔진 알림에 빈 설정의 글을 엔진의 경고 앞에 둔다", () => {
+    const view = engineView(status({ check: { settings: { risk_settings: null }, warnings: ["엔진의 경고"] } as never }));
+    expect(view.tone).toBe("warn");
+    expect(view.warnings[0]).toContain("위험 관리 설정 파일");
+    expect(view.warnings.at(-1)).toBe("엔진의 경고");
+  });
+});
 
 describe("engineView", () => {
   it("떠 있고 알릴 것이 없으면 알림이 없다", () => {

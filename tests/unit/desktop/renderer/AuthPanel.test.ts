@@ -84,7 +84,7 @@ describe("AuthPanel", () => {
   it.each([
     ["supabase_unreachable", "회원 서버에 닿지 못했다. 인터넷 연결을 본다."],
     ["unreachable", "엔진에 닿지 못했다. 엔진 API가 켜져 있는지 본다."],
-    ["not_configured", "회원 서버 설정이 없다. 엔진에 SUPABASE_URL과 SUPABASE_PUBLISHABLE_KEY를 정한다."],
+    ["not_configured", "회원 서버 설정이 없다. 저장소 맨 위의 설정 파일 .env에 SUPABASE_URL을 적고 앱을 다시 켠 뒤, 키 관리 화면에서 SUPABASE_PUBLISHABLE_KEY를 넣는다."],
   ])("연결 안 됨과 설정 없음(%s)을 알린다", async (code, text) => {
     const wrapper = await panel(failing(code));
     await submit(wrapper, "a@example.com", PASSWORD);

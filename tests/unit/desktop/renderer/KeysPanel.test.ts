@@ -163,6 +163,54 @@ describe("KeysPanel", () => {
     expect(wrapper.html()).not.toContain(VALUE);
   });
 
+  it.each(["timeout", "dropped"])("%s 뒤 다시 읽는 동안 옛 목록에 읽는 중 표시를 하고, 다 읽으면 지운다", async (code) => {
+    const base = failing(code);
+    let release: () => void = () => undefined;
+    const wrapper = await panel(base);
+    const loadKeys = base.loadKeys.bind(base);
+    base.loadKeys = vi.fn(() => new Promise<Awaited<ReturnType<KeySource["loadKeys"]>>>((done) => (release = () => void loadKeys().then(done))));
+    await wrapper.get("[data-test=key-set-GEMINI_API_KEY]").trigger("click");
+    if (wrapper.find("[data-test=key-continue]").exists()) {
+      await wrapper.get("[data-test=key-continue]").trigger("click");
+    }
+    await wrapper.get("[data-test=key-value]").setValue(VALUE);
+    await wrapper.get("[data-test=key-form]").trigger("submit");
+    await flushPromises();
+    expect(wrapper.get("[data-test=keys-rechecking]").text()).toContain("목록을 다시 읽는 중이다");
+    expect(wrapper.get("[data-test=key-section-live]").classes()).toContain("key-section--stale");
+    release();
+    await flushPromises();
+    expect(wrapper.find("[data-test=keys-rechecking]").exists()).toBe(false);
+    expect(wrapper.get("[data-test=key-section-live]").classes()).not.toContain("key-section--stale");
+  });
+
+  it("예시 자료의 recheck 장면은 넣기 뒤 다시 읽는 중으로 남는다", async () => {
+    const wrapper = await panel(createSampleSource(NOW, null, null, null, null, null, "recheck"));
+    await wrapper.get("[data-test=key-set-GEMINI_API_KEY]").trigger("click");
+    if (wrapper.find("[data-test=key-continue]").exists()) {
+      await wrapper.get("[data-test=key-continue]").trigger("click");
+    }
+    await wrapper.get("[data-test=key-value]").setValue(VALUE);
+    await wrapper.get("[data-test=key-form]").trigger("submit");
+    await flushPromises();
+    expect(wrapper.find("[data-test=keys-rechecking]").exists()).toBe(true);
+    expect(wrapper.get("[data-test=key-result]").text()).toContain("바뀌었는지 모르니");
+  });
+
+  it("바뀐 것이 확실한 실패 뒤에는 읽는 중 표시를 하지 않는다", async () => {
+    const base = failing("bad_value");
+    const wrapper = await panel(base);
+    base.loadKeys = vi.fn(() => new Promise<Awaited<ReturnType<KeySource["loadKeys"]>>>(() => undefined));
+    await wrapper.get("[data-test=key-set-GEMINI_API_KEY]").trigger("click");
+    if (wrapper.find("[data-test=key-continue]").exists()) {
+      await wrapper.get("[data-test=key-continue]").trigger("click");
+    }
+    await wrapper.get("[data-test=key-value]").setValue(VALUE);
+    await wrapper.get("[data-test=key-form]").trigger("submit");
+    await flushPromises();
+    expect(wrapper.find("[data-test=keys-rechecking]").exists()).toBe(false);
+  });
+
   it("호출이 예외를 내도 값 없이 실패로 보인다", async () => {
     const keys = { ...createSampleSource(), setKey: vi.fn(async () => Promise.reject(new Error(`ipc ${VALUE}`))) };
     const wrapper = await panel(keys);

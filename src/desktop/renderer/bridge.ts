@@ -51,7 +51,7 @@ export function pickBridge(
   const params = new URLSearchParams(target.location.search);
   if (params.get("sample") === "1") {
     // `&engine=<장면>`으로 시작 화면의, `&auto=<장면>`으로 자동 투자의, `&cleanup=<장면>`으로 Docker 정리의,
-    // `&agents=<장면>`으로 전략 카드의, `&fills=<장면>`으로 체결 견줌의 예시 장면을 고른다(4.9~4.14).
+    // `&agents=<장면>`으로 전략 카드의, `&fills=<장면>`으로 체결 견줌의, `&keys=recheck`로 키 화면의 예시 장면을 고른다(4.7~4.14).
     return createSampleSource(
       undefined,
       params.get("engine"),
@@ -59,6 +59,7 @@ export function pickBridge(
       params.get("cleanup"),
       params.get("agents"),
       params.get("fills"),
+      params.get("keys"),
     );
   }
   return null;

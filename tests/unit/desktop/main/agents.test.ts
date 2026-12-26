@@ -272,7 +272,7 @@ describe("sampleAgents", () => {
   });
 
   it("장면마다 경우를 낸다", async () => {
-    expect(SAMPLE_AGENT_SCENES).toEqual(["on", "off", "refused", "empty", "stopped", "nocost", "down"]);
+    expect(SAMPLE_AGENT_SCENES).toEqual(["on", "off", "refused", "empty", "stopped", "nocost", "givenup", "trade", "old", "down"]);
     expect((await sampleAgents("off", NOW).loadAgentStatus()).failure).toMatchObject({ code: "not_configured", from: "engine" });
     expect((await sampleAgents("refused", NOW).listAgentCards(null)).failure).toMatchObject({ code: "agents_refused" });
     expect((await sampleAgents("down", NOW).stopAgents()).outcome).toBe("unknown");

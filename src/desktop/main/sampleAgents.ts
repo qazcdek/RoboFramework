@@ -14,7 +14,7 @@ import type {
 
 // 주소의 `&agents=<장면>`으로 고른다. 없거나 모르는 값이면 on(도는 중, 카드 여섯).
 // @doc: knowledge/semantic/design/Desktop.md#412-에이전트
-export const SAMPLE_AGENT_SCENES = ["on", "off", "refused", "empty", "stopped", "nocost", "down"] as const;
+export const SAMPLE_AGENT_SCENES = ["on", "off", "refused", "empty", "stopped", "nocost", "givenup", "trade", "old", "down"] as const;
 
 const LONG_TITLE =
   "아주 긴 제목의 카드: 거래량이 평소보다 크게 늘어난 날의 다음 날부터 스무 거래일 동안의 수익률이 시장 평균보다 높은지를 업종마다 나누어 보는 방법";
@@ -162,16 +162,91 @@ export function sampleAgents(scene: string | null, now: () => Date = () => new D
       }
       const at = now();
       const started = new Date(at.getTime() - 3 * 3600000).toISOString();
+      const ended = new Date(at.getTime() - 2.5 * 3600000).toISOString();
+      const old = chosen === "old";
+      const givenUp = chosen === "givenup";
+      const trading = chosen === "trade";
       return {
         data: {
           stopped,
           now: at.toISOString(),
-          last_runs: {
-            collect: { run: 12, started_at: started, reason: stopped ? "stopped" : "backlog", finished_at: new Date(at.getTime() - 2.5 * 3600000).toISOString(), spent: "310" },
-            convert: { run: 7, started_at: started, reason: null, finished_at: null, spent: "0" },
-          },
+          last_runs: old
+            ? {
+                collect: { run: 12, started_at: started, reason: stopped ? "stopped" : "backlog", finished_at: ended, spent: "310" },
+                convert: { run: 7, started_at: started, reason: null, finished_at: null, spent: "0" },
+              }
+            : {
+                collect: {
+                  run: 12,
+                  started_at: started,
+                  reason: stopped ? "stopped" : "backlog",
+                  finished_at: ended,
+                  spent: { day_krw: "310", month_krw: "17275.5", free_shadow_day_krw: "0" },
+                  limit: null,
+                  counts: { done: 5, failed: 1, skipped: 1 },
+                  seconds: 200.4,
+                  calls: { free: 12, paid: 3 },
+                },
+                convert: { run: 7, started_at: started, reason: null, finished_at: null, spent: null, counts: null, seconds: null, calls: null },
+                execute: {
+                  run: 3,
+                  started_at: started,
+                  reason: "idle",
+                  finished_at: ended,
+                  spent: { day_krw: "310", month_krw: "17275.5", free_shadow_day_krw: "0" },
+                  limit: null,
+                  counts: { done: 2, given_up: givenUp ? 1 : 0 },
+                  seconds: 3725,
+                  calls: null,
+                },
+              },
           cards: { count: cards.length, waiting: 42, waiting_code: 1, broken: chosen === "empty" ? 0 : 1, stop_at: 40, resume_at: 20 },
-          spent: chosen === "nocost" ? null : { today_krw: "1234.5", month_krw: "18200" },
+          ...(old
+            ? {}
+            : {
+                week: {
+                  new_candidates: givenUp ? 30 : 12,
+                  runs: 5,
+                  allocations: 1,
+                  per_source: { arxiv: givenUp ? 10 : 4, alpha_list: 8 },
+                  caps: { new_candidates: 30, runs: 35, allocations: 15, per_source: 10 },
+                },
+                given_up: givenUp
+                  ? { collect: { "arxiv:2701.00042v1": 3 }, convert: {}, model: {}, trade: {}, execute: { "proposal:execute:000017": 4 } }
+                  : { collect: {}, convert: {}, model: {}, trade: {}, execute: {} },
+                revived_broken: givenUp ? ["convert"] : [],
+                trade: {
+                  enabled: trading,
+                  proposals: trading
+                    ? {
+                        total: 12,
+                        waiting: 2,
+                        running: 2,
+                        paused: 1,
+                        left_for_person: 1,
+                        pauses: 4,
+                        done: 3,
+                        broken: 1,
+                        refused: { before_training: 2, too_long: 1 },
+                        failed: { too_many_pauses: 1 },
+                        expired: {},
+                      }
+                    : { total: 0, waiting: 0, running: 0, paused: 0, left_for_person: 0, pauses: 0, done: 0, broken: 0, refused: {}, failed: {}, expired: {} },
+                  training: trading
+                    ? { open: false, reason: "layers_not_passed", layer1: "passed", layer2: "not_passed" }
+                    : { open: false, reason: "trade_agent_off", layer1: "unknown", layer2: "unknown" },
+                },
+                closed: {
+                  ...(trading ? { homework_lock_missing: { days: 2, last_at: ended } } : {}),
+                  homework_wanted: { days: 1, last_at: new Date(at.getTime() - 50 * 3600000).toISOString() },
+                },
+              }),
+          spent:
+            chosen === "nocost"
+              ? null
+              : old
+                ? { today_krw: "1234.5", month_krw: "18200" }
+                : { today_krw: "1234.5", month_krw: "18200", free_shadow_today_krw: "860" },
         },
         failure: null,
       };

@@ -569,6 +569,9 @@ describe("자동 투자(GET·PUT /v1/auto-trading)", () => {
     expect(await source(unauthorized).setAutoTrading(true, "")).toMatchObject({ outcome: "refused", code: "unauthorized" });
     const odd = engineFetch({ "/v1/auto-trading": () => new Response("oops", { status: 502 }) });
     expect(await source(odd).setAutoTrading(true, "")).toMatchObject({ outcome: "unknown" });
+    // 엔진 안의 오류는 바꾸는 도중에 났을 수 있다.
+    const internal = async () => json({ error: { code: "internal", message: "OSError" } }, 500);
+    expect(await source(internal as never).setAutoTrading(true, "")).toMatchObject({ outcome: "unknown", code: "internal" });
     const badBody = engineFetch({ "/v1/auto-trading": () => json({ status: "ok" }) });
     expect(await source(badBody).setAutoTrading(true, "")).toMatchObject({ outcome: "unknown", code: "bad_response" });
   });
