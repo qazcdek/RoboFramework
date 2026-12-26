@@ -45,6 +45,7 @@ from roboframework.storage import IndexCloseStore, StorageError, read_backfill_s
 from .agent_window import add_window_arguments, require_outside_window
 from .allocation import read_setting, view_allocation
 from .allocation_diagnosis import DiagnosisRequest, run_diagnosis, summarize_folder
+from .candidates import CandidateSources, show_candidates
 from .catalog import CatalogSources, current_models, list_attempts, show_attempt
 from .choosing import DEFAULT_REFERENCE, choosing_report, read_incumbent_id
 from .cli_common import fail as _fail
@@ -503,13 +504,17 @@ def _parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     add_prediction_commands(commands)
     add_portfolio_commands(commands)
     catalog = commands.add_parser("catalog", help="read the attempts for the model management screen (read only)")
-    catalog.add_argument("view", choices=("list", "show", "current"))
+    catalog.add_argument("view", choices=("list", "show", "current", "candidates"))
     catalog.add_argument("number", type=int, nargs="?")
     catalog.add_argument("--journal-dir", type=Path, required=True)
     catalog.add_argument("--allocations", action="store_true", help="read the allocation attempts")
     catalog.add_argument("--allocation-dir", type=Path)
     catalog.add_argument("--targets-dir", type=Path)
     catalog.add_argument("--holdout-dir", type=Path)
+    catalog.add_argument("--settings", type=Path, help="candidates: the research settings file")
+    catalog.add_argument("--confirmation-dir", type=Path, help="candidates: the layer 1 confirmation folder")
+    catalog.add_argument("--portfolio-confirmation-dir", type=Path, help="candidates: the layer 2 confirmation folder")
+    catalog.add_argument("--policy-dir", type=Path, help="candidates: the two-period test folder")
     summarized = commands.add_parser(
         "summarize-diagnosis", help="recompute the summary of one diagnosis folder from its episode files"
     )
@@ -796,6 +801,13 @@ def _confirm_model(options: argparse.Namespace) -> int:
 def _catalog(options: argparse.Namespace) -> int:
     """모델 관리 화면이 읽을 자료를 출력한다. 읽기만 하고, 깨진 기록이 있어도 나머지를 낸다."""
     try:
+        if options.view == "candidates":
+            _print(show_candidates(_candidate_sources(options), now=datetime.now(UTC)))
+            return 0
+        if any((options.settings, options.confirmation_dir, options.portfolio_confirmation_dir, options.policy_dir)):
+            raise ValueError(
+                "--settings, --confirmation-dir, --portfolio-confirmation-dir and --policy-dir are only used by catalog candidates"
+            )
         sources = CatalogSources(
             journal=options.journal_dir,
             allocations=options.allocation_dir or options.journal_dir.parent / "allocations",
@@ -817,6 +829,23 @@ def _catalog(options: argparse.Namespace) -> int:
         return _fail(error)
     _print(found)
     return 2 if found.get("status") == "broken" else 0
+
+
+def _candidate_sources(options: argparse.Namespace) -> CandidateSources:
+    if options.number is not None or options.allocations:
+        raise ValueError("catalog candidates takes no attempt number and no --allocations")
+    root = options.journal_dir.parent
+    return CandidateSources(
+        journal=options.journal_dir,
+        allocations=options.allocation_dir or root / "allocations",
+        targets=options.targets_dir or root / "targets",
+        policy_tests=options.policy_dir or root / "policy_tests",
+        settings=options.settings,
+        prediction_confirmations=options.confirmation_dir,
+        portfolio_confirmations=options.portfolio_confirmation_dir,
+        locked_tests=options.holdout_dir,
+        allocation_trial=_environment(ALLOCATION_TRIAL_VARIABLE, int),
+    )
 
 
 def _summarize_diagnosis(options: argparse.Namespace) -> int:

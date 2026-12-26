@@ -102,6 +102,17 @@ LIQUIDATION_LIMIT = 0.05
 HOLD_LIMIT = 0.01
 # 9.4: 관문 1을 지난 우연한 후보가 관문 2를 지날 확률의 모의 범위(정답 5일~20일).
 _CHANCE_PER_LOOK = (0.021, 0.029)
+
+
+def chance_of_luck(count: int) -> tuple[float, float]:
+    """확인 count번이 모두 우연한 후보였을 때 하나라도 관문 2를 지났을 확률의 범위(9.4).
+
+    @doc: knowledge/semantic/design/Experiments.md#913-확인-명령과-잠근-시험의-관문
+    """
+    low, high = _CHANCE_PER_LOOK
+    return 1 - (1 - low) ** count, 1 - (1 - high) ** count
+
+
 _FORMAT = "roboframework.confirmation-gates"
 
 
@@ -136,8 +147,7 @@ class ConfirmationVerdict:
     @property
     def chance_range(self) -> tuple[float, float]:
         """지금까지의 확인이 모두 우연한 후보였을 때 하나라도 관문 2를 지났을 확률의 범위(9.4)."""
-        low, high = _CHANCE_PER_LOOK
-        return 1 - (1 - low) ** self.attempt_count, 1 - (1 - high) ** self.attempt_count
+        return chance_of_luck(self.attempt_count)
 
     def to_document(self) -> dict[str, object]:
         """명령이 출력하는 JSON 값."""

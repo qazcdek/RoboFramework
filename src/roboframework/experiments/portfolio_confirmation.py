@@ -94,6 +94,17 @@ from .runner import make_allocation_specs
 
 # 관문 1을 지난 우연한 후보가 관문 5까지 지날 확률의 범위(Portfolio.md 12.5의 판 2 모의).
 _CHANCE_PER_LOOK = (0.015, 0.041)
+
+
+def portfolio_chance_of_luck(count: int) -> tuple[float, float]:
+    """확인 count번이 모두 우연한 후보였을 때 하나라도 관문 5까지 지날 확률의 범위(Portfolio.md 12.5).
+
+    @doc: knowledge/semantic/design/Experiments.md#917-2층의-확인-명령
+    """
+    low, high = _CHANCE_PER_LOOK
+    return 1 - (1 - low) ** count, 1 - (1 - high) ** count
+
+
 _FORMAT = "roboframework.portfolio-confirmation-gates"
 _ID_FORMAT = "roboframework.portfolio-candidate"
 
@@ -226,8 +237,7 @@ class PortfolioVerdict:
     @property
     def chance_range(self) -> tuple[float, float]:
         """지금까지의 확인이 모두 우연한 후보였을 때 하나라도 관문 5까지 지날 확률의 범위(Portfolio.md 12.5)."""
-        low, high = _CHANCE_PER_LOOK
-        return 1 - (1 - low) ** self.attempt_count, 1 - (1 - high) ** self.attempt_count
+        return portfolio_chance_of_luck(self.attempt_count)
 
     def to_document(self) -> dict[str, object]:
         """명령이 출력하는 JSON 값."""

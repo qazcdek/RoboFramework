@@ -21,6 +21,7 @@ from roboframework.backtest import (
     AccountLine,
     AllocationResult,
     BacktestResult,
+    DailyMarketData,
     FillModel,
     HoldoutSplit,
     PerformanceMetrics,
@@ -509,6 +510,24 @@ def add_fill_spread(
         allocation[name] = {**allocation[name], "mean": spread.values[name].mean}  # type: ignore[dict-item]
 
 
+def measure_index_excess(
+    line_sets: Sequence[Sequence[AccountLine]], data: DailyMarketData, *, block_days: int
+) -> dict[str, float | None]:
+    """계좌의 날마다 수익률에서 지수의 그날 수익률을 뺀 것의 평균과 묶음 오차. 체결 씨앗마다의 줄은 날마다 평균한다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    days = data.trading_days()
+    before = dict(zip(days[1:], days, strict=False))
+    lines = []
+    for row in zip(*line_sets, strict=True):
+        day = row[0].day
+        index = float(data.index_close(day) / data.index_close(before[day]) - 1) if day in before else 0.0
+        own = math.fsum(line.daily_return for line in row) / len(row)
+        lines.append(replace(row[0], reward=own - index))
+    return estimate_rewards(lines, block_days=block_days)["reward"]
+
+
 def _metrics_since(backtest: BacktestResult, since: date, annualization: int) -> PerformanceMetrics:
     """since부터의 날만으로 잰 성과 지표. 그 전날의 총자산과 지수를 처음 값으로 쓴다."""
     records = backtest.records
@@ -554,6 +573,16 @@ def deflate(mean: float | None, error: float | None, count: int) -> float | None
     if error is None:
         return None
     return max(0.0, mean - error * math.sqrt(2 * math.log(max(count, 1))))
+
+
+def excess_t(mean: object, error: object) -> float | None:
+    """기준과의 날마다 차이의 t값: 평균 ÷ 묶음 오차. 값이 없거나 오차가 0이면 None.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    if any(isinstance(value, bool) or not isinstance(value, int | float) for value in (mean, error)) or not error:
+        return None
+    return mean / error  # type: ignore[operator]
 
 
 def view_allocation(attempt: object, count: int) -> dict[str, object]:

@@ -5,10 +5,12 @@
 
 import asyncio
 import json
+import logging
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime
+from dataclasses import fields, replace
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -17,10 +19,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from roboframework.api.app import create_app
-from roboframework.api.models import ModelRoutes
+from roboframework.api.models import ModelRoutes, candidate_sources
 from roboframework.api.settings import ApiSettings
 from roboframework.allocation import RateCostModel
-from roboframework.backtest import ResearchSettings
+from roboframework.backtest import HoldoutAttempt, HoldoutLedger, HoldoutSplit, PerformanceMetrics, ResearchSettings
 from roboframework.experiments import (
     AllocationSetting,
     AllocationTrial,
@@ -28,7 +30,20 @@ from roboframework.experiments import (
     PortfolioChoice,
     Proposal,
 )
+from roboframework.experiments.acceptance import CRITERIA, PORTFOLIO_CRITERIA
+from roboframework.experiments.candidates import CandidateSources, show_candidates
 from roboframework.experiments.catalog import CatalogSources, current_models, list_attempts, show_attempt
+from roboframework.experiments.confirmation import (
+    ConfirmationAttempt,
+    ConfirmationLedger,
+    PortfolioConfirmationAttempt,
+)
+from roboframework.experiments.exploration import BEFORE_LOCKED_TEST, PortfolioLine
+from roboframework.experiments.exploration_run import open_slot
+from roboframework.experiments.exploration_slot import ExplorationBook, QueuedPortfolio
+from roboframework.experiments.gate1 import GATE1_FILE
+from roboframework.experiments.policy_test import POLICY_MODEL_NAME, PolicyTestRequest
+from roboframework.experiments.portfolio_choice import PORTFOLIO_RULES_VERSION
 from roboframework.features import PartChoice
 from roboframework.models import Experiment
 
@@ -401,3 +416,334 @@ def test_default_allocation_folder_that_does_not_exist(records, tmp_path: Path) 
     named = records["client"](allocation_dir=tmp_path / "no-allocations")
     response = named.get("/v1/models/attempts", params={"kind": "allocation"})
     assert response.status_code == 500 and response.json()["error"]["code"] == "models_unreadable"
+
+
+# 확인과 잠근 시험의 기록에 심는 크기. 응답의 어디에도 나오면 안 된다.
+SECRET = 0.7654321
+_FOLDERS = ("one", "two", "holdout", "allocations", "targets")
+
+
+@pytest.fixture
+def research(tmp_path: Path):
+    """빈 장부와 시도 33까지의 기록 한 벌. attempt는 관문 1을 지난 실험을, confirm과 lock은 크기를 심은 확인과 잠근 시험을 적는다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#6-테스트
+    """
+    zero = Decimal(0)
+    settings = ResearchSettings(
+        cost_model=RateCostModel(buy_fee_rate=zero, sell_fee_rate=zero, sell_tax_rate=zero),
+        initial_cash=Decimal(100_000_000), gap_days=35, comparison_days=40, holding_count=3, tranche_count=2,
+        calibrated_architectures=(),
+    )  # fmt: skip
+    root = tmp_path / "private-research"
+    journal = ExperimentJournal(root / "journal")
+    for name in ("journal", *_FOLDERS):
+        (root / name).mkdir(parents=True, exist_ok=True)
+    (root / "settings.json").write_text(settings.to_json(), encoding="utf-8")
+    now = datetime.now(UTC)
+
+    def attempt(m: float | None) -> str:
+        number = journal.count() + 1
+        experiment = Experiment(
+            training_days=30 + number, validation_days=30,
+            universe=PartChoice("top_trading_value", {"days": 5, "size": 20}),
+            features=(PartChoice("momentum", {"days": 9, "skip_days": 1}),),
+            target=PartChoice("forward_return", {"horizon_days": 5}),
+            architecture=PartChoice("rank_linear_with_average", {"uses_market_trend": False}),
+        )  # fmt: skip
+        journal.begin(Proposal(experiment=experiment, reason="시도", proposed_by="agent.model"), settings, now)
+        journal.finish(number, finished_at=now, seconds=1.0, result={"comparison": None, "whole": None, "folds": []})
+        if m is not None:
+            journal.add_file(number, GATE1_FILE, {
+                "m": m, "sharpe": 0.8, "first_day": "2022-06-01", "last_day": "2024-07-08", "day_count": 504})
+        return journal.read(number).experiment_id
+
+    def confirm(candidate: str, *, passed: bool = True) -> None:
+        made = ConfirmationAttempt(candidate_id=candidate, settings_id=settings.id, model_sha256="f" * 64, early_data=None,
+                                   delisted_sha256=None, started_at=now, criteria_version=CRITERIA.version)
+        ledger = ConfirmationLedger(root / "one", record=ConfirmationAttempt)
+        ledger.begin(made)
+        (root / "one" / "returns").mkdir(exist_ok=True)
+        (root / "one" / "returns" / f"{candidate}.json").write_text(json.dumps({"returns": [SECRET]}), encoding="utf-8")
+        ledger.finish(replace(made, passed=passed, gates={
+            "confirmation": {"passed": passed, "sharpe": SECRET, "m": SECRET, "failures": [f"m {SECRET}"]},
+            "stress": {"passed": True, "sharpe": SECRET}, "held": False, "failed_conditions": [] if passed else ["m"]}))
+
+    def lock(candidate: str, *, layer: int = 1, name: str = "m") -> None:
+        split = HoldoutSplit(open_start=date(2020, 1, 2), open_end=date(2025, 1, 1), holdout_start=date(2026, 1, 1),
+                             holdout_end=date(2026, 9, 30), gap_days=210)
+        made = HoldoutAttempt(experiment_id=candidate, model_name=name, model_version="1", split=split, started_at=now)
+        ledger = HoldoutLedger(root / "holdout", limit=9)
+        ledger.begin(made)
+        metrics = PerformanceMetrics(**dict.fromkeys((item.name for item in fields(PerformanceMetrics)), SECRET))
+        ledger.finish(replace(made, passed=True, metrics=metrics, measures={
+            "layer": layer, "criteria_version": (CRITERIA if layer == 1 else PORTFOLIO_CRITERIA).version, "holdout": {"sharpe": SECRET, "m": SECRET},
+            "cost": {"passed": True, "alpha": SECRET}, "failed_conditions": [],
+            "replacement": {"passed": False, "failed_conditions": ["m_not_higher"]}, "judged_on": "2026-12-20"}))
+
+    for _ in range(33):  # 견줄 대상인 시도 33까지. 후보는 34부터다
+        attempt(None)
+
+    def client(**changes: object) -> TestClient:
+        values = {"trading_dir": tmp_path / "account", "journal_dir": root / "journal", "holdout_dir": root / "holdout",
+                  "research_settings": root / "settings.json", "confirmation_dir": root / "one",
+                  "portfolio_confirmation_dir": root / "two"} | changes
+        app = create_app(ApiSettings(**values), token=TOKEN)  # type: ignore[arg-type]
+        return TestClient(app, base_url=BASE, headers={"authorization": f"Bearer {TOKEN}"})
+
+    def direct(found: dict, **changes: object) -> dict:
+        # 응답과 같은 시각에 명령의 함수가 내는 자료.
+        values = {"journal": root / "journal", "allocations": root / "allocations", "targets": root / "targets",
+                  "policy_tests": root / "policy_tests", "settings": root / "settings.json",
+                  "prediction_confirmations": root / "one", "portfolio_confirmations": root / "two",
+                  "locked_tests": root / "holdout"} | changes
+        now = datetime.fromisoformat(found["created_at"])
+        return _same(show_candidates(CandidateSources(**values), now=now))  # type: ignore[arg-type]
+
+    return {"root": root, "client": client, "direct": direct, "attempt": attempt, "confirm": confirm, "lock": lock,
+            "settings": settings, "journal": journal, "now": now}
+
+
+def _use_today(research) -> None:
+    """지금 쓰는 묶음: 시도 33, 처음의 세 전략, 같은 몫의 운용 시도 1."""
+    root, used = research["root"], research["journal"].read(33).experiment_id
+    portfolios = {"size": PortfolioChoice(strategy="low_volatility"), "wide": PortfolioChoice(strategy="market_wide"),
+                  "top": PortfolioChoice(strategy="cost_aware_top_equal")}
+    setting = AllocationSetting(rule="equal_weight", portfolios=portfolios)
+    allocations = ExperimentJournal(root / "allocations")
+    number = allocations.begin(Proposal(
+        experiment=AllocationTrial(number=33, experiment_id=used, setting=setting), reason="운용", proposed_by="user"),
+        research["settings"], research["now"])
+    values = {"mean": 0.0004, "error": 0.0002}
+    allocations.finish(number, finished_at=research["now"], seconds=1.0, result={
+        "comparison": None, "whole": None, "folds": [], "allocation": {
+            "rule": "equal_weight", "start": "2023-01-02", "end": "2024-07-08", "day_count": 300, "reward": values,
+            "net_return": values}})
+    (root / "targets" / "2026-12-28.json").write_text(json.dumps({
+        "day": "2026-12-28", "attempt": 33, "experiment_id": used, "chosen_by": "user",
+        "allocation": {"trial": number, "rule": "equal_weight", "weights": dict.fromkeys(portfolios, "0.3")}}))
+
+
+def _names(found: dict) -> dict[str, str]:
+    return {item["name"]: item["why"] for item in found["unreadable"]}
+
+
+def test_candidates_are_the_command_json_without_sizes_or_paths(research, caplog: pytest.LogCaptureFixture) -> None:
+    """한눈 보기는 명령이 쓰는 함수의 JSON과 같다. 확인과 잠근 시험을 지난 후보가 보이지만 그 크기와 경로는 없다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#2171-실전-후보의-한눈-보기
+    """
+    caplog.set_level(logging.DEBUG)
+    client, root = research["client"](), research["root"]
+    empty = client.get("/v1/models/candidates")
+    assert empty.status_code == 200 and empty.json() == research["direct"](empty.json())
+    assert empty.json()["next"] == [] and _names(empty.json()) == {"allocation_trial": "not_given"}
+
+    first, second, third = (research["attempt"](m) for m in (2.0, 1.5, 1.0))
+    research["confirm"](first)
+    research["lock"](first)
+    research["confirm"](second)
+    research["confirm"](third, passed=False)
+    before = {path: path.stat().st_mtime_ns for path in root.rglob("*")}
+    response = client.get("/v1/models/candidates")
+    found = response.json()
+    assert response.status_code == 200 and found == research["direct"](found)
+    rows = found["layers"]["prediction"]["candidates"]
+    assert [(row["candidate_id"], row["stage"]) for row in rows] == [
+        (first, "waiting"), (second, "confirmed"), (third, "failed")]
+    assert [item["action"] for item in found["next"]] == ["locked_test"]
+    assert found["slots"]["prediction_confirmations"]["used"] == 3 and found["slots"]["locked_tests"]["used"] == 1
+    assert str(SECRET) not in response.text and "0.765" not in response.text
+    for text in (response.text, empty.text, caplog.text, str(response.headers)):
+        assert str(root) not in text and "private-research" not in text
+    assert {path: path.stat().st_mtime_ns for path in root.rglob("*")} == before  # 아무것도 쓰지 않는다
+
+
+def test_the_examples_in_the_document_are_real_answers(research) -> None:
+    """문서의 예 셋은 진짜 응답이다(부른 때만 다르다). 줄인 예 2는 적은 칸이 같고, 뺀 칸은 예 1과 같다. 칸이 바뀌면 예도 고친다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#2171-실전-후보의-한눈-보기
+    """
+    page = (Path(__file__).resolve().parents[4] / "knowledge/semantic/design/EngineApi.md").read_text(encoding="utf-8")
+    examples = [json.loads(page.split(f"**예 {number}: ")[1].split("```json")[1].split("```")[0]) for number in (1, 2, 3)]
+    client = research["client"]()
+
+    def answer() -> dict:
+        found = client.get("/v1/models/candidates").json()
+        return found | {name: examples[0][name] for name in ("created_at", "quarter")}
+
+    empty = answer()
+    assert examples[0] == empty
+    research["confirm"](research["attempt"](1.31))
+    short = examples[1]
+    whole = empty | short | {name: empty[name] | short[name] for name in ("layers", "slots")}
+    assert answer() == whole
+    next((research["root"] / "one").glob("*.json")).write_text("{", encoding="utf-8")
+    assert examples[2] == answer()
+
+
+def test_the_rows_in_use_and_their_example(research) -> None:
+    """지금 쓰는 시도 33, 확인한 적 없는 전략, 운용 시도가 줄로 나온다. 1·2층의 그 줄은 후보의 수에 들지 않고 다음 관문이 없다.
+    문서의 예 4는 이 응답에서 `now`와 `layers`만 남긴 것이다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#2171-실전-후보의-한눈-보기
+    """
+    _use_today(research)
+    found = research["client"](allocation_trial="1").get("/v1/models/candidates").json()
+    assert found == research["direct"](found, allocation_trial=1)
+    assert found["next"] == found["blocked"] == found["unreadable"] == []
+    layers = found["layers"]
+    (first,) = layers["prediction"]["candidates"]
+    assert (first["number"], first["stage"], first["next_gate"]) == (33, "in_use", None)
+    second = layers["portfolio"]["candidates"]
+    assert {(row["candidate_id"], row["stage"], row["next_gate"]) for row in second} == {(None, "in_use", None)}
+    assert len(second) == 3 and layers["prediction"]["chosen_count"] == layers["portfolio"]["chosen_count"] == 0
+    (rule,) = layers["policy"]["simple_rules"]
+    assert (rule["number"], rule["in_use_number"], rule["stage"]) == (1, 1, "in_use")
+    page = (Path(__file__).resolve().parents[4] / "knowledge/semantic/design/EngineApi.md").read_text(encoding="utf-8")
+    example = json.loads(page.split("**예 4: ")[1].split("```json")[1].split("```")[0])
+    assert example == {"now": found["now"], "layers": layers}
+
+    # 목표를 읽지 못하면 쓰는 번호는 null이고 unreadable로 가린다.
+    (research["root"] / "targets" / "2026-12-28.json").write_text("{", encoding="utf-8")
+    lost = research["client"](allocation_trial="1").get("/v1/models/candidates").json()
+    assert _names(lost) == {"targets": "broken"}
+    assert lost["layers"]["policy"]["simple_rules"][0]["in_use_number"] is None
+
+
+def test_candidates_of_the_other_layers_have_no_sizes(research) -> None:
+    """2층의 옮기지 않은 잠근 시험(`record_locked_test`), 3층의 두 구간 시험과 `simple_rules`, 짝을 모르는 시험(`unmatched_records`),
+    `blocked`까지 채워도 크기와 경로가 없고 명령의 함수와 같다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#2171-실전-후보의-한눈-보기
+    """
+    root, now, settings = research["root"], research["now"], research["settings"]
+    used = research["journal"].read(33).experiment_id
+    allocations = ExperimentJournal(root / "allocations")
+    chosen = {"size": PortfolioChoice(strategy="low_volatility"), "top": PortfolioChoice(strategy="cost_aware_top_equal")}
+    rules = [AllocationSetting(rule=rule, portfolios=chosen) for rule in ("equal_weight", "grpo")]
+    rules.append(replace(rules[1], rebalance_days=10))
+    for setting in rules:
+        number = allocations.begin(Proposal(
+            experiment=AllocationTrial(number=33, experiment_id=used, setting=setting), reason="운용", proposed_by="user"),
+            settings, now)
+        values = {"mean": 0.001, "error": 0.0001}
+        allocations.finish(number, finished_at=now, seconds=1.0, result={
+            "comparison": None, "whole": None, "folds": [], "allocation": {
+                "rule": setting.rule, "start": "2023-01-02", "end": "2024-07-08", "day_count": 300, "reward": values,
+                "net_return": values, "mean_excess": 0.001, "excess_error": 0.0005, "excess_rule": "inverse_volatility"}})
+    test_id = PolicyTestRequest(setting=rules[1], seed_count=2).id(used, settings.id)
+    (root / "policy_tests" / "a").mkdir(parents=True)
+    (root / "policy_tests" / "a" / "policy_test.json").write_text(json.dumps({
+        "id": test_id, "seed_count": 2, "rounds": {"chosen": 7}, "passed": True,
+        "early": {"passed": True, "reward": SECRET}, "late": {"passed": True, "reward": SECRET}}), encoding="utf-8")
+    beta, second = PortfolioChoice(strategy="low_beta"), "b" * 64
+    made = PortfolioConfirmationAttempt(
+        candidate_id=second, settings_id=settings.id, model_sha256="f" * 64, early_data=None, delisted_sha256=None,
+        started_at=now, criteria_version=PORTFOLIO_CRITERIA.version, portfolio={
+            "kind": "confirmation", "name": "beta", "choice": beta.to_document(), "resolved": beta.resolved(),
+            "predictions": used, "trial_count": 40, "chosen_on": "2026-12-01", "provisional": "1층 미합격",
+            "rules_version": PORTFOLIO_RULES_VERSION})
+    ledger = ConfirmationLedger(root / "two", record=PortfolioConfirmationAttempt)
+    ledger.begin(made)
+    ledger.finish(replace(made, passed=True, gates={
+        "confirmation": {"passed": True, "sharpe": SECRET, "m": SECRET, "failures": []},
+        "stress": {"passed": True, "sharpe": SECRET}, "held": False, "failed_conditions": []}))
+    line = PortfolioLine(passed_on=date(2026, 12, 1), chosen_on=date(2026, 11, 1), review_id=second,
+                         review_version=PORTFOLIO_CRITERIA.version, trial_count=40, provisional=BEFORE_LOCKED_TEST)
+    queued = QueuedPortfolio(name="beta", portfolio=beta, line=line, queued_on=date(2026, 12, 1))
+    ExplorationBook(root / "allocations").write(open_slot(allocations, 1).add(queued, date(2026, 12, 1)))
+    research["lock"](second, layer=2)
+
+    client = research["client"](allocation_trial="1")
+    texts = []
+    for is_unmatched in (False, True):
+        if is_unmatched:
+            research["lock"]("9" * 64, layer=3, name=POLICY_MODEL_NAME)
+        response = client.get("/v1/models/candidates")
+        found = response.json()
+        assert found == research["direct"](found, allocation_trial=1)
+        assert [item["action"] for item in found["next"]] == ["record_locked_test"]
+        policy = found["layers"]["policy"]
+        assert len(policy["candidates"]) == 2 and len(policy["simple_rules"]) == 1
+        assert all(row["in_use_number"] is None for row in policy["candidates"] + policy["simple_rules"])
+        assert "accepted" in {row["stage"] for row in policy["candidates"]}
+        assert {item["why"] for item in found["blocked"]} == {"no_trade_gate"}
+        assert found["unreadable"] == ([{"name": "policy_tests", "why": "unmatched_records", "count": 1}] * is_unmatched)
+        texts.append(response.text)
+    for text in texts:
+        assert str(SECRET) not in text and "0.765" not in text and str(root) not in text
+
+
+def test_candidates_with_unset_missing_and_broken_places(research) -> None:
+    """설정하지 않은 자리는 not_given, 없는 자리는 missing, 깨진 장부는 broken이고 그 쪽은 null이다. 200이고 나머지는 보인다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#2171-실전-후보의-한눈-보기
+    """
+    root = research["root"]
+    research["confirm"](research["attempt"](2.0))
+    whole = research["client"]().get("/v1/models/candidates").json()
+    assert [item["action"] for item in whole["next"]] == ["locked_test"] and whole["blocked"] == []  # 문서의 예 2
+    unset = dict.fromkeys(("research_settings", "confirmation_dir", "portfolio_confirmation_dir", "holdout_dir"))
+    found = research["client"](**unset).get("/v1/models/candidates").json()
+    assert found == research["direct"](found, settings=None, prediction_confirmations=None, portfolio_confirmations=None,
+                                       locked_tests=None)
+    assert _names(found) == dict.fromkeys(("settings", "prediction_confirmations", "portfolio_confirmations",
+                                           "locked_tests", "allocation_trial"), "not_given")
+    assert found["layers"]["prediction"] is None and set(found["slots"].values()) == {None} and found["next"] == []
+
+    changes = {name: root / f"gone-{name}" for name in (*unset, "journal_dir", "allocation_dir", "targets_dir")}
+    response = research["client"](**changes, allocation_trial="7").get("/v1/models/candidates")
+    assert response.status_code == 200 and set(_names(response.json()).values()) == {"missing"}
+    assert set(_names(response.json())) == {"settings", "journal", "allocations", "targets", "prediction_confirmations",
+                                            "portfolio_confirmations", "locked_tests"}
+    assert "gone-" not in response.text and str(root) not in response.text
+
+    next((root / "one").glob("*.json")).write_text("{" + str(SECRET), encoding="utf-8")
+    response = research["client"]().get("/v1/models/candidates")
+    assert response.status_code == 200 and _names(response.json())["prediction_confirmations"] == "broken"
+    assert response.json()["layers"]["prediction"] is None and response.json()["layers"]["portfolio"] is not None
+    assert str(SECRET) not in response.text and str(root) not in response.text
+
+
+def test_candidates_configuration_errors_never_name_a_path(research, monkeypatch: pytest.MonkeyPatch) -> None:
+    """기록 폴더가 없거나, 절대 경로가 아니거나, 운용 시도 번호가 틀리면 503이고 글에는 변수의 이름만 있다. 그래도 API는 뜨고
+    다른 보기는 읽힌다. 뜻밖의 오류도 경로를 싣지 않는다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#218-모델-관리-오류
+    """
+    from roboframework.api import models_worker
+
+    environ = {"ROBOFRAMEWORK_TRADING_DIR": str(research["root"] / "account"),
+               "ROBOFRAMEWORK_JOURNAL_DIR": str(research["root"] / "journal"),
+               "ROBOFRAMEWORK_RESEARCH_SETTINGS": "/a/settings.json", "ROBOFRAMEWORK_CONFIRMATION_DIR": "/a/one",
+               "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR": "/a/two"}
+    good = ApiSettings.from_env(environ)
+    assert [str(path) for path in (good.research_settings, good.confirmation_dir, good.portfolio_confirmation_dir)] == [
+        "/a/settings.json", "/a/one", "/a/two"]
+    assert ApiSettings.from_env({**environ, "ROBOFRAMEWORK_CONFIRMATION_DIR": " "}).confirmation_dir is None
+    beside = str(research["root"])
+    assert candidate_sources(good) == {
+        "journal": f"{beside}/journal", "allocations": f"{beside}/allocations", "targets": f"{beside}/targets",
+        "policy_tests": f"{beside}/policy_tests", "settings": "/a/settings.json", "prediction_confirmations": "/a/one",
+        "portfolio_confirmations": "/a/two", "locked_tests": None, "allocation_trial": None}
+    for name in ("RESEARCH_SETTINGS", "CONFIRMATION_DIR", "PORTFOLIO_CONFIRMATION_DIR"):
+        wrong = ApiSettings.from_env({**environ, f"ROBOFRAMEWORK_{name}": "some/place"})
+        client = TestClient(create_app(wrong, token=TOKEN), base_url=BASE, headers={"authorization": f"Bearer {TOKEN}"})
+        response = client.get("/v1/models/candidates")
+        assert response.status_code == 503 and response.json()["error"] == {
+            "code": "not_configured", "message": f"ROBOFRAMEWORK_{name} must be an absolute path"}
+        assert client.get("/v1/models/attempts").status_code == client.get("/v1/safety").status_code == 200
+    for changes in ({"journal_dir": None}, {"allocation_trial": "seven"}):
+        response = research["client"](**changes).get("/v1/models/candidates")
+        assert response.status_code == 503 and response.json()["error"]["code"] == "not_configured"
+    app = create_app(good, token=TOKEN)
+    assert TestClient(app, base_url=BASE).get("/v1/models/candidates").status_code == 401
+
+    def refuse(sources, *, now):
+        raise PermissionError(13, "Permission denied", str(sources.journal))
+
+    monkeypatch.setattr("roboframework.experiments.candidates.show_candidates", refuse)
+    sources = {name: "/a/place" for name in ("journal", "allocations", "targets", "policy_tests")}
+    assert models_worker.run_worker({"view": "candidates", "sources": sources}) == {
+        "ok": False, "error": "unreadable", "message": "PermissionError: Permission denied"}

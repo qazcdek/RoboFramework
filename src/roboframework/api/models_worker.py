@@ -5,10 +5,11 @@
 
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-_VIEWS = ("list", "show", "current")
+_VIEWS = ("list", "show", "current", "candidates")
 _KINDS = ("prediction", "allocation")
 
 
@@ -24,6 +25,11 @@ def run_worker(request: dict[str, Any]) -> dict[str, Any]:
     from roboframework.experiments.catalog import CatalogSources, current_models, list_attempts, show_attempt
 
     try:
+        if view == "candidates":
+            from roboframework.experiments.candidates import CandidateSources, show_candidates
+
+            # 읽지 못한 쪽은 오류가 아니라 결과의 unreadable에 있다. 명령 catalog candidates와 같다.
+            return {"ok": True, "result": show_candidates(CandidateSources(**request["sources"]), now=datetime.now(UTC))}
         sources = CatalogSources(**request["sources"])
         place = sources.journal if kind == "prediction" else sources.allocations
         folder = Path(place) if place is not None else None

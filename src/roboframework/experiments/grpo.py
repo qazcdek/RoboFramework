@@ -36,7 +36,7 @@ from roboframework.models import (
 )
 from roboframework.storage.files import write_atomically
 
-from .allocation import AllocationSetting, add_fill_spread, line_document, summarize_allocation
+from .allocation import AllocationSetting, add_fill_spread, excess_t, line_document, measure_index_excess, summarize_allocation
 
 ROUNDS_FILE = "rounds.jsonl"
 POLICY_FOLDER = "policy"
@@ -264,6 +264,9 @@ def run_grpo_trial(
         "decision_count": sum(item["decision_count"] for item in summaries),
         "reward": rewards["reward"],
         "net_return": rewards["net_return"],
+        "index_excess": measure_index_excess(
+            [found["grpo"] for found in joined], data, block_days=setting.rebalance_days
+        ),
         # 계좌가 구간마다 따로라 이은 성과 지표는 없다. 구간마다 folds에 있다.
         "metrics": None,
         **{
@@ -391,7 +394,8 @@ def _view_values(
 
     def score(name: str) -> float:
         value = found[name]
-        return value["mean"] / value["error"] if value["error"] else value["mean"]
+        found_t = excess_t(value["mean"], value["error"])
+        return value["mean"] if found_t is None else found_t
 
     harder = min(found, key=score)
     return {

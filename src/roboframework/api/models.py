@@ -17,7 +17,12 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from roboframework.api.settings import ApiSettings
+from roboframework.api.settings import (
+    CONFIRMATION_DIR_ENV,
+    PORTFOLIO_CONFIRMATION_DIR_ENV,
+    RESEARCH_SETTINGS_ENV,
+    ApiSettings,
+)
 
 _LOG = logging.getLogger(__name__)
 _KINDS = ("prediction", "allocation")
@@ -60,6 +65,33 @@ def catalog_sources(settings: ApiSettings) -> dict[str, Any] | None:
     }
 
 
+def candidate_sources(settings: ApiSettings) -> dict[str, Any] | None:
+    """후보의 한눈 보기가 읽는 곳(CandidateSources의 인자). 설정하지 않은 자리는 None이다. 기록 폴더가 없으면 None,
+    운용 시도 번호가 틀리거나 절대 경로가 아니면 ValueError다(글에는 변수의 이름만).
+
+    @doc: knowledge/semantic/design/EngineApi.md#2171-실전-후보의-한눈-보기
+    """
+    base = catalog_sources(settings)
+    if base is None or settings.journal_dir is None:
+        return None
+    given = {
+        "settings": (RESEARCH_SETTINGS_ENV, settings.research_settings),
+        "prediction_confirmations": (CONFIRMATION_DIR_ENV, settings.confirmation_dir),
+        "portfolio_confirmations": (PORTFOLIO_CONFIRMATION_DIR_ENV, settings.portfolio_confirmation_dir),
+    }
+    for name, path in given.values():
+        if path is not None and not path.is_absolute():
+            raise ValueError(f"{name} must be an absolute path")
+    return {
+        "journal": base["journal"],
+        "allocations": base["allocations"],
+        "targets": base["targets"],
+        "policy_tests": str(settings.journal_dir.parent / "policy_tests"),
+        "locked_tests": base["holdout"],
+        "allocation_trial": base["allocation_trial"],
+    } | {key: None if path is None else str(path) for key, (_, path) in given.items()}
+
+
 class ModelRoutes:
     """모델 관리 경로를 앱에 단다. 자식 프로세스는 한 번에 둘까지, timeout초가 넘으면 끝낸다. worker는 테스트가 바꾸는 명령이다.
 
@@ -88,7 +120,7 @@ class ModelRoutes:
                 process.kill()
 
     def attach(self, app: FastAPI) -> None:
-        """2.17의 세 경로를 단다.
+        """2.17의 네 경로를 단다.
 
         @doc: knowledge/semantic/design/EngineApi.md#217-모델-관리읽기만
         """
@@ -107,12 +139,17 @@ class ModelRoutes:
         async def current(request: Request) -> Any:
             return await self._answer({"view": "current", "kind": "prediction"}, request)
 
+        @app.get("/v1/models/candidates")
+        async def candidates(request: Request) -> Any:
+            return await self._answer({"view": "candidates", "kind": "prediction"}, request)
+
     async def _answer(self, request: dict[str, Any], http: Request) -> Any:
         try:
             if request["kind"] not in _KINDS:
                 raise _Refused(400, "bad_request", "kind must be prediction or allocation")
             try:
-                sources = catalog_sources(self._settings)
+                find = candidate_sources if request["view"] == "candidates" else catalog_sources
+                sources = find(self._settings)
             except ValueError as error:
                 raise _Refused(503, "not_configured", str(error)) from None
             if sources is None:

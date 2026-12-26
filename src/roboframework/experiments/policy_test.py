@@ -61,6 +61,9 @@ from .journal import ExperimentJournal
 TEST_FILE = "policy_test.json"
 # @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
 DEPLOY_FILE = "deploy.json"
+# 홀드아웃 장부에서 정책 시험의 기록을 알아보는 이름.
+# @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+POLICY_MODEL_NAME = "allocation-policy"
 # @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
 LOOKS_FILE = "early_looks.jsonl"
 # @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
@@ -695,7 +698,7 @@ def _holdout_attempt(
     test_id: str, setting: AllocationSetting, split: HoldoutSplit, started_at: datetime
 ) -> HoldoutAttempt:
     return HoldoutAttempt(
-        experiment_id=test_id, model_name="allocation-policy", model_version=setting.id[:12], split=split,
+        experiment_id=test_id, model_name=POLICY_MODEL_NAME, model_version=setting.id[:12], split=split,
         started_at=require_aware(started_at, "clock"),
     )  # fmt: skip
 

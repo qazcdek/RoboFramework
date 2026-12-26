@@ -9,14 +9,17 @@ import importlib.util
 import json
 import math
 import shutil
+import statistics
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from roboframework.backtest import ResearchSettings, StoredDailyMarketData, TrainingRound
+from roboframework.backtest import AccountLine, ResearchSettings, StoredDailyMarketData, TrainingRound
 from roboframework.experiments import (
     AllocationSetting,
     AllocationTrial,
@@ -28,7 +31,7 @@ from roboframework.experiments import (
     Proposal,
     read_setting,
 )
-from roboframework.experiments.allocation import deflate, view_allocation
+from roboframework.experiments.allocation import deflate, measure_index_excess, view_allocation
 from roboframework.experiments.portfolio_choice import PortfolioTrial, rules_version_of
 from roboframework.experiments import grpo
 from roboframework.experiments.grpo import read_rounds
@@ -209,7 +212,7 @@ def test_grpo_setting_values_and_id() -> None:
 
 
 def test_both_rules_run_and_are_counted_apart(
-    make: Callable, base: Attempt, tmp_path: Path
+    make: Callable, base: Attempt, tmp_path: Path, data_dir: Path
 ) -> None:
     """규칙 둘로 포트폴리오 셋을 함께 굴리고, 운용 시도 기록에 실험과 따로 센다. 같은 설정은 다시 세지 않는다.
 
@@ -241,6 +244,7 @@ def test_both_rules_run_and_are_counted_apart(
     assert result["fills"] is None and base.result["comparison"]["fills"] is None
     lines = allocations.read_lines(first.number)
     assert len(lines) == result["day_count"] and lines[0]["decided"]
+    _check_index_excess(result, lines, data_dir)
     assert found[1].result["allocation"]["weights"] != result["weights"]
     # 씨앗만 다른 설정은 같은 시도이고 다시 세지 않는다.
     again = make().allocate(base.number, replace(_setting(), seed=3), reason="다시", proposed_by="user")
@@ -290,6 +294,74 @@ def test_fill_seeds_reach_the_experiment_and_the_allocation_trial(
     assert result["fills"]["seeds"] == [0, 1]
     assert result["reward"]["mean"] == result["fills"]["reward"]["mean"]
     assert result["net_return"]["mean"] == result["fills"]["net_return"]["mean"]
+
+
+def _check_index_excess(result: dict, lines: list, data_dir: Path) -> None:
+    """저장된 지수와의 차이가, 저장된 줄과 지수의 종가로 따로 셈한 평균과 같고 오차가 있다."""
+    data = StoredDailyMarketData(data_dir, end=date(2025, 1, 10))
+    days = list(data.trading_days())
+    found = []
+    for line in lines:
+        place = days.index(date.fromisoformat(line["day"]))
+        found.append(line["daily_return"] - float(data.index_close(days[place]) / data.index_close(days[place - 1]) - 1))
+    assert result["index_excess"]["mean"] == pytest.approx(sum(found) / len(found))
+    assert result["index_excess"]["error"] > 0
+
+
+def test_index_excess_averages_the_fill_seeds_by_day() -> None:
+    """앞 거래일부터의 지수 수익률을 뺀다. 체결 씨앗이 여럿이면 날마다 평균한 뒤 잰다. 씨앗끼리 지워지는 흔들림은 오차에 남지 않는다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    days = [date(2024, 1, 1) + timedelta(days=n) for n in range(31)]
+    closes = {day: Decimal(100 + n * n % 7) for n, day in enumerate(days)}
+    data = SimpleNamespace(trading_days=lambda: tuple(days), index_close=closes.__getitem__)
+
+    def lines(sign: int) -> list[AccountLine]:
+        return [
+            AccountLine(
+                day=day, equity=Decimal(1), risk_free=0.5, reward=9.0, cost=Decimal(0), cost_before_netting=Decimal(0),
+                saved_cost=Decimal(0), weights={}, cash_weight=Decimal(1), decided=False,
+                daily_return=float(closes[day] / closes[before] - 1) + 0.001 + sign * 0.01 * (n % 3),
+            )
+            for n, (before, day) in enumerate(zip(days[:30], days[1:31], strict=True))
+        ]  # fmt: skip
+
+    both = measure_index_excess([lines(1), lines(-1)], data, block_days=5)
+    assert both["mean"] == pytest.approx(0.001) and both["error"] == pytest.approx(0, abs=1e-12)
+
+
+def test_index_excess_error_uses_the_blocks_of_the_trial() -> None:
+    """오차는 시도의 결정 주기(10거래일)로 묶어 잰다. 5일로 묶은 값과 다르다.
+
+    @doc: knowledge/semantic/design/Experiments.md#55-운용-시도
+    """
+    days = [date(2024, 1, 1) + timedelta(days=n) for n in range(44)]
+    closes = {day: Decimal(100 + n * n % 7) for n, day in enumerate(days)}
+    data = SimpleNamespace(trading_days=lambda: tuple(days), index_close=closes.__getitem__)
+    own = [0.01 * (n * n % 11) for n in range(43)]
+    lines = [
+        AccountLine(
+            day=day, equity=Decimal(1), daily_return=value, risk_free=0.0, reward=9.0, cost=Decimal(0),
+            cost_before_netting=Decimal(0), saved_cost=Decimal(0), weights={}, cash_weight=Decimal(1), decided=False,
+        )
+        for day, value in zip(days[1:], own, strict=True)
+    ]  # fmt: skip
+    excess = [
+        value - float(closes[day] / closes[before] - 1)
+        for value, before, day in zip(own, days[:-1], days[1:], strict=True)
+    ]
+
+    def error(size: int) -> float:
+        # 앞에서 남는 날을 버리고 size일씩 묶은 평균들의 표준오차.
+        count = len(excess) // size
+        rest = excess[len(excess) - count * size :]
+        return statistics.stdev(statistics.fmean(rest[i * size : (i + 1) * size]) for i in range(count)) / math.sqrt(count)
+
+    found = measure_index_excess([lines], data, block_days=10)
+    assert found["mean"] == pytest.approx(statistics.fmean(excess))
+    assert found["error"] == pytest.approx(error(10))
+    assert error(5) != pytest.approx(error(10), rel=0.05)
 
 
 def test_deflate_has_three_cases() -> None:
@@ -392,6 +464,7 @@ def test_grpo_trains_saves_and_resumes(
     assert result["exploration"]["width_ratio"] == pytest.approx(1, abs=0.2)
     lines = allocations.read_lines(first.number)
     assert len(lines) == result["day_count"] == 40 and lines[0]["day"] == result["start"]
+    _check_index_excess(result, lines, data_dir)
     assert result["metrics"] is None and folds[0]["metrics"] and set(folds[0]["portfolios"]) == set(SMALL["portfolios"])
     folder = tmp_path / "allocations" / "000001" / "folds" / "1"
 

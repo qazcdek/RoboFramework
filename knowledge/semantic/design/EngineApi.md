@@ -436,7 +436,7 @@
 
 ### 2.17 모델 관리(읽기만)
 
-모델 관리 화면(M4-T4)이 부르는 세 경로다. 실험 쪽의 [roboframework.experiments.catalog](Experiments.md#57-모델-관리-화면이-읽을-자료)(`list_attempts`, `show_attempt`, `current_models`)가 낸 JSON을 **그대로** 돌려준다(감싸지 않는다). 모양과 숫자를 싣는 법은 그 절이 정한다. 모델이나 매매 설정을 바꾸는 길은 없다(S42, S43).
+모델 관리 화면(M4-T4)이 부르는 경로다. 표의 셋은 아래의 자료이고, 넷째 `GET /v1/models/candidates`는 [2.17.1](#2171-실전-후보의-한눈-보기)이다. 넷이 같은 자식 프로세스와 같은 규칙을 쓴다. 표의 셋은 실험 쪽의 [roboframework.experiments.catalog](Experiments.md#57-모델-관리-화면이-읽을-자료)(`list_attempts`, `show_attempt`, `current_models`)가 낸 JSON을 **그대로** 돌려준다(감싸지 않는다). 모양과 숫자를 싣는 법은 그 절이 정한다. 모델이나 매매 설정을 바꾸는 길은 없다(S42, S43).
 
 | 경로 | 부르는 것 | 응답 |
 | --- | --- | --- |
@@ -449,8 +449,105 @@
   - **끊긴 요청**: 부른 쪽이 연결을 끊으면(0.2초마다 본다) 도는 자식을 바로 끝낸다. 자리를 기다리던 요청은 자식을 띄우지 않는다.
   - **꺼질 때**: API가 `SIGTERM`(또는 `SIGINT`)을 받으면 도는 자식을 모두 바로 끝내고 새 자식을 띄우지 않는다. 그 요청은 503 `shutting_down`으로 끝나고 엔진은 곧 꺼진다([ModelRoutes.stop](../../../src/roboframework/api/models.py#ModelRoutes.stop)을 `python -m roboframework.api`의 신호 처리가 부른다). 남은 요청을 기다리는 시간은 5초까지다. 5초가 넘는 요청은 연결이 끊겨 부른 쪽이 오류(500이나 끊김)를 받지만, 이미 시작한 처리(키 바꾸기, 정지 켜기 따위)는 끝까지 되었을 수 있다. 화면은 다시 켠 뒤 그 상태를 다시 읽어 확인한다.
   - **넘기는 환경 변수**: 자식에게는 `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR`, `PYTHONPATH`, `VIRTUAL_ENV`만 넘긴다. 읽는 곳은 요청에 담겨 가므로 키, 토큰, Supabase 설정 같은 다른 환경 변수는 자식에 없다. API 프로세스는 `roboframework.experiments`를 올리지 않는다. 그래서 그 패키지가 무거운 라이브러리(PyTorch 따위)를 올리게 되어도 API에는 닿지 않는다.
-- 자식은 결과를 표준 출력에 JSON 한 줄(`{"ok": true, "result": ...}` 또는 `{"ok": false, "error": "<종류>", "message": "<까닭>"}`)로 낸다. [run_worker](../../../src/roboframework/api/models_worker.py#run_worker)`(request: dict) -> dict`가 이 일을 하고 [main](../../../src/roboframework/api/models_worker.py#main)`(argv=None) -> int`가 그 진입점이다. 요청은 `{"view": "list"|"show"|"current", "kind", "number", "sources": {...}}`이다.
+- 자식은 결과를 표준 출력에 JSON 한 줄(`{"ok": true, "result": ...}` 또는 `{"ok": false, "error": "<종류>", "message": "<까닭>"}`)로 낸다. [run_worker](../../../src/roboframework/api/models_worker.py#run_worker)`(request: dict) -> dict`가 이 일을 하고 [main](../../../src/roboframework/api/models_worker.py#main)`(argv=None) -> int`가 그 진입점이다. 요청은 `{"view": "list"|"show"|"current"|"candidates", "kind", "number", "sources": {...}}`이다.
 - [ModelRoutes](../../../src/roboframework/api/models.py#ModelRoutes)`(settings, *, timeout=60.0, worker=None)`(`worker`는 자식 프로세스의 명령, 테스트가 바꾸는 자리)가 경로를 달고([ModelRoutes.attach](../../../src/roboframework/api/models.py#ModelRoutes.attach)), [catalog_sources](../../../src/roboframework/api/models.py#catalog_sources)`(settings) -> dict | None`이 위의 읽는 곳을 정한다(기록 폴더가 없으면 `None`).
+
+#### 2.17.1 실전 후보의 한눈 보기
+
+`GET /v1/models/candidates`는 지금의 묶음, 사람이 할 수 있는 일, 세 층의 후보, 남은 자리를 JSON 하나로 준다([EngineEvolution.md 7.6](EngineEvolution.md#76-한눈에-보는-자리)). 명령 `python -m roboframework.experiments catalog candidates`가 내는 것과 같고(부른 시각 `created_at`만 다름) 감싸지 않는다. **칸의 뜻과 값의 목록은 [Experiments.md 5.7.1](Experiments.md#571-후보를-한눈에-보는-자료)이 정한다.** 받는 인자는 없다. 읽기만 하고 아무것도 파일로 남기지 않는다.
+
+**화면이 꼭 지킬 것**
+
+- **`next`가 비었다고 "할 일 없음"으로 보이지 않는다. `unreadable`과 `blocked`를 먼저 본다.** 읽지 못한 쪽에 기대는 일은 `next`에서 빠지고, 읽었지만 지금 할 수 없는 일은 까닭과 함께 `blocked`에 있다. 그래서 `unreadable`이 비지 않았으면 "읽지 못한 자료가 있어 할 일을 모두 알 수 없음"과 그 이름을 함께 보인다. `blocked`가 비지 않았으면 그 일과 까닭을 보인다. "할 일 없음"은 `next`, `blocked`, `unreadable`이 **셋 다** `[]`일 때만이다. 그때도 이 자료가 아는 일이 없다는 뜻이다. 2층의 새 후보를 확인하는 일처럼 처음부터 싣지 않는 일이 있다(Experiments.md 5.7.1의 끝).
+- **`slots`의 칸, 층, 관문의 `status`, `stage`의 `null`은 "모름"이다.** "없음"이나 0, "자리 남음"이 아니다. 다른 칸의 `null`은 칸마다 뜻이 다르다(Experiments.md 5.7.1). `now.live`의 `null`만은 실전을 아직 켜지 않은 것이다. `now.paper`의 `null`은 `unreadable`에 `targets`가 있으면 모름이고, 없으면 목표 파일이 아직 없는 것이다.
+- **줄이 모두 후보는 아니다.** 지금 쓰는 것은 후보가 아니어도 `stage`가 `in_use`(시험 중이면 `trying`)인 줄로 나온다(예 4).
+  - 1층에는 견줄 대상인 시도 33이, 2층에는 확인한 적 없는 처음의 세 전략이 나올 수 있다. 그런 줄은 `next_gate`가 `null`이고 `chosen_count`에 들지 않는다. 그래서 후보의 수는 줄을 세지 말고 `chosen_count`로 보인다. 두 수가 달라도 오류가 아니다.
+  - 확인한 적 없는 2층의 줄은 `candidate_id`가 `null`이다. 화면은 줄의 열쇠로 `candidate_id`를 쓰지 않고 층과 `name`과 `candidate_id`를 함께 쓴다.
+  - 고르기의 값이 없는 줄은 `choosing.value`가 `null`이고 `note`가 까닭이다.
+  - 3층의 줄에만 `in_use_number`(그 후보의 시도 가운데 지금 쓰는 번호)가 있다. 같은 설정을 다시 돌렸으면 `number`와 다르므로, 지금 쓰는 번호로는 이것을 보인다. `null`은 `unreadable`에 `targets`가 있으면 모름이고 없으면 쓰지 않는 것이다.
+- `unreadable`의 `broken_records`와 `unmatched_records`는 `count`개만 모르는 것이라 그 층의 줄은 보인다. 그래도 "할 일 없음"은 아니다. `unmatched_records`(어느 정책의 것인지 모르는 두 구간 시험)가 있으면 새 두 구간 시험을 권하지 않는다.
+- `next`의 `uses`가 `null`이면 확인이나 잠근 시험의 자리를 쓰지 않는 일이다. `record_locked_test`는 이미 끝난 2층의 잠근 시험을 옮기기만 하므로 "잠근 시험을 한 번 더 씀"으로 보이지 않는다.
+- 읽지 못한 쪽이 있어도 **HTTP 200**이다. 오류 코드로는 알 수 없다.
+- 응답에 경로가 없다. `next`의 `commands`에 있는 대문자 자리(`JOURNAL_DIR` 따위)는 사람이 바꿔 넣고, `fill_in`이 그 뜻이다.
+- 확인과 잠근 시험의 크기는 어느 칸에도 없다. `choosing.value`는 고르기의 값이라 부풀어 있으므로 `note`와 함께 보인다. 층의 차례는 받은 대로 두고 화면이 다시 줄을 세우지 않는다. 3층은 강화학습(`candidates`)과 배우지 않는 규칙(`simple_rules`)의 줄이 따로이고 섞지 않는다.
+
+**읽는 곳.** [candidate_sources](../../../src/roboframework/api/models.py#candidate_sources)`(settings) -> dict | None`이 정하고 자식에게 요청으로만 넘긴다. 자식이 [CandidateSources](Experiments.md#571-후보를-한눈에-보는-자료)로 받는다. 시도 기록, 운용 시도 기록, 목표, 홀드아웃 장부, 운용 시도 번호는 2.17과 같은 변수와 기본값이다. 더 읽는 것:
+
+| 자리 | 변수 | 정하지 않으면 |
+| --- | --- | --- |
+| 연구 설정 파일 | `ROBOFRAMEWORK_RESEARCH_SETTINGS`(목표 서비스와 같은 변수) | `settings`가 `not_given` |
+| 1층 확인 장부 | `ROBOFRAMEWORK_CONFIRMATION_DIR`(목표 서비스와 같은 변수) | `prediction_confirmations`가 `not_given` |
+| 2층 확인 장부 | `ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR` | `portfolio_confirmations`가 `not_given` |
+| 두 구간 시험 | 없음. 늘 `<기록 폴더>/../policy_tests` | 폴더가 없으면 시험이 없는 것이다 |
+
+- 정하지 않아도 API는 뜨고 응답은 200이다. 이 세 변수는 이 경로만 쓰므로, 절대 경로가 아니어도 API는 뜨고 이 경로만 503 `not_configured`다(글은 변수의 이름만). 긴급 정지를 거는 API가 이 때문에 꺼지면 안 된다.
+- 2.17의 다른 경로와 달리 기록 폴더가 없는 자리여도 500이 아니라 200이고 `journal`이 `missing`이다. `ROBOFRAMEWORK_JOURNAL_DIR` 자체가 없으면 다른 기본 폴더도 정할 수 없어 503이다.
+- **벽**: `roboframework.agents`는 이 자료를 부르지 않고, 에이전트의 자식에게 두 장부의 자리를 넘기지 않는다([EngineEvolution.md 7.5](EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽)).
+- **판**: 경로를 더하기만 했고 있던 응답은 바뀌지 않았으므로 2.1의 `api_version`은 1 그대로다. 이 경로가 없는 옛 엔진은 404 `not_found`로 답한다. 화면은 이것을 "엔진이 낡음"으로 보이고 다른 모델 화면은 그대로 둔다.
+
+**예 1: 아직 아무것도 없음.** 관문 1을 지난 후보도 확인도 없다. 운용 시도 번호를 정하지 않아 `unreadable`에 하나가 있으므로 `next`가 비었어도 "할 일 없음"이 아니다. `unmeasured_count`는 고르기의 값이 없는 성공한 시도의 수다.
+
+```json
+{"created_at": "2026-12-28T03:00:00+00:00",
+ "quarter": "2026Q4",
+ "now": {"paper": null, "live": null},
+ "next": [],
+ "layers": {
+  "prediction": {"candidates": [], "chosen_count": 0, "unmeasured_count": 32, "broken_count": 0},
+  "portfolio": {"candidates": [], "chosen_count": 0, "unmeasured_count": null, "broken_count": 0},
+  "policy": {"candidates": [], "chosen_count": 0, "unmeasured_count": 0, "broken_count": 0, "simple_rules": []}},
+ "slots": {
+  "prediction_confirmations": {"used": 0, "quarter_used": 0, "quarter_left": 3, "quarter_limit": 3, "total_left": 10, "total_limit": 10, "chance_any_luck_passed": [0.0, 0.0], "chance_up_to_gate": 2},
+  "portfolio_confirmations": {"used": 0, "quarter_used": 0, "quarter_left": 3, "quarter_limit": 3, "total_left": 10, "total_limit": 10, "chance_any_luck_passed": [0.0, 0.0], "chance_up_to_gate": 5},
+  "locked_tests": {"used": 0, "quarter_used": 0, "quarter_left": 3, "quarter_limit": 3}},
+ "blocked": [],
+ "unreadable": [{"name": "allocation_trial", "why": "not_given", "count": null}]}
+```
+
+**예 2: 후보가 확인을 지남.** 시도 34가 확인을 지나 잠근 시험을 기다린다. `now`, `blocked`, `unreadable`, `layers`의 두 층은 예 1과 같고 `slots`는 확인 하나를 쓴 것만 다르다(줄임).
+
+```json
+{"created_at": "2026-12-28T03:00:00+00:00",
+ "next": [{"layer": "prediction", "action": "locked_test", "name": "attempt 34", "commands": ["python -m roboframework.experiments holdout-prediction MODEL_34 --incumbent MODEL_33 --settings SETTINGS_FILE --data-dir DATA_DIR --journal-dir JOURNAL_DIR --confirmation-dir LAYER1_CONFIRMATION_DIR --portfolio-confirmation-dir LAYER2_CONFIRMATION_DIR --holdout-dir HOLDOUT_DIR --new-ledger"], "fill_in": {"SETTINGS_FILE": "the research settings file", "DATA_DIR": "the market data folder", "JOURNAL_DIR": "the attempt journal folder", "LAYER1_CONFIRMATION_DIR": "the layer 1 confirmation folder", "LAYER2_CONFIRMATION_DIR": "the layer 2 confirmation folder", "HOLDOUT_DIR": "the holdout ledger folder of all layers", "MODEL_33": "the saved model folder of attempt 33; skip its save-model when the folder is already made", "MODEL_34": "the saved model folder of attempt 34; skip its save-model when the folder is already made"}, "guide": null, "uses": "locked_tests"}],
+ "layers": {
+  "prediction": {"candidates": [{"name": "attempt 34", "candidate_id": "9e9a15d4ad3ecc9125f4c95649672e2815fdf24ee965073a424c82918d88c2a0", "number": 34, "proposed_by": "agent.model", "stage": "confirmed", "gates": [{"name": "choosing", "status": "passed", "failed_conditions": []}, {"name": "confirmation", "status": "passed", "failed_conditions": []}, {"name": "stress", "status": "passed", "failed_conditions": []}, {"name": "locked_test", "status": "not_yet", "failed_conditions": []}, {"name": "cost", "status": "not_yet", "failed_conditions": []}], "next_gate": "locked_test", "replacement": null, "choosing": {"value": {"m": 1.31, "sharpe": 0.8}, "period": {"what": "the last trading days of the open period", "first_day": "2022-06-01", "last_day": "2024-07-08", "day_count": 504}, "trial_count": 34, "note": "the value of selected candidates, so it is inflated"}}], "chosen_count": 1, "unmeasured_count": 32, "broken_count": 0}},
+ "slots": {
+  "prediction_confirmations": {"used": 1, "quarter_used": 1, "quarter_left": 2, "quarter_limit": 3, "total_left": 9, "total_limit": 10, "chance_any_luck_passed": [0.021, 0.029], "chance_up_to_gate": 2}}}
+```
+
+**예 3: 장부를 읽지 못함.** 예 2에서 1층 확인 장부의 파일 하나가 깨졌다. 1층과 그 확인의 자리가 `null`이 되고, 잠근 시험을 하라던 일이 `next`에서 사라졌다. 할 일이 없어진 것이 아니라 모르게 된 것이다.
+
+```json
+{"created_at": "2026-12-28T03:00:00+00:00",
+ "quarter": "2026Q4",
+ "now": {"paper": null, "live": null},
+ "next": [],
+ "layers": {
+  "prediction": null,
+  "portfolio": {"candidates": [], "chosen_count": 0, "unmeasured_count": null, "broken_count": 0},
+  "policy": {"candidates": [], "chosen_count": 0, "unmeasured_count": 0, "broken_count": 0, "simple_rules": []}},
+ "slots": {
+  "prediction_confirmations": null,
+  "portfolio_confirmations": {"used": 0, "quarter_used": 0, "quarter_left": 3, "quarter_limit": 3, "total_left": 10, "total_limit": 10, "chance_any_luck_passed": [0.0, 0.0], "chance_up_to_gate": 5},
+  "locked_tests": {"used": 0, "quarter_used": 0, "quarter_left": 3, "quarter_limit": 3}},
+ "blocked": [],
+ "unreadable": [{"name": "prediction_confirmations", "why": "broken", "count": null}, {"name": "allocation_trial", "why": "not_given", "count": null}]}
+```
+
+**예 4: 지금 쓰는 묶음이 있음.** 시도 33과 처음의 세 전략, 같은 몫의 운용 시도 1로 매매하고 후보는 없다. `now`와 `layers`만 적었다. 줄이 있어도 1층과 2층의 `chosen_count`는 0이다.
+
+```json
+{"now": {"paper": {"targets_day": "2026-12-28", "since": "2026-12-28", "prediction": {"number": 33, "experiment_id": "26b49cc05115efe83cb4f34b9ba8221a84fb43697afd32b723cc42d82802e6a5", "is_full_history": false}, "portfolios": [{"name": "size", "strategy": "low_volatility", "status": "initial"}, {"name": "top", "strategy": "cost_aware_top_equal", "status": "initial"}, {"name": "wide", "strategy": "market_wide", "status": "initial"}], "policy": {"trial": 1, "rule": "equal_weight"}, "unqualified": [{"layer": "prediction", "name": "attempt 33", "reason": "not_accepted"}, {"layer": "prediction", "name": "attempt 33", "reason": "not_full_history"}]}, "live": null},
+ "layers": {
+  "prediction": {"candidates": [
+   {"name": "attempt 33", "candidate_id": "26b49cc05115efe83cb4f34b9ba8221a84fb43697afd32b723cc42d82802e6a5", "number": 33, "proposed_by": "agent.model", "stage": "in_use", "gates": [{"name": "choosing", "status": "not_yet", "failed_conditions": ["not_measured"]}, {"name": "confirmation", "status": "not_yet", "failed_conditions": []}, {"name": "stress", "status": "not_yet", "failed_conditions": []}, {"name": "locked_test", "status": "not_yet", "failed_conditions": []}, {"name": "cost", "status": "not_yet", "failed_conditions": []}], "next_gate": null, "replacement": null, "choosing": {"value": null, "period": null, "trial_count": 33, "note": "not measured: the attempt has no saved values of the first gate"}}], "chosen_count": 0, "unmeasured_count": 32, "broken_count": 0},
+  "portfolio": {"candidates": [
+   {"name": "size", "candidate_id": null, "number": null, "proposed_by": null, "stage": "in_use", "gates": [{"name": "choosing", "status": "not_yet", "failed_conditions": ["not_measured"]}, {"name": "confirmation", "status": "not_yet", "failed_conditions": []}, {"name": "stress", "status": "not_yet", "failed_conditions": []}, {"name": "locked_test", "status": "not_yet", "failed_conditions": []}, {"name": "cost", "status": "not_yet", "failed_conditions": []}, {"name": "trial", "status": "not_yet", "failed_conditions": []}], "next_gate": null, "choosing": {"value": null, "period": null, "trial_count": null, "note": "not measured: this strategy has no confirmation record"}},
+   {"name": "top", "candidate_id": null, "number": null, "proposed_by": null, "stage": "in_use", "gates": [{"name": "choosing", "status": "not_yet", "failed_conditions": ["not_measured"]}, {"name": "confirmation", "status": "not_yet", "failed_conditions": []}, {"name": "stress", "status": "not_yet", "failed_conditions": []}, {"name": "locked_test", "status": "not_yet", "failed_conditions": []}, {"name": "cost", "status": "not_yet", "failed_conditions": []}, {"name": "trial", "status": "not_yet", "failed_conditions": []}], "next_gate": null, "choosing": {"value": null, "period": null, "trial_count": null, "note": "not measured: this strategy has no confirmation record"}},
+   {"name": "wide", "candidate_id": null, "number": null, "proposed_by": null, "stage": "in_use", "gates": [{"name": "choosing", "status": "not_yet", "failed_conditions": ["not_measured"]}, {"name": "confirmation", "status": "not_yet", "failed_conditions": []}, {"name": "stress", "status": "not_yet", "failed_conditions": []}, {"name": "locked_test", "status": "not_yet", "failed_conditions": []}, {"name": "cost", "status": "not_yet", "failed_conditions": []}, {"name": "trial", "status": "not_yet", "failed_conditions": []}], "next_gate": null, "choosing": {"value": null, "period": null, "trial_count": null, "note": "not measured: this strategy has no confirmation record"}}], "chosen_count": 0, "unmeasured_count": null, "broken_count": 0},
+  "policy": {"candidates": [], "chosen_count": 0, "unmeasured_count": 0, "broken_count": 0, "simple_rules": [
+   {"name": "allocation attempt 1", "candidate_id": "6a1bc6ef1c3b4cc919ee53183ff4467bf5f215922dfe1e4c00930ca6cf11a19a", "number": 1, "proposed_by": "user", "stage": "in_use", "gates": [{"name": "choosing", "status": "passed", "failed_conditions": []}, {"name": "two_period_test", "status": "not_needed", "failed_conditions": []}], "next_gate": null, "in_use_number": 1, "choosing": {"value": {"cash_t": 2.0, "index_t": null, "reward": {"mean": 0.0004, "error": 0.0002, "deflated": 0.0004, "unit": "utility", "per": "day", "start": "2023-01-02", "end": "2024-07-08"}, "net_return": {"mean": 0.0004, "error": 0.0002, "deflated": 0.0004, "unit": "return", "per": "day", "start": "2023-01-02", "end": "2024-07-08", "after_costs": true, "benchmark": {"name": "risk_free", "already_subtracted": true}}}, "period": {"what": "the test periods of the allocation attempt", "first_day": "2023-01-02", "last_day": "2024-07-08", "day_count": 300}, "trial_count": 1, "note": "the value of selected candidates, so it is inflated"}}]}}}
+```
 
 ### 2.18 모델 관리 오류
 
@@ -460,11 +557,11 @@
 | 404 | `attempt_not_found` | 그 기록에 없는 번호(번호 폴더가 없음). 있는 시도의 내용이 틀려 난 오류는 이것이 아니라 `models_unreadable`이다 |
 | 500 | `models_unreadable` | 기록 폴더를 읽지 못함(없는 폴더, 폴더가 아님, 권한), 있는 시도를 읽다 난 오류. `kind=allocation`이면 `ROBOFRAMEWORK_ALLOCATION_DIR`로 정한 운용 폴더가 없을 때도 이것이다. 정하지 않았고 기본 운용 폴더(예측 기록 폴더 옆의 `allocations`)가 없으면 오류가 아니라 빈 목록이다(상세는 404 `attempt_not_found`). 글은 예외의 종류와 까닭만 |
 | 500 | `models_failed` | 자식 프로세스가 결과를 내지 못하고 끝남(글은 종료 코드만) |
-| 503 | `not_configured` | `ROBOFRAMEWORK_JOURNAL_DIR`이 없음, `ROBOFRAMEWORK_ALLOCATION_TRIAL`이 양의 정수가 아님 |
+| 503 | `not_configured` | `ROBOFRAMEWORK_JOURNAL_DIR`이 없음, `ROBOFRAMEWORK_ALLOCATION_TRIAL`이 양의 정수가 아님. 2.17.1만: 그 절의 세 변수가 절대 경로가 아님 |
 | 503 | `shutting_down` | API가 꺼지는 중이라 자식을 끝냄 |
 | 504 | `models_timeout` | 60초 안에 끝나지 않음 |
 
-깨진 시도 폴더는 오류가 아니다. 목록은 `broken` 항목과 `broken_count`로, 상세는 `broken` 항목으로 답한다(Experiments.md 5.7).
+2.17.1은 읽지 못한 자리를 오류로 답하지 않고 응답의 `unreadable`에 적는다. 깨진 시도 폴더는 오류가 아니다. 목록은 `broken` 항목과 `broken_count`로, 상세는 `broken` 항목으로 답한다(Experiments.md 5.7).
 
 ### 2.19 GET /v1/auto-trading
 
@@ -834,6 +931,7 @@ uv run --extra api --env-file .env python -m roboframework.api [--port 8731] [--
 | `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE` | 없으면 XDG 기본 경로 | 키 보관소와 열쇠 파일([키 보관 설계 3.1](EngineSecrets.md#31-경로)). 2.13~2.15가 쓴다. |
 | `ROBOFRAMEWORK_JOURNAL_DIR` | 없으면 2.17이 `not_configured` | 예측 시도 기록 폴더([실험 설계 5.7](Experiments.md#57-모델-관리-화면이-읽을-자료)) |
 | `ROBOFRAMEWORK_ALLOCATION_DIR`, `ROBOFRAMEWORK_HOLDOUT_DIR`, `ROBOFRAMEWORK_ALLOCATION_TRIAL` | 없으면 2.17의 기본값 | 운용 시도 기록 폴더, 홀드아웃 장부 폴더, 매매 서비스에 설정한 운용 시도 번호 |
+| `ROBOFRAMEWORK_RESEARCH_SETTINGS`, `ROBOFRAMEWORK_CONFIRMATION_DIR`, `ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR` | 없으면 2.17.1의 그 칸이 모름(`null`) | 연구 설정 파일, 1층과 2층의 확인 장부 폴더. 2.17.1만 읽는다 |
 | `ROBOFRAMEWORK_AGENTS_DIR` | 없으면 2.26이 `not_configured` | 에이전트 폴더(EngineAgents.md 2.3) |
 | `ROBOFRAMEWORK_SUPABASE_SESSION` | 없으면 계좌 폴더의 `supabase_session.json` | 세션 파일(매매 서비스와 같은 규칙, [AccountPaths.session_file](EngineTrading.md#8-계좌-폴더)) |
 
@@ -891,7 +989,7 @@ src/roboframework/api/
 | --- | --- |
 | [api/test_app](../../../tests/unit/roboframework/api/test_app.py) | [2. 응답 예시](#2-응답-예시)·[3. 공통 규칙](#3-공통-규칙): 경로마다 정상·빈 자료·깨진 자료의 응답, 토큰 없음과 틀림, 응답에 토큰·키·계좌번호가 없음, 기간 인자 오류, 정지가 실제로 정지 파일을 만들고 두 번 눌러도 됨, 설정이 없을 때의 정지 실패, 회차가 기록을 잠그고 쓰는 중에도 읽고 끊긴 마지막 줄을 뺌, 모양이 틀린 줄이면 account·orders·history가 broken, 한글 중간에서 끊긴 마지막 줄, 형식·범위 밖 날짜의 400, 로컬이 아닌 Host의 거부, 종목 마스터의 이름과 없을 때 null과 날이 바뀌면 다시 읽음 |
 | [api/test_auth](../../../tests/unit/roboframework/api/test_auth.py) | [2.8~2.12 로그인](#28-get-v1authsession): 가짜 Supabase Auth로 로그인 상태, 가입(바로 로그인, 확인 메일), 로그인 성공, 틀린 비밀번호, 이미 있는 이메일, 연결 안 됨, 설정 없음, 다른 회원으로 로그인과 가입(세션 그대로), 로그아웃(회원 파일 그대로), 로그와 응답과 오류에 비밀번호·토큰·이메일 원문이 없음 |
-| [api/test_models](../../../tests/unit/roboframework/api/test_models.py) | [2.17 모델 관리](#217-모델-관리읽기만): 목록(예측, 운용), 상세, 지금 쓰는 모델, 없는 번호, 깨진 기록, 설정 없음과 틀린 운용 시도 번호, 틀린 `kind`·번호, 시간 넘김, 느린 자식이 도는 동안 긴급 정지가 바로 답함, API 프로세스가 `roboframework.experiments`와 PyTorch를 올리지 않음 |
+| [api/test_models](../../../tests/unit/roboframework/api/test_models.py) | [2.17 모델 관리](#217-모델-관리읽기만): 목록(예측, 운용), 상세, 지금 쓰는 모델, 없는 번호, 깨진 기록, 설정 없음과 틀린 운용 시도 번호, 틀린 `kind`·번호, 시간 넘김, 느린 자식이 도는 동안 긴급 정지가 바로 답함, API 프로세스가 `roboframework.experiments`와 PyTorch를 올리지 않음. [2.17.1](#2171-실전-후보의-한눈-보기): 명령의 함수와 같은 JSON, 확인과 잠근 시험의 크기와 경로가 응답·오류·로그에 없음(세 층, `blocked`, `simple_rules`, `record_locked_test`, `unmatched_records`를 채워서), 지금 쓰는 것의 줄과 `in_use_number`, 문서의 예 넷이 진짜 응답과 같음, 정하지 않은 자리·없는 자리·깨진 장부, 틀린 변수에도 API가 뜸 |
 | [api/test_keys](../../../tests/unit/roboframework/api/test_keys.py) | [2.13~2.16 키](#213-get-v1keys): 목록과 쓰임·모의·실전, 넣기·바꾸기·지우기, 보관소와 열쇠 파일 권한 600, 바꾼 때와 명령줄로 바꾼 뒤의 모름, 모르는 이름 거부, 틀린 값(제어 문자, 짝 없는 서로게이트, 너무 깊은 JSON, 아주 긴 숫자), 도는 회차와 죽은 회차의 구분, 깨진 보관소와 맞지 않는 열쇠, 매매 중과 받아들인 계좌의 거부, 값이 응답·오류·로그에 없음 |
 | [api/test_auto_trading](../../../tests/unit/roboframework/api/test_auto_trading.py) | [2.19~2.20 자동 투자 스위치](#219-get-v1auto-trading): 파일 없음의 켜짐, 망가진 파일의 꺼짐과 까닭, 끄고 켜기와 바꾼 곳 `app`, 같은 상태의 200과 그대로인 `changed_at`, 켜도 긴급 정지가 남음, 실계좌에서 켜기의 409, 토큰 없음의 401(파일 그대로), 틀린 본문의 400, 쓰지 못함의 500, 계좌 폴더 없음의 503 |
 | [api/test_docker_cleanup](../../../tests/unit/roboframework/api/test_docker_cleanup.py) | [2.21~2.25 Docker 정리](#221-get-v1docker-cleanup): 상태(기본값, 깨진 설정, 기록), docker가 없을 때의 상태와 미리 보기 503, 설정 바꾸기(모르는 키·틀린 값 400과 그대로인 파일, 켜기, 예약 실패면 꺼진 채 502, 깨진 설정의 끄기, 일부만 바꾸기 409), 지금 정리하기(202, 겹치면 409, 꺼져 있으면 409, 도는 동안 다른 경로가 바로 답함, 넘기는 환경 변수), 토큰. 도구는 가짜 명령이고 진짜 docker·systemctl과 진짜 설정 폴더를 쓰지 않는다 |

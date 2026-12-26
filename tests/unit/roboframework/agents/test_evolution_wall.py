@@ -4,10 +4,14 @@
 @doc: knowledge/semantic/design/EngineEvolution.md#33-프로세스의-벽과-시험
 """
 
+import ast
 import datetime as dt
 import itertools
 import json
 import os
+import re
+import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -473,6 +477,158 @@ def test_a_formula_used_by_the_random_arm_does_not_come_back_when_confirmed(tmp_
             (world.ledger / f"{experiment_id}.json").write_text("{}")
         assert experiment_id in world.round(NIGHT)["checks"]["open_ids"]  # 같은 실험을 다시 낼 수 없는 것도 그대로다
         assert json.loads(view_text(world.round(NIGHT)))["tools"] == []
+
+
+# 후보의 한눈 보기로 가는 이름: 만드는 모듈, 그것을 부르는 명령과 자식.
+_OVERVIEW = {"candidates", "catalog", "cli", "__main__", "models_worker", "show_candidates", "CandidateSources"}
+_OVERVIEW_TEXT = re.compile(
+    r"models_worker|show_candidates|CandidateSources|\bcatalog\b.*\bcandidates\b|^\s*catalog\s*$|models/candidates"
+    r"|\bexperiments[./](candidates|catalog|cli)\b|\bcandidates\.py\b|^\.+([\w.]*\.)?(candidates|catalog|cli)$"
+)
+# 이름을 글자로 받아 모듈이나 속성을 꺼내는 함수.
+_BY_NAME = {"getattr", "attrgetter", "import_module", "__import__", "find_spec", "resolve_name", "run_module"}
+
+
+def _called(node: ast.expr) -> str:
+    return node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else ""
+
+
+def _reaches_overview(code: str, module: str) -> list[str]:
+    """그 모듈의 코드에서 한눈 보기로 가는 곳. 상대 가져오기는 절대 이름으로 풀어 본다. 이어 붙여 숨긴 글자는 보지 않는다."""
+    tree = ast.parse(code)
+    notes = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}  # 설명 글
+    found = []
+
+    def is_overview(name: str) -> bool:
+        parts = name.split(".")
+        if parts[:2] == ["roboframework", "api"]:
+            return True
+        return parts[:2] == ["roboframework", "experiments"] and bool({*parts[2:]} & (_OVERVIEW | {"*"}))
+
+    for node in ast.walk(tree):
+        hit = False
+        if isinstance(node, ast.Import):
+            hit = any(is_overview(alias.name) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = module.split(".")[:-node.level] if node.level else []
+            source = ".".join([*base, *([node.module] if node.module else [])])
+            hit = any(is_overview(f"{source}.{alias.name}") for alias in node.names)
+        elif isinstance(node, ast.Attribute):
+            hit = node.attr in _OVERVIEW - {"__main__"}
+        elif isinstance(node, ast.Call) and _called(node.func) in _BY_NAME:
+            hit = any(isinstance(part, ast.Constant) and isinstance(part.value, str) and {*part.value.split(".")} & _OVERVIEW
+                      for value in (*node.args, *(item.value for item in node.keywords)) for part in ast.walk(value))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in notes:
+            hit = _OVERVIEW_TEXT.search(node.value) is not None
+        if hit:
+            found.append(f"{module}:{node.lineno}: {ast.unparse(node)[:120]}")
+    return found
+
+
+@pytest.mark.parametrize("code", [
+    "from roboframework.experiments.candidates import show_candidates",
+    "from roboframework.experiments import candidates as c",
+    "from roboframework.experiments import *",
+    "import roboframework.experiments.candidates",
+    "from roboframework.experiments.catalog import list_attempts",
+    "from roboframework.experiments.cli import main",
+    "from roboframework.api import models_worker",
+    "from roboframework import api",
+    "from ..experiments.candidates import show_candidates as s",
+    "from ..experiments import candidates",
+    "from ..api.models_worker import run_worker",
+    "from .. import api",
+    "import roboframework.experiments as e\ne.candidates.show_candidates",
+    "from roboframework import experiments\nx = experiments.candidates",
+    "from .. import experiments\nx = getattr(experiments, 'candidates')",
+    "import operator\nx = operator.attrgetter('candidates')",
+    "import importlib\nimportlib.import_module('roboframework.experiments.candidates')",
+    "import importlib\nimportlib.import_module('.candidates', 'roboframework.experiments')",
+    "import importlib\nimportlib.import_module('..experiments.candidates', __package__)",
+    "from importlib import import_module as load\nload('.candidates', package='roboframework.experiments')",
+    "__import__('roboframework.experiments', fromlist=['candidates'])",
+    "argv = [python, '-m', 'roboframework.experiments', 'catalog', 'candidates']",
+    "command = 'python -m roboframework.experiments catalog  candidates --journal-dir x'",
+    "command = f'python -m roboframework.experiments catalog candidates --journal-dir {x}'",
+    "command = 'python -m roboframework.experiments catalog --journal-dir x candidates'",
+    "argv = [python, '-m', 'roboframework.api.models_worker', request]",
+    "url = f'{base}/v1/models/candidates'",
+    "file = 'src/roboframework/experiments/candidates.py'",
+])
+def test_the_wall_check_sees_every_way_to_the_overview(code: str) -> None:
+    """벽을 보는 검사가 한눈 보기를 부르는 길마다(가져오기, 상대 이름, 속성, 글자로 된 이름, 명령, 자식, 주소) 걸리는지 본다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽
+    """
+    assert _reaches_overview(code, "roboframework.agents.weekly")
+
+
+@pytest.mark.parametrize("code", [
+    "from roboframework.experiments.journal import quarter_at", "from .cli import main", "from . import cli",
+    "from roboframework.agents.cli import main", "view = {'candidates': 3}", "getattr(error, 'kind', None)",
+    "'부르지 않는다: catalog candidates'", "argv = [python, '-m', 'roboframework.experiments', 'allocate']",
+])
+def test_the_wall_check_lets_ordinary_code_pass(code: str) -> None:
+    """에이전트 자신의 모듈과 다른 실험 모듈, 설명 글은 걸리지 않는다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽
+    """
+    assert _reaches_overview(code, "roboframework.agents.weekly") == []
+
+
+def test_agents_never_reach_the_candidates_overview() -> None:
+    """에이전트 패키지는 후보의 한눈 보기를 부르지 않는다: 그 모듈, 명령(`catalog`), API의 자식을 가져오거나 이름으로 부르는 곳이
+    없고, 늦게 가져오는 실험 모듈까지 모두 올려도 그 모듈이 올라오지 않는다. 자식 가운데 누구에게도 장부의 자리를 넘기지 않는다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽
+    """
+    import roboframework.agents
+    from roboframework.agents.env import AGENT_ENV, BASE_ENV, FORBIDDEN_ENV
+
+    late: set[str] = set()
+    names = []
+    folder = Path(roboframework.agents.__file__).parent
+    for file in sorted(folder.rglob("*.py")):
+        # __init__은 .__init__을 붙인 채로 두어야 상대 이름의 단계가 맞는다.
+        module = ".".join(("roboframework.agents", *file.relative_to(folder).with_suffix("").parts))
+        code = file.read_text(encoding="utf-8")
+        assert _reaches_overview(code, module) == []
+        # 2층 장부의 자리를 아는 곳은 금지 목록뿐이다.
+        assert "PORTFOLIO_CONFIRMATION_DIR" not in code or file.name == "env.py", module
+        late |= {ast.unparse(node) for node in ast.walk(ast.parse(code))
+                 if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("roboframework.experiments")}
+        if file.stem not in ("__init__", "__main__"):
+            names.append(module)
+    assert late  # 늦게 가져오는 실험 모듈이 있다
+    code = "\n".join(["import sys", *(f"import {name}" for name in names), *sorted(late),
+                      "print('roboframework.experiments.candidates' in sys.modules)"])
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "False"
+    passed = {name for names in AGENT_ENV.values() for name in names} | set(BASE_ENV)
+    assert not {name for name in passed if "CONFIRMATION" in name or "HOLDOUT" in name}
+    assert {"ROBOFRAMEWORK_CONFIRMATION_DIR", "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR", "ROBOFRAMEWORK_HOLDOUT_DIR"} <= {
+        *FORBIDDEN_ENV}
+
+
+def test_a_replaced_model_and_its_trials_never_reach_the_agent(tmp_path: Path) -> None:
+    """1층을 바꾼 뒤의 번호(목표 파일, 매매의 변수), 두 구간 시험과 잠근 시험의 기록이 있으나 없으나 보내는 글과 회차의 결과가 같다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#75-여럿-가운데-고르는-치우침과-벽
+    """
+    world = World(tmp_path)
+    _plain(world)
+    before = view_text(world.round(NIGHT))
+    kept = _checks(world.round(NIGHT), world.tops)
+    research = world.journal.parent
+    for name, document in {
+        "targets/2027-01-04.json": {"day": "2027-01-04", "attempt": 3, "allocation": {"trial": 5}, "m": SENTINEL},
+        "policy_tests/abc/policy_test.json": {"id": "abc", "passed": True, "m": SENTINEL},
+        "holdout/abc.json": {"experiment_id": world.tops[0], "passed": True, "metrics": {"m": SENTINEL}},
+    }.items():
+        (research / name).parent.mkdir(parents=True, exist_ok=True)
+        (research / name).write_text(json.dumps(document))
+    view = world.round(NIGHT)
+    assert view_text(view) == before and _checks(view, world.tops) == kept
 
 
 def test_the_scoreboard_never_reaches_the_agent(tmp_path: Path) -> None:

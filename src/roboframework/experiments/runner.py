@@ -64,6 +64,7 @@ from .allocation import (
     AllocationTrial,
     add_fill_spread,
     line_document,
+    measure_index_excess,
     summarize_allocation,
 )
 from .combination import load_members
@@ -1041,6 +1042,9 @@ def _run_allocation_setting(
         fills,
         [result.lines for result in results],
         block_days=chosen.rebalance_days,
+    )
+    summary["allocation"]["index_excess"] = measure_index_excess(  # type: ignore[index]
+        [result.lines for result in results], open_data, block_days=chosen.rebalance_days
     )
     if chosen.trial is not None and chosen.exploration is not None:
         # 뺀 쪽은 들어오기 바로 앞의 설정 그대로 같은 첫 체결 씨앗으로 굴린다.
