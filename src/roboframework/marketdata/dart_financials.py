@@ -4,10 +4,13 @@
 """
 
 import enum
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+
+_LOG = logging.getLogger(__name__)
 
 # 한 번에 물을 수 있는 회사 수와 정보를 주는 첫 사업연도(공식 가이드).
 # @doc: knowledge/semantic/design/Connectors.md#66-dart-분기-재무
@@ -116,13 +119,28 @@ def parse_accounts(
     rows: object, corp_codes: Sequence[str], business_year: int, report: DartReport
 ) -> tuple[DartAccount, ...]:
     """응답의 list를 엄격히 읽는다. 틀리면 ValueError(부르는 쪽이 MALFORMED로 바꾼다).
+    물은 해가 아닌 줄이 있는 (회사, 접수번호)는 어느 해의 값인지 믿을 수 없어 통째로 버리고 경고한다.
 
     @doc: knowledge/semantic/design/Connectors.md#66-dart-분기-재무
     """
     if not isinstance(rows, list):
         raise ValueError("list must be an array")
     asked = frozenset(corp_codes)
-    return tuple(_account(row, asked, business_year, report) for row in rows)
+    accounts = tuple(_account(row, asked, report) for row in rows)
+    years: dict[tuple[str, str], set[int]] = {}
+    for account in accounts:
+        years.setdefault((account.corp_code, account.receipt_no), set()).add(account.business_year)
+    mixed = {key: found for key, found in years.items() if found != {business_year}}
+    for (corp_code, receipt_no), found in mixed.items():
+        _LOG.warning(
+            "dropped fnlttMultiAcnt rows of another year: asked=%d report=%s corp=%s receipt=%s returned=%s",
+            business_year,
+            report.value,
+            corp_code,
+            receipt_no,
+            ",".join(map(str, sorted(found))),
+        )
+    return tuple(account for account in accounts if (account.corp_code, account.receipt_no) not in mixed)
 
 
 def parse_amount(text: str) -> int | None:
@@ -151,7 +169,7 @@ def _field(row: Mapping[str, object], name: str, *, required: bool) -> str | Non
     return value
 
 
-def _account(row: object, asked: frozenset[str], business_year: int, report: DartReport) -> DartAccount:
+def _account(row: object, asked: frozenset[str], report: DartReport) -> DartAccount:
     if not isinstance(row, dict):
         raise ValueError(f"row must be an object, got {type(row).__name__}")
 
@@ -181,8 +199,8 @@ def _account(row: object, asked: frozenset[str], business_year: int, report: Dar
     except ValueError:
         raise ValueError(f"rcept_no does not start with a date: {receipt_no!r}") from None
     year = need("bsns_year").strip()
-    if _YEAR.fullmatch(year) is None or int(year) != business_year:
-        raise ValueError(f"bsns_year {year!r} is not the asked {business_year}")
+    if _YEAR.fullmatch(year) is None:
+        raise ValueError(f"bsns_year is not 4 digits: {year!r}")
     if need("reprt_code").strip() != report.value:
         raise ValueError(f"reprt_code is not the asked {report.value}")
     try:
@@ -198,7 +216,7 @@ def _account(row: object, asked: frozenset[str], business_year: int, report: Dar
         stock_code=stock or None,
         receipt_no=receipt_no,
         receipt_no_date=receipt_no_date,
-        business_year=business_year,
+        business_year=int(year),
         report=report,
         basis=basis,
         statement=statement,

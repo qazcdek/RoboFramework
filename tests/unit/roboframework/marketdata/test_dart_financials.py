@@ -206,7 +206,10 @@ def test_unknown_amount_forms_fail(text: str) -> None:
     "changes",
     [
         {"corp_code": OTHER},
-        {"bsns_year": "2017"},
+        {"bsns_year": "18"},
+        {"bsns_year": ""},
+        {"bsns_year": "2017", "thstrm_amount": "1.5"},
+        {"bsns_year": "2017", "corp_code": OTHER},
         {"reprt_code": "11013"},
         {"fs_div": "XFS"},
         {"sj_div": "CF"},
@@ -229,6 +232,37 @@ def test_bad_rows_are_malformed(changes: dict[str, object]) -> None:
         source.get_multi_accounts([SAMSUNG], 2018, DartReport.HALF)
     assert caught.value.kind is FailureKind.MALFORMED
     assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+def test_rows_of_another_year_drop_only_that_receipt(caplog: pytest.LogCaptureFixture) -> None:
+    """물은 해가 아닌 줄이 있는 (회사, 접수번호)만 통째로 버리고 경고한다. 다른 줄은 차례대로 남는다.
+
+    @doc: knowledge/semantic/design/Connectors.md#66-dart-분기-재무
+    """
+    mixed = "20260324000091"
+    rows = [
+        _row(corp_code=OTHER, rcept_no=mixed, bsns_year="2018"),
+        _row(account_nm="유동자산"),
+        _row(corp_code=OTHER, rcept_no=mixed, bsns_year="2019"),
+        _row(corp_code=OTHER, rcept_no="20180813000999", account_nm="부채총계"),
+        _row(account_nm="자본총계"),
+    ]
+    caplog.set_level(logging.WARNING)
+    source, _ = _source(_answer(rows), _answer([rows[2]]))
+    accounts = source.get_multi_accounts([SAMSUNG, OTHER], 2018, DartReport.HALF)
+    assert [(item.corp_code, item.account_name) for item in accounts] == [
+        (SAMSUNG, "유동자산"),
+        (OTHER, "부채총계"),
+        (SAMSUNG, "자본총계"),
+    ]
+    assert {item.business_year for item in accounts} == {2018}
+    (record,) = caplog.records
+    for part in ("asked=2018", "report=11012", f"corp={OTHER}", f"receipt={mixed}", "returned=2018,2019"):
+        assert part in record.getMessage()
+    assert KEY not in caplog.text
+    # 온 줄이 모두 다른 해면 빈 결과다.
+    assert source.get_multi_accounts([OTHER], 2018, DartReport.HALF) == ()
+    assert len(caplog.records) == 2
 
 
 @pytest.mark.parametrize("name", ["corp_code", "stock_code", "rcept_no", "account_nm", "thstrm_amount", "currency"])
