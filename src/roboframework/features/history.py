@@ -146,6 +146,16 @@ class StockHistory:
             )
         return self._track.formula_value(formula, self._position)
 
+    def external_value(self, name: str) -> float | None:
+        """그날의 바깥 입력(Features.md 11.8, 12.8) 값. 빈값은 None이고, 자료에 그 열이 없으면 ValueError.
+
+        채우는 쪽이 이미 그날 알던 값으로 맞춰 넘기므로 앞뒤 날을 보지 않는다.
+        """
+        values = self._track.aligned.external.get(name)
+        if values is None:
+            raise ValueError(f"the data has no column {name}; fill it before using this feature")
+        return values[self._position]
+
     def evaluate_path(self, formula: Formula, days: int) -> FloatSequence | None:
         """마지막 days일에 저마다 그날 알던 자료로 계산한 식의 값.
 

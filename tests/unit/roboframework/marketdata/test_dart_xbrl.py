@@ -936,12 +936,77 @@ def test_two_three_month_periods_must_agree() -> None:
     # 가장 이른 시작(3월 31일, 92일)의 기간이 당기다.
     assert (revenue.current_start, revenue.current_days) == (date(2023, 3, 31), 92)
     assert rows[consolidated, DartXbrlItem.TOTAL_ASSETS].problem is None
-    # 다른 석 달 기간에만 값이 있으면 견줄 것이 없다.
+    # 이른 시작(92일)의 기간에만 값이 있으면 견줄 것이 없다.
     revenue = _two_quarters("", "300")[consolidated, DartXbrlItem.REVENUE]
     assert (revenue.current_amount, revenue.problem) == (300, None)
+    # 당기가 다른(91일) 석 달 기간에만 있어 비면 조용히 비우지 않고 까닭을 적는다(누적이 있어도 모름).
     revenue = _two_quarters("300", "")[consolidated, DartXbrlItem.REVENUE]
-    assert (revenue.current_amount, revenue.problem) == (None, None)
-    assert revenue.current_cumulative_amount == 500
+    assert (revenue.current_amount, revenue.current_cumulative_amount, revenue.current_days) == (None, None, None)
+    assert revenue.problem == "ifrs-full_Revenue has the current value only for another three-month period ending 2023-06-30"
+
+
+def test_two_three_month_periods_across_concepts() -> None:
+    """석 달 기간이 둘이면 같은 뜻의 개념 사이에서도 견준다. 석 달 기간이 하나인 보통 파일의 답은 그대로다.
+
+    @doc: knowledge/semantic/design/Connectors.md#67-dart-xbrl-원본-재무
+    """
+    consolidated = DartStatementBasis.CONSOLIDATED
+    contexts = (
+        _context("I", "ConsolidatedMember", end="2023-06-30")
+        + _context("Q", "ConsolidatedMember", start="2023-04-01", end="2023-06-30")
+        + _context("Q2", "ConsolidatedMember", start="2023-03-31", end="2023-06-30")
+        + _context("H", "ConsolidatedMember", start="2023-01-01", end="2023-06-30")
+    )
+
+    def operating(facts: str, labels: bytes | None = None):
+        facts = _fact("ifrs-full:Assets", "I", "77") + facts
+        source, _ = _source(_ok(_zip(_instance(facts, contexts=contexts), labels)))
+        rows = _table(source.get_xbrl_accounts(FIRST, DartReport.HALF))
+        return rows[consolidated, DartXbrlItem.OPERATING_INCOME], rows[consolidated, DartXbrlItem.REVENUE]
+
+    # 앞 개념이 92일 기간에만 40, 뒤 개념이 91일 기간에만 41이면 모름.
+    differ, _ = operating(_fact("dart:OperatingIncomeLoss", "Q2", "40") + _fact("ifrs-full:ProfitLossFromOperatingActivities", "Q", "41"))
+    assert (differ.current_amount, differ.current_cumulative_amount, differ.concept) == (None, None, None)
+    assert differ.problem == (
+        "dart_OperatingIncomeLoss and ifrs-full_ProfitLossFromOperatingActivities "
+        "have different values for two three-month periods ending 2023-06-30"
+    )
+    # 같으면 앞 개념의 92일 값을 쓰고 개념을 잇지 않는다(빈 칸을 채우지 않았다).
+    same, _ = operating(_fact("dart:OperatingIncomeLoss", "Q2", "40") + _fact("ifrs-full:ProfitLossFromOperatingActivities", "Q", "40"))
+    assert (same.current_amount, same.current_days, same.concept, same.problem) == (40, 92, "dart_OperatingIncomeLoss", None)
+    # 뒤 개념이 누적만 채우고 91일 값이 다르면 모름.
+    mixed, _ = operating(
+        _fact("dart:OperatingIncomeLoss", "Q2", "40")
+        + _fact("ifrs-full:ProfitLossFromOperatingActivities", "Q", "41")
+        + _fact("ifrs-full:ProfitLossFromOperatingActivities", "H", "90")
+    )
+    assert mixed.current_amount is None and "two three-month periods" in (mixed.problem or "")
+    # 두 개념 모두 91일 기간에만 있으면 당기가 비었다는 까닭.
+    only, _ = operating(_fact("dart:OperatingIncomeLoss", "Q", "40") + _fact("ifrs-full:ProfitLossFromOperatingActivities", "H", "90"))
+    assert (only.current_amount, only.current_cumulative_amount) == (None, None)
+    assert only.problem == (
+        "dart_OperatingIncomeLoss has the current value only for another three-month period ending 2023-06-30"
+    )
+    # 이름표로 찾은 회사 계정 둘도 같다.
+    labels = _labels({"entity00164742_SalesA": "매출액", "entity00164742_SalesB": "매출액"})
+    _, revenue = operating(_fact("entity00164742:SalesA", "Q2", "300") + _fact("entity00164742:SalesB", "Q", "301"), labels)
+    assert revenue.current_amount is None
+    assert revenue.problem == (
+        "company accounts entity00164742_SalesA and entity00164742_SalesB "
+        "have different values for two three-month periods ending 2023-06-30"
+    )
+    # 석 달 기간이 하나인 보통 파일: 나눠 가진 개념의 채움과 답이 앞과 같다.
+    normal = (
+        _context("I", "ConsolidatedMember", end="2023-06-30")
+        + _context("Q", "ConsolidatedMember", start="2023-04-01", end="2023-06-30")
+        + _context("H", "ConsolidatedMember", start="2023-01-01", end="2023-06-30")
+    )
+    facts = _fact("ifrs-full:Assets", "I", "77") + _fact("dart:OperatingIncomeLoss", "Q", "40") + _fact(
+        "ifrs-full:ProfitLossFromOperatingActivities", "H", "90"
+    )
+    source, _ = _source(_ok(_zip(_instance(facts, contexts=normal))))
+    row = _table(source.get_xbrl_accounts(FIRST, DartReport.HALF))[consolidated, DartXbrlItem.OPERATING_INCOME]
+    assert (row.current_amount, row.current_cumulative_amount, row.problem) == (40, 90, None)
 
 
 def test_split_concepts_fill_each_others_empty_column() -> None:

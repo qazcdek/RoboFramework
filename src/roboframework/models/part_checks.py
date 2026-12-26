@@ -42,6 +42,7 @@ from roboframework.features import (
     register_part,
 )
 from roboframework.features.formula_text import EXTERNAL_INPUTS
+from roboframework.features.fundamental_inputs import FUNDAMENTAL_INPUTS
 from roboframework.features.history import StockTrack
 from roboframework.features.market_track import MarketTrack
 from roboframework.features.series import AlignedSeries, Calendar
@@ -98,7 +99,15 @@ _ALLOWED_NAMES = {
 }
 # 패키지 안의 기본 제공 부품은 맨 위에서 가져오면 서로 물리므로, 계산만 하는 모듈을 직접 가져온다.
 _INNER_MODULES = {
-    "roboframework.features": {"formula_text", "history", "pairs", "parts", "table", "windows"},
+    "roboframework.features": {
+        "formula_text",
+        "fundamental_inputs",
+        "history",
+        "pairs",
+        "parts",
+        "table",
+        "windows",
+    },
     "roboframework.models": {
         "_checks",
         "_least_squares",
@@ -360,6 +369,22 @@ def _make_external(days: int) -> list[dict[str, list[Decimal | None]]]:
                     values.append(Decimal(2 * rng.randrange(1_000, 500_000)))
             columns[name] = values
         external.append(columns)
+    # 분기 재무의 분자와 분모(Features.md 12.8). 앞의 입력이 바뀌지 않게 따로 뽑는다. 금액이라 분할과 상관없다.
+    rng = random.Random(_SEED + 3)
+    for columns in external:
+        for name in sorted(FUNDAMENTAL_INPUTS):
+            values = []
+            for _ in range(days):
+                draw = rng.random()
+                if draw < 0.03:
+                    values.append(None)
+                elif draw < 0.05:
+                    values.append(Decimal(rng.randrange(-1_000, 1)))
+                elif name.endswith("denominator") or name.startswith("fundamental_g1"):
+                    values.append(Decimal(rng.randrange(1, 10**9)))
+                else:
+                    values.append(Decimal(rng.randrange(-10**8, 10**8)))
+            columns[name] = values
     return external
 
 
@@ -420,7 +445,7 @@ def _split_at(market: _Market, position: int) -> _Market:
         [
             {
                 name: [
-                    v if v is None or i < position or not EXTERNAL_INPUTS[name] else v * 2
+                    v if v is None or i < position or not EXTERNAL_INPUTS.get(name, 0) else v * 2
                     for i, v in enumerate(values)
                 ]
                 for name, values in columns.items()

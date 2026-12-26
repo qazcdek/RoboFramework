@@ -658,6 +658,7 @@ def _pick(
     """
     unknown = (None, None, None, None)
     standard: list[tuple[tuple[int | None, int | None, str | None], str]] = []
+    standard_others: list[tuple[tuple[int, str], str]] = []
     try:
         for family, local in _STANDARD[item]:
             for (found_family, prefix, found_local), found in sorted(facts.items()):
@@ -667,16 +668,14 @@ def _pick(
                 amounts = _amounts(item, basis, periods, found, concept)
                 if amounts[0] is not None or amounts[1] is not None:
                     standard.append((amounts, concept))
+                standard_others.extend((value, concept) for value in _other_quarters(item, basis, periods, found, concept))
     except _Conflict as conflict:
         return (*unknown, str(conflict))
-    if standard:
-        merged, disagree = _merge(standard)
-        if disagree is not None:
-            return (*unknown, f"{disagree[0]} and {disagree[1]} disagree")
-        assert merged is not None
-        return (*merged, None)
+    if standard or standard_others:
+        return _finish(standard, standard_others, periods, "")
     wanted = _LABELS[item]
     picked: list[tuple[tuple[int | None, int | None, str | None], str]] = []
+    picked_others: list[tuple[tuple[int, str], str]] = []
     try:
         for (family, prefix, local), found in sorted(facts.items()):
             concept = f"{prefix}_{local}"
@@ -685,13 +684,60 @@ def _pick(
             amounts = _amounts(item, basis, periods, found, concept)
             if amounts[0] is not None or amounts[1] is not None:
                 picked.append((amounts, concept))
+            picked_others.extend((value, concept) for value in _other_quarters(item, basis, periods, found, concept))
     except _Conflict as conflict:
         return (*unknown, str(conflict))
-    if not picked:
+    if not picked and not picked_others:
         return (*unknown, None)
-    merged, disagree = _merge(picked)
-    if disagree is not None:
-        return (*unknown, f"company accounts {disagree[0]} and {disagree[1]} disagree")
+    return _finish(picked, picked_others, periods, "company accounts ")
+
+
+def _other_quarters(
+    item: DartXbrlItem,
+    basis: DartStatementBasis,
+    periods: _Periods,
+    facts: list[_Fact],
+    what: str,
+) -> set[tuple[int, str]]:
+    """당기로 고른 석 달 기간 말고, 이번 끝날에 끝나는 다른 석 달 기간들에 있는 (값, 통화)."""
+    if item in _BALANCE or periods.current is None or periods.current not in periods.quarters:
+        return set()
+    mine = [f for f in facts if f.context.basis is basis and f.context.end == periods.end]
+    found: set[tuple[int, str]] = set()
+    for other in periods.quarters:
+        if other == periods.current:
+            continue
+        value, currency = _one([f for f in mine if f.context.start == other], what)
+        if value is not None and currency is not None:
+            found.add((value, currency))
+    return found
+
+
+def _finish(
+    candidates: list[tuple[tuple[int | None, int | None, str | None], str]],
+    others: list[tuple[tuple[int, str], str]],
+    periods: _Periods,
+    kind: str,
+) -> tuple[int | None, int | None, str | None, str | None, str | None]:
+    """같은 뜻의 개념들을 합치고, 다른 석 달 기간의 값과 견준다(개념이 달라도). 어긋나거나 당기가 다른 석 달
+    기간에만 있어 비었으면 그 계정만 모름이다."""
+    unknown = (None, None, None, None)
+    merged: tuple[int | None, int | None, str | None, str] | None = None
+    if candidates:
+        merged, disagree = _merge(candidates)
+        if disagree is not None:
+            return (*unknown, f"{kind}{disagree[0]} and {disagree[1]} disagree")
+    if merged is not None and merged[0] is not None:
+        for value, concept in sorted(others):
+            if value != (merged[0], merged[2]):
+                return (
+                    *unknown,
+                    f"{kind}{merged[3]} and {concept} have different values for two three-month periods ending {periods.end}",
+                )
+        return (*merged, None)
+    if others:
+        names = "+".join(sorted({concept for _, concept in others}))
+        return (*unknown, f"{kind}{names} has the current value only for another three-month period ending {periods.end}")
     assert merged is not None
     return (*merged, None)
 

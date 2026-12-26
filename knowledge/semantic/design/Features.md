@@ -1019,3 +1019,30 @@ DART의 다중회사 주요계정(분기·반기·사업보고서)으로 만들 
 - 남은 것: XBRL에서 일곱 계정을 고르는 이름 규칙(connectors·data), 업종 코드를 받은 날과 함께 저장(data), 계정 이름의 정한 목록(data).
 
 **출처**: Fama·French 2015 "A five-factor asset pricing model"(https://doi.org/10.1016/j.jfineco.2014.10.010), Ball·Gerakos·Linnainmaa·Nikolaev 2015 "Deflating profitability"(https://doi.org/10.1016/j.jfineco.2015.02.004), Hou·Xue·Zhang 2015 "Digesting anomalies"(https://doi.org/10.1093/rfs/hhu068), Bernard·Thomas 1989(https://doi.org/10.2307/2491062), Jegadeesh·Livnat 2006(https://doi.org/10.1016/j.jacceco.2005.10.003), Cooper·Gulen·Schill 2008(https://doi.org/10.1111/j.1540-6261.2008.01370.x), 한국의 표류: Eom·Hahn·Sohn 2019(https://econpapers.repec.org/RePEc:eee:pacfin:v:53:y:2019:i:c:p:379-398), DART 다중회사 주요계정 개발가이드(https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS003&apiId=2019017, 2026-12-26에 읽음).
+
+### 12.8 부품과 받는 입력
+
+12.1의 다섯을 내는 부품과, backtest가 채워 넘길 바깥 입력의 약속이다(I82). 11.8의 `DailySeries.external`을 같이 쓴다. 자료가 채워지기 전에는 막아 둔다.
+
+- **부품.** [Fundamental](../../../src/roboframework/features/fundamental_parts.py#Fundamental)(`fundamental`, 설정값 `name`은 `p1`, `p2`, `e1`, `e2`, `g1` 가운데 하나, 열 이름 `fundamental_<name>`, 창 1). 그날의 분자와 분모 두 값만 읽어 `분자 ÷ 분모 − 뺄 값`을 낸다([FUNDAMENTAL_STATISTICS](../../../src/roboframework/features/fundamental_inputs.py#FUNDAMENTAL_STATISTICS)). 자료의 종류는 일봉과 `quarterly_financials`다. 식(9절)의 입력이 아니라서 숙제나 에이전트가 식으로 섞지 못한다.
+- **받는 입력.** [FUNDAMENTAL_INPUTS](../../../src/roboframework/features/fundamental_inputs.py#FUNDAMENTAL_INPUTS)의 열 개다. 자리 `d`의 값은 **그날의 정한 시각(11.2)에 알던 값으로 채우는 쪽이 이미 맞춘 것**이다. 금액은 받은 그대로(원으로 바꾸지 않음)이고, 한 통계량의 분자와 분모는 같은 `q`에서 센 아래 표의 분기이고(P2의 분모는 `q−1`, G1의 분모는 `q−4`), 같은 연결·별도, 같은 통화에서 온다(12.2). 원화가 아닌 재무도 한 식 안의 값(지난 분기와 4분기를 만드는 두 보고서 포함)이 모두 같은 통화면 셈하고, 하나라도 통화가 다르면 빈값이다. 분할과 상관없어 배율로 나누지 않는다.
+
+| 통계량 | 분자 입력 | 분모 입력 | 값 |
+| --- | --- | --- | --- |
+| P1 | `fundamental_p1_numerator` = `TTM(영업이익)` | `fundamental_p1_denominator` = `자산총계(q)` | 분자 ÷ 분모 |
+| P2 | `fundamental_p2_numerator` = `당기순이익(q)` | `fundamental_p2_denominator` = `자본총계(q−1)` | 분자 ÷ 분모 |
+| E1 | `fundamental_e1_numerator` = `당기순이익(q) − 당기순이익(q−4)` | `fundamental_e1_denominator` = `자산총계(q)` | 분자 ÷ 분모 |
+| E2 | `fundamental_e2_numerator` = `매출액(q) − 매출액(q−4)` | `fundamental_e2_denominator` = `자산총계(q)` | 분자 ÷ 분모 |
+| G1 | `fundamental_g1_numerator` = `자산총계(q)` | `fundamental_g1_denominator` = `자산총계(q−4)` | 분자 ÷ 분모 − 1 |
+
+- **빈값(`None`)의 뜻**: 그날 그 통계량을 쓸 수 없다. 0으로 채우지 않는다. 채우는 쪽은 다음이면 분자와 분모를 모두 `None`으로 둔다: 금융회사와 가르지 못한 회사(12.2), 한 식 안의 통화가 다르거나 12.2의 연결·별도 규칙을 지킬 수 없음, 기간의 날 수가 석 달의 표준 범위(80~100일, 4분기를 만드는 사업보고서의 한 해는 350~380일, [Connectors.md 6.7](Connectors.md#67-dart-xbrl-원본-재무))를 벗어난 분기가 든 값, 고를 수 없거나 문제로 적힌 계정, 보고서가 없거나 계정이 빔, 200일이 지난 값(12.4), 정정으로 모르는 분기가 `q−1`, `q−4`, `TTM`, 4분기를 만드는 보고서에 든 값(12.3).
+- **정정으로 모르는 분기가 `q`일 때**는 `None`이 아니라 `q`를 그 앞 분기로 되돌려 셈한다(200일 안일 때, 12.3과 12.4). 보고서는 있는데 필요한 계정만 비었으면 되돌리지 않고 `None`이다(12.2).
+- **재무가 없는 종목**(ETF, 금융회사 등)도 열 개의 열을 모두 두고 값을 `None`으로 채운다. 열이 없으면 실험 전체가 `ValueError`로 멈춘다.
+- **책임을 나눔.** 앞날을 쓰지 않는 규칙(접수일 `rcept_dt`의 다음 거래일부터, 정정은 정정의 접수일부터, XBRL의 판, 200일, 분기를 맞추기)은 **모두 채우는 쪽(backtest, data가 저장한 판으로)**의 몫이다. 부품의 몫은 셋이다: (1) 그날 자리의 값만 읽고 앞뒤 날을 보지 않는다(앞날을 바꿔도 값이 같고, 빈 날을 앞 값으로 채우지 않는다). (2) 분모가 0 이하이거나 둘 가운데 하나가 비면 `None`(G1은 분자인 자산총계도 0 이하면 `None`). (3) 쓰는 실험인데 자료에 열이 없으면 `ValueError`([StockHistory.external_value](../../../src/roboframework/features/history.py#StockHistory.external_value)).
+- **막음.** [FUNDAMENTALS_BLOCKED](../../../src/roboframework/features/fundamental_inputs.py#FUNDAMENTALS_BLOCKED)([fundamentals_blocked](../../../src/roboframework/features/fundamental_inputs.py#fundamentals_blocked)가 읽음)가 `None`이 아니면 부품의 설정값 검사가 까닭을 담은 `ValueError`로 거절한다. 실험을 만들 때와 검사 요청이 모두 이 검사를 거치므로 자료를 켜지 않은 실험과 숙제는 바로 멈춘다(11.5의 막은 입력과 같은 방식). 숙제의 카탈로그([fundamentals_catalog](../../../src/roboframework/models/homework.py#fundamentals_catalog), 계열 `fundamentals`)에서도 다섯 모두 `blocked`다(Models.md 13.10). 막음을 풀면 숙제는 식이 아닌 카탈로그 알파를 부품의 설정값 검사로 받는다. 자료가 채워지면 이 값을 `None`으로 바꾸고 카탈로그의 `blocked`를 푼다.
+- **부품의 판과 지난 실험.** 새 부품과 새 입력 이름만 더했고, 있는 부품의 판, 지난 실험의 ID, 막지 않은 숙제의 식 목록은 바뀌지 않는다. 자동 검사(8.4)의 가짜 시장에는 열 입력을 따로 뽑은 값으로 더했다(앞의 여덟 입력과 가짜 시세는 그대로).
+
+| 테스트 | 확인하는 것 |
+| --- | --- |
+| [features/test_fundamentals](../../../tests/unit/roboframework/features/test_fundamentals.py) | [TestBlocked](../../../tests/unit/roboframework/features/test_fundamentals.py#TestBlocked): 막으면 까닭을 담아 거절. [TestInputs](../../../tests/unit/roboframework/features/test_fundamentals.py#TestInputs): 열 입력, 열 이름과 창, 자료의 종류, 식의 입력이 아님. [TestCompute](../../../tests/unit/roboframework/features/test_fundamentals.py#TestCompute): 손 계산한 비율, 앞뒤 날을 바꿔도 같은 값, 빈 날을 채우지 않음, 빈값과 0 이하의 분모, 열이 없으면 `ValueError` |
+| [models/test_fundamentals_catalog](../../../tests/unit/roboframework/models/test_fundamentals_catalog.py) | [TestFundamentalsCatalog](../../../tests/unit/roboframework/models/test_fundamentals_catalog.py#TestFundamentalsCatalog): 다섯이 모두 막힘, 다른 카탈로그는 그대로, 막는 동안 숙제와 실험이 쓰지 못함, 풀면 숙제가 내고 실험이 자료를 밝힘, 자동 검사를 지남 |

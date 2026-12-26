@@ -277,6 +277,39 @@ _NEW_DATA = (
 )
 
 
+FUNDAMENTALS = "fundamentals"
+_FUNDAMENTALS_WAIT = "분기 재무가 채워질 때까지 막음(Features.md 12.8)"
+_FUNDAMENTALS = tuple(
+    CatalogAlpha(
+        name=name,
+        choice=PartChoice("fundamental", {"name": key}),
+        source=FUNDAMENTALS,
+        priority=priority,
+        note=_FUNDAMENTALS_WAIT,
+        blocked=True,
+    )
+    for priority, (key, name) in enumerate(
+        (
+            ("p1", "P1_operating_profitability"),
+            ("p2", "P2_quarterly_roe"),
+            ("e1", "E1_earnings_surprise"),
+            ("e2", "E2_revenue_surprise"),
+            ("g1", "G1_asset_growth"),
+        ),
+        start=1,
+    )
+)
+
+
+def fundamentals_catalog() -> tuple[CatalogAlpha, ...]:
+    """분기 재무로 만든 통계량 다섯(Features.md 12.1)의 계열 fundamentals. 자료가 채워질 때까지 모두 막았다.
+
+    @doc: knowledge/semantic/design/Models.md#1310-숙제의-알파-후보
+    @doc: knowledge/semantic/design/Features.md#128-부품과-받는-입력
+    """
+    return _FUNDAMENTALS
+
+
 def new_data_catalog() -> tuple[CatalogAlpha, ...]:
     """시세 밖의 자료로 만든 통계량 13개(Features.md 11.4)의 계열 new_data. 공매도 둘은 막아 두었다.
 
@@ -437,6 +470,23 @@ class _AlphaPicker:
         self.rng = rng
         self.proposed: list[ProposedAlpha] = []
 
+    def accept_part(self, choice: PartChoice, change: str) -> bool:
+        """식이 아닌 부품의 카탈로그 알파. 설정값 검사(막음 포함)를 지나고 열쇠가 새롭고 상한 안이면 더한다."""
+        part = cast(Feature, find_part(PartKind.FEATURE, choice.name))
+        try:
+            params = part.normalize(choice.params)
+        except ValueError:
+            return False
+        if part.window(params) + self.answer_days > self.limit_days:
+            return False
+        choice = PartChoice(choice.name, dict(params))
+        key = alpha_key(choice, self.horizon_days)
+        if key in self.used:
+            return False
+        self.used.add(key)
+        self.proposed.append(ProposedAlpha(choice=choice, origin="public_list", parents=(), change=change, level=1))
+        return True
+
     def accept(self, text: str, origin: str, parents: tuple[PartChoice, ...], change: str, level: int) -> bool:
         """열쇠가 새롭고 210일 상한 안이면 더한다."""
         try:
@@ -515,6 +565,9 @@ def _public(picker: _AlphaPicker, catalog: Sequence[CatalogAlpha], wanted: int) 
         if len(picker.proposed) >= target:
             return
         if item.blocked:
+            continue
+        if item.choice.name != "formula":
+            picker.accept_part(item.choice, f"catalog {item.name}")
             continue
         picker.accept(_text(item.choice), "public_list", (), f"catalog {item.name}", 1)
 

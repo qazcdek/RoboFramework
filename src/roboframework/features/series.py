@@ -15,6 +15,7 @@ from types import MappingProxyType
 from roboframework.market import Instrument, require_decimal
 
 from .formula_text import EXTERNAL_INPUTS
+from .fundamental_inputs import FUNDAMENTAL_INPUTS
 from .windows import MAX_STALE_DAYS
 
 
@@ -354,8 +355,9 @@ def _external(
         raise TypeError(f"external must be a mapping, got {type(value).__name__}")
     columns = []
     for name in sorted(value):
-        if name not in EXTERNAL_INPUTS:
-            raise ValueError(f"unknown external input {name!r}; allowed: {', '.join(EXTERNAL_INPUTS)}")
+        if name not in EXTERNAL_INPUTS and name not in FUNDAMENTAL_INPUTS:
+            allowed = ", ".join([*EXTERNAL_INPUTS, *sorted(FUNDAMENTAL_INPUTS)])
+            raise ValueError(f"unknown external input {name!r}; allowed: {allowed}")
         values = tuple(
             None if item is None else float(require_decimal(item, name)) for item in value[name]
         )

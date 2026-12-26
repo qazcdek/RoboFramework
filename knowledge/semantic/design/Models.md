@@ -1380,6 +1380,7 @@ NVIDIA 기계가 생기면 재 보고 다시 정한다. 느리면 그동안은 `
 
 - 가격의 차이를 종목끼리 견주는 곳(목록 1.2절의 함정 1)은 비율이나 수익률로 바꿨다: 20, 12, 34, 40번. 9번의 조건은 `sign`과 `max`로 적었다. 101번은 가격에 0.001을 더하는 것이 단위를 섞어 빼고, 고가=저가인 날은 빈값이다. 53번은 원래 delay-0이다.
 - 뺀 것: 43번(5절의 6번과 같은 생각을 고친 것이라 겹침), 24·52번(210일 상한 초과), 42번(VWAP).
+- **분기 재무의 계열 `fundamentals`**: [fundamentals_catalog](../../../src/roboframework/models/homework.py#fundamentals_catalog)`()`는 [Features.md 12.8](Features.md#128-부품과-받는-입력)의 다섯(P1, P2, E1, E2, G1)이고 식이 아니라 부품 `fundamental`의 설정값이다. 자료가 채워질 때까지 모두 `blocked`다. `propose_alphas`는 식이 아닌 카탈로그 알파를 막지 않았을 때 부품의 설정값 검사(막음 포함)와 210일 상한, 열쇠의 겹침만 보고 `public_list`로 낸다. 지금의 두 카탈로그는 모두 식이라 결과가 바뀌지 않는다.
 
 **열쇠** [alpha_key](../../../src/roboframework/models/homework.py#alpha_key)`(choice, horizon_days) -> str`: 검사 기록의 [후보 열쇠](Experiments.md#54-알파-검사)와 같은 글이다(테스트가 둘을 견준다). 투자 모델 패키지가 실험 실행기를 가져오지 않으므로 여기 따로 둔다.
 

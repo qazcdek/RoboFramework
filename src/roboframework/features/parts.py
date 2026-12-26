@@ -45,6 +45,8 @@ class DataKind(enum.StrEnum):
     SHORT_SELLING = "short_selling"
     CREDIT = "credit"
     LENDING = "lending"
+    # DART의 분기 재무(12절). 부품 fundamental이 밝힌다.
+    QUARTERLY_FINANCIALS = "quarterly_financials"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
