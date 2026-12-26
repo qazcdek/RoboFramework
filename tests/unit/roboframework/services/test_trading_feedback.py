@@ -1160,3 +1160,147 @@ def test_revision_without_a_put_record_is_unclear(world: FeedbackWorld) -> None:
     assert world.state().order["detail"] == "feedback_unclear"
     assert world.texts()[-1] == ("[모의매매] 2027-01-04 오늘 요청과 답의 상태를 확실히 알 수 없어 주문하지 않았다"
                                  "(승인한 바뀐 안을 넣은 기록이 없음).")
+
+
+# ---- 목표가 바뀐 날(13.5.3)
+
+
+def _remake(world: FeedbackWorld, content: str, hour: int, minute: int) -> None:
+    folder = world.settings.targets_dir
+    for path in (folder / f"{DAY}.json", folder / "service" / f"{DAY}.json", world.days.path(DAY)):
+        path.unlink()
+    world.base.targets_at(kst(DAY, hour, minute))
+    (folder / f"{DAY}.json").write_text(content)
+    world.loop.tick()
+
+
+def _deliver_all(world: FeedbackWorld) -> list[str]:
+    """목록 날의 다시 보낸 목록은 피드백의 요청이 아니므로 봇이 보낸 표시만 쓴다."""
+    sent = []
+    for item in world.folder.outbox():
+        content = item.content or {}
+        if content.get("kind") == "order_list" and content["request_id"] != LIST:
+            world.folder.write_list_sent(content["request_id"], sent_at=world.now)
+            sent.append(content["request_id"])
+            world.folder.remove(item)
+    return sent + world.deliver()
+
+
+@pytest.mark.parametrize("answer", ["new", "old", "old_reask"])
+def test_remade_targets_are_asked_again_with_feedback_on(world: FeedbackWorld, answer: str) -> None:
+    """피드백을 켠 승인하는 날: 앞의 승인은 쓰지 않고 `-c1`로 다시 묻는다. 봇이 앞 요청을 다시 물은 `-k1`의 승인도 쓰지
+    않는다. 새 요청의 승인만 원래 안으로 주문한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world.morning()
+    world.press(TRADE)
+    _remake(world, '{"attempt": 34}', 8, 20)
+    (content,) = [item for item in world.outbox() if item["kind"] == "confirmation"]
+    assert content["request_id"] == f"{TRADE}-c1" and content["again"] is True and "supersedes" not in content
+    assert world.deliver() == [f"{TRADE}-c1"]
+    if answer == "new":
+        world.press(f"{TRADE}-c1")
+    if answer == "old_reask":
+        world.base.now += timedelta(seconds=5)
+        feedback_files.write_sent(world.paths, SentMark(
+            f"{TRADE}-k1", "sent", sent_at=world.now, message_id=9, reasks=TRADE, plan="original"))
+        world.press(f"{TRADE}-k1")
+    world.at(9, 1)
+    assert len(world.orders()) == (1 if answer == "new" else 0)
+    assert world.state().approval == ("approved" if answer == "new" else "expired")
+
+
+def test_text_after_the_remade_request_revises_the_new_plan(world: FeedbackWorld) -> None:
+    """다시 물은 뒤의 글은 새 목표의 안을 바꾼다. 앞의 바뀐 안과 이름이 겹치지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    old = _revise(world)
+    world.press(old)
+    _remake(world, '{"attempt": 34}', 8, 20)
+    assert f"{TRADE}-c1" in world.deliver()
+    world.at(8, 21)
+    assert world.deliver() == []  # 앞의 글은 이미 다뤘다
+    world.at(8, 25)
+    world.text("하이닉스 빼줘")
+    world.interpret(2, [{"op": "drop", "ref": "o2"}])
+    world.at(8, 26)
+    (revision,) = world.deliver()
+    assert revision == f"{TRADE}-r2"
+    world.press(revision)
+    world.at(9, 1)
+    (order,) = world.orders()
+    assert str(world.adjust(revision)) in order
+
+
+@pytest.mark.parametrize("is_sent", [True, False])
+def test_remade_list_day_with_feedback_on(list_world: FeedbackWorld, is_sent: bool) -> None:
+    """피드백을 켠 목록 날: 새 목록을 보냈으면 S65대로 주문하고, 보내지 못했으면 주문하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world = list_world
+    world.morning()
+    world.folder.write_list_sent(LIST, sent_at=world.now)
+    _remake(world, '{"attempt": 34}', 8, 20)
+    if is_sent:
+        assert _deliver_all(world) == [f"re{LIST}-1"]
+    world.at(9, 1)
+    assert len(world.orders()) == int(is_sent)
+
+
+def test_remade_list_day_does_not_use_an_old_button(list_world: FeedbackWorld) -> None:
+    """목록 날에 글을 보내 바뀐 안을 승인한 뒤 목표가 바뀌면, 그 승인으로 주문하지 않고 새 단추로 다시 묻는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world = list_world
+    world.press(_revise(world))
+    _remake(world, '{"attempt": 34}', 8, 20)
+    _deliver_all(world)
+    world.at(8, 21)
+    (content,) = [item for item in world.outbox() if item["kind"] == "confirmation"]
+    assert content["request_id"] == f"{LIST}-c1" and content["again"] is True
+    world.deliver()
+    world.press(f"{LIST}-c1")
+    world.at(9, 1)
+    (order,) = world.orders()
+    assert "--adjust" not in order
+
+
+@pytest.mark.parametrize("approval_days", [3, 0])
+@pytest.mark.parametrize("trouble", ["outbox", "restart_after_open", "dry_run_fails"])
+def test_old_answers_are_not_used_when_the_new_request_was_not_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, approval_days: int, trouble: str
+) -> None:
+    """피드백을 켠 날에 새 목표를 기록에 적은 뒤 보내지 못했으면, 앞의 승인도 답 없는 목록도 새 목표의 주문이 되지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world = FeedbackWorld(tmp_path, approval_days=approval_days)
+    morning = world.morning()
+    if approval_days:
+        world.press(TRADE)
+    else:
+        world.folder.write_list_sent(morning, sent_at=world.now)
+
+    class Died(Exception):
+        pass
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "full") if trouble == "outbox" and not approval_days else Died
+
+    with monkeypatch.context() as patch:
+        patch.setattr(TelegramFolder, "post_order_list", fail)
+        patch.setattr(TelegramFolder, "post_confirmation", fail)
+        try:
+            _remake(world, '{"attempt": 34}', 8, 20)
+        except Died:
+            world.restart()
+    if trouble == "dry_run_fails":
+        world.dry_code = 1
+        world.at(8, 40)
+    world.at(9, 1)
+    world.at(9, 2)
+    assert world.orders() == []

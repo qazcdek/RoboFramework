@@ -5,6 +5,7 @@
 @doc: knowledge/semantic/design/Deploy.md#13-매매-서비스
 """
 
+import errno
 import hashlib
 import json
 import logging
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from roboframework.market import Market, require_aware
+from roboframework.services.asked_targets import AskedTargets, AskedTargetsError, is_writable
 from roboframework.services.commands import CommandResult, RunModule
 from roboframework.services.market_days import HOLIDAYS_ENV, MarketCalendar, MarketCalendarError
 from roboframework.services.order_preview import (
@@ -116,6 +118,11 @@ LIST_FAILED = "list_failed"
 LIST_NOT_SENT_TEXT = "아침 목록을 보내지 못한 채 주문했어요."
 # 낸 주문이 없는 날의 첫 줄(13.5.2).
 LIST_NOT_SENT_NO_ORDER_TEXT = "아침 목록을 보내지 못했어요."
+# 목표가 바뀌어 다시 묻거나 목록을 다시 보낼 때 그 앞에 보내는 글(13.5.3).
+# @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+REMADE_ASK_TEXT = "오늘의 목표가 바뀌었다. 앞서 보낸 승인 요청과 거기에 한 답은 쓰지 않는다. 아래의 새 요청에 다시 답해야 주문한다."
+# @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+REMADE_LIST_TEXT = "오늘의 목표가 바뀌었다. 앞서 보낸 주문 목록과 답은 쓰지 않는다. 아래의 새 목록을 본다."
 # 목록 날의 시험 회차 시간 한도(초). 개장까지 남은 시간이 더 짧으면 그것을 쓴다(13.5.2).
 LIST_DRY_RUN_TIMEOUT = 300.0
 LIST_TOO_LATE = "too late"
@@ -135,6 +142,15 @@ REQUEST_STATUSES = ("queued", "put", "discarded")
 REQUEST_KINDS = ("revision", "confirm_original")
 # 해석 없이 넣은 원래 안 확인의 까닭(13.11.2).
 REQUEST_REASONS = ("not_read", "no_service")
+# 앞서 보인 목표와 다른 목표를 다시 보여 주지 못해 주문하지 않은 날의 order.detail(13.5.3).
+# @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+TARGETS_REMADE = "targets_remade"
+# 보일 목표의 기록을 쓰지 못해 묻지 못한 날의 confirmation.detail(13.5.3).
+# @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+ASKED_UNWRITTEN = "asked targets unwritten"
+# 그날을 끝낸다는 것을 상태 파일에 적지 못했고 아직 이어 갈 시간이 있을 때 알림에 붙이는 글(13.5.3).
+# @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+RESTART_TEXT = "상태를 적지 못했으므로 서비스를 다시 띄우면 이어 간다."
 _APPROVALS = (None, "approved", "rejected", "expired", "skipped")
 _FEEDBACK_REQUEST_ID = re.compile(r"(?:trade|list)-([0-9]{4}-[0-9]{2}-[0-9]{2})-([rc])[1-9][0-9]{0,2}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -242,6 +258,17 @@ class TradingDayState:
     def list_id(self) -> str:
         """아침 목록의 요청 이름(13.5.2)."""
         return f"list-{self.day.isoformat()}"
+
+    @property
+    def asked_id(self) -> str | None:
+        """보낸 승인 요청이나 아침 목록의 이름. 목표가 바뀌어 다시 물었으면 새 이름이다(13.5.3). 보내지 않았으면 None이다."""
+        name = (self.confirmation or {}).get("request_id")
+        return name if isinstance(name, str) else None
+
+    @property
+    def is_asked_again(self) -> bool:
+        """목표가 바뀌어 새 이름으로 다시 물은 날인지(13.5.3)."""
+        return self.asked_id not in (None, self.request_id, self.list_id)
 
     @property
     def needs_approval(self) -> bool:
@@ -456,9 +483,12 @@ class TradingLoop:
         self._clock = clock if clock is not None else lambda: datetime.now(UTC)
         self._calendar = MarketCalendar(settings.holidays_file)
         self._days = TradingDays(settings.trading_dir)
+        self._asked = AskedTargets(settings.trading_dir)
         self._folder = TelegramFolder(settings.telegram_dir)
         # 상태 파일에 적을 수 없을 때 같은 알림을 되풀이하지 않으려고 기억한다.
         self._told: set[tuple[date, str]] = set()
+        # 그만두기로 했는데 알리지 못했거나 상태 파일에 적지 못한 날. 같은 일을 tick마다 되풀이하지 않는다(13.5.3).
+        self._ended: dict[date, _Ended] = {}
         # 그날의 만료, 주문, 마감 시각. tick이 휴장일 파일의 개장 시각으로 정한다.
         self._expires_at = self._order_at = self._deadline = datetime.min.replace(tzinfo=UTC)
         # 회원 로그인 확인(13.9). 올리기가 켜졌을 때만 한다. 아침 확인은 따로 된 스레드에서 한다.
@@ -491,6 +521,7 @@ class TradingLoop:
         """지금 할 때가 된 단계를 한다."""
         local = self._local()
         day = local.date()
+        self._settle_ended()
         # 끄기를 스위치에 쓰지 못했거나 요청을 가져오지 못한 tick에는 확인 요청과 주문을 부르지 않는다(13.10).
         self._blocked = self._auto_request()
         self._morning_session_check(local)
@@ -536,6 +567,8 @@ class TradingLoop:
 
     def _trade(self, day: date, local: datetime, opening: datetime) -> None:
         """목표, 확인 요청, 주문 가운데 할 때가 된 단계를 한다."""
+        if day in self._ended:
+            return
         try:
             state = self._days.read(day)
         except TradingStateError as error:
@@ -654,6 +687,10 @@ class TradingLoop:
             state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
             self._days.write(state)
             return state
+        try:
+            request_id = self._ask_id(state)
+        except AskedTargetsError as error:
+            return self._asked_unreadable(state, error)
         path = str((state.targets or {}).get("copy", ""))
         tag = account_tag(self._settings.trading_dir)
         if tag == UNKNOWN_TAG:
@@ -711,15 +748,30 @@ class TradingLoop:
         if self._now() >= expires_at:
             state = replace(state, confirmation={"status": "skipped", "detail": "too late"})
         else:
+            again = request_id != state.request_id
+            try:
+                self._remember_asked(state, request_id)
+            except (OSError, AskedTargetsError) as error:
+                head = "목표가 바뀌어 다시 물어야 하는데 " if again else ""
+                return self._end_day(
+                    replace(state, confirmation={"status": "failed", "detail": ASKED_UNWRITTEN}),
+                    f"[매매] {day} {head}승인 요청에 앞서 남길 기록을 쓰지 못해 승인을 묻지 못했다. "
+                    f"오늘은 주문하지 않는다: {_write_problem(error)}",
+                    can_resume=not again,
+                )
             if self._feedback is not None:
-                self._feedback.write_context(state, preview_file, names)
+                self._feedback.write_context(state, preview_file, names, again=again)
+            if again:
+                self._post(f"[매매] {day} {REMADE_ASK_TEXT}")
             for text in listing:
                 self._folder.post_text(text)
-            self._folder.post_confirmation(state.request_id, summary, expires_at=expires_at)
+            self._folder.post_confirmation(request_id, summary, expires_at=expires_at, again=again)
+            if again and self._feedback is not None:
+                state = self._feedback.asked_again(state, request_id)
             state = replace(
                 state,
                 confirmation={
-                    "request_id": state.request_id,
+                    "request_id": request_id,
                     "sent_at": self._now().isoformat(),
                     "expires_at": expires_at.isoformat(),
                 },
@@ -742,9 +794,13 @@ class TradingLoop:
         problem = "계좌 종류를 알 수 없음" if tag == UNKNOWN_TAG else self._copy_problem(state)
         if problem is not None:
             return self._list_failed(state, problem), False
-        return self._make_list(state, path, tag), True
+        try:
+            list_id = self._ask_id(state)
+        except AskedTargetsError as error:
+            return self._asked_unreadable(state, error), False
+        return self._make_list(state, path, tag, list_id), True
 
-    def _make_list(self, state: TradingDayState, path: str, tag: str) -> TradingDayState:
+    def _make_list(self, state: TradingDayState, path: str, tag: str, list_id: str) -> TradingDayState:
         """시험 회차를 불러 목록을 만들고 보낼 함에 둔다."""
         day = state.day
         expires_at = self._expires_at
@@ -783,17 +839,34 @@ class TradingLoop:
             state = replace(state, confirmation={"status": "skipped", "detail": LIST_TOO_LATE_TO_SEND})
             self._days.write(state)
             return state
-        if self._feedback is not None:
-            self._feedback.write_context(state, preview_file, names)
         try:
-            self._folder.post_order_list(state.list_id, [*listing, summary], expires_at=expires_at)
+            self._remember_asked(state, list_id)
+        except (OSError, AskedTargetsError) as error:
+            # 바뀌지 않은 날은 목록을 만들지 못한 날처럼 간다. 목표가 바뀐 날은 주문 단계가 막는다(_not_shown).
+            why = f"보일 목표의 기록을 쓰지 못함: {_write_problem(error)}"
+            try:
+                return self._list_failed(state, why)
+            except OSError:
+                return self._end_day(
+                    replace(state, confirmation={"status": "failed", "detail": ASKED_UNWRITTEN}),
+                    f"[매매] {day} 상태를 적지 못해 오늘은 주문하지 않는다: {why}",
+                    can_resume=list_id == state.list_id,
+                    # 바뀌지 않은 목록 날은 개장 뒤에도 목록 없이 이어 갈 수 있다(13.5.2).
+                    until=self._deadline if list_id == state.list_id else None,
+                )
+        if self._feedback is not None:
+            self._feedback.write_context(state, preview_file, names, again=list_id != state.list_id)
+        try:
+            if list_id != state.list_id:
+                self._post(f"[매매] {day} {REMADE_LIST_TEXT}")
+            self._folder.post_order_list(list_id, [*listing, summary], expires_at=expires_at)
         except (OSError, ValueError) as error:
             return self._list_failed(state, f"보낼 함에 두지 못함: {type(error).__name__}")
         state = replace(
             state,
             confirmation={
                 "kind": ORDER_LIST,
-                "request_id": state.list_id,
+                "request_id": list_id,
                 "sent_at": self._now().isoformat(),
                 "expires_at": expires_at.isoformat(),
             },
@@ -847,7 +920,7 @@ class TradingLoop:
         """
         if state.needs_approval:
             return None
-        if self._folder.list_sent(state.list_id):
+        if self._folder.list_sent(self.shown_name(state) or state.list_id):
             return None
         confirmation = state.confirmation or {}
         detail = confirmation.get("detail") if confirmation.get("status") in (LIST_FAILED, "skipped") else None
@@ -855,7 +928,137 @@ class TradingLoop:
         head = LIST_NOT_SENT_TEXT if ordered else LIST_NOT_SENT_NO_ORDER_TEXT
         return head + (f"\n까닭: {detail}" if detail else "")
 
+    def _ask_id(self, state: TradingDayState) -> str:
+        """이 목표를 물을 요청(목록 날은 목록)의 이름(13.5.3).
+
+        처음이면 늘 쓰는 이름이다. 앞서 다른 목표를 보였으면 새 이름이라, 앞의 단추에 한 답이 섞이지 않는다.
+        """
+        base = state.request_id if state.needs_approval else state.list_id
+        asked = self._asked.read(state.day)
+        # 승인 요청은 원래 안 확인의 꼴이라 피드백을 켠 판과 봇이 그 요청의 답으로 읽는다. 목록은 단추가 없으므로
+        # 피드백의 요청이 아닌 이름을 쓴다(피드백의 이름이면 답이 없는 날이 되어 S65대로 주문하지 못한다).
+        prefix = f"{base}-c" if state.needs_approval else f"re{base}-"
+        if not asked and not self._asked_without_record(state):
+            return base
+        if asked and asked[-1].targets_sha256 == (state.targets or {}).get("sha256"):
+            if asked[-1].request_id == base or asked[-1].request_id.startswith(prefix):
+                return asked[-1].request_id  # 적은 뒤 죽었거나 같은 목표다
+        used = {item.request_id for item in asked}
+        if self._feedback is not None:
+            used |= self._feedback.sent_ids(state.day)
+        tails = [name.removeprefix(prefix) for name in used if name.startswith(prefix)]
+        return f"{prefix}{max((int(tail) for tail in tails if tail.isdecimal()), default=0) + 1}"
+
+    def _asked_without_record(self, state: TradingDayState) -> bool:
+        """이 기록이 없는 판이 오늘 이미 물었는가. 답이나 보낸 표시가 있는데 상태 파일에는 물은 적이 없을 때다."""
+        return (
+            self._folder.has_answer(state.request_id)
+            or self._folder.list_sent(state.list_id)
+            or (self._feedback is not None and bool(self._feedback.sent_ids(state.day)))
+        )
+
+    def _remember_asked(self, state: TradingDayState, request_id: str) -> None:
+        digest = (state.targets or {}).get("sha256")
+        if isinstance(digest, str):
+            self._asked.add(state.day, request_id, digest)
+
+    def _asked_unreadable(self, state: TradingDayState, error: AskedTargetsError) -> TradingDayState:
+        return self._end_day(
+            replace(state, confirmation={"status": "failed", "detail": "asked targets unreadable"}),
+            f"[매매] {state.day} 앞서 보인 목표의 기록을 읽지 못해 오늘은 주문하지 않는다: {error}",
+        )
+
+    def _end_day(
+        self, state: TradingDayState, text: str, *, can_resume: bool = False, until: datetime | None = None
+    ) -> TradingDayState:
+        """알리고 그날을 끝낸다. 알리거나 적지 못해도(자리 부족 등) 죽지 않고, 켜져 있는 동안 다시 하지 않는다.
+
+        `can_resume`은 아직 아무것도 묻지 않았고 목표도 바뀌지 않은 날이다. `until`은 이어 갈 수 있는 끝(없으면 개장)이다.
+        """
+        self._finish_ended(_Ended(state=state, text=text, can_resume=can_resume, until=until or self._expires_at))
+        return state
+
+    def _finish_ended(self, ended: "_Ended") -> None:
+        """알린 뒤에만 상태 파일에 적는다. 적은 뒤 알리지 못하고 죽으면 말없이 주문하지 않는 날이 되기 때문이다."""
+        day = ended.state.day
+        can_write = self._can_write_day(day)
+        tail = "" if can_write or self._now() >= ended.until else f"\n{RESTART_TEXT}"
+        if not self._post(f"{ended.text}{tail}"):
+            self._ended[day] = ended
+            return
+        self._ended[day] = replace(ended, text=None)
+        if not can_write:
+            return
+        try:
+            self._days.write(ended.state)
+            del self._ended[day]
+        except OSError as error:
+            _LOG.error("cannot write the ended day %s: %s", day, type(error).__name__)
+
+    def _settle_ended(self) -> None:
+        """알리지 못하고 끝낸 날을 마저 한다. 다시 쓸 수 있으면 묻기부터 이어 가고, 그럴 수 없는 날은 한 번 알린다."""
+        for day, ended in list(self._ended.items()):
+            if ended.text is None or not is_writable(self._settings.telegram_dir / "outbox"):
+                continue
+            can_resume = ended.can_resume and self._now() < ended.until
+            if can_resume and self._asked.is_writable() and self._can_write_day(day):
+                # 묻기 전에 멈췄고 알리지도 않았으므로 다시 띄운 것과 같다. 상태 파일에는 물은 적도 주문한 적도 없다.
+                del self._ended[day]
+                _LOG.info("the folders of %s can be written again; going on", day)
+                continue
+            self._finish_ended(ended)
+
+    def _can_write_day(self, day: date) -> bool:
+        """그날의 상태 파일을 쓸 수 있는가. 지금 내용을 그대로 다시 써 본다."""
+        try:
+            self._days.write(self._days.read(day))
+        except (OSError, TradingStateError):
+            return False
+        return True
+
+    def shown_name(self, state: TradingDayState) -> str | None:
+        """지금의 목표를 보인(보이려 한) 요청이나 목록의 이름. 상태 파일에 적기 전에 죽었거나 보내지 못했으면
+        기록의 마지막 이름이다. 둘 다 없으면 None이다."""
+        if state.asked_id is not None:
+            return state.asked_id
+        try:
+            asked = self._asked.read(state.day)
+        except AskedTargetsError:
+            return None
+        return asked[-1].request_id if asked else None
+
+    def is_asked_again(self, state: TradingDayState) -> bool:
+        """목표가 바뀌어 새 이름으로 다시 물은(물으려 한) 날인지.
+
+        @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+        """
+        return self.shown_name(state) not in (None, state.request_id, state.list_id)
+
+    def _not_shown(self, state: TradingDayState) -> str | None:
+        """지금의 목표를 사람에게 다시 보여야 하는데 보이지 못했으면 알릴 글. 바뀌지 않은 날은 늘 None이다(13.5.3)."""
+        try:
+            asked = self._asked.read(state.day)
+        except AskedTargetsError as error:
+            return f"앞서 보인 목표의 기록을 읽지 못해 오늘은 주문하지 않았다: {error}"
+        if asked:
+            remade = asked[-1].targets_sha256 != (state.targets or {}).get("sha256")
+        else:
+            remade = state.asked_id is None and self._asked_without_record(state)
+        head = "목표가 바뀌어 앞의 승인과 목록은 쓰지 않는다. 새 목표로는 오늘 주문하지 않았다"
+        if remade:
+            return f"{head}: 새 목표의 주문을 다시 보이지 못함"
+        if self.is_asked_again(state) and not state.needs_approval:
+            if not self._folder.list_sent(str(self.shown_name(state))):
+                return f"{head}: 새 목표의 주문 목록을 보냈는지 확인하지 못함"
+        return None
+
     def _order(self, state: TradingDayState) -> None:
+        if not _order_started(state) and (why := self._not_shown(state)) is not None:
+            if self._feedback is not None:
+                self._feedback.close(state.day)
+            order = {"status": "skipped", "detail": TARGETS_REMADE}
+            self._end_day(replace(state, order=order), f"[매매] {state.day} {why}")
+            return
         if self._feedback is not None:
             # 피드백을 켰으면 2.5의 표(decide_order)로 무엇을 주문할지 정한다(13.11.3).
             self._feedback.order(state)
@@ -1171,7 +1374,7 @@ class TradingLoop:
     def _approval(self, state: TradingDayState) -> str:
         if not state.confirmation or "request_id" not in state.confirmation:
             return "expired"
-        answer = self._folder.read_answer(state.request_id)
+        answer = self._folder.read_answer(state.confirmation["request_id"])
         if answer is None or answer.expired:
             return "expired"
         return "approved" if answer.decision == "approved" else "rejected"
@@ -1205,14 +1408,18 @@ class TradingLoop:
 
     # ---- 도움 ----
 
-    def _post(self, text: str) -> None:
+    def _post(self, text: str) -> bool:
+        """알림을 보낼 함에 둔다. 두지 못했으면 거짓이다."""
         if text.startswith(f"{LIVE_TAG} "):
             text = account_tag(self._settings.trading_dir) + text[len(LIVE_TAG) :]
         try:
             self._folder.post_text(text)
         except OSError as error:
             _LOG.error("cannot leave a notice in the telegram folder: %s", type(error).__name__)
-        _LOG.info("notice: %s", text.splitlines()[0])
+            return False
+        finally:
+            _LOG.info("notice: %s", text.splitlines()[0])
+        return True
 
     def _tell_once(self, day: date, key: str, text: str) -> None:
         if (day, key) in self._told:
@@ -1303,6 +1510,23 @@ def _is_plain_file_name(name: object) -> bool:
 
 def _moment(at: datetime) -> str:
     return at.astimezone(_KST).strftime("%m-%d %H:%M")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Ended:
+    """그만두기로 한 날. `text`는 아직 알리지 못한 글이고, 알렸으면 None이다(13.5.3)."""
+
+    state: TradingDayState
+    text: str | None
+    can_resume: bool
+    until: datetime
+
+
+def _write_problem(error: Exception) -> str:
+    """기록을 쓰지 못한 까닭. 경로는 싣지 않는다."""
+    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "디스크 자리 부족"
+    return type(error).__name__
 
 
 def _order_started(state: TradingDayState) -> bool:

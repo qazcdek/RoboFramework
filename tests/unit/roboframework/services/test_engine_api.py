@@ -485,13 +485,42 @@ def test_missing_experiment_values_are_not_passed(world: World) -> None:
         "ROBOFRAMEWORK_ALLOCATION_DIR",
         "ROBOFRAMEWORK_HOLDOUT_DIR",
         "ROBOFRAMEWORK_ALLOCATION_TRIAL",
+        "ROBOFRAMEWORK_RESEARCH_SETTINGS",
+        "ROBOFRAMEWORK_CONFIRMATION_DIR",
+        "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR",
+        "ROBOFRAMEWORK_AGENTS_DIR",
     ):
         assert name not in env
+
+
+def test_values_of_the_candidate_view_are_passed_when_set(world: World, tmp_path: Path) -> None:
+    """후보의 한눈 보기가 읽는 연구 설정 파일과 확인 장부 둘, 에이전트 화면의 폴더를 넘긴다. 엔진 API가 읽는 이름과 같다.
+
+    @doc: knowledge/semantic/design/Deploy.md#172-매매-컨테이너와-같은-폴더인지-확인
+    """
+    from roboframework.api import settings as api_settings
+
+    (tmp_path / "research.json").write_text("{}")
+    values = {api_settings.RESEARCH_SETTINGS_ENV: str(tmp_path / "research.json")}
+    folders = ("CONFIRMATION_DIR_ENV", "PORTFOLIO_CONFIRMATION_DIR_ENV", "AGENTS_DIR_ENV")
+    for name in (getattr(api_settings, folder) for folder in folders):
+        (tmp_path / name).mkdir()
+        values[name] = str(tmp_path / name)
+    world.values |= values
+    world.write()
+    code, body = world.run("run")
+    (_, env), = world.started
+    assert code == EXIT_OK and {name: env.get(name) for name in values} == values
+    assert not any(name in warning for name in values for warning in body["warnings"])
 
 
 @pytest.mark.parametrize(
     ("values", "shell", "word"),
     [
+        ({"ROBOFRAMEWORK_RESEARCH_SETTINGS": "/no/such/settings.json"}, {}, "파일 /no/such/settings.json가 없어"),
+        ({"ROBOFRAMEWORK_CONFIRMATION_DIR": "/no/such/ledger"}, {}, "폴더 /no/such/ledger가 없어"),
+        ({"ROBOFRAMEWORK_AGENTS_DIR": "/no/such/agents"}, {}, "폴더 /no/such/agents가 없어"),
+        ({"ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR": "ledger"}, {}, "절대 경로가 아니어서"),
         ({"ROBOFRAMEWORK_JOURNAL_DIR": "relative/journal"}, {}, "절대 경로가 아니어서"),
         ({"ROBOFRAMEWORK_JOURNAL_DIR": "/no/such/journal"}, {}, "폴더 /no/such/journal가 없어"),
         ({"ROBOFRAMEWORK_ALLOCATION_TRIAL": "abc"}, {}, "양의 정수가 아니어서"),

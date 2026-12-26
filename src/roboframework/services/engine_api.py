@@ -44,13 +44,22 @@ PASSED_PATHS = (
     "ROBOFRAMEWORK_SECRETS_KEY_FILE",
     "ROBOFRAMEWORK_SUPABASE_SESSION",
 )
-# 모델 관리 화면만 쓰는 값(M4-T4, EngineApi.md 2.17). 없으면 넘기지 않는다. 틀리거나 셸과 다르면
+# 모델 관리 화면(M4-T4, EngineApi.md 2.17)과 에이전트 화면(2.26, 끝의 폴더)만 쓰는 값. 없으면 넘기지 않는다. 틀리거나 셸과 다르면
 # 엔진 API를 막지 않고 그 값만 빼고 경고한다. 막으면 앱의 긴급 정지까지 못 쓴다(17.2).
 # 목표 폴더(ROBOFRAMEWORK_TARGETS_DIR)는 매매 컨테이너와 견주는 값으로 따로 넘긴다.
 JOURNAL_DIR = "ROBOFRAMEWORK_JOURNAL_DIR"
 ALLOCATION_TRIAL = "ROBOFRAMEWORK_ALLOCATION_TRIAL"
-MODEL_FOLDERS = (JOURNAL_DIR, "ROBOFRAMEWORK_ALLOCATION_DIR", "ROBOFRAMEWORK_HOLDOUT_DIR")
-MODEL_NAMES = (*MODEL_FOLDERS, ALLOCATION_TRIAL)
+# 후보의 한눈 보기(EngineApi.md 2.17.1)가 읽는 연구 설정 파일. 확인 장부 둘은 아래의 폴더들에 있다.
+RESEARCH_SETTINGS = "ROBOFRAMEWORK_RESEARCH_SETTINGS"
+MODEL_FOLDERS = (
+    JOURNAL_DIR,
+    "ROBOFRAMEWORK_ALLOCATION_DIR",
+    "ROBOFRAMEWORK_HOLDOUT_DIR",
+    "ROBOFRAMEWORK_CONFIRMATION_DIR",
+    "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR",
+    "ROBOFRAMEWORK_AGENTS_DIR",
+)
+MODEL_NAMES = (*MODEL_FOLDERS, RESEARCH_SETTINGS, ALLOCATION_TRIAL)
 # 서비스마다 나눈 키 저장 파일의 경로(4.1.2). 비밀 값이 아니다. 키 화면의 split-secrets가 서비스가 읽는
 # 자리에 파일을 만들게 넘긴다. 아직 없어도 되고, 틀리면 모델 화면 값처럼 빼고 경고만 한다.
 SERVICE_SECRET_FILES = tuple(
@@ -251,6 +260,11 @@ def _plan_model_values(
             plan.warnings.append(f"{name}={text!r}가 절대 경로가 아니어서 넘기지 않는다.")
         elif name in SERVICE_SECRET_FILES:
             plan.passed[name] = str(found)  # 아직 없어도 된다. split-secrets가 만든다.
+        elif name == RESEARCH_SETTINGS:
+            if found.is_file():
+                plan.passed[name] = str(found)
+            else:
+                plan.warnings.append(f"{name}의 파일 {found}가 없어 넘기지 않는다.")
         elif not found.is_dir():
             plan.warnings.append(f"{name}의 폴더 {found}가 없어 넘기지 않는다.")
         else:

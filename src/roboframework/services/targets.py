@@ -61,10 +61,11 @@ WAITING = "waiting"
 # 휴장일 목록이 틀렸다는 꼴의 stale_calendar(13.7.2). 기다리지 않고 바로 실패다.
 CALENDAR_WRONG = "휴장일 목록이 틀려 기다리지 않음"
 _PREVIOUS_DAY_LOOKBACK = 30
-# 승인 글에 적는 견줌의 문제의 길이 한도.
 # full_history.problem에서 갈래로 옮길 예외의 이름. 글의 일부를 이름으로 읽지 않게 아는 끝만 본다.
 _ERROR_NAME = re.compile(r"(?:^|; )([A-Za-z_]\w*(?:Error|Exception|Refused|Stopped|Exit|Interrupt))(?=:|;|$)")
 _PROBLEM_NAMES = 3
+# 승인 글에 적는 예외 이름 하나의 길이 한도.
+_ERROR_NAME_LIMIT = 40
 # 그날 앞의 가장 늦은 KOSPI 종가를 찾을 때 보는 기간.
 _CLOSE_LOOKBACK = timedelta(days=60)
 
@@ -535,7 +536,11 @@ def full_history_notes(target: Path | Mapping[str, Any], *, whole: bool = False)
 def _problem_kinds(problem: str) -> str:
     """`이름: 글; 이름: 글` 꼴의 문제에서 갈래와 예외의 이름만. 이름을 못 찾으면 글을 싣지 않고 로그를 보라고 한다."""
     names = list(dict.fromkeys(_ERROR_NAME.findall(problem)))[:_PROBLEM_NAMES]
-    return ", ".join(f"{_error_kind(name)}({name})" for name in names) or "까닭은 목표 서비스의 로그에 있음"
+    return ", ".join(f"{_error_kind(name)}({_short(name)})" for name in names) or "까닭은 목표 서비스의 로그에 있음"
+
+
+def _short(name: str) -> str:
+    return name if len(name) <= _ERROR_NAME_LIMIT else name[: _ERROR_NAME_LIMIT - 1] + "…"
 
 
 def _error_kind(name: str) -> str:

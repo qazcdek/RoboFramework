@@ -741,8 +741,9 @@ def test_documented_check_command_drops_every_forbidden_name() -> None:
     for module, names in (("model_round", set(FORBIDDEN_ENV)), ("trade_round", {*FORBIDDEN_ENV, *TRUSTED_ONLY_ENV})):
         (command,) = [block.split("python -m", 1)[0] for block in blocks if f"{module} --check" in block.split("```", 1)[0]]
         words = ("-u " + command).replace("\\", " ").split()
-        # 1층 번호(13.7.3)도 뺀다. 금지한 변수의 목록에 들기 앞이든 뒤든 맞다.
-        assert {words[at + 1] for at, word in enumerate(words) if word == "-u"} == {*names, ATTEMPT}
+        # 1층 번호(13.7.3)와 2층 확인 장부(17.4)도 뺀다. 금지한 변수의 목록에 들기 앞이든 뒤든 맞다.
+        expected = {*names, ATTEMPT, "ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR"}
+        assert {words[at + 1] for at, word in enumerate(words) if word == "-u"} == expected
 
 
 # ── 부르기(잠금은 실행기 혼자 쥔다) ───────────────────────────────────────────────────

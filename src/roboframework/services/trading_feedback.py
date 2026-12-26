@@ -12,7 +12,7 @@ import json
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -156,14 +156,18 @@ class TradingFeedback:
         """
         return feedback_tail(list_day=not state.needs_approval, cutoff_at=self._schedule().cutoff_at)
 
-    def write_context(self, state: "TradingDayState", preview_file: Path, names: Mapping[str, str]) -> None:
+    def write_context(
+        self, state: "TradingDayState", preview_file: Path, names: Mapping[str, str], *, again: bool = False
+    ) -> None:
         """아침 메시지를 넣기 전에 그날의 주문 목록을 쓴다. 이미 있으면(읽지 못해도) 다시 쓰지 않는다. 실패해도 알리지 않는다.
+
+        `again`(목표가 바뀌어 다시 물음, 13.5.3)이면 새 주문으로 덮는다.
 
         @doc: knowledge/semantic/design/Deploy.md#13111-아침
         """
         day = state.day.isoformat()
         try:
-            if feedback_files.read_context(self.paths, day) is not None:
+            if not again and feedback_files.read_context(self.paths, day) is not None:
                 return
         except FeedbackFileError:
             _LOG.error("the feedback context of %s is unreadable; not written again", day)
@@ -179,6 +183,46 @@ class TradingFeedback:
             feedback_files.write_context(self.paths, context)
         except (OSError, ValueError, TypeError) as error:
             _LOG.error("cannot write the feedback context of %s: %s", day, type(error).__name__)
+
+    # ---- 목표가 바뀐 날(13.5.3)
+
+    def sent_ids(self, day: date) -> set[str]:
+        """봇이 그날 보냈다고 적은 요청의 이름들. 읽지 못하면 비었다(새 이름이 겹치면 보내지 못해 주문하지 않는다).
+
+        @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+        """
+        try:
+            return set(feedback_files.scan_sent(self.paths, day.isoformat()).marks)
+        except FeedbackFileError:
+            return set()
+
+    def asked_again(self, state: "TradingDayState", request_id: str) -> "TradingDayState":
+        """다시 물은 요청을 원래 안 확인으로 적는다(봇이 그 답을 유효한 답으로 읽게). 쓰기는 부른 쪽이 한다.
+
+        @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+        """
+        if any(r["request_id"] == request_id for r in state.requests):
+            return state
+        entry = {"request_id": request_id, "kind": "confirm_original", "status": "put"}
+        return replace(state, requests=(*state.requests, entry))
+
+    def close(self, day: date) -> None:
+        """그날의 글 받기를 닫는다(주문하지 않고 끝낼 때).
+
+        @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+        """
+        self._sent_text(day.isoformat())
+
+    def _is_current(self, state: "TradingDayState", view: DayView, request_id: str | None) -> bool:
+        """그 요청이 지금의 목표를 보인 것인가. 다시 묻지 않은 날은 늘 참이다."""
+        if not self._loop.is_asked_again(state):
+            return True
+        mark = view.marks.get(str(request_id))
+        if mark is not None and mark.reasks is not None:
+            request_id = mark.reasks  # `-k`는 다시 묻는 요청의 목표를 따른다
+        if request_id == state.list_id:
+            return not state.needs_approval  # 단추가 없는 이름이다. 새 목록을 보냈는지는 매매 고리가 본다
+        return request_id in {self._loop.shown_name(state), *(r["request_id"] for r in state.requests)}
 
     # ---- tick마다(13.11.2)
 
@@ -204,7 +248,8 @@ class TradingFeedback:
         latest = pending_result(pending)
         check = self._check(state, base_id, latest, inbox) if latest is not None and latest.status == "ok" else None
         view = self._view(day)
-        answer = view.valid.answer if view.valid is not None else None
+        is_current = view.valid is not None and self._is_current(state, view, view.valid.request_id)
+        answer = view.valid.answer if view.valid is not None and is_current else None
         puts = [r for r in state.requests if r["status"] == "put"]
         tick = FeedbackTick(
             now=self._now(),
@@ -431,10 +476,13 @@ class TradingFeedback:
         """적어 둔 요청을 보낼 함에 넣고(supersedes는 유효한 요청) put으로 적은 뒤 done을 쓴다."""
         folder = self._loop._folder
         supersedes = view.valid.request_id if view.valid is not None else None
+        # 앞의 목표에 한 답이 새 요청을 막지 않게 한다(13.5.3).
+        again = supersedes is not None and not self._is_current(state, view, supersedes)
         try:
             for item in listing:
                 folder.post_text(item)
-            folder.post_confirmation(request_id, text, expires_at=self._schedule().expires_at, supersedes=supersedes)
+            folder.post_confirmation(request_id, text, expires_at=self._schedule().expires_at,
+                                     supersedes=None if again else supersedes, again=again)
         except (OSError, ValueError) as error:
             _LOG.error("cannot leave %s in the outbox: %s", request_id, type(error).__name__)
             return self._set_status(state, request_id, "discarded")
@@ -645,6 +693,9 @@ class TradingFeedback:
             except (AnswerFileError, ValueError):
                 unreadable = True
                 requests.append(RequestState(base_id))
+        if self._loop.is_asked_again(state):
+            # 앞의 목표에 한 답은 없는 것으로 본다(13.5.3). 두면 "대체된 요청에 답이 있음"으로 새 승인도 막힌다.
+            requests = [r if self._is_current(state, view, r.request_id) else replace(r, answer=None) for r in requests]
         return decide_order(DayState(
             day=day, day_kind=kind, requests=tuple(requests), held=held, skipped=view.skipped,
             unreadable=unreadable or view.unreadable,
@@ -784,6 +835,10 @@ class TradingFeedback:
 
 
 def _morning_id(state: "TradingDayState") -> str | None:
-    """아침 메시지를 보낸 날의 요청 이름(`trade-<날짜>`나 `list-<날짜>`). 보내지 않았으면 None이다."""
-    request_id = (state.confirmation or {}).get("request_id")
-    return request_id if isinstance(request_id, str) else None
+    """아침 메시지를 보낸 날의 요청 이름(`trade-<날짜>`나 `list-<날짜>`). 보내지 않았으면 None이다.
+
+    다시 물은 날(13.5.3)도 뒤의 요청과 미리 보기는 늘 쓰는 이름에 붙는다.
+    """
+    if state.is_asked_again:
+        return state.request_id if str(state.asked_id).startswith(state.request_id) else state.list_id
+    return state.asked_id

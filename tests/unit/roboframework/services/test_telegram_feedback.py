@@ -830,6 +830,20 @@ def test_answered_live_request_blocks_the_next_button_message(world: World) -> N
     assert f"trade-{DAY}-c1" not in world.server.confirmations
 
 
+def test_a_request_for_remade_targets_is_sent_over_an_old_answer(world: World) -> None:
+    """목표가 바뀌어 다시 묻는 것(`again`)은 앞 요청에 답이 있어도 보내고 표시한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world.morning()
+    world.context()
+    world.folder.write_answer(StoredAnswer(request_id=f"trade-{DAY}", decision="approved", expired=False,
+                                           answered_at=NOW))
+    world.folder.post_confirmation(f"trade-{DAY}-c1", "새 주문", expires_at=OPEN, again=True)
+    world.step()
+    assert world.mark(f"trade-{DAY}-c1").status == "sent" and f"trade-{DAY}-c1" in world.server.confirmations
+
+
 def test_sent_button_message_marks_and_closes_the_others(world: World) -> None:
     """@doc: knowledge/semantic/design/Deploy.md#1467-시험"""
     world.morning()

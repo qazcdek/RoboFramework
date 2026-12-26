@@ -552,6 +552,300 @@ def test_making_the_targets_again_needs_the_day_state_removed_too(tmp_path: Path
     assert world.outbox()[-1]["request_id"] == f"trade-{DAY}"
 
 
+def _remake(world: World, content: str, at: datetime) -> None:
+    """사람이 그날의 파일 셋을 치우고 목표를 다시 만든다(13.7.4의 "그날 되돌리기")."""
+    folder = world.settings.targets_dir
+    for path in (folder / f"{DAY}.json", folder / "service" / f"{DAY}.json", world.days.path(DAY)):
+        path.unlink()
+    world.targets_at(at)
+    (folder / f"{DAY}.json").write_text(content)
+    world.trading_at(at)
+
+
+def _orders(world: World) -> int:
+    return world.commands.names().count("run")
+
+
+def _asked_file(world: World) -> Path:
+    return world.settings.trading_dir / "service" / "asked" / f"{DAY}.json"
+
+
+@pytest.mark.parametrize("answer", ["approved", "rejected", None])
+def test_an_approval_is_not_used_for_targets_made_again(tmp_path: Path, answer: str | None) -> None:
+    """승인한 뒤 그날의 목표를 다시 만들면 앞의 답을 쓰지 않고 새 이름으로 다시 묻는다. 새 답이 있어야만 주문한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world = World(tmp_path)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    world.answer("approved")
+    _remake(world, '{"attempt": 34}', kst(DAY, 8, 20))
+    notice, _, confirmation = world.outbox()[-3:]
+    assert notice["text"].startswith("[모의매매] 2027-01-04 오늘의 목표가 바뀌었다. 앞서 보낸 승인 요청과 거기에 한 답은 쓰지 않는다.")
+    assert confirmation["request_id"] == f"trade-{DAY}-c1" and confirmation["again"] is True
+    if answer is not None:
+        world.folder.write_answer(StoredAnswer(
+            request_id=f"trade-{DAY}-c1", decision=answer, expired=False, answered_at=world.now))
+    world.trading_at(kst(DAY, 9, 1))
+    assert _orders(world) == (1 if answer == "approved" else 0)
+    assert world.days.read(DAY).approval == (answer or "expired")
+
+
+def test_each_remake_asks_with_a_new_name_and_the_same_targets_do_not(tmp_path: Path) -> None:
+    """또 바뀌면 또 새 이름이다. 상태 파일만 치워 목표가 그대로면 사람이 본 주문이므로 앞의 요청과 답을 그대로 쓴다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world = World(tmp_path)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    _remake(world, '{"attempt": 34}', kst(DAY, 8, 10))
+    _remake(world, '{"attempt": 35}', kst(DAY, 8, 20))
+    assert world.outbox()[-1]["request_id"] == f"trade-{DAY}-c2"
+    world.folder.write_answer(StoredAnswer(
+        request_id=f"trade-{DAY}-c2", decision="approved", expired=False, answered_at=world.now))
+    world.days.path(DAY).unlink()
+    world.trading_at(kst(DAY, 8, 30))
+    assert world.outbox()[-1]["request_id"] == f"trade-{DAY}-c2"
+    world.trading_at(kst(DAY, 9, 1))
+    assert _orders(world) == 1
+
+
+@pytest.mark.parametrize("approval_days", [3, 0])
+def test_targets_made_again_too_late_are_not_ordered(tmp_path: Path, approval_days: int) -> None:
+    """개장이 지나 다시 묻거나 목록을 보낼 수 없으면 그날은 주문하지 않고 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world = World(tmp_path, approval_days=approval_days)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    world.answer("approved")
+    _remake(world, '{"attempt": 34}', kst(DAY, 9))
+    for minute in (1, 2):
+        world.trading_at(kst(DAY, 9, minute))
+    assert _orders(world) == 0
+    assert "새 목표로는 오늘 주문하지 않았다" in world.texts()[-1]
+    assert world.days.read(DAY).order == {"status": "skipped", "detail": "targets_remade"}
+
+
+@pytest.mark.parametrize("is_sent", [True, False])
+def test_a_changed_list_day_orders_only_after_the_new_list_was_sent(tmp_path: Path, is_sent: bool) -> None:
+    """목록 날(S65)에 목표가 바뀌면 새 이름의 목록을 다시 보내고, 봇이 보낸 표시가 있어야만 주문한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    world.folder.write_list_sent(f"list-{DAY}", sent_at=world.now)
+    _remake(world, '{"attempt": 34}', kst(DAY, 8, 20))
+    assert [item["request_id"] for item in world.lists()] == [f"list-{DAY}", f"relist-{DAY}-1"]
+    assert "앞서 보낸 주문 목록과 답은 쓰지 않는다" in world.texts()[-1]
+    if is_sent:
+        world.folder.write_list_sent(f"relist-{DAY}-1", sent_at=world.now)
+    world.trading_at(kst(DAY, 9, 1))
+    assert _orders(world) == int(is_sent)
+    assert ("새 목표의 주문 목록을 보냈는지 확인하지 못함" in world.texts()[-1]) != is_sent
+    assert "아침 목록을 보내지 못한" not in world.texts()[-1]
+
+
+@pytest.mark.parametrize("approval_days", [3, 0])
+def test_a_day_asked_by_an_older_version_goes_on(tmp_path: Path, approval_days: int) -> None:
+    """보인 목표의 기록이 없는 앞 판의 날은 앞처럼 이어 간다: 다시 묻지 않고 앞의 답으로 주문한다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world = World(tmp_path, approval_days=approval_days)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    _asked_file(world).unlink()
+    before = len(world.outbox())
+    world.answer("approved")
+    world.trading_at(kst(DAY, 8, 30))
+    assert len(world.outbox()) == before
+    world.trading_at(kst(DAY, 9, 1))
+    assert _orders(world) == 1
+
+
+def test_an_answer_without_a_record_is_not_used_for_new_targets(tmp_path: Path) -> None:
+    """앞 판이 물어 답을 받은 날에 그날의 상태를 치우고 목표를 다시 만들어도, 답이 남아 있으므로 새 이름으로 묻는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world = World(tmp_path)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    world.answer("approved")
+    _asked_file(world).unlink()
+    _remake(world, '{"attempt": 34}', kst(DAY, 8, 20))
+    assert world.outbox()[-1]["request_id"] == f"trade-{DAY}-c1"
+    world.trading_at(kst(DAY, 9, 1))
+    assert _orders(world) == 0
+
+
+def _crash_before_the_state(world: World, monkeypatch: pytest.MonkeyPatch, content: str, at: datetime) -> None:
+    """새 목표를 기록에 적은 뒤 보내기 전에 죽는다."""
+    with monkeypatch.context() as patch:
+        def die(*args: object, **kwargs: object) -> None:
+            raise KeyboardInterrupt
+
+        patch.setattr(world.folder.__class__, "post_order_list", die)
+        patch.setattr(world.folder.__class__, "post_confirmation", die)
+        with pytest.raises(KeyboardInterrupt):
+            _remake(world, content, at)
+
+
+@pytest.mark.parametrize("trouble", ["outbox", "restart_after_open", "dry_run_fails"])
+def test_a_new_list_that_was_recorded_but_not_sent_is_not_ordered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trouble: str
+) -> None:
+    """목록 날에 새 목표를 기록에 적은 뒤 목록을 보내지 못하면(보낼 함의 오류, 죽고 개장 뒤에 다시 뜸, 다시 뜬 뒤 시험
+    회차 실패) 주문하지 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world = World(tmp_path, approval_days=0)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    world.folder.write_list_sent(f"list-{DAY}", sent_at=world.now)
+    if trouble == "outbox":
+        with monkeypatch.context() as patch:
+            def full(*args: object, **kwargs: object) -> None:
+                raise OSError(28, "No space left on device")
+
+            patch.setattr(world.folder.__class__, "post_order_list", full)
+            _remake(world, '{"attempt": 34}', kst(DAY, 8, 20))
+    else:
+        _crash_before_the_state(world, monkeypatch, '{"attempt": 34}', kst(DAY, 8, 20))
+        if trouble == "dry_run_fails":
+            world.commands.dry_run = CommandResult(1, "", "stopped: down\n")
+            world.trading_at(kst(DAY, 8, 40))
+    for minute in (1, 2, 3):
+        world.trading_at(kst(DAY, 9, minute))
+    assert _orders(world) == 0
+    assert "새 목표로는 오늘 주문하지 않았다" in world.texts()[-1]
+
+
+@pytest.mark.parametrize("error", [PermissionError(13, "denied"), OSError(28, "No space left on device")])
+@pytest.mark.parametrize("is_everything_full", [False, True])
+@pytest.mark.parametrize("is_remade", [False, True])
+@pytest.mark.parametrize("approval_days", [3, 0])
+def test_a_record_that_cannot_be_written_does_not_kill_the_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError, is_everything_full: bool, is_remade: bool,
+    approval_days: int,
+) -> None:
+    """기록을 쓰지 못하면 한 번 알리고 끝낸다: 승인하는 날과 목표가 바뀐 날은 주문하지 않고, 바뀌지 않은 목록 날은 목록을
+    만들지 못한 날처럼 주문한다. 상태 파일까지 쓰지 못하면 어느 날이든 주문하지 않고, 죽지도 되풀이해 알리지도 않는다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    from roboframework.services.asked_targets import AskedTargets
+
+    world = World(tmp_path, approval_days=approval_days)
+    world.at(kst(DAY, 7, 30))
+    if is_remade:
+        world.at(kst(DAY, 8))
+        world.answer("approved")
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(AskedTargets, "add", fail)
+    if is_remade:
+        _remake(world, '{"attempt": 34}', kst(DAY, 7, 45))
+    if is_everything_full:
+        monkeypatch.setattr(TradingDays, "write", fail)
+    before = len(world.texts())
+    for moment in (kst(DAY, 8, 20), kst(DAY, 8, 21), kst(DAY, 9, 1), kst(DAY, 9, 2)):
+        world.trading_at(moment)
+    told = world.texts()[before:]
+    assert _orders(world) == int(approval_days == 0 and not is_remade and not is_everything_full)
+    assert len(told) == 1 and "/service/" not in told[0], told
+    why = "디스크 자리 부족" if error.errno == 28 else "PermissionError"
+    if approval_days or not is_remade:
+        assert why in told[0]
+    # 다시 띄우면 이어 갈 수 있는 때(상태를 적지 못했고 개장 전)에만 그렇게 말한다.
+    assert ("다시 띄우면 이어 간다" in told[0]) == is_everything_full
+    if approval_days:
+        assert "승인을 묻지 못했다" in told[0] and ("목표가 바뀌어" in told[0]) == is_remade
+
+
+@pytest.mark.parametrize("back_at", [(8, 30), (9, 10), (9, 40)])
+@pytest.mark.parametrize("is_remade", [False, True])
+@pytest.mark.parametrize("approval_days", [3, 0])
+def test_a_day_goes_on_or_is_told_once_when_the_disk_has_room_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, back_at: tuple[int, int], is_remade: bool, approval_days: int
+) -> None:
+    """기록, 상태, 보낼 함을 모두 쓰지 못하다가 자리가 생기면, 바뀌지 않은 날은 묻기부터 이어 가고(한 번만 묻고 한 번만
+    주문한다) 이어 갈 수 없는 날은 그 까닭을 정확히 한 번 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    from roboframework.services import trading
+    from roboframework.services.asked_targets import AskedTargets
+
+    world = World(tmp_path, approval_days=approval_days)
+    world.at(kst(DAY, 7, 30))
+    if is_remade:
+        world.at(kst(DAY, 8))
+        world.answer("approved")
+        _remake(world, '{"attempt": 34}', kst(DAY, 7, 45))
+    before = len(world.outbox())
+
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AskedTargets, "add", full)
+        patch.setattr(TradingDays, "write", full)
+        for name in ("post_text", "post_confirmation", "post_order_list"):
+            patch.setattr(world.folder.__class__, name, full)
+        patch.setattr(trading, "is_writable", lambda folder: False)
+        for minute in (10, 11, 12):
+            world.trading_at(kst(DAY, 8, minute))
+        assert sum("--dry-run" in str(call) for call in world.commands.calls) <= 1 + is_remade
+    assert len(world.outbox()) == before
+    world.trading_at(kst(DAY, *back_at))
+    can_ask = back_at < (9, 0) and not is_remade
+    new = world.outbox()[before:]
+    if can_ask:
+        assert not any("주문하지 않는다" in str(item.get("text")) for item in new)
+        if approval_days:
+            world.answer("approved")
+    else:
+        told = [str(item.get("text")) for item in new if "디스크 자리 부족" in str(item.get("text"))]
+        can_order = not approval_days and not is_remade and back_at < (9, 30)
+        assert len(told) == int(not can_order), new
+    for moment in (kst(DAY, 9, 45) if back_at > (9, 30) else kst(DAY, 9, 12), kst(DAY, 9, 46)):
+        world.trading_at(moment)
+    ordered = can_ask or (not approval_days and not is_remade and back_at < (9, 30))
+    assert _orders(world) == int(ordered)
+    asked = [item for item in world.outbox()[before:] if item.get("request_id")]
+    assert len(asked) == int(can_ask)
+    assert sum("디스크 자리 부족" in str(item.get("text")) for item in world.outbox()[before:]) == int(not ordered)
+    assert not any("늦게 켜져" in text for text in world.texts())
+
+
+def test_an_unreadable_record_means_no_order(tmp_path: Path) -> None:
+    """보인 목표의 기록을 읽지 못하면 무엇을 보였는지 모르므로 묻지도 주문하지도 않고 알린다.
+
+    @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+    """
+    world = World(tmp_path)
+    world.at(kst(DAY, 7, 30))
+    world.at(kst(DAY, 8))
+    world.answer("approved")
+    for broken in ("{", "[]", '{"day": "2027-01-04", "requests": []}'):
+        _asked_file(world).write_text(broken)
+        world.days.path(DAY).unlink()
+        world.trading_at(kst(DAY, 8, 30))
+        assert "기록을 읽지 못해 오늘은 주문하지 않는다" in world.texts()[-1]
+    world.trading_at(kst(DAY, 9, 1))
+    assert _orders(world) == 0
+
+
 def test_confirmation_compares_with_the_previous_run(tmp_path: Path) -> None:
     """주문 기록에 전날 회차가 있으면 확인 요청의 요약에 전날 대비 평가금액과 새로 사는 종목을 적는다.
 

@@ -441,6 +441,8 @@ def test_rules_and_the_full_history_are_told(tmp_path: Path) -> None:
     assert problem(f"ValueError: secret\nx; y: z; {denied}") == (
         "계산이나 자료 문제(ValueError), 파일이나 연결 문제(PermissionError)")
     assert problem("MemoryError: ") == "메모리 부족(MemoryError)"
+    long = problem("A" * 500 + "Error: x")
+    assert long.startswith("계산이나 자료 문제(AAA") and len(long) < 60
     assert problem("/a/b" + "x" * 5000) == problem("") == "까닭은 목표 서비스의 로그에 있음"
 
 

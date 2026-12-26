@@ -476,13 +476,15 @@ class FeedbackDesk:
     # ---- 보낼 함의 버튼 메시지(14.6.5)
 
     def may_send(self, content: Mapping[str, Any]) -> bool:
-        """그날의 유효한 요청이나 supersedes에 답이 있으면 보내지 않고 not_sent/answered를 쓴다.
+        """그날의 유효한 요청이나 supersedes에 답이 있으면 보내지 않고 not_sent/answered를 쓴다. `again`이면 늘 보낸다.
 
         @doc: knowledge/semantic/design/Deploy.md#1465-보낼-함의-버튼-메시지
         """
         request_id = content.get("request_id")
         if not isinstance(request_id, str) or not _is_feedback_id(request_id):
             return True
+        if content.get("again") is True:
+            return True  # 목표가 바뀌어 다시 묻는다. 앞의 답은 다른 목표의 것이다(13.5.3).
         view = self._view(request_day(request_id))
         answered = view.valid is not None and view.valid.answer is not None
         supersedes = content.get("supersedes")

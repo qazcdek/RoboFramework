@@ -108,9 +108,12 @@ class TelegramFolder:
         return self._post({"kind": "text", "text": text})
 
     def post_confirmation(
-        self, request_id: str, text: str, *, expires_at: datetime, supersedes: str | None = None
+        self, request_id: str, text: str, *, expires_at: datetime, supersedes: str | None = None, again: bool = False
     ) -> Path:
-        """확인 요청 하나를 보낼 함에 둔다. `supersedes`(피드백을 켰을 때만, 13.11.2)는 주었을 때만 적는다."""
+        """확인 요청 하나를 보낼 함에 둔다. `supersedes`(피드백을 켰을 때만, 13.11.2)는 주었을 때만 적는다.
+
+        `again`(목표가 바뀌어 다시 물음, 13.5.3)이면 봇이 앞의 요청에 답이 있어도 보낸다. 참일 때만 적는다.
+        """
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text must be a non-empty str")
         expiry = require_aware(expires_at, "expires_at").isoformat()
@@ -118,6 +121,8 @@ class TelegramFolder:
         if supersedes is not None:
             _require_request_id(supersedes)
             content["supersedes"] = supersedes
+        if again:
+            content["again"] = True
         return self._post(content)
 
     def post_close_confirmation(self, request_id: str, note: str) -> Path:
@@ -206,6 +211,13 @@ class TelegramFolder:
                 "answered_at": require_aware(answer.answered_at, "answered_at").isoformat(),
             },
         )
+
+    def has_answer(self, request_id: str) -> bool:
+        """답 파일이 있는지(읽을 수 없어도 있는 것이다).
+
+        @doc: knowledge/semantic/design/Deploy.md#1353-목표가-바뀐-날-다시-묻기
+        """
+        return os.path.lexists(self._answer_path(request_id))
 
     def read_answer(self, request_id: str) -> StoredAnswer | None:
         """답 파일을 읽는다. 없거나 모양이 틀리면 None이다."""
