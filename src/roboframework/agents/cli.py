@@ -5,6 +5,7 @@
     python -m roboframework.agents cards approve|hold|reject <카드 ID> [--note <글>]
     python -m roboframework.agents runs list|show <에이전트> [<번호>]
     python -m roboframework.agents status
+    python -m roboframework.agents revive <에이전트> <할 일 ID>
     python -m roboframework.agents stop|resume
 
 보기는 JSON을 찍고 아무것도 바꾸지 않는다. 손대기는 결정 파일과 `STOP`만 쓴다.
@@ -70,6 +71,9 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("stop")
     commands.add_parser("resume")
     commands.add_parser("status")
+    reviving = commands.add_parser("revive")
+    reviving.add_argument("agent", choices=AGENT_NAMES)
+    reviving.add_argument("item_id")
     cards = commands.add_parser("cards").add_subparsers(dest="action", required=True)
     listing = cards.add_parser("list")
     listing.add_argument("--status")
@@ -101,6 +105,10 @@ def _run(args: argparse.Namespace, paths: AgentPaths, env: Mapping[str, str]) ->
 
         return journal.agent_status(paths, load_settings(paths.settings_file), now=now,
                                     spent=journal.agent_spent(now, env))
+    if args.command == "revive":
+        from roboframework.agents.runner import revive_item
+
+        return revive_item(paths, args.agent, args.item_id, at=now)
     if args.command == "runs":
         if args.action == "list":
             return journal.list_runs(paths, args.agent)

@@ -621,7 +621,7 @@ src/roboframework/trading/
 - `fail_rate`: 체결 실패의 확률. 기본 0.
 - 연구 설정의 이름은 `fill_offset_bp`, `fill_fail_rate`이고 기본값이면 지금과 같다.
 
-**명령**([_compare](../../../src/roboframework/trading/cli.py#_compare), [_compare_records](../../../src/roboframework/trading/cli.py#_compare_records)). `compare --date D`는 그날의 `DayComparison`을, `compare --month M`은 그달 회차가 있는 날마다의 것과 요약을 `{"month", "days", "summary"}`로 출력한다(JSON 한 줄). 그달에 회차가 없으면 `"summary": null, "missing": "no_run"`이다. 일봉은 그날 앞 14일부터 읽어 전날 종가로 잠긴 날을 가린다. 종료 코드는 0이다. 틀린 날짜·달과 환경 변수가 없는 것은 2, 망가진 기록(읽지 못함, 끊긴 줄, 줄의 모양이 틀려 셈하다 `KeyError`·`ValueError` 따위가 남)은 1이다. 실제 일지는 리드가 12-28 뒤에 이 명령으로 돌린다.
+**명령**([_compare](../../../src/roboframework/trading/cli.py#_compare), [_compare_records](../../../src/roboframework/trading/cli.py#_compare_records)). `compare --date D`는 그날의 `DayComparison`을, `compare --month M`은 그달 회차가 있는 날마다의 것과 요약을 `{"month", "days", "summary"}`로 출력한다(JSON 한 줄). 그달에 회차가 없으면 `"summary": null, "missing": "no_run"`이다. 일봉은 그날 앞 14일부터 읽어 전날 종가로 잠긴 날을 가린다. 종료 코드는 0이다. 틀린 날짜·달과 환경 변수가 없는 것은 2, 망가진 기록(읽지 못함, 끊긴 줄, 줄의 모양이 틀려 셈하다 `KeyError`·`ValueError` 따위가 남)은 1이다. 저장된 일봉을 읽지 못한 것(`DailyBarError`, `StorageError`)도 1이지만 일지의 탓으로 적지 않고 `stopped: <오류 이름>: stored daily bars cannot be read`로 따로 알린다. 실제 일지는 리드가 12-28 뒤에 이 명령으로 돌린다.
 
 ## 10. 잠정 결정과 남은 것
 

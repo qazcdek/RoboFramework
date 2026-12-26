@@ -102,6 +102,14 @@ def write_view(paths: AgentPaths, name: str, view: Mapping[str, Any]) -> None:
     write_json(paths.views_dir / f"{name}.json", view)
 
 
+def clean_value(value: Any) -> Any:
+    """값 아래의 칸 가운데 빼는 이름(EXCLUDED_NAMES)을 모두 버린 것.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#137-평가-보기
+    """
+    return _clean(value)
+
+
 def _clean(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {str(key): _clean(item) for key, item in value.items() if not is_excluded_name(str(key))}

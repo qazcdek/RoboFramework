@@ -311,3 +311,23 @@ def test_broken_journal_line_is_exit_1(stored: dict, capsys: pytest.CaptureFixtu
     code = main(["compare", "--date", "2026-12-28"], environ=stored["env"],
                 clock=lambda: datetime(2027, 1, 2, tzinfo=UTC))
     assert code == 1 and "stopped: JournalError" in capsys.readouterr().err
+
+
+def test_stored_bar_error_is_not_blamed_on_the_journal(stored: dict, monkeypatch: pytest.MonkeyPatch,
+                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    """저장된 일봉을 읽지 못한 것(`DailyBarError`, `StorageError`)은 멈춤(1)이지만 망가진 기록으로 적지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
+    """
+    from roboframework.storage.daily_bars import DailyBarError
+    from roboframework.storage.files import StorageError
+
+    for error in (DailyBarError("bad row"), StorageError("unreadable")):
+        def broken(*args, error=error, **kwargs):
+            raise error
+
+        monkeypatch.setattr(RawDailyBarStore, "read_bars", broken)
+        code = main(["compare", "--date", "2026-12-28"], environ=stored["env"],
+                    clock=lambda: datetime(2027, 1, 2, tzinfo=UTC))
+        err = capsys.readouterr().err
+        assert code == 1 and f"stopped: {type(error).__name__}" in err and "JournalError" not in err

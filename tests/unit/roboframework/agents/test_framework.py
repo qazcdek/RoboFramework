@@ -32,7 +32,9 @@ from roboframework.agents import (
     prepare_folders,
 )
 from roboframework.agents.cli import EXIT_OK, EXIT_REFUSED, main
-from roboframework.agents.runner import RunContext
+from roboframework.agents.errors import AgentFileError
+from roboframework.agents.journal import agent_status
+from roboframework.agents.runner import RunContext, given_up_items, revive_item
 from roboframework.isolation.errors import SandboxTimeout, SandboxUnavailable
 from roboframework.llm.budget import Spent
 from roboframework.llm.client import (
@@ -702,3 +704,45 @@ def test_unexpected_item_error_fails_only_that_item(paths: AgentPaths, tmp_path:
     disk = FakeTask("collect", FakeClient(), _items(2), failures={"item-0": OSError("disk full")})
     with pytest.raises(OSError):
         _runner(AgentPaths(tmp_path / "second")).run(disk)
+
+
+def test_unexpected_streak_stops_and_file_errors_are_input(paths: AgentPaths) -> None:
+    """뜻밖의 예외가 연속 다섯 번이면 `unexpected`로 멈춘다(코드 전체의 잘못으로 멀쩡한 할 일이 given_up이 되지
+    않음). 사이에 다른 결과가 끼면 다시 센다. 할 일 안의 `AgentFileError`는 그 할 일의 `input` 실패다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    items = _items(8)
+    failures = {item.item_id: TypeError("bug") for item in items}
+    failures["item-2"] = AgentFileError("card broken")
+    result = _runner(paths).run(FakeTask("collect", FakeClient(), items, failures=failures))
+    assert result.reason is EndReason.UNEXPECTED
+    lines = _lines(paths, "collect", 1, "items.jsonl")
+    assert [(line["item_id"], line["kind"]) for line in lines] == [
+        ("item-0", "unexpected"), ("item-1", "unexpected"), ("item-2", "input"), ("item-3", "unexpected"),
+        ("item-4", "unexpected"), ("item-5", "unexpected"), ("item-6", "unexpected"), ("item-7", "unexpected")]
+    assert _result(paths, "collect", 1)["reason"] == "unexpected"
+
+
+def test_given_up_items_are_shown_and_can_be_revived(paths: AgentPaths, tmp_path: Path, capsys) -> None:
+    """세 번 실패해 given_up이 된 할 일은 `status`에 보이고, `revive`로 살리면 앞의 실패를 세지 않아 다음 실행이 다시
+    고른다. given_up이 아닌 할 일은 살리지 못한다(3).
+
+    @doc: knowledge/semantic/design/EngineAgents.md#139-시험
+    """
+    task = FakeTask("collect", FakeClient(), _items(1), failures={"item-0": ItemFailure(FailureKind.SCHEMA, "bad")})
+    for _ in range(4):
+        _runner(paths).run(task)
+    assert given_up_items(paths, "collect") == {"item-0": 3}
+    assert agent_status(paths, AgentSettings(), now=NOW)["given_up"]["collect"] == {"item-0": 3}
+    environ = {"HOME": str(tmp_path / "home"), "ROBOFRAMEWORK_AGENTS_DIR": str(paths.root)}
+    assert main(["revive", "collect", "item-0"], environ=environ) == EXIT_OK
+    assert json.loads(capsys.readouterr().out)["after_run"] == 4
+    assert given_up_items(paths, "collect") == {}
+    task.failures.clear()
+    task.handled.clear()
+    _runner(paths).run(task)
+    assert task.handled and _lines(paths, "collect", 5, "items.jsonl")[0]["status"] == "done"
+    assert main(["revive", "collect", "item-0"], environ=environ) == 3
+    with pytest.raises(LookupError):
+        revive_item(paths, "collect", "nothing", at=NOW)

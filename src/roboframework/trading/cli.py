@@ -477,11 +477,18 @@ def _compare(
 
     @doc: knowledge/semantic/design/EngineTrading.md#911-모의-체결과-백테스트의-견줌
     """
+    from roboframework.storage.daily_bars import DailyBarError
+    from roboframework.storage.files import StorageError
+
     records = OrderJournal(paths.folder).records()
     try:
         return _compare_records(records, env, args)
     except _UsageError:
         raise
+    except (DailyBarError, StorageError) as error:
+        # 저장된 일봉을 읽지 못한 것은 일지의 탓이 아니다. 멈춤(1)이지만 망가진 기록으로 적지 않는다.
+        print(f"stopped: {type(error).__name__}: stored daily bars cannot be read", file=sys.stderr)
+        return EXIT_STOPPED
     except (KeyError, TypeError, ValueError, ArithmeticError) as error:
         # 줄의 모양이 틀린 기록은 입력 오류(2)가 아니라 망가진 기록(1)이다.
         raise JournalError(f"journal line has an unexpected shape: {type(error).__name__}") from None

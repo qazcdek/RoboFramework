@@ -39,6 +39,13 @@ RUNNER_VERSION = 1
 # `llm` 실패가 연속 이만큼이면 실행을 멈춘다.
 # @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
 LLM_FAILURES_TO_STOP = 5
+# 뜻밖의 예외(`unexpected`)가 연속 이만큼이면 실행을 멈춘다. 코드 전체의 잘못으로 멀쩡한 할 일이 모두
+# given_up이 되지 않게 한다.
+# @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
+UNEXPECTED_FAILURES_TO_STOP = 5
+# 사람이 다시 살린 할 일의 기록(`runs/<에이전트>/revived.jsonl`). 줄마다 할 일 ID와 그때의 마지막 실행 번호.
+# @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
+REVIVED_FILE = "revived.jsonl"
 # 같은 출처에서 `source` 실패가 연속 이만큼이면 그 실행에서 그 출처를 건너뛴다.
 # @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
 SOURCE_FAILURES_TO_SKIP = 3
@@ -91,6 +98,7 @@ class EndReason(enum.StrEnum):
     BUDGET = "budget"
     LEDGER = "ledger"
     LLM = "llm"
+    UNEXPECTED = "unexpected"
     SANDBOX = "sandbox"
     LIMIT = "limit"
     MINUTE_LIMIT = "minute_limit"
@@ -364,6 +372,84 @@ class RunResult:
 class _History:
     finished: set[str] = field(default_factory=set)
     failures: dict[str, int] = field(default_factory=dict)
+    given_up: set[str] = field(default_factory=set)
+
+
+def _run_dirs(runs: Path) -> list[Path]:
+    try:
+        names = os.listdir(runs)
+    except FileNotFoundError:
+        return []
+    return [runs / name for name in sorted(names) if _RUN.fullmatch(name) and (runs / name).is_dir()]
+
+
+def _revived(runs: Path) -> dict[str, int]:
+    try:
+        lines = read_lines(runs / REVIVED_FILE, _RECORD_MAX_BYTES)
+    except AgentFileError:
+        return {}
+    found: dict[str, int] = {}
+    for line in lines:
+        item_id, after = line.get("item_id"), line.get("after_run")
+        if isinstance(item_id, str) and isinstance(after, int) and not isinstance(after, bool):
+            found[item_id] = max(found.get(item_id, 0), after)
+    return found
+
+
+def item_history(runs: Path) -> _History:
+    """실행 기록에서 끝난 할 일과 할 일마다의 실패 수. 사람이 다시 살린 할 일은 살린 때의 실행 뒤의 실패만 센다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
+    """
+    history = _History()
+    revived = _revived(runs)
+    for run_dir in _run_dirs(runs):
+        try:
+            lines = read_lines(run_dir / "items.jsonl", _RECORD_MAX_BYTES)
+        except AgentFileError:
+            continue  # 읽을 수 없는 기록의 할 일은 끝나지 않은 것으로 보고 다시 고른다.
+        number = int(run_dir.name)
+        for line in lines:
+            item_id, status = line.get("item_id"), line.get("status")
+            if not isinstance(item_id, str) or not isinstance(status, str):
+                continue
+            if number <= revived.get(item_id, 0) and status in ("failed", "given_up"):
+                continue  # 살리기 앞의 실패와 포기는 세지 않는다
+            if status == "failed":
+                history.failures[item_id] = history.failures.get(item_id, 0) + 1
+            elif status == "given_up":
+                history.given_up.add(item_id)
+                history.finished.add(item_id)
+            elif status != "skipped":
+                history.finished.add(item_id)
+                history.given_up.discard(item_id)
+    return history
+
+
+def given_up_items(paths: AgentPaths, agent: str) -> dict[str, int]:
+    """다시 고르지 않는 할 일(실패가 ITEM_FAILURES_TO_GIVE_UP 이상이고 끝나지 않음)과 그 실패 수.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
+    """
+    history = item_history(paths.runs_dir(agent))
+    return {item_id: count for item_id, count in sorted(history.failures.items())
+            if count >= ITEM_FAILURES_TO_GIVE_UP and (item_id in history.given_up or item_id not in history.finished)}
+
+
+def revive_item(paths: AgentPaths, agent: str, item_id: str, *, at: dt.datetime) -> dict[str, Any]:
+    """사람이 given_up인 할 일을 다시 살린다: 그때까지의 실패를 세지 않게 `revived.jsonl`에 적는다. given_up이 아니면
+    LookupError다. 다음 실행이 그 할 일을 다시 고른다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#138-실행기
+    """
+    runs = paths.runs_dir(agent)
+    failures = given_up_items(paths, agent)
+    if item_id not in failures:
+        raise LookupError(f"no given up item {item_id} for {agent}")
+    numbers = [int(path.name) for path in _run_dirs(runs)]
+    row = {"item_id": item_id, "after_run": max(numbers, default=0), "at": at.isoformat(), "failures": failures[item_id]}
+    append_line(runs / REVIVED_FILE, row)
+    return row
 
 
 class AgentRunner:
@@ -445,6 +531,7 @@ class AgentRunner:
         if not candidates:
             return EndReason.IDLE
         llm_streak = 0
+        unexpected_streak = 0
         source_streak: dict[str, int] = {}
         done = 0
         for item in candidates:
@@ -473,7 +560,7 @@ class AgentRunner:
                     self._line(run_dir, item, "failed", failure.kind, counts, failure.detail)
                 if failure.kind is FailureKind.SOURCE and item.source is not None:
                     source_streak[item.source] = source_streak.get(item.source, 0) + 1
-                llm_streak = 0
+                llm_streak = unexpected_streak = 0
                 continue
             except SandboxUnavailable:
                 return EndReason.SANDBOX
@@ -486,14 +573,24 @@ class AgentRunner:
                 if llm_streak >= LLM_FAILURES_TO_STOP:
                     return EndReason.LLM
                 continue
+            except AgentFileError as error:
+                # 할 일이 읽은 파일 하나의 깨짐은 그 할 일의 input 실패다.
+                self._line(run_dir, item, "failed", FailureKind.INPUT, counts, type(error).__name__)
+                llm_streak = unexpected_streak = 0
+                continue
             except (OSError, AgentError):
                 raise  # 디스크와 에이전트 폴더의 문제는 할 일 하나가 아니라 실행 전체의 문제다
             except Exception as error:
                 # 할 일 하나의 뜻밖의 예외(코드의 잘못이나 처음 보는 입력)는 그 할 일만 실패로 세고 다음으로 간다.
-                # 세 번이면 given_up이라 같은 할 일이 실행마다 다시 뽑혀 전체를 끝내지 않는다.
+                # 세 번이면 given_up이라 같은 할 일이 실행마다 다시 뽑혀 전체를 끝내지 않는다. 연속 다섯 번이면
+                # 할 일이 아니라 코드의 잘못이라 보고 멈춘다.
                 self._line(run_dir, item, "failed", FailureKind.UNEXPECTED, counts, type(error).__name__)
                 llm_streak = 0
+                unexpected_streak += 1
+                if unexpected_streak >= UNEXPECTED_FAILURES_TO_STOP:
+                    return EndReason.UNEXPECTED
                 continue
+            unexpected_streak = 0
             llm_streak = 0
             if item.source is not None:
                 source_streak[item.source] = 0
@@ -543,21 +640,7 @@ class AgentRunner:
         return False
 
     def _history(self, runs: Path) -> _History:
-        history = _History()
-        for run_dir in self._run_dirs(runs):
-            try:
-                lines = read_lines(run_dir / "items.jsonl", _RECORD_MAX_BYTES)
-            except AgentFileError:
-                continue  # 읽을 수 없는 기록의 할 일은 끝나지 않은 것으로 보고 다시 고른다.
-            for line in lines:
-                item_id, status = line.get("item_id"), line.get("status")
-                if not isinstance(item_id, str) or not isinstance(status, str):
-                    continue
-                if status == "failed":
-                    history.failures[item_id] = history.failures.get(item_id, 0) + 1
-                elif status != "skipped":
-                    history.finished.add(item_id)
-        return history
+        return item_history(runs)
 
     def _last_reason(self, runs: Path) -> str | None:
         for run_dir in reversed(self._run_dirs(runs)):
@@ -583,9 +666,5 @@ class AgentRunner:
 
     @staticmethod
     def _run_dirs(runs: Path) -> list[Path]:
-        try:
-            names = os.listdir(runs)
-        except FileNotFoundError:
-            return []
-        return [runs / name for name in sorted(names) if _RUN.fullmatch(name) and (runs / name).is_dir()]
+        return _run_dirs(runs)
 
