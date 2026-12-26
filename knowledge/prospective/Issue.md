@@ -184,3 +184,5 @@
   - 등록일: 2026-12-27
 - [ ] I94 앱의 모델 화면이 다시 배운 정책의 목표를 "고른 까닭: policy", "매매 서비스 설정의 운용 시도"로 잘못 말함(`src/desktop/renderer/models.ts`). 다시 학습(M6-T4)을 켜기 앞에 `chosen_by: "policy"`와 `allocation.source`, `deployed.month`를 바르게 보인다. 앱 담당의 일이다
   - 등록일: 2026-12-27
+- [~] I95 하루 손실 한도(3%)가 걸리지 않음: 하루 한 번 도는 회차가 하루 시작 평가액을 그 자리에서 세고 바로 견줘 손실이 늘 0이다(`trading/runner.py`의 `_account_state`). 누적 손실 한도(15%)는 걸린다. 앞 거래일의 평가액에서 잰다(EngineLive.md 7.4)
+  - 등록일: 2026-12-27

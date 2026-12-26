@@ -54,6 +54,8 @@ _CODE_MODULES = (
     "allocation", "deploy_steps", "exploration", "grpo", "policy_test", "portfolio_choice", "prediction_file", "runner",
 )  # fmt: skip
 _PR_SET_PDEATHSIG = 1
+# 메모리를 얻지 못했을 때 PyTorch(CPU, GPU), XGBoost(C++), 운영체제가 내는 글.
+_NO_MEMORY = ("bad_alloc", "out of memory", "not enough memory", "can't allocate memory", "cannot allocate memory")
 # 폴더의 파일이 없거나 깨진 것. 디스크나 메모리가 모자란 것 같은 다른 OSError는 거절이 아니다.
 BROKEN_FILE = (
     FileNotFoundError, IsADirectoryError, KeyError, NotADirectoryError, RecursionError, TypeError, ValueError,
@@ -310,7 +312,7 @@ def read_kept_predictions(folder: str | Path, trading: Sequence[date], experimen
         except StorageError as error:
             # 깨진 파일의 오류에는 errno가 없다. 있으면 디스크나 권한의 문제라 거절이 아니다.
             cause = error.__cause__
-            if isinstance(cause, MemoryError) or (isinstance(cause, OSError) and cause.errno is not None):
+            if is_out_of_memory(error) or (isinstance(cause, OSError) and cause.errno is not None):
                 raise StepFailed(str(error)) from error
             raise ValueError(f"{error}; clear the folder to learn again") from error
         if list(table.days) != [day for day in trading if first <= day <= last]:
@@ -333,6 +335,21 @@ def _blocks(trading: Sequence[date], experiment: Any) -> list[tuple[date, date]]
 def _kept(folder: Path, first: date, last: date) -> Path | None:
     found = sorted((folder / _PREDICTIONS_FOLDER).glob(f"{first.isoformat()}_{last.isoformat()}_*.parquet"))
     return found[0] if found else None
+
+
+def is_out_of_memory(error: BaseException) -> bool:
+    """메모리를 얻지 못해 난 예외인지. PyTorch와 XGBoost는 MemoryError가 아닌 예외로 내므로 글과 까닭의 예외까지 본다.
+
+    @doc: knowledge/semantic/design/Experiments.md#551-두-구간-시험과-운용할-정책
+    """
+    seen: set[int] = set()
+    found: BaseException | None = error
+    while found is not None and id(found) not in seen:
+        if isinstance(found, MemoryError) or any(text in str(found).lower() for text in _NO_MEMORY):
+            return True
+        seen.add(id(found))
+        found = found.__cause__ or found.__context__
+    return False
 
 
 class StepFailed(RuntimeError):
@@ -398,7 +415,7 @@ def _answer(sender: Connection, work: Callable[[], Any]) -> None:
     try:
         answer = ("done", work())
     except REFUSALS as error:
-        answer = ("refused", _describe(error))
+        answer = ("failed" if is_out_of_memory(error) else "refused", _describe(error))
     except Exception as error:
         answer = ("failed", _describe(error))
     sender.send(answer)

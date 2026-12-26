@@ -115,6 +115,37 @@ def test_small_sells_first_then_round_robin_then_rest_then_buys() -> None:
     assert _shape(split_sells(orders[:1], _state({A: 10_000}, {A: 9000}), tight))[0] == ("daily-001.001", "1", 384)
 
 
+def test_a_daily_limit_below_the_order_limit_still_sells() -> None:
+    """하루 한도가 주문 하나의 한도보다 작으면, 두 한도 사이의 매도도 나눠 날마다 하루 한도 안에서 판다. 하루 한도와 같으면 나누지 않는다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#64-한도를-넘는-매도-나누기
+    """
+    limits = RiskLimits(max_daily_order_value=Decimal(5_000_000))
+    held, days = 600, []
+    while held:
+        state = _state({A: 10_000}, {A: held})
+        orders = split_sells([_order(A, held, 1)], state, limits)
+        sold = [int(d.request.quantity) for d in review_orders(limits, state, orders, halted=False) if d.approved]
+        days.append(sold)
+        assert sold and sum(sold) * 10_000 <= limits.max_daily_order_value
+        held -= sum(sold)
+    assert days == [[384], [216]]
+    same = [_order(A, 500, 1)]
+    assert split_sells(same, _state({A: 10_000}, {A: 500}), limits) == same
+
+
+def test_a_sell_without_a_price_does_not_stop_the_others() -> None:
+    """가격을 모르는 매도가 섞여도 나머지를 나눈다. 그 매도는 그대로 두고 하루 한도의 셈에 넣지 않으며, 위험 관리가 거부한다.
+
+    @doc: knowledge/semantic/design/EngineTrading.md#64-한도를-넘는-매도-나누기
+    """
+    state = _state({A: 10_000}, {A: 1500, B: 9000})
+    orders = [_order(A, 1500, 1), _order(B, 9000, 2)]
+    result = split_sells(orders, state, RiskLimits())
+    assert _shape(result) == [("daily-002", "2", 9000), ("daily-001.001", "1", 769), ("daily-001.002", "1", 731)]
+    assert [d.approved for d in review_orders(RiskLimits(), state, result, halted=False)] == [False, True, True]
+
+
 def test_random_accounts_keep_quantity_and_daily_limits() -> None:
     """임의의 계좌에서 매도 수량이 보존되고 이름이 다르며 통과한 합이 하루 한도 안이고 나머지는 모두 거부된다.
 

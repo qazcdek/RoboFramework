@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from xgboost.core import XGBoostError
 
 from roboframework.backtest import MissingIndexError, MissingMarketDataError, ResearchSettings
 from roboframework.experiments import AllocationSetting, PortfolioChoice, cli, deploy_steps, grpo, policy_test
@@ -269,7 +270,7 @@ def test_processes_answer_in_order_or_fail_together(importable: None, tmp_path: 
     # 남은 일은 기다리지 않고 끝낸다.
     assert time.monotonic() - began < 50
     assert deploy_steps.run_in_processes([works[2], works[0]], 1, name="training") == [2, 1]
-    for number, message in ((3, "failed: OSError: .*No space"), (4, "failed: MemoryError"), (5, "exit code -9")):
+    for number, message in ((3, "failed: OSError: .*No space"), (4, "failed: MemoryError"), (8, "cannot predict"), (9, "allocate"), (5, "exit code -9")):
         with pytest.raises(StepFailed, match=message):
             deploy_steps.run_in_processes([functools.partial(_answer, number)], 1, name="training")
     # 사람이 고쳐야 하는 설정과 자료의 탈은 거절이다.
@@ -296,6 +297,13 @@ def _answer(number: int) -> int:
         raise DeviceError("no cuda")
     if number == 7:
         raise MissingMarketDataError("no rate")
+    if number == 8:
+        try:
+            raise XGBoostError("[07:00:00] std::bad_alloc")
+        except ValueError as error:
+            raise ValueError("cannot predict") from error
+    if number == 9:
+        raise RuntimeError("DefaultCPUAllocator: can't allocate memory")
     return number
 
 
@@ -691,6 +699,7 @@ def test_a_refusal_ends_with_2_and_a_death_with_1(
     for error, code in (
         (ValueError("no"), 2), (DeviceError("no cuda"), 2),
         (MissingMarketDataError("no rate"), 2), (MissingIndexError("KOSPI200"), 2), (StepFailed("died"), 1), (full, 1), (MemoryError(), 1),
+        (XGBoostError("std::bad_alloc"), 1), (XGBoostError("Check failed: valid"), 2),
     ):  # fmt: skip
 
         def fail(error: Exception = error, **_: object) -> Any:

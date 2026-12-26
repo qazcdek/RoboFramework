@@ -18,7 +18,7 @@ from roboframework.storage.files import write_atomically, write_lock
 
 from . import targets
 from .allocation import AllocationSetting
-from .deploy_steps import StepFailed, run_in_processes
+from .deploy_steps import StepFailed, is_out_of_memory, run_in_processes
 from .full_history import FullHistory, require_eligible
 from .journal import ExperimentJournal
 from .live_allocation import (
@@ -28,9 +28,8 @@ from .live_allocation import (
     allocation_parts,
     broken_model,
     load_policy,
-    policy_fingerprint,
 )
-from .policy_pointer import PointedPolicy, PointerUnusable, read_deployed_policy, read_policy_pointer
+from .policy_pointer import PointedPolicy, PointerUnusable, read_checked_policy, read_policy_pointer
 from .targets import LoadQuotes, ReadIndexDays, RefusalReason, TargetsRefused, choose_attempt
 from .trading_days import TradingCalendar
 
@@ -117,7 +116,7 @@ def make_shadow_targets(
         for folder, fingerprint in ((None, pointed.fingerprint), *policies):
             if fingerprint in done:
                 continue
-            files = pointed.files if folder is None else _policy_files(folder, fingerprint, pointed, day)
+            files = pointed.files if folder is None else _policy_files(folder, fingerprint, pointed, allocations, day)
             outcome = files
             if not isinstance(files, TargetsRefused):
                 outcome = run_in_processes([partial(work, dict(files))], 1, name="shadow")[0]
@@ -138,30 +137,23 @@ def _require_apart(written: Sequence[str | os.PathLike[str]], others: Sequence[s
 
 
 def _policy_files(
-    folder: str | os.PathLike[str], fingerprint: str, pointed: PointedPolicy, day: date
+    folder: str | os.PathLike[str], fingerprint: str, pointed: PointedPolicy, allocations: ExperimentJournal, day: date
 ) -> Mapping[str, bytes] | TargetsRefused:
     """가리키는 정책과 같은 설정과 1층으로 배운, 지문이 맞는 정책의 파일. 쓸 수 없으면 적을 거부다."""
     try:
-        found = read_deployed_policy(folder)
-        source = found.document["source"]
-        learned = {**source["prediction"], "settings_id": source["settings_id"]}
-        first = {name: getattr(pointed, name) for name in ("attempt", "experiment_id", "settings_id")}
-        differing = [name for name, value in first.items() if learned.get(name) != value]
-        if policy_fingerprint(found.files) != fingerprint:
-            differing.append("fingerprint")
-        if found.setting.id != pointed.setting.id:
-            differing.append("setting")
-        if found.test_id != found.request.id(pointed.experiment_id, pointed.settings_id):
-            differing.append("test")
-        if differing:
-            raise PointerUnusable(f"the policy in {folder} has another {', '.join(differing)}")
-        if found.learned_to >= day:
-            raise PointerUnusable(f"the policy learned up to {found.learned_to}, so it cannot decide for {day}")
-        return found.files
-    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        return read_checked_policy(
+            folder, allocations, day,
+            named={"fingerprint": fingerprint, "setting_id": pointed.setting.id},
+            first={name: getattr(pointed, name) for name in ("attempt", "experiment_id", "settings_id")},
+            said_by="the model in use",
+        )[0].files  # fmt: skip
+    except PointerUnusable as error:
         cause = error.__cause__
-        if isinstance(cause, OSError) and not isinstance(cause, FileNotFoundError | NotADirectoryError | IsADirectoryError):
-            # 디스크나 권한의 탈이지 정책의 탈이 아니다.
+        is_disk = isinstance(cause, OSError) and not isinstance(
+            cause, FileNotFoundError | NotADirectoryError | IsADirectoryError
+        )
+        if is_disk or is_out_of_memory(error):
+            # 디스크나 권한, 메모리의 탈이지 정책의 탈이 아니다.
             raise StepFailed(str(error)) from error
         return TargetsRefused(RefusalReason.NO_POLICY, str(error))
 
@@ -190,6 +182,8 @@ def _roll(
     except PolicyUnusable as unusable:
         if isinstance(unusable.__cause__, ImportError):
             raise unusable.__cause__ from None
+        if is_out_of_memory(unusable):
+            raise
         return TargetsRefused(RefusalReason.NO_POLICY, str(unusable))
     try:
         data = targets._open_quotes(load_data, close_day)
@@ -208,9 +202,12 @@ def _roll(
             settings=ResearchSettings.from_json(settings), setting=chosen, rule=rule, roll_start=roll_start,
             retrain_days=retrain_days, trial_count=trial_count, models_dir=models_dir, history=full,
         )  # fmt: skip
-    except InputsUnavailable as missing:
-        return TargetsRefused(RefusalReason.NO_INPUTS, str(missing))
     except (ArithmeticError, ValueError) as error:
+        if is_out_of_memory(error):
+            # 까닭의 예외(XGBoostError는 ValueError다)가 메모리 부족이면 거부가 아니라 실패다.
+            raise
+        if isinstance(error, InputsUnavailable):
+            return TargetsRefused(RefusalReason.NO_INPUTS, str(error))
         return TargetsRefused(RefusalReason.FAILED, targets._describe(error))
     parts = targets._allocation_parts(found, chosen)
     decided: dict[str, Any] = parts["allocation"]  # type: ignore[assignment]

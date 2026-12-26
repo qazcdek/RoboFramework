@@ -31,6 +31,7 @@ from roboframework.models.allocation_policy import AllocationPolicy, GrpoRule
 
 from .allocation import AllocationSetting
 from .counted_run import describe_error
+from .deploy_steps import is_out_of_memory
 from .exploration_slot import AccountDays, compare_accounts
 from .runner import make_allocation_specs
 
@@ -114,7 +115,9 @@ def broken_model(folder: Path) -> Path | None:
             continue
         try:
             load_experiment_model(place)
-        except Exception:  # noqa: BLE001 - 깨진 파일은 어떤 오류로도 드러난다
+        except Exception as error:  # noqa: BLE001 - 깨진 파일은 어떤 오류로도 드러난다
+            if is_out_of_memory(error):
+                raise MemoryError(f"no memory to read {place}: {error}") from error
             return place
     return None
 

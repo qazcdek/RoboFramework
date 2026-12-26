@@ -15,13 +15,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from xgboost.core import XGBoostError
 
 from roboframework.backtest import StoredDailyMarketData
-from roboframework.experiments import cli, shadow_targets, targets
+from roboframework.experiments import cli, live_allocation, shadow_targets, targets
 from roboframework.experiments.cli import _stored_quotes, main
 from roboframework.experiments.deploy_steps import StepFailed
 from roboframework.experiments.full_history import FullHistory
-from roboframework.experiments.live_allocation import DEFAULT_RETRAIN_DAYS, PolicyUnusable, policy_fingerprint
+from roboframework.experiments.live_allocation import DEFAULT_RETRAIN_DAYS, InputsUnavailable, PolicyUnusable, policy_fingerprint
 from roboframework.experiments.policy_test import PolicyTestRequest
 from roboframework.experiments.shadow_targets import make_shadow_targets
 from roboframework.experiments.targets import RefusalReason, TargetsRefused
@@ -195,13 +196,14 @@ def test_a_model_that_cannot_be_used_is_recorded(shadow: Shadow, monkeypatch: py
     folder = shadow.world.folder
     other = shadow.live.deploy["source"] | {"prediction": {"attempt": 7, "experiment_id": "other"}}
     wrong: list[tuple[Path, str]] = [(folder / "gone", "a" * 64), (shadow.candidate, "b" * 64)]
-    larger = _setting(hidden=16)
+    larger, based_on = _setting(hidden=16), shadow.live.deploy["based_on"]
     test_id = PolicyTestRequest(setting=larger, seed_count=2).id(
         shadow.live.pointer["prediction"]["experiment_id"], shadow.world.settings.id
     )
     for number, changes in enumerate((
-        {"setting": larger.to_document(), "based_on": {"test_id": test_id}}, {"training": {"end": "2024-09-02"}}, {"source": other}, {"source": None},
-        {"based_on": {"test_id": "x"}},
+        {"setting": larger.to_document(), "based_on": based_on | {"test_id": test_id}}, {"training": {"end": "2024-09-02"}}, {"source": other}, {"source": None},
+        {"based_on": {"test_id": "x"}}, {"based_on": based_on | {"late_passed": False}}, {"format": "other"},
+        {"source": shadow.live.deploy["source"] | {"allocation_trial": 99}},
     )):  # fmt: skip
         place = folder / f"wrong{number}"
         wrong.append((place, shadow.deploy(place, seed=20 + number, **changes)))
@@ -244,6 +246,26 @@ def test_a_trouble_of_the_computer_or_the_data_is_not_recorded(shadow: Shadow, m
         patch.setattr(shadow_targets, "load_policy", no_library)
         with pytest.raises(ImportError):
             shadow.make()
+    # PyTorch와 XGBoost가 메모리를 얻지 못한 것은 MemoryError가 아니다. 적으면 후보가 그달을 잃는다.
+    torch_error = RuntimeError("[enforce fail] DefaultCPUAllocator: can't allocate memory: you tried to allocate 8 bytes")
+
+    def no_memory(*_: object, **__: object) -> Any:
+        raise torch_error
+
+    def no_tree_memory(**_: object) -> Any:
+        raise XGBoostError("[07:00:00] std::bad_alloc")
+
+    for module, name, fail, error in (
+        (live_allocation.AllocationPolicy, "from_files", no_memory, PolicyUnusable),
+        (live_allocation, "predict_forward", no_tree_memory, InputsUnavailable),
+        (live_allocation, "decide_allocation_day", no_tree_memory, XGBoostError),
+        (live_allocation, "decide_allocation_day", no_memory, RuntimeError),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(module, name, fail)
+            with pytest.raises(error):
+                shadow.make()
+    assert not path.exists()
     read = Path.read_text
 
     def unreadable(self: Path, *given: Any, **named: Any) -> str:

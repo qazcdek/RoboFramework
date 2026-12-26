@@ -126,7 +126,32 @@ def read_policy_pointer(folder: str | PathLike[str], allocations: ExperimentJour
             raise ValueError("a value is not text")
     except _BROKEN as error:
         raise PointerUnusable(f"{path} cannot be used: {error!r}") from error
-    place = Path(folder) / POLICIES_FOLDER / name
+    deployed, trial = read_checked_policy(
+        Path(folder) / POLICIES_FOLDER / name, allocations, day, named=named, first=first, said_by=str(path)
+    )
+    return PointedPolicy(
+        **first, roll_start=roll_start, trial=trial, setting=deployed.setting, files=deployed.files,
+        fingerprint=named["fingerprint"], shown=shown,
+    )  # fmt: skip
+
+
+def read_checked_policy(
+    folder: str | PathLike[str],
+    allocations: ExperimentJournal,
+    day: date,
+    *,
+    named: Mapping[str, str],
+    first: Mapping[str, Any],
+    said_by: str,
+) -> tuple[DeployedPolicy, int]:
+    """그날의 목표를 낼 수 있는 정책인지 보고, 정책과 그것이 나온 운용 시도의 번호를 낸다. 아니면 PointerUnusable.
+
+    named(fingerprint, test_id, setting_id, training_end 가운데 아는 것)와 first(1층의 attempt, experiment_id,
+    settings_id)가 폴더의 것과 같아야 한다. said_by는 그 값을 말한 쪽의 이름이다.
+
+    @doc: knowledge/semantic/design/Experiments.md#564-가리키는-파일의-1층과-정책
+    """
+    place = Path(folder)
     deployed = read_deployed_policy(place)
     try:
         document, based_on, source = deployed.document, deployed.document["based_on"], deployed.document["source"]
@@ -150,14 +175,11 @@ def read_policy_pointer(folder: str | PathLike[str], allocations: ExperimentJour
     if deployed.test_id != deployed.request.id(first["experiment_id"], first["settings_id"]):
         differing.append("the two-period test of this setting and first layer")
     if differing:
-        raise PointerUnusable(f"{path} and {place} differ in {', '.join(differing)}")
+        raise PointerUnusable(f"{said_by} and {place} differ in {', '.join(differing)}")
     if deployed.learned_to >= day:
         raise PointerUnusable(f"the policy learned up to {deployed.learned_to}, so it cannot decide for {day}")
     _require_trial(allocations, trial, deployed.setting, first)
-    return PointedPolicy(
-        **first, roll_start=roll_start, trial=trial, setting=deployed.setting, files=deployed.files,
-        fingerprint=named["fingerprint"], shown=shown,
-    )  # fmt: skip
+    return deployed, trial
 
 
 def _require_trial(

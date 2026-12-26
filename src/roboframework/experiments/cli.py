@@ -82,7 +82,7 @@ from .homework import (
     summarize_week,
     week_of,
 )
-from .deploy_steps import REFUSALS, DeployPlan, StepFailed
+from .deploy_steps import REFUSALS, DeployPlan, StepFailed, is_out_of_memory
 from .full_history import FULL_HISTORY_FIRST_DAY, FullHistory
 from .journal import Attempt, AttemptStatus, ExperimentJournal, Proposal, quarter_at
 from .live_allocation import DEFAULT_RETRAIN_DAYS, DEFAULT_ROLL_START, PolicyUnusable
@@ -725,7 +725,7 @@ def _policy(
             before_training=_training_check(options),
         )
     except (HoldoutAlreadyUsedError, HoldoutLimitError, StorageError, *REFUSALS) as error:
-        return _fail(error)
+        return _no_memory(error) if is_out_of_memory(error) else _fail(error)
     except (MemoryError, OSError, StepFailed) as error:
         if options.command != "deploy-policy" and not isinstance(error, StepFailed):
             raise
@@ -1078,6 +1078,12 @@ def _compare_returns(
     return 0
 
 
+def _no_memory(error: Exception) -> int:
+    """메모리 부족은 거절(2)이 아니다. 다시 부르면 될 수 있다."""
+    print(f"error: out of memory: {type(error).__name__}: {error}", file=sys.stderr)
+    return 1
+
+
 def _shadow_targets(
     options: argparse.Namespace,
     settings: ResearchSettings,
@@ -1111,7 +1117,7 @@ def _shadow_targets(
         _print({"shadow": None, "reason": refused.reason.value, "message": str(refused)})
         return _STALE_EXIT if refused.reason.is_stale else _NO_TARGETS_EXIT
     except REFUSALS as error:
-        return _fail(error)
+        return _no_memory(error) if is_out_of_memory(error) else _fail(error)
     except (MemoryError, OSError, StepFailed, StorageError) as error:
         print(f"error: {type(error).__name__}: {error}", file=sys.stderr)
         return 1

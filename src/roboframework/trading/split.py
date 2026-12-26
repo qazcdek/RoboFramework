@@ -1,4 +1,4 @@
-"""주문 하나의 금액 한도를 넘는 매도를 하루 한도 안에서 여러 주문으로 나누기.
+"""주문 하나의 금액 한도(하루 금액 한도가 더 작으면 그것)를 넘는 매도를 하루 한도 안에서 여러 주문으로 나누기.
 
 @doc: knowledge/semantic/design/EngineTrading.md#64-한도를-넘는-매도-나누기
 """
@@ -46,6 +46,8 @@ def split_sells(
     buys = [order for order in orders if order.side is not OrderSide.SELL]
     spent, count = state.ordered_value_today, state.order_count_today
     for order in kept:
+        if order.instrument not in state.last_prices:
+            continue  # 위험 관리가 가격을 몰라 거부하므로 한도를 쓰지 않는다.
         value = _value(order, state, order.quantity)
         if value <= limits.max_order_value and spent + value <= limits.max_daily_order_value:
             spent, count = spent + value, count + 1
@@ -88,9 +90,9 @@ def _piece_size(order: OrderRequest, state: AccountState, limits: RiskLimits) ->
     instrument = order.instrument
     if order.side is not OrderSide.SELL or instrument not in state.last_prices:
         return None
-    if _value(order, state, order.quantity) <= limits.max_order_value:
-        return None
     limit = min(limits.max_order_value, limits.max_daily_order_value)
+    if _value(order, state, order.quantity) <= limit:
+        return None
     share = _value(order, state, Decimal(1))
     if share > limit:
         return None

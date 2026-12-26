@@ -499,7 +499,7 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
   | 2 | 거절: 인자가 틀림, 이을 수 없는 폴더, 통과하지 않은 시험, 막는 표시, 읽을 수 없는 시도 기록, 깨진 예측 파일, 사람이 고쳐야 하는 설정과 자료(고른 장치를 쓸 수 없음, 사본에 지수·금리·수정주가가 없음), 배우는 계산이 낸 `ValueError` | 고치기 앞에는 또 거절한다 |
   | 3 | `--stop-at`에 멈췄다 | 잇는다 |
 
-  자식의 예외는 [REFUSALS](../../../src/roboframework/experiments/deploy_steps.py#REFUSALS)(`ValueError`, `DeviceError`, `MissingIndexError`, `MissingMarketDataError`, `EarlyDataError`)만 거절이고 나머지는 [StepFailed](../../../src/roboframework/experiments/deploy_steps.py#StepFailed)(1)다. 씨앗을 차례로 배울 때도 같다. 명령 자신이 신호로 죽으면 값은 그 신호다. `policy-test`도 자식이 죽거나 거절이 아닌 예외를 내면 1이다.
+  자식의 예외는 [REFUSALS](../../../src/roboframework/experiments/deploy_steps.py#REFUSALS)(`ValueError`, `DeviceError`, `MissingIndexError`, `MissingMarketDataError`, `EarlyDataError`)만 거절이고 나머지는 [StepFailed](../../../src/roboframework/experiments/deploy_steps.py#StepFailed)(1)다. 씨앗을 차례로 배울 때도 같다. 메모리 부족은 예외의 종류가 거절이어도 1이다([is_out_of_memory](../../../src/roboframework/experiments/deploy_steps.py#is_out_of_memory)): PyTorch는 `RuntimeError`로, XGBoost는 `ValueError`의 하나인 `XGBoostError`(`std::bad_alloc`)로 내므로, 까닭이 된 예외까지 따라가며 종류와 글로 가른다. 명령 자신이 신호로 죽으면 값은 그 신호다. `policy-test`도 자식이 죽거나 거절이 아닌 예외를 내면 1이다.
 - **같은 결과.** 끊었다 이은 것과 한 번에 배운 것, 함께 배운 것과 차례로 배운 것의 정책 파일은 바이트까지 같다. 조건은 같은 기계, 같은 코드와 라이브러리, CPU, 바뀌지 않은 자료의 사본, 같은 `--trial-count`다. 잰 것은 가짜 시세(종목 여덟, 2019년 8월~2021년 3월)와 작은 GRPO(그룹 2, 바퀴 3, 씨앗 둘)다. 실제 크기의 자료와 정책, GPU로는 재지 않았다.
 - **멈춘 뒤.** 명령은 `{"paused": <까닭>, "progress": {"predicted_to", "rounds_done"}}`를 출력하고 3으로 끝난다. `predicted_to`는 예측을 남긴 마지막 날, `rounds_done`은 씨앗마다 마친 바퀴 수다. 보상은 넣지 않는다.
 - **앞에서 멈추기.** S64의 표시는 [9.16](#916-강화학습을-시작해도-되는지의-표시)대로 부를 때마다 시세를 읽기 앞에서 본다. 다 배운 폴더를 다시 부를 때도 본다. 시험이 통과했는지와 설정이 같은지도 시세를 읽기 앞에서 한 번 더 본다(예측이 1~2시간이라).
@@ -694,7 +694,7 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 | `test_id`, `setting_id`, `training_end` | 통과한 시험의 ID, 운용 설정의 ID(`AllocationSetting.id`), 배운 끝 |
 | `month`, `changed_at` | 배운 달(`YYYY-MM`)과 바뀐 때(시간대가 있는 시각) |
 
-**읽기.** [read_policy_pointer](../../../src/roboframework/experiments/policy_pointer.py#read_policy_pointer)`(folder, allocations, day) -> `[PointedPolicy](../../../src/roboframework/experiments/policy_pointer.py#PointedPolicy)가 파일을 읽고 서로 맞는지 본다. 정책의 폴더는 [read_deployed_policy](../../../src/roboframework/experiments/policy_pointer.py#read_deployed_policy)`(folder) -> `[DeployedPolicy](../../../src/roboframework/experiments/policy_pointer.py#DeployedPolicy)가 읽고, [두 묶음의 견줌](#573-두-묶음의-같은-날-순수익-견줌)도 같은 함수를 쓴다. 다음 가운데 하나라도 어긋나면 [PointerUnusable](../../../src/roboframework/experiments/policy_pointer.py#PointerUnusable)이고 목표는 `no_policy`로 거부된다. **앞의 정책이나 운용 시도의 정책으로 돌아가지 않는다.**
+**읽기.** [read_policy_pointer](../../../src/roboframework/experiments/policy_pointer.py#read_policy_pointer)`(folder, allocations, day) -> `[PointedPolicy](../../../src/roboframework/experiments/policy_pointer.py#PointedPolicy)가 파일을 읽고 서로 맞는지 본다. 정책의 폴더는 [read_deployed_policy](../../../src/roboframework/experiments/policy_pointer.py#read_deployed_policy)`(folder) -> `[DeployedPolicy](../../../src/roboframework/experiments/policy_pointer.py#DeployedPolicy)가 읽고, [두 묶음의 견줌](#573-두-묶음의-같은-날-순수익-견줌)도 같은 함수를 쓴다. 다음 가운데 하나라도 어긋나면 [PointerUnusable](../../../src/roboframework/experiments/policy_pointer.py#PointerUnusable)이고 목표는 `no_policy`로 거부된다. 정책 폴더의 검사는 [read_checked_policy](../../../src/roboframework/experiments/policy_pointer.py#read_checked_policy) 하나이고 [함께 굴리는](#565-같은-날에-모델들을-함께-굴리기) 후보도 그것으로 본다. **앞의 정책이나 운용 시도의 정책으로 돌아가지 않는다.**
 
 - 파일이나 폴더가 없거나, 읽을 수 없거나, 모양과 판이 다르다. `source`가 없는 옛 `deploy.json`도 그렇다.
 - 가리키는 파일과 정책의 폴더가 다르다: 지문, 시험의 ID, 설정의 ID, 배운 끝, 1층의 시도 번호·실험 ID·연구 설정 ID.
@@ -745,7 +745,7 @@ GRPO 운용 정책 하나를 학습 구간의 **앞**(2020년)과 **뒤**(잠근
 | `target` | 종목마다의 목표 비중과 현금([목표 파일](#56-그날의-목표-비중)의 `target`과 같은 모양) |
 | `missing_inputs` | 정책의 빈 입력의 이름 |
 
-- **적는 거부와 적지 않는 탈.** 다시 해도 같은 것만 적는다: `no_policy`(폴더가 없거나 깨짐, 지문·설정·1층·시험이 다름, 배운 끝이 그날보다 앞이 아님), `no_inputs`, 그리고 굴리기가 낸 값의 오류(`failed`). 자료가 아직 없음(`stale_*`), 프로세스의 죽음, 메모리나 디스크 부족은 **적지 않고** 멈춘다. 다음 부름이 이어서 한다. 끝내 못 하면 그날은 기록에 없거나 그 모델이 빠져, 읽는 쪽이 빠진 날로 센다. 컴퓨터의 탈을 후보의 거부로 세지 않기 위해서다.
+- **적는 거부와 적지 않는 탈.** 다시 해도 같은 것만 적는다: `no_policy`(폴더가 없거나 깨짐, 지문·설정·1층·시험이 다름, 통과하지 않은 시험, 없는 운용 시도, 배운 끝이 그날보다 앞이 아님. 아침의 가리키는 파일과 같은 함수 [read_checked_policy](../../../src/roboframework/experiments/policy_pointer.py#read_checked_policy)로 봄), `no_inputs`, 그리고 굴리기가 낸 값의 오류(`failed`). 자료가 아직 없음(`stale_*`), 프로세스의 죽음, 메모리나 디스크 부족(PyTorch와 XGBoost가 다른 예외로 낸 것도, [5.5.1](#551-두-구간-시험과-운용할-정책)의 표와 같음)은 **적지 않고** 멈춘다. 다음 부름이 이어서 한다. 끝내 못 하면 그날은 기록에 없거나 그 모델이 빠져, 읽는 쪽이 빠진 날로 센다. 컴퓨터의 탈을 후보의 거부로 세지 않기 위해서다.
 - **잇기.** 모델 하나를 마칠 때마다 파일을 바꿔 쓴다. 다시 부르면 이미 적은 모델은 굴리지도 고치지도 않고 없는 모델만 더한다. 모두 있으면 시세를 열지 않는다. 가리키는 정책, 1층, 굴리기의 값이 그 파일과 다르면 `ValueError`이고 파일은 그대로다. 깨진 파일도 덮지 않는다. 겹쳐 부르면 뒤의 것이 멈춘다(잠금).
 - **종료 값**: 0 모두 적음(거부를 적은 것도), 1 죽음이나 뜻밖의 실패(다시 부르면 잇는다), 2 인자나 설정이나 파일이 틀림, 3 시세가 갱신되지 않음, 4 그날은 어느 모델도 굴릴 수 없음(가리키는 파일을 못 씀, 1층을 못 씀, 달력을 모름). 3과 4는 `{"shadow": null, "reason", "message"}`를 출력한다.
 
