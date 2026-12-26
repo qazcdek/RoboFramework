@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 모델 관리 화면: 지금 쓰는 모델, 시도 목록, 자세히. 읽기만 하고 모델을 바꾸는 단추는 없다.
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import type { AttemptDetail, AttemptItem, AttemptList, CurrentModels, ModelKind, ModelResult, ModelSource } from "../main/contract";
 import {
@@ -27,6 +27,7 @@ import {
 } from "./models";
 import { repeatedFailure } from "./dashboard";
 import { formatKst } from "./dashboard";
+import { useEngineConnection } from "./engineConnection";
 
 // shownFailure: 위의 연결 실패 알림에 이미 보이는 글. 같은 글은 다시 쓰지 않는다(5.6).
 const props = withDefaults(defineProps<{ models: ModelSource; shownFailure?: string | null }>(), { shownFailure: null });
@@ -37,8 +38,10 @@ const list = ref<ModelResult<AttemptList> | null>(null);
 const detail = ref<ModelResult<AttemptDetail> | null>(null);
 const selected = ref<number | null>(null);
 // 늦게 온 옛 응답을 버리려고 읽기마다 번호를 매긴다.
+let currentSeq = 0;
 let listSeq = 0;
 let detailSeq = 0;
+const engine = useEngineConnection(disconnect, reload);
 
 const now = computed(() => (current.value?.data ? currentView(current.value.data) : null));
 const folds = computed(() => (detail.value?.data ? foldRows(detail.value.data) : []));
@@ -52,14 +55,22 @@ function failed<T>(): ModelResult<T> {
 }
 
 async function loadCurrent(): Promise<void> {
+  if (!engine.connected.value) return;
+  const seq = ++currentSeq;
+  let result: ModelResult<CurrentModels>;
   try {
-    current.value = await props.models.loadCurrentModels();
+    result = await props.models.loadCurrentModels();
   } catch {
-    current.value = failed();
+    result = failed();
+  }
+  if (seq === currentSeq) {
+    current.value = result;
+    engine.reportFailure(result.failure?.code);
   }
 }
 
 async function loadList(): Promise<void> {
+  if (!engine.connected.value) return;
   const seq = ++listSeq;
   list.value = null;
   let result: ModelResult<AttemptList>;
@@ -70,6 +81,7 @@ async function loadList(): Promise<void> {
   }
   if (seq === listSeq) {
     list.value = result;
+    engine.reportFailure(result.failure?.code);
   }
 }
 
@@ -78,12 +90,14 @@ async function choose(next: ModelKind): Promise<void> {
     return;
   }
   kind.value = next;
+  detailSeq += 1;
   selected.value = null;
   detail.value = null;
   await loadList();
 }
 
 async function open(number: number): Promise<void> {
+  if (!engine.connected.value) return;
   const seq = ++detailSeq;
   selected.value = number;
   detail.value = null;
@@ -95,13 +109,27 @@ async function open(number: number): Promise<void> {
   }
   if (seq === detailSeq) {
     detail.value = result;
+    engine.reportFailure(result.failure?.code);
   }
 }
 
-onMounted(() => {
+function disconnect(): void {
+  currentSeq += 1;
+  listSeq += 1;
+  detailSeq += 1;
+  current.value = null;
+  list.value = null;
+  detail.value = null;
+}
+
+function reload(): void {
   void loadCurrent();
   void loadList();
-});
+  if (selected.value !== null) void open(selected.value);
+}
+
+onMounted(reload);
+onUnmounted(disconnect);
 </script>
 
 <template>
@@ -110,7 +138,7 @@ onMounted(() => {
 
     <div class="models-current" data-test="models-current">
       <h3>지금 매매에 쓰는 모델</h3>
-      <p v-if="current === null" class="muted">읽는 중</p>
+      <p v-if="current === null" class="muted" data-test="models-current-pending">{{ engine.connected.value ? "읽는 중" : "현재 모델 모름 · 엔진 연결을 기다린다." }}</p>
       <p v-else-if="current.failure" class="warn" data-test="models-current-failure">{{ repeatedFailure(modelFailure(current.failure.code), [props.shownFailure]) }}</p>
       <template v-else-if="now">
         <p v-if="now.mismatch" class="models-mismatch" data-test="models-mismatch">{{ now.mismatch }}</p>
@@ -136,17 +164,17 @@ onMounted(() => {
       </details>
     </div>
 
-    <div class="models-tabs" role="tablist">
-      <button type="button" role="tab" class="models-tab" :class="{ 'models-tab--active': kind === 'prediction' }" data-test="models-kind-prediction" @click="choose('prediction')">
+    <div class="models-tabs" role="group" aria-label="시도 종류">
+      <button type="button" class="models-tab" :aria-pressed="kind === 'prediction'" :class="{ 'models-tab--active': kind === 'prediction' }" data-test="models-kind-prediction" @click="choose('prediction')">
         예측 시도
       </button>
-      <button type="button" role="tab" class="models-tab" :class="{ 'models-tab--active': kind === 'allocation' }" data-test="models-kind-allocation" @click="choose('allocation')">
+      <button type="button" class="models-tab" :aria-pressed="kind === 'allocation'" :class="{ 'models-tab--active': kind === 'allocation' }" data-test="models-kind-allocation" @click="choose('allocation')">
         운용 시도
       </button>
     </div>
 
     <p class="small models-warning" data-test="models-warning">{{ SELECTION_WARNING }}</p>
-    <p v-if="list === null" class="muted">시도 목록을 읽는 중</p>
+    <p v-if="list === null" class="muted">{{ engine.connected.value ? "시도 목록을 읽는 중" : "연결되면 시도 목록을 다시 읽는다." }}</p>
     <p v-else-if="list.failure" class="warn" data-test="models-list-failure">{{ repeatedFailure(modelFailure(list.failure.code), [props.shownFailure, current?.failure ? modelFailure(current.failure.code) : null]) }}</p>
     <template v-else-if="list.data">
       <p class="small" data-test="models-count">
@@ -166,7 +194,9 @@ onMounted(() => {
             :data-test="`models-row-${item.number}`"
             @click="open(item.number)"
           >
-            <td class="num">{{ item.number }}</td>
+            <td class="num">
+              <button type="button" class="plain" :aria-label="'시도 ' + item.number + ' 자세히 보기'" :aria-pressed="selected === item.number" @click.stop="open(item.number)">{{ item.number }}</button>
+            </td>
             <td>{{ kindLabel(item.kind) }}</td>
             <td>
               {{ item.status === "broken" ? "—" : modelLabel(item) }}
