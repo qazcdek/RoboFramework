@@ -19,8 +19,9 @@ from typing import Any
 
 from roboframework.agents.actions import decide, resume, stop
 from roboframework.agents.cards import CardStatus, CardStore, Choice
+from roboframework.agents.confirm_advice import advice_between
 from roboframework.agents.errors import AgentFileError, AgentRefused
-from roboframework.agents.files import append_line, read_lines, trim_unfinished_line
+from roboframework.agents.files import append_line, read_json, read_lines, trim_unfinished_line
 from roboframework.agents.paths import AGENT_NAMES, AgentPaths
 from roboframework.agents.proposals import ProposalQueue, WeekUsage, left_proposals, week_of
 from roboframework.agents.runner import (
@@ -35,6 +36,9 @@ from roboframework.agents.settings import load_settings
 # 보낸 기록(에이전트 폴더 맨 위). 줄마다 주, 단계(`handing`, `handed`), 시각, 글의 SHA-256만.
 # @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
 WEEKLY_SENT_FILE = "weekly_sent.jsonl"
+# 확인을 돌린 횟수의 요약(experiments가 1층 확인 장부의 폴더에 씀). 수만 있다.
+# @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+LEAKS_SUMMARY_NAME = "leaks_summary.json"
 # 카드 제목의 길이 한도와 거절 버튼을 붙이는 카드 수.
 # @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
 TITLE_LIMIT = 80
@@ -248,12 +252,41 @@ def _correlation_failures(paths: AgentPaths, start: dt.datetime, end: dt.datetim
                for line in lines)
 
 
+def read_leaks(confirmation_dir: Path) -> dict[str, Any] | None:
+    """확인을 돌린 횟수(`confirmations`), 알릴 문턱(`threshold`), 확인 뒤에 사람이 쓴 것이 에이전트에게 보인 수
+    (`after_review`, 재지 못했으면 None). 1층 확인 장부 폴더의 LEAKS_SUMMARY_NAME만 연다. 없으면 None, 깨졌으면
+    AgentFileError.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+    @doc: knowledge/semantic/design/EngineEvolution.md#34-비트-장부와-표시
+    """
+    found = read_json(confirmation_dir / LEAKS_SUMMARY_NAME, 64 * 1024)
+    if found is None:
+        return None
+    names = ("confirmations", "threshold", "after_review")
+    if not isinstance(found, dict) or found.get("format") != "roboframework.leaks-summary" or \
+            found.get("format_version") != 1 or "after_review" not in found or \
+            any(type(found.get(name)) is not int or found[name] < 0 for name in names
+                if name != "after_review" or found[name] is not None):
+        raise AgentFileError(f"{LEAKS_SUMMARY_NAME} has a wrong shape")
+    return {name: found[name] for name in names}
+
+
+def _holiday_counts(paths: AgentPaths, start: dt.datetime, end: dt.datetime) -> dict[str, int]:
+    # 지난주의 휴장일에 다시 잰 일의 상태마다 수(execute의 `holiday_done.jsonl`).
+    from roboframework.agents.execute import HOLIDAY_DONE_FILE
+
+    first, last = start.date().isoformat(), end.date().isoformat()
+    return dict(sorted(Counter(str(line.get("state", "done")) for line in read_lines(
+        paths.runs_dir("execute") / HOLIDAY_DONE_FILE, 4 * 1024 * 1024) if first <= str(line.get("day")) < last).items()))
+
+
 def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, Any] | None = None,
-                   month_limit_krw: str | None = None) -> dict[str, Any]:
+                   month_limit_krw: str | None = None, confirmation_dir: Path | None = None) -> dict[str, Any]:
     """지난주의 숫자: 새 카드, 지금 상태마다의 카드 수, 지난주에 검사를 지난 카드와 실험에 든 카드, 지난주에 돈 검사·
     실험·운용 시도(제안 표시의 셈), 쓴 원화(spent는 `agent_spent`의 값, 보내는 때의 달 `spent_month`)와 한 달 몫,
     `STOP`, 실행기마다 지난주에 새로 생긴 `given_up`의 수(new_given_up), 건너뛴 회차의 까닭마다 수(IDLE_SKIPS 빼고),
-    성적표(`scoreboard`, summarize의 값. 없으면 None), 지금 사람을 기다리는 제안의 수(`left`), 통계량 상관의 사본을 만들지 못한 창의 수(`correlations_failed`), 거절 버튼을 붙일 카드(최근 것부터 REJECT_BUTTONS개), 읽지 못한 기록(`unreadable`. 그 칸은 비어 있음). 읽기만 한다.
+    성적표(`scoreboard`, summarize의 값. 없으면 None), 지금 사람을 기다리는 제안의 수(`left`), 통계량 상관의 사본을 만들지 못한 창의 수(`correlations_failed`), 휴장일에 다시 잰 일의 수(`holiday`), 지난주에 정한 확인 추천(`confirm_advice`), 확인을 돌린 횟수(`leaks`, confirmation_dir을 주었을 때만 read_leaks의 값), 거절 버튼을 붙일 카드(최근 것부터 REJECT_BUTTONS개), 읽지 못한 기록(`unreadable`. 그 칸은 비어 있음). 읽기만 한다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
     """
@@ -286,6 +319,9 @@ def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, A
     given_up = read("포기한 할 일", lambda: {agent: count for agent in AGENT_NAMES
                                        if (count := new_given_up(paths, agent, start, end))}, {})
     correlations = read("통계량 상관의 기록", lambda: _correlation_failures(paths, start, end), 0)
+    holiday = read("휴장일에 다시 잰 기록", lambda: _holiday_counts(paths, start, end), {})
+    advice = read("확인 추천의 기록", lambda: advice_between(paths, start, end), None)
+    leaks = read("확인을 돌린 횟수", lambda: None if confirmation_dir is None else read_leaks(confirmation_dir), None)
     read("설정(agents.toml)", lambda: load_settings(paths.settings_file), None)
     rejectable.sort(reverse=True)
     return {
@@ -302,6 +338,9 @@ def weekly_summary(paths: AgentPaths, *, now: dt.datetime, spent: Mapping[str, A
         "scoreboard": summarize(paths),
         "left": dict(sorted(Counter(row["agent"] for row in left).items())),
         "correlations_failed": correlations,
+        "holiday": holiday,
+        "confirm_advice": advice,
+        "leaks": leaks,
         "unreadable": unreadable,
         "reject": [{"card_id": card_id, "title": title} for _, card_id, title in rejectable[:REJECT_BUTTONS]],
     }
@@ -322,13 +361,15 @@ def summary_text(summary: Mapping[str, Any]) -> str:
     except Exception:  # 굳힌 기록의 칸이 모자라거나 틀려도 멈춤 버튼이 든 글은 간다.
         board_news, board_lines = True, [_BROKEN_BOARD]
     left = summary.get("left") or {}
+    leak_lines = _leak_lines(summary.get("leaks"))
     unreadable = summary.get("unreadable") or ()
     if not busy and not left and not unreadable and not summary["given_up"] and not summary["skipped"] and not summary.get("closed") \
-            and not summary.get("correlations_failed") and not board_news:
+            and not summary.get("correlations_failed") and not board_news \
+            and not summary.get("holiday") and not summary.get("confirm_advice") and not leak_lines:
         return f"{head}: 지난주에 한 일이 없습니다.{stopped}"
     lines = [head]
     if unreadable:
-        lines.append("읽지 못한 기록: " + ", ".join(unreadable) + ". 파일과 폴더의 권한을 확인해 주세요. 모두 멈추려면 /agents stop")
+        lines.append("읽지 못한 기록: " + ", ".join(unreadable) + ". 파일과 폴더의 권한, 파일의 내용을 확인해 주세요. 모두 멈추려면 /agents stop")
     if "카드" not in unreadable:
         lines.append(f"새 카드 {cards['new']}장, 검사 통과 {cards['screened']}장, 실험에 든 카드 {cards['in_experiment']}장")
     if "제안" not in unreadable:
@@ -356,6 +397,13 @@ def summary_text(summary: Mapping[str, Any]) -> str:
             f"{_CLOSED_WORDS.get(reason, '기록을 읽지 못함')} {count}일" for reason, count in summary["closed"].items()))
     if summary.get("correlations_failed"):
         lines.append(f"통계량 상관의 사본을 만들지 못한 창: {summary['correlations_failed']}번. 모델 에이전트는 앞의 사본을 씁니다")
+    holiday = summary.get("holiday")
+    if holiday:
+        lines.append(f"휴장일에 다시 잰 것: {holiday.get('done', 0)}개" + (
+            f", 재지 못한 것 {holiday['failed']}개" if holiday.get("failed") else "")
+            + ". 값은 실행 기록 `runs/execute/<번호>/holiday.json`에 있습니다")
+    lines.extend(_advice_lines(summary.get("confirm_advice")))
+    lines.extend(leak_lines)
     if left:
         lines.append("사람을 기다리는 제안(끊겼거나 표시가 깨짐): " + ", ".join(f"{agent} {count}개" for agent, count in left.items())
                      + ". 다른 제안은 계속 돕니다. 명령줄 `python -m roboframework.agents proposals left`로 보고 닫습니다")
@@ -438,6 +486,33 @@ def _board_lines(board: Mapping[str, Any] | None) -> list[str]:
     return lines
 
 
+def _leak_lines(leaks: Mapping[str, Any] | None) -> list[str]:
+    # 확인을 돌린 횟수가 문턱에 이르렀을 때만 한 줄.
+    if leaks is None or leaks["confirmations"] < leaks["threshold"]:
+        return []
+    after = leaks["after_review"]
+    return [f"확인을 {leaks['confirmations']}번 돌려 정한 {leaks['threshold']}번에 이르렀습니다. 2016~2019년의 확인 결과를 계속 "
+            "믿을지 정해 주세요. 첫 확인 뒤에 사람이 만든 것이 에이전트에게 보인 수: "
+            + ("재지 못함" if after is None else f"{after}개")]
+
+
+def _advice_lines(record: Mapping[str, Any] | None) -> list[str]:
+    # 분기에 한 번의 확인 추천. 알리기만 한다.
+    if record is None:
+        return []
+    try:
+        head, found = f"확인 추천({record['quarter']}): ", record["advice"]
+        if found is None:
+            return [head + f"없음. 돈 실험 {record['ran']}개, 관문 1 통과 {record['passed']}개, "
+                    f"시도 {record['reference']}과 너무 닮아 뺀 것 {record['too_close']}개"]
+        value = found["correlation_to_reference"]
+        return [head + f"시도 {found['attempt']}(m {found['m']:.2f}, 시도 {record['reference']}과의 상관 "
+                + ("잴 수 없음" if value is None else f"{value:.2f}")
+                + "). 확인을 돌릴지는 직접 정합니다. 확인 장부는 보지 않았으므로 이미 확인한 것인지 먼저 봐 주세요"]
+    except (KeyError, TypeError, ValueError):
+        return ["확인 추천의 기록을 읽지 못했습니다"]
+
+
 def _novelty_line(novelty: Mapping[str, Any], current: str, new: str) -> str:
     # 두 판의 새로움. 추천에는 들지 않고 사람이 본다.
     shares = [novelty[arm]["new_share"] for arm in (current, new)]
@@ -466,7 +541,8 @@ def summary_message(summary: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def weekly_round(paths: AgentPaths, *, now: dt.datetime, deliver: Callable[[Mapping[str, Any]], None],
-                 spent: Mapping[str, Any] | None = None, month_limit_krw: str | None = None) -> dict[str, Any]:
+                 spent: Mapping[str, Any] | None = None, month_limit_krw: str | None = None,
+                 confirmation_dir: Path | None = None) -> dict[str, Any]:
     """한 주에 한 번: 지난주의 요약을 만들어 deliver(한 통)에 넘긴다. 넘기기 전에 WEEKLY_SENT_FILE에 `handing`, 넘긴
     뒤에 `handed`를 적는다. 그 주가 `handed`면 다시 넘기지 않는다(`already_sent`). `handing`만 있으면(넘기다 죽음)
     같은 id로 다시 넘긴다(봇이 id로 한 번만 보내므로 두 번 가지 않는다). 보낸 기록이 깨졌으면 요약 대신 경고 한 줄
@@ -486,7 +562,8 @@ def weekly_round(paths: AgentPaths, *, now: dt.datetime, deliver: Callable[[Mapp
         return {"week": week, "skipped": "record_broken"}
     if any(line.get("week") == week and line.get("step") == "handed" for line in lines):
         return {"week": week, "skipped": "already_sent"}
-    message = summary_message(weekly_summary(paths, now=now, spent=spent, month_limit_krw=month_limit_krw))
+    message = summary_message(weekly_summary(paths, now=now, spent=spent, month_limit_krw=month_limit_krw,
+                                             confirmation_dir=confirmation_dir))
     digest = hashlib.sha256(message["text"].encode("utf-8")).hexdigest()
     append_line(record, {"week": week, "step": "handing", "at": now.isoformat(), "text_sha256": digest})
     deliver(message)

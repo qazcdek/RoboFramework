@@ -45,7 +45,7 @@ class AgentRoutes(ModelRoutes):
                          worker=worker or (sys.executable, "-m", "roboframework.api.agents_worker"))
 
     def attach(self, app: FastAPI) -> None:
-        """2.26의 여섯 경로를 단다.
+        """2.26의 일곱 경로를 단다.
 
         @doc: knowledge/semantic/design/EngineApi.md#226-에이전트
         """
@@ -60,6 +60,10 @@ class AgentRoutes(ModelRoutes):
             return await self._agents({"view": "status", "llm_dir": os.environ.get("ROBOFRAMEWORK_LLM_DIR", ""),
                                        "gate_dir": os.environ.get("ROBOFRAMEWORK_TRADE_GATE_DIR", ""),
                                        "child_dirs": folders}, request)
+
+        @app.get("/v1/agents/scoreboard")
+        async def scoreboard(request: Request) -> Any:
+            return await self._agents({"view": "scoreboard"}, request)
 
         @app.get("/v1/agents/cards")
         async def cards(request: Request) -> Any:

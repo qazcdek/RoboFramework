@@ -28,7 +28,7 @@ from roboframework.agents.model import (
     model_once,
     view_text,
 )
-from roboframework.agents.model_round import SKIPPED_FILE, main, model_round
+from roboframework.agents.model_round import SHOWN_FILE, SKIPPED_FILE, main, model_round
 from roboframework.agents.model_view import MODEL_VIEW_NAME, save_visible_correlations
 from roboframework.agents.prompts import load_prompt
 from roboframework.agents.proposals import MarkState, Proposal, ProposalKind, ProposalQueue, week_of
@@ -476,7 +476,7 @@ def test_a_formula_used_by_the_random_arm_does_not_come_back_when_confirmed(tmp_
 
 
 def test_the_scoreboard_never_reaches_the_agent(tmp_path: Path) -> None:
-    """성적표와 겨룸의 기록이 있으나 없으나, 무엇이 적혀 있으나 모델 보기의 보내는 글은 바이트까지 같다.
+    """성적표와 겨룸, 확인 추천, 휴장일에 다시 잰 기록이 있으나 없으나, 무엇이 적혀 있으나 모델 보기의 보내는 글은 바이트까지 같다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
     """
@@ -488,7 +488,78 @@ def test_the_scoreboard_never_reaches_the_agent(tmp_path: Path) -> None:
     (runs / "scores.jsonl").write_text(json.dumps({"agent": "model", "number": 1, "m": SENTINEL}) + "\n")
     (runs / "cpu.jsonl").write_text(json.dumps({"tag": "x", "cpu_seconds": SENTINEL}) + "\n")
     (runs / "contests" / "000001-check-1.json").write_text(json.dumps({"decision": "judged", "m": SENTINEL}))
+    (runs / "confirm_advice").mkdir()
+    (runs / "confirm_advice" / "2026Q4.json").write_text(json.dumps({"quarter": "2026Q4", "advice": {"m": SENTINEL}}))
+    (runs / "holiday_done.jsonl").write_text(json.dumps({"day": "2027-01-02", "job": "cscv", "attempt": 1}) + "\n")
+    (runs / "000001").mkdir(exist_ok=True)
+    (runs / "000001" / "holiday.json").write_text(json.dumps({"jobs": [{"result": {"probability": SENTINEL}}]}))
+    for folder in world.journal.glob("0*"):
+        (folder / "remeasure").mkdir()
+        (folder / "remeasure" / "yearly_m-0.json").write_text(json.dumps({"m": SENTINEL}))
     assert view_text(world.round(NIGHT)) == before
+
+
+@pytest.mark.parametrize("text", [None, "{broken", json.dumps({
+    "format": "roboframework.leaks-summary", "format_version": 1, "confirmations": 12, "threshold": 10, "after_review": 3})])
+def test_the_leak_ledger_never_reaches_the_agent(tmp_path: Path, text: str | None) -> None:
+    """확인 장부의 폴더에 비트 장부와 그 요약이 있거나 깨졌어도 보내는 글, 회차의 결과, 무작위 제안이 같다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    found = []
+    for name in ("without", "with"):
+        world = World(tmp_path / name)
+        _plain(world)
+        if name == "with" and text is not None:
+            (world.ledger / "leaks_summary.json").write_text(text)
+            (world.ledger / "leaks.jsonl").write_text(text)
+        view = world.round(NIGHT)
+        found.append((view_text(view), _checks(view, world.tops), sorted(world.result), world.random_proposals(),
+                      (world.paths.runs_dir("model") / SHOWN_FILE).read_text()))
+    assert found[0] == found[1]
+
+
+def test_each_round_writes_what_it_shows_for_the_leak_ledger(tmp_path: Path) -> None:
+    """모델 에이전트를 부르기 앞에 그날의 `bases`와 판을 한 줄 적는다. 쓰다 만 줄은 지우고 잇는다. 부르지 않은 회차에는 적지
+    않는다. 비트 장부의 명령이 이 파일을 그대로 읽어 "재지 못함"이 아니게 된다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    from roboframework.agents.weekly import LEAKS_SUMMARY_NAME, read_leaks
+    from roboframework.experiments import leak_ledger
+
+    world = World(tmp_path)
+    _plain(world)
+    file = world.paths.runs_dir("model") / SHOWN_FILE
+    assert file == world.paths.root / leak_ledger.SHOWN_FILE and leak_ledger.LEAKS_SUMMARY_FILE == LEAKS_SUMMARY_NAME
+    ledger, journal = tmp_path / "empty-ledger", tmp_path / "empty-journal"
+    ledger.mkdir()
+    journal.mkdir()
+    leak_ledger.update_leaks(ledger, journal=journal, agents=world.paths.root)
+    assert read_leaks(ledger) == {"confirmations": 0, "threshold": 10, "after_review": None}
+    seen: list[int] = []
+
+    def spawn(argv, env) -> int:
+        seen.append(len(file.read_text().splitlines()))
+        return 0
+
+    def run(moment: dt.datetime) -> dict:
+        return model_round(world.paths, world.settings, journal_dir=world.journal, confirmation_dir=world.ledger,
+                           now=moment, child_env={}, spawn=spawn, allowed=ALLOWED)
+
+    run(NIGHT)
+    view = json.loads((world.paths.views_dir / f"{MODEL_VIEW_NAME}.json").read_text())
+    line = json.loads(file.read_text())
+    assert line == {"at": NIGHT.isoformat(), "bases": [base["experiment_id"] for base in view["bases"]],
+                    "prompt": {"version": 1, "written_at": load_prompt(1).written_at.isoformat()}}
+    assert world.tops[0] in line["bases"]
+    with file.open("a") as handle:
+        handle.write('{"at": "20')
+    run(NIGHT + dt.timedelta(days=1))
+    assert seen == [1, 2] and len(file.read_text().splitlines()) == 2
+    assert "skipped" in run(NIGHT + dt.timedelta(days=3)) and len(file.read_text().splitlines()) == 2  # 토요일
+    leak_ledger.update_leaks(ledger, journal=journal, agents=world.paths.root)
+    assert read_leaks(ledger)["after_review"] == 0
 
 
 def test_a_round_rests_when_the_folder_above_the_journal_is_closed(

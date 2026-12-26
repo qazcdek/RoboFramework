@@ -60,6 +60,33 @@ def test_status_shows_agent_spending(client, tmp_path: Path, monkeypatch) -> Non
     assert status["spent"] == {"today_krw": "0", "month_krw": "0", "free_shadow_today_krw": "0"}
 
 
+def test_scoreboard_tells_none_off_on_and_broken_apart(client) -> None:
+    """성적표는 자식이 읽어 돌려준다. 기록이 없음, 꺼짐과 켜짐, 깨짐을 가르고 아무 파일도 만들지 않는다. 토큰이 없으면 401,
+    설정 파일이 틀리면 상태와 같이 500이다.
+
+    @doc: knowledge/semantic/design/EngineApi.md#6-테스트
+    """
+    before = sorted(str(path) for path in client.root.rglob("*"))
+    found = client.get("/v1/agents/scoreboard")
+    assert found.status_code == 200
+    assert (found.json()["records"], found.json()["enabled"], found.json()["unreadable"]) == ("none", False, [])
+    assert sorted(str(path) for path in client.root.rglob("*")) == before
+    settings = client.root / "agents.toml"
+    settings.write_text("[enable]\nmodel_agent = true\n")
+    assert client.get("/v1/agents/scoreboard").json()["enabled"] is True
+    runs = client.root / "runs" / "execute"
+    runs.mkdir(parents=True)
+    (runs / "scores.jsonl").write_text("{broken\n{}\n")
+    broken = client.get("/v1/agents/scoreboard").json()
+    assert broken["records"] == "broken" and broken["unreadable"] == ["records"]
+    assert client.get("/v1/agents/scoreboard", headers={"authorization": "Bearer no"}).status_code == 401
+    settings.write_text("[enable]\nmodel_agent = 3\n")
+    refused = client.get("/v1/agents/scoreboard")
+    assert (refused.status_code, refused.json()["error"]["code"]) == (
+        client.get("/v1/agents/status").status_code, client.get("/v1/agents/status").json()["error"]["code"])
+    assert refused.status_code == 500
+
+
 def test_read_cards_card_and_status(client, monkeypatch) -> None:
     """목록, 일지, 상태를 자식 프로세스가 읽어 그대로 돌려준다. 읽기는 아무 파일도 만들지 않는다.
 

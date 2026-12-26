@@ -222,8 +222,14 @@ def score_line(agent: str, number: int, proposal: Proposal, mark: Mapping[str, A
         "cpu_seconds": cpu_seconds}
 
 
+# 기록의 수로 받는 가장 큰 크기. 넘으면(끝없는 수도) 제곱의 합을 셀 수 없어 깨진 기록으로 본다.
+# @doc: knowledge/semantic/design/EngineEvolution.md#21-성적표
+MAX_NUMBER = 1e100
+
+
 def read_scores(paths: AgentPaths) -> list[dict[str, Any]]:
-    """굳힌 줄. 같은 (agent, number)는 앞의 것만이다. 가운데 줄이 깨졌거나 모양이 틀리면 AgentFileError.
+    """굳힌 줄. 같은 (agent, number)는 앞의 것만이다. 가운데 줄이 깨졌거나 모양이 틀리거나 수가
+    MAX_NUMBER보다 크면 AgentFileError.
 
     @doc: knowledge/semantic/design/EngineEvolution.md#21-성적표
     """
@@ -233,7 +239,8 @@ def read_scores(paths: AgentPaths) -> list[dict[str, Any]]:
         numbers = [line.get(name) for name in ("m", "sharpe", "nearest", "nearest_passed", "cpu_seconds")]
         if not isinstance(line.get("number"), int) or line.get("status") not in _STATUSES or \
                 not all(isinstance(line.get(name), str) for name in ("agent", "week", "arm")) or \
-                any(value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)))
+                any(value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                                           not abs(value) <= MAX_NUMBER)
                     for value in numbers) or (line["status"] == "measured") != (line.get("m") is not None):
             raise AgentFileError(f"{SCORES_FILE} holds a line of a wrong shape")
         key = (line["agent"], line["number"])
@@ -401,7 +408,8 @@ def todays_version(paths: AgentPaths, now: dt.datetime) -> int:
     for needed in versions:
         load_prompt(needed)
     if start is not None and _today(now) >= _monday(start):
-        version = next_version(versions, asked_days(paths, versions, _monday(start)), _today(now))
+        asked, given_up = asked_days(paths, versions, _monday(start))
+        version = next_version(versions, asked, _today(now), given_up=given_up)
     return version
 
 

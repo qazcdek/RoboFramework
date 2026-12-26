@@ -446,6 +446,7 @@ def test_a_new_random_version_does_not_turn_the_recommendation(two: Path, paths:
 
 
 @pytest.mark.parametrize(("kind", "uses"), [("network", False), ("server", False), ("auth", False), ("rate_limit", False),
+                                           ("bad_request", True),
                                            ("malformed", True), ("blocked", True), ("truncated", True), ("empty", True)])
 def test_a_failed_connection_gives_the_turn_back(two: Path, paths: AgentPaths, kind: str, uses: bool) -> None:
     """LLM이 답하지 못한 날은 차례를 돌려주고, 답을 받은 뒤의 실패는 차례를 쓴다.
@@ -461,6 +462,48 @@ def test_a_failed_connection_gives_the_turn_back(two: Path, paths: AgentPaths, k
     ran.append(_round(paths, MONDAY + dt.timedelta(days=1), Failing())["prompt_version"])
     ran.append(_round(paths, MONDAY + dt.timedelta(days=2))["prompt_version"])
     assert ran[1] != ran[0] and (ran[2] == ran[0]) == uses
+
+
+def test_days_that_could_not_ask_are_not_given_up(two: Path, paths: AgentPaths) -> None:
+    """돈의 한도로 묻지 못한 날은 이어서 몇 번이든 답을 받지 못한 날로 세지 않아 차례가 그대로다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
+    """
+    class Failing(_LLM):
+        def _complete(self, messages, max_output_tokens, options):
+            raise LLMError("x", kind=LLMFailure.BUDGET)
+
+    open_contest(paths, ["model:2"], now=OPENED)
+    first = _round(paths, MONDAY)["prompt_version"]
+    ran = [_round(paths, MONDAY + dt.timedelta(days=number), Failing())["prompt_version"] for number in range(1, 4)]
+    assert ran == [3 - first] * 3 and scores.todays_version(paths, MONDAY + dt.timedelta(days=4)) == 3 - first
+    assert prompts.asked_days(paths, (1, 2), MONDAY.date()) == ([(MONDAY.date(), first)], False)
+
+
+@pytest.mark.parametrize("start", range(5))
+def test_a_version_that_never_gets_an_answer_does_not_starve_the_other(two: Path, paths: AgentPaths, start: int) -> None:
+    """한 판만 늘 답을 받지 못하면 이어서 두 번까지만 맡고 다음 날은 다른 판이다. 주가 바뀌어도, 사이에 돈의 한도로 묻지 못한
+    날이 있어도 같다. 같은 날 다시 돌면 같은 판이다.
+
+    @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
+    """
+    class Failing(_LLM):
+        def _complete(self, messages, max_output_tokens, options):
+            raise LLMError("x", kind=LLMFailure.SERVER)
+
+    open_contest(paths, ["model:2"], now=OPENED)
+    days = [day for day in (MONDAY + dt.timedelta(days=start + number) for number in range(28)) if day.weekday() < 5]
+    ran: list[int] = []
+    for number, day in enumerate(days):
+        version = scores.todays_version(paths, day)
+        if number == 4:
+            assert _round(paths, day, spend=10_000)["prompt_version"] == version
+            continue
+        assert _round(paths, day, Failing() if version == 2 else None)["prompt_version"] == version
+        assert scores.todays_version(paths, day) == version
+        ran.append(version)
+    text = "".join(map(str, ran))
+    assert "222" not in text and "11" not in text and text.count("1") >= len(ran) // 3, text
 
 
 def test_costs_and_dropped_proposals_are_split_by_version(two: Path, paths: AgentPaths) -> None:

@@ -34,8 +34,10 @@ PROMPT_PINS: Mapping[int, str] = {1: "965603baab3392fe6a7299d35b23117bcf1afc941c
 # 커밋한다. 기록에 남은 옛 번호는 이것으로 새 번호를 찾는다. 있는 줄은 고치지 않는다.
 # @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
 PROMPT_SUCCESSORS: Mapping[int, int] = {}
-# 답을 받은 호출의 끝. 답이 나빴어도 차례를 쓴다. 그 밖(연결, 서버, 한도, 키의 실패)은 답을 받지 못한 것이다.
-_ANSWERED = ("ok", "llm:blocked", "llm:truncated", "llm:empty", "llm:malformed")
+# 답을 받은 호출의 끝. 답이 나빴거나, 보낸 것이 틀렸다고 거절당했어도 차례를 쓴다. 그 밖(연결, 서버, 한도, 키의 실패)은 답을 받지 못한 것이다.
+_ANSWERED = ("ok", "llm:blocked", "llm:truncated", "llm:empty", "llm:malformed", "llm:bad_request")
+# 묻지 못한 호출의 끝(돈과 부르는 수의 한도, 비용 기록, 허락).
+_NOT_ASKED = ("llm:budget", "llm:ledger", "llm:not_allowed")
 _KEYS = {"version", "written_at", "reason", "text"}
 _MAX_BYTES = 64 * 1024
 _RECORD_MAX_BYTES = 64 * 1024 * 1024
@@ -44,7 +46,7 @@ _KST = dt.timezone(dt.timedelta(hours=9))
 
 @dataclass(frozen=True)
 class Prompt:
-    """판 하나: 번호, LLM에게 보내는 글, 지문.
+    """판 하나: 번호, LLM에게 보내는 글, 지문, 사람이 쓴 날(보내지 않음).
 
     @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
@@ -53,6 +55,7 @@ class Prompt:
     version: int
     text: str
     sha256: str
+    written_at: dt.date
 
 
 def latest_version(version: int) -> int:
@@ -87,6 +90,7 @@ def load_prompt(version: int) -> Prompt:
     try:
         raw = (PROMPTS_FOLDER / f"{int(version)}.toml").read_bytes()
         found = tomllib.loads(raw[:_MAX_BYTES + 1].decode("utf-8"))
+        written_at = dt.date.fromisoformat(str(found.get("written_at")))
     except (OSError, ValueError) as error:
         raise AgentFileError(f"the prompt version {version} cannot be read: {type(error).__name__}") from None
     if len(raw) > _MAX_BYTES or set(found) != _KEYS or found["version"] != version or \
@@ -96,7 +100,7 @@ def load_prompt(version: int) -> Prompt:
                             .encode("utf-8")).hexdigest()
     if PROMPT_PINS.get(version) != digest:
         raise AgentFileError(f"the prompt version {version} is not the text that was fixed for it")
-    return Prompt(version, found["text"], digest)
+    return Prompt(version, found["text"], digest, written_at)
 
 
 def model_runs(paths: AgentPaths, since: dt.date = dt.date.min) -> list[tuple[Path, dt.date, int]]:
@@ -124,28 +128,40 @@ def model_runs(paths: AgentPaths, since: dt.date = dt.date.min) -> list[tuple[Pa
     return found[::-1]
 
 
-def asked_days(paths: AgentPaths, versions: Sequence[int], since: dt.date) -> list[tuple[dt.date, int]]:
-    """since부터 LLM에게 물어 답을 받은 날과 그날의 판. 묻지 못한 날(밀림, `STOP`, 돈이나 부르는 수의 한도)과 답을 받지
-    못한 날(연결이나 서버의 실패)은 들지 않는다. 받은 답의 좋고 나쁨은 보지 않는다.
+def asked_days(paths: AgentPaths, versions: Sequence[int], since: dt.date) -> tuple[list[tuple[dt.date, int]], bool]:
+    """since부터 차례를 쓴 날과 그날의 판, 그리고 마지막 차례가 답 없이 넘긴 것인지. LLM에게 물어 답을 받은 날이 차례를 쓴
+    날이다. 답을 받지 못한 날(연결이나 서버의 실패)은 차례를 쓰지 않지만, 같은 판이 이어서 두 날 받지 못하면 둘째 날을 쓴
+    것으로 쳐 다른 판에 넘긴다. 묻지 못한 날(밀림, `STOP`, 돈이나 부르는 수의 한도)은 세지도, 이어짐을 끊지도 않는다. 받은
+    답의 좋고 나쁨은 보지 않는다.
 
     @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
     """
-    days: dict[dt.date, int] = {}
+    days: dict[dt.date, tuple[int, bool]] = {}
     for folder, day, version in model_runs(paths, since):
-        if version not in versions or day in days:
+        if version not in versions or days.get(day, (version, False))[1]:
             continue
         try:
-            calls = read_lines(folder / "calls.jsonl", _RECORD_MAX_BYTES)
+            outcomes = {call.get("outcome") for call in read_lines(folder / "calls.jsonl", _RECORD_MAX_BYTES)}
         except AgentFileError:
             continue
-        if any(call.get("outcome") in _ANSWERED for call in calls):
-            days[day] = version
-    return sorted(days.items())
+        if outcomes - set(_NOT_ASKED):
+            days[day] = version, bool(outcomes & set(_ANSWERED))
+    turns: list[tuple[dt.date, int]] = []
+    waiting, given_up = None, False  # 바로 앞에 답을 받지 못한 판, 마지막 차례가 넘긴 것인지
+    for day, (version, answered) in sorted(days.items()):
+        if answered or waiting == version:
+            turns.append((day, version))
+            waiting, given_up = None, not answered
+        else:
+            waiting = version
+    return turns, given_up
 
 
-def next_version(versions: Sequence[int], asked: Sequence[tuple[dt.date, int]], today: dt.date) -> int:
+def next_version(versions: Sequence[int], asked: Sequence[tuple[dt.date, int]], today: dt.date, *,
+                 given_up: bool = False) -> int:
     """오늘 돌릴 판. 하나면 그것이다. 둘이면 겨룸이 시작한 뒤 덜 물은 쪽이고, 수가 같으면 번갈아 쓴다: 한 주 안에서는
     바로 앞에 묻지 않은 쪽, 새 주의 처음에는 지난번 주를 시작하지 않은 쪽. 오늘 이미 물었으면 같은 판이다.
+    마지막 차례를 답 없이 넘겼으면(given_up) 늘 다른 판이다.
 
     @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
     """
@@ -157,6 +173,8 @@ def next_version(versions: Sequence[int], asked: Sequence[tuple[dt.date, int]], 
     last_day, last = asked[-1]
     if last_day == today:
         return last
+    if given_up:
+        return other if last == one else one
     counts = Counter(version for _, version in asked)
     if counts[one] != counts[other]:
         return one if counts[one] < counts[other] else other

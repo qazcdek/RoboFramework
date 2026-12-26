@@ -160,7 +160,7 @@ def load_settings(path: Path) -> AgentSettings:
         raise AgentRefused(f"{path.name} is larger than {_MAX_BYTES} bytes")
     try:
         document = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError) as error:
         raise AgentRefused(f"{path.name} is not TOML: {type(error).__name__}") from None
     try:
         return AgentSettings(**_values(document))

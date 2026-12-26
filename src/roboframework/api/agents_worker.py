@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-_VIEWS = ("cards", "card", "status", "decide", "stop", "resume")
+_VIEWS = ("cards", "card", "status", "scoreboard", "decide", "stop", "resume")
 
 
 def run_worker(request: dict[str, Any]) -> dict[str, Any]:
@@ -51,6 +51,10 @@ def run_worker(request: dict[str, Any]) -> dict[str, Any]:
                                  if isinstance(key, str) and isinstance(value, str)})
             return {"ok": True, "result": journal.agent_status(paths, load_settings(paths.settings_file), now=now,
                                                                spent=spent, gate_dir=gate_dir, others=others)}
+        if view == "scoreboard":
+            from roboframework.agents.scoreboard_view import scoreboard_view
+
+            return {"ok": True, "result": scoreboard_view(paths, load_settings(paths.settings_file), now=now)}
         if view == "decide":
             note = request.get("note", "")
             if not isinstance(note, str):

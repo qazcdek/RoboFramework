@@ -578,6 +578,7 @@ def test_card_with_its_tool_but_no_proposal_continues(paths: AgentPaths, monkeyp
     assert len(ProposalQueue(paths).pending()) == 1
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the memory of a session is read from Linux's /proc")
 def test_session_is_always_ended_and_scratch_cleaned(tmp_path: Path) -> None:
     """자식이 끝난 뒤에도 그 세션에 남은 일꾼까지 끝내고, 표준 출력을 받는다. 앞 실행기가 남긴 임시 폴더는 지운다.
 

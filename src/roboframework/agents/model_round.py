@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from roboframework.agents.errors import AgentFileError, AgentRefused
-from roboframework.agents.files import append_line
+from roboframework.agents.files import append_line, trim_unfinished_line
 from roboframework.agents.model_view import (
     MODEL_VIEW_NAME,
     ConfirmationNamesError,
@@ -35,6 +35,10 @@ from roboframework.agents.settings import AgentSettings
 # 건너뛴 회차의 기록(`runs/model/skipped.jsonl`).
 # @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
 SKIPPED_FILE = "skipped.jsonl"
+# 회차마다 보인 바탕의 실험 ID와 돌린 판(`runs/model/shown.jsonl`). 비트 장부의 명령(experiments)이 읽는다.
+# @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
+# @doc: knowledge/semantic/design/EngineEvolution.md#34-비트-장부와-표시
+SHOWN_FILE = "shown.jsonl"
 # 판의 기록이나 판 파일을 읽지 못했거나 지문이 달라 모델 에이전트를 부르지 않은 까닭.
 # @doc: knowledge/semantic/design/EngineEvolution.md#23-판과-고르기
 VERSION_BROKEN = "version_broken"
@@ -71,7 +75,7 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
     폴더의 권한이 없는 것도) `view_failed`로 건너뛰고 모델
     에이전트를 부르지 않는다. 쓰면 그 파일의 SHA-256을 `--view-sha256`으로 넘겨 child_env로 부른다. 그 바로 앞에 같은
     보기로 무작위 제안기를 부른다(propose_random). 부를 판은 todays_version이 정하고, 정하지 못하면 VERSION_BROKEN으로
-    모델 에이전트만 쉰다. 건너뛴 회차는
+    모델 에이전트만 쉰다. 부르기 바로 앞에 보인 바탕과 판을 SHOWN_FILE에 적는다. 건너뛴 회차는
     SKIPPED_FILE에 시각과 까닭을 적는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1710-모델-에이전트의-코드
@@ -111,13 +115,19 @@ def model_round(paths: AgentPaths, settings: AgentSettings, *, journal_dir: Path
     except Exception as error:  # 무엇이 틀려도 모델 에이전트의 회차는 돈다.
         proposed = f"failed: {type(error).__name__}"
         append_line(paths.runs_dir(RANDOM_PROPOSER) / SKIPPED_FILE, {"at": now.isoformat(), "reason": proposed})
+    from roboframework.agents.prompts import load_prompt
     from roboframework.agents.scores import todays_version
 
     try:
         version = todays_version(paths, now)
+        prompt = load_prompt(version)
     except (AgentFileError, OSError):  # 다른 판으로 바꿔 가지 않는다. 고칠 때까지 모델 에이전트만 쉰다.
         append_line(paths.runs_dir("model") / SKIPPED_FILE, {"at": now.isoformat(), "reason": VERSION_BROKEN})
         return {"view_sha256": digest, "random": proposed, "skipped": VERSION_BROKEN}
+    shown = paths.runs_dir("model") / SHOWN_FILE
+    trim_unfinished_line(shown)
+    append_line(shown, {"at": now.isoformat(), "bases": [base["experiment_id"] for base in view["bases"]],
+                        "prompt": {"version": version, "written_at": prompt.written_at.isoformat()}})
     argv = [sys.executable, "-m", "roboframework.agents.model", "--prompt-version", str(version),
             "--view-sha256", digest]
     code = (spawn or _spawn)(argv, child_env)

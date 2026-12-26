@@ -86,7 +86,7 @@
 ├── collect/                     # 수집의 출처 목록, 받은 글(지우지 않음, 결정 3)
 ├── convert/base_experiment.json # 변환의 바탕 실험(16.4, 처음은 사람, 분기마다 17.9가 바꿈). 없으면 실험을 제안하지 않음
 ├── model/results.json           # 모델 에이전트 제안의 결과를 처음 잰 때 굳힌 것(17.10)
-└── runs/<에이전트>/<여섯 자리 번호>/  # 실행 기록(2.4). runs/model/skipped.jsonl은 건너뛴 회차, runs/execute/holiday_done.jsonl은 휴장일의 일(17.10, 17.11)
+└── runs/<에이전트>/<여섯 자리 번호>/  # 실행 기록(2.4). runs/model/skipped.jsonl은 건너뛴 회차, runs/execute/holiday_done.jsonl은 휴장일의 일, runs/execute/confirm_advice/는 확인 추천(17.5, 17.10, 17.11)
 ```
 
 - 파일은 모두 0600, 폴더는 0700이다. 쓰기는 임시 파일에 쓰고 fsync한 뒤 이름을 바꾼다. 읽기는 피드백 파일과 같이 `O_NOFOLLOW`와 크기 한도로 한다([텔레그램 피드백 설계 13.1](EngineFeedback.md#131-파일의-모양)).
@@ -581,7 +581,7 @@ LLM에게 겹침을 묻지 않는다. 코드가 차례로 본다.
 
 ### 13.3 설정
 
-[load_settings](../../../src/roboframework/agents/settings.py#load_settings)`(paths.settings_file)`가 `agents.toml`을 [AgentSettings](../../../src/roboframework/agents/settings.py#AgentSettings)로 읽는다. 파일이 없으면 처음 값이고, 모르는 절·칸이나 틀린 값은 시작하지 않는다.
+[load_settings](../../../src/roboframework/agents/settings.py#load_settings)`(paths.settings_file)`가 `agents.toml`을 [AgentSettings](../../../src/roboframework/agents/settings.py#AgentSettings)로 읽는다. 파일이 없으면 처음 값이고, 모르는 절·칸이나 틀린 값, 읽을 수 없게 깊이 겹친 괄호는 시작하지 않는다.
 
 | 절 | 칸(처음 값) |
 | --- | --- |
@@ -818,8 +818,10 @@ python -m roboframework.agents stop|resume
 - [summary_text](../../../src/roboframework/agents/weekly.py#summary_text): 꾸밈 없는 글 한 통이다. 숫자와 정해 둔 말뿐이고, 카드 제목은 [clean_title](../../../src/roboframework/agents/weekly.py#clean_title)로 다듬어 「」로 묶는다. 다듬기는 이 차례다. (1) 전각을 반각으로 맞추고(NFKC) 제어 글자를 빈칸으로 바꾼다. (2) 전화번호꼴(숫자와 빈칸·`.`·`-`·`,`·`:`·`/`·`·`·괄호·`~`·`+`·`&`·`%`·`'`·`;`·`!`·`?`·긴 줄표가 이어진 곳에 숫자 9개 이상)을 지운다. 1~3자리 숫자만 한 글자로 이어진 기간(`5/10/20/60/120일`)은 남긴다(한국 전화번호에는 4자리 묶음이 있음). (3) 숫자 사이의 `~`, `·`, `/`, `–`, `—`, `∼`는 `-` 하나로 바꾼다(`5~10일` → `5-10일`, 붙어 다른 수가 되지 않음). (4) `@`, `://`, 앞의 `/`, 주소꼴(점 바로 뒤의 영문 둘 이상 `evil-.com`, `글자.글자`, 점이 둘 이상인 숫자 주소)이 든 낱말을 지운다. 허락하지 않은 글자를 뺀 꼴(`evil[.]com`)도 본다. `숫자.숫자` 하나뿐인 소수(`0.5배`, `0.3%`)는 남는다. (5) 허락한 글자(한글, 영문, 숫자, 빈칸, [TITLE_PUNCTUATION](../../../src/roboframework/agents/weekly.py#TITLE_PUNCTUATION)) 밖은 지우지 않고 빈칸으로 바꾼다. (6) 바뀐 마지막 글에서 (2)와 (4)를 한 번 더 본다(사이 글자로 숨긴 전화번호가 되살아나지 않게). 그다음 [TITLE_LIMIT](../../../src/roboframework/agents/weekly.py#TITLE_LIMIT) 80자로 자른다. 「」와 꾸밈 글자는 남지 않아 제목이 코드의 줄을 흉내 내도 「」 밖으로 나오지 못한다. 쓴 돈은 "이번 달(<보내는 때의 달>, 보내는 때의 달)"로 적는다. 한 일이 없는 주는 한 줄이다.
 - **사람을 기다리는 제안**(`left`): 에이전트마다의 수와 보는 명령을 한 줄로 적는다. 닫을 때까지 주마다 나온다(13.5).
 - **판 추천**([EngineEvolution.md 2.3](EngineEvolution.md#23-판과-고르기)): 두 판의 겨룸이 끝나면 사람이 고를 때까지 주마다 추천과 명령, 두 판의 새로움을 두 줄로 적는다. 팔의 줄에는 판마다 쓴 돈과 버린 제안의 비율이 붙는다.
-- **읽지 못한 기록이 있어도 간다**(`unreadable`). 카드, 제안, 실행 기록의 폴더에 권한이 없거나 모양이 틀리면 그 줄을 빼고 `읽지 못한 기록: …` 한 줄을 넣는다. 0으로 적지 않는다. 멈춤 버튼은 그대로 붙고, 그 줄에 `/agents stop`도 적는다.
+- **읽지 못한 기록이 있어도 간다**(`unreadable`). 카드, 제안, 실행 기록의 폴더에 권한이 없거나 모양이 틀리면 그 줄을 빼고 `읽지 못한 기록: …` 한 줄을 넣어 권한과 파일의 내용을 보라고 적는다. 0으로 적지 않는다. 멈춤 버튼은 그대로 붙고, 그 줄에 `/agents stop`도 적는다.
 - **`agents.toml`이 틀려도 간다.** 보낼지는 [weekly_wanted](../../../src/roboframework/agents/weekly.py#weekly_wanted)가 정한다. `notify`가 `none`일 때만 보내지 않고, 설정을 읽지 못하면 보내며 `읽지 못한 기록`에 적는다. 봇의 자식(services)은 설정을 직접 읽지 말고 이 함수를 부른다.
+- **휴장일의 일과 확인 추천**(`holiday`, `confirm_advice`): 지난주의 휴장일에 다시 잰 수와 재지 못한 수를 한 줄로, 지난주에 정한 확인 추천(17.5, 추천이 없었다는 것도)을 한 줄로 적는다. 한 일이 없는 주에도 알린다.
+- **확인을 돌린 횟수**(`leaks`, [read_leaks](../../../src/roboframework/agents/weekly.py#read_leaks)). 부르는 쪽이 1층 확인 장부의 폴더를 `confirmation_dir`로 주면 그 안의 [LEAKS_SUMMARY_NAME](../../../src/roboframework/agents/weekly.py#LEAKS_SUMMARY_NAME)(`leaks_summary.json`)만 읽는다. `confirmations`가 `threshold`(10) 이상이면 주마다 한 줄로 알리고, 아래면 아무 말도 하지 않는다. `after_review`가 `null`이면 "재지 못함"이다. 폴더를 주지 않았거나 파일이 없으면 줄이 없고, 깨졌으면 `읽지 못한 기록`에 적는다. 그 폴더의 다른 파일은 열지 않는다. 봇이 폴더를 넘기는 일은 infra의 몫이다.
 - **상관의 사본**(`correlations_failed`): 지난주에 통계량 상관의 사본을 새로 하지 못한 창(17.11)이 있으면 수를 한 줄로 적는다.
 - **성적표의 줄**([scores.summarize](../../../src/roboframework/agents/scores.py#summarize)의 `scoreboard`). 팔마다 돈 수, 바탕의 수와 가장 많이 쓴 바탕의 몫, 관문 1 통과율과 구간, 새것, 값이 없는 것, 평균 `m`을 한 줄로, 겨룸의 수(마감 앞에 판정, 마감에 판정, 판정 없이 닫음, 진행 중)와 마지막 겨룸의 상태나 답을 한 줄씩 적는다. 판정 곁에는 두 팔의 값이 없는 비율을 적는다. 성적표도 겨룸도 없으면(에이전트가 꺼져 있던 동안) 글이 앞과 같다. 한 일이 없는 주에도 지난주에 끝난 겨룸과 깨진 성적표는 알린다. 규칙은 [EngineEvolution.md 2.1](EngineEvolution.md#21-성적표)이다.
 - [summary_message](../../../src/roboframework/agents/weekly.py#summary_message): 봇에 넘길 `{"id": "agents-weekly-<주>", "text", "buttons"}`. 버튼은 모두 멈춤([BUTTON_STOP](../../../src/roboframework/agents/weekly.py#BUTTON_STOP) `ag:stop:<주>`, 멈춰 있으면 다시 돎 [BUTTON_RESUME](../../../src/roboframework/agents/weekly.py#BUTTON_RESUME) `ag:resume:<주>`)과 카드마다 거절([BUTTON_REJECT_PREFIX](../../../src/roboframework/agents/weekly.py#BUTTON_REJECT_PREFIX) `ag:reject:<주>:<카드 ID>`, 64바이트 안)이다.
@@ -1086,10 +1088,17 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 
 확인은 모두 10번, 분기마다 3번이고 사람이 고른다(Experiments.md 9.4). 모델 에이전트(LLM)는 확인을 부르지도 추천하지도 않는다. **분기 끝에 한 번 믿는 코드(LLM 없음)**가 아래로 하나를 사람에게 추천할 수 있다.
 
-1. 이번 분기에 모델 에이전트가 낸 후보 가운데 관문 1을 지난 것만 본다.
-2. 견줄 대상(시도 33)과 상관 0.9 이상인 것을 뺀다. 남은 것을 상관 0.7로 무리 지어, 무리마다 `m`이 가장 큰 하나만 남긴다.
-3. `m`(17.1의 504일)이 가장 큰 것이 **`m` ≥ 2.5**이면 추천한다. 아니면 그 분기에는 추천하지 않는다.
+1. 지난 분기에 모델 에이전트가 낸 실험(성적표의 줄) 가운데 관문 1을 지난 것만 본다. 분기는 낸 주의 월요일로 나눈다.
+2. `m`(17.1의 504일)이 큰 차례로 보며, 견줄 대상([시도 33](../../../src/roboframework/agents/confirm_advice.py#REFERENCE_ATTEMPT))과 상관이 [0.9](../../../src/roboframework/agents/confirm_advice.py#SAME_AS_REFERENCE) 이상인 것을 뺀다.
+3. 남은 첫 것의 **`m`이 [2.5](../../../src/roboframework/agents/confirm_advice.py#ADVICE_MIN_M) 이상**이면 추천한다. 아니면 그 분기에는 추천이 없다.
 
+코드는 [confirm_advice](../../../src/roboframework/agents/confirm_advice.py)다.
+
+- **때.** 분기가 끝나고 [ADVICE_WAIT_DAYS](../../../src/roboframework/agents/confirm_advice.py#ADVICE_WAIT_DAYS)(14)일 뒤의 첫 계산 창이다. 마지막 주의 끝(6일)과 제안의 만료(7일)가 지나야 그 분기의 실험이 다 끝난다. 제안 실행기가 창의 처음에 [keep_advice](../../../src/roboframework/agents/confirm_advice.py#keep_advice)를 부르고, 모델 에이전트가 꺼져 있으면 부르지 않는다. 한 일은 `result.json`의 `confirm_advice`(`made`나 `failed: <예외 이름>`, 할 것이 없으면 칸 없음)에 남는다. 문제가 있어도 제안은 돌고 다음 창에서 다시 한다.
+- **한 번만.** [advise_confirmation](../../../src/roboframework/agents/confirm_advice.py#advise_confirmation)이 `runs/execute/`의 [ADVICE_FOLDER](../../../src/roboframework/agents/confirm_advice.py#ADVICE_FOLDER) 폴더에 `<분기>.json`(예 `2027Q1.json`)을 없을 때만 만든다. 추천이 없었다는 것도 돈 수, 통과한 수, 닮아서 뺀 수와 함께 적는다. 모델 에이전트가 돈 실험이 없는 분기에는 아무것도 쓰지 않는다.
+- **상관**([shared_correlation](../../../src/roboframework/agents/confirm_advice.py#shared_correlation)). 분기가 다르면 504일의 끝이 다르므로, 끝 사이의 거래일 수만큼 밀어 같은 날끼리 잰다. 함께 있는 날이 252보다 적거나 그 사이의 휴장일을 모르면 재지 않는다. 잴 수 없으면 빼지 않고 "잴 수 없음"이라고 알린다.
+- **무리 짓기는 하지 않는다.** 상관 0.7로 묶어 무리마다 `m`이 가장 큰 하나를 남겨도, 그 가운데 `m`이 가장 큰 것은 같은 하나다.
+- **알리기만 한다.** 주간 요약에 한 번 나온다([advice_between](../../../src/roboframework/agents/confirm_advice.py#advice_between), 15.7). 명령을 부르지 않고 확인 장부의 자리도 받지 않는다. 그래서 이미 확인한 것을 추천할 수 있어, 요약이 사람에게 먼저 보라고 적는다. 보기와 보내는 글을 만드는 코드는 이 파일을 읽지 않는다(시험이 바이트까지 견줌).
 - **문턱을 고정한 까닭.** 앞의 깎은 문턱(`0.5 + σ_m Φ⁻¹(0.95^(1/n))`)은 진짜 S 1.0인 후보도 0.7%만 지났다. 우연히 좋은 것은 처음 보는 확인 구간(800일)이 거른다.
 - **자리.** 분기의 확인 자리 가운데 많아야 하나다(`confirm_slots_per_quarter` 1). 사람의 계획이 먼저이고, 쓰지 않은 자리는 넘어가지 않는다.
 - 확인을 돌릴지는 사람이 정한다. 추천된 후보는 확인 장부에 적히는 때 `bases`에서 빠진다(17.2). 확인의 결과는 에이전트에게 보이지 않는다.
@@ -1115,7 +1124,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 - **실행 기록** `runs/model/<번호>/`: 제안마다 가까이·멀리, 거리, 바탕, 바꾼 것, 가설(LLM의 글이라 자료로 표시)을 적는다.
   - 결과가 오면 코드가 적는다: 나아진 `m`과 S, 비용의 차이, 1위와의 상관, "새것"인지, 멀리 몫에서 뺐는지.
 - **카드의 일지**: 넣은 툴의 카드에 그 실험과 관문 1 값이 이어진다(15.3).
-- **주간 요약**: 실험 수(가까이·멀리), 가장 좋은 `m`의 변화, "새것"의 수, 휴장일 일의 결과, 확인 추천, 쓴 원화를 보인다. 글은 코드가 만든 숫자뿐이다.
+- **주간 요약**: 실험 수(가까이·멀리), 가장 좋은 `m`의 변화, "새것"의 수, 휴장일 일의 수, 확인 추천, 쓴 원화를 보인다. 글은 코드가 만든 숫자뿐이다.
 - `STOP`과 카드의 거절이 언제든 듣는다(8.2).
 
 ### 17.8 구현 단계와 맡길 곳
@@ -1204,7 +1213,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 1. `[enable] model_agent`가 꺼져 있으면 `off`, 서울 시각으로 토·일이면 `weekend`로 건너뛴다(17.6).
 2. 옛 `views/model.json`을 지우고 [write_model_view](../../../src/roboframework/agents/model_view.py#write_model_view)로 새로 쓴다. `allowed`는 [allowed_choices](../../../src/roboframework/agents/model.py#allowed_choices)다. 통계량은 등록된 1층 예측 모델의 부품뿐이다(2층 전략용 `return_path`는 넣지 않음). 목록에 없는 이름이 있으면 보기를 쓰지 못해 회차가 `view_failed`로 건너뛰므로, 시험이 실제 부품 목록으로 `allowed_choices()`를 부른다.
 3. 쓰지 못하면(기록 폴더를 읽지 못함 따위) `view_failed: <예외 이름>`으로 건너뛰고 모델 에이전트를 부르지 않는다. 옛 보기로는 부르지 않는다. 확인 장부의 이름을 읽을 수 없으면 까닭이 `confirmation_names_not_given`, `confirmation_names_missing`, `confirmation_names_unreadable`이다(17.9). 시도 기록 폴더가 없으면 `journal_missing`이다. 폴더나 그 위 폴더에 권한이 없으면 `view_failed: PermissionError`다.
-4. 쓰면 오늘의 프롬프트의 판을 `--prompt-version`으로([EngineEvolution.md 2.3](EngineEvolution.md#23-판과-고르기)), 그 파일의 SHA-256을 `--view-sha256`으로 넘겨 `python -m roboframework.agents.model`을 새 프로세스로 부른다. 환경은 2.2의 허락 목록 `child_environment("model")`뿐이라 시도 기록과 확인 장부의 자리가 없다.
+4. 쓰면 오늘의 프롬프트의 판을 `--prompt-version`으로([EngineEvolution.md 2.3](EngineEvolution.md#23-판과-고르기)), 그 파일의 SHA-256을 `--view-sha256`으로 넘겨 `python -m roboframework.agents.model`을 새 프로세스로 부른다. 환경은 2.2의 허락 목록 `child_environment("model")`뿐이라 시도 기록과 확인 장부의 자리가 없다. 부르기 바로 앞에 `runs/model/`의 [SHOWN_FILE](../../../src/roboframework/agents/model_round.py#SHOWN_FILE)(`shown.jsonl`)에 한 줄 `{"at", "bases": [<실험 ID>], "prompt": {"version", "written_at"}}`을 더한다(쓰다 만 마지막 줄은 먼저 지움). 비트 장부의 명령이 읽는다([EngineEvolution.md 3.4](EngineEvolution.md#34-비트-장부와-표시)). 적지 못하면 부르지 않고 회차가 거절로 끝난다. 부르지 않은 회차(건너뜀, `version_broken`)에는 적지 않는다.
 5. 건너뛴 회차는 `runs/model/`의 [SKIPPED_FILE](../../../src/roboframework/agents/model_round.py#SKIPPED_FILE)(`skipped.jsonl`)에 시각과 까닭을 적는다.
 
 - 시도 기록은 `ROBOFRAMEWORK_JOURNAL_DIR`, 확인 장부는 [CONFIRMATION_NAMES_ENV](../../../src/roboframework/agents/model_round.py#CONFIRMATION_NAMES_ENV)(`ROBOFRAMEWORK_CONFIRMATION_NAMES_DIR`)로 받는다. **이 폴더는 파일 이름(`<후보 ID>.json`)만 읽고 어떤 파일도 열지 않는다**([confirmed_candidates](../../../src/roboframework/agents/model_view.py#confirmed_candidates)는 `os.listdir`만 부름). 내용(결과, 통과 여부)을 읽는 코드를 이 변수의 자리에 더하지 않으며, 이 변수는 모델 에이전트의 프로세스에 넘기지 않는다. `ROBOFRAMEWORK_CONFIRMATION_DIR`은 2.2의 금지 변수라 쓰지 않는다. 회차의 명령도 에이전트 쪽 프로세스이므로, 받은 환경에 금지 변수가 있으면 시작하지 않는다.
@@ -1297,9 +1306,12 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
   - 문제가 있어도 제안과 실험은 계속 돈다. 상태는 실행 기록 `result.json`의 `scores`(`ok`나 `failed: <예외 이름>`)에 남고, 꺼져 있으면 그 칸이 없다. 깨진 기록은 주간 요약이 알린다(15.7).
 - **휴장일의 일**([run_holiday_jobs](../../../src/roboframework/agents/execute.py#run_holiday_jobs), [holiday_jobs](../../../src/roboframework/agents/execute.py#holiday_jobs), [HOLIDAY_JOBS](../../../src/roboframework/agents/execute.py#HOLIDAY_JOBS), [HOLIDAY_DONE_FILE](../../../src/roboframework/agents/execute.py#HOLIDAY_DONE_FILE)). 휴장일·주말 창에서 돌릴 제안이 없으면(`idle`) 한다.
   - 일은 모델 보기의 `bases` 앞 다섯 시도마다 셋이다: 체결 씨앗을 늘려 다시 재기(`fill_seeds`), 해마다의 `m`(`yearly_m`), CSCV(`cscv`).
-  - 일마다 그 앞에서 창과 끝날 어림(실험의 25분), `STOP`을 본다. 서울 날짜로 이미 한 일은 다시 하지 않는다(`runs/execute/holiday_done.jsonl`).
-  - 처리 표시를 쓰지 않으므로 시도와 한 주 상한에 들지 않는다. 결과는 실행 기록의 `holiday.json`과 `result.json`의 `holiday`에만 남고, 순위·`bases`·LLM의 보기에 들지 않는다.
-  - **아직 명령이 없다.** 재는 명령은 1단계(backtest, experiments)의 몫이다. 지금은 `execute_once`의 `holiday_runner`를 주지 않으므로, 일을 `not_available`(까닭 `the measuring commands of step 1 are missing`)로 적고 끝낸다. 명령이 생기면 그 명령을 부르는 `holiday_runner`를 `main`에서 넘긴다.
+  - [remeasure_command](../../../src/roboframework/agents/execute.py#remeasure_command)가 만든 명령(`python -m roboframework.experiments remeasure <이름> <시도 번호>`, [Experiments.md 9.15](Experiments.md#915-에이전트가-읽는-1단계의-값))을 실험과 같은 자식으로 부른다. 넘기는 환경, 잠금, 시간 한도가 실험과 같다. 결과는 시도 폴더의 `remeasure/`에 더해진다.
+  - 모델 에이전트를 켰을 때만 한다. 꺼져 있으면 부르지 않는다.
+  - **제안이 먼저다.** 일마다 그 앞에서 돌릴 수 있는 제안을 다시 찾아 모두 돌린 뒤 잇는다. 다시 재는 동안 들어온 검사나 실험은 도는 일 하나만 기다린다. 한 번에 돌릴 제안의 수(`run.items`의 `execute`)를 다 썼으면 다시 재지 않고 끝내, 남은 제안은 다음 실행이 잇는다.
+  - 일마다 그 앞에서 창과 끝날 어림(실험의 25분), `STOP`을 본다. 서울 날짜로 오늘 이미 해 본 일은 실패했어도 다시 하지 않는다(`runs/execute/holiday_done.jsonl`, 줄마다 `state`가 `done`이나 `failed`). `fill_seeds`와 `yearly_m`은 다시 재도 값이 같으므로 끝낸 뒤에는 다른 날에도 하지 않는다. `cscv`는 시도가 늘면 값이 바뀌어 휴장일마다 한다.
+  - 실패한 일(자식을 띄우지 못함, 0이 아닌 끝, 끊김, JSON 객체가 아닌 출력, `NaN`이나 끝없는 수가 든 출력)은 `{"error": …}`로 적고 다음 일로 간다.
+  - 처리 표시를 쓰지 않으므로 시도와 한 주 상한에 들지 않는다. 값은 실행 기록의 `holiday.json`(일 하나를 마칠 때마다 새로 써, 도중에 죽어도 앞의 값이 남음)과 `result.json`의 `holiday`에만 남고, 순위·`bases`·LLM의 보기에 들지 않는다. 주간 요약에는 잰 수와 재지 못한 수만 나온다(15.7).
 
 ### 17.12 시험
 
@@ -1313,7 +1325,7 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
   - 보내는 글에 확인·홀드아웃·배포의 칸, `checks`, 바탕의 실험 파일이 없음.
 - 죽은 뒤 다시 시작해도 같은 보기로 LLM을 다시 부르지 않고 제안을 다시 쓰지 않음. 실행기는 자식을 다시 부르지 않고 한 주의 셈이 하나임.
 - 회차: 새 보기의 지문과 허락 목록의 환경만 넘김, 쓰지 못하면 옛 보기를 지우고 건너뜀, 꺼짐과 주말. 에이전트는 지문이 다른 보기·무료 클라이언트·꺼진 설정을 거절함.
-- 실행기: 변환 먼저, `before_open`, 7일 만료, `model_weekly_cap`, 주말에 모델의 실험을 돌리지 않음, 휴장일의 일(명령 없음, 한 번씩, 같은 날 다시 하지 않음, 시도로 세지 않음).
+- 실행기: 변환 먼저, `before_open`, 7일 만료, `model_weekly_cap`, 주말에 모델의 실험을 돌리지 않음, 휴장일의 일(명령을 한 번씩 부름, 실패, 같은 날 다시 하지 않음, 끝낸 `fill_seeds`와 `yearly_m`은 다른 날에도 하지 않음, 도는 동안 들어온 제안에 비킴, 띄우지 못함과 `NaN`은 그 일만의 실패, 죽어도 앞의 값이 남음, 시도로 세지 않음, 꺼져 있으면 부르지 않음).
 - 실제 부품 목록으로 부른 `allowed_choices()`가 모든 구조와 통계량을 찾음. 바꿈의 모르는 칸은 버리고 정수 설정값에 `4.0`을 받지 않음. 이번 주에 낸 기다리는 제안이 몫을 씀(4개 돎, 1개 대기에서 멀리 몫 3).
 - 제안을 쓰고 계획의 줄을 적기 전에 죽여 다시 켜면 다음 회차의 남은 몫이 하나 줄어듦. 죽음을 섞은 무작위 30회차에서도 멀리 제안이 한 주 몫(8)을 넘지 않음.
 - `handle`까지 가서: 위 다섯의 바탕은 상관이 낮은 바탕이 아니고 제안의 까닭에 `low`가 없음. 남은 `near`가 `near_low` 이하이면 위 다섯에서 낸 가까이는 거절하고, 여섯째(상관이 낮은 바탕)에서 낸 것은 받음.
@@ -1323,10 +1335,10 @@ python -m roboframework.agents.execute    # 제안 실행기 한 번(창 밖이�
 - 두 세계: 숨긴 시도의 수, 번호, 낸 사람, 식, 상관 파일, 확인의 결과, 굳히기 앞에 확인에 오른 자기 제안, 자기 제안과 같은 숨긴 실험(2020년 앞의 날로 다시 돌린 것, 1단계의 값이 없는 옛것)만 다른 두 벌에서 회차 → 계산 창 → 다음 회차를 돌린다. 보내는 글(다시 묻는 글도), 검사의 결과, 남은 몫, 계획이 같음.
 - 안쪽 칸까지의 목록: 모르는 새 칸, 시도 번호, 시도 수, 낸 사람, 닫힌 까닭이 나가지 않음.
 - 확인 장부의 자리가 없거나 폴더가 없거나 읽을 수 없으면 쉬고, 빈 폴더면 돎. 시도 기록 폴더가 없거나 그 위 폴더에 권한이 없어도 까닭을 남기고 쉼. 점검 명령은 아무것도 쓰지 않음.
-- 성적표: 성적표와 겨룸의 기록이 있으나 없으나 보내는 글이 같음. 두 세계에서 자기 제안의 줄이 시도 번호와 새로움 말고는 같음.
+- 성적표: 성적표와 겨룸, 확인 추천, 휴장일에 다시 잰 기록이 있으나 없으나 보내는 글이 같음. 확인 장부 폴더의 `leaks_summary.json`이 있거나 깨져도 보내는 글과 회차의 결과가 같음. 두 세계에서 자기 제안의 줄이 시도 번호와 새로움 말고는 같음.
 - 상관의 사본: 창마다 한 번, 시도의 값만 재지 못한 것(1)이면 바꿈, 표를 채우지 못하면 앞의 것을 둠, 꺼져 있으면 하지 않음, 시도로 세지 않음.
 
-[agents/test_random_model](../../../tests/unit/roboframework/agents/test_random_model.py)은 무작위 제안기와 두 팔의 차례를, [agents/test_scoreboard](../../../tests/unit/roboframework/agents/test_scoreboard.py)는 성적표의 셈과 기록, 겨룸을 본다([EngineEvolution.md 6절](EngineEvolution.md#6-만드는-단계)의 목록).
+[agents/test_random_model](../../../tests/unit/roboframework/agents/test_random_model.py)은 무작위 제안기와 두 팔의 차례를, [agents/test_scoreboard](../../../tests/unit/roboframework/agents/test_scoreboard.py)는 성적표의 셈과 기록, 겨룸을, [agents/test_confirm_advice](../../../tests/unit/roboframework/agents/test_confirm_advice.py)는 확인 추천의 규칙과 때, 한 번만 함, 밀린 창의 상관, 추천이 없는 분기, 켜고 끔, 확인 명령을 부르지 않음을 본다([EngineEvolution.md 6절](EngineEvolution.md#6-만드는-단계)의 목록).
 
 ## 18. 강화학습 트레이딩 에이전트의 설계(M5-T6)
 

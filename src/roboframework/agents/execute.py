@@ -56,6 +56,7 @@ from roboframework.agents.paths import AgentPaths, check_folders
 from roboframework.agents.proposals import (
     ExecuteOutcome,
     PendingProposal,
+    MarkState,
     Proposal,
     ProposalFailed,
     ProposalKind,
@@ -67,6 +68,7 @@ from roboframework.agents.proposals import (
     ProposalRunner,
     was_left,
 )
+from roboframework.agents.confirm_advice import keep_advice
 from roboframework.agents.schedule import (
     HOMEWORK_LOCK_NAME,
     HOMEWORK_WANTED_NAME,
@@ -771,8 +773,7 @@ def next_arm(queue: ProposalQueue, start: dt.datetime) -> str:
 
 def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlaces, *,
                  executor_env: Mapping[str, str], now: Callable[[], dt.datetime],
-                 holidays: Mapping[int, frozenset[dt.date]], runner: ChildRunner | None = None,
-                 holiday_runner: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None) -> ExecuteReport:
+                 holidays: Mapping[int, frozenset[dt.date]], runner: ChildRunner | None = None) -> ExecuteReport:
     """제안 실행기 한 번. `locks/execute.lock`을 기다리지 않고 쥐고(못 쥐면 `busy`), `STOP`이면 `stopped`, 계산 창
     밖이면 `outside_window`로 실행 기록 없이 끝낸다. 어느 창이든 숙제의 계산 잠금을 기다리지 않고 쥐어야 연다
     (파일이 없으면 `homework_lock_missing`, 숙제가 쥐고 있으면 `homework_busy`, 사람이 건 숙제가 기다리면
@@ -780,7 +781,8 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
     하나씩(ProposalRunner의 limit 1) 끝날 어림이 창 안에 드는 동안 돌리며, 바퀴마다 결과를 카드에 잇는다
     (sync_cards). 일 하나를 시작하기 앞마다(곧 마칠 때마다) 사람이 건 숙제가 기다리는지 보아, 기다리면
     `homework_wanted`로 닫는다. 모델 에이전트를 켰으면 주말이 아닌 창의 처음에 통계량 상관의 사본을 새로 한다
-    (refresh_correlations). 창의 처음과 제안을 하나 마칠 때마다 성적표의 줄을 굳히고 겨룸을 본다(keep_scores). 휴장일·주말 창에서 돌릴 제안이 없으면 휴장일의 일(run_holiday_jobs)을 한다.
+    (refresh_correlations). 창의 처음과 제안을 하나 마칠 때마다 성적표의 줄을 굳히고 겨룸을 본다(keep_scores). 휴장일·주말 창에서 돌릴 제안이 없으면 휴장일의 일(run_holiday_jobs)을 하고,
+    창의 처음에 지난 분기의 확인을 권할 후보를 정한다(keep_advice). 이 둘도 모델 에이전트를 켰을 때만이다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#165-제안-실행기
     """
@@ -856,51 +858,73 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
             report.outcomes.extend(close_refused(queue, guard, now()))
         report.synced.extend(sync_cards(paths, now()))
         score()
+        advice = keep_advice(paths, places.journal_dir, now=now(), holidays=holidays) if settings.model_agent else None
         if settings.model_agent and window.kind != "weekend":
             refresh_correlations(paths, places, window, env=executor_env, keep_fds=keep, runner=runner or run_child,
                                  moment=now())
-        for _ in range(settings.items_per_run["execute"]):
-            if paths.stop_file.exists():
-                report.reason = "stopped"
-                break
-            moment = now()
-            current = compute_window(moment, holidays, settings, homework_idle=lambda: homework is not None)
-            if current is None or not fits(current, moment, "screening"):
-                report.reason = "window_end"
-                break
-            if _resumed_kind_too_long(queue, current, moment, guard):
-                report.reason = "window_end"
-                break
-            before = executor.children
-            usage = queue.week_usage(moment)
-            outcomes = proposals.run_once(
-                executor, now=now, new_keys=new_keys_counter(places.screening_dir),
-                sources=sources_counter(paths, places.screening_dir),
-                order=proposal_order(
-                    paths, places.screening_dir, settings, usage.per_source, window=current, moment=moment,
-                    first_arm=next_arm(queue, window.start),
-                    allocations=None if guard is None else (
-                        lambda proposal, here=current, at=moment: allocation_fits(here, at, proposal)
-                        and guard.can_pick(proposal))),
-                limit=1, can_start=can_start)
-            report.outcomes.extend(outcomes)
-            score()
-            if wanted[0]:
-                report.reason = "homework_wanted"
-                break
-            if closed[0]:
-                report.reason = "window_end"
-                break
-            report.synced.extend(sync_cards(paths, now()))
-            if executor.children == before:
-                break
-        if window.kind in ("holiday", "weekend") and report.reason == "idle" and not paths.stop_file.exists():
+        left = settings.items_per_run["execute"]
+
+        def run_proposals(*, again: bool = False) -> None:
+            # 돌릴 수 있는 제안이 없을 때까지 돌린다. 멈춘 까닭이 있으면 report.reason에 적는다. again은 다시 재는 일 사이에
+            # 다시 보는 것이다: 이미 적은 미룸을 또 적지 않고, 자식 없이 닫은 것이 있어도 다음 제안까지 본다.
+            nonlocal left
+            while left > 0:
+                if paths.stop_file.exists():
+                    report.reason = "stopped"
+                    return
+                moment = now()
+                current = compute_window(moment, holidays, settings, homework_idle=lambda: homework is not None)
+                if current is None or not fits(current, moment, "screening"):
+                    report.reason = "window_end"
+                    return
+                if _resumed_kind_too_long(queue, current, moment, guard):
+                    report.reason = "window_end"
+                    return
+                before = executor.children
+                usage = queue.week_usage(moment)
+                outcomes = proposals.run_once(
+                    executor, now=now, new_keys=new_keys_counter(places.screening_dir),
+                    sources=sources_counter(paths, places.screening_dir),
+                    order=proposal_order(
+                        paths, places.screening_dir, settings, usage.per_source, window=current, moment=moment,
+                        first_arm=next_arm(queue, window.start),
+                        allocations=None if guard is None else (
+                            lambda proposal, here=current, at=moment: allocation_fits(here, at, proposal)
+                            and guard.can_pick(proposal))),
+                    limit=1, can_start=can_start)
+                report.outcomes.extend(item for item in outcomes if not (
+                    again and item.state in ("skipped", "broken_mark") and item in report.outcomes))
+                score()
+                if wanted[0]:
+                    report.reason = "homework_wanted"
+                    return
+                if closed[0]:
+                    report.reason = "window_end"
+                    return
+                report.synced.extend(sync_cards(paths, now()))
+                if executor.children == before and not (again and any(
+                        item.state in (MarkState.DONE, MarkState.REFUSED, MarkState.FAILED) for item in outcomes)):
+                    return
+                left -= 1
+
+        run_proposals()
+        if settings.model_agent and window.kind in ("holiday", "weekend") and report.reason == "idle" and \
+                not paths.stop_file.exists():
+            def can_measure() -> bool:
+                # 다시 재기는 제안이 없을 때만 한다. 앞의 일이 도는 동안 들어온 제안을 먼저 돌리고, 다 돌리지 못했으면 그만둔다.
+                run_proposals(again=True)
+                moment = now()
+                return report.reason == "idle" and left > 0 and not paths.stop_file.exists() and \
+                    not homework_wanted(places.homework_wanted, moment) and \
+                    fits(compute_window(moment, holidays, settings, homework_idle=lambda: homework is not None),
+                         moment, "experiment")
+
             report.holiday.extend(run_holiday_jobs(
-                paths, run_dir, holiday_runner, now=now,
-                can_start=lambda moment: fits(compute_window(moment, holidays, settings,
-                                                             homework_idle=lambda: homework is not None),
-                                              moment, "experiment") and not paths.stop_file.exists()
-                and not homework_wanted(places.homework_wanted, moment)))
+                paths, run_dir,
+                lambda job: (runner or run_child)(remeasure_command(job, places),
+                                                  {**dict(executor_env), **CHILD_FIXED_ENV}, tuple(keep),
+                                                  window.end + dt.timedelta(seconds=OVERRUN_SECONDS)),
+                now=now, can_start=can_measure))
             if homework_wanted(places.homework_wanted, now()):
                 report.reason = "homework_wanted"
         for outcome in report.outcomes:
@@ -909,7 +933,8 @@ def execute_once(paths: AgentPaths, settings: AgentSettings, places: ExecutePlac
         write_json(run_dir / "result.json", {"reason": report.reason, "finished_at": now().isoformat(),
                                              "children": executor.children, "synced": report.synced,
                                              "holiday": report.holiday,
-                                             **({} if report.scores is None else {"scores": report.scores})})
+                                             **({} if report.scores is None else {"scores": report.scores}),
+                                             **({} if advice is None else {"confirm_advice": advice})})
         shutil.rmtree(run_dir / _SCRATCH, ignore_errors=True)
         return report
     finally:
@@ -967,13 +992,21 @@ def holiday_jobs(paths: AgentPaths) -> list[dict[str, Any]]:
             if isinstance(number, int) and not isinstance(number, bool) for job in HOLIDAY_JOBS]
 
 
-def run_holiday_jobs(paths: AgentPaths, run_dir: Path,
-                     runner: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None, *,
-                     now: Callable[[], dt.datetime], can_start: Callable[[dt.datetime], bool]) -> list[dict[str, Any]]:
-    """휴장일의 일을 하나씩 한다. 오늘(KST) 이미 한 일은 건너뛰고, 일마다 그 앞에서 창·끝날 어림·`STOP`을 본다
-    (can_start). 처리 표시를 쓰지 않으므로 시도와 한 주 상한에 들지 않는다. runner가 없으면(1단계의 명령이 아직
-    없음) 할 일을 `not_available`로 적고 끝낸다. 결과는 실행 기록의 `holiday.json`과 HOLIDAY_DONE_FILE에만 남고 사람의
-    보기에만 보인다.
+def remeasure_command(job: Mapping[str, Any], places: ExecutePlaces) -> list[str]:
+    """휴장일의 일 하나를 부르는 명령(`remeasure <이름> <시도 번호>`). 시도로 세지 않고 시도 폴더의 `remeasure/`에만 더한다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
+    """
+    return [sys.executable, "-m", "roboframework.experiments", "remeasure", str(job["job"]), str(job["attempt"]),
+            "--data-dir", str(places.data_dir), "--journal-dir", str(places.journal_dir),
+            "--settings", str(places.settings_file), "--screening-dir", str(places.screening_dir)]
+
+
+def run_holiday_jobs(paths: AgentPaths, run_dir: Path, runner: Callable[[Mapping[str, Any]], ChildResult], *,
+                     now: Callable[[], dt.datetime], can_start: Callable[[], bool]) -> list[dict[str, Any]]:
+    """휴장일의 일을 하나씩 한다. 오늘(KST) 이미 해 본 일(실패도)과, 다시 해도 값이 같은 일(끝낸 `fill_seeds`와
+    `yearly_m`)은 건너뛰고, 일마다 그 앞에서 기다리는 제안·창·끝날 어림·`STOP`을 본다(can_start). 자식을 띄우지 못한 것도
+    그 일 하나의 실패다. 처리 표시를 쓰지 않으므로 시도와 한 주 상한에 들지 않는다. 결과는 실행 기록의 `holiday.json`(일마다 새로 씀)과 HOLIDAY_DONE_FILE에만 남고 사람의 보기에만 보인다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1711-실행기의-몫과-휴장일의-일코드
     """
@@ -983,30 +1016,39 @@ def run_holiday_jobs(paths: AgentPaths, run_dir: Path,
     done_file = paths.runs_dir("execute") / HOLIDAY_DONE_FILE
     day = now().astimezone(_KST).date().isoformat()
     try:
-        done = {(line.get("day"), line.get("job"), line.get("attempt")) for line in read_lines(done_file,
-                                                                                              _RECORD_MAX_BYTES)}
+        lines = read_lines(done_file, _RECORD_MAX_BYTES)
     except AgentFileError:
-        done = set()
+        lines = []
+    skip = {(line.get("job"), line.get("attempt")) for line in lines
+            if line.get("day") == day or (line.get("state", "done") == "done" and line.get("job") != "cscv")}
     rows: list[dict[str, Any]] = []
     for job in jobs:
-        if (day, job["job"], job["attempt"]) in done:
+        if (job["job"], job["attempt"]) in skip:
             continue
-        if runner is None:
-            rows.append({**job, "state": "not_available", "reason": "the measuring commands of step 1 are missing"})
-            continue
-        moment = now()
-        if not can_start(moment):
+        if not can_start():
             break
         try:
-            result = dict(runner(job))
-            state = "done"
-        except Exception as error:  # 휴장일의 일 하나의 실패는 그 일만의 것이다.
-            result, state = {"error": type(error).__name__}, "failed"
-        rows.append({**job, "state": state, "result": clean_value(result)})
-        if state == "done":
-            append_line(done_file, {"day": day, **job})
-    write_json(run_dir / "holiday.json", {"jobs": rows})
+            state, result = _remeasured(runner(job))
+        except OSError as error:
+            state, result = "failed", {"error": f"launch:{type(error).__name__}"}
+        rows.append({**job, "state": state, "result": result})
+        write_json(run_dir / "holiday.json", {"jobs": rows})
+        append_line(done_file, {"day": day, **job, "state": state})
     return rows
+
+
+def _remeasured(child: ChildResult) -> tuple[str, Any]:
+    # 자식이 찍은 값. 끊겼거나 0이 아니거나 JSON 객체가 아니거나 NaN·끝없는 수가 들었으면 그 일만의 실패다.
+    if child.killed is not None or child.returncode != 0:
+        return "failed", {"error": f"killed:{child.killed}" if child.killed else f"exit:{child.returncode}"}
+    try:
+        found = json.loads(child.output)
+        if not isinstance(found, dict) or not found:
+            raise ValueError("no values")
+        json.dumps(found, allow_nan=False)
+        return "done", clean_value(found)
+    except (ValueError, RecursionError):
+        return "failed", {"error": "unreadable_output"}
 
 
 def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None = None) -> int:

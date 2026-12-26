@@ -6,6 +6,7 @@
 import datetime as dt
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,6 +17,7 @@ from roboframework.agents.weekly import (
     BUTTON_REJECT_PREFIX,
     BUTTON_RESUME,
     BUTTON_STOP,
+    LEAKS_SUMMARY_NAME,
     WEEKLY_SENT_FILE,
     answer_button,
     answer_command,
@@ -66,6 +68,43 @@ def test_title_is_cleaned_and_quiet_week_is_one_line(paths: AgentPaths) -> None:
     assert message["text"] == "에이전트 주간 요약 2027-01-04~2027-01-10: 지난주에 한 일이 없습니다."
     assert message["buttons"] == [[{"text": "모두 멈춤", "data": BUTTON_STOP + ":2027-W01"}]]
     assert message["id"] == "agents-weekly-2027-W01"
+
+
+def _leaks(**changes: Any) -> dict[str, Any]:
+    return {"format": "roboframework.leaks-summary", "format_version": 1, "confirmations": 10, "threshold": 10,
+            "after_review": 2} | changes
+
+
+@pytest.mark.parametrize(("leaks", "line"), [
+    (None, None), (_leaks(confirmations=9), None), (_leaks(), "보인 수: 2개"), (_leaks(confirmations=11), "11번 돌려"),
+    (_leaks(after_review=None), "보인 수: 재지 못함"), (_leaks(after_review=0), "보인 수: 0개")])
+def test_confirmations_are_told_from_the_threshold(paths: AgentPaths, tmp_path: Path, leaks: dict | None,
+                                                   line: str | None) -> None:
+    """확인을 돌린 횟수가 문턱에 이르면 한 일이 없는 주에도 알린다. 아래이거나 파일이 없거나 폴더를 주지 않으면 글이 앞과
+    같다. 재지 못한 수는 0으로 적지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+    """
+    if leaks is not None:
+        (tmp_path / LEAKS_SUMMARY_NAME).write_text(json.dumps(leaks))
+    plain = summary_message(weekly_summary(paths, now=NOW))["text"]
+    sent: list = []
+    weekly_round(paths, now=NOW, deliver=sent.append, confirmation_dir=tmp_path)
+    text = sent[0]["text"]
+    assert text == plain if line is None else ("확인을 " in text and line in text and "정한 10번" in text)
+
+
+@pytest.mark.parametrize("text", ["{broken", "[]", json.dumps(_leaks(confirmations="10")), json.dumps(_leaks(threshold=None)),
+                                  json.dumps(_leaks(after_review=True)), json.dumps(_leaks(format_version=2)),
+                                  json.dumps({key: value for key, value in _leaks().items() if key != "after_review"})])
+def test_a_broken_leak_summary_is_not_shown_as_a_number(paths: AgentPaths, tmp_path: Path, text: str) -> None:
+    """깨졌거나 모양이 틀린 요약은 읽지 못한 기록으로 적고, 요약은 간다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#157-주-1회-텔레그램-요약
+    """
+    (tmp_path / LEAKS_SUMMARY_NAME).write_text(text)
+    message = summary_message(weekly_summary(paths, now=NOW, confirmation_dir=tmp_path))
+    assert "읽지 못한 기록: 확인을 돌린 횟수" in message["text"] and "2016" not in message["text"] and message["buttons"]
 
 
 def test_summary_counts_cards_runs_spending_and_skips(paths: AgentPaths) -> None:
@@ -301,6 +340,8 @@ def test_a_wrong_settings_file_does_not_hold_back_the_summary(tmp_path: Path) ->
     sent: list = []
     assert weekly_wanted(paths) and "id" in weekly_round(paths, now=now, deliver=sent.append)
     assert "읽지 못한 기록: 설정(agents.toml)" in sent[0]["text"] and "/agents stop" in sent[0]["text"]
-    assert sent[0]["buttons"][0][0]["text"] == "모두 멈춤"
+    assert sent[0]["buttons"][0][0]["text"] == "모두 멈춤" and "파일의 내용을 확인해" in sent[0]["text"]
+    paths.settings_file.write_text("x = " + "[" * 30_000)
+    assert weekly_wanted(paths) and "설정(agents.toml)" in summary_message(weekly_summary(paths, now=now))["text"]
     paths.settings_file.write_text('[choices]\nnotify = "none"\n')
     assert not weekly_wanted(paths)

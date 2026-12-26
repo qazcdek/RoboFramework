@@ -3,6 +3,7 @@
 @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
 """
 
+import dataclasses
 import datetime as dt
 import json
 from collections.abc import Mapping, Sequence
@@ -56,6 +57,7 @@ from roboframework.agents.proposals import (
     ProposalQueue,
     week_of,
 )
+from roboframework.agents.weekly import summary_text, weekly_summary
 from roboframework.llm.budget import Spent
 from roboframework.llm.client import Completion, LLMClient, Usage
 from roboframework.llm.settings import LLMTier
@@ -457,10 +459,9 @@ def _experiment_proposal(queue: ProposalQueue, agent: str, document: dict, at: d
                                         proposed_by=f"agent.{agent}", submitted_at=at))
 
 
-def _execute(paths, places, runner, moment, settings=None, holiday_runner=None):
+def _execute(paths, places, runner, moment, settings=None):
     return execute_once(paths, settings or _settings(), places, executor_env={"PATH": "/usr/bin"},
-                        now=lambda: moment, holidays={2027: frozenset({dt.date(2027, 2, 8)})}, runner=runner,
-                        holiday_runner=holiday_runner)
+                        now=lambda: moment, holidays={2027: frozenset({dt.date(2027, 2, 8)})}, runner=runner)
 
 
 def test_crash_and_restart_never_runs_or_counts_an_attempt_twice(paths: AgentPaths, places: ExecutePlaces,
@@ -521,9 +522,9 @@ def test_executor_order_open_day_check_expiry_and_model_cap(paths: AgentPaths, p
 
 def test_weekend_skips_model_runs_and_holiday_jobs_are_not_attempts(paths: AgentPaths, places: ExecutePlaces,
                                                                     tmp_path: Path) -> None:
-    """주말 창에서는 모델의 실험을 돌리지 않고(표시 없음), 돌릴 제안이 없으면 휴장일의 일을 한다. 명령이 없으면
-    `not_available`로 적고, 있으면 `bases` 앞 다섯에 한 번씩 하며 같은 날 다시 하지 않는다. 휴장일의 일은 처리
-    표시를 쓰지 않아 시도와 한 주 상한에 들지 않는다.
+    """주말 창에서는 모델의 실험을 돌리지 않고(표시 없음), 돌릴 제안이 없으면 `bases` 앞 다섯에 다시 재는 명령을 한 번씩
+    부른다. 같은 날은 실패한 것도 다시 하지 않고, 값이 바뀌지 않는 둘은 끝냈으면 다음 날에도 하지 않는다. 처리 표시를 쓰지
+    않아 시도와 한 주 상한에 들지 않는다. 꺼져 있으면 부르지 않는다. 주간 요약에 수가 나온다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
     """
@@ -533,18 +534,87 @@ def test_weekend_skips_model_runs_and_holiday_jobs_are_not_attempts(paths: Agent
     queue = ProposalQueue(paths)
     saturday = dt.datetime(2027, 1, 9, 11, 0, tzinfo=KST)
     number = _experiment_proposal(queue, "model", _doc(depth=2), saturday)
-    fake = FakeRun(places)
-    report = _execute(paths, places, fake, saturday)
-    assert fake.calls == [] and queue.mark("model", number) is None
-    assert {row["state"] for row in report.holiday} == {"not_available"} and len(report.holiday) == 3
-    done: list = []
-    report = _execute(paths, places, fake, saturday, holiday_runner=lambda job: done.append(job) or {"ok": 1})
-    assert [job["job"] for job in done] == ["fill_seeds", "yearly_m", "cscv"]
-    assert all(row["state"] == "done" for row in report.holiday)
-    report = _execute(paths, places, fake, saturday, holiday_runner=lambda job: done.append(job) or {"ok": 1})
-    assert len(done) == 3 and report.holiday == []
+    calls: list = []
+
+    def child(argv, env, fds, deadline) -> ChildResult:
+        assert argv[2:4] == ["roboframework.experiments", "remeasure"] and argv[5] == "1"
+        assert env["ROBOFRAMEWORK_DEVICE"] == "cpu" and len(fds) == 2
+        calls.append(argv[4])
+        return ChildResult(2) if argv[4] == "yearly_m" else ChildResult(0, output='{"what": "x", "probability": 0.4}')
+
+    assert _execute(paths, places, child, saturday, settings=AgentSettings()).holiday == [] and calls == []
+    report = _execute(paths, places, child, saturday)
+    assert queue.mark("model", number) is None and calls == ["fill_seeds", "yearly_m", "cscv"]
+    assert [row["state"] for row in report.holiday] == ["done", "failed", "done"]
+    assert report.holiday[1]["result"] == {"error": "exit:2"} and report.holiday[2]["result"]["probability"] == 0.4
+    assert _execute(paths, places, child, saturday).holiday == [] and len(calls) == 3
+    _execute(paths, places, child, saturday + dt.timedelta(days=1))
+    assert calls[3:] == ["yearly_m", "cscv"]
     usage = queue.week_usage(saturday)
     assert usage.runs == 0 and usage.model_runs == 0
+    text = summary_text(weekly_summary(paths, now=saturday + dt.timedelta(days=3)))
+    assert "휴장일에 다시 잰 것: 3개, 재지 못한 것 2개" in text
+
+
+def test_remeasuring_gives_way_and_one_failure_is_only_its_own(paths: AgentPaths, places: ExecutePlaces, tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """다시 재는 동안 들어온 제안은 다음 일보다 먼저 돈다. 자식을 띄우지 못한 것, `NaN`이나 끝없는 수가 든 값, 빈 값은 그 일의
+    실패로만 적고, 일마다 `holiday.json`을 새로 써 도중에 죽어도 앞의 값이 남는다. 한 번에 돌릴 수를 다 쓰면 다시 재지 않는다.
+
+    @doc: knowledge/semantic/design/EngineAgents.md#1712-시험
+    """
+    journal = tmp_path / "journal"
+    for number in (1, 2):
+        _attempt(journal, number, _doc(depth=number), m=2.0)
+    _round(paths, journal)
+    queue = ProposalQueue(paths)
+    broken = queue.submit("convert", Proposal(kind=ProposalKind.EXPERIMENT, file=_doc(depth=6), reason="r",
+                                              proposed_by="agent.convert", submitted_at=NIGHT))
+    (paths.proposals_dir("convert") / f"{broken:06d}.mark.json").write_text("{broken")
+    sunday = dt.datetime(2027, 1, 10, 11, 0, tzinfo=KST)
+    calls: list = []
+    outputs = iter(['{"probability": 0.4}', OSError("no memory"), '{"probability": NaN}', '{"probability": 1e999}', "{}"])
+    file = paths.runs_dir("execute") / "000001" / "holiday.json"
+
+    def child(argv, env, fds, deadline) -> ChildResult:
+        calls.append(argv[3])
+        if argv[3] != "remeasure":
+            return ChildResult(2)
+        if calls == ["remeasure"]:
+            _experiment_proposal(queue, "convert", _doc(depth=3), sunday)
+        elif len(calls) > 2:
+            assert json.loads(file.read_text())["jobs"][0]["result"] == {"probability": 0.4}
+        found = next(outputs, None)
+        if isinstance(found, OSError):
+            raise found
+        if found is None:
+            raise KeyboardInterrupt
+        return ChildResult(0, output=found)
+
+    with pytest.raises(KeyboardInterrupt):
+        _execute(paths, places, child, sunday)
+    assert calls[0] == "remeasure" and calls[1] == "run" and set(calls[calls.index("remeasure", 1):]) == {"remeasure"}
+    rows = json.loads(file.read_text())["jobs"]
+    assert [row["state"] for row in rows] == ["done", "failed", "failed", "failed", "failed"]
+    assert [row["result"].get("error") for row in rows[1:]] == ["launch:OSError"] + ["unreadable_output"] * 3
+    done = paths.runs_dir("execute") / "holiday_done.jsonl"
+    assert len(done.read_text().splitlines()) == 5
+    settings = dataclasses.replace(_settings(), items_per_run={**_settings().items_per_run, "execute": 1})
+    _experiment_proposal(queue, "convert", _doc(depth=4), sunday)
+    monkeypatch.setattr("roboframework.agents.execute.HOLIDAY_JOBS", ("other",))  # 아직 하지 않은 일
+    before = len(calls)
+    _execute(paths, places, child, sunday, settings=settings)
+    assert calls[before:] == ["run"]
+    again: list = []
+
+    def fine(argv, env, fds, deadline) -> ChildResult:
+        again.append(argv[3])
+        return ChildResult(0, output='{"x": 1}')
+
+    report = _execute(paths, places, fine, sunday)
+    assert len(report.holiday) == 2 and again[-2:] == ["remeasure"] * 2
+    # 깨진 표시의 알림은 제안을 돌린 바퀴마다 한 번이고, 다시 재는 일마다 늘지 않는다.
+    assert sum(item.state == "broken_mark" for item in report.outcomes) == again.count("run") + 1
 
 
 def test_allowed_choices_come_from_the_real_parts_and_answers_are_cleaned(paths: AgentPaths, tmp_path: Path) -> None:

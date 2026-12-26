@@ -646,9 +646,10 @@ def test_settings_defaults_are_recommendations(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("text", ["[unknown]\nx = 1\n", "[weekly]\nrunz = 3\n", "[choices]\nnotify = \"loud\"\n",
                                   "[backlog]\ntools_stop = 10\ntools_resume = 20\n", "[weekly]\nruns = -1\n",
-                                  "[choices]\ncompute_hours_holiday = 0\n", "[choices]\ncompute_hours_per_day = 2\n", "not toml [", "[run.items]\nx = 1\n"])
+                                  "[choices]\ncompute_hours_holiday = 0\n", "[choices]\ncompute_hours_per_day = 2\n", "not toml [", "[run.items]\nx = 1\n",
+                                  "x = " + "[" * 30_000])
 def test_bad_settings_refuse(tmp_path: Path, text: str) -> None:
-    """모르는 절이나 칸, 틀린 값, TOML이 아닌 파일은 시작하지 않는다.
+    """모르는 절이나 칸, 틀린 값, TOML이 아닌 파일(아주 깊게 겹친 괄호도)은 시작하지 않는다.
 
     @doc: knowledge/semantic/design/EngineAgents.md#139-시험
     """

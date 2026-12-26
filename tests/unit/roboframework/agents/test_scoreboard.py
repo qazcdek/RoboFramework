@@ -325,6 +325,7 @@ def test_the_executor_writes_lines_only_when_the_agent_is_on(paths: AgentPaths, 
         assert result["scores"] == "failed: AgentFileError" and "성적표의 기록을 읽지 못했습니다" in text
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the memory of a session is read from Linux's /proc")
 def test_a_child_reports_its_cpu_time() -> None:
     """자식이 쓴 CPU 시간은 자식의 것만이다.
 

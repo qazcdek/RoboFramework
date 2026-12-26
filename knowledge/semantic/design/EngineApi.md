@@ -605,6 +605,7 @@
 | 경로 | 부르는 것 | 응답 |
 | --- | --- | --- |
 | `GET /v1/agents/status` | `agent_status` | `{"stopped", "now", "last_runs": {<실행기>: {"run", "started_at", "reason", "finished_at", "counts", "seconds", "spent", "limit", "calls"} \| null}, "cards": {"count", "waiting", "waiting_code", "broken", "stop_at", "resume_at"}, "week": {"new_candidates", "runs", "allocations", "per_source", "caps"}, "arxiv": {"broken", "start_with", "categories": {<분류>: {"since", "resume_start", "stalls", "restarts", "repeats", "skipped"}}, "needs_person": [{"category", "next_start", "since", "at"}]}, "spent": {"today_krw", "month_krw", "free_shadow_today_krw"} \| {"error"}, "trade": {"enabled", "proposals": {"total", "waiting", "running", "paused", "left_for_person", "pauses", "done", "broken", "refused", "failed", "expired"}, "training": {"open", "reason", "layer1", "layer2"}}, "closed": {<까닭>: {"days", "last_at"}} \| {"broken"}}`. `trade`와 `closed`는 더한 칸이다(앞 칸은 그대로). `closed`의 까닭은 정한 셋과 `other`뿐이고, `trade.proposals.broken`은 처리 표시가 깨진 운용 시도 제안의 수다. 운용 에이전트가 한 일과 학습이 닫힌 까닭, 창을 열지 못한 날이고, 뜻과 값은 [EngineAgents.md 18.12](EngineAgents.md#1812-사용자가-보는-운용-에이전트의-상태)다. 이를 위해 API는 자기 환경의 `ROBOFRAMEWORK_TRADE_GATE_DIR`와 폴더 변수들(`ROBOFRAMEWORK_*_DIR`, `TMPDIR`)도 요청에 담는다. `spent`는 `agent.` 무리가 오늘과 이번 달(KST)에 쓴 원화다. API는 자기 환경의 `ROBOFRAMEWORK_LLM_DIR`(비용 기록의 자리)만 요청에 담아 자식에게 넘기고(자식의 환경에는 넘기지 않음), 자식이 비용 기록을 읽기만 한다. 없으면 `{"error": "LLMBudgetError"}`다. 실행마다 `limit`은 그 실행을 끝낸 한도의 종류(`minute`, `day`, `money`, 없으면 `null`)이고, `calls`는 답을 받은 호출의 무료·유료 수(`{"free", "paid"}`, 옛 실행은 `null`)다(EngineAgents.md 13.8) |
+| `GET /v1/agents/scoreboard` | `scoreboard_view` | 모델 에이전트의 성적표([2.26.1](#2261-성적표)) |
 | `GET /v1/agents/cards?status=<상태>&since=<시각>` | `list_cards`. `since`는 시간대가 있는 ISO 시각 | `{"count", "cards": [{"card_id", "status", "stored_status", "title", "category", "source": {"kind", "id", "url"}, "since", "created_at", "feasibility", "overlap"}], "broken", "broken_decisions"}` |
 | `GET /v1/agents/cards/{card_id}` | `card_journal` | 카드의 일지: `card_id`, `status`, `stored_status`, `title`, `idea`, `category`, `data_needed`, `source`, `calculation`, `horizon_days`, `direction`, `direction_written`, `evidence`, `feasibility`, `overlap`, `created_by`, `history`(줄마다 `at`, `status`, `by`, `reason`), `decision`, `decision_broken`, `decision_log`, `proposals`, `runs`, `cost`(`cost_krw`, `shared`), `raw`(종류, ID, 글의 SHA-256, 파일 자리. 글은 없음) |
 | `POST /v1/agents/cards/{card_id}/decision` | `decide(..., by="api")`. 본문 `{"choice": "approve"\|"hold"\|"reject", "note": "<글, 400자까지>"}`(4 KiB까지) | `{"card_id", "choice", "at", "note", "by": "api"}` |
@@ -621,8 +622,106 @@
 
 - 금액은 원화의 글(`"1.5"`)이다. 쓴 원화는 실행 기록 `calls.jsonl`의 호출마다의 원화(llm의 `total_cost_krw`)를 더한 것이고, 무료는 llm이 적는 값을 따른다. `status`의 `spent`는 비용 기록을 열지 않으므로 `null`이다.
 - **읽는 곳**: 에이전트 폴더 `ROBOFRAMEWORK_AGENTS_DIR`(없으면 503 `not_configured`). 자식은 그 폴더가 보호할 자리(저장소, 데이터·계좌 폴더, 키의 자리)와 겹치는지 다시 본다. 그래서 API는 겹침 검사에 드는 경로 변수(`HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `ROBOFRAMEWORK_DATA_DIR`, `ROBOFRAMEWORK_TRADING_DIR`, `ROBOFRAMEWORK_SUPABASE_SESSION`, `ROBOFRAMEWORK_SECRETS_FILE`, `ROBOFRAMEWORK_SECRETS_KEY_FILE`의 값, 경로뿐)를 요청에 담아 넘긴다([ApiSettings](../../../src/roboframework/api/settings.py#ApiSettings)의 `agents_dir`, `agents_check`).
-- **따로 도는 일**: 일은 자식 프로세스 [agents_worker](../../../src/roboframework/api/agents_worker.py)(`python -m roboframework.api.agents_worker`)가 한다. API 프로세스는 `roboframework.agents`(LLM 연결과 격리를 함께 올림)와 `roboframework.llm`을 올리지 않는다. 띄우기, 한 번에 둘, 끊긴 요청, 꺼질 때, 넘기는 환경 변수는 2.17과 같고([AgentRoutes](../../../src/roboframework/api/agents.py#AgentRoutes)가 [ModelRoutes](../../../src/roboframework/api/models.py#ModelRoutes)를 이어 씀), 시간 한도는 30초다. [run_worker](../../../src/roboframework/api/agents_worker.py#run_worker)`(request) -> dict`가 요청 `{"view": "cards"|"card"|"status"|"decide"|"stop"|"resume", "root", "check_env", …}`을 처리하고 [main](../../../src/roboframework/api/agents_worker.py#main)이 그 진입점이다.
+- **따로 도는 일**: 일은 자식 프로세스 [agents_worker](../../../src/roboframework/api/agents_worker.py)(`python -m roboframework.api.agents_worker`)가 한다. API 프로세스는 `roboframework.agents`(LLM 연결과 격리를 함께 올림)와 `roboframework.llm`을 올리지 않는다. 띄우기, 한 번에 둘, 끊긴 요청, 꺼질 때, 넘기는 환경 변수는 2.17과 같고([AgentRoutes](../../../src/roboframework/api/agents.py#AgentRoutes)가 [ModelRoutes](../../../src/roboframework/api/models.py#ModelRoutes)를 이어 씀), 시간 한도는 30초다. [run_worker](../../../src/roboframework/api/agents_worker.py#run_worker)`(request) -> dict`가 요청 `{"view": "cards"|"card"|"status"|"scoreboard"|"decide"|"stop"|"resume", "root", "check_env", …}`을 처리하고 [main](../../../src/roboframework/api/agents_worker.py#main)이 그 진입점이다.
 - 데스크톱은 목록을 `status`로 거르고, 일지에서 거절·보류를 `decision`으로, 화면 위의 멈춤·다시 돎을 `stop`·`resume`으로 부른다. 결정은 다음 할 일과 다음 제안 앞에서 듣는다(EngineAgents.md 8.2).
+
+#### 2.26.1 성적표
+
+`GET /v1/agents/scoreboard`는 [scoreboard_view](../../../src/roboframework/agents/scoreboard_view.py#scoreboard_view)가 낸 JSON이다. 모델 에이전트(`model`)와 무작위 제안기(`random`)의 견줌을 사람이 보는 것이고, 규칙과 식은 [EngineEvolution.md 2절](EngineEvolution.md)에 있다. 인자는 없다. 읽기만 하고 아무 파일도 쓰지 않는다. 에이전트의 LLM에는 닿지 않는다.
+
+**먼저 볼 것.** 200이면 칸은 늘 모두 있다. `enabled`와 `records`는 따로다. 꺼져 있어도 지난 기록이 있으면 보인다.
+
+| 칸 | 값 | 화면 |
+| --- | --- | --- |
+| `enabled` | 모델 에이전트를 켰나(`agents.toml`의 `model_agent`) | `false`면 "꺼져 있음"을 알리고, 기록이 있으면 함께 보인다 |
+| `records` | `none`: 성적표도 겨룸도 아직 없음. `ok`: 있음. `broken`: 성적표나 겨룸의 기록이 깨짐(셈할 수 없게 큰 수가 든 것도) | `none`은 "아직 없음", `broken`은 "기록을 읽지 못함". 0으로 보이지 않는다 |
+| `unreadable` | 읽지 못한 쪽의 이름: `records`, `versions`, `week`, `left`. 없으면 `[]` | 그 쪽만 "읽지 못함". 나머지는 그대로 보인다 |
+
+`records`가 `ok`가 아니면 `arms`는 `[]`, `weekly`는 `{}`, `contests`와 `contest`는 `null`이다. `versions`, `week`, `left`는 읽지 못했을 때만 `null`이다.
+
+**나머지 칸.** 비율은 0~1의 수, 주는 한국 날짜로 센 `2027-W05`(ISO 주) 꼴이다. 시각은 시간대가 든 글이고, `now`는 **UTC**(`+00:00`)로 온다. `opened_at`, `ended_at`, `at`도 적은 때의 시간대(보통 UTC) 그대로다. 화면은 한국 시각으로 바꿔 보인다. `m`은 고르기 구간 504일의 값이다. 셀 수 없는 값은 `null`이다. 이 문서의 `spent_krw`는 다른 에이전트 경로와 달리 **수**다.
+
+| 칸 | 뜻 |
+| --- | --- |
+| `now` | 읽은 시각 |
+| `arms[]` | 팔마다의 모든 기간의 합. `arm`은 `<에이전트>:<판>`(`model:1`), `agent`는 `model`이나 `random`, `version`은 판의 번호 |
+| `arms[].n`, `without_value` | 돈 실험의 수와, 그 가운데 값이 없는 수(실패했거나 잴 수 없었음) |
+| `arms[].passed`, `pass_rate`, `pass_low`, `pass_high` | 관문 1을 지난 수, 비율, 95% 구간 |
+| `arms[].mean_m`, `error_m` | `m`의 평균과 표준오차 |
+| `arms[].new`, `new_share` | 새것(관문 1을 지났고 앞선 통과 실험과 닮지 않음)의 수와 돈 것 가운데 비율. 앞선 실험은 누가 돌렸든 모두다 |
+| `arms[].bases`, `top_base_share` | 출발점으로 쓴 바탕 실험의 수, 가장 많이 쓴 바탕의 몫 |
+| `arms[].unscored` | 돌았지만 성적표의 줄을 아직 만들지 못한 수. 0이 아니면 알린다 |
+| `arms[].spent_krw`, `checked`, `dropped`, `drop_rate` | 그 판의 LLM에 쓴 원화, 코드가 검사한 제안, 버린 제안, 버린 비율. `random`은 LLM을 쓰지 않아 늘 `null`. `model`도 기록이 없거나 읽지 못하면 `null` |
+| `weekly.<팔>[]` | `model`의 팔마다, 무작위 제안기와 견줄 수 있는 주의 차이(모든 기간). `week`는 낸 주, `n`과 `n_control`은 그 주의 두 팔의 잰 수, `difference`는 `m`의 차이(양수면 모델이 나음). 한쪽만 돈 주는 없고, 고르기 구간이 바뀐 주는 두 줄일 수 있다 |
+| `contests` | 겨룸의 수: `judged_early`(마감 앞에 판정), `judged_at_end`(마감에 판정), `closed`(판정 없이 닫음), `open`(진행). `chance_at_most`는 나아진 것이 없는데도 하나라도 "지남"이 나올 확률의 위쪽 끝 |
+| `contest` | 마지막 겨룸. 연 적이 없으면 `null` |
+| `contest.state`, `closed_by` | `open`(진행), `judged`(판정함), `closed`(판정 없이 닫음). `closed_by`는 사람이 닫았으면 `person`, 아니면 `null` |
+| `contest.number`, `start_week`, `opened_at`, `ended_at` | 번호, 세기 시작한 주, 연 때, 끝난 때(진행 중이면 `null`) |
+| `contest.arms`, `control` | 겨루는 팔들과 견줄 무작위 제안기의 팔 |
+| `contest.versions`, `recommended`, `chosen` | 돌리는 판들(앞이 지금 판). 두 판이면 끝난 뒤 `recommended`에 추천할 판이 있고, 사람이 고르면 `null`이 되고 `chosen`에 고른 판의 번호가 든다. 앱은 고르지 못한다. 명령은 `python -m roboframework.agents.scores choose <팔>`이다 |
+| `contest.answers` | 판정했을 때만 `{<팔>: 답}`, 아니면 `null`. 답은 넷이다. `passed`: 무작위보다 나음. `not_passed`: 지나지 못함(나은지 알 수 없음. 가장 흔한 답). `worse`: 지나지 못했고 무작위보다도 못함. `undecided`: 마지막 분기 끝까지 자료가 모자라거나 실패 비율이 달라 그 판만 판정하지 못함(까닭은 `checks`의 마지막 `reasons`) |
+| `contest.checks[]` | 분기 끝마다 본 기록. `check`는 몇 번째 분기 끝(1~5), `at`은 본 때, `decision`은 `wait`(더 기다림), `judged`, `closed`. `reasons`는 팔마다 판정하지 못한 까닭: `few`(자료가 모자람), `failures_differ`(두 팔의 실패 비율이 너무 다름), `null`(없음) |
+| `contest.comparison.<팔>` | 그 겨룸의 견줌. 진행 중이거나 닫혔으면 지금까지의 셈, 판정했으면 **답을 낸 때 굳힌 셈**이라 뒤에 바뀌지 않는다. `weeks`는 견준 주의 수, `difference`는 `m`의 차이, `effective_bases`는 서로 다른 바탕의 수, `z`는 차이가 흔들림의 몇 배인지, `ran`·`ran_control`은 돈 수, `missing`·`missing_control`은 값이 없는 비율, `by_week`는 `weekly`와 같은 꼴이다. 진행 중의 `z`로 이겼다고 적지 않는다. 답은 `answers`만이다 |
+| `contest.novelty` | 두 판의 겨룸에만: 판마다 `n`, `new`, `new_share`. 하나면 `{}` |
+| `versions` | `current`(지금 판), `running`(번갈아 돌거나 돌 판들), `alternating_from`(번갈기를 시작하는 주, 없으면 `null`) |
+| `week` | 이번 주(`week`)에 쓴 실험의 몫. `model`, `random`, `all_runs`(두 팔과 변환의 제안을 모두 더한 것)마다 `used`와 `cap` |
+| `left` | 끊긴 채 남아 사람이 닫아야 하는 제안의 수(에이전트마다). 없으면 `{}`. 닫는 법은 [EngineAgents.md 13.5](EngineAgents.md#135-제안과-처리-표시) |
+
+**싣지 않는 것.** 실험의 ID와 시도 번호, 확인과 홀드아웃의 값, 확인 장부에 무엇이 있는지, 프롬프트의 글과 바꾼 까닭이다. 확인 추천은 주간 요약에만 나온다.
+
+켜기 앞(기록 없음, 꺼짐):
+
+```json
+{"now": "2027-01-04T00:00:00+00:00", "enabled": false, "records": "none", "arms": [], "weekly": {}, "contests": null,
+  "contest": null, "versions": {"current": 1, "running": [1], "alternating_from": null},
+  "week": {"week": "2027-W01", "model": {"used": 0, "cap": 13}, "random": {"used": 0, "cap": 12},
+    "all_runs": {"used": 0, "cap": 35}}, "left": {}, "unreadable": []}
+```
+
+두 주를 돈 겨룸:
+
+```json
+{"now": "2027-01-18T12:00:00+00:00", "enabled": true, "records": "ok",
+  "arms": [
+    {"arm": "model:1", "agent": "model", "version": 1, "n": 16, "passed": 6, "pass_rate": 0.375, "pass_low": 0.185,
+      "pass_high": 0.614, "mean_m": 0.8, "error_m": 0.061, "new": 2, "new_share": 0.125, "bases": 8,
+      "top_base_share": 0.125, "unscored": 0, "spent_krw": 1520.4, "checked": 41, "dropped": 9, "drop_rate": 0.2195,
+      "without_value": 1},
+    {"arm": "random:2", "agent": "random", "version": 2, "n": 16, "passed": 4, "pass_rate": 0.25, "pass_low": 0.102,
+      "pass_high": 0.495, "mean_m": 0.4, "error_m": 0.061, "new": 1, "new_share": 0.0625, "bases": 8,
+      "top_base_share": 0.125, "unscored": 0, "spent_krw": null, "checked": null, "dropped": null, "drop_rate": null,
+      "without_value": 0}],
+  "weekly": {"model:1": [{"week": "2027-W01", "n": 8, "n_control": 8, "difference": 0.4},
+    {"week": "2027-W02", "n": 7, "n_control": 8, "difference": 0.4}]},
+  "contests": {"closed": 0, "open": 1, "judged_early": 0, "judged_at_end": 0, "chance_at_most": 0.05},
+  "contest": {"number": 1, "state": "open", "closed_by": null, "start_week": "2027-W01",
+    "opened_at": "2026-12-30T03:00:00+00:00", "ended_at": null, "arms": ["model:1"], "control": "random:2",
+    "versions": [1], "chosen": null, "recommended": null, "novelty": {}, "answers": null, "checks": [],
+    "comparison": {"model:1": {"weeks": 2, "difference": 0.4, "effective_bases": 8, "z": 1.1, "ran": 16,
+      "ran_control": 16, "missing": 0.0625, "missing_control": 0.0,
+      "by_week": [{"week": "2027-W01", "n": 8, "n_control": 8, "difference": 0.4},
+        {"week": "2027-W02", "n": 7, "n_control": 8, "difference": 0.4}]}}},
+  "versions": {"current": 1, "running": [1], "alternating_from": null},
+  "week": {"week": "2027-W03", "model": {"used": 2, "cap": 13}, "random": {"used": 1, "cap": 12},
+    "all_runs": {"used": 4, "cap": 35}}, "left": {"model": 1}, "unreadable": []}
+```
+
+판정한 겨룸은 `contest`의 이 칸들이 다르다:
+
+```json
+{"state": "judged", "ended_at": "2027-07-12T12:00:00+00:00", "answers": {"model:1": "passed"},
+  "checks": [{"check": 1, "at": "2027-04-12T12:00:00+00:00", "decision": "wait", "reasons": {"model:1": "few"}},
+    {"check": 2, "at": "2027-07-12T12:00:00+00:00", "decision": "judged", "reasons": {"model:1": null}}]}
+```
+
+깨진 기록:
+
+```json
+{"now": "2027-01-18T12:00:00+00:00", "enabled": true, "records": "broken", "arms": [], "weekly": {}, "contests": null,
+  "contest": null, "versions": {"current": 1, "running": [1], "alternating_from": null},
+  "week": {"week": "2027-W03", "model": {"used": 2, "cap": 13}, "random": {"used": 1, "cap": 12},
+    "all_runs": {"used": 4, "cap": 35}}, "left": {}, "unreadable": ["records"]}
+```
 
 ### 2.27 에이전트 오류
 
@@ -630,14 +729,14 @@
 | --- | --- | --- |
 | 400 | `bad_request` | 카드 ID가 `c-`와 16진수 16자가 아님, 모르는 `status`, 시간대가 없거나 틀린 `since`, 본문이 JSON 객체가 아님·모르는 키·틀린 `choice`·400자 넘는 메모 |
 | 404 | `card_not_found` | 없는 카드 |
-| 500 | `agents_refused` | 에이전트 폴더가 보호할 자리와 겹치거나 심볼릭 링크 |
+| 500 | `agents_refused` | 에이전트 폴더가 보호할 자리와 겹치거나 심볼릭 링크. `status`와 `scoreboard`에서는 `agents.toml`이 틀려도 |
 | 500 | `agents_unreadable` | 카드나 결정·실행 기록을 읽지 못함(깨진 카드의 일지 따위) |
 | 500 | `agents_failed` | 자식 프로세스가 결과를 내지 못하고 끝남 |
 | 503 | `not_configured` | `ROBOFRAMEWORK_AGENTS_DIR`이 없음 |
 | 503 | `shutting_down` | API가 꺼지는 중 |
 | 504 | `agents_timeout` | 30초 안에 끝나지 않음 |
 
-깨진 카드 파일과 깨진 결정은 목록에서 오류가 아니다(`broken`, `broken_decisions`).
+깨진 카드 파일과 깨진 결정은 목록에서 오류가 아니다(`broken`, `broken_decisions`). 깨진 성적표도 오류가 아니라 `records: "broken"`이다.
 
 ### 2.28 체결 견줌
 
@@ -796,6 +895,6 @@ src/roboframework/api/
 | [api/test_keys](../../../tests/unit/roboframework/api/test_keys.py) | [2.13~2.16 키](#213-get-v1keys): 목록과 쓰임·모의·실전, 넣기·바꾸기·지우기, 보관소와 열쇠 파일 권한 600, 바꾼 때와 명령줄로 바꾼 뒤의 모름, 모르는 이름 거부, 틀린 값(제어 문자, 짝 없는 서로게이트, 너무 깊은 JSON, 아주 긴 숫자), 도는 회차와 죽은 회차의 구분, 깨진 보관소와 맞지 않는 열쇠, 매매 중과 받아들인 계좌의 거부, 값이 응답·오류·로그에 없음 |
 | [api/test_auto_trading](../../../tests/unit/roboframework/api/test_auto_trading.py) | [2.19~2.20 자동 투자 스위치](#219-get-v1auto-trading): 파일 없음의 켜짐, 망가진 파일의 꺼짐과 까닭, 끄고 켜기와 바꾼 곳 `app`, 같은 상태의 200과 그대로인 `changed_at`, 켜도 긴급 정지가 남음, 실계좌에서 켜기의 409, 토큰 없음의 401(파일 그대로), 틀린 본문의 400, 쓰지 못함의 500, 계좌 폴더 없음의 503 |
 | [api/test_docker_cleanup](../../../tests/unit/roboframework/api/test_docker_cleanup.py) | [2.21~2.25 Docker 정리](#221-get-v1docker-cleanup): 상태(기본값, 깨진 설정, 기록), docker가 없을 때의 상태와 미리 보기 503, 설정 바꾸기(모르는 키·틀린 값 400과 그대로인 파일, 켜기, 예약 실패면 꺼진 채 502, 깨진 설정의 끄기, 일부만 바꾸기 409), 지금 정리하기(202, 겹치면 409, 꺼져 있으면 409, 도는 동안 다른 경로가 바로 답함, 넘기는 환경 변수), 토큰. 도구는 가짜 명령이고 진짜 docker·systemctl과 진짜 설정 폴더를 쓰지 않는다 |
-| [api/test_agents](../../../tests/unit/roboframework/api/test_agents.py) | [2.26 에이전트](#226-에이전트): 목록·일지·상태가 자식에서 읽혀 오고 읽기가 아무것도 만들지 않음, 상태의 `spent`(비용 기록의 자리가 있으면 쓴 원화, 없으면 오류의 종류), 없는 카드 404와 틀린 ID·`status`·`since`의 400, 결정은 결정 파일만 쓰고 카드 파일은 그대로, 틀린 본문 400, 멈춤과 다시 돎, 폴더를 정하지 않음 503, 보호할 자리와 겹침 500 `agents_refused`(쓰지 않음), 토큰 없음 401, 시간 넘김 504, API 프로세스가 `roboframework.agents`와 `roboframework.llm`을 올리지 않음 |
+| [api/test_agents](../../../tests/unit/roboframework/api/test_agents.py) | [2.26 에이전트](#226-에이전트): 목록·일지·상태가 자식에서 읽혀 오고 읽기가 아무것도 만들지 않음, 상태의 `spent`(비용 기록의 자리가 있으면 쓴 원화, 없으면 오류의 종류), 성적표가 기록 없음·꺼짐·켜짐·깨짐을 가르고 아무것도 쓰지 않음(칸마다는 [agents/test_scoreboard_view](../../../tests/unit/roboframework/agents/test_scoreboard_view.py)), 없는 카드 404와 틀린 ID·`status`·`since`의 400, 결정은 결정 파일만 쓰고 카드 파일은 그대로, 틀린 본문 400, 멈춤과 다시 돎, 폴더를 정하지 않음 503, 보호할 자리와 겹침 500 `agents_refused`(쓰지 않음), 토큰 없음 401, 시간 넘김 504, API 프로세스가 `roboframework.agents`와 `roboframework.llm`을 올리지 않음 |
 | [api/test_fill_compare](../../../tests/unit/roboframework/api/test_fill_compare.py) | [2.28 체결 견줌](#228-체결-견줌): 하루 문서와 줄의 `name`, 기본 날짜(회차가 있는 가장 늦은 날, 회차가 없으면 오늘의 `no_run`)와 기본 달, 한 달의 요약과 회차 없는 달, `no_run`·`no_bars`·`no_fills`가 서로 다른 200의 문서, 깨진 기록 500 `fill_compare_unreadable`, 일봉을 읽지 못함 500 `daily_bars_unreadable`, 종목 이름, 틀린 날짜·달 400, 데이터 폴더 없음 503, 토큰 없음 401, 오래 걸리는 견줌이 긴급 정지와 계좌 경로를 막지 않음, 시간 넘김 504, 답 없는 자식 500, 주문 기록이 바이트까지 그대로 |
 | [api/test_cli](../../../tests/unit/roboframework/api/test_cli.py) | [4. 켜기](#4-켜기): 토큰 파일의 권한 600과 끝낼 때 지움, 밖 주소 거부, 환경 변수 없음, 두 번째 API(같은 포트·다른 포트)가 먼저 켠 토큰을 건드리지 않음, 자기 토큰일 때만 지움, 포트 충돌의 4 |
