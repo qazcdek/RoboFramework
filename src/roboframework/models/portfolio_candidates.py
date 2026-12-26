@@ -1,4 +1,4 @@
-"""2층의 첫 후보 전략 셋: 느린 옮김(C), 예측 상위의 역변동성 비중(A), 낮은 베타(G).
+"""2층의 후보 전략: 느린 옮김(C), 예측 상위의 역변동성 비중(A), 낮은 베타(G), 최소분산(D).
 
 지금 운용하는 전략의 파일(portfolio_strategies)은 바꾸지 않고 그 틀을 가져다 쓴다.
 
@@ -6,6 +6,7 @@
 """
 
 import dataclasses
+import math
 from collections.abc import Sequence
 from decimal import Decimal
 
@@ -13,7 +14,7 @@ from roboframework.features import PREDICTION_DAYS, VOLATILITY_FEATURE, PartKind
 from roboframework.features.beta_parts import BETA_DAYS, BETA_INDEX
 from roboframework.market import Instrument
 
-from ._portfolio_rules import Band, apply_rules, equal_share, hold_all, to_share
+from ._portfolio_rules import Band, Selection, apply_rules, equal_share, hold_all, to_share
 from .hyperparameters import (
     BAND_LOWER,
     BAND_UPPER,
@@ -23,6 +24,7 @@ from .hyperparameters import (
     Hyperparameter,
     Rebalance,
 )
+from .min_variance import SolverError, floor_cap_minimum_variance, shrunk_covariance
 from .portfolio import PortfolioDecision, PortfolioInputs
 from .portfolio_strategies import (
     CostAwareTopEqualStrategy,
@@ -41,6 +43,12 @@ _BAND_PARAMETERS = (REBALANCE, BAND_UPPER, BAND_LOWER, SPEED)
 # 전략 G가 쓰는 통계량의 열 이름: beta_kospi200_252d(Features.md 10.5).
 BETA_FEATURE = find_part(PartKind.FEATURE, "beta").column(  # type: ignore[attr-defined]
     {"days": BETA_DAYS, "index": BETA_INDEX}
+)
+
+# 전략 D가 쓰는 252일의 일수익률 흐름의 열 이름: return_path_252d(Features.md 8.7).
+MIN_VARIANCE_DAYS = 252
+RETURN_PATH_FEATURE = find_part(PartKind.FEATURE, "return_path").column(  # type: ignore[attr-defined]
+    {"days": MIN_VARIANCE_DAYS}
 )
 
 
@@ -185,3 +193,94 @@ class LowBetaStrategy(_BuiltinStrategy):
         share = equal_share(self._slots)
         return apply_rules(inputs, selection, lambda seated: dict.fromkeys(seated, share), self._band())
 
+
+
+class MinimumVarianceStrategy(_BuiltinStrategy):
+    """D. 최소분산: 252일 Ledoit·Wolf 축소 공분산으로 종목마다 floor~cap인 분산이 가장 작은 비중을 담는다.
+
+    @doc: knowledge/semantic/design/Portfolio.md#137-d-최소분산
+    """
+
+    def __init__(
+        self,
+        *,
+        floor: Decimal = Decimal("0.105"),
+        cap: Decimal = Decimal("0.25"),
+        horizon_days: int = PREDICTION_DAYS,
+    ) -> None:
+        self._cap = _require_cap(cap)
+        if not isinstance(floor, Decimal):
+            raise TypeError(f"floor must be Decimal, got {type(floor).__name__}")
+        if not 0 < floor <= cap:
+            raise ValueError(f"floor must be in (0, cap], got {floor}")
+        if math.ceil(1 / cap) > math.floor(1 / floor):
+            raise ValueError(f"no number of stocks fits a floor of {floor} and a cap of {cap}")
+        self._floor = floor
+        _require_count(horizon_days, "horizon_days")
+        self._manifest_value = _manifest(
+            f"min-variance-floor-{_percent(floor)}-cap-{_percent(cap)}{_horizon_suffix(horizon_days)}-kr",
+            horizon_days,
+            (RETURN_PATH_FEATURE,),
+            f"{RETURN_PATH_FEATURE}의 Ledoit·Wolf 축소 공분산으로 분산이 가장 작은 비중을 담는다"
+            f"(든 종목마다 {floor}~{cap})",
+        )
+
+    @property
+    def floor(self) -> Decimal:
+        """든 종목의 하한 비중."""
+        return self._floor
+
+    @property
+    def cap(self) -> Decimal:
+        """한 종목의 상한 비중."""
+        return self._cap
+
+    @property
+    def uses_forecast(self) -> bool:
+        """예측을 쓰지 않는다."""
+        return False
+
+    @property
+    def hyperparameters(self) -> tuple[Hyperparameter, ...]:
+        """비중 맞추기만. 고르기는 최적화가 정하므로 순위의 여유가 없다."""
+        return _BAND_PARAMETERS
+
+    def _decide(self, inputs: PortfolioInputs) -> PortfolioDecision:
+        try:
+            weights = self.weights(inputs)
+        except SolverError:
+            # 공분산이 특이해 풀지 못한 날은 사지도 팔지도 않는다(13.7).
+            return hold_all(inputs)
+        chosen = frozenset(weights)
+        selection = Selection(
+            scores={item: float(share) for item, share in weights.items()},
+            buyable=chosen,
+            holdable=chosen,
+            switch_margin=None,
+            slots=None,
+        )
+        return apply_rules(
+            inputs, selection, lambda seated: {item: weights[item] for item in seated}, self._band()
+        )
+
+    def weights(self, inputs: PortfolioInputs) -> dict[Instrument, Decimal]:
+        """그날의 겨냥 비중(13.7). 합은 1 이하이고 남은 것은 현금이다. 풀지 못하면 SolverError."""
+        paths = {
+            item: tuple(values[RETURN_PATH_FEATURE])  # type: ignore[arg-type]
+            for item, values in inputs.observation.features.items()
+        }
+        # 수익률이 모두 같으면(분산 0) 공분산에 넣을 수 없어 사지도 들지도 않는다.
+        usable = sorted(
+            (item for item, path in paths.items() if min(path) != max(path)), key=lambda item: item.symbol
+        )
+        cap = float(self._cap)
+        least = math.ceil(1 / cap - 1e-12)
+        if len(usable) < least:
+            # 하한과 상한을 함께 채울 수 없다. 쓸 수 있는 종목마다 상한을 주고 나머지는 현금이다.
+            return {item: to_share(cap) for item in usable}
+        covariance = shrunk_covariance([paths[item] for item in usable])
+        shares = floor_cap_minimum_variance(
+            covariance.matrix, [item.symbol for item in usable], floor=float(self._floor), cap=cap
+        )
+        by_symbol = {item.symbol: item for item in usable}
+        return {by_symbol[symbol]: to_share(share) for symbol, share in shares.items()}

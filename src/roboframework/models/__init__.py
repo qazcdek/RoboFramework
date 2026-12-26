@@ -115,7 +115,9 @@ from .portfolio_strategies import (
 from .portfolio_candidates import (
     BETA_FEATURE,
     InverseVolatilityTopStrategy,
+    RETURN_PATH_FEATURE,
     LowBetaStrategy,
+    MinimumVarianceStrategy,
     SlowTradeStrategy,
 )
 from .rank_architectures import RankLinear, RankLinearFit, RankLinearWithAverage
@@ -152,6 +154,7 @@ from .values import Forecast, Observation, Prediction, TargetWeights
 __all__ = [
     "BETA_FEATURE",
     "PORTFOLIO_RULES_VERSION",
+    "RETURN_PATH_FEATURE",
     "UNMEASURED_CONFIDENCE",
     "AcceleratedArchitecture",
     "AdvantageMode",
@@ -197,6 +200,7 @@ __all__ = [
     "InverseVolatilityTopStrategy",
     "LowBetaStrategy",
     "LowVolatilityStrategy",
+    "MinimumVarianceStrategy",
     "SlowTradeStrategy",
     "ManifestFormatError",
     "MarketShare",

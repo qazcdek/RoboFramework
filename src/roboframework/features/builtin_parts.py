@@ -284,6 +284,54 @@ class PricePath(SequenceFeature):
         return [(price - low) / (high - low) if high > low else 0.5 for price in path]
 
 
+class ReturnPath(SequenceFeature):
+    """일수익률의 흐름. 거래가 없던 날은 0이고, 다시 거래한 날의 수익률이 그 사이를 모두 담는다.
+
+    @doc: knowledge/semantic/design/Features.md#87-여러-날의-흐름
+    """
+
+    name = "return_path"
+    parameters = MappingProxyType({"days": _days(2)})
+
+    def column(self, params: Parameters) -> str:
+        """기간이 든 이름."""
+        return f"return_path_{params['days']}d"
+
+    def window(self, params: Parameters) -> int:
+        """첫날의 전날 가격을 20거래일 앞까지 찾는 날을 더한 길이."""
+        return params["days"] + 1 + MAX_STALE_DAYS
+
+    def length(self, params: Parameters) -> int:
+        """기간의 날 수."""
+        return params["days"]
+
+    def needs_scaling(self, params: Parameters) -> bool:
+        """일수익률은 크기가 정해져 있지 않다."""
+        return True
+
+    def compute(self, history: StockHistory, params: Parameters) -> Sequence[float] | None:
+        """분할을 반영한 종가의 일수익률. 오늘 거래가 없거나 거래한 날이 3분의 2보다 적으면 None."""
+        days = params["days"]
+        closes = history.closes
+        recent = closes[-days:]
+        if recent[-1] is None or not _has_enough_trading(recent):
+            return None
+        path: list[float] = []
+        last: tuple[int, float] | None = None
+        for position, close in enumerate(closes):
+            in_path = position >= len(closes) - days
+            if close is None:
+                if in_path:
+                    path.append(0.0)
+                continue
+            if in_path:
+                # 앞 가격이 20거래일보다 오래됐거나 없으면 그날의 움직임을 알 수 없어 0으로 둔다.
+                fresh = last is not None and position - last[0] <= MAX_STALE_DAYS
+                path.append(close / last[1] - 1 if fresh and last is not None else 0.0)
+            last = (position, close)
+        return path
+
+
 class TradingValuePath(SequenceFeature):
     """거래대금의 흐름. 그 기간의 최고가 1이다.
 
@@ -505,5 +553,6 @@ for _part in (
     ForwardReturn(),
     ForwardOpenReturn(),
     ForwardExcessReturn(),
+    ReturnPath(),
 ):
     register_part(_part)

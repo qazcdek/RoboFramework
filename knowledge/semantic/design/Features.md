@@ -338,14 +338,15 @@ t일의 종목군은 다음을 모두 채운 종목 가운데 `trading_value_60d
 | --- | --- | --- |
 | `price_path`([PricePath](../../../src/roboframework/features/builtin_parts.py#PricePath))(`days`) | 분할을 반영한 종가를 기간의 최저 0, 최고 1로 맞춘 것. 모두 같으면 0.5. 거래가 없던 날은 앞 가격 | `days + 20` |
 | `trading_value_path`([TradingValuePath](../../../src/roboframework/features/builtin_parts.py#TradingValuePath))(`days`) | 거래대금을 기간의 최고 1로 맞춘 것. 거래가 없던 날은 0 | `days` |
-
+| `return_path`([ReturnPath](../../../src/roboframework/features/builtin_parts.py#ReturnPath))(`days`) | 분할을 반영한 종가의 일수익률. 거래가 없던 날은 0이고, 다시 거래한 날의 수익률이 그 사이를 모두 담는다 | `days + 21` |
 | `formula_path`([FormulaPath](../../../src/roboframework/features/builtin_parts.py#FormulaPath))(`days`, `text`) | [식](#9-식으로-적는-통계량)을 날마다 **그날 알던 자료로** 계산한 값 | `식의 창 + days − 1` |
 
-- `price_path`와 `trading_value_path`는 기간의 3분의 2 이상 거래가 있어야 하고, 모자라면 `None`이라 그 종목은 종목군에서 빠진다. `price_path`는 기간 첫날의 가격을 20거래일 앞까지 찾아도 없으면 `None`이다.
+- `price_path`, `trading_value_path`, `return_path`는 기간의 3분의 2 이상 거래가 있어야 하고, 모자라면 `None`이라 그 종목은 종목군에서 빠진다. `price_path`는 기간 첫날의 가격을 20거래일 앞까지 찾아도 없으면 `None`이다.
+- **`return_path`의 앞 가격.** 그날의 수익률은 앞에서 마지막으로 거래한 날의 종가에 대한 것이고, 그날이 20거래일보다 앞이거나 없으면(상장 첫날, 긴 정지 뒤) 0으로 둔다. 창이 `days + 21`인 것은 기간 첫날의 앞 가격을 20거래일 앞까지 찾기 때문이다. 2층의 [전략 D](Portfolio.md#137-d-최소분산)가 공분산을 만드는 데 쓴다(`return_path_252d`, 창 273일). 예측의 실험이 받는 창의 한도(9.3의 210일)보다 길지만, 전략이 쓰는 통계량이라 그 한도를 받지 않는다.
 - **`formula_path`의 빈 날**: 앞의 값으로 채우고, 기간의 처음부터 비었으면 그 뒤의 첫 값으로 채운다. 기간 앞의 값은 창 밖이라 보지 않는다. 오늘 값이 없거나 값이 있는 날이 3분의 2보다 적으면 `None`이다. 0으로 채우지 않는다.
 - `formula_path`의 글은 `formula`와 똑같이 [하나로 맞춘다](#94-하나로-맞추기와-한도). 열 이름은 `formula_<식의 해시>_<days>d`다. 계산은 `StockHistory.evaluate_path(formula, days)`가 하고, 종목과 식마다 날짜별 값을 한 번만 담아 여러 날의 흐름이 함께 쓴다.
-- `needs_scaling(params)`은 값의 크기가 정해져 있지 않아 구조가 학습 자료로 맞춰야 하는지다. `formula_path`에서 맨 바깥이 순위나 상관인 식과 나머지 두 부품은 거짓이다([투자 모델 설계 12.9절](Models.md#129-알파-여러-개의-흐름을-채널로)).
-- 테스트: [features/test_sequence](../../../tests/unit/roboframework/features/test_sequence.py)(묶음의 성질, 손으로 계산한 흐름, 거래정지와 분할, 종목군에서 빠짐, 식의 흐름이 그날까지의 자료만으로 계산한 값과 같음, 빈 날).
+- `needs_scaling(params)`은 값의 크기가 정해져 있지 않아 구조가 학습 자료로 맞춰야 하는지다. `formula_path`에서 맨 바깥이 순위나 상관인 식과 `price_path`, `trading_value_path`는 거짓이고, `return_path`는 참이다([투자 모델 설계 12.9절](Models.md#129-알파-여러-개의-흐름을-채널로)).
+- 테스트: [features/test_sequence](../../../tests/unit/roboframework/features/test_sequence.py)(묶음의 성질, 손으로 계산한 흐름과 일수익률, 거래정지와 분할, 종목군에서 빠짐, 식의 흐름이 그날까지의 자료만으로 계산한 값과 같음, 빈 날).
 
 ### 8.8 1일과 5일 예측의 실험 예
 

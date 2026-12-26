@@ -1101,6 +1101,7 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 **시험 차례**(리드가 정함, 12.10의 물음 5). A(만들기 가장 쉬움) → G(지수만 더 씀) → C → D(상한과 하한을 넣은 것). 첫 분기는 A, G, C다. **C는 고르기 구간에서 한 해 비용이 지금의 5.4(몫 5)보다 낮을 때만 확인에 올린다.** 평가자의 흉내에서 C(몫 1, 한 해 비용 5.8%)가 5.4(몫 5, 5.3%)보다 싸지 않았다. 몫으로 나눈 매매가 이미 매매를 늦추기 때문이다(13.1). A와 G는 이미 쓰는 5.1, 5.2와의 상관이 높을 수 있어, 관문 1의 ③에 걸리면 그 자리를 D에 준다. 다만 포트폴리오 수의 한도(12.8) 때문에 합격해도 한 번에 하나만 더한다.
 
 - 첫 분기의 셋(C, A, G)은 [13절](#13-첫-후보-전략-셋)에 만들었다(M10-T4). 지금 운용하는 세 전략과 운용 설정은 바꾸지 않았고, 새 전략은 운용 설정에 넣지 않았다.
+- D(하한 10.5%, 상한 25%를 둔 축소 공분산의 최소분산)는 [13.7](#137-d-최소분산)에 만들었다(M10-T4). 하한이 있는 고르기를 푸는 정한 방법과, 작은 문제에서 모두 세어 본 답과의 분산 차이를 그곳에 적었다. 운용 설정에는 넣지 않았다.
 
 ### 12.8 3층으로 넘기기
 
@@ -1185,7 +1186,7 @@ p는 H일 동안의 수익이므로 기준은 늘 왕복 비용 c 전체다. 하
 
 ## 13. 첫 후보 전략 셋
 
-[12.7](#127-늘릴-전략-후보)의 C, A, G를 만든 것이다(M10-T4, 12.9의 단계 5). 실제 자료로 성적을 내지 않았다. 셋 모두 [5절](#5-전략-후보-넷)의 틀(3.2의 하루의 순서, 4절의 걸음, [apply_rules](../../../src/roboframework/models/_portfolio_rules.py#apply_rules))을 그대로 쓰고, 전략마다 정하는 것은 5절처럼 셋(점수, 주려는 비중, 매매를 막는 기준)이다. 코드는 [roboframework.models.portfolio_candidates](../../../src/roboframework/models/portfolio_candidates.py)에 두어 지금 운용하는 세 전략의 파일([portfolio_strategies](../../../src/roboframework/models/portfolio_strategies.py))은 한 글자도 바꾸지 않았다. 새 전략은 운용 설정에 넣지 않았다.
+[12.7](#127-늘릴-전략-후보)의 C, A, G를 만든 것이다(M10-T4, 12.9의 단계 5). 시험 차례의 넷째인 D(최소분산)는 같은 틀과 같은 파일에 만들고 [13.7](#137-d-최소분산)에 따로 적는다. 실제 자료로 성적을 내지 않았다. 셋 모두 [5절](#5-전략-후보-넷)의 틀(3.2의 하루의 순서, 4절의 걸음, [apply_rules](../../../src/roboframework/models/_portfolio_rules.py#apply_rules))을 그대로 쓰고, 전략마다 정하는 것은 5절처럼 셋(점수, 주려는 비중, 매매를 막는 기준)이다. 코드는 [roboframework.models.portfolio_candidates](../../../src/roboframework/models/portfolio_candidates.py)에 두어 지금 운용하는 세 전략의 파일([portfolio_strategies](../../../src/roboframework/models/portfolio_strategies.py))은 한 글자도 바꾸지 않았다. 새 전략은 운용 설정에 넣지 않았다.
 
 | | C. 느린 옮김 | A. 예측 상위의 역변동성 비중 | G. 낮은 베타 |
 | --- | --- | --- | --- |
@@ -1252,6 +1253,8 @@ KOSPI200에 대한 베타가 낮은 20종목을 같은 비중으로 담는다. 5
 
 - **전략 파일의 이름(experiments).** 견줄 전략의 목록은 experiments의 `portfolio_choice`(`PortfolioChoice`)에 있다. 이름만으로 부르려면 그 목록에 `"slow_trade": (SlowTradeStrategy, {"slots": int, "cap": Decimal})`, `"top_inverse_volatility": (InverseVolatilityTopStrategy, {"slots": int, "cap": Decimal})`, `"low_beta": (LowBetaStrategy, {"slots": int})`를 더한다. 지금 이름 넷의 차례와 값은 그대로 둔다.
 - **베타 통계량(backtest).** 백테스트가 전략에 넘기는 통계량은 기본 지표 넷뿐이다(backtest의 `strategy_feature_choices`). G를 돌리려면 (1) 그 목록이 `beta`([BetaToIndex](../../../src/roboframework/features/beta_parts.py#BetaToIndex), 설정값 `{"days": 252, "index": "KOSPI200"}`, 열 이름 `beta_kospi200_252d`, 창 253일)를 찾게 하고, (2) 부품의 `indexes`가 낸 지수의 종가를 [compute_selected_features](Features.md#82-종목군)의 `indexes`로 넘겨야 한다. 지수 종가가 없는 날은 그날 모든 종목의 베타가 없을 수 있다(그날 종목군이 비면 모두 현금).
+- **D의 통계량(backtest).** D는 `return_path_252d`([Features.md 8.7](Features.md#87-여러-날의-흐름)의 `return_path`, 설정값 `{"days": 252}`, 창 273일)를 밝힌다. backtest의 `STRATEGY_FEATURES`에 `PartChoice("return_path", {"days": 252})`를 더해야 백테스트가 D를 돌릴 수 있다. 예측의 실험 파일에는 들지 않으므로 9.3의 창 한도를 받지 않는다(G와 같음).
+- **D의 전략 파일 이름(experiments).** `portfolio_choice`에 `"min_variance": (MinimumVarianceStrategy, {"floor": Decimal, "cap": Decimal})`를 더한다.
 - **C의 실행(backtest).** C는 몫의 수 1, 날마다 고르기(`rebalance_days` 1)로 돌려야 한다(13.1). 연구 설정의 `tranche_count`(5일이면 5몫)를 그대로 쓰면 늦춤이 두 번 걸린다. 그래서 전략 견주기가 전략 파일 `slow_trade`를 받으면 연구 설정의 몫의 수 대신 몫 하나, 날마다 고르기로 돌리는 길이 필요하다(전략이 "몫을 나누지 않음"을 밝히는 값을 두고 실행기가 그것을 읽는 모양을 권한다). 실행기 자체는 지금 [run_tranches](Backtest.md#56-몫으로-나눈-매매)에 전략 하나를 `rebalance_days` 1로 넘기면 되고, 그렇게 돈 시험이 [test_slow_trade_runner](../../../tests/unit/roboframework/models/test_slow_trade_runner.py)다.
 
 ### 13.6 테스트
@@ -1260,3 +1263,70 @@ KOSPI200에 대한 베타가 낮은 20종목을 같은 비중으로 담는다. 5
 | --- | --- |
 | [test_portfolio_candidates](../../../tests/unit/roboframework/models/test_portfolio_candidates.py) | 설명서와 하이퍼파라미터([TestManifests](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestManifests)), C의 첫 걸음과 5.4와 같은 겨냥([TestSlowTrade](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestSlowTrade)), A의 손 계산 예와 빈 값([TestInverseVolatility](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestInverseVolatility)), G의 순위 여유([TestLowBeta](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestLowBeta)), 무작위 여러 날의 합·음수·한도·같은 결과([TestRandomDays](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestRandomDays)), 28자리 가장 작은 걸음에서 `speed < 1`의 합([TestLongSmallestSteps](../../../tests/unit/roboframework/models/test_portfolio_candidates.py#TestLongSmallestSteps)) |
 | [test_slow_trade_runner](../../../tests/unit/roboframework/models/test_slow_trade_runner.py) | 실제 실행기(`run_tranches`, 몫 하나, 날마다)로 돈 C([test_slow_trade_runs_through_tranches](../../../tests/unit/roboframework/models/test_slow_trade_runner.py#test_slow_trade_runs_through_tranches)). 한 주 값이 몫의 0.5%를 넘는 작은 계좌 |
+| [test_min_variance](../../../tests/unit/roboframework/models/test_min_variance.py) | D(13.7): 부록 B를 그대로 옮긴 느린 셈과 같은 축소 공분산과 나쁜 입력([TestShrunkCovariance](../../../tests/unit/roboframework/models/test_min_variance.py#TestShrunkCovariance)), 범위가 있는 풀이의 최적 조건과 200종목이 거의 다 풀리는 큰 문제, 풀 수 없음과 특이([TestBoxSolver](../../../tests/unit/roboframework/models/test_min_variance.py#TestBoxSolver)), 모두 세어 본 답과의 견줌, 넣는 차례와 관계없는 같은 답, 똑같은 종목의 이름 순서, 200종목의 시간([TestFloorCap](../../../tests/unit/roboframework/models/test_min_variance.py#TestFloorCap)), 전략의 설명서, 합과 범위, 분산 0, 종목이 모자람, 모두 현금, 풀지 못한 날, 예측을 받지 않음([TestMinimumVarianceStrategy](../../../tests/unit/roboframework/models/test_min_variance.py#TestMinimumVarianceStrategy)) |
+| features의 `test_sequence`([Features.md 8.7](Features.md#87-여러-날의-흐름)) | D가 쓰는 `return_path`의 손 계산(거래가 없던 날, 앞 가격이 없는 첫날, 분할) |
+
+### 13.7 D. 최소분산
+
+[12.7](#127-늘릴-전략-후보)의 D다(M10-T4). 예측을 쓰지 않는다. 고르는 날마다 지난 252거래일의 일수익률로 공분산을 추정하고, 든 종목마다 하한과 상한을 둔 채 분산이 가장 작은 비중을 담는다. 코드는 계산이 [min_variance](../../../src/roboframework/models/min_variance.py), 전략이 [MinimumVarianceStrategy](../../../src/roboframework/models/portfolio_candidates.py#MinimumVarianceStrategy)다. 실제 자료로 성적을 내지 않았고, 운용 설정에 넣지 않았다. 지금 운용하는 전략의 파일과 앞의 실험의 ID와 값은 바뀌지 않는다(새 부품 `return_path`는 등록의 맨 뒤에 더했고 다른 부품의 판을 올리지 않았다).
+
+| | D. 최소분산 |
+| --- | --- |
+| 설명서의 이름(기본) | `min-variance-floor-10_5-cap-25-kr` |
+| 전략 파일의 이름(12.9) | `min_variance` |
+| 만들 때 정하는 값 | `floor`(0.105), `cap`(0.25), `horizon_days` |
+| 예측 | 안 씀(주면 `ValueError`) |
+| 통계량 | `return_path_252d`([통계량 설계 8.7](Features.md#87-여러-날의-흐름)) |
+| 점수와 고르기 | 아래의 최적화가 고른 종목이 사고 들 수 있는 것의 전부다. 고르지 않은 보유는 판다 |
+| 주려는 비중 | 최적화의 비중(합 1)을 소수 아홉째 자리로 반올림한 뒤 여섯째 자리에서 내림. 남은 것은 현금 |
+| 옮기는 법 | 하이퍼파라미터(`rebalance`, `band_upper`, `band_lower`, `speed`). 순위가 없어 `exit_rank_multiple`은 없다 |
+
+**종목군과 수익률.** 그날 백테스트가 넘긴 종목군(거래대금 상위 200종목, [Features.md 8.2](Features.md#82-종목군)) 가운데 `return_path_252d`를 셀 수 있는 종목이다. 흐름은 분할을 반영한 종가의 일수익률이고, 거래가 없던 날은 0이며 다시 거래한 날의 수익률이 그 사이를 모두 담는다. 흐름은 단정밀도(유효 숫자 약 7자리)로 오므로 공분산도 그만큼의 정밀도다.
+
+**축소 공분산.** [Ledoit·Wolf 2004 "Honey, I Shrunk the Sample Covariance Matrix"](https://econ-papers.upf.edu/papers/691.pdf)의 상수 상관 표적이다(원문의 부록 B를 읽고 옮김). 표본 공분산 S는 평균을 빼고 날 수 T로 나눈다. 표적 F는 대각이 S의 대각이고 나머지가 `r̄ √(s_ii s_jj)`(r̄은 표본 상관의 대각 밖 평균)다. 축소 강도는 `δ = max(0, min(κ ÷ T, 1))`, `κ = (π̂ − ρ̂) ÷ γ̂`이고 π̂, ρ̂, γ̂는 부록 B의 식 그대로다. 공분산은 `δF + (1 − δ)S`다. 무작위로 만든 200종목, 252일의 시장에서 δ는 0.12~0.28이었고, 서로 독립인 종목이면 0.97~0.99였다.
+
+**하한과 상한.** 하한 10.5%는 12.7의 `0.5% × k × T`(k = 4, T = 5에서 10%)에 5%를 더해 혼자 고른 종목이 건너뛰기 기준의 경계에 걸리지 않게 한 것이다. 그러면 많아야 ⌊1 ÷ 0.105⌋ = 9종목이다. 상한 25%는 적어도 ⌈1 ÷ 0.25⌉ = 4종목을 담게 한다. 두 값은 우리 자료로 고르지 않았다.
+
+**고르기의 정한 방법.** 하한은 "들면 10.5% 이상, 아니면 0"이라 어느 종목을 넣을지 고르는 정수 문제다. 든 종목이 정해지면 남은 것은 볼록 이차 계획이고 공분산이 양의 정부호면 답이 하나다. 정한 차례는 이렇다([floor_cap_minimum_variance](../../../src/roboframework/models/min_variance.py#floor_cap_minimum_variance)).
+
+1. 모든 종목을 0~25%로 한 번 푼다. 비중이 큰 차례로 많아야 9개를 남긴다. 0인 종목은 남기지 않되, 0이 아닌 것이 4개보다 적으면 큰 차례로 4개를 남긴다.
+2. 넣기와 빼기: 지금 고른 것에 하나를 넣거나 빼서 10.5~25%로 다시 푼 분산이 가장 작은 것으로 옮긴다(4~9개 안에서). 나아지는 것이 없으면 바꾸기(하나를 빼고 하나를 넣기)를 보되, 넣을 종목은 지금 비중에 대한 기울기 `(Σw)_j`가 작은 20개만 본다(모두 보면 200종목에서 한 번에 약 1,700번을 더 풀어야 한다). 이것도 나아지지 않거나 20번을 되풀이하면 멈춘다.
+
+든 종목이 정해진 풀이는 활성 집합 방법(Nocedal·Wright, "Numerical Optimization"의 16.3절)이다([box_minimum_variance](../../../src/roboframework/models/min_variance.py#box_minimum_variance)). 모두 하한에 두고 남은 몫을 분산이 작은 차례로 상한까지 채운 꼭짓점에서 시작하고, 풀린 종목의 역행렬을 하나씩 넣고 뺄 때마다 테두리 공식으로 고쳐 쓴다. 끝났다고 볼 때는 새로 셈한 역행렬로 한 번 더 확인한다.
+
+**모두 세어 본 답과의 견줌.** 13종목에서 4~9개의 모든 조합을 풀어 가장 작은 분산을 찾고, 위의 방법이 낸 분산과 견줬다. 시장은 요인 하나와 요인 셋의 두 가지, 시드마다 10개씩 모두 20개다.
+
+| 하한, 상한 | 모두 센 답과 같음(차이 10⁻⁶ 아래) | 가장 큰 차이 | 평균 차이 |
+| --- | --- | --- | --- |
+| 10.5%, 25%(기본) | 19 / 20 | 0.098% | 0.005% |
+| 15%, 30% | 19 / 20 | 1.74% | 0.087% |
+| 6%, 20% | 19 / 20 | 0.74% | 0.037% |
+
+- 같다고 본 경우에도 10⁻⁹ 안팎의 차이가 남는 것은 낸 비중을 아홉째 자리로 반올림하기 때문이다. 테스트는 10종목의 네 시장에서 기본값의 차이가 10⁻⁶ 아래인지 본다.
+- 앞의 판(1이 floor 아래의 가장 작은 것을 하나씩 빼며 다시 풀고, 2에 바꾸기가 없던 것)의 같은 견줌에서는 기본값의 가장 큰 차이가 3.9%였다. 1을 한 번 풀기로 바꾼 것은, 서로 독립에 가까운 종목이 많으면 0이 아닌 종목이 200개 가까이 되어 그 판이 다시 풀기를 약 190번 하느라 200종목에서 40초 넘게 걸렸기 때문이다.
+
+**기계마다 같은 답: 비교와 동점의 규칙.** numpy는 함수 안에서 가져온다(패키지를 가져올 때 읽지 않음. storage와 같은 방식이다). 행렬 곱의 마지막 자리는 기계와 스레드 수에 따라 달라질 수 있으므로, 그것이 고르기를 바꾸지 않게 다음을 정했다.
+
+1. 셈하기 전에 종목을 종목 코드 순서로 늘어놓는다. 모든 동점은 코드 순서가 앞선 쪽이다.
+2. 두 분산의 차이가 큰 쪽의 10⁻⁹(`SAME_VARIANCE`)보다 작으면 같은 분산으로 보고, 고른 종목의 코드를 순서대로 늘어놓은 목록이 앞선 쪽을 고른다. 나아졌다고 보는 것도 10⁻⁹보다 크게 작아졌을 때뿐이다.
+3. 비중이 10⁻⁹(`WEIGHT_TOLERANCE`) 이하면 0이다. 1의 "큰 차례"와 2의 "기울기가 작은 차례"는 값을 아홉째 자리로 반올림한 뒤 견주고, 같으면 코드 순서다.
+4. 낸 비중은 아홉째 자리로 반올림(`WEIGHT_DIGITS`)한 뒤 여섯째 자리에서 내린다. 기계마다 다른 10⁻¹⁵ 안팎의 차이가 여섯째 자리의 내림을 바꾸려면 값이 반올림의 경계에 그만큼 붙어야 한다.
+5. 남는 것: 두 후보의 분산 차이가 정확히 10⁻⁹ 근처면 기계에 따라 갈릴 수 있다. 막지는 못하고 드물게 만든다.
+
+**시간(종목 200, 하루).** 16코어 기계에서 다른 일이 함께 돌아 부하가 약 17일 때, 무작위 시장 일곱 가지(요인 하나 셋, 요인 셋 둘, 서로 독립 둘)에서 공분산 0.02~0.15초, 고르기 0.09~0.23초, 합쳐 0.35초 안팎이었다(목표는 고르는 날 한 번에 1초 안). 처음의 표준 라이브러리만 쓴 판은 8~10초였다. 이 기계에서 numpy의 일반 연립방정식(LAPACK)은 약 100차부터 여러 스레드 때문에 한 번에 0.1~0.2초로 느려져서, 풀이가 큰 연립방정식을 풀지 않게 역행렬을 고쳐 쓰고 64차 이상의 역행렬은 손으로 소거한다. 테스트는 200종목 한 번이 3초 안인지 본다(기계가 바쁠 때를 보아 넉넉히).
+
+**비거나 못 셀 때.**
+
+| 경우 | 하는 일 |
+| --- | --- |
+| 흐름을 셀 수 없음(기간의 거래가 3분의 2 미만, 그날 거래정지) | 통계량이 없어 그날 종목군에 없다. 들고 있던 종목이면 통계량에 없는 보유라 판다(13.4와 같음) |
+| 수익률이 모두 같음(분산 0) | 공분산에 넣을 수 없어 사지도 들지도 않는다. 든 것은 판다 |
+| 기간 안의 거래정지 | 정지한 날은 0이고 다시 거래한 날이 그 사이의 움직임을 모두 담는다. 정지한 날만큼 분산이 작게 잡힐 수 있다(한계. 3분의 2 규칙이 긴 정지를 막는다) |
+| 상장 252거래일 앞 | 상장 앞의 날은 0이라 같은 까닭으로 분산이 작게 잡힐 수 있다. 기간의 3분의 2(168일) 이상 거래한 뒤에 들어온다 |
+| 똑같은 종목(수익률이 같음) | 표본 공분산은 특이하지만 축소(δ > 0)로 양의 정부호가 되어 풀린다. 두 종목은 서로 바꿔도 같은 문제라 답은 코드 순서로 정해진다 |
+| 쓸 수 있는 종목이 ⌈1 ÷ cap⌉(4)보다 적음 | 하한과 상한을 함께 채울 수 없다. 쓸 수 있는 종목마다 상한(25%)을 주고 나머지는 현금이다. 하나도 없으면 모두 현금이다 |
+| 풀지 못함(든 종목의 공분산이 특이, 반복 한도) | [SolverError](../../../src/roboframework/models/min_variance.py#SolverError). 그날은 사지도 팔지도 않고 지금 비중을 둔다 |
+| 상장폐지, 새 상장 | 13.4와 같다 |
+
+- **고르는 날마다 다시 푼다.** 든 종목이 날마다 바뀔 수 있어 고르지 않은 보유는 판다. 고른 것 사이의 비중 차이만 여유 폭(`band_upper`, `band_lower`)이 막는다. 든 종목에 여유를 두는 규칙(예: 들고 있던 것은 분산이 조금 커도 남김)은 넣지 않았다. 회전율은 단계 1의 백테스트가 잰다.
+- 하한 10.5%와 상한 25%를 바꾸면 이름이 바뀐다(`_percent`의 백분율). 하한과 상한으로 채울 수 있는 종목 수가 없으면(⌈1 ÷ cap⌉ > ⌊1 ÷ floor⌋) 만들 때 `ValueError`다.
