@@ -29,6 +29,7 @@
 | [deploy/compose.trading.agents.yaml](../../../deploy/compose.trading.agents.yaml) | 봇에 에이전트 창구를 켜는 덧붙임 구성. 처음은 주지 않음(끔). 14.7절 |
 | [deploy/compose.trading.confirmations.yaml](../../../deploy/compose.trading.confirmations.yaml) | 창구를 켠 봇에 1층 확인 장부의 폴더를 읽기 전용으로 붙이는 덧붙임 구성. 처음은 주지 않음. 14.7.1절 |
 | [deploy/compose.trading.full-history.yaml](../../../deploy/compose.trading.full-history.yaml) | 목표 컨테이너가 합격한 1층을 모든 날로 다시 배우게 하는 덧붙임 구성. 처음은 주지 않음(끔). 13.7.4절 |
+| [deploy/compose.trading.bundle.yaml](../../../deploy/compose.trading.bundle.yaml) | 매매 서비스가 지난달의 묶음을 저절로 굳히고 알리게 하는 덧붙임 구성. 처음은 주지 않음(끔). 13.13절 |
 | [deploy/compose.trading.secrets.yaml](../../../deploy/compose.trading.secrets.yaml) | 매매와 봇에 서비스마다 나눈 키 저장소를 붙이는 덧붙임 구성. 4.1.2절, 13.6절 |
 | [deploy/compose.realtime.yaml](../../../deploy/compose.realtime.yaml) | 실시간 호가 서비스의 Compose 구성. 15.6절 |
 | [deploy/compose.realtime.secrets.yaml](../../../deploy/compose.realtime.secrets.yaml) | 실시간 호가 서비스에 실시간용 키 저장소를 붙이는 덧붙임 구성. 4.1.2절, 15.6절 |
@@ -44,6 +45,7 @@
 | [roboframework.services.disk_watch](../../../src/roboframework/services/disk_watch.py) | 남은 디스크 알림. 8.7절 |
 | [roboframework.services.secret_split](../../../src/roboframework/services/secret_split.py) | 키 저장소를 서비스마다 나누기. 4.1.2절 |
 | [roboframework.services.market_days](../../../src/roboframework/services/market_days.py) | 거래일과 휴장일 파일. 13.2절 |
+| [roboframework.services.bundle_settle](../../../src/roboframework/services/bundle_settle.py) | 지난달의 묶음 굳히기와 알림(켤 때만). 13.13절 |
 | [roboframework.services.commands](../../../src/roboframework/services/commands.py) | 다른 구성 요소의 명령을 새 프로세스로 부름. 13.3절 |
 | [roboframework.services.telegram_service](../../../src/roboframework/services/telegram_service.py) | 텔레그램 봇 서비스. 14절 |
 | [roboframework.services.telegram_folder](../../../src/roboframework/services/telegram_folder.py) | 두 서비스가 주고받는 폴더. 14.3절 |
@@ -335,6 +337,7 @@ uv run --extra cnn --extra trees python -m roboframework.services gpu-check   # 
 | [test_docker_cleanup](../../../tests/unit/roboframework/services/test_docker_cleanup.py) | 16절 Docker 정리(가짜 docker와 systemctl): 쓰는 이미지(도는 것과 멈춘 것), 이름 있는 이미지, 라벨 없는 이미지, 다른 라벨의 이미지를 필터가 틀려도 지우지 않음, `--force`와 prune·볼륨 명령을 쓰지 않음, 끔이면 docker를 부르지 않고 `disabled`를 적음, 미리 보기는 지우지 않고 기록하지 않음, 빌드 캐시는 켰을 때만 날수로 지움, docker가 없거나 컨테이너 목록이 실패하면 지우지 않고 `1`, 지우기 거절과 캐시 실패는 `partial`, 틀린 설정은 `2`이고 아무것도 부르지 않음, 켜기·끄기·맞추기가 이 도구의 단위 두 개만 쓰고 지움(같은 폴더의 다른 단위는 그대로), 켜기 실패는 설정을 켜지 않음, Mac은 `1`, 설정이 깨져도 끄기는 예약만 지우고 파일은 그대로, 설정을 읽거나 쓰지 못하면 `2`(쓰지 못하면 예약도 지움), 꺼져 있으면 미리 보기가 지우지 않는다고 밝힘, Dockerfile의 라벨. 가짜는 [env](../../../tests/unit/roboframework/services/test_docker_cleanup.py#env)(임시 홈 폴더)와 [docker](../../../tests/unit/roboframework/services/test_docker_cleanup.py#docker) 픽스처다. |
 | [test_agent_schedule](../../../tests/unit/roboframework/services/test_agent_schedule.py) | 18절 에이전트 예약(임시 홈 폴더와 가짜 systemctl, 진짜 systemd에 설치하지 않음): 단위 파일의 형식(절과 키, `KillMode=control-group`, `Persistent=false`, 시간대, `systemd-analyze calendar`가 있으면 읽힘), 예약표의 때와 `OnCalendar`가 같음, 07:00~09:10과 장중에는 어떤 때도 없음, 늦은 부르기와 막는 때는 건너뜀, 환경에 허락한 이름만 들고 금지한 변수·원래 키 저장소는 빠짐, 틀린 값과 없는 변수는 `2`, 숙제 폴더가 다르면 `2`, 미리 보기는 쓰지도 부르지도 않음, 설치 실패는 되돌림, 멈추기·지우기는 이 도구의 단위만, 부르기는 어느 요일에도 계산 잠금을 쥐지도 만들지도 않음, 모델 회차는 개장일 20:30·휴장일 09:30에만 돎, 운용 회차는 월요일 18:25에 한 번이고 한도까지 돌아도 다른 회차와 저녁 일봉에 걸리지 않으며 매매 관문·확인 장부의 폴더를 받지 않고 진짜 회차가 꺼짐·`lists_missing`에서 `0`으로 끝남, 운용 회차의 단위가 없는 컴퓨터의 멈춤·`quiet`·지우기는 앞과 같고 다시 설치하다 실패하면 새 타이머만 끔, 늦은 `quiet`는 멈추지 않음, 실행기가 숙제 때문에 이어서 쉰 까닭을 상태에 보임, 실행기만 죽어도 묶음 전체가 끝나는 단위 설정, 신호 넘기기, 1층 확인 장부의 폴더(없으면 권한 700의 빈 폴더로 만들고 회차의 점검이 `empty`로 읽음, 있으면 내용·권한을 바꾸지 않고 넓은 권한과 읽지 못함을 알림, 미리 보기는 만들지 않음, 회차가 받는 폴더와 겹침(링크 포함)·폴더 아님·위 폴더 없음은 `2`, 변수가 없으면 출력이 같음, 변수는 `model` 단위에만), 문서의 점검 명령이 금지한 변수를 모두 뺌. |
 | [test_engine_api](../../../tests/unit/roboframework/services/test_engine_api.py) | 17절 엔진 API 띄우기(가짜 docker, 실제로 띄우지 않음): 폴더가 같으면 띄우고 키는 넘기지 않음, 계좌·위험 관리·목표 폴더나 위험 관리 파일 이름이 다르면 `5`, 링크를 거친 같은 폴더는 같음, 데이터 폴더가 다르면 경고, 셸과 환경 변수 파일이 다르면 `5`, 셸에만 있는 값을 씀, 컨테이너가 없거나 docker가 없거나 꺼졌으면 띄움, 권한 없음은 `5`, 이미 떠 있음(check `0`, run `3`)과 잠금 파일, 포트 `4`, 설정 오류 `2`, 위험 관리 폴더 없음은 경고, 환경 변수 파일 읽기 규칙, 명령줄, 멈췄거나 만들어지기만 한 컨테이너의 폴더가 다르면 `5`(같으면 `stopped`), 매매 컨테이너를 모두 견줌, Docker가 꺼지면 견주지 못했다는 경고, 이미 떠 있어도 폴더가 다르면 `5`가 먼저. 시도 기록·운용 시도 기록·시험 구간 폴더와 운용 시도 번호를 있을 때만 넘기고 시도 기록 폴더가 없으면 경고. 모델 화면만 쓰는 값이 틀리거나 셸과 다르거나 폴더가 없으면 막지 않고 빼고 경고. 나눈 키 파일 경로 넷을 넘김(아직 없어도, 틀리면 빼고 경고). 가짜는 [FakeDocker](../../../tests/unit/roboframework/services/test_engine_api.py#FakeDocker), [World](../../../tests/unit/roboframework/services/test_engine_api.py#World), [world](../../../tests/unit/roboframework/services/test_engine_api.py#world) 픽스처다. |
+| [test_bundle_settle](../../../tests/unit/roboframework/services/test_bundle_settle.py) | 13.13 지난달의 묶음 굳히기(가짜 명령과 가짜 시계): 부르는 때와 수, 세는 달이 없으면 알리지 않음, 글마다의 때, 수치와 자리를 싣지 않음, 실패·예외·멈춤·쓰지 못함과 열 번의 한도, 같은 글은 한 번, 빈 폴더를 하나씩 붙인 달은 진짜 명령으로도 굳지 않음, 끄면 앞과 같음 |
 | [test_session_check](../../../tests/unit/roboframework/services/test_session_check.py) | 13.9 회원 로그인 확인(가짜 check-session): 상태마다의 상태 글과 사람이 할 일만 알림, 같은 까닭은 하루 한 번(다시 켜도), 닿지 않음·시간 초과는 둘째 날에 알림, 결과 읽기(시간 초과, 명령이 없는 옛 판, 읽을 수 없는 출력), 옛 판은 알리지 않음, 예외를 밖으로 내지 않음, 상태 파일, 로그에 표준 오류와 예외의 글을 남기지 않음, 상태 파일을 쓰지 못해도 되풀이하지 않음(메모리), 멈춤 신호에 끊긴 확인은 세지 않음, 사람의 일 알림의 `다음 거래일에 함께 올린다`. 가짜는 [Checker](../../../tests/unit/roboframework/services/test_session_check.py#Checker)와 [checker](../../../tests/unit/roboframework/services/test_session_check.py#checker) 픽스처다. 매매 고리 쪽(07:40 하루 한 번·휴장일에도, 올리기가 꺼지면 하지 않음, 올리기 앞의 첫 시도에서만, 사람이 할 일이면 올리기를 건너뛰고 알림을 겹치지 않음, 느린 확인이 주문을 늦추지 않음, 확인 실패에도 매매, 아침 확인이 도는 동안 장 마감 뒤 단계를 미룸, 스레드를 못 띄워도 고리가 그대로, 끊긴 확인을 다시 함)은 test_trading_service, `/status`와 `status`의 상태 글은 test_telegram_service와 test_cli가 본다. |
 | [test_session_check_command](../../../tests/unit/roboframework/services/test_session_check_command.py) | 13.9를 진짜 `python -m roboframework.trading check-session --json`과 이어 본다. 매매 서비스처럼 새 프로세스로 부르고, 서버는 127.0.0.1에서만 듣는 가짜 Supabase([FakeSupabase](../../../tests/unit/roboframework/services/test_session_check_command.py#FakeSupabase), [supabase](../../../tests/unit/roboframework/services/test_session_check_command.py#supabase) 픽스처)다. 키 보관소와 홈 폴더는 임시 폴더다([Account](../../../tests/unit/roboframework/services/test_session_check_command.py#Account), [account](../../../tests/unit/roboframework/services/test_session_check_command.py#account) 픽스처). 상태 아홉 가지마다 `{"status", "detail"}` 한 줄과 종료 코드(쓸 수 있으면 0, 그 밖은 1)를 읽고, 사람의 일만 알리며, 출력·알림·상태 파일에 이메일, 비밀번호, 토큰이 없음을 본다. |
 | [test_gpu_check](../../../tests/unit/roboframework/services/test_gpu_check.py) | 6.1 GPU 확인(하나가 실패해도 모두 함, PyTorch를 먼저 봄, 글과 JSON이 쓸 수 없는 까닭을 알림, `gpu-check`는 모두 GPU를 쓸 때만 `0`). 이 컴퓨터에 NVIDIA 드라이버와 `cnn`·`trees` 묶음이 있으면 진짜 GPU로 둘 다 계산하는지 보고, 없으면 그 테스트만 건너뛴다. |
@@ -387,6 +390,7 @@ ROBOFRAMEWORK_DOCKER_TESTS=1 uv run pytest tests/integration
 | [test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot](../../../tests/integration/test_compose.py#test_collection_telegram_overlay_lets_the_disk_notice_reach_the_bot) | 필요 없음 | 8.7절 덧붙임 구성이 텔레그램 폴더를 쓰기로 붙이고 한도를 넘기며, 기본 구성에는 텔레그램 폴더가 없음 |
 | [test_trading_config_connects_the_account_risk_and_telegram_folders](../../../tests/integration/test_compose.py#test_trading_config_connects_the_account_risk_and_telegram_folders) | 필요 없음 | 13.6절 구성의 세 서비스가 정한 이미지·사용자·명령으로 GPU와 Docker 소켓 없이 돌고, 목표는 목표 폴더에만 쓰며 위험 관리·계좌·텔레그램·키가 없고, 매매는 데이터 폴더(`ROBOFRAMEWORK_DATA_DIR=/data`)와 목표 폴더를 읽기만 하며, 위험 관리 설정은 읽기 전용, 긴급 정지 폴더는 봇만 쓰고, 키 저장소는 덧붙임 구성으로 매매와 봇에 서로 다른 저장 파일을 붙임. 올리기의 별칭·Supabase 주소·공개 키는 매매에만 넘김(13.8) |
 | [test_trading_allocation_overlay_mounts_the_allocation_and_model_folders](../../../tests/integration/test_compose.py#test_trading_allocation_overlay_mounts_the_allocation_and_model_folders) | 필요 없음 | 13.6절·13.7.1절·13.7.4절: 모든 날로 배우는 덧붙임 구성은 목표 컨테이너에만 두 장부를 읽기 전용으로 붙이고, 주지 않으면 그대로임. 기본 구성은 운용 번호와 첫날만 넘기고(비면 빈 값) 목표 컨테이너의 메모리 한도가 있으며, 덧붙임 구성이 목표 컨테이너에만 운용 시도 기록 폴더(기본 `<기록 폴더>/../allocations`, 바꿀 수 있음)를 읽기 전용으로, 모델 폴더를 쓰기로 붙이고 위험 관리·계좌·키는 붙이지 않음 |
+| [test_bundle_overlay_gives_the_records_to_the_trading_service_read_only](../../../tests/integration/test_compose.py#test_bundle_overlay_gives_the_records_to_the_trading_service_read_only) | 필요 없음 | 13.13 기본 구성에는 `.env`에 값이 있어도 켜지지 않고, 덧붙임 구성은 매매 컨테이너에만 여덟을 읽기 전용으로 붙이며 다른 컨테이너는 그대로다 |
 | [test_agents_overlay_mounts_the_agents_folder_on_the_bot_only](../../../tests/integration/test_compose.py#test_agents_overlay_mounts_the_agents_folder_on_the_bot_only) | 필요 없음 | 14.7.1 기본 구성의 봇에는 `.env`에 값이 있어도 에이전트 폴더와 켜는 값이 없고, 덧붙임 구성이 봇에만 에이전트 폴더를 읽기 전용으로, 그 안의 `control/`만 쓰기로 붙이고(없는 폴더를 Docker가 만들지 않음) 켜는 값을 넘기며, 목표·매매 컨테이너와 봇의 다른 붙임과 변수는 그대로임. 확인 장부의 덧붙임 구성은 봇에만 그 폴더를 읽기 전용으로 붙이고 다른 것은 그대로임 |
 | [test_feedback_overlay_mounts_only_the_feedback_folders_and_its_key](../../../tests/integration/test_compose.py#test_feedback_overlay_mounts_only_the_feedback_folders_and_its_key) | 13.12(F7) 피드백 컨테이너는 덧붙임 구성을 줄 때만 있고, `context`·`inbox`는 읽기 전용, `interpreted`와 LLM 폴더만 쓰기, 키는 피드백용 저장 파일뿐이며, 텔레그램 폴더 전체·계좌·위험 관리·목표·데이터 폴더와 증권사·텔레그램 변수가 없다. 다른 세 서비스는 덧붙여도 그대로 |
 | [test_feedback_container_sees_only_its_folders_and_no_broker_or_bot_keys](../../../tests/integration/test_compose.py#test_feedback_container_sees_only_its_folders_and_no_broker_or_bot_keys) | 13.12(F7) 시험용 이미지의 진짜 컨테이너 안에서 `/feedback`에 세 폴더만 보이고 보낼 함·답 파일·계좌·위험 관리·목표 폴더가 없으며, `context`·`inbox`에는 쓸 수 없고 `interpreted`에만 쓰고, 환경에 `KIS_`·`TELEGRAM_` 변수가 없다(셸에 가짜 토큰과 키를 두어도). LLM은 부르지 않는다 |
@@ -1126,6 +1130,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 | `ROBOFRAMEWORK_APPROVAL_DAYS` | `3` | 승인받아야 하는 거래일 수. 0 이상의 정수이고 `0`이면 묻지 않는다. |
 | `KIS_PAPER_APP_KEY`, `KIS_PAPER_APP_SECRET`, `KIS_PAPER_ACCOUNT_NO` | 없음 | 주문 명령이 키 저장소나 환경 변수에서 읽는다. 서비스는 읽지 않고 새 프로세스에 환경 변수를 그대로 넘긴다. |
 | `ROBOFRAMEWORK_TELEGRAM_FEEDBACK` | 없음(끔) | `on`이면 피드백 반영(13.11)을 켠다. 봇(14.1)과 같은 변수이고 같은 값으로 둔다. 비었거나 `off`면 끈다. 그 밖의 값은 설정 오류다. |
+| `ROBOFRAMEWORK_BUNDLE_SETTLE` | 없음(끔) | `on`이면 지난달의 묶음 굳히기와 알림(13.13)을 켠다. 비었거나 `off`면 끈다. 그 밖의 값은 설정 오류다. |
 | `ROBOFRAMEWORK_TELEGRAM_AGENTS` | 없음(끔) | `on`이면 에이전트 창구(14.7)를 켠다. 비었거나 `off`면 끈다. 그 밖의 값과 `ROBOFRAMEWORK_AGENTS_DIR`이 이미 있는 절대 경로의 폴더가 아닌 때는 오류 로그를 남기고 끈 채로 뜬다(봇의 승인과 정지가 이 기능의 설정에 걸리지 않게 설정 오류로 끝내지 않는다). |
 | `ROBOFRAMEWORK_AGENTS_DIR` | 없음 | 에이전트 폴더. 창구를 켰을 때만 읽는다. |
 | `ROBOFRAMEWORK_SYNC_ALIAS` | 없음(올리기 꺼짐) | 투자 이력을 올릴 때 쓰는 계좌 별칭(13.8). 비면 장 마감 뒤에 체결만 적고 올리지 않는다. |
@@ -1144,7 +1149,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 - 키는 해(네 자리 문자열)다. 값의 `holidays`는 그해의 평일 휴장일(설날·추석, 공휴일, 대체 공휴일, 선거일, 근로자의 날, 연말 휴장일 등), `late_open`은 늦게 여는 날(새해 첫 개장일, 수능일 등)과 그날의 개장 시각(`HH:MM`, 09:00보다 늦고 15:30보다 이름)이다. 늦게 여는 날이 아니면 09:00에 연다. 값이 날짜 목록 하나이면 `holidays`만 있는 것으로 본다. 밑줄로 시작하는 키(`_note`, `_sources`)는 사람이 읽는 메모라 건너뛴다. 한국거래소가 알리는 날을 사람이 옮겨 적는다. 서버에서 받는 길은 아직 없다.
 - **저장소의 잠정 파일** [deploy/market-days-kr.json](../../../deploy/market-days-kr.json): 2026년의 남은 휴장일(12-25, 12-31)과 2027년의 휴장일(01-01, 02-08, 02-09, 03-01, 05-03, 05-05, 05-13, 07-19, 08-16, 09-14, 09-15, 09-16, 10-04, 10-11, 12-27, 12-31), 늦은 개장 2027-01-04 10:00을 담는다. 한국거래소의 공식 발표 전이라 [한국천문연구원의 2027년 월력](https://astro.kasi.re.kr/kor/life/post/calendarData?year=2027)으로 정했고, 확실하지 않은 날은 쉬는 쪽(휴장일)으로 넣었다. 새해 첫 개장일의 10시 개장은 [보도](https://biz.sbs.co.kr/amp/article/20000353397)를 따랐다. 공식 발표가 나오면 고치고, 수능일의 늦은 개장은 발표되면 더한다. 매매 컨테이너는 `ROBOFRAMEWORK_MARKET_HOLIDAYS`를 정하지 않으면 이 파일을 붙인다(13.6). 컨테이너 없이 켤 때는 이 파일의 경로를 적는다.
 - **그해가 파일에 없으면 그날을 거래일로 보지 않고 주문하지 않는다.** 그날 한 번 `[매매] <날짜> 휴장일을 알 수 없어 오늘은 주문하지 않는다: <까닭>`을 알린다(서비스가 기억하므로 다시 켜면 한 번 더 알린다). 모르면 주문하지 않는다는 원칙(S43)이다. 해마다 12월에 다음 해를 더한다.
-- 파일을 읽을 수 없거나 모양이 틀리면(날짜가 아님, 다른 해의 날짜, 주말 날짜는 받는다) 같은 방식으로 그날 주문하지 않고 알린다. 파일은 회차마다 다시 읽으므로 고치면 서비스를 다시 띄우지 않아도 된다.
+- 파일을 읽을 수 없거나 모양이 틀리면(날짜가 아님, 다른 해의 날짜, 주말 날짜는 받는다) 같은 방식으로 그날 주문하지 않고 알린다. 파일은 회차마다 다시 읽는다. 다만 컨테이너에는 파일 하나로 붙으므로(13.6), 편집기나 git이 새 파일로 바꿔치면 컨테이너는 옛 파일을 계속 볼 수 있다. 고친 뒤 `docker exec <매매 컨테이너> cat /market_holidays.json`으로 새 내용인지 보고, 옛것이면 장이 끝난 뒤 이 파일을 붙인 컨테이너(목표, 매매, 실시간 호가)를 `up --detach --force-recreate`로 다시 띄운다. 컨테이너 없이 돌면 다시 띄우지 않아도 된다.
 - **지난 해와 지난 날을 지우지 않는다.** 이 파일은 앞날의 주문만이 아니라 지난달을 다시 세는 데에도 쓴다.
   - 묶음의 한 달을 세는 명령([매매 연동 9.12](EngineTrading.md#912-묶음의-한-달))은 계좌를 처음 받아들인 해부터의 휴장일이 모두 있어야 한다.
   - 두 묶음의 순수익 견줌은 목표 파일의 `roll_start`(모델을 굴리기 시작한 날)부터 견주는 달의 끝까지를 굴린다. 이 파일로 센 거래일과 저장된 시세의 거래일이 하루라도 다르면 자료가 없다고 거절한다. 그래서 **`roll_start` 뒤의 지난 휴장일이 하나라도 빠졌으면 견줌은 언제 불러도 거절된다.** 그해가 통째로 없어도 같다.
@@ -1184,6 +1189,7 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 | 08:00 | 확인 요청(`confirm`) 또는 아침 목록(`list`) | 승인이 필요한 날(13.5)은 확인 요청, 그 밖의 거래일은 **아침 목록**(13.5.2)이다. 확인 요청: `python -m roboframework.trading run --targets <목표 파일> --dry-run --preview-out <계좌 폴더>/service/previews/<날짜>-<request_id>.json`(미리 보기 파일은 요청마다 따로, `trade-<날짜>`)을 부르고, 종료 코드가 `0`이나 `3`(거부된 주문이 있음)이면 그 미리 보기 파일로 주문 목록과 요약을 만들어(13.5.1) 확인 요청을 만료 **개장 시각**(보통 09:00)으로 보낸다. 종료 코드가 `4`(`AUTO_OFF`, 자동 투자가 꺼짐)이면 확인 요청을 보내지 않고 그날을 끝낸다(13.10). 그 밖의 종료 코드이거나 미리 보기 파일을 읽지 못하면 확인 요청을 보내지 않고 그날 멈추며 알린다. |
 | 개장 1분 뒤(보통 09:01) | 주문(`order`) | **승인한 사본으로 주문한다**(E997). 목표를 받을 때 목표 파일을 한 번 읽어 그 내용을 계좌 폴더의 사본(13.4의 `targets.copy`, 권한 600)에 쓰고 그 내용의 SHA-256을 적는다. 미리 보기와 주문은 모두 사본을 `--targets`로 쓴다. 그래서 목표 폴더의 원본이 승인 뒤에 바뀌어도 승인한 내용으로 주문한다. **해시는 세 번 본다**: 미리 보기를 부르기 전, 미리 보기가 끝난 뒤(메시지를 만들기 전), 주문 바로 전이다. 그때마다 사본의 SHA-256을 다시 재어 `targets.sha256`과 견준다. 미리 보기 전에 다르거나 잴 수 없으면 미리 보기를 부르지 않고 `<머리말> <날짜> 주문 미리 보기를 부르지 않고 오늘은 주문하지 않는다: 목표 파일이 목표를 받은 뒤 바뀜`, 미리 보기 뒤에 다르면 `… 주문 미리 보기를 읽지 못해 오늘은 주문하지 않는다: 목표 파일이 목표를 받은 뒤 바뀜`을 알리고 그날 멈춘다. 주문 전에 다르거나 잴 수 없으면 승인과 관계없이 부르지 않고 `<머리말> <날짜> 목표 파일이 목표를 받은 뒤 바뀌어 오늘은 주문하지 않았다.`를 알린다(승인이 필요 없는 날도 같다, E981). **사본이 없는 옛 상태 파일**(`targets.copy`가 없음)인 날은 해시를 재지 않고 미리 보기도 주문도 부르지 않으며 까닭을 알린다(확인 요청 단계: `… 주문 미리 보기를 부르지 않고 오늘은 주문하지 않는다: 목표의 사본이 없는 옛 상태 파일`, 승인이 필요 없는 날의 주문 단계: `<머리말> <날짜> 목표의 사본이 없는 옛 상태 파일이라 오늘은 주문하지 않았다.`, `order`는 `{"status": "skipped", "detail": "no approved copy"}`). 같으면, 승인이 필요한 날은 승인되었을 때만 `python -m roboframework.trading run --targets <사본>`을 부른다. 거절·만료·답 없음이면 부르지 않고 "승인이 없어 주문하지 않았다"고 알린다. 부른 뒤 결과를 알린다(13.5). |
 | 개장 7시간 뒤(보통 16:00)부터 | 장 마감 뒤(`after_close`) | 그날 체결을 주문 기록에 적고(`trading fills`) 투자 이력을 올린다(`trading sync`). 주문 단계와 상관없이 거래일마다 한다(주문이 없던 날, 멈춘 날, 자동 투자가 꺼진 날도). 13.8 |
+| 18:10부터(켤 때만) | 지난달의 묶음 굳히기 | 다음 달 첫 거래일이 지난 뒤의 저녁에 따로 된 스레드에서 한다(13.13) |
 
 - **늦게 여는 날**: 만료, 주문, 아래의 건너뛰기 기준이 모두 휴장일 파일의 개장 시각을 따라 옮겨진다(예: 10:00에 열면 만료 10:00, 주문 10:01, 건너뛰기 10:30). 목표(07:30)와 확인 요청·아침 목록(08:00)은 그대로다. 아침 목록이 봇에서 나갈 수 있는 마지막 시각도 개장 시각이다.
 - **늦게 켜진 날**: 각 단계는 앞 단계를 마쳤을 때만 한다. 개장 30분 뒤(`DEADLINE_AFTER_OPEN`, 보통 09:30)가 지나면 그날은 더 하지 않고(마치지 못한 단계가 있으면 "늦게 켜져 하지 않았다"고 한 번 알림) 다음 거래일을 기다린다. 장중에 늦게 낸 주문이 아침에 정한 목표와 멀어지지 않게 하기 위해서다. 확인 요청을 보낼 때 이미 만료(개장 시각)가 지났으면 보내지 않고, 그날은 승인 없음이다.
@@ -1680,6 +1686,65 @@ docker compose --env-file .env -f deploy/compose.trading.yaml -f deploy/compose.
 - Docker 소켓을 붙이지 않고 포트를 열지 않는다. 바깥으로 가는 길은 Gemini API뿐이다(기본 네트워크).
 - **끄기.** 덧붙임 없이 `up`만 하면 `feedback` 컨테이너가 구성에서 빠질 뿐 남아 돈다. 그래서 둘 중 하나로 끈다. (가) 피드백 파일을 뺀 나머지 덧붙임 구성 그대로 `up --detach --wait --remove-orphans`(구성에 없는 `feedback`을 지운다). (나) 켤 때와 같은 파일 목록으로 `docker compose … -f deploy/compose.trading.feedback.yaml stop feedback` 뒤 `… rm --force feedback`. 그 뒤 `docker compose … ps --all`에 `feedback`이 없는지 본다. 꺼져 있으면 매매 서비스가 해석을 기다리다 원래 안 확인(`no_service`)을 보낸다(피드백 설계 7절).
 - 시험: 7.2의 두 F7 테스트(구성과 진짜 컨테이너 안에서 보이는 것).
+
+### 13.13 지난달의 묶음 굳히기(켤 때만)
+
+모의 계좌가 한 묶음으로 돈 지난달의 결과를 [매매 연동 9.12](EngineTrading.md#912-묶음의-한-달)의 `bundle settle`로 저절로 굳히고 짧게 알린다. 코드는 [bundle_settle](../../../src/roboframework/services/bundle_settle.py)이다. 주문하거나 실전 계좌를 켜는 길은 없고 증권사를 부르지 않는다.
+
+**켜기.** 처음 값은 꺼짐이다. [BUNDLE_SETTLE_ENV](../../../src/roboframework/services/bundle_settle.py#BUNDLE_SETTLE_ENV)(`ROBOFRAMEWORK_BUNDLE_SETTLE`)가 `on`일 때만 하고, 끄면 모듈을 가져오지도 않는다([settle_enabled](../../../src/roboframework/services/bundle_settle.py#settle_enabled)). 컨테이너에서는 덧붙임 구성 [deploy/compose.trading.bundle.yaml](../../../deploy/compose.trading.bundle.yaml)을 줄 때만 켜진다. 기본 구성은 이 변수를 넘기지 않으므로 `.env`에 적어도 꺼져 있다.
+
+- 덧붙임 구성은 매매 컨테이너에만 시도 기록, 운용 시도, 두 구간 시험(`policy_tests`), 세 장부, 견줌의 답, 연구 설정을 **읽기 전용**으로 붙인다. 폴더가 하나라도 없으면 **매매 컨테이너가 뜨지 않으므로** 켜기 앞에 모두 만든다. 운용 시도(`ROBOFRAMEWORK_ALLOCATION_DIR`을 정하지 않은 때)와 두 구간 시험은 시도 기록의 옆(`allocations`, `policy_tests`)이다. 두 구간 시험을 돌린 적이 없으면 빈 폴더를 만든다. 붙이지 않고 두면 "시험이 없음"으로 읽혀 틀린 자격이 굳을 수 있어 꼭 있게 했다.
+- **켜기 앞에 먼저 본다.** 굳힌 줄은 고칠 수 없다.
+  1. 휴장일 파일의 지난 날이 맞는지 본다(13.2).
+  2. 켤 때와 같은 덧붙임 구성을 모두 준 채로, 서비스를 다시 띄우지 않고 지난달을 한 번 센다. 읽기만 하는 명령이다(`<덧붙임 구성들>`에 지금 매매 구성이 쓰는 것과 이 파일을 `-f`로 준다).
+
+     ```sh
+     docker compose --env-file .env -f deploy/compose.trading.yaml <덧붙임 구성들> \
+       run --rm --no-deps --entrypoint python trading -m roboframework.trading bundle status --month <지난달>
+     ```
+
+  3. `bundle`(1층 실험, 규칙), `trading_days`와 `traded_days`, `conditions`의 까닭이 아는 사실과 맞는지 본다. 합격한 1층을 쓰는 달인데 `qualified`의 까닭이 `prediction:not_accepted`이면 장부의 자리가 틀린 것이다. 맞지 않으면 켜지 않고 경로를 고친다.
+  4. 맞으면 같은 구성으로 매매 컨테이너를 다시 띄운다.
+- **실전 계좌를 켜기 앞에는 `live`를 먼저 잇는다**([EngineEvolution.md 7.4](EngineEvolution.md#74-실제-돈까지의-차례)). 잇지 않고 켜면 진 달이 진 것이 아니게 저절로 굳는다.
+
+**부르는 때.** 다음 달 **첫 거래일이 지난 뒤의 거래일부터**, 저녁 18:10([SETTLE_TIME](../../../src/roboframework/services/bundle_settle.py#SETTLE_TIME)) 뒤다. 보통 다음 달의 둘째 거래일 저녁이다. 첫 거래일 저녁에는 `bundle settle`이 늘 거절한다(그날 안에 풀리는 문제와 지난달 마지막 날의 원주가를 기다린다). 그날의 장 마감 뒤 단계(13.8)가 끝난 뒤이고, 끝나지 않으면 22:00 뒤다. 지난달 하나만 본다. 서비스가 한 달 내내 꺼져 있어 지나친 달은 사람이 부른다.
+
+- 하루 한 번, 달마다 끝난 부름 10번([SETTLE_ATTEMPTS](../../../src/roboframework/services/bundle_settle.py#SETTLE_ATTEMPTS), 거래일 약 2주)까지다. 굳히고 알렸거나 10번을 채우면 그친다. 달이 바뀌면 앞달은 더 보지 않는다.
+- 기록은 `<계좌 폴더>/service/bundle/<달>.json`이다([SettleRecord](../../../src/roboframework/services/bundle_settle.py#SettleRecord): `month`, `status`(`pending`·`done`·`stopped`), `attempts`, `last_day`, `told`). 부르기 앞에 날(`last_day`)을, 끝난 뒤에 수(`attempts`)와 결과를 적는다. 명령이 실패했거나 부르다 예외가 난 것도 한 번이다. 서비스가 멈추거나 죽어 끝나지 못한 저녁은 세지 않지만, 다시 띄워도 그 저녁에는 되풀이하지 않고 다음 거래일에 다시 본다. 적을 수 없으면 부르지 않고 다음 거래일에 다시 본다.
+- 달마다 같은 알림은 한 번만 간다. 보낸 것은 `told`에 적고, 적지 못해도 서비스가 켜져 있는 동안은 기억한다.
+- 부르는 것은 `bundle settle --month <달>`이고, 세는 달이면 이어서 `bundle status --month <달>`로 알릴 글을 정한다. 명령마다 한도는 5분([SETTLE_TIMEOUT](../../../src/roboframework/services/bundle_settle.py#SETTLE_TIMEOUT))이다.
+- **막지 않는다.** 따로 된 스레드에서 [BundleSettler](../../../src/roboframework/services/bundle_settle.py#BundleSettler)가 명령을 새 프로세스로 부른다. 오래 걸리거나 실패해도 매매 고리(목표, 승인, 주문, 체결 적기, 자동 투자 스위치)의 때와 차례는 그대로다. 굳히는 명령은 계좌를 굴리지 않고 남은 기록만 읽는다.
+
+**있어야 할 기록이 보이지 않으면 굳히지 않는다.** 디스크가 붙지 않은 빈 자리나 틀린 경로를 붙이면 명령은 "기록이 없음"으로 읽어 자격이 없는 달로 굳힌다. 그래서 모든 날로 배운 목표로 주문한 달에는 부르기 앞에 폴더([RecordFolders](../../../src/roboframework/services/bundle_settle.py#RecordFolders))를 보고, 하나라도 빠졌으면 `bundle settle`을 부르지 않고 한 번 알린다. 고치면 다음 거래일 저녁에 굳는다.
+
+| 폴더 | 있어야 하는 것 | 까닭 |
+| --- | --- | --- |
+| 시도 기록, 운용 시도 | 그달의 목표가 적은 번호의 시도 | 그 시도로 목표를 냈다 |
+| 1층 확인 장부, 홀드아웃 장부 | 그달의 1층 실험의 기록(정답의 판이 바뀐 이름도 받음) | 모든 날로 배운 목표는 두 장부에서 합격한 실험만 낸다(13.7.4) |
+| 2층 확인 장부 | 홀드아웃 장부에 있고 1층 확인도 정책 시험도 아닌 후보의 기록 | 2층의 잠근 시험은 2층 확인을 지난 뒤에만 한다 |
+| 두 구간 시험 | 3층이 강화학습인 달이고 홀드아웃 장부에 정책 시험([POLICY_MODEL_NAME](../../../src/roboframework/services/bundle_settle.py#POLICY_MODEL_NAME))이 있으면, 시험의 폴더가 하나라도 | 정책 시험은 돌리기 앞에 홀드아웃 장부에 적는다 |
+
+- **한 적이 없는 것은 막지 않는다.** 2층 확인이나 정책 시험을 한 흔적이 홀드아웃 장부에 없으면 그 폴더가 비어 있는 것이 맞다. 아무것도 확인한 적 없는 계좌는 모든 날로 배운 목표를 낼 수 없어 이것을 보지 않고, 앞처럼 굳힌다.
+- 견줌의 답은 비어 있어도 된다. 답이 없으면 명령이 모름으로 두고 굳히지 않는다.
+- 일부만 옛것인 장부, 결과가 바뀐 기록은 여기서 알 수 없다. 켜기 앞에 사람이 한 번 보는 까닭이다.
+
+**세는 달이 없으면 아무것도 보내지 않는다.** 그달에 모든 날로 다시 배우는 길(13.7.4)의 목표로 주문한 날이 하루도 없거나, 3층에 대한 사용자의 답을 기다리는 묶음(`policy_allowed`가 거짓, R79)이면 세는 달이 아니다. 지금의 모의 계좌(시도 33)가 그렇다. 이런 달도 굳히기는 한다. 뒤에 기준의 판이 올랐을 때 "처음부터 자격이 없던 달"을 가르는 것은 굳힌 줄뿐이기 때문이다.
+
+**글.** 머리말은 `[모의매매] <달> 모의 한 달: `이다. 수익 수치, 폴더의 자리, 명령의 온 글은 싣지 않는다.
+
+| 때 | 글 |
+| --- | --- |
+| 굳힘, 모두 지킴 | 조건을 모두 지켰다. 실제 돈에 넣을지는 사람이 정한다 |
+| 굳힘, 체결의 견줌만 남음 | 본 뒤 `bundle reviewed`를 부른다 |
+| 굳힘, 채우지 못함 | 모자란 조건의 이름과, 새로 셀 수 있는 가장 이른 달 |
+| 굳힘, 견줌에서 짐 | 실전 묶음보다 순수익이 크지 않아 닫혔다 |
+| 굳힘, 닫힌 묶음이거나 모르는 조건이 남음 | 닫혔다는 것, 또는 모르는 조건의 이름 |
+| **견줌에 돌릴 명령이 있음** | 서버에서 `bundle status --month <달>`의 `comparison.command`를 한 번 돌리라는 글을 한 번. 돌리면 그 뒤의 거래일 저녁에 굳는다. 명령을 글에 싣지 않는 까닭은 매매 컨테이너가 아는 자리가 컨테이너 안의 자리라 서버에서 돌지 않기 때문이다. 견줌이 결과에 들지 않는 달이면 굳힌 글 끝에 볼 수 있다고만 덧붙인다 |
+| 있어야 할 기록이 보이지 않음 | 굳히지 않았다는 것과 빠진 기록의 이름을 한 번. 폴더의 자리는 싣지 않는다 |
+| 사람이 정할 달(자격만 모자라고 이기지 못함) | `bundle close`나 `bundle settle --never-qualified` 가운데 하나를 부르라는 글을 한 번 |
+| 10번째에도 굳히지 못함 | 그만 본다는 것, 모르는 조건(또는 보이지 않는 기록)의 이름, 손으로 부를 명령 |
+
+그 밖에 아직 굳힐 수 없는 저녁은 로그에만 남긴다. 굳힌 글을 보낼 함에 두지 못하면 10번 안에서 다음 저녁에 다시 부른다. 굳힌 달을 다시 굳혀도 한 줄이다.
 
 ## 14. 텔레그램 봇 서비스
 

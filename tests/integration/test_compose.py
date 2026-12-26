@@ -34,6 +34,7 @@ TRADING_FULL_HISTORY_FILE = DEPLOY / "compose.trading.full-history.yaml"
 TRADING_FEEDBACK_FILE = DEPLOY / "compose.trading.feedback.yaml"
 TRADING_AGENTS_FILE = DEPLOY / "compose.trading.agents.yaml"
 TRADING_CONFIRMATIONS_FILE = DEPLOY / "compose.trading.confirmations.yaml"
+TRADING_BUNDLE_FILE = DEPLOY / "compose.trading.bundle.yaml"
 REALTIME_FILE = DEPLOY / "compose.realtime.yaml"
 REALTIME_SECRETS_FILE = DEPLOY / "compose.realtime.secrets.yaml"
 SERVICES = ("training", "inference")
@@ -702,6 +703,48 @@ def test_trading_allocation_overlay_mounts_the_allocation_and_model_folders(tmp_
     moved.mkdir()
     relocated = compose_config(TRADING_FILE, {**chosen, "ROBOFRAMEWORK_ALLOCATION_DIR": str(moved)}, TRADING_ALLOCATION_FILE)
     assert _volumes(relocated["targets"])["/allocations"] == (str(moved), True)
+
+
+def test_bundle_overlay_gives_the_records_to_the_trading_service_read_only(tmp_path: Path) -> None:
+    """13.13절: 기본 구성에는 `.env`에 켜는 값이 있어도 넘어가지 않는다. 덧붙임 구성은 매매 컨테이너에만 시도 기록과 그 옆의
+    두 폴더, 세 장부, 견줌의 답, 연구 설정을 읽기 전용으로 붙이고 켠다. 다른 컨테이너와 붙임은 그대로다.
+
+    @doc: knowledge/semantic/design/Deploy.md#72-컨테이너-통합-테스트
+    """
+    env = {k: v for k, v in _folders(tmp_path).items() if not k.startswith("KIS_")}
+    names = ("targets", "trading", "risk", "telegram", "confirmation", "portfolio_confirmation", "holdout", "bundle_answers")
+    for name in names:
+        (tmp_path / name).mkdir()
+        env[f"ROBOFRAMEWORK_{name.upper()}_DIR"] = str(tmp_path / name)
+    (tmp_path / "risk" / "risk.toml").write_text("")
+    for name, file in (("RESEARCH_SETTINGS", "research.json"), ("MARKET_HOLIDAYS", "holidays.json")):
+        (tmp_path / file).write_text("{}")
+        env[f"ROBOFRAMEWORK_{name}"] = str(tmp_path / file)
+    env |= {"TELEGRAM_CHAT_ID": "1", "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": "", "XDG_DATA_HOME": ""}
+    env["ROBOFRAMEWORK_COLLECTION_USER"] = _host_user()
+
+    before = compose_config(TRADING_FILE, env)
+    assert compose_config(TRADING_FILE, {**env, "ROBOFRAMEWORK_BUNDLE_SETTLE": "on"}) == before
+    after = compose_config(TRADING_FILE, env, TRADING_BUNDLE_FILE)
+    assert {name: item for name, item in after.items() if name != "trading"} == {
+        name: item for name, item in before.items() if name != "trading"}
+    journal = Path(env["ROBOFRAMEWORK_JOURNAL_DIR"]).resolve()
+    added = {k: v for k, v in _volumes(after["trading"]).items() if k not in _volumes(before["trading"])}
+    assert {target: (Path(source).resolve(), is_read_only) for target, (source, is_read_only) in added.items()} == {
+        "/research/attempts": (journal, True),
+        "/research/allocations": (journal.parent / "allocations", True),
+        "/research/policy_tests": (journal.parent / "policy_tests", True),
+        "/layer1-confirmations": ((tmp_path / "confirmation").resolve(), True),
+        "/layer2-confirmations": ((tmp_path / "portfolio_confirmation").resolve(), True),
+        "/holdouts": ((tmp_path / "holdout").resolve(), True),
+        "/bundle-answers": ((tmp_path / "bundle_answers").resolve(), True),
+        "/research_settings.json": ((tmp_path / "research.json").resolve(), True),
+    }
+    given = after["trading"]["environment"]
+    assert given["ROBOFRAMEWORK_BUNDLE_SETTLE"] == "on"
+    new = {name: value for name, value in given.items() if name not in before["trading"]["environment"]}
+    # 두 구간 시험은 변수 없이 시도 기록의 옆 폴더로 찾는다.
+    assert {value for value in new.values() if value != "on"} == set(added) - {"/research/policy_tests"}
 
 
 def test_agents_overlay_mounts_the_agents_folder_on_the_bot_only(tmp_path: Path) -> None:

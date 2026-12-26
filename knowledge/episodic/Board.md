@@ -18,20 +18,34 @@
 - 목표: 다시 학습의 단계 4를 만든다. 달마다 정한 밤에 다시 배우고, 검사하고, 판정과 바꾸기까지 이끄는 믿는 코드다. 처음 값은 꺼짐이다.
 - 범위: `src/roboframework/agents/**`(새 모듈 `retrain`), 그 시험과 벽의 시험, Engine*.md
 - 완료 조건: (1) EngineRetrain.md 9절의 단계 4와 3.2, 4, 5.3, 5.4, 6, 7절을 따른다. 만들기 앞에 옛말이 된 줄(2.1의 `build_deploy_policy`, 7절의 "관문을 보지 않으므로")을 고치고, 한 번에 다 만들기 크면 나눠서 앞쪽(달의 상태, 관문, 잠금, 사본, 단계 1의 명령 부르기와 잇기)부터 보고한다. (2) 관문의 표시가 없거나 깨지면 배우지 않고, 쓰던 모델은 그대로 두며 한 번만 알린다(S64, S75). (3) 아무 데서나 끊겨도(프로세스, 컴퓨터) 다음 부름이 잇고, 달의 판정과 바꾸기가 두 번 되지 않는다. (4) 단계 1의 명령(`refs/lead/dep1`: 인자, 종료 3, `progress.json`)을 그대로 부른다. 남은 시간이 모자라면 부르기 앞에 멈추고, 한 폴더를 두 번 겹쳐 부르지 않는다. 판정의 셈은 `compare_bundles`를 쓴다. (5) 정책, 수익, 다시 학습이 도는지가 에이전트와 LLM에 보이지 않는다. (6) 실제 학습, 실제 폴더, 컨테이너는 쓰지 않는다. 가짜 명령으로 시험한다.
+- 고칠 점: [단계 2의 backtest가 알림, `refs/lead/ptr1`] 가리키는 파일 `current.json`의 `format`은 `"roboframework.policy-pointer"`, 판 1, `account`는 `"paper"`, `changed_at`에는 시간대. 정책 파일은 `deploy.json`의 `policy`가 적은 자리 그대로 둔다. `source`가 없는 옛 `deploy.json`은 거부된다. `trading/bundle_sources.py`의 견줌은 다시 배운 정책이면 `<live>/policies/<allocation.deployed.policy>` 폴더를 넘겨야 한다(넘기지 않으면 `unknown_bundle`). 단계 4와 함께 잇는다.
+- 고칠 점: [함께 고칠 글] infra가 매매 서비스에서 `bundle settle`을 부르게 했다(`refs/lead/notice1`, 처음 값 꺼짐). EngineTrading.md 9.12의 "매매 서비스도 API도 부르지 않는다", "저절로 굳히는 것은 아직 없다"와 EngineEvolution.md 7.7의 단계 7을 맞춘다.
+- 고칠 점: [단계 1의 평가에서] 자식이 얼면 `deploy-policy`의 부모가 끝없이 기다린다. 부르는 쪽이 새 세션으로 띄워 창의 끝에 프로세스 묶음째 끊는다. 끊긴 폴더는 다음 부름이 잇는다. 종료 2(이을 수 없음)면 다시 부르지 않고 그달을 닫으며 알린다.
+- 고칠 점: [단계 2의 평가에서] EngineRetrain.md 3.5의 "`deploy.json`과 첫 씨앗의 `policy/`뿐"은 코드와 다르다. 정책 파일은 `deploy.json`이 적은 자리(`seeds/<첫 씨앗>/policy/`)에 그대로 둔다. 납작하게 옮기면 모두 거부된다.
+- 고칠 점: [앞쪽 `refs/lead/retr1`은 평가 중. 이어서 뒤쪽을 만든다] 학습 뒤의 검사(4절), 판정과 알릴 일(5.3, 5.4), 등록·갈아 끼우기·되돌리기, 버튼의 요청을 읽는 곳, `trading/bundle_sources.py`의 견줌에 `<live>/policies/…`를 넘기기. 갈아 끼우기는 모의 계좌만이고 저절로 바꾸는 것의 처음 값은 꺼짐이다. 아무 데서나 끊겨도 판정과 바꾸기가 두 번 되거나 반만 되지 않는다. 앞쪽의 결정 셋(끊는 때 01:30, 숙제가 기다리면 바로 끊음, 폐지 채움의 조건)은 리드가 받아들인다. `agents/env.py`의 두 목록과 점검 명령은 뒤쪽의 끝에 infra와 한 번에 맞춘다.
 - 참고: EngineRetrain.md, Experiments.md 5.5.1·5.7.3, S64·S75·S76·S77, R79
 
 ### M6-T3 → infra
 
-- 목표: 묶음의 한 달의 새 변수와 휴장일 파일을 배포 문서에 맞추고, 지난달의 결과를 저절로 굳혀 알린다.
-- 범위: `src/roboframework/services/**`, `deploy/**`, `.env.example`, 그 시험, Deploy.md
-- 완료 조건: **첫째(먼저 하고 따로 보고).** (1) Deploy.md 18.7의 점검 명령 둘의 `-u ROBOFRAMEWORK_PORTFOLIO_CONFIRMATION_DIR \` 줄에 `-u ROBOFRAMEWORK_BUNDLE_ANSWERS_DIR`를 더하고, 금지한 변수의 괄호에 "묶음의 순수익 견줌의 답"을 더한다. `test_agent_schedule.py`가 모두 지난다. (2) `.env.example`에 그 변수를 비운 채 설명과 함께 적는다. (3) I93: Deploy.md 13.2에 휴장일 파일은 지난 해와 지난 날을 지우지 않는다는 것, `roll_start` 뒤의 지난 휴장일이 없으면 견줌이 늘 거절된다는 것, 저장된 거래일과 맞는지 보는 법을 적는다. **`deploy/market-days-kr.json`은 고치지 않는다**: 돌고 있는 컨테이너가 붙여 쓰므로 리드가 2026-12-28 장이 끝난 뒤에 고친다. **둘째.** (4) 매매 서비스가 다음 달 첫 거래일 저녁(견줌의 자료가 오는 18:10 뒤)에 지난달의 `bundle settle`을 부르고 결과를 텔레그램으로 짧게 알린다. 아직 굳힐 수 없으면 다음 살핌에 다시 본다. 몇 번까지, 언제 그치는지와 견줌에 돌릴 명령이 있을 때의 글을 문서에 먼저 적는다. 세는 달이 없는 계좌에는 아무것도 보내지 않는다. 수익 수치는 싣지 않는다. (5) 주문, 승인, 체결 조회의 때와 순서는 그대로다. 굳히기가 실패하거나 오래 걸려도 서비스가 멈추지 않는다. (6) 처음 값은 꺼짐이고 켜는 변수를 적는다.
-- 참고: EngineTrading.md 9.12, EngineEvolution.md 7.4·7.7의 단계 7, Deploy.md 13.2·18.7
+- 목표: 받아들인 월간 알림(`refs/lead/notice2`)의 다듬기 둘을 마친다.
+- 범위: `src/roboframework/services/bundle_settle.py`, 그 시험, Deploy.md 13.13
+- 완료 조건: (1) 홀드아웃 장부의 정책 시험마다 `policy_tests`에 그 시험의 폴더와 `policy_test.json`이 있는지 본다. 하나라도 없으면 굳히지 않는다. (2) 이름을 읽지 못한 홀드아웃 기록은 "홀드아웃 장부"로 알린다.
+- 참고: Deploy.md 13.13
+- 평가: 간단
+
+### M6-T4 → infra
+
+- 목표: 다시 학습의 단계 3을 만든다. 목표 서비스가 가리키는 파일(`live` 폴더)로 목표를 만들 수 있게 하고, 매매 서비스와 승인 글이 다시 배운 정책을 바르게 본다. `M6-T3 → infra`의 고침 뒤에 한다.
+- 범위: `src/roboframework/services/**`, `deploy/**`, 그 시험, Deploy.md 13.6·13.7·13.7.1
+- 완료 조건: (1) EngineRetrain.md 9.2의 모든 줄을 Deploy.md에 먼저 적고 만든다. 처음 값은 꺼짐이고, 끄면 부르는 명령과 구성이 HEAD와 같다. (2) 켜면 목표 서비스가 `--policy-pointer`를 주고, 함께 줄 수 없는 것(`--attempt`, `--allocation`, `--roll-start`와 그 변수)은 넘기지 않는다. 함께 설정되어 있으면 어떻게 하는지 정해 적는다. 운용 시도 기록의 폴더는 계속 붙인다. (3) 매매 서비스(`services/targets.py`의 `_follows`)는 켜졌을 때 `allocation.source`가 `"deployed"`인 목표만, 꺼졌을 때 그것이 아닌 목표만 받는다. 모든 날로 배우는 길인지도 설정과 맞는지 본다. (4) 승인 글과 `order_preview.py`가 다시 배운 정책인지와 어느 달의 것인지(`deployed.month`)를 말한다. 지금 글(운용 시도)은 그대로다. (5) 넘어가는 날과 되돌리는 날의 차례를 적고, 그 사이에 목표가 두 번 만들어지거나 주문이 새지 않는 것을 시험한다. 실제 컨테이너는 건드리지 않는다.
+- 참고: EngineRetrain.md 9.2, Experiments.md 5.6.4, `refs/lead/ptr1`
 
 ### M6-T4 → backtest
 
 - 목표: 다시 학습의 단계 2를 만든다. 아침의 목표 명령이 가리키는 파일(`live` 폴더)의 1층과 정책을 읽는다. 단계 1은 `refs/lead/dep1`로 평가 중이다.
 - 범위: `src/roboframework/experiments/**`, 그 시험, Experiments.md 5.6·5.6.1
 - 완료 조건: (1) EngineRetrain.md 9.1의 모든 줄을 Experiments.md에 먼저 적고 만든다. (2) 가리키는 파일을 주지 않은 부름은 HEAD와 바이트까지 같다. 매매 서비스, 화면, `trading/`이 새 칸(`source`, `deployed`)이 든 목표를 읽는다. (3) 가리키는 파일이 없거나, 깨지거나, 지문·시도·실험·설정이 하나라도 다르면 이전 모델로 몰래 돌아가지 않고 까닭과 함께 거부한다. 같은 날의 목표는 다시 만들지 않는다. (4) `compare_bundles`가 다시 배운 정책을 같은 파일로 찾을 수 있는지 보고 맞춘다. (5) 켜는 것은 사람이고 처음 값은 꺼짐이다. 단계 1과 고칠 곳이 겹치면 더하기만 한다.
+- 고칠 점: [단계 1 `refs/lead/dep1`은 받아들임. 단계 2의 평가와 따로 보고] 이을 수 없는 것을 조용히 잇지 않는다. (1) 바퀴 기록이 있는데 `latest/training.safetensors`가 없으면 옵티마이저를 새로 시작해 잇지 않는다. 운용할 정책에서는 그 씨앗을 처음부터 배우거나 거절한다(운용 시도의 앞 동작은 그대로). (2) 자료의 지문에 지수 종가와 금리를 더한다. (3) `progress.json`에 코드의 판(결과를 바꾸는 모듈의 내용으로 셈한 지문)을 적고 다르면 거절한다. (4) `progress.json`이 없는데 `predictions/`나 `seeds/`가 있으면 거절한다. (5) 있던 `deploy.json`은 이 시험의 것이고 정책 파일이 맞을 때만 다 배운 것으로 낸다. (6) 깨진 `progress.json`은 모두 종료 2다. (7) 없는 날을 `--data-end`로 주면 아무것도 남기지 않는다. (8) 5.5.1의 "같은 결과"에 조건과 잰 범위(작은 GRPO, 종목 여덟, CPU)를 적고, `--models-dir`는 달마다 새 폴더라고 적는다. (9) 언 자식은 부르는 쪽이 프로세스 묶음째 끊어야 한다고 적는다.
 - 참고: EngineRetrain.md 9.1, Experiments.md 5.5.1·5.7.3
 
 ### M3-T10 → connectors

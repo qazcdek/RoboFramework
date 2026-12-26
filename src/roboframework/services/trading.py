@@ -175,6 +175,10 @@ class TradingServiceSettings:
     sync_alias: str | None = None
     # 피드백 반영(13.11). 끄면(기본) 이 기능 전과 같다.
     feedback: bool = False
+    # 지난달의 묶음 굳히기(13.13). 끄면(기본) 이 기능 전과 같다.
+    bundle_settle: bool = False
+    # 굳히기 앞에 있는지 볼 기록의 폴더들(bundle_settle의 RecordFolders). 켰을 때만 있다.
+    bundle_records: Any = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "TradingServiceSettings":
@@ -192,6 +196,8 @@ class TradingServiceSettings:
             data_dir=_data_dir(environ),
             sync_alias=environ.get(SYNC_ALIAS_ENV, "").strip() or None,
             feedback=_feedback(environ),
+            bundle_settle=(settles := _bundle_settle(environ)),
+            bundle_records=_bundle_records(environ) if settles else None,
         )
 
 
@@ -202,6 +208,21 @@ def _feedback(environ: Mapping[str, str]) -> bool:
     from roboframework.services.telegram_feedback import feedback_enabled
 
     return feedback_enabled(environ)
+
+
+def _bundle_settle(environ: Mapping[str, str]) -> bool:
+    """켜는 설정(13.1). 비었으면 그 모듈을 가져오지도 않고 끈다."""
+    if not environ.get("ROBOFRAMEWORK_BUNDLE_SETTLE", "").strip():
+        return False
+    from roboframework.services.bundle_settle import settle_enabled
+
+    return settle_enabled(environ)
+
+
+def _bundle_records(environ: Mapping[str, str]) -> Any:
+    from roboframework.services.bundle_settle import RecordFolders
+
+    return RecordFolders.from_env(environ)
 
 
 def _data_dir(environ: Mapping[str, str]) -> Path | None:
@@ -510,6 +531,16 @@ class TradingLoop:
             from roboframework.services.trading_feedback import TradingFeedback
 
             self._feedback = TradingFeedback(self)
+        # 지난달의 묶음 굳히기(13.13). 켰을 때만 만들고 가져온다. 따로 된 스레드에서 돈다.
+        self._bundles = None
+        if settings.bundle_settle:
+            from roboframework.services.bundle_settle import BundleSettler
+
+            self._bundles = BundleSettler(
+                settings.trading_dir, self._calendar, run_module, self._post, stop, settings.bundle_records
+            )
+        self._settling = threading.Event()
+        self._settle_day: date | None = None
 
     def run(self) -> None:
         """종료할 때까지 돈다."""
@@ -540,6 +571,44 @@ class TradingLoop:
                 self._after_close(day)
             except Exception:  # noqa: BLE001 - 기록 단계의 실패가 매매 고리를 멈추면 안 된다(13.8).
                 _LOG.exception("the after-close step of %s failed", day)
+        if self._bundles is not None:
+            try:
+                self._settle_bundle(day, local)
+            except Exception:  # noqa: BLE001 - 굳히기의 실패가 매매 고리를 멈추면 안 된다(13.13).
+                _LOG.exception("cannot start settling the last month on %s", day)
+
+    def _settle_bundle(self, day: date, local: datetime) -> None:
+        """저녁에 지난달의 묶음 굳히기를 따로 된 스레드에 맡긴다. 장 마감 뒤 단계가 끝난 뒤이고 하루 한 번이다(13.13)."""
+        from roboframework.services.bundle_settle import SETTLE_TIME
+
+        bundles = self._bundles
+        if bundles is None or local.time() < SETTLE_TIME or self._settling.is_set() or self._settle_day == day:
+            return
+        if local.time() < AFTER_CLOSE_END:
+            try:
+                step = self._days.read(day).after_close or {}
+            except TradingStateError:
+                step = {"status": "failed"}  # 상태 파일이 깨진 날은 장 마감 뒤 단계도 하지 않는다.
+            if step.get("status") not in ("done", "failed"):
+                return
+        self._settle_day = day
+        if not bundles.due(day):
+            return
+        self._settling.set()
+
+        def work() -> None:
+            try:
+                bundles.run(day)
+            except Exception:  # noqa: BLE001 - 다음 거래일 저녁에 다시 한다.
+                _LOG.exception("settling the last month on %s failed", day)
+            finally:
+                self._settling.clear()
+
+        try:
+            self._background(work)
+        except Exception as error:  # noqa: BLE001 - 스레드를 못 띄워도 매매는 그대로다.
+            self._settling.clear()
+            _LOG.warning("cannot start settling the last month: %s", type(error).__name__)
 
     def _morning_session_check(self, local: datetime) -> None:
         """아침의 회원 로그인 확인을 따로 된 스레드에 맡긴다. 쉬는 날에도 한 번 한다(13.9)."""
@@ -1446,7 +1515,7 @@ def _clock_text(value: object) -> str:
 
 
 def _run_in_thread(work: Callable[[], None]) -> None:
-    threading.Thread(target=work, name="session-check", daemon=True).start()
+    threading.Thread(target=work, name="trading-background", daemon=True).start()
 
 
 def account_tag(trading_dir: Path) -> str:

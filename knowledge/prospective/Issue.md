@@ -182,3 +182,5 @@
   - 등록일: 2026-12-27
 - [ ] I93 휴장일 파일(`deploy/market-days-kr.json`)에 2026년의 지난 휴장일 15일이 없어, `roll_start`가 2026-10-01인 순수익의 견줌이 늘 `missing_data`로 거절됨. 2026-12-28 장이 끝난 뒤의 배포에서 채우고, 지난 해를 지우지 않는다는 것과 저장된 거래일과 맞는지 보는 법을 Deploy.md 13.2에 적는다
   - 등록일: 2026-12-27
+- [ ] I94 앱의 모델 화면이 다시 배운 정책의 목표를 "고른 까닭: policy", "매매 서비스 설정의 운용 시도"로 잘못 말함(`src/desktop/renderer/models.ts`). 다시 학습(M6-T4)을 켜기 앞에 `chosen_by: "policy"`와 `allocation.source`, `deployed.month`를 바르게 보인다. 앱 담당의 일이다
+  - 등록일: 2026-12-27
