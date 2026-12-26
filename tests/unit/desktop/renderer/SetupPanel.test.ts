@@ -4,7 +4,8 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createSampleSource } from "../../../../src/desktop/main/sample";
+import type { DashboardResult, EngineStatus } from "../../../../src/desktop/main/contract";
+import { createSampleSource, sampleDashboard } from "../../../../src/desktop/main/sample";
 import App from "../../../../src/desktop/renderer/App.vue";
 import SetupPanel from "../../../../src/desktop/renderer/SetupPanel.vue";
 
@@ -105,6 +106,98 @@ describe("SetupPanel", () => {
 });
 
 describe("App의 엔진 알림과 시작 화면", () => {
+  it.each(["엔진 종료 중", "새 응답 대기 중", "새 응답 뒤"])("종료 시 즉시 모름을 표시하고 옛 응답을 버린다 (%s)", async (oldReplyTiming) => {
+    const source = createSampleSource(NOW);
+    const ready = await source.engineStatus();
+    const exited: EngineStatus = { ...ready, phase: "exited", exitCode: 1 };
+    const running: DashboardResult = { ...(await source.loadDashboard()), source: "engine" };
+    const halted: DashboardResult = {
+      ...running,
+      data: sampleDashboard({ halted_at: NOW().toISOString(), reason: "이전 엔진" }),
+    };
+    let resolveOld!: (result: DashboardResult) => void;
+    let resolveNew!: (result: DashboardResult) => void;
+    const oldReply = new Promise<DashboardResult>((resolve) => { resolveOld = resolve; });
+    const newReply = new Promise<DashboardResult>((resolve) => { resolveNew = resolve; });
+    const bridge = {
+      ...source,
+      loadDashboard: vi.fn().mockResolvedValueOnce(halted).mockReturnValueOnce(oldReply).mockReturnValueOnce(newReply),
+      engineStatus: vi.fn().mockResolvedValueOnce(ready).mockResolvedValueOnce(exited).mockResolvedValue(ready),
+      startEngine: vi.fn().mockResolvedValue({ ...ready, phase: "starting" }),
+    };
+    const wrapper = mount(App, { props: { bridge, refreshMs: 0, now: NOW } });
+    try {
+      await flushPromises();
+      expect(wrapper.find("[data-test=halted-note]").exists()).toBe(true);
+      await wrapper.get("[data-test=refresh]").trigger("click");
+      await flushPromises();
+      expect(wrapper.find("[data-test=setup]").exists()).toBe(true);
+      expect(wrapper.find("[data-test=halted-note]").exists()).toBe(false);
+      expect(wrapper.get("[data-test=safety-unknown]").text()).toBe("정지 여부 모름");
+      if (oldReplyTiming === "엔진 종료 중") {
+        resolveOld(halted);
+        await flushPromises();
+        expect(wrapper.find("[data-test=safety-unknown]").exists()).toBe(true);
+        expect(wrapper.find("[data-test=halted-note]").exists()).toBe(false);
+      }
+
+      await wrapper.get("[data-test=engine-restart]").trigger("click");
+      await flushPromises();
+      expect(bridge.loadDashboard).toHaveBeenCalledTimes(3);
+      expect(wrapper.find("[data-test=setup-engine-ok]").exists()).toBe(true);
+      expect(wrapper.find("[data-test=safety-unknown]").exists()).toBe(true);
+      if (oldReplyTiming === "새 응답 대기 중") {
+        resolveOld(halted);
+        await flushPromises();
+        expect(wrapper.find("[data-test=safety-unknown]").exists()).toBe(true);
+        expect(wrapper.find("[data-test=halted-note]").exists()).toBe(false);
+      }
+
+      resolveNew(running);
+      await flushPromises();
+      await wrapper.get("[data-test=menu-account]").trigger("click");
+      expect(wrapper.get("[data-test=safety] .big").text()).toBe("정상");
+      if (oldReplyTiming === "새 응답 뒤") {
+        resolveOld(halted);
+        await flushPromises();
+        expect(wrapper.get("[data-test=safety] .big").text()).toBe("정상");
+        expect(wrapper.find("[data-test=halted-note]").exists()).toBe(false);
+      }
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("늦게 온 정지 뒤 재확인으로 엔진 종료를 덮지 않는다", async () => {
+    const source = createSampleSource(NOW);
+    const ready = await source.engineStatus();
+    const exited: EngineStatus = { ...ready, phase: "exited", exitCode: 1 };
+    let resolveRecheck!: (status: EngineStatus) => void;
+    const recheck = new Promise<EngineStatus>((resolve) => { resolveRecheck = resolve; });
+    const bridge = {
+      ...source,
+      engineStatus: vi.fn().mockResolvedValueOnce(ready).mockResolvedValue(exited),
+      recheckEngine: vi.fn().mockReturnValue(recheck),
+    };
+    const wrapper = mount(App, { props: { bridge, refreshMs: 0, now: NOW } });
+    try {
+      await flushPromises();
+      await wrapper.get("[data-test=stop-button]").trigger("click");
+      await wrapper.get("[data-test=stop-confirm-button]").trigger("click");
+      await flushPromises();
+      expect(bridge.recheckEngine).toHaveBeenCalledOnce();
+      await wrapper.get("[data-test=refresh]").trigger("click");
+      await flushPromises();
+      expect(wrapper.get("[data-test=engine-title]").text()).toContain("도중에 멈췄다");
+      resolveRecheck(ready);
+      await flushPromises();
+      expect(wrapper.get("[data-test=engine-title]").text()).toContain("도중에 멈췄다");
+      expect(wrapper.find("[data-test=safety-unknown]").exists()).toBe(true);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it.each([
     ["mismatch", "매매 컨테이너와 다르다", true],
     ["bad_settings", "엔진 설정이 틀렸다", false],
