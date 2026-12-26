@@ -212,6 +212,10 @@ async function send(body: DockerCleanupPatch, turningOff: boolean): Promise<void
   formDirty.value = false;
   if (change.outcome === "unknown" || (change.outcome === "refused" && change.state === null && change.code === "internal")) {
     uncertain = { before, turningOff, change, patch: body };
+    status.value = null;
+    preview.value = null;
+    previewSeq += 1;
+    previewing.value = false;
   }
   const reread = await load();
   if (mine !== operationSeq || unmounted) return;
