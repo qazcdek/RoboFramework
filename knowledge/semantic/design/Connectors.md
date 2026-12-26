@@ -52,6 +52,7 @@ supabase/                  # 저장소 루트. Supabase에 붙여 넣는 SQL(10�
     ├── kis_realtime.py    # 한국투자증권 실시간 웹소켓(KisRealtimeClient)
     ├── kis_dividends.py   # 한국투자증권 배당일정의 값과 읽기(KisDividend, 6.1.16)
     ├── kis_flows.py       # 한국투자증권 투자자별 매매, 공매도, 신용 잔고, 대차 거래(6.1.17)
+    ├── dart_financials.py # DART 다중회사 주요계정의 값과 읽기(DartAccount, 6.6)
     ├── datagokr.py        # 공공데이터포털 원주가 일봉(DataGoKrDailyPriceSource)
     └── dart.py            # DART 공시 목록과 회사 고유번호(DartDisclosureSource)와 확인 명령
 ```
@@ -1422,6 +1423,52 @@ python -m roboframework.marketdata.dart corp-codes
 - 오류 응답의 모양: 고유번호 목록의 오류가 JSON인지 XML인지 공식 문서에 없어 둘 다 읽는다. 실제 오류 응답은 보지 않았다.
 - 분당 한도와 하루 한도가 풀리는 시각.
 
+### 6.6 DART 분기 재무
+
+[DartDisclosureSource.get_multi_accounts](../../../src/roboframework/marketdata/dart.py#DartDisclosureSource.get_multi_accounts)`(corp_codes: Sequence[str], business_year: int, report: DartReport) -> tuple[DartAccount, ...]`은 회사 여러 곳(1~100곳)의 한 사업연도, 한 보고서의 주요 계정을 한 번에 받는다(I82). 시세 밖의 자료(수익성, 실적 놀람)를 2015년부터 미리 모으기 위한 것이다(`reference/research/새자료조사.md` 1절, 6절). 저장과 통계량은 data와 models가 한다. 읽기는 [dart_financials](../../../src/roboframework/marketdata/dart_financials.py)에 있다. 근거는 공식 개발가이드의 [다중회사 주요계정](https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS003&apiId=2019017)과 [공시검색](https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019001)이다(2026-12-26에 읽음).
+
+- **요청**: `GET https://opendart.fss.or.kr/api/fnlttMultiAcnt.json`, 인자 `crtfc_key`, `corp_code`(고유번호를 쉼표로 이음), `bsns_year`(네 자리), `reprt_code`. 키, 호출 간격, `calls`의 셈은 [6.5.1](#651-만들기와-키)과 같다(한 번 부르면 1건). 하루 한도(키 하나에 약 20,000건)는 공시 목록과 함께 센다. 회사 100곳씩이면 사업연도 12개 × 보고서 넷 × 약 40묶음 = 약 2,000건이다.
+- **인자 검사**(HTTP를 부르기 전): `corp_codes`는 숫자 8자리 글의 목록(글 하나를 그대로 주면 `TypeError`)이고 1~100개이며 같은 번호가 두 번 있으면 `ValueError`다. 공식 문서상 100곳을 넘으면 `021`이다. `business_year`는 `int`(참·거짓은 아님)이고 2015 이상 2100 이하다(공식 문서: 2015년 이후부터 정보 제공). `report`는 [DartReport](../../../src/roboframework/marketdata/dart_financials.py#DartReport)다: `Q1`(1분기보고서 `11013`), `HALF`(반기보고서 `11012`), `Q3`(3분기보고서 `11014`), `ANNUAL`(사업보고서 `11011`).
+- **답**: `status`가 `013`(조회된 데이터 없음)이면 빈 튜플이다. 그 밖의 오류는 [6.5.4](#654-오류와-한도)의 종류다(`020`은 `DartLimitError`(`DAILY_LIMIT`), `021`(회사 수 초과)은 `UNKNOWN`). `list`가 목록이 아니거나 줄이 틀리면 그 답 전체가 `MALFORMED`다. 줄은 받은 차례로 돌려준다.
+- **엄격히 읽음**: 줄마다 아래 칸을 읽는다. 모르는 모양은 조용히 버리지 않고 `MALFORMED`다. 물은 고유번호가 아닌 회사, 물은 것과 다른 사업연도·보고서, `CFS`·`OFS`가 아닌 `fs_div`, `BS`·`IS`가 아닌 `sj_div`, 14자리 숫자가 아닌 접수번호, 앞 8자리가 날짜가 아닌 접수번호가 그렇다. 칸이 글이 아니어도 실패다(`null`은 빈 글로 읽는다).
+- **금액**: 앞뒤 공백을 떼고, 쉼표(세 자리마다)와 앞의 `-`(음수)를 읽어 정수로 둔다(`'156,976,839,000,000'`, `'-1,234'`, `'1234'`). 빈 글과 `-` 하나는 `None`이다(0으로 읽지 않는다). 세 자리마다가 아닌 쉼표, 소수점, 괄호의 음수, 지수, 그 밖의 글은 실패다. 통화(`currency`)는 받은 글 그대로다. 원이 아닌 통화를 바꾸지 않는다.
+
+[DartAccount](../../../src/roboframework/marketdata/dart_financials.py#DartAccount)는 계정 한 줄이다.
+
+| 필드 | 타입 | 응답 칸 | 규칙 |
+| --- | --- | --- | --- |
+| `corp_code` | `str` | `corp_code` | 숫자 8자리. 물은 회사여야 한다 |
+| `stock_code` | `str \| None` | `stock_code` | 영문 대문자·숫자 6자리, 비거나 공백이면 `None` |
+| `receipt_no` | `str` | `rcept_no` | 숫자 14자리. 이 값을 낸 보고서의 접수번호다 |
+| `receipt_no_date` | `date` | `rcept_no`의 앞 8자리 | 접수번호에서 읽은 날. 이 답에는 접수일 칸이 없다. 정정 공시에서는 접수일(`rcept_dt`)과 하루 다를 수 있다([6.5.5](#655-공개-시각)) |
+| `business_year` | `int` | `bsns_year` | 물은 사업연도 |
+| `report` | `DartReport` | `reprt_code` | 물은 보고서 |
+| `basis` | [DartStatementBasis](../../../src/roboframework/marketdata/dart_financials.py#DartStatementBasis) | `fs_div` | `CONSOLIDATED`(`CFS`, 연결) 또는 `SEPARATE`(`OFS`, 별도) |
+| `statement` | [DartStatement](../../../src/roboframework/marketdata/dart_financials.py#DartStatement) | `sj_div` | `BALANCE_SHEET`(`BS`) 또는 `INCOME_STATEMENT`(`IS`) |
+| `account_name` | `str` | `account_nm` | 받은 글 그대로(공백도 그대로). 같은 뜻의 계정도 회사마다 이름이 다를 수 있어 맞추는 것은 쓰는 쪽의 일이다. 매출총이익은 이 기능에 없다 |
+| `current_name`, `current_period` | `str` | `thstrm_nm`, `thstrm_dt` | 당기의 이름과 기간 글(`'제 50 기반기말'`, `'2018.06.30 현재'`) |
+| `current_amount` | `int \| None` | `thstrm_amount` | 당기 금액 |
+| `current_cumulative_amount` | `int \| None` | `thstrm_add_amount` | 당기 누적 금액. 칸이 없으면 `None` |
+| `prior_name`, `prior_period` | `str` | `frmtrm_nm`, `frmtrm_dt` | 전기의 이름과 기간 글. 칸이 없으면 빈 글 |
+| `prior_amount`, `prior_cumulative_amount` | `int \| None` | `frmtrm_amount`, `frmtrm_add_amount` | 전기 금액과 누적. 칸이 없으면 `None` |
+| `before_prior_name`, `before_prior_period`, `before_prior_amount` | `str`, `str`, `int \| None` | `bfefrmtrm_nm`, `bfefrmtrm_dt`, `bfefrmtrm_amount` | 전전기. 공식 문서상 사업보고서에만 온다. 칸이 없으면 빈 글과 `None` |
+| `order` | `int \| None` | `ord` | 계정의 보이는 차례. 빈 글이면 `None` |
+| `currency` | `str` | `currency` | 통화 단위, 받은 글 그대로 |
+
+- **확인 명령**: `python -m roboframework.marketdata.dart accounts --corp-code <고유번호> [--corp-code …] --year <YYYY> --report Q1|HALF|Q3|ANNUAL`. [main](../../../src/roboframework/marketdata/dart.py#main)이 줄 수, HTTP 호출 수, 회사별 줄 수, 회사별 접수번호, 통화, 앞의 세 줄을 찍는다. 키는 찍지 않는다. 리드가 아래의 실제 확인에 쓴다.
+- 키 숨기기는 [6.5.1](#651-만들기와-키)과 같다. 로그에는 기능 이름, 사업연도, 보고서, 회사 수만 남긴다.
+- 필수 칸은 `corp_code`, `stock_code`, `rcept_no`, `bsns_year`, `reprt_code`, `fs_div`, `sj_div`, `account_nm`, `thstrm_nm`, `thstrm_dt`, `thstrm_amount`, `currency`다. 없으면 실패다. 나머지는 없으면 위의 빈 값이다. `corp_code`는 공식 문서의 응답 칸 표에 없지만 리드가 받은 실제 답에 있었다.
+
+**언제 쓸 수 있는가와 정정.**
+
+- 값을 쓸 수 있는 때는 그 보고서의 **접수일의 다음 거래일부터**다(회계 기간의 끝날이 아니다). 접수일에는 시각이 없고 장 마감 뒤에도 접수되기 때문이다([6.5.5](#655-공개-시각)). 접수일은 공시 목록에서 같은 접수번호의 `rcept_dt`로 읽는다. 공시 목록을 받지 않았으면 `receipt_no_date`를 쓰되, 정정 공시는 하루 이를 수 있어 그다음 거래일보다 하루 더 늦춰 쓰는 쪽이 안전하다(짐작).
+- **정정 뒤의 값이 옛 분기에 섞일 수 있다.** 이 기능은 보고서마다 한 벌만 주고, 정정이 있었으면 정정한 보고서의 값과 그 접수번호를 주는 것으로 보인다(공식 문서에 적혀 있지 않음, 짐작). 그러면 정정 전에 시장이 보았던 값이 아니다. 지난 날을 한꺼번에 받으면 이 차이가 앞날을 본 실수가 된다.
+- **정정을 가리는 방법(권함)**: 회사마다 공시 목록([6.5.2](#652-공시-목록)과 같은 `list.json`)을 `corp_code`, `pblntf_ty=A`(정기공시), `last_reprt_at=N`으로 받는다. 공식 문서: `last_reprt_at`은 "기본값: N (N지정시 정정보고서를 포함한 제출 보고서 전체를 검색함)", `corp_code`를 주면 검색 기간의 3개월 제한이 없다. 정기공시의 상세 유형은 `A001` 사업보고서, `A002` 반기보고서, `A003` 분기보고서다.
+  - 받은 재무의 `receipt_no`가 그 회사, 그 기간 보고서의 처음 접수번호(머리말 `[기재정정]` 등이 없는 것)와 같으면 정정이 없는 값이고, 처음 접수일의 다음 거래일부터 쓴다.
+  - 다르면 정정 뒤의 값이다. 이 값은 그 정정 접수번호의 `rcept_dt` 다음 거래일부터만 쓰고, 그 앞의 날에는 쓰지 않는다(정정 전 값은 이 기능으로 받을 수 없다). 처음 보고서의 비고(`rm`)에 `정`(본 보고서 제출 후 정정신고가 있음)이 붙어 있는 것으로도 정정이 있었음을 안다.
+  - 보고서마다 접수번호를 열쇠로 저장하고, 나중에 다시 받아 접수번호가 바뀌었으면 새 판으로 따로 저장한다(덮어쓰지 않는다).
+- **리드가 실제로 불러 볼 것**: (가) 정정 보고서가 있는 회사(공시 목록에 `[기재정정]`이 있는 분기)에서 이 기능이 주는 `rcept_no`가 처음 것인지 정정 것인지 (나) 금융회사(은행·보험·증권)에서 계정 이름과 `sj_div`가 어떻게 오는지(매출액 대신 영업수익 등) (다) 12월 결산이 아닌 회사(예: 3월·6월 결산)의 `bsns_year`와 분기의 뜻 (라) `thstrm_add_amount`가 손익계산서의 분기·반기에서 누적으로 오는지, 재무상태표에서 비는지 (마) 원이 아닌 통화로 오는 회사가 있는지 (바) 고유번호 100곳에 자료가 없는 회사가 섞였을 때 `013`이 아니라 있는 회사의 줄만 오는지.
+
 ## 7. 테스트
 
 단위 테스트는 [엔진 설계의 테스트](Engine.md#4-테스트) 배치를 따른다. 추상 클래스는 테스트 파일 안의 가짜 구현으로 약속(입력 검사, 결과 검사, 실전 계좌 보호)을 확인한다. 구현은 HTTP를 가짜로 바꿔 확인한다. 테스트는 외부 API와 실전 계좌를 부르지 않는다.
@@ -1451,6 +1498,7 @@ python -m roboframework.marketdata.dart corp-codes
 | [marketdata/test_kis_flows](../../../tests/unit/roboframework/marketdata/test_kis_flows.py) | [6.1.17 투자자별 매매, 공매도, 신용 잔고, 대차 거래](#6117-투자자별-매매-공매도-신용-잔고-대차-거래): 네 함수의 시세 조회 주소·거래 ID·인자, 연휴를 낀 긴 기간의 이어 받기(빠짐과 겹침 없음), 칸과 단위와 알 수 있는 날, 폐지 뒤의 가짜 줄(빈 날짜, 마지막 거래일 뒤)과 상장 중의 0인 날, 빈 답과 짧은 첫 답, 긴 연휴 바로 앞의 신용 끝(2017년 추석), 꽉 찬 빈 날짜 답에서 이어 받기, 겹친 날, 끝보다 늦은 줄, 대차의 `tr_cont` F, 엄격한 읽기와 빈칸의 `None`, 모의 환경과 틀린 인자 |
 | [marketdata/test_kis_realtime](../../../tests/unit/roboframework/marketdata/test_kis_realtime.py) | [6.4 한국투자증권 실시간 시세](#64-한국투자증권-실시간-시세): 만들기의 검사와 키·접속키 숨기기, `from_env`, 접속키 발급과 다시 쓰기, 등록·해제 요청, 등록 한도, 모의의 지수 막기, PINGPONG, 등록 응답의 성공과 실패, 호가·체결·지수의 필드와 여러 건, 암호화된 시세 버리기, 형식 오류, 끊긴 뒤 다시 붙어 다시 등록, 접속키 발급(3xx·4xx·5xx·틀린 200)과 접속이 되풀이 실패할 때의 호출 수, `retry_at`, 그 전의 `receive`가 외부를 부르지 않고 `timeout`까지만 쉬고 앞의 실패를 다시 냄, 늘어나는 기다림과 한계, 붙자마자 끊기는 되풀이에서도 느는 기다림, 1분 이어진 뒤의 되돌림, 웹소켓 핸드셰이크와 프레임(로컬 소켓 쌍), 시험 명령. 가짜 웹소켓과 가짜 HTTP만 쓴다., 체결의 전일 대비 부호와 거래정지 여부(값마다, 모르는 값, 빈 값, 칸이 짧은 옛 모양, 옛 자료로 만들기) |
 | [marketdata/test_dart](../../../tests/unit/roboframework/marketdata/test_dart.py) | [6.5 DART 공시 목록](#65-dart-공시-목록): 만들기의 검사와 키 숨기기(repr, 로그, 예외), `from_env`, 공시 목록의 요청 인자와 페이지 넘김, 필드 대응과 행 검사, `013` 빈 결과, 받는 동안 건수가 바뀜, 인증·한도·점검·다른 코드·HTTP 상태의 종류, 공개 시각, 고유번호 ZIP 풀기와 오류 응답, 크기 한도, 종목코드 표, 확인 명령. 가짜 HTTP만 쓴다., 302(error1.html)는 빈 날이 아닌 실패이고 한 번만 부름 |
+| [marketdata/test_dart_financials](../../../tests/unit/roboframework/marketdata/test_dart_financials.py) | [6.6 DART 분기 재무](#66-dart-분기-재무): 요청 인자(쉼표로 이은 고유번호, 사업연도, 보고서)와 칸 대응, 사업보고서의 전전기, 금액 모양(쉼표, 음수, 빈 값과 `-`)과 모르는 모양의 실패, 물은 것과 다른 줄과 틀린 줄의 `MALFORMED`, 필수 칸, `013` 빈 결과, 한도·인증·점검·회사 수 초과·HTTP 상태의 종류, 부르기 전의 인자 검사(100곳까지), 키 숨기기, 확인 명령 |
 | [accounts/test_supabase](../../../tests/unit/roboframework/accounts/test_supabase.py) | [9. 회원 계정](#9-회원-계정): 만들기의 주소·키 검사와 비밀 키 거부, `from_env`, 가입(바로 로그인, 이메일 확인 대기), 로그인과 세션 파일(권한, 내용), 세션 갱신과 만료 직전 갱신, 갱신 실패 뒤 세션 지우기, 현재 사용자 확인과 한 번 갱신 뒤 다시 묻기, 로그아웃(서버 실패에도 지움), 오류 코드와 상태의 종류, 옛 오류 모양, 토큰·비밀번호·키가 repr·로그·예외에 나오지 않음. 가짜 HTTP만 쓴다., 3xx는 로그인이 아니고 세션을 쓰지 않음 |
 | [integration/test_supabase_schema](../../../tests/integration/test_supabase_schema.py) | [10. Supabase 표와 행 수준 보안](#10-supabase-표와-행-수준-보안): 로컬 PostgreSQL 컨테이너에서 마이그레이션 두 번 적용, 기본값 `auth.uid()`, 본인 행만 읽기, 다른 사용자·anon·로그인하지 않은 authenticated의 읽기·쓰기 막힘, 다른 사용자의 계좌에 행 붙이기 막힘, 다른 계좌의 회차·주문에 붙이기 막힘, 별칭의 긴 숫자 막힘, update·delete·truncate 막힘, 엔진 ID 중복 없음, 계좌번호 자리 수, 정책·색인·권한, 회원 삭제의 연쇄 삭제. `ROBOFRAMEWORK_DOCKER_TESTS=1`일 때만 돈다. |
 | [papers/test_arxiv](../../../tests/unit/roboframework/papers/test_arxiv.py) | [11. 논문 받기(arXiv)](#11-논문-받기arxiv): [11.4](#114-테스트)의 항목. 가짜 HTTP만 쓴다. |

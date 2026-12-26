@@ -22,6 +22,12 @@ from types import MappingProxyType
 from xml.etree import ElementTree
 
 from roboframework.market import Market
+from roboframework.marketdata.dart_financials import (
+    DartAccount,
+    DartReport,
+    check_request,
+    parse_accounts,
+)
 from roboframework.marketdata.http import (
     HttpRequest,
     HttpResponse,
@@ -190,6 +196,7 @@ class DartDisclosureSource:
     @doc: knowledge/semantic/design/Connectors.md#651-만들기와-키
     @doc: knowledge/semantic/design/Connectors.md#652-공시-목록
     @doc: knowledge/semantic/design/Connectors.md#653-고유번호-목록
+    @doc: knowledge/semantic/design/Connectors.md#66-dart-분기-재무
     """
 
     def __init__(
@@ -346,6 +353,37 @@ class DartDisclosureSource:
         if problem is not None:
             raise malformed_error(f"corpCode.xml: {problem}")
         return codes
+
+    def get_multi_accounts(
+        self, corp_codes: Sequence[str], business_year: int, report: DartReport
+    ) -> tuple[DartAccount, ...]:
+        """회사 1~100곳의 한 사업연도, 한 보고서의 주요 계정(fnlttMultiAcnt)을 한 번에 받는다.
+
+        @doc: knowledge/semantic/design/Connectors.md#66-dart-분기-재무
+        """
+        codes = check_request(corp_codes, business_year, report)
+        name = "fnlttMultiAcnt.json"
+        _LOG.debug("%s year=%d report=%s corps=%d", name, business_year, report.value, len(codes))
+        response = self._get(
+            name,
+            {"corp_code": ",".join(codes), "bsns_year": str(business_year), "reprt_code": report.value},
+        )
+        payload = _json(response.body)
+        code = _text(payload.get("status")) if isinstance(payload, dict) else None
+        if code == _NO_DATA and response.status == 200:
+            return ()
+        if code != _OK or response.status != 200 or not isinstance(payload, dict):
+            message = _text(payload.get("message")) if isinstance(payload, dict) else None
+            raise self._api_error(name, response.status, code, message)
+        problem = None
+        try:
+            accounts = parse_accounts(payload.get("list"), codes, business_year, report)
+        except ValueError as error:
+            problem = self._hide(str(error))
+        # except 안에서 내면 원인 예외가 __context__로 남는다.
+        if problem is not None:
+            raise malformed_error(f"{name} {business_year} {report.value}: {problem}")
+        return accounts
 
     def _list_page(
         self, query: Mapping[str, object], page: int, start: date, end: date
@@ -542,9 +580,10 @@ def main(
     lookup: Callable[[str], str | None] | None = None,
     http: Callable[[HttpRequest], HttpResponse] | None = None,
 ) -> int:
-    """확인 명령. list는 하루치 공시를, corp-codes는 고유번호 목록을 받아 건수와 모양을 찍는다.
+    """확인 명령. list는 하루치 공시를, corp-codes는 고유번호 목록을, accounts는 주요 계정을 받아 건수와 모양을 찍는다.
 
     @doc: knowledge/semantic/design/Connectors.md#656-확인-명령
+    @doc: knowledge/semantic/design/Connectors.md#66-dart-분기-재무
     """
     parser = argparse.ArgumentParser(prog="python -m roboframework.marketdata.dart")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -552,6 +591,10 @@ def main(
     listing.add_argument("--date", required=True, type=date.fromisoformat)
     listing.add_argument("--corp-class", choices=[c.value for c in DartCorpClass])
     commands.add_parser("corp-codes", help="download the company code list")
+    accounts = commands.add_parser("accounts", help="download the main accounts of companies")
+    accounts.add_argument("--corp-code", required=True, action="append")
+    accounts.add_argument("--year", required=True, type=int)
+    accounts.add_argument("--report", required=True, choices=[r.name for r in DartReport])
     arguments = parser.parse_args(argv)
     try:
         source = DartDisclosureSource.from_env(lookup=lookup, http=http)
@@ -565,6 +608,18 @@ def main(
             print("by remark " + " ".join(f"{k}={v}" for k, v in sorted(remarks.items())))
             if found:
                 print(f"first {found[0]!r} available_at={found[0].available_at.isoformat()}")
+        elif arguments.command == "accounts":
+            rows = source.get_multi_accounts(
+                arguments.corp_code, arguments.year, DartReport[arguments.report]
+            )
+            print(f"accounts {len(rows)} calls {source.calls}")
+            per_corp = Counter(a.corp_code for a in rows)
+            print("by corp " + " ".join(f"{k}={v}" for k, v in sorted(per_corp.items())))
+            receipts = sorted({(a.corp_code, a.receipt_no) for a in rows})
+            print("receipts " + " ".join(f"{c}:{r}" for c, r in receipts))
+            print("currencies " + " ".join(sorted({a.currency for a in rows})))
+            for account in rows[:3]:
+                print(f"row {account!r}")
         else:
             codes = source.get_corp_codes()
             listed = [c for c in codes if c.stock_code is not None]
