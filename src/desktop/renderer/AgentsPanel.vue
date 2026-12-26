@@ -30,6 +30,7 @@ import {
   statusView,
 } from "./agents";
 import { repeatedFailure } from "./dashboard";
+import { useEngineConnection } from "./engineConnection";
 
 const props = withDefaults(
   // active: 메뉴에서 이 화면이 보이는지. 다시 보이면 새로 읽고, 보이는 동안만 상태를 30초마다 읽는다.
@@ -56,6 +57,15 @@ let listSeq = 0;
 let journalSeq = 0;
 let timer: ReturnType<typeof setInterval> | undefined;
 let unmounted = false;
+type ChangeRequest = { action: "stop" | "resume" | AgentChoice; title: string | null; cardId: string | null };
+let changing: ChangeRequest | null = null;
+let uncertain: ChangeRequest | null = null;
+const engine = useEngineConnection(disconnect, () => {
+  if (props.active) {
+    void reloadAll();
+    startPoll();
+  }
+});
 
 const sview = computed(() => statusView(status.value));
 // 에이전트가 한 일(5.11). 상태를 읽지 못했으면 없다.
@@ -97,6 +107,7 @@ function readFailed(): AgentResult<never> {
 }
 
 async function loadStatus(): Promise<void> {
+  if (!engine.connected.value) return;
   const mine = ++statusSeq;
   let next: AgentResult<AgentStatus>;
   try {
@@ -106,10 +117,15 @@ async function loadStatus(): Promise<void> {
   }
   if (mine === statusSeq && !unmounted) {
     status.value = next;
+    if (uncertain?.cardId === null && typeof next.data?.stopped === "boolean") {
+      showReadback(uncertain, next.data.stopped ? "에이전트 멈춤" : "에이전트 도는 중");
+    }
+    engine.reportFailure(next.failure?.from === "app" ? next.failure.code : null);
   }
 }
 
 async function loadList(): Promise<void> {
+  if (!engine.connected.value) return;
   const mine = ++listSeq;
   let next: AgentResult<AgentCardList>;
   try {
@@ -119,10 +135,12 @@ async function loadList(): Promise<void> {
   }
   if (mine === listSeq && !unmounted) {
     list.value = next;
+    engine.reportFailure(next.failure?.from === "app" ? next.failure.code : null);
   }
 }
 
 async function loadJournal(cardId: string): Promise<void> {
+  if (!engine.connected.value) return;
   const mine = ++journalSeq;
   let next: AgentResult<AgentJournal>;
   try {
@@ -136,19 +154,48 @@ async function loadJournal(cardId: string): Promise<void> {
   // 기록을 읽지 못해도 목록은 그대로 둔다.
   journal.value = next.data;
   journalFailure.value = next.data === null ? failureText(next.failure) : null;
+  if (uncertain?.cardId === cardId && typeof next.data?.status === "string") {
+    showReadback(uncertain, statusLabel(next.data.status));
+  }
+  engine.reportFailure(next.failure?.from === "app" ? next.failure.code : null);
 }
 
-// 결과 줄의 차례. changeSeq는 일마다, openSeq는 카드를 열 때마다 는다. shownSeq는 지금 보이는 결과 줄의 일이다.
-// 카드를 열면 이미 보인 결과 줄만 지운다(shownSeq를 비움). 기다리던 일의 결과는 아래 규칙대로 뒤에 보인다.
+// 바꾸는 요청의 차례와 카드를 열 때의 차례를 따로 센다.
 let changeSeq = 0;
 let openSeq = 0;
-let shownSeq: number | null = null;
+
+function unknownLine(request: ChangeRequest) {
+  return changeText(request.action, { outcome: "unknown", data: null, failure: null }, request.title);
+}
+
+function showReadback(request: ChangeRequest, observed: string): void {
+  result.value = { text: `${unknownLine(request).text} 다시 읽은 상태: ${observed}.`, failed: false };
+  uncertain = null;
+}
+
+function disconnect(): void {
+  statusSeq += 1;
+  listSeq += 1;
+  journalSeq += 1;
+  changeSeq += 1;
+  stopPoll();
+  uncertain = changing ?? uncertain;
+  changing = null;
+  busy.value = false;
+  status.value = null;
+  list.value = null;
+  journal.value = null;
+  journalFailure.value = null;
+  asking.value = null;
+  note.value = "";
+  result.value = uncertain === null ? null : unknownLine(uncertain);
+}
 
 function open(cardId: string): void {
   selected.value = cardId;
   asking.value = null;
   openSeq += 1;
-  shownSeq = null;
+  uncertain = null;
   result.value = null;
   linkOut.value = null;
   note.value = "";
@@ -157,7 +204,13 @@ function open(cardId: string): void {
 }
 
 async function reloadAll(): Promise<void> {
+  if (!engine.connected.value) return;
+  const pending = uncertain;
   await Promise.all([loadStatus(), loadList(), selected.value === null ? Promise.resolve() : loadJournal(selected.value)]);
+  if (pending !== null && pending === uncertain && engine.connected.value) {
+    const line = unknownLine(pending);
+    result.value = { ...line, text: reloadNote(line, "unknown", false) };
+  }
 }
 
 async function change(
@@ -165,7 +218,7 @@ async function change(
   run: () => Promise<AgentChange>,
   title: string | null = null,
 ): Promise<void> {
-  if (busy.value) {
+  if (busy.value || !engine.connected.value) {
     return;
   }
   busy.value = true;
@@ -173,34 +226,30 @@ async function change(
   changeSeq += 1;
   const mine = changeSeq;
   const openedAt = openSeq;
-  shownSeq = null;
+  uncertain = null;
   result.value = null;
+  changing = { action, title, cardId: action === "stop" || action === "resume" ? null : selected.value };
   let out: AgentChange;
   try {
     out = await run();
   } catch {
     out = { outcome: "unknown", data: null, failure: null };
   }
-  const line = changeText(action, out, title);
-  busy.value = false;
-  if (unmounted) {
+  if (mine !== changeSeq || unmounted) {
     return;
   }
+  const line = changeText(action, out, title);
+  if (out.outcome === "unknown") uncertain = changing;
+  changing = null;
+  busy.value = false;
   // 멈춤과 다시 돎의 결과는 늘 보인다. 카드의 결정은 그사이 다른 카드를 열었으면 실패나 모름일 때만 보인다(글에 카드 제목이 있다).
   const cardAction = action !== "stop" && action !== "resume";
   const moved = openSeq !== openedAt;
   if (mine === changeSeq && !(cardAction && moved && out.outcome === "done")) {
     result.value = line;
-    shownSeq = mine;
   }
   // 답이 온 뒤의 다시 읽기는 늘 한다.
   await reloadAll();
-  // 자기 줄이 아직 보일 때만 덧붙인다(그사이 다른 일이 줄을 바꾸었거나 카드를 열어 지웠으면 되살리지 않는다).
-  if (shownSeq !== mine || unmounted) {
-    return;
-  }
-  // 바뀌었는지 모를 때는 상태를 다시 읽었는지(읽지 못했는지)를 덧붙인다.
-  result.value = { ...line, text: reloadNote(line, out.outcome, status.value?.data != null) };
 }
 
 function stop(): void {
@@ -238,7 +287,7 @@ async function openLink(url: string): Promise<void> {
 
 function startPoll(): void {
   stopPoll();
-  if (props.pollMs > 0) {
+  if (props.pollMs > 0 && engine.connected.value) {
     timer = setInterval(() => void loadStatus(), props.pollMs);
   }
 }
@@ -283,6 +332,7 @@ onUnmounted(() => {
     <section class="panel" data-test="agents-status">
       <h2>에이전트</h2>
       <p class="agents__headline" :class="`agents__headline--${sview.tone}`" data-test="agents-headline">{{ sview.headline }}</p>
+      <p v-if="!engine.connected.value" class="small muted">엔진 연결을 기다린다.</p>
       <p v-if="statusFailure" class="notice notice--warn" data-test="agents-status-failure">{{ statusFailure }}</p>
       <details v-if="status?.failure" class="small">
         <summary>자세히 보기</summary>
@@ -347,7 +397,7 @@ onUnmounted(() => {
         <p v-for="[name, reason] in sview.details" :key="name" class="agents__text">{{ name }} · {{ reason }}</p>
       </details>
       <div class="agents__actions">
-        <button v-if="sview.tone !== 'stopped'" type="button" class="danger" data-test="agents-stop" :disabled="busy" @click="stop">모두 멈춤</button>
+        <button v-if="sview.tone !== 'stopped'" type="button" class="danger" data-test="agents-stop" :disabled="busy || !engine.connected.value" @click="stop">모두 멈춤</button>
         <button v-if="sview.tone === 'stopped'" type="button" data-test="agents-resume" :disabled="busy" @click="asking = 'resume'">다시 돌리기</button>
         <button type="button" class="plain" data-test="agents-reload" @click="reloadAll">새로 고침</button>
       </div>

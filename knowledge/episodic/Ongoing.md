@@ -15,12 +15,14 @@
 
 ### 진행 기록
 - 2026-12-27: I87이 등록된 `m3-accounts-safety`의 `9a17712`에서 작업을 시작했다.
+- 2026-12-27: 자동 투자와 에이전트는 연결 손실 즉시 모름을 표시한다. 복구하면 보고 있던 화면에서 다시 읽고, 처리 중 끊긴 변경의 옛 응답은 화면에 쓰거나 다시 보내지 않는다. Mac 예시 창에서 확인한 좁은 창의 계좌·시작 화면 넘침도 고쳤다.
 
 ### 결정 사항
 - 없음
 
 ### 변경 파일
 - `knowledge/semantic/design/Desktop.md`, `src/desktop/renderer/engineConnection.ts`, `src/desktop/renderer/App.vue`
+- `src/desktop/renderer/AutoTradingPanel.vue`, `src/desktop/renderer/autoTrading.ts`, `src/desktop/renderer/AgentsPanel.vue`, `src/desktop/renderer/SetupPanel.vue`와 그 화면 시험
 
 ## M3-T5 한국투자증권 모의투자로 매일 자동 매매
 

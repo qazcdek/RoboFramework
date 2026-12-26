@@ -158,5 +158,5 @@ export function afterUnknownLine(result: AutoTradingResult, wanted: boolean, lat
   if (!late) {
     return { text: LATE_RECHECK, failed: true, claims: null };
   }
-  return { text: "다시 읽어 보니 바뀌지 않았다.", failed: true, claims: !wanted };
+  return { text: `다시 읽어 보니 ${result.state.enabled ? "켜져" : "꺼져"} 있다.`, failed: false, claims: result.state.enabled };
 }

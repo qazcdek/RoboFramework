@@ -4,7 +4,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
-import type { AgentSource } from "../../../../src/desktop/main/contract";
+import type { AgentChange, AgentSource } from "../../../../src/desktop/main/contract";
 import { createSampleSource } from "../../../../src/desktop/main/sample";
 import { sampleAgents } from "../../../../src/desktop/main/sampleAgents";
 import AgentsPanel from "../../../../src/desktop/renderer/AgentsPanel.vue";
@@ -252,11 +252,39 @@ describe("전략 카드 화면의 고친 점(M5-T3 평가, M5-T7)", () => {
     const wrapper = await panel(source);
     await wrapper.get("[data-test=agents-stop]").trigger("click");
     await flushPromises();
-    expect(wrapper.get("[data-test=agents-result]").text()).toBe("엔진의 답을 받지 못해 바뀌었는지 모른다. 상태를 다시 읽었다.");
+    expect(wrapper.get("[data-test=agents-result]").text()).toBe("엔진의 답을 받지 못해 바뀌었는지 모른다. 다시 읽은 상태: 에이전트 도는 중.");
     statusOk = false;
     await wrapper.get("[data-test=agents-stop]").trigger("click");
     await flushPromises();
     expect(wrapper.get("[data-test=agents-result]").text()).toBe("엔진의 답을 받지 못해 바뀌었는지 모른다. 상태도 다시 읽지 못했다.");
+  });
+
+  it("App: 끊긴 동안 화면을 유지하고 다시 읽은 에이전트 상태를 늦은 멈춤 답이 덮지 않는다", async () => {
+    const base = createSampleSource(NOW);
+    const ready = await base.engineStatus();
+    let phase = ready.phase;
+    let finish!: (change: AgentChange) => void;
+    const pending = new Promise<AgentChange>((resolve) => { finish = resolve; });
+    const bridge = { ...base, engineStatus: async () => ({ ...ready, phase }), stopAgents: vi.fn().mockReturnValue(pending) };
+    const wrapper = mount(App, { props: { bridge, refreshMs: 0, now: NOW } });
+    await flushPromises();
+    await wrapper.get("[data-test=menu-agents]").trigger("click");
+    await flushPromises();
+    await wrapper.get("[data-test=agents-stop]").trigger("click");
+    phase = "exited";
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=menu-agents]").attributes("aria-current")).toBe("page");
+    expect(wrapper.get("[data-test=agents-headline]").text()).toBe("에이전트: 모름");
+    phase = ready.phase;
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=agents-headline]").text()).toBe("에이전트: 도는 중");
+    finish({ outcome: "done", data: { stopped: true }, failure: null });
+    await flushPromises();
+    expect(wrapper.get("[data-test=agents-result]").text()).toContain("다시 읽은 상태: 에이전트 도는 중.");
+    expect(bridge.stopAgents).toHaveBeenCalledOnce();
+    wrapper.unmount();
   });
 
   it("늦게 끝난 앞 일의 다시 읽기는 뒤 일의 결과 줄을 덮지 않고, 다른 카드를 열어 지운 줄을 되살리지 않는다", async () => {

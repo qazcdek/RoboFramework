@@ -3,6 +3,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 
 import type { AutoTradingChange, AutoTradingResult, AutoTradingSource } from "../main/contract";
+import { useEngineConnection } from "./engineConnection";
 import {
   AUTO_TRADING_NOTE,
   OFF_CONFIRM,
@@ -36,11 +37,18 @@ let seq = 0;
 // 바꾸는 요청의 차례. 끄기·켜기를 새로 누르면 늘어, 앞 요청의 늦은 답이 새 결과 글을 덮지 못한다.
 let turn = 0;
 let lateTimer: ReturnType<typeof setTimeout> | undefined;
+let changing: boolean | null = null;
+let uncertain: boolean | null = null;
+const offline: AutoTradingResult = { state: null, failure: { code: "unreachable", message: "엔진 연결을 기다린다." } };
+const engine = useEngineConnection(disconnect, () => {
+  if (props.active) void load();
+});
 
-const view = computed(() => autoTradingView(result.value, props.halted));
+const view = computed(() => autoTradingView(engine.connected.value ? result.value : offline, props.halted));
 
 // 읽은 결과와, 그 결과가 화면에 쓰였는지(더 새 읽기가 없었는지).
 async function read(): Promise<{ next: AutoTradingResult; applied: boolean }> {
+  if (!engine.connected.value) return { next: offline, applied: false };
   const mine = ++seq;
   let next: AutoTradingResult;
   try {
@@ -52,6 +60,10 @@ async function read(): Promise<{ next: AutoTradingResult; applied: boolean }> {
   if (mine === seq) {
     result.value = next;
     emit("state", next);
+    if (uncertain !== null && next.state !== null) {
+      outcome.value = afterUnknownLine(next, uncertain, true);
+      uncertain = null;
+    }
     // 결과 글이 말하는 상태와 지금 읽은 상태가 다르면 그 글을 지운다.
     if (outcome.value?.claims !== null && outcome.value !== null && next.state !== null && next.state.enabled !== outcome.value.claims) {
       outcome.value = null;
@@ -60,6 +72,7 @@ async function read(): Promise<{ next: AutoTradingResult; applied: boolean }> {
     if (asking.value === "on" && !busy.value && next.state?.enabled !== false) {
       cancel();
     }
+    engine.reportFailure(next.failure?.code);
   }
   return { next, applied: mine === seq };
 }
@@ -75,9 +88,23 @@ function stopLate(): void {
   }
 }
 
+function disconnect(): void {
+  seq += 1;
+  turn += 1;
+  stopLate();
+  uncertain = changing ?? uncertain;
+  changing = null;
+  busy.value = false;
+  cancel();
+  result.value = null;
+  emit("state", null);
+  outcome.value = uncertain === null ? null : afterUnknownLine(offline, uncertain, true);
+}
+
 function ask(kind: "on" | "off"): void {
   stopLate();
   turn += 1;
+  uncertain = null;
   asking.value = kind;
   reason.value = "";
   outcome.value = null;
@@ -89,7 +116,7 @@ function cancel(): void {
 }
 
 async function confirm(): Promise<void> {
-  if (asking.value === null || busy.value) {
+  if (asking.value === null || busy.value || !engine.connected.value) {
     return;
   }
   // "모름"이나 켜짐에서는 켜기를 보내지 않는다.
@@ -101,6 +128,7 @@ async function confirm(): Promise<void> {
   const mine = ++turn;
   const wanted = asking.value === "on";
   const before = result.value?.state?.enabled ?? null;
+  changing = wanted;
   busy.value = true;
   let change: AutoTradingChange;
   try {
@@ -108,13 +136,17 @@ async function confirm(): Promise<void> {
   } catch {
     change = { outcome: "unknown", state: null, code: "bad_response", message: null };
   }
+  if (mine !== turn) return;
   outcome.value = changeLine(change, wanted, before);
   asking.value = null;
   reason.value = "";
   // 답이 무엇이든 다시 읽어 지금 상태를 보인다. 답을 받지 못했으면 다시 읽은 결과로 글을 고친다.
-  const reread = await load();
+  const { next, applied } = await read();
+  if (mine !== turn) return;
+  const reread = applied ? next : result.value ?? offline;
   if (change.outcome === "unknown") {
     outcome.value = afterUnknownLine(reread, wanted, false);
+    if (reread.state === null) uncertain = wanted;
     if (reread.state !== null && reread.state.enabled !== wanted) {
       // 엔진이 늦게 바꿀 수 있다. 몇 초 뒤 한 번 더 읽어 결과 글을 고친다.
       lateTimer = setTimeout(() => {
@@ -123,15 +155,21 @@ async function confirm(): Promise<void> {
           // 기다리는 동안 새 요청이 있었거나 더 새 읽기가 화면을 고쳤으면 이 늦은 답은 글을 바꾸지 않는다.
           if (mine === turn && applied) {
             outcome.value = afterUnknownLine(late, wanted, true);
+            if (late.state === null) uncertain = wanted;
           }
         });
       }, props.lateMs ?? 3000);
     }
   }
+  changing = null;
   busy.value = false;
 }
 
-onUnmounted(stopLate);
+onUnmounted(() => {
+  seq += 1;
+  turn += 1;
+  stopLate();
+});
 
 onMounted(() => {
   void load();
@@ -171,7 +209,7 @@ watch(
     <p v-for="line in view.warnings" :key="line" class="small auto__warn" data-test="auto-warning">{{ line }}</p>
 
     <div v-if="asking === null" class="auto__buttons">
-      <button v-if="view.canTurnOff" type="button" class="auto__button" :disabled="busy" data-test="auto-off" @click="ask('off')">자동 투자 끄기</button>
+      <button v-if="view.canTurnOff" type="button" class="auto__button" :disabled="busy || !engine.connected.value" data-test="auto-off" @click="ask('off')">자동 투자 끄기</button>
       <button v-if="view.canTurnOn" type="button" class="auto__button" :disabled="busy" data-test="auto-on" @click="ask('on')">자동 투자 켜기</button>
       <button type="button" class="plain" :disabled="busy" data-test="auto-reload" @click="load">다시 읽기</button>
     </div>

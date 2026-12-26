@@ -2,7 +2,7 @@
 // @doc: knowledge/semantic/design/Desktop.md#7-테스트
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AutoTradingChange, AutoTradingResponse, AutoTradingResult } from "../../../../src/desktop/main/contract";
 import { createSampleSource } from "../../../../src/desktop/main/sample";
@@ -11,6 +11,7 @@ import AutoTradingPanel from "../../../../src/desktop/renderer/AutoTradingPanel.
 
 const NOW = () => new Date("2026-12-28T03:00:00Z");
 const ON: AutoTradingResponse = { enabled: true, changed_at: null, changed_by: null, reason: null, problem: null };
+afterEach(() => vi.useRealTimers());
 
 function fake(states: AutoTradingResult[], change: AutoTradingChange | Error) {
   let i = 0;
@@ -92,6 +93,7 @@ describe("AutoTradingPanel", () => {
   });
 
   it("답을 받지 못하고 다시 읽어도 그대로면 잠시 뒤 한 번 더 읽어 결과 글을 고친다", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const off = { ...ON, enabled: false };
     const late = fake(
       [{ state: ON, failure: null }, { state: ON, failure: null }, { state: off, failure: null }],
@@ -102,7 +104,7 @@ describe("AutoTradingPanel", () => {
     await wrapper.get("[data-test=auto-confirm-button]").trigger("click");
     await flushPromises();
     expect(wrapper.get("[data-test=auto-result]").text()).toBe("엔진이 늦게 바꿀 수 있어 잠시 뒤 다시 읽는다.");
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(10);
     await flushPromises();
     expect(late.loadAutoTrading).toHaveBeenCalledTimes(3);
     expect(wrapper.get("[data-test=auto-result]").text()).toBe("다시 읽어 보니 꺼져 있다.");
@@ -111,9 +113,9 @@ describe("AutoTradingPanel", () => {
     const other = await panel(still);
     await other.get("[data-test=auto-off]").trigger("click");
     await other.get("[data-test=auto-confirm-button]").trigger("click");
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(10);
     await flushPromises();
-    expect(other.get("[data-test=auto-result]").text()).toBe("다시 읽어 보니 바뀌지 않았다.");
+    expect(other.get("[data-test=auto-result]").text()).toBe("다시 읽어 보니 켜져 있다.");
   });
 
   it("늦은 읽기를 기다리는 동안 새 요청이나 새 읽기가 있으면 늦은 답이 결과 글을 덮지 않는다", async () => {
@@ -319,6 +321,41 @@ describe("계좌 화면의 자동 투자 칸", () => {
     expect(wrapper.get("[data-test=auto-headline]").text()).toBe("자동 투자: 모름");
     expect(wrapper.find("[data-test=auto-confirm-button]").exists()).toBe(false);
     expect(setAutoTrading).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("App: 끊긴 끄기 요청의 늦은 답을 버리고 복구 뒤 읽은 상태를 알린다", async () => {
+    const base = createSampleSource(NOW);
+    const ready = await base.engineStatus();
+    let phase = ready.phase;
+    let finish!: (change: AutoTradingChange) => void;
+    const pending = new Promise<AutoTradingChange>((resolve) => { finish = resolve; });
+    const loadAutoTrading = vi.fn().mockResolvedValue({ state: ON, failure: null });
+    const bridge = {
+      ...base,
+      engineStatus: async () => ({ ...ready, phase }),
+      loadAutoTrading,
+      setAutoTrading: vi.fn().mockReturnValue(pending),
+    };
+    const wrapper = mount(App, { props: { bridge, refreshMs: 0, now: NOW } });
+    await flushPromises();
+    await wrapper.get("[data-test=auto-off]").trigger("click");
+    await wrapper.get("[data-test=auto-confirm-button]").trigger("click");
+    phase = "exited";
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=auto-headline]").text()).toBe("자동 투자: 모름");
+    expect(wrapper.get("[data-test=safety-auto]").text()).toContain("자동 투자: 모름");
+
+    phase = ready.phase;
+    await wrapper.get("[data-test=refresh]").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[data-test=auto-result]").text()).toBe("다시 읽어 보니 켜져 있다.");
+    finish({ outcome: "changed", state: { ...ON, enabled: false }, code: null, message: null });
+    await flushPromises();
+    expect(wrapper.get("[data-test=auto-headline]").text()).toBe("자동 투자: 켜짐");
+    expect(wrapper.get("[data-test=auto-result]").text()).toBe("다시 읽어 보니 켜져 있다.");
+    expect(bridge.setAutoTrading).toHaveBeenCalledOnce();
     wrapper.unmount();
   });
 });

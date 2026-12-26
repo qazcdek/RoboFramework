@@ -185,6 +185,9 @@ onMounted(() => {
 .setup-box h3 {
   margin: 0 0 8px;
 }
+.setup-box code {
+  overflow-wrap: anywhere;
+}
 .setup-head {
   display: flex;
   justify-content: space-between;

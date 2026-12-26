@@ -100,7 +100,7 @@ describe("결과 글", () => {
     expect(afterUnknownLine({ state: OFF, failure: null }, false, false)).toEqual({ text: "다시 읽어 보니 꺼져 있다.", failed: false, claims: false });
     // 처음 다시 읽어 그대로면 엔진이 늦게 바꿀 수 있어 한 번 더 읽는다.
     expect(afterUnknownLine({ state: ON, failure: null }, false, false)).toEqual({ text: LATE_RECHECK, failed: true, claims: null });
-    expect(afterUnknownLine({ state: ON, failure: null }, false, true)).toEqual({ text: "다시 읽어 보니 바뀌지 않았다.", failed: true, claims: true });
+    expect(afterUnknownLine({ state: ON, failure: null }, false, true)).toEqual({ text: "다시 읽어 보니 켜져 있다.", failed: false, claims: true });
     expect(afterUnknownLine({ state: null, failure: { code: "timeout", message: "" } }, false, true).text).toContain("상태를 모른다");
   });
 });

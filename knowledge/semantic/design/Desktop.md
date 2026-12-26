@@ -842,6 +842,7 @@ npm 설정(`package.json`, `package-lock.json`)은 저장소 루트에 두고, �
 - [engineConnection.ts](../../../src/desktop/renderer/engineConnection.ts)의 [provideEngineConnection](../../../src/desktop/renderer/engineConnection.ts#provideEngineConnection)으로 화면마다 엔진 연결 상태를 받는다. 앱이 엔진 종료·준비 실패 또는 엔진과 통신하지 못한 것을 확인하면 현재 상태 표시를 비운다. 처음 엔진을 띄우지 못한 경우에는 시작 화면으로 옮기고, 동작 중 연결이 끊긴 경우에는 보고 있던 화면을 그대로 둔다.
 - 각 화면은 [useEngineConnection](../../../src/desktop/renderer/engineConnection.ts#useEngineConnection)으로 연결이 끊기면 이전 요청을 무효로 만들고, 연결이 돌아오면 보고 있던 항목을 다시 읽는다. 특정 기능을 쓸 수 없다는 엔진의 답은 전체 연결이 끊긴 것과 구별한다. 다시 연결됐어도 새 읽기가 끝날 때까지 바뀐 상태를 추측하지 않는다.
 - 상태를 바꾸는 중 연결이 끊기면 새 엔진에서 요청을 다시 보내지 않는다. 이어서 상태를 읽고 실제로 보이는 값만 알린다.
+- 자동 투자와 에이전트는 저장된 상태를 잠시도 현재 값으로 남기지 않는다. 다시 읽은 자동 투자 상태 또는 에이전트 멈춤 상태를 표시하고, 응답을 잃은 변경은 다시 보내지 않는다. 좁은 창에서는 메뉴와 상단 조작을 줄바꿈하고 계좌의 두 표를 위아래로 놓는다. 시작 화면의 긴 설정 줄도 창 너비에 맞춰 줄바꿈한다.
 
 ## 6. 빌드와 실행
 

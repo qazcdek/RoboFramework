@@ -290,9 +290,11 @@ async function load(refreshAuto = true): Promise<void> {
     autoRefresh.value += 1;
   }
   let result;
+  let ipcFailed = false;
   try {
     result = await bridge.loadDashboard();
   } catch {
+    ipcFailed = true;
     result = {
       source: state.value.source ?? "engine",
       fetchedAt: props.now().toISOString(),
@@ -308,7 +310,7 @@ async function load(refreshAuto = true): Promise<void> {
   if (!engineUnavailable.value && version === connectionVersion) {
     if (result.failure === null && result.data !== null) {
       engineConnected.value = true;
-    } else if (result.failure?.kind === "not_configured") {
+    } else if (ipcFailed || result.failure?.kind === "not_configured") {
       disconnect();
     } else {
       connection.reportFailure(result.failure?.kind);
@@ -692,6 +694,7 @@ body {
 }
 .menu {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 0 24px;
   background: #fff;
@@ -716,6 +719,8 @@ body {
 }
 .banner {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: space-between;
   align-items: center;
   padding: 14px 24px;
@@ -745,6 +750,7 @@ body {
 }
 .banner__meta {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: center;
 }
@@ -838,6 +844,14 @@ h2 {
   display: grid;
   grid-template-columns: 3fr 2fr;
   gap: 12px;
+}
+@media (max-width: 800px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 table {
   width: 100%;
