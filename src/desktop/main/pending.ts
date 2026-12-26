@@ -30,6 +30,7 @@ export interface PendingTracker {
   track<T>(kind: PendingKind, work: Promise<T>, judge: (value: T) => PendingOutcome): Promise<T>;
   // 안전 상태를 읽기 시작할 때 부르고, 돌려받은 함수에 읽은 `정지됨`(모르거나 실패면 null)을 준다.
   // 정지의 성공이 온 뒤에 시작한 읽기가 거짓이면 앱 밖에서 푼 것이라 그 성공을 잊는다.
+  // 그 읽기보다 먼저 끝난 모름도 함께 잊는다.
   startSafetyRead(): (halted: boolean | null) => void;
   // 지금 답을 기다리는 요청의 종류(같은 것은 한 번).
   kinds(): PendingKind[];
@@ -67,15 +68,15 @@ export function createPendingTracker(): PendingTracker {
   let next = 0;
   // settled()로 기다리는 쪽마다 하나: 기다리는 동안 성공하지 못한 종류를 모으고, 모두 끝나면 깨운다.
   interface Waiter {
-    // 기다리는 동안 답을 기다린 긴급 정지가 있었는지. 없으면 앞서 끝난 정지는 화면이 이미 보였으므로 알리지 않는다.
-    stopSeen: boolean;
+    // 기다리는 동안 긴급 정지가 성공하지 못하고 끝났는지. 없으면 앞서 끝난 정지는 화면이 이미 보였으므로 알리지 않는다.
+    stopMissed: boolean;
     notices: Map<PendingKind, PendingNotice["outcome"]>;
     done: () => void;
   }
   let waiters: Waiter[] = [];
-  // 끝난 긴급 정지 가운데 확실하지 않은 것이 있었는지와, 마지막 성공이 온 차례(잊었거나 없으면 null).
+  // 끝난 긴급 정지 가운데 확실하지 않은 것과 성공이 마지막으로 온 차례(잊었거나 없으면 null).
   // 앱은 정지를 풀지 못하므로 성공이 하나라도 있으면 정지가 걸린 것이다.
-  let stopUnsure = false;
+  let stopUnsureAt: number | null = null;
   let stoppedAt: number | null = null;
   let tick = 0;
   const note = (waiter: Waiter, kind: PendingKind, outcome: PendingNotice["outcome"]): void => {
@@ -87,10 +88,11 @@ export function createPendingTracker(): PendingTracker {
   const list = (waiter: Waiter): PendingNotice[] => {
     // 한도까지 답이 없는 것은 모르는 것이다.
     open.forEach((kind) => note(waiter, kind, "unsure"));
-    if (stoppedAt !== null || !waiter.stopSeen) {
+    // 긴급 정지는 지금까지 아는 것으로 정한다. 기다리는 동안의 읽기가 앞의 성공과 모름을 잊게 했을 수 있다.
+    if (stoppedAt !== null) {
       waiter.notices.delete("stop");
-    } else if (stopUnsure) {
-      note(waiter, "stop", "unsure");
+    } else if (waiter.stopMissed && !waiter.notices.has("stop")) {
+      note(waiter, "stop", stopUnsureAt === null ? "failed" : "unsure");
     }
     return [...waiter.notices].map(([kind, outcome]) => ({ kind, outcome }));
   };
@@ -100,10 +102,13 @@ export function createPendingTracker(): PendingTracker {
       if (outcome === "done") {
         stoppedAt = tick++;
       }
-      stopUnsure = stopUnsure || outcome === "unsure";
-      waiters.forEach((waiter) => (waiter.stopSeen = true));
-    }
-    if (outcome !== "done") {
+      if (outcome === "unsure") {
+        stopUnsureAt = tick++;
+      }
+      if (outcome !== "done") {
+        waiters.forEach((waiter) => (waiter.stopMissed = true));
+      }
+    } else if (outcome !== "done") {
       waiters.forEach((waiter) => note(waiter, kind, outcome));
     }
     if (open.size === 0) {
@@ -133,8 +138,14 @@ export function createPendingTracker(): PendingTracker {
     startSafetyRead(): (halted: boolean | null) => void {
       const startedAt = tick++;
       return (halted) => {
-        if (halted === false && stoppedAt !== null && stoppedAt < startedAt) {
+        if (halted !== false) {
+          return;
+        }
+        if (stoppedAt !== null && stoppedAt < startedAt) {
           stoppedAt = null;
+        }
+        if (stopUnsureAt !== null && stopUnsureAt < startedAt) {
+          stopUnsureAt = null;
         }
       };
     },
@@ -147,7 +158,7 @@ export function createPendingTracker(): PendingTracker {
       }
       return new Promise((resolve) => {
         const waiter: Waiter = {
-          stopSeen: [...open.values()].includes("stop"),
+          stopMissed: false,
           notices: new Map(),
           done: () => {
             clearTimeout(timer);
@@ -164,7 +175,7 @@ export function createPendingTracker(): PendingTracker {
   };
 }
 
-// 자료를 주는 쪽의 바꾸는 함수를 감싸 세고, 계좌 읽기의 안전 상태를 듣는다. 결과와 다른 함수는 그대로다.
+// 자료를 주는 쪽의 바꾸는 함수를 감싸 세고, 안전 상태의 읽기를 듣는다(watchSafety가 없으면 계좌 읽기의 결과에서). 결과와 다른 함수는 그대로다.
 // @doc: knowledge/semantic/design/Desktop.md#41-창과-앱-수명
 export function trackMoneySources<S extends Partial<DashboardSource & AutoTradingSource & KeySource>>(source: S, tracker: PendingTracker): S {
   const wrapped: Partial<DashboardSource & AutoTradingSource & KeySource> = {};
@@ -172,7 +183,9 @@ export function trackMoneySources<S extends Partial<DashboardSource & AutoTradin
     const stop = source.stopTrading.bind(source);
     wrapped.stopTrading = (reason) => tracker.track("stop", stop(reason), stopOutcome);
   }
-  if (typeof source.loadDashboard === "function") {
+  if (typeof source.watchSafety === "function") {
+    source.watchSafety(() => tracker.startSafetyRead());
+  } else if (typeof source.loadDashboard === "function") {
     const load = source.loadDashboard.bind(source);
     wrapped.loadDashboard = async () => {
       const heard = tracker.startSafetyRead();

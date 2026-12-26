@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { connectionNotMade, createEngineSource } from "../../../../src/desktop/main/engine";
+import { createPendingTracker, stopOutcome, trackMoneySources } from "../../../../src/desktop/main/pending";
 import { sampleDashboard } from "../../../../src/desktop/main/sample";
 
 const TOKEN = "tok_abcdefghijklmnopqrstuvwxyz0123456789ABCD";
@@ -496,6 +497,50 @@ describe("모델 관리", () => {
     const unreachable = await engine.listAttempts("prediction");
     expect(unreachable.failure?.code).toBe("unreachable");
     expect(JSON.stringify(unreachable)).not.toContain(TOKEN);
+  });
+});
+
+describe("안전 상태를 따로 듣기(4.1)", () => {
+  it("다른 읽기가 실패해도 안전 상태를 주고, 안전 상태가 깨졌거나 실패하면 정지 안 됨으로 말하지 않는다", async () => {
+    const broken = () => json({ error: { code: "internal", message: "x" } }, 500);
+    const load = async (overrides: Parameters<typeof engineFetch>[0]) => {
+      const heard = vi.fn();
+      const begin = vi.fn(() => heard);
+      const engine = source(engineFetch(overrides));
+      engine.watchSafety?.(begin);
+      const result = await engine.loadDashboard();
+      await new Promise((done) => setTimeout(done, 0));
+      expect(begin).toHaveBeenCalledOnce();
+      return { result, heard: heard.mock.calls };
+    };
+    const safety = (settings_ok: boolean, halted: boolean) => () => json({ status: "ok", settings_ok, halted });
+    const partial = await load({ "/v1/history": broken, "/v1/safety": safety(true, false) });
+    expect(partial.result.data).toBeNull();
+    expect(partial.result.failure?.kind).toBe("bad_response");
+    expect(partial.heard).toEqual([[false]]);
+    expect((await load({ "/v1/safety": safety(true, true) })).heard).toEqual([[true]]);
+    expect((await load({ "/v1/safety": safety(false, false) })).heard).toEqual([[null]]);
+    expect((await load({ "/v1/safety": broken })).heard).toEqual([]);
+  });
+
+  it("다른 읽기가 늘 실패해도 앱 밖에서 푼 정지를 잊어, 다시 누른 정지의 실패를 알린다", async () => {
+    const tracker = createPendingTracker();
+    const engine = trackMoneySources(
+      source(
+        engineFetch({
+          "/v1/history": () => json({}, 500),
+          "/v1/safety": () => json({ status: "ok", settings_ok: true, halted: false }),
+        }),
+      ),
+      tracker,
+    );
+    const stop = (outcome: "stopped" | "not_stopped") =>
+      tracker.track("stop", Promise.resolve({ outcome, stopped: outcome === "stopped", alreadyHalted: false, haltedAt: null, message: null }), stopOutcome);
+    await stop("stopped");
+    await engine.loadDashboard();
+    await new Promise((done) => setTimeout(done, 0));
+    void stop("not_stopped");
+    expect(await tracker.settled(1000)).toEqual([{ kind: "stop", outcome: "failed" }]);
   });
 });
 

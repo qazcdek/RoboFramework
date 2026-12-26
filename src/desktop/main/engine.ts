@@ -150,6 +150,7 @@ export function createEngineSource(
   const readFile = deps.readFile ?? ((path: string) => readFileAsync(path, "utf8"));
   const now = deps.now ?? (() => new Date());
   const timeoutMs = deps.timeoutMs ?? 5000;
+  let beginSafetyRead: Parameters<NonNullable<DashboardSource["watchSafety"]>>[0] | null = null;
   // 엔진은 로그인 때 Supabase를 최대 30초 기다린다. 그보다 길게 기다려 엔진의 답(supabase_unreachable)을 받는다.
   const authTimeoutMs = deps.authTimeoutMs ?? 40000;
   // 시도 기록이 많으면 읽는 데 오래 걸릴 수 있다. 엔진은 이 읽기를 따로 돌린다(계좌·긴급 정지를 막지 않음).
@@ -519,11 +520,24 @@ export function createEngineSource(
       return authCall("/v1/auth/sign-out", null);
     },
 
+    watchSafety(begin: () => (halted: boolean | null) => void): void {
+      beginSafetyRead = begin;
+    },
+
     async loadDashboard(): Promise<DashboardResult> {
       const fetchedAt = now().toISOString();
+      const heard = beginSafetyRead?.();
       try {
         const keys = Object.keys(PATHS) as Array<keyof DashboardData>;
-        const bodies = await Promise.all(keys.map((key) => read(PATHS[key])));
+        const bodies = await Promise.all(keys.map(async (key) => {
+          const body = await read(PATHS[key]);
+          if (key === "safety") {
+            // 다른 읽기가 실패해도 안전 상태는 오는 대로 알린다(4.1).
+            const safety = body as DashboardData["safety"];
+            heard?.(safety.settings_ok === true ? safety.halted : null);
+          }
+          return body;
+        }));
         const data = Object.fromEntries(keys.map((key, i) => [key, bodies[i]])) as unknown as DashboardData;
         return { source: "engine", fetchedAt, data, failure: null };
       } catch (error) {

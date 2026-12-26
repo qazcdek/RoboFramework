@@ -55,7 +55,11 @@ _KEY_NAME = "DART_API_KEY"
 _PAGE_COUNT = 100
 _MAX_RANGE = timedelta(days=90)
 _MAX_UNZIPPED = 200 * 1024 * 1024
-_DEFAULT_CALL_INTERVAL = timedelta(milliseconds=200)
+_DEFAULT_CALL_INTERVAL = timedelta(seconds=1)
+# 막혔거나 장애일 때(잘못된 요청에도) DART가 302로 넘기는 쪽.
+# @doc: knowledge/semantic/design/Connectors.md#654-오류와-한도
+_ERROR_PAGE = "error1.html"
+_HOST = "opendart.fss.or.kr"
 
 _OK = "000"
 _NO_DATA = "013"
@@ -545,7 +549,18 @@ class DartDisclosureSource:
         request = _KeyedRequest(method="GET", url=f"{_BASE_URL}/{name}?{encoded}")
         self._pacer.wait()
         self._calls += 1
-        return send_request(self._http, request, label=name, hide=self._hide)
+        return send_request(self._send, request, label=name, hide=self._hide)
+
+    def _send(self, request: HttpRequest) -> HttpResponse:
+        """HTTP를 부르고 오류 쪽으로의 302를 DAILY_LIMIT으로 가린다. 주소는 글에 넣지 않는다(키가 있을 수 있다)."""
+        response = self._http(request)
+        if isinstance(response, HttpResponse) and response.status == 302 and _is_error_page(response):
+            raise MarketDataError(
+                f"HTTP 302 to {_ERROR_PAGE}; DART may be blocking us or down, try again much later",
+                kind=FailureKind.DAILY_LIMIT,
+                code=_ERROR_PAGE,
+            )
+        return response
 
     def _api_error(
         self, name: str, status: int, code: str | None, message: str | None
@@ -576,6 +591,14 @@ class DartDisclosureSource:
 
     def _hide(self, text: str) -> str:
         return text.replace(self._api_key, "***")
+
+
+def _is_error_page(response: HttpResponse) -> bool:
+    try:
+        target = urllib.parse.urlsplit(response.headers.get("location", ""))
+        return target.hostname in (None, _HOST) and target.path.lstrip("/") == _ERROR_PAGE
+    except ValueError:
+        return False
 
 
 def _disclosure(

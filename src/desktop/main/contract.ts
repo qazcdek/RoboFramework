@@ -187,6 +187,9 @@ export interface StopResult {
 export interface DashboardSource {
   loadDashboard(): Promise<DashboardResult>;
   stopTrading(reason: string): Promise<StopResult>;
+  // 주 프로세스 안에서만 쓴다. 안전 상태를 읽기 시작할 때마다 begin()을 부르고, 돌려받은 함수에 읽은 `정지됨`을 준다.
+  // 다른 읽기가 실패해 loadDashboard의 data가 null이어도 안전 상태를 듣기 위해서다(4.1).
+  watchSafety?(begin: () => (halted: boolean | null) => void): void;
 }
 
 // preload(preload.cts)는 이 파일을 가져올 수 없어 같은 글을 적는다. 테스트가 둘이 같은지 본다.

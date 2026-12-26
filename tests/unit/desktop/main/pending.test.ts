@@ -307,6 +307,51 @@ describe("보내는 중 닫기", () => {
     }
   });
 
+  it("정지 안 됨 읽기는 먼저 끝난 모름도 잊어, 뒤의 실패를 실패로 알린다", async () => {
+    // [읽기를 시작한 때, 정지됨, 알릴 것]
+    const cases: Array<["before" | "after", boolean | null, "unsure" | "failed"]> = [
+      ["after", false, "failed"],
+      ["after", null, "unsure"],
+      ["after", true, "unsure"],
+      ["before", false, "unsure"],
+    ];
+    const missed = (outcome: "maybe" | "not_stopped"): StopResult => ({ ...STOPPED, outcome, stopped: false });
+    for (const [when, halted, expected] of cases) {
+      const tracker = createPendingTracker();
+      const early = when === "before" ? tracker.startSafetyRead() : null;
+      await tracker.track("stop", Promise.resolve(missed("maybe")), stopOutcome);
+      (early ?? tracker.startSafetyRead())(halted);
+      void tracker.track("stop", Promise.resolve(missed("not_stopped")), stopOutcome);
+      expect(await tracker.settled(1000)).toEqual([{ kind: "stop", outcome: expected }]);
+    }
+    // 닫기를 미루는 동안 온 읽기도 같다.
+    const tracker = createPendingTracker();
+    const first = deferred<StopResult>();
+    const second = deferred<StopResult>();
+    void tracker.track("stop", first.promise, stopOutcome);
+    void tracker.track("stop", second.promise, stopOutcome);
+    const waiting = tracker.settled(1000);
+    first.resolve(missed("maybe"));
+    await new Promise((done) => setTimeout(done, 0));
+    tracker.startSafetyRead()(false);
+    second.resolve(missed("not_stopped"));
+    expect(await waiting).toEqual([{ kind: "stop", outcome: "failed" }]);
+  });
+
+  it("미루는 동안 성공한 정지를 앱 밖에서 풀어도 걸리지 않았다고 알리지 않는다", async () => {
+    const tracker = createPendingTracker();
+    const key = deferred<KeyChangeResult>();
+    const stop = deferred<StopResult>();
+    void tracker.track("stop", stop.promise, stopOutcome);
+    void tracker.track("key", key.promise, keyOutcome);
+    const waiting = tracker.settled(1000);
+    stop.resolve(STOPPED);
+    await new Promise((done) => setTimeout(done, 0));
+    tracker.startSafetyRead()(false);
+    key.resolve({ ok: true, code: null, name: "K", created: null, existed: null, updatedAt: null, reaches: [] });
+    expect(await waiting).toEqual([]);
+  });
+
   it("화면에 이미 보인 정지의 실패만 있고 기다리는 정지가 없으면 알리지 않는다", async () => {
     const tracker = createPendingTracker();
     for (const outcome of ["not_stopped", "maybe"] as const) {
